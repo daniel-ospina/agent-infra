@@ -5073,7 +5073,8 @@ err_has "--flush-pending"; ck $? "(10) …and the remedy LANDS the body copy the
 err_not_has "--evidence comment:"; ck $? "(10) …and it does NOT print the live-head comment-evidence re-record the recorder REFUSES on its postdate arm (P2, round 3)"
 err_has "PR COMMENT"; ck $? "(10) …and it names the COMMENT channel check (c) also admits, instead of claiming the body is the only one (P2, round 3)"
 # …the second half of the same harm: rc=0 with an UNSIGNED marker (no key on the box) is a record the
-# gate fails closed on, and this file already refuses that shape by name after a fresh record (:4065).
+# gate fails closed on, and this file already refuses that shape by name after a fresh record (its
+# `unsigned)` arm of the post-fresh-record marker check — a named arm, not a line number: the arm moves).
 # ⛔ WHY THIS ARM CARRIES ITS OWN CODE (P3, fresh review of PR #4257 at `b454f9f1c2a8`): both of the arm's
 # refusals first exited 9, the code a recorder that RAN AND FAILED after a PAID review also reaches, so
 # `auto-rail.sh`'s `review_state` — which classifies on the code alone — charged them the paid attempt
@@ -5081,8 +5082,9 @@ err_has "PR COMMENT"; ck $? "(10) …and it names the COMMENT channel check (c) 
 # as `refused` (a named arm, not a line number — the arm moves). The rc row below is therefore a CLASSIFICATION assertion as well as an existence one: on 9
 # it asserted the refusal exists, on 14 it also asserts nothing was charged.
 # ⛔ AND DELETING THE ARM NOW REDDENS TWO ROWS, NOT ONE (the round-2/3 note this replaces is no longer
-# true): the fall-through re-reviews and then hits the fresh-record refusal at `review-pr.sh:4065` — the
-# same WORD on a DIFFERENT code, because that one follows a paid review and must keep 9. So the rc row
+# true): the fall-through re-reviews and then hits the fresh-record refusal — the same WORD on a
+# DIFFERENT code, because that one follows a paid review and must keep 9 — in the `unsigned)` arm of the
+# post-fresh-record marker check (a named arm, not a line number: the arm moves). So the rc row
 # reddens (14 ≠ 9) as well as `no_reviewer`, and `err_has "UNSIGNED"` still does not (the words survive).
 reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6
 FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_NO_KEY=1

@@ -101,11 +101,15 @@
 #      marker — agent-infra#1224).
 #
 # EXIT CODES (each names its cause on stderr). NO RECORD is written on exits 2-8 and 10. Exit 9
-# is the record/artifact arm, and it covers SEVEN cases that need DIFFERENT remedies (a table
+# is the record/artifact arm, and it covers SIX cases that need DIFFERENT remedies (a table
 # that described it as "the one that can leave a record behind" pointed two of them at a
 # remedy that cannot work — P3, fresh review of #2288; the pin's two refusals were once ONE
 # entry, and merging them — P2, fresh review of PR #2988 — ordered a fresh PAID review where the
-# remedy was to re-run the recorder):
+# remedy was to re-run the recorder). ⛔ SIX, NOT SEVEN: the `carry-patch` marker arm left this exit
+# for 14 and the numbered entry below was corrected, while this summary kept the old count — so the
+# table asserted two counts about itself and an operator would have hunted a seventh remedy that no
+# longer exists (P3, fresh review of PR #4257 at `8dd1a42cca7d`). The numbered entry is the authority;
+# this line follows it:
 #   * the recorder RAN and FAILED (non-zero) — nothing was recorded, and re-running the recorder is
 #     the remedy (the review comment already exists and is nameable);
 #   * the recorder SUCCEEDED but the artifact check (c) reads is not right (no record bound to
@@ -262,6 +266,31 @@ set -uo pipefail
 PROG="review-pr"
 E_USAGE=2 E_EVIDENCE=3 E_NOPI=4 E_ALREADY=5 E_NOVERDICT=6 E_ISSUES=7 E_MOVED=8 E_RECORD=9 E_SCAN=10
 E_VACUOUS=11 E_RETRY=12 E_RED=13 E_CARRY_MARKER=14
+# ⛔ CODES THAT BUY NOTHING — THE REFUSAL CLASS, DECLARED ONCE HERE AND READ, never restated, by
+# `scripts/orchestrator-harness/auto-rail.accounting.test.sh`. A review is not behind any code on this
+# line, so no consumer may charge one to a PAID retry budget. The suite derives its rows from THIS line
+# and requires `auto-rail.sh`'s `review_state` arm to list exactly the same codes — in BOTH directions,
+# so a code added on either side alone reddens a row instead of silently inheriting `retry`.
+# That cross-check is the guard the suite's own comment CLAIMED to be for three review rounds while it
+# iterated a literal `12 13 14`: a claim of coverage that is false is worse than no claim, because it is
+# exactly what stops the next reader from adding the real one (P3, fresh review of PR #4257 at
+# `8dd1a42cca7d`). ⛔ IT IS A DECLARATION, NOT A DERIVATION: nothing here can know that a NEW code you
+# add bought nothing — add it to this line, and the suite holds the consumer to it.
+#   4   E_NOPI            no `pi` at all
+#   75  the load gate     `PI_GATE_REFUSED` — the reviewer never started
+#   12  E_RETRY           a failed READ (`unreadable`/`surface-unknown`, or a carry's BODY read)
+#   13  E_RED             the head's CHECK SURFACE is red — a broken build is not a finding
+#   14  E_CARRY_MARKER    a carry re-record whose marker came back absent/UNSIGNED
+#   81  the memory gate   `AGENT_MEM_REFUSED` (raised by `PI_GATE_MEM_REFUSED`, #2387) — never started
+#   83  the harness/skew  `AGENT_HARNESS_SKEW_REFUSED` — the helper pair could not be resolved
+# ⛔ 81 AND 83 ARE IN THIS CLASS AND WERE MISSING FROM THE CONSUMER'S ARM — making the suite's guard real
+# is what found them (P3, fresh review of PR #4257 at `8dd1a42cca7d`). Both exit BEFORE the reviewer
+# starts, and both say so in their own words ("Nothing was consumed: no review was paid for"), so both
+# bought nothing and both were falling to `*` → `retry`: three memory refusals on a loaded box, or one
+# unsynced helper pair, HELD a head nobody had read as EXHAUSTED for REVIEW_ATTEMPT_WINDOW_S. That is the
+# exact harm 12/13/14 were carved out to stop, left in place for the two codes nobody had looked at.
+# shellcheck disable=SC2034  # read by the accounting suite; this script never uses it
+REFUSAL_CODES="4 75 12 13 14 81 83"
 
 log_line() { printf '%s\n' "$*"; }
 err() { printf '%s\n' "$*" >&2; }

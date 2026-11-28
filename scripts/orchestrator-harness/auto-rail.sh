@@ -976,8 +976,9 @@ launch_rail() {  # $1 = repo, $2 = PR, $3 = head, $4 = verdict file; rc 0 = an a
 #        recorder could not READ the diff/head), or a carry re-record whose BODY marker could not be
 #        read — nothing was bought either way      13 the head's CHECK SURFACE is RED (`red-surface`)
 #    14  a carry re-record whose marker came back absent/UNSIGNED — nothing was bought
-#     → 0/5 clean, 7 issues, 4/12/13/14/75 REFUSED (nothing was consumed: see `refused` in review_action),
-#       everything else retry (the review may have been paid for, so the attempt budget applies).
+#    81  a spawn-point MEMORY refusal  83 the shared helper/skew refusal — neither started a reviewer
+#     → 0/5 clean, 7 issues, 4/12/13/14/75/81/83 REFUSED (nothing was consumed: see `refused` in
+#       review_action), everything else retry (the review may have been paid for, so the budget applies).
 # ⛔ A STALE RECORD IS TREATED AS "NO ATTESTATION FOR THE HEAD THAT WOULD MERGE", WHICH IS A DELIBERATE
 # COST, STATED RATHER THAN HIDDEN. `record-review.sh --check-carry` would sometimes answer that the
 # reviewed DIFF is unchanged and the record carries (#3315) — and in that case this actuator buys a
@@ -1025,7 +1026,18 @@ review_state() {  # $1 = the review's output file; prints none|pending|clean|iss
     # says it did not spend. The producer now separates them (its header states the split), and this arm
     # MUST stay in step with it — a new "nothing was bought" code that is not listed here inherits
     # `retry` and re-creates the defect silently.
-    4|75|12|13|14) printf 'refused\n';;
+    # ⛔ 81 AND 83 JOIN THEM, AND THE SUITE'S GUARD IS WHAT FOUND THEM (P3, fresh review of PR #4257 at
+    # `8dd1a42cca7d`). Both are SPAWN-POINT refusals that exit before the reviewer starts, and
+    # `review-pr.sh` documents both as having consumed NOTHING: 81 is the memory gate
+    # (`AGENT_MEM_REFUSED`, raised by `PI_GATE_MEM_REFUSED`, #2387) and 83 is the shared harness/skew
+    # code (it sits on 83 rather than 81 since #3237). Neither was in this arm, so both were charged to
+    # the PAID budget — three memory refusals on a loaded box, or one unsynced helper pair, held a head
+    # nobody had read as EXHAUSTED for REVIEW_ATTEMPT_WINDOW_S (6 h), the exact harm 12/13/14 were carved
+    # out to stop, left in place for the two codes that had never been considered. The producer now
+    # DECLARES its refusal class (`REFUSAL_CODES`)
+    # and `auto-rail.accounting.test.sh` holds this arm to it in both directions, so the next code cannot
+    # be missed the same way.
+    4|75|12|13|14|81|83) printf 'refused\n';;
     *)   printf 'retry\n';;
   esac
 }
