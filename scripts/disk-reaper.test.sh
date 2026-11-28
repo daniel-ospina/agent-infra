@@ -259,6 +259,40 @@ mk_venv() { # mk_venv <worktree> <mb> — a real .venv-shaped tree with real byt
 OLD_DATE="2026-07-01T12:00:00+00:00"
 RECENT_DATE="2026-09-13T12:00:00+00:00"
 
+# ── a `df` the FIXTURE owns, for every row that proves a real reclaim ────────────────────────────
+# `pi-cache-reap.sh` refuses to certify a reclaim the filesystem does not corroborate
+# (:991-1046 — a FALLING delta with no observed gain, an UNCHANGED delta, and a gain under
+# `CACHE_REAP_MIN_RECLAIM_PCT` all fail closed). That guard is correct for production, and it made
+# the fixture's verdict a function of the BOX: MEASURED 2026-11-28, `T7` red in 5 of 6 iterations
+# under a sustained writer, with `FAIL-CLOSED — uv: … shrank 4104KB -> 4KB … free space FELL`, i.e.
+# a pass that really freed 4 MB reported `status=failed` because a sibling lane wrote inside the
+# measurement window. This file's own guarantee is "nothing here depends on the box", so the rows
+# that remove real bytes read a `df` whose answers the fixture chooses — the same seam discipline
+# `reap-runner-cache.test.sh` (R/T) and T68 already use.
+# ⛔ IT IS THE DELEGATE'S SEAM (`CACHE_REAP_DF`, `pi-cache-reap.sh:182`), NOT THE ENTRY POINT'S
+# (`DF_BIN`): `DF_BIN` is the entry point's OWN capacity reading (T42 pins it deliberately), while the
+# reclaim verdict is decided inside the class.
+# `mk_df_stub <path> <step-kb>` answers `df -Pk` with an `Available` column that ADVANCES by
+# <step-kb> on every call — a mount nothing else writes to, so the delta between two readings a pass
+# apart is the fixture's to state. A NEGATIVE step is the concurrent writer the guard exists for.
+mk_df_stub() { # mk_df_stub <path> <step-kb> -> path to an executable `df`
+    local p="$1" step="$2"
+    mkdir -p "$(dirname "$p")"
+    cat >"$p" <<DF
+#!/bin/sh
+# POSIX \`df -Pk\`: 1024-blocks in field 2, AVAILABLE in field 4, of line 2. Each call returns
+# START + calls*STEP, so the pass's before/after readings differ by exactly what this fixture says.
+c="\${0}.calls"
+n=\$(cat "\$c" 2>/dev/null || printf 0)
+n=\$((n + 1))
+printf '%s\\n' "\$n" >"\$c"
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'
+printf 'fixture 999999999 0 %s 0%% /\\n' "\$(( 50000000 + n * ($step) ))"
+DF
+    chmod +x "$p"
+    printf '%s\n' "$p"
+}
+
 # ── runner ──────────────────────────────────────────────────────────────────────────────────────
 # ONE rung: the pass runs with HOME redirected, its state under $T, the uv cache seam pointed at a
 # fixture, and the owner state dirs under $T. Nothing here can read or write the real box's state.
@@ -437,7 +471,10 @@ mkdir -p "$T/t4/cache-uv/e1" "$T/t4/cache-uv/e2" "$T/t4/cache-uv/e3"
 dd if=/dev/zero of="$T/t4/cache-uv/e1/blob" bs=1M count=3 >/dev/null 2>&1
 dd if=/dev/zero of="$T/t4/cache-uv/e2/blob" bs=1M count=3 >/dev/null 2>&1
 dd if=/dev/zero of="$T/t4/cache-uv/e3/blob" bs=1M count=3 >/dev/null 2>&1
-OUT="$(CACHE_REAP_MAX_MB=2 CACHE_REAP_UV_DIR="$T/t4/cache-uv" run_reaper --apply --only uv 2>&1)"; RC=$?
+# The reclaim proof reads a fixture-owned `df` (see `mk_df_stub`): a bound that was really enforced
+# must not read `rc=3` because a sibling lane wrote to this mount mid-pass.
+T4_DF="$(mk_df_stub "$T/bin/t4-df" 8192)"
+OUT="$(CACHE_REAP_MAX_MB=2 CACHE_REAP_UV_DIR="$T/t4/cache-uv" CACHE_REAP_DF="$T4_DF" run_reaper --apply --only uv 2>&1)"; RC=$?
 assert_eq "$RC" "0" "T4 an apply pass that bounded the cache exits 0"
 assert_contains "$OUT" "max=2MB per cache" "T4 the configured cap is what the owner enforced"
 AFTER_MB="$(du -sm "$T/t4/cache-uv" | awk '{print $1}')"
@@ -469,7 +506,12 @@ assert_contains "$RMS" 'LOCK_DIR' "T6 and the lock it does remove is named"
 ENVNAME=t7
 REPO="$(mk_repo t7)"
 mkdir -p "$T/t7/cache-uv/e1"; dd if=/dev/zero of="$T/t7/cache-uv/e1/blob" bs=1M count=4 >/dev/null 2>&1
-CACHE_REAP_MAX_MB=1 CACHE_REAP_UV_DIR="$T/t7/cache-uv" run_reaper --apply --only uv --repo "$REPO" >/dev/null 2>&1
+# ⛔ THE RECLAIM PROOF IS THE FIXTURE'S (`mk_df_stub`), NOT THE BOX'S. This row is where the
+# box-dependence was MEASURED (5 of 6 iterations red under a writer, `free space FELL`); with a df
+# that corroborates the 4 MB the class really freed, `status=ok` is a statement about the pass.
+T7_DF="$(mk_df_stub "$T/bin/t7-df-gain" 8192)"
+CACHE_REAP_MAX_MB=1 CACHE_REAP_UV_DIR="$T/t7/cache-uv" CACHE_REAP_DF="$T7_DF" \
+    run_reaper --apply --only uv --repo "$REPO" >/dev/null 2>&1
 ST="$(HOME="$T/home" DISK_REAPER_STATE_DIR="$T/$ENVNAME/state" bash "$REAPER" --print-status 2>&1)"; SRC=$?
 assert_eq "$SRC" "0" "T7 --print-status exits 0 for a good pass"
 assert_contains "$ST" "status=ok" "T7 the status is ok"
@@ -482,6 +524,23 @@ assert_contains "$ST" "freed_mb_uv=" "T7 the bytes freed per class are recorded"
 assert_contains "$ST" "candidates_worktree=not-run" "T7 classes that did not run are recorded as not-run, never as a measured 0"
 assert_contains "$ST" "verdict_worktree=not-run" "T7 ... and the class verdict agrees with it"
 assert_contains "$ST" "verdict_uv=ok" "T7 the per-class verdict is readable without the log"
+# ⛔ AND THE ROWS ABOVE MUST BE ABLE TO GO RED FOR THE THING THEY NOW PIN (agent-infra#3442 rule 3).
+# The same fixture against a df the CONCURRENT WRITER owns — free space FALLING while the cache really
+# shrinks — is the production guard's own case (`pi-cache-reap.sh:1002`, the message the runner
+# produced), and it must STILL fail closed. Without this arm a stub that only ever corroborates would
+# let `verdict_uv=ok` pass for a pass that proved nothing, and a weakened guard would ship green.
+T7_DF_FELL="$(mk_df_stub "$T/bin/t7-df-fell" -8192)"
+mkdir -p "$T/t7fell/cache-uv/e1"; dd if=/dev/zero of="$T/t7fell/cache-uv/e1/blob" bs=1M count=4 >/dev/null 2>&1
+ENVNAME=t7fell
+CACHE_REAP_MAX_MB=1 CACHE_REAP_UV_DIR="$T/t7fell/cache-uv" CACHE_REAP_DF="$T7_DF_FELL" \
+    run_reaper --apply --only uv --repo "$REPO" >/dev/null 2>&1
+ST_FELL="$(HOME="$T/home" DISK_REAPER_STATE_DIR="$T/t7fell/state" bash "$REAPER" --print-status 2>&1)"; SRC_FELL=$?
+assert_eq "$SRC_FELL" "3" "T7 CONTROL a df that does NOT corroborate the reclaim still fails the pass (the stub above is not one that always says ok)"
+assert_contains "$ST_FELL" "status=failed" "T7 CONTROL ... the record reads failed, never a confident ok"
+assert_contains "$ST_FELL" "verdict_uv=fail-closed" "T7 CONTROL ... because the class refused to certify an unattributable reclaim"
+assert_contains "$(cat "$T/t7fell/state/pi-cache-reap.log" 2>/dev/null)" "free space FELL" \
+    "T7 CONTROL ... and the reason it gives is the concurrent-writer arm, not a weakened check"
+ENVNAME=t7
 # ⛔ AN UNKNOWABLE AGE IS NOT ok. With ok=1 and a missing/non-numeric `epoch=` the reader used to fall
 # through to `status=ok` and exit 0 — a record that cannot answer "how old is this" reported healthy,
 # with the stale detector silently off. The doc states stale detection unconditionally, and this PR is
