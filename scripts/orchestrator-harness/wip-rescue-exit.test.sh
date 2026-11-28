@@ -78,17 +78,27 @@ export LANE_PREFLIGHT=0
 # caller exports `WIP_PATH` (measured: 250/37 with the ambient value, 287/0 with this line).
 export WIP_PATH=
 
-# ⛔ THE FORK-HEADROOM FLOOR IS A PRODUCTION GATE, AND IT IS NOT THIS FILE'S SUBJECT. `spawn-gate.sh:4003`
+# ⛔ THE FORK-HEADROOM FLOOR IS A PRODUCTION GATE, AND IT IS NOT THIS FILE'S SUBJECT. `spawn-gate.sh:4008`
 # refuses when `procs` headroom drops below `CAP_MIN_FORK_HEADROOM` (default 200), so on a LOADED box a
-# pass can refuse before the arm's own subject runs and ~53 arms go red for a reason the suite is not
-# about (measured with the loaded-box proxy `CAP_MIN_FORK_HEADROOM=999999`: 235 passed, 53 failed,
-# rc=73) — the same "function of the box it runs on" class DEFECT A above exists to remove. Pinned OFF
-# for the WHOLE suite (not per-invocation: 16 `run_agent` drivers would each need it, and a new one
-# would silently forget). ⛔ NOT VACUOUS AND NOT A LOST ARM: no arm in THIS file grades the floor — the
-# floor's own arms live in `spawn-gate.test.sh:4400/4418/4438` (which set it MALFORMED to grade the
-# refusal) and this diff does not touch them; with `=0` the `is_limit` gate, the arithmetic and the
-# two-fork probe all still run. No sibling neutralises the floor, so this file is the first to pin it
-# off, for the reason just given.
+# pass can refuse before the arm's own subject runs and dozens of arms go red for a reason the suite is not
+# about — the same "function of the box it runs on" class DEFECT A above exists to remove. The proxy that
+# demonstrates it is `CAP_MIN_FORK_HEADROOM=999999`, and its effect is BOX-DEPENDENT rather than a fixed
+# count: the refused arms report the gate's own `rc=73 started=0` (an ARM status, not this suite's exit —
+# the suite exits 0 or 1 only), and the pass/fail split moves with how many arms had already run
+# (measured 235 passed / 53 failed on the tree where it was first taken, 229 / 59 on a re-measure).
+# Pinned OFF for the WHOLE suite (not per-invocation: 16 `run_agent` drivers would each need it, and a new
+# one would silently forget). ⛔ NOT VACUOUS AND NOT A LOST ARM: no arm in THIS file grades the floor — the
+# floor's own arms live in `spawn-gate.test.sh:4400/4418` (malformed values, which grade the refusal) and
+# `:4447` (a poison candidate's well-formed `=1` must not survive into the winner's floor); this diff does
+# not touch them, and with `=0` the `is_limit` gate, the arithmetic and the two-fork probe all still run.
+# ⛔ AND THE NEUTRALISATION ITSELF IS PINNED, not assumed (review of this change, P2): `capacity.sh:304`
+# recomputes this value through `cap_int_seam`, which REPLACES anything it will not accept with the 200
+# default — so if `0` ever stopped being an accepted integer the pin would silently become inert and the
+# suite would quietly be a function of the box's fork headroom again, with nothing naming the cause. The
+# library is sourced in a SUBSHELL so none of its other assignments leak into this suite.
+# ⛔ THE ASSERTION ITSELF LIVES BELOW, after `ck` is DEFINED — a `ck` call up here would be
+# `ck: command not found` (this shell is `set -u`, not `set -e`), i.e. an assertion that never counts and
+# a suite that reads green while pinning nothing, which is the very failure it exists to catch.
 export CAP_MIN_FORK_HEADROOM=0
 
 # ⛔ DEFECT B — A FAILING ARM MUST SHOW THE CHILD'S OWN WORDS, NOT A NUMBER.
@@ -119,6 +129,12 @@ ck() { # ck <name> <0|1>
   _dump "${ARM_LOG:-}" "run_agent's own stdout/stderr"
   return 1
 }
+# The pin declared at the top of this file, ASSERTED here (see the `export CAP_MIN_FORK_HEADROOM=0` block):
+# `0` must still be an integer `cap_int_seam` accepts, or the neutralisation is silently inert. Sourced in
+# a subshell so capacity.sh's other assignments (CAP_LPC_CEILING, the floors, …) cannot leak into this suite.
+_pin="$( ( . "$HERE/capacity.sh" >/dev/null 2>&1; printf '%s' "${CAP_MIN_FORK_HEADROOM:-<unset>}" ) 2>/dev/null )"
+ck "the fork-headroom pin is EFFECTIVE — 0 survives capacity.sh's cap_int_seam instead of re-defaulting to 200 (got '${_pin}')" \
+    "$([ "$_pin" = 0 ] && echo 0 || echo 1)"
 TMP="$(mktemp -d)"
 cleanup() {
   if [ "${FAIL:-1}" -ne 0 ]; then

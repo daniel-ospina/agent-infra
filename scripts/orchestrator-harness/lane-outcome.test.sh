@@ -268,14 +268,26 @@ reject_pushes() { # <armdir>
 # ⛔ ALL THREE LAUNCHERS `exec` THE LANE FROM A SUBSHELL, so `$!` IS the lane's pid rather than a
 # wrapper's: `wait` reports the lane's own status (`LANE_RC`) and the reaper can name it — which is what
 # makes an arm's lane KNOWABLE instead of merely inherited when the suite is killed mid-arm.
-# ⛔ AND `drive_bg` ADDITIONALLY TURNS JOB CONTROL ON INSIDE THAT SUBSHELL (`set -m`), WHICH IS THE
-# SYMPTOM-B FIX: a non-interactive shell with job control OFF sets SIGINT and SIGQUIT to SIG_IGN in every
-# asynchronous child (POSIX), and an ignored signal CANNOT be trapped or reset by that child — so
-# `trap 'lane_terminate 130 INT' INT` was a NO-OP on the runner, the INT was discarded, the lane ran to
-# completion and 4c/4d read `rc=0` with `outcome=done reason=agent-exit-0-nochange`. MEASURED here: the
-# same script run as `bash x.sh &` → rc=0, trap never run; as `( set -m; exec bash x.sh ) &` → 130, trap
-# run. The lane keeps the SUITE's process group (measured: child pgid == parent pgid), so a shard-level
-# group TERM still reaches it. Every assertion is unchanged — only the DELIVERY is made deterministic.
+# ⛔ `drive_bg` TURNS JOB CONTROL ON INSIDE THAT SUBSHELL (`set -m`) AS A HEDGE, NOT AS THE PROVEN
+# CAUSE. A non-interactive shell with job control OFF sets SIGINT and SIGQUIT to SIG_IGN in an
+# ASYNCHRONOUS child (POSIX), and an ignored signal cannot be trapped by that child — so
+# `trap 'lane_terminate 130 INT' INT` is a NO-OP for a PLAIN async command, the INT is discarded, the
+# lane runs to completion and 4c/4d would read `rc=0` with `outcome=done reason=agent-exit-0-nochange`.
+# MEASURED (review of this fix, and re-measured while applying it) from a job-control-off shell:
+#     bash x.sh &                     → rc=0,   trap never run   ← SIG_IGN was set in THIS child
+#     ( bash x.sh ) &                 → rc=130, trap ran
+#     ( exec bash x.sh ) &            → rc=130, trap ran         ← the shape this suite already uses
+#     ( set -m; exec bash x.sh ) &    → rc=130, trap ran
+# i.e. the SUBSHELL is what changes the disposition, and `set -m` adds nothing measurable on top of it.
+# ⛔ THE FIRST CUT OF THIS COMMENT COMPARED `bash x.sh &` WITH THE `set -m` FORM — a two-variable
+# experiment that credited `set -m` with the subshell's effect, and it claimed a mechanism the code as
+# written already had. It is KEPT because it makes delivery independent of the caller's job-control
+# state at no measured cost, not because it is what makes 4c/4d pass: those arms read rc=130 here with
+# or without it. ⚠️ CONSEQUENCE FOR THE READER: the CI reading (`rc=0`,
+# `outcome=done reason=agent-exit-0-nochange`) is therefore NOT explained by this reproduction — it
+# stays UNEXPLAINED until a shard reproduces it, and this line is a hedge, not a diagnosis. The lane
+# keeps the suite's process group in every shape above (measured: child pgid == parent pgid), so a
+# shard-level group TERM still reaches it. Every assertion is unchanged.
 # drive <worktree> [<VAR>=<value> …] — run the SHIPPED lane.sh in that worktree; echoes nothing, sets
 # LANE_RC. `pi` must already be exported by the caller. `TARGET_SLUG` overrides the repo the lane is told
 # to work on (arm 7d uses a WRONG one on purpose, to reach a refusal with a dry run).
@@ -311,9 +323,10 @@ drivef() {
   LANE_RC=$?
 }
 # drive_bg <worktree> — the same, but RETURNED UNWAITED, so a signal can reach the LANE process.
-# ⛔ THE `set -m` IS THE #4258 FIX: without it this lane inherits SIGINT=SIG_IGN and arm 4c/4d cannot be
-# delivered on a runner (see the block above). It is inside the subshell, so the SUITE itself is never put
-# into job-control mode (which would make every other arm's background job a new process group).
+# ⛔ THE `set -m` IS A HEDGE FOR #4258, NOT THE MEASURED CAUSE: the SUBSHELL alone already delivers INT
+# (measured; see the block above — `( exec bash x.sh ) &` → 130 without `set -m`). It is inside the
+# subshell, so the SUITE itself is never put into job-control mode (which would make every other arm's
+# background job a new process group).
 drive_bg() {
   local wt="$1"; shift
   ( set -m

@@ -261,7 +261,7 @@ RECENT_DATE="2026-09-13T12:00:00+00:00"
 
 # ── a `df` the FIXTURE owns, for every row that proves a real reclaim ────────────────────────────
 # `pi-cache-reap.sh` refuses to certify a reclaim the filesystem does not corroborate
-# (:991-1046 — a FALLING delta with no observed gain, an UNCHANGED delta, and a gain under
+# (:998-1039 — a FALLING delta with no observed gain, an UNCHANGED delta, and a gain under
 # `CACHE_REAP_MIN_RECLAIM_PCT` all fail closed). That guard is correct for production, and it made
 # the fixture's verdict a function of the BOX: MEASURED 2026-11-28, `T7` red in 5 of 6 iterations
 # under a sustained writer, with `FAIL-CLOSED — uv: … shrank 4104KB -> 4KB … free space FELL`, i.e.
@@ -526,7 +526,7 @@ assert_contains "$ST" "verdict_worktree=not-run" "T7 ... and the class verdict a
 assert_contains "$ST" "verdict_uv=ok" "T7 the per-class verdict is readable without the log"
 # ⛔ AND THE ROWS ABOVE MUST BE ABLE TO GO RED FOR THE THING THEY NOW PIN (agent-infra#3442 rule 3).
 # The same fixture against a df the CONCURRENT WRITER owns — free space FALLING while the cache really
-# shrinks — is the production guard's own case (`pi-cache-reap.sh:1002`, the message the runner
+# shrinks — is the production guard's own case (`pi-cache-reap.sh:1011`, the message the runner
 # produced), and it must STILL fail closed. Without this arm a stub that only ever corroborates would
 # let `verdict_uv=ok` pass for a pass that proved nothing, and a weakened guard would ship green.
 T7_DF_FELL="$(mk_df_stub "$T/bin/t7-df-fell" -8192)"
@@ -2820,7 +2820,7 @@ assert_eq "$RC" "3" "T55 one unverifiable repo keeps the class RED (skipping is 
 assert_nodir "$WT_GOOD" "T55 the repo that COULD be verified was still reclaimed (a bad repo must not disable the good ones)"
 assert_dir "$WT_BAD" "T55 the unverifiable repo's checkout was NOT touched (fail closed, per repo)"
 assert_contains "$OUT" "KEPT reason=ahead branch=feat/t55-bad-ahead ahead=1 ancestor=no" \
-    "T55 NON-VACUITY: the landed arm EXAMINED that tree and kept it on its own `ahead` guard — so the arm above is about the skip, not about a pass that never looked"
+    "T55 NON-VACUITY: the landed arm EXAMINED that tree and kept it on its own \`ahead\` guard, so this row is about a pass that LOOKED (deleting the guard reddens it)"
 assert_contains "$OUT" "skipped=$REPO_BAD reason=gh-not-authenticated(rc=4)" \
     "T55 the skip is reported as skipped=<repo> reason=<why> — the subject the verdict never had"
 assert_contains "$OUT" "UNTOUCHED" "T55 and says the skipped repo's checkouts were left alone"
@@ -2866,7 +2866,7 @@ assert_contains "$(cat "$T/$ENVNAME/state/disk-reaper.status" 2>/dev/null)" \
     "T55c the recorded skip keeps BOTH the spaced path and the reason"
 assert_dir "$WT_SP" "T55c and its checkout was still left alone"
 assert_contains "$OUT" "KEPT reason=ahead branch=feat/t55c-ahead ahead=1 ancestor=no" \
-    "T55c NON-VACUITY: the pass EXAMINED the spaced-path tree and kept it on its own `ahead` guard"
+    "T55c NON-VACUITY: the pass EXAMINED the spaced-path tree and kept it on its own \`ahead\` guard"
 # The token is SPACE-FREE BY CONTRACT: a reason that interpolated a path containing a space
 # (`scratch-unwritable(TMPDIR=/My Temp)`) would split at the space, parse to nothing, and turn this
 # repo's skip back into an anonymous class-wide `verdict=fail-closed` (#2443 review P1).
@@ -3668,7 +3668,15 @@ assert_contains "$(cat "$RC_LOG" 2>/dev/null)" "installs=2" \
     "T64 the pinned population is the fixture installs — installs=2, not a measured zero"
 # The armed half: the class still DOES its work, on the fixture. Without this row a pin to a path that
 # matches nothing would pass every assertion above and the class would be inert by construction.
-OUT="$(run_reaper --apply --only runner-cache 2>&1)"; RC=$?
+# ⛔ AND THE PASS'S OWN `df` IS THE FIXTURE'S TOO (#4258 review, P2). The published class figure
+# `freed_mb_runner_cache` is the ENTRY POINT's `df` delta across the pass (`disk-reaper.sh:3589`), so
+# leaving `DF_BIN` ambient made it clamp to 0 whenever another process wrote to the mount inside the
+# window — which is why the first cut of this row DROPPED the `> 0` pin instead of making it
+# deterministic, and left the "the sixth class is in the total" row able to pass on two zeros
+# (measured: with a clamped delta the row evaluates `0 >= 0` → yes). `mk_df_stub` is the same helper
+# T7 uses; pinning `DF_BIN` here is the entry point's own seam, which the delegate does not share.
+T64_DF="$(mk_df_stub "$T/bin/t64-df" 8192)"
+OUT="$(DF_BIN="$T64_DF" run_reaper --apply --only runner-cache 2>&1)"; RC=$?
 assert_eq "$RC" "0" "T64 an apply pass over the pinned class exits 0"
 assert_dir "$PIN_INST" "T64 the fixture INSTALL is never a candidate (only its cache is)"
 assert_nodir "$PIN_INST/.cache" "T64 the FIXTURE's cache is what the armed pass reclaimed"
@@ -3686,17 +3694,16 @@ case "$T64_RC_FREED" in ''|*[!0-9]*) T64_RC_FREED=0 ;; esac
 case "$T64_TOTAL" in ''|*[!0-9]*) T64_TOTAL=-1 ;; esac
 assert_eq "$([ "$T64_TOTAL" -ge "$T64_RC_FREED" ] && [ "$T64_TOTAL" -ge 0 ] && echo yes || echo no)" "yes" \
     "T64 and freed_mb_total CONTAINS the runner-cache class (total=${T64_TOTAL}MB rc=${T64_RC_FREED}MB)"
-# ⛔ THE CLASS FIGURE IS A `df` DELTA, SO IT IS NOT THIS SUITE'S TO ASSERT (#4258). The published
-# `freed_mb_runner_cache` comes from the `df` delta across the pass (`disk-reaper.sh:3589`, with the
-# unclamped reading printed beside it as `df_raw=`), and ANOTHER PROCESS writing to the same mount inside
-# that window clamps the delta to 0 — measured: 3 MB really reaped, the owner's own `du` figure 3 MB, and
-# the published delta 0, twice, both times while a lane was writing to this filesystem. Asserting
-# `freed_mb_runner_cache > 0` therefore made this row a function of the box, which is exactly the class
-# the rest of this file removes (the same defect `947f8efbf` fixed one suite over). The box-free witnesses
-# are used instead: `reaped=1` above proves the removal, and the class's OWN `cache_mb=` figure — a `du`
-# reading, not a delta — proves something was really there to free.
+# ⛔ THE CLASS FIGURE MUST BE NON-ZERO, OR THE ROW ABOVE PASSES ON TWO ZEROS (#4258 review, P2). The
+# class's own figure is the ENTRY POINT's `df` delta (`disk-reaper.sh:3589`, unclamped reading beside it
+# as `df_raw=`), and the pass above reads the fixture's `df`, so this is a stated number rather than a
+# reading of the box: the fixture gives up 3 MB and the stub credits 8 MB per reading pair.
+assert_eq "$([ "$T64_RC_FREED" -gt 0 ] && echo yes || echo no)" "yes" \
+    "T64 the sixth class's OWN figure is a measured non-zero (rc=${T64_RC_FREED}MB), so the row above cannot pass on two zeros"
+# ⛔ THE CLASS ALSO NAMES SOMETHING IT REALLY HAD TO FREE, in its OWN `du` reading (`cache_mb=`), which is
+# a second, independent witness: a pinned population that matched nothing would read `cache_mb=0`.
 assert_contains "$(cat "$RC_LOG" 2>/dev/null)" "cache_mb=3 " \
-    "T64 … with a non-zero CLASS figure from the owner's own du reading, so the row above cannot pass on two zeros"
+    "T64 … and the class's own du reading (cache_mb=3, a \`du\` figure — not a delta) shows there was something there to free"
 
 # ── T65: an UNSIZED candidate's path is published intact (#4169 review, P3) ──────────────────────
 # The owner emits `REAP ?MB <path> kind=…` when `du` cannot size a candidate, and the parse here used
