@@ -2089,7 +2089,15 @@ if [ -s "$T/refreshblock.sh" ] && grep -q 'refresh-candidates.sh' "$T/refreshblo
   n9b="$(wc -c < "$BLR9/invoked" | tr -d ' ')"
   [ "$n9b" = "1" ] && ok "orch-loop: the retry budget counts PASS RUNTIME, not just the sleeps (wall clock)" \
                     || bad "orch-loop: a 2 s pass was retried against a 1 s budget ($n9b attempts) — the budget is summing sleeps only"
-  grep -q 'NOT retrying again: the 1s in-cycle retry budget is spent (2s of wall clock already spent on the attempts so far' "$BLR9/log" 2>/dev/null \
+  # ⛔ THE ELAPSED FIGURE CANNOT BE PINNED TO AN EXACT INTEGER (#4258, MEASURED). `_elapsed` is WALL
+  # CLOCK from before the first attempt to after it, so the 2 s `sleep` is a LOWER bound: the attempt's
+  # own fork/exec, the `date` calls and the fixture's process start all add to it. Measured on ONE tree
+  # (origin/main b526f3c79): `2s` standalone and `3s` inside this suite's run — the literal pin below read
+  # red on the tree and green when the file was run alone, i.e. it graded the box's load, not the code.
+  # What the arm actually owes is that the refusal REPORTS the measured figure and that the figure is AT
+  # LEAST the pass runtime — a sleeps-only accumulator reports 0 and still fails, so the discriminating
+  # power is kept while the race-dependent digit is not asserted.
+  grep -Eq 'NOT retrying again: the 1s in-cycle retry budget is spent \(([2-9]|[1-9][0-9]+)s of wall clock already spent on the attempts so far' "$BLR9/log" 2>/dev/null \
     && ok "orch-loop: the budget refusal REPORTS the wall clock it measured, so a reader can audit the bound" \
     || bad "orch-loop: the budget refusal does not report elapsed pass time — $(grep 'budget is spent' "$BLR9/log" 2>/dev/null | head -1)"
   # (b7) THE PER-DELAY CAP IS GRADED, not assumed. The backoff is set far ABOVE
