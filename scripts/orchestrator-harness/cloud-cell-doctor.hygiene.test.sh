@@ -824,6 +824,28 @@ result_has "branch-claim hook armed" \
   && bad "h4: a rehearsal claimed a VERDICT it did not take" \
   || ok "h4: …and claims no verdict it did not take"
 
+# ── (h5) an UNENTERABLE $REPO is CANNOT-VERIFY, not a NOT ARMED fault (review P3) ────────────────
+# ⛔ THE DEFECT: `_hc_out="$( cd "$REPO" && bash "$_hc_gate" check-hook … )"` conflated a failed `cd`
+# with a verdict — rc 1 and no output, which the `case` mapped to `branch-claim hook NOT ARMED in
+# $REPO`, i.e. a named FAULT about an artifact `check-hook` was never pointed at. `$REPO` exists as a
+# directory (so `require_repo` passes it) and cannot be entered: the row must say UNASKED, not NOT ARMED.
+reset_state; reset_out; reset_calls; : > "$T/tmux/sessions"
+mkdir -p "$T/repo-locked"
+chmod 000 "$T/repo-locked"
+if ( cd "$T/repo-locked" ) >/dev/null 2>&1; then
+  # Declared, not skipped silently: a root runner ignores the mode bits, so the fixture cannot exist.
+  echo "  SKIP h5: this runner can enter a mode-000 directory (root) — the cd-failure fixture is unavailable"
+else
+  DOC_OUT="$( cd "$T" && REPO="$T/repo-locked" bash "$DOCTOR" hygiene 2>&1 )"; DOC_RC=$?
+  result_has "CANNOT-VERIFY: $T/repo-locked is not an enterable checkout" \
+    && ok "h5: an unenterable \$REPO is recorded as CANNOT-VERIFY (the hook was never asked)" \
+    || bad "h5: the row does not say the gate was unasked — $(sed -n 's/^last_result=//p' "$T/o/state/roles/hygiene.state" 2>/dev/null)"
+  result_has "branch-claim hook NOT ARMED" \
+    && bad "h5: a failed cd was reported as NOT ARMED — a fault about an artifact check-hook never read" \
+    || ok "h5: …and it does NOT claim NOT ARMED for a hook it never read"
+fi
+chmod 755 "$T/repo-locked"
+
 # ════════════════ summary ═══════════════════════════════════════════════════════════════════════
 echo
 echo "── Summary ───────────────────────────────────────────────────────"

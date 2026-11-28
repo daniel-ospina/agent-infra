@@ -2394,7 +2394,7 @@ run_hygiene() {
   # `result` and `h_rc` — harmless only because nothing ran between them (collapsed in the #4262 review,
   # F1's neighbourhood), and a trap for the next sub-step added above them.
   local dry="${1:-}" before after mb rc wt mode out result="" h_rc=0 prev frag df_before df_after stop_reaper=0 reason
-  local _hc_gate _hc_g _hc_out _hc_rc
+  local _hc_gate _hc_g _hc_out _hc_rc _hc_dir
   require_repo "hygiene" || return $?
   # ⛔ THE PASS-LEVEL `df` READ COMES FIRST, and the delta printed at the END is the ONLY savings this
   # role may claim. Not a `du` sum (see the section header), and not docker's own "Total reclaimed"
@@ -2548,13 +2548,24 @@ run_hygiene() {
       # The gate answers about ITS cwd, so the question is asked from the checkout it is about. A
       # `$REPO` that is not a work tree is not special-cased here: `check-hook` answers rc=2
       # `HOOK-UNVERIFIED not a git work tree` itself, and there must be ONE source for that verdict.
-      _hc_out="$( cd "$REPO" && bash "$_hc_gate" check-hook 2>>"$O/logs/doctor.log" )"; _hc_rc=$?
-      log "[hygiene] branch-claim hook in $REPO: rc=$_hc_rc ${_hc_out:-<no output>}"
-      case "$_hc_rc" in
-        0) result="${result}${result:+; }branch-claim hook armed in $REPO" ;;
-        1) result="${result}${result:+; }branch-claim hook NOT ARMED in $REPO — ${_hc_out:-no verdict line}" ;;
-        *) result="${result}${result:+; }CANNOT-VERIFY: branch-claim check-hook answered rc=$_hc_rc in $REPO ${_hc_out:-<no output>}" ;;
-      esac
+      # ⛔ BUT A FAILED `cd` IS NOT A VERDICT (review P3). `$( cd "$REPO" && bash … )` conflated the
+      # two: an absent or unenterable `$REPO` gave rc 1 and no output, which the `case` below read as
+      # `1) branch-claim hook NOT ARMED in $REPO — no verdict line` — a named FAULT about an artifact
+      # `check-hook` was never pointed at, the exact "instrument asserting a fact it never measured"
+      # class the no-`bash` rc=2 arm exists to close. The `cd` is its own arm, so the pass record says
+      # CANNOT-VERIFY (unasked) instead of NOT ARMED (measured).
+      if ! _hc_dir="$( cd "$REPO" 2>/dev/null && pwd )" || [ -z "$_hc_dir" ]; then
+        log "[hygiene] CANNOT-VERIFY: cannot enter $REPO — the branch-claim hook was NEVER ASKED (this is not a verdict about the hook)"
+        result="${result}${result:+; }CANNOT-VERIFY: $REPO is not an enterable checkout (push gate unasked)"
+      else
+        _hc_out="$( cd "$_hc_dir" && bash "$_hc_gate" check-hook 2>>"$O/logs/doctor.log" )"; _hc_rc=$?
+        log "[hygiene] branch-claim hook in $REPO: rc=$_hc_rc ${_hc_out:-<no output>}"
+        case "$_hc_rc" in
+          0) result="${result}${result:+; }branch-claim hook armed in $REPO" ;;
+          1) result="${result}${result:+; }branch-claim hook NOT ARMED in $REPO — ${_hc_out:-no verdict line}" ;;
+          *) result="${result}${result:+; }CANNOT-VERIFY: branch-claim check-hook answered rc=$_hc_rc in $REPO ${_hc_out:-<no output>}" ;;
+        esac
+      fi
     fi
   fi
   # 7) the CROSS-BOX REVIEW-RECORD REGISTRY (#2577). ⛔ This sub-step is BEST-EFFORT: it never touches

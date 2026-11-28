@@ -4625,10 +4625,12 @@ pattern-independent, so the only thing narrower than the key was the guard.
 **What the widening COSTS, stated** (review F2): the "an unclaimed branch is never refused" bound holds for
 the UNCLAIMED arm only. `claim_branch_guard` has five arms that REFUSE before ownership is decided
 (`registry-unreadable`, `claim-unreadable`, `clock-unreadable`, `lease-unreadable`,
-`claim-expired-unreclaimed`) and the hook refuses on any non-zero, so a box whose claim registry is
-momentarily unreadable — a network/DNS blip, a git/`gh` outage, a checkout whose remote is not literally
-named `origin` — refuses **every push to every non-trunk branch on that box** until it clears, where the old
-three-prefix default refused three prefixes. Hooks are per REPOSITORY, not per worktree
+`claim-expired-unreclaimed`) and the hook refuses on any non-zero, so a box whose claim registry cannot be
+read refuses **every push to every non-trunk branch on that box**, where the old three-prefix default refused
+three prefixes. Two of the three causes CLEAR on their own — a network/DNS blip, a git/`gh` outage. The third
+does **not** (review P3): `claims.sh` hardcodes the remote name `origin`, so a checkout whose remote is named
+otherwise refuses every such push **permanently** until the remote is renamed (`git remote rename <name>
+origin`) — a named one-line remedy, not a wait. Hooks are per REPOSITORY, not per worktree
 (`git rev-parse --git-path hooks` in a linked worktree resolves the COMMON hooks dir), so one install arms
 every worktree on the box. Fail-closed is the intended polarity and is unchanged.
 `branch-claim.sh check-hook`
@@ -4640,7 +4642,10 @@ tree or any pre-#4260 checkout is present, executable, ours, parseable and resol
 OLD `integration/* fix/* rescue/*` scope, so a box whose `feat/*` pushes are still ungated read
 `HOOK-OK`; the same door admitted a pre-#3329 template that buffered no stdin and validated no ref. Both
 arms compare CONTENT, never a path, so a byte-identical copy at another path stays green and the doctor's
-clock keeps no network dependency. `cloud-cell-doctor.sh hygiene` asks it on a
+clock keeps no network dependency. And when the generation compare **cannot run** — no template beside the
+verifier, no `mktemp` (a disk-full box), a `sed`/`cmp` that is not on `PATH` — the verdict is
+`HOOK-UNVERIFIED` at rc 2, never `HOOK-OK` (review P1): a compare that was skipped is "not asked", and an
+instrument that could not answer must not read clean, because rc 0 is what puts `armed` in the pass record. `cloud-cell-doctor.sh hygiene` asks it on a
 clock **about the checkout the box pushes from (`$REPO`)** — recording `HOOK-OK` / `HOOK-FAIL <host>
 <fault>` in the pass record, so an unarmed box is named instead of silent. That row is REPORTED, never
 fatal: it never touches the disk-reclaim role's own rc, because a fresh clone, a CI runner and a new
@@ -4648,8 +4653,10 @@ worktree all legitimately have no hook yet and an alarm that can never clear get
 reason `status` reads the reaper's `rc=4` as INERT rather than FAILED). The hook was measured present on 1
 cell of 5.
 **THE ARMING STEP DOES NOT EXIST YET, and that is stated rather than implied** (review F1, #4260 §4.2's
-first half): nothing in this tree runs `install-hook`. `install.sh` seeds `branch-claim.sh` and
-`branch-claim-hook.sh` into `$O` — the SCRIPT, not the HOOK — so a box that never ran
+first half): nothing in this tree runs `install-hook`. The script and its template reach `$O` (a cell's
+`seed_and_stamp()` seeds every `*.sh` by glob; the orchestrator's `deploy-harness.sh` copies the whole
+tree, and `install.sh`'s drift list only byte-CHECKS them — it seeds no `*.sh` at all) — that is the
+SCRIPT, not the HOOK — so a box that never ran
 `bash <tree>/scripts/orchestrator-harness/branch-claim.sh install-hook` in its `$REPO` has no `pre-push` and
 every push from it is ungated. What this change buys is that the state is now NAMED (with the remedy command
 inside the `MISSING (...)` text) on every scheduled pass, instead of being unobservable; the arming belongs

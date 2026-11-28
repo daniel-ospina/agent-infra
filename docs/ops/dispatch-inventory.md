@@ -92,11 +92,12 @@ claim-expired-unreclaimed   expired but not reclaimed                         ->
 
 and `branch-claim-hook.sh` refuses on **any** non-zero.
 
-⇒ **The cost of the widening, in one sentence: a box whose claim registry is momentarily unreadable — a
-network/DNS blip (a cell can be unreachable for hours), a git/`gh` outage, or a checkout whose remote is not
-literally named `origin` (the ref is hardcoded `origin`, and the hook forwards only `$remote_ref`) — refuses
-every push to every non-trunk branch on that box until it clears, where the old three-prefix default refused
-three prefixes.** Hooks are **per repository, not per worktree** (`git rev-parse --git-path hooks` in a linked
+⇒ **The cost of the widening, in one sentence: a box whose claim registry cannot be read refuses every push
+to every non-trunk branch on that box, where the old three-prefix default refused three prefixes. Two of the
+three causes are TRANSIENT and clear on their own — a network/DNS blip (a cell can be unreachable for hours),
+a git/`gh` outage. The third is PERMANENT (review P3): the ref is hardcoded `origin` and the hook forwards
+only `$remote_ref`, so a checkout whose remote is named otherwise refuses every such push until the remote is
+renamed — `git remote rename <name> origin` — which is a remedy, not a wait.** Hooks are **per repository, not per worktree** (`git rev-parse --git-path hooks` in a linked
 worktree resolves the COMMON hooks dir; `git-worktree(1)`: "sharing everything except per-worktree files such as
 HEAD, index"), so one `install-hook` arms every worktree of that repo on that box — which is why the blast
 radius is a box-wide statement, not a checkout-local one.
@@ -132,8 +133,13 @@ Nothing in this inventory proposes to re-derive any of the four.
   install.sh:1730             # a comment ABOUT it
   ```
 
-  **Zero callers.** `install.sh` seeds `branch-claim.sh` and `branch-claim-hook.sh` into `$O` — that is the
-  *script*, not the *hook*: a seeded `$O/branch-claim.sh` leaves `$REPO/.git/hooks/pre-push` absent. So the
+  **Zero callers.** The script and its template reach `$O` — and that is the *script*, not the *hook*: a
+  seeded `$O/branch-claim.sh` leaves `$REPO/.git/hooks/pre-push` absent. They reach it by a GLOB on a cell
+  (`cloud-cell-supervisor.sh` `seed_and_stamp()`: `for src in "$HARNESS"/*.sh`) and by `deploy-harness.sh`
+  copying the whole tree on the orchestrator, **not** by `install.sh`, which seeds only `$O/gh-rest/gh` and
+  `$O/gh-limit.py` and whose drift list byte-CHECKS the `*.sh` payload (review P1: this paragraph used to say
+  `install.sh` seeds them, and that is false in every clause — the two names were added to the drift list as
+  a presence check, and no seeding changed). So the
   cells that were unarmed **stay unarmed** until a provisioning step or an operator runs
   `bash <tree>/scripts/orchestrator-harness/branch-claim.sh install-hook` in the checkout the box pushes from.
   What changed is that the absence is now **named**: `cloud-cell-doctor.sh hygiene` records
@@ -158,5 +164,11 @@ Nothing in this inventory proposes to re-derive any of the four.
   gate it baked carried the pre-#4260 three-prefix scope — `HOOK-OK` about a box that was still ungated,
   which is the fleet reading the measured defect as fixed. It is a CONTENT compare, not a path compare, so a
   byte-identical copy at a pin's or a consumer repo's path stays green.
+  ⛔ **AND A COMPARE THAT CANNOT RUN IS `HOOK-UNVERIFIED` AT rc 2, NEVER `HOOK-OK` (review P1).** The block
+  used to skip itself when no template sat beside the verifier, when `mktemp` failed (a disk-full box — the
+  state this doctor exists to manage) or when `sed` could not render the template, and `fault` was the only
+  non-OK channel, so every skip fell through to `HOOK-OK` + rc 0 — the code `cmd_install_hook` reads as
+  "the install verified" and this inventory's doctor row records as `armed`. Same for a `sed`/`cmp`/`grep`
+  missing from `PATH`. "Cannot answer" is rc 2 in the vocabulary above, and that is what these arms return.
   Until then the doctor row is an OBSERVATION with a printed remedy, and an unarmed cell is a known-absent
   state, not a fixed one.

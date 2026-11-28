@@ -52,12 +52,15 @@
 # arms that fire BEFORE ownership is ever decided — `registry-unreadable` (rc 2, `ls-remote` failed),
 # `claim-unreadable` (rc 2), `clock-unreadable` (rc 2), `lease-unreadable` (rc 1) and
 # `claim-expired-unreclaimed` (rc 1) — and the hook refuses on ANY non-zero (`branch-claim-hook.sh`).
-# So the honest statement of the blast radius is: **a box whose claim registry is momentarily
-# unreadable (a DNS/network blip, a git/`gh` outage, a checkout whose remote is not literally named
-# `origin`) refuses EVERY push to EVERY non-trunk branch on that box until it clears** — where the old
-# three-prefix default refused three prefixes. Fail-closed is the intended polarity and stays; the cost
-# is stated here, in `docs/ops/dispatch-inventory.md` §3 and in the README, because a change shipped on
-# a sentence its own callee contradicts is the false-PASS class this repo keeps paying for.
+# So the honest statement of the blast radius is: **a box whose claim registry cannot be read refuses
+# EVERY push to EVERY non-trunk branch on that box** — where the old three-prefix default refused three
+# prefixes. Two of the three causes are TRANSIENT and clear on their own (a DNS/network blip, a
+# git/`gh` outage). The third is NOT (review P3): `claims.sh` hardcodes the remote name `origin`, so a
+# checkout whose remote is named otherwise refuses every such push PERMANENTLY — "until it clears" was
+# the wrong bound for it, and the remedy is a one-liner rather than a wait: `git remote rename <name>
+# origin`. Fail-closed is the intended polarity and stays; the cost is stated here, in
+# `docs/ops/dispatch-inventory.md` §3.1 and in the README, because a change shipped on a sentence its
+# own callee contradicts is the false-PASS class this repo keeps paying for.
 # ⛔ HOOKS ARE PER REPOSITORY, NOT PER WORKTREE (measured: `git rev-parse --git-path hooks` in a linked
 # worktree resolves the COMMON hooks dir; `git-worktree(1)` — "sharing everything except per-worktree
 # files such as HEAD, index"). So one `install-hook` arms every worktree of that repo on that box,
@@ -72,13 +75,15 @@
 # at — a branch nobody claimed still pushes freely (case 1: an unclaimed branch is never refused), so
 # covering the PR-branch prefixes costs nothing to a lane that does not claim, and refuses only a
 # STRAY push on top of a live owner.
-# ⛔ THE SCOPE IS NOT THE WHOLE OF THE FIXER'S TERRITORY, AND THIS COMMENT USED TO CLAIM IT WAS
-# (review P2, verified against `orch-loop.sh`'s own target filter). The fixer/merge loops also work on
-# `design/…`, `scope/…` and `…-tm` / `…-cap` heads. `fix-one.sh` acquires the claim for whatever branch
-# it was handed — the ACQUIRE is pattern-independent — so for those a claim exists that the GUARD does
-# not read. That direction is harmless (the claim still refuses a peer's `acquire`, and an unguarded
-# push is simply the status quo before this change); it is stated here rather than hidden, and the
-# prefixes are the ones whose stray push was measured, not a claim that they are all of them.
+# ⛔ AND THE SCOPE NOW *READS* THE FIXER'S WHOLE TERRITORY, WHICH IS THE POINT (review P2: this block
+# used to claim the opposite, and its old sentences were falsified by the default twenty lines above —
+# a change shipped on a comment its own callee contradicts is the false-PASS class this repo keeps
+# paying for). The fixer/merge loops also work on `design/…`, `scope/…` and `…-tm` / `…-cap` heads, and
+# `fix-one.sh` acquires the claim for whatever branch it was handed — the ACQUIRE is
+# pattern-independent. With the include-everything default (`*`, minus the trunk) those heads are IN
+# scope, so a peer's stray push onto one of them is REFUSED, not waved through (`branch-claim.test.sh`
+# case 14 pins `design/4260-scope-arm` and `scope/4260-scope-arm`). That is what makes the acquire being
+# pattern-independent correct rather than merely broad: the key and the guard cover the same set.
 set -u
 
 SELF_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -352,7 +357,8 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
   # Resolving from cwd here made the verifier answer about a different checkout than the one the
   # installer just wrote to. The argument form also keeps the ONE source of the not-a-work-tree verdict
   # (rc 2 below) for both callers, which is why the caller does not pre-check it.
-  local repo dir hook gate fault="" rc=0 tmpl _stale_gate _stale_a
+  local repo dir hook gate fault="" rc=0 tmpl _stale_gate _stale_a _tool _host
+  _host="${HOSTNAME:-$(hostname 2>/dev/null || uname -n 2>/dev/null || printf 'this-box')}"
   # ⛔ NO `bash` ON PATH IS CANNOT-VERIFY, NOT A SYNTAX FAULT (review round 1, finding 8 — the
   # documented rc vocabulary above already claimed this arm and the code did not have it). Without it
   # the `bash -n` arm below is "command not found", the `!` inverts that into a pass, and the box is
@@ -361,9 +367,19 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
   # answer, and rc 2 is the vocabulary's word for that.
   if ! command -v bash >/dev/null 2>&1; then
     printf 'HOOK-UNVERIFIED %s: no bash on PATH — cannot read or parse the hook, so this is no answer\n' \
-      "${HOSTNAME:-$(hostname 2>/dev/null || uname -n 2>/dev/null || printf 'this-box')}"
+      "$_host"
     return 2
   fi
+  # ⛔ AND THE SAME POLARITY FOR THE OTHER THREE PROGRAMS THE ARMS BELOW RUN (review P1, path (c)).
+  # `grep` decides FOREIGN/SYNTAX, `sed` resolves the baked gate path, `cmp` runs the generation test;
+  # with any of them absent each of those arms degrades into a FAULT or a PASS it did not measure. The
+  # programs are asked for by name so the verdict names what is missing rather than blaming the hook.
+  for _tool in grep sed cmp; do
+    command -v "$_tool" >/dev/null 2>&1 && continue
+    printf 'HOOK-UNVERIFIED %s: no %s on PATH — cannot read or compare the hook, so this is no answer\n' \
+      "$_host" "$_tool"
+    return 2
+  done
   if [ -n "${1:-}" ]; then
     repo="$( cd "$1" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null )" || repo=""
   else
@@ -407,27 +423,49 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
   # chained hook validated nothing) is byte-different and gets named. The transform is NOT limited to the
   # `bc=` line: `@BC@` also appears in the template's own comment, and the installer rewrites that too
   # (measured — comparing only the `bc=` line flags every CORRECT install). `|`, `&` and `\` are escaped
-  # into the replacement so a path containing one cannot make a correct hook read as stale. If the
-  # comparison cannot be run (no template beside this script, no mktemp, an unreadable file) the arm is
-  # SKIPPED rather than failed: a check that cannot answer must not manufacture a fault, which would
-  # refuse a correct install.
-  if [ -z "$fault" ] && [ -r "$SELF_DIR/branch-claim-hook.sh" ]; then
+  # into the replacement so a path containing one cannot make a correct hook read as stale.
+  # ⛔ AND A COMPARISON THAT COULD NOT RUN IS CANNOT-VERIFY, NEVER `HOOK-OK` (review P1, MEASURED FROM
+  # THE SOURCE). This block used to SKIP itself on three paths — no readable template beside the
+  # verifier (exactly the partial-`$O` this PR's own `install.sh` change exists to detect), `mktemp`
+  # failing (a disk-full box: the state `cloud-cell-doctor` exists to manage), and `sed` failing to
+  # render the template — and every one of them fell through to `HOOK-OK` + rc 0, because `fault` is
+  # the ONLY channel that can produce a non-OK verdict. The old comment justified that as "a check that
+  # cannot answer must not manufacture a fault", which is an argument for not saying FAULT — not for
+  # saying OK. Those are different answers and the vocabulary above already has the third one (rc 2,
+  # "never a pass, because an instrument that cannot answer must not read clean"), which is what these
+  # arms now return. The consequence was not theoretical: `cloud-cell-doctor.sh` maps rc 0 to the pass
+  # record line `branch-claim hook armed in $REPO`, and `cmd_install_hook` treats rc 0 as "the install
+  # verified" — so a disk-full cell, precisely the one whose hook may be a pre-#4260 generation, read
+  # `armed`.
+  if [ -z "$fault" ]; then
     tmpl="$SELF_DIR/branch-claim-hook.sh"
+    if [ ! -r "$tmpl" ]; then
+      printf 'HOOK-UNVERIFIED %s: no readable hook template at %s — the installed hook was never compared against this tree, so "is it the current generation?" is unanswered\n' \
+        "$_host" "$tmpl"
+      return 2
+    fi
     _stale_gate="$(printf '%s' "$gate" | sed 's/[\\|&]/\\&/g' 2>/dev/null)"
     _stale_a="$(mktemp "${TMPDIR:-/tmp}/branch-claim-stale.XXXXXX" 2>/dev/null)" || _stale_a=""
-    if [ -n "$_stale_a" ]; then
-      if sed "s|@BC@|$_stale_gate|g" "$tmpl" > "$_stale_a" 2>/dev/null \
-         && ! cmp -s "$hook" "$_stale_a"; then
-        fault="HOOK-STALE ($hook is not what $tmpl installs — an older generation of the hook, whose stdin replay may be missing entirely, so it can validate NO ref while it looks installed; reinstall: bash $SELF_DIR/branch-claim.sh install-hook)"
-      fi
-      rm -f "$_stale_a"
+    if [ -z "$_stale_a" ]; then
+      printf 'HOOK-UNVERIFIED %s: cannot create a temp file under %s — the generation compare could not run\n' \
+        "$_host" "${TMPDIR:-/tmp}"
+      return 2
     fi
+    if ! sed "s|@BC@|$_stale_gate|g" "$tmpl" > "$_stale_a" 2>/dev/null; then
+      rm -f "$_stale_a"
+      printf 'HOOK-UNVERIFIED %s: cannot render %s — the generation compare could not run\n' \
+        "$_host" "$tmpl"
+      return 2
+    fi
+    cmp -s "$hook" "$_stale_a" \
+      || fault="HOOK-STALE ($hook is not what $tmpl installs — an older generation of the hook, whose stdin replay may be missing entirely, so it can validate NO ref while it looks installed; reinstall: bash $SELF_DIR/branch-claim.sh install-hook)"
+    rm -f "$_stale_a"
   fi
   if [ -z "$fault" ]; then
     printf 'HOOK-OK %s gate=%s\n' "$hook" "$gate"
     return 0
   fi
-  printf 'HOOK-FAIL %s %s\n' "${HOSTNAME:-$(hostname 2>/dev/null || uname -n 2>/dev/null || printf 'this-box')}" "$fault"
+  printf 'HOOK-FAIL %s %s\n' "$_host" "$fault"
   printf 'branch-claim: hook check FAILED — %s\n' "$fault" >&2
   return 1
 }

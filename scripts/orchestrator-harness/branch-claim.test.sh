@@ -920,6 +920,67 @@ else
   esac
 fi
 
+# ── 17. A COMPARISON THAT COULD NOT RUN IS CANNOT-VERIFY (agent-infra#4262 review P1)
+echo "== 17. an unrun generation compare is rc 2 HOOK-UNVERIFIED, never a green"
+# ⛔ THE DEFECT: the generation block used to SKIP itself when it could not run — no template beside the
+# verifier, or no `mktemp` — and `fault` was the only non-OK channel, so every skip fell through to
+# `HOOK-OK` + rc 0. A partial `$O` (the state `install.sh`'s own drift list exists to detect) and a
+# disk-full box (the state `cloud-cell-doctor` exists to manage) therefore read `armed`, and rc 0 is also
+# what `cmd_install_hook` takes as "the install verified". Each arm below is paired with the SAME fixture
+# made healthy by changing only the one input it names, so the abstention is attributable to that input.
+git clone -q "$T/origin.git" "$T/unv" 2>/dev/null || bad "17) fixture: cannot clone unv"
+( cd "$T/unv" && CLAIM_REPO="$T/unv" "$BC" install-hook >/dev/null 2>&1 ) || bad "17) fixture: install-hook in unv"
+_u17c="$( ( cd "$T/unv" && "$BC" check-hook 2>/dev/null ) )"; _r17c=$?
+case "$_r17c" in 0) ok "17) control: the armed checkout verifies HOOK-OK from this tree" ;; *) bad "17) control rc=$_r17c (want 0): $_u17c" ;; esac
+# (a) a PARTIAL tree: the gate and claims.sh, with NO hook template beside them.
+mkdir -p "$T/partial17"
+cp "$BC" "$SELFDIR/claims.sh" "$T/partial17/"
+_u17a="$( ( cd "$T/unv" && bash "$T/partial17/branch-claim.sh" check-hook 2>/dev/null ) )"; _r17a=$?
+case "$_r17a" in
+  2) ok "17) a partial tree WITHOUT the hook template is CANNOT-VERIFY (rc 2), not HOOK-OK" ;;
+  *) bad "17) partial-tree rc=$_r17a (want 2) — a skipped compare read as a pass: $_u17a" ;;
+esac
+case "$_u17a" in
+  HOOK-UNVERIFIED*template*) ok "17) …and it NAMES the template it could not read (nobody is sent to reinstall a correct hook)" ;;
+  *) bad "17) the partial-tree verdict names no template: $_u17a" ;;
+esac
+cp "$SELFDIR/branch-claim-hook.sh" "$T/partial17/branch-claim-hook.sh"
+_u17a2="$( ( cd "$T/unv" && bash "$T/partial17/branch-claim.sh" check-hook 2>/dev/null ) )"; _r17a2=$?
+case "$_r17a2" in
+  0) ok "17) …and the SAME partial tree goes green once the template is beside it (the absence produced the abstention, not the fixture)" ;;
+  *) bad "17) partial-tree+template rc=$_r17a2 (want 0): $_u17a2" ;;
+esac
+# (b) a box whose TMPDIR cannot be written — a disk under pressure cannot mint the compare file.
+_u17b="$( ( cd "$T/unv" && TMPDIR="$T/nonexistent-17" "$BC" check-hook 2>/dev/null ) )"; _r17b=$?
+case "$_r17b" in
+  2) ok "17) an unwritable TMPDIR is CANNOT-VERIFY (rc 2) — a disk-full box must not read 'armed'" ;;
+  *) bad "17) bad-TMPDIR rc=$_r17b (want 2) — the skipped compare read as a pass: $_u17b" ;;
+esac
+case "$_u17b" in
+  HOOK-UNVERIFIED*temp*) ok "17) …naming the temp file it could not create" ;;
+  *) bad "17) the bad-TMPDIR verdict names no temp file: $_u17b" ;;
+esac
+_u17b2="$( ( cd "$T/unv" && TMPDIR="$T" "$BC" check-hook 2>/dev/null ) )"; _r17b2=$?
+case "$_r17b2" in
+  0) ok "17) …and the SAME checkout goes green with a writable TMPDIR (so the abstention is the compare, not the hook)" ;;
+  *) bad "17) good-TMPDIR rc=$_r17b2 (want 0): $_u17b2" ;;
+esac
+# (c) a program the arms RUN being absent is the same answer, not a manufactured fault.
+mkdir -p "$T/minbin17"
+for _t in git dirname grep sed mktemp head hostname uname cat rm chmod awk bash; do
+  _p="$(command -v "$_t" 2>/dev/null)" && [ -n "$_p" ] && ln -sf "$_p" "$T/minbin17/$_t"
+done
+[ -e "$T/minbin17/cmp" ] && bad "17) fixture: minbin17 carries cmp, so the arm below would prove nothing"
+_u17d="$( ( cd "$T/unv" && env PATH="$T/minbin17" bash "$BC" check-hook 2>/dev/null ) )"; _r17d=$?
+case "$_r17d" in
+  2) ok "17) with no cmp on PATH the answer is CANNOT-VERIFY (rc 2), not a fault it cannot measure" ;;
+  *) bad "17) no-cmp rc=$_r17d (want 2): $_u17d" ;;
+esac
+case "$_u17d" in
+  HOOK-UNVERIFIED*"no cmp"*) ok "17) …naming cmp as the missing program" ;;
+  *) bad "17) the no-cmp verdict names no program: $_u17d" ;;
+esac
+
 echo
 printf 'branch-claim.test.sh: %d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1
