@@ -66,8 +66,15 @@ RECORD_DEFAULT="${HOME:-/tmp}/.pi/agent/state/disk-reaper.deployed"
 # later, which left the class running through `find_delegate`'s `$HOME` farm fallback on the cadence that
 # actually fires hourly. `disk-reaper.test.sh` T67 now asserts the pin SET is equal to the delegates the
 # pass resolves, in every artifact, so the next class cannot land pinned in only one of them.)
+# ⛔ `reap-landed-worktrees.sh` IS THE SAME CLASS AGAIN (#4194/#4205, measured at T67): it is the THIRD
+# arm of `class=worktree` and it holds a `git worktree remove` rule of its own, but it was in NEITHER
+# scheduled artifact's pin set and not in this census either — so the deployment gate would certify
+# `deployed ok` over a directory that has no copy of it at all, while the arm failed closed (exit 3)
+# every pass. "The units pin a delegate" and "this checker hashes a delegate" are the same invariant;
+# T67 holds the artifacts to it, this list is the checker's half.
 FILES="disk-reaper.sh disk-reaper-run.sh pi-cache-reap.sh reap-lane-venvs.sh pi-reap-worktrees.sh
 reap-abandoned-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh reap-runner-cache.sh
+reap-landed-worktrees.sh
 lib/bounded.sh lib/cell-home.sh lib/live-paths.sh"
 
 usage() {

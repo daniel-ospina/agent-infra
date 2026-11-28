@@ -234,12 +234,35 @@ OFFSET_FILE="$STATEDIR/reap-landed-worktrees.offset"
 sweep_repo() { # <repo-path>
     local repo="$1" canon main_sha censusdir census c path br head12 ahead anc dirty_n
     local examined=0 eligible=0 removed=0 failed=0 skipped=0 deferred=0 deadline now
-    local CANDS="" n_cands=0 off=0 i=0 new_off=0
+    # ⛔ `CANDS` IS DECLARED AS AN ARRAY, NOT AS `""` (measured at the #4258 fix). Under `set -u`,
+    # `${#CANDS[@]}` on a SCALAR that was only ever assigned the empty string is `CANDS: unbound
+    # variable` — bash 5.2 aborts the whole pass — so a repo whose `.worktrees` exists but holds no
+    # LINKED worktree (i.e. a repo this pass has just finished reaping, or one with only plain
+    # directories under it) crashed the arm instead of reporting "nothing to do". The empty-array
+    # declaration makes the zero case a measured 0. `reap-landed-worktrees.test.sh` F2 now pins it.
+    local CANDS=() n_cands=0 off=0 i=0 new_off=0
     local kept_ahead=0 kept_dirty=0 kept_held=0 kept_detached=0 kept_unprovable=0
     local self_pwd now_sha now_dirty why
 
     canon="$(cd "$repo" 2>/dev/null && pwd -P)" || { note "$SCRIPT_NAME: repo '$repo' is not a directory — skipped"; RC=3; return 1; }
-    [ -d "$canon/.worktrees" ] || { emit "reading repo=$canon worktrees=none (no .worktrees directory)"; return 0; }
+    # ⛔ A REPO WITH NO `.worktrees` IS *SWEPT*, NOT UNSWEEPABLE. The early return below answers the
+    # question completely — there is nothing in this repo to decide — and the documented verdict for
+    # "nothing qualified" is exit 0, not a refusal. Counting it as unswept made the tail guard report
+    # `SKIP reason=no-sweepable-repo` (exit 3) whenever EVERY configured repo happened to have no
+    # `.worktrees` directory, which is a healthy box with a young checkout: MEASURED as 3 of the 16 red
+    # assertions in `disk-reaper.test.sh`'s chronic 756/772 on main (T14, T41c, T61 — every fixture
+    # `mk_repo` builds has no `.worktrees`), where the entry point folded this 3 into
+    # `class=worktree verdict=fail-closed` on passes that had nothing to fail at. The guard still exists
+    # for the case it was written for: a repo that cannot be SWEPT at all (not a directory, or a
+    # fail-closed arm below).
+    # ⛔ `emit`, NOT `say` — this branch also carries the #2910 rename (the `say` helper is /usr/bin/say
+    # on macOS, i.e. TTS on the speaker; `tests/no-tts/run.sh` forbids the name). Resolved by hand at the
+    # consolidation merge, not by picking a side of the conflict.
+    if [ ! -d "$canon/.worktrees" ]; then
+        emit "reading repo=$canon worktrees=none (no .worktrees directory — nothing to reap)"
+        REPO_N=$((REPO_N + 1))
+        return 0
+    fi
 
     # ⛔ THE MAIN REF IS THE PROOF. If it cannot be resolved, NOTHING in this repo can be shown to have
     # landed, so the pass refuses the repo instead of degrading to a per-row guess.
