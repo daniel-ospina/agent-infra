@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1795893158,
+  "host": "cmux",
+  "issue": 8694,
+  "kind": "lane",
+  "lane_id": "cmux.klane-8694-1795893158-p4182427-4ab39bca",
+  "lease_until": 1795929758,
+  "pid": 4182427,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1795893158,
+  "state": "RUNNING",
+  "tag": "8694",
+  "worktree": "/home/cmux/tortoise/.worktrees/tm-8694"
+}
