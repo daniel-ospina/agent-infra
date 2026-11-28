@@ -183,7 +183,8 @@ usage: branch-claim.sh <command> [args]
                            gate path resolves, it parses, AND both the hook and its baked gate are THIS
                            tree's bytes (a present hook from an older generation is a named fault, not
                            a pass). rc 0 = OK, 1 = a named fault, 2 = cannot
-                           verify. Prints one verdict line (`HOOK-OK ...` / `HOOK-FAIL ...`), so a clock
+                           verify (the compare itself could not run). Prints one verdict line
+                           (`HOOK-OK ...` / `HOOK-FAIL ...` / `HOOK-UNVERIFIED ...`), so a clock
                            can run it on every box and a reader can tell WHICH box fails and why
   hook-ref <ref>           (hook helper) guard the branch named by a full refs/heads/... ref
 
@@ -325,8 +326,9 @@ cmd_install_hook() {
 # anybody can check later, while "HOOK-OK" / "HOOK-FAIL <fault>" is. The verdict is ONE line on
 # stdout, the fault is NAMED (never a bare rc), and the rc vocabulary matches every other instrument in
 # this tree: 0 = OK, 1 = a fault I can name, 2 = CANNOT VERIFY (not in a work tree, hooks dir
-# unresolvable, `bash` absent) — never a pass, because an instrument that cannot answer must not read
-# clean.
+# unresolvable, `bash`/`grep`/`sed`/`cmp` absent, no readable hook template beside this script, no
+# writable temp dir for the generation compare) — never a pass, because an instrument that cannot
+# answer must not read clean.
 # ⛔ THE GATE PATH IS CHECKED FOR EXISTENCE *AND* EXECUTABILITY, because the hook is installed by
 # SUBSTITUTING an absolute path into a template (`install-hook`). A cell whose harness moved, or whose
 # worktree was reaped, then holds a hook that names a path nothing lives at — and the hook's own
