@@ -3167,6 +3167,66 @@ await test("T10e: valid-JSON-wrong-SHAPE tokens (null/[]/scalar/{}) → NAMED co
   }
 });
 
+// ── THE INTERPRETER T11 NEEDS, RESOLVED INSTEAD OF ASSUMED (#4258) ───────────
+// T11 execs the REAL vendored checker through `scripts/parallel_work_check.sh`,
+// whose `PYTHON_BIN` seam (parallel_work_check.sh:49) selects the interpreter —
+// so this suite needs a real python that can run a real stdlib-only script. What
+// it must NOT do is assume a VERSIONED BINARY NAME is on PATH: not EVERY job that
+// runs this suite guarantees one — `extension-tests / unit-test` does not (the
+// `verify` job in ci.yml does; see below). `extension-tests / unit-test` is `node-ci.yml`'s Node
+// job — its whole input surface is node-version / working-directory / test-glob /
+// test-command / script-validate / skill-lint (node-ci.yml:66-88) and it installs
+// NO python — so on the runner `python3.12` is not a command there and the
+// wrapper's `setsid "$PYTHON_BIN"` exits 127 (`C1: UNKNOWN
+// check-timeout-or-error rc=127`, measured on run 46041617479 — `extension-tests /
+// unit-test`, which reported `Image: ubuntu-26.04`, Image Release
+// ubuntu26/20261122.9). That is NOT the 24.04 image this suite was written against,
+// and NOT reproducible on a 24.04 dev box, where /usr/bin/python3.12 IS present;
+// it is reproducible anywhere by pointing PYTHON_BIN at a nonexistent name. The
+// PR lane hid it: ci.yml's `verify` job installs 3.12 itself (ci.yml:567-570)
+// before running this same suite (ci.yml:911).
+//
+// This is the SHIPPED shape, not a new invention: `scripts/lib/cmux-dispatch-path.sh`
+// (`cmux_dispatch_python_resolve`, :159-174, one file over, same defect already
+// diagnosed there at :132-138 — "the shipped fallback was
+// /Users/…/.local/bin/python3.12 — a Mac-only literal that missed even the Linux
+// box this was fixed on") resolves an ORDERED LADDER and refuses with the list it
+// tried. Two departures, both STRICTER:
+//   * EVERY candidate is version-MEASURED. The shipped helper takes a versioned
+//     name at its word to save a subprocess; a test can afford the probe, and a
+//     name is not a licence for a 3.9 (cmux-dispatch-path.sh:136-139,
+//     test_cmux_dispatch_path.py:361-364).
+//   * No candidate → this suite FAILS and names what it tried. The sibling
+//     ladders SKIP (test-verdict.mjs:162-166, gate-policy.test.sh:1054-1077); a
+//     skip is the one outcome that would turn a missing interpreter into a green.
+// The floor is 3.12: the repo's ONE canonical interpreter (ci.yml:513-515), and
+// the interpreter the T11 comment originally pinned by name.
+const CHECKER_PY_FLOOR: readonly [number, number] = [3, 12];
+function resolveCheckerPython(): { bin: string; version: string } {
+  const tried: string[] = [];
+  const versionOf = (bin: string): string => {
+    try {
+      return execFileSync(bin, ["-c", "import sys;print('%d.%d.%d'%sys.version_info[:3])"], {
+        encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 15_000,
+      }).trim();
+    } catch { return ""; }   // absent, not executable, or not a python — all the same next-candidate
+  };
+  for (const cand of ["python3.12", "python3.13", "python3"]) {
+    const v = versionOf(cand);
+    if (!v) { tried.push(`${cand}(absent-or-unusable)`); continue; }
+    tried.push(`${cand}(${v})`);
+    const [maj, min] = v.split(".").map(Number);
+    if (maj > CHECKER_PY_FLOOR[0] || (maj === CHECKER_PY_FLOOR[0] && min >= CHECKER_PY_FLOOR[1])) {
+      return { bin: cand, version: v };
+    }
+  }
+  throw new Error(
+    `no python >= ${CHECKER_PY_FLOOR.join(".")} on PATH to run the vendored checker — this suite does NOT ` +
+    `skip that check, because a skipped interpreter reads as a pass. Tried: ${tried.join(", ")}. ` +
+    `Install one (the repo's canonical interpreter is 3.12) and re-run; an interpreter older than the ` +
+    `floor is NOT used, because the wrapper would then fail inside the exec instead of here.`);
+}
+
 // T11 — JOINT cross-language test: exec the REAL vendored checker (no-board env
 // + temp token file) → feed its ACTUAL token to the REAL checkpointTokenOk →
 // ok + the no-board-skip audit path; repo-mismatch variant → named BLOCK; and
@@ -3177,13 +3237,18 @@ await test("T11: JOINT checker→enforcer — real vendored checker token advanc
   const { seed, originUrl } = makeNoBoardRepo(d);
   const tokenPath = join(d, "token.json");
   const sh = join(REPO_ROOT, "scripts", "parallel_work_check.sh");
-  // no-board exec env: clear ALL 14 signal names + symbol/search overrides;
-  // PYTHON_BIN=python3.12 is CRITICAL — the wrapper defaults to `python3`
-  // (system 3.9.6) which cannot run the checker's type-hinted code.
+  // no-board exec env: clear ALL 14 signal names + symbol/search overrides.
+  // PYTHON_BIN is the wrapper's own documented seam and it is the ONLY thing that
+  // decides the interpreter: set it to what this box actually HAS (see
+  // resolveCheckerPython above — resolved, never assumed, and a hard failure when
+  // nothing usable exists). A `python3` that predates the checker is refused by
+  // the version measurement rather than left to fail deep inside the exec.
+  const checkerPy = resolveCheckerPython();
+  console.log(`  · T11 interpreter: ${checkerPy.bin} (${checkerPy.version}) — resolved via PYTHON_BIN`);
   const execEnv: Record<string, string> = { ...(process.env as Record<string, string>) };
   for (const name of NOBOARD_SIGNAL_NAMES) delete execEnv[name];
   for (const name of ["PARALLEL_CHECK_SYMBOL", "GH_TOKEN", "GH_API_BASE", "GH_REPOSITORY", "PARALLEL_CHECK_REPO_SLUG"]) delete execEnv[name];
-  execEnv.PYTHON_BIN = "python3.12";
+  execEnv.PYTHON_BIN = checkerPy.bin;
   execEnv.PARALLEL_CHECK_TOKEN_FILE = tokenPath;
   execEnv.PARALLEL_CHECK_REPO = seed; // ops-target chain: --repo → PARALLEL_CHECK_REPO → cwd
   execEnv.CHECKOUT_GUARD_SWARM_ROOT = REPO_ROOT; // a real-ish repo for the guard's foreign-checkout policy
