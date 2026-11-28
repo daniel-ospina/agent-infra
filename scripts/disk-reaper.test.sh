@@ -202,14 +202,32 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 REAL_GIT="$(command -v git)"
 
 # ── fixtures ────────────────────────────────────────────────────────────────────────────────────
-mk_repo() { # mk_repo <name> -> a repo with one commit and NO GitHub remote
+mk_repo() { # mk_repo <name> -> a repo with one commit, a LOCAL origin/main, and NO GitHub remote
     local r="$T/$1"
     mkdir -p "$r"
     "$REAL_GIT" -C "$r" init -q -b main >/dev/null 2>&1 || "$REAL_GIT" -C "$r" init -q
     printf 'base\n' >"$r/f.txt"
     "$REAL_GIT" -C "$r" add f.txt
     "$REAL_GIT" -C "$r" commit -qm init
+    # ⛔ A RESOLVABLE `origin/main` IS PART OF THE FIXTURE (#4194/#4205). `class=worktree` has a THIRD
+    # arm — `reap-landed-worktrees.sh` — and its documented predicate is taken against a MAIN REF: with
+    # `origin/main` unresolvable it FAILS CLOSED (exit 3, `SKIP reason=main-unresolved`, "nothing in
+    # this repo was reaped"), which the entry point folds into `class=worktree verdict=fail-closed`.
+    # MEASURED on main as 7 of the 16 red assertions in this suite (T1/T2/T3/T55): the pass could never
+    # do the work the arms expect because every fixture was a repo the reaper could never reap. So the
+    # fixture now carries the proof ref, in the shape the owner's OWN suite uses — a LOCAL ref, no
+    # remote, no network (`reap-landed-worktrees.test.sh`: "origin/main: the proof ref. No network, no
+    # remote — the ancestry question is local"). Nothing below is relaxed: every expected value stands.
+    "$REAL_GIT" -C "$r" update-ref refs/remotes/origin/main refs/heads/main
     printf '%s\n' "$r"
+}
+
+sync_origin_main() { # sync_origin_main <repo> — what a `git fetch` does after main advances
+    # Fixtures that MERGE a branch into `main` must advance the tracking ref too, or the row stops being
+    # provably merged (T3's whole subject, and T55's control): a real checkout that pulled a merged PR
+    # has `origin/main` AT the merge. T3 deliberately breaks that later with its own `update-ref`, which
+    # is why this helper only ever mirrors `refs/heads/main`.
+    "$REAL_GIT" -C "$1" update-ref refs/remotes/origin/main refs/heads/main
 }
 
 mk_wt() { # mk_wt <repo> <name> <branch> -> linked worktree path (as git records it)
@@ -357,6 +375,7 @@ REPO="$(mk_repo t3)"
 WT_M="$(mk_wt "$REPO" merged feat/t3-merged)"
 commit_in "$WT_M" "$RECENT_DATE" merged
 "$REAL_GIT" -C "$REPO" merge -q --no-edit feat/t3-merged            # the PR is MERGED
+sync_origin_main "$REPO"                                              # …and the checkout has fetched it
 OUT="$(run_reaper --dry-run --repo "$REPO" --aged-days 7 2>&1)"
 assert_contains "$OUT" "refs=merged" "T3 the fixture really is merged (the assertion is not vacuous)"
 assert_contains "$OUT" "remove   $WT_M" "T3 a MERGED, clean, holder-free checkout is SELECTED"
@@ -2714,11 +2733,18 @@ REPO_GOOD="$(mk_repo t55-good)"
 WT_GOOD="$(mk_wt "$REPO_GOOD" merged feat/t55-good-merged)"
 commit_in "$WT_GOOD" "$RECENT_DATE" good
 "$REAL_GIT" -C "$REPO_GOOD" merge -q --no-edit feat/t55-good-merged
+sync_origin_main "$REPO_GOOD"
 "$REAL_GIT" -C "$REPO_GOOD" remote add origin https://github.com/daniel-ospina/t55-good.git
 REPO_BAD="$(mk_repo t55-bad)"
-WT_BAD="$(mk_wt "$REPO_BAD" merged feat/t55-bad-merged)"
+WT_BAD="$(mk_wt "$REPO_BAD" ahead feat/t55-bad-ahead)"
 commit_in "$WT_BAD" "$RECENT_DATE" bad
-"$REAL_GIT" -C "$REPO_BAD" merge -q --no-edit feat/t55-bad-merged
+# ⛔ THIS TREE IS DELIBERATELY **NOT** MERGED (#4194/#4205). `class=worktree`'s LANDED arm removes a
+# tree whose HEAD is already on main WITHOUT consulting the PR surface — that is the whole reason it
+# exists — so a merged tree in the gh-unverifiable repo would now be reaped by it, and the assertion
+# below ("the unverifiable repo's checkout was NOT touched") would be measuring the third arm instead of
+# the PR-state gate this case is about. The tree therefore carries ONE COMMIT AHEAD of main: unprovable
+# as landed, so its removal NEEDS the read that cannot be answered — which is the property under test.
+# `$RECENT_DATE` keeps it inside the 7-day floor, so nothing but the skip could have removed it.
 "$REAL_GIT" -C "$REPO_BAD" remote add origin https://github.com/daniel-ospina/t55-bad.git
 # Control: the fixture's worktree really is a candidate, so the assertions below are about the skip
 # and not about an empty pass.
@@ -2754,9 +2780,11 @@ mkdir -p "$T/t55c with space"
 cp -R "$REPO_SP/." "$T/t55c with space/"
 REPO_SP="$T/t55c with space"
 "$REAL_GIT" -C "$REPO_SP" remote add origin https://github.com/daniel-ospina/t55-bad.git
-WT_SP="$(mk_wt "$REPO_SP" merged feat/t55c-merged)"
+WT_SP="$(mk_wt "$REPO_SP" ahead feat/t55c-ahead)"
 commit_in "$WT_SP" "$RECENT_DATE" sp
-"$REAL_GIT" -C "$REPO_SP" merge -q --no-edit feat/t55c-merged
+# NOT merged, for the same reason as REPO_BAD above: a provably-landed tree is reaped by the landed arm
+# regardless of the PR surface, and this case is about the PR surface's skip. One commit ahead keeps the
+# tree a row only the (unanswerable) PR read could remove.
 # and a single genuinely unverifiable repo still REFUSES to delete — the gate is never optional
 ENVNAME=t55b
 OUT="$(GH_BIN="$T/t55/bin/gh" run_reaper --apply --repo "$REPO_BAD" --aged-days 7 --only worktree 2>&1)"; RC=$?
