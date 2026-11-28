@@ -36,7 +36,112 @@ LANE="$HERE/lane.sh"
 [ -r "$LANE" ] || { echo "FATAL: lane.sh not found beside this test ($LANE)" >&2; exit 2; }
 REAL_GIT="$(command -v git)" || { echo "FATAL: git is required" >&2; exit 2; }
 T="$(mktemp -d "${TMPDIR:-/tmp}/lane-outcome-test.XXXXXX")" || { echo "FATAL: no temp dir" >&2; exit 2; }
-trap 'rm -rf "$T"' EXIT
+
+# ⛔ THE SUITE REAPS WHAT IT SPAWNED — KILLING ITSELF IS NOT KILLING ITS CHILDREN (agent-infra#4258).
+# Every arm drives the SHIPPED `lane.sh`, which forks real processes of its own: the agent stub, a
+# `lane-bound.sh watch --pid … --wall 36000 …` watcher per run (10 h), and a registry beat loop. The
+# suite's ENTIRE cleanup was `rm -rf "$T"`, so any exit that is not the last line of this file — the
+# shard bound (`scripts/run-bash-shards.sh`, `SHARD_BOUND`), an operator's Ctrl-C, a `timeout` — left
+# those children RUNNING with the fixture's tmpdir deleted under them. MEASURED 2026-11-28 on this box:
+# `kill -TERM <suite>` mid-arm left `bash …/lane.sh 3331 feat/3331-tm …` alive at ppid=1, still driving
+# its agent into a directory that no longer existed.
+# ⛔ AND ONLY ITS OWN. A blanket `pkill -f lane.sh` is not an option: this box runs several agent
+# sessions at once (measured the same minute: `aimainred-3`, `aimainred-6`, `rev4258-c3` all held live
+# lanes), so the match is three things this suite can prove are its own — the PIDS it started, their
+# descendants (walked through the ppid graph), and any process whose COMMAND LINE or ENVIRONMENT names
+# this suite's own `$T` (`--log $T/…`, `--artifact log:$T/…`, `HOME=$T/…/home`). Nothing else is touched.
+SUITE_KIDS=""            # the pids THIS suite backgrounded (drive/drivef/drive_bg), oldest first
+_track_kid() { SUITE_KIDS="$SUITE_KIDS${SUITE_KIDS:+ }$1"; }
+# ⛔ `drive`/`drivef` TRACK THEIR PID IN THEIR OWN VARIABLE AND NEVER TOUCH `LANE_PID`. `LANE_PID` is the
+# arm's handle on the lane `drive_bg` BACKGROUNDED: arm 2i starts one lane, drives a SECOND dispatch while
+# the first is still alive, and then TERMs the first. A `drive` that wrote `LANE_PID` re-pointed the kill
+# at the already-reaped second lane — measured on the first cut of this change: 2l/2m/2m2 red because the
+# kill never reached the older run. (The pid is still tracked for the reaper, which is all drive needs.)
+
+# _suite_stragglers — the pids this suite spawned that are still alive. ONE `ps` snapshot, so no
+# scanner of ours can appear in its own answer; `FIXDIR` travels in the ENVIRONMENT rather than in awk's
+# argv for the same reason (an `awk -v dir=$T` would name $T and match itself).
+# ⛔ AND THE ARGV WALK IS NOT ENOUGH — THE BEAT LOOP IS REPARENTED AT THE MOMENT ITS LANE IS SIGNALLED.
+# `lane_registry_beat` runs as `( while kill -0 …; do sleep "$every"; … done ) &` inside the lane, so when
+# `lane_terminate` exits, that subshell is REPARENTED TO INIT: the ppid walk from the tracked pid no longer
+# reaches it, and its ARGV is the lane's (`bash …/lane.sh 3331 feat/3331-tm …`) — the exact shape a REAL
+# fleet lane has, which this must never touch. Its ENVIRONMENT, however, is provably the fixture's
+# (`HOME=$T/…/home`, `O=$T/…/o`, `DISK_GATE_PATH=$T/…`), so that is the identity used. MEASURED
+# 2026-11-28 on the first cut of this reaper: a full suite left four such subshells at ppid=1, each with a
+# `sleep 60` child, and they died only when their interval expired.
+_suite_stragglers() {
+  local snap pids
+  snap="$(ps -A -ww -o pid=,ppid=,command= 2>/dev/null)" || snap=""
+  pids=""
+  if [ -n "$snap" ]; then
+    pids="$(printf '%s\n' "$snap" | FIXDIR="$T/" awk -v roots="${SUITE_KIDS:-0}" -v me="$$" -v up="${PPID:-0}" '
+      { ppid[$1] = $2; full[$1] = $0 }
+      END {
+        n = split(roots, r, " ")
+        for (i = 1; i <= n; i++) if (r[i] in full) { hit[r[i]] = 1; q[++tail] = r[i] }
+        for (h = 1; h <= tail; h++) {
+          x = q[h]
+          for (p in ppid) if (ppid[p] == x && !(p in hit)) { hit[p] = 1; q[++tail] = p }
+        }
+        for (p in full) if (index(full[p], ENVIRON["FIXDIR"]) > 0 && !(p in hit)) hit[p] = 1
+        for (p in hit) if (p != me && p != up) print p
+      }')"
+  fi
+  # ⛔ THE ENVIRONMENT IS THE IDENTITY, AND `ps` SHOWS IT ON BOTH PLATFORMS — under a different flag:
+  # procps (`eww`) on Linux, BSD/macOS (`-E`). ⛔ NOT procfs: macOS has none, and
+  # `scripts/check-portability-traps.sh` refuses a `/proc/<pid>/…` read in a shipped script (it caught the
+  # first cut of this block). A `ps` line is not truncated here because `-ww` is always passed.
+  local envps
+  case "$(uname -s 2>/dev/null)" in
+    Darwin) envps="$(ps -A -E -ww -o pid=,command= 2>/dev/null)" ;;
+    *)      envps="$(ps -A eww -o pid=,command= 2>/dev/null)" ;;
+  esac
+  pids="$pids
+$(printf '%s\n' "$envps" | FIXDIR="$T/" awk 'index($0, ENVIRON["FIXDIR"]) > 0 { print $1 }')"
+  # ⛔ A ZOMBIE IS NOT A SURVIVOR: it holds no descriptors, cannot be signalled and vanishes when it is
+  # reaped (or when this suite exits), so counting it would make the reaper report a KILL it did not
+  # perform on a process that has already ended — measured on the first cut: two `Z` pids printed
+  # `KILLed` with an EMPTY command line, which is exactly what a reaped-away corpse looks like.
+  printf '%s\n' $pids | sort -un | while read -r p; do
+    case "$(ps -o stat= -p "$p" 2>/dev/null)" in ''|Z*) continue ;; esac
+    printf '%s\n' "$p"
+  done
+}
+
+# suite_reap — TERM, a BOUNDED grace, then KILL. The bound is the point: a process that ignores TERM
+# must not be able to hold this suite's exit, which is the failure mode the reaper exists to remove.
+suite_reap() {
+  local pids p i=0
+  pids="$(_suite_stragglers)"
+  [ -n "$pids" ] || return 0
+  for p in $pids; do kill -TERM "$p" 2>/dev/null || true; done
+  while [ "$i" -lt 25 ]; do
+    sleep 0.2; i=$((i + 1))
+    pids="$(_suite_stragglers)"
+    [ -n "$pids" ] || return 0
+  done
+  printf '  ↳ reaper: %s spawned process(es) ignored TERM for 5s — KILLed\n' "$(printf '%s\n' $pids | wc -l | tr -d ' ')"
+  for p in $pids; do
+    printf '  ↳ reaper:   %s %s\n' "$p" "$(ps -o command= -p "$p" 2>/dev/null | cut -c1-120)"
+    kill -KILL "$p" 2>/dev/null || true
+  done
+  return 0
+}
+
+# ⛔ REAP BEFORE REMOVING THE TMPDIR, and on every way this file can end — the EXIT path for a normal
+# finish (a leftover is still possible: an arm's stub outlives the lane it was killed inside) and the
+# three signals for the path CI actually takes, where the suite is ended rather than ending.
+suite_cleanup() { # <exit-status>
+  local st="${1:-0}"
+  trap - EXIT INT TERM HUP
+  suite_reap
+  rm -rf "$T"
+  exit "$st"
+}
+trap 'suite_cleanup $?' EXIT
+trap 'suite_cleanup 130' INT
+trap 'suite_cleanup 143' TERM
+trap 'suite_cleanup 129' HUP
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  ✅ %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  ❌ %s\n' "$1"; }
@@ -94,6 +199,23 @@ SH
   "$REAL_GIT" -C "$d/repo" remote add origin "https://github.com/$SLUG.git"
   "$REAL_GIT" -C "$d/repo" config remote.origin.pushurl "$d/origin.git"
   "$REAL_GIT" -C "$d/repo" push -q "$d/origin.git" main:refs/heads/main
+  # ⛔ THE FIXTURE OWNS THE LANE REGISTRY ITSELF, AND THAT IS THE SUITE'S RUNTIME (agent-infra#4258).
+  # `lane.sh` registers every run through `lane_registry.py`, whose remote is `registry_repo()`'s `origin`
+  # — `$LANE_REGISTRY_REPO` → `$AGENT_INFRA_PATH` → the current checkout. Inherited, that is the
+  # PRODUCTION registry: on this box `list` answers `pull https://github.com/$SLUG.git refs/lanes/*:
+  # 16317 ref(s)`. So every arm's `start` and `done` did a network read of sixteen thousand refs and a
+  # push that cannot authenticate. MEASURED 2026-11-28 with `bash -x` + `$EPOCHREALTIME` on ONE arm of
+  # this suite: `python3 …/lane_registry.py done …` held the lane for **69.11 s of the arm's 73.06 s**
+  # (rc=6, "the TERMINAL record … was NOT published"). Measured over the WHOLE suite on the same box, the
+  # pre-pin file took **1343 s**; pinned, the same suite takes **81-88 s** — the only change being where
+  # the registry lives. That runtime is what made this suite the shard that overran its bound.
+  # ⛔ It is the same defect this fixture already closes for `ENV_FILE` and `WIP_PATH` (see below): a
+  # fixture that inherits the runner's environment is green on an idle box and red on a busy one. The
+  # registry is never asserted on by any arm — it is plumbing `lane.sh` calls — so pinning it changes no
+  # arm's expected value; it removes 30 network round trips per run.
+  "$REAL_GIT" init -q --bare -b main "$d/registry.git"
+  "$REAL_GIT" init -q -b main "$d/registry-src"
+  "$REAL_GIT" -C "$d/registry-src" remote add origin "$d/registry.git"
   "$REAL_GIT" -C "$d/repo" worktree add -q "$d/repo/.worktrees/tm-3331" -b "$BR" main
   "$REAL_GIT" -C "$d/repo/.worktrees/tm-3331" update-ref refs/remotes/origin/main \
     "$("$REAL_GIT" -C "$d/repo" rev-parse main)"
@@ -138,16 +260,37 @@ reject_pushes() { # <armdir>
 # attempted a `bg-rescue-wip.sh` archive of the wrapper's own branch against the REAL origin. A fixture
 # that inherits the runner's environment is green on an idle box and red on a working one.
 #
+# ⛔ THE REGISTRY PINS BELOW LIVE ON THE DRIVE (the fixture's own `registry-src`, whose `origin` is the
+# fixture's `registry.git`), and the three state variables are SCRUBBED rather than trusted: `_home()`
+# resolves `$CELL_HOME` BEFORE `$HOME`, so on a cell an inherited `CELL_HOME` would put `lane_registry.py`
+# state, and its bare registry, back inside the box's real one — the same inheritance trap, one variable
+# further out.
+# ⛔ ALL THREE LAUNCHERS `exec` THE LANE FROM A SUBSHELL, so `$!` IS the lane's pid rather than a
+# wrapper's: `wait` reports the lane's own status (`LANE_RC`) and the reaper can name it — which is what
+# makes an arm's lane KNOWABLE instead of merely inherited when the suite is killed mid-arm.
+# ⛔ AND `drive_bg` ADDITIONALLY TURNS JOB CONTROL ON INSIDE THAT SUBSHELL (`set -m`), WHICH IS THE
+# SYMPTOM-B FIX: a non-interactive shell with job control OFF sets SIGINT and SIGQUIT to SIG_IGN in every
+# asynchronous child (POSIX), and an ignored signal CANNOT be trapped or reset by that child — so
+# `trap 'lane_terminate 130 INT' INT` was a NO-OP on the runner, the INT was discarded, the lane ran to
+# completion and 4c/4d read `rc=0` with `outcome=done reason=agent-exit-0-nochange`. MEASURED here: the
+# same script run as `bash x.sh &` → rc=0, trap never run; as `( set -m; exec bash x.sh ) &` → 130, trap
+# run. The lane keeps the SUITE's process group (measured: child pgid == parent pgid), so a shard-level
+# group TERM still reaches it. Every assertion is unchanged — only the DELIVERY is made deterministic.
 # drive <worktree> [<VAR>=<value> …] — run the SHIPPED lane.sh in that worktree; echoes nothing, sets
 # LANE_RC. `pi` must already be exported by the caller. `TARGET_SLUG` overrides the repo the lane is told
 # to work on (arm 7d uses a WRONG one on purpose, to reach a refusal with a dry run).
 drive() {
   local wt="$1"; shift
-  ( cd "$wt" && env -u "$KEYVAR" -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u WIP_PATH \
+  ( cd "$wt" && exec env -u "$KEYVAR" -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u WIP_PATH \
+      -u CELL_HOME -u LANE_REGISTRY_STATE -u LANE_REGISTRY_LOCAL -u LANE_REGISTRY_GIT \
+      LANE_REGISTRY_REPO="$ARMDIR/registry-src" \
       O="$ARMDIR/o" HOME="$ARMDIR/home" ENV_FILE="$ARMDIR/home/keys.env" \
       REAP_LANE_VENV_DISABLE=1 LANE_PREFLIGHT=0 \
       MAX_LOAD=999999 DISK_MIN_FREE_MB=1 DISK_GATE_PATH="$ARMDIR" "$@" \
-      bash "${LANE_BIN:-$LANE}" 3331 "$BR" "${TARGET_SLUG:-$SLUG}" ) > "$ARMDIR/out.txt" 2>&1
+      bash "${LANE_BIN:-$LANE}" 3331 "$BR" "${TARGET_SLUG:-$SLUG}" ) > "$ARMDIR/out.txt" 2>&1 &
+  DRIVE_PID=$!
+  _track_kid "$DRIVE_PID"
+  wait "$DRIVE_PID" 2>/dev/null
   LANE_RC=$?
 }
 # drivef <worktree> <extra LANE argv…> — the same, but passing ARGUMENTS. The key gate's escape is
@@ -155,22 +298,35 @@ drive() {
 # arms have to prove BOTH that the flag works and that the variable does NOT.
 drivef() {
   local wt="$1"; shift
-  ( cd "$wt" && env -u "$KEYVAR" -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u WIP_PATH \
+  ( cd "$wt" && exec env -u "$KEYVAR" -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u WIP_PATH \
+      -u CELL_HOME -u LANE_REGISTRY_STATE -u LANE_REGISTRY_LOCAL -u LANE_REGISTRY_GIT \
+      LANE_REGISTRY_REPO="$ARMDIR/registry-src" \
       O="$ARMDIR/o" HOME="$ARMDIR/home" ENV_FILE="$ARMDIR/home/keys.env" \
       REAP_LANE_VENV_DISABLE=1 LANE_PREFLIGHT=0 \
       MAX_LOAD=999999 DISK_MIN_FREE_MB=1 DISK_GATE_PATH="$ARMDIR" \
-      bash "$LANE" "$@" 3331 "$BR" "${TARGET_SLUG:-$SLUG}" ) > "$ARMDIR/out.txt" 2>&1
+      bash "$LANE" "$@" 3331 "$BR" "${TARGET_SLUG:-$SLUG}" ) > "$ARMDIR/out.txt" 2>&1 &
+  DRIVE_PID=$!
+  _track_kid "$DRIVE_PID"
+  wait "$DRIVE_PID" 2>/dev/null
   LANE_RC=$?
 }
-# drive_bg <worktree> — the same, in the background, so a signal can reach the LANE process.
+# drive_bg <worktree> — the same, but RETURNED UNWAITED, so a signal can reach the LANE process.
+# ⛔ THE `set -m` IS THE #4258 FIX: without it this lane inherits SIGINT=SIG_IGN and arm 4c/4d cannot be
+# delivered on a runner (see the block above). It is inside the subshell, so the SUITE itself is never put
+# into job-control mode (which would make every other arm's background job a new process group).
 drive_bg() {
   local wt="$1"; shift
-  ( cd "$wt" && exec env -u "$KEYVAR" -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u WIP_PATH \
+  ( set -m
+    cd "$wt" || exit 1
+    exec env -u "$KEYVAR" -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u WIP_PATH \
+      -u CELL_HOME -u LANE_REGISTRY_STATE -u LANE_REGISTRY_LOCAL -u LANE_REGISTRY_GIT \
+      LANE_REGISTRY_REPO="$ARMDIR/registry-src" \
       O="$ARMDIR/o" HOME="$ARMDIR/home" ENV_FILE="$ARMDIR/home/keys.env" \
       REAP_LANE_VENV_DISABLE=1 LANE_PREFLIGHT=0 \
       MAX_LOAD=999999 DISK_MIN_FREE_MB=1 DISK_GATE_PATH="$ARMDIR" "$@" \
       bash "$LANE" 3331 "$BR" "${TARGET_SLUG:-$SLUG}" ) > "$ARMDIR/out.txt" 2>&1 &
   LANE_PID=$!
+  _track_kid "$LANE_PID"
 }
 LOG() { printf '%s\n' "$ARMDIR/o/logs/lane-3331.log"; }
 lastline() { tail -n 1 "$(LOG)" 2>/dev/null; }
