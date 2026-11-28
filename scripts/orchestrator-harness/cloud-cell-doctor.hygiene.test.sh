@@ -843,6 +843,9 @@ else
   result_has "branch-claim hook NOT ARMED" \
     && bad "h5: a failed cd was reported as NOT ARMED — a fault about an artifact check-hook never read" \
     || ok "h5: …and it does NOT claim NOT ARMED for a hook it never read"
+  result_has "CANNOT-VERIFY: branch-claim.sh absent" \
+    && bad "h5 FIXTURE: the doctor found no gate at all, so the two arms above measured a missing gate, not the cd arm" \
+    || ok "h5: …and the gate WAS found, so the arms above measured the failed cd"
 fi
 chmod 755 "$T/repo-locked"
 
