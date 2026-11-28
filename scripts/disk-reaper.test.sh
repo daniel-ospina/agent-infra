@@ -3627,8 +3627,17 @@ case "$T64_RC_FREED" in ''|*[!0-9]*) T64_RC_FREED=0 ;; esac
 case "$T64_TOTAL" in ''|*[!0-9]*) T64_TOTAL=-1 ;; esac
 assert_eq "$([ "$T64_TOTAL" -ge "$T64_RC_FREED" ] && [ "$T64_TOTAL" -ge 0 ] && echo yes || echo no)" "yes" \
     "T64 and freed_mb_total CONTAINS the runner-cache class (total=${T64_TOTAL}MB rc=${T64_RC_FREED}MB)"
-assert_eq "$([ "$T64_RC_FREED" -gt 0 ] && echo nonzero || echo zero)" "nonzero" \
-    "T64 … with a non-zero class figure, so the row above cannot pass on two zeros"
+# ⛔ THE CLASS FIGURE IS A `df` DELTA, SO IT IS NOT THIS SUITE'S TO ASSERT (#4258). The published
+# `freed_mb_runner_cache` comes from the `df` delta across the pass (`disk-reaper.sh:3589`, with the
+# unclamped reading printed beside it as `df_raw=`), and ANOTHER PROCESS writing to the same mount inside
+# that window clamps the delta to 0 — measured: 3 MB really reaped, the owner's own `du` figure 3 MB, and
+# the published delta 0, twice, both times while a lane was writing to this filesystem. Asserting
+# `freed_mb_runner_cache > 0` therefore made this row a function of the box, which is exactly the class
+# the rest of this file removes (the same defect `947f8efbf` fixed one suite over). The box-free witnesses
+# are used instead: `reaped=1` above proves the removal, and the class's OWN `cache_mb=` figure — a `du`
+# reading, not a delta — proves something was really there to free.
+assert_contains "$(cat "$RC_LOG" 2>/dev/null)" "cache_mb=3 " \
+    "T64 … with a non-zero CLASS figure from the owner's own du reading, so the row above cannot pass on two zeros"
 
 # ── T65: an UNSIZED candidate's path is published intact (#4169 review, P3) ──────────────────────
 # The owner emits `REAP ?MB <path> kind=…` when `du` cannot size a candidate, and the parse here used
