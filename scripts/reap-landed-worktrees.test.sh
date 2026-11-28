@@ -162,8 +162,8 @@ assert_eq "$SUT_RC" 3 "F: no repo is FAIL-CLOSED (exit 3)"
 assert_contains "$OUT" "SKIP reason=no-repo" "F: the refusal names the cause"
 
 # ── F2. a repo with NOTHING to reap is SWEPT, never refused ────────────────────────────────────
-# ⛔ MEASURED as 3 of the 16 red assertions in `disk-reaper.test.sh`'s chronic 756/772 on main (T14,
-# T41c, T61 — every fixture `mk_repo` builds has no `.worktrees`). `sweep_repo` returned 0 for such a
+# ⛔ MEASURED as 7 of the 16 red assertions in `disk-reaper.test.sh`'s chronic 756/772 on main (T14×4,
+# T41c, T61×2 — every fixture `mk_repo` builds has no `.worktrees`). `sweep_repo` returned 0 for such a
 # repo WITHOUT counting it as swept, so the tail guard answered `SKIP reason=no-sweepable-repo` (exit 3)
 # for a pass that had swept every configured repo and found nothing — and the entry point folds that 3
 # into `class=worktree verdict=fail-closed` on a healthy box with a young checkout, every hour. The

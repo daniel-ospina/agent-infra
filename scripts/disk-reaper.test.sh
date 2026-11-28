@@ -213,7 +213,7 @@ mk_repo() { # mk_repo <name> -> a repo with one commit, a LOCAL origin/main, and
     # arm — `reap-landed-worktrees.sh` — and its documented predicate is taken against a MAIN REF: with
     # `origin/main` unresolvable it FAILS CLOSED (exit 3, `SKIP reason=main-unresolved`, "nothing in
     # this repo was reaped"), which the entry point folds into `class=worktree verdict=fail-closed`.
-    # MEASURED on main as 7 of the 16 red assertions in this suite (T1/T2/T3/T55): the pass could never
+    # MEASURED on main as 6 of the 16 red assertions in this suite (T1×2, T2×2, T3, T55): the pass could never
     # do the work the arms expect because every fixture was a repo the reaper could never reap. So the
     # fixture now carries the proof ref, in the shape the owner's OWN suite uses — a LOCAL ref, no
     # remote, no network (`reap-landed-worktrees.test.sh`: "origin/main: the proof ref. No network, no
@@ -2740,11 +2740,17 @@ WT_BAD="$(mk_wt "$REPO_BAD" ahead feat/t55-bad-ahead)"
 commit_in "$WT_BAD" "$RECENT_DATE" bad
 # ⛔ THIS TREE IS DELIBERATELY **NOT** MERGED (#4194/#4205). `class=worktree`'s LANDED arm removes a
 # tree whose HEAD is already on main WITHOUT consulting the PR surface — that is the whole reason it
-# exists — so a merged tree in the gh-unverifiable repo would now be reaped by it, and the assertion
+# exists — so a merged tree in the gh-unverifiable repo would be reaped by it, and the assertion
 # below ("the unverifiable repo's checkout was NOT touched") would be measuring the third arm instead of
-# the PR-state gate this case is about. The tree therefore carries ONE COMMIT AHEAD of main: unprovable
-# as landed, so its removal NEEDS the read that cannot be answered — which is the property under test.
-# `$RECENT_DATE` keeps it inside the 7-day floor, so nothing but the skip could have removed it.
+# the PR-state gate this case is about. The tree therefore carries ONE COMMIT AHEAD of main.
+# ⚠️ WHAT THAT BUYS, STATED HONESTLY (review, #4258): with the PR read ANSWERED this same tree is STILL
+# kept — by the landed arm's own `ahead` guard and by the incumbent's `no-pr` rule (measured:
+# `SUMMARY … remove=0 preserved=2 reasons=no-pr:1,main-checkout:1 pr_merged=ok`). So the arms below are
+# NOT proving "only the skip could have saved it"; what they prove is that a fail-closed repo is
+# SKIPPED AND NAMED while the good repo beside it is still reclaimed. The landed arm's own evidence is
+# asserted explicitly (the `KEPT reason=ahead …` row) so this fixture cannot pass because the pass never
+# examined anything. `$RECENT_DATE` is 76 days old at this clock, i.e. PAST the 7-day floor — it is not
+# the floor that keeps this tree, and no comment here claims it is.
 "$REAL_GIT" -C "$REPO_BAD" remote add origin https://github.com/daniel-ospina/t55-bad.git
 # Control: the fixture's worktree really is a candidate, so the assertions below are about the skip
 # and not about an empty pass.
@@ -2754,6 +2760,8 @@ OUT="$(GH_BIN="$T/t55/bin/gh" run_reaper --apply --repo "$REPO_GOOD" --repo "$RE
 assert_eq "$RC" "3" "T55 one unverifiable repo keeps the class RED (skipping is not a pass)"
 assert_nodir "$WT_GOOD" "T55 the repo that COULD be verified was still reclaimed (a bad repo must not disable the good ones)"
 assert_dir "$WT_BAD" "T55 the unverifiable repo's checkout was NOT touched (fail closed, per repo)"
+assert_contains "$OUT" "KEPT reason=ahead branch=feat/t55-bad-ahead ahead=1 ancestor=no" \
+    "T55 NON-VACUITY: the landed arm EXAMINED that tree and kept it on its own `ahead` guard — so the arm above is about the skip, not about a pass that never looked"
 assert_contains "$OUT" "skipped=$REPO_BAD reason=gh-not-authenticated(rc=4)" \
     "T55 the skip is reported as skipped=<repo> reason=<why> — the subject the verdict never had"
 assert_contains "$OUT" "UNTOUCHED" "T55 and says the skipped repo's checkouts were left alone"
@@ -2784,7 +2792,8 @@ WT_SP="$(mk_wt "$REPO_SP" ahead feat/t55c-ahead)"
 commit_in "$WT_SP" "$RECENT_DATE" sp
 # NOT merged, for the same reason as REPO_BAD above: a provably-landed tree is reaped by the landed arm
 # regardless of the PR surface, and this case is about the PR surface's skip. One commit ahead keeps the
-# tree a row only the (unanswerable) PR read could remove.
+# tree in the pass's examination while the PR read cannot land it — and, as above, the "the pass really
+# examined it" half is ASSERTED below (`KEPT reason=ahead …`), not assumed.
 # and a single genuinely unverifiable repo still REFUSES to delete — the gate is never optional
 ENVNAME=t55b
 OUT="$(GH_BIN="$T/t55/bin/gh" run_reaper --apply --repo "$REPO_BAD" --aged-days 7 --only worktree 2>&1)"; RC=$?
@@ -2797,6 +2806,8 @@ assert_contains "$(cat "$T/$ENVNAME/state/disk-reaper.status" 2>/dev/null)" \
     "skipped_worktree=$REPO_SP[gh-not-authenticated(rc=4)]" \
     "T55c the recorded skip keeps BOTH the spaced path and the reason"
 assert_dir "$WT_SP" "T55c and its checkout was still left alone"
+assert_contains "$OUT" "KEPT reason=ahead branch=feat/t55c-ahead ahead=1 ancestor=no" \
+    "T55c NON-VACUITY: the pass EXAMINED the spaced-path tree and kept it on its own `ahead` guard"
 # The token is SPACE-FREE BY CONTRACT: a reason that interpolated a path containing a space
 # (`scratch-unwritable(TMPDIR=/My Temp)`) would split at the space, parse to nothing, and turn this
 # repo's skip back into an anonymous class-wide `verdict=fail-closed` (#2443 review P1).

@@ -249,9 +249,9 @@ sweep_repo() { # <repo-path>
     # question completely — there is nothing in this repo to decide — and the documented verdict for
     # "nothing qualified" is exit 0, not a refusal. Counting it as unswept made the tail guard report
     # `SKIP reason=no-sweepable-repo` (exit 3) whenever EVERY configured repo happened to have no
-    # `.worktrees` directory, which is a healthy box with a young checkout: MEASURED as 3 of the 16 red
-    # assertions in `disk-reaper.test.sh`'s chronic 756/772 on main (T14, T41c, T61 — every fixture
-    # `mk_repo` builds has no `.worktrees`), where the entry point folded this 3 into
+    # `.worktrees` directory, which is a healthy box with a young checkout: MEASURED as 7 of the 16 red
+    # assertions in `disk-reaper.test.sh`'s chronic 756/772 on main (T14×4, T41c, T61×2 — every fixture
+    # `mk_repo` builds has no `.worktrees`), where the entry point folded those 7 into
     # `class=worktree verdict=fail-closed` on passes that had nothing to fail at. The guard still exists
     # for the case it was written for: a repo that cannot be SWEPT at all (not a directory, or a
     # fail-closed arm below).
