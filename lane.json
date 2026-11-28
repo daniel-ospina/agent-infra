@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1795903593,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-ai-drain-220623-202274-3-1795903593-p334074-3eea7c08",
+  "lease_until": 1795940193,
+  "pid": 334074,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1795903593,
+  "state": "RUNNING",
+  "tag": "ai-drain-220623-202274-3",
+  "worktree": "/home/cmux/orchestrator-ai/wt-drainer-ai-drain-220623-202274-3"
+}
