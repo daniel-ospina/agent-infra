@@ -2548,8 +2548,17 @@ END {
     # unsatisfiable loop). Every OTHER line in the range is scanned exactly as before, and every cue
     # OUTSIDE the range is unchanged, so a findings table, a `[P1]` line or a `P1: path:line` anywhere
     # else still blocks. The residual this leaves is declared AT ITS TRUE WIDTH: a real blocking
-    # finding written in a row of that SAME block — including a `| P1 | 2 |` written directly under
-    # the mutation rows with no blank line between them — is not counted by this scan. The section is
+    # finding written in a row of that SAME block — that is, a row carrying the HEADER CELL COUNT,
+    # such as a hand-written `| P1 | 2 | 0 | 0 |` padded out to the table width — is not counted by
+    # this scan. SHAPE ALONE cannot distinguish it from an attribution row, which is why the
+    # `_cellc` cell-count bound in the section reader above (not this sentence) is what closes the
+    # shapes the fail-opens actually took: `| P1 | 2 |` is TWO cells under a four-cell header, so it
+    # ENDS the block and is still scanned. §BX(32)/(33) pin that, and it was MEASURED at this head
+    # with the real programs — the abutting two-cell row answers range `3 5` and is printed (refused);
+    # its four-cell padded twin answers range `3 6` and is exempted. An EARLIER drafting of this
+    # paragraph gave the two-cell row as the residual, which the width bound had already closed, so a
+    # reader would have gone looking for a hole that no longer exists while the real one went unnamed
+    # (P3, fresh review of PR #4268 at 41c47fc1f8a7). The section is
     # published verbatim in the artifact, so the claim is visible to a human, but this scan no longer
     # counts it, and the recorder veto in `record-review.sh` is keyed on declared `Outcome:` counts
     # rather than on severity rows, so it does not independently catch it.
