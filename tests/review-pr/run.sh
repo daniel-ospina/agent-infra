@@ -5353,6 +5353,62 @@ FINDINGS_BLOCKING: 0
   no_record; ck $? "§BX(20) …recording nothing, exactly as before the fix"
 fi
 rm -f "$MUT_BX"; reset
+
+# ⛔ AND THE HEADER TEST ITSELF NEEDS A CONTROL, NOT A SENTENCE (P1, round 3 — this is the mutant the
+# review asked for: "a mutant that widens the end past the table should redden it"). §BX(14)-(17) pin
+# the two DIRECTIONS the block must be identified by its header, but their non-vacuity was asserted in
+# prose ("§BX(14) would have FAILED against the round-2 rule"); §BX(18)'s mutant only forces the
+# exemption off entirely, which proves §BX(1), not the header test. So the header test is reverted
+# here — unconditional acceptance of the first block in the span, i.e. the round-2 positional rule —
+# and BOTH directions go red on that one edit: §BX(14) then RECORDS `clean` over a stated `| P1 | 2 |`
+# (fail-open) and §BX(16) then REFUSES a paid review (over-block).
+MUT_BXT="$TMP/mutant-mut-table-header-blind.sh"
+sed 's/^      return (k >= 2)$/      return 1/' "$SRC" > "$MUT_BXT"
+chmod +x "$MUT_BXT"
+if cmp -s "$SRC" "$MUT_BXT"; then
+  fail "§BX(21) the mutation did not apply — the anchored header test changed shape, so this control proves NOTHING"
+else
+  pass "§BX(21) mutation applied (the block header test replaced by unconditional acceptance)"
+  # (a) FAIL-OPEN: the NO-NEW-ASSERTIONS form + a later `| P1 | 2 |` now records CLEAN.
+  reset
+  cat > "$TMP/reviewer-out" <<'§BX_NOASSERT_MUT'
+## MUTATION ATTRIBUTION
+
+NO NEW ASSERTIONS: the only edits are to docs/ops/self-healing-contract.md, which carries no executable assertion.
+
+Then, out of scope for this diff, the pre-existing count is:
+
+| P1 | 2 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_NOASSERT_MUT
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXT" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BX(22) the BLIND mutant CERTIFIES the NO-NEW-ASSERTIONS transcript (rc=$(rc_of), want 0) — so §BX(14) is the header test's doing"
+  # (b) OVER-BLOCK: an unrelated table ABOVE the real mutation table now refuses the review.
+  reset
+  cat > "$TMP/reviewer-out" <<'§BX_ABOVE_MUT'
+## MUTATION ATTRIBUTION
+
+| what I read | how | note |
+|---|---|---|
+| `scripts/x.sh` | read in full | nothing blocking |
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_ABOVE_MUT
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXT" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§BX(23) the BLIND mutant REFUSES the unrelated-table-above transcript (rc=$(rc_of), want 7) — so §BX(16) is the header test's doing"
+fi
+rm -f "$MUT_BXT"; reset
 # ══ end §BX ══
 
 
@@ -5385,6 +5441,10 @@ rm -f "$MUT_BX"; reset
 # would walk through a pin left at 1317): 1363 printed on a FOUR-dialect box (24 §AT rows), i.e.
 # 1363 - 24 - 2 = 1337 outside the env-dependent loop. The three-dialect twin prints 1357 and wants
 # the SAME 1337.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1337 ]; ck $? "assertion-count pin: >= 1337 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ⛔ RE-MEASURED AGAIN at the head that adds the header test's own MUTATION control (§BX(21)–(23): the
+# mutant applied, then the FAIL-OPEN and OVER-BLOCK directions it turns red — three rows): 1360 printed
+# here on a THREE-dialect box (§AT reports 18 assertions), i.e. 1360 - 18 - 2 = 1340 outside the
+# env-dependent loop — exactly 1337 + 3, the arithmetic closing.
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1340 ]; ck $? "assertion-count pin: >= 1340 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
