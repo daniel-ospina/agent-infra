@@ -2122,9 +2122,10 @@ mutation_section_from() { # <transcript> [--state] -> the reviewer's section on 
       # The classifier reads the SAME two passes as the extraction, so "empty" and "quoted" can
       # never disagree about this transcript.
       if (mode == "state") { print (start ? "live" : (any ? "quoted" : "none")); exit }
-      # ⛔ THE RANGE IS THE SAME start/end THE EXTRACTION USES, so the scan and the published
-      # section can never disagree about which lines are the reviewer claim. The end is the
-      # verdict cut taken in PASS 3 below, i.e. the range stops where the claim stops.
+      # ⛔ THE RANGE IS DERIVED FROM THE SAME PASSES THE EXTRACTION USES (the live heading, the
+      # quoted map and the verdict cut taken in PASS 3 below), so the scan and the published claim
+      # cannot disagree about which lines are the reviewer claim — and it is then narrowed to the
+      # section own TABLE BLOCK, because only its rows are exempt (P2 at b5526dafd, MEASURED).
       if (mode == "range" && !start) { print "0 0"; exit }
       if (!start) exit
       # ── PASS 3: cut at the first LIVE verdict/marker line after it ──
@@ -2137,7 +2138,30 @@ mutation_section_from() { # <transcript> [--state] -> the reviewer's section on 
         if (match(s, vd_clean) || match(s, vd_clean_url) || match(s, vd_issues) || match(s, vd_label) || match(s, vd_mk_verdict) || match(s, vd_mk_count)) { end = i - 1; break }
       }
       while (end > start && L[end] ~ /^[ \t]*$/) end--
-      if (mode == "range") { print start " " end; exit }
+      # ⛔ THE RANGE IS THE SECTION OWN TABLE BLOCK, NOT THE WHOLE heading..verdict SPAN (P2, fresh
+      # review of PR #4268 at b5526dafd — MEASURED with the real programs: a transcript of
+      # `## MUTATION ATTRIBUTION` + its table + `## Findings` + `| scripts/x.sh:12 | the guard
+      # returns 0 on a failed read | P1 |` + `CLEAN` answered `1 11` here, so the scan exempted the
+      # LATER findings table and printed nothing — and the same with a `| P1 | 2 |` summary row,
+      # which is the very fail-open SUMMARY_ROW_RE documents as previously introduced and fixed.
+      # The claim is about the ROWS OF THE REVIEWER OWN MUTATION TABLE, so only that CONTIGUOUS
+      # `|` block is exempt — markdown own rule: a blank line, or any non-`|` line, ENDS a table.
+      # It opens at the first table row at or after the heading and closes at the first line after it
+      # that is not a table row (blank included), so a SECOND table below it — a findings table, or
+      # a `| P1 | 2 |` summary row — is scanned exactly as before even though it sits inside the
+      # heading..verdict span. A mutation table with a blank line inside it ends early, which is the
+      # over-block direction only (the fail-closed side), and the EXTRACTION (no --range) still
+      # publishes the whole section — this narrows the exemption only.
+      if (mode == "range") {
+        ts = 0; te = 0
+        for (i = start; i <= end; i++) {
+          if (quoted[i]) continue
+          if (L[i] ~ /^[ \t]*\|/) { if (!ts) ts = i; te = i; continue }
+          if (ts) break
+        }
+        if (!ts) { print "0 0"; exit }
+        print ts " " te; exit
+      }
       for (i = start; i <= end; i++) print L[i]
     }
   ' "$1"
