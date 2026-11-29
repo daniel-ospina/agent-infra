@@ -2087,6 +2087,25 @@ mutation_section_from() { # <transcript> [--state] -> the reviewer's section on 
             vd_issues = ENVIRON["VD_ISSUES"]; vd_label = ENVIRON["VD_LABEL"]
             vd_mk_verdict = ENVIRON["VD_MK_VERDICT"]; vd_mk_count = ENVIRON["VD_MK_COUNT"] }
     { n++; L[n] = $0 }
+    # ⛔ THE BLOCK MUST BE THE CONTRACT OWN MUTATION TABLE, NOT JUST THE FIRST TABLE IN THE SPAN
+    # (P1, round 3 of the fresh review of PR #4268 — MEASURED there under gawk, mawk and nawk).
+    # The contract explicitly offers `NO NEW ASSERTIONS: <why>` INSTEAD of the table, so a section of
+    # `## MUTATION ATTRIBUTION` + that line + a later `| P1 | 2 |` has a first block that is NOT the
+    # mutation table — and exempting it recorded CLEAN over a stated P1 (the `| P1 | 2 |` fail-open
+    # SUMMARY_ROW_RE documents, one position over); with a findings table ABOVE the real table the
+    # WRONG block was exempted and the reviewer own mutation row still blocked (the original bug,
+    # surviving). The discriminator is the header the prompt hands out and tells the reviewer to keep
+    # EXACT: at least two of `assertion`, `mutant`/`mutation`, `reddened`, `observed` in the block
+    # first row. No such block means `0 0`, i.e. NO exemption — the over-block direction, and the
+    # pre-fix behaviour.
+    function _is_mut_table(h,   t, k) {
+      t = tolower(h); k = 0
+      if (t ~ /assertion/) k++
+      if (t ~ /mutant|mutation/) k++
+      if (t ~ /redden/) k++
+      if (t ~ /observed|observation/) k++
+      return (k >= 2)
+    }
     END {
       # ── PASS 1: mark every QUOTED line (fenced, or an indented code block) ──
       fence = 0; fencec = ""; fencelen = 0
@@ -2153,12 +2172,16 @@ mutation_section_from() { # <transcript> [--state] -> the reviewer's section on 
       # over-block direction only (the fail-closed side), and the EXTRACTION (no --range) still
       # publishes the whole section — this narrows the exemption only.
       if (mode == "range") {
-        ts = 0; te = 0
+        ts = 0; te = 0; bt = 0; be = 0
         for (i = start; i <= end; i++) {
           if (quoted[i]) continue
-          if (L[i] ~ /^[ \t]*\|/) { if (!ts) ts = i; te = i; continue }
-          if (ts) break
+          if (L[i] ~ /^[ \t]*\|/) { if (!bt) bt = i; be = i; continue }
+          if (bt) {
+            if (_is_mut_table(L[bt])) { ts = bt; te = be; break }
+            bt = 0; be = 0
+          }
         }
+        if (!ts && bt && _is_mut_table(L[bt])) { ts = bt; te = be }
         if (!ts) { print "0 0"; exit }
         print ts " " te; exit
       }

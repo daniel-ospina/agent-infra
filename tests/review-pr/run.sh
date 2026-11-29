@@ -5280,15 +5280,61 @@ run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "§BX(12) a non-zero '| P1 | 2 |' row after the section still blocks (rc=$(rc_of), want 7)"
 no_record; ck $? "§BX(13) …and nothing is recorded"
 
-# (14) MUTATION: the exemption is what makes §BX(1) pass — force it off and the SAME transcript is
+# ⛔ THE EXEMPTED BLOCK MUST BE THE CONTRACT'S MUTATION TABLE, NOT MERELY THE FIRST ONE IN THE SPAN
+# (P1, round 3 of the fresh review of PR #4268, MEASURED there under gawk/mawk/nawk). The contract
+# offers `NO NEW ASSERTIONS: <why>` INSTEAD of the table, so the first block after the heading can be
+# a DIFFERENT table — and exempting that one recorded CLEAN over a stated `| P1 | 2 |`.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_NOASSERT'
+## MUTATION ATTRIBUTION
+
+NO NEW ASSERTIONS: the only edits are to docs/ops/self-healing-contract.md, which carries no executable assertion.
+
+Then, out of scope for this diff, the pre-existing count is:
+
+| P1 | 2 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_NOASSERT
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(14) the NO-NEW-ASSERTIONS form + a later '| P1 | 2 |' still blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(15) …and nothing is recorded"
+
+# …and the other direction: an UNRELATED table ABOVE the real mutation table must not displace the
+# exemption, or the original #4261 refusal survives for a reviewer that tabulates something first.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_ABOVE'
+## MUTATION ATTRIBUTION
+
+| what I read | how | note |
+|---|---|---|
+| `scripts/x.sh` | read in full | nothing blocking |
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_ABOVE
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§BX(16) an unrelated table ABOVE the mutation table does not displace the exemption (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "§BX(17) …and the record IS written"
+
+# (18) MUTATION: the exemption is what makes §BX(1) pass — force it off and the SAME transcript is
 # refused again, so the control cannot be satisfied by the fixture.
 MUT_BX="$TMP/mutant-no-mut-section-exemption.sh"
 sed 's/^    if (table && ms_start > 0 && i >= ms_start && i <= ms_end) continue$/    if (0) continue/' "$SRC" > "$MUT_BX"
 chmod +x "$MUT_BX"
 if cmp -s "$SRC" "$MUT_BX"; then
-  fail "§BX(14) the mutation did not apply — the anchored exemption line changed shape, so this control proves NOTHING"
+  fail "§BX(18) the mutation did not apply — the anchored exemption line changed shape, so this control proves NOTHING"
 else
-  pass "§BX(14) mutation applied (the mutation-section exemption forced off)"
+  pass "§BX(18) mutation applied (the mutation-section exemption forced off)"
   reset
   cat > "$TMP/reviewer-out" <<'§BX_MUT'
 ## MUTATION ATTRIBUTION
@@ -5303,8 +5349,8 @@ FINDINGS_BLOCKING: 0
 §BX_MUT
   FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
   run "$MUT_BX" 2284
-  [ "$(rc_of)" = "7" ]; ck $? "§BX(15) the MUTANT refuses the same transcript (rc=$(rc_of), want 7) — so §BX(1) is the arm's doing"
-  no_record; ck $? "§BX(16) …recording nothing, exactly as before the fix"
+  [ "$(rc_of)" = "7" ]; ck $? "§BX(19) the MUTANT refuses the same transcript (rc=$(rc_of), want 7) — so §BX(1) is the arm's doing"
+  no_record; ck $? "§BX(20) …recording nothing, exactly as before the fix"
 fi
 rm -f "$MUT_BX"; reset
 # ══ end §BX ══
@@ -5335,10 +5381,10 @@ rm -f "$MUT_BX"; reset
 # the pin five short when §BW(10b) landed, and round 3's five remedy rows would have walked through a
 # pin that low again): 1337 printed on a three-dialect Linux box (awk→mawk, mawk, nawk; no gawk), i.e.
 # 1317 outside the env-dependent loop; the four-dialect twin prints 1343 and wants the SAME 1317.
-# ⛔ RE-MEASURED at this head (§BX adds sixteen rows, and a section that lands without its rows
-# would walk through a pin left at 1317): 1359 printed on a FOUR-dialect box (24 §AT rows), i.e.
-# 1359 - 24 - 2 = 1333 outside the env-dependent loop. The three-dialect twin prints 1353 and wants
-# the SAME 1333.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1333 ]; ck $? "assertion-count pin: >= 1333 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ⛔ RE-MEASURED at this head (§BX adds twenty rows, and a section that lands without its rows
+# would walk through a pin left at 1317): 1363 printed on a FOUR-dialect box (24 §AT rows), i.e.
+# 1363 - 24 - 2 = 1337 outside the env-dependent loop. The three-dialect twin prints 1357 and wants
+# the SAME 1337.
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1337 ]; ck $? "assertion-count pin: >= 1337 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
