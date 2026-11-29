@@ -1,0 +1,30 @@
+{
+  "_ref": "refs/lanes/cmux.klane-14857-1795987287-p2777996-38efa24d",
+  "_sha": "010063df5103aa78883df4a4fe1a0fe146f6f8da",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/lane-14857.log"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 286,
+  "ended_at": 1795987573,
+  "exit_code": 143,
+  "heartbeat_at": 1795987573,
+  "host": "cmux",
+  "issue": 14857,
+  "kind": "lane",
+  "lane_id": "cmux.klane-14857-1795987287-p2777996-38efa24d",
+  "lease_until": 1796024173,
+  "pid": 2777996,
+  "reason": "exit:143",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1795987287,
+  "state": "FAILED",
+  "tag": "14857",
+  "worktree": "/home/cmux/tortoise/.worktrees/14857-contested-boost"
+}
