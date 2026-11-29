@@ -2589,6 +2589,17 @@ MS_START="${MUT_SECTION_RANGE%% *}"; MS_END="${MUT_SECTION_RANGE##* }"
 case "${MS_START:-}" in ''|*[!0-9]*) MS_START=0 ;; esac
 case "${MS_END:-}" in ''|*[!0-9]*) MS_END=0 ;; esac
 [ "$MS_START" -gt 0 ] && [ "$MS_END" -ge "$MS_START" ] || { MS_START=0; MS_END=0; }
+# ⛔ AND THE SAME ROWS ARE METADATA FOR THE COUNT READER TOO (P2, round 5 of the fresh review of PR
+# #4268 — MEASURED: the reviewer's own mutation row
+# `| §BX(5)–(7) findings table row OUTSIDE the section still blocks | ... |` was read as a report
+# of SEVEN live findings ("–(7) findings" + the `still` cue) by `refuse_counted_clean`, so a CLEAN with
+# FINDINGS_BLOCKING: 0 was refused as an unreconciled verdict and a PAID review was discarded with
+# nothing posted — and the prompt rebuilds the same table, so a re-run reproduces it). The rows are
+# collected ONCE, from the same block the severity scan is given, and the count reader skips exactly
+# those lines: the mutation table describes the reviewer assertions, it does not report findings.
+MUT_ROWS_FILE="$RUN_DIR/mutation-rows.txt"
+: > "$MUT_ROWS_FILE"
+if [ "$MS_START" -gt 0 ]; then sed -n "${MS_START},${MS_END}p" "$LOG" >> "$MUT_ROWS_FILE" 2>/dev/null || true; fi
 # ⛔ CAPTURE THE STATUS BEFORE NEGATING IT (P3, fifth fresh review): inside `if ! cmd; then`, `$?`
 # is the NEGATED status — 0 — so the one message whose job is to name a tool failure reported
 # "awk rc=0". Measure first, then test.
@@ -2995,6 +3006,21 @@ refuse_counted_clean() {
     || die "$E_SCAN" "the transcript-analysis file $_src is missing or unreadable — the count guard cannot be shown to have run, so no verdict is recorded (transcript: $TRANSCRIPT)"
   while IFS= read -r _vl; do
     [ -n "$_vl" ] || continue
+    # ⛔ A ROW OF THE REVIEWER OWN MUTATION TABLE IS METADATA HERE TOO (P2, round 5 of the fresh
+    # review of PR #4268 — MEASURED: `| §BX(5)–(7) findings table row … still blocks |` was read as a
+    # report of seven live findings by this very guard, which refused a CLEAN whose marker said
+    # FINDINGS_BLOCKING: 0 and discarded a paid review). The severity scan already exempts these rows
+    # (issue #4233, third shape); the count channel reads the SAME block, from the SAME range, so it
+    # obeys the same rule. A row outside that block is still read as before, and the declared residual
+    # is unchanged: a real count written in a row of the mutation table itself is not read.
+    # ⛔ AND A QUOTE-BEARING ROW IS LEFT TO `unquote()` (issue #4233 REOPENED, PR #4253): that function
+    # decides LIVENESS inside an inline quotation (`"no shipped template is an unmapped declaration
+    # error"` is a citation; `"2 blocking defects remain"` is a report), and skipping the whole row here
+    # would make it dead code for the only line class it governs — measured: it turned §BV(2)'s
+    # mutation control green-on-a-broken-blanking, i.e. it silently retired a shipped defence instead of
+    # composing with it. A row with NO double quote has nothing to unquote, so it is metadata and only
+    # metadata; a quote-bearing row keeps the finer rule.
+    if [[ "$_vl" != *'"'* ]] && grep -Fxq -f "$MUT_ROWS_FILE" <<<"$_vl" 2>/dev/null; then continue; fi
     # (b) an EARLIER verdict-shaped line that says ISSUES is a contradiction, whatever its count.
     # ONLY ON A VERDICT-SHAPED LINE: the count channel is the whole survivor set (a count can hide on
     # an unshaped line), but a bare mention of the word "issues" in prose is not a verdict — so this

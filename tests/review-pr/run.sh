@@ -5400,6 +5400,49 @@ FINDINGS_BLOCKING: 0
 fi
 rm -f "$MUT_BX"; reset
 
+# ⛔ THE REVIEWER'S OWN MUTATION ROW IS METADATA TO THE COUNT CHANNEL TOO (P2, round 5 of the fresh
+# review of PR #4268 — MEASURED there on this very transcript: a row naming §BX(5)–(7) was read as a
+# report of SEVEN live findings by `refuse_counted_clean`, so a CLEAN with FINDINGS_BLOCKING: 0 was
+# refused as an "unreconciled verdict" and a paid review was discarded — and since the prompt rebuilds
+# the same table, a re-run reproduces it.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_COUNTROW'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — §BX(5)–(7) findings table row still blocks | `sed 's/^  if a; then$/  if false; then/'` | §BX(5) rc | measured: the row blocks |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_COUNTROW
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§BX(25) a mutation row naming '§BX(5)–(7) findings' is not a reported count (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "§BX(26) …and the record IS written"
+
+# …and the same sentence OUTSIDE the mutation table is still a reported count: the exemption is the
+# block, not the phrasing.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_COUNTOUT'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | §BX(5) rc | measured: the row blocks |
+
+Found yesterday, out of scope: –(7) findings still open.
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_COUNTOUT
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(27) the same count phrase OUTSIDE the table still refuses (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(28) …and nothing is recorded"
+
 # ⛔ AND THE HEADER TEST ITSELF NEEDS A CONTROL, NOT A SENTENCE (P1, round 3 — this is the mutant the
 # review asked for: "a mutant that widens the end past the table should redden it"). §BX(14)-(17) pin
 # the two DIRECTIONS the block must be identified by its header, but their non-vacuity was asserted in
@@ -5412,9 +5455,9 @@ MUT_BXT="$TMP/mutant-mut-table-header-blind.sh"
 sed 's/^      return (k >= 2)$/      return 1/' "$SRC" > "$MUT_BXT"
 chmod +x "$MUT_BXT"
 if cmp -s "$SRC" "$MUT_BXT"; then
-  fail "§BX(25) the mutation did not apply — the anchored header test changed shape, so this control proves NOTHING"
+  fail "§BX(29) the mutation did not apply — the anchored header test changed shape, so this control proves NOTHING"
 else
-  pass "§BX(25) mutation applied (the block header test replaced by unconditional acceptance)"
+  pass "§BX(29) mutation applied (the block header test replaced by unconditional acceptance)"
   # (a) FAIL-OPEN: the NO-NEW-ASSERTIONS form + a later `| P1 | 2 |` now records CLEAN.
   reset
   cat > "$TMP/reviewer-out" <<'§BX_NOASSERT_MUT'
@@ -5432,7 +5475,7 @@ FINDINGS_BLOCKING: 0
 §BX_NOASSERT_MUT
   FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
   run "$MUT_BXT" 2284
-  [ "$(rc_of)" = "0" ]; ck $? "§BX(26) the BLIND mutant CERTIFIES the NO-NEW-ASSERTIONS transcript (rc=$(rc_of), want 0) — so §BX(14) is the header test's doing"
+  [ "$(rc_of)" = "0" ]; ck $? "§BX(30) the BLIND mutant CERTIFIES the NO-NEW-ASSERTIONS transcript (rc=$(rc_of), want 0) — so §BX(14) is the header test's doing"
   # (b) OVER-BLOCK: an unrelated table ABOVE the real mutation table now refuses the review.
   reset
   cat > "$TMP/reviewer-out" <<'§BX_ABOVE_MUT'
@@ -5452,7 +5495,7 @@ FINDINGS_BLOCKING: 0
 §BX_ABOVE_MUT
   FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
   run "$MUT_BXT" 2284
-  [ "$(rc_of)" = "7" ]; ck $? "§BX(27) the BLIND mutant REFUSES the unrelated-table-above transcript (rc=$(rc_of), want 7) — so §BX(16) is the header test's doing"
+  [ "$(rc_of)" = "7" ]; ck $? "§BX(31) the BLIND mutant REFUSES the unrelated-table-above transcript (rc=$(rc_of), want 7) — so §BX(16) is the header test's doing"
 fi
 rm -f "$MUT_BXT"; reset
 # ══ end §BX ══
@@ -5483,11 +5526,11 @@ rm -f "$MUT_BXT"; reset
 # the pin five short when §BW(10b) landed, and round 3's five remedy rows would have walked through a
 # pin that low again): 1337 printed on a three-dialect Linux box (awk→mawk, mawk, nawk; no gawk), i.e.
 # 1317 outside the env-dependent loop; the four-dialect twin prints 1343 and wants the SAME 1317.
-# ⛔ RE-MEASURED at this head, and the two revisions are ADDITIVE (a rebase over a concurrent
-# test-side commit): round 3 measured 1363 on a FOUR-dialect box (24 §AT rows) = 1337 outside the
-# loop; this head adds the quoted-line and pipe-less rows (§BX(18)–(21), four) AND the header test's
-# own MUTATION control (§BX(25)–(27), three), so 1337 + 7 = 1344 outside the loop. The three-dialect
-# twin prints 1364 and wants the SAME 1344.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1344 ]; ck $? "assertion-count pin: >= 1344 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ⛔ RE-MEASURED at this head, and the revisions are ADDITIVE (a rebase over a concurrent test-side
+# commit): round 3 measured 1363 on a FOUR-dialect box (24 §AT rows) = 1337 outside the loop; this
+# head adds the quoted-line and pipe-less rows (§BX(18)–(21), four), the count-channel rows
+# (§BX(25)–(28), four) and the header test's own MUTATION control (§BX(29)–(31), three), so
+# 1337 + 11 = 1348 outside the loop. The three-dialect twin prints 1368 and wants the SAME 1348.
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1348 ]; ck $? "assertion-count pin: >= 1348 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
