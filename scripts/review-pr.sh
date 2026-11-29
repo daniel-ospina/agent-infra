@@ -2025,12 +2025,19 @@ mutation_section_from() { # <transcript> [--state] -> the reviewer's section on 
     # #4268 — MEASURED here: the range ran to the last CONTIGUOUS `|` row, so a `| P1 | 2 |` written
     # directly under the mutation rows with NO blank line between them was inside the range and
     # exempted — and that is the `| P1 | 2 |` fail-open SUMMARY_ROW_RE records as previously
-    # introduced and fixed, re-opened one position over). The GFM rule is that the rows of a table share
-    # the header cells, so the block is bounded by the CELL COUNT the header declares: the count is
-    # taken from the header row (the first row of the block) and the block ends at the first row of a
-    # different width. A row occupying fewer/more cells than the header is a DIFFERENT table or a
-    # summary row, never attribution metadata. Measured on the fixture above: range `3 6` before this
-    # bound, `3 5` after it, so the count row is scanned and blocks.
+    # introduced and fixed, re-opened one position over). So the block is bounded by the CELL COUNT
+    # the header declares: the count is taken from the header row (the first row of the block) and the
+    # block ends at the first further row that is not of that width. A row occupying fewer/more cells
+    # than the header is a DIFFERENT table or a summary row, never attribution metadata. Measured on
+    # the fixture above: range `3 6` before this bound, `3 5` after it, so the count row is scanned
+    # and blocks.
+    # ⛔ THIS IS DELIBERATELY STRICTER THAN GFM, AND THE DIRECTION IS THE REASON. GFM tolerates a row
+    # whose cell count differs from the header (short rows are padded, long ones truncated), so a
+    # table can RENDER with a `| P1 | 2 |` as its last row — which is exactly the row that must not be
+    # exempted. Exemption is granted on the shape the contract asks for, so a differing width ends it;
+    # the only thing that costs is a false end, i.e. an over-block (a refusal that names the row), the
+    # fail-closed direction. The same holds for a hand-written short separator (`|---|` under a
+    # four-column header): the block ends there, so the rows are scanned as findings.
     # A cell count is read the way GFM defines a row: the optional outer pipes are not cells, and an
     # ESCAPED `\|` is cell CONTENT, not a boundary. A row whose width merely LOOKS different (an
     # unescaped `|` inside a cell) ends the block early, which under-exempts — the over-block
