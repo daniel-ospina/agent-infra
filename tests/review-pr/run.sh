@@ -5149,6 +5149,118 @@ else
   [ -f "$TMP/pi-runs.txt" ]; ck $? "§BW(9) the MUTANT BUYS A REVIEW on an unchanged artifact — so §BW(1) is the arm's doing"
 fi
 rm -f "$MUT_CC"; reset
+
+# ── §BX (#4233) THE REVIEWER'S OWN MUTATION-ATTRIBUTION ROWS ARE NOT FINDINGS ──
+# THE OVER-BLOCK THIS CLOSES, MEASURED on PR #4261's preserved transcript
+# (/tmp/review-pr-4261.FwkvxJ/reviewer.log): a reviewer that concluded CLEAN over a mutation table
+# naming its own rows' severities — `MUTATION (P1)`, `that P1 row`, `use the P2 mutant` — was refused
+# as a `self-contradicting CLEAN verdict`: nothing posted, no record written, and a re-run reproduces
+# it because the prompt is rebuilt identically. The section is REQUIRED by agent-infra#3442 and its
+# columns are `assertion | mutant | reddened row | observed`, so those severities name WHICH mutation
+# row is reddened, never a finding in the diff — and the row also carries a `path:line` in its first
+# cell, which the line-wide location arm read as a location for a token in a later cell.
+echo; echo "§BX (#4233) a CLEAN over the reviewer's own mutation-attribution table RECORDS"
+reset
+cat > "$TMP/reviewer-out" <<'§BX_TRANSCRIPT'
+I fetched the diff and verified each claim against the head files.
+
+[P3] scripts/x.sh:9 — a non-blocking style nit (does not block).
+
+## MUTATION ATTRIBUTION — every NEW assertion names the mutant that reddens it
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+| `tests/x.test.sh:57` — the pair must differ | use the P2 mutant (frame dropped) | that P2 row | reasoned: the two rows then project equal |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_TRANSCRIPT
+FIXTURE_NO_MARKER=1      # the transcript carries its own marker block
+FIXTURE_NO_MUTATION=1    # …and its own MUTATION ATTRIBUTION section
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§BX(1) a CLEAN over the reviewer's own mutation table RECORDS (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "§BX(2) …the record IS written (a paid review is not discarded)"
+grep -q '"verdict":"clean"' "$TMP/home/.pi/agent/reviews/daniel-ospina-agent-infra-2284.json" 2>/dev/null
+ck $? "§BX(3) …with verdict=clean at the reviewed head"
+grep -q 'that P1 row' "$TMP/comment.md" 2>/dev/null
+ck $? "§BX(4) …and the reviewer's own section is PUBLISHED in the artifact (the claim stays visible to the recorder's veto)"
+
+# ⛔ THE EXEMPTION IS THE SECTION, NOT THE ROW SHAPE (anti-widening control). The SAME kind of table
+# row, OUTSIDE the mutation section, is what reviewers tabulate FINDINGS in — and it must still block.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_OUTSIDE'
+| where | what | severity |
+|---|---|---|
+| scripts/x.sh:12 | the guard returns 0 on a failed read | P1 |
+
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_OUTSIDE
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(5) a findings TABLE row OUTSIDE the section still blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(6) …and nothing is recorded"
+no_comment; ck $? "§BX(7) …and nothing is posted"
+
+# ⛔ AND ONLY TABLE ROWS ARE EXEMPTED INSIDE IT: a line-leading `[P1] file:line` stated INSIDE the
+# section is still a finding the reviewer stated, so the section cannot become a hiding place.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_INSIDE'
+## MUTATION ATTRIBUTION
+
+[P1] scripts/x.sh:12 — the guard returns 0 on a failed read, stated inside the section.
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_INSIDE
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(8) a line-leading [P1] inside the section STILL blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(9) …and nothing is recorded"
+
+# (10) MUTATION: the exemption is what makes §BX(1) pass — force it off and the SAME transcript is
+# refused again, so the control cannot be satisfied by the fixture.
+MUT_BX="$TMP/mutant-no-mut-section-exemption.sh"
+sed 's/^    if (table && ms_start > 0 && i >= ms_start && i <= ms_end) continue$/    if (0) continue/' "$SRC" > "$MUT_BX"
+chmod +x "$MUT_BX"
+if cmp -s "$SRC" "$MUT_BX"; then
+  fail "§BX(10) the mutation did not apply — the anchored exemption line changed shape, so this control proves NOTHING"
+else
+  pass "§BX(10) mutation applied (the mutation-section exemption forced off)"
+  reset
+  cat > "$TMP/reviewer-out" <<'§BX_MUT'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_MUT
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BX" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§BX(11) the MUTANT refuses the same transcript (rc=$(rc_of), want 7) — so §BX(1) is the arm's doing"
+  no_record; ck $? "§BX(12) …recording nothing, exactly as before the fix"
+fi
+rm -f "$MUT_BX"; reset
+# ══ end §BX ══
+
 # ══ end §BW ══
 
 # ⛔ THE PIN MUST NOT COUNT WHAT THE BOX DECIDES (P1, MEASURED at 0dd5e5519 on PR #4253). The floor
@@ -5176,6 +5288,10 @@ rm -f "$MUT_CC"; reset
 # the pin five short when §BW(10b) landed, and round 3's five remedy rows would have walked through a
 # pin that low again): 1337 printed on a three-dialect Linux box (awk→mawk, mawk, nawk; no gawk), i.e.
 # 1317 outside the env-dependent loop; the four-dialect twin prints 1343 and wants the SAME 1317.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1317 ]; ck $? "assertion-count pin: >= 1317 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ⛔ RE-MEASURED at this head (§BX adds twelve rows, and a section that lands without its rows would
+# walk through a pin left at 1317): 1355 printed on a FOUR-dialect box (24 §AT rows), i.e.
+# 1355 - 24 - 2 = 1329 outside the env-dependent loop. The three-dialect twin prints 1349 and wants
+# the SAME 1329.
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1329 ]; ck $? "assertion-count pin: >= 1329 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
