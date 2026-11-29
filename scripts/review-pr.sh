@@ -2106,6 +2106,21 @@ mutation_section_from() { # <transcript> [--state] -> the reviewer's section on 
       if (t ~ /observed|observation/) k++
       return (k >= 2)
     }
+    # ⛔ A BLOCK ROW IS ANY LINE CARRYING TWO OR MORE CELLS — NOT ONLY A LEADING-PIPE LINE (P3, round 4
+    # of the fresh review of PR #4268 — MEASURED: `brief-gate.sh --mutation-missing` answers rc=0 for a
+    # pipe-less `assertion | mutant | reddened row | observed` table, i.e. GFM allows the omitted
+    # leading pipe and the RECORDER accepts that spelling, so requiring a leading `|` left the issue
+    # own transcript shape over-blocked). The block is still gated by `_is_mut_table` on its FIRST row,
+    # so widening what counts as a row cannot exempt a table that is not the contract table.
+    # ⛔ AND A QUOTED LINE ENDS THE BLOCK (P2, same review — MEASURED: skipping a quoted line without
+    # flushing the open block BRIDGED the mutation table to the next `|` row behind a fence, so the P1
+    # written there was exempted: a clean record over a stated blocker). Quoted material is never the
+    # claim, so it closes the block instead of extending it.
+    function _is_tbl_row(l, q,   p) {
+      if (q) return 0
+      p = gsub(/\|/, "|", l)
+      return (p >= 2)
+    }
     END {
       # ── PASS 1: mark every QUOTED line (fenced, or an indented code block) ──
       fence = 0; fencec = ""; fencelen = 0
@@ -2164,18 +2179,21 @@ mutation_section_from() { # <transcript> [--state] -> the reviewer's section on 
       # LATER findings table and printed nothing — and the same with a `| P1 | 2 |` summary row,
       # which is the very fail-open SUMMARY_ROW_RE documents as previously introduced and fixed.
       # The claim is about the ROWS OF THE REVIEWER OWN MUTATION TABLE, so only that CONTIGUOUS
-      # `|` block is exempt — markdown own rule: a blank line, or any non-`|` line, ENDS a table.
-      # It opens at the first table row at or after the heading and closes at the first line after it
-      # that is not a table row (blank included), so a SECOND table below it — a findings table, or
-      # a `| P1 | 2 |` summary row — is scanned exactly as before even though it sits inside the
-      # heading..verdict span. A mutation table with a blank line inside it ends early, which is the
-      # over-block direction only (the fail-closed side), and the EXTRACTION (no --range) still
-      # publishes the whole section — this narrows the exemption only.
+      # block is exempt — markdown own rule: a blank line, a quoted line, or any non-row line ENDS a
+      # table. It opens at the first block whose FIRST row is the contract table (_is_mut_table) and
+      # closes at the first line after it that is not a row, so a SECOND table — a findings table, or
+      # a blank-separated `| P1 | 2 |` summary row — is scanned exactly as before even though it sits
+      # inside the heading..verdict span, and a fence abutting the mutation table cannot bridge it.
+      # ⛔ THE RESIDUAL IS WIDER THAN "the mutation table own rows": a row of the SAME block — a
+      # `| P1 | 2 |` written directly under the mutation rows with no blank line between them — is a
+      # row of that table and IS exempted (P3, round 4 of the fresh review of PR #4268, MEASURED:
+      # range [3 6], no blocking output). A mutation table with a blank line inside it ends early,
+      # which is the over-block direction only. The EXTRACTION (no --range) still publishes the whole
+      # section — nothing here narrows what is published.
       if (mode == "range") {
         ts = 0; te = 0; bt = 0; be = 0
         for (i = start; i <= end; i++) {
-          if (quoted[i]) continue
-          if (L[i] ~ /^[ \t]*\|/) { if (!bt) bt = i; be = i; continue }
+          if (_is_tbl_row(L[i], quoted[i])) { if (!bt) bt = i; be = i; continue }
           if (bt) {
             if (_is_mut_table(L[bt])) { ts = bt; te = be; break }
             bt = 0; be = 0
@@ -2478,11 +2496,19 @@ END {
     # self-contradicting: nothing posted, no record written, and a re-run reproduces it (an
     # unsatisfiable loop). Every OTHER line in the range is scanned exactly as before, and every cue
     # OUTSIDE the range is unchanged, so a findings table, a `[P1]` line or a `P1: path:line` anywhere
-    # else still blocks. The residual this leaves is declared: a real blocking finding written INSIDE
-    # that section, in a row of it, is not counted by this scan — the section is published verbatim
-    # in the artifact, so the claim is visible to the recorder veto and to any human, but this scan no
-    # longer counts it.
-    if (table && ms_start > 0 && i >= ms_start && i <= ms_end) continue
+    # else still blocks. The residual this leaves is declared AT ITS TRUE WIDTH: a real blocking
+    # finding written in a row of that SAME block — including a `| P1 | 2 |` written directly under
+    # the mutation rows with no blank line between them — is not counted by this scan. The section is
+    # published verbatim in the artifact, so the claim is visible to a human, but this scan no longer
+    # counts it, and the recorder veto in `record-review.sh` is keyed on declared `Outcome:` counts
+    # rather than on severity rows, so it does not independently catch it.
+    # ⛔ AND THE ROW TEST IS CELL COUNT, NOT A LEADING PIPE: GFM (and the recorder parser) accept
+    # `assertion | mutant | reddened row | observed`, so the exemption must read that spelling too, or
+    # the issue own transcript shape stays over-blocked (P3, round 4). This is the SAME rule the
+    # section reader states as `_is_tbl_row` — that function lives in the OTHER awk program (they are
+    # program-local), so the rule is written here on a COPY of the line, never on `raw` itself.
+    _row = raw
+    if (gsub(/\|/, "|", _row) >= 2 && ms_start > 0 && i >= ms_start && i <= ms_end) continue
     # ⛔ A TABLE SCAFFOLD IS NOT A FINDING (P3, fresh review of #2288 — over-block: a paid review
     # discarded). A clean report that closes with `| P0 | P1 | P2 |` / `|---|---|---|` /
     # `| 0 | 0 | 0 |` was refused: the HEADER row leads with a severity token and sits in a table,
