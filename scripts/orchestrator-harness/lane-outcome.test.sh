@@ -329,7 +329,8 @@ drivef() {
 # background job a new process group).
 # ⛔ AND `set -m` CANNOT CROSS AN INHERITED *IGNORE* — the shard-8 shape, MEASURED (#4271). On the run that
 # reddened CI, this suite inherited SIGINT as SIG_IGN from somewhere ABOVE the driver (job control is ON
-# where the driver backgrounds a shard — `run-bash-shards.sh:1221-1222` — so the POSIX async rule does not
+# where the driver backgrounds a shard — `run-bash-shards.sh:1222-1223` (`set -m`, then
+# `shard_exec "$1" </dev/null &`) — so the POSIX async rule does not
 # fire there, and the source of the ignore was NOT identified; what matters is that the disposition
 # arrived ignored). MEASURED on bash 5.2: driver-sigint-default → the arm reads 130; driver-sigint-ignored
 # → `4c INT` `got: '0', want: '130'` and `4d outcome=done rc=0` — the EXACT CI reading, 290/4 — while HUP
