@@ -294,8 +294,13 @@ if [ "$C_OK" = 0 ]; then
     printf '     │   %s.out (rc=%s):\n' "$f" "$(cat "$T/$f.rc" 2>/dev/null || echo x)"
     sed -n '1,20p' "$T/$f.out" 2>/dev/null | sed 's/^/     │     /'
   done
-  PR301="$RAIL_RUN_DIR/fake/repo/pr-301"
-  printf '     │   run dirs: %s\n' "$(ls -1 "$PR301" 2>/dev/null | grep -v '^\.starting$' | tr '\n' ' ')"
+  # ⛔ THE PATH COMES FROM `rundir`'s OWN CONVENTION (slug with `/` reduced to `-`), not from the raw
+  # slug: the state dir is `$RAIL_RUN_DIR/fake-repo/pr-301`, and a witness that reads
+  # `fake/repo/pr-301` reports "(none)"/"no" for a live run — a diagnostic that lies in the one
+  # situation it is printed for. (Measured while writing this: the raw-slug form did exactly that.)
+  PR301="$RAIL_RUN_DIR/fake-repo/pr-301"
+  # Run DIRS only: `latest` is a file and `.starting` is the claim, which is reported separately.
+  printf '     │   run dirs: %s\n' "$(find "$PR301" -mindepth 1 -maxdepth 1 -type d ! -name '.starting' -printf '%f ' 2>/dev/null)"
   printf '     │   latest: %s\n' "$(cat "$PR301/latest" 2>/dev/null || echo '(none)')"
   printf '     │   claim present: %s\n' "$([ -d "$PR301/.starting" ] && echo yes || echo no)"
 fi
