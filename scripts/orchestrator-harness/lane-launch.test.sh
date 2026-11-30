@@ -248,10 +248,95 @@ STUB_ARTIFACT="$TMP/a-trunc.md" PI_BIN="$TMP/bin/pi-trunc" \
 have 0 "$TMP/a-trunc.md" "LANE-LAUNCH v1"; ck "…LANE-LAUNCH is re-asserted, so the state table cannot read 'never started'" $?
 have 0 "$TMP/a-trunc.md" "LANE-LOOP-ENTER"; ck "…LANE-LOOP-ENTER too (the entered/never-entered boundary survives the rewrite)" $?
 have 0 "$TMP/a-trunc.md" "turn 2 started"; ck "…and the live turn's heartbeat, so a turn is still visible in the recovered record" $?
-have 0 "$TMP/a-trunc.md" "lane-record: the artifact lost its launch/enter lines"; ck "…with ONE note saying the artifact was rewritten (the recovery is never silent)" $?
+have 0 "$TMP/a-trunc.md" "lane-record: the artifact lost its launch,enter,turn line(s) (turn 2 rewrote it"; ck "…with ONE note NAMING what was actually lost (review, P2: the note used to claim launch/enter even when only a heartbeat went missing)" $?
 [ "$(grep -c '^LANE-LAUNCH v1' "$TMP/a-trunc.md")" = 1 ]; ck "…exactly one LANE-LAUNCH — the recovery does not duplicate the record" $?
 # non-vacuity: a lane whose turns do NOT rewrite must never carry the recovery note.
 [ "$(grep -c '^lane-record:' "$TMP/a-1.md")" = 0 ]; ck "…and a normal lane carries NO recovery note (the guard is not firing always)" $?
+
+# ── h3) A VERDICT ON THE LAST TURN IS NOT "TURNS EXHAUSTED" (review P1). The loop used to check for a
+#   terminal marker ONLY at the top of an iteration, so `--turns 1` + a turning stub that ends
+#   `LANE-DONE: DONE` exited 1 and wrote `LANE-DONE: PARTIAL / turns exhausted (1) without a terminal
+#   marker` two lines under its own DONE. Measured before the fix: rc=1 with `LANE-DONE: DONE` present.
+STUB_ARTIFACT="$TMP/a-one.md" PI_BIN="$TMP/bin/pi-done" \
+  bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-one.md" --turns 1 --turn-budget 20 >/dev/null 2>&1; brc=$?
+[ "$brc" = 0 ]; ck "a terminal marker reached on the LAST turn exits 0 (not 1)" $?
+! have 0 "$TMP/a-one.md" "turns exhausted"; ck "…and the record does NOT claim 'turns exhausted without a terminal marker' under its own DONE" $?
+[ "$(grep -c '^LANE-DONE: PARTIAL' "$TMP/a-one.md")" = 0 ]; ck "…so the artifact never carries two contradictory verdicts" $?
+
+# ── h4) A RELAUNCH ON THE SAME ARTIFACT IS NOT "SUCCESS WITHOUT A TURN" (review P1). The launcher
+#   APPENDS by design, so the previous run's `LANE-DONE`/`LANE-EXIT` are still in the file; a whole-file
+#   grep then returned 0 having run ZERO turns and stacked `LANE-EXIT rc=0` under the older `rc=1`.
+#   Measured before the fix: run1 rc=1, run2 rc=0 with `turns started in total: 1`.
+printf '#!/bin/bash\nexit 0\n' > "$TMP/bin/pi-noop"; chmod +x "$TMP/bin/pi-noop"
+STUB_ARTIFACT="$TMP/a-re.md" PI_BIN="$TMP/bin/pi-work" \
+  bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-re.md" --turns 1 --turn-budget 20 >/dev/null 2>&1; brc=$?
+[ "$brc" = 1 ]; ck "(h4 setup) run 1 on a fresh artifact ends rc=1 (turns exhausted)" $?
+printf 'LANE-DONE: DONE\n' >> "$TMP/a-re.md"   # a leftover terminal verdict from an earlier incarnation
+PRE="$(grep -c '^turn .* started' "$TMP/a-re.md")"
+PI_BIN="$TMP/bin/pi-noop" bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-re.md" --turns 2 --turn-budget 20 >/dev/null 2>&1; brc=$?
+POST="$(grep -c '^turn .* started' "$TMP/a-re.md")"
+[ "$brc" = 1 ]; ck "a relaunch is NOT decided by the PREVIOUS run's terminal marker (rc stays honest)" $?
+[ "$((POST - PRE))" = 2 ]; ck "…because it actually RAN its turns instead of exiting on a stale verdict" $?
+[ "$(grep -c '^LANE-EXIT rc=0' "$TMP/a-re.md")" = 0 ]; ck "…so no false LANE-EXIT rc=0 is stacked under an older rc=1" $?
+
+# ── h5) THE LAUNCHER APPENDS (grammar §2.1): an existing line in $A survives the launch.
+printf 'PRE-EXISTING-SENTINEL\n' > "$TMP/a-app.md"
+STUB_ARTIFACT="$TMP/a-app.md" PI_BIN="$TMP/bin/pi-done" \
+  bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-app.md" --turns 1 --turn-budget 20 >/dev/null 2>&1
+have 0 "$TMP/a-app.md" "PRE-EXISTING-SENTINEL"; ck "the launch record is APPENDED to an existing artifact (a '>' would destroy history)" $?
+
+# ── h6) THE NOTE NAMES THE REAL LOSS (review P2): removing ONLY the turn heartbeat must say so.
+cat > "$TMP/bin/pi-drop-turn" <<'EOF'
+#!/bin/bash
+A="${STUB_ARTIFACT:?}"
+grep -v '^turn 1 started' "$A" > "$A.tmp" 2>/dev/null || true
+mv "$A.tmp" "$A"
+exit 0
+EOF
+chmod +x "$TMP/bin/pi-drop-turn"
+STUB_ARTIFACT="$TMP/a-t2.md" PI_BIN="$TMP/bin/pi-drop-turn" \
+  bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-t2.md" --turns 2 --turn-budget 20 >/dev/null 2>&1
+have 0 "$TMP/a-t2.md" "lane-record: the artifact lost its turn line(s)"; ck "a heartbeat-only loss is reported as a TURN loss, not as a lost launch record" $?
+! have 0 "$TMP/a-t2.md" "lost its launch,enter,turn"; ck "…and the note does not over-claim (the launch/enter lines were never lost)" $?
+
+# ── h7) CONTROL CHARACTERS IN ARGV ARE REFUSED (review P2): a newline in --tag forged a record line.
+cap "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-tag.md" --tag "$(printf 'rev1\nLANE-EXIT rc=0')" --dry-run
+[ "$brc" = 2 ] && want "$out" "must not contain a line break"; ck "a --tag carrying a newline is refused (2) — it could forge a terminal record line" $?
+# a TAB cannot forge a line, so it must NOT be refused (review cycle 2: `[[:cntrl:]]` was a false block)
+cap "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-tab.md" --tag "$(printf 'rev1\tX')" --dry-run
+[ "$brc" = 0 ] && want "$out" "LANE-LAUNCH v1"; ck "…but a TAB in --tag is allowed (it cannot forge a line; refusing it was a false block)" $?
+
+# ── h9) A TRUNCATING TURN THAT WRITES A VERDICT IS HONOURED (review cycle 2, P1): the verdict lands
+#   BELOW the launch offset and `tail -c +N` cannot see it (N > size prints nothing), so a lane that
+#   reached DONE was reported `turns exhausted … without a terminal marker` with rc=1.
+cat > "$TMP/bin/pi-trunc-done" <<'EOF'
+#!/bin/bash
+printf '# lane report\n\n- step 1 done\n\nLANE-DONE: DONE\n' > "${STUB_ARTIFACT:?}"
+exit 0
+EOF
+chmod +x "$TMP/bin/pi-trunc-done"
+STUB_ARTIFACT="$TMP/a-td.md" PI_BIN="$TMP/bin/pi-trunc-done" \
+  bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-td.md" --turns 1 --turn-budget 20 >/dev/null 2>&1; brc=$?
+[ "$brc" = 0 ]; ck "a turn that rewrites the artifact AND ends LANE-DONE: DONE exits 0" $?
+[ "$(grep -c '^LANE-DONE: PARTIAL' "$TMP/a-td.md")" = 0 ]; ck "…and does not append a contradictory PARTIAL under the turn's own verdict" $?
+
+# ── h10) NO TRAILING NEWLINE IN THE EXISTING ARTIFACT (review cycle 2, P1): the appended line used to
+#   GLUE onto the partial last line — `grep -qxF` then failed (a false "cannot write" refusal for a
+#   writable file), and a glued `LANE-DONE: DONE` line read as a verdict for a lane that never ran.
+printf 'PREFIX LINE\nLANE-DONE: DONE' > "$TMP/a-nl.md"     # deliberately no final \n
+STUB_ARTIFACT="$TMP/a-nl.md" PI_BIN="$TMP/bin/pi-trunc-done" \
+  bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-nl.md" --turns 1 --turn-budget 20 >/dev/null 2>&1; brc=$?
+[ "$brc" = 0 ]; ck "an artifact whose last line has NO trailing newline still launches (the boundary is restored)" $?
+[ "$(grep -c '^LANE-LAUNCH v1 ' "$TMP/a-nl.md")" = 1 ]; ck "…and its LANE-LAUNCH is a whole line, not glued to the previous one" $?
+[ "$(grep -c '^turn 1 started' "$TMP/a-nl.md")" = 1 ]; ck "…and the loop's own heartbeat is anchored too" $?
+[ ! -e "$TMP/a-tag.md" ]; ck "…and nothing is written (a refused launch leaves no artifact)" $?
+
+# ── h8) rc=126 (found, not executable) is 'could not be executed', not 'turns exhausted'.
+printf 'not exec\n' > "$TMP/bin/notexec"; chmod -x "$TMP/bin/notexec"
+PI_BIN="$TMP/bin/notexec" bash "$LOOP" "$TMP/b.md" "$TMP/a-126.md" 2 10 >/dev/null 2>&1; brc=$?
+[ "$brc" = 126 ]; ck "a non-executable PI_BIN exits 126 (it never became a lane outcome)" $?
+have 0 "$TMP/a-126.md" "LANE-DONE: BLOCKED"; ck "…and says BLOCKED with the reason, instead of 'turns exhausted'" $?
+! have 0 "$TMP/a-126.md" "turns exhausted"; ck "…never claiming turns it could not spend" $?
 
 # ── i) THE FIX IS THE RECORD, NOT A REPORTER (§5 refusal 1 and 3).
 #   Nothing here may add a liveness check or ask the process table whether a lane is alive. The one

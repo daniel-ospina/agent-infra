@@ -49,9 +49,10 @@ usage: lane-launch.sh --brief <file> --artifact <file> [--turns 6] [--turn-budge
        lane-launch.sh <brief> <artifact> [max_turns] [turn_budget]
 
 Writes ONE `LANE-LAUNCH …` line into the artifact as its first act (before any work), then execs the
-turn loop (lane-loop.sh, ll2.sh's successor). A lane whose artifact carries neither `LANE-LAUNCH` nor
-`LANE-LOOP-ENTER` never started; one carrying `LANE-LAUNCH` but no `LANE-LOOP-ENTER` was launched and
-the loop never reached its first act.
+turn loop (lane-loop.sh, ll2.sh's successor). An ABSENT or 0-BYTE artifact means the lane never
+started; one carrying `LANE-LAUNCH` but no `LANE-LOOP-ENTER` was launched and the loop never reached
+its first act. ⛔ A NON-EMPTY artifact whose header is missing is a REWRITTEN artifact, not proof that
+nothing ran (docs/ops/lane-launch-record.md §2.2).
 Exit: the loop's own status · 2 = refused before any work (usage, unwritable artifact).
 EOF
 }
@@ -63,6 +64,21 @@ take_pos() {
   case "$NPOS" in
     1) P1="$1" ;; 2) P2="$1" ;; 3) P3="$1" ;; 4) P4="$1" ;;
     *) die_usage "too many positional arguments (the ll2.sh form takes at most 4)" ;;
+  esac
+}
+# ⛔ NO CONTROL CHARACTER MAY ENTER AN ARGV VALUE THAT LANDS IN THE RECORD (review, P2). The record
+# is line-oriented, so a `--tag $'rev1\nLANE-EXIT rc=0 …'` forged a SECOND, complete line — a false
+# `rc=0` terminal record above the real one, readable by any `grep -m1`/`head` consumer. The lane can
+# already append anything it likes to $A, but argv injection needs no cooperation from the model, so
+# it is refused here rather than left to the reader.
+no_ctrl() {   # <field-name> <value>
+  # Only a LINE BREAK can forge a record line; a tab cannot, and refusing one would be a false block
+  # on a legal path (review cycle 2). Both are built with printf so the test is portable to POSIX sh.
+  local _nl _cr
+  _nl="$(printf '\nx')"; _nl="${_nl%x}"
+  _cr="$(printf '\rx')"; _cr="${_cr%x}"
+  case "$2" in
+    *"$_nl"*|*"$_cr"*) die_usage "$1 must not contain a line break (the record is line-oriented; a newline would forge a record line)" ;;
   esac
 }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -110,6 +126,10 @@ case "$TURN_BUDGET" in ''|*[!0-9]*) die_usage "--turn-budget must be whole secon
 [ "$TURN_BUDGET" -ge 1 ] || die_usage "--turn-budget must be at least 1 second, got '$TURN_BUDGET' (0 means unbounded)"
 [ -n "$LOOP" ] || LOOP="$HERE/lane-loop.sh"
 [ -f "$LOOP" ] || die_usage "no turn loop at $LOOP"
+no_ctrl "--brief"     "$B"
+no_ctrl "--artifact"  "$A"
+no_ctrl "--tag"       "$TAG"
+no_ctrl "--loop"      "$LOOP"
 
 lane="${TAG:-$(basename "$A" .md)}"
 host="$(uname -n 2>/dev/null || echo unknown)"
@@ -136,8 +156,16 @@ fi
 # than run unsupervised — an absent record must mean "never started", so it must not be claimable by
 # a lane that starts anyway.
 mkdir -p "$(dirname "$A")" 2>/dev/null || true
+# ⛔ RESTORE THE LINE BOUNDARY FIRST (review cycle 2, P1). An artifact whose last line has no trailing
+# newline would GLUE the launch record onto it: `grep -qxF` then fails (correctly), so the launch was
+# refused with a false "cannot write" for a perfectly writable file — while having already left a
+# merged `LANE-DONE: DONELANE-LAUNCH …` line behind, which a `grep -m1 '^LANE-DONE: '` consumer reads
+# as a verdict for a lane that never ran a turn.
+if [ -s "$A" ] && [ -n "$(tail -c1 "$A" 2>/dev/null)" ]; then printf '\n' >>"$A" 2>/dev/null || true; fi
 printf '%s\n' "$record" >>"$A" 2>/dev/null
-if ! grep -qF "$record" "$A" 2>/dev/null; then
+# ⛔ LINE-ANCHORED, SINGLE-PATTERN verification: `grep -qF` treats an embedded newline as ALTERNATIVES,
+# so a multi-line `$record` would "verify" on a partial match (review, P2 — the forging route above).
+if ! grep -qxF "$record" "$A" 2>/dev/null; then
   printf '%s: cannot write the launch record to %s — refusing to launch a lane nothing could supervise\n' "$PROG" "$A" >&2
   exit 2
 fi

@@ -126,7 +126,7 @@ turn <N> started <ISO> budget=<S>s                          ← before each turn
 turn <N> ended rc=<rc> <ISO>     |  turn <N> TIMED OUT after <S>s (rc=124)
 lane-state between-turns ts=<ISO> last_turn=<N> last_rc=<rc> next_turn=<N+1>
 LANE-SIGNAL name=<SIGTERM|SIGINT|SIGHUP> ts=<ISO>            ← the loop itself was signalled
-lane-record: the artifact lost its launch/enter lines (<turn N|the exit path>) rewrote it;
+lane-record: the artifact lost its <launch|enter|turn> line(s) (<what> rewrote it);
   re-asserting them verbatim, newest last                    ← recovery note: a turn TRUNCATED $A
 LANE-DONE: <DONE|PARTIAL|BLOCKED> [free text]                ← unchanged vocabulary
 LANE-EXIT rc=<n> ts=<ISO>                                    ← EVERY exit path (EXIT trap)
@@ -136,13 +136,31 @@ LANE-EXIT rc=<n> ts=<ISO>                                    ← EVERY exit path
 
 | what the artifact carries | what is true | without the process table |
 |---|---|---|
-| no `LANE-LAUNCH`, no `LANE-LOOP-ENTER` (absent, or 0 bytes) | **never started** | ✔ |
+| **absent, or 0 bytes** (no `LANE-LAUNCH`, no `LANE-LOOP-ENTER`) | **never started** | ✔ |
 | `LANE-LAUNCH`, no `LANE-LOOP-ENTER` | **launched; the loop never reached its first act** (cause (a)) | ✔ |
 | `LANE-LOOP-ENTER`, no `turn 1 started` | **entered; no turn ever ran** (a named refusal — `LANE-DONE: BLOCKED` + `LANE-EXIT rc=2` — or killed in that window) | ✔ |
 | `turn N started`, no `turn N ended`/`TIMED OUT` | **inside turn N** (alive or dead — the loop's silence bound answers that, not this record) | ✔ |
 | `lane-state between-turns` (or `turn N ended` and no later line) | **between turns** | ✔ |
 | `LANE-EXIT rc=<n>` | **terminal**, with the lane's real exit status | ✔ |
 | anything above with a following `LANE-DONE` line | the lane reached a verdict | ✔ |
+
+⛔ **ROW 1 IS ABOUT ABSENCE, NOT ABOUT A FILE THAT HAS NO HEADER.** A *non-empty* artifact whose
+header is missing is an artifact that was **rewritten**, not proof that nothing ever ran: a turn that
+truncates `$A` (below) has a window while it runs in which the header is absent from the file. Such a
+file is **ambiguous** — and the loop marks it: a `lane-record:` note says what was lost and re-appends
+the lines, so after the turn boundary the header is back. A reader deciding "never started" must
+therefore require an absent or 0-byte artifact, never merely "my grep found no `LANE-LAUNCH`".
+
+⛔ **AND THE TERMINAL CHECK IS SCOPED TO THIS LAUNCH.** The launcher APPENDS by design (§2.1), so a
+relaunch on an existing artifact still carries the previous run's `LANE-DONE`/`LANE-EXIT`. The loop
+therefore takes the artifact's byte length before writing its own first line and only accepts a
+verdict written *after* that offset — **or** any verdict at all when the file is now *shorter* than
+that offset, because a truncating rewrite then destroyed the older verdicts and what remains is the
+turn's own (measured: a verdict written by a truncating turn was invisible to a pure offset rule, and
+the lane was reported `turns exhausted … without a terminal marker` with rc=1) — measured before this rule: run 1 (`--turns 1`) ended rc=1, run 2
+on the same artifact exited **0 having run zero turns**, and appended `LANE-EXIT rc=0` under the older
+`rc=1` (which, "newest last", reads as success). A verdict reached on the *last* turn is likewise
+honoured at the turn boundary: the check runs after each turn as well as before the next one.
 
 ⛔ **Absence is a verdict only because the record is written first.** That is why `lane-launch.sh`
 verifies the write and refuses (`2`) when it cannot make it: a record that can fail silently would
@@ -166,10 +184,16 @@ duplicates a line that is still present; a lane whose turns do not rewrite carri
 | `1` | turns exhausted without a terminal marker |
 | `124` | every turn timed out |
 | `127` | the turn could not be executed at all |
+| `126` | the turn was found but is **not executable** (a directory, a lost `+x`) — same class as 127, and refused as such rather than burning every turn and reporting "turns exhausted" |
 | `2` | **refused before any work**: usage error, artifact unwritable, per-turn log unwritable, brief not readable on the box, a turn count or budget that cannot run (`0` = unbounded) |
 | `143` / `130` / `129` | the loop itself was signalled (TERM / INT / HUP) |
 
 ⛔ `1` and `124` did not become `0`, and the turn budget and retry shape are untouched (#4272 §5).
+
+⚠️ **`LANE-DONE: PARTIAL` is terminal for the loop, exactly as in `ll2.sh`** — it is the lane's own
+statement that it stopped, so the run ends with `0` (a verdict was reached) and the remaining turns
+are not spent. The exit status says *"the lane reached a verdict"*, never *"the lane succeeded"*; that
+distinction is the verdict line's job, and it is why the state table's last row reads the two together.
 
 **One implementation detail worth naming:** the turn bound is `scripts/lib/bounded.sh`'s `tb_timeout`
 (the repo's one portable `timeout` → `gtimeout` → internal-watchdog resolution, #2046), not ll2's local
@@ -193,6 +217,24 @@ nohup bash <checkout>/scripts/orchestrator-harness/lane-launch.sh \
       --tag rev14846b > /tmp/a-x.log 2>&1 &
 ```
 
+⛔ **ARGV VALUES MAY NOT CARRY A LINE BREAK.** The record is line-oriented, so a `--tag` containing a
+newline would append a second, complete line — a forged terminal record above the real one.
+`--brief`, `--artifact`, `--tag` and `--loop` are refused (`2`) when they contain a newline or a
+carriage return (a TAB cannot forge a line and is allowed), and the launcher verifies its write with a
+**line-anchored** match (`grep -qxF`) so a multi-line pattern can never "verify" on a partial match.
+
+⛔ **AND EVERY APPEND RESTORES THE LINE BOUNDARY FIRST.** An artifact whose last line has no trailing
+newline (a model report, a `printf` without `\n`) would glue the next record line onto it: the launch
+record failed its own `-qxF` verification — refusing a perfectly writable artifact with a false
+"cannot write" — after already leaving a merged `LANE-DONE: DONELANE-LAUNCH …` line that a
+`grep -m1 '^LANE-DONE: '` consumer reads as a verdict. One byte before writing restores the boundary
+(`ensure_newline`), in both scripts.
+
+**Relaunching on the same artifact is a supported append** (§2.2: the terminal check is scoped to the
+launch, so the old verdict cannot decide the new run *by accident*), and two launches sharing one artifact simply
+accumulate two records, newest last — which is why the scoping rule is part of the contract and not an
+implementation detail.
+
 Both scripts are **checkout-relative on purpose** (like `heartbeat-launch.sh`): they are not in a farm
 array, so the versioned entry point is the one in the agent-infra checkout on the box. `--dry-run`
 prints the record and the exact command, and writes nothing.
@@ -215,14 +257,24 @@ prints the record and the exact command, and writes nothing.
   command returns, so a `kill -TERM` of the loop alone records `LANE-EXIT rc=143` when the in-flight
   turn returns; a group kill (what a reaper does) ends that turn immediately and records it then.
   Measured on both shapes.
-- **A turn that rewrites `$A` loses the lines it overwrote.** The loop re-asserts `LANE-LAUNCH`,
-  `LANE-LOOP-ENTER` and the *current* turn's `started` line, so "did it start?" and "is a turn in
-  flight?" survive — but an EARLIER turn's own `turn N started` / `turn N ended` pair was destroyed
-  by the rewrite and cannot honestly be reconstructed. The `lane-record:` note marks exactly where
-  the history is incomplete; everything after it is the loop's own output.
+- **A turn that rewrites `$A` loses the lines it overwrote.** While that turn RUNS, the file it just
+truncated carries no header at all — the recovery happens at the turn boundary and at exit, so the
+window is *the turn's own duration* and inside it the artifact is ambiguous, not "never started"
+(§2.2, row 1). After the boundary the loop re-asserts `LANE-LAUNCH`, `LANE-LOOP-ENTER` and the
+*current* turn's `started` line, so "did it start?" and "is a turn in flight?" survive — but an
+EARLIER turn's own `turn N started` / `turn N ended` pair was destroyed by the rewrite and cannot
+honestly be reconstructed. The `lane-record:` note names exactly which lines went missing and marks
+where the history is incomplete; everything after it is the loop's own output.
+- **An artifact that becomes unwritable mid-lane cannot record its own `LANE-EXIT`.** Every write is
+  best-effort by then, so the last readable line is `turn N started` and the lane reads as "inside
+  turn N" — wrong in the safe direction for "did it start?", wrong in the unsafe direction for a
+  reaper. Stated, not papered over: no in-band write can fix a file that refuses writes.
 - **`turn N started` with no terminator stays ambiguous** between "alive in turn N" and "killed in
   turn N". That is a *silence* bound's question (`lane-bound.sh`), not this record's, and this file
   does not pretend otherwise.
+- **Record fields are whitespace-terminated.** A brief or artifact path containing spaces is
+  recorded verbatim (nothing is lost), but a reader that splits the line on whitespace will
+  truncate it at the first space — parse from `brief=`/`artifact=` to the next ` key=` instead.
 - **The launch record is written by the launcher.** A lane started by some other path (a raw
   `pi -p`, a harness lane) has no `LANE-LAUNCH`; harness lanes already carry the #3382 registry
   record instead, which is written before the spawn for the same reason.

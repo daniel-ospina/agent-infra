@@ -1078,10 +1078,11 @@ emits the very `PREDECESSOR-GONE` the incident is about.
 
 ⛔ **AND THAT INCLUDES THE LANE ARTIFACT.** For a multi-turn cell lane (one `pi -p` per turn), an
 artifact holding only *no* work-files is not a death and a 0-byte artifact is not a verdict — the
-reader rules live in `docs/ops/lane-launch-record.md` (#4272): `LANE-LAUNCH` absent with no
-`LANE-LOOP-ENTER` means **never started**, `lane-state between-turns` means **between turns** (no pid
-probe), and `LANE-EXIT rc=<n>` is the terminal record. A between-turns `alive=0` is the reporter's
-classic false death.
+reader rules live in `docs/ops/lane-launch-record.md` (#4272): an **absent or 0-byte** artifact
+carrying neither `LANE-LAUNCH` nor `LANE-LOOP-ENTER` means **never started** (a NON-EMPTY artifact
+with no header was rewritten and is ambiguous, not "never started"), `lane-state between-turns` means
+**between turns** (no pid probe), and `LANE-EXIT rc=<n>` is the terminal record. A between-turns
+`alive=0` is the reporter's classic false death.
 
 **The proof names its readers.** The block carries `readers: pgrep=… lsof=… cmux=… proc-root=…
 store=…`, because an inherited `SUCCESSOR_LSOF_BIN` or a non-default `--store` changes what was read

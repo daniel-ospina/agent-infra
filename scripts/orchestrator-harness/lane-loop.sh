@@ -15,6 +15,9 @@
 #        `LANE-LOOP-ENTER` but no `turn 1 started`  → the loop entered, no turn ever ran
 #      (with `lane-launch.sh`, which writes `LANE-LAUNCH` before exec'ing this file, an ABSENT
 #      artifact and a 0-byte artifact are the same verdict: never started. That is the point.)
+#      ⛔ THAT RULE IS ABOUT ABSENCE, NOT ABOUT A HEADER-LESS NON-EMPTY FILE: a turn that truncates
+#      `$A` leaves no header while it runs, so such a file is AMBIGUOUS (rewritten), never "never
+#      started" — see docs/ops/lane-launch-record.md §2.2.
 #   2. `lane-state between-turns …` is written before every turn after the first, so "between turns"
 #      is a LINE IN THE ARTIFACT and needs no pid probe.
 #   3. `LANE-EXIT rc=<n>` is written on EVERY exit path (EXIT trap), so a supervisor never needs the
@@ -96,25 +99,39 @@ LANE_EXIT_WRITTEN=0
 # whenever a turn has removed them. The artifact's append-only grammar (doc §2.1) therefore holds
 # even when a turn does not cooperate, which is the only way "absence ⇒ never started" stays true.
 LAUNCH_LINE=""; ENTER_LINE=""; TURN_LINE=""
+# ⛔ EVERY WRITE IS PRECEDED BY A LINE BOUNDARY (review cycle 2, P1). An artifact whose last line has
+# no trailing newline (a model report, a `printf` without \n) GLUES the next appended line onto it:
+# `LANE-LOOP-ENTER` then matches no `^`-anchored reader for the whole of turn 1 (row 2 of the state
+# table reads "launched, never got to its first act" — false), and a glued `LANE-DONE` becomes
+# `LANE-DONE: DONELANE-LAUNCH …`, which a `grep -m1 '^LANE-DONE: '` consumer reads as a verdict. One
+# byte restores the boundary; the repo already does exactly this (scripts/review-pr.sh).
+ensure_newline() {
+  [ -s "$A" ] || return 0
+  [ -n "$(tail -c1 "$A" 2>/dev/null)" ] || return 0
+  printf '\n' >>"$A" 2>/dev/null || true
+}
 ensure_record() {      # <what removed it> — idempotent; no-op before the header has been written
-  local tag="$1" need=0
+  local tag="$1" need=0 lost=""
   [ -n "${ENTER_LINE:-}" ] || return 0
-  grep -qF "$ENTER_LINE" "$A" 2>/dev/null || need=1
-  if [ "$need" = 0 ] && [ -n "${LAUNCH_LINE:-}" ]; then
-    grep -qF "$LAUNCH_LINE" "$A" 2>/dev/null || need=1
+  if [ -n "${LAUNCH_LINE:-}" ] && ! grep -qxF "$LAUNCH_LINE" "$A" 2>/dev/null; then
+    need=1; lost="launch"
   fi
+  grep -qxF "$ENTER_LINE" "$A" 2>/dev/null || { need=1; lost="${lost:+$lost,}enter"; }
   # The CURRENT turn's own heartbeat is re-asserted too, so the recovered artifact still says a turn
   # ran (an earlier turn's `turn N started`/`ended` pair is genuinely lost — doc §4 states that limit).
-  if [ "$need" = 0 ] && [ -n "${TURN_LINE:-}" ]; then
-    grep -qF "$TURN_LINE" "$A" 2>/dev/null || need=1
+  if [ -n "${TURN_LINE:-}" ] && ! grep -qxF "$TURN_LINE" "$A" 2>/dev/null; then
+    need=1; lost="${lost:+$lost,}turn"
   fi
   [ "$need" = 1 ] || return 0
-  printf 'lane-record: the artifact lost its launch/enter lines (%s rewrote it — "keep the artifact updated" invites a truncating write); re-asserting them verbatim, newest last\n' "$tag" >>"$A" 2>/dev/null || true
-  if [ -n "${LAUNCH_LINE:-}" ] && ! grep -qF "$LAUNCH_LINE" "$A" 2>/dev/null; then
+  # ⛔ THE NOTE NAMES WHAT WAS ACTUALLY LOST (review, P2): the first revision printed "lost its
+  # launch/enter lines" even when only a turn heartbeat had been edited out, so the forensic marker
+  # other readers use to distrust the history above it was false in both clauses.
+  printf 'lane-record: the artifact lost its %s line(s) (%s rewrote it — "keep the artifact updated" invites a truncating write); re-asserting them verbatim, newest last\n' "$lost" "$tag" >>"$A" 2>/dev/null || true
+  if [ -n "${LAUNCH_LINE:-}" ] && ! grep -qxF "$LAUNCH_LINE" "$A" 2>/dev/null; then
     printf '%s\n' "$LAUNCH_LINE" >>"$A" 2>/dev/null || true
   fi
-  grep -qF "$ENTER_LINE" "$A" 2>/dev/null || printf '%s\n' "$ENTER_LINE" >>"$A" 2>/dev/null || true
-  if [ -n "${TURN_LINE:-}" ] && ! grep -qF "$TURN_LINE" "$A" 2>/dev/null; then
+  grep -qxF "$ENTER_LINE" "$A" 2>/dev/null || printf '%s\n' "$ENTER_LINE" >>"$A" 2>/dev/null || true
+  if [ -n "${TURN_LINE:-}" ] && ! grep -qxF "$TURN_LINE" "$A" 2>/dev/null; then
     printf '%s\n' "$TURN_LINE" >>"$A" 2>/dev/null || true
   fi
 }
@@ -125,6 +142,7 @@ lane_exit_record() {   # <rc> — ALWAYS last, so the observed rc is the one the
   ensure_record "the exit path"
   command -v tb_watchdogs_reap >/dev/null 2>&1 && tb_watchdogs_reap >/dev/null 2>&1
   command -v tb_bound_cleanup  >/dev/null 2>&1 && tb_bound_cleanup  >/dev/null 2>&1
+  ensure_newline
   printf 'LANE-EXIT rc=%s ts=%s\n' "$rc" "$(now)" >>"$A" 2>/dev/null || true
 }
 on_signal() {          # the loop itself was signalled: name it, then let the EXIT trap record the code
@@ -152,6 +170,29 @@ ENTER_LINE="$(printf 'LANE-LOOP-ENTER ts=%s host=%s pid=%s ppid=%s brief=%s brie
 # The launcher's record (if this loop was launched by one) is snapshotted too: it is the line that
 # separates "never started" from "launched, never turned", so a turn must not be able to delete it.
 LAUNCH_LINE="$(grep '^LANE-LAUNCH v1 ' "$A" 2>/dev/null | tail -1)"
+# ⛔ THE TERMINAL CHECK IS SCOPED TO THIS LAUNCH. The launcher APPENDS, so an artifact reused for a
+# relaunch still carries the PREVIOUS run's `LANE-DONE`/`LANE-EXIT`: a whole-file grep then exits 0
+# having run ZERO turns, and the appended `LANE-EXIT rc=0` sits under the older `rc=1` (grammar:
+# newest last) so every reader concludes the relaunch succeeded. Measured before this fix: run1
+# `--turns 1` rc=1, run2 on the SAME artifact rc=0 with `turns started in total: 1`.
+# The offset is taken HERE — at the launch boundary, BEFORE this run's own first record line.
+START_OFF="$(wc -c <"$A" 2>/dev/null | tr -d ' ')"; START_OFF="${START_OFF:-0}"
+this_launch_has_verdict() {   # only bytes written since this launch can decide THIS launch
+  local sz
+  sz="$(wc -c <"$A" 2>/dev/null | tr -d ' ')"; sz="${sz:-0}"
+  # ⛔ A TRUNCATING REWRITE MOVED THE VERDICT BELOW THE OFFSET (review cycle 2, P1): a turn that
+  # rewrites `$A` shorter than START_OFF puts its own `LANE-DONE` where `tail -c +N` cannot see it
+  # (`tail` prints nothing when N > size), so a lane that DID reach a verdict was reported
+  # `turns exhausted … without a terminal marker` with rc=1 — two contradictory verdicts, newest
+  # false. If the file is now SMALLER than the launch offset, that rewrite destroyed the older
+  # verdict(s) with the rest of the file, so any verdict present is this launch's.
+  if [ "$sz" -ge "$START_OFF" ]; then
+    tail -c "+$((START_OFF + 1))" "$A" 2>/dev/null | grep -qE "$LANE_DONE_RE"
+  else
+    grep -qE "$LANE_DONE_RE" "$A" 2>/dev/null
+  fi
+}
+ensure_newline
 printf '%s\n' "$ENTER_LINE" >>"$A"
 
 # ⛔ THE RANGE IS A NAMED, RECORDED REFUSAL, not a silent pre-write exit (review pass 1, P1/P2). The
@@ -213,7 +254,7 @@ fi
 
 timeouts=0
 for i in $(seq 1 "$M"); do
-  if [ -f "$A" ] && grep -qE "$LANE_DONE_RE" "$A"; then echo term >>"$A.loop"; exit 0; fi
+  if [ -f "$A" ] && this_launch_has_verdict; then echo term >>"$A.loop"; exit 0; fi
 
   # --- between turns is a LINE, not a pid probe (#4272 §3.3) ------------------------------------
   if [ "$i" -gt 1 ]; then
@@ -236,10 +277,20 @@ for i in $(seq 1 "$M"); do
   tb_timeout "$TURN_BUDGET" "$PI_BIN" -p "$prompt" >>"$A.log" 2>&1
   rc=$?
   last_rc="$rc"
-  if [ "$rc" = 127 ]; then
-    printf 'LANE-DONE: BLOCKED\nrc=127: the turn could not be executed at all (not a lane failure)\n' >>"$A"
-    echo "$PROG: rc=127 executing $PI_BIN — check it exists" >&2
-    exit 127
+  # ⛔ SNAPSHOT THE VERDICT BEFORE WE APPEND ANYTHING. A truncating turn leaves a verdict BELOW the
+  # launch offset, and our own recovery/appends grow the file back over that offset — so evaluating
+  # the scope AFTER writing "turn N ended" + the recovered header misses the turn's own verdict
+  # (measured: rc=1 with the turn's `LANE-DONE: DONE` in the file and `PARTIAL` appended under it).
+  TURN_HAS_VERDICT=0
+  this_launch_has_verdict && TURN_HAS_VERDICT=1
+  ensure_newline
+  if [ "$rc" = 127 ] || [ "$rc" = 126 ]; then
+    # 126 = found but NOT EXECUTABLE (a directory at $PI_BIN, a lost +x after a bad pin/extract).
+    # Left unmapped it burned every bounded turn and reported "turns exhausted" — a false verdict
+    # about work that never ran (review, P2). Both are "the turn could not be executed at all".
+    printf 'LANE-DONE: BLOCKED\nrc=%s: the turn could not be executed at all (not a lane failure)\n' "$rc" >>"$A"
+    echo "$PROG: rc=$rc executing $PI_BIN — check it exists and is executable" >&2
+    exit "$rc"
   fi
   if [ "$rc" = 124 ]; then
     timeouts=$((timeouts+1))
@@ -249,6 +300,12 @@ for i in $(seq 1 "$M"); do
   fi
   # ⛔ AFTER the turn, not before: this is the point at which a truncating rewrite is observable.
   ensure_record "turn $i"
+  # ⛔ AND A VERDICT REACHED ON THE LAST TURN IS NOT "TURNS EXHAUSTED" (review, P1). The check at the
+  # top of the loop runs only BEFORE a turn, so `--turns 1` with a turning stub that ends `LANE-DONE:
+  # DONE` wrote `LANE-DONE: PARTIAL / turns exhausted (1) without a terminal marker` two lines under
+  # its own `DONE` and exited 1 — a false statement in the record, and the inverse of the documented
+  # "0 = a terminal marker was seen". The artifact said both, and the newest line won.
+  if [ "$TURN_HAS_VERDICT" = "1" ]; then echo term >>"$A.loop"; exit 0; fi
 done
 
 if [ "$timeouts" = "$M" ]; then
