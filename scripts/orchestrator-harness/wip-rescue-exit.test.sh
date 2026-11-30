@@ -96,6 +96,9 @@ export WIP_PATH=
 # default — so if `0` ever stopped being an accepted integer the pin would silently become inert and the
 # suite would quietly be a function of the box's fork headroom again, with nothing naming the cause. The
 # library is sourced in a SUBSHELL so none of its other assignments leak into this suite.
+# ⛔ THAT PIN HAS TWO HALVES, AND BOTH ARE ASSERTED BELOW (#4271 review F1): that `cap_int_seam` ACCEPTS
+# `0`, and that THIS FILE still DECLARES `0` to the suite it neutralises. The first half alone is not
+# enough — its children set the value themselves, so deleting the `export` below left it green.
 # ⛔ THE ASSERTION ITSELF LIVES BELOW, after `ck` is DEFINED — a `ck` call up here would be
 # `ck: command not found` (this shell is `set -u`, not `set -e`), i.e. an assertion that never counts and
 # a suite that reads green while pinning nothing, which is the very failure it exists to catch.
@@ -144,6 +147,13 @@ ck "the fork-headroom pin is EFFECTIVE — 0 survives capacity.sh's cap_int_seam
     "$([ "$_pin" = 0 ] && echo 0 || echo 1)"
 ck "…and the seam really RAN in that child: a value it refuses ('0.2') comes back as the 200 default (got '${_pin_rej}'), so the row above cannot pass on an inherited value" \
     "$([ "$_pin_rej" = 200 ] && echo 0 || echo 1)"
+# ⛔ AND THE DECLARATION ITSELF IS A ROW, NOT A COMMENT (#4271 review F1). Both rows above set the
+# value INSIDE their own child, so deleting the `export CAP_MIN_FORK_HEADROOM=0` at the top of this file
+# leaves them GREEN while the suite quietly goes back to being a function of the box's fork headroom —
+# green on an idle box, red on a loaded runner, with nothing in the file naming the cause. Reading the
+# suite's OWN value is the one thing that reddens on that edit, so it is asserted here.
+ck "the fork-headroom neutralisation is IN FORCE in this suite, not merely acceptable to the seam (CAP_MIN_FORK_HEADROOM='${CAP_MIN_FORK_HEADROOM:-<unset>}')" \
+    "$([ "${CAP_MIN_FORK_HEADROOM:-unset}" = 0 ] && echo 0 || echo 1)"
 TMP="$(mktemp -d)"
 cleanup() {
   if [ "${FAIL:-1}" -ne 0 ]; then

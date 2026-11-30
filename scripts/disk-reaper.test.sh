@@ -3722,6 +3722,13 @@ assert_eq "$([ "$T64_RC_FREED" -gt 0 ] && echo yes || echo no)" "yes" \
 # the owner's own ordering: the `du` is taken inside `sweep_install` (`:1124`) and accumulated at `:1142`,
 # before that install's `reap_one` (`:1200`) deletes anything; the SUMMARY line itself is written after the
 # sweep (`:1556`).
+# ⛔ AND `census_lines=1` IS A ROW NOW, NOT A PROBE SOMEONE RAN ONCE (#4271 review F2). The paragraph above
+# is the whole justification for reading the file unscoped, and a claim in a comment can stop being true
+# with nothing reddening — the exact shape both F1 and this finding are about. If the owner ever stops
+# truncating, the dry-run's record survives too and the `cat` below would grade an earlier pass while its
+# label still said "the pass's own"; this row reddens instead, naming the truncation.
+assert_eq "$(grep -c 'SUMMARY census=' "$RC_LOG" 2>/dev/null || true)" "1" \
+    "T64 the owner TRUNCATES its log per invocation, so the armed pass is the ONLY \`SUMMARY census=\` record in it — the premise that lets the row below read the file unscoped"
 assert_contains "$(cat "$RC_LOG" 2>/dev/null)" "cache_mb=3 " \
     "T64 … the pass's own du reading shows 3 MB was there to free (cache_mb=3, a \`du\` figure taken before the delete, not a delta)"
 # ⛔ AND THE ARMED HALF IS THE PASS'S OWN EVIDENCE, NOT A SECOND LOG READ: the armed pass reaped the
