@@ -231,6 +231,15 @@ OUT="$(env -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT -u GIT_WORK_TREE -u GIT_COMM
             bash "$SUT" --repo "$F2/plain" 2>&1)"; SUT_RC=$?
 assert_eq "$SUT_RC" 3 "F2: an inherited GIT_DIR cannot turn a plain directory into a swept repo (the scrub is what refuses it)"
 assert_absent "$OUT" "pass complete" "F2: …and still no completion line"
+# ⛔ AND A BARE REPO HAS NO `.worktrees` TO SWEEP AND NO WORK TREE TO JUDGE — the `_bare` half of the
+# proof needs its own arm or it is an unexercised guard (MEASURED in the mutation pass: reverting the
+# proof to the round-1 `--git-dir` form reddens ONLY the subdirectory row, so nothing pinned `_bare`).
+git init -q --bare "$F2/bare.git" 2>/dev/null || true
+# shellcheck disable=SC2086
+OUT="$(env $GITENV -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_PROC_ROOT="$F2/proc" \
+            REAP_LW_STATE_DIR="$F2/state" bash "$SUT" --repo "$F2/bare.git" 2>&1)"; SUT_RC=$?
+assert_eq "$SUT_RC" 3 "F2: a BARE repo is refused — it has no work tree, so there is nothing to prove landed"
+assert_absent "$OUT" "pass complete" "F2: …and it is not reported as a sweep"
 # ⛔ AND THE ZERO-CANDIDATE CASE INSIDE A `.worktrees` THAT EXISTS — the state every repo is in the
 # pass AFTER it has been fully reaped. This is where `CANDS` was declared `""` (a SCALAR) and
 # `${#CANDS[@]}` under `set -u` aborted the whole arm with `CANDS: unbound variable`, i.e. a repo that

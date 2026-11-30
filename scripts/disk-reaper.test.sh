@@ -3713,17 +3713,17 @@ assert_eq "$([ "$T64_TOTAL" -ge "$T64_RC_FREED" ] && [ "$T64_TOTAL" -ge 0 ] && e
 # reading of the box: the fixture gives up 3 MB and the stub credits 8 MB per reading pair.
 assert_eq "$([ "$T64_RC_FREED" -gt 0 ] && echo yes || echo no)" "yes" \
     "T64 the entry point's df delta across the pass is a measured non-zero (rc=${T64_RC_FREED}MB), so the \`freed_mb_total\` row above cannot pass on two zeros — NOTE this row grades the entry-point df plumbing (the fixture's stub credits 8 MB per reading pair); the REAP itself is proven by \`reaped=1\` and \`assert_nodir\` above, not here"
-# ⛔ THE DU FIGURE IS READ FROM THE RECORD THE FIXTURE OWNS, NOT FROM "SOMEWHERE IN THE LOG" (#4258
-# review, P2). The owner TRUNCATES its log on every invocation (`reap-runner-cache.sh:1431`,
-# `: >"$LOG_FILE"`), so after the armed pass this file holds the ARMED pass's records only. Its figure is
-# the `du` taken inside `sweep_install` (`:1124`) and accumulated at `:1142` — i.e. BEFORE that install's
-# `reap_one` (`:1200`) deletes anything — while the SUMMARY line itself is written after the sweep
-# (`:1556`). So `cache_mb=3` here is the PRE-reap figure, and it is the truncation plus that ordering that
-# make it so; a future edit that sized the cache AFTER the delete would turn this into a post-reap reading.
-# ⛔ AND THE RECORD IS SPELLED `SUMMARY class=…` ON THE PASS LOG BUT `SUMMARY census=…` ON THE OWNER'S
-# OWN LOG FILE (`reap-runner-cache.sh:1550` vs `:1556`) — this fixture reads RC_LOG, i.e. the second.
-assert_contains "$(grep 'SUMMARY census=' "$RC_LOG" 2>/dev/null | head -1)" "cache_mb=3 " \
-    "T64 … the PRE-pass reading shows 3 MB was there to free (cache_mb=3, a \`du\` figure — not a delta)"
+# ⛔ NO SCOPING IS NEEDED, AND CLAIMING ONE WOULD BE FALSE (#4258 mutation pass, MEASURED). The owner
+# TRUNCATES its log on every invocation (`reap-runner-cache.sh:1431`, `: >"$LOG_FILE"`), so after the armed
+# pass this file holds EXACTLY ONE `SUMMARY census=` record — an instrumented probe printed
+# `census_lines=1`, which makes a `head -1` selector indistinguishable from `cat` and therefore dead weight
+# that reads as if it were protecting something (it also means the earlier "satisfied by the dry-run"
+# reading was wrong about the mechanism: the dry-run's record is GONE). What makes the figure PRE-reap is
+# the owner's own ordering: the `du` is taken inside `sweep_install` (`:1124`) and accumulated at `:1142`,
+# before that install's `reap_one` (`:1200`) deletes anything; the SUMMARY line itself is written after the
+# sweep (`:1556`).
+assert_contains "$(cat "$RC_LOG" 2>/dev/null)" "cache_mb=3 " \
+    "T64 … the pass's own du reading shows 3 MB was there to free (cache_mb=3, a \`du\` figure taken before the delete, not a delta)"
 # ⛔ AND THE ARMED HALF IS THE PASS'S OWN EVIDENCE, NOT A SECOND LOG READ: the armed pass reaped the
 # cache, so the rows that prove it are the `reaped=1` record and `assert_nodir "$PIN_INST/.cache"` above
 # — both already asserted, and both impossible to satisfy from the dry-run.
