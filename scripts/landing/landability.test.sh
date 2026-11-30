@@ -214,9 +214,12 @@ def run_check(*, pr=None, runs="", diff=b"diff --git a/x b/x\n+1\n", record=_rec
             str(x).startswith("repos/") and "/commits/" in str(x) and "check-runs" not in str(x)
             for x in argv
         ):
-            # `base_tip_rc` drives the UNREADABLE arm, so the `if rc != 0: return None` degradation is
-            # reachable from a test instead of only from a real rate limit.
-            return (base_tip_rc, "" if base_tip_rc != 0 else base_tip + "\n", "")
+            # `base_tip_rc` drives the UNREADABLE arm. ⛔ IT RETURNS A REAL TIMESTAMP ANYWAY, ON
+            # PURPOSE: an empty body already answers `None` by `out.strip() or None`, so returning ""
+            # here left `if rc != 0: return None` DELETABLE with the suite green (measured by the
+            # fresh review). Handing back a parseable timestamp means only the rc guard can produce
+            # the unreadable answer, which is what the assertion claims to pin.
+            return (base_tip_rc, base_tip + "\n", "")
         return (0, runs, "")
 
     m.gh_text = _gh_text
@@ -335,7 +338,7 @@ ck(r["checks_base"][0] == [] and r["checks_base"][1] == ["t"],
 # ⛔ AN UNREADABLE BASE TIP — driven through the rc!=0 arm, not by leaving the stub unarmed (P2, fresh
 # review: the unarmed stub falls through to the CHECK-RUN body, so it proved only that a check-run
 # JSON is not a timestamp, and deleting `if rc != 0: return None` left every assertion green).
-r = run_check(runs=RED_OLD, base_tip="", base_tip_rc=1)
+r = run_check(runs=RED_OLD, base_tip="2026-11-30T20:13:39Z", base_tip_rc=1)
 ck(r["verdict"] == "BLOCKED(checks-failed)" and r["checks_base"] == ([], [], False),
    "check(): an UNREADABLE base tip (rc!=0) ⇒ measured=False, nothing claimed, no Failure",
    (r["verdict"], r["checks_base"]))
@@ -345,8 +348,12 @@ ck(r["verdict"] == "BLOCKED(checks-failed)" and r["checks_base"] == ([], [], Fal
 r = run_check(runs='{"id":1,"name":"t","status":"in_progress","conclusion":null}\n'
                     '{"id":2,"name":"u","status":"completed","conclusion":"failure","started_at":"2026-11-30T11:01:48Z"}\n',
               base_tip="2026-11-30T20:13:39Z")
-ck(r["checks_base"][0] == ["u"],
-   "check(): an IN-FLIGHT attempt is not admitted to the partition (the completed predicate)", r["checks_base"])
+# ⛔ BOTH BUCKETS ARE ASSERTED. Asserting only `[0] == ["u"]` left the predicate deletable: with it
+# removed the in-flight `t` lands in the SECOND bucket and `[0]` is still `["u"]`, so the row passed
+# (measured by the fresh review). `[1] == []` is what makes an admitted in-flight attempt red.
+ck(r["checks_base"][0] == ["u"] and r["checks_base"][1] == [],
+   "check(): an IN-FLIGHT attempt is not admitted to EITHER bucket (the completed predicate)",
+   r["checks_base"])
 # ⛔ COST CONTROL: the base-tip read is ONE call, and ONLY when there is a red. A green surface has no
 # base-relative question to ask, so it must not pay it (this runs on every census row).
 _base_reads = lambda cs: sum(1 for a in cs if any(

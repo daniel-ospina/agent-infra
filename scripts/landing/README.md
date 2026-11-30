@@ -41,7 +41,13 @@ describe a base that no longer exists. That is worth REPORTING, and it is why a 
 one extra line:
 
 ```
-checks-base: base-tip-committed=<ts|UNREADABLE> started-before-base-move=[…] started-after-or-unknown=[…]
+checks-base: base-tip-committed=<ts> started-before-base-move=[…] started-after-or-unknown=[…]
+```
+
+When the base tip could not be read at all, it prints the other branch instead:
+
+```
+checks-base: UNMEASURED (the base branch tip could not be read) — no red is claimed to be superseded
 ```
 
 It is a fact about **when** each failing attempt ran, and nothing more. It is deliberately **not** a

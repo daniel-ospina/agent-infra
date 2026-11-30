@@ -13,11 +13,15 @@ word alone is not the answer):
                    changed
     BLOCKED        the PR cannot be driven through the rail right now: not open,
                    draft, merge conflict, base repointed, or the head's checks
-                   are not all clear. When the only blockers are red checks that
-                   were all STARTED BEFORE the base branch last moved, the reason
-                   parenthetical says `checks-failed-at-superseded-base` and the
-                   `checks-base:` line names the measurement — no new verdict
-                   word is minted, because the four above are a contract
+                   are not all clear
+
+⛔ THE VERDICT WORD IS NEVER QUALIFIED BY WHEN A CHECK RAN. A red whose attempt started before the
+base branch last moved is reported on its own `checks-base:` line — a fact about WHEN it ran — and
+the verdict stays plain `BLOCKED(checks-failed)`. An earlier version of this module minted a
+`checks-failed-at-superseded-base` reason for that case and printed "a re-run is the remedy, not a
+fix to this PR"; it was wrong, and the counter-example is why: #4261's `pipeline-compliance` red
+predated the base move AND no re-run can mint the review record it is missing. See
+`partition_reds_by_base`'s docstring for the full account.
 
 `BLOCKED` wins the VERDICT line when it applies, but the record answer is always
 printed on the `record-binding:` line — so a blocked PR still reports whether a
@@ -354,9 +358,10 @@ def partition_reds_by_base(red_runs, base_committed_at):
       exactly inverted for the live blocker. Recency of the failing attempt is NOT attribution:
       "started before the base moved" is a NECESSARY condition for staleness, never a SUFFICIENT one.
 
-    So this only ever REPORTS. The caller prints which reds are base-superseded and which are not,
-    and leaves the verdict alone — the operator gets the partition and decides, and no sentence tells
-    them to skip a fix that is genuinely owed.
+    So this only ever REPORTS. The caller prints WHICH REDS STARTED BEFORE THE BASE MOVED versus which
+    did not — deliberately not the word "superseded", which would assert a cause the timestamps cannot
+    establish — and leaves the verdict alone. The operator gets the partition and decides, and no
+    sentence tells them to skip a fix that is genuinely owed.
 
     Returns `(superseded, not_superseded, measured)`:
 
@@ -695,7 +700,10 @@ def report(res):
                 # cannot establish. `pipeline-compliance` lands in the first list for #4261 and no
                 # re-run can clear it; the partition says where the timestamps fall, nothing more.
                 print(
-                    f"checks-base: base-tip-committed={res.get('checks_base_tip') or 'UNREADABLE'} "
+                    # `measured` is True only when the tip parsed, so `checks_base_tip` is a real
+                    # timestamp here — there is no 'UNREADABLE' fallback to print (an earlier version
+                    # had one, and it was dead code no assertion could reach).
+                    f"checks-base: base-tip-committed={res.get('checks_base_tip')} "
                     f"started-before-base-move={sup} started-after-or-unknown={live} "
                     "(a red whose attempt started before the base tip moved can only be re-tested "
                     "by a re-run — this is a fact about WHEN it ran, never a claim that a re-run is "
