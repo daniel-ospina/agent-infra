@@ -6072,6 +6072,60 @@ FINDINGS_BLOCKING: 0
   [ -f "$TMP/record-argv.txt" ]; ck $? "§BX(78) …and writes the record, i.e. the false attestation is exactly what the EOL terminator removes"
 fi
 rm -f "$MUT_BXE"; reset
+
+# ⛔ THE DIAGNOSIS MUST NOT LIBEL WHAT IS ALREADY LIVE (P3, finding 1 of the fresh review at
+# `178f02cf`). The failed-state-read refusal said "no comment was posted" — the `--range` reader's
+# sentence, where it IS true, because that read runs before anything is published. This seam sits ~200
+# lines BELOW the reviewer's non-blocking NOTES post (`scripts/review-pr.sh:4084`, posted under
+# `VERDICT = clean` with a non-empty FINDINGS), and `SEV_RE` (`:1921`) admits a line-leading `P3` that
+# nothing in the blocking scan can block on — so a CLEAN transcript carrying a P3 note and NO live
+# MUTATION ATTRIBUTION reaches this arm with the notes comment ALREADY ON THE PR. Nothing mints either
+# way (rc 10, no record, no verdict artifact), so the exit code was never the defect: the operator was
+# told no comment existed, and re-running that review posts a SECOND notes comment. The repair is the
+# sentence every other post-`:4066` refusal already uses ("NOTHING was posted as a review artifact"),
+# which keeps the notes comment out of the claim.
+# The assertions are two-sided on purpose: the notes comment EXISTS at the moment of refusal, and the
+# refusal states the true thing. `MUT_BXST` is the same state-read failure §BX(67)–(69) uses (re-derived
+# here so this block owns its own fixture), and `MUT_BXW` restores the pre-fix SENTENCE — so §BX(84) is
+# the wording's doing and not the exit code's.
+MUT_BXST="$TMP/mutant-state-read-fails-notes.sh"
+sed 's/^      if (mode == "state") { print (start ? "live" : (any ? "quoted" : "none")); exit }$/      if (mode == "state") { exit 3 }/' "$SRC" > "$MUT_BXST"
+chmod +x "$MUT_BXST"
+# ⛔ THE MUTANT MUST REPRODUCE THE WHOLE PRE-FIX STATE, NOT JUST THE SENTENCE (MEASURED: reverting the
+# sentence ALONE leaves the real state read answering, so the transcript takes the rc-11 `E_VACUOUS`
+# arm and the false sentence is never printed — “nothing was posted” over a live notes comment then
+# goes unpinned). So this mutant carries BOTH pre-fix arms: the state read that cannot be trusted, and
+# the sentence that denied the notes comment.
+MUT_BXW="$TMP/mutant-state-read-wording.sh"
+sed -e 's/^      if (mode == "state") { print (start ? "live" : (any ? "quoted" : "none")); exit }$/      if (mode == "state") { exit 3 }/' \
+    -e 's/NOT a reviewer error: NOTHING was posted as a review artifact and NO record was written\./NOT a reviewer error: no comment was posted and NO record was written./' \
+    "$SRC" > "$MUT_BXW"
+chmod +x "$MUT_BXW"
+if cmp -s "$SRC" "$MUT_BXST"; then
+  fail "§BX(79) the state-read mutation did not apply — the anchor changed shape, so this control proves NOTHING"
+elif cmp -s "$MUT_BXST" "$MUT_BXW"; then
+  fail "§BX(80) the wording mutation did not apply — the refusal sentence changed shape, so this control proves NOTHING"
+else
+  pass "§BX(79) mutations applied (a failed state read; and the pre-fix 'no comment was posted' sentence)"
+  reset
+  printf 'Reviewed the diff.\n\n[P3] scripts/x.sh:9 — a non-blocking style nit\n\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXST" 2284
+  [ "$(rc_of)" = "10" ]; ck $? "§BX(81) a P3-note transcript still REFUSES at E_SCAN on a failed state read (rc=$(rc_of), want 10)"
+  [ -f "$TMP/comment-1.md" ]; ck $? "§BX(82) …and the reviewer's NOTES comment HAS been posted by this point — the co-occurrence the old sentence denied"
+  grep -q 'Reviewer notes' "$TMP/comment-1.md" 2>/dev/null; ck $? "§BX(83) …it is the notes comment, not a review artifact"
+  no_record; ck $? "§BX(84) …and nothing is recorded (a notes post is not an attestation)"
+  err_has "NOTHING was posted as a review artifact"; ck $? "§BX(85) the refusal names what is STILL true: nothing was posted AS A REVIEW ARTIFACT"
+  err_not_has "no comment was posted"; ck $? "§BX(86) …and never the false claim that no comment was posted at all, over a live notes comment"
+  reset
+  printf 'Reviewed the diff.\n\n[P3] scripts/x.sh:9 — a non-blocking style nit\n\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXW" 2284
+  [ "$(rc_of)" = "10" ]; ck $? "§BX(87) the PRE-FIX sentence still refuses at E_SCAN (rc=$(rc_of), want 10) — so §BX(85)/(86) vary on the SENTENCE, not the exit code"
+  [ -f "$TMP/comment-1.md" ]; ck $? "§BX(88) …over the SAME live notes comment (the co-occurrence is not an accident of the fixture)"
+  err_has "no comment was posted"; ck $? "§BX(89) …and the PRE-FIX sentence ASSERTS the falsehood §BX(86) refuses"
+fi
+rm -f "$MUT_BXST" "$MUT_BXW"; reset
 # ══ end §BX ══
 
 
@@ -6142,14 +6196,23 @@ rm -f "$MUT_BXE"; reset
 # FOURTEEN added assertions are exactly the ones below: the §AO verdict-arm row with its no-record and
 # no-post arms plus its mutant pair (five) and the §BX(70)–(78) block (nine — the two EOL vectors,
 # their three no-record/no-post/message arms, the mutation-applied row and the mutant pair).
+# ⛔ RE-MEASURED BY RUNNING THE SUITE at the notes-live head (finding 1 of the fresh review at
+# `178f02cf`: the failed-state-read refusal told the operator "no comment was posted" over a notes
+# comment `post_comment` had already published, ~200 lines above that arm): the run printed
+# `1435 passed, 0 failed` on the SAME three-dialect box (mawk, nawk, awk→mawk), so pin_value =
+# 1435 − 18 − 2 = 1415. The TEN added assertions are the §BX(79)–(89) block, which is eleven numbered
+# rows but one of them (§BX(80)) is a `fail` in the same branch that prints §BX(79)'s `pass` — six rows
+# for the P3-note transcript (rc, the live notes comment, that it IS the notes comment, no record, the
+# true "as a review artifact" sentence, and the old falsehood absent) and three for the mutant that
+# restores BOTH pre-fix arms (rc, the same live notes comment, and the falsehood actually asserted).
 
 # ⛔ WHY THE PIN IS ALWAYS THE MEASURED VALUE RATHER THAN A PASSING FLOOR: a floor below the tree is
 # assertions of SECTION LOSS this tripwire cannot see, which is the one thing it exists to catch. The
 # subtraction is what makes that safe across boxes, and the box this was measured on reports the SAME
 # dialect count CI's ubuntu runner does (3: gawk, mawk, awk→gawk there; mawk, nawk, awk→mawk here), so
 # the env-dependent part is identical and only the stable surface is pinned. If a runner ever prints
-# less than 1405 outside the loop, that IS the box-dependent assertion §AT's header says does not
+# less than 1415 outside the loop, that IS the box-dependent assertion §AT's header says does not
 # exist — a finding to record, not a pin to lower.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1405 ]; ck $? "assertion-count pin: >= 1405 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1415 ]; ck $? "assertion-count pin: >= 1415 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

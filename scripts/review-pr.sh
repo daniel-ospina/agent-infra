@@ -4282,8 +4282,24 @@ if [ "$VERDICT" = clean ]; then
       _ms_state="$(mutation_section_from "$LOG" --state 2>"$RUN_DIR/mutation-state.err")"
       _ms_state_rc=$?
       if [ "$_ms_state_rc" -ne 0 ]; then
+        # ⛔ SAY WHAT IS TRUE AT *THIS* SEAM, NOT WHAT IS TRUE AT THE RANGE READER (P3, finding 1 of the
+        # fresh review at `178f02cf`). "no comment was posted" is the `--range` reader's `:2767` wording,
+        # where it IS true — that read runs before anything is published. Here it is FALSE whenever the
+        # transcript carries a non-severity note: `post_comment` publishes the reviewer's non-blocking
+        # NOTES comment at `:4084` (under `VERDICT = clean` with a non-empty FINDINGS), ~200 lines ABOVE
+        # this arm, and `SEV_RE` (`:1921`) admits a line-leading `P3` that nothing in the blocking scan
+        # can block on — so a CLEAN transcript with a P3 note and no live MUTATION ATTRIBUTION arrives
+        # here with the notes comment ALREADY LIVE. Telling the operator no comment was posted sends
+        # them to re-run a review whose notes are already on the PR, and the re-run posts a second one.
+        # Nothing mints either way (rc 10, no record, no verdict artifact), so this is the DIAGNOSIS
+        # being wrong, not a fail-open. The wording below is the one every other post-`:4066` refusal in
+        # this file already uses (`:4182`, `:4214`, `:4222`, `:4230`, `:4302`) — "NOTHING was posted as a
+        # review artifact" keeps the notes comment OUT of the claim, which is exactly the distinction
+        # that was lost. Pinned by the §BX arm whose transcript DOES carry a P3 note (run against this
+        # same state-read mutant), with a mutant that restores the old sentence.
         err "$PROG: the MUTATION-ATTRIBUTION state reader failed (rc=$_ms_state_rc) — whether the reviewer's missing block is a QUOTED paste or a genuine OMISSION could not be determined, so neither cause may be reported."
-        err "  This is a tool failure (the same class as the range reader above), NOT a reviewer error: no comment was posted and NO record was written."
+        err "  This is a tool failure (the same class as the range reader above), NOT a reviewer error: NOTHING was posted as a review artifact and NO record was written."
+        err "  The reviewer's non-blocking NOTES comment, if this run published one, is ALREADY LIVE on the PR — it is not a review artifact, the recorder never reads it, and this failure does not retract it."
         err "  Reader stderr: $(head -3 "$RUN_DIR/mutation-state.err" 2>/dev/null | tr '\n' ' ')"
         die "$E_SCAN" "the mutation-section state read did not run — re-run where awk works (transcript: $TRANSCRIPT)"
       fi
