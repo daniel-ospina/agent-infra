@@ -33,15 +33,10 @@ script reads distinguishes this state from the others.
 | # | State | What the block asserts | About the CODE? | Blocking is… | Named today? | Resolvable by the harness? |
 |---|---|---|---|---|---|---|
 | 1 | **FAILED** | a check ran and failed at this head | yes | correct | yes — the check name + `fail` in `gh pr checks` | no, and it must not be |
-| 2 | **NOT-CLEAN** | a reviewer read this diff and left open findings | yes | correct | partly — `ai-review-gate` accepts only `clean|clean-micro|clean-low`, so a `not-clean` marker turns the required context RED; the PR surface then says "a check failed" without saying the failure **is** the review verdict | no, and it must not be |
+| 2 | **NOT-CLEAN** | a reviewer read this diff and left open findings | yes | correct | partly — `ai-review-gate` accepts only `clean\|clean-micro\|clean-low`, so a `not-clean` marker turns the required context RED; the PR surface then says "a check failed" without saying the failure **is** the review verdict | no, and it must not be |
 | 3 | **UNMEASURED — never reported** | a REQUIRED context has no run at this head, because none was scheduled (a workflow filtered out of the run, or its only run was never created) | **no — the machine** | **wrong to read as failure; wrong to read as green** | **no.** `gh pr checks` lists nothing and prints no failure; branch protection prints only `BLOCKED` | partly — re-trigger the workflow; the rail refuses by name after its bound |
 | 4 | **UNMEASURED — still in flight** | a REQUIRED context's dependency set has not finished (the aggregate gate cannot post yet) | **no — the machine** | not yet a verdict | **no.** Same two-state surface | yes — wait, bounded; the rail's `check-unresolved` bound names it |
 | 5 | **UNMEASURED — wedged** | a run was cancelled/superseded and the required context will never post a conclusion | **no — the machine** | a throughput wedge, not a failure | **no** on the GitHub surface; YES in the rail (`check-unresolved:<name>:<status>/<conclusion>`, `ADMIN_MERGE_CHECK_UNRESOLVED_BOUND`, default 3600 s) | yes — re-trigger or rerun the run at the head |
-
-> ⛔ **Row 3 is not "skip-gated".** A required job that is `if:`-gated OUT of a run reports **Success**,
-> not absence — it is the fail-open twin of row 3, not row 3 itself, and it is why `ci.yml` gives its
-> five required jobs no `if:` at all (§2). A skip-gated required context silently passes a required
-> check; it does not block. Only a context that produces **no conclusion at all** is UNMEASURED.
 | 6 | **STALE RECORD — diff provably unchanged** | the attestation is bound to an older head; the diff that would merge is byte-identical (a base move / rebase) | **no — the record** | wrong to read as "needs review" | partly — `record-review.sh --check-carry` answers `carry` (exit 0) or `carry-patch` (exit 6) | **yes, already** — `carry-patch` explicitly means *re-record at the current head and do NOT run a review cycle* |
 | 7 | **STALE RECORD — diff changed** | the attestation is bound to an older head, and the diff genuinely moved | **yes** (the new hunks are unreviewed) | correct | yes — `--check-carry` answers `fresh` and prints BOTH digests | no — a fresh review is genuinely owed |
 | 8 | **RECORD ABSENT** | no attestation exists for this PR | depends on whether one ever existed | correct until one exists | yes — `--check-carry` answers `norecord` (exit 4) / `nodigest` (exit 5) | no |
@@ -52,6 +47,11 @@ script reads distinguishes this state from the others.
 **The rows that are not claims about the code at all: 3, 4, 5, 6, 9, 10.** Rows 3–5 are one state
 (`UNMEASURED`) with three causes; rows 6 and 7 are one *cause* (`STALE RECORD`) with two outcomes,
 only one of which is a code claim.
+
+> ⛔ **Row 3 is not "skip-gated".** A required job that is `if:`-gated OUT of a run reports **Success**,
+> not absence — it is the fail-open twin of row 3, not row 3 itself, and it is why `ci.yml` gives its
+> five required jobs no `if:` at all (§2). A skip-gated required context silently passes a required
+> check; it does not block. Only a context that produces **no conclusion at all** is UNMEASURED.
 
 ### 1.1 Measured population — `daniel-ospina/tortoise`, 2026-11-30
 
@@ -117,7 +117,7 @@ producing workflow at `origin/main`:
 
 | required context | producing workflow | workflow trigger | job `if:` / `needs:` | path-filterable out? |
 |---|---|---|---|---|
-| `pipeline-compliance` | `pipeline-compliance.yml` | `pull_request:` `[opened, synchronize, reopened, edited]` + `workflow_call` + `issue_comment` | `if: github.event_name != 'issue_comment'` / none | **no** for a PR (the `issue_comment` skip is deliberate; a *separate* revalidation job owns that event) |
+| `pipeline-compliance` | `pipeline-compliance.yml` | `pull_request:` `[opened, synchronize, reopened, edited]` + `workflow_call` + `issue_comment` | `if: github.event_name != 'issue_comment'` / none | **no** for a PR (the `pull_request` `edited` type already re-runs the gate on a PR body edit, so the `issue_comment` skip costs nothing; `revalidate-on-issue-comment` covers issue — non-PR — comments only, `github.event.issue.pull_request == null`) |
 
 ### ⇒ Path-filterable required contexts: **0 of 8**.
 
@@ -144,7 +144,9 @@ path gaps:
 
 ## 3. Mechanism (a) — a required context that never reports
 
-**Measured** (`#14832`, `#14832`'s record present and clean, live at this writing):
+**Measured** (`#14832`: required context absent, **zero** failing checks, and its review record present
+and clean at the head — so the only thing standing between it and `main` is a context that never
+reported):
 
 ```
 $ gh pr checks 14832 --repo daniel-ospina/tortoise | grep -c 'python-ci-gate'
