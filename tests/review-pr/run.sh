@@ -1548,7 +1548,18 @@ if [ -d "$TMP/bin" ]; then
   # unreachable. The stub therefore delegates the /dev/null compile to the real awk and fails only
   # the real scan, which is exactly the shape it claims to drive.
   REAL_AWK="$(command -v awk)"
-  printf '#!/bin/sh\ncase "$*" in *dev/null*) exec "%s" "$@";; *) echo "stub awk: refusing the transcript" >&2; exit 2;; esac\n' "$REAL_AWK" > "$TMP/bin/awk"
+  # ⛔ THE SECTION READER IS LET THROUGH, AND IT MUST BE (P2, MEASURED on this suite at ca6319a53).
+  # The HTML-quotation repair added an awk read that runs BEFORE the blocking scan —
+  # `mutation_section_from "$LOG" --range`, which is now measured and REFUSES at E_SCAN on a non-zero
+  # rc (finding 4 of the review of #4268). So a stub that failed EVERY invocation was answered by that
+  # earlier read: the run still exited 10 and still named `rc=2` (both assertions held), but the
+  # scanner's own arm became UNREACHABLE and `SCANNER failed` never appeared — this assertion went RED
+  # at the head (measured: `❌ …and the failure is named, with the scanner's own rc`). `MS_MODE` is set
+  # in the environment of that one command and of nothing else (the range/state read), so passing it
+  # through is an exact discriminator — not a guess at the program text — and the stub then fails
+  # exactly the BLOCK SCANNER, which is this arm's stated subject. The read's OWN failure is driven
+  # separately, by the stub below.
+  printf '#!/bin/sh\ncase "$*" in *dev/null*) exec "%s" "$@";; esac\nif [ -n "${MS_MODE:-}" ]; then exec "%s" "$@"; fi\necho "stub awk: refusing the transcript" >&2; exit 2\n' "$REAL_AWK" "$REAL_AWK" > "$TMP/bin/awk"
   chmod +x "$TMP/bin/awk"
   reset; printf 'CLEAN\n' > "$TMP/reviewer-out"
   run "$SRC" 2284
@@ -1556,6 +1567,21 @@ if [ -d "$TMP/bin" ]; then
   no_record; ck $? "  …no record written on a scanner failure"
   err_has "SCANNER failed"; ck $? "  …and the failure is named, with the scanner's own rc"
   err_has "rc=2"; ck $? "  …the REAL rc (the negated-\`\$?\` bug reported 0)"
+  no_comment; ck $? "  …and nothing was posted as a review artifact"
+  # ⛔ AND THE RANGE READ'S OWN FAILURE IS NAMED AT THE READ THAT PRECEDES THE SCAN (P2, the same
+  # finding). Without this arm the repair above would leave the earlier bail-out UNPINNED: its message
+  # could be reworded into the scanner's wording, or removed back to `$(… || true)`, and every
+  # assertion in this block would still pass (the scanner refuses too, one stage later). The stub fails
+  # ONLY the range read, so nothing below can be satisfied by the scanner's arm, and it delegates the
+  # `/dev/null` compile for the reason recorded above.
+  printf '#!/bin/sh\ncase "$*" in *dev/null*) exec "%s" "$@";; esac\nif [ "${MS_MODE:-}" = range ]; then echo "stub awk: refusing the range read" >&2; exit 3; fi\nexec "%s" "$@"\n' "$REAL_AWK" "$REAL_AWK" > "$TMP/bin/awk"
+  chmod +x "$TMP/bin/awk"
+  reset; printf 'CLEAN\n' > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "10" ]; ck $? "a FAILED mutation-range read refuses with exit 10, not a silent 'no exemption' (rc=$(rc_of))"
+  no_record; ck $? "  …no record written when the range read could not run"
+  err_has "MUTATION-ATTRIBUTION range reader failed"; ck $? "  …and the refusal NAMES the range read, never the scan two stages later"
+  err_has "rc=3"; ck $? "  …carrying the reader's REAL rc (never sanitised into a '0 0' range)"
   no_comment; ck $? "  …and nothing was posted as a review artifact"
   rm -f "$TMP/bin/awk"
 else
