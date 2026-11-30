@@ -187,10 +187,43 @@ this_launch_has_verdict() {   # only bytes written since this launch can decide 
   # false. If the file is now SMALLER than the launch offset, that rewrite destroyed the older
   # verdict(s) with the rest of the file, so any verdict present is this launch's.
   if [ "$sz" -ge "$START_OFF" ]; then
-    tail -c "+$((START_OFF + 1))" "$A" 2>/dev/null | grep -qE "$LANE_DONE_RE"
+    tail -c "+$((START_OFF + 1))" "$A" 2>/dev/null | grep -qE "$LANE_DONE_RE" && return 0
   else
-    grep -qE "$LANE_DONE_RE" "$A" 2>/dev/null
+    grep -qE "$LANE_DONE_RE" "$A" 2>/dev/null && return 0
   fi
+  # ⛔ AND A VERDICT WITH NO LINE BREAK BEFORE IT (review cycle 3, P2). A turn that writes its marker
+  # without leading with `\n` leaves it MID-LINE (`…my reportLANE-DONE: DONE`), where a `^`-anchored
+  # match cannot see it — so the lane burned the remaining turns and appended `LANE-DONE: PARTIAL /
+  # turns exhausted (N)` under its own DONE: rc 1 (it fails closed, never 0) but a FALSE verdict in
+  # the record, which is the defect this whole change exists to remove.
+  # The mid-line arm reads the LAST line only, and that is sufficient: this loop begins every one of
+  # its own lines with `ensure_newline` (§ above), so a record line of ours is never mid-line — a
+  # mid-line marker in the final line can only have been written by the turn that just ended.
+  case "$(tail -n 1 "$A" 2>/dev/null)" in
+    *"LANE-DONE: DONE"*|*"LANE-DONE: PARTIAL"*|*"LANE-DONE: BLOCKED"*) return 0 ;;
+  esac
+  return 1
+}
+# ⛔ AND IT IS MADE READABLE, not merely noticed (review cycle 3, P2). Detecting the mid-line verdict
+# fixes the loop's OWN decision, but the artifact would still carry a verdict no `^`-anchored reader
+# (a supervisor, `grep -m1 '^LANE-DONE: '`) can find. So the verdict is re-asserted verbatim on its
+# own line, under a note that says why — append-only, nothing invented, and the grammar holds.
+repair_midline_verdict() {
+  local last v=""
+  last="$(tail -n 1 "$A" 2>/dev/null)"
+  case "$last" in
+    "LANE-DONE: DONE"|"LANE-DONE: PARTIAL"*|"LANE-DONE: BLOCKED"*) return 0 ;;
+  esac
+  case "$last" in
+    *"LANE-DONE: DONE"*)    v="DONE" ;;
+    *"LANE-DONE: PARTIAL"*) v="PARTIAL" ;;
+    *"LANE-DONE: BLOCKED"*) v="BLOCKED" ;;
+    *) return 0 ;;
+  esac
+  ensure_newline
+  printf 'lane-record: the turn wrote its verdict without a line break before it (mid-line, which no ^-anchored reader can see); re-asserting "LANE-DONE: %s" verbatim\n' "$v" >>"$A" 2>/dev/null || true
+  printf 'LANE-DONE: %s\n' "$v" >>"$A" 2>/dev/null || true
+  return 0
 }
 ensure_newline
 printf '%s\n' "$ENTER_LINE" >>"$A"
@@ -283,6 +316,7 @@ for i in $(seq 1 "$M"); do
   # (measured: rc=1 with the turn's `LANE-DONE: DONE` in the file and `PARTIAL` appended under it).
   TURN_HAS_VERDICT=0
   this_launch_has_verdict && TURN_HAS_VERDICT=1
+  [ "$TURN_HAS_VERDICT" = "1" ] && repair_midline_verdict
   ensure_newline
   if [ "$rc" = 127 ] || [ "$rc" = 126 ]; then
     # 126 = found but NOT EXECUTABLE (a directory at $PI_BIN, a lost +x after a bad pin/extract).

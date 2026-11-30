@@ -162,6 +162,14 @@ on the same artifact exited **0 having run zero turns**, and appended `LANE-EXIT
 `rc=1` (which, "newest last", reads as success). A verdict reached on the *last* turn is likewise
 honoured at the turn boundary: the check runs after each turn as well as before the next one.
 
+⛔ **AND A VERDICT WITH NO LINE BREAK BEFORE IT IS REPAIRED, NOT IGNORED.** A turn that writes
+`…my reportLANE-DONE: DONE` (no leading `\n`) leaves the marker mid-line, where no `^`-anchored match
+can see it; left alone the loop spent the remaining turns and appended `LANE-DONE: PARTIAL / turns
+exhausted (N)` **under the lane's own DONE** — rc 1, but a false verdict in the record, newest last.
+The loop therefore also reads the artifact's **last line** for a mid-line marker (our own records always
+start on a fresh line, so a mid-line marker in the final line can only be the turn's), and re-asserts
+the verdict verbatim on its own line under a `lane-record:` note.
+
 ⛔ **Absence is a verdict only because the record is written first.** That is why `lane-launch.sh`
 verifies the write and refuses (`2`) when it cannot make it: a record that can fail silently would
 restore exactly the ambiguity this file removes.

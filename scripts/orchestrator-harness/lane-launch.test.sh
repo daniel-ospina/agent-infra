@@ -130,6 +130,32 @@ rec="$(cat "$TMP/a-killed.md")"
 ck "(a) the record names lane, host, tag, pid-class and brief (§3.1)" $?
 want "$rec" "brief_sha256=$(sha256sum "$TMP/b.md" | cut -d' ' -f1)"; ck "(a) the record pins the brief by CONTENT (sha256), not just by path" $?
 
+# ⛔ A VERDICT WITH NO LINE BREAK BEFORE IT (review cycle 3, P2): the turn writes
+# `…my reportLANE-DONE: DONE`, which no `^`-anchored match can see. Before the fix the loop spent every
+# remaining turn and appended `LANE-DONE: PARTIAL / turns exhausted` UNDER the lane's own DONE — rc 1
+# (it failed closed) but a FALSE verdict in the record, with the newest line winning.
+cat > "$TMP/bin/pi-midline" <<'EOF'
+#!/bin/bash
+printf 'the report with no line breakLANE-DONE: DONE' >> "${STUB_ARTIFACT:?}"
+exit 0
+EOF
+chmod +x "$TMP/bin/pi-midline"
+STUB_ARTIFACT="$TMP/a-mid.md" PI_BIN="$TMP/bin/pi-midline" bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-mid.md" --turns 3 --turn-budget 20 >/dev/null 2>&1; brc=$?
+[ "$brc" = 0 ]; ck "a MID-LINE verdict is honoured, not reported as 'turns exhausted' (rc 0)" $?
+have 0 "$TMP/a-mid.md" "lane-record: the turn wrote its verdict without a line break"; ck "…the artifact SAYS the boundary was missing instead of hiding it" $?
+[ "$(grep -cE '^LANE-DONE: DONE$' "$TMP/a-mid.md")" = 1 ]; ck "…and the verdict is re-asserted as a line an anchored reader can find" $?
+! have 0 "$TMP/a-mid.md" "turns exhausted"; ck "…with NO contradictory 'turns exhausted' line under it" $?
+# …and the same for a lane that stops itself (PARTIAL is terminal for the loop, as in ll2).
+cat > "$TMP/bin/pi-midpartial" <<'EOF'
+#!/bin/bash
+printf 'stoppingLANE-DONE: PARTIAL' >> "${STUB_ARTIFACT:?}"
+exit 0
+EOF
+chmod +x "$TMP/bin/pi-midpartial"
+STUB_ARTIFACT="$TMP/a-midp.md" PI_BIN="$TMP/bin/pi-midpartial" bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-midp.md" --turns 3 --turn-budget 20 >/dev/null 2>&1; brc=$?
+[ "$brc" = 0 ]; ck "a MID-LINE PARTIAL is honoured too (rc 0, the verdict was reached)" $?
+! have 0 "$TMP/a-midp.md" "turns exhausted"; ck "…and not contradicted by a 'turns exhausted' tail" $?
+
 # ── b) NO RECORD AT ALL = NEVER STARTED, and that is not a claim about the process table.
 #    A launch whose record cannot be written must REFUSE rather than run unsupervised (cause (f)).
 : > "$TMP/blocker"
