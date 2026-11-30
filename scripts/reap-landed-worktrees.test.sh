@@ -211,7 +211,12 @@ assert_eq "$SUT_RC" 3 "F2: a repo that is not a directory is STILL fail-closed (
 mkdir -p "$F2/plain"
 f2_run "$F2" --repo "$F2/plain"
 assert_eq "$SUT_RC" 3 "F2: an EXISTING directory that is not a git checkout is fail-closed, not a completed sweep"
-assert_contains "$OUT" "SKIP reason=no-sweepable-repo" "F2: …and it NAMES the refusal, so the tail guard still fires"
+# ⛔ AND THE TAIL GUARD'S LINE IS PINNED AS A WHOLE LINE (#4258 review 8, P2). The per-repo branch emits
+# `SKIP reason=no-sweepable-repo repo=<path>` and the tail guard emits the same string BARE, so
+# `assert_contains` with the bare needle passes on the per-repo line too — it pinned nothing, while its
+# label claimed the tail guard fired. Counting the exact line pins the tail guard's own emit.
+assert_eq "$(printf '%s\n' "$OUT" | grep -cx 'SKIP reason=no-sweepable-repo')" 1 \
+    "F2: …and the tail guard's OWN refusal line is present exactly once (bare, no `repo=`)"
 assert_absent "$OUT" "pass complete" "F2: …and never reports a sweep it did not perform"
 # ⛔ A SUBDIRECTORY OF A CHECKOUT IS NOT THE REPO (#4258 review 2, P2): `rev-parse --git-dir` succeeds
 # there and returns the PARENT's git dir, so a `--repo`/`REAP_LW_REPOS` entry that resolved one level

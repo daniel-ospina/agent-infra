@@ -292,9 +292,13 @@ sweep_repo() { # <repo-path>
         # pointing at a bare gitdir, a directory INSIDE a bare repo, and `GIT_CEILING_DIRECTORIES` all
         # fail `--show-toplevel`; and `GIT_DIR=<non-bare>/.git` gives `_top == canon` with bare=false.
         # NO shape yields `_top == canon` AND bare == true, so a separate bare term was dead code that
-        # read as protection — deleting it reddened no arm, which is why it is gone. The inherited
-        # `GIT_DIR` shape fails here too: `--show-toplevel` then answers for the OTHER repo (the scrub
-        # above is what makes it fail even when that repo is this one's parent).
+        # read as protection — deleting it reddened no arm, which is why it is gone. ⚠️ AND THIS TEST IS
+        # NOT WHAT COVERS AN INHERITED `GIT_DIR`, whatever the shape looks like: MEASURED, with
+        # `GIT_DIR=<a repo>/.git` pointed at a PLAIN directory, `--show-toplevel` answers THAT DIRECTORY
+        # (i.e. `_top == canon`) and `--is-bare-repository` answers `false`, so this test PASSES for a
+        # directory that is not a checkout at all. The `unset GIT_DIR …` scrub at the top of the script is
+        # the SOLE defence for that shape (and the test's own arm exports `GIT_DIR` precisely because no
+        # probe here can see it) — see the measured note beside the scrub.
         _top="$(git_at "$canon" rev-parse --show-toplevel 2>/dev/null || true)"
         if [ "$_top" != "$canon" ]; then
             note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — '$canon' is not a git checkout's top level (not a checkout, a subdirectory of one, or bare); nothing was reaped (exit 3)"
