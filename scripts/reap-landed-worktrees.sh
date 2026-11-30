@@ -285,13 +285,16 @@ sweep_repo() { # <repo-path>
         # dir), a BARE repo (nothing to sweep, no work tree), and any directory when `GIT_DIR` is
         # inherited from the environment. All three would print `pass complete … examined=0` and exit 0 —
         # the same "completed sweep over something that was never examined" this block exists to close.
-        # ⛔ ONE TEST DECIDES ALL THREE: the path must BE the top level. MEASURED (#4258 review 6):
-        # `--is-bare-repository` is NOT a second condition here — a bare repo answers `true` but
-        # `--show-toplevel` fails on it (`fatal: this operation must be run in a work tree`), so `_top`
-        # is empty and this test already refuses; and the only shape where `_top == canon` AND bare is an
-        # inherited `GIT_DIR`, which the scrub above removes first. A separate bare term would therefore
-        # be dead code that reads as protection (deleting it reddened no arm). The `GIT_DIR` shape fails
-        # here too, because `--show-toplevel` then answers for the OTHER repo.
+        # ⛔ ONE TEST DECIDES ALL THREE: the path must BE the top level. MEASURED (#4258 review 7,
+        # git 2.43): `--is-bare-repository` is NOT a second condition here, because git couples the two —
+        # a bare repo has no work tree, so `--show-toplevel` dies on it (`fatal: this operation must be
+        # run in a work tree`) and `_top` is empty. Probed: bare, bare+`core.worktree`, `.git`-FILE
+        # pointing at a bare gitdir, a directory INSIDE a bare repo, and `GIT_CEILING_DIRECTORIES` all
+        # fail `--show-toplevel`; and `GIT_DIR=<non-bare>/.git` gives `_top == canon` with bare=false.
+        # NO shape yields `_top == canon` AND bare == true, so a separate bare term was dead code that
+        # read as protection — deleting it reddened no arm, which is why it is gone. The inherited
+        # `GIT_DIR` shape fails here too: `--show-toplevel` then answers for the OTHER repo (the scrub
+        # above is what makes it fail even when that repo is this one's parent).
         _top="$(git_at "$canon" rev-parse --show-toplevel 2>/dev/null || true)"
         if [ "$_top" != "$canon" ]; then
             note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — '$canon' is not a git checkout's top level (not a checkout, a subdirectory of one, or bare); nothing was reaped (exit 3)"
