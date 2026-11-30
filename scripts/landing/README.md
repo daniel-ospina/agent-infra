@@ -34,6 +34,24 @@ covers the code that would merge:
 | `NEEDS-REVIEW` | no record, an unaccepted verdict, a changed diff, or no `diff_sha256` to compare |
 | `BLOCKED` | the PR cannot go through the rail right now: not open, draft, merge conflict, base repointed, no check-run at all, or checks that are failed / in flight / untested |
 
+⛔ **A `BLOCKED(checks-failed)` DOES NOT CHANGE WORD WHEN THE REDS ARE OLD.** A `pull_request` run
+executes against `refs/pull/N/merge`, i.e. the head merged into the base **as it was when the run
+started**, and its check-runs stay attached to the head sha — so after the base advances, a red can
+describe a base that no longer exists. That is worth REPORTING, and it is why a PR with a red prints
+one extra line:
+
+```
+checks-base: base-tip-committed=<ts|UNREADABLE> started-before-base-move=[…] started-after-or-unknown=[…]
+```
+
+It is a fact about **when** each failing attempt ran, and nothing more. It is deliberately **not** a
+verdict change and **not** a remedy: a red whose attempt started before the base moved can only be
+re-tested by a re-run, but a re-run is not the fix for every such red — a missing review record
+(`pipeline-compliance` check (c)) never clears on one, and #4261 is exactly that shape (its stale
+shards and its live gate red share one timestamps-are-old bucket). The verdict stays
+`BLOCKED(checks-failed)`, so a consumer that knows only the four words is unaffected. The line is
+omitted when there is no red, and its `gh` cost is ONE call, paid only when a red exists.
+
 `BLOCKED` wins the `VERDICT:` line when it applies, and the record answer is always printed
 separately on the `record-binding:` line — so a blocked PR still tells you whether a fresh review
 is needed. Precedence is fixed and in the module docstring: not-open → draft → merge conflict →

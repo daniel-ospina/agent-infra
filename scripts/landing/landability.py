@@ -318,10 +318,11 @@ def merge_base_of(repo, base, head, repo_dir):
 def parse_gh_ts(s):
     """An RFC3339 timestamp as an aware datetime, or None.
 
-    GitHub emits `2026-11-30T20:13:46Z`. `%z` cannot read a bare `Z` before Python 3.11's
-    `fromisoformat`, so the swap is explicit rather than version-dependent: this module runs on
-    whatever `python3` the box has, and a timestamp it cannot read must degrade to `None`
-    ("not measured"), never to a guessed time.
+    GitHub emits `2026-11-30T20:13:46Z`. Before 3.11, `fromisoformat` REJECTS a bare `Z` outright
+    (it is stricter than `strptime`, whose `%z` limitation is a different quirk — the first version
+    of this comment conflated them), so the swap to `+00:00` is explicit rather than
+    version-dependent: this module runs on whatever `python3` the box has, and a timestamp it cannot
+    read must degrade to `None` ("not measured"), never to a guessed time.
     """
     if not isinstance(s, str) or not s.strip():
         return None
@@ -335,41 +336,54 @@ def parse_gh_ts(s):
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def superseded_base(failing_started, base_committed_at):
-    """Were ALL the red checks started BEFORE the base branch last moved?
+def partition_reds_by_base(red_runs, base_committed_at):
+    """Split the failing checks by whether they were STARTED BEFORE the base branch last moved.
 
-    WHY THIS IS A SEPARATE ANSWER FROM `checks-failed`. A `pull_request` run is executed
-    against `refs/pull/N/merge`, a merge of the head into the base AS IT WAS when the run
-    started. The check-runs stay attached to the head sha forever, so when the base then
-    advances (a fix lands, unrelated to this PR), every red on that head is a measurement of
-    a base that no longer exists — and the rail's own remedy is to RE-RUN and re-classify.
-    Reporting that as a plain `checks-failed` makes it terminal in the dispatch path: nothing
-    routes the PR to the rail, so it can never be re-run, so it can never land. Measured
-    2026-11-30 on PR #4268: five red groups, every one a suite that passes on the current
-    base, and `main` measured GREEN for PR evaluation at the same moment.
+    WHY THIS IS NOT A VERDICT. A `pull_request` run executes against `refs/pull/N/merge` — the head
+    merged into the base AS IT WAS when the run started — and the check-runs stay attached to the
+    head sha. So a red produced before the base advanced measured a base that no longer exists, and
+    a re-run is what re-tests it. That is a useful fact to REPORT. It is NOT a reason to change the
+    verdict, and this function exists in the shape it does because a first attempt DID change it and
+    was wrong in the one direction that matters:
 
-    Returns True / False / None — and the distinctions are load-bearing:
+      MEASURED 2026-11-30, PR #4261 at head `9c0f2c1e4`: its `pipeline-compliance` red started
+      `03:26:15Z`, before `main`'s tip (`20:13:39Z`) — so "every red predates the move" was TRUE,
+      and the PR was reported as `...-at-superseded-base` with the printed advice "a re-run is the
+      remedy, not a fix to this PR". But `check-pipeline-compliance.sh 4261` fails check (c) with
+      **no head-bound code-review record**, and NO re-run can mint a review record. The advice was
+      exactly inverted for the live blocker. Recency of the failing attempt is NOT attribution:
+      "started before the base moved" is a NECESSARY condition for staleness, never a SUFFICIENT one.
 
-      True   every failing check started STRICTLY BEFORE the base tip's commit time, so none
-             of them could have measured the base that is there now.
-      False  at least one failing check started at or after the base moved (equal counts as
-             at-or-after), or the times cannot be ORDERED — so supersession is NOT established.
-      None   nothing to compare: no failing start time, or no readable base time.
+    So this only ever REPORTS. The caller prints which reds are base-superseded and which are not,
+    and leaves the verdict alone — the operator gets the partition and decides, and no sentence tells
+    them to skip a fix that is genuinely owed.
 
-    CONSERVATIVE BY CONSTRUCTION. `True` requires a positive measurement on both sides and a
-    strict ordering; every unreadable or ambiguous input answers False/None, so this can only
-    ever soften a red it can PROVE is stale. A false `True` would send a genuinely-broken PR
-    to the rail (a re-run that stays red — the rail re-classifies and refuses), while a false
-    `False` costs exactly today's behaviour. The tool is advisory either way: "Its answer is an
-    input to a decision, never the decision."
+    Returns `(superseded, not_superseded, measured)`:
+
+      superseded      names whose only red-influencing start time is a readable timestamp STRICTLY
+                      before the base tip's commit time
+      not_superseded  every other red name — including any whose start time is missing, null or
+                      unparseable, because supersession is never CLAIMED without a measurement
+      measured        True only when the base tip time was readable, i.e. the partition means
+                      anything at all
+
+    CONSERVATIVE BY CONSTRUCTION: an unreadable base time answers `([], [], False)` rather than
+    putting every red in `superseded`.
     """
     base_at = parse_gh_ts(base_committed_at)
     if base_at is None:
-        return None
-    starts = [parse_gh_ts(s) for s in failing_started]
-    if not starts or any(s is None for s in starts):
-        return None
-    return all(s < base_at for s in starts)
+        return [], [], False
+    superseded, not_superseded = [], []
+    for r in red_runs:
+        name = run_name(r)
+        started = parse_gh_ts(r.get("started_at"))
+        if started is not None and started < base_at:
+            superseded.append(name)
+        else:
+            # A null/unparseable start (a queued attempt has no `started_at`) is NOT evidence of
+            # staleness — it is the absence of evidence, and it lands on the not-superseded side.
+            not_superseded.append(name)
+    return sorted(superseded), sorted(not_superseded), True
 
 
 def base_tip_committed_at(repo, base, repo_dir):
@@ -506,7 +520,8 @@ def check(pr, repo, repo_dir, normalizer):
     runs = []
     live_diff = ""
     base_repointed = False
-    checks_base = None
+    checks_base = ([], [], False)
+    checks_base_tip = None
     if state == "OPEN" and not draft:
         r = gh_bytes(
             ["api", f"repos/{repo}/pulls/{pr}",
@@ -550,17 +565,20 @@ def check(pr, repo, repo_dir, normalizer):
         runs = parse_ndjson(out)
         groups, in_flight, failed, untested, not_tested = check_state(runs)
         # ⛔ ONLY WHEN THERE IS A RED, so the common green path pays NO extra API call: a PR with
-        # no failing check has no supersession question to ask. One call, never one per check.
+        # no failing check has no base-relative question to ask. One call, never one per check.
+        # The RED population here is `groups`' completed non-green non-untested members — the same
+        # predicate `check_state` uses to build `failed`, restated because we need the RUN (for its
+        # `started_at`), not just its name. `status == "completed"` is load-bearing: an in-flight
+        # attempt has no `started_at`, and admitting one would put a `None` into the partition.
         if failed:
-            checks_base = superseded_base(
-                [
-                    r.get("started_at")
-                    for r in groups
-                    if r.get("status") == "completed"
-                    and r.get("conclusion") not in GREEN + UNTESTED
-                ],
-                base_tip_committed_at(repo, base, repo_dir),
-            )
+            red_runs = [
+                r
+                for r in groups
+                if r.get("status") == "completed"
+                and r.get("conclusion") not in GREEN + UNTESTED
+            ]
+            checks_base_tip = base_tip_committed_at(repo, base, repo_dir)
+            checks_base = partition_reds_by_base(red_runs, checks_base_tip)
         # A record that NAMES its merge base (clean-low, #1348) must be bound to
         # the SAME merge base the PR has now: a base repoint leaves every
         # head-bound check passing while the certified diff is no longer the diff
@@ -592,14 +610,12 @@ def check(pr, repo, repo_dir, normalizer):
         # has been checked and no green can be read from the absence.
         verdict = "BLOCKED(checks-unmeasured)"
     elif failed:
-        # A parenthetical NAMES THE REASON; it never mints a fifth verdict word. `checks-failed`
-        # stays the word the dispatch path keys on, so a consumer that knows only the four words
-        # keeps working — it just stops reading a stale red as terminal.
-        verdict = (
-            "BLOCKED(checks-failed-at-superseded-base)"
-            if checks_base
-            else "BLOCKED(checks-failed)"
-        )
+        # ⛔ THE VERDICT IS DELIBERATELY UNCHANGED, and `checks-base:` below carries the base-relative
+        # fact instead. A first version of this minted a `…-at-superseded-base` reason here, which
+        # told an operator "a re-run is the remedy, not a fix to this PR" for #4261 — a PR whose real
+        # blocker was a MISSING REVIEW RECORD that no re-run can mint. A report may not advise a
+        # remedy it cannot prove; the partition it prints is falsifiable, the advice was not.
+        verdict = "BLOCKED(checks-failed)"
     elif in_flight:
         verdict = "BLOCKED(checks-in-flight)"
     elif untested:
@@ -626,7 +642,8 @@ def check(pr, repo, repo_dir, normalizer):
         "untested": untested,
         "not_tested": not_tested,
         "base_repointed": base_repointed,
-        "checks_base": checks_base,
+        "checks_base": checks_base,  # (started_before_base_move, started_after_or_unknown, measured)
+        "checks_base_tip": checks_base_tip,
         "binding": binding,
         "verdict": verdict,
     }
@@ -662,25 +679,27 @@ def report(res):
             f"failed(newest)={res['failed']} untested(newest)={res['untested']} "
             f"not-tested(newest)={len(res['not_tested'])}"
         )
-        # Only printed when the question was ASKED (there is a red) — so its absence never reads
-        # as "the checks measured the current base". Three states, each named:
-        if res["failed"]:
-            cb = res["checks_base"]
-            if cb is True:
+        # Only printed when the question was ASKED (there is a red) — so its absence never reads as
+        # "the checks measured the current base". ⛔ NO REMEDY IS ADVISED HERE: which reds a re-run
+        # could clear is a fact, whether a re-run is the FIX is not (see the function's docstring).
+        if res.get("failed"):
+            sup, live, measured = res.get("checks_base") or ([], [], False)
+            if not measured:
                 print(
-                    "checks-base: every red check STARTED BEFORE the base branch last moved — "
-                    "those runs measured a base that no longer exists; a re-run is the remedy "
-                    "(`scripts/admin-merge.sh` re-runs and re-classifies), not a fix to this PR"
-                )
-            elif cb is False:
-                print(
-                    "checks-base: at least one red check started at/after the base last moved — "
-                    "supersession NOT established, so these reds are read as this head's own"
+                    "checks-base: UNMEASURED (the base branch tip could not be read) — no red is "
+                    "claimed to be superseded"
                 )
             else:
+                # ⛔ THE FIELD NAMES ARE THE LITERAL FACT — which attempts started before the base
+                # tip moved — and deliberately not "superseded", which asserts a CAUSE the timestamps
+                # cannot establish. `pipeline-compliance` lands in the first list for #4261 and no
+                # re-run can clear it; the partition says where the timestamps fall, nothing more.
                 print(
-                    "checks-base: UNMEASURED (a failing check carries no readable start time, or "
-                    "the base tip could not be read) — supersession is not claimed"
+                    f"checks-base: base-tip-committed={res.get('checks_base_tip') or 'UNREADABLE'} "
+                    f"started-before-base-move={sup} started-after-or-unknown={live} "
+                    "(a red whose attempt started before the base tip moved can only be re-tested "
+                    "by a re-run — this is a fact about WHEN it ran, never a claim that a re-run is "
+                    "the remedy, and never an attribution of why it failed)"
                 )
         if res["base_repointed"]:
             print("base: the record's merge base is not this PR's merge base (repointed or rewritten)")
