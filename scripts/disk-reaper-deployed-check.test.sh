@@ -253,6 +253,53 @@ else
 fi
 rm -rf "$MUT_T"
 
+# ── D16: reap-landed-worktrees.sh is IN the pinned set too (#4194/#4205) ────────────────
+# ⛔ THE THIRD `rm` OWNER, AND IT HAD NO ARM AT ALL (#4258 review, P2). `reap-landed-worktrees.sh`
+# holds `class=worktree`'s own `git worktree remove` rule and it was added to the checker's `FILES`,
+# but no case here named it. That matters MORE than a missing line, because `mk_env` DERIVES the
+# fixture from `FILES`: drop the name from the checker and the fixture drops it too, so the record,
+# D13 and D15 all stay green and the checker certifies `deployed ok` over a set that never hashed it.
+# The failure mode is the one T67 closes for the units, one layer out: a cell carrying an older farmed
+# copy (or no copy) keeps its own worktree delete policy while this gate reports the deployment sound.
+# So the name must be IN the record, removing it from the deployed dir must be DRIFT and NAMED, and
+# the nested mutant below must show the record follows `FILES` rather than the directory listing.
+mk_env
+run --stamp --dir "$T/deployed" --record "$REC" --source "$T/src" >/dev/null 2>&1
+OUT="$(run --dir "$T/deployed" --record "$REC" --source "$T/src")"; RC=$?
+eq "$RC" "0" "D16 control: a complete stamp over the set including reap-landed-worktrees.sh verifies"
+has "$(cat "$REC")" "  reap-landed-worktrees.sh" "D16 the record CARRIES reap-landed-worktrees.sh — it is inside the check, not beside it"
+mv "$T/deployed/reap-landed-worktrees.sh" "$T/deployed/.gone"
+OUT="$(run --dir "$T/deployed" --record "$REC")"; RC=$?
+eq "$RC" "1" "D16 the worktree delete-policy owner MISSING from the deployed set is drift (exit 1)"
+has "$OUT" "reap-landed-worktrees.sh — MISSING" "D16 …and it is NAMED, never the quiet one"
+mv "$T/deployed/.gone" "$T/deployed/reap-landed-worktrees.sh"
+# ⛔ NON-VACUITY, for the reason D15 states: the assertions above can only pass because the checker
+# PINS the file. Drop the name from the checker's own `FILES` and they must red — otherwise they
+# assert the derived fixture, not the checker. This is a nested run of the MUTANT CHECKER against the
+# same fixture: with the name gone from `FILES`, a checker that recorded what it hashed would omit it
+# from the record, and D16's `has … "  reap-landed-worktrees.sh"` row must then red.
+MUT_T="$(mktemp -d "${TMPDIR:-/tmp}/drdc-mut.XXXXXX")"
+_ENV_DIRS="$_ENV_DIRS $MUT_T"
+mkdir -p "$MUT_T/scripts"
+awk 'BEGIN{d=0} /^FILES="/{d=1} d{ line=$0; gsub(/reap-landed-worktrees\.sh/,"",line); print line; if ($0 ~ /"$/) d=0; next } {print}' \
+    "$CHECK" >"$MUT_T/scripts/disk-reaper-deployed-check.sh"
+chmod +x "$MUT_T/scripts/disk-reaper-deployed-check.sh"
+# ⛔ THE GREP MUST BE SCOPED TO THE `FILES` BLOCK — the checker's own comment block legitimately
+# names `reap-landed-worktrees.sh` (that comment is this file's provenance), so a whole-file grep
+# answers `found` whether the rewrite applied or not, and the assertion could never go red.
+if sed -n '/^FILES="/,/"$/p' "$MUT_T/scripts/disk-reaper-deployed-check.sh" | grep -q 'reap-landed-worktrees\.sh'; then
+    bad "D16 mutant: the rewrite DID NOT APPLY — the checker's FILES still pins reap-landed-worktrees.sh"
+else
+    ok "D16 mutant: the rewrite APPLIED (the checker's FILES no longer pins reap-landed-worktrees.sh)"
+fi
+OUT="$(bash "$MUT_T/scripts/disk-reaper-deployed-check.sh" --stamp --dir "$T/deployed" --record "$T/mut.record" 2>&1)"; RC=$?
+if [ "$RC" = "0" ] && ! grep -qF '  reap-landed-worktrees.sh' "$T/mut.record"; then
+    ok "D16 mutant: the un-pinned checker's record OMITS reap-landed-worktrees.sh (so D16's assertions are about the checker)"
+else
+    bad "D16 mutant: the un-pinned checker still records reap-landed-worktrees.sh (got rc=$RC) — D16 is vacuous"
+fi
+rm -rf "$MUT_T"
+
 # ── D7/D8: an unproven deployment is exit 3, never 0 ────────────────────────────
 mk_env
 OUT="$(run --dir "$T/deployed" --record "$T/no-such-record")"; RC=$?
