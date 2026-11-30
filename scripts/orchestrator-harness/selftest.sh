@@ -2987,7 +2987,25 @@ if need "$TMP/reapw.sh" "reap_stale_workers() and its helpers are extracted from
   . "$HERE/worker-terminal.sh"
   # shellcheck disable=SC1090
   . "$TMP/reapw.sh"
+  # ⛔ THE CENSUS'S TMUX HALF IS ANSWERED BY A PATH BINARY, NOT BY THE `tmux()` STUB ABOVE (#4258,
+  # MEASURED). `wt_tmux_names` reads the session list through `wt_bounded`, and `wt_bounded` BOUNDS by
+  # `perl -e 'alarm …; exec @ARGV'` — an `exec`, which cannot run a shell FUNCTION. So the stub this
+  # fixture installs for `list-panes`/`kill-session` (a direct call, where the function does win) was
+  # NEVER consulted for `ls`: the census read the HOST's tmux instead, and on a box with no server
+  # socket it answers `error connecting to /tmp/tmux-… (No such file or directory)` — which
+  # `wt_tmux_names` deliberately reads as UNREADABLE (rc 3, #2653: a live server whose socket was
+  # unlinked answers the same), i.e. UNKNOWN, i.e. ALIVE. `fix-77` was therefore SPARED and the two
+  # arms below read `killed: []`. On a box whose tmux server IS up and lists no `fix-77` the same tree
+  # read green — the dev-box/runner split this file refuses. The binary is the shipment's own shape
+  # (tmux IS a binary in production, and the sibling rigs already stub it that way: `$TMP/gnubin-tmux`
+  # at :3441 for `list-panes`). "No sessions" is exactly the premise the record's PANE-GONE name
+  # states: a launcher census that lists no session for this worker.
+  mkdir -p "$TMP/RW/bin"
+  printf '#!/bin/sh\ncase "${1:-}" in\n  ls) exit 0 ;;\nesac\nexit 0\n' > "$TMP/RW/bin/tmux"
+  chmod +x "$TMP/RW/bin/tmux"
+  _rw_path="$PATH"; PATH="$TMP/RW/bin:$PATH"
   reap_stale_workers
+  PATH="$_rw_path"; export PATH
   # ⛔ THE CONTRACT CHANGED, DELIBERATELY, AND THE CHANGE IS THE FIX (review of PR #3756, P1). A stale
   # record whose SURFACE IS STILL ALIVE and whose process tree this probe could not identify is now
   # SPARED: "the probe saw nothing" and "the worker is gone" are different facts, and only the launcher's
@@ -3637,7 +3655,15 @@ unset -f gh pi uv tmux 2>/dev/null || true   # an exported function would shadow
 sed -n '/^open_pr_count() {/,/^}/p' "$LOOP" > "$TMP/opencount.sh"
 if need "$TMP/opencount.sh" "open_pr_count() is extracted from the shipped orch-loop.sh"; then
   OC="$TMP/opencount"; mkdir -p "$OC/state"
-  { echo 'set -u'; grep -m1 '^is_num() {' "$LOOP"; cat "$TMP/opencount.sh"; echo 'open_pr_count'; } > "$OC/drive.sh"
+  # ⛔ THE SHIPPED FUNCTION CALLS `gh_bounded`, NOT `gh` (agent-infra#2293's bounded wrapper), SO THE
+  # DRIVER MUST SUPPLY IT (#4258, measured). Without it the driver's every `if raw="$(gh_bounded …)"`
+  # died with `command not found` (rc 127), the failure branch always ran, and FIVE arms below were
+  # decided by that — the success/zero arms could never return a count, and the two diagnostic arms
+  # were measuring bash's error text instead of gh's stderr. The stub is the same one the other
+  # extractor in this file uses (:381) and the sibling rigs use (`pr-dispatch.test.sh:373`): the real
+  # loop's bound (fork budget, no silent retry on a mutating call) is graded by gh-bound.test.sh.
+  { echo 'set -u'; grep -m1 '^is_num() {' "$LOOP"; printf '%s\n' 'gh_bounded() { gh "$@"; }';
+    cat "$TMP/opencount.sh"; echo 'open_pr_count'; } > "$OC/drive.sh"
   # Driver must be non-vacuous: it parses and really defines the shipped function.
   bash -n "$OC/drive.sh" && rc=0 || rc=1
   ck "the open-PR-count driver parses" $rc
@@ -3653,7 +3679,10 @@ SH
   ck "a failed open-PR count is NOT zero (got '$n')" $rc
   [ "$n" = "26" ] && rc=0 || { rc=1; echo "      got '$n'"; }
   ck "a first-ever failure assumes 26 (above the 25 default, BROAD, resumes the drain)" $rc
-  grep -q 'open=UNKNOWN rc=1' "$LOG" && rc=0 || { rc=1; echo "      log: $(cat "$LOG")"; }
+  # ⛔ THE TRAILING SPACE IS LOAD-BEARING (#4258, measured): without the `gh_bounded` stub above the
+  # line reads `rc=127`, and a bare `rc=1` substring MATCHES it — so this arm read GREEN on a driver
+  # that never invoked the count at all. Pin the field boundary.
+  grep -q 'open=UNKNOWN rc=1 ' "$LOG" && rc=0 || { rc=1; echo "      log: $(cat "$LOG")"; }
   ck "a failed open-PR count logs an UNKNOWN diagnostic naming the rc" $rc
   grep -q 'TLS handshake timeout' "$LOG" && rc=0 || { rc=1; echo "      log: $(cat "$LOG")"; }
   ck "the diagnostic keeps gh's stderr instead of discarding it" $rc
@@ -3866,6 +3895,21 @@ git -C "$HFIX" config user.email selftest@test.local
 git -C "$HFIX" config user.name selftest
 git -C "$HFIX" config commit.gpgsign false
 mkdir -p "$HFIX_H"; cp "$HERE"/*.sh "$HFIX_H/"
+# ⛔ THE FIXTURE HARNESS MUST BE A *FULL* CHECKOUT, NOT JUST ITS `orchestrator-harness/` (#4258,
+# MEASURED). `rail_src_dir` is `$HARNESS/..` (`cloud-cell-supervisor.sh:264`) and `cmd_start` PROVISIONS
+# the landing rail from there — `admin-merge.sh` + `ci-failure-set.sh` + `ci_exemption.py` +
+# `ci-workflow-pr-evaluable.sh`, one level UP from the harness dir. A file-listed copy of `*.sh` from
+# `$HERE` alone leaves that level empty, so every `start` in 16e below died with
+# `FATAL: admin-merge.sh missing at …/hfix/scripts/orchestrator-harness/.. and cannot provision the
+# landing rail … (agent-infra#2176)` BEFORE it created a session — which is why `forwarded:` was empty
+# and six arms read red. That refusal is CORRECT (a cell that cannot land must not be certified); the
+# fixture was modeling a harness shape the shipped start refuses. Copy the rail the way the real
+# checkout has it.
+for _rail in admin-merge.sh ci-failure-set.sh ci_exemption.py ci-workflow-pr-evaluable.sh; do
+  cp "$HERE/../$_rail" "$HFIX/scripts/$_rail" && chmod +x "$HFIX/scripts/$_rail" \
+    || ck "the cell-supervisor fixture harness carries the landing rail ($_rail)" 1
+done
+unset _rail
 git -C "$HFIX" add -A; git -C "$HFIX" commit -q -m "selftest fixture harness"
 git -C "$HFIX" branch -M main
 git -C "$HFIX" update-ref refs/remotes/origin/main "$(git -C "$HFIX" rev-parse HEAD)"
@@ -4011,6 +4055,15 @@ fi
 # documentation, not a setting. Drive the shipped cmd_start with a tmux stub that records the
 # command it is handed (this is the only place the forwarding can be observed).
 TM="$TMP/tm/bin"; mkdir -p "$TM" "$TMP/tm/home" "$TMP/tm/harness"
+# ⛔ THE CELL MUST CARRY A PROVIDER CREDENTIAL, OR `cmd_check` REFUSES IT BEFORE THE VERDICTS (#4258,
+# MEASURED). `check_provider_store` (`cloud-cell-supervisor.sh:3208`) is a SINGLE-VALUE precondition run
+# with `gh auth` and before the record/rail/key probes: a box that cannot answer a prompt must not be
+# certified, and the store is empty here (a fresh `$CELL_HOME`), so the key has to come from the ENV_FILE
+# the session re-sources — the default `$CELL_HOME/keys.env`, which is exactly what these arms assert is
+# forwarded. Without it every `start`/`check` below died at that gate, so `forwarded:` was empty and the
+# doctor/key arms never reached their subject. `sk-test` is the same placeholder §16g's bring-up fixture
+# uses; nothing here talks to a provider.
+printf 'DEEPSEEK_API_KEY=sk-test\n' > "$TMP/tm/home/keys.env"
 # A REAL checkout, not a mocked `.git` directory (see the §16fixture below): since #1745 cmd_check
 # verifies the repo with `git -C "$REPO" rev-parse --git-dir`, so an empty `.git` dir is refused
 # before any session command can be recorded.
@@ -4199,7 +4252,35 @@ chmod +x "$KC/home/.pi/agent/scripts/record-review.sh"
 # #1717: the recorder's declared sibling must sit beside it, or cmd_check refuses the cell.
 mkdir -p "$KC/home/.pi/agent/scripts/lib"
 printf '#!/usr/bin/env python3\n' > "$KC/home/.pi/agent/scripts/lib/diff-normalize.py"
-printf 'AI_REVIEW_GATE_KEY=FILEKEY\n' > "$KC/home/keys.env"; : > "$KC/home/keys-empty.env"
+# ⛔ THE LANDING RAIL MUST BE THERE TOO (#4258, MEASURED) — and unlike §16e, nothing PROVISIONS it here:
+# only `start` does that, and every drive in this block is `check`. `cmd_check` judges the rail as a
+# CLOSURE (`admin-merge.sh` + the three helpers it execs, `cloud-cell-supervisor.sh:3516`) and these
+# verdicts sit AFTER it, so without the four files every key arm below was decided by
+# `the LANDING RAIL is incomplete under …` instead of by the key probe it names. Same rule as the
+# record step two lines up: a cell must be otherwise-certifiable for the assertion under test to be
+# about its subject.
+for _rail in admin-merge.sh ci-failure-set.sh ci_exemption.py ci-workflow-pr-evaluable.sh; do
+  cp "$HERE/../$_rail" "$KC/home/.pi/agent/scripts/$_rail" && chmod +x "$KC/home/.pi/agent/scripts/$_rail" \
+    || ck "the 16f fixture cell carries the landing rail ($_rail)" 1
+done
+unset _rail
+# ⛔ EVERY FIXTURE keys.env ALSO CARRIES A PROVIDER CREDENTIAL (#4258, MEASURED). `check_provider_store`
+# runs as a SINGLE-VALUE precondition BEFORE the record/rail/key probes (`:3208`), so a keys.env with no
+# `DEEPSEEK_API_KEY` made EVERY arm below red at that gate — the two `cmd_check` arms that failed with
+# `this box CANNOT ANSWER A PROMPT` were reporting a fixture gap, not a key defect. The helper is the
+# point: each file below is created for its AI_REVIEW_GATE_KEY/HOME shape, and none of them is about
+# the provider, so the line is appended in one place instead of seven.
+_kc_env() { # <path> [<extra line>…] — a keys.env the shipped gates will certify past the provider gate
+  # ⛔ THE PATH IS CAPTURED BEFORE `shift` AND THE FUNCTION IS `set -u`-CLEAN (#4258, measured): reading
+  # `"$1"` after the loop's `shift` is an UNBOUND variable in this suite (`set -u`), which aborted the
+  # whole run at the first call rather than failing one arm.
+  local _f="$1"; shift
+  : > "$_f"
+  for _l in "$@"; do printf '%s\n' "$_l" >> "$_f"; done
+  printf 'DEEPSEEK_API_KEY=sk-test\n' >> "$_f"
+}
+_kc_env "$KC/home/keys.env" 'AI_REVIEW_GATE_KEY=FILEKEY'
+_kc_env "$KC/home/keys-empty.env"
 kc_check() {  # $1 = ENV_FILE, $2 = extra env assignment for the supervisor's own shell ('' = none)
   if [ -n "$2" ]; then
     env "$2" PATH="$STUB_TM:$GSTUB:$PATH" HOME="$KC/home" CELL_HOME="$KC/home" REPO="$KC/repo" \
@@ -4218,6 +4299,7 @@ ck "cmd_check warns that an ambient-only key does not reach the session" $rc
 # An EMPTY assignment matches a textual grep but sources to empty, which downstream treats as
 # absent — so it must not be reported present (a false green on a cell that cannot merge).
 printf 'AI_REVIEW_GATE_KEY=\n' > "$KC/home/keys-empty-key.env"
+printf 'DEEPSEEK_API_KEY=sk-test\n' >> "$KC/home/keys-empty-key.env"
 out="$( unset AI_REVIEW_GATE_KEY; kc_check "$KC/home/keys-empty-key.env" '' )"
 case "$out" in *'merge authority key present'*) rc=1; echo "      out: $(printf '%s' "$out" | tail -2)" ;; *) rc=0 ;; esac
 ck "an EMPTY key in keys.env is NOT reported present" $rc
@@ -4247,6 +4329,7 @@ ck "cmd_check does not bless a WHITESPACE-ONLY key file" $rc
 # strips whitespace, and because the raw value is non-empty it never falls back to the key FILE.
 # cmd_check must judge it absent (not "present in $ENV_FILE").
 printf 'AI_REVIEW_GATE_KEY="   "\n' > "$KC/home/keys-ws-value.env"
+printf 'DEEPSEEK_API_KEY=sk-test\n' >> "$KC/home/keys-ws-value.env"
 out="$( unset AI_REVIEW_GATE_KEY; kc_check "$KC/home/keys-ws-value.env" '' )"
 case "$out" in
   *'merge authority key present'*) rc=1; echo "      out: $(printf '%s' "$out" | tail -2)" ;;
@@ -4278,6 +4361,7 @@ ck "the start path surfaces the whitespace-only key verdict on stderr" $rc
 # spelling — a mutant that reads ${HOME} is equivalent and stays green, by design.)
 KH="$KC/other-home"; mkdir -p "$KH/.pi/agent"; printf 'FILEKEY\n' > "$KH/.pi/agent/.ai-review-gate-key"
 printf 'HOME=%s\n' "$KH" > "$KC/home/keys-home.env"
+printf 'DEEPSEEK_API_KEY=sk-test\n' >> "$KC/home/keys-home.env"
 out="$( unset AI_REVIEW_GATE_KEY; kc_check "$KC/home/keys-home.env" '' )"
 case "$out" in *'merge authority key present'*) rc=1; echo "      out: $(printf '%s' "$out" | tail -2)" ;; *) rc=0 ;; esac
 ck "a keys.env HOME= does not make the key verdict green (it reads \$CELL_HOME)" $rc
@@ -4289,6 +4373,7 @@ ck "a keys.env HOME= does not make the key verdict green (it reads \$CELL_HOME)"
 printf 'FILEKEY\n' > "$KC/home/.pi/agent/.ai-review-gate-key"
 mkdir -p "$KC/no-key-home"
 printf 'HOME=%s\n' "$KC/no-key-home" > "$KC/home/keys-other-home.env"
+printf 'DEEPSEEK_API_KEY=sk-test\n' >> "$KC/home/keys-other-home.env"
 out="$( unset AI_REVIEW_GATE_KEY; kc_check "$KC/home/keys-other-home.env" '' )"
 rm -f "$KC/home/.pi/agent/.ai-review-gate-key"
 case "$out" in *'merge authority key present'*) rc=0 ;; *) rc=1; echo "      out: $(printf '%s' "$out" | tail -2)" ;; esac
@@ -4298,6 +4383,7 @@ ck "a keys.env HOME= without a key does not hide the key in \$CELL_HOME" $rc
 # `$( )` strips trailing newlines, so a capture-based test reads this as "no env value" and the
 # file branch answers — the divergence that made a keyless cell read as present.
 printf 'AI_REVIEW_GATE_KEY="\n"\n' > "$KC/home/keys-nl.env"
+printf 'DEEPSEEK_API_KEY=sk-test\n' >> "$KC/home/keys-nl.env"
 printf 'FILEKEY\n' > "$KC/home/.pi/agent/.ai-review-gate-key"
 out="$( unset AI_REVIEW_GATE_KEY; kc_check "$KC/home/keys-nl.env" '' )"
 rm -f "$KC/home/.pi/agent/.ai-review-gate-key"
@@ -4313,6 +4399,7 @@ ck "a NEWLINE-ONLY key in keys.env is judged whitespace-only, not present via th
 # home the session never uses: credentials there made it say "ok: gh auth" and the cell started,
 # after which every gh call in the session failed.
 printf 'HOME=%s\n' "$KH" > "$KC/home/keys-home2.env"
+printf 'DEEPSEEK_API_KEY=sk-test\n' >> "$KC/home/keys-home2.env"
 GH_HOME_RECORD="$TMP/gh-home.txt"; rm -f "$GH_HOME_RECORD"; export GH_HOME_RECORD
 kc_check "$KC/home/keys-home2.env" '' >/dev/null 2>&1 || true
 unset GH_HOME_RECORD
@@ -4352,7 +4439,15 @@ printf '#!/bin/bash\nexit 0\n' > "$BG/stub/docker"
 printf '#!/bin/bash\nprintf "uv 0.0.0-stub\\n"\n' > "$BG/stub/uv"
 printf '#!/bin/bash\nexit 0\n' > "$BG/stub/tmux"
 chmod +x "$BG/stub/"*
-printf 'HOME=%s\nDEEPSEEK_API_KEY=sk-test\n' "$BG/otherhome" > "$BG/home/keys.env"
+# ⛔ AND THE DECISION-GATE KEY (#4258, MEASURED). `check_decision_gate` is the step between
+# `check_provider_store` and `check_provider` in the bring-up's own order, and it is a REFUSAL by the
+# issue's owner decision (an autonomy layer that cannot reach the owner's decision queue is not
+# autonomous): with no `TYPESAFE_API_KEY`/`JEV_API_KEY` in the ENV_FILE (and no jev-config.json) the
+# run dies there and NEVER reaches `check_gh` — so the arm below read `bringup never ran gh auth status`
+# on a script whose HOME handling is correct. The refusal itself is right; the fixture was missing the
+# key the refusal names in its own FIX line. The bring-up materialises jev-config.json from this value
+# under `$CELL_HOME`, which is also what proves the HOME the run hands the cell.
+printf 'HOME=%s\nDEEPSEEK_API_KEY=sk-test\nTYPESAFE_API_KEY=ts-test\n' "$BG/otherhome" > "$BG/home/keys.env"
 GH_HOME_RECORD="$TMP/bg-gh-home.txt"; rm -f "$GH_HOME_RECORD"
 # ⛔ THE ONE-HOME GATE RUNS BEFORE `check_gh` (cloud-cell-bringup.sh:2116 `check_one_home env`, then
 # :2120 `check_gh`; 0d6d630c).
