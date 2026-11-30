@@ -5883,6 +5883,24 @@ rm -f "$MUT_BXR"; reset
 # tests/review-pr/run.sh` is intercepted there by the #1484 exec gate, the same limitation the review
 # that filed these findings declared), so this pin is the previous pin plus the COUNT of the rows added
 # below — re-measure it by RUNNING the suite before treating the number as measured.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1375 ]; ck $? "assertion-count pin: >= 1375 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ⛔ RE-MEASURED BY RUNNING THE SUITE (P1, the debt above discharged rather than re-declared). Two
+# separate measurements, and both were needed:
+#   • AT ca6319a53 the suite was RED and this pin was one of the two reds — but NOT because the
+#     derived number was wrong: that run printed `1393 passed, 2 failed`, and the other red was an
+#     assertion (the SCANNER-failure arm, preempted by the newly-added range read), so a green run at
+#     that head would have printed 1395 total and this formula wants 1395 − 18 − 2 = 1375 EXACTLY. The
+#     derived arithmetic was right; the tree under it was red.
+#   • AT this head the suite prints `1400 passed, 0 failed` on a 3-dialect box (mawk, nawk, awk→mawk).
+#     By the formula above, pin_value = 1400 − 18 − 2 = 1380 — the 1375 derived above plus the FIVE
+#     assertions the range-read arm added with the scanner-stub repair (§AP).
+
+# ⛔ WHY IT IS RAISED TO THE MEASURED 1380 RATHER THAN LEFT AT THE PASSING 1375: a floor five
+# assertions BELOW the tree is five assertions of SECTION LOSS this tripwire cannot see, which is the
+# one thing it exists to catch. The subtraction is what makes that safe across boxes, and the box this
+# was measured on reports the SAME dialect count CI's ubuntu runner does (3: gawk, mawk, awk→gawk
+# there; mawk, nawk, awk→mawk here), so the env-dependent part is identical and only the stable
+# surface is pinned. If a runner ever prints less than 1380 outside the loop, that IS the box-dependent
+# assertion §AT's header says does not exist — a finding to record, not a pin to lower.
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1380 ]; ck $? "assertion-count pin: >= 1380 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
