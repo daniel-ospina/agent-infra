@@ -2883,6 +2883,18 @@ assert_eq "$RC" "3" "T55c the delegate itself exits 3 for a repo under a spaced 
 assert_eq "$(printf '%s\n' "$OUT" | sed -n 's/^SKIPPED-REPO: .*reason=//p' | head -1)" \
     "gh-not-authenticated(rc=4)" "T55c the reason token is exact and space-free (a spaced repo path cannot split it)"
 
+# ⛔ THE DELETION-SIDE CONTROL FOR THE PR GATE IS *NOT* REACHABLE AT THE ENTRY-POINT LEVEL, AND THAT IS
+# RECORDED RATHER THAN FAKED (#4258 review 3, P2). A control was attempted here: a MERGED, clean,
+# holder-free, aged tree in a repo whose gh cannot authenticate, driven through this delegate with
+# `--apply`. MEASURED: it exits 0 — `REAP_WT_MAIN_PROOF=local` proves that tree landed from the LOCAL main
+# ref, so the PR surface is never consulted for it and the gh skip does not apply. The only fixture shape
+# where the gh gate is what keeps the tree is one the landed arm also guards (`ahead`), which is why the
+# row above had to be relabelled instead of strengthened. What the suite therefore asserts about the
+# unverifiable repo is the REPO-LEVEL refusal and the named skip (T55/T55b/T55c), plus "nothing was
+# removed" — it does NOT assert "a deletable tree survived because the PR gate refused", and no row here
+# claims to. Closing that gap needs a fixture whose landed-ness is provable by NEITHER chain, which is a
+# different case with its own row; it is named in the PR body rather than left implied.
+
 
 # ── T56: the installer NAMES the worktree class's gh prerequisite (#2443) ───────────────────────
 # The unit pins the delegates, the bounded library and GH_TIMEOUT — but gh's credentials are PER-HOME

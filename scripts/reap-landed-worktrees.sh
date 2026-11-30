@@ -87,6 +87,17 @@
 
 set -uo pipefail
 
+# ⛔ GIT'S REPO-DISCOVERY ENVIRONMENT IS SCRUBBED, FOR THE WHOLE SCRIPT (#4258 review 3, MEASURED).
+# Every decision below is a git probe against an EXPLICIT repo path (`--repo`, `REAP_LW_REPOS`), so an
+# ambient `GIT_DIR` can only misdirect it. MEASURED on this box: with `GIT_DIR=<some repo>/.git`,
+# `git -C <a plain non-repo dir> rev-parse --show-toplevel` answers THAT DIRECTORY and
+# `--is-bare-repository` answers `false` — so the "is this path really the repo's top level" proof below
+# could never fire, and a plain directory was again recorded as a completed sweep (exit 0,
+# `examined=0`) with `rev-list`/`merge-base`/`worktree remove` all aimed at the OTHER repo. A git hook,
+# a lane shell or a `git -C … `-wrapped caller exports exactly that. The scrub is the same discipline
+# `REAP_LW_LIVE_PATHS` and the state-dir pins already carry: the tool decides which repo it looks at.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 SCRIPT_NAME="reap-landed-worktrees"
 

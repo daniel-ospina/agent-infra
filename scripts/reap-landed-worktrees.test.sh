@@ -44,13 +44,21 @@ assert_eq() { # <actual> <expected> <label>
 }
 
 OUT=""; SUT_RC=0
+# ⛔ THE SUT IS RUN WITH GIT'S REPO-DISCOVERY ENV SCRUBBED (#4258 review 3). A caller that exports
+# `GIT_DIR` (a git hook, a lane shell, `git -C` wrappers) would otherwise retarget every probe INSIDE the
+# script, and — before the script scrubbed it itself — flipped these arms' verdicts without a line of the
+# tool changing. The script's own scrub is exercised deliberately by one arm below (GIT_DIR set on
+# purpose), so this pin is about the OTHER arms measuring the tree rather than the caller's shell.
+GITENV="-u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE"
 run_sut() { # <base-dir|-> [args...]   base '-' means "no synthetic process table"
     local base="$1"; shift
     if [ "$base" = "-" ]; then
-        OUT="$(env -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_STATE_DIR="$base" \
+        # shellcheck disable=SC2086
+        OUT="$(env $GITENV -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_STATE_DIR="$base" \
                     bash "$SUT" "$@" 2>&1)"
     else
-        OUT="$(env -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_PROC_ROOT="$base/proc" \
+        # shellcheck disable=SC2086
+        OUT="$(env $GITENV -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_PROC_ROOT="$base/proc" \
                     REAP_LW_STATE_DIR="$base/state" bash "$SUT" "$@" 2>&1)"
     fi
     SUT_RC=$?
@@ -179,7 +187,8 @@ f2_table() { # f2_table <base> — a synthetic /proc with one holder-free pid, a
     printf 'sh\0-c\0:\0' >"$1/proc/11/cmdline"
 }
 f2_run() { # f2_run <base> <args…>
-    OUT="$(env -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_PROC_ROOT="$1/proc" \
+    # shellcheck disable=SC2086
+    OUT="$(env $GITENV -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_PROC_ROOT="$1/proc" \
                 REAP_LW_STATE_DIR="$1/state" bash "$SUT" "${@:2}" 2>&1)"; SUT_RC=$?
 }
 F2="$(newbase F2)"; mkdir -p "$F2/repo" || exit 1
@@ -211,6 +220,17 @@ mkdir -p "$F2/repo/scripts"
 f2_run "$F2" --repo "$F2/repo/scripts"
 assert_eq "$SUT_RC" 3 "F2: a SUBDIRECTORY of a checkout is refused (it is not the repo the caller named)"
 assert_absent "$OUT" "pass complete" "F2: …and it is not reported as a sweep"
+# ⛔ AND THE INHERITED-`GIT_DIR` SHAPE IS SCRUBBED, NOT TRUSTED (#4258 review 3, MEASURED). With
+# `GIT_DIR` exported, `rev-parse --show-toplevel` answers the DIRECTORY it is given and
+# `--is-bare-repository` answers false — so the pass would read a plain directory as a swept repo and the
+# proof above could never fire. The arm sets it on purpose (bypassing `$GITENV`) and requires the refusal;
+# it reddens if the script's own scrub is removed.
+# shellcheck disable=SC2086
+OUT="$(env -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT -u GIT_WORK_TREE -u GIT_COMMON_DIR \
+            GIT_DIR="$F2/repo/.git" REAP_LW_PROC_ROOT="$F2/proc" REAP_LW_STATE_DIR="$F2/state" \
+            bash "$SUT" --repo "$F2/plain" 2>&1)"; SUT_RC=$?
+assert_eq "$SUT_RC" 3 "F2: an inherited GIT_DIR cannot turn a plain directory into a swept repo (the scrub is what refuses it)"
+assert_absent "$OUT" "pass complete" "F2: …and still no completion line"
 # ⛔ AND THE ZERO-CANDIDATE CASE INSIDE A `.worktrees` THAT EXISTS — the state every repo is in the
 # pass AFTER it has been fully reaped. This is where `CANDS` was declared `""` (a SCALAR) and
 # `${#CANDS[@]}` under `set -u` aborted the whole arm with `CANDS: unbound variable`, i.e. a repo that
@@ -239,7 +259,7 @@ git -C "$F2M/repo" update-ref refs/remotes/origin/main HEAD || exit 1
 sed 's/^    local CANDS=() n_cands=0/    local CANDS="" n_cands=0/' "$SUT" >"$F2M/scalar-cands.sh"
 assert_contains "$(grep -c 'local CANDS="" n_cands=0' "$F2M/scalar-cands.sh")" "1" \
     "F2b control: the mutant really restored the scalar declaration (a mutation that did nothing proves nothing)"
-OUT="$(env -u HOME -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_LIVE_PATHS="$LIB" \
+OUT="$(env $GITENV -u HOME -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_LIVE_PATHS="$LIB" \
         REAP_LW_PROC_ROOT="$F2M/proc" REAP_LW_STATE_DIR="$F2M/state" \
         bash "$F2M/scalar-cands.sh" --repo "$F2M/repo" 2>&1)"; SUT_RC=$?
 assert_contains "$OUT" "CANDS: unbound variable" "F2b control: the SCALAR form aborts on an empty candidate set"
