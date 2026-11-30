@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1796033371,
+  "host": "cmux",
+  "issue": 14897,
+  "kind": "lane",
+  "lane_id": "cmux.klane-14897-1796033371-p1715934-b2532d4b",
+  "lease_until": 1796069971,
+  "pid": 1715934,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796033371,
+  "state": "RUNNING",
+  "tag": "14897",
+  "worktree": "/home/cmux/tortoise/.worktrees/tm-14897"
+}
