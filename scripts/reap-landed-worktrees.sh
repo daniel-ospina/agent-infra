@@ -285,7 +285,7 @@ sweep_repo() { # <repo-path>
         # dir), a BARE repo (nothing to sweep, no work tree), and any directory when `GIT_DIR` is
         # inherited from the environment. All three would print `pass complete … examined=0` and exit 0 —
         # the same "completed sweep over something that was never examined" this block exists to close.
-        # ⛔ ONE TEST DECIDES ALL THREE: the path must BE the top level. MEASURED (#4258 review 7,
+        # ⛔ TWO OF THE THREE ARE DECIDED HERE: the path must BE the top level. MEASURED (#4258 review 7,
         # git 2.43): `--is-bare-repository` is NOT a second condition here, because git couples the two —
         # a bare repo has no work tree, so `--show-toplevel` dies on it (`fatal: this operation must be
         # run in a work tree`) and `_top` is empty. Probed: bare, bare+`core.worktree`, `.git`-FILE
