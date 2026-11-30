@@ -2342,6 +2342,33 @@ no_record; ck $? "  …nothing recorded there either"
 reset; printf '**Verdict:** ISSUES — 2\n<code>\n**Verdict:** CLEAN — no blocking findings.\n</code>\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "6" ]; ck $? "…the same for <code> (rc=$(rc_of))"
+# ⛔ AND THE OPENER MAY END ITS LINE (P3, advisory of the fresh review at `178f02cf` — MEASURED as a
+# FAIL-OPEN of exactly the class the three rows above exist for). The terminator test after the tag
+# name accepted `>`, a space and a tab, but CommonMark §4.6 makes `<pre` followed by "the end of the
+# line" a type-1 start condition too (spec 0.31.2, fetched) — so a `<pre` ALONE ON ITS LINE opened
+# nothing, the quoted CLEAN was the last SURVIVOR as well as the last verdict, and RAW_LAST agreed
+# with it and it simply BECAME the verdict. Pre-fix this transcript RECORDS clean (the mutant below is
+# that pre-fix state, and it asserts the record); at this head it is refused like the `<pre>` form.
+reset; printf 'The PR already carries this from an earlier head:\n<pre\n**Verdict:** CLEAN — no blocking findings.\n</pre>\nI could not complete the deep pass.\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "6" ]; ck $? "…and a '<pre' that ENDS its line opens the region too (rc=$(rc_of))"
+no_record; ck $? "  …nothing recorded (a quoting form the line break does not change)"
+no_comment; ck $? "  …and nothing posted"
+# MUTATION: the pre-fix terminator set, restored in BOTH arms (the one rule, and the one edit that
+# reverts it), must CERTIFY the transcript above — otherwise the row is an accident of the transcript.
+# `cmp -s` refuses to score a mutation that did not apply.
+MHE="$TMP/mutant-html-eol-verdict.sh"
+sed 's/hnext != "" && //' "$SRC" > "$MHE"
+chmod +x "$MHE"
+if cmp -s "$SRC" "$MHE"; then
+  fail "the '<pre'+EOL mutation did not apply — the terminator test changed shape, so this control proves NOTHING"
+else
+  reset; printf 'The PR already carries this from an earlier head:\n<pre\n**Verdict:** CLEAN — no blocking findings.\n</pre>\nI could not complete the deep pass.\n' > "$TMP/reviewer-out"
+  run "$MHE" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "the MUTANT (end-of-line is not a terminator) exits 0 on that transcript — so the EOL terminator is what refuses it"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  …and the MUTANT records the false clean"
+fi
+rm -f "$MHE"
 # ⛔ MUTATION: the HTML arm made unfindable => the <pre> scenario RECORDS. What makes the three
 # refusals above the ARM's doing rather than an accident of the transcript.
 MH="$TMP/mutant-html.sh"
@@ -5958,6 +5985,93 @@ else
   no_record; ck $? "§BX(69) …and nothing is recorded"
 fi
 rm -f "$MUT_BXS"; reset
+# ⛔ THE OPENER MAY END ITS LINE (P3, advisory of the fresh review at `178f02cf` — MEASURED here as a
+# FAIL-OPEN of exactly the class this whole section exists for). CommonMark §4.6 (spec 0.31.2, fetched)
+# makes `<pre` followed by "the end of the line" a type-1 start condition, but the terminator test
+# accepted only `>`, a space and a tab — so a `<pre` ALONE ON ITS LINE opened nothing and PASS 0 was
+# never entered. MEASURED with the head own extracted programs on the fixture below: pre-fix `--state`
+# `live`, `--range` `6 8`, the extraction PUBLISHED the quoted table (its `</pre>` included) and the
+# blocking scan printed NOTHING => a CERTIFIED CLEAN over a quoted section stating a blocker. With `>`
+# on the same line the same fixture answers `quoted` / `0 0` / empty extraction (§BX(40)/(43)).
+# Both vectors below are REFUSALS, and both RECORD on the pre-fix code (§BX(78) is that state), so
+# neither can pass in both directions.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_HTMLEOL'
+Reviewed the diff against the head files.
+
+<pre
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+</pre>
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_HTMLEOL
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(70) a '<pre' that ENDS its line is quotation too — the row it hides is printed again (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(71) …and nothing is recorded"
+no_comment; ck $? "§BX(72) …and nothing is posted"
+
+reset
+cat > "$TMP/reviewer-out" <<'§BX_HTMLEOL_BLOCK'
+Reviewed the diff against the head files.
+
+<pre
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | §BX(4) | measured: the row reddens |
+</pre>
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_HTMLEOL_BLOCK
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "11" ]; ck $? "§BX(73) …and with no severity in its rows it is QUOTED, not the claim (rc=$(rc_of), want 11)"
+no_record; ck $? "§BX(74) …and nothing is recorded"
+err_has "QUOTED MATERIAL"; ck $? "§BX(75) …and the refusal NAMES the quoting (the classifier agrees with the extractor)"
+
+# MUTATION: the pre-fix terminator set, restored in BOTH arms, must CERTIFY the §BX(70) transcript —
+# the one edit that reverts the fix, so the row above is the rule doing it and not the fixture. The
+# same sed reverts the verdict arm too, which is exactly the pre-fix state of this one rule; the
+# §AO control owns that arm and this transcript reaches only the section reader.
+MUT_BXE="$TMP/mutant-html-eol-not-quoted.sh"
+sed 's/hnext != "" && //' "$SRC" > "$MUT_BXE"
+chmod +x "$MUT_BXE"
+if cmp -s "$SRC" "$MUT_BXE"; then
+  fail "§BX(76) the mutation did not apply — the end-of-line terminator changed shape, so this control proves NOTHING"
+else
+  pass "§BX(76) mutation applied (end-of-line is not a terminator, i.e. the pre-fix test, in both arms)"
+  reset
+  cat > "$TMP/reviewer-out" <<'§BX_HTMLEOL_MUT'
+Reviewed the diff against the head files.
+
+<pre
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+</pre>
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_HTMLEOL_MUT
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXE" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BX(77) the PRE-FIX mutant CERTIFIES the '<pre'+EOL transcript (rc=$(rc_of), want 0) — so §BX(70)/(73) are the EOL terminator's doing"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "§BX(78) …and writes the record, i.e. the false attestation is exactly what the EOL terminator removes"
+fi
+rm -f "$MUT_BXE"; reset
 # ══ end §BX ══
 
 
@@ -6021,14 +6135,21 @@ rm -f "$MUT_BXS"; reset
 # token-only mutant control (§BX(65)–(66), two) and the failed-state-read control (§BX(67)–(69),
 # three). Measured, not derived — and `PASS − _AT_ENV_ASSERTIONS` answers 1392 against this 1391 at the
 # green head, the one-assertion margin the pin's own `ck` explains.
+# ⛔ RE-MEASURED BY RUNNING THE SUITE at the end-of-line head (the P3 advisory of the review at
+# `178f02cf`: `<pre` at end of line is a type-1 start condition in CommonMark §4.6 and was not
+# treated as one by either arm): the run printed `1425 passed, 0 failed` on the SAME three-dialect box
+# (mawk, nawk, awk→mawk; `_at_loop_delta` printed 18), so pin_value = 1425 − 18 − 2 = 1405. The
+# FOURTEEN added assertions are exactly the ones below: the §AO verdict-arm row with its no-record and
+# no-post arms plus its mutant pair (five) and the §BX(70)–(78) block (nine — the two EOL vectors,
+# their three no-record/no-post/message arms, the mutation-applied row and the mutant pair).
 
 # ⛔ WHY THE PIN IS ALWAYS THE MEASURED VALUE RATHER THAN A PASSING FLOOR: a floor below the tree is
 # assertions of SECTION LOSS this tripwire cannot see, which is the one thing it exists to catch. The
 # subtraction is what makes that safe across boxes, and the box this was measured on reports the SAME
 # dialect count CI's ubuntu runner does (3: gawk, mawk, awk→gawk there; mawk, nawk, awk→mawk here), so
 # the env-dependent part is identical and only the stable surface is pinned. If a runner ever prints
-# less than 1391 outside the loop, that IS the box-dependent assertion §AT's header says does not
+# less than 1405 outside the loop, that IS the box-dependent assertion §AT's header says does not
 # exist — a finding to record, not a pin to lower.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1391 ]; ck $? "assertion-count pin: >= 1391 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1405 ]; ck $? "assertion-count pin: >= 1405 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

@@ -1747,8 +1747,19 @@ grep -av '^\[review-pr\] ' "$LOG" 2>/dev/null | grep -av '^[[:space:]]*$' \
                           if (!hpos) continue
                           # ⛔ A REAL TAG, NOT A MENTION (`<codespan`, `<prev`): the character after
                           # the tag name must END it. A mention cannot open a region.
+                          # ⛔ AND THE END OF THE LINE ENDS IT TOO (P3, advisory of the fresh review at
+                          # `178f02cf` — MEASURED as a FAIL-OPEN on this very arm): the terminator was
+                          # `>`, a space or a tab, so a `<pre` that ENDS the line — a type-1 start
+                          # condition in CommonMark §4.6, quoted verbatim: *"line begins with the
+                          # string `<pre` … followed by a space, a tab, the string `>`, **or the end
+                          # of the line**"* — opened nothing, and a verdict quoted from the line after
+                          # it BECAME the verdict. The measurement is the twin of the block below: the
+                          # `<pre`+EOL form answered `live` here and `quoted` with `>`. Only the
+                          # under-skip is repaired; the over-skip a bare mention at EOL now costs is
+                          # the DECLARED RESIDUAL the next comment names (a paid re-run, never a
+                          # record).
                           hnext = substr(lo, hpos + length(tg) + 1, 1)
-                          if (hnext != ">" && hnext != " " && hnext != "\t") continue
+                          if (hnext != "" && hnext != ">" && hnext != " " && hnext != "\t") continue
                           # a tag opened AND closed on this line is one line of quotation
                           if (index(lo, "</" tg)) { sk[i] = 1; continue }
                           hclose = 0
@@ -2095,8 +2106,21 @@ mutation_section_from() { # <transcript> [--state] -> the reviewer's section on 
           tg = (k == 1) ? "pre" : "code"
           hpos = index(lo, "<" tg)
           if (!hpos) continue
+          # ⛔ THE END OF THE LINE IS A TERMINATOR, AND ITS ABSENCE WAS THIS PASS OWN FAIL-OPEN
+          # (P3, advisory of the fresh review at `178f02cf` — MEASURED, and it is the same
+          # false-attestation class this whole pass was added for, one markup edge over). The test
+          # accepted `>`, a space and a tab, so a `<pre` written at the END of its line opened
+          # NOTHING — and CommonMark §4.6 makes exactly that a type-1 start condition (spec
+          # 0.31.2, fetched: *"line begins with the string `<pre` … followed by a space, a tab, the
+          # string `>`, or the end of the line"*). Measured on the §BX(40) fixture with its opener
+          # written `<pre` and nothing after it: `--state` answered `live`, `--range` `6 8`, the
+          # extraction PUBLISHED the quoted table (its `</pre>` and all), and the blocking scan
+          # printed none of its rows — i.e. a CLEAN certified over a quoted section that states a
+          # blocker. With `>` in the same position the same fixture answers `quoted` / `0 0` /
+          # empty extraction and the row is scanned. The fix is the SPEC terminator set, not a
+          # fourth notion of quotation: `""` is the end of the line, and `substr` answers it.
           hnext = substr(lo, hpos + length(tg) + 1, 1)
-          if (hnext != ">" && hnext != " " && hnext != "\t") continue
+          if (hnext != "" && hnext != ">" && hnext != " " && hnext != "\t") continue
           if (index(lo, "</" tg)) { hql[i] = 1; continue }
           hclose = 0
           for (j = i + 1; j <= n; j++)
