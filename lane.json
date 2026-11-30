@@ -1,0 +1,34 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-bgok-1796008502-p2405730-44ca90bf",
+  "_sha": "458b4b925f0cce0150890fc1d8439ad602821982",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.at2B6fdwr5/bg-o/bg/bgok.log"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.at2B6fdwr5/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "duration_s": 95,
+  "ended_at": 1796008597,
+  "exit_code": 143,
+  "heartbeat_at": 1796008597,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-bgok-1796008502-p2405730-44ca90bf",
+  "lease_until": 1796009217,
+  "pid": 2405730,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1796008502,
+  "state": "FAILED",
+  "tag": "bgok",
+  "worktree": "/tmp/tmp.at2B6fdwr5/wt"
+}
