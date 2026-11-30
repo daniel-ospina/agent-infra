@@ -155,6 +155,37 @@ chmod +x "$TMP/bin/pi-midpartial"
 STUB_ARTIFACT="$TMP/a-midp.md" PI_BIN="$TMP/bin/pi-midpartial" bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-midp.md" --turns 3 --turn-budget 20 >/dev/null 2>&1; brc=$?
 [ "$brc" = 0 ]; ck "a MID-LINE PARTIAL is honoured too (rc 0, the verdict was reached)" $?
 ! have 0 "$TMP/a-midp.md" "turns exhausted"; ck "…and not contradicted by a 'turns exhausted' tail" $?
+# ⛔ THE NARROW READING (review cycle 4, P1): cycle 3's first attempt matched the token ANYWHERE in the
+# last line, which MANUFACTURED verdicts out of prose — measured, `I cannot claim LANE-DONE: DONE because
+# the tests fail` → rc 0 with an anchored `LANE-DONE: DONE`: a lane saying it did NOT finish recorded as
+# finished. A false DONE is fail-OPEN, strictly worse than the false `turns exhausted` it replaced. The
+# marker now has to TERMINATE the line; prose cannot match, and this arm fails if that stops holding.
+cat > "$TMP/bin/pi-prose" <<'EOF'
+#!/bin/bash
+printf 'I cannot claim LANE-DONE: DONE because the tests fail' >> "${STUB_ARTIFACT:?}"
+exit 0
+EOF
+chmod +x "$TMP/bin/pi-prose"
+STUB_ARTIFACT="$TMP/a-prose.md" PI_BIN="$TMP/bin/pi-prose" bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-prose.md" --turns 1 --turn-budget 20 >/dev/null 2>&1; brc=$?
+[ "$brc" = 1 ]; ck "PROSE that merely QUOTES a marker is NOT a verdict (rc 1, fails closed)" $?
+! grep -qE '^LANE-DONE: DONE$' "$TMP/a-prose.md"; ck "…and no anchored verdict is manufactured from it" $?
+have 0 "$TMP/a-prose.md" "turns exhausted"; ck "…the record says 'turns exhausted', which is true" $?
+# ⛔ AND THE MID-LINE ARM IS SCOPED TO THIS LAUNCH (review cycle 4, P2): a turn that rewrites the
+# artifact back to a SHORTER pre-launch state leaves a pre-launch line ending `prior reportLANE-DONE: DONE`
+# as the last line. Adopting it would re-open the cycle-2 class along the mid-line path.
+mkdir -p "$TMP/scoped"; python3 - "$TMP/scoped/a.md" <<'PYEOF'
+import sys
+open(sys.argv[1],'wb').write(b'x'*1900 + b'\nprior reportLANE-DONE: DONE')
+PYEOF
+PRE="$(wc -c <"$TMP/scoped/a.md" | tr -d ' ')"
+cat > "$TMP/bin/pi-truncate" <<'EOF'
+#!/bin/bash
+head -c "${STUB_PRE:?}" "${STUB_ARTIFACT:?}" > "$STUB_ARTIFACT.t" 2>/dev/null; mv "$STUB_ARTIFACT.t" "$STUB_ARTIFACT"
+exit 0
+EOF
+chmod +x "$TMP/bin/pi-truncate"
+STUB_PRE="$PRE" STUB_ARTIFACT="$TMP/scoped/a.md" PI_BIN="$TMP/bin/pi-truncate" bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/scoped/a.md" --turns 1 --turn-budget 20 >/dev/null 2>&1; brc=$?
+[ "$brc" = 1 ]; ck "a PRE-LAUNCH mid-line verdict restored by a rewrite is NOT this launch's (rc 1)" $?
 
 # ── b) NO RECORD AT ALL = NEVER STARTED, and that is not a claim about the process table.
 #    A launch whose record cannot be written must REFUSE rather than run unsupervised (cause (f)).

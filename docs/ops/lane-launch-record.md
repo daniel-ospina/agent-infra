@@ -170,6 +170,24 @@ The loop therefore also reads the artifact's **last line** for a mid-line marker
 start on a fresh line, so a mid-line marker in the final line can only be the turn's), and re-asserts
 the verdict verbatim on its own line under a `lane-record:` note.
 
+⛔ **But that second reader is deliberately the NARROWER of the two — a mid-line reader must never be
+the looser one, because it can only ADD a verdict to the record.** Three limits, each measured:
+
+- **The marker must END the line.** Reading "the token appears anywhere in the last line" *manufactured
+  verdicts out of prose*: `I cannot claim LANE-DONE: DONE because the tests fail` → rc `0` with an
+  anchored `LANE-DONE: DONE`, i.e. a lane saying it did **not** finish recorded as finished. A false
+  `DONE` fails **open**, which is strictly worse than the false `turns exhausted` (fail **closed**) it
+  replaced. So the match is a *suffix* match, and prose wrapped around a marker cannot produce one. If a
+  line ever carries two markers the suffix wins — the same "newest last" rule the grammar already uses.
+- **The line must belong to this launch.** It must start at or after the launch offset, exactly as the
+  anchored arm requires. Without that, a turn that rewrote `$A` back to a *shorter* pre-launch state had
+  its pre-launch `prior reportLANE-DONE: DONE` adopted as this launch's verdict (rc `0`) — the relaunch
+  scoping defect, re-opened along the mid-line path.
+- **The repair must have LANDED.** The re-assertion is verified with an anchored `grep -qxF`, and if the
+  write did not take the marker does **not** count: exiting `0` with no anchored verdict in the artifact
+  would be a claim the record does not carry. On a truncating rewrite below the launch offset this arm
+  declines rather than guesses, and the anchored arm's own rule governs.
+
 ⛔ **Absence is a verdict only because the record is written first.** That is why `lane-launch.sh`
 verifies the write and refuses (`2`) when it cannot make it: a record that can fail silently would
 restore exactly the ambiguity this file removes.
