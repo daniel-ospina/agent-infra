@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-14892-1795995891-p4007239-68c791bb",
+  "_sha": "46c4a443aebec1607ca9080b0f75f87d3755c858",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-14892.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14857-contested-boost-reach"
+    },
+    {
+      "kind": "sha",
+      "value": "05e7da977aff8e4662688e86c878569b15c34929"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-14892"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "duration_s": 7302,
+  "ended_at": 1796003193,
+  "exit_code": 137,
+  "heartbeat_at": 1796003193,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-14892-1795995891-p4007239-68c791bb",
+  "lease_until": 1796010993,
+  "pid": 4007239,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1795995891,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-14892",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-14892"
+}
