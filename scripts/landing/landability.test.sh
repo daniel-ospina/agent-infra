@@ -191,11 +191,13 @@ PR = {"state": "OPEN", "isDraft": False, "headRefOid": "a" * 40, "baseRefName": 
 _rec = {"verdict": "clean", "head_sha": "a" * 40, "diff_sha256": "b" * 64}
 
 def run_check(*, pr=None, runs="", diff=b"diff --git a/x b/x\n+1\n", record=_rec, bytes_rc=0,
-              merge_base=None):
+              merge_base=None, base_tip=None, calls=None):
     saved = (m.gh_text, m.gh_bytes, m.read_record, m.normalize)
     prj = dict(PR, **(pr or {}))
 
     def _gh_text(argv, d):
+        if calls is not None:
+            calls.append(list(argv))
         if argv[:2] == ["pr", "view"]:
             return (0, __import__("json").dumps(prj), "")
         # `merge_base_of` reads `compare/<base>...<head>`; without this arm the stub below would
@@ -203,6 +205,16 @@ def run_check(*, pr=None, runs="", diff=b"diff --git a/x b/x\n+1\n", record=_rec
         # review: the base-repointed arm of the ladder was unpinnable for exactly that reason).
         if merge_base is not None and any("compare/" in str(x) for x in argv):
             return (0, merge_base + "\n", "")
+        # `base_tip_committed_at` reads `repos/<repo>/commits/<base>`. Same reason as the arm
+        # above: it must be distinguishable from the check-run surface, or the supersession
+        # answer would be computed from a check-run body.
+        # ⛔ `/check-runs` lives under `repos/<repo>/commits/<head>/` TOO, so this arm must exclude
+        # it or the check-run surface itself is answered as a base-tip timestamp.
+        if base_tip is not None and any(
+            str(x).startswith("repos/") and "/commits/" in str(x) and "check-runs" not in str(x)
+            for x in argv
+        ):
+            return (0, base_tip + "\n", "")
         return (0, runs, "")
 
     m.gh_text = _gh_text
@@ -261,6 +273,67 @@ except m.Failure as exc:
        "check(): a 2xx NON-DIFF body is a NAMED failure, never diff-changed", exc)
 else:
     ck(False, "check(): a 2xx non-diff body was hashed as content")
+
+# (7) A RED PRODUCED AGAINST A BASE THAT HAS SINCE MOVED IS NOT THIS HEAD'S OWN (measured
+# 2026-11-30: #4268 carried five red groups whose runs all started ~9 h before `main` moved, while
+# every one of those suites passes on the current base — and the census read them as terminal, so
+# nothing routed the PR to the rail that would re-run them). The answer is a REASON on the existing
+# `checks-failed` word, never a fifth verdict word, so a consumer that knows only the four keeps
+# working.
+#
+# The PURE function first, because every ordering decision lives there and needs no stubs:
+ck(m.superseded_base(["2026-11-30T11:01:48Z"], "2026-11-30T20:13:39Z") is True,
+   "superseded_base: reds started before the base moved ⇒ True")
+ck(m.superseded_base(["2026-11-30T11:01:48Z", "2026-11-30T20:57:48Z"],
+                     "2026-11-30T20:13:39Z") is False,
+   "superseded_base: ONE red started after the base moved ⇒ False (a re-run that still failed is "
+   "this head's own, so a mixed set is never softened)")
+# ⛔ THE BOUNDARY IS THE MUTANT'S TARGET: `<=` instead of `<` would call a run that started at the
+# exact instant the base landed "superseded", and no other assertion in this file would notice.
+ck(m.superseded_base(["2026-11-30T20:13:39Z"], "2026-11-30T20:13:39Z") is False,
+   "superseded_base: EQUAL timestamps ⇒ False (strict ordering; the boundary mutant is `<=`)")
+ck(m.superseded_base(["2026-11-30T20:13:40Z"], "2026-11-30T20:13:39Z") is False,
+   "superseded_base: a red started AFTER the base moved ⇒ False")
+ck(m.superseded_base([], "2026-11-30T20:13:39Z") is None,
+   "superseded_base: no failing start time ⇒ None (unmeasured, never True)")
+ck(m.superseded_base(["2026-11-30T11:01:48Z"], None) is None,
+   "superseded_base: no readable base time ⇒ None (unmeasured, never True)")
+ck(m.superseded_base(["not-a-timestamp"], "2026-11-30T20:13:39Z") is None,
+   "superseded_base: an unparseable start time ⇒ None (unmeasured, never True)")
+# ⛔ A MISSING FIELD IS `None`, NOT A GUESS: `started_at` is nullable on a queued attempt.
+ck(m.superseded_base([None], "2026-11-30T20:13:39Z") is None,
+   "superseded_base: a null start time ⇒ None (a queued attempt has no started_at)")
+ck(m.parse_gh_ts("2026-11-30T20:13:39Z") is not None and m.parse_gh_ts("") is None
+   and m.parse_gh_ts(None) is None and m.parse_gh_ts(12345) is None,
+   "parse_gh_ts: a bare `Z` parses; empty/None/non-str do not")
+
+# …then the arm through `check()` itself, so the ladder wiring is pinned and not just the helper:
+RED_OLD = '{"id":1,"name":"t","status":"completed","conclusion":"failure","started_at":"2026-11-30T11:01:48Z"}\n'
+r = run_check(runs=RED_OLD, base_tip="2026-11-30T20:13:39Z")
+ck(r["verdict"] == "BLOCKED(checks-failed-at-superseded-base)",
+   "check(): every red predates the base move ⇒ checks-failed-at-superseded-base", r["verdict"])
+ck(r["checks_base"] is True, "check(): …and the measurement is reported on `checks-base`", r["checks_base"])
+RED_NEW = '{"id":1,"name":"t","status":"completed","conclusion":"failure","started_at":"2026-11-30T20:57:48Z"}\n'
+r = run_check(runs=RED_NEW, base_tip="2026-11-30T20:13:39Z")
+ck(r["verdict"] == "BLOCKED(checks-failed)",
+   "check(): a red that started AFTER the base move is still a plain checks-failed", r["verdict"])
+# an UNREADABLE base tip degrades to today's behaviour — it never raises, and never claims supersession
+r = run_check(runs=RED_OLD, base_tip=None)
+ck(r["verdict"] == "BLOCKED(checks-failed)" and r["checks_base"] is None,
+   "check(): an unreadable base tip ⇒ plain checks-failed, checks_base None (no guess, no Failure)",
+   (r["verdict"], r["checks_base"]))
+# ⛔ COST CONTROL: the base-tip read is ONE call, and ONLY when there is a red. A green surface has
+# no supersession question to ask, so it must not pay it (this runs on every census row).
+calls = []
+run_check(runs=RED_OLD, base_tip="2026-11-30T20:13:39Z", calls=calls)
+_base_reads = lambda cs: sum(1 for a in cs if any(
+    str(x).startswith("repos/") and "/commits/" in str(x) and "check-runs" not in str(x) for x in a))
+ck(_base_reads(calls) == 1, "check(): exactly ONE base-tip read when there is a red", calls)
+calls = []
+run_check(runs='{"id":1,"name":"t","status":"completed","conclusion":"success","started_at":"2026-11-30T11:01:48Z"}\n',
+          base_tip="2026-11-30T20:13:39Z", calls=calls)
+ck(_base_reads(calls) == 0,
+   "check(): ZERO base-tip reads on a green surface (the census must not pay it)", calls)
 
 print(f"── landability.test.sh: {ok} assertions passed ──")
 PY

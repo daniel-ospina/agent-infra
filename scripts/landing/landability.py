@@ -13,7 +13,11 @@ word alone is not the answer):
                    changed
     BLOCKED        the PR cannot be driven through the rail right now: not open,
                    draft, merge conflict, base repointed, or the head's checks
-                   are not all clear
+                   are not all clear. When the only blockers are red checks that
+                   were all STARTED BEFORE the base branch last moved, the reason
+                   parenthetical says `checks-failed-at-superseded-base` and the
+                   `checks-base:` line names the measurement — no new verdict
+                   word is minted, because the four above are a contract
 
 `BLOCKED` wins the VERDICT line when it applies, but the record answer is always
 printed on the `record-binding:` line — so a blocked PR still reports whether a
@@ -73,6 +77,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 # Mirrors ACCEPTED_VERDICTS in atomic-land.sh and
 # extensions/review-enforcer/index.ts. If that list widens, widen this one too.
@@ -310,6 +315,81 @@ def merge_base_of(repo, base, head, repo_dir):
     return sha
 
 
+def parse_gh_ts(s):
+    """An RFC3339 timestamp as an aware datetime, or None.
+
+    GitHub emits `2026-11-30T20:13:46Z`. `%z` cannot read a bare `Z` before Python 3.11's
+    `fromisoformat`, so the swap is explicit rather than version-dependent: this module runs on
+    whatever `python3` the box has, and a timestamp it cannot read must degrade to `None`
+    ("not measured"), never to a guessed time.
+    """
+    if not isinstance(s, str) or not s.strip():
+        return None
+    t = s.strip()
+    if t.endswith("Z") or t.endswith("z"):
+        t = t[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(t)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def superseded_base(failing_started, base_committed_at):
+    """Were ALL the red checks started BEFORE the base branch last moved?
+
+    WHY THIS IS A SEPARATE ANSWER FROM `checks-failed`. A `pull_request` run is executed
+    against `refs/pull/N/merge`, a merge of the head into the base AS IT WAS when the run
+    started. The check-runs stay attached to the head sha forever, so when the base then
+    advances (a fix lands, unrelated to this PR), every red on that head is a measurement of
+    a base that no longer exists — and the rail's own remedy is to RE-RUN and re-classify.
+    Reporting that as a plain `checks-failed` makes it terminal in the dispatch path: nothing
+    routes the PR to the rail, so it can never be re-run, so it can never land. Measured
+    2026-11-30 on PR #4268: five red groups, every one a suite that passes on the current
+    base, and `main` measured GREEN for PR evaluation at the same moment.
+
+    Returns True / False / None — and the distinctions are load-bearing:
+
+      True   every failing check started STRICTLY BEFORE the base tip's commit time, so none
+             of them could have measured the base that is there now.
+      False  at least one failing check started at or after the base moved (equal counts as
+             at-or-after), or the times cannot be ORDERED — so supersession is NOT established.
+      None   nothing to compare: no failing start time, or no readable base time.
+
+    CONSERVATIVE BY CONSTRUCTION. `True` requires a positive measurement on both sides and a
+    strict ordering; every unreadable or ambiguous input answers False/None, so this can only
+    ever soften a red it can PROVE is stale. A false `True` would send a genuinely-broken PR
+    to the rail (a re-run that stays red — the rail re-classifies and refuses), while a false
+    `False` costs exactly today's behaviour. The tool is advisory either way: "Its answer is an
+    input to a decision, never the decision."
+    """
+    base_at = parse_gh_ts(base_committed_at)
+    if base_at is None:
+        return None
+    starts = [parse_gh_ts(s) for s in failing_started]
+    if not starts or any(s is None for s in starts):
+        return None
+    return all(s < base_at for s in starts)
+
+
+def base_tip_committed_at(repo, base, repo_dir):
+    """The commit time of the base branch's tip, or None when it cannot be read.
+
+    ⛔ AN UNREADABLE READ IS NOT A ZERO, and it is not an error either. This is an ADVISORY
+    refinement of a verdict the caller already has (`checks-failed`), so a failure to read it
+    must degrade the answer to today's behaviour rather than raise `Failure` and turn a
+    readable verdict into exit 2. `merge_base_of()` raises for the opposite reason: without a
+    merge base there is no answer at all, so guessing would be the defect.
+    """
+    rc, out, err = gh_text(
+        ["api", f"repos/{repo}/commits/{base}", "--jq", ".commit.committer.date"],
+        repo_dir,
+    )
+    if rc != 0:
+        return None
+    return out.strip() or None
+
+
 def run_name(run):
     """The run's name, or a stable placeholder for an UNNAMED run.
 
@@ -426,6 +506,7 @@ def check(pr, repo, repo_dir, normalizer):
     runs = []
     live_diff = ""
     base_repointed = False
+    checks_base = None
     if state == "OPEN" and not draft:
         r = gh_bytes(
             ["api", f"repos/{repo}/pulls/{pr}",
@@ -467,7 +548,19 @@ def check(pr, repo, repo_dir, normalizer):
                 f"{err.strip()[:200] or 'no stderr'}"
             )
         runs = parse_ndjson(out)
-        _groups, in_flight, failed, untested, not_tested = check_state(runs)
+        groups, in_flight, failed, untested, not_tested = check_state(runs)
+        # ⛔ ONLY WHEN THERE IS A RED, so the common green path pays NO extra API call: a PR with
+        # no failing check has no supersession question to ask. One call, never one per check.
+        if failed:
+            checks_base = superseded_base(
+                [
+                    r.get("started_at")
+                    for r in groups
+                    if r.get("status") == "completed"
+                    and r.get("conclusion") not in GREEN + UNTESTED
+                ],
+                base_tip_committed_at(repo, base, repo_dir),
+            )
         # A record that NAMES its merge base (clean-low, #1348) must be bound to
         # the SAME merge base the PR has now: a base repoint leaves every
         # head-bound check passing while the certified diff is no longer the diff
@@ -499,7 +592,14 @@ def check(pr, repo, repo_dir, normalizer):
         # has been checked and no green can be read from the absence.
         verdict = "BLOCKED(checks-unmeasured)"
     elif failed:
-        verdict = "BLOCKED(checks-failed)"
+        # A parenthetical NAMES THE REASON; it never mints a fifth verdict word. `checks-failed`
+        # stays the word the dispatch path keys on, so a consumer that knows only the four words
+        # keeps working — it just stops reading a stale red as terminal.
+        verdict = (
+            "BLOCKED(checks-failed-at-superseded-base)"
+            if checks_base
+            else "BLOCKED(checks-failed)"
+        )
     elif in_flight:
         verdict = "BLOCKED(checks-in-flight)"
     elif untested:
@@ -526,6 +626,7 @@ def check(pr, repo, repo_dir, normalizer):
         "untested": untested,
         "not_tested": not_tested,
         "base_repointed": base_repointed,
+        "checks_base": checks_base,
         "binding": binding,
         "verdict": verdict,
     }
@@ -561,6 +662,26 @@ def report(res):
             f"failed(newest)={res['failed']} untested(newest)={res['untested']} "
             f"not-tested(newest)={len(res['not_tested'])}"
         )
+        # Only printed when the question was ASKED (there is a red) — so its absence never reads
+        # as "the checks measured the current base". Three states, each named:
+        if res["failed"]:
+            cb = res["checks_base"]
+            if cb is True:
+                print(
+                    "checks-base: every red check STARTED BEFORE the base branch last moved — "
+                    "those runs measured a base that no longer exists; a re-run is the remedy "
+                    "(`scripts/admin-merge.sh` re-runs and re-classifies), not a fix to this PR"
+                )
+            elif cb is False:
+                print(
+                    "checks-base: at least one red check started at/after the base last moved — "
+                    "supersession NOT established, so these reds are read as this head's own"
+                )
+            else:
+                print(
+                    "checks-base: UNMEASURED (a failing check carries no readable start time, or "
+                    "the base tip could not be read) — supersession is not claimed"
+                )
         if res["base_repointed"]:
             print("base: the record's merge base is not this PR's merge base (repointed or rewritten)")
     else:
