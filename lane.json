@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.klane-13829-1795987113-p985720-f4d247a2",
+  "_sha": "40a091342fc4787f11de364a52ec4edd38d02edb",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/lane-13829.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/13829-canonical-door-truth-carried"
+    },
+    {
+      "kind": "sha",
+      "value": "655c9fd4154129c1ab0b12d1b2952426c690f7ec"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/13829-canonical-door"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 15330,
+  "ended_at": 1796002443,
+  "exit_code": 0,
+  "heartbeat_at": 1796002443,
+  "host": "cmux",
+  "issue": 13829,
+  "kind": "lane",
+  "lane_id": "cmux.klane-13829-1795987113-p985720-f4d247a2",
+  "lease_until": 1796039043,
+  "pid": 985720,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1795987113,
+  "state": "DONE",
+  "tag": "13829",
+  "worktree": "/home/cmux/tortoise/.worktrees/13829-canonical-door"
+}
