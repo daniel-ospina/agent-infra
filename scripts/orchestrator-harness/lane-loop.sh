@@ -191,7 +191,12 @@ this_launch_has_verdict() {   # only bytes written since this launch can decide 
   else
     grep -qE "$LANE_DONE_RE" "$A" 2>/dev/null && return 0
   fi
-  last_line_marker >/dev/null && return 0
+  # ⛔ THE VERDICT COUNTS ONLY WHEN AN ANCHORED LINE CARRIES IT (review cycle 5, P2 #2). Asking the
+  # bare mid-line reader here was a fail-OPEN: with the artifact unwritable, the repair could not land,
+  # yet every later call still "saw" the mid-line marker — measured, `--turns 2` and `--turns 3` exited
+  # 0 with ZERO anchored verdicts (`--turns 1` happened to fail closed). So the arm IS the repair, and
+  # the repair verifies its own write: the loop exits 0 only when the record really carries the verdict.
+  repair_midline_verdict && return 0
   return 1
 }
 # ⛔ AND A VERDICT WITH NO LINE BREAK BEFORE IT (review cycle 3), read as NARROWLY as it can be read
@@ -213,15 +218,28 @@ this_launch_has_verdict() {   # only bytes written since this launch can decide 
 #     cycle 4 P2 — the cycle-2 class re-opened along the mid-line path);
 #   · and the repair must have LANDED. If the write fails the marker is NOT counted: exiting 0 with no
 #     anchored verdict would be a claim the artifact does not carry.
-last_line_marker() {   # prints DONE|PARTIAL|BLOCKED when a line of THIS launch ENDS with the marker
-  local last sz last_len
+last_line_marker() {   # prints DONE|PARTIAL|BLOCKED for a marker GLUED to the end of this launch's last line
+  local last sz last_len v
   [ -s "$A" ] || return 1
   last="$(tail -n 1 "$A" 2>/dev/null)"
   case "$last" in
-    *"LANE-DONE: DONE")    printf 'DONE' ;;
-    *"LANE-DONE: PARTIAL") printf 'PARTIAL' ;;
-    *"LANE-DONE: BLOCKED") printf 'BLOCKED' ;;
+    *"LANE-DONE: DONE")    v="DONE" ;;
+    *"LANE-DONE: PARTIAL") v="PARTIAL" ;;
+    *"LANE-DONE: BLOCKED") v="BLOCKED" ;;
     *) return 1 ;;
+  esac
+  # ⛔ AND THE MARKER MUST BE **GLUED TO A WORD**, which is the only signature of a MISSING NEWLINE
+  # (review cycle 5, P2 #1). A suffix match alone could not tell what the turn ASSERTED from what it
+  # QUOTED at the end of a sentence: measured, `the last line should read: LANE-DONE: DONE` → rc 0 with
+  # a manufactured anchored DONE, and this fleet writes ABOUT these markers constantly, so that is not a
+  # contrived shape. A turn that forgets the `\n` glues the marker onto its last word (`…my
+  # reportLANE-DONE: DONE`); a sentence that mentions it has WHITESPACE before it. Accepted residual: a
+  # turn that describes the marker at the very end of its last line with no space before it is still
+  # indistinguishable — the `lane-record:` note directly above the verdict is the attribution.
+  pre="${last%"LANE-DONE: $v"}"
+  [ -n "$pre" ] || return 1     # column 0 = anchored, and the anchored arms already own that case
+  case "$pre" in
+    *[[:space:]]) return 1 ;;   # preceded by a space/tab: a sentence, not a forgotten line break
   esac
   sz="$(wc -c <"$A" 2>/dev/null | tr -d ' ')"; sz="${sz:-0}"
   # ⛔ AND A TRUNCATING REWRITE MAKES A MID-LINE MARKER UNATTRIBUTABLE, so this arm declines (fail
@@ -232,6 +250,7 @@ last_line_marker() {   # prints DONE|PARTIAL|BLOCKED when a line of THIS launch 
   [ "$sz" -ge "$START_OFF" ] || return 1
   last_len="$(printf '%s' "$last" | wc -c | tr -d ' ')"; last_len="${last_len:-0}"
   [ "$((sz - last_len))" -ge "$START_OFF" ] || return 1
+  printf '%s' "$v"
   return 0
 }
 # ⛔ AND IT IS MADE READABLE, not merely noticed. Detecting the mid-line verdict fixes the loop's OWN
@@ -239,10 +258,10 @@ last_line_marker() {   # prints DONE|PARTIAL|BLOCKED when a line of THIS launch 
 # `grep -m1 '^LANE-DONE: '`) can find. So the verdict is re-asserted verbatim on its own line under a
 # note that says why — append-only, nothing invented. The return status is the FAIL-CLOSED arm: it is
 # 0 only when the anchored line is really there afterwards.
-repair_midline_verdict() {
+repair_midline_verdict() {   # 0 ONLY when the artifact now carries this launch's anchored verdict
   local v
-  v="$(last_line_marker)" || return 0
-  [ -n "$v" ] || return 0
+  v="$(last_line_marker)" || return 1
+  [ -n "$v" ] || return 1
   ensure_newline
   printf 'lane-record: the turn wrote its verdict without a line break before it (mid-line, which no ^-anchored reader can see); re-asserting "LANE-DONE: %s" verbatim\n' "$v" >>"$A" 2>/dev/null || true
   printf 'LANE-DONE: %s\n' "$v" >>"$A" 2>/dev/null || true
@@ -339,10 +358,6 @@ for i in $(seq 1 "$M"); do
   # (measured: rc=1 with the turn's `LANE-DONE: DONE` in the file and `PARTIAL` appended under it).
   TURN_HAS_VERDICT=0
   this_launch_has_verdict && TURN_HAS_VERDICT=1
-  # a verdict seen ONLY mid-line counts only when the repair landed (fail closed on a failed write)
-  if [ "$TURN_HAS_VERDICT" = "1" ] && ! grep -qE "$LANE_DONE_RE" "$A" 2>/dev/null; then
-    repair_midline_verdict || TURN_HAS_VERDICT=0
-  fi
   ensure_newline
   if [ "$rc" = 127 ] || [ "$rc" = 126 ]; then
     # 126 = found but NOT EXECUTABLE (a directory at $PI_BIN, a lost +x after a bad pin/extract).

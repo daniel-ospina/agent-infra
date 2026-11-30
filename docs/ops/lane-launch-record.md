@@ -183,10 +183,22 @@ the looser one, because it can only ADD a verdict to the record.** Three limits,
   anchored arm requires. Without that, a turn that rewrote `$A` back to a *shorter* pre-launch state had
   its pre-launch `prior reportLANE-DONE: DONE` adopted as this launch's verdict (rc `0`) — the relaunch
   scoping defect, re-opened along the mid-line path.
-- **The repair must have LANDED.** The re-assertion is verified with an anchored `grep -qxF`, and if the
-  write did not take the marker does **not** count: exiting `0` with no anchored verdict in the artifact
-  would be a claim the record does not carry. On a truncating rewrite below the launch offset this arm
-  declines rather than guesses, and the anchored arm's own rule governs.
+- **The marker must be GLUED to a word.** A suffix match alone cannot tell what the turn *asserted* from
+  what it *quoted* at the end of a sentence, and this fleet writes *about* these markers constantly:
+  `the last line should read: LANE-DONE: DONE` was adopted as a verdict (rc `0`). A forgotten line break
+  glues the marker onto the turn's last word (`…my reportLANE-DONE: DONE`); a sentence that merely
+  mentions it has whitespace in front. So whitespace before the marker ⇒ not a verdict. **Accepted
+  residual:** a turn that describes the marker at the very end of its last line with *no* space before
+  it is still indistinguishable — the `lane-record:` note directly above the verdict is the attribution
+  a reader can follow, and the alternative (refusing every mid-line marker) restores the false
+  `turns exhausted` this rule exists to remove.
+- **The repair must have LANDED — at EVERY turn count.** The re-assertion is verified with an anchored
+  `grep -qxF`, and if the write did not take, the marker does **not** count: the loop's `has a verdict`
+  question *is* the verified repair, not the bare mid-line reader. Measured before that change: on a
+  read-only artifact (`chmod a-w`, modelling a permission change or a full disk) `--turns 1` failed
+  closed but `--turns 2` and `--turns 3` exited **0 with zero anchored verdicts**. On a truncating
+  rewrite below the launch offset this arm declines rather than guesses, and the anchored arm's own
+  rule governs.
 
 ⛔ **Absence is a verdict only because the record is written first.** That is why `lane-launch.sh`
 verifies the write and refuses (`2`) when it cannot make it: a record that can fail silently would

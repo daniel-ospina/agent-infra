@@ -170,6 +170,38 @@ STUB_ARTIFACT="$TMP/a-prose.md" PI_BIN="$TMP/bin/pi-prose" bash "$LAUNCH" --brie
 [ "$brc" = 1 ]; ck "PROSE that merely QUOTES a marker is NOT a verdict (rc 1, fails closed)" $?
 ! grep -qE '^LANE-DONE: DONE$' "$TMP/a-prose.md"; ck "…and no anchored verdict is manufactured from it" $?
 have 0 "$TMP/a-prose.md" "turns exhausted"; ck "…the record says 'turns exhausted', which is true" $?
+# ⛔ AND A SENTENCE THAT *ENDS* WITH A MARKER IS STILL NOT A VERDICT (review cycle 5, P2 #1). The suffix
+# rule alone could not tell an ASSERTION from a QUOTATION, and this fleet writes ABOUT these markers
+# constantly: `the last line should read: LANE-DONE: DONE` was adopted as a verdict (rc 0).
+cat > "$TMP/bin/pi-quote" <<'EOF'
+#!/bin/bash
+printf '%s' "${STUB_TEXT:?}" >> "${STUB_ARTIFACT:?}"
+exit 0
+EOF
+chmod +x "$TMP/bin/pi-quote"
+STUB_TEXT='the last line should read: LANE-DONE: DONE' STUB_ARTIFACT="$TMP/a-quote.md" PI_BIN="$TMP/bin/pi-quote" bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-quote.md" --turns 1 --turn-budget 20 >/dev/null 2>&1; brc=$?
+[ "$brc" = 1 ]; ck "a SENTENCE ending in a marker is not a verdict (whitespace before it ⇒ quoted, rc 1)" $?
+[ "$(grep -cE '^LANE-DONE: DONE$' "$TMP/a-quote.md")" = 0 ]; ck "…and nothing is manufactured from it" $?
+# ⛔ AND AN UNWRITABLE ARTIFACT CANNOT BE EXITED 0 WITH NO ANCHORED VERDICT (review cycle 5, P2 #2).
+# The predicate used to ask the bare mid-line reader, so on a read-only artifact (a permission change, a
+# full disk) turns 2 and 3 exited 0 carrying ZERO anchored verdicts — while the single-turn path happened
+# to fail closed. The arm is now the VERIFIED repair, so the answer is the same at every turn count.
+cat > "$TMP/bin/pi-ro" <<'EOF'
+#!/bin/bash
+printf 'worked; my reportLANE-DONE: DONE' >> "${STUB_ARTIFACT:?}"
+chmod a-w "${STUB_ARTIFACT:?}"
+exit 0
+EOF
+chmod +x "$TMP/bin/pi-ro"
+for n in 1 2 3; do
+  rm -f "$TMP/a-ro$n.md"
+  STUB_ARTIFACT="$TMP/a-ro$n.md" PI_BIN="$TMP/bin/pi-ro" bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-ro$n.md" --turns "$n" --turn-budget 20 >/dev/null 2>&1; brc=$?
+  chmod u+w "$TMP/a-ro$n.md" 2>/dev/null || true
+  [ "$brc" = 1 ]; ck "an UNWRITABLE artifact cannot exit 0 with no anchored verdict (turns=$n, rc 1)" $?
+  # NB: `grep -c` prints `0` AND exits 1 when nothing matches, so a `|| echo 0` fallback would capture
+  # "0\n0" and fail exactly on the intended behaviour (caught by the verification gate, not by me).
+  [ "$(grep -cE '^LANE-DONE: DONE$' "$TMP/a-ro$n.md")" = 0 ]; ck "…and no verdict was claimed it could not write (turns=$n)" $?
+done
 # ⛔ AND THE MID-LINE ARM IS SCOPED TO THIS LAUNCH (review cycle 4, P2): a turn that rewrites the
 # artifact back to a SHORTER pre-launch state leaves a pre-launch line ending `prior reportLANE-DONE: DONE`
 # as the last line. Adopting it would re-open the cycle-2 class along the mid-line path.
