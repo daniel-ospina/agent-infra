@@ -71,6 +71,10 @@ mkdir -p "$T/bin"
 # FAKE_RAIL_RC         the exit status it finally returns (default 0)
 # FAKE_RAIL_REFUSAL    when set, it prints the rail's own red-tree refusal sentence
 # FAKE_RAIL_PIDFILE    where it records its own pid (so a test can signal the RAIL, not the recorder)
+# FAKE_RAIL_HOLD       a FILE to wait for before exiting — a RENDEZVOUS, not a duration: the run stays
+#                      positively in flight until the test releases it, however long the scheduler
+#                      takes to run the other launcher (see the CONCURRENT arm's premise)
+# FAKE_RAIL_HOLD_MAX   the bound on that wait (default 300 s), so a test that dies never wedges it
 cat > "$T/bin/rail" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_RAIL_LOG"
@@ -84,6 +88,13 @@ while [ "$i" -lt "${FAKE_RAIL_SLEEP:-0}" ]; do
   printf 'admin-merge: … FIRST-CHECKS wait: still RUNNING and PROGRESSING (change #%s)\n' "$((i + 1))"
   sleep 1; i=$((i + 1))
 done
+if [ -n "${FAKE_RAIL_HOLD:-}" ]; then
+  h=0
+  while [ ! -f "$FAKE_RAIL_HOLD" ] && [ "$h" -lt "${FAKE_RAIL_HOLD_MAX:-300}" ]; do
+    printf 'admin-merge: … RENDEZVOUS hold #%s: still RUNNING\n' "$h"
+    sleep 1; h=$((h + 1))
+  done
+fi
 printf 'admin-merge: last words before exiting %s\n' "${FAKE_RAIL_RC:-0}"
 exit "${FAKE_RAIL_RC:-0}"
 FAKE
@@ -223,9 +234,15 @@ assert_rc 1 "$N" "DUPLICATE: exactly ONE rail invocation ever reached the rail"
 # own rail, and reddens "exactly ONCE" on a CORRECT implementation. Measured at ea0b056bb (CI run
 # 43195539277, bash-shard 4): `want rc=1, got rc=2` and `got rc=0 and rc=0`, twice in one run and only
 # on the runner (this box is fast enough to keep the pair inside the launcher's few-instruction window).
-# FAKE_RAIL_SLEEP keeps the winner's RECORDER positively alive for the whole window, so `prev_in_flight`
-# answers on the recorder pid rather than on an exit status, and the only reachable shapes are the two
-# legal ones below.
+# ⛔ A DURATION CANNOT ENFORCE THAT PREMISE — A RENDEZVOUS CAN. FAKE_RAIL_SLEEP=6 was the first attempt:
+# six seconds of grace for the loser's launcher to be SCHEDULED, which is a guess about the runner. Under
+# a starved runner (measured 2026-11-30, CI run 46529430418 shard (1): the pair released together, the
+# barrier row GREEN, and still `want rc=1, got rc=2` + `got rc=0 and rc=0`) the loser is scheduled after
+# that grace, reads a FINISHED winner, and legally launches — so a correct implementation reddens on a
+# scheduling delay. FAKE_RAIL_HOLD is the same premise made TRUE instead of hoped for: the winner's run
+# stays positively in flight (its RECORDER alive, `prev_in_flight` answering on the recorder pid) until
+# THIS TEST releases it, which it does only after BOTH launchers have exited with their verdict. Then the
+# only reachable shapes are the two legal ones below, whatever the runner does with the scheduler.
 #
 # The GO file is a start BARRIER: both launchers are RELEASED together instead of being separated by
 # this shell's own fork/exec cost. That is what keeps the arm able to catch a claim-less
@@ -236,10 +253,14 @@ assert_rc 1 "$N" "DUPLICATE: exactly ONE rail invocation ever reached the rail"
 # inert, the release was still fork-ordered, and no edit could ever redden it (review P2-1 at
 # a35ad9570f). The write belongs on the RELEASE line below and nowhere else.
 rm -f "$T/race-go"
+# ⛔ THE HOLD FILE MUST NOT EXIST EITHER, for the same reason as the GO file: a stale `race-done` from an
+# earlier arm (or from a previous run of this one) would pre-release the winner and silently restore the
+# scheduling guess this arm exists to remove.
+rm -f "$T/race-done"
 ( while [ ! -f "$T/race-go" ]; do sleep 0.01; done
-  FAKE_RAIL_SLEEP=6 RAIL_RUN_RAIL="$T/bin/rail" "$BASH_BIN" "$RR" start 301 > "$T/c1.out" 2>&1; echo $? > "$T/c1.rc" ) &
+  FAKE_RAIL_SLEEP=6 FAKE_RAIL_HOLD="$T/race-done" RAIL_RUN_RAIL="$T/bin/rail" "$BASH_BIN" "$RR" start 301 > "$T/c1.out" 2>&1; echo $? > "$T/c1.rc" ) &
 ( while [ ! -f "$T/race-go" ]; do sleep 0.01; done
-  FAKE_RAIL_SLEEP=6 RAIL_RUN_RAIL="$T/bin/rail" "$BASH_BIN" "$RR" start 301 > "$T/c2.out" 2>&1; echo $? > "$T/c2.rc" ) &
+  FAKE_RAIL_SLEEP=6 FAKE_RAIL_HOLD="$T/race-done" RAIL_RUN_RAIL="$T/bin/rail" "$BASH_BIN" "$RR" start 301 > "$T/c2.out" 2>&1; echo $? > "$T/c2.rc" ) &
 sleep 0.2
 # ⛔ THE BARRIER IS ASSERTED, NOT ASSUMED: while it is still CLOSED, no launcher may have reached the
 # rail. On the pre-released form the two starts ran at fork time and this row counted invocations
@@ -251,11 +272,33 @@ else bad "CONCURRENT: the start barrier did NOT hold — $BARR rail invocation(s
 : > "$T/race-go"
 wait
 CONC="$(rail_invocations 301)"
-assert_rc 1 "$CONC" "CONCURRENT: two racing starts reach the rail exactly ONCE"
 C1="$(cat "$T/c1.rc" 2>/dev/null || echo x)"; C2="$(cat "$T/c2.rc" 2>/dev/null || echo x)"
+# ⛔ RELEASE THE WINNER ONLY HERE — after BOTH launchers have returned their verdict, so every probe the
+# loser made happened while the winner's run was positively in flight. Releasing earlier (or letting the
+# rail exit on a duration) is what made this arm grade the scheduler instead of the claim.
+: > "$T/race-done"
+C_OK=1
+if [ "$CONC" = 1 ]; then ok "CONCURRENT: two racing starts reach the rail exactly ONCE"
+else bad "CONCURRENT: two racing starts reach the rail exactly ONCE (want rc=1, got rc=$CONC)"; C_OK=0; fi
 if { [ "$C1" = 0 ] && [ "$C2" = 3 ]; } || { [ "$C1" = 3 ] && [ "$C2" = 0 ]; }; then
   ok "CONCURRENT: exactly one start won (rc=0) and the other refused (rc=3)"
-else bad "CONCURRENT: want one rc=0 and one rc=3, got rc=$C1 and rc=$C2"; fi
+else bad "CONCURRENT: want one rc=0 and one rc=3, got rc=$C1 and rc=$C2"; C_OK=0; fi
+# ── the WITNESS, printed ONLY when this arm is red ───────────────────────────────────────────────────
+# The two rows above print counts and exit statuses and nothing else, so a red on the runner could not be
+# diagnosed from the log at all: the previous lane could measure the symptom, never the mechanism, and the
+# shard stayed red on main. Each launcher's OWN stderr says which branch it took ("has just begun",
+# "already in flight", or a launch line), and the run-state directory says how many runs were created.
+if [ "$C_OK" = 0 ]; then
+  printf '     │ WITNESS — each launcher is a separate process, and its own stderr names the branch it took:\n'
+  for f in c1 c2; do
+    printf '     │   %s.out (rc=%s):\n' "$f" "$(cat "$T/$f.rc" 2>/dev/null || echo x)"
+    sed -n '1,20p' "$T/$f.out" 2>/dev/null | sed 's/^/     │     /'
+  done
+  PR301="$RAIL_RUN_DIR/fake/repo/pr-301"
+  printf '     │   run dirs: %s\n' "$(ls -1 "$PR301" 2>/dev/null | grep -v '^\.starting$' | tr '\n' ' ')"
+  printf '     │   latest: %s\n' "$(cat "$PR301/latest" 2>/dev/null || echo '(none)')"
+  printf '     │   claim present: %s\n' "$([ -d "$PR301/.starting" ] && echo yes || echo no)"
+fi
 RD301="$(rundir 301 "$(cat "$RAIL_RUN_DIR/fake-repo/pr-301/latest")")"
 PIDS+=("$(cat "$RD301/pid" 2>/dev/null || true)" "$(cat "$RD301/railpid" 2>/dev/null || true)")
 
