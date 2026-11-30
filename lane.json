@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-merge-tail-1796070867-p1200864-31c00266",
+  "_sha": "dfb95ee4aafb91224bdadf3b9080c9b27ca6126a",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/merge-tail.log"
+    },
+    {
+      "kind": "branch",
+      "value": "merge-tail"
+    },
+    {
+      "kind": "sha",
+      "value": "8bd2219ad194cf44b367b2d14dcfed23b8d69644"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/merge-tail"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3669,
+  "ended_at": 1796074536,
+  "exit_code": 143,
+  "heartbeat_at": 1796074536,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-merge-tail-1796070867-p1200864-31c00266",
+  "lease_until": 1796078736,
+  "pid": 1200864,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796070867,
+  "state": "FAILED",
+  "tag": "merge-tail",
+  "worktree": "/home/cmux/agent-infra/.worktrees/merge-tail"
+}
