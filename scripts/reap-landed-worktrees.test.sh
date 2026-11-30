@@ -196,6 +196,21 @@ assert_contains "$OUT" "pass complete" "F2: the pass still prints its completion
 # …and the guard is NOT weakened: a repo path that cannot be swept at all still refuses.
 f2_run "$F2" --repo "$F2/not-a-repo"
 assert_eq "$SUT_RC" 3 "F2: a repo that is not a directory is STILL fail-closed (the fix is not a blanket yes)"
+# ⛔ AND THE CASE THE NEW PROOF EXISTS FOR — a directory that EXISTS but is not a checkout (#4258
+# review 2, P2). Without this arm the `git rev-parse` proof could be deleted with the suite green: a
+# nonexistent path is refused one line earlier by `cd`, so it never reaches the new branch.
+mkdir -p "$F2/plain"
+f2_run "$F2" --repo "$F2/plain"
+assert_eq "$SUT_RC" 3 "F2: an EXISTING directory that is not a git checkout is fail-closed, not a completed sweep"
+assert_contains "$OUT" "SKIP reason=no-sweepable-repo" "F2: …and it NAMES the refusal, so the tail guard still fires"
+assert_absent "$OUT" "pass complete" "F2: …and never reports a sweep it did not perform"
+# ⛔ A SUBDIRECTORY OF A CHECKOUT IS NOT THE REPO (#4258 review 2, P2): `rev-parse --git-dir` succeeds
+# there and returns the PARENT's git dir, so a `--repo`/`REAP_LW_REPOS` entry that resolved one level
+# too deep read as a completed sweep. Only the top level itself is swept.
+mkdir -p "$F2/repo/scripts"
+f2_run "$F2" --repo "$F2/repo/scripts"
+assert_eq "$SUT_RC" 3 "F2: a SUBDIRECTORY of a checkout is refused (it is not the repo the caller named)"
+assert_absent "$OUT" "pass complete" "F2: …and it is not reported as a sweep"
 # ⛔ AND THE ZERO-CANDIDATE CASE INSIDE A `.worktrees` THAT EXISTS — the state every repo is in the
 # pass AFTER it has been fully reaped. This is where `CANDS` was declared `""` (a SCALAR) and
 # `${#CANDS[@]}` under `set -u` aborted the whole arm with `CANDS: unbound variable`, i.e. a repo that
@@ -224,10 +239,17 @@ git -C "$F2M/repo" update-ref refs/remotes/origin/main HEAD || exit 1
 sed 's/^    local CANDS=() n_cands=0/    local CANDS="" n_cands=0/' "$SUT" >"$F2M/scalar-cands.sh"
 assert_contains "$(grep -c 'local CANDS="" n_cands=0' "$F2M/scalar-cands.sh")" "1" \
     "F2b control: the mutant really restored the scalar declaration (a mutation that did nothing proves nothing)"
-OUT="$(env -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_PROC_ROOT="$F2M/proc" \
-        REAP_LW_STATE_DIR="$F2M/state" bash "$F2M/scalar-cands.sh" --repo "$F2M/repo" 2>&1)"; SUT_RC=$?
+OUT="$(env -u HOME -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_LIVE_PATHS="$LIB" \
+        REAP_LW_PROC_ROOT="$F2M/proc" REAP_LW_STATE_DIR="$F2M/state" \
+        bash "$F2M/scalar-cands.sh" --repo "$F2M/repo" 2>&1)"; SUT_RC=$?
 assert_contains "$OUT" "CANDS: unbound variable" "F2b control: the SCALAR form aborts on an empty candidate set"
 assert_absent "$OUT" "pass complete" "F2b control: …so the pass never completes (this is the crash F2b pins)"
+# ⛔ THE MUTANT LIVES IN A TEMP DIR, SO IT MUST BE GIVEN THE LIBRARY (#4258 review 2, P1). The
+# `-u HOME` + `REAP_LW_LIVE_PATHS` pair is the same discipline `mutrun` documents at length — without it
+# the mutant resolves `$SELF_DIR/lib/live-paths.sh` (absent), then `$HOME/.pi/agent/scripts/lib/…`
+# (present on a dev box, absent on a clean runner), and a runner exits 3 at
+# `SKIP reason=census-library-missing` BEFORE `${#CANDS[@]}` ever runs — so the control above would RED
+# on CI while being green here, which is the very dev-box/runner split this PR removes.
 
 # ── G. --print-config reports the effective config, and changes nothing ─────────────────────────
 G="$(newbase G)"; mkfixture "$G" || exit 1

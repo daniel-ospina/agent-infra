@@ -3699,11 +3699,14 @@ assert_eq "$([ "$T64_TOTAL" -ge "$T64_RC_FREED" ] && [ "$T64_TOTAL" -ge 0 ] && e
 # as `df_raw=`), and the pass above reads the fixture's `df`, so this is a stated number rather than a
 # reading of the box: the fixture gives up 3 MB and the stub credits 8 MB per reading pair.
 assert_eq "$([ "$T64_RC_FREED" -gt 0 ] && echo yes || echo no)" "yes" \
-    "T64 the sixth class's OWN figure is a measured non-zero (rc=${T64_RC_FREED}MB), so the row above cannot pass on two zeros"
+    "T64 the entry point's df delta across the pass is a measured non-zero (rc=${T64_RC_FREED}MB), so the \`freed_mb_total\` row above cannot pass on two zeros — NOTE this row grades the entry-point df plumbing (the fixture's stub credits 8 MB per reading pair); the REAP itself is proven by \`reaped=1\` and \`assert_nodir\` above, not here"
 # ⛔ THE DU FIGURE IS READ FROM THE RECORD THE FIXTURE OWNS, NOT FROM "SOMEWHERE IN THE LOG" (#4258
-# review, P2). `reap-runner-cache.sh` APPENDS one `SUMMARY` per pass, and the DRY-RUN that precedes the
-# armed pass already writes one — so a bare `assert_contains` over the whole file proved "3 MB existed at
-# some point", which the dry-run alone satisfies. Pinned to the FIRST record, i.e. the pre-pass reading.
+# review, P2). The owner TRUNCATES its log on every invocation (`reap-runner-cache.sh:1431`,
+# `: >"$LOG_FILE"`), so after the armed pass this file holds the ARMED pass's records only — and its
+# `SUMMARY census=` row is computed in `discover`, BEFORE any sweep, i.e. `cache_mb=3` there really is
+# the PRE-reap figure. Reading it as "the first record of an append-only log" (review 2, P3) would be the
+# wrong reason for a right row; the comment states the actual guarantee so a future edit that moved the
+# SUMMARY after the sweep cannot silently turn this into a post-reap reading.
 # ⛔ AND THE RECORD IS SPELLED `SUMMARY class=…` ON THE PASS LOG BUT `SUMMARY census=…` ON THE OWNER'S
 # OWN LOG FILE (`reap-runner-cache.sh:1550` vs `:1556`) — this fixture reads RC_LOG, i.e. the second.
 assert_contains "$(grep 'SUMMARY census=' "$RC_LOG" 2>/dev/null | head -1)" "cache_mb=3 " \
