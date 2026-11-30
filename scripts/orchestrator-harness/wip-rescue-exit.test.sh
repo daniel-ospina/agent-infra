@@ -78,6 +78,29 @@ export LANE_PREFLIGHT=0
 # caller exports `WIP_PATH` (measured: 250/37 with the ambient value, 287/0 with this line).
 export WIP_PATH=
 
+# ⛔ THE FORK-HEADROOM FLOOR IS A PRODUCTION GATE, AND IT IS NOT THIS FILE'S SUBJECT. `spawn-gate.sh:4008`
+# refuses when `procs` headroom drops below `CAP_MIN_FORK_HEADROOM` (default 200), so on a LOADED box a
+# pass can refuse before the arm's own subject runs and dozens of arms go red for a reason the suite is not
+# about — the same "function of the box it runs on" class DEFECT A above exists to remove. The proxy that
+# demonstrates it is `CAP_MIN_FORK_HEADROOM=999999`, and its effect is BOX-DEPENDENT rather than a fixed
+# count: the refused arms report the gate's own `rc=73 started=0` (an ARM status, not this suite's exit —
+# the suite exits 0 or 1 only), and the pass/fail split moves with how many arms had already run
+# (measured 235 passed / 53 failed on the tree where it was first taken, 229 / 59 on a re-measure).
+# Pinned OFF for the WHOLE suite (not per-invocation: 16 `run_agent` drivers would each need it, and a new
+# one would silently forget). ⛔ NOT VACUOUS AND NOT A LOST ARM: no arm in THIS file grades the floor — the
+# floor's own arms live in `spawn-gate.test.sh:4400/4418` (malformed values, which grade the refusal) and
+# `:4447` (a poison candidate's well-formed `=1` must not survive into the winner's floor); this diff does
+# not touch them, and with `=0` the `is_limit` gate, the arithmetic and the two-fork probe all still run.
+# ⛔ AND THE NEUTRALISATION ITSELF IS PINNED, not assumed (review of this change, P2): `capacity.sh:304`
+# recomputes this value through `cap_int_seam`, which REPLACES anything it will not accept with the 200
+# default — so if `0` ever stopped being an accepted integer the pin would silently become inert and the
+# suite would quietly be a function of the box's fork headroom again, with nothing naming the cause. The
+# library is sourced in a SUBSHELL so none of its other assignments leak into this suite.
+# ⛔ THE ASSERTION ITSELF LIVES BELOW, after `ck` is DEFINED — a `ck` call up here would be
+# `ck: command not found` (this shell is `set -u`, not `set -e`), i.e. an assertion that never counts and
+# a suite that reads green while pinning nothing, which is the very failure it exists to catch.
+export CAP_MIN_FORK_HEADROOM=0
+
 # ⛔ DEFECT B — A FAILING ARM MUST SHOW THE CHILD'S OWN WORDS, NOT A NUMBER.
 # Every arm below used to run `run_agent … >/dev/null 2>&1`. That is how the CI failure above became
 # an unreasoned `rc=71 started=0`: the refusal, its reason (`why=pi-missing`) and the gate that
@@ -106,6 +129,21 @@ ck() { # ck <name> <0|1>
   _dump "${ARM_LOG:-}" "run_agent's own stdout/stderr"
   return 1
 }
+# The pin declared at the top of this file, ASSERTED here (see the `export CAP_MIN_FORK_HEADROOM=0` block):
+# `0` must still be an integer `cap_int_seam` accepts, or the neutralisation is silently inert. Sourced in
+# a subshell so capacity.sh's other assignments (CAP_LPC_CEILING, the floors, …) cannot leak into this suite.
+# ⛔ THE VALUE MUST BE SET INSIDE THE CHILD, NOT INHERITED (#4258 review, P2). `CAP_MIN_FORK_HEADROOM=0`
+# is exported above, so a subshell that merely SOURCED the library would report `0` even if the source
+# failed — a missing or unreadable `capacity.sh` left this arm GREEN and pinning nothing, which is
+# exactly the inert shape it exists to catch. So the child sets the value itself, and the arm carries a
+# REJECTION control beside it: a value the seam refuses must come back as the 200 default, which is what
+# proves `cap_int_seam` really RAN rather than the number having been inherited.
+_pin="$( bash -c 'CAP_MIN_FORK_HEADROOM=0; . "$1" >/dev/null 2>&1; printf "%s" "${CAP_MIN_FORK_HEADROOM:-<unset>}"' _ "$HERE/capacity.sh" 2>/dev/null )"
+_pin_rej="$( bash -c 'CAP_MIN_FORK_HEADROOM=0.2; . "$1" >/dev/null 2>&1; printf "%s" "${CAP_MIN_FORK_HEADROOM:-<unset>}"' _ "$HERE/capacity.sh" 2>/dev/null )"
+ck "the fork-headroom pin is EFFECTIVE — 0 survives capacity.sh's cap_int_seam instead of re-defaulting to 200 (got '${_pin}')" \
+    "$([ "$_pin" = 0 ] && echo 0 || echo 1)"
+ck "…and the seam really RAN in that child: a value it refuses ('0.2') comes back as the 200 default (got '${_pin_rej}'), so the row above cannot pass on an inherited value" \
+    "$([ "$_pin_rej" = 200 ] && echo 0 || echo 1)"
 TMP="$(mktemp -d)"
 cleanup() {
   if [ "${FAIL:-1}" -ne 0 ]; then
@@ -315,6 +353,19 @@ cp "$HERE/brief-gate.sh" "$MUT/"
 # it the creation back-pressure gate cannot read the repo and refuses with 74 (`AGENT_LAND_BACKLOG`)
 # before the spawn — the same vacuity through another door, which this arm's own assertion caught.
 cp "$HERE/repo-slug.sh" "$MUT/"
+# ⛔ …AND `capacity.sh` — THE SAME VACUITY THROUGH THE FORK GATE, and it is the one that was RED on CI
+# (#4258, measured on the runner and reproduced here with an empty `$HOME`: `rc=83 started=0` +
+# `[fork-gate] REFUSED mutant: capacity.sh is not reachable from this spawn gate`). The mutant lives in
+# `$MUT`, so its `$here` candidate is `$MUT` and the file is NOT beside it; the resolver's remaining
+# candidates are `$O_WORK`/`$O` (this fixture's `$O` is a STATE dir — `logs/`, `state/` — which the
+# gate's own comment says legitimately holds no capacity.sh), `$AGENT_INFRA_PATH/scripts/
+# orchestrator-harness`, `$HOME/orchestrator` and `$HOME/.pi/agent/scripts`. On a DEV BOX candidate 5
+# (`$HOME/orchestrator`) carries a farm copy and the arm passes — measured: the probe resolved
+# `/home/cmux/orchestrator/capacity.sh` while `$HOME/.pi/agent/scripts/capacity.sh` does not exist
+# (candidate 6 is the variant a farmed box has instead); on a clean runner NOTHING resolves and the
+# fork gate correctly refuses before the spawn — so B2/B3 tested a refusal that never dispatched
+# instead of the removed call. Ship the pair together, exactly as the two helpers above are shipped.
+cp "$HERE/capacity.sh" "$MUT/"
 grep -q '^terminal_wip_rescue()' "$MUT/spawn-gate.sh" && ! grep -q '^  terminal_wip_rescue "\$label"' "$MUT/spawn-gate.sh"; rc=$?
 ck "B1 the mutation removed the CALL and kept the function (so the arm below tests the wiring, not a delete)" $rc
 # A SECOND worktree with the same shape, so the two arms cannot see each other's refs.
@@ -323,7 +374,18 @@ git -C "$WT" push -q -u origin mutation-probe >/dev/null 2>&1
 pi_stub dirty
 : > "$O/logs/mut.log"
 rm -f "$WT/early.txt"
-res="$(PATH="$TMP/bin:$PATH" PI_LOG="$O/pi2.log" bash -c '
+# ⛔ `-u HOME -u AGENT_INFRA_PATH` BESIDE THE COPY, OR THE PIN IS A NO-OP ON THE HOSTS IT EXISTS
+# FOR (#4258; the shape `reap-landed-worktrees.test.sh` established in 947f8efbf). `$MUT/capacity.sh`
+# is only candidate 3 of 6: candidate 4 is `${AGENT_INFRA_PATH:-}/scripts/orchestrator-harness` and
+# candidate 5 is `$HOME/orchestrator` — both present on a fleet box. Without the unsets a rename or a
+# truncated copy in the tree would leave the arm GREEN on a dev box reading a file that is NOT the one
+# under test, and the assertion would be measuring the box (measured: with `AGENT_INFRA_PATH` set,
+# deleting the `cp` below still left B1b GREEN; with both unset the searched set is exactly `$O` and
+# `$MUT`, so a missing/broken in-tree `capacity.sh` refuses loudly — rc=83, B1b red — instead of passing).
+# Verified safe: the gate's own candidate list is written with `${HOME:+…}` and
+# `${AGENT_INFRA_PATH:+…}` precisely because either may be unset, and this fixture supplies its state
+# dirs explicitly.
+res="$(env -u HOME -u AGENT_INFRA_PATH PATH="$TMP/bin:$PATH" PI_LOG="$O/pi2.log" bash -c '
   . "$1"
   cd "$2" || exit 2
   O="$3"; MAX_LOAD=999999999; MEM_MIN_AVAIL_MB=1; DISK_MIN_FREE_MB=1; DISK_LANE_TREE_MB=0; DISK_LANE_SELF_MB=0; DISK_LANE_RESERVE_MB=0
@@ -468,13 +530,17 @@ grep -vE '^  (LANE_END_PUSH="running"|lane_end_marker "\$label" "\$rc" "\$cap"|l
 # the spawn when `brief-gate.sh` / `repo-slug.sh` are unresolvable beside the helper, and a control that
 # never ran would make D9 pass for the wrong reason — the exact vacuity this arm was rewritten for.
 cp "$HERE/brief-gate.sh" "$HERE/repo-slug.sh" "$PRE/" 2>/dev/null
+# …plus `capacity.sh` and an empty `HOME`, for the reason arm B's sibling states at length: the control
+# lives in `$PRE`, so its `$here` candidate is `$PRE` and the fork gate would otherwise resolve the
+# AMBIENT `$HOME/orchestrator/capacity.sh` on a dev box and NOTHING on a clean runner (#4258).
+cp "$HERE/capacity.sh" "$PRE/" 2>/dev/null
 bash -n "$PRE/spawn-gate.sh" \
   && grep -q '^lane_end_push()' "$PRE/spawn-gate.sh" && grep -q '^lane_end_marker()' "$PRE/spawn-gate.sh" \
   && ! grep -qE '^  (LANE_END_PUSH="running"|lane_end_marker "|lane_end_push ")' "$PRE/spawn-gate.sh"; rc=$?
 ck "D8b the control removed the CALLS and kept the FUNCTIONS, and the result still parses (so the next arm tests the wiring, not a broken file)" $rc
 seed3="$(git -C "$WT3" rev-parse HEAD)"
 : > "$O/logs/pre.log"; rm -f "$O/state/lane-exit-pre_fix.state"
-res3="$(PATH="$TMP/bin:$PATH" PI_LOG="$O/pi5.log" bash -c '
+res3="$(env -u HOME -u AGENT_INFRA_PATH PATH="$TMP/bin:$PATH" PI_LOG="$O/pi5.log" bash -c '
   . "$1"
   cd "$2" || exit 2
   O="$3"; MAX_LOAD=999999999; DISK_MIN_FREE_MB=1; DISK_LANE_TREE_MB=0; DISK_LANE_SELF_MB=0; DISK_LANE_RESERVE_MB=0

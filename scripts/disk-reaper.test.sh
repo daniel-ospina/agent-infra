@@ -202,14 +202,32 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 REAL_GIT="$(command -v git)"
 
 # ── fixtures ────────────────────────────────────────────────────────────────────────────────────
-mk_repo() { # mk_repo <name> -> a repo with one commit and NO GitHub remote
+mk_repo() { # mk_repo <name> -> a repo with one commit, a LOCAL origin/main, and NO GitHub remote
     local r="$T/$1"
     mkdir -p "$r"
     "$REAL_GIT" -C "$r" init -q -b main >/dev/null 2>&1 || "$REAL_GIT" -C "$r" init -q
     printf 'base\n' >"$r/f.txt"
     "$REAL_GIT" -C "$r" add f.txt
     "$REAL_GIT" -C "$r" commit -qm init
+    # ⛔ A RESOLVABLE `origin/main` IS PART OF THE FIXTURE (#4194/#4205). `class=worktree` has a THIRD
+    # arm — `reap-landed-worktrees.sh` — and its documented predicate is taken against a MAIN REF: with
+    # `origin/main` unresolvable it FAILS CLOSED (exit 3, `SKIP reason=main-unresolved`, "nothing in
+    # this repo was reaped"), which the entry point folds into `class=worktree verdict=fail-closed`.
+    # MEASURED on main as 6 of the 16 red assertions in this suite (T1×2, T2×2, T3, T55): the pass could never
+    # do the work the arms expect because every fixture was a repo the reaper could never reap. So the
+    # fixture now carries the proof ref, in the shape the owner's OWN suite uses — a LOCAL ref, no
+    # remote, no network (`reap-landed-worktrees.test.sh`: "origin/main: the proof ref. No network, no
+    # remote — the ancestry question is local"). Nothing below is relaxed: every expected value stands.
+    "$REAL_GIT" -C "$r" update-ref refs/remotes/origin/main refs/heads/main
     printf '%s\n' "$r"
+}
+
+sync_origin_main() { # sync_origin_main <repo> — what a `git fetch` does after main advances
+    # Fixtures that MERGE a branch into `main` must advance the tracking ref too, or the row stops being
+    # provably merged (T3's whole subject, and T55's control): a real checkout that pulled a merged PR
+    # has `origin/main` AT the merge. T3 deliberately breaks that later with its own `update-ref`, which
+    # is why this helper only ever mirrors `refs/heads/main`.
+    "$REAL_GIT" -C "$1" update-ref refs/remotes/origin/main refs/heads/main
 }
 
 mk_wt() { # mk_wt <repo> <name> <branch> -> linked worktree path (as git records it)
@@ -240,6 +258,40 @@ mk_venv() { # mk_venv <worktree> <mb> — a real .venv-shaped tree with real byt
 
 OLD_DATE="2026-07-01T12:00:00+00:00"
 RECENT_DATE="2026-09-13T12:00:00+00:00"
+
+# ── a `df` the FIXTURE owns, for every row that proves a real reclaim ────────────────────────────
+# `pi-cache-reap.sh` refuses to certify a reclaim the filesystem does not corroborate
+# (:998-1039 — a FALLING delta with no observed gain, an UNCHANGED delta, and a gain under
+# `CACHE_REAP_MIN_RECLAIM_PCT` all fail closed). That guard is correct for production, and it made
+# the fixture's verdict a function of the BOX: MEASURED 2026-11-28, `T7` red in 5 of 6 iterations
+# under a sustained writer, with `FAIL-CLOSED — uv: … shrank 4104KB -> 4KB … free space FELL`, i.e.
+# a pass that really freed 4 MB reported `status=failed` because a sibling lane wrote inside the
+# measurement window. This file's own guarantee is "nothing here depends on the box", so the rows
+# that remove real bytes read a `df` whose answers the fixture chooses — the same seam discipline
+# `reap-runner-cache.test.sh` (R/T) and T68 already use.
+# ⛔ IT IS THE DELEGATE'S SEAM (`CACHE_REAP_DF`, `pi-cache-reap.sh:182`), NOT THE ENTRY POINT'S
+# (`DF_BIN`): `DF_BIN` is the entry point's OWN capacity reading (T42 pins it deliberately), while the
+# reclaim verdict is decided inside the class.
+# `mk_df_stub <path> <step-kb>` answers `df -Pk` with an `Available` column that ADVANCES by
+# <step-kb> on every call — a mount nothing else writes to, so the delta between two readings a pass
+# apart is the fixture's to state. A NEGATIVE step is the concurrent writer the guard exists for.
+mk_df_stub() { # mk_df_stub <path> <step-kb> -> path to an executable `df`
+    local p="$1" step="$2"
+    mkdir -p "$(dirname "$p")"
+    cat >"$p" <<DF
+#!/bin/sh
+# POSIX \`df -Pk\`: 1024-blocks in field 2, AVAILABLE in field 4, of line 2. Each call returns
+# START + calls*STEP, so the pass's before/after readings differ by exactly what this fixture says.
+c="\${0}.calls"
+n=\$(cat "\$c" 2>/dev/null || printf 0)
+n=\$((n + 1))
+printf '%s\\n' "\$n" >"\$c"
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'
+printf 'fixture 999999999 0 %s 0%% /\\n' "\$(( 50000000 + n * ($step) ))"
+DF
+    chmod +x "$p"
+    printf '%s\n' "$p"
+}
 
 # ── runner ──────────────────────────────────────────────────────────────────────────────────────
 # ONE rung: the pass runs with HOME redirected, its state under $T, the uv cache seam pointed at a
@@ -357,6 +409,7 @@ REPO="$(mk_repo t3)"
 WT_M="$(mk_wt "$REPO" merged feat/t3-merged)"
 commit_in "$WT_M" "$RECENT_DATE" merged
 "$REAL_GIT" -C "$REPO" merge -q --no-edit feat/t3-merged            # the PR is MERGED
+sync_origin_main "$REPO"                                              # …and the checkout has fetched it
 OUT="$(run_reaper --dry-run --repo "$REPO" --aged-days 7 2>&1)"
 assert_contains "$OUT" "refs=merged" "T3 the fixture really is merged (the assertion is not vacuous)"
 assert_contains "$OUT" "remove   $WT_M" "T3 a MERGED, clean, holder-free checkout is SELECTED"
@@ -418,7 +471,10 @@ mkdir -p "$T/t4/cache-uv/e1" "$T/t4/cache-uv/e2" "$T/t4/cache-uv/e3"
 dd if=/dev/zero of="$T/t4/cache-uv/e1/blob" bs=1M count=3 >/dev/null 2>&1
 dd if=/dev/zero of="$T/t4/cache-uv/e2/blob" bs=1M count=3 >/dev/null 2>&1
 dd if=/dev/zero of="$T/t4/cache-uv/e3/blob" bs=1M count=3 >/dev/null 2>&1
-OUT="$(CACHE_REAP_MAX_MB=2 CACHE_REAP_UV_DIR="$T/t4/cache-uv" run_reaper --apply --only uv 2>&1)"; RC=$?
+# The reclaim proof reads a fixture-owned `df` (see `mk_df_stub`): a bound that was really enforced
+# must not read `rc=3` because a sibling lane wrote to this mount mid-pass.
+T4_DF="$(mk_df_stub "$T/bin/t4-df" 8192)"
+OUT="$(CACHE_REAP_MAX_MB=2 CACHE_REAP_UV_DIR="$T/t4/cache-uv" CACHE_REAP_DF="$T4_DF" run_reaper --apply --only uv 2>&1)"; RC=$?
 assert_eq "$RC" "0" "T4 an apply pass that bounded the cache exits 0"
 assert_contains "$OUT" "max=2MB per cache" "T4 the configured cap is what the owner enforced"
 AFTER_MB="$(du -sm "$T/t4/cache-uv" | awk '{print $1}')"
@@ -450,7 +506,12 @@ assert_contains "$RMS" 'LOCK_DIR' "T6 and the lock it does remove is named"
 ENVNAME=t7
 REPO="$(mk_repo t7)"
 mkdir -p "$T/t7/cache-uv/e1"; dd if=/dev/zero of="$T/t7/cache-uv/e1/blob" bs=1M count=4 >/dev/null 2>&1
-CACHE_REAP_MAX_MB=1 CACHE_REAP_UV_DIR="$T/t7/cache-uv" run_reaper --apply --only uv --repo "$REPO" >/dev/null 2>&1
+# ⛔ THE RECLAIM PROOF IS THE FIXTURE'S (`mk_df_stub`), NOT THE BOX'S. This row is where the
+# box-dependence was MEASURED (5 of 6 iterations red under a writer, `free space FELL`); with a df
+# that corroborates the 4 MB the class really freed, `status=ok` is a statement about the pass.
+T7_DF="$(mk_df_stub "$T/bin/t7-df-gain" 8192)"
+CACHE_REAP_MAX_MB=1 CACHE_REAP_UV_DIR="$T/t7/cache-uv" CACHE_REAP_DF="$T7_DF" \
+    run_reaper --apply --only uv --repo "$REPO" >/dev/null 2>&1
 ST="$(HOME="$T/home" DISK_REAPER_STATE_DIR="$T/$ENVNAME/state" bash "$REAPER" --print-status 2>&1)"; SRC=$?
 assert_eq "$SRC" "0" "T7 --print-status exits 0 for a good pass"
 assert_contains "$ST" "status=ok" "T7 the status is ok"
@@ -463,6 +524,23 @@ assert_contains "$ST" "freed_mb_uv=" "T7 the bytes freed per class are recorded"
 assert_contains "$ST" "candidates_worktree=not-run" "T7 classes that did not run are recorded as not-run, never as a measured 0"
 assert_contains "$ST" "verdict_worktree=not-run" "T7 ... and the class verdict agrees with it"
 assert_contains "$ST" "verdict_uv=ok" "T7 the per-class verdict is readable without the log"
+# ⛔ AND THE ROWS ABOVE MUST BE ABLE TO GO RED FOR THE THING THEY NOW PIN (agent-infra#3442 rule 3).
+# The same fixture against a df the CONCURRENT WRITER owns — free space FALLING while the cache really
+# shrinks — is the production guard's own case (`pi-cache-reap.sh:1011`, the message the runner
+# produced), and it must STILL fail closed. Without this arm a stub that only ever corroborates would
+# let `verdict_uv=ok` pass for a pass that proved nothing, and a weakened guard would ship green.
+T7_DF_FELL="$(mk_df_stub "$T/bin/t7-df-fell" -8192)"
+mkdir -p "$T/t7fell/cache-uv/e1"; dd if=/dev/zero of="$T/t7fell/cache-uv/e1/blob" bs=1M count=4 >/dev/null 2>&1
+ENVNAME=t7fell
+CACHE_REAP_MAX_MB=1 CACHE_REAP_UV_DIR="$T/t7fell/cache-uv" CACHE_REAP_DF="$T7_DF_FELL" \
+    run_reaper --apply --only uv --repo "$REPO" >/dev/null 2>&1
+ST_FELL="$(HOME="$T/home" DISK_REAPER_STATE_DIR="$T/t7fell/state" bash "$REAPER" --print-status 2>&1)"; SRC_FELL=$?
+assert_eq "$SRC_FELL" "3" "T7 CONTROL a df that does NOT corroborate the reclaim still fails the pass (the stub above is not one that always says ok)"
+assert_contains "$ST_FELL" "status=failed" "T7 CONTROL ... the record reads failed, never a confident ok"
+assert_contains "$ST_FELL" "verdict_uv=fail-closed" "T7 CONTROL ... because the class refused to certify an unattributable reclaim"
+assert_contains "$(cat "$T/t7fell/state/pi-cache-reap.log" 2>/dev/null)" "free space FELL" \
+    "T7 CONTROL ... and the reason it gives is the concurrent-writer arm, not a weakened check"
+ENVNAME=t7
 # ⛔ AN UNKNOWABLE AGE IS NOT ok. With ok=1 and a missing/non-numeric `epoch=` the reader used to fall
 # through to `status=ok` and exit 0 — a record that cannot answer "how old is this" reported healthy,
 # with the stale detector silently off. The doc states stale detection unconditionally, and this PR is
@@ -2714,11 +2792,24 @@ REPO_GOOD="$(mk_repo t55-good)"
 WT_GOOD="$(mk_wt "$REPO_GOOD" merged feat/t55-good-merged)"
 commit_in "$WT_GOOD" "$RECENT_DATE" good
 "$REAL_GIT" -C "$REPO_GOOD" merge -q --no-edit feat/t55-good-merged
+sync_origin_main "$REPO_GOOD"
 "$REAL_GIT" -C "$REPO_GOOD" remote add origin https://github.com/daniel-ospina/t55-good.git
 REPO_BAD="$(mk_repo t55-bad)"
-WT_BAD="$(mk_wt "$REPO_BAD" merged feat/t55-bad-merged)"
+WT_BAD="$(mk_wt "$REPO_BAD" ahead feat/t55-bad-ahead)"
 commit_in "$WT_BAD" "$RECENT_DATE" bad
-"$REAL_GIT" -C "$REPO_BAD" merge -q --no-edit feat/t55-bad-merged
+# ⛔ THIS TREE IS DELIBERATELY **NOT** MERGED (#4194/#4205). `class=worktree`'s LANDED arm removes a
+# tree whose HEAD is already on main WITHOUT consulting the PR surface — that is the whole reason it
+# exists — so a merged tree in the gh-unverifiable repo would be reaped by it, and the assertion
+# below ("the unverifiable repo's checkout was NOT touched") would be measuring the third arm instead of
+# the PR-state gate this case is about. The tree therefore carries ONE COMMIT AHEAD of main.
+# ⚠️ WHAT THAT BUYS, STATED HONESTLY (review, #4258): with the PR read ANSWERED this same tree is STILL
+# kept — by the landed arm's own `ahead` guard and by the incumbent's `no-pr` rule (measured:
+# `SUMMARY … remove=0 preserved=2 reasons=no-pr:1,main-checkout:1 pr_merged=ok`). So the arms below are
+# NOT proving "only the skip could have saved it"; what they prove is that a fail-closed repo is
+# SKIPPED AND NAMED while the good repo beside it is still reclaimed. The landed arm's own evidence is
+# asserted explicitly (the `KEPT reason=ahead …` row) so this fixture cannot pass because the pass never
+# examined anything. `$RECENT_DATE` is 76 days old at this clock, i.e. PAST the 7-day floor — it is not
+# the floor that keeps this tree, and no comment here claims it is.
 "$REAL_GIT" -C "$REPO_BAD" remote add origin https://github.com/daniel-ospina/t55-bad.git
 # Control: the fixture's worktree really is a candidate, so the assertions below are about the skip
 # and not about an empty pass.
@@ -2727,7 +2818,9 @@ assert_eq "$RC" "5" "T55 control: the same fixture IS reclaimable when gh answer
 OUT="$(GH_BIN="$T/t55/bin/gh" run_reaper --apply --repo "$REPO_GOOD" --repo "$REPO_BAD" --aged-days 7 --only worktree 2>&1)"; RC=$?
 assert_eq "$RC" "3" "T55 one unverifiable repo keeps the class RED (skipping is not a pass)"
 assert_nodir "$WT_GOOD" "T55 the repo that COULD be verified was still reclaimed (a bad repo must not disable the good ones)"
-assert_dir "$WT_BAD" "T55 the unverifiable repo's checkout was NOT touched (fail closed, per repo)"
+assert_dir "$WT_BAD" "T55 the unverifiable repo's checkout was NOT touched — the NEXT row names the SKIP as the reason it was not, and the landed arm's \`ahead\` guard would keep it too, so this row states the keep and not its cause"
+assert_contains "$OUT" "KEPT reason=ahead branch=feat/t55-bad-ahead ahead=1 ancestor=no" \
+    "T55 NON-VACUITY: the landed arm EXAMINED that tree and kept it on its own \`ahead\` guard, so this row is about a pass that LOOKED (deleting the guard reddens it)"
 assert_contains "$OUT" "skipped=$REPO_BAD reason=gh-not-authenticated(rc=4)" \
     "T55 the skip is reported as skipped=<repo> reason=<why> — the subject the verdict never had"
 assert_contains "$OUT" "UNTOUCHED" "T55 and says the skipped repo's checkouts were left alone"
@@ -2754,9 +2847,12 @@ mkdir -p "$T/t55c with space"
 cp -R "$REPO_SP/." "$T/t55c with space/"
 REPO_SP="$T/t55c with space"
 "$REAL_GIT" -C "$REPO_SP" remote add origin https://github.com/daniel-ospina/t55-bad.git
-WT_SP="$(mk_wt "$REPO_SP" merged feat/t55c-merged)"
+WT_SP="$(mk_wt "$REPO_SP" ahead feat/t55c-ahead)"
 commit_in "$WT_SP" "$RECENT_DATE" sp
-"$REAL_GIT" -C "$REPO_SP" merge -q --no-edit feat/t55c-merged
+# NOT merged, for the same reason as REPO_BAD above: a provably-landed tree is reaped by the landed arm
+# regardless of the PR surface, and this case is about the PR surface's skip. One commit ahead keeps the
+# tree in the pass's examination while the PR read cannot land it — and, as above, the "the pass really
+# examined it" half is ASSERTED below (`KEPT reason=ahead …`), not assumed.
 # and a single genuinely unverifiable repo still REFUSES to delete — the gate is never optional
 ENVNAME=t55b
 OUT="$(GH_BIN="$T/t55/bin/gh" run_reaper --apply --repo "$REPO_BAD" --aged-days 7 --only worktree 2>&1)"; RC=$?
@@ -2769,6 +2865,8 @@ assert_contains "$(cat "$T/$ENVNAME/state/disk-reaper.status" 2>/dev/null)" \
     "skipped_worktree=$REPO_SP[gh-not-authenticated(rc=4)]" \
     "T55c the recorded skip keeps BOTH the spaced path and the reason"
 assert_dir "$WT_SP" "T55c and its checkout was still left alone"
+assert_contains "$OUT" "KEPT reason=ahead branch=feat/t55c-ahead ahead=1 ancestor=no" \
+    "T55c NON-VACUITY: the pass EXAMINED the spaced-path tree and kept it on its own \`ahead\` guard"
 # The token is SPACE-FREE BY CONTRACT: a reason that interpolated a path containing a space
 # (`scratch-unwritable(TMPDIR=/My Temp)`) would split at the space, parse to nothing, and turn this
 # repo's skip back into an anonymous class-wide `verdict=fail-closed` (#2443 review P1).
@@ -3570,7 +3668,15 @@ assert_contains "$(cat "$RC_LOG" 2>/dev/null)" "installs=2" \
     "T64 the pinned population is the fixture installs — installs=2, not a measured zero"
 # The armed half: the class still DOES its work, on the fixture. Without this row a pin to a path that
 # matches nothing would pass every assertion above and the class would be inert by construction.
-OUT="$(run_reaper --apply --only runner-cache 2>&1)"; RC=$?
+# ⛔ AND THE PASS'S OWN `df` IS THE FIXTURE'S TOO (#4258 review, P2). The published class figure
+# `freed_mb_runner_cache` is the ENTRY POINT's `df` delta across the pass (`disk-reaper.sh:3589`), so
+# leaving `DF_BIN` ambient made it clamp to 0 whenever another process wrote to the mount inside the
+# window — which is why the first cut of this row DROPPED the `> 0` pin instead of making it
+# deterministic, and left the "the sixth class is in the total" row able to pass on two zeros
+# (measured: with a clamped delta the row evaluates `0 >= 0` → yes). `mk_df_stub` is the same helper
+# T7 uses; pinning `DF_BIN` here is the entry point's own seam, which the delegate does not share.
+T64_DF="$(mk_df_stub "$T/bin/t64-df" 8192)"
+OUT="$(DF_BIN="$T64_DF" run_reaper --apply --only runner-cache 2>&1)"; RC=$?
 assert_eq "$RC" "0" "T64 an apply pass over the pinned class exits 0"
 assert_dir "$PIN_INST" "T64 the fixture INSTALL is never a candidate (only its cache is)"
 assert_nodir "$PIN_INST/.cache" "T64 the FIXTURE's cache is what the armed pass reclaimed"
@@ -3588,8 +3694,19 @@ case "$T64_RC_FREED" in ''|*[!0-9]*) T64_RC_FREED=0 ;; esac
 case "$T64_TOTAL" in ''|*[!0-9]*) T64_TOTAL=-1 ;; esac
 assert_eq "$([ "$T64_TOTAL" -ge "$T64_RC_FREED" ] && [ "$T64_TOTAL" -ge 0 ] && echo yes || echo no)" "yes" \
     "T64 and freed_mb_total CONTAINS the runner-cache class (total=${T64_TOTAL}MB rc=${T64_RC_FREED}MB)"
-assert_eq "$([ "$T64_RC_FREED" -gt 0 ] && echo nonzero || echo zero)" "nonzero" \
-    "T64 … with a non-zero class figure, so the row above cannot pass on two zeros"
+# ⛔ THE CLASS FIGURE MUST BE NON-ZERO, OR THE ROW ABOVE PASSES ON TWO ZEROS (#4258 review, P2). The
+# class's own figure is the ENTRY POINT's `df` delta (`disk-reaper.sh:3589`, unclamped reading beside it
+# as `df_raw=`), and the pass above reads the fixture's `df`, so this is a stated number rather than a
+# reading of the box: the fixture gives up 3 MB and the stub credits 8 MB per reading pair.
+assert_eq "$([ "$T64_RC_FREED" -gt 0 ] && echo yes || echo no)" "yes" \
+    "T64 the sixth class's OWN figure is a measured non-zero (rc=${T64_RC_FREED}MB), so the row above cannot pass on two zeros"
+# ⛔ THE DU FIGURE IS READ FROM THE ARMED PASS'S OWN RECORD, NOT FROM THE WHOLE APPEND-ONLY LOG (#4258
+# review, P2). `reap-runner-cache.sh` APPENDS a `SUMMARY` per pass, and this fixture writes `cache_mb=3`
+# in the DRY-RUN that precedes it — so `assert_contains` over the whole file could be satisfied by the
+# earlier reading, which defeats the point of a "second, independent witness" for the ARMED pass. Scoped
+# to the LAST record, which is the armed pass's.
+assert_contains "$(grep 'SUMMARY class=' "$RC_LOG" 2>/dev/null | tail -1)" "cache_mb=3 " \
+    "T64 … and the ARMED pass's own du reading (cache_mb=3, a \`du\` figure — not a delta) shows there was something there to free"
 
 # ── T65: an UNSIZED candidate's path is published intact (#4169 review, P3) ──────────────────────
 # The owner emits `REAP ?MB <path> kind=…` when `du` cannot size a candidate, and the parse here used

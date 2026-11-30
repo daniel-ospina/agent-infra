@@ -161,6 +161,74 @@ OUT="$(env -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT bash "$SUT" 2>&1)"; SUT_RC=$
 assert_eq "$SUT_RC" 3 "F: no repo is FAIL-CLOSED (exit 3)"
 assert_contains "$OUT" "SKIP reason=no-repo" "F: the refusal names the cause"
 
+# ── F2. a repo with NOTHING to reap is SWEPT, never refused ────────────────────────────────────
+# ⛔ MEASURED as 7 of the 16 red assertions in `disk-reaper.test.sh`'s chronic 756/772 on main (T14×4,
+# T41c, T61×2 — every fixture `mk_repo` builds has no `.worktrees`). `sweep_repo` returned 0 for such a
+# repo WITHOUT counting it as swept, so the tail guard answered `SKIP reason=no-sweepable-repo` (exit 3)
+# for a pass that had swept every configured repo and found nothing — and the entry point folds that 3
+# into `class=worktree verdict=fail-closed` on a healthy box with a young checkout, every hour. The
+# documented exit-0 wording is "(including 'nothing qualified')"; the guard is for a repo that cannot be
+# swept AT ALL, which is why the not-a-directory case below must still refuse.
+# ⚠️ These arms call the SUT DIRECTLY (not through `run_sut`): `run_sut` points `REAP_LW_PROC_ROOT` at
+# `<base>/proc`, and with no synthetic table created the pass correctly forces the census fail-closed
+# (exit 3, `reason=census-unreadable`) — which would mask the thing under test. The synthetic table is
+# built here so the census answers without reading the host's real one.
+f2_table() { # f2_table <base> — a synthetic /proc with one holder-free pid, as mkfixture builds
+    mkdir -p "$1/proc/11" "$1/proc/self"
+    ln -s / "$1/proc/11/cwd"; ln -s / "$1/proc/11/exe"; ln -s / "$1/proc/self/cwd"
+    printf 'sh\0-c\0:\0' >"$1/proc/11/cmdline"
+}
+f2_run() { # f2_run <base> <args…>
+    OUT="$(env -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_PROC_ROOT="$1/proc" \
+                REAP_LW_STATE_DIR="$1/state" bash "$SUT" "${@:2}" 2>&1)"; SUT_RC=$?
+}
+F2="$(newbase F2)"; mkdir -p "$F2/repo" || exit 1
+f2_table "$F2"
+git init -q "$F2/repo" || exit 1
+git -C "$F2/repo" config user.email "t@example.com"; git -C "$F2/repo" config user.name "t"
+printf 'one\n' >"$F2/repo/a.txt"; git -C "$F2/repo" add a.txt && git -C "$F2/repo" commit -qm one || exit 1
+git -C "$F2/repo" update-ref refs/remotes/origin/main HEAD || exit 1
+f2_run "$F2" --repo "$F2/repo"
+assert_eq "$SUT_RC" 0 "F2: a repo with no .worktrees exits 0 — 'nothing to reap' is not a refusal"
+assert_contains "$OUT" "worktrees=none" "F2: the pass prints the reading it used"
+assert_absent "$OUT" "SKIP reason=no-sweepable-repo" "F2: …and does not claim no repo could be swept"
+assert_contains "$OUT" "pass complete" "F2: the pass still prints its completion line"
+# …and the guard is NOT weakened: a repo path that cannot be swept at all still refuses.
+f2_run "$F2" --repo "$F2/not-a-repo"
+assert_eq "$SUT_RC" 3 "F2: a repo that is not a directory is STILL fail-closed (the fix is not a blanket yes)"
+# ⛔ AND THE ZERO-CANDIDATE CASE INSIDE A `.worktrees` THAT EXISTS — the state every repo is in the
+# pass AFTER it has been fully reaped. This is where `CANDS` was declared `""` (a SCALAR) and
+# `${#CANDS[@]}` under `set -u` aborted the whole arm with `CANDS: unbound variable`, i.e. a repo that
+# this pass had just cleaned crashed it on the next tick. Two shapes, both measured 0 candidates: an
+# EMPTY `.worktrees`, and one holding only a plain directory (not a linked worktree).
+F2B="$(newbase F2B)"; mkdir -p "$F2B/repo/.worktrees" || exit 1
+f2_table "$F2B"
+git init -q "$F2B/repo" || exit 1
+git -C "$F2B/repo" config user.email "t@example.com"; git -C "$F2B/repo" config user.name "t"
+printf 'one\n' >"$F2B/repo/a.txt"; git -C "$F2B/repo" add a.txt && git -C "$F2B/repo" commit -qm one || exit 1
+git -C "$F2B/repo" update-ref refs/remotes/origin/main HEAD || exit 1
+f2_run "$F2B" --repo "$F2B/repo"
+assert_eq "$SUT_RC" 0 "F2b: an EMPTY .worktrees is 0 candidates, not a crash (nothing to reap is a pass)"
+assert_contains "$OUT" "pass complete" "F2b: …and the pass still completes (not an aborted shell)"
+assert_absent "$OUT" "unbound variable" "F2b: …no arithmetic walked off an unset array"
+mkdir -p "$F2B/repo/.worktrees/notaworktree"; printf 'data\n' >"$F2B/repo/.worktrees/notaworktree/keep.txt"
+f2_run "$F2B" --repo "$F2B/repo"
+assert_eq "$SUT_RC" 0 "F2b: a .worktrees holding ONLY a plain directory is 0 candidates too"
+assert_contains "$OUT" "skipped=1" "F2b: …and the plain directory is SKIPPED, never examined"
+# THE CONTROL: the pre-fix `CANDS=""` declaration really does abort this pass, so F2b is not vacuous.
+F2M="$(newbase F2M)"; f2_table "$F2M"; mkdir -p "$F2M/repo/.worktrees" || exit 1
+git init -q "$F2M/repo" || exit 1
+git -C "$F2M/repo" config user.email "t@example.com"; git -C "$F2M/repo" config user.name "t"
+printf 'one\n' >"$F2M/repo/a.txt"; git -C "$F2M/repo" add a.txt && git -C "$F2M/repo" commit -qm one || exit 1
+git -C "$F2M/repo" update-ref refs/remotes/origin/main HEAD || exit 1
+sed 's/^    local CANDS=() n_cands=0/    local CANDS="" n_cands=0/' "$SUT" >"$F2M/scalar-cands.sh"
+assert_contains "$(grep -c 'local CANDS="" n_cands=0' "$F2M/scalar-cands.sh")" "1" \
+    "F2b control: the mutant really restored the scalar declaration (a mutation that did nothing proves nothing)"
+OUT="$(env -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_PROC_ROOT="$F2M/proc" \
+        REAP_LW_STATE_DIR="$F2M/state" bash "$F2M/scalar-cands.sh" --repo "$F2M/repo" 2>&1)"; SUT_RC=$?
+assert_contains "$OUT" "CANDS: unbound variable" "F2b control: the SCALAR form aborts on an empty candidate set"
+assert_absent "$OUT" "pass complete" "F2b control: …so the pass never completes (this is the crash F2b pins)"
+
 # ── G. --print-config reports the effective config, and changes nothing ─────────────────────────
 G="$(newbase G)"; mkfixture "$G" || exit 1
 run_sut "$G" --repo "$R" --print-config

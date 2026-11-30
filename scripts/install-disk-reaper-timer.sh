@@ -347,7 +347,17 @@ refuse_transient_target() {
     for d in pi-cache-reap.sh reap-lane-venvs.sh pi-reap-worktrees.sh \
              reap-abandoned-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh \
              reap-runner-cache.sh \
+             reap-landed-worktrees.sh \
              lib/live-paths.sh lib/cell-home.sh; do
+        # ⛔ `reap-landed-worktrees.sh` IS THE THIRD ARM OF `class=worktree` (#4194/#4205) and it was
+        # missing here: both scheduled artifacts pin it, so a box installed WITHOUT it got a unit naming
+        # an arm that fails closed (exit 3) on every pass and no install-time warning — the silent-inert
+        # shape the rest of this list exists to prevent, and the same miss the `reap-runner-cache.sh`
+        # block below records, one arm earlier. The list is "every delegate the two artifacts pin", not
+        # "the ones that were there first". ⚠️ It gets ITS OWN LINE on purpose: T67's non-vacuity
+        # control removes `reap-runner-cache.sh` by its trailing continuation, so that entry must stay
+        # the end of a line — appending to it silently made the control vacuous (measured: 1 red at
+        # this head).
         # ⛔ `reap-runner-cache.sh` IS A DELEGATE THE UNITS PIN (#4169 review, P3). It was missing here,
         # so a box whose install lacked it got a unit that named a class which fails closed (exit 3) every
         # pass and NO install-time warning at all — the exact silent-inert shape the rest of this list
