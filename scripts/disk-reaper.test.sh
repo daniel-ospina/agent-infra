@@ -2771,9 +2771,10 @@ assert_contains "$ST" "classified_worktree=" "T59 --print-status surfaces the ta
 # the origin-remote probe failed". The GATE is right and is not touched here: a checkout whose PR
 # state is unknown is never removed. The defect is that one unverifiable repo could not be told apart
 # from the class having failed, so the disk could not self-heal and the message pointed elsewhere.
-# The pair below is the whole property: the bad repo is SKIPPED BY NAME and keeps its checkouts, the
-# good repo in the SAME PASS is still reclaimed, and the verdict stays fail-closed (skipping is not
-# a pass).
+# The pair below is the property at the ENTRY-POINT level: the bad repo is SKIPPED BY NAME, the tree it
+# holds is not removed (⚠️ its keep is the LANDED arm's own `ahead` guard, not the skip — see the measured
+# note at the end of this section for why a merged tree could not carry that half), the good repo in the
+# SAME PASS is still reclaimed, and the verdict stays fail-closed (skipping is not a pass).
 ENVNAME=t55
 mkdir -p "$T/t55/bin"
 cat >"$T/t55/bin/gh" <<'SHIM'
@@ -2818,7 +2819,7 @@ assert_eq "$RC" "5" "T55 control: the same fixture IS reclaimable when gh answer
 OUT="$(GH_BIN="$T/t55/bin/gh" run_reaper --apply --repo "$REPO_GOOD" --repo "$REPO_BAD" --aged-days 7 --only worktree 2>&1)"; RC=$?
 assert_eq "$RC" "3" "T55 one unverifiable repo keeps the class RED (skipping is not a pass)"
 assert_nodir "$WT_GOOD" "T55 the repo that COULD be verified was still reclaimed (a bad repo must not disable the good ones)"
-assert_dir "$WT_BAD" "T55 the unverifiable repo's checkout was NOT touched — the NEXT row names the SKIP as the reason it was not, and the landed arm's \`ahead\` guard would keep it too, so this row states the keep and not its cause"
+assert_dir "$WT_BAD" "T55 the unverifiable repo's checkout was NOT touched — the \`skipped=…reason=\` row below names the skip, and the landed arm's \`ahead\` guard would keep it too (see the note at the end of this section), so this row states the keep and not its cause"
 assert_contains "$OUT" "KEPT reason=ahead branch=feat/t55-bad-ahead ahead=1 ancestor=no" \
     "T55 NON-VACUITY: the landed arm EXAMINED that tree and kept it on its own \`ahead\` guard, so this row is about a pass that LOOKED (deleting the guard reddens it)"
 assert_contains "$OUT" "skipped=$REPO_BAD reason=gh-not-authenticated(rc=4)" \
@@ -3714,11 +3715,11 @@ assert_eq "$([ "$T64_RC_FREED" -gt 0 ] && echo yes || echo no)" "yes" \
     "T64 the entry point's df delta across the pass is a measured non-zero (rc=${T64_RC_FREED}MB), so the \`freed_mb_total\` row above cannot pass on two zeros — NOTE this row grades the entry-point df plumbing (the fixture's stub credits 8 MB per reading pair); the REAP itself is proven by \`reaped=1\` and \`assert_nodir\` above, not here"
 # ⛔ THE DU FIGURE IS READ FROM THE RECORD THE FIXTURE OWNS, NOT FROM "SOMEWHERE IN THE LOG" (#4258
 # review, P2). The owner TRUNCATES its log on every invocation (`reap-runner-cache.sh:1431`,
-# `: >"$LOG_FILE"`), so after the armed pass this file holds the ARMED pass's records only — and its
-# `SUMMARY census=` row is computed in `discover`, BEFORE any sweep, i.e. `cache_mb=3` there really is
-# the PRE-reap figure. Reading it as "the first record of an append-only log" (review 2, P3) would be the
-# wrong reason for a right row; the comment states the actual guarantee so a future edit that moved the
-# SUMMARY after the sweep cannot silently turn this into a post-reap reading.
+# `: >"$LOG_FILE"`), so after the armed pass this file holds the ARMED pass's records only. Its figure is
+# the `du` taken inside `sweep_install` (`:1124`) and accumulated at `:1142` — i.e. BEFORE that install's
+# `reap_one` (`:1200`) deletes anything — while the SUMMARY line itself is written after the sweep
+# (`:1556`). So `cache_mb=3` here is the PRE-reap figure, and it is the truncation plus that ordering that
+# make it so; a future edit that sized the cache AFTER the delete would turn this into a post-reap reading.
 # ⛔ AND THE RECORD IS SPELLED `SUMMARY class=…` ON THE PASS LOG BUT `SUMMARY census=…` ON THE OWNER'S
 # OWN LOG FILE (`reap-runner-cache.sh:1550` vs `:1556`) — this fixture reads RC_LOG, i.e. the second.
 assert_contains "$(grep 'SUMMARY census=' "$RC_LOG" 2>/dev/null | head -1)" "cache_mb=3 " \
