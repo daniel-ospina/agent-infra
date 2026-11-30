@@ -1076,6 +1076,13 @@ are different facts, and only one of them is evidence:
 how a live predecessor owned by another uid reads as *"no agent in this worktree"* and the tool
 emits the very `PREDECESSOR-GONE` the incident is about.
 
+⛔ **AND THAT INCLUDES THE LANE ARTIFACT.** For a multi-turn cell lane (one `pi -p` per turn), an
+artifact holding only *no* work-files is not a death and a 0-byte artifact is not a verdict — the
+reader rules live in `docs/ops/lane-launch-record.md` (#4272): `LANE-LAUNCH` absent with no
+`LANE-LOOP-ENTER` means **never started**, `lane-state between-turns` means **between turns** (no pid
+probe), and `LANE-EXIT rc=<n>` is the terminal record. A between-turns `alive=0` is the reporter's
+classic false death.
+
 **The proof names its readers.** The block carries `readers: pgrep=… lsof=… cmux=… proc-root=…
 store=…`, because an inherited `SUCCESSOR_LSOF_BIN` or a non-default `--store` changes what was read
 — and a proof that reads as though the default tool had answered is exactly the *"was assumed gone"*

@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# lane-loop.sh — the per-lane TURN LOOP, and the launch/exit record an operator can read (#4272).
+#
+# WHY THIS FILE EXISTS. `~/.ll2.sh` (the unversioned home-dotfile turn loop the cells run) writes
+# `turn N started …` as its FIRST WRITE INSIDE THE LOOP, so a lane that leaves a 0-byte artifact
+# proves only that the loop body never ran — "never launched", "launched and died before work" and
+# "still queued" were indistinguishable, and an operator's only remaining instrument was the process
+# table, which is wrong between turns by construction (`pi -p` runs once per turn, so `alive=0` in
+# the gap reads as death — the reporter's own false deaths).
+#
+# THE INVARIANTS THIS FILE ADDS, and nothing else:
+#   1. `LANE-LOOP-ENTER` is written BEFORE the premise check and before any turn: so
+#        no `LANE-LAUNCH` and no `LANE-LOOP-ENTER`  → the lane never started
+#        `LANE-LAUNCH` but no `LANE-LOOP-ENTER`     → launched, the loop never got to its first act
+#        `LANE-LOOP-ENTER` but no `turn 1 started`  → the loop entered, no turn ever ran
+#      (with `lane-launch.sh`, which writes `LANE-LAUNCH` before exec'ing this file, an ABSENT
+#      artifact and a 0-byte artifact are the same verdict: never started. That is the point.)
+#   2. `lane-state between-turns …` is written before every turn after the first, so "between turns"
+#      is a LINE IN THE ARTIFACT and needs no pid probe.
+#   3. `LANE-EXIT rc=<n>` is written on EVERY exit path (EXIT trap), so a supervisor never needs the
+#      process to know how the lane ended — including the signal codes (143/130/129).
+#
+# ⛔ WHAT THIS FILE DELIBERATELY DOES NOT DO: it does not change the turn budget, the retry shape, or
+# the verdict vocabulary. `1` (turns exhausted) and `124` (every turn timed out) are honest and stay
+# exactly as they are (#4272 §3.4). It adds no liveness CHECK — the fix is the record, not a quieter
+# reporter (#4272 §5). And it never reads the process table to answer "did it start?".
+#
+# USAGE: lane-loop.sh <brief> <artifact> [max_turns=6] [turn_budget_s=2700]
+#        PREMISE_CHECK=1 ISSUE=12407 REPO=o/r lane-loop.sh b.md a.md 6 2700
+# EXIT:  0 = terminal marker seen · 1 = turns exhausted · 124 = every turn timed out
+#        127 = the turn could not be executed at all · 2 = refused before work (usage/artifact/brief)
+#        143/130/129 = the loop itself was signalled (and the artifact says so)
+set -u
+PROG="lane-loop"
+B="${1:-}"; A="${2:-}"; M="${3:-6}"; TURN_BUDGET="${4:-2700}"
+PI_BIN="${PI_BIN:-/usr/local/bin/pi}"
+LANE_DONE_RE='^LANE-DONE: (DONE|PARTIAL|BLOCKED)'
+
+die_usage() {
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  printf 'usage: lane-loop.sh <brief> <artifact> [max_turns=6] [turn_budget_s=2700]\n' >&2
+  exit 2
+}
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# --- THE TURN BOUND IS THE SHIPPED PRIMITIVE, not a second hand-written probe (#2046). -----------
+# ll2.sh probed `command -v timeout` and fell back to a python3 shim. That works, but a second
+# implementation of "bound a command portably" is exactly the drift `scripts/lib/bounded.sh` exists
+# to prevent (it resolves `timeout` -> `gtimeout` -> an internal watchdog in ONE place, and the
+# portability gate flags a bare `timeout ...` call as `timeout-absent-on-macos`). It is farmed onto
+# every cell (`lib_srcs`), so a box without it is a broken deployment and is REFUSED by name rather
+# than silently run unbounded.
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+BOUNDED_LIB=""; BOUND_KIND="unavailable"
+for _c in "${HERE:-}/../lib/bounded.sh" "${AGENT_INFRA_PATH:-}/scripts/lib/bounded.sh" "${HOME:-}/.pi/agent/scripts/lib/bounded.sh"; do
+  [ -n "$_c" ] && [ -f "$_c" ] || continue
+  BOUNDED_LIB="$_c"; break
+done
+if [ -n "$BOUNDED_LIB" ]; then
+  # shellcheck source=/dev/null
+  . "$BOUNDED_LIB"
+  if ! tb_resolve_timeout; then BOUNDED_LIB=""; BOUND_KIND="invalid"
+  else BOUND_KIND="$TB_TIMEOUT_KIND"; fi
+fi
+
+# --- THE ARTIFACT MUST BE WRITABLE BEFORE ANY WORK (#4272 §3.1, fail-closed) ---------------------
+# A lane that cannot write its artifact cannot be supervised, and every turn it runs would be work
+# whose outcome is unrecordable — measured: `>>"$A"` failed on every write with the loop still
+# running all its turns, then exited 1, leaving NO artifact (indistinguishable from "never
+# launched"). Refusing here keeps the load-bearing invariant true: an absent artifact means the
+# lane never started. The bare `$1: unbound variable` crash this replaces was the same class one
+# argv over: rc=1 from `set -u`, no artifact, nothing named.
+[ -n "$A" ] || die_usage "an artifact path is required — without it the lane leaves nothing a supervisor can read"
+case "$A" in /*) ;; *) die_usage "the artifact must be an ABSOLUTE path (the lane's cwd is the checkout it runs in, not the launch dir)" ;; esac
+# ⛔ THE TURN COUNT AND THE BUDGET ARE VALIDATED, because both have a LYING default: `seq 1 abc`
+# runs NO turn and the loop then printed `LANE-DONE: PARTIAL / turns exhausted (abc)`, and a budget of
+# `0` means *unbounded* to `tb_timeout` — a lane with no silence bound at all. Neither is a lane
+# outcome, so both refuse (2) before any write.
+case "$M" in ''|*[!0-9]*) die_usage "max_turns must be a positive integer, got '$M'" ;; esac
+case "$TURN_BUDGET" in ''|*[!0-9]*) die_usage "turn_budget_s must be whole seconds, got '$TURN_BUDGET'" ;; esac
+mkdir -p "$(dirname "$A")" 2>/dev/null || true
+if ! printf '' >>"$A" 2>/dev/null; then
+  printf '%s: cannot write the artifact %s — refusing to run a lane whose work would be unrecordable\n' "$PROG" "$A" >&2
+  exit 2
+fi
+
+LANE_EXIT_WRITTEN=0
+# --- THE RECORD SURVIVES THE TURN (#4272) --------------------------------------------------------
+# ⛔ THE TURN IS TOLD TO "keep $A updated", and a model that answers that with a WRITE-STYLE rewrite
+# of its report erases `LANE-LAUNCH` and `LANE-LOOP-ENTER` from the artifact — after which the state
+# table reads **never started** for a lane that ran every one of its turns. MEASURED against this
+# file: one truncating turn left an artifact whose only record lines were `turn 1 ended rc=0`,
+# `LANE-DONE: PARTIAL` and `LANE-EXIT rc=1`, i.e. `LANE-LAUNCH=0 LANE-LOOP-ENTER=0` — the exact
+# false verdict the whole change exists to remove, produced by the harness's own prompt. So the two
+# header lines are held in memory and RE-ASSERTED verbatim (with one `lane-record:` note saying why)
+# whenever a turn has removed them. The artifact's append-only grammar (doc §2.1) therefore holds
+# even when a turn does not cooperate, which is the only way "absence ⇒ never started" stays true.
+LAUNCH_LINE=""; ENTER_LINE=""; TURN_LINE=""
+ensure_record() {      # <what removed it> — idempotent; no-op before the header has been written
+  local tag="$1" need=0
+  [ -n "${ENTER_LINE:-}" ] || return 0
+  grep -qF "$ENTER_LINE" "$A" 2>/dev/null || need=1
+  if [ "$need" = 0 ] && [ -n "${LAUNCH_LINE:-}" ]; then
+    grep -qF "$LAUNCH_LINE" "$A" 2>/dev/null || need=1
+  fi
+  # The CURRENT turn's own heartbeat is re-asserted too, so the recovered artifact still says a turn
+  # ran (an earlier turn's `turn N started`/`ended` pair is genuinely lost — doc §4 states that limit).
+  if [ "$need" = 0 ] && [ -n "${TURN_LINE:-}" ]; then
+    grep -qF "$TURN_LINE" "$A" 2>/dev/null || need=1
+  fi
+  [ "$need" = 1 ] || return 0
+  printf 'lane-record: the artifact lost its launch/enter lines (%s rewrote it — "keep the artifact updated" invites a truncating write); re-asserting them verbatim, newest last\n' "$tag" >>"$A" 2>/dev/null || true
+  if [ -n "${LAUNCH_LINE:-}" ] && ! grep -qF "$LAUNCH_LINE" "$A" 2>/dev/null; then
+    printf '%s\n' "$LAUNCH_LINE" >>"$A" 2>/dev/null || true
+  fi
+  grep -qF "$ENTER_LINE" "$A" 2>/dev/null || printf '%s\n' "$ENTER_LINE" >>"$A" 2>/dev/null || true
+  if [ -n "${TURN_LINE:-}" ] && ! grep -qF "$TURN_LINE" "$A" 2>/dev/null; then
+    printf '%s\n' "$TURN_LINE" >>"$A" 2>/dev/null || true
+  fi
+}
+lane_exit_record() {   # <rc> — ALWAYS last, so the observed rc is the one the process really returned
+  local rc="$1"
+  [ "$LANE_EXIT_WRITTEN" = "1" ] && return 0
+  LANE_EXIT_WRITTEN=1
+  ensure_record "the exit path"
+  command -v tb_watchdogs_reap >/dev/null 2>&1 && tb_watchdogs_reap >/dev/null 2>&1
+  command -v tb_bound_cleanup  >/dev/null 2>&1 && tb_bound_cleanup  >/dev/null 2>&1
+  printf 'LANE-EXIT rc=%s ts=%s\n' "$rc" "$(now)" >>"$A" 2>/dev/null || true
+}
+on_signal() {          # the loop itself was signalled: name it, then let the EXIT trap record the code
+  printf 'LANE-SIGNAL name=%s ts=%s\n' "$1" "$(now)" >>"$A" 2>/dev/null || true
+  case "$1" in INT) exit 130 ;; HUP) exit 129 ;; *) exit 143 ;; esac
+}
+trap 'lane_exit_record $?' EXIT
+trap 'on_signal SIGTERM' TERM
+trap 'on_signal SIGINT' INT
+trap 'on_signal SIGHUP' HUP
+
+# --- THE HEARTBEAT BEFORE WORK: the line that makes "started, never turned" sayable ---------------
+brief_state="missing"; brief_sha=""
+if [ -n "$B" ] && [ -r "$B" ]; then
+  brief_state="readable"
+  brief_sha="$(sha256sum "$B" 2>/dev/null | cut -d' ' -f1)"
+  [ -n "$brief_sha" ] || brief_sha="$(shasum -a 256 "$B" 2>/dev/null | cut -d' ' -f1)"
+fi
+# ⛔ THE RESOLVED BINARY IS NAMED IN THE RECORD, for the same reason `lane-exec.sh` names the model:
+# an ambient `PI_BIN` must not be able to change which binary ran without leaving a line that says so.
+# The line is BUILT FIRST and held in ENTER_LINE, because `ensure_record` has to be able to re-assert
+# it verbatim after a turn rewrites the artifact.
+ENTER_LINE="$(printf 'LANE-LOOP-ENTER ts=%s host=%s pid=%s ppid=%s brief=%s brief_state=%s brief_sha256=%s pi=%s bound=%s turns=%s turn_budget=%ss' \
+  "$(now)" "$(uname -n 2>/dev/null || echo unknown)" "$$" "$PPID" "${B:-}" "$brief_state" "${brief_sha:-<none>}" "$PI_BIN" "$BOUND_KIND" "$M" "$TURN_BUDGET")"
+# The launcher's record (if this loop was launched by one) is snapshotted too: it is the line that
+# separates "never started" from "launched, never turned", so a turn must not be able to delete it.
+LAUNCH_LINE="$(grep '^LANE-LAUNCH v1 ' "$A" 2>/dev/null | tail -1)"
+printf '%s\n' "$ENTER_LINE" >>"$A"
+
+# ⛔ THE RANGE IS A NAMED, RECORDED REFUSAL, not a silent pre-write exit (review pass 1, P1/P2). The
+# SYNTAX checks above stay before the artifact write — a non-numeric argv must leave no artifact, so
+# `never started` stays true. But a numeric-but-unrunnable argv (`--turns 0`, a 0 budget, which
+# `tb_timeout` reads as UNBOUNDED) is a REFUSAL the artifact can carry, and carrying it is what keeps
+# the state table honest: `LANE-LAUNCH` with no `LANE-LOOP-ENTER` must mean a kill, never a bad argv.
+if [ "$M" -lt 1 ] || [ "$TURN_BUDGET" -lt 1 ]; then
+  printf 'LANE-DONE: BLOCKED\nrefused: max_turns=%s turn_budget=%ss is not runnable (both must be >= 1; a 0 budget means unbounded) — nothing was attempted\n' "$M" "$TURN_BUDGET" >>"$A"
+  echo "$PROG: REFUSED — max_turns=$M turn_budget=$TURN_BUDGET (both must be >= 1)" >&2
+  exit 2
+fi
+
+# ⛔ AND THE PER-TURN LOG IS CHECKED TOO (review pass 1, P3). `$A` writability does not cover `$A.log`:
+# measured, `$A.log` as a directory made every turn's redirection fail with rc=1, which fell through to
+# `turn N ended rc=1` and then `LANE-DONE: PARTIAL / turns exhausted` — a lane that never executed a
+# single turn reporting that its turns were used up. That is a false verdict, so it refuses instead.
+if ! : >>"$A.log" 2>/dev/null; then
+  printf 'LANE-DONE: BLOCKED\nrefused: cannot write the per-turn log %s.log — nothing was attempted\n' "$A" >>"$A"
+  echo "$PROG: REFUSED — cannot write the per-turn log $A.log" >&2
+  exit 2
+fi
+
+# No portable bound resolved: REFUSE, naming it. Running the turns unbounded would be a lane whose
+# silence nothing bounds — the #2046 fail-open shape — and the record already says `bound=unavailable`.
+if [ -z "$BOUNDED_LIB" ]; then
+  printf 'LANE-DONE: BLOCKED\nrefused: no portable turn bound (scripts/lib/bounded.sh not found or TB_TIMEOUT_KIND=%s) — nothing was attempted\n' "$BOUND_KIND" >>"$A"
+  echo "$PROG: REFUSED — no portable turn bound; looked for ../lib/bounded.sh, \$AGENT_INFRA_PATH/scripts/lib, \$HOME/.pi/agent/scripts/lib" >&2
+  exit 2
+fi
+
+# A brief that is not readable on the box is the (c) failure mode of #4272, and it is NOT a lane
+# failure — it is a dispatch that cannot start. Named here, before the first turn, so the artifact
+# says so instead of the lane burning a bounded turn on a FileNotFoundError nobody sees.
+if [ "$brief_state" != "readable" ]; then
+  printf 'LANE-DONE: BLOCKED\nrefused: the brief %s is not readable on this box (nothing was attempted)\n' "${B:-<empty>}" >>"$A"
+  echo "$PROG: REFUSED — brief not readable: ${B:-<empty>}" >&2
+  exit 2
+fi
+
+# --- DEFECT 2 of ll.sh, kept: premise check ------------------------------------------------------
+if [ "${PREMISE_CHECK:-0}" = "1" ] && [ -n "${ISSUE:-}" ]; then
+  st=$(GH_LIMIT_ESSENTIAL=1 tb_timeout 120 gh issue view "$ISSUE" --repo "${REPO:-daniel-ospina/tortoise}" \
+        --json state --jq .state 2>/dev/null)
+  case "$st" in
+    OPEN) : ;;
+    "")
+      # A no-read is NOT an absence: say the premise was unverified and STILL RUN, so the outcome
+      # is attributable to the lane, not to a gh hiccup. Never silently treat unreadable as open.
+      printf 'premise: issue #%s state UNREADABLE — proceeding UNVERIFIED\n' "$ISSUE" >>"$A"
+      echo "$PROG: premise UNREADABLE for #$ISSUE — proceeding unverified" >&2 ;;
+    *)
+      # A refused dispatch is an ANSWER, not a failure: say so where a human will look.
+      printf 'LANE-DONE: BLOCKED\nrefused: issue #%s state=%s (want OPEN)\n' "$ISSUE" "$st" >>"$A"
+      echo "REFUSED: issue #$ISSUE state=$st" >&2
+      exit 0 ;;
+  esac
+fi
+
+timeouts=0
+for i in $(seq 1 "$M"); do
+  if [ -f "$A" ] && grep -qE "$LANE_DONE_RE" "$A"; then echo term >>"$A.loop"; exit 0; fi
+
+  # --- between turns is a LINE, not a pid probe (#4272 §3.3) ------------------------------------
+  if [ "$i" -gt 1 ]; then
+    printf 'lane-state between-turns ts=%s last_turn=%s last_rc=%s next_turn=%s\n' \
+      "$(now)" "$((i-1))" "${last_rc:-unknown}" "$i" >>"$A"
+  fi
+
+  # --- DEFECT 3 of ll.sh, kept: heartbeat BEFORE the turn, so a hung turn leaves a timestamp ------
+  TURN_LINE="$(printf 'turn %s started %s budget=%ss' "$i" "$(now)" "$TURN_BUDGET")"
+  printf '%s\n' "$TURN_LINE" >>"$A"
+  echo "turn$i" >>"$A.loop"
+
+  if [ "$i" = 1 ]; then
+    prompt="Read $B in full and execute it. Keep $A updated after every step, not at the end. End with 'LANE-DONE: PENDING' unless finished."
+  else
+    prompt="Continue the lane: read $B, then $A, do the next unfinished step. Keep $A updated after every step. End with 'LANE-DONE: PENDING' unless finished."
+  fi
+
+  # --- DEFECT 1 of ll.sh, kept: the turn is BOUNDED. 124 is timeout(1)'s own code. ---------------
+  tb_timeout "$TURN_BUDGET" "$PI_BIN" -p "$prompt" >>"$A.log" 2>&1
+  rc=$?
+  last_rc="$rc"
+  if [ "$rc" = 127 ]; then
+    printf 'LANE-DONE: BLOCKED\nrc=127: the turn could not be executed at all (not a lane failure)\n' >>"$A"
+    echo "$PROG: rc=127 executing $PI_BIN — check it exists" >&2
+    exit 127
+  fi
+  if [ "$rc" = 124 ]; then
+    timeouts=$((timeouts+1))
+    printf 'turn %s TIMED OUT after %ss (rc=124)\n' "$i" "$TURN_BUDGET" >>"$A"
+  else
+    printf 'turn %s ended rc=%s %s\n' "$i" "$rc" "$(now)" >>"$A"
+  fi
+  # ⛔ AFTER the turn, not before: this is the point at which a truncating rewrite is observable.
+  ensure_record "turn $i"
+done
+
+if [ "$timeouts" = "$M" ]; then
+  printf 'LANE-DONE: BLOCKED\nevery turn timed out at %ss — the shape of the work does not fit the budget; narrow it\n' "$TURN_BUDGET" >>"$A"
+  exit 124
+fi
+printf 'LANE-DONE: PARTIAL\nturns exhausted (%s) without a terminal marker\n' "$M" >>"$A"
+exit 1
