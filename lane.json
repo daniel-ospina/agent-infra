@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kfixer-4270-1796012461-p592117-9f14e4f6",
+  "_sha": "12a3ec1458e5959af05e74875039d2e8597ccfac",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/fix-4270.log"
+    },
+    {
+      "kind": "branch",
+      "value": "main"
+    },
+    {
+      "kind": "sha",
+      "value": "3a0688fb18bc884f60876d2c646d23d78e94e8c5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2744,
+  "ended_at": 1796015205,
+  "exit_code": 0,
+  "heartbeat_at": 1796015205,
+  "host": "cmux",
+  "issue": 4270,
+  "kind": "fixer",
+  "lane_id": "cmux.kfixer-4270-1796012461-p592117-9f14e4f6",
+  "lease_until": 1796051805,
+  "pid": 592117,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796012461,
+  "state": "DONE",
+  "tag": "4270",
+  "worktree": "/home/cmux/agent-infra"
+}
