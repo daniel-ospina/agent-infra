@@ -2537,7 +2537,7 @@ function leads(s,   after) {
 # 7264574860). Three bounded forms, all of them SEVERITY REFERENCES to the reviewer own mutation rows
 # rather than statements about the diff: `that P1 row`, `use the P2 mutant` (that/this/the + a row noun)
 # and `MUTATION (P1)`. Nothing else is removed — see the note in END on the exemption for why the
-# surviving-token test is the sound one.
+# surviving-SEVERITY test (`_row_states_finding`: token OR `label()` word) is the sound one.
 function _strip_attr(l,   s) {
   s = l
   gsub(/([Tt]hat|[Tt]his|[Tt]he)[ \t]+[Pp][0-2][ \t]+(row|rows|mutant|mutants|mutation|mutations|assertion|assertions)/, " ", s)
@@ -2647,9 +2647,10 @@ END {
     # `| scripts/x.sh:12 | the guard returns 0 on a failed read | P1 | blocking |` all stopped being
     # counted — a stated blocker inside the very table, certified). The exemption exists for the
     # reviewer SEVERITY REFERENCES to its own mutation rows (`that P1 row`, `use the P2 mutant`,
-    # `MUTATION (P1)`), so those spans are stripped and the row is exempted ONLY when no P0/P1/P2 token
-    # survives the strip. That is a NARROWING, never a widening: a row that still states a severity
-    # keeps being scanned exactly as before this change, every cue included.
+    # `MUTATION (P1)`), so those spans are stripped and the row is exempted ONLY when no severity of
+    # its own — token OR word, see `_row_states_finding` — survives the strip. That is a NARROWING,
+    # never a widening: a row that still states a severity keeps being scanned exactly as before this
+    # change, every cue included.
     # SOUNDNESS, not a heuristic — and the proof is now stated about BOTH vocabularies (P2, fresh review
     # at dcd8ec128: the earlier proof claimed `label()` AND `leads()` both require a P0-P2 token, which
     # is false for the `label()` WORD arms, so a blocker written in the code-review skill own vocabulary
@@ -2725,8 +2726,8 @@ FINDINGS="$(grep -aiE "$SEV_RE" "$LOG" 2>/dev/null | grep -avE "$SUMMARY_ROW_RE"
 # LINE-LEADING `P0-P3`, which a padded `| P1 | 2 | 0 | 0 |` row satisfies), so the record said it did
 # not block while a note published it. The exemption was narrowed for that reason (see the scanner's
 # `_strip_attr`/`_row_states_finding`): it now drops ONLY a row that states no severity of its own
-# after its attribution REFERENCES are removed, and a line-leading P0/P1/P2 token surviving that strip
-# is precisely what BLOCKS — so such a row can never reach this channel, it refuses the run first.
+# after its attribution REFERENCES are removed, and a surviving severity — token OR word — is precisely
+# what BLOCKS — so such a row can never reach this channel, it refuses the run first.
 # ⚠️ THE ONE REMAINING OVERLAP IS P3 AND IT IS CORRECT: `SEV_RE` admits P3 while nothing in the blocking
 # scan does, so a `| P3 nit | … |` attribution row can be exempted AND published here — which is what
 # this comment exists to do (the reviewer's P3 notes go in their own comment) and never a verdict input.
