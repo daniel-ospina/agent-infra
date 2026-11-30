@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-review-4268-1796060013-p2194513-8e4711d0",
+  "_sha": "57bf8b7c129f28d662d78eb445ca6ba9456c7004",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/review-4268.log"
+    },
+    {
+      "kind": "branch",
+      "value": "pr-4268"
+    },
+    {
+      "kind": "sha",
+      "value": "d1f93ef18d6700c55d0ad8a05b93fce4d92465e3"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/review-4268"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 871,
+  "ended_at": 1796060884,
+  "exit_code": 0,
+  "heartbeat_at": 1796060884,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-review-4268-1796060013-p2194513-8e4711d0",
+  "lease_until": 1796065084,
+  "pid": 2194513,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796060013,
+  "state": "DONE",
+  "tag": "review-4268",
+  "worktree": "/home/cmux/agent-infra/.worktrees/review-4268"
+}
