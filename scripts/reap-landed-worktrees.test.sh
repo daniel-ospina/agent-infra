@@ -220,7 +220,7 @@ mkdir -p "$F2/repo/scripts"
 f2_run "$F2" --repo "$F2/repo/scripts"
 assert_eq "$SUT_RC" 3 "F2: a SUBDIRECTORY of a checkout is refused (it is not the repo the caller named)"
 assert_absent "$OUT" "pass complete" "F2: …and it is not reported as a sweep"
-assert_contains "$OUT" "SKIP reason=no-sweepable-repo" "F2: …and it names WHICH fail-closed branch fired"
+assert_contains "$OUT" "SKIP reason=no-sweepable-repo repo=" "F2: …and it names WHICH fail-closed branch fired — the PER-REPO branch (`repo=`), not the tail guard's bare `SKIP reason=no-sweepable-repo`, which also fires on the 'not a directory' path and would satisfy a shorter needle"
 # ⛔ AND THE INHERITED-`GIT_DIR` SHAPE IS SCRUBBED, NOT TRUSTED (#4258 review 3, MEASURED). With
 # `GIT_DIR` exported, `rev-parse --show-toplevel` answers the DIRECTORY it is given and
 # `--is-bare-repository` answers false — so the pass would read a plain directory as a swept repo and the
@@ -245,7 +245,7 @@ OUT="$(env $GITENV -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT REAP_LW_PROC_ROOT="$
             REAP_LW_STATE_DIR="$F2/state" bash "$SUT" --repo "$F2/bare.git" 2>&1)"; SUT_RC=$?
 assert_eq "$SUT_RC" 3 "F2: a BARE repo is refused — it has no work tree, so there is nothing to prove landed"
 assert_absent "$OUT" "pass complete" "F2: …and it is not reported as a sweep"
-assert_contains "$OUT" "SKIP reason=no-sweepable-repo" "F2: …and it names WHICH fail-closed branch fired"
+assert_contains "$OUT" "SKIP reason=no-sweepable-repo repo=" "F2: …and it names WHICH fail-closed branch fired — the PER-REPO branch (`repo=`), not the tail guard's bare `SKIP reason=no-sweepable-repo`, which also fires on the 'not a directory' path and would satisfy a shorter needle"
 # ⛔ AND THE ZERO-CANDIDATE CASE INSIDE A `.worktrees` THAT EXISTS — the state every repo is in the
 # pass AFTER it has been fully reaped. This is where `CANDS` was declared `""` (a SCALAR) and
 # `${#CANDS[@]}` under `set -u` aborted the whole arm with `CANDS: unbound variable`, i.e. a repo that
