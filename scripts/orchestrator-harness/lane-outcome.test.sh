@@ -327,28 +327,35 @@ drivef() {
 # (measured; see the block above — `( exec bash x.sh ) &` → 130 without `set -m`). It is inside the
 # subshell, so the SUITE itself is never put into job-control mode (which would make every other arm's
 # background job a new process group).
-# ⛔ AND `set -m` CANNOT CROSS AN INHERITED *IGNORE* — the CI shard shape, MEASURED (#4258, review of the
-# shard-8 red). `scripts/run-bash-shards.sh:1223` runs every suite as an ASYNC child
-# (`shard_exec "$1" </dev/null &`) of a shell without job control, so bash sets SIGINT/SIGQUIT to SIG_IGN
-# in THIS suite before a line of it runs; POSIX says a signal ignored on entry cannot be trapped or reset,
-# and bash silently downgrades a `trap` attempt to `trap -- '' INT`. Measured on this box: the suite as an
-# async child of an INT-ignoring shell → `4c INT` `got: '0', want: '130'` (HUP still 129, because HUP is
-# not in the async rule) — the EXACT CI reading, 290/4; nothing inside the suite or the lane can undo it,
-# because the bit is inherited across fork+exec by kernel semantics. `env --default-signal=…` resets the
-# disposition BEFORE the next exec and is the only instrument at this boundary: measured, with it the same
-# shape gives 130 and 294/294, the restored default propagates into the lane's own children, and the
-# driver's process-group design is unaffected. GNU-only (coreutils 8.31+), so the capability is PROBED
-# once — BSD `env` exits 125 without launching anything (`X1`), which would turn a macOS box's every
-# shard red — and the probe's verdict is PRINTED, so an INT arm that grades the box says so instead of
-# looking green.
+# ⛔ AND `set -m` CANNOT CROSS AN INHERITED *IGNORE* — the shard-8 shape, MEASURED (#4271). On the run that
+# reddened CI, this suite inherited SIGINT as SIG_IGN from somewhere ABOVE the driver (job control is ON
+# where the driver backgrounds a shard — `run-bash-shards.sh:1221-1222` — so the POSIX async rule does not
+# fire there, and the source of the ignore was NOT identified; what matters is that the disposition
+# arrived ignored). MEASURED on bash 5.2: driver-sigint-default → the arm reads 130; driver-sigint-ignored
+# → `4c INT` `got: '0', want: '130'` and `4d outcome=done rc=0` — the EXACT CI reading, 290/4 — while HUP
+# still reads 129, because nothing had ignored HUP. That asymmetry is the fingerprint, not a mechanism.
+# ⛔ THE TWO THINGS THAT ARE TRUE OF AN IGNORED-ON-ENTRY SIGNAL, MEASURED (bash 5.2, both cases): bash
+# will not let this shell TRAP it (`trap 'h' INT` is silently downgraded to `trap -- '' SIGINT`), and it
+# will not reset it either WHEN THE IGNORE ARRIVED AT `exec` — `trap - INT QUIT` there is a NO-OP
+# (SigIgn unchanged, handler still downgraded, arm still 0). `trap -` DOES clear an ignore that lives in
+# THIS shell's own trap table (the fork case: SigIgn INT bit 2→0), which is why the distinction matters and
+# why it is written down: the fork case is not the shard case. Only a process that resets the disposition
+# BEFORE exec-crossing the next one crosses this boundary, and that is `env --default-signal=…` — measured
+# LOAD-BEARING, not a hedge: shim `env` to reject the flag in the shard shape and the suite reproduces the
+# EXACT CI fingerprint (290/4, INT→0, HUP→129).
+# The flag is GNU coreutils-only, so it is PROBED once rather than assumed — an `env` that rejects it exits
+# non-zero without launching the lane, which would otherwise turn every shard red on a macOS box — and when
+# the probe fails the consequence is PRINTED: on such a box the INT arm REDS under an INT-ignoring launcher
+# (fail-closed, not silent), and that red is the launcher's disposition reaching the lane, not the lane
+# mishandling a signal it was sent. Foreground runs are unaffected (nothing ignores INT there).
 if env --default-signal=SIGINT true 2>/dev/null; then
   _SIGRESET=(--default-signal=SIGINT,SIGQUIT)
 else
   _SIGRESET=()
-  printf '%s\n' "NOTE (#4258): GNU \`env --default-signal\` is unavailable on this box, so a suite that" \
-      "      inherited SIGINT as IGNORED (the async-shard shape) cannot reset it, and the 4c/4d INT arm" \
-      "      grades THIS box's disposition rather than the lane's. Run the suite in the foreground to grade" \
-      "      the lane (measured: 294/294 both ways where the reset exists)."
+  printf '%s\n' "NOTE (#4271): GNU \`env --default-signal\` is unavailable on this box, so the 4c/4d INT arm" \
+      "      CANNOT reset a SIGINT that reached this suite as IGNORED (an async shard launcher) — it will RED" \
+      "      with rc=0 there, and that red is this launcher's disposition, not the lane. Run the suite in the" \
+      "      foreground to grade the lane on such a box (measured: 294/294 wherever the reset is available)."
 fi
 drive_bg() {
   local wt="$1"; shift
