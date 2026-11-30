@@ -271,6 +271,48 @@ else
 fi
 printf 'HTTP/2 200\r\ndate: %s GMT\r\n\r\n' "$stamp"
 STUB
+# ⛔ `date` IS A SEAM BECAUSE THE RETIREMENT OFFSET IS MEASURED FROM **TWO** CLOCK READS (#4258).
+# `clock_skew_s` subtracts its OWN `date -u +%s` from the epoch of the `Date` header, and the `curl` stub
+# above mints that header from a `date -u +%s` of ITS OWN. A whole-second clock straddles a boundary
+# between two independent reads, so the SAME fixture prints skew=600 or skew=601: MEASURED 2026-11-30 on
+# this box, 199×600 / 1×601 over 200 reps of exactly this arithmetic — and that is the row main's
+# shard (8) reded on (job 142148605164: `printing the offset and the bound it broke (missing:
+# skew=600s bound=120s)`, 797 of 798 assertions passed, the tree unchanged). An arm that asserts an
+# EXACT offset cannot be built from two unsynchronised reads, and widening it to a range would stop it
+# discriminating a real 601 bug from this artifact.
+#   So FIXTURE_FIXED_EPOCH pins the CURRENT-CLOCK READ of the code under test — the shim is on PATH, so
+# the curl stub reads it too and the two reads collapse to one value. NOTHING ELSE is pinned, and that
+# is enforced by an ALLOWLIST rather than a blocklist of conversion options: the pin applies only when
+# EVERY token is a UTC selector (`-u`/`--utc`/`--universal`) or the exact seconds format `+%s`. Any
+# token at all that is not one of those — `-d`, `-d@X`, `-r`, `-r1600000000`, `-j -f`, `-v-2d`,
+# `--date`, `--date=…`, `--dat=…`, or simply a stamp or a file — DELEGATES.
+# ⛔ THAT DIRECTION IS THE POINT. A needless delegate costs at most the original straddle (a known
+# ~1% flake); a needless pin would answer a CONVERSION with a constant, so `clock_skew_s` would compute
+# pin−pin=0 and the arm would grade the shim instead of the clock guard. Two review rounds found
+# spelling holes in a blocklist (`-v-2d`; then `-d@1600000000` and the GNU abbreviation `--dat=…`, with
+# no live caller for any of them); an allowlist has no hole left to find, because unrecognised is the
+# DELEGATING branch. Do not "simplify" this back into a list of options to exclude.
+cat >"$BIN/date" <<'STUB'
+#!/usr/bin/env bash
+if [ -n "${FIXTURE_FIXED_EPOCH:-}" ]; then
+  pin=1; saw_s=0
+  for a in "$@"; do
+    case "$a" in
+      -u|--utc|--universal) : ;;
+      +%s) saw_s=1 ;;
+      *) pin=0 ;;   # not the bare UTC clock read: a conversion, a stamp, a file, a format with more
+                    # than `%s`, or an option this shim has never heard of. DELEGATE.
+    esac
+  done
+  if [ "$pin" = 1 ] && [ "$saw_s" = 1 ]; then printf '%s\n' "$FIXTURE_FIXED_EPOCH"; exit 0; fi
+fi
+# ⛔ THE DELEGATE NEEDS THE SAME /bin -> /usr/bin FALLBACK THE `ls` STUB ABOVE CARRIES (review P2-2).
+# This shim is on PATH for the WHOLE suite, and the `exec` below is reached on every call while the pin
+# is unset — so a box without /bin/date (non-merged /usr) would red the suite wholesale instead of
+# failing one arm.
+if [ -x /bin/date ]; then exec /bin/date "$@"; fi
+exec /usr/bin/date "$@"
+STUB
 chmod +x "$BIN"/*
 
 # ── the runner release, stubbed to GitHub's real shape ──────────────────────────────────────
@@ -2565,7 +2607,10 @@ fresh_pool skew; reset_logs
 register pi-runner-skew
 printf 'Failed to create a session. The runner registration has been deleted from the server, please re-configure.\n' \
   >"$RUNNER_ROOT/pi-runner-skew/listener.log"
-out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 FIXTURE_TIME_SKEW_S=600 run reclaim)"
+# ⛔ THE OFFSET IS ASSERTED EXACTLY, SO THE CLOCK IT IS MEASURED AGAINST IS PINNED (see the `date` shim
+# above). Without the pin this row reds ~0.5–1.5% of runs on UNCHANGED code — which is exactly how it
+# read as a tree defect on main's shard (8) while the tree was sound.
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 FIXTURE_TIME_SKEW_S=600 FIXTURE_FIXED_EPOCH="$(date -u +%s)" run reclaim)"
 assert_eq "$?" "3" "a clock 600 s off GitHub's REFUSES the retirement (rc 3)"
 assert_contains "$out" "skew=600s bound=120s" "printing the offset and the bound it broke"
 assert_file "$RUNNER_ROOT/pi-runner-skew/.runner" "and NOTHING was deleted"
