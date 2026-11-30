@@ -253,7 +253,7 @@ sweep_repo() { # <repo-path>
     # declaration makes the zero case a measured 0. `reap-landed-worktrees.test.sh` F2 now pins it.
     local CANDS=() n_cands=0 off=0 i=0 new_off=0
     local kept_ahead=0 kept_dirty=0 kept_held=0 kept_detached=0 kept_unprovable=0
-    local self_pwd now_sha now_dirty why _top _bare
+    local self_pwd now_sha now_dirty why _top
 
     canon="$(cd "$repo" 2>/dev/null && pwd -P)" || { note "$SCRIPT_NAME: repo '$repo' is not a directory — skipped"; RC=3; return 1; }
     # ⛔ A REPO WITH NO `.worktrees` IS *SWEPT*, NOT UNSWEEPABLE. The early return below answers the
@@ -282,15 +282,19 @@ sweep_repo() { # <repo-path>
     if [ ! -d "$canon/.worktrees" ]; then
         # ⛔ AND `rev-parse --git-dir` ALONE IS NOT ENOUGH (#4258 review 2, P2). It SUCCEEDS in three
         # shapes that are not the named repo: a SUBDIRECTORY of a checkout (it returns the parent's git
-        # dir), a BARE repo (there is no `.worktrees` to sweep and nothing to reap), and any directory
-        # when `GIT_DIR` is inherited from the environment. All three would print `pass complete …
-        # examined=0` and exit 0 — the same "completed sweep over something that was never examined" this
-        # block exists to close. So the path must BE the top level (which the `GIT_DIR` shape also fails,
-        # since `--show-toplevel` then answers for the other repo) and must not be bare.
+        # dir), a BARE repo (nothing to sweep, no work tree), and any directory when `GIT_DIR` is
+        # inherited from the environment. All three would print `pass complete … examined=0` and exit 0 —
+        # the same "completed sweep over something that was never examined" this block exists to close.
+        # ⛔ ONE TEST DECIDES ALL THREE: the path must BE the top level. MEASURED (#4258 review 6):
+        # `--is-bare-repository` is NOT a second condition here — a bare repo answers `true` but
+        # `--show-toplevel` fails on it (`fatal: this operation must be run in a work tree`), so `_top`
+        # is empty and this test already refuses; and the only shape where `_top == canon` AND bare is an
+        # inherited `GIT_DIR`, which the scrub above removes first. A separate bare term would therefore
+        # be dead code that reads as protection (deleting it reddened no arm). The `GIT_DIR` shape fails
+        # here too, because `--show-toplevel` then answers for the OTHER repo.
         _top="$(git_at "$canon" rev-parse --show-toplevel 2>/dev/null || true)"
-        _bare="$(git_at "$canon" rev-parse --is-bare-repository 2>/dev/null || true)"
-        if [ "$_top" != "$canon" ] || [ "$_bare" = "true" ]; then
-            note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — '$canon' is not a git checkout's top level (or is bare); nothing was reaped (exit 3)"
+        if [ "$_top" != "$canon" ]; then
+            note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — '$canon' is not a git checkout's top level (not a checkout, a subdirectory of one, or bare); nothing was reaped (exit 3)"
             emit "SKIP reason=no-sweepable-repo repo=$canon"
             RC=3; return 1
         fi
