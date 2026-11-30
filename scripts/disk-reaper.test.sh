@@ -3700,13 +3700,17 @@ assert_eq "$([ "$T64_TOTAL" -ge "$T64_RC_FREED" ] && [ "$T64_TOTAL" -ge 0 ] && e
 # reading of the box: the fixture gives up 3 MB and the stub credits 8 MB per reading pair.
 assert_eq "$([ "$T64_RC_FREED" -gt 0 ] && echo yes || echo no)" "yes" \
     "T64 the sixth class's OWN figure is a measured non-zero (rc=${T64_RC_FREED}MB), so the row above cannot pass on two zeros"
-# ⛔ THE DU FIGURE IS READ FROM THE ARMED PASS'S OWN RECORD, NOT FROM THE WHOLE APPEND-ONLY LOG (#4258
-# review, P2). `reap-runner-cache.sh` APPENDS a `SUMMARY` per pass, and this fixture writes `cache_mb=3`
-# in the DRY-RUN that precedes it — so `assert_contains` over the whole file could be satisfied by the
-# earlier reading, which defeats the point of a "second, independent witness" for the ARMED pass. Scoped
-# to the LAST record, which is the armed pass's.
-assert_contains "$(grep 'SUMMARY class=' "$RC_LOG" 2>/dev/null | tail -1)" "cache_mb=3 " \
-    "T64 … and the ARMED pass's own du reading (cache_mb=3, a \`du\` figure — not a delta) shows there was something there to free"
+# ⛔ THE DU FIGURE IS READ FROM THE RECORD THE FIXTURE OWNS, NOT FROM "SOMEWHERE IN THE LOG" (#4258
+# review, P2). `reap-runner-cache.sh` APPENDS one `SUMMARY` per pass, and the DRY-RUN that precedes the
+# armed pass already writes one — so a bare `assert_contains` over the whole file proved "3 MB existed at
+# some point", which the dry-run alone satisfies. Pinned to the FIRST record, i.e. the pre-pass reading.
+# ⛔ AND THE RECORD IS SPELLED `SUMMARY class=…` ON THE PASS LOG BUT `SUMMARY census=…` ON THE OWNER'S
+# OWN LOG FILE (`reap-runner-cache.sh:1550` vs `:1556`) — this fixture reads RC_LOG, i.e. the second.
+assert_contains "$(grep 'SUMMARY census=' "$RC_LOG" 2>/dev/null | head -1)" "cache_mb=3 " \
+    "T64 … the PRE-pass reading shows 3 MB was there to free (cache_mb=3, a \`du\` figure — not a delta)"
+# ⛔ AND THE ARMED HALF IS THE PASS'S OWN EVIDENCE, NOT A SECOND LOG READ: the armed pass reaped the
+# cache, so the rows that prove it are the `reaped=1` record and `assert_nodir "$PIN_INST/.cache"` above
+# — both already asserted, and both impossible to satisfy from the dry-run.
 
 # ── T65: an UNSIZED candidate's path is published intact (#4169 review, P3) ──────────────────────
 # The owner emits `REAP ?MB <path> kind=…` when `du` cannot size a candidate, and the parse here used
