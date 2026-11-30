@@ -238,8 +238,14 @@ last_line_marker() {   # prints DONE|PARTIAL|BLOCKED for a marker GLUED to the e
   # indistinguishable — the `lane-record:` note directly above the verdict is the attribution.
   pre="${last%"LANE-DONE: $v"}"
   [ -n "$pre" ] || return 1     # column 0 = anchored, and the anchored arms already own that case
+  # ⛔ THE CHARACTER BEFORE THE MARKER MUST BE A WORD CHARACTER — not merely "not a space" (review
+  # cycle 6, P3): a QUOTATION ends in `"` or a backtick, so `the expected output is "LANE-DONE: DONE` and
+  # ``a reader consumes `LANE-DONE: DONE`` slipped through a whitespace-only test with rc 0 and a
+  # manufactured verdict — the same fail-OPEN class, one character away. Glue-to-a-word is the only
+  # shape a forgotten line break produces (`…my reportLANE-DONE: DONE`); anything else is prose, and
+  # prose fails CLOSED here.
   case "$pre" in
-    *[[:space:]]) return 1 ;;   # preceded by a space/tab: a sentence, not a forgotten line break
+    *[!A-Za-z0-9]) return 1 ;;
   esac
   sz="$(wc -c <"$A" 2>/dev/null | tr -d ' ')"; sz="${sz:-0}"
   # ⛔ AND A TRUNCATING REWRITE MAKES A MID-LINE MARKER UNATTRIBUTABLE, so this arm declines (fail
@@ -265,7 +271,11 @@ repair_midline_verdict() {   # 0 ONLY when the artifact now carries this launch'
   ensure_newline
   printf 'lane-record: the turn wrote its verdict without a line break before it (mid-line, which no ^-anchored reader can see); re-asserting "LANE-DONE: %s" verbatim\n' "$v" >>"$A" 2>/dev/null || true
   printf 'LANE-DONE: %s\n' "$v" >>"$A" 2>/dev/null || true
-  grep -qxF "LANE-DONE: $v" "$A" 2>/dev/null
+  # ⛔ AND THE LANDED CHECK IS LAUNCH-SCOPED (review cycle 6, P3): `grep -qxF` over the WHOLE file
+  # accepted a verdict that only a PREVIOUS run had written — on a relaunch whose artifact went
+  # read-only, the loop exited 0 having written no note and no verdict of its own. The same
+  # `tail -c +START_OFF` bound every other read uses applies here.
+  tail -c "+$((START_OFF + 1))" "$A" 2>/dev/null | grep -qxF "LANE-DONE: $v"
 }
 ensure_newline
 printf '%s\n' "$ENTER_LINE" >>"$A"

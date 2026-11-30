@@ -182,6 +182,15 @@ chmod +x "$TMP/bin/pi-quote"
 STUB_TEXT='the last line should read: LANE-DONE: DONE' STUB_ARTIFACT="$TMP/a-quote.md" PI_BIN="$TMP/bin/pi-quote" bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-quote.md" --turns 1 --turn-budget 20 >/dev/null 2>&1; brc=$?
 [ "$brc" = 1 ]; ck "a SENTENCE ending in a marker is not a verdict (whitespace before it ⇒ quoted, rc 1)" $?
 [ "$(grep -cE '^LANE-DONE: DONE$' "$TMP/a-quote.md")" = 0 ]; ck "…and nothing is manufactured from it" $?
+# ⛔ AND A QUOTED OR BACKTICKED MARKER IS STILL A QUOTATION (review cycle 6, P3): the glue test was
+# "not preceded by whitespace", so a QUOTE or a BACKTICK before the marker slipped through — the same
+# fail-OPEN class, one character away. Glue-to-a-WORD is the only shape a forgotten line break produces.
+for q in 'the expected output is "LANE-DONE: DONE' 'a reader consumes `LANE-DONE: DONE'; do
+  rm -f "$TMP/a-q2.md"
+  STUB_TEXT="$q" STUB_ARTIFACT="$TMP/a-q2.md" PI_BIN="$TMP/bin/pi-quote" bash "$LAUNCH" --brief "$TMP/b.md" --artifact "$TMP/a-q2.md" --turns 1 --turn-budget 20 >/dev/null 2>&1; brc=$?
+  [ "$brc" = 1 ]; ck "a marker after a quote/backtick is a QUOTATION, not a verdict (rc 1)" $?
+  [ "$(grep -cE '^LANE-DONE: DONE$' "$TMP/a-q2.md")" = 0 ]; ck "…and no verdict is manufactured from it" $?
+done
 # ⛔ AND AN UNWRITABLE ARTIFACT CANNOT BE EXITED 0 WITH NO ANCHORED VERDICT (review cycle 5, P2 #2).
 # The predicate used to ask the bare mid-line reader, so on a read-only artifact (a permission change, a
 # full disk) turns 2 and 3 exited 0 carrying ZERO anchored verdicts — while the single-turn path happened

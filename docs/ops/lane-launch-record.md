@@ -177,8 +177,9 @@ the looser one, because it can only ADD a verdict to the record.** Three limits,
   verdicts out of prose*: `I cannot claim LANE-DONE: DONE because the tests fail` → rc `0` with an
   anchored `LANE-DONE: DONE`, i.e. a lane saying it did **not** finish recorded as finished. A false
   `DONE` fails **open**, which is strictly worse than the false `turns exhausted` (fail **closed**) it
-  replaced. So the match is a *suffix* match, and prose wrapped around a marker cannot produce one. If a
-  line ever carries two markers the suffix wins — the same "newest last" rule the grammar already uses.
+  replaced. So the match is a *suffix* match whose marker must be **glued to a word character**, and prose wrapped
+  around a marker cannot produce one. Two markers on one line resolve to the *glued* suffix — the grammar's
+  "newest last" rule; if neither is glued, the line is prose and none of them counts.
 - **The line must belong to this launch.** It must start at or after the launch offset, exactly as the
   anchored arm requires. Without that, a turn that rewrote `$A` back to a *shorter* pre-launch state had
   its pre-launch `prior reportLANE-DONE: DONE` adopted as this launch's verdict (rc `0`) — the relaunch
@@ -186,8 +187,9 @@ the looser one, because it can only ADD a verdict to the record.** Three limits,
 - **The marker must be GLUED to a word.** A suffix match alone cannot tell what the turn *asserted* from
   what it *quoted* at the end of a sentence, and this fleet writes *about* these markers constantly:
   `the last line should read: LANE-DONE: DONE` was adopted as a verdict (rc `0`). A forgotten line break
-  glues the marker onto the turn's last word (`…my reportLANE-DONE: DONE`); a sentence that merely
-  mentions it has whitespace in front. So whitespace before the marker ⇒ not a verdict. **Accepted
+  glues the marker onto the turn's last **word** (`…my reportLANE-DONE: DONE`); a sentence that merely
+  mentions it has whitespace, a quote, a backtick or other punctuation in front. So anything other than a
+  letter or digit immediately before the marker ⇒ not a verdict. **Accepted
   residual:** a turn that describes the marker at the very end of its last line with *no* space before
   it is still indistinguishable — the `lane-record:` note directly above the verdict is the attribution
   a reader can follow, and the alternative (refusing every mid-line marker) restores the false
