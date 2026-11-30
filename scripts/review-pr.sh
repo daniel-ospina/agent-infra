@@ -1747,8 +1747,19 @@ grep -av '^\[review-pr\] ' "$LOG" 2>/dev/null | grep -av '^[[:space:]]*$' \
                           if (!hpos) continue
                           # ⛔ A REAL TAG, NOT A MENTION (`<codespan`, `<prev`): the character after
                           # the tag name must END it. A mention cannot open a region.
+                          # ⛔ AND THE END OF THE LINE ENDS IT TOO (P3, advisory of the fresh review at
+                          # `178f02cf` — MEASURED as a FAIL-OPEN on this very arm): the terminator was
+                          # `>`, a space or a tab, so a `<pre` that ENDS the line — a type-1 start
+                          # condition in CommonMark §4.6, quoted verbatim: *"line begins with the
+                          # string `<pre` … followed by a space, a tab, the string `>`, **or the end
+                          # of the line**"* — opened nothing, and a verdict quoted from the line after
+                          # it BECAME the verdict. The measurement is the twin of the block below: the
+                          # `<pre`+EOL form answered `live` here and `quoted` with `>`. Only the
+                          # under-skip is repaired; the over-skip a bare mention at EOL now costs is
+                          # the DECLARED RESIDUAL the next comment names (a paid re-run, never a
+                          # record).
                           hnext = substr(lo, hpos + length(tg) + 1, 1)
-                          if (hnext != ">" && hnext != " " && hnext != "\t") continue
+                          if (hnext != "" && hnext != ">" && hnext != " " && hnext != "\t") continue
                           # a tag opened AND closed on this line is one line of quotation
                           if (index(lo, "</" tg)) { sk[i] = 1; continue }
                           hclose = 0
@@ -2069,7 +2080,56 @@ mutation_section_from() { # <transcript> [--state] -> the reviewer's section on 
       return (p >= 2)
     }
     END {
-      # ── PASS 1: mark every QUOTED line (fenced, or an indented code block) ──
+      # ── PASS 0: the HTML CODE SPANS, on the SAME definition the verdict parser already enforces ──
+      # ⛔ AN HTML BLOCK IS QUOTATION TOO, AND ITS ABSENCE HERE WAS THE HOLE (BLOCKING, fresh review
+      # of PR #4268, comment 7264574860). PASS 1 handled fences and the 4-column indent only, while
+      # the verdict map (:1729, the `── (3) HTML CODE SPANS` arm — that arm, never a fourth rule)
+      # has treated <pre>/<code> as regions since #2288, so a canonical MUTATION ATTRIBUTION table
+      # PASTED BACK inside <pre> was classified live, published as the reviewer own claim, and its
+      # rows exempted from the blocking scan. MEASURED with the real programs, <pre> + canonical
+      # heading + a row saying `that P1 row` + CLEAN / REVIEW_VERDICT: CLEAN / FINDINGS_BLOCKING: 0:
+      #     pre-fix  → --state live, the row PRINTED, the CLEAN REFUSED (correct)
+      #     at this PR head → --state live, --range `6 8`, nothing printed → a CERTIFIED CLEAN over a
+      #                quoted section, and brief-gate.sh --mutation-missing rc=0 on the republication
+      # i.e. the change turned a false REFUSAL into a false ATTESTATION, strictly the worse direction.
+      # ⛔ THE DEFINITION IS REUSED, NOT REINVENTED: a real tag (the character after the tag name ends
+      # it, so a mention like <codespan or <prev opens nothing), paired with its OWN next closer, and
+      # an opener with no closer running to end-of-file — the same three rules, and the same direction
+      # (over-skipping costs a paid re-run, exit 11 here; under-skipping mints a record). A FOURTH
+      # notion of quoted material is exactly the drift this function was written against.
+      # ⚠️ AN OPEN HTML OPENER WITH NO CLOSER RUNS TO END-OF-FILE, so a transcript that merely MENTIONS
+      # a bare <pre>/<code> and then concludes finds no live heading — the same declared residual and
+      # the same fail-closed direction as the verdict map arm and the fence arm.
+      for (i = 1; i <= n; i++) {
+        lo = tolower(L[i])
+        for (k = 1; k <= 2; k++) {
+          tg = (k == 1) ? "pre" : "code"
+          hpos = index(lo, "<" tg)
+          if (!hpos) continue
+          # ⛔ THE END OF THE LINE IS A TERMINATOR, AND ITS ABSENCE WAS THIS PASS OWN FAIL-OPEN
+          # (P3, advisory of the fresh review at `178f02cf` — MEASURED, and it is the same
+          # false-attestation class this whole pass was added for, one markup edge over). The test
+          # accepted `>`, a space and a tab, so a `<pre` written at the END of its line opened
+          # NOTHING — and CommonMark §4.6 makes exactly that a type-1 start condition (spec
+          # 0.31.2, fetched: *"line begins with the string `<pre` … followed by a space, a tab, the
+          # string `>`, or the end of the line"*). Measured on the §BX(40) fixture with its opener
+          # written `<pre` and nothing after it: `--state` answered `live`, `--range` `6 8`, the
+          # extraction PUBLISHED the quoted table (its `</pre>` and all), and the blocking scan
+          # printed none of its rows — i.e. a CLEAN certified over a quoted section that states a
+          # blocker. With `>` in the same position the same fixture answers `quoted` / `0 0` /
+          # empty extraction and the row is scanned. The fix is the SPEC terminator set, not a
+          # fourth notion of quotation: `""` is the end of the line, and `substr` answers it.
+          hnext = substr(lo, hpos + length(tg) + 1, 1)
+          if (hnext != "" && hnext != ">" && hnext != " " && hnext != "\t") continue
+          if (index(lo, "</" tg)) { hql[i] = 1; continue }
+          hclose = 0
+          for (j = i + 1; j <= n; j++)
+            if (index(tolower(L[j]), "</" tg)) { hclose = j; break }
+          if (!hclose) hclose = n
+          for (t = i; t <= hclose; t++) hql[t] = 1
+        }
+      }
+      # ── PASS 1: mark every QUOTED line (fenced, an indented code block, or an HTML block) ──
       fence = 0; fencec = ""; fencelen = 0
       for (i = 1; i <= n; i++) {
         s = L[i]; col = 0; ln = length(s); q = 1
@@ -2080,7 +2140,7 @@ mutation_section_from() { # <transcript> [--state] -> the reviewer's section on 
           break
         }
         rest = substr(s, q)
-        quoted[i] = fence
+        quoted[i] = (fence || hql[i]) ? 1 : 0
         if (col >= 4) { quoted[i] = 1; continue }   # indented code block: quoted, and never a fence
         if (match(rest, /^(```|~~~)/)) {
           fc = substr(rest, 1, 1); fl = 0
@@ -2497,6 +2557,43 @@ function leads(s,   after) {
   if (after ~ /^[[:alnum:]]/) { DE = 0; return 0 }
   return 1
 }
+# ⛔ THE ATTRIBUTION REFERENCES ARE STRIPPED, NOT THE ROW (P2, fresh review of PR #4268, comment
+# 7264574860). Three bounded forms, all of them SEVERITY REFERENCES to the reviewer own mutation rows
+# rather than statements about the diff: `that P1 row`, `use the P2 mutant` (that/this/the + a row noun)
+# and `MUTATION (P1)`. Nothing else is removed — see the note in END on the exemption for why the
+# surviving-SEVERITY test (`_row_states_finding`: token OR `label()` word) is the sound one.
+function _strip_attr(l,   s) {
+  s = l
+  gsub(/([Tt]hat|[Tt]his|[Tt]he)[ \t]+[Pp][0-2][ \t]+(row|rows|mutant|mutants|mutation|mutations|assertion|assertions)/, " ", s)
+  gsub(/(MUTATION|[Mm]utation)[ \t]*\([Pp][0-2]\)/, " ", s)
+  return s
+}
+# Does the row still state a severity of its own, i.e. would it be scanned as a finding?
+# ⛔ TWO VOCABULARIES, NOT ONE (P2, fresh review at dcd8ec128 — the BLOCKING finding). This test was a
+# `P0-P2` TOKEN proxy, and the exemption soundness argument was written on it: "the scan can only
+# print a line through `label()` or `leads()`, and both require a P0-P2 token". That is FALSE for
+# `label()`, whose WORD arms (`[High] …`, `**Blocker** …`, `Severity: high …`, `Blocker: path:12`) fire
+# on a line carrying no `P<n>` at all — the vocabulary this scanner was deliberately extended to
+# recognise in the tenth fresh review of #2288. So a canonical attribution row whose OBSERVED cell
+# stated a real blocker in that vocabulary was exempted, `counts_only` was never reached, and CLEAN
+# was certified over a stated blocker (MEASURED: `| … | that P1 row | [High] scripts/x.sh:12 — the guard
+# returns 0 on a failed read |` answered EXEMPT here while the scanner PRINTED it with the exemption
+# disabled).
+# ⛔ THE TOKEN TEST IS KEPT AND `label()` IS OR-ED IN, ON PURPOSE: the exemption may only ever NARROW,
+# so no row that blocked at dcd8ec128 may start being exempt, and `label()` can only ADD a block (its
+# only non-word arms all require a `P<n>` token, so on a stripped row carrying no token it is exactly
+# the word vocabulary — there is no second severity grammar here, it is the scan own definition).
+# `leads()` needs no arm of its own: it requires a LINE-LEADING P0-P2 token, which the token test
+# already catches, and `_strip_attr` never removes a leading token.
+# `label()` writes the program-global LS/LE/DE/DEC/NOUN_CUE and the caller needs those for the SAME
+# line own `cue` computation, so they are saved and restored here rather than left clobbered.
+function _row_states_finding(l,   s, _ls, _le, _de, _dec, _noun, _r) {
+  s = _strip_attr(l)
+  _ls = LS; _le = LE; _de = DE; _dec = DEC; _noun = NOUN_CUE
+  _r = (s ~ /[Pp][0-2]/) || label(s)
+  LS = _ls; LE = _le; DE = _de; DEC = _dec; NOUN_CUE = _noun
+  return _r
+}
 { L[NR] = $0 }
 END {
   # ⛔ THE SECTION RANGE ARRIVES THROUGH ENVIRON, NOT `-v` (the same measured reason the section
@@ -2567,8 +2664,30 @@ END {
     # the issue own transcript shape stays over-blocked (P3, round 4). This is the SAME rule the
     # section reader states as `_is_tbl_row` — that function lives in the OTHER awk program (they are
     # program-local), so the rule is written here on a COPY of the line, never on `raw` itself.
+    # ⛔ AND ONLY A ROW THAT STATES NOTHING BUT ATTRIBUTION REFERENCES IS EXEMPT (P2, fresh review of
+    # PR #4268, comment 7264574860 — MEASURED with the real programs: the width bound alone exempted
+    # ANY same-width row, so `| P1 | 2 | 0 | 0 |` padded to the table width, a canonical row whose
+    # OBSERVED cell says `the row STAYED GREEN — the guard is vacuous (P1)`, and
+    # `| scripts/x.sh:12 | the guard returns 0 on a failed read | P1 | blocking |` all stopped being
+    # counted — a stated blocker inside the very table, certified). The exemption exists for the
+    # reviewer SEVERITY REFERENCES to its own mutation rows (`that P1 row`, `use the P2 mutant`,
+    # `MUTATION (P1)`), so those spans are stripped and the row is exempted ONLY when no severity of
+    # its own — token OR word, see `_row_states_finding` — survives the strip. That is a NARROWING,
+    # never a widening: a row that still states a severity keeps being scanned exactly as before this
+    # change, every cue included.
+    # SOUNDNESS, not a heuristic — and the proof is now stated about BOTH vocabularies (P2, fresh review
+    # at dcd8ec128: the earlier proof claimed `label()` AND `leads()` both require a P0-P2 token, which
+    # is false for the `label()` WORD arms, so a blocker written in the code-review skill own vocabulary
+    # — `[High] scripts/x.sh:12 — …` — was exempted and the run certified CLEAN over it). The test is
+    # the token OR `label()`, i.e. the same two detectors the scan itself runs, so "the row states no
+    # severity of its own" is exactly "this row cannot be a finding except through a reference", which
+    # is the whole subject of the exemption. A P3-only row is exempted and cannot block either way
+    # (this file contract: a P3 nit never blocks).
+    # ⚠️ STATED RESIDUAL (over-block direction, a paid re-run, never a record over a blocker): a
+    # reference spelling outside the bounded forms below — e.g. `the P1/mutant pair` — is not stripped,
+    # so the row blocks. That is the direction this file always chooses when shape and meaning disagree.
     _row = raw
-    if (gsub(/\|/, "|", _row) >= 2 && ms_start > 0 && i >= ms_start && i <= ms_end) continue
+    if (gsub(/\|/, "|", _row) >= 2 && ms_start > 0 && i >= ms_start && i <= ms_end && !_row_states_finding(raw)) continue
     # ⛔ A TABLE SCAFFOLD IS NOT A FINDING (P3, fresh review of #2288 — over-block: a paid review
     # discarded). A clean report that closes with `| P0 | P1 | P2 |` / `|---|---|---|` /
     # `| 0 | 0 | 0 |` was refused: the HEADER row leads with a severity token and sits in a table,
@@ -2624,6 +2743,20 @@ SUMMARY_ROW_RE='^[[:space:]]*\|?[[:space:]]*(\*\*|__)?[[:space:]]*P[0-3][[:space
 TABLE_HDR_RE='^[[:space:]]*\|([[:space:]]*(\*\*|__)?[[:space:]]*P[0-3][[:space:]]*(\*\*|__)?[[:space:]]*\|)+[[:space:]]*$'
 TABLE_SEP_RE='^[[:space:]]*\|([[:space:]]*[-:]+[[:space:]]*\|)+[[:space:]]*$'
 FINDINGS="$(grep -aiE "$SEV_RE" "$LOG" 2>/dev/null | grep -avE "$SUMMARY_ROW_RE" | grep -avE "$TABLE_HDR_RE" | grep -avE "$TABLE_SEP_RE" || true)"
+# ⛔ THIS CHANNEL IS NOT GIVEN THE MUTATION RANGE, AND IT NO LONGER NEEDS IT (P2, fresh review of PR
+# #4268, comment 7264574860: "`$FINDINGS` is not given the mutation range, so rows the record exempts
+# are still published as non-blocking notes"). The reviewer's objection is exact and it was right for
+# the rule as drafted — a row dropped by WIDTH alone could still be SELECTED here (this grep keys on a
+# LINE-LEADING `P0-P3`, which a padded `| P1 | 2 | 0 | 0 |` row satisfies), so the record said it did
+# not block while a note published it. The exemption was narrowed for that reason (see the scanner's
+# `_strip_attr`/`_row_states_finding`): it now drops ONLY a row that states no severity of its own
+# after its attribution REFERENCES are removed, and a surviving severity — token OR word — is precisely
+# what BLOCKS — so such a row can never reach this channel, it refuses the run first.
+# ⚠️ THE ONE REMAINING OVERLAP IS P3 AND IT IS CORRECT: `SEV_RE` admits P3 while nothing in the blocking
+# scan does, so a `| P3 nit | … |` attribution row can be exempted AND published here — which is what
+# this comment exists to do (the reviewer's P3 notes go in their own comment) and never a verdict input.
+# Applying the range here as a BLANKET sed would suppress a genuine finding written inside the block,
+# so the reconciliation is the narrowed exemption, not a second, coarser filter on this channel.
 # The union is composed HERE — composing it above `SUMMARY_ROW_RE` (the first attempt at this fix)
 # left it assigned before the row filter existed and then silently OVERWRITTEN, so the widened scan
 # was dead code and the fail-open survived.
@@ -2644,7 +2777,21 @@ BLOCK_SCAN_FILE="$RUN_DIR/blocking-findings.raw"
 # reviewer's own assertions, never a finding in the diff. The range comes from the SAME function that
 # publishes the section (one definition, not a second grammar), and an unreadable/absent range is
 # `0 0`, i.e. NO exemption: the fail-closed default is exactly the behaviour before this change.
-MUT_SECTION_RANGE="$(mutation_section_from "$LOG" --range 2>/dev/null || true)"
+# ⛔ A FAILED READ OF THE RANGE IS NOT "NO HEADING" (P2, fresh review of PR #4268, comment
+# 7264574860). This read was `$(… 2>/dev/null || true)` and then sanitised to `0 0`, so an awk that
+# could not RUN the program — exactly the `-v`/dialect failure this function own comments were written
+# for — was indistinguishable from a transcript with no live heading, and silently degraded to the
+# pre-fix over-block with no diagnostic and no test pinning it. The sibling rule three stages down
+# ("A FAILED READ IS NOT AN EMPTY VALUE") is applied here now: the status is measured, and a non-zero
+# one REFUSES rather than choosing an exemption policy on a range nothing actually computed.
+MUT_SECTION_RANGE="$(mutation_section_from "$LOG" --range 2>"$RUN_DIR/mutation-range.err")"
+MS_RANGE_RC=$?
+if [ "$MS_RANGE_RC" -ne 0 ]; then
+  err "$PROG: the MUTATION-ATTRIBUTION range reader failed (rc=$MS_RANGE_RC) — the reviewer's transcript could not be read for its own attribution table, so whether its rows are metadata or findings is unknown."
+  err "  This is a tool failure, NOT a clean review and not \"no section\": no comment was posted and NO record was written."
+  err "  Reader stderr: $(head -3 "$RUN_DIR/mutation-range.err" 2>/dev/null | tr '\n' ' ')"
+  die "$E_SCAN" "the mutation-section range read did not run — re-run where awk works (transcript: $TRANSCRIPT)"
+fi
 MS_START="${MUT_SECTION_RANGE%% *}"; MS_END="${MUT_SECTION_RANGE##* }"
 case "${MS_START:-}" in ''|*[!0-9]*) MS_START=0 ;; esac
 case "${MS_END:-}" in ''|*[!0-9]*) MS_END=0 ;; esac
@@ -4119,12 +4266,48 @@ if [ "$VERDICT" = clean ]; then
       # (quoted → `quoted`) and a genuine omission (`none`). The remedy differs — a paste needs the
       # reviewer told not to fence it, an omission needs the reviewer told it is missing — so the
       # sentence is chosen by measurement, like the INDENTED and REDACTION arms below it.
-      _ms_state="$(mutation_section_from "$LOG" --state 2>/dev/null)"
+      # ⛔ THREE QUOTING FORMS, NAMED: the classifier reads the extractor own quoted map, which covers a
+      # fence, a 4-column indent AND an HTML <pre>/<code> block — the third form this file has treated as
+      # quotation since #2288, and the one whose absence from the extractor was the BLOCKING finding in
+      # the review of PR #4268 (comment 7264574860). The sentence names all three so a reviewer whose
+      # block was pasted inside <pre> is not told to un-fence something that was never fenced.
+      # ⛔ THE SIBLING READ OF THE SAME FUNCTION AT THE SAME SEAM (P3, fresh review at dcd8ec128 — the
+      # `--range` read above measures its rc for exactly this reason, and this one, one line over, did
+      # not). A failed awk here yields an empty `_ms_state`, which takes the `else` arm and tells the
+      # operator "REVIEWER OMISSION" — sending them to re-run the reviewer into the same tool failure,
+      # the unsatisfiable loop these comments exist to remove. It is not a fail-open (both arms reach
+      # `die "$E_VACUOUS"`, rc 11) and `MS_CAUSE` is message-only, so only the DIAGNOSIS was wrong; the
+      # rule is still the file's own ("A FAILED READ IS NOT AN EMPTY VALUE"), and an unknown state must
+      # refuse as a TOOL failure at E_SCAN, never be reported as a claim about the reviewer's output.
+      _ms_state="$(mutation_section_from "$LOG" --state 2>"$RUN_DIR/mutation-state.err")"
+      _ms_state_rc=$?
+      if [ "$_ms_state_rc" -ne 0 ]; then
+        # ⛔ SAY WHAT IS TRUE AT *THIS* SEAM, NOT WHAT IS TRUE AT THE RANGE READER (P3, finding 1 of the
+        # fresh review at `178f02cf`). "no comment was posted" is the `--range` reader's `:2767` wording,
+        # where it IS true — that read runs before anything is published. Here it is FALSE whenever the
+        # transcript carries a non-severity note: `post_comment` publishes the reviewer's non-blocking
+        # NOTES comment at `:4084` (under `VERDICT = clean` with a non-empty FINDINGS), ~200 lines ABOVE
+        # this arm, and `SEV_RE` (`:1921`) admits a line-leading `P3` that nothing in the blocking scan
+        # can block on — so a CLEAN transcript with a P3 note and no live MUTATION ATTRIBUTION arrives
+        # here with the notes comment ALREADY LIVE. Telling the operator no comment was posted sends
+        # them to re-run a review whose notes are already on the PR, and the re-run posts a second one.
+        # Nothing mints either way (rc 10, no record, no verdict artifact), so this is the DIAGNOSIS
+        # being wrong, not a fail-open. The wording below is the one every other post-`:4066` refusal in
+        # this file already uses (`:4182`, `:4214`, `:4222`, `:4230`, `:4302`) — "NOTHING was posted as a
+        # review artifact" keeps the notes comment OUT of the claim, which is exactly the distinction
+        # that was lost. Pinned by the §BX arm whose transcript DOES carry a P3 note (run against this
+        # same state-read mutant), with a mutant that restores the old sentence.
+        err "$PROG: the MUTATION-ATTRIBUTION state reader failed (rc=$_ms_state_rc) — whether the reviewer's missing block is a QUOTED paste or a genuine OMISSION could not be determined, so neither cause may be reported."
+        err "  This is a tool failure (the same class as the range reader above), NOT a reviewer error: NOTHING was posted as a review artifact and NO record was written."
+        err "  The reviewer's non-blocking NOTES comment, if this run published one, is ALREADY LIVE on the PR — it is not a review artifact, the recorder never reads it, and this failure does not retract it."
+        err "  Reader stderr: $(head -3 "$RUN_DIR/mutation-state.err" 2>/dev/null | tr '\n' ' ')"
+        die "$E_SCAN" "the mutation-section state read did not run — re-run where awk works (transcript: $TRANSCRIPT)"
+      fi
       MS_CAUSE=""
       if [ "$_ms_state" = "quoted" ]; then
         MS_CAUSE="quoted-material"
-        err "$PROG: the reviewer concluded CLEAN and DID write a '## MUTATION ATTRIBUTION' heading — but it sits inside QUOTED MATERIAL (a fenced block, or four-or-more-column indent), so it is the canonical shape this run handed it PASTED BACK, not the reviewer's own claim. record-review.sh reads quoted material as quoted, never as the claim (agent-infra#3442), so the comment this run would post could never be recorded."
-        err "  This is a REVIEWER-SIDE PASTE, not a code defect and not a failure of this script's extraction: refusing it is the point — publishing a quote as the live claim is exactly the false-PASS class #3987 exists for (the harness's own worked row would be minted as the reviewer's evidence). Re-run the review, and ask for the block at COLUMN 0, OUTSIDE any fence or indent."
+        err "$PROG: the reviewer concluded CLEAN and DID write a '## MUTATION ATTRIBUTION' heading — but it sits inside QUOTED MATERIAL (a fenced block, a four-or-more-column indent, or an HTML <pre>/<code> block), so it is the canonical shape this run handed it PASTED BACK, not the reviewer's own claim. record-review.sh reads quoted material as quoted, never as the claim (agent-infra#3442), so the comment this run would post could never be recorded."
+        err "  This is a REVIEWER-SIDE PASTE, not a code defect and not a failure of this script's extraction: refusing it is the point — publishing a quote as the live claim is exactly the false-PASS class #3987 exists for (the harness's own worked row would be minted as the reviewer's evidence). Re-run the review, and ask for the block at COLUMN 0, OUTSIDE any fence, indent or HTML code block."
       else
         err "$PROG: the reviewer concluded CLEAN but its output carries NO '## MUTATION ATTRIBUTION' section, so the comment this run would post could never be recorded: record-review.sh refuses a clean artifact without that block (agent-infra#3442), which is why agent-infra#3987 exists."
         err "  This is a REVIEWER OMISSION, not a code defect — the prompt this run composed carries the canonical shape (\`bash $BRIEF_GATE --mutation-section\`), so the review is intact and a re-run is the remedy."
