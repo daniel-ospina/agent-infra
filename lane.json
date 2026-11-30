@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.klane-2834-1796059371-p691367-ce7a0241",
+  "_sha": "7853bfec8c2612bbd6bfa3aaddb082040a4ab965",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.COOIRp9Cri/O/logs/wipath.log"
+    },
+    {
+      "kind": "branch",
+      "value": "main"
+    },
+    {
+      "kind": "sha",
+      "value": "bf6bc79d80c05010e764ae2753afb21c101ef49c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.COOIRp9Cri/mainco"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 900,
+  "duration_s": 87,
+  "ended_at": 1796059458,
+  "exit_code": 0,
+  "heartbeat_at": 1796059458,
+  "host": "cmux",
+  "issue": 2834,
+  "kind": "lane",
+  "lane_id": "cmux.klane-2834-1796059371-p691367-ce7a0241",
+  "lease_until": 1796060358,
+  "pid": 691367,
+  "reason": null,
+  "repo": null,
+  "schema": 1,
+  "started_at": 1796059371,
+  "state": "DONE",
+  "tag": "2834",
+  "worktree": "/tmp/tmp.COOIRp9Cri/mainco"
+}
