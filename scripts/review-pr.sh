@@ -2545,8 +2545,30 @@ function _strip_attr(l,   s) {
   return s
 }
 # Does the row still state a severity of its own, i.e. would it be scanned as a finding?
-function _row_states_finding(l) {
-  return (_strip_attr(l) ~ /[Pp][0-2]/)
+# ⛔ TWO VOCABULARIES, NOT ONE (P2, fresh review at dcd8ec128 — the BLOCKING finding). This test was a
+# `P0-P2` TOKEN proxy, and the exemption soundness argument was written on it: "the scan can only
+# print a line through `label()` or `leads()`, and both require a P0-P2 token". That is FALSE for
+# `label()`, whose WORD arms (`[High] …`, `**Blocker** …`, `Severity: high …`, `Blocker: path:12`) fire
+# on a line carrying no `P<n>` at all — the vocabulary this scanner was deliberately extended to
+# recognise in the tenth fresh review of #2288. So a canonical attribution row whose OBSERVED cell
+# stated a real blocker in that vocabulary was exempted, `counts_only` was never reached, and CLEAN
+# was certified over a stated blocker (MEASURED: `| … | that P1 row | [High] scripts/x.sh:12 — the guard
+# returns 0 on a failed read |` answered EXEMPT here while the scanner PRINTED it with the exemption
+# disabled).
+# ⛔ THE TOKEN TEST IS KEPT AND `label()` IS OR-ED IN, ON PURPOSE: the exemption may only ever NARROW,
+# so no row that blocked at dcd8ec128 may start being exempt, and `label()` can only ADD a block (its
+# only non-word arms all require a `P<n>` token, so on a stripped row carrying no token it is exactly
+# the word vocabulary — there is no second severity grammar here, it is the scan own definition).
+# `leads()` needs no arm of its own: it requires a LINE-LEADING P0-P2 token, which the token test
+# already catches, and `_strip_attr` never removes a leading token.
+# `label()` writes the program-global LS/LE/DE/DEC/NOUN_CUE and the caller needs those for the SAME
+# line own `cue` computation, so they are saved and restored here rather than left clobbered.
+function _row_states_finding(l,   s, _ls, _le, _de, _dec, _noun, _r) {
+  s = _strip_attr(l)
+  _ls = LS; _le = LE; _de = DE; _dec = DEC; _noun = NOUN_CUE
+  _r = (s ~ /[Pp][0-2]/) || label(s)
+  LS = _ls; LE = _le; DE = _de; DEC = _dec; NOUN_CUE = _noun
+  return _r
 }
 { L[NR] = $0 }
 END {
@@ -2628,10 +2650,14 @@ END {
     # `MUTATION (P1)`), so those spans are stripped and the row is exempted ONLY when no P0/P1/P2 token
     # survives the strip. That is a NARROWING, never a widening: a row that still states a severity
     # keeps being scanned exactly as before this change, every cue included.
-    # SOUNDNESS, not a heuristic: the scan can only print a line through `label()` or `leads()`, and
-    # both require a P0-P2 token in the line. So "no P0-P2 token survives" is exactly "this row cannot
-    # be a finding except through a reference", which is the whole subject of the exemption. A P3-only
-    # row is exempted and cannot block either way (this file contract: a P3 nit never blocks).
+    # SOUNDNESS, not a heuristic — and the proof is now stated about BOTH vocabularies (P2, fresh review
+    # at dcd8ec128: the earlier proof claimed `label()` AND `leads()` both require a P0-P2 token, which
+    # is false for the `label()` WORD arms, so a blocker written in the code-review skill own vocabulary
+    # — `[High] scripts/x.sh:12 — …` — was exempted and the run certified CLEAN over it). The test is
+    # the token OR `label()`, i.e. the same two detectors the scan itself runs, so "the row states no
+    # severity of its own" is exactly "this row cannot be a finding except through a reference", which
+    # is the whole subject of the exemption. A P3-only row is exempted and cannot block either way
+    # (this file contract: a P3 nit never blocks).
     # ⚠️ STATED RESIDUAL (over-block direction, a paid re-run, never a record over a blocker): a
     # reference spelling outside the bounded forms below — e.g. `the P1/mutant pair` — is not stripped,
     # so the row blocks. That is the direction this file always chooses when shape and meaning disagree.
@@ -4220,7 +4246,22 @@ if [ "$VERDICT" = clean ]; then
       # quotation since #2288, and the one whose absence from the extractor was the BLOCKING finding in
       # the review of PR #4268 (comment 7264574860). The sentence names all three so a reviewer whose
       # block was pasted inside <pre> is not told to un-fence something that was never fenced.
-      _ms_state="$(mutation_section_from "$LOG" --state 2>/dev/null)"
+      # ⛔ THE SIBLING READ OF THE SAME FUNCTION AT THE SAME SEAM (P3, fresh review at dcd8ec128 — the
+      # `--range` read above measures its rc for exactly this reason, and this one, one line over, did
+      # not). A failed awk here yields an empty `_ms_state`, which takes the `else` arm and tells the
+      # operator "REVIEWER OMISSION" — sending them to re-run the reviewer into the same tool failure,
+      # the unsatisfiable loop these comments exist to remove. It is not a fail-open (both arms reach
+      # `die "$E_VACUOUS"`, rc 11) and `MS_CAUSE` is message-only, so only the DIAGNOSIS was wrong; the
+      # rule is still the file's own ("A FAILED READ IS NOT AN EMPTY VALUE"), and an unknown state must
+      # refuse as a TOOL failure at E_SCAN, never be reported as a claim about the reviewer's output.
+      _ms_state="$(mutation_section_from "$LOG" --state 2>"$RUN_DIR/mutation-state.err")"
+      _ms_state_rc=$?
+      if [ "$_ms_state_rc" -ne 0 ]; then
+        err "$PROG: the MUTATION-ATTRIBUTION state reader failed (rc=$_ms_state_rc) — whether the reviewer's missing block is a QUOTED paste or a genuine OMISSION could not be determined, so neither cause may be reported."
+        err "  This is a tool failure (the same class as the range reader above), NOT a reviewer error: no comment was posted and NO record was written."
+        err "  Reader stderr: $(head -3 "$RUN_DIR/mutation-state.err" 2>/dev/null | tr '\n' ' ')"
+        die "$E_SCAN" "the mutation-section state read did not run — re-run where awk works (transcript: $TRANSCRIPT)"
+      fi
       MS_CAUSE=""
       if [ "$_ms_state" = "quoted" ]; then
         MS_CAUSE="quoted-material"
