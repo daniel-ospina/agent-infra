@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-rew-14707-1796063806-p2457268-8765a2dd",
+  "_sha": "a2114b146cc739015bae146d760aa56d6191e6a9",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/rew-14707.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14342-d1-drain-v2"
+    },
+    {
+      "kind": "sha",
+      "value": "922c78bbb6552afca875f5a8615028ce57b5f786"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/rew-14707"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "duration_s": 7318,
+  "ended_at": 1796071124,
+  "exit_code": 143,
+  "heartbeat_at": 1796071124,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-rew-14707-1796063806-p2457268-8765a2dd",
+  "lease_until": 1796078924,
+  "pid": 2457268,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796063806,
+  "state": "FAILED",
+  "tag": "rew-14707",
+  "worktree": "/home/cmux/tortoise/.worktrees/rew-14707"
+}
