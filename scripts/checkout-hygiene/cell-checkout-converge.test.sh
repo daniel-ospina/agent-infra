@@ -268,6 +268,123 @@ assert_contains "$OUT" "converge-pass" "L3 a run writes its pass line"
 assert_eq "$(grep -c 'verdict=' "$STATE/last-pass.env")" "1" "L4 the record carries the verdict"
 assert_eq "$([ -s "$STATE/history.jsonl" ] && echo yes)" "yes" "L5 …and the append-only history the 'did it ever run' question needs"
 
+
+printf '\n── M. a `master` base is converged too, not refused as unreadable ─────────\n'
+
+# ⛔ THIS ARM EXISTS BECAUSE THE DEFECT IT PINS SHIPPED GREEN. The distance was measured against the
+# literal `origin/main` while the base selector deliberately accepts `master`, so a `master` box was
+# refused as `why=rev-list-unreadable` — a label describing broken git plumbing — and retried forever by
+# any unattended loop. G6 only covered "no main AND no master", which is why nothing caught it.
+MOSPACE="$REAL/master-fixture"
+git init -q --bare -b master "$MOSPACE-o.git"
+git init -q -b master "$MOSPACE"
+git -C "$MOSPACE" config user.email t@t; git -C "$MOSPACE" config user.name t
+printf 'm\n' >"$MOSPACE/m.txt"; git -C "$MOSPACE" add . >/dev/null; git -C "$MOSPACE" commit -qm i
+git -C "$MOSPACE" remote add origin "$MOSPACE-o.git"; git -C "$MOSPACE" push -q origin master
+git clone -q "$MOSPACE-o.git" "$MOSPACE-c"
+git -C "$MOSPACE-c" config user.email t@t; git -C "$MOSPACE-c" config user.name t
+printf 'm2\n' >"$MOSPACE-c/m2.txt"; git -C "$MOSPACE-c" add . >/dev/null; git -C "$MOSPACE-c" commit -qm ii
+git -C "$MOSPACE-c" push -q origin master
+converge --repo "$MOSPACE" --apply
+assert_contains "$OUT" "converge=advanced" "M1 a master-based checkout is ADVANCED"
+assert_contains "$OUT" "branch=master" "M2 …and the base it used is named"
+assert_not_contains "$OUT" "rev-list-unreadable" "M3 …and is never mislabelled as unreadable git plumbing"
+assert_eq "$(git -C "$MOSPACE" rev-list --count HEAD..origin/master)" "0" "M4 …and the tree really is current"
+
+printf '\n── N. a capture that DECLINES ends the run, with the work still in place ───\n'
+
+# ⛔ THE HEADLINE SAFETY CLAIM OF THIS PASS ("a capture that declines ends the run") HAD NO ARM. Every
+# dirty-path assertion proved the SUCCESS case, so deleting the `if ! run_salvage` block and falling
+# through to the advance would have left the suite fully green — a non-discriminating test over the one
+# property the design rests on. The stub makes `salvage` fail WITHOUT producing a ref: the
+# "nothing was captured" branch.
+STUB="$REAL/passdir"
+mkdir -p "$STUB"
+cp "$PASS_SH" "$STUB/cell-checkout-converge.sh"
+cp "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$STUB/cell-checkout-converge-attach.sh"
+cat >"$STUB/hub-worktree.sh" <<'STUBEOF'
+#!/usr/bin/env bash
+echo "hub-worktree: stub: refusing (fixture)" >&2
+exit 1
+STUBEOF
+chmod +x "$STUB/hub-worktree.sh"
+NDIR="$REAL/nfixture"
+git init -q --bare -b main "$NDIR-o.git"
+git init -q -b main "$NDIR"
+git -C "$NDIR" config user.email t@t; git -C "$NDIR" config user.name t
+printf '.worktrees/\n' >"$NDIR/.gitignore"; printf 'n\n' >"$NDIR/n.txt"
+git -C "$NDIR" add . >/dev/null; git -C "$NDIR" commit -qm i
+git -C "$NDIR" remote add origin "$NDIR-o.git"; git -C "$NDIR" push -q origin main
+git clone -q "$NDIR-o.git" "$NDIR-c"
+git -C "$NDIR-c" config user.email t@t; git -C "$NDIR-c" config user.name t
+printf 'n2\n' >"$NDIR-c/n2.txt"; git -C "$NDIR-c" add . >/dev/null; git -C "$NDIR-c" commit -qm ii
+git -C "$NDIR-c" push -q origin main
+git -C "$NDIR" fetch -q origin
+printf 'precious\n' >"$NDIR/only-copy.txt"
+printf 'edited\n' >>"$NDIR/n.txt"
+BEFORE="$(git -C "$NDIR" rev-parse HEAD)"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$STUB/cell-checkout-converge.sh" --repo "$NDIR" --apply 2>&1)"; RC=$?
+assert_contains "$OUT" "why=salvage-refused" "N1 a declined capture is reported as salvage-refused"
+assert_eq "$RC" "3" "N2 …exit 3"
+assert_eq "$(git -C "$NDIR" rev-parse HEAD)" "$BEFORE" "N3 …and NOTHING moved (the advance never ran)"
+assert_contains "$(git -C "$NDIR" status --porcelain)" "only-copy.txt" "N4 …and the work is still on disk"
+assert_eq "$(git -C "$NDIR" rev-list --count HEAD..origin/main)" "1" "N5 …and the repo is still behind, as reported"
+
+printf '\n── O. a report-only run must never RECORD an effect it did not have ──────\n'
+
+# ⛔ THE DEFAULT MODE USED TO WRITE `ok=1 verdict=converged` for a stale box. `history.jsonl` is what a
+# monitor reads to answer "is this box converged", so that record is the false PASS this family exists to
+# remove — and the default mode is the one nobody watches.
+rm -rf "$STATE"
+converge --repo "$NDIR"
+assert_contains "$OUT" "converge=would-salvage" "O1 the report names what it would do"
+assert_eq "$(sed -n 's/^verdict=//p' "$STATE/last-pass.env")" "reported" "O2 the record says REPORTED, never converged"
+assert_eq "$(sed -n 's/^applied=//p' "$STATE/last-pass.env")" "0" "O3 …with applied=0"
+assert_eq "$(sed -n 's/^ok=//p' "$STATE/last-pass.env")" "unknown" "O4 …and ok is not 1"
+
+printf '\n── P. a lock that CANNOT be created is a failure, not "another pass" ───────\n'
+
+# ⛔ ENOSPC or an unwritable state dir was reported as `why=lock-held` exit 4 — "wait for a pass that
+# does not exist" — with nothing on stderr. The #3268 confinement, applied to the lock itself.
+BADSTATE="$REAL/badstate"
+rm -rf "$BADSTATE"; mkdir -p "$BADSTATE"
+: >"$BADSTATE/lock"          # a FILE where the lock DIRECTORY belongs: mkdir can never succeed
+OUT="$(CELL_CONVERGE_STATE_DIR="$BADSTATE" bash "$PASS_SH" --repo "$REPO" 2>&1)"; RC=$?
+assert_eq "$RC" "1" "P1 an uncreatable lock exits 1 (operational failure)"
+assert_contains "$OUT" "cannot create the lock" "P2 …and says so"
+assert_not_contains "$OUT" "why=lock-held" "P3 …and never claims another pass holds it"
+
+printf '\n── Q. --verify RECORDS the gate'"'"'s own verdict, in the artifact ─────────\n'
+
+# A stub instrument with a known answer. The seam names the INSTRUMENT; the verdict published is still the
+# instrument's own line, which is the only thing `--verify` is allowed to report.
+PFDIR="$REAL/pfstub"; mkdir -p "$PFDIR"
+cp "$PASS_SH" "$PFDIR/cell-checkout-converge.sh"
+cp "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$PFDIR/cell-checkout-converge-attach.sh"
+cp "$SCRIPT_DIR/hub-worktree.sh" "$PFDIR/hub-worktree.sh"
+cat >"$PFDIR/stub-preflight.sh" <<'PFEOF'
+#!/usr/bin/env bash
+echo "[cell-lane-preflight] LANE_CAPABILITY=ok host=fixture pi=stub answered_ms=1 repo=fixture behind=0 role=base"
+exit 0
+PFEOF
+chmod +x "$PFDIR/stub-preflight.sh"
+rm -rf "$STATE"
+OUT="$(CELL_CONVERGE_PREFLIGHT_SH="$PFDIR/stub-preflight.sh" CELL_CONVERGE_STATE_DIR="$STATE" bash "$PFDIR/cell-checkout-converge.sh" --repo "$REPO" --apply --verify 2>&1)"; RC=$?
+assert_eq "$RC" "0" "Q1 a verified run exits 0"
+assert_contains "$OUT" "LANE_CAPABILITY=ok" "Q2 …and prints the gate's verdict"
+assert_contains "$(cat "$STATE/last-pass.env")" "LANE_CAPABILITY=ok" "Q3 …and the RECORD carries it (it used to be stdout-only)"
+
+# ⛔ AND A VERIFY THAT CANNOT RUN IS AN OPERATIONAL FAILURE, NOT A REFUSAL BY THE BOX (finding: it was
+# mapped to 3, so a caller published a checkout remedy for a box whose preflight was simply not deployed).
+NOPF="$REAL/nopf"; mkdir -p "$NOPF"
+cp "$PASS_SH" "$NOPF/cell-checkout-converge.sh"
+cp "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$NOPF/cell-checkout-converge-attach.sh"
+cp "$SCRIPT_DIR/hub-worktree.sh" "$NOPF/hub-worktree.sh"
+rm -rf "$STATE"
+OUT="$(CELL_CONVERGE_PREFLIGHT_SH="$NOPF/absent.sh" CELL_CONVERGE_STATE_DIR="$STATE" bash "$NOPF/cell-checkout-converge.sh" --repo "$REPO" --apply --verify 2>&1)"; RC=$?
+assert_eq "$RC" "1" "Q4 a missing verify instrument exits 1"
+assert_contains "$OUT" "reason=preflight-absent" "Q5 …and names the absence rather than the box"
+
 printf '\n──────────────────────────────────────────────────────────────────────────\n'
 printf 'cell-checkout-converge: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

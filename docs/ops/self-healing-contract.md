@@ -1027,12 +1027,22 @@ exactly as §2 requires: **0** = `current` / `advanced` / `salvaged` / `attached
 to read, including one that had nothing to do); **1** = operational failure; **2** = usage, which is
 what an invocation naming **no repo** returns — deliberately, because a pass that converges nothing
 must not read as success (§3.15's owner, `#2198`, is the measured precedent for the other choice);
-**3** = REFUSED, with a named `why=` from a closed list — `not-a-main-checkout`, `no-local-main`,
-`main-held-by-worktree`, `detached-ahead`, `diverged`, `off-base-branch`, `salvage-refused`,
-`tmp-repo-refused`, `sanctioned-path-refuses`, `fetch-failed`, `status-unreadable`; **4** = another
-pass holds the lock. `--status` answers IDLE-vs-never-ran from the pass record and reports
+**3** = REFUSED, with a named `why=` — the full set is emitted by some arm and is listed verbatim in the
+script's `--help`, which is the one place it is maintained (`not-a-main-checkout`, `not-a-git-work-tree`,
+`no-local-main`, `no-upstream`, `main-held-by-worktree`, `detached-ahead`, `diverged`,
+`off-base-branch`, `salvage-refused`, `capture-left-residue`, `sanctioned-path-refuses`,
+`tmp-repo-refused`, `fetch-failed`, `rev-list-unreadable`, `ahead-unreadable`, `status-unreadable`,
+`attach-failed`, `behind-unreadable`, `still-behind`); **4** = another pass holds the lock. ⛔ An earlier
+draft of this row called that a "closed list" and then carried only eleven of them, so a caller
+enumerating it had no bucket for six real refusals — the "a code that is not defined is how a summary
+starts lying" rule at the top of §2, violated by this very file. `--status` answers IDLE-vs-never-ran from the pass record and reports
 `converge-status=never` (exit 1) rather than a clean pass, because an installed pass that never ran
 reads identical to one that ran clean — the §1 defect this whole document is about.
+⛔ **`0` IN REPORT MODE MEANS "THE READINGS WERE TAKEN", NOT "THE BOX IS CURRENT".** Report-only is the
+default, so a `would-…` verdict on a stale box is exit 0 — and the pass record therefore stores
+`applied=0 ok=unknown verdict=reported` for it, never `converged`. A record that claimed an effect it did
+not produce is the same false PASS one layer down (`history.jsonl` is what a monitor reads to answer "is
+this box converged"), and it is why `applied=` is its own field: `ok=1` is derived from `applied=1`.
 
 ⛔ **What it does NOT do, stated because the absence is load-bearing.** It **never discards
 uncommitted work**: a dirty set is captured FIRST, through `hub-worktree.sh salvage`, to a branch that
