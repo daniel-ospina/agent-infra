@@ -183,10 +183,13 @@ knob_or_die "$RECORD_MAX" RAIL_RUN_RECORD_MAX
 # AGE ALONE with no liveness probe. What keeps that from clearing a LIVE claim is the re-read below, not
 # the verdict: the builtin `read` still returns the file's real `pid`/`created`, the `tr`-backed judgement
 # does not, and the mismatch makes this launcher refuse instead of stealing. (When `stat` fails too the age
-# is genuinely unmeasurable and the claim refuses on `rc 2`.) ⛔ THE COST OF THAT PROTECTION, SAID OUT LOUD:
-# while the `tr` reads are failing, an ABANDONED claim cannot be cleared either (the same mismatch fires),
-# so `start` refuses until the box's forks recover. That is the fail-CLOSED direction, and it heals by
-# itself — but it means a fork-starved box cannot replace a stale claim, only wait for it. The old hole was not that the read forked —
+# is genuinely unmeasurable and the claim refuses on `rc 2`.) ⛔ THE COST OF THAT PROTECTION, SAID OUT LOUD
+# AND SCOPED TO THE SHAPES IT APPLIES TO: while the `tr` reads are failing, an ABANDONED claim that has
+# WRITTEN `created` or `pid` cannot be cleared either, because the same mismatch fires and `start` then
+# refuses until the box's forks recover. (Measured, review round 7: the claim directory that died between
+# its `mkdir` and its first write — BOTH reads empty, so the fingerprints still match — is cleared
+# normally, rc=0.) The cost is the fail-CLOSED direction and it heals by itself, but for the shapes it
+# applies to it means a fork-starved box cannot replace a stale claim, only wait for it. The old hole was not that the read forked —
 # it was that an unreadable answer was compared as if it were a measurement.
 # `printf '%(%s)T'` is a bash builtin (4.2+); bash 3.2 (macOS, what launchd's `/bin/bash` runs) has no
 # such format, so the fallback forks `date` exactly as before — the same idiom, for the same reason, as
