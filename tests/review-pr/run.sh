@@ -5388,6 +5388,8 @@ else
 fi
 rm -f "$MUT_CN"; reset
 
+# ══ end §BW ══
+
 # ── §BX (#4233) THE REVIEWER'S OWN MUTATION-ATTRIBUTION ROWS ARE NOT FINDINGS ──
 # THE OVER-BLOCK THIS CLOSES, MEASURED on PR #4261's preserved transcript
 # (/tmp/review-pr-4261.FwkvxJ/reviewer.log): a reviewer that concluded CLEAN over a mutation table
