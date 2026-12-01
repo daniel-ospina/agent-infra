@@ -87,6 +87,17 @@
 
 set -uo pipefail
 
+# ⛔ GIT'S REPO-DISCOVERY ENVIRONMENT IS SCRUBBED, FOR THE WHOLE SCRIPT (#4258 review 3, MEASURED).
+# Every decision below is a git probe against an EXPLICIT repo path (`--repo`, `REAP_LW_REPOS`), so an
+# ambient `GIT_DIR` can only misdirect it. MEASURED on this box: with `GIT_DIR=<some repo>/.git`,
+# `git -C <a plain non-repo dir> rev-parse --show-toplevel` answers THAT DIRECTORY and
+# `--is-bare-repository` answers `false` — so the "is this path really the repo's top level" proof below
+# could never fire, and a plain directory was again recorded as a completed sweep (exit 0,
+# `examined=0`) with `rev-list`/`merge-base`/`worktree remove` all aimed at the OTHER repo. A git hook,
+# a lane shell or a `git -C … `-wrapped caller exports exactly that. The scrub is the same discipline
+# `REAP_LW_LIVE_PATHS` and the state-dir pins already carry: the tool decides which repo it looks at.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 SCRIPT_NAME="reap-landed-worktrees"
 
@@ -234,12 +245,70 @@ OFFSET_FILE="$STATEDIR/reap-landed-worktrees.offset"
 sweep_repo() { # <repo-path>
     local repo="$1" canon main_sha censusdir census c path br head12 ahead anc dirty_n
     local examined=0 eligible=0 removed=0 failed=0 skipped=0 deferred=0 deadline now
-    local CANDS="" n_cands=0 off=0 i=0 new_off=0
+    # ⛔ `CANDS` IS DECLARED AS AN ARRAY, NOT AS `""` (measured at the #4258 fix). Under `set -u`,
+    # `${#CANDS[@]}` on a SCALAR that was only ever assigned the empty string is `CANDS: unbound
+    # variable` — bash 5.2 aborts the whole pass — so a repo whose `.worktrees` exists but holds no
+    # LINKED worktree (i.e. a repo this pass has just finished reaping, or one with only plain
+    # directories under it) crashed the arm instead of reporting "nothing to do". The empty-array
+    # declaration makes the zero case a measured 0. `reap-landed-worktrees.test.sh` F2 now pins it.
+    local CANDS=() n_cands=0 off=0 i=0 new_off=0
     local kept_ahead=0 kept_dirty=0 kept_held=0 kept_detached=0 kept_unprovable=0
-    local self_pwd now_sha now_dirty why
+    local self_pwd now_sha now_dirty why _top
 
     canon="$(cd "$repo" 2>/dev/null && pwd -P)" || { note "$SCRIPT_NAME: repo '$repo' is not a directory — skipped"; RC=3; return 1; }
-    [ -d "$canon/.worktrees" ] || { emit "reading repo=$canon worktrees=none (no .worktrees directory)"; return 0; }
+    # ⛔ A REPO WITH NO `.worktrees` IS *SWEPT*, NOT UNSWEEPABLE. The early return below answers the
+    # question completely — there is nothing in this repo to decide — and the documented verdict for
+    # "nothing qualified" is exit 0, not a refusal. Counting it as unswept made the tail guard report
+    # `SKIP reason=no-sweepable-repo` (exit 3) whenever EVERY configured repo happened to have no
+    # `.worktrees` directory, which is a healthy box with a young checkout: MEASURED as 7 of the 16 red
+    # assertions in `disk-reaper.test.sh`'s chronic 756/772 on main (T14×4, T41c, T61×2 — every fixture
+    # `mk_repo` builds has no `.worktrees`), where the entry point folded those 7 into
+    # `class=worktree verdict=fail-closed` on passes that had nothing to fail at. The guard still exists
+    # for the case it was written for: a repo that cannot be SWEPT at all (not a directory, or a
+    # fail-closed arm below).
+    # ⛔ `emit`, NOT `say` — this branch also carries the #2910 rename (the `say` helper is /usr/bin/say
+    # on macOS, i.e. TTS on the speaker; `tests/no-tts/run.sh` forbids the name). Resolved by hand at the
+    # consolidation merge, not by picking a side of the conflict.
+    # ⛔ BUT "HAS NO `.worktrees`" IS ONLY A SWEEP IF THE PATH IS A REPO AT ALL (#4258 review, P1).
+    # `REPO_N` is the tail guard's datum (`none of the configured repos could be swept` → exit 3), so
+    # counting ANY directory that merely lacks `.worktrees` re-opens the false PASS this arm exists to
+    # close: a stale `--repo`/`REAP_LW_REPOS` entry pointing at a real directory (a repo whose `.git`
+    # was removed, a scratch parent, a typo that resolves), or a repo the reaper was misconfigured for,
+    # would report `pass complete … examined=0 REMOVED=0` and exit 0 — a completed sweep over something
+    # that was never examined, folded by `disk-reaper.sh` into `verdict_worktree=ok`. Nothing is
+    # deleted there, but the RECORD lies about a deletion tool, which is the one thing a deletion
+    # tool's record may not do. So the repo is PROVED first: a git checkout with no `.worktrees` is a
+    # healthy young checkout (swept, exit 0); a path that is not a checkout keeps the refusal.
+    if [ ! -d "$canon/.worktrees" ]; then
+        # ⛔ AND `rev-parse --git-dir` ALONE IS NOT ENOUGH (#4258 review 2, P2). It SUCCEEDS in three
+        # shapes that are not the named repo: a SUBDIRECTORY of a checkout (it returns the parent's git
+        # dir), a BARE repo (nothing to sweep, no work tree), and any directory when `GIT_DIR` is
+        # inherited from the environment. All three would print `pass complete … examined=0` and exit 0 —
+        # the same "completed sweep over something that was never examined" this block exists to close.
+        # ⛔ TWO OF THE THREE ARE DECIDED HERE: the path must BE the top level. MEASURED (#4258 review 7,
+        # git 2.43): `--is-bare-repository` is NOT a second condition here, because git couples the two —
+        # a bare repo has no work tree, so `--show-toplevel` dies on it (`fatal: this operation must be
+        # run in a work tree`) and `_top` is empty. Probed: bare, bare+`core.worktree`, `.git`-FILE
+        # pointing at a bare gitdir, a directory INSIDE a bare repo, and `GIT_CEILING_DIRECTORIES` all
+        # fail `--show-toplevel`; and `GIT_DIR=<non-bare>/.git` gives `_top == canon` with bare=false.
+        # NO shape yields `_top == canon` AND bare == true, so a separate bare term was dead code that
+        # read as protection — deleting it reddened no arm, which is why it is gone. ⚠️ AND THIS TEST IS
+        # NOT WHAT COVERS AN INHERITED `GIT_DIR`, whatever the shape looks like: MEASURED, with
+        # `GIT_DIR=<a repo>/.git` pointed at a PLAIN directory, `--show-toplevel` answers THAT DIRECTORY
+        # (i.e. `_top == canon`) and `--is-bare-repository` answers `false`, so this test PASSES for a
+        # directory that is not a checkout at all. The `unset GIT_DIR …` scrub at the top of the script is
+        # the SOLE defence for that shape (and the test's own arm exports `GIT_DIR` precisely because no
+        # probe here can see it) — see the measured note beside the scrub.
+        _top="$(git_at "$canon" rev-parse --show-toplevel 2>/dev/null || true)"
+        if [ "$_top" != "$canon" ]; then
+            note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — '$canon' is not a git checkout's top level (not a checkout, a subdirectory of one, or bare); nothing was reaped (exit 3)"
+            emit "SKIP reason=no-sweepable-repo repo=$canon"
+            RC=3; return 1
+        fi
+        emit "reading repo=$canon worktrees=none (no .worktrees directory — nothing to reap)"
+        REPO_N=$((REPO_N + 1))
+        return 0
+    fi
 
     # ⛔ THE MAIN REF IS THE PROOF. If it cannot be resolved, NOTHING in this repo can be shown to have
     # landed, so the pass refuses the repo instead of degrading to a per-row guess.
