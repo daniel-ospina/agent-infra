@@ -103,7 +103,17 @@ mkfixture() { # <base> -> $R is the fixture repo
     return 0
 }
 
-newbase() { mktemp -d "$T/$1.XXXXXX"; }
+newbase() { # ⛔ THE BASE IS CANONICAL, AND THAT IS LOAD-BEARING (#4194). `mktemp -d` answers a path
+    # under `${TMPDIR}`, which on macOS is `/var/folders/…` — a SYMLINK into `/private/var/…`. The SUT
+    # canonicalises every candidate (`cd … && pwd -P`) because its census reports physical paths, so a
+    # fixture that spelled its own trees through `/var` disagreed with the pass about every path: the
+    # `held` tree's synthetic census row never matched, the holder arm read as "nothing holds it", and
+    # an `--apply` pass REMOVED a live-held tree in the fixture (`C: the held tree was removed`).
+    # MEASURED at origin/main on this box: A ×5, C ×3 red for exactly this reason, i.e. the suite's
+    # only witness for the #2787/#2800 safety property DID NOT DISCRIMINATE on macOS. On Linux `/var`
+    # is not a symlink, so `pwd -P` is a no-op there and this line changes nothing (that is why the reds
+    # were never seen on CI).
+    local _b; _b="$(mktemp -d "$T/$1.XXXXXX")" || return 1; ( cd "$_b" && pwd -P ); }
 
 # ── A. classification: one tree per bucket, disjoint counters, eligible reached ─────────────────
 A="$(newbase A)"; mkfixture "$A" || { echo "fixture failed" >&2; exit 1; }
@@ -382,6 +392,306 @@ bash -n "$T/m_ahead.sh" && ok "H4: the ahead mutant parses" || bad "H4: the ahea
 mutrun "$M" "$T/m_ahead.sh" --repo "$R"
 assert_contains "$OUT" "kept-ahead=0" "H4: deleting GUARD:ahead removes the ahead bucket"
 assert_contains "$OUT" "WOULD-REMOVE path=$R/.worktrees/ahead" "H4: …and a tree 1 commit ahead becomes eligible"
+
+# ── N. the `<type>/<name>` layout the fleet PRESCRIBES is a candidate level, bounded at two ─────
+# ⛔ WHY THIS ARM EXISTS (MEASURED 2026-12-01 on cmux, one `agent-infra` checkout): 161 LINKED worktrees
+# sat at depth 1 under `.worktrees` and **39 at depth 2** — and depth 2 is the shape the fleet's own
+# durable-paths rule prescribes (`<repo>/.worktrees/<type>/<name>`). A depth-1-only walk saw only the
+# 161: each `<type>` (`fix/`, `feat/`, `docs/` …) is not a linked worktree, so it fell through to
+# `skipped` and every tree beneath it was INVISIBLE — including this lane's own checkout — while the
+# pass reported a clean `examined=`. The engine was merged (#4205) with that hole; these arms close it.
+mknested() { # <base> -> $R: the mkfixture repo PLUS `<type>/<name>` trees and a depth-3 tree
+    mkfixture "$1" || return 1
+    mkdir -p "$R/.worktrees/fix" "$R/.worktrees/feat" || return 1
+    # 0-ahead + clean, at depth 2 (the ELIGIBLE nested row)
+    git -C "$R" worktree add -q -b fix/nested-clean "$R/.worktrees/fix/nested-clean" HEAD || return 1
+    # ahead>0, at depth 2 — depth must not bypass the ahead guard
+    git -C "$R" worktree add -q -b feat/nested-ahead "$R/.worktrees/feat/nested-ahead" HEAD || return 1
+    printf 'two\n' >"$R/.worktrees/feat/nested-ahead/b.txt"
+    git -C "$R/.worktrees/feat/nested-ahead" add b.txt \
+        && git -C "$R/.worktrees/feat/nested-ahead" commit -qm ahead || return 1
+    # depth 3 — the bound. ⛔ A DECLARED BOUND, NOT A FACT ABOUT THE FLEET: I measured two layouts on one
+    # checkout, not that no box ever creates a third. A fleet-wide universal here was a reviewer finding.
+    mkdir -p "$R/.worktrees/outer/inner" || return 1
+    git -C "$R" worktree add -q -b fix/deep-three "$R/.worktrees/outer/inner/deep-three" HEAD || return 1
+    return 0
+}
+
+N="$(newbase N)"; mknested "$N" || { echo "nested fixture failed" >&2; exit 1; }
+run_sut "$N" --repo "$R"
+assert_eq "$SUT_RC" 0 "N: a repo with nested trees still exits 0 on a dry-run"
+assert_contains "$OUT" "nested=2" "N: the pass REPORTS how many candidates came from the <type>/<name> level"
+assert_contains "$OUT" "WOULD-REMOVE path=$R/.worktrees/fix/nested-clean" \
+    "N: a nested 0-ahead clean tree is a CANDIDATE (depth 1 is not the whole population)"
+assert_contains "$OUT" "KEPT reason=ahead branch=feat/nested-ahead ahead=1 ancestor=no" \
+    "N: depth does NOT bypass the ahead guard — the nested tree with commits is kept and named"
+assert_contains "$OUT" "kept-ahead=2" "N: the nested ahead row lands in the SAME bucket as the depth-1 one"
+# ⛔ `skipped` MUST KEEP ONE MEANING — "entries that YIELDED no candidate". The two containers
+# (`fix/`, `feat/`) yielded candidates, so they were SWEPT and are not counted; the plain directory and
+# the depth-3 container were not. (This is NOT "entries that are not checkouts": measured on a real
+# checkout, 9 non-checkout entries sat under `.worktrees` and the pass printed `skipped=4`, because five
+# of them yielded candidates. Reviewer finding, corrected here and in the script's own comment.)
+assert_contains "$OUT" "skipped=2" "N: a container that yields a candidate is SWEPT, not counted skipped"
+assert_absent  "$OUT" "deep-three" "N: depth 3 is NOT traversed"
+[ -d "$R/.worktrees/outer/inner/deep-three" ] && ok "N: the depth-3 tree is untouched" \
+    || bad "N: the depth-3 tree was touched"
+
+# N2. the ARMED pass removes a nested tree — and the BRANCH REF survives it (#4194's "never delete a ref").
+N2="$(newbase N2)"; mknested "$N2" || exit 1
+run_sut "$N2" --repo "$R" --apply
+assert_contains "$OUT" "REMOVED path=$R/.worktrees/fix/nested-clean" \
+    "N2: an --apply pass removes a nested landed tree (the automated pass #4194 asks for)"
+[ -d "$R/.worktrees/fix/nested-clean" ] && bad "N2: the nested checkout survived --apply" \
+    || ok "N2: the nested checkout directory is gone"
+git -C "$R" rev-parse --verify --quiet refs/heads/fix/nested-clean >/dev/null \
+    && ok "N2: the nested branch ref is KEPT (removing a worktree must not delete a ref)" \
+    || bad "N2: the nested branch ref was deleted"
+[ -d "$R/.worktrees/feat/nested-ahead" ] && ok "N2: the nested ahead tree is untouched by --apply" \
+    || bad "N2: the nested ahead tree was removed"
+git -C "$R" worktree list --porcelain | grep -qxF "worktree $R/.worktrees/fix/nested-clean" \
+    && bad "N2: a stale admin record survived the nested removal" \
+    || ok "N2: the nested admin record went with the checkout"
+
+# N-CONTROL. The CONTAINER DESCENT is what finds them — not some other path. The mutant keeps every
+# guard and every depth-1 candidate and only stops descending one level, so the ONLY rows that may
+# change are the nested ones (a mechanical edit, like the GUARD mutants: no second implementation).
+N3="$(newbase N3)"; mknested "$N3" || exit 1
+python3 - "$SUT" >"$T/m_nested.sh" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+old = 'for _n in "$c"/*/; do'
+new = 'for _n in "$c/.no-such-container-level"/*/; do'
+if src.count(old) != 1:
+    sys.exit(f"the descent line appears {src.count(old)} times, expected 1 — the mutant would be vacuous")
+sys.stdout.write(src.replace(old, new))
+PY
+# Non-vacuity of the mutant itself: the descent line must really have been rewritten. A mutant that
+# edited nothing proves nothing (the F2b rule).
+grep -qF 'for _n in "$c/.no-such-container-level"/*/; do' "$T/m_nested.sh" \
+    && ok "N-CONTROL: the mutant really rewrote the container descent" \
+    || bad "N-CONTROL: the mutant did not rewrite the descent — the arm would be vacuous"
+bash -n "$T/m_nested.sh" && ok "N-CONTROL: the descent mutant parses" \
+    || bad "N-CONTROL: the descent mutant does not parse"
+mutrun "$N3" "$T/m_nested.sh" --repo "$R"
+assert_contains "$OUT" "nested=0" "N-CONTROL: without the descent the pass reports ZERO nested candidates"
+assert_absent  "$OUT" "WOULD-REMOVE path=$R/.worktrees/fix/nested-clean" \
+    "N-CONTROL: …so the nested eligible tree is never reached (this is the hole the fix closes)"
+assert_contains "$OUT" "skipped=4" \
+    "N-CONTROL: …and the two swept containers fall back to skipped, which is what the pre-fix recorded"
+
+# ── N4. PATH ESCAPE: a SYMLINKED container is never descended (round-1 P1) ──────────────────────
+# ⛔ MEASURED BY THE REVIEWER, THEN REPRODUCED HERE. `[ -d "$c" ]` FOLLOWS symlinks, so
+# `.worktrees/tmplink -> /tmp` made the new descent enumerate `/tmp`'s children as candidates, and an
+# `--apply` pass REMOVED a worktree that lived OUTSIDE the repo. Two readdirs under `.worktrees` must be
+# two readdirs under `.worktrees`. The primary fix is `-L` at both levels; the belt is the containment
+# KEEP in the probe loop, which has its OWN arm below (N4b) because a guard no test can redden is the
+# shape this family exists to remove (round-2 finding 1: deleting the belt left the suite fully green).
+N4="$(newbase N4)"; mkfixture "$N4" || exit 1
+mkdir -p "$N4/outside" || exit 1
+git -C "$R" worktree add -q -b fix/outside "$N4/outside/wt-outside" HEAD || exit 1
+ln -s "$N4/outside" "$R/.worktrees/link-outside" || exit 1
+run_sut "$N4" --repo "$R"
+assert_contains "$OUT" "nested=0" \
+    "N4: a symlinked container contributes NO nested candidates (the escape is closed)"
+assert_absent "$OUT" "wt-outside" \
+    "N4: …so a worktree reached through it is never a candidate (depth 2 is confined to .worktrees)"
+assert_absent "$OUT" "reason=outside-worktrees" \
+    "N4: …and it never even reaches the containment KEEP — -L refuses the container first"
+[ -d "$N4/outside/wt-outside" ] && ok "N4: the outside tree is untouched" || bad "N4: the outside tree was touched"
+run_sut "$N4" --repo "$R" --apply
+assert_absent "$OUT" "REMOVED path=$N4/outside" \
+    "N4: an --apply pass removes NOTHING outside the repo (the reviewer's P1)"
+[ -d "$N4/outside/wt-outside" ] && ok "N4: …the outside checkout survives --apply" \
+    || bad "N4: --apply removed a tree outside the repo (the P1 is back)"
+
+# ── N4b. THE BELT ITSELF: with `-L` out of the way, containment is what keeps the outside tree ────
+# ⛔ ROUND-2 FINDING 1. The `-L` arm above REQUIRES the belt NOT to fire (it asserts
+# `reason=outside-worktrees` absent), so deleting the belt left the suite at 119/0 — a P1's last line of
+# defence that no test could redden. This mutant removes ONLY the `-L` container skip; the belt must
+# then fire, and the outside tree must still survive.
+N4B="$(newbase N4b)"; mkfixture "$N4B" || exit 1
+mkdir -p "$N4B/outside" || exit 1
+git -C "$R" worktree add -q -b fix/outside "$N4B/outside/wt-outside" HEAD || exit 1
+ln -s "$N4B/outside" "$R/.worktrees/link-outside" || exit 1
+python3 - "$SUT" >"$T/m_nobelt.sh" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+old = '        if [ -L "$c" ]; then skipped=$((skipped + 1)); continue; fi\n'
+if src.count(old) != 1:
+    sys.exit(f"the -L container skip appears {src.count(old)} times, expected 1 — the mutant would be vacuous")
+sys.stdout.write(src.replace(old, ''))
+PY
+grep -qF '[ -L "$c" ]' "$T/m_nobelt.sh" \
+    && bad "N4b-CONTROL: the mutant did not remove the -L skip — the arm would be vacuous" \
+    || ok "N4b-CONTROL: the mutant really removed the -L container skip (the belt is now the only guard)"
+bash -n "$T/m_nobelt.sh" && ok "N4b-CONTROL: the belt-only mutant parses" \
+    || bad "N4b-CONTROL: the belt-only mutant does not parse"
+mutrun "$N4B" "$T/m_nobelt.sh" --repo "$R"
+assert_contains "$OUT" "KEPT reason=outside-worktrees path=" \
+    "N4b: with -L gone, the containment KEEP is what stops the outside tree"
+assert_contains "$OUT" "kept-outside=1" "N4b: …and the SUMMARY reports it"
+assert_absent "$OUT" "WOULD-REMOVE path=$N4B/outside" \
+    "N4b: …so it is never eligible (this is the half of the P1 fix that had no arm)"
+mutrun "$N4B" "$T/m_nobelt.sh" --repo "$R" --apply
+[ -d "$N4B/outside/wt-outside" ] && ok "N4b: …and an --apply pass still leaves it on disk" \
+    || bad "N4b: --apply removed it once -L was out of the way (the belt is not doing its job)"
+
+# ── N6. a FOREIGN repo's linked worktree is not this repo's to remove (round-2 finding 2) ──────────
+# ⛔ `-f <dir>/.git` proves a LINKED worktree; it cannot prove WHOSE. A different repo's clean, 0-ahead
+# worktree placed under `.worktrees/` passed all four guards (they run `git -C <that tree>`, so they
+# answer about ITS origin/main), reached the removal, and had it refused — `failed=1`, rc=1 on EVERY
+# pass, which `disk-reaper.sh` folds into the class verdict for ever. Pre-existing at depth 1, newly
+# reachable at depth 2. `is_member_of` is the membership proof.
+N6="$(newbase N6)"; mkfixture "$N6" || exit 1
+git init -q "$N6/foreign-src" || exit 1
+git -C "$N6/foreign-src" config user.email t@example.com
+git -C "$N6/foreign-src" config user.name t
+printf 'y\n' >"$N6/foreign-src/y.txt"
+git -C "$N6/foreign-src" add y.txt && git -C "$N6/foreign-src" commit -qm y || exit 1
+git -C "$N6/foreign-src" update-ref refs/remotes/origin/main HEAD || exit 1
+git -C "$N6/foreign-src" worktree add -q -b feat/foreign "$R/.worktrees/foreign" HEAD || exit 1
+# ⛔ BOTH MODES. Round 3 measured the first cut classifying the foreign tree only on the APPLY path: the
+# DEFAULT (dry-run) arm printed `WOULD-REMOVE` for it and `kept-foreign=0`, i.e. the hourly pass advertised
+# a removal it would never perform. A mode-dependent decision is a lie in one of the two modes, so each is
+# asserted separately.
+run_sut "$N6" --repo "$R"
+assert_absent "$OUT" "WOULD-REMOVE path=$R/.worktrees/foreign" \
+    "N6: the DEFAULT (dry-run) mode does not advertise removing a foreign worktree"
+assert_contains "$OUT" "KEPT reason=foreign-worktree path=" \
+    "N6: …it keeps it by name in dry-run too (the classification is not mode-dependent)"
+assert_contains "$OUT" "kept-foreign=1" "N6: …and reports it in dry-run"
+run_sut "$N6" --repo "$R" --apply
+assert_eq "$SUT_RC" 0 "N6: a foreign worktree does not make the pass fail (rc=0, not rc=1)"
+assert_absent "$OUT" "FAILED" "N6: …and no removal is attempted-and-refused for it"
+assert_contains "$OUT" "KEPT reason=foreign-worktree path=" "N6: it is KEPT by name — not registered to this repo"
+assert_contains "$OUT" "kept-foreign=1" "N6: …and the SUMMARY reports it"
+[ -d "$R/.worktrees/foreign" ] && ok "N6: the foreign worktree is untouched" \
+    || bad "N6: the foreign worktree was removed"
+
+# ── N5. a nested CLONE is not a LINKED worktree — and must never become a permanent FAILED ──────
+# ⛔ ALSO MEASURED BY THE REVIEWER. A plain directory under `.worktrees/` is "somebody's data", and the
+# descent now looks inside it: a nested CLONE there has `.git` as a DIRECTORY (a linked worktree's is a
+# FILE), so it passed all four guards about ITS OWN repo and then `git worktree remove` refused it
+# (`not a working tree`) — `failed=1`, rc=1, on EVERY pass, which `disk-reaper.sh` folds into the class
+# verdict for ever. The structural test is `-f` (the family's own linked-worktree test), at both levels.
+N5="$(newbase N5)"; mkfixture "$N5" || exit 1
+mkdir -p "$R/.worktrees/data" || exit 1
+git init -q "$R/.worktrees/data/other-repo" || exit 1
+git -C "$R/.worktrees/data/other-repo" config user.email t@example.com
+git -C "$R/.worktrees/data/other-repo" config user.name t
+printf 'x\n' >"$R/.worktrees/data/other-repo/x.txt"
+git -C "$R/.worktrees/data/other-repo" add x.txt \
+    && git -C "$R/.worktrees/data/other-repo" commit -qm x || exit 1
+git -C "$R/.worktrees/data/other-repo" update-ref refs/remotes/origin/main HEAD || exit 1
+run_sut "$N5" --repo "$R" --apply
+assert_eq "$SUT_RC" 0 "N5: a nested clone does not make the pass fail (rc=0, not the reviewer's rc=1)"
+assert_absent "$OUT" "FAILED" "N5: …and no removal is attempted-and-refused for it"
+assert_absent "$OUT" "other-repo" "N5: a .git DIRECTORY is not a linked worktree at any depth"
+assert_contains "$OUT" "failed=0" "N5: the ledger says no failure"
+[ -d "$R/.worktrees/data/other-repo/.git" ] && ok "N5: the nested clone is untouched" \
+    || bad "N5: the nested clone was touched"
+
+# ── C1. the CENSUS loop does not FORK PER ROW (#4194's reachability) ────────────────────────────
+# ⛔ WHY A TEST AT ALL. `while IFS="$(printf '\t')" read …` re-forks a subshell for that substitution on
+# EVERY ROW. MEASURED (cmux, 2,555-row census): 82 s with the per-row form, 2 s hoisted — and
+# `lp_path_held` is the FIRST guard of every candidate in this arm, so the per-row fork alone made a
+# 300 s pass examine ~2 trees. The assertion is a FORK COUNT, not a clock, so it is box-free: `printf`
+# is shadowed by a function that appends one byte to a file (visible across the command-substitution
+# subshell that would otherwise do the forking) and then calls the builtin.
+C1F="$T/c1-census.tsv"
+: >"$C1F"
+_i=0
+while [ "$_i" -lt 400 ]; do printf 'cwd\t%d\t/elsewhere/%d\n' "$_i" "$_i" >>"$C1F"; _i=$((_i + 1)); done
+printf 'cwd\t9999\t%s\n' "$R/.worktrees/landed" >>"$C1F"
+C1LOG="$T/c1-forks.log"
+: >"$C1LOG"
+c1_run() { # c1_run <library> — fork count + answer for one lp_path_held call over 401 rows
+    ( . "$1"
+      # ⛔ `builtin`, or this function calls ITSELF: a shadowed `printf` that reaches for `printf`
+      # recurses until the subshell dies, and the arm then reads an EMPTY `.rc` file — a failure
+      # that reports `got ''`, which is not the thing under test (measured while building this arm).
+      # ⛔ THE MARKER NEEDS A NEWLINE: a bare `x` leaves every fork on ONE line, so `wc -l` reads 0
+      # whether the loop forked 0 times or 401 (measured — the arm passed for the wrong reason).
+      printf() { builtin printf 'x\n' >>"$C1LOG"; builtin printf "$@"; }
+      lp_path_held "$C1F" "$R/.worktrees/landed"; _rc=$?
+      # ⛔ `builtin` HERE TOO: the shadow counts every consumer of `printf` in this subshell, and the
+      # arm's own rc write is not one of the loop's forks (it would otherwise read as 1, not 0).
+      builtin printf '%s\n' "$_rc" >"$C1LOG.rc" )
+}
+c1_run "$LIB"
+assert_eq "$(cat "$C1LOG.rc" 2>/dev/null)" "0" \
+    "C1: the holder row at the END of a 401-row census is still found (the loop still reads every row)"
+assert_eq "$(wc -l <"$C1LOG" | tr -d ' ')" "0" \
+    "C1: lp_path_held invokes the separator builder ZERO times over 401 rows (built once, not per row)"
+# …and the arm can REDDEN: the pre-fix spelling must show one fork per row, so a revert is caught.
+python3 - "$LIB" >"$T/m_lib_rowfork.sh" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+old = 'IFS="$LP_TAB" read -r kind pid p; do'
+new = 'IFS="$(printf \'\\t\')" read -r kind pid p; do'
+if src.count(old) != 2:
+    sys.exit(f"the reader line appears {src.count(old)} times, expected 2 (lp_path_held AND lp_path_named) — the mutant would be vacuous")
+sys.stdout.write(src.replace(old, new))
+PY
+grep -qF "IFS=\"\$(printf" "$T/m_lib_rowfork.sh" \
+    && ok "C1-CONTROL: the mutant really restored the per-row substitution" \
+    || bad "C1-CONTROL: the mutant did not rewrite the reader — the arm would be vacuous"
+: >"$C1LOG"; : >"$C1LOG.rc"
+c1_run "$T/m_lib_rowfork.sh"
+assert_eq "$(cat "$C1LOG.rc" 2>/dev/null)" "0" "C1-CONTROL: the pre-fix form still finds the holder (only the cost changes)"
+_c1mut="$(wc -l <"$C1LOG" | tr -d ' ')"
+[ "${_c1mut:-0}" -gt 100 ] 2>/dev/null \
+    && ok "C1-CONTROL: the pre-fix form invokes the builder once per row ($_c1mut over 401 rows) — the count discriminates" \
+    || bad "C1-CONTROL: the pre-fix form invoked the builder only ${_c1mut:-?} times over 401 rows; the arm cannot discriminate"
+
+# C1b — THE THIRD READER (`lp_path_named`'s relative-prefix pass) is pinned too (reviewer finding 4:
+# the mutant above rewrites the two `read -r kind pid p` sites, so a revert of THIS one reddened
+# nothing). Its rows are `relarg` (a token carrying a `/`), which is exactly what that pass consumes;
+# none of them resolves to the candidate, so the answer is "not named" and the only thing asserted is
+# the COST. 402 rows (1 `cwd` + 401 `relarg`), zero separator-builder invocations; the mutant restores one
+# per row — measured 402 for a 402-row census, i.e. invocations == rows (a round-3 draft invented an
+# "EOF read" that would have made it 403 and broken C1's own 401; measured on bash 3.2.57 and 5.3.20).
+C1N="$T/c1n-census.tsv"
+: >"$C1N"
+# ⛔ THE `cwd` ROW COMES FIRST. The relative pass joins a token against ITS OWN pid's cwd in ONE awk
+# pass, so a `cwd` row written AFTER the tokens is not yet in awk's table when they are read and the
+# pass emits nothing — measured while building this arm (the mutant then showed 1 invocation instead of
+# 401, i.e. the control was vacuous).
+printf 'cwd\t1\t/elsewhere\n' >>"$C1N"
+_i=0
+while [ "$_i" -lt 401 ]; do printf 'relarg\t1\trel/elsewhere-%d\n' "$_i" >>"$C1N"; _i=$((_i + 1)); done
+c1n_run() { # c1n_run <library> — separator-builder invocations for one lp_path_named call
+    ( . "$1"
+      printf() { builtin printf 'x\n' >>"$C1LOG"; builtin printf "$@"; }
+      lp_path_named "$C1N" "$R/.worktrees/landed"; _rc=$?
+      builtin printf '%s\n' "$_rc" >"$C1LOG.rc" )
+}
+: >"$C1LOG"; : >"$C1LOG.rc"
+c1n_run "$LIB"
+assert_eq "$(cat "$C1LOG.rc" 2>/dev/null)" "1" \
+    "C1b: lp_path_named answers 'not named' over 401 relative rows (the pass really ran)"
+assert_eq "$(wc -l <"$C1LOG" | tr -d ' ')" "0" \
+    "C1b: …and the relative-prefix reader invokes the separator builder ZERO times (the third site)"
+python3 - "$LIB" >"$T/m_lib_reader3.sh" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+old = 'while IFS="$LP_TAB" read -r _rpid _rcwd _rcomp _rrest; do'
+new = 'while IFS="$(printf \'\\t\')" read -r _rpid _rcwd _rcomp _rrest; do'
+if src.count(old) != 1:
+    sys.exit(f"reader-3 appears {src.count(old)} times, expected 1 — the mutant would be vacuous")
+sys.stdout.write(src.replace(old, new))
+PY
+grep -qF 'IFS="$(printf' "$T/m_lib_reader3.sh" \
+    && ok "C1b-CONTROL: the mutant really reverted the THIRD reader only" \
+    || bad "C1b-CONTROL: the mutant did not rewrite reader-3 — the arm would be vacuous"
+: >"$C1LOG"; : >"$C1LOG.rc"
+c1n_run "$T/m_lib_reader3.sh"
+assert_eq "$(cat "$C1LOG.rc" 2>/dev/null)" "1" \
+    "C1b-CONTROL: the reverted reader answers the same (only the cost changes)"
+_c1n="$(wc -l <"$C1LOG" | tr -d ' ')"
+[ "${_c1n:-0}" -gt 100 ] 2>/dev/null \
+    && ok "C1b-CONTROL: …and it invokes the builder once per row ($_c1n over the 402-row census) — reader-3 is pinned" \
+    || bad "C1b-CONTROL: reader-3's revert was NOT detected (only ${_c1n:-?} invocations) — the third site is unguarded"
 
 # ── summary ─────────────────────────────────────────────────────────────────────────────────────
 printf '\n%s: %d passed, %d failed\n' "$(basename "$0")" "$PASS" "$FAIL"
