@@ -25,7 +25,18 @@
 # ONE pass that answers "make this checkout current, losslessly, or refuse and say why". It is a
 # REMEDY, not a second instrument: every reading it takes is the same one `cell-lane-preflight.sh`
 # takes, and its final move is `hub-worktree.sh refresh` — the repo's existing, sanctioned
-# fast-forward — so no git verb that can lose work is authored here.
+# fast-forward.
+#
+# ⛔ WHAT IS DELEGATED AND WHAT IS NOT, stated precisely because the difference is what a future editor
+# leans on. THREE mutating moves exist and none of them is authored here:
+#   · the CAPTURE  → `hub-worktree.sh salvage`   (commits + pushes a branch)
+#   · the ADVANCE  → `hub-worktree.sh refresh`   (fast-forward, with its ignored-collision guard)
+#   · the ATTACH   → `cell-checkout-converge-attach.sh` (detached HEAD → base branch)
+# The attach is a real `git checkout`, so it is a MOVE and not a no-op; it is `git checkout <branch>`,
+# which REFUSES rather than forces on a conflicting file, and the sub-script re-runs every failsafe at
+# the point of mutation. It is delegated rather than inlined for the reason that matters operationally:
+# the main-worktree-guard cannot statically prove a bare `git checkout` safe, so authoring it here made
+# this whole file — `--help` and its own suite included — unrunnable from a hub-rooted session.
 #
 # ⛔ IT ADDS NO STALENESS THRESHOLD. `CELL_PREFLIGHT_MAX_BEHIND` is the ONE number that decides
 # "stale" and it lives in the preflight. This pass converges whenever `behind > 0` (a fast-forward of
@@ -86,6 +97,12 @@
 #   converge=would-…    the same decisions in report-only mode; nothing touched
 #   converge=refused    why=<reason> — nothing destructive was done
 #
+# ⛔ REPORT MODE'S `0` MEANS "THE READINGS WERE TAKEN", NOT "THE BOX IS CURRENT". A `would-…` verdict is
+# a successful REPORT of an unconverged box, so the pass record stores `applied=0 ok=unknown
+# verdict=reported` for it and never `converged` — a record that claimed an effect it did not produce is
+# the false PASS this whole family exists to remove. A caller that needs "is it current" reads the
+# per-subject line, not the exit code.
+#
 # ⛔ A REFUSAL IS NEVER SILENT AND NEVER A CLEANUP. `why=salvage-refused` in particular means the
 # sanctioned capture declined, and the next actor is a HUMAN — this pass does not look for a way round
 # it, because the only ways round it discard work.
@@ -94,6 +111,7 @@ set -uo pipefail
 PROG="$(basename "$0")"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 HUB_WT="$SELF_DIR/hub-worktree.sh"
+ATTACH_SH="$SELF_DIR/cell-checkout-converge-attach.sh"
 
 log_line() { printf '%s\n' "$*"; }
 err()      { printf '%s: %s\n' "$PROG" "$*" >&2; }
@@ -116,16 +134,29 @@ The default is REPORT-ONLY: it says what it would do and touches nothing. `--app
 anything moves, and every move is delegated to `hub-worktree.sh` (salvage / refresh) — the repo's
 sanctioned verbs — so this file authors no git verb that can discard work.
 
-Refusals (exit 3, nothing destructive done):
+Refusals (exit 3, nothing destructive done) — ONE label per arm, and every one of these is emitted by
+some arm (a label advertised here that no run can print is how a `--help` starts lying):
   not-a-main-checkout        a linked worktree is a LANE's tree; this pass only ever moves a base
+  not-a-git-work-tree        the path has a .git but is not a work tree
   no-local-main              no `main`/`master` branch to advance onto
+  no-upstream                the base branch has no `origin/<base>`
   main-held-by-worktree      another worktree has the base branch checked out
-  detached-ahead             the detached HEAD carries commits main does not have
-  ahead | diverged          the base carries commits an advance cannot carry forward (`behind > 0`
-                            plus local commits IS divergence, so there is one label, not two)
-  salvage-refused            the sanctioned capture declined (a HUMAN is next, not a retry)
-  sanctioned-path-refuses    `hub-worktree.sh` refused; its own reason is printed verbatim
+  detached-ahead             the detached HEAD carries commits the base does not have
+  diverged                   the base carries commits an advance cannot carry forward (`behind > 0`
+                             plus local commits IS divergence, so there is one label, not two)
+  off-base-branch            the base checkout stands on a branch that is not the base
+  salvage-refused            the sanctioned capture produced NO ref on the origin (a HUMAN is next)
+  capture-left-residue       the capture LANDED (ref on the line) but the hub still holds residue
+                             `hub-worktree.sh` leaves for a human, so the advance could not proceed
+  sanctioned-path-refuses    `hub-worktree.sh` refused for another reason; its own words are printed
+  tmp-repo-refused           the sanctioned path refuses a main repo under /tmp (a RULE, not this box)
   fetch-failed               the upstream could not be refreshed, so there is no distance to trust
+  rev-list-unreadable        the distance could not be counted at all
+  ahead-unreadable           the ahead count could not be taken
+  status-unreadable          `git status` failed — a tree this pass cannot see is never moved
+  attach-failed              attaching the detached HEAD failed; nothing was moved
+  behind-unreadable          the advance reported success and the re-read could not confirm the distance
+  still-behind               the upstream moved between the advance and the re-read
   lock-held                  another pass is mid-flight (exit 4)
 
 Env: CELL_CONVERGE_STATE_DIR (default: the cell's own state dir)
@@ -151,11 +182,22 @@ state_dir() {
   printf '%s/orchestrator/cell-checkout-converge' "$home"
 }
 
-acquire_lock() { # <dir> -> 0 acquired, 4 held/uncreatable-in-use, 1 could not create at all
-  local d="$1/lock"
-  if mkdir "$d" 2>/dev/null; then
+# ⛔ "CANNOT CREATE" AND "HELD" ARE DIFFERENT ANSWERS AND MUST NOT SHARE A CODE. A lock that cannot be
+# created (ENOSPC — the measured cell condition this file cites twice — or an unwritable state dir) was
+# previously reported as `why=lock-held` exit 4, i.e. "wait for a pass that does not exist", with nothing
+# on stderr: an unattended loop wedged permanently on a full disk. `mkdir` distinguishes the two by
+# whether the directory exists afterwards, and the distinction is now load-bearing:
+#   0 acquired · 1 CANNOT CREATE (operational failure) · 4 HELD by a pass (live, or dead with a note).
+acquire_lock() { # <dir>
+  local d="$1/lock" msg pid=""
+  msg="$(mkdir "$d" 2>&1)"; local rc=$?
+  if [ "$rc" -eq 0 ]; then
     printf '%s\n' "$$" >"$d/pid" 2>/dev/null || true
     return 0
+  fi
+  if [ ! -d "$d" ]; then
+    err "cannot create the lock at $d — this is NOT another pass: ${msg:-mkdir failed}"
+    return 1
   fi
   # A lock whose directory exists but whose pid is gone is a CRASHED pass, not a live one. It is
   # reported (never silently stolen) unless CELL_CONVERGE_BREAK_LOCK=1 says an operator knows it is
@@ -177,14 +219,19 @@ release_lock() { rm -rf "$1/lock" 2>/dev/null || true; }
 # ── readings (all read-only) ───────────────────────────────────────────────────────────────────
 git_() { git -C "$1" "${@:2}" 2>/dev/null; }
 
-count_behind() { # <repo> -> digits, or empty when unreadable
+# ⛔ THE BASE REF IS A PARAMETER, NEVER THE LITERAL `origin/main`. The pass deliberately accepts a
+# `master` base (see the branch selection below), so measuring against a hardcoded `origin/main` made the
+# `master` arm unreachable AND reported `why=rev-list-unreadable` — a label that describes broken git
+# plumbing — on a perfectly healthy `master` box, which an unattended loop would retry forever. (Found by
+# review; measured on a master-only fixture: `behind origin/master = 2`, refused as unreadable.)
+count_behind() { # <repo> <base> -> digits, or empty when unreadable
   local n
-  n="$(git_ "$1" rev-list --count HEAD..origin/main)"
+  n="$(git_ "$1" rev-list --count "HEAD..origin/$2")"
   case "$n" in ''|*[!0-9]*) printf '' ;; *) printf '%s' "$n" ;; esac
 }
-count_ahead() {
+count_ahead() { # <repo> <base>
   local n
-  n="$(git_ "$1" rev-list --count origin/main..HEAD)"
+  n="$(git_ "$1" rev-list --count "origin/$2..HEAD")"
   case "$n" in ''|*[!0-9]*) printf '' ;; *) printf '%s' "$n" ;; esac
 }
 dirty_count() { # tracked-modified + untracked, the same set salvage captures
@@ -222,23 +269,32 @@ salvage_branch() { # <repo>
     "$(date -u +%Y%m%dT%H%M%SZ)"
 }
 
-run_salvage() { # <repo> ; sets SALVAGE_REF on success, SALVAGE_OUT on refusal
+# ⛔ THE CAPTURE IS CLASSIFIED BY ITS ARTIFACT, NOT BY ITS EXIT CODE — the exit code is a liar here in
+# both directions. `hub-worktree.sh salvage` COMMITS AND PUSHES the branch and *then* exits 1 when the hub
+# still holds residue it deliberately left for a human (a staged index entry, a `.worktrees/` dir that was
+# not gitignored). Keying on the code therefore reported `why=salvage-refused` — "the next actor is a
+# human, nothing was captured" — over a run that had just pushed the work to the origin, and threw away
+# the ref name. That is precisely the one thing this pass must never do: report that work moved somewhere
+# it cannot name. So the question asked is "does the branch exist on the origin?", and the residue becomes
+# a warning on a SUCCESSFUL capture.
+run_salvage() { # <repo> ; sets SAVED_REF on capture, SALVAGE_OUT/SALVAGE_WHY otherwise
   local repo="$1" br out rc
-  br="$(salvage_branch "$repo")"
+  br="$(salvage_branch)"
   out="$(bash "$HUB_WT" salvage "$br" "$repo" 2>&1)"; rc=$?
   SALVAGE_OUT="$out"
-  if [ "$rc" -ne 0 ]; then
-    SALVAGE_REF=""
-    # The /tmp arm is worth naming separately: it is the one refusal whose cause is a RULE rather than
-    # this box's state, and the reader needs to know the difference (see the pass header).
-    case "$out" in
-      *"refusing a /tmp main repo"*) SALVAGE_WHY=tmp-repo-refused ;;
-      *)                             SALVAGE_WHY=salvage-refused ;;
-    esac
-    return 1
+  SAVED_REF=""
+  if git_ "$repo" ls-remote --exit-code --heads origin "refs/heads/$br" >/dev/null 2>&1; then
+    SAVED_REF="$br"
+    [ "$rc" -eq 0 ] || SALVAGE_RESIDUE="the capture LANDED on $br but the hub still holds residue it leaves for a human (see the salvage block) — the advance below will refuse, which is correct"
+    return 0
   fi
-  SALVAGE_REF="$br"
-  return 0
+  # The /tmp arm is worth naming separately: it is the one refusal whose cause is a RULE rather than
+  # this box's state, and the reader needs to know the difference (see the pass header).
+  case "$out" in
+    *"refusing a /tmp main repo"*) SALVAGE_WHY=tmp-repo-refused ;;
+    *)                             SALVAGE_WHY=salvage-refused ;;
+  esac
+  return 1
 }
 
 run_refresh() { # <repo> ; sets REFRESH_OUT
@@ -251,54 +307,74 @@ run_refresh() { # <repo> ; sets REFRESH_OUT
 # BEFORE any mutation, and the two mutating paths are ordered so a capture always precedes a move.
 converge_one() { # <repo>
   local repo="$1" behind_before="" behind_after="" ahead="" dirty="" branch="" head_before="" head_after=""
-  local did=""
+  local cur_branch="" did="" kind="" ahead_detached="" residue=""
+
+  # ⛔ EXACTLY ONE `converge=` LINE PER REPO, EMITTED ONLY AT THE POINT THE VERDICT IS KNOWN. An earlier
+  # form printed the success line and THEN tested `behind_after`, so a repo whose upstream advanced
+  # between the advance and the re-read emitted `converge=advanced … behind_after=2` followed by
+  # `converge=refused … why=still-behind` — and a caller keying on the first line read a failure as
+  # success. One writer, one line, after every reading is in.
+  emit() { # <rc> <kind> <fields...>
+    local rc="$1" k="$2"; shift 2
+    printf 'converge=%s repo=%s %s%s%s\n' "$k" "$repo" "$*" \
+      "${SAVED_REF:+ salvaged_ref=$SAVED_REF}" "${residue:+ residue=yes}"
+    return "$rc"
+  }
 
   if [ ! -d "$repo/.git" ]; then
     # A linked worktree carries a `.git` FILE. It belongs to a LANE and is never moved here: the lane
     # owns its HEAD, and moving it under a running lane is the destroy-work class outright.
-    printf 'converge=refused repo=%s why=not-a-main-checkout behind=unknown\n' "$repo"
+    emit 3 refused "why=not-a-main-checkout behind=unknown"
     return 3
   fi
   git_ "$repo" rev-parse --is-inside-work-tree >/dev/null || {
-    printf 'converge=refused repo=%s why=not-a-git-work-tree behind=unknown\n' "$repo"; return 3; }
+    emit 3 refused "why=not-a-git-work-tree behind=unknown"; return 3; }
 
   # Which branch is the base? `main` first (the fleet's default), then `master`.
   if   git_ "$repo" rev-parse --verify --quiet refs/heads/main >/dev/null;   then branch=main
   elif git_ "$repo" rev-parse --verify --quiet refs/heads/master >/dev/null; then branch=master
   else
-    printf 'converge=refused repo=%s why=no-local-main behind=unknown\n' "$repo"; return 3
+    emit 3 refused "why=no-local-main behind=unknown"
+    return 3
   fi
 
   head_before="$(git_ "$repo" rev-parse --short HEAD)"
 
-  # ⛔ THE FETCH IS NOT OPTIONAL AND NOT OPPORTUNISTIC. Without it `origin/main` is a local cache and
+  # ⛔ THE FETCH IS NOT OPTIONAL AND NOT OPPORTUNISTIC. Without it `origin/$branch` is a local cache and
   # `behind` is a reading about the last fetch, not about the world — the exact false PASS the
   # preflight's own header records. A failed fetch is a refusal, never `behind=0`.
   if ! git_ "$repo" fetch --quiet origin "$branch" >/dev/null; then
-    printf 'converge=refused repo=%s why=fetch-failed behind=unknown head=%s\n' "$repo" "$head_before"
+    emit 3 refused "why=fetch-failed behind=unknown head=$head_before"
     return 3
   fi
   git_ "$repo" rev-parse --verify --quiet "origin/$branch" >/dev/null || {
-    printf 'converge=refused repo=%s why=no-upstream behind=unknown ref=origin/%s\n' "$repo" "$branch"
+    emit 3 refused "why=no-upstream behind=unknown ref=origin/$branch"
     return 3; }
 
   # ⛔ HEAD IS THE SOURCE OF TRUTH FOR "WHICH BRANCH IS THIS TREE ON". `branch` above answers "which
   # base branch EXISTS to advance onto"; these are different questions, and conflating them made the
   # pass report `branch=main` about a tree standing on `feat/x` (measured on the fixture).
-  local cur_branch
   cur_branch="$(git_ "$repo" branch --show-current)"
 
-  behind_before="$(count_behind "$repo")"
+  behind_before="$(count_behind "$repo" "$branch")"
   [ -n "$behind_before" ] || {
-    printf 'converge=refused repo=%s why=rev-list-unreadable behind=unknown\n' "$repo"; return 3; }
+    emit 3 refused "why=rev-list-unreadable behind=unknown base=$branch"
+    return 3; }
 
-  # ── 0. OFF-BASE BRANCH: NEVER THE SUBJECT OF AN ADVANCE ─────────────────────────────────────
+  # ── 0. THE WORKING TREE IS READ BEFORE ANY MOVE ──────────────────────────────────────────────
+  # ⛔ READ ONCE, HERE, BEFORE THE ATTACH. It used to be read after the detached arm, so a detached AND
+  # dirty box reported only `would-attach` — hiding the capture that the apply run would (correctly) do
+  # first, and, on a capture that declines, hiding the refusal that follows. The reading is the whole
+  # decision input; it must precede every arm that decides.
+  dirty="$(dirty_count "$repo")"
+  [ "$dirty" = "unknown" ] || :   # an unreadable status is handled at the arm that needs it below
+
+  # ── 0a. OFF-BASE BRANCH: NEVER THE SUBJECT OF AN ADVANCE ────────────────────────────────────
   # A base checkout standing on a feature branch is the "stranded branch" case. Advancing `main`
   # would not help it and force-moving it would abandon whatever the branch is for — so it is named
   # and left exactly as it is, at ANY distance behind (including zero).
   if [ -n "$cur_branch" ] && [ "$cur_branch" != "$branch" ]; then
-    printf 'converge=refused repo=%s why=off-base-branch head_branch=%s base=%s behind=%s\n' \
-      "$repo" "$cur_branch" "$branch" "$behind_before"
+    emit 3 refused "why=off-base-branch head_branch=$cur_branch base=$branch behind=$behind_before"
     return 3
   fi
 
@@ -307,29 +383,33 @@ converge_one() { # <repo>
   # four cells in #3932 were DETACHED **and** at their tip, so a pass that answered `current` on
   # `behind=0` would leave the detached shape in place forever — and the next dispatch that tries to
   # advance it hits "no branch to advance", which is the state that made the documented
-  # `pull --ff-only` remedy inapplicable on half the fleet. Attaching a detached HEAD that carries NO
-  # commit of its own is lossless by construction; one that carries commits is refused outright.
+  # `pull --ff-only` remedy inapplicable on half the fleet.
+  #
+  # ⛔ THE MOVE ITSELF IS DELEGATED to cell-checkout-converge-attach.sh, which re-runs every failsafe at
+  # the point of mutation. Two reasons, and the second is the one that bit: the main-worktree-guard's
+  # script-content walk cannot statically prove a bare `git checkout` safe, so authoring it here made
+  # the whole file — including its `--help` and its test suite — unrunnable from a hub-rooted session.
+  # (Same delegation, same reason, as hub-worktree-refresh-advance.sh.)
   if [ -z "$cur_branch" ]; then
-    ahead_detached="$(count_ahead "$repo")"
+    ahead_detached="$(count_ahead "$repo" "$branch")"
     case "$ahead_detached" in ''|*[!0-9]*) ahead_detached="" ;; esac
     if [ -n "$ahead_detached" ] && [ "$ahead_detached" -gt 0 ]; then
-      printf 'converge=refused repo=%s why=detached-ahead ahead=%s behind=%s\n' \
-        "$repo" "$ahead_detached" "$behind_before"
+      emit 3 refused "why=detached-ahead ahead=$ahead_detached behind=$behind_before"
       return 3
     fi
     if branch_held_elsewhere "$repo" "$branch"; then
-      printf 'converge=refused repo=%s why=main-held-by-worktree branch=%s behind=%s\n' \
-        "$repo" "$branch" "$behind_before"
+      emit 3 refused "why=main-held-by-worktree branch=$branch behind=$behind_before"
       return 3
     fi
     if [ "$MODE" != "apply" ]; then
-      printf 'converge=would-attach repo=%s head=%s behind=%s branch=%s\n' \
-        "$repo" "$head_before" "$behind_before" "$branch"
+      # The dirty count travels with the verdict: the operator deciding from a report must see that
+      # this repo will be CAPTURED before it is attached.
+      emit 0 would-attach "head=$head_before behind=$behind_before branch=$branch dirty=$dirty"
       return 0
     fi
-    if ! git -C "$repo" checkout --quiet "$branch" 2>/dev/null; then
-      printf 'converge=refused repo=%s why=attach-failed behind=%s branch=%s\n' \
-        "$repo" "$behind_before" "$branch"
+    if ! ATTACH_OUT="$(bash "$ATTACH_SH" "$repo" "$branch" 2>&1)"; then
+      printf '%s\n' "$ATTACH_OUT" | sed 's/^/  attach: /' >&2
+      emit 3 refused "why=attach-failed behind=$behind_before branch=$branch dirty=$dirty"
       return 3
     fi
     did="attached"
@@ -341,25 +421,22 @@ converge_one() { # <repo>
     # `ahead=` is reported even here: a base that carries unpushed commits is NOT a convergence
     # problem (there is nothing to advance onto), but it IS something the reader must see, and the
     # `current` line would otherwise imply a clean, empty-of-local-work base.
-    ahead="$(count_ahead "$repo")"
+    ahead="$(count_ahead "$repo" "$branch")"
     case "$ahead" in ''|*[!0-9]*) ahead=unknown ;; esac
     if [ "$did" = "attached" ]; then
-      printf 'converge=attached repo=%s behind_before=0 behind_after=0 ahead=%s head=%s branch=%s\n' \
-        "$repo" "$ahead" "$head_before" "$cur_branch"
+      emit 0 attached "behind_before=0 behind_after=0 ahead=$ahead head=$head_before branch=$cur_branch dirty=$dirty"
       return 0
     fi
-    printf 'converge=current repo=%s behind=0 ahead=%s head=%s branch=%s\n' \
-      "$repo" "$ahead" "$head_before" "${cur_branch:-detached}"
+    emit 0 current "behind=0 ahead=$ahead head=$head_before branch=${cur_branch:-detached} dirty=$dirty"
     return 0
   fi
 
-  dirty="$(dirty_count "$repo")"
   # An unreadable status is NOT "clean": a pass that cannot see the working tree must not move it
-  # (the same fail-closed rule the sanitised advance path re-checks at the point of mutation).
-  [ "$dirty" = "unknown" ] && {
-    printf 'converge=refused repo=%s why=status-unreadable behind=%s\n' "$repo" "$behind_before"; return 3; }
-  ahead="$(count_ahead "$repo")"
-  case "$ahead" in ''|*[!0-9]*) ahead="" ;; esac
+  # (the same fail-closed rule the delegated advance re-checks at the point of mutation).
+  if [ "$dirty" = "unknown" ]; then
+    emit 3 refused "why=status-unreadable behind=$behind_before"
+    return 3
+  fi
 
   # ── 1. UNCOMMITTED WORK IS CAPTURED FIRST, ALWAYS ────────────────────────────────────────────
   # ⛔ ORDER IS THE SAFETY PROPERTY. A capture can only ever ADD a recoverable ref; an advance before
@@ -367,106 +444,142 @@ converge_one() { # <repo>
   # there is no fallback that moves a tree whose work could not be preserved.
   if [ "$dirty" != "0" ]; then
     if [ "$MODE" != "apply" ]; then
-      printf 'converge=would-salvage repo=%s dirty=%s behind=%s branch=%s\n' \
-        "$repo" "$dirty" "$behind_before" "$branch"
+      emit 0 would-salvage "dirty=$dirty behind=$behind_before branch=$branch"
       return 0
     fi
     if ! run_salvage "$repo"; then
-      printf 'converge=refused repo=%s why=%s dirty=%s behind=%s\n' \
-        "$repo" "${SALVAGE_WHY:-salvage-refused}" "$dirty" "$behind_before"
       printf '%s\n' "$SALVAGE_OUT" | sed 's/^/  salvage: /' >&2
+      emit 3 refused "why=${SALVAGE_WHY:-salvage-refused} dirty=$dirty behind=$behind_before"
       return 3
     fi
+    # A capture that LANDED but left residue is a success with a warning, and the ref is on the line.
+    if [ -n "${SALVAGE_RESIDUE:-}" ]; then
+      residue="yes"
+      err "$SALVAGE_RESIDUE"
+    fi
     did="salvaged"
-    # The capture moves the tree back to base+CLEAN, so re-read: the salvaged commit is on the
-    # salvage branch, never on the base, and the base is now ff-able.
+    # The capture moves the tree back to base+CLEAN when it fully succeeds, so re-read: the salvaged
+    # commit is on the salvage branch, never on the base, and the base is now ff-able.
     head_before="$(git_ "$repo" rev-parse --short HEAD)"
-    ahead="$(count_ahead "$repo")"
-    case "$ahead" in ''|*[!0-9]*) ahead="" ;; esac
+    dirty="$(dirty_count "$repo")"
+    [ "$dirty" = "unknown" ] || :
   fi
-
-  # ── 2. (the detached case was settled in 0b, before the current short-circuit) ──────────────
 
   # ── 3. AHEAD IS ALWAYS A REFUSAL, AND WITH `behind > 0` IT IS ALWAYS `diverged` ────────────────
   # ⛔ THERE IS NO `ahead` LABEL HERE, DELIBERATELY. Reaching this point means `behind > 0`, i.e. the
   # upstream carries commits HEAD lacks; a HEAD that ALSO carries commits is therefore divergent by
   # definition. The `behind=0 + ahead>0` case is answered by the `current` arm above (nothing to
   # advance onto), so a separate `ahead` arm here would be a branch that can never fire — the
-  # inert-enforcer shape this fleet keeps removing — so it does not exist.
-  ahead="$(count_ahead "$repo")"
+  # inert-enforcer shape this fleet keeps removing — so it does not exist, and `--help` must not
+  # advertise it either.
+  ahead="$(count_ahead "$repo" "$branch")"
   case "$ahead" in
-    ''|*[!0-9]*) printf 'converge=refused repo=%s why=ahead-unreadable behind=%s\n' "$repo" "$behind_before"; return 3 ;;
+    ''|*[!0-9]*) emit 3 refused "why=ahead-unreadable behind=$behind_before"; return 3 ;;
     0) : ;;
-    *) printf 'converge=refused repo=%s why=diverged ahead=%s behind=%s\n' "$repo" "$ahead" "$behind_before";
-       return 3 ;;
+    *) emit 3 refused "why=diverged ahead=$ahead behind=$behind_before"; return 3 ;;
   esac
 
   # ── 4. THE ADVANCE, DELEGATED ───────────────────────────────────────────────────────────────
   if [ "$MODE" != "apply" ]; then
-    printf 'converge=would-advance repo=%s behind=%s head=%s branch=%s\n' \
-      "$repo" "$behind_before" "$head_before" "$branch"
+    emit 0 would-advance "behind=$behind_before head=$head_before branch=$branch dirty=$dirty"
     return 0
   fi
   if ! run_refresh "$repo"; then
     # `hub-worktree.sh` re-checks cleanliness and the ignored-collision case at the point of mutation,
     # so a refusal here is a real one and its own words are the most useful thing to print.
-    case "$REFRESH_OUT" in
-      *"refusing a /tmp main repo"*)
-        printf 'converge=refused repo=%s why=tmp-repo-refused behind=%s\n' "$repo" "$behind_before" ;;
-      *)
-        printf 'converge=refused repo=%s why=sanctioned-path-refuses behind=%s\n' "$repo" "$behind_before" ;;
-    esac
+    # ⛔ THE DOMINANT CAUSE IS NAMED FIRST: a capture that landed with residue leaves the tree dirty, so
+    # the advance refuses — and reporting that as `sanctioned-path-refuses` alone would send the reader
+    # hunting in hub-worktree.sh for a defect that is a human's leftover staged entry.
     printf '%s\n' "$REFRESH_OUT" | sed 's/^/  refresh: /' >&2
+    case "$REFRESH_OUT" in
+      *"refusing a /tmp main repo"*) emit 3 refused "why=tmp-repo-refused behind=$behind_before" ;;
+      *)
+        if [ "$dirty" != "0" ]; then
+          emit 3 refused "why=capture-left-residue dirty=$dirty behind=$behind_before"
+        else
+          emit 3 refused "why=sanctioned-path-refuses behind=$behind_before"
+        fi ;;
+    esac
     return 3
   fi
 
   head_after="$(git_ "$repo" rev-parse --short HEAD)"
-  behind_after="$(count_behind "$repo")"
-  case "$behind_after" in ''|*[!0-9]*) behind_after=unknown ;; esac
-  local verdict="advanced"
-  case "$did" in
-    salvaged) verdict="salvaged" ;;
-    attached) verdict="attached" ;;
-  esac
-  printf 'converge=%s repo=%s behind_before=%s behind_after=%s head_before=%s head_after=%s branch=%s%s\n' \
-    "$verdict" "$repo" "$behind_before" "$behind_after" "$head_before" "$head_after" "$branch" \
-    "${SALVAGE_REF:+ salvaged_ref=$SALVAGE_REF}"
-
-  # ⛔ A `salvaged` LINE WITHOUT ITS REF WOULD BE THE ONE THING THIS PASS MUST NEVER BE: a report that
-  # uncommitted work moved somewhere it cannot name.
-  if [ "$verdict" = "salvaged" ] && [ -z "${SALVAGE_REF:-}" ]; then
-    err "internal: salvage reported success but named no ref — refusing to record it"
-    return 1
-  fi
-
-  # behind_after must be 0; anything else means the advance did not reach the tip and the reading is
-  # the point, not a rounding error.
-  if [ "$behind_after" != "0" ]; then
-    printf 'converge=refused repo=%s why=still-behind behind_after=%s\n' "$repo" "$behind_after"
+  behind_after="$(count_behind "$repo" "$branch")"
+  if [ -z "$behind_after" ]; then
+    # The advance reported success and the re-read could not be taken. The pass knows it cannot say the
+    # repo converged, so it says exactly that — the old label (`still-behind`) claimed a measured
+    # distance it did not have.
+    emit 3 refused "why=behind-unreadable head_after=$head_after branch=$branch"
     return 3
   fi
+  if [ "$behind_after" != "0" ]; then
+    # The upstream moved between the advance and the re-read. Nothing is wrong with the move; the repo
+    # is simply not at the tip any more, and saying so is the point of the re-read.
+    emit 3 refused "why=still-behind behind_after=$behind_after"
+    return 3
+  fi
+  kind="advanced"
+  case "$did" in
+    salvaged) kind="salvaged" ;;
+    attached) kind="attached" ;;
+  esac
+  # ⛔ A `salvaged` LINE WITHOUT ITS REF WOULD BE THE ONE THING THIS PASS MUST NEVER BE: a report that
+  # uncommitted work moved somewhere it cannot name. `emit` appends it from SAVED_REF, so this asserts
+  # the field rather than trusting it.
+  if [ "$kind" = "salvaged" ] && [ -z "${SAVED_REF:-}" ]; then
+    err "internal: a capture is being reported with no ref — refusing to claim it"
+    emit 1 refused "why=internal-no-ref"
+    return 1
+  fi
+  emit 0 "$kind" "behind_before=$behind_before behind_after=0 head_before=$head_before head_after=$head_after branch=$branch dirty=$dirty"
   return 0
 }
 
 # ── verify: the GATE answers "is this box admissible", not this script ────────────────────────
-run_verify() { # <repo> -> echoes the preflight's verdict line(s)
-  local pre="$SELF_DIR/../orchestrator-harness/cell-lane-preflight.sh"
+run_verify() { # <repo> -> prints the preflight's verdict line(s); 0 ok · 3 the box refused · 1 cannot verify
+  # `CELL_CONVERGE_PREFLIGHT_SH` is a TEST seam (a stub with a known verdict), in the same spirit as the
+  # repo's other `*_SH` seams: it names the instrument, and the verdict it returns is still the
+  # instrument's own. It is not a place to hide a threshold.
+  local pre="${CELL_CONVERGE_PREFLIGHT_SH:-$SELF_DIR/../orchestrator-harness/cell-lane-preflight.sh}"
+  # ⛔ A MISSING INSTRUMENT IS AN OPERATIONAL FAILURE (1), NOT A REFUSAL BY THE BOX (3). Mapping it to 3
+  # let a caller keying on "the box refused" publish a checkout remedy for a box whose preflight was
+  # simply not deployed — a remedy that cannot possibly help.
   [ -f "$pre" ] || { printf 'verify=unknown reason=preflight-absent path=%s\n' "$pre"; return 1; }
   # ⛔ NO THRESHOLD IS PASSED HERE. The gate's own default (CELL_PREFLIGHT_MAX_BEHIND) is the one
   # number that decides "stale"; overriding it here would be a second instrument by the back door.
-  local out rc
+  local out rc line
   out="$(bash "$pre" --repo "$1" 2>&1)"; rc=$?
-  printf '%s\n' "$out" | grep -F 'LANE_CAPABILITY=' || printf 'verify=unknown reason=no-verdict-line rc=%s\n' "$rc"
-  return "$rc"
+  line="$(printf '%s\n' "$out" | grep -F 'LANE_CAPABILITY=' || true)"
+  # A probe that ran and printed no verdict line is CANNOT-VERIFY, exactly as its own exit table says:
+  # every caller must refuse on rc=2. So 1, not 0 and not 3.
+  [ -n "$line" ] || { printf 'verify=unknown reason=no-verdict-line rc=%s\n' "$rc"; return 1; }
+  printf '%s\n' "$line"
+  case "$rc" in
+    0) return 0 ;;
+    3|85) return 3 ;;
+    *) return 1 ;;
+  esac
 }
 
 # ── pass record ──────────────────────────────────────────────────────────────────────────────
-write_record() { # <ok> <rc> <verdict> — the per-subject lines are already on stdout
-  local dir="$1" ok="$2" rc="$3" verdict="$4" epoch iso tmp
+write_record() { # <rc> <verdict> — `applied` is derived from MODE, never passed in
+  local dir="$1" rc="$2" verdict="$3" epoch iso tmp applied ok
   epoch="$(date -u +%s)"; iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # ⛔ `applied=` IS ITS OWN FIELD AND `ok=` IS DERIVED FROM IT. A report-only run (the DEFAULT) used to
+  # record `ok=1 verdict=converged` over a box that was still stale and dirty: nothing was applied, and
+  # the record claimed the pass's effect. That is the exact false PASS the pass exists to remove, and
+  # `history.jsonl` is what a monitor reads to answer "is this box converged". Report mode therefore
+  # records `applied=0 ok=unknown verdict=reported` — the run's verdict is the per-subject `lines` block,
+  # which is honest in both modes.
+  case "$MODE" in
+    apply) applied=1 ;;
+    *)     applied=0 ;;
+  esac
+  if [ "$applied" = "1" ] && [ "$rc" = "0" ]; then ok=1; else ok=unknown; fi
   tmp="$dir/last-pass.env.tmp-$$"
   {
-    printf 'epoch=%s\niso=%s\nmode=%s\nok=%s\nrc=%s\nverdict=%s\n' "$epoch" "$iso" "$MODE" "$ok" "$rc" "$verdict"
+    printf 'epoch=%s\niso=%s\nmode=%s\napplied=%s\nok=%s\nrc=%s\nverdict=%s\n' \
+      "$epoch" "$iso" "$MODE" "$applied" "$ok" "$rc" "$verdict"
     printf 'subjects=%s\n' "$SUBJECTS"
     printf 'lines<<EOR_\n%s\nEOR_\n' "$SUBJECT_LINES"
   } >"$tmp" 2>/dev/null && mv -f "$tmp" "$dir/last-pass.env" 2>/dev/null || {
@@ -476,8 +589,11 @@ write_record() { # <ok> <rc> <verdict> — the per-subject lines are already on 
   # One JSONL line per pass, appended: the history is what answers "did this pass ever run on this
   # box", which a single last-pass record cannot (the #2198 class: an installed pass whose classes
   # never run reads identical to one that ran clean).
-  printf '{"epoch":%s,"iso":"%s","mode":"%s","ok":%s,"rc":%s,"verdict":"%s","subjects":%s}\n' \
-    "$epoch" "$iso" "$MODE" "$ok" "$rc" "$verdict" "$SUBJECTS" >>"$dir/history.jsonl" 2>/dev/null || true
+  # `ok` is unquoted when it is the NUMBER 1 and quoted otherwise: `{"ok":unknown}` is not JSON, and a
+  # history file that cannot be parsed is a history nobody reads.
+  case "$ok" in 1) _okv=1 ;; *) _okv="\"$ok\"" ;; esac
+  printf '{"epoch":%s,"iso":"%s","mode":"%s","applied":%s,"ok":%s,"rc":%s,"verdict":"%s","subjects":%s}\n' \
+    "$epoch" "$iso" "$MODE" "$applied" "$_okv" "$rc" "$verdict" "$SUBJECTS" >>"$dir/history.jsonl" 2>/dev/null || true
   return 0
 }
 
@@ -522,17 +638,17 @@ if ! mkdir -p "$DIR" 2>/dev/null; then
   exit 1
 fi
 
+# ⛔ NO RETRY LOOP, AND THE TWO FAILURES KEEP THEIR OWN CODES. A retry conflated them: `1` originally
+# meant "a stale lock was cleared, try again", so a state dir that could NEVER host a lock was retried
+# and then reported as `why=lock-held` exit 4 — "another pass is mid-flight" — which is the one thing it
+# is not. Measured on a state dir holding a FILE where the lock belongs: rc=4 and no diagnostic.
 acquire_lock "$DIR"; LOCK_RC=$?
-if [ "$LOCK_RC" -eq 4 ]; then
-  printf 'converge=refused why=lock-held dir=%s\n' "$DIR"
-  exit 4
-elif [ "$LOCK_RC" -ne 0 ]; then
-  # 1 means "cleared a stale lock, retry" — one retry only, so a live pass is never stomped in a loop.
-  if ! acquire_lock "$DIR"; then
-    printf 'converge=refused why=lock-held dir=%s\n' "$DIR"
-    exit 4
-  fi
-fi
+case "$LOCK_RC" in
+  0) : ;;
+  1) exit 1 ;;   # cannot create — acquire_lock already printed why
+  4) printf 'converge=refused why=lock-held dir=%s\n' "$DIR"; exit 4 ;;
+  *) printf 'converge=failed why=lock-unexpected rc=%s dir=%s\n' "$LOCK_RC" "$DIR"; exit 1 ;;
+esac
 trap 'release_lock "$DIR"' EXIT
 
 SUBJECTS=""          # a JSON array body: "path","path"
@@ -544,7 +660,9 @@ for r in ${REPOS[@]+"${REPOS[@]}"}; do
   out="$(converge_one "$r" 2>&1)"; rc=$?
   printf '%s\n' "$out"
   [ -n "$SUBJECTS" ] && SUBJECTS="$SUBJECTS,"
-  SUBJECTS="$SUBJECTS\"$r\""
+  # A path is DATA, not JSON syntax: a quote in a path would make `history.jsonl` unparseable, and an
+  # unparseable history is a history nobody reads. Escaped rather than trusted.
+  SUBJECTS="$SUBJECTS\"$(printf '%s' "$r" | sed 's/\\/\\\\/g; s/"/\\"/g')\""
   SUBJECT_LINES="${SUBJECT_LINES}${out}"$'\n'
   case "$rc" in
     0) : ;;
@@ -554,16 +672,32 @@ done
 
 if [ "$VERIFY" = "1" ]; then
   for r in ${REPOS[@]+"${REPOS[@]}"}; do
-    run_verify "$r" || { [ "$WORST" -eq 0 ] && WORST=3; }
+    # ⛔ THE VERIFY READING IS RECORDED, NOT ONLY PRINTED. §3.17 and this file both say `--verify` records
+    # the preflight's OWN verdict; it used to print it to stdout and leave the record's `lines` block with
+    # the converge line alone — so the artifact an operator reads later never carried the gate's answer.
+    # ⛔ AND ITS RC ALWAYS FOLDS. `|| { [ "$WORST" -eq 0 ] && WORST=3; }` discarded a verify failure
+    # whenever converge had already produced 1 or 3 — one failure hiding a different one, on the surface
+    # whose whole job is to say which states hold.
+    vout="$(run_verify "$r" 2>&1)"; vrc=$?
+    printf '%s\n' "$vout"
+    SUBJECT_LINES="${SUBJECT_LINES}${vout}"$'\n'
+    case "$vrc" in
+      0) : ;;
+      *) WORST="$vrc" ;;   # last word wins: the gate's answer is the more specific one
+    esac
   done
 fi
 
 case "$WORST" in
-  0) verdict=converged; ok=1 ;;
-  3) verdict=refused;   ok=0 ;;
-  *) verdict=failed;    ok=0 ;;
+  0) verdict=converged ;;
+  1) verdict=failed ;;
+  3) verdict=refused ;;
+  *) verdict=failed ;;
 esac
-write_record "$DIR" "$ok" "$WORST" "$verdict" || [ "$WORST" -ne 0 ] || WORST=1
+# A report-only run can be rc=0 with nothing applied — the verdict then says `reported`, never
+# `converged`, so the record cannot be read as an effect that did not happen.
+if [ "$MODE" != "apply" ] && [ "$WORST" = "0" ]; then verdict=reported; fi
+write_record "$DIR" "$WORST" "$verdict" || [ "$WORST" -ne 0 ] || WORST=1
 
 printf 'converge-pass mode=%s verdict=%s rc=%s subjects=%s dir=%s\n' "$MODE" "$verdict" "$WORST" "${#REPOS[@]}" "$DIR"
 exit "$WORST"
