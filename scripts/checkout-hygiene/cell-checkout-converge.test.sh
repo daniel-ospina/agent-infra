@@ -385,6 +385,113 @@ OUT="$(CELL_CONVERGE_PREFLIGHT_SH="$NOPF/absent.sh" CELL_CONVERGE_STATE_DIR="$ST
 assert_eq "$RC" "1" "Q4 a missing verify instrument exits 1"
 assert_contains "$OUT" "reason=preflight-absent" "Q5 …and names the absence rather than the box"
 
+printf '\n── R. detached AND dirty: the CAPTURE precedes the attach ─────────────────\n'
+
+# ⛔ THE FIXTURE IS c2's MEASURED SHAPE: detached HEAD with a dirty set on top (#3932, comment
+# 7283387776 — 2 of 4 cells were detached, 2 carried large dirty sets, and at least one was both).
+# The pass used to attach BEFORE capturing, and an attach refuses a dirty tree, so this shape printed
+# `would-attach` in report mode and `why=attach-failed` in apply mode: the report advertised a plan its
+# own apply run could not execute, and NO ref was captured. Both halves are asserted here — the ref on
+# the ORIGIN carrying the captured content, and the report naming the same verdict apply produces.
+RDIR="$REAL/rfixture"
+git init -q --bare -b main "$RDIR-o.git"
+git init -q -b main "$RDIR"
+git -C "$RDIR" config user.email t@t; git -C "$RDIR" config user.name t
+printf '.worktrees/\n' >"$RDIR/.gitignore"; printf 'r\n' >"$RDIR/r.txt"
+git -C "$RDIR" add . >/dev/null; git -C "$RDIR" commit -qm i
+git -C "$RDIR" remote add origin "$RDIR-o.git"; git -C "$RDIR" push -q origin main
+git clone -q "$RDIR-o.git" "$RDIR-c"
+git -C "$RDIR-c" config user.email t@t; git -C "$RDIR-c" config user.name t
+printf 'r2\n' >"$RDIR-c/r2.txt"; git -C "$RDIR-c" add . >/dev/null; git -C "$RDIR-c" commit -qm ii
+git -C "$RDIR-c" push -q origin main
+git -C "$RDIR" fetch -q origin
+git -C "$RDIR" checkout -q --detach HEAD
+printf 'only-copy\n' >"$RDIR/detached-wip.txt"
+printf 'edited\n' >>"$RDIR/r.txt"
+assert_eq "$(git -C "$RDIR" branch --show-current)" "" "R0 the fixture really is DETACHED"
+assert_eq "$(git -C "$RDIR" status --porcelain | wc -l | tr -d ' ')" "2" "R0b …and DIRTY (the shape that could never converge)"
+RHEAD="$(git -C "$RDIR" rev-parse HEAD)"
+
+converge --repo "$RDIR"
+assert_contains "$OUT" "converge=would-salvaged" "R1 report mode PREDICTS the capture"
+assert_not_contains "$OUT" "would-attach" "R2 …and never advertises an attach that apply refuses"
+assert_eq "$(git -C "$RDIR" rev-parse HEAD)" "$RHEAD" "R3 report-only moved nothing"
+assert_eq "$(git -C "$RDIR" branch --show-current)" "" "R4 …and left the head detached"
+REPORT_KIND="$(printf '%s' "$OUT" | sed -n 's/^converge=would-\([a-z-]*\).*/\1/p' | head -1)"
+
+converge --repo "$RDIR" --apply
+assert_contains "$OUT" "converge=salvaged" "R5 apply CAPTURES first, then converges"
+assert_contains "$OUT" "salvaged_ref=salvage/" "R6 …and NAMES the ref the dirty set went to"
+APPLY_KIND="$(printf '%s' "$OUT" | sed -n 's/^converge=\([a-z-]*\).*/\1/p' | head -1)"
+assert_eq "$APPLY_KIND" "$REPORT_KIND" "R7 report and apply name the SAME verdict (a report that lies is the defect)"
+RSREF="$(printf '%s' "$OUT" | sed -n 's/.*salvaged_ref=\([^ ]*\).*/\1/p' | head -1)"
+assert_contains "$(git -C "$RDIR-o.git" branch --list 'salvage/*')" "salvage/" "R8 the captured ref EXISTS ON THE ORIGIN"
+assert_contains "$(git -C "$RDIR" show "origin/$RSREF:detached-wip.txt" 2>/dev/null)" "only-copy" "R9 …carrying the captured CONTENT, not just a name"
+assert_eq "$(git -C "$RDIR" branch --show-current)" "main" "R10 …and the head is now ATTACHED"
+assert_eq "$(git -C "$RDIR" rev-list --count HEAD..origin/main)" "0" "R11 …and current"
+assert_eq "$(git -C "$RDIR" status --porcelain | wc -l | tr -d ' ')" "0" "R12 …and clean"
+
+printf '\n── S. a /tmp CELL checkout: a DECLARED root converges, a scratch copy still refuses ─────\n'
+
+# ⛔ THE CELL TOPOLOGY, which is why the PR could not be verified on a cell at all. A cell's lane base
+# lives under /tmp — `cloud-cell-bringup.sh:2810` (\"a cell's checkout lives under /tmp (`/tmp/cell-ai`)\")
+# and `docs/ops/disk-consumers.md`, which measures `/tmp/cell-ai` and `/tmp/cell-t3` — while
+# `hub-worktree.sh` refused EVERY /tmp main repo before mode dispatch, so both mutating verbs refused and
+# no cell could be converged. The guard is now IDENTITY-based, so BOTH halves are asserted: an undeclared
+# /tmp copy is still refused (the class it was written for), and a DECLARED durable root converges.
+# A fixture-only path, so a host without a /tmp-backed mktemp says so instead of passing vacuously.
+SSPACE="$(mktemp -d 2>/dev/null || true)"
+case "$SSPACE" in
+  /tmp/*|/private/tmp/*)
+    mk() { # <root> — a dirty+behind main checkout, NOT detached (a cell's other dominant shape)
+      git init -q --bare -b main "$1-o.git" >/dev/null 2>&1
+      git init -q -b main "$1" >/dev/null 2>&1
+      git -C "$1" config user.email t@t; git -C "$1" config user.name t
+      printf '.worktrees/\n' >"$1/.gitignore"; printf 's\n' >"$1/s.txt"
+      git -C "$1" add . >/dev/null; git -C "$1" commit -qm i
+      git -C "$1" remote add origin "$1-o.git"; git -C "$1" push -q origin main
+      git clone -q "$1-o.git" "$1-c"
+      git -C "$1-c" config user.email t@t; git -C "$1-c" config user.name t
+      printf 's2\n' >"$1-c/s2.txt"; git -C "$1-c" add . >/dev/null; git -C "$1-c" commit -qm ii
+      git -C "$1-c" push -q origin main
+      git -C "$1" fetch -q origin
+      printf 'wip\n' >"$1/cell-wip.txt"; printf 'mod\n' >>"$1/s.txt"
+    }
+    SREPO="$SSPACE/repo"; mk "$SREPO"
+    SBEFORE="$(git -C "$SREPO" rev-parse HEAD)"
+
+    # (1) UNDECLARED — the scratch-copy class the guard exists for. Still refused, and the refusal names
+    # the one-line seam that declares it, so the operator is not left to guess.
+    OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$SREPO" --apply 2>&1)"; RC=$?
+    assert_contains "$OUT" "why=tmp-repo-refused" "S1 an UNDECLARED /tmp checkout is still REFUSED"
+    assert_contains "$OUT" "CELL_DURABLE_ROOTS" "S2 …and the refusal names the seam that declares it"
+    assert_eq "$RC" "3" "S3 …as a refusal, exit 3"
+    assert_eq "$(git -C "$SREPO" rev-parse HEAD)" "$SBEFORE" "S4 …with nothing moved"
+    assert_contains "$(git -C "$SREPO" status --porcelain)" "cell-wip.txt" "S5 …and the work still on disk"
+
+    # (2) DECLARED as the box's own layer root — the `/tmp/cell-ai` case, the value
+    # `cloud-cell-bringup.sh:2817` actually passes. It must converge, capture included.
+    OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" AGENT_INFRA_PATH="$SREPO" bash "$PASS_SH" --repo "$SREPO" --apply 2>&1)"; RC=$?
+    assert_contains "$OUT" "converge=salvaged" "S6 a DECLARED /tmp root (AGENT_INFRA_PATH) converges"
+    assert_contains "$OUT" "salvaged_ref=salvage/" "S7 …capturing the dirty set first and naming the ref"
+    assert_eq "$RC" "0" "S8 …exit 0"
+    assert_eq "$(git -C "$SREPO" rev-list --count HEAD..origin/main)" "0" "S9 …and the checkout is really current"
+    assert_eq "$(git -C "$SREPO" status --porcelain | wc -l | tr -d ' ')" "0" "S10 …and clean"
+    SSREF="$(printf '%s' "$OUT" | sed -n 's/.*salvaged_ref=\([^ ]*\).*/\1/p' | head -1)"
+    assert_contains "$(git -C "$SREPO" show "origin/$SSREF:cell-wip.txt" 2>/dev/null)" "wip" "S11 …and the captured content is ON THE ORIGIN"
+
+    # (3) DECLARED through the OTHER seam (CELL_DURABLE_ROOTS) — the second repo of a cell, e.g.
+    # `/tmp/cell-t3`, which is neither AGENT_INFRA_PATH nor under CELL_HOME. One line, no code edit.
+    SREPO2="$SSPACE/repo2"; mk "$SREPO2"
+    OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" CELL_DURABLE_ROOTS="$SREPO2" bash "$PASS_SH" --repo "$SREPO2" --apply 2>&1)"; RC=$?
+    assert_contains "$OUT" "converge=salvaged" "S12 CELL_DURABLE_ROOTS admits a second /tmp primary clone"
+    assert_eq "$RC" "0" "S13 …exit 0"
+    assert_eq "$(git -C "$SREPO2" rev-list --count HEAD..origin/main)" "0" "S14 …and it is current"
+    ;;
+  *) printf '  ⏭  S skipped: no /tmp-backed fixture root available on this host\n' ;;
+esac
+[ -n "$SSPACE" ] && rm -rf "$SSPACE"
+
 printf '\n──────────────────────────────────────────────────────────────────────────\n'
 printf 'cell-checkout-converge: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
