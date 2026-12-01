@@ -74,17 +74,44 @@ fi
 # purpose (its own comment says so: the list IS the closure), so it parses the same way SEED_WORKERS
 # does. A parse that yields nothing is FATAL, not empty: an empty set makes every rail assertion
 # below vacuous while the suite reports green.
-RAIL_FILES="$(awk '/^rail_names\(\)/ {
-    i = index($0, "printf"); if (!i) next
-    rest = substr($0, i)
-    sub(/^printf[^ ]* +'"'"'[^'"'"']*'"'"' +/, "", rest)
-    sub(/;[[:space:]]*}[[:space:]]*$/, "", rest)
-    print rest; exit }' "$SUP")"
+# One parser for every one-line `printf <fmt> <list>` accessor in the shipped supervisor: the list IS
+# the declaration, so a suite that copies it by hand is a suite that drifts (measured: `#2029` added two
+# workers and 52 `start` arms died with "worker scripts missing", and `#4105` added a recorder sibling
+# that reached no fixture at all). A parse that yields nothing is FATAL at the call site, never empty.
+_one_line_printf_list() { # <function name>
+  awk -v fn="$1" '
+    index($0, fn "()") == 1 {
+      i = index($0, "printf"); if (!i) next
+      rest = substr($0, i)
+      sub(/^printf[^ ]* +'"'"'[^'"'"']*'"'"' +/, "", rest)
+      sub(/;[[:space:]]*}[[:space:]]*$/, "", rest)
+      print rest; exit }' "$SUP"
+}
+RAIL_FILES="$(_one_line_printf_list rail_names)"
 if [ -z "$RAIL_FILES" ]; then
   echo "FATAL: cannot parse rail_names() out of $SUP — the landing-rail assertions below would test"
   echo "       NOTHING and every fixture would seed an empty rail."
   exit 1
 fi
+# ⛔ THE RECORDER'S DECLARED SIBLINGS, DERIVED THE SAME WAY (#4105). `recorder_libs()` is the one list
+# `cmd_check` probes and `start` provisions; a fixture that seeds only `diff-normalize.py` — the shape
+# every fixture in this file had before #4105 — is REFUSED by the shipped `cmd_check` for the sibling
+# the arm under test is not about, so the arms would silently become assertions about the refusal.
+# Seeding the derived set is what makes each fixture a CELL again rather than a partial copy.
+RECORDER_LIBS="$(_one_line_printf_list recorder_libs)"
+if [ -z "$RECORDER_LIBS" ]; then
+  echo "FATAL: cannot parse recorder_libs() out of $SUP — every fixture below would seed an incomplete"
+  echo "       recorder pair, and the shipped cmd_check would refuse it before the arm under test."
+  exit 1
+fi
+stub_recorder_libs() { # <dir that holds lib/> — one stub per DECLARED sibling of record-review.sh
+  local _n
+  mkdir -p "$1/lib" || return 1
+  for _n in $RECORDER_LIBS; do
+    printf '#!/usr/bin/env python3\n' > "$1/lib/$_n" || return 1
+    chmod +x "$1/lib/$_n" || return 1
+  done
+}
 # Each seed site calls this; it records the SITE (not a counter) because several sites run inside a
 # `( … )` subshell — the #1989 arms — where an incremented variable would be discarded on exit.
 seed_site() { printf '%s\n' "${BASH_SOURCE[0]}:$1" >> "$SEED_LOG" 2>/dev/null || true; }
@@ -238,8 +265,7 @@ make_ai_repo() {
   # `start`/`apply` arms). Carry them here, exactly where a real checkout has them, so each fixture
   # stays a CELL and not a partial copy that only the newest refusal can reach.
   printf '#!/bin/bash\nexit 0\n' > "$AI/scripts/record-review.sh"
-  mkdir -p "$AI/scripts/lib"
-  printf '#!/usr/bin/env python3\n' > "$AI/scripts/lib/diff-normalize.py"
+  stub_recorder_libs "$AI/scripts"
   # …and the LANDING RAIL `start` provisions beside it (#2176). `rail_src_dir()` is `$HARNESS/..`, so
   # it reads the same `$AI/scripts/` the recorder comes from.
   stub_rail "$AI/scripts"
@@ -508,7 +534,7 @@ printf '#!/bin/bash\nexit 0\n' > "$W/bin/gh"; chmod +x "$W/bin/gh"
 # healthy fixture harness reads as UNVERIFIABLE and every §7 `start` dies "cannot resolve origin/main
 # … cannot pin a harness to verify against" instead of exercising key delivery.
 printf '#!/bin/bash\nexit 0\n' > "$W/record-review.sh"; chmod +x "$W/record-review.sh"
-mkdir -p "$W/lib"; printf '#!/usr/bin/env python3\n' > "$W/lib/diff-normalize.py"
+stub_recorder_libs "$W"   # #4105: every DECLARED sibling, not just the normalizer
 stub_rail "$W"   # #2176: the rail `start` provisions beside the recorder, one above the harness
 stub_missing "$W/bin" pi
 # The controller's ONLY relevant act: the second tmux boundary. `sleep 4` keeps the session alive
@@ -820,12 +846,11 @@ printf '#!/bin/bash\nexit 0\n' > "$F/bin/gh"; chmod +x "$F/bin/gh"
 # assertion below is decided by the recorder refusal, not by the probe under test. Same treatment
 # as §7: the pair (one directory up from the harness AND in the cell's HOME), plus the
 # `pi`/`git`/`python3` runtime stubs the CI runner does not install.
-mkdir -p "$F/home/.pi/agent/scripts/lib"
+stub_recorder_libs "$F/home/.pi/agent/scripts"   # also creates .../scripts/, so it precedes the recorder
 printf '#!/bin/bash\nexit 0\n' > "$F/home/.pi/agent/scripts/record-review.sh"
 chmod +x "$F/home/.pi/agent/scripts/record-review.sh"
-printf '#!/usr/bin/env python3\n' > "$F/home/.pi/agent/scripts/lib/diff-normalize.py"
 printf '#!/bin/bash\nexit 0\n' > "$F/record-review.sh"; chmod +x "$F/record-review.sh"
-mkdir -p "$F/lib"; printf '#!/usr/bin/env python3\n' > "$F/lib/diff-normalize.py"
+stub_recorder_libs "$F"
 stub_rail "$F"; stub_rail "$F/home/.pi/agent/scripts"   # #2176: rail source + already-provisioned cell
 stub_missing "$F/bin" pi
 # Stand-in for refresh-candidates.sh --check: echoes the REPO/O it was handed (so a probe run
@@ -1179,10 +1204,9 @@ printf '#!/bin/bash\nexit 0\n' > "$P/bin/gh"; chmod +x "$P/bin/gh"
 # EXPECTS a green verdict is decided by the MISSING RECORDER rather than by the provenance/disk probe
 # it means to exercise — a rule, not a count: a figure here re-stales the moment an arm is added, the
 # same reason the record-dep suite's header states its labelling rule instead of a total.
-mkdir -p "$P/home/.pi/agent/scripts/lib"
+stub_recorder_libs "$P/home/.pi/agent/scripts"   # also creates .../scripts/, so it precedes the recorder
 printf '#!/bin/bash\nexit 0\n' > "$P/home/.pi/agent/scripts/record-review.sh"
 chmod +x "$P/home/.pi/agent/scripts/record-review.sh"
-printf '#!/usr/bin/env python3\n' > "$P/home/.pi/agent/scripts/lib/diff-normalize.py"
 stub_rail "$P"; stub_rail "$P/home/.pi/agent/scripts"   # #2176: rail source + the cell's provisioned copy
 # …and the runtime-dependency probe needs `pi`, which the ubuntu CI runner does not install. GAPS
 # ONLY (see `stub_missing`): `git` must stay REAL here — the provenance arms below read its output.
@@ -2670,7 +2694,7 @@ chmod +x "$Q/harness/refresh-candidates.sh"
 # #1717: `start` provisions the record step from the harness checkout and `cmd_check` refuses a cell
 # without it (and its declared sibling), one directory up from the harness.
 printf '#!/bin/bash\nexit 0\n' > "$Q/record-review.sh"; chmod +x "$Q/record-review.sh"
-mkdir -p "$Q/lib"; printf '#!/usr/bin/env python3\n' > "$Q/lib/diff-normalize.py"
+stub_recorder_libs "$Q"
 stub_rail "$Q"   # #2176: the rail `start` provisions beside the recorder
 git -C "$Q/harness" add -A
 git -C "$Q/harness" commit -q -m "section 12 fixture harness"
@@ -4876,12 +4900,12 @@ SH
 chmod +x "$Q/bin/tmux"
 # The record step ($CELL_HOME) and its declared sibling must BOTH be present, or cmd_check refuses
 # on the recorder before it reaches the pin arm (#1717).
+stub_recorder_libs "$Q/home/.pi/agent/scripts"   # #4105: every DECLARED sibling (also creates .../scripts/)
 printf '#!/bin/bash\nexit 0\n' > "$Q/home/.pi/agent/scripts/record-review.sh"
 chmod +x "$Q/home/.pi/agent/scripts/record-review.sh"
-printf '#!/usr/bin/env python3\n' > "$Q/home/.pi/agent/scripts/lib/diff-normalize.py"
 stub_rail "$Q"; stub_rail "$Q/home/.pi/agent/scripts"   # #2176: rail source + the cell's provisioned copy
 printf '#!/bin/bash\nexit 0\n' > "$Q/record-review.sh"; chmod +x "$Q/record-review.sh"
-mkdir -p "$Q/lib"; printf '#!/usr/bin/env python3\n' > "$Q/lib/diff-normalize.py"
+stub_recorder_libs "$Q"
 # GAPS ONLY (see stub_missing): git/python3 stay REAL — the provenance gate reads their output.
 stub_missing "$Q/bin" pi
 # The harness worktree comes STRAIGHT from `ai_worktree` (clean, at origin/main), so pin HARNESS_REF
@@ -5448,7 +5472,7 @@ cat > "$W2/record-review.sh" <<'SH'
 #!/bin/bash
 exit 0
 SH
-mkdir -p "$W2/lib"; printf '#!/usr/bin/env python3\n' > "$W2/lib/diff-normalize.py"
+stub_recorder_libs "$W2"   # #4105: every DECLARED sibling
 chmod +x "$W2/record-review.sh"
 stub_rail "$W2"   # #2176: the rail `start` provisions beside the recorder, one above the harness
 git -C "$W2/harness" add -A >/dev/null 2>&1 || true
@@ -6523,10 +6547,9 @@ say_case "the cell seeds the gh REST adapter into \$O and puts it FIRST on the c
 # silently loses its stubs is worse than one that never had them.
 QT="$T/gh-rest-2039"; mkdir -p "$QT/home" "$QT/o" "$QT/bin" "$QT/pin"
 seed_provider_store "$QT/home" || { echo "FATAL: #2039 fixture: cannot seed the provider store"; exit 1; }
-mkdir -p "$QT/home/.pi/agent/scripts/lib"
+stub_recorder_libs "$QT/home/.pi/agent/scripts"   # #4105: every DECLARED sibling (also creates .../scripts/)
 printf '#!/bin/bash\nexit 0\n' > "$QT/home/.pi/agent/scripts/record-review.sh"
 chmod +x "$QT/home/.pi/agent/scripts/record-review.sh"
-printf '#!/usr/bin/env python3\n' > "$QT/home/.pi/agent/scripts/lib/diff-normalize.py"
 stub_rail "$QT/home/.pi/agent/scripts"   # #2176: `check` certifies a cell only with the rail closure
 printf '#!/bin/bash\nexit 0\n' > "$QT/bin/gh"; chmod +x "$QT/bin/gh"
 stub_missing "$QT/bin" pi

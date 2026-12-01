@@ -230,14 +230,34 @@ HARNESS="${HARNESS:-}"
 # step at another file is a way to defeat the gate, not a configuration.
 recorder_path() { printf '%s\n' "$CELL_HOME/.pi/agent/scripts/record-review.sh"; }
 recorder_src()  { printf '%s\n' "$HARNESS/../record-review.sh"; }
-# The recorder's DECLARED SIBLING (#1362/#1717). record-review.sh resolves its diff normalizer from
-# its OWN directory (`$(dirname "${BASH_SOURCE[0]}")/lib/diff-normalize.py`), so the two must be
-# provisioned together, preserving the relative position — exactly as pi-bootstrap/setup.sh's lib
-# farm pins it. Without it the recorder degrades to the RAW pre-#1362 digest (no false accept, but
-# every base-only `gh pr update-branch` refuses carry-forward and buys a FRESH PAID review), which is
-# the same paid-loop class as the missing recorder itself. Resolved from the harness checkout.
-recorder_lib_path() { printf '%s\n' "$(dirname "$(recorder_path)")/lib/diff-normalize.py"; }
-recorder_lib_src()  { printf '%s\n' "$HARNESS/../lib/diff-normalize.py"; }
+# The recorder's DECLARED SIBLINGS (#1362/#1717, #4105). `record-review.sh` resolves each helper from
+# its OWN directory (`$(dirname "${BASH_SOURCE[0]}")/lib/<name>`), so recorder and siblings must be
+# provisioned together, preserving the relative position — exactly as pi-bootstrap/setup.sh's
+# `lib_srcs` farm pins it. There is ONE list, not a file named in three places: a new helper the
+# recorder gains is added here and every consumer below (the `cmd_check` probe, `start`'s
+# provisioning, and the refusal text) follows it. Adding a sibling to `recorder_lib_*` alone used to
+# be how a helper reached the CELL without reaching the certification.
+#
+# Each entry is FATAL to certification, because each one's absence is a silent cost regression and
+# never an unsoundness — the recorder refuses rather than guesses (fail-closed), so nothing bad is
+# carried; a whole class of carry-forward is simply lost, invisibly, and every affected head move
+# buys a fresh PAID review. That is the same paid-loop class as the missing recorder itself, one
+# step down the cost ladder, which is why `cmd_check` refuses it instead of warning.
+recorder_libs() { printf '%s\n' diff-normalize.py code-identity.py; }
+recorder_lib_path() { printf '%s\n' "$(dirname "$(recorder_path)")/lib/$1"; }
+recorder_lib_src()  { printf '%s\n' "$HARNESS/../lib/$1"; }
+# What a cell loses when ONE sibling is absent, in the operator's terms. Keyed by basename; an
+# unknown name still gets the generic sentence rather than an empty reason.
+recorder_lib_loss() {
+  case "$1" in
+    diff-normalize.py)
+      printf '%s' "record-review.sh degrades to the RAW pre-#1362 digest: every base-only head move (gh pr update-branch) refuses carry-forward and buys a fresh PAID review" ;;
+    code-identity.py)
+      printf '%s' "the #4105 code-identity carry arm is INERT (code_identity_carry returns 1 at its [ -s \"\$CODE_IDENTITY_PY\" ] guard on every head move): every docstring/comment-only head move refuses carry-forward and buys a fresh PAID review" ;;
+    *)
+      printf '%s' "record-review.sh resolves it as its own sibling, and without it the carry arm that needs it silently stops carrying" ;;
+  esac
+}
 # ── THE LANDING RAIL (#2176) ─────────────────────────────────────────────────────────────────────
 # The record step is only HALF the landing contract. Step 4 is `record-review.sh`; step 5 is the
 # RAIL, `admin-merge.sh` — and a cell that carries the recorder without the rail completes a PAID
@@ -3489,17 +3509,26 @@ cmd_check() {
   elif [ ! -x "$rec" ]; then
     die "record-review.sh at $rec is NOT EXECUTABLE — merge-one.sh runs it directly, so the record step would fail (126) AFTER a paid review. Fix: chmod +x '$rec'"
   fi
-  # The recorder's OWN runtime dependency (#1362/#1717): it resolves lib/diff-normalize.py from its
-  # sibling directory. Absent, the recorder still runs — but it takes the RAW pre-#1362 digest arm
-  # (`⚠️ #1362` warning in its output), the marker's diff_sha256 stops matching what the consumer
-  # computes live, and EVERY base-only head move (`gh pr update-branch`) refuses carry-forward and
-  # buys a fresh PAID review. Certifying a cell in that state is the same false PASS this block
-  # exists to remove, one step down the cost ladder. Judge it beside the recorder it belongs to.
-  local reclib; reclib="$(recorder_lib_path)"
-  if [ ! -f "$reclib" ] || [ ! -s "$reclib" ]; then
-    die "diff-normalize.py MISSING (or not a regular file, or empty) at $reclib — record-review.sh resolves it as its own sibling, and without it every base-only update re-pays for a fresh review. 'start' provisions it from $(recorder_lib_src), or: mkdir -p '$(dirname "$reclib")' && cp '$(recorder_lib_src)' '$reclib' && chmod +x '$reclib'"
+  # The recorder's OWN runtime dependencies (#1362/#1717/#4105): it resolves each declared sibling
+  # (lib/diff-normalize.py, lib/code-identity.py — `recorder_libs`) from its own directory. Absent,
+  # the recorder still RUNS — and that is the trap: nothing errors, one whole carry arm simply goes
+  # inert, and every head move it should have carried re-pays for a fresh PAID review. Judge each
+  # sibling beside the recorder it belongs to, BY NAME, so the operator learns which file and why.
+  local reclib rellib rlibmiss="" rlibmsg=""
+  for rellib in $(recorder_libs); do
+    reclib="$(recorder_lib_path "$rellib")"
+    if [ ! -f "$reclib" ] || [ ! -s "$reclib" ]; then
+      rlibmiss="$rlibmiss $rellib"
+      # One clause per missing sibling, each naming the file, the path, its OWN consequence, the
+      # source it is provisioned from and a runnable repair. A single generic refusal would satisfy
+      # "the cell is refused" and tell the operator nothing about which arm died.
+      rlibmsg="${rlibmsg:+$rlibmsg; }$rellib MISSING (or not a regular file, or empty) at $reclib — $(recorder_lib_loss "$rellib"). 'start' provisions it from $(recorder_lib_src "$rellib"), or: mkdir -p '$(dirname "$reclib")' && cp '$(recorder_lib_src "$rellib")' '$reclib' && chmod +x '$reclib'"
+    fi
+  done
+  if [ -n "$rlibmiss" ]; then
+    die "$rlibmsg — record-review.sh declares these siblings and a cell certified without one re-pays for reviews it should have carried"
   fi
-  log_line "ok: record step present and executable ($rec, with $(recorder_lib_path))"
+  log_line "ok: record step present and executable ($rec, with $(for rellib in $(recorder_libs); do printf '%s ' "$(recorder_lib_path "$rellib")"; done))"
 
   # …and step 5 (#2176). Judged as a CLOSURE, not as one file: a rail missing any helper it execs
   # is a rail that exits 1 on every invocation, so "admin-merge.sh exists" is not the property this
@@ -4167,7 +4196,6 @@ cmd_start() {
   # recorder_src() follows $HARNESS, which harness_apply may have repointed at the pinned worktree.
   local rec rsrc rlib rlibsrc rtmp ltmp
   rec="$(recorder_path)"; rsrc="$(recorder_src)"
-  rlib="$(recorder_lib_path)"; rlibsrc="$(recorder_lib_src)"
   # `[ ! -s ]`, not `[ ! -e ]`: a ZERO-BYTE recorder (a copy killed mid-write, or a full disk) is
   # the same fault as an absent one and must not survive a retry — it is worse than absent, because
   # it exits 0 without minting a marker, so nothing is parked and the loop re-pays (#1717).
@@ -4182,19 +4210,25 @@ cmd_start() {
     mv -f "$rtmp" "$rec" || { rm -f "$rtmp"; die "cannot install the provisioned recorder at $rec"; }
     log_line "provisioned record step: $rsrc -> $rec"
   fi
-  # …and its declared sibling, ALWAYS (not only when the recorder was absent): an operator's older
+  # …and its declared siblings, ALWAYS (not only when the recorder was absent): an operator's older
   # recorder copy can sit beside a missing lib, and cmd_check below refuses that cell. Preserve the
-  # relative position (scripts/record-review.sh <-> scripts/lib/diff-normalize.py) and refresh only
+  # relative position (scripts/record-review.sh <-> scripts/lib/<name>) and refresh only
   # when ABSENT, so a newer operator copy is never clobbered — same rule as the recorder above.
-  if [ ! -f "$rlib" ] || [ ! -s "$rlib" ]; then
-    [ -e "$rlib" ] && [ ! -f "$rlib" ] && die "$rlib exists but is not a regular file — remove it, then re-run 'start'"
-    mkdir -p "$(dirname "$rlib")" || die "cannot create $(dirname "$rlib")"
-    ltmp="${rlib}.tmp.$$"
-    cp -p "$rlibsrc" "$ltmp" 2>/dev/null || { rm -f "$ltmp"; die "diff-normalize.py missing at $rlib and cannot provision it from $rlibsrc — the harness checkout must be a full agent-infra checkout"; }
-    chmod +x "$ltmp" || { rm -f "$ltmp"; die "cannot make $rlib executable"; }
-    mv -f "$ltmp" "$rlib" || { rm -f "$ltmp"; die "cannot install the provisioned normalizer at $rlib"; }
-    log_line "provisioned record-step library: $rlibsrc -> $rlib"
-  fi
+  # ONE loop over `recorder_libs`: the sibling set the certification requires and the set this
+  # provisions are the same list by construction, which is the property that was missing when
+  # `code-identity.py` was added to the recorder without being added here.
+  for rlibname in $(recorder_libs); do
+    rlib="$(recorder_lib_path "$rlibname")"; rlibsrc="$(recorder_lib_src "$rlibname")"
+    if [ ! -f "$rlib" ] || [ ! -s "$rlib" ]; then
+      [ -e "$rlib" ] && [ ! -f "$rlib" ] && die "$rlib exists but is not a regular file — remove it, then re-run 'start'"
+      mkdir -p "$(dirname "$rlib")" || die "cannot create $(dirname "$rlib")"
+      ltmp="${rlib}.tmp.$$"
+      cp -p "$rlibsrc" "$ltmp" 2>/dev/null || { rm -f "$ltmp"; die "$rlibname missing at $rlib and cannot provision it from $rlibsrc — the harness checkout must be a full agent-infra checkout"; }
+      chmod +x "$ltmp" || { rm -f "$ltmp"; die "cannot make $rlib executable"; }
+      mv -f "$ltmp" "$rlib" || { rm -f "$ltmp"; die "cannot install the provisioned recorder library $rlibname at $rlib"; }
+      log_line "provisioned record-step library: $rlibsrc -> $rlib"
+    fi
+  done
   # ── the LANDING RAIL (#2176) ─────────────────────────────────────────────────────────────────────
   # Provisioned here for the same reason, on the same rule, as the recorder above: it is a hard
   # dependency of the ONLY landing path, and `start` is the one verb that runs on every cell launch,
