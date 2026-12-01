@@ -307,7 +307,7 @@ run_refresh() { # <repo> ; sets REFRESH_OUT
 # BEFORE any mutation, and the two mutating paths are ordered so a capture always precedes a move.
 converge_one() { # <repo>
   local repo="$1" behind_before="" behind_after="" ahead="" dirty="" branch="" head_before="" head_after=""
-  local cur_branch="" did="" kind="" ahead_detached="" residue=""
+  local cur_branch="" did="" kind="" capture="" detached="" KIND="" residue=""
 
   # ⛔ EXACTLY ONE `converge=` LINE PER REPO, EMITTED ONLY AT THE POINT THE VERDICT IS KNOWN. An earlier
   # form printed the success line and THEN tested `behind_after`, so a repo whose upstream advanced
@@ -390,46 +390,18 @@ converge_one() { # <repo>
   # script-content walk cannot statically prove a bare `git checkout` safe, so authoring it here made
   # the whole file — including its `--help` and its test suite — unrunnable from a hub-rooted session.
   # (Same delegation, same reason, as hub-worktree-refresh-advance.sh.)
-  if [ -z "$cur_branch" ]; then
-    ahead_detached="$(count_ahead "$repo" "$branch")"
-    case "$ahead_detached" in ''|*[!0-9]*) ahead_detached="" ;; esac
-    if [ -n "$ahead_detached" ] && [ "$ahead_detached" -gt 0 ]; then
-      emit 3 refused "why=detached-ahead ahead=$ahead_detached behind=$behind_before"
-      return 3
-    fi
-    if branch_held_elsewhere "$repo" "$branch"; then
-      emit 3 refused "why=main-held-by-worktree branch=$branch behind=$behind_before"
-      return 3
-    fi
-    if [ "$MODE" != "apply" ]; then
-      # The dirty count travels with the verdict: the operator deciding from a report must see that
-      # this repo will be CAPTURED before it is attached.
-      emit 0 would-attach "head=$head_before behind=$behind_before branch=$branch dirty=$dirty"
-      return 0
-    fi
-    if ! ATTACH_OUT="$(bash "$ATTACH_SH" "$repo" "$branch" 2>&1)"; then
-      printf '%s\n' "$ATTACH_OUT" | sed 's/^/  attach: /' >&2
-      emit 3 refused "why=attach-failed behind=$behind_before branch=$branch dirty=$dirty"
-      return 3
-    fi
-    did="attached"
-    cur_branch="$branch"
-    head_before="$(git_ "$repo" rev-parse --short HEAD)"
-  fi
-
-  if [ "$behind_before" -eq 0 ]; then
-    # `ahead=` is reported even here: a base that carries unpushed commits is NOT a convergence
-    # problem (there is nothing to advance onto), but it IS something the reader must see, and the
-    # `current` line would otherwise imply a clean, empty-of-local-work base.
-    ahead="$(count_ahead "$repo" "$branch")"
-    case "$ahead" in ''|*[!0-9]*) ahead=unknown ;; esac
-    if [ "$did" = "attached" ]; then
-      emit 0 attached "behind_before=0 behind_after=0 ahead=$ahead head=$head_before branch=$cur_branch dirty=$dirty"
-      return 0
-    fi
-    emit 0 current "behind=0 ahead=$ahead head=$head_before branch=${cur_branch:-detached} dirty=$dirty"
-    return 0
-  fi
+  # ── 0b. THE PLAN: DECIDED FROM READINGS ONLY, BEFORE ANY MOVE ────────────────────────────────
+  # ⛔ ONE DECISION, TWO MODES, AND THE MODES MUST AGREE. The measured defect this replaces: a
+  # **detached AND dirty** box — c2's own shape, detached HEAD with 84 dirty files — reported
+  # `would-attach` while `--apply` refused `why=attach-failed`, because the attach ran BEFORE the
+  # capture and an attach refuses a dirty tree. A report that names a plan its own apply mode cannot
+  # execute is the false PASS this pass exists to remove: an operator reading `would-attach` concludes
+  # the box is repairable, and it is not.
+  #
+  # So KIND is computed HERE, from the readings, and BOTH modes emit that one verdict (`would-$KIND`
+  # when nothing may move). Apply then performs exactly the moves KIND names, in the one lossless order.
+  detached=0
+  [ -z "$cur_branch" ] && detached=1
 
   # An unreadable status is NOT "clean": a pass that cannot see the working tree must not move it
   # (the same fail-closed rule the delegated advance re-checks at the point of mutation).
@@ -438,15 +410,62 @@ converge_one() { # <repo>
     return 3
   fi
 
-  # ── 1. UNCOMMITTED WORK IS CAPTURED FIRST, ALWAYS ────────────────────────────────────────────
-  # ⛔ ORDER IS THE SAFETY PROPERTY. A capture can only ever ADD a recoverable ref; an advance before
-  # a capture is the irreversible direction. So salvage runs first, and a refusal here ends the repo:
-  # there is no fallback that moves a tree whose work could not be preserved.
-  if [ "$dirty" != "0" ]; then
-    if [ "$MODE" != "apply" ]; then
-      emit 0 would-salvage "dirty=$dirty behind=$behind_before branch=$branch"
-      return 0
-    fi
+  ahead="$(count_ahead "$repo" "$branch")"
+  case "$ahead" in ''|*[!0-9]*) emit 3 refused "why=ahead-unreadable behind=$behind_before"; return 3 ;; esac
+
+  if [ "$detached" = "1" ] && [ "$ahead" -gt 0 ]; then
+    emit 3 refused "why=detached-ahead ahead=$ahead behind=$behind_before"
+    return 3
+  fi
+  # `main` held by a lane's worktree: the attach cannot succeed, and it is not this box's problem to
+  # resolve — so it is named before anything moves, in both modes.
+  if [ "$detached" = "1" ] && branch_held_elsewhere "$repo" "$branch"; then
+    emit 3 refused "why=main-held-by-worktree branch=$branch behind=$behind_before"
+    return 3
+  fi
+  # `behind > 0` plus local commits IS divergence. Read HERE rather than only after the moves, so
+  # report mode refuses it too: `would-advance` over a base apply refuses as `diverged` is the same
+  # class of lie as `would-attach` was.
+  if [ "$detached" = "0" ] && [ "$behind_before" -gt 0 ] && [ "$ahead" -gt 0 ]; then
+    emit 3 refused "why=diverged ahead=$ahead behind=$behind_before"
+    return 3
+  fi
+
+  # ⛔ THE CAPTURE IS DECIDED FIRST, AND IT PRECEDES THE ATTACH. One reason per shape, and both are
+  # measured rather than theoretical:
+  #   · DETACHED + DIRTY (the cell shape): the attach refuses a dirty tree, so a capture that runs
+  #     after it can never run at all — the box can never converge. The capture is HEAD-relative, so
+  #     it works on a detached HEAD; that is why `hub-worktree.sh salvage` accepts one.
+  #   · ATTACHED + DIRTY + BEHIND: the advance refuses a dirty tree, so the capture precedes it too.
+  # A dirty base that needs NO move (on its base, `behind=0`) is left exactly as it is and reported
+  # `current` with its `dirty=` count: this pass converges a checkout, it does not tidy one.
+  capture=0
+  if [ "$dirty" != "0" ] && { [ "$detached" = "1" ] || [ "$behind_before" -gt 0 ]; }; then capture=1; fi
+
+  if [ "$detached" = "1" ]; then KIND=attached; else KIND=advanced; fi
+  [ "$capture" = "1" ] && KIND=salvaged
+  if [ "$detached" = "0" ] && [ "$behind_before" -eq 0 ]; then KIND=current; fi
+
+  PLAN_FIELDS="dirty=$dirty behind=$behind_before"
+  [ "$detached" = "1" ] && PLAN_FIELDS="dirty=$dirty behind=$behind_before branch=$branch head=$head_before"
+  # A NO-OP IS NOT A "WOULD". Nothing moves for `current`, so the report says the same word the apply run
+  # would (`would-current` would imply an effect that neither mode has), and it carries the same fields.
+  [ "$KIND" = "current" ] && PLAN_FIELDS="behind=0 ahead=$ahead head=$head_before branch=${cur_branch:-detached} dirty=$dirty"
+
+  if [ "$MODE" != "apply" ]; then
+    case "$KIND" in
+      current) emit 0 current "$PLAN_FIELDS" ;;
+      *)       emit 0 "would-$KIND" "$PLAN_FIELDS" ;;
+    esac
+    return 0
+  fi
+
+  # ── 1. THE CAPTURE, BEFORE ANY MOVE THAT WOULD REFUSE A DIRTY TREE ───────────────────────────
+  # ⛔ ORDER IS THE SAFETY PROPERTY. A capture can only ever ADD a recoverable ref; an advance — or an
+  # attach — before a capture is the irreversible direction. A refusal here ends the repo: there is no
+  # fallback that moves a tree whose work could not be preserved, and that is exactly the guarantee
+  # suite arm N pins.
+  if [ "$capture" = "1" ]; then
     if ! run_salvage "$repo"; then
       printf '%s\n' "$SALVAGE_OUT" | sed 's/^/  salvage: /' >&2
       emit 3 refused "why=${SALVAGE_WHY:-salvage-refused} dirty=$dirty behind=$behind_before"
@@ -458,11 +477,40 @@ converge_one() { # <repo>
       err "$SALVAGE_RESIDUE"
     fi
     did="salvaged"
-    # The capture moves the tree back to base+CLEAN when it fully succeeds, so re-read: the salvaged
-    # commit is on the salvage branch, never on the base, and the base is now ff-able.
+    # The capture moves the tree back to HEAD+clean when it fully succeeds (on a detached HEAD it is
+    # still detached — attaching is the NEXT move, not this one's), so re-read before the attach.
     head_before="$(git_ "$repo" rev-parse --short HEAD)"
     dirty="$(dirty_count "$repo")"
-    [ "$dirty" = "unknown" ] || :
+  fi
+
+  # ── 2. THE ATTACH — DETACHED ONLY, AND NOW CLEAN ─────────────────────────────────────────────
+  # ⛔ THE MOVE ITSELF IS DELEGATED to cell-checkout-converge-attach.sh, which re-runs every failsafe at
+  # the point of mutation. Two reasons, and the second is the one that bit: the main-worktree-guard's
+  # script-content walk cannot statically prove a bare `git checkout` safe, so authoring it here made
+  # the whole file — including its `--help` and its test suite — unrunnable from a hub-rooted session.
+  # (Same delegation, same reason, as hub-worktree-refresh-advance.sh.)
+  if [ "$detached" = "1" ]; then
+    if ! ATTACH_OUT="$(bash "$ATTACH_SH" "$repo" "$branch" 2>&1)"; then
+      printf '%s\n' "$ATTACH_OUT" | sed 's/^/  attach: /' >&2
+      emit 3 refused "why=attach-failed behind=$behind_before branch=$branch dirty=$dirty"
+      return 3
+    fi
+    [ "$did" = "salvaged" ] || did="attached"
+    cur_branch="$branch"
+    head_before="$(git_ "$repo" rev-parse --short HEAD)"
+  fi
+
+  if [ "$behind_before" -eq 0 ]; then
+    # `ahead=` is reported even here: a base that carries unpushed commits is NOT a convergence
+    # problem (there is nothing to advance onto), but it IS something the reader must see, and the
+    # `current` line would otherwise imply a clean, empty-of-local-work base.
+    case "$ahead" in ''|*[!0-9]*) ahead=unknown ;; esac
+    if [ "$detached" = "1" ]; then
+      emit 0 "$KIND" "behind_before=0 behind_after=0 ahead=$ahead head=$head_before branch=$cur_branch dirty=$dirty"
+      return 0
+    fi
+    emit 0 current "behind=0 ahead=$ahead head=$head_before branch=${cur_branch:-detached} dirty=$dirty"
+    return 0
   fi
 
   # ── 3. AHEAD IS ALWAYS A REFUSAL, AND WITH `behind > 0` IT IS ALWAYS `diverged` ────────────────
@@ -518,11 +566,11 @@ converge_one() { # <repo>
     emit 3 refused "why=still-behind behind_after=$behind_after"
     return 3
   fi
-  kind="advanced"
-  case "$did" in
-    salvaged) kind="salvaged" ;;
-    attached) kind="attached" ;;
-  esac
+  # ⛔ THE FINAL LABEL IS THE ONE THE PLAN PUBLISHED, NOT A SECOND DERIVATION. It used to be recomputed
+  # from `did=`, i.e. from what the run happened to do — so a later edit to the arms could make apply
+  # emit a different verdict than the report predicted, with nothing to notice it. `KIND` is the plan;
+  # this is the same value, so the two modes cannot drift apart silently.
+  kind="$KIND"
   # ⛔ A `salvaged` LINE WITHOUT ITS REF WOULD BE THE ONE THING THIS PASS MUST NEVER BE: a report that
   # uncommitted work moved somewhere it cannot name. `emit` appends it from SAVED_REF, so this asserts
   # the field rather than trusting it.
