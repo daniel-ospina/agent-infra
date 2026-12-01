@@ -101,8 +101,12 @@ claim. It is never deleted, and that launcher refuses. That residual path costs
 **liveness, not safety**: both launchers may refuse (`rc=3`/`rc=3`, no rail) and the restored claim stays
 pid-less until `RAIL_RUN_CLAIM_MAX` expires, whereas the `rm -rf` it replaces launched TWO rails. After
 taking the claim the launcher **reads its own pid back out of it with `read`** (a forked read cannot tell
-an empty answer from a failed one) and refuses if it is not there, so a launcher can never launch a rail
-that no claim covers. The `EXIT` trap is installed BEFORE that read-back, so this refusal releases the
+an empty answer from a failed one) and refuses if it is not there, so a launcher cannot launch a rail whose
+claim it failed to verify. That is an instant, not a guarantee for the life of the run: a launcher that
+stalls past `RAIL_RUN_CLAIM_MAX` AFTER that verification can still have its claim cleared by a rival (the
+`created` stamp is written once and never refreshed), which is the deliberate "positively old + unverifiable
+⇒ clear" trade this file has always made — measured, review round 5: a launcher stalled 5 s with
+`RAIL_RUN_CLAIM_MAX=2` and an unreadable `ps` start got two rails, on `origin/main` too. The `EXIT` trap is installed BEFORE that read-back, so this refusal releases the
 claim like every other exit path — and `release_claim` reads the pid it compares with `read` too, so a
 failing fork cannot turn a RELEASE into a leaked claim (a read that failed is not a verdict, including
 the one that decides the claim is no longer worth keeping).
@@ -291,4 +295,7 @@ it (`created=''`).
 that releases the claim when that read-back refuses, are graded by NO arm — they are asserted by reading two
 adjacent lines (`trap release_claim EXIT` must stay ABOVE the read-back) and by mutation on a copy, not by a
 row. The `TR-RELEASE` arm pins the other half: `release_claim`'s own pid read is a builtin, so a failing
-fork cannot turn a RELEASE into a leaked claim (reverting it to `file_or_empty` reds that arm).
+fork cannot turn a RELEASE into a leaked claim (reverting it to `file_or_empty` reds that arm). Not graded
+either, and pinned only by measurement on a copy: the reads keep their value when `read` returns 1 (a last
+line with no trailing newline still assigns), which is why they end in `|| true` rather than a fallback
+that clears the variable.

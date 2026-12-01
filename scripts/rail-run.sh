@@ -485,7 +485,7 @@ sig_name() { # <signal-number> -> its name when it is one this box meets daily
 release_claim() {
   if [ "${CLAIM_KEEP:-0}" = "1" ]; then return 0; fi
   local p=""
-  if [ -n "$CLAIM" ]; then IFS= read -r p 2>/dev/null < "$CLAIM/pid" || p=""; fi
+  if [ -n "$CLAIM" ]; then IFS= read -r p 2>/dev/null < "$CLAIM/pid" || true; fi
   if [ -n "$CLAIM" ] && [ "$p" = "$$" ]; then rm -rf "$CLAIM" 2>/dev/null; fi
   CLAIM=""
 }
@@ -757,8 +757,9 @@ start_rail() {
     c_shown="$c_age"; c_shown_src="from mtime"
     # ⛔ VALIDATED BEFORE IT IS COMPARED. `created` is UNTRUSTED file content: `[ … -ge "$c_created" ]` on a
     # corrupt value prints a bash diagnostic to stderr (`integer expression expected`) right above the line
-    # it belongs to. Every other comparison in this file goes through `numeric_or_empty` for the same
-    # reason; `younger_than` does too, so a non-numeric `created` is already a mtime judgement and the
+    # it belongs to. Every other comparison in this file validates its operand before comparing it —
+    # `numeric_or_empty`, or the `case` guard on a run's `rc`; `younger_than` does too, so a non-numeric
+    # `created` is already a mtime judgement and the
     # shown age must say so instead of half-parsing it.
     c_created_n="$(numeric_or_empty "$c_created")"
     if [ -n "$c_created_n" ]; then
@@ -805,9 +806,14 @@ start_rail() {
     # the loop and judges again, so the start that actually took the claim keeps it.
     # (`now_epoch` is the file's fork-free CLOCK; this is the same rule applied to the compare-then-rename
     # sequence, and it is why these two reads are not `file_or_empty`.)
+    # ⛔ `|| true`, NEVER `|| p=""`: `read` returns 1 when the last line has NO trailing newline WHILE STILL
+    # ASSIGNING the value, so clearing on failure would throw away a pid it actually read (measured, review
+    # round 5: a pid file without its newline made this refusal fire while the file held the launcher's own
+    # pid, and the EXIT trap then left the claim behind). The value is assigned or it is empty; the status
+    # carries nothing the value does not.
     re_created=""; re_pid=""
-    IFS= read -r re_created 2>/dev/null < "$CLAIM/created" || re_created=""
-    IFS= read -r re_pid 2>/dev/null < "$CLAIM/pid" || re_pid=""
+    IFS= read -r re_created 2>/dev/null < "$CLAIM/created" || true
+    IFS= read -r re_pid 2>/dev/null < "$CLAIM/pid" || true
     if [ "$re_created" != "$c_created" ] || [ "$re_pid" != "$c_pid" ]; then continue; fi
     steal=""; steal_ok=0; sn=0
     while [ "$sn" -lt 50 ]; do
@@ -871,8 +877,10 @@ start_rail() {
   # ⛔ `read` IS A BUILTIN ON PURPOSE: `file_or_empty` forks `tr`, and on the starved runner this PR models a
   # failing `tr` answers EMPTY — indistinguishable from an empty file, which would report "your claim was
   # taken away" about a claim that is sitting there. (Measured, review round 4: that exact message, while
-  # the claim dir held this launcher's own pid.) No fork, no ambiguity.
-  back_pid=""; IFS= read -r back_pid 2>/dev/null < "$CLAIM/pid" || back_pid=""
+  # the claim dir held this launcher's own pid.) No fork, no ambiguity — and NO `|| back_pid=""`: `read`
+  # fails on a last line with no trailing newline while still assigning the value, so the fallback would
+  # throw away a pid it read and then refuse over a claim this launcher holds (measured, review round 5).
+  back_pid=""; IFS= read -r back_pid 2>/dev/null < "$CLAIM/pid" || true
   if [ "$back_pid" != "$$" ]; then
     printf "rail-run: ✗ a start for pr=%s could NOT read its own pid back out of the claim at %s (read: %s) — the claim is not provably this launcher's.\n" \
       "$pr" "$CLAIM" "${back_pid:-<nothing>}" >&2
