@@ -48,7 +48,12 @@ case "${MAX}" in ''|*[!0-9]*)
 # The repos this actuator drives. `rails_for_repo` takes the FULL slug for the repo being asked about
 # plus this same list for the population, and derives every short name itself — one call shape, so the
 # two cannot drift apart (the bug that made `unattributed` read 1 for a rail that WAS attributed).
-REPOS="daniel-ospina/tortoise daniel-ospina/agent-infra"
+# ⛔ OVERRIDABLE, because a repo this actuator does not drive is INVISIBLE rather than broken: measured
+# 2026-11-30, DMeer was absent from this literal, so every one of its merges had to be driven by hand
+# while tortoise's landed themselves (agent-infra#4284). A host may scope the population with
+# REPOS="<slug> …" (space-separated) — the derivation below still receives the SAME list, so scoping
+# cannot cause the drift this comment was written about.
+REPOS="${REPOS:-daniel-ospina/tortoise daniel-ospina/agent-infra daniel-ospina/DMeer}"
 # The aggregate's derivation is a FUNCTION, for the same reason `rails_should_defer` is: a test must be
 # able to pin the SHIPPED arithmetic instead of a copy of it. Every review round on this branch rewrote
 # the MAX_TOTAL line (three of five rounds), which is exactly the line that cannot be left unpinned — a
