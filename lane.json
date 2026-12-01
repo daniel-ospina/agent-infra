@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1796138026,
+  "host": "cmux",
+  "issue": 14926,
+  "kind": "lane",
+  "lane_id": "cmux.klane-14926-1796138026-p2254361-06b4bd00",
+  "lease_until": 1796174626,
+  "pid": 2254361,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796138026,
+  "state": "RUNNING",
+  "tag": "14926",
+  "worktree": "/home/cmux/tortoise/.worktrees/14926-gate"
+}
