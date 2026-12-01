@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3900,
+  "exit_code": null,
+  "heartbeat_at": 1796142510,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-rev-4274-1796142510-p1582408-d8485b8b",
+  "lease_until": 1796146410,
+  "pid": 1582408,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796142510,
+  "state": "RUNNING",
+  "tag": "rev-4274",
+  "worktree": "/home/cmux/agent-infra/.worktrees/rev-4274"
+}
