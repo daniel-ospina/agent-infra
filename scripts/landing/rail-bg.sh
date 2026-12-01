@@ -49,10 +49,14 @@
 #                  any repo (default: $TMPDIR/pi-landing-lane)
 #   RAIL_RUN_SH    the rail-run.sh to delegate to (default: the one beside this script's repo)
 #
-# Exit: 0 = landed · 2 = usage or environment error · 3 = a live run already holds <pr> · 5 = the
-#       launch did not start (rail-run could not record a pid) · 78 = rail-run's identity library is
-#       missing (it refuses to guess liveness) · otherwise rail-run's own state code (10 running ·
-#       20 refused · 21 killed · 22 gone-without-verdict · 23 exited-zero · 24 no-run · 25 unknown).
+# Exit: 0 = landed · 2 = usage or environment error · 3 = a start was refused — READ rail-run's own
+#       line: it names the cause (a live claim, an existing run that may still be alive, or a claim whose
+#       age could not be read) and prints a `rm -rf` only for the last of those · 5 = the launch did not
+#       start — rail-run's line names the step (no pid recorded, or `latest` could not be published),
+#       and when it leaves state behind it names the exact removal to perform · 78 = rail-run's identity
+#       library is missing (it refuses to guess liveness) · otherwise rail-run's own state code (10
+#       running · 20 refused · 21 killed · 22 gone-without-verdict · 23 exited-zero · 24 no-run · 25
+#       unknown).
 #       `start`/`wait` exit with rail-run's own code, with two stated divergences:
 #         (i) a RETRACTION — a row exists but the code and its state disagree — exits 25 (rail-run's own
 #             abstention), never the retracted 0/20;
@@ -178,10 +182,15 @@ report() {
   # ⛔ ABSENCE IS NOT A VERDICT (AGENTS.md) — and it is not a disagreement either. Checked BEFORE the
   # transcription, because a missing row means there is no `merged=`/`pr_state=` to read at all.
   if [ -z "$state" ]; then
+    # ⛔ THESE ARE SUMMARIES, AND EVERY CAUSE IS NAMED — the full detail is in `rail-run`'s own line,
+    # printed just above, so a summary naming only ONE cause sends a lane to the wrong remedy. Exit 3 has
+    # THREE causes (a live claim, an existing run that may still be alive, a claim whose age could not be
+    # read) and only the last prints a `rm -rf`. Exit 5 has two (no pid recorded; `latest` could not be
+    # published). This string is a SUMMARY of the code rail-run returned, never the evidence for it.
     case "$rc" in
       2)  why="rail-run reported a usage/configuration error" ;;
-      3)  why="a live run already holds this PR" ;;
-      5)  why="the launch did not start (rail-run could not record a pid)" ;;
+      3)  why="a start was refused: a live claim, an existing run that may still be alive, or a claim whose age could not be read — rail-run's line above says which, and prints the rm -rf only for the last" ;;
+      5)  why="the launch did not start: no pid was recorded, or the run's latest pointer could not be published — its line above says which" ;;
       78) why="rail-run refused to guess liveness: scripts/lib/pid-identity.sh is missing" ;;
       *)  why="rail-run produced no state row, so there is nothing to transcribe" ;;
     esac

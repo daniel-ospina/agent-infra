@@ -73,10 +73,15 @@ path refuses on it) — so an invalid `RAIL_RUN_RECORD_MAX` would fail open and 
 on the same PR.
 
 **One rail per PR.** `start` takes an atomic `mkdir` claim *before* it probes, so two concurrent
-starts for one PR cannot both launch a rail (two merge attempts on one head). The claim is released
-only once `latest` is published; a claim whose launcher is positively gone, or one older than
-`RAIL_RUN_CLAIM_MAX`, is cleared and retried once. A claim that has not written its pid yet is **in
-flight, not dead** — reading that window as "no owner" is how a guard deletes a live claim.
+starts for one PR cannot both launch a rail (two merge attempts on one head). The claim is released by
+the `EXIT` trap on every exit path — after `latest` is published on the success path, and after a
+failed launch or a FAILED publish on the error paths, so neither of those refusals is a dead end. The
+ONE deliberate exception is the no-pid launch whose spawn SURVIVED SIGKILL: that claim is **kept and
+re-pointed at the live spawn** (see below), because releasing it would let a second rail race a rail
+nobody is tracking. A claim whose
+launcher is positively gone, or one that is POSITIVELY older than `RAIL_RUN_CLAIM_MAX`, is cleared and
+retried once. A claim that has not written its pid yet is **in flight, not dead** — reading that window
+as "no owner" is how a guard deletes a live claim.
 
 ## States (each one derived, never guessed)
 
@@ -91,8 +96,11 @@ flight, not dead** — reading that window as "no owner" is how a guard deletes 
 | `unknown` | 25 | an evidence read abstained: `ps` unreadable, no recorded incarnation, an unusable recorded start, a corrupt status file, an **unreadable or unverified** PR state, a non-zero exit with no `admin-merge: ✗` line, or a `✗` line that is not a **recognised head verdict** (an ERROR / a no-verdict run — the rail's own words are always printed) |
 | `no-run` | 24 | nothing was ever started for this PR |
 
-Other codes: `2` usage, `3` a live (or unverifiable) run already holds this PR, `5` the launch did
-not start, `78` the identity library is missing.
+Other codes: `2` usage, `3` a start was refused — READ rail-run's own line: it names the cause (a
+live claim, an existing run that may still be alive, or a claim whose age could not be read) and prints
+a `rm -rf` only for the last of those. `5` the launch did not start — rail-run's line names the step
+(no pid recorded, or `latest` could not be published), and when it leaves state behind it names the
+exact removal to perform. `78` the identity library is missing.
 
 Every poll prints its evidence on one line — `pid`, `rail_pid`, `rc`, `pr_state`, `merged`,
 `started`, `log_bytes`, `log_age_s`, `verdict` — followed by reason lines.
@@ -170,12 +178,15 @@ differently, deliberately, at their own call sites:
   the one the previous paragraph's bound covers.
 * the **claim** path **REFUSES** on it, and that refusal is deliberately NOT bounded: what a claim
   protects is a LIVE LAUNCHER, and its absence has to be POSITIVE evidence. Deleting a claim the
-  guard merely failed to measure is how two rails ran on one PR in CI shard (6) on 2026-12-01: the
-  losing launcher's `stat` failed while the winner was between `mkdir` and its `created` write, the
-  age read as "not young", and it removed the winner's claim. A claim whose age cannot be read
-  therefore blocks until someone acts — and it prints the exact `rm -rf` remedy, so the action it
-  asks for is in band. That printed remedy is what #8175's stale flag lacked, and it is why this is
-  a refusal rather than a second bound.
+  guard merely failed to measure is how two rails could run on one PR. **The CI witness** for shard
+  (6) on 2026-12-01 shows the SYMPTOM (two run dirs, two `started` lines, and a `mv: cannot stat
+  …/.latest.tmp` proving both writers were in the publish window); **the reproduction** is what
+  established the mechanism: two launchers released together with `date +%s` and `stat` failing the
+  way a starved runner's forks do defeated the claim in 6 of 6 iterations, with two run dirs and two
+  rails, and the fixed tree is 0 of 6. A claim
+  whose age cannot be read therefore blocks until someone acts — and it prints the exact `rm -rf`
+  remedy, so the action it asks for is in band. That printed remedy is what #8175's stale flag
+  lacked, and it is why this is a refusal rather than a second bound.
 
 A *future* `created` stamp (clock skew, an NTP step-back) is **not measurable** either, so it refuses
 on the claim path for the same reason rather than reading as stale.
@@ -214,7 +225,10 @@ bash scripts/rail-run.test.sh      # no network, no real gh, no real rail
 bash scripts/landing/rail-bg.test.sh   # the CLI over it: delegation + no second verdict rule (#2905)
 ```
 
-**260 passed, 0 failed** (`bash scripts/rail-run.test.sh`, no network; the only number asserted anywhere is the pass/fail line). The suite is mostly
+**269 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
+number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 265, because the
+`CONCURRENT/STARVED` arm **skips itself** there — the fork-free clock it grades (`printf '%(…)T`) does
+not exist in that shell — and a skip records neither a pass nor a failure. The suite is mostly
 negative — `running` must never read as landed or refused, `rc=0` is not a landing when the artifact
 disagrees, `gone-without-verdict` is never a landing *or* claimed over an unread artifact, an
 unreadable liveness or PR read abstains, a live pid with the wrong incarnation is not "running", a

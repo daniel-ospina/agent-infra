@@ -416,9 +416,13 @@ SHIM
   # ⛔ AND NO PUBLISH WAS LOST. The pre-fix defect ALSO silently dropped one launcher's `latest` publish
   # through the SHARED `.latest.tmp` (CI: `mv: cannot stat …/.latest.tmp`), which hides that run from
   # `status` and from the duplicate guard. A publish that failed is never a run that never started.
+  # ⛔ HONEST ABOUT WHAT THESE TWO ROWS GRADE: with the claim fixed only ONE launcher ever publishes, so
+  # they do not discriminate the pre-fix defect (they pass on `origin/main`'s script too — measured). They
+  # are REGRESSION GUARDS for a future edit that publishes twice or leaves `latest` dangling; the arm
+  # that grades the FAILED-publish path is PUBLISH, further down.
   LOST=0
   for f in s1 s2; do
-    if grep -qE 'cannot stat|\bcould not publish|publish FAILED' "$T/$f.out" 2>/dev/null; then LOST=1; fi
+    if grep -qE 'cannot stat|publish FAILED' "$T/$f.out" 2>/dev/null; then LOST=1; fi
   done
   if [ "$LOST" = 0 ]; then ok 'CONCURRENT/STARVED: neither launcher lost its `latest` publish'
   else bad 'CONCURRENT/STARVED: a launcher LOST its `latest` publish (see s1.out/s2.out)'; fi
@@ -436,6 +440,36 @@ else
   printf '  ⏭️  CONCURRENT/STARVED: SKIPPED — this shell has no `printf %%(…)T` builtin (bash 3.2/macOS),\n'
   printf '      so the fork-free clock this arm grades is not the one in force here. NOT a pass.\n'
 fi
+
+# ── PUBLISH: a `latest` publish that cannot happen REFUSES the launch, and spawns NO rail ──────────
+# ⛔ A PUBLISH THAT DID NOT HAPPEN IS NOT A RUN THAT DID NOT START: it is a run that neither `status`
+# nor the duplicate guard can see, because `latest` is the only evidence `prev_in_flight` has for "an
+# existing run may still be alive". Before this change the publish was `printf … && mv -f …`, so a
+# failed rename SILENTLY continued and the rail was spawned anyway (CI: `mv: cannot stat …, No such file
+# or directory` in the losing launcher's output, which then printed `started`). It must now fail closed.
+# The failure is injected at the RENAME rather than by permissions, so the arm grades the guard and not
+# the filesystem: a `mv` whose only `latest` call fails.
+mkdir -p "$T/bin-badmv"
+REAL_MV="$(command -v mv)"
+cat > "$T/bin-badmv/mv" <<SHIM
+#!/usr/bin/env bash
+case "\$*" in *"/latest") printf 'mv: cannot stat the temporary pointer: No such file or directory\n' >&2; exit 1 ;; esac
+exec "$REAL_MV" "\$@"
+SHIM
+chmod +x "$T/bin-badmv/mv"
+n_before="$(rail_invocations 159)"
+OUT="$(PATH="$T/bin-badmv:$PATH" FAKE_RAIL_SLEEP=1 call start 159)"; RC="${OUT%%|*}"; TXT="${OUT#*|}"
+assert_rc 5 "$RC" 'PUBLISH: a `latest` publish that cannot be renamed REFUSES the launch (exit 5)'
+assert_contains "$TXT" "publish FAILED" "PUBLISH: and says which step failed"
+assert_contains "$TXT" "neither \`status\` nor the duplicate guard could see" "PUBLISH: and why a missing publish is fatal"
+if [ "$(rail_invocations 159)" = "$n_before" ]; then ok "PUBLISH: NO rail was spawned for a run nothing can see"
+else bad "PUBLISH: a rail was spawned for an invisible run"; fi
+# …and the claim was RELEASED by the EXIT trap, so the refusal is not a dead end: the next start works.
+OUT="$(FAKE_RAIL_SLEEP=1 call start 159)"; RC="${OUT%%|*}"
+assert_rc 0 "$RC" "PUBLISH: the refused launch released its claim, so the next start is not blocked"
+if [ -d "$RAIL_RUN_DIR/fake-repo/pr-159/.starting" ]; then bad "PUBLISH: the claim was LEFT BEHIND (every later start would refuse)"
+else ok "PUBLISH: no claim was left behind"; fi
+PIDS+=("$(cat "$RAIL_RUN_DIR/fake-repo/pr-159/"*/pid 2>/dev/null | tr '\n' ' ' | awk '{print $1}')")
 
 # ── C: refused — the rail's own words and its own exit status ────────────────
 OUT="$(FAKE_RAIL_REFUSAL='python shards 3 of 8 failed' FAKE_RAIL_RC=1 call start 102)"; RC="${OUT%%|*}"
@@ -680,6 +714,11 @@ printf '#!/bin/sh\nexit 3\n' > "$T/badbash/bash"; chmod +x "$T/badbash/bash"
 OUT="$(PATH="$T/badbash:$PATH" call start 114)"; RC="${OUT%%|*}"; TXT="${OUT#*|}"
 assert_rc 5 "$RC" "LAUNCH: a spawn that records no pid exits 5"
 assert_contains "$TXT" "no pid was recorded within 5s" "LAUNCH: says the launch FAILED (and calls it a timeout)"
+# ⛔ AND IT NAMES THE RUN DIR IT LEAVES BEHIND, with the removal to perform once the log is read. The
+# sibling publish-failure path always did that; this one named only the log, so the state a reader is
+# left holding had no way out printed anywhere.
+assert_contains "$TXT" "its run dir is left as evidence" "LAUNCH: names the run dir it leaves as evidence"
+assert_contains "$TXT" "remove it once" "LAUNCH: and the removal to perform (an in-band way out)"
 OUT="$(poll 114)"; assert_rc 24 "${OUT%%|*}" "LAUNCH: and nothing is left claiming a live run (the claim was released)"
 
 # ── O: --repo=<slug> inline form keys the state and reaches the rail ────────
@@ -826,6 +865,12 @@ PIDS+=("$(cat "$RAIL_RUN_DIR/fake-repo/pr-175/"*/pid 2>/dev/null | tr '\n' ' ' |
 mkdir -p "$RAIL_RUN_DIR/fake-repo/pr-177/.starting"
 printf '%s\n' "$(date +%s)" > "$RAIL_RUN_DIR/fake-repo/pr-177/.starting/created"
 OUT="$(call start 177)"; assert_rc 3 "${OUT%%|*}" "AGE3: a YOUNG pid-less claim still refuses a second start"
+# ⛔ AND THE LIVE-CLAIM REFUSAL MUST NOT OFFER THE `rm -rf` REMEDY. A claim whose launcher is positively
+# alive, or a young one that has not written its pid yet, is the two-rails-on-one-PR hazard itself: a
+# refusal that hands the reader a delete command invites exactly the thing the guard exists to stop. Only
+# the UNMEASURABLE-age case prints one. Without this row a future edit could add the remedy to every
+# refusal and the suite would stay green.
+assert_not_contains "$(call start 177)" "rm -rf" "AGE3: a YOUNG claim's refusal does NOT offer an rm -rf"
 # ⛔ …and a `created` in the FUTURE is NOT a measurement of age either. It used to read as STALE and
 # CLEAR the claim, so one NTP step-back between the winner's `created` write and the loser's read was
 # enough to delete a LIVE claim — the same fail-open shape as the unreadable-mtime path, one clock step

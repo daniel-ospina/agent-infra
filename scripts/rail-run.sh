@@ -44,7 +44,9 @@
 #
 # Exit codes, so a poller can branch without parsing the words:
 #   0 landed · 10 running · 20 refused · 21 killed · 22 gone-without-verdict · 23 exited-zero
-#   24 no-run · 25 unknown · 2 usage · 3 a live run already holds this PR
+#   24 no-run · 25 unknown · 2 usage · 3 a start was refused (three causes: a live claim, an existing
+#   run that may still be alive, or a claim whose age could not be read — the refusal line says which,
+#   and only the last prints a `rm -rf`; see `--help` and docs/ops/rail-run.md)
 #   5 the launch did not start · 78 the identity library is missing (it refuses to guess liveness)
 #
 # ── WHAT A POLL PRINTS ────────────────────────────────────────────────────────
@@ -116,7 +118,9 @@ usage: rail-run.sh start  <PR> ARGS...
           IMMEDIATELY. Prints the run id, the log path and the status command. Exit 0 = started.
   status  prints "<state> key=value …" and exits with that state's code:
           0 landed · 10 running · 20 refused · 21 killed · 22 gone-without-verdict
-          23 exited-zero · 24 no-run · 25 unknown · 2 usage · 3 a live run holds this PR
+          23 exited-zero · 24 no-run · 25 unknown · 2 usage · 3 a start was refused (READ the refusal line:
+          it names the cause — a live claim, an existing run that may still be alive, or a claim whose age
+          could not be read — and prints a `rm -rf` only for the last of those)
 
   --repo [HOST/]OWNER/REPO  pass it exactly when the rail needs it; it also keys the run state,
                      so `status` must be given the SAME value. BOTH verbs key the CANONICAL SLUG —
@@ -528,7 +532,7 @@ prev_in_flight() {
     # ⛔ `record_young` RETURNS `2` FOR AN AGE IT COULD NOT READ, AND THAT IS *NOT* "NOT YOUNG" — but
     # this function is the one place where an unreadable age must not withhold a start: a RECORD is
     # written once and then belongs to a run that either finished or died, so its bound has to fire
-    # even when the clock/stat read is broken (AE1/AE2 in the suite; #8175). Said out loud here so the
+    # even when the clock/stat read is broken (the AE and AE2 arms in the suite; #8175). Said out loud here so the
     # claim path can take the opposite direction (a live LAUNCHER's absence must be positive) without
     # either caller inheriting the other's answer by accident.
     if [ "$prc" = "2" ] && record_young "$d"; then return 0; fi
@@ -885,6 +889,12 @@ os.execvp(sys.argv[1], sys.argv[1:])'
     printf 'rail-run: ✗ no pid was recorded within 5s, so this launch is treated as FAILED\n' >&2
     printf '  (a timeout is not a measurement that nothing started — the spawn pid %s was killed).\n' "$spawn" >&2
     printf '  the recorder output is in %s\n' "$rd/log" >&2
+    # ⛔ THE EVIDENCE IS WORTH KEEPING, AND A READER LEFT HOLDING IT NEEDS THE WAY OUT NAMED. The sibling
+    # publish-failure path above already does that; this one named only the log, so a lane learned the run
+    # dir was still there only by finding it. Same shape, same remedy — and the dir is NOT a guard input
+    # (`latest` was retired just above), so removing it after reading the log is safe.
+    printf '  its run dir is left as evidence: %s\n' "$rd" >&2
+    printf '  remove it once %s/log is checked.\n' "$rd" >&2
     exit 5
   fi
 
