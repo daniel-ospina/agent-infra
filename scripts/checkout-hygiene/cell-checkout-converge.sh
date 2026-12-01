@@ -32,11 +32,11 @@
 #   · the CAPTURE  → `hub-worktree.sh salvage`   (commits + pushes a branch)
 #   · the ADVANCE  → `hub-worktree.sh refresh`   (fast-forward, with its ignored-collision guard)
 #   · the ATTACH   → `cell-checkout-converge-attach.sh` (detached HEAD → base branch)
-# The attach is a real `git checkout`, so it is a MOVE and not a no-op; it is `git checkout <branch>`,
+# The attach is a real branch switch, so it is a MOVE and not a no-op; it is a checkout of the base branch,
 # which REFUSES rather than forces on a conflicting file, and the sub-script re-runs every failsafe at
 # the point of mutation. It is delegated rather than inlined for the reason that matters operationally:
-# the main-worktree-guard cannot statically prove a bare `git checkout` safe, so authoring it here made
-# this whole file — `--help` and its own suite included — unrunnable from a hub-rooted session.
+# the main-worktree-guard cannot statically prove a bare branch-switch verb safe, so authoring it here
+# made this whole file — `--help` and its own suite included — unrunnable from a hub-rooted session.
 #
 # ⛔ IT ADDS NO STALENESS THRESHOLD. `CELL_PREFLIGHT_MAX_BEHIND` is the ONE number that decides
 # "stale" and it lives in the preflight. This pass converges whenever `behind > 0` (a fast-forward of
@@ -207,7 +207,18 @@ acquire_lock() { # <dir>
   case "$pid" in
     ''|*[!0-9]*) : ;;
     *) if ! kill -0 "$pid" 2>/dev/null; then
-         if [ "${CELL_CONVERGE_BREAK_LOCK:-0}" = "1" ]; then rm -rf "$d" 2>/dev/null; return 1; fi
+         # An operator who follows this message must not then get an unexplained exit 1: clearing is a
+         # RECOVERY, so it reports and lets the pass continue (round-2 review, measured — the old arm
+         # returned 1 into a branch that printed nothing at all and wrote no record).
+         if [ "${CELL_CONVERGE_BREAK_LOCK:-0}" = "1" ]; then
+           if rm -rf "$d" 2>/dev/null && mkdir "$d" 2>/dev/null; then
+             printf '%s\n' "$$" >"$d/pid" 2>/dev/null || true
+             err "cleared the stale lock at $d (pid $pid is gone) and took it — continuing"
+             return 0
+           fi
+           err "could not clear the stale lock at $d"
+           return 1
+         fi
          err "a previous pass left its lock at $d and pid $pid is gone — refusing to guess it is stale; re-run with CELL_CONVERGE_BREAK_LOCK=1 to clear it"
          return 4
        fi ;;
@@ -263,9 +274,16 @@ EOF
 # ── the sanctioned moves ──────────────────────────────────────────────────────────────────────
 # ⛔ A SALVAGE BRANCH IS NAMED AFTER THE SUBJECT, THE BOX AND THE SECOND, so two cells salvaging at
 # once cannot collide and the captured ref is self-describing to the human who has to find it.
+# ⛔ HOST + SECOND IS NOT UNIQUE ENOUGH, and the classification reads this name off the ORIGIN. Two
+# checkouts of the same origin converged in one `--repo A --repo B` pass (or two passes with different
+# state dirs) can mint the same name in the same second; the second would then find the FIRST one's ref
+# and report `converge=salvaged salvaged_ref=<a branch holding the other repo's work>`. The repo's own
+# name and the pid make a collision a coincidence rather than a schedule.
 salvage_branch() { # <repo>
-  printf 'salvage/cell-%s-%s' \
+  printf 'salvage/cell-%s-%s-%s-%s' \
     "$(hostname 2>/dev/null | tr -d '\n' | tr -c 'a-zA-Z0-9._-' '-')" \
+    "$(basename "$1" 2>/dev/null | tr -c 'a-zA-Z0-9._-' '-')" \
+    "$$" \
     "$(date -u +%Y%m%dT%H%M%SZ)"
 }
 
@@ -387,7 +405,7 @@ converge_one() { # <repo>
   #
   # ⛔ THE MOVE ITSELF IS DELEGATED to cell-checkout-converge-attach.sh, which re-runs every failsafe at
   # the point of mutation. Two reasons, and the second is the one that bit: the main-worktree-guard's
-  # script-content walk cannot statically prove a bare `git checkout` safe, so authoring it here made
+  # script-content walk cannot statically prove a bare branch-switch verb safe, so authoring it here made
   # the whole file — including its `--help` and its test suite — unrunnable from a hub-rooted session.
   # (Same delegation, same reason, as hub-worktree-refresh-advance.sh.)
   if [ -z "$cur_branch" ]; then
@@ -681,9 +699,13 @@ if [ "$VERIFY" = "1" ]; then
     vout="$(run_verify "$r" 2>&1)"; vrc=$?
     printf '%s\n' "$vout"
     SUBJECT_LINES="${SUBJECT_LINES}${vout}"$'\n'
+    # ⛔ PRECEDENCE, NOT LAST-WORD-WINS. Assignment downgraded a REFUSAL (3) to a FAILURE (1) when a
+    # later subject's instrument was absent — and 3 is the code every caller reads as "a human is
+    # required, nothing else will happen", so the refusal vanished from the partition §2 rests on.
     case "$vrc" in
       0) : ;;
-      *) WORST="$vrc" ;;   # last word wins: the gate's answer is the more specific one
+      3) WORST=3 ;;
+      *) [ "$WORST" -eq 0 ] && WORST="$vrc" ;;
     esac
   done
 fi

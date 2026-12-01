@@ -385,6 +385,96 @@ OUT="$(CELL_CONVERGE_PREFLIGHT_SH="$NOPF/absent.sh" CELL_CONVERGE_STATE_DIR="$ST
 assert_eq "$RC" "1" "Q4 a missing verify instrument exits 1"
 assert_contains "$OUT" "reason=preflight-absent" "Q5 …and names the absence rather than the box"
 
+
+printf '\n── R. a LANDED capture is never reported as a declined one ────────────────\n'
+
+# ⛔ THIS ARM PINS THE ARTIFACT-BASED CLASSIFICATION (round-1 fix #5), WHICH HAD NO ARM: reverting it to the
+# exit-code test left the whole suite green. `hub-worktree.sh salvage` COMMITS AND PUSHES and then exits 1
+# when the hub still holds residue it leaves for a human — so the exit code says "declined" about a run
+# that captured everything. The residue here is a `.worktrees/` directory the fixture does NOT gitignore
+# (salvage's own run creates one), which is exactly the measured trigger.
+RDIR="$REAL/rfixture"
+git init -q --bare -b main "$RDIR-o.git"
+git init -q -b main "$RDIR"
+git -C "$RDIR" config user.email t@t; git -C "$RDIR" config user.name t
+printf 'r\n' >"$RDIR/r.txt"          # deliberately NO .gitignore for .worktrees/
+git -C "$RDIR" add . >/dev/null; git -C "$RDIR" commit -qm i1
+git -C "$RDIR" remote add origin "$RDIR-o.git"; git -C "$RDIR" push -q origin main
+git clone -q "$RDIR-o.git" "$RDIR-c"
+git -C "$RDIR-c" config user.email t@t; git -C "$RDIR-c" config user.name t
+printf 'r2\n' >"$RDIR-c/r2.txt"; git -C "$RDIR-c" add . >/dev/null; git -C "$RDIR-c" commit -qm i2
+git -C "$RDIR-c" push -q origin main
+git -C "$RDIR" fetch -q origin
+printf 'captured\n' >"$RDIR/wip-only-copy.txt"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$RDIR" --apply 2>&1)"; RC=$?
+assert_not_contains "$OUT" "why=salvage-refused" "R1 a capture that LANDED is not reported as declined"
+assert_contains "$OUT" "salvaged_ref=salvage/" "R2 …it names the ref that holds the work"
+assert_contains "$OUT" "residue=yes" "R3 …and flags the residue that stopped the advance"
+SREF2="$(printf '%s' "$OUT" | sed -n 's/.*salvaged_ref=\([^ ]*\).*/\1/p' | head -1)"
+assert_contains "$(git -C "$RDIR" show "origin/$SREF2:wip-only-copy.txt" 2>/dev/null)" "captured" \
+  "R4 …and the ref on the ORIGIN really carries the captured content"
+
+printf '\n── S. an IGNORED-file collision is refused, not silently overwritten ─────\n'
+
+# ⛔ THE P1 OF ROUND 2. `git status --porcelain` OMITS ignored files, so a detached tree can read CLEAN
+# while holding the only copy of an ignored local file that the base branch TRACKS — and a plain branch
+# switch overwrites it. Measured before the fix: `status --porcelain` empty, and the file's content was
+# replaced by the branch's with every reading saying clean. The attach must carry it (a modified file is
+# then visible to the capture) rather than destroy it.
+IDIR="$REAL/ifixture"
+git init -q --bare -b main "$IDIR-o.git"
+git init -q -b main "$IDIR"
+git -C "$IDIR" config user.email t@t; git -C "$IDIR" config user.name t
+printf 'local.conf\n' >"$IDIR/.gitignore"; printf 'i\n' >"$IDIR/i.txt"
+git -C "$IDIR" add . >/dev/null; git -C "$IDIR" commit -qm i1
+git -C "$IDIR" remote add origin "$IDIR-o.git"; git -C "$IDIR" push -q origin main
+git clone -q "$IDIR-o.git" "$IDIR-c"
+git -C "$IDIR-c" config user.email t@t; git -C "$IDIR-c" config user.name t
+printf 'local.conf\n' >"$IDIR-c/.gitignore"; printf 'PROJECT-DEFAULT\n' >"$IDIR-c/local.conf"
+git -C "$IDIR-c" add -f local.conf .gitignore >/dev/null; git -C "$IDIR-c" commit -qm i2
+git -C "$IDIR-c" push -q origin main
+git -C "$IDIR" fetch -q origin
+git -C "$IDIR" checkout -q --detach origin/main~1 2>/dev/null || git -C "$IDIR" checkout -q --detach HEAD
+printf 'THE-ONLY-COPY\n' >"$IDIR/local.conf"
+assert_eq "$(git -C "$IDIR" status --porcelain | wc -l | tr -d ' ')" "0" \
+  "S1 the ignored file is INVISIBLE to the dirty read (this is why the guard cannot be a status test)"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$IDIR" --apply 2>&1)"
+assert_eq "$(cat "$IDIR/local.conf")" "THE-ONLY-COPY" "S2 the only copy SURVIVED the attach"
+assert_not_contains "$OUT" "converge=attached" \
+  "S3 …and the pass does not claim a clean attach over it (the file now reads as modified)"
+
+
+printf '\n── T. DETACHED **and** DIRTY converges (the intersection of the two shapes) ─\n'
+
+# ⛔ THE OTHER P1 OF ROUND 2. The attach used to refuse a dirty tree and the capture cannot run on a
+# detached HEAD, so the intersection — 2 of 4 cells were detached and 2 carried 76/493 dirty files —
+# could NEVER be converged: every run reported `why=attach-failed` and an unattended caller retried a
+# precondition that never changes. The attach now CARRIES the modifications and the capture runs on the
+# attached branch, which is the only order that works: `hub-worktree.sh salvage` refuses a hub that is
+# not on main/master, so capture-before-attach is not available on a detached tree.
+TDIR="$REAL/tfixture"
+git init -q --bare -b main "$TDIR-o.git"
+git init -q -b main "$TDIR"
+git -C "$TDIR" config user.email t@t; git -C "$TDIR" config user.name t
+printf '.worktrees/\n' >"$TDIR/.gitignore"; printf 't\n' >"$TDIR/t.txt"
+git -C "$TDIR" add . >/dev/null; git -C "$TDIR" commit -qm i1
+git -C "$TDIR" remote add origin "$TDIR-o.git"; git -C "$TDIR" push -q origin main
+git clone -q "$TDIR-o.git" "$TDIR-c"
+git -C "$TDIR-c" config user.email t@t; git -C "$TDIR-c" config user.name t
+printf 't2\n' >"$TDIR-c/t2.txt"; git -C "$TDIR-c" add . >/dev/null; git -C "$TDIR-c" commit -qm i2
+git -C "$TDIR-c" push -q origin main
+git -C "$TDIR" fetch -q origin
+git -C "$TDIR" checkout -q --detach origin/main~1 2>/dev/null || git -C "$TDIR" checkout -q --detach HEAD
+printf 'detached-wip\n' >"$TDIR/wip.txt"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$TDIR" --apply 2>&1)"; RC=$?
+assert_contains "$OUT" "converge=salvaged" "T1 a detached AND dirty base is SALVAGED, not wedged on attach-failed"
+assert_contains "$OUT" "salvaged_ref=salvage/" "T2 …with the captured ref named"
+assert_eq "$(git -C "$TDIR" branch --show-current)" "main" "T3 …and it is on the base branch afterwards"
+assert_eq "$(git -C "$TDIR" rev-list --count HEAD..origin/main)" "0" "T4 …and current"
+SREF3="$(printf '%s' "$OUT" | sed -n 's/.*salvaged_ref=\([^ ]*\).*/\1/p' | head -1)"
+assert_contains "$(git -C "$TDIR" show "origin/$SREF3:wip.txt" 2>/dev/null)" "detached-wip" \
+  "T5 …and the detached tree's WIP is on the origin, not discarded"
+
 printf '\n──────────────────────────────────────────────────────────────────────────\n'
 printf 'cell-checkout-converge: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

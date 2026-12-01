@@ -388,8 +388,13 @@ salvage() {
     exit 1
   fi
 
-  echo "hub-worktree: salvage: fetching origin main…"
-  git -C "$MAIN_REPO" fetch origin main --quiet
+  # ⛔ THE HUB'S OWN BRANCH, NOT A HARDCODED `main` (measured, round-2 review of #4283). The check above
+  # deliberately accepts `master`, and then this line fetched `origin main` anyway: on a `master` hub the
+  # fetch died with `fatal: couldn't find remote ref main`, so a DIRTY `master` hub could never be
+  # captured at all — the one shape the salvage path exists for. Same defect class as the one fixed in
+  # `cell-checkout-converge.sh`'s distance count; this is the layer below it.
+  echo "hub-worktree: salvage: fetching origin $hub_branch…"
+  git -C "$MAIN_REPO" fetch origin "$hub_branch" --quiet
   # Base the salvage branch on the HUB's HEAD (the dirty tree's parent), so the
   # captured delta is exactly the dirty set — not on origin/main (which may be
   # ahead of the hub and would diff the wrong base).
