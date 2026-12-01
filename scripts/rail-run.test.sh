@@ -666,7 +666,7 @@ rm -rf "$RAIL_RUN_DIR/fake-repo/pr-186"
 mkdir -p "$T/bin-claimmv"
 cat > "$T/bin-claimmv/mv" <<SHIM
 #!/usr/bin/env bash
-case "\$1" in *"/.starting") printf 'mv: cannot move the claim: Read-only file system\\n' >&2; exit 1 ;; esac
+case "\$1" in *"/.starting") printf 'mv: cannot move the claim: Read-only file system\n' >&2; exit 1 ;; esac
 exec "$REAL_MV" "\$@"
 SHIM
 chmod +x "$T/bin-claimmv/mv"
@@ -704,6 +704,81 @@ assert_contains "$OUT" "reported no reason" "NONAME: saying only that no reason 
 assert_not_contains "$OUT" "held by another start" "NONAME: never blames a second start that does not exist"
 assert_contains "$OUT" "rm -rf $RAIL_RUN_DIR/fake-repo/pr-188/.starting" "NONAME: and still prints the removal that IS the remedy"
 rm -rf "$RAIL_RUN_DIR/fake-repo/pr-188" "$T/wrap-stealnames.sh"
+
+# ── NOCLAIM: a `mkdir` that failed with NOTHING at the path is an ENVIRONMENT error, not a claim ─────
+# ⛔ EVERY BRANCH BELOW ASSUMED A CLAIM WAS THERE. `mkdir` fails with EEXIST (a claim to judge) and with
+# EACCES/EROFS/ENOSPC/ENOTDIR (no claim at all) under the same status. Measured, review round 11: with the
+# run-state dir unwritable and nothing at `.starting`, `start` printed "CANNOT TELL whether the claim … is
+# live" and offered `rm -rf` for a path that did not exist, while the real cause (it could not create the
+# claim) was never named — at exit 3, though the doc reserves 2 for an environment error named in its
+# line. A dangling symlink reproduces the shape portably and even as root: `mkdir` fails, `-e` is false.
+mkdir -p "$RAIL_RUN_DIR/fake-repo/pr-190"
+ln -sfn /nonexistent-claim-target "$RAIL_RUN_DIR/fake-repo/pr-190/.starting"
+OUT="$(call start 190)"; RC="${OUT%%|*}"; TXT="${OUT#*|}"
+assert_rc 2 "$RC" "NOCLAIM: an uncreatable claim path is an environment error (exit 2)"
+assert_contains "$TXT" "could NOT create the claim" "NOCLAIM: and names the step that failed, not a claim"
+assert_contains "$TXT" "mkdir:" "NOCLAIM: carrying mkdir's own words"
+assert_not_contains "$TXT" "has just begun" "NOCLAIM: never reports an absent path as a claim someone just made"
+assert_not_contains "$TXT" "rm -rf" "NOCLAIM: and never offers to remove a path that does not exist"
+rm -rf "$RAIL_RUN_DIR/fake-repo/pr-190"
+
+# ── SILENTMV: a `mv` that exits 0 and moves NOTHING is a failed move, not a race ─────────────────────
+# ⛔ THE THIRD WAY INTO THE SAME BRANCH, FROM THE OTHER SIDE. When the rename reports success without moving
+# the claim, the post-rename verify reads an EMPTY fingerprint from a path that was never created and
+# reported a RACE — with nobody else running, and no removal offered although the claim was still sitting
+# there (measured, review round 11). Reclassified as the failed move it is, which is also what makes the
+# "`mv` failed silently" cause in the refusal text reachable rather than aspirational.
+mkdir -p "$T/bin-silentmv"
+cat > "$T/bin-silentmv/mv" <<SHIM
+#!/usr/bin/env bash
+case "\$1" in *"/.starting") exit 0 ;; esac
+exec "$REAL_MV" "\$@"
+SHIM
+chmod +x "$T/bin-silentmv/mv"
+mkdir -p "$RAIL_RUN_DIR/fake-repo/pr-191/.starting"
+printf '%s\n' "$(( $(date +%s) - 600 ))" > "$RAIL_RUN_DIR/fake-repo/pr-191/.starting/created"
+OUT="$(PATH="$T/bin-silentmv:$PATH" call start 191)"; RC="${OUT%%|*}"; TXT="${OUT#*|}"
+assert_rc 3 "$RC" "SILENTMV: a rename that moved nothing refuses the start (exit 3)"
+assert_contains "$TXT" "could NOT move the abandoned claim" "SILENTMV: as a FAILED MOVE, not as a race"
+assert_not_contains "$TXT" "raced another start" "SILENTMV: never reports a race nothing raced"
+assert_contains "$TXT" "reported no reason" "SILENTMV: and says only that no reason was reported"
+assert_contains "$TXT" "rm -rf $RAIL_RUN_DIR/fake-repo/pr-191/.starting" "SILENTMV: and prints the removal that IS the remedy"
+rm -rf "$RAIL_RUN_DIR/fake-repo/pr-191"
+
+# ── MISMATCH-LIVE: the claim that replaced the judged one is JUDGED before anything is offered ─────
+# ⛔ THE MISMATCH BRANCH IS REACHED WITHOUT THE AGE/PROBE JUDGEMENT EVER RUNNING. `c_mismatch` is set by the
+# re-read and `continue`s, and `tries` is already past 1, so the loop's own judgement block is unreachable —
+# the only fact known about the claim now present is that it is NOT the abandoned node this start measured.
+# The likeliest such node is a RIVAL'S FRESH CLAIM, and the refusal used to hand out `rm -rf` for it with no
+# evidence printed at all (measured, review round 11: a claim holding a LIVE pid and `created`=now got
+# "remove it and retry:  rm -rf …"). The shim swaps a live claim in at the `mv`, which is what a winner
+# does; nothing here is racy.
+sleep 60 & SPID=$!
+mkdir -p "$T/bin-swap"
+cat > "$T/bin-swap/mv" <<SHIM
+#!/usr/bin/env bash
+case "\$1" in
+  *"/.starting")
+    rm -rf "\$1" && mkdir -p "\$1" || exit 1
+    printf '%s\n' "$SPID" > "\$1/pid"
+    printf '%s\n' "$(date +%s)" > "\$1/created"
+    printf 'mv: simulated swap\n' >&2; exit 1 ;;
+esac
+exec "$REAL_MV" "\$@"
+SHIM
+chmod +x "$T/bin-swap/mv"
+mkdir -p "$RAIL_RUN_DIR/fake-repo/pr-192/.starting"
+printf '%s\n' "$(( $(date +%s) - 600 ))" > "$RAIL_RUN_DIR/fake-repo/pr-192/.starting/created"
+touch -t 200001010000 "$RAIL_RUN_DIR/fake-repo/pr-192/.starting" 2>/dev/null || true
+OUT="$(PATH="$T/bin-swap:$PATH" call start 192)"; RC="${OUT%%|*}"; TXT="${OUT#*|}"
+kill "$SPID" 2>/dev/null || true
+assert_rc 3 "$RC" "MISMATCH-LIVE: a claim that changed under the start refuses the start (exit 3)"
+assert_contains "$TXT" "NOT the abandoned one this start judged" "MISMATCH-LIVE: and names the real cause"
+assert_contains "$TXT" "pid=$SPID" "MISMATCH-LIVE: printing the pid of the claim that is actually there"
+assert_contains "$TXT" "(since created)" "MISMATCH-LIVE: the shown age is derived from created, not from the mtime"
+assert_contains "$TXT" "NO removal is offered" "MISMATCH-LIVE: withholding the removal for a claim it did not judge"
+assert_not_contains "$TXT" "rm -rf $RAIL_RUN_DIR/fake-repo/pr-192/.starting" "MISMATCH-LIVE: so no delete command is printed for a live rival claim"
+rm -rf "$RAIL_RUN_DIR/fake-repo/pr-192" "$T/bin-swap" "$T/bin-silentmv"
 
 # ── C: refused — the rail's own words and its own exit status ────────────────
 OUT="$(FAKE_RAIL_REFUSAL='python shards 3 of 8 failed' FAKE_RAIL_RC=1 call start 102)"; RC="${OUT%%|*}"

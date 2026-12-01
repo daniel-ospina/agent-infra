@@ -679,9 +679,25 @@ start_rail() {
   # this also stops a recycled pid reading off-fence from blocking the PR forever) clears it.
   CLAIM="$dir/.starting"
   local tries=0 c_pid c_start c_probe c_rc c_stale c_created c_age c_unknown
-  local c_mtime c_fp g_fp steal steal_ok sn c_shown c_shown_src c_show_now re_created re_pid steal_name c_created_n back_pid c_mismatch=0 c_steal_err="" c_steal_line nu_created nu_pid c_move_failed=0
+  local c_mtime c_fp g_fp steal steal_ok sn c_shown c_shown_src c_show_now re_created re_pid steal_name c_created_n back_pid c_mismatch=0 c_steal_err="" c_steal_line nu_created nu_pid c_move_failed=0 mkdir_err="" mkdir_line mn_pid mn_start mn_created mn_age mn_alive=0 mn_young=0 mn_shown mn_shown_src mn_created_n mn_now
   while :; do
-    if mkdir "$CLAIM" 2>/dev/null; then break; fi
+    # ⛔ A FAILED `mkdir` IS NOT EVIDENCE THAT A CLAIM IS THERE. It fails for EEXIST (a claim to judge) and
+    # for EACCES / EROFS / ENOSPC / ENOTDIR (no claim at all) with the same status, and every branch below
+    # assumes the second — so an environment error used to be reported as a claim that is live, or as
+    # "held by another start", with an `rm -rf` for a path that does not exist (measured, review round 11).
+    # The error is captured and the two cases are separated here, before anything judges the path: this is
+    # the one place that can tell them apart, because it is the one place that knows the `mkdir` failed.
+    mkdir_err=""
+    if mkdir_err="$(mkdir "$CLAIM" 2>&1)"; then break; fi
+    if [ ! -e "$CLAIM" ]; then
+      # `die` = exit 2, the doc's code for "an environment error, named in its line" (docs/ops/rail-run.md).
+      # The cause slot says so when `mkdir` is silent, instead of trailing an empty colon (measured, review
+      # round 11: a silently failing `mkdir` printed "… nothing is at that path now: ").
+      mkdir_line="${mkdir_err%%$'\n'*}"; [ -n "$mkdir_line" ] || mkdir_line="(the mkdir reported no reason)"
+      die "a start for pr=$pr could NOT create the claim $CLAIM, and nothing is at that path now: $mkdir_line
+  ⛔ this is an ENVIRONMENT error (or a claim created and released in between), not a claim that can be judged, waited for or cleared — refusing rather than launching a rail.
+  the run-state path must be CREATABLE by this launcher: its parent directory writable, the file system not full or read-only."
+    fi
     tries=$((tries + 1))
     if [ "$tries" -gt 1 ]; then
       # ⛔ "HELD BY ANOTHER START" IS A GUESS, AND IT IS WRONG ON EVERY PATH THAT IS NOT ONE. The `continue`
@@ -697,9 +713,47 @@ start_rail() {
       # through to the generic line. Only a claim that is GONE when the second `mkdir` fails — or one whose
       # `created`/`pid` changed — can really be another start's.
       if [ "$c_mismatch" = "1" ]; then
+        # ⛔ JUDGE THE NODE THAT IS THERE NOW — DO NOT HAND `rm -rf` FOR A CLAIM NOBODY JUDGED. The `continue`
+        # below re-enters this loop and `tries` is already past 1, so this branch is reached WITHOUT the
+        # age/probe judgement ever running on the claim now present: the only thing known about it is that
+        # it is not the abandoned node this start measured. The likeliest such node is a RIVAL'S FRESH
+        # CLAIM — precisely the node a removal must never be offered for (two rails on one PR) — and this
+        # message used to offer exactly that, with no evidence printed (measured, review round 11: a claim
+        # holding a LIVE pid and `created`=now got "remove it and retry:  rm -rf …"). So its own fields are
+        # read and printed, and the removal is offered only when the claim is neither YOUNG nor PROBED
+        # ALIVE (a pid whose `start` fence is missing or unreadable makes the probe abstain, so that claim
+        # can still be offered for removal — the direction that costs a stale claim, never a live one).
+        # (The reads fork: this branch is already refusing, so a read that fails answers `absent` — which is
+        # the SAME abstention the main block answers with an `rm -rf`, not a reason to withhold one. Said
+        # plainly because review round 11 measured the difference and this comment had claimed the other.)
+        mn_pid="$(file_or_empty "$CLAIM/pid")"; mn_start="$(file_or_empty "$CLAIM/start")"
+        mn_created="$(file_or_empty "$CLAIM/created")"
+        # ⛔ THE SHOWN AGE COMES FROM THE VALUE THE VERDICT USES, exactly as the main block's `c_shown`
+        # does. `younger_than` judges `created` and falls back to the DIRECTORY mtime only when there is
+        # none, so printing `age_s` beside a `created` produced `created=1796138087 age=0` next to a
+        # removal offered because the claim was judged STALE — a reading BELOW the bound annotating the
+        # decision that exceeded it, which is the same defect round 3 fixed in the main block (measured
+        # again here, review round 11). The mtime is shown only when the mtime is what was judged.
+        mn_shown="$(numeric_or_empty "$(age_s "$CLAIM")")"; mn_shown_src="from mtime"
+        mn_created_n="$(numeric_or_empty "$mn_created")"
+        if [ -n "$mn_created_n" ]; then
+          now_epoch mn_now
+          if [ -n "$mn_now" ]; then
+            mn_shown=$((mn_now - mn_created_n)); mn_shown_src="since created"
+            [ "$mn_shown" -ge 0 ] || mn_shown="future-dated"
+          fi
+        fi
+        mn_alive=0
+        if [ -n "$mn_pid" ] && pid_probe "$mn_pid" "${mn_start:-0}" >/dev/null 2>&1; then mn_alive=1; fi
         printf 'rail-run: ✗ a start for pr=%s could NOT take the claim %s: the claim there is NOT the abandoned one this start judged — it changed while it was being replaced, or its files could not all be read this time.\n' "$pr" "$CLAIM" >&2
-        printf '  ⛔ refusing rather than stealing a claim another start may now own (two rails on one PR).\n' >&2
-        printf '  if no other start is running here, remove it and retry:  rm -rf %s\n' "$CLAIM" >&2
+        printf '  the claim there NOW: pid=%s created=%s age=%s (%s)\n' "${mn_pid:-none}" "${mn_created:-absent}" "${mn_shown:-unreadable}" "$mn_shown_src" >&2
+        younger_than "$CLAIM" "$CLAIM_MAX"; mn_young=$?
+        if [ "$mn_alive" = "1" ] || [ "$mn_young" = "0" ]; then
+          printf '  ⛔ another start most likely owns it now, so NO removal is offered — deleting a live claim is the two-rails hazard this refusal exists to prevent.\n' >&2
+        else
+          printf '  ⛔ refusing rather than stealing a claim another start may now own (two rails on one PR).\n' >&2
+          printf '  if no other start is running here, remove it and retry:  rm -rf %s\n' "$CLAIM" >&2
+        fi
         printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
         exit 3
       fi
@@ -721,7 +775,12 @@ start_rail() {
         printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
         exit 3
       fi
-      printf 'rail-run: ✗ a start for pr=%s could not take the claim %s (held by another start)\n' "$pr" "$CLAIM" >&2
+      # ⛔ KEPT AS A LAST RESORT, AND IT NO LONGER GUESSES. Every reachable shape sets `c_mismatch` or
+      # `c_move_failed`, and a path with nothing at it is answered above — so this line is what a future
+      # edit that forgets to set a flag prints: it says the claim was neither cleared nor identified, and
+      # it offers NO removal, because an unidentified node is not one to delete.
+      printf 'rail-run: ✗ a start for pr=%s could NOT take the claim %s, and its state was not identified — refusing, nothing was deleted.\n' "$pr" "$CLAIM" >&2
+      printf '  inspect it:  ls -la %s\n' "$CLAIM" >&2
       printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
       exit 3
     fi
@@ -851,8 +910,11 @@ start_rail() {
     # A fresh `mkdir` landing in the re-read window is also the one way to steal a claim that is NOT
     # abandoned — which costs the winner its claim directory while it is writing into it (measured: 2 of
     # 80 racing pairs, 0 rails and `rc=3`/`rc=3`, because the other launcher's `created` write hit a moved
-    # directory and its read-back then refused). On a mismatch this launcher does NOT steal: it re-enters
-    # the loop and judges again, so the start that actually took the claim keeps it.
+    # directory and its read-back then refused). On a mismatch this launcher does NOT steal, and it does
+    # NOT judge again either: the re-entry reaches the `tries -gt 1` refusal, which JUDGES the node that is
+    # there before offering anything, so the start that actually took the claim keeps it. (The earlier text
+    # here claimed the re-entry re-judged through the loop's own age/probe block; it cannot — `tries` is
+    # already past 1, so that block is not reached. Corrected, review round 11.)
     # (`now_epoch` is the file's fork-free CLOCK; this is the same rule applied to the compare-then-rename
     # sequence, and it is why these two reads are not `file_or_empty`.)
     # ⛔ `|| true`, NEVER `|| p=""`: `read` returns 1 when the last line has NO trailing newline WHILE STILL
@@ -893,6 +955,17 @@ start_rail() {
       elif [ -e "$CLAIM" ]; then
         c_move_failed=1
       fi
+    fi
+    if [ "$steal_ok" = "1" ] && [ ! -e "$steal" ]; then
+      # ⛔ A MOVE THAT REPORTS SUCCESS AND MOVED NOTHING IS NOT A RACE. A `mv` that exits 0 without moving
+      # (a wrapper, a file system oddity) left the claim in place, so the verify below read an EMPTY
+      # fingerprint from a path that was never created and reported a race at a claim that is still sitting
+      # there — with nobody else running, and no removal offered although that IS the remedy (measured,
+      # review round 11). It is reclassified as the failed move it is, which is what the `c_move_failed`
+      # branch reports — and that also makes the "`mv` failed silently" cause in its text reachable.
+      steal_ok=0
+      if [ -e "$CLAIM" ]; then c_move_failed=1; fi
+      continue
     fi
     if [ "$steal_ok" = "1" ]; then
       g_fp="$(file_or_empty "$steal/created")|$(file_or_empty "$steal/pid")|$(file_or_empty "$steal/start")|$(mtime_epoch "$steal")"

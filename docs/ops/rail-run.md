@@ -95,7 +95,10 @@ claim I judged" and the start of the rename is not stretched by a child process.
 `mv`, i.e. one exec, and that is the residual window; the fingerprint verify below is what closes it. If
 the re-read shows the node is no longer the one that was judged, this launcher re-enters its loop instead
 of stealing it, so a start that took the claim while
-another was still deciding keeps it. The moved node is then **verified against the fields the decision
+another was still deciding keeps it — and the refusal that follows **judges the node that is there**
+(printing its pid, `created` and age) before offering any removal, offering none while it looks young or
+while its own pid probe says it is alive, because the likeliest node in that state is the rival's own
+fresh claim. The moved node is then **verified against the fields the decision
 read** (`created`, `pid`, `start`, mtime); a claim that does not match was created after the
 decision, is put back **into a free path** — and because that restore is itself an exec, the outcome is
 REPORTED with the path the node actually ended up at: left where the rename put it when the path is
@@ -131,7 +134,8 @@ the one that decides the claim is no longer worth keeping).
 | `unknown` | 25 | an evidence read abstained: `ps` unreadable, no recorded incarnation, an unusable recorded start, a corrupt status file, an **unreadable or unverified** PR state, a non-zero exit with no `admin-merge: ✗` line, or a `✗` line that is not a **recognised head verdict** (an ERROR / a no-verdict run — the rail's own words are always printed) |
 | `no-run` | 24 | nothing was ever started for this PR |
 
-Other codes: `2` usage — or an environment error, named in its line. `3` a start was refused — READ the
+Other codes: `2` usage — or an environment error, named in its line (a claim path that cannot be created
+at all is one: the `mkdir` that failed and its own message are printed, and nothing is deleted). `3` a start was refused — READ the
 line it printed: it names the cause, and prints the exact `rm -rf` only where removing a claim by hand
 IS the remedy. The causes are deliberately not listed here: `rail-run.sh` gains a refusal whenever a
 review finds a real one (its earlier list in this very sentence was accurate until review round 3 added
@@ -262,8 +266,8 @@ bash scripts/rail-run.test.sh      # no network, no real gh, no real rail
 bash scripts/landing/rail-bg.test.sh   # the CLI over it: delegation + no second verdict rule (#2905)
 ```
 
-**291 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
-number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 285, because the
+**307 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
+number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 301, because the
 `CONCURRENT/STARVED` and `CLOCK` arms **skip themselves** there — the fork-free clock they grade
 (`printf '%(…)T`) does not exist in that shell (the fallback there *is* `date`, so the defect `CLOCK`
 grades is not one a bash-3.2 run can reproduce) — and a skip records neither a pass nor a failure. Note
