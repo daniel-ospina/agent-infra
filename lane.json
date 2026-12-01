@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-14942-1796157740-p1853080-ed317653",
+  "_sha": "b11287c4000dca5c6f8a414fc4917c29fb152b58",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-14942.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/support-drift-framing"
+    },
+    {
+      "kind": "sha",
+      "value": "371f9cc322bda8f35da86bcd1f28d341dff9ce91"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-14942"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "duration_s": 7285,
+  "ended_at": 1796165025,
+  "exit_code": 143,
+  "heartbeat_at": 1796165025,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-14942-1796157740-p1853080-ed317653",
+  "lease_until": 1796172825,
+  "pid": 1853080,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796157740,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-14942",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-14942"
+}
