@@ -1,0 +1,625 @@
+#!/usr/bin/env bash
+# tests/unit-ownership/run.sh — every unit template this repo ships has an installer surface that
+# renders it (agent-infra#4217).
+#
+#   bash tests/unit-ownership/run.sh
+#   UNIT_OWNERSHIP_ROOT=<dir> bash tests/unit-ownership/run.sh   # audit another tree (the fixtures use this)
+#
+# Exits 0 when every template in `templates/systemd/` and `templates/launchd/**` resolves to a
+# declared owner, 1 otherwise. Self-contained: mutates nothing outside `mktemp -d`.
+#
+# ── WHY THIS IS A TEST AND NOT A RECOLLECTION ───────────────────────────────────────────────────
+# #4217 was filed on an audit that grepped `scripts/install-*` and `pi-bootstrap/*` for each template
+# basename. It reported 3 unowned of 47. Re-measured against the real set of installer surfaces, all
+# three are owned — and the reason the audit missed them is the reason this is now code:
+#
+#   * `eldato-ai-drainer`   → `scripts/orchestrator-harness/install-drainer-timer.sh`, one directory
+#                             below the glob. The installer always existed; the AUDIT could not see it.
+#   * `cell-self-pin`       → `scripts/cell-self-pin.sh --install`. Not named `install-*`, so the glob
+#                             could not see it either.
+#   * `com.eldato.ai-multi-repo` → `scripts/install-launchd.sh`, which owns its whole template
+#                             DIRECTORY and therefore names no individual plist.
+#
+# So the failure this test prevents is not only "a template lands with no installer". It is also
+# "the audit's population silently stops covering the installers" — which is how a written, tested
+# capability comes to read as an orphan. Both directions are gated below:
+#
+#   forward   every shipped template resolves to OWNER / SCOPE / ALLOW, else FAIL
+#   reverse   every installer-shaped file is DECLARED (owner or not-unit, with a reason), else FAIL
+#   stale     every declaration names something that still exists, else FAIL
+#   dead      an ALLOW entry for a unit that IS owned, else FAIL — the list is for the uninstallable,
+#             not for quieting the audit
+#
+# ⛔ THE ASSERTION IS NEVER WEAKENED TO MAKE THE AUDIT PASS. A unit is owned only by a DECLARED
+# installer that references its stem as a whole token, or by a DECLARED directory sweep whose proving
+# loop is still in the installer. A comment in a docs file, a test file, or an unrelated script that
+# happens to contain the words is not an owner, and is not in the population.
+#
+# ── DECLARED RESIDUAL (stated so a reader can predict it, rather than finding it later as a silent
+#    gap) ─────────────────────────────────────────────────────────────────────────────────────────
+# The audit answers "does an INSTALLER SURFACE reference this unit", not "is that reference an
+# install". The two cannot be separated from source text without false reds, and that was MEASURED,
+# not assumed: excluding pure-comment lines looks like it would strip the prose and keep the real
+# references, and it does the opposite for three templates here — `install-harness-apply-timer.sh`,
+# `install-disk-reaper-timer.sh` and `install-runner-autoscale-timer.sh` all derive their launchd label
+# as `LABEL="com.eldato.${UNIT_NAME#eldato-}"` and mention the resolved label only in a comment, so
+# comment-stripping turned three OWNED templates into NAMED ORPHANS. Likewise `install-disk-reaper-
+# timer.sh` owns its unit via `UNIT_NAME="eldato-disk-reaper"` (no extension) and `cell-self-pin.sh`
+# renders via `for tpl in cell-self-pin.service cell-self-pin.timer` (no assignment), so any
+# "looks like a render" line-shape rule rejects a real renderer. So a reference inside a declared
+# installer that is a CHECK still counts — measured instance: `cell-self-pin.sh` references
+# `eldato-harness-apply.timer` on 8 lines because it RETIRES it (`--takeover`), and that unit is in
+# fact owned by `install-harness-apply-timer.sh`. What bounds the residual is the OWNER declaration
+# itself: a reviewed list of files that install units, so a docs file or a test can never be credited.
+# Every reference this audit prints is therefore a claim about a NAMED installer, re-checkable in one
+# grep — which is the whole difference between this and the recollection it replaces.
+#
+# ── THE FIXTURE ARMS (each mutation-tested; see the PR for the mutation table) ──────────────────
+#   A   a template no installer references                          → FAIL, and it is NAMED
+#   B   the same template, once an installer references it           → PASS
+#   B2  a prefix/suffix neighbour (`orphan.sh`, `orphanXB`) only     → FAIL (whole-token, not substring)
+#   C   the same, allow-listed WITH a reason                         → PASS
+#   D   an allow-list entry with NO reason                           → FAIL
+#   D2  an allow-list entry with a STUB reason (`n/a`)               → FAIL
+#   E   a SUBdirectory template under a top-level sweep              → FAIL (sweep is not recursive)
+#   F   a DEAD allow-list entry (the unit is owned)                  → FAIL
+#   G   an UNDECLARED installer-shaped file                          → FAIL, by name
+#
+# ── PERFORMANCE (measured, because it decides whether the suite survives) ──────────────────────
+# The first draft fired one `grep` per (template × installer) — 572 process spawns — and took 268 s
+# on the fleet box at load 113, where a single spawn costs ~0.4 s. The audit would then have been
+# dropped from the sweep as "the slow one", which is how a guard dies. The matching is therefore
+# INVERTED: one `awk` pass per installer (13 spawns) emits `stem<TAB>owner`, and the forward audit
+# compares against that list in pure bash. Total spawns are in the low tens, so the runtime is bounded
+# by the box rather than by the size of the template list.
+#
+# bash 3.2 (macOS): no associative arrays, no `mapfile`, no `${v,,}`. And ⛔ no `case` as the first
+# statement inside `$( … )` — bash 3.2 fails to parse it (`syntax error near unexpected token ';;'`),
+# which was measured while writing this file. Helpers therefore write a GLOBAL rather than printing.
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${UNIT_OWNERSHIP_ROOT:-$(cd "$HERE/../.." && pwd)}"
+ROOT="${ROOT%/}"
+DECL_REL="templates/UNIT-OWNERSHIP-DECLARATIONS"
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); echo "  ✅ $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  ❌ $1"; }
+
+TMPR="$(mktemp -d "${TMPDIR:-/tmp}/unit-ownership.XXXXXX")" || exit 1
+trap 'rm -rf "$TMPR"' EXIT INT TERM
+
+OWNERS="$TMPR/owners"; : >"$OWNERS"
+SCOPES="$TMPR/scopes"; : >"$SCOPES"
+NOTUNITS="$TMPR/notunits"; : >"$NOTUNITS"
+ALLOWS="$TMPR/allows"; : >"$ALLOWS"
+STEMS="$TMPR/stems"; : >"$STEMS"
+REFS="$TMPR/refs"; : >"$REFS"            # `stem<TAB>owner`, one line per (stem, owner) reference
+UNITS="$TMPR/units"; : >"$UNITS"
+
+# ── small bash-only helpers (no spawns; each writes a global) ──────────────────────────────────
+TRIM=""
+trim() { # <string> → $TRIM, both ends stripped of spaces/tabs (no subshell: see the header on bash 3.2)
+    TRIM="$1"
+    while [ "${TRIM# }" != "$TRIM" ]; do TRIM="${TRIM# }"; done
+    while [ "${TRIM#	}" != "$TRIM" ]; do TRIM="${TRIM#	}"; done
+    while [ "${TRIM% }" != "$TRIM" ]; do TRIM="${TRIM% }"; done
+    while [ "${TRIM%	}" != "$TRIM" ]; do TRIM="${TRIM%	}"; done
+}
+
+STEM=""
+stem_of() { # <path> → $STEM, the unit's identity: `eldato-ai-drainer` for both halves of a pair
+    STEM="${1##*/}"
+    STEM="${STEM%.service}"; STEM="${STEM%.timer}"; STEM="${STEM%.plist}"
+}
+
+# ⛔ A SCOPE CLAIM IS ONLY AS GOOD AS THE LOOP THAT MAKES IT TRUE (the proving token is re-checked in
+# §2), and a sweep is NOT recursive where the installer's own loop is not.
+SCOPE_HIT=""
+scope_covers() { # <unit-path-relative-to-root> → $SCOPE_HIT (installer, or empty)
+    local rel="$1" installer glob token dir base
+    SCOPE_HIT=""
+    while IFS='|' read -r installer glob token; do
+        [ -n "${installer:-}" ] || continue
+        dir="${glob%/*}"; base="${rel#"$dir"/}"
+        [ "$base" != "$rel" ] || continue              # not under this directory at all
+        [ "${base#*/}" = "$base" ] || continue         # DEEPER than one level ⇒ a sweep at this depth misses it
+        case "$base" in
+            ${glob##*/}) SCOPE_HIT="$installer"; return 0 ;;
+        esac
+    done <"$SCOPES"
+    return 1
+}
+
+# ⛔ THE REFERENCE RULE, applied identically everywhere: the stem must appear as a WHOLE TOKEN — not
+# preceded by an identifier character, and followed by end, a non-identifier character, or the unit's
+# own extension. This is why it is not `grep -F`:
+#   `eldato-ai-drainer.service`             → REFERENCED
+#   `UNIT_SRC_SERVICE="eldato-ai-drainer"`  → REFERENCED
+#   `eldato-ai-drainerX`                    → not (longer name)
+#   `scripts/cell-self-pin.sh`              → not (a SCRIPT sharing the prefix is not the unit) — which
+#                                             matters: that spelling is in eight installer comments.
+# ⛔ NO PIPELINE IN THIS PATH. An earlier form was `grep -v … | grep -q …`, which under `set -o
+# pipefail` returns 141 whenever the `-q` exits early and SIGPIPEs the filter: measured as 6 spurious
+# UNOWNED rows on the LARGEST installers, i.e. a verdict that depended on file size.
+cat >"$TMPR/refs.awk" <<'AWK'
+# Emits `stem<TAB>owner` for every whole-token reference to a stem on a line of the installer.
+# ONE invocation covers every declared installer: the owner is derived from FILENAME (with the audit
+# root stripped), because 13 invocations is 13 process spawns and on a loaded fleet box a spawn is
+# the expensive thing — the same reasoning that replaced 572 greps with this file.
+BEGIN {
+    n = 0
+    while ((getline s < stemfile) > 0) { if (length(s) > 0) { n++; stems[n] = s } }
+    close(stemfile)
+}
+FNR == 1 { owner = substr(FILENAME, length(root) + 1) }
+{
+    for (i = 1; i <= n; i++) {
+        s = stems[i]; L = length(s); from = 1
+        while (L > 0) {
+            p = index(substr($0, from), s)
+            if (p == 0) break
+            p = p + from - 1
+            before = (p == 1) ? "" : substr($0, p - 1, 1)
+            okb = (before == "" || before !~ /[A-Za-z0-9_.-]/)
+            if (okb) {
+                tail = substr($0, p + L)
+                if (tail == "") oka = 1
+                else if (substr(tail, 1, 1) !~ /[A-Za-z0-9_.-]/) oka = 1
+                else if (tail ~ /^\.(service|timer|plist)($|[^A-Za-z0-9_-])/) oka = 1
+                else oka = 0
+                if (oka && !((s "\t" owner) in seen)) { seen[s "\t" owner] = 1; print s "\t" owner }
+            }
+            from = p + 1
+        }
+    }
+}
+AWK
+
+# ── DISCOVERY: the universe of shipped templates ───────────────────────────────────────────────
+# ⛔ The universe is DECLARED, not globbed from whatever looks like a unit: these two directories are
+# the repo's unit templates and nothing else is. A file dropped in either is audited whether or not
+# anyone remembered it — and each directory that EXISTS must yield at least one unit, so an arm that
+# silently stops discovering a directory reads as a FAILURE rather than as a clean audit. That is the
+# cheapest weakening to write by accident (`find` pointed at one dir) and the most expensive to miss.
+n_sysd=0
+n_launchd=0
+if [ -d "$ROOT/templates/systemd" ]; then
+    # ⛔ `! -name '.*'`: a macOS `.DS_Store` is not a unit, and auditing it as an orphan would make
+    # this test RED on a developer's box for a file Finder wrote. The launchd arm is already safe —
+    # its `-name '*.plist'` excludes dotfiles.
+    find "$ROOT/templates/systemd" -maxdepth 1 -type f ! -name '.*' 2>/dev/null | LC_ALL=C sort >>"$UNITS"
+fi
+if [ -d "$ROOT/templates/launchd" ]; then
+    find "$ROOT/templates/launchd" -type f -name '*.plist' 2>/dev/null | LC_ALL=C sort >>"$UNITS"
+fi
+n_units=0
+while IFS= read -r u; do
+    [ -n "$u" ] || continue
+    n_units=$((n_units + 1))
+    stem_of "$u"; printf '%s\n' "$STEM" >>"$STEMS"
+    case "$u" in
+        "$ROOT/templates/systemd/"*) n_sysd=$((n_sysd + 1)) ;;
+        "$ROOT/templates/launchd/"*) n_launchd=$((n_launchd + 1)) ;;
+    esac
+done <"$UNITS"
+if [ "$n_units" -eq 0 ]; then
+    bad "DISCOVERY FOUND ZERO templates under $ROOT/templates/systemd and $ROOT/templates/launchd — an audit over an empty universe passes everything, so this is a failure and not a vacuous pass"
+fi
+if [ -d "$ROOT/templates/systemd" ] && [ "$n_sysd" -eq 0 ]; then
+    bad "DISCOVERY FOUND ZERO units in $ROOT/templates/systemd, which EXISTS — a directory that is skipped audits as clean, which is the weakening this test exists to refuse"
+fi
+if [ -d "$ROOT/templates/launchd" ] && [ "$n_launchd" -eq 0 ]; then
+    bad "DISCOVERY FOUND ZERO .plist templates in $ROOT/templates/launchd, which EXISTS — a directory that is skipped audits as clean, which is the weakening this test exists to refuse"
+fi
+
+# ── 0. the declaration file itself ─────────────────────────────────────────────────────────────
+echo "── declarations ($DECL_REL) ──"
+if [ ! -f "$ROOT/$DECL_REL" ]; then
+    bad "$DECL_REL is MISSING under $ROOT — without it nothing can be declared owner or not-unit, so every template in the universe is unauditable"
+    echo
+    echo "FAIL: declarations missing"
+    exit 1
+fi
+ok "$DECL_REL present"
+
+# Every record is validated as it is read, so a malformed line is a NAMED failure rather than a
+# silently ignored entry — an ignored ALLOW line would read as an orphan and an ignored NOTUNIT line
+# as an undeclared installer.
+lineno=0
+while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
+    line="${line%%#*}"
+    trim "$line"; line="$TRIM"
+    [ -n "$line" ] || continue
+    kind="${line%%|*}"
+    rest="${line#*|}"
+    case "$kind" in
+        OWNER)
+            trim "$rest"; rest="$TRIM"
+            if [ -z "$rest" ]; then bad "line $lineno: OWNER with no path"; continue; fi
+            printf '%s\n' "$rest" >>"$OWNERS" ;;
+        SCOPE)
+            inst="${rest%%|*}"; tail1="${rest#*|}"
+            glob="${tail1%%|*}"; token="${tail1#*|}"
+            trim "$inst"; inst="$TRIM"
+            trim "$glob"; glob="$TRIM"
+            trim "$token"; token="$TRIM"
+            if [ -z "$inst" ] || [ -z "$glob" ] || [ -z "$token" ]; then
+                bad "line $lineno: SCOPE needs <installer>|<glob>|<proving-token>, got '${line}'"
+                continue
+            fi
+            printf '%s|%s|%s\n' "$inst" "$glob" "$token" >>"$SCOPES" ;;
+        NOTUNIT)
+            path="${rest%%|*}"; reason="${rest#*|}"
+            trim "$path"; path="$TRIM"
+            if [ "$reason" = "$rest" ] || [ -z "$path" ]; then
+                bad "line $lineno: NOTUNIT needs <path>|<reason>, got '${line}'"
+                continue
+            fi
+            trim "$reason"; reason="$TRIM"
+            if [ -z "$reason" ]; then
+                bad "line $lineno: NOTUNIT '$path' has NO reason — an installer-shaped file excluded without one is indistinguishable from a glob that could not reach it, which is #4217 itself"
+                continue
+            fi
+            printf '%s|%s\n' "$path" "$reason" >>"$NOTUNITS" ;;
+        ALLOW)
+            unit="${rest%%|*}"; reason="${rest#*|}"
+            trim "$unit"; unit="$TRIM"
+            if [ "$reason" = "$rest" ] || [ -z "$unit" ]; then
+                bad "line $lineno: ALLOW needs <unit-stem>|<reason>, got '${line}'"
+                continue
+            fi
+            trim "$reason"; reason="$TRIM"
+            if [ -z "$reason" ]; then
+                bad "line $lineno: ALLOW '$unit' has NO reason — a template nobody installs is exactly the state this audit exists to catch, so the exception must say why"
+                continue
+            fi
+            # A reason must SAY something: a stub satisfies "non-empty" without answering, so `-`,
+            # `n/a`, `none`, `todo` and friends are refused alongside the empty string.
+            stub="$(printf '%s' "$reason" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+            case "$stub" in
+                -|na|n/a|none|nil|todo|tbd|why|reason|unknown)
+                    bad "line $lineno: ALLOW '$unit' reason '$reason' is a STUB — it must name what makes the unit uninstallable and what would change that"
+                    continue ;;
+            esac
+            printf '%s|%s\n' "$unit" "$reason" >>"$ALLOWS" ;;
+        *)
+            bad "line $lineno: unknown record kind '$kind' (expected OWNER|SCOPE|NOTUNIT|ALLOW)" ;;
+    esac
+done <"$ROOT/$DECL_REL"
+n_owners=$(wc -l <"$OWNERS" | tr -d ' ')
+n_scopes=$(wc -l <"$SCOPES" | tr -d ' ')
+n_notunits=$(wc -l <"$NOTUNITS" | tr -d ' ')
+n_allows=$(wc -l <"$ALLOWS" | tr -d ' ')
+ok "every declaration line parsed (${n_owners} owner, ${n_scopes} scope, ${n_notunits} not-unit, ${n_allows} allow)"
+
+# ── 1. REVERSE GATE: an installer cannot land invisible ────────────────────────────────────────
+# ⛔ THIS IS THE ARM THAT WOULD HAVE CAUGHT #4217. The forward audit can only be as complete as the
+# population it is given, and the population here is the declarations file. So every installer-shaped
+# file must appear in it — `install-*.sh` / `install-*.py` anywhere under `scripts/` or
+# `pi-bootstrap/`, tests excluded. `cell-self-pin.sh` is not `install-*` and is caught by being
+# DECLARED; a new `install-foo.sh` anywhere is caught by NOT being declared.
+echo "── reverse gate: every installer-shaped file is declared ──"
+undeclared=""
+n_inst=0
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n_inst=$((n_inst + 1))
+    rel="${f#"$ROOT"/}"
+    declared=0
+    while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        if [ "$d" = "$rel" ]; then declared=1; break; fi
+    done <"$OWNERS"
+    if [ "$declared" -eq 0 ]; then
+        while IFS='|' read -r d reason; do
+            [ -n "${d:-}" ] || continue
+            if [ "$d" = "$rel" ]; then declared=1; break; fi
+        done <"$NOTUNITS"
+    fi
+    if [ "$declared" -eq 0 ]; then undeclared="$undeclared $rel"; fi
+done < <(find "$ROOT/scripts" "$ROOT/pi-bootstrap" -type f \( -name 'install-*.sh' -o -name 'install-*.py' \) 2>/dev/null \
+         | grep -v -e '\.test\.sh$' -e '\.test\.py$' -e '/test_[^/]*\.py$' | LC_ALL=C sort)
+if [ "$n_inst" -eq 0 ]; then
+    bad "DISCOVERY FOUND ZERO installer-shaped files under $ROOT/scripts and $ROOT/pi-bootstrap — an empty population certifies nothing, so this is a failure rather than a vacuous pass"
+elif [ -n "$undeclared" ]; then
+    bad "installer-shaped file(s) NOT DECLARED in $DECL_REL — add each to OWNER (it renders units) or NOTUNIT (with the reason it cannot):$undeclared"
+else
+    ok "all $n_inst installer-shaped files are declared"
+fi
+
+# ── 2. STALE DECLARATIONS: nothing may name something that is gone ─────────────────────────────
+# A forward-only audit is one an operator learns to silence by deleting a stale line, and a stale
+# NOTUNIT line is how a real installer stops being checked.
+echo "── stale declarations ──"
+stale=""
+while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    [ -f "$ROOT/$rel" ] || stale="$stale OWNER:$rel"
+done <"$OWNERS"
+while IFS='|' read -r inst glob token; do
+    [ -n "${inst:-}" ] || continue
+    [ -f "$ROOT/$inst" ] || stale="$stale SCOPE-installer:$inst"
+    [ -d "$ROOT/${glob%/*}" ] || stale="$stale SCOPE-dir:${glob%/*}"
+    # ⛔ THE PROVING TOKEN. Without it, SCOPE is a claim about an installer nobody re-reads — and the
+    # whole reason this file exists is that an ownership claim went stale unnoticed.
+    if [ -f "$ROOT/$inst" ] && ! grep -qF -- "$token" "$ROOT/$inst"; then
+        stale="$stale SCOPE-token-missing-from:$inst"
+    fi
+done <"$SCOPES"
+while IFS='|' read -r path reason; do
+    [ -n "${path:-}" ] || continue
+    [ -f "$ROOT/$path" ] || stale="$stale NOTUNIT:$path"
+done <"$NOTUNITS"
+if [ -n "$stale" ]; then
+    bad "declaration(s) name something that no longer exists — the list has drifted away from the tree:$stale"
+else
+    ok "no stale declarations (owners, scopes incl. proving tokens, not-units)"
+fi
+
+# ── 3. FORWARD AUDIT: every shipped template resolves to an owner ──────────────────────────────
+echo "── forward audit: templates/systemd + templates/launchd/** ──"
+
+# ONE awk pass over every declared installer (`stem<TAB>owner` rows). 572 greps → 1 spawn; see
+# PERFORMANCE in this file's header.
+owner_args=""
+n_owner_files=0
+while IFS= read -r o; do
+    [ -n "$o" ] || continue
+    [ -f "$ROOT/$o" ] || continue
+    owner_args="$owner_args $ROOT/$o"
+    n_owner_files=$((n_owner_files + 1))
+done <"$OWNERS"
+if [ "$n_owner_files" -gt 0 ]; then
+    # shellcheck disable=SC2086
+    awk -v stemfile="$STEMS" -v root="$ROOT/" -f "$TMPR/refs.awk" $owner_args >"$REFS"
+fi
+
+orphans=""
+while IFS= read -r u; do
+    [ -n "$u" ] || continue
+    rel="${u#"$ROOT"/}"
+    stem_of "$u"; stem="$STEM"
+    how=""; who=""
+
+    # (a) every declared installer that references the stem as a whole token. ALL of them are named:
+    # the audit asserts that an owner EXISTS, and printing only the first would hide the other
+    # references a reader needs to judge it (see DECLARED RESIDUAL in this file's header).
+    while IFS='	' read -r s o; do
+        [ -n "${s:-}" ] || continue
+        if [ "$s" = "$stem" ]; then
+            if [ -z "$who" ]; then who="$o"; else who="$who, $o"; fi
+        fi
+    done <"$REFS"
+    [ -n "$who" ] && how="owner"
+
+    # (b) a declared directory sweep covers it (only if the sweep verified in §2)
+    if [ -z "$how" ]; then
+        if scope_covers "$rel" && [ -n "$SCOPE_HIT" ]; then how="scope"; who="$SCOPE_HIT"; fi
+    fi
+
+    # (c) an ALLOW entry with a reason
+    if [ -z "$how" ]; then
+        while IFS='|' read -r unit reason; do
+            [ -n "${unit:-}" ] || continue
+            if [ "$unit" = "$stem" ]; then how="allow-list"; who="$reason"; break; fi
+        done <"$ALLOWS"
+    fi
+
+    if [ -z "$how" ]; then
+        bad "UNOWNED ${rel} — no declared installer references '${stem}', no directory sweep covers it, and it is not allow-listed with a reason. Either point an installer at it, or declare it in $DECL_REL"
+        orphans="$orphans $rel"
+    else
+        ok "${rel}  ←  ${how}: ${who}"
+    fi
+done <"$UNITS"
+
+# ── 4. ALLOW-LIST HYGIENE: the exception list cannot become the rule ───────────────────────────
+# An ALLOW entry is legitimate only while the unit really has no owner. Once an installer references
+# it, the entry is a DEAD ENTRY: it silences a unit the audit would have passed, which is precisely
+# how an exception list turns into a dumping ground.
+echo "── allow-list hygiene ──"
+if [ ! -s "$ALLOWS" ]; then
+    ok "allow-list is empty — every shipped template resolves to an owner or a verified sweep"
+else
+    while IFS='|' read -r unit reason; do
+        [ -n "${unit:-}" ] || continue
+        found=0
+        while IFS= read -r u; do
+            [ -n "$u" ] || continue
+            stem_of "$u"
+            if [ "$STEM" = "$unit" ]; then found=1; break; fi
+        done <"$UNITS"
+        if [ "$found" -eq 0 ]; then
+            bad "ALLOW '$unit' is STALE — no shipped template has that stem"
+            continue
+        fi
+        owned_by=""
+        while IFS='	' read -r s o; do
+            [ -n "${s:-}" ] || continue
+            if [ "$s" = "$unit" ]; then owned_by="$o"; break; fi
+        done <"$REFS"
+        if [ -z "$owned_by" ]; then
+            while IFS= read -r u; do
+                [ -n "$u" ] || continue
+                stem_of "$u"
+                if [ "$STEM" = "$unit" ] && scope_covers "${u#"$ROOT"/}" && [ -n "$SCOPE_HIT" ]; then
+                    owned_by="$SCOPE_HIT"; break
+                fi
+            done <"$UNITS"
+        fi
+        if [ -n "$owned_by" ]; then
+            bad "ALLOW '$unit' is a DEAD ENTRY — '${owned_by}' owns it, so the exception hides an ownership the audit works. Remove the entry"
+        else
+            ok "ALLOW '$unit' — genuinely unowned, reason recorded"
+        fi
+    done <"$ALLOWS"
+fi
+
+# ── 5. FIXTURES — the audit must FAIL on an orphan, or it certifies nothing ────────────────────
+# Each arm builds a throwaway tree and runs THIS FILE against it via UNIT_OWNERSHIP_ROOT, so the
+# assertion under test is the shipped one and not a re-implementation of it. ⛔ The section is skipped
+# when UNIT_OWNERSHIP_ROOT is set: that invocation is a SUBJECT (a fixture tree), not a second runner,
+# and re-entering would recurse forever.
+echo "── fixtures (the audit fails for a genuinely orphaned unit) ──"
+if [ -n "${UNIT_OWNERSHIP_ROOT:-}" ]; then
+    ok "fixtures not run — this invocation audits an alternate root ($ROOT) and IS a fixture subject"
+    echo
+    echo "templates audited: ${n_units}  (systemd ${n_sysd}, launchd ${n_launchd})  orphaned: $(printf '%s' "$orphans" | wc -w | tr -d ' ')"
+    if [ "$FAIL" -eq 0 ]; then
+        echo "PASS: ${PASS} assertions, 0 failures — this tree's unit templates all have a declared installer surface"
+        exit 0
+    fi
+    echo "FAIL: ${FAIL} failure(s), ${PASS} passed"
+    exit 1
+fi
+
+SELF="$HERE/run.sh"
+FX="$TMPR/fx"
+
+fixture_root() { # <dir> — an installer-shaped file ONLY. ⛔ It creates no template directory:
+    # a fixture that fabricated an empty `templates/systemd` tripped the per-directory discovery floor,
+    # which then made every fixture arm report the floor instead of what it was built to measure
+    # (measured: fixture E failed "for the wrong reason" under the M11 mutation). A fixture declares
+    # exactly the directories it uses.
+    mkdir -p "$1/scripts"
+    printf '#!/usr/bin/env bash\n# a fixture installer that names nothing.\ntrue\n' >"$1/scripts/install-fake.sh"
+}
+
+decl_with() { # <dir> <extra-line>
+    mkdir -p "$1/templates"
+    {
+        printf 'OWNER|scripts/install-fake.sh\n'
+        if [ -n "$2" ]; then printf '%s\n' "$2"; fi
+    } >"$1/templates/UNIT-OWNERSHIP-DECLARATIONS"
+}
+
+fx_unit() { # <dir> <path-relative-to-dir> — lay out one minimal template, creating its directory
+    mkdir -p "$1/${2%/*}"
+    case "$2" in
+        *.plist) printf '<plist/>\n' >"$1/$2" ;;
+        *)       printf '[Service]\nExecStart=/bin/true\n' >"$1/$2" ;;
+    esac
+}
+
+run_fixture() { # <dir> — exit code of the audit against <dir>; output in $TMPR/fxout
+    UNIT_OWNERSHIP_ROOT="$1" bash "$SELF" >"$TMPR/fxout" 2>&1
+}
+
+# Arm A — a template no installer references ⇒ FAIL, and it must be NAMED.
+rm -rf "$FX"; fixture_root "$FX"; decl_with "$FX" ""
+fx_unit "$FX" templates/systemd/orphan.service
+if run_fixture "$FX"; then
+    bad "fixture A: an unowned template PASSED the audit — the forward assertion is inert"
+elif grep -q 'UNOWNED templates/systemd/orphan.service' "$TMPR/fxout"; then
+    ok "fixture A: unowned template FAILS and is named"
+else
+    bad "fixture A: audit failed but did not NAME orphan.service — a red that does not say WHAT is unowned is a red nobody can act on: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# Arm B — the same template, now referenced by the declared installer ⇒ PASS.
+rm -rf "$FX"; fixture_root "$FX"; decl_with "$FX" ""
+fx_unit "$FX" templates/systemd/orphan.service
+printf '#!/usr/bin/env bash\nUNIT_SRC="orphan.service"\ninstall -m 0644 "$UNIT_SRC" /etc/systemd/system/\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    ok "fixture B: the same template PASSES once an installer references it"
+else
+    bad "fixture B: an OWNED template FAILED — the reference rule is too strict to ever pass: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# Arm B2 — NEIGHBOURS must NOT satisfy ownership: one that only shares a SUFFIX (`myorphan.service`,
+# which a substring match accepts) and two that only share a PREFIX (`orphanXB.service`,
+# `scripts/orphan.sh`, which a substring match on the stem also accepts). ⛔ The first spelling is the
+# one that matters: an earlier version of this fixture used only the prefix neighbours, and mutating
+# the rule to a plain substring match left it GREEN — measured, because those two are rejected by the
+# TRAILING boundary alone. Both boundaries need a neighbour that only the LEADING one excludes.
+rm -rf "$FX"; fixture_root "$FX"; decl_with "$FX" ""
+fx_unit "$FX" templates/systemd/orphan.service
+printf '#!/usr/bin/env bash\n# see templates/systemd/myorphan.service, templates/systemd/orphanXB.service, scripts/orphan.sh\nbash scripts/orphan.sh\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture B2: a NEIGHBOUR ('myorphan.service', 'orphanXB.service', 'orphan.sh') was accepted as a reference to 'orphan' — the match has degraded to a substring"
+else
+    ok "fixture B2: prefix- and suffix-sharing neighbours are NOT references (whole-token rule holds)"
+fi
+
+# Arm C — the unowned template, ALLOW-LISTED with a reason ⇒ PASS.
+rm -rf "$FX"; fixture_root "$FX"
+decl_with "$FX" "ALLOW|orphan|Its payload is Linux-4.4-only syscall plumbing; systemd refuses it on every supported kernel, so nothing can install it until the payload is rewritten."
+fx_unit "$FX" templates/systemd/orphan.service
+if run_fixture "$FX"; then
+    ok "fixture C: an allow-listed unit WITH a reason PASSES"
+else
+    bad "fixture C: an allow-listed unit FAILED — the escape hatch does not work, so the first genuine exception gets forced into an unrelated installer or a silent skip: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# Arm D — the same entry with NO reason ⇒ FAIL.
+rm -rf "$FX"; fixture_root "$FX"; decl_with "$FX" "ALLOW|orphan|"
+fx_unit "$FX" templates/systemd/orphan.service
+if run_fixture "$FX"; then
+    bad "fixture D: an allow-list entry with NO reason PASSED — the reason is the only thing separating a decision from an oversight"
+else
+    ok "fixture D: an allow-list entry with no reason FAILS"
+fi
+
+# Arm D2 — a STUB reason is not a reason either.
+rm -rf "$FX"; fixture_root "$FX"; decl_with "$FX" "ALLOW|orphan|n/a"
+fx_unit "$FX" templates/systemd/orphan.service
+if run_fixture "$FX"; then
+    bad "fixture D2: a STUB reason ('n/a') PASSED — 'non-empty' is not 'answered'"
+else
+    ok "fixture D2: a stub reason FAILS"
+fi
+
+# Arm E — a sweep is NOT recursive: a SUBdirectory template under a declared top-level sweep is an
+# orphan. This is the arm that keeps SCOPE from becoming a blanket "launchd is fine" exemption.
+rm -rf "$FX"; fixture_root "$FX"
+decl_with "$FX" "SCOPE|scripts/install-fake.sh|templates/launchd/*.plist|for template in \"\$TEMPLATES_DIR\"/*.plist"
+printf '#!/usr/bin/env bash\nfor template in "$TEMPLATES_DIR"/*.plist; do :; done\n' >"$FX/scripts/install-fake.sh"
+fx_unit "$FX" templates/launchd/com.fx.top.plist
+fx_unit "$FX" templates/launchd/nested/com.fx.nested.plist
+if run_fixture "$FX"; then
+    bad "fixture E: a SUBDIRECTORY template PASSED under a top-level sweep — SCOPE has become a recursive blanket owning units no installer ever sees"
+elif grep -q 'UNOWNED templates/launchd/nested/com.fx.nested.plist' "$TMPR/fxout"; then
+    ok "fixture E: a subdirectory template is NOT covered by the top-level sweep (fails, and is named)"
+else
+    bad "fixture E: audit failed for the wrong reason (nested plist not named): $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# Arm F — a DEAD ALLOW entry (the unit gains an owner) must FAIL, or the exception list outlives its
+# justification.
+rm -rf "$FX"; fixture_root "$FX"
+decl_with "$FX" "ALLOW|orphan|This reason is long enough to parse, but the unit gains an owner below and the entry must be refused as dead."
+fx_unit "$FX" templates/systemd/orphan.service
+printf '#!/usr/bin/env bash\nUNIT_SRC="orphan.service"\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture F: a DEAD allow-list entry (unit is owned) PASSED — exceptions can then outlive their justification forever"
+else
+    ok "fixture F: a dead allow-list entry FAILS"
+fi
+
+# Arm G — an UNDECLARED installer-shaped file must FAIL, or a new installer lands invisible.
+rm -rf "$FX"; fixture_root "$FX"; decl_with "$FX" ""
+printf '#!/usr/bin/env bash\nUNIT_SRC="orphan.service"\n' >"$FX/scripts/install-fake.sh"
+fx_unit "$FX" templates/systemd/orphan.service
+printf '#!/usr/bin/env bash\n# a SECOND installer nobody declared\ntrue\n' >"$FX/scripts/install-second.sh"
+if run_fixture "$FX"; then
+    bad "fixture G: an UNDECLARED installer-shaped file PASSED — a new installer can land unseen, which is the population defect that produced #4217"
+elif grep -q 'NOT DECLARED' "$TMPR/fxout"; then
+    ok "fixture G: an undeclared installer-shaped file FAILS, by name"
+else
+    bad "fixture G: audit failed for an unrelated reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# ── summary ────────────────────────────────────────────────────────────────────────────────────
+echo
+echo "templates audited: ${n_units}  (systemd ${n_sysd}, launchd ${n_launchd})  orphaned: $(printf '%s' "$orphans" | wc -w | tr -d ' ')"
+if [ "$FAIL" -eq 0 ]; then
+    echo "PASS: ${PASS} assertions, 0 failures — every shipped unit template has a declared installer surface"
+    exit 0
+fi
+echo "FAIL: ${FAIL} failure(s), ${PASS} passed"
+exit 1
