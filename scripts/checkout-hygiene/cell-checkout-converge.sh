@@ -121,7 +121,8 @@ Refusals (exit 3, nothing destructive done):
   no-local-main              no `main`/`master` branch to advance onto
   main-held-by-worktree      another worktree has the base branch checked out
   detached-ahead             the detached HEAD carries commits main does not have
-  ahead | diverged           the base carries commits an advance would drop
+  ahead | diverged          the base carries commits an advance cannot carry forward (`behind > 0`
+                            plus local commits IS divergence, so there is one label, not two)
   salvage-refused            the sanctioned capture declined (a HUMAN is next, not a retry)
   sanctioned-path-refuses    `hub-worktree.sh` refused; its own reason is printed verbatim
   fetch-failed               the upstream could not be refreshed, so there is no distance to trust
@@ -301,12 +302,52 @@ converge_one() { # <repo>
     return 3
   fi
 
+  # ── 0b. DETACHED HEAD: ATTACH, BUT ONLY WHEN NOTHING IS CARRIED ─────────────────────────────
+  # ⛔ THIS RUNS BEFORE THE `behind=0` SHORT-CIRCUIT, DELIBERATELY (measured on the fixture). Two of the
+  # four cells in #3932 were DETACHED **and** at their tip, so a pass that answered `current` on
+  # `behind=0` would leave the detached shape in place forever — and the next dispatch that tries to
+  # advance it hits "no branch to advance", which is the state that made the documented
+  # `pull --ff-only` remedy inapplicable on half the fleet. Attaching a detached HEAD that carries NO
+  # commit of its own is lossless by construction; one that carries commits is refused outright.
+  if [ -z "$cur_branch" ]; then
+    ahead_detached="$(count_ahead "$repo")"
+    case "$ahead_detached" in ''|*[!0-9]*) ahead_detached="" ;; esac
+    if [ -n "$ahead_detached" ] && [ "$ahead_detached" -gt 0 ]; then
+      printf 'converge=refused repo=%s why=detached-ahead ahead=%s behind=%s\n' \
+        "$repo" "$ahead_detached" "$behind_before"
+      return 3
+    fi
+    if branch_held_elsewhere "$repo" "$branch"; then
+      printf 'converge=refused repo=%s why=main-held-by-worktree branch=%s behind=%s\n' \
+        "$repo" "$branch" "$behind_before"
+      return 3
+    fi
+    if [ "$MODE" != "apply" ]; then
+      printf 'converge=would-attach repo=%s head=%s behind=%s branch=%s\n' \
+        "$repo" "$head_before" "$behind_before" "$branch"
+      return 0
+    fi
+    if ! git -C "$repo" checkout --quiet "$branch" 2>/dev/null; then
+      printf 'converge=refused repo=%s why=attach-failed behind=%s branch=%s\n' \
+        "$repo" "$behind_before" "$branch"
+      return 3
+    fi
+    did="attached"
+    cur_branch="$branch"
+    head_before="$(git_ "$repo" rev-parse --short HEAD)"
+  fi
+
   if [ "$behind_before" -eq 0 ]; then
     # `ahead=` is reported even here: a base that carries unpushed commits is NOT a convergence
     # problem (there is nothing to advance onto), but it IS something the reader must see, and the
     # `current` line would otherwise imply a clean, empty-of-local-work base.
     ahead="$(count_ahead "$repo")"
     case "$ahead" in ''|*[!0-9]*) ahead=unknown ;; esac
+    if [ "$did" = "attached" ]; then
+      printf 'converge=attached repo=%s behind_before=0 behind_after=0 ahead=%s head=%s branch=%s\n' \
+        "$repo" "$ahead" "$head_before" "$cur_branch"
+      return 0
+    fi
     printf 'converge=current repo=%s behind=0 ahead=%s head=%s branch=%s\n' \
       "$repo" "$ahead" "$head_before" "${cur_branch:-detached}"
     return 0
@@ -344,51 +385,20 @@ converge_one() { # <repo>
     case "$ahead" in ''|*[!0-9]*) ahead="" ;; esac
   fi
 
-  # ── 2. DETACHED HEAD: ATTACH, BUT ONLY WHEN NOTHING IS CARRIED ───────────────────────────────
-  # Two of the four cells measured in #3932 were detached, which is why the documented
-  # `pull --ff-only` remedy was inapplicable: git has no branch to advance. Attaching to the base
-  # branch on a tree that carries NO commit of its own is lossless by construction (a detached HEAD
-  # that carries commits is enumerated and refused immediately below).
-  if [ -z "$cur_branch" ]; then
-    if [ -n "$ahead" ] && [ "$ahead" -gt 0 ]; then
-      printf 'converge=refused repo=%s why=detached-ahead ahead=%s behind=%s\n' \
-        "$repo" "$ahead" "$behind_before"
-      return 3
-    fi
-    if branch_held_elsewhere "$repo" "$branch"; then
-      printf 'converge=refused repo=%s why=main-held-by-worktree branch=%s behind=%s\n' \
-        "$repo" "$branch" "$behind_before"
-      return 3
-    fi
-    if [ "$MODE" != "apply" ]; then
-      printf 'converge=would-attach repo=%s head=%s behind=%s branch=%s\n' \
-        "$repo" "$head_before" "$behind_before" "$branch"
-      return 0
-    fi
-    if ! git -C "$repo" checkout --quiet "$branch" 2>/dev/null; then
-      printf 'converge=refused repo=%s why=attach-failed behind=%s branch=%s\n' \
-        "$repo" "$behind_before" "$branch"
-      return 3
-    fi
-    did="attached"
-  fi
+  # ── 2. (the detached case was settled in 0b, before the current short-circuit) ──────────────
 
-  # ── 3. AHEAD / DIVERGED IS ALWAYS A REFUSAL ─────────────────────────────────────────────────
-  # Both mean the base carries commits an advance cannot carry forward. That is not a transient and
-  # not something this pass may "resolve": it is the human's call (cherry-pick vs rebase), and the two
-  # are named separately because the remedy differs.
+  # ── 3. AHEAD IS ALWAYS A REFUSAL, AND WITH `behind > 0` IT IS ALWAYS `diverged` ────────────────
+  # ⛔ THERE IS NO `ahead` LABEL HERE, DELIBERATELY. Reaching this point means `behind > 0`, i.e. the
+  # upstream carries commits HEAD lacks; a HEAD that ALSO carries commits is therefore divergent by
+  # definition. The `behind=0 + ahead>0` case is answered by the `current` arm above (nothing to
+  # advance onto), so a separate `ahead` arm here would be a branch that can never fire — the
+  # inert-enforcer shape this fleet keeps removing — so it does not exist.
   ahead="$(count_ahead "$repo")"
   case "$ahead" in
     ''|*[!0-9]*) printf 'converge=refused repo=%s why=ahead-unreadable behind=%s\n' "$repo" "$behind_before"; return 3 ;;
     0) : ;;
-    *)
-      if git_ "$repo" rev-parse --verify --quiet "origin/$branch" >/dev/null \
-         && git_ "$repo" merge-base --is-ancestor "origin/$branch" HEAD; then
-        printf 'converge=refused repo=%s why=ahead ahead=%s behind=%s\n' "$repo" "$ahead" "$behind_before"
-      else
-        printf 'converge=refused repo=%s why=diverged ahead=%s behind=%s\n' "$repo" "$ahead" "$behind_before"
-      fi
-      return 3 ;;
+    *) printf 'converge=refused repo=%s why=diverged ahead=%s behind=%s\n' "$repo" "$ahead" "$behind_before";
+       return 3 ;;
   esac
 
   # ── 4. THE ADVANCE, DELEGATED ───────────────────────────────────────────────────────────────
