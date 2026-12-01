@@ -44,9 +44,11 @@
 #
 # Exit codes, so a poller can branch without parsing the words:
 #   0 landed · 10 running · 20 refused · 21 killed · 22 gone-without-verdict · 23 exited-zero
-#   24 no-run · 25 unknown · 2 usage · 3 a start was refused (three causes: a live claim, an existing
-#   run that may still be alive, or a claim whose age could not be read — the refusal line says which,
-#   and only the last prints a `rm -rf`; see `--help` and docs/ops/rail-run.md)
+#   24 no-run · 25 unknown · 2 usage · 3 a start was refused (rail-run's own line names the cause and,
+#   when removing a stale claim by hand is the remedy, prints the exact `rm -rf` to use; see `--help`
+#   and docs/ops/rail-run.md). The causes are deliberately NOT listed here: this file has added a
+#   refusal for each round of review that found a real one, and every enumeration written so far was
+#   too narrow somewhere else — the line the launcher prints is the evidence, this table is an index.
 #   5 the launch did not start · 78 the identity library is missing (it refuses to guess liveness)
 #
 # ── WHAT A POLL PRINTS ────────────────────────────────────────────────────────
@@ -118,9 +120,9 @@ usage: rail-run.sh start  <PR> ARGS...
           IMMEDIATELY. Prints the run id, the log path and the status command. Exit 0 = started.
   status  prints "<state> key=value …" and exits with that state's code:
           0 landed · 10 running · 20 refused · 21 killed · 22 gone-without-verdict
-          23 exited-zero · 24 no-run · 25 unknown · 2 usage · 3 a start was refused (READ the refusal line:
-          it names the cause — a live claim, an existing run that may still be alive, or a claim whose age
-          could not be read — and prints a `rm -rf` only for the last of those)
+          23 exited-zero · 24 no-run · 25 unknown · 2 usage · 3 a start was refused (READ the line it
+          printed: it names the cause, and prints the exact `rm -rf` only where removing a claim by hand
+          IS the remedy — the causes are not listed here on purpose, see the header)
 
   --repo [HOST/]OWNER/REPO  pass it exactly when the rail needs it; it also keys the run state,
                      so `status` must be given the SAME value. BOTH verbs key the CANONICAL SLUG —
@@ -475,9 +477,16 @@ sig_name() { # <signal-number> -> its name when it is one this box meets daily
 
 # release_claim — drop the start claim IF it is still ours. Runs from the EXIT trap, so a refusal, a
 # failed launch or an interrupt cannot leave a claim behind to block the next start forever.
+# ⛔ THIS READ IS A BUILTIN TOO, and for the same reason as the claim's own read-back: `file_or_empty`
+# forks `tr`, so on a box whose forks are failing a RELEASE would answer empty and the claim would be left
+# behind — the residue this function exists to prevent, produced by the failure mode this whole file
+# models. (Measured, review round 4: with a `tr` failing only on this read, the claim leaked even though
+# the trap ran.) A failed read must not be able to keep a dead launcher's claim alive.
 release_claim() {
   if [ "${CLAIM_KEEP:-0}" = "1" ]; then return 0; fi
-  if [ -n "$CLAIM" ] && [ "$(file_or_empty "$CLAIM/pid")" = "$$" ]; then rm -rf "$CLAIM" 2>/dev/null; fi
+  local p=""
+  if [ -n "$CLAIM" ]; then IFS= read -r p 2>/dev/null < "$CLAIM/pid" || p=""; fi
+  if [ -n "$CLAIM" ] && [ "$p" = "$$" ]; then rm -rf "$CLAIM" 2>/dev/null; fi
   CLAIM=""
 }
 
@@ -658,7 +667,7 @@ start_rail() {
   # this also stops a recycled pid reading off-fence from blocking the PR forever) clears it.
   CLAIM="$dir/.starting"
   local tries=0 c_pid c_start c_probe c_rc c_stale c_created c_age c_unknown
-  local c_mtime c_fp g_fp steal steal_ok sn c_shown c_shown_src c_show_now re_created re_pid
+  local c_mtime c_fp g_fp steal steal_ok sn c_shown c_shown_src c_show_now re_created re_pid steal_name c_created_n back_pid
   while :; do
     if mkdir "$CLAIM" 2>/dev/null; then break; fi
     tries=$((tries + 1))
@@ -746,10 +755,16 @@ start_rail() {
     # derived from the same `created` the bound read, and the mtime fallback says it is the mtime instead
     # of standing in for the claim's age.
     c_shown="$c_age"; c_shown_src="from mtime"
-    if [ -n "$c_created" ]; then
+    # ⛔ VALIDATED BEFORE IT IS COMPARED. `created` is UNTRUSTED file content: `[ … -ge "$c_created" ]` on a
+    # corrupt value prints a bash diagnostic to stderr (`integer expression expected`) right above the line
+    # it belongs to. Every other comparison in this file goes through `numeric_or_empty` for the same
+    # reason; `younger_than` does too, so a non-numeric `created` is already a mtime judgement and the
+    # shown age must say so instead of half-parsing it.
+    c_created_n="$(numeric_or_empty "$c_created")"
+    if [ -n "$c_created_n" ]; then
       c_show_now=""; now_epoch c_show_now
-      if [ -n "$c_show_now" ] && [ "$c_show_now" -ge "$c_created" ]; then
-        c_shown=$((c_show_now - c_created)); c_shown_src="since created"
+      if [ -n "$c_show_now" ] && [ "$c_show_now" -ge "$c_created_n" ]; then
+        c_shown=$((c_show_now - c_created_n)); c_shown_src="since created"
       fi
     fi
     # ⛔ PRESENT TENSE, NOT A PAST-TENSE CLAIM. This line is printed BEFORE the rename is attempted, so on
@@ -777,14 +792,19 @@ start_rail() {
     # fail-OPEN two-rails shape it replaces.
     c_mtime="$(mtime_epoch "$CLAIM")"
     c_fp="$c_created|$c_pid|$c_start|$c_mtime"
-    # ⛔ RE-READ, THEN RENAME, WITH **NO FORK** BETWEEN THE TWO. Judging and stealing are two steps, and a
-    # fresh `mkdir` landing in between is the one way to steal a claim that is NOT abandoned — which
-    # costs the winner its claim directory while it is writing into it (measured: 2 of 80 racing pairs,
-    # 0 rails and `rc=3`/`rc=3`, because the other launcher's `created` write hit a moved directory and
-    # its read-back then refused). `read` is a SHELL BUILTIN, so the comparison below and the `mv` that
-    # follows it are adjacent builtins with no child process between them — the same reason `now_epoch`
-    # exists. On a mismatch this launcher does NOT steal: it re-enters the loop and judges again, so the
-    # start that actually took the claim keeps it.
+    # ⛔ RE-READ, THEN RENAME — AND BE PRECISE ABOUT WHAT IS FORK-FREE. The two READS and the COMPARISON
+    # are builtins (`read` is a shell builtin, so is `[`), so the window between deciding "this is still
+    # the claim I judged" and starting the rename is not stretched by a child process. The rename ITSELF
+    # is `mv`, i.e. one exec — it is the only child, and it cannot be a builtin (bash has no rename). So
+    # the residual window is exactly one `mv` exec, which is what the post-rename fingerprint verify
+    # below closes: it is the fail-closed backstop, not this comment.
+    # A fresh `mkdir` landing in the re-read window is also the one way to steal a claim that is NOT
+    # abandoned — which costs the winner its claim directory while it is writing into it (measured: 2 of
+    # 80 racing pairs, 0 rails and `rc=3`/`rc=3`, because the other launcher's `created` write hit a moved
+    # directory and its read-back then refused). On a mismatch this launcher does NOT steal: it re-enters
+    # the loop and judges again, so the start that actually took the claim keeps it.
+    # (`now_epoch` is the file's fork-free CLOCK; this is the same rule applied to the compare-then-rename
+    # sequence, and it is why these two reads are not `file_or_empty`.)
     re_created=""; re_pid=""
     IFS= read -r re_created 2>/dev/null < "$CLAIM/created" || re_created=""
     IFS= read -r re_pid 2>/dev/null < "$CLAIM/pid" || re_pid=""
@@ -799,13 +819,21 @@ start_rail() {
     if [ "$steal_ok" = "1" ]; then
       g_fp="$(file_or_empty "$steal/created")|$(file_or_empty "$steal/pid")|$(file_or_empty "$steal/start")|$(mtime_epoch "$steal")"
       if [ "$g_fp" != "$c_fp" ]; then
-        # ⛔ PUT IT BACK ONLY INTO A FREE PATH. `mv dir existing-dir` NESTS the moved node INSIDE it
-        # (POSIX), so restoring onto a path another start has already claimed would leave THAT launcher's
-        # fresh claim holding a stray subdirectory instead of the claim it created. When the path is
-        # occupied the node stays where the rename left it and is NAMED, so it can be moved back by hand;
-        # the refusal below — not a best-effort restore — is what protects the PR.
-        if [ -e "$CLAIM" ] || ! mv "$steal" "$CLAIM" 2>/dev/null; then
-          printf 'rail-run: ⚠ a claim this start renamed aside could NOT be put back and is at %s (judged %s, found %s) — it was not the claim that was judged\n' "$steal" "$c_fp" "$g_fp" >&2
+        # ⛔ PUT IT BACK ONLY INTO A FREE PATH, AND REPORT THE CASE WHERE IT NESTED ANYWAY. `mv dir
+        # existing-dir` NESTS the moved node INSIDE it (POSIX), which would leave another launcher's fresh
+        # claim holding a stray subdirectory instead of the claim it created — and the check above cannot
+        # preclude it, because the `mv` that follows it is an EXEC. Both outcomes are REPORTED with the
+        # path the node actually ended up at, so the case where it was buried inside a live claim is not
+        # silent. Neither outcome deletes anything: the refusal below is what protects the PR.
+        steal_name="${steal##*/}"
+        if [ -e "$CLAIM" ]; then
+          printf 'rail-run: ⚠ a claim this start renamed aside is at %s and was NOT put back (the path it came from is occupied; judged %s, found %s) — it was not the claim that was judged\n' "$steal" "$c_fp" "$g_fp" >&2
+        elif mv "$steal" "$CLAIM" 2>/dev/null; then
+          if [ -e "$CLAIM/$steal_name" ]; then
+            printf "rail-run: ⚠ a claim this start renamed aside was restored INSIDE another start's fresh claim, at %s (judged %s, found %s) — it was not the claim that was judged\n" "$CLAIM/$steal_name" "$c_fp" "$g_fp" >&2
+          fi
+        else
+          printf 'rail-run: ⚠ a claim this start renamed aside is at %s and could NOT be put back (judged %s, found %s) — it was not the claim that was judged\n' "$steal" "$c_fp" "$g_fp" >&2
         fi
         printf 'rail-run: ✗ a start for pr=%s raced another start while replacing an abandoned claim, and the claim it caught was NOT the abandoned one it judged (judged %s, found %s).\n' \
           "$pr" "$c_fp" "$g_fp" >&2
@@ -827,21 +855,32 @@ start_rail() {
   printf '%s\n' "$c_now" > "$CLAIM/created"
   printf '%s\n' "$$" > "$CLAIM/pid"
   printf '%s\n' "$(numeric_or_empty "$(pid_start_epoch "$$" 2>/dev/null || true)")" > "$CLAIM/start"
-  # ⛔ READ THE CLAIM BACK BEFORE LAUNCHING ON IT. Each write above can fail, and the failure that
-  # matters is the one the steal above makes reachable: a launcher that renamed a claim aside and then
-  # restored it moves the DIRECTORY under the new owner, so the new owner's `printf … > "$CLAIM/created"`
-  # lands on a path that does not exist for those microseconds. That launcher would then hold NO claim
-  # while believing it held one — a rail no guard covers, which is the same two-rails hazard this whole
-  # block exists to close. A claim is only held when its own pid can be read back out of it.
-  if [ "$(file_or_empty "$CLAIM/pid")" != "$$" ]; then
-    printf 'rail-run: ✗ a start for pr=%s could NOT record its claim at %s (created=%s) — the claim directory was taken away while it was being written.\n' \
-      "$pr" "$CLAIM" "$(file_or_empty "$CLAIM/created")" >&2
-    printf '  ⛔ refusing rather than launching a rail that NO claim guards: a second start could then launch a second rail on this PR.\n' >&2
+  # ⛔ THE EXIT TRAP GOES ON BEFORE THE CLAIM IS VERIFIED, not after. It removes the claim only when
+  # `$CLAIM/pid` names THIS process (`release_claim` checks), so installing it early is safe even when the
+  # claim turns out not to be ours — and it is what makes the doc's "released on every exit path" true for
+  # the read-back refusal below. Installed after that refusal, the refusal exited BEFORE any trap existed
+  # and left the claim on disk (measured, review round 4: a `tr` shim failing on that one read left
+  # `created pid start` behind).
+  trap release_claim EXIT
+  # ⛔ READ THE CLAIM BACK BEFORE LAUNCHING ON IT, WITH THE BUILTIN READ. Each write above can fail, and the
+  # failure that matters is the one the steal makes reachable: a launcher that renamed a claim aside and
+  # then restored it moves the DIRECTORY under the new owner, so the new owner's write lands on a path that
+  # does not exist for those microseconds. That launcher would then hold NO claim while believing it held
+  # one — a rail no guard covers, which is the two-rails hazard this whole block exists to close. A claim
+  # is only held when its own pid can be read back out of it.
+  # ⛔ `read` IS A BUILTIN ON PURPOSE: `file_or_empty` forks `tr`, and on the starved runner this PR models a
+  # failing `tr` answers EMPTY — indistinguishable from an empty file, which would report "your claim was
+  # taken away" about a claim that is sitting there. (Measured, review round 4: that exact message, while
+  # the claim dir held this launcher's own pid.) No fork, no ambiguity.
+  back_pid=""; IFS= read -r back_pid 2>/dev/null < "$CLAIM/pid" || back_pid=""
+  if [ "$back_pid" != "$$" ]; then
+    printf "rail-run: ✗ a start for pr=%s could NOT read its own pid back out of the claim at %s (read: %s) — the claim is not provably this launcher's.\n" \
+      "$pr" "$CLAIM" "${back_pid:-<nothing>}" >&2
+    printf '  ⛔ refusing rather than launching a rail that no claim of this launcher covers: a second start could then launch a second rail on this PR.\n' >&2
     printf '  do NOT delete the claim directory by hand — another start may own it now; poll it:  bash %s status %s%s\n' \
       "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
     exit 3
   fi
-  trap release_claim EXIT
 
   # ── AN EXISTING RUN IS JUDGED ON ITS INCARNATION, NEVER ON ITS DIRECTORY ──
   # A stale dir left by a run that ended (or by a reused pid) must not block a start — that is the

@@ -522,7 +522,7 @@ fi
 
 # ── CLOCK: the claim's `created` is written by the FORKLESS clock ─────────────────────────────────
 # ⛔ THIS ARM GRADES THE WRITE ITSELF, WHICH NO OTHER ARM DOES. Review round 3 measured the gap exactly:
-# reverting ONLY the two `created` writes back to `$(date +%s)` left the suite at 269/269, because the
+# reverting ONLY the two `created` writes back to `$(date +%s)` left the THEN-CURRENT suite green (269 of 269 rows, before the STEAL/CLOCK/TR-RELEASE rows below existed — the totals have grown since), because the
 # CONCURRENT/STARVED arm reddens on the FAIL-CLOSED half alone (the loser hits `younger_than` rc 2 and
 # refuses, which that row accepts). So `docs/ops/rail-run.md` could not honestly say the suite grades
 # the fork-free clock, and a later "simplify `now_epoch` away" edit would have been green everywhere.
@@ -582,6 +582,36 @@ else ok "PUBLISH: the failed launch released its claim (the EXIT trap ran)"; fi
 OUT="$(FAKE_RAIL_SLEEP=1 call start 159)"; RC="${OUT%%|*}"
 assert_rc 0 "$RC" "PUBLISH: and the next start is not blocked"
 PIDS+=("$(cat "$RAIL_RUN_DIR/fake-repo/pr-159/"*/pid 2>/dev/null | tr '\n' ' ' | awk '{print $1}')")
+
+# ── TR-RELEASE: the EXIT trap's own pid read is a BUILTIN, so a failing fork cannot leak the claim ──
+# ⛔ `release_claim` decided whether the claim was its own by reading `$CLAIM/pid` through
+# `file_or_empty` — a `tr` FORK. On the starvation this whole file models, that fork answers EMPTY, the
+# pid then does not compare equal to `$$`, and a refused launch LEAVES ITS CLAIM BEHIND: the residue the
+# trap exists to prevent, produced by the failure mode the trap is meant to survive. (Measured, review
+# round 4: with a `tr` failing on that read the claim survived the trap, and the suite stayed green — the
+# gap this arm closes.) The read is now the builtin `read`, so the release needs no child at all.
+# `file_or_empty` is the only caller that spells `tr -d '\r\n'`, and the second argument is that
+# FOUR-CHARACTER literal (tr interprets the escapes itself — it is not a CR/LF byte pair), which is why
+# the guard below compares against the literal spelling rather than against a printf expansion: an
+# earlier revision compared to `$(printf '\r')` (a single CR byte), never matched, and left this arm
+# passing while injecting NOTHING (measured, review round 4 — the arm could not fail).
+REAL_TR="$(command -v tr)"
+mkdir -p "$T/bin-badtr"
+cat > "$T/bin-badtr/tr" <<SHIM
+#!/usr/bin/env bash
+if [ "\${1:-}" = "-d" ] && [ "\${2:-}" = '\\r\\n' ]; then
+  printf 'tr: fork: Resource temporarily unavailable\\n' >&2; exit 1
+fi
+exec "$REAL_TR" "\$@"
+SHIM
+chmod +x "$T/bin-badtr/tr"
+OUT="$(PATH="$T/bin-badtr:$T/bin-badmv:$PATH" FAKE_RAIL_SLEEP=1 call start 183)"; RC="${OUT%%|*}"
+assert_rc 5 "$RC" "TR-RELEASE: a refused launch still exits 5 when every forked FILE read fails"
+if [ -d "$RAIL_RUN_DIR/fake-repo/pr-183/.starting" ]; then
+  bad "TR-RELEASE: the claim SURVIVED the EXIT trap because its pid read forked — a failed read must not keep a dead launcher's claim alive"
+else
+  ok "TR-RELEASE: the claim was released even with every forked file read failing (the release reads the pid with a builtin)"
+fi
 
 # ── C: refused — the rail's own words and its own exit status ────────────────
 OUT="$(FAKE_RAIL_REFUSAL='python shards 3 of 8 failed' FAKE_RAIL_RC=1 call start 102)"; RC="${OUT%%|*}"

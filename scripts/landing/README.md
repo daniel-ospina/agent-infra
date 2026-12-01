@@ -227,9 +227,10 @@ PR's state and merge timestamp) followed by two transcribed lines:
 
 The exit code is **rail-run's**, with two stated exceptions: `0` landed · `10` running · `20` refused ·
 `21` killed · `22` gone-without-verdict · `23` exited-zero · `24` no-run · `25` unknown ·
-`2` usage/environment · `3` a start was refused — READ rail-run's own line: it names the cause (a live
-claim, an existing run that may still be alive, or a claim whose age could not be read) and prints a
-`rm -rf` only for the last of those · `5` the launch did not start — rail-run's line names the step (no
+`2` usage/environment · `3` a start was refused — READ rail-run's own line: it names the cause and
+prints the exact `rm -rf` only where removing a claim by hand is the remedy (the causes are not listed
+here on purpose — rail-run gains a refusal whenever a review finds a real one, and a copy in this file
+goes stale while the tool's own line cannot) · `5` the launch did not start — rail-run's line names the step (no
 pid recorded, or `latest` could not be published), and when it leaves state behind it names the exact
 removal to perform · `78` rail-run's identity library is missing (it refuses to guess liveness).
 

@@ -86,19 +86,26 @@ RENAME of the claim directory that was judged** (`mv` to a per-launcher name), n
 shared path: at most one racer can win a rename, and the node it then deletes is the node it moved.
 Deleting the path instead removed whatever was there when the command ran — including a claim another
 start had just created — and re-`mkdir`ing it afterwards left two live claims and two rails on one PR
-(measured on this script: 18 of 40 iterations). **Before renaming, the claim is re-read with shell builtins
-(`read`, no child process between the comparison and the `mv`)**: if it is no longer the node that was
-judged, this launcher re-enters its loop instead of stealing it, so a start that took the claim while
+(measured on this script: 18 of 40 iterations). **Before renaming, the claim is re-read with shell
+builtins (`read` for the two files, `[` for the comparison)** — so the window between "this is still the
+claim I judged" and the start of the rename is not stretched by a child process. The rename itself is
+`mv`, i.e. one exec, and that is the residual window; the fingerprint verify below is what closes it. If
+the re-read shows the node is no longer the one that was judged, this launcher re-enters its loop instead
+of stealing it, so a start that took the claim while
 another was still deciding keeps it. The moved node is then **verified against the fields the decision
 read** (`created`, `pid`, `start`, mtime); a claim that does not match was created after the
-decision, is put back **into a free path** (when that path is occupied it is left where the rename put
-it and named in the warning, because `mv` onto an existing directory would bury it inside another
-launcher's claim), and that launcher refuses rather than deleting it. That residual path costs
+decision, is put back **into a free path** — and because that restore is itself an exec, the outcome is
+REPORTED with the path the node actually ended up at: left where the rename put it when the path is
+occupied, or, if a fresh claim landed inside the restore's own window, named where it was buried in that
+claim. It is never deleted, and that launcher refuses. That residual path costs
 **liveness, not safety**: both launchers may refuse (`rc=3`/`rc=3`, no rail) and the restored claim stays
 pid-less until `RAIL_RUN_CLAIM_MAX` expires, whereas the `rm -rf` it replaces launched TWO rails. After
-taking the claim the
-launcher **reads its own pid back out of it** and refuses if it is not there, so a launcher can never
-launch a rail that no claim covers.
+taking the claim the launcher **reads its own pid back out of it with `read`** (a forked read cannot tell
+an empty answer from a failed one) and refuses if it is not there, so a launcher can never launch a rail
+that no claim covers. The `EXIT` trap is installed BEFORE that read-back, so this refusal releases the
+claim like every other exit path — and `release_claim` reads the pid it compares with `read` too, so a
+failing fork cannot turn a RELEASE into a leaked claim (a read that failed is not a verdict, including
+the one that decides the claim is no longer worth keeping).
 
 ## States (each one derived, never guessed)
 
@@ -113,9 +120,11 @@ launch a rail that no claim covers.
 | `unknown` | 25 | an evidence read abstained: `ps` unreadable, no recorded incarnation, an unusable recorded start, a corrupt status file, an **unreadable or unverified** PR state, a non-zero exit with no `admin-merge: ✗` line, or a `✗` line that is not a **recognised head verdict** (an ERROR / a no-verdict run — the rail's own words are always printed) |
 | `no-run` | 24 | nothing was ever started for this PR |
 
-Other codes: `2` usage, `3` a start was refused — READ rail-run's own line: it names the cause (a
-live claim, an existing run that may still be alive, or a claim whose age could not be read) and prints
-a `rm -rf` only for the last of those. `5` the launch did not start — rail-run's line names the step
+Other codes: `2` usage — or an environment error, named in its line. `3` a start was refused — READ the
+line it printed: it names the cause, and prints the exact `rm -rf` only where removing a claim by hand
+IS the remedy. The causes are deliberately not listed here: `rail-run.sh` gains a refusal whenever a
+review finds a real one (its earlier list in this very sentence was accurate until review round 3 added
+two), so a list in documentation goes stale while the tool's own line cannot. `5` the launch did not start — rail-run's line names the step
 (no pid recorded, or `latest` could not be published), and when it leaves state behind it names the
 exact removal to perform. `78` the identity library is missing.
 
@@ -242,8 +251,8 @@ bash scripts/rail-run.test.sh      # no network, no real gh, no real rail
 bash scripts/landing/rail-bg.test.sh   # the CLI over it: delegation + no second verdict rule (#2905)
 ```
 
-**273 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
-number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 267, because the
+**275 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
+number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 269, because the
 `CONCURRENT/STARVED` and `CLOCK` arms **skip themselves** there — the fork-free clock they grade
 (`printf '%(…)T`) does not exist in that shell (the fallback there *is* `date`, so the defect `CLOCK`
 grades is not one a bash-3.2 run can reproduce) — and a skip records neither a pass nor a failure. Note
@@ -267,10 +276,19 @@ re-reads it with builtins before the rename) — never more than once in any of 
 exactly one winner in every measured iteration — and the
 claim's `created` epoch survives a failing `date +%s` (the fork-free clock is graded, not just used).
 Every arm names the guard it discriminates, and each arm was mutation-checked while it was written — with
-ONE stated exception: the abandoned-claim race (`STEAL`) is a **composite invariant**, and the two guards
-it covers (`rename`-instead-of-`rm`, and the self-pid read-back) each hold it on their own, so removing
-either one alone leaves it green (measured with both removed: 3, 4 and 5 of 8 racing pairs ran two rails
-across three runs, `rc=0`/`rc=0` — a race window is a sample, not a constant).
+ONE stated exception: the abandoned-claim race (`STEAL`) is a **composite invariant** over the FOUR
+mechanisms the clear path now has, and it discriminates **none of them individually** (measured, each one
+removed alone from a copy: the builtin re-read, the post-rename fingerprint verify, the self-pid read-back,
+and `rename`-instead-of-`rm` → each one alone leaves the suite GREEN, at 275 of 275 rows when this was
+measured; the row total grows with every arm added, so read the mechanism list and not the number). What it does red is the shape that is
+actually unsafe — `rm -rf` on the shared path AND no pid read-back, i.e. the pre-fix behaviour: 17–18 of
+40 racing pairs ran two rails, `rc=0`/`rc=0` (a race window is a sample, not a constant). That is why the
+four are kept as separate mechanisms: they close different windows, and this arm can only see the
+combination that loses the invariant.
 `CLOCK` does individually discriminate its guard: reverting only the `created` write to `$(date +%s)` reds
-it (`created=''`). The two guards are kept as separate mechanisms because they close different windows,
-not because one arm can tell them apart.
+it (`created=''`).
+**One further gap, stated rather than hidden:** the claim's own pid read-back, and the `EXIT`-trap ordering
+that releases the claim when that read-back refuses, are graded by NO arm — they are asserted by reading two
+adjacent lines (`trap release_claim EXIT` must stay ABOVE the read-back) and by mutation on a copy, not by a
+row. The `TR-RELEASE` arm pins the other half: `release_claim`'s own pid read is a builtin, so a failing
+fork cannot turn a RELEASE into a leaked claim (reverting it to `file_or_empty` reds that arm).
