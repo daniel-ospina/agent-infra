@@ -1018,14 +1018,16 @@ review_state() {  # $1 = the review's output file; prints none|pending|clean|iss
     # REVIEW_ATTEMPT_WINDOW_S (21600 s = 6 h) including AFTER the checks went green. Same defect the
     # round-2 note above fixed for 4/75, in the same direction: a review that was never bought must not
     # be charged as one.
-    # ⛔ AND 14 IS THE SAME CASE ONE LAYER IN (P3, fresh review of PR #4257 at `b454f9f1c2a8`). 14 is the
-    # `carry-patch` MARKER refusal — the re-record landed in the record store but the marker check (c)
-    # reads back was absent or unsigned. `review-pr.sh` prints "NOTHING was reviewed and nothing more
-    # should be bought" on both of its arms, and it emitted them on 9 until this fix: 9 is also where a
-    # recorder that RAN AND FAILED after a paid review arrives, so the refusal was charged the budget it
-    # says it did not spend. The producer now separates them (its header states the split), and this arm
-    # MUST stay in step with it — a new "nothing was bought" code that is not listed here inherits
-    # `retry` and re-creates the defect silently.
+    # ⛔ AND 14 IS THE SAME CASE ONE LAYER IN (P3, fresh review of PR #4257 at `b454f9f1c2a8`). 14 is a
+    # CARRY MARKER refusal — on `carry-patch` the re-record landed in the record store but the marker
+    # check (c) reads back was absent or unsigned; on `carry` the marker at the RECORDED head is
+    # missing/unreadable; on either arm a signed marker (or the recorder's own answer) that names no
+    # readable artifact digest is the same class. `review-pr.sh` prints "NOTHING was reviewed and
+    # nothing more should be bought" on every one of those arms, and it emitted them on 9 until this
+    # fix: 9 is also where a recorder that RAN AND FAILED after a paid review arrives, so the refusal
+    # was charged the budget it says it did not spend. The producer now separates them (its header
+    # states the split), and this arm MUST stay in step with it — a new "nothing was bought" code that
+    # is not listed here inherits `retry` and re-creates the defect silently.
     # ⛔ 81 AND 83 JOIN THEM, AND THE SUITE'S GUARD IS WHAT FOUND THEM (P3, fresh review of PR #4257 at
     # `8dd1a42cca7d`). Both are SPAWN-POINT refusals that exit before the reviewer starts, and
     # `review-pr.sh` documents both as having consumed NOTHING: 81 is the memory gate
