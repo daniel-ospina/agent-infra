@@ -381,5 +381,52 @@ with _ctx.redirect_stdout(_buf):
 ck("checks-base: UNMEASURED" in _buf.getvalue(),
    "report(): a result dict WITHOUT `checks_base` prints UNMEASURED, never KeyError", _buf.getvalue()[-200:])
 
+# ⛔ THE MEASURED BRANCH — ⛔ THIS IS THE LINE THE PR EXISTS TO SHIP (P1, fresh review of #4274).
+# Every assertion above tests `partition_reds_by_base`'s RETURN VALUE. None of them executed the
+# one sentence the change adds to an operator's screen, so DELETING the whole `else:` print left the
+# suite at 47/47 green — the deliverable was never executed by its own test. This block drives
+# `report()` with a MEASURED partition and pins the printed sentence: the tip, BOTH field names, and
+# each name inside the bucket the helper put it in (so a mutant that swaps the two lists reddens).
+_res2 = dict(_res)
+_res2["checks_base"] = (["bash-suites (4)"], ["pipeline-compliance"], True)
+_res2["checks_base_tip"] = "2026-11-30T20:13:39Z"
+_buf = _io.StringIO()
+with _ctx.redirect_stdout(_buf):
+    m.report(_res2)
+_out = _buf.getvalue()
+ck("checks-base: base-tip-committed=2026-11-30T20:13:39Z" in _out
+   and "started-before-base-move=['bash-suites (4)']" in _out
+   and "started-after-or-unknown=['pipeline-compliance']" in _out,
+   "report(): a MEASURED partition prints the tip and BOTH buckets, each in the helper's own list",
+   _out[-400:])
+ck("UNMEASURED" not in _out,
+   "report(): a MEASURED partition never also prints the UNMEASURED refusal", _out[-400:])
+# ⛔ THE FALSE CLAIM IS PINNED AS ABSENT. "a red … can only be re-tested by a re-run" was wrong: a
+# re-run replays the SAME merge commit (same `GITHUB_SHA`), so it re-measures the base that already
+# moved and an inherited red survives it. The line must state that mechanism, not the old advice.
+ck("can only be re-tested by a re-run" not in _out,
+   "report(): the line does NOT claim a re-run re-tests the stale base (it cannot — same merge commit)",
+   _out[-400:])
+ck("a re-run replays THIS SAME merge commit" in _out,
+   "report(): the line states the true mechanism — a re-run replays the same merge commit",
+   _out[-400:])
+
+# ⛔ FAIL-CLOSED AT THE PRINT BOUNDARY — the worst direction is excusing a real failure, so an
+# UNMEASURED read must print the REFUSAL and never an empty partition (which reads as "none of my
+# reds predate the move"). `checks_base_tip` is deliberately a REAL timestamp here: the branch must
+# be chosen on `measured`, not on the tip being non-empty — that is the mutant this reddens.
+_res3 = dict(_res)
+_res3["checks_base"] = ([], [], False)
+_res3["checks_base_tip"] = "2026-11-30T20:13:39Z"
+_buf = _io.StringIO()
+with _ctx.redirect_stdout(_buf):
+    m.report(_res3)
+_out = _buf.getvalue()
+ck("UNMEASURED" in _out
+   and "base-tip-committed=" not in _out
+   and "started-before-base-move=" not in _out,
+   "report(): an UNMEASURED read refuses — never an empty partition, even with a readable tip",
+   _out[-400:])
+
 print(f"── landability.test.sh: {ok} assertions passed ──")
 PY

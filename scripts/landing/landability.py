@@ -345,10 +345,21 @@ def partition_reds_by_base(red_runs, base_committed_at):
 
     WHY THIS IS NOT A VERDICT. A `pull_request` run executes against `refs/pull/N/merge` — the head
     merged into the base AS IT WAS when the run started — and the check-runs stay attached to the
-    head sha. So a red produced before the base advanced measured a base that no longer exists, and
-    a re-run is what re-tests it. That is a useful fact to REPORT. It is NOT a reason to change the
-    verdict, and this function exists in the shape it does because a first attempt DID change it and
-    was wrong in the one direction that matters:
+    head sha. So a red produced before the base advanced measured a base that no longer exists.
+
+    ⛔ A RE-RUN DOES NOT RE-MEASURE IT (measured 2026-11-30, and the earlier version of this
+    paragraph — and the printed line — said the opposite). `gh run rerun` replays the ORIGINAL
+    event: per GitHub's own documentation it "will also use the same `GITHUB_SHA` (commit SHA) and
+    `GITHUB_REF` (git ref) of the original event that triggered the workflow run". For a
+    `pull_request` run `GITHUB_SHA` is the merge commit `refs/pull/N/merge` pointed at when the run
+    was CREATED, so a re-run executes that SAME stale base again and an inherited red survives it
+    (only flake clears). Re-measuring against the base as it is NOW needs a NEW run — a new
+    `pull_request` event (an update-branch / new merge-queue attempt), not a replay of the old one.
+    See `scripts/landing/README.md` §3 "What re-running actually re-evaluates".
+
+    That is a useful fact to REPORT. It is NOT a reason to change the verdict, and this function
+    exists in the shape it does because a first attempt DID change it and was wrong in the one
+    direction that matters:
 
       MEASURED 2026-11-30, PR #4261 at head `9c0f2c1e4`: its `pipeline-compliance` red started
       `03:26:15Z`, before `main`'s tip (`20:13:39Z`) — so "every red predates the move" was TRUE,
@@ -358,37 +369,40 @@ def partition_reds_by_base(red_runs, base_committed_at):
       exactly inverted for the live blocker. Recency of the failing attempt is NOT attribution:
       "started before the base moved" is a NECESSARY condition for staleness, never a SUFFICIENT one.
 
-    So this only ever REPORTS. The caller prints WHICH REDS STARTED BEFORE THE BASE MOVED versus which
-    did not — deliberately not the word "superseded", which would assert a cause the timestamps cannot
-    establish — and leaves the verdict alone. The operator gets the partition and decides, and no
-    sentence tells them to skip a fix that is genuinely owed.
+    So this only ever REPORTS, and it reports the TIMESTAMP FACT and nothing else. The caller prints
+    WHICH REDS STARTED BEFORE THE BASE MOVED versus which did not — never the word "superseded",
+    which would assert a CAUSE the timestamps cannot establish (the earlier version of this
+    docstring kept that word in the contract it documented while the print site forbade it; the
+    vocabulary is now the printed one throughout) — and leaves the verdict alone. The operator gets
+    the partition and decides, and no sentence tells them to skip a fix that is genuinely owed.
 
-    Returns `(superseded, not_superseded, measured)`:
+    Returns `(started_before, started_after_or_unknown, measured)`:
 
-      superseded      names whose only red-influencing start time is a readable timestamp STRICTLY
-                      before the base tip's commit time
-      not_superseded  every other red name — including any whose start time is missing, null or
-                      unparseable, because supersession is never CLAIMED without a measurement
-      measured        True only when the base tip time was readable, i.e. the partition means
-                      anything at all
+      started_before              names whose newest ATTEMPT has a readable `started_at` STRICTLY
+                                  before the base tip's commit time
+      started_after_or_unknown    every other red name — including any whose start time is missing,
+                                  null or unparseable, because a red is never placed in the first
+                                  list without a measurement
+      measured                    True only when the base tip time was readable, i.e. the partition
+                                  means anything at all
 
     CONSERVATIVE BY CONSTRUCTION: an unreadable base time answers `([], [], False)` rather than
-    putting every red in `superseded`.
+    putting every red in the first list.
     """
     base_at = parse_gh_ts(base_committed_at)
     if base_at is None:
         return [], [], False
-    superseded, not_superseded = [], []
+    started_before, started_after_or_unknown = [], []
     for r in red_runs:
         name = run_name(r)
         started = parse_gh_ts(r.get("started_at"))
         if started is not None and started < base_at:
-            superseded.append(name)
+            started_before.append(name)
         else:
             # A null/unparseable start (a queued attempt has no `started_at`) is NOT evidence of
-            # staleness — it is the absence of evidence, and it lands on the not-superseded side.
-            not_superseded.append(name)
-    return sorted(superseded), sorted(not_superseded), True
+            # staleness — it is the absence of evidence, and it lands on the second side.
+            started_after_or_unknown.append(name)
+    return sorted(started_before), sorted(started_after_or_unknown), True
 
 
 def base_tip_committed_at(repo, base, repo_dir):
@@ -685,29 +699,32 @@ def report(res):
             f"not-tested(newest)={len(res['not_tested'])}"
         )
         # Only printed when the question was ASKED (there is a red) — so its absence never reads as
-        # "the checks measured the current base". ⛔ NO REMEDY IS ADVISED HERE: which reds a re-run
-        # could clear is a fact, whether a re-run is the FIX is not (see the function's docstring).
+        # "the checks measured the current base". ⛔ NO REMEDY IS ADVISED HERE, and no re-run is
+        # named as one: a re-run replays the SAME merge commit (`GITHUB_SHA`), so it re-measures the
+        # stale base and cannot clear an inherited red — only flake clears. See the function docstring.
         if res.get("failed"):
             sup, live, measured = res.get("checks_base") or ([], [], False)
             if not measured:
                 print(
                     "checks-base: UNMEASURED (the base branch tip could not be read) — no red is "
-                    "claimed to be superseded"
+                    "claimed to predate the base move"
                 )
             else:
                 # ⛔ THE FIELD NAMES ARE THE LITERAL FACT — which attempts started before the base
                 # tip moved — and deliberately not "superseded", which asserts a CAUSE the timestamps
-                # cannot establish. `pipeline-compliance` lands in the first list for #4261 and no
-                # re-run can clear it; the partition says where the timestamps fall, nothing more.
+                # cannot establish. `pipeline-compliance` lands in the first list for #4261 and nothing
+                # any run does mints a record; the partition says where the timestamps fall.
                 print(
                     # `measured` is True only when the tip parsed, so `checks_base_tip` is a real
                     # timestamp here — there is no 'UNREADABLE' fallback to print (an earlier version
                     # had one, and it was dead code no assertion could reach).
                     f"checks-base: base-tip-committed={res.get('checks_base_tip')} "
                     f"started-before-base-move={sup} started-after-or-unknown={live} "
-                    "(a red whose attempt started before the base tip moved can only be re-tested "
-                    "by a re-run — this is a fact about WHEN it ran, never a claim that a re-run is "
-                    "the remedy, and never an attribution of why it failed)"
+                    "(a red that started before the base tip moved was measured against a base "
+                    "that has since moved — but a re-run replays THIS SAME merge commit, so it "
+                    "re-measures the old base and an inherited red survives it: this is a fact "
+                    "about WHEN it ran, never an attribution of why it failed, and never advice "
+                    "to skip a fix that is owed)"
                 )
         if res["base_repointed"]:
             print("base: the record's merge base is not this PR's merge base (repointed or rewritten)")
