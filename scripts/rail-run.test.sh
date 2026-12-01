@@ -359,6 +359,84 @@ for p in "$(cat "$RD301/pid" 2>/dev/null || true)" "$(cat "$RD301/railpid" 2>/de
   [ -n "$p" ] && kill -0 "$p" 2>/dev/null && PIDS+=("$p")
 done
 
+# ── B3: the CONCURRENT claim under a STARVED RUNNER'S READ FAILURES ─────────────────────────────────
+# The arm above races two starts on a healthy box. CI shard (6) was red on it anyway, and the only
+# witness said the launchers used DIFFERENT run ids and one of them lost its `latest` publish
+# (`mv: cannot stat …/.latest.tmp`) — so BOTH held the claim. Mechanism, measured 2026-12-01 on
+# `origin/main`'s rail-run.sh: bash RETRIES a fork that fails, so on a starved runner `date +%s` is a
+# SLOW, sometimes failing read — and the claim's `created` epoch was written through it, which stretched
+# the pid-less window to the length of that fork. The racing launcher's OWN age read failed at the same
+# moment (`stat`), and an unreadable age was answered "not young" = STALE = permission to delete a LIVE
+# claim. Both launchers then ran a rail: two merge attempts on one head.
+# ⛔ THESE SHIMS ARE THE RUNNER, NOT A WEAKENED ASSERTION. Nothing about the property changes: exactly
+# one start may win, exactly one rail may run. `date` fails ONLY for `+%s` (the epoch read the guard uses)
+# and delegates every other form, because the run id needs `date -u` and that is not the read under test;
+# `stat` fails entirely, which is the second read a fork-starved shell loses at the same moment.
+# ⛔ MEASURED, BOTH WAYS: `origin/main`'s rail-run.sh is defeated 6/6 under these shims (two run dirs,
+# two rail invocations, `rc=0`/`rc=0`); this tree is 0/6. The unshimmed arm above stays as the control
+# that the property holds on a healthy box too.
+if [ "$(printf '%(%s)T' -1 2>/dev/null)" != "" ] && printf '%(%s)T' -1 2>/dev/null | grep -q '^[0-9]'; then
+  mkdir -p "$T/bin-starved"
+  REAL_DATE="$(command -v date)"
+  cat > "$T/bin-starved/date" <<SHIM
+#!/usr/bin/env bash
+for a in "\$@"; do case "\$a" in +%s) printf 'date: fork: Resource temporarily unavailable\\n' >&2; exit 1 ;; esac; done
+exec "$REAL_DATE" "\$@"
+SHIM
+  cat > "$T/bin-starved/stat" <<SHIM
+#!/usr/bin/env bash
+printf 'stat: fork: Resource temporarily unavailable\\n' >&2; exit 1
+SHIM
+  chmod +x "$T/bin-starved/date" "$T/bin-starved/stat"
+  rm -f "$T/race-go" "$T/race-done"
+  ( while [ ! -f "$T/race-go" ]; do sleep 0.01; done
+    PATH="$T/bin-starved:$PATH" FAKE_RAIL_HOLD="$T/race-done" RAIL_RUN_RAIL="$T/bin/rail" "$BASH_BIN" "$RR" start 302 > "$T/s1.out" 2>&1; echo $? > "$T/s1.rc" ) &
+  ( while [ ! -f "$T/race-go" ]; do sleep 0.01; done
+    PATH="$T/bin-starved:$PATH" FAKE_RAIL_HOLD="$T/race-done" RAIL_RUN_RAIL="$T/bin/rail" "$BASH_BIN" "$RR" start 302 > "$T/s2.out" 2>&1; echo $? > "$T/s2.rc" ) &
+  sleep 0.2
+  : > "$T/race-go"
+  wait
+  : > "$T/race-done"
+  RDS="$RAIL_RUN_DIR/fake-repo/pr-302"
+  i=0; S_EXPIRED=1
+  while [ "$i" -lt 1200 ]; do
+    pending=0
+    for d in "$RDS"/*/; do [ -d "$d" ] || continue; [ -f "$d/rc" ] || pending=1; done
+    if [ "$pending" = 0 ]; then S_EXPIRED=0; break; fi
+    sleep 0.05; i=$((i + 1))
+  done
+  S_C="$(rail_invocations 302)"; S1="$(cat "$T/s1.rc" 2>/dev/null || echo x)"; S2="$(cat "$T/s2.rc" 2>/dev/null || echo x)"
+  if [ "$S_EXPIRED" = 1 ]; then
+    bad "CONCURRENT/STARVED: no verdict after ${i}×0.05 s — the invocation count is UNKNOWN"
+  elif [ "$S_C" = 1 ]; then ok "CONCURRENT/STARVED: a FAILING clock+stat read does not defeat the claim (exactly ONCE)"
+  else bad "CONCURRENT/STARVED: claim DEFEATED under a failing clock+stat read (want rc=1, got rc=$S_C)"; fi
+  if { [ "$S1" = 0 ] && [ "$S2" = 3 ]; } || { [ "$S1" = 3 ] && [ "$S2" = 0 ]; }; then
+    ok "CONCURRENT/STARVED: exactly one start won (rc=0) and the other refused (rc=3)"
+  else bad "CONCURRENT/STARVED: want one rc=0 and one rc=3, got rc=$S1 and rc=$S2"; fi
+  # ⛔ AND NO PUBLISH WAS LOST. The pre-fix defect ALSO silently dropped one launcher's `latest` publish
+  # through the SHARED `.latest.tmp` (CI: `mv: cannot stat …/.latest.tmp`), which hides that run from
+  # `status` and from the duplicate guard. A publish that failed is never a run that never started.
+  LOST=0
+  for f in s1 s2; do
+    if grep -qE 'cannot stat|\bcould not publish|publish FAILED' "$T/$f.out" 2>/dev/null; then LOST=1; fi
+  done
+  if [ "$LOST" = 0 ]; then ok 'CONCURRENT/STARVED: neither launcher lost its `latest` publish'
+  else bad 'CONCURRENT/STARVED: a launcher LOST its `latest` publish (see s1.out/s2.out)'; fi
+  LATEST_VAL="$(cat "$RDS/latest" 2>/dev/null || true)"
+  if [ -n "$LATEST_VAL" ] && [ -d "$RDS/$LATEST_VAL" ]; then
+    ok "CONCURRENT/STARVED: \`latest\` names an existing run dir"
+  else bad "CONCURRENT/STARVED: \`latest\` does not name an existing run dir (got '$LATEST_VAL')"; fi
+  if [ "$S_C" != 1 ] || [ "$LOST" = 1 ] || [ "$S1" = x ] || [ "$S2" = x ]; then
+    for f in s1 s2; do
+      printf '     │   %s.out (rc=%s):\n' "$f" "$(cat "$T/$f.rc" 2>/dev/null || echo x)"
+      sed -n '1,20p' "$T/$f.out" 2>/dev/null | sed 's/^/     │     /'
+    done
+  fi
+else
+  printf '  ⏭️  CONCURRENT/STARVED: SKIPPED — this shell has no `printf %%(…)T` builtin (bash 3.2/macOS),\n'
+  printf '      so the fork-free clock this arm grades is not the one in force here. NOT a pass.\n'
+fi
+
 # ── C: refused — the rail's own words and its own exit status ────────────────
 OUT="$(FAKE_RAIL_REFUSAL='python shards 3 of 8 failed' FAKE_RAIL_RC=1 call start 102)"; RC="${OUT%%|*}"
 assert_rc 0 "$RC" "REFUSED: start exits 0 (the launch started; the verdict comes from status)"
@@ -714,20 +792,49 @@ OUT="$(PATH="$T/bin-nostat:$PATH" FAKE_RAIL_SLEEP=6 call start 174)"; RC="${OUT%
 assert_rc 0 "$RC" "AGE2: a no-incarnation record with no readable age does NOT block for ever"
 PIDS+=("$(cat "$RAIL_RUN_DIR/fake-repo/pr-174/"*/pid 2>/dev/null | tr '\n' ' ' | awk '{print $1}')")
 
-# ── AE3: the CLAIM path is bounded by the SAME helper, never an inline copy of it ─────────────
-# A claim whose launcher died between `mkdir` and its `pid` write, carrying no `created`, is the one
-# state that can refuse every later start with NOTHING in band to clear it: the claim reads as "just
-# begun" for ever and each `start` exits 3 — #8175 exactly (a stale flag a human had to hand-edit
-# away). `younger_than` treats an UNREADABLE age as NOT young, so the bound still fires.
+# ── AE3: the CLAIM path answers the helper's THREE outcomes, and an UNREADABLE age REFUSES ────
+# ⛔ INVERTED DELIBERATELY (agent-infra#4300), and the direction is the point. This arm used to demand
+# that a pid-less claim with NO readable age be CLEARED, to keep #8175's "a stale flag blocks for ever"
+# from coming back. That is the fail-OPEN direction of an admission guard: the losing launcher on CI
+# shard (6) read a LIVE winner's claim whose `created` it could not see (the winner was mid-write) and
+# whose mtime it could not read (its `stat` was failing the way a starved runner's forks do), called the
+# unreadable age "stale", DELETED the live claim, and both launchers ran a rail — two merge attempts on
+# one head. Reproduced 6/6 in the CONCURRENT arm below with `date +%s`/`stat` failing. So: an age that
+# cannot be READ is not evidence of abandonment, it is an abstention, and an abstention blocks.
+# #8175 is still closed — the bound fires on everything it can POSITIVELY measure, which is the row after
+# this one (a `created` epoch old enough), and the refusal prints the exact in-band remedy (#8175's real
+# cost was a stale flag with NO remedy).
 mkdir -p "$RAIL_RUN_DIR/fake-repo/pr-176/.starting"
-OUT="$(PATH="$T/bin-nostat:$PATH" FAKE_RAIL_SLEEP=6 call start 176)"; RC="${OUT%%|*}"
-assert_rc 0 "$RC" "AGE3: a pid-less claim with NO readable age does not block the PR for ever"
-PIDS+=("$(cat "$RAIL_RUN_DIR/fake-repo/pr-176/"*/pid 2>/dev/null | tr '\n' ' ' | awk '{print $1}')")
+OUT="$(PATH="$T/bin-nostat:$PATH" FAKE_RAIL_SLEEP=6 call start 176)"; RC="${OUT%%|*}"; TXT="${OUT#*|}"
+assert_rc 3 "$RC" "AGE3: a pid-less claim whose age CANNOT be read REFUSES (fail-closed, not fail-open)"
+assert_contains "$TXT" "CANNOT TELL" "AGE3: says the claim's state could not be determined"
+assert_contains "$TXT" "rm -rf $RAIL_RUN_DIR/fake-repo/pr-176/.starting" "AGE3: prints the in-band remedy (#8175's real cost was having none)"
+assert_contains "$TXT" "two rails on one PR" "AGE3: names why it refuses rather than clearing"
+# …and the discriminating half: the #8175 bound still fires on an age it CAN measure, so the refusal
+# above did not simply delete the bound. ⛔ A FRESH PR KEY ON PURPOSE: reusing pr-176 here made this row
+# grade the LEFTOVER STATE instead of the bound — under the pre-fix script the row above fail-opens and
+# leaves a live run for pr-176, so this one then refused on the live-run guard and reported a bound
+# failure that had not happened (measured in the mutation run: old script + a fresh state root clears
+# this claim with rc=0, i.e. the row is only meaningful on its own key).
+mkdir -p "$RAIL_RUN_DIR/fake-repo/pr-175/.starting"
+printf '%s\n' "$(( $(date +%s) - 600 ))" > "$RAIL_RUN_DIR/fake-repo/pr-175/.starting/created"
+OUT="$(PATH="$T/bin-nostat:$PATH" FAKE_RAIL_SLEEP=6 call start 175)"; RC="${OUT%%|*}"
+assert_rc 0 "$RC" "AGE3: a claim POSITIVELY older than the bound is still CLEARED — #8175 stays closed"
+PIDS+=("$(cat "$RAIL_RUN_DIR/fake-repo/pr-175/"*/pid 2>/dev/null | tr '\n' ' ' | awk '{print $1}')")
 # …and the discriminating half: a claim that IS young still REFUSES, which is the window the claim
 # exists to close. Without this arm the bound could be deleted and the suite would still be green.
 mkdir -p "$RAIL_RUN_DIR/fake-repo/pr-177/.starting"
 printf '%s\n' "$(date +%s)" > "$RAIL_RUN_DIR/fake-repo/pr-177/.starting/created"
 OUT="$(call start 177)"; assert_rc 3 "${OUT%%|*}" "AGE3: a YOUNG pid-less claim still refuses a second start"
+# ⛔ …and a `created` in the FUTURE is NOT a measurement of age either. It used to read as STALE and
+# CLEAR the claim, so one NTP step-back between the winner's `created` write and the loser's read was
+# enough to delete a LIVE claim — the same fail-open shape as the unreadable-mtime path, one clock step
+# away instead of one failed fork. Own PR key, so the row grades the rule and not leftover state.
+mkdir -p "$RAIL_RUN_DIR/fake-repo/pr-165/.starting"
+printf '%s\n' "$(( $(date +%s) + 600 ))" > "$RAIL_RUN_DIR/fake-repo/pr-165/.starting/created"
+OUT="$(PATH="$T/bin-nostat:$PATH" call start 165)"; RC="${OUT%%|*}"
+assert_rc 3 "$RC" "AGE3: a FUTURE created stamp is not a measurement of age — it REFUSES, never clears"
+assert_contains "${OUT#*|}" "CANNOT TELL" "AGE3: and says so instead of guessing"
 
 # ── AF: the recorded HOST comes from the SAME value as the recorded slug ──────────────────────
 # `--repo [HOST/]OWNER/REPO` supplies a host and `normalize_slug` keeps only the last two components.
@@ -830,8 +937,11 @@ OUT="$(GH_MODE=open wait_state refused 170)"; assert_rc 20 "${OUT%%|*}" "STEM: '
 
 # ── AF3: a knob that cannot be read must not DISARM the bound it feeds ─────────────────
 # Both bounds are compared with `[ -le ]`, which ERRORS on a non-numeric operand — and an erroring
-# test is false, so `younger_than` answers "not young", the claim is judged stale, and a SECOND rail
-# starts on the same PR. Refused at load, naming the knob, and no rail is spawned.
+# test lands on `younger_than`'s NOT-MEASURABLE outcome (`rc 2`), which the RECORD path does not block
+# on, so an invalid `RAIL_RUN_RECORD_MAX` would fail open and a SECOND rail could start on the same PR.
+# (The claim path refuses on rc 2 since the three-outcome change, so it is no longer the disarmed half —
+# the load-time guard is still required because the guard must not be safe only by which caller happens
+# to be strict.) Refused at load, naming the knob, and no rail is spawned.
 n_before="$(rail_invocations 171)"
 OUT="$(RAIL_RUN_CLAIM_MAX=abc call start 171)"; RC="${OUT%%|*}"; TXT="${OUT#*|}"
 assert_rc 2 "$RC" "KNOB: an unreadable RAIL_RUN_CLAIM_MAX is refused (it used to disable the one-rail guard)"

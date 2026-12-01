@@ -138,11 +138,14 @@ file_or_empty() { [ -f "$1" ] && tr -d '\r\n' < "$1" 2>/dev/null || true; }
 numeric_or_empty() { case "${1:-}" in ''|*[!0-9]*) printf '' ;; *) printf '%s' "$1" ;; esac; }
 
 # ⛔ A KNOB THAT CANNOT BE READ MUST NOT DISARM THE BOUND IT FEEDS. Both bounds are compared with `[ -le ]`,
-# which ERRORS on a non-numeric operand — and an erroring test is FALSE, so `younger_than` answers "not
-# young", the claim/record is judged STALE, and a SECOND rail may start on the same PR (two merge attempts
-# on one head — the guard exists to stop exactly that). Measured: `RAIL_RUN_CLAIM_MAX=abc` cleared a live
+# which ERRORS on a non-numeric operand — and an erroring test is FALSE, so the comparison lands on
+# `younger_than`'s NOT-MEASURABLE outcome (`rc 2`), which the RECORD path does not block on: a
+# non-numeric `RAIL_RUN_RECORD_MAX` would therefore fail OPEN there. (The CLAIM path refuses on the same
+# `rc 2`, so it is no longer disarmed — but a guard that is safe only because one of its two callers
+# happens to be strict is not a guard.) That is why the value is validated ONCE, at load, so no later
+# path can skip it. Measured before the three-outcome change: `RAIL_RUN_CLAIM_MAX=abc` cleared a live
 # pid-less claim and `start` exited 0. `0` is refused for the same reason: an all-stale bound is the
-# fail-open direction of the same guard. Validated ONCE, at load, so no later path can skip it.
+# fail-open direction of the same guard.
 knob_or_die() { # <value> <name>
   case "${1:-}" in
     ''|0|*[!0-9]*) die "${2:-a knob} must be a positive integer number of seconds, got '${1:-}'. It bounds an admission guard, so an unreadable value would disarm it (a second rail on one PR)." ;;
@@ -150,6 +153,42 @@ knob_or_die() { # <value> <name>
 }
 knob_or_die "$CLAIM_MAX" RAIL_RUN_CLAIM_MAX
 knob_or_die "$RECORD_MAX" RAIL_RUN_RECORD_MAX
+
+# ⛔ THE GUARD'S OWN CLOCK MUST NOT DEPEND ON A FORK SURVIVING. `now_epoch <varname>` writes the wall
+# clock into a VARIABLE — no command substitution, no child process — because this script's admission
+# guard reads and writes timestamps while several launchers race on one PR, and a fork that fails does
+# not fail instantly: bash RETRIES it, so on a starved runner `date +%s` becomes a SLOW, sometimes
+# FAILING read exactly when the claim is being formed. Measured 2026-12-01 (this repo's own suite,
+# `scripts/rail-run.test.sh`'s CONCURRENT arm with `date +%s` and `stat` failing as a starved runner's
+# forks do): the claim was DEFEATED in 6 of 6 iterations, both launchers took it, two run dirs and two
+# rails — the shape CI shard (6) has been red on. Cause: `created` is written through `$(date +%s)`, so
+# the pid-less window lasts as long as that fork does, and the racing start's OWN age read
+# (`stat` + `date`) failed too — and an unreadable age was ANSWERED `not young`, i.e. STALE, i.e.
+# permission to delete a live claim (that is the helper's old two-outcome contract, superseded by
+# `younger_than`'s three below; the claim path now refuses on it). With the builtin the write lands in
+# the same instruction, and because `created` is then ALWAYS a usable epoch the age read does not
+# normally need `stat` either. ⛔ SAY IT PRECISELY:
+# what this makes fork-free is the WRITE (hence the pid-less window) and the clock; the claim's own
+# `created` READ still goes through `$(file_or_empty …)`, i.e. a `tr` exec. That read needs no
+# protection here because a FAILING read no longer collapses into "stale": it lands on
+# `younger_than`'s rc 2, and the claim REFUSES on 2. The old hole was not that the read forked — it was
+# that an unreadable answer was treated as a measurement.
+# `printf '%(%s)T'` is a bash builtin (4.2+); bash 3.2 (macOS, what launchd's `/bin/bash` runs) has no
+# such format, so the fallback forks `date` exactly as before — the same idiom, for the same reason, as
+# `scripts/orchestrator-harness/orch-loop.sh`'s `cycle_now` (reused, not re-invented).
+now_epoch() { # <varname>
+  local out=""
+  printf -v out '%(%s)T' -1 2>/dev/null || out=""
+  case "$out" in ''|*[!0-9]*) out="$(date +%s 2>/dev/null || true)" ;; esac
+  case "$out" in
+    ''|*[!0-9]*) printf -v "$1" '%s' "" ;;
+    *)            printf -v "$1" '%s' "$out" ;;
+  esac
+}
+# ⛔ NO `$( )` ANYWHERE ABOVE, DELIBERATELY. A command substitution is a FORK, and a fork is precisely
+# what is failing on the runner this guard runs on — `printf -v` is the only way to ask for the clock
+# without one. (The bash-3.2 fallback is a fork because there is no other clock there; that is the
+# documented macOS arm, not the runner.)
 
 # mtime_epoch <path> — GNU stat first, BSD second. The reverse order is not safe: GNU `stat -f %m`
 # prints a filesystem block BEFORE it errors, so a BSD-first read yields garbage on Linux.
@@ -161,9 +200,9 @@ mtime_epoch() {
 }
 
 age_s() { # <path> -> integer seconds since it was last written, or nothing
-  local m now
+  local m now=""
   m="$(mtime_epoch "$1")"; [ -n "$m" ] || return 0
-  now="$(numeric_or_empty "$(date +%s 2>/dev/null || true)")"; [ -n "$now" ] || return 0
+  now_epoch now; [ -n "$now" ] || return 0
   [ "$now" -ge "$m" ] && printf '%s' "$((now - m))" || printf '0'
 }
 
@@ -438,17 +477,31 @@ release_claim() {
   CLAIM=""
 }
 
-# younger_than <new-dir-or-file> <max-seconds> -> 0 when it was created less than <max> ago.
-# ⛔ AN UNREADABLE AGE IS *NOT* YOUNG, and the mtime is only a FALLBACK: the `created` epoch is written
-# at creation (claim and run dir) because an unreadable mtime used to read as "young" and made every
-# bound unbounded again — the very thing the bounds exist to stop. Used by BOTH blocking decisions, so
-# the two cannot drift apart.
+# younger_than <new-dir-or-file> <max-seconds> -> 0 young, 1 STALE, 2 the age could not be READ.
+# ⛔ AN UNREADABLE AGE IS *NOT* A VERDICT, AND `2` IS NOT `1`. `created` is written at creation (claim
+# and run dir) because the mtime alone made every bound unbounded again, and until this change an
+# UNREADABLE age answered "not young" — one value for "positively older than the bound" and "I could
+# not measure it" (a FUTURE stamp answered the same way, so one NTP step-back was enough). The three outcomes are returned because the two callers must answer differently:
+#   * `prev_in_flight` ALLOWS a start on 2 (a dead record must not block a PR forever — #8175), so 2
+#     behaves as 1 there, and it says so at its call site instead of inheriting the coincidence;
+#   * the CLAIM REFUSES on 2, because the claim protects a LIVE LAUNCHER whose absence has to be
+#     POSITIVE evidence. Measured 2026-12-01: a claim whose `stat` failed while its writer was inside
+#     the mkdir→`created` write was read as "stale" and DELETED — both launchers then held it, two run
+#     dirs appeared, two rails ran (CI shard (6), reproduced 6/6 in `rail-run.test.sh`'s CONCURRENT arm
+#     with `date +%s`/`stat` failing as a starved runner's forks do).
+# Used by BOTH blocking decisions, so they cannot drift apart.
 younger_than() {
-  local d="$1" max="$2" born age
+  local d="$1" max="$2" born age now=""
   born="$(numeric_or_empty "$(file_or_empty "$d/created")")"
-  if [ -n "$born" ]; then age=$(( $(date +%s) - born )); else age="$(numeric_or_empty "$(age_s "$d")")"; fi
-  [ -n "$age" ] || return 1
-  [ "$age" -ge 0 ] && [ "$age" -le "$max" ]
+  if [ -n "$born" ]; then now_epoch now; [ -n "$now" ] || return 2; age=$((now - born)); else age="$(numeric_or_empty "$(age_s "$d")")"; fi
+  [ -n "$age" ] || return 2
+  # ⛔ A FUTURE STAMP IS NOT A MEASUREMENT OF AGE, IT IS AN UNREADABLE-QUALITY ONE. It used to be answered
+  # "not young" (= STALE), which let an NTP step-back between the winner's `created` write and the
+  # loser's read DELETE A LIVE CLAIM — the same fail-open shape as the unreadable-mtime path, one clock
+  # step away instead of one failed fork. `2` is the honest answer: nothing was measured. `prev_in_flight`
+  # still lets it fire the #8175 bound (rc 2 is not "in flight" there); the CLAIM refuses on it.
+  [ "$age" -ge 0 ] || return 2
+  [ "$age" -le "$max" ]
 }
 record_young() { younger_than "$1" "$RECORD_MAX"; }
 
@@ -472,6 +525,12 @@ prev_in_flight() {
     # UNBOUNDED abstention blocked the PR forever (a record whose `start` epoch could not be read
     # abstains for as long as it exists). RECORD_MAX bounds it, in the safe direction: a real rail run
     # is hours, not a day.
+    # ⛔ `record_young` RETURNS `2` FOR AN AGE IT COULD NOT READ, AND THAT IS *NOT* "NOT YOUNG" — but
+    # this function is the one place where an unreadable age must not withhold a start: a RECORD is
+    # written once and then belongs to a run that either finished or died, so its bound has to fire
+    # even when the clock/stat read is broken (AE1/AE2 in the suite; #8175). Said out loud here so the
+    # claim path can take the opposite direction (a live LAUNCHER's absence must be positive) without
+    # either caller inheriting the other's answer by accident.
     if [ "$prc" = "2" ] && record_young "$d"; then return 0; fi
   fi
   rp="$(file_or_empty "$d/railpid")"; rs="$(file_or_empty "$d/railstart")"
@@ -482,10 +541,32 @@ prev_in_flight() {
   fi
   # A launch that has recorded NO incarnation yet is in flight only while it is young. This read used
   # the mtime alone, so an unreadable one made the record block the PR for ever — the same defect the
-  # `created` epoch fixed on the other branch.
+  # `created` epoch fixed on the other branch. An UNREADABLE age (rc 2) therefore does NOT block here:
+  # that is the #8175 direction, stated at the call site rather than inherited from `younger_than`.
   if [ -z "$p" ] && [ -z "$rp" ]; then
     if younger_than "$d" "$CLAIM_MAX"; then return 0; fi
   fi
+  return 1
+}
+
+# publish_latest <state-dir> <value> — publish `latest` ATOMICALLY, through a temp file that is UNIQUE
+# to THIS writer, and report whether the publish happened.
+#
+# ⛔ A CONCURRENCY GUARD MUST NOT SHARE A TEMP PATH. This used the FIXED `$dir/.latest.tmp`, and two
+# launchers that were both past the claim collided on it exactly as the README of the failure says: one
+# `mv` consumes the file, the other's `mv` finds nothing (`mv: cannot stat …/.latest.tmp`) and its
+# publish SILENTLY does not happen — measured on CI shard (6) 2026-12-01, job 142350296260, in the
+# losing launcher's own stderr. The consequence is not cosmetic: `latest` is the ONLY evidence
+# `prev_in_flight` has for "an existing run may still be alive", so an unpublished run is a run the
+# duplicate guard cannot see, and a third start can spawn a third rail. The temp name carries `$$`, so
+# two writers cannot consume each other's file, and `mv -f` within one directory is a rename(2) — a
+# reader sees the old value or the new one, never a half-written one.
+publish_latest() { # <state-dir> <value>
+  local dir="$1" val="$2" tmp="$1/.latest.tmp.$$"
+  if printf '%s\n' "$val" > "$tmp" 2>/dev/null && mv -f "$tmp" "$dir/latest" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null
   return 1
 }
 
@@ -572,7 +653,7 @@ start_rail() {
   # pid read and absent) or a claim older than CLAIM_MAX (its launcher lived ~5s, so it is abandoned —
   # this also stops a recycled pid reading off-fence from blocking the PR forever) clears it.
   CLAIM="$dir/.starting"
-  local tries=0 c_pid c_start c_probe c_rc c_stale
+  local tries=0 c_pid c_start c_probe c_rc c_stale c_created c_age c_unknown
   while :; do
     if mkdir "$CLAIM" 2>/dev/null; then break; fi
     tries=$((tries + 1))
@@ -581,21 +662,46 @@ start_rail() {
       printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
       exit 3
     fi
-    # ⛔ STALENESS COMES FROM THE ONE HELPER, NOT AN INLINE COPY OF IT. `younger_than` reads the
-    # `created` epoch with the mtime as a fallback and treats an UNREADABLE age (or a future
-    # `created` from clock skew) as NOT young, so the bound always fires. The inline copy this
-    # replaces set `stale` only when an age was READABLE, so a claim with no pid and an unreadable
-    # mtime refused every later `start` for ever, with no in-band remedy — the stale-flag defect
-    # (#8175) this file closes for the record path, re-opened in the claim path. It is also what
-    # `younger_than`'s own contract states: it is used by BOTH blocking decisions so they cannot
-    # drift apart, and a blocking abstention is bounded or it is a permanent block.
-    c_stale=0
-    younger_than "$CLAIM" "$CLAIM_MAX" || c_stale=1
+    # ⛔ STALENESS COMES FROM THE ONE HELPER, NOT AN INLINE COPY OF IT — and the helper's THREE outcomes
+    # are answered separately here (`0` young, `1` POSITIVELY older than the bound, `2` not measurable).
+    # The inline copy this replaced set `stale` only when an age was READABLE, so a claim with no pid and
+    # an unreadable mtime refused every later `start` for ever with no in-band remedy — the stale-flag
+    # defect (#8175) this file closes for the record path. That history is why an unreadable age used to
+    # be answered "stale"; the paragraph below reverses it for THIS caller only, and the reversal is the
+    # point of the three outcomes rather than a second opinion about them.
+    # ⛔ THE THREE OUTCOMES ARE ANSWERED SEPARATELY HERE: `0` young, `1` positively older than the bound,
+    # `2` the age could not be read at all.
+    # ⛔ AN UNREADABLE AGE MUST NOT CLEAR A LIVE CLAIM — `2` REFUSES. This is the one place where an
+    # abstention is answered by BLOCKING rather than by the bound, because what is being judged is a
+    # LIVE LAUNCHER, and "I could not measure its claim" is not evidence that it is gone. The #8175 bound
+    # still fires on everything it can POSITIVELY measure (a `created` epoch older than CLAIM_MAX, or a
+    # readable mtime that is older). What it can no longer do is delete a claim it merely failed to read
+    # — and that is not hypothetical: measured 2026-12-01 (CI shard (6); reproduced 6/6 in this suite's
+    # CONCURRENT arm with `date +%s`/`stat` failing as a starved runner's forks do), the losing launcher
+    # read the winner's claim while its own `stat` was failing, called the unreadable age "stale",
+    # deleted the winner's claim, and BOTH launchers ran a rail — two merge attempts on one head. The
+    # earlier trade existed to avoid a claim that blocks for ever with no in-band remedy (#8175); the
+    # remedy below IS in band (the exact `rm -rf` is printed), and the branch is not the common case:
+    # `created` is written with a FORKLESS clock below, so a live launcher's claim always carries a
+    # usable epoch and never reaches this branch at all.
+    c_stale=0; c_unknown=0
+    younger_than "$CLAIM" "$CLAIM_MAX"; case "$?" in 0) ;; 1) c_stale=1 ;; *) c_unknown=1 ;; esac
+    c_created="$(file_or_empty "$CLAIM/created")"
+    c_age="$(numeric_or_empty "$(age_s "$CLAIM")")"
     c_pid="$(file_or_empty "$CLAIM/pid")"; c_start="$(file_or_empty "$CLAIM/start")"
     c_probe="a claim older than ${CLAIM_MAX}s (its launcher is gone)"
     if [ -z "$c_pid" ]; then
+      if [ "$c_unknown" = "1" ]; then
+        printf 'rail-run: ✗ a start for pr=%s CANNOT TELL whether the claim %s is live: it has no pid yet AND its age could not be read (created=%s).\n' \
+          "$pr" "$CLAIM" "${c_created:-absent}" >&2
+        printf '  ⛔ refusing rather than deleting a claim that may belong to a live launcher (two rails on one PR).\n' >&2
+        printf '  if no other start is running here, remove it and retry:  rm -rf %s\n' "$CLAIM" >&2
+        printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
+        exit 3
+      fi
       if [ "$c_stale" != "1" ]; then
-        printf 'rail-run: ✗ a start for pr=%s has just begun (its claim %s has no pid yet)\n' "$pr" "$CLAIM" >&2
+        printf 'rail-run: ✗ a start for pr=%s has just begun (its claim %s has no pid yet; created=%s age=%s)\n' \
+          "$pr" "$CLAIM" "${c_created:-unreadable}" "${c_age:-unreadable}" >&2
         printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
         exit 3
       fi
@@ -608,19 +714,38 @@ start_rail() {
           printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
           exit 3 ;;
         2)
-          # An abstention blocks — unless the claim is old enough that its launcher cannot be it.
+          # An abstention blocks — unless the claim is POSITIVELY old (a recycled pid, an off-fence read
+          # of a launcher that lived seconds, an unreadable `start` file on an abandoned claim). An
+          # UNREADABLE age is not "positively old", so it lands in the refusal just below.
+          if [ "$c_unknown" = "1" ]; then
+            printf 'rail-run: ✗ a start for pr=%s is already in flight (UNVERIFIABLE: %s) AND its claim age could not be read (created=%s).\n' \
+              "$pr" "$(printf '%s' "$c_probe" | head -c 160)" "${c_created:-absent}" >&2
+            printf '  ⛔ refusing rather than deleting a claim that may belong to a live launcher (two rails on one PR).\n' >&2
+            printf '  if no other start is running here, remove it and retry:  rm -rf %s\n' "$CLAIM" >&2
+            printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
+            exit 3
+          fi
           if [ "$c_stale" != "1" ]; then
-            printf 'rail-run: ✗ a start for pr=%s is already in flight (UNVERIFIABLE: %s)\n' "$pr" "$c_probe" >&2
+            printf 'rail-run: ✗ a start for pr=%s is already in flight (UNVERIFIABLE: %s; created=%s age=%s)\n' \
+              "$pr" "$c_probe" "${c_created:-unreadable}" "${c_age:-unreadable}" >&2
             printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
             exit 3
           fi ;;
       esac
     fi
+    printf 'rail-run: ⚠ CLEARED an existing start claim for pr=%s — it was judged abandoned: pid=%s probe=%s created=%s age=%s (bound %ss)\n' \
+      "$pr" "${c_pid:-none}" "$(printf '%s' "$c_probe" | head -c 200)" "${c_created:-unreadable}" "${c_age:-unreadable}" "$CLAIM_MAX" >&2
     rm -rf "$CLAIM" 2>/dev/null || true
   done
   # From here the claim is OURS, and every exit path releases it. `created` is written FIRST: it is
   # the bound a racing start reads, and it must survive a launcher killed before its pid lands.
-  printf '%s\n' "$(date +%s)" > "$CLAIM/created"
+  # ⛔ NO FORK ON THIS LINE. `$(date +%s)` held the claim directory in the pid-less window for the
+  # duration of a child process — and on a runner whose forks are failing, bash retries it, so that
+  # window becomes tens of milliseconds exactly when a racing launcher is reading it (measured: 6/6
+  # claims defeated under a failing `date +%s`). `now_epoch` is a builtin clock (see its own note).
+  local c_now=""; now_epoch c_now
+  case "$c_now" in ''|*[!0-9]*) c_now="$(date +%s 2>/dev/null || true)" ;; esac
+  printf '%s\n' "$c_now" > "$CLAIM/created"
   printf '%s\n' "$$" > "$CLAIM/pid"
   printf '%s\n' "$(numeric_or_empty "$(pid_start_epoch "$$" 2>/dev/null || true)")" > "$CLAIM/start"
   trap release_claim EXIT
@@ -649,7 +774,9 @@ start_rail() {
   rd="$dir/$rid"
   mkdir -p "$rd" || die "cannot create the run dir $rd"
   printf '%s\n' "$(date -u +%FT%TZ)" > "$rd/started"
-  printf '%s\n' "$(date +%s)" > "$rd/created"
+  local rd_now=""; now_epoch rd_now
+  case "$rd_now" in ''|*[!0-9]*) rd_now="$(date +%s 2>/dev/null || true)" ;; esac
+  printf '%s\n' "$rd_now" > "$rd/created"
   printf '%s\n' "$slug" > "$rd/repo"
   printf '%s\n' "$RAIL" > "$rd/rail"
   printf '%s\n' "${host_hint:-$(resolve_host)}" > "$rd/host"
@@ -678,7 +805,16 @@ start_rail() {
   # pid lands made every poll during the launch window answer `no-run` — including the poll command
   # this very verb prints, and including the poll a refused duplicate start points at. A launch in
   # progress now reads `unknown` ("no incarnation recorded", which is what it is), never `no-run`.
-  printf '%s\n' "$rid" > "$dir/.latest.tmp" && mv -f "$dir/.latest.tmp" "$dir/latest"
+  # ⛔ AND A PUBLISH THAT DID NOT HAPPEN IS NOT A RUN THAT DID NOT START: it is a run no guard and no
+  # poll can see. Dying here is the fail-closed direction — no rail was spawned yet, the claim is
+  # released by the EXIT trap, and the run dir is left as the evidence of what failed.
+  if ! publish_latest "$dir" "$rid"; then
+    printf 'rail-run: ✗ the launch for pr=%s was created but its `latest` publish FAILED (%s/latest)\n' "$pr" "$dir" >&2
+    printf '  ⛔ refusing to spawn a rail that neither `status` nor the duplicate guard could see.\n' >&2
+    printf '  run dir (evidence): %s\n' "$rd" >&2
+    printf '  remove it once %s/log is checked, then retry.\n' "$rd" >&2
+    exit 5
+  fi
 
   # ── THE SPAWN ──
   # The recorder re-execs THIS script as `__exec`, so there is no nested quoting to get wrong.
@@ -741,7 +877,11 @@ os.execvp(sys.argv[1], sys.argv[1:])'
       printf '  only after checking %s\n' "$rd/log" >&2
       exit 5
     fi
-    if [ -n "$prev" ]; then printf '%s\n' "$prev" > "$dir/latest"; else rm -f "$dir/latest"; fi
+    if [ -n "$prev" ]; then
+      publish_latest "$dir" "$prev" || printf 'rail-run: ⚠ could not restore `latest` to %s (the refused run stays retired only in name)\n' "$prev" >&2
+    else
+      rm -f "$dir/latest" 2>/dev/null
+    fi
     printf 'rail-run: ✗ no pid was recorded within 5s, so this launch is treated as FAILED\n' >&2
     printf '  (a timeout is not a measurement that nothing started — the spawn pid %s was killed).\n' "$spawn" >&2
     printf '  the recorder output is in %s\n' "$rd/log" >&2

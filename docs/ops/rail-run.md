@@ -68,8 +68,9 @@ names one. ⛔ `--repo` PRE-EMPTS the pin, so a bare `--repo owner/repo` falls b
 `origin`) even when `RAIL_RUN_REPO_SLUG` names a host — the pin is read only when it supplied the slug),
 `RAIL_RUN_CLAIM_MAX` (60 s) and `RAIL_RUN_RECORD_MAX` (24 h). **Both must be positive integers**: an
 unreadable value is refused at load (`exit 2`, naming the knob) rather than silently used, because an
-erroring `[ -le ]` answers "not young", which would judge a live claim stale and let a second rail
-start on the same PR.
+erroring `[ -le ]` lands on "not measurable", which the **record** path does not block on (the claim
+path refuses on it) — so an invalid `RAIL_RUN_RECORD_MAX` would fail open and let a second rail start
+on the same PR.
 
 **One rail per PR.** `start` takes an atomic `mkdir` claim *before* it probes, so two concurrent
 starts for one PR cannot both launch a rail (two merge attempts on one head). The claim is released
@@ -151,18 +152,37 @@ documented spellings cannot reach the rail twice either. The probe itself is on 
 incarnation, so a stale run directory never blocks a start — only positive evidence of a live one
 does.
 
-⛔ **Every abstention that can block a start is BOUNDED**, on a `created` epoch written at
-creation (not on an mtime, which can be unreadable — and an unreadable age is *not* "young"), because an unbounded "may still be alive"
-is the stale-flag defect (#8175) — a PR that can never be started again without hand-editing state.
-A claim is stale after `RAIL_RUN_CLAIM_MAX` (60 s: its launcher's whole life is the 5 s pid wait),
-and a run record whose liveness abstains stops blocking after `RAIL_RUN_RECORD_MAX` (24 h: a real
-rail run is hours). The bound applies only to the *admission* decision — `status` keeps saying
-`unknown` for that record, because "is it alive" genuinely is unknown. **The claim path and the
-record path take that bound from one helper**, so a claim with no pid and an unreadable age is
-stale rather than an eternal refusal — the two must not drift apart, because drift in the
-*blocking* direction is the defect itself. When a launch is reported failed but its spawn is still
-alive, the claim is deliberately **kept and re-pointed at that live spawn**, so the next start is
-refused by a probe that can see it instead of by a launcher pid that has already exited.
+⛔ **The record path's abstentions are BOUNDED; the claim path's unmeasurable case REFUSES.** Both
+read the age from a `created` epoch written at creation (not from an mtime, which can be unreadable),
+and an unbounded "may still be alive" is the stale-flag defect (#8175): a PR that can never be
+started again without hand-editing state. A claim is stale after `RAIL_RUN_CLAIM_MAX` (60 s: its
+launcher's whole life is the 5 s pid wait), and a run record whose liveness abstains stops blocking
+after `RAIL_RUN_RECORD_MAX` (24 h: a real rail run is hours). The bound applies only to the
+*admission* decision — `status` keeps saying `unknown` for that record, because "is it alive"
+genuinely is unknown.
+
+**The two blocking decisions take that age from ONE helper** (`younger_than`), which returns three
+outcomes — young, positively stale, or **not measurable at all** — and they answer the third one
+differently, deliberately, at their own call sites:
+
+* the **record** path treats "not measurable" as *do not block*. A record outlives the run it
+  describes, so a broken clock or `stat` read must not block the PR for ever (#8175). That path is
+  the one the previous paragraph's bound covers.
+* the **claim** path **REFUSES** on it, and that refusal is deliberately NOT bounded: what a claim
+  protects is a LIVE LAUNCHER, and its absence has to be POSITIVE evidence. Deleting a claim the
+  guard merely failed to measure is how two rails ran on one PR in CI shard (6) on 2026-12-01: the
+  losing launcher's `stat` failed while the winner was between `mkdir` and its `created` write, the
+  age read as "not young", and it removed the winner's claim. A claim whose age cannot be read
+  therefore blocks until someone acts — and it prints the exact `rm -rf` remedy, so the action it
+  asks for is in band. That printed remedy is what #8175's stale flag lacked, and it is why this is
+  a refusal rather than a second bound.
+
+A *future* `created` stamp (clock skew, an NTP step-back) is **not measurable** either, so it refuses
+on the claim path for the same reason rather than reading as stale.
+
+When a launch is reported failed but its spawn is still alive, the claim is deliberately **kept and
+re-pointed at that live spawn**, so the next start is refused by a probe that can see it instead of by
+a launcher pid that has already exited.
 
 ## What is NOT fixed here (the honest half)
 
@@ -194,7 +214,7 @@ bash scripts/rail-run.test.sh      # no network, no real gh, no real rail
 bash scripts/landing/rail-bg.test.sh   # the CLI over it: delegation + no second verdict rule (#2905)
 ```
 
-**249 passed, 0 failed** (`bash scripts/rail-run.test.sh`, no network; the only number asserted anywhere is the pass/fail line). The suite is mostly
+**260 passed, 0 failed** (`bash scripts/rail-run.test.sh`, no network; the only number asserted anywhere is the pass/fail line). The suite is mostly
 negative — `running` must never read as landed or refused, `rc=0` is not a landing when the artifact
 disagrees, `gone-without-verdict` is never a landing *or* claimed over an unread artifact, an
 unreadable liveness or PR read abstains, a live pid with the wrong incarnation is not "running", a
