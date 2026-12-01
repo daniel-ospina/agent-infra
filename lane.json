@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-14909-1796084008-p437052-f5ba15b1",
+  "_sha": "d801f0c7360b5d01bb3e5e0f8721a60041e3874c",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-14909.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/decision-reversal-design"
+    },
+    {
+      "kind": "sha",
+      "value": "643f08213680a84e8e7ea9e8970930c0c801c1f6"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-14909"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3914,
+  "ended_at": 1796087922,
+  "exit_code": 0,
+  "heartbeat_at": 1796087922,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-14909-1796084008-p437052-f5ba15b1",
+  "lease_until": 1796124522,
+  "pid": 437052,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796084008,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-14909",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-14909"
+}
