@@ -198,7 +198,7 @@ check_record_review_farmed() {
     fail "$label: farmed lib/diff-normalize.py differs from scripts/lib/diff-normalize.py (stale copy!)"
   fi
   # agent-infra#4105 — the SAME sibling contract for the code-identity helper, and it is not optional
-  # decoration: absent, `code_identity_carry` returns 1 at its `[ -f "$CODE_IDENTITY_PY" ]` guard on
+  # decoration: absent, `code_identity_carry` returns 1 at its `[ -s "$CODE_IDENTITY_PY" ]` guard on
   # every head move, so the farmed recorder (the copy the merge rail actually runs) behaves exactly as
   # it did before #4105 while the repo copy the §21 vectors drive stays green.
   local ci="$DEST/scripts/lib/code-identity.py"

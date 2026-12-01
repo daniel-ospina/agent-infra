@@ -964,7 +964,7 @@ echo "    scripts fleet farm: $fleet_copied copied (fleet cadence, #373 + runner
 # GATE. `merge_gate_srcs` delivers `record-review.sh` FLAT into `$DEST/scripts/`, and that recorder
 # resolves this file as `$(dirname "${BASH_SOURCE[0]}")/lib/code-identity.py` — so `lib_srcs` is the
 # ONLY array that can carry it. Not carrying it does not degrade gracefully: the arm returns 1 at its
-# `[ -f "$CODE_IDENTITY_PY" ]` guard on EVERY head move, so the delivered copy behaves exactly as it did
+# `[ -s "$CODE_IDENTITY_PY" ]` guard on EVERY head move, so the delivered copy behaves exactly as it did
 # before #4105 (3 fresh reviews discarded in 40 minutes, the issue's own measurement) while the repo
 # copy the `21.x` vectors drive stays green. That is a false PASS over a deployment, not a missing
 # nicety. `test-setup-no-nesting.sh` derives the lane-producer population from the CODE and reds

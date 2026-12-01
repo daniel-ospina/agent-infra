@@ -7739,13 +7739,13 @@ fi
 #     → :2482 :4186 :6501 :6613, plus a comment mention at :2356) and the
 #     same four PREDICATE sites are at head
 #     (`grep -n 'grep -qxF' scripts/record-review.sh` prints all four PREDICATE lines at head —
-#     CITE-CHECK: :5007 :6859 :9325 :9499, plus a comment mention at :4876; `14.1c-CITE` below
+#     CITE-CHECK: :5007 :6876 :9342 :9516, plus a comment mention at :4876; `14.1c-CITE` below
 #     re-derives these numbers, so they cannot rot silently): in #3168's diff the only
 #     hunk at `post_marker()` (:4972) ADDS A COMMENT — this PR does not touch
 #     `post_marker()` at all — and the
 #     predicate line beside it (CITE-CHECK: :5007) is CONTEXT, not a change.
 #     WHAT THE VECTOR BELOW ACTUALLY PINS: the BODY-APPEND site
-#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9325). It is a
+#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9342). It is a
 #     MAIN-REGRESSION pin — reverting this PR leaves 14.1c GREEN, and 14.10f is a
 #     main-regression pin for the same reason. Keeping them is right (main's
 #     anchoring should not silently regress); calling them evidence about this diff
@@ -7771,7 +7771,7 @@ fi
 #     `:6625` / `:6770` at `dc7e3ae99`, `:6634` / `:6779` at `921109de2` and `:6639` / `:6796` at
 #     `17551325e` as comment blocks were added above them, while the CITES beside them still read
 #     `:6625` / `:6770` at all three — that divergence IS the rot this paragraph describes — and at
-#     this head the predicates are `:9325` / `:9499` — CITE-CHECK: :9325 :9499 — re-derived by the
+#     this head the predicates are `:9342` / `:9516` — CITE-CHECK: :9342 :9516 — re-derived by the
 #     guard below, like every other head cite of a predicate). One
 #     lane's response was to delete the numbers — which removes the rot but also removes the
 #     reader's target. Both intents are kept here: the number stays, and it is CHECKED.
@@ -8680,7 +8680,7 @@ assert_eq "$REC_BEFORE_14B" "$(cat "$F_HOME/.pi/agent/reviews/daniel-ospina-agen
 #       next reader does not mistake it for evidence about this diff. The predicate must
 #       match the gate's line-anchored `^…$` admission, exactly like the three other
 #       sites already anchored on main (bd1b205d :4186 :6501 :6613) — the same four that the grep
-#       above prints at head, CITE-CHECK: :6859 :9325 :9499 (`14.1c-CITE` re-derives the triple).
+#       above prints at head, CITE-CHECK: :6876 :9342 :9516 (`14.1c-CITE` re-derives the triple).
 #       ⛔ ASSERTS THE TRANSPORT (a PATCH was issued), not the exit code: the destructive
 #       mutant also exited 0.
 if [ -n "${QB_LINE:-}" ]; then
@@ -14992,8 +14992,17 @@ set -e
 if [ "$MM" -eq "$MM_OK" ]; then ok "20g MUTATION-MATRIX($MM_OK/$MM) every dispatched cell behaved as its vector predicted — the guard-load-bearing cells AND M1b, which deliberately measures the OPPOSITE (that the A==B arm is REDUNDANT because the empty-diff arm already refuses it); the other delta arms are pinned by refusal vectors only, not by a mutant"; else bad "20g MUTATION-MATRIX($MM_OK/$MM) — a guard is vacuous"; fi
 
 # ══════════════════════════════════════════════════════════════════════════════
-# 21. agent-infra#4105 — A VERDICT ABOUT UNCHANGED **CODE** SURVIVES A
+# 22. agent-infra#4105 — A VERDICT ABOUT UNCHANGED **CODE** SURVIVES A
 #     DOCSTRING/COMMENT-ONLY HEAD MOVE
+#
+# ⛔ THIS BLOCK IS §22, NOT §21, AND THAT WAS A DEFECT RATHER THAN A STYLE CHOICE (review of #4259,
+# finding 3). It first shipped as "21." with vectors 21.1–21.15, while §21 is the PRE-EXISTING
+# "#3440 — THE ATTESTATION PATH READS CI" section at :9447 (21.1 at :9534 … 21.18 at :10052). Two
+# unrelated sections answered to the same IDs, and this suite is navigated BY ID in prose —
+# including #4259's own PR body ("21.1 docstring-only carry records"). "21.6" named both a
+# CI-surface mutation and the docstring-carry mutation pin. §22 was free, so every id inside this
+# block is renumbered with it. `$T/s21-mut` (§21's mutant root) is deliberately left alone: it
+# belongs to §21, and nothing here shares a path with it.
 #
 # The stale-sha guard refuses a record at a sha that is not the PR head unless an
 # arm can prove the reviewed artifact unchanged. diff/patch/lane all prove the
@@ -15009,7 +15018,7 @@ if [ "$MM" -eq "$MM_OK" ]; then ok "20g MUTATION-MATRIX($MM_OK/$MM) every dispat
 # ⛔ EACH ACCEPT VECTOR IS PAIRED WITH ITS OWN REFUSAL SO THE PAIR CANNOT GO GREEN
 # TOGETHER: 「records」 alone would also pass if the arm carried ANY head move, and
 # 「refuses」 alone would also pass if the arm never fired at all.
-echo "── 21. #4105 code-identity carry: docstring/comment-only delta ──"
+echo "── 22. #4105 code-identity carry: docstring/comment-only delta ──"
 CI_REPO="$T/code-identity-4105"
 git init -q "$CI_REPO"
 git -C "$CI_REPO" config user.email "t@example.test"
@@ -15138,57 +15147,57 @@ ci_record() { # <record-script> <pr> <reviewed-sha> <head-sha> → $RECORD_RC $R
     RECORD_ERR="$(cat "$errfile" 2>/dev/null || true)"
 }
 
-# 21.1 DOCSTRING-ONLY delta ⇒ RECORDS at the new head, evidence names the old sha.
+# 22.1 DOCSTRING-ONLY delta ⇒ RECORDS at the new head, evidence names the old sha.
 ci_record "$RECORD" 425501 "$CI_C1" "$CI_C2"
 CI_R1="$(cat "$(Q2 425501)" 2>/dev/null || true)"
-[ "$RECORD_RC" = "0" ] && ok "21.1 docstring-only delta RECORDS (rc 0)" || bad "21.1 docstring-only delta (rc=$RECORD_RC, err=$RECORD_ERR)"
-assert_contains "$RECORD_ERR" "#4105 code-identity carry" "21.1 the arm that fired names itself"
-assert_contains "$CI_R1" '"head_sha":"'"$CI_C2"'"' "21.1 the record is bound to the CURRENT head"
-assert_contains "$CI_R1" '"carried_from":"'"$CI_C1"'"' "21.1 the record names the REVIEWED head it came from"
-assert_contains "$CI_R1" '"carry_arm":"code"' "21.1 the record names the arm that proved it"
-assert_contains "$CI_R1" 'code identical to '"$CI_C1"', docstring/comment-only delta' "21.1 the EVIDENCE names the reviewed sha and what the delta was"
-assert_contains "$CI_R1" '"evidence":"comment:' "21.1 the caller's review artifact is recorded (not swallowed by the carry)"
+[ "$RECORD_RC" = "0" ] && ok "22.1 docstring-only delta RECORDS (rc 0)" || bad "22.1 docstring-only delta (rc=$RECORD_RC, err=$RECORD_ERR)"
+assert_contains "$RECORD_ERR" "#4105 code-identity carry" "22.1 the arm that fired names itself"
+assert_contains "$CI_R1" '"head_sha":"'"$CI_C2"'"' "22.1 the record is bound to the CURRENT head"
+assert_contains "$CI_R1" '"carried_from":"'"$CI_C1"'"' "22.1 the record names the REVIEWED head it came from"
+assert_contains "$CI_R1" '"carry_arm":"code"' "22.1 the record names the arm that proved it"
+assert_contains "$CI_R1" 'code identical to '"$CI_C1"', docstring/comment-only delta' "22.1 the EVIDENCE names the reviewed sha and what the delta was"
+assert_contains "$CI_R1" '"evidence":"comment:' "22.1 the caller's review artifact is recorded (not swallowed by the carry)"
 
-# 21.2 COMMENT-ONLY delta in a .sh file ⇒ RECORDS (the shell normaliser's arm).
+# 22.2 COMMENT-ONLY delta in a .sh file ⇒ RECORDS (the shell normaliser's arm).
 ci_record "$RECORD" 425502 "$CI_C2" "$CI_C3"
 CI_R2="$(cat "$(Q2 425502)" 2>/dev/null || true)"
-[ "$RECORD_RC" = "0" ] && ok "21.2 comment-only delta in a shell file RECORDS (rc 0)" || bad "21.2 shell comment-only delta (rc=$RECORD_RC, err=$RECORD_ERR)"
-assert_contains "$CI_R2" '"carry_arm":"code"' "21.2 the shell delta is carried by the same arm"
-assert_contains "$CI_R2" 'code identical to '"$CI_C2"', docstring/comment-only delta' "21.2 the evidence names the reviewed sha"
+[ "$RECORD_RC" = "0" ] && ok "22.2 comment-only delta in a shell file RECORDS (rc 0)" || bad "22.2 shell comment-only delta (rc=$RECORD_RC, err=$RECORD_ERR)"
+assert_contains "$CI_R2" '"carry_arm":"code"' "22.2 the shell delta is carried by the same arm"
+assert_contains "$CI_R2" 'code identical to '"$CI_C2"', docstring/comment-only delta' "22.2 the evidence names the reviewed sha"
 
-# 21.3 ONE CHANGED EXECUTABLE LINE ⇒ REFUSES, with today's message and no record.
+# 22.3 ONE CHANGED EXECUTABLE LINE ⇒ REFUSES, with today's message and no record.
 rm -f "$(Q2 425503)"
 ci_record "$RECORD" 425503 "$CI_C3" "$CI_C4"
-[ "$RECORD_RC" = "3" ] && ok "21.3 a real code change REFUSES (exit 3)" || bad "21.3 a real code change (rc=$RECORD_RC, want 3)"
-[ ! -f "$(Q2 425503)" ] && ok "21.3 no record written on the refusal" || bad "21.3 a record was written over an unreviewed code change"
-assert_contains "$RECORD_ERR" "stale-sha guard: provided sha" "21.3 the refusal is the EXISTING one — the guard was refined, not relaxed"
-assert_not_contains "$RECORD_ERR" "#4105 code-identity carry" "21.3 the code arm did not fire on the code change"
+[ "$RECORD_RC" = "3" ] && ok "22.3 a real code change REFUSES (exit 3)" || bad "22.3 a real code change (rc=$RECORD_RC, want 3)"
+[ ! -f "$(Q2 425503)" ] && ok "22.3 no record written on the refusal" || bad "22.3 a record was written over an unreviewed code change"
+assert_contains "$RECORD_ERR" "stale-sha guard: provided sha" "22.3 the refusal is the EXISTING one — the guard was refined, not relaxed"
+assert_not_contains "$RECORD_ERR" "#4105 code-identity carry" "22.3 the code arm did not fire on the code change"
 
-# 21.4 a CHANGED BINARY file ⇒ REFUSES (fail closed: no comment syntax exists in a
+# 22.4 a CHANGED BINARY file ⇒ REFUSES (fail closed: no comment syntax exists in a
 #      binary, so "identical after stripping" is undefined).
 rm -f "$(Q2 425504)"
 ci_record "$RECORD" 425504 "$CI_C4" "$CI_C5"
-[ "$RECORD_RC" = "3" ] && ok "21.4 a changed binary file REFUSES (exit 3)" || bad "21.4 a changed binary (rc=$RECORD_RC, want 3)"
-[ ! -f "$(Q2 425504)" ] && ok "21.4 no record written for the binary delta" || bad "21.4 a record was written over a changed binary"
+[ "$RECORD_RC" = "3" ] && ok "22.4 a changed binary file REFUSES (exit 3)" || bad "22.4 a changed binary (rc=$RECORD_RC, want 3)"
+[ ! -f "$(Q2 425504)" ] && ok "22.4 no record written for the binary delta" || bad "22.4 a record was written over a changed binary"
 
-# 21.5 a COMMENT-ONLY delta in a language with NO confident stripper (.ts) ⇒ REFUSES.
+# 22.5 a COMMENT-ONLY delta in a language with NO confident stripper (.ts) ⇒ REFUSES.
 #      This is the arm's declared boundary: without a real parser a comment cannot be
 #      told from a regex literal or a template string, so the honest answer is
 #      "cannot normalise", and the caller must treat it as CHANGED.
 rm -f "$(Q2 425505)"
 ci_record "$RECORD" 425505 "$CI_C5" "$CI_C6"
-[ "$RECORD_RC" = "3" ] && ok "21.5 a .ts comment-only delta REFUSES (no confident normaliser ⇒ fail closed)" || bad "21.5 a .ts comment-only delta (rc=$RECORD_RC, want 3)"
-[ ! -f "$(Q2 425505)" ] && ok "21.5 no record written for the un-normalisable delta" || bad "21.5 a record was written over an un-normalisable delta"
+[ "$RECORD_RC" = "3" ] && ok "22.5 a .ts comment-only delta REFUSES (no confident normaliser ⇒ fail closed)" || bad "22.5 a .ts comment-only delta (rc=$RECORD_RC, want 3)"
+[ ! -f "$(Q2 425505)" ] && ok "22.5 no record written for the un-normalisable delta" || bad "22.5 a record was written over an un-normalisable delta"
 # ⛔ AND THE REFUSAL IS DIAGNOSABLE (review of this change): the helper names WHY it
 # refused, and that reason must reach the recorder's stderr. Swallowing it is how a
 # laner is told "the head moved, review again" with no way to tell a too-narrow
 # stripper from a real code change — the cost #4105 exists to remove.
 assert_contains "$RECORD_ERR" "code-identity: no confident normaliser" \
-    "21.5b the arm's refusal reaches stderr: the lane is told WHICH file could not be normalised, and why"
+    "22.5b the arm's refusal reaches stderr: the lane is told WHICH file could not be normalised, and why"
 
-# 21.6 MUTATION PIN — the normalisation itself is load-bearing. A copy that
+# 22.6 MUTATION PIN — the normalisation itself is load-bearing. A copy that
 #      compares the RAW blobs (what the recorder did before this change) must
-#      REFUSE 21.1's and 21.2's deltas: if it still recorded, these vectors would
+#      REFUSE 22.1's and 22.2's deltas: if it still recorded, these vectors would
 #      be proving nothing about the stripper.
 CI_MUT="$T/mut-4105-raw"
 mkdir -p "$CI_MUT/lib"
@@ -15199,7 +15208,7 @@ import sys
 src, dst = sys.argv[1], sys.argv[2]
 text = open(src).read()
 # ⛔ THE ANCHOR FOLLOWS THE ARM: the shipped line drops `2>&1` on purpose (the
-# helper's reason must reach stderr — 21.5b pins that), so a reversal mutation that
+# helper's reason must reach stderr — 22.5b pins that), so a reversal mutation that
 # still quoted the silent spelling stopped matching and ABORTED this harness before
 # its summary. A mutation anchor is a claim about the CURRENT text: when the arm
 # changes, the anchor is re-derived with it, never left pointing at the old line.
@@ -15210,18 +15219,18 @@ assert old in text, "mutation anchor not found"
 open(dst, "w").write(text.replace(old, new, 1))
 CIEOF
 if bash -n "$CI_MUT/record-review.sh" 2>/dev/null && ! cmp -s "$CI_MUT/record-review.sh" "$RECORD"; then
-    ok "21.6 mutation: the raw-blob copy parses and differs from the recorder"
+    ok "22.6 mutation: the raw-blob copy parses and differs from the recorder"
 else
-    bad "21.6 mutation: the raw-blob copy is unusable (identical to the recorder or unparseable)"
+    bad "22.6 mutation: the raw-blob copy is unusable (identical to the recorder or unparseable)"
 fi
 rm -f "$(Q2 425506)" "$(Q2 425507)"
 ci_record "$CI_MUT/record-review.sh" 425506 "$CI_C1" "$CI_C2"
-[ "$RECORD_RC" = "3" ] && ok "21.6 mutation: with the normalisation reverted, the DOCSTRING delta is REFUSED (21.1 is load-bearing)" || bad "21.6 mutation: the raw-blob copy still carried the docstring delta (rc=$RECORD_RC) — 21.1 tests nothing"
+[ "$RECORD_RC" = "3" ] && ok "22.6 mutation: with the normalisation reverted, the DOCSTRING delta is REFUSED (22.1 is load-bearing)" || bad "22.6 mutation: the raw-blob copy still carried the docstring delta (rc=$RECORD_RC) — 22.1 tests nothing"
 ci_record "$CI_MUT/record-review.sh" 425507 "$CI_C2" "$CI_C3"
-[ "$RECORD_RC" = "3" ] && ok "21.6 mutation: with the normalisation reverted, the SHELL COMMENT delta is REFUSED (21.2 is load-bearing)" || bad "21.6 mutation: the raw-blob copy still carried the shell comment delta (rc=$RECORD_RC) — 21.2 tests nothing"
-[ ! -f "$(Q2 425506)" ] && [ ! -f "$(Q2 425507)" ] && ok "21.6 mutation: the mutant wrote no record for either delta" || bad "21.6 the mutant wrote a record"
+[ "$RECORD_RC" = "3" ] && ok "22.6 mutation: with the normalisation reverted, the SHELL COMMENT delta is REFUSED (22.2 is load-bearing)" || bad "22.6 mutation: the raw-blob copy still carried the shell comment delta (rc=$RECORD_RC) — 22.2 tests nothing"
+[ ! -f "$(Q2 425506)" ] && [ ! -f "$(Q2 425507)" ] && ok "22.6 mutation: the mutant wrote no record for either delta" || bad "22.6 the mutant wrote a record"
 
-# 21.7 the STRIPPER ITSELF, at its own boundary (no gh, no recorder): identical
+# 22.7 the STRIPPER ITSELF, at its own boundary (no gh, no recorder): identical
 #      after stripping ⇒ 0, one executable line ⇒ 1, unknown language / binary /
 #      unparseable ⇒ 2 (never 0). Driven directly so a future refactor of the
 #      recorder cannot quietly lose these cases.
@@ -15229,28 +15238,28 @@ CI_CI="$SCRIPT_DIR/lib/code-identity.py"
 printf 'def f():\n    """a"""\n    return 1\n' > "$T/ci-a.py"
 printf 'def f():\n    """b, much longer\n    and reworded"""\n    # a comment\n    return 1\n' > "$T/ci-b.py"
 printf 'def f():\n    """a"""\n    return 2\n' > "$T/ci-c.py"
-if python3 "$CI_CI" "pkg/mod.py" "$T/ci-a.py" "$T/ci-b.py"; then ok "21.7 the stripper reports IDENTICAL for a docstring+comment-only delta"; else bad "21.7 the stripper reported a docstring-only delta as different (rc=$?)"; fi
+if python3 "$CI_CI" "pkg/mod.py" "$T/ci-a.py" "$T/ci-b.py"; then ok "22.7 the stripper reports IDENTICAL for a docstring+comment-only delta"; else bad "22.7 the stripper reported a docstring-only delta as different (rc=$?)"; fi
 CI_RC=0; python3 "$CI_CI" "pkg/mod.py" "$T/ci-a.py" "$T/ci-c.py" || CI_RC=$?
-[ "$CI_RC" = "1" ] && ok "21.7 the stripper reports DIFFERENT for a changed executable line (rc 1)" || bad "21.7 stripper rc=$CI_RC for a real code change (want 1)"
+[ "$CI_RC" = "1" ] && ok "22.7 the stripper reports DIFFERENT for a changed executable line (rc 1)" || bad "22.7 stripper rc=$CI_RC for a real code change (want 1)"
 CI_RC=0; python3 "$CI_CI" "tool.ts" "$T/ci-a.py" "$T/ci-b.py" || CI_RC=$?
-[ "$CI_RC" = "2" ] && ok "21.7 an unknown language is refused (rc 2), never reported identical" || bad "21.7 unknown language rc=$CI_RC (want 2)"
+[ "$CI_RC" = "2" ] && ok "22.7 an unknown language is refused (rc 2), never reported identical" || bad "22.7 unknown language rc=$CI_RC (want 2)"
 printf 'def f(:\n  broken\n' > "$T/ci-bad.py"
 CI_RC=0; python3 "$CI_CI" "pkg/mod.py" "$T/ci-a.py" "$T/ci-bad.py" || CI_RC=$?
-[ "$CI_RC" = "2" ] && ok "21.7 an unparseable .py is refused (rc 2), never reported identical" || bad "21.7 unparseable .py rc=$CI_RC (want 2)"
+[ "$CI_RC" = "2" ] && ok "22.7 an unparseable .py is refused (rc 2), never reported identical" || bad "22.7 unparseable .py rc=$CI_RC (want 2)"
 CI_RC=0; python3 "$CI_CI" "data.bin" "$T/ci-a.py" "$T/ci-bad.py" || CI_RC=$?
-[ "$CI_RC" = "2" ] && ok "21.7 a binary/unknown blob pair is refused (rc 2)" || bad "21.7 binary rc=$CI_RC (want 2)"
+[ "$CI_RC" = "2" ] && ok "22.7 a binary/unknown blob pair is refused (rc 2)" || bad "22.7 binary rc=$CI_RC (want 2)"
 # A heredoc body is DATA: a `#` line inside it must NOT be stripped (the one
 # false-identical the shell stripper could produce), so the pair is DIFFERENT.
 printf '#!/bin/bash\ncat <<%sEOF%s\n# kept\nEOF\n' "'" "'" > "$T/ci-h1.sh"
 printf '#!/bin/bash\ncat <<%sEOF%s\n# changed\nEOF\n' "'" "'" > "$T/ci-h2.sh"
 CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-h1.sh" "$T/ci-h2.sh" || CI_RC=$?
-[ "$CI_RC" = "1" ] && ok "21.7 a '#' line inside a heredoc BODY is data, not a comment (rc 1)" || bad "21.7 heredoc body '# 'line was stripped — rc=$CI_RC (want 1)"
+[ "$CI_RC" = "1" ] && ok "22.7 a '#' line inside a heredoc BODY is data, not a comment (rc 1)" || bad "22.7 heredoc body '# 'line was stripped — rc=$CI_RC (want 1)"
 
 # ⛔ THE VECTORS BELOW COME FROM THE REVIEW OF THIS CHANGE, and every `want` in them is what the
 # PRE-FIX helper returned as the OTHER value — each one was MEASURED against the shipped code before
 # the fix (the pre-fix rc is named in the assertion text so a later reader can re-measure it).
 #
-# 21.8 — A COMMENT SPLICED BY A LINE CONTINUATION IS NOT A COMMENT WE CAN DROP. POSIX.1-2017 XCU
+# 22.8 — A COMMENT SPLICED BY A LINE CONTINUATION IS NOT A COMMENT WE CAN DROP. POSIX.1-2017 XCU
 # §2.2.1 removes the backslash+newline pair BEFORE the input is split into tokens, so comment
 # recognition happens AFTER the splice: the `# c` line below is part of the previous command's tokens.
 # Pre-fix this pair compared IDENTICAL (rc 0) while the two files print `foo` + `bar: command not
@@ -15259,22 +15268,22 @@ CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-h1.sh" "$T/ci-h2.sh" || CI_RC=$?
 printf 'echo foo \\\n# c\nbar\n' > "$T/ci-k1.sh"
 printf 'echo foo \\\nbar\n' > "$T/ci-k2.sh"
 CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-k1.sh" "$T/ci-k2.sh" 2>/dev/null || CI_RC=$?
-[ "$CI_RC" = "2" ] && ok "21.8 a comment spliced onto the previous line by a continuation is REFUSED (rc 2), never carried as identical" || bad "21.8 continuation-spliced comment rc=$CI_RC (want 2 — pre-fix 0 carried a program nobody reviewed)"
+[ "$CI_RC" = "2" ] && ok "22.8 a comment spliced onto the previous line by a continuation is REFUSED (rc 2), never carried as identical" || bad "22.8 continuation-spliced comment rc=$CI_RC (want 2 — pre-fix 0 carried a program nobody reviewed)"
 # …AND THE OTHER DIRECTION. A whole-line comment that itself ends in a backslash swallows the NEXT
 # physical line as comment text, so fixing only the first shape would leave this one open.
 printf 'echo start\n# c \\\nbar\n' > "$T/ci-k3.sh"
 printf 'echo start\nbar\n' > "$T/ci-k4.sh"
 CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-k3.sh" "$T/ci-k4.sh" 2>/dev/null || CI_RC=$?
-[ "$CI_RC" = "2" ] && ok "21.8b a comment line that CONTINUES onto the next line is REFUSED (rc 2)" || bad "21.8b comment-continues rc=$CI_RC (want 2)"
+[ "$CI_RC" = "2" ] && ok "22.8b a comment line that CONTINUES onto the next line is REFUSED (rc 2)" || bad "22.8b comment-continues rc=$CI_RC (want 2)"
 # CONTROL: an ordinary continuation with NO comment near it must still be COMPARED (rc 1 for a changed
-# line), not refused — otherwise 21.8/21.8b would be satisfied by "refuse every continuation", a
+# line), not refused — otherwise 22.8/22.8b would be satisfied by "refuse every continuation", a
 # different and needlessly capability-losing rule that would silently shrink the arm to .py-only.
 printf 'echo hi \\\n  --flag\n' > "$T/ci-k5.sh"
 printf 'echo hi \\\n  --other\n' > "$T/ci-k6.sh"
 CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-k5.sh" "$T/ci-k6.sh" 2>/dev/null || CI_RC=$?
-[ "$CI_RC" = "1" ] && ok "21.8c a continuation with no comment in it is still COMPARED (rc 1), not blanket-refused" || bad "21.8c plain continuation rc=$CI_RC (want 1)"
+[ "$CI_RC" = "1" ] && ok "22.8c a continuation with no comment in it is still COMPARED (rc 1), not blanket-refused" || bad "22.8c plain continuation rc=$CI_RC (want 1)"
 
-# 21.9 — A SHEBANG IS EXECUTABLE CONTENT. `ast` discards it as a comment, so pre-fix a head move whose
+# 22.9 — A SHEBANG IS EXECUTABLE CONTENT. `ast` discards it as a comment, so pre-fix a head move whose
 # only delta was `#!/usr/bin/env python3` → `#!/usr/bin/env -S python3 -OO` compared IDENTICAL (rc 0),
 # while `-OO` changes what the interpreter does at import time (docstrings AND assertions stripped).
 # The shell normaliser already exempts `#!` from stripping for exactly this reason; the Python side
@@ -15282,14 +15291,14 @@ CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-k5.sh" "$T/ci-k6.sh" 2>/dev/null || CI
 printf '#!/usr/bin/env python3\ndef f():\n    """doc"""\n    return 1\n' > "$T/ci-s1.py"
 printf '#!/usr/bin/env -S python3 -OO\ndef f():\n    """doc"""\n    return 1\n' > "$T/ci-s2.py"
 CI_RC=0; python3 "$CI_CI" "pkg/mod.py" "$T/ci-s1.py" "$T/ci-s2.py" 2>/dev/null || CI_RC=$?
-[ "$CI_RC" = "1" ] && ok "21.9 a .py SHEBANG-ONLY delta is DIFFERENT (rc 1), never carried as docstring-only" || bad "21.9 shebang-only delta rc=$CI_RC (want 1 — pre-fix 0)"
+[ "$CI_RC" = "1" ] && ok "22.9 a .py SHEBANG-ONLY delta is DIFFERENT (rc 1), never carried as docstring-only" || bad "22.9 shebang-only delta rc=$CI_RC (want 1 — pre-fix 0)"
 # CONTROL: the SAME shebang with a docstring rewrite must still carry — the shebang comparison cannot
 # be allowed to turn the feature off for every script that has one.
 printf '#!/usr/bin/env python3\ndef f():\n    """first"""\n    return 1\n' > "$T/ci-s3.py"
 CI_RC=0; python3 "$CI_CI" "pkg/mod.py" "$T/ci-s1.py" "$T/ci-s3.py" 2>/dev/null || CI_RC=$?
-[ "$CI_RC" = "0" ] && ok "21.9b …while an IDENTICAL shebang with a docstring-only delta still carries (rc 0)" || bad "21.9b same-shebang docstring rc=$CI_RC (want 0)"
+[ "$CI_RC" = "0" ] && ok "22.9b …while an IDENTICAL shebang with a docstring-only delta still carries (rc 0)" || bad "22.9b same-shebang docstring rc=$CI_RC (want 0)"
 
-# 21.10 — `<<` INSIDE AN ARITHMETIC EXPANSION IS A SHIFT, NOT A HEREDOC. Pre-fix `n=$(( 1 << 4 ))`
+# 22.10 — `<<` INSIDE AN ARITHMETIC EXPANSION IS A SHIFT, NOT A HEREDOC. Pre-fix `n=$(( 1 << 4 ))`
 # refused as `unparseable heredoc operator` (rc 2), so ANY script containing a left shift could never
 # carry (review P3). Fail-closed, so it cost re-reviews rather than soundness — but it cost them on
 # every docstring touch of such a script, which is the cost #4105 exists to remove.
@@ -15297,27 +15306,27 @@ printf '#!/bin/bash\nn=$(( 1 << 4 ))\necho $n\n' > "$T/ci-a1.sh"
 cp "$T/ci-a1.sh" "$T/ci-a2.sh"
 printf '#!/bin/bash\nn=$(( 1 << 5 ))\necho $n\n' > "$T/ci-a3.sh"
 CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-a1.sh" "$T/ci-a2.sh" 2>/dev/null || CI_RC=$?
-[ "$CI_RC" = "0" ] && ok "21.10 an arithmetic left shift no longer refuses (rc 0 for two identical scripts)" || bad "21.10 arithmetic shift rc=$CI_RC (want 0 — pre-fix 2)"
+[ "$CI_RC" = "0" ] && ok "22.10 an arithmetic left shift no longer refuses (rc 0 for two identical scripts)" || bad "22.10 arithmetic shift rc=$CI_RC (want 0 — pre-fix 2)"
 CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-a1.sh" "$T/ci-a3.sh" 2>/dev/null || CI_RC=$?
-[ "$CI_RC" = "1" ] && ok "21.10b a CHANGED shift is still DIFFERENT (rc 1)" || bad "21.10b changed shift rc=$CI_RC (want 1)"
+[ "$CI_RC" = "1" ] && ok "22.10b a CHANGED shift is still DIFFERENT (rc 1)" || bad "22.10b changed shift rc=$CI_RC (want 1)"
 # ANTI-REGRESSION for the `<<` skip: a REAL heredoc that follows an arithmetic expansion must still
 # open its body, so its `#` line stays DATA. Without this, "ignore `<<` inside arithmetic" could be made
-# to ignore a heredoc too and 21.7's heredoc vector would not notice (no arithmetic on its line).
+# to ignore a heredoc too and 22.7's heredoc vector would not notice (no arithmetic on its line).
 printf '#!/bin/bash\nn=$((1<<2))\ncat <<%sEOF%s\n# kept\nEOF\n' "'" "'" > "$T/ci-a4.sh"
 printf '#!/bin/bash\nn=$((1<<2))\ncat <<%sEOF%s\n# changed\nEOF\n' "'" "'" > "$T/ci-a5.sh"
 CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-a4.sh" "$T/ci-a5.sh" 2>/dev/null || CI_RC=$?
-[ "$CI_RC" = "1" ] && ok "21.10c a heredoc AFTER an arithmetic expansion still keeps its body verbatim (rc 1)" || bad "21.10c heredoc after arithmetic rc=$CI_RC (want 1)"
+[ "$CI_RC" = "1" ] && ok "22.10c a heredoc AFTER an arithmetic expansion still keeps its body verbatim (rc 1)" || bad "22.10c heredoc after arithmetic rc=$CI_RC (want 1)"
 
-# 21.11 — THE HELPER MUST NOT WARN. `ast.Str` was resolved on every docstring check; it is deprecated
+# 22.11 — THE HELPER MUST NOT WARN. `ast.Str` was resolved on every docstring check; it is deprecated
 # since 3.12, and the recorder deliberately no longer swallows this helper's stderr (#4105 finding 2 of
 # the first review), so a deprecation warning would land in a lane's diagnosis looking like a refusal
 # reason. Run with `-W error::DeprecationWarning` so it is a FAILURE here, not a cosmetic line — the
 # filter is what makes this vector non-vacuous on a box whose default filter hides it.
 CI_RC=0; python3 -W error::DeprecationWarning "$CI_CI" "pkg/mod.py" "$T/ci-a.py" "$T/ci-b.py" 2>/dev/null || CI_RC=$?
-[ "$CI_RC" = "0" ] && ok "21.11 no DeprecationWarning on a docstring-only pair (ast.Str is never resolved)" || bad "21.11 helper rc=$CI_RC under -W error::DeprecationWarning (want 0 — pre-fix resolves ast.Str)"
+[ "$CI_RC" = "0" ] && ok "22.11 no DeprecationWarning on a docstring-only pair (ast.Str is never resolved)" || bad "22.11 helper rc=$CI_RC under -W error::DeprecationWarning (want 0 — pre-fix resolves ast.Str)"
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════════
-# 21.12-21.14 — TWO GUARDS IN THE RECORDER'S ARM, AND THE PRIOR-RECORD GUARD, ALL WITH NO VECTOR
+# 22.12-22.14 — TWO GUARDS IN THE RECORDER'S ARM, AND THE PRIOR-RECORD GUARD, ALL WITH NO VECTOR
 # (review of #4105: "the mode-change and >100 paths refusals … are reachable but unpinned", and
 # "the new prior-record guard has no vector at all"). Each drives the REAL recorder against the REAL
 # fixture above, so the guard's own code is what answers.
@@ -15341,7 +15350,7 @@ ci_seed_prior() { # <pr> <head-sha> <verdict> <evidence> — a superseded record
     printf '{"pr":%s,"head_sha":"%s","verdict":"%s","evidence":"%s","repo":"daniel-ospina/agent-infra"}\n' \
         "$1" "$2" "$3" "$4" > "$f"
 }
-# 21.12 — A MODE CHANGE IS EXECUTABLE-LINE MATERIAL. `git diff --raw` reports the SAME blob ids for a
+# 22.12 — A MODE CHANGE IS EXECUTABLE-LINE MATERIAL. `git diff --raw` reports the SAME blob ids for a
 # `chmod +x`, so a copy comparing only blob CONTENT would call it prose and carry the verdict; the arm
 # refuses on `omode != nmode`. Deleting that line reddens nothing before this vector existed.
 chmod +x "$CI_REPO/run.sh"
@@ -15350,14 +15359,14 @@ git -C "$CI_REPO" -c commit.gpgsign=false commit -q -m "mode change"
 CI_C7="$(git -C "$CI_REPO" rev-parse HEAD)"
 if [ "$(git -C "$CI_REPO" rev-parse "$CI_C6:run.sh")" = "$(git -C "$CI_REPO" rev-parse "$CI_C7:run.sh")" ] \
    && git -C "$CI_REPO" diff --summary "$CI_C6" "$CI_C7" | grep -q 'mode change 100644 => 100755'; then
-    ok "21.12 fixture: C6→C7 is a MODE-ONLY change on one path (same blob id, so only the mode guard can see it)"
+    ok "22.12 fixture: C6→C7 is a MODE-ONLY change on one path (same blob id, so only the mode guard can see it)"
 else
-    bad "21.12 fixture: C6→C7 is not a mode-only delta — the vector would be measuring something else"
+    bad "22.12 fixture: C6→C7 is not a mode-only delta — the vector would be measuring something else"
 fi
 rm -f "$(Q2 425508)"
 ci_record "$RECORD" 425508 "$CI_C6" "$CI_C7"
-[ "$RECORD_RC" = "3" ] && ok "21.12 a MODE-ONLY delta REFUSES (exit 3) — chmod is executable-line material, not prose" || bad "21.12 mode-only delta (rc=$RECORD_RC, want 3)"
-[ ! -f "$(Q2 425508)" ] && ok "21.12 no record written over a mode change" || bad "21.12 a record was written over a mode change"
+[ "$RECORD_RC" = "3" ] && ok "22.12 a MODE-ONLY delta REFUSES (exit 3) — chmod is executable-line material, not prose" || bad "22.12 mode-only delta (rc=$RECORD_RC, want 3)"
+[ ! -f "$(Q2 425508)" ] && ok "22.12 no record written over a mode change" || bad "22.12 a record was written over a mode change"
 # MUTATION PIN: drop the mode guard from a copy and the SAME fixture records — so the line is the
 # reason, not some other refusal in the chain.
 CI_MUT2="$T/mut-4105-mode"
@@ -15373,15 +15382,15 @@ assert old in text, "mode-guard anchor not found"
 open(dst, "w").write(text.replace(old, "", 1))
 CIEOF
 if bash -n "$CI_MUT2/record-review.sh" 2>/dev/null && ! cmp -s "$CI_MUT2/record-review.sh" "$RECORD"; then
-    ok "21.12 mutation: the mode-guard-free copy parses and differs from the recorder"
+    ok "22.12 mutation: the mode-guard-free copy parses and differs from the recorder"
 else
-    bad "21.12 mutation: the mode-guard-free copy is unusable (identical to the recorder or unparseable)"
+    bad "22.12 mutation: the mode-guard-free copy is unusable (identical to the recorder or unparseable)"
 fi
 rm -f "$(Q2 425508)"
 ci_record "$CI_MUT2/record-review.sh" 425508 "$CI_C6" "$CI_C7"
-[ "$RECORD_RC" = "0" ] && ok "21.12 MUTATION PIN: without the mode guard the same chmod delta is CARRIED (rc 0) — the guard is load-bearing" || bad "21.12 mutation NOT caught (rc=$RECORD_RC) — 21.12 passes without the mode guard"
+[ "$RECORD_RC" = "0" ] && ok "22.12 MUTATION PIN: without the mode guard the same chmod delta is CARRIED (rc 0) — the guard is load-bearing" || bad "22.12 mutation NOT caught (rc=$RECORD_RC) — 22.12 passes without the mode guard"
 
-# 21.13 — THE PATH CEILING. 101 comment-only files are below the per-file truth but above
+# 22.13 — THE PATH CEILING. 101 comment-only files are below the per-file truth but above
 # `CODE_IDENTITY_MAX_FILES=100`; the arm refuses rather than carrying an unbounded head move. Nothing
 # asserted it before, so the ceiling could be deleted (or raised) with the suite green.
 mkdir -p "$CI_REPO/many"
@@ -15394,11 +15403,11 @@ git -C "$CI_REPO" add -A
 git -C "$CI_REPO" -c commit.gpgsign=false commit -q -m "many comment rewrites"
 CI_C9="$(git -C "$CI_REPO" rev-parse HEAD)"
 CI_NPATHS="$(git -C "$CI_REPO" diff --name-only "$CI_C8" "$CI_C9" | grep -c . || true)"
-[ "$CI_NPATHS" = "101" ] && ok "21.13 fixture: C8→C9 touches 101 paths, each comment-only (one over the ceiling)" || bad "21.13 fixture: C8→C9 touches $CI_NPATHS paths, want 101"
+[ "$CI_NPATHS" = "101" ] && ok "22.13 fixture: C8→C9 touches 101 paths, each comment-only (one over the ceiling)" || bad "22.13 fixture: C8→C9 touches $CI_NPATHS paths, want 101"
 rm -f "$(Q2 425509)"
 ci_record "$RECORD" 425509 "$CI_C8" "$CI_C9"
-[ "$RECORD_RC" = "3" ] && ok "21.13 an over-ceiling head move REFUSES (exit 3)" || bad "21.13 over-ceiling delta (rc=$RECORD_RC, want 3)"
-[ ! -f "$(Q2 425509)" ] && ok "21.13 no record written over an over-ceiling delta" || bad "21.13 a record was written over an over-ceiling delta"
+[ "$RECORD_RC" = "3" ] && ok "22.13 an over-ceiling head move REFUSES (exit 3)" || bad "22.13 over-ceiling delta (rc=$RECORD_RC, want 3)"
+[ ! -f "$(Q2 425509)" ] && ok "22.13 no record written over an over-ceiling delta" || bad "22.13 a record was written over an over-ceiling delta"
 # MUTATION PIN: raising the ceiling makes the SAME fixture carry — so the ceiling, not some other
 # guard, is what refused. (This is the one direction that proves the constant is read at all.)
 CI_MUT3="$T/mut-4105-ceiling"
@@ -15407,15 +15416,15 @@ cp "$SCRIPT_DIR/lib/diff-normalize.py" "$CI_MUT3/lib/diff-normalize.py"
 cp "$SCRIPT_DIR/lib/code-identity.py" "$CI_MUT3/lib/code-identity.py"
 sed 's/^CODE_IDENTITY_MAX_FILES=100$/CODE_IDENTITY_MAX_FILES=200/' "$RECORD" > "$CI_MUT3/record-review.sh"
 if ! cmp -s "$CI_MUT3/record-review.sh" "$RECORD" && bash -n "$CI_MUT3/record-review.sh" 2>/dev/null; then
-    ok "21.13 mutation: the raised-ceiling copy parses and differs from the recorder"
+    ok "22.13 mutation: the raised-ceiling copy parses and differs from the recorder"
 else
-    bad "21.13 mutation: the raised-ceiling copy is unusable — re-anchor it rather than dropping the pin"
+    bad "22.13 mutation: the raised-ceiling copy is unusable — re-anchor it rather than dropping the pin"
 fi
 rm -f "$(Q2 425509)"
 ci_record "$CI_MUT3/record-review.sh" 425509 "$CI_C8" "$CI_C9"
-[ "$RECORD_RC" = "0" ] && ok "21.13 MUTATION PIN: with the ceiling raised the same 101-path delta is CARRIED (rc 0) — the ceiling is load-bearing" || bad "21.13 mutation NOT caught (rc=$RECORD_RC) — 21.13 passes without the ceiling"
+[ "$RECORD_RC" = "0" ] && ok "22.13 MUTATION PIN: with the ceiling raised the same 101-path delta is CARRIED (rc 0) — the ceiling is load-bearing" || bad "22.13 mutation NOT caught (rc=$RECORD_RC) — 22.13 passes without the ceiling"
 
-# 21.14 — THE PRIOR-RECORD GUARD (#4105 review, finding 3). The `code` arm INHERITS the superseded
+# 22.14 — THE PRIOR-RECORD GUARD (#4105 review, finding 3). The `code` arm INHERITS the superseded
 # record's `evidence`, so the record it inherits from must name the REVIEWED head and the SAME verdict;
 # otherwise a record minted at an unrelated head — or a `clean-micro` behind a `clean` carry — hands
 # over evidence that covers a tree nobody reviewed. It is reached ONLY without `--evidence` (a verified
@@ -15425,20 +15434,20 @@ ci_record "$CI_MUT3/record-review.sh" 425509 "$CI_C8" "$CI_C9"
 #       by the existing carry-provenance guard (exit 3) rather than minted on a borrowed ref.
 ci_seed_prior 425510 "$CI_C3" clean "comment:777"
 ci_record_bare "$RECORD" 425510 "$CI_C1" "$CI_C2"
-[ "$RECORD_RC" = "3" ] && ok "21.14 a prior record at a DIFFERENT head does not authorise the carry (exit 3)" || bad "21.14 wrong-head prior (rc=$RECORD_RC, want 3)"
-assert_contains "$RECORD_ERR" "⚠️ #4105: the record being superseded" "21.14 …and the recorder NAMES the mismatch instead of inheriting silently"
-assert_contains "$RECORD_ERR" "NOT the reviewed head" "21.14 …saying the prior record is not the reviewed head"
-assert_contains "$RECORD_ERR" "carry-provenance" "21.14 …and the refusal is the existing carry-provenance guard (no artifact was manufactured)"
-assert_contains "$(cat "$(Q2 425510)" 2>/dev/null || true)" '"head_sha":"'"$CI_C3"'"' "21.14 the superseded record is left at its own head (nothing was re-bound)"
-assert_not_contains "$RECORD_ERR" "evidence=comment:777" "21.14 the FOREIGN evidence was NOT inherited"
+[ "$RECORD_RC" = "3" ] && ok "22.14 a prior record at a DIFFERENT head does not authorise the carry (exit 3)" || bad "22.14 wrong-head prior (rc=$RECORD_RC, want 3)"
+assert_contains "$RECORD_ERR" "⚠️ #4105: the record being superseded" "22.14 …and the recorder NAMES the mismatch instead of inheriting silently"
+assert_contains "$RECORD_ERR" "NOT the reviewed head" "22.14 …saying the prior record is not the reviewed head"
+assert_contains "$RECORD_ERR" "carry-provenance" "22.14 …and the refusal is the existing carry-provenance guard (no artifact was manufactured)"
+assert_contains "$(cat "$(Q2 425510)" 2>/dev/null || true)" '"head_sha":"'"$CI_C3"'"' "22.14 the superseded record is left at its own head (nothing was re-bound)"
+assert_not_contains "$RECORD_ERR" "evidence=comment:777" "22.14 the FOREIGN evidence was NOT inherited"
 #   (b) POSITIVE CONTROL — the guard is not a blanket refusal: a prior record AT the reviewed head with
 #       the same verdict IS inherited, which is the behaviour the arm exists for.
 ci_seed_prior 425511 "$CI_C1" clean "comment:778"
 ci_record_bare "$RECORD" 425511 "$CI_C1" "$CI_C2"
 CI_R3="$(cat "$(Q2 425511)" 2>/dev/null || true)"
-[ "$RECORD_RC" = "0" ] && ok "21.14b a prior record AT the reviewed head DOES authorise the carry (rc 0)" || bad "21.14b matching prior (rc=$RECORD_RC, want 0, err=$RECORD_ERR)"
-assert_contains "$CI_R3" '"evidence":"comment:778' "21.14b …and the inherited artifact is recorded, not dropped (the prior ref, with the #4105 provenance note appended)"
-assert_not_contains "$RECORD_ERR" "⚠️ #4105: the record being superseded" "21.14b …with no mismatch warning"
+[ "$RECORD_RC" = "0" ] && ok "22.14b a prior record AT the reviewed head DOES authorise the carry (rc 0)" || bad "22.14b matching prior (rc=$RECORD_RC, want 0, err=$RECORD_ERR)"
+assert_contains "$CI_R3" '"evidence":"comment:778' "22.14b …and the inherited artifact is recorded, not dropped (the prior ref, with the #4105 provenance note appended)"
+assert_not_contains "$RECORD_ERR" "⚠️ #4105: the record being superseded" "22.14b …with no mismatch warning"
 # MUTATION PIN: restore the pre-fix unconditional inherit and the WRONG-HEAD fixture records (rc 0) with
 # the foreign `comment:777` — which is the exact unsoundness the guard removes.
 CI_MUT4="$T/mut-4105-prior"
@@ -15456,16 +15465,16 @@ assert old in text, "prior-record guard anchor not found"
 open(dst, "w").write(text.replace(old, new, 1))
 CIEOF
 if bash -n "$CI_MUT4/record-review.sh" 2>/dev/null && ! cmp -s "$CI_MUT4/record-review.sh" "$RECORD"; then
-    ok "21.14 mutation: the unconditional-inherit copy parses and differs from the recorder"
+    ok "22.14 mutation: the unconditional-inherit copy parses and differs from the recorder"
 else
-    bad "21.14 mutation: the unconditional-inherit copy is unusable — re-anchor the pin"
+    bad "22.14 mutation: the unconditional-inherit copy is unusable — re-anchor the pin"
 fi
 ci_seed_prior 425510 "$CI_C3" clean "comment:777"
 ci_record_bare "$CI_MUT4/record-review.sh" 425510 "$CI_C1" "$CI_C2"
-[ "$RECORD_RC" = "0" ] && ok "21.14 MUTATION PIN: inheriting unconditionally CARRIES the wrong-head record's evidence (rc 0) — the guard is load-bearing" || bad "21.14 mutation NOT caught (rc=$RECORD_RC) — 21.14 passes without the guard"
-assert_contains "$(cat "$(Q2 425510)" 2>/dev/null || true)" '"evidence":"comment:777' "21.14 MUTATION PIN: …and that is exactly how the foreign artifact got carried"
+[ "$RECORD_RC" = "0" ] && ok "22.14 MUTATION PIN: inheriting unconditionally CARRIES the wrong-head record's evidence (rc 0) — the guard is load-bearing" || bad "22.14 mutation NOT caught (rc=$RECORD_RC) — 22.14 passes without the guard"
+assert_contains "$(cat "$(Q2 425510)" 2>/dev/null || true)" '"evidence":"comment:777' "22.14 MUTATION PIN: …and that is exactly how the foreign artifact got carried"
 
-# 21.15 — AN EMPTY HELPER IS NOT A MISSING ONE, AND IT IS THE WORSE CASE. `python3 empty.py a b` exits
+# 22.15 — AN EMPTY HELPER IS NOT A MISSING ONE, AND IT IS THE WORSE CASE. `python3 empty.py a b` exits
 # 0 with no output, and the arm reads a ZERO status as "the two files normalise to the SAME code" — so
 # a truncated or half-copied sibling would carry EVERY head move, a real code change included. The
 # farm guards `[ -s ]` on `lib/diff-normalize.py` for the same reason (an empty normalizer hashes the
@@ -15479,8 +15488,8 @@ cp "$RECORD" "$CI_MUT5/record-review.sh"
 : > "$CI_MUT5/lib/code-identity.py"          # ZERO bytes: present, runnable, and always "identical"
 rm -f "$(Q2 425512)"
 ci_record "$CI_MUT5/record-review.sh" 425512 "$CI_C1" "$CI_C2"
-[ "$RECORD_RC" = "3" ] && ok "21.15 a ZERO-BYTE code-identity.py does NOT carry (exit 3)" || bad "21.15 empty helper carried a docstring delta (rc=$RECORD_RC, want 3 — an empty .py exits 0, which this arm reads as identical)"
-[ ! -f "$(Q2 425512)" ] && ok "21.15 no record written when the helper is empty" || bad "21.15 a record was written with an empty helper"
+[ "$RECORD_RC" = "3" ] && ok "22.15 a ZERO-BYTE code-identity.py does NOT carry (exit 3)" || bad "22.15 empty helper carried a docstring delta (rc=$RECORD_RC, want 3 — an empty .py exits 0, which this arm reads as identical)"
+[ ! -f "$(Q2 425512)" ] && ok "22.15 no record written when the helper is empty" || bad "22.15 a record was written with an empty helper"
 # MUTATION PIN: with the pre-fix `-f` guard the SAME empty helper carries the SAME delta (rc 0) — so the
 # `-s` is what refuses, not the missing-helper branch or the arm failing for another reason.
 CI_MUT6="$T/mut-4105-empty-f"
@@ -15490,14 +15499,113 @@ cp "$SCRIPT_DIR/lib/diff-normalize.py" "$CI_MUT6/lib/diff-normalize.py"
 sed 's/^  \[ -s "\$CODE_IDENTITY_PY" \] || return 1$/  [ -f "$CODE_IDENTITY_PY" ] || return 1/' \
     "$RECORD" > "$CI_MUT6/record-review.sh"
 if ! cmp -s "$CI_MUT6/record-review.sh" "$RECORD" && bash -n "$CI_MUT6/record-review.sh" 2>/dev/null; then
-    ok "21.15 mutation: the -f copy parses and differs from the recorder"
+    ok "22.15 mutation: the -f copy parses and differs from the recorder"
 else
-    bad "21.15 mutation: the -f copy is unusable — re-anchor it rather than dropping the pin"
+    bad "22.15 mutation: the -f copy is unusable — re-anchor it rather than dropping the pin"
 fi
 rm -f "$(Q2 425512)"
 ci_record "$CI_MUT6/record-review.sh" 425512 "$CI_C1" "$CI_C2"
-[ "$RECORD_RC" = "0" ] && ok "21.15 MUTATION PIN: with the pre-fix \`-f\` guard the SAME empty helper CARRIES the delta (rc 0) — the emptiness check is load-bearing" || bad "21.15 mutation NOT caught (rc=$RECORD_RC) — 21.15 passes without the -s guard"
+[ "$RECORD_RC" = "0" ] && ok "22.15 MUTATION PIN: with the pre-fix \`-f\` guard the SAME empty helper CARRIES the delta (rc 0) — the emptiness check is load-bearing" || bad "22.15 mutation NOT caught (rc=$RECORD_RC) — 22.15 passes without the -s guard"
 rm -f "$(Q2 425512)"
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════════
+# 22.16-22.18 — THE NORMALISATION DEFECTS THE REVIEW OF THIS CHANGE FOUND (and one it did not)
+#
+# Every `want` below is the value the PRE-FIX helper returned as the OTHER answer; each pre-fix rc is
+# named in the assertion text so a later reader can re-measure instead of trusting this comment.
+
+# 22.16 — A SPACE/TAB-ONLY LINE IS A SEPARATOR, BUT NOT AFTER A CONTINUATION (review finding 5).
+# Pre-fix the blank line was preserved byte-for-byte while whole-line comments were dropped, so
+# `# c` DELETED carried (rc 0) while `# c` → blank — the same repair with the blank left behind, which
+# is what an editor does — was REFUSED (rc 1) and bought a fresh PAID review. That is the exact cost
+# #4105 exists to remove, so the arm could not carry the commonest comment repair there is.
+printf '#!/bin/sh\necho hi\n# c\necho bye\n'   > "$T/ci-bl-comment.sh"
+printf '#!/bin/sh\necho hi\n\necho bye\n'       > "$T/ci-bl-blank.sh"
+printf '#!/bin/sh\necho hi\n \necho bye\n'      > "$T/ci-bl-space.sh"
+printf '#!/bin/sh\necho hi\necho bye\n'         > "$T/ci-bl-gone.sh"
+CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-bl-comment.sh" "$T/ci-bl-blank.sh" 2>/dev/null || CI_RC=$?
+[ "$CI_RC" = "0" ] && ok "22.16 a comment replaced by a BLANK line is the same code (rc 0)" || bad "22.16 comment→blank rc=$CI_RC (want 0 — pre-fix 1: the commonest comment repair still paid a full re-review)"
+CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-bl-comment.sh" "$T/ci-bl-space.sh" 2>/dev/null || CI_RC=$?
+[ "$CI_RC" = "0" ] && ok "22.16b …and by a blank line with TRAILING SPACES (rc 0)" || bad "22.16b comment→' ' rc=$CI_RC (want 0 — pre-fix 1)"
+CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-bl-blank.sh" "$T/ci-bl-space.sh" 2>/dev/null || CI_RC=$?
+[ "$CI_RC" = "0" ] && ok "22.16c …and two blank lines differing only in their TRAILING SPACES (rc 0)" || bad "22.16c trailing-space-only blank rc=$CI_RC (want 0 — pre-fix 1)"
+CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-bl-comment.sh" "$T/ci-bl-gone.sh" 2>/dev/null || CI_RC=$?
+[ "$CI_RC" = "0" ] && ok "22.16d CONTROL: deleting the comment outright still carries (rc 0) — 22.16 did not turn the drop on for comment lines only" || bad "22.16d comment deleted rc=$CI_RC (want 0)"
+# ⛔ THE OTHER DIRECTION, AND THE REASON 22.16 IS NOT "DROP EVERY BLANK LINE". Immediately after a
+# line continuation the blank line's NEWLINE TERMINATES the spliced command (POSIX §2.2.1 removes
+# backslash+newline BEFORE tokenising), so the two scripts below are DIFFERENT programs — measured:
+# the first prints `foo` and then `bar: command not found`, the second prints `foo bar`. A naive
+# unconditional drop normalises both to `echo foo \`⏎`bar` and returns rc 0, a NEW false identical in
+# the fail-open direction created by the fix for 22.16. 22.16 and 22.16e can only both hold with the
+# `prev_continued` exception in `normalise_shell`.
+printf '#!/bin/sh\necho foo \\\n   \nbar\n'  > "$T/ci-bl-cont.sh"
+printf '#!/bin/sh\necho foo \\\nbar\n'       > "$T/ci-bl-nocont.sh"
+CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-bl-cont.sh" "$T/ci-bl-nocont.sh" 2>/dev/null || CI_RC=$?
+[ "$CI_RC" = "1" ] && ok "22.16e a blank line that TERMINATES a spliced command is still DIFFERENT (rc 1), never dropped into a false identical" || bad "22.16e continuation-adjacent blank rc=$CI_RC (want 1 — an unconditional blank-line drop makes this 0 and carries a program nobody reviewed)"
+
+# 22.17 — `\r` / `\v` ARE DATA TO A SHELL, SO `str.strip()` IS THE WRONG BLANK TEST (found while
+# fixing 22.16; not in the review). The whole-line-comment test used `line.strip()`, which strips
+# `\r`, `\v`, `\f` and `\x1c`-`\x1f` as well as space/tab — none of which is whitespace to a shell.
+# So a line whose content is `\r#x` was dropped as a comment, while bash executes it as
+# `$'\r#x': command not found`. MEASURED pre-fix: rc 0 — "identical" across an executable line that
+# was removed, the one outcome this module's own docstring says must never happen, inside the merge
+# gate's trust boundary. The fix is one predicate (`lstrip(" \t")`), which also makes this test agree
+# with `_line_scan`'s already-shell-correct comment position test instead of contradicting it.
+printf '#!/bin/sh\necho a\n\r#x\necho b\n'      > "$T/ci-cr.sh"
+printf '#!/bin/sh\necho a\n\v#x\necho b\n'      > "$T/ci-vt.sh"
+printf '#!/bin/sh\necho a\necho b\n'            > "$T/ci-none.sh"
+printf '#!/bin/sh\necho a\n   #x\necho b\n'      > "$T/ci-space.sh"
+CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-cr.sh" "$T/ci-none.sh" 2>/dev/null || CI_RC=$?
+[ "$CI_RC" = "1" ] && ok "22.17 a \\r-prefixed '#x' line is DATA, not a comment (rc 1)" || bad "22.17 \\r#x line rc=$CI_RC (want 1 — pre-fix 0 carried a script whose executable line was deleted)"
+CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-vt.sh" "$T/ci-none.sh" 2>/dev/null || CI_RC=$?
+[ "$CI_RC" = "1" ] && ok "22.17b …and a \\v-prefixed one is DATA too (rc 1)" || bad "22.17b \\v#x line rc=$CI_RC (want 1 — pre-fix 0)"
+CI_RC=0; python3 "$CI_CI" "run.sh" "$T/ci-space.sh" "$T/ci-none.sh" 2>/dev/null || CI_RC=$?
+[ "$CI_RC" = "0" ] && ok "22.17c CONTROL: a SPACE-indented '#x' line IS a comment and still carries (rc 0)" || bad "22.17c space-indented comment rc=$CI_RC (want 0 — the fix must not turn every indented comment into data)"
+
+# 22.18 — A TRUNCATED `--raw -z` HEADER IS REFUSED, NOT SKIPPED (review finding 6). `read` leaves
+# `$osha`/`$nsha` EMPTY on a short header token, and every arm after it then passes VACUOUSLY: the
+# zero-sha test finds no forty zeros, `"$omode" = "$nmode"` holds, and `"$osha" = "$nsha"` holds too —
+# so the token is `continue`d. With no path field behind it the loop examined ZERO files and
+# `code_identity_carry` still `return 0`, i.e. the arm answered "the code is identical" having looked
+# at nothing. Unreachable through real `git diff --raw`, which is why it needs a wrapper to be
+# demonstrated at all — but it is a fail-open in the merge gate's trust boundary, and the function's
+# `*)` arm already refuses a stray token for exactly this reason.
+CI_RAWZ="$T/bin-rawz"; mkdir -p "$CI_RAWZ"
+CI_REAL_GIT="$(command -v git)"
+cat > "$CI_RAWZ/git" <<RAWZ
+#!/bin/bash
+# Pass through to the real git, except a \`--raw\` diff when RAWZ_MALFORMED=1: emit ONE header token
+# truncated after the two mode fields, and no path field after it.
+for _a in "\$@"; do
+  if [ "\$_a" = "--raw" ] && [ "\${RAWZ_MALFORMED:-1}" = "1" ]; then printf ':100644 100644 \0'; exit 0; fi
+done
+exec "$CI_REAL_GIT" "\$@"
+RAWZ
+chmod +x "$CI_RAWZ/git"
+ci_record_rawz() { # <pr> <reviewed> <head> <malformed 1|0> — ci_record with one extra PATH entry
+    local pr="$1" reviewed="$2" head="$3" mal="$4"
+    local rcfile="$T/rc-rawz" errfile="$T/err-rawz"
+    rm -f "$rcfile" "$errfile"; : > "$LOG"
+    (
+        export HOME="$F_HOME" PATH="$CI_RAWZ:$T/bin:$PATH" GH_STUB_LOG="$LOG"
+        export STUB_HEAD_SHA="$head" STUB_EVIDENCE_PR="$pr" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+        export RECORD_REVIEW_LOCAL_REPO="$CI_REPO" RECORD_REVIEW_LOCAL_DIFF_NOFETCH=1
+        export RAWZ_MALFORMED="$mal"
+        rc=0
+        bash "$RECORD" "$pr" "$reviewed" clean daniel-ospina/agent-infra --evidence "comment:$(( pr * 10 + 1 ))" 2>"$errfile" || rc=$?
+        printf '%s' "$rc" > "$rcfile"
+    )
+    RECORD_RC="$(cat "$rcfile" 2>/dev/null || echo 99)"
+    RECORD_ERR="$(cat "$errfile" 2>/dev/null || true)"
+}
+rm -f "$(Q2 425520)"
+ci_record_rawz 425520 "$CI_C2" "$CI_C3" 0
+[ "$RECORD_RC" = "0" ] && ok "22.18 CONTROL: the same wrapper with REAL --raw framing still carries the comment-only delta (rc 0)" || bad "22.18 control rc=$RECORD_RC (want 0 — the wrapper itself must not be what refuses, or 22.18 measures the wrapper)"
+rm -f "$(Q2 425521)"
+ci_record_rawz 425521 "$CI_C2" "$CI_C3" 1
+[ "$RECORD_RC" = "3" ] && ok "22.18 a TRUNCATED --raw -z header REFUSES (exit 3), never 'zero paths examined ⇒ identical'" || bad "22.18 malformed header rc=$RECORD_RC (want 3 — pre-fix 0: the empty-sha token was skipped and the arm returned 0 having examined NO files)"
+[ ! -f "$(Q2 425521)" ] && ok "22.18 no record written from a diff framing this parser could not read" || bad "22.18 a record was written over an unparsed diff framing"
+rm -f "$(Q2 425520)" "$(Q2 425521)"
 
 
 cd "$ORIG_PWD" 2>/dev/null || cd "$T" || true

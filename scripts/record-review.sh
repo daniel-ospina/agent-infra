@@ -6260,6 +6260,23 @@ code_identity_carry() { # <reviewed-sha> <current-head> -> 0 = code identical, 1
     case "$tok" in
       :*)
         IFS=' ' read -r omode nmode osha nsha _st <<< "${tok#:}"
+        # ⛔ VALIDATE THESE FIELDS; DO NOT ASSUME THEM (review of #4259, finding 6).
+        # `read` leaves a field EMPTY on a short token, and then EVERY arm below
+        # passes vacuously: the zero-sha arm finds no forty zeros, `"$omode" = "$nmode"`
+        # holds for `"" = ""`, and `"$osha" = "$nsha"` holds too — so an unparsed
+        # token is `continue`d and reads as "nothing changed here" rather than
+        # refusing. That is the one fail-open shape in a function whose `*)` arm
+        # already refuses a stray token and whose whole contract is "refuse rather
+        # than guess". The three checks below are the same identity test the two
+        # whole-diff shas get eight lines up (`*[!0-9a-f]*` plus a 40-hex length),
+        # applied per path. Real `git diff --raw` cannot produce a short or
+        # non-hex field, so this refuses only a framing this parser does not model.
+        [ "${#omode}" -eq 6 ] && [ "${#nmode}" -eq 6 ] \
+          || { command rm -rf "$tmp"; return 1; }
+        case "$osha$nsha" in ''|*[!0-9a-f]*) command rm -rf "$tmp"; return 1 ;; esac
+        [ "${#osha}" -eq 40 ] && [ "${#nsha}" -eq 40 ] \
+          || { command rm -rf "$tmp"; return 1; }
+        [ -n "$_st" ] || { command rm -rf "$tmp"; return 1; }
         # The path is the NEXT NUL-terminated field (`--raw -z` framing).
         if ! IFS= read -r -d '' path; then command rm -rf "$tmp"; return 1; fi
         # ADDED (all-zero old id) or DELETED (all-zero new id) is a real change:

@@ -22,7 +22,7 @@ WHAT IT DOES, AND WHAT IT DELIBERATELY DOES NOT
     DIFFERENT. A file that does not parse is NOT "identical" — it is
     un-normalisable and the caller must refuse.
   * `.sh` / `.bash` — strip whole-line comments, conservatively: a line is only
-    dropped when it is *entirely* a comment (first non-blank character is `#`,
+    dropped when it is *entirely* a comment (first non-BLANK character is `#`,
     and the line is not a shebang), the line's quotes are BALANCED (a line that
     ends inside a string is refused — that is a multi-line string, where a `#`
     line may be DATA), the line takes no part in a BACKSLASH LINE-CONTINUATION
@@ -30,6 +30,25 @@ WHAT IT DOES, AND WHAT IT DELIBERATELY DOES NOT
     inside one is never dropped. Inline/trailing comments are NOT stripped:
     keeping them can only make the comparison say "different", which is the
     fail-closed direction.
+  * BLANK MEANS SPACE AND TAB, AND NOTHING ELSE — IN BOTH DIRECTIONS. `\r`,
+    `\v`, `\f` and `\x1c`-`\x1f` are DATA to a shell (a line starting `\r#` is a
+    word, not a comment: bash runs it as `$'\r#x': command not found`), so
+    Python's `str.strip()` is the wrong predicate on both the comment test and the
+    blank test. Using it made the helper report IDENTICAL for two scripts that
+    differed by an executable `\r#x` line — fail-open, inside the merge gate's
+    trust boundary. Both tests now use `lstrip(" \t")`, the shell's own
+    word-separator set, which also makes them agree with `_line_scan`'s comment
+    position test rather than contradicting it.
+  * A SPACE/TAB-ONLY LINE IS A SEPARATOR AND IS DROPPED, EXCEPT AFTER A
+    CONTINUATION. Deleting such a line never changes the program, so preserving
+    it byte-for-byte made a comment→blank-line edit (the common "leave the blank
+    behind" repair) report DIFFERENT and pay a fresh PAID review — the cost this
+    helper exists to remove (review of #4259, finding 5). Directly after a line
+    continuation, however, the line's newline TERMINATES the spliced command, so
+    it is kept verbatim: `echo foo \`⏎`   `⏎`bar` runs `foo` then fails on `bar`,
+    while `echo foo \`⏎`bar` runs `foo bar`, and those two must never compare
+    equal. Declared residual, fail-closed: spaces vs tabs on that single
+    continuation-adjacent line still compare unequal.
   * BACKSLASH CONTINUATIONS ARE REFUSED, NEVER GUESSED. POSIX.1-2017 XCU §2.2.1
     removes the backslash+newline pair BEFORE the input is split into tokens, so
     comment recognition happens AFTER the splice: a `#` line that follows a
@@ -316,8 +335,35 @@ def normalise_shell(text, label):
                 pending.pop(0)
             prev_continued = False
             continue
-        if line.strip() == "":
-            out.append(line)
+        # ⛔ LEADING SPACE AND TAB ONLY — NOT `line.strip()`. Python's `str.strip()`
+        # also removes `\r`, `\v`, `\f` and `\x1c`-`\x1f`, and none of those is
+        # whitespace to a shell: a line whose first character is `\r` starts a WORD.
+        # MEASURED pre-fix: two scripts differing only by a `\r#x` line (which bash
+        # executes as `$'\r#x': command not found`) normalised EQUAL, i.e. the helper
+        # reported "identical" across an executable line that was removed — the one
+        # outcome this module exists to prevent, in the fail-open direction. It was
+        # also inconsistent with `_line_scan`, twenty lines up, whose comment-position
+        # test is already shell-correct (`i == 0 or line[i-1] in " \t;|&("`): two
+        # predicates answered one question and the loose one was fail-open.
+        lead = line.lstrip(" \t")
+        if lead == "":
+            # A space/tab-only line is a SEPARATOR, not code: deleting it does not
+            # change the program, so comparing it byte-for-byte made a
+            # comment→blank-line edit (the common "leave the blank behind" repair)
+            # report DIFFERENT and buy a fresh PAID review — the exact cost #4105
+            # exists to remove (review of #4259, finding 5: `# c` deleted → rc 0,
+            # `# c` → blank line → rc 1).
+            # ⛔ EXCEPT STRAIGHT AFTER A LINE CONTINUATION, where this line's NEWLINE
+            # TERMINATES the spliced command (POSIX.1-2017 XCU §2.2.1 removes
+            # backslash+newline BEFORE tokenising). Dropping it there would make
+            # `echo foo \`⏎`   `⏎`bar` normalise EQUAL to `echo foo \`⏎`bar`, i.e. the
+            # program that runs `foo` then fails on `bar` would be certified the same
+            # as the one that runs `foo bar` — a NEW false identical introduced by the
+            # fix for finding 5. It is kept VERBATIM so that pair still reports
+            # DIFFERENT. (Declared residual, fail-closed: spaces vs tabs on that one
+            # continuation-adjacent line still compare unequal.)
+            if prev_continued:
+                out.append(line)
             prev_continued = False
             continue
         state, heredocs = _line_scan(line)
@@ -326,10 +372,9 @@ def normalise_shell(text, label):
                    % (label, lineno))
         if heredocs:
             pending.extend(heredocs)
-        stripped = line.strip()
         is_shebang = lineno == 1 and line.startswith("#!")
         continued = _ends_with_continuation(line)
-        if stripped.startswith("#") and not is_shebang:
+        if lead.startswith("#") and not is_shebang:
             # ⛔ A COMMENT ON EITHER SIDE OF A LINE CONTINUATION IS NOT A COMMENT
             # WE CAN DROP (see the module docstring). Both directions change the
             # program, and the pre-fix helper called them identical:
