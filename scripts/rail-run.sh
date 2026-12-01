@@ -175,10 +175,19 @@ knob_or_die "$RECORD_MAX" RAIL_RUN_RECORD_MAX
 # the same instruction, and because `created` is then ALWAYS a usable epoch the age read does not
 # normally need `stat` either. ⛔ SAY IT PRECISELY:
 # what this makes fork-free is the WRITE (hence the pid-less window) and the clock; the claim's own
-# `created` READ still goes through `$(file_or_empty …)`, i.e. a `tr` exec. That read needs no
-# protection here because a FAILING read no longer collapses into "stale": it lands on
-# `younger_than`'s rc 2, and the claim REFUSES on 2. The old hole was not that the read forked — it was
-# that an unreadable answer was treated as a measurement.
+# `created` READ still goes through `$(file_or_empty …)`, i.e. a `tr` exec, and ⛔ SAY WHAT THAT COSTS
+# PRECISELY — a FAILING read there is NOT answered by `rc 2` while `stat` still works: `born` comes back
+# empty, so `younger_than` falls back to the DIRECTORY MTIME, and an old claim directory then answers
+# STALE (measured, review round 6: `created=unreadable age=600 (from mtime; bound 60s)`, "judged
+# abandoned"). With `c_pid` also unreadable the pid branch is skipped entirely, so the claim is judged on
+# AGE ALONE with no liveness probe. What keeps that from clearing a LIVE claim is the re-read below, not
+# the verdict: the builtin `read` still returns the file's real `pid`/`created`, the `tr`-backed judgement
+# does not, and the mismatch makes this launcher refuse instead of stealing. (When `stat` fails too the age
+# is genuinely unmeasurable and the claim refuses on `rc 2`.) ⛔ THE COST OF THAT PROTECTION, SAID OUT LOUD:
+# while the `tr` reads are failing, an ABANDONED claim cannot be cleared either (the same mismatch fires),
+# so `start` refuses until the box's forks recover. That is the fail-CLOSED direction, and it heals by
+# itself — but it means a fork-starved box cannot replace a stale claim, only wait for it. The old hole was not that the read forked —
+# it was that an unreadable answer was compared as if it were a measurement.
 # `printf '%(%s)T'` is a bash builtin (4.2+); bash 3.2 (macOS, what launchd's `/bin/bash` runs) has no
 # such format, so the fallback forks `date` exactly as before — the same idiom, for the same reason, as
 # `scripts/orchestrator-harness/orch-loop.sh`'s `cycle_now` (reused, not re-invented).
