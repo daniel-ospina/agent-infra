@@ -1066,14 +1066,26 @@ answers "is this box admissible"). And it **is not a reaper**: a box under the d
 here, never something to clean up (§3.15 owns that, and `#3268`'s fail-closed rule is honoured — every
 unreadable reading refuses rather than guessing).
 
+⛔ **REPORT MODE MUST REFUSE WHAT APPLY REFUSES, INCLUDING WHEN THE REFUSAL LIVES ONE LEVEL DOWN.**
+The plan is computed here, but a refusal can be raised by the delegated verb this pass calls — and report
+mode calls none of them. Measured on pi-cell-4, after the first repair: an UNDECLARED `/tmp` checkout
+printed `converge=would-salvage` (rc 0) while `--apply` refused `why=tmp-repo-refused`. The guard is
+therefore **asked, not mirrored** — `hub-worktree.sh precheck <repo>` returns `precheck=ok` or
+`precheck=refused why=<name>` from the same top-level guards that run before mode dispatch, and the pass
+consults it in the plan stage. A second copy of the predicate at the caller would be free to drift from
+the one that actually refuses. A precheck that cannot answer is `why=precheck-unreadable`: an unknown
+verdict must never read as "the delegated path will accept this".
+
 ⛔ **A `/tmp` CHECKOUT IS JUDGED BY WHAT IT IS, NOT WHERE IT LIVES.** A cell's lane base legitimately
 lives under `/tmp` — `cloud-cell-bringup.sh:2810`, and `docs/ops/disk-consumers.md` measures
 `/tmp/cell-ai` and `/tmp/cell-t3` — so a blanket `/tmp` refusal made every mutating verb refuse on every
 real cell. `hub-worktree.sh`'s refusal (written for a SCRATCH COPY under a temp root, the incident's
 `/private/tmp/wt-1460-HEAD`) now admits a `/tmp` root only when the box **declares it durable**:
-`$AGENT_INFRA_PATH` (the value the bring-up passes for `/tmp/cell-ai`), `$CELL_HOME` (derived by
-`scripts/lib/cell-home.sh`, never spelled twice), or the explicit `$CELL_DURABLE_ROOTS` seam, which the
-refusal names so the fix is one line at the caller. An undeclared `/tmp` copy is refused verbatim.
+`$AGENT_INFRA_PATH`, **`$INFRA_ROOT`** (measured on pi-cell-4: the orchestrator unit carries
+`INFRA_ROOT=` and no `AGENT_INFRA_PATH`, so this is the source that works on a real cell without a human
+step), `$CELL_HOME` (derived by `scripts/lib/cell-home.sh`, never spelled twice), or the explicit
+`$CELL_DURABLE_ROOTS` seam, which the refusal names so the fix is one line at the caller. An undeclared
+`/tmp` copy is refused verbatim, in report mode as well as apply.
 
 **What repairs it.** `why=salvage-refused` → a human (the sanctioned capture
 declined, and every way round it loses work). `why=tmp-repo-refused` → one line at the caller:
@@ -1081,6 +1093,13 @@ declined, and every way round it loses work). `why=tmp-repo-refused` → one lin
 scratch copy, and moving it is not the answer). `why=diverged` / `detached-ahead` / `off-base-branch` →
 a human, per the `stale-code` remedy in §3.9: integrate `origin/main` INTO the branch, never re-cut it.
 `why=fetch-failed` → the box's network/credential, not the checkout.
+
+⚠️ **Named residual (small, stated rather than hidden).** A dirty set made ENTIRELY of tool junk
+(`__pycache__`, `*.pyc`, `.DS_Store` — the classes `hub-worktree.sh salvage` deliberately does not
+capture) counts toward `dirty=` here, so report mode says `would-salvage` and apply ends in
+`why=salvage-refused` with the junk left in place. Nothing is lost — the pass refuses rather than
+cleaning — but the report was optimistic. Closing it means the pass deciding what counts as junk, i.e.
+a second copy of a predicate the capture already owns; it is left to that owner.
 
 ⚠️ **Named gap (not yet closed).** Nothing SCHEDULES this pass yet, so a box that nobody dispatches to
 still drifts. The pass is built to be idempotent and cheap so a clock is a wiring change rather than a
