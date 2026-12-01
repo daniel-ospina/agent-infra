@@ -465,10 +465,15 @@ assert_contains "$TXT" "neither \`status\` nor the duplicate guard could see" "P
 if [ "$(rail_invocations 159)" = "$n_before" ]; then ok "PUBLISH: NO rail was spawned for a run nothing can see"
 else bad "PUBLISH: a rail was spawned for an invisible run"; fi
 # …and the claim was RELEASED by the EXIT trap, so the refusal is not a dead end: the next start works.
+# ⛔ THE `disappeared` CHECK IS MADE **HERE**, IMMEDIATELY AFTER THE FAILED LAUNCH — not after the retry
+# below. Measured: with the check placed after the second start, the row CANNOT fail (that start's own
+# success path releases the claim), and deleting `trap release_claim EXIT` from rail-run.sh left all six
+# PUBLISH rows green — because the abandoned claim carries this launcher's now-dead pid and the retry
+# clears it through the proven-gone path. A row that cannot fail is not a row.
+if [ -d "$RAIL_RUN_DIR/fake-repo/pr-159/.starting" ]; then bad "PUBLISH: the failed launch LEFT its claim behind (every later start would refuse)"
+else ok "PUBLISH: the failed launch released its claim (the EXIT trap ran)"; fi
 OUT="$(FAKE_RAIL_SLEEP=1 call start 159)"; RC="${OUT%%|*}"
-assert_rc 0 "$RC" "PUBLISH: the refused launch released its claim, so the next start is not blocked"
-if [ -d "$RAIL_RUN_DIR/fake-repo/pr-159/.starting" ]; then bad "PUBLISH: the claim was LEFT BEHIND (every later start would refuse)"
-else ok "PUBLISH: no claim was left behind"; fi
+assert_rc 0 "$RC" "PUBLISH: and the next start is not blocked"
 PIDS+=("$(cat "$RAIL_RUN_DIR/fake-repo/pr-159/"*/pid 2>/dev/null | tr '\n' ' ' | awk '{print $1}')")
 
 # ── C: refused — the rail's own words and its own exit status ────────────────
@@ -838,7 +843,7 @@ PIDS+=("$(cat "$RAIL_RUN_DIR/fake-repo/pr-174/"*/pid 2>/dev/null | tr '\n' ' ' |
 # shard (6) read a LIVE winner's claim whose `created` it could not see (the winner was mid-write) and
 # whose mtime it could not read (its `stat` was failing the way a starved runner's forks do), called the
 # unreadable age "stale", DELETED the live claim, and both launchers ran a rail — two merge attempts on
-# one head. Reproduced 6/6 in the CONCURRENT arm below with `date +%s`/`stat` failing. So: an age that
+# one head. Reproduced 6/6 in the CONCURRENT/STARVED arm ABOVE (B3) with `date +%s`/`stat` failing. So: an age that
 # cannot be READ is not evidence of abandonment, it is an abstention, and an abstention blocks.
 # #8175 is still closed — the bound fires on everything it can POSITIVELY measure, which is the row after
 # this one (a `created` epoch old enough), and the refusal prints the exact in-band remedy (#8175's real

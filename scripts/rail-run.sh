@@ -879,6 +879,17 @@ os.execvp(sys.argv[1], sys.argv[1:])'
       printf 'rail-run: ✗ the launch did not record a pid and its spawn %s is STILL ALIVE after SIGKILL\n' "$spawn" >&2
       printf '  the start claim was LEFT IN PLACE so no second rail can race it; remove %s by hand\n' "$CLAIM" >&2
       printf '  only after checking %s\n' "$rd/log" >&2
+      # ⛔ THE RUN DIR IS LEFT TOO, AND THE SIBLING EXIT-5 PATHS NAME THEIRS. This one named only the
+      # claim, so a reader inherited a directory with no instruction — the same "state with no way out"
+      # shape the timeout path was just fixed for.
+      # ⛔ AND THE ORDER MATTERS, which is why this says it: the retained claim names the LIVE spawn, so a
+      # probe refuses the next start while that spawn lives. Once the spawn is gone the claim's pid reads
+      # absent and is cleared — and only THEN does the run dir become the block: `latest` still points at
+      # it, and its record has no pid and no exit status, so `prev_in_flight` calls it in flight for up to
+      # CLAIM_MAX. Removing the dir is therefore not cosmetic, and doing it BEFORE the claim is pointless.
+      printf '  its run dir is also left as evidence: %s\n' "$rd" >&2
+      printf '  once the spawn is gone, remove the claim, then that dir (until then its young record can\n' >&2
+      printf '  still refuse a start for up to %ss).\n' "$CLAIM_MAX" >&2
       exit 5
     fi
     if [ -n "$prev" ]; then
