@@ -60,7 +60,7 @@
 #           a preserved copy is an unrecoverable loss, and clearing the hub is
 #           never worth more than the work in it.
 #
-#   hub-worktree.sh precheck <repo>
+#   hub-worktree.sh precheck --repo <path>
 #     READ-ONLY. Prints `precheck=ok` when the top-level guards that run before mode dispatch would let
 #     <repo> through, or `precheck=refused why=<name>` when they would refuse it. It asks the guard
 #     rather than re-deriving it, so a caller's report mode can refuse exactly what its apply mode
@@ -149,9 +149,23 @@ elif [ "${1:-}" = "precheck" ]; then
   MODE=precheck
   BRANCH=""
   shift
-  REPO_ARG="$PWD"
-  if [ "$#" -gt 0 ]; then REPO_ARG="$1"; shift; fi
-  if [ "$#" -gt 0 ]; then echo "hub-worktree: precheck: unexpected argument '$1'" >&2; exit 2; fi
+  REPO_ARG=""
+  # ⛔ `--repo` IS REQUIRED, AND THAT IS A SAFETY PROPERTY RATHER THAN A STYLE. An OLDER copy of this file
+  # (one from before `precheck` existed) parses `precheck <dir>` as CREATE mode — branch `precheck`, a NEW
+  # WORKTREE — so asking it a question could MUTATE the hub. With `--repo` it instead sees `--repo` as the
+  # repo path, fails `[ ! -d ]`, and exits 2 having created nothing: the version skew becomes inert
+  # instead of productive. Measured by review, and the arm that pins it is `cell-checkout-converge.test.sh`
+  # T (a faithful pre-`precheck` stub).
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --repo)
+        if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then echo "hub-worktree: precheck: --repo needs a path" >&2; exit 2; fi
+        REPO_ARG="$2"; shift 2 ;;
+      --repo=*) REPO_ARG="${1#--repo=}"; shift ;;
+      *) echo "hub-worktree: precheck: unexpected argument '$1' (usage: precheck --repo <path>)" >&2; exit 2 ;;
+    esac
+  done
+  [ -n "$REPO_ARG" ] || { echo "hub-worktree: precheck: --repo <path> is required" >&2; exit 2; }
 elif [ "${1:-}" = "refresh" ]; then
   MODE=refresh
   BRANCH="" # refresh has no feature branch; keep `set -u` from tripping on the checks below
@@ -465,9 +479,15 @@ is_registered_worktree_exact() { # $1=hub-relative path  $2=registered_worktrees
 salvage() {
   local hub_branch porcelain clean_rel registered
   # ⛔ `branch --show-current` SUCCEEDS AND PRINTS NOTHING on a detached HEAD, so `|| echo detached`
-  # never fired: the "detached" arm below was unreachable and the branch read as the empty string —
-  # an inert fallback that made a detached hub indistinguishable from a parse failure (#4283 review).
-  hub_branch="$(git -C "$MAIN_REPO" branch --show-current 2>/dev/null || true)"
+  # never fired — the "detached" arm was unreachable and the branch read as the empty string (#4283).
+  # ⛔ AND "SUCCEEDED, EMPTY" MUST NOT BE CONFLATED WITH "FAILED". Both yield the empty string, so a read
+  # that ERRORED (corrupt HEAD, permissions) got folded into `detached` — which is admitted past the
+  # stranded-branch guard below, i.e. a failure would have read as the one shape this mode newly accepts.
+  # The exit status separates them: an EMPTY SUCCESS is detached; a FAILURE refuses, as before.
+  if ! hub_branch="$(git -C "$MAIN_REPO" branch --show-current 2>/dev/null)"; then
+    echo "hub-worktree: could not read the branch at $MAIN_REPO — refusing (a branch this cannot name is never assumed detached)" >&2
+    exit 1
+  fi
   [ -n "$hub_branch" ] || hub_branch=detached
   # #1919 — resolved ONCE, before anything is captured. A FAILED listing is not
   # an empty one: without the registered set the capture pass below cannot tell a
@@ -836,10 +856,11 @@ salvage() {
 refresh() {
   local hub_branch porcelain head origin_head local_only changed count sha subj
 
-  # ⛔ `branch --show-current` SUCCEEDS AND PRINTS NOTHING on a detached HEAD, so `|| echo detached`
-  # never fired: the "detached" arm below was unreachable and the branch read as the empty string —
-  # an inert fallback that made a detached hub indistinguishable from a parse failure (#4283 review).
-  hub_branch="$(git -C "$MAIN_REPO" branch --show-current 2>/dev/null || true)"
+  # An EMPTY SUCCESS is detached; a FAILURE refuses (the two are not the same answer — see salvage()).
+  if ! hub_branch="$(git -C "$MAIN_REPO" branch --show-current 2>/dev/null)"; then
+    echo "hub-worktree: refresh: could not read the branch at $MAIN_REPO — refusing." >&2
+    exit 1
+  fi
   [ -n "$hub_branch" ] || hub_branch=detached
   if [[ "$hub_branch" != "main" && "$hub_branch" != "master" ]]; then
     echo "hub-worktree: refresh: refusing — the hub is on '$hub_branch' (not main/master)." >&2

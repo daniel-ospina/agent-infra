@@ -1094,12 +1094,18 @@ scratch copy, and moving it is not the answer). `why=diverged` / `detached-ahead
 a human, per the `stale-code` remedy in §3.9: integrate `origin/main` INTO the branch, never re-cut it.
 `why=fetch-failed` → the box's network/credential, not the checkout.
 
-⚠️ **Named residual (small, stated rather than hidden).** A dirty set made ENTIRELY of tool junk
-(`__pycache__`, `*.pyc`, `.DS_Store` — the classes `hub-worktree.sh salvage` deliberately does not
-capture) counts toward `dirty=` here, so report mode says `would-salvage` and apply ends in
-`why=salvage-refused` with the junk left in place. Nothing is lost — the pass refuses rather than
-cleaning — but the report was optimistic. Closing it means the pass deciding what counts as junk, i.e.
-a second copy of a predicate the capture already owns; it is left to that owner.
+⚠️ **Named residuals — report optimism AFTER a capture, stated rather than hidden.** Both are
+*post-capture* verdicts, so report mode cannot know them without performing the capture it exists to
+predict; neither loses work, and both end in a refusal rather than a cleanup.
+  · **junk-only dirty set.** A set made ENTIRELY of tool junk (`__pycache__`, `*.pyc`, `.DS_Store` — the
+    classes `hub-worktree.sh salvage` deliberately does not capture) counts toward `dirty=`, so report
+    says `would-salvage` and apply ends `why=salvage-refused`, junk left in place. Closing it means this
+    pass deciding what counts as junk, i.e. a second copy of a predicate the capture owns.
+  · **capture landed, hub still holds residue** (`.worktrees/` not gitignored, a staged index entry, a
+    preserved-when-uncapturable path). Report says `would-salvage`; apply captures — the ref is on the
+    line and on the origin — and then refuses `why=capture-left-residue`, because the advance cannot run
+    over a dirty tree. That refusal is correct and `#854`'s whole design: the residue is a human's, and
+    the capture never reverts more than it preserved.
 
 ⚠️ **Named gap (not yet closed).** Nothing SCHEDULES this pass yet, so a box that nobody dispatches to
 still drifts. The pass is built to be idempotent and cheap so a clock is a wiring change rather than a

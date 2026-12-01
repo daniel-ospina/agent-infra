@@ -523,6 +523,53 @@ case "$SSPACE" in
 esac
 [ -n "$SSPACE" ] && rm -rf "$SSPACE"
 
+printf '\n── T. a STALE paired hub-worktree.sh must not make a report-only run MOVE the hub ───\n'
+
+# ⛔ THE P1 THIS PINS. `precheck` is answered by a paired copy of `hub-worktree.sh`. An OLDER copy parses
+# `precheck <path>` as CREATE mode — branch `precheck`, exit 0, a NEW WORKTREE — so a pass that keyed its
+# "did precheck answer?" test on the EXIT CODE read that as a clean pass, and a REPORT-ONLY run (the
+# contract: "nothing touched", applied=0) created a branch and a worktree on the hub and reported success.
+# Measured by review; nothing in the suite would have noticed. So: no verdict line ⇒ refuse, whatever rc.
+TDIR="$REAL/tstale"; mkdir -p "$TDIR"
+cp "$PASS_SH" "$TDIR/cell-checkout-converge.sh"
+cp "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$TDIR/cell-checkout-converge-attach.sh"
+cat >"$TDIR/hub-worktree.sh" <<'STUBEOF'
+#!/usr/bin/env bash
+# A pre-`precheck` copy, FAITHFUL about the consequence: CREATE mode really does this to `precheck <path>`,
+# so the stub really does it too. A stub that only PRINTED the line would leave T4/T5 vacuous.
+# A faithful pre-`precheck` copy: CREATE mode parsing, exactly as the old file does it.
+if [ "$1" = "precheck" ]; then
+  REPO_ARG="${2:-$PWD}"
+  if [ ! -d "$REPO_ARG" ]; then echo "hub-worktree: '$REPO_ARG' is not a directory" >&2; exit 2; fi
+  echo "hub-worktree: creating $REPO_ARG/.worktrees/precheck (-b precheck, never detached)…"
+  git -C "$REPO_ARG" worktree add -q "$REPO_ARG/.worktrees/precheck" -b precheck HEAD 2>/dev/null
+  echo "hub-worktree: creating done"
+  exit 0
+fi
+echo "hub-worktree: stub: refusing (fixture)" >&2
+exit 1
+STUBEOF
+chmod +x "$TDIR/hub-worktree.sh"
+TDREPO="$REAL/tfixture"
+git init -q --bare -b main "$TDREPO-o.git"
+git init -q -b main "$TDREPO"
+git -C "$TDREPO" config user.email t@t; git -C "$TDREPO" config user.name t
+printf '.worktrees/\n' >"$TDREPO/.gitignore"; printf 't\n' >"$TDREPO/t.txt"
+git -C "$TDREPO" add . >/dev/null; git -C "$TDREPO" commit -qm i
+git -C "$TDREPO" remote add origin "$TDREPO-o.git"; git -C "$TDREPO" push -q origin main
+git clone -q "$TDREPO-o.git" "$TDREPO-c"
+git -C "$TDREPO-c" config user.email t@t; git -C "$TDREPO-c" config user.name t
+printf 't2\n' >"$TDREPO-c/t2.txt"; git -C "$TDREPO-c" add . >/dev/null; git -C "$TDREPO-c" commit -qm ii
+git -C "$TDREPO-c" push -q origin main
+git -C "$TDREPO" fetch -q origin
+TBEFORE="$(git -C "$TDREPO" rev-parse HEAD)"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$TDIR/cell-checkout-converge.sh" --repo "$TDREPO" 2>&1)"; RC=$?
+assert_contains "$OUT" "why=precheck-unreadable" "T1 an unanswerable precheck is a REFUSAL, not a pass"
+assert_eq "$RC" "3" "T2 …exit 3"
+assert_eq "$(git -C "$TDREPO" rev-parse HEAD)" "$TBEFORE" "T3 …and REPORT mode moved no HEAD"
+assert_eq "$(git -C "$TDREPO" branch --list 'precheck' | wc -l | tr -d ' ')" "0" "T4 …and created NO branch (the stale pair would have)"
+assert_eq "$(git -C "$TDREPO" worktree list | wc -l | tr -d ' ')" "1" "T5 …and NO worktree (the mutation a report must never make)"
+
 printf '\n──────────────────────────────────────────────────────────────────────────\n'
 printf 'cell-checkout-converge: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

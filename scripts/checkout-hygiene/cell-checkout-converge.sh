@@ -324,7 +324,7 @@ run_refresh() { # <repo> ; sets REFRESH_OUT
 # BEFORE any mutation, and the two mutating paths are ordered so a capture always precedes a move.
 converge_one() { # <repo>
   local repo="$1" behind_before="" behind_after="" ahead="" dirty="" branch="" head_before="" head_after=""
-  local cur_branch="" did="" kind="" capture="" detached="" KIND="" residue="" pc_out="" pc_rc="" pc_why=""
+  local cur_branch="" did="" kind="" capture="" detached="" KIND="" residue="" pc_out="" pc_why=""
 
   # ⛔ EXACTLY ONE `converge=` LINE PER REPO, EMITTED ONLY AT THE POINT THE VERDICT IS KNOWN. An earlier
   # form printed the success line and THEN tested `behind_after`, so a repo whose upstream advanced
@@ -456,7 +456,7 @@ converge_one() { # <repo>
   # level further out. The guard is therefore ASKED (`hub-worktree.sh precheck`, read-only, creates
   # nothing) rather than mirrored here: a second copy of the predicate would be free to drift from the
   # one that actually refuses.
-  pc_out="$(bash "$HUB_WT" precheck "$repo" 2>&1)"; pc_rc=$?
+  pc_out="$(bash "$HUB_WT" precheck --repo "$repo" 2>&1)"
   case "$pc_out" in
     *"precheck=refused why="*)
       printf '%s\n' "$pc_out" | sed 's/^/  precheck: /' >&2
@@ -465,13 +465,16 @@ converge_one() { # <repo>
       return 3 ;;
     *"precheck=ok"*) : ;;
     *)
-      # A precheck that could not answer is NOT a pass: an unknown verdict must never read as "the
-      # delegated path will accept this" (the fail-closed rule the rest of this file already applies).
-      if [ "$pc_rc" -ne 0 ]; then
-        printf '%s\n' "$pc_out" | sed 's/^/  precheck: /' >&2
-        emit 3 refused "why=precheck-unreadable behind=$behind_before"
-        return 3
-      fi ;;
+      # ⛔ NO VERDICT LINE IS A REFUSAL — WHATEVER THE EXIT CODE, AND THE EXIT CODE IS NOT THE TEST.
+      # A `precheck` that printed neither line has not answered, and an unknown answer must never read as
+      # "the delegated path will accept this". The exit code cannot decide it, because a STALE paired copy
+      # of `hub-worktree.sh` (one from before `precheck` existed) parses `precheck <path>` as CREATE mode:
+      # branch `precheck`, exit 0, a NEW WORKTREE. Keyed on rc, that made a REPORT-ONLY run — which the
+      # contract calls "nothing touched", `applied=0` — create a branch and a worktree on the hub and then
+      # report success. Measured by review against the mixed pair; both lines are now required.
+      printf '%s\n' "$pc_out" | sed 's/^/  precheck: /' >&2
+      emit 3 refused "why=precheck-unreadable behind=$behind_before"
+      return 3 ;;
   esac
 
   # ⛔ THE CAPTURE IS DECIDED FIRST, AND IT PRECEDES THE ATTACH. One reason per shape, and both are
