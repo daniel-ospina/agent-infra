@@ -644,6 +644,17 @@ start_rail() {
     exit 3
   fi
 
+  # ⛔ OWNERSHIP IS RE-VERIFIED AT THE ONE IRREVERSIBLE STEP — before a run is PUBLISHED or a rail is
+  # SPAWNED. The claim loop above may STEAL a claim it judged abandoned (`rm -rf` then `mkdir`), and
+  # an unsound steal is precisely the shape left in the log of the red this fixes: two `start`s both
+  # reached the publish, so BOTH launched a rail (`want rc=1, got rc=2`) while the barrier row was
+  # green — the pair really was released together, and the claim did not hold. A steal is an
+  # INFERENCE about the owner (its pid unreadable, its `created` unreadable, its pid off-fence); the
+  # owner itself is the only thing that can say whether it is dead. So a launcher that no longer
+  # owns `$CLAIM/pid` must not publish: it refuses, deletes the run dir it created, and leaves the
+  # claim alone (it is the thief's). That turns a wrong steal into ONE launch plus ONE clean refusal
+  # instead of two merge attempts on one PR — the invariant whichever way the staleness verdict errs.
+  # Fail-closed: an unreadable pid file reads as "not mine".
   local rid rd
   rid="$(date -u +%Y%m%dT%H%M%SZ)-$$"
   rd="$dir/$rid"
@@ -678,7 +689,31 @@ start_rail() {
   # pid lands made every poll during the launch window answer `no-run` — including the poll command
   # this very verb prints, and including the poll a refused duplicate start points at. A launch in
   # progress now reads `unknown` ("no incarnation recorded", which is what it is), never `no-run`.
-  printf '%s\n' "$rid" > "$dir/.latest.tmp" && mv -f "$dir/.latest.tmp" "$dir/latest"
+  # The seam is a RENDEZVOUS, not a duration (the same rule the suite applies to the fake rail): the
+  # test steals the claim at a point it controls instead of racing a scheduler, so the arm below is
+  # deterministic on a fast box and a starved one alike. Unset in production (zero iterations) and
+  # bounded when set, so a test that dies can never wedge a launcher.
+  if [ -n "${RAIL_RUN_TEST_CLAIM_RENDEZVOUS:-}" ]; then
+    local hb=0
+    while [ ! -f "$RAIL_RUN_TEST_CLAIM_RENDEZVOUS" ] && [ "$hb" -lt 3000 ]; do sleep 0.01; hb=$((hb + 1)); done
+  fi
+  local claim_owner
+  claim_owner="$(file_or_empty "$CLAIM/pid")"
+  if [ "$claim_owner" != "$$" ]; then
+    rm -rf "$rd" 2>/dev/null || true
+    printf 'rail-run: ✗ a start for pr=%s LOST ITS CLAIM before it published a run (%s names [%s], not this launcher) — nothing was launched\n' \
+      "$pr" "$CLAIM/pid" "$claim_owner" >&2
+    printf '  that claim is another start'"'"'s; poll it rather than starting a second rail\n' >&2
+    exit 3
+  fi
+  # ⛔ THE PUBLISH TEMP PATH IS PER-LAUNCHER. A fixed `.latest.tmp` is a shared file: two launchers
+  # that are both inside this step clobber each other's content and race the `mv`, and the loser's
+  # `mv` then fails with `cannot stat` (measured on `main`, CI run 46561642387 shard (6): `mv: cannot
+  # stat '.../.latest.tmp': No such file or directory` in one launcher's stderr while the other's
+  # `mv` published ITS rid). Since `&&` short-circuits, a failed `mv` also skips publishing, so
+  # `latest` could silently name the other run. `$$` is this launcher's pid, so the temp path is
+  # unique by construction and no launcher can write or move another's.
+  printf '%s\n' "$rid" > "$dir/.latest.tmp.$$" && mv -f "$dir/.latest.tmp.$$" "$dir/latest"
 
   # ── THE SPAWN ──
   # The recorder re-execs THIS script as `__exec`, so there is no nested quoting to get wrong.

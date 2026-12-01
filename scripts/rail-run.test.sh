@@ -359,6 +359,50 @@ for p in "$(cat "$RD301/pid" 2>/dev/null || true)" "$(cat "$RD301/railpid" 2>/de
   [ -n "$p" ] && kill -0 "$p" 2>/dev/null && PIDS+=("$p")
 done
 
+# ── B3: a launcher that LOST its claim must not publish a run or launch a rail ────
+# ⛔ THIS IS THE ARM B2 CANNOT BE. B2 asserts the OUTCOME (one rail) while racing a scheduler, so on a
+# box where the pair never overlaps it is green over a broken claim, and on a starved one it reddens over
+# a correct implementation — both of which have already happened on `main` (CI run 46561642387 shard
+# (6): barrier GREEN, `want rc=1, got rc=2`, and one launcher's stderr carrying `mv: cannot stat
+# '.../.latest.tmp'`, i.e. BOTH launchers were inside the publish). The property it needs is not "the
+# scheduler interleaves them" but "ownership is re-checked at the irreversible step".
+#
+# The seam is a RENDEZVOUS FILE, not a duration: the launcher blocks at a point THIS TEST controls, so
+# the steal below is deterministic — no race, no load dependence, no flake in either direction.
+B3CLAIM="$RAIL_RUN_DIR/fake-repo/pr-303/.starting"
+rm -f "$T/b3-go"
+( RAIL_RUN_TEST_CLAIM_RENDEZVOUS="$T/b3-go" RAIL_RUN_RAIL="$T/bin/rail" \
+    "$BASH_BIN" "$RR" start 303 > "$T/b3.out" 2>&1; echo $? > "$T/b3.rc" ) &
+B3P=$!
+# Wait until the launcher HOLDS the claim (it writes `pid` before reaching the rendezvous), then STEAL it
+# exactly as the claim loop's stale branch does — `rm -rf`, then `mkdir` — and let the launcher resume.
+i=0
+while [ "$i" -lt 600 ] && [ ! -s "$B3CLAIM/pid" ]; do sleep 0.01; i=$((i + 1)); done
+if [ -s "$B3CLAIM/pid" ]; then
+  rm -rf "$B3CLAIM"; mkdir -p "$B3CLAIM"
+  printf '%s\n' "$$" > "$B3CLAIM/pid"            # a DIFFERENT, positively live owner
+  printf '%s\n' "$(date +%s)" > "$B3CLAIM/created"
+fi
+: > "$T/b3-go"
+wait "$B3P" 2>/dev/null
+B3RC="$(cat "$T/b3.rc" 2>/dev/null || echo x)"
+B3OUT="$(cat "$T/b3.out" 2>/dev/null || true)"
+assert_rc 3 "$B3RC" "CLAIM-LOST: a launcher that no longer owns the claim refuses (rc 3)"
+assert_contains "$B3OUT" "LOST ITS CLAIM" "CLAIM-LOST: and names the lost claim rather than failing silently"
+N="$(rail_invocations 303)"
+assert_rc 0 "$N" "CLAIM-LOST: NO rail was launched for a run it does not own"
+# The run dir is created BEFORE the re-check, so the refusal must retire it: a published `latest` naming a
+# run nobody owns is the state that lets a later start probe a corpse as "in flight" for ever.
+B3LATEST="$(cat "$RAIL_RUN_DIR/fake-repo/pr-303/latest" 2>/dev/null || true)"
+if [ -z "$B3LATEST" ]; then ok "CLAIM-LOST: nothing was PUBLISHED as the latest run"
+else bad "CLAIM-LOST: a run it did not own was published as latest ($B3LATEST)"; fi
+# The claim now names a LIVE thief, so the exiting launcher must LEAVE it: a `release_claim` that deleted
+# a claim it does not own would re-open the race for the very next start.
+if [ "$(cat "$B3CLAIM/pid" 2>/dev/null)" = "$$" ]; then
+  ok "CLAIM-LOST: the thief's claim is LEFT IN PLACE, not deleted by the launcher that lost it"
+else bad "CLAIM-LOST: the launcher deleted a claim it did not own"; fi
+rm -rf "$B3CLAIM"
+
 # ── C: refused — the rail's own words and its own exit status ────────────────
 OUT="$(FAKE_RAIL_REFUSAL='python shards 3 of 8 failed' FAKE_RAIL_RC=1 call start 102)"; RC="${OUT%%|*}"
 assert_rc 0 "$RC" "REFUSED: start exits 0 (the launch started; the verdict comes from status)"
