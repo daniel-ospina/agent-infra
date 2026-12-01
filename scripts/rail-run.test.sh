@@ -258,9 +258,9 @@ rm -f "$T/race-go"
 # scheduling guess this arm exists to remove.
 rm -f "$T/race-done"
 ( while [ ! -f "$T/race-go" ]; do sleep 0.01; done
-  FAKE_RAIL_SLEEP=6 FAKE_RAIL_HOLD="$T/race-done" RAIL_RUN_RAIL="$T/bin/rail" "$BASH_BIN" "$RR" start 301 > "$T/c1.out" 2>&1; echo $? > "$T/c1.rc" ) &
+  FAKE_RAIL_HOLD="$T/race-done" RAIL_RUN_RAIL="$T/bin/rail" "$BASH_BIN" "$RR" start 301 > "$T/c1.out" 2>&1; echo $? > "$T/c1.rc" ) &
 ( while [ ! -f "$T/race-go" ]; do sleep 0.01; done
-  FAKE_RAIL_SLEEP=6 FAKE_RAIL_HOLD="$T/race-done" RAIL_RUN_RAIL="$T/bin/rail" "$BASH_BIN" "$RR" start 301 > "$T/c2.out" 2>&1; echo $? > "$T/c2.rc" ) &
+  FAKE_RAIL_HOLD="$T/race-done" RAIL_RUN_RAIL="$T/bin/rail" "$BASH_BIN" "$RR" start 301 > "$T/c2.out" 2>&1; echo $? > "$T/c2.rc" ) &
 sleep 0.2
 # ⛔ THE BARRIER IS ASSERTED, NOT ASSUMED: while it is still CLOSED, no launcher may have reached the
 # rail. On the pre-released form the two starts ran at fork time and this row counted invocations
@@ -282,10 +282,15 @@ C1="$(cat "$T/c1.rc" 2>/dev/null || echo x)"; C2="$(cat "$T/c2.rc" 2>/dev/null |
 # second time: a mutant could pass the count row by luck, and a starved runner could redden it with
 # `got rc=0`. Every recorder writes `rc` when its rail exits (`rail-run.sh`'s `.rc.tmp` → `rc`), and a
 # rail cannot exit before its entry line, so "every run dir under pr-301 has an rc" is the point after
-# which the count is FINAL. Bounded (10 s) so a run that never reached a verdict cannot wedge the arm.
+# which the count is FINAL. The bound is 60 s (1200 × 0.05 s) ON PURPOSE: `FAKE_RAIL_SLEEP` is no longer
+# set for these launchers (the hold carries the in-flight premise, and nothing in this arm asserts that
+# rail's log growth), so the whole budget belongs to the recorder's spawn. With the old 6 s sleep the arm
+# spent 60 % of a 10 s bound on itself and left ~4 s of margin, so a recorder descheduled past that
+# reddened the arm with `count is UNKNOWN` over a CORRECT claim (reproduced: a 4.5 s spin in `exec_rail`
+# → 2/2 red at the 10 s bound). A single scheduler stall below a minute now lands inside it.
 RDIR301="$RAIL_RUN_DIR/fake-repo/pr-301"
 i=0; RC_WAIT_EXPIRED=1
-while [ "$i" -lt 200 ]; do
+while [ "$i" -lt 1200 ]; do
   pending=0
   for d in "$RDIR301"/*/; do
     [ -d "$d" ] || continue
@@ -296,7 +301,7 @@ while [ "$i" -lt 200 ]; do
 done
 CONC="$(rail_invocations 301)"
 C_OK=1
-# ⛔ THE BOUND MUST FAIL CLOSED, NOT PUBLISH A COUNT IT CANNOT KNOW. If the 10 s expires with a run dir
+# ⛔ THE BOUND MUST FAIL CLOSED, NOT PUBLISH A COUNT IT CANNOT KNOW. If the bound expires with a run dir
 # still lacking `rc`, a launched-but-not-yet-exec'd rail has written nothing — exactly the state the wait
 # above exists to rule out — so the count is NOT final and asserting `exactly ONCE` on it grades the
 # scheduler again, only inverted (green over a second rail that writes later, or red over a stalled
