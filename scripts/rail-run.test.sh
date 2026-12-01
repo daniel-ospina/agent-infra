@@ -613,6 +613,48 @@ else
   ok "TR-RELEASE: the claim was released even with every forked file read failing (the release reads the pid with a builtin)"
 fi
 
+# ── TR-RAIL: the RECORDER's read of the rail's own path is a builtin too ─────────────────────────────
+# ⛔ THE READ THAT DECIDES WHETHER THE RAIL RUNS AT ALL. `__exec` read `$rd/rail` through `file_or_empty` —
+# a `tr` fork — so on a box whose forks are failing it answered EMPTY, logged "the rail vanished:" and then
+# `exec bash ""` failed with rc=127, while `start` had already printed `started` and exited 0. The caller
+# was told a run had begun and NOTHING ever ran a rail: a false success on the one value that decides
+# whether any merging happens (measured, review round 8; `origin/main` has the same shape). Same defect
+# class as the claim's own reads, one level down. The `bin-badtr` shim from TR-RELEASE above is reused, so
+# the ONLY injected failure is a forked FILE read.
+n_before="$(rail_invocations 185)"
+OUT="$(PATH="$T/bin-badtr:$PATH" FAKE_RAIL_SLEEP=1 call start 185)"; RC="${OUT%%|*}"
+assert_rc 0 "$RC" "TR-RAIL: the launch still starts under a failing forked file read"
+i=0
+while [ "$i" -lt 200 ]; do
+  [ "$(rail_invocations 185)" -gt "$n_before" ] && break
+  sleep 0.05; i=$((i + 1))
+done
+if [ "$(rail_invocations 185)" -gt "$n_before" ]; then
+  ok "TR-RAIL: and a rail was ACTUALLY spawned — the recorder read its path without a fork"
+else
+  bad "TR-RAIL: NO rail was spawned although start reported success — the recorder's read of the rail path answered empty and it exec'd an empty path"
+fi
+PIDS+=("$(cat "$RAIL_RUN_DIR/fake-repo/pr-185/"*/pid 2>/dev/null | tr '\n' ' ' | awk '{print $1}')")
+
+# ── MISMATCH: when the claim changes under the start, the refusal NAMES THAT CAUSE ──────────────────
+# ⛔ AN EXIT-3 LINE MUST NOT BLAME A SECOND LAUNCHER THAT DOES NOT EXIST. The re-read above re-enters the
+# claim loop on a mismatch, so that loop's SECOND `mkdir` failure used to print "held by another start" —
+# and point at a `status` poll that resolves `no-run` — even with NOBODY else running. Measured, review
+# round 8: a lone `start` against an abandoned claim that had written `created`, with a `tr` failing on
+# that read, printed exactly that, while removing the claim by hand was the real remedy and was not
+# printed. The shape below is deterministic (no concurrency): the `tr`-backed judgement sees no `created`
+# and judges the claim on its mtime; the builtin re-read sees the real `created`; the fingerprints differ.
+mkdir -p "$RAIL_RUN_DIR/fake-repo/pr-186/.starting"
+printf '%s\n' "$(( $(date +%s) - 600 ))" > "$RAIL_RUN_DIR/fake-repo/pr-186/.starting/created"
+# make the DIRECTORY old too, so the mtime fallback agrees with the abandoned `created`
+touch -t 200001010000 "$RAIL_RUN_DIR/fake-repo/pr-186/.starting" 2>/dev/null || true
+OUT="$(PATH="$T/bin-badtr:$PATH" call start 186)"; RC="${OUT%%|*}"; TXT="${OUT#*|}"
+assert_rc 3 "$RC" "MISMATCH: a claim that changed under the start refuses the start (exit 3)"
+assert_contains "$TXT" "NOT the abandoned one this start judged" "MISMATCH: and names the real cause instead of a second launcher"
+assert_not_contains "$TXT" "held by another start" "MISMATCH: never blames a second start that may not exist"
+assert_contains "$TXT" "rm -rf $RAIL_RUN_DIR/fake-repo/pr-186/.starting" "MISMATCH: and prints the removal that IS the remedy"
+rm -rf "$RAIL_RUN_DIR/fake-repo/pr-186"
+
 # ── C: refused — the rail's own words and its own exit status ────────────────
 OUT="$(FAKE_RAIL_REFUSAL='python shards 3 of 8 failed' FAKE_RAIL_RC=1 call start 102)"; RC="${OUT%%|*}"
 assert_rc 0 "$RC" "REFUSED: start exits 0 (the launch started; the verdict comes from status)"

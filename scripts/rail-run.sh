@@ -679,11 +679,25 @@ start_rail() {
   # this also stops a recycled pid reading off-fence from blocking the PR forever) clears it.
   CLAIM="$dir/.starting"
   local tries=0 c_pid c_start c_probe c_rc c_stale c_created c_age c_unknown
-  local c_mtime c_fp g_fp steal steal_ok sn c_shown c_shown_src c_show_now re_created re_pid steal_name c_created_n back_pid
+  local c_mtime c_fp g_fp steal steal_ok sn c_shown c_shown_src c_show_now re_created re_pid steal_name c_created_n back_pid c_mismatch=0
   while :; do
     if mkdir "$CLAIM" 2>/dev/null; then break; fi
     tries=$((tries + 1))
     if [ "$tries" -gt 1 ]; then
+      # ⛔ "HELD BY ANOTHER START" IS A GUESS, AND ON ONE PATH IT IS A WRONG ONE. The `continue` below
+      # (the claim changed under this launcher, or its own reads failed) re-enters this loop, so the second
+      # `mkdir` failure can happen with NOBODY else running: measured, review round 8 — a lone `start`
+      # against an abandoned claim that had written `created`, with a `tr` failing on that read, printed
+      # "held by another start" and pointed at a `status` poll that resolves `no-run`. The remedy (removing
+      # the claim by hand) was real and not printed, and the exit-3 contract promises it IS printed where
+      # that is the remedy. So the mismatch path says what actually happened and names the removal.
+      if [ "$c_mismatch" = "1" ]; then
+        printf 'rail-run: ✗ a start for pr=%s could NOT take the claim %s: the claim there is NOT the abandoned one this start judged — it changed while it was being replaced, or its files could not all be read this time.\n' "$pr" "$CLAIM" >&2
+        printf '  ⛔ refusing rather than stealing a claim another start may now own (two rails on one PR).\n' >&2
+        printf '  if no other start is running here, remove it and retry:  rm -rf %s\n' "$CLAIM" >&2
+        printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
+        exit 3
+      fi
       printf 'rail-run: ✗ a start for pr=%s could not take the claim %s (held by another start)\n' "$pr" "$CLAIM" >&2
       printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
       exit 3
@@ -826,7 +840,7 @@ start_rail() {
     re_created=""; re_pid=""
     IFS= read -r re_created 2>/dev/null < "$CLAIM/created" || true
     IFS= read -r re_pid 2>/dev/null < "$CLAIM/pid" || true
-    if [ "$re_created" != "$c_created" ] || [ "$re_pid" != "$c_pid" ]; then continue; fi
+    if [ "$re_created" != "$c_created" ] || [ "$re_pid" != "$c_pid" ]; then c_mismatch=1; continue; fi
     steal=""; steal_ok=0; sn=0
     while [ "$sn" -lt 50 ]; do
       steal="$CLAIM.stale.$$.$sn"
@@ -1531,7 +1545,13 @@ exec_rail() {
   printf '%s\n' "${s:-0}" > "$rd/start"
   printf '%s\n' "$$" > "$rd/pid"
   local rail
-  rail="$(file_or_empty "$rd/rail")"
+  # ⛔ THE READ THAT DECIDES WHETHER THE RAIL RUNS AT ALL MUST NOT FORK EITHER. `file_or_empty` execs `tr`,
+  # so on a box whose forks are failing this read answered EMPTY, the recorder logged "the rail vanished:"
+  # and then `exec bash ""` failed with rc=127 — `start` had already printed `started` and exited 0, so the
+  # caller was told a run had begun and NOTHING ever ran a rail (measured, review round 8; origin/main has
+  # the same shape). That is the same "a read that failed was used as an answer" defect this change fixes
+  # in the claim, one level down, on the one value that decides whether any merging happens.
+  rail=""; IFS= read -r rail 2>/dev/null < "$rd/rail" || true
   [ -f "$rail" ] || printf 'rail-run: ✗ the rail vanished: %s\n' "$rail" >> "$rd/log"
   # ⛔ THE IGNORED SIGNALS MUST NOT BE INHERITED BY THE RAIL: an inherited SIG_IGN cannot be
   # un-ignored by the child, so a `kill -TERM` aimed at the rail would be swallowed and `killed`

@@ -80,7 +80,10 @@ ONE deliberate exception is the no-pid launch whose spawn SURVIVED SIGKILL: that
 re-pointed at the live spawn** (see below), because releasing it would let a second rail race a rail
 nobody is tracking. A claim whose
 launcher is positively gone, or one that is POSITIVELY older than `RAIL_RUN_CLAIM_MAX`, is cleared and
-retried once. A claim that has not written its pid yet is **in flight, not dead** — reading that window
+retried once **when the claim's own reads succeed**. While a forked file read is failing, a claim that has
+written `created` or `pid` is REFUSED instead of cleared — the same read failure that would otherwise
+clear a live claim is what refuses here (it is refused, not deleted, and it clears on the next run once
+the reads work again). A claim that has not written its pid yet is **in flight, not dead** — reading that window
 as "no owner" is how a guard deletes a live claim. **Clearing an abandoned claim is done by ATOMIC
 RENAME of the claim directory that was judged** (`mv` to a per-launcher name), never by `rm -rf` on the
 shared path: at most one racer can win a rename, and the node it then deletes is the node it moved.
@@ -255,8 +258,8 @@ bash scripts/rail-run.test.sh      # no network, no real gh, no real rail
 bash scripts/landing/rail-bg.test.sh   # the CLI over it: delegation + no second verdict rule (#2905)
 ```
 
-**275 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
-number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 269, because the
+**281 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
+number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 275, because the
 `CONCURRENT/STARVED` and `CLOCK` arms **skip themselves** there — the fork-free clock they grade
 (`printf '%(…)T`) does not exist in that shell (the fallback there *is* `date`, so the defect `CLOCK`
 grades is not one a bash-3.2 run can reproduce) — and a skip records neither a pass nor a failure. Note
@@ -281,12 +284,17 @@ exactly one winner in every measured iteration — and the
 claim's `created` epoch survives a failing `date +%s` (the fork-free clock is graded, not just used).
 Every arm names the guard it discriminates, and each arm was mutation-checked while it was written — with
 ONE stated exception: the abandoned-claim race (`STEAL`) is a **composite invariant** over the FOUR
-mechanisms the clear path now has, and it discriminates **none of them individually** (measured, each one
-removed alone from a copy: the builtin re-read, the post-rename fingerprint verify, the self-pid read-back,
-and `rename`-instead-of-`rm` → each one alone leaves the suite GREEN, at 275 of 275 rows when this was
-measured; the row total grows with every arm added, so read the mechanism list and not the number). What it does red is the shape that is
-actually unsafe — `rm -rf` on the shared path AND no pid read-back, i.e. the pre-fix behaviour: 17–18 of
-40 racing pairs ran two rails, `rc=0`/`rc=0` (a race window is a sample, not a constant). That is why the
+mechanisms the clear path now has, and it does not discriminate them individually. Measured, each one
+removed alone from a copy: the post-rename fingerprint verify, the self-pid read-back and
+`rename`-instead-of-`rm` each left the suite green. The builtin re-read IS graded deterministically — by
+the `MISMATCH` arm, not by `STEAL`: removed, its shape silently steals and `start` exits 0 instead of 3
+(3 rows red) — and it additionally reddens `STEAL` on its **fail-closed liveness
+row** (`rails=0`, both refused), never on the second-rail row; how often depends on how starved the box is
+(measured: 1 of 20 suite runs idle, 13 of 16 at 2× CPU oversubscription), which is exactly why that row is
+reported SEPARATELY from the second-rail row and why `MISMATCH` exists. What `STEAL` reds reliably is the FULL
+pre-fix claim loop — no builtin re-read, no fingerprint verify, `rm -rf` on the shared path AND no pid
+read-back: 4 of 8 racing pairs ran two rails, `rc=0`/`rc=0` (17–18 of 40 in a larger sample; a race window
+is a sample, not a constant). That is why the
 four are kept as separate mechanisms: they close different windows, and this arm can only see the
 combination that loses the invariant.
 `CLOCK` does individually discriminate its guard: reverting only the `created` write to `$(date +%s)` reds
