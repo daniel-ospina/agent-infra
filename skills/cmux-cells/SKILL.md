@@ -555,6 +555,33 @@ tmux new-session -d -s <slug> \
 Measured 2026-10-19: driving the cells this way is how 23 lanes landed on one box (8 cores, **32 GB**) and the kernel
 killed 37 processes *and the tmux server*, losing every lane. The gate would have refused that spawn.
 
+### A multi-turn cell lane: `lane-launch.sh`, and the record that says whether it started (#4272)
+
+The `~/.ll2.sh` home dotfile (`ll2.sh <brief> <artifact> [max_turns] [turn_budget]`) is the unversioned turn loop the
+cells have been driven with. It writes `turn N started` as its **first write inside the loop**, so a 0-byte artifact
+was produced by at least four different failures — the launcher dying before the loop executed, a `set -u` argv crash,
+an unwritable artifact whose turns ran anyway, and a session that never ran the command — and every one of them was
+**byte-identical to "never launched"**. Its versioned successor writes a record first:
+
+```bash
+# lane-loop.sh takes ll2's exact positional argv; lane-launch.sh writes LANE-LAUNCH before any work, then execs it.
+bash <checkout>/scripts/orchestrator-harness/lane-launch.sh \
+     --brief /tmp/b-x.md --artifact /tmp/a-x.md --turns 6 --turn-budget 2700 --tag fix12345 \
+     > /tmp/a-x.log 2>&1 &
+```
+
+**Read the artifact, not the process table** — `alive=0` between turns is not death (`pi -p` runs once per turn):
+
+| what `$A` carries | what is true |
+|---|---|
+| no `LANE-LAUNCH`, no `LANE-LOOP-ENTER` (absent, or 0 bytes) | **never started** |
+| `LANE-LAUNCH`, no `LANE-LOOP-ENTER` | **launched; the loop never reached its first act** |
+| `lane-state between-turns …` | **between turns** — no pid probe |
+| `LANE-EXIT rc=<n>` | **terminal**, with the real exit status |
+
+Contract, state table and the reproduction: `docs/ops/lane-launch-record.md`. ⛔ Do not "fix" a liveness check — the
+problem was the missing record, and a quieter reporter closes nothing.
+
 - Model form is split: a launch with no `--provider` may use `provider/model` (`deepseek/deepseek-v4-flash`), while the
   harness passes `--provider` and a bare `--model` (`deepseek-flash`) as two separate halves — pass BOTH, because the
   gate asserts nothing about a model NAMED on the invocation when nothing names a provider (prefixed or not): pi infers a

@@ -101,6 +101,15 @@
              it, so the next class cannot land pinned in only one of them. -->
         <key>RUNNER_CACHE_REAPER</key>
         <string>{{REAPER_DIR}}/reap-runner-cache.sh</string>
+        <!-- ⛔ AND THIS ONE, THE THIRD TIME (#4194/#4205). `LANDED_WT_REAPER` is the THIRD arm of
+             `class=worktree` — a repo's OWN `.worktrees` trees whose HEAD is already on main — and it
+             was pinned in NEITHER scheduled artifact, so on both platforms it resolved through
+             `find_delegate`'s `$HOME/.pi/agent/scripts` fallback: a box whose HOME holds an older
+             farmed copy reaped with THAT rule while the installed copy was never consulted. T67
+             derives the pin set from the pass's own `find_delegate` lines and holds both artifacts
+             to it, so the next arm cannot land pinned in one artifact and not the other. -->
+        <key>LANDED_WT_REAPER</key>
+        <string>{{REAPER_DIR}}/reap-landed-worktrees.sh</string>
         <!-- ⛔ THE WRAPPER CANNOT SEE ITS OWN PATH HERE. The launcher pipes this script to
              `/bin/bash -s` (that is why BOUNDED_LIB is pinned above), and under `bash -s`
              `BASH_SOURCE` is UNSET — so `disk-reaper-run.sh` cannot resolve `disk-reaper.sh`
