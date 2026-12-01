@@ -265,10 +265,14 @@ sleep 0.2
 # ⛔ THE BARRIER IS ASSERTED, NOT ASSUMED: while it is still CLOSED, no launcher may have reached the
 # rail. On the pre-released form the two starts ran at fork time and this row counted invocations
 # already, so the arm now discriminates the construct it is built on.
+# ⛔ `C_OK` IS ARMED BEFORE THE BARRIER ROW, because the barrier is part of this arm's evidence: a red
+# there means the CONSTRUCT the arm is built on broke (a pre-released `race-go` — the a35ad9570f
+# regression), and a red that prints no witness is the undiagnosable shape the witness exists to end.
+C_OK=1
 BARR="$(rail_invocations 301)"
 if [ "$BARR" = 0 ]; then
   ok "CONCURRENT: the start barrier HELD — neither launcher reached the rail before release"
-else bad "CONCURRENT: the start barrier did NOT hold — $BARR rail invocation(s) before release"; fi
+else bad "CONCURRENT: the start barrier did NOT hold — $BARR rail invocation(s) before release"; C_OK=0; fi
 : > "$T/race-go"
 wait
 C1="$(cat "$T/c1.rc" 2>/dev/null || echo x)"; C2="$(cat "$T/c2.rc" 2>/dev/null || echo x)"
@@ -300,7 +304,6 @@ while [ "$i" -lt 1200 ]; do
   sleep 0.05; i=$((i + 1))
 done
 CONC="$(rail_invocations 301)"
-C_OK=1
 # ⛔ THE BOUND MUST FAIL CLOSED, NOT PUBLISH A COUNT IT CANNOT KNOW. If the bound expires with a run dir
 # still lacking `rc`, a launched-but-not-yet-exec'd rail has written nothing — exactly the state the wait
 # above exists to rule out — so the count is NOT final and asserting `exactly ONCE` on it grades the
@@ -346,7 +349,15 @@ if [ "$C_OK" = 0 ]; then
   printf '     │   claim present now: %s (expected "no" — claims are released on exit; NOT evidence the loser saw none)\n' "$([ -d "$PR301/.starting" ] && echo yes || echo no)"
 fi
 RD301="$(rundir 301 "$(cat "$RAIL_RUN_DIR/fake-repo/pr-301/latest")")"
-PIDS+=("$(cat "$RD301/pid" 2>/dev/null || true)" "$(cat "$RD301/railpid" 2>/dev/null || true)")
+# ⛔ ONLY A PID THAT IS STILL ALIVE MAY ENTER `PIDS`. This arm now blocks until every run reached its
+# verdict, so both recorded pids have EXITED by this line (the recorder writes `rc` after its rail
+# exits) — and `cleanup` `kill -9`s every entry unconditionally, so a stale pid recycled by the time the
+# suite ends would take a stray SIGKILL (worst case this shell's own, turning exit 0/1 into 137). Before
+# the arm waited for the verdict the 6 s rail was still running here, which is why the unconditional
+# append was harmless; testing liveness restores that property as a FACT rather than as a side effect.
+for p in "$(cat "$RD301/pid" 2>/dev/null || true)" "$(cat "$RD301/railpid" 2>/dev/null || true)"; do
+  [ -n "$p" ] && kill -0 "$p" 2>/dev/null && PIDS+=("$p")
+done
 
 # ── C: refused — the rail's own words and its own exit status ────────────────
 OUT="$(FAKE_RAIL_REFUSAL='python shards 3 of 8 failed' FAKE_RAIL_RC=1 call start 102)"; RC="${OUT%%|*}"
