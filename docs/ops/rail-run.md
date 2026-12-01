@@ -81,7 +81,24 @@ re-pointed at the live spawn** (see below), because releasing it would let a sec
 nobody is tracking. A claim whose
 launcher is positively gone, or one that is POSITIVELY older than `RAIL_RUN_CLAIM_MAX`, is cleared and
 retried once. A claim that has not written its pid yet is **in flight, not dead** — reading that window
-as "no owner" is how a guard deletes a live claim.
+as "no owner" is how a guard deletes a live claim. **Clearing an abandoned claim is done by ATOMIC
+RENAME of the claim directory that was judged** (`mv` to a per-launcher name), never by `rm -rf` on the
+shared path: at most one racer can win a rename, and the node it then deletes is the node it moved.
+Deleting the path instead removed whatever was there when the command ran — including a claim another
+start had just created — and re-`mkdir`ing it afterwards left two live claims and two rails on one PR
+(measured on this script: 18 of 40 iterations). **Before renaming, the claim is re-read with shell builtins
+(`read`, no child process between the comparison and the `mv`)**: if it is no longer the node that was
+judged, this launcher re-enters its loop instead of stealing it, so a start that took the claim while
+another was still deciding keeps it. The moved node is then **verified against the fields the decision
+read** (`created`, `pid`, `start`, mtime); a claim that does not match was created after the
+decision, is put back **into a free path** (when that path is occupied it is left where the rename put
+it and named in the warning, because `mv` onto an existing directory would bury it inside another
+launcher's claim), and that launcher refuses rather than deleting it. That residual path costs
+**liveness, not safety**: both launchers may refuse (`rc=3`/`rc=3`, no rail) and the restored claim stays
+pid-less until `RAIL_RUN_CLAIM_MAX` expires, whereas the `rm -rf` it replaces launched TWO rails. After
+taking the claim the
+launcher **reads its own pid back out of it** and refuses if it is not there, so a launcher can never
+launch a rail that no claim covers.
 
 ## States (each one derived, never guessed)
 
@@ -225,10 +242,14 @@ bash scripts/rail-run.test.sh      # no network, no real gh, no real rail
 bash scripts/landing/rail-bg.test.sh   # the CLI over it: delegation + no second verdict rule (#2905)
 ```
 
-**269 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
-number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 265, because the
-`CONCURRENT/STARVED` arm **skips itself** there — the fork-free clock it grades (`printf '%(…)T`) does
-not exist in that shell — and a skip records neither a pass nor a failure. The suite is mostly
+**273 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
+number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 267, because the
+`CONCURRENT/STARVED` and `CLOCK` arms **skip themselves** there — the fork-free clock they grade
+(`printf '%(…)T`) does not exist in that shell (the fallback there *is* `date`, so the defect `CLOCK`
+grades is not one a bash-3.2 run can reproduce) — and a skip records neither a pass nor a failure. Note
+what that means for the `CONCURRENT/STARVED` arm alone: it grades the **fail-closed** half (a loser that
+cannot measure the claim refuses), NOT the fork-free write; `CLOCK` is the arm that reads the written
+`created` back and reddens if the write goes through a fork again. The suite is mostly
 negative — `running` must never read as landed or refused, `rc=0` is not a landing when the artifact
 disagrees, `gone-without-verdict` is never a landing *or* claimed over an unread artifact, an
 unreadable liveness or PR read abstains, a live pid with the wrong incarnation is not "running", a
@@ -238,7 +259,18 @@ the run's recorded repo abstains instead of answering with it, a mixed-case slug
 identity, the identity reaches the rail exactly once even with a `--`, a flag in a flag's value slot is
 refused by both verbs instead of silently dropping the pin (and the identity pin's host is recorded, so
 a GHE pin can actually land), a `✗` line that could not
-read something is not a refusal, an abstaining run record cannot block a PR forever, and two racing
+read something is not a refusal, an abstaining run record cannot block a PR forever, two racing
 starts reach the rail exactly once (the recorder's own liveness blocks too, so the window before
-the rail's pid exists is covered). Every arm names the guard it discriminates; removing that guard
-fails the arm (mutation-checked while writing it).
+the rail's pid exists is covered), two racing starts on an **abandoned** claim still reach it exactly
+once (the clear path renames the claim it judged instead of deleting whatever is at that path, and
+re-reads it with builtins before the rename) — never more than once in any of the 8 iterations, and
+exactly one winner in every measured iteration — and the
+claim's `created` epoch survives a failing `date +%s` (the fork-free clock is graded, not just used).
+Every arm names the guard it discriminates, and each arm was mutation-checked while it was written — with
+ONE stated exception: the abandoned-claim race (`STEAL`) is a **composite invariant**, and the two guards
+it covers (`rename`-instead-of-`rm`, and the self-pid read-back) each hold it on their own, so removing
+either one alone leaves it green (measured with both removed: 3, 4 and 5 of 8 racing pairs ran two rails
+across three runs, `rc=0`/`rc=0` — a race window is a sample, not a constant).
+`CLOCK` does individually discriminate its guard: reverting only the `created` write to `$(date +%s)` reds
+it (`created=''`). The two guards are kept as separate mechanisms because they close different windows,
+not because one arm can tell them apart.

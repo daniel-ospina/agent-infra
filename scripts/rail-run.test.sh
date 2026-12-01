@@ -441,6 +441,113 @@ else
   printf '      so the fork-free clock this arm grades is not the one in force here. NOT a pass.\n'
 fi
 
+# ── B4: an ABANDONED claim + two racing starts still produce ONE rail ────────────────────────────
+# ⛔ THIS ARM IS THE ONE THE CLEAR-DIRECTORY DEFECT WAS MEASURED ON (review round 3). The old clear
+# path did `rm -rf "$CLAIM"` and then re-`mkdir`d it. Two launchers that BOTH judged the same
+# pre-existing abandoned claim therefore went: A rm → A mkdir → A writes `created`; B rm (removing A's
+# FRESH claim) → B mkdir → B writes its own. Both then held a claim, both launched: TWO rails on one
+# PR — the exact consumer-visible outcome the claim exists to prevent (18 of 40 iterations on this
+# tree's own script; two run dirs, `rc=0`/`rc=0`, and both launchers printing the SAME stale `created`,
+# which is only reachable if the later `rm` removed the earlier fresh claim).
+# The fix renames the judged claim aside (atomic: at most one racer wins) and verifies the moved node is
+# the one it judged before deleting it, so a fresh `mkdir` that lands in between is put BACK and that
+# launcher refuses. ⛔ THE ARM LOOPS because the defect is a WINDOW, not a value: one iteration can pass
+# on a correct implementation AND on the bug, so the row is a property over the whole loop (8 iterations
+# at the measured rate ⇒ the bug is caught with ~99% probability, and a CLEAN 8/8 says the window is
+# closed rather than that one run happened to win). Every iteration uses its OWN PR key, so a leftover
+# from the previous one cannot grade this one (the mistake the AGE3 arm documents).
+B4_ITERS=8; B4_MULTI=0; B4_ZERO=0; B4_RC_BAD=0; B4_BAD=()
+B4_WITNESS=""
+k=1
+while [ "$k" -le "$B4_ITERS" ]; do
+  PK=$((330 + k)); PKDIR="$RAIL_RUN_DIR/fake-repo/pr-$PK"
+  rm -rf "$PKDIR"; mkdir -p "$PKDIR/.starting"
+  # An ABANDONED claim: no pid, and a `created` epoch well past CLAIM_MAX — the shape a launcher killed
+  # between its `mkdir` and its `created` write leaves behind.
+  printf '%s\n' "$(( $(date +%s) - 600 ))" > "$PKDIR/.starting/created"
+  rm -f "$T/race-go" "$T/race-done"
+  ( while [ ! -f "$T/race-go" ]; do sleep 0.01; done
+    FAKE_RAIL_HOLD="$T/race-done" RAIL_RUN_RAIL="$T/bin/rail" "$BASH_BIN" "$RR" start "$PK" > "$T/b4-$k-1.out" 2>&1; echo $? > "$T/b4-$k-1.rc" ) &
+  ( while [ ! -f "$T/race-go" ]; do sleep 0.01; done
+    FAKE_RAIL_HOLD="$T/race-done" RAIL_RUN_RAIL="$T/bin/rail" "$BASH_BIN" "$RR" start "$PK" > "$T/b4-$k-2.out" 2>&1; echo $? > "$T/b4-$k-2.rc" ) &
+  sleep 0.15
+  : > "$T/race-go"
+  wait
+  : > "$T/race-done"
+  i=0
+  while [ "$i" -lt 400 ]; do
+    pend=0
+    for d in "$PKDIR"/*/; do [ -d "$d" ] || continue; [ -f "$d/rc" ] || pend=1; done
+    [ "$pend" = 0 ] && break
+    sleep 0.05; i=$((i + 1))
+  done
+  B4C="$(rail_invocations "$PK")"
+  B41="$(cat "$T/b4-$k-1.rc" 2>/dev/null || echo x)"; B42="$(cat "$T/b4-$k-2.rc" 2>/dev/null || echo x)"
+  BADK=0
+  # ⛔ TWO FAILURE SHAPES, TWO MEANINGS — they are counted separately because conflating them sends the
+  # next reader after the wrong defect. `rails>1` is the DOUBLE RAIL (two merge attempts on one head: the
+  # A-class defect this arm exists for). `rails=0` with `rc=3`/`rc=3` is the fail-CLOSED residual: the
+  # steal caught a claim another start had just created, put it back and refused, and that start had
+  # already lost its directory — so nothing launched. It costs a retry, never a second merge, and the arm
+  # reports it as what it is rather than as "more than one rail".
+  if [ "$B4C" -gt 1 ]; then B4_MULTI=$((B4_MULTI + 1)); BADK=1
+  elif [ "$B4C" -eq 0 ]; then B4_ZERO=$((B4_ZERO + 1)); BADK=1; fi
+  if ! { [ "$B41" = 0 ] && [ "$B42" = 3 ]; } && ! { [ "$B41" = 3 ] && [ "$B42" = 0 ]; }; then
+    B4_RC_BAD=$((B4_RC_BAD + 1)); BADK=1
+  fi
+  if [ "$BADK" = 1 ]; then
+    B4_BAD+=("$k")
+    B4_WITNESS="$B4_WITNESS pr-$PK(rails=$B4C rc=$B41/$B42)"
+  fi
+  k=$((k + 1))
+done
+if [ "$B4_MULTI" = 0 ]; then
+  ok "STEAL: an ABANDONED claim never gives two racing starts a SECOND rail ($B4_ITERS iterations)"
+else bad "STEAL: $B4_MULTI of $B4_ITERS racing pairs on an abandoned claim ran MORE than one rail —$B4_WITNESS"; fi
+if [ "$B4_ZERO" = 0 ] && [ "$B4_RC_BAD" = 0 ]; then
+  ok "STEAL: and every iteration ends one winner (rc=0) and one refusal (rc=3)"
+else bad "STEAL: $B4_ZERO of $B4_ITERS pairs launched NO rail (both refused: the fail-closed steal residual, a retry cost, not a second merge) and $B4_RC_BAD pair(s) ended in another shape —$B4_WITNESS"; fi
+# ⛔ THE WITNESS PRINTS EACH FAILING PAIR'S OWN STDERR. The pre-fix shape is diagnosed from those lines:
+# both launchers report the SAME abandoned `created` (so both judged the same claim) and both reach the
+# publish/launch line (so both held one afterwards) — that pair of statements is what names the defect.
+if [ "${#B4_BAD[@]}" != 0 ]; then
+  for k in "${B4_BAD[@]}"; do
+    for f in "b4-$k-1" "b4-$k-2"; do
+      printf '     │   %s.out (rc=%s):\n' "$f" "$(cat "$T/$f.rc" 2>/dev/null || echo x)"
+      sed -n '1,12p' "$T/$f.out" 2>/dev/null | sed 's/^/     │     /'
+    done
+    printf '     │   run dirs: %s\n' "$(for d in "$RAIL_RUN_DIR/fake-repo/pr-$((330 + k))"/*/; do [ -d "$d" ] && printf '%s ' "$(basename "$d")"; done)"
+  done
+fi
+
+# ── CLOCK: the claim's `created` is written by the FORKLESS clock ─────────────────────────────────
+# ⛔ THIS ARM GRADES THE WRITE ITSELF, WHICH NO OTHER ARM DOES. Review round 3 measured the gap exactly:
+# reverting ONLY the two `created` writes back to `$(date +%s)` left the suite at 269/269, because the
+# CONCURRENT/STARVED arm reddens on the FAIL-CLOSED half alone (the loser hits `younger_than` rc 2 and
+# refuses, which that row accepts). So `docs/ops/rail-run.md` could not honestly say the suite grades
+# the fork-free clock, and a later "simplify `now_epoch` away" edit would have been green everywhere.
+# `CLAIM_KEEP=1` is the claim's own retained-claim seam (`rail-run.sh`, the survived-SIGKILL path): the
+# claim normally disappears in the EXIT trap, so keeping it is the only way to READ BACK the value the
+# launcher wrote. The `date` shim fails ONLY `+%s` (the epoch read under test) and delegates every other
+# form, so the run id and the `started` stamp still work.
+if [ "$(printf '%(%s)T' -1 2>/dev/null)" != "" ] && printf '%(%s)T' -1 2>/dev/null | grep -q '^[0-9]'; then
+  rm -rf "$RAIL_RUN_DIR/fake-repo/pr-182"
+  OUT="$(PATH="$T/bin-starved:$PATH" CLAIM_KEEP=1 FAKE_RAIL_SLEEP=6 "$BASH_BIN" "$RR" start 182 2>&1)"; RC=$?
+  assert_rc 0 "$RC" "CLOCK: a start still FORMS its claim when the epoch read fails"
+  CREATED="$(cat "$RAIL_RUN_DIR/fake-repo/pr-182/.starting/created" 2>/dev/null | tr -d '\r\n')"
+  NOWR="$(date +%s)"
+  if [ -n "$CREATED" ] && [ "$((NOWR - CREATED))" -ge 0 ] && [ "$((NOWR - CREATED))" -le 10 ]; then
+    ok "CLOCK: the claim's created epoch is written by the FORKLESS clock (a failing \`date +%s\` cannot empty it)"
+  else
+    bad "CLOCK: the claim's created epoch is '${CREATED:-<empty>}' — a failing \`date +%s\` emptied the pid-less window's bound. Is the fork-free clock still used?"
+  fi
+  PIDS+=("$(cat "$RAIL_RUN_DIR/fake-repo/pr-182/"*/pid 2>/dev/null | tr '\n' ' ' | awk '{print $1}')")
+  rm -rf "$RAIL_RUN_DIR/fake-repo/pr-182/.starting"
+else
+  printf '  ⏭️  CLOCK: SKIPPED — this shell has no `printf %%(…)T` builtin (bash 3.2/macOS); there the\n'
+  printf '      clock fallback IS `date`, so a failing epoch read is not a defect this arm can grade. NOT a pass.\n'
+fi
+
 # ── PUBLISH: a `latest` publish that cannot happen REFUSES the launch, and spawns NO rail ──────────
 # ⛔ A PUBLISH THAT DID NOT HAPPEN IS NOT A RUN THAT DID NOT START: it is a run that neither `status`
 # nor the duplicate guard can see, because `latest` is the only evidence `prev_in_flight` has for "an
