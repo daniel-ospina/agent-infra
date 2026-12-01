@@ -284,19 +284,27 @@ C1="$(cat "$T/c1.rc" 2>/dev/null || echo x)"; C2="$(cat "$T/c2.rc" 2>/dev/null |
 # rail cannot exit before its entry line, so "every run dir under pr-301 has an rc" is the point after
 # which the count is FINAL. Bounded (10 s) so a run that never reached a verdict cannot wedge the arm.
 RDIR301="$RAIL_RUN_DIR/fake-repo/pr-301"
-i=0
+i=0; RC_WAIT_EXPIRED=1
 while [ "$i" -lt 200 ]; do
   pending=0
   for d in "$RDIR301"/*/; do
     [ -d "$d" ] || continue
     [ -f "$d/rc" ] || pending=1
   done
-  [ "$pending" = 0 ] && break
+  if [ "$pending" = 0 ]; then RC_WAIT_EXPIRED=0; break; fi
   sleep 0.05; i=$((i + 1))
 done
 CONC="$(rail_invocations 301)"
 C_OK=1
-if [ "$CONC" = 1 ]; then ok "CONCURRENT: two racing starts reach the rail exactly ONCE"
+# ⛔ THE BOUND MUST FAIL CLOSED, NOT PUBLISH A COUNT IT CANNOT KNOW. If the 10 s expires with a run dir
+# still lacking `rc`, a launched-but-not-yet-exec'd rail has written nothing — exactly the state the wait
+# above exists to rule out — so the count is NOT final and asserting `exactly ONCE` on it grades the
+# scheduler again, only inverted (green over a second rail that writes later, or red over a stalled
+# winner whose own entry line is simply late). An unproven count is reported as UNKNOWN.
+if [ "$RC_WAIT_EXPIRED" = 1 ]; then
+  bad "CONCURRENT: a run dir still had no verdict after ${i}×0.05 s, so the invocation count is UNKNOWN (counted $CONC) — this arm cannot grade the claim"
+  C_OK=0
+elif [ "$CONC" = 1 ]; then ok "CONCURRENT: two racing starts reach the rail exactly ONCE"
 else bad "CONCURRENT: two racing starts reach the rail exactly ONCE (want rc=1, got rc=$CONC)"; C_OK=0; fi
 if { [ "$C1" = 0 ] && [ "$C2" = 3 ]; } || { [ "$C1" = 3 ] && [ "$C2" = 0 ]; }; then
   ok "CONCURRENT: exactly one start won (rc=0) and the other refused (rc=3)"
@@ -325,7 +333,12 @@ if [ "$C_OK" = 0 ]; then
   PR301="$RDIR301"
   printf '     │   run dirs: %s\n' "$(for d in "$PR301"/*/; do [ -d "$d" ] && printf '%s ' "$(basename "$d")"; done)"
   printf '     │   latest: %s\n' "$(cat "$PR301/latest" 2>/dev/null || echo '(none)')"
-  printf '     │   claim present: %s\n' "$([ -d "$PR301/.starting" ] && echo yes || echo no)"
+  # ⛔ `claim present: no` IS THE EXPECTED READING ON A CORRECT RUN, NOT EVIDENCE. Every launcher releases
+  # its claim on EXIT (`release_claim`), so by the time this prints the winner's claim is gone whether or
+  # not the loser ever saw it — the row is CONTEXT, and the branch each launcher actually took is in its
+  # own output above ("has just begun" / "already in flight" / a launch line). Without this caveat the
+  # row reads as the missing-claim signature and sends the next lane after a bug that cannot exist.
+  printf '     │   claim present now: %s (expected "no" — claims are released on exit; NOT evidence the loser saw none)\n' "$([ -d "$PR301/.starting" ] && echo yes || echo no)"
 fi
 RD301="$(rundir 301 "$(cat "$RAIL_RUN_DIR/fake-repo/pr-301/latest")")"
 PIDS+=("$(cat "$RD301/pid" 2>/dev/null || true)" "$(cat "$RD301/railpid" 2>/dev/null || true)")
