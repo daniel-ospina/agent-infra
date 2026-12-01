@@ -100,7 +100,11 @@ read** (`created`, `pid`, `start`, mtime); a claim that does not match was creat
 decision, is put back **into a free path** — and because that restore is itself an exec, the outcome is
 REPORTED with the path the node actually ended up at: left where the rename put it when the path is
 occupied, or, if a fresh claim landed inside the restore's own window, named where it was buried in that
-claim. It is never deleted, and that launcher refuses. That residual path costs
+claim. It is never deleted, and that launcher refuses. **A rename that cannot happen at all** (an
+unwritable run-state directory, a full or read-only file system, every per-launcher steal name taken)
+refuses the same way but says so — with the file system's own message where there is one — and still
+prints the removal that is the remedy, so the refusal is never mistakable for "another start is
+running" when nobody else is. That residual path costs
 **liveness, not safety**: both launchers may refuse (`rc=3`/`rc=3`, no rail) and the restored claim stays
 pid-less until `RAIL_RUN_CLAIM_MAX` expires, whereas the `rm -rf` it replaces launched TWO rails. After
 taking the claim the launcher **reads its own pid back out of it with `read`** (a forked read cannot tell
@@ -258,8 +262,8 @@ bash scripts/rail-run.test.sh      # no network, no real gh, no real rail
 bash scripts/landing/rail-bg.test.sh   # the CLI over it: delegation + no second verdict rule (#2905)
 ```
 
-**281 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
-number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 275, because the
+**291 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
+number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 285, because the
 `CONCURRENT/STARVED` and `CLOCK` arms **skip themselves** there — the fork-free clock they grade
 (`printf '%(…)T`) does not exist in that shell (the fallback there *is* `date`, so the defect `CLOCK`
 grades is not one a bash-3.2 run can reproduce) — and a skip records neither a pass nor a failure. Note

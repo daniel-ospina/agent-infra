@@ -655,6 +655,56 @@ assert_not_contains "$TXT" "held by another start" "MISMATCH: never blames a sec
 assert_contains "$TXT" "rm -rf $RAIL_RUN_DIR/fake-repo/pr-186/.starting" "MISMATCH: and prints the removal that IS the remedy"
 rm -rf "$RAIL_RUN_DIR/fake-repo/pr-186"
 
+# ── UNMOVABLE: a claim that CANNOT be moved aside names the file system, not a second launcher ────────
+# ⛔ THE OTHER PATH TO THE SAME WRONG MESSAGE. `mv` can fail for reasons that have nothing to do with
+# another start: an unwritable run-state dir, a full or read-only file system, every per-launcher steal
+# name taken. The loop then reaches its second `mkdir` failure with NOBODY else running and used to print
+# "held by another start" — pointing at a launcher that does not exist, and withholding the removal that
+# IS the remedy. Measured, review round 9 (a claim in a `chmod 555` PR dir, and separately with all 50
+# steal names occupied): same wrong line, rc=3, `status` resolving `no-run`. The move's OWN error is now
+# carried into the refusal, so the file system's words are what the reader gets.
+mkdir -p "$T/bin-claimmv"
+cat > "$T/bin-claimmv/mv" <<SHIM
+#!/usr/bin/env bash
+case "\$1" in *"/.starting") printf 'mv: cannot move the claim: Read-only file system\\n' >&2; exit 1 ;; esac
+exec "$REAL_MV" "\$@"
+SHIM
+chmod +x "$T/bin-claimmv/mv"
+mkdir -p "$RAIL_RUN_DIR/fake-repo/pr-187/.starting"
+printf '%s\n' "$(( $(date +%s) - 600 ))" > "$RAIL_RUN_DIR/fake-repo/pr-187/.starting/created"
+OUT="$(PATH="$T/bin-claimmv:$PATH" call start 187)"; RC="${OUT%%|*}"; TXT="${OUT#*|}"
+assert_rc 3 "$RC" "UNMOVABLE: a claim that cannot be moved aside refuses the start (exit 3)"
+assert_contains "$TXT" "could NOT move the abandoned claim" "UNMOVABLE: and says the claim could not be moved aside"
+assert_contains "$TXT" "Read-only file system" "UNMOVABLE: passing the file system's OWN words through"
+assert_not_contains "$TXT" "held by another start" "UNMOVABLE: never blames a second start that does not exist"
+assert_contains "$TXT" "rm -rf $RAIL_RUN_DIR/fake-repo/pr-187/.starting" "UNMOVABLE: and still prints the removal that IS the remedy"
+rm -rf "$RAIL_RUN_DIR/fake-repo/pr-187"
+
+# ── NONAME: the SAME refusal when there is no `mv` to report from at all ─────────────────────────────
+# ⛔ THE BRANCH IS KEYED ON THE OUTCOME, NOT ON `mv`'s TEXT. With every per-launcher steal name occupied
+# there is no `mv` at all, so `mv`'s stderr is empty — and the silent-`mv` case looks identical. Round 9
+# keyed the refusal on that text and these two fell through to "held by another start" (measured, review
+# round 10: nobody else running, claim present, rc=3, remedy withheld). `c_move_failed` is set whenever
+# the claim is still there and was not cleared, so this arm and the silent-`mv` case share one branch.
+# The wrapper pre-creates the 50 names for ITS OWN `$$` and `exec`s the script, so the pid the script sees
+# is the one whose names are taken.
+cat > "$T/wrap-stealnames.sh" <<WRAP
+#!/usr/bin/env bash
+n=0
+while [ "\$n" -lt 50 ]; do mkdir -p "$RAIL_RUN_DIR/fake-repo/pr-188/.starting.stale.\$\$.\$n"; n=\$((n + 1)); done
+exec "$BASH_BIN" "$RR" "\$@"
+WRAP
+chmod +x "$T/wrap-stealnames.sh"
+mkdir -p "$RAIL_RUN_DIR/fake-repo/pr-188/.starting"
+printf '%s\n' "$(($(date +%s) - 600))" > "$RAIL_RUN_DIR/fake-repo/pr-188/.starting/created"
+OUT="$("$T/wrap-stealnames.sh" start 188 2>&1)"; RC=$?
+assert_rc 3 "$RC" "NONAME: no free steal name still refuses the start (exit 3)"
+assert_contains "$OUT" "could NOT move the abandoned claim" "NONAME: and names the claim it could not clear"
+assert_contains "$OUT" "reported no reason" "NONAME: saying only that no reason was reported"
+assert_not_contains "$OUT" "held by another start" "NONAME: never blames a second start that does not exist"
+assert_contains "$OUT" "rm -rf $RAIL_RUN_DIR/fake-repo/pr-188/.starting" "NONAME: and still prints the removal that IS the remedy"
+rm -rf "$RAIL_RUN_DIR/fake-repo/pr-188" "$T/wrap-stealnames.sh"
+
 # ── C: refused — the rail's own words and its own exit status ────────────────
 OUT="$(FAKE_RAIL_REFUSAL='python shards 3 of 8 failed' FAKE_RAIL_RC=1 call start 102)"; RC="${OUT%%|*}"
 assert_rc 0 "$RC" "REFUSED: start exits 0 (the launch started; the verdict comes from status)"

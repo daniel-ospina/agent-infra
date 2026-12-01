@@ -679,21 +679,44 @@ start_rail() {
   # this also stops a recycled pid reading off-fence from blocking the PR forever) clears it.
   CLAIM="$dir/.starting"
   local tries=0 c_pid c_start c_probe c_rc c_stale c_created c_age c_unknown
-  local c_mtime c_fp g_fp steal steal_ok sn c_shown c_shown_src c_show_now re_created re_pid steal_name c_created_n back_pid c_mismatch=0
+  local c_mtime c_fp g_fp steal steal_ok sn c_shown c_shown_src c_show_now re_created re_pid steal_name c_created_n back_pid c_mismatch=0 c_steal_err="" c_steal_line nu_created nu_pid c_move_failed=0
   while :; do
     if mkdir "$CLAIM" 2>/dev/null; then break; fi
     tries=$((tries + 1))
     if [ "$tries" -gt 1 ]; then
-      # ⛔ "HELD BY ANOTHER START" IS A GUESS, AND ON ONE PATH IT IS A WRONG ONE. The `continue` below
-      # (the claim changed under this launcher, or its own reads failed) re-enters this loop, so the second
-      # `mkdir` failure can happen with NOBODY else running: measured, review round 8 — a lone `start`
-      # against an abandoned claim that had written `created`, with a `tr` failing on that read, printed
-      # "held by another start" and pointed at a `status` poll that resolves `no-run`. The remedy (removing
-      # the claim by hand) was real and not printed, and the exit-3 contract promises it IS printed where
-      # that is the remedy. So the mismatch path says what actually happened and names the removal.
+      # ⛔ "HELD BY ANOTHER START" IS A GUESS, AND IT IS WRONG ON EVERY PATH THAT IS NOT ONE. The `continue`
+      # below (the claim changed under this launcher, or its own reads failed) re-enters this loop, and the
+      # move-aside can FAIL on its own (an unwritable run-state dir, a full disk, every per-launcher steal
+      # name taken, a silently failing `mv`) — so the second `mkdir` failure happens with NOBODY else
+      # running. Measured, review rounds 8-10: a lone `start` against an abandoned claim printed "held by
+      # another start" (and a `status` poll that resolves `no-run`) while the remedy — removing the claim by
+      # hand — was real and not printed, and the exit-3 contract promises it IS printed where that is the
+      # remedy. Each path therefore says what actually happened, and the branch is keyed on the ATTEMPT'S
+      # OUTCOME (`c_move_failed`: the claim is still there and was not cleared), never on `mv` printing
+      # something: round 9 keyed it on `mv`'s text, so all-50-steal-names-taken and a silent `mv` fell
+      # through to the generic line. Only a claim that is GONE when the second `mkdir` fails — or one whose
+      # `created`/`pid` changed — can really be another start's.
       if [ "$c_mismatch" = "1" ]; then
         printf 'rail-run: ✗ a start for pr=%s could NOT take the claim %s: the claim there is NOT the abandoned one this start judged — it changed while it was being replaced, or its files could not all be read this time.\n' "$pr" "$CLAIM" >&2
         printf '  ⛔ refusing rather than stealing a claim another start may now own (two rails on one PR).\n' >&2
+        printf '  if no other start is running here, remove it and retry:  rm -rf %s\n' "$CLAIM" >&2
+        printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
+        exit 3
+      fi
+      if [ "$c_move_failed" = "1" ]; then
+        # ⛔ NO `tr`/`head` HERE EITHER — the error is printed with SHELL EXPANSION only, because this
+        # branch is reached on the boxes whose forks are failing and a truncated message that needs a fork
+        # would print nothing at all (the first line is all `mv` produces, and it is short).
+        if [ -n "$c_steal_err" ]; then
+          c_steal_line="${c_steal_err%%$'\n'*}"
+          printf 'rail-run: ✗ a start for pr=%s could NOT move the abandoned claim %s aside, so it is still there: %s\n' \
+            "$pr" "$CLAIM" "$c_steal_line" >&2
+        else
+          printf 'rail-run: ✗ a start for pr=%s could NOT move the abandoned claim %s aside, so it is still there — the move reported no reason (no free "%s.stale.<pid>.<n>" name was available, or `mv` failed silently)\n' \
+            "$pr" "$CLAIM" "$CLAIM" >&2
+        fi
+        printf '  ⛔ refusing rather than launching a second rail beside a claim that was never cleared.\n' >&2
+        printf '  the claim path must be RENAMABLE by this launcher (its parent directory writable, the file system not full/read-only).\n' >&2
         printf '  if no other start is running here, remove it and retry:  rm -rf %s\n' "$CLAIM" >&2
         printf '  poll it:  bash %s status %s%s\n' "$SELF" "$pr" "${slug:+ --repo $slug}" >&2
         exit 3
@@ -847,7 +870,30 @@ start_rail() {
       [ -e "$steal" ] || break
       sn=$((sn + 1)); steal=""
     done
-    if [ -n "$steal" ] && mv "$CLAIM" "$steal" 2>/dev/null; then steal_ok=1; fi
+    # ⛔ THE MOVE'S OWN ERROR IS KEPT, NOT DISCARDED. A rename can fail for reasons that have nothing to do
+    # with another launcher (an unwritable state dir, a full or read-only file system, every per-launcher
+    # steal name taken) — and the failure is then reported by the `tries -gt 1` branch above, which must
+    # name it instead of guessing. `2>&1` into a variable costs nothing here: this path only runs when the
+    # claim is being cleared, and the launcher is about to refuse or retry either way.
+    c_steal_err=""
+    if [ -n "$steal" ] && c_steal_err="$(mv "$CLAIM" "$steal" 2>&1)"; then
+      steal_ok=1
+    else
+      # ⛔ A FAILED MOVE HAS TWO CAUSES AND THEY ARE NOT THE SAME DEFECT. If the node at the path is no
+      # longer the one judged (or is gone), another start took it: that is the MISMATCH case. Anything
+      # else is a MOVE that could not happen — recorded as an OUTCOME (`c_move_failed`), not as the text
+      # `mv` happened to print, because no free steal name and a silent `mv` both leave `c_steal_err`
+      # empty and were reported as "held by another start" by round 9. Read with builtins: this branch is
+      # already refusing or retrying, so it must not fork a read to find out which one it is.
+      nu_created=""; nu_pid=""
+      IFS= read -r nu_created 2>/dev/null < "$CLAIM/created" || true
+      IFS= read -r nu_pid 2>/dev/null < "$CLAIM/pid" || true
+      if [ "$nu_created" != "$c_created" ] || [ "$nu_pid" != "$c_pid" ]; then
+        c_mismatch=1
+      elif [ -e "$CLAIM" ]; then
+        c_move_failed=1
+      fi
+    fi
     if [ "$steal_ok" = "1" ]; then
       g_fp="$(file_or_empty "$steal/created")|$(file_or_empty "$steal/pid")|$(file_or_empty "$steal/start")|$(mtime_epoch "$steal")"
       if [ "$g_fp" != "$c_fp" ]; then
