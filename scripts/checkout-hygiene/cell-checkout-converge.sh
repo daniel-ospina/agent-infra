@@ -92,7 +92,10 @@
 # States printed per repo, one line each (grep `^converge `):
 #   converge=current    behind=0 already; nothing touched
 #   converge=advanced   clean base fast-forwarded behind_before=N -> behind_after=0
-#   converge=salvaged   dirty set CAPTURED to a pushed branch, then advanced; the ref is named
+#   converge=salvaged   dirty set CAPTURED to a pushed branch, then advanced; the ref is named. This
+#                       is also the verdict for a DETACHED+dirty box: the capture runs first, then the
+#                       attach, then the advance (an attach refuses a dirty tree, so the other order
+#                       can never succeed — #4283 review defect 1)
 #   converge=attached   detached HEAD carrying nothing of its own, attached to main, then advanced
 #   converge=would-…    the same decisions in report-only mode; nothing touched
 #   converge=refused    why=<reason> — nothing destructive was done
@@ -149,17 +152,29 @@ some arm (a label advertised here that no run can print is how a `--help` starts
   capture-left-residue       the capture LANDED (ref on the line) but the hub still holds residue
                              `hub-worktree.sh` leaves for a human, so the advance could not proceed
   sanctioned-path-refuses    `hub-worktree.sh` refused for another reason; its own words are printed
-  tmp-repo-refused           the sanctioned path refuses a main repo under /tmp (a RULE, not this box)
+  tmp-repo-refused           the sanctioned path refuses a main repo under /tmp that this box does NOT
+                             declare durable — a SCRATCH copy. A cell's own clone under /tmp IS durable
+                             and converges (see Env below); the refusal names the line that declares it
   fetch-failed               the upstream could not be refreshed, so there is no distance to trust
   rev-list-unreadable        the distance could not be counted at all
   ahead-unreadable           the ahead count could not be taken
   status-unreadable          `git status` failed — a tree this pass cannot see is never moved
-  attach-failed              attaching the detached HEAD failed; nothing was moved
+  attach-failed              attaching the detached HEAD failed; nothing was moved. Both modes read the
+                             same plan, so a report can no longer say `would-attach` over this
   behind-unreadable          the advance reported success and the re-read could not confirm the distance
   still-behind               the upstream moved between the advance and the re-read
   lock-held                  another pass is mid-flight (exit 4)
 
+⛔ REPORT MODE NAMES THE VERDICT APPLY MODE WILL PRODUCE. `would-salvaged` / `would-attached` /
+`would-advance` are the same labels apply emits, minus the prefix; `current` is unprefixed in both
+because nothing moves. A report that advertises a plan its own apply run refuses is a false PASS on
+the surface an operator decides from, so the two are computed from ONE plan and the suite asserts they
+agree.
+
 Env: CELL_CONVERGE_STATE_DIR (default: the cell's own state dir)
+     CELL_DURABLE_ROOTS         colon-separated roots hub-worktree.sh treats as durable on this box —
+                                how a cell's primary clone under /tmp (e.g. /tmp/cell-t3) is admitted
+                                without moving it. $AGENT_INFRA_PATH and $CELL_HOME are always honoured.
 Exit: 0 converged/current · 1 failure · 2 usage · 3 refused · 4 already running
 USAGE
 }

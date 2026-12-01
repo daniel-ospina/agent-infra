@@ -1043,18 +1043,42 @@ default, so a `would-…` verdict on a stale box is exit 0 — and the pass reco
 `applied=0 ok=unknown verdict=reported` for it, never `converged`. A record that claimed an effect it did
 not produce is the same false PASS one layer down (`history.jsonl` is what a monitor reads to answer "is
 this box converged"), and it is why `applied=` is its own field: `ok=1` is derived from `applied=1`.
+⛔ **AND THE TWO MODES READ ONE PLAN, SO A REPORT CANNOT ADVERTISE MORE THAN APPLY CAN DO.** The verdict
+is computed from the readings BEFORE any move, report prints `would-$KIND`, and apply performs exactly the
+moves `KIND` names and emits `$KIND` — the suite asserts the two agree. That is a repair, not a polish:
+the first form computed the report and the apply path separately, so a **detached + dirty** box (c2's
+measured shape: detached HEAD, 84 dirty files) reported `would-attach` while `--apply` refused
+`why=attach-failed` — an operator reading the report concludes a box is repairable when its own apply
+mode cannot repair it.
 
 ⛔ **What it does NOT do, stated because the absence is load-bearing.** It **never discards
 uncommitted work**: a dirty set is captured FIRST, through `hub-worktree.sh salvage`, to a branch that
 is pushed to the origin and named on the line (`salvaged_ref=`), and a capture that declines ends the
-run — the next actor is a human, not a retry. It **adds no staleness threshold** (`CELL_PREFLIGHT_MAX_BEHIND`
+run — the next actor is a human, not a retry. ⛔ **FIRST is load-bearing and was once false:** the
+capture now precedes the ATTACH as well as the advance, because an attach refuses a dirty tree and a
+capture that runs after it can therefore never run at all. That is why `hub-worktree.sh salvage` accepts
+a **detached** hub — it bases the capture on the detached HEAD and returns the hub to HEAD+CLEAN *still
+detached*, stating that endpoint rather than claiming `main+CLEAN`; re-attaching is the pass's next move.
+An off-main **stranded branch** is still refused there: that work belongs on a branch that exists.
+It **adds no staleness threshold** (`CELL_PREFLIGHT_MAX_BEHIND`
 remains the one number, and `--verify` records the preflight's own verdict line, so the gate still
 answers "is this box admissible"). And it **is not a reaper**: a box under the disk floor is a refusal
 here, never something to clean up (§3.15 owns that, and `#3268`'s fail-closed rule is honoured — every
 unreadable reading refuses rather than guessing).
 
-**What repairs it.** `why=salvage-refused` / `tmp-repo-refused` → a human (the sanctioned capture
-declined, and every way round it loses work). `why=diverged` / `detached-ahead` / `off-base-branch` →
+⛔ **A `/tmp` CHECKOUT IS JUDGED BY WHAT IT IS, NOT WHERE IT LIVES.** A cell's lane base legitimately
+lives under `/tmp` — `cloud-cell-bringup.sh:2810`, and `docs/ops/disk-consumers.md` measures
+`/tmp/cell-ai` and `/tmp/cell-t3` — so a blanket `/tmp` refusal made every mutating verb refuse on every
+real cell. `hub-worktree.sh`'s refusal (written for a SCRATCH COPY under a temp root, the incident's
+`/private/tmp/wt-1460-HEAD`) now admits a `/tmp` root only when the box **declares it durable**:
+`$AGENT_INFRA_PATH` (the value the bring-up passes for `/tmp/cell-ai`), `$CELL_HOME` (derived by
+`scripts/lib/cell-home.sh`, never spelled twice), or the explicit `$CELL_DURABLE_ROOTS` seam, which the
+refusal names so the fix is one line at the caller. An undeclared `/tmp` copy is refused verbatim.
+
+**What repairs it.** `why=salvage-refused` → a human (the sanctioned capture
+declined, and every way round it loses work). `why=tmp-repo-refused` → one line at the caller:
+`CELL_DURABLE_ROOTS=<that path>`, when the checkout really is this box's own primary clone (it is not a
+scratch copy, and moving it is not the answer). `why=diverged` / `detached-ahead` / `off-base-branch` →
 a human, per the `stale-code` remedy in §3.9: integrate `origin/main` INTO the branch, never re-cut it.
 `why=fetch-failed` → the box's network/credential, not the checkout.
 
