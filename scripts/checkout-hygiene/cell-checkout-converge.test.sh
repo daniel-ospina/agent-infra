@@ -108,7 +108,7 @@ printf '\n── B. advance: report-only must move NOTHING ───────
 advance_origin 3
 BEFORE="$(head_sha)"
 converge --repo "$REPO"
-assert_contains "$OUT" "converge=would-advance" "B1 report-only names the advance it would make"
+assert_contains "$OUT" "converge=would-advance repo=" "B1 report-only names the advance it would make"
 assert_contains "$OUT" "behind=3" "B2 …with the real distance"
 assert_eq "$(head_sha)" "$BEFORE" "B3 report-only moved no HEAD (the negative that makes --apply meaningful)"
 assert_eq "$(behind)" "3" "B4 …and the tree is still behind"
@@ -304,6 +304,10 @@ cp "$PASS_SH" "$STUB/cell-checkout-converge.sh"
 cp "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$STUB/cell-checkout-converge-attach.sh"
 cat >"$STUB/hub-worktree.sh" <<'STUBEOF'
 #!/usr/bin/env bash
+# The pass ASKS `precheck` before it plans (so report mode refuses what apply refuses). This stub models
+# a delegated path whose pre-mutation guards are happy and whose CAPTURE declines — the branch under
+# test. A stub that refused precheck too would test the wrong arm.
+[ "${1:-}" = "precheck" ] && { echo "precheck=ok path=$2"; exit 0; }
 echo "hub-worktree: stub: refusing (fixture)" >&2
 exit 1
 STUBEOF
@@ -413,7 +417,7 @@ assert_eq "$(git -C "$RDIR" status --porcelain | wc -l | tr -d ' ')" "2" "R0b �
 RHEAD="$(git -C "$RDIR" rev-parse HEAD)"
 
 converge --repo "$RDIR"
-assert_contains "$OUT" "converge=would-salvaged" "R1 report mode PREDICTS the capture"
+assert_contains "$OUT" "converge=would-salvage repo=" "R1 report mode PREDICTS the capture"
 assert_not_contains "$OUT" "would-attach" "R2 …and never advertises an attach that apply refuses"
 assert_eq "$(git -C "$RDIR" rev-parse HEAD)" "$RHEAD" "R3 report-only moved nothing"
 assert_eq "$(git -C "$RDIR" branch --show-current)" "" "R4 …and left the head detached"
@@ -423,7 +427,15 @@ converge --repo "$RDIR" --apply
 assert_contains "$OUT" "converge=salvaged" "R5 apply CAPTURES first, then converges"
 assert_contains "$OUT" "salvaged_ref=salvage/" "R6 …and NAMES the ref the dirty set went to"
 APPLY_KIND="$(printf '%s' "$OUT" | sed -n 's/^converge=\([a-z-]*\).*/\1/p' | head -1)"
-assert_eq "$APPLY_KIND" "$REPORT_KIND" "R7 report and apply name the SAME verdict (a report that lies is the defect)"
+# The report form of a KIND is the known vocabulary (`would-salvage`), the apply form is the KIND — so
+# the two are compared through that mapping rather than by string equality.
+case "$REPORT_KIND" in
+  advance) REPORTED_AS=advanced ;;
+  salvage) REPORTED_AS=salvaged ;;
+  attach)  REPORTED_AS=attached ;;
+  *)       REPORTED_AS="$REPORT_KIND" ;;
+esac
+assert_eq "$APPLY_KIND" "$REPORTED_AS" "R7 report and apply name the SAME verdict (a report that lies is the defect)"
 RSREF="$(printf '%s' "$OUT" | sed -n 's/.*salvaged_ref=\([^ ]*\).*/\1/p' | head -1)"
 assert_contains "$(git -C "$RDIR-o.git" branch --list 'salvage/*')" "salvage/" "R8 the captured ref EXISTS ON THE ORIGIN"
 assert_contains "$(git -C "$RDIR" show "origin/$RSREF:detached-wip.txt" 2>/dev/null)" "only-copy" "R9 …carrying the captured CONTENT, not just a name"
@@ -469,6 +481,15 @@ case "$SSPACE" in
     assert_eq "$(git -C "$SREPO" rev-parse HEAD)" "$SBEFORE" "S4 …with nothing moved"
     assert_contains "$(git -C "$SREPO" status --porcelain)" "cell-wip.txt" "S5 …and the work still on disk"
 
+    # (1b) REPORT MODE MUST REFUSE IT TOO. Found in live output on pi-cell-4, not by reasoning: an
+    # undeclared /tmp checkout reported `converge=would-salvage` rc 0 while apply refused — because the
+    # /tmp guard lives one level down, in the delegated verb that report mode never reaches. Same class
+    # as `would-attach` over a dirty tree, one level further out, so it gets its own arm.
+    OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$SREPO" 2>&1)"; RC=$?
+    assert_contains "$OUT" "why=tmp-repo-refused" "S5b REPORT mode refuses exactly what apply refuses"
+    assert_not_contains "$OUT" "would-salvage" "S5c …and never advertises the capture over it"
+    assert_eq "$RC" "3" "S5d …as a refusal, exit 3 (a report is not a success here)"
+
     # (2) DECLARED as the box's own layer root — the `/tmp/cell-ai` case, the value
     # `cloud-cell-bringup.sh:2817` actually passes. It must converge, capture included.
     OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" AGENT_INFRA_PATH="$SREPO" bash "$PASS_SH" --repo "$SREPO" --apply 2>&1)"; RC=$?
@@ -487,6 +508,16 @@ case "$SSPACE" in
     assert_contains "$OUT" "converge=salvaged" "S12 CELL_DURABLE_ROOTS admits a second /tmp primary clone"
     assert_eq "$RC" "0" "S13 …exit 0"
     assert_eq "$(git -C "$SREPO2" rev-list --count HEAD..origin/main)" "0" "S14 …and it is current"
+
+    # (4) DECLARED through `INFRA_ROOT` — the variable a cell's UNITS actually carry. Measured on
+    # pi-cell-4: `systemctl show eldato-orchestrator -p Environment` carries `INFRA_ROOT=` and NO
+    # `AGENT_INFRA_PATH` (that one is a profile variable AGENTS.md asks a human to add). Without this
+    # arm a later edit could drop the only source that works on a real cell's unit and stay green.
+    SREPO3="$SSPACE/repo3"; mk "$SREPO3"
+    OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" INFRA_ROOT="$SREPO3" bash "$PASS_SH" --repo "$SREPO3" --apply 2>&1)"; RC=$?
+    assert_contains "$OUT" "converge=salvaged" "S15 INFRA_ROOT (what a cell's units carry) admits a /tmp clone"
+    assert_eq "$RC" "0" "S16 …exit 0"
+    assert_eq "$(git -C "$SREPO3" rev-list --count HEAD..origin/main)" "0" "S17 …and it is current"
     ;;
   *) printf '  ⏭  S skipped: no /tmp-backed fixture root available on this host\n' ;;
 esac

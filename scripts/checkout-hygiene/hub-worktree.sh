@@ -60,6 +60,12 @@
 #           a preserved copy is an unrecoverable loss, and clearing the hub is
 #           never worth more than the work in it.
 #
+#   hub-worktree.sh precheck <repo>
+#     READ-ONLY. Prints `precheck=ok` when the top-level guards that run before mode dispatch would let
+#     <repo> through, or `precheck=refused why=<name>` when they would refuse it. It asks the guard
+#     rather than re-deriving it, so a caller's report mode can refuse exactly what its apply mode
+#     would refuse. Creates nothing.
+#
 #   hub-worktree.sh refresh [--repo <path>] [--discard-contentless]
 #     Clean-but-stale hub refresh (#1309): fetch, then advance a CLEAN hub's
 #     own branch (main/master) to its upstream.
@@ -134,6 +140,18 @@ if [ "${1:-}" = "salvage" ]; then
   MODE=salvage
   BRANCH="${2:-}"
   REPO_ARG="${3:-$PWD}"
+elif [ "${1:-}" = "precheck" ]; then
+  # READ-ONLY verdict for the guards that can refuse BEFORE any mutation, so a caller's REPORT mode can
+  # name the same refusal its APPLY mode would hit. `cell-checkout-converge.sh` asks this before it
+  # prints a `would-…` line: without it, report mode named `would-salvage` on a /tmp checkout that apply
+  # refuses as `tmp-repo-refused` — the very divergence (#4283 review, defect 1) this lane exists to close,
+  # reproduced live on pi-cell-4. The predicate is NOT re-implemented at the caller: the guard is asked.
+  MODE=precheck
+  BRANCH=""
+  shift
+  REPO_ARG="$PWD"
+  if [ "$#" -gt 0 ]; then REPO_ARG="$1"; shift; fi
+  if [ "$#" -gt 0 ]; then echo "hub-worktree: precheck: unexpected argument '$1'" >&2; exit 2; fi
 elif [ "${1:-}" = "refresh" ]; then
   MODE=refresh
   BRANCH="" # refresh has no feature branch; keep `set -u` from tripping on the checks below
@@ -165,9 +183,9 @@ else
   REPO_ARG="${2:-$PWD}"
 fi
 
-# The branch-name checks are create/salvage-only: refresh has no branch — it
-# advances the hub's own main.
-if [[ "$MODE" != "refresh" ]]; then
+# The branch-name checks are create/salvage-only: neither refresh nor precheck
+# has a branch.
+if [[ "$MODE" != "refresh" && "$MODE" != "precheck" ]]; then
   if [[ -z "$BRANCH" ]]; then
     echo "usage: hub-worktree.sh <branch> [<repo>]" >&2
     echo "       hub-worktree.sh salvage <branch> [<repo>]" >&2
@@ -223,6 +241,9 @@ MAIN_REPO="${MAIN_REPO%/}"    # ... and its preceding slash
 #                        exactly the `/tmp/cell-ai` case.
 #   $CELL_HOME           the box's ONE durable home (#3453), DERIVED by `scripts/lib/cell-home.sh` —
 #                        consumed through that resolver, never spelled here.
+#   $INFRA_ROOT          the checkout this box installs FROM — the variable a cell's systemd units
+#                        carry (`cloud-cell-bringup.sh`, `cell-install.sh:180`). Measured present on
+#                        pi-cell-4 while `$AGENT_INFRA_PATH` was not.
 #   $CELL_DURABLE_ROOTS  colon-separated, for any OTHER primary clone (a cell's second repo under
 #                        /tmp, e.g. `/tmp/cell-t3`). The refusal below names this seam, so the fix is
 #                        one line at the caller rather than a code edit.
@@ -240,6 +261,15 @@ _under() { # <path> <root> -> 0 iff <path> is <root> or inside it
 durable_roots() {
   local lib="$SCRIPT_DIR/../lib/cell-home.sh" home="" roots=""
   [ -n "${AGENT_INFRA_PATH:-}" ] && roots="${AGENT_INFRA_PATH}"$'\n'
+  # ⛔ `INFRA_ROOT` IS NOT A SECOND SPELLING OF THE SAME THING — it is the one cell UNITS actually carry.
+  # Measured on pi-cell-4 (2026-12-01): `systemctl show eldato-orchestrator -p Environment` gives
+  # `INFRA_ROOT=/home/cmux/agent-infra CELL_HOME=/home/cmux …` and NO `AGENT_INFRA_PATH` — that one is a
+  # profile variable AGENTS.md asks a HUMAN to add, and it is absent on the box this was written on. So
+  # relying on it alone would leave a `/tmp/cell-ai` cell (c3's topology) still refused from the very
+  # units that need to converge it, while reading as fixed. Both are honoured; INFRA_ROOT is the one
+  # that is present without a human step. `cloud-cell-bringup.sh` passes `INFRA_ROOT` as the checkout
+  # this box installs FROM (`cell-install.sh:180`), which is the same question.
+  [ -n "${INFRA_ROOT:-}" ] && roots="${roots}${INFRA_ROOT}"$'\n'
   # The one-home derivation is CONSUMED, in a subshell so this file's `set -euo pipefail` never meets
   # the library's own variable surface. An unreadable library yields no root — never a guessed one.
   if [ -f "$lib" ]; then
@@ -273,12 +303,19 @@ EOF
       echo "hub-worktree: $MAIN_REPO is under /tmp and IS a declared durable root of this box ($ROOT_HIT) — proceeding (a cell's checkout lives under /tmp: #4283, AGENTS.md Durable Paths)" >&2
     else
       echo "hub-worktree: refusing a /tmp main repo ($MAIN_REPO) — worktrees there get reaped" >&2
-      echo "   It is not under a root this box DECLARES durable (checked: \$AGENT_INFRA_PATH, \$CELL_HOME, \$CELL_DURABLE_ROOTS)." >&2
+      echo "   It is not under a root this box DECLARES durable (checked: \$AGENT_INFRA_PATH, \$INFRA_ROOT, \$CELL_HOME, \$CELL_DURABLE_ROOTS)." >&2
       echo "   A cell's own primary clone under /tmp IS durable — declare it rather than moving it:" >&2
       echo "     CELL_DURABLE_ROOTS=$MAIN_REPO hub-worktree.sh ...        (colon-separated for more than one)" >&2
+      [ "$MODE" = "precheck" ] && echo "precheck=refused why=tmp-repo-refused path=$MAIN_REPO"
       exit 1
     fi ;;
 esac
+
+# precheck has had its answer from the guard above: it takes no further step, and creates nothing.
+if [[ "$MODE" = "precheck" ]]; then
+  echo "precheck=ok path=$MAIN_REPO"
+  exit 0
+fi
 
 WT_PATH="$MAIN_REPO/.worktrees/$BRANCH"
 if [[ "$MODE" != "refresh" && -e "$WT_PATH" ]]; then

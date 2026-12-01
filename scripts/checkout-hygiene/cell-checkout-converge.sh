@@ -159,6 +159,8 @@ some arm (a label advertised here that no run can print is how a `--help` starts
   rev-list-unreadable        the distance could not be counted at all
   ahead-unreadable           the ahead count could not be taken
   status-unreadable          `git status` failed — a tree this pass cannot see is never moved
+  precheck-unreadable        `hub-worktree.sh precheck` could not answer, so nothing may be assumed
+                             about the delegated path's own guards (fail closed, never fail open)
   attach-failed              attaching the detached HEAD failed; nothing was moved. Both modes read the
                              same plan, so a report can no longer say `would-attach` over this
   behind-unreadable          the advance reported success and the re-read could not confirm the distance
@@ -322,7 +324,7 @@ run_refresh() { # <repo> ; sets REFRESH_OUT
 # BEFORE any mutation, and the two mutating paths are ordered so a capture always precedes a move.
 converge_one() { # <repo>
   local repo="$1" behind_before="" behind_after="" ahead="" dirty="" branch="" head_before="" head_after=""
-  local cur_branch="" did="" kind="" capture="" detached="" KIND="" residue=""
+  local cur_branch="" did="" kind="" capture="" detached="" KIND="" residue="" pc_out="" pc_rc="" pc_why=""
 
   # ⛔ EXACTLY ONE `converge=` LINE PER REPO, EMITTED ONLY AT THE POINT THE VERDICT IS KNOWN. An earlier
   # form printed the success line and THEN tested `behind_after`, so a repo whose upstream advanced
@@ -446,6 +448,32 @@ converge_one() { # <repo>
     return 3
   fi
 
+  # ── 0c. ASK THE DELEGATED PATH'S PRE-MUTATION GUARD, BEFORE PLANNING ────────────────────────
+  # ⛔ REPORT MODE MUST REFUSE WHAT APPLY MODE REFUSES, INCLUDING WHEN THE REFUSAL LIVES ONE LEVEL DOWN.
+  # Measured on pi-cell-4: an UNDECLARED `/tmp` checkout reported `converge=would-salvage` (rc 0) while
+  # `--apply` refused `why=tmp-repo-refused` — because the /tmp guard runs inside `hub-worktree.sh`, which
+  # report mode never reaches. That is the same defect class as `would-attach` over a dirty tree, one
+  # level further out. The guard is therefore ASKED (`hub-worktree.sh precheck`, read-only, creates
+  # nothing) rather than mirrored here: a second copy of the predicate would be free to drift from the
+  # one that actually refuses.
+  pc_out="$(bash "$HUB_WT" precheck "$repo" 2>&1)"; pc_rc=$?
+  case "$pc_out" in
+    *"precheck=refused why="*)
+      printf '%s\n' "$pc_out" | sed 's/^/  precheck: /' >&2
+      pc_why="${pc_out#*precheck=refused why=}"; pc_why="${pc_why%% *}"
+      emit 3 refused "why=${pc_why:-precheck-refused} behind=$behind_before"
+      return 3 ;;
+    *"precheck=ok"*) : ;;
+    *)
+      # A precheck that could not answer is NOT a pass: an unknown verdict must never read as "the
+      # delegated path will accept this" (the fail-closed rule the rest of this file already applies).
+      if [ "$pc_rc" -ne 0 ]; then
+        printf '%s\n' "$pc_out" | sed 's/^/  precheck: /' >&2
+        emit 3 refused "why=precheck-unreadable behind=$behind_before"
+        return 3
+      fi ;;
+  esac
+
   # ⛔ THE CAPTURE IS DECIDED FIRST, AND IT PRECEDES THE ATTACH. One reason per shape, and both are
   # measured rather than theoretical:
   #   · DETACHED + DIRTY (the cell shape): the attach refuses a dirty tree, so a capture that runs
@@ -468,9 +496,16 @@ converge_one() { # <repo>
   [ "$KIND" = "current" ] && PLAN_FIELDS="behind=0 ahead=$ahead head=$head_before branch=${cur_branch:-detached} dirty=$dirty"
 
   if [ "$MODE" != "apply" ]; then
+    # The label an operator already knows, not a mechanical `would-$KIND` (`would-advanced` is not a
+    # sentence and changes a vocabulary the refusal remedy points at). The MAPPING is total: every KIND
+    # has a report label, so a new KIND cannot ship with no report form — and the suite asserts the pair
+    # agree, which is the property that actually matters (report must not advertise more than apply does).
     case "$KIND" in
-      current) emit 0 current "$PLAN_FIELDS" ;;
-      *)       emit 0 "would-$KIND" "$PLAN_FIELDS" ;;
+      current)  emit 0 current     "$PLAN_FIELDS" ;;
+      advanced) emit 0 would-advance "$PLAN_FIELDS" ;;
+      salvaged) emit 0 would-salvage "$PLAN_FIELDS" ;;
+      attached) emit 0 would-attach  "$PLAN_FIELDS" ;;
+      *) err "internal: no report label for KIND=$KIND — refusing to guess one"; emit 1 refused "why=internal-no-report-label"; return 1 ;;
     esac
     return 0
   fi
