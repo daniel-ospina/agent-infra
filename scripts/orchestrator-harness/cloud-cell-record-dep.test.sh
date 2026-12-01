@@ -294,9 +294,14 @@ printf '#!/bin/bash\nexit 0\n' > "$RECORDER"; chmod +x "$RECORDER"
 # The recorder's DECLARED SIBLING (#1362): record-review.sh resolves its diff normalizer from its own
 # directory, so cmd_check refuses a cell that has the recorder without it — and `start` provisions the
 # pair together, exactly as pi-bootstrap/setup.sh's lib farm does.
+# The pair is DECLARED, and `recorder_libs()` is the one list both the certification and the
+# provisioning read — so the fixture carries both, or every `cell_check` below is refused for the
+# sibling that is not this arm's subject.
 RECORDER_LIB="$CELL_HOME/.pi/agent/scripts/lib/diff-normalize.py"
+RECORDER_IDENT="$CELL_HOME/.pi/agent/scripts/lib/code-identity.py"
 mkdir -p "$(dirname "$RECORDER_LIB")"
 printf '#!/usr/bin/env python3\n' > "$RECORDER_LIB"; chmod +x "$RECORDER_LIB"
+printf '#!/usr/bin/env python3\n' > "$RECORDER_IDENT"; chmod +x "$RECORDER_IDENT"
 # ── THE LANDING RAIL (#2176/#3889), beside the recorder it lands AFTER ──────────────
 # ⛔ THE FIXTURE CELL MUST CARRY THE RAIL CLOSURE, or every `cmd_check` below dies BEFORE the recorder
 # probe this suite exists for. Step 5 of the landing contract is `admin-merge.sh` PLUS the three helpers
@@ -437,6 +442,34 @@ out="$(cell_check)"; rc=$?
 ck "a DIRECTORY at the normalizer path is not certified" $rc
 rmdir "$RECORDER_LIB"; mv "$CELL/normalizer.stash" "$RECORDER_LIB"
 
+# 3f) THE SECOND DECLARED SIBLING (#4105). `record-review.sh` resolves `lib/code-identity.py` the same
+# way it resolves the normalizer — from its own directory — and calls it only from the #4105
+# `code` carry arm. Absent, the recorder still RUNS and every test that drives `$SCRIPT_DIR` stays
+# green, while `code_identity_carry` returns 1 at its `[ -s "$CODE_IDENTITY_PY" ]` guard on EVERY
+# head move. Nothing errors; one whole carry arm is simply inert, and every docstring/comment-only
+# head move buys a fresh PAID review — the exact cost #4105 exists to remove, invisible on the cell.
+# This is the arm that was missing: the PR added the file to the farm and to `cmd_check`'s sibling
+# list is exactly what this asserts.
+mv "$RECORDER_IDENT" "$CELL/identity.stash"
+out="$(cell_check)"; rc=$?
+[ "$rc" -ne 0 ] && ! certified "$out" && rc=0 || { rc=1; note "rc=$rc certified=$([ -n "$out" ] && certified "$out" && echo yes || echo no)"; }
+ck "RED→GREEN: a recorder WITHOUT its second declared sibling code-identity.py is not certified" $rc
+case "$out" in *'code-identity.py MISSING'*"$RECORDER_IDENT"*) rc=0 ;; *) rc=1; note "$(printf '%s' "$out" | tail -3)";; esac
+ck "the refusal names the missing code-identity.py path" $rc
+case "$out" in *'provisions it from'*"$CELL_HARNESS/../lib/code-identity.py"*) rc=0 ;; *) rc=1; note "$(printf '%s' "$out" | tail -3)";; esac
+ck "the refusal names where code-identity.py can be provisioned from" $rc
+case "$out" in *'#4105 code-identity carry arm is INERT'*) rc=0 ;; *) rc=1; note "$(printf '%s' "$out" | tail -3)";; esac
+ck "…and names the CONSEQUENCE (the #4105 arm is inert, so head moves re-pay)" $rc
+rm -f "$CELL/identity.stash"; printf '#!/usr/bin/env python3\n' > "$RECORDER_IDENT"; chmod +x "$RECORDER_IDENT"
+
+# 3g) …and a ZERO-BYTE second sibling is the same fault (`[ -s ]`, not `[ -f ]`): an empty helper is
+# executable and exits 0, which the recorder would read as "the two files normalise EQUAL".
+: > "$RECORDER_IDENT"
+out="$(cell_check)"; rc=$?
+[ "$rc" -ne 0 ] && ! certified "$out" && rc=0 || { rc=1; note "rc=$rc certified=$([ -n "$out" ] && certified "$out" && echo yes || echo no)"; }
+ck "RED→GREEN: a ZERO-BYTE code-identity.py does not certify the cell" $rc
+printf '#!/usr/bin/env python3\n' > "$RECORDER_IDENT"; chmod +x "$RECORDER_IDENT"
+
 # 4) THE SIBLINGS THE ISSUE DID NOT NAME. Each of these, absent, turns a loop step into a silent
 # no-op (python3 → an empty check classification, so no case arm matches and every PR is skipped in
 # silence) or a dead worker (pi → 127 on every review and every fixer), so each is fatal.
@@ -456,7 +489,8 @@ done
 # relative position (scripts/record-review.sh <-> scripts/lib/diff-normalize.py).
 printf '#!/bin/bash\nexit 0\n' > "$CELL/record-review.sh"; chmod +x "$CELL/record-review.sh"
 mkdir -p "$CELL/lib"; printf '#!/usr/bin/env python3\n' > "$CELL/lib/diff-normalize.py"
-rm -f "$RECORDER" "$RECORDER_LIB" "$CELL/tmstate/up" "$CELL/tmstate/cmd"
+printf '#!/usr/bin/env python3\n' > "$CELL/lib/code-identity.py"
+rm -f "$RECORDER" "$RECORDER_LIB" "$RECORDER_IDENT" "$CELL/tmstate/up" "$CELL/tmstate/cmd"
 unset start_rc          # ⛔ asserted, not inherited: a dropped `start_rc="$rc"` below must ABORT under
                         # `set -u` instead of letting the NEXT arm grade this arm's stale value (#3774 review, P2-2)
 out="$(cell_start)"; rc=$?
@@ -466,6 +500,8 @@ ck "start provisions record-review.sh from the checkout (start_rc=$start_rc)" $r
 ck "start itself SUCCEEDED (the controller launch is not this suite's subject, but its exit status is the whole-start verdict; start_rc=$start_rc)" "$start_rc"
 [ -s "$RECORDER_LIB" ] && rc=0 || { rc=1; note "normalizer=$([ -s "$RECORDER_LIB" ] && echo present || echo absent) out=$(printf '%s' "$out" | tail -3)"; }
 ck "RED→GREEN: start provisions the recorder's SIBLING diff-normalize.py in lib/" $rc
+[ -s "$RECORDER_IDENT" ] && rc=0 || { rc=1; note "code-identity=$([ -s "$RECORDER_IDENT" ] && echo present || echo absent) out=$(printf '%s' "$out" | tail -3)"; }
+ck "RED→GREEN: start provisions the SECOND declared sibling code-identity.py in lib/" $rc
 [ -f "$CELL/tmstate/cmd" ] && rc=0 || rc=1
 ck "start then reached the session launch (the provision did not abort it)" $rc
 out="$(cell_check)"; rc=$?
