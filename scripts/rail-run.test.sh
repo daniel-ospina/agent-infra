@@ -294,13 +294,18 @@ if [ "$C_OK" = 0 ]; then
     printf '     │   %s.out (rc=%s):\n' "$f" "$(cat "$T/$f.rc" 2>/dev/null || echo x)"
     sed -n '1,20p' "$T/$f.out" 2>/dev/null | sed 's/^/     │     /'
   done
-  # ⛔ THE PATH COMES FROM `rundir`'s OWN CONVENTION (slug with `/` reduced to `-`), not from the raw
-  # slug: the state dir is `$RAIL_RUN_DIR/fake-repo/pr-301`, and a witness that reads
-  # `fake/repo/pr-301` reports "(none)"/"no" for a live run — a diagnostic that lies in the one
-  # situation it is printed for. (Measured while writing this: the raw-slug form did exactly that.)
+  # ⛔ THE PATH IS `rundir`'s REDUCED FORM, NOT THE RAW SLUG. The state dir is
+  # `$RAIL_RUN_DIR/fake-repo/pr-301` (the slug's `/` becomes `-`); reading `fake/repo/pr-301` finds
+  # nothing and the block below then reports an EMPTY run list and `claim present: no` for a live run —
+  # a diagnostic that lies confidently in the one situation it is printed for. (Measured while writing
+  # this change: the raw-slug form did exactly that, and it read as a missing-claim signature.)
+  #
+  # Run DIRS only, listed WITH THE SHELL rather than `find -printf`: `-printf` is GNU-only, and this
+  # suite runs on macOS too, where BSD `find` has no such predicate (a witness that errors is not a
+  # witness). The `*/` GLOB matches directories only, and a leading dot is not a glob match, so
+  # `.starting` (reported separately below) cannot appear as a run either.
   PR301="$RAIL_RUN_DIR/fake-repo/pr-301"
-  # Run DIRS only: `latest` is a file and `.starting` is the claim, which is reported separately.
-  printf '     │   run dirs: %s\n' "$(find "$PR301" -mindepth 1 -maxdepth 1 -type d ! -name '.starting' -printf '%f ' 2>/dev/null)"
+  printf '     │   run dirs: %s\n' "$(for d in "$PR301"/*/; do [ -d "$d" ] && printf '%s ' "$(basename "$d")"; done)"
   printf '     │   latest: %s\n' "$(cat "$PR301/latest" 2>/dev/null || echo '(none)')"
   printf '     │   claim present: %s\n' "$([ -d "$PR301/.starting" ] && echo yes || echo no)"
 fi
