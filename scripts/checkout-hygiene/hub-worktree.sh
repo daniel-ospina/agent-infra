@@ -273,7 +273,12 @@ durable_roots() {
   # The one-home derivation is CONSUMED, in a subshell so this file's `set -euo pipefail` never meets
   # the library's own variable surface. An unreadable library yields no root — never a guessed one.
   if [ -f "$lib" ]; then
-    home="$(bash -c '. "$1" >/dev/null 2>&1 || exit 0; cell_home_resolve 2>/dev/null' _ "$lib" 2>/dev/null || true)"
+    # SOURCED, not `bash -c`. A `bash -c '<inline script>'` inside a SANCTIONED helper is the script
+    # backdoor shape (#1484) whatever its argument is: the guard cannot prove the inline body is the
+    # library's, so it blocks the file — measured on this change, and the fix is not to re-cut the pin
+    # over it but to not write it. The command substitution is its own subshell, so the library's
+    # variables do not leak into this file either.
+    home="$( . "$lib" >/dev/null 2>&1 && cell_home_resolve 2>/dev/null || true )"
   fi
   [ -n "$home" ] && roots="${roots}${home}"$'\n'
   if [ -n "${CELL_DURABLE_ROOTS:-}" ]; then
