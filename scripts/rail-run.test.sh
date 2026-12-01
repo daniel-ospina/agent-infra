@@ -271,12 +271,30 @@ if [ "$BARR" = 0 ]; then
 else bad "CONCURRENT: the start barrier did NOT hold — $BARR rail invocation(s) before release"; fi
 : > "$T/race-go"
 wait
-CONC="$(rail_invocations 301)"
 C1="$(cat "$T/c1.rc" 2>/dev/null || echo x)"; C2="$(cat "$T/c2.rc" 2>/dev/null || echo x)"
 # ⛔ RELEASE THE WINNER ONLY HERE — after BOTH launchers have returned their verdict, so every probe the
 # loser made happened while the winner's run was positively in flight. Releasing earlier (or letting the
 # rail exit on a duration) is what made this arm grade the scheduler instead of the claim.
 : > "$T/race-done"
+# ⛔ AND THE INVOCATION COUNT IS READ ONLY AFTER EVERY LAUNCHED RUN HAS REACHED ITS VERDICT. A rail
+# writes its invocation line at ENTRY, but `start` returns as soon as the recorder's pid lands — so a
+# spawned-but-not-yet-exec'd rail has written nothing, and reading the count here graded the SCHEDULER a
+# second time: a mutant could pass the count row by luck, and a starved runner could redden it with
+# `got rc=0`. Every recorder writes `rc` when its rail exits (`rail-run.sh`'s `.rc.tmp` → `rc`), and a
+# rail cannot exit before its entry line, so "every run dir under pr-301 has an rc" is the point after
+# which the count is FINAL. Bounded (10 s) so a run that never reached a verdict cannot wedge the arm.
+RDIR301="$RAIL_RUN_DIR/fake-repo/pr-301"
+i=0
+while [ "$i" -lt 200 ]; do
+  pending=0
+  for d in "$RDIR301"/*/; do
+    [ -d "$d" ] || continue
+    [ -f "$d/rc" ] || pending=1
+  done
+  [ "$pending" = 0 ] && break
+  sleep 0.05; i=$((i + 1))
+done
+CONC="$(rail_invocations 301)"
 C_OK=1
 if [ "$CONC" = 1 ]; then ok "CONCURRENT: two racing starts reach the rail exactly ONCE"
 else bad "CONCURRENT: two racing starts reach the rail exactly ONCE (want rc=1, got rc=$CONC)"; C_OK=0; fi
@@ -304,7 +322,7 @@ if [ "$C_OK" = 0 ]; then
   # suite runs on macOS too, where BSD `find` has no such predicate (a witness that errors is not a
   # witness). The `*/` GLOB matches directories only, and a leading dot is not a glob match, so
   # `.starting` (reported separately below) cannot appear as a run either.
-  PR301="$RAIL_RUN_DIR/fake-repo/pr-301"
+  PR301="$RDIR301"
   printf '     │   run dirs: %s\n' "$(for d in "$PR301"/*/; do [ -d "$d" ] && printf '%s ' "$(basename "$d")"; done)"
   printf '     │   latest: %s\n' "$(cat "$PR301/latest" 2>/dev/null || echo '(none)')"
   printf '     │   claim present: %s\n' "$([ -d "$PR301/.starting" ] && echo yes || echo no)"
