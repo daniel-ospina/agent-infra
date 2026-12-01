@@ -2657,6 +2657,16 @@ mkfake '[cell-lane-preflight] LANE_CAPABILITY=refused why=stale-code host=x answ
 cap_run LANE_PREFLIGHT=1 CELL_PREFLIGHT_SH="$TMP/fake-preflight.sh"
 { [ "$CRC" -eq 85 ] && [ ! -s "$PI_LOG" ]; }; rc=$?
 ck "...while the same distance on a BASE still starts NO agent and exits 85 (control)" $rc
+# ⛔ AND THE REFUSAL MUST NAME A VERB, NOT ONLY A PARAGRAPH (agent-infra#3932 ask 2). The remedy was
+# prose for a year of fleet time: every reachable cell refused every dispatch while the line told an
+# operator to run `git pull --ff-only`, which has no branch to advance on the two cells that were
+# DETACHED and refuses on the two carrying 76/493 uncommitted files. `cell-checkout-converge.sh` is the
+# verb that replaces it, and this assertion is what stops a later edit from dropping it back to prose
+# (the remedy string is one line inside a 5.7k-line file; nothing else would notice).
+grep -q 'cell-checkout-converge\.sh' "$LOG"; rc=$?
+ck "...and its remedy NAMES the sanctioned converge verb, so the refusal is actionable, not prose" $rc
+grep -q 'pull --ff-only. is NOT the general remedy' "$LOG"; rc=$?
+ck "...and refuses to offer the inapplicable one as if it were the remedy" $rc
 # ⛔ ABSENCE OF THE FIELD IS THE OTHER UNMEASURABLE SHAPE, AND IT WAS THE SILENT ONE (this change's
 # review, P2-2). A probe deployed before this field existed emits `ok … key=env` with no `behind=` at
 # all; it matched nothing, so the spawn was admitted with ZERO log lines while the property (g2c) is

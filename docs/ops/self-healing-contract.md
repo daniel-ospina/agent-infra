@@ -742,7 +742,10 @@ beginning *"THE `task`/SUB-AGENT DISPATCH IS ANOTHER SPAWN POINT"*, #1920), so t
 modern lane actually uses is ungated.
 
 **What repairs it.** `disk` → prune (§3.15). `fork` → from outside the box. `load` → wait, or let
-placement (§3.10) move the work. `land-backlog` → drain (§3.4).
+placement (§3.10) move the work. `land-backlog` → drain (§3.4). **`stale-code` (its own refusal code,
+`AGENT_STALE_CODE_REFUSED`) → §3.17's converge pass**, which the refusal's remedy now NAMES — it was a
+paragraph for as long as the fleet had zero usable cell capacity, and the paragraph's own command was
+inapplicable on half the measured cells.
 
 **state.** cell-4: present, ledger **22 rows, 964 min old** (no spawn through the gate in 16 h — the
 live workers were started by the controller directly).
@@ -1004,6 +1007,56 @@ IDLE = the queue is below the bound; REFUSING = at/over it, with the version str
 is what §3.10's placement is for.
 
 **state.** NC on cell-4.
+
+---
+
+### 3.17 Checkout convergence — `scripts/checkout-hygiene/cell-checkout-converge.sh`
+
+**Promises.** Make a box's LANE-BASE checkout current with its upstream, losslessly — or refuse by
+name — so a lane is never cut from a base whose code is not what the box says it is (agent-infra#3932
+ask 2). The refusal half of that defect shipped earlier and is what this capability answers to:
+`cell-lane-preflight.sh` emits `LANE_CAPABILITY=refused why=stale-code` (§3.9), and until this pass
+existed the remedy was a PARAGRAPH. The measured cost of that gap: every reachable cell refused every
+dispatch — **zero usable cell capacity while every resource reading looked healthy** — because the
+paragraph's own command (`git pull --ff-only`) is inapplicable on the two cells that were **detached**
+(no branch to advance) and unsafe on the two carrying 76/493 uncommitted files, where a `reset`/`clean`
+is the silent-destruction-of-work class.
+
+**ALIVE vs REFUSING vs IDLE.** One `converge=` line per named repo, and the exit code partitions
+exactly as §2 requires: **0** = `current` / `advanced` / `salvaged` / `attached` (an answer it knows how
+to read, including one that had nothing to do); **1** = operational failure; **2** = usage, which is
+what an invocation naming **no repo** returns — deliberately, because a pass that converges nothing
+must not read as success (§3.15's owner, `#2198`, is the measured precedent for the other choice);
+**3** = REFUSED, with a named `why=` from a closed list — `not-a-main-checkout`, `no-local-main`,
+`main-held-by-worktree`, `detached-ahead`, `diverged`, `off-base-branch`, `salvage-refused`,
+`tmp-repo-refused`, `sanctioned-path-refuses`, `fetch-failed`, `status-unreadable`; **4** = another
+pass holds the lock. `--status` answers IDLE-vs-never-ran from the pass record and reports
+`converge-status=never` (exit 1) rather than a clean pass, because an installed pass that never ran
+reads identical to one that ran clean — the §1 defect this whole document is about.
+
+⛔ **What it does NOT do, stated because the absence is load-bearing.** It **never discards
+uncommitted work**: a dirty set is captured FIRST, through `hub-worktree.sh salvage`, to a branch that
+is pushed to the origin and named on the line (`salvaged_ref=`), and a capture that declines ends the
+run — the next actor is a human, not a retry. It **adds no staleness threshold** (`CELL_PREFLIGHT_MAX_BEHIND`
+remains the one number, and `--verify` records the preflight's own verdict line, so the gate still
+answers "is this box admissible"). And it **is not a reaper**: a box under the disk floor is a refusal
+here, never something to clean up (§3.15 owns that, and `#3268`'s fail-closed rule is honoured — every
+unreadable reading refuses rather than guessing).
+
+**What repairs it.** `why=salvage-refused` / `tmp-repo-refused` → a human (the sanctioned capture
+declined, and every way round it loses work). `why=diverged` / `detached-ahead` / `off-base-branch` →
+a human, per the `stale-code` remedy in §3.9: integrate `origin/main` INTO the branch, never re-cut it.
+`why=fetch-failed` → the box's network/credential, not the checkout.
+
+⚠️ **Named gap (not yet closed).** Nothing SCHEDULES this pass yet, so a box that nobody dispatches to
+still drifts. The pass is built to be idempotent and cheap so a clock is a wiring change rather than a
+redesign, and until one exists the recurrence guard is the `stale-code` refusal itself — which refuses
+rather than serving a stale base, and is the correct behaviour in the absence of a clock.
+
+**state.** cell-4 (pi-cell-4, 2026-12-01): the pass was run against this box's own hub and advanced it
+`behind_before=6 behind_after=0` (`834227b25` → `5f31cb60b`), tree still clean, all 110 registered
+worktrees untouched, and `cell-lane-preflight.sh` then answered `LANE_CAPABILITY=ok … behind=0`. The
+other cells: **NC — no channel** (§1.1; `#2345` is the transport defect, still open).
 
 ---
 
