@@ -29,7 +29,12 @@ ok()  { printf '  ✅ %s\n' "$1"; pass=$((pass + 1)); }
 bad() { printf '  ❌ %s\n' "$1"; fail=$((fail + 1)); }
 ck()  { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3 (want '$2', got '$1')"; fi; }
 
-# ── the shipped functions, extracted one literal at a time (multi-line ones run to the column-0 `}`) ──
+# ── the shipped functions, extracted one literal at a time (multi-line ones run to the column-0 closing
+# ── brace) ──
+# ⛔ NO LITERAL BRACE IN A COMMENT (measured: CI `check-false-pass-shapes` treats this file as a PARTIAL
+# scan when a comment carries one). Its brace counter is a heuristic and it does not strip comments, so a
+# lone closing brace in prose drove the running depth negative and the scanner could no longer certify the tail of
+# the file — `scripts/check-false-pass-shapes.test.sh` F1/F2 went red on a file that was fine.
 eval "$(sed -n '/^batch_land_path() {/,/^}$/p' "$SUT")"
 eval "$(sed -n '/^batch_repo_dir() {/,/^}$/p' "$SUT")"
 eval "$(sed -n '/^batch_lock_file() {/,/^}$/p' "$SUT")"
@@ -290,9 +295,11 @@ grep -qF 'SUCCEEDED (gh rc=0) but listed no open PR' "$SUT" \
   || bad "C·8: an empty map is reported as a failure — the two facts are still collapsed"
 # Scoped to the BATCH-SKIPPED lines: a bare `$?` is legitimate in an `|| { … }` RHS (it IS the failed
 # command's status there), so only the compound-test site is the defect this arm pins.
-grep -n 'BATCH-SKIPPED' "$SUT" | grep -q 'rc=\$?' \
-  && bad "C·8: a BATCH-SKIPPED line still interpolates a bare \$? (a status nothing read)" \
-  || ok "C·8: no BATCH-SKIPPED line interpolates a bare \$? for gh's status"
+_bskip_lines="$(grep -n 'BATCH-SKIPPED' "$SUT" || true)"
+case "$_bskip_lines" in
+  *'rc=$?'*) bad "C·8: a BATCH-SKIPPED line still interpolates a bare \$? (a status nothing read)" ;;
+  *) ok "C·8: no BATCH-SKIPPED line interpolates a bare \$? for gh's status" ;;
+esac
 
 # ⛔ (C·9) THE GROUP BUILDER CONSULTS THE LEDGER BEFORE IT WRITES A ROW (text, same reason as C·8: the
 # builder is inline in the pass loop). MUTANT: deleting the `batch_tried_young` call leaves every assertion
@@ -551,16 +558,24 @@ _inflight_line=$(grep -m1 'log_line "\$repo BATCH-IN-FLIGHT ' "$SUT")
 if [ -z "$_inflight_line" ]; then
   bad "E·3: the pass loop has no BATCH-IN-FLIGHT message at all"
 else
-  _inflight_out=$(
-    set -u
-    log_line() { printf '%s' "$1"; }
-    # The pre-fix string CALLS this with NO arguments; the stub takes `$1` exactly like the real one, so an
-    # unescaped backtick reproduces the `set -u` death instead of being rescued by a tolerant stub.
-    rail_already_running() { local _r=$1; printf 'RAIL'; }
-    batch_lock_file() { printf '%s' "$T/batch-x.lock"; }
-    repo=daniel-ospina/agent-infra
-    eval "$_inflight_line"
-  )
+  # ⛔ THE STUBS LIVE IN A FILE, NOT INSIDE A `$( … )` BLOCK (#2096, measured 2026-12-02).
+  # `scripts/check-false-pass-shapes.sh` counts braces with a HEURISTIC and does not strip comments, so a
+  # one-line function body nested in a multi-line command substitution made it read this whole file as a
+  # PARTIAL scan (its tail attributed to that block) and `check-false-pass-shapes.test.sh` went red — on a
+  # file with no false-PASS shape at all. A heredoc'd stub script is scanned by neither reader, and it is
+  # also the more faithful reproduction: the shipped line is `eval`d by bash under `set -u` in a REAL
+  # subshell, exactly as it runs in `auto-rail.sh`, with `$1` from the grep just above.
+  cat >"$T/inflight-stub.sh" <<'STUB'
+set -u
+log_line() { printf '%s' "$1"; }
+# The pre-fix string CALLS this with NO arguments; the stub takes `$1` exactly like the real one, so an
+# unescaped backtick reproduces the `set -u` death instead of being rescued by a tolerant stub.
+rail_already_running() { local _r=$1; printf 'RAIL'; }
+batch_lock_file() { printf '%s' "$2"; }
+repo=daniel-ospina/agent-infra
+eval "$1"
+STUB
+  _inflight_out=$(bash "$T/inflight-stub.sh" "$_inflight_line" "$T/batch-x.lock" 2>"$T/inflight.err")
   case "$_inflight_out" in
     # ⛔ ONE PATTERN, SINGLE-QUOTED, WITH THE BACKTICKED NAME INSIDE IT — not two fragments joined by `*`.
     # The mutant does not delete the whole clause, it deletes exactly the BACKTICKED WORD (the command

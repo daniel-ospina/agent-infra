@@ -97,7 +97,7 @@ write_record clean "$REVIEWED"
 out="$(RR_HEAD="$LIVE_HEAD" CC_TOKEN=carry run_sut)"; rc=$?
 ck "$rc" 0 "A: a carried record exits 0 (the push succeeded)"
 ck "$(cat "$RECORDER_LOG")" "42 $REVIEWED clean owner/repo" "A: the re-mint names the REVIEWED head and the record's own verdict — not the live head, not an invented one"
-printf '%s\n' "$out" | grep -q 'CARRY-REBOUND' && ok "A: the outcome is stated as CARRY-REBOUND once the STORE names this head" \
+grep -q 'CARRY-REBOUND' <<<"$out" && ok "A: the outcome is stated as CARRY-REBOUND once the STORE names this head" \
   || bad "A: no CARRY-REBOUND line: $(printf '%s\n' "$out" | tail -2 | tr '\n' ' ')"
 ck "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["head_sha"])' "$HOME/.pi/agent/reviews/owner-repo-42.json")" "$LIVE_HEAD" \
   "A: the store itself now names the pushed head — the claim the rebound rests on"
@@ -107,7 +107,7 @@ echo "── B. fresh content: NO re-mint, and the fixer is told a review is owe
 out="$(CC_TOKEN=fresh run_sut)"; rc=$?
 ck "$rc" 0 "B: a changed diff still exits 0 (the push happened)"
 ck "$(cat "$RECORDER_LOG")" "" "B: nothing was re-minted — a changed diff cannot inherit the old verdict"
-printf '%s\n' "$out" | grep -qi 'FRESH REVIEW' && ok "B: the fixer is told a fresh review is owed" \
+grep -qi 'FRESH REVIEW' <<<"$out" && ok "B: the fixer is told a fresh review is owed" \
   || bad "B: the fresh answer did not say a review is owed"
 
 echo "── C. head: a record that already covers this head is left alone ──"
@@ -122,7 +122,7 @@ echo "── D. a FAILED push: git's own code, and no carry attempt ──"
 out="$(CC_TOKEN=carry run_sut 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && ok "D: a failed push exits non-zero (git's code)" || bad "D: a failed push exited 0"
 ck "$(cat "$RECORDER_LOG")" "" "D: no record step was attempted after a failed push"
-printf '%s\n' "$out" | grep -q 'NO record step was attempted' && ok "D: it says nothing was attempted" \
+grep -q 'NO record step was attempted' <<<"$out" && ok "D: it says nothing was attempted" \
   || bad "D: the failure does not say the record step was skipped"
 ( cd "$T/wt" && git remote set-url origin "$T/origin.git" )
 
@@ -154,7 +154,7 @@ H1="$(printf 'a%.0s' {1..40})"; H2="$(printf 'b%.0s' {1..40})"
 out="$(PATH="$T/shim:$PATH" SHIM_LOCAL="$H1" SHIM_REMOTE="$H2" CC_TOKEN=carry run_sut)"; rc=$?
 ck "$rc" 0 "E: exits 0 (the push itself reported success)"
 ck "$(cat "$RECORDER_LOG")" "" "E: nothing was re-bound to a revision nobody wrote"
-printf '%s\n' "$out" | grep -q 'AMBIGUOUS' && ok "E: the ambiguity is named" || bad "E: no AMBIGUOUS line"
+grep -q 'AMBIGUOUS' <<<"$out" && ok "E: the ambiguity is named" || bad "E: no AMBIGUOUS line"
 
 echo "── F. a non-clean-family record is never re-minted ──"
 write_record not-clean "$REVIEWED"
@@ -162,14 +162,14 @@ write_record not-clean "$REVIEWED"
 out="$(PATH="$T/shim:$PATH" SHIM_LOCAL="$H1" SHIM_REMOTE="$H1" CC_TOKEN=carry run_sut)"; rc=$?
 ck "$rc" 0 "F: exits 0"
 ck "$(cat "$RECORDER_LOG")" "" "F: only a clean-family verdict may be carried — nothing was re-minted"
-printf '%s\n' "$out" | grep -q 'cannot re-mint' && ok "F: the refusal names the reason" \
+grep -q 'cannot re-mint' <<<"$out" && ok "F: the refusal names the reason" \
   || bad "F: the non-clean refusal is silent"
 
 echo "── G. no recorder: the push stands, exit 0, and the gap is stated ──"
 write_record clean "$REVIEWED"
 out="$(RECORDER="$T/does-not-exist.sh" REPO=owner/repo bash "$SUT" 42 fix/x "$T/wt")"; rc=$?
 ck "$rc" 0 "G: an unavailable recorder does not fail the fixer's turn"
-printf '%s\n' "$out" | grep -q 'no usable record-review.sh' && ok "G: the missing recorder is stated" \
+grep -q 'no usable record-review.sh' <<<"$out" && ok "G: the missing recorder is stated" \
   || bad "G: the missing recorder is silent"
 
 echo "── H. the fixer brief routes the push through this command ──"
@@ -195,13 +195,13 @@ out="$(RR_HEAD="$REVIEWED" CC_TOKEN=carry run_sut)"; rc=$?
 ck "$rc" 0 "I: the exit stays 0 — the push succeeded, only the CLAIM is corrected"
 [ -s "$RECORDER_LOG" ] && ok "I: the recorder WAS asked (this arm is about the answer, not a skipped call)" \
   || bad "I: the recorder was never called, so the arm proves nothing"
-printf '%s\n' "$out" | grep -q 'CARRY-REBOUND' \
+grep -q 'CARRY-REBOUND' <<<"$out" \
   && bad "I: CARRY-REBOUND was claimed while the STORE still names another head (a false claim of coverage)" \
   || ok "I: CARRY-REBOUND is NOT claimed — the store does not name the pushed head (mutant: trust rc=0 → reddens here)"
-printf '%s\n' "$out" | grep -qi 'a review IS owed' \
+grep -qi 'a review IS owed' <<<"$out" \
   && ok "I: the fixer is told a review IS owed for this push" \
   || bad "I: a re-mint that did not land says nothing about the review now owed: $(printf '%s\n' "$out" | tail -1)"
-printf '%s\n' "$out" | grep -q 'CARRY-UNPROVEN' \
+grep -q 'CARRY-UNPROVEN' <<<"$out" \
   && ok "I: the outcome is NAMED as unproven rather than smoothed over" || bad "I: no CARRY-UNPROVEN line"
 
 # I2 — success reported AND the head matches, but the store's verdict is not clean-family: the head is
@@ -210,7 +210,7 @@ write_record clean "$REVIEWED"
 : > "$RECORDER_LOG"
 out="$(RR_HEAD="$LIVE_HEAD" RR_VERDICT=not-clean CC_TOKEN=carry run_sut)"; rc=$?
 ck "$rc" 0 "I: a non-clean store verdict still exits 0 (the push succeeded)"
-printf '%s\n' "$out" | grep -q 'CARRY-REBOUND' \
+grep -q 'CARRY-REBOUND' <<<"$out" \
   && bad "I: CARRY-REBOUND was claimed on a non-clean store verdict (a named head is not coverage)" \
   || ok "I: a head match with a non-clean store verdict does not earn CARRY-REBOUND (mutant: head-only check → reddens)"
 

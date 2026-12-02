@@ -6515,7 +6515,15 @@ if [ -f "$CSS" ]; then
   # so dropping the name there loses the same arm one step earlier and reds nothing otherwise. Pinned on
   # the LOOP LINE, not a bare `grep park-human`, because the three prose mentions above that loop would
   # satisfy a bare grep with the entry deleted.
-  grep -qE '^for f in .* park-human\.sh; do$' "$INST" && rc=0 \
+  # ⛔ POSITION IS NOT PART OF THE PROPERTY (#4176, measured): the pattern used to demand `park-human.sh; do`
+  # — i.e. LAST in the list — and appending a NEW entry after it (`fix-push.sh`) turned this arm red while
+  # `park-human.sh` was still deployed, exactly as the arm intends. A gate that reddens when the list GROWS
+  # reports on append order, not on presence, and its next reader learns to re-order the list to quiet it.
+  # So the terminator is `[;]?` before `; do`: the name must sit in the loop line, at any position, and the
+  # prose above still cannot match (the `^for f in ` anchor is what separates them).
+  # MUTANTS this reddens: deleting `park-human.sh` from the loop line; renaming it. MUTANT it must NOT
+  # redden: appending an entry after it (the arm this comment was written for).
+  grep -qE '^for f in .* park-human\.sh( |; do$)' "$INST" && rc=0 \
     || { rc=1; echo "      install.sh's deploy loop does not name park-human.sh — a fresh \$O is installed without the only 'human' park producer"; }
   ck "install.sh's deploy loop carries park-human.sh (a \$O without it loses the only 'human' producer)" $rc
   env -u O bash "$CSS" --require-target --quiet >/dev/null 2>&1; rc=$?

@@ -141,13 +141,13 @@ rm -f "$FARM/out"/*
 write_group 501 502 503 504
 out="$(run_driver --prs-file "$T/group.tsv")"; rc=$?
 ck "$rc" 0 "A: an all-landable LAND set exits 0 even though one row was refused in the plan"
-printf '%s\n' "$out" | grep -q '^BATCH-PLAN repo=owner/repo n=4 land=3 refused=1 unverifiable=0 head-mismatch=0$' \
+grep -q '^BATCH-PLAN repo=owner/repo n=4 land=3 refused=1 unverifiable=0 head-mismatch=0$' <<<"$out" \
   && ok "A: ONE bulk read classified the whole group (land=3 refused=1)" \
   || bad "A: the plan line is wrong/missing: $(printf '%s\n' "$out" | grep -m1 BATCH-PLAN)"
-printf '%s\n' "$out" | grep -q '^BATCH-ROW pr=504 action=REFUSED reason=BLOCKED(checks-failed)' \
+grep -q '^BATCH-ROW pr=504 action=REFUSED reason=BLOCKED(checks-failed)' <<<"$out" \
   && ok "A: the red PR is named with the rail's own reason (not silently dropped)" \
   || bad "A: the red PR's REFUSED row is missing or unnamed"
-printf '%s\n' "$out" | grep -q '^BATCH-ROW pr=502 action=LAND verdict=CARRY binding=CARRY head=aaaaaaaaaaaa diff=d2 .*findings=3 record_verdict=clean' \
+grep -q '^BATCH-ROW pr=502 action=LAND verdict=CARRY binding=CARRY head=aaaaaaaaaaaa diff=d2 .*findings=3 record_verdict=clean' <<<"$out" \
   && ok "A: a CARRY row lands, and its own head/diff/verdict/findings are in the audit row" \
   || bad "A: the CARRY audit row lost a field: $(printf '%s\n' "$out" | grep -m1 'pr=502 action=LAND')"
 order="$(awk '/^RAILBG start /{print $3}' "$T/railbg.log" | tr '\n' ' ')"
@@ -155,7 +155,7 @@ ck "$order" "501 502 503 " "A: the rails are driven in the group's order, ONE at
 ck "$(grep -c '^RAILBG wait' "$T/railbg.log")" 3 "A: exactly three rail waits — no extra dispatch, no retry"
 grep -q '^RAILBG wait 501 3600$' "$T/railbg.log" && ok "A: every wait carries the per-PR wall bound" \
   || bad "A: the wait did not carry --rail-max: $(grep -m1 '^RAILBG wait' "$T/railbg.log")"
-printf '%s\n' "$out" | grep -q '^BATCH-SUMMARY landed=3 not-landed=0 refused-in-plan=1 of=3 planned$' \
+grep -q '^BATCH-SUMMARY landed=3 not-landed=0 refused-in-plan=1 of=3 planned$' <<<"$out" \
   && ok "A: the summary counts the plan's refusals apart from the drive's failures" \
   || bad "A: the summary is wrong: $(printf '%s\n' "$out" | grep -m1 BATCH-SUMMARY)"
 for pr in 501 502 503; do
@@ -172,10 +172,10 @@ printf '%s\n' '{"pr": "505", "verdict": "BLOCKED(unreadable)", "error": "gh: cou
 : > "$T/railbg.log"
 out="$(run_driver 501 502 503 504 505 2>&1)"; rc=$?
 ck "$rc" 3 "B: an unverifiable row exits 3 (refused), not 0/1"
-printf '%s\n' "$out" | grep -q 'BATCH-REFUSED pr=505 reason=unverifiable' \
+grep -q 'BATCH-REFUSED pr=505 reason=unverifiable' <<<"$out" \
   && ok "B: the unreadable PR is NAMED with the read failure" \
   || bad "B: the unverifiable row is not named"
-printf '%s\n' "$out" | grep -q 'nothing dispatched' \
+grep -q 'nothing dispatched' <<<"$out" \
   && ok "B: the refusal says the group was not dispatched" \
   || bad "B: the refusal does not say nothing was dispatched"
 ck "$(wc -l < "$T/railbg.log" | tr -d ' ')" 0 "B: the rail was invoked ZERO times — the batch is refused as a unit, not per row"
@@ -185,7 +185,7 @@ echo "── C. a head that moved under the plan refuses the batch ──"
 : > "$T/railbg.log"
 out="$(run_driver 501 502 --expect-head "501=$(printf 'b%.0s' {1..40}),502=$(printf 'a%.0s' {1..40})" 2>&1)"; rc=$?
 ck "$rc" 3 "C: a head mismatch exits 3"
-printf '%s\n' "$out" | grep -q 'reason=head-mismatch planned=bbbbbbbbbbbb live=aaaaaaaaaaaa' \
+grep -q 'reason=head-mismatch planned=bbbbbbbbbbbb live=aaaaaaaaaaaa' <<<"$out" \
   && ok "C: the mismatch names both heads" || bad "C: the mismatch row is missing/wrong"
 ck "$(wc -l < "$T/railbg.log" | tr -d ' ')" 0 "C: nothing was dispatched on a plan the caller cannot vouch for"
 
@@ -205,7 +205,7 @@ rm -f "$FARM/out"/*
 write_group 501 502 503
 out="$(run_driver --prs-file "$T/group.tsv")"; rc=$?
 ck "$rc" 1 "D: a non-landed LAND row exits 1"
-printf '%s\n' "$out" | grep -q '^BATCH-RESULT pr=502 .*state=refused rc=20 merged=false' \
+grep -q '^BATCH-RESULT pr=502 .*state=refused rc=20 merged=false' <<<"$out" \
   && ok "D: the refusal is reported with rail-run's state and rc" || bad "D: the refusal row is wrong"
 ck "$(grep -c '^RAILBG wait' "$T/railbg.log")" 3 "D: the two other PRs were still driven (a refusal is not a group abort)"
 grep -q '^CONFLICTED$' "$FARM/out/auto-owner-repo-502.out" \
@@ -227,7 +227,7 @@ rm -f "$FARM/out"/*
 write_group 501
 out="$(run_driver --prs-file "$T/group.tsv")"; rc=$?
 ck "$rc" 1 "E: an unconfirmed landing exits 1"
-printf '%s\n' "$out" | grep -q '^BATCH-RESULT pr=501 .*merged=false' \
+grep -q '^BATCH-RESULT pr=501 .*merged=false' <<<"$out" \
   && ok "E: the row prints the recorded merged= value it actually read" || bad "E: the unconfirmed landing was smoothed over"
 
 # ── F. THE BOUND IS ENFORCED **AND IDENTITY-FENCED**: a rail still running at --rail-max is TERM'd
@@ -273,10 +273,11 @@ sleep 1
 kill -0 "$FENCED_PID" 2>/dev/null && bad "F: the argv-fenced rail pid was NOT killed at the bound" \
   || ok "F: the argv-fenced rail pid was TERM'd at the bound (mutant: never signal at all → this reddens)"
 ck "$rc" 1 "F: a bounded rail is not reported as landed"
-printf '%s\n' "$out" | grep -q "^BATCH-BOUND pr=501 .*rail_pid=$FENCED_PID fenced=\[" \
+grep -q "^BATCH-BOUND pr=501 .*rail_pid=$FENCED_PID fenced=\[" <<<"$out" \
   && ok "F: the bound names the pid AND the matched argv it killed on" \
   || bad "F: no fenced BATCH-BOUND line: $(printf '%s\n' "$out" | grep -m1 BATCH-BOUND)"
-ls "$FARM/out1" | grep -q '^batch-bound-kills-owner-repo-501-' && ok "F: the kill is recorded in the head-keyed ledger" \
+compgen -G "$FARM/out1/batch-bound-kills-owner-repo-501-*" >/dev/null \
+  && ok "F: the kill is recorded in the head-keyed ledger" \
   || bad "F: the kill ledger was not written (the retry loop would be unbounded)"
 grep -q "atomic-land.sh 501" "$FARM/out1"/batch-bound-kills-owner-repo-501-* \
   && ok "F: the ledger line carries the RAIL argv it fenced on (atomic-land.sh + this row's PR)" \
@@ -336,7 +337,7 @@ kill -0 "$UNFENCED_PID" 2>/dev/null \
 [ -z "$(ls "$FARM/out2" 2>/dev/null | grep '^batch-bound-kills-')" ] \
   && ok "F: no kill ledger was written, so --max-kills is not armed against a head that never wedged" \
   || bad "F: a kill was recorded for a pid that was never proven to be the rail"
-printf '%s\n' "$out" | grep -q "NOT-KILLED pid=$UNFENCED_PID reason=no-identity-fence" \
+grep -q "NOT-KILLED pid=$UNFENCED_PID reason=no-identity-fence" <<<"$out" \
   && ok "F: the abstention is announced as NOT-KILLED … reason=no-identity-fence" \
   || bad "F: the refused kill is silent: $(printf '%s\n' "$out" | grep -m1 BATCH-BOUND)"
 ck "$rc" 1 "F: an unfenced bound is still not a landing (and no verdict was invented for the row)"
@@ -373,13 +374,13 @@ PY
 : > "$T/railbg.log"
 write_group 501 503
 out="$(run_driver --prs-file "$T/group.tsv" --rail-max 1 --out-dir "$RO" 2>&1)"; rc=$?
-printf '%s\n' "$out" | grep -q 'BATCH-LEDGER-FAILED' \
+grep -q 'BATCH-LEDGER-FAILED' <<<"$out" \
   && ok "F3: the unwritable ledger is announced loudly (BATCH-LEDGER-FAILED), not raised" \
   || bad "F3: the unwritable ledger was silent or fatal: $(printf '%s\n' "$out" | tail -1)"
 grep -q '^RAILBG wait 503' "$T/railbg.log" \
   && ok "F3: the group CONTINUED — the second LAND row was still dispatched after the ledger failed" \
   || bad "F3: the second LAND row was never dispatched: $(grep -c '^RAILBG wait' "$T/railbg.log") wait(s)"
-printf '%s\n' "$out" | grep -q '^BATCH-SUMMARY ' \
+grep -q '^BATCH-SUMMARY ' <<<"$out" \
   && ok "F3: the run still reached BATCH-SUMMARY (the driver did not die mid-group)" \
   || bad "F3: no BATCH-SUMMARY — the driver aborted on the ledger write"
 rmdir "$RO/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa" 2>/dev/null || true
@@ -417,10 +418,10 @@ PY
 : > "$T/railbg.log"
 write_group 501
 out="$(PATH="$T/fakeps:$PATH" run_driver --prs-file "$T/group.tsv" --rail-max 1 --out-dir "$FARM/out4" --max-kills 2 2>&1)"; rc=$?
-printf '%s\n' "$out" | grep -q 'could not TERM rail_pid=' \
+grep -q 'could not TERM rail_pid=' <<<"$out" \
   && ok "F4: the undelivered signal is reported (the OSError is not swallowed into a claim of a kill)" \
   || bad "F4: the failed signal is silent: $(printf '%s\n' "$out" | grep -m1 BATCH-BOUND)"
-printf '%s\n' "$out" | grep -q "NOT-KILLED pid=$REAPED_PID reason=kill-failed (nothing recorded)" \
+grep -q "NOT-KILLED pid=$REAPED_PID reason=kill-failed (nothing recorded)" <<<"$out" \
   && ok "F4: …and it says NOT-KILLED … reason=kill-failed (nothing recorded)" \
   || bad "F4: the failed signal does not say that nothing was recorded"
 [ -z "$(ls "$FARM/out4" 2>/dev/null | grep '^batch-bound-kills-')" ] \
@@ -463,10 +464,10 @@ rprintf_head="$(printf 'b%.0s' {1..40})"   # the fixture's live head is 'aaaa…
 printf '501\t%s\t%s\n' "$rprintf_head" "$FARM/out/auto-owner-repo-501.out" >> "$T/group.tsv"
 out="$(run_driver --prs-file "$T/group.tsv" 2>&1)"; rc=$?
 ck "$rc" 3 "H: a row whose FILE head is not the live head exits 3 (refused before dispatch)"
-printf '%s\n' "$out" | grep -q 'BATCH-REFUSED pr=501 reason=head-mismatch planned=bbbbbbbbbbbb live=aaaaaaaaaaaa' \
+grep -q 'BATCH-REFUSED pr=501 reason=head-mismatch planned=bbbbbbbbbbbb live=aaaaaaaaaaaa' <<<"$out" \
   && ok "H: the refusal names both heads, so the caller can see which revision moved" \
   || bad "H: the file-head mismatch is not reported: $(printf '%s\n' "$out" | grep -m1 BATCH-REFUSED)"
-printf '%s\n' "$out" | grep -q 'nothing dispatched' \
+grep -q 'nothing dispatched' <<<"$out" \
   && ok "H: the group-scoped refusal says nothing was dispatched" \
   || bad "H: the refusal does not say nothing was dispatched"
 ck "$([[ $(wc -l < "$T/railbg.log" | tr -d ' ') == 0 ]] && echo 0 || echo X)" 0 \
@@ -477,7 +478,7 @@ out="$(env BATCH_FIXTURE="$T/fixture.json" BATCH_RAILBG_LOG="$T/railbg.log" \
   python3 "$FARM/scripts/landing/batch-land.py" --repo-dir "$FARM" --prs-file "$T/group.tsv" \
   --expect-head "501=$(printf 'a%.0s' {1..40})" --dry-run 2>&1)"; rc=$?
 ck "$rc" 0 "H: --expect-head is merged OVER the file's head (a caller pin wins, so the row plans)"
-printf '%s\n' "$out" | grep -q '^BATCH-PLAN .*head-mismatch=0$' \
+grep -q '^BATCH-PLAN .*head-mismatch=0$' <<<"$out" \
   && ok "H: …and the plan reflects the merged map" || bad "H: the merged expect map did not take effect"
 
 # ── H·2. THE DRY-RUN EXIT IS NOT THE LANDING EXIT (agent-infra#4176 review cycle 5, P2) ──────────────
@@ -497,7 +498,7 @@ rm -f "$FARM/out"/*
 write_group 501
 out="$(run_driver --prs-file "$T/group.tsv" --dry-run)"; rc=$?
 ck "$rc" 0 "H·2: a --dry-run whose plan has NO landable row still exits 0 (the plan printed; nothing dispatched)"
-printf '%s\n' "$out" | grep -q '^BATCH-DRY-RUN ' \
+grep -q '^BATCH-DRY-RUN ' <<<"$out" \
   && ok "H·2: …and it says DRY-RUN, so 0 cannot be misread as a landing" \
   || bad "H·2: the dry-run arm did not print BATCH-DRY-RUN"
 ck "$(wc -l < "$T/railbg.log" | tr -d ' ')" 0 "H·2: …and the rail was never invoked (nothing was dispatched, which is why 0 is honest there)"
