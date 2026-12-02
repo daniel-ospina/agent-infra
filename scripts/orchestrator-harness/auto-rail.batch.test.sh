@@ -125,12 +125,35 @@ grep -qF 'action=REFUSED reason=<verdict>' "$SUT" \
 # review's own falsifying observation pointed at, and it is a false PASS (category A), not a nit.
 # WHAT IT PROVES, DECLARED SCOPE: in the SUT the `_att != at-head` guard line is EARLIER than the group
 # append, so no row the guard refuses can reach the file. It does NOT prove the append is inside the
-# group-builder loop — that is pinned by the ONE-writer assertion below, which reddens if a second
-# writer of `_batch_group` appears (the shape this single-order check cannot see).
+# group-builder loop — the ONE-writer assertion below only says there is exactly ONE writer, and the
+# detector's own non-vacuity is asserted separately underneath it.
+# ⛔ THE DETECTOR WAS ITSELF A FALSE PASS (review cycle 14, P2). It counted a single literal spelling
+# (a fixed-string match on ONE spelling), so a second writer written in the repo's own brace-quoted
+# style — the group variable wrapped in braces, the spelling auto-rail.sh uses for its other paths —
+# stayed invisible while the assertion still reported "exactly ONE writer". Placed above
+# the at-head guard that second writer restores the whole A·3 defect (every green row, including
+# absent/stale, written into the group file, then deferred behind `in_batch_group`: neither landed nor
+# reviewed) with this suite fully green. A comment carrying the literal satisfied it too. So the
+# extractor below accepts EVERY variable spelling (bare, double-quoted, brace-quoted) and skips comment
+# lines, and the three fixtures underneath prove it sees what it claims to see.
+group_writer_lines() {  # <file> → the 1-based line numbers of every NON-COMMENT redirect into the group file
+  awk '
+    { body = $0; sub(/^[[:space:]]+/, "", body) }
+    body ~ /^#/ { next }
+    $0 ~ />>[[:space:]]*"?[$][{]?_batch_group[}]?"?([[:space:]]|$)/ { print NR }
+  ' "$1"
+}
 GUARD_LN=$(grep -n -F 'if [ "${_att:-}" != at-head ]; then' "$SUT" 2>/dev/null | head -1 | cut -d: -f1)
-APPEND_LNS=$(grep -c -F '>> "$_batch_group"' "$SUT" 2>/dev/null || true)
-APPEND_LN=$(grep -n -F '>> "$_batch_group"' "$SUT" 2>/dev/null | head -1 | cut -d: -f1)
+APPEND_LNS=$(group_writer_lines "$SUT" 2>/dev/null | grep -c . || true)
+APPEND_LN=$(group_writer_lines "$SUT" 2>/dev/null | head -1)
 ck "${APPEND_LNS:-0}" 1 "A·3: the group file has exactly ONE writer in the SUT (a second writer is a bypass this order check cannot see)"
+# ⛔ THE DETECTOR IS ITSELF TESTED: a spelling it cannot see reads as "exactly one writer".
+printf '%s\n' 'printf "%s\n" "$pr" >> "${_batch_group}"' > "$T/gw-brace.sh"
+printf '%s\n' 'printf "%s\n" "$pr" >>"$_batch_group"' > "$T/gw-bare.sh"
+printf '%s\n' '# a comment mentioning >> "$_batch_group" is not a writer' > "$T/gw-cmt.sh"
+ck "$(group_writer_lines "$T/gw-brace.sh" | grep -c . || true)" 1 "A·3: the writer detector SEES the brace-quoted spelling (the spelling that stayed invisible before cycle 14)"
+ck "$(group_writer_lines "$T/gw-bare.sh" | grep -c . || true)" 1 "A·3: …and the unspaced, unquoted variable spelling"
+ck "$(group_writer_lines "$T/gw-cmt.sh" | grep -c . || true)" 0 "A·3: …and IGNORES a comment that merely mentions the redirect (a comment is not a writer)"
 if [ -z "${GUARD_LN:-}" ] || [ -z "${APPEND_LN:-}" ]; then
   bad "A·3: cannot locate BOTH the at-head guard and the group append (guard=${GUARD_LN:-none} append=${APPEND_LN:-none}) — the order this arm exists to pin is unmeasurable, so it must not be green"
 elif [ "$GUARD_LN" -lt "$APPEND_LN" ]; then

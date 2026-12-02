@@ -331,11 +331,23 @@ def record_kill(out_dir, led_path, head, pid, argv):
 
 
 def kill_count(path):
+    """Rows in this head's kill ledger.
+
+    ⛔ ABSENT IS NOT UNREADABLE (review cycle 14, P2). No ledger file means this head has never been
+    killed, so 0 is a MEASUREMENT. A ledger that EXISTS but cannot be read — a directory at that path,
+    a mode we cannot open, a decode error — is UNCERTAINTY, and this used to answer 0 for it too, which
+    made `--max-kills` silently unable to arm: a head that deterministically wedges at its rail bound
+    was then re-driven every pass for ever, the exact #4001 shape the knob exists to stop. So an
+    unreadable ledger RAISES and the caller refuses that row, because a bound that cannot be counted
+    must not report "room left". Same discipline as `rail_pid_identity`: a failed read is UNCERTAINTY,
+    never evidence of death.
+    """
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return sum(1 for ln in fh if ln.strip())
-    except OSError:
+        fh = open(path, "r", encoding="utf-8")
+    except FileNotFoundError:
         return 0
+    with fh:
+        return sum(1 for ln in fh if ln.strip())
 
 
 def run(cmd, env=None):
@@ -370,10 +382,24 @@ def drive(land, args, repo, land_dir, rail_bg, out_dir):
         # same knob, same key). A wedge that reproduces at one revision reproduces every time; the
         # driver's per-PR bound would otherwise re-kill it every pass and hold the group for ever.
         led = kill_ledger(args.out_dir, repo, pr, head)
-        if kill_count(led) >= args.max_kills:
+        try:
+            kills = kill_count(led)
+        except (OSError, UnicodeDecodeError) as exc:
+            # ⛔ UnicodeDecodeError is a ValueError, NOT an OSError — catching only OSError here would
+            # let a corrupt ledger ABORT the whole group instead of refusing the one row, while the
+            # docstring above (correctly) calls a decode error an unreadable-ledger case.
+            print(
+                f"BATCH-RESULT pr={pr} state=refused verdict=ledger-unreadable path={led}: {exc} — "
+                f"the kill bound cannot be counted at this head, so it is not driven (uncertainty is "
+                f"not 'room left under the cap')",
+                flush=True,
+            )
+            bad.append(pr)
+            continue
+        if kills >= args.max_kills:
             print(
                 f"BATCH-RESULT pr={pr} state=skipped verdict=bound-kills "
-                f"kills={kill_count(led)} cap={args.max_kills} — a NEW head re-arms it",
+                f"kills={kills} cap={args.max_kills} — a NEW head re-arms it",
                 flush=True,
             )
             bad.append(pr)

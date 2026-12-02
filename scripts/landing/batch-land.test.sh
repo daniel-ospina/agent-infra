@@ -356,10 +356,16 @@ FENCED2_PID=$!
 sleep 0.3
 RO="$T/blocked-ledger"
 mkdir -p "$RO"
-# A DIRECTORY at the ledger's exact path: `open(..., 'a')` raises IsADirectoryError (an OSError) while
-# every other write into --out-dir still works — so this isolates the ledger append, which is the one
-# write that used to be unguarded. (A read-only --out-dir would die earlier, in the log-dir makedirs.)
-mkdir -p "$RO/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa"
+# ⛔ RETARGETED (review cycle 14, P2): a DIRECTORY at the ledger path is now REFUSED at COUNT time (F3b),
+# so it can no longer reach the append this arm exists to cover. The ledger is therefore a real, READABLE
+# file that cannot be APPENDED to (mode 0444, non-root): the read succeeds (0 rows, so the row IS driven),
+# and the append raises PermissionError. The write-probe underneath is the NON-VACUITY check — under a
+# root runner 0444 is still writable, the append would succeed, and this arm would pass proving nothing.
+LEDC="$RO/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa"
+: > "$LEDC"; chmod 0444 "$LEDC"
+if : >> "$LEDC" 2>/dev/null; then
+  bad "F3: the fixture ledger is APPENDABLE (a root runner?), so the append guard cannot be exercised — refusing to report a vacuous pass"
+fi
 python3 - "$T/fixture.json" "$FENCED2_PID" <<'PY'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
@@ -383,7 +389,36 @@ grep -q '^RAILBG wait 503' "$T/railbg.log" \
 grep -q '^BATCH-SUMMARY ' <<<"$out" \
   && ok "F3: the run still reached BATCH-SUMMARY (the driver did not die mid-group)" \
   || bad "F3: no BATCH-SUMMARY — the driver aborted on the ledger write"
-rmdir "$RO/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa" 2>/dev/null || true
+chmod 0644 "$LEDC" 2>/dev/null || true
+rm -f "$LEDC" 2>/dev/null || true
+
+# ── F3b. AN UNREADABLE KILL LEDGER IS UNCERTAINTY, NOT "ZERO KILLS" (review cycle 14, P2) ─────────────
+# `kill_count` caught every `OSError` and answered 0, which made "no ledger yet" (correctly 0) and
+# "ledger present but unreadable" (UNCERTAINTY) the same answer — so `--max-kills` silently could not
+# arm and a head that deterministically wedges at its rail bound was re-driven every pass for ever (the
+# #4001 shape the knob exists to stop). It contradicted this file's own rule two functions up
+# (`rail_pid_identity`: a failed read is UNCERTAINTY, never evidence of death).
+# MUTANT: restore `except OSError: return 0` → the refusal line is absent, the rail for 501 IS started,
+# and all three assertions below redden.
+echo "── F3b. an unreadable kill ledger refuses the row — it does not report room under the cap ──"
+RO2="$T/blocked-ledger-read"
+mkdir -p "$RO2"
+# A DIRECTORY at the ledger's exact path: `open()` raises IsADirectoryError while every other read and
+# write into --out-dir still works, which isolates the COUNT (F3 above isolates the APPEND).
+mkdir -p "$RO2/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa"
+: > "$T/railbg.log"
+write_group 501 503
+out="$(run_driver --prs-file "$T/group.tsv" --rail-max 1 --out-dir "$RO2" --max-kills 2 2>&1)"; rc=$?
+grep -q 'verdict=ledger-unreadable' <<<"$out" \
+  && ok "F3b: the row is REFUSED naming the unreadable ledger, not skipped as if it had 0 kills" \
+  || bad "F3b: an unreadable ledger was read as '0 kills' — --max-kills silently cannot arm"
+grep -q '^RAILBG start 501' "$T/railbg.log" \
+  && bad "F3b: the rail for 501 was STARTED anyway — an uncountable bound was treated as room left" \
+  || ok "F3b: no rail was started for the row whose kill bound cannot be counted"
+grep -q '^RAILBG wait 503' "$T/railbg.log" \
+  && ok "F3b: the group CONTINUED to the next row (one unmeasurable row does not stop the batch)" \
+  || bad "F3b: the group stopped at the unmeasurable row"
+rmdir "$RO2/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa" 2>/dev/null || true
 
 # ── F4. A KILL THAT WAS NEVER DELIVERED EARNS NO KILL CREDIT (review cycle 3, P2) ──────────────────
 # `record_kill(...)` ran UNCONDITIONALLY after `try: os.kill(...) except OSError`, so `ESRCH` (the pid was
