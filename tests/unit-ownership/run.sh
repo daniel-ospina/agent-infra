@@ -85,6 +85,11 @@
 #   H4  a sweep with an EMPTIED ITERATION LIST (`for template in ;
 #       do`) and the install call still in the body                 → FAIL (the token sits in no
 #                                                                    wildcard sweep)
+#   H5  the token AFTER a `done;`-terminated wildcard loop          → FAIL (the terminator disarms)
+#   J   a SCOPE row over a directory the installer never names      → FAIL (§2c-i: no blank cheques)
+#   K   an EXACT-FILE row for a unit the installer never names      → FAIL (§2c-ii: the derivation
+#                                                                    must be about a unit it knows)
+#   L   the same row once the installer names `eldato-<x>`          → PASS (the shipped shape)
 #   I   a unit mentioned ONLY in a COMMENT of a declared owner       → FAIL (a mention is not an install)
 #
 # ── PERFORMANCE (measured, because it decides whether the suite survives) ──────────────────────
@@ -116,6 +121,11 @@ trap 'rm -rf "$TMPR"' EXIT INT TERM
 
 OWNERS="$TMPR/owners"; : >"$OWNERS"
 SCOPES="$TMPR/scopes"; : >"$SCOPES"
+# ⛔ ONLY A ROW THAT PASSED §2/§2b/§2c MAY CERTIFY ANYTHING. Without this, an invalidated
+# SCOPE row still resolved templates in the forward audit and the log printed `<unit>  ←
+# scope: <installer>` next to a FAIL that said the row was rejected — the evidence line and
+# the verdict disagreeing, which is how a reader talks themselves out of a red.
+SCOPES_OK="$TMPR/scopes_ok"; : >"$SCOPES_OK"
 NOTUNITS="$TMPR/notunits"; : >"$NOTUNITS"
 ALLOWS="$TMPR/allows"; : >"$ALLOWS"
 STEMS="$TMPR/stems"; : >"$STEMS"
@@ -152,7 +162,7 @@ scope_covers() { # <unit-path-relative-to-root> → $SCOPE_HIT (installer, or em
         case "$base" in
             ${glob##*/}) SCOPE_HIT="$installer"; return 0 ;;
         esac
-    done <"$SCOPES"
+    done <"$SCOPES_OK"
     return 1
 }
 
@@ -167,45 +177,6 @@ scope_covers() { # <unit-path-relative-to-root> → $SCOPE_HIT (installer, or em
 # ⛔ NO PIPELINE IN THIS PATH. An earlier form was `grep -v … | grep -q …`, which under `set -o
 # pipefail` returns 141 whenever the `-q` exits early and SIGPIPEs the filter: measured as 6 spurious
 # UNOWNED rows on the LARGEST installers, i.e. a verdict that depended on file size.
-cat >"$TMPR/refs.awk" <<'AWK'
-# Emits `stem<TAB>owner` for every whole-token reference to a stem on a line of the installer.
-# ONE invocation covers every declared installer: the owner is derived from FILENAME (with the audit
-# root stripped), because 13 invocations is 13 process spawns and on a loaded fleet box a spawn is
-# the expensive thing — the same reasoning that replaced 572 greps with this file.
-BEGIN {
-    n = 0
-    while ((getline s < stemfile) > 0) { if (length(s) > 0) { n++; stems[n] = s } }
-    close(stemfile)
-}
-FNR == 1 { owner = substr(FILENAME, length(root) + 1) }
-{
-    # ⛔ A COMMENT IS NOT EVIDENCE. Strip `#…` before the match, so the words in prose can never be
-    # what owns a unit (measured: one `# TODO: <unit> is not installed yet` line in a declared owner
-    # certified a template nothing installs). This can only ever REMOVE a reference, so its failure
-    # direction is a false RED rather than a false PASS — and the three installers whose label lives
-    # only in a comment are declared by SCOPE with a derivation token, not left to this match.
-    sub(/#.*/, "")
-    for (i = 1; i <= n; i++) {
-        s = stems[i]; L = length(s); from = 1
-        while (L > 0) {
-            p = index(substr($0, from), s)
-            if (p == 0) break
-            p = p + from - 1
-            before = (p == 1) ? "" : substr($0, p - 1, 1)
-            okb = (before == "" || before !~ /[A-Za-z0-9_.-]/)
-            if (okb) {
-                tail = substr($0, p + L)
-                if (tail == "") oka = 1
-                else if (substr(tail, 1, 1) !~ /[A-Za-z0-9_.-]/) oka = 1
-                else if (tail ~ /^\.(service|timer|plist)($|[^A-Za-z0-9_-])/) oka = 1
-                else oka = 0
-                if (oka && !((s "\t" owner) in seen)) { seen[s "\t" owner] = 1; print s "\t" owner }
-            }
-            from = p + 1
-        }
-    }
-}
-AWK
 
 # ── DISCOVERY: the universe of shipped templates ───────────────────────────────────────────────
 # ⛔ The universe is DECLARED, not globbed from whatever looks like a unit: these two directories are
@@ -360,6 +331,46 @@ else
     ok "all $n_inst installer-shaped files are declared"
 fi
 
+cat >"$TMPR/refs.awk" <<'AWK'
+# Emits `stem<TAB>owner` for every whole-token reference to a stem on a line of the installer.
+# ONE invocation covers every declared installer: the owner is derived from FILENAME (with the audit
+# root stripped), because 13 invocations is 13 process spawns and on a loaded fleet box a spawn is
+# the expensive thing — the same reasoning that replaced 572 greps with this file.
+BEGIN {
+    n = 0
+    while ((getline s < stemfile) > 0) { if (length(s) > 0) { n++; stems[n] = s } }
+    close(stemfile)
+}
+FNR == 1 { owner = substr(FILENAME, length(root) + 1) }
+{
+    # ⛔ A COMMENT IS NOT EVIDENCE. Strip `#…` before the match, so the words in prose can never be
+    # what owns a unit (measured: one `# TODO: <unit> is not installed yet` line in a declared owner
+    # certified a template nothing installs). This can only ever REMOVE a reference, so its failure
+    # direction is a false RED rather than a false PASS — and the three installers whose label lives
+    # only in a comment are declared by SCOPE with a derivation token, not left to this match.
+    sub(/#.*/, "")
+    for (i = 1; i <= n; i++) {
+        s = stems[i]; L = length(s); from = 1
+        while (L > 0) {
+            p = index(substr($0, from), s)
+            if (p == 0) break
+            p = p + from - 1
+            before = (p == 1) ? "" : substr($0, p - 1, 1)
+            okb = (before == "" || before !~ /[A-Za-z0-9_.-]/)
+            if (okb) {
+                tail = substr($0, p + L)
+                if (tail == "") oka = 1
+                else if (substr(tail, 1, 1) !~ /[A-Za-z0-9_.-]/) oka = 1
+                else if (tail ~ /^\.(service|timer|plist)($|[^A-Za-z0-9_-])/) oka = 1
+                else oka = 0
+                if (oka && !((s "\t" owner) in seen)) { seen[s "\t" owner] = 1; print s "\t" owner }
+            }
+            from = p + 1
+        }
+    }
+}
+AWK
+
 # ── 2. STALE DECLARATIONS: nothing may name something that is gone ─────────────────────────────
 # A forward-only audit is one an operator learns to silence by deleting a stale line, and a stale
 # NOTUNIT line is how a real installer stops being checked.
@@ -394,14 +405,22 @@ BEGIN { depth = 0; inwild = 0; hit = 0 }
         depth++
         if (depth == 1 && line ~ /(^|[[:space:]])for[[:space:]]/ && index(line, "*") > 0) inwild = 1
     }
-    if (line ~ /^[[:space:]]*done([[:space:]]|$)/) {
+    if (line ~ /^[[:space:]]*done([^A-Za-z0-9_]|$)/) {
         if (depth > 0) { depth--; if (depth == 0) inwild = 0 }
     }
 }
-END { print hit }
+# ⛔ FAIL CLOSED AT EOF. `done;`, `done)`, `done 2>/dev/null` and friends are legal terminators and
+# an earlier version matched only `done` followed by space/end — measured: an installer whose wildcard
+# loop ended `done;` left `inwild` set forever, and a token sitting in NO sweep was reported as one
+# (a FALSE PASS, with the audit exiting 0 while `--install` placed nothing). Two changes close it: the
+# terminator test now accepts any non-identifier follower, and an UNBALANCED count at EOF reports 0 —
+# so a `done` awk cannot see (inside a quoted string or a heredoc) fails CLOSED instead of inventing a
+# hit. With both in place this arm's only failure direction is a false RED.
+END { print (depth == 0 ? hit : 0) }
 AWK
 while IFS='|' read -r inst glob token; do
     [ -n "${inst:-}" ] || continue
+    row_stale_before="$stale"
     [ -f "$ROOT/$inst" ] || stale="$stale SCOPE-installer:$inst"
     [ -d "$ROOT/${glob%/*}" ] || stale="$stale SCOPE-dir:${glob%/*}"
     # ⛔ THE PROVING TOKEN. Without it, SCOPE is a claim about an installer nobody re-reads — and the
@@ -412,7 +431,10 @@ while IFS='|' read -r inst glob token; do
     # `--uninstall`, `--status`), so replacing ONLY the `--install` sweep left the audit green while the
     # installer placed none of the 23 plists. `grep -q` cannot see that; a count can.
     if [ -f "$ROOT/$inst" ]; then
-        tok_n=$(grep -cF -- "$token" "$ROOT/$inst" 2>/dev/null)
+        # ⛔ OCCURRENCES, not LINES. `grep -cF` counts matching LINES, so a token written twice on one
+        # line reported 1 and passed as unique (measured: `install_job "$template" || fail=1;
+        # install_job "$template" || fail=1` → `grep -cF` 1, occurrences 2).
+        tok_n=$(grep -oF -- "$token" "$ROOT/$inst" 2>/dev/null | wc -l | tr -d ' ')
         case "$tok_n" in ''|*[!0-9]*) tok_n=0 ;; esac
         if [ "$tok_n" -eq 0 ]; then
             stale="$stale SCOPE-token-missing-from:$inst:[$token]"
@@ -429,7 +451,64 @@ while IFS='|' read -r inst glob token; do
                     esac ;;
             esac
         fi
+
+        # ⛔ §2c — THE GLOB MUST BE BOUND TO THE INSTALLER'S OWN MECHANISM, or the declaration is a blank
+        # cheque: with only the token rules above, ANY template could be certified by ANY unique string
+        # in ANY declared installer, with NO edit to the installer at all. MEASURED:
+        #   * a new `templates/systemd/eldato-fake-orphan.service` + one row
+        #     `SCOPE|scripts/install-launchd.sh|templates/systemd/eldato-fake-orphan.service|retire_pass || fail=1`
+        #     (a line that has nothing to do with templates) → exit 0, `orphaned: 0`, while
+        #     install-launchd.sh names neither the unit nor `templates/systemd` at all;
+        #   * a new `templates/launchd/newgroup/*.plist` row inheriting the top-level sweep's token →
+        #     exit 0, though the sweep is non-recursive and `--status` calls that plist DELEGATED.
+        # Two bindings close both, using the SAME comment-stripped whole-token matcher as the forward
+        # audit (not a second notion of "references"):
+        #   (i)  the glob's DIRECTORY must be referenced by the installer — a claim about a directory an
+        #        installer never names is a claim about a directory it does not manage;
+        #   (ii) for an EXACT-FILE glob the unit's OWN OTHER SPELLING must be referenced too. These rows
+        #        exist for a DERIVED launchd label (`eldato-x` → `com.eldato.x.plist`), so the row must
+        #        prove it is about a unit the installer really knows: `com.eldato.x` ⇒ require `eldato-x`.
+        #        A basename with no `com.eldato.`/`eldato-` transliteration is NOT bindable this way and is
+        #        refused — such a unit belongs in OWNER, where the stem must appear whole.
+        # Residual (stated, not hidden): a glob placed under a directory the installer really names, with
+        # an exact file whose stem the installer really names in one spelling, is bound but still not
+        # proven to be RENDERED — that is the DECLARED RESIDUAL of a source-text audit, and the
+        # difference between this and a blank cheque is that the claim now has to be TRUE of a unit the
+        # file actually knows.
+        if [ -f "$ROOT/$inst" ]; then
+            : >"$TMPR/bind.stems"
+            printf '%s\n' "${glob%/*}" >>"$TMPR/bind.stems"
+            bind_alt=""
+            case "$glob" in
+                *'*'*) : ;;
+                *)
+                    stem_of "$glob"
+                    case "$STEM" in
+                        com.eldato.*) bind_alt="eldato-${STEM#com.eldato.}" ;;
+                        eldato-*)     bind_alt="com.eldato.${STEM#eldato-}" ;;
+                        *)            bind_alt="" ;;
+                    esac
+                    if [ -n "$bind_alt" ]; then printf '%s\n' "$bind_alt" >>"$TMPR/bind.stems"; fi ;;
+            esac
+            awk -v stemfile="$TMPR/bind.stems" -v root="$ROOT/" -f "$TMPR/refs.awk" "$ROOT/$inst" >"$TMPR/bind.refs" 2>/dev/null
+            bind_need="${glob%/*}"
+            if ! grep -qF -- "$bind_need	" "$TMPR/bind.refs"; then
+                stale="$stale SCOPE-glob-dir-NOT-NAMED-by:$inst:[$bind_need] (the row claims every template under a directory this installer never names — a declaration, not an install)"
+            fi
+            case "$glob" in
+                *'*'*) : ;;
+                '')
+                    ;;
+                *)
+                    if [ -z "$bind_alt" ]; then
+                        stale="$stale SCOPE-exact-file-NO-DERIVED-SPELLING:$inst:[${glob##*/}] (an exact-file row must prove the derived label it exists for; a unit whose stem appears whole belongs in OWNER)"
+                    elif ! grep -qF -- "$bind_alt	" "$TMPR/bind.refs"; then
+                        stale="$stale SCOPE-exact-file-UNIT-NOT-NAMED-by:$inst:[${glob##*/}] (neither '$bind_alt' nor a derivation of it appears in the installer, so the row certifies a file this installer does not know)"
+                    fi ;;
+            esac
+        fi
     fi
+    [ "$stale" = "$row_stale_before" ] && printf '%s|%s|%s\n' "$inst" "$glob" "$token" >>"$SCOPES_OK"
 done <"$SCOPES"
 while IFS='|' read -r path reason; do
     [ -n "${path:-}" ] || continue
@@ -661,16 +740,22 @@ fi
 # Arm E — a sweep is NOT recursive: a SUBdirectory template under a declared top-level sweep is an
 # orphan. This is the arm that keeps SCOPE from becoming a blanket "launchd is fine" exemption.
 rm -rf "$FX"; fixture_root "$FX"
-decl_with "$FX" "SCOPE|scripts/install-fake.sh|templates/launchd/*.plist|for template in \"\$TEMPLATES_DIR\"/*.plist"
-printf '#!/usr/bin/env bash\nfor template in "$TEMPLATES_DIR"/*.plist; do :; done\n' >"$FX/scripts/install-fake.sh"
+# The token sits on a BODY line, not the header: §2b asks whether it is inside a wildcard sweep, and
+# the header line is what opens that sweep — so a header token is (correctly) "not inside" one.
+decl_with "$FX" "SCOPE|scripts/install-fake.sh|templates/launchd/*.plist|install_job \"\$template\" || fail=1"
+printf '#!/usr/bin/env bash\nTEMPLATES_DIR="${TEMPLATES_DIR:-/repo/templates/launchd}"\nfor template in "$TEMPLATES_DIR"/*.plist; do\n    install_job "$template" || fail=1\ndone\n' >"$FX/scripts/install-fake.sh"
 fx_unit "$FX" templates/launchd/com.fx.top.plist
 fx_unit "$FX" templates/launchd/nested/com.fx.nested.plist
 if run_fixture "$FX"; then
     bad "fixture E: a SUBDIRECTORY template PASSED under a top-level sweep — SCOPE has become a recursive blanket owning units no installer ever sees"
-elif grep -q 'UNOWNED templates/launchd/nested/com.fx.nested.plist' "$TMPR/fxout"; then
-    ok "fixture E: a subdirectory template is NOT covered by the top-level sweep (fails, and is named)"
-else
+elif ! grep -q 'UNOWNED templates/launchd/nested/com.fx.nested.plist' "$TMPR/fxout"; then
     bad "fixture E: audit failed for the wrong reason (nested plist not named): $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+elif grep -q 'UNOWNED templates/launchd/com.fx.top.plist' "$TMPR/fxout"; then
+    # ⛔ THE SCOPE ROW MUST STILL BE VALID HERE, or E would be red because §2c invalidated the row
+    # rather than because the sweep is non-recursive — the failure-for-the-wrong-reason trap again.
+    bad "fixture E: the TOP-LEVEL plist was also orphaned — the sweep row itself was rejected (${_}): $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+else
+    ok "fixture E: a subdirectory template is NOT covered by the top-level sweep (fails; nested named, top-level still owned)"
 fi
 
 # Arm F — a DEAD ALLOW entry (the unit gains an owner) must FAIL, or the exception list outlives its
@@ -708,6 +793,7 @@ fi
 # H is the positive control the other two are measured against.
 LAUNCHD_TOKEN='install_job "$template" || fail=1'
 LAUNCHD_FIXTURE='#!/usr/bin/env bash
+TEMPLATES_DIR="${TEMPLATES_DIR:-/repo/templates/launchd}"
 if [ "${1:-}" = "--uninstall" ]; then
     for template in "$TEMPLATES_DIR"/*.plist; do uninstall_job "$template"; done
 fi
@@ -774,6 +860,72 @@ elif grep -q 'SCOPE-token-NOT-IN-A-SWEEP-of:scripts/install-fake.sh' "$TMPR/fxou
     ok "fixture H4: an emptied iteration list FAILS — the token must sit inside a loop over a wildcard"
 else
     bad "fixture H4: audit failed for the wrong reason (sweep guard not named): $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# H5 — THE TERMINATOR. `done;` is a legal loop terminator and the first `done`-test accepted only
+# `done` followed by space/end, so a wildcard loop closed `done;` left the block tracker armed and a
+# token sitting in NO sweep was reported as one (MEASURED: audit exit 0 while `--install` placed
+# nothing). Two changes, and MEASUREMENT says which does the work: the EOF rule fails CLOSED when the
+# count is unbalanced (that is what refuses the false PASS here), and the wider terminator stops a
+# LEGAL `done;` from leaving a healthy installer unbalanced — i.e. from a false RED. Revert both and
+# this arm goes green; revert only the terminator and it stays red, because the EOF rule catches the
+# miscount. Both are needed, for opposite failure directions.
+rm -rf "$FX"; fixture_root "$FX"
+dcl_with_scope "$FX" "$LAUNCHD_TOKEN"
+fx_unit "$FX" templates/launchd/com.fx.top.plist
+printf '#!/usr/bin/env bash\nTEMPLATES_DIR="${TEMPLATES_DIR:-/repo/templates/launchd}"\nfor template in "$TEMPLATES_DIR"/*.plist; do\n    :\ndone;\ninstall_job "$template" || fail=1\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture H5: a token sitting AFTER a \`done;\`-terminated wildcard loop PASSED — the block tracker never disarmed, so any later occurrence looks like it is inside the sweep"
+elif grep -q 'SCOPE-token-NOT-IN-A-SWEEP-of:scripts/install-fake.sh' "$TMPR/fxout"; then
+    ok "fixture H5: a token OUTSIDE a \`done;\`-terminated wildcard loop FAILS (the terminator disarms, and EOF fails closed)"
+else
+    bad "fixture H5: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# Arm J — §2c(i): THE GLOB'S DIRECTORY MUST BE BOUND TO THE INSTALLER. Before §2c any template could be
+# certified by any UNIQUE string in any declared installer with no installer edit at all — measured: a
+# new `templates/systemd/eldato-fake-orphan.service` + one row pointing at `retire_pass || fail=1` gave
+# exit 0 / `orphaned: 0`, while install-launchd.sh names neither that unit nor `templates/systemd`.
+rm -rf "$FX"; fixture_root "$FX"
+decl_with "$FX" "SCOPE|scripts/install-fake.sh|templates/systemd/*.service|do_the_thing \"\$svc\""
+fx_unit "$FX" templates/systemd/orphan.service
+# The token IS inside a wildcard sweep — of a directory this installer does not own. §2b is satisfied,
+# so only §2c-i can refuse the row; that is what makes this arm measure the binding rather than the sweep.
+printf '#!/usr/bin/env bash\nfor svc in /somewhere/else/*.service; do\n    do_the_thing "$svc"\ndone\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture J: a SCOPE row over a DIRECTORY the installer never names PASSED — the declaration is a blank cheque, certifying templates the installer does not manage"
+elif grep -q 'SCOPE-glob-dir-NOT-NAMED-by:scripts/install-fake.sh' "$TMPR/fxout"; then
+    ok "fixture J: a SCOPE row whose directory the installer never names FAILS, by name"
+else
+    bad "fixture J: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# Arm K — §2c(ii): an EXACT-FILE row must bind the derived spelling. These rows exist because a launchd
+# label is DERIVED (`eldato-x` → `com.eldato.x.plist`), so the row must prove the installer knows that
+# unit. Without this, demo (a)'s attack just moves one directory over: the dir is named, the token is
+# unique, and the file is one nobody renders.
+rm -rf "$FX"; fixture_root "$FX"
+decl_with "$FX" "SCOPE|scripts/install-fake.sh|templates/launchd/com.eldato.harness-apply.plist|do_the_thing"
+fx_unit "$FX" templates/launchd/com.eldato.harness-apply.plist
+printf '#!/usr/bin/env bash\nTEMPLATES_DIR="${TEMPLATES_DIR:-/repo/templates/launchd}"\ndo_the_thing\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture K: an EXACT-FILE row for a unit the installer never names PASSED — the row certifies a file the installer does not know"
+elif grep -q 'SCOPE-exact-file-UNIT-NOT-NAMED-by:scripts/install-fake.sh' "$TMPR/fxout"; then
+    ok "fixture K: an exact-file row whose unit the installer never names FAILS, by name"
+else
+    bad "fixture K: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# Arm L — and the same row PASSES once the installer really names the unit in its other spelling, which
+# is what the three shipped derivation rows do (`UNIT_NAME="eldato-<x>"` inside them).
+rm -rf "$FX"; fixture_root "$FX"
+decl_with "$FX" "SCOPE|scripts/install-fake.sh|templates/launchd/com.eldato.harness-apply.plist|do_the_thing"
+fx_unit "$FX" templates/launchd/com.eldato.harness-apply.plist
+printf '#!/usr/bin/env bash\nTEMPLATES_DIR="${TEMPLATES_DIR:-/repo/templates/launchd}"\nUNIT_NAME="eldato-harness-apply"\ndo_the_thing\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    ok "fixture L: the same row PASSES once the installer names the unit's other spelling"
+else
+    bad "fixture L: a CORRECTLY BOUND derivation row FAILED — §2c rejects the shape the three shipped rows use: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
 fi
 
 # Arm I — A MENTION IS NOT AN INSTALL. A template nothing installs, plus ONE comment line inside a

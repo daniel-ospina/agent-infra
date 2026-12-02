@@ -56,6 +56,23 @@
 #       fail=1` in place and permanently unreachable, and a line-level `grep` cannot see it. An
 #       EXACT-FILE glob is exempt: its claim is "this installer renders this one file", which the
 #       derivation token proves and in which no sweep is involved.
+#       ⛔ THE TOKEN MUST SIT ON A BODY LINE of the sweep, not on its header — the header is what OPENS
+#       the sweep, so a header token is (correctly) "not inside" one.
+#       ⛔ THE GLOB MUST BE BOUND TO THE INSTALLER, or the row is a blank cheque. MEASURED: with only
+#       the token rules above, ANY template could be certified by ANY unique string in ANY declared
+#       installer with NO installer edit — a new `templates/systemd/eldato-fake-orphan.service` plus one
+#       row pointing at `retire_pass || fail=1` gave exit 0 / `orphaned: 0`, while the installer names
+#       neither that unit nor `templates/systemd`. So:
+#         (i)  the glob's DIRECTORY must be referenced by the installer, as a whole token on a
+#              non-comment line — a claim about a directory the installer never names is a claim about a
+#              directory it does not manage;
+#         (ii) an EXACT-FILE glob must also reference the unit's OWN OTHER SPELLING. Those rows exist
+#              for a DERIVED launchd label (`eldato-x` → `com.eldato.x.plist`), so `com.eldato.x` must
+#              come with `eldato-x` in the installer. A basename with no `com.eldato.`/`eldato-`
+#              transliteration is refused here — a unit whose stem appears whole belongs in OWNER.
+#       ⛔ A ROW THAT FAILS ANY OF THIS CERTIFIES NOTHING. An invalidated row is not merely reported:
+#       it is removed from the set the forward audit may resolve against, so the log never prints
+#       `<unit>  ←  scope: <installer>` beside a red that says the row was rejected.
 #       ⛔ MORE THAN ONE TOKEN FOR ONE CLAIM IS SPELLED AS MORE THAN ONE ROW on the same
 #       (installer, glob). Every row is validated independently, so the rows are a conjunction.
 #       ⛔ A SCOPE glob is deliberately NON-recursive where the installer's own loop is: a template
