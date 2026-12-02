@@ -77,6 +77,14 @@
 #              for a DERIVED launchd label (`eldato-x` → `com.eldato.x.plist`), so `com.eldato.x` must
 #              come with `eldato-x` in the installer. A basename with no `com.eldato.`/`eldato-`
 #              transliteration is refused here — a unit whose stem appears whole belongs in OWNER.
+#       ⛔ A NAME FROM THE OTHER PLATFORM IS A COLLISION, NOT AN OWNER. A launchd template's identity is a
+#       `com.*` label and a systemd unit's never is, so an OWNER reference to a stem spelled for the
+#       other platform proves nothing. Measured: `templates/launchd/<group>/eldato-harness-apply.plist`
+#       — which nobody renders — inherited THREE owners from the systemd name `eldato-harness-apply`,
+#       and a fabricated `templates/systemd/com.eldato.worker-supply.service` was credited to an
+#       installer whose only reference is a `die` message naming the LAUNCHD template.
+#       ⛔ A COMMENTED-OUT CALL IS NOT AN INSTALL, and the occurrence count ignores comments for that
+#       reason (measured: an exact-file row satisfied by `# DISABLED: install_job …`).
 #       ⛔ A ROW THAT FAILS ANY OF THIS CERTIFIES NOTHING. An invalidated row is not merely reported:
 #       it is removed from the set the forward audit may resolve against, so the log never prints
 #       `<unit>  ←  scope: <installer>` beside a red that says the row was rejected.

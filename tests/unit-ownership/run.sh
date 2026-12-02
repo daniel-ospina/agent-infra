@@ -96,6 +96,12 @@
 #   P   a ONE-LINE wildcard sweep                                    → PASS (a legal sweep shape)
 #   Q   the token in a wildcard loop over ANOTHER directory          → FAIL (§2b binds the loop)
 #   R   a template whose label is in templates/launchd/RETIRED       → FAIL (--install skips it)
+#   S   a token found ONLY in a commented-out call, exact-file row   → FAIL (the count ignores comments)
+#   T   two one-line loops on one line, token in the unbound one     → FAIL (loop-wide, not line-wide)
+#   J2  an exact-file row whose DIRECTORY the installer never names   → FAIL (§2c-i, isolated)
+#   U   a template whose stem collides across platforms              → FAIL (a `com.*` stem on a systemd
+#                                                                       unit, or the reverse, is a
+#                                                                       collision and not an owner)
 #   I   a unit mentioned ONLY in a COMMENT of a declared owner       → FAIL (a mention is not an install)
 #
 # ── PERFORMANCE (measured, because it decides whether the suite survives) ──────────────────────
@@ -371,7 +377,10 @@ FNR == 1 { owner = substr(FILENAME, length(root) + 1) }
     # certified a template nothing installs). This can only ever REMOVE a reference, so its failure
     # direction is a false RED rather than a false PASS — and the three installers whose label lives
     # only in a comment are declared by SCOPE with a derivation token, not left to this match.
-    sub(/#.*/, "")
+    # `#` starts a comment at line start or after whitespace, never mid-field — the same rule the
+    # declarations parser uses, so a `#`-bearing field cannot be cut in half by the stripper either.
+    if ($0 ~ /^[[:space:]]*#/) $0 = ""
+    else sub(/[[:space:]]#.*/, "")
     for (i = 1; i <= n; i++) {
         s = stems[i]; L = length(s); from = 1
         while (L > 0) {
@@ -436,7 +445,7 @@ BEGIN { n = 0 }
 { src[++n] = $0 }
 END {
     for (i = 1; i <= n; i++) {
-        l = src[i]; sub(/#.*/, "", l)
+        l = src[i]; l = decmt(l)
         if (match(l, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=/)) {
             eq = index(l, "=")
             nm = substr(l, 1, eq - 1); sub(/^[[:space:]]*(export[[:space:]]+)?/, "", nm)
@@ -446,21 +455,43 @@ END {
     }
     depth = 0; inwild = 0; hit = 0
     for (i = 1; i <= n; i++) {
-        l = src[i]; sub(/#.*/, "", l)
+        l = src[i]; l = decmt(l)
         if (depth > 0 && inwild && index(l, want) > 0) hit = 1
         if (l ~ /;[[:space:]]*do[[:space:]]*$/) {
             depth++
             if (depth == 1 && l ~ /(^|[[:space:]])for[[:space:]]/ && index(l, "*") > 0 && bound(l)) inwild = 1
-        } else if (l ~ /;[[:space:]]*do.*done([^A-Za-z0-9_]|$)/ &&
-                   l ~ /(^|[[:space:]])for[[:space:]]/ && index(l, "*") > 0 && bound(l) &&
-                   index(l, want) > 0) {
-            hit = 1
+        } else if (l ~ /(^|[[:space:]])for[[:space:]]/ && index(l, "*") > 0 && bound(l) &&
+                   match(l, /;[[:space:]]*do([[:space:]]|$)/) > 0 &&
+                   match(l, /done([^A-Za-z0-9_]|$)/) > 0) {
+            # ⛔ THE TOKEN MUST BE INSIDE *THIS* LOOP, between its `do` and its `done` on the same line.
+            # "The line contains a one-line wildcard loop AND the token" was not enough: MEASURED, both
+            #   `for t in …; do :; done; install_job "$template" || fail=1`
+            #   `for t in /nowhere/*; do install_job "$x" || fail=1; done; for t in …; do :; done`
+            # passed while nothing installed the templates.
+            dp = match(l, /;[[:space:]]*do([[:space:]]|$)/)
+            de = match(l, /done([^A-Za-z0-9_]|$)/)
+            if (de > dp) {
+                # ⛔ BIND THE *FIRST* LOOP ON THE LINE, not "the line". Two one-line loops can share a
+                # line, and MEASURED, `for t in /nowhere/*; do install_job … ; done; for template in
+                # "$TEMPLATES_DIR"/*.plist; do :; done` was accepted because the SECOND loop's
+                # `$TEMPLATES_DIR` satisfied a binding check that looked at the whole line while the
+                # FIRST loop carried the token. The header is the text before the first `; do`; the body
+                # is what lies between it and its `done`.
+                hdr = substr(l, 1, dp - 1)
+                if (index(hdr, "*") > 0 && bound(hdr) && index(substr(l, dp, de - dp), want) > 0) hit = 1
+            }
         }
         if (l ~ /^[[:space:]]*done([^A-Za-z0-9_]|$)/) {
             if (depth > 0) { depth--; if (depth == 0) inwild = 0 }
         }
     }
     print (depth == 0 ? hit : 0)
+}
+# `#` starts a comment at line start or after whitespace, never mid-field — one rule across this file.
+function decmt(l) {
+    if (l ~ /^[[:space:]]*#/) return ""
+    sub(/[[:space:]]#.*/, "", l)
+    return l
 }
 function bound(l,   nm) {
     if (index(l, dir) > 0) return 1
@@ -484,7 +515,17 @@ while IFS='|' read -r inst glob token; do
         # ⛔ OCCURRENCES, not LINES. `grep -cF` counts matching LINES, so a token written twice on one
         # line reported 1 and passed as unique (measured: `install_job "$template" || fail=1;
         # install_job "$template" || fail=1` → `grep -cF` 1, occurrences 2).
-        tok_n=$(grep -oF -- "$token" "$ROOT/$inst" 2>/dev/null | wc -l | tr -d ' ')
+        # ⛔ AND ONLY ON CODE LINES. A token whose only occurrence is a COMMENTED-OUT call satisfied an
+        # EXACT-FILE row outright (measured: `# DISABLED (#1234): install_job "$src_plist" || fail=1`
+        # → the plist was credited and the audit exited 0), and a doc-comment that repeats the call
+        # made a healthy wildcard row NOT-UNIQUE — a false RED. Wildcard rows were saved by §2b, which
+        # strips comments; exact-file rows have no such backstop, so the count strips them too.
+        tok_n=$(awk -v t="$token" '
+            { l = $0
+              if (l ~ /^[[:space:]]*#/) l = ""
+              else sub(/[[:space:]]#.*/, "", l)
+              while ((p = index(l, t)) > 0) { c++; l = substr(l, p + length(t)) } }
+            END { print c + 0 }' "$ROOT/$inst" 2>/dev/null)
         case "$tok_n" in ''|*[!0-9]*) tok_n=0 ;; esac
         if [ "$tok_n" -eq 0 ]; then
             stale="$stale SCOPE-token-missing-from:$inst:[$token]"
@@ -629,7 +670,21 @@ while IFS= read -r u; do
     # (a) every declared installer that references the stem as a whole token. ALL of them are named:
     # the audit asserts that an owner EXISTS, and printing only the first would hide the other
     # references a reader needs to judge it (see DECLARED RESIDUAL in this file's header).
-    while IFS='	' read -r s o; do
+    #
+    # ⛔ AND A NAME FROM THE OTHER PLATFORM PROVES NOTHING. A launchd template's identity is a
+    # `com.*` label and a systemd unit's is never one, so a stem match across that boundary is a
+    # COLLISION, not an install. MEASURED: `templates/launchd/harness-apply/eldato-harness-apply.plist`
+    # — which `install-harness-apply-timer.sh` never renders, since it renders
+    # `$LAUNCHD_TEMPLATES_DIR/$LABEL.plist` — was credited to THREE owners by inheriting the systemd
+    # name `eldato-harness-apply`, and `templates/systemd/com.eldato.worker-supply.service` was
+    # credited to `install-worker-supply.sh` whose only `com.eldato.worker-supply` reference is a `die`
+    # message naming the LAUNCHD template. Both exits were 0. Same idea as §2c-ii, on the OWNER path.
+    name_ok=1
+    case "$rel" in
+        *.plist) case "$stem" in com.*) : ;; *) name_ok=0 ;; esac ;;
+        *)       case "$stem" in com.*) name_ok=0 ;; *) : ;; esac ;;
+    esac
+    while [ "$name_ok" -eq 1 ] && IFS='	' read -r s o; do
         [ -n "${s:-}" ] || continue
         if [ "$s" = "$stem" ]; then
             if [ -z "$who" ]; then who="$o"; else who="$who, $o"; fi
@@ -977,8 +1032,10 @@ fi
 rm -rf "$FX"; fixture_root "$FX"
 decl_with "$FX" "SCOPE|scripts/install-fake.sh|templates/systemd/*.service|do_the_thing \"\$svc\""
 fx_unit "$FX" templates/systemd/orphan.service
-# The token IS inside a wildcard sweep — of a directory this installer does not own. §2b is satisfied,
-# so only §2c-i can refuse the row; that is what makes this arm measure the binding rather than the sweep.
+# ⛔ BOTH §2b AND §2c-i REFUSE THIS ROW (measured: the output names `SCOPE-glob-dir-` AND
+# `SCOPE-token-`), so this arm proves that the row is refused, not that §2c-i is the deciding check —
+# for a WILDCARD glob, §2b's binding already implies the directory is named. The arm that isolates
+# §2c-i is J2 below, with an EXACT-FILE glob (where §2b does not apply).
 printf '#!/usr/bin/env bash\nfor svc in /somewhere/else/*.service; do\n    do_the_thing "$svc"\ndone\n' >"$FX/scripts/install-fake.sh"
 if run_fixture "$FX"; then
     bad "fixture J: a SCOPE row over a DIRECTORY the installer never names PASSED — the declaration is a blank cheque, certifying templates the installer does not manage"
@@ -1121,6 +1178,70 @@ elif grep -q 'listed in templates/launchd/RETIRED' "$TMPR/fxout" \
     ok "fixture R: a RETIRED label's template is NOT credited by the sweep, and the message says why"
 else
     bad "fixture R: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# Arm S — A COMMENTED-OUT CALL IS NOT AN INSTALL — on an EXACT-FILE row too. Wildcard rows are saved by
+# §2b (which strips comments); an exact-file row had no such backstop, so the token found only in
+# `# DISABLED: install_job …` certified the row. MEASURED: credited, `orphaned: 0`, exit 0.
+rm -rf "$FX"; fixture_root "$FX"
+decl_with "$FX" "SCOPE|scripts/install-fake.sh|templates/launchd/com.eldato.fx.plist|install_job \"\$src_plist\" || fail=1"
+fx_unit "$FX" templates/launchd/com.eldato.fx.plist
+printf '#!/usr/bin/env bash\nTEMPLATES_DIR="${TEMPLATES_DIR:-/repo/templates/launchd}"\nUNIT_NAME="eldato-fx"\nLABEL="com.eldato.${UNIT_NAME#eldato-}"\n# DISABLED (#1234): install_job "$src_plist" || fail=1\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture S: a token that exists ONLY in a COMMENT certified an exact-file row — a disabled call is being credited as an install"
+elif grep -q 'SCOPE-token-missing-from:scripts/install-fake.sh' "$TMPR/fxout"; then
+    ok "fixture S: a commented-out call does NOT satisfy an exact-file row (the count ignores comments)"
+else
+    bad "fixture S: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# Arm T — TWO ONE-LINE LOOPS ON ONE LINE. The binding check must be about the loop that carries the
+# token, not about "the line": MEASURED, `for t in /nowhere/*; do install_job … ; done; for template in
+# "$TEMPLATES_DIR"/*.plist; do :; done` was accepted because the SECOND loop bound the FIRST loop's token.
+rm -rf "$FX"; fixture_root "$FX"
+dcl_with_scope "$FX" "$LAUNCHD_TOKEN"
+fx_unit "$FX" templates/launchd/com.fx.top.plist
+printf '#!/usr/bin/env bash\nTEMPLATES_DIR="${TEMPLATES_DIR:-/repo/templates/launchd}"\nfor t in /nowhere/*; do install_job "$template" || fail=1; done; for template in "$TEMPLATES_DIR"/*.plist; do :; done\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture T: a token inside a one-line loop over an UNRELATED directory was bound by a SECOND loop on the same line — the check is line-wide, not loop-wide"
+elif grep -q 'SCOPE-token-NOT-IN-A-SWEEP-of:scripts/install-fake.sh' "$TMPR/fxout"; then
+    ok "fixture T: the FIRST one-line loop on the line is the one that must bind (loop-wide, not line-wide)"
+else
+    bad "fixture T: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# Arm J2 — §2c-i ISOLATED. For a WILDCARD glob §2b's binding already implies the directory is named, so
+# arm J cannot isolate §2c-i; an EXACT-FILE glob can: the unit's own spelling is present (§2c-ii is
+# satisfied), the token is present, and only the DIRECTORY is unnamed.
+rm -rf "$FX"; fixture_root "$FX"
+decl_with "$FX" "SCOPE|scripts/install-fake.sh|templates/launchd/com.fx.group.plist|do_the_thing"
+fx_unit "$FX" templates/launchd/com.fx.group.plist
+printf '#!/usr/bin/env bash\nUNIT_NAME="eldato-fx"\nELSEWHERE="/somewhere/else"\ndo_the_thing\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture J2: an EXACT-FILE row whose glob DIRECTORY the installer never names PASSED — §2c-i is not doing any work"
+elif grep -q 'SCOPE-glob-dir-NOT-NAMED-by:scripts/install-fake.sh' "$TMPR/fxout"; then
+    ok "fixture J2: §2c-i refuses an exact-file row whose directory the installer never names (isolated)"
+else
+    bad "fixture J2: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# Arm U — A STEM FROM THE OTHER PLATFORM IS A COLLISION, NOT AN OWNER. A launchd template's identity is a
+# `com.*` label and a systemd unit's never is. MEASURED before the rule: `templates/launchd/harness-
+# apply/eldato-harness-apply.plist` — which its installer never renders — inherited THREE owners from
+# the systemd name `eldato-harness-apply`, and a fabricated `templates/systemd/com.eldato.worker-
+# supply.service` was credited to an installer whose only reference is a `die` message naming the
+# LAUNCHD template. Both exited 0.
+rm -rf "$FX"; fixture_root "$FX"; decl_with "$FX" ""
+fx_unit "$FX" templates/launchd/eldato-fx.plist
+fx_unit "$FX" templates/systemd/com.fx.thing.service
+printf '#!/usr/bin/env bash\nUNIT_NAME="eldato-fx"\ndie() { echo "see templates/launchd/com.fx.thing.plist" >&2; }\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture U: a cross-platform STEM COLLISION was accepted as ownership — a plist named like a systemd unit (or the reverse) is a spelling nobody renders"
+elif grep -q 'UNOWNED templates/launchd/eldato-fx.plist' "$TMPR/fxout" \
+     && grep -q 'UNOWNED templates/systemd/com.fx.thing.service' "$TMPR/fxout"; then
+    ok "fixture U: a cross-platform stem collision does NOT own a unit (both directions, both named)"
+else
+    bad "fixture U: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
 fi
 
 # Arm I — A MENTION IS NOT AN INSTALL. A template nothing installs, plus ONE comment line inside a
