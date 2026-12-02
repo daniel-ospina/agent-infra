@@ -614,17 +614,26 @@ PIDS+=("$(cat "$RAIL_RUN_DIR/fake-repo/pr-159/"*/pid 2>/dev/null | tr '\n' ' ' |
 # Measured: reverting `$$` out of the temp name leaves CONCURRENT/STARVED green (307 passed), which is
 # the no-op-gate class. So the collision is graded here, DIRECTLY: two real writer PROCESSES, one dir.
 #
-# ⛔ THE RACE IS ORDERED BY A BARRIER, NOT BY TIMING. "Start two in the background" is worthless — the
-# collision window is microseconds wide, so it passes on a fast box and proves nothing, and it would
-# flake on a slow one. The injected `mv` instead HOLDS writer 1 at the rename until writer 2's rename has
-# COMPLETED (a file handshake, bounded so it can never hang), which makes the pre-fix outcome certain in
-# BOTH arrival orders: if 2 finishes first, 1 then renames a temp 2 already consumed; if 1 arrives first
-# it waits for exactly that. Nothing here is a sleep-based guess, and the script under test is unmodified
-# — the only injection is on PATH, exactly as the SILENTMV/SWAP arms above do it.
+# ⛔ THE RACE IS ORDERED BY A BARRIER, NOT BY TIMING — IN BOTH DIRECTIONS. "Start two in the background"
+# is worthless: the collision window is microseconds wide, so it passes on a fast box and proves nothing,
+# and it flakes on a slow one. The injected `mv` therefore orders BOTH renames (a file handshake, each
+# wait bounded so it can never hang), and the order it enforces is the one that makes the pre-fix outcome
+# CERTAIN: writer 2 does not rename until writer 1 HAS ALREADY WRITTEN its temp, and writer 1 does not
+# rename until writer 2's rename has COMPLETED. So writer 1 always renames a temp 2 has consumed.
+# ⛔ ONE-SIDED, THIS ARM IS FLAKY AND WAS MEASURED SO (review round 1): with only writer 1 waiting, a
+# writer 1 that is slow to its WRITE lets 2 rename first and write a fresh temp after it — pre-fix code
+# then passes the arm it exists to fail. Ordering 2's rename behind 1's write closes that window; the
+# remaining bound expiry (a writer that never arrives) falls back to the un-ordered race, which reds
+# nothing it should not and cannot be reached on a working shell.
 # ⛔ AND EACH WRITER IS A SEPARATE PROCESS ON PURPOSE: bash keeps `$$` CONSTANT across subshells, so two
 # `( … )` writers of this suite would share `$$` and the fix's `$$`-suffixed temp would collide with
 # itself — the arm would fail on the CORRECT code. A new `bash` process per writer is also what the real
 # script has (two launchers, two pids).
+# ⛔ IT GRADES THE FUNCTION, NOT THE CALL SITE: `publish_latest` is extracted from the shipped script
+# (the repo's own idiom — see ci_runner_pool.test.sh:415) because only ONE launcher ever reaches the real
+# call site, which is the whole reason this arm exists. A mutation that changed the ARGUMENT ORDER at
+# rail-run.sh:1096 while leaving the temp name alone is outside what this arm can see.
+PUB_REAL_MV="$(command -v mv)"
 PUB_FN="$T/publish-latest.fn"
 sed -n '/^publish_latest() {/,/^}/p' "$RR" > "$PUB_FN"
 cat > "$T/publish-writer.sh" <<'SH'
@@ -634,27 +643,32 @@ set -uo pipefail
 publish_latest "$2" "$3"
 SH
 mkdir -p "$T/bin-pubrace"
-cat > "$T/bin-pubrace/mv" <<SHIM
+# Quoted heredoc: the comment below names backticked words, and an UNQUOTED heredoc would COMMAND-
+# SUBSTITUTE them (measured: `line 637: latest: command not found` on every run — noise, and an executed
+# binary if one were ever on PATH). Every expansion this shim needs is passed in a variable instead.
+cat > "$T/bin-pubrace/mv" <<'SHIM'
 #!/usr/bin/env bash
 # Only the `latest` rename is instrumented; every other move is passed straight through.
-case "\$*" in *"/latest")
-  case "\${PW:-}" in
-    1) : > "\$PUB_BARRIER/w1-arrived"
+case "$*" in *"/latest")
+  case "${PW:-}" in
+    1) : > "$PUB_BARRIER/w1-arrived"
        i=0
-       while [ ! -e "\$PUB_BARRIER/w2-moved" ] && [ "\$i" -lt 400 ]; do sleep 0.01; i=\$((i+1)); done ;;
-    2) "$REAL_MV" "\$@"; rc=\$?; : > "\$PUB_BARRIER/w2-moved"; exit \$rc ;;
+       while [ ! -e "$PUB_BARRIER/w2-moved" ] && [ "$i" -lt 400 ]; do sleep 0.01; i=$((i+1)); done ;;
+    2) i=0
+       while [ ! -e "$PUB_BARRIER/w1-arrived" ] && [ "$i" -lt 400 ]; do sleep 0.01; i=$((i+1)); done
+       "$PUB_REAL_MV" "$@"; rc=$?; : > "$PUB_BARRIER/w2-moved"; exit $rc ;;
   esac ;;
 esac
-exec "$REAL_MV" "\$@"
+exec "$PUB_REAL_MV" "$@"
 SHIM
 chmod +x "$T/bin-pubrace/mv" "$T/publish-writer.sh"
 PR_LOST=0; PR_ITERS=0; PR_LATEST=""
 for it in 1 2 3; do
   PR_DIR="$T/pubrace-$it"; PR_BAR="$T/pubrace-bar-$it"
   rm -rf "$PR_DIR" "$PR_BAR"; mkdir -p "$PR_DIR" "$PR_BAR"
-  ( PATH="$T/bin-pubrace:$PATH" PW=1 PUB_BARRIER="$PR_BAR" "$BASH_BIN" "$T/publish-writer.sh" "$PUB_FN" "$PR_DIR" "rid-a" ; echo $? > "$PR_DIR/w1.rc" ) &
+  ( PATH="$T/bin-pubrace:$PATH" PW=1 PUB_BARRIER="$PR_BAR" PUB_REAL_MV="$PUB_REAL_MV" "$BASH_BIN" "$T/publish-writer.sh" "$PUB_FN" "$PR_DIR" "rid-a" ; echo $? > "$PR_DIR/w1.rc" ) &
   P1=$!
-  ( PATH="$T/bin-pubrace:$PATH" PW=2 PUB_BARRIER="$PR_BAR" "$BASH_BIN" "$T/publish-writer.sh" "$PUB_FN" "$PR_DIR" "rid-b" ; echo $? > "$PR_DIR/w2.rc" ) &
+  ( PATH="$T/bin-pubrace:$PATH" PW=2 PUB_BARRIER="$PR_BAR" PUB_REAL_MV="$PUB_REAL_MV" "$BASH_BIN" "$T/publish-writer.sh" "$PUB_FN" "$PR_DIR" "rid-b" ; echo $? > "$PR_DIR/w2.rc" ) &
   P2=$!
   wait "$P1" "$P2" 2>/dev/null || true
   PR_ITERS=$((PR_ITERS + 1))
@@ -685,18 +699,20 @@ else bad 'PUBLISH-RACE: a `.latest.tmp*` file was left behind in the state dir';
 # filesystem — under a deleted guard the start proceeds (rc=0) and spawns, which is what the arm reds.
 REAL_MKDIR="$(command -v mkdir)"
 mkdir -p "$T/bin-readback"
-cat > "$T/bin-readback/mkdir" <<SHIM
+# Quoted heredoc, same reason as the PUBLISH-RACE shim: the comment names a backticked word, and an
+# unquoted heredoc would run it as a command on every suite run. `$REAL_MKDIR` is passed in a variable.
+cat > "$T/bin-readback/mkdir" <<'SHIM'
 #!/usr/bin/env bash
 # Only the CLAIM's own mkdir is instrumented: it succeeds, and then a DIRECTORY is planted at `pid` —
 # exactly the state a launcher sees when its pid write was lost. Every other mkdir passes straight through.
-case "\$1" in
-  *"/.starting") "$REAL_MKDIR" "\$@" || exit \$?; "$REAL_MKDIR" -p "\$1/pid" 2>/dev/null; exit 0 ;;
+case "$1" in
+  *"/.starting") "$REAL_MKDIR" "$@" || exit $?; "$REAL_MKDIR" -p "$1/pid" 2>/dev/null; exit 0 ;;
 esac
-exec "$REAL_MKDIR" "\$@"
+exec "$REAL_MKDIR" "$@"
 SHIM
 chmod +x "$T/bin-readback/mkdir"
 n_before="$(rail_invocations 195)"
-OUT="$(PATH="$T/bin-readback:$PATH" FAKE_RAIL_SLEEP=1 call start 195)"; RC="${OUT%%|*}"; TXT="${OUT#*|}"
+OUT="$(PATH="$T/bin-readback:$PATH" REAL_MKDIR="$REAL_MKDIR" FAKE_RAIL_SLEEP=1 call start 195)"; RC="${OUT%%|*}"; TXT="${OUT#*|}"
 assert_rc 3 "$RC" 'READBACK: a claim whose pid does not read back REFUSES the start (exit 3)'
 assert_contains "$TXT" "could NOT read its own pid back" 'READBACK: and names the failed read-back'
 assert_contains "$TXT" "a second start could then launch a second rail" 'READBACK: and says why that is fatal'
