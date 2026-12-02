@@ -37,8 +37,12 @@ the file's own plan is re-checked against the live heads, not just a pin the cal
 
 EXIT CODES
 ----------
-  0  every LAND row landed (or the plan was printed with --dry-run and nothing was refused)
-  1  the batch ran; at least one LAND row did not land (refused / killed / still running at the bound)
+  0  every LAND row landed — or, with --dry-run, the plan was printed (NOTHING was dispatched, so a
+     plan that contains LAND rows also exits 0 there: on this path `0` means "the plan printed", never
+     "landed"). A row the PLAN refused (NEEDS-REVIEW, BLOCKED(...)) does not affect the exit in either
+     direction — it is a verified answer, printed in the plan.
+  1  the batch ran and at least one LAND row did not land (refused by the rail / killed / still running
+     at the bound), or NO row was landable at all
   2  usage or environment error (no rail, no normalizer, unreadable --prs-file, unreadable --repo-dir)
   3  the batch was REFUSED before anything was dispatched (an unverifiable row, or a head mismatch)
 

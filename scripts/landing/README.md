@@ -336,9 +336,16 @@ python3 scripts/landing/batch-land.py --repo owner/name --repo-dir <tree> --prs-
 ```
 
 Exit `0` = every **LAND** row landed (a row the plan REFUSED is named above and does not affect the exit —
-`0` is not "the whole plan landed") · `1` = the batch ran and a LAND row did not land, or no row was
-landable at all · `2` = usage or environment (no rail, no normalizer) · `3` = **refused before dispatch**
+`0` is not "the whole plan landed") · `1` = the batch ran and a LAND row did not land, **or no row was
+landable at all** · `2` = usage or environment (no rail, no normalizer) · `3` = **refused before dispatch**
 (an unverifiable row, or a head mismatch).
+
+⛔ **`--dry-run` OVERRIDES THAT CONTRACT, AND IT IS NOT A LANDING**: with `--dry-run` the driver prints the
+plan and exits `0` (or `3` if the plan was refused), because nothing was dispatched at all — so a dry-run
+whose plan contains LAND rows also exits `0`, and `0` there means "the plan printed". Do not read a dry-run
+`0` as a landing, and do not compare it with the same plan's non-dry-run code (which is `1` when no row is
+landable). The same `0` applies whenever a plan has LAND rows: those rows, not the refused ones, are what
+the exit describes.
 
 `--rail-max` bounds each PR's rail, and the driver ENFORCES it: at the bound it fences the `rail_pid`
 from `rail-run.sh`'s own row on its **argv** — it must name `atomic-land.sh` AND carry that row's PR as

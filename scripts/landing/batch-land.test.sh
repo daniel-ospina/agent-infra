@@ -480,6 +480,33 @@ ck "$rc" 0 "H: --expect-head is merged OVER the file's head (a caller pin wins, 
 printf '%s\n' "$out" | grep -q '^BATCH-PLAN .*head-mismatch=0$' \
   && ok "H: …and the plan reflects the merged map" || bad "H: the merged expect map did not take effect"
 
+# ── H·2. THE DRY-RUN EXIT IS NOT THE LANDING EXIT (agent-infra#4176 review cycle 5, P2) ──────────────
+# `main()` returns 0 on `--dry-run` BEFORE the `if not land: return 1` arm, so the SAME plan that exits 1
+# (no row landable) exits 0 under `--dry-run` — because nothing was dispatched. The docstring and the README
+# both described the non-dry-run contract only, and the two documents were then free to disagree with the
+# code in opposite directions (measured: land=0 → rc 1 live, rc 0 dry). This pins the pair, so neither the
+# code nor either document can drift alone. MUTANT: move the `--dry-run` return below the `if not land`
+# arm (or drop it) → the first assertion reddens; make the live path return 0 with no LAND row → the second
+# reddens; delete the README's dry-run paragraph → the third reddens.
+echo "── H·2. --dry-run exits 0 on a plan with nothing landable, and the live run exits 1 ──"
+: > "$T/railbg.log"
+rm -f "$FARM/out"/*
+{
+  fixture_row 501 'BLOCKED(checks-failed)' NEEDS-REVIEW d1 -   # planned, verified, NOT landable
+} > "$T/fixture.json"
+write_group 501
+out="$(run_driver --prs-file "$T/group.tsv" --dry-run)"; rc=$?
+ck "$rc" 0 "H·2: a --dry-run whose plan has NO landable row still exits 0 (the plan printed; nothing dispatched)"
+printf '%s\n' "$out" | grep -q '^BATCH-DRY-RUN ' \
+  && ok "H·2: …and it says DRY-RUN, so 0 cannot be misread as a landing" \
+  || bad "H·2: the dry-run arm did not print BATCH-DRY-RUN"
+ck "$(wc -l < "$T/railbg.log" | tr -d ' ')" 0 "H·2: …and the rail was never invoked (nothing was dispatched, which is why 0 is honest there)"
+out="$(run_driver --prs-file "$T/group.tsv")"; rc=$?
+ck "$rc" 1 "H·2: the SAME plan without --dry-run exits 1 (no row was landable) — the pair is the contract"
+grep -q -- '--dry-run` OVERRIDES THAT CONTRACT' "$HERE/README.md" \
+  && ok "H·2: the README states the dry-run override beside the exit codes" \
+  || bad "H·2: the README no longer states the dry-run override beside the exit codes"
+
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ batch-land suite: all $pass assertions passed"; else echo "❌ batch-land suite: $fail failure(s), $pass passed"; fi
 exit $([ "$fail" -eq 0 ] && echo 0 || echo 1)
