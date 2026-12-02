@@ -398,8 +398,11 @@ rm -f "$LEDC" 2>/dev/null || true
 # arm and a head that deterministically wedges at its rail bound was re-driven every pass for ever (the
 # #4001 shape the knob exists to stop). It contradicted this file's own rule two functions up
 # (`rail_pid_identity`: a failed read is UNCERTAINTY, never evidence of death).
-# MUTANT: restore `except OSError: return 0` → the refusal line is absent, the rail for 501 IS started,
-# and all three assertions below redden.
+# MUTANT: restore `except OSError: return 0` → the FIRST TWO assertions redden. The third (the group
+# continues to row 503) stays GREEN under that mutant BY DESIGN, and saying so is the point: the mutant
+# DRIVES 501 instead of refusing it, so the loop still reaches 503 — an arm that stayed green there proves
+# nothing about the refusal, and a declaration claiming "all three redden" would send the next reviewer
+# hunting for a defect in an assertion that is working correctly (review cycle 15, P2).
 echo "── F3b. an unreadable kill ledger refuses the row — it does not report room under the cap ──"
 RO2="$T/blocked-ledger-read"
 mkdir -p "$RO2"

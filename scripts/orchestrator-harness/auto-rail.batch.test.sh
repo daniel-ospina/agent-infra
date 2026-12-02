@@ -134,26 +134,48 @@ grep -qF 'action=REFUSED reason=<verdict>' "$SUT" \
 # the at-head guard that second writer restores the whole A·3 defect (every green row, including
 # absent/stale, written into the group file, then deferred behind `in_batch_group`: neither landed nor
 # reviewed) with this suite fully green. A comment carrying the literal satisfied it too. So the
-# extractor below accepts EVERY variable spelling (bare, double-quoted, brace-quoted) and skips comment
-# lines, and the three fixtures underneath prove it sees what it claims to see.
-group_writer_lines() {  # <file> → the 1-based line numbers of every NON-COMMENT redirect into the group file
+# extractor below matches the REDIRECT OPERATOR AND a terminator class, not a bare string: it accepts
+# every variable spelling (bare, double-quoted, brace-quoted) and every legal terminating character
+# after the redirect target (`;`, `&`, `&&`, `)` or end of line) — a `;`-terminated append was a legal
+# spelling the first version of this detector still read as "no writer" (review cycle 15) — and it skips
+# comment lines. The fixtures underneath prove each of those, and it returns the OPERATOR as well as the
+# line, so a truncation is distinguishable from an append.
+# DECLARED SCOPE: this counts REDIRECTS (`>` and `>>`) whose target is the group file; a write through
+# `tee`/`cp`/a helper function is not a redirect and is NOT seen — the one-writer count cannot bound those.
+# ⛔ IT IS TESTED FOR WHAT IT CLAIMS: the SUT carries exactly one truncation (the init) and exactly one
+# append, so the arm asserts BOTH counts rather than a single total.
+group_writer_lines() {  # <file> → "<line>:<op>" for every NON-COMMENT redirect into the group file
   awk '
+    BEGIN { RE = ">>?[[:space:]]*\"?[$][{]?_batch_group[}]?\"?([[:space:];&|)]|$)" }
     { body = $0; sub(/^[[:space:]]+/, "", body) }
     body ~ /^#/ { next }
-    $0 ~ />>[[:space:]]*"?[$][{]?_batch_group[}]?"?([[:space:]]|$)/ { print NR }
+    match($0, RE) {
+      seg = substr($0, RSTART, RLENGTH)
+      op = (substr(seg, 1, 2) == ">>") ? ">>" : ">"
+      print NR ":" op
+    }
   ' "$1"
 }
 GUARD_LN=$(grep -n -F 'if [ "${_att:-}" != at-head ]; then' "$SUT" 2>/dev/null | head -1 | cut -d: -f1)
-APPEND_LNS=$(group_writer_lines "$SUT" 2>/dev/null | grep -c . || true)
-APPEND_LN=$(group_writer_lines "$SUT" 2>/dev/null | head -1)
-ck "${APPEND_LNS:-0}" 1 "A·3: the group file has exactly ONE writer in the SUT (a second writer is a bypass this order check cannot see)"
-# ⛔ THE DETECTOR IS ITSELF TESTED: a spelling it cannot see reads as "exactly one writer".
+SUT_WRITERS=$(group_writer_lines "$SUT" 2>/dev/null || true)
+APPEND_LN=$(printf '%s\n' "$SUT_WRITERS" | grep ':>>$' | head -1 | cut -d: -f1)
+ck "$(printf '%s\n' "$SUT_WRITERS" | grep -c ':>>$' || true)" 1 \
+  "A·3: the group file has exactly ONE APPENDER in the SUT (a second appender is a bypass this order check cannot see)"
+ck "$(printf '%s\n' "$SUT_WRITERS" | grep -c ':>$' || true)" 1 \
+  "A·3: …and exactly ONE truncation of it (the init) — a second truncation would erase group rows mid-run, which the appender count alone cannot see"
+# ⛔ THE DETECTOR IS ITSELF TESTED: a spelling it cannot see reads as "exactly one appender".
 printf '%s\n' 'printf "%s\n" "$pr" >> "${_batch_group}"' > "$T/gw-brace.sh"
 printf '%s\n' 'printf "%s\n" "$pr" >>"$_batch_group"' > "$T/gw-bare.sh"
+printf '%s\n' 'printf "%s\n" "$pr" >> "${_batch_group}";' > "$T/gw-term.sh"
+printf '%s\n' ': > "$_batch_group"' > "$T/gw-trunc.sh"
 printf '%s\n' '# a comment mentioning >> "$_batch_group" is not a writer' > "$T/gw-cmt.sh"
-ck "$(group_writer_lines "$T/gw-brace.sh" | grep -c . || true)" 1 "A·3: the writer detector SEES the brace-quoted spelling (the spelling that stayed invisible before cycle 14)"
-ck "$(group_writer_lines "$T/gw-bare.sh" | grep -c . || true)" 1 "A·3: …and the unspaced, unquoted variable spelling"
+printf '%s\n' 'printf "%s\n" "$pr" >> "$_batch_group2"' > "$T/gw-other.sh"
+ck "$(group_writer_lines "$T/gw-brace.sh" | head -1)" "1:>>" "A·3: the writer detector SEES the brace-quoted append (the spelling that stayed invisible before cycle 14)"
+ck "$(group_writer_lines "$T/gw-bare.sh" | head -1)" "1:>>" "A·3: …and the unspaced, unquoted variable spelling"
+ck "$(group_writer_lines "$T/gw-term.sh" | head -1)" "1:>>" "A·3: …and an append TERMINATED by a semicolon (the legal spelling the first detector still missed, cycle 15)"
+ck "$(group_writer_lines "$T/gw-trunc.sh" | head -1)" "1:>" "A·3: …and it distinguishes a TRUNCATION from an append, so the one-init-plus-one-append pair can be asserted"
 ck "$(group_writer_lines "$T/gw-cmt.sh" | grep -c . || true)" 0 "A·3: …and IGNORES a comment that merely mentions the redirect (a comment is not a writer)"
+ck "$(group_writer_lines "$T/gw-other.sh" | grep -c . || true)" 0 "A·3: …and does NOT match a redirect to a DIFFERENTLY NAMED file that merely starts with the same characters"
 if [ -z "${GUARD_LN:-}" ] || [ -z "${APPEND_LN:-}" ]; then
   bad "A·3: cannot locate BOTH the at-head guard and the group append (guard=${GUARD_LN:-none} append=${APPEND_LN:-none}) — the order this arm exists to pin is unmeasurable, so it must not be green"
 elif [ "$GUARD_LN" -lt "$APPEND_LN" ]; then
