@@ -6511,12 +6511,12 @@ if [ -f "$CSS" ]; then
   if [ "$rc" -eq 1 ]; then rc=0; else echo "      a deployed copy missing park-human.sh exited $rc (want 1) — the human producer of parkorigin can vanish with this gate still green"; rc=1; fi
   ck "check-single-source: a copy missing park-human.sh is a DIVERGENCE (the human park producer is presence-required)" $rc
   rm -rf "$CSD/exec-ph"
-  # …and the list `install.sh` COPIES from must carry it too: that loop is what puts the file on a box,
-  # so dropping the name there loses the same arm one step earlier and reds nothing otherwise. Pinned on
-  # the LOOP LINE, not a bare `grep park-human`, because the file's own prose mention of it (`install.sh`,
-  # just BELOW the loop) would satisfy a bare grep with the entry deleted.
+  # …and the list `install.sh` reconciles against `$O` must carry it too, because dropping the name there
+  # loses the same arm one step earlier and reds nothing otherwise. Pinned on the LOOP LINE, not a bare
+  # `grep park-human`, because the file's own prose mention of it (`install.sh`, just BELOW the loop) would
+  # satisfy a bare grep with the entry deleted.
   # ⛔ A TEXT CHECK, ON PURPOSE — and the history of making it a PARSER is the reason (#4176 review 6-11).
-  # What #4126 added pinned the deploy list's TAIL (`^for f in .* park-human\.sh; do$`), so appending
+  # What #4126 added pinned the DRIFT list's tail (`^for f in .* park-human\.sh; do$`), so appending
   # `fix-push.sh` after the name turned it red while the file was still listed — that is the ONLY thing this
   # arm needed to stop reporting. Four attempts to make it "semantic" followed (longest-statement,
   # comment-stripping, body-references-`$O/$f`) and each produced a fresh false PASS or false RED within one
@@ -6524,21 +6524,26 @@ if [ -f "$CSS" ]; then
   # discarded the whole statement; a second short list satisfied it; then a body test admitted a decoy loop
   # and rejected a braced `"${O}/$f"`. bash is not line-oriented, so the shape set is unbounded and the
   # honest instrument is a TEXT check with a DECLARED scope, not a fifth extractor.
-  # WHAT IT PROVES: install.sh's copy list still NAMES `park-human.sh` — at any position, and not only as the
-  # last entry — so a future edit cannot drop it from the drift report without this arm going red.
-  # WHAT IT DOES NOT PROVE, and must not be described as proving: that the list INSTALLS anything (the
-  # install is `deploy-harness.sh`), nor that a REFORMATTED list is understood. Measured limits: a list
-  # WRAPPED onto a continuation line, a `#` inside a quoted filename, and an entry written
-  # `orchestrator-harness/park-human.sh` all read RED although the file is listed. That is the safe
-  # direction (over-block, never over-pass) and the failure text names it — an operator who reformats the
-  # list is told to update the regex, never to delete the entry.
+  # WHAT IT PROVES: SOME `for f in …; do` line in install.sh NAMES `park-human.sh` — at any position, first
+  # entry included. That is all a one-line text check can prove, and it is written that way on purpose.
+  # WHAT IT DOES NOT PROVE, and must not be described as proving:
+  #   · that the list INSTALLS anything — `install.sh`'s body only compares (`[ -f "$O/$f" ]`, `diff -q`); the
+  #     install is `deploy-harness.sh` (install.sh says so in its own body). This arm guards the ADVISORY
+  #     drift report; the producer's presence is enforced by `check-single-source.sh` and by the arm above.
+  #   · that the DRIFT LIST specifically names it — a second `for f in …; do` line naming the file satisfies
+  #     this arm even if the drift list dropped it (measured, #4176 review cycle 12). Deleting the name from
+  #     BOTH is what reddens it.
+  #   · that a REFORMATTED list is understood. Measured over-blocks, all RED although the file is listed: a
+  #     list WRAPPED onto a continuation line, a `#` inside a quoted filename, and an entry written
+  #     `orchestrator-harness/park-human.sh`. Those are the safe direction — they red, they never pass — and
+  #     the failure text names them so the operator updates the REGEX instead of deleting the entry.
   # MUTANTS it reddens: deleting the name; renaming it; `old-park-human.sh`; `park-human.sh.bak`; a
   # same-line comment naming it after the entry is gone (measured — `[^#]` is what stops that).
   # MUTANT it must NOT redden: appending an entry after it, `;do` without the space, a trailing space, or an
   # INDENTED statement (all measured GREEN).
-  grep -qE '^[[:space:]]*for f in [^#]*[[:space:]]park-human\.sh( [^#]*)?;[[:space:]]*do[[:space:]]*$' "$INST" && rc=0 \
-    || { rc=1; echo "      install.sh's copy list no longer names park-human.sh — its drift report would stop checking the only 'human' park producer. If the LIST WAS REFORMATTED (wrapped, repeated paths, \`#\` in a name), update this regex; do NOT delete the entry."; }
-  ck "install.sh's copy list still names park-human.sh (its drift report keeps checking the human park producer)" $rc
+  grep -qE '^[[:space:]]*for f in ([^#]*[[:space:]])?park-human\.sh( [^#]*)?;[[:space:]]*do[[:space:]]*$' "$INST" && rc=0 \
+    || { rc=1; echo "      install.sh's drift list no longer names park-human.sh — its drift report would stop checking the only 'human' park producer. If the LIST WAS REFORMATTED (wrapped, a path-prefixed entry, \`#\` in a name), update this regex; do NOT delete the entry."; }
+  ck "install.sh's drift list still names park-human.sh (its drift report keeps checking the human park producer)" $rc
   env -u O bash "$CSS" --require-target --quiet >/dev/null 2>&1; rc=$?
   [ "$rc" -eq 2 ] && rc=0 || { rc=1; echo "      --require-target with nothing to compare exited $rc"; }
   ck "check-single-source: --require-target with nothing to compare is UNKNOWN (rc 2)" $rc
