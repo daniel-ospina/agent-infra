@@ -2409,7 +2409,34 @@ ck "the fork instrument is re-seeded HEALTHY after the fork-refusal rig (else th
 # lane.sh: the third ported caller. Assert it gets as far as the spawn (the prompt is written) and
 # then refuses WITHOUT starting an agent — the whole point, since lane.sh is what opens the PR.
 : > "$PI_LOG"; : > "$RO/logs/lane-9999.log"
-# ⛔ THE LANE'S CWD IS A WORKTREE OF THE TARGET REPO, ON THE BRANCH IT IS TOLD IT IS ON
+# ⛔ THE LAND-BACKLOG MEASUREMENT IS SUPPLIED, NOT LEFT TO THE HOST (agent-infra#4292, measured on CI
+# jobs 143564301529 and 143618302354). These three arms name the LOAD (75), DISK (77) and MEMORY (81)
+# gates — and above all three sits the land-backlog ratio (`AGENT_LAND_BACKLOG`, 74), which reads THIS
+# repo's LIVE open-PR count. This file's own capability-gate note below states the consequence in as
+# many words: "this repo is genuinely over its ceiling". So whenever that read SUCCEEDS the lane is
+# refused 74 before it can reach the gate an arm is named for.
+#
+# That is exactly what CI measured, twice: `(rc=74)` on the load arm and "the refusal does not name the
+# load gate", while the DISK and MEMORY arms — which sit ABOVE the land gate — stayed green. Locally the
+# read ABSTAINS and the arms pass, so the red could only ever appear where the guard matters: a green
+# laptop and a red runner, which is the inverse of a useful test.
+#
+# The fix is the one this repo already uses for the same ordering problem, and NOT a weakened assertion:
+# `capacity-transfer.test.sh`'s `lbgh_install`/`lbgh_clear` pairing supplies the measurement "as a box
+# supplies it" — the gate still runs for real, only its reading is a fixture — and `--key-gate-off`
+# below does the identical thing for the credential gate (#4250, measured on CI). Nothing here relaxes
+# 75/77/81: the gates still decide, and a broken load/disk/memory gate still reds these arms.
+#
+# It is installed HERE and cleared after the memory arm, deliberately: a `gh-rest/gh` present for later
+# sections would answer the arms that assert a MISSING adapter leaves a partial deploy, and those are
+# about a different question.
+# ⛔ A HEALTHY SHAPE, NOT A SILENCED GATE: `--jq length` on an empty listing is 0 open, and an empty
+# closed listing is 0 landings in the last 24 h — under any ceiling in the repo. Every other call
+# answers `[]`, so a `state=open` listing and a `state=closed` rate read both measure zero.
+printf '#!/bin/sh\ncase "$*" in\n  *"pr list"*) printf "0\\n" ;;\n  *) printf "[]\\n" ;;\nesac\nexit 0\n' > "$RO/gh-rest-gh.tmp"
+mkdir -p "$RO/gh-rest" && mv "$RO/gh-rest-gh.tmp" "$RO/gh-rest/gh" && chmod +x "$RO/gh-rest/gh"
+{ [ -x "$RO/gh-rest/gh" ]; }; rc=$?
+ck "the land-backlog adapter is INSTALLED before the load arm (else the arm is refused 74 by a gate it does not name)" $rc
 # (agent-infra#2724/#2694): lane.sh now refuses a wrong-repo worktree (72) and a worktree checked out
 # on a different named branch. These arms test the LOAD/DISK gate, so the fixture satisfies both.
 # ⛔ FROM THE WORKTREE THAT IS CHECKED OUT ON `work` (#2762 review, 6th cycle, P1). `$RREPO`'s HEAD is
@@ -2464,6 +2491,11 @@ ck "lane.sh NAMES the MEMORY gate on a memory refusal" $rc
 capgate="$(cut -f3 "$RO/state/capacity-refused-9999" 2>/dev/null)"
 [ "$capgate" = "mem" ]; rc=$?
 ck "the capacity record carries gate=mem, not load/disk (read by chain-merge.sh: '${capgate:-<none>}')" $rc
+# …and the supplied land-backlog measurement is REMOVED here, so no later section measures a `gh-rest`
+# this paragraph installed (the `lbgh_clear` half of `capacity-transfer.test.sh`'s pairing).
+rm -f "$RO/gh-rest/gh"; rmdir "$RO/gh-rest" 2>/dev/null || true
+{ [ ! -e "$RO/gh-rest/gh" ]; }; rc=$?
+ck "the land-backlog adapter is CLEARED after the memory arm, so it cannot answer a later section" $rc
 
 # ── THE CAPABILITY GATE (agent-infra#2935) — the wiring, not the probe ───────────────────────
 # The probe's own arms live in `cell-lane-preflight.test.sh` (stub `pi`: answer+return, answer+never
