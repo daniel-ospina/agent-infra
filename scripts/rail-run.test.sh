@@ -438,8 +438,9 @@ SHIM
   # `status` and from the duplicate guard. A publish that failed is never a run that never started.
   # ⛔ HONEST ABOUT WHAT THESE TWO ROWS GRADE: with the claim fixed only ONE launcher ever publishes, so
   # they do not discriminate the pre-fix defect (they pass on `origin/main`'s script too — measured). They
-  # are REGRESSION GUARDS for a future edit that publishes twice or leaves `latest` dangling; the arm
-  # that grades the FAILED-publish path is PUBLISH, further down.
+  # are REGRESSION GUARDS for a future edit that publishes twice or leaves `latest` dangling; the arms
+  # that grade the FAILED-publish path and the shared-temp COLLISION are PUBLISH and PUBLISH-RACE,
+  # further down. ⛔ Do not "strengthen" this row: one launcher past the claim cannot grade a race.
   LOST=0
   for f in s1 s2; do
     if grep -qE 'cannot stat|publish FAILED' "$T/$f.out" 2>/dev/null; then LOST=1; fi
@@ -602,6 +603,75 @@ else ok "PUBLISH: the failed launch released its claim (the EXIT trap ran)"; fi
 OUT="$(FAKE_RAIL_SLEEP=1 call start 159)"; RC="${OUT%%|*}"
 assert_rc 0 "$RC" "PUBLISH: and the next start is not blocked"
 PIDS+=("$(cat "$RAIL_RUN_DIR/fake-repo/pr-159/"*/pid 2>/dev/null | tr '\n' ' ' | awk '{print $1}')")
+
+# ── PUBLISH-RACE: TWO writers publishing into ONE state dir must BOTH rename successfully ──────────
+# ⛔ THIS IS THE ARM THAT GRADES THE UNIQUE-TEMP CHANGE, AND IT EXISTS BECAUSE THE ONE ABOVE CANNOT.
+# `publish_latest` used the FIXED `$dir/.latest.tmp`; two launchers past the claim collided on it and
+# the loser's `mv` found nothing (`mv: cannot stat …/.latest.tmp`) so its publish SILENTLY did not
+# happen — hiding that run from `status` and from the duplicate guard (CI shard (6) 2026-12-01, job
+# 142350296260). CONCURRENT/STARVED cannot see that: with the claim fixed only ONE launcher ever gets
+# past it, so there is only ever one publisher and a SHARED temp path has nothing to collide with.
+# Measured: reverting `$$` out of the temp name leaves CONCURRENT/STARVED green (307 passed), which is
+# the no-op-gate class. So the collision is graded here, DIRECTLY: two real writer PROCESSES, one dir.
+#
+# ⛔ THE RACE IS ORDERED BY A BARRIER, NOT BY TIMING. "Start two in the background" is worthless — the
+# collision window is microseconds wide, so it passes on a fast box and proves nothing, and it would
+# flake on a slow one. The injected `mv` instead HOLDS writer 1 at the rename until writer 2's rename has
+# COMPLETED (a file handshake, bounded so it can never hang), which makes the pre-fix outcome certain in
+# BOTH arrival orders: if 2 finishes first, 1 then renames a temp 2 already consumed; if 1 arrives first
+# it waits for exactly that. Nothing here is a sleep-based guess, and the script under test is unmodified
+# — the only injection is on PATH, exactly as the SILENTMV/SWAP arms above do it.
+# ⛔ AND EACH WRITER IS A SEPARATE PROCESS ON PURPOSE: bash keeps `$$` CONSTANT across subshells, so two
+# `( … )` writers of this suite would share `$$` and the fix's `$$`-suffixed temp would collide with
+# itself — the arm would fail on the CORRECT code. A new `bash` process per writer is also what the real
+# script has (two launchers, two pids).
+PUB_FN="$T/publish-latest.fn"
+sed -n '/^publish_latest() {/,/^}/p' "$RR" > "$PUB_FN"
+cat > "$T/publish-writer.sh" <<'SH'
+#!/usr/bin/env bash
+set -uo pipefail
+. "$1"
+publish_latest "$2" "$3"
+SH
+mkdir -p "$T/bin-pubrace"
+cat > "$T/bin-pubrace/mv" <<SHIM
+#!/usr/bin/env bash
+# Only the `latest` rename is instrumented; every other move is passed straight through.
+case "\$*" in *"/latest")
+  case "\${PW:-}" in
+    1) : > "\$PUB_BARRIER/w1-arrived"
+       i=0
+       while [ ! -e "\$PUB_BARRIER/w2-moved" ] && [ "\$i" -lt 400 ]; do sleep 0.01; i=\$((i+1)); done ;;
+    2) "$REAL_MV" "\$@"; rc=\$?; : > "\$PUB_BARRIER/w2-moved"; exit \$rc ;;
+  esac ;;
+esac
+exec "$REAL_MV" "\$@"
+SHIM
+chmod +x "$T/bin-pubrace/mv" "$T/publish-writer.sh"
+PR_LOST=0; PR_ITERS=0; PR_LATEST=""
+for it in 1 2 3; do
+  PR_DIR="$T/pubrace-$it"; PR_BAR="$T/pubrace-bar-$it"
+  rm -rf "$PR_DIR" "$PR_BAR"; mkdir -p "$PR_DIR" "$PR_BAR"
+  ( PATH="$T/bin-pubrace:$PATH" PW=1 PUB_BARRIER="$PR_BAR" "$BASH_BIN" "$T/publish-writer.sh" "$PUB_FN" "$PR_DIR" "rid-a" ; echo $? > "$PR_DIR/w1.rc" ) &
+  P1=$!
+  ( PATH="$T/bin-pubrace:$PATH" PW=2 PUB_BARRIER="$PR_BAR" "$BASH_BIN" "$T/publish-writer.sh" "$PUB_FN" "$PR_DIR" "rid-b" ; echo $? > "$PR_DIR/w2.rc" ) &
+  P2=$!
+  wait "$P1" "$P2" 2>/dev/null || true
+  PR_ITERS=$((PR_ITERS + 1))
+  R1="$(cat "$PR_DIR/w1.rc" 2>/dev/null || echo x)"; R2="$(cat "$PR_DIR/w2.rc" 2>/dev/null || echo x)"
+  if [ "$R1" != 0 ] || [ "$R2" != 0 ]; then PR_LOST=1; PR_LAST="it=$it w1.rc=$R1 w2.rc=$R2"; fi
+  PR_LATEST="$(cat "$PR_DIR/latest" 2>/dev/null || true)"
+done
+if [ "$PR_ITERS" = 3 ] && [ "$PR_LOST" = 0 ]; then
+  ok 'PUBLISH-RACE: two writers on ONE state dir BOTH publish (no writer lost its rename)'
+else bad "PUBLISH-RACE: a writer LOST its \`latest\` rename against a concurrent writer (${PR_LAST:-no verdict}) — the temp path is not unique to its writer"
+fi
+case "$PR_LATEST" in rid-a|rid-b) ok "PUBLISH-RACE: and \`latest\` survived naming a published run ($PR_LATEST)" ;;
+  *) bad "PUBLISH-RACE: \`latest\` names no published run (got '$PR_LATEST')" ;; esac
+# …and the unique temp leaves NO residue: a shared one could only have been left behind by the loser.
+if [ -z "$(ls -A "$T/pubrace-3" 2>/dev/null | grep -E '^\.latest\.tmp' || true)" ]; then
+  ok 'PUBLISH-RACE: the temp is cleaned up — no `.latest.tmp*` is left in the state dir'
+else bad 'PUBLISH-RACE: a `.latest.tmp*` file was left behind in the state dir'; fi
 
 # ── TR-RELEASE: the EXIT trap's own pid read is a BUILTIN, so a failing fork cannot leak the claim ──
 # ⛔ `release_claim` decided whether the claim was its own by reading `$CLAIM/pid` through
