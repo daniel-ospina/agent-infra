@@ -29,9 +29,11 @@ the PR*. So a row this driver could not READ (`BLOCKED(unreadable)` — a `gh` f
 cannot parse) refuses the WHOLE batch (exit 3, nothing dispatched). A row it read and found
 unlandable (`NEEDS-REVIEW`, `BLOCKED(checks-in-flight)`, …) is a *verified answer*: it is named in
 the plan with its reason and left out of the dispatch — that is a decision about that PR, not an
-unverifiable one about the group. A head map supplied by the caller (`--expect-head`) that no
-longer matches the live head refuses the batch too: the group was planned against revisions that no
-longer exist, and the rail would be asked to land code nobody planned for.
+unverifiable one about the group. A head that no longer matches the live head refuses the batch too:
+the group was planned against revisions that no longer exist, and the rail would be asked to land
+code nobody planned for. Those heads come from BOTH sources — the `head` column of `--prs-file`
+(what `auto-rail.sh` supplies) and `--expect-head`, which is merged over it and wins on a clash — so
+the file's own plan is re-checked against the live heads, not just a pin the caller thought to pass.
 
 EXIT CODES
 ----------
@@ -52,12 +54,16 @@ USAGE
   --land-dir    the tree carrying atomic-land.sh (default: the checkout/farm this script lives in)
   --out-dir     where the per-PR rail verdict files are written when the input carries no path
   --rail-max S  per-PR wall bound. A rail still running at the bound has its recorded rail pid
-                TERM'd, and rail-run records `killed` (its own state — this driver invents nothing).
+                TERM'd — but ONLY after that pid's argv is fenced (`rail-run.sh` + `__exec`); a pid
+                that cannot be proven to still be that rail is NOT signalled, and rail-run records
+                `killed` when it is (its own state — this driver invents nothing).
   --dry-run     print the plan and dispatch nothing.
 
 The input is PR numbers on the command line, or a `--prs-file` whose FIRST column is a PR number
 (# comments and blank lines skipped, so `gh pr list` output and a hand-typed list both work).
-`auto-rail.sh` supplies the richer form, `pr<TAB>head<TAB>out-file`, which is also accepted.
+`auto-rail.sh` supplies the richer form, `pr<TAB>head<TAB>out-file`, which is also accepted — and
+its SECOND column is LOAD-BEARING: it is folded into the expect map (with `--expect-head` merged
+over it), so a file whose planned head is no longer the live head refuses the whole batch.
 """
 
 from __future__ import annotations
@@ -251,6 +257,55 @@ def kill_ledger(out_dir, repo, pr, head):
     return os.path.join(out_dir or ".", f"batch-bound-kills-{slug}-{pr}-{head[:12]}")
 
 
+def rail_pid_identity(pid):
+    """Is `pid` STILL the rail this driver recorded? -> (fenced: bool, argv: str).
+
+    `rail_pid` is read out of rail-run's own row and the signal may be sent up to `--rail-max`
+    later, so the NUMBER alone proves nothing: pids are reused, and signalling a stranger is
+    unrecoverable. The identity is the ARGV `scripts/rail-run.sh` spawns for its recorder —
+    `bash <rail-run.sh> __exec <run-dir> <pr> …` (`rail-run.sh`:697-703) — so both tokens must be
+    present in the live argv.
+
+    ⛔ THIS ABSTAINS, IT DOES NOT GUESS — the same direction `scripts/lib/pid-identity.sh` (#1178)
+    takes for the fleet's other kill path: a failed `ps`, empty output, or an argv that does not
+    match is UNCERTAINTY, never evidence of death and never licence to signal.
+    """
+    try:
+        r = run(["ps", "-p", str(pid), "-o", "args="])
+    except OSError:
+        return (False, "")
+    if r.returncode != 0:
+        return (False, "")
+    argv = (r.stdout or "").strip()
+    if not argv:
+        return (False, "")
+    if "rail-run.sh" not in argv or "__exec" not in argv:
+        return (False, argv)
+    return (True, argv)
+
+
+def record_kill(out_dir, led_path, head, pid, argv):
+    """Append one kill to the head-keyed ledger. NEVER raises.
+
+    ⛔ THE LEDGER IS AN OPTIMISATION, THE LANDINGS ARE THE JOB. `write_out` has always swallowed
+    `OSError`; this append did not, so a `PermissionError` on `--out-dir` (or on the CWD-relative
+    default) killed the driver BETWEEN rows — the remaining LAND rows were never dispatched, no
+    BATCH-SUMMARY was printed, and the `--max-kills` cap could never arm. A loud line instead.
+    """
+    try:
+        os.makedirs(out_dir or ".", exist_ok=True)
+        with open(led_path, "a", encoding="utf-8") as fh:
+            fh.write(f"{head}\t{pid}\t{argv}\n")
+        return True
+    except OSError as exc:
+        print(
+            f"BATCH-LEDGER-FAILED path={led_path}: {exc} — the kill was made but NOT counted, so "
+            f"--max-kills cannot arm at this head; the group continues",
+            file=sys.stderr,
+        )
+        return False
+
+
 def kill_count(path):
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -321,20 +376,37 @@ def drive(land, args, repo, land_dir, rail_bg, out_dir):
             if pm:
                 pid = pm.group(1)
             if pid:
-                print(f"BATCH-BOUND pr={pr} head={head[:12]} elapsed>= {args.rail_max}s rail_pid={pid} -> TERM", flush=True)
-                try:
-                    import signal
+                # ⛔ THE NUMBER IS NOT THE IDENTITY (#1178's rule, the same one `pid-identity.sh`
+                # enforces for the other kill path). On ANY doubt nothing is signalled, no verdict is
+                # invented for the row, and — crucially — NOTHING IS WRITTEN TO THE KILL LEDGER: a head
+                # that never wedged must not be skipped on the next pass by a cap it never earned.
+                fenced, pargv = rail_pid_identity(pid)
+                if not fenced:
+                    print(
+                        f"BATCH-BOUND pr={pr} head={head[:12]} elapsed>= {args.rail_max}s rail_pid={pid} "
+                        f"NOT-KILLED pid={pid} reason=no-identity-fence — this pid does not provably name a "
+                        f"rail-run.sh __exec process (argv=[{pargv[:120] or 'unreadable'}]); the rail's own "
+                        "state stands, no verdict is invented, and NO kill was recorded",
+                        flush=True,
+                    )
+                    state = "pending"
+                else:
+                    print(
+                        f"BATCH-BOUND pr={pr} head={head[:12]} elapsed>= {args.rail_max}s rail_pid={pid} "
+                        f"fenced=[{pargv[:120]}] -> TERM",
+                        flush=True,
+                    )
+                    try:
+                        import signal
 
-                    os.kill(int(pid), signal.SIGTERM)
-                except OSError as exc:
-                    print(f"BATCH-BOUND pr={pr} could not TERM rail_pid={pid}: {exc}", flush=True)
-                os.makedirs(out_dir or ".", exist_ok=True)
-                with open(led, "a", encoding="utf-8") as fh:
-                    fh.write(f"{head}\t{pid}\n")
-                wait = run(["bash", rail_bg, "wait", pr, "120"], env=env)
-                out = wait.stdout + wait.stderr
-                m = re.search(r"^RECOMMEND: \d+ (\S+)", out, re.M)
-                state = m.group(1).lower() if m else "killed"
+                        os.kill(int(pid), signal.SIGTERM)
+                    except OSError as exc:
+                        print(f"BATCH-BOUND pr={pr} could not TERM rail_pid={pid}: {exc}", flush=True)
+                    record_kill(out_dir, led, head, pid, pargv)
+                    wait = run(["bash", rail_bg, "wait", pr, "120"], env=env)
+                    out = wait.stdout + wait.stderr
+                    m = re.search(r"^RECOMMEND: \d+ (\S+)", out, re.M)
+                    state = m.group(1).lower() if m else "killed"
             else:
                 print(
                     f"BATCH-BOUND pr={pr} head={head[:12]} could not read rail_pid from rail-run's row — "
@@ -418,7 +490,13 @@ def main(argv=None):
 
     try:
         targets = read_input(args.prs_file, args.prs)
-        expect = parse_expect(args.expect_head)
+        # ⛔ THE FILE'S OWN HEAD COLUMN IS THE PLAN'S HEAD MAP. It used to be parsed and dropped, so
+        # NOTHING compared the group's planned revisions to the live ones in production (auto-rail
+        # never passes `--expect-head`) — while the docstring and README both promised the guard. The
+        # file heads are the base; an explicit `--expect-head` is merged OVER them and wins on a clash
+        # (the caller's pin is the more specific statement of what it planned against).
+        expect = {pr: h.lower() for pr, h, _o in targets if h}
+        expect.update(parse_expect(args.expect_head))
     except OSError as exc:
         return die(f"cannot read --prs-file {args.prs_file}: {exc}")
     except ValueError as exc:

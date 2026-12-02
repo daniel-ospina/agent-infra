@@ -197,15 +197,32 @@ case "${BATCH_RAIL_MAX_S}" in ''|*[!0-9]*)
   echo "$(date -u +%FT%TZ) REFUSED: BATCH_RAIL_MAX_S='${BATCH_RAIL_MAX_S}' is not a positive integer — a non-number makes the bound's comparison ERROR, which reads as FALSE, i.e. no bound at all" >> "$LOG"; exit 3;; esac
 knob_fits BATCH_RAIL_MAX_S "$BATCH_RAIL_MAX_S"
 [ "$BATCH_RAIL_MAX_S" -gt 0 ] || { echo "$(date -u +%FT%TZ) REFUSED: BATCH_RAIL_MAX_S='${BATCH_RAIL_MAX_S}' is not a POSITIVE integer — 0 leaves a batched rail unbounded, which is the #4001 defect the bound removes" >> "$LOG"; exit 3; }
-# How long a batch claim may read as alive when its pid cannot be checked. A batch holds the green
-# population for the duration of its group (N sequential rails), so the claim must outlive one rail but
-# never strand the queue: a dead driver's claim must expire WITHOUT an operator. 6 h is far beyond any
-# group this loop will build (MAX rails × RAIL_MAX_S is the real ceiling) and is a knob.
-BATCH_CLAIM_MAX_S=${BATCH_CLAIM_MAX_S:-21600}
-case "${BATCH_CLAIM_MAX_S}" in ''|*[!0-9]*)
-  echo "$(date -u +%FT%TZ) REFUSED: BATCH_CLAIM_MAX_S='${BATCH_CLAIM_MAX_S}' is not a positive integer — a non-number makes the staleness comparison ERROR, which reads as FALSE, i.e. a claim that never expires and a green queue that never moves" >> "$LOG"; exit 3;; esac
-knob_fits BATCH_CLAIM_MAX_S "$BATCH_CLAIM_MAX_S"
-[ "$BATCH_CLAIM_MAX_S" -gt 0 ] || { echo "$(date -u +%FT%TZ) REFUSED: BATCH_CLAIM_MAX_S='${BATCH_CLAIM_MAX_S}' is not a POSITIVE integer — 0 expires a claim the instant it is written, i.e. a second batch over the same PRs while the first is landing them" >> "$LOG"; exit 3; }
+# How long a batch LOCK may read as alive when its pid cannot be IDENTIFIED. A batch holds the green
+# population for the duration of its group (N sequential rails), so the lock must outlive its whole group
+# but never strand the queue: a lost driver's lock must expire WITHOUT an operator.
+# ⛔ THE DEFAULT IS DERIVED FROM THE REAL CEILING, NOT PICKED AS A ROUND NUMBER. A group is at most `MAX`
+# rails, each bounded by `BATCH_RAIL_MAX_S`, so `MAX × BATCH_RAIL_MAX_S` (8 × 3600 = 28800s) is the LONGEST
+# a HEALTHY driver can legitimately hold its lock; +1800s of slack covers process start, `LAUNCH_VERIFY_S`
+# and `RAIL_BOUND_POLL_S` overshoot. The previous shipped default was 21600s — SMALLER than that ceiling —
+# and the comment beside it ("6 h is far beyond any group") was arithmetically false: the lock of a live
+# group in its last rails expired mid-round, which is the duplicate-group direction, not the safe one.
+# ⛔ DECLARED HERE, AFTER `MAX`, `RAIL_MAX_S` AND `BATCH_RAIL_MAX_S`: a derived default read before its
+# base expands an unset name under `set -u` and kills the actuator at startup — the crash already recorded
+# in the batch-knobs comment above. No knob below may be moved above the knob it derives from.
+BATCH_LOCK_CEILING_S=$(( MAX * BATCH_RAIL_MAX_S + 1800 ))
+BATCH_LOCK_MAX_S=${BATCH_LOCK_MAX_S:-$BATCH_LOCK_CEILING_S}
+case "${BATCH_LOCK_MAX_S}" in ''|*[!0-9]*)
+  echo "$(date -u +%FT%TZ) REFUSED: BATCH_LOCK_MAX_S='${BATCH_LOCK_MAX_S}' is not a positive integer — a non-number makes the staleness comparison ERROR, which reads as FALSE, i.e. a lock that never expires and a green queue that never moves" >> "$LOG"; exit 3;; esac
+knob_fits BATCH_LOCK_MAX_S "$BATCH_LOCK_MAX_S"
+[ "$BATCH_LOCK_MAX_S" -gt 0 ] || { echo "$(date -u +%FT%TZ) REFUSED: BATCH_LOCK_MAX_S='${BATCH_LOCK_MAX_S}' is not a POSITIVE integer — 0 expires a lock the instant it is written, i.e. a second batch over the same PRs while the first is landing them" >> "$LOG"; exit 3; }
+# ⛔ A LOCK BOUND BELOW THE CEILING EXPIRES A LIVE GROUP, so it is RAISED to the derived ceiling and said
+# out loud (once, at startup) rather than obeyed or refused: an operator's too-small number is a mistake
+# about this loop's arithmetic, not a policy, and the safe direction is the one that does not plan a second
+# group over PRs the first is still landing.
+if [ "$BATCH_LOCK_MAX_S" -lt "$BATCH_LOCK_CEILING_S" ]; then
+  echo "$(date -u +%FT%TZ) BATCH-LOCK-BOUND-RAISED: BATCH_LOCK_MAX_S='${BATCH_LOCK_MAX_S}' is BELOW this loop's real ceiling (MAX=${MAX} x BATCH_RAIL_MAX_S=${BATCH_RAIL_MAX_S} + 1800s slack = ${BATCH_LOCK_CEILING_S}s) — a lock that expires before its own group can finish reads as a dead driver and plans a SECOND group over the same PRs; using ${BATCH_LOCK_CEILING_S}s" >> "$LOG"
+  BATCH_LOCK_MAX_S=$BATCH_LOCK_CEILING_S
+fi
 # How often the bound samples the process table. `lane-bound.sh` derives 1s from `--idle 0`, and 1s of
 # `ps -Ao pid=,ppid=,time=` per live rail is real load on the box that IS the fleet (`docs/ops/load-policy.md`);
 # 30s bounds the overshoot to half a minute on a one-hour ceiling, and the ceiling is exact to the poll.
@@ -393,25 +410,45 @@ if [ "$BATCH_LAND" = 1 ]; then
     [ -n "$BATCH_REPO_DIR" ] || BATCH_DRIVER=""
   fi
 fi
-# ── THE BATCH'S OWN CLAIM: ONE GROUP PER REPO AT A TIME ───────────────────────────────────────────
+# ── THE BATCH'S OWN LOCK: ONE GROUP PER REPO AT A TIME ────────────────────────────────────────────
 # A group holds the green population for the duration of N sequential rails, so a second pass MUST NOT
 # plan a second group over the same PRs — the in-flight window between two rails of one group is exactly
-# where `rail_already_running` cannot see anything yet. The claim is (pid, epoch, group file) per repo;
-# `kill -0` is the liveness test and the AGE is the backstop, because a recycled pid must not pin the
-# queue for ever (the #8175 stale-claim class, whose only exit used to be a human).
-batch_claim_file() { printf '%s/batch-%s.claim' "$RAIL_DIR" "$(printf '%s' "$1" | tr '/' '-')"; }
-batch_claim_live() {  # $1 = repo; rc 0 = a live batch owns this repo's green population
-  local f pid at now
-  f=$(batch_claim_file "$1")
+# where `rail_already_running` cannot see anything yet. The lock is (driver pid, epoch) per repo, in
+# `$RAIL_DIR/batch-<slug>.lock`.
+# ⛔ THIS IS NOT A REF-CLAIM: it is never written to `refs/claims/`, so no `claims.sh` / `claim_lanes.py`
+# reader (`tools/fleet/claim_lanes.py`) can see it — "claim" in this fleet names a DIFFERENT artifact,
+# `refs/claims/<pr>-<sha12>`, so this file's artifact is spelled LOCK and stays unmistakable.
+# ⛔ LIVENESS FIRST, IDENTITY-FENCED, AGE AS BACKSTOP. The precedence is load-bearing, in this order:
+#   (1) an unreadable or non-numeric (pid, epoch) is NOT live — absence is not a verdict, and noise is
+#       not one either;
+#   (2) a LIVE pid whose argv names `batch-land.py` is LIVE **regardless of age**: a group is up to
+#       MAX × BATCH_RAIL_MAX_S (28800s) long, and the old test compared the AGE FIRST, so a healthy
+#       driver past the bound read DEAD and the next pass planned a second group over the PRs it was
+#       landing. A duplicate group is the dangerous direction;
+#   (3) a pid that is GONE, or ALIVE BUT NOT OUR DRIVER (a recycled pid — `kill -0` cannot tell those
+#       two apart), while the epoch is younger than the bound, is LIVE: abstain rather than run a second
+#       group on a guess;
+#   (4) otherwise (age >= bound) the lock is DEAD, so a lost driver's lock expires by itself — the #8175
+#       stale-claim class, whose only exit used to be a human.
+batch_lock_file() { printf '%s/batch-%s.lock' "$RAIL_DIR" "$(printf '%s' "$1" | tr '/' '-')"; }
+batch_lock_live() {  # $1 = repo; rc 0 = a live batch driver owns this repo's green population
+  local f pid at now age
+  f=$(batch_lock_file "$1")
   [ -s "$f" ] || return 1
   read -r pid at < "$f" || return 1
   # ⛔ TWO FIELDS, BOTH NUMERIC — and the test is on the CONCATENATION, because a `case` alternation
-  # with a bare `*` arm (`…|*`) matches EVERYTHING and reads a live claim as dead (a stall) while looking
-  # like a guard. An unreadable claim is not a live one, so it must fall through, not match.
+  # with a bare `*` arm (`…|*`) matches EVERYTHING and reads a live lock as dead (a stall) while looking
+  # like a guard. An unreadable lock is not a live one, so it must fall through, not match.
   case "${pid:-}${at:-}" in ''|*[!0-9]*) return 1 ;; esac
-  now=$(date +%s)
-  [ $(( now - at )) -lt "$BATCH_CLAIM_MAX_S" ] || return 1
-  kill -0 "$pid" 2>/dev/null
+  now=$(date +%s); age=$(( now - at ))
+  # (2) THE IDENTITY TEST BEFORE THE AGE TEST.
+  if kill -0 "$pid" 2>/dev/null; then
+    case "$(ps -p "$pid" -o args= 2>/dev/null)" in
+      *batch-land.py*) return 0 ;;   # (2) OUR driver: LIVE however long its group has been running
+    esac
+  fi
+  # (3)/(4) gone or recycled: the epoch is the only backstop left, and it ABSTAINS to LIVE.
+  [ "$age" -lt "$BATCH_LOCK_MAX_S" ]
 }
 
 RAIL_HUB=$(dirname "$(dirname "$RAIL_SCRIPT")")
@@ -869,12 +906,16 @@ rail_says_skip() {  # $1 = rc from rail_already_running  (rc 0 = skip this candi
 # ⛔ THE TRIED ROWS ARE WRITTEN BEFORE THE LAUNCH AND ROLLED BACK IF IT DID NOT START, which is the same
 # discipline `launch_rail` applies to its own row: `nohup … &` returns 0 whether or not anything ran, so
 # a claim of a batch that never started would suppress these PRs for a cooldown.
-# ⛔ THE CLAIM IS WRITTEN ONLY ON PROOF OF A LIVE CHILD, for the same reason, and it is what stops the
+# ⛔ THE LOCK IS WRITTEN ONLY ON PROOF OF A LIVE CHILD, for the same reason, and it is what stops the
 # NEXT pass (180 s later) from planning a second group over the same PRs in the window between two rails
 # of this one, where `rail_already_running` can see nothing yet.
+# ⛔ `--out-dir "$RAIL_DIR"` IS NOT COSMETIC: the driver writes its kill ledger
+# (`batch-bound-kills-<slug>-<pr>-<head>`) and any out file under `--out-dir`, defaulting to `.` — the
+# actuator's CWD, which under launchd/systemd is NOT guaranteed writable, so the ledger that stops a
+# deterministic wedge being retried for ever would land somewhere nobody reads (or not land at all).
 dispatch_batch() {  # $1 = repo, $2 = group file, $3 = group log; rc 0 = started
-  local repo=$1 group=$2 glog=$3 pid claim rows="" _pr _head _out _row
-  claim=$(batch_claim_file "$repo")
+  local repo=$1 group=$2 glog=$3 pid lock rows="" _pr _head _out _row
+  lock=$(batch_lock_file "$repo")
   while IFS=$'\t' read -r _pr _head _out; do
     [ -n "${_pr:-}" ] || continue
     _row=$(printf '%s\t%s\t%s' "$_pr" "$_head" "$(date +%s)")
@@ -883,11 +924,11 @@ dispatch_batch() {  # $1 = repo, $2 = group file, $3 = group log; rc 0 = started
   done < "$group"
   : > "$glog" 2>/dev/null || true
   nohup python3 "$BATCH_DRIVER" --repo "$repo" --repo-dir "$BATCH_REPO_DIR" --prs-file "$group" \
-    --rail-max "$BATCH_RAIL_MAX_S" >> "$glog" 2>&1 < /dev/null &
+    --rail-max "$BATCH_RAIL_MAX_S" --out-dir "$RAIL_DIR" >> "$glog" 2>&1 < /dev/null &
   pid=$!
   interruptible_sleep "$LAUNCH_VERIFY_S"
   if kill -0 "$pid" 2>/dev/null || [ -s "$glog" ]; then
-    printf '%s %s\n' "$pid" "$(date +%s)" > "$claim" 2>/dev/null || true
+    printf '%s %s\n' "$pid" "$(date +%s)" > "$lock" 2>/dev/null || true
     log_line "$repo BATCH-DISPATCH n=$(wc -l < "$group" | tr -d ' ') prs=$(cut -f1 "$group" | tr '\n' ' ') driver=$BATCH_DRIVER rail_max=${BATCH_RAIL_MAX_S}s log=$glog pid=$pid"
     return 0
   fi
@@ -897,7 +938,7 @@ dispatch_batch() {  # $1 = repo, $2 = group file, $3 = group log; rc 0 = started
   done <<EOF_ROWS
 $rows
 EOF_ROWS
-  rm -f "$claim" 2>/dev/null || true
+  rm -f "$lock" 2>/dev/null || true
   return 1
 }
 # A one-shot membership test over the group file, so the per-candidate loop can say WHY it is leaving a
@@ -1983,9 +2024,9 @@ PY
     _batch_group=""
     _batch_inflight=0
     if [ "$BATCH_LAND" = 1 ] && [ -n "$BATCH_DRIVER" ]; then
-      if batch_claim_live "$repo"; then
+      if batch_lock_live "$repo"; then
         _batch_inflight=1
-        log_line "$repo BATCH-IN-FLIGHT — a group still owns this repo's green population (claim $(batch_claim_file "$repo")); green candidates are deferred to it rather than re-planned, because a second group over the same PRs is the duplicate-merge shape `rail_already_running` cannot see between two rails of the first"
+        log_line "$repo BATCH-IN-FLIGHT — a group still owns this repo's green population (lock $(batch_lock_file "$repo")); green candidates are deferred to it rather than re-planned, because a second group over the same PRs is the duplicate-merge shape `rail_already_running` cannot see between two rails of the first"
       elif candidate_deferred "$repo" $REPOS; then
         read -r _bown _btotal _bunk <<< "$(rails_for_repo "$repo" $REPOS)"
         log_line "$repo BATCH-SKIPPED ($_bown rails on this repo + $_bunk unattributed, $_btotal live, max=$MAX max_total=$MAX_TOTAL) — no group is built while this repo has no slot; each candidate below keeps its own deferral, which is the stricter of the two"
@@ -1994,11 +2035,32 @@ PY
         if gh pr list --repo "$repo" --state open --limit 100 --json number,headRefOid \
              --jq '.[] | "\(.number)\t\(.headRefOid)"' > "$_heads_file" 2>> "$LOG" && [ -s "$_heads_file" ]; then
           _batch_n=0
-          _batch_group="$RAIL_DIR/batch-group-$$.tsv"
+          # ⛔ THE GROUP FILE IS UNIQUE PER DISPATCH AND IS NEVER HANDED OUT UNDER A NAME THE ACTUATOR WILL
+          # REUSE: it goes to a DETACHED driver that may not open it for seconds, so a per-actuator name
+          # (`batch-group-$$.tsv`, constant for this process's whole life) raced the driver — a slow start
+          # opened a file the pass had already `rm`'d (rc 2, `BATCH-REFUSED`) or, worse, the NEXT pass's
+          # plan. pid + epoch + $RANDOM makes the name a property of THIS dispatch.
+          _batch_group="$RAIL_DIR/batch-group-$$-$(date +%s)-$RANDOM.tsv"
+          # ⛔ THE SWEEP BELOW IS DISK HYGIENE, NOT CORRECTNESS: 6 h is longer than any group can live
+          # (`MAX × BATCH_RAIL_MAX_S` + slack), and the only thing it bounds is how many handed-out group
+          # files accumulate under $RAIL_DIR (one per pass). Never `rm` a file a driver may still open.
+          find "$RAIL_DIR" -maxdepth 1 -name 'batch-group-*.tsv' -mmin +360 -delete 2>/dev/null || true
           : > "$_batch_group"
           while IFS=$'\t' read -r _kind pr _att; do
             [ "${_kind:-}" = green ] || continue
             [ "$_batch_n" -lt "$MAX" ] || break
+            # ⛔ THE GROUP TAKES ONLY ROWS THE DRIVER CAN DISPATCH (#4176 review round 12, measured).
+            # `batch-land.py` dispatches a lane only when `bulk.plan` answers AT or CARRY, which needs a
+            # CLEAN attestation AT THE HEAD — `_att = at-head`. The per-candidate loop below defers every
+            # `in_batch_group` candidate BEFORE its attestation arm, and that arm is where a
+            # `needs-review` / `stale` / `absent` PR BUYS ITS REVIEW. A row admitted here on `green`
+            # alone was therefore neither landed (the driver prints `BATCH-ROW … action=REVIEW` and moves
+            # on) nor reviewed, every pass, while the log said it had been deferred to the batch group.
+            # EVERY OTHER ROW MUST FALL THROUGH to the arm that owns it.
+            if [ "${_att:-}" != at-head ]; then
+              log_line "$repo #$pr not batched — its attestation is '${_att:-none}', not at-head, and the driver only dispatches a row it can plan AT/CARRY; this row goes to the arm that owns it (the review arm buys the review a non-at-head head needs)"
+              continue
+            fi
             if denied "$repo" "$pr"; then
               log_line "$repo #$pr not batched — DENIED (duplicate-pair member or contradictory PR pending a decision)"
               continue
@@ -2025,9 +2087,13 @@ PY
           if [ "$_batch_n" -gt 0 ]; then
             _glog="$RAIL_DIR/batch-$(printf '%s' "$repo" | tr '/' '-')-$(date +%s).log"
             if ! dispatch_batch "$repo" "$_batch_group" "$_glog"; then
-              rm -f "$_batch_group"; _batch_group=""
+              # The variable is cleared so this pass's rows fall through to the per-PR path; the FILE is
+              # left on disk (disk hygiene, not correctness — the 6 h sweep at the creation site reaps it).
+              _batch_group=""
             fi
           else
+            # A group with no rows was handed to NOBODY, so deleting it is safe and keeps the directory
+            # clean; a file a driver may hold is never deleted.
             rm -f "$_batch_group"; _batch_group=""
             log_line "$repo BATCH-NONE — no green candidate passed the guards this pass, so there is nothing to group"
           fi
@@ -2320,9 +2386,10 @@ PY
       launch_rail "$repo" "$pr" "$head" "$_out" || continue
     done < "$_cand"
     rm -f "$_cand"
-    # The group file is per-PASS state: the dispatch that consumed it has its own copy of the list in
-    # the driver's argv, and a stale group file must never suppress a PR on the next pass.
-    [ -n "${_batch_group:-}" ] && rm -f "$_batch_group"
+    # ⛔ THE GROUP FILE IS NOT DELETED HERE. It was handed to a DETACHED driver ~3 s ago and that driver
+    # may not have opened it yet; deleting it re-creates exactly the race the unique name removes (rc 2,
+    # `BATCH-REFUSED`). Only the VARIABLE is per-pass state — a stale name must never suppress a PR on the
+    # next pass — and the file itself is reaped by the age sweep at its creation site.
   done
   # ⛔ NOT `sleep "$INTERVAL"` — see `interruptible_sleep`: a foreground sleep defers TERM for up to the
   # whole interval, which is what made launchd SIGKILL this actuator (status -9) instead of stopping it.

@@ -27,6 +27,15 @@
 # the recorder itself re-reads the live head, proves the reviewed artifact unchanged and applies its
 # own target-head-red veto before writing. This is the carry arm — not a new attestation path.
 #
+# ⛔ THE RECORDER'S ANSWER IS NOT THE EVIDENCE — THE STORE IS. On rc=0 this script re-reads the record
+# file and requires `head_sha` to BE the pushed head and the verdict to still be clean-family before it
+# says a review is not owed. `merge-one.sh`'s `_cc_rerecord` pairs the same recorder call with
+# `review_clean_at_head` for exactly this reason, and says it in terms: "the authorisation is finally
+# re-checked against the STORE (`review_clean_at_head`), not against the verb's answer". A verb that
+# reports success and leaves the record at another head means NOTHING is covered at this head, and
+# `CARRY-REBOUND` over it would be a false claim of coverage — the false-PASS direction this whole
+# script exists to avoid.
+#
 # ⛔ THE PUSH'S EXIT CODE IS THE ONLY FAILURE. A record question that cannot be answered (no recorder,
 # no record, an unreadable answer) is REPORTED and the command still exits 0 — the push happened, and
 # failing the fixer's turn over an attestation repair it cannot perform would lose the work. The rail
@@ -135,7 +144,8 @@ esac
 # documented name, never a second definition of it.
 recfile="$HOME/.pi/agent/reviews/${REPO%/*}-${REPO#*/}-$PR.json"
 [ -f "$recfile" ] || recfile="$HOME/.pi/agent/reviews/$PR.json"
-vals="$(python3 - "$recfile" <<'PY' 2>/dev/null
+store_vals() { # <record file> -> "<verdict> <head_sha>" ; non-zero when unreadable/unusable
+  python3 - "$1" <<'PY' 2>/dev/null
 import json, sys
 try:
     rec = json.load(open(sys.argv[1], "r", encoding="utf-8"))
@@ -148,7 +158,8 @@ if not isinstance(v, str) or not isinstance(h, str) or len(h) < 7:
     sys.exit(1)
 print("%s %s" % (v, h))
 PY
-)" || vals=""
+}
+vals="$(store_vals "$recfile")" || vals=""
 verdict="${vals%% *}"; rec_head="${vals##* }"
 case "${verdict:-}" in
   clean|clean-micro|clean-low) ;;
@@ -166,7 +177,21 @@ esac
 "$RECORDER" "$PR" "$rec_head" "$verdict" "$REPO"
 rr=$?
 if [ "$rr" -eq 0 ]; then
-  printf 'FIX-PUSH: CARRY-REBOUND — the reviewed content is unchanged, so the record (%s) now names head %s…; no review is owed for this push\n' "$verdict" "${head:0:12}"
+  # ⛔ THE STORE, NOT THE VERB. `_cc_rerecord` re-checks with `review_clean_at_head` after the same
+  # call; a recorder that exits 0 and leaves the record at another head has covered NOTHING at this
+  # head, and printing CARRY-REBOUND over it is a false claim of coverage (the push succeeded, so the
+  # exit stays 0 — only the CLAIM is corrected).
+  vals2="$(store_vals "$recfile")" || vals2=""
+  verdict2="${vals2%% *}"; head2="${vals2##* }"
+  [ -n "$vals2" ] || { verdict2=""; head2=""; }
+  store_clean=0
+  case "$verdict2" in clean|clean-micro|clean-low) store_clean=1;; esac
+  if [ "$store_clean" -eq 1 ] && [ "$(printf '%s' "$head2" | tr 'A-F' 'a-f')" = "$head" ]; then
+    printf 'FIX-PUSH: CARRY-REBOUND — the reviewed content is unchanged and the STORE now names head %s… with verdict %s; no review is owed for this push\n' "${head:0:12}" "$verdict2"
+  else
+    printf 'FIX-PUSH: CARRY-UNPROVEN — the recorder reported success (rc=0), but re-reading the STORE at %s shows verdict=[%s] head=[%s] against the pushed head %s…. The re-mint did NOT land at this head, so this head is NOT covered: a review IS owed for this push. (Nothing was invented here and the record is whatever the recorder wrote; the rail re-asks at merge time.)\n' \
+      "$recfile" "${verdict2:-unreadable}" "${head2:-none}" "${head:0:12}"
+  fi
 else
   printf 'FIX-PUSH: CARRY-REFUSED rc=%s — the recorder would not re-bind %s to head %s… and said why above; the record is UNCHANGED and the rail re-asks at merge time (a changed diff needs a fresh review, which is what the gate exists to refuse)\n' "$rr" "$verdict" "${head:0:12}"
 fi

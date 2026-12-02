@@ -157,6 +157,15 @@ EXECUTED="orch-loop.sh harness-refresh.sh rail-refusal.sh spawn-gate.sh brief-ga
 # the right runtime behaviour (a version skew must not halt every lane) and exactly why the missing file
 # must be a DIVERGENCE here: "degraded loudly" is still degraded, and this arm is the only place an
 # operator is told BEFORE the first stalled lane that the bound is not installed.
+# …`fix-push.sh` (agent-infra#4176) is presence-required on the WEAKEST form of the test, and it is
+# stated as such rather than dressed up: nothing on the daemon sources or executes it, and it has no
+# `bash "$O/fix-push.sh"` call site anywhere. It is here because `fix-one.sh`'s GENERATED BRIEF tells the
+# fixer to push with `${_FIX_MOD_DIR:-$O}/fix-push.sh` — a PROMPT STRING, which is why it is weak: a
+# string in a brief goes stale silently if the brief ever reverts to a bare `git push`, and no instrument
+# would notice. So the entry is owed a DELETION, not a keep, the moment the brief stops naming it (the
+# `foreign:nonblocking-dispatch.sh` / #1899 disposition one row up the same list); until then, presence +
+# byte comparison is what makes a half-synced `$O` visible BEFORE a lane's push fails 127 against a brief
+# that is already in the fixer's hands.
 
 FORKS=(); O_DIR=""; REQUIRE_TARGET=0; QUIET=0
 while [ $# -gt 0 ]; do

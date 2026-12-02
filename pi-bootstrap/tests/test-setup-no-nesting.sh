@@ -725,11 +725,19 @@ other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-
 # RE-CUT 2026-12-02 (#4176): ONE PIN LINE added (`script:atomic-land.sh`), nothing removed.
 # `scripts/landing/rail-bg.sh` became a FARMED consumer on this change (it joins `fleet_srcs` so a
 # deployed box can resolve the batch machinery at all), and it EXECS `atomic-land.sh` — first at
-# `$LAND_DIR/scripts/atomic-land.sh`, else `$SELF_DIR/../atomic-land.sh` (the FARM's flat
-# `$DEST/scripts/atomic-land.sh`, which is what a farm-only box has). `atomic-land.sh` is delivered by
-# `fleet_srcs` already, so this is an ADDED exec site, not an owed delivery: the derivation now sees it
-# and the pin states it. Order in the literal below is irrelevant to the comparison (both sides are
-# sorted), so the entry is placed alphabetically rather than re-cutting the whole block.
+# `$LAND_DIR/scripts/atomic-land.sh`, else at `${SCRIPT_DIR}/atomic-land.sh`, where `SCRIPT_DIR` is this
+# script's own directory's PARENT (the FARM's flat `$DEST/scripts/atomic-land.sh`, which is what a
+# farm-only box has). `atomic-land.sh` is delivered by `fleet_srcs` already, so this is an ADDED exec
+# site, not an owed delivery: the derivation now sees it and the pin states it.
+# ⛔ THE SPELLING OF THAT RUNG IS PART OF THIS PIN, NOT A STYLE CHOICE (measured while re-cutting it).
+# It was first written `"$SELF_DIR/../atomic-land.sh"`, and `_producer_kind`'s `*..*` arm files a `..`
+# path as a DECLARED RESIDUAL rather than a `script:` producer — so the exec was invisible to the
+# derivation and this pin went RED for a REMOVED producer. It stayed green only while a COMMENT in
+# `rail-bg.sh` happened to spell `atomic-land.sh` as a bare name, which is the #1899 shape exactly: a
+# pin satisfied by prose about an exec site it never saw. The variable form is what makes the pin track
+# the code, so do not inline the `..` back into it. Order in the literal below is irrelevant to the
+# comparison (both sides are sorted), so the entry is placed alphabetically rather than re-cutting the
+# whole block.
 # RE-CUT 2026-11-11 (computed by `--cut` from the CODE, never hand-typed): ONE PIN LINE added
 # (`script:brief-gate.sh`), nothing removed. `worker-supply.sh` — farmed by `fleet_srcs` — now walks the
 # dispatcher's own four-rung ladder (#3958), and its FLAT rung `$HOME/.pi/agent/scripts/brief-gate.sh` is

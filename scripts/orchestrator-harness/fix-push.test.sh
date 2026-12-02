@@ -9,7 +9,8 @@
 # WHAT IS ASSERTED, and it is all behaviour on a REAL repo with a REAL remote (a bare clone in $T, so
 # nothing here touches GitHub):
 #   A  a carry answer re-mints the RECORD'S OWN verdict at the RECORD'S reviewed head (never the live
-#      head, never an invented verdict) and says so;
+#      head, never an invented verdict) and says so — but ONLY after the STORE is re-read and found to
+#      name the pushed head with a clean-family verdict;
 #   B  `fresh` (the reviewed content really changed) re-mints NOTHING and tells the fixer a fresh review
 #      is owed — the direction that must never become a silent pass;
 #   C  `head` (the record already covers it) re-mints nothing;
@@ -18,7 +19,9 @@
 #   F  a non-clean-family record is never re-minted;
 #   G  no recorder at all: the push stands, the carry step says so, and the exit code is 0 (a record
 #      question must not fail the fixer's turn);
-#   H  the fixer brief points at this command and no longer offers a raw push.
+#   H  the fixer brief points at this command and no longer offers a raw push;
+#   I  the recorder reports SUCCESS but the store does not back it (another head, or a non-clean
+#      verdict): CARRY-REBOUND must NOT be printed, and the fixer must be told a review is owed.
 #
 # Exit 0 = every assertion passed.
 set -u
@@ -59,6 +62,16 @@ if [ "${1:-}" = "--check-carry" ]; then
   exit "${CC_RC:-0}"
 fi
 printf '%s\n' "$*" >> "${RECORDER_LOG:?}"
+# ⛔ A SUCCESSFUL RE-MINT WRITES THE STORE — that is what the real recorder does, and it is what makes
+# the SUT's post-push STORE re-read an honest check rather than a restatement of the verb's answer.
+# RR_HEAD keeps the write away from the pushed head on demand: that is arm I's whole point.
+if [ "${RR_RC:-0}" = 0 ] && [ -n "${RR_HEAD:-}" ]; then
+  python3 - "$HOME/.pi/agent/reviews/owner-repo-42.json" "$RR_HEAD" "${RR_VERDICT:-clean}" <<'PY'
+import json, sys
+json.dump({"verdict": sys.argv[3], "head_sha": sys.argv[2], "diff_sha256": "d" * 64},
+          open(sys.argv[1], "w"))
+PY
+fi
 exit "${RR_RC:-0}"
 SH
 chmod +x "$T/record-review.sh"
@@ -76,15 +89,18 @@ run_sut() { # env passthrough; args appended
 }
 push_new_commit() { ( cd "$T/wt" && echo "$1" >> f.txt && "${GITC[@]}" commit -qam "$1" && git push -q origin fix/x ); }
 REVIEWED="$(printf '1%.0s' {1..40})"
+LIVE_HEAD="$(git -C "$T/wt" rev-parse HEAD)"   # the head the SUT pushes, and then requires in the STORE
 
 echo "── A. carry: the record's OWN verdict is re-minted at the RECORD'S reviewed head ──"
 write_record clean "$REVIEWED"
 : > "$RECORDER_LOG"
-out="$(CC_TOKEN=carry run_sut)"; rc=$?
+out="$(RR_HEAD="$LIVE_HEAD" CC_TOKEN=carry run_sut)"; rc=$?
 ck "$rc" 0 "A: a carried record exits 0 (the push succeeded)"
 ck "$(cat "$RECORDER_LOG")" "42 $REVIEWED clean owner/repo" "A: the re-mint names the REVIEWED head and the record's own verdict — not the live head, not an invented one"
-printf '%s\n' "$out" | grep -q 'CARRY-REBOUND' && ok "A: the outcome is stated as CARRY-REBOUND" \
+printf '%s\n' "$out" | grep -q 'CARRY-REBOUND' && ok "A: the outcome is stated as CARRY-REBOUND once the STORE names this head" \
   || bad "A: no CARRY-REBOUND line: $(printf '%s\n' "$out" | tail -2 | tr '\n' ' ')"
+ck "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["head_sha"])' "$HOME/.pi/agent/reviews/owner-repo-42.json")" "$LIVE_HEAD" \
+  "A: the store itself now names the pushed head — the claim the rebound rests on"
 
 echo "── B. fresh content: NO re-mint, and the fixer is told a review is owed ──"
 : > "$RECORDER_LOG"
@@ -165,6 +181,38 @@ grep -qF 'push: `git -C "$WT" push origin $BR`' "$FIXONE" \
 grep -qF 'Do NOT merge. Do NOT amend already-pushed commits' "$FIXONE" \
   && ok "H: the brief's push discipline (worktree, no amend) survived the edit" \
   || bad "H: the brief lost its push discipline"
+
+echo "── I. the recorder's rc=0 is NOT the evidence: an unproven re-mint still owes a review ──"
+# ⛔ MUTANT: the pre-fix `if [ "$rr" -eq 0 ]; then printf 'CARRY-REBOUND …'` — it trusts the VERB.
+# `merge-one.sh`'s `_cc_rerecord` does not: it follows the same recorder call with
+# `review_clean_at_head`, "because the authorisation is finally re-checked against the STORE … not
+# against the verb's answer". Both arms below go red on that mutant.
+
+# I1 — success reported, but the record is left at ANOTHER head: nothing is covered at this head.
+write_record clean "$REVIEWED"
+: > "$RECORDER_LOG"
+out="$(RR_HEAD="$REVIEWED" CC_TOKEN=carry run_sut)"; rc=$?
+ck "$rc" 0 "I: the exit stays 0 — the push succeeded, only the CLAIM is corrected"
+[ -s "$RECORDER_LOG" ] && ok "I: the recorder WAS asked (this arm is about the answer, not a skipped call)" \
+  || bad "I: the recorder was never called, so the arm proves nothing"
+printf '%s\n' "$out" | grep -q 'CARRY-REBOUND' \
+  && bad "I: CARRY-REBOUND was claimed while the STORE still names another head (a false claim of coverage)" \
+  || ok "I: CARRY-REBOUND is NOT claimed — the store does not name the pushed head (mutant: trust rc=0 → reddens here)"
+printf '%s\n' "$out" | grep -qi 'a review IS owed' \
+  && ok "I: the fixer is told a review IS owed for this push" \
+  || bad "I: a re-mint that did not land says nothing about the review now owed: $(printf '%s\n' "$out" | tail -1)"
+printf '%s\n' "$out" | grep -q 'CARRY-UNPROVEN' \
+  && ok "I: the outcome is NAMED as unproven rather than smoothed over" || bad "I: no CARRY-UNPROVEN line"
+
+# I2 — success reported AND the head matches, but the store's verdict is not clean-family: the head is
+# named yet not covered, so the other half of the rule must refuse the rebound too.
+write_record clean "$REVIEWED"
+: > "$RECORDER_LOG"
+out="$(RR_HEAD="$LIVE_HEAD" RR_VERDICT=not-clean CC_TOKEN=carry run_sut)"; rc=$?
+ck "$rc" 0 "I: a non-clean store verdict still exits 0 (the push succeeded)"
+printf '%s\n' "$out" | grep -q 'CARRY-REBOUND' \
+  && bad "I: CARRY-REBOUND was claimed on a non-clean store verdict (a named head is not coverage)" \
+  || ok "I: a head match with a non-clean store verdict does not earn CARRY-REBOUND (mutant: head-only check → reddens)"
 
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ fix-push suite: all $pass assertions passed"

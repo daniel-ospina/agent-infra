@@ -1733,6 +1733,12 @@ for f in orch-pin-exec.sh orch-loop.sh wt-lifecycle.sh launchd-controller.sh har
 # `check-single-source.sh` and `cloud-cell-supervisor.sh check`), and the lane's gh silently goes back to
 # being unauthenticated under a redirected HOME (the runtime `[gh-auth] UNAVAILABLE` line lands in that
 # lane's own log, one lane late).
+# fix-push.sh (#4176) is presence-required for the same reason `fix-one.sh` is, one step further out: the
+# brief `fix-one.sh` GENERATES tells the fixer to push with `${_FIX_MOD_DIR:-$O}/fix-push.sh`, so a $O that
+# is missing it makes the fixer's only sanctioned push command exit 127 — after the fix is written and
+# committed, which is the most expensive place to discover a half-synced tree. The reference is a prompt
+# string, not a call site, so this list and `check-single-source.sh`'s are the only instruments that can see
+# it: if the brief ever stops naming it, the entry is owed a DELETION rather than kept for symmetry.
   # ⛔ A FILE THE PIN DOES NOT CARRY YET CANNOT BE "DRIFTED" FROM IT (#3243 review cycle-2, F2): on a box
   # installing ON the commit that introduces `orch-pin-exec.sh`, every run warned that the stub it had
   # just seeded "differs from the PINNED tree" — noise from a verdict about a file the pin does not have.

@@ -27,7 +27,7 @@ for f in "$DRIVER_SRC" "$RAILBG_SRC" "$REPO_ROOT/pi-bootstrap/setup.sh"; do
 done
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/batch-land-test.XXXXXX")"
-cleanup() { [ -n "${SLEEP_PID:-}" ] && kill -9 "$SLEEP_PID" 2>/dev/null; rm -rf "$T"; }
+cleanup() { for p in "${SLEEP_PID:-}" "${FENCED_PID:-}" "${UNFENCED_PID:-}"; do [ -n "$p" ] && kill -9 "$p" 2>/dev/null; done; rm -rf "$T"; }
 trap cleanup EXIT
 pass=0 fail=0
 ok()  { printf '  ✅ %s\n' "$1"; pass=$((pass+1)); }
@@ -230,11 +230,28 @@ ck "$rc" 1 "E: an unconfirmed landing exits 1"
 printf '%s\n' "$out" | grep -q '^BATCH-RESULT pr=501 .*merged=false' \
   && ok "E: the row prints the recorded merged= value it actually read" || bad "E: the unconfirmed landing was smoothed over"
 
-# ── F. THE BOUND IS ENFORCED: a rail still running at --rail-max is TERM'd, and rail-run says killed
-echo "── F. a rail still running at the bound is TERM'd (the #4001 bound, carried into the batch) ──"
-sleep 300 &
-SLEEP_PID=$!
-python3 - "$T/fixture.json" "$SLEEP_PID" <<'PY'
+# ── F. THE BOUND IS ENFORCED **AND IDENTITY-FENCED**: a rail still running at --rail-max is TERM'd
+# ONLY when the recorded pid's argv still names `rail-run.sh __exec`; an unfenced pid is never signalled
+# and never counted against --max-kills.
+echo "── F. a rail still running at the bound is TERM'd, but only behind an argv identity fence ──"
+# The fence is the ARGV `rail-run.sh:697-703` spawns for its recorder. This fixture IS that shape, and
+# the trap is what makes killing it clean (no orphaned sleeper).
+mkdir -p "$T/fake"
+cat > "$T/fake/rail-run.sh" <<'SH'
+#!/bin/bash
+[ "${1:-}" = "__exec" ] || exit 2
+sleep 300 & child=$!
+trap 'kill "$child" 2>/dev/null; exit 143' TERM
+wait "$child"
+SH
+chmod +x "$T/fake/rail-run.sh"
+
+# F1 — FENCED: argv matches, so TERM is delivered and the kill IS counted.
+bash "$T/fake/rail-run.sh" __exec "$T/rd" 501 &
+FENCED_PID=$!
+sleep 0.3
+mkdir -p "$FARM/out1"
+python3 - "$T/fixture.json" "$FENCED_PID" <<'PY'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
 for r in rows:
@@ -245,14 +262,93 @@ open(sys.argv[1], "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for 
 PY
 rm -f "$FARM/out"/*
 write_group 501
-out="$(run_driver --prs-file "$T/group.tsv" --rail-max 1 --out-dir "$FARM/out")"; rc=$?
+out="$(run_driver --prs-file "$T/group.tsv" --rail-max 1 --out-dir "$FARM/out1" --max-kills 2)"; rc=$?
 sleep 1
-kill -0 "$SLEEP_PID" 2>/dev/null && bad "F: the recorded rail pid was NOT killed at the bound" || ok "F: the recorded rail pid was TERM'd at the bound"
+kill -0 "$FENCED_PID" 2>/dev/null && bad "F: the argv-fenced rail pid was NOT killed at the bound" \
+  || ok "F: the argv-fenced rail pid was TERM'd at the bound (mutant: never signal at all → this reddens)"
 ck "$rc" 1 "F: a bounded rail is not reported as landed"
-printf '%s\n' "$out" | grep -q '^BATCH-BOUND pr=501 .*rail_pid=' && ok "F: the bound is announced with the pid it acted on" \
-  || bad "F: no BATCH-BOUND line"
-ls "$FARM/out" | grep -q '^batch-bound-kills-owner-repo-501-' && ok "F: the kill is recorded in the head-keyed ledger" \
+printf '%s\n' "$out" | grep -q "^BATCH-BOUND pr=501 .*rail_pid=$FENCED_PID fenced=\[" \
+  && ok "F: the bound names the pid AND the matched argv it killed on" \
+  || bad "F: no fenced BATCH-BOUND line: $(printf '%s\n' "$out" | grep -m1 BATCH-BOUND)"
+ls "$FARM/out1" | grep -q '^batch-bound-kills-owner-repo-501-' && ok "F: the kill is recorded in the head-keyed ledger" \
   || bad "F: the kill ledger was not written (the retry loop would be unbounded)"
+grep -q "__exec" "$FARM/out1"/batch-bound-kills-owner-repo-501-* \
+  && ok "F: the ledger line carries the matched argv fragment as its evidence" \
+  || bad "F: the ledger line does not record what was killed"
+
+# F2 — UNFENCED (the P1 this arm exists for): the recorded pid is a LIVE process whose argv does NOT
+# name the rail. Pre-fix this process was TERM'd and the kill was counted against the head, so a
+# reused pid would be killed AND a head that never wedged could be capped. Mutant: `os.kill(int(pid))`
+# with no fence → the victim dies (first assertion) and the ledger is written (second).
+sleep 300 &
+UNFENCED_PID=$!
+mkdir -p "$FARM/out2"
+python3 - "$T/fixture.json" "$UNFENCED_PID" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+for r in rows:
+    if r["pr"] == "501":
+        r["rail"] = {"rc": 10, "recommend": "PENDING", "confirmed": "false",
+                     "row": "running pr=501 run=x repo=owner/repo pid=1 rail_pid=%s rc=none pr_state=OPEN merged=- started=- log_bytes=1 log_age_s=1\n" % sys.argv[2]}
+open(sys.argv[1], "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+rm -f "$FARM/out"/*
+write_group 501
+out="$(run_driver --prs-file "$T/group.tsv" --rail-max 1 --out-dir "$FARM/out2" --max-kills 2)"; rc=$?
+sleep 1
+kill -0 "$UNFENCED_PID" 2>/dev/null \
+  && ok "F: an UNFENCED live pid SURVIVES the bound — the fence refuses to signal a stranger" \
+  || bad "F: the recorded pid was killed without proving it is the rail (no identity fence)"
+[ -z "$(ls "$FARM/out2" 2>/dev/null | grep '^batch-bound-kills-')" ] \
+  && ok "F: no kill ledger was written, so --max-kills is not armed against a head that never wedged" \
+  || bad "F: a kill was recorded for a pid that was never proven to be the rail"
+printf '%s\n' "$out" | grep -q "NOT-KILLED pid=$UNFENCED_PID reason=no-identity-fence" \
+  && ok "F: the abstention is announced as NOT-KILLED … reason=no-identity-fence" \
+  || bad "F: the refused kill is silent: $(printf '%s\n' "$out" | grep -m1 BATCH-BOUND)"
+ck "$rc" 1 "F: an unfenced bound is still not a landing (and no verdict was invented for the row)"
+# reap quietly: a bare `kill -9` on a background job prints a "Killed" job notice into the suite output
+kill -9 "$UNFENCED_PID" 2>/dev/null; wait "$UNFENCED_PID" 2>/dev/null || true
+UNFENCED_PID=""
+
+# F3 — THE LEDGER APPEND IS GUARDED (P2). It used to be a bare `open(..., 'a')` while `write_out`
+# catches `OSError`, so a `PermissionError` on --out-dir killed the driver BETWEEN rows: the remaining
+# LAND rows were never dispatched, no BATCH-SUMMARY was printed, and --max-kills could never arm.
+# MUTANT: the unguarded `with open(led, 'a')` → the driver dies, so the second PR is never waited on
+# and there is no summary/ledger line (all three asserts below redden).
+echo "── F3. an unwritable kill ledger is a LOUD line, never a dead driver mid-group ──"
+bash "$T/fake/rail-run.sh" __exec "$T/rd" 501 &
+FENCED2_PID=$!
+sleep 0.3
+RO="$T/blocked-ledger"
+mkdir -p "$RO"
+# A DIRECTORY at the ledger's exact path: `open(..., 'a')` raises IsADirectoryError (an OSError) while
+# every other write into --out-dir still works — so this isolates the ledger append, which is the one
+# write that used to be unguarded. (A read-only --out-dir would die earlier, in the log-dir makedirs.)
+mkdir -p "$RO/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa"
+python3 - "$T/fixture.json" "$FENCED2_PID" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+for r in rows:
+    if r["pr"] == "501":
+        r["rail"] = {"rc": 10, "recommend": "PENDING", "confirmed": "false",
+                     "row": "running pr=501 run=x repo=owner/repo pid=1 rail_pid=%s rc=none pr_state=OPEN merged=- started=- log_bytes=1 log_age_s=1\n" % sys.argv[2]}
+    elif r["pr"] == "503":
+        r["rail"] = {"rc": 0, "recommend": "LANDED", "confirmed": "true"}
+open(sys.argv[1], "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+: > "$T/railbg.log"
+write_group 501 503
+out="$(run_driver --prs-file "$T/group.tsv" --rail-max 1 --out-dir "$RO" 2>&1)"; rc=$?
+printf '%s\n' "$out" | grep -q 'BATCH-LEDGER-FAILED' \
+  && ok "F3: the unwritable ledger is announced loudly (BATCH-LEDGER-FAILED), not raised" \
+  || bad "F3: the unwritable ledger was silent or fatal: $(printf '%s\n' "$out" | tail -1)"
+grep -q '^RAILBG wait 503' "$T/railbg.log" \
+  && ok "F3: the group CONTINUED — the second LAND row was still dispatched after the ledger failed" \
+  || bad "F3: the second LAND row was never dispatched: $(grep -c '^RAILBG wait' "$T/railbg.log") wait(s)"
+printf '%s\n' "$out" | grep -q '^BATCH-SUMMARY ' \
+  && ok "F3: the run still reached BATCH-SUMMARY (the driver did not die mid-group)" \
+  || bad "F3: no BATCH-SUMMARY — the driver aborted on the ledger write"
+rmdir "$RO/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa" 2>/dev/null || true
 
 # ── G. THE FARM DECLARATION, and the flat-layout rail resolution ──────────────────────────────────
 echo "── G. the deployed set declares the machinery, and rail-bg resolves a FLAT farm ──"
@@ -272,6 +368,37 @@ if [ -n "$ladder" ]; then
     while IFS= read -r c; do [ -f "$c" ] && { ( cd "$(dirname "$c")" && printf "%s/%s" "$(pwd)" "$(basename "$c")" ); break; }; done < <(rail_candidates)' _ "$T/ladder.sh" 2>/dev/null)"
 fi
 ck "$res" "$FARM/scripts/atomic-land.sh" "G: on a flat farm the ladder resolves \$DEST/scripts/atomic-land.sh (the pre-fix default did not)"
+
+# ── H. THE FILE'S OWN HEAD COLUMN IS THE PLAN'S HEAD MAP (the P2 this arm exists for) ──────────
+# `read_input` returns (pr, head, out) and `main()` used to dispatch on `pr` alone, so NOTHING compared
+# the group's planned heads to the live ones in production (auto-rail never passes --expect-head) while
+# the docstring and README both promised the guard. Mutant: `expect = parse_expect(...)` without the
+# file's heads → the mismatch is not seen, the row is dispatched, rc is not 3 and the rail log is not
+# empty, so all four assertions below redden together.
+echo "── H. a group file whose head is not the live head refuses the batch ──"
+: > "$T/railbg.log"
+rm -f "$FARM/out"/*
+rprintf_head="$(printf 'b%.0s' {1..40})"   # the fixture's live head is 'aaaa…'
+: > "$T/group.tsv"
+printf '501\t%s\t%s\n' "$rprintf_head" "$FARM/out/auto-owner-repo-501.out" >> "$T/group.tsv"
+out="$(run_driver --prs-file "$T/group.tsv" 2>&1)"; rc=$?
+ck "$rc" 3 "H: a row whose FILE head is not the live head exits 3 (refused before dispatch)"
+printf '%s\n' "$out" | grep -q 'BATCH-REFUSED pr=501 reason=head-mismatch planned=bbbbbbbbbbbb live=aaaaaaaaaaaa' \
+  && ok "H: the refusal names both heads, so the caller can see which revision moved" \
+  || bad "H: the file-head mismatch is not reported: $(printf '%s\n' "$out" | grep -m1 BATCH-REFUSED)"
+printf '%s\n' "$out" | grep -q 'nothing dispatched' \
+  && ok "H: the group-scoped refusal says nothing was dispatched" \
+  || bad "H: the refusal does not say nothing was dispatched"
+ck "$([[ $(wc -l < "$T/railbg.log" | tr -d ' ') == 0 ]] && echo 0 || echo X)" 0 \
+  "H: the file's planned head IS the head map — the rail was never invoked for it"
+# and the pin still wins over the file when both are given (the caller's statement is the specific one)
+: > "$T/railbg.log"
+out="$(env BATCH_FIXTURE="$T/fixture.json" BATCH_RAILBG_LOG="$T/railbg.log" \
+  python3 "$FARM/scripts/landing/batch-land.py" --repo-dir "$FARM" --prs-file "$T/group.tsv" \
+  --expect-head "501=$(printf 'a%.0s' {1..40})" --dry-run 2>&1)"; rc=$?
+ck "$rc" 0 "H: --expect-head is merged OVER the file's head (a caller pin wins, so the row plans)"
+printf '%s\n' "$out" | grep -q '^BATCH-PLAN .*head-mismatch=0$' \
+  && ok "H: …and the plan reflects the merged map" || bad "H: the merged expect map did not take effect"
 
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ batch-land suite: all $pass assertions passed"; else echo "❌ batch-land suite: $fail failure(s), $pass passed"; fi

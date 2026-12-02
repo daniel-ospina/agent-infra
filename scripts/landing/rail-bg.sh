@@ -40,9 +40,19 @@
 #                  directory, else that directory's parent — which is what a FARM-only box has, where
 #                  there is no git root above `$HOME/.pi/agent/scripts/landing`).
 #   LAND_RAIL      the rail executable. Default: the first existing of
-#                  `$LAND_DIR/scripts/atomic-land.sh`, `$(dirname this)/atomic-land.sh` (the FARM's flat
-#                  layout) and `$LAND_DIR/atomic-land.sh` — so one deployment of this file drives the
-#                  rail from a checkout AND from `~/.pi/agent/scripts/` (agent-infra#4176).
+#                  `$LAND_DIR/scripts/atomic-land.sh`, `${SCRIPT_DIR}/atomic-land.sh` (the FARM's flat
+#                  layout: this file is `$DEST/scripts/landing/`, `SCRIPT_DIR` is that directory's
+#                  PARENT, and the rail it sits beside is `$DEST/scripts/atomic-land.sh` one level up —
+#                  the `..` in `"$SELF_DIR/../atomic-land.sh"` is what that resolves to, and the same
+#                  rung WITHOUT it names a path that exists in NEITHER layout) and
+#                  `$LAND_DIR/atomic-land.sh` — so one deployment of this file drives the rail from a
+#                  checkout AND from `~/.pi/agent/scripts/` (agent-infra#4176).
+#                  ⛔ `SCRIPT_DIR` IS SPELLED AS A NAMED VARIABLE, NOT AS AN INLINE `..`, because the
+#                  producer pin in `pi-bootstrap/tests/test-setup-no-nesting.sh` DERIVES the set of
+#                  scripts a farmed consumer EXECS from the declared F1 form (`"${SCRIPT_DIR}/<n>"`) —
+#                  an inline `"$SELF_DIR/../<n>"` is not one of its forms, so the exec would be
+#                  invisible to the pin and `atomic-land.sh` would read as a producer nothing produces
+#                  (it did: the pin only stayed green from a COMMENT that happened to spell the name).
 #   LAND_REPO      [HOST/]owner/name — the identity passed to rail-run with `--repo`, which also keys
 #                  its run state. Default: `gh repo view` in LAND_DIR. A failed resolve is an
 #                  environment error, never a guess.
@@ -72,6 +82,10 @@
 set -uo pipefail
 
 SELF_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# The farm is FLAT: this file lives at `$DEST/scripts/landing/`, so the rail sits in its PARENT
+# directory. Named (not an inline `..`) so the farm's producer derivation can see the exec — see the
+# `LAND_RAIL` note in the header.
+SCRIPT_DIR="$(dirname -- "$SELF_DIR")"
 LAND_DIR="${LAND_DIR:-$(git -C "$SELF_DIR" rev-parse --show-toplevel 2>/dev/null || dirname "$SELF_DIR")}"
 LAND_POLL_MAX="${LAND_POLL_MAX:-1500}"
 LAND_LOG_DIR="${LAND_LOG_DIR:-${TMPDIR:-/tmp}/pi-landing-lane}"
@@ -84,7 +98,7 @@ LAND_LOG_DIR="${LAND_LOG_DIR:-${TMPDIR:-/tmp}/pi-landing-lane}"
 # and still unable to drive anything. Each candidate is tried in order and the FIRST EXISTING one wins;
 # `LAND_RAIL` still overrides all of them, and `cmd_start` names every candidate when none exists.
 rail_candidates() {
-  printf '%s\n' "$LAND_DIR/scripts/atomic-land.sh" "$SELF_DIR/../atomic-land.sh" "$LAND_DIR/atomic-land.sh"
+  printf '%s\n' "$LAND_DIR/scripts/atomic-land.sh" "${SCRIPT_DIR}/atomic-land.sh" "$LAND_DIR/atomic-land.sh"
 }
 RAIL="${LAND_RAIL:-}"
 if [ -z "$RAIL" ]; then

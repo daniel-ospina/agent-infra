@@ -200,7 +200,7 @@ LAND_DIR=... LAND_REPO=daniel-ospina/tortoise scripts/landing/rail-bg.sh wait 68
 | Env | Default | What |
 |---|---|---|
 | `LAND_DIR` | git top level of this script's directory | the checkout the rail runs in; the rail is `$LAND_DIR/scripts/atomic-land.sh` — an **agent-infra** checkout, never the PR's repo (`tortoise` has no `scripts/atomic-land.sh`) |
-| `LAND_RAIL` | `$LAND_DIR/scripts/atomic-land.sh` | the rail executable, handed to rail-run as `RAIL_RUN_RAIL` |
+| `LAND_RAIL` | the first existing of `$LAND_DIR/scripts/atomic-land.sh`, `${SCRIPT_DIR}/atomic-land.sh`, `$LAND_DIR/atomic-land.sh` | the rail executable, handed to rail-run as `RAIL_RUN_RAIL` (§"It is farmed" below explains why it is a ladder and why `SCRIPT_DIR` — this file's parent directory — carries the farm) |
 | `LAND_REPO` | `gh repo view` **in `LAND_DIR`** | the `[HOST/]owner/name` identity passed to rail-run as `--repo` — it also keys rail-run's run state. It is the **only** way to name it: `start` refuses a `--repo` argument, because `wait`/`poll` take none and two spellings would let them poll a different run than the one `start` created. A failed resolve is an environment error, never a guess |
 | `LAND_LOG_DIR` | `$TMPDIR/pi-landing-lane` | where this CLI remembers **which** run it started — `rail-<hex(identity)>-<pr>.run`, keyed by identity **and** PR because rail-run's own store is (a PR-only key let two repos' PR 42 share one binding on a box with the shared default dir). Rail state and logs live in rail-run's `RAIL_RUN_DIR`, not here |
 | `LAND_POLL_MAX` | `1500` | default `max_s` for `wait`/`poll`; must be numeric, and a non-numeric value is refused (a bound that can never fire is not a bound) |
@@ -306,17 +306,20 @@ landing, and the record carry-forward keeps it from costing a review.
 
 ⛔ **It is a throughput change, never a gate change.** Every rail inside is `atomic-land.sh`, which
 re-reads the lane terminal, the base comparison, the evaluated tree and the evidence exactly as it does
-when a human runs it. The driver never mints, edits or invents a verdict, never calls the recorder, and
-the per-PR verdict file it writes (`auto-<slug>-<pr>.out`, the same name `auto-rail.sh` reads for its
-cooldown) is a transcription of `rail-run.sh`'s own row.
+when a human runs it. The driver never mints, edits or invents a verdict and never calls the recorder.
+The per-PR verdict file it writes is a transcription of `rail-run.sh`'s own row: `auto-rail.sh` supplies
+its path in the input (`auto-<owner>-<repo>-<pr>.out`, the name `auto-rail.sh`'s cooldown reads), and a
+row that carries no path gets `<out-dir>/batch-land-<owner>-<repo>-<pr>.out` instead.
 
 ### Fail closed, group-scoped
 
 * a row it could **not read** (`BLOCKED(unreadable)` — a `gh` failure, an unparseable record) → **the
   whole batch refuses** (exit 3, nothing dispatched). An unreadable row is not a PR to skip; landing the
   rest would merge a group the caller never verified.
-* a head that moved under the plan (`--expect-head`, or the `head` column of `--prs-file`) → the whole
-  batch refuses too.
+* a head that moved under the plan → the whole batch refuses too. The head map is the `head` column of
+  `--prs-file` (what `auto-rail.sh` supplies — a row with no head keeps the per-PR path instead of
+  joining a group) with `--expect-head` merged over it, so the group's own plan is re-checked and not
+  merely a pin the caller remembered to pass.
 * a row it read and found unlandable (`NEEDS-REVIEW`, `BLOCKED(checks-in-flight)`, …) is a **verified
   answer**: named in the plan with its reason and left out of the dispatch. That PR's next move is a
   review (or a fix), which `auto-rail.sh`'s own arms own.
@@ -336,19 +339,25 @@ Exit `0` = every planned PR landed · `1` = the batch ran and at least one did n
 environment (no rail, no normalizer) · `3` = **refused before dispatch** (an unverifiable row, or a head
 mismatch).
 
-`--rail-max` bounds each PR's rail, and the driver ENFORCES it: at the bound it TERMs the `rail_pid`
-from `rail-run.sh`'s own row, so the verdict is `killed` — rail-run's state, not one invented here —
-and the kill is recorded in a head-keyed ledger so a wedge that reproduces at one revision is skipped
-at the same cap rather than re-driven for ever.
+`--rail-max` bounds each PR's rail, and the driver ENFORCES it: at the bound it fences the `rail_pid`
+from `rail-run.sh`'s own row on its **argv** (it must still name `rail-run.sh __exec`) and only then
+TERMs it, so the verdict is `killed` — rail-run's state, not one invented here — and the kill is
+recorded in a head-keyed ledger so a wedge that reproduces at one revision is skipped at the same cap
+rather than re-driven for ever. A pid that cannot be provably identified is **not** signalled: the
+report says `NOT-KILLED pid=<pid> reason=no-identity-fence`, the row keeps the rail's own state, and
+nothing is written to the ledger (a head that never wedged must not be capped). A ledger that cannot
+be appended to is a loud `BATCH-LEDGER-FAILED` line, never a dead driver.
 
 ### It is farmed, and it resolves on a deployed box
 
 `pi-bootstrap/setup.sh`'s `fleet_srcs` delivers `batch-land.py`, `bulk.py`, `landability.py`,
 `rail-bg.sh` and `rail-run.sh`, so `~/.pi/agent/scripts/landing/batch-land.py` exists on a box with no
 checkout. `rail-bg.sh` resolves its rail by a LADDER (`$LAND_DIR/scripts/atomic-land.sh`, then
-`$(dirname $SELF)/atomic-land.sh` — the farm's flat layout) because the farm is FLAT and there is no git
-root above it; before #4176 its default fell back to the caller's `pwd`. Both are proven by
-`batch-land.test.sh` §G, which builds that exact flat sandbox.
+`${SCRIPT_DIR}/atomic-land.sh` where `SCRIPT_DIR` is this script's directory's PARENT — the farm's flat
+layout: this file is `$DEST/scripts/landing/`, so the rail beside it is `$DEST/scripts/atomic-land.sh`
+one directory UP) because the farm is FLAT and there is no git root above it; before #4176 its default
+fell back to the caller's `pwd`. Both are proven by `batch-land.test.sh` §G, which builds that exact flat
+sandbox.
 
 ---
 
