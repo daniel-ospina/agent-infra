@@ -689,8 +689,8 @@ check_farm_arrays() { # <repo-root> <label>
 # green over a population that shrank — which is exactly the #1899 defect.
 # Format: `kind:name`, kind ∈ script | lib | state | foreign | other.
 LANE_PRODUCERS_CANONICAL="
-script:admin-merge.sh script:ai_pr_status.py script:ask-owner.py script:beta-progress.py
-script:bg-rescue-wip.sh script:brief-gate.sh script:cadence-nudge.sh script:cloud-cell-doctor.sh
+script:admin-merge.sh script:ai_pr_status.py script:ask-owner.py script:atomic-land.sh
+script:beta-progress.py script:bg-rescue-wip.sh script:brief-gate.sh script:cadence-nudge.sh script:cloud-cell-doctor.sh
 script:cloud-cell-supervisor.sh script:cmux_dispatch.py script:conflict-rebase-timer.sh
 script:conflict-rebase.py script:disk-reaper-run.sh script:disk-reaper.sh script:fleet-cost-report.sh
 script:fleet-schedule.py script:goal-state.py script:harness-apply-pass.sh script:heartbeat-loop.sh
@@ -722,6 +722,14 @@ other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-
 # `foreign:` residual with an owner (#4067), the same disposition `orch-loop.sh:#2413` took — and the
 # entry records a FACT; it does not close #4067's divergence, so it is owed a DELETION by the change that
 # lands a delivery for the path `pr-doctor.py` names, so the record cannot outlive its reason (#1899).
+# RE-CUT 2026-12-02 (#4176): ONE PIN LINE added (`script:atomic-land.sh`), nothing removed.
+# `scripts/landing/rail-bg.sh` became a FARMED consumer on this change (it joins `fleet_srcs` so a
+# deployed box can resolve the batch machinery at all), and it EXECS `atomic-land.sh` — first at
+# `$LAND_DIR/scripts/atomic-land.sh`, else `$SELF_DIR/../atomic-land.sh` (the FARM's flat
+# `$DEST/scripts/atomic-land.sh`, which is what a farm-only box has). `atomic-land.sh` is delivered by
+# `fleet_srcs` already, so this is an ADDED exec site, not an owed delivery: the derivation now sees it
+# and the pin states it. Order in the literal below is irrelevant to the comparison (both sides are
+# sorted), so the entry is placed alphabetically rather than re-cutting the whole block.
 # RE-CUT 2026-11-11 (computed by `--cut` from the CODE, never hand-typed): ONE PIN LINE added
 # (`script:brief-gate.sh`), nothing removed. `worker-supply.sh` — farmed by `fleet_srcs` — now walks the
 # dispatcher's own four-rung ladder (#3958), and its FLAT rung `$HOME/.pi/agent/scripts/brief-gate.sh` is

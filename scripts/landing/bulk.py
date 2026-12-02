@@ -72,6 +72,41 @@ def dedupe(seq):
     return out
 
 
+def plan(targets, repo_dir, repo, normalizer, jobs=8):
+    """One landability row per PR, in input order — the ONE batch read.
+
+    Extracted from `main()` so the group driver (`batch-land.py`) consumes the same
+    implementation rather than re-deriving it. A second copy of "which PRs can the rail take"
+    would be a second verdict rule for one question, which AGENTS.md forbids; the group driver
+    also must not learn this answer from parsing this module's human-readable table, because a
+    table's shape is presentation and its parser would silently drift from the verdicts.
+    `repo_dir`/`repo`/`normalizer` are already resolved by the caller (both callers do the same
+    resolve, and a failure there is an environment error, not a row).
+    """
+
+    def one(pr):
+        try:
+            return landability.check(pr, repo, repo_dir, normalizer)
+        except landability.Failure as exc:
+            return {"pr": pr, "verdict": "BLOCKED(unreadable)", "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 — the batch boundary must not abort on one row
+            # ⛔ ONE UNREADABLE ROW MUST NOT ABORT THE REPORT (P2, fresh review). `check()` was
+            # hardened against four field-shape hazards (non-object record, non-string sha,
+            # non-string digest, unnamed run), but every one of them arrives as a NON-`Failure`
+            # exception, and `ThreadPoolExecutor.map` re-raises on first iteration — so a single
+            # bad row produced a traceback and exit 1 with ZERO rows printed, using the exit code
+            # this module reserves for "a report was printed and a row needs attention". The
+            # aggregate handler at the batch boundary is the one that must be unconditional.
+            return {
+                "pr": pr,
+                "verdict": "BLOCKED(unreadable)",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+
+    with cf.ThreadPoolExecutor(max_workers=jobs) as ex:
+        return list(ex.map(one, targets))
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="bulk.py",
@@ -122,27 +157,7 @@ def main(argv=None):
         print(f"bulk: {exc}", file=sys.stderr)
         return 2
 
-    def one(pr):
-        try:
-            return landability.check(pr, repo, repo_dir, normalizer)
-        except landability.Failure as exc:
-            return {"pr": pr, "verdict": "BLOCKED(unreadable)", "error": str(exc)}
-        except Exception as exc:  # noqa: BLE001 — the batch boundary must not abort on one row
-            # ⛔ ONE UNREADABLE ROW MUST NOT ABORT THE REPORT (P2, fresh review). `check()` was
-            # hardened against four field-shape hazards (non-object record, non-string sha,
-            # non-string digest, unnamed run), but every one of them arrives as a NON-`Failure`
-            # exception, and `ThreadPoolExecutor.map` re-raises on first iteration — so a single
-            # bad row produced a traceback and exit 1 with ZERO rows printed, using the exit code
-            # this module reserves for "a report was printed and a row needs attention". The
-            # aggregate handler at the batch boundary is the one that must be unconditional.
-            return {
-                "pr": pr,
-                "verdict": "BLOCKED(unreadable)",
-                "error": f"{type(exc).__name__}: {exc}",
-            }
-
-    with cf.ThreadPoolExecutor(max_workers=jobs) as ex:
-        rows = list(ex.map(one, targets))
+    rows = plan(targets, repo_dir, repo, normalizer, jobs)
 
     hdr = f"{'pr':>8}  {'verdict':<26} {'binding':<26} {'head':<12} {'mergeState':<11} pending  failed  untested"
     print(f"repo={repo}  prs={len(rows)}")
