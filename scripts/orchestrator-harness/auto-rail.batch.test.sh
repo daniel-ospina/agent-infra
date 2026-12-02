@@ -113,6 +113,32 @@ grep -qF 'action=REFUSED reason=<verdict>' "$SUT" \
   && ok "A·2: …and it cites the form that DOES exist — BATCH-ROW pr=… action=REFUSED reason=<verdict> (e.g. reason=NEEDS-REVIEW)" \
   || bad "A·2: the rationale does not cite the REFUSED row shape the driver actually prints (found: ${SUT_ACTIONS:-none})"
 
+# ── A·3. THE GUARD IS BEFORE THE APPEND — NOT MERELY PRESENT SOMEWHERE ────────────────────────────
+# ⛔ PRESENCE IS NOT ORDER. A·2 above extracts the guard's CONDITION and evaluates it, which leaves one
+# mutant fully green: MOVE the guard below the group append. The condition still exists and still
+# classifies every attestation correctly, while a green row with no at-head record is written into
+# `_batch_group` first and the guard then branches off a row that has already been shipped to the
+# driver — the group takes it, the per-candidate loop defers it behind `in_batch_group`, and it is
+# neither landed (the driver answers REFUSED/NEEDS-REVIEW) nor reviewed. Measured on the shipped file:
+# that mutant reddened NOTHING before this arm existed. The four blocking findings a fresh-context
+# review raised on #4292 were all stale on this head; this ordering hole was the one real residue the
+# review's own falsifying observation pointed at, and it is a false PASS (category A), not a nit.
+# WHAT IT PROVES, DECLARED SCOPE: in the SUT the `_att != at-head` guard line is EARLIER than the group
+# append, so no row the guard refuses can reach the file. It does NOT prove the append is inside the
+# group-builder loop — that is pinned by the ONE-writer assertion below, which reddens if a second
+# writer of `_batch_group` appears (the shape this single-order check cannot see).
+GUARD_LN=$(grep -n -F 'if [ "${_att:-}" != at-head ]; then' "$SUT" 2>/dev/null | head -1 | cut -d: -f1)
+APPEND_LNS=$(grep -c -F '>> "$_batch_group"' "$SUT" 2>/dev/null || true)
+APPEND_LN=$(grep -n -F '>> "$_batch_group"' "$SUT" 2>/dev/null | head -1 | cut -d: -f1)
+ck "${APPEND_LNS:-0}" 1 "A·3: the group file has exactly ONE writer in the SUT (a second writer is a bypass this order check cannot see)"
+if [ -z "${GUARD_LN:-}" ] || [ -z "${APPEND_LN:-}" ]; then
+  bad "A·3: cannot locate BOTH the at-head guard and the group append (guard=${GUARD_LN:-none} append=${APPEND_LN:-none}) — the order this arm exists to pin is unmeasurable, so it must not be green"
+elif [ "$GUARD_LN" -lt "$APPEND_LN" ]; then
+  ok "A·3: the at-head guard (line $GUARD_LN) runs BEFORE the group append (line $APPEND_LN) — a row it refuses is never written into the group"
+else
+  bad "A·3: the at-head guard is at line $GUARD_LN, AFTER the group append at line $APPEND_LN — the row is written first and the guard branches off a candidate the driver already owns, so a green 'absent'/'stale' head is neither landed nor reviewed (MUTANT: move the guard below the append)"
+fi
+
 
 echo "── B. the deployed copy RESOLVES, and existence is not capability ──"
 # The FARM is what a deployed box has: `$HOME/.pi/agent/scripts/landing/batch-land.py`, no checkout.
