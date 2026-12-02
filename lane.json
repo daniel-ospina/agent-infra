@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "exit_code": null,
+  "heartbeat_at": 1796239363,
+  "host": "cmux",
+  "issue": 9,
+  "kind": "lane",
+  "lane_id": "cmux.klane-9-1796239363-p1318472-ed20b610",
+  "lease_until": 1796239968,
+  "pid": 1318472,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796239363,
+  "state": "RUNNING",
+  "tag": "9",
+  "worktree": "/tmp/tmp.3DCY7xmBWK/lbwt"
+}
