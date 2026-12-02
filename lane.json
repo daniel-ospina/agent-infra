@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-14986-1796243883-p2532728-ec267aba",
+  "_sha": "5cb99c432ccbfbfaabc5029fd840c64fbb9c9da0",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-14986.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/3713-one-capture-producer"
+    },
+    {
+      "kind": "sha",
+      "value": "92abfa2295bc8088d5a755e8839f3a289d259f80"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-14986"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "duration_s": 1701,
+  "ended_at": 1796245584,
+  "exit_code": 0,
+  "heartbeat_at": 1796245584,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-14986-1796243883-p2532728-ec267aba",
+  "lease_until": 1796253384,
+  "pid": 2532728,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796243883,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-14986",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-14986"
+}
