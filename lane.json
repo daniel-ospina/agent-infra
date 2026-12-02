@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-14978-1796209884-p3284325-29022301",
+  "_sha": "3a39f689416ea2b107e2930a45aa758ce7c059cf",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-14978.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14924-nand-seam"
+    },
+    {
+      "kind": "sha",
+      "value": "360109264da28f3273402ab4ba90dfdddc727e11"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-14978"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 19664,
+  "ended_at": 1796229548,
+  "exit_code": 0,
+  "heartbeat_at": 1796229548,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-14978-1796209884-p3284325-29022301",
+  "lease_until": 1796266148,
+  "pid": 3284325,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796209884,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-14978",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-14978"
+}
