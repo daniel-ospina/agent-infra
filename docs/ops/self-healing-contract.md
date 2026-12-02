@@ -1070,11 +1070,14 @@ unreadable reading refuses rather than guessing).
 The plan is computed here, but a refusal can be raised by the delegated verb this pass calls — and report
 mode calls none of them. Measured on pi-cell-4, after the first repair: an UNDECLARED `/tmp` checkout
 printed `converge=would-salvage` (rc 0) while `--apply` refused `why=tmp-repo-refused`. The guard is
-therefore **asked, not mirrored** — `hub-worktree.sh precheck <repo>` returns `precheck=ok` or
+therefore **asked, not mirrored** — `hub-worktree.sh precheck --repo <path>` returns `precheck=ok` or
 `precheck=refused why=<name>` from the same top-level guards that run before mode dispatch, and the pass
 consults it in the plan stage. A second copy of the predicate at the caller would be free to drift from
-the one that actually refuses. A precheck that cannot answer is `why=precheck-unreadable`: an unknown
-verdict must never read as "the delegated path will accept this".
+the one that actually refuses. `--repo` is **required** there, and that is safety rather than style: a
+copy of `hub-worktree.sh` from before `precheck` existed parses `precheck <dir>` as CREATE mode and builds
+a worktree, so asking it a question would MUTATE the hub — with `--repo` it sees a non-directory, exits 2
+and creates nothing. A precheck that cannot answer is `why=precheck-unreadable`, whatever its exit code:
+an unknown verdict must never read as "the delegated path will accept this".
 
 ⛔ **A `/tmp` CHECKOUT IS JUDGED BY WHAT IT IS, NOT WHERE IT LIVES.** A cell's lane base legitimately
 lives under `/tmp` — `cloud-cell-bringup.sh:2810`, and `docs/ops/disk-consumers.md` measures

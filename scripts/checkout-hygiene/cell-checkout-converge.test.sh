@@ -570,6 +570,28 @@ assert_eq "$(git -C "$TDREPO" rev-parse HEAD)" "$TBEFORE" "T3 …and REPORT mode
 assert_eq "$(git -C "$TDREPO" branch --list 'precheck' | wc -l | tr -d ' ')" "0" "T4 …and created NO branch (the stale pair would have)"
 assert_eq "$(git -C "$TDREPO" worktree list | wc -l | tr -d ' ')" "1" "T5 …and NO worktree (the mutation a report must never make)"
 
+# ── T2. the OTHER half: NO VERDICT LINE and rc 0 ────────────────────────────────────────────────
+# ⛔ ARM T ALONE DOES NOT PIN THIS. Its stub exits 2, so T only ever exercises "no verdict line **and**
+# rc != 0" — which the old rc-keyed arm refused too, and reverting the `*)` arm to `if [ "$pc_rc" -ne 0 ]`
+# left the whole suite green (measured by review). This stub is the surviving shape: a copy of a FUTURE
+# hub-worktree.sh whose output format changed — it answers, cheerfully, with something nobody parses, and
+# exits 0. That must refuse: an unknown verdict is not "the delegated path will accept this".
+UIDIR="$REAL/tunknown"; mkdir -p "$UIDIR"
+cp "$PASS_SH" "$UIDIR/cell-checkout-converge.sh"
+cp "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$UIDIR/cell-checkout-converge-attach.sh"
+cat >"$UIDIR/hub-worktree.sh" <<'STUBEOF'
+#!/usr/bin/env bash
+# A future copy: a new verdict format, exit 0. Nothing here is a line the caller knows.
+echo "hub-worktree: precheck: {verdict: probably-fine}"
+exit 0
+STUBEOF
+chmod +x "$UIDIR/hub-worktree.sh"
+UBEFORE="$(git -C "$TDREPO" rev-parse HEAD)"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$UIDIR/cell-checkout-converge.sh" --repo "$TDREPO" 2>&1)"; RC=$?
+assert_contains "$OUT" "why=precheck-unreadable" "T2-1 an UNRECOGNISED precheck answer with rc 0 is a REFUSAL"
+assert_eq "$RC" "3" "T2-2 …exit 3"
+assert_eq "$(git -C "$TDREPO" rev-parse HEAD)" "$UBEFORE" "T2-3 …and nothing moved"
+
 printf '\n──────────────────────────────────────────────────────────────────────────\n'
 printf 'cell-checkout-converge: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

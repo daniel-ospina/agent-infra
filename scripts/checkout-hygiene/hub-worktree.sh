@@ -134,6 +134,15 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" # hub-worktree.sh's own dir (the internal sub-script lives here)
 
+# ⛔ THE "NO BRANCH" SENTINEL MUST NOT BE A LEGAL BRANCH NAME. It used to be the bare word `detached`,
+# which git happily accepts as a branch name (`git checkout -b detached`) — so a hub standing on such a
+# branch was indistinguishable from a detached HEAD, was ADMITTED past the stranded-branch refusal, had
+# its dirty set captured and reverted, and was reported "STILL DETACHED". Measured by review (no work was
+# lost — the capture landed on the origin — but the refusal whose whole purpose is "this work belongs on a
+# branch that exists, push that branch" did not fire). A branch name can never contain a space, so this
+# sentinel cannot collide with one.
+DETACHED_SENTINEL="(detached HEAD)"
+
 MODE=create
 DISCARD_CONTENTLESS=0
 if [ "${1:-}" = "salvage" ]; then
@@ -488,7 +497,7 @@ salvage() {
     echo "hub-worktree: could not read the branch at $MAIN_REPO — refusing (a branch this cannot name is never assumed detached)" >&2
     exit 1
   fi
-  [ -n "$hub_branch" ] || hub_branch=detached
+  [ -n "$hub_branch" ] || hub_branch="$DETACHED_SENTINEL"
   # #1919 — resolved ONCE, before anything is captured. A FAILED listing is not
   # an empty one: without the registered set the capture pass below cannot tell a
   # live worktree from scratch dirt, so it would copy the worktree as a gitlink
@@ -514,7 +523,7 @@ salvage() {
     echo "hub-worktree: salvage: the hub is CLEAN on '$hub_branch' — nothing to salvage" >&2
     exit 1
   fi
-  if [[ "$hub_branch" != "main" && "$hub_branch" != "master" && "$hub_branch" != "detached" ]]; then
+  if [[ "$hub_branch" != "main" && "$hub_branch" != "master" && "$hub_branch" != "$DETACHED_SENTINEL" ]]; then
     echo "hub-worktree: salvage: hub is on '$hub_branch' (not main/master)." >&2
     echo "   The WIP-preservation path for a stranded branch is: git push origin $hub_branch" >&2
     echo "   then recover the branch state; salvage targets the DIRTY-ON-MAIN hub." >&2
@@ -813,7 +822,7 @@ salvage() {
   fi
 
   echo ""
-  if [[ "$hub_branch" == "detached" ]]; then
+  if [[ "$hub_branch" == "$DETACHED_SENTINEL" ]]; then
     echo "✅ Salvage complete: dirty set captured on $BRANCH (pushed) and the hub is back to HEAD+CLEAN"
     echo "   at $(git -C "$MAIN_REPO" rev-parse --short HEAD 2>/dev/null || echo '?') — STILL DETACHED." >&2
     echo "   Re-attaching to a base branch is a SEPARATE move (a detached HEAD has no branch to advance):" >&2
@@ -861,7 +870,7 @@ refresh() {
     echo "hub-worktree: refresh: could not read the branch at $MAIN_REPO — refusing." >&2
     exit 1
   fi
-  [ -n "$hub_branch" ] || hub_branch=detached
+  [ -n "$hub_branch" ] || hub_branch="$DETACHED_SENTINEL"
   if [[ "$hub_branch" != "main" && "$hub_branch" != "master" ]]; then
     echo "hub-worktree: refresh: refusing — the hub is on '$hub_branch' (not main/master)." >&2
     echo "   refresh advances a CLEAN hub's own branch to its upstream. An off-main hub" >&2

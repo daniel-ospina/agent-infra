@@ -693,6 +693,34 @@ assert_eq "$rc" 1 "refresh refuses an ignored symlink ancestor with an upstream 
 assert_contains "$out" "IGNORES" "symlink-ancestor refusal names the state"
 [ -L "$REPO/hubd" ] && ok "the ignored symlink ancestor was not replaced" || bad "the ignored symlink ancestor was replaced"
 
+# ── 9. `precheck`: the argument parser, and the skew it exists to make inert ────────────────────────
+# ⛔ THE PARSER HAD NO ARM AT ALL, while the caller's whole skew defence rests on it (grep `precheck` in
+# this file before this block: 0 hits). Its `--repo`-REQUIRED shape is what makes a STALE paired copy of
+# this script — one that predates `precheck` and parses `precheck <dir>` as CREATE mode, building a
+# worktree — fail inertly instead of MUTATING the hub. Measured by review: every one of these was unpinned.
+out="$(bash "$HELPER" precheck --repo "$REPO" 2>&1)" && rc=0 || rc=$?
+assert_eq "$rc" 0 "precheck --repo <clean repo> answers ok"
+assert_contains "$out" "precheck=ok" "…with the machine line a caller keys on"
+out="$(bash "$HELPER" precheck "$REPO" 2>&1)" && rc=0 || rc=$?
+assert_eq "$rc" 2 "precheck with a POSITIONAL path is a usage error (this is the skew defence)"
+assert_contains "$out" "unexpected argument" "…and says so"
+case "$out" in
+  *"precheck="*) bad "…and emits NO verdict line for a caller to trust" ;;
+  *)             ok "…and emits NO verdict line for a caller to trust" ;;
+esac
+out="$(bash "$HELPER" precheck 2>&1)" && rc=0 || rc=$?
+assert_eq "$rc" 2 "precheck with no --repo is a usage error"
+assert_contains "$out" "is required" "…and names the requirement"
+out="$(bash "$HELPER" precheck --repo 2>&1)" && rc=0 || rc=$?
+assert_eq "$rc" 2 "precheck --repo with no value is a usage error"
+out="$(bash "$HELPER" precheck --repo="$REPO" 2>&1)" && rc=0 || rc=$?
+assert_eq "$rc" 0 "precheck accepts the --repo=<path> spelling too"
+WT_BEFORE="$(git -C "$REPO" worktree list | wc -l | tr -d ' ')"
+BR_BEFORE="$(git -C "$REPO" branch --list | wc -l | tr -d ' ')"
+bash "$HELPER" precheck --repo "$REPO" >/dev/null 2>&1 || true
+assert_eq "$(git -C "$REPO" worktree list | wc -l | tr -d ' ')" "$WT_BEFORE" "precheck created NO worktree"
+assert_eq "$(git -C "$REPO" branch --list | wc -l | tr -d ' ')" "$BR_BEFORE" "…and NO branch"
+
 echo ""
 echo "hub-worktree.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1
