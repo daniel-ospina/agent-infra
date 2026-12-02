@@ -6513,71 +6513,32 @@ if [ -f "$CSS" ]; then
   rm -rf "$CSD/exec-ph"
   # …and the list `install.sh` COPIES from must carry it too: that loop is what puts the file on a box,
   # so dropping the name there loses the same arm one step earlier and reds nothing otherwise. Pinned on
-  # the LOOP STATEMENT, not a bare `grep park-human`, because the file's own prose mention of it
-  # (`install.sh`, just BELOW the loop) would satisfy a bare grep with the entry deleted.
-  # ⛔ THREE WRONG VERSIONS OF THIS ARM, EACH MEASURED (#4176 review cycles 6-8) — read before touching it:
-  #   1. `^for f in .* park-human\.sh; do$`  required the name LAST. Appending `fix-push.sh` after it turned
-  #      the arm red while the file was still deployed: that reports on APPEND ORDER, not on presence.
-  #   2. `^for f in .* park-human\.sh( |; do$)` dropped the tail anchor, and a same-line trailing COMMENT
-  #      naming the file then satisfied it — a copy with the entry DELETED and `… ; do # park-human.sh …`
-  #      appended read GREEN. A false PASS, which is worse than the ordering red.
-  #   3. `^for f in (.*[[:space:]])?park-human\.sh([[:space:]].*)?; do$` anchored on end-of-LINE, so a comment
-  #      whose own text ends in `; do` still satisfied it (measured), and it reddened on pure FORMATTING:
-  #      `;do` without the space, a trailing space after `; do`, and a list wrapped onto a continuation line
-  #      all read as "the file is not deployed". Formatting is not the property either.
-  # So the check is SEMANTIC now: collect install.sh's EXPLICIT `for f in … do` statements (joining a
-  # wrapped list), trim a comment AFTER the terminator, and require ` park-human.sh ` as a WORD in the
-  # deploy loop — selected by what it DOES, not by how long it is or where it sits.
-  # ⛔ AND IT MUST SKIP THE GLOB LOOPS (#4176 review cycle 8, P2 — measured): the first version started at
-  # the FIRST `/^for f in /` in the file and stopped at the first completed statement — which is
-  # `for f in "$HERE"/*.sh; do` near the top of `install.sh`, not the deploy list. The arm then read the
-  # GLOB and reported the shipped file as NOT DEPLOYING `park-human.sh`: a false RED on install.sh, and a
-  # twelve-fixture matrix that only passed because each fixture's first loop WAS the deploy list. Explicit
-  # lists are what deploy named files, so glob statements are excluded.
-  # ⛔ NO BLANKET COMMENT STRIP (#4176 review cycle 9, P2 — measured): `sub(/#.*/,"")` cut at a `#` INSIDE a
-  # quoted filename, eating the `; do` terminator — the statement was then silently discarded and a
-  # correctly-deployed tree read RED (measured: adding `"weird#name.sh"` to the list turned the arm red).
-  # Only a comment AFTER the terminator is trimmed now, which is the only place one can legally sit in a
-  # `for f in …; do` list (a comment before the terminator is a bash SYNTAX ERROR — measured with `bash -n`).
-  # ⛔ AND NOT BY LENGTH EITHER (#4176 review cycle 10, P2 — measured): running the presence test over
-  # "every explicit statement" let a SHORT list naming `park-human.sh` satisfy the arm while the deploy list
-  # had dropped it; picking the LONGEST statement merely raised that bar to "any longer list", which is a
-  # coincidence, not a property — measured, a second legal copy loop longer than the deploy list flipped the
-  # verdict in both directions, and a list SPLIT across two copy loops read RED while the file was deployed.
-  # The property is what the statement DOES: a statement is the deploy loop when its BODY reconciles a named
-  # file against `$O` (`$O/$f` — in `install.sh` that is the presence/drift list whose names
-  # `deploy-harness.sh` installs), and the arm then requires `park-human.sh` in that statement's LIST. Measured against
-  # the REAL install.sh, GREEN: unmodified; an entry appended after it; `;do`; a trailing space; a WRAPPED
-  # list; a `#` inside a quoted filename; an INDENTED statement; an entry written `orchestrator-harness/…`;
-  # the deploy set SPLIT across two copy loops; and a second, longer `$O`-copying loop that names it (that
-  # one really does deploy the file). RED: deleting the name; renaming it; a same-line comment naming it; a
-  # comment whose text ends in `; do`; `old-park-human.sh`; `park-human.sh.bak`; the prose mention alone; a
-  # short list naming it; and a longer loop that names it but copies into a DIFFERENT destination.
-  _park_deploy="$(
-    awk '
-      function flush() { if (hdr != "" && body ~ /\$O\/\$f/) print hdr; hdr = ""; body = ""; phase = "" }
-      /^[[:space:]]*for f in / { phase = "hdr"; hdr = ""; body = "" }
-      phase == "hdr" {
-        line = $0
-        gsub(/;/, " ; ", line)               # `;do` and `; do` are the same list
-        gsub(/[[:space:]]+/, " ", line)
-        sub(/ ; do #.*$/, " ; do", line)     # only a comment AFTER the terminator, where one can sit
-        hdr = hdr " " line
-        if (line ~ / ; do ?$/) { phase = "body" }
-        next
-      }
-      phase == "body" {
-        body = body " " $0
-        if ($0 ~ /^[[:space:]]*done[[:space:]]*;?[[:space:]]*$/) flush()
-      }
-      END { if (phase == "body") flush() }
-    ' "$INST" | grep -v '\*' || true
-  )"
-  case " $_park_deploy " in
-    *" park-human.sh "*|*"/park-human.sh "*) rc=0 ;;
-    *) rc=1; echo "      install.sh's deploy loop does not name park-human.sh — a fresh \$O is installed without the only 'human' park producer"; ;;
-  esac
-  ck "install.sh's deploy loop carries park-human.sh (a \$O without it loses the only 'human' producer)" $rc
+  # the LOOP LINE, not a bare `grep park-human`, because the file's own prose mention of it (`install.sh`,
+  # just BELOW the loop) would satisfy a bare grep with the entry deleted.
+  # ⛔ A TEXT CHECK, ON PURPOSE — and the history of making it a PARSER is the reason (#4176 review 6-11).
+  # What #4126 added pinned the deploy list's TAIL (`^for f in .* park-human\.sh; do$`), so appending
+  # `fix-push.sh` after the name turned it red while the file was still listed — that is the ONLY thing this
+  # arm needed to stop reporting. Four attempts to make it "semantic" followed (longest-statement,
+  # comment-stripping, body-references-`$O/$f`) and each produced a fresh false PASS or false RED within one
+  # cycle, all measured: a comment naming the file passed as presence; a `#` inside a quoted filename
+  # discarded the whole statement; a second short list satisfied it; then a body test admitted a decoy loop
+  # and rejected a braced `"${O}/$f"`. bash is not line-oriented, so the shape set is unbounded and the
+  # honest instrument is a TEXT check with a DECLARED scope, not a fifth extractor.
+  # WHAT IT PROVES: install.sh's copy list still NAMES `park-human.sh` — at any position, and not only as the
+  # last entry — so a future edit cannot drop it from the drift report without this arm going red.
+  # WHAT IT DOES NOT PROVE, and must not be described as proving: that the list INSTALLS anything (the
+  # install is `deploy-harness.sh`), nor that a REFORMATTED list is understood. Measured limits: a list
+  # WRAPPED onto a continuation line, a `#` inside a quoted filename, and an entry written
+  # `orchestrator-harness/park-human.sh` all read RED although the file is listed. That is the safe
+  # direction (over-block, never over-pass) and the failure text names it — an operator who reformats the
+  # list is told to update the regex, never to delete the entry.
+  # MUTANTS it reddens: deleting the name; renaming it; `old-park-human.sh`; `park-human.sh.bak`; a
+  # same-line comment naming it after the entry is gone (measured — `[^#]` is what stops that).
+  # MUTANT it must NOT redden: appending an entry after it, `;do` without the space, a trailing space, or an
+  # INDENTED statement (all measured GREEN).
+  grep -qE '^[[:space:]]*for f in [^#]*[[:space:]]park-human\.sh( [^#]*)?;[[:space:]]*do[[:space:]]*$' "$INST" && rc=0 \
+    || { rc=1; echo "      install.sh's copy list no longer names park-human.sh — its drift report would stop checking the only 'human' park producer. If the LIST WAS REFORMATTED (wrapped, repeated paths, \`#\` in a name), update this regex; do NOT delete the entry."; }
+  ck "install.sh's copy list still names park-human.sh (its drift report keeps checking the human park producer)" $rc
   env -u O bash "$CSS" --require-target --quiet >/dev/null 2>&1; rc=$?
   [ "$rc" -eq 2 ] && rc=0 || { rc=1; echo "      --require-target with nothing to compare exited $rc"; }
   ck "check-single-source: --require-target with nothing to compare is UNKNOWN (rc 2)" $rc
