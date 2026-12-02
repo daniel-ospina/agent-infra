@@ -26,7 +26,10 @@
 # go stale). A stub file is not enough to own a unit either — see OWNERSHIP below.
 #
 # ── FORMAT ──────────────────────────────────────────────────────────────────────────────────────
-# Pipe-separated, one record per line, `#` starts a comment, blank lines ignored. Four record kinds:
+# Pipe-separated, one record per line. A `#` starts a comment only at the START of a line or after
+# whitespace, so a FIELD may contain one (`LABEL="com.eldato.${UNIT_NAME#eldato-}"` is a token, not a
+# comment — cutting at the first `#` truncated it to a prefix, and a drifted derivation then verified).
+# Blank lines are ignored. Four record kinds:
 #
 #   OWNER|<path>
 #       A surface that renders a unit template and places it on a box. It may own several units.
@@ -49,13 +52,17 @@
 #       `scripts/install-launchd.sh` (`--install` :2598, `--uninstall` :2303, `--status` :2327), so
 #       replacing the `--install` sweep with a loop that placed nothing left the audit GREEN over 23
 #       plists. The token is now the install CALL, which exists only in the install path.
-#       ⛔ A WILDCARD glob ALSO REQUIRES A SWEEP. When <glob> contains `*`, the token must sit INSIDE a
-#       `for … in <wildcard>; do … done` block, not merely be present in the file — the difference
-#       between "this installer calls its installer somewhere" and "something reaches it". Measured:
-#       `for template in ; do` (an emptied iteration list) leaves `install_job "$template" ||
-#       fail=1` in place and permanently unreachable, and a line-level `grep` cannot see it. An
-#       EXACT-FILE glob is exempt: its claim is "this installer renders this one file", which the
-#       derivation token proves and in which no sweep is involved.
+#       ⛔ A WILDCARD glob ALSO REQUIRES A SWEEP **BOUND TO THAT DIRECTORY**. When <glob> contains `*`,
+#       the token must sit INSIDE a `for … in <wildcard>; do … done` block whose own header names the
+#       glob's directory (literally, or through a variable whose assignment in the installer contains
+#       it) — not merely somewhere in the file. Two measured defeats of the weaker rules: `for template
+#       in ; do` (an emptied iteration list) leaves `install_job "$template" || fail=1` in place and
+#       unreachable; and "the directory is mentioned somewhere" let a fabricated unit be certified by a
+#       body line of a loop over a DIFFERENT directory (`install-controller-service.sh` installs one
+#       unit and merely lists `templates/systemd` as a candidate path). A ONE-LINE sweep
+#       (`for t in "$D"/*.plist; do install_job "$t" || fail=1; done`) counts — that is a shape this
+#       repo already writes. An EXACT-FILE glob is exempt: no sweep is involved in "this installer
+#       renders this one file", which the derivation token proves.
 #       ⛔ THE TOKEN MUST SIT ON A BODY LINE of the sweep, not on its header — the header is what OPENS
 #       the sweep, so a header token is (correctly) "not inside" one.
 #       ⛔ THE GLOB MUST BE BOUND TO THE INSTALLER, or the row is a blank cheque. MEASURED: with only
@@ -74,7 +81,13 @@
 #       it is removed from the set the forward audit may resolve against, so the log never prints
 #       `<unit>  ←  scope: <installer>` beside a red that says the row was rejected.
 #       ⛔ MORE THAN ONE TOKEN FOR ONE CLAIM IS SPELLED AS MORE THAN ONE ROW on the same
-#       (installer, glob). Every row is validated independently, so the rows are a conjunction.
+#       (installer, glob), and the rows are a CONJUNCTION: every row is validated, and a pair with ANY
+#       failed row covers NOTHING (the unit then reads UNOWNED). Otherwise a broken derivation hides
+#       behind its intact siblings — the log printed `← scope:` beside the red that rejected the row.
+#
+#   A label listed in `templates/launchd/RETIRED` is installed by NOTHING (`--install` skips it), so no
+#   SCOPE may credit it, and the honest declaration is `ALLOW|<stem>|<why>` — which is refused as a DEAD
+#   ENTRY whenever a sweep pretends to own it.
 #       ⛔ A SCOPE glob is deliberately NON-recursive where the installer's own loop is: a template
 #       dropped into a SUBdirectory is not covered by the top-level sweep, which is exactly how the
 #       per-group templates (`reaper/`, `harness-apply/`, `conflict-rebase/`, `runner-autoscale/`)
