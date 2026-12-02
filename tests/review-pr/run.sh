@@ -4996,6 +4996,13 @@ rm -f "$BV" "$BV2" "$BV3"; reset
 # assert the OBSERVABLES that matter: was a reviewer paid for, was a record minted, at which head.
 echo; echo "§BW the recorder's carry predicate is asked BEFORE a review is bought"
 REC_HEAD_OLD="2222222222222222222222222222222222222222"
+# The two digests a carry answer NAMES (`--check-carry` prints `<token>\t<recorded diff>\t<live diff>`,
+# record-review.sh:6871/6886), so the fixture can model the REAL recorder, which always writes a
+# `diff=` group into its marker (record-review.sh:8970-8973) and always answers with the pair its
+# decision is about. Derived, never hardcoded: a 64-hex literal typed by hand is a typo away from
+# a row that passes for the wrong reason.
+CARRY_DIFF="$(printf 'recorded diff for the carry scenarios' | fixture_sha256)"
+CARRY_LIVE="$(printf 'live diff after the base advance' | fixture_sha256)"
 # The PRECONDITION of every carry answer is a record that exists and names an EARLIER head, so the
 # carry-patch scenarios seed the store with exactly that (a fresh `reset` empties it). Verdict `clean`
 # and a real `evidence` field: `--check-carry` treats a `carried` record with no provenance as
@@ -5006,14 +5013,40 @@ seed_stale_record() {
     "$REC_HEAD_OLD" "$REPO_FIXTURE" > "$TMP/home/.pi/agent/reviews/daniel-ospina-agent-infra-2284.json"
 }
 
+# A carried record's SIGNED MARKER is what check (c) reads, and it is bound to the RECORDED head —
+# so a carry scenario without one models a store-only attestation, which is a DIFFERENT (refused)
+# state. Every carry scenario below therefore seeds the marker the real recorder would have posted.
+# ⛔ AND THE MARKER NAMES ITS DIFF (P1, fresh review at `085a6e65c118`). `record-review.sh` writes
+# `@ <sha> diff=<64hex> (<repo>)` whenever it has a digest, and check (c)'s carry path REFUSES a
+# candidate whose marker carries none (`c_carry_resolve`: `nodhead` → rc 2) — so a fixture that
+# seeded digest-less markers modelled a state the gate refuses and let the seam's exit-0 arm look
+# correct over it. The `diff=` group is therefore a first-class parameter, and §BW(15)/(16) drive
+# its two absence states.
+seed_body_marker() { # <sha> [verdict] [sig] [diff]
+  local head="$1" verdict="${2:-clean}" sig="${3:-}" diff="${4:-}" m
+  m="review recorded: reviews/2284.json verdict=$verdict @ $head"
+  [ -n "$diff" ] && m="$m diff=$diff"
+  m="$m (daniel-ospina/agent-infra)"
+  [ -z "$sig" ] && sig="$(printf '%s' "$m" | openssl dgst -sha256 -hmac fixture-signing-key | awk '{print $NF}')"
+  printf '%s sig=%s\n' "$m" "$sig" >> "$TMP/body.md"
+}
+# The RECORDER'S negative line (#3400) — the only thing that tells a carry arm the carried record is
+# `not-clean`; the token and rc stay identity-based, which is why the token alone was not enough.
+seen_not_clean_hint() {
+  FIXTURE_CC_STDERR="record-review.sh --check-carry: ⛔ reviewed NOT CLEAN at ${REC_HEAD_OLD:0:12}… — 2 open finding(s)."
+  export FIXTURE_CC_STDERR
+}
+
 # (1) `carry` — the reviewed DIFF is byte-identical, so the gate already carries the record.
-reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0
+reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+seed_body_marker "$REC_HEAD_OLD" clean "" "$CARRY_DIFF"
 printf 'CLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "(1) carry: exit 0 — nothing is stale and nothing is owed (rc=$(rc_of))"
 no_reviewer; ck $? "(1) carry: NO reviewer was spawned"
 no_record; ck $? "(1) carry: no record was re-minted (the gate carries the existing one as-is)"
 out_has "NO REVIEW OWED"; ck $? "(1) carry: the answer says so, naming the recorder's own predicate"
+out_has "${CARRY_DIFF:0:12}"; ck $? "(1) carry: the success line names the digest it certified, not just 'a marker exists'"
 [ "$(cat "$TMP/check-carry-pr.txt" 2>/dev/null)" = "2284" ]; ck $? "(1) carry: it asked about THIS PR"
 
 # (2) `carry-patch` (#1377) — the rendered diff moved, every reviewed line identical: RE-RECORD at the
@@ -5021,6 +5054,12 @@ out_has "NO REVIEW OWED"; ck $? "(1) carry: the answer says so, naming the recor
 # fresh mint that refuses a blank --evidence); the fixture re-binds to the live head exactly as the
 # real recorder's carry arm does, which is what makes the "recorded at the LIVE head" assertion real.
 reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6
+# ⛔ THE RECORDER'S OWN MARKER IS THE ARTIFACT (P1, fresh review at `085a6e65c118`). A successful
+# carry-patch RE-RECORDS at the live head, so the recorder it calls posts a marker there — and the
+# real one always carries `diff=<the live diff>`. The fake writes `diff=` only when it is told the
+# digest, so both are set: without them this scenario models a post that never landed, which is
+# exactly the state §BW(17) must refuse rather than certify.
+FIXTURE_CC_LIVE="$CARRY_LIVE"; FIXTURE_MARKER_DIFF="$CARRY_LIVE"
 FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record
 printf 'CLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
@@ -5054,6 +5093,8 @@ err_has "did NOT produce a clean record"; ck $? "(3) …naming the failed prereq
 # one). The seam must rebuild the store record (`--recover-body`) and ASK AGAIN before paying.
 reset; FIXTURE_CC_TOKEN=norecord; FIXTURE_CC_RC=4
 FIXTURE_RECOVER_RC=0; FIXTURE_CC_TOKEN_AFTER_RECOVER=carry; FIXTURE_CC_RC_AFTER_RECOVER=0
+FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+seed_body_marker "$REC_HEAD_OLD" clean "" "$CARRY_DIFF"   # the whole premise: the SIGNED marker lives in the body
 printf 'CLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "(4) norecord: recovered from the signed body marker, then carried (rc=$(rc_of))"
@@ -5106,7 +5147,7 @@ run "$SRC" 2284
 # the record was RE-RECORDED" and exit 0 while the gate stayed RED and no review existed. It is also
 # self-locking: the next `--check-carry` reads the store, answers `head`, and the seam exits 5, so
 # nothing ever re-posts the marker. The seam must instead name the missing half.
-reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6
+reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
 FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_MARKER_MISSING=1
 printf 'CLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
@@ -5139,7 +5180,7 @@ err_has "PR COMMENT"; ck $? "(10) …and it names the COMMENT channel check (c) 
 # DIFFERENT code, because that one follows a paid review and must keep 9 — in the `unsigned)` arm of the
 # post-fresh-record marker check (a named arm, not a line number: the arm moves). So the rc row
 # reddens (14 ≠ 9) as well as `no_reviewer`, and `err_has "UNSIGNED"` still does not (the words survive).
-reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6
+reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
 FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_NO_KEY=1
 printf 'CLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
@@ -5157,7 +5198,7 @@ err_not_has "--evidence comment:"; ck $? "(10) …and it does NOT print the live
 # scenario the fourth outcome was unasserted: replacing that arm with `*) : ;;` left this suite green,
 # and the seam then fell through to a full review of a head that already carries a valid, diff-identical
 # record — the exact money #4255 exists to stop spending.
-reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6
+reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
 FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_READ_FAIL=body
 printf 'CLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
@@ -5176,7 +5217,7 @@ if cmp -s "$SRC" "$MUT_MARK"; then
   fail "§BW(11) the mutation did not apply — the marker gate changed shape, so this control proves NOTHING"
 else
   pass "§BW(11) mutation applied (the signed-marker gate made unconditional)"
-  reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6
+  reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
   FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_MARKER_MISSING=1
   printf 'CLEAN\n' > "$TMP/reviewer-out"
   run "$MUT_MARK" 2284
@@ -5203,7 +5244,152 @@ else
 fi
 rm -f "$MUT_CC"; reset
 
+# (12)/(13) ⛔ THE VERDICT AXIS — `--check-carry` IS AN IDENTITY ANSWER, NOT AN APPROVAL (P0, fresh
+# review of PR #4256). The recorder answers "is the reviewed ARTIFACT still the artifact that would
+# merge" and reports a `not-clean` record on STDERR while the token and exit code stay identity-based
+# (#3400). So a seam that trusted the token reported "NO REVIEW OWED" / rc=0 over a review that left
+# 2 open blocking findings — and `auto-rail.sh` maps 0 to `clean`. Pre-fix the same PR bought a review
+# and exited 7. These two arms pin both directions: the head-bound case (12) and the CARRY case (13),
+# which is the one the #4255 base-advance shape reaches.
+reset; FIXTURE_CC_TOKEN=head; FIXTURE_CC_RC=0; seed_stale_record; seen_not_clean_hint
+printf 'CLEAN
+' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "(12) head + a NOT-CLEAN record: exit 7 (issues), never 5/'nothing owed' (rc=$(rc_of))"
+no_reviewer; ck $? "(12) …no reviewer spawned (an unchanged artifact is not an approval)"
+err_has "OPEN FINDINGS"; ck $? "(12) …and the refusal says the findings are open, not that a clean record exists"
+reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; seed_stale_record; seen_not_clean_hint
+FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+# ⛔ A CLEAN-FAMILY MARKER, NOT `not-clean` (P3, fresh review at `085a6e65c118`). `marker_state`'s regex
+# accepts only `clean|clean-micro|clean-low`, so the old `not-clean` seed could NEVER match: the row
+# still caught the defect (the mutant reddened, at 0 rather than at 7) but it proved the `cc_negative`
+# line alone and read as coverage of the marker axis it did not have. With a clean-family seed the
+# ONLY thing that can refuse here is the verdict discriminator, which is what the row names.
+seed_body_marker "$REC_HEAD_OLD" clean "" "$CARRY_DIFF"
+printf 'CLEAN
+' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "(13) carry + a NOT-CLEAN record: exit 7 — the #4255 base-advance shape cannot launder an open finding into 'clean' (rc=$(rc_of))"
+no_reviewer; ck $? "(13) …no reviewer spawned"
+err_not_has "NO REVIEW OWED"; ck $? "(13) …and the success line is NOT printed over it"
+
+# (14) THE OTHER HALF OF THE ATTESTATION: a CLEAN carried record with NO signed body marker. Check (c)
+# reads the BODY, so exit 0 here would report the required check satisfied while it is red (a body edit
+# that wipes the marker, a dropped post, a store synced from another box). Nothing must be bought, and
+# nothing may be claimed.
+# ⛔ AND THE CODE IS 14, NOT 9 (the merge with PR #4257's refusal class). These arms refuse BEFORE a
+# reviewer is spawned, so they bought nothing — and 9 is also the code a recorder that RAN AND FAILED
+# after a PAID review reaches, which `auto-rail.sh`'s `review_state` charges to the paid attempt budget.
+# Main carved 14 out for the `carry-patch` marker arm; the same class governs `carry`'s four refusals
+# here, and `REFUSAL_CODES` already carries 14. §BW(10)/(10b) drive the `carry-patch` half of the code.
+reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; seed_stale_record
+FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "14" ]; ck $? "(14) carry with NO body marker: exit 14 — a refusal that bought NOTHING, so it may not be charged to the paid budget (rc=$(rc_of))"
+no_reviewer; ck $? "(14) …no reviewer spawned (the record is current; the marker is the missing half)"
+err_not_has "NO REVIEW OWED"; ck $? "(14) …and no success line over a body the gate cannot read"
+err_has "NO signed marker"; ck $? "(14) …naming the half that is missing"
+
+# (15)/(16) ⛔ A SIGNED MARKER IS NOT ENOUGH — IT MUST NAME THE CARRIED DIFF (P1, fresh review at
+# `085a6e65c118`). The seam's marker scan was `any-head` AND nothing else: it certified "a signed
+# marker for this PR/repo exists at SOME head", while check (c)'s carry path certifies the
+# `(recorded head, recorded diff)` PAIR — it skips a digest-less candidate (`c_carry_resolve` → rc 2)
+# and answers `fresh` for a digest that does not match (rc 3). Both states below are reachable INSIDE
+# the population the carry arm exists for, and both exited 0 (`auto-rail: clean`) over a RED check
+# before this fix. Nothing must be bought for either: the artifact exists and is current; the ATTACK
+# is on the attestation.
+# (15) a PRE-#2982 marker: signed, at the recorded head, no `diff=` group at all.
+reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; seed_stale_record
+FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+seed_body_marker "$REC_HEAD_OLD"
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "14" ]; ck $? "(15) carry + a SIGNED marker with NO diff=: exit 14, never 0 (rc=$(rc_of))"
+no_reviewer; ck $? "(15) …no reviewer spawned (a re-record is the remedy, not a re-review)"
+err_not_has "NO REVIEW OWED"; ck $? "(15) …and no 'nothing is owed' line over a marker check (c) skips"
+err_has "NO \`diff=\` group"; ck $? "(15) …naming the pre-#2982 shape, not a missing marker"
+# (16) THE BODY-EDIT CASE THE PR NAMES: the carried record's marker was wiped, an OLDER signed marker
+# for another diff survives. `any-head` + presence certified it; check (c) asks the producer about the
+# carried pair and gets `fresh`.
+reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; seed_stale_record
+FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+CARRY_OTHER="$(printf 'an older record, a different artifact' | fixture_sha256)"
+seed_body_marker "$REC_HEAD_OLD" clean "" "$CARRY_OTHER"
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "14" ]; ck $? "(16) carry + a marker for a DIFFERENT diff: exit 14, never 0 (rc=$(rc_of))"
+no_reviewer; ck $? "(16) …no reviewer spawned"
+err_not_has "NO REVIEW OWED"; ck $? "(16) …and no success line over a marker that names another record"
+err_has "DIFFERENT diff"; ck $? "(16) …naming the surviving-marker half of the body edit"
+
+# (17) ⛔ THE `carry-patch` ARM ASKS FOR THE MARKER TOO (P1, fresh review at `085a6e65c118`). The
+# comment on `marker_state`'s hoisted definition claims this arm asks it; it did not — it exited 0 on
+# the STORE check alone, certifying a required check it never read. A successful re-record whose
+# best-effort body post did not land leaves a clean record at the live head and check (c) RED.
+reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
+FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record
+FIXTURE_MARKER_MISSING=1   # the re-record lands; the marker post did not
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "14" ]; ck $? "(17) carry-patch with NO body marker after the re-record: exit 14, never 0 (rc=$(rc_of))"
+no_reviewer; ck $? "(17) …no reviewer spawned (the record is fine; the attestation is not)"
+err_not_has "NO REVIEW OWED"; ck $? "(17) …and no success line over the half that is missing"
+# (18) MUTATION CONTROL for (17): make the arm skip the body read and (17) records rc=0 — so (17) is
+# the arm's doing. NON-VACUITY AT THE PRE-FIX HEAD: the pre-fix code IS this mutant (the arm had no
+# marker check at all), so (17) was a false clean at 0 before this change.
+MUT_CP="$TMP/mutant-nopatchmarker.sh"
+sed 's|^        \[ "\$CR_BODY_RC" -eq 0 \] && CR_MARKER=.*$|        CR_BODY_RC=0; CR_MARKER="signed"|' "$SRC" > "$MUT_CP"; chmod +x "$MUT_CP"
+if cmp -s "$SRC" "$MUT_CP"; then
+  fail "§BW(18) the mutation did not apply — the carry-patch marker call changed shape, so this control proves NOTHING"
+else
+  pass "§BW(18) mutation applied (the carry-patch marker read forced to 'signed')"
+  reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
+  FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_MARKER_MISSING=1
+  printf 'CLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CP" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BW(18) the MUTANT exits 0 on a body with no marker — so (17) is the arm's doing (rc=$(rc_of))"
+fi
+rm -f "$MUT_CP"; reset
+
+# (19) MUTATION CONTROL for (15)/(16): a `marker_state` that ignores its expected digest is the PRE-FIX
+# predicate, and (15) records rc=0 under it. That is the non-vacuity proof for both rows.
+MUT_MD="$TMP/mutant-nodigestgate.sh"
+sed 's/^    if \[ -n "\$want_diff" \]; then$/    if [ 0 = 1 ]; then/' "$SRC" > "$MUT_MD"; chmod +x "$MUT_MD"
+if cmp -s "$SRC" "$MUT_MD"; then
+  fail "§BW(19) the mutation did not apply — the digest gate changed shape, so this control proves NOTHING"
+else
+  pass "§BW(19) mutation applied (the expected-digest gate disabled — the pre-fix predicate)"
+  reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; seed_stale_record
+  FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+  seed_body_marker "$REC_HEAD_OLD"
+  printf 'CLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_MD" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BW(19) the MUTANT exits 0 over a digest-less marker — so (15) is the digest gate's doing (rc=$(rc_of))"
+fi
+rm -f "$MUT_MD"; reset
+
+# (20) MUTATION CONTROL for (12)/(13), WHICH THE CLEAN-FAMILY SEED MAKES SELF-EXPLANATORY (the review
+# owed this attribution: with the old `not-clean` seed the mutant reddened at 9 — the marker never
+# matched — so the row proved the `cc_negative` line only by accident). Disable the verdict
+# discriminator and (13) records rc=0 over a review that left 2 open blocking findings.
+MUT_CN="$TMP/mutant-noverdictgate.sh"
+sed 's/^    if cc_negative; then$/    if false; then/' "$SRC" > "$MUT_CN"; chmod +x "$MUT_CN"
+if cmp -s "$SRC" "$MUT_CN"; then
+  fail "§BW(20) the mutation did not apply — the verdict gate changed shape, so this control proves NOTHING"
+else
+  pass "§BW(20) mutation applied (the recorder's NOT-CLEAN line ignored)"
+  reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; seed_stale_record; seen_not_clean_hint
+  FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+  seed_body_marker "$REC_HEAD_OLD" clean "" "$CARRY_DIFF"
+  printf 'CLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CN" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BW(20) the MUTANT exits 0 over a not-clean record — so (13) is the verdict discriminator's doing (rc=$(rc_of))"
+fi
+rm -f "$MUT_CN"; reset
+
 # ══ end §BW ══
+
 # ── §BX (#4233) THE REVIEWER'S OWN MUTATION-ATTRIBUTION ROWS ARE NOT FINDINGS ──
 # THE OVER-BLOCK THIS CLOSES, MEASURED on PR #4261's preserved transcript
 # (/tmp/review-pr-4261.FwkvxJ/reviewer.log): a reviewer that concluded CLEAN over a mutation table
@@ -6149,6 +6335,37 @@ rm -f "$MUT_BXST" "$MUT_BXW"; reset
 # re-measure by RUNNING the suite and reading its printed total:
 #     pin_value = total − 6 × <the dialect count the run itself reported> − 2
 # Never copy a total printed on another box into this file, and never copy a pin value from a comment.
+# ── the PATCH projection's own vector pin (cross-repo contract, #1377/#4255) ──
+# ⛔ THIS HOLE WAS MEASURED, NOT IMAGINED. Nothing in THIS repo pinned the bytes
+# `diff-normalize.py --patch-only` emits — the only pinned literals live in the
+# CONSUMER (tortoise's `ai-review-gate.test.sh`), so a change here reddened the
+# consumer's CI and left this repo green while the producer's contract silently
+# moved. These three vectors are the same ones that consumer pins, so the two
+# sides now redden together.
+NORM="$ROOT/scripts/lib/diff-normalize.py"
+if [ -f "$NORM" ]; then
+  _pv="$TMP/patch-vector.diff"
+  printf 'diff --git a/f.md b/f.md\nindex 1b2a1c5..532af15 100644\n--- a/f.md\n+++ b/f.md\n@@ -8,5 +8,6 @@ l7\n l8\n l9\n l10\n+PR-LINE\n l11\n l12\n' > "$_pv"
+  _got="$(python3 "$NORM" --patch-only < "$_pv" | openssl dgst -sha256 | awk '{print $NF}')"
+  [ "$_got" = "b243470836a141b2808db9ce56a772217fc51aed6d919e01e74bb1f6f62bede8" ]; ck $? "the patch projection's digest matches the literal the CONSUMER pins ($_got) — one contract, two repos"
+  # The hunk FRAME is position-bearing: identical +/- bytes under a different
+  # enclosing scope must NOT project identically (a force-push that only MOVES the
+  # reviewed lines is not a carry). This is the vector the fresh review of #4255
+  # found the projection was blind to.
+  printf 'diff --git a/g.py b/g.py\nindex 1111111..2222222 100644\n--- a/g.py\n+++ b/g.py\n@@ -3,3 +3,4 @@ def alpha():\n     a1\n     a2\n+GATE_BYPASS\n     a3\n' > "$_pv"
+  _a="$(python3 "$NORM" --patch-only < "$_pv" | openssl dgst -sha256 | awk '{print $NF}')"
+  printf 'diff --git a/g.py b/g.py\nindex 3333333..4444444 100644\n--- a/g.py\n+++ b/g.py\n@@ -40,3 +40,4 @@ def zulu():\n     a1\n     a2\n+GATE_BYPASS\n     a3\n' > "$_pv"
+  _z="$(python3 "$NORM" --patch-only < "$_pv" | openssl dgst -sha256 | awk '{print $NF}')"
+  [ "$_a" != "$_z" ]; ck $? "the projection DISTINGUISHES a relocation into another scope (def alpha() vs def zulu())"
+  # ...and it is still blind to what a base advance is allowed to move: the same
+  # hunk at different line numbers with different blob ids and extra CONTEXT.
+  printf 'diff --git a/g.py b/g.py\nindex 9999999..8888888 100644\n--- a/g.py\n+++ b/g.py\n@@ -90,5 +90,6 @@ def alpha():\n     a0\n     a1\n     a2\n+GATE_BYPASS\n     a3\n' > "$_pv"
+  _m="$(python3 "$NORM" --patch-only < "$_pv" | openssl dgst -sha256 | awk '{print $NF}')"
+  [ "$_a" = "$_m" ]; ck $? "  ...and still IGNORES a base move's line numbers, blob ids and extra context — the carry #4255 exists for"
+else
+  ck 1 "diff-normalize.py is missing at $NORM"
+fi
+
 # MEASURED at this head (the #4255 merge, §BW + its §BW(10)/(11) store-vs-body arm, the §BW(10b)
 # body-read refusal, AND the round-3 remedy/channel rows — P3, fresh review of PR #4257 round 2 left
 # the pin five short when §BW(10b) landed, and round 3's five remedy rows would have walked through a
@@ -6206,13 +6423,28 @@ rm -f "$MUT_BXST" "$MUT_BXW"; reset
 # true "as a review artifact" sentence, and the old falsehood absent) and three for the mutant that
 # restores BOTH pre-fix arms (rc, the same live notes comment, and the falsehood actually asserted).
 
+# ⛔ THE MERGE WITH #4255 (PR #4261) — this branch's rows ON TOP of main's 1415. Both sides keep
+# their own rows, so the pin is NEITHER side's value: main's §BW(10)/(10b)/(11) store-vs-body arm and
+# every §BX row are untouched, and this branch adds §BW(1)'s digest-in-success-line, the §BW(12)–(17)
+# verdict/marker arm, the §BW(18)–(20) mutation controls and the three patch-projection vectors. The
+# EXECUTED additions are exactly 31: 28 `ck $?` call sites plus the three `pass "…mutation applied"`
+# rows. The three `fail "…the mutation did not apply"` arms and the projection block's `ck 1`
+# else-arm are NOT counted, because neither is reachable on a healthy tree — counting them would pin
+# this tree four assertions above itself and red the pin on every green run.
+# ⛔ NOT MEASURED BY RUNNING ON THE MERGING BOX: `bash tests/review-pr/run.sh` exceeds this lane's
+# wall-clock budget on a four-dialect box (it was still running at the cap), so 1415 + 31 = 1446 is
+# DERIVED from main's own measured 1415 and a counted row delta. Treat it as unverified until a run
+# prints it: `PASS − _AT_ENV_ASSERTIONS` must answer 1446 (four-dialect total 1476 = 1446 + 6×4 + 2;
+# three-dialect twin 1466). If a green run answers MORE, raise the pin — this is a lower bound on a
+# measured surface, not a floor to leave slack in.
+#
 # ⛔ WHY THE PIN IS ALWAYS THE MEASURED VALUE RATHER THAN A PASSING FLOOR: a floor below the tree is
 # assertions of SECTION LOSS this tripwire cannot see, which is the one thing it exists to catch. The
 # subtraction is what makes that safe across boxes, and the box this was measured on reports the SAME
 # dialect count CI's ubuntu runner does (3: gawk, mawk, awk→gawk there; mawk, nawk, awk→mawk here), so
 # the env-dependent part is identical and only the stable surface is pinned. If a runner ever prints
-# less than 1415 outside the loop, that IS the box-dependent assertion §AT's header says does not
+# less than 1446 outside the loop, that IS the box-dependent assertion §AT's header says does not
 # exist — a finding to record, not a pin to lower.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1415 ]; ck $? "assertion-count pin: >= 1415 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1446 ]; ck $? "assertion-count pin: >= 1446 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

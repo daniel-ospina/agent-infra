@@ -180,26 +180,44 @@
 #      ⛔ SIX, and the count IS the point: this line has now been wrong in BOTH directions
 #      (four-vs-six, then eight items under the word "six"), so it enumerates exactly what it
 #      counts — the long-form paragraph above counts the pin's two forms separately, and the
-#      `carry-patch` body-read FAILURE is NOT one of these: it is exit 12, because a read that
+#      carry arms' body-read FAILURE is NOT one of these: it is exit 12, because a read that
 #      failed is neither a missing marker nor a changed artifact (P3, fresh review of PR #4257,
-#      round 2: the header filed that failure under 9 while :704 emits 12 — the code class an
-#      operator reads first must not point at the PAID retry budget for a refusal that bought
-#      nothing)
-#      ⛔ AND THE `carry-patch` MARKER ARM HAS LEFT THIS LIST (P3, fresh review of PR #4257 at
-#      `b454f9f1c2a8`) for exactly that reason, one code further out: it is 14. It bought nothing
-#      either, and 9's only consumer has no refusal arm — so no edit to 9's wording could have kept
-#      it out of the paid budget.
+#      round 2: the header filed that failure under 9 while the body-read arm emits 12 — the code
+#      class an operator reads first must not point at the PAID retry budget for a refusal that
+#      bought nothing)
+#      ⛔ AND THE CARRY MARKER ARMS HAVE LEFT THIS LIST (P3, fresh review of PR #4257 at
+#      `b454f9f1c2a8`) for exactly that reason, one code further out: they are 14. They bought
+#      nothing either, and 9's only consumer has no refusal arm — so no edit to 9's wording could
+#      have kept them out of the paid budget.
 #   12 a CARRY-BEFORE-REVIEW answer that is NOT a review: the recorder's own predicate could not
-#      READ the live diff/head (`unreadable` / `surface-unknown`) — RETRY, nothing was paid for and
-#      nothing was recorded. A failed read is not a changed artifact and must never buy a review.
-#      Its SECOND cause is the `carry-patch` re-record that LANDED in the store but whose BODY
-#      read FAILED (gh rc≠0): the marker check (c) consumes could not be confirmed, which is
-#      also a failed read — RETRY once the API recovers, never re-review for a read failure
+#      READ the live diff/head (`unreadable` / `surface-unknown`), OR the PR BODY could not be
+#      READ while certifying the marker a carry depends on. A failed read is not a missing marker
+#      and not a changed artifact, and must never buy a review — RETRY, and nothing was paid for.
+#      ⛔ It is NOT "nothing happened": `carry` writes nothing, but `carry-patch` RE-RECORDS at the
+#      live head BEFORE it reads the body (`record_at_head_family` gates the arm, and its own
+#      refusal text says the re-record LANDED), so a record may already exist at the current head
+#      when this exits — the retry re-sends the marker, it does not undo the record. That is why
+#      the "NO RECORD" promise at the top of this block stops at exit 10
 #   13 the head's CHECK SURFACE is RED and the red is this PR's own (`red-surface`): a broken build
 #      is not a review finding — fix or re-run the failing checks, then re-run this command
-#   14 the `carry-patch` MARKER arm, and ONLY it: the re-record LANDED in the record store but the
-#      marker check (c) reads back is absent or unsigned. NOTHING was reviewed, no reviewer was
-#      spawned and no verdict was bought, so no consumer may charge this to a paid-retry budget.
+#   14 the MARKER arm of EITHER carry, and only arms that bought nothing: the attestation check (c)
+#      reads back cannot be certified. The `carry-patch` half is the re-record that LANDED in the
+#      record store while the body marker came back absent or unsigned; the `carry` half is the same
+#      absent, unsigned or digest-mismatched marker at the RECORDED head it is carrying. Either arm
+#      also refuses here when the recorder's answer for the pair a carry certifies carries no readable
+#      64-hex digest (`cc_need_digest`, whose field number says which one). NOTHING was reviewed, no
+#      reviewer was spawned and no verdict was bought, so no consumer may charge this to a paid-retry
+#      budget.
+#      ⛔ AND THE TWO ARMS READ THE MARKER AT DIFFERENT SCOPES, WHICH IS THE POINT: `carry` scans at ANY
+#      head — a carried marker is bound to the RECORDED head — and must name the digest that carry is
+#      over, the same (head, diff) pair check (c)'s CARRY path certifies (it skips a digest-less
+#      candidate, so PRESENCE ALONE is not the artifact it reads); `carry-patch` re-records at the LIVE
+#      head, so it reads the marker HEAD-SCOPED against the live digest, which is STRICTER than check
+#      (c)'s HEAD-BOUND matcher (`has_review_record`, which reads no `diff=` at all) — strictness there
+#      can only REFUSE a carry, never certify one check (c) would reject. Both arms' `nodigest` (a
+#      pre-#2982 marker, no `diff=` group) and `mismatch` (a marker naming a DIFFERENT artifact, the
+#      surviving-marker half of a body edit) refusals are THIS code, for the reason 9 cannot be: they
+#      bought nothing either.
 #      `auto-rail.sh`'s `review_state` classifies 14 as `refused` (its own pass waits the short
 #      window, and the loop hands its ledger line back via `review_forgive_refusal`). ⛔ IT IS A
 #      SEPARATE CODE AND NOT 9 BECAUSE THE CODE IS THE ONLY THING THE CONSUMER SEES: 9 also covers a
@@ -280,7 +298,8 @@ E_VACUOUS=11 E_RETRY=12 E_RED=13 E_CARRY_MARKER=14
 #   75  the load gate     `PI_GATE_REFUSED` — the reviewer never started
 #   12  E_RETRY           a failed READ (`unreadable`/`surface-unknown`, or a carry's BODY read)
 #   13  E_RED             the head's CHECK SURFACE is red — a broken build is not a finding
-#   14  E_CARRY_MARKER    a carry re-record whose marker came back absent/UNSIGNED
+#   14  E_CARRY_MARKER    either carry arm's marker/attestation refusal: absent/UNSIGNED, or a
+#                          marker (or recorder answer) that names no readable artifact digest
 #   81  the memory gate   `AGENT_MEM_REFUSED` (raised by `PI_GATE_MEM_REFUSED`, #2387) — never started
 #   83  the harness/skew  `AGENT_HARNESS_SKEW_REFUSED` — the helper pair could not be resolved
 # ⛔ 81 AND 83 ARE IN THIS CLASS AND WERE MISSING FROM THE CONSUMER'S ARM — making the suite's guard real
@@ -590,6 +609,13 @@ fi
 # it does NOT refuse — it falls through to the ordinary review below, i.e. the pre-change
 # behaviour, so a broken predicate can only cost money, never a false clean.
 CC_TOKEN=""; CC_RC=0; CC_OUT=""; CC_ERR=""
+# # cc_negative — did the RECORDER say the record it is answering about is `not-clean`? One predicate
+# over the recorder's own stderr (#3400's diagnosis), so no arm has to re-derive a verdict from a
+# store it may not hold, and no arm can invent one.
+cc_negative() {
+  case "${CC_ERR:-}" in *"reviewed NOT CLEAN"*) return 0 ;; esac
+  return 1
+}
 # cc_ask — ONE `--check-carry`, keeping BOTH the exit code and the answer. The answer is
 # field 1 of stdout (head|carry|carry-patch|fresh|unreadable|red-surface|surface-unknown|
 # red-base-owned|norecord|nodigest); the exit code is a SECOND, independent statement, and
@@ -650,20 +676,68 @@ record_at_head_family() { # <sha> -> 0 iff a clean(-micro|-low) record bound to 
 # #4256 at `a3ee7be7dfda`): the `carry-patch` arm in §2b asks this predicate too, because the record
 # STORE is only HALF the attestation — check (c) reads the PR BODY — and bash resolves a function at
 # CALL time, so a definition 3,400 lines further down is simply not callable from §2b.
-marker_state() { # <body> -> signed | unsigned | absent
-  local body="$1" line pr_re head_re repo_lc saw_unsigned=0
+marker_state() { # <body> [any-head] [expected-diff] -> signed | unsigned | nodigest | mismatch | absent
+  # `any-head` is for the CARRY arms: a carried record's marker is bound to the RECORDED
+  # head, never to the live one, so a head-scoped scan would call a carried attestation
+  # "absent" and refusal would be wrong. Everything else about the scan is identical.
+  # ⛔ `<expected-diff>` IS WHAT MAKES `any-head` AS STRONG AS CHECK (c), AND ITS ABSENCE WAS THE
+  # DEFECT (P1, fresh review at `085a6e65c118`). Dropping the head comparison is the ONE relaxation a
+  # carry needs; stopping there left the predicate at "a signed marker for this PR/repo exists at SOME
+  # head", which is strictly WEAKER than check (c)'s carry path: `c_carry_resolve` SKIPS a candidate
+  # whose marker carries no digest (a pre-#2982 marker, `nodhead` → "candidates exist but none carries a
+  # digest", rc 2) and hands every surviving candidate to the producer, which answers `carry` only for
+  # the (recorded head, recorded diff) pair. So with `any-head` alone, a digest-less marker and an OLDER
+  # marker left behind by a body edit both read `signed` → exit 0 (`auto-rail: clean`) over a RED check.
+  # Passing the digest the carry was actually established over makes the two predicates agree: the
+  # marker must claim the SAME artifact, and its verdict must be clean-family (both facts check (c)
+  # requires of a carried record), so a marker for another record can no longer stand in.
+  local body="$1" scope="${2:-}" want_diff="${3:-}" line pr_re head_re repo_lc saw_unsigned=0 saw_nodigest=0 saw_mismatch=0
   pr_re="$PR"; head_re="$HEAD"
   repo_lc="$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')"
   while IFS= read -r line; do
     [[ "$line" =~ ^review\ recorded:\ reviews/([0-9]+)\.json\ verdict=(clean|clean-micro|clean-low)\ @\ ([0-9a-f]{40})(\ diff=[0-9a-f]{64})?\ \(([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\)(\ sig=[0-9a-f]{64})?$ ]] || continue
     [ "${BASH_REMATCH[1]}" = "$pr_re" ] || continue
-    [ "${BASH_REMATCH[3]}" = "$head_re" ] || continue
+    [ "$scope" = any-head ] || [ "${BASH_REMATCH[3]}" = "$head_re" ] || continue
     [ "$(printf '%s' "${BASH_REMATCH[5]}" | tr 'A-Z' 'a-z')" = "$repo_lc" ] || continue
-    if [ -n "${BASH_REMATCH[6]}" ]; then printf 'signed'; return 0; fi
-    saw_unsigned=1
+    # ⛔ THE SIGNATURE IS DECIDED FIRST, BEFORE THE DIGEST (merge of this branch's digest gate with
+    # PR #4257's unsigned arm). Check (c) requires a SIGNED marker, so an unsigned one is refused on the
+    # signature alone — and its remedy (fix the key and re-mint) is the opposite of the `nodigest`
+    # remedy (`--flush-pending` re-delivers the marker a re-record minted). Judging such a marker on its
+    # digest first would name `nodigest` and print a remedy that re-delivers UNSIGNED bytes, which can
+    # never satisfy the gate: a false remedy, which is worse than none.
+    if [ -z "${BASH_REMATCH[6]}" ]; then saw_unsigned=1; continue; fi
+    if [ -n "$want_diff" ]; then
+      # An ABSENT digest and a DIFFERENT digest are distinct states with distinct remedies, so they are
+      # counted separately rather than collapsed into `absent` (which says "no marker at all" and would
+      # send the operator to the wrong fix).
+      if [ -z "${BASH_REMATCH[4]}" ]; then saw_nodigest=1; continue; fi
+      [ "${BASH_REMATCH[4]}" = " diff=$want_diff" ] || { saw_mismatch=1; continue; }
+    fi
+    printf 'signed'; return 0
   done <<<"$body"
   [ "$saw_unsigned" = 1 ] && { printf 'unsigned'; return 0; }
+  [ "$saw_nodigest" = 1 ] && { printf 'nodigest'; return 0; }
+  [ "$saw_mismatch" = 1 ] && { printf 'mismatch'; return 0; }
   printf 'absent'
+}
+# cc_answer_field — field <n> of the recorder's `--check-carry` answer, when it is a 64-hex DIGEST, else
+# empty. One reader for both carry arms, so they cannot disagree about the shape: the answer is
+# `<token>\t<recorded diff>\t<live diff>` (record-review.sh's own printf), and the digest is the thing
+# the carry decision is ABOUT — never a decoration on it.
+cc_answer_field() { # <n> -> the field's digest, or nothing
+  local v
+  v="$(printf '%s' "${CC_OUT:-}" | cut -f"$1")"
+  case "$v" in '' | *[!0-9a-f]*) return 0 ;; esac
+  [ "${#v}" -eq 64 ] || return 0
+  printf '%s' "$v"
+}
+# cc_need_digest — a certification whose digest cannot be READ is not a pass. Both carry arms claim
+# "check (c) is satisfied"; neither may do so without naming the artifact it certified. 14, not 9:
+# nothing was reviewed, no reviewer was spawned, and 9 is the code `auto-rail.sh` charges to the paid
+# attempt budget (its `review_state` classifies on the CODE alone).
+cc_need_digest() { # <digest> <field number>
+  [ -n "$1" ] && return 0
+  die "$E_CARRY_MARKER" "the recorder answered '$CC_TOKEN' but field $2 of its answer is not a readable 64-hex digest ('$(printf '%s' "${CC_OUT:-}" | cut -f"$2" | tr -d '\r' | command cut -c1-80)'). The digest is the artifact that answer is about, so a marker cannot be certified against it: NOTHING was reviewed and nothing should be bought. RETRY; if it repeats, the recorder's answer shape has changed and BOTH sides need fixing."
 }
 # record_head_verdict — the RECORDED head and its verdict, for the carry re-record. The
 # positional SHA handed to the recorder must be the REVIEWED one, never the live head: the
@@ -704,14 +778,81 @@ case "$CC_TOKEN" in
 esac
 case "$CC_TOKEN" in
   head)
-    err "$PROG: the recorder says a clean record is ALREADY bound to head ${HEAD:0:12}… for $REPO#$PR (check-carry rc=$CC_RC) — nothing is stale and no review is owed, so none was bought."
+    # ⛔ `head` IS AN IDENTITY ANSWER, NOT A VERDICT — AND THE DIFFERENCE WAS A FALSE CLEAN (P0, fresh
+    # review of PR #4256). `--check-carry` reports that a record is BOUND to this head; whether that
+    # record's verdict is `clean` is a DIFFERENT question, and `--check-carry` prints "reviewed NOT
+    # CLEAN" on stderr while still answering `head` with rc 0. The guard ABOVE (`record_at_head`, which
+    # requires `"verdict":"clean"`) already failed by the time this arm is reachable, so a record bound
+    # here that does not answer `record_at_head_family` is a NON-CLEAN one. Claiming "a clean record is
+    # already bound — no review is owed" over it, and discarding the recorder's own negative in
+    # `$CC_ERR`, is the one direction this command must never take.
+    # ⛔ THE NEGATIVE VERDICT IS THE RECORDER'S OWN DIAGNOSIS, NOT MY INFERENCE. When the record is
+    # `not-clean`, `--check-carry` says so on stderr and the token stays identity-based — so the
+    # discriminator is that line, never "I could not read the record here" (a box can hold no store
+    # for this repo at all: `registry-sync.sh pull` is named in the recorder's own hint, and inventing
+    # "open findings" over a store I cannot read would be a different false report).
+    if cc_negative; then
+      die "$E_ISSUES" "a record IS bound to head ${HEAD:0:12}… for $REPO#$PR, but it is NOT a clean verdict (check-carry rc=$CC_RC) — the last review on this PR left OPEN FINDINGS. An unchanged artifact is not an approval: no review was bought and none is owed until they are fixed.
+$CC_ERR
+  If you believe those findings are resolved, re-run the review explicitly rather than waiting for a carry."
+    fi
+    if record_at_head_family "$HEAD"; then
+      err "$PROG: a clean record is ALREADY bound to head ${HEAD:0:12}… for $REPO#$PR (check-carry rc=$CC_RC) — nothing is stale and no review is owed, so none was bought."
+    else
+      err "$PROG: the recorder says a record is ALREADY bound to head ${HEAD:0:12}… for $REPO#$PR (check-carry rc=$CC_RC) — nothing is stale and no review is owed, so none was bought."
+      err "  Its verdict is not readable on this box (no store record here), so it is reported as an identity claim, not as a clean one."
+    fi
     err "  Re-record only if the marker is missing from the PR body: $RECORDER $PR $HEAD <same verdict> $REPO --evidence comment:<id> --expect-head $HEAD"
     exit "$E_ALREADY" ;;
   carry|red-base-owned)
     # THE BEST CASE: the rendered diff is byte-identical, so the merge gate ALREADY carries
-    # this record across the head move. There is nothing to re-record and nothing to review.
+    # this record across the head move. There is nothing to re-record and nothing to review —
+    # PROVIDED the carried record is a CLEAN one and its marker is really where check (c) reads.
+    # ⛔ VERDICT FIRST (P0, fresh review of PR #4256). `--check-carry` answers "is the reviewed
+    # ARTIFACT the same", never "was it approved": it prints "reviewed NOT CLEAN — N open finding(s)"
+    # on stderr and still answers `carry` with rc 0. This arm used to exit 0 on the token alone, so a
+    # PR whose only review said `verdict=not-clean` with open blocking findings was reported as
+    # "NO REVIEW OWED" and rc=0 — which `auto-rail.sh` maps to `clean`. Pre-fix the same PR bought a
+    # review and exited 7 (issues). The discriminator is the recorder's OWN negative line, so a box
+    # that merely holds no store record is not turned into a finding nobody made.
+    if cc_negative; then
+      die "$E_ISSUES" "the recorder says the reviewed artifact is UNCHANGED at ${HEAD:0:12}… (check-carry rc=$CC_RC, token=$CC_TOKEN), but the record it would carry is NOT a clean verdict — the last review on this PR left OPEN FINDINGS. An unchanged artifact is not an approval: no review was bought, and none is owed until they are fixed.
+$CC_ERR"
+    fi
+    # ⛔ AND THE MARKER IS THE OTHER HALF (P1). Exit 0 here tells the caller and every downstream
+    # reader (auto-rail: `0|5 -> clean`) that the required check is satisfied. Check (c) reads the
+    # SIGNED MARKER IN THE PR BODY, and the store record is not it: a body edit that wipes the marker
+    # (this file's own #1224 doctrine), a dropped marker post, or a store synced from another box all
+    # leave a valid store record and a RED check. So the body is read, and a signature-bound marker for
+    # this PR/repo that CARRIES THE DIGEST THE CARRY IS ABOUT is required — the carried record's marker
+    # is bound to the RECORDED head, which is exactly the point of rule (b)/(c).
+    # ⛔ THE DIGEST, NOT MERE PRESENCE (P1, fresh review at `085a6e65c118`). `--check-carry` reports the
+    # pair its answer is about as fields 2 and 3 of stdout (`carry\t<recorded diff>\t<live diff>`), and
+    # check (c)'s carry path certifies exactly that pair: it SKIPS a digest-less candidate
+    # (`c_carry_resolve`: `nodhead` → "candidates exist but none carries a digest", rc 2) and answers
+    # `fresh` for a digest that does not match. A marker scan that stopped at "a signed marker exists
+    # at some head" therefore exited 0 over a RED check in two reachable states — a pre-#2982
+    # digest-less marker, and an OLDER marker left behind by the very body edit this arm is about.
+    CB_WANT="$(cc_answer_field 2)"
+    cc_need_digest "$CB_WANT" 2
+    CB_BODY_RC=0; CB_BODY=""; CB_MARKER=""
+    CB_BODY="$(env -u GH_REPO gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""' 2>/dev/null)" || CB_BODY_RC=$?
+    [ "$CB_BODY_RC" -eq 0 ] && CB_MARKER="$(marker_state "$CB_BODY" any-head "$CB_WANT")"
+    case "$CB_BODY_RC:$CB_MARKER" in
+      0:signed) : ;;
+      0:unsigned)
+        die "$E_CARRY_MARKER" "the carried record is clean and the artifact is unchanged, but the marker in the PR BODY at that record's head is UNSIGNED (no signature could be minted: AI_REVIEW_GATE_KEY is not configured), so check (c) stays RED and nothing merges on it. NOTHING was reviewed and nothing should be bought: re-post the marker signed after fixing the key — \`$RECORDER $PR <the recorded head> clean $REPO --evidence comment:<id>\`." ;;
+      0:nodigest)
+        die "$E_CARRY_MARKER" "the carried record is clean and the artifact is unchanged, but the signed marker in the PR BODY carries NO \`diff=\` group (a pre-#2982 marker), while the carry is over diff ${CB_WANT:0:12}… — check (c)'s carry path SKIPS a digest-less candidate (it answers 'candidates exist but none carries a digest'), so it stays RED and nothing merges. NOTHING was reviewed. Re-run the recorder at the recorded head so it re-posts the marker WITH the digest: \`$RECORDER $PR <the recorded head> clean $REPO --evidence comment:<id>\` (the append is idempotent)." ;;
+      0:mismatch)
+        die "$E_CARRY_MARKER" "the carried record is clean and the artifact is unchanged, but the signed marker in the PR BODY names a DIFFERENT diff than the one being carried (${CB_WANT:0:12}…) — it attests a record that is not this carry (the surviving-marker half of the body-edit case). check (c) asks the producer about the carried pair and is answered \`fresh\`, so it stays RED and nothing merges. NOTHING was reviewed. Re-run the recorder at the recorded head to append a marker for the diff on disk now: \`$RECORDER $PR <the recorded head> clean $REPO --evidence comment:<id>\`." ;;
+      0:*)
+        die "$E_CARRY_MARKER" "the carried record is clean and the artifact is unchanged, but the PR BODY carries NO signed marker for $REPO#$PR at diff ${CB_WANT:0:12}… — check (c) reads the BODY, not the record store, so it would stay red (the recorder's evidence post is best-effort). NOTHING was reviewed. Re-run the recorder at the recorded head to retry the post: \`$RECORDER $PR <the recorded head> clean $REPO --evidence comment:<id>\` (its append is idempotent), then re-run the merge." ;;
+      *)
+        die "$E_RETRY" "the carried record is clean and the artifact is unchanged, but the PR BODY could not be READ (gh rc=$CB_BODY_RC), so the marker check (c) consumes could not be confirmed — a failed READ is not a missing marker and not a changed artifact. NOTHING was reviewed; RETRY once the API recovers." ;;
+    esac
     log_line "$PROG: NO REVIEW OWED — the recorder's own predicate says the reviewed DIFF is unchanged at the current head (check-carry rc=$CC_RC, token=$CC_TOKEN)."
-    log_line "  The head moved for a base-only reason; the merge gate carries this record as-is. Nothing was re-recorded and no reviewer was spawned."
+    log_line "  The head moved for a base-only reason; the merge gate carries this record as-is. The carried record's verdict is clean-family and its SIGNED body marker — carrying diff ${CB_WANT:0:12}…, the artifact check (c) certifies — was read back. Nothing was re-recorded and no reviewer was spawned."
     [ -n "$CC_ERR" ] && printf '%s\n' "$CC_ERR" >&2
     exit 0 ;;
   carry-patch)
@@ -740,18 +881,27 @@ case "$CC_TOKEN" in
       # while the gate stayed RED and no review existed — and the state SELF-LOCKS: the next
       # `--check-carry` reads the store, now holding a record at the live head, answers `head`, and this
       # seam exits 5 ("nothing to re-record"), so nothing ever re-posts the marker. The SAME two
-      # refusals this file already makes after a fresh record (:4009 unsigned, :4011 absent) are owed
-      # here, for the same reason: rc=0 from the recorder is not proof its artifact landed.
-      CR_BODY_RC=0; CR_BODY=""; CR_MARKER=""
+      # refusals this file already makes after a fresh record are owed here, for the same reason:
+      # rc=0 from the recorder is not proof its artifact landed.
+      # ⛔ AND THE MARKER MUST NAME THE ARTIFACT, NOT MERELY EXIST (P1, fresh review at
+      # `085a6e65c118`). The re-record landed at the LIVE head, so the digest this arm certifies is
+      # field 3 — the LIVE diff — which is the one check (c)'s HEAD-BOUND matcher reads. A marker that
+      # is signed but DIGEST-LESS (`nodigest`, a pre-#2982 marker) or that names another record's diff
+      # (`mismatch`) leaves that matcher RED, so PRESENCE ALONE would exit 0 (`auto-rail: clean`) over a
+      # RED check. This test is STRICTER than check (c)'s head-bound matcher, which reads no `diff=` at
+      # all — strictness can only REFUSE a carry here, never certify one check (c) would reject.
+      CR_BODY_RC=0; CR_BODY=""; CR_MARKER=""; CR_WANT=""
       if [ "$CR_STORE_OK" = 1 ]; then
+        CR_WANT="$(cc_answer_field 3)"
+        cc_need_digest "$CR_WANT" 3
         CR_BODY="$(env -u GH_REPO gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""' 2>/dev/null)" || CR_BODY_RC=$?
-        [ "$CR_BODY_RC" -eq 0 ] && CR_MARKER="$(marker_state "$CR_BODY")"
+        [ "$CR_BODY_RC" -eq 0 ] && CR_MARKER="$(marker_state "$CR_BODY" "" "$CR_WANT")"
       fi
       CR_MARKER_OK=0
       [ "$CR_MARKER" = signed ] && CR_MARKER_OK=1
       if [ "$CR_STORE_OK" = 1 ] && [ "$CR_MARKER_OK" = 1 ]; then
         log_line "$PROG: NO REVIEW OWED — the reviewed PATCH is byte-identical at ${RH:0:12}… and ${HEAD:0:12}… (check-carry rc=$CC_RC, token=carry-patch)."
-        log_line "  The record was RE-RECORDED at the current head ($RV), which is a mechanical re-binding, not a new verdict. The SIGNED body marker for this head was read back (the artifact check (c) consumes). The reviewer was not spawned."
+        log_line "  The record was RE-RECORDED at the current head ($RV), which is a mechanical re-binding, not a new verdict. The SIGNED body marker for this head (diff ${CR_WANT:0:12}…) — the artifact check (c) consumes — was read back. The reviewer was not spawned."
         [ -n "$CR_LOG" ] && sed -n '1,40p' "$CR_LOG" | sed 's/^/  /'
         [ -n "$CR_LOG" ] && rm -f "$CR_LOG"
         exit 0
@@ -762,13 +912,17 @@ case "$CC_TOKEN" in
       # `b454f9f1c2a8`). Every arm below refused BEFORE a reviewer was spawned, so all of them bought
       # nothing — but `auto-rail.sh`'s `review_state` classifies on the CODE alone, and 9 is the arm a
       # recorder that RAN AND FAILED after a paid review also reaches. One code cannot mean both "charge
-      # this to the paid budget" and "charge nothing", so the two marker refusals get 14 (classified
+      # this to the paid budget" and "charge nothing", so the marker refusals get 14 (classified
       # `refused`, its ledger line handed back) and only the arms that can follow a paid review keep 9.
       case "$CR_BODY_RC:$CR_MARKER" in
         0:unsigned)
           die "$E_CARRY_MARKER" "the carry re-record wrote a clean record at the CURRENT head (${HEAD:0:12}…) in the record STORE, but the marker it appended to the PR body is UNSIGNED — no signature could be minted (AI_REVIEW_GATE_KEY is not configured), so NEITHER channel check (c) admits (the body, or the admitted PR COMMENT) carries a marker it can accept, and the merge is refused on this record. NOTHING was reviewed and nothing more should be bought. ⛔ THE REMEDY IS THE RECORDED HEAD, NOT THIS ONE: fix the key, then re-mint — \`$RECORDER $PR $RH $RV $REPO\`, a carry re-mint against the prior signed marker. ⛔ The live-head form with \`--evidence\`/\`--expect-head\` is REFUSED here and can never work: in a carry the review comment PREDATES this head by construction, so the recorder's postdate arm refuses it as an artifact that cannot attest a revision which did not exist yet. \`--flush-pending\` does not help either — it would re-deliver these same UNSIGNED bytes." ;;
         0:absent)
           die "$E_CARRY_MARKER" "the carry re-record wrote a clean record at the CURRENT head (${HEAD:0:12}…) in the record STORE, but the PR BODY carries no marker bound to $REPO#$PR at that head. ⛔ THE BODY IS NOT THE ONLY CHANNEL check (c) ADMITS: it also accepts this marker LINE as an OWNER/MEMBER/COLLABORATOR PR COMMENT, and the recorder posts exactly that copy — a SUCCESS it reports and exits 0 on — when its body READ fails while the comment post succeeds. (A failed body PATCH is a DIFFERENT arm: it exits 5, body-marker-unposted, which leaves the store half marked failed, so this seam falls through to a full review and never reaches here.) So if that COMMENT copy landed, check (c) is already satisfied and what is owed is the BODY copy and the \`edited\` re-trigger it fires, NOT a verdict. NOTHING was reviewed. Land the copy the recorder kept — \`$RECORDER --flush-pending $PR $REPO\` (it delivers the marker a previous run minted, WITHOUT re-recording and WITHOUT a new review) — then re-run the merge; if it answers 'nothing pending', re-mint at the RECORDED head: \`$RECORDER $PR $RH $RV $REPO\`. ⛔ The live-head form with \`--evidence\`/\`--expect-head\` is REFUSED here and can never work: the review comment predates this head by construction in a carry, so the recorder's postdate arm will not accept it." ;;
+        0:nodigest)
+          die "$E_CARRY_MARKER" "the patch re-record LANDED at ${HEAD:0:12}… ($RV), but the signed marker for this head carries NO \`diff=\` group (a pre-#2982 marker), while check (c)'s HEAD-BOUND matcher reads that digest — so it stays RED and nothing merges. NOTHING was reviewed and nothing more should be bought. Land the marker the re-record minted, which DOES carry the digest — \`$RECORDER --flush-pending $PR $REPO\` (no new record, no new review) — then re-run the merge. ⛔ The live-head form with \`--evidence\`/\`--expect-head\` is REFUSED here and can never work: in a carry the review comment PREDATES this head by construction, so the recorder's postdate arm will not accept it." ;;
+        0:mismatch)
+          die "$E_CARRY_MARKER" "the patch re-record LANDED at ${HEAD:0:12}… ($RV), but the signed marker in the PR BODY names a DIFFERENT diff than this head's (${CR_WANT:0:12}…) — it attests another record, so check (c) reads the wrong artifact and stays RED. NOTHING was reviewed and nothing more should be bought. Land the marker the re-record minted for THIS head's diff — \`$RECORDER --flush-pending $PR $REPO\` (no new record, no new review) — then re-run the merge. ⛔ The live-head form with \`--evidence\`/\`--expect-head\` is REFUSED here and can never work: in a carry the review comment PREDATES this head by construction, so the recorder's postdate arm will not accept it." ;;
         0:*) : ;;   # the store half itself failed → the ordinary review, exactly as before
         *)
           die "$E_RETRY" "the carry re-record landed in the record STORE at ${HEAD:0:12}…, but the PR BODY could not be READ (gh rc=$CR_BODY_RC) so the marker check (c) consumes could not be confirmed — a failed READ is not a missing marker and is not a changed artifact, so NOTHING was reviewed and nothing more should be bought. RETRY once the API recovers; do not re-review for a read failure." ;;
@@ -4467,9 +4621,11 @@ fi
 if ! record_at_head "$HEAD"; then
   die "$E_RECORD" "record-review.sh returned rc=0 but NO clean record bound to head ${HEAD:0:12}… is in $STORE — refusing to report success (transcript: $TRANSCRIPT)"
 fi
-# ⛔ `marker_state` IS DEFINED ABOVE (§2b), NOT HERE (P2, fresh review of #4256): the carry-patch arm
-# asks it before this point, because the record STORE is only half the attestation — check (c) reads the
-# PR BODY. One definition, two callers; the rationale lives with the definition.
+# ⛔ THE DEFINITION ABOVE IS THE ONLY ONE (P2, cherry-pick onto the squashed #4256): this file
+# carried a SECOND, head-scoped `marker_state` 3,400 lines below, and in bash the LAST definition
+# wins — so the `any-head` scope the carry arms rely on was silently replaced by a head-scoped one,
+# and a carried marker (bound to the RECORDED head) read as `absent`. Callers here pass one argument
+# and get the head-scoped behaviour; the carry arms pass `any-head`.
 # ⛔ A FUNCTION CALLED IN A COMMAND SUBSTITUTION CANNOT PUBLISH A GLOBAL (P3, this lane — found by the
 # new arm going red for the WRONG reason): `MARKER_STATE="$(marker_state ...)"` runs in a subshell, so
 # the diff group it parsed died with it and the seam fell back to a live read that could itself fail.
