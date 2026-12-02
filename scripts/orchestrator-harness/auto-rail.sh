@@ -203,9 +203,13 @@ knob_fits BATCH_RAIL_MAX_S "$BATCH_RAIL_MAX_S"
 # ⛔ THE DEFAULT IS DERIVED FROM THE REAL CEILING, NOT PICKED AS A ROUND NUMBER. A group is at most `MAX`
 # rails, each bounded by `BATCH_RAIL_MAX_S`, so `MAX × BATCH_RAIL_MAX_S` (8 × 3600 = 28800s) is the LONGEST
 # a HEALTHY driver can legitimately hold its lock; +1800s of slack covers process start, `LAUNCH_VERIFY_S`
-# and `RAIL_BOUND_POLL_S` overshoot. The previous shipped default was 21600s — SMALLER than that ceiling —
-# and the comment beside it ("6 h is far beyond any group") was arithmetically false: the lock of a live
-# group in its last rails expired mid-round, which is the duplicate-group direction, not the safe one.
+# and `RAIL_BOUND_POLL_S` overshoot. NOTHING SHIPPED A SMALLER DEFAULT: origin/main carries no `BATCH_`
+# knob at all. The 21600s figure came from THIS CHANGE'S OWN FIRST DRAFT (`339f00a8e`), under the old name
+# `BATCH_CLAIM_MAX_S`, and its comment there ("6 h is far beyond any group") was arithmetically false —
+# SMALLER than the 28800s ceiling, so the lock of a live group in its last rails would have expired
+# mid-round, which is the duplicate-group direction, not the safe one. The draft was renamed before review
+# (#4176 review cycle 1) and `BATCH_LOCK_MAX_S` was born deriving this ceiling, so the false default never
+# existed on a shipped path.
 # ⛔ DECLARED HERE, AFTER `MAX`, `RAIL_MAX_S` AND `BATCH_RAIL_MAX_S`: a derived default read before its
 # base expands an unset name under `set -u` and kills the actuator at startup — the crash already recorded
 # in the batch-knobs comment above. No knob below may be moved above the knob it derives from.
@@ -449,8 +453,9 @@ batch_lock_live() {  # $1 = repo; rc 0 = a live batch driver owns this repo's gr
   # like a guard. An unreadable lock is not a live one, so it must fall through, not match.
   case "${pid:-}${at:-}" in ''|*[!0-9]*) return 1 ;; esac
   now=$(date +%s); age=$(( now - at ))
-  # (2) `kill -0` FAILING IS A VERDICT, NOT UNCERTAINTY: no such process means the group is over, whatever
-  # the epoch says. Returning before the age test is the whole fix — see the precedence note above.
+  # (4) FIRST, BEFORE THE AGE TEST — `kill -0` FAILING IS A VERDICT, NOT UNCERTAINTY: no such process means
+  # the group is over, whatever the epoch says. Returning DEAD here is the whole fix — see the precedence
+  # note above; it reaches (4)'s conclusion without consulting (3)'s epoch at all.
   kill -0 "$pid" 2>/dev/null || return 1
   # (2) THE IDENTITY TEST BEFORE THE AGE TEST: our driver's argv keeps the lock LIVE however long its
   # group has been running. `ps` is captured into a variable so its OWN status is what is tested — a
@@ -460,8 +465,9 @@ batch_lock_live() {  # $1 = repo; rc 0 = a live batch driver owns this repo's gr
       *batch-land.py*) return 0 ;;
     esac
   fi
-  # (3)/(4) LIVE but not provably ours (a recycled pid), or `ps` itself unreadable: the epoch is the only
-  # backstop left, and it ABSTAINS to LIVE.
+  # (3) LIVE but not provably ours (a recycled pid), or `ps` itself unreadable: the epoch is the only
+  # backstop left, and it ABSTAINS to LIVE. This is the ONLY arm that consults the age — (2) returns LIVE
+  # on identity alone and (4)'s verdict is reached above on `kill -0`, not here.
   [ "$age" -lt "$BATCH_LOCK_MAX_S" ]
 }
 
@@ -2107,7 +2113,14 @@ PY
     if [ "$BATCH_LAND" = 1 ] && [ -n "$BATCH_DRIVER" ]; then
       if batch_lock_live "$repo"; then
         _batch_inflight=1
-        log_line "$repo BATCH-IN-FLIGHT — a group still owns this repo's green population (lock $(batch_lock_file "$repo")); green candidates are deferred to it rather than re-planned, because a second group over the same PRs is the duplicate-merge shape `rail_already_running` cannot see between two rails of the first"
+        # ⛔ NO UNESCAPED BACKTICKS IN THIS DOUBLE-QUOTED MESSAGE (#4176 review cycle 4, P2): the clause
+        # around `rail_already_running` was written with BARE backticks, so bash ran it as COMMAND
+        # SUBSTITUTION — it CALLED the function with no arguments, died under `set -u` on `$1`, and deleted
+        # the clause at the exact word that explains the deferral, while printing one `$1: unbound variable`
+        # to stderr on EVERY pass a group was in flight (launchd's StandardErrorPath). Same class as the
+        # MAX_TOTAL note at the head of this file; the batch suite now expands this message and matches the
+        # explanation FRAGMENT, so a bare `BATCH-IN-FLIGHT` token match can no longer pass over it.
+        log_line "$repo BATCH-IN-FLIGHT — a group still owns this repo's green population (lock $(batch_lock_file "$repo")); green candidates are deferred to it rather than re-planned, because a second group over the same PRs is the duplicate-merge shape \`rail_already_running\` cannot see between two rails of the first"
       elif candidate_deferred "$repo" $REPOS; then
         read -r _bown _btotal _bunk <<< "$(rails_for_repo "$repo" $REPOS)"
         log_line "$repo BATCH-SKIPPED ($_bown rails on this repo + $_bunk unattributed, $_btotal live, max=$MAX max_total=$MAX_TOTAL) — no group is built while this repo has no slot; each candidate below keeps its own deferral, which is the stricter of the two"
@@ -2135,7 +2148,7 @@ PY
           while IFS=$'\t' read -r _kind pr _att; do
             [ "${_kind:-}" = green ] || continue
             [ "$_batch_n" -lt "$MAX" ] || break
-            # ⛔ THE GROUP TAKES ONLY ROWS THE DRIVER CAN DISPATCH (#4176 review round 12, measured).
+            # ⛔ THE GROUP TAKES ONLY ROWS THE DRIVER CAN DISPATCH (#4176 review cycle 1).
             # `batch-land.py` dispatches a lane only when `bulk.plan` answers AT or CARRY, which needs a
             # CLEAN attestation AT THE HEAD — `_att = at-head`. The per-candidate loop below defers every
             # `in_batch_group` candidate BEFORE its attestation arm, and that arm is where a

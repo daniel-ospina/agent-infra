@@ -539,6 +539,42 @@ else
     || ok "E·2: with no group in flight no row is deferred by this clause"
 fi
 
+# ⛔ (E·3) THE IN-FLIGHT MESSAGE MUST SURVIVE ITS OWN EXPANSION (#4176 review CYCLE 4, P2 — measured). The
+# BATCH-IN-FLIGHT line carried BARE backticks around `rail_already_running` inside a DOUBLE-QUOTED string, so
+# bash ran it as COMMAND SUBSTITUTION: it CALLED the function with no arguments, died under `set -u` on `$1`,
+# and deleted the clause at the exact word that explains the deferral — plus one `$1: unbound variable` on
+# stderr on EVERY pass a group was in flight. A bare `BATCH-IN-FLIGHT` TOKEN match passes straight over that
+# hole, which is how it survived three review cycles; so this arm EXPANDS the shipped line and matches the
+# EXPLANATION FRAGMENT, the same way `auto-rail.accounting.test.sh` pins its refusal reasons rather than just
+# `REFUSED: MAX_TOTAL=`. MUTANT it reddens: any re-bared backtick, or a deleted/truncated clause.
+_inflight_line=$(grep -m1 'log_line "\$repo BATCH-IN-FLIGHT ' "$SUT")
+if [ -z "$_inflight_line" ]; then
+  bad "E·3: the pass loop has no BATCH-IN-FLIGHT message at all"
+else
+  _inflight_out=$(
+    set -u
+    log_line() { printf '%s' "$1"; }
+    # The pre-fix string CALLS this with NO arguments; the stub takes `$1` exactly like the real one, so an
+    # unescaped backtick reproduces the `set -u` death instead of being rescued by a tolerant stub.
+    rail_already_running() { local _r=$1; printf 'RAIL'; }
+    batch_lock_file() { printf '%s' "$T/batch-x.lock"; }
+    repo=daniel-ospina/agent-infra
+    eval "$_inflight_line"
+  )
+  case "$_inflight_out" in
+    # ⛔ ONE PATTERN, SINGLE-QUOTED, WITH THE BACKTICKED NAME INSIDE IT — not two fragments joined by `*`.
+    # The mutant does not delete the whole clause, it deletes exactly the BACKTICKED WORD (the command
+    # substitution expands empty), so a two-fragment pattern with `*` between them matches the broken
+    # message as happily as the fixed one and this arm would prove nothing (measured on the first draft).
+    *'the duplicate-merge shape `rail_already_running` cannot see between two rails of the first'*)
+      ok "E·3: the in-flight message keeps its EXPLANATION after expansion, backticked function name and all (${#_inflight_out} chars)" ;;
+    *BATCH-IN-FLIGHT*)
+      bad "E·3: BATCH-IN-FLIGHT is emitted but its EXPLANATION is TRUNCATED at 'the duplicate-merge shape' (${#_inflight_out} chars) — the backticked word was eaten by command substitution; escaping the backticks is the fix" ;;
+    *)
+      bad "E·3: the BATCH-IN-FLIGHT message does not survive expansion at all ('${_inflight_out:0:60}') — a bare backtick in a double-quoted log message runs the function as a command" ;;
+  esac
+fi
+
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ auto-rail batch suite: all $pass assertions passed"
 else echo "❌ auto-rail batch suite: $fail failure(s), $pass passed"; fi

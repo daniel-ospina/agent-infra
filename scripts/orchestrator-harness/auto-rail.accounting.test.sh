@@ -215,11 +215,18 @@ loop_call=$(sed -n 's/^[[:space:]]*if candidate_deferred \(.*\); then$/\1/p' "$S
 guard_call=$(sed -n 's/^[[:space:]]*rail_already_running \(.*\); _rail_rc=\$?$/\1/p' "$SUT")
 [ "$guard_call" = '"$repo" "$pr"' ] \
   || bad "the loop must ASK rail_already_running about THIS REPO's #pr (got 'rail_already_running $guard_call') — a guard asked about the number alone skips the wrong repo's candidate"
-skip_sites=$(sed -n 's/^[[:space:]]*if rail_says_skip "\(.*\)"; then$/\1/p' "$SUT")
+skip_sites=$(sed -n 's/^[[:space:]]*\(if\|elif\) rail_says_skip "\(.*\)"; then$/\2/p' "$SUT")
 skip_n=$(printf '%s\n' "$skip_sites" | grep -c . | tr -d ' ')
 # No `sort -u`: it de-duplicates ARGUMENTS, not call sites, so a third site spelled with one of these two
 # variables collapsed to a count of 2 and a third site that OMITS the guard never appeared at all. The
-# count is asserted against the raw lines, so any ADDED call site reddens it whatever it is spelled.
+# count is asserted against the raw lines, so any ADDED site reddens it whatever it is spelled.
+# ⛔ WHAT THE ANCHOR SEES, EXACTLY: `^[[:space:]]*(if|elif) rail_says_skip "…"; then$` — an `if`-LED **or
+# `elif`-LED** call whose `then` sits on the same line. The `elif` arm is not cosmetic: the pre-#4176 anchor
+# was `if`-only, so a third launch site spelled `elif rail_says_skip …` was neither counted NOR caught —
+# the same blind spot this change fixed in the SUT, reproduced in its own pin. Still out of scope (and
+# stated so rather than implied): a call whose `then` is on the NEXT line, and a third launch path that
+# never calls `rail_says_skip` at all — that one has no matching line anywhere, and the driven arms above,
+# not this text pin, are what cover it.
 skip_args=$(printf '%s\n' "$skip_sites" | grep . | LC_ALL=C sort | tr '\n' ' ')
 # ⛔ TWO CALL SITES, AND BOTH ARE REQUIRED (agent-infra#4176). `rail_says_skip` is the ONE spelling of
 # "0 = skip, 1 = go, anything else = cannot tell, skip anyway", and since #4176 it is asked at BOTH places a
@@ -227,10 +234,11 @@ skip_args=$(printf '%s\n' "$skip_sites" | grep . | LC_ALL=C sort | tr '\n' ' ')
 # rails of the same group, so a member already in flight must be dropped BEFORE the group is written) and the
 # per-candidate loop. Keeping the assertion at exactly one value would have let either site drop the guard
 # and keep the suite GREEN, which is the mutation this arm exists to fail.
-# ⛔ WHAT THIS PINS, EXACTLY: the NUMBER of `if rail_says_skip "<x>"; then` sites is 2, and their arguments
-# are exactly `$_brail_rc` and `$_rail_rc`. A THIRD site with EITHER spelling (or any other) reddens the
-# count. What it does NOT see is a third launch path that never calls `rail_says_skip` at all — that has no
-# line matching the anchor; the driven arms above, not this text pin, are what cover it.
+# ⛔ WHAT THIS PINS, EXACTLY: the NUMBER of `(if|elif) rail_says_skip "<x>"; then` sites is 2, and their
+# arguments are exactly `$_brail_rc` and `$_rail_rc`. A THIRD site with EITHER spelling (or any other) and
+# EITHER keyword reddens the count. What it does NOT see is a third launch path that never calls
+# `rail_says_skip` at all — that has no line matching the anchor; the driven arms above, not this text pin,
+# are what cover it.
 [ "$skip_n" = 2 ] \
   || bad "the loop must ACT on the guard's answer via rail_says_skip at EXACTLY TWO launch sites — the group planner and the per-candidate loop — got $skip_n: '$skip_args'"
 [ "$skip_args" = '$_brail_rc $_rail_rc ' ] \
