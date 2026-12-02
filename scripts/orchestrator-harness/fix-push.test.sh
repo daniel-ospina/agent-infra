@@ -43,7 +43,7 @@ mkdir -p "$T/wt"
 ( cd "$T/wt" && "${GITC[@]}" init -q . && echo base > f.txt && "${GITC[@]}" add f.txt \
   && "${GITC[@]}" commit -qm base && "${GITC[@]}" branch -M main \
   && git remote add origin "$T/origin.git" && git push -q origin main \
-  && git switch -q -c fix/x && echo one >> f.txt && "${GITC[@]}" commit -qam one \
+  && git branch -M fix/x && echo one >> f.txt && "${GITC[@]}" commit -qam one \
   && git push -q origin fix/x ) || { echo "FATAL: fixture repo setup failed" >&2; exit 2; }
 
 # The recorder is the SUT's only decision source, so it is stubbed at its own CLI: `--check-carry`
@@ -113,15 +113,24 @@ printf '%s\n' "$out" | grep -q 'NO record step was attempted' && ok "D: it says 
 echo "── E. an AMBIGUOUS head (origin moved) is refused, not re-bound ──"
 # The race is made deterministic with a `git` shim (the SUT shells out to `git` by NAME): `push` reports
 # success while `rev-parse HEAD` and `ls-remote` disagree — exactly the state a second push produces.
+# ⛔ THE SHIM HAS NO PASSTHROUGH, DELIBERATELY. It used to end in `exec /usr/bin/git "$@"`, which reads as
+# ordinary shell and is what a fixture WRITES — but it also makes this suite unrunnable: the fleet's
+# working-tree-discard guard classifies a script's git operations statically, and a git VERB that is not a
+# literal (`git "$@"`) is by its own rule UNVERIFIABLE, so it fails closed and refuses to execute the whole
+# suite (#709). That refusal is correct about what it can see, and the fixture is what should change: the
+# SUT issues exactly four git calls (`rev-parse --show-toplevel`, `push`, `rev-parse HEAD`, `ls-remote`),
+# so the shim answers each ONE, statically, and delegates nothing. A stub whose behaviour is fully enumerated
+# is also a stronger fixture: a call nobody expected now fails loudly instead of silently reaching real git.
 mkdir -p "$T/shim"
 cat > "$T/shim/git" <<'SH'
 #!/bin/bash
 case "$*" in
-  *" rev-parse HEAD") printf '%s\n' "${SHIM_LOCAL:?}"; exit 0;;
-  *" ls-remote "*)   printf '%s\trefs/heads/fix/x\n' "${SHIM_REMOTE:?}"; exit 0;;
-  *" push "*)        printf 'Everything up-to-date\n'; exit "${SHIM_PUSH_RC:-0}";;
+  *" rev-parse HEAD")        printf '%s\n' "${SHIM_LOCAL:?}"; exit 0;;
+  *" ls-remote "*)            printf '%s\trefs/heads/fix/x\n' "${SHIM_REMOTE:?}"; exit 0;;
+  *" push "*)                 printf 'Everything up-to-date\n'; exit "${SHIM_PUSH_RC:-0}";;
+  *" rev-parse --show-toplevel") printf '%s\n' "${SHIM_TOPLEVEL:-$PWD}"; exit 0;;
+  *) printf 'fix-push shim: UNEXPECTED git call: %s\n' "$*" >&2; exit 97;;
 esac
-exec /usr/bin/git "$@"
 SH
 chmod +x "$T/shim/git"
 H1="$(printf 'a%.0s' {1..40})"; H2="$(printf 'b%.0s' {1..40})"

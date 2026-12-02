@@ -138,26 +138,6 @@ case "${RED_CAP}" in ''|*[!0-9]*)
 # what the loop FALLS BACK to when the driver cannot be resolved. That fallback is deliberate and is
 # stated as a throughput regression, not a safety one: the per-PR path still runs the rail, still
 # re-reads every check, and refuses rather than merging anything unverified.
-BATCH_LAND=${BATCH_LAND:-1}
-case "${BATCH_LAND}" in 0|1) ;; *)
-  echo "$(date -u +%FT%TZ) REFUSED: BATCH_LAND='${BATCH_LAND}' is neither 0 nor 1 — an unparseable value must not silently mean 'off' (the pre-#4176 path) or 'on' (a path this file cannot name)" >> "$LOG"; exit 3;; esac
-# The batch driver's per-PR wall bound. The same number and the same meaning as `RAIL_MAX_S`: an attempt
-# that has not reached a verdict is TERM'd by the driver, which then reports the rail-run state `killed`
-# (never a refusal, never a landing). One knob per surface so a box can tune them independently.
-BATCH_RAIL_MAX_S=${BATCH_RAIL_MAX_S:-$RAIL_MAX_S}
-case "${BATCH_RAIL_MAX_S}" in ''|*[!0-9]*)
-  echo "$(date -u +%FT%TZ) REFUSED: BATCH_RAIL_MAX_S='${BATCH_RAIL_MAX_S}' is not a positive integer — a non-number makes the bound's comparison ERROR, which reads as FALSE, i.e. no bound at all" >> "$LOG"; exit 3;; esac
-knob_fits BATCH_RAIL_MAX_S "$BATCH_RAIL_MAX_S"
-[ "$BATCH_RAIL_MAX_S" -gt 0 ] || { echo "$(date -u +%FT%TZ) REFUSED: BATCH_RAIL_MAX_S='${BATCH_RAIL_MAX_S}' is not a POSITIVE integer — 0 leaves a batched rail unbounded, which is the #4001 defect the bound removes" >> "$LOG"; exit 3; }
-# How long a batch claim may read as alive when its pid cannot be checked. A batch holds the green
-# population for the duration of its group (N sequential rails), so the claim must outlive one rail but
-# never strand the queue: a dead driver's claim must expire WITHOUT an operator. 6 h is far beyond any
-# group this loop will build (MAX rails × RAIL_MAX_S is the real ceiling) and is a knob.
-BATCH_CLAIM_MAX_S=${BATCH_CLAIM_MAX_S:-21600}
-case "${BATCH_CLAIM_MAX_S}" in ''|*[!0-9]*)
-  echo "$(date -u +%FT%TZ) REFUSED: BATCH_CLAIM_MAX_S='${BATCH_CLAIM_MAX_S}' is not a positive integer — a non-number makes the staleness comparison ERROR, which reads as FALSE, i.e. a claim that never expires and a green queue that never moves" >> "$LOG"; exit 3;; esac
-knob_fits BATCH_CLAIM_MAX_S "$BATCH_CLAIM_MAX_S"
-[ "$BATCH_CLAIM_MAX_S" -gt 0 ] || { echo "$(date -u +%FT%TZ) REFUSED: BATCH_CLAIM_MAX_S='${BATCH_CLAIM_MAX_S}' is not a POSITIVE integer — 0 expires a claim the instant it is written, i.e. a second batch over the same PRs while the first is landing them" >> "$LOG"; exit 3; }
 LAUNCH_VERIFY_S=${LAUNCH_VERIFY_S:-3}
 case "${LAUNCH_VERIFY_S}" in ''|*[!0-9]*)
   echo "$(date -u +%FT%TZ) REFUSED: LAUNCH_VERIFY_S='${LAUNCH_VERIFY_S}' is not a non-negative integer" >> "$LOG"; exit 3;; esac
@@ -198,6 +178,34 @@ case "${RAIL_MAX_S}" in ''|*[!0-9]*)
   echo "$(date -u +%FT%TZ) REFUSED: RAIL_MAX_S='${RAIL_MAX_S}' is not a positive integer — a non-number makes the bound's own comparison ERROR, which reads as FALSE, i.e. no bound at all" >> "$LOG"; exit 3;; esac
 knob_fits RAIL_MAX_S "$RAIL_MAX_S"
 [ "$RAIL_MAX_S" -gt 0 ] || { echo "$(date -u +%FT%TZ) REFUSED: RAIL_MAX_S='${RAIL_MAX_S}' is not a POSITIVE integer — 0 leaves a rail unbounded, which is the #4001 defect this bound removes" >> "$LOG"; exit 3; }
+# ── THE BATCH'S OWN KNOBS (agent-infra#4176) ─────────────────────────────────────────────────────────
+# ⛔ THESE ARE DECLARED AFTER `RAIL_MAX_S` ON PURPOSE, and the order is load-bearing rather than tidy:
+# `BATCH_RAIL_MAX_S` DERIVES its default from `RAIL_MAX_S`, so declaring it earlier expanded an unset
+# name under `set -u` and killed the actuator at startup — before a single knob was validated, on EVERY
+# invocation, including the ones that only wanted to report a bad knob. Measured: `auto-rail.sh` exited
+# rc 1 with `RAIL_MAX_S: unbound variable` where it owed rc 3 for the knob it was actually asked about,
+# and `auto-rail.accounting.test.sh` read that as 38 separate refusals that never happened. A derived
+# default must be spelled ${A:-${B:-fallback}} and read its base AFTER the base exists.
+BATCH_LAND=${BATCH_LAND:-1}
+case "${BATCH_LAND}" in 0|1) ;; *)
+  echo "$(date -u +%FT%TZ) REFUSED: BATCH_LAND='${BATCH_LAND}' is neither 0 nor 1 — an unparseable value must not silently mean 'off' (the pre-#4176 path) or 'on' (a path this file cannot name)" >> "$LOG"; exit 3;; esac
+# The batch driver's per-PR wall bound. The same number and the same meaning as `RAIL_MAX_S`: an attempt
+# that has not reached a verdict is TERM'd by the driver, which then reports the rail-run state `killed`
+# (never a refusal, never a landing). One knob per surface so a box can tune them independently.
+BATCH_RAIL_MAX_S=${BATCH_RAIL_MAX_S:-${RAIL_MAX_S:-3600}}
+case "${BATCH_RAIL_MAX_S}" in ''|*[!0-9]*)
+  echo "$(date -u +%FT%TZ) REFUSED: BATCH_RAIL_MAX_S='${BATCH_RAIL_MAX_S}' is not a positive integer — a non-number makes the bound's comparison ERROR, which reads as FALSE, i.e. no bound at all" >> "$LOG"; exit 3;; esac
+knob_fits BATCH_RAIL_MAX_S "$BATCH_RAIL_MAX_S"
+[ "$BATCH_RAIL_MAX_S" -gt 0 ] || { echo "$(date -u +%FT%TZ) REFUSED: BATCH_RAIL_MAX_S='${BATCH_RAIL_MAX_S}' is not a POSITIVE integer — 0 leaves a batched rail unbounded, which is the #4001 defect the bound removes" >> "$LOG"; exit 3; }
+# How long a batch claim may read as alive when its pid cannot be checked. A batch holds the green
+# population for the duration of its group (N sequential rails), so the claim must outlive one rail but
+# never strand the queue: a dead driver's claim must expire WITHOUT an operator. 6 h is far beyond any
+# group this loop will build (MAX rails × RAIL_MAX_S is the real ceiling) and is a knob.
+BATCH_CLAIM_MAX_S=${BATCH_CLAIM_MAX_S:-21600}
+case "${BATCH_CLAIM_MAX_S}" in ''|*[!0-9]*)
+  echo "$(date -u +%FT%TZ) REFUSED: BATCH_CLAIM_MAX_S='${BATCH_CLAIM_MAX_S}' is not a positive integer — a non-number makes the staleness comparison ERROR, which reads as FALSE, i.e. a claim that never expires and a green queue that never moves" >> "$LOG"; exit 3;; esac
+knob_fits BATCH_CLAIM_MAX_S "$BATCH_CLAIM_MAX_S"
+[ "$BATCH_CLAIM_MAX_S" -gt 0 ] || { echo "$(date -u +%FT%TZ) REFUSED: BATCH_CLAIM_MAX_S='${BATCH_CLAIM_MAX_S}' is not a POSITIVE integer — 0 expires a claim the instant it is written, i.e. a second batch over the same PRs while the first is landing them" >> "$LOG"; exit 3; }
 # How often the bound samples the process table. `lane-bound.sh` derives 1s from `--idle 0`, and 1s of
 # `ps -Ao pid=,ppid=,time=` per live rail is real load on the box that IS the fleet (`docs/ops/load-policy.md`);
 # 30s bounds the overshoot to half a minute on a one-hour ceiling, and the ceiling is exact to the poll.
