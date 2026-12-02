@@ -345,6 +345,14 @@ def kill_count(path):
     try:
         fh = open(path, "r", encoding="utf-8")
     except FileNotFoundError:
+        # ⛔ `FileNotFoundError` IS NOT THE SAME QUESTION AS "NO LEDGER". It is raised BOTH when no
+        # file is there (the measurement this returns 0 for — `record_kill` creates the file and its
+        # parents before ever writing a row, so a head that was killed has one) AND when the path is a
+        # DANGLING SYMLINK: found, pointed at nothing, resolvable by nobody. Returning 0 for that second
+        # case is the same defect the docstring above forbids one level down — a bound that cannot be
+        # counted reporting "room left" — so the two are separated here rather than conflated.
+        if os.path.lexists(path):
+            raise
         return 0
     with fh:
         return sum(1 for ln in fh if ln.strip())
@@ -358,7 +366,7 @@ def run(cmd, env=None):
 
 
 def drive(land, args, repo, land_dir, rail_bg, out_dir):
-    """Land the rows in order, ONE rail at a time. Returns (landed, bad, not_run)."""
+    """Land the rows in order, ONE rail at a time. Returns `(landed, bad)`."""
     import subprocess  # local: the module stays importable without a subprocess in the pure plan path
 
     env = dict(os.environ)
