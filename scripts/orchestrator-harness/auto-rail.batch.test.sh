@@ -34,6 +34,8 @@ eval "$(sed -n '/^batch_land_path() {/,/^}$/p' "$SUT")"
 eval "$(sed -n '/^batch_repo_dir() {/,/^}$/p' "$SUT")"
 eval "$(sed -n '/^batch_lock_file() {/,/^}$/p' "$SUT")"
 eval "$(sed -n '/^batch_lock_live() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^cooldown_for() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^batch_tried_young() {/,/^}$/p' "$SUT")"
 eval "$(sed -n '/^in_batch_group() {/,/^}$/p' "$SUT")"
 eval "$(sed -n '/^dispatch_batch() {/,/^}$/p' "$SUT")"
 eval "$(sed -n '/^forget_tried() {/,/^}$/p' "$SUT")"
@@ -202,12 +204,104 @@ RAISE_LOG="$T/raise.log"; : > "$RAISE_LOG"
 ck "$(wc -l < "$RAISE_LOG" | tr -d ' ')" 1 "C·2: the raise is said ONCE and out loud (a silent raise is a knob the operator cannot see)"
 
 
+# ⛔ (C6) THE FINISHED GROUP RELEASES THE REPO AT ONCE, AT THE SHIPPED DEFAULT BOUND (#4176 review round
+# 2, P1 — three reviewers). A pid that has EXITED is POSITIVE evidence the group is over, but the pre-fix
+# body fell through to the age branch and answered LIVE for BATCH_LOCK_MAX_S (30600s = 8.5 h on the default
+# path), and the pass loop then deferred EVERY green candidate as BATCH-IN-FLIGHT: one group per 8.5 h.
+# MUTANT it reddens: any `batch_lock_live` that resolves `kill -0`-fails through the age comparison
+# instead of returning DEAD — at the SHIPPED bound (not the 60 s above) a fresh epoch is the whole point.
+_shipped_lock_bound() {
+  ( unset MAX RAIL_MAX_S BATCH_RAIL_MAX_S BATCH_LOCK_CEILING_S BATCH_LOCK_MAX_S
+    eval "$(grep -m1 '^MAX=' "$SUT")"
+    eval "$(grep -m1 '^RAIL_MAX_S=' "$SUT")"
+    eval "$(grep -m1 '^BATCH_RAIL_MAX_S=' "$SUT")"
+    eval "$(grep -m1 '^BATCH_LOCK_CEILING_S=' "$SUT")"
+    eval "$(grep -m1 '^BATCH_LOCK_MAX_S=' "$SUT")"
+    printf '%s\n' "$BATCH_LOCK_MAX_S" )
+}
+_SHIPPED_LOCK=$(_shipped_lock_bound)
+case "${_SHIPPED_LOCK:-}" in ''|*[!0-9]*) bad "C·6: the shipped BATCH_LOCK_MAX_S is not a number (got '${_SHIPPED_LOCK:-none}')" ;; esac
+sleep 0.05 & EXITED_PID=$!
+wait "$EXITED_PID" 2>/dev/null || true
+kill -0 "$EXITED_PID" 2>/dev/null \
+  && bad "C·6: the fixture pid $EXITED_PID is still alive, so this arm would prove nothing" \
+  || ok "C·6: the fixture pid $EXITED_PID has EXITED (kill -0 fails — positive evidence, not uncertainty)"
+printf '%s %s\n' "$EXITED_PID" "$(date +%s)" > "$(batch_lock_file owner/repo)"
+_held_bound=$BATCH_LOCK_MAX_S; BATCH_LOCK_MAX_S=$_SHIPPED_LOCK
+batch_lock_live owner/repo \
+  && bad "C·6: a lock naming an EXITED pid still held the green population at the shipped ${_SHIPPED_LOCK}s bound — a finished group freezes the repo for that long (MUTANT: age branch answering for a dead pid)" \
+  || ok "C·6: a lock naming an EXITED pid is DEAD IMMEDIATELY at the shipped ${_SHIPPED_LOCK}s bound (the AGE is fresh; only the pid proves the group is over)"
+BATCH_LOCK_MAX_S=$_held_bound
+rm -f "$(batch_lock_file owner/repo)"
+
+# ⛔ (C7) THE GROUP BUILDER READS THE LEDGER IT WRITES (#4176 review round 2, P2). A TRIED row inside the
+# cooldown means the group must NOT take that (pr, head) again — otherwise a green at-head PR whose rail
+# refuses quickly is re-grouped and re-railed every pass (INTERVAL=180 s) instead of on the cooldown.
+# MUTANT it reddens: `batch_tried_young` always returning 1 (the pre-fix body: no reader at all), which
+# re-rails the head on the very next pass.
+COOLDOWN_S=21600; COOLDOWN_TRANSIENT_S=1800
+_vy_out="$RAIL_DIR/auto-owner-repo-77.out"
+: > "$TRIED"
+printf '77\t%040d\t%s\n' 0 "$(( $(date +%s) - 60 ))" > "$TRIED"
+batch_tried_young 77 "$(printf '%040d' 0)" "$_vy_out" \
+  && ok "C·7: a TRIED row YOUNGER than the cooldown keeps the head out of the group" \
+  || bad "C·7: a TRIED row written 60 s ago did NOT keep the head out of the group — the group re-rails it every pass (MUTANT: no reader for the ledger)"
+printf '77\t%040d\t%s\n' 0 "$(( $(date +%s) - 4000 ))" > "$TRIED"
+batch_tried_young 77 "$(printf '%040d' 0)" "$_vy_out" \
+  && bad "C·7: a TRIED row OLDER than the cooldown still blocked the head (the group would never re-take a refused PR)" \
+  || ok "C·7: a TRIED row OLDER than the cooldown lets the head into the group again"
+# …and the cooldown it applies is the DRIVEN one: a CONFLICTED verdict buys the LONG window, so a row 4000 s
+# old is still inside it. MUTANT it reddens: hardcoding COOLDOWN_TRANSIENT_S in the reader.
+printf 'CONFLICTED — the base moved\n' > "$_vy_out"
+printf '77\t%040d\t%s\n' 0 "$(( $(date +%s) - 4000 ))" > "$TRIED"
+batch_tried_young 77 "$(printf '%040d' 0)" "$_vy_out" \
+  && ok "C·7: a CONFLICTED verdict buys the LONG cooldown in the group builder too (one driven policy, not two)" \
+  || bad "C·7: a 4000 s old row was let through over a CONFLICTED verdict — the reader hardcodes the transient window"
+rm -f "$_vy_out"; : > "$TRIED"
+
+# ⛔ (C8) THE BATCH-SKIPPED DIAGNOSTIC NAMES A STATUS IT ACTUALLY READ (#4176 review round 2, P2). `$?`
+# inside the `else` of `gh … && [ -s … ]` is the status of the COMPOUND, so the line named a status
+# nothing had read, and "gh failed" was indistinguishable from "gh succeeded and listed nothing".
+# Pinned as TEXT: driving it needs a stubbed `gh` inside the whole pass loop. MUTANT it reddens: reverting
+# to `rc=$?` in the log line (the capture disappears and both messages collapse to one).
+grep -qF '2>> "$LOG"; _ghrc=$?' "$SUT" \
+  && ok "C·8: the ONE head read CAPTURES gh's own status before the test (_ghrc, then an explicit rc test)" \
+  || bad "C·8: gh's status is not captured — the diagnostic reads the compound's status, not gh's"
+grep -qF 'the ONE head read for the group FAILED (gh rc=$_ghrc)' "$SUT" \
+  && ok "C·8: a FAILED head read says so, naming the captured rc" \
+  || bad "C·8: no FAILED branch naming \$_ghrc"
+grep -qF 'SUCCEEDED (gh rc=0) but listed no open PR' "$SUT" \
+  && ok "C·8: a SUCCESSFUL-but-empty head read is a DIFFERENT line (repo state, not an outage)" \
+  || bad "C·8: an empty map is reported as a failure — the two facts are still collapsed"
+# Scoped to the BATCH-SKIPPED lines: a bare `$?` is legitimate in an `|| { … }` RHS (it IS the failed
+# command's status there), so only the compound-test site is the defect this arm pins.
+grep -n 'BATCH-SKIPPED' "$SUT" | grep -q 'rc=\$?' \
+  && bad "C·8: a BATCH-SKIPPED line still interpolates a bare \$? (a status nothing read)" \
+  || ok "C·8: no BATCH-SKIPPED line interpolates a bare \$? for gh's status"
+
+# ⛔ (C·9) THE GROUP BUILDER CONSULTS THE LEDGER BEFORE IT WRITES A ROW (text, same reason as C·8: the
+# builder is inline in the pass loop). MUTANT: deleting the `batch_tried_young` call leaves every assertion
+# above green, because those drive the predicate and not its only caller.
+grep -qF 'if batch_tried_young "$pr" "$_bhead"' "$SUT" \
+  && ok "C·9: the group builder ASKS batch_tried_young before writing the row (a predicate nobody calls bounds nothing)" \
+  || bad "C·9: the group builder never reads \$TRIED — the predicate is dead code"
+_bt_line=$(grep -n 'if batch_tried_young "$pr" "$_bhead"' "$SUT" | cut -d: -f1)
+_pw_line=$(grep -n 'printf .%s\\t%s\\t%s\\n. "$pr" "$_bhead"' "$SUT" | cut -d: -f1)
+if [ -n "${_bt_line:-}" ] && [ -n "${_pw_line:-}" ] && [ "$_bt_line" -lt "$_pw_line" ]; then
+  ok "C·9: the cooldown test runs BEFORE the group row is written (line $_bt_line < $_pw_line)"
+else
+  bad "C·9: the cooldown test does not precede the row write (tried=$_bt_line write=$_pw_line)"
+fi
+
 echo "── D. ONE group dispatch: the lock, the cooldown rows, and the rollback ──"
 GROUP="$T/group.tsv"
 printf '11\t%s\t%s\n22\t%s\t%s\n' "$(printf 'a%.0s' {1..40})" "$RAIL_DIR/auto-o-r-11.out" \
   "$(printf 'b%.0s' {1..40})" "$RAIL_DIR/auto-o-r-22.out" > "$GROUP"
 
 # (D1) a driver that STARTS proves the batch: lock written, rows written, one launch.
+# ⛔ THE FIXTURE DRIVER MUST STILL BE ALIVE AT THE IDENTITY READ (`LAUNCH_VERIFY_S`, 1 s here) — that IS
+# the production shape (a group driver lives for the whole round) and it is what makes the launch proof a
+# proof of the DRIVER rather than of a line of its output. It is killed below.
 BATCH_REPO_DIR="$T"
 BATCH_DRIVER="$T/driver-ok.py"
 cat > "$BATCH_DRIVER" <<'PY'
@@ -215,7 +309,7 @@ import sys, time
 print("BATCH-PLAN repo=owner/repo n=2 land=2 refused=0 unverifiable=0 head-mismatch=0")
 print("ARGV " + " ".join(sys.argv[1:]))
 sys.stdout.flush()
-time.sleep(0.2)
+time.sleep(30)
 PY
 : > "$TRIED"; rm -f "$(batch_lock_file owner/repo)"
 dispatch_batch owner/repo "$GROUP" "$T/g1.log" && ok "D: a started group is reported as started" \
@@ -225,6 +319,8 @@ ck "$(wc -l < "$TRIED" | tr -d ' ')" 2 "D: one cooldown row per PR was written B
   || bad "D: no lock was written"
 lock_pid="$(awk '{print $1}' "$(batch_lock_file owner/repo)")"
 case "${lock_pid:-}" in ''|*[!0-9]*) bad "D: the lock does not name a numeric pid (got '${lock_pid:-none}')";; *) ok "D: the lock names the driver's own pid";; esac
+# The proof is the live argv, so the fixture driver is reaped here rather than lingering for the suite.
+kill -9 "${lock_pid:-0}" 2>/dev/null || true
 # ⛔ MUTANT this arm reddens: dropping `--out-dir "$RAIL_DIR"` from the launch. The driver then writes its
 # kill ledger (`batch-bound-kills-…`) and any out file under `.` — the actuator's CWD, which under
 # launchd/systemd is NOT guaranteed writable, so the record that stops a deterministic wedge being retried
@@ -249,6 +345,28 @@ dispatch_batch owner/repo "$GROUP" "$T/g2.log" && bad "D: a dead driver was repo
 ck "$(wc -l < "$TRIED" | tr -d ' ')" 0 "D: its cooldown rows were ROLLED BACK (the PRs are retried next pass)"
 [ -s "$(batch_lock_file owner/repo)" ] && bad "D: a lock was left by a batch that never started" \
   || ok "D: no lock is left behind by a failed launch"
+
+# (D3) ⛔ OUTPUT IS NOT A LIVE DRIVER (#4176 review round 2, P2). This stub PRINTS (exactly what
+# `nohup: failed to run command 'python3'` or an ImportError from a partial farm looks like in `$glog`) and
+# then exits. The pre-fix proof was `kill -0 "$pid" || [ -s "$glog" ]`, so `-s` alone carried it: the lock
+# was written, the cooldown rows were kept, and two PRs were deferred for hours to a driver that is not
+# running. MUTANT it reddens: restoring `[ -s "$glog" ]` as the (or a) proof of a launch.
+BATCH_DRIVER="$T/driver-noisy.py"
+cat > "$BATCH_DRIVER" <<'PY'
+import sys
+print("Traceback (most recent call last): ModuleNotFoundError: No module named 'bulk'", file=sys.stderr)
+sys.exit(2)
+PY
+: > "$TRIED"; rm -f "$(batch_lock_file owner/repo)"
+dispatch_batch owner/repo "$GROUP" "$T/g3.log" \
+  && bad "D·3: a driver that wrote output and then EXITED was reported as a started batch (output is not a live driver)" \
+  || ok "D·3: a driver that wrote output and then EXITED is a FAILED launch (the proof is the live argv, not \$glog)"
+ck "$(wc -l < "$TRIED" | tr -d ' ')" 0 "D·3: its cooldown rows were ROLLED BACK — the PRs are retried next pass"
+[ -s "$(batch_lock_file owner/repo)" ] && bad "D·3: a lock was written for a driver whose argv was never proven" \
+  || ok "D·3: no lock is left by a launch that was not proven"
+[ "$(wc -c < "$T/g3.log" | tr -d ' ')" -gt 0 ] \
+  && ok "D·3: …and the group log WAS non-empty at the read, so the old \`-s \$glog\` proof would have carried it" \
+  || bad "D·3: the stub wrote nothing to \$glog, so this arm does not exercise the output-driven proof at all"
 
 echo "── D·2. the group FILE outlives the detached driver, and only an UNHANDED file is deleted ──"
 # ⛔ MUTANT (name): a per-actuator group name (`batch-group-$$.tsv`, constant for the process's whole

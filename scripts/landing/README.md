@@ -199,7 +199,7 @@ LAND_DIR=... LAND_REPO=daniel-ospina/tortoise scripts/landing/rail-bg.sh wait 68
 
 | Env | Default | What |
 |---|---|---|
-| `LAND_DIR` | git top level of this script's directory | the checkout the rail runs in; the rail is `$LAND_DIR/scripts/atomic-land.sh` — an **agent-infra** checkout, never the PR's repo (`tortoise` has no `scripts/atomic-land.sh`) |
+| `LAND_DIR` | the git top level of this script's directory, else that directory's **parent** (the farm has no git root above it) | the tree the rail runs in — an **agent-infra** checkout, never the PR's repo (`tortoise` has no `atomic-land.sh`). It is the FIRST RUNG's base only; the rail itself is resolved by `LAND_RAIL`'s ladder, described there and nowhere else |
 | `LAND_RAIL` | the first existing of `$LAND_DIR/scripts/atomic-land.sh`, `${SCRIPT_DIR}/atomic-land.sh`, `$LAND_DIR/atomic-land.sh` | the rail executable, handed to rail-run as `RAIL_RUN_RAIL` (§"It is farmed" below explains why it is a ladder and why `SCRIPT_DIR` — this file's parent directory — carries the farm) |
 | `LAND_REPO` | `gh repo view` **in `LAND_DIR`** | the `[HOST/]owner/name` identity passed to rail-run as `--repo` — it also keys rail-run's run state. It is the **only** way to name it: `start` refuses a `--repo` argument, because `wait`/`poll` take none and two spellings would let them poll a different run than the one `start` created. A failed resolve is an environment error, never a guess |
 | `LAND_LOG_DIR` | `$TMPDIR/pi-landing-lane` | where this CLI remembers **which** run it started — `rail-<hex(identity)>-<pr>.run`, keyed by identity **and** PR because rail-run's own store is (a PR-only key let two repos' PR 42 share one binding on a box with the shared default dir). Rail state and logs live in rail-run's `RAIL_RUN_DIR`, not here |
@@ -340,10 +340,15 @@ environment (no rail, no normalizer) · `3` = **refused before dispatch** (an un
 mismatch).
 
 `--rail-max` bounds each PR's rail, and the driver ENFORCES it: at the bound it fences the `rail_pid`
-from `rail-run.sh`'s own row on its **argv** (it must still name `rail-run.sh __exec`) and only then
-TERMs it, so the verdict is `killed` — rail-run's state, not one invented here — and the kill is
-recorded in a head-keyed ledger so a wedge that reproduces at one revision is skipped at the same cap
-rather than re-driven for ever. A pid that cannot be provably identified is **not** signalled: the
+from `rail-run.sh`'s own row on its **argv** — it must name `atomic-land.sh` AND carry that row's PR as
+a STANDALONE token — and only then TERMs it, so the verdict is `killed` (rail-run's state, not one
+invented here). ⛔ The pid rail-run records is the RECORDER's subshell, which `exec`s the rail, so the
+live argv is the RAIL's — `bash <…>/atomic-land.sh <PR> …`. Fencing on `rail-run.sh __exec` matched
+nothing, which left `--rail-max` inert and gave a batched rail no wall bound at all (#4001). The kill is
+recorded in a head-keyed ledger, and `--max-kills` (default **2**, refuses `< 1`) is the cap on it: at
+the cap the head is **skipped** (`state=skipped verdict=bound-kills`) instead of being re-driven, so a
+wedge that reproduces at one revision cannot be re-driven for ever — and a NEW head re-arms it, because
+the ledger is keyed on the head. A pid that cannot be provably identified is **not** signalled: the
 report says `NOT-KILLED pid=<pid> reason=no-identity-fence`, the row keeps the rail's own state, and
 nothing is written to the ledger (a head that never wedged must not be capped). A ledger that cannot
 be appended to is a loud `BATCH-LEDGER-FAILED` line, never a dead driver.

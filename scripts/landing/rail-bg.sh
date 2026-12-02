@@ -40,19 +40,23 @@
 #                  directory, else that directory's parent — which is what a FARM-only box has, where
 #                  there is no git root above `$HOME/.pi/agent/scripts/landing`).
 #   LAND_RAIL      the rail executable. Default: the first existing of
-#                  `$LAND_DIR/scripts/atomic-land.sh`, `${SCRIPT_DIR}/atomic-land.sh` (the FARM's flat
-#                  layout: this file is `$DEST/scripts/landing/`, `SCRIPT_DIR` is that directory's
-#                  PARENT, and the rail it sits beside is `$DEST/scripts/atomic-land.sh` one level up —
-#                  the `..` in `"$SELF_DIR/../atomic-land.sh"` is what that resolves to, and the same
-#                  rung WITHOUT it names a path that exists in NEITHER layout) and
-#                  `$LAND_DIR/atomic-land.sh` — so one deployment of this file drives the rail from a
-#                  checkout AND from `~/.pi/agent/scripts/` (agent-infra#4176).
+#                  `$LAND_DIR/scripts/atomic-land.sh`, the rail in this script's PARENT directory (the
+#                  FARM's flat layout: this file is `$DEST/scripts/landing/`, so the rail beside it is
+#                  `$DEST/scripts/atomic-land.sh` one level up — the `..` in `"$SELF_DIR/../<rail>"` is
+#                  what that resolves to, and the same rung WITHOUT the `..` names a path that exists in
+#                  NEITHER layout) and `$LAND_DIR/atomic-land.sh` — so one deployment of this file drives
+#                  the rail from a checkout AND from `~/.pi/agent/scripts/` (agent-infra#4176).
 #                  ⛔ `SCRIPT_DIR` IS SPELLED AS A NAMED VARIABLE, NOT AS AN INLINE `..`, because the
 #                  producer pin in `pi-bootstrap/tests/test-setup-no-nesting.sh` DERIVES the set of
 #                  scripts a farmed consumer EXECS from the declared F1 form (`"${SCRIPT_DIR}/<n>"`) —
 #                  an inline `"$SELF_DIR/../<n>"` is not one of its forms, so the exec would be
-#                  invisible to the pin and `atomic-land.sh` would read as a producer nothing produces
-#                  (it did: the pin only stayed green from a COMMENT that happened to spell the name).
+#                  invisible to the pin and `atomic-land.sh` would read as a producer nothing produces.
+#                  ⛔ AND THIS BLOCK DELIBERATELY DOES NOT SPELL THAT PATH (#4176 review round 2, P2).
+#                  The scan greps the WHOLE file and does not strip comments, so a doc line spelling the
+#                  F1 form satisfied the pin on its own — measured: with an inline `..` in the code rung,
+#                  the derivation still produced `script:atomic-land.sh` from this comment. The prose
+#                  above names the rung without naming the file it resolves to, so the only thing that
+#                  can now derive it is `rail_candidates()` — which is the point of the pin.
 #   LAND_REPO      [HOST/]owner/name — the identity passed to rail-run with `--repo`, which also keys
 #                  its run state. Default: `gh repo view` in LAND_DIR. A failed resolve is an
 #                  environment error, never a guess.

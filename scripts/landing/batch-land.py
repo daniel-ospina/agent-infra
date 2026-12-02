@@ -45,7 +45,7 @@ EXIT CODES
 USAGE
 -----
   batch-land.py [--repo owner/name] [--repo-dir PATH] [--land-dir PATH] [--out-dir PATH]
-                [--jobs N] [--rail-max S] [--dry-run] [--expect-head PR=sha,...]
+                [--jobs N] [--rail-max S] [--max-kills N] [--dry-run] [--expect-head PR=sha,...]
                 [--prs-file FILE] [pr...]
 
   --repo        the PR's repo (default: `gh repo view` in --repo-dir)
@@ -54,9 +54,15 @@ USAGE
   --land-dir    the tree carrying atomic-land.sh (default: the checkout/farm this script lives in)
   --out-dir     where the per-PR rail verdict files are written when the input carries no path
   --rail-max S  per-PR wall bound. A rail still running at the bound has its recorded rail pid
-                TERM'd — but ONLY after that pid's argv is fenced (`rail-run.sh` + `__exec`); a pid
-                that cannot be proven to still be that rail is NOT signalled, and rail-run records
-                `killed` when it is (its own state — this driver invents nothing).
+                TERM'd — but ONLY after that pid's argv is fenced: it must NAME `atomic-land.sh` AND
+                carry `<pr>` as a standalone token (the pid rail-run records is the RECORDER's
+                subshell, which `exec`s the rail, so its argv is the rail's own). A pid that cannot
+                be proven to still be THAT rail is NOT signalled, and rail-run records `killed` when
+                it is (its own state — this driver invents nothing).
+  --max-kills N bound the kills recorded against ONE head in the head-keyed ledger (default 2; refuses
+                < 1). At the cap the head is SKIPPED (`state=skipped verdict=bound-kills`) rather than
+                re-driven, because a wedge that reproduces at one revision reproduces on every pass — a
+                NEW head re-arms it (the ledger is keyed on the head).
   --dry-run     print the plan and dispatch nothing.
 
 The input is PR numbers on the command line, or a `--prs-file` whose FIRST column is a PR number
@@ -257,14 +263,26 @@ def kill_ledger(out_dir, repo, pr, head):
     return os.path.join(out_dir or ".", f"batch-bound-kills-{slug}-{pr}-{head[:12]}")
 
 
-def rail_pid_identity(pid):
+def rail_pid_identity(pid, pr):
     """Is `pid` STILL the rail this driver recorded? -> (fenced: bool, argv: str).
 
     `rail_pid` is read out of rail-run's own row and the signal may be sent up to `--rail-max`
     later, so the NUMBER alone proves nothing: pids are reused, and signalling a stranger is
-    unrecoverable. The identity is the ARGV `scripts/rail-run.sh` spawns for its recorder —
-    `bash <rail-run.sh> __exec <run-dir> <pr> …` (`rail-run.sh`:697-703) — so both tokens must be
-    present in the live argv.
+    unrecoverable.
+
+    ⛔ THE IDENTITY IS THE **RAIL'S** OWN ARGV, NOT THE RECORDER'S (#4176 review round 2, P1). This
+    fence used to require `rail-run.sh` + `__exec`, which is the argv the RECORDER starts with — but
+    `rail_pid` is the pid of the recorder's SUBSHELL, and that subshell `exec`s the rail: `rail-run.sh`
+    runs `( trap - HUP TERM INT; exec bash "$rail" "$@" ) &` and records `railpid=$!`
+    (`scripts/rail-run.sh`:1232-1234). After the `exec` the live argv is
+    `bash <…>/atomic-land.sh <PR> …`, which matches NEITHER token — so the fence never matched, every
+    bound answered `NOT-KILLED`, the ledger never armed, and a batched rail had NO lifetime bound at
+    all (the batch path launches `rail-run.sh` directly, never through `lane-bound.sh`), re-introducing
+    #4001 and breaking the "one ordered round" invariant.
+
+    So: `ps` must SUCCEED, the argv must name `atomic-land.sh`, AND this row's PR must appear as a
+    STANDALONE token. The last clause is what keeps a recycled pid that happens to be another PR's rail
+    from being signalled.
 
     ⛔ THIS ABSTAINS, IT DOES NOT GUESS — the same direction `scripts/lib/pid-identity.sh` (#1178)
     takes for the fleet's other kill path: a failed `ps`, empty output, or an argv that does not
@@ -279,7 +297,9 @@ def rail_pid_identity(pid):
     argv = (r.stdout or "").strip()
     if not argv:
         return (False, "")
-    if "rail-run.sh" not in argv or "__exec" not in argv:
+    if "atomic-land.sh" not in argv:
+        return (False, argv)
+    if not re.search(r"\s%s(?:\s|$)" % re.escape(str(pr)), argv):
         return (False, argv)
     return (True, argv)
 
@@ -380,13 +400,13 @@ def drive(land, args, repo, land_dir, rail_bg, out_dir):
                 # enforces for the other kill path). On ANY doubt nothing is signalled, no verdict is
                 # invented for the row, and — crucially — NOTHING IS WRITTEN TO THE KILL LEDGER: a head
                 # that never wedged must not be skipped on the next pass by a cap it never earned.
-                fenced, pargv = rail_pid_identity(pid)
+                fenced, pargv = rail_pid_identity(pid, pr)
                 if not fenced:
                     print(
                         f"BATCH-BOUND pr={pr} head={head[:12]} elapsed>= {args.rail_max}s rail_pid={pid} "
-                        f"NOT-KILLED pid={pid} reason=no-identity-fence — this pid does not provably name a "
-                        f"rail-run.sh __exec process (argv=[{pargv[:120] or 'unreadable'}]); the rail's own "
-                        "state stands, no verdict is invented, and NO kill was recorded",
+                        f"NOT-KILLED pid={pid} reason=no-identity-fence — this pid does not provably name "
+                        f"atomic-land.sh with PR {pr} as a standalone token (argv=[{pargv[:120] or 'unreadable'}]); "
+                        "the rail's own state stands, no verdict is invented, and NO kill was recorded",
                         flush=True,
                     )
                     state = "pending"

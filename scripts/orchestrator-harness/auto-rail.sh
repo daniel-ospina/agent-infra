@@ -425,14 +425,22 @@ fi
 #       MAX × BATCH_RAIL_MAX_S (28800s) long, and the old test compared the AGE FIRST, so a healthy
 #       driver past the bound read DEAD and the next pass planned a second group over the PRs it was
 #       landing. A duplicate group is the dangerous direction;
-#   (3) a pid that is GONE, or ALIVE BUT NOT OUR DRIVER (a recycled pid — `kill -0` cannot tell those
-#       two apart), while the epoch is younger than the bound, is LIVE: abstain rather than run a second
-#       group on a guess;
+#   (3) a LIVE pid whose argv does NOT name our driver (a RECYCLED pid) is LIVE only while the epoch is
+#       younger than the bound: abstain rather than run a second group on a guess;
 #   (4) otherwise (age >= bound) the lock is DEAD, so a lost driver's lock expires by itself — the #8175
 #       stale-claim class, whose only exit used to be a human.
+# ⛔ AND (2) IS A SEPARATE FACT FROM (3), NOT ONE VERDICT FOR BOTH (#4176 review round 2, three reviewers).
+# `kill -0` FAILING is positive evidence that the group is OVER — a finished driver releases nothing, so
+# the pre-fix body fell through to the age branch and answered LIVE for BATCH_LOCK_MAX_S (30600s = 8.5h
+# on the DEFAULT path) after the driver had exited. The pass loop then logged BATCH-IN-FLIGHT and
+# deferred EVERY green candidate before its review/rail arm: one group per 8.5 h, on the shipped path.
+# The lock FILE left behind by a clean finish is deliberately NOT deleted here: given (1) it reads DEAD
+# the instant the driver exits, so there is no state left for a deletion to repair — the only thing it
+# would bound is a pid recycled inside the same window, which (3) already answers by abstaining on the
+# epoch. Adding a terminal-line/log probe would be state nothing needs.
 batch_lock_file() { printf '%s/batch-%s.lock' "$RAIL_DIR" "$(printf '%s' "$1" | tr '/' '-')"; }
 batch_lock_live() {  # $1 = repo; rc 0 = a live batch driver owns this repo's green population
-  local f pid at now age
+  local f pid at now age argv
   f=$(batch_lock_file "$1")
   [ -s "$f" ] || return 1
   read -r pid at < "$f" || return 1
@@ -441,13 +449,19 @@ batch_lock_live() {  # $1 = repo; rc 0 = a live batch driver owns this repo's gr
   # like a guard. An unreadable lock is not a live one, so it must fall through, not match.
   case "${pid:-}${at:-}" in ''|*[!0-9]*) return 1 ;; esac
   now=$(date +%s); age=$(( now - at ))
-  # (2) THE IDENTITY TEST BEFORE THE AGE TEST.
-  if kill -0 "$pid" 2>/dev/null; then
-    case "$(ps -p "$pid" -o args= 2>/dev/null)" in
-      *batch-land.py*) return 0 ;;   # (2) OUR driver: LIVE however long its group has been running
+  # (2) `kill -0` FAILING IS A VERDICT, NOT UNCERTAINTY: no such process means the group is over, whatever
+  # the epoch says. Returning before the age test is the whole fix — see the precedence note above.
+  kill -0 "$pid" 2>/dev/null || return 1
+  # (2) THE IDENTITY TEST BEFORE THE AGE TEST: our driver's argv keeps the lock LIVE however long its
+  # group has been running. `ps` is captured into a variable so its OWN status is what is tested — a
+  # failed `ps` must fall through to the abstention below, never be read as "not our driver".
+  if argv=$(ps -p "$pid" -o args= 2>/dev/null); then
+    case "$argv" in
+      *batch-land.py*) return 0 ;;
     esac
   fi
-  # (3)/(4) gone or recycled: the epoch is the only backstop left, and it ABSTAINS to LIVE.
+  # (3)/(4) LIVE but not provably ours (a recycled pid), or `ps` itself unreadable: the epoch is the only
+  # backstop left, and it ABSTAINS to LIVE.
   [ "$age" -lt "$BATCH_LOCK_MAX_S" ]
 }
 
@@ -909,6 +923,11 @@ rail_says_skip() {  # $1 = rc from rail_already_running  (rc 0 = skip this candi
 # ⛔ THE LOCK IS WRITTEN ONLY ON PROOF OF A LIVE CHILD, for the same reason, and it is what stops the
 # NEXT pass (180 s later) from planning a second group over the same PRs in the window between two rails
 # of this one, where `rail_already_running` can see nothing yet.
+# ⛔ AND THE PROOF IS THE DRIVER'S IDENTITY, NOT ITS OUTPUT (#4176 review round 2, P2). `[ -s "$glog" ]`
+# is satisfied by `nohup: failed to run command 'python3'` or by an ImportError from a partial farm, and
+# `kill -0` succeeds on an UNREAPED ZOMBIE — either one wrote the lock, kept the TRIED rows and deferred
+# these PRs to a driver that is not running. `[ -s "$glog" ]` survives only as an extra confidence signal
+# in the failure line; it can never stand in for the argv.
 # ⛔ `--out-dir "$RAIL_DIR"` IS NOT COSMETIC: the driver writes its kill ledger
 # (`batch-bound-kills-<slug>-<pr>-<head>`) and any out file under `--out-dir`, defaulting to `.` — the
 # actuator's CWD, which under launchd/systemd is NOT guaranteed writable, so the ledger that stops a
@@ -927,12 +946,24 @@ dispatch_batch() {  # $1 = repo, $2 = group file, $3 = group log; rc 0 = started
     --rail-max "$BATCH_RAIL_MAX_S" --out-dir "$RAIL_DIR" >> "$glog" 2>&1 < /dev/null &
   pid=$!
   interruptible_sleep "$LAUNCH_VERIFY_S"
-  if kill -0 "$pid" 2>/dev/null || [ -s "$glog" ]; then
-    printf '%s %s\n' "$pid" "$(date +%s)" > "$lock" 2>/dev/null || true
-    log_line "$repo BATCH-DISPATCH n=$(wc -l < "$group" | tr -d ' ') prs=$(cut -f1 "$group" | tr '\n' ' ') driver=$BATCH_DRIVER rail_max=${BATCH_RAIL_MAX_S}s log=$glog pid=$pid"
-    return 0
+  # ⛔ THE IDENTITY IS THE DRIVER'S OWN FILENAME, AND IN PRODUCTION THAT IS ALWAYS `batch-land.py`
+  # (`batch_land_path` only ever accepts a ladder rung of that name). It is read from `$BATCH_DRIVER` so
+  # the suite can hand this function a stub — the ASSERTION that the resolved driver is named
+  # batch-land.py is the ladder's own `B` arms, not this line's business.
+  local _dargs="" _dbase=""
+  _dbase="${BATCH_DRIVER##*/}"
+  _dargs=$(ps -p "$pid" -o args= 2>/dev/null) || _dargs=""
+  # ⛔ AN EMPTY BASENAME MUST NOT MATCH: a `case` arm of `*""*` matches EVERY argv, which is a vacuous
+  # fence wearing the shape of a guard — the exact defect this block removes, one level down.
+  if [ -n "$_dbase" ]; then
+    case "$_dargs" in
+      *"$_dbase"*)
+        printf '%s %s\n' "$pid" "$(date +%s)" > "$lock" 2>/dev/null || true
+        log_line "$repo BATCH-DISPATCH n=$(wc -l < "$group" | tr -d ' ') prs=$(cut -f1 "$group" | tr '\n' ' ') driver=$BATCH_DRIVER rail_max=${BATCH_RAIL_MAX_S}s log=$glog pid=$pid"
+        return 0 ;;
+    esac
   fi
-  log_line "$repo BATCH-LAUNCH-FAILED — no batch driver started within ${LAUNCH_VERIFY_S}s (no live child, empty $glog); the group's cooldown rows are rolled back so these PRs are retried next pass instead of being reported as batched"
+  log_line "$repo BATCH-LAUNCH-FAILED — no batch driver started within ${LAUNCH_VERIFY_S}s (pid $pid's argv does not name ${_dbase:-<empty>}: [${_dargs:-unreadable}], group log bytes=$(wc -c < "$glog" 2>/dev/null || echo 0)); the group's cooldown rows are rolled back so these PRs are retried next pass instead of being reported as batched"
   while IFS= read -r _row; do
     [ -n "$_row" ] && forget_tried "$_row"
   done <<EOF_ROWS
@@ -960,6 +991,23 @@ cooldown_for() {  # $1 = the rail's verdict file; prints the seconds to wait
   else
     printf '%s\n' "$COOLDOWN_TRANSIENT_S"
   fi
+}
+# ⛔ THE GROUP BUILDER MUST READ THE LEDGER THE GROUP ARM WRITES (#4176 review round 2, P2). The batch arm
+# wrote a TRIED row per grouped PR and no reader ever consulted them, and the per-candidate cooldown sits
+# AFTER the `in_batch_group` deferral — so a green at-head PR whose rail refuses quickly was RE-GROUPED and
+# re-railed every pass (INTERVAL=180 s) instead of on `COOLDOWN_TRANSIENT_S`. One predicate, keyed on the
+# same (pr, head) the ledger is keyed on, and asking `cooldown_for` WHICH cooldown applies so the two
+# readers cannot disagree about a CONFLICTED/DRAFT verdict.
+batch_tried_young() {  # $1 = PR, $2 = head, $3 = the rail's verdict file; rc 0 = still inside its cooldown
+  local ts now
+  [ -f "$TRIED" ] || return 1
+  # LAST row wins, exactly like the per-candidate loop's `tail -1`: a head can be re-tried, and the newest
+  # attempt is the one that governs. The read is bounded to this group's candidates (<= MAX lookups).
+  ts=$(awk -F'\t' -v p="$1" -v h="$2" '$1==p && $2==h { t=$3 } END { if (t != "") print t }' "$TRIED" 2>/dev/null)
+  [ -n "${ts:-}" ] || return 1
+  case "$ts" in ''|*[!0-9]*) return 1 ;; esac
+  now=$(date +%s)
+  [ "$(( now - ts ))" -lt "$(cooldown_for "$3")" ]
 }
 # Drop ONE ledger row. Used when a launch is proven not to have started, so the head is retried on the
 # next pass instead of being reported as "already railed" for hours over a rail that never ran.
@@ -2032,8 +2080,13 @@ PY
         log_line "$repo BATCH-SKIPPED ($_bown rails on this repo + $_bunk unattributed, $_btotal live, max=$MAX max_total=$MAX_TOTAL) — no group is built while this repo has no slot; each candidate below keeps its own deferral, which is the stricter of the two"
       else
         _heads_file="$RAIL_DIR/heads-$$.tsv"
-        if gh pr list --repo "$repo" --state open --limit 100 --json number,headRefOid \
-             --jq '.[] | "\(.number)\t\(.headRefOid)"' > "$_heads_file" 2>> "$LOG" && [ -s "$_heads_file" ]; then
+        # ⛔ THE STATUS IS CAPTURED BEFORE THE TEST (#4176 review round 2, P2). `$?` read inside the
+        # `else` of `gh … && [ -s … ]` is the status of the COMPOUND, not of `gh`, so the diagnostic
+        # named a status nothing had read. Captured, the two facts are distinguishable: "gh failed"
+        # (rc != 0) and "gh succeeded and listed nothing" (rc 0, empty map) are different outages.
+        gh pr list --repo "$repo" --state open --limit 100 --json number,headRefOid \
+          --jq '.[] | "\(.number)\t\(.headRefOid)"' > "$_heads_file" 2>> "$LOG"; _ghrc=$?
+        if [ "$_ghrc" -eq 0 ] && [ -s "$_heads_file" ]; then
           _batch_n=0
           # ⛔ THE GROUP FILE IS UNIQUE PER DISPATCH AND IS NEVER HANDED OUT UNDER A NAME THE ACTUATOR WILL
           # REUSE: it goes to a DETACHED driver that may not open it for seconds, so a per-actuator name
@@ -2079,6 +2132,12 @@ PY
               log_line "$repo #$pr not batched — the ONE head read carries no head for it; a group planned against an unknown head cannot refuse an ambiguous one, so it goes down the per-PR path instead"
               continue
             fi
+            # ⛔ THE LEDGER THE GROUP ARM WRITES IS READ HERE, BEFORE THE ROW IS WRITTEN (#4176 round 2).
+            # Without it a green at-head PR whose rail refused quickly was re-grouped every pass.
+            if batch_tried_young "$pr" "$_bhead" "$RAIL_DIR/auto-$(printf '%s' "$repo" | tr '/' '-')-$pr.out"; then
+              log_line "$repo #$pr not batched — this head was already TRIED inside its own cooldown ($(cooldown_for "$RAIL_DIR/auto-$(printf '%s' "$repo" | tr '/' '-')-$pr.out")s); batching it again would re-rail it every pass instead of on the cooldown"
+              continue
+            fi
             printf '%s\t%s\t%s\n' "$pr" "$_bhead" \
               "$RAIL_DIR/auto-$(printf '%s' "$repo" | tr '/' '-')-$pr.out" >> "$_batch_group"
             _batch_n=$(( _batch_n + 1 ))
@@ -2098,7 +2157,12 @@ PY
             log_line "$repo BATCH-NONE — no green candidate passed the guards this pass, so there is nothing to group"
           fi
         else
-          log_line "$repo BATCH-SKIPPED — the ONE head read for the group failed (gh rc=$?); this pass takes the per-PR path, which reads each head itself, so nothing is dispatched on a half-read map"
+          if [ "$_ghrc" -ne 0 ]; then
+            log_line "$repo BATCH-SKIPPED — the ONE head read for the group FAILED (gh rc=$_ghrc); this pass takes the per-PR path, which reads each head itself, so nothing is dispatched on a half-read map"
+          else
+            log_line "$repo BATCH-SKIPPED — the ONE head read for the group SUCCEEDED (gh rc=0) but listed no open PR with a readable head ($_heads_file is empty); that is a repo-state answer, not a failure, and nothing is dispatched on an empty map"
+          fi
+          rm -f "$_heads_file"
         fi
       fi
     elif [ "$BATCH_LAND" = 1 ]; then

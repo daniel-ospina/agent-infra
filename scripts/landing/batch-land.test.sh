@@ -231,23 +231,29 @@ printf '%s\n' "$out" | grep -q '^BATCH-RESULT pr=501 .*merged=false' \
   && ok "E: the row prints the recorded merged= value it actually read" || bad "E: the unconfirmed landing was smoothed over"
 
 # ── F. THE BOUND IS ENFORCED **AND IDENTITY-FENCED**: a rail still running at --rail-max is TERM'd
-# ONLY when the recorded pid's argv still names `rail-run.sh __exec`; an unfenced pid is never signalled
-# and never counted against --max-kills.
+# ONLY when the recorded pid's argv still names `atomic-land.sh` WITH this row's PR as a standalone token;
+# an unfenced pid is never signalled and never counted against --max-kills.
 echo "── F. a rail still running at the bound is TERM'd, but only behind an argv identity fence ──"
-# The fence is the ARGV `rail-run.sh:697-703` spawns for its recorder. This fixture IS that shape, and
-# the trap is what makes killing it clean (no orphaned sleeper).
+# ⛔ THE FIXTURE IS THE **RAIL'S** ARGV, NOT THE RECORDER'S (#4176 review round 2, P1). `rail_pid` is the
+# pid of rail-run's recorder SUBSHELL, and that subshell `exec`s the rail:
+#   ( trap - HUP TERM INT; exec bash <the rail path> <its args> ) &   ->   railpid=$!  (rail-run.sh:1232-4)
+# so `ps -p <pid> -o args=` reads `bash <…>/atomic-land.sh <PR> …`. A fixture spawned as
+# `bash rail-run.sh __exec …` proved the fence against the argv the process had BEFORE the exec — the
+# fence then matched nothing in production and every bound answered NOT-KILLED (which is why the rail had
+# no wall bound at all: the batch path launches rail-run.sh directly, never through lane-bound.sh).
+# MUTANT this fixture reddens: fencing on `rail-run.sh __exec` again — F1 then fails to kill, exactly as
+# production did.
 mkdir -p "$T/fake"
-cat > "$T/fake/rail-run.sh" <<'SH'
+cat > "$T/fake/atomic-land.sh" <<'SH'
 #!/bin/bash
-[ "${1:-}" = "__exec" ] || exit 2
 sleep 300 & child=$!
 trap 'kill "$child" 2>/dev/null; exit 143' TERM
 wait "$child"
 SH
-chmod +x "$T/fake/rail-run.sh"
+chmod +x "$T/fake/atomic-land.sh"
 
-# F1 — FENCED: argv matches, so TERM is delivered and the kill IS counted.
-bash "$T/fake/rail-run.sh" __exec "$T/rd" 501 &
+# F1 — FENCED: the argv is the rail's own, so TERM is delivered and the kill IS counted.
+( exec bash "$T/fake/atomic-land.sh" 501 ) &
 FENCED_PID=$!
 sleep 0.3
 mkdir -p "$FARM/out1"
@@ -272,9 +278,37 @@ printf '%s\n' "$out" | grep -q "^BATCH-BOUND pr=501 .*rail_pid=$FENCED_PID fence
   || bad "F: no fenced BATCH-BOUND line: $(printf '%s\n' "$out" | grep -m1 BATCH-BOUND)"
 ls "$FARM/out1" | grep -q '^batch-bound-kills-owner-repo-501-' && ok "F: the kill is recorded in the head-keyed ledger" \
   || bad "F: the kill ledger was not written (the retry loop would be unbounded)"
-grep -q "__exec" "$FARM/out1"/batch-bound-kills-owner-repo-501-* \
-  && ok "F: the ledger line carries the matched argv fragment as its evidence" \
+grep -q "atomic-land.sh 501" "$FARM/out1"/batch-bound-kills-owner-repo-501-* \
+  && ok "F: the ledger line carries the RAIL argv it fenced on (atomic-land.sh + this row's PR)" \
   || bad "F: the ledger line does not record what was killed"
+
+# F·1b — the PR TOKEN IS PART OF THE FENCE. A live process that names atomic-land.sh but a DIFFERENT PR is
+# another row's rail: signalling it would kill an unrelated landing. MUTANT it reddens: dropping the
+# standalone-PR clause (fence on `atomic-land.sh` alone) — the victim then dies and the ledger is written.
+( exec bash "$T/fake/atomic-land.sh" 502 ) &
+WRONGPR_PID=$!
+sleep 0.3
+mkdir -p "$FARM/out1b"
+python3 - "$T/fixture.json" "$WRONGPR_PID" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+for r in rows:
+    if r["pr"] == "501":
+        r["rail"] = {"rc": 10, "recommend": "PENDING", "confirmed": "false",
+                     "row": "running pr=501 run=x repo=owner/repo pid=1 rail_pid=%s rc=none pr_state=OPEN merged=- started=- log_bytes=1 log_age_s=1\n" % sys.argv[2]}
+open(sys.argv[1], "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+rm -f "$FARM/out"/*
+write_group 501
+out="$(run_driver --prs-file "$T/group.tsv" --rail-max 1 --out-dir "$FARM/out1b" --max-kills 2)"; rc=$?
+sleep 1
+kill -0 "$WRONGPR_PID" 2>/dev/null \
+  && ok "F·1b: a pid naming atomic-land.sh for a DIFFERENT PR SURVIVES (the PR is a standalone-token clause)" \
+  || bad "F·1b: another PR's rail was killed — the fence does not check WHICH row's rail this is"
+[ -z "$(ls "$FARM/out1b" 2>/dev/null | grep '^batch-bound-kills-')" ] \
+  && ok "F·1b: no ledger entry for the wrong-PR pid (a head that never wedged is not capped)" \
+  || bad "F·1b: a kill was recorded against a pid that was not proven to be this row's rail"
+kill -9 "$WRONGPR_PID" 2>/dev/null; wait "$WRONGPR_PID" 2>/dev/null || true
 
 # F2 — UNFENCED (the P1 this arm exists for): the recorded pid is a LIVE process whose argv does NOT
 # name the rail. Pre-fix this process was TERM'd and the kill was counted against the head, so a
@@ -316,7 +350,7 @@ UNFENCED_PID=""
 # MUTANT: the unguarded `with open(led, 'a')` → the driver dies, so the second PR is never waited on
 # and there is no summary/ledger line (all three asserts below redden).
 echo "── F3. an unwritable kill ledger is a LOUD line, never a dead driver mid-group ──"
-bash "$T/fake/rail-run.sh" __exec "$T/rd" 501 &
+( exec bash "$T/fake/atomic-land.sh" 501 ) &
 FENCED2_PID=$!
 sleep 0.3
 RO="$T/blocked-ledger"

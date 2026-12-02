@@ -215,16 +215,26 @@ loop_call=$(sed -n 's/^[[:space:]]*if candidate_deferred \(.*\); then$/\1/p' "$S
 guard_call=$(sed -n 's/^[[:space:]]*rail_already_running \(.*\); _rail_rc=\$?$/\1/p' "$SUT")
 [ "$guard_call" = '"$repo" "$pr"' ] \
   || bad "the loop must ASK rail_already_running about THIS REPO's #pr (got 'rail_already_running $guard_call') — a guard asked about the number alone skips the wrong repo's candidate"
-skip_call=$(sed -n 's/^[[:space:]]*if rail_says_skip "\(.*\)"; then$/\1/p' "$SUT" | LC_ALL=C sort -u | tr '\n' ' ')
+skip_sites=$(sed -n 's/^[[:space:]]*if rail_says_skip "\(.*\)"; then$/\1/p' "$SUT")
+skip_n=$(printf '%s\n' "$skip_sites" | grep -c . | tr -d ' ')
+# No `sort -u`: it de-duplicates ARGUMENTS, not call sites, so a third site spelled with one of these two
+# variables collapsed to a count of 2 and a third site that OMITS the guard never appeared at all. The
+# count is asserted against the raw lines, so any ADDED call site reddens it whatever it is spelled.
+skip_args=$(printf '%s\n' "$skip_sites" | grep . | LC_ALL=C sort | tr '\n' ' ')
 # ⛔ TWO CALL SITES, AND BOTH ARE REQUIRED (agent-infra#4176). `rail_says_skip` is the ONE spelling of
 # "0 = skip, 1 = go, anything else = cannot tell, skip anyway", and since #4176 it is asked at BOTH places a
 # rail could be launched: the group planner (whose rail dedupe `rail_already_running` cannot see between two
 # rails of the same group, so a member already in flight must be dropped BEFORE the group is written) and the
 # per-candidate loop. Keeping the assertion at exactly one value would have let either site drop the guard
-# and keep the suite GREEN, which is the mutation this arm exists to fail; requiring BOTH keeps the "cannot
-# tell" answer converted into a skip at both, and the count is what makes a THIRD, unguarded site visible.
-[ "$skip_call" = '$_brail_rc $_rail_rc ' ] \
-  || bad "the loop must ACT on the guard's answer via rail_says_skip at BOTH launch sites — the group planner (\$_brail_rc) and the per-candidate loop (\$_rail_rc) — got '$skip_call' — deleting either turns 'cannot tell' back into a launch (or into a batch that re-rails an in-flight member)"
+# and keep the suite GREEN, which is the mutation this arm exists to fail.
+# ⛔ WHAT THIS PINS, EXACTLY: the NUMBER of `if rail_says_skip "<x>"; then` sites is 2, and their arguments
+# are exactly `$_brail_rc` and `$_rail_rc`. A THIRD site with EITHER spelling (or any other) reddens the
+# count. What it does NOT see is a third launch path that never calls `rail_says_skip` at all — that has no
+# line matching the anchor; the driven arms above, not this text pin, are what cover it.
+[ "$skip_n" = 2 ] \
+  || bad "the loop must ACT on the guard's answer via rail_says_skip at EXACTLY TWO launch sites — the group planner and the per-candidate loop — got $skip_n: '$skip_args'"
+[ "$skip_args" = '$_brail_rc $_rail_rc ' ] \
+  || bad "the two rail_says_skip sites must be the group planner (\$_brail_rc) and the per-candidate loop (\$_rail_rc) — got '$skip_args' — deleting either turns 'cannot tell' back into a launch (or into a batch that re-rails an in-flight member)"
 batch_guard_call=$(sed -n 's/^[[:space:]]*rail_already_running \(.*\); _brail_rc=\$?$/\1/p' "$SUT")
 [ "$batch_guard_call" = '"$repo" "$pr"' ] \
   || bad "the group planner must ASK rail_already_running about THIS REPO's #pr (got '$batch_guard_call') — the same defect as the loop's, one arm earlier: a batch planned on a guard asked about the number alone re-rails another repo's #pr"
