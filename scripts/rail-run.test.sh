@@ -673,6 +673,37 @@ if [ -z "$(ls -A "$T/pubrace-3" 2>/dev/null | grep -E '^\.latest\.tmp' || true)"
   ok 'PUBLISH-RACE: the temp is cleaned up — no `.latest.tmp*` is left in the state dir'
 else bad 'PUBLISH-RACE: a `.latest.tmp*` file was left behind in the state dir'; fi
 
+# ── READBACK: a claim whose pid does NOT read back is refused, and NO rail is spawned ──────────────
+# ⛔ THE WRITE-BACK IS NOT THE MEASUREMENT — THE READ-BACK IS. Each of the three writes into the claim can
+# fail silently, and the failure the STEAL makes reachable is the nastiest: a launcher that renamed a claim
+# aside and then RESTORED it moves the directory under the new owner, so that owner's write lands on a path
+# that does not exist for those microseconds. It would then hold NO claim while believing it held one, and
+# launch a rail no guard covers — the two-rails hazard the whole block exists to close. So the pid must be
+# read back before anything is launched on it, and the refusal must spawn nothing.
+# This arm makes the WRITE fail the way a lost write does: the claim's `pid` is a DIRECTORY, so the
+# launcher's `printf > $CLAIM/pid` fails and the read-back answers nothing. The guard is graded, not the
+# filesystem — under a deleted guard the start proceeds (rc=0) and spawns, which is what the arm reds.
+REAL_MKDIR="$(command -v mkdir)"
+mkdir -p "$T/bin-readback"
+cat > "$T/bin-readback/mkdir" <<SHIM
+#!/usr/bin/env bash
+# Only the CLAIM's own mkdir is instrumented: it succeeds, and then a DIRECTORY is planted at `pid` —
+# exactly the state a launcher sees when its pid write was lost. Every other mkdir passes straight through.
+case "\$1" in
+  *"/.starting") "$REAL_MKDIR" "\$@" || exit \$?; "$REAL_MKDIR" -p "\$1/pid" 2>/dev/null; exit 0 ;;
+esac
+exec "$REAL_MKDIR" "\$@"
+SHIM
+chmod +x "$T/bin-readback/mkdir"
+n_before="$(rail_invocations 195)"
+OUT="$(PATH="$T/bin-readback:$PATH" FAKE_RAIL_SLEEP=1 call start 195)"; RC="${OUT%%|*}"; TXT="${OUT#*|}"
+assert_rc 3 "$RC" 'READBACK: a claim whose pid does not read back REFUSES the start (exit 3)'
+assert_contains "$TXT" "could NOT read its own pid back" 'READBACK: and names the failed read-back'
+assert_contains "$TXT" "a second start could then launch a second rail" 'READBACK: and says why that is fatal'
+if [ "$(rail_invocations 195)" = "$n_before" ]; then ok 'READBACK: NO rail was spawned on a claim nothing could verify'
+else bad 'READBACK: a rail was spawned while its claim was unverified'; fi
+rm -rf "$RAIL_RUN_DIR/fake-repo/pr-195"
+
 # ── TR-RELEASE: the EXIT trap's own pid read is a BUILTIN, so a failing fork cannot leak the claim ──
 # ⛔ `release_claim` decided whether the claim was its own by reading `$CLAIM/pid` through
 # `file_or_empty` — a `tr` FORK. On the starvation this whole file models, that fork answers EMPTY, the
