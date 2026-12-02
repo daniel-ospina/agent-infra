@@ -335,9 +335,10 @@ python3 scripts/landing/batch-land.py --repo owner/name --repo-dir <tree> --prs-
   --rail-max 3600
 ```
 
-Exit `0` = every planned PR landed · `1` = the batch ran and at least one did not land · `2` = usage or
-environment (no rail, no normalizer) · `3` = **refused before dispatch** (an unverifiable row, or a head
-mismatch).
+Exit `0` = every **LAND** row landed (a row the plan REFUSED is named above and does not affect the exit —
+`0` is not "the whole plan landed") · `1` = the batch ran and a LAND row did not land, or no row was
+landable at all · `2` = usage or environment (no rail, no normalizer) · `3` = **refused before dispatch**
+(an unverifiable row, or a head mismatch).
 
 `--rail-max` bounds each PR's rail, and the driver ENFORCES it: at the bound it fences the `rail_pid`
 from `rail-run.sh`'s own row on its **argv** — it must name `atomic-land.sh` AND carry that row's PR as

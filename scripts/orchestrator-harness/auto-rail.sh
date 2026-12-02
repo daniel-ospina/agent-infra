@@ -2140,9 +2140,15 @@ PY
           # opened a file the pass had already `rm`'d (rc 2, `BATCH-REFUSED`) or, worse, the NEXT pass's
           # plan. pid + epoch + $RANDOM makes the name a property of THIS dispatch.
           _batch_group="$RAIL_DIR/batch-group-$$-$(date +%s)-$RANDOM.tsv"
-          # ⛔ THE SWEEP BELOW IS DISK HYGIENE, NOT CORRECTNESS: 6 h is longer than any group can live
-          # (`MAX × BATCH_RAIL_MAX_S` + slack), and the only thing it bounds is how many handed-out group
-          # files accumulate under $RAIL_DIR (one per pass). Never `rm` a file a driver may still open.
+          # ⛔ THE SWEEP BELOW IS DISK HYGIENE, NOT A LIFETIME BOUND, AND ITS NUMBER IS SMALLER THAN THE
+          # CEILING ON PURPOSE (review cycle 5, P2). A group can live up to `BATCH_LOCK_CEILING_S` =
+          # `MAX × BATCH_RAIL_MAX_S` + slack (8.5 h at shipped defaults), so `-mmin +540` would be the
+          # "longer than any group" number — but deleting a file a live driver still holds open is not a
+          # risk worth taking for disk space: the driver reads `--prs-file` in `read_input` within SECONDS
+          # of the dispatch (before `bulk.plan`), so what accumulates is one small file per pass, and a
+          # swept file is 6 h behind the last pass that could have opened it. The safety comes from the
+          # ordering, not from the 6 h. Do NOT re-derive this to "ceiling + slack" and call it safer —
+          # that number is the one a live group could still be inside.
           find "$RAIL_DIR" -maxdepth 1 -name 'batch-group-*.tsv' -mmin +360 -delete 2>/dev/null || true
           : > "$_batch_group"
           while IFS=$'\t' read -r _kind pr _att; do
