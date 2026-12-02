@@ -15,6 +15,14 @@ word alone is not the answer):
                    draft, merge conflict, base repointed, or the head's checks
                    are not all clear
 
+⛔ THE VERDICT WORD IS NEVER QUALIFIED BY WHEN A CHECK RAN. A red whose attempt started before the
+base branch last moved is reported on its own `checks-base:` line — a fact about WHEN it ran — and
+the verdict stays plain `BLOCKED(checks-failed)`. An earlier version of this module minted a
+`checks-failed-at-superseded-base` reason for that case and printed "a re-run is the remedy, not a
+fix to this PR"; it was wrong, and the counter-example is why: #4261's `pipeline-compliance` red
+predated the base move AND no re-run can mint the review record it is missing. See
+`partition_reds_by_base`'s docstring for the full account.
+
 `BLOCKED` wins the VERDICT line when it applies, but the record answer is always
 printed on the `record-binding:` line — so a blocked PR still reports whether a
 fresh review is needed. Precedence, in order: not-open/draft, merge conflict,
@@ -73,6 +81,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 # Mirrors ACCEPTED_VERDICTS in atomic-land.sh and
 # extensions/review-enforcer/index.ts. If that list widens, widen this one too.
@@ -310,6 +319,110 @@ def merge_base_of(repo, base, head, repo_dir):
     return sha
 
 
+def parse_gh_ts(s):
+    """An RFC3339 timestamp as an aware datetime, or None.
+
+    GitHub emits `2026-11-30T20:13:46Z`. Before 3.11, `fromisoformat` REJECTS a bare `Z` outright
+    (it is stricter than `strptime`, whose `%z` limitation is a different quirk — the first version
+    of this comment conflated them), so the swap to `+00:00` is explicit rather than
+    version-dependent: this module runs on whatever `python3` the box has, and a timestamp it cannot
+    read must degrade to `None` ("not measured"), never to a guessed time.
+    """
+    if not isinstance(s, str) or not s.strip():
+        return None
+    t = s.strip()
+    if t.endswith("Z") or t.endswith("z"):
+        t = t[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(t)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def partition_reds_by_base(red_runs, base_committed_at):
+    """Split the failing checks by whether they were STARTED BEFORE the base branch last moved.
+
+    WHY THIS IS NOT A VERDICT. A `pull_request` run executes against `refs/pull/N/merge` — the head
+    merged into the base AS IT WAS when the run started — and the check-runs stay attached to the
+    head sha. So a red produced before the base advanced measured a base that no longer exists.
+
+    ⛔ A RE-RUN DOES NOT RE-MEASURE IT (measured 2026-11-30, and the earlier version of this
+    paragraph — and the printed line — said the opposite). `gh run rerun` replays the ORIGINAL
+    event: per GitHub's own documentation it "will also use the same `GITHUB_SHA` (commit SHA) and
+    `GITHUB_REF` (git ref) of the original event that triggered the workflow run". For a
+    `pull_request` run `GITHUB_SHA` is the merge commit `refs/pull/N/merge` pointed at when the run
+    was CREATED, so a re-run executes that SAME stale base again and an inherited red survives it
+    (only flake clears). Re-measuring against the base as it is NOW needs a NEW run — a new
+    `pull_request` event (an update-branch / new merge-queue attempt), not a replay of the old one.
+    See `scripts/landing/README.md` §3 "What re-running actually re-evaluates".
+
+    That is a useful fact to REPORT. It is NOT a reason to change the verdict, and this function
+    exists in the shape it does because a first attempt DID change it and was wrong in the one
+    direction that matters:
+
+      MEASURED 2026-11-30, PR #4261 at head `9c0f2c1e4`: its `pipeline-compliance` red started
+      `03:26:15Z`, before `main`'s tip (`20:13:39Z`) — so "every red predates the move" was TRUE,
+      and the PR was reported as `...-at-superseded-base` with the printed advice "a re-run is the
+      remedy, not a fix to this PR". But `check-pipeline-compliance.sh 4261` fails check (c) with
+      **no head-bound code-review record**, and NO re-run can mint a review record. The advice was
+      exactly inverted for the live blocker. Recency of the failing attempt is NOT attribution:
+      "started before the base moved" is a NECESSARY condition for staleness, never a SUFFICIENT one.
+
+    So this only ever REPORTS, and it reports the TIMESTAMP FACT and nothing else. The caller prints
+    WHICH REDS STARTED BEFORE THE BASE MOVED versus which did not — never the word "superseded",
+    which would assert a CAUSE the timestamps cannot establish (the earlier version of this
+    docstring kept that word in the contract it documented while the print site forbade it; the
+    vocabulary is now the printed one throughout) — and leaves the verdict alone. The operator gets
+    the partition and decides, and no sentence tells them to skip a fix that is genuinely owed.
+
+    Returns `(started_before, started_after_or_unknown, measured)`:
+
+      started_before              names whose newest ATTEMPT has a readable `started_at` STRICTLY
+                                  before the base tip's commit time
+      started_after_or_unknown    every other red name — including any whose start time is missing,
+                                  null or unparseable, because a red is never placed in the first
+                                  list without a measurement
+      measured                    True only when the base tip time was readable, i.e. the partition
+                                  means anything at all
+
+    CONSERVATIVE BY CONSTRUCTION: an unreadable base time answers `([], [], False)` rather than
+    putting every red in the first list.
+    """
+    base_at = parse_gh_ts(base_committed_at)
+    if base_at is None:
+        return [], [], False
+    started_before, started_after_or_unknown = [], []
+    for r in red_runs:
+        name = run_name(r)
+        started = parse_gh_ts(r.get("started_at"))
+        if started is not None and started < base_at:
+            started_before.append(name)
+        else:
+            # A null/unparseable start (a queued attempt has no `started_at`) is NOT evidence of
+            # staleness — it is the absence of evidence, and it lands on the second side.
+            started_after_or_unknown.append(name)
+    return sorted(started_before), sorted(started_after_or_unknown), True
+
+
+def base_tip_committed_at(repo, base, repo_dir):
+    """The commit time of the base branch's tip, or None when it cannot be read.
+
+    ⛔ AN UNREADABLE READ IS NOT A ZERO, and it is not an error either. This is an ADVISORY
+    refinement of a verdict the caller already has (`checks-failed`), so a failure to read it
+    must degrade the answer to today's behaviour rather than raise `Failure` and turn a
+    readable verdict into exit 2. `merge_base_of()` raises for the opposite reason: without a
+    merge base there is no answer at all, so guessing would be the defect.
+    """
+    rc, out, err = gh_text(
+        ["api", f"repos/{repo}/commits/{base}", "--jq", ".commit.committer.date"],
+        repo_dir,
+    )
+    if rc != 0:
+        return None
+    return out.strip() or None
+
+
 def run_name(run):
     """The run's name, or a stable placeholder for an UNNAMED run.
 
@@ -426,6 +539,8 @@ def check(pr, repo, repo_dir, normalizer):
     runs = []
     live_diff = ""
     base_repointed = False
+    checks_base = ([], [], False)
+    checks_base_tip = None
     if state == "OPEN" and not draft:
         r = gh_bytes(
             ["api", f"repos/{repo}/pulls/{pr}",
@@ -467,7 +582,22 @@ def check(pr, repo, repo_dir, normalizer):
                 f"{err.strip()[:200] or 'no stderr'}"
             )
         runs = parse_ndjson(out)
-        _groups, in_flight, failed, untested, not_tested = check_state(runs)
+        groups, in_flight, failed, untested, not_tested = check_state(runs)
+        # ⛔ ONLY WHEN THERE IS A RED, so the common green path pays NO extra API call: a PR with
+        # no failing check has no base-relative question to ask. One call, never one per check.
+        # The RED population here is `groups`' completed non-green non-untested members — the same
+        # predicate `check_state` uses to build `failed`, restated because we need the RUN (for its
+        # `started_at`), not just its name. `status == "completed"` is load-bearing: an in-flight
+        # attempt has no `started_at`, and admitting one would put a `None` into the partition.
+        if failed:
+            red_runs = [
+                r
+                for r in groups
+                if r.get("status") == "completed"
+                and r.get("conclusion") not in GREEN + UNTESTED
+            ]
+            checks_base_tip = base_tip_committed_at(repo, base, repo_dir)
+            checks_base = partition_reds_by_base(red_runs, checks_base_tip)
         # A record that NAMES its merge base (clean-low, #1348) must be bound to
         # the SAME merge base the PR has now: a base repoint leaves every
         # head-bound check passing while the certified diff is no longer the diff
@@ -499,6 +629,11 @@ def check(pr, repo, repo_dir, normalizer):
         # has been checked and no green can be read from the absence.
         verdict = "BLOCKED(checks-unmeasured)"
     elif failed:
+        # ⛔ THE VERDICT IS DELIBERATELY UNCHANGED, and `checks-base:` below carries the base-relative
+        # fact instead. A first version of this minted a `…-at-superseded-base` reason here, which
+        # told an operator "a re-run is the remedy, not a fix to this PR" for #4261 — a PR whose real
+        # blocker was a MISSING REVIEW RECORD that no re-run can mint. A report may not advise a
+        # remedy it cannot prove; the partition it prints is falsifiable, the advice was not.
         verdict = "BLOCKED(checks-failed)"
     elif in_flight:
         verdict = "BLOCKED(checks-in-flight)"
@@ -526,6 +661,8 @@ def check(pr, repo, repo_dir, normalizer):
         "untested": untested,
         "not_tested": not_tested,
         "base_repointed": base_repointed,
+        "checks_base": checks_base,  # (started_before_base_move, started_after_or_unknown, measured)
+        "checks_base_tip": checks_base_tip,
         "binding": binding,
         "verdict": verdict,
     }
@@ -561,6 +698,34 @@ def report(res):
             f"failed(newest)={res['failed']} untested(newest)={res['untested']} "
             f"not-tested(newest)={len(res['not_tested'])}"
         )
+        # Only printed when the question was ASKED (there is a red) — so its absence never reads as
+        # "the checks measured the current base". ⛔ NO REMEDY IS ADVISED HERE, and no re-run is
+        # named as one: a re-run replays the SAME merge commit (`GITHUB_SHA`), so it re-measures the
+        # stale base and cannot clear an inherited red — only flake clears. See the function docstring.
+        if res.get("failed"):
+            sup, live, measured = res.get("checks_base") or ([], [], False)
+            if not measured:
+                print(
+                    "checks-base: UNMEASURED (the base branch tip could not be read) — no red is "
+                    "claimed to predate the base move"
+                )
+            else:
+                # ⛔ THE FIELD NAMES ARE THE LITERAL FACT — which attempts started before the base
+                # tip moved — and deliberately not "superseded", which asserts a CAUSE the timestamps
+                # cannot establish. `pipeline-compliance` lands in the first list for #4261 and nothing
+                # any run does mints a record; the partition says where the timestamps fall.
+                print(
+                    # `measured` is True only when the tip parsed, so `checks_base_tip` is a real
+                    # timestamp here — there is no 'UNREADABLE' fallback to print (an earlier version
+                    # had one, and it was dead code no assertion could reach).
+                    f"checks-base: base-tip-committed={res.get('checks_base_tip')} "
+                    f"started-before-base-move={sup} started-after-or-unknown={live} "
+                    "(a red that started before the base tip moved was measured against a base "
+                    "that has since moved — but a re-run replays THIS SAME merge commit, so it "
+                    "re-measures the old base and an inherited red survives it: this is a fact "
+                    "about WHEN it ran, never an attribution of why it failed, and never advice "
+                    "to skip a fix that is owed)"
+                )
         if res["base_repointed"]:
             print("base: the record's merge base is not this PR's merge base (repointed or rewritten)")
     else:
