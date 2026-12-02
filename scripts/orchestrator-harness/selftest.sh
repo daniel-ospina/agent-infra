@@ -6513,17 +6513,22 @@ if [ -f "$CSS" ]; then
   rm -rf "$CSD/exec-ph"
   # …and the list `install.sh` COPIES from must carry it too: that loop is what puts the file on a box,
   # so dropping the name there loses the same arm one step earlier and reds nothing otherwise. Pinned on
-  # the LOOP LINE, not a bare `grep park-human`, because the three prose mentions above that loop would
-  # satisfy a bare grep with the entry deleted.
-  # ⛔ POSITION IS NOT PART OF THE PROPERTY (#4176, measured): the pattern used to demand `park-human.sh; do`
-  # — i.e. LAST in the list — and appending a NEW entry after it (`fix-push.sh`) turned this arm red while
-  # `park-human.sh` was still deployed, exactly as the arm intends. A gate that reddens when the list GROWS
-  # reports on append order, not on presence, and its next reader learns to re-order the list to quiet it.
-  # So the terminator is `[;]?` before `; do`: the name must sit in the loop line, at any position, and the
-  # prose above still cannot match (the `^for f in ` anchor is what separates them).
-  # MUTANTS this reddens: deleting `park-human.sh` from the loop line; renaming it. MUTANT it must NOT
-  # redden: appending an entry after it (the arm this comment was written for).
-  grep -qE '^for f in .* park-human\.sh( |; do$)' "$INST" && rc=0 \
+  # the LOOP LINE, not a bare `grep park-human`, because the file's own prose mention of it (`install.sh`,
+  # just BELOW the loop) would satisfy a bare grep with the entry deleted.
+  # ⛔ POSITION IS NOT PART OF THE PROPERTY (#4176, measured 2026-12-02): the pattern used to demand
+  # `park-human.sh; do` — i.e. LAST in the list — and appending a NEW entry after it (`fix-push.sh`) turned
+  # this arm red while `park-human.sh` was still deployed, exactly as the arm intends. A gate that reddens
+  # when the list GROWS reports on append order, not on presence, and its next reader learns to re-order
+  # the list to quiet it.
+  # ⛔ AND THE RIGHT HAND STILL HAS TO BE ANCHORED (#4176 review cycle 7, P2 — measured): the first loosening
+  # was `park-human\.sh( |; do$)`, whose space branch has no right anchor, so a SAME-LINE trailing COMMENT
+  # naming the file satisfied it — a copy with the entry DELETED and `… fix-push.sh; do # park-human.sh …`
+  # appended read GREEN. The shipped pattern lets the name sit at ANY position but still requires the line to
+  # END in `; do`, so the comment case cannot satisfy it (all six cases measured: mid-list and last both
+  # match; deleted, renamed, deleted-plus-comment and the prose alone do not).
+  # MUTANTS this reddens: deleting `park-human.sh` from the loop line; renaming it; a same-line comment
+  # naming it after the entry was deleted. MUTANT it must NOT redden: appending an entry after it.
+  grep -qE '^for f in (.*[[:space:]])?park-human\.sh([[:space:]].*)?; do$' "$INST" && rc=0 \
     || { rc=1; echo "      install.sh's deploy loop does not name park-human.sh — a fresh \$O is installed without the only 'human' park producer"; }
   ck "install.sh's deploy loop carries park-human.sh (a \$O without it loses the only 'human' producer)" $rc
   env -u O bash "$CSS" --require-target --quiet >/dev/null 2>&1; rc=$?

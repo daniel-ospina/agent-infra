@@ -565,17 +565,25 @@ else
   # file with no false-PASS shape at all. A heredoc'd stub script is scanned by neither reader, and it is
   # also the more faithful reproduction: the shipped line is `eval`d by bash under `set -u` in a REAL
   # subshell, exactly as it runs in `auto-rail.sh`, with `$1` from the grep just above.
+  # ⛔ AND THE STUB'S OWN ARGV IS NOT THE FUNCTION'S (#4176 review cycle 7, P2 — measured): the shipped line
+  # calls `batch_lock_file "$repo"` with ONE argument, so inside the function `$1` is the repo and `$2` does
+  # not exist. A stub reading `$2` therefore DIED under `set -u` instead of returning the path — the arm
+  # still passed on its pattern match while the pristine expansion was unfaithful (an empty lock and one
+  # `unbound variable` per run), i.e. the arm could no longer tell a correct call from a dropped argument.
+  # The path is hoisted to the stub's TOP LEVEL, where `$2` really is the script's second argument.
   cat >"$T/inflight-stub.sh" <<'STUB'
 set -u
+LOCK_PATH=$2
 log_line() { printf '%s' "$1"; }
 # The pre-fix string CALLS this with NO arguments; the stub takes `$1` exactly like the real one, so an
 # unescaped backtick reproduces the `set -u` death instead of being rescued by a tolerant stub.
 rail_already_running() { local _r=$1; printf 'RAIL'; }
-batch_lock_file() { printf '%s' "$2"; }
+batch_lock_file() { printf '%s' "$LOCK_PATH"; }
 repo=daniel-ospina/agent-infra
 eval "$1"
 STUB
   _inflight_out=$(bash "$T/inflight-stub.sh" "$_inflight_line" "$T/batch-x.lock" 2>"$T/inflight.err")
+  _inflight_err="$(cat "$T/inflight.err")"
   case "$_inflight_out" in
     # ⛔ ONE PATTERN, SINGLE-QUOTED, WITH THE BACKTICKED NAME INSIDE IT — not two fragments joined by `*`.
     # The mutant does not delete the whole clause, it deletes exactly the BACKTICKED WORD (the command
@@ -587,6 +595,15 @@ STUB
       bad "E·3: BATCH-IN-FLIGHT is emitted but its EXPLANATION is TRUNCATED at 'the duplicate-merge shape' (${#_inflight_out} chars) — the backticked word was eaten by command substitution; escaping the backticks is the fix" ;;
     *)
       bad "E·3: the BATCH-IN-FLIGHT message does not survive expansion at all ('${_inflight_out:0:60}') — a bare backtick in a double-quoted log message runs the function as a command" ;;
+  esac
+  # ⛔ THE PRISTINE EXPANSION MUST BE SILENT ON STDERR. This is the half of the shipped bug that a token
+  # match cannot see: the pre-fix string ALSO wrote `$1: unbound variable` on every pass. MUTANT it reddens:
+  # a stub that reads a function argument the shipped line does not pass (the `$2`-inside-the-function form
+  # this arm carried for one cycle) — it dies under `set -u` and the path goes missing from the message.
+  ck "${#_inflight_err}" 0 "E·3: the pristine expansion writes NOTHING to stderr (a stub reading an argument the shipped line does not pass reddens here)"
+  case "$_inflight_out" in
+    *"lock $T/batch-x.lock"*) ok "E·3: the shipped line's own \$(batch_lock_file \"\$repo\") resolved to the stub's path (an argument the line really passes)" ;;
+    *) bad "E·3: the lock path did not reach the message — the stub is not answering the call the shipped line makes ('${_inflight_out:0:80}')" ;;
   esac
 fi
 
