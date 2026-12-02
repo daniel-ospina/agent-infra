@@ -140,13 +140,20 @@ grep -qF 'action=REFUSED reason=<verdict>' "$SUT" \
 # spelling the first version of this detector still read as "no writer" (review cycle 15) — and it skips
 # comment lines. The fixtures underneath prove each of those, and it returns the OPERATOR as well as the
 # line, so a truncation is distinguishable from an append.
-# DECLARED SCOPE: this counts REDIRECTS (`>` and `>>`) whose target is the group file; a write through
-# `tee`/`cp`/a helper function is not a redirect and is NOT seen — the one-writer count cannot bound those.
+# DECLARED SCOPE — WHAT IT COUNTS: `>`, `>>` and `>|` redirects whose target is the group variable, in the
+# bare / double-quoted / brace-quoted spellings, with or without a parameter-expansion suffix inside the
+# braces, terminated by whitespace, `;`, `&`, `|`, `)` or end of line.
+# ⛔ WHAT IT DOES NOT SEE, STATED SO THE CLAIM IS BOUNDED: a write to the group file that is not one of those
+# redirects — an `exec N>…` file descriptor reused with `>&N`, a `tee`/`cp`/`dd`, a helper function that does
+# the writing, or any expansion spelling outside the classes above. Those are a FOLLOW-UP class, not a claim
+# this arm makes. Enumerating bash is not a thing a regex does; the previous two attempts at widening this
+# detector each left a legal spelling invisible while the assertion stayed green, which is why the residual is
+# NAMED here instead of implied away (review cycles 14-16).
 # ⛔ IT IS TESTED FOR WHAT IT CLAIMS: the SUT carries exactly one truncation (the init) and exactly one
 # append, so the arm asserts BOTH counts rather than a single total.
 group_writer_lines() {  # <file> → "<line>:<op>" for every NON-COMMENT redirect into the group file
   awk '
-    BEGIN { RE = ">>?[[:space:]]*\"?[$][{]?_batch_group[}]?\"?([[:space:];&|)]|$)" }
+    BEGIN { RE = "(>>|>\\||>)[[:space:]]*\"?[$][{]?_batch_group([}]|:[-=?][^}]*[}])?\"?([[:space:];&|)]|$)" }
     { body = $0; sub(/^[[:space:]]+/, "", body) }
     body ~ /^#/ { next }
     match($0, RE) {
@@ -168,12 +175,16 @@ printf '%s\n' 'printf "%s\n" "$pr" >> "${_batch_group}"' > "$T/gw-brace.sh"
 printf '%s\n' 'printf "%s\n" "$pr" >>"$_batch_group"' > "$T/gw-bare.sh"
 printf '%s\n' 'printf "%s\n" "$pr" >> "${_batch_group}";' > "$T/gw-term.sh"
 printf '%s\n' ': > "$_batch_group"' > "$T/gw-trunc.sh"
+printf '%s\n' ': >| "$_batch_group"' > "$T/gw-clobber.sh"
+printf '%s\n' 'printf "%s\n" "$pr" >> "${_batch_group:-}"' > "$T/gw-defval.sh"
 printf '%s\n' '# a comment mentioning >> "$_batch_group" is not a writer' > "$T/gw-cmt.sh"
 printf '%s\n' 'printf "%s\n" "$pr" >> "$_batch_group2"' > "$T/gw-other.sh"
 ck "$(group_writer_lines "$T/gw-brace.sh" | head -1)" "1:>>" "A·3: the writer detector SEES the brace-quoted append (the spelling that stayed invisible before cycle 14)"
 ck "$(group_writer_lines "$T/gw-bare.sh" | head -1)" "1:>>" "A·3: …and the unspaced, unquoted variable spelling"
 ck "$(group_writer_lines "$T/gw-term.sh" | head -1)" "1:>>" "A·3: …and an append TERMINATED by a semicolon (the legal spelling the first detector still missed, cycle 15)"
 ck "$(group_writer_lines "$T/gw-trunc.sh" | head -1)" "1:>" "A·3: …and it distinguishes a TRUNCATION from an append, so the one-init-plus-one-append pair can be asserted"
+ck "$(group_writer_lines "$T/gw-clobber.sh" | head -1)" "1:>" "A·3: …and a `>|` CLOBBER truncation is a truncation too (both truncating spellings count, cycle 16)"
+ck "$(group_writer_lines "$T/gw-defval.sh" | head -1)" "1:>>" "A·3: …and a brace expansion carrying a parameter-expansion suffix is still the group variable (cycle 16)"
 ck "$(group_writer_lines "$T/gw-cmt.sh" | grep -c . || true)" 0 "A·3: …and IGNORES a comment that merely mentions the redirect (a comment is not a writer)"
 ck "$(group_writer_lines "$T/gw-other.sh" | grep -c . || true)" 0 "A·3: …and does NOT match a redirect to a DIFFERENTLY NAMED file that merely starts with the same characters"
 if [ -z "${GUARD_LN:-}" ] || [ -z "${APPEND_LN:-}" ]; then
