@@ -950,9 +950,45 @@ dispatch_batch() {  # $1 = repo, $2 = group file, $3 = group log; rc 0 = started
   # (`batch_land_path` only ever accepts a ladder rung of that name). It is read from `$BATCH_DRIVER` so
   # the suite can hand this function a stub — the ASSERTION that the resolved driver is named
   # batch-land.py is the ladder's own `B` arms, not this line's business.
-  local _dargs="" _dbase=""
+  local _dargs="" _dbase="" _dfirst="" _drc=0
   _dbase="${BATCH_DRIVER##*/}"
-  _dargs=$(ps -p "$pid" -o args= 2>/dev/null) || _dargs=""
+  # ⛔ THE GROUP LOG'S FIRST `BATCH-` LINE IS FOLDED INTO EVERY FAILURE MESSAGE (#4176 review cycle 3,
+  # P2): "the driver never started" and "the driver started and REFUSED" (`BATCH-REFUSED pr=…
+  # reason=unverifiable`, exit 3) both leave a dead pid, and the operator's next action differs. The
+  # driver prints its plan/refusal as its first line, so one line of its own log is the evidence.
+  _dfirst=$(grep -m1 '^BATCH-' "$glog" 2>/dev/null) || _dfirst=""
+  # ⛔ THREE FACTS, THREE ARMS — NEVER ONE DESTRUCTIVE VERDICT (#4176 review cycle 3, P2). This used to be
+  # `_dargs=$(ps …) || _dargs=""`, which reads "pid absent", "`ps` itself unreadable" and "argv does not
+  # match" identically and takes the rollback + `rm lock` remedy for all three while saying "no batch
+  # driver started". In the `ps`-unreadable case that is an ABSTENTION reported as a MEASUREMENT, and the
+  # remedy re-exposes exactly the duplicate-group shape the lock exists for.
+  if ! kill -0 "$pid" 2>/dev/null; then
+    # ARM 1 — THE PROCESS IS GONE. Positive evidence, so the rollback is safe and correct: nothing is
+    # running, so nothing may be reported as batched. (This is also the "started and refused" shape —
+    # exit 3 inside the probe window — which `_dfirst` distinguishes in the message.)
+    log_line "$repo BATCH-LAUNCH-FAILED — pid $pid EXITED BEFORE THE PROOF within ${LAUNCH_VERIFY_S}s, so no batch driver is running this group (driver's first BATCH- line: ${_dfirst:-<none>}, group log bytes=$(wc -c < "$glog" 2>/dev/null || echo 0)); the group's cooldown rows are rolled back so these PRs are retried next pass instead of being reported as batched"
+    while IFS= read -r _row; do
+      [ -n "$_row" ] && forget_tried "$_row"
+    done <<EOF_ROWS
+$rows
+EOF_ROWS
+    rm -f "$lock" 2>/dev/null || true
+    return 1
+  fi
+  # ⛔ `ps`'S OWN STATUS IS CAPTURED BEFORE IT IS TESTED — the same discipline (and the same defect class)
+  # as the group arm's `_ghrc` — so a failed `ps` is never read as "not our driver", and no line has to
+  # interpolate a `$?` that nothing read.
+  _dargs=$(ps -p "$pid" -o args= 2>/dev/null); _drc=$?
+  if [ "$_drc" -ne 0 ]; then
+    # ARM 2 — UNPROVABLE, NOT ABSENT. The pid is alive and its argv cannot be read, so the driver may well
+    # be landing these PRs: the TRIED rows are KEPT (a re-plan inside the cooldown is the duplicate-group
+    # shape) and the LOCK IS WRITTEN (the next pass must not plan a second group either). rc 0 = "treat as
+    # dispatched" for the same reason: falling through to the per-PR path would launch rails over PRs a
+    # live group may already hold. The lock self-heals at its bound, so the abstention is bounded.
+    printf '%s %s\n' "$pid" "$(date +%s)" > "$lock" 2>/dev/null || true
+    log_line "$repo BATCH-LAUNCH-UNPROVEN — pid $pid is ALIVE but \`ps\` could not read its argv (rc=$_drc, rc != 0), so whether it is the batch driver is UNKNOWN: the group's cooldown rows are KEPT and the LOCK IS WRITTEN, and this pass treats the group as dispatched rather than launching a second one over the same PRs (driver's first BATCH- line: ${_dfirst:-<none>}, group log bytes=$(wc -c < "$glog" 2>/dev/null || echo 0)); reason=ps-unreadable"
+    return 0
+  fi
   # ⛔ AN EMPTY BASENAME MUST NOT MATCH: a `case` arm of `*""*` matches EVERY argv, which is a vacuous
   # fence wearing the shape of a guard — the exact defect this block removes, one level down.
   if [ -n "$_dbase" ]; then
@@ -963,13 +999,10 @@ dispatch_batch() {  # $1 = repo, $2 = group file, $3 = group log; rc 0 = started
         return 0 ;;
     esac
   fi
-  log_line "$repo BATCH-LAUNCH-FAILED — no batch driver started within ${LAUNCH_VERIFY_S}s (pid $pid's argv does not name ${_dbase:-<empty>}: [${_dargs:-unreadable}], group log bytes=$(wc -c < "$glog" 2>/dev/null || echo 0)); the group's cooldown rows are rolled back so these PRs are retried next pass instead of being reported as batched"
-  while IFS= read -r _row; do
-    [ -n "$_row" ] && forget_tried "$_row"
-  done <<EOF_ROWS
-$rows
-EOF_ROWS
-  rm -f "$lock" 2>/dev/null || true
+  # ARM 3 — THE ARGV IS READABLE AND IS NOT OUR DRIVER: a live process we cannot prove is this group's
+  # driver. No lock (we hold nothing), and the TRIED rows are KEPT so the next pass does not re-plan the
+  # same PRs into a second group inside the cooldown.
+  log_line "$repo BATCH-LAUNCH-FAILED — pid $pid is alive but its argv does not name ${_dbase:-<empty>}: [${_dargs:-<empty>}], so it cannot be proven to be this group's driver (driver's first BATCH- line: ${_dfirst:-<none>}, group log bytes=$(wc -c < "$glog" 2>/dev/null || echo 0)); the group's cooldown rows are KEPT so a second group is not planned over the same PRs inside the cooldown, and no lock is written; reason=argv-mismatch"
   return 1
 }
 # A one-shot membership test over the group file, so the per-candidate loop can say WHY it is leaving a
@@ -2107,8 +2140,10 @@ PY
             # CLEAN attestation AT THE HEAD — `_att = at-head`. The per-candidate loop below defers every
             # `in_batch_group` candidate BEFORE its attestation arm, and that arm is where a
             # `needs-review` / `stale` / `absent` PR BUYS ITS REVIEW. A row admitted here on `green`
-            # alone was therefore neither landed (the driver prints `BATCH-ROW … action=REVIEW` and moves
-            # on) nor reviewed, every pass, while the log said it had been deferred to the batch group.
+            # alone was therefore neither landed (a non-AT/CARRY row is printed as
+            # `BATCH-ROW pr=… action=REFUSED reason=<verdict>` — e.g. `reason=NEEDS-REVIEW` — and the
+            # driver moves on) nor reviewed, every pass, while the log said it had been deferred to the
+            # batch group.
             # EVERY OTHER ROW MUST FALL THROUGH to the arm that owns it.
             if [ "${_att:-}" != at-head ]; then
               log_line "$repo #$pr not batched — its attestation is '${_att:-none}', not at-head, and the driver only dispatches a row it can plan AT/CARRY; this row goes to the arm that owns it (the review arm buys the review a non-at-head head needs)"
@@ -2170,8 +2205,17 @@ PY
     fi
     while IFS=$'\t' read -r _kind pr _att; do
       [ -z "${pr:-}" ] && continue
-      if [ "$_batch_inflight" = 1 ] && [ "${_kind:-}" = green ]; then
-        log_line "$repo #$pr deferred — the in-flight batch group owns this repo's green population; it re-decides this PR when its round reaches it, and planning a second group over the same PRs is the duplicate-merge shape"
+      # ⛔ THE DEFERRAL IS SCOPED TO THE POPULATION THE GROUP ACTUALLY OWNS (#4176 review cycle 3, P1,
+      # two reviewers). The group builder admits only `_att = at-head` rows, so `_kind = green`
+      # + `_att = at-head` is EXACTLY what an in-flight group holds — and the condition used to be
+      # `green` alone. A green row whose attestation is `absent`/`stale`/`rejected` was therefore neither
+      # batched NOR reviewed: it never reached the review arm below (which is also where the
+      # awaiting-review publishers live), so nothing was published on the PR either — for the whole life
+      # of every successive group, since each pass with any at-head PR re-sets `_batch_inflight=1`.
+      # ⛔ A REVIEW CANNOT RACE THE GROUP EITHER: it holds no rail slot and touches no PR the group is
+      # landing (it is dispatched for a head the group refused to take), so there is nothing to serialise.
+      if [ "$_batch_inflight" = 1 ] && [ "${_kind:-}" = green ] && [ "${_att:-}" = at-head ]; then
+        log_line "$repo #$pr deferred — the in-flight batch group owns this repo's AT-HEAD green population; it re-decides this PR when its round reaches it, and planning a second group over the same PRs is the duplicate-merge shape (a review holds no rail slot, so a non-at-head head is NOT deferred here — it goes to the arm that owns it)"
         continue
       fi
       if in_batch_group "$_batch_group" "$pr"; then

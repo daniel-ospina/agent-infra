@@ -384,6 +384,52 @@ printf '%s\n' "$out" | grep -q '^BATCH-SUMMARY ' \
   || bad "F3: no BATCH-SUMMARY — the driver aborted on the ledger write"
 rmdir "$RO/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa" 2>/dev/null || true
 
+# ── F4. A KILL THAT WAS NEVER DELIVERED EARNS NO KILL CREDIT (review cycle 3, P2) ──────────────────
+# `record_kill(...)` ran UNCONDITIONALLY after `try: os.kill(...) except OSError`, so `ESRCH` (the pid was
+# reaped between the identity fence and the signal) or `EPERM` still counted against the head —
+# contradicting this file's own rule that "a head that never wedged must not be skipped on the next pass by
+# a cap it never earned". Two such entries make the head unlandable (`state=skipped verdict=bound-kills`)
+# until a new head lands.
+# MUTANT this arm reddens: moving `record_kill` back outside the success path — the ledger is then written
+# for a signal that raised, and the two assertions on the file count flip.
+# The fence is made to PASS for a pid that cannot be signalled by putting a stub `ps` on PATH: that is
+# exactly "fenced, then reaped before the signal", without racing a real process. Nothing else in the
+# driver calls `ps` (the one call site is `rail_pid_identity`), so the stub is scoped to this arm.
+echo "── F4. a kill that raised ESRCH is NOT counted against the head ──"
+mkdir -p "$T/fakeps"
+printf '#!/bin/sh\nprintf "%%s\\n" "bash /nonexistent/scripts/atomic-land.sh 501"\n' > "$T/fakeps/ps"
+chmod +x "$T/fakeps/ps"
+sleep 0.02 & REAPED_PID=$!
+wait "$REAPED_PID" 2>/dev/null || true
+kill -0 "$REAPED_PID" 2>/dev/null \
+  && bad "F4: the fixture pid $REAPED_PID is still alive, so the kill would not raise ESRCH and this arm proves nothing" \
+  || ok "F4: the fixture pid $REAPED_PID is GONE (its pid still fences — via the stub \`ps\` — but cannot be signalled)"
+mkdir -p "$FARM/out4"
+python3 - "$T/fixture.json" "$REAPED_PID" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+for r in rows:
+    if r["pr"] == "501":
+        r["rail"] = {"rc": 10, "recommend": "PENDING", "confirmed": "false",
+                     "row": "running pr=501 run=x repo=owner/repo pid=1 rail_pid=%s rc=none pr_state=OPEN merged=- started=- log_bytes=1 log_age_s=1\n" % sys.argv[2]}
+open(sys.argv[1], "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+: > "$T/railbg.log"
+write_group 501
+out="$(PATH="$T/fakeps:$PATH" run_driver --prs-file "$T/group.tsv" --rail-max 1 --out-dir "$FARM/out4" --max-kills 2 2>&1)"; rc=$?
+printf '%s\n' "$out" | grep -q 'could not TERM rail_pid=' \
+  && ok "F4: the undelivered signal is reported (the OSError is not swallowed into a claim of a kill)" \
+  || bad "F4: the failed signal is silent: $(printf '%s\n' "$out" | grep -m1 BATCH-BOUND)"
+printf '%s\n' "$out" | grep -q "NOT-KILLED pid=$REAPED_PID reason=kill-failed (nothing recorded)" \
+  && ok "F4: …and it says NOT-KILLED … reason=kill-failed (nothing recorded)" \
+  || bad "F4: the failed signal does not say that nothing was recorded"
+[ -z "$(ls "$FARM/out4" 2>/dev/null | grep '^batch-bound-kills-')" ] \
+  && ok "F4: NO ledger row was written, so --max-kills cannot arm against a head whose rail was never signalled" \
+  || bad "F4: a kill was recorded for a signal that RAISED — two of these make an unwedged head unlandable (MUTANT: record_kill outside the success path)"
+ck "$(grep -c '^RAILBG wait' "$T/railbg.log")" 2 \
+  "F4: the wait/re-read still ran (the ROW's own state decides the verdict, not the driver)"
+ck "$rc" 1 "F4: an un-killed bound is still not a landing"
+
 # ── G. THE FARM DECLARATION, and the flat-layout rail resolution ──────────────────────────────────
 echo "── G. the deployed set declares the machinery, and rail-bg resolves a FLAT farm ──"
 FLEET="$(sed -n 's/^fleet_srcs=(\(.*\))$/\1/p' "$REPO_ROOT/pi-bootstrap/setup.sh")"

@@ -416,13 +416,30 @@ def drive(land, args, repo, land_dir, rail_bg, out_dir):
                         f"fenced=[{pargv[:120]}] -> TERM",
                         flush=True,
                     )
+                    signalled = False
                     try:
                         import signal
 
                         os.kill(int(pid), signal.SIGTERM)
+                        signalled = True
                     except OSError as exc:
                         print(f"BATCH-BOUND pr={pr} could not TERM rail_pid={pid}: {exc}", flush=True)
-                    record_kill(out_dir, led, head, pid, pargv)
+                        # ⛔ A KILL THAT WAS NOT DELIVERED EARNS NO KILL CREDIT (#4176 review cycle 3, P2).
+                        # `ESRCH` (the pid was reaped between the fence and the signal) or `EPERM` used
+                        # to be recorded anyway, because `record_kill` ran unconditionally after the
+                        # `try` — so an UNDELIVERED signal counted against the head, and two of them made
+                        # `--max-kills` skip a head that had never wedged (`state=skipped
+                        # verdict=bound-kills`) until a new head landed. A cap is only meaningful if a
+                        # kill was actually MADE, so the record moved into the success path and the
+                        # refusal says out loud that nothing was counted. The wait/re-read below still
+                        # runs: the ROW's own state decides the verdict, not this driver.
+                        print(
+                            f"BATCH-BOUND pr={pr} NOT-KILLED pid={pid} reason=kill-failed "
+                            "(nothing recorded)",
+                            flush=True,
+                        )
+                    if signalled:
+                        record_kill(out_dir, led, head, pid, pargv)
                     wait = run(["bash", rail_bg, "wait", pr, "120"], env=env)
                     out = wait.stdout + wait.stderr
                     m = re.search(r"^RECOMMEND: \d+ (\S+)", out, re.M)

@@ -160,12 +160,17 @@ EXECUTED="orch-loop.sh harness-refresh.sh rail-refusal.sh spawn-gate.sh brief-ga
 # …`fix-push.sh` (agent-infra#4176) is presence-required on the WEAKEST form of the test, and it is
 # stated as such rather than dressed up: nothing on the daemon sources or executes it, and it has no
 # `bash "$O/fix-push.sh"` call site anywhere. It is here because `fix-one.sh`'s GENERATED BRIEF tells the
-# fixer to push with `${_FIX_MOD_DIR:-$O}/fix-push.sh` — a PROMPT STRING, which is why it is weak: a
-# string in a brief goes stale silently if the brief ever reverts to a bare `git push`, and no instrument
-# would notice. So the entry is owed a DELETION, not a keep, the moment the brief stops naming it (the
-# `foreign:nonblocking-dispatch.sh` / #1899 disposition one row up the same list); until then, presence +
-# byte comparison is what makes a half-synced `$O` visible BEFORE a lane's push fails 127 against a brief
-# that is already in the fixer's hands.
+# fixer to push with `${_FIX_MOD_DIR:-$O}/fix-push.sh`.
+# ⛔ A BRIEF GOING STALE IS **NOT** AN UNSEEN RISK, and this paragraph used to say it was ("no instrument
+# would notice") — which `scripts/orchestrator-harness/fix-push.test.sh` §H falsifies: that suite asserts
+# the brief NAMES `fix-push.sh` AND no longer contains the raw `push: git -C "$WT" push origin $BR`
+# so a revert to a bare `git push` reddens it. This is the same "THE ONLY PLACE" error recorded 58 lines
+# above (round 23, P3): the presence entry is NOT the instrument that would notice.
+# What the entry DOES guard is the HALF-SYNCED `$O`: a deployed tree without `fix-push.sh` makes the
+# fixer's ONLY push command exit 127 — after the fix is written and committed, the most expensive place
+# to discover it. So the entry is still owed a DELETION, not a keep, the moment the brief stops naming it
+# (the `foreign:nonblocking-dispatch.sh` / #1899 disposition one row up the same list): once the brief
+# stops naming it nothing runs it, and presence would be guarding a file no lane executes.
 
 FORKS=(); O_DIR=""; REQUIRE_TARGET=0; QUIET=0
 while [ $# -gt 0 ]; do

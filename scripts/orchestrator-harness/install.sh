@@ -1736,9 +1736,14 @@ for f in orch-pin-exec.sh orch-loop.sh wt-lifecycle.sh launchd-controller.sh har
 # fix-push.sh (#4176) is presence-required for the same reason `fix-one.sh` is, one step further out: the
 # brief `fix-one.sh` GENERATES tells the fixer to push with `${_FIX_MOD_DIR:-$O}/fix-push.sh`, so a $O that
 # is missing it makes the fixer's only sanctioned push command exit 127 — after the fix is written and
-# committed, which is the most expensive place to discover a half-synced tree. The reference is a prompt
-# string, not a call site, so this list and `check-single-source.sh`'s are the only instruments that can see
-# it: if the brief ever stops naming it, the entry is owed a DELETION rather than kept for symmetry.
+# committed, which is the most expensive place to discover a half-synced tree. That half-synced `$O` is
+# what this list and `check-single-source.sh`'s entry exist to catch.
+# ⛔ AND THAT IS ALL THEY CATCH. This paragraph used to say the two lists "are the only instruments that
+# can see it" — false, and `scripts/orchestrator-harness/fix-push.test.sh` §H is the counter-example: it
+# asserts the brief NAMES `fix-push.sh` AND no longer tells the fixer to push raw, so a brief that
+# reverted to a bare `git push` reddens that suite. The brief going stale is a TESTED fact, not an
+# unseen one. If the brief ever stops naming the file the entry is owed a DELETION rather than kept for
+# symmetry: once nothing references it, presence would be guarding a file no lane runs.
   # ⛔ A FILE THE PIN DOES NOT CARRY YET CANNOT BE "DRIFTED" FROM IT (#3243 review cycle-2, F2): on a box
   # installing ON the commit that introduces `orch-pin-exec.sh`, every run warned that the stub it had
   # just seeded "differs from the PINNED tree" — noise from a verdict about a file the pin does not have.

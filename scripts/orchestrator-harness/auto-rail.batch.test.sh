@@ -39,7 +39,11 @@ eval "$(sed -n '/^batch_tried_young() {/,/^}$/p' "$SUT")"
 eval "$(sed -n '/^in_batch_group() {/,/^}$/p' "$SUT")"
 eval "$(sed -n '/^dispatch_batch() {/,/^}$/p' "$SUT")"
 eval "$(sed -n '/^forget_tried() {/,/^}$/p' "$SUT")"
-log_line() { :; }                       # the sink, not the subject
+# The pass loop's own `log_line` is CAPTURED rather than discarded: several arms below assert the WORDING
+# that carries a verdict (a failure line that names a cause, or an abstention that says so), and a verdict a
+# suite cannot read is a verdict nobody can regression-test.
+: > "$T/act.log"
+log_line() { printf '%s\n' "$*" >> "$T/act.log"; }
 interruptible_sleep() { sleep "${1:-1}"; }
 TRIED="$T/tried.tsv"; : > "$TRIED"
 RAIL_DIR="$T/rails"; mkdir -p "$RAIL_DIR"
@@ -92,6 +96,17 @@ else
       || bad "A·2: a '${_a:-empty}' row can be written into the group — the driver will not dispatch it, and its review arm is unreachable behind the group deferral"
   done
 fi
+# ⛔ THE COMMENT'S CITATION MUST BE GREPPABLE (#4176 review cycle 3, P3). The paragraph above this guard
+# justified it with "the driver prints `BATCH-ROW … action=REVIEW` and moves on" — a line that DOES NOT
+# EXIST: `action=` is LAND, REFUSED (with `reason=<verdict>`) or UNVERIFIABLE. Evidence for a filter that
+# cannot be found is not evidence, so the SUT is pinned on the form that actually exists.
+SUT_ACTIONS=$(grep -o 'action=[A-Z]*' "$SUT" | sort -u | tr '\n' ' ')
+grep -q 'action=REVIEW' "$SUT" \
+  && bad "A·2: the SUT still cites 'action=REVIEW', which no driver line prints (the filter's evidence is ungreppable)" \
+  || ok "A·2: the guard's rationale cites only actions the driver prints (the SUT names none of the non-existent 'action=REVIEW')"
+grep -qF 'action=REFUSED reason=<verdict>' "$SUT" \
+  && ok "A·2: …and it cites the form that DOES exist — BATCH-ROW pr=… action=REFUSED reason=<verdict> (e.g. reason=NEEDS-REVIEW)" \
+  || bad "A·2: the rationale does not cite the REFUSED row shape the driver actually prints (found: ${SUT_ACTIONS:-none})"
 
 
 echo "── B. the deployed copy RESOLVES, and existence is not capability ──"
@@ -368,6 +383,87 @@ ck "$(wc -l < "$TRIED" | tr -d ' ')" 0 "D·3: its cooldown rows were ROLLED BACK
   && ok "D·3: …and the group log WAS non-empty at the read, so the old \`-s \$glog\` proof would have carried it" \
   || bad "D·3: the stub wrote nothing to \$glog, so this arm does not exercise the output-driven proof at all"
 
+# ⛔ (D4) “THE PROCESS IS GONE” AND “THE ARGV IS NOT OURS” ARE DIFFERENT FACTS AND TAKE DIFFERENT REMEDIES
+# (#4176 review cycle 3, P2). The pre-fix line was `_dargs=$(ps …) || _dargs=""`, folding "pid absent",
+# "`ps` unreadable" and "argv does not match" into one destructive verdict (rollback + `rm lock`) while
+# saying "no batch driver started". That same sentence was ALSO printed when the driver DID start and
+# legitimately refused (exit 3) inside the probe window. This arm pins the pid-gone case: it rolls back
+# AND folds the driver's own first `BATCH-` line into the message, so "started and refused" is
+# distinguishable from "never started".
+# MUTANT it reddens: reverting to the single collapsed arm (the message loses both "EXITED BEFORE THE
+# PROOF" and the driver's own line), or dropping the `$glog` fold.
+BATCH_DRIVER="$T/driver-refused.py"
+cat > "$BATCH_DRIVER" <<'PY'
+import sys
+print("BATCH-REFUSED pr=11 reason=unverifiable")
+sys.stdout.flush()
+sys.exit(3)
+PY
+: > "$TRIED"; : > "$T/act.log"; rm -f "$(batch_lock_file owner/repo)"
+dispatch_batch owner/repo "$GROUP" "$T/g4.log" \
+  && bad "D·4: a driver that started and REFUSED (exit 3) was reported as a started batch" \
+  || ok "D·4: a driver that exited inside the probe window is a FAILED launch (nothing is claimed as batched)"
+ck "$(wc -l < "$TRIED" | tr -d ' ')" 0 "D·4: the pid-gone arm ROLLS THE ROWS BACK (nothing landed, so nothing may be suppressed)"
+[ -s "$(batch_lock_file owner/repo)" ] && bad "D·4: a lock was left by a launch whose process is gone" \
+  || ok "D·4: no lock is left when the pid is gone"
+grep -qF 'EXITED BEFORE THE PROOF' "$T/act.log" \
+  && ok "D·4: the failure names what was MEASURED — the pid exited before the proof" \
+  || bad "D·4: the pid-gone arm does not say the process exited: $(tail -1 "$T/act.log")"
+grep -qF 'BATCH-REFUSED pr=11 reason=unverifiable' "$T/act.log" \
+  && ok "D·4: …and it folds the driver's own first BATCH- line in, so 'started and refused' is not read as 'never started'" \
+  || bad "D·4: the driver's first BATCH- line is not folded into the failure message"
+
+# ⛔ (D5) `ps` UNREADABLE IS AN ABSTENTION, NOT A MEASUREMENT (#4176 review cycle 3, P2). The pid is
+# ALIVE and its argv cannot be read, so the driver may well be landing these PRs — the rows are KEPT and
+# the LOCK IS WRITTEN (the next pass must not plan a second group either), and the line says UNPROVEN.
+# MUTANT it reddens: folding `ps`'s failure into the empty-argv case (the pre-fix `|| _dargs=""`) — the
+# rows are then rolled back and the lock removed over a driver that is running, re-exposing the
+# duplicate-group shape the lock exists for.
+mkdir -p "$T/fakeps"
+printf '#!/bin/sh\nexit 1\n' > "$T/fakeps/ps"; chmod +x "$T/fakeps/ps"
+BATCH_DRIVER="$T/driver-ok.py"
+: > "$TRIED"; : > "$T/act.log"; rm -f "$(batch_lock_file owner/repo)"
+PATH="$T/fakeps:$PATH" dispatch_batch owner/repo "$GROUP" "$T/g5.log" \
+  && ok "D·5: an UNPROVABLE launch is treated as dispatched (the abstention may not launch a second group)" \
+  || bad "D·5: an unprovable launch fell through to the per-PR path, which can launch rails over PRs a live group may hold"
+ck "$(wc -l < "$TRIED" | tr -d ' ')" 2 "D·5: the TRIED rows are KEPT (kept, so a second group is not planned inside the cooldown)"
+[ -s "$(batch_lock_file owner/repo)" ] \
+  && ok "D·5: the LOCK IS WRITTEN — the next pass defers to it instead of re-planning these PRs" \
+  || bad "D·5: no lock was written, so the very next pass plans a second group over the same PRs"
+grep -qF 'BATCH-LAUNCH-UNPROVEN' "$T/act.log" \
+  && ok "D·5: it is announced as UNPROVEN, not as 'no driver started'" \
+  || bad "D·5: an unprovable launch is reported as a measurement: $(tail -1 "$T/act.log")"
+grep -qF 'reason=ps-unreadable' "$T/act.log" \
+  && ok "D·5: …with the cause named in greppable form (reason=ps-unreadable)" \
+  || bad "D·5: the ps-unreadable arm does not name its cause"
+grep -qF 'EXITED BEFORE THE PROOF' "$T/act.log" \
+  && bad "D·5: the UNPROVEN arm claims the process exited — the two facts are still collapsed" \
+  || ok "D·5: the UNPROVEN arm does not claim the process exited (the fact it could not read stays unresolved)"
+# reap quietly: a bare `kill -9` on a background job prints a "Killed" job notice into the suite output
+_kp=$(awk '{print $1}' "$(batch_lock_file owner/repo)")
+kill -9 "${_kp:-0}" 2>/dev/null; wait "${_kp:-0}" 2>/dev/null || true
+
+# ⛔ (D6) A LIVE PID WE CANNOT IDENTIFY IS AN ABSTENTION TOO (#4176 review cycle 3, P2). The argv is
+# readable and does not name the driver, so nothing may be proven: NO lock (we hold nothing) and the rows
+# are KEPT, so the next pass does not re-plan the same PRs inside the cooldown.
+# MUTANT it reddens: rolling the rows back on an argv mismatch, which re-rails the same PRs every pass over
+# a live process nobody has identified.
+BATCH_DRIVER="$T/driver-exec.py"
+cat > "$BATCH_DRIVER" <<'PY'
+import os
+os.execv("/bin/sleep", ["sleep", "30"])
+PY
+: > "$TRIED"; : > "$T/act.log"; rm -f "$(batch_lock_file owner/repo)"
+dispatch_batch owner/repo "$GROUP" "$T/g6.log" \
+  && bad "D·6: a live process whose argv is not the driver was reported as a started batch" \
+  || ok "D·6: an unidentifiable live pid is NOT a launched batch"
+ck "$(wc -l < "$TRIED" | tr -d ' ')" 2 "D·6: the rows are KEPT (the process is alive; a re-plan inside the cooldown is the duplicate-group shape)"
+[ -s "$(batch_lock_file owner/repo)" ] && bad "D·6: a lock was written for a pid that was never proven to be the driver" \
+  || ok "D·6: no lock is written when the argv cannot be fenced"
+grep -qF 'reason=argv-mismatch' "$T/act.log" \
+  && ok "D·6: the cause is named in greppable form (reason=argv-mismatch)" \
+  || bad "D·6: the argv-mismatch arm does not name its cause: $(tail -1 "$T/act.log")"
+
 echo "── D·2. the group FILE outlives the detached driver, and only an UNHANDED file is deleted ──"
 # ⛔ MUTANT (name): a per-actuator group name (`batch-group-$$.tsv`, constant for the process's whole
 # life) plus the `rm -f` ~3 s after launch — a slow-starting driver then opens a MISSING file (rc 2,
@@ -402,6 +498,46 @@ grep -qF 'launch_rail "$repo" "$pr" "$head" "$_out" || continue' "$SUT" \
 grep -qF 'elif candidate_deferred "$repo" $REPOS; then' "$SUT" \
   && ok "E: a full repo does not build a group (the existing slot accounting still governs)" \
   || bad "E: the group is built without consulting the slot accounting"
+
+echo "── E·2. the IN-FLIGHT deferral is scoped to the population a group actually OWNS (at-head green) ──"
+# ⛔ THE DEFERRAL USED TO SHADOW THE REVIEW ARM (#4176 review cycle 3, P1 — two reviewers). The group
+# builder admits only `_att = at-head` rows, so `green` + `at-head` is exactly what an in-flight group
+# holds — but the deferral was `green` alone, and it sits BEFORE the attestation/review arm. A green row
+# whose attestation is `absent`/`stale`/`rejected` was therefore neither grouped NOR reviewed, for the
+# life of EVERY successive group (each pass with any at-head PR re-sets `_batch_inflight=1`), and nothing
+# was published on the PR either — the awaiting-review publishers live in the arm it never reached.
+# The condition is DRIVEN from the shipped line, so the mutant that reddens it is the real one.
+DEFER_LINE=$(grep -m1 -F 'if [ "$_batch_inflight" = 1 ]' "$SUT")
+DEFER_COND=${DEFER_LINE##*if }
+DEFER_COND=${DEFER_COND%; then}
+deferred_here() {  # $1 = kind, $2 = attestation; rc 0 = the loop DEFERS this candidate
+  local _kind=$1 _att=$2 _batch_inflight=1
+  eval "$DEFER_COND"
+}
+if [ -z "$DEFER_COND" ]; then
+  bad "E·2: the loop has no in-flight deferral at all — a second group is planned over the PRs a live one owns"
+else
+  # MUTANT this arm reddens: dropping the `at-head` clause from the condition — a live group then suppresses
+  # every green row, including the ones it refused to take, and their review arm is unreachable.
+  deferred_here green at-head \
+    && ok "E·2: a green AT-HEAD row IS deferred while a group is in flight — that is the row the group owns ($DEFER_COND)" \
+    || bad "E·2: a green at-head row is NOT deferred while a group is in flight — a second group is planned over the same PRs"
+  for _a in stale absent rejected needs-review ''; do
+    deferred_here green "$_a" \
+      && bad "E·2: a green '${_a:-empty}' row is DEFERRED to the in-flight group — it is not in that group (only at-head rows are), so its review arm is unreachable and nothing is published (MUTANT: the green-only condition)" \
+      || ok "E·2: a green '${_a:-empty}' row reaches the arm that owns it (NOT deferred to the group)"
+  done
+  # MUTANT: widening the deferral to red rows — a red head has to change before an attestation can land it
+  # and the group never takes one, so deferring it would stall the red arm behind a group that cannot plan it.
+  deferred_here red at-head \
+    && bad "E·2: a RED at-head row is deferred to the in-flight group, which never takes a red row" \
+    || ok "E·2: a RED row is not deferred to the group (a group only lands AT/CARRY green rows)"
+  # …and with NO group in flight nothing is deferred, whatever the row looks like (the clause is a GROUP
+  # test, not a row filter that leaks into the ordinary pass).
+  ( _kind=green; _att=at-head; _batch_inflight=0; eval "$DEFER_COND" ) \
+    && bad "E·2: the deferral fires with NO group in flight" \
+    || ok "E·2: with no group in flight no row is deferred by this clause"
+fi
 
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ auto-rail batch suite: all $pass assertions passed"
