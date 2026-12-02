@@ -573,24 +573,25 @@ else
   # The path is hoisted to the stub's TOP LEVEL, where `$2` really is the script's second argument.
   cat >"$T/inflight-stub.sh" <<'STUB'
 set -u
-LOCK_PATH=$2
 log_line() { printf '%s' "$1"; }
 # The pre-fix string CALLS this with NO arguments; the stub takes `$1` exactly like the real one, so an
 # unescaped backtick reproduces the `set -u` death instead of being rescued by a tolerant stub.
 rail_already_running() { local _r=$1; printf 'RAIL'; }
-# ⛔ THE STUB MUST ASSERT THE CALL IT ANSWERS (#4176 review cycle 8, P2 — measured): a stub that IGNORES its
-# own arguments prints the path whether the shipped line passes `"$repo"` or nothing at all, so a mutant SUT
-# that drops the argument stayed 87/87 GREEN. Arity is the property: fewer than one argument is a `$1:
-# unbound variable` death in the real function (`auto-rail.sh` `batch_lock_file`), so the stub reproduces it
-# on stderr and the stderr assertion below reddens.
+# ⛔ THE STUB MUST ASSERT THE CALL IT ANSWERS (#4176 review cycles 8-9, P2 — measured): a stub that IGNORES
+# its own arguments prints the same path whether the shipped line passes `"$repo"`, the wrong variable, or
+# nothing at all — so a mutant SUT that drops the argument (and, before cycle 9, one that passed a WRONG
+# ARGUMENT that happens to exist in the stub's scope) stayed 87/87 GREEN. The stub therefore DERIVES the path
+# from its argument exactly as the shipped function does (`printf '%s' "$1" | tr '/' '-'`) and asserts arity:
+# fewer than one argument is the `$1: unbound variable` death the real function dies.
+LOCK_DIR=$2
 batch_lock_file() {
   [ "$#" -ge 1 ] || { printf 'STUB-ARITY-0: batch_lock_file called with no argument\n' >&2; return 1; }
-  printf '%s' "$LOCK_PATH"
+  printf '%s/batch-%s.lock' "$LOCK_DIR" "$(printf '%s' "$1" | tr '/' '-')"
 }
 repo=daniel-ospina/agent-infra
 eval "$1"
 STUB
-  _inflight_out=$(bash "$T/inflight-stub.sh" "$_inflight_line" "$T/batch-x.lock" 2>"$T/inflight.err")
+  _inflight_out=$(bash "$T/inflight-stub.sh" "$_inflight_line" "$T" 2>"$T/inflight.err")
   case "$_inflight_out" in
     # ⛔ ONE PATTERN, SINGLE-QUOTED, WITH THE BACKTICKED NAME INSIDE IT — not two fragments joined by `*`.
     # The mutant does not delete the whole clause, it deletes exactly the BACKTICKED WORD (the command
@@ -611,8 +612,8 @@ STUB
   # (the stub's own arity assert writes the same `$1`-style death the real function produces).
   ck "$(wc -c < "$T/inflight.err" | tr -d ' ')" 0 "E·3: the pristine expansion writes NOTHING to stderr (a stub reading an argument the shipped line does not pass reddens here)"
   case "$_inflight_out" in
-    *"lock $T/batch-x.lock"*) ok "E·3: the shipped line's own \$(batch_lock_file \"\$repo\") resolved to the stub's path (an argument the line really passes)" ;;
-    *) bad "E·3: the lock path did not reach the message — the stub is not answering the call the shipped line makes ('${_inflight_out:0:80}')" ;;
+    *"lock $T/batch-daniel-ospina-agent-infra.lock"*) ok "E·3: the shipped line's own \$(batch_lock_file \"\$repo\") reached the stub as ITS argument — the path is the repo-keyed name \`auto-rail.sh\` builds (${#_inflight_out} chars)" ;;
+    *) bad "E·3: the lock path did not reach the message in its repo-keyed form — the stub is not answering the call the shipped line makes ('${_inflight_out:0:80}')" ;;
   esac
 fi
 

@@ -6526,31 +6526,43 @@ if [ -f "$CSS" ]; then
   #      `;do` without the space, a trailing space after `; do`, and a list wrapped onto a continuation line
   #      all read as "the file is not deployed". Formatting is not the property either.
   # So the check is SEMANTIC now: collect install.sh's EXPLICIT `for f in … do` statements (joining a
-  # wrapped list), drop comments, normalise `;` to a standalone token, and require ` park-human.sh ` as a
-  # WORD in one of them.
+  # wrapped list), trim a comment AFTER the terminator, and require ` park-human.sh ` as a WORD in the
+  # deploy list — the LONGEST such statement, which is the copy loop by an order of magnitude.
   # ⛔ AND IT MUST SKIP THE GLOB LOOPS (#4176 review cycle 8, P2 — measured): the first version started at
   # the FIRST `/^for f in /` in the file and stopped at the first completed statement — which is
   # `for f in "$HERE"/*.sh; do` near the top of `install.sh`, not the deploy list. The arm then read the
   # GLOB and reported the shipped file as NOT DEPLOYING `park-human.sh`: a false RED on install.sh, and a
   # twelve-fixture matrix that only passed because each fixture's first loop WAS the deploy list. Explicit
-  # lists are what deploy named files, so glob statements are excluded and the presence test runs over the
-  # remaining ones. Measured against the REAL install.sh: appending after it, `;do` without the space, a
-  # trailing space and a WRAPPED list are GREEN; deleting the name, renaming it, a same-line comment naming
-  # it, a comment whose text ends in `; do`, and the prose mention alone are RED.
+  # lists are what deploy named files, so glob statements are excluded.
+  # ⛔ NO BLANKET COMMENT STRIP, AND NO "ANY LIST WILL DO" (#4176 review cycle 9, both P2 — measured):
+  #   • `sub(/#.*/,"")` cut at a `#` INSIDE a quoted filename, eating the `; do` terminator — the statement
+  #     was then silently discarded and a correctly-deployed tree read RED (measured: adding
+  #     `"weird#name.sh"` to the list turned the arm red). Only a comment AFTER the terminator is trimmed
+  #     now, which is where one can legally sit.
+  #   • Testing EVERY explicit statement let a second, shorter list naming `park-human.sh` satisfy the arm
+  #     while the deploy list had DROPPED it (measured: `for f in park-human.sh other-thing.sh; do` inserted
+  #     near the top read GREEN). The deploy list is the LONGEST statement (60+ names against 1-3), so the
+  #     presence test runs on that one.
+  # Measured against the REAL install.sh: unmodified, an entry appended after it, `;do` without the space, a
+  # trailing space, a WRAPPED list and a `#` inside a quoted filename are GREEN; deleting the name, renaming
+  # it, a same-line comment naming it, a comment whose text ends in `; do`, `old-park-human.sh`,
+  # `park-human.sh.bak`, the prose mention alone, and a SHORT list naming it while the deploy list drops it
+  # are RED.
   _inst_loops="$(
     awk '
       /^for f in / { grab = 1; body = "" }
       grab {
         line = $0
-        sub(/#.*/, "", line)          # a comment is not a deployment
         gsub(/;/, " ; ", line)        # `;do` and `; do` are the same list
         gsub(/[[:space:]]+/, " ", line)
+        sub(/ ; do #.*$/, " ; do", line)   # only a comment AFTER the terminator, where one can sit
         body = body " " line
         if (line ~ / ; do ?$/) { print body; grab = 0 }
       }
     ' "$INST" | grep -v '\*' || true
   )"
-  case " $_inst_loops " in
+  _park_loop="$(printf '%s\n' "$_inst_loops" | awk 'length($0) > max { max = length($0); best = $0 } END { print best }')"
+  case " $_park_loop " in
     *" park-human.sh "*) rc=0 ;;
     *) rc=1; echo "      install.sh's deploy loop does not name park-human.sh — a fresh \$O is installed without the only 'human' park producer"; ;;
   esac
