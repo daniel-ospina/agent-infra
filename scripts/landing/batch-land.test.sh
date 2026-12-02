@@ -420,6 +420,66 @@ grep -q '^RAILBG wait 503' "$T/railbg.log" \
   || bad "F3b: the group stopped at the unmeasurable row"
 rmdir "$RO2/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa" 2>/dev/null || true
 
+# ── F3c. A DANGLING-SYMLINK LEDGER IS UNCERTAINTY TOO — AND THAT IS THE BRANCH THIS FIX ADDS ────────
+# F3b covers a DIRECTORY at the path (`IsADirectoryError`, a different exception). The two lines this
+# arm exists for separate `FileNotFoundError` into "nothing is there" (0, a measurement) and "the path
+# is a dangling symlink" (unresolvable, raise) — and without an arm, DELETING those two lines left the
+# whole suite green (measured in review: 63/63 with the branch removed), so the fix's whole thesis was
+# asserted nowhere. The target must be inside a NON-EXISTENT directory: `record_kill` opens with `"a"`,
+# which would create a file (and follow the link happily) if the target could be created.
+# MUTANT: delete `if os.path.lexists(path): raise` → the row is dispatched, the rail for 501 starts,
+# and all three assertions below redden.
+echo "── F3c. a ledger path that is a DANGLING SYMLINK refuses the row — it is not 'no kills yet' ──"
+RO3="$T/dangling-ledger-read"
+mkdir -p "$RO3"
+ln -s "$RO3/does-not-exist/x" "$RO3/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa" 2>/dev/null \
+  && ok "F3c: the ledger path is a DANGLING SYMLINK (the shape this fix separates)" \
+  || bad "F3c: could not create the dangling symlink — the arm would be vacuous"
+{ [ -L "$RO3/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa" ]; } \
+  && ok "F3c: …and it really is a symlink, not a directory (so it is not F3b again)" \
+  || bad "F3c: the fixture is not a symlink"
+: > "$T/railbg.log"
+write_group 501 503
+out="$(run_driver --prs-file "$T/group.tsv" --rail-max 1 --out-dir "$RO3" --max-kills 2 2>&1)"; rc=$?
+grep -q 'verdict=ledger-unreadable' <<<"$out" \
+  && ok "F3c: an UNRESOLVABLE ledger is REFUSED, not read as '0 kills'" \
+  || bad "F3c: a dangling-symlink ledger was read as '0 kills' — the branch this fix adds is missing"
+grep -q '^RAILBG start 501' "$T/railbg.log" \
+  && bad "F3c: the rail for 501 was STARTED on a bound that cannot be counted" \
+  || ok "F3c: no rail was started for the row whose kill bound cannot be counted"
+grep -q '^RAILBG wait 503' "$T/railbg.log" \
+  && ok "F3c: the group CONTINUED past the unresolvable row" \
+  || bad "F3c: the group stopped at the unresolvable row"
+rm -f "$RO3/batch-bound-kills-owner-repo-501-aaaaaaaaaaaa" 2>/dev/null || true
+
+# ── F3d. THE SAME, ONE LEVEL UP: a DANGLING `--out-dir` (review of this commit, P3) ──────────────────
+# `os.path.lexists` answers about the LAST component, so a dangling ANCESTOR still reached `return 0`
+# and reported "room under the cap" while `record_kill` on the same path reports BATCH-LEDGER-FAILED.
+# MUTANT: drop the `lexists(parent) and not isdir(parent)` line → 501 is dispatched and the rail starts.
+echo "── F3d. a DANGLING --out-dir refuses the row — the writer and the counter must not disagree ──"
+RO4="$T/dangling-out-dir"
+mkdir -p "$RO4"
+ln -s "$RO4/does-not-exist" "$RO4/out" 2>/dev/null
+: > "$T/railbg.log"
+write_group 501 503
+out="$(run_driver --prs-file "$T/group.tsv" --rail-max 1 --out-dir "$RO4/out" --max-kills 2 2>&1)"; rc=$?
+grep -q '^RAILBG start 501' "$T/railbg.log" \
+  && bad "F3d: the rail for 501 was STARTED under an unresolvable --out-dir" \
+  || ok "F3d: no rail was started when --out-dir itself is unresolvable"
+rm -f "$RO4/out" 2>/dev/null || true
+
+# F3e: the CONTROL that keeps F3d honest — an --out-dir that simply does NOT EXIST YET is legitimate
+# (`record_kill` makedirs it), so a fresh output directory must measure 0 and NOT be refused. Without
+# this arm, "raise whenever the parent is missing" would pass F3d and break the first write on every
+# new output dir.
+echo "── F3e. CONTROL: a --out-dir that does not exist YET is not 'unresolvable' ──"
+: > "$T/railbg.log"
+write_group 503
+out="$(run_driver --prs-file "$T/group.tsv" --rail-max 1 --out-dir "$T/fresh-out-dir" --max-kills 2 2>&1)"; rc=$?
+grep -q '^RAILBG start 503' "$T/railbg.log" \
+  && ok "F3e: a fresh (absent) --out-dir is NOT refused — absent is a measurement, not uncertainty" \
+  || bad "F3e: an absent --out-dir was refused — the fix over-blocked the ordinary first write"
+
 # ── F4. A KILL THAT WAS NEVER DELIVERED EARNS NO KILL CREDIT (review cycle 3, P2) ──────────────────
 # `record_kill(...)` ran UNCONDITIONALLY after `try: os.kill(...) except OSError`, so `ESRCH` (the pid was
 # reaped between the identity fence and the signal) or `EPERM` still counted against the head —

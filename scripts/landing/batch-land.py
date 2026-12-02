@@ -351,7 +351,16 @@ def kill_count(path):
         # DANGLING SYMLINK: found, pointed at nothing, resolvable by nobody. Returning 0 for that second
         # case is the same defect the docstring above forbids one level down — a bound that cannot be
         # counted reporting "room left" — so the two are separated here rather than conflated.
-        if os.path.lexists(path):
+        # ⛔ AND THE SEPARATION MUST HOLD FOR AN ANCESTOR TOO (review of this commit, P3). `lexists`
+        # answers about the LAST component only: when `--out-dir` itself is the dangling symlink this
+        # still fell through to `return 0`, so the counter reported "0 kills, room under the cap" on
+        # the very path where `record_kill` reports BATCH-LEDGER-FAILED — the two halves disagreeing in
+        # exactly the way the comment above forbids, one level up.
+        # ⛔ IT IS `lexists` AND `isdir` TOGETHER, NOT `isdir` ALONE: a fresh `--out-dir` legitimately
+        # does not exist yet (`record_kill` makedirs it), and refusing that would break the first write
+        # on every new output directory. "Absent" returns 0; "present but not a directory" raises.
+        parent = os.path.dirname(path) or "."
+        if os.path.lexists(parent) and not os.path.isdir(parent):
             raise
         return 0
     with fh:
