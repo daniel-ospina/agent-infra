@@ -141,14 +141,18 @@ grep -qF 'action=REFUSED reason=<verdict>' "$SUT" \
 # comment lines. The fixtures underneath prove each of those, and it returns the OPERATOR as well as the
 # line, so a truncation is distinguishable from an append.
 # DECLARED SCOPE — WHAT IT COUNTS: `>`, `>>` and `>|` redirects whose target is the group variable, in the
-# bare / double-quoted / brace-quoted spellings, with or without a parameter-expansion suffix inside the
-# braces, terminated by whitespace, `;`, `&`, `|`, `)` or end of line.
+# bare / double-quoted / brace-quoted spellings, with or without a `:-` / `:=` / `:?` default-value suffix
+# inside the braces, terminated by whitespace, `;`, `&`, `|`, `)` or end of line.
 # ⛔ WHAT IT DOES NOT SEE, STATED SO THE CLAIM IS BOUNDED: a write to the group file that is not one of those
 # redirects — an `exec N>…` file descriptor reused with `>&N`, a `tee`/`cp`/`dd`, a helper function that does
-# the writing, or any expansion spelling outside the classes above. Those are a FOLLOW-UP class, not a claim
-# this arm makes. Enumerating bash is not a thing a regex does; the previous two attempts at widening this
+# the writing, or a brace expansion outside those three suffixes that still names the SAME PATH: `#`, `%`, `/`,
+# `:offset` and `^^` all do (`"${_batch_group#}"`, `"${_batch_group:0}"`, `"${_batch_group%.nope}"`,
+# `"${_batch_group/zz/q}"` measure as the same file and are NOT counted). Those are a FOLLOW-UP class, not a
+# claim this arm makes. Enumerating bash is not a thing a regex does; three attempts at widening this
 # detector each left a legal spelling invisible while the assertion stayed green, which is why the residual is
-# NAMED here instead of implied away (review cycles 14-16).
+# NAMED here instead of implied away, and why the closing move is the exhaustive-inventory assertion the
+# review record proposes (every line naming the variable classified init / append / lock / log-only) rather
+# than a fourth alternation (review cycles 14-17).
 # ⛔ IT IS TESTED FOR WHAT IT CLAIMS: the SUT carries exactly one truncation (the init) and exactly one
 # append, so the arm asserts BOTH counts rather than a single total.
 group_writer_lines() {  # <file> → "<line>:<op>" for every NON-COMMENT redirect into the group file
@@ -183,8 +187,8 @@ ck "$(group_writer_lines "$T/gw-brace.sh" | head -1)" "1:>>" "A·3: the writer d
 ck "$(group_writer_lines "$T/gw-bare.sh" | head -1)" "1:>>" "A·3: …and the unspaced, unquoted variable spelling"
 ck "$(group_writer_lines "$T/gw-term.sh" | head -1)" "1:>>" "A·3: …and an append TERMINATED by a semicolon (the legal spelling the first detector still missed, cycle 15)"
 ck "$(group_writer_lines "$T/gw-trunc.sh" | head -1)" "1:>" "A·3: …and it distinguishes a TRUNCATION from an append, so the one-init-plus-one-append pair can be asserted"
-ck "$(group_writer_lines "$T/gw-clobber.sh" | head -1)" "1:>" "A·3: …and a `>|` CLOBBER truncation is a truncation too (both truncating spellings count, cycle 16)"
-ck "$(group_writer_lines "$T/gw-defval.sh" | head -1)" "1:>>" "A·3: …and a brace expansion carrying a parameter-expansion suffix is still the group variable (cycle 16)"
+ck "$(group_writer_lines "$T/gw-clobber.sh" | head -1)" "1:>" "A·3: …and a \`>|\` CLOBBER truncation is a truncation too (both truncating spellings count, cycle 16)"
+ck "$(group_writer_lines "$T/gw-defval.sh" | head -1)" "1:>>" "A·3: …and a brace expansion carrying a \`:-\` default-value suffix is still the group variable (cycle 16)"
 ck "$(group_writer_lines "$T/gw-cmt.sh" | grep -c . || true)" 0 "A·3: …and IGNORES a comment that merely mentions the redirect (a comment is not a writer)"
 ck "$(group_writer_lines "$T/gw-other.sh" | grep -c . || true)" 0 "A·3: …and does NOT match a redirect to a DIFFERENTLY NAMED file that merely starts with the same characters"
 if [ -z "${GUARD_LN:-}" ] || [ -z "${APPEND_LN:-}" ]; then
