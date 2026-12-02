@@ -43,6 +43,20 @@ assert_not_contains() { # <haystack> <needle> <label>
 field() { # <output> <key> -> the value of key= on the state row
   printf '%s' "$1" | awk -v k="$2" '/^[a-z-]+ pr=/{for(i=1;i<=NF;i++){if(index($i,k"=")==1){print substr($i,length(k)+2)}}}'
 }
+# Does this shell's `printf` have the `%(…)T` time builtin (bash 4.2+) AND answer it with a numeric
+# epoch? Both arms that need a shimmed clock guard on this, and they used to carry their own copy of
+# the check — two copies that could drift apart, so one definition serves both.
+# ⛔ FORKLESS AND PIPELESS ON PURPOSE (#841/#864). The producer is a bash BUILTIN and the consumer was
+# `grep -q`, which exits on FIRST match: the writer then takes SIGPIPE, and under `pipefail` the test
+# reads that broken pipe as "the builtin is absent" — the exact false negative
+# `scripts/check-no-sigpipe-grep.sh` refuses. A `case` consumes the whole value in the shell and needs
+# no pipe and no reader to tear down.
+epoch_builtin_ok() {
+  local v
+  v="$(printf '%(%s)T' -1 2>/dev/null)"
+  case "$v" in '' | *[!0-9]*) return 1 ;; esac
+  return 0
+}
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/rail-run-test.XXXXXX")"
 PIDS=()
@@ -375,7 +389,7 @@ done
 # ⛔ MEASURED, BOTH WAYS: `origin/main`'s rail-run.sh is defeated 6/6 under these shims (two run dirs,
 # two rail invocations, `rc=0`/`rc=0`); this tree is 0/6. The unshimmed arm above stays as the control
 # that the property holds on a healthy box too.
-if [ "$(printf '%(%s)T' -1 2>/dev/null)" != "" ] && printf '%(%s)T' -1 2>/dev/null | grep -q '^[0-9]'; then
+if epoch_builtin_ok; then
   mkdir -p "$T/bin-starved"
   REAL_DATE="$(command -v date)"
   cat > "$T/bin-starved/date" <<SHIM
@@ -530,7 +544,7 @@ fi
 # claim normally disappears in the EXIT trap, so keeping it is the only way to READ BACK the value the
 # launcher wrote. The `date` shim fails ONLY `+%s` (the epoch read under test) and delegates every other
 # form, so the run id and the `started` stamp still work.
-if [ "$(printf '%(%s)T' -1 2>/dev/null)" != "" ] && printf '%(%s)T' -1 2>/dev/null | grep -q '^[0-9]'; then
+if epoch_builtin_ok; then
   rm -rf "$RAIL_RUN_DIR/fake-repo/pr-182"
   OUT="$(PATH="$T/bin-starved:$PATH" CLAIM_KEEP=1 FAKE_RAIL_SLEEP=6 "$BASH_BIN" "$RR" start 182 2>&1)"; RC=$?
   assert_rc 0 "$RC" "CLOCK: a start still FORMS its claim when the epoch read fails"
