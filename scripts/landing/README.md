@@ -1,13 +1,17 @@
 # Landing-lane instruments
 
-Three small tools for a **merge-duty lane** — a session whose job is to drive existing PRs
+Four small tools for a **merge-duty lane** — a session whose job is to drive existing PRs
 through the sanctioned landing rail (`scripts/atomic-land.sh`) and report what actually happened.
-Two (`landability.py`, `bulk.py`) only read. One (`rail-bg.sh`) **drives the rail**, which updates
-the branch, posts to the PR and merges: its `start` subcommand is not read-only — it delegates to
-`scripts/rail-run.sh`, the fleet's one background-rail instrument (agent-infra#2905).
+Two (`landability.py`, `bulk.py`) only read. Two (`rail-bg.sh`, `batch-land.py`) **drive the rail**,
+which updates the branch, posts to the PR and merges: their dispatch paths are not read-only —
+`rail-bg.sh` delegates to `scripts/rail-run.sh`, the fleet's one background-rail instrument
+(agent-infra#2905), and `batch-land.py` drives `rail-bg.sh` for a whole group.
 
-They are **advisory**. Nothing here is wired into a gate: they answer questions, and their answers
-are inputs to a decision. The rail, the review record and the merge gate stay where they are.
+They are **not a gate**, and nothing here decides whether a PR may land: the rail, the review record
+and the merge gate stay where they are. What changed in agent-infra#4176 is that the unattended
+actuator (`scripts/orchestrator-harness/auto-rail.sh`) now calls `batch-land.py` **by default** for
+each repo's green population — so these are no longer only a lane's advisory tools: they are the
+controller's throughput path, and each rail inside them still runs the full landing unit.
 
 They live here rather than in a lane's scratch directory because the facts they encode were paid
 for once already, in `/tmp`, and are about to be paid for again by the next lane.
@@ -17,6 +21,7 @@ for once already, in `/tmp`, and are about to be paid for again by the next lane
 | `landability.py` | Does this PR's **recorded review still bind its head**, and are its checks clear? | one PR, ~3 GitHub API calls |
 | `rail-bg.sh` | Run the rail in the background, then report `scripts/rail-run.sh`'s verdict for it | one or many PRs |
 | `bulk.py` | The same landability answer for **many PRs at once** (planning) | a list of PRs |
+| `batch-land.py` | `bulk.py`'s answer for a group **and then the landing of it**, in one ordered round | a group of PRs, through `rail-bg.sh` |
 
 ---
 
@@ -226,8 +231,8 @@ LAND_DIR=... LAND_REPO=daniel-ospina/tortoise scripts/landing/rail-bg.sh wait 68
 
 | Env | Default | What |
 |---|---|---|
-| `LAND_DIR` | git top level of this script's directory | the checkout the rail runs in; the rail is `$LAND_DIR/scripts/atomic-land.sh` — an **agent-infra** checkout, never the PR's repo (`tortoise` has no `scripts/atomic-land.sh`) |
-| `LAND_RAIL` | `$LAND_DIR/scripts/atomic-land.sh` | the rail executable, handed to rail-run as `RAIL_RUN_RAIL` |
+| `LAND_DIR` | the git top level of this script's directory, else that directory's **parent** (the farm has no git root above it) | the tree the rail runs in — an **agent-infra** checkout, never the PR's repo (`tortoise` has no `atomic-land.sh`). It is the FIRST RUNG's base only; the rail itself is resolved by `LAND_RAIL`'s ladder, described there and nowhere else |
+| `LAND_RAIL` | the first existing of `$LAND_DIR/scripts/atomic-land.sh`, `${SCRIPT_DIR}/atomic-land.sh`, `$LAND_DIR/atomic-land.sh` | the rail executable, handed to rail-run as `RAIL_RUN_RAIL` (§"It is farmed" below explains why it is a ladder and why `SCRIPT_DIR` — this file's parent directory — carries the farm) |
 | `LAND_REPO` | `gh repo view` **in `LAND_DIR`** | the `[HOST/]owner/name` identity passed to rail-run as `--repo` — it also keys rail-run's run state. It is the **only** way to name it: `start` refuses a `--repo` argument, because `wait`/`poll` take none and two spellings would let them poll a different run than the one `start` created. A failed resolve is an environment error, never a guess |
 | `LAND_LOG_DIR` | `$TMPDIR/pi-landing-lane` | where this CLI remembers **which** run it started — `rail-<hex(identity)>-<pr>.run`, keyed by identity **and** PR because rail-run's own store is (a PR-only key let two repos' PR 42 share one binding on a box with the shared default dir). Rail state and logs live in rail-run's `RAIL_RUN_DIR`, not here |
 | `LAND_POLL_MAX` | `1500` | default `max_s` for `wait`/`poll`; must be numeric, and a non-numeric value is refused (a bound that can never fire is not a bound) |
@@ -315,6 +320,92 @@ claims still go through the queue tool.
 
 ---
 
+## `batch-land.py`
+
+### What it answers
+
+**Which of these PRs can the rail take now — and then, the ones it can, landed in ONE round.** It is
+`bulk.py`'s answer for a group plus the dispatch that follows from it. `auto-rail.sh` runs it by
+default (`BATCH_LAND=1`) for each repo's green population (agent-infra#4176).
+
+Why a group and not one PR at a time: landing PR A moves `main` and re-conflicts B..H, which then each
+waited for their own independent decision — measured, *five merges landed and left eight of eleven open
+PRs CONFLICTING*. The same shape was paying for endless re-reviews, because a moved head dies its
+attestation unless something re-binds it. So the driver reads the whole group ONCE, orders it, and
+lands each PR through the full unit — `rail-bg.sh` → `atomic-land.sh` → `admin-merge.sh` — one at a
+time, so the base integration of the next PR happens against a base that already contains the previous
+landing, and the record carry-forward keeps it from costing a review.
+
+⛔ **It is a throughput change, never a gate change.** Every rail inside is `atomic-land.sh`, which
+re-reads the lane terminal, the base comparison, the evaluated tree and the evidence exactly as it does
+when a human runs it. The driver never mints, edits or invents a verdict and never calls the recorder.
+The per-PR verdict file it writes is a transcription of `rail-run.sh`'s own row: `auto-rail.sh` supplies
+its path in the input (`auto-<owner>-<repo>-<pr>.out`, the name `auto-rail.sh`'s cooldown reads), and a
+row that carries no path gets `<out-dir>/batch-land-<owner>-<repo>-<pr>.out` instead.
+
+### Fail closed, group-scoped
+
+* a row it could **not read** (`BLOCKED(unreadable)` — a `gh` failure, an unparseable record) → **the
+  whole batch refuses** (exit 3, nothing dispatched). An unreadable row is not a PR to skip; landing the
+  rest would merge a group the caller never verified.
+* a head that moved under the plan → the whole batch refuses too. The head map is the `head` column of
+  `--prs-file` (what `auto-rail.sh` supplies — a row with no head keeps the per-PR path instead of
+  joining a group) with `--expect-head` merged over it, so the group's own plan is re-checked and not
+  merely a pin the caller remembered to pass.
+* a row it read and found unlandable (`NEEDS-REVIEW`, `BLOCKED(checks-in-flight)`, …) is a **verified
+  answer**: named in the plan with its reason and left out of the dispatch. That PR's next move is a
+  review (or a fix), which `auto-rail.sh`'s own arms own.
+
+### Exact invocation
+
+```bash
+python3 scripts/landing/batch-land.py --repo owner/name --repo-dir <agent-infra-checkout> \
+  --prs-file <(gh pr list --repo owner/name --state open --json number --jq '.[].number')
+
+# what auto-rail supplies: pr<TAB>head<TAB>per-PR verdict file
+python3 scripts/landing/batch-land.py --repo owner/name --repo-dir <tree> --prs-file group.tsv \
+  --rail-max 3600
+```
+
+Exit `0` = every **LAND** row landed (a row the plan REFUSED is named above and does not affect the exit —
+`0` is not "the whole plan landed") · `1` = the batch ran and a LAND row did not land, **or no row was
+landable at all** · `2` = usage or environment (no rail, no normalizer) · `3` = **refused before dispatch**
+(an unverifiable row, or a head mismatch).
+
+⛔ **`--dry-run` OVERRIDES THAT CONTRACT, AND IT IS NOT A LANDING**: with `--dry-run` the driver prints the
+plan and exits `0` (or `3` if the plan was refused), because nothing was dispatched at all — so a dry-run
+whose plan contains LAND rows also exits `0`, and `0` there means "the plan printed". Do not read a dry-run
+`0` as a landing, and do not compare it with the same plan's non-dry-run code (which is `1` when no row is
+landable). The same `0` applies whenever a plan has LAND rows: those rows, not the refused ones, are what
+the exit describes.
+
+`--rail-max` bounds each PR's rail, and the driver ENFORCES it: at the bound it fences the `rail_pid`
+from `rail-run.sh`'s own row on its **argv** — it must name `atomic-land.sh` AND carry that row's PR as
+a STANDALONE token — and only then TERMs it, so the verdict is `killed` (rail-run's state, not one
+invented here). ⛔ The pid rail-run records is the RECORDER's subshell, which `exec`s the rail, so the
+live argv is the RAIL's — `bash <…>/atomic-land.sh <PR> …`. Fencing on `rail-run.sh __exec` matched
+nothing, which left `--rail-max` inert and gave a batched rail no wall bound at all (#4001). The kill is
+recorded in a head-keyed ledger, and `--max-kills` (default **2**, refuses `< 1`) is the cap on it: at
+the cap the head is **skipped** (`state=skipped verdict=bound-kills`) instead of being re-driven, so a
+wedge that reproduces at one revision cannot be re-driven for ever — and a NEW head re-arms it, because
+the ledger is keyed on the head. A pid that cannot be provably identified is **not** signalled: the
+report says `NOT-KILLED pid=<pid> reason=no-identity-fence`, the row keeps the rail's own state, and
+nothing is written to the ledger (a head that never wedged must not be capped). A ledger that cannot
+be appended to is a loud `BATCH-LEDGER-FAILED` line, never a dead driver.
+
+### It is farmed, and it resolves on a deployed box
+
+`pi-bootstrap/setup.sh`'s `fleet_srcs` delivers `batch-land.py`, `bulk.py`, `landability.py`,
+`rail-bg.sh` and `rail-run.sh`, so `~/.pi/agent/scripts/landing/batch-land.py` exists on a box with no
+checkout. `rail-bg.sh` resolves its rail by a LADDER (`$LAND_DIR/scripts/atomic-land.sh`, then
+`${SCRIPT_DIR}/atomic-land.sh` where `SCRIPT_DIR` is this script's directory's PARENT — the farm's flat
+layout: this file is `$DEST/scripts/landing/`, so the rail beside it is `$DEST/scripts/atomic-land.sh`
+one directory UP) because the farm is FLAT and there is no git root above it; before #4176 its default
+fell back to the caller's `pwd`. Both are proven by `batch-land.test.sh` §G, which builds that exact flat
+sandbox.
+
+---
+
 ## Operational facts these instruments exist to carry
 
 ### 1. A rail exit code is not proof that a landing happened
@@ -387,7 +478,8 @@ See `landability.py`'s section above. The name is taken by the mandated dispatch
 
 ## What these do not do
 
-- They do not review, record, merge, dispatch, claim, or queue.
+- They do not review, record or queue. `batch-land.py` drives the rail and transcribes its verdict;
+  it never mints, edits or invents an attestation, and it never calls the recorder.
 - They are not a substitute for `collision_preflight.py` (dispatch-side: "is issue N already being
   worked?").
 - `landability.py` / `bulk.py` need a checkout that carries `scripts/lib/diff-normalize.py`. A lane
