@@ -46,14 +46,20 @@ field() { # <output> <key> -> the value of key= on the state row
 # Does this shell's `printf` have the `%(…)T` time builtin (bash 4.2+) AND answer it with a numeric
 # epoch? Both arms that need a shimmed clock guard on this, and they used to carry their own copy of
 # the check — two copies that could drift apart, so one definition serves both.
-# ⛔ FORKLESS AND PIPELESS ON PURPOSE (#841/#864). The producer is a bash BUILTIN and the consumer was
-# `grep -q`, which exits on FIRST match: the writer then takes SIGPIPE, and under `pipefail` the test
-# reads that broken pipe as "the builtin is absent" — the exact false negative
-# `scripts/check-no-sigpipe-grep.sh` refuses. A `case` consumes the whole value in the shell and needs
-# no pipe and no reader to tear down.
+# ⛔ FORKLESS AND PIPELESS ON PURPOSE (#841/#864, and review round 1 of this PR). `printf -v` writes
+# into the variable, so NO command substitution is forked; a `$( )` here would fork, and on the
+# fork-starved runner the CONCURRENT/STARVED arm models a failing fork leaves the value EMPTY — which
+# this probe would then read as "no `%(…)T` builtin" and SKIP both arms, with the suite still exiting
+# 0. That is the same false-negative class as the pipe, arriving by a different route.
+# The producer is a bash BUILTIN and the old consumer was `grep -q`, which exits on FIRST match: the
+# writer then took SIGPIPE, and under `pipefail` the test read that broken pipe as "the builtin is
+# absent" too. A `case` consumes the whole value in the shell and needs no pipe and no reader to tear
+# down. Measured on bash 5: `$( )` clones once, `printf -v` clones zero.
+# bash 3.2 has `printf -v` but not `%(…)T`: it exits 1 and leaves the value empty, which the `case`
+# rejects below — so the 3.2 SKIP path (and its "NOT a pass" message) is preserved exactly.
 epoch_builtin_ok() {
-  local v
-  v="$(printf '%(%s)T' -1 2>/dev/null)"
+  local v=""
+  printf -v v '%(%s)T' -1 2>/dev/null || v=""
   case "$v" in '' | *[!0-9]*) return 1 ;; esac
   return 0
 }

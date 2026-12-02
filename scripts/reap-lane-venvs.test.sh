@@ -583,9 +583,15 @@ EOF
   canon_wt="$(cd "$W_TM" && pwd -P)"
   pane_is_in_wt() {
     local pid path cpane out
+    # ⛔ THE REAPER'S OWN EMPTY-CANON GUARD. `canonicalize` refuses an unresolvable path and so does
+    # `inside` (`[ -n "$canon" ] && [ -n "$p" ] || return 1`), and this poll must not be laxer than the
+    # comparison it mirrors: with an EMPTY `canon_wt` the second `case` alternative degenerates to the
+    # glob `/*`, which matches ANY absolute path — so the poll would answer "the pane is in the
+    # worktree" for a pane somewhere else, which is the one thing it exists to rule out.
+    [ -n "$canon_wt" ] || return 1
     out="$("$T/bin/tmux-real" list-panes -a -F "#{pane_pid}"$'\t'"#{pane_current_path}" 2>/dev/null)" || return 1
     while IFS=$'\t' read -r pid path; do
-      [ -n "$path" ] || continue
+      [ -n "$pid" ] && [ -n "$path" ] || continue
       cpane="$(cd "$path" 2>/dev/null && pwd -P)" || cpane="$path"
       case "$cpane" in "$canon_wt"|"$canon_wt"/*) return 0 ;; esac
     done <<<"$out"
