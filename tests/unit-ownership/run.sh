@@ -37,22 +37,35 @@
 #
 # ── DECLARED RESIDUAL (stated so a reader can predict it, rather than finding it later as a silent
 #    gap) ─────────────────────────────────────────────────────────────────────────────────────────
-# The audit answers "does an INSTALLER SURFACE reference this unit", not "is that reference an
-# install". The two cannot be separated from source text without false reds, and that was MEASURED,
-# not assumed: excluding pure-comment lines looks like it would strip the prose and keep the real
-# references, and it does the opposite for three templates here — `install-harness-apply-timer.sh`,
-# `install-disk-reaper-timer.sh` and `install-runner-autoscale-timer.sh` all derive their launchd label
-# as `LABEL="com.eldato.${UNIT_NAME#eldato-}"` and mention the resolved label only in a comment, so
-# comment-stripping turned three OWNED templates into NAMED ORPHANS. Likewise `install-disk-reaper-
-# timer.sh` owns its unit via `UNIT_NAME="eldato-disk-reaper"` (no extension) and `cell-self-pin.sh`
-# renders via `for tpl in cell-self-pin.service cell-self-pin.timer` (no assignment), so any
-# "looks like a render" line-shape rule rejects a real renderer. So a reference inside a declared
-# installer that is a CHECK still counts — measured instance: `cell-self-pin.sh` references
-# `eldato-harness-apply.timer` on 8 lines because it RETIRES it (`--takeover`), and that unit is in
-# fact owned by `install-harness-apply-timer.sh`. What bounds the residual is the OWNER declaration
-# itself: a reviewed list of files that install units, so a docs file or a test can never be credited.
-# Every reference this audit prints is therefore a claim about a NAMED installer, re-checkable in one
-# grep — which is the whole difference between this and the recollection it replaces.
+# Two different questions live here, and an earlier revision answered the wrong one — measured: a
+# single `# TODO: <unit> is not installed yet` line inside a DECLARED OWNER made the audit exit 0 and
+# print `<unit>  ←  owner: <installer>` for a template nothing installs.
+#
+#   1. "is this a COMMENT?" — answerable, and now answered: `#…` is stripped from every line before
+#      the match, so prose can never be the evidence that owns a unit. Stripping can only REMOVE a
+#      reference, so its failure direction is a false RED, never a false PASS (#3268: fail closed).
+#   2. "is that reference an INSTALL?" — still not answerable from source text, and the attempt to
+#      answer it by line shape is worse than the residual: MEASURED, `install-harness-apply-timer.sh`,
+#      `install-disk-reaper-timer.sh` and `install-runner-autoscale-timer.sh` derive their launchd
+#      label as `LABEL="com.eldato.${UNIT_NAME#eldato-}"` and name the resolved label ONLY in a
+#      comment, so comment-stripping with no compensating declaration turned three OWNED templates
+#      into NAMED ORPHANS (measured: `orphaned: 3`, exactly those three). Likewise
+#      `install-disk-reaper-timer.sh` owns its unit via `UNIT_NAME="eldato-disk-reaper"` (no
+#      extension) and `cell-self-pin.sh` renders via `for tpl in cell-self-pin.service
+#      cell-self-pin.timer` (no assignment), so any "looks like a render" line-shape rule rejects a
+#      real renderer. Those three are therefore declared by SCOPE against the ONE plist each of them
+#      actually renders — `<their template dir>/<their derived LABEL>.plist` — with the label
+#      DERIVATION as the proving token. ⛔ The glob is the exact FILE, not `<dir>/*.plist`: these
+#      installers render the single basename their label derives, so a second plist dropped in that
+#      directory is genuinely installed by nothing and must read as an orphan.
+#
+# So a CODE reference inside a declared installer still counts even when it is a CHECK — measured
+# instance: `cell-self-pin.sh` references `eldato-harness-apply.timer` on 8 lines because it RETIRES
+# it (`--takeover`), and that unit is in fact owned by `install-harness-apply-timer.sh`. What bounds
+# that residual is the OWNER declaration: a reviewed list of files that install units, so a docs file
+# or a test can never be credited. Every reference this audit prints is therefore a claim about a
+# NAMED installer, re-checkable in one grep — which is the whole difference between this and the
+# recollection it replaces.
 #
 # ── THE FIXTURE ARMS (each mutation-tested; see the PR for the mutation table) ──────────────────
 #   A   a template no installer references                          → FAIL, and it is NAMED
@@ -64,6 +77,15 @@
 #   E   a SUBdirectory template under a top-level sweep              → FAIL (sweep is not recursive)
 #   F   a DEAD allow-list entry (the unit is owned)                  → FAIL
 #   G   an UNDECLARED installer-shaped file                          → FAIL, by name
+#   H   a sweep whose INSTALL call is removed (--uninstall/--status
+#       left intact)                                                → FAIL (its token is gone)
+#   H2  the same break, applied to the shipped declaration          → FAIL (named installer+token)
+#   H3  a sweep declared with a NON-UNIQUE token (the loop header,
+#       which --install, --uninstall and --status all contain)      → FAIL (token occurs 2×)
+#   H4  a sweep with an EMPTIED ITERATION LIST (`for template in ;
+#       do`) and the install call still in the body                 → FAIL (the token sits in no
+#                                                                    wildcard sweep)
+#   I   a unit mentioned ONLY in a COMMENT of a declared owner       → FAIL (a mention is not an install)
 #
 # ── PERFORMANCE (measured, because it decides whether the suite survives) ──────────────────────
 # The first draft fired one `grep` per (template × installer) — 572 process spawns — and took 268 s
@@ -157,6 +179,12 @@ BEGIN {
 }
 FNR == 1 { owner = substr(FILENAME, length(root) + 1) }
 {
+    # ⛔ A COMMENT IS NOT EVIDENCE. Strip `#…` before the match, so the words in prose can never be
+    # what owns a unit (measured: one `# TODO: <unit> is not installed yet` line in a declared owner
+    # certified a template nothing installs). This can only ever REMOVE a reference, so its failure
+    # direction is a false RED rather than a false PASS — and the three installers whose label lives
+    # only in a comment are declared by SCOPE with a derivation token, not left to this match.
+    sub(/#.*/, "")
     for (i = 1; i <= n; i++) {
         s = stems[i]; L = length(s); from = 1
         while (L > 0) {
@@ -335,20 +363,72 @@ fi
 # ── 2. STALE DECLARATIONS: nothing may name something that is gone ─────────────────────────────
 # A forward-only audit is one an operator learns to silence by deleting a stale line, and a stale
 # NOTUNIT line is how a real installer stops being checked.
+#
+# ⛔ A PROVING TOKEN THAT IS MERELY *PRESENT* PROVES A CALL EXISTS, NOT THAT ANYTHING REACHES IT.
+# Two measured defects live in that gap, and both are closed here:
+#   * the token was the loop HEADER, and `--install`/`--uninstall`/`--status` share it, so it was
+#     satisfied by two loops that install nothing (fixed by the exactly-once rule below);
+#   * an EMPTIED ITERATION LIST — `for template in ; do` — leaves the install call in place and
+#     unreachable, so a line-level token still matches while `--install` places none of the 23 plists.
+#     Only block structure can see that, which is why a WILDCARD glob must be proved by a token that
+#     sits INSIDE a loop iterating a wildcard (§2b). An EXACT-FILE glob is exempt: its claim is "this
+#     installer renders this one file", which the derivation token proves and no sweep is involved.
 echo "── stale declarations ──"
 stale=""
 while IFS= read -r rel; do
     [ -n "$rel" ] || continue
     [ -f "$ROOT/$rel" ] || stale="$stale OWNER:$rel"
 done <"$OWNERS"
+# §2b — does the token sit inside a loop that iterates a WILDCARD? One awk per wildcard SCOPE row, and
+# the answer is a verdict on structure rather than on a line: `for <v> in <something-with-*>; do …`.
+cat >"$TMPR/sweep.awk" <<'AWK'
+# Prints 1 if `want` occurs inside a `for`/`while` block whose header iterates a wildcard, else 0.
+# depth counts every `<…>; do` header so a nested loop cannot close its parent early; `done` is the
+# only decrement. A mis-track can only HIDE a token (a false RED), never invent one.
+BEGIN { depth = 0; inwild = 0; hit = 0 }
+{
+    line = $0
+    sub(/#.*/, "", line)
+    if (depth > 0 && inwild && index(line, want) > 0) hit = 1
+    if (line ~ /;[[:space:]]*do[[:space:]]*$/) {
+        depth++
+        if (depth == 1 && line ~ /(^|[[:space:]])for[[:space:]]/ && index(line, "*") > 0) inwild = 1
+    }
+    if (line ~ /^[[:space:]]*done([[:space:]]|$)/) {
+        if (depth > 0) { depth--; if (depth == 0) inwild = 0 }
+    }
+}
+END { print hit }
+AWK
 while IFS='|' read -r inst glob token; do
     [ -n "${inst:-}" ] || continue
     [ -f "$ROOT/$inst" ] || stale="$stale SCOPE-installer:$inst"
     [ -d "$ROOT/${glob%/*}" ] || stale="$stale SCOPE-dir:${glob%/*}"
     # ⛔ THE PROVING TOKEN. Without it, SCOPE is a claim about an installer nobody re-reads — and the
     # whole reason this file exists is that an ownership claim went stale unnoticed.
-    if [ -f "$ROOT/$inst" ] && ! grep -qF -- "$token" "$ROOT/$inst"; then
-        stale="$stale SCOPE-token-missing-from:$inst"
+    # ⛔ AND IT MUST BE UNIQUE TO THE MECHANISM. A token that occurs more than once cannot distinguish
+    # the loop that makes the claim true from one that does not — measured: `for template in
+    # "$TEMPLATES_DIR"/*.plist` is the header of THREE loops in install-launchd.sh (`--install`,
+    # `--uninstall`, `--status`), so replacing ONLY the `--install` sweep left the audit green while the
+    # installer placed none of the 23 plists. `grep -q` cannot see that; a count can.
+    if [ -f "$ROOT/$inst" ]; then
+        tok_n=$(grep -cF -- "$token" "$ROOT/$inst" 2>/dev/null)
+        case "$tok_n" in ''|*[!0-9]*) tok_n=0 ;; esac
+        if [ "$tok_n" -eq 0 ]; then
+            stale="$stale SCOPE-token-missing-from:$inst:[$token]"
+        elif [ "$tok_n" -gt 1 ]; then
+            stale="$stale SCOPE-token-NOT-UNIQUE-in:$inst:[$token] (${tok_n} occurrences — a token shared with a non-installing loop cannot prove the install path, see the SCOPE section of $DECL_REL)"
+        else
+            case "$glob" in
+                *'*'*)
+                    # §2b — the wildcard claim needs a wildcard SWEEP around the token, not a line.
+                    swept=$(awk -v want="$token" -f "$TMPR/sweep.awk" "$ROOT/$inst" 2>/dev/null)
+                    case "$swept" in
+                        1) : ;;
+                        *) stale="$stale SCOPE-token-NOT-IN-A-SWEEP-of:$inst:[$token] (the token exists but sits in no loop that iterates a wildcard — an emptied iteration list such as \`for template in ; do\` leaves the call unreachable while still matching its own text)" ;;
+                    esac ;;
+            esac
+        fi
     fi
 done <"$SCOPES"
 while IFS='|' read -r path reason; do
@@ -539,7 +619,11 @@ fi
 # TRAILING boundary alone. Both boundaries need a neighbour that only the LEADING one excludes.
 rm -rf "$FX"; fixture_root "$FX"; decl_with "$FX" ""
 fx_unit "$FX" templates/systemd/orphan.service
-printf '#!/usr/bin/env bash\n# see templates/systemd/myorphan.service, templates/systemd/orphanXB.service, scripts/orphan.sh\nbash scripts/orphan.sh\n' >"$FX/scripts/install-fake.sh"
+# ⛔ THE NEIGHBOURS GO ON A CODE LINE, NOT IN A COMMENT. `#…` is stripped before the match (§2 of the
+# header), so a comment-only spelling of this fixture would fail because it holds NO reference at all
+# and would certify nothing about the whole-token rule — the "failed for the wrong reason" trap this
+# section already names for fixture E. `echo` is code, and the reference rule still applies to it.
+printf '#!/usr/bin/env bash\necho "see templates/systemd/myorphan.service, templates/systemd/orphanXB.service, scripts/orphan.sh"\nbash scripts/orphan.sh\n' >"$FX/scripts/install-fake.sh"
 if run_fixture "$FX"; then
     bad "fixture B2: a NEIGHBOUR ('myorphan.service', 'orphanXB.service', 'orphan.sh') was accepted as a reference to 'orphan' — the match has degraded to a substring"
 else
@@ -612,6 +696,99 @@ elif grep -q 'NOT DECLARED' "$TMPR/fxout"; then
     ok "fixture G: an undeclared installer-shaped file FAILS, by name"
 else
     bad "fixture G: audit failed for an unrelated reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# ── H/H2/H3: THE SCOPING TOKEN MUST BE THE INSTALL PATH, AND IT MUST BE UNIQUE ────────────
+# The measured defects behind these three arms, in the order they were found:
+#   * the token was the loop HEADER, and `--install`/`--uninstall`/`--status` in install-launchd.sh
+#     share it — so a sweep that placed NOTHING still satisfied the declaration and certified 23
+#     plists (`grep -q` cannot tell one occurrence from three).
+#   * replacing the token then required proving that breaking the INSTALL path actually reds the
+#     audit, not just that a different loop still matches.
+# H is the positive control the other two are measured against.
+LAUNCHD_TOKEN='install_job "$template" || fail=1'
+LAUNCHD_FIXTURE='#!/usr/bin/env bash
+if [ "${1:-}" = "--uninstall" ]; then
+    for template in "$TEMPLATES_DIR"/*.plist; do uninstall_job "$template"; done
+fi
+if [ "${1:-}" = "--status" ]; then
+    for template in "$TEMPLATES_DIR"/*.plist; do status_job "$template"; done
+fi
+for template in "$TEMPLATES_DIR"/*.plist; do
+    install_job "$template" || fail=1
+done
+'
+
+rm -rf "$FX"; fixture_root "$FX"
+dcl_with_scope() { decl_with "$1" "SCOPE|scripts/install-fake.sh|templates/launchd/*.plist|$2"; }
+dcl_with_scope "$FX" "$LAUNCHD_TOKEN"
+fx_unit "$FX" templates/launchd/com.fx.top.plist
+printf '%s' "$LAUNCHD_FIXTURE" >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    ok "fixture H: a sweep whose install call is present PASSES (positive control for H2/H3)"
+else
+    bad "fixture H: the CORRECT scope shape FAILED — the fixing assertion rejects the tree it is meant to accept: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# H2 — BREAK THE INSTALL LOOP. `--uninstall` and `--status` keep their loops; only the install call
+# goes. Before the token was made unique to the install path this arm stayed GREEN, which is exactly
+# the reported defect.
+rm -rf "$FX"; fixture_root "$FX"
+dcl_with_scope "$FX" "$LAUNCHD_TOKEN"
+fx_unit "$FX" templates/launchd/com.fx.top.plist
+printf '%s' "$LAUNCHD_FIXTURE" | sed 's/^    install_job .*$/    : # MUTATED: the install path places nothing/' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture H2: a sweep whose INSTALL call is gone PASSED — the proving token is satisfied by something other than the install path, which is the defect this arm exists for"
+elif grep -q 'SCOPE-token-missing-from:scripts/install-fake.sh' "$TMPR/fxout"; then
+    ok "fixture H2: breaking the install loop FAILS the audit, naming the installer and the token"
+else
+    bad "fixture H2: audit failed for the wrong reason (token not named): $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# H3 — THE OLD, NON-UNIQUE TOKEN. The loop header occurs three times in this fixture, exactly as it
+# does in the shipped installer. `grep -q` accepted it; the uniqueness rule must not.
+rm -rf "$FX"; fixture_root "$FX"
+dcl_with_scope "$FX" 'for template in "$TEMPLATES_DIR"/*.plist'
+fx_unit "$FX" templates/launchd/com.fx.top.plist
+printf '%s' "$LAUNCHD_FIXTURE" >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture H3: a NON-UNIQUE proving token (the loop header, shared by --install/--uninstall/--status) PASSED — the token cannot distinguish the installing loop from two loops that install nothing"
+elif grep -q 'SCOPE-token-NOT-UNIQUE-in:scripts/install-fake.sh' "$TMPR/fxout"; then
+    ok "fixture H3: a non-unique proving token FAILS, naming the installer, the token and the count"
+else
+    bad "fixture H3: audit failed for the wrong reason (non-uniqueness not named): $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# H4 — AN EMPTIED ITERATION LIST. This is the reviewer's own falsification of the previous token,
+# applied to this one: `install_job "$template" || fail=1` is still in the file and still matches, but
+# the loop it lives in iterates nothing. Only block structure can see it.
+rm -rf "$FX"; fixture_root "$FX"
+dcl_with_scope "$FX" "$LAUNCHD_TOKEN"
+fx_unit "$FX" templates/launchd/com.fx.top.plist
+printf '%s' "$LAUNCHD_FIXTURE" | sed 's/^for template in "\$TEMPLATES_DIR"\/\*\.plist; do$/for template in ; do  # MUTATED: emptied iteration list/' >"$FX/scripts/install-fake.sh"
+if ! grep -q '^for template in ; do' "$FX/scripts/install-fake.sh"; then
+    bad "fixture H4: the mutation did not apply (the fixture installer's header was not rewritten) — the arm below would certify nothing"
+elif run_fixture "$FX"; then
+    bad "fixture H4: an EMPTIED iteration list PASSED — the install call is unreachable and the token still matched, so the declaration outlived the mechanism it describes"
+elif grep -q 'SCOPE-token-NOT-IN-A-SWEEP-of:scripts/install-fake.sh' "$TMPR/fxout"; then
+    ok "fixture H4: an emptied iteration list FAILS — the token must sit inside a loop over a wildcard"
+else
+    bad "fixture H4: audit failed for the wrong reason (sweep guard not named): $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# Arm I — A MENTION IS NOT AN INSTALL. A template nothing installs, plus ONE comment line inside a
+# DECLARED owner. MEASURED before the match stripped comments: exit 0 and
+# `<unit>  ←  owner: scripts/cell-self-pin.sh`, which falsified this file's own NOTUNIT reason for
+# `pi-bootstrap/setup.sh` ("counting it as an owner would credit a comment with an install").
+rm -rf "$FX"; fixture_root "$FX"; decl_with "$FX" ""
+fx_unit "$FX" templates/systemd/orphan.service
+printf '#!/usr/bin/env bash\n# TODO: orphan.service is not installed yet\ntrue\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture I: a template mentioned ONLY in a COMMENT of a declared owner PASSED — a mention is being credited as an install"
+elif grep -q 'UNOWNED templates/systemd/orphan.service' "$TMPR/fxout"; then
+    ok "fixture I: a comment-only mention does NOT own a unit (the audit fails, and names it)"
+else
+    bad "fixture I: audit failed for the wrong reason (orphan not named): $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
 fi
 
 # ── summary ────────────────────────────────────────────────────────────────────────────────────
