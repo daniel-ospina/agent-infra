@@ -578,12 +578,19 @@ log_line() { printf '%s' "$1"; }
 # The pre-fix string CALLS this with NO arguments; the stub takes `$1` exactly like the real one, so an
 # unescaped backtick reproduces the `set -u` death instead of being rescued by a tolerant stub.
 rail_already_running() { local _r=$1; printf 'RAIL'; }
-batch_lock_file() { printf '%s' "$LOCK_PATH"; }
+# ⛔ THE STUB MUST ASSERT THE CALL IT ANSWERS (#4176 review cycle 8, P2 — measured): a stub that IGNORES its
+# own arguments prints the path whether the shipped line passes `"$repo"` or nothing at all, so a mutant SUT
+# that drops the argument stayed 87/87 GREEN. Arity is the property: fewer than one argument is a `$1:
+# unbound variable` death in the real function (`auto-rail.sh` `batch_lock_file`), so the stub reproduces it
+# on stderr and the stderr assertion below reddens.
+batch_lock_file() {
+  [ "$#" -ge 1 ] || { printf 'STUB-ARITY-0: batch_lock_file called with no argument\n' >&2; return 1; }
+  printf '%s' "$LOCK_PATH"
+}
 repo=daniel-ospina/agent-infra
 eval "$1"
 STUB
   _inflight_out=$(bash "$T/inflight-stub.sh" "$_inflight_line" "$T/batch-x.lock" 2>"$T/inflight.err")
-  _inflight_err="$(cat "$T/inflight.err")"
   case "$_inflight_out" in
     # ⛔ ONE PATTERN, SINGLE-QUOTED, WITH THE BACKTICKED NAME INSIDE IT — not two fragments joined by `*`.
     # The mutant does not delete the whole clause, it deletes exactly the BACKTICKED WORD (the command
@@ -597,10 +604,12 @@ STUB
       bad "E·3: the BATCH-IN-FLIGHT message does not survive expansion at all ('${_inflight_out:0:60}') — a bare backtick in a double-quoted log message runs the function as a command" ;;
   esac
   # ⛔ THE PRISTINE EXPANSION MUST BE SILENT ON STDERR. This is the half of the shipped bug that a token
-  # match cannot see: the pre-fix string ALSO wrote `$1: unbound variable` on every pass. MUTANT it reddens:
-  # a stub that reads a function argument the shipped line does not pass (the `$2`-inside-the-function form
-  # this arm carried for one cycle) — it dies under `set -u` and the path goes missing from the message.
-  ck "${#_inflight_err}" 0 "E·3: the pristine expansion writes NOTHING to stderr (a stub reading an argument the shipped line does not pass reddens here)"
+  # match cannot see: the pre-fix string ALSO wrote `$1: unbound variable` on every pass. MEASURED ON THE FILE,
+  # not on `$(cat …)` — command substitution DELETES all trailing newlines, so `${#_inflight_err}` reads 0 for
+  # a stub that writes a bare newline (review cycle 8, P2 — measured). MUTANT it reddens: a stub that reads a
+  # function argument the shipped line does not pass, and a stub whose function is called with no argument
+  # (the stub's own arity assert writes the same `$1`-style death the real function produces).
+  ck "$(wc -c < "$T/inflight.err" | tr -d ' ')" 0 "E·3: the pristine expansion writes NOTHING to stderr (a stub reading an argument the shipped line does not pass reddens here)"
   case "$_inflight_out" in
     *"lock $T/batch-x.lock"*) ok "E·3: the shipped line's own \$(batch_lock_file \"\$repo\") resolved to the stub's path (an argument the line really passes)" ;;
     *) bad "E·3: the lock path did not reach the message — the stub is not answering the call the shipped line makes ('${_inflight_out:0:80}')" ;;
