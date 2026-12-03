@@ -845,6 +845,16 @@ case "$key" in
         if [ -n "$wpath" ] && [ -f "$SCEN/wf-contents/$wpath" ]; then
           cat "$SCEN/wf-contents/$wpath"; exit 0
         fi
+        # ── ABSENT IS MEASURED; UNREADABLE IS NOT (#4301 review, blocking 3) ──
+        # The rail now SEPARATES the two, because only a COMPLETED read that
+        # shows absence may license a lane substitution. Real `gh` reports a
+        # missing file as `gh: Not Found (HTTP 404)` on stderr, so the fake says
+        # exactly that instead of a bare `exit 1` — a bare failure is
+        # indistinguishable from an outage, and it made the unreadable branch
+        # UNREACHABLE from this suite. `wf-contents-unreadable` models the
+        # outage (a 5xx / rate limit / network error), which answers NOTHING.
+        [ -f "$SCEN/wf-contents-unreadable" ] && { echo "gh: API error (HTTP 502)" >&2; exit 1; }
+        echo "gh: Not Found (HTTP 404)" >&2
         exit 1 ;;
       */pulls/*)
         # ── #6928: the PR's CHANGED-FILE list, for the lane-parity forgiveness.
@@ -906,6 +916,23 @@ case "$key" in
       *"/check-runs"*)
         sha="$(printf '%s' "$a2" | sed -n 's#.*/commits/\([^/]*\)/check-runs.*#\1#p')"
         [ -f "$SCEN/main-health-unreadable" ] && { echo "gh: API error" >&2; exit 1; }
+        # ── #4301: THE GROUPED PROJECTION THE LANE DERIVATION ASKS FOR ──────
+        # `lane_from_head_surface` does not parse the raw document: it asks gh for
+        # ONE LINE PER CHECK-RUN (`<id><US><app><US><url><US><name>`), because the
+        # vote must be over `(app.slug, workflow, job name)` GROUPS and the raw
+        # document is pretty-printed by real gh (one object over many lines), so
+        # no line-oriented reader can group it. Keyed on the unit separator, which
+        # no other rail call uses, and served from the fixture the writer below
+        # derives — so the raw fixtures every other assertion pins are untouched.
+        if [ -f "$SCEN/check-run-groups" ]; then
+          case "$(flag_val --jq "$@")" in
+            *'\u001f'*)
+              # The scenario's own UNREADABLE markers still win: a projected
+              # answer must not paper over the outage a scenario models.
+              [ -f "$SCEN/pr-check-runs-unreadable" ] && { echo "gh: API error" >&2; exit 1; }
+              cat "$SCEN/check-run-groups"; exit 0 ;;
+          esac
+        fi
         # THE MERGE SHA CARRIES NO CHECK SURFACE (#1261 — verified, not assumed):
         # GitHub keys the merge-ref evaluation's checks to the PR HEAD sha, so
         # probing `refs/pull/<N>/merge`'s sha returns total_count 0. Modelling
@@ -1641,6 +1668,25 @@ write_pr_checks() {
     body="${body}${one}"
   done
   printf '{"total_count":%s,"check_runs":[%s]}\n' "$#" "$body" > "$SCEN/pr-check-runs.json"
+  check_run_groups "$SCEN/check-run-groups" "$@"
+}
+
+# check_run_groups <out> <check_run-json>... → the PROJECTION `gh` would emit for
+#   the lane derivation: `<id><US><app.slug><US><url><US><name>`, one line per
+#   check-run. Derived from the SAME objects the raw fixture is built out of, so
+#   the two can never disagree about a scenario.
+check_run_groups() {
+  local out="$1"; shift
+  local one id app url name
+  : > "$out"
+  for one in "$@"; do
+    id="$(printf '%s' "$one" | sed -n 's/^{"id":\([0-9][0-9]*\),.*/\1/p')"
+    app="$(printf '%s' "$one" | sed -n 's/.*"slug":"\([^"]*\)".*/\1/p')"
+    url="$(printf '%s' "$one" | sed -n 's/.*"\(details_url\|html_url\)":"\([^"]*\)".*/\2/p')"
+    name="$(printf '%s' "$one" | sed -n 's/^[^{]*{"id":[0-9]*,"name":"\([^"]*\)".*/\1/p')"
+    [ -n "$id" ] || continue
+    printf '%s\037%s\037%s\037%s\n' "$id" "$app" "$url" "$name" >> "$out"
+  done
 }
 
 # pr_run_map <run-id> <event> <workflow-name>... → $SCEN/tree-run-map, the
@@ -17850,12 +17896,17 @@ grep -q 'lane parity: PR ⊇ main' "$TMP/out" \
   && pass "(81b) …with the positive parity line the evidence gate requires" \
   || fail "(81b) the certificate lacks 'lane parity: PR ⊇ main'"
 
-# ── 81c. THE FAIL-CLOSED DIRECTION SURVIVES: an UNDECIDABLE surface refuses ──
-# A tie between two workflows is NOT a measurement of which one is the lane, so
-# the constant stays and the run refuses exactly as before. Asserted by DIRECT
-# DRIVE of the derivation (a stubbed gh, deterministic bodies) rather than through
-# a whole rail run: the question under test is "does a tie decide?", and the answer
-# must be NO regardless of what any downstream guard then does.
+# ── 81c. THE LANE VOTE: over JOB GROUPS, and FAIL-CLOSED on a tie ───────────
+# Asserted by DIRECT DRIVE of the derivation (a stubbed gh, deterministic bodies)
+# rather than through a whole rail run: the question under test is "what does the
+# surface DECIDE", and the answer must not depend on what any downstream guard
+# then does.
+#
+# ⛔ THE VOTE IS OVER GROUPS, NOT RUN IDS (blocking finding 2 of this change's
+# review). The first version counted DISTINCT RUN IDS, so a workflow re-triggered
+# a few times beat a single matrix run carrying five shard jobs and could elect a
+# NON-TEST workflow as the lane. The `runs-vs-groups` arm below is written so a
+# revert to the run-id vote FLIPS it — that is what makes it a mutant.
 DM_DEFS="$TMP/dm-defs.sh"
 sed '$d' "$ADM" > "$DM_DEFS"
 DM_PROBE="$TMP/dm-probe.sh"
@@ -17867,11 +17918,16 @@ TMP="${DM_TMP:?}"
 dm_fake_gh() {
   case "$*" in
     *"check-runs"*)
-      # One check-run per run id, from the fixture's own list.
-      while IFS= read -r rid; do
+      # ONE PROJECTED LINE PER CHECK-RUN, exactly the shape the rail asks gh for:
+      # `<id><US><app><US><url><US><name>`. The id is a synthetic counter (the
+      # newest-attempt ordering key); the run id is what resolves the workflow.
+      n=0
+      while IFS="$(printf '\t')" read -r rid jn; do
         [ -n "$rid" ] || continue
-        printf '{"check_runs":[{"id":1,"details_url":"https://github.com/o/r/actions/runs/%s/job/1"}]}\n' "$rid"
-      done < "$DM_RUN_IDS" ;;
+        n=$((n + 1))
+        printf '%s\037github-actions\037https://github.com/o/r/actions/runs/%s/job/%s\037%s\n' \
+          "$n" "$rid" "$n" "$jn"
+      done < "$DM_ROWS" ;;
     */actions/runs/*)
       # ⛔ `${*##pat}` expands EACH positional parameter, not the joined argv —
       # so the URL is taken from a plain variable (this cost a debug cycle).
@@ -17881,40 +17937,155 @@ dm_fake_gh() {
   esac
 }
 REPO="o/r"; GH=dm_fake_gh
-lane_from_head_surface deadbeef
+# The head is a URL component only; the preferred lane (if any) is "$@" — the
+# probe passes it explicitly so the call is identical to the rail's.
+lane_from_head_surface deadbeef "$@"
 DMEOF
-dm_derive() {  # dm_derive <label> <id:path>...  -> the function's stdout
-  local d="$TMP/dm-$1"; rm -rf "$d"; mkdir -p "$d"
-  shift
-  : > "$TMP/dm-run-ids"
-  local pair
-  for pair in "$@"; do
-    printf '%s\n' "${pair%%:*}" >> "$TMP/dm-run-ids"
-    printf '%s\n' "${pair##*:}" > "$TMP/run-${pair%%:*}"
+DM_ROWS="$TMP/dm-rows"
+# dm_derive <preferred-lane-or-empty> "<runid><TAB><workflow-path><TAB><job>"... →
+#   sets DM_OUT (the function's stdout) and DM_RC. Each triple is one CHECK-RUN,
+#   so several jobs under one run id model a matrix and several run ids for one
+#   workflow model a re-triggered workflow.
+dm_derive() {
+  local d="$TMP/dm-direct"; rm -rf "$d"; mkdir -p "$d"
+  local preferred="$1"; shift
+  : > "$DM_ROWS"
+  local spec rid wpath jn
+  for spec in "$@"; do
+    IFS="$(printf '\t')" read -r rid wpath jn <<EOF
+$spec
+EOF
+    printf '%s\t%s\n' "$rid" "$jn" >> "$DM_ROWS"
+    printf '%s\n' "$wpath" > "$TMP/run-$rid"
   done
-  env DM_TMP="$d" DM_FILES="$TMP" DM_RUN_IDS="$TMP/dm-run-ids" DM_DEFS="$DM_DEFS" \
-      bash "$DM_PROBE" 2>/dev/null
+  DM_RC=0
+  DM_OUT="$(env DM_TMP="$d" DM_FILES="$TMP" DM_ROWS="$DM_ROWS" DM_DEFS="$DM_DEFS" \
+            bash "$DM_PROBE" ${preferred:+"$preferred"} 2>/dev/null)" || DM_RC=$?
 }
-got="$(dm_derive tie '1:.github/workflows/ci.yml' '2:.github/workflows/other.yml')"
-[ -z "$got" ] \
-  && pass "(81c) a TIE between two workflows yields NO lane — the derivation refuses to guess (fail closed)" \
-  || fail "(81c) a tie was resolved by a guess ('$got')"
-got="$(dm_derive decided '1:.github/workflows/ci.yml' '2:.github/workflows/ci.yml' '3:.github/workflows/other.yml')"
-[ "$got" = "ci.yml" ] \
-  && pass "(81c) the POSITIVE CONTROL: a strict majority DOES decide, and yields the FILE name (§ not a full path — gh accepts either, but the name is what --workflow documents)" \
-  || fail "(81c) a strict majority did not decide (got '$got')"
-# `TMP` is re-derived per probe call, so the fixture files must outlive one.
-:
-# ── 81d. AN UNREADABLE CHECK-RUN SURFACE REFUSES (the mutant) ──────────────
+dm_derive "" \
+  "$(printf '1\t.github/workflows/ci.yml\tbuild')" \
+  "$(printf '2\t.github/workflows/other.yml\tlint')"
+[ -z "$DM_OUT" ] \
+  && pass "(81c) a TIE between two workflows (one job group each) yields NO lane — the derivation refuses to guess (fail closed)" \
+  || fail "(81c) a tie was resolved by a guess ('$DM_OUT')"
+dm_derive "" \
+  "$(printf '1\t.github/workflows/ci.yml\tbuild')" \
+  "$(printf '1\t.github/workflows/ci.yml\ttest (a)')" \
+  "$(printf '1\t.github/workflows/ci.yml\ttest (b)')" \
+  "$(printf '2\t.github/workflows/other.yml\tlint')"
+[ "$DM_OUT" = "ci.yml" ] \
+  && pass "(81c) the POSITIVE CONTROL: a strict majority of JOB GROUPS decides, and yields the FILE name (§ not a full path — gh accepts either, but the name is what --workflow documents)" \
+  || fail "(81c) a strict majority did not decide (got '$DM_OUT')"
+# ── 81c-mutant. RUNS vs GROUPS — the arm that makes blocking fix 2 load-bearing.
+# `ci.yml` ran ONCE carrying FIVE jobs; `other.yml` was re-triggered THREE times
+# with one job each. Counting RUN IDS elects other.yml (3 runs > 1) — a workflow
+# carrying no test shard. Counting JOB GROUPS elects ci.yml (5 groups > 3).
+dm_derive "" \
+  "$(printf '10\t.github/workflows/ci.yml\tbuild')" \
+  "$(printf '10\t.github/workflows/ci.yml\ttest (a)')" \
+  "$(printf '10\t.github/workflows/ci.yml\ttest (b)')" \
+  "$(printf '10\t.github/workflows/ci.yml\ttest (c)')" \
+  "$(printf '10\t.github/workflows/ci.yml\tunit')" \
+  "$(printf '11\t.github/workflows/other.yml\tdocs')" \
+  "$(printf '12\t.github/workflows/other.yml\tspell')" \
+  "$(printf '13\t.github/workflows/other.yml\tlinkcheck')"
+[ "$DM_OUT" = "ci.yml" ] \
+  && pass "(81c-mutant) the VOTE IS OVER JOB GROUPS, not run ids: one run carrying 5 jobs beats a workflow re-triggered 3× with 1 job each (a run-id vote elects the non-test workflow)" \
+  || fail "(81c-mutant) the lane vote still counts RUNS — got '$DM_OUT' (a run-id vote elects other.yml)"
+# ── 81c-preferred. A CONFIGURED LANE THAT *RAN* IS MEASURED, NOT GUESSED ────
+# The substitution exists for a lane that did not run. When it did, the surface is
+# evidence FOR it, and swapping in the busiest workflow would be the filename
+# guess pointing the other way (finding 7).
+dm_derive "python-ci.yml" \
+  "$(printf '20\t.github/workflows/other.yml\ta')" \
+  "$(printf '20\t.github/workflows/other.yml\tb')" \
+  "$(printf '20\t.github/workflows/other.yml\tc')" \
+  "$(printf '21\t.github/workflows/python-ci.yml\ttest (a)')"
+[ "$DM_RC" -eq 3 ] \
+  && pass "(81c-preferred) a CONFIGURED lane that RAN at the head is CONFIRMED (rc 3, no substitution) even when another workflow has more groups" \
+  || fail "(81c-preferred) the derivation ignored the configured lane's own executed checks (rc $DM_RC, out '$DM_OUT')"
+dm_derive "python-ci.yml" \
+  "$(printf '30\t.github/workflows/other.yml\ta')" \
+  "$(printf '30\t.github/workflows/other.yml\tb')"
+[ "$DM_RC" -eq 0 ] && [ "$DM_OUT" = "other.yml" ] \
+  && pass "(81c-preferred) …and a configured lane that did NOT run IS replaced by the one the surface measured" \
+  || fail "(81c-preferred) a lane that never ran was not replaced (rc $DM_RC, out '$DM_OUT')"
+# ── 81d. AN UNREADABLE SURFACE REFUSES THE *DERIVATION*, NOT JUST THE MERGE ──
+# ⛔ MADE DISCRIMINATING (finding 4 / #3442). The old arm asserted only "the run
+# exits non-zero", which the PRE-FIX code also does — for the WRONG reason (the
+# 404 on the constant) — so the assertion held with the fix reverted and proved
+# nothing. The distinguishing facts are: the derivation is REFUSED, the refusal
+# NAMES the unreadable read, and NO lane substitution happens. An outage is not
+# evidence of absence (blocking finding 3).
 new_scen lanederive-unreadable
 HEAD_DU="dddd222200000000000000000000000000000000"
 dm_lane_fixture "$HEAD_DU" 7721 7722
+# An unreadable CHECK-RUN surface (the derivation cannot decide at all)…
 : > "$SCEN/pr-check-runs-unreadable"
+# …AND an unreadable CONTENTS read for the fallback probe. NOT a 404: the fixture
+# emits a 5xx-shaped failure, so the rail cannot claim the lane file is absent.
+: > "$SCEN/wf-contents-unreadable"
 run_admin 42 --main-runs 10 --dry-run >/dev/null 2>&1
 rc=$?
 [ "$rc" -ne 0 ] \
-  && pass "(81d) an UNREADABLE check-run surface refuses (exit $rc) — the guard is intact" \
+  && pass "(81d) an unreadable surface on a repo whose lane is NOT the constant still refuses (exit $rc)" \
   || fail "(81d) an unreadable surface certified the merge"
+grep -q 'LANE DERIVED' "$TMP/out" \
+  && fail "(81d) an UNREADABLE contents read licensed a LANE SUBSTITUTION — an outage removed the guard (blocking finding 3)" \
+  || pass "(81d) an unreadable contents read did NOT license a substitution"
+grep -q 'contents read UNREADABLE' "$TMP/out" \
+  && pass "(81d) …and the refusal NAMES the unreadable read, so it cannot be mistaken for a measured absence" \
+  || fail "(81d) the run did not report the unreadable read as such (the branch is unreachable or unreported)"
+# ── 81d2. A DERIVED FAMILY THAT IS NOT A SHARD SET MUST **REFUSE** ─────────
+# ⛔ THE MUTANT FOR BLOCKING FINDING 1. This repo's own shape: a lane executing
+# TWO shard matrices (`bash-suites (1..3)` and `script-validate (1..3)`). The
+# prefix filter can express only ONE family, so deriving either one silently
+# REMOVES the other from the comparison — a green tree then certifies a gate that
+# no longer contains the shard set. The derivation must return NOTHING and say
+# why; the post-condition (`lane_family_covers_matrix`) must independently reject
+# a family that leaves an executed matrix outside itself.
+DM_DERIVE_PROBE="$TMP/dm-derive-probe.sh"
+cat > "$DM_DERIVE_PROBE" <<'DMEOF2'
+set -uo pipefail
+. "$DM_DEFS"
+TMP="${DM_TMP:?}"
+family="$(lane_derive_prefix "$DM_NAMES")"
+printf 'FAMILY=%s\n' "$family"
+printf 'REFUSAL=%s\n' "$(cat "$TMP/lane-derive.refusal" 2>/dev/null || true)"
+uncovered="$(lane_family_covers_matrix "$DM_NAMES" "${DM_FAMILY:-bash-suites}" 2>/dev/null)" && cov_rc=0 || cov_rc=$?
+printf 'COVER_RC=%s\n' "$cov_rc"
+printf 'COVER=%s\n' "$uncovered"
+DMEOF2
+dm_two_matrix="$TMP/dm-two-matrix.txt"
+printf '%s\n' 'bash-suites (1)' 'bash-suites (2)' 'bash-suites (3)' \
+              'script-validate (1)' 'script-validate (2)' 'script-validate (3)' \
+              'lint' 'docs-lint' > "$dm_two_matrix"
+mkdir -p "$TMP/dm-derive"
+dm_derive_out="$(env DM_TMP="$TMP/dm-derive" DM_DEFS="$DM_DEFS" DM_NAMES="$dm_two_matrix" \
+                 DM_FAMILY='bash-suites' bash "$DM_DERIVE_PROBE" 2>/dev/null)"
+# A NON-EMPTY family is the failure; the `FAMILY=` LINE is always printed, so the
+# assertion must read its VALUE (an empty value IS the refusal).
+printf '%s\n' "$dm_derive_out" | grep -q '^FAMILY=.' \
+  && fail "(81d2) a family that is NOT a shard set was RETURNED — the derivation narrowed the gate (blocking finding 1): $(printf '%s' "$dm_derive_out" | tr '\n' ' ')" \
+  || pass "(81d2) TWO shard matrices in one lane → NO family is derived (nothing is returned)"
+printf '%s\n' "$dm_derive_out" | grep -q 'REFUSAL=.*SEPARATE matrix families' \
+  && pass "(81d2) …and the refusal STATES the measurement (separate matrix families), not \"nothing found\"" \
+  || fail "(81d2) the refusal does not say why the family was not derived"
+printf '%s\n' "$dm_derive_out" | grep -qx 'COVER_RC=1' \
+  && pass "(81d2) the post-condition REJECTS a family that leaves an executed shard matrix outside it" \
+  || fail "(81d2) lane_family_covers_matrix accepted 'bash-suites' while 'script-validate' was executed — the narrowing is unguarded"
+# The POSITIVE controls for the same two functions: ONE test-shaped matrix is
+# derived (the DMeer/tortoise shape), and a family that covers every matrix is
+# accepted.
+printf '%s\n' 'test (1)' 'test (2)' 'build' 'lint' 'Unit tests' > "$TMP/dm-one-matrix.txt"
+dm_one_out="$(env DM_TMP="$TMP/dm-derive" DM_DEFS="$DM_DEFS" DM_NAMES="$TMP/dm-one-matrix.txt" \
+              DM_FAMILY='test' bash "$DM_DERIVE_PROBE" 2>/dev/null)"
+printf '%s\n' "$dm_one_out" | grep -qx 'FAMILY=test' \
+  && pass "(81d2) …and ONE test-shaped matrix family IS derived (the DMeer shape does not regress)" \
+  || fail "(81d2) a single test-shaped matrix family was not derived: $(printf '%s' "$dm_one_out" | tr '\n' ' ')"
+printf '%s\n' "$dm_one_out" | grep -qx 'COVER_RC=0' \
+  && pass "(81d2) …and the post-condition ACCEPTS a family that selects every executed shard" \
+  || fail "(81d2) the post-condition rejects an honest family (a false refusal)"
 
 # ── 81e. AN EXPLICIT FAMILY IS NEVER SECOND-GUESSED ────────────────────────
 # The derivation runs only when the operator named nothing. Pinning the family to

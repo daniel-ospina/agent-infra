@@ -4625,76 +4625,145 @@ lane_prefix_candidates() {
 }
 
 # ── #4301: THE TWO DERIVATIONS ──────────────────────────────────────────────
-# lane_workflow_in_repo <workflow> <ref> → rc 0 when the ref's tree HAS that
-# workflow file; rc 1 when it does NOT, or when the read could not ANSWER (an
-# unread surface). The two are deliberately one answer here because the CALLER's
-# next step is identical for both — try the derivation, which is itself
-# fail-closed — and keeping them apart would only add a branch that cannot change
-# a verdict. What must NEVER be collapsed is "absent" and "present": only a
-# MISSING lane licenses a substitution.
+# lane_workflow_in_repo <workflow> <ref> → THREE answers, not two:
+#   0  PRESENT   — the ref's tree HAS that workflow file (measured)
+#   1  ABSENT    — a SUCCESSFUL read that shows the file is not there (measured)
+#   2  UNREADABLE — the read could not ANSWER (outage, rate limit, 5xx, auth)
+#
+# ⛔ ABSENT AND UNREADABLE ARE NOT THE SAME ANSWER, and collapsing them was a
+# fail-open (measured in review of this change): the caller used a single "not
+# present" answer to license a LANE SUBSTITUTION, so one transient API error
+# replaced the lane with whatever the surface happened to name — a guard removed
+# by an outage. Only a read that COMPLETED and showed absence may license
+# anything; an unreadable read must REFUSE the derivation (#4301 review,
+# blocking finding 3; AGENTS.md "unreadable ⇒ refuse, never substitute").
+#
+# Distinguishing them is a classification of the FAILURE, not of the body: `gh`
+# reports a 404 as `Not Found (HTTP 404)` on stderr, and every other non-zero
+# exit (5xx, 403 rate limit, network) is an answer we did not get. A 200 with an
+# empty body is still a completed read (an empty workflow file EXISTS), so it is
+# PRESENT — the existence check does not depend on the content.
 lane_workflow_in_repo() {
-  local wf="$1" ref="$2" slug
-  [ -n "$wf" ] && [ -n "$ref" ] || return 1
+  local wf="$1" ref="$2" slug rc=0 err="$TMP/lane-probe.err"
+  [ -n "$wf" ] && [ -n "$ref" ] || return 2
   if [ -n "${REPO:-}" ]; then slug="repos/$REPO"; else slug="repos/{owner}/{repo}"; fi
+  : > "$err"
   # The raw body is irrelevant — existence is the whole question — but `-X GET`
   # is LOAD-BEARING: `gh api` switches to POST as soon as a `-f` parameter is
   # added, and this endpoint is GET-only, so an implicit POST answers 404 for a
   # file that exists. That exact omission shipped once already (#1413).
   $GH api "$slug/contents/.github/workflows/$wf" -X GET -f "ref=$ref" \
-        -H 'Accept: application/vnd.github.raw' > "$TMP/lane-probe.body" 2>/dev/null || return 1
-  [ -s "$TMP/lane-probe.body" ] || return 1
-  return 0
+        -H 'Accept: application/vnd.github.raw' > "$TMP/lane-probe.body" 2>"$err" || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  # A 404 is the ONLY non-zero answer that is a MEASUREMENT. Anything else — a
+  # message we cannot classify, or no message at all — is UNREADABLE, because an
+  # unclassified failure is not evidence of absence.
+  if grep -qiE 'HTTP 404|Not Found' "$err" 2>/dev/null; then return 1; fi
+  return 2
 }
 
-# lane_from_head_surface <head> → the workflow FILE that actually published the
-# head's check-runs, on stdout; NOTHING when the surface cannot decide.
+# lane_from_head_surface <head> [<preferred-workflow>] → the workflow FILE that
+# actually published the head's check-runs.
+#   rc 0 + the file name on stdout — a MEASURED decision (strict majority of the
+#                                   executed JOB GROUPS; see below)
+#   rc 3, nothing on stdout         — <preferred-workflow> itself EXECUTED at this
+#                                   head, so there is nothing to substitute: the
+#                                   configured lane is CONFIRMED by what ran
+#   rc 1, nothing on stdout         — the surface cannot decide (unreadable, no
+#                                   check-runs yet, no resolvable run, or a tie)
 #
 # The surface names its own workflow: every Actions check-run carries
-# `details_url = …/actions/runs/<id>/job/<id>`, so the RUN id resolves through
-# `actions/runs/<id>` → `.path`. That is the mandate's direction — what RAN, not
-# a filename guess — and it is the same attribution `landability.py` does with
-# `details_url` (`checks-base: started-before-base-move`).
+# `details_url`/`html_url` = …/actions/runs/<id>/job/<id>, so the RUN id resolves
+# through `actions/runs/<id>` → `.path`. That is the mandate's direction — what
+# RAN, not a filename guess — and it is the same attribution `landability.py`
+# does with `details_url` (`checks-base: started-before-base-move`).
 #
-# DECIDED ONLY ON A STRICT MAJORITY. Two workflows tied for the most check-runs
-# is NOT a measurement of which one is the lane, and picking the alphabetically
+# ⛔ THE VOTE IS OVER JOB GROUPS, NOT OVER RUN IDS — the blocking defect of the
+# first version of this function (measured in review of this change). It counted
+# DISTINCT RUN IDS per workflow, so one workflow re-triggered a few times beat a
+# single matrix run carrying eight shard jobs, and the vote could elect a
+# non-test workflow as "the lane". `landability.py` already answers this exact
+# question, so its grouping is REUSED rather than re-invented (AGENTS.md: group
+# by `(app.slug, workflow, job name)`, newest attempt per group by `id`, decide
+# by polarity — `newest_per_app_and_name`): here each `(app.slug, workflow, job
+# name)` group is ONE vote, so a re-run of a job cannot vote twice and a
+# workflow's weight is measured in JOBS EXECUTED, never in runs triggered.
+#
+# DECIDED ONLY ON A STRICT MAJORITY. Two workflows tied for the most job groups is
+# NOT a measurement of which one is the lane, and picking the alphabetically
 # first would be a guess wearing a measurement's clothes — so a tie yields
 # nothing and the caller keeps its constant and refuses exactly as before.
 lane_from_head_surface() {
-  local head="$1" slug cr ids id path n="" second="" top=""
+  local head="$1" preferred="${2:-}" slug cr ids id path n="" second="" top=""
   [ -n "$head" ] || return 1
   if [ -n "${REPO:-}" ]; then slug="repos/$REPO"; else slug="repos/{owner}/{repo}"; fi
-  cr="$TMP/lane-surface.json"; : > "$cr"
+  cr="$TMP/lane-surface.proj"; : > "$cr"
   # `filter=all` is not optional: the default projection omits checks GitHub
   # considers stale, and this probe must see the surface the tree gate sees.
+  # ONE LINE PER CHECK-RUN, `<id><US><app><US><url><US><name>`. The unit separator
+  # is the delimiter because a JOB NAME may contain TABS (this repo's own suite
+  # carries a tab-shifted name vector), so a tab-delimited row would silently
+  # reassign fields; the name is LAST because nothing is read after it.
   $GH api "$slug/commits/$head/check-runs?per_page=100&filter=all" --paginate \
+      --jq '.check_runs[] | "\(.id)\u001f\(.app.slug // "")\u001f\(.details_url // .html_url // "")\u001f\(.name // "")"' \
       > "$cr" 2>/dev/null || return 1
   [ -s "$cr" ] || return 1
-  ids="$( { sed -n 's#.*"details_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*#\1#p' "$cr"
-            # `html_url` is the SAME `…/actions/runs/<id>/job/<id>` shape and every
-            # Actions check-run carries it too; GitHub has always served both, and a
-            # surface that carried only one of them must not read as undecidable.
-            sed -n 's#.*"html_url"[[:space:]]*:[[:space:]]*"\([^"]*\).*#\1#p' "$cr"; } \
-        | grep -o 'actions/runs/[0-9][0-9]*' | sed 's#actions/runs/##' \
+  # ── ONE RESOLUTION PER RUN ID, CACHED ─────────────────────────────────────
+  # Re-runs SHARE a run id and several jobs share one too, so resolving per
+  # CHECK-RUN would spend the whole budget re-asking the same handful of runs.
+  ids="$(awk -F'\037' '{ if (match($3, /actions\/runs\/[0-9]+/)) print substr($3, RSTART + 13, RLENGTH - 13) }' "$cr" \
         | sort -u | head -n "$LANE_DISCOVERY_MAX_RUNS")"
   [ -n "$ids" ] || return 1
   : > "$TMP/lane-surface.paths"
   printf '%s\n' "$ids" | while IFS= read -r id; do
     [ -n "$id" ] || continue
     path="$($GH api "$slug/actions/runs/$id" --jq '.path' 2>/dev/null || true)"
-    [ -n "$path" ] && printf '%s\n' "$path" >> "$TMP/lane-surface.paths"
+    [ -n "$path" ] && printf '%s\037%s\n' "$id" "$path" >> "$TMP/lane-surface.paths"
   done
-  grep '^\.github/workflows/' "$TMP/lane-surface.paths" 2>/dev/null \
-    | sort | uniq -c | sort -rn > "$TMP/lane-surface.count" || true
+  [ -s "$TMP/lane-surface.paths" ] || return 1
+  # ── GROUP FIRST, THEN COUNT GROUPS PER WORKFLOW (never runs, never raw checks) ──
+  # A group is `(app.slug, workflow, job name)` and its attempt is the NEWEST by
+  # check-run `id` — the `newest_per_app_and_name` semantics `landability.py`
+  # uses (EVERY re-run adds a check-run; counting attempts would let a flaky job
+  # buy its workflow votes). A group with no resolvable workflow is DROPPED, not
+  # counted for anybody: an unattributable check is not evidence about a lane.
+  awk -F'\037' '
+    NR == FNR { runpath[$1] = $2; next }
+    {
+      rid = "";
+      if (match($3, /actions\/runs\/[0-9]+/)) {
+        rid = substr($3, RSTART + 13, RLENGTH - 13);
+      }
+      wf = (rid != "" && (rid in runpath)) ? runpath[rid] : "";
+      if (wf == "") next;
+      key = $2 "\037" wf "\037" $4;
+      if (!(key in best) || $1 + 0 > best[key]) best[key] = $1 + 0;
+      app[key] = $2; wfile[key] = wf;
+    }
+    END { for (k in best) print wfile[k] }
+  ' "$TMP/lane-surface.paths" "$cr" \
+    | grep -F '.github/workflows/' | sort | uniq -c | sort -rn > "$TMP/lane-surface.count" || true
   top="$(sed -n '1s/^[[:space:]]*[0-9][0-9]*[[:space:]]\{1,\}\(.*\)$/\1/p' "$TMP/lane-surface.count" 2>/dev/null || true)"
   n="$(sed -n '1s/^[[:space:]]*\([0-9][0-9]*\)[[:space:]]\{1,\}.*$/\1/p' "$TMP/lane-surface.count" 2>/dev/null || true)"
   second="$(sed -n '2s/^[[:space:]]*\([0-9][0-9]*\)[[:space:]]\{1,\}.*$/\1/p' "$TMP/lane-surface.count" 2>/dev/null || true)"
   [ -n "$top" ] && [ -n "$n" ] || return 1
+  # ── A CONFIGURED LANE THAT *RAN* IS MEASURED, NOT GUESSED (finding 7) ──────
+  # The substitution exists for a lane that DID NOT RUN. When it did run, the
+  # surface is evidence FOR it, and replacing it with the busiest workflow would
+  # be the same filename-guess error pointing the other way — measured on the
+  # configured file itself, not on its presence in the tree.
+  if [ -n "$preferred" ]; then
+    if sed 's/^[[:space:]]*[0-9][0-9]*[[:space:]]*//' "$TMP/lane-surface.count" \
+         | grep -qxF -e "${top%/*}/$preferred" -e "$preferred"; then
+      return 3
+    fi
+  fi
   if [ -n "$second" ] && [ "$n" -le "$second" ]; then return 1; fi
   printf '%s\n' "${top##*/}"
 }
 
 # lane_derive_prefix <all-names-file> → the shard FAMILY the executed job names
-# imply, on stdout; NOTHING when more than one family is plausible.
+# imply, on stdout; NOTHING when no family is DERIVABLE without narrowing the gate.
 #
 # The family is the MATRIX BASE: a name's trailing ` (…)` axis list is stripped,
 # so `test (a)` and `test (b)` are one family — the same reduction the re-run
@@ -4702,28 +4771,112 @@ lane_from_head_surface() {
 # block). Workflow LIFECYCLE jobs are excluded, the same excludes the refusal's
 # own candidate list applies.
 #
-# ⛔ EXACTLY ONE SURVIVOR, OR NOTHING. Two test-shaped families is a question the
-# job list cannot answer, and narrowing to one of them would REMOVE the other
-# from the gate — the one direction this gate must never move on a guess. Such a
-# repo keeps the constant and the refusal, which already prints the candidate
-# values to copy.
+# ⛔ THE FAMILY MUST PARTITION A MATRIX, OR THERE IS NO FAMILY (the blocking
+# defect of the first version of this function, measured in review). That version
+# reduced to matrix bases and then picked the single TEST-SHAPED one, so on a lane
+# that executes TWO shard matrices — this repo's own `bash-suites (1..8)` AND
+# `script-validate (1..8)` — it returned `bash-suites`, silently EXCLUDING
+# `script-validate` from the comparison. The prefix filter is a PREFIX match, so
+# the narrower family does not fail: it certifies a SMALLER gate. A shard set that
+# is not in the family is not compared, and an empty comparison is the one
+# direction this gate must never move on a guess (see the decision recorded above
+# `lane_prefix_candidates`: "a family derived from the WRONG names would quietly
+# take a real shard out of the comparison — a fail-open in the gate this file
+# exists to be").
+#
+# So the licence to derive is a MEASUREMENT, not a keyword: a base is
+# MATRIX-PARTITIONED when ≥2 distinct executed names reduce to it (real shards
+# spread over the axis). The rules, in order:
+#   1. ≥2 matrix families executed → REFUSE. One prefix cannot express two
+#      families, and choosing one drops the other from the gate. The refusal file
+#      states why — in `$TMP/lane-derive.refusal`, NOT in a global: this function is
+#      always invoked inside a COMMAND SUBSTITUTION (a subshell), so a variable it
+#      sets would never reach the caller, and the refusal would be silent.
+#   2. exactly 1 matrix family, TEST-SHAPED → derive it. (The test-shape check is a
+#      refusal-only narrowing: `lint (1..4)` must not become the "test shard"
+#      family the comparison is made of.)
+#   3. NO matrix family (a lane whose gate is ONE job — DMeer's `Unit tests`) →
+#      the unique TEST-SHAPED base, so `build`/`lint` siblings cannot turn one
+#      unambiguous family into "two candidates".
+#   4. anything else → REFUSE, and the existing refusal prints the candidates.
 lane_derive_prefix() {
-  local f="$1" lifecycle="$TMP/lane-derive-lifecycle.txt" bases="" narrowed="" kept=""
+  local f="$1" lifecycle="$TMP/lane-derive-lifecycle.txt" names="" partitioned="" n_matrix="0" narrowed="" kept=""
+  local refusal_file="$TMP/lane-derive.refusal"
+  : > "$refusal_file" 2>/dev/null || true
   [ -f "$f" ] || return 0
   printf '%s\n' "$LANE_LIFECYCLE_JOBS" > "$lifecycle"
-  bases="$(grep '[^[:space:]]' "$f" 2>/dev/null | sort -u \
+  names="$(grep '[^[:space:]]' "$f" 2>/dev/null \
         | grep -vxF -f "$lifecycle" 2>/dev/null \
-        | sed 's/[[:space:]]\{1,\}([^()]*)[[:space:]]*$//' | sort -u || true)"
-  [ -n "$bases" ] || return 0
-  # A TEST-SHAPED narrowing, so a lane's `build`/`lint` siblings do not turn one
-  # unambiguous test family into "two candidates". It is a NARROWING, never a
-  # widening: every survivor is a name the lane actually executed.
-  narrowed="$(printf '%s\n' "$bases" | grep '[^[:space:]]' \
+        | sed 's/[[:space:]]*$//' | sort -u || true)"
+  [ -n "$names" ] || return 0
+  # MATRIX MEMBERSHIP, measured from the FULL names (never from the reduced bases:
+  # the reduction is what loses the information this test needs).
+  partitioned="$(printf '%s\n' "$names" | awk '
+    { full = $0; base = $0; sub(/[[:space:]]\([^()]*\)[[:space:]]*$/, "", base)
+      if (!((base SUBSEP full) in seen)) { seen[base SUBSEP full] = 1; c[base]++ } }
+    END { for (b in c) if (c[b] > 1) print b }' | sort || true)"
+  n_matrix="$(printf '%s' "$partitioned" | grep -c '[^[:space:]]' 2>/dev/null || true)"; n_matrix="${n_matrix:-0}"
+  if [ "$n_matrix" -gt 1 ]; then
+    printf '%s' "the lane executed ${n_matrix} SEPARATE matrix families ($(printf '%s' "$partitioned" | tr '\n' ' ' | sed 's/ $//')), and a single job-name prefix cannot express more than one — deriving one of them would NARROW the comparison by dropping the other(s) from the gate, so the family is NOT derived" > "$refusal_file"
+    return 0
+  fi
+  if [ "$n_matrix" -eq 1 ]; then
+    narrowed="$(printf '%s\n' "$partitioned" | grep -iE 'test|spec|unit|integration|e2e|suite|pytest|jest|vitest|playwright' || true)"
+    kept="$(printf '%s' "$narrowed" | grep -c '[^[:space:]]' 2>/dev/null || true)"; kept="${kept:-0}"
+    if [ "$kept" -ne 1 ]; then
+      printf '%s' "the lane executed exactly one matrix family ('$(printf '%s' "$partitioned" | head -n1)') but it is NOT test-shaped, so making it the shard family would compare NON-TEST jobs and call that coverage — the family is NOT derived" > "$refusal_file"
+      return 0
+    fi
+    printf '%s\n' "$narrowed" | grep '[^[:space:]]'
+    return 0
+  fi
+  # No matrix at all: a single-job gate. The test-shaped narrowing is the only
+  # candidate, and it must still leave EXACTLY ONE survivor.
+  narrowed="$(printf '%s\n' "$names" \
+        | sed 's/[[:space:]]\{1,\}([^()]*)[[:space:]]*$//' | sort -u \
+        | grep '[^[:space:]]' \
         | grep -iE 'test|spec|unit|integration|e2e|suite|pytest|jest|vitest|playwright' || true)"
   [ -n "$narrowed" ] || return 0
-  kept="$(printf '%s\n' "$narrowed" | grep -c '[^[:space:]]' || true)"
-  [ "${kept:-0}" -eq 1 ] || return 0
+  kept="$(printf '%s' "$narrowed" | grep -c '[^[:space:]]' 2>/dev/null || true)"; kept="${kept:-0}"
+  [ "$kept" -eq 1 ] || return 0
   printf '%s\n' "$narrowed" | grep '[^[:space:]]'
+}
+
+# lane_family_covers_matrix <all-names-file> <family> → rc 0 when the prefix
+# family selects EVERY matrix family the lane executed; rc 1 (and the uncovered
+# bases on stdout) when it does not.
+#
+# ⛔ THIS IS THE GATE'S OWN POST-CONDITION, not the derivation's opinion. A prefix
+# family is a NARROWING by construction: whatever a future edit of the heuristics
+# above decides, a family that leaves an executed shard MATRIX outside itself has
+# silently shrunk the comparison, and that is disqualifying regardless of how the
+# value was obtained. Stated here, once, so the invariant is enforced where the
+# decision is made rather than trusted to the function that produced the value.
+lane_family_covers_matrix() {
+  local f="$1" family="$2" lifecycle="$TMP/lane-cover-lifecycle.txt" names="" uncovered=""
+  [ -n "$family" ] || return 1
+  [ -f "$f" ] || return 0
+  printf '%s\n' "$LANE_LIFECYCLE_JOBS" > "$lifecycle"
+  names="$(grep '[^[:space:]]' "$f" 2>/dev/null \
+        | grep -vxF -f "$lifecycle" 2>/dev/null | sed 's/[[:space:]]*$//' | sort -u || true)"
+  [ -n "$names" ] || return 0
+  # One base per line for every base with ≥2 executed members, then drop the
+  # ones the family prefix already selects. Unlike the derivation this reads the
+  # family as a PREFIX, which is exactly how lane_shards applies it.
+  uncovered="$(printf '%s\n' "$names" | awk '
+    { full = $0; base = $0; sub(/[[:space:]]\([^()]*\)[[:space:]]*$/, "", base)
+      if (!((base SUBSEP full) in seen)) { seen[base SUBSEP full] = 1; c[base]++ } }
+    END { for (b in c) if (c[b] > 1) print b }' \
+    | sort -u | while IFS= read -r base; do
+        [ -n "$base" ] || continue
+        case "$base" in
+          "$family"*) ;;
+          *) printf '%s\n' "$base" ;;
+        esac
+      done || true)"
+  [ -z "$uncovered" ] && return 0
+  printf '%s\n' "$uncovered"
+  return 1
 }
 
 # lane_parity_check <head> <main-run-limit> — decide whether the two sides are
@@ -4899,8 +5052,27 @@ lane_parity_check() {
   # falls through to the refusal below instead of recursing.
   if [ "$(lane_count "$TMP/lane-main.txt")" -eq 0 ] && [ "$main_jobs" -gt 0 ] \
      && [ "$LANE_JOB_PREFIX_EXPLICIT" -eq 0 ] && [ "$LANE_PARITY_DERIVED_ONCE" -eq 0 ]; then
-    local derived_prefix="" prior_prefix="$LANE_JOB_PREFIX"
+    local derived_prefix="" prior_prefix="$LANE_JOB_PREFIX" derived_refusal=""
     derived_prefix="$(lane_derive_prefix "$TMP/lane-main-alljobs.txt")"
+    derived_refusal="$(cat "$TMP/lane-derive.refusal" 2>/dev/null || true)"
+    if [ -z "$derived_prefix" ] && [ -n "$derived_refusal" ]; then
+      # ⛔ A NON-DERIVED FAMILY IS SAID OUT LOUD, with the MEASUREMENT that stopped
+      # it — the refusal below prints the candidates, but "the derivation found
+      # nothing" and "the derivation found TWO shard matrices and refused to pick
+      # one" have different remedies and must not share a sentence (#4301 review).
+      info "admin-merge: … SHARD FAMILY NOT DERIVED — ${derived_refusal}. KEEPING '${prior_prefix}' (fail closed: a narrower family would certify a SMALLER gate). ADMIN_MERGE_LANE_JOB_PREFIX still names the family outright."
+    fi
+    if [ -n "$derived_prefix" ] && [ "$derived_prefix" != "$prior_prefix" ]; then
+      # ⛔ THE POST-CONDITION, BEFORE THE VALUE IS USED (blocking finding 1). The
+      # derived family is a PREFIX, so it can silently leave an executed shard
+      # matrix OUTSIDE the comparison — the exact fail-open the file's own
+      # decision comment forbids. Measured against the names the lane actually
+      # executed, and a family that misses any matrix REFUSES instead of returning.
+      if ! uncovered_bases="$(lane_family_covers_matrix "$TMP/lane-main-alljobs.txt" "$derived_prefix")"; then
+        info "admin-merge: … SHARD FAMILY NOT DERIVED — the candidate family '${derived_prefix}*' does NOT cover every shard matrix main's lane executed (uncovered: $(printf '%s' "$uncovered_bases" | tr '\n' ' ' | sed 's/ $//')), so taking it would NARROW the comparison. KEEPING '${prior_prefix}' (fail closed). ADMIN_MERGE_LANE_JOB_PREFIX names the family outright."
+        derived_prefix=""
+      fi
+    fi
     if [ -n "$derived_prefix" ] && [ "$derived_prefix" != "$prior_prefix" ]; then
       LANE_JOB_PREFIX="$derived_prefix"
       LANE_JOB_PREFIX_SOURCE="derived from the job names main's lane executed"
@@ -10401,35 +10573,68 @@ main() {
   # guarded one. The guarantee lives in `require_head`, once, and covers every caller.
   info "admin-merge: PR #$PR head $head"
 
-  # ── 0-pre. THE LANE IS A REPO FACT — DERIVED WHEN IT IS NOT THIS REPO'S ────
+  # ── 0-pre. THE LANE IS A REPO FACT — DERIVED FROM WHAT *RAN* ──────────────
   # The measured defect this removes (#4301): the rail DEFAULTED the lane to
   # `python-ci.yml`, so on a repo whose CI lives in `ci.yml` every call site got
   # `HTTP 404: workflow python-ci.yml not found` and the parser exited 1 — a BLOCK
   # on a fully green tree, three cycles deep, each spending a full main-baseline
   # sample. The lane is derivable: the head's own check-run surface names the
-  # workflow that RAN. So when the configured lane is not in this repo's tree, the
-  # lane is DISCOVERED and PRINTED rather than defaulted.
+  # workflow that RAN.
+  #
+  # ⛔ DISCOVERY IS GATED ON WHAT RAN, NOT ON WHAT EXISTS (finding 7 of this
+  # change's review). The first version asked `lane_workflow_in_repo` FIRST and
+  # only looked at the surface when the configured FILE was absent — so a repo
+  # that HAS `python-ci.yml` but whose CI actually lives elsewhere kept a
+  # filename guess, and this repo's own `python-ci.yml` is `on: workflow_call:`
+  # only (it publishes ZERO check-runs), so "the file is present" is not evidence
+  # that the lane runs. The surface is therefore consulted FIRST; the file
+  # presence probe is demoted to a DECLARED LAST-RESORT FALLBACK for the case
+  # where nothing ran yet (a queued head), where it can only CONFIRM the constant,
+  # never substitute for it.
   #
   # ⛔ THIS REMOVES A WRONG REFUSAL, NEVER A GUARD. An explicit `--workflow` /
   # `$CI_FAILURE_SET_WORKFLOW` is untouchable; `--any-workflow` is untouched; a
   # surface that cannot be read, or that ties between two workflows, keeps the
   # constant and therefore refuses exactly as it did before.
+  #
+  # ⛔ AN UNREADABLE READ NEVER LICENSES A SUBSTITUTION (blocking finding 3).
+  # Only a MEASURED decision — the surface saying the configured lane did not run
+  # and naming the one that did — can replace it. When the surface cannot decide
+  # AND the contents read could not answer (outage, rate limit, 5xx), the
+  # derivation is REFUSED: an outage is not evidence of absence, and a guard that
+  # disappears on a transient API error is not a guard.
   if [ "$ANY_WORKFLOW" -ne 1 ] && [ -n "$WORKFLOW" ] && [ "$WORKFLOW_EXPLICIT" -eq 0 ] \
      && [ -z "${BASELINE_WORKFLOW:-}" ]; then
-    if ! lane_workflow_in_repo "$WORKFLOW" "$head"; then
-      local discovered_lane=""
-      discovered_lane="$(lane_from_head_surface "$head")"
-      if [ -n "$discovered_lane" ] && [ "$discovered_lane" != "$WORKFLOW" ]; then
-        info "admin-merge: … LANE DERIVED — '${WORKFLOW}' is not a workflow file in this repo at head ${head}, so the lane was DERIVED from the head's check-run surface (run ids in details_url → actions/runs/<id> → .path): '${discovered_lane}'. This is an INFERENCE from what actually RAN, not a filename guess, and not a loosening: the lane filter stays ON, and §4.5 still grades the head's evaluated tree across EVERY workflow. Pass --workflow to name a lane outright."
-        WORKFLOW="$discovered_lane"
-        LANE_SOURCE="derived from the head's check-run surface"
-        wf_args=(--workflow "$WORKFLOW"); lane="$WORKFLOW"
-      else
-        info "admin-merge: … LANE NOT DERIVED — '${WORKFLOW}' is not a workflow file in this repo at head ${head}, and the head's check-run surface could not DECIDE which workflow is this repo's lane (an unreadable surface, no check-runs yet, or two workflows tied for the most checks). KEEPING '${WORKFLOW}' (fail closed: a lane that cannot be derived is not a lane that can be assumed). If this repo's lane is named differently, pass --workflow <file> or --any-workflow."
-      fi
-    fi
+    local discovered_lane="" lane_surface_rc=0 lane_probe_rc=0
+    discovered_lane="$(lane_from_head_surface "$head" "$WORKFLOW")" || lane_surface_rc=$?
+    case "$lane_surface_rc" in
+      0)
+        if [ -n "$discovered_lane" ] && [ "$discovered_lane" != "$WORKFLOW" ]; then
+          info "admin-merge: … LANE DERIVED — '${WORKFLOW}' did NOT execute at head ${head}, so the lane was DERIVED from the head's check-run surface (run ids in details_url → actions/runs/<id> → .path; grouped by (app, workflow, job name), newest attempt per group, strict majority of JOB GROUPS). The executed lane is '${discovered_lane}'. This is an INFERENCE from what actually RAN, not a filename guess, and not a loosening: the lane filter stays ON, and §4.5 still grades the head's evaluated tree across EVERY workflow. Pass --workflow to name a lane outright."
+          WORKFLOW="$discovered_lane"
+          LANE_SOURCE="derived from the head's check-run surface"
+          wf_args=(--workflow "$WORKFLOW"); lane="$WORKFLOW"
+        fi ;;
+      3)
+        # The configured lane EXECUTED at this head. That is the measurement the
+        # substituted lane would otherwise rest on — nothing to derive.
+        info "admin-merge: … LANE CONFIRMED BY THE SURFACE — '${WORKFLOW}' published check-runs for head ${head}, so it is the lane by MEASUREMENT; no derivation runs and the filter is unchanged."
+        LANE_SOURCE="confirmed by the head's check-run surface" ;;
+      *)
+        # The surface could not decide: no check-runs yet (a queued head), an
+        # unreadable/unresolvable surface, or a tie. Fall back to the FILE
+        # presence probe — declared — which can only confirm or refuse.
+        lane_workflow_in_repo "$WORKFLOW" "$head" || lane_probe_rc=$?
+        case "$lane_probe_rc" in
+          0)
+            info "admin-merge: … LANE NOT DERIVED — [fallback: file presence only] the head's check-run surface could not DECIDE which workflow is this repo's lane (no check-runs yet, an unresolvable run, an unreadable surface, or a tie in the JOB-GROUP vote), and '${WORKFLOW}' IS a workflow file in this repo at head ${head}. KEEPING it — presence CONFIRMS the configured lane here, it never substitutes for one. If this repo's lane is named differently, pass --workflow <file> or --any-workflow." ;;
+          1)
+            info "admin-merge: … LANE NOT DERIVED — '${WORKFLOW}' is not a workflow file in this repo at head ${head} (a COMPLETED read showing absence), and the head's check-run surface could not name the lane that ran. KEEPING '${WORKFLOW}' (fail closed: a lane that cannot be derived is not a lane that can be assumed). If this repo's lane is named differently, pass --workflow <file> or --any-workflow." ;;
+          *)
+            info "admin-merge: … LANE NOT DERIVED — [contents read UNREADABLE] the head's check-run surface could not name this repo's lane, AND the probe for '${WORKFLOW}' could not ANSWER (an outage, a rate limit or a 5xx — NOT a measured absence). An unreadable read never licenses a substitution, so the DERIVATION IS REFUSED and the configured lane '${WORKFLOW}' is kept. Re-run when the API answers; if the lane is named differently, pass --workflow <file>." ;;
+        esac ;;
+    esac
   fi
-
   # ── 0. A DRAFT CANNOT BE MERGED — refuse EARLY, by name ──────────────────
   # gh refuses a draft with "Pull Request is still a draft", and commit-workflow
   # opens drafts deliberately, so this is a systematic collision, not an edge
