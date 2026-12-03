@@ -197,7 +197,7 @@ assert_rc 2 "$rc" "the --repo=VALUE spelling is refused too"
 # a failed launch propagates rail-run's code and records no run
 : > "$FIXTURE_ARGV"
 out="$(env FIXTURE_START_RC=3 bash "$RB" start 8 2>&1)"; rc=$?
-assert_rc 3 "$rc" "a refused launch propagates rail-run's exit code (3 = a live run holds the PR)"
+assert_rc 3 "$rc" "a refused launch propagates rail-run's exit code (3: a start was refused — see rail-run's own line for the cause)"
 out="$(env FIXTURE_START_RC=5 bash "$RB" start 8 2>&1)"; rc=$?
 assert_rc 5 "$rc" "rail-run's 'launch did not start' (5) is propagated, not remapped"
 

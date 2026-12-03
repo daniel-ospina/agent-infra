@@ -67,10 +67,15 @@
 #                  any repo (default: $TMPDIR/pi-landing-lane)
 #   RAIL_RUN_SH    the rail-run.sh to delegate to (default: the one beside this script's repo)
 #
-# Exit: 0 = landed · 2 = usage or environment error · 3 = a live run already holds <pr> · 5 = the
-#       launch did not start (rail-run could not record a pid) · 78 = rail-run's identity library is
-#       missing (it refuses to guess liveness) · otherwise rail-run's own state code (10 running ·
-#       20 refused · 21 killed · 22 gone-without-verdict · 23 exited-zero · 24 no-run · 25 unknown).
+# Exit: 0 = landed · 2 = usage or environment error · 3 = a start was refused — READ rail-run's own
+#       line: it names the cause and prints the exact `rm -rf` only where removing a claim by hand IS
+#       the remedy (the causes are NOT enumerated here, by design: rail-run adds a refusal whenever a
+#       review finds a real one, and every list written so far was too narrow somewhere else) · 5 = the launch did not
+#       start — rail-run's line names the step (no pid recorded, or `latest` could not be published),
+#       and when it leaves state behind it names the exact removal to perform · 78 = rail-run's identity
+#       library is missing (it refuses to guess liveness) · otherwise rail-run's own state code (10
+#       running · 20 refused · 21 killed · 22 gone-without-verdict · 23 exited-zero · 24 no-run · 25
+#       unknown).
 #       `start`/`wait` exit with rail-run's own code, with two stated divergences:
 #         (i) a RETRACTION — a row exists but the code and its state disagree — exits 25 (rail-run's own
 #             abstention), never the retracted 0/20;
@@ -223,10 +228,16 @@ report() {
   # ⛔ ABSENCE IS NOT A VERDICT (AGENTS.md) — and it is not a disagreement either. Checked BEFORE the
   # transcription, because a missing row means there is no `merged=`/`pr_state=` to read at all.
   if [ -z "$state" ]; then
+    # ⛔ THESE ARE SUMMARIES, AND THE CAUSE LIST IS DELIBERATELY NOT REPEATED HERE — the full detail is in
+    # `rail-run`'s own line, printed just above, and any enumeration this file writes is a SECOND copy that
+    # goes stale the moment rail-run gains a refusal (it gained two in review round 3 alone: a claim it
+    # could not record, and a steal that caught a claim another start had just created). A summary that
+    # names causes it does not own is how a lane gets sent to the wrong remedy. Exit 5 keeps its two
+    # because its two arms are in THIS script's reader.
     case "$rc" in
       2)  why="rail-run reported a usage/configuration error" ;;
-      3)  why="a live run already holds this PR" ;;
-      5)  why="the launch did not start (rail-run could not record a pid)" ;;
+      3)  why="a start was refused — rail-run's line above names the cause and, where removing a claim by hand is the remedy, prints the exact rm -rf" ;;
+      5)  why="the launch did not start: no pid was recorded, or the run's latest pointer could not be published — its line above says which" ;;
       78) why="rail-run refused to guess liveness: scripts/lib/pid-identity.sh is missing" ;;
       *)  why="rail-run produced no state row, so there is nothing to transcribe" ;;
     esac

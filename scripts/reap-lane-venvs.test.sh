@@ -568,17 +568,40 @@ exec "$(command -v tmux)" -L "$SOCK" -f /dev/null "\$@"
 EOF
   chmod +x "$T/bin/tmux-real"
   "$T/bin/tmux-real" new-session -d -c "$W_TM" "sleep 300" >/dev/null 2>&1
-  # ⛔ POLL, never a fixed sleep. A `new-session` returns before the server has published its pane
-  # table, so a loaded host (the cell runs a controller beside this suite) makes the pane invisible
-  # to the reaper's probe: it then falls through to `live-cwd` (the pane's `sleep` IS a real holder),
-  # keeps the env for a DIFFERENT reason, and the assertion below fails on a healthy system.
-  # Measured on cell-3 while rebasing this suite (2 of 90 red, green on every re-run). The poll is
-  # bounded so a genuinely absent pane still fails the assertion rather than hanging the suite.
-  wait_for_pane() { # wait_for_pane <present|absent> <socket>
+  # ⛔ POLL THE PREDICATE THE REAPER DECIDES ON — never a proxy for it. `list-panes -a` exiting 0
+  # says only that A PANE EXISTS; the reaper classifies `live-tmux-pane` on `#{pane_current_path}`
+  # resolving INSIDE the worktree (`reap-lane-venvs.sh`: `tmux_witness_for` → canonicalize + `inside`).
+  # A `new-session` returns before that path is published, so polling the EXIT STATUS let this arm
+  # proceed while the pane's path was still the server's cwd: the reaper then fell through to
+  # `live-cwd` (the pane's `sleep` IS a real holder), KEPT the env, and the row failed on a HEALTHY
+  # box. Measured on CI (bash-suites (8)) as
+  #   ❌ the real pane is the deciding witness (missing: KEEP live-tmux-pane)
+  # followed immediately by `✅ the env survives` — the witness LABEL was wrong, not the behaviour,
+  # and this suite passes 3/3 on an idle box. So the poll grades the same datum the reaper grades.
+  # It is bounded, so a genuinely absent (or wrong-path) pane still fails the assertion rather than
+  # hanging the suite.
+  canon_wt="$(cd "$W_TM" && pwd -P)"
+  pane_is_in_wt() {
+    local pid path cpane out
+    # ⛔ THE REAPER'S OWN EMPTY-CANON GUARD. `canonicalize` refuses an unresolvable path and so does
+    # `inside` (`[ -n "$canon" ] && [ -n "$p" ] || return 1`), and this poll must not be laxer than the
+    # comparison it mirrors: with an EMPTY `canon_wt` the second `case` alternative degenerates to the
+    # glob `/*`, which matches ANY absolute path — so the poll would answer "the pane is in the
+    # worktree" for a pane somewhere else, which is the one thing it exists to rule out.
+    [ -n "$canon_wt" ] || return 1
+    out="$("$T/bin/tmux-real" list-panes -a -F "#{pane_pid}"$'\t'"#{pane_current_path}" 2>/dev/null)" || return 1
+    while IFS=$'\t' read -r pid path; do
+      [ -n "$pid" ] && [ -n "$path" ] || continue
+      cpane="$(cd "$path" 2>/dev/null && pwd -P)" || cpane="$path"
+      case "$cpane" in "$canon_wt"|"$canon_wt"/*) return 0 ;; esac
+    done <<<"$out"
+    return 1
+  }
+  wait_for_pane() { # wait_for_pane <present|absent>
     local want="$1" i
     for i in $(seq 1 100); do
       if [ "$want" = present ]; then
-        "$T/bin/tmux-real" list-panes -a >/dev/null 2>&1 && return 0
+        pane_is_in_wt && return 0
       else
         "$T/bin/tmux-real" list-panes -a >/dev/null 2>&1 || return 0
       fi
@@ -586,7 +609,7 @@ EOF
     done
     return 1
   }
-  wait_for_pane present || bad "the private tmux server never published a pane"
+  wait_for_pane present || bad "no pane ever reported $W_TM as its current path (the reaper's own predicate); panes=[$("$T/bin/tmux-real" list-panes -a -F '#{pane_current_path}' 2>/dev/null | tr '\n' ' ')]"
   out="$(PS_BIN=/bin/ps LSOF_BIN="$LSOF_REAL" TMUX_BIN="$T/bin/tmux-real" REAP_VENV_LOG="$T/reap-real.log" bash "$REAPER" --worktree "$W_TM" --apply 2>&1)"
   assert_contains "$out" "KEEP live-tmux-pane" "the real pane is the deciding witness"
   exists "$W_TM/.venv" "the env survives while the lane's pane lives"
