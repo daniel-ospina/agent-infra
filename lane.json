@@ -1,0 +1,38 @@
+{
+  "_ref": "refs/lanes/cmux.kfixer-42-1796280129-p4193722-c22b9f24",
+  "_sha": "83b4cdaadb8647ab5be3b80121a8eaacec91a3d7",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.v8LrhbnrkP/fix.log"
+    },
+    {
+      "kind": "sha",
+      "value": "4f74a0158a5d0468285f77b7b386dfd62fcd3281"
+    },
+    {
+      "kind": "worktree",
+      "value": "/opt/gh-runner-ai-cell1-2/_work/agent-infra/agent-infra"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 74,
+  "ended_at": 1796280203,
+  "exit_code": 0,
+  "heartbeat_at": 1796280203,
+  "host": "cmux",
+  "issue": 42,
+  "kind": "fixer",
+  "lane_id": "cmux.kfixer-42-1796280129-p4193722-c22b9f24",
+  "lease_until": 1796280808,
+  "pid": 4193722,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796280129,
+  "state": "DONE",
+  "tag": "42",
+  "worktree": "/opt/gh-runner-ai-cell1-2/_work/agent-infra/agent-infra"
+}
