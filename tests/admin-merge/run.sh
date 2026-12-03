@@ -8413,8 +8413,13 @@ new_scen vacuousnoprefix
 printf '%s\n' "$HEAD_VP" > "$SCEN/head"
 lane_pass "$HEAD_VP" 9851 > "$SCEN/runs-$HEAD_VP"
 lane_pass main9999 9852 > "$SCEN/runs-main"
-lane_jobset 9851 success 'unit-test' 'lint' 'probe (a, docker)'
-lane_jobset 9852 success 'unit-test' 'lint' 'probe (a, docker)'
+# ⛔ TWO TEST-SHAPED FAMILIES ON PURPOSE (#4301). A single differently-named
+# family is now DERIVED (and certified — see 22d), so a one-family fixture would
+# make every assertion below unreachable. Two is the case the derivation must
+# REFUSE to guess about: narrowing to either one would drop the other from the
+# gate, and that is the one direction this gate must never move on a guess.
+lane_jobset 9851 success 'unit-test' 'e2e-suite' 'lint' 'probe (a, docker)'
+lane_jobset 9852 success 'unit-test' 'e2e-suite' 'lint' 'probe (a, docker)'
 run_admin_here 42 --main-runs 1 >/dev/null 2>&1
 rc=$?
 [ "$rc" -ne 0 ] && pass "no job matches the shard prefix on either side → BLOCK (exit $rc)" \
@@ -8437,7 +8442,7 @@ grep -q "NONE is named 'test\*'" "$SCEN/err" && pass "…and names the FAMILY th
 # comma-separated, precisely because a job NAME may contain a comma — and this
 # fixture is what makes a regression to a comma join RED instead of silently
 # rendering one name as two.
-grep -qF "window DID carry were: lint | probe (a, docker) | unit-test." "$SCEN/err" \
+grep -qF "window DID carry were: e2e-suite | lint | probe (a, docker) | unit-test." "$SCEN/err" \
   && pass "…and NAMES the executed job names it saw (the only way to tell the two remedies apart), pipe-separated so a comma-bearing name stays ONE element" \
   || fail "the refusal does not render the job names it saw as pipe-separated elements: $(grep -o 'DID carry.*' "$SCEN/err" | head -c 200)"
 grep -q "read IN FULL" "$SCEN/err" \
@@ -9382,22 +9387,26 @@ printf '%s\n' "$(lane_line completed success mainab 7102)" > "$SCEN/runs-main"
 lane_jobset 7102 success 'Unit tests' 'changes'
 run_admin_here 42 --main-runs 1 >/dev/null 2>&1
 rc=$?
-[ "$rc" -ne 0 ] && pass "a job named 'Unit tests' under the default family → BLOCK (exit $rc)" \
-  || fail "expected a non-zero exit, got 0 — a family that matched nothing certified"
-# THE HEADER MUST BE TRUE. Both job lists were readable, so the unreadable-list
-# wording (which the operator reads FIRST, before the WHY line) mis-describes the
-# condition as unmeasurable coverage when it was measured and misnamed.
+# ⛔ #4301 CHANGED THE EXPECTATION HERE, DELIBERATELY. This fixture IS the DMeer
+# shape (#1697): one test job named `Unit tests` beside a bookkeeping job, and a
+# tree green on both sides. The pre-#4301 rail refused it and printed a retry
+# value for the operator to export — a FALSE refusal that cost three cycles and
+# pushed lanes toward `AGENT_ADMIN_MERGE_OVERRIDE=1`. The family is now DERIVED
+# from the names the lane executed, so the same tree CERTIFIES with no env var,
+# and the retry value is still derived and printed (as the disclosure, not as a
+# remedy). Both halves are asserted: the new pass, and the value that used to
+# have to be exported still landing when it IS exported.
+[ "$rc" -eq 0 ] && pass "a job named 'Unit tests' under the default family → CERTIFIES (exit 0), no env var (#4301)" \
+  || { fail "expected exit 0 — the false NOT COMPARABLE refusal is back (exit $rc)"; sed 's/^/      /' "$SCEN/err" | head -8; }
+grep -q "SHARD FAMILY DERIVED" "$SCEN/out" \
+  && pass "…because the family was DERIVED from the names the window executed" \
+  || fail "the family was not derived from the executed names"
 grep -q "shard lists are not" "$SCEN/err" \
-  && fail "the refusal claims the shard lists are UNREADABLE, but they were read and named 'Unit tests'" \
-  || pass "…and does NOT claim an unreadable list when the lists were read"
-grep -q "NOT an unreadable list and NOT a red check" "$SCEN/err" \
-  && pass "…naming the condition that held: a NAMING mismatch, not a red PR" \
-  || fail "the refusal does not separate a naming mismatch from a red check"
-grep -qF "ADMIN_MERGE_LANE_JOB_PREFIX='Unit tests'" "$SCEN/err" \
-  && pass "…and DERIVES the retry value from the names the window executed" \
-  || fail "the refusal names the knob but no value that works with 'Unit tests': $(grep -o 'THE RETRY.*' "$SCEN/err" | head -c 200)"
-grep -q "CASE-SENSITIVE" "$SCEN/err" && pass "…stating that the match is case-sensitive (the trap the example set)" \
-  || fail "the refusal does not say the family match is case-sensitive"
+  && fail "the run claims the shard lists are UNREADABLE, but they were read and named 'Unit tests'" \
+  || pass "…and no unreadable-list claim was made about a list that WAS read"
+grep -q "lane parity: PR ⊇ main" "$SCEN/comment" 2>/dev/null \
+  && pass "…with the parity the certificate rests on stated" \
+  || fail "no parity line in the posted evidence for the derived family"
 # THE DISCRIMINATOR: the value the refusal printed must LAND. Same fixtures, that
 # one variable exported — parity holds, evidence is posted, the merge proceeds.
 SCEN="$SCEN" ADMIN_MERGE_GH="$FAKE" CI_FAILURE_SET_GH="$FAKE" \
@@ -9407,7 +9416,7 @@ SCEN="$SCEN" ADMIN_MERGE_GH="$FAKE" CI_FAILURE_SET_GH="$FAKE" \
   ADMIN_MERGE_LANE_JOB_PREFIX='Unit tests' \
   bash "$ADM" 42 --main-runs 1 >"$SCEN/out-prefixed" 2>"$SCEN/err-prefixed"
 rc=$?
-[ "$rc" -eq 0 ] && pass "…and exporting it CERTIFIES the same tree (exit 0) — the printed value lands" \
+[ "$rc" -eq 0 ] && pass "…and exporting the value STILL certifies it (exit 0) — an explicit answer is honoured" \
   || { fail "the derived value did not land (exit $rc)"; sed 's/^/      /' "$SCEN/err-prefixed" | head -8; }
 grep -q "lane parity: PR ⊇ main" "$SCEN/comment" 2>/dev/null \
   && pass "…with the parity the certificate rests on stated (family: Unit tests*)" \
@@ -17771,6 +17780,157 @@ else
     fail "(q) $JQ_BAD rail --jq program(s) do not compile — gh fails EVERY read that uses one"
   fi
 fi
+
+
+# ── 81. #4301: THE LANE AND THE SHARD FAMILY ARE REPO FACTS, DERIVED ──────
+# The measured shape (DMeer PR #1697): the repo's CI lives in `ci.yml`, its test
+# job is named `Unit tests`, and the tree is green. The rail DEFAULTS its lane to
+# `python-ci.yml` and its family to `test*` — both ONE repo's layout (tortoise's)
+# — so before this fix the same green tree refused twice: `HTTP 404: workflow
+# python-ci.yml not found` (parser exit 1), then `NOT COMPARABLE … NONE is named
+# 'test*'`. Three cycles per lane, ~1.5 GB of pagination each, and the false text
+# pushes a lane toward the audited AGENT_ADMIN_MERGE_OVERRIDE=1 BYPASS for a tree
+# that never needed it. Both facts are DERIVED here, with no env var set.
+echo "== 81. #4301: a repo with ci.yml + 'Unit tests' certifies with NO env var =="
+
+# dieer_repo — the DMeer-shaped fixture: `ci.yml` present, `python-ci.yml` ABSENT
+# (which is the ONLY licence for substituting a lane), one green PR run and one
+# green main run, both carrying the job name `Unit tests`.
+dm_lane_fixture() {
+  local head="$1" pr_run="$2" main_run="$3"
+  printf '%s\n' "$head" > "$SCEN/head"
+  mkdir -p "$SCEN/wf-contents/.github/workflows"
+  cat > "$SCEN/wf-contents/.github/workflows/ci.yml" <<'WFEOF'
+name: CI
+on: [push, pull_request]
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+WFEOF
+  lane_pass "$head" "$pr_run" > "$SCEN/runs-$head.by-workflow.ci.yml"
+  lane_jobset "$pr_run" success 'Unit tests'
+  lane_pass maindd01 "$main_run" > "$SCEN/runs-main.by-workflow.ci.yml"
+  lane_jobset "$main_run" success 'Unit tests'
+  # The head's CHECK-RUN SURFACE names the workflow: `html_url`/`details_url`
+  # carry the run id, and the run resolves to the FILE that actually ran.
+  write_pr_checks "$(check_run 4901 'Unit tests' completed success "$pr_run")"
+  printf 'pull_request\tCI\t.github/workflows/ci.yml\n' > "$SCEN/run-$pr_run"
+  main_green_surface
+}
+
+new_scen lanederive
+HEAD_DD="dddd000000000000000000000000000000000000"
+dm_lane_fixture "$HEAD_DD" 7701 7702
+run_admin 42 --main-runs 10 --dry-run >/dev/null 2>&1
+rc=$?
+[ "$rc" -eq 0 ] \
+  && pass "(81a) a green tree on a repo whose lane is ci.yml and whose shard is 'Unit tests' CERTIFIES (exit 0) with no env var set" \
+  || { fail "(81a) expected exit 0 — the false refusal is still there (exit $rc): $(head -3 "$TMP/err")"; sed 's/^/      /' "$TMP/err" | head -20; }
+grep -qF -- '--workflow ci.yml' "$SCEN/calls" \
+  && pass "(81a) the lane was DISCOVERED from the head's check-run surface and used as the filter" \
+  || fail "(81a) the run never filtered on the discovered lane 'ci.yml'"
+grep -qF -- '--workflow python-ci.yml' "$SCEN/calls" \
+  && fail "(81a) the rail still filtered on the TORTOISE default 'python-ci.yml' — a file this repo does not have" \
+  || pass "(81a) the global default never reached a gh call"
+grep -q 'LANE DERIVED' "$TMP/out" \
+  && pass "(81a) the inference is PRINTED, not silent (§ mandate: say what was inferred)" \
+  || fail "(81a) the derived lane is not disclosed on stdout"
+grep -q 'SHARD FAMILY DERIVED' "$TMP/out" \
+  && pass "(81b) the shard family was DERIVED from the job names the lane executed" \
+  || fail "(81b) the family was not derived — 'test*' selected nothing and the run should have refused"
+grep -q 'BLOCK — NOT COMPARABLE' "$TMP/err" "$TMP/out" \
+  && fail "(81b) the NOT COMPARABLE refusal is still reachable for a MEASURED family" \
+  || pass "(81b) the false NOT COMPARABLE refusal is gone"
+grep -q 'vacuous comparison' "$TMP/out" \
+  && pass "(81b) …and the run reached the VACUOUS-COMPARISON success path — the two guards now agree about the same tree" \
+  || fail "(81b) a certified run must report the comparison it performed"
+grep -q 'lane parity: PR ⊇ main' "$TMP/out" \
+  && pass "(81b) …with the positive parity line the evidence gate requires" \
+  || fail "(81b) the certificate lacks 'lane parity: PR ⊇ main'"
+
+# ── 81c. THE FAIL-CLOSED DIRECTION SURVIVES: an UNDECIDABLE surface refuses ──
+# A tie between two workflows is NOT a measurement of which one is the lane, so
+# the constant stays and the run refuses exactly as before. Asserted by DIRECT
+# DRIVE of the derivation (a stubbed gh, deterministic bodies) rather than through
+# a whole rail run: the question under test is "does a tie decide?", and the answer
+# must be NO regardless of what any downstream guard then does.
+DM_DEFS="$TMP/dm-defs.sh"
+sed '$d' "$ADM" > "$DM_DEFS"
+DM_PROBE="$TMP/dm-probe.sh"
+cat > "$DM_PROBE" <<'DMEOF'
+set -uo pipefail
+. "$DM_DEFS"
+TMP="${DM_TMP:?}"
+: > "$TMP/dm-gh.log"
+dm_fake_gh() {
+  case "$*" in
+    *"check-runs"*)
+      # One check-run per run id, from the fixture's own list.
+      while IFS= read -r rid; do
+        [ -n "$rid" ] || continue
+        printf '{"check_runs":[{"id":1,"details_url":"https://github.com/o/r/actions/runs/%s/job/1"}]}\n' "$rid"
+      done < "$DM_RUN_IDS" ;;
+    */actions/runs/*)
+      # ⛔ `${*##pat}` expands EACH positional parameter, not the joined argv —
+      # so the URL is taken from a plain variable (this cost a debug cycle).
+      dm_args="$*"; rid="${dm_args##*/actions/runs/}"; rid="${rid%% *}"
+      cat "$DM_FILES/run-$rid" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+REPO="o/r"; GH=dm_fake_gh
+lane_from_head_surface deadbeef
+DMEOF
+dm_derive() {  # dm_derive <label> <id:path>...  -> the function's stdout
+  local d="$TMP/dm-$1"; rm -rf "$d"; mkdir -p "$d"
+  shift
+  : > "$TMP/dm-run-ids"
+  local pair
+  for pair in "$@"; do
+    printf '%s\n' "${pair%%:*}" >> "$TMP/dm-run-ids"
+    printf '%s\n' "${pair##*:}" > "$TMP/run-${pair%%:*}"
+  done
+  env DM_TMP="$d" DM_FILES="$TMP" DM_RUN_IDS="$TMP/dm-run-ids" DM_DEFS="$DM_DEFS" \
+      bash "$DM_PROBE" 2>/dev/null
+}
+got="$(dm_derive tie '1:.github/workflows/ci.yml' '2:.github/workflows/other.yml')"
+[ -z "$got" ] \
+  && pass "(81c) a TIE between two workflows yields NO lane — the derivation refuses to guess (fail closed)" \
+  || fail "(81c) a tie was resolved by a guess ('$got')"
+got="$(dm_derive decided '1:.github/workflows/ci.yml' '2:.github/workflows/ci.yml' '3:.github/workflows/other.yml')"
+[ "$got" = "ci.yml" ] \
+  && pass "(81c) the POSITIVE CONTROL: a strict majority DOES decide, and yields the FILE name (§ not a full path — gh accepts either, but the name is what --workflow documents)" \
+  || fail "(81c) a strict majority did not decide (got '$got')"
+# `TMP` is re-derived per probe call, so the fixture files must outlive one.
+:
+# ── 81d. AN UNREADABLE CHECK-RUN SURFACE REFUSES (the mutant) ──────────────
+new_scen lanederive-unreadable
+HEAD_DU="dddd222200000000000000000000000000000000"
+dm_lane_fixture "$HEAD_DU" 7721 7722
+: > "$SCEN/pr-check-runs-unreadable"
+run_admin 42 --main-runs 10 --dry-run >/dev/null 2>&1
+rc=$?
+[ "$rc" -ne 0 ] \
+  && pass "(81d) an UNREADABLE check-run surface refuses (exit $rc) — the guard is intact" \
+  || fail "(81d) an unreadable surface certified the merge"
+
+# ── 81e. AN EXPLICIT FAMILY IS NEVER SECOND-GUESSED ────────────────────────
+# The derivation runs only when the operator named nothing. Pinning the family to
+# the constant that selects nothing must still refuse, or the fix would have
+# turned an operator's explicit answer into a suggestion.
+new_scen lanederive-explicit
+HEAD_DE="dddd333300000000000000000000000000000000"
+dm_lane_fixture "$HEAD_DE" 7731 7732
+ADMIN_MERGE_LANE_JOB_PREFIX='test' run_admin 42 --main-runs 10 --dry-run >/dev/null 2>&1
+rc=$?
+[ "$rc" -ne 0 ] \
+  && pass "(81e) an operator-pinned family that selects nothing still REFUSES (exit $rc)" \
+  || fail "(81e) an explicit ADMIN_MERGE_LANE_JOB_PREFIX was overridden by a derivation"
+grep -q 'NOT COMPARABLE' "$TMP/err" \
+  && pass "(81e) …with the naming-mismatch refusal, which names the knob and the observed names" \
+  || fail "(81e) the refusal lost its NOT COMPARABLE wording"
 
 if [ "$failures" -gt 0 ]; then
   echo "❌ $failures of $checks admin-merge test(s) failed"
