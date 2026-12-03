@@ -1722,7 +1722,11 @@ DRIFTED=""
 # lane_registry.py (#3382) is the registry the harness's own lane-surface tools import to answer "did
 # this lane finish?"; a $O deployed without it makes every such caller import-fail, so it joins the
 # same union as the names above — this one from the #3382 branch, not from main.
-for f in orch-pin-exec.sh orch-loop.sh wt-lifecycle.sh launchd-controller.sh harness-refresh.sh rail-refusal.sh live-ownership.sh pr-owner-liveness.sh repo-slug.sh repo-target.sh claims.sh repo-authority.sh spawn-gate.sh gate-policy.sh lane-bound.sh cell-lane-preflight.sh reviewer-preflight.sh brief-gate.sh mandate-preflight.sh uv-env.sh dispatch-merge.sh lane.sh chain-merge.sh merge-one.sh fix-one.sh refresh-candidates.sh adopt-fix.sh nonblocking-dispatch.sh stall-fix.sh merged-not-closed.sh check-single-source.sh worker-terminal.sh ci-queue.sh check-class.py nochk-resolve.py nochk-guard.sh merge-reminder.py box-status.sh gh-rest/gh gh-limit.py lane-merge.sh lane_registry.py merge-rate.sh key-gate.sh lane-env.sh lane-report-gate.sh controller-state.sh gh-auth.sh park-human.sh branch-claim.sh branch-claim-hook.sh; do
+for f in orch-pin-exec.sh orch-loop.sh wt-lifecycle.sh launchd-controller.sh harness-refresh.sh rail-refusal.sh live-ownership.sh pr-owner-liveness.sh repo-slug.sh repo-target.sh claims.sh repo-authority.sh spawn-gate.sh gate-policy.sh lane-bound.sh cell-lane-preflight.sh reviewer-preflight.sh brief-gate.sh mandate-preflight.sh uv-env.sh dispatch-merge.sh lane.sh chain-merge.sh merge-one.sh fix-one.sh refresh-candidates.sh adopt-fix.sh nonblocking-dispatch.sh stall-fix.sh merged-not-closed.sh check-single-source.sh worker-terminal.sh ci-queue.sh check-class.py nochk-resolve.py nochk-guard.sh merge-reminder.py box-status.sh gh-rest/gh gh-limit.py lane-merge.sh lane_registry.py merge-rate.sh key-gate.sh lane-env.sh lane-report-gate.sh controller-state.sh gh-auth.sh park-human.sh fix-push.sh branch-claim.sh branch-claim-hook.sh; do
+# ⛔ THIS LIST IS A UNION, AND THE MERGE THAT PRODUCED THIS LINE IS THE RULE IN ACTION (#4260 × #4292):
+# main appended `fix-push.sh` (below) and this branch appended `branch-claim.sh branch-claim-hook.sh`
+# (below) in the SAME hunk. Dropping either side would leave a file its caller executes UNCHECKED,
+# which is the exact defect this list exists to catch — so all three names are kept.
 # branch-claim.sh + branch-claim-hook.sh (agent-infra#4260) are the ONE-WRITER PUSH GUARD and its hook
 # template. ⛔ WHAT ADDING THEM HERE DOES — AND DOES NOT DO (review P1, corrected: the previous text
 # claimed these names were "in NEITHER this list nor the supervisor's — so a cell never received them,
@@ -1753,6 +1757,17 @@ for f in orch-pin-exec.sh orch-loop.sh wt-lifecycle.sh launchd-controller.sh har
 # `check-single-source.sh` and `cloud-cell-supervisor.sh check`), and the lane's gh silently goes back to
 # being unauthenticated under a redirected HOME (the runtime `[gh-auth] UNAVAILABLE` line lands in that
 # lane's own log, one lane late).
+# fix-push.sh (#4176) is presence-required for the same reason `fix-one.sh` is, one step further out: the
+# brief `fix-one.sh` GENERATES tells the fixer to push with `${_FIX_MOD_DIR:-$O}/fix-push.sh`, so a $O that
+# is missing it makes the fixer's only sanctioned push command exit 127 — after the fix is written and
+# committed, which is the most expensive place to discover a half-synced tree. That half-synced `$O` is
+# what this list and `check-single-source.sh`'s entry exist to catch.
+# ⛔ AND THAT IS ALL THEY CATCH. This paragraph used to say the two lists "are the only instruments that
+# can see it" — false, and `scripts/orchestrator-harness/fix-push.test.sh` §H is the counter-example: it
+# asserts the brief NAMES `fix-push.sh` AND no longer tells the fixer to push raw, so a brief that
+# reverted to a bare `git push` reddens that suite. The brief going stale is a TESTED fact, not an
+# unseen one. If the brief ever stops naming the file the entry is owed a DELETION rather than kept for
+# symmetry: once nothing references it, presence would be guarding a file no lane runs.
   # ⛔ A FILE THE PIN DOES NOT CARRY YET CANNOT BE "DRIFTED" FROM IT (#3243 review cycle-2, F2): on a box
   # installing ON the commit that introduces `orch-pin-exec.sh`, every run warned that the stub it had
   # just seeded "differs from the PINNED tree" — noise from a verdict about a file the pin does not have.

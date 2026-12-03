@@ -2089,9 +2089,31 @@ if [ -s "$T/refreshblock.sh" ] && grep -q 'refresh-candidates.sh' "$T/refreshblo
   n9b="$(wc -c < "$BLR9/invoked" | tr -d ' ')"
   [ "$n9b" = "1" ] && ok "orch-loop: the retry budget counts PASS RUNTIME, not just the sleeps (wall clock)" \
                     || bad "orch-loop: a 2 s pass was retried against a 1 s budget ($n9b attempts) — the budget is summing sleeps only"
-  grep -q 'NOT retrying again: the 1s in-cycle retry budget is spent (2s of wall clock already spent on the attempts so far' "$BLR9/log" 2>/dev/null \
-    && ok "orch-loop: the budget refusal REPORTS the wall clock it measured, so a reader can audit the bound" \
-    || bad "orch-loop: the budget refusal does not report elapsed pass time — $(grep 'budget is spent' "$BLR9/log" 2>/dev/null | head -1)"
+  # ⛔ THE ELAPSED FIGURE CANNOT BE PINNED TO AN EXACT INTEGER (#4258, MEASURED). `_elapsed` is WALL
+  # CLOCK from before the first attempt to after it, so the 2 s `sleep` is a LOWER bound: the attempt's
+  # own fork/exec, the `date` calls and the fixture's process start all add to it. An integer pin
+  # therefore grades the box — the same tree reads `2s` standalone and `3s` inside this suite's run on a
+  # loaded box (the reading that made the literal `(2s` pin red), and `2s` in both settings on a quiet
+  # one. What the arm actually owes is that the refusal REPORTS the measured figure and that the figure
+  # is AT LEAST the pass runtime — a sleeps-only accumulator reports 0 and still fails.
+  # ⛔ AND A LOWER BOUND ALONE IS NOT ENOUGH (review of this fix, P2). The first cut matched
+  # `([2-9]|[1-9][0-9]+)`, which accepts ANY number from 2 upward — measured: printing an EPOCH figure
+  # (`1795853518s`) in place of the elapsed seconds left this arm GREEN, so a wrong clock passed as "the
+  # wall clock it measured". The figure is read out and bounded on BOTH sides. ⛔ THE UPPER BOX IS 5 s,
+  # NOT 600 (second review, P2): a band that wide also admits every OTHER plausible-but-unmeasured
+  # figure this suite has in reach — the 300 s budget, the 20 s stale-lock window, a doubled
+  # accumulator — so it graded "contains a number", not "reports the elapsed seconds". The residual is
+  # stated, not hidden: the digit IS wall clock (2 s of `sleep` plus fork/exec), so a loaded box can
+  # read 3-4 s, and 5 s keeps that tolerance while REJECTING the budget, the stale-lock window and any
+  # epoch/millisecond figure. An exact `(2s` pin needs a fixed clock; the shim at arm (b3d) above is the
+  # FAILING `date`, and binding a fixed clock here would rewrite what the neighbouring rows measure.
+  n9c="$(sed -n 's/.*the 1s in-cycle retry budget is spent (\([0-9][0-9]*\)s of wall clock already spent on the attempts so far.*/\1/p' "$BLR9/log" 2>/dev/null | head -1)"
+  case "${n9c:-}" in ''|*[!0-9]*) n9c=0 ;; esac
+  if [ "$n9c" -ge 2 ] && [ "$n9c" -le 5 ]; then
+    ok "orch-loop: the budget refusal REPORTS the wall clock it measured (${n9c}s — at least the 2s pass runtime, and not the budget / the stale-lock window / an epoch), so a reader can audit the bound"
+  else
+    bad "orch-loop: the budget refusal does not report a plausible elapsed pass time — got '${n9c}s' (want 2..5) — $(grep 'budget is spent' "$BLR9/log" 2>/dev/null | head -1)"
+  fi
   # (b7) THE PER-DELAY CAP IS GRADED, not assumed. The backoff is set far ABOVE
   # `REFRESH_RETRY_MAX_DELAY_S`, so a passing arm proves the clamp ran and the LOGGED delay is the cap
   # (a delay that was merely short would pass a weaker assertion). The budget is raised out of the way

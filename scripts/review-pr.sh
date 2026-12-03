@@ -103,9 +103,13 @@
 # EXIT CODES (each names its cause on stderr). NO RECORD is written on exits 2-8 and 10. Exit 9
 # is the record/artifact arm, and it covers SIX cases that need DIFFERENT remedies (a table
 # that described it as "the one that can leave a record behind" pointed two of them at a
-# remedy that cannot work — P3, fresh review of #2288; the pin's two refusals were the fifth and
-# sixth, and merging them — P2, fresh review of PR #2988 — ordered a fresh PAID review where the
-# remedy was to re-run the recorder):
+# remedy that cannot work — P3, fresh review of #2288; the pin's two refusals were once ONE
+# entry, and merging them — P2, fresh review of PR #2988 — ordered a fresh PAID review where the
+# remedy was to re-run the recorder). ⛔ SIX, NOT SEVEN: the `carry-patch` marker arm left this exit
+# for 14 and the numbered entry below was corrected, while this summary kept the old count — so the
+# table asserted two counts about itself and an operator would have hunted a seventh remedy that no
+# longer exists (P3, fresh review of PR #4257 at `8dd1a42cca7d`). The numbered entry is the authority;
+# this line follows it:
 #   * the recorder RAN and FAILED (non-zero) — nothing was recorded, and re-running the recorder is
 #     the remedy (the review comment already exists and is nameable);
 #   * the recorder SUCCEEDED but the artifact check (c) reads is not right (no record bound to
@@ -124,7 +128,26 @@
 #     was paid for) — nothing was consumed and there is nothing to re-run against;
 #   * the notes or the verdict COMMENT could not be posted — no comment id exists to name as
 #     `--evidence`, so re-running the recorder cannot help either; the review exists only in
-#     the transcript.
+#     the transcript;
+#   ⛔ AND THE `carry-patch` MARKER ARM IS *NOT* ONE OF THEM — IT IS EXIT 14 (P3, fresh review of PR
+#   #4257 at `b454f9f1c2a8`). It used to be a seventh case here, and that was a defect in THIS table's
+#   own subject: the only consumer classifies by EXIT CODE, `auto-rail.sh`'s `review_state` has no
+#   refusal arm for 9, so a case that bought NOTHING was charged to the PAID attempt budget — the exact
+#   harm the 12/13 arms were carved out to avoid, left in place for the two arms #4255 added. The
+#   classification is now keyed on "was a review purchased", and nothing on the carry path is.
+#   The case itself and its remedy are unchanged apart from the code: the `carry-patch` re-record
+#   LANDED in the record store but the marker the BODY carries is absent or unsigned (one channel, and
+#   nothing was reviewed either way). ⛔ THE BODY IS NOT THE ONLY CHANNEL check (c) ADMITS (P2, fresh
+#   review of PR #4257 round 3): it also accepts the same signed line as an OWNER/MEMBER/COLLABORATOR PR
+#   COMMENT, and the recorder posts exactly that copy — and exits 0 — when its body READ fails while the
+#   comment post succeeds. So the remedy is NOT "re-run the merge": it is to LAND the body copy the
+#   recorder kept (`--flush-pending $PR $REPO`, which mints nothing) and then re-run the merge, or — if
+#   that answers 'nothing pending' — to re-mint at the RECORDED head. ⛔ A live-head re-record with
+#   `--evidence`/`--expect-head` is REFUSED and can never work here: in a carry the review comment
+#   PREDATES this head by construction, and the recorder refuses any artifact older than the head it
+#   would attest (its postdate arm). Its sibling, a `carry-patch` BODY READ that FAILED, is ⛔ also not
+#   this exit: a read that failed is neither a missing marker nor a changed artifact, so it exits 12
+#   (RETRY) and must never buy a review.
 # A review COMMENT may already be posted when 7 or 9 exit — that comment IS the artifact
 # (it says what the reviewer found, and `Outcome: not-clean` when it was not clean); it is
 # not a verdict, and it is never composed when the verdict contradicts its own findings.
@@ -148,16 +171,58 @@
 #   8  the reviewed REVISION changed during the review — the head moved, OR a BASE retarget
 #      moved the three-dot diff while the head stayed put (the record binds the DIFF, so a
 #      retarget is the same refusal) — NOT recorded
-#   9  the record/artifact arm — four cases, see above: recording failed, the recorder was
-#      never reached, a comment post failed, OR rc=0 arrived WITHOUT the artifact check (c)
-#      reads: no record bound to this head, no marker in the PR body, or a marker posted
-#      UNSIGNED (no AI_REVIEW_GATE_KEY — the signed marker is what the gate verifies,
-#      so "recorded" without it is a green report over a red check)
+#   9  the record/artifact arm — SIX cases, see above: recording failed, the recorder was
+#      never reached, a comment post failed, the `--expect-head` pin's TWO opposite-remedy
+#      refusals (the head MOVED vs the pin could not be CHECKED), and rc=0 arrived WITHOUT the
+#      artifact check (c) reading a record bound to this head with a SIGNED marker in the PR
+#      body (no AI_REVIEW_GATE_KEY — the signed marker is what the gate verifies, so
+#      "recorded" without it is a green report over a red check).
+#      ⛔ SIX, and the count IS the point: this line has now been wrong in BOTH directions
+#      (four-vs-six, then eight items under the word "six"), so it enumerates exactly what it
+#      counts — the long-form paragraph above counts the pin's two forms separately, and the
+#      carry arms' body-read FAILURE is NOT one of these: it is exit 12, because a read that
+#      failed is neither a missing marker nor a changed artifact (P3, fresh review of PR #4257,
+#      round 2: the header filed that failure under 9 while the body-read arm emits 12 — the code
+#      class an operator reads first must not point at the PAID retry budget for a refusal that
+#      bought nothing)
+#      ⛔ AND THE CARRY MARKER ARMS HAVE LEFT THIS LIST (P3, fresh review of PR #4257 at
+#      `b454f9f1c2a8`) for exactly that reason, one code further out: they are 14. They bought
+#      nothing either, and 9's only consumer has no refusal arm — so no edit to 9's wording could
+#      have kept them out of the paid budget.
 #   12 a CARRY-BEFORE-REVIEW answer that is NOT a review: the recorder's own predicate could not
-#      READ the live diff/head (`unreadable` / `surface-unknown`) — RETRY, nothing was paid for and
-#      nothing was recorded. A failed read is not a changed artifact and must never buy a review
+#      READ the live diff/head (`unreadable` / `surface-unknown`), OR the PR BODY could not be
+#      READ while certifying the marker a carry depends on. A failed read is not a missing marker
+#      and not a changed artifact, and must never buy a review — RETRY, and nothing was paid for.
+#      ⛔ It is NOT "nothing happened": `carry` writes nothing, but `carry-patch` RE-RECORDS at the
+#      live head BEFORE it reads the body (`record_at_head_family` gates the arm, and its own
+#      refusal text says the re-record LANDED), so a record may already exist at the current head
+#      when this exits — the retry re-sends the marker, it does not undo the record. That is why
+#      the "NO RECORD" promise at the top of this block stops at exit 10
 #   13 the head's CHECK SURFACE is RED and the red is this PR's own (`red-surface`): a broken build
 #      is not a review finding — fix or re-run the failing checks, then re-run this command
+#   14 the MARKER arm of EITHER carry, and only arms that bought nothing: the attestation check (c)
+#      reads back cannot be certified. The `carry-patch` half is the re-record that LANDED in the
+#      record store while the body marker came back absent or unsigned; the `carry` half is the same
+#      absent, unsigned or digest-mismatched marker at the RECORDED head it is carrying. Either arm
+#      also refuses here when the recorder's answer for the pair a carry certifies carries no readable
+#      64-hex digest (`cc_need_digest`, whose field number says which one). NOTHING was reviewed, no
+#      reviewer was spawned and no verdict was bought, so no consumer may charge this to a paid-retry
+#      budget.
+#      ⛔ AND THE TWO ARMS READ THE MARKER AT DIFFERENT SCOPES, WHICH IS THE POINT: `carry` scans at ANY
+#      head — a carried marker is bound to the RECORDED head — and must name the digest that carry is
+#      over, the same (head, diff) pair check (c)'s CARRY path certifies (it skips a digest-less
+#      candidate, so PRESENCE ALONE is not the artifact it reads); `carry-patch` re-records at the LIVE
+#      head, so it reads the marker HEAD-SCOPED against the live digest, which is STRICTER than check
+#      (c)'s HEAD-BOUND matcher (`has_review_record`, which reads no `diff=` at all) — strictness there
+#      can only REFUSE a carry, never certify one check (c) would reject. Both arms' `nodigest` (a
+#      pre-#2982 marker, no `diff=` group) and `mismatch` (a marker naming a DIFFERENT artifact, the
+#      surviving-marker half of a body edit) refusals are THIS code, for the reason 9 cannot be: they
+#      bought nothing either.
+#      `auto-rail.sh`'s `review_state` classifies 14 as `refused` (its own pass waits the short
+#      window, and the loop hands its ledger line back via `review_forgive_refusal`). ⛔ IT IS A
+#      SEPARATE CODE AND NOT 9 BECAUSE THE CODE IS THE ONLY THING THE CONSUMER SEES: 9 also covers a
+#      recorder that ran and FAILED after a paid review, so no arm keyed on 9 can be both "charge it"
+#      and "do not charge it" — the two classes need two codes, exactly as 12 and 13 already do.
 #   143 terminated by a signal (INT/TERM/HUP): the trap kills the paid reviewer child and exits
 #      143 — NOTHING was posted and NO record was written (the child is not orphaned)
 #   75 a spawn-point LOAD refusal (PI_GATE_REFUSED=76): the reviewer never started,
@@ -218,7 +283,33 @@ set -uo pipefail
 
 PROG="review-pr"
 E_USAGE=2 E_EVIDENCE=3 E_NOPI=4 E_ALREADY=5 E_NOVERDICT=6 E_ISSUES=7 E_MOVED=8 E_RECORD=9 E_SCAN=10
-E_VACUOUS=11 E_RETRY=12 E_RED=13
+E_VACUOUS=11 E_RETRY=12 E_RED=13 E_CARRY_MARKER=14
+# ⛔ CODES THAT BUY NOTHING — THE REFUSAL CLASS, DECLARED ONCE HERE AND READ, never restated, by
+# `scripts/orchestrator-harness/auto-rail.accounting.test.sh`. A review is not behind any code on this
+# line, so no consumer may charge one to a PAID retry budget. The suite derives its rows from THIS line
+# and requires `auto-rail.sh`'s `review_state` arm to list exactly the same codes — in BOTH directions,
+# so a code added on either side alone reddens a row instead of silently inheriting `retry`.
+# That cross-check is the guard the suite's own comment CLAIMED to be for three review rounds while it
+# iterated a literal `12 13 14`: a claim of coverage that is false is worse than no claim, because it is
+# exactly what stops the next reader from adding the real one (P3, fresh review of PR #4257 at
+# `8dd1a42cca7d`). ⛔ IT IS A DECLARATION, NOT A DERIVATION: nothing here can know that a NEW code you
+# add bought nothing — add it to this line, and the suite holds the consumer to it.
+#   4   E_NOPI            no `pi` at all
+#   75  the load gate     `PI_GATE_REFUSED` — the reviewer never started
+#   12  E_RETRY           a failed READ (`unreadable`/`surface-unknown`, or a carry's BODY read)
+#   13  E_RED             the head's CHECK SURFACE is red — a broken build is not a finding
+#   14  E_CARRY_MARKER    either carry arm's marker/attestation refusal: absent/UNSIGNED, or a
+#                          marker (or recorder answer) that names no readable artifact digest
+#   81  the memory gate   `AGENT_MEM_REFUSED` (raised by `PI_GATE_MEM_REFUSED`, #2387) — never started
+#   83  the harness/skew  `AGENT_HARNESS_SKEW_REFUSED` — the helper pair could not be resolved
+# ⛔ 81 AND 83 ARE IN THIS CLASS AND WERE MISSING FROM THE CONSUMER'S ARM — making the suite's guard real
+# is what found them (P3, fresh review of PR #4257 at `8dd1a42cca7d`). Both exit BEFORE the reviewer
+# starts, and both say so in their own words ("Nothing was consumed: no review was paid for"), so both
+# bought nothing and both were falling to `*` → `retry`: three memory refusals on a loaded box, or one
+# unsynced helper pair, HELD a head nobody had read as EXHAUSTED for REVIEW_ATTEMPT_WINDOW_S. That is the
+# exact harm 12/13/14 were carved out to stop, left in place for the two codes nobody had looked at.
+# shellcheck disable=SC2034  # read by the accounting suite; this script never uses it
+REFUSAL_CODES="4 75 12 13 14 81 83"
 
 log_line() { printf '%s\n' "$*"; }
 err() { printf '%s\n' "$*" >&2; }
@@ -518,6 +609,13 @@ fi
 # it does NOT refuse — it falls through to the ordinary review below, i.e. the pre-change
 # behaviour, so a broken predicate can only cost money, never a false clean.
 CC_TOKEN=""; CC_RC=0; CC_OUT=""; CC_ERR=""
+# # cc_negative — did the RECORDER say the record it is answering about is `not-clean`? One predicate
+# over the recorder's own stderr (#3400's diagnosis), so no arm has to re-derive a verdict from a
+# store it may not hold, and no arm can invent one.
+cc_negative() {
+  case "${CC_ERR:-}" in *"reviewed NOT CLEAN"*) return 0 ;; esac
+  return 1
+}
 # cc_ask — ONE `--check-carry`, keeping BOTH the exit code and the answer. The answer is
 # field 1 of stdout (head|carry|carry-patch|fresh|unreadable|red-surface|surface-unknown|
 # red-base-owned|norecord|nodigest); the exit code is a SECOND, independent statement, and
@@ -556,6 +654,90 @@ record_at_head_family() { # <sha> -> 0 iff a clean(-micro|-low) record bound to 
     esac
   done
   return 1
+}
+# ── THE MARKER THE GATE READS (check (c)), AS ONE PREDICATE ─────────────────────────────────────
+# The marker shape is check-pipeline-compliance.sh's REVIEW_RECORD_MARKER_RE (the
+# consumer's own definition, mirrored here — the producer's `MARKER=` line is its source).
+# ANY signed match wins over an earlier unsigned one at the same head: a body can carry
+# both (an unsigned marker from a key-less run, then a signed one from a re-run), and a
+# first-match scan would refuse the run that actually fixed it (P3, third fresh review).
+# ⛔ SHAPE, NOT HMAC — A DECLARED RESIDUAL (raised as P3 in rounds 9, 12 and 14). The PR body is
+# author-writable, so a pre-seeded `sig=<64 hex>` line can mask the unsigned marker this run just
+# posted; verifying the HMAC locally was implemented and REVERTED, because it makes the seam refuse
+# whenever no key is readable in the calling environment — including from a cell whose key is only
+# in the recorder's own environment — which would turn a whole class of legitimate records into
+# "unverifiable" at exactly the moment the reviewer was paid for. What is guaranteed here, and what
+# the success line says, is narrower and true: a marker BOUND TO THIS PR/HEAD/REPO carries a
+# signature field; the HMAC is the ai-review-gate's to verify (it is the only consumer that must,
+# and it does). An UNSIGNED marker — the case where the recorder itself could not mint one — is
+# still its own named failure, because record-review.sh says so loudly on stderr and the marker it
+# appends then has no `sig=`.
+# ⛔ IT IS DEFINED HERE, ABOVE ITS FIRST CALLER, AND THAT IS LOAD-BEARING (P2, fresh review of PR
+# #4256 at `a3ee7be7dfda`): the `carry-patch` arm in §2b asks this predicate too, because the record
+# STORE is only HALF the attestation — check (c) reads the PR BODY — and bash resolves a function at
+# CALL time, so a definition 3,400 lines further down is simply not callable from §2b.
+marker_state() { # <body> [any-head] [expected-diff] -> signed | unsigned | nodigest | mismatch | absent
+  # `any-head` is for the CARRY arms: a carried record's marker is bound to the RECORDED
+  # head, never to the live one, so a head-scoped scan would call a carried attestation
+  # "absent" and refusal would be wrong. Everything else about the scan is identical.
+  # ⛔ `<expected-diff>` IS WHAT MAKES `any-head` AS STRONG AS CHECK (c), AND ITS ABSENCE WAS THE
+  # DEFECT (P1, fresh review at `085a6e65c118`). Dropping the head comparison is the ONE relaxation a
+  # carry needs; stopping there left the predicate at "a signed marker for this PR/repo exists at SOME
+  # head", which is strictly WEAKER than check (c)'s carry path: `c_carry_resolve` SKIPS a candidate
+  # whose marker carries no digest (a pre-#2982 marker, `nodhead` → "candidates exist but none carries a
+  # digest", rc 2) and hands every surviving candidate to the producer, which answers `carry` only for
+  # the (recorded head, recorded diff) pair. So with `any-head` alone, a digest-less marker and an OLDER
+  # marker left behind by a body edit both read `signed` → exit 0 (`auto-rail: clean`) over a RED check.
+  # Passing the digest the carry was actually established over makes the two predicates agree: the
+  # marker must claim the SAME artifact, and its verdict must be clean-family (both facts check (c)
+  # requires of a carried record), so a marker for another record can no longer stand in.
+  local body="$1" scope="${2:-}" want_diff="${3:-}" line pr_re head_re repo_lc saw_unsigned=0 saw_nodigest=0 saw_mismatch=0
+  pr_re="$PR"; head_re="$HEAD"
+  repo_lc="$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')"
+  while IFS= read -r line; do
+    [[ "$line" =~ ^review\ recorded:\ reviews/([0-9]+)\.json\ verdict=(clean|clean-micro|clean-low)\ @\ ([0-9a-f]{40})(\ diff=[0-9a-f]{64})?\ \(([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\)(\ sig=[0-9a-f]{64})?$ ]] || continue
+    [ "${BASH_REMATCH[1]}" = "$pr_re" ] || continue
+    [ "$scope" = any-head ] || [ "${BASH_REMATCH[3]}" = "$head_re" ] || continue
+    [ "$(printf '%s' "${BASH_REMATCH[5]}" | tr 'A-Z' 'a-z')" = "$repo_lc" ] || continue
+    # ⛔ THE SIGNATURE IS DECIDED FIRST, BEFORE THE DIGEST (merge of this branch's digest gate with
+    # PR #4257's unsigned arm). Check (c) requires a SIGNED marker, so an unsigned one is refused on the
+    # signature alone — and its remedy (fix the key and re-mint) is the opposite of the `nodigest`
+    # remedy (`--flush-pending` re-delivers the marker a re-record minted). Judging such a marker on its
+    # digest first would name `nodigest` and print a remedy that re-delivers UNSIGNED bytes, which can
+    # never satisfy the gate: a false remedy, which is worse than none.
+    if [ -z "${BASH_REMATCH[6]}" ]; then saw_unsigned=1; continue; fi
+    if [ -n "$want_diff" ]; then
+      # An ABSENT digest and a DIFFERENT digest are distinct states with distinct remedies, so they are
+      # counted separately rather than collapsed into `absent` (which says "no marker at all" and would
+      # send the operator to the wrong fix).
+      if [ -z "${BASH_REMATCH[4]}" ]; then saw_nodigest=1; continue; fi
+      [ "${BASH_REMATCH[4]}" = " diff=$want_diff" ] || { saw_mismatch=1; continue; }
+    fi
+    printf 'signed'; return 0
+  done <<<"$body"
+  [ "$saw_unsigned" = 1 ] && { printf 'unsigned'; return 0; }
+  [ "$saw_nodigest" = 1 ] && { printf 'nodigest'; return 0; }
+  [ "$saw_mismatch" = 1 ] && { printf 'mismatch'; return 0; }
+  printf 'absent'
+}
+# cc_answer_field — field <n> of the recorder's `--check-carry` answer, when it is a 64-hex DIGEST, else
+# empty. One reader for both carry arms, so they cannot disagree about the shape: the answer is
+# `<token>\t<recorded diff>\t<live diff>` (record-review.sh's own printf), and the digest is the thing
+# the carry decision is ABOUT — never a decoration on it.
+cc_answer_field() { # <n> -> the field's digest, or nothing
+  local v
+  v="$(printf '%s' "${CC_OUT:-}" | cut -f"$1")"
+  case "$v" in '' | *[!0-9a-f]*) return 0 ;; esac
+  [ "${#v}" -eq 64 ] || return 0
+  printf '%s' "$v"
+}
+# cc_need_digest — a certification whose digest cannot be READ is not a pass. Both carry arms claim
+# "check (c) is satisfied"; neither may do so without naming the artifact it certified. 14, not 9:
+# nothing was reviewed, no reviewer was spawned, and 9 is the code `auto-rail.sh` charges to the paid
+# attempt budget (its `review_state` classifies on the CODE alone).
+cc_need_digest() { # <digest> <field number>
+  [ -n "$1" ] && return 0
+  die "$E_CARRY_MARKER" "the recorder answered '$CC_TOKEN' but field $2 of its answer is not a readable 64-hex digest ('$(printf '%s' "${CC_OUT:-}" | cut -f"$2" | tr -d '\r' | command cut -c1-80)'). The digest is the artifact that answer is about, so a marker cannot be certified against it: NOTHING was reviewed and nothing should be bought. RETRY; if it repeats, the recorder's answer shape has changed and BOTH sides need fixing."
 }
 # record_head_verdict — the RECORDED head and its verdict, for the carry re-record. The
 # positional SHA handed to the recorder must be the REVIEWED one, never the live head: the
@@ -596,14 +778,81 @@ case "$CC_TOKEN" in
 esac
 case "$CC_TOKEN" in
   head)
-    err "$PROG: the recorder says a clean record is ALREADY bound to head ${HEAD:0:12}… for $REPO#$PR (check-carry rc=$CC_RC) — nothing is stale and no review is owed, so none was bought."
+    # ⛔ `head` IS AN IDENTITY ANSWER, NOT A VERDICT — AND THE DIFFERENCE WAS A FALSE CLEAN (P0, fresh
+    # review of PR #4256). `--check-carry` reports that a record is BOUND to this head; whether that
+    # record's verdict is `clean` is a DIFFERENT question, and `--check-carry` prints "reviewed NOT
+    # CLEAN" on stderr while still answering `head` with rc 0. The guard ABOVE (`record_at_head`, which
+    # requires `"verdict":"clean"`) already failed by the time this arm is reachable, so a record bound
+    # here that does not answer `record_at_head_family` is a NON-CLEAN one. Claiming "a clean record is
+    # already bound — no review is owed" over it, and discarding the recorder's own negative in
+    # `$CC_ERR`, is the one direction this command must never take.
+    # ⛔ THE NEGATIVE VERDICT IS THE RECORDER'S OWN DIAGNOSIS, NOT MY INFERENCE. When the record is
+    # `not-clean`, `--check-carry` says so on stderr and the token stays identity-based — so the
+    # discriminator is that line, never "I could not read the record here" (a box can hold no store
+    # for this repo at all: `registry-sync.sh pull` is named in the recorder's own hint, and inventing
+    # "open findings" over a store I cannot read would be a different false report).
+    if cc_negative; then
+      die "$E_ISSUES" "a record IS bound to head ${HEAD:0:12}… for $REPO#$PR, but it is NOT a clean verdict (check-carry rc=$CC_RC) — the last review on this PR left OPEN FINDINGS. An unchanged artifact is not an approval: no review was bought and none is owed until they are fixed.
+$CC_ERR
+  If you believe those findings are resolved, re-run the review explicitly rather than waiting for a carry."
+    fi
+    if record_at_head_family "$HEAD"; then
+      err "$PROG: a clean record is ALREADY bound to head ${HEAD:0:12}… for $REPO#$PR (check-carry rc=$CC_RC) — nothing is stale and no review is owed, so none was bought."
+    else
+      err "$PROG: the recorder says a record is ALREADY bound to head ${HEAD:0:12}… for $REPO#$PR (check-carry rc=$CC_RC) — nothing is stale and no review is owed, so none was bought."
+      err "  Its verdict is not readable on this box (no store record here), so it is reported as an identity claim, not as a clean one."
+    fi
     err "  Re-record only if the marker is missing from the PR body: $RECORDER $PR $HEAD <same verdict> $REPO --evidence comment:<id> --expect-head $HEAD"
     exit "$E_ALREADY" ;;
   carry|red-base-owned)
     # THE BEST CASE: the rendered diff is byte-identical, so the merge gate ALREADY carries
-    # this record across the head move. There is nothing to re-record and nothing to review.
+    # this record across the head move. There is nothing to re-record and nothing to review —
+    # PROVIDED the carried record is a CLEAN one and its marker is really where check (c) reads.
+    # ⛔ VERDICT FIRST (P0, fresh review of PR #4256). `--check-carry` answers "is the reviewed
+    # ARTIFACT the same", never "was it approved": it prints "reviewed NOT CLEAN — N open finding(s)"
+    # on stderr and still answers `carry` with rc 0. This arm used to exit 0 on the token alone, so a
+    # PR whose only review said `verdict=not-clean` with open blocking findings was reported as
+    # "NO REVIEW OWED" and rc=0 — which `auto-rail.sh` maps to `clean`. Pre-fix the same PR bought a
+    # review and exited 7 (issues). The discriminator is the recorder's OWN negative line, so a box
+    # that merely holds no store record is not turned into a finding nobody made.
+    if cc_negative; then
+      die "$E_ISSUES" "the recorder says the reviewed artifact is UNCHANGED at ${HEAD:0:12}… (check-carry rc=$CC_RC, token=$CC_TOKEN), but the record it would carry is NOT a clean verdict — the last review on this PR left OPEN FINDINGS. An unchanged artifact is not an approval: no review was bought, and none is owed until they are fixed.
+$CC_ERR"
+    fi
+    # ⛔ AND THE MARKER IS THE OTHER HALF (P1). Exit 0 here tells the caller and every downstream
+    # reader (auto-rail: `0|5 -> clean`) that the required check is satisfied. Check (c) reads the
+    # SIGNED MARKER IN THE PR BODY, and the store record is not it: a body edit that wipes the marker
+    # (this file's own #1224 doctrine), a dropped marker post, or a store synced from another box all
+    # leave a valid store record and a RED check. So the body is read, and a signature-bound marker for
+    # this PR/repo that CARRIES THE DIGEST THE CARRY IS ABOUT is required — the carried record's marker
+    # is bound to the RECORDED head, which is exactly the point of rule (b)/(c).
+    # ⛔ THE DIGEST, NOT MERE PRESENCE (P1, fresh review at `085a6e65c118`). `--check-carry` reports the
+    # pair its answer is about as fields 2 and 3 of stdout (`carry\t<recorded diff>\t<live diff>`), and
+    # check (c)'s carry path certifies exactly that pair: it SKIPS a digest-less candidate
+    # (`c_carry_resolve`: `nodhead` → "candidates exist but none carries a digest", rc 2) and answers
+    # `fresh` for a digest that does not match. A marker scan that stopped at "a signed marker exists
+    # at some head" therefore exited 0 over a RED check in two reachable states — a pre-#2982
+    # digest-less marker, and an OLDER marker left behind by the very body edit this arm is about.
+    CB_WANT="$(cc_answer_field 2)"
+    cc_need_digest "$CB_WANT" 2
+    CB_BODY_RC=0; CB_BODY=""; CB_MARKER=""
+    CB_BODY="$(env -u GH_REPO gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""' 2>/dev/null)" || CB_BODY_RC=$?
+    [ "$CB_BODY_RC" -eq 0 ] && CB_MARKER="$(marker_state "$CB_BODY" any-head "$CB_WANT")"
+    case "$CB_BODY_RC:$CB_MARKER" in
+      0:signed) : ;;
+      0:unsigned)
+        die "$E_CARRY_MARKER" "the carried record is clean and the artifact is unchanged, but the marker in the PR BODY at that record's head is UNSIGNED (no signature could be minted: AI_REVIEW_GATE_KEY is not configured), so check (c) stays RED and nothing merges on it. NOTHING was reviewed and nothing should be bought: re-post the marker signed after fixing the key — \`$RECORDER $PR <the recorded head> clean $REPO --evidence comment:<id>\`." ;;
+      0:nodigest)
+        die "$E_CARRY_MARKER" "the carried record is clean and the artifact is unchanged, but the signed marker in the PR BODY carries NO \`diff=\` group (a pre-#2982 marker), while the carry is over diff ${CB_WANT:0:12}… — check (c)'s carry path SKIPS a digest-less candidate (it answers 'candidates exist but none carries a digest'), so it stays RED and nothing merges. NOTHING was reviewed. Re-run the recorder at the recorded head so it re-posts the marker WITH the digest: \`$RECORDER $PR <the recorded head> clean $REPO --evidence comment:<id>\` (the append is idempotent)." ;;
+      0:mismatch)
+        die "$E_CARRY_MARKER" "the carried record is clean and the artifact is unchanged, but the signed marker in the PR BODY names a DIFFERENT diff than the one being carried (${CB_WANT:0:12}…) — it attests a record that is not this carry (the surviving-marker half of the body-edit case). check (c) asks the producer about the carried pair and is answered \`fresh\`, so it stays RED and nothing merges. NOTHING was reviewed. Re-run the recorder at the recorded head to append a marker for the diff on disk now: \`$RECORDER $PR <the recorded head> clean $REPO --evidence comment:<id>\`." ;;
+      0:*)
+        die "$E_CARRY_MARKER" "the carried record is clean and the artifact is unchanged, but the PR BODY carries NO signed marker for $REPO#$PR at diff ${CB_WANT:0:12}… — check (c) reads the BODY, not the record store, so it would stay red (the recorder's evidence post is best-effort). NOTHING was reviewed. Re-run the recorder at the recorded head to retry the post: \`$RECORDER $PR <the recorded head> clean $REPO --evidence comment:<id>\` (its append is idempotent), then re-run the merge." ;;
+      *)
+        die "$E_RETRY" "the carried record is clean and the artifact is unchanged, but the PR BODY could not be READ (gh rc=$CB_BODY_RC), so the marker check (c) consumes could not be confirmed — a failed READ is not a missing marker and not a changed artifact. NOTHING was reviewed; RETRY once the API recovers." ;;
+    esac
     log_line "$PROG: NO REVIEW OWED — the recorder's own predicate says the reviewed DIFF is unchanged at the current head (check-carry rc=$CC_RC, token=$CC_TOKEN)."
-    log_line "  The head moved for a base-only reason; the merge gate carries this record as-is. Nothing was re-recorded and no reviewer was spawned."
+    log_line "  The head moved for a base-only reason; the merge gate carries this record as-is. The carried record's verdict is clean-family and its SIGNED body marker — carrying diff ${CB_WANT:0:12}…, the artifact check (c) certifies — was read back. Nothing was re-recorded and no reviewer was spawned."
     [ -n "$CC_ERR" ] && printf '%s\n' "$CC_ERR" >&2
     exit 0 ;;
   carry-patch)
@@ -621,15 +870,63 @@ case "$CC_TOKEN" in
       else
         "$RECORDER" "$PR" "$RH" "$RV" "$REPO" >/dev/null 2>&1; CR_RC=$?
       fi
-      if [ "$CR_RC" -eq 0 ] && record_at_head_family "$HEAD"; then
+      CR_STORE_OK=0
+      [ "$CR_RC" -eq 0 ] && record_at_head_family "$HEAD" && CR_STORE_OK=1
+      # ⛔ THE RECORD STORE IS ONLY HALF THE ATTESTATION (P2, fresh review of PR #4256 at
+      # `a3ee7be7dfda`). This arm used to exit 0 on `record_at_head_family` alone, which reads
+      # `$HOME/.pi/agent/reviews` — while check (c) and `ai-review-gate` read the SIGNED MARKER IN THE
+      # PR BODY, and the recorder's evidence post is BEST-EFFORT and exits 0 when the body read or the
+      # PATCH fails (`record-review.sh`: "Idempotent; best-effort — NEVER fails the record"). So a
+      # throttled body read bought a printed "NO REVIEW OWED … the record was RE-RECORDED" and exit 0
+      # while the gate stayed RED and no review existed — and the state SELF-LOCKS: the next
+      # `--check-carry` reads the store, now holding a record at the live head, answers `head`, and this
+      # seam exits 5 ("nothing to re-record"), so nothing ever re-posts the marker. The SAME two
+      # refusals this file already makes after a fresh record are owed here, for the same reason:
+      # rc=0 from the recorder is not proof its artifact landed.
+      # ⛔ AND THE MARKER MUST NAME THE ARTIFACT, NOT MERELY EXIST (P1, fresh review at
+      # `085a6e65c118`). The re-record landed at the LIVE head, so the digest this arm certifies is
+      # field 3 — the LIVE diff — which is the one check (c)'s HEAD-BOUND matcher reads. A marker that
+      # is signed but DIGEST-LESS (`nodigest`, a pre-#2982 marker) or that names another record's diff
+      # (`mismatch`) leaves that matcher RED, so PRESENCE ALONE would exit 0 (`auto-rail: clean`) over a
+      # RED check. This test is STRICTER than check (c)'s head-bound matcher, which reads no `diff=` at
+      # all — strictness can only REFUSE a carry here, never certify one check (c) would reject.
+      CR_BODY_RC=0; CR_BODY=""; CR_MARKER=""; CR_WANT=""
+      if [ "$CR_STORE_OK" = 1 ]; then
+        CR_WANT="$(cc_answer_field 3)"
+        cc_need_digest "$CR_WANT" 3
+        CR_BODY="$(env -u GH_REPO gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""' 2>/dev/null)" || CR_BODY_RC=$?
+        [ "$CR_BODY_RC" -eq 0 ] && CR_MARKER="$(marker_state "$CR_BODY" "" "$CR_WANT")"
+      fi
+      CR_MARKER_OK=0
+      [ "$CR_MARKER" = signed ] && CR_MARKER_OK=1
+      if [ "$CR_STORE_OK" = 1 ] && [ "$CR_MARKER_OK" = 1 ]; then
         log_line "$PROG: NO REVIEW OWED — the reviewed PATCH is byte-identical at ${RH:0:12}… and ${HEAD:0:12}… (check-carry rc=$CC_RC, token=carry-patch)."
-        log_line "  The record was RE-RECORDED at the current head ($RV), which is a mechanical re-binding, not a new verdict. The reviewer was not spawned."
+        log_line "  The record was RE-RECORDED at the current head ($RV), which is a mechanical re-binding, not a new verdict. The SIGNED body marker for this head (diff ${CR_WANT:0:12}…) — the artifact check (c) consumes — was read back. The reviewer was not spawned."
         [ -n "$CR_LOG" ] && sed -n '1,40p' "$CR_LOG" | sed 's/^/  /'
         [ -n "$CR_LOG" ] && rm -f "$CR_LOG"
         exit 0
       fi
       [ -n "$CR_LOG" ] && sed -n '1,40p' "$CR_LOG" | sed 's/^/  /' >&2
       [ -n "$CR_LOG" ] && rm -f "$CR_LOG"
+      # ⛔ THE EXPIRY CODE IS THE CLASSIFICATION, AND 14 IS NOT 9 HERE (P3, fresh review of PR #4257 at
+      # `b454f9f1c2a8`). Every arm below refused BEFORE a reviewer was spawned, so all of them bought
+      # nothing — but `auto-rail.sh`'s `review_state` classifies on the CODE alone, and 9 is the arm a
+      # recorder that RAN AND FAILED after a paid review also reaches. One code cannot mean both "charge
+      # this to the paid budget" and "charge nothing", so the marker refusals get 14 (classified
+      # `refused`, its ledger line handed back) and only the arms that can follow a paid review keep 9.
+      case "$CR_BODY_RC:$CR_MARKER" in
+        0:unsigned)
+          die "$E_CARRY_MARKER" "the carry re-record wrote a clean record at the CURRENT head (${HEAD:0:12}…) in the record STORE, but the marker it appended to the PR body is UNSIGNED — no signature could be minted (AI_REVIEW_GATE_KEY is not configured), so NEITHER channel check (c) admits (the body, or the admitted PR COMMENT) carries a marker it can accept, and the merge is refused on this record. NOTHING was reviewed and nothing more should be bought. ⛔ THE REMEDY IS THE RECORDED HEAD, NOT THIS ONE: fix the key, then re-mint — \`$RECORDER $PR $RH $RV $REPO\`, a carry re-mint against the prior signed marker. ⛔ The live-head form with \`--evidence\`/\`--expect-head\` is REFUSED here and can never work: in a carry the review comment PREDATES this head by construction, so the recorder's postdate arm refuses it as an artifact that cannot attest a revision which did not exist yet. \`--flush-pending\` does not help either — it would re-deliver these same UNSIGNED bytes." ;;
+        0:absent)
+          die "$E_CARRY_MARKER" "the carry re-record wrote a clean record at the CURRENT head (${HEAD:0:12}…) in the record STORE, but the PR BODY carries no marker bound to $REPO#$PR at that head. ⛔ THE BODY IS NOT THE ONLY CHANNEL check (c) ADMITS: it also accepts this marker LINE as an OWNER/MEMBER/COLLABORATOR PR COMMENT, and the recorder posts exactly that copy — a SUCCESS it reports and exits 0 on — when its body READ fails while the comment post succeeds. (A failed body PATCH is a DIFFERENT arm: it exits 5, body-marker-unposted, which leaves the store half marked failed, so this seam falls through to a full review and never reaches here.) So if that COMMENT copy landed, check (c) is already satisfied and what is owed is the BODY copy and the \`edited\` re-trigger it fires, NOT a verdict. NOTHING was reviewed. Land the copy the recorder kept — \`$RECORDER --flush-pending $PR $REPO\` (it delivers the marker a previous run minted, WITHOUT re-recording and WITHOUT a new review) — then re-run the merge; if it answers 'nothing pending', re-mint at the RECORDED head: \`$RECORDER $PR $RH $RV $REPO\`. ⛔ The live-head form with \`--evidence\`/\`--expect-head\` is REFUSED here and can never work: the review comment predates this head by construction in a carry, so the recorder's postdate arm will not accept it." ;;
+        0:nodigest)
+          die "$E_CARRY_MARKER" "the patch re-record LANDED at ${HEAD:0:12}… ($RV), but the signed marker for this head carries NO \`diff=\` group (a pre-#2982 marker), while check (c)'s HEAD-BOUND matcher reads that digest — so it stays RED and nothing merges. NOTHING was reviewed and nothing more should be bought. Land the marker the re-record minted, which DOES carry the digest — \`$RECORDER --flush-pending $PR $REPO\` (no new record, no new review) — then re-run the merge. ⛔ The live-head form with \`--evidence\`/\`--expect-head\` is REFUSED here and can never work: in a carry the review comment PREDATES this head by construction, so the recorder's postdate arm will not accept it." ;;
+        0:mismatch)
+          die "$E_CARRY_MARKER" "the patch re-record LANDED at ${HEAD:0:12}… ($RV), but the signed marker in the PR BODY names a DIFFERENT diff than this head's (${CR_WANT:0:12}…) — it attests another record, so check (c) reads the wrong artifact and stays RED. NOTHING was reviewed and nothing more should be bought. Land the marker the re-record minted for THIS head's diff — \`$RECORDER --flush-pending $PR $REPO\` (no new record, no new review) — then re-run the merge. ⛔ The live-head form with \`--evidence\`/\`--expect-head\` is REFUSED here and can never work: in a carry the review comment PREDATES this head by construction, so the recorder's postdate arm will not accept it." ;;
+        0:*) : ;;   # the store half itself failed → the ordinary review, exactly as before
+        *)
+          die "$E_RETRY" "the carry re-record landed in the record STORE at ${HEAD:0:12}…, but the PR BODY could not be READ (gh rc=$CR_BODY_RC) so the marker check (c) consumes could not be confirmed — a failed READ is not a missing marker and is not a changed artifact, so NOTHING was reviewed and nothing more should be bought. RETRY once the API recovers; do not re-review for a read failure." ;;
+      esac
       err "$PROG: the carry re-record did NOT produce a clean record at ${HEAD:0:12}… (recorder rc=$CR_RC) — falling through to a full review rather than claiming a carry I cannot show."
     else
       err "$PROG: check-carry answered carry-patch but no clean-family record for $REPO#$PR is readable on this box — falling through to a full review (a carry re-record needs the reviewed head and verdict)."
@@ -1604,8 +1901,19 @@ grep -av '^\[review-pr\] ' "$LOG" 2>/dev/null | grep -av '^[[:space:]]*$' \
                           if (!hpos) continue
                           # ⛔ A REAL TAG, NOT A MENTION (`<codespan`, `<prev`): the character after
                           # the tag name must END it. A mention cannot open a region.
+                          # ⛔ AND THE END OF THE LINE ENDS IT TOO (P3, advisory of the fresh review at
+                          # `178f02cf` — MEASURED as a FAIL-OPEN on this very arm): the terminator was
+                          # `>`, a space or a tab, so a `<pre` that ENDS the line — a type-1 start
+                          # condition in CommonMark §4.6, quoted verbatim: *"line begins with the
+                          # string `<pre` … followed by a space, a tab, the string `>`, **or the end
+                          # of the line**"* — opened nothing, and a verdict quoted from the line after
+                          # it BECAME the verdict. The measurement is the twin of the block below: the
+                          # `<pre`+EOL form answered `live` here and `quoted` with `>`. Only the
+                          # under-skip is repaired; the over-skip a bare mention at EOL now costs is
+                          # the DECLARED RESIDUAL the next comment names (a paid re-run, never a
+                          # record).
                           hnext = substr(lo, hpos + length(tg) + 1, 1)
-                          if (hnext != ">" && hnext != " " && hnext != "\t") continue
+                          if (hnext != "" && hnext != ">" && hnext != " " && hnext != "\t") continue
                           # a tag opened AND closed on this line is one line of quotation
                           if (index(lo, "</" tg)) { sk[i] = 1; continue }
                           hclose = 0
@@ -1772,9 +2080,311 @@ marker_issues_verdict() {
 LAST_LC="$(printf '%s' "$LAST" | tr 'A-Z' 'a-z')"
 # ── the SEVERITY LINES (restored here after a splice dropped them during round 8) ──
 # A finding line LEADS with its severity; mid-line mentions are prose, not findings. See the
-# long note that used to sit here: the rule is positional ON PURPOSE — a broader scan
+# long note that now sits above BLOCK_SPAN_AWK (it documents that program, so it lives in front of
+# it): the rule is positional ON PURPOSE — a broader scan
 # refused two genuinely clean reviews because their own prose quoted `[P1]`.
 SEV_RE='^[^[:alnum:]]*([0-9]+[.)][^[:alnum:]]*)?P[0-3]([^[:alnum:]]|$)'
+# The design note for this scan — the label-shape rule, its in-block/line-leading arms, its
+# closed noun list and the two declared walls plus the stated residual — sits above
+# BLOCK_SPAN_AWK below, immediately in front of the program it describes.
+mutation_section_from() { # <transcript> [--state] -> the reviewer's section on stdout (empty when
+                          # absent); with --state ONE token instead: none | quoted | live;
+                          # with --range ONE line `<start> <end>` of the LIVE heading's line range
+                          # in the transcript (0 0 when there is no live heading), so the findings
+                          # scan can exempt the section's own rows without a second parser.
+                          # ⛔ --state EXISTS SO THE REFUSAL CAN NAME THE CAUSE IT MEASURED (P3,
+                          # same class as the MUTATION-EXEMPTION-INDENTED sentence below): an empty
+                          # extraction has TWO causes — no heading at all (the reviewer omission) and
+                          # a heading that is PRESENT BUT QUOTED (the paste this PR made one keystroke
+                          # away). They share this one quoting pass, so the classifier cannot drift
+                          # from the extractor — a second reader with a second grammar is the defect
+                          # this whole function was just repaired for.
+  if [ ! -r "$1" ]; then [ "${2:-}" = "--state" ] && printf 'none\n'; [ "${2:-}" = "--range" ] && printf '0 0\n'; return 0; fi
+  local _ms_mode=""
+  [ "${2:-}" = "--state" ] && _ms_mode=state
+  [ "${2:-}" = "--range" ] && _ms_mode=range
+  # The section is the LAST **LIVE** `## MUTATION ATTRIBUTION` heading in the transcript (a reviewer
+  # that quotes the canonical shape and then writes its own claim must be read for its claim),
+  # running to the line before the verdict/marker block that follows it — the caller publishes the
+  # claim, not a second copy of the verdict.
+  #
+  # ⛔ QUOTED MATERIAL IS NEVER THE CLAIM — AND THIS EXTRACTOR HAS TO AGREE, OR IT LAUNDERS AN ECHO
+  # INTO A LIVE CLAIM (P1, fresh review). It used to open at "the last heading wherever that line
+  # sits", i.e. it was FENCE-BLIND and INDENT-BLIND, while the parser it feeds (`brief-gate.sh
+  # --mutation-missing`) refuses both. So a reviewer that merely echoed the canonical block this
+  # prompt now hands it (`## MUTATION ATTRIBUTION` inside a fence, its opening ``` falling OUTSIDE
+  # the extracted range) had its QUOTE promoted to the live claim and republished with the closing
+  # fence stripped back off — and the parser, seeing an unfenced heading plus the harness's own
+  # worked row, ACCEPTED it (rc=0, empty output). That is the false-PASS class #3442 exists for,
+  # newly reachable because this PR hands the reviewer a complete copyable row. A heading inside an
+  # unclosed fence was harvested the same way. So the two quoting rules the parser already enforces
+  # are enforced HERE, on the same definitions:
+  #   • a fence is opened by ``` or ~~~ and closed only by ITS OWN character, in a run AT LEAST as
+  #     long, with no info string — the CommonMark 4.5 rules (spec fetched: "The closing code fence
+  #     must use the same character as the opening fence", "must be at least as long as the opening
+  #     fence", "Closing code fences cannot have info strings");
+  #   • four or more COLUMNS of indent is an indented code block (CommonMark 4.4), so it is quoted
+  #     too — and a fence line indented four columns is quoted code, never a fence.
+  # INDENT IS MEASURED IN COLUMNS, not characters, because a TAB is the next 4-column stop.
+  # An UNBALANCED fence swallows the rest of the transcript, so no live heading is found and the run
+  # refuses — the fail-closed direction, stated so it is not a surprise.
+  #
+  # ⛔ THE CUT GRAMMAR IS THE SEAM'S OWN VERDICT GRAMMAR, NOT A SECOND OPINION (P3, fresh reviews).
+  # The cut used to be a home-made `clean|issues` prefix test, which the verdict readers do NOT use:
+  # `**Verdict:** CLEAN` (accepted by VD_LABEL) and a backtick-decorated `` `REVIEW_VERDICT`: ``
+  # (accepted by VD_MK_VERDICT via MD_DEC) matched neither arm, so the "verbatim reviewer section"
+  # ran past the verdict to EOF and published the verdict line, the marker block and this script's
+  # own status line inside a block captioned as the reviewer's claim. Two readers with two grammars
+  # in one file is the drift this whole seam keeps paying for, so the seam's patterns are passed in
+  # by value and matched here. The old prefix test is kept as an EXTRA arm: the cut can only ever
+  # over-cut into a refusal, never under-cut into an invented claim, so a redundant arm is the safe
+  # side.
+  # ⛔ NO INTERVAL EXPRESSIONS ARE ADDED HERE, AND THE SEAM'S STRINGS ARE PASSED VERBATIM THROUGH
+  # `ENVIRON`, NOT `-v`. Two measured reasons, both from running this program before committing it:
+  #   • `awk -v vd="$VD_CLEAN"` APPLIES ITS OWN ESCAPE PROCESSING to the value, so `\*` collapses to
+  #     `*` and `[\[]` to `[[` — the patterns stopped being valid regexps entirely (`fatal: invalid
+  #     regexp: Unmatched ( or \(`) on every transcript that reached the cut. ENVIRON is a plain
+  #     string table with no escape processing, so what the seam defines is what awk matches.
+  #   • `#{1,6}` is an interval expression, which some `awk` builds (notably an older mawk, the
+  #     default `awk` on a stock ubuntu runner) do not accept. It is `?`-optional in every seam
+  #     pattern that uses it, so a build that cannot parse it still matches the undecorated and
+  #     bold forms; the hash-decorated `### CLEAN` spelling is covered by this program's own
+  #     interval-free prefix arm below. Nothing here depends on an interval being understood.
+  MS_MODE="$_ms_mode" \
+  VD_CLEAN="$VD_CLEAN" VD_CLEAN_URL="$VD_CLEAN_URL" VD_ISSUES="$VD_ISSUES" \
+  VD_LABEL="$VD_LABEL" VD_MK_VERDICT="$VD_MK_VERDICT" VD_MK_COUNT="$VD_MK_COUNT" \
+  awk '
+    BEGIN { mode = ENVIRON["MS_MODE"]
+            vd_clean = ENVIRON["VD_CLEAN"]; vd_clean_url = ENVIRON["VD_CLEAN_URL"]
+            vd_issues = ENVIRON["VD_ISSUES"]; vd_label = ENVIRON["VD_LABEL"]
+            vd_mk_verdict = ENVIRON["VD_MK_VERDICT"]; vd_mk_count = ENVIRON["VD_MK_COUNT"] }
+    { n++; L[n] = $0 }
+    # ⛔ THE BLOCK MUST BE THE CONTRACT OWN MUTATION TABLE, NOT JUST THE FIRST TABLE IN THE SPAN
+    # (P1, round 3 of the fresh review of PR #4268 — MEASURED there under gawk, mawk and nawk).
+    # The contract explicitly offers `NO NEW ASSERTIONS: <why>` INSTEAD of the table, so a section of
+    # `## MUTATION ATTRIBUTION` + that line + a later `| P1 | 2 |` has a first block that is NOT the
+    # mutation table — and exempting it recorded CLEAN over a stated P1 (the `| P1 | 2 |` fail-open
+    # SUMMARY_ROW_RE documents, one position over); with a findings table ABOVE the real table the
+    # WRONG block was exempted and the reviewer own mutation row still blocked (the original bug,
+    # surviving). The discriminator is the header the prompt hands out and tells the reviewer to keep
+    # EXACT: the first row of the block must name `assertion`, `mutant`/`mutation` AND `redden` — the
+    # SAME three the recorder own parser requires (`brief-gate.sh` mutation program:
+    # `t ~ /mutant/ && t ~ /assertion/ && t ~ /redden/`), because that parser is what decides whether
+    # this artifact is acceptable at all; a second, narrower discriminator here would exempt a block
+    # the recorder does not consider the contract table, and a second, wider one would refuse a
+    # table the recorder accepts.
+    # ⛔ "TWO OF THE FOUR CONTRACT WORDS" WAS A FAIL-OPEN, NOT A LOOSER MATCH (P2, round 4 of the
+    # fresh review of PR #4268 — MEASURED here): the natural findings header
+    # `| assertion I checked | what I observed | severity |` names TWO of them, so a FINDINGS table
+    # placed above the attribution table was taken AS the attribution table — its stated `P1` row was
+    # exempted (a clean record over a stated blocker) while the real attribution rows were scanned as
+    # findings. Requiring the recorder three named words cannot match that header (`mutant` absent),
+    # so the walk moves on to the block that IS the contract table. No such block means `0 0`, i.e.
+    # NO exemption — the over-block direction, and the pre-fix behaviour.
+    function _is_mut_table(h,   t, ok) {
+      t = tolower(h)
+      ok = (t ~ /assertion/ && t ~ /mutant|mutation/ && t ~ /redden/)
+      return ok
+    }
+    # ⛔ A ROW OF ANOTHER SHAPE IS NOT A ROW OF THIS TABLE (P2, round 4 of the fresh review of PR
+    # #4268 — MEASURED here: the range ran to the last CONTIGUOUS `|` row, so a `| P1 | 2 |` written
+    # directly under the mutation rows with NO blank line between them was inside the range and
+    # exempted — and that is the `| P1 | 2 |` fail-open SUMMARY_ROW_RE records as previously
+    # introduced and fixed, re-opened one position over). So the block is bounded by the CELL COUNT
+    # the header declares: the count is taken from the header row (the first row of the block) and the
+    # block ends at the first further row that is not of that width. A row occupying fewer/more cells
+    # than the header is a DIFFERENT table or a summary row, never attribution metadata. Measured on
+    # the fixture above: range `3 6` before this bound, `3 5` after it, so the count row is scanned
+    # and blocks.
+    # ⛔ THIS IS DELIBERATELY STRICTER THAN GFM, AND THE DIRECTION IS THE REASON. GFM tolerates a row
+    # whose cell count differs from the header (short rows are padded, long ones truncated), so a
+    # table can RENDER with a `| P1 | 2 |` as its last row — which is exactly the row that must not be
+    # exempted. Exemption is granted on the shape the contract asks for, so a differing width ends it;
+    # the only thing that costs is a false end, i.e. an over-block (a refusal that names the row), the
+    # fail-closed direction. The same holds for a hand-written short separator (`|---|` under a
+    # four-column header): the block ends there, so the rows are scanned as findings.
+    # A cell count is read the way GFM defines a row: the optional outer pipes are not cells, and an
+    # ESCAPED `\|` is cell CONTENT, not a boundary. A row whose width merely LOOKS different (an
+    # unescaped `|` inside a cell) ends the block early, which under-exempts — the over-block
+    # direction, and the pre-fix behaviour.
+    function _cellc(l,   s, i, k, c) {
+      s = l
+      sub(/^[ \t]*\|/, "", s); sub(/\|[ \t]*$/, "", s)
+      k = 1
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") { i++; continue }
+        if (c == "|") k++
+      }
+      return k
+    }
+    # ⛔ A BLOCK ROW IS ANY LINE CARRYING TWO OR MORE CELLS — NOT ONLY A LEADING-PIPE LINE (P3, round 4
+    # of the fresh review of PR #4268 — MEASURED: `brief-gate.sh --mutation-missing` answers rc=0 for a
+    # pipe-less `assertion | mutant | reddened row | observed` table, i.e. GFM allows the omitted
+    # leading pipe and the RECORDER accepts that spelling, so requiring a leading `|` left the issue
+    # own transcript shape over-blocked). The block is still gated by `_is_mut_table` on its FIRST row,
+    # so widening what counts as a row cannot exempt a table that is not the contract table.
+    # ⛔ AND A QUOTED LINE ENDS THE BLOCK (P2, same review — MEASURED: skipping a quoted line without
+    # flushing the open block BRIDGED the mutation table to the next `|` row behind a fence, so the P1
+    # written there was exempted: a clean record over a stated blocker). Quoted material is never the
+    # claim, so it closes the block instead of extending it.
+    function _is_tbl_row(l, q,   p) {
+      if (q) return 0
+      p = gsub(/\|/, "|", l)
+      return (p >= 2)
+    }
+    END {
+      # ── PASS 0: the HTML CODE SPANS, on the SAME definition the verdict parser already enforces ──
+      # ⛔ AN HTML BLOCK IS QUOTATION TOO, AND ITS ABSENCE HERE WAS THE HOLE (BLOCKING, fresh review
+      # of PR #4268, comment 7264574860). PASS 1 handled fences and the 4-column indent only, while
+      # the verdict map (:1729, the `── (3) HTML CODE SPANS` arm — that arm, never a fourth rule)
+      # has treated <pre>/<code> as regions since #2288, so a canonical MUTATION ATTRIBUTION table
+      # PASTED BACK inside <pre> was classified live, published as the reviewer own claim, and its
+      # rows exempted from the blocking scan. MEASURED with the real programs, <pre> + canonical
+      # heading + a row saying `that P1 row` + CLEAN / REVIEW_VERDICT: CLEAN / FINDINGS_BLOCKING: 0:
+      #     pre-fix  → --state live, the row PRINTED, the CLEAN REFUSED (correct)
+      #     at this PR head → --state live, --range `6 8`, nothing printed → a CERTIFIED CLEAN over a
+      #                quoted section, and brief-gate.sh --mutation-missing rc=0 on the republication
+      # i.e. the change turned a false REFUSAL into a false ATTESTATION, strictly the worse direction.
+      # ⛔ THE DEFINITION IS REUSED, NOT REINVENTED: a real tag (the character after the tag name ends
+      # it, so a mention like <codespan or <prev opens nothing), paired with its OWN next closer, and
+      # an opener with no closer running to end-of-file — the same three rules, and the same direction
+      # (over-skipping costs a paid re-run, exit 11 here; under-skipping mints a record). A FOURTH
+      # notion of quoted material is exactly the drift this function was written against.
+      # ⚠️ AN OPEN HTML OPENER WITH NO CLOSER RUNS TO END-OF-FILE, so a transcript that merely MENTIONS
+      # a bare <pre>/<code> and then concludes finds no live heading — the same declared residual and
+      # the same fail-closed direction as the verdict map arm and the fence arm.
+      for (i = 1; i <= n; i++) {
+        lo = tolower(L[i])
+        for (k = 1; k <= 2; k++) {
+          tg = (k == 1) ? "pre" : "code"
+          hpos = index(lo, "<" tg)
+          if (!hpos) continue
+          # ⛔ THE END OF THE LINE IS A TERMINATOR, AND ITS ABSENCE WAS THIS PASS OWN FAIL-OPEN
+          # (P3, advisory of the fresh review at `178f02cf` — MEASURED, and it is the same
+          # false-attestation class this whole pass was added for, one markup edge over). The test
+          # accepted `>`, a space and a tab, so a `<pre` written at the END of its line opened
+          # NOTHING — and CommonMark §4.6 makes exactly that a type-1 start condition (spec
+          # 0.31.2, fetched: *"line begins with the string `<pre` … followed by a space, a tab, the
+          # string `>`, or the end of the line"*). Measured on the §BX(40) fixture with its opener
+          # written `<pre` and nothing after it: `--state` answered `live`, `--range` `6 8`, the
+          # extraction PUBLISHED the quoted table (its `</pre>` and all), and the blocking scan
+          # printed none of its rows — i.e. a CLEAN certified over a quoted section that states a
+          # blocker. With `>` in the same position the same fixture answers `quoted` / `0 0` /
+          # empty extraction and the row is scanned. The fix is the SPEC terminator set, not a
+          # fourth notion of quotation: `""` is the end of the line, and `substr` answers it.
+          hnext = substr(lo, hpos + length(tg) + 1, 1)
+          if (hnext != "" && hnext != ">" && hnext != " " && hnext != "\t") continue
+          if (index(lo, "</" tg)) { hql[i] = 1; continue }
+          hclose = 0
+          for (j = i + 1; j <= n; j++)
+            if (index(tolower(L[j]), "</" tg)) { hclose = j; break }
+          if (!hclose) hclose = n
+          for (t = i; t <= hclose; t++) hql[t] = 1
+        }
+      }
+      # ── PASS 1: mark every QUOTED line (fenced, an indented code block, or an HTML block) ──
+      fence = 0; fencec = ""; fencelen = 0
+      for (i = 1; i <= n; i++) {
+        s = L[i]; col = 0; ln = length(s); q = 1
+        while (q <= ln) {
+          c = substr(s, q, 1)
+          if (c == " ") { col++; q++; continue }
+          if (c == "\t") { col += 4 - (col % 4); q++; continue }
+          break
+        }
+        rest = substr(s, q)
+        quoted[i] = (fence || hql[i]) ? 1 : 0
+        if (col >= 4) { quoted[i] = 1; continue }   # indented code block: quoted, and never a fence
+        if (match(rest, /^(```|~~~)/)) {
+          fc = substr(rest, 1, 1); fl = 0
+          while (substr(rest, fl + 1, 1) == fc) fl++
+          tail = substr(rest, fl + 1)
+          quoted[i] = 1
+          if (!fence) { fence = 1; fencec = fc; fencelen = fl }
+          else if (fc == fencec && fl >= fencelen && tail ~ /^[ \t]*$/) fence = 0
+          continue
+        }
+      }
+      # ── PASS 2: the LAST LIVE heading (and whether ANY heading exists, quoted or not) ──
+      start = 0; any = 0
+      for (i = 1; i <= n; i++) {
+        s = L[i]; sub(/^[ \t]+/, "", s)
+        if (tolower(s) !~ /^#+[ \t]*mutation[ -]attribution/) continue
+        any = 1
+        if (!quoted[i]) start = i
+      }
+      # The classifier reads the SAME two passes as the extraction, so "empty" and "quoted" can
+      # never disagree about this transcript.
+      if (mode == "state") { print (start ? "live" : (any ? "quoted" : "none")); exit }
+      # ⛔ THE RANGE IS DERIVED FROM THE SAME PASSES THE EXTRACTION USES (the live heading, the
+      # quoted map and the verdict cut taken in PASS 3 below), so the scan and the published claim
+      # cannot disagree about which lines are the reviewer claim — and it is then narrowed to the
+      # section own TABLE BLOCK, because only its rows are exempt (P2 at b5526dafd, MEASURED).
+      if (mode == "range" && !start) { print "0 0"; exit }
+      if (!start) exit
+      # ── PASS 3: cut at the first LIVE verdict/marker line after it ──
+      end = n
+      for (i = start + 1; i <= n; i++) {
+        if (quoted[i]) continue
+        s = L[i]; sub(/^[ \t]+/, "", s); tl = tolower(s)
+        if (tl ~ /^#*[ \t]*(\*\*|__)?[ \t]*(clean|issues)([^[:alnum:]_]|$)/) { end = i - 1; break }
+        if (tl ~ /^[ \t]*(\*\*|__)?[ \t]*(review_verdict|findings_blocking)([^[:alnum:]_]|$)/) { end = i - 1; break }
+        if (match(s, vd_clean) || match(s, vd_clean_url) || match(s, vd_issues) || match(s, vd_label) || match(s, vd_mk_verdict) || match(s, vd_mk_count)) { end = i - 1; break }
+      }
+      while (end > start && L[end] ~ /^[ \t]*$/) end--
+      # ⛔ THE RANGE IS THE SECTION OWN TABLE BLOCK, NOT THE WHOLE heading..verdict SPAN (P2, fresh
+      # review of PR #4268 at b5526dafd — MEASURED with the real programs: a transcript of
+      # `## MUTATION ATTRIBUTION` + its table + `## Findings` + `| scripts/x.sh:12 | the guard
+      # returns 0 on a failed read | P1 |` + `CLEAN` answered `1 11` here, so the scan exempted the
+      # LATER findings table and printed nothing — and the same with a `| P1 | 2 |` summary row,
+      # which is the very fail-open SUMMARY_ROW_RE documents as previously introduced and fixed.
+      # The claim is about the ROWS OF THE REVIEWER OWN MUTATION TABLE, so only that CONTIGUOUS
+      # block is exempt — markdown own rule: a blank line, a quoted line, or any non-row line ENDS a
+      # table. It opens at the first block whose FIRST row is the contract table (_is_mut_table) and
+      # closes at the first line after it that is not a row, so a SECOND table — a findings table, or
+      # a blank-separated `| P1 | 2 |` summary row — is scanned exactly as before even though it sits
+      # inside the heading..verdict span, and a fence abutting the mutation table cannot bridge it.
+      # ⛔ THE REMAINING RESIDUAL, STATED AT ITS TRUE WIDTH: a row inside the block that has the
+      # HEADER CELL COUNT but is not attribution (a hand-written `| P1 | 2 | 0 | 0 |` padded to the
+      # width of the table) is still exempted — shape alone cannot tell it from a mutation row. The shape
+      # the fail-opens actually took (`| P1 | 2 |`, two cells, under a four-cell header) is now OUTSIDE
+      # the block by the cell-count bound above. A mutation table with a blank line inside it, or with
+      # a row of a different width, ends early, which is the over-block direction only. The EXTRACTION
+      # (no --range) still publishes the whole section — nothing here narrows what is published.
+      if (mode == "range") {
+        ts = 0; te = 0; bt = 0; be = 0; bw = 0
+        for (i = start; i <= end; i++) {
+          row = _is_tbl_row(L[i], quoted[i])
+          if (row && (!bt || _cellc(L[i]) == bw)) {
+            if (!bt) { bt = i; bw = _cellc(L[i]) }
+            be = i
+            continue
+          }
+          if (!bt) continue
+          if (_is_mut_table(L[bt])) { ts = bt; te = be; break }
+          bt = 0; be = 0; bw = 0
+          if (!row) continue
+          bt = i; be = i; bw = _cellc(L[i])
+        }
+        if (!ts && bt && _is_mut_table(L[bt])) { ts = bt; te = be }
+        if (!ts) { print "0 0"; exit }
+        print ts " " te; exit
+      }
+      for (i = start; i <= end; i++) print L[i]
+    }
+  ' "$1"
+}
+# ⛔ THE MUTATION-ATTRIBUTION SECTION IS READ HERE, BEFORE THE FINDINGS SCAN, BECAUSE THE SCAN
+# CONSUMES ITS LINE RANGE (issue #4233, the third shape). The reviewer’s own section is a
+# REQUIRED artifact (agent-infra#3442) whose table columns are `assertion | mutant | reddened row |
+# observed` — so its rows name the SEVERITY LABELS OF ITS OWN MUTATION ROWS ("that P1 row",
+# "use the P2 mutant"), which the scan’s table-row arm read as findings and the contradiction gate
+# then refused as a `self-contradicting CLEAN verdict`, posting and recording nothing. The section is
+# reviewer-authored METADATA, not a findings table, so the scan exempts its ROWS from the table cue
+# only (every other line in the range is scanned as before, and every cue outside it is unchanged).
+# ONE definition, not a second parser: the same function the non-vacuity arm below uses to publish
+# the section is the one whose range the scan is given, and `--range` answers from the SAME passes.
 # ⛔ THE LINE-LEADING BLOCKING SCAN IS `leads()` IN THE awk PROGRAM BELOW, not a second grep here.
 # It used to be `BLOCK_RE` + a separate grep in the union, and the summary exception ("`**P0**:
 # none.` is a count") could only be applied to one of the two — so a clean reviewer's own P0/P1
@@ -2101,8 +2711,49 @@ function leads(s,   after) {
   if (after ~ /^[[:alnum:]]/) { DE = 0; return 0 }
   return 1
 }
+# ⛔ THE ATTRIBUTION REFERENCES ARE STRIPPED, NOT THE ROW (P2, fresh review of PR #4268, comment
+# 7264574860). Three bounded forms, all of them SEVERITY REFERENCES to the reviewer own mutation rows
+# rather than statements about the diff: `that P1 row`, `use the P2 mutant` (that/this/the + a row noun)
+# and `MUTATION (P1)`. Nothing else is removed — see the note in END on the exemption for why the
+# surviving-SEVERITY test (`_row_states_finding`: token OR `label()` word) is the sound one.
+function _strip_attr(l,   s) {
+  s = l
+  gsub(/([Tt]hat|[Tt]his|[Tt]he)[ \t]+[Pp][0-2][ \t]+(row|rows|mutant|mutants|mutation|mutations|assertion|assertions)/, " ", s)
+  gsub(/(MUTATION|[Mm]utation)[ \t]*\([Pp][0-2]\)/, " ", s)
+  return s
+}
+# Does the row still state a severity of its own, i.e. would it be scanned as a finding?
+# ⛔ TWO VOCABULARIES, NOT ONE (P2, fresh review at dcd8ec128 — the BLOCKING finding). This test was a
+# `P0-P2` TOKEN proxy, and the exemption soundness argument was written on it: "the scan can only
+# print a line through `label()` or `leads()`, and both require a P0-P2 token". That is FALSE for
+# `label()`, whose WORD arms (`[High] …`, `**Blocker** …`, `Severity: high …`, `Blocker: path:12`) fire
+# on a line carrying no `P<n>` at all — the vocabulary this scanner was deliberately extended to
+# recognise in the tenth fresh review of #2288. So a canonical attribution row whose OBSERVED cell
+# stated a real blocker in that vocabulary was exempted, `counts_only` was never reached, and CLEAN
+# was certified over a stated blocker (MEASURED: `| … | that P1 row | [High] scripts/x.sh:12 — the guard
+# returns 0 on a failed read |` answered EXEMPT here while the scanner PRINTED it with the exemption
+# disabled).
+# ⛔ THE TOKEN TEST IS KEPT AND `label()` IS OR-ED IN, ON PURPOSE: the exemption may only ever NARROW,
+# so no row that blocked at dcd8ec128 may start being exempt, and `label()` can only ADD a block (its
+# only non-word arms all require a `P<n>` token, so on a stripped row carrying no token it is exactly
+# the word vocabulary — there is no second severity grammar here, it is the scan own definition).
+# `leads()` needs no arm of its own: it requires a LINE-LEADING P0-P2 token, which the token test
+# already catches, and `_strip_attr` never removes a leading token.
+# `label()` writes the program-global LS/LE/DE/DEC/NOUN_CUE and the caller needs those for the SAME
+# line own `cue` computation, so they are saved and restored here rather than left clobbered.
+function _row_states_finding(l,   s, _ls, _le, _de, _dec, _noun, _r) {
+  s = _strip_attr(l)
+  _ls = LS; _le = LE; _de = DE; _dec = DEC; _noun = NOUN_CUE
+  _r = (s ~ /[Pp][0-2]/) || label(s)
+  LS = _ls; LE = _le; DE = _de; DEC = _dec; NOUN_CUE = _noun
+  return _r
+}
 { L[NR] = $0 }
 END {
+  # ⛔ THE SECTION RANGE ARRIVES THROUGH ENVIRON, NOT `-v` (the same measured reason the section
+  # reader uses it: `-v` applies its own escape processing to the value). Absent or malformed means
+  # `0`, which makes the exemption unreachable — the fail-closed default.
+  ms_start = ENVIRON["MS_START"] + 0; ms_end = ENVIRON["MS_END"] + 0
   # ⛔ A FENCED BLOCK IS QUOTATION, NOT A FINDING (P2, sixth fresh review): a genuinely clean review
   # that quotes this tool own output contract (`  [P0|P1|P2] <file>:<line> — …`) or reproduces a
   # fixture inside a ``` fence was read as a blocking finding, so its CLEAN contradicted it and the
@@ -2138,6 +2789,59 @@ END {
     if (after ~ /^[[:space:]*_:|.,;—–-]*$/ && L[i + 1] != "" && counts_only(L[i + 1])) continue
     loc   = (raw ~ /[[:alnum:]_\/.-]+:[0-9]+/)
     table = (raw ~ /^[[:space:]]*\|/)
+    # ⛔ A ROW OF THE REVIEWER OWN MUTATION-ATTRIBUTION TABLE IS METADATA, NOT A FINDING
+    # (issue #4233, third shape — MEASURED on PR #4261). The section is required by
+    # agent-infra#3442 and its columns are `assertion | mutant | reddened row | observed`, so its rows
+    # name the SEVERITY LABELS OF ITS OWN MUTATION ROWS (`that P1 row`, `use the P2 mutant`) — and a
+    # row also carries a `path:line` in its first cell, which the line-wide `loc` arm would read as a
+    # location for a token in a LATER cell. Together those refused a genuine CLEAN as
+    # self-contradicting: nothing posted, no record written, and a re-run reproduces it (an
+    # unsatisfiable loop). Every OTHER line in the range is scanned exactly as before, and every cue
+    # OUTSIDE the range is unchanged, so a findings table, a `[P1]` line or a `P1: path:line` anywhere
+    # else still blocks. The residual this leaves is declared AT ITS TRUE WIDTH: a real blocking
+    # finding written in a row of that SAME block — that is, a row carrying the HEADER CELL COUNT,
+    # such as a hand-written `| P1 | 2 | 0 | 0 |` padded out to the table width — is not counted by
+    # this scan. SHAPE ALONE cannot distinguish it from an attribution row, which is why the
+    # `_cellc` cell-count bound in the section reader above (not this sentence) is what closes the
+    # shapes the fail-opens actually took: `| P1 | 2 |` is TWO cells under a four-cell header, so it
+    # ENDS the block and is still scanned. §BX(32)/(33) pin that, and it was MEASURED at this head
+    # with the real programs — the abutting two-cell row answers range `3 5` and is printed (refused);
+    # its four-cell padded twin answers range `3 6` and is exempted. An EARLIER drafting of this
+    # paragraph gave the two-cell row as the residual, which the width bound had already closed, so a
+    # reader would have gone looking for a hole that no longer exists while the real one went unnamed
+    # (P3, fresh review of PR #4268 at 41c47fc1f8a7). The section is
+    # published verbatim in the artifact, so the claim is visible to a human, but this scan no longer
+    # counts it, and the recorder veto in `record-review.sh` is keyed on declared `Outcome:` counts
+    # rather than on severity rows, so it does not independently catch it.
+    # ⛔ AND THE ROW TEST IS CELL COUNT, NOT A LEADING PIPE: GFM (and the recorder parser) accept
+    # `assertion | mutant | reddened row | observed`, so the exemption must read that spelling too, or
+    # the issue own transcript shape stays over-blocked (P3, round 4). This is the SAME rule the
+    # section reader states as `_is_tbl_row` — that function lives in the OTHER awk program (they are
+    # program-local), so the rule is written here on a COPY of the line, never on `raw` itself.
+    # ⛔ AND ONLY A ROW THAT STATES NOTHING BUT ATTRIBUTION REFERENCES IS EXEMPT (P2, fresh review of
+    # PR #4268, comment 7264574860 — MEASURED with the real programs: the width bound alone exempted
+    # ANY same-width row, so `| P1 | 2 | 0 | 0 |` padded to the table width, a canonical row whose
+    # OBSERVED cell says `the row STAYED GREEN — the guard is vacuous (P1)`, and
+    # `| scripts/x.sh:12 | the guard returns 0 on a failed read | P1 | blocking |` all stopped being
+    # counted — a stated blocker inside the very table, certified). The exemption exists for the
+    # reviewer SEVERITY REFERENCES to its own mutation rows (`that P1 row`, `use the P2 mutant`,
+    # `MUTATION (P1)`), so those spans are stripped and the row is exempted ONLY when no severity of
+    # its own — token OR word, see `_row_states_finding` — survives the strip. That is a NARROWING,
+    # never a widening: a row that still states a severity keeps being scanned exactly as before this
+    # change, every cue included.
+    # SOUNDNESS, not a heuristic — and the proof is now stated about BOTH vocabularies (P2, fresh review
+    # at dcd8ec128: the earlier proof claimed `label()` AND `leads()` both require a P0-P2 token, which
+    # is false for the `label()` WORD arms, so a blocker written in the code-review skill own vocabulary
+    # — `[High] scripts/x.sh:12 — …` — was exempted and the run certified CLEAN over it). The test is
+    # the token OR `label()`, i.e. the same two detectors the scan itself runs, so "the row states no
+    # severity of its own" is exactly "this row cannot be a finding except through a reference", which
+    # is the whole subject of the exemption. A P3-only row is exempted and cannot block either way
+    # (this file contract: a P3 nit never blocks).
+    # ⚠️ STATED RESIDUAL (over-block direction, a paid re-run, never a record over a blocker): a
+    # reference spelling outside the bounded forms below — e.g. `the P1/mutant pair` — is not stripped,
+    # so the row blocks. That is the direction this file always chooses when shape and meaning disagree.
+    _row = raw
+    if (gsub(/\|/, "|", _row) >= 2 && ms_start > 0 && i >= ms_start && i <= ms_end && !_row_states_finding(raw)) continue
     # ⛔ A TABLE SCAFFOLD IS NOT A FINDING (P3, fresh review of #2288 — over-block: a paid review
     # discarded). A clean report that closes with `| P0 | P1 | P2 |` / `|---|---|---|` /
     # `| 0 | 0 | 0 |` was refused: the HEADER row leads with a severity token and sits in a table,
@@ -2193,6 +2897,20 @@ SUMMARY_ROW_RE='^[[:space:]]*\|?[[:space:]]*(\*\*|__)?[[:space:]]*P[0-3][[:space
 TABLE_HDR_RE='^[[:space:]]*\|([[:space:]]*(\*\*|__)?[[:space:]]*P[0-3][[:space:]]*(\*\*|__)?[[:space:]]*\|)+[[:space:]]*$'
 TABLE_SEP_RE='^[[:space:]]*\|([[:space:]]*[-:]+[[:space:]]*\|)+[[:space:]]*$'
 FINDINGS="$(grep -aiE "$SEV_RE" "$LOG" 2>/dev/null | grep -avE "$SUMMARY_ROW_RE" | grep -avE "$TABLE_HDR_RE" | grep -avE "$TABLE_SEP_RE" || true)"
+# ⛔ THIS CHANNEL IS NOT GIVEN THE MUTATION RANGE, AND IT NO LONGER NEEDS IT (P2, fresh review of PR
+# #4268, comment 7264574860: "`$FINDINGS` is not given the mutation range, so rows the record exempts
+# are still published as non-blocking notes"). The reviewer's objection is exact and it was right for
+# the rule as drafted — a row dropped by WIDTH alone could still be SELECTED here (this grep keys on a
+# LINE-LEADING `P0-P3`, which a padded `| P1 | 2 | 0 | 0 |` row satisfies), so the record said it did
+# not block while a note published it. The exemption was narrowed for that reason (see the scanner's
+# `_strip_attr`/`_row_states_finding`): it now drops ONLY a row that states no severity of its own
+# after its attribution REFERENCES are removed, and a surviving severity — token OR word — is precisely
+# what BLOCKS — so such a row can never reach this channel, it refuses the run first.
+# ⚠️ THE ONE REMAINING OVERLAP IS P3 AND IT IS CORRECT: `SEV_RE` admits P3 while nothing in the blocking
+# scan does, so a `| P3 nit | … |` attribution row can be exempted AND published here — which is what
+# this comment exists to do (the reviewer's P3 notes go in their own comment) and never a verdict input.
+# Applying the range here as a BLANKET sed would suppress a genuine finding written inside the block,
+# so the reconciliation is the narrowed exemption, not a second, coarser filter on this channel.
 # The union is composed HERE — composing it above `SUMMARY_ROW_RE` (the first attempt at this fix)
 # left it assigned before the row filter existed and then silently OVERWRITTEN, so the widened scan
 # was dead code and the fail-open survived.
@@ -2204,10 +2922,50 @@ FINDINGS="$(grep -aiE "$SEV_RE" "$LOG" 2>/dev/null | grep -avE "$SUMMARY_ROW_RE"
 # class the file already refuses elsewhere ("A FAILED READ IS NOT AN EMPTY VALUE"): the scanner's
 # own exit status is checked, and a non-zero one REFUSES (exit 10, no record) instead of certifying.
 BLOCK_SCAN_FILE="$RUN_DIR/blocking-findings.raw"
+# ⛔ THE REVIEWER'S OWN MUTATION-ATTRIBUTION RANGE, SO ITS ROWS ARE NOT READ AS FINDINGS (issue #4233,
+# the third shape — MEASURED on PR #4261's preserved transcript: a CLEAN review over a mutation table
+# naming `MUTATION (P1)` / `that P1 row` / `use the P2 mutant` was refused as a `self-contradicting
+# CLEAN verdict`, its artifact never posted and its record never written). The section is a REQUIRED
+# artifact (agent-infra#3442) whose columns are `assertion | mutant | reddened row | observed`, so a
+# severity label in one of its rows names WHICH mutation row is reddened — metadata about the
+# reviewer's own assertions, never a finding in the diff. The range comes from the SAME function that
+# publishes the section (one definition, not a second grammar), and an unreadable/absent range is
+# `0 0`, i.e. NO exemption: the fail-closed default is exactly the behaviour before this change.
+# ⛔ A FAILED READ OF THE RANGE IS NOT "NO HEADING" (P2, fresh review of PR #4268, comment
+# 7264574860). This read was `$(… 2>/dev/null || true)` and then sanitised to `0 0`, so an awk that
+# could not RUN the program — exactly the `-v`/dialect failure this function own comments were written
+# for — was indistinguishable from a transcript with no live heading, and silently degraded to the
+# pre-fix over-block with no diagnostic and no test pinning it. The sibling rule three stages down
+# ("A FAILED READ IS NOT AN EMPTY VALUE") is applied here now: the status is measured, and a non-zero
+# one REFUSES rather than choosing an exemption policy on a range nothing actually computed.
+MUT_SECTION_RANGE="$(mutation_section_from "$LOG" --range 2>"$RUN_DIR/mutation-range.err")"
+MS_RANGE_RC=$?
+if [ "$MS_RANGE_RC" -ne 0 ]; then
+  err "$PROG: the MUTATION-ATTRIBUTION range reader failed (rc=$MS_RANGE_RC) — the reviewer's transcript could not be read for its own attribution table, so whether its rows are metadata or findings is unknown."
+  err "  This is a tool failure, NOT a clean review and not \"no section\": no comment was posted and NO record was written."
+  err "  Reader stderr: $(head -3 "$RUN_DIR/mutation-range.err" 2>/dev/null | tr '\n' ' ')"
+  die "$E_SCAN" "the mutation-section range read did not run — re-run where awk works (transcript: $TRANSCRIPT)"
+fi
+MS_START="${MUT_SECTION_RANGE%% *}"; MS_END="${MUT_SECTION_RANGE##* }"
+case "${MS_START:-}" in ''|*[!0-9]*) MS_START=0 ;; esac
+case "${MS_END:-}" in ''|*[!0-9]*) MS_END=0 ;; esac
+[ "$MS_START" -gt 0 ] && [ "$MS_END" -ge "$MS_START" ] || { MS_START=0; MS_END=0; }
+# ⛔ AND THE SAME ROWS ARE METADATA FOR THE COUNT READER TOO (P2, round 5 of the fresh review of PR
+# #4268 — MEASURED: the reviewer's own mutation row
+# `| §BX(5)–(7) findings table row OUTSIDE the section still blocks | ... |` was read as a report
+# of SEVEN live findings ("–(7) findings" + the `still` cue) by `refuse_counted_clean`, so a CLEAN with
+# FINDINGS_BLOCKING: 0 was refused as an unreconciled verdict and a PAID review was discarded with
+# nothing posted — and the prompt rebuilds the same table, so a re-run reproduces it). The rows are
+# collected ONCE, from the same block the severity scan is given, and the count reader skips exactly
+# those lines: the mutation table describes the reviewer assertions, it does not report findings.
+MUT_ROWS_FILE="$RUN_DIR/mutation-rows.txt"
+: > "$MUT_ROWS_FILE"
+if [ "$MS_START" -gt 0 ]; then sed -n "${MS_START},${MS_END}p" "$LOG" >> "$MUT_ROWS_FILE" 2>/dev/null || true; fi
 # ⛔ CAPTURE THE STATUS BEFORE NEGATING IT (P3, fifth fresh review): inside `if ! cmd; then`, `$?`
 # is the NEGATED status — 0 — so the one message whose job is to name a tool failure reported
 # "awk rc=0". Measure first, then test.
-awk "$BLOCK_SPAN_AWK" "$LOG" > "$BLOCK_SCAN_FILE" 2>"$RUN_DIR/blocking-findings.err"
+MS_START="$MS_START" MS_END="$MS_END" \
+  awk "$BLOCK_SPAN_AWK" "$LOG" > "$BLOCK_SCAN_FILE" 2>"$RUN_DIR/blocking-findings.err"
 BLOCK_SCAN_RC=$?
 if [ "$BLOCK_SCAN_RC" -ne 0 ]; then
   err "$PROG: the blocking-finding SCANNER failed (awk rc=$BLOCK_SCAN_RC) — the reviewer's transcript could not be read for P0/P1/P2 findings, so a clean verdict cannot be certified."
@@ -2609,6 +3367,21 @@ refuse_counted_clean() {
     || die "$E_SCAN" "the transcript-analysis file $_src is missing or unreadable — the count guard cannot be shown to have run, so no verdict is recorded (transcript: $TRANSCRIPT)"
   while IFS= read -r _vl; do
     [ -n "$_vl" ] || continue
+    # ⛔ A ROW OF THE REVIEWER OWN MUTATION TABLE IS METADATA HERE TOO (P2, round 5 of the fresh
+    # review of PR #4268 — MEASURED: `| §BX(5)–(7) findings table row … still blocks |` was read as a
+    # report of seven live findings by this very guard, which refused a CLEAN whose marker said
+    # FINDINGS_BLOCKING: 0 and discarded a paid review). The severity scan already exempts these rows
+    # (issue #4233, third shape); the count channel reads the SAME block, from the SAME range, so it
+    # obeys the same rule. A row outside that block is still read as before, and the declared residual
+    # is unchanged: a real count written in a row of the mutation table itself is not read.
+    # ⛔ AND A QUOTE-BEARING ROW IS LEFT TO `unquote()` (issue #4233 REOPENED, PR #4253): that function
+    # decides LIVENESS inside an inline quotation (`"no shipped template is an unmapped declaration
+    # error"` is a citation; `"2 blocking defects remain"` is a report), and skipping the whole row here
+    # would make it dead code for the only line class it governs — measured: it turned §BV(2)'s
+    # mutation control green-on-a-broken-blanking, i.e. it silently retired a shipped defence instead of
+    # composing with it. A row with NO double quote has nothing to unquote, so it is metadata and only
+    # metadata; a quote-bearing row keeps the finer rule.
+    if [[ "$_vl" != *'"'* ]] && grep -Fxq -f "$MUT_ROWS_FILE" <<<"$_vl" 2>/dev/null; then continue; fi
     # (b) an EARLIER verdict-shaped line that says ISSUES is a contradiction, whatever its count.
     # ONLY ON A VERDICT-SHAPED LINE: the count channel is the whole survivor set (a count can hide on
     # an unshaped line), but a bare mention of the word "issues" in prose is not a verdict — so this
@@ -2942,124 +3715,6 @@ fi
 # ARTIFACT carries the table OR a `NO NEW ASSERTIONS: <why>` line, so the docs-only class this issue
 # measured satisfies it with that one line — and this file asks the identical question of the
 # identical text. No second opinion about what "adds an assertion" means exists here.
-mutation_section_from() { # <transcript> [--state] -> the reviewer's section on stdout (empty when
-                          # absent); with --state ONE token instead: none | quoted | live.
-                          # ⛔ --state EXISTS SO THE REFUSAL CAN NAME THE CAUSE IT MEASURED (P3,
-                          # same class as the MUTATION-EXEMPTION-INDENTED sentence below): an empty
-                          # extraction has TWO causes — no heading at all (the reviewer omission) and
-                          # a heading that is PRESENT BUT QUOTED (the paste this PR made one keystroke
-                          # away). They share this one quoting pass, so the classifier cannot drift
-                          # from the extractor — a second reader with a second grammar is the defect
-                          # this whole function was just repaired for.
-  if [ ! -r "$1" ]; then [ "${2:-}" = "--state" ] && printf 'none\n'; return 0; fi
-  local _ms_mode=""
-  [ "${2:-}" = "--state" ] && _ms_mode=state
-  # The section is the LAST **LIVE** `## MUTATION ATTRIBUTION` heading in the transcript (a reviewer
-  # that quotes the canonical shape and then writes its own claim must be read for its claim),
-  # running to the line before the verdict/marker block that follows it — the caller publishes the
-  # claim, not a second copy of the verdict.
-  #
-  # ⛔ QUOTED MATERIAL IS NEVER THE CLAIM — AND THIS EXTRACTOR HAS TO AGREE, OR IT LAUNDERS AN ECHO
-  # INTO A LIVE CLAIM (P1, fresh review). It used to open at "the last heading wherever that line
-  # sits", i.e. it was FENCE-BLIND and INDENT-BLIND, while the parser it feeds (`brief-gate.sh
-  # --mutation-missing`) refuses both. So a reviewer that merely echoed the canonical block this
-  # prompt now hands it (`## MUTATION ATTRIBUTION` inside a fence, its opening ``` falling OUTSIDE
-  # the extracted range) had its QUOTE promoted to the live claim and republished with the closing
-  # fence stripped back off — and the parser, seeing an unfenced heading plus the harness's own
-  # worked row, ACCEPTED it (rc=0, empty output). That is the false-PASS class #3442 exists for,
-  # newly reachable because this PR hands the reviewer a complete copyable row. A heading inside an
-  # unclosed fence was harvested the same way. So the two quoting rules the parser already enforces
-  # are enforced HERE, on the same definitions:
-  #   • a fence is opened by ``` or ~~~ and closed only by ITS OWN character, in a run AT LEAST as
-  #     long, with no info string — the CommonMark 4.5 rules (spec fetched: "The closing code fence
-  #     must use the same character as the opening fence", "must be at least as long as the opening
-  #     fence", "Closing code fences cannot have info strings");
-  #   • four or more COLUMNS of indent is an indented code block (CommonMark 4.4), so it is quoted
-  #     too — and a fence line indented four columns is quoted code, never a fence.
-  # INDENT IS MEASURED IN COLUMNS, not characters, because a TAB is the next 4-column stop.
-  # An UNBALANCED fence swallows the rest of the transcript, so no live heading is found and the run
-  # refuses — the fail-closed direction, stated so it is not a surprise.
-  #
-  # ⛔ THE CUT GRAMMAR IS THE SEAM'S OWN VERDICT GRAMMAR, NOT A SECOND OPINION (P3, fresh reviews).
-  # The cut used to be a home-made `clean|issues` prefix test, which the verdict readers do NOT use:
-  # `**Verdict:** CLEAN` (accepted by VD_LABEL) and a backtick-decorated `` `REVIEW_VERDICT`: ``
-  # (accepted by VD_MK_VERDICT via MD_DEC) matched neither arm, so the "verbatim reviewer section"
-  # ran past the verdict to EOF and published the verdict line, the marker block and this script's
-  # own status line inside a block captioned as the reviewer's claim. Two readers with two grammars
-  # in one file is the drift this whole seam keeps paying for, so the seam's patterns are passed in
-  # by value and matched here. The old prefix test is kept as an EXTRA arm: the cut can only ever
-  # over-cut into a refusal, never under-cut into an invented claim, so a redundant arm is the safe
-  # side.
-  # ⛔ NO INTERVAL EXPRESSIONS ARE ADDED HERE, AND THE SEAM'S STRINGS ARE PASSED VERBATIM THROUGH
-  # `ENVIRON`, NOT `-v`. Two measured reasons, both from running this program before committing it:
-  #   • `awk -v vd="$VD_CLEAN"` APPLIES ITS OWN ESCAPE PROCESSING to the value, so `\*` collapses to
-  #     `*` and `[\[]` to `[[` — the patterns stopped being valid regexps entirely (`fatal: invalid
-  #     regexp: Unmatched ( or \(`) on every transcript that reached the cut. ENVIRON is a plain
-  #     string table with no escape processing, so what the seam defines is what awk matches.
-  #   • `#{1,6}` is an interval expression, which some `awk` builds (notably an older mawk, the
-  #     default `awk` on a stock ubuntu runner) do not accept. It is `?`-optional in every seam
-  #     pattern that uses it, so a build that cannot parse it still matches the undecorated and
-  #     bold forms; the hash-decorated `### CLEAN` spelling is covered by this program's own
-  #     interval-free prefix arm below. Nothing here depends on an interval being understood.
-  MS_MODE="$_ms_mode" \
-  VD_CLEAN="$VD_CLEAN" VD_CLEAN_URL="$VD_CLEAN_URL" VD_ISSUES="$VD_ISSUES" \
-  VD_LABEL="$VD_LABEL" VD_MK_VERDICT="$VD_MK_VERDICT" VD_MK_COUNT="$VD_MK_COUNT" \
-  awk '
-    BEGIN { mode = ENVIRON["MS_MODE"]
-            vd_clean = ENVIRON["VD_CLEAN"]; vd_clean_url = ENVIRON["VD_CLEAN_URL"]
-            vd_issues = ENVIRON["VD_ISSUES"]; vd_label = ENVIRON["VD_LABEL"]
-            vd_mk_verdict = ENVIRON["VD_MK_VERDICT"]; vd_mk_count = ENVIRON["VD_MK_COUNT"] }
-    { n++; L[n] = $0 }
-    END {
-      # ── PASS 1: mark every QUOTED line (fenced, or an indented code block) ──
-      fence = 0; fencec = ""; fencelen = 0
-      for (i = 1; i <= n; i++) {
-        s = L[i]; col = 0; ln = length(s); q = 1
-        while (q <= ln) {
-          c = substr(s, q, 1)
-          if (c == " ") { col++; q++; continue }
-          if (c == "\t") { col += 4 - (col % 4); q++; continue }
-          break
-        }
-        rest = substr(s, q)
-        quoted[i] = fence
-        if (col >= 4) { quoted[i] = 1; continue }   # indented code block: quoted, and never a fence
-        if (match(rest, /^(```|~~~)/)) {
-          fc = substr(rest, 1, 1); fl = 0
-          while (substr(rest, fl + 1, 1) == fc) fl++
-          tail = substr(rest, fl + 1)
-          quoted[i] = 1
-          if (!fence) { fence = 1; fencec = fc; fencelen = fl }
-          else if (fc == fencec && fl >= fencelen && tail ~ /^[ \t]*$/) fence = 0
-          continue
-        }
-      }
-      # ── PASS 2: the LAST LIVE heading (and whether ANY heading exists, quoted or not) ──
-      start = 0; any = 0
-      for (i = 1; i <= n; i++) {
-        s = L[i]; sub(/^[ \t]+/, "", s)
-        if (tolower(s) !~ /^#+[ \t]*mutation[ -]attribution/) continue
-        any = 1
-        if (!quoted[i]) start = i
-      }
-      # The classifier reads the SAME two passes as the extraction, so "empty" and "quoted" can
-      # never disagree about this transcript.
-      if (mode == "state") { print (start ? "live" : (any ? "quoted" : "none")); exit }
-      if (!start) exit
-      # ── PASS 3: cut at the first LIVE verdict/marker line after it ──
-      end = n
-      for (i = start + 1; i <= n; i++) {
-        if (quoted[i]) continue
-        s = L[i]; sub(/^[ \t]+/, "", s); tl = tolower(s)
-        if (tl ~ /^#*[ \t]*(\*\*|__)?[ \t]*(clean|issues)([^[:alnum:]_]|$)/) { end = i - 1; break }
-        if (tl ~ /^[ \t]*(\*\*|__)?[ \t]*(review_verdict|findings_blocking)([^[:alnum:]_]|$)/) { end = i - 1; break }
-        if (match(s, vd_clean) || match(s, vd_clean_url) || match(s, vd_issues) || match(s, vd_label) || match(s, vd_mk_verdict) || match(s, vd_mk_count)) { end = i - 1; break }
-      }
-      while (end > start && L[end] ~ /^[ \t]*$/) end--
-      for (i = start; i <= end; i++) print L[i]
-    }
-  ' "$1"
-}
 
 # ⛔ THE STRUCTURED MARKER GATE, ON THE SAME ONE PATH, AND AFTER THE FINDINGS ARMS (issue #2670).
 # A prose CLEAN alone is no longer a verdict: the marker makes "reports findings" a field comparison
@@ -3765,12 +4420,48 @@ if [ "$VERDICT" = clean ]; then
       # (quoted → `quoted`) and a genuine omission (`none`). The remedy differs — a paste needs the
       # reviewer told not to fence it, an omission needs the reviewer told it is missing — so the
       # sentence is chosen by measurement, like the INDENTED and REDACTION arms below it.
-      _ms_state="$(mutation_section_from "$LOG" --state 2>/dev/null)"
+      # ⛔ THREE QUOTING FORMS, NAMED: the classifier reads the extractor own quoted map, which covers a
+      # fence, a 4-column indent AND an HTML <pre>/<code> block — the third form this file has treated as
+      # quotation since #2288, and the one whose absence from the extractor was the BLOCKING finding in
+      # the review of PR #4268 (comment 7264574860). The sentence names all three so a reviewer whose
+      # block was pasted inside <pre> is not told to un-fence something that was never fenced.
+      # ⛔ THE SIBLING READ OF THE SAME FUNCTION AT THE SAME SEAM (P3, fresh review at dcd8ec128 — the
+      # `--range` read above measures its rc for exactly this reason, and this one, one line over, did
+      # not). A failed awk here yields an empty `_ms_state`, which takes the `else` arm and tells the
+      # operator "REVIEWER OMISSION" — sending them to re-run the reviewer into the same tool failure,
+      # the unsatisfiable loop these comments exist to remove. It is not a fail-open (both arms reach
+      # `die "$E_VACUOUS"`, rc 11) and `MS_CAUSE` is message-only, so only the DIAGNOSIS was wrong; the
+      # rule is still the file's own ("A FAILED READ IS NOT AN EMPTY VALUE"), and an unknown state must
+      # refuse as a TOOL failure at E_SCAN, never be reported as a claim about the reviewer's output.
+      _ms_state="$(mutation_section_from "$LOG" --state 2>"$RUN_DIR/mutation-state.err")"
+      _ms_state_rc=$?
+      if [ "$_ms_state_rc" -ne 0 ]; then
+        # ⛔ SAY WHAT IS TRUE AT *THIS* SEAM, NOT WHAT IS TRUE AT THE RANGE READER (P3, finding 1 of the
+        # fresh review at `178f02cf`). "no comment was posted" is the `--range` reader's `:2767` wording,
+        # where it IS true — that read runs before anything is published. Here it is FALSE whenever the
+        # transcript carries a non-severity note: `post_comment` publishes the reviewer's non-blocking
+        # NOTES comment at `:4084` (under `VERDICT = clean` with a non-empty FINDINGS), ~200 lines ABOVE
+        # this arm, and `SEV_RE` (`:1921`) admits a line-leading `P3` that nothing in the blocking scan
+        # can block on — so a CLEAN transcript with a P3 note and no live MUTATION ATTRIBUTION arrives
+        # here with the notes comment ALREADY LIVE. Telling the operator no comment was posted sends
+        # them to re-run a review whose notes are already on the PR, and the re-run posts a second one.
+        # Nothing mints either way (rc 10, no record, no verdict artifact), so this is the DIAGNOSIS
+        # being wrong, not a fail-open. The wording below is the one every other post-`:4066` refusal in
+        # this file already uses (`:4182`, `:4214`, `:4222`, `:4230`, `:4302`) — "NOTHING was posted as a
+        # review artifact" keeps the notes comment OUT of the claim, which is exactly the distinction
+        # that was lost. Pinned by the §BX arm whose transcript DOES carry a P3 note (run against this
+        # same state-read mutant), with a mutant that restores the old sentence.
+        err "$PROG: the MUTATION-ATTRIBUTION state reader failed (rc=$_ms_state_rc) — whether the reviewer's missing block is a QUOTED paste or a genuine OMISSION could not be determined, so neither cause may be reported."
+        err "  This is a tool failure (the same class as the range reader above), NOT a reviewer error: NOTHING was posted as a review artifact and NO record was written."
+        err "  The reviewer's non-blocking NOTES comment, if this run published one, is ALREADY LIVE on the PR — it is not a review artifact, the recorder never reads it, and this failure does not retract it."
+        err "  Reader stderr: $(head -3 "$RUN_DIR/mutation-state.err" 2>/dev/null | tr '\n' ' ')"
+        die "$E_SCAN" "the mutation-section state read did not run — re-run where awk works (transcript: $TRANSCRIPT)"
+      fi
       MS_CAUSE=""
       if [ "$_ms_state" = "quoted" ]; then
         MS_CAUSE="quoted-material"
-        err "$PROG: the reviewer concluded CLEAN and DID write a '## MUTATION ATTRIBUTION' heading — but it sits inside QUOTED MATERIAL (a fenced block, or four-or-more-column indent), so it is the canonical shape this run handed it PASTED BACK, not the reviewer's own claim. record-review.sh reads quoted material as quoted, never as the claim (agent-infra#3442), so the comment this run would post could never be recorded."
-        err "  This is a REVIEWER-SIDE PASTE, not a code defect and not a failure of this script's extraction: refusing it is the point — publishing a quote as the live claim is exactly the false-PASS class #3987 exists for (the harness's own worked row would be minted as the reviewer's evidence). Re-run the review, and ask for the block at COLUMN 0, OUTSIDE any fence or indent."
+        err "$PROG: the reviewer concluded CLEAN and DID write a '## MUTATION ATTRIBUTION' heading — but it sits inside QUOTED MATERIAL (a fenced block, a four-or-more-column indent, or an HTML <pre>/<code> block), so it is the canonical shape this run handed it PASTED BACK, not the reviewer's own claim. record-review.sh reads quoted material as quoted, never as the claim (agent-infra#3442), so the comment this run would post could never be recorded."
+        err "  This is a REVIEWER-SIDE PASTE, not a code defect and not a failure of this script's extraction: refusing it is the point — publishing a quote as the live claim is exactly the false-PASS class #3987 exists for (the harness's own worked row would be minted as the reviewer's evidence). Re-run the review, and ask for the block at COLUMN 0, OUTSIDE any fence, indent or HTML code block."
       else
         err "$PROG: the reviewer concluded CLEAN but its output carries NO '## MUTATION ATTRIBUTION' section, so the comment this run would post could never be recorded: record-review.sh refuses a clean artifact without that block (agent-infra#3442), which is why agent-infra#3987 exists."
         err "  This is a REVIEWER OMISSION, not a code defect — the prompt this run composed carries the canonical shape (\`bash $BRIEF_GATE --mutation-section\`), so the review is intact and a re-run is the remedy."
@@ -3930,37 +4621,11 @@ fi
 if ! record_at_head "$HEAD"; then
   die "$E_RECORD" "record-review.sh returned rc=0 but NO clean record bound to head ${HEAD:0:12}… is in $STORE — refusing to report success (transcript: $TRANSCRIPT)"
 fi
-# The marker shape is check-pipeline-compliance.sh's REVIEW_RECORD_MARKER_RE (the
-# consumer's own definition, mirrored here — the producer's `MARKER=` line is its source).
-# ANY signed match wins over an earlier unsigned one at the same head: a body can carry
-# both (an unsigned marker from a key-less run, then a signed one from a re-run), and a
-# first-match scan would refuse the run that actually fixed it (P3, third fresh review).
-# ⛔ SHAPE, NOT HMAC — A DECLARED RESIDUAL (raised as P3 in rounds 9, 12 and 14). The PR body is
-# author-writable, so a pre-seeded `sig=<64 hex>` line can mask the unsigned marker this run just
-# posted; verifying the HMAC locally was implemented and REVERTED, because it makes the seam refuse
-# whenever no key is readable in the calling environment — including from a cell whose key is only
-# in the recorder's own environment — which would turn a whole class of legitimate records into
-# "unverifiable" at exactly the moment the reviewer was paid for. What is guaranteed here, and what
-# the success line says, is narrower and true: a marker BOUND TO THIS PR/HEAD/REPO carries a
-# signature field; the HMAC is the ai-review-gate's to verify (it is the only consumer that must,
-# and it does). An UNSIGNED marker — the case where the recorder itself could not mint one — is
-# still its own named failure, because record-review.sh says so loudly on stderr and the marker it
-# appends then has no `sig=`.
-marker_state() { # <body> -> signed | unsigned | absent
-  local body="$1" line pr_re head_re repo_lc saw_unsigned=0
-  pr_re="$PR"; head_re="$HEAD"
-  repo_lc="$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')"
-  while IFS= read -r line; do
-    [[ "$line" =~ ^review\ recorded:\ reviews/([0-9]+)\.json\ verdict=(clean|clean-micro|clean-low)\ @\ ([0-9a-f]{40})(\ diff=[0-9a-f]{64})?\ \(([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\)(\ sig=[0-9a-f]{64})?$ ]] || continue
-    [ "${BASH_REMATCH[1]}" = "$pr_re" ] || continue
-    [ "${BASH_REMATCH[3]}" = "$head_re" ] || continue
-    [ "$(printf '%s' "${BASH_REMATCH[5]}" | tr 'A-Z' 'a-z')" = "$repo_lc" ] || continue
-    if [ -n "${BASH_REMATCH[6]}" ]; then printf 'signed'; return 0; fi
-    saw_unsigned=1
-  done <<<"$body"
-  [ "$saw_unsigned" = 1 ] && { printf 'unsigned'; return 0; }
-  printf 'absent'
-}
+# ⛔ THE DEFINITION ABOVE IS THE ONLY ONE (P2, cherry-pick onto the squashed #4256): this file
+# carried a SECOND, head-scoped `marker_state` 3,400 lines below, and in bash the LAST definition
+# wins — so the `any-head` scope the carry arms rely on was silently replaced by a head-scoped one,
+# and a carried marker (bound to the RECORDED head) read as `absent`. Callers here pass one argument
+# and get the head-scoped behaviour; the carry arms pass `any-head`.
 # ⛔ A FUNCTION CALLED IN A COMMAND SUBSTITUTION CANNOT PUBLISH A GLOBAL (P3, this lane — found by the
 # new arm going red for the WRONG reason): `MARKER_STATE="$(marker_state ...)"` runs in a subshell, so
 # the diff group it parsed died with it and the seam fell back to a live read that could itself fail.

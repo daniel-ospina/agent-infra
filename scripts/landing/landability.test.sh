@@ -191,11 +191,13 @@ PR = {"state": "OPEN", "isDraft": False, "headRefOid": "a" * 40, "baseRefName": 
 _rec = {"verdict": "clean", "head_sha": "a" * 40, "diff_sha256": "b" * 64}
 
 def run_check(*, pr=None, runs="", diff=b"diff --git a/x b/x\n+1\n", record=_rec, bytes_rc=0,
-              merge_base=None):
+              merge_base=None, base_tip=None, base_tip_rc=0, calls=None):
     saved = (m.gh_text, m.gh_bytes, m.read_record, m.normalize)
     prj = dict(PR, **(pr or {}))
 
     def _gh_text(argv, d):
+        if calls is not None:
+            calls.append(list(argv))
         if argv[:2] == ["pr", "view"]:
             return (0, __import__("json").dumps(prj), "")
         # `merge_base_of` reads `compare/<base>...<head>`; without this arm the stub below would
@@ -203,6 +205,21 @@ def run_check(*, pr=None, runs="", diff=b"diff --git a/x b/x\n+1\n", record=_rec
         # review: the base-repointed arm of the ladder was unpinnable for exactly that reason).
         if merge_base is not None and any("compare/" in str(x) for x in argv):
             return (0, merge_base + "\n", "")
+        # `base_tip_committed_at` reads `repos/<repo>/commits/<base>`. Same reason as the arm
+        # above: it must be distinguishable from the check-run surface, or the supersession
+        # answer would be computed from a check-run body.
+        # ⛔ `/check-runs` lives under `repos/<repo>/commits/<head>/` TOO, so this arm must exclude
+        # it or the check-run surface itself is answered as a base-tip timestamp.
+        if base_tip is not None and any(
+            str(x).startswith("repos/") and "/commits/" in str(x) and "check-runs" not in str(x)
+            for x in argv
+        ):
+            # `base_tip_rc` drives the UNREADABLE arm. ⛔ IT RETURNS A REAL TIMESTAMP ANYWAY, ON
+            # PURPOSE: an empty body already answers `None` by `out.strip() or None`, so returning ""
+            # here left `if rc != 0: return None` DELETABLE with the suite green (measured by the
+            # fresh review). Handing back a parseable timestamp means only the rc guard can produce
+            # the unreadable answer, which is what the assertion claims to pin.
+            return (base_tip_rc, base_tip + "\n", "")
         return (0, runs, "")
 
     m.gh_text = _gh_text
@@ -261,6 +278,155 @@ except m.Failure as exc:
        "check(): a 2xx NON-DIFF body is a NAMED failure, never diff-changed", exc)
 else:
     ck(False, "check(): a 2xx non-diff body was hashed as content")
+
+# (7) A RED PRODUCED AGAINST A BASE THAT HAS SINCE MOVED IS REPORTED, NEVER UPGRADED TO A VERDICT
+# (measured 2026-11-30: #4261's `pipeline-compliance` red started at 03:26, before `main`'s tip at
+# 20:13 — and no re-run can mint a missing review record, so a first version of this that changed the
+# verdict to `...-at-superseded-base` and printed "a re-run is the remedy, not a fix to this PR" was
+# inverted for the one PR whose real blocker it named. The partition is a FACT about WHEN a run
+# started; it is not an attribution of WHY it failed, and it never moves the verdict.)
+#
+# The PURE function first, because every ordering decision lives there and needs no stubs:
+sup, live, meas = m.partition_reds_by_base(
+    [{"name": "t", "started_at": "2026-11-30T11:01:48Z"}], "2026-11-30T20:13:39Z")
+ck(meas is True and sup == ["t"] and live == [],
+   "partition_reds_by_base: a red started before the base moved is listed as such", (sup, live, meas))
+sup, live, meas = m.partition_reds_by_base(
+    [{"name": "t", "started_at": "2026-11-30T20:57:48Z"}], "2026-11-30T20:13:39Z")
+ck(meas is True and sup == [] and live == ["t"],
+   "partition_reds_by_base: a red started AFTER the base moved is NOT in the superseded list", (sup, live))
+# ⛔ THE BOUNDARY IS THE MUTANT'S TARGET: `<=` instead of `<` would call a run that started at the
+# exact instant the base landed "superseded", and no other assertion in this file would notice.
+sup, live, meas = m.partition_reds_by_base(
+    [{"name": "t", "started_at": "2026-11-30T20:13:39Z"}], "2026-11-30T20:13:39Z")
+ck(sup == [] and live == ["t"],
+   "partition_reds_by_base: EQUAL timestamps land on the not-superseded side (the `<=` mutant's target)", (sup, live))
+# a MIXED set is partitioned, never collapsed — this is the #4261 shape (stale shards + a live gate)
+sup, live, meas = m.partition_reds_by_base(
+    [{"name": "shard", "started_at": "2026-11-30T03:26:15Z"},
+     {"name": "gate", "started_at": "2026-11-30T20:57:48Z"}], "2026-11-30T20:13:39Z")
+ck(sup == ["shard"] and live == ["gate"],
+   "partition_reds_by_base: a MIXED set is partitioned, not collapsed", (sup, live))
+# ⛔ NO MEASUREMENT IS NEVER A CLAIM: a null/unparseable start or an unreadable base time must not
+# put anything in the superseded list. A null `started_at` is what a QUEUED attempt looks like.
+sup, live, meas = m.partition_reds_by_base([{"name": "t", "started_at": None}], "2026-11-30T20:13:39Z")
+ck(sup == [] and live == ["t"] and meas is True,
+   "partition_reds_by_base: a NULL start time is not evidence of staleness", (sup, live))
+sup, live, meas = m.partition_reds_by_base([{"name": "t", "started_at": "not-a-timestamp"}], "2026-11-30T20:13:39Z")
+ck(sup == [] and live == ["t"], "partition_reds_by_base: an unparseable start is not evidence either", (sup, live))
+sup, live, meas = m.partition_reds_by_base([{"name": "t", "started_at": "2026-11-30T11:01:48Z"}], None)
+ck(sup == [] and live == [] and meas is False,
+   "partition_reds_by_base: no readable base time ⇒ measured=False and NOTHING claimed", (sup, live, meas))
+ck(m.parse_gh_ts("2026-11-30T20:13:39Z") is not None and m.parse_gh_ts("") is None
+   and m.parse_gh_ts(None) is None and m.parse_gh_ts(12345) is None,
+   "parse_gh_ts: a bare `Z` parses; empty/None/non-str do not")
+
+# …then the wiring through `check()`, so the ladder is pinned and not just the helper:
+# ⛔ THE VERDICT IS UNCHANGED BY THE PARTITION. This is the assertion that would have caught the
+# first version: a stale red is still `BLOCKED(checks-failed)`, so no consumer reads a new word and
+# no report advises a remedy the timestamps cannot prove.
+RED_OLD = '{"id":1,"name":"t","status":"completed","conclusion":"failure","started_at":"2026-11-30T11:01:48Z"}\n'
+r = run_check(runs=RED_OLD, base_tip="2026-11-30T20:13:39Z")
+ck(r["verdict"] == "BLOCKED(checks-failed)",
+   "check(): a red that started before the base moved does NOT change the verdict", r["verdict"])
+ck(r["checks_base"][0] == ["t"] and r["checks_base"][1] == [],
+   "check(): …it is reported on `checks-base` instead", r["checks_base"])
+RED_NEW = '{"id":1,"name":"t","status":"completed","conclusion":"failure","started_at":"2026-11-30T20:57:48Z"}\n'
+r = run_check(runs=RED_NEW, base_tip="2026-11-30T20:13:39Z")
+ck(r["checks_base"][0] == [] and r["checks_base"][1] == ["t"],
+   "check(): a red that started after the base moved lands in the second list", r["checks_base"])
+# ⛔ AN UNREADABLE BASE TIP — driven through the rc!=0 arm, not by leaving the stub unarmed (P2, fresh
+# review: the unarmed stub falls through to the CHECK-RUN body, so it proved only that a check-run
+# JSON is not a timestamp, and deleting `if rc != 0: return None` left every assertion green).
+r = run_check(runs=RED_OLD, base_tip="2026-11-30T20:13:39Z", base_tip_rc=1)
+ck(r["verdict"] == "BLOCKED(checks-failed)" and r["checks_base"] == ([], [], False),
+   "check(): an UNREADABLE base tip (rc!=0) ⇒ measured=False, nothing claimed, no Failure",
+   (r["verdict"], r["checks_base"]))
+# ⛔ `status == "completed"` IS LOAD-BEARING (P3, fresh review: the predicate was unpinned, so it
+# could be dropped with the suite green — and one in-flight attempt would inject a null `started_at`
+# and silently disable the partition).
+r = run_check(runs='{"id":1,"name":"t","status":"in_progress","conclusion":null}\n'
+                    '{"id":2,"name":"u","status":"completed","conclusion":"failure","started_at":"2026-11-30T11:01:48Z"}\n',
+              base_tip="2026-11-30T20:13:39Z")
+# ⛔ BOTH BUCKETS ARE ASSERTED. Asserting only `[0] == ["u"]` left the predicate deletable: with it
+# removed the in-flight `t` lands in the SECOND bucket and `[0]` is still `["u"]`, so the row passed
+# (measured by the fresh review). `[1] == []` is what makes an admitted in-flight attempt red.
+ck(r["checks_base"][0] == ["u"] and r["checks_base"][1] == [],
+   "check(): an IN-FLIGHT attempt is not admitted to EITHER bucket (the completed predicate)",
+   r["checks_base"])
+# ⛔ COST CONTROL: the base-tip read is ONE call, and ONLY when there is a red. A green surface has no
+# base-relative question to ask, so it must not pay it (this runs on every census row).
+_base_reads = lambda cs: sum(1 for a in cs if any(
+    str(x).startswith("repos/") and "/commits/" in str(x) and "check-runs" not in str(x) for x in a))
+calls = []
+run_check(runs=RED_OLD, base_tip="2026-11-30T20:13:39Z", calls=calls)
+ck(_base_reads(calls) == 1, "check(): exactly ONE base-tip read when there is a red", calls)
+calls = []
+run_check(runs='{"id":1,"name":"t","status":"completed","conclusion":"success","started_at":"2026-11-30T11:01:48Z"}\n',
+          base_tip="2026-11-30T20:13:39Z", calls=calls)
+ck(_base_reads(calls) == 0,
+   "check(): ZERO base-tip reads on a green surface (the census must not pay it)", calls)
+# ⛔ `report()` MUST NOT KeyError on a result dict built without `checks_base` (P3, fresh review) —
+# `report` is the print boundary this file hardens repeatedly, and every sibling read uses `.get`.
+import io as _io
+import contextlib as _ctx
+_res = {"pr": 1, "repo": "o/r", "state": "OPEN", "draft": False, "mergeable": "MERGEABLE",
+        "merge_state": "BLOCKED", "head": "a" * 40, "branch": "b", "base": "main", "record": None,
+        "record_file": None, "live_diff": "c" * 64, "checks_total": 1, "in_flight": [],
+        "failed": ["t"], "untested": [], "not_tested": [], "base_repointed": False,
+        "binding": "NEEDS-REVIEW(no-record)", "verdict": "BLOCKED(checks-failed)"}
+_buf = _io.StringIO()
+with _ctx.redirect_stdout(_buf):
+    m.report(_res)
+ck("checks-base: UNMEASURED" in _buf.getvalue(),
+   "report(): a result dict WITHOUT `checks_base` prints UNMEASURED, never KeyError", _buf.getvalue()[-200:])
+
+# ⛔ THE MEASURED BRANCH — ⛔ THIS IS THE LINE THE PR EXISTS TO SHIP (P1, fresh review of #4274).
+# Every assertion above tests `partition_reds_by_base`'s RETURN VALUE. None of them executed the
+# one sentence the change adds to an operator's screen, so DELETING the whole `else:` print left the
+# suite at 47/47 green — the deliverable was never executed by its own test. This block drives
+# `report()` with a MEASURED partition and pins the printed sentence: the tip, BOTH field names, and
+# each name inside the bucket the helper put it in (so a mutant that swaps the two lists reddens).
+_res2 = dict(_res)
+_res2["checks_base"] = (["bash-suites (4)"], ["pipeline-compliance"], True)
+_res2["checks_base_tip"] = "2026-11-30T20:13:39Z"
+_buf = _io.StringIO()
+with _ctx.redirect_stdout(_buf):
+    m.report(_res2)
+_out = _buf.getvalue()
+ck("checks-base: base-tip-committed=2026-11-30T20:13:39Z" in _out
+   and "started-before-base-move=['bash-suites (4)']" in _out
+   and "started-after-or-unknown=['pipeline-compliance']" in _out,
+   "report(): a MEASURED partition prints the tip and BOTH buckets, each in the helper's own list",
+   _out[-400:])
+ck("UNMEASURED" not in _out,
+   "report(): a MEASURED partition never also prints the UNMEASURED refusal", _out[-400:])
+# ⛔ THE FALSE CLAIM IS PINNED AS ABSENT. "a red … can only be re-tested by a re-run" was wrong: a
+# re-run replays the SAME merge commit (same `GITHUB_SHA`), so it re-measures the base that already
+# moved and an inherited red survives it. The line must state that mechanism, not the old advice.
+ck("can only be re-tested by a re-run" not in _out,
+   "report(): the line does NOT claim a re-run re-tests the stale base (it cannot — same merge commit)",
+   _out[-400:])
+ck("a re-run replays THIS SAME merge commit" in _out,
+   "report(): the line states the true mechanism — a re-run replays the same merge commit",
+   _out[-400:])
+
+# ⛔ FAIL-CLOSED AT THE PRINT BOUNDARY — the worst direction is excusing a real failure, so an
+# UNMEASURED read must print the REFUSAL and never an empty partition (which reads as "none of my
+# reds predate the move"). `checks_base_tip` is deliberately a REAL timestamp here: the branch must
+# be chosen on `measured`, not on the tip being non-empty — that is the mutant this reddens.
+_res3 = dict(_res)
+_res3["checks_base"] = ([], [], False)
+_res3["checks_base_tip"] = "2026-11-30T20:13:39Z"
+_buf = _io.StringIO()
+with _ctx.redirect_stdout(_buf):
+    m.report(_res3)
+_out = _buf.getvalue()
+ck("UNMEASURED" in _out
+   and "base-tip-committed=" not in _out
+   and "started-before-base-move=" not in _out,
+   "report(): an UNMEASURED read refuses — never an empty partition, even with a readable tip",
+   _out[-400:])
 
 print(f"── landability.test.sh: {ok} assertions passed ──")
 PY

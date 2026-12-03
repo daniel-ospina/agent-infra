@@ -87,6 +87,17 @@
 
 set -uo pipefail
 
+# ⛔ GIT'S REPO-DISCOVERY ENVIRONMENT IS SCRUBBED, FOR THE WHOLE SCRIPT (#4258 review 3, MEASURED).
+# Every decision below is a git probe against an EXPLICIT repo path (`--repo`, `REAP_LW_REPOS`), so an
+# ambient `GIT_DIR` can only misdirect it. MEASURED on this box: with `GIT_DIR=<some repo>/.git`,
+# `git -C <a plain non-repo dir> rev-parse --show-toplevel` answers THAT DIRECTORY and
+# `--is-bare-repository` answers `false` — so the "is this path really the repo's top level" proof below
+# could never fire, and a plain directory was again recorded as a completed sweep (exit 0,
+# `examined=0`) with `rev-list`/`merge-base`/`worktree remove` all aimed at the OTHER repo. A git hook,
+# a lane shell or a `git -C … `-wrapped caller exports exactly that. The scrub is the same discipline
+# `REAP_LW_LIVE_PATHS` and the state-dir pins already carry: the tool decides which repo it looks at.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 SCRIPT_NAME="reap-landed-worktrees"
 
@@ -104,7 +115,7 @@ BUDGET_SECONDS="${REAP_LW_BUDGET_SECONDS:-300}"
 case "$BUDGET_SECONDS" in ''|*[!0-9]*) BUDGET_SECONDS=300 ;; esac
 
 die()  { printf '%s: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 2; }
-say()  { printf '%s\n' "$*"; }
+emit() { printf '%s\n' "$*"; }
 note() { printf '%s\n' "$*" >&2; }
 
 usage() { sed -n '3,90p' "${BASH_SOURCE[0]:-$0}" | sed 's/^# \{0,1\}//'; exit 0; }
@@ -150,7 +161,7 @@ if [ -z "$LP_LIB" ]; then
     else
         note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — lib/live-paths.sh not found (looked beside this script and in \$HOME/.pi/agent/scripts/lib); nothing was reaped (exit 3)"
     fi
-    say "SKIP reason=census-library-missing"
+    emit "SKIP reason=census-library-missing"
     exit 3
 fi
 # shellcheck source=lib/live-paths.sh
@@ -234,33 +245,91 @@ OFFSET_FILE="$STATEDIR/reap-landed-worktrees.offset"
 sweep_repo() { # <repo-path>
     local repo="$1" canon main_sha censusdir census c path br head12 ahead anc dirty_n
     local examined=0 eligible=0 removed=0 failed=0 skipped=0 deferred=0 deadline now
-    local CANDS="" n_cands=0 off=0 i=0 new_off=0
+    # ⛔ `CANDS` IS DECLARED AS AN ARRAY, NOT AS `""` (measured at the #4258 fix). Under `set -u`,
+    # `${#CANDS[@]}` on a SCALAR that was only ever assigned the empty string is `CANDS: unbound
+    # variable` — bash 5.2 aborts the whole pass — so a repo whose `.worktrees` exists but holds no
+    # LINKED worktree (i.e. a repo this pass has just finished reaping, or one with only plain
+    # directories under it) crashed the arm instead of reporting "nothing to do". The empty-array
+    # declaration makes the zero case a measured 0. `reap-landed-worktrees.test.sh` F2 now pins it.
+    local CANDS=() n_cands=0 off=0 i=0 new_off=0
     local kept_ahead=0 kept_dirty=0 kept_held=0 kept_detached=0 kept_unprovable=0
-    local self_pwd now_sha now_dirty why
+    local self_pwd now_sha now_dirty why _top
 
     canon="$(cd "$repo" 2>/dev/null && pwd -P)" || { note "$SCRIPT_NAME: repo '$repo' is not a directory — skipped"; RC=3; return 1; }
-    [ -d "$canon/.worktrees" ] || { say "reading repo=$canon worktrees=none (no .worktrees directory)"; return 0; }
+    # ⛔ A REPO WITH NO `.worktrees` IS *SWEPT*, NOT UNSWEEPABLE. The early return below answers the
+    # question completely — there is nothing in this repo to decide — and the documented verdict for
+    # "nothing qualified" is exit 0, not a refusal. Counting it as unswept made the tail guard report
+    # `SKIP reason=no-sweepable-repo` (exit 3) whenever EVERY configured repo happened to have no
+    # `.worktrees` directory, which is a healthy box with a young checkout: MEASURED as 7 of the 16 red
+    # assertions in `disk-reaper.test.sh`'s chronic 756/772 on main (T14×4, T41c, T61×2 — every fixture
+    # `mk_repo` builds has no `.worktrees`), where the entry point folded those 7 into
+    # `class=worktree verdict=fail-closed` on passes that had nothing to fail at. The guard still exists
+    # for the case it was written for: a repo that cannot be SWEPT at all (not a directory, or a
+    # fail-closed arm below).
+    # ⛔ `emit`, NOT `say` — this branch also carries the #2910 rename (the `say` helper is /usr/bin/say
+    # on macOS, i.e. TTS on the speaker; `tests/no-tts/run.sh` forbids the name). Resolved by hand at the
+    # consolidation merge, not by picking a side of the conflict.
+    # ⛔ BUT "HAS NO `.worktrees`" IS ONLY A SWEEP IF THE PATH IS A REPO AT ALL (#4258 review, P1).
+    # `REPO_N` is the tail guard's datum (`none of the configured repos could be swept` → exit 3), so
+    # counting ANY directory that merely lacks `.worktrees` re-opens the false PASS this arm exists to
+    # close: a stale `--repo`/`REAP_LW_REPOS` entry pointing at a real directory (a repo whose `.git`
+    # was removed, a scratch parent, a typo that resolves), or a repo the reaper was misconfigured for,
+    # would report `pass complete … examined=0 REMOVED=0` and exit 0 — a completed sweep over something
+    # that was never examined, folded by `disk-reaper.sh` into `verdict_worktree=ok`. Nothing is
+    # deleted there, but the RECORD lies about a deletion tool, which is the one thing a deletion
+    # tool's record may not do. So the repo is PROVED first: a git checkout with no `.worktrees` is a
+    # healthy young checkout (swept, exit 0); a path that is not a checkout keeps the refusal.
+    if [ ! -d "$canon/.worktrees" ]; then
+        # ⛔ AND `rev-parse --git-dir` ALONE IS NOT ENOUGH (#4258 review 2, P2). It SUCCEEDS in three
+        # shapes that are not the named repo: a SUBDIRECTORY of a checkout (it returns the parent's git
+        # dir), a BARE repo (nothing to sweep, no work tree), and any directory when `GIT_DIR` is
+        # inherited from the environment. All three would print `pass complete … examined=0` and exit 0 —
+        # the same "completed sweep over something that was never examined" this block exists to close.
+        # ⛔ TWO OF THE THREE ARE DECIDED HERE: the path must BE the top level. MEASURED (#4258 review 7,
+        # git 2.43): `--is-bare-repository` is NOT a second condition here, because git couples the two —
+        # a bare repo has no work tree, so `--show-toplevel` dies on it (`fatal: this operation must be
+        # run in a work tree`) and `_top` is empty. Probed: bare, bare+`core.worktree`, `.git`-FILE
+        # pointing at a bare gitdir, a directory INSIDE a bare repo, and `GIT_CEILING_DIRECTORIES` all
+        # fail `--show-toplevel`; and `GIT_DIR=<non-bare>/.git` gives `_top == canon` with bare=false.
+        # NO shape yields `_top == canon` AND bare == true, so a separate bare term was dead code that
+        # read as protection — deleting it reddened no arm, which is why it is gone. ⚠️ AND THIS TEST IS
+        # NOT WHAT COVERS AN INHERITED `GIT_DIR`, whatever the shape looks like: MEASURED, with
+        # `GIT_DIR=<a repo>/.git` pointed at a PLAIN directory, `--show-toplevel` answers THAT DIRECTORY
+        # (i.e. `_top == canon`) and `--is-bare-repository` answers `false`, so this test PASSES for a
+        # directory that is not a checkout at all. The `unset GIT_DIR …` scrub at the top of the script is
+        # the SOLE defence for that shape (and the test's own arm exports `GIT_DIR` precisely because no
+        # probe here can see it) — see the measured note beside the scrub.
+        _top="$(git_at "$canon" rev-parse --show-toplevel 2>/dev/null || true)"
+        if [ "$_top" != "$canon" ]; then
+            note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — '$canon' is not a git checkout's top level (not a checkout, a subdirectory of one, or bare); nothing was reaped (exit 3)"
+            emit "SKIP reason=no-sweepable-repo repo=$canon"
+            RC=3; return 1
+        fi
+        emit "reading repo=$canon worktrees=none (no .worktrees directory — nothing to reap)"
+        REPO_N=$((REPO_N + 1))
+        return 0
+    fi
 
     # ⛔ THE MAIN REF IS THE PROOF. If it cannot be resolved, NOTHING in this repo can be shown to have
     # landed, so the pass refuses the repo instead of degrading to a per-row guess.
     main_sha="$(git_at "$canon" rev-parse --verify --quiet "$MAIN_REF^{commit}")" || main_sha=""
     if [ -z "$main_sha" ]; then
         note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — main ref '$MAIN_REF' does not resolve in $canon; nothing in this repo was reaped (exit 3)"
-        say "SKIP reason=main-unresolved repo=$canon main=$MAIN_REF"
+        emit "SKIP reason=main-unresolved repo=$canon main=$MAIN_REF"
         RC=3; return 1
     fi
 
     # Indicator 3 (#4194): each pass prints the reading it used.
-    say "reading repo=$canon main=$MAIN_REF@$(printf '%s' "$main_sha" | cut -c1-12) mode=$MODE_TEXT"
+    emit "reading repo=$canon main=$MAIN_REF@$(printf '%s' "$main_sha" | cut -c1-12) mode=$MODE_TEXT"
 
     censusdir="$(mktemp -d "${TMPDIR:-/tmp}/reap-landed.XXXXXX")" || {
         note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — no scratch dir under ${TMPDIR:-/tmp}; nothing was reaped (exit 3)"
-        say "SKIP reason=scratch-unwritable repo=$canon"; RC=3; return 1; }
+        emit "SKIP reason=scratch-unwritable repo=$canon"; RC=3; return 1; }
     census="$censusdir/live-paths.tsv"
     if ! lp_census "$censusdir" >/dev/null 2>&1; then
         rm -rf "$censusdir" 2>/dev/null
         note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — the process census is unreadable (mechanism=${LP_CENSUS_MECH:-none}); no tree can be proven holder-free, so nothing was reaped (exit 3)"
-        say "SKIP reason=census-unreadable repo=$canon"
+        emit "SKIP reason=census-unreadable repo=$canon"
         RC=3; return 1
     fi
     CENSUS_TOTAL=$((CENSUS_TOTAL + ${LP_CENSUS_ROWS:-0}))
@@ -290,7 +359,7 @@ sweep_repo() { # <repo-path>
         case "$off" in ''|*[!0-9]*) off=0 ;; esac
     fi
     [ "$n_cands" -gt 0 ] && off=$(( off % n_cands )) || off=0
-    [ "$n_cands" -gt 0 ] && say "ROTATE on=1 offset=$off total=$n_cands offset-file=${OFFSET_FILE:-none}"
+    [ "$n_cands" -gt 0 ] && emit "ROTATE on=1 offset=$off total=$n_cands offset-file=${OFFSET_FILE:-none}"
 
     i=0
     while [ "$i" -lt "$n_cands" ]; do
@@ -300,28 +369,28 @@ sweep_repo() { # <repo-path>
         # ⛔ THE BUDGET IS CHECKED BEFORE ANY PROBE, so a spent pass costs O(1) per remaining entry.
         now=$(date +%s)
         if [ "$now" -ge "$deadline" ]; then
-            deferred=$((deferred + 1)); say "DEFERRED path=$c reason=budget (the pass spent its ${BUDGET_SECONDS}s)"; continue
+            deferred=$((deferred + 1)); emit "DEFERRED path=$c reason=budget (the pass spent its ${BUDGET_SECONDS}s)"; continue
         fi
-        path="$(cd "$c" 2>/dev/null && pwd -P)" || { kept_unprovable=$((kept_unprovable + 1)); say "KEPT reason=unprovable path=$c detail=no-canonical-path"; continue; }
+        path="$(cd "$c" 2>/dev/null && pwd -P)" || { kept_unprovable=$((kept_unprovable + 1)); emit "KEPT reason=unprovable path=$c detail=no-canonical-path"; continue; }
 
         # Self-protection: never this pass's own tree.
         case "$self_pwd/" in
-            "$path/"*) say "KEPT reason=self path=$path"; continue ;;
+            "$path/"*) emit "KEPT reason=self path=$path"; continue ;;
         esac
 
         if guard_held "$census" "$path"; then
-            kept_held=$((kept_held + 1)); say "KEPT reason=$GUARD_REASON path=$path"; continue
+            kept_held=$((kept_held + 1)); emit "KEPT reason=$GUARD_REASON path=$path"; continue
         fi
 
         br="$(git_at "$path" rev-parse --abbrev-ref HEAD)" || br=""
         head12="$(git_at "$path" rev-parse --verify --quiet 'HEAD^{commit}')" || head12=""
         if [ -z "$head12" ]; then
-            kept_unprovable=$((kept_unprovable + 1)); say "KEPT reason=unprovable path=$path detail=no-head"; continue
+            kept_unprovable=$((kept_unprovable + 1)); emit "KEPT reason=unprovable path=$path detail=no-head"; continue
         fi
         head12="$(printf '%s' "$head12" | cut -c1-12)"
 
         if guard_detached "$br"; then
-            kept_detached=$((kept_detached + 1)); say "KEPT reason=detached path=$path head=$head12"; continue
+            kept_detached=$((kept_detached + 1)); emit "KEPT reason=detached path=$path head=$head12"; continue
         fi
 
         dirty_n=""   # assigned by the expensive guard below
@@ -339,19 +408,19 @@ sweep_repo() { # <repo-path>
         anc="no"
         if git_at "$path" merge-base --is-ancestor "$head12" "$MAIN_REF" >/dev/null 2>&1; then anc="yes"; fi
         if guard_ahead "$ahead" "$anc" "$br"; then
-            kept_ahead=$((kept_ahead + 1)); say "KEPT reason=$GUARD_REASON path=$path"
+            kept_ahead=$((kept_ahead + 1)); emit "KEPT reason=$GUARD_REASON path=$path"
             continue
         fi
 
         dirty_n="$(git_at "$path" status --porcelain | head -100 | wc -l | tr -d ' ')" || dirty_n=""
         if guard_dirty "$dirty_n"; then
-            kept_dirty=$((kept_dirty + 1)); say "KEPT reason=$GUARD_REASON path=$path"
+            kept_dirty=$((kept_dirty + 1)); emit "KEPT reason=$GUARD_REASON path=$path"
             continue
         fi
 
         eligible=$((eligible + 1))
         if [ "$DRY_RUN" = 1 ]; then
-            say "WOULD-REMOVE path=$path branch=$br head=$head12 ahead=0 ancestor=yes"
+            emit "WOULD-REMOVE path=$path branch=$br head=$head12 ahead=0 ancestor=yes"
             continue
         fi
 
@@ -378,16 +447,16 @@ sweep_repo() { # <repo-path>
             esac
         fi
         if [ -n "$why" ]; then
-            kept_dirty=$((kept_dirty + 1)); say "KEPT reason=re-probe path=$path detail=$why"; continue
+            kept_dirty=$((kept_dirty + 1)); emit "KEPT reason=re-probe path=$path detail=$why"; continue
         fi
 
         # `git worktree remove` — NEVER `--force`. It refuses a dirty tree a second time (belt and
         # braces: the guard above already answered), and it removes the admin record with the
         # directory, so no `git worktree prune` is ever owed. The BRANCH REF IS KEPT.
         if git_at "$canon" worktree remove "$path" >/dev/null 2>&1; then
-            removed=$((removed + 1)); say "REMOVED path=$path branch=$br head=$head12 ahead=0"
+            removed=$((removed + 1)); emit "REMOVED path=$path branch=$br head=$head12 ahead=0"
         else
-            failed=$((failed + 1)); say "FAILED path=$path branch=$br detail=worktree-remove-refused"; RC=1
+            failed=$((failed + 1)); emit "FAILED path=$path branch=$br detail=worktree-remove-refused"; RC=1
         fi
     done
     # The next pass starts where this one stopped: the entries that were PROBED, not the deferred tail.
@@ -404,14 +473,14 @@ sweep_repo() { # <repo-path>
     TOTAL_REMOVED=$((TOTAL_REMOVED + removed)); TOTAL_FAILED=$((TOTAL_FAILED + failed))
     TOTAL_SKIPPED=$((TOTAL_SKIPPED + skipped)); REPO_N=$((REPO_N + 1)); TOTAL_DEFERRED=$((TOTAL_DEFERRED + deferred))
 
-    say "SUMMARY class=landed-worktree repo=$canon mode=$MODE_TEXT examined=$examined eligible=$eligible removed=$removed kept=$((examined - removed - failed - deferred)) kept-ahead=$kept_ahead kept-dirty=$kept_dirty kept-held=$kept_held kept-detached=$kept_detached kept-unprovable=$kept_unprovable skipped=$skipped deferred=$deferred failed=$failed budget=${BUDGET_SECONDS}s main=$MAIN_REF@$(printf '%s' "$main_sha" | cut -c1-12)"
+    emit "SUMMARY class=landed-worktree repo=$canon mode=$MODE_TEXT examined=$examined eligible=$eligible removed=$removed kept=$((examined - removed - failed - deferred)) kept-ahead=$kept_ahead kept-dirty=$kept_dirty kept-held=$kept_held kept-detached=$kept_detached kept-unprovable=$kept_unprovable skipped=$skipped deferred=$deferred failed=$failed budget=${BUDGET_SECONDS}s main=$MAIN_REF@$(printf '%s' "$main_sha" | cut -c1-12)"
     [ "$failed" -gt 0 ] && RC=1
     return 0
 }
 
 if [ -z "$REPOS" ]; then
     note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — no repo to scan (pass --repo PATH, or set REAP_LW_REPOS); nothing was reaped (exit 3)"
-    say "SKIP reason=no-repo"
+    emit "SKIP reason=no-repo"
     exit 3
 fi
 
@@ -424,11 +493,11 @@ IFS="$OLDIFS"
 
 if [ "$REPO_N" = 0 ]; then
     note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — none of the configured repos could be swept; nothing was reaped (exit 3)"
-    say "SKIP reason=no-sweepable-repo"
+    emit "SKIP reason=no-sweepable-repo"
     exit 3
 fi
 
 # The caller's attribution datum (disk-reaper reads `REMOVED=<n>` beside its df reading), and the
 # per-condition counters #4194 asks for, on one line a log reader can grep.
-say "reap-landed-worktrees: pass complete mode=$MODE_TEXT REMOVED=$TOTAL_REMOVED eligible=$TOTAL_ELIGIBLE examined=$TOTAL_EXAMINED failed=$TOTAL_FAILED skipped=$TOTAL_SKIPPED deferred=$TOTAL_DEFERRED census_rows=$CENSUS_TOTAL budget=${BUDGET_SECONDS}s"
+emit "reap-landed-worktrees: pass complete mode=$MODE_TEXT REMOVED=$TOTAL_REMOVED eligible=$TOTAL_ELIGIBLE examined=$TOTAL_EXAMINED failed=$TOTAL_FAILED skipped=$TOTAL_SKIPPED deferred=$TOTAL_DEFERRED census_rows=$CENSUS_TOTAL budget=${BUDGET_SECONDS}s"
 exit "$RC"

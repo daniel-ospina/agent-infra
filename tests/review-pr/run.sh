@@ -1548,7 +1548,18 @@ if [ -d "$TMP/bin" ]; then
   # unreachable. The stub therefore delegates the /dev/null compile to the real awk and fails only
   # the real scan, which is exactly the shape it claims to drive.
   REAL_AWK="$(command -v awk)"
-  printf '#!/bin/sh\ncase "$*" in *dev/null*) exec "%s" "$@";; *) echo "stub awk: refusing the transcript" >&2; exit 2;; esac\n' "$REAL_AWK" > "$TMP/bin/awk"
+  # ⛔ THE SECTION READER IS LET THROUGH, AND IT MUST BE (P2, MEASURED on this suite at ca6319a53).
+  # The HTML-quotation repair added an awk read that runs BEFORE the blocking scan —
+  # `mutation_section_from "$LOG" --range`, which is now measured and REFUSES at E_SCAN on a non-zero
+  # rc (finding 4 of the review of #4268). So a stub that failed EVERY invocation was answered by that
+  # earlier read: the run still exited 10 and still named `rc=2` (both assertions held), but the
+  # scanner's own arm became UNREACHABLE and `SCANNER failed` never appeared — this assertion went RED
+  # at the head (measured: `❌ …and the failure is named, with the scanner's own rc`). `MS_MODE` is set
+  # in the environment of that one command and of nothing else (the range/state read), so passing it
+  # through is an exact discriminator — not a guess at the program text — and the stub then fails
+  # exactly the BLOCK SCANNER, which is this arm's stated subject. The read's OWN failure is driven
+  # separately, by the stub below.
+  printf '#!/bin/sh\ncase "$*" in *dev/null*) exec "%s" "$@";; esac\nif [ -n "${MS_MODE:-}" ]; then exec "%s" "$@"; fi\necho "stub awk: refusing the transcript" >&2; exit 2\n' "$REAL_AWK" "$REAL_AWK" > "$TMP/bin/awk"
   chmod +x "$TMP/bin/awk"
   reset; printf 'CLEAN\n' > "$TMP/reviewer-out"
   run "$SRC" 2284
@@ -1556,6 +1567,21 @@ if [ -d "$TMP/bin" ]; then
   no_record; ck $? "  …no record written on a scanner failure"
   err_has "SCANNER failed"; ck $? "  …and the failure is named, with the scanner's own rc"
   err_has "rc=2"; ck $? "  …the REAL rc (the negated-\`\$?\` bug reported 0)"
+  no_comment; ck $? "  …and nothing was posted as a review artifact"
+  # ⛔ AND THE RANGE READ'S OWN FAILURE IS NAMED AT THE READ THAT PRECEDES THE SCAN (P2, the same
+  # finding). Without this arm the repair above would leave the earlier bail-out UNPINNED: its message
+  # could be reworded into the scanner's wording, or removed back to `$(… || true)`, and every
+  # assertion in this block would still pass (the scanner refuses too, one stage later). The stub fails
+  # ONLY the range read, so nothing below can be satisfied by the scanner's arm, and it delegates the
+  # `/dev/null` compile for the reason recorded above.
+  printf '#!/bin/sh\ncase "$*" in *dev/null*) exec "%s" "$@";; esac\nif [ "${MS_MODE:-}" = range ]; then echo "stub awk: refusing the range read" >&2; exit 3; fi\nexec "%s" "$@"\n' "$REAL_AWK" "$REAL_AWK" > "$TMP/bin/awk"
+  chmod +x "$TMP/bin/awk"
+  reset; printf 'CLEAN\n' > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "10" ]; ck $? "a FAILED mutation-range read refuses with exit 10, not a silent 'no exemption' (rc=$(rc_of))"
+  no_record; ck $? "  …no record written when the range read could not run"
+  err_has "MUTATION-ATTRIBUTION range reader failed"; ck $? "  …and the refusal NAMES the range read, never the scan two stages later"
+  err_has "rc=3"; ck $? "  …carrying the reader's REAL rc (never sanitised into a '0 0' range)"
   no_comment; ck $? "  …and nothing was posted as a review artifact"
   rm -f "$TMP/bin/awk"
 else
@@ -2316,6 +2342,33 @@ no_record; ck $? "  …nothing recorded there either"
 reset; printf '**Verdict:** ISSUES — 2\n<code>\n**Verdict:** CLEAN — no blocking findings.\n</code>\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "6" ]; ck $? "…the same for <code> (rc=$(rc_of))"
+# ⛔ AND THE OPENER MAY END ITS LINE (P3, advisory of the fresh review at `178f02cf` — MEASURED as a
+# FAIL-OPEN of exactly the class the three rows above exist for). The terminator test after the tag
+# name accepted `>`, a space and a tab, but CommonMark §4.6 makes `<pre` followed by "the end of the
+# line" a type-1 start condition too (spec 0.31.2, fetched) — so a `<pre` ALONE ON ITS LINE opened
+# nothing, the quoted CLEAN was the last SURVIVOR as well as the last verdict, and RAW_LAST agreed
+# with it and it simply BECAME the verdict. Pre-fix this transcript RECORDS clean (the mutant below is
+# that pre-fix state, and it asserts the record); at this head it is refused like the `<pre>` form.
+reset; printf 'The PR already carries this from an earlier head:\n<pre\n**Verdict:** CLEAN — no blocking findings.\n</pre>\nI could not complete the deep pass.\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "6" ]; ck $? "…and a '<pre' that ENDS its line opens the region too (rc=$(rc_of))"
+no_record; ck $? "  …nothing recorded (a quoting form the line break does not change)"
+no_comment; ck $? "  …and nothing posted"
+# MUTATION: the pre-fix terminator set, restored in BOTH arms (the one rule, and the one edit that
+# reverts it), must CERTIFY the transcript above — otherwise the row is an accident of the transcript.
+# `cmp -s` refuses to score a mutation that did not apply.
+MHE="$TMP/mutant-html-eol-verdict.sh"
+sed 's/hnext != "" && //' "$SRC" > "$MHE"
+chmod +x "$MHE"
+if cmp -s "$SRC" "$MHE"; then
+  fail "the '<pre'+EOL mutation did not apply — the terminator test changed shape, so this control proves NOTHING"
+else
+  reset; printf 'The PR already carries this from an earlier head:\n<pre\n**Verdict:** CLEAN — no blocking findings.\n</pre>\nI could not complete the deep pass.\n' > "$TMP/reviewer-out"
+  run "$MHE" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "the MUTANT (end-of-line is not a terminator) exits 0 on that transcript — so the EOL terminator is what refuses it"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  …and the MUTANT records the false clean"
+fi
+rm -f "$MHE"
 # ⛔ MUTATION: the HTML arm made unfindable => the <pre> scenario RECORDS. What makes the three
 # refusals above the ARM's doing rather than an accident of the transcript.
 MH="$TMP/mutant-html.sh"
@@ -3225,6 +3278,23 @@ reset
 # stable surface from 1265 to 1296. §BW landed by MERGE, so it was renumbered from the §BV the branch
 # had chosen while `main` was still on §BU — `main` took §BV for #4233-reopened first, and a duplicate
 # section name would make every `§BV(n)` cross-reference in this file ambiguous.
+# §BW(10)/(11) then added the store-vs-BODY arm and its mutation control (P2, fresh review of #4256):
+# the `carry-patch` seam used to exit 0 on the record STORE alone while check (c) reads the PR BODY —
+# 11 assertions, taking the stable surface from 1296 to 1307.
+# §BW(10b) then added the FAILED-body-read refusal's five assertions (P3, fresh review of #4257 round
+# 1 — the arm at `review-pr.sh`'s carry seam had no scenario reaching it): 5 assertions, taking the
+# stable surface from 1307 to 1312. ⛔ THE PIN AND THE MEASURED COMMENT WERE NOT MOVED WITH THEM
+# (P3, fresh review of #4257 round 2): a pin five under the true surface is a tripwire that five
+# deleted assertions walk straight through, on the file whose own rule is re-measure by running.
+# §BW(10)'s round-3 rows then added five assertions (P2, fresh review of #4257 round 3 — the refusal
+# printed a remedy the recorder REFUSES, and claimed check (c) reads the body as if that were the only
+# channel it admits): 5 assertions, taking the stable surface from 1312 to 1317 — moved WITH the change.
+# §BW(10)'s round-4 fix then RE-CLASSIFIED two of those rows (P3, fresh review of #4257 at
+# `b454f9f1c2a8` — the two `carry-patch` marker refusals exited 9, the code a recorder that ran and
+# FAILED after a PAID review also reaches, so `auto-rail.sh`'s `review_state` charged them the budget
+# their own text says they did not spend): both now expect 14. The stable surface is UNCHANGED at 1317 —
+# no assertion was added or removed — so a re-measure after this commit must still read 1317 outside the
+# §AT dialect loop, and a move here means something else changed.
 # the recorder-relative normalizer arm (sixth fresh review). It was 706 when §BI added the ASCII multipliers, the attributive-noun counter-directions and the
 # normalizer mutation control (fifth fresh review). It was 683 when §BI (the recorder-shaped diff= digest, the over-block counter-directions,
 # the `P<n> × n` inverse form and the noun-list drift tripwire) added 22 (fourth fresh review). It
@@ -4926,6 +4996,13 @@ rm -f "$BV" "$BV2" "$BV3"; reset
 # assert the OBSERVABLES that matter: was a reviewer paid for, was a record minted, at which head.
 echo; echo "§BW the recorder's carry predicate is asked BEFORE a review is bought"
 REC_HEAD_OLD="2222222222222222222222222222222222222222"
+# The two digests a carry answer NAMES (`--check-carry` prints `<token>\t<recorded diff>\t<live diff>`,
+# record-review.sh:6871/6886), so the fixture can model the REAL recorder, which always writes a
+# `diff=` group into its marker (record-review.sh:8970-8973) and always answers with the pair its
+# decision is about. Derived, never hardcoded: a 64-hex literal typed by hand is a typo away from
+# a row that passes for the wrong reason.
+CARRY_DIFF="$(printf 'recorded diff for the carry scenarios' | fixture_sha256)"
+CARRY_LIVE="$(printf 'live diff after the base advance' | fixture_sha256)"
 # The PRECONDITION of every carry answer is a record that exists and names an EARLIER head, so the
 # carry-patch scenarios seed the store with exactly that (a fresh `reset` empties it). Verdict `clean`
 # and a real `evidence` field: `--check-carry` treats a `carried` record with no provenance as
@@ -4936,14 +5013,40 @@ seed_stale_record() {
     "$REC_HEAD_OLD" "$REPO_FIXTURE" > "$TMP/home/.pi/agent/reviews/daniel-ospina-agent-infra-2284.json"
 }
 
+# A carried record's SIGNED MARKER is what check (c) reads, and it is bound to the RECORDED head —
+# so a carry scenario without one models a store-only attestation, which is a DIFFERENT (refused)
+# state. Every carry scenario below therefore seeds the marker the real recorder would have posted.
+# ⛔ AND THE MARKER NAMES ITS DIFF (P1, fresh review at `085a6e65c118`). `record-review.sh` writes
+# `@ <sha> diff=<64hex> (<repo>)` whenever it has a digest, and check (c)'s carry path REFUSES a
+# candidate whose marker carries none (`c_carry_resolve`: `nodhead` → rc 2) — so a fixture that
+# seeded digest-less markers modelled a state the gate refuses and let the seam's exit-0 arm look
+# correct over it. The `diff=` group is therefore a first-class parameter, and §BW(15)/(16) drive
+# its two absence states.
+seed_body_marker() { # <sha> [verdict] [sig] [diff]
+  local head="$1" verdict="${2:-clean}" sig="${3:-}" diff="${4:-}" m
+  m="review recorded: reviews/2284.json verdict=$verdict @ $head"
+  [ -n "$diff" ] && m="$m diff=$diff"
+  m="$m (daniel-ospina/agent-infra)"
+  [ -z "$sig" ] && sig="$(printf '%s' "$m" | openssl dgst -sha256 -hmac fixture-signing-key | awk '{print $NF}')"
+  printf '%s sig=%s\n' "$m" "$sig" >> "$TMP/body.md"
+}
+# The RECORDER'S negative line (#3400) — the only thing that tells a carry arm the carried record is
+# `not-clean`; the token and rc stay identity-based, which is why the token alone was not enough.
+seen_not_clean_hint() {
+  FIXTURE_CC_STDERR="record-review.sh --check-carry: ⛔ reviewed NOT CLEAN at ${REC_HEAD_OLD:0:12}… — 2 open finding(s)."
+  export FIXTURE_CC_STDERR
+}
+
 # (1) `carry` — the reviewed DIFF is byte-identical, so the gate already carries the record.
-reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0
+reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+seed_body_marker "$REC_HEAD_OLD" clean "" "$CARRY_DIFF"
 printf 'CLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "(1) carry: exit 0 — nothing is stale and nothing is owed (rc=$(rc_of))"
 no_reviewer; ck $? "(1) carry: NO reviewer was spawned"
 no_record; ck $? "(1) carry: no record was re-minted (the gate carries the existing one as-is)"
 out_has "NO REVIEW OWED"; ck $? "(1) carry: the answer says so, naming the recorder's own predicate"
+out_has "${CARRY_DIFF:0:12}"; ck $? "(1) carry: the success line names the digest it certified, not just 'a marker exists'"
 [ "$(cat "$TMP/check-carry-pr.txt" 2>/dev/null)" = "2284" ]; ck $? "(1) carry: it asked about THIS PR"
 
 # (2) `carry-patch` (#1377) — the rendered diff moved, every reviewed line identical: RE-RECORD at the
@@ -4951,6 +5054,12 @@ out_has "NO REVIEW OWED"; ck $? "(1) carry: the answer says so, naming the recor
 # fresh mint that refuses a blank --evidence); the fixture re-binds to the live head exactly as the
 # real recorder's carry arm does, which is what makes the "recorded at the LIVE head" assertion real.
 reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6
+# ⛔ THE RECORDER'S OWN MARKER IS THE ARTIFACT (P1, fresh review at `085a6e65c118`). A successful
+# carry-patch RE-RECORDS at the live head, so the recorder it calls posts a marker there — and the
+# real one always carries `diff=<the live diff>`. The fake writes `diff=` only when it is told the
+# digest, so both are set: without them this scenario models a post that never landed, which is
+# exactly the state §BW(17) must refuse rather than certify.
+FIXTURE_CC_LIVE="$CARRY_LIVE"; FIXTURE_MARKER_DIFF="$CARRY_LIVE"
 FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record
 printf 'CLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
@@ -4984,6 +5093,8 @@ err_has "did NOT produce a clean record"; ck $? "(3) …naming the failed prereq
 # one). The seam must rebuild the store record (`--recover-body`) and ASK AGAIN before paying.
 reset; FIXTURE_CC_TOKEN=norecord; FIXTURE_CC_RC=4
 FIXTURE_RECOVER_RC=0; FIXTURE_CC_TOKEN_AFTER_RECOVER=carry; FIXTURE_CC_RC_AFTER_RECOVER=0
+FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+seed_body_marker "$REC_HEAD_OLD" clean "" "$CARRY_DIFF"   # the whole premise: the SIGNED marker lives in the body
 printf 'CLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "(4) norecord: recovered from the signed body marker, then carried (rc=$(rc_of))"
@@ -5024,6 +5135,97 @@ run "$SRC" 2284
 [ -f "$TMP/pi-runs.txt" ]; ck $? "(8) …the reviewer WAS spawned (a changed diff is still reviewed)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "(8) …and the record is minted"
 
+# (10) ⛔ THE RECORD STORE IS ONLY HALF THE ATTESTATION (P2, fresh review of #4256 at
+# `a3ee7be7dfda`). The `carry-patch` arm re-records and exits 0 on `record_at_head_family`, which reads
+# `$HOME/.pi/agent/reviews` — while check (c) and `ai-review-gate` read the SIGNED MARKER IN THE PR BODY.
+# The recorder's evidence post is NOT uniformly best-effort (P2, fresh review of PR #4257 round 3): a
+# failed body READ exits 0 when the #1224 evidence COMMENT landed — the copy check (c) also admits — while
+# a failed body PATCH exits 5 (`body-marker-unposted`), which leaves the store half marked failed and
+# falls through to a review. So this scenario's store-OK / no-body-marker state is a recorder SUCCESS, and
+# the seam must name the missing CHANNEL without claiming the body is the only one. The
+# scenario this builds — record file present at the live head, NO marker appended — used to print "NO REVIEW OWED …
+# the record was RE-RECORDED" and exit 0 while the gate stayed RED and no review existed. It is also
+# self-locking: the next `--check-carry` reads the store, answers `head`, and the seam exits 5, so
+# nothing ever re-posts the marker. The seam must instead name the missing half.
+reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
+FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_MARKER_MISSING=1
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "14" ]; ck $? "(10) carry-patch with NO body marker: exit 14 — the code that buys NOTHING (rc=$(rc_of))"
+no_reviewer; ck $? "(10) …no reviewer spawned (the record IS current — the BODY marker is the missing half, not the review)"
+out_not_has "NO REVIEW OWED"; ck $? "(10) …and the success line is NOT printed over a store-only attestation"
+err_has "PR BODY carries no marker"; ck $? "(10) …the refusal names the half that is missing (check (c) reads the body)"
+grep -q "\"head_sha\":\"$HEAD_FIXTURE\"" "$TMP/home/.pi/agent/reviews/daniel-ospina-agent-infra-2284.json" 2>/dev/null
+ck $? "(10) …and the STORE really was re-recorded at the live head — so the arm cannot be satisfied by the re-record failing"
+# ⛔ THE REMEDY MUST BE ONE THE RECORDER ACCEPTS (P2, fresh review of PR #4257 round 3). This message used
+# to print `$RECORDER $PR $HEAD $RV $REPO --evidence comment:<id> --expect-head $HEAD` — naming the LIVE
+# head, where the recorder runs no carry arm, reaches its evidence guard, and then REFUSES the artifact on
+# its postdate arm (`record-review.sh`: a carry's review comment predates the head BY CONSTRUCTION, so it
+# "cannot attest a revision that did not exist yet" — rc=3). The only printed remedy for the harm this PR
+# fixes walked the operator into a refusal. Verified against the recorder, so these rows are the guard.
+err_has "--flush-pending"; ck $? "(10) …and the remedy LANDS the body copy the recorder kept (--flush-pending), not a re-record against the live head"
+err_not_has "--evidence comment:"; ck $? "(10) …and it does NOT print the live-head comment-evidence re-record the recorder REFUSES on its postdate arm (P2, round 3)"
+err_has "PR COMMENT"; ck $? "(10) …and it names the COMMENT channel check (c) also admits, instead of claiming the body is the only one (P2, round 3)"
+# …the second half of the same harm: rc=0 with an UNSIGNED marker (no key on the box) is a record the
+# gate fails closed on, and this file already refuses that shape by name after a fresh record (its
+# `unsigned)` arm of the post-fresh-record marker check — a named arm, not a line number: the arm moves).
+# ⛔ WHY THIS ARM CARRIES ITS OWN CODE (P3, fresh review of PR #4257 at `b454f9f1c2a8`): both of the arm's
+# refusals first exited 9, the code a recorder that RAN AND FAILED after a PAID review also reaches, so
+# `auto-rail.sh`'s `review_state` — which classifies on the code alone — charged them the paid attempt
+# budget the messages say they did not spend. They are 14 now, and `auto-rail.sh`'s `review_state` reads 14
+# as `refused` (a named arm, not a line number — the arm moves). The rc row below is therefore a CLASSIFICATION assertion as well as an existence one: on 9
+# it asserted the refusal exists, on 14 it also asserts nothing was charged.
+# ⛔ AND DELETING THE ARM NOW REDDENS TWO ROWS, NOT ONE (the round-2/3 note this replaces is no longer
+# true): the fall-through re-reviews and then hits the fresh-record refusal — the same WORD on a
+# DIFFERENT code, because that one follows a paid review and must keep 9 — in the `unsigned)` arm of the
+# post-fresh-record marker check (a named arm, not a line number: the arm moves). So the rc row
+# reddens (14 ≠ 9) as well as `no_reviewer`, and `err_has "UNSIGNED"` still does not (the words survive).
+reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
+FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_NO_KEY=1
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "14" ]; ck $? "(10) carry-patch with an UNSIGNED body marker: exit 14 too — nothing was bought, so nothing may be charged (rc=$(rc_of))"
+no_reviewer; ck $? "(10) …no reviewer spawned for an unsigned re-record either"
+err_has "UNSIGNED"; ck $? "(10) …and the refusal names the missing signature rather than a missing marker"
+err_has "RECORDED HEAD"; ck $? "(10) …and its remedy re-mints at the RECORDED head — the only form the recorder accepts in a carry"
+err_not_has "--evidence comment:"; ck $? "(10) …and it does NOT print the live-head comment-evidence re-record its postdate arm refuses"
+
+# (10b) ⛔ A FAILED BODY READ AFTER THE RE-RECORD IS ITS OWN REFUSAL (P3, fresh review of PR #4257 at
+# `c2e80bac1db7`). The carry arm's `gh pr view --json body` read has TWO failure modes and they need
+# OPPOSITE remedies: rc=0 with no marker bound to this head (the re-record's best-effort post did not
+# land — re-run the recorder) versus a NON-ZERO read (the API did not answer — the marker may be there
+# and correct, so re-running the recorder is a no-op and a PAID review must not be bought). Without a
+# scenario the fourth outcome was unasserted: replacing that arm with `*) : ;;` left this suite green,
+# and the seam then fell through to a full review of a head that already carries a valid, diff-identical
+# record — the exact money #4255 exists to stop spending.
+reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
+FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_READ_FAIL=body
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "12" ]; ck $? "(10b) a FAILED body read after the re-record => exit 12, a RETRY refusal (rc=$(rc_of))"
+err_has "could not be READ"; ck $? "(10b) …naming the READ failure, not a missing marker (the two have opposite remedies)"
+out_not_has "NO REVIEW OWED"; ck $? "(10b) …and never claiming the carry on a marker it could not read back"
+no_reviewer; ck $? "(10b) …and no reviewer paid for a read failure"
+grep -q "\"head_sha\":\"$HEAD_FIXTURE\"" "$TMP/home/.pi/agent/reviews/daniel-ospina-agent-infra-2284.json" 2>/dev/null
+ck $? "(10b) …with the store re-record still landed — so the arm is the READ's doing, not a failed re-record"
+
+# (11) MUTATION CONTROL for (10): weaken the marker gate to "the store landed" and the marker-less
+# scenario exits 0 — so §BW(10) is the gate's doing, not the fixture's.
+MUT_MARK="$TMP/mutant-nomarkergate.sh"
+sed 's/^      . "\$CR_MARKER" = signed . && CR_MARKER_OK=1$/      CR_MARKER_OK=1/' "$SRC" > "$MUT_MARK"; chmod +x "$MUT_MARK"
+if cmp -s "$SRC" "$MUT_MARK"; then
+  fail "§BW(11) the mutation did not apply — the marker gate changed shape, so this control proves NOTHING"
+else
+  pass "§BW(11) mutation applied (the signed-marker gate made unconditional)"
+  reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
+  FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_MARKER_MISSING=1
+  printf 'CLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_MARK" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BW(11) the MUTANT ACCEPTS a store-only attestation (rc=$(rc_of), want 0) — so §BW(10)'s refusal is the gate's doing"
+  out_has "NO REVIEW OWED"; ck $? "§BW(11) …and prints the false success line the gate exists to stop"
+fi
+rm -f "$MUT_MARK"; reset
+
 # (9) MUTATION: disable the carry arm and the §BW(1) scenario pays for a review — so §BW(1) is the
 # arm's doing and not the fixture's.
 MUT_CC="$TMP/mutant-nocarry.sh"
@@ -5041,7 +5243,1077 @@ else
   [ -f "$TMP/pi-runs.txt" ]; ck $? "§BW(9) the MUTANT BUYS A REVIEW on an unchanged artifact — so §BW(1) is the arm's doing"
 fi
 rm -f "$MUT_CC"; reset
+
+# (12)/(13) ⛔ THE VERDICT AXIS — `--check-carry` IS AN IDENTITY ANSWER, NOT AN APPROVAL (P0, fresh
+# review of PR #4256). The recorder answers "is the reviewed ARTIFACT still the artifact that would
+# merge" and reports a `not-clean` record on STDERR while the token and exit code stay identity-based
+# (#3400). So a seam that trusted the token reported "NO REVIEW OWED" / rc=0 over a review that left
+# 2 open blocking findings — and `auto-rail.sh` maps 0 to `clean`. Pre-fix the same PR bought a review
+# and exited 7. These two arms pin both directions: the head-bound case (12) and the CARRY case (13),
+# which is the one the #4255 base-advance shape reaches.
+reset; FIXTURE_CC_TOKEN=head; FIXTURE_CC_RC=0; seed_stale_record; seen_not_clean_hint
+printf 'CLEAN
+' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "(12) head + a NOT-CLEAN record: exit 7 (issues), never 5/'nothing owed' (rc=$(rc_of))"
+no_reviewer; ck $? "(12) …no reviewer spawned (an unchanged artifact is not an approval)"
+err_has "OPEN FINDINGS"; ck $? "(12) …and the refusal says the findings are open, not that a clean record exists"
+reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; seed_stale_record; seen_not_clean_hint
+FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+# ⛔ A CLEAN-FAMILY MARKER, NOT `not-clean` (P3, fresh review at `085a6e65c118`). `marker_state`'s regex
+# accepts only `clean|clean-micro|clean-low`, so the old `not-clean` seed could NEVER match: the row
+# still caught the defect (the mutant reddened, at 0 rather than at 7) but it proved the `cc_negative`
+# line alone and read as coverage of the marker axis it did not have. With a clean-family seed the
+# ONLY thing that can refuse here is the verdict discriminator, which is what the row names.
+seed_body_marker "$REC_HEAD_OLD" clean "" "$CARRY_DIFF"
+printf 'CLEAN
+' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "(13) carry + a NOT-CLEAN record: exit 7 — the #4255 base-advance shape cannot launder an open finding into 'clean' (rc=$(rc_of))"
+no_reviewer; ck $? "(13) …no reviewer spawned"
+err_not_has "NO REVIEW OWED"; ck $? "(13) …and the success line is NOT printed over it"
+
+# (14) THE OTHER HALF OF THE ATTESTATION: a CLEAN carried record with NO signed body marker. Check (c)
+# reads the BODY, so exit 0 here would report the required check satisfied while it is red (a body edit
+# that wipes the marker, a dropped post, a store synced from another box). Nothing must be bought, and
+# nothing may be claimed.
+# ⛔ AND THE CODE IS 14, NOT 9 (the merge with PR #4257's refusal class). These arms refuse BEFORE a
+# reviewer is spawned, so they bought nothing — and 9 is also the code a recorder that RAN AND FAILED
+# after a PAID review reaches, which `auto-rail.sh`'s `review_state` charges to the paid attempt budget.
+# Main carved 14 out for the `carry-patch` marker arm; the same class governs `carry`'s four refusals
+# here, and `REFUSAL_CODES` already carries 14. §BW(10)/(10b) drive the `carry-patch` half of the code.
+reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; seed_stale_record
+FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "14" ]; ck $? "(14) carry with NO body marker: exit 14 — a refusal that bought NOTHING, so it may not be charged to the paid budget (rc=$(rc_of))"
+no_reviewer; ck $? "(14) …no reviewer spawned (the record is current; the marker is the missing half)"
+err_not_has "NO REVIEW OWED"; ck $? "(14) …and no success line over a body the gate cannot read"
+err_has "NO signed marker"; ck $? "(14) …naming the half that is missing"
+
+# (15)/(16) ⛔ A SIGNED MARKER IS NOT ENOUGH — IT MUST NAME THE CARRIED DIFF (P1, fresh review at
+# `085a6e65c118`). The seam's marker scan was `any-head` AND nothing else: it certified "a signed
+# marker for this PR/repo exists at SOME head", while check (c)'s carry path certifies the
+# `(recorded head, recorded diff)` PAIR — it skips a digest-less candidate (`c_carry_resolve` → rc 2)
+# and answers `fresh` for a digest that does not match (rc 3). Both states below are reachable INSIDE
+# the population the carry arm exists for, and both exited 0 (`auto-rail: clean`) over a RED check
+# before this fix. Nothing must be bought for either: the artifact exists and is current; the ATTACK
+# is on the attestation.
+# (15) a PRE-#2982 marker: signed, at the recorded head, no `diff=` group at all.
+reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; seed_stale_record
+FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+seed_body_marker "$REC_HEAD_OLD"
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "14" ]; ck $? "(15) carry + a SIGNED marker with NO diff=: exit 14, never 0 (rc=$(rc_of))"
+no_reviewer; ck $? "(15) …no reviewer spawned (a re-record is the remedy, not a re-review)"
+err_not_has "NO REVIEW OWED"; ck $? "(15) …and no 'nothing is owed' line over a marker check (c) skips"
+err_has "NO \`diff=\` group"; ck $? "(15) …naming the pre-#2982 shape, not a missing marker"
+# (16) THE BODY-EDIT CASE THE PR NAMES: the carried record's marker was wiped, an OLDER signed marker
+# for another diff survives. `any-head` + presence certified it; check (c) asks the producer about the
+# carried pair and gets `fresh`.
+reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; seed_stale_record
+FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+CARRY_OTHER="$(printf 'an older record, a different artifact' | fixture_sha256)"
+seed_body_marker "$REC_HEAD_OLD" clean "" "$CARRY_OTHER"
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "14" ]; ck $? "(16) carry + a marker for a DIFFERENT diff: exit 14, never 0 (rc=$(rc_of))"
+no_reviewer; ck $? "(16) …no reviewer spawned"
+err_not_has "NO REVIEW OWED"; ck $? "(16) …and no success line over a marker that names another record"
+err_has "DIFFERENT diff"; ck $? "(16) …naming the surviving-marker half of the body edit"
+
+# (17) ⛔ THE `carry-patch` ARM ASKS FOR THE MARKER TOO (P1, fresh review at `085a6e65c118`). The
+# comment on `marker_state`'s hoisted definition claims this arm asks it; it did not — it exited 0 on
+# the STORE check alone, certifying a required check it never read. A successful re-record whose
+# best-effort body post did not land leaves a clean record at the live head and check (c) RED.
+reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
+FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record
+FIXTURE_MARKER_MISSING=1   # the re-record lands; the marker post did not
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "14" ]; ck $? "(17) carry-patch with NO body marker after the re-record: exit 14, never 0 (rc=$(rc_of))"
+no_reviewer; ck $? "(17) …no reviewer spawned (the record is fine; the attestation is not)"
+err_not_has "NO REVIEW OWED"; ck $? "(17) …and no success line over the half that is missing"
+# (18) MUTATION CONTROL for (17): make the arm skip the body read and (17) records rc=0 — so (17) is
+# the arm's doing. NON-VACUITY AT THE PRE-FIX HEAD: the pre-fix code IS this mutant (the arm had no
+# marker check at all), so (17) was a false clean at 0 before this change.
+MUT_CP="$TMP/mutant-nopatchmarker.sh"
+sed 's|^        \[ "\$CR_BODY_RC" -eq 0 \] && CR_MARKER=.*$|        CR_BODY_RC=0; CR_MARKER="signed"|' "$SRC" > "$MUT_CP"; chmod +x "$MUT_CP"
+if cmp -s "$SRC" "$MUT_CP"; then
+  fail "§BW(18) the mutation did not apply — the carry-patch marker call changed shape, so this control proves NOTHING"
+else
+  pass "§BW(18) mutation applied (the carry-patch marker read forced to 'signed')"
+  reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
+  FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_MARKER_MISSING=1
+  printf 'CLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CP" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BW(18) the MUTANT exits 0 on a body with no marker — so (17) is the arm's doing (rc=$(rc_of))"
+fi
+rm -f "$MUT_CP"; reset
+
+# (19) MUTATION CONTROL for (15)/(16): a `marker_state` that ignores its expected digest is the PRE-FIX
+# predicate, and (15) records rc=0 under it. That is the non-vacuity proof for both rows.
+MUT_MD="$TMP/mutant-nodigestgate.sh"
+sed 's/^    if \[ -n "\$want_diff" \]; then$/    if [ 0 = 1 ]; then/' "$SRC" > "$MUT_MD"; chmod +x "$MUT_MD"
+if cmp -s "$SRC" "$MUT_MD"; then
+  fail "§BW(19) the mutation did not apply — the digest gate changed shape, so this control proves NOTHING"
+else
+  pass "§BW(19) mutation applied (the expected-digest gate disabled — the pre-fix predicate)"
+  reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; seed_stale_record
+  FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+  seed_body_marker "$REC_HEAD_OLD"
+  printf 'CLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_MD" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BW(19) the MUTANT exits 0 over a digest-less marker — so (15) is the digest gate's doing (rc=$(rc_of))"
+fi
+rm -f "$MUT_MD"; reset
+
+# (20) MUTATION CONTROL for (12)/(13), WHICH THE CLEAN-FAMILY SEED MAKES SELF-EXPLANATORY (the review
+# owed this attribution: with the old `not-clean` seed the mutant reddened at 9 — the marker never
+# matched — so the row proved the `cc_negative` line only by accident). Disable the verdict
+# discriminator and (13) records rc=0 over a review that left 2 open blocking findings.
+MUT_CN="$TMP/mutant-noverdictgate.sh"
+sed 's/^    if cc_negative; then$/    if false; then/' "$SRC" > "$MUT_CN"; chmod +x "$MUT_CN"
+if cmp -s "$SRC" "$MUT_CN"; then
+  fail "§BW(20) the mutation did not apply — the verdict gate changed shape, so this control proves NOTHING"
+else
+  pass "§BW(20) mutation applied (the recorder's NOT-CLEAN line ignored)"
+  reset; FIXTURE_CC_TOKEN=carry; FIXTURE_CC_RC=0; seed_stale_record; seen_not_clean_hint
+  FIXTURE_CC_RECORDED="$CARRY_DIFF"; FIXTURE_CC_LIVE="$CARRY_LIVE"
+  seed_body_marker "$REC_HEAD_OLD" clean "" "$CARRY_DIFF"
+  printf 'CLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CN" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BW(20) the MUTANT exits 0 over a not-clean record — so (13) is the verdict discriminator's doing (rc=$(rc_of))"
+fi
+rm -f "$MUT_CN"; reset
+
 # ══ end §BW ══
+
+# ── §BX (#4233) THE REVIEWER'S OWN MUTATION-ATTRIBUTION ROWS ARE NOT FINDINGS ──
+# THE OVER-BLOCK THIS CLOSES, MEASURED on PR #4261's preserved transcript
+# (/tmp/review-pr-4261.FwkvxJ/reviewer.log): a reviewer that concluded CLEAN over a mutation table
+# naming its own rows' severities — `MUTATION (P1)`, `that P1 row`, `use the P2 mutant` — was refused
+# as a `self-contradicting CLEAN verdict`: nothing posted, no record written, and a re-run reproduces
+# it because the prompt is rebuilt identically. The section is REQUIRED by agent-infra#3442 and its
+# columns are `assertion | mutant | reddened row | observed`, so those severities name WHICH mutation
+# row is reddened, never a finding in the diff — and the row also carries a `path:line` in its first
+# cell, which the line-wide location arm read as a location for a token in a later cell.
+echo; echo "§BX (#4233) a CLEAN over the reviewer's own mutation-attribution table RECORDS"
+reset
+cat > "$TMP/reviewer-out" <<'§BX_TRANSCRIPT'
+I fetched the diff and verified each claim against the head files.
+
+[P3] scripts/x.sh:9 — a non-blocking style nit (does not block).
+
+## MUTATION ATTRIBUTION — every NEW assertion names the mutant that reddens it
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+| `tests/x.test.sh:57` — the pair must differ | use the P2 mutant (frame dropped) | that P2 row | reasoned: the two rows then project equal |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_TRANSCRIPT
+FIXTURE_NO_MARKER=1      # the transcript carries its own marker block
+FIXTURE_NO_MUTATION=1    # …and its own MUTATION ATTRIBUTION section
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§BX(1) a CLEAN over the reviewer's own mutation table RECORDS (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "§BX(2) …the record IS written (a paid review is not discarded)"
+grep -q '"verdict":"clean"' "$TMP/home/.pi/agent/reviews/daniel-ospina-agent-infra-2284.json" 2>/dev/null
+ck $? "§BX(3) …with verdict=clean at the reviewed head"
+grep -q 'that P1 row' "$TMP/comment.md" 2>/dev/null
+ck $? "§BX(4) …and the reviewer's own section is PUBLISHED in the artifact (the claim stays visible to the recorder's veto)"
+
+# ⛔ THE EXEMPTION IS THE SECTION, NOT THE ROW SHAPE (anti-widening control). The SAME kind of table
+# row, OUTSIDE the mutation section, is what reviewers tabulate FINDINGS in — and it must still block.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_OUTSIDE'
+| where | what | severity |
+|---|---|---|
+| scripts/x.sh:12 | the guard returns 0 on a failed read | P1 |
+
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_OUTSIDE
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(5) a findings TABLE row OUTSIDE the section still blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(6) …and nothing is recorded"
+no_comment; ck $? "§BX(7) …and nothing is posted"
+
+# ⛔ AND ONLY TABLE ROWS ARE EXEMPTED INSIDE IT: a line-leading `[P1] file:line` stated INSIDE the
+# section is still a finding the reviewer stated, so the section cannot become a hiding place.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_INSIDE'
+## MUTATION ATTRIBUTION
+
+[P1] scripts/x.sh:12 — the guard returns 0 on a failed read, stated inside the section.
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_INSIDE
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(8) a line-leading [P1] inside the section STILL blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(9) …and nothing is recorded"
+
+# ⛔ AND THE EXEMPTION STOPS AT THE MUTATION TABLE (P2, fresh review of PR #4268 at b5526dafd —
+# MEASURED there: the range was the whole heading..verdict SPAN, so a findings table or a `| P1 | 2 |`
+# summary row written AFTER the section was exempted too, and the run recorded CLEAN over a stated
+# P1. That is the `| P1 | 2 |` fail-open `SUMMARY_ROW_RE` documents as previously introduced and
+# fixed, one position over). §BX(5) pins the PRE-heading position; these two pin the POST-table one.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_AFTER'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+
+## Findings
+
+| where | what | severity |
+|---|---|---|
+| scripts/x.sh:12 | the guard returns 0 on a failed read | P1 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_AFTER
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(10) a findings table AFTER the mutation table still blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(11) …and nothing is recorded"
+
+reset
+cat > "$TMP/reviewer-out" <<'§BX_SUMMARY'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+
+| P1 | 2 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_SUMMARY
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(12) a non-zero '| P1 | 2 |' row after the section still blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(13) …and nothing is recorded"
+
+# ⛔ THE EXEMPTED BLOCK MUST BE THE CONTRACT'S MUTATION TABLE, NOT MERELY THE FIRST ONE IN THE SPAN
+# (P1, round 3 of the fresh review of PR #4268, MEASURED there under gawk/mawk/nawk). The contract
+# offers `NO NEW ASSERTIONS: <why>` INSTEAD of the table, so the first block after the heading can be
+# a DIFFERENT table — and exempting that one recorded CLEAN over a stated `| P1 | 2 |`.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_NOASSERT'
+## MUTATION ATTRIBUTION
+
+NO NEW ASSERTIONS: the only edits are to docs/ops/self-healing-contract.md, which carries no executable assertion.
+
+Then, out of scope for this diff, the pre-existing count is:
+
+| P1 | 2 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_NOASSERT
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(14) the NO-NEW-ASSERTIONS form + a later '| P1 | 2 |' still blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(15) …and nothing is recorded"
+
+# …and the other direction: an UNRELATED table ABOVE the real mutation table must not displace the
+# exemption, or the original #4261 refusal survives for a reviewer that tabulates something first.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_ABOVE'
+## MUTATION ATTRIBUTION
+
+| what I read | how | note |
+|---|---|---|
+| `scripts/x.sh` | read in full | nothing blocking |
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_ABOVE
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§BX(16) an unrelated table ABOVE the mutation table (header naming NO contract word) does not displace the exemption (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "§BX(17) …and the record IS written"
+# ⛔ AND THE PROPERTY IS ONLY PINNED FOR A HEADER WITH ZERO CONTRACT WORDS (P3, round 4 of the fresh
+# review of PR #4268: this row was titled "an unrelated table ABOVE the mutation table does not
+# displace the exemption", which is broader than its fixture — `| what I read | how | note |` names
+# none of the four). The header that actually displaced it names TWO of them
+# (`| assertion I checked | what I observed | severity |`), and that direction is pinned by §BX(32)
+# below, where it must REFUSE. The title now states what this fixture measures, so neither row
+# claims the other one's guarantee.
+
+# ⛔ A QUOTED LINE ENDS THE BLOCK (P2, round 4 of the fresh review of PR #4268, MEASURED there): the
+# walk skipped a quoted line without flushing the open block, so a quoted line abutting the mutation
+# table's last row BRIDGED it to the next `|` row and a stated P1 below it was exempted. The quote
+# here is FOUR COLUMNS OF INDENT (an indented code block), which the range reader marks quoted while
+# the severity scan still reads the `|` row below it — a closed fence would make that row quotation on
+# its own and pass with or without the fix, and an unclosed one swallows the verdict line.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_FENCE'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+    quoted from the diff: the guard returns 0 on a failed read
+
+| scripts/x.sh:12 | the guard returns 0 on a failed read | P1 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_FENCE
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(18) a quoted line abutting the table CLOSES the block (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(19) …and nothing is recorded"
+
+# ⛔ GFM LETS A TABLE OMIT ITS LEADING PIPE, AND THE RECORDER'S PARSER ACCEPTS THAT SPELLING (P3, round
+# 4 — measured: `brief-gate.sh --mutation-missing` answers rc=0 for it), so the exemption must read it
+# or the issue's own transcript shape stays over-blocked.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_PIPELESS'
+## MUTATION ATTRIBUTION
+
+assertion | mutant (the edit that reverts the fix) | reddened row | observed
+---|---|---|---
+`tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a`
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_PIPELESS
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§BX(20) a PIPE-LESS mutation table is exempted too (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "§BX(21) …and the record IS written"
+
+# (22) MUTATION: the exemption is what makes §BX(1) pass — force it off and the SAME transcript is
+# refused again, so the control cannot be satisfied by the fixture.
+MUT_BX="$TMP/mutant-no-mut-section-exemption.sh"
+sed 's/^    if (gsub(.*) continue$/    if (0) continue/' "$SRC" > "$MUT_BX"
+chmod +x "$MUT_BX"
+if cmp -s "$SRC" "$MUT_BX"; then
+  fail "§BX(22) the mutation did not apply — the anchored exemption line changed shape, so this control proves NOTHING"
+else
+  pass "§BX(22) mutation applied (the mutation-section exemption forced off)"
+  reset
+  cat > "$TMP/reviewer-out" <<'§BX_MUT'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_MUT
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BX" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§BX(23) the MUTANT refuses the same transcript (rc=$(rc_of), want 7) — so §BX(1) is the arm's doing"
+  no_record; ck $? "§BX(24) …recording nothing, exactly as before the fix"
+fi
+rm -f "$MUT_BX"; reset
+
+# ⛔ THE REVIEWER'S OWN MUTATION ROW IS METADATA TO THE COUNT CHANNEL TOO (P2, round 5 of the fresh
+# review of PR #4268 — MEASURED there on this very transcript: a row naming §BX(5)–(7) was read as a
+# report of SEVEN live findings by `refuse_counted_clean`, so a CLEAN with FINDINGS_BLOCKING: 0 was
+# refused as an "unreconciled verdict" and a paid review was discarded — and since the prompt rebuilds
+# the same table, a re-run reproduces it.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_COUNTROW'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — §BX(5)–(7) findings table row still blocks | `sed 's/^  if a; then$/  if false; then/'` | §BX(5) rc | measured: the row blocks |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_COUNTROW
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§BX(25) a mutation row naming '§BX(5)–(7) findings' is not a reported count (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "§BX(26) …and the record IS written"
+
+# …and the same sentence OUTSIDE the mutation table is still a reported count: the exemption is the
+# block, not the phrasing.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_COUNTOUT'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | §BX(5) rc | measured: the row blocks |
+
+Found yesterday, out of scope: –(7) findings still open.
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_COUNTOUT
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(27) the same count phrase OUTSIDE the table still refuses (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(28) …and nothing is recorded"
+
+# ⛔ AND THE HEADER TEST ITSELF NEEDS A CONTROL, NOT A SENTENCE (P1, round 3 — this is the mutant the
+# review asked for: "a mutant that widens the end past the table should redden it"). §BX(14)-(17) pin
+# the two DIRECTIONS the block must be identified by its header, but their non-vacuity was asserted in
+# prose ("§BX(14) would have FAILED against the round-2 rule"); §BX(18)'s mutant only forces the
+# exemption off entirely, which proves §BX(1), not the header test. So the header test is reverted
+# here — unconditional acceptance of the first block in the span, i.e. the round-2 positional rule —
+# and BOTH directions go red on that one edit: §BX(14) then RECORDS `clean` over a stated `| P1 | 2 |`
+# (fail-open) and §BX(16) then REFUSES a paid review (over-block).
+# ⛔ AND THE MUTANT REVERTS **BOTH** ARMS THAT NOW REFUSE THAT TRANSCRIPT (P2, comment 7264574860).
+# The exemption is no longer width-and-header only: it also drops a row ONLY when no severity of its
+# own survives its attribution REFERENCES, and a bare `| P1 | 2 |` states one. So the header-blind
+# mutant alone would still be refused by that second arm (measured on the fix tree: rc=7, want 0) and
+# this control would stop proving the header test any thing. Reverting `_row_states_finding` too
+# restores the pre-narrowing exemption, which is the state §BX(30)/(37)/(39) are about. `cmp -s` still
+# refuses to score a mutation that did not apply, on either expression.
+# ⛔ THE ANCHOR IS THE FUNCTION DECISIVE LINE, RE-ANCHORED WHEN THAT LINE CHANGED SHAPE (P2, fresh
+# review at dcd8ec128): `_row_states_finding` now reads `(token test) || label(s)` instead of a bare
+# token test, so the old `^  return (_strip_attr(l) ~ .*` anchor matched NOTHING and every mutant
+# below would have been refused as "did not apply". `_r = 0` is the pre-narrowing exemption exactly;
+# `_PTOKEN_REVERT` is the PRE-FIX test (token only), which is what the word-vocabulary control needs.
+_STRIP_REVERT='s/^  _r = (s ~ .*$/  _r = 0/'
+_PTOKEN_REVERT='s/^  _r = (s ~ .*$/  _r = (s ~ \/[Pp][0-2]\/)/'
+MUT_BXT="$TMP/mutant-mut-table-header-blind.sh"
+sed -e 's/^      ok = (t ~ .*$/      ok = 1/' -e "$_STRIP_REVERT" "$SRC" > "$MUT_BXT"
+chmod +x "$MUT_BXT"
+if cmp -s "$SRC" "$MUT_BXT"; then
+  fail "§BX(29) the mutation did not apply — the anchored header test changed shape, so this control proves NOTHING"
+else
+  pass "§BX(29) mutation applied (the block header test replaced by unconditional acceptance)"
+  # (a) FAIL-OPEN: the NO-NEW-ASSERTIONS form + a later `| P1 | 2 |` now records CLEAN.
+  reset
+  cat > "$TMP/reviewer-out" <<'§BX_NOASSERT_MUT'
+## MUTATION ATTRIBUTION
+
+NO NEW ASSERTIONS: the only edits are to docs/ops/self-healing-contract.md, which carries no executable assertion.
+
+Then, out of scope for this diff, the pre-existing count is:
+
+| P1 | 2 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_NOASSERT_MUT
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXT" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BX(30) the BLIND mutant CERTIFIES the NO-NEW-ASSERTIONS transcript (rc=$(rc_of), want 0) — so §BX(14) is the header test's doing"
+  # (b) OVER-BLOCK: an unrelated table ABOVE the real mutation table now refuses the review.
+  reset
+  cat > "$TMP/reviewer-out" <<'§BX_ABOVE_MUT'
+## MUTATION ATTRIBUTION
+
+| what I read | how | note |
+|---|---|---|
+| `scripts/x.sh` | read in full | nothing blocking |
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_ABOVE_MUT
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXT" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§BX(31) the BLIND mutant REFUSES the unrelated-table-above transcript (rc=$(rc_of), want 7) — so §BX(16) is the header test's doing"
+fi
+rm -f "$MUT_BXT"; reset
+
+# ⛔ THE EXEMPTION ENDS AT A ROW OF ANOTHER SHAPE (P2, round 4 of the fresh review of PR #4268 —
+# MEASURED there with the real programs: the range ran to the last CONTIGUOUS `|` row, so a
+# severity-count row appended with NO blank line was a row of the mutation block and was exempted.
+# Pre-fix that row blocks (SUMMARY_ROW_RE exempts only a ZERO count), post-fix it did not — the exact
+# `| P1 | 2 |` fail-open SUMMARY_ROW_RE records as previously introduced and fixed, re-opened one
+# position over. §BX(12) pins the blank-SEPARATED form only; this pins the abutting one.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_ABUT'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+| P1 | 2 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_ABUT
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(32) a non-zero '| P1 | 2 |' row ABUTTING the mutation table (no blank line) still blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(33) …and nothing is recorded"
+
+# ⛔ AND A FINDINGS TABLE WHOSE HEADER NAMES TWO OF THE FOUR CONTRACT WORDS IS NOT THE MUTATION TABLE
+# (P2, same review — MEASURED: `| assertion I checked | what I observed | severity |` matched the
+# round-3 "two of four" test, so a FINDINGS table placed ABOVE the attribution table was taken AS the
+# attribution table: its stated P1 row was exempted (a CLEAN over a stated blocker) while the real
+# attribution rows were scanned as findings). §BX(16) cannot see this — its header names NO contract
+# word. The discriminator now requires the same three named words the recorder's own parser requires
+# (`assertion` AND `mutant`/`mutation` AND `redden`), so this header cannot match and the walk moves
+# on to the block that IS the contract table.
+# ⛔ THE ATTRIBUTION ROW DELIBERATELY CARRIES NO SEVERITY TOKEN, SO THE TWO DIRECTIONS ARE
+# OBSERVABLE: with the real rule the findings table is skipped and its stated `P1` row blocks (rc=7);
+# with the discriminator weakened (the §BX(39) mutant) that findings table is exempted and the
+# attribution rows — carrying no severity to scan — are clean (rc=0). A `that P1 row` in the reddened
+# cell would block in BOTH directions and the control would prove nothing.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_2OF4'
+## MUTATION ATTRIBUTION
+
+| assertion I checked | what I observed | severity |
+|---|---|---|
+| `scripts/x.sh:12` | the guard returns 0 on a failed read | P1 |
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | §BX(4) | measured: the row reddens |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_2OF4
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(34) a findings table whose header names TWO contract words does not displace the exemption — its P1 blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(35) …and nothing is recorded"
+
+# ⛔ AND BOTH NEW GUARDS NEED THEIR OWN MUTANT, OR THE ROWS ABOVE PROVE NOTHING (the shape §BX(29)
+# exists for). Each mutant is the ONE edit that reverts that guard, and each must CERTIFY the very
+# transcript its guard refuses. `cmp -s` refuses to score a mutation that did not apply, so a renamed
+# guard fails loudly instead of silently passing.
+MUT_BXC="$TMP/mutant-cell-count-blind.sh"
+sed -e 's/^      return k$/      return 1/' -e "$_STRIP_REVERT" "$SRC" > "$MUT_BXC"
+chmod +x "$MUT_BXC"
+if cmp -s "$SRC" "$MUT_BXC"; then
+  fail "§BX(36) the mutation did not apply — the cell-count anchor changed shape, so this control proves NOTHING"
+else
+  pass "§BX(36) mutation applied (the cell-count bound forced to a constant, i.e. every row the header's width)"
+  reset
+  cat > "$TMP/reviewer-out" <<'§BX_ABUT_MUT'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+| P1 | 2 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_ABUT_MUT
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BX(37) the WIDTH-BLIND mutant CERTIFIES the abutting-count transcript (rc=$(rc_of), want 0) — so §BX(32) is the cell-count bound's doing"
+fi
+rm -f "$MUT_BXC"; reset
+MUT_BXD="$TMP/mutant-two-of-four.sh"
+sed -e 's/^      ok = (t ~ .*$/      ok = (t ~ \/assertion\/)/' -e "$_STRIP_REVERT" "$SRC" > "$MUT_BXD"
+chmod +x "$MUT_BXD"
+if cmp -s "$SRC" "$MUT_BXD"; then
+  fail "§BX(38) the mutation did not apply — the header-test anchor changed shape, so this control proves NOTHING"
+else
+  pass "§BX(38) mutation applied (the header test weakened to 'names assertion', i.e. the two-of-four class)"
+  reset
+  cat > "$TMP/reviewer-out" <<'§BX_2OF4_MUT'
+## MUTATION ATTRIBUTION
+
+| assertion I checked | what I observed | severity |
+|---|---|---|
+| `scripts/x.sh:12` | the guard returns 0 on a failed read | P1 |
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | §BX(4) | measured: the row reddens |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_2OF4_MUT
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXD" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BX(39) the WEAKENED-header mutant CERTIFIES the findings-table-above transcript (rc=$(rc_of), want 0) — so §BX(34) is the named-three-words test's doing"
+fi
+rm -f "$MUT_BXD"; reset
+
+# ⛔ AN HTML BLOCK IS QUOTATION, AND ITS ABSENCE MADE THIS PR MINT A FALSE ATTESTATION (BLOCKING,
+# fresh review of PR #4268, comment 7264574860). The section reader handled fences and the 4-column
+# indent, but NOT the third form this same file already treats as quotation for the VERDICT (:1729,
+# the `── (3) HTML CODE SPANS` arm) — so a canonical table PASTED BACK inside `<pre>` was classified
+# `live`, published as the reviewer's own claim, and its rows exempted from the blocking scan.
+# MEASURED with the real programs at the PR head: `--state` live, `--range` `6 8`, the row NOT printed
+# => a CERTIFIED CLEAN over a quoted section, while the pre-PR script refused the same transcript.
+# Both vectors below are REFUSALS, and they fail differently on the pre-fix code (which records), so a
+# vector that passes in both directions cannot stand in for them.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_HTMLROW'
+Reviewed the diff against the head files.
+
+<pre>
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+</pre>
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_HTMLROW
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(40) a '<pre>'-wrapped mutation table does NOT mint a CLEAN — the row it hides is printed again (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(41) …and nothing is recorded (the false attestation this PR would otherwise mint)"
+no_comment; ck $? "§BX(42) …and nothing is posted"
+
+# …and the SAME quoting is named as the CAUSE when the quoted table states no severity at all: with no
+# live heading the extractor finds nothing, the artifact carries no required block, and the refusal says
+# QUOTED MATERIAL. On the pre-fix code this transcript RECORDS CLEAN (`mutation_section_from` republishes
+# the block including its closing `</pre>`, and `brief-gate.sh --mutation-missing` answers rc=0), so this
+# row — not just §BX(40) — is the false-attestation vector.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_HTMLBLOCK'
+Reviewed the diff against the head files.
+
+<pre>
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | §BX(4) | measured: the row reddens |
+</pre>
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_HTMLBLOCK
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "11" ]; ck $? "§BX(43) an HTML-wrapped attribution block is QUOTED, not the claim (rc=$(rc_of), want 11)"
+no_record; ck $? "§BX(44) …and nothing is recorded"
+err_has "QUOTED MATERIAL"; ck $? "§BX(45) …and the refusal NAMES the quoting as the cause rather than calling it an omission"
+
+# MUTATION: the HTML pass is what makes both rows pass — force the quoted map back to the pre-fix
+# definition (fence only) and the SAME transcript is CERTIFIED. `cmp -s` refuses to score a mutation
+# that did not apply.
+MUT_BXH="$TMP/mutant-html-not-quoted.sh"
+sed 's/^        quoted\[i\] = (fence || hql\[i\]) ? 1 : 0$/        quoted[i] = fence/' "$SRC" > "$MUT_BXH"
+chmod +x "$MUT_BXH"
+if cmp -s "$SRC" "$MUT_BXH"; then
+  fail "§BX(46) the mutation did not apply — the quoted-map anchor changed shape, so this control proves NOTHING"
+else
+  pass "§BX(46) mutation applied (the HTML pass removed from the quoted map, i.e. the pre-fix definition)"
+  reset
+  cat > "$TMP/reviewer-out" <<'§BX_HTMLBLOCK_MUT'
+Reviewed the diff against the head files.
+
+<pre>
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | §BX(4) | measured: the row reddens |
+</pre>
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_HTMLBLOCK_MUT
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXH" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BX(47) the FENCE-ONLY mutant CERTIFIES the HTML-wrapped transcript (rc=$(rc_of), want 0) — so §BX(43) is the HTML pass's doing"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "§BX(48) …and writes the record, i.e. the false attestation is exactly what the HTML pass removes"
+fi
+rm -f "$MUT_BXH"; reset
+
+# ⛔ THE EXEMPTION IS NARROWED TO GENUINE ATTRIBUTION ROWS (P2, same review — MEASURED with the real
+# programs: the width bound exempted ANY same-width row, so a real blocking finding written in the
+# table's own `observed` cell, a padded `| P1 | 2 | 0 | 0 |`, and a
+# `| scripts/x.sh:12 | the guard returns 0 on a failed read | P1 | blocking |` row were all dropped).
+# The reviewer's own SEVERITY REFERENCES to its mutation rows are still exempted (§BX(1) pins the
+# `that P1 row` / `use the P2 mutant` shape, §BX(53) below adds `MUTATION (P1)`), and the two vectors
+# here state a finding rather than reference one, so they must BLOCK.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_OBSFIND'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | the row STAYED GREEN — the guard is vacuous (P1) |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_OBSFIND
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(49) a blocking finding written in the table's own OBSERVED cell still blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(50) …and nothing is recorded"
+
+reset
+cat > "$TMP/reviewer-out" <<'§BX_PADFIND'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+| P1 | 2 | 0 | 0 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_PADFIND
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(51) a summarising row PADDED to the table width ('| P1 | 2 | 0 | 0 |') still blocks (rc=$(rc_of), want 7) — the residual the width bound used to leave open"
+no_record; ck $? "§BX(52) …and nothing is recorded"
+
+# …and the OTHER direction: every reference the contract's own table produces is still exempted, so the
+# narrowing did not turn §BX(1)'s over-block back on.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_REFS'
+I fetched the diff and verified each claim against the head files.
+
+## MUTATION ATTRIBUTION — every NEW assertion names the mutant that reddens it
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+| `tests/x.test.sh:57` — the pair must differ | use the P2 mutant (frame dropped) | MUTATION (P1) row | reasoned: the two rows then project equal |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_REFS
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§BX(53) every attribution-reference form ('that P1 row', 'use the P2 mutant', 'MUTATION (P1)') is still exempted (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "§BX(54) …and the record IS written"
+
+# ⛔ A REAL BLOCKER STATED IN THE SCANNER'S OWN WORD VOCABULARY IS NOT AN ATTRIBUTION REFERENCE
+# (P2 — the BLOCKING finding of the fresh review at dcd8ec128). `_row_states_finding` tested a
+# `P0-P2` TOKEN, while the scan itself also fires on the WORD arms #2288 added (`[High] …`,
+# `**Blocker** …`, `Severity: high …`, `Blocker: path:12`) — so a canonical attribution row whose
+# OBSERVED cell stated a real blocker in the code-review skill's own vocabulary was EXEMPTED and the
+# run certified CLEAN over it. §BX(49) pinned the `(P1)` spelling only, which is why this hole was
+# invisible: one spelling was measured, three were assumed.
+# ⛔ THREE TRANSCRIPTS, ONE PER WORD ARM, EACH ALONE: a single fixture carrying all three would pass
+# with any ONE arm honoured, so each arm gets its own run and its own rc=7. Every one of them is a
+# real attribution row of the contract's shape (four cells, `that P1 row` as its reddened cell), so a
+# fix that simply stopped exempting the block would be caught by §BX(53).
+reset
+cat > "$TMP/reviewer-out" <<'§BX_WORD_BRACKET'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | [High] scripts/x.sh:12 — the guard returns 0 on a failed read |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_WORD_BRACKET
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(59) a blocker stated as '[High] scripts/x.sh:12 — …' in the table's own OBSERVED cell still blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(60) …and nothing is recorded"
+
+reset
+cat > "$TMP/reviewer-out" <<'§BX_WORD_BOLD'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | **Blocker** — scripts/x.sh:12 returns 0 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_WORD_BOLD
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(61) a blocker stated as '**Blocker** — scripts/x.sh:12 …' in the table's own OBSERVED cell still blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(62) …and nothing is recorded"
+
+reset
+cat > "$TMP/reviewer-out" <<'§BX_WORD_SLOT'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | Severity: high — scripts/x.sh:12 returns 0 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_WORD_SLOT
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(63) a blocker stated as 'Severity: high — scripts/x.sh:12 …' in the table's own OBSERVED cell still blocks (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(64) …and nothing is recorded"
+
+# ⛔ AND THE WORD-VOCABULARY ROWS NEED THE MUTANT THAT MAKES THEM RED, OR THEY ONLY PROVE THE BLOCK
+# IS EXEMPTED (the §BX(29) shape, applied to the second vocabulary). The mutant restores the PRE-FIX
+# `_row_states_finding` — the token test alone — and the word-vocabulary transcript it must then
+# CERTIFY is §BX(59)'s. `cmp -s` refuses to score a mutation that did not apply.
+MUT_BXW="$TMP/mutant-token-only-exemption.sh"
+sed -e "$_PTOKEN_REVERT" "$SRC" > "$MUT_BXW"
+chmod +x "$MUT_BXW"
+if cmp -s "$SRC" "$MUT_BXW"; then
+  fail "§BX(65) the mutation did not apply — the `_row_states_finding` anchor changed shape, so this control proves NOTHING"
+else
+  pass "§BX(65) mutation applied (the exemption's finding test reverted to the pre-fix P0-P2 TOKEN test)"
+  reset
+  cat > "$TMP/reviewer-out" <<'§BX_WORDFIND_MUT'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | [High] scripts/x.sh:12 — the guard returns 0 on a failed read |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_WORDFIND_MUT
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXW" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BX(66) the PRE-FIX token-only mutant CERTIFIES the word-vocabulary transcript (rc=$(rc_of), want 0) — so §BX(59)/(61)/(63) are the second vocabulary's doing, not the block's"
+fi
+rm -f "$MUT_BXW"; reset
+
+# ⛔ A FAILED RANGE READ IS NOT "NO HEADING" (P2, same review): the read was
+# `$(… 2>/dev/null || true)` sanitised to `0 0`, so an awk that could not RUN the program was
+# indistinguishable from a transcript with no live heading and silently degraded to the over-block.
+# The mutant forces that read to exit non-zero (the one edit that simulates a dialect failure); the
+# seam must refuse at E_SCAN with nothing recorded, and the REAL script must answer the same
+# transcript differently (E_VACUOUS, §BX(43)), which is what makes this a control rather than a wall.
+MUT_BXR="$TMP/mutant-range-read-fails.sh"
+sed 's/^      if (mode == "range" \&\& !start) { print "0 0"; exit }$/      if (mode == "range" \&\& !start) { exit 3 }/' "$SRC" > "$MUT_BXR"
+chmod +x "$MUT_BXR"
+if cmp -s "$SRC" "$MUT_BXR"; then
+  fail "§BX(55) the mutation did not apply — the range-read anchor changed shape, so this control proves NOTHING"
+else
+  pass "§BX(55) mutation applied (the 'no live heading' arm of the range reader exits 3, i.e. a failed read)"
+  reset
+  printf 'Reviewed the diff.\n\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$SRC" 2284
+  [ "$(rc_of)" = "11" ]; ck $? "§BX(56) the REAL script answers the same transcript E_VACUOUS (rc=$(rc_of), want 11) — 'no section', never E_SCAN"
+  reset
+  printf 'Reviewed the diff.\n\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXR" 2284
+  [ "$(rc_of)" = "10" ]; ck $? "§BX(57) a FAILED range read REFUSES at E_SCAN (rc=$(rc_of), want 10) instead of silently meaning 'no exemption'"
+  no_record; ck $? "§BX(58) …and nothing is recorded"
+fi
+rm -f "$MUT_BXR"; reset
+
+# ⛔ THE SIBLING READ, MEASURED TOO (P3 — finding 2 of the fresh review at dcd8ec128). One surface down
+# from the range read, `--state` still ran as `$(… 2>/dev/null)` with no rc check, so an awk that could
+# not RUN the program produced an empty state, the `else` arm fired and the operator was told
+# "REVIEWER OMISSION" — sent to re-run the reviewer into the same tool failure. Not a fail-open (both
+# arms still refuse, rc 11), but the same rule the range read above was just given, one read over.
+# The mutant forces that read to exit non-zero; the seam must refuse at E_SCAN with nothing recorded,
+# and §BX(56) is the REAL script answering the SAME transcript at E_VACUOUS, which is what makes this
+# a control rather than a wall.
+MUT_BXS="$TMP/mutant-state-read-fails.sh"
+sed 's/^      if (mode == "state") { print (start ? "live" : (any ? "quoted" : "none")); exit }$/      if (mode == "state") { exit 3 }/' "$SRC" > "$MUT_BXS"
+chmod +x "$MUT_BXS"
+if cmp -s "$SRC" "$MUT_BXS"; then
+  fail "§BX(67) the mutation did not apply — the state-read anchor changed shape, so this control proves NOTHING"
+else
+  pass "§BX(67) mutation applied (the state reader exits 3, i.e. a failed read)"
+  reset
+  printf 'Reviewed the diff.\n\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXS" 2284
+  [ "$(rc_of)" = "10" ]; ck $? "§BX(68) a FAILED state read REFUSES at E_SCAN (rc=$(rc_of), want 10) instead of reporting a REVIEWER OMISSION it never verified"
+  no_record; ck $? "§BX(69) …and nothing is recorded"
+fi
+rm -f "$MUT_BXS"; reset
+# ⛔ THE OPENER MAY END ITS LINE (P3, advisory of the fresh review at `178f02cf` — MEASURED here as a
+# FAIL-OPEN of exactly the class this whole section exists for). CommonMark §4.6 (spec 0.31.2, fetched)
+# makes `<pre` followed by "the end of the line" a type-1 start condition, but the terminator test
+# accepted only `>`, a space and a tab — so a `<pre` ALONE ON ITS LINE opened nothing and PASS 0 was
+# never entered. MEASURED with the head own extracted programs on the fixture below: pre-fix `--state`
+# `live`, `--range` `6 8`, the extraction PUBLISHED the quoted table (its `</pre>` included) and the
+# blocking scan printed NOTHING => a CERTIFIED CLEAN over a quoted section stating a blocker. With `>`
+# on the same line the same fixture answers `quoted` / `0 0` / empty extraction (§BX(40)/(43)).
+# Both vectors below are REFUSALS, and both RECORD on the pre-fix code (§BX(78) is that state), so
+# neither can pass in both directions.
+reset
+cat > "$TMP/reviewer-out" <<'§BX_HTMLEOL'
+Reviewed the diff against the head files.
+
+<pre
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+</pre>
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_HTMLEOL
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§BX(70) a '<pre' that ENDS its line is quotation too — the row it hides is printed again (rc=$(rc_of), want 7)"
+no_record; ck $? "§BX(71) …and nothing is recorded"
+no_comment; ck $? "§BX(72) …and nothing is posted"
+
+reset
+cat > "$TMP/reviewer-out" <<'§BX_HTMLEOL_BLOCK'
+Reviewed the diff against the head files.
+
+<pre
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | §BX(4) | measured: the row reddens |
+</pre>
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_HTMLEOL_BLOCK
+FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+run "$SRC" 2284
+[ "$(rc_of)" = "11" ]; ck $? "§BX(73) …and with no severity in its rows it is QUOTED, not the claim (rc=$(rc_of), want 11)"
+no_record; ck $? "§BX(74) …and nothing is recorded"
+err_has "QUOTED MATERIAL"; ck $? "§BX(75) …and the refusal NAMES the quoting (the classifier agrees with the extractor)"
+
+# MUTATION: the pre-fix terminator set, restored in BOTH arms, must CERTIFY the §BX(70) transcript —
+# the one edit that reverts the fix, so the row above is the rule doing it and not the fixture. The
+# same sed reverts the verdict arm too, which is exactly the pre-fix state of this one rule; the
+# §AO control owns that arm and this transcript reaches only the section reader.
+MUT_BXE="$TMP/mutant-html-eol-not-quoted.sh"
+sed 's/hnext != "" && //' "$SRC" > "$MUT_BXE"
+chmod +x "$MUT_BXE"
+if cmp -s "$SRC" "$MUT_BXE"; then
+  fail "§BX(76) the mutation did not apply — the end-of-line terminator changed shape, so this control proves NOTHING"
+else
+  pass "§BX(76) mutation applied (end-of-line is not a terminator, i.e. the pre-fix test, in both arms)"
+  reset
+  cat > "$TMP/reviewer-out" <<'§BX_HTMLEOL_MUT'
+Reviewed the diff against the head files.
+
+<pre
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `tests/x.test.sh:41` — the guard refuses a nested arm | `sed 's/^  if a; then$/  if false; then/'` | that P1 row | reasoned: the arm never consults `a` |
+</pre>
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§BX_HTMLEOL_MUT
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXE" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§BX(77) the PRE-FIX mutant CERTIFIES the '<pre'+EOL transcript (rc=$(rc_of), want 0) — so §BX(70)/(73) are the EOL terminator's doing"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "§BX(78) …and writes the record, i.e. the false attestation is exactly what the EOL terminator removes"
+fi
+rm -f "$MUT_BXE"; reset
+
+# ⛔ THE DIAGNOSIS MUST NOT LIBEL WHAT IS ALREADY LIVE (P3, finding 1 of the fresh review at
+# `178f02cf`). The failed-state-read refusal said "no comment was posted" — the `--range` reader's
+# sentence, where it IS true, because that read runs before anything is published. This seam sits ~200
+# lines BELOW the reviewer's non-blocking NOTES post (`scripts/review-pr.sh:4084`, posted under
+# `VERDICT = clean` with a non-empty FINDINGS), and `SEV_RE` (`:1921`) admits a line-leading `P3` that
+# nothing in the blocking scan can block on — so a CLEAN transcript carrying a P3 note and NO live
+# MUTATION ATTRIBUTION reaches this arm with the notes comment ALREADY ON THE PR. Nothing mints either
+# way (rc 10, no record, no verdict artifact), so the exit code was never the defect: the operator was
+# told no comment existed, and re-running that review posts a SECOND notes comment. The repair is the
+# sentence every other post-`:4066` refusal already uses ("NOTHING was posted as a review artifact"),
+# which keeps the notes comment out of the claim.
+# The assertions are two-sided on purpose: the notes comment EXISTS at the moment of refusal, and the
+# refusal states the true thing. `MUT_BXST` is the same state-read failure §BX(67)–(69) uses (re-derived
+# here so this block owns its own fixture), and `MUT_BXW` restores the pre-fix SENTENCE — so §BX(84) is
+# the wording's doing and not the exit code's.
+MUT_BXST="$TMP/mutant-state-read-fails-notes.sh"
+sed 's/^      if (mode == "state") { print (start ? "live" : (any ? "quoted" : "none")); exit }$/      if (mode == "state") { exit 3 }/' "$SRC" > "$MUT_BXST"
+chmod +x "$MUT_BXST"
+# ⛔ THE MUTANT MUST REPRODUCE THE WHOLE PRE-FIX STATE, NOT JUST THE SENTENCE (MEASURED: reverting the
+# sentence ALONE leaves the real state read answering, so the transcript takes the rc-11 `E_VACUOUS`
+# arm and the false sentence is never printed — “nothing was posted” over a live notes comment then
+# goes unpinned). So this mutant carries BOTH pre-fix arms: the state read that cannot be trusted, and
+# the sentence that denied the notes comment.
+MUT_BXW="$TMP/mutant-state-read-wording.sh"
+sed -e 's/^      if (mode == "state") { print (start ? "live" : (any ? "quoted" : "none")); exit }$/      if (mode == "state") { exit 3 }/' \
+    -e 's/NOT a reviewer error: NOTHING was posted as a review artifact and NO record was written\./NOT a reviewer error: no comment was posted and NO record was written./' \
+    "$SRC" > "$MUT_BXW"
+chmod +x "$MUT_BXW"
+if cmp -s "$SRC" "$MUT_BXST"; then
+  fail "§BX(79) the state-read mutation did not apply — the anchor changed shape, so this control proves NOTHING"
+elif cmp -s "$MUT_BXST" "$MUT_BXW"; then
+  fail "§BX(80) the wording mutation did not apply — the refusal sentence changed shape, so this control proves NOTHING"
+else
+  pass "§BX(79) mutations applied (a failed state read; and the pre-fix 'no comment was posted' sentence)"
+  reset
+  printf 'Reviewed the diff.\n\n[P3] scripts/x.sh:9 — a non-blocking style nit\n\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXST" 2284
+  [ "$(rc_of)" = "10" ]; ck $? "§BX(81) a P3-note transcript still REFUSES at E_SCAN on a failed state read (rc=$(rc_of), want 10)"
+  [ -f "$TMP/comment-1.md" ]; ck $? "§BX(82) …and the reviewer's NOTES comment HAS been posted by this point — the co-occurrence the old sentence denied"
+  grep -q 'Reviewer notes' "$TMP/comment-1.md" 2>/dev/null; ck $? "§BX(83) …it is the notes comment, not a review artifact"
+  no_record; ck $? "§BX(84) …and nothing is recorded (a notes post is not an attestation)"
+  err_has "NOTHING was posted as a review artifact"; ck $? "§BX(85) the refusal names what is STILL true: nothing was posted AS A REVIEW ARTIFACT"
+  err_not_has "no comment was posted"; ck $? "§BX(86) …and never the false claim that no comment was posted at all, over a live notes comment"
+  reset
+  printf 'Reviewed the diff.\n\n[P3] scripts/x.sh:9 — a non-blocking style nit\n\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
+  run "$MUT_BXW" 2284
+  [ "$(rc_of)" = "10" ]; ck $? "§BX(87) the PRE-FIX sentence still refuses at E_SCAN (rc=$(rc_of), want 10) — so §BX(85)/(86) vary on the SENTENCE, not the exit code"
+  [ -f "$TMP/comment-1.md" ]; ck $? "§BX(88) …over the SAME live notes comment (the co-occurrence is not an accident of the fixture)"
+  err_has "no comment was posted"; ck $? "§BX(89) …and the PRE-FIX sentence ASSERTS the falsehood §BX(86) refuses"
+fi
+rm -f "$MUT_BXST" "$MUT_BXW"; reset
+# ══ end §BX ══
+
 
 # ⛔ THE PIN MUST NOT COUNT WHAT THE BOX DECIDES (P1, MEASURED at 0dd5e5519 on PR #4253). The floor
 # used to be an absolute total, and §AT drives six assertions per awk implementation the box happens to
@@ -5063,9 +6335,116 @@ rm -f "$MUT_CC"; reset
 # re-measure by RUNNING the suite and reading its printed total:
 #     pin_value = total − 6 × <the dialect count the run itself reported> − 2
 # Never copy a total printed on another box into this file, and never copy a pin value from a comment.
-# MEASURED at this head (the #4255 merge, §BW included): 1316 printed on a three-dialect Linux box
-# (awk→mawk, mawk, nawk; no gawk), i.e. 1296 outside the env-dependent loop; the four-dialect twin
-# prints 1322 and wants the SAME 1296.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1296 ]; ck $? "assertion-count pin: >= 1296 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ── the PATCH projection's own vector pin (cross-repo contract, #1377/#4255) ──
+# ⛔ THIS HOLE WAS MEASURED, NOT IMAGINED. Nothing in THIS repo pinned the bytes
+# `diff-normalize.py --patch-only` emits — the only pinned literals live in the
+# CONSUMER (tortoise's `ai-review-gate.test.sh`), so a change here reddened the
+# consumer's CI and left this repo green while the producer's contract silently
+# moved. These three vectors are the same ones that consumer pins, so the two
+# sides now redden together.
+NORM="$ROOT/scripts/lib/diff-normalize.py"
+if [ -f "$NORM" ]; then
+  _pv="$TMP/patch-vector.diff"
+  printf 'diff --git a/f.md b/f.md\nindex 1b2a1c5..532af15 100644\n--- a/f.md\n+++ b/f.md\n@@ -8,5 +8,6 @@ l7\n l8\n l9\n l10\n+PR-LINE\n l11\n l12\n' > "$_pv"
+  _got="$(python3 "$NORM" --patch-only < "$_pv" | openssl dgst -sha256 | awk '{print $NF}')"
+  [ "$_got" = "b243470836a141b2808db9ce56a772217fc51aed6d919e01e74bb1f6f62bede8" ]; ck $? "the patch projection's digest matches the literal the CONSUMER pins ($_got) — one contract, two repos"
+  # The hunk FRAME is position-bearing: identical +/- bytes under a different
+  # enclosing scope must NOT project identically (a force-push that only MOVES the
+  # reviewed lines is not a carry). This is the vector the fresh review of #4255
+  # found the projection was blind to.
+  printf 'diff --git a/g.py b/g.py\nindex 1111111..2222222 100644\n--- a/g.py\n+++ b/g.py\n@@ -3,3 +3,4 @@ def alpha():\n     a1\n     a2\n+GATE_BYPASS\n     a3\n' > "$_pv"
+  _a="$(python3 "$NORM" --patch-only < "$_pv" | openssl dgst -sha256 | awk '{print $NF}')"
+  printf 'diff --git a/g.py b/g.py\nindex 3333333..4444444 100644\n--- a/g.py\n+++ b/g.py\n@@ -40,3 +40,4 @@ def zulu():\n     a1\n     a2\n+GATE_BYPASS\n     a3\n' > "$_pv"
+  _z="$(python3 "$NORM" --patch-only < "$_pv" | openssl dgst -sha256 | awk '{print $NF}')"
+  [ "$_a" != "$_z" ]; ck $? "the projection DISTINGUISHES a relocation into another scope (def alpha() vs def zulu())"
+  # ...and it is still blind to what a base advance is allowed to move: the same
+  # hunk at different line numbers with different blob ids and extra CONTEXT.
+  printf 'diff --git a/g.py b/g.py\nindex 9999999..8888888 100644\n--- a/g.py\n+++ b/g.py\n@@ -90,5 +90,6 @@ def alpha():\n     a0\n     a1\n     a2\n+GATE_BYPASS\n     a3\n' > "$_pv"
+  _m="$(python3 "$NORM" --patch-only < "$_pv" | openssl dgst -sha256 | awk '{print $NF}')"
+  [ "$_a" = "$_m" ]; ck $? "  ...and still IGNORES a base move's line numbers, blob ids and extra context — the carry #4255 exists for"
+else
+  ck 1 "diff-normalize.py is missing at $NORM"
+fi
+
+# MEASURED at this head (the #4255 merge, §BW + its §BW(10)/(11) store-vs-body arm, the §BW(10b)
+# body-read refusal, AND the round-3 remedy/channel rows — P3, fresh review of PR #4257 round 2 left
+# the pin five short when §BW(10b) landed, and round 3's five remedy rows would have walked through a
+# pin that low again): 1337 printed on a three-dialect Linux box (awk→mawk, mawk, nawk; no gawk), i.e.
+# 1317 outside the env-dependent loop; the four-dialect twin prints 1343 and wants the SAME 1317.
+# ⛔ RE-MEASURED at this head, and the revisions are ADDITIVE (a rebase over a concurrent test-side
+# commit): round 3 measured 1363 on a FOUR-dialect box (24 §AT rows) = 1337 outside the loop; this
+# head adds the quoted-line and pipe-less rows (§BX(18)–(21), four), the count-channel rows
+# (§BX(25)–(28), four) and the header test's own MUTATION control (§BX(29)–(31), three), so
+# 1337 + 11 = 1348 outside the loop. The three-dialect twin prints 1368 and wants the SAME 1348.
+# ⛔ RE-MEASURED AGAIN at the round-4 head: the round-4 findings add §BX(32)–(39) — the abutting
+# count row (two), the two-contract-word findings table (two), and one MUTATION control per guard
+# (four: two "mutation applied" rows and the two certifications, §BX(37)/(39)) — so 1348 + 8 = 1356
+# outside the loop. The three-dialect twin prints 1376 and wants the SAME 1356.
+# ⛔ RE-MEASURED at the HTML-quotation head (the repair of the blocking finding in comment
+# 7264574860): the round-5 rows add §BX(40)–(58) — the two HTML vectors (six), the HTML mutant and its
+# two certifications (three), the two narrowed-exemption findings (four), the attribution-reference
+# control (two), and the failed-range-read control (four: "mutation applied", the real script's 11, the
+# mutant's 10, and its no-record) — so 1356 + 19 = 1375 outside the loop. The three-dialect twin prints
+# 1395 and wants the SAME 1375. NOT MEASURED BY RUNNING THE SUITE ON THE AUTHORING BOX (`bash
+# tests/review-pr/run.sh` is intercepted there by the #1484 exec gate, the same limitation the review
+# that filed these findings declared), so this pin is the previous pin plus the COUNT of the rows added
+# below — re-measure it by RUNNING the suite before treating the number as measured.
+# ⛔ RE-MEASURED BY RUNNING THE SUITE (P1, the debt above discharged rather than re-declared). Two
+# separate measurements, and both were needed:
+#   • AT ca6319a53 the suite was RED and this pin was one of the two reds — but NOT because the
+#     derived number was wrong: that run printed `1393 passed, 2 failed`, and the other red was an
+#     assertion (the SCANNER-failure arm, preempted by the newly-added range read), so a green run at
+#     that head would have printed 1395 total and this formula wants 1395 − 18 − 2 = 1375 EXACTLY. The
+#     derived arithmetic was right; the tree under it was red.
+#   • AT this head the suite prints `1400 passed, 0 failed` on a 3-dialect box (mawk, nawk, awk→mawk).
+#     By the formula above, pin_value = 1400 − 18 − 2 = 1380 — the 1375 derived above plus the FIVE
+#     assertions the range-read arm added with the scanner-stub repair (§AP).
+# ⛔ RE-MEASURED BY RUNNING THE SUITE at the round-6 head (the repair of the two findings in the review
+# at dcd8ec128): the run printed `1411 passed, 0 failed` on the SAME three-dialect box (mawk, nawk,
+# awk→mawk; no gawk), so pin_value = 1411 − 18 − 2 = 1391. The ELEVEN added assertions are exactly the
+# ones below: the three word-vocabulary transcripts with their no-record rows (§BX(59)–(64), six), the
+# token-only mutant control (§BX(65)–(66), two) and the failed-state-read control (§BX(67)–(69),
+# three). Measured, not derived — and `PASS − _AT_ENV_ASSERTIONS` answers 1392 against this 1391 at the
+# green head, the one-assertion margin the pin's own `ck` explains.
+# ⛔ RE-MEASURED BY RUNNING THE SUITE at the end-of-line head (the P3 advisory of the review at
+# `178f02cf`: `<pre` at end of line is a type-1 start condition in CommonMark §4.6 and was not
+# treated as one by either arm): the run printed `1425 passed, 0 failed` on the SAME three-dialect box
+# (mawk, nawk, awk→mawk; `_at_loop_delta` printed 18), so pin_value = 1425 − 18 − 2 = 1405. The
+# FOURTEEN added assertions are exactly the ones below: the §AO verdict-arm row with its no-record and
+# no-post arms plus its mutant pair (five) and the §BX(70)–(78) block (nine — the two EOL vectors,
+# their three no-record/no-post/message arms, the mutation-applied row and the mutant pair).
+# ⛔ RE-MEASURED BY RUNNING THE SUITE at the notes-live head (finding 1 of the fresh review at
+# `178f02cf`: the failed-state-read refusal told the operator "no comment was posted" over a notes
+# comment `post_comment` had already published, ~200 lines above that arm): the run printed
+# `1435 passed, 0 failed` on the SAME three-dialect box (mawk, nawk, awk→mawk), so pin_value =
+# 1435 − 18 − 2 = 1415. The TEN added assertions are the §BX(79)–(89) block, which is eleven numbered
+# rows but one of them (§BX(80)) is a `fail` in the same branch that prints §BX(79)'s `pass` — six rows
+# for the P3-note transcript (rc, the live notes comment, that it IS the notes comment, no record, the
+# true "as a review artifact" sentence, and the old falsehood absent) and three for the mutant that
+# restores BOTH pre-fix arms (rc, the same live notes comment, and the falsehood actually asserted).
+
+# ⛔ THE MERGE WITH #4255 (PR #4261) — this branch's rows ON TOP of main's 1415. Both sides keep
+# their own rows, so the pin is NEITHER side's value: main's §BW(10)/(10b)/(11) store-vs-body arm and
+# every §BX row are untouched, and this branch adds §BW(1)'s digest-in-success-line, the §BW(12)–(17)
+# verdict/marker arm, the §BW(18)–(20) mutation controls and the three patch-projection vectors. The
+# EXECUTED additions are exactly 31: 28 `ck $?` call sites plus the three `pass "…mutation applied"`
+# rows. The three `fail "…the mutation did not apply"` arms and the projection block's `ck 1`
+# else-arm are NOT counted, because neither is reachable on a healthy tree — counting them would pin
+# this tree four assertions above itself and red the pin on every green run.
+# ⛔ NOT MEASURED BY RUNNING ON THE MERGING BOX: `bash tests/review-pr/run.sh` exceeds this lane's
+# wall-clock budget on a four-dialect box (it was still running at the cap), so 1415 + 31 = 1446 is
+# DERIVED from main's own measured 1415 and a counted row delta. Treat it as unverified until a run
+# prints it: `PASS − _AT_ENV_ASSERTIONS` must answer 1446 (four-dialect total 1476 = 1446 + 6×4 + 2;
+# three-dialect twin 1466). If a green run answers MORE, raise the pin — this is a lower bound on a
+# measured surface, not a floor to leave slack in.
+#
+# ⛔ WHY THE PIN IS ALWAYS THE MEASURED VALUE RATHER THAN A PASSING FLOOR: a floor below the tree is
+# assertions of SECTION LOSS this tripwire cannot see, which is the one thing it exists to catch. The
+# subtraction is what makes that safe across boxes, and the box this was measured on reports the SAME
+# dialect count CI's ubuntu runner does (3: gawk, mawk, awk→gawk there; mawk, nawk, awk→mawk here), so
+# the env-dependent part is identical and only the stable surface is pinned. If a runner ever prints
+# less than 1446 outside the loop, that IS the box-dependent assertion §AT's header says does not
+# exist — a finding to record, not a pin to lower.
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1446 ]; ck $? "assertion-count pin: >= 1446 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

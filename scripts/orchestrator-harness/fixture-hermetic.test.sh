@@ -46,7 +46,24 @@ plant() { # plant <dir> -> prints pid
   f="$(mktemp -u "$T/fixture-hermetic-fifo.XXXXXX")"
   mkfifo "$f" || { echo "  ❌ plant: mkfifo failed at $f"; exit 1; }
   printf 'read -r _ < %s\n' "$f" > "$d/scripts/orchestrator-harness/orch-loop.sh"
-  fixture_start_group bash "$d/scripts/orchestrator-harness/orch-loop.sh"
+  local pid i
+  pid="$(fixture_start_group bash "$d/scripts/orchestrator-harness/orch-loop.sh")"
+  # ⛔ THE PLANT MUST BE VISIBLE TO THE GUARD'S OWN READ BEFORE ANY ARM ASSERTS ON IT (measured on
+  # CI job 46910449081). `$!` hands back the pid as soon as the fork exists, but the process table
+  # `fixture_live_controllers` scans is not guaranteed to hold the child's final argv at that instant
+  # — so H2 read an EMPTY table, got rc=0 instead of 78, and reported "the refusal does not name pid
+  # 94851" while H3b, a fraction of a second later, named that same pid. The assertion was right and
+  # the FIXTURE was racy: a local box won the race and a loaded runner lost it, so the arm could only
+  # ever fail where the guard is actually needed. Bounded so it cannot hang, and NON-FATAL so a
+  # genuine regression still reaches the assertion that names it — this waits for the plant, it never
+  # invents one, and every `ck` below keeps its teeth (`rc -eq 78`, the pid, the root).
+  i=0
+  while [ "$i" -lt 100 ]; do
+    case "$(FIXTURE_LIVE_ROOTS="$d" fixture_live_controllers 2>/dev/null)" in *"$pid"*) break ;; esac
+    sleep 0.05
+    i=$((i + 1))
+  done
+  printf '%s\n' "$pid"
 }
 alive() { kill -0 "$1" 2>/dev/null; }
 
