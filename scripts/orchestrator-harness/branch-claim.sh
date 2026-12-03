@@ -397,7 +397,10 @@ hook_effective_gate() { # <hooks-dir> <baked-gate> -> "<class>??<path>", '' when
   done
   if [ -z "$cand" ]; then
     for c in "${BRANCH_CLAIM_BIN:-}" "${AGENT_INFRA_PATH:-}/scripts/orchestrator-harness/branch-claim.sh"; do
-      [ -n "$c" ] && [ -x "$c" ] || continue
+      # ⛔ A DIRECTORY IS `-x` AND IS NOT A GATE (review cycle 5, MEASURED): the hook would exec it and
+      # die with "Is a directory", so naming it as "the only gate reachable here" was a claim about a
+      # path nothing can run. Runnable means an executable FILE.
+      [ -n "$c" ] && [ -f "$c" ] && [ -x "$c" ] || continue
       cand="$c"; cls=1; break
     done
   fi
@@ -570,14 +573,28 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     # scope a push really does enforce — was not reported at all. Both shapes are now named, and each
     # note states only what this process read: the hook REPLACES its baked path with the seam value,
     # so the gate named above is not necessarily the one such a push runs.
+    # ⛔ FOUR SHAPES, AND THE HOOK TREATS THEM DIFFERENTLY (review cycles 4-5, all MEASURED): the hook's
+    # `[ -x "$bc" ]` is the ONLY gate on the fallthrough, so what happens next depends on it —
+    #   executable file, different bytes -> the hook RUNS it (a stale scope that shell really enforces)
+    #   non-executable FILE              -> `-x` fails -> falls through to the hooks-dir fallbacks
+    #   MISSING path                     -> `-x` fails -> falls through, identically
+    #   exists but is not a regular file -> `-x` is TRUE for a directory, so the hook EXECs it and dies
+    # The earlier versions of this note merged 2 and 3, then merged 3 into 4; each merge made a false
+    # statement about one of them ("Is a directory" versus the fallback gate's own refusal, side by side).
     _seamnote=""
     if [ -n "${BRANCH_CLAIM_BIN:-}" ]; then
       if [ -f "$BRANCH_CLAIM_BIN" ] && [ -x "$BRANCH_CLAIM_BIN" ]; then
         if [ -f "$SELF_DIR/branch-claim.sh" ] && ! cmp -s "$BRANCH_CLAIM_BIN" "$SELF_DIR/branch-claim.sh"; then
-          _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process IS an executable gate but is NOT this tree\047s gate — the hook REPLACES its baked path with it, so a push that exports it enforces THAT copy\047s scope"
+          _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process IS an executable gate but is NOT this tree's gate - the hook REPLACES its baked path with it, so a push that exports it enforces THAT copy's scope"
+        fi
+      elif [ -e "$BRANCH_CLAIM_BIN" ] && [ ! -f "$BRANCH_CLAIM_BIN" ]; then
+        if [ -x "$BRANCH_CLAIM_BIN" ]; then
+          _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process exists but is not a regular file, so the hook's executable test PASSES and it tries to EXEC it - a push that exports it fails outright (measured: 'Is a directory') and never reaches the gate named above"
+        else
+          _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process exists but is not an executable regular file, so the hook falls through to its own hooks-dir fallbacks and a push that exports it does not run the gate named above"
         fi
       else
-        _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process is not a runnable gate (not an executable file) — the hook REPLACES its baked path with it and then falls through to its own hooks-dir fallbacks, so a push that exports it does not run the gate named above"
+        _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process is missing or non-executable, so the hook falls through to its own hooks-dir fallbacks and a push that exports it does not run the gate named above"
       fi
     fi
     if [ "$gate" != "$_baked" ]; then
