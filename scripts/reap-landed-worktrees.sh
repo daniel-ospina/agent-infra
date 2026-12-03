@@ -269,6 +269,37 @@ is_member_of() { # <member-list> <path>
     return 1
 }
 
+# is_locked_member <member-list> <path> — 0 when <path>'s record in the `git worktree list --porcelain`
+# output <member-list> carries a `locked` attribute; sets IS_LOCKED_REASON to that attribute's value
+# ("" when the attribute carries no reason).
+# ⛔ THE ATTRIBUTE IS PER RECORD, NOT PER LIST (#4289 review finding 1). A porcelain record is a run of
+# `label [value]` lines terminated by a BLANK line, and `locked` is a boolean attribute printed either as
+# the bare label or as `locked <reason>` — `git-worktree(1)`, LIST OUTPUT FORMAT: "Some attributes (like
+# locked) can be listed as a label only or with a value depending upon whether a reason is available."
+# So the scan has to know WHICH record it is in: `grep -qx locked` over the whole list would report EVERY
+# candidate locked as soon as one tree on the box is, which would silently stop the pass reaping anything
+# — the mirror-image failure of the one this fixes.
+# ⛔ IT SETS ITS RESULT IN A GLOBAL, so it must be called DIRECTLY, never in `$( … )`: a subshell throws
+# the assignment away and leaves `IS_LOCKED_REASON` empty, which would put a lie in the log rather than
+# raise an error.
+# ⛔ AND IT IS FAIL-CLOSED IN THE ONLY DIRECTION THAT MATTERS: it answers 0 only for a record it FOUND
+# and read a `locked` line on, so a parse that cannot see the attribute can never REMOVE a locked tree.
+# It can only fail to protect one, which is exactly the pre-fix behaviour — no regression — and `N8-CONTROL`
+# pins that either way.
+is_locked_member() { # <member-list> <path>
+    local want="$2" line in_record=0
+    IS_LOCKED_REASON=""
+    while IFS= read -r line; do
+        case "$line" in
+            '') in_record=0 ;;
+            'worktree '*) if [ "${line#worktree }" = "$want" ]; then in_record=1; else in_record=0; fi ;;
+            'locked') if [ "$in_record" = 1 ]; then return 0; fi ;;
+            'locked '*) if [ "$in_record" = 1 ]; then IS_LOCKED_REASON="${line#locked }"; return 0; fi ;;
+        esac
+    done <<<"$1"
+    return 1
+}
+
 # ── per-repo sweep ───────────────────────────────────────────────────────────────────────────────
 sweep_repo() { # <repo-path>
     local repo="$1" canon main_sha censusdir census c path br head12 ahead anc dirty_n
@@ -282,6 +313,7 @@ sweep_repo() { # <repo-path>
     local CANDS=() n_cands=0 off=0 i=0 new_off=0
     local kept_ahead=0 kept_dirty=0 kept_held=0 kept_detached=0 kept_unprovable=0
     local self_pwd now_sha now_dirty why _top _container_had _n nested=0 kept_outside=0 kept_foreign=0 worktrees_canon="" member_list=""
+    local kept_locked=0 IS_LOCKED_REASON=""
 
     canon="$(cd "$repo" 2>/dev/null && pwd -P)" || { note "$SCRIPT_NAME: repo '$repo' is not a directory — skipped"; RC=3; return 1; }
     # ⛔ A REPO WITH NO `.worktrees` IS *SWEPT*, NOT UNSWEEPABLE. The early return below answers the
@@ -426,7 +458,42 @@ sweep_repo() { # <repo-path>
         done
         [ "$_container_had" = 1 ] || skipped=$((skipped + 1))
     done
+    # ⛔ THE CONTAINMENT BELT MUST NOT BE DISABLEABLE BY AN UNPROVABLE CANONICAL PATH (#4289 review
+    # finding 2) — this is the recorded `#3268` decision applied to the belt: FAIL CLOSED ON UNREADABLE
+    # STATE, NEVER GUESS. The belt below is `case "$path/" in "$worktrees_canon"/*)`, and with an EMPTY
+    # `worktrees_canon` that pattern degenerates to `/*`, which matches EVERY path: an unset canonical
+    # path does not make the belt refuse, it stops the belt being a belt. The pre-fix code therefore
+    # gated the belt on `[ -n "$worktrees_canon" ]`, which turned an unestablishable canon into a SILENT
+    # no-op — a `cd` failure (mode bits, or `.worktrees` replaced between the readdir and this line)
+    # removed the arm's second line of defence against the P1 path escape, with no SKIP line, and
+    # `kept-outside=` merely stopped appearing in the SUMMARY. Nothing said anything.
+    # ⛔ THE TWO HALVES ARE FIXED TOGETHER AND THAT PAIRING IS THE FIX: an empty canon is refused HERE,
+    # before a single candidate is examined, and the belt below is UNCONDITIONAL — so there is no code
+    # path on which the belt can be skipped, and no pattern on which it can degenerate to `/*`.
+    #
+    # ⛔ AND THE SAME FAIL-CLOSED TREATMENT FOR A `.worktrees` THAT CANNOT BE ENUMERATED. A directory
+    # without search (`--x`) or without read (`r--`) permission makes the readdir above yield NOTHING,
+    # and the pass then prints `examined=0 … pass complete` and exits 0 — a completed sweep over a
+    # population it never saw, which is the false PASS the `#4258` review-2 block above exists to close.
+    # The test is `-r`/`-x` — what LISTING and TRAVERSING actually need — not a mode comparison, and
+    # under uid 0 both are true because uid 0 really can enumerate, so this is not a false block there.
+    if [ ! -r "$canon/.worktrees" ] || [ ! -x "$canon/.worktrees" ]; then
+        rm -rf "$censusdir" 2>/dev/null
+        note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — '$canon/.worktrees' cannot be enumerated (listing needs read, descending needs search); no candidate population can be proved, so nothing was reaped (exit 3)"
+        emit "SKIP reason=worktrees-unreadable repo=$canon"
+        RC=3; return 1
+    fi
     worktrees_canon="$(cd "$canon/.worktrees" 2>/dev/null && pwd -P)" || worktrees_canon=""
+    # >>> BELT:canon-refusal  (the sentinel is for `N7`'s revert mutant: the PRE-FIX shape of this fix is
+    #     exactly these lines ABSENT plus the `-n` gate back on the belt, and a mutant that had to be
+    #     hand-written would be a second implementation of the thing under test)
+    if [ -z "$worktrees_canon" ]; then
+        rm -rf "$censusdir" 2>/dev/null
+        note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — '$canon/.worktrees' has no canonical path, so containment cannot be proved for any candidate; nothing was reaped (exit 3)"
+        emit "SKIP reason=worktrees-canon-unprovable repo=$canon"
+        RC=3; return 1
+    fi
+    # <<< BELT:canon-refusal
     n_cands=${#CANDS[@]}
 
     # ── ROTATION (#4194: "runs on the cell cadence") ─────────────────────────────────────────────
@@ -464,17 +531,49 @@ sweep_repo() { # <repo-path>
         # `worktrees_canon` and this test cannot see it (a reviewer measured the semantics; the first
         # draft of this comment claimed the mount case and was wrong). It is a KEEP, and `kept-outside`
         # reports it, because a removal here is a removal from somebody else's tree.
-        if [ -n "$worktrees_canon" ]; then
-            case "$path/" in
-                "$worktrees_canon"/*) : ;;
-                *) kept_outside=$((kept_outside + 1)); emit "KEPT reason=outside-worktrees path=$path"; continue ;;
-            esac
-        fi
+        # ⛔ UNCONDITIONAL — the `[ -n "$worktrees_canon" ]` gate is GONE (#4289 review finding 2).
+        # `worktrees_canon` is PROVED non-empty before this loop starts (see `reason=worktrees-canon-
+        # unprovable` above), so the pattern below cannot degenerate to `/*`, and a gate — any gate — is
+        # a code path on which the belt does not run. A `cd` failure used to take it silently; it now
+        # refuses the repo instead.
+        case "$path/" in
+            "$worktrees_canon"/*) : ;;
+            *) kept_outside=$((kept_outside + 1)); emit "KEPT reason=outside-worktrees path=$path"; continue ;;
+        esac
 
         # Self-protection: never this pass's own tree.
         case "$self_pwd/" in
             "$path/"*) emit "KEPT reason=self path=$path"; continue ;;
         esac
+
+        # ⛔ A LOCKED WORKTREE IS EXPLICITLY NOT-REAPABLE — ITS OWN NAMED STATE, NOT A FAILURE (#4289
+        # review finding 1). `git worktree lock` is the operator's signal that a tree must not be pruned,
+        # moved or deleted: git-worktree(1) — "This also prevents it from being moved or deleted" — and
+        # removal needs `--force` TWICE. `git worktree list --porcelain` already carries that signal as a
+        # `locked` / `locked <reason>` line on the record this pass read ONCE, for the whole repo, at
+        # `:367`. The membership gate at the bottom of this loop discarded it, so an otherwise eligible
+        # locked tree reached `git worktree remove` — which is NEVER `--force` here — was REFUSED
+        # (MEASURED, git 2.43.0: rc=128, "cannot remove a locked working tree"), and produced
+        # `failed=1`, rc=1 on EVERY pass; `disk-reaper.sh`'s `delegate_rc worktree 1`→`3` then pins
+        # `class=worktree` fail-closed FOR EVER, which blocks the very lane progress this arm exists to
+        # serve. A clean, 0-ahead, ancestor, holder-free locked tree is the only way to reach that
+        # refusal, so the classification below is the whole fix.
+        # ⛔ THREE STATES, THREE DIFFERENT ANSWERS — they are not the same question:
+        #   record says `locked`        ⇒ DO NOT REAP. A deliberate operator decision, so it is a KEEP in
+        #                                 its own bucket (`kept-locked`) and it does not fail the pass.
+        #   record is ours, no `locked` ⇒ normal classification: the four guards decide.
+        #   no record at all            ⇒ NOT OURS — kept, named `reason=foreign-worktree`, below.
+        # "locked ⇒ do not reap" and "cannot classify ⇒ refuse" are therefore never conflated: the first
+        # is a decision this pass can state, the second is the fail-closed default it falls back to.
+        # ⛔ CHECKED HERE, BEFORE THE PROBES, on purpose: a locked tree is not reapable by definition, so
+        # paying `rev-list`/`merge-base`/`status` (hundreds of thousands of files in a lane's `.venv`) for
+        # it is work whose answer is already known — and it is checked BEFORE the dry-run branch for the
+        # reason N6 records: a mode-dependent classification is a record that lies in one of the modes.
+        if is_locked_member "$member_list" "$path"; then
+            kept_locked=$((kept_locked + 1))
+            emit "KEPT reason=locked-worktree path=$path detail=${IS_LOCKED_REASON:-none}"
+            continue
+        fi
 
         if guard_held "$census" "$path"; then
             kept_held=$((kept_held + 1)); emit "KEPT reason=$GUARD_REASON path=$path"; continue
@@ -579,7 +678,7 @@ sweep_repo() { # <repo-path>
     TOTAL_REMOVED=$((TOTAL_REMOVED + removed)); TOTAL_FAILED=$((TOTAL_FAILED + failed))
     TOTAL_SKIPPED=$((TOTAL_SKIPPED + skipped)); REPO_N=$((REPO_N + 1)); TOTAL_DEFERRED=$((TOTAL_DEFERRED + deferred))
 
-    emit "SUMMARY class=landed-worktree repo=$canon mode=$MODE_TEXT examined=$examined eligible=$eligible removed=$removed kept=$((examined - removed - failed - deferred)) kept-ahead=$kept_ahead kept-dirty=$kept_dirty kept-held=$kept_held kept-detached=$kept_detached kept-unprovable=$kept_unprovable skipped=$skipped deferred=$deferred failed=$failed budget=${BUDGET_SECONDS}s main=$MAIN_REF@$(printf '%s' "$main_sha" | cut -c1-12) nested=$nested kept-outside=$kept_outside kept-foreign=$kept_foreign"
+    emit "SUMMARY class=landed-worktree repo=$canon mode=$MODE_TEXT examined=$examined eligible=$eligible removed=$removed kept=$((examined - removed - failed - deferred)) kept-ahead=$kept_ahead kept-dirty=$kept_dirty kept-held=$kept_held kept-detached=$kept_detached kept-unprovable=$kept_unprovable skipped=$skipped deferred=$deferred failed=$failed budget=${BUDGET_SECONDS}s main=$MAIN_REF@$(printf '%s' "$main_sha" | cut -c1-12) nested=$nested kept-outside=$kept_outside kept-foreign=$kept_foreign kept-locked=$kept_locked"
     [ "$failed" -gt 0 ] && RC=1
     return 0
 }
