@@ -115,9 +115,25 @@
 #       uninstalled, not for quieting the audit), and an ALLOW entry naming no shipped template fails
 #       as STALE.
 #
+#   GATED|<unit-stem>|<placeholder[,placeholder]>|<reason>
+#       A unit that IS owned, but which its installer SKIPS whenever one of these placeholders is
+#       unset (`install_job` refuses to place a job with an empty argument). On such a box the unit is
+#       installed by NOTHING, so a bare `← owner:` / `← scope:` line for it would read as an install
+#       it is not. The audit prints the GATED state on that line and counts it in the summary.
+#       ⛔ GATED ANNOTATES OWNERSHIP; IT NEVER CONFERS IT. A GATED entry for an unowned unit, or for
+#       one that is also on the ALLOW list, FAILS — nothing installs those even when the value IS set,
+#       and the honest record for them is ALLOW or a real installer.
+#       Every named placeholder is checked three ways, so a row cannot outlive its mechanism: it must
+#       appear as `{{NAME}}` in the template, it must be in the OWNING installer's
+#       `PLIST_PLACEHOLDERS` array (the set the skip arm iterates), and the skip arm itself is
+#       re-read. The reverse direction is gated too: a template carrying a NO-DEFAULT placeholder
+#       without a GATED row FAILS, so a new env-gated template cannot land looking owned.
+#
 # ── OWNERSHIP ──────────────────────────────────────────────────────────────────────────────────
 # OWNER, SCOPE, ALLOW. Resolution order per template file; the first that answers wins and the test
 # prints which one did, so a reader can audit the mapping from the CI log alone.
+# GATED is not in that order: it ANNOTATES the answer (and qualifies the line the audit prints), which
+# is why a GATED row for an unowned or ALLOW-listed unit is refused rather than resolved.
 
 # ── OWNER: surfaces that render + place a unit from this repo's templates ──────────────────────
 #
@@ -194,6 +210,26 @@ SCOPE|scripts/install-runner-autoscale-timer.sh|templates/launchd/runner-autosca
 SCOPE|scripts/install-runner-autoscale-timer.sh|templates/launchd/runner-autoscale/com.eldato.runner-autoscale.plist|LABEL="com.eldato.${UNIT_NAME#eldato-}"
 SCOPE|scripts/install-runner-autoscale-timer.sh|templates/launchd/runner-autoscale/com.eldato.runner-autoscale.plist|local src_plist="$LAUNCHD_TEMPLATES_DIR/$LABEL.plist"
 
+# ── GATED: owned, but SKIPPED whenever a no-default placeholder is unset ────────────────────────
+#
+# Three templates in the launchd sweep carry placeholders no default can be derived for, and
+# `install_job` deliberately SKIPS a template whose placeholder resolves empty
+# (`scripts/install-launchd.sh:1523-1529`) instead of installing a job with an empty argument. So on a
+# cell — or any box that has not set them — these three are installed by NOTHING, while the audit
+# resolved them to the sweep and printed an unqualified `✅ … ← scope:` line for them.
+#
+# ⛔ THAT REASON LIVED ONLY IN A PR BODY (#4291 review P2-1). It is a DECLARATION now, and the audit
+# refuses to credit a template carrying such a placeholder without one.
+#
+# Why they have no default is a DECISION, not an omission: a default for {{SWARM_ROOT}} would put a
+# canary job on every machine, and one for the `AI_DRAINER_*` / `AI_MULTI_REPO_*` trios would put a
+# lane DISPATCHER on the whole fleet and start a SECOND controller per box, which double-dispatches
+# every queue (`install-launchd.sh:208-225`). Activation is an explicit, per-box operator step.
+GATED|com.eldato.corruption-canary|SWARM_ROOT|The canary is swarm-only by decision: with no {{SWARM_ROOT}} there is no swarm to check, so the template is skipped rather than installed with an empty argument. It IS installed by scripts/install-launchd.sh (the declared sweep) once an operator sets SWARM_ROOT on a swarm host.
+GATED|com.eldato.ai-drainer|AI_DRAINER_O,AI_DRAINER_STATE|The drainer is a per-box lane DISPATCHER: a default would put one on the whole fleet, so the unit is skipped until an operator sets AI_DRAINER_O and AI_DRAINER_STATE. Its owning surface is still the launchd sweep, which is why this is GATED and not ALLOW.
+GATED|com.eldato.ai-multi-repo|AI_MULTI_REPO_SLUG,AI_MULTI_REPO_REPO,AI_MULTI_REPO_STATE|The multi-repo controller is a SECOND controller: a default would double-dispatch every queue, so the unit is skipped until an operator sets all three identity placeholders. FleetResident refuses it on a cell regardless, so on a cell this template installs by nothing — that is its DELIBERATE state, declared here rather than left to be read as coverage.
+
+
 # ── NOTUNIT: installer-shaped, but cannot own a unit here ──────────────────────────────────────
 NOTUNIT|scripts/install-lane-arm-timer.sh|It renders its unit bodies INLINE (`service_body`/`timer_body` heredocs) and reads no template, so there is no template it could own. The unit it installs is `eldato-lane-arm`, whose launchd twin is declared in templates/launchd/OWNED-BY-OTHER-INSTALLERS.
 NOTUNIT|scripts/install-tortoise-skills.sh|It installs skills into the pi config, not units. It has no template and no unit name.
@@ -204,8 +240,9 @@ NOTUNIT|scripts/fleet-schedule.py|It is a SUPERVISED IN-SESSION LOOP, not a unit
 # ── ALLOW: templates deliberately installed by nothing, each with its reason ────────────────────
 #
 # EMPTY, and that is the measured result rather than an omission: all 44 audited templates resolve to
-# an OWNER or a SCOPE. 44 is the population the audit MEASURES (`templates audited: 44 (systemd 21,
-# launchd 23)`), not the file count under the two directories: that file count is 47, and the three
+# an OWNER or a SCOPE (3 of them are additionally GATED). 44 is the population the audit MEASURES
+# (`templates audited: 44 (systemd 21, launchd 23) … env-gated: 3`), not the file count under the two
+# directories: that file count is 47, and the three
 # extra files are the launchd group MANIFESTS (`LAUNCHD-INCOMPATIBLE`, `OWNED-BY-OTHER-INSTALLERS`,
 # `RETIRED`), which are declarations ABOUT units rather than units, and which nothing audits — a
 # non-plist file is not in the universe. Quoting 47 as "shipped templates" was the same wrong-

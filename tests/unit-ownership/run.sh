@@ -25,6 +25,10 @@
 # capability comes to read as an orphan. Both directions are gated below:
 #
 #   forward   every shipped template resolves to OWNER / SCOPE / ALLOW, else FAIL
+#   gated     a template whose placeholder has NO DEFAULT is installed by NOTHING on a box without
+#             the value (`install_job` SKIPS it), so an unqualified `← owner:`/`← scope:` line would
+#             read as an install: such a template needs a GATED|<stem>|<ph>|<why> row, and that row is
+#             checked against the owning installer's own skip arm in both directions, else FAIL
 #   reverse   every installer-shaped file is DECLARED (owner or not-unit, with a reason), else FAIL
 #   stale     every declaration names something that still exists, else FAIL
 #   dead      an ALLOW entry for a unit that IS owned, else FAIL — the list is for the uninstallable,
@@ -103,6 +107,11 @@
 #                                                                       unit, or the reverse, is a
 #                                                                       collision and not an owner)
 #   I   a unit mentioned ONLY in a COMMENT of a declared owner       → FAIL (a mention is not an install)
+#   V   a GATED row naming a placeholder the installer's skip arm does
+#       not carry (§4b-iv)                                          → FAIL (a skip that never happens)
+#   W   a template with a NO-DEFAULT placeholder and NO GATED row     → FAIL (a skip read as an install)
+#   X   the same tree WITH the declaration                           → PASS, and the line says ENV-GATED
+#   Y   a GATED row for an UNOWNED template                          → FAIL (it annotates, never confers)
 #
 # ── PERFORMANCE (measured, because it decides whether the suite survives) ──────────────────────
 # The first draft fired one `grep` per (template × installer) — 572 process spawns — and took 268 s
@@ -146,6 +155,13 @@ ALLOWS="$TMPR/allows"; : >"$ALLOWS"
 STEMS="$TMPR/stems"; : >"$STEMS"
 REFS="$TMPR/refs"; : >"$REFS"            # `stem<TAB>owner`, one line per (stem, owner) reference
 UNITS="$TMPR/units"; : >"$UNITS"
+# #4291 P2 — the ENV-GATED half of ownership, so an unset-placeholder SKIP cannot read as an install.
+GATEDS="$TMPR/gateds"; : >"$GATEDS"       # `unit|placeholders|reason` from the GATED records
+RESOLVED="$TMPR/resolved"; : >"$RESOLVED" # `rel<TAB>how<TAB>who` — what §3 resolved, read back by §4b
+INSTALLER_FILES="$TMPR/installers"; : >"$INSTALLER_FILES"
+PH_ARRAYS="$TMPR/ph_arrays"; : >"$PH_ARRAYS"       # `installer<TAB>placeholder` members of PLIST_PLACEHOLDERS
+ENVONLY="$TMPR/envonly"; : >"$ENVONLY"             # `installer<TAB>placeholder` with NO DEFAULT (unset ⇒ SKIP)
+UNIT_PHS="$TMPR/unit_phs"; : >"$UNIT_PHS"           # `rel<TAB>placeholder` present in that template
 
 # ── small bash-only helpers (no spawns; each writes a global) ──────────────────────────────────
 TRIM=""
@@ -161,6 +177,21 @@ STEM=""
 stem_of() { # <path> → $STEM, the unit's identity: `eldato-ai-drainer` for both halves of a pair
     STEM="${1##*/}"
     STEM="${STEM%.service}"; STEM="${STEM%.timer}"; STEM="${STEM%.plist}"
+}
+
+# A unit may have SEVERAL declared owners. §3 joins them with `, ` for the log line, and §4b has to ask
+# the same question of each of them, so the splitting lives here rather than being re-derived (and
+# re-drifted) at the call site. Writes a global: no subshell, no array (bash 3.2).
+INSTALLER_LIST=""
+split_installers() { # <"a.sh, b.sh"> → $INSTALLER_LIST (space-separated, trimmed)
+    local r="$1" first
+    INSTALLER_LIST=""
+    while [ -n "$r" ]; do
+        first="${r%%, *}"
+        if [ "$first" = "$r" ]; then r=""; else r="${r#*, }"; fi
+        trim "$first"
+        [ -n "$TRIM" ] && INSTALLER_LIST="$INSTALLER_LIST $TRIM"
+    done
 }
 
 # ⛔ A SCOPE CLAIM IS ONLY AS GOOD AS THE LOOP THAT MAKES IT TRUE (the proving token is re-checked in
@@ -315,15 +346,41 @@ while IFS= read -r line || [ -n "$line" ]; do
                     continue ;;
             esac
             printf '%s|%s\n' "$unit" "$reason" >>"$ALLOWS" ;;
+        GATED)
+            # GATED|<unit-stem>|<ph[,ph…]>|<reason> — ownership that only HOLDS WHEN THE PLACEHOLDERS ARE
+            # SET. ⛔ It ANNOTATES an owner; it never substitutes for one (see §4b(ii)), because
+            # "installed by a sweep, except on every box that has not set X" is a claim that needs the
+            # sweep AND a reason, not a reason alone.
+            unit="${rest%%|*}"; tail1="${rest#*|}"
+            phs="${tail1%%|*}"; reason="${tail1#*|}"
+            trim "$unit"; unit="$TRIM"
+            trim "$phs"; phs="$TRIM"
+            if [ "$reason" = "$tail1" ] || [ -z "$unit" ] || [ -z "$phs" ]; then
+                bad "line $lineno: GATED needs <unit-stem>|<placeholder[,placeholder]>|<reason>, got '${line}'"
+                continue
+            fi
+            trim "$reason"; reason="$TRIM"
+            if [ -z "$reason" ]; then
+                bad "line $lineno: GATED '$unit' has NO reason — an env-gated unit is a unit that installs by nothing on the boxes that matter, so the exception must say why"
+                continue
+            fi
+            stub="$(printf '%s' "$reason" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+            case "$stub" in
+                -|na|n/a|none|nil|todo|tbd|why|reason|unknown)
+                    bad "line $lineno: GATED '$unit' reason '$reason' is a STUB — it must name what gates the unit and what sets the placeholder"
+                    continue ;;
+            esac
+            printf '%s|%s|%s\n' "$unit" "$phs" "$reason" >>"$GATEDS" ;;
         *)
-            bad "line $lineno: unknown record kind '$kind' (expected OWNER|SCOPE|NOTUNIT|ALLOW)" ;;
+            bad "line $lineno: unknown record kind '$kind' (expected OWNER|SCOPE|NOTUNIT|ALLOW|GATED)" ;;
     esac
 done <"$ROOT/$DECL_REL"
 n_owners=$(wc -l <"$OWNERS" | tr -d ' ')
 n_scopes=$(wc -l <"$SCOPES" | tr -d ' ')
 n_notunits=$(wc -l <"$NOTUNITS" | tr -d ' ')
 n_allows=$(wc -l <"$ALLOWS" | tr -d ' ')
-ok "every declaration line parsed (${n_owners} owner, ${n_scopes} scope, ${n_notunits} not-unit, ${n_allows} allow)"
+n_gateds=$(wc -l <"$GATEDS" | tr -d ' ')
+ok "every declaration line parsed (${n_owners} owner, ${n_scopes} scope, ${n_notunits} not-unit, ${n_allows} allow, ${n_gateds} env-gated)"
 
 # ── 1. REVERSE GATE: an installer cannot land invisible ────────────────────────────────────────
 # ⛔ THIS IS THE ARM THAT WOULD HAVE CAUGHT #4217. The forward audit can only be as complete as the
@@ -642,6 +699,109 @@ is_retired_unit() { # <stem> → 0 when the RETIRED manifest lists it
     grep -qxF -- "$1" "$RETIRED_LABELS" 2>/dev/null
 }
 
+# ── 2e. IS AN UNSET PLACEHOLDER A SKIP? (the ENV-GATED arm, agent-infra#4291 P2) ────────────────
+# `install_job` SKIPS a template when one of its `{{NAME}}` placeholders resolves EMPTY
+# (`install-launchd.sh:1523-1529`: `for ph in "${PLIST_PLACEHOLDERS[@]}" … [ -z "${!ph:-}" ]`). On
+# a box without those values the unit is installed by NOTHING — while the forward audit printed a bare
+# `✅ … ← scope:` for it, which reads as "installed". MEASURED on the shipped tree: on a cell,
+# `com.eldato.ai-multi-repo` is skipped for all three `{{AI_MULTI_REPO_*}}`, and
+# `templates/launchd/com.eldato.corruption-canary.plist` for `{{SWARM_ROOT}}` — the justification lived
+# in a PR body, nowhere a machine or a later reader could check it. So the case is now a DECLARATION
+# (GATED) with three mechanical checks (§4b) and a completeness arm in the forward audit (§3).
+#
+# Two data sets are derived from the INSTALLERS rather than restated here, because a second hand-kept
+# list is the drift this file exists to refuse:
+#   PH_ARRAYS  every name in any declared installer's `PLIST_PLACEHOLDERS` array — the list the skip
+#              arm iterates. A GATED row naming a name outside it describes a skip that never happens.
+#   ENVONLY    the subset of those names that the installer assigns EXACTLY ONCE, as `NAME="${NAME:-}"`
+#              — i.e. with NO DEFAULT. ⛔ The "exactly once" clause is what stops the rule from
+#              swallowing a name that merely starts empty and is then defaulted: `TORTOISE_REPO` is
+#              `TORTOISE_REPO="${TORTOISE_REPO:-}"` at `:186` and is then set by the fallback loop at
+#              `:190`, so it has a default and is NOT env-only. Without that clause every template
+#              naming `{{TORTOISE_REPO}}` would demand a GATED row it does not need.
+while IFS= read -r o; do
+    [ -n "$o" ] || continue
+    [ -f "$ROOT/$o" ] && printf '%s\n' "$ROOT/$o" >>"$INSTALLER_FILES"
+done <"$OWNERS"
+while IFS='|' read -r inst rest_glob rest_tok; do
+    [ -n "${inst:-}" ] || continue
+    [ -f "$ROOT/$inst" ] && printf '%s\n' "$ROOT/$inst" >>"$INSTALLER_FILES"
+done <"$SCOPES"
+sort -u "$INSTALLER_FILES" -o "$INSTALLER_FILES"
+
+cat >"$TMPR/ph_arrays.awk" <<'AWK'
+# `installer<TAB>placeholder` for every member of that installer's PLIST_PLACEHOLDERS array.
+FNR == 1 { inarr = 0 }
+{
+    f = substr(FILENAME, length(root) + 1)
+    if ($0 ~ /^[ \t]*PLIST_PLACEHOLDERS=\(/) { inarr = 1; next }
+    if (inarr) {
+        if ($0 ~ /^[ \t]*\)/) { inarr = 0; next }
+        l = $0; sub(/[ \t]#.*$/, "", l); gsub(/^[ \t]+|[ \t]+$/, "", l)
+        if (l != "") print f "\t" l
+    }
+}
+AWK
+
+cat >"$TMPR/envonly.awk" <<'AWK'
+# ENV-ONLY = a member of PLIST_PLACEHOLDERS (so `install_job` really skips on it) that the installer
+# assigns EXACTLY ONCE, in the `NAME="${NAME:-}"` shape (so it has no default). Both halves are
+# required: the array alone would include names with defaults, and the shape alone would include
+# ordinary variables that are not placeholders at all (`TEMPLATES_DIR`, `HARNESS`).
+FNR == 1 { inarr = 0 }
+{
+    f = substr(FILENAME, length(root) + 1)
+    if ($0 ~ /^[ \t]*PLIST_PLACEHOLDERS=\(/) { inarr = 1; next }
+    if (inarr) {
+        if ($0 ~ /^[ \t]*\)/) { inarr = 0; next }
+        l = $0; sub(/[ \t]#.*$/, "", l); gsub(/^[ \t]+|[ \t]+$/, "", l)
+        if (l != "") arr[f, l] = 1
+        next
+    }
+    if (match($0, /^[ \t]*[A-Z_][A-Z0-9_]*=/)) {
+        s = substr($0, RSTART, RLENGTH); gsub(/^[ \t]*|=/, "", s)
+        k = f SUBSEP s
+        cnt[k]++
+        rest = substr($0, RSTART + RLENGTH)
+        if (rest ~ ("^\"\\$\\{" s ":-\\}\"")) { if (!(k in es)) es[k] = 1 } else es[k] = 0
+    }
+}
+END {
+    for (k in arr) {
+        split(k, a, SUBSEP); kk = a[1] SUBSEP a[2]
+        if (cnt[kk] == 1 && es[kk] == 1) print a[1] "\t" a[2]
+    }
+}
+AWK
+
+cat >"$TMPR/unit_phs.awk" <<'AWK'
+# `rel<TAB>placeholder` for every `{{NAME}}` in a template, using the SAME raw test `install_job`
+# uses (`grep -q "{{$ph}}" "$template"`): a placeholder inside an XML comment still SKIPS the unit,
+# so a narrower scan here would under-report the templates the installer refuses to place.
+{
+    line = $0
+    while (match(line, /\{\{[A-Za-z0-9_]+\}\}/)) {
+        print substr(FILENAME, length(root) + 1) "\t" substr(line, RSTART + 2, RLENGTH - 4)
+        line = substr(line, RSTART + RLENGTH)
+    }
+}
+AWK
+
+if [ -s "$INSTALLER_FILES" ]; then
+    # shellcheck disable=SC2046
+    awk -v root="$ROOT/" -f "$TMPR/ph_arrays.awk" $(cat "$INSTALLER_FILES") | sort -u >"$PH_ARRAYS"
+    # shellcheck disable=SC2046
+    awk -v root="$ROOT/" -f "$TMPR/envonly.awk" $(cat "$INSTALLER_FILES") | sort -u >"$ENVONLY"
+fi
+if [ -s "$UNITS" ]; then
+    # shellcheck disable=SC2046
+    awk -v root="$ROOT/" -f "$TMPR/unit_phs.awk" $(cat "$UNITS") | sort -u >"$UNIT_PHS"
+fi
+# Space-delimited, so the completeness arm in §3 matches with `case` instead of one grep per
+# (template × placeholder) — the expensive-spawn rule in PERFORMANCE. Empty is legal here: a fixture
+# tree may declare no gated placeholder at all.
+ENVONLY_NAMES=" $(awk -F'\t' '{print $2}' "$ENVONLY" 2>/dev/null | tr '\n' ' ')"
+
 # ── 3. FORWARD AUDIT: every shipped template resolves to an owner ──────────────────────────────
 echo "── forward audit: templates/systemd + templates/launchd/** ──"
 
@@ -661,6 +821,7 @@ if [ "$n_owner_files" -gt 0 ]; then
 fi
 
 orphans=""
+n_gated_units=0
 while IFS= read -r u; do
     [ -n "$u" ] || continue
     rel="${u#"$ROOT"/}"
@@ -716,9 +877,125 @@ while IFS= read -r u; do
         fi
         orphans="$orphans $rel"
     else
-        ok "${rel}  ←  ${how}: ${who}"
+        printf '%s\t%s\t%s\n' "$rel" "$how" "$who" >>"$RESOLVED"
+
+        # (d) ⛔ AN UNSET-PLACEHOLDER SKIP IS NOT AN INSTALL (§2e, agent-infra#4291 P2). `install_job`
+        # SKIPs a template whose placeholder resolves empty, so on such a box the unit below is placed
+        # by NOTHING — while the line printed for it said `← scope:` with no qualification, and the
+        # reason lived in a PR body. So: a template carrying a NO-DEFAULT placeholder must have a GATED
+        # row for it, or the audit refuses to credit the surface silently.
+        gated_phs=""
+        while IFS='|' read -r gu gphs greason; do
+            [ -n "${gu:-}" ] || continue
+            if [ "$gu" = "$stem" ]; then gated_phs="$gphs"; break; fi
+        done <"$GATEDS"
+        if [ "$how" != "allow-list" ]; then
+            while IFS='	' read -r urel uph; do
+                [ -n "${uph:-}" ] || continue
+                [ "$urel" = "$rel" ] || continue
+                case " ${ENVONLY_NAMES} " in
+                    *" ${uph} "*) : ;;
+                    *) continue ;;
+                esac
+                case ",${gated_phs}," in
+                    *",${uph},"*) : ;;
+                    *) bad "${rel} — '{{${uph}}}' has NO DEFAULT in its installer, so \`install_job\` SKIPS this template whenever it is unset: on that box the unit is installed by NOTHING, and a bare \`← ${how}:\` line reads as an install. Declare GATED|${stem}|${uph}|<why it is env-gated and what sets it> in $DECL_REL" ;;
+                esac
+            done <"$UNIT_PHS"
+        fi
+
+        if [ -n "$gated_phs" ]; then
+            n_gated_units=$((n_gated_units + 1))
+            ok "${rel}  ←  ${how}: ${who}  ⚠️ ENV-GATED (${gated_phs}): installed ONLY when that placeholder is set — \`install_job\` SKIPs it otherwise, so this line evidences a DECLARED surface, not an installed unit"
+        else
+            ok "${rel}  ←  ${how}: ${who}"
+        fi
     fi
 done <"$UNITS"
+
+# ── 3b. THE GATED ROWS THEMSELVES: a declaration that cannot be checked is a comment ──────────
+# §3's completeness arm can demand a GATED row; this is what makes the row mean something. Five
+# mechanical checks, each of which a wrong row fails:
+#   (i)   STALE — the stem must be a shipped template (§3 would otherwise never consult it)
+#   (ii)  it must ANNOTATE an owner, never replace one: an unowned or ALLOW-listed unit cannot be
+#         "gated", because nothing installs it even when the placeholders ARE set
+#   (iii) every named placeholder must really be in the template (`{{NAME}}`)
+#   (iv)  every named placeholder must be in the OWNING installer's PLIST_PLACEHOLDERS array — that
+#         array is the set the skip arm iterates, so a name outside it describes a skip that never
+#         happens (this is the ALLOW/DEAD-ENTRY idea applied to the gated exception)
+#   (v)   the skip arm itself must still be there, or the row claims a mechanism that was removed
+# Each failure names the row, the installer and the token, so the remedy is one edit rather than a
+# re-read of this file.
+echo "── env-gated declarations (GATED: owned, but SKIPPED when a placeholder is unset) ──"
+n_gated_rows=0
+if [ ! -s "$GATEDS" ]; then
+    ok "no GATED entries — no audited template carries a no-default placeholder (a template that did, with no row, has already failed in §3)"
+else
+    while IFS='|' read -r unit phs reason; do
+        [ -n "${unit:-}" ] || continue
+        n_gated_rows=$((n_gated_rows + 1))
+
+        unit_rel=""; unit_stem=""
+        while IFS= read -r u; do
+            [ -n "$u" ] || continue
+            stem_of "$u"
+            if [ "$STEM" = "$unit" ]; then unit_rel="${u#"$ROOT"/}"; unit_stem="$STEM"; break; fi
+        done <"$UNITS"
+        if [ -z "$unit_rel" ]; then
+            bad "GATED '$unit' is STALE — no shipped template has that stem. GATED annotates a template that EXISTS and is owned; it is not a place to declare a unit that is gone (delete the row)."
+            continue
+        fi
+
+        ghow=""; gwho=""
+        while IFS='	' read -r rrel rhow rwho; do
+            [ "$rrel" = "$unit_rel" ] || continue
+            ghow="$rhow"; gwho="$rwho"; break
+        done <"$RESOLVED"
+        if [ -z "$ghow" ]; then
+            bad "GATED '$unit' annotates a unit the audit did NOT resolve to an owner — GATED never confers ownership, it qualifies it. Point an installer at the template, or declare it ALLOW|<stem>|<why>."
+            continue
+        fi
+        if [ "$ghow" = "allow-list" ]; then
+            bad "GATED '$unit' also resolves to the ALLOW list — those are different states: ALLOW says NOTHING installs it, GATED says it installs WHEN the placeholder is set. Keep exactly one."
+            continue
+        fi
+
+        missing_ph=""
+        ph_list="$(printf '%s' "$phs" | tr ',' ' ')"
+        for php in $ph_list; do
+            grep -qF -- "{{$php}}" "$ROOT/$unit_rel" || missing_ph="$missing_ph $php"
+        done
+        if [ -n "$missing_ph" ]; then
+            bad "GATED '$unit' names placeholder(s)'${missing_ph}' that ${unit_rel} does not contain — a unit cannot be skipped for a placeholder it does not render"
+            continue
+        fi
+
+        row_bad=""
+        split_installers "$gwho"
+        for ginst in $INSTALLER_LIST; do
+            for php in $ph_list; do
+                found_in_array=0
+                while IFS='	' read -r arel aph; do
+                    [ "$arel" = "$ginst" ] || continue
+                    [ "$aph" = "$php" ] || continue
+                    found_in_array=1; break
+                done <"$PH_ARRAYS"
+                if [ "$found_in_array" -eq 0 ]; then
+                    row_bad="$row_bad '{{$php}}' is NOT in ${ginst}'s PLIST_PLACEHOLDERS"
+                fi
+            done
+            if ! grep -qF -- 'for ph in "${PLIST_PLACEHOLDERS[@]}"' "$ROOT/$ginst" 2>/dev/null \
+               || ! grep -qF -- 'unset_ph="$unset_ph {{$ph}}"' "$ROOT/$ginst" 2>/dev/null; then
+                row_bad="$row_bad ${ginst} no longer contains the unset-placeholder SKIP arm"
+            fi
+        done
+        if [ -n "$row_bad" ]; then
+            bad "GATED '$unit' describes a skip that does not happen:$row_bad — only a name in the skip arm proves 'unset means not installed'"
+        else
+            ok "GATED '$unit' verified — ${gwho} SKIPs it when {{${phs}}} is unset; reason recorded"
+        fi
+    done <"$GATEDS"
+fi
 
 # ── 4. ALLOW-LIST HYGIENE: the exception list cannot become the rule ───────────────────────────
 # An ALLOW entry is legitimate only while the unit really has no owner. Once an installer references
@@ -771,7 +1048,7 @@ echo "── fixtures (the audit fails for a genuinely orphaned unit) ──"
 if [ -n "${UNIT_OWNERSHIP_ROOT:-}" ]; then
     ok "fixtures not run — this invocation audits an alternate root ($ROOT) and IS a fixture subject"
     echo
-    echo "templates audited: ${n_units}  (systemd ${n_sysd}, launchd ${n_launchd})  orphaned: $(printf '%s' "$orphans" | wc -w | tr -d ' ')"
+    echo "templates audited: ${n_units}  (systemd ${n_sysd}, launchd ${n_launchd})  orphaned: $(printf '%s' "$orphans" | wc -w | tr -d ' ')  env-gated: ${n_gated_units}"
     if [ "$FAIL" -eq 0 ]; then
         echo "PASS: ${PASS} assertions, 0 failures — this tree's unit templates all have a declared installer surface"
         exit 0
@@ -1259,9 +1536,78 @@ else
     bad "fixture I: audit failed for the wrong reason (orphan not named): $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
 fi
 
+# ── Arm V — A GATED ROW MUST NAME A PLACEHOLDER THE INSTALLER ACTUALLY SKIPS ON (§4b(iv)). A row
+# that names any other placeholder describes a skip that never happens, which is the same false-PASS
+# shape as a SCOPE token sitting in the wrong loop — and it is the shape that made an unqualified
+# `← scope:` line for `com.eldato.ai-multi-repo` possible in the first place (#4291 P2-1).
+rm -rf "$FX"; fixture_root "$FX"
+decl_with "$FX" "GATED|gatedthing|FX_PH|FX_PH has no default here, so this unit is skipped until an operator sets it."
+mkdir -p "$FX/templates/systemd"
+printf 'x={{FX_PH}}\n' >"$FX/templates/systemd/gatedthing.service"
+printf '#!/usr/bin/env bash\nUNIT_SRC="gatedthing.service"\nFX_PH="${FX_PH:-}"\nFX_OTHER="${FX_OTHER:-}"\nPLIST_PLACEHOLDERS=(\n    FX_OTHER\n)\ninstall_job() {\n    local ph unset_ph=""\n    for ph in "${PLIST_PLACEHOLDERS[@]}"; do\n        if grep -q "{{$ph}}" "$1" && [ -z "${!ph:-}" ]; then unset_ph="$unset_ph {{$ph}}"; fi\n    done\n}\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture V: a GATED row naming a placeholder that is NOT in the owning installer's PLIST_PLACEHOLDERS PASSED — the row asserts a skip the installer never performs, so the declaration is unchecked prose"
+elif grep -q "NOT in scripts/install-fake.sh's PLIST_PLACEHOLDERS" "$TMPR/fxout"; then
+    ok "fixture V: a GATED row naming a placeholder outside the installer's skip arm FAILS, and names it"
+else
+    bad "fixture V: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# ── Arm W — A NO-DEFAULT PLACEHOLDER WITH NO GATED ROW IS A FAILURE (§3 step d). This is the arm that
+# closes the measured hole: the template IS owned by a declared installer, so before it the audit
+# printed `✅ ← owner:` for a unit that installer SKIPs on every box without the value.
+rm -rf "$FX"; fixture_root "$FX"; decl_with "$FX" ""
+mkdir -p "$FX/templates/systemd"
+printf 'x={{FX_PH}}\n' >"$FX/templates/systemd/gatedthing.service"
+printf '#!/usr/bin/env bash\nUNIT_SRC="gatedthing.service"\nFX_PH="${FX_PH:-}"\nPLIST_PLACEHOLDERS=(\n    FX_PH\n)\ninstall_job() {\n    local ph unset_ph=""\n    for ph in "${PLIST_PLACEHOLDERS[@]}"; do\n        if grep -q "{{$ph}}" "$1" && [ -z "${!ph:-}" ]; then unset_ph="$unset_ph {{$ph}}"; fi\n    done\n}\n' >"$FX/scripts/install-fake.sh"
+if run_fixture "$FX"; then
+    bad "fixture W: a template whose only placeholder has NO DEFAULT passed as plain OWNED — the skip is still being read as an install, which is the defect this arm exists for"
+elif grep -q "'{{FX_PH}}' has NO DEFAULT" "$TMPR/fxout"; then
+    ok "fixture W: a no-default placeholder with NO GATED row FAILS, and names the missing declaration"
+else
+    bad "fixture W: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+
+# ── Arm X — the same tree WITH the declaration: it passes, and the ownership line CARRIES the gated
+# state. Both halves matter: a red that cannot be cleared is a guard that gets deleted, and a green
+# that says nothing would leave the original ambiguity in place.
+rm -rf "$FX"; fixture_root "$FX"
+decl_with "$FX" "GATED|gatedthing|FX_PH|FX_PH has no default here, so this unit is skipped until an operator sets it."
+mkdir -p "$FX/templates/systemd"
+printf 'x={{FX_PH}}\n' >"$FX/templates/systemd/gatedthing.service"
+printf '#!/usr/bin/env bash\nUNIT_SRC="gatedthing.service"\nFX_PH="${FX_PH:-}"\nPLIST_PLACEHOLDERS=(\n    FX_PH\n)\ninstall_job() {\n    local ph unset_ph=""\n    for ph in "${PLIST_PLACEHOLDERS[@]}"; do\n        if grep -q "{{$ph}}" "$1" && [ -z "${!ph:-}" ]; then unset_ph="$unset_ph {{$ph}}"; fi\n    done\n}\n' >"$FX/scripts/install-fake.sh"
+if ! run_fixture "$FX"; then
+    bad "fixture X: the declared GATED tree FAILED — a declaration that cannot clear its own red gets deleted in favour of a weaker rule: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+elif ! grep -q 'ENV-GATED (FX_PH)' "$TMPR/fxout"; then
+    bad "fixture X: the GATED tree passed but the ownership line did NOT say ENV-GATED — the pass is still indistinguishable from 'installed', which is the reporting defect this closes"
+else
+    ok "fixture X: a declared GATED unit PASSES, and its line says ENV-GATED instead of implying an install"
+fi
+
+# ── Arm Y — GATED IS AN ANNOTATION, NEVER AN OWNER (each of the two ways it could be abused).
+# (a) the unit is owned by nothing: a GATED row must not launder it into a pass, because nothing would
+# install it even with the value set — the honest record is ALLOW. (b) the unit is already ALLOW'd,
+# which contradicts the row: "nothing installs it" and "it installs when set" cannot both be true.
+rm -rf "$FX"; fixture_root "$FX"
+decl_with "$FX" "GATED|unownedthing|FX_PH|This unit is skipped without FX_PH, which an operator sets per box."
+mkdir -p "$FX/templates/systemd"
+printf 'x={{FX_PH}}\n' >"$FX/templates/systemd/unownedthing.service"
+if run_fixture "$FX"; then
+    bad "fixture Y: a GATED row for an UNOWNED template PASSED — GATED has become a second ALLOW list with no reason to exist"
+elif ! grep -q 'GATED .unownedthing. annotates a unit the audit did NOT resolve to an owner' "$TMPR/fxout"; then
+    bad "fixture Y: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+else
+    ok "fixture Y: a GATED row for an unowned template FAILS (it annotates ownership, it cannot confer it)"
+fi
+
 # ── summary ────────────────────────────────────────────────────────────────────────────────────
 echo
-echo "templates audited: ${n_units}  (systemd ${n_sysd}, launchd ${n_launchd})  orphaned: $(printf '%s' "$orphans" | wc -w | tr -d ' ')"
+echo "templates audited: ${n_units}  (systemd ${n_sysd}, launchd ${n_launchd})  orphaned: $(printf '%s' "$orphans" | wc -w | tr -d ' ')  env-gated: ${n_gated_units}"
+if [ "$n_gated_units" -gt 0 ]; then
+    # A count nobody explains is the next reader's problem, and "0 installed" is exactly what this arm
+    # exists to make visible rather than silent.
+    echo "env-gated: ${n_gated_units} of ${n_units} templates install ONLY when their declared placeholder is set — \`install_job\` SKIPs them otherwise ($DECL_REL, GATED)"
+fi
 if [ "$FAIL" -eq 0 ]; then
     echo "PASS: ${PASS} assertions, 0 failures — every shipped unit template has a declared installer surface"
     exit 0
