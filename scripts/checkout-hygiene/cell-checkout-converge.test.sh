@@ -619,6 +619,8 @@ assert_eq "$(git -C "$UR" rev-list --count refs/heads/main..HEAD)" "2" "U0b …y
 OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$UR" 2>&1)"; RC=$?
 assert_contains "$OUT" "why=attach-failed" "U1 report mode REFUSES the shape apply refuses"
 assert_not_contains "$OUT" "would-attach" "U2 …and never advertises would-attach for it"
+assert_contains "$OUT" "base_ahead=2" "U2b …naming the LOCAL-base relation, not the upstream ahead="
+assert_contains "$OUT" "dirty=0" "U2c …and carrying dirty= so an un-captured dirty set is never invisible"
 assert_eq "$RC" "3" "U3 …exit 3 in report mode"
 OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$UR" --apply 2>&1)"; RC=$?
 assert_contains "$OUT" "why=attach-failed" "U4 apply mode refuses the same way"

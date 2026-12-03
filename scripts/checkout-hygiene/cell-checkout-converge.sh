@@ -162,7 +162,12 @@ some arm (a label advertised here that no run can print is how a `--help` starts
   precheck-unreadable        `hub-worktree.sh precheck` could not answer, so nothing may be assumed
                              about the delegated path's own guards (fail closed, never fail open)
   attach-failed              attaching the detached HEAD failed; nothing was moved. Both modes read the
-                             same plan, so a report can no longer say `would-attach` over this
+                             same plan, so a report can no longer say `would-attach` over this. Carries
+                             `base_ahead=` — commits HEAD has that the LOCAL base branch does not (a
+                             DIFFERENT relation from `ahead=`, which is against `origin/<base>`) — and
+                             `dirty=`, because this refusal can fire before the capture, leaving a dirty
+                             set in place. Remedy: fast-forward the local base to HEAD (or capture first
+                             with `hub-worktree.sh salvage`), then re-run
   behind-unreadable          the advance reported success and the re-read could not confirm the distance
   still-behind               the upstream moved between the advance and the re-read
   lock-held                  another pass is mid-flight (exit 4)
@@ -469,7 +474,12 @@ converge_one() { # <repo>
   local_ahead="$(count_ahead_local "$repo" "$branch")"
   case "$local_ahead" in ''|*[!0-9]*) emit 3 refused "why=ahead-unreadable behind=$behind_before"; return 3 ;; esac
   if [ "$detached" = "1" ] && [ "$local_ahead" -gt 0 ]; then
-    emit 3 refused "why=attach-failed ahead=$local_ahead behind=$behind_before"
+    # `dirty=` is CARRIED on this line deliberately: this gate fires BEFORE the capture decision, so a
+    # detached-and-dirty box with a trailing local base is refused BEFORE its dirty set is pushed to a
+    # salvage ref (re-ordering would reintroduce the false PASS this gate closes — report cannot know a
+    # capture outcome). A refusal that leaves uncommitted work in place must SAY so, or the operator
+    # cannot tell this box needs a capture from one that merely needs a fast-forward.
+    emit 3 refused "why=attach-failed base_ahead=$local_ahead behind=$behind_before dirty=$dirty"
     return 3
   fi
 
