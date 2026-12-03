@@ -4667,15 +4667,28 @@ lane_workflow_in_repo() {
   return 2
 }
 
-# lane_from_head_surface <head> [<preferred-workflow>] → the workflow FILE that
-# actually published the head's check-runs.
-#   rc 0 + the file name on stdout — a MEASURED decision (strict majority of the
-#                                   executed JOB GROUPS; see below)
+# lane_from_head_surface <head> [<preferred-workflow>] → did the CONFIGURED lane
+# publish at this head, and (for the operator's benefit) which lane did run.
+#   rc 0 + the file name on stdout — the configured lane published NOTHING here and
+#                                   the head DOES carry check-runs, so the configured
+#                                   name is not this repo's lane. The name on stdout
+#                                   is TELEMETRY: it is reported, never substituted.
 #   rc 3, nothing on stdout         — <preferred-workflow> itself EXECUTED at this
-#                                   head, so there is nothing to substitute: the
-#                                   configured lane is CONFIRMED by what ran
+#                                   head, so the configured lane is CONFIRMED by
+#                                   what ran
 #   rc 1, nothing on stdout         — the surface cannot decide (unreadable, no
 #                                   check-runs yet, no resolvable run, or a tie)
+#
+# ⛔ THIS FUNCTION NO LONGER ANSWERS "WHICH LANE SHOULD BE USED" — that was the
+# rival mechanism blocking finding 3 found: it substituted the busiest workflow,
+# while `#2862` (`:5932`) had ALREADY recorded this file's answer to "a configured
+# lane selected nothing" — *drop the lane filter and re-read the head unfiltered*.
+# Two mechanisms answering one question disagreed (`#2034`: one bounded mechanism,
+# extend, never add a second), and the substitution was the behaviour change a
+# recorded decision did not license. So the ACTION now lives in ONE place — the
+# caller takes `#2862`'s answer — and this probe only supplies the MEASUREMENT
+# (did the configured lane run?) that licenses it, plus the name it saw for the
+# message. Keep it that way: adding a second ANSWER here is `#2034` again.
 #
 # The surface names its own workflow: every Actions check-run carries
 # `details_url`/`html_url` = …/actions/runs/<id>/job/<id>, so the RUN id resolves
@@ -10618,14 +10631,32 @@ main() {
   # disappears on a transient API error is not a guard.
   if [ "$ANY_WORKFLOW" -ne 1 ] && [ -n "$WORKFLOW" ] && [ "$WORKFLOW_EXPLICIT" -eq 0 ] \
      && [ -z "${BASELINE_WORKFLOW:-}" ]; then
-    local discovered_lane="" lane_surface_rc=0 lane_probe_rc=0
+    local discovered_lane="" lane_surface_rc=0 lane_probe_rc=0 configured_lane="$WORKFLOW"
     discovered_lane="$(lane_from_head_surface "$head" "$WORKFLOW")" || lane_surface_rc=$?
     case "$lane_surface_rc" in
       0)
         if [ -n "$discovered_lane" ] && [ "$discovered_lane" != "$WORKFLOW" ]; then
-          info "admin-merge: … LANE DERIVED — '${WORKFLOW}' did NOT execute at head ${head}, so the lane was DERIVED from the head's check-run surface (run ids in details_url → actions/runs/<id> → .path; grouped by (app, workflow, job name), newest attempt per group, strict majority of JOB GROUPS). The executed lane is '${discovered_lane}'. This is an INFERENCE from what actually RAN, not a filename guess, and not a loosening: the lane filter stays ON, and §4.5 still grades the head's evaluated tree across EVERY workflow. Pass --workflow to name a lane outright."
-          WORKFLOW="$discovered_lane"
-            wf_args=(--workflow "$WORKFLOW"); lane="$WORKFLOW"
+          # ── #2862's ANSWER, EXTENDED TO THIS SITE (blocking finding 3) ──────
+          # The configured lane published NOTHING at this head while the head
+          # carries check-runs. The file already decided what that MEANS, at
+          # :5932: the configured name is not this repo's CI, and the response is
+          # to DROP the lane filter and re-read the head UNFILTERED. It is the
+          # same question at a second site, so it gets the same answer — never a
+          # second answer. Substituting the busiest workflow instead would change
+          # the behaviour of every repo whose CI is not the constant (measured on
+          # agent-infra: pre-PR the filter was dropped, post-PR it was kept on
+          # `ci.yml`) — a behaviour change `#2034` and `#2862` do not license.
+          #
+          # ⛔ NOT A LOOSENING: `--any-workflow` is the operator's own widening
+          # knob and it is what §0b's #1614 fallback has always produced for the
+          # inapplicable-lane case, so this is the pre-existing widened surface
+          # with a MEASUREMENT behind it. §4.5 still grades the head's evaluated
+          # tree across EVERY workflow and app, so a red required check is
+          # refused there exactly as before.
+          ANY_WORKFLOW=1
+          WORKFLOW=""
+          wf_args=(--any-workflow); lane="any workflow"
+          info "admin-merge: … LANE FILTER DROPPED — '${configured_lane}' published NO check-run at head ${head} while the head DOES carry check-runs, and the surface measured '${discovered_lane}' as the lane that ran. This is #2862's recorded answer to exactly this condition — DROP the lane filter and re-read the head UNFILTERED, rather than substitute a second lane — so the wait reads every workflow, as it already does for a trigger-split repo (#1614). The merge decision is NOT loosened: §4.5 grades the head's evaluated tree across EVERY workflow. Pass --workflow <file> to name a lane outright."
         fi ;;
       3)
         # The configured lane EXECUTED at this head. That is the measurement the

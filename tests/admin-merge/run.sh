@@ -17856,8 +17856,14 @@ jobs:
       - run: echo hi
 WFEOF
   lane_pass "$head" "$pr_run" > "$SCEN/runs-$head.by-workflow.ci.yml"
+  # ⛔ THE UNFILTERED LISTING IS THE ONE THE RAIL ACTUALLY READS NOW (#2862). With no
+  # lane filter the `run list` call carries no `--workflow`, so the fake serves the
+  # BARE file; a fixture that only wrote the per-lane file made the unfiltered read
+  # empty and every arm below measured a wait that had nothing to read.
+  lane_pass "$head" "$pr_run" > "$SCEN/runs-$head"
   lane_jobset "$pr_run" success 'Unit tests'
   lane_pass maindd01 "$main_run" > "$SCEN/runs-main.by-workflow.ci.yml"
+  lane_pass maindd01 "$main_run" > "$SCEN/runs-main"
   lane_jobset "$main_run" success 'Unit tests'
   # The head's CHECK-RUN SURFACE names the workflow: `html_url`/`details_url`
   # carry the run id, and the run resolves to the FILE that actually ran.
