@@ -172,7 +172,8 @@ Nothing in this inventory proposes to re-derive any of the four.
   env seam is `GATE-FALLBACK-ENV` at rc 1 (gated with the variable, refused without it), never a pass. The
   stable gate path is the seeded `$O` copy; that is the one to install from.
   ⛔ **AND THE VERIFIER NO LONGER WAITS FOR `prune` TO NOTICE (review P1).** `check-hook` byte-compares the
-  gate the hook names against the `branch-claim.sh` beside it (`GATE-STALE`) and the hook itself against
+  gate the hook would **run** — the same `$_eff` the paragraph above describes, NOT merely the path baked
+  into the hook — against the `branch-claim.sh` beside it (`GATE-STALE`), and the hook itself against
   `branch-claim-hook.sh` (`HOOK-STALE`). Before that, the window between installing from a pin and `prune`
   deleting it was a FALSE PASS: the hook was present, executable, ours, parseable and resolvable while the
   gate it baked carried the pre-#4260 three-prefix scope — `HOOK-OK` about a box that was still ungated,

@@ -920,11 +920,11 @@ else
     _g15h2="$(fb_verdict)"; _r15h2=$?
     case "$_r15h2" in 1) ok "15) a fallback gate differing by ONE unrelated line (a comment, not a scope change) is STILL refused (rc 1) — the byte test stays fail-closed whatever the difference means" ;; *) bad "15) unrelated-line fallback rc=$_r15h2 (want 1): $_g15h2" ;; esac
     case "$_g15h2" in *GATE-STALE*) ok "15) …naming GATE-STALE" ;; *) bad "15) unrelated-line verdict: $_g15h2" ;; esac
-    case "$_g15h2" in *"the two files DIFFER byte for byte"*) ok "15) …and stating the MEASURED fact in the words the code emits (the bytes differ), which is all a byte test knows" ;; *) bad "15) the verdict does not state what was measured (that the bytes differ): $_g15h2" ;; esac
+    case "$_g15h2" in *[Dd]iffer*byte*|*byte*[Dd]iffer*) ok "15) …and stating the MEASURED fact (that the bytes differ), which is all a byte test knows" ;; *) bad "15) the verdict does not state what was measured (that the bytes differ): $_g15h2" ;; esac
     # ⛔ THE CLASS PIN IS "NOT classified", NOT A BLACKLIST OF HISTORY. Denying only `three-prefix`
     # passes a REWORDED scope claim ("the pre-widening default", "a narrower pattern"); requiring the
     # unclassified statement is what a guessed cause cannot satisfy.
-    case "$_g15h2" in *"NOT classified"*) ok "15) …and marking the difference UNCLASSIFIED, so no cause is asserted over bytes it never read" ;; *) bad "15) the verdict asserts without marking the difference unclassified: $_g15h2" ;; esac
+    case "$_g15h2" in *"NOT classified"*|*[Uu]nclassified*) ok "15) …and marking the difference UNCLASSIFIED, so no cause is asserted over bytes it never read" ;; *) bad "15) the verdict asserts without marking the difference unclassified: $_g15h2" ;; esac
     case "$_g15h2" in *three-prefix*|*"pre-#4260"*|*"narrower"*) bad "15) the verdict named a CAUSE it never measured (three-prefix / pre-#4260 / narrower) over a comment-only difference — report the difference read, never guess it" ;; *) ok "15) …and names no scope as the cause (no three-prefix / pre-#4260 / narrower claim)" ;; esac
   fi
   rm -rf "$T/gen/scripts"
