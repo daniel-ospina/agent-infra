@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-fix-4301-1796315955-p1410345-db383c66",
+  "_sha": "f0d1f781338263d6ab94fa373401f98fa291630d",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4301.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4301-rail-lane-derivation"
+    },
+    {
+      "kind": "sha",
+      "value": "535a5910e336a38527502bea55e990bdcfbe1008"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/fix-4301"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3400,
+  "duration_s": 2203,
+  "ended_at": 1796318158,
+  "exit_code": 0,
+  "heartbeat_at": 1796318158,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fix-4301-1796315955-p1410345-db383c66",
+  "lease_until": 1796321558,
+  "pid": 1410345,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796315955,
+  "state": "DONE",
+  "tag": "fix-4301",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fix-4301"
+}
