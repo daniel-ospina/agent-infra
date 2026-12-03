@@ -351,6 +351,46 @@ cmd_install_hook() {
 # vendored tree, a synced `$O` reached by a different root) IS current and must not be flagged, and
 # a same-path file whose CONTENT is an older scope is not. It is also local and offline, so the
 # doctor's clock can run it on a cell with no network.
+#
+# ⛔ THE SUBJECT IS THE GATE THAT ACTUALLY RUNS, NOT THE STRING THAT IS BAKED (review finding 1,
+# MEASURED FALSE). The arms above used to stop at the baked path: a hook naming a gate that is gone or
+# non-executable was reported `GATE-ABSENT` / `GATE-NOT-EXECUTABLE` with the consequence "the hook will
+# refuse EVERY push on this box" — and the SHIPPED hook refutes that sentence. Its `bc` resolution is
+# `[ -x "$bc" ] || bc=""` followed by a THREE-CANDIDATE fallback (`$AGENT_INFRA_PATH/scripts/…`,
+# `$here/../../scripts/…`, `$here/../../../scripts/…`), so with a dead baked path a push still
+# SUCCEEDS (reproduced: `PUSH rc=0` on a non-trunk branch). Two consequences, both fail-open:
+#   (i)  a behaviourally HEALTHY box is reported as an outage on every scheduled pass — the
+#        trained-to-be-ignored alarm this row is kept non-fatal to avoid; and
+#   (ii) the state is WORSE than reported: pushes run under a gate this verifier never inspected and
+#        never byte-compared, so the "current generation" guarantee covers a file that is not
+#        necessarily the one executing.
+# So the resolution below answers "which gate would this hook RUN?" by replaying the hook's own
+# resolution order, and the byte compare is applied to THAT path. Every claim left in the text is then
+# one this verifier has measured: `…refuses EVERY push` is printed only when the fallback finds no gate
+# either (the hook's `[ -n "$bc" ] || exit 1` branch), and a fallback that resolves to an OLDER gate is
+# named `GATE-STALE` instead of hiding behind "absent".
+# ⛔ ONE BOUNDED ANSWER, NOT A SECOND REAPER: this adds no new state and no new caller — it makes the
+# existing verifier's answer true (recorded decision #2034: extend the instrument, never add one).
+hook_effective_gate() { # <hooks-dir> <baked-gate> -> the path the hook would EXECUTE ('' if none)
+  # Mirrors `branch-claim-hook.sh`'s `bc` resolution exactly, in its order: the env seam, then the
+  # baked path (both `-x`), then the three fallbacks. `-x` and not `-f` deliberately — the hook tests
+  # `-x`, and a verifier that tested something else would answer about a different program.
+  local here c cand=""
+  here="$( cd -- "${1:-}" 2>/dev/null && pwd )" || here="${1:-}"
+  for c in "${BRANCH_CLAIM_BIN:-}" "${2:-}"; do
+    [ -n "$c" ] && [ -x "$c" ] && { cand="$c"; break; }
+  done
+  if [ -z "$cand" ]; then
+    for c in "${AGENT_INFRA_PATH:-}/scripts/orchestrator-harness/branch-claim.sh" \
+             "$here/../../scripts/orchestrator-harness/branch-claim.sh" \
+             "$here/../../../scripts/orchestrator-harness/branch-claim.sh"; do
+      [ -n "$c" ] && [ -x "$c" ] && { cand="$c"; break; }
+    done
+  fi
+  [ -n "$cand" ] && printf '%s\n' "$cand"
+  return 0
+}
+
 check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line on stdout, one on stderr
   # ⛔ THE SUBJECT IS AN ARGUMENT, DEFAULTING TO THE CWD (review F3). The hook question is about a
   # CHECKOUT, and the two callers resolve a checkout differently on purpose: `check-hook` is asked by
@@ -359,7 +399,7 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
   # Resolving from cwd here made the verifier answer about a different checkout than the one the
   # installer just wrote to. The argument form also keeps the ONE source of the not-a-work-tree verdict
   # (rc 2 below) for both callers, which is why the caller does not pre-check it.
-  local repo dir hook gate fault="" rc=0 tmpl _stale_gate _stale_a _tool _host
+  local repo dir hook gate fault="" rc=0 tmpl _stale_gate _stale_a _tool _host _eff _baked _remedy
   _host="${HOSTNAME:-$(hostname 2>/dev/null || uname -n 2>/dev/null || printf 'this-box')}"
   # ⛔ NO `bash` ON PATH IS CANNOT-VERIFY, NOT A SYNTAX FAULT (review round 1, finding 8 — the
   # documented rc vocabulary above already claimed this arm and the code did not have it). Without it
@@ -408,14 +448,29 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
   else
     # The baked gate path: `bc="${BRANCH_CLAIM_BIN:-@BC@}"` with @BC@ substituted at install time.
     gate="$(sed -n 's/^bc="\${BRANCH_CLAIM_BIN:-//; s/}"$//p' "$hook" 2>/dev/null | head -1)"
-    if [ -z "$gate" ]; then
-      fault="GATE-UNRESOLVED (the hook names no gate path — its own fallback would have to find one, and a hook that cannot find its gate refuses every push)"
-    elif [ ! -f "$gate" ]; then
-      fault="GATE-ABSENT ($hook names $gate, which does not exist — the hook will refuse EVERY push on this box)"
-    elif [ ! -x "$gate" ]; then
-      fault="GATE-NOT-EXECUTABLE ($gate)"
-    elif [ -f "$SELF_DIR/branch-claim.sh" ] && ! cmp -s "$gate" "$SELF_DIR/branch-claim.sh"; then
-      fault="GATE-STALE ($gate is not the gate this verifier ships ($SELF_DIR/branch-claim.sh) — the hook enforces whatever scope THAT copy carries, which can be the pre-#4260 three-prefix default, so this box is NOT gated the way this verdict implies; reinstall: bash $SELF_DIR/branch-claim.sh install-hook)"
+    # `_baked` keeps what the hook NAMES, so a green verdict can say the baked path is unusable.
+    _baked="$gate"
+    # ⛔ THE HOOK MAY RESOLVE A GATE THE BAKED LINE DOES NOT NAME — so ask what it would RUN. `_eff`
+    # is empty only when the hook's own fail-closed branch fires (`[ -n "$bc" ] || exit 1`), which is
+    # the ONLY state in which "refuses EVERY push" is a measured consequence rather than an assertion.
+    _eff="$(hook_effective_gate "$dir" "$gate")"
+    _remedy="reinstall: bash $SELF_DIR/branch-claim.sh install-hook"
+    if [ -z "$_eff" ]; then
+      if [ -z "$gate" ]; then
+        fault="GATE-UNRESOLVED ($hook names no gate path, AND its own fallback finds none (\\$AGENT_INFRA_PATH/scripts/orchestrator-harness/branch-claim.sh, $dir/../../scripts/orchestrator-harness/branch-claim.sh, $dir/../../../scripts/orchestrator-harness/branch-claim.sh) — so the hook cannot find its gate and refuses EVERY push on this box; $_remedy)"
+      elif [ ! -f "$gate" ]; then
+        fault="GATE-ABSENT ($hook names $gate, which does not exist, AND the hook's own fallback finds no gate either — so every push from this checkout is REFUSED until the hook is reinstalled; $_remedy)"
+      else
+        fault="GATE-NOT-EXECUTABLE ($gate is not executable, AND the hook's own fallback finds no executable gate either — so every push from this checkout is REFUSED until the hook is reinstalled; $_remedy)"
+      fi
+    else
+      # From here `$_eff` IS the program that decides whether a push proceeds. Byte-compare THAT:
+      # a fallback copy carrying the pre-#4260 three-prefix scope is exactly as stale as a baked one,
+      # and before this arm it was reported as "absent" and never read.
+      gate="$_eff"
+      if [ -f "$SELF_DIR/branch-claim.sh" ] && ! cmp -s "$gate" "$SELF_DIR/branch-claim.sh"; then
+        fault="GATE-STALE ($gate is not the gate this verifier ships ($SELF_DIR/branch-claim.sh) — the hook enforces whatever scope THAT copy carries, which can be the pre-#4260 three-prefix default, so this box is NOT gated the way this verdict implies; $_remedy)"
+      fi
     fi
   fi
   # ⛔ AND THE HOOK ITSELF MUST BE THIS TREE'S TEMPLATE, not merely present and parseable (review P1).
@@ -446,7 +501,11 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
         "$_host" "$tmpl"
       return 2
     fi
-    _stale_gate="$(printf '%s' "$gate" | sed 's/[\\|&]/\\&/g' 2>/dev/null)"
+    # ⛔ THE TEMPLATE RENDER USES `_baked`, NOT `$gate` — they differ exactly when the fallback is what
+    # resolves, and the hook's BYTES carry the baked path. Rendering with the fallback path reddened
+    # `HOOK-STALE` on a hook that IS this tree's template (measured on the new fallback fixtures), i.e.
+    # the newest arm would have manufactured a fault about the artifact it was not comparing.
+    _stale_gate="$(printf '%s' "$_baked" | sed 's/[\\|&]/\\&/g' 2>/dev/null)"
     _stale_a="$(mktemp "${TMPDIR:-/tmp}/branch-claim-stale.XXXXXX" 2>/dev/null)" || _stale_a=""
     if [ -z "$_stale_a" ]; then
       printf 'HOOK-UNVERIFIED %s: cannot create a temp file under %s — the generation compare could not run\n' \
@@ -464,7 +523,17 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     rm -f "$_stale_a"
   fi
   if [ -z "$fault" ]; then
-    printf 'HOOK-OK %s gate=%s\n' "$hook" "$gate"
+    # ⛔ AND WHEN THE FALLBACK IS WHAT RESOLVES, SAY SO — the gate is current (byte-identical, the
+    # compare above passed) so the box is ARMED, but its BAKED path is unusable and the next move of the
+    # harness would turn that into the outage the arm above describes. This is a note on a green
+    # verdict, not a second fault: reporting it as FAIL is the can-never-clear alarm this change exists
+    # to remove, and a green verdict that hides the latent re-break is the other error.
+    if [ "$gate" != "$_baked" ]; then
+      printf 'HOOK-OK %s gate=%s (fallback: the baked %s does not resolve; the hook runs the copy above, which IS this tree\047s gate; %s)\n' \
+        "$hook" "$gate" "$_baked" "$_remedy"
+    else
+      printf 'HOOK-OK %s gate=%s\n' "$hook" "$gate"
+    fi
     return 0
   fi
   printf 'HOOK-FAIL %s %s\n' "$_host" "$fault"

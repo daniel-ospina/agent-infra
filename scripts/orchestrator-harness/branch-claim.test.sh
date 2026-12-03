@@ -755,9 +755,15 @@ case "$_n15b" in HOOK-OK*) ok "15) ...printing HOOK-OK" ;; *) bad "15) after ins
 sed 's|^bc="${BRANCH_CLAIM_BIN:-.*}"$|bc="${BRANCH_CLAIM_BIN:-/nonexistent/4260/branch-claim.sh}"|' "$T/nohook/.git/hooks/pre-push" > "$T/nohook/.git/hooks/pre-push.new" \
   && cat "$T/nohook/.git/hooks/pre-push.new" > "$T/nohook/.git/hooks/pre-push" \
   && rm -f "$T/nohook/.git/hooks/pre-push.new"
-_n15c="$(check_in nohook)"; _r15c=$?
+# ⛔ THE FALLBACK ENVIRONMENT IS CLEARED EXPLICITLY, because this arm asserts the ONE state in which
+# "refuses EVERY push" is TRUE — nothing the hook could run. With an ambient `AGENT_INFRA_PATH` the
+# hook's own fallback finds a gate and the push SUCCEEDS (measured: `PUSH rc=0`), so an inherited
+# variable would make this arm assert a sentence about a state the fixture is not in.
+check_in_bare() { ( cd "$T/$1" && env -u AGENT_INFRA_PATH -u BRANCH_CLAIM_BIN "$BC" check-hook 2>/dev/null ); }
+_n15c="$(check_in_bare nohook)"; _r15c=$?
 case "$_r15c" in 1) ok "15) a hook whose BAKED GATE PATH is gone FAILS (rc 1)" ;; *) bad "15) gone-gate rc=$_r15c (want 1): $_n15c" ;; esac
-case "$_n15c" in *GATE-ABSENT*) ok "15) ...naming GATE-ABSENT (the shape that would refuse EVERY push on that box)" ;; *) bad "15) verdict: $_n15c" ;; esac
+case "$_n15c" in *GATE-ABSENT*) ok "15) ...naming GATE-ABSENT with its fallback ALSO exhausted (the shape that refuses EVERY push on that box)" ;; *) bad "15) verdict: $_n15c" ;; esac
+case "$_n15c" in *"fallback finds no gate"*) ok "15) ...and the verdict says the fallback was SEARCHED, not assumed" ;; *) bad "15) verdict does not name the fallback search: $_n15c" ;; esac
 chmod -x "$T/nohook/.git/hooks/pre-push"
 _n15d="$( ( cd "$T/nohook" && "$BC" check-hook 2>/dev/null ) )"; _r15d=$?
 case "$_r15d" in 1) ok "15) a NON-EXECUTABLE hook FAILS (git runs no non-executable hook: inert while looking installed)" ;; *) bad "15) non-exec rc=$_r15d: $_n15d" ;; esac
@@ -841,6 +847,86 @@ fi
 rm -f "$GEN_HOOK"
 ( cd "$T/gen" && CLAIM_REPO="$T/gen" "$BC" install-hook >/dev/null 2>&1 ) || bad "15) fixture: reinstall in gen"
 _g15d="$(gen_verdict)"; eq "15) …and the SAME checkout verifies again after a reinstall from this tree (so the two reds above are the hooks, not the fixture)" "$?" "0"
+
+# ⛔ THE VERIFIER'S SUBJECT IS THE GATE THAT RUNS, NOT THE STRING THAT IS BAKED (review finding 1,
+# MEASURED FALSE THERE AND MEASURED AGAIN HERE). The shipped hook's `bc` resolution is `[ -x ]` on the
+# baked path and then THREE fallbacks, so a hook naming a deleted gate still pushes — reproduced below
+# as a REAL `git push` that exits 0 under a fallback gate. The pre-fix verifier said `GATE-ABSENT … the
+# hook will refuse EVERY push on this box`: an OUTAGE claimed about a box that pushes fine, on every
+# scheduled pass, AND the gate that actually ran was never byte-compared (so a fallback copy carrying
+# the pre-#4260 three-prefix scope read as "absent" and went unnoticed).
+# Three arms, and the third is the consequence SENTENCE proven end-to-end rather than asserted:
+#   (g) fallback resolves byte-identically → HOOK-OK, naming the fallback (the box IS armed, current)
+#   (h) fallback resolves one generation stale → GATE-STALE naming the FALLBACK (the state that was
+#       worse than reported: a push proceeds under a gate nothing compared)
+#   (i) the real push under (h) SUCCEEDS and with NO resolvable gate is REFUSED — the only state in
+#       which "refuses EVERY push" is a measured fact
+FBDEAD='/nonexistent/4262fw/branch-claim.sh'
+fbfixture() { sed "s|@BC@|$FBDEAD|g" "$SELFDIR/branch-claim-hook.sh" > "$T/gen/.git/hooks/pre-push" \
+  && chmod +x "$T/gen/.git/hooks/pre-push"; }
+mkdir -p "$T/fbcur/scripts/orchestrator-harness" "$T/fbstale/scripts/orchestrator-harness"
+cp "$BC" "$SELFDIR/claims.sh" "$T/fbcur/scripts/orchestrator-harness/"
+sed 's|BRANCH_CLAIM_PATTERN="${BRANCH_CLAIM_PATTERN:-\*}"|BRANCH_CLAIM_PATTERN="${BRANCH_CLAIM_PATTERN:-integration/* fix/* rescue/*}"|' \
+  "$BC" > "$T/fbstale/scripts/orchestrator-harness/branch-claim.sh"
+chmod +x "$T/fbstale/scripts/orchestrator-harness/branch-claim.sh"
+# the gate SOURCES claims.sh beside it, so the stale copy carries its own or it refuses for the wrong reason
+cp "$SELFDIR/claims.sh" "$T/fbstale/scripts/orchestrator-harness/"
+if cmp -s "$BC" "$T/fbstale/scripts/orchestrator-harness/branch-claim.sh"; then
+  bad "15) the fallback-stale mutant is IDENTICAL — the narrow default was not found, so arm (h) is unpinned"
+else
+  ok "15) the fallback-stale mutant differs from the shipped gate (so arm (h) compares real bytes)"
+fi
+fbfixture
+fb_verdict() { ( cd "$T/gen" && env -u BRANCH_CLAIM_BIN AGENT_INFRA_PATH="$1" "$BC" check-hook 2>/dev/null ); }
+_g15e="$(fb_verdict "$T/fbcur")"; _pb15=$?
+case "$_pb15" in 0) ok "15) a hook whose BAKED gate is gone but whose fallback resolves THIS gate verifies OK (a healthy box is not an outage)" ;; *) bad "15) fallback-current rc=$_pb15 (want 0 — the pre-fix code claimed an outage here): $_g15e" ;; esac
+case "$_g15e" in *"gate=$T/fbcur/scripts/orchestrator-harness/branch-claim.sh"*) ok "15) …naming the gate the hook would RUN, not the dead path it names" ;; *) bad "15) verdict does not name the resolved fallback gate: $_g15e" ;; esac
+case "$_g15e" in *fallback*) ok "15) …and saying so, so the unusable baked path is not hidden by a green verdict" ;; *) bad "15) verdict hides the fallback: $_g15e" ;; esac
+_g15f="$(fb_verdict "$T/fbstale")"; _r15f=$?
+case "$_r15f" in 1) ok "15) a fallback gate ONE GENERATION STALE fails (rc 1) — byte-compared at the path that executes" ;; *) bad "15) fallback-stale rc=$_r15f (want 1): $_g15f" ;; esac
+case "$_g15f" in *GATE-STALE*"$T/fbstale/scripts/orchestrator-harness/branch-claim.sh"*) ok "15) …naming GATE-STALE and the FALLBACK path (pre-fix this read GATE-ABSENT, and the stale gate was never read)" ;; *) bad "15) verdict does not name the stale fallback: $_g15f" ;; esac
+# the consequence, measured: a REAL push through the installed hook in each state.
+git -C "$T/gen" checkout -q -B fbprobe 2>/dev/null || bad "15) fixture: cannot branch gen for the push probe"
+_push_under() { # <fallback-dir|""> <ref-suffix>
+  if [ -n "${1:-}" ]; then
+    env -u BRANCH_CLAIM_BIN AGENT_INFRA_PATH="$1" git -C "$T/gen" push -q origin "fbprobe:refs/heads/fbprobe-$2" >/dev/null 2>&1
+  else
+    env -u BRANCH_CLAIM_BIN -u AGENT_INFRA_PATH git -C "$T/gen" push -q origin "fbprobe:refs/heads/fbprobe-$2" >/dev/null 2>&1
+  fi
+}
+_push_under "$T/fbcur" cur; _r15g=$?
+case "$_r15g" in 0) ok "15) …and a REAL push under the fallback gate SUCCEEDS (so pre-fix's 'refuses EVERY push' was false)" ;; *) bad "15) push under a current fallback rc=$_r15g (want 0): the consequence sentence is wrong in the doc and here" ;; esac
+_push_under "$T/fbstale" stale; _r15h=$?
+case "$_r15h" in 0) ok "15) …including under the STALE fallback gate (the 'worse than reported' state: ungated-as-implied, and it pushed)" ;; *) bad "15) push under a stale fallback rc=$_r15h (want 0): this arm is what the GATE-STALE row exists for" ;; esac
+_push_under "" bare; _r15i=$?
+case "$_r15i" in 0) bad "15) a push with NO resolvable gate SUCCEEDED — then 'refuses EVERY push' is still not the whole truth" ;; *) ok "15) …while with NO resolvable gate the same push is REFUSED — the one state the sentence is about" ;; esac
+# ⛔ MUTATION (#3442): the fix reverted is the `_eff` resolution and nothing else. The mutant's own
+# SELF_DIR and its fallback dir carry the SAME bytes as each other, so the only variable between the
+# mutant run and the shipped control above is that line — the pre-fix behaviour must REDDEN arm (g).
+MU="$T/effgate"
+mkdir -p "$MU/mut" "$MU/fb/scripts/orchestrator-harness"
+sed 's|^    _eff="$(hook_effective_gate "$dir" "$gate")"$|    _eff=""  # MUTANT: pre-fix — the hook fallback is never consulted|' \
+  "$BC" > "$MU/mut/branch-claim.sh"
+if cmp -s "$BC" "$MU/mut/branch-claim.sh"; then
+  bad "15) the effective-gate mutant is IDENTICAL — the resolution line was not found, so the arm below is unpinned"
+else
+  bash -n "$MU/mut/branch-claim.sh" && ok "15) the effective-gate mutant still parses" || bad "15) the effective-gate mutant does not parse"
+  chmod +x "$MU/mut/branch-claim.sh"
+  cp "$SELFDIR/branch-claim-hook.sh" "$SELFDIR/claims.sh" "$MU/mut/"
+  cp "$MU/mut/branch-claim.sh" "$MU/fb/scripts/orchestrator-harness/branch-claim.sh"
+  chmod +x "$MU/fb/scripts/orchestrator-harness/branch-claim.sh"
+  git clone -q "$T/origin.git" "$MU/repo" 2>/dev/null || bad "15) fixture: cannot clone effgate/repo"
+  fbfixture_in() { sed "s|@BC@|$FBDEAD|g" "$1/branch-claim-hook.sh" > "$2/.git/hooks/pre-push" && chmod +x "$2/.git/hooks/pre-push"; }
+  fbfixture_in "$MU/mut" "$MU/repo"
+  _m15="$( cd "$MU/repo" && env -u BRANCH_CLAIM_BIN AGENT_INFRA_PATH="$MU/fb" bash "$MU/mut/branch-claim.sh" check-hook 2>/dev/null )"; _mr15=$?
+  case "$_mr15" in
+    1) ok "15) ❌ MUTANT (fallback never consulted) reports the healthy box as a fault — arm (g) is load-bearing" ;;
+    0) bad "15) MUTANT still verified OK — the fallback resolution is not what arm (g) measures" ;;
+    *) bad "15) MUTANT rc=$_mr15 (want 1 — it must differ from the shipped 0): $_m15" ;;
+  esac
+  case "$_m15" in *GATE-ABSENT*) ok "15) …and it names GATE-ABSENT, i.e. the exact false-outage sentence the review measured" ;; *) bad "15) MUTANT verdict is not the pre-fix one: $_m15" ;; esac
+  eq "15) …while the SHIPPED verifier on the same shape is green (restored)" "$_pb15" "0"
+fi
 
 # ⛔ AND THE INSTALLER MUST NOT REPORT SUCCESS IT CANNOT VERIFY. `install-hook` calls the same
 # verifier and DIES when the artifact does not answer. The fixture is a real one: a copy of the script
