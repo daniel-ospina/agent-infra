@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15023-1796276250-p811979-3f32bc7e",
+  "_sha": "538629df2cc063ad09b485860d3b3c9ec1123fff",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15023.log"
+    },
+    {
+      "kind": "branch",
+      "value": "test/13192-resolve-pin-hardening"
+    },
+    {
+      "kind": "sha",
+      "value": "a2b9d5ccef304fc1f944cd66c3a15da11bbbe8f5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15023"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 7676,
+  "ended_at": 1796283926,
+  "exit_code": 0,
+  "heartbeat_at": 1796283926,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15023-1796276250-p811979-3f32bc7e",
+  "lease_until": 1796320526,
+  "pid": 811979,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796276250,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15023",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15023"
+}
