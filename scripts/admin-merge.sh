@@ -3879,8 +3879,13 @@ LANE_JOB_PREFIX="${ADMIN_MERGE_LANE_JOB_PREFIX:-test}"
 # workflows, or more than one test-shaped job family leaves the constant in place
 # and the rail fails CLOSED as it did before (#4301 mandate: the fix removes a
 # WRONG refusal, never a guard).
-LANE_JOB_PREFIX_SOURCE="default"
-LANE_SOURCE="default (python-ci.yml)"
+# ⛔ NO WRITE-ONLY PROVENANCE STATE (review finding 5). These two used to record
+# WHERE the lane and the family came from and were never read — dead state that
+# reads like disclosure. The provenance IS disclosed, but on stdout where the
+# derivation happens (`LANE DERIVED` / `SHARD FAMILY DERIVED` / `… NOT DERIVED`)
+# and the VALUES are in the certificate (`parity family: <family>*`), which is the
+# part a reader has to be able to audit. Adding a new certificate line would also
+# have to change the evidence contract, which pins that block's bytes.
 # Set to 1 by main() when the operator pinned the value (--workflow /
 # $CI_FAILURE_SET_WORKFLOW, or --baseline-workflow for the base side, or
 # $ADMIN_MERGE_LANE_JOB_PREFIX). An explicit answer is the WHOLE answer — it is
@@ -5075,7 +5080,6 @@ lane_parity_check() {
     fi
     if [ -n "$derived_prefix" ] && [ "$derived_prefix" != "$prior_prefix" ]; then
       LANE_JOB_PREFIX="$derived_prefix"
-      LANE_JOB_PREFIX_SOURCE="derived from the job names main's lane executed"
       LANE_PARITY_DERIVED_ONCE=1
       info "admin-merge: … SHARD FAMILY DERIVED — the lane '${base_lane}' executed no job named '${prior_prefix}*', so the family was DERIVED from the ${main_jobs} job name(s) that window actually carried: '${LANE_JOB_PREFIX}*'. MAIN's execute list under that family: $(tr '\n' ' ' < "$TMP/lane-main-alljobs.txt" | sed 's/ $//'). This is an INFERENCE from measured names, not a default and not an override; ADMIN_MERGE_LANE_JOB_PREFIX still wins when it is set, and naming it is how a repo whose family cannot be inferred is told. Re-deciding lane parity under it."
       lane_parity_check "$head" "$main_runs"
@@ -10597,6 +10601,15 @@ main() {
   # surface that cannot be read, or that ties between two workflows, keeps the
   # constant and therefore refuses exactly as it did before.
   #
+  # ⛔ THE DERIVATION IS SKIPPED UNDER `--baseline-workflow` — DECLARED, not
+  # implied (review finding 6). The flag makes the BASE side a different lane by
+  # declaration while the PR side keeps the configured one; substituting the PR
+  # lane from a surface the operator has not named would let one flag govern both
+  # sides. So the whole derivation is off in that mode, and the run SAYS SO on
+  # stdout rather than silently doing nothing. `--workflow` /
+  # `ADMIN_MERGE_LANE_JOB_PREFIX` remain the way to name a repo whose lane is not
+  # the constant.
+  #
   # ⛔ AN UNREADABLE READ NEVER LICENSES A SUBSTITUTION (blocking finding 3).
   # Only a MEASURED decision — the surface saying the configured lane did not run
   # and naming the one that did — can replace it. When the surface cannot decide
@@ -10612,14 +10625,13 @@ main() {
         if [ -n "$discovered_lane" ] && [ "$discovered_lane" != "$WORKFLOW" ]; then
           info "admin-merge: … LANE DERIVED — '${WORKFLOW}' did NOT execute at head ${head}, so the lane was DERIVED from the head's check-run surface (run ids in details_url → actions/runs/<id> → .path; grouped by (app, workflow, job name), newest attempt per group, strict majority of JOB GROUPS). The executed lane is '${discovered_lane}'. This is an INFERENCE from what actually RAN, not a filename guess, and not a loosening: the lane filter stays ON, and §4.5 still grades the head's evaluated tree across EVERY workflow. Pass --workflow to name a lane outright."
           WORKFLOW="$discovered_lane"
-          LANE_SOURCE="derived from the head's check-run surface"
-          wf_args=(--workflow "$WORKFLOW"); lane="$WORKFLOW"
+            wf_args=(--workflow "$WORKFLOW"); lane="$WORKFLOW"
         fi ;;
       3)
         # The configured lane EXECUTED at this head. That is the measurement the
         # substituted lane would otherwise rest on — nothing to derive.
         info "admin-merge: … LANE CONFIRMED BY THE SURFACE — '${WORKFLOW}' published check-runs for head ${head}, so it is the lane by MEASUREMENT; no derivation runs and the filter is unchanged."
-        LANE_SOURCE="confirmed by the head's check-run surface" ;;
+        : ;;
       *)
         # The surface could not decide: no check-runs yet (a queued head), an
         # unreadable/unresolvable surface, or a tie. Fall back to the FILE
@@ -10634,6 +10646,8 @@ main() {
             info "admin-merge: … LANE NOT DERIVED — [contents read UNREADABLE] the head's check-run surface could not name this repo's lane, AND the probe for '${WORKFLOW}' could not ANSWER (an outage, a rate limit or a 5xx — NOT a measured absence). An unreadable read never licenses a substitution, so the DERIVATION IS REFUSED and the configured lane '${WORKFLOW}' is kept. Re-run when the API answers; if the lane is named differently, pass --workflow <file>." ;;
         esac ;;
     esac
+  elif [ -n "${BASELINE_WORKFLOW:-}" ] && [ "$WORKFLOW_EXPLICIT" -eq 0 ] && [ "$ANY_WORKFLOW" -ne 1 ]; then
+    info "admin-merge: … LANE DERIVATION SKIPPED — --baseline-workflow '${BASELINE_WORKFLOW}' names the BASE side's lane, so the PR side's lane is NOT derived from the surface (a substitution here would let one flag govern both sides). Keeping '${WORKFLOW}'. Pass --workflow to name the PR lane in this mode."
   fi
   # ── 0. A DRAFT CANNOT BE MERGED — refuse EARLY, by name ──────────────────
   # gh refuses a draft with "Pull Request is still a draft", and commit-workflow
