@@ -602,6 +602,36 @@ async function main() {
     }
   });
 
+  await test("#4303 — the CURRENT write doors are hard-armed, not only the retired spellings", () => {
+    // The hard rule above was written against the 68-tool surface. #11609/#3883 retired every name
+    // in it and replaced them with consolidated doors; the retired names stayed armed (their shims
+    // still ANSWER, so they can still mutate the graph), but the doors the docs now POINT AT were
+    // covered only by the broad `tortoise_` NUDGE rule — and a nudge is not a gate. A lane could
+    // therefore write to the graph through `tortoise_create_entity` / `tortoise_link_entities`
+    // without ever reading the skill: an enforcer whose pattern matches only retired names looks
+    // like protection and is not. This arm pins the current doors so the NEXT retirement cannot
+    // silently empty the gate again.
+    const rules = MANIFEST_RULES["how-to-use-tortoise"] ?? [];
+    const hard = rules.filter(r => r.mode === "hard").flatMap(r => r.patterns);
+    for (const verb of [
+      "tortoise_create_entity",
+      "tortoise_link_entities",
+      "tortoise_update_knowledge",
+      "tortoise_supersede_knowledge",
+      "tortoise_delete_knowledge",
+      "tortoise_adjust_relationship",
+      "tortoise_record_decision",
+      "tortoise_write_question",
+      "tortoise_ingest",
+      "tortoise_manage_sources",
+    ]) {
+      ok(
+        hard.some(p => p.test(`mcp__tortoise__${verb}`)),
+        `${verb} is a CURRENT graph write door and must be armed by a HARD rule — the nudge rule is not a gate (#4303)`,
+      );
+    }
+  });
+
   await test("banner reports the count and the rule count; a failed load never prints ✅", () => {
     const healthy = manifestBanner(MANIFEST_LOAD, MANIFEST_PATH);
     ok(healthy.includes("enforcing 4 skill gates from manifest"), healthy);
