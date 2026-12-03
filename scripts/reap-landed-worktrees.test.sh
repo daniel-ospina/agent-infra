@@ -693,6 +693,196 @@ _c1n="$(wc -l <"$C1LOG" | tr -d ' ')"
     && ok "C1b-CONTROL: …and it invokes the builder once per row ($_c1n over the 402-row census) — reader-3 is pinned" \
     || bad "C1b-CONTROL: reader-3's revert was NOT detected (only ${_c1n:-?} invocations) — the third site is unguarded"
 
+# ── N8. a LOCKED worktree is its own named KEEP, never a permanent FAILED (#4289 finding 1) ──────
+# ⛔ THE DEFECT THIS PINS, MEASURED (git 2.43.0): `git worktree remove` — never `--force` in this
+# arm — refuses a locked tree with rc=128 "cannot remove a locked working tree". `git-worktree(1)`
+# says why that is correct and not a bug to work around: locking "prevents it from being moved or
+# deleted", and removal "specify `--force` twice". A clean, 0-ahead, ancestor, holder-free locked tree
+# is therefore the ONLY shape that reaches that refusal, and before this fix it produced `failed=1` /
+# rc=1 on EVERY pass, which `disk-reaper.sh` folds into `class=worktree` fail-closed for ever.
+# ⛔ BOTH LOCK FORMS ARE FIXTURED, because porcelain prints them DIFFERENTLY (git-worktree(1) LIST
+# OUTPUT FORMAT): `locked` bare, and `locked <reason>`. A parser that only handled one of the two would
+# silently fall back to the fail-closed path for the other — green on the arm that exists, red in
+# production for the shape nobody tried.
+N8="$(newbase N8)"; mkfixture "$N8" || exit 1
+git -C "$R" worktree add -q -b fix/locked-reason "$R/.worktrees/locked-reason" HEAD || exit 1
+git -C "$R" worktree lock --reason "held-by-operator" "$R/.worktrees/locked-reason" || exit 1
+git -C "$R" worktree add -q -b fix/locked-bare "$R/.worktrees/locked-bare" HEAD || exit 1
+git -C "$R" worktree lock "$R/.worktrees/locked-bare" || exit 1
+# Non-vacuity of the FIXTURE, and of the reason this arm reads: the two lock forms really are distinct
+# on this git, so the two `detail=` assertions below are not asserting the same bytes twice.
+assert_eq "$(git -C "$R" worktree list --porcelain | grep -c '^locked ')" 1 \
+    "N8: the fixture carries one lock WITH a reason (porcelain prints a locked line plus a value)"
+assert_eq "$(git -C "$R" worktree list --porcelain | grep -cx 'locked')" 1 \
+    "N8: …and one lock WITHOUT a reason (porcelain prints the bare label)"
+run_sut "$N8" --repo "$R"
+assert_eq "$SUT_RC" 0 "N8: a dry-run pass over locked trees exits 0"
+assert_contains "$OUT" "KEPT reason=locked-worktree path=$R/.worktrees/locked-reason detail=held-by-operator" \
+    "N8: a locked tree is KEPT BY NAME and the operator's reason is carried into the log"
+assert_contains "$OUT" "KEPT reason=locked-worktree path=$R/.worktrees/locked-bare detail=none" \
+    "N8: the BARE lock form classifies identically (a reasonless lock is still a lock)"
+assert_contains "$OUT" "kept-locked=2" "N8: …in its own bucket, not folded into another counter"
+assert_eq "$(printf '%s\n' "$OUT" | grep -c 'reason=locked-worktree')" 2 \
+    "N8: exactly TWO rows — the reasonless tree is not double-counted or missed"
+assert_absent "$OUT" "WOULD-REMOVE path=$R/.worktrees/locked" \
+    "N8: the DRY-RUN mode never advertises removing a locked tree (the classification is not mode-dependent)"
+assert_contains "$OUT" "eligible=1" "N8: a locked tree is not eligible — only the landed one is"
+run_sut "$N8" --repo "$R" --apply
+assert_eq "$SUT_RC" 0 "N8: an --apply pass over locked trees exits 0 (rc=0, NOT the pre-fix rc=1)"
+assert_absent "$OUT" "FAILED" "N8: …and NO removal is attempted-and-refused for them"
+assert_absent "$OUT" "detail=worktree-remove-refused" \
+    "N8: …which is the exact pre-fix row (failed=1 on every pass) this finding reported"
+assert_contains "$OUT" "failed=0" "N8: the ledger says no failure — the class verdict stays green"
+[ -d "$R/.worktrees/locked-reason" ] && ok "N8: the reason-locked tree is untouched by --apply" \
+    || bad "N8: the reason-locked tree was touched"
+[ -d "$R/.worktrees/locked-bare" ] && ok "N8: the bare-locked tree is untouched by --apply" \
+    || bad "N8: the bare-locked tree was touched"
+# N8-CONTROL — THE REVERT. Delete ONLY the classification block (a mechanical cut, not a second
+# implementation) and the pre-fix defect must reappear VERBATIM: the removal attempt, the refusal, the
+# `failed=1`, and rc=1. Without this arm the fix could be deleted with the suite fully green.
+N8C="$(newbase N8c)"; mkfixture "$N8C" || exit 1
+git -C "$R" worktree add -q -b fix/locked-eq "$R/.worktrees/locked-eq" HEAD || exit 1
+git -C "$R" worktree lock --reason "held-by-operator" "$R/.worktrees/locked-eq" || exit 1
+python3 - "$SUT" >"$T/m_nolocked.sh" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+old = '''        if is_locked_member "$member_list" "$path"; then
+            kept_locked=$((kept_locked + 1))
+            emit "KEPT reason=locked-worktree path=$path detail=${IS_LOCKED_REASON:-none}"
+            continue
+        fi
+'''
+if src.count(old) != 1:
+    sys.exit(f"the locked classification block appears {src.count(old)} times, expected 1 — the mutant would be vacuous")
+sys.stdout.write(src.replace(old, ''))
+PY
+grep -qF 'reason=locked-worktree' "$T/m_nolocked.sh" \
+    && bad "N8-CONTROL: the mutant left an emit of the locked reason behind — the cut did not take" \
+    || ok "N8-CONTROL: the mutant really removed the locked classification (the pre-fix shape)"
+bash -n "$T/m_nolocked.sh" && ok "N8-CONTROL: the revert mutant parses" \
+    || bad "N8-CONTROL: the revert mutant does not parse"
+mutrun "$N8C" "$T/m_nolocked.sh" --repo "$R" --apply
+assert_eq "$SUT_RC" 1 "N8-CONTROL: without the fix a locked tree makes the pass FAIL (rc=1, every pass)"
+assert_contains "$OUT" "FAILED path=$R/.worktrees/locked-eq" \
+    "N8-CONTROL: …the removal is attempted and refused — the reviewer's finding, reproduced"
+assert_contains "$OUT" "failed=1" "N8-CONTROL: …and the ledger pins failed=1 (class=worktree fail-closed for ever)"
+assert_absent "$OUT" "reason=locked-worktree" "N8-CONTROL: …with no named state to distinguish it from 'cannot classify'"
+[ -d "$R/.worktrees/locked-eq" ] && ok "N8-CONTROL: …and the operator's locked tree survives, but at the cost of a permanent red" \
+    || bad "N8-CONTROL: the locked tree was removed — the guard is not the only thing holding it"
+
+# ── N7. the CONTAINMENT BELT refuses when the canonical path cannot be established (#4289 finding 2)
+# ⛔ THE DEFECT THIS PINS. `worktrees_canon` came from `cd … && pwd -P`, and the belt was gated on
+# `[ -n "$worktrees_canon" ]`. With an empty canon the belt's pattern `"$worktrees_canon"/*`
+# degenerates to `/*`, which matches EVERY path — so a `cd` failure did not make the belt refuse, it
+# removed the belt, with no SKIP line and `kept-outside=` merely absent from the SUMMARY. Every other
+# unreadable surface in this script refuses with exit 3 (#3268: fail closed on unreadable state, never
+# guess); this one now does too. THREE ARMS, because one of them alone can be satisfied for the wrong
+# reason: (a) the REAL failure mode, (b) the same state INJECTED with a live candidate population, and
+# (c) the REVERT, where the fail-open must actually destroy something outside the repo.
+N7="$(newbase N7)"; mkfixture "$N7" || exit 1
+mkdir -p "$N7/outside" || exit 1
+git -C "$R" worktree add -q -b fix/n7-outside "$N7/outside/wt-outside" HEAD || exit 1
+ln -s "$N7/outside" "$R/.worktrees/link-outside" || exit 1
+# Non-vacuity: this fixture HAS a live population to decide, so a refusal on it is a refusal to sweep
+# something real, not a refusal of an empty repo.
+run_sut "$N7" --repo "$R"
+assert_contains "$OUT" "examined=5" "N7: the fixture really has 5 candidates to decide (the refusal below is not vacuous)"
+assert_absent "$OUT" "WOULD-REMOVE path=$N7/outside" "N7: …and with the belt established the outside tree is already refused"
+# (a) THE REAL FAILURE MODE: a `.worktrees` that cannot be enumerated. The glob in that state expands to
+# nothing, so the pre-fix pass printed `examined=0 … pass complete` and exited 0 — a completed sweep over
+# a population it never saw, the false PASS the #4258 review-2 block exists to close. MEASURED: stat on
+# the directory still succeeds (the parent carries search), so this arm reaches the new guard rather than
+# the `no .worktrees` early return.
+# ⚠️ uid 0 bypasses mode bits entirely (`access(2)` answers yes for root), and it REALLY can enumerate,
+# so the guard correctly does not fire there — the arm is only meaningful as a non-root user and is
+# declared rather than faked.
+if [ "$(id -u)" = 0 ]; then
+    printf 'note N7a: running as uid 0, which bypasses mode bits — the unreadable-directory arm is NOT asserted here\n'
+else
+    chmod 000 "$R/.worktrees"
+    run_sut "$N7" --repo "$R" --apply
+    chmod 755 "$R/.worktrees"   # restore first, so a failure below cannot leave a 000 dir for the trap
+    assert_eq "$SUT_RC" 3 "N7a: an unenumerable .worktrees is FAIL-CLOSED (exit 3, not a silent examined=0 sweep)"
+    assert_contains "$OUT" "SKIP reason=worktrees-unreadable" "N7a: the refusal names the cause"
+    assert_absent "$OUT" "pass complete" "N7a: …and never reports a sweep it did not perform"
+    [ -d "$R/.worktrees/landed" ] && ok "N7a: nothing was removed" || bad "N7a: a tree was removed on an unreadable .worktrees"
+fi
+# (b) THE INJECTED STATE — `cd` failing while the candidate walk is untouched. A failed `cd` between the
+# readdir and the canon line is a TOCTOU and cannot be constructed deterministically, so the state it
+# produces (an empty canon, a populated `CANDS`) is injected MECHANICALLY: one line rewritten, every
+# guard intact. The refusal is what must answer.
+python3 - "$SUT" >"$T/m_canon_empty.sh" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+old = 'worktrees_canon="$(cd "$canon/.worktrees" 2>/dev/null && pwd -P)" || worktrees_canon=""'
+new = 'worktrees_canon=""   # MUTANT: a failed `cd` with the candidate walk untouched'
+if src.count(old) != 1:
+    sys.exit(f"the canon line appears {src.count(old)} times, expected 1 — the mutant would be vacuous")
+sys.stdout.write(src.replace(old, new))
+PY
+grep -qF '# MUTANT: a failed `cd`' "$T/m_canon_empty.sh" \
+    && ok "N7b-CONTROL: the mutant really forced the canon empty (the walk is untouched)" \
+    || bad "N7b-CONTROL: the mutant did not rewrite the canon line — the arm would be vacuous"
+bash -n "$T/m_canon_empty.sh" && ok "N7b-CONTROL: the canon-empty mutant parses" \
+    || bad "N7b-CONTROL: the canon-empty mutant does not parse"
+mutrun "$N7" "$T/m_canon_empty.sh" --repo "$R" --apply
+assert_eq "$SUT_RC" 3 "N7b: an unprovable canonical path REFUSES the repo (exit 3)"
+assert_contains "$OUT" "SKIP reason=worktrees-canon-unprovable" "N7b: the refusal names the cause"
+assert_absent "$OUT" "pass complete" "N7b: …and does not sweep: an empty canon is not a licence to proceed"
+assert_absent "$OUT" "kept-outside=0" "N7b: …and the belt is not silently reported as having run"
+[ -d "$R/.worktrees/landed" ] && ok "N7b: nothing was removed while containment could not be proved" \
+    || bad "N7b: a tree was removed without a proved containment root"
+# (c) THE REVERT — the pre-fix shape, and what it costs. Three mechanical cuts, each asserted: the canon
+# forced empty, the new refusal removed (the sentinel block), and the `-L` container skip removed so a
+# candidate that lives OUTSIDE the repo can reach the belt at all. Nothing else is touched. With the
+# belt gone, `/*` matches everything and the arm REMOVES a tree outside the repo — which is what makes
+# (a) and (b) discriminate: they refuse where this mutant destroys.
+N7C="$(newbase N7c)"; mkfixture "$N7C" || exit 1
+mkdir -p "$N7C/outside" || exit 1
+git -C "$R" worktree add -q -b fix/n7c-outside "$N7C/outside/wt-outside" HEAD || exit 1
+ln -s "$N7C/outside" "$R/.worktrees/link-outside" || exit 1
+python3 - "$SUT" >"$T/m_belt_revert.sh" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+start = '    # >>> BELT:canon-refusal'
+end = '    # <<< BELT:canon-refusal\n'
+i = src.find(start)
+j = src.find(end)
+if i < 0 or j < 0 or src.count(start) != 1:
+    sys.exit("the BELT:canon-refusal sentinels are missing or ambiguous — the revert mutant would be vacuous")
+src = src[:i] + src[j + len(end):]
+old = 'worktrees_canon="$(cd "$canon/.worktrees" 2>/dev/null && pwd -P)" || worktrees_canon=""'
+if src.count(old) != 1:
+    sys.exit(f"the canon line appears {src.count(old)} times after the cut, expected 1")
+src = src.replace(old, 'worktrees_canon=""   # MUTANT: pre-fix state — a failed `cd`, belt gated/absent')
+oldl = '        if [ -L "$c" ]; then skipped=$((skipped + 1)); continue; fi\n'
+if src.count(oldl) != 1:
+    sys.exit(f"the -L container skip appears {src.count(oldl)} times, expected 1")
+src = src.replace(oldl, '')
+sys.stdout.write(src)
+PY
+grep -qF 'BELT:canon-refusal' "$T/m_belt_revert.sh" \
+    && bad "N7c-CONTROL: the refusal block survived the cut — the arm would be vacuous" \
+    || ok "N7c-CONTROL: the mutant really removed the canon refusal (the pre-fix shape)"
+grep -qF 'SKIP reason=worktrees-canon-unprovable' "$T/m_belt_revert.sh" \
+    && bad "N7c-CONTROL: the refusal's own emit survived the cut — the revert is incomplete" \
+    || ok "N7c-CONTROL: …and its SKIP emit with it, so nothing of the refusal remains"
+bash -n "$T/m_belt_revert.sh" && ok "N7c-CONTROL: the revert mutant parses" \
+    || bad "N7c-CONTROL: the revert mutant does not parse"
+mutrun "$N7C" "$T/m_belt_revert.sh" --repo "$R"
+assert_contains "$OUT" "WOULD-REMOVE path=$N7C/outside/wt-outside" \
+    "N7c: with the canon unprovable and no refusal, the BELT IS GONE — an outside tree becomes eligible (❌ under the revert)"
+assert_contains "$OUT" "pass complete" \
+    "N7c: …and the pass reports a COMPLETED sweep with no containment belt — the silent fail-open the finding names"
+assert_absent "$OUT" "SKIP reason=worktrees-canon-unprovable" \
+    "N7c: …with no SKIP line, exactly as reported (nothing said anything)"
+mutrun "$N7C" "$T/m_belt_revert.sh" --repo "$R" --apply
+assert_contains "$OUT" "REMOVED path=$N7C/outside/wt-outside" \
+    "N7c: …and the revert REMOVES it, which is why the refusal — not a warning — is the fix"
+[ -d "$N7C/outside/wt-outside" ] \
+    && bad "N7c: the pre-fix shape removed a worktree OUTSIDE the repo — this is the damage the refusal prevents" \
+    || ok "N7c: the revert DESTROYS an outside checkout (nothing held it back but the belt that vanished)"
+
 # ── summary ─────────────────────────────────────────────────────────────────────────────────────
 printf '\n%s: %d passed, %d failed\n' "$(basename "$0")" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
