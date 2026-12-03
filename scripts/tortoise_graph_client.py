@@ -161,7 +161,12 @@ def main(argv):
         if not q:
             sys.stderr.write("usage: tortoise-graph.sh search <text>\n")
             return 2
-        print(tool("tortoise_search", {"query": q}))
+        # ⛔ `tortoise_search` is RETIRED (#11609; bridge-table row 88 -> `search_knowledge`). It is
+        # the graph mandate's most-used READ verb and it was the one this file never migrated, so
+        # every lane following AGENTS.md's "read the graph first" got `GRAPH-RETIRED-TOOL` and
+        # silently degraded to "no prior knowledge". `tortoise_search_knowledge` is the advertised
+        # single search door; `query` is its parameter name (not `q`, not `text`).
+        print(tool("tortoise_search_knowledge", {"query": q}))
         return 0
 
     if verb == "get":
@@ -225,7 +230,16 @@ def main(argv):
             )
             return 2
         kind = "evidence" if verb == "evidence" else "decision"
-        created = tool("tortoise_create_point", {"kind": kind, "content": text})
+        # ⛔ `tortoise_create_point` is RETIRED (#11609; bridge-table row 19 -> `create_entity`). This
+        # is a WRITE verb, so the failure that matters is the quiet one: a lane believes it recorded
+        # a finding and did not. `tortoise_create_entity`'s `type="point"` arm relays to the same
+        # `create_point` path (so every gate on it is still reached), but the arguments MOVED:
+        # `name` is the claim's content and the kind rides `props={"pointKind": …}` — the container
+        # has no per-kind parameter. Sending the retired `{kind, content}` shape is refused by
+        # `additionalProperties: false`, which is why this is a migration and not a rename.
+        created = tool("tortoise_create_entity", {
+            "type": "point", "name": text, "props": {"pointKind": kind},
+        })
         print(created)
         if to:
             src = _first_id(created)
@@ -235,14 +249,21 @@ def main(argv):
                 sys.stderr.write("GRAPH-NO-ID: the point was created but no id could be read "
                                  "from the reply, so no edge to %s was written\n" % to)
                 sys.exit(4)
-            print(tool("tortoise_create_operator", {
-                "op_type": "IMPL", "source_id": src,
-                # ⛔ `tortoise_create_operator` takes
-                # (op_type, source_id, target_ids, direction, semantics) — there is NO `label`
-                # parameter on the tool, so passing one drops the predicate (or is rejected AFTER
-                # the point was already written, which reports a partial success). The predicate
-                # goes in `semantics`, whose closed vocabulary is what also resolves direction.
-                "target_ids": [to], "semantics": pred, "direction": "unidirectional",
+            # ⛔ `tortoise_create_operator` is RETIRED too (#11609; bridge-table row 18 ->
+            # `link_entities`) — the write side of the same retirement, and the reason `--to` was
+            # dead on both verbs. `tortoise_link_entities` is ONE linking verb for five writers and
+            # the `relation` decides HOW: `IMPL` WITHOUT `operator=true` writes a bare direct edge,
+            # while `operator=true` (or a `supports`/`refutes`/… relation) writes the carrying
+            # operator Point the retired tool always wrote. This verb's contract is an OPERATOR with
+            # a predicate, so `operator=true` is passed explicitly rather than inferred from the
+            # relation — dropping it would silently downgrade every linked finding to a bare edge.
+            # `from_id`/`target_ids` are the retired `source_id`/`target_ids` under their served
+            # names, and the predicate still rides `semantics` (whose closed vocabulary resolves
+            # direction) — there is no `op_type` on this tool, so the retired spelling is refused.
+            print(tool("tortoise_link_entities", {
+                "relation": "IMPL", "from_id": src,
+                "target_ids": [to], "operator": True,
+                "semantics": pred, "direction": "unidirectional",
             }))
         return 0
 
