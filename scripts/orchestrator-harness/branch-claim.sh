@@ -502,11 +502,18 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
       fi
     else
       # From here `$_eff` resolves from the CHECKOUT alone (baked, or a hooks-dir fallback) — no seam.
-      # Byte-compare THAT: a fallback copy carrying the pre-#4260 three-prefix scope is exactly as
-      # stale as a baked one, and before this arm it was reported as "absent" and never read.
+      # Byte-compare THAT: a fallback copy carrying an older scope is exactly as stale as a baked one,
+      # and before this arm it was reported as "absent" and never read.
+      # ⛔ AND `cmp -s` ANSWERS ONE QUESTION — DO THE BYTES DIFFER — SO THE FAULT REPORTS ONLY THAT
+      # (review residual, same class as the "refuses EVERY push" sentence this PR removed). The sentence
+      # used to name a CAUSE: it said the copy "can be the pre-#4260 three-prefix default" over a test
+      # that had classified nothing, so a copy differing by one unrelated comment drew a claim about
+      # SCOPE the verifier never read — an instrument asserting a fact about an artifact it did not
+      # measure. The difference is now explicitly reported as unclassified, and the row is unchanged in
+      # polarity: a differing gate is still a fault, still rc 1, still names the path that executes.
       gate="$_eff"
       if [ -f "$SELF_DIR/branch-claim.sh" ] && ! cmp -s "$gate" "$SELF_DIR/branch-claim.sh"; then
-        fault="GATE-STALE ($gate is not the gate this verifier ships ($SELF_DIR/branch-claim.sh) — the hook enforces whatever scope THAT copy carries, which can be the pre-#4260 three-prefix default, so this box is NOT gated the way this verdict implies; $_remedy)"
+        fault="GATE-STALE ($gate is not the gate this verifier ships ($SELF_DIR/branch-claim.sh) — the two files DIFFER byte for byte, so the hook enforces THAT copy's rules rather than the ones this verdict implies; the difference was NOT classified (an older scope and an unrelated edit are indistinguishable to a byte test), so treat this box as enforcing an unknown variant of the gate; $_remedy)"
       fi
     fi
   fi

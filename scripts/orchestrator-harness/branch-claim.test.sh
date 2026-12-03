@@ -896,6 +896,21 @@ else
   _g15f="$(fb_verdict)"; _r15f=$?
   case "$_r15f" in 1) ok "15) an env-free fallback gate ONE GENERATION STALE fails (rc 1) — byte-compared at the path that executes" ;; *) bad "15) fallback-stale rc=$_r15f (want 1): $_g15f" ;; esac
   case "$_g15f" in *GATE-STALE*".git/hooks/../../scripts/orchestrator-harness/branch-claim.sh"*) ok "15) …naming GATE-STALE and the FALLBACK path (pre-fix this read GATE-ABSENT, and the stale gate was never read)" ;; *) bad "15) verdict does not name the stale fallback: $_g15f" ;; esac
+  # ⛔ (h2) THE BYTE TEST MEASURES INEQUALITY, NOT A CAUSE (review residual, same class as the
+  # "refuses EVERY push" sentence). `cmp -s` says the two files DIFFER; it never says HOW. So a copy
+  # differing by ONE unrelated byte drew the same sentence as a copy carrying an older scope — the
+  # verdict named "the pre-#4260 three-prefix default" over a difference it had not read. This arm is
+  # the one the old wording cannot pass: the fixture differs by a comment, so any scope claim is a guess.
+  { cat "$BC"; printf '# differs by nothing but this line; the SCOPE is identical\n'; } > "$FBDIR/branch-claim.sh"
+  if cmp -s "$BC" "$FBDIR/branch-claim.sh"; then
+    bad "15) the unrelated-bytes mutant is IDENTICAL — arm (h2) is unpinned"
+  else
+    _g15h2="$(fb_verdict)"; _r15h2=$?
+    case "$_r15h2" in 1) ok "15) a fallback gate differing by ONE unrelated byte is STILL refused (rc 1) — the byte test stays fail-closed whatever the difference means" ;; *) bad "15) unrelated-bytes fallback rc=$_r15h2 (want 1): $_g15h2" ;; esac
+    case "$_g15h2" in *GATE-STALE*) ok "15) …naming GATE-STALE" ;; *) bad "15) unrelated-bytes verdict: $_g15h2" ;; esac
+    case "$_g15h2" in *DIFFER*|*differ*) ok "15) …and stating the MEASURED fact (the bytes differ), which is all a byte test knows" ;; *) bad "15) the verdict does not state what was measured (that the bytes differ): $_g15h2" ;; esac
+    case "$_g15h2" in *three-prefix*|*"pre-#4260"*) bad "15) the verdict named a CAUSE it never measured ('three-prefix'/'pre-#4260') over a one-byte difference — report the difference read, never guess it" ;; *) ok "15) …and does NOT name a cause it never measured (no scope claim over an unclassified difference)" ;; esac
+  fi
   # (i) the consequence, measured: a REAL push through the installed hook in each state.
   git -C "$T/gen" checkout -q -B fbprobe 2>/dev/null || bad "15) fixture: cannot branch gen for the push probe"
   _fbpush() { ( cd "$T/gen" && env -u BRANCH_CLAIM_BIN -u AGENT_INFRA_PATH git push -q origin "fbprobe:refs/heads/fbprobe-$1" >/dev/null 2>&1 ); }
