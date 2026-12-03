@@ -371,23 +371,47 @@ cmd_install_hook() {
 # named `GATE-STALE` instead of hiding behind "absent".
 # ⛔ ONE BOUNDED ANSWER, NOT A SECOND REAPER: this adds no new state and no new caller — it makes the
 # existing verifier's answer true (recorded decision #2034: extend the instrument, never add one).
-hook_effective_gate() { # <hooks-dir> <baked-gate> -> the path the hook would EXECUTE ('' if none)
-  # Mirrors `branch-claim-hook.sh`'s `bc` resolution exactly, in its order: the env seam, then the
-  # baked path (both `-x`), then the three fallbacks. `-x` and not `-f` deliberately — the hook tests
-  # `-x`, and a verifier that tested something else would answer about a different program.
-  local here c cand=""
+hook_effective_gate() { # <hooks-dir> <baked-gate> -> "<env-dep>\t<path>" ('' when nothing resolves)
+  # ⛔ THE HOOK'S ORDER IS NOT "env, THEN BAKED" (review cycle 2, MEASURED). Its first statement is
+  #   bc="${BRANCH_CLAIM_BIN:-@BC@}"; [ -n "$bc" ] && [ -x "$bc" ] || bc=""
+  # so `BRANCH_CLAIM_BIN` REPLACES the baked value before it is tested: when the variable is set but not
+  # executable, `bc` becomes empty and the three fallbacks are tried WITHOUT the baked path ever being
+  # consulted. A verifier that tried "env, then baked" resolved the baked gate exactly where the hook
+  # falls PAST it, and reported HOOK-OK for a box whose every push is refused (measured: verifier rc 0,
+  # hook replay rc 1). One candidate, then the fallbacks — never the baked path as a second chance.
+  #
+  # ⛔ AND THE SECOND FIELD IS WHETHER THAT RESOLUTION DEPENDS ON THIS PROCESS'S ENV (review cycle 2,
+  # MEASURED). The hook resolves inside the PUSHING process; the verifier resolves inside its own. Two
+  # of the candidates are env-dependent (`BRANCH_CLAIM_BIN`, `$AGENT_INFRA_PATH`) and two are derived
+  # from the hooks dir and therefore env-independent. A green resting on an env-dependent candidate is
+  # an UNQUALIFIED claim about what a push will do — the doctor runs from launchd/systemd with no shell
+  # profile, which is precisely an environment without those variables, so the same box reads HOOK-OK
+  # from one caller and GATE-ABSENT from the other. `1` says "a push gated only while that variable is
+  # exported", and the caller treats it as a fault rather than a pass.
+  # `-x` and not `-f` deliberately — the hook tests `-x`, and a verifier that tested something else
+  # would answer about a different program.
+  local here c baked="${2:-}" cand="" dep=0
   here="$( cd -- "${1:-}" 2>/dev/null && pwd )" || here="${1:-}"
-  for c in "${BRANCH_CLAIM_BIN:-}" "${2:-}"; do
-    [ -n "$c" ] && [ -x "$c" ] && { cand="$c"; break; }
-  done
-  if [ -z "$cand" ]; then
+  c="${BRANCH_CLAIM_BIN:-$baked}"          # the env seam REPLACES the baked path, exactly as the hook
+  if [ -n "$c" ] && [ -x "$c" ]; then
+    cand="$c"
+    # identical to the baked path in effect: a push without the variable lands on the same file
+    [ "$cand" = "$baked" ] || dep=1
+  else
+    # candidate 0 is env-derived; candidates 1 and 2 are derived from the hooks dir itself
+    local i=0
     for c in "${AGENT_INFRA_PATH:-}/scripts/orchestrator-harness/branch-claim.sh" \
              "$here/../../scripts/orchestrator-harness/branch-claim.sh" \
              "$here/../../../scripts/orchestrator-harness/branch-claim.sh"; do
-      [ -n "$c" ] && [ -x "$c" ] && { cand="$c"; break; }
+      if [ -n "$c" ] && [ -x "$c" ]; then
+        cand="$c"
+        if [ "$i" -eq 0 ]; then dep=1; else dep=0; fi
+        break
+      fi
+      i=$((i + 1))
     done
   fi
-  [ -n "$cand" ] && printf '%s\n' "$cand"
+  [ -n "$cand" ] && printf '%s\t%s\n' "$dep" "$cand"
   return 0
 }
 
@@ -399,7 +423,7 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
   # Resolving from cwd here made the verifier answer about a different checkout than the one the
   # installer just wrote to. The argument form also keeps the ONE source of the not-a-work-tree verdict
   # (rc 2 below) for both callers, which is why the caller does not pre-check it.
-  local repo dir hook gate fault="" rc=0 tmpl _stale_gate _stale_a _tool _host _eff _baked _remedy
+  local repo dir hook gate fault="" rc=0 tmpl _stale_gate _stale_a _tool _host _eff _baked _res _dep _remedy
   _host="${HOSTNAME:-$(hostname 2>/dev/null || uname -n 2>/dev/null || printf 'this-box')}"
   # ⛔ NO `bash` ON PATH IS CANNOT-VERIFY, NOT A SYNTAX FAULT (review round 1, finding 8 — the
   # documented rc vocabulary above already claimed this arm and the code did not have it). Without it
@@ -453,20 +477,50 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     # ⛔ THE HOOK MAY RESOLVE A GATE THE BAKED LINE DOES NOT NAME — so ask what it would RUN. `_eff`
     # is empty only when the hook's own fail-closed branch fires (`[ -n "$bc" ] || exit 1`), which is
     # the ONLY state in which "refuses EVERY push" is a measured consequence rather than an assertion.
-    _eff="$(hook_effective_gate "$dir" "$gate")"
+    # `_dep` says that resolution leans on THIS process's env (`BRANCH_CLAIM_BIN`,
+    # `$AGENT_INFRA_PATH`), which the pushing process may not carry — see `hook_effective_gate`.
+    _res="$(hook_effective_gate "$dir" "$gate")"
+    _dep=""; _eff=""
+    if [ -n "$_res" ]; then
+      _dep="${_res%%	*}"; _eff="${_res#*	}"
+    fi
     _remedy="reinstall: bash $SELF_DIR/branch-claim.sh install-hook"
     if [ -z "$_eff" ]; then
-      if [ -z "$gate" ]; then
-        fault="GATE-UNRESOLVED ($hook names no gate path, AND its own fallback finds none (\\$AGENT_INFRA_PATH/scripts/orchestrator-harness/branch-claim.sh, $dir/../../scripts/orchestrator-harness/branch-claim.sh, $dir/../../../scripts/orchestrator-harness/branch-claim.sh) — so the hook cannot find its gate and refuses EVERY push on this box; $_remedy)"
+      # ⛔ EACH ARM NAMES THE CAUSE IT ACTUALLY READ (review cycle 2, MEASURED). `_eff` is empty for
+      # four different reasons and the first version of this block blamed the baked gate's `-x` bit for
+      # all of them — it printed "X is not executable" over a file `test -x` passes, because the real
+      # cause was `BRANCH_CLAIM_BIN` shadowing it. An instrument asserting a fact about an artifact it
+      # never read is the class this PR exists to remove, so the tests below are in cause order.
+      if [ -n "${BRANCH_CLAIM_BIN:-}" ]; then
+        fault="GATE-ENV-SEAM (BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN is set but is not an executable gate. The hook REPLACES its baked path with it before testing, so the baked gate $gate is never even tried and every push from this checkout is REFUSED until the variable is unset or pointed at an executable; unset BRANCH_CLAIM_BIN, or $_remedy)"
+      elif [ -z "$gate" ]; then
+        fault="GATE-UNRESOLVED ($hook names no gate path, AND its own fallback finds none (AGENT_INFRA_PATH/scripts/orchestrator-harness/branch-claim.sh, $dir/../../scripts/orchestrator-harness/branch-claim.sh, $dir/../../../scripts/orchestrator-harness/branch-claim.sh) — so the hook cannot find its gate and refuses EVERY push on this box; $_remedy)"
       elif [ ! -f "$gate" ]; then
-        fault="GATE-ABSENT ($hook names $gate, which does not exist, AND the hook's own fallback finds no gate either — so every push from this checkout is REFUSED until the hook is reinstalled; $_remedy)"
+        fault="GATE-ABSENT ($hook names $gate, which does not exist, AND the hook's own fallback finds no gate either, so every push from this checkout is REFUSED until the hook is reinstalled; $_remedy)"
+      elif [ ! -x "$gate" ]; then
+        fault="GATE-NOT-EXECUTABLE ($gate is not executable, AND the hook's own fallback finds no executable gate either, so every push from this checkout is REFUSED until the hook is reinstalled; $_remedy)"
       else
-        fault="GATE-NOT-EXECUTABLE ($gate is not executable, AND the hook's own fallback finds no executable gate either — so every push from this checkout is REFUSED until the hook is reinstalled; $_remedy)"
+        fault="GATE-FALLBACK-NONE ($gate IS an executable gate, yet the hook's own fallback finds none — the hook resolves its gate from a DIFFERENT hooks dir than $dir, so no candidate can be compared here; $_remedy)"
+      fi
+    elif [ "$_dep" = "1" ]; then
+      # ⛔ A GREEN HERE WOULD BE AN UNQUALIFIED CLAIM, SO IT IS NOT AWARDED (review cycle 2, MEASURED).
+      # The candidate resolved ONLY through an env seam, and the hook resolves inside the PUSHING
+      # process: with that variable exported a push is gated, without it the same push is REFUSED. The
+      # scheduled caller (launchd/systemd, no shell profile) is exactly an environment without those
+      # variables, which is why the two callers disagreed — HOOK-OK from a shell, GATE-ABSENT from the
+      # timer, about one box. Naming both halves is the only true verdict, and it stays a fault:
+      # "is this checkout gated?" answered "sometimes" is not a pass.
+      gate="$_eff"
+      if [ -f "$SELF_DIR/branch-claim.sh" ] && ! cmp -s "$gate" "$SELF_DIR/branch-claim.sh"; then
+        fault="GATE-FALLBACK-ENV ($hook's baked gate does not resolve; the only gate found is $gate, and it is reachable ONLY through a variable in THIS process's environment (BRANCH_CLAIM_BIN or AGENT_INFRA_PATH) — so it is also NOT the current generation ($SELF_DIR/branch-claim.sh): a push that exports that variable runs THAT copy's scope, one that does not is REFUSED; bake the gate instead; $_remedy)"
+      else
+        fault="GATE-FALLBACK-ENV ($hook's baked gate does not resolve; the only gate found is $gate, and it is reachable ONLY through a variable in THIS process's environment (BRANCH_CLAIM_BIN or AGENT_INFRA_PATH) — a push that exports it is gated, one that does not is REFUSED, so the answer depends on the pusher's environment and not on this checkout; $_remedy)"
       fi
     else
-      # From here `$_eff` IS the program that decides whether a push proceeds. Byte-compare THAT:
-      # a fallback copy carrying the pre-#4260 three-prefix scope is exactly as stale as a baked one,
-      # and before this arm it was reported as "absent" and never read.
+      # From here `$_eff` IS the program that decides whether a push proceeds, and it resolves from
+      # the hooks dir alone (no env seam). Byte-compare THAT: a fallback copy carrying the pre-#4260
+      # three-prefix scope is exactly as stale as a baked one, and before this arm it was reported as
+      # "absent" and never read.
       gate="$_eff"
       if [ -f "$SELF_DIR/branch-claim.sh" ] && ! cmp -s "$gate" "$SELF_DIR/branch-claim.sh"; then
         fault="GATE-STALE ($gate is not the gate this verifier ships ($SELF_DIR/branch-claim.sh) — the hook enforces whatever scope THAT copy carries, which can be the pre-#4260 three-prefix default, so this box is NOT gated the way this verdict implies; $_remedy)"

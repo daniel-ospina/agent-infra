@@ -163,7 +163,13 @@ Nothing in this inventory proposes to re-derive any of the four.
   ⛔ **AND IT MUST RUN THE DEPLOYED `$O/branch-claim.sh`, NOT A PIN'S COPY.** `install-hook` bakes
   `$SELF_DIR/branch-claim.sh` into the hook, and `cloud-cell-supervisor.sh prune` deletes old harness pins —
   so an arming step run out of a pin directory would leave a hook naming a path that is later removed, which
-  is the `GATE-ABSENT` shape the verifier exists to catch and which **refuses every push on that box**. The
+  is the `GATE-ABSENT` shape the verifier exists to catch, and which **refuses every push on that box ONLY
+  when the hook's own fallback finds no gate either** — the hook's `bc` resolution walks
+  `$AGENT_INFRA_PATH`, `$here/../../scripts/…` and `$here/../../../scripts/…` after a dead baked path, so a
+  push usually proceeds under whichever copy that fallback finds (measured: a real push, `rc=0`, with the
+  baked gate deleted). `check-hook` therefore reports the gate the hook would **run** and byte-compares
+  THAT, and reserves "refuses every push" for the state it measured: a candidate resolving only through an
+  env seam is `GATE-FALLBACK-ENV` at rc 1 (gated with the variable, refused without it), never a pass. The
   stable gate path is the seeded `$O` copy; that is the one to install from.
   ⛔ **AND THE VERIFIER NO LONGER WAITS FOR `prune` TO NOTICE (review P1).** `check-hook` byte-compares the
   gate the hook names against the `branch-claim.sh` beside it (`GATE-STALE`) and the hook itself against
