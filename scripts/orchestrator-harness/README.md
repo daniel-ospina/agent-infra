@@ -4638,11 +4638,15 @@ verifies that the hook is actually armed in a checkout **and that it is THIS tre
 (review P1): the installed hook is byte-compared against the template beside the script (`HOOK-STALE`)
 and the gate the hook would **run** is byte-compared against this `branch-claim.sh` (`GATE-STALE`).
 The subject is the gate the hook would RUN, not merely the path baked into it — a dead baked path is
-replayed through the hook's own resolution order before anything is compared. The rows are split by
-WHICH kind resolved: a gate resolving from the checkout itself (the baked path or one of the two
-hooks-dir fallbacks) that differs is `GATE-STALE`; a gate reachable only through `BRANCH_CLAIM_BIN` or
-`$AGENT_INFRA_PATH` is `GATE-FALLBACK-ENV`, never a pass; and a candidate `cmp` cannot read (a
-directory, an unreadable file) is `HOOK-UNVERIFIED` at rc 2, never a claimed difference. Presence alone was
+replayed through the hook's own resolution order before anything is compared. That replay is the
+ENV-FREE order (baked path, then the hooks-dir fallbacks), because `check-hook` answers about the
+CHECKOUT; a seam (`BRANCH_CLAIM_BIN`, `$AGENT_INFRA_PATH`) is reported, never treated as a pass, and
+the green is scoped to "a push that exports neither". The rows are split by WHICH kind resolved: a gate
+resolving from the checkout itself that differs is `GATE-STALE`; a gate reachable only through a seam
+is `GATE-FALLBACK-ENV`, never a pass; and a candidate `cmp` cannot read (a directory, an unreadable
+file) is `HOOK-UNVERIFIED` at rc 2, never a claimed difference — a seedier directory reached through a
+seam is not a candidate at all (the seam class requires a regular file), so that shape reports
+`GATE-ABSENT`. Presence alone was
 a false PASS on the exact state #4260 measured — a hook installed from a pin, a consumer repo's vendored
 tree or any pre-#4260 checkout is present, executable, ours, parseable and resolvable while enforcing the
 OLD `integration/* fix/* rescue/*` scope, so a box whose `feat/*` pushes are still ungated read

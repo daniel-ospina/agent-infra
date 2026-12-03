@@ -910,11 +910,16 @@ else
   # arm measured the wrong subject, twice. A pin that cannot fail is not a pin, so this one is the byte
   # test: the gate under the stale probe must DIFFER from the gate shipped beside it. That is precisely
   # the property whose loss made `stale` and `cur` the same measurement.
-  if cmp -s "$FBDIR/branch-claim.sh" "$BC" 2>/dev/null; then
-    bad "15) the gate under the stale probe is BYTE-IDENTICAL to the shipped gate — the probe would measure the current gate twice and pass for the wrong reason"
-  else
-    ok "15) the gate under the stale probe is NOT the shipped gate (so it is a different measurement from the cur probe, not the same one twice)"
-  fi
+  # ⛔ AND THIS PIN NEEDS THE SAME POLARITY DISCIPLINE AS THE CODE IT PINS (review cycle 4): `cmp -s … ||
+  # ok "differs"` treats rc 2 as "differs", so a MISSING subject satisfied it — a green assertion about a
+  # difference never measured, forty lines above the code fixed for exactly that.
+  _pcrc=0
+  cmp -s "$FBDIR/branch-claim.sh" "$BC" 2>/dev/null || _pcrc=$?
+  case "$_pcrc" in
+    1) ok "15) the gate under the stale probe DIFFERS from the shipped gate (so it is a different measurement from the cur probe, not the same one twice)" ;;
+    0) bad "15) the gate under the stale probe is BYTE-IDENTICAL to the shipped gate — the probe would measure the current gate twice and pass for the wrong reason" ;;
+    *) bad "15) the gate under the stale probe could NOT BE COMPARED (cmp rc $_pcrc) — the pin cannot say which gate the probe measures" ;;
+  esac
   _fbpush stale; _r15h=$?
   case "$_r15h" in 0) ok "15) …and a REAL push under that STALE fallback (env-free) gate SUCCEEDS — the state pre-fix called an outage, and the 'worse than reported' one" ;; *) bad "15) push under a stale env-free fallback rc=$_r15h (want 0): this arm is what the GATE-STALE row exists for" ;; esac
   cp "$BC" "$FBDIR/branch-claim.sh"     # restore current
@@ -950,7 +955,8 @@ else
   rm -f "$FBDIR/branch-claim.sh"; mkdir -p "$FBDIR/branch-claim.sh"
   _g15h3="$(fb_verdict)"; _r15h3=$?
   case "$_r15h3" in 2) ok "15) a fallback candidate that is a DIRECTORY is CANNOT-VERIFY (rc 2), not a generation fault" ;; *) bad "15) directory candidate rc=$_r15h3 (want 2): $_g15h3" ;; esac
-  case "$_g15h3" in *HOOK-UNVERIFIED*) ok "15) …and says it cannot verify, naming cmp" ;; *) bad "15) directory candidate verdict: $_g15h3" ;; esac
+  case "$_g15h3" in *HOOK-UNVERIFIED*) ok "15) …and says it cannot verify" ;; *) bad "15) directory candidate verdict: $_g15h3" ;; esac
+  case "$_g15h3" in *cmp*) ok "15) …naming cmp, the program whose answer this row rests on" ;; *) bad "15) the CANNOT-VERIFY verdict does not name cmp: $_g15h3" ;; esac
   case "$_g15h3" in *GATE-STALE*) bad "15) …and does NOT claim the two files differ — cmp never compared them: $_g15h3" ;; *) ok "15) …without claiming a difference it did not measure" ;; esac
   rmdir "$FBDIR/branch-claim.sh" 2>/dev/null
   rm -rf "$T/gen/scripts"
