@@ -783,9 +783,24 @@ fi
 # the list keeps being wrong in both directions, and the load-bearing fact does not need it. ⛔ AND A MISSING SIBLING DOES NOT ALL FAIL AT ONE STEP: `admin-merge.sh` and
 # `record-review.sh` are refused at STARTUP, before step [1/4] (`atomic-land.sh:356-357`), while an
 # absent `registry-sync.sh` only WARNS and returns 0 (the registry union degrades to local-only, #2374).
-# `scripts/landing/` (bulk.py, landability.py, rail-bg.sh) is deliberately NOT farmed: nothing in the
-# controller calls them, they are operator/beat tools that run from a checkout.
-fleet_srcs=(atomic-land.sh fleet-cost-weekly.sh fleet-cost-report.sh fleet-schedule.py conflict-rebase.py conflict-rebase-timer.sh install-conflict-rebase-timer.sh watch-truncation.sh session-postmortem.sh pi-reap-idle.sh pi-task-session-prune.sh pi-cache-reap.sh pi-reap-orphans.sh pi-reap-worktrees.sh reap-lane-venvs.sh venv-real-cost.py reap-abandoned-worktrees.sh reap-landed-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh reap-runner-cache.sh disk-reaper.sh disk-reaper-run.sh disk-reaper-deployed-check.sh install-disk-reaper-timer.sh harness-apply-pass.sh install-harness-apply-timer.sh install-runner-autoscale-timer.sh pi-reap-worktrees-launchd.py worktree-disk-probe.sh cleanup-stale-branches.sh ci_runner_gate.sh ask-owner.py beta-progress.py cadence-nudge.sh cadence-timer.sh child-check.py cloud-cell-quiesce.sh install-controller-service.sh cloud-cell-supervisor.sh deploy-crossbox.sh deploy-mac-orchestrator.sh goal-state.py lane-actions.py lane-arm.sh install-lane-arm-timer.sh lane-guard.py lane-read.py lane-scan-fallback.sh lane-watchdog.py lane-wip.py live-workspaces-publisher.py merge-queue.py orch-send.sh orchestrator-heartbeat.sh orphan-reap.py pr-doctor-machine.sh pr-doctor.py objective.py probe-one.py publish-live-workspaces.py safe-send.sh seed-goal-map.py tree-cpu.py _bounce_state.py turn-classify.py turn-end.py lane-route.py unblock-lane.sh undelivered-answers.py worktree-hygiene-sweep.sh registry-sync.sh pr-repair-loop.sh install-repair-service.sh pr-doctor-trigger.py bg-rescue-wip.sh wip-sweep.sh objective-reminder.sh orchestrator-harness/worker-supply.sh orchestrator-harness/watchdog-loop.sh)
+# ⛔ agent-infra#4176's SECOND HALF — THE LANDING INSTRUMENTS ARE NOW FARMED, AND THE COMMENT THAT SAID
+# THEY DELIBERATELY WERE NOT IS GONE WITH ITS PREMISE. It read: "`scripts/landing/` … is deliberately
+# NOT farmed: nothing in the controller calls them". That is no longer true: `auto-rail.sh` dispatches its
+# default merge path through `scripts/landing/batch-land.py`, which drives `rail-bg.sh`, which drives
+# `atomic-land.sh` — so on a deployed box the controller resolves all four by ABSOLUTE PATH from this
+# farm. An unfarmed `landing/` was the reason the batch machinery could not be called at all (#4176).
+# ⛔ `rail-run.sh` IS PART OF THAT CLOSURE AND WAS IN NO FARM ARRAY. `rail-bg.sh` delegates to it at
+# `$(dirname this)/../rail-run.sh` — `$DEST/scripts/rail-run.sh` on a farm-only box — so delivering
+# rail-bg without it would install a CLI whose every `start`/`wait` dies on a missing delegate, the
+# #1552 "delivered by nothing" shape one layer down. Its own closure (`lib/pid-identity.sh`) is already
+# in `lib_srcs`, and the rail it launches (`atomic-land.sh` + `admin-merge.sh`, `record-review.sh`,
+# `registry-sync.sh`, `lib/diff-normalize.py`) is already farmed above.
+# ⛔ THE NESTED NAMES ARE KEPT NESTED, like `orchestrator-harness/…` above and for the same reason: the
+# farm copy is addressed by that path (`$HOME/.pi/agent/scripts/landing/batch-land.py`), so flattening
+# would deliver the bytes where nothing looks. Both copy loops create the parent directory.
+# ⛔ `bulk.py`/`landability.py` are read-only operator/beat tools AND `batch-land.py`'s dependencies;
+# `landability.test.sh`/`rail-bg.test.sh` are NOT farmed (tests are not part of the layer).
+fleet_srcs=(atomic-land.sh rail-run.sh landing/bulk.py landing/landability.py landing/rail-bg.sh landing/batch-land.py fleet-cost-weekly.sh fleet-cost-report.sh fleet-schedule.py conflict-rebase.py conflict-rebase-timer.sh install-conflict-rebase-timer.sh watch-truncation.sh session-postmortem.sh pi-reap-idle.sh pi-task-session-prune.sh pi-cache-reap.sh pi-reap-orphans.sh pi-reap-worktrees.sh reap-lane-venvs.sh venv-real-cost.py reap-abandoned-worktrees.sh reap-landed-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh reap-runner-cache.sh disk-reaper.sh disk-reaper-run.sh disk-reaper-deployed-check.sh install-disk-reaper-timer.sh harness-apply-pass.sh install-harness-apply-timer.sh install-runner-autoscale-timer.sh pi-reap-worktrees-launchd.py worktree-disk-probe.sh cleanup-stale-branches.sh ci_runner_gate.sh ask-owner.py beta-progress.py cadence-nudge.sh cadence-timer.sh child-check.py cloud-cell-quiesce.sh install-controller-service.sh cloud-cell-supervisor.sh deploy-crossbox.sh deploy-mac-orchestrator.sh goal-state.py lane-actions.py lane-arm.sh install-lane-arm-timer.sh lane-guard.py lane-read.py lane-scan-fallback.sh lane-watchdog.py lane-wip.py live-workspaces-publisher.py merge-queue.py orch-send.sh orchestrator-heartbeat.sh orphan-reap.py pr-doctor-machine.sh pr-doctor.py objective.py probe-one.py publish-live-workspaces.py safe-send.sh seed-goal-map.py tree-cpu.py _bounce_state.py turn-classify.py turn-end.py lane-route.py unblock-lane.sh undelivered-answers.py worktree-hygiene-sweep.sh registry-sync.sh pr-repair-loop.sh install-repair-service.sh pr-doctor-trigger.py bg-rescue-wip.sh wip-sweep.sh objective-reminder.sh orchestrator-harness/worker-supply.sh orchestrator-harness/watchdog-loop.sh)
 mkdir -p "$DEST/scripts"
 fleet_copied=0
 for base in "${fleet_srcs[@]}"; do
@@ -960,7 +975,16 @@ echo "    scripts fleet farm: $fleet_copied copied (fleet cadence, #373 + runner
 # legacy volatile home) or `/home/cmux` as a default, so a farm that omitted this file would leave
 # every consumer on its named `$HOME` fallback — and, worse, would leave the RESOLVER absent while the
 # consumers that source it look healthy. Farm it with them.
-lib_srcs=(pid-identity.sh diff-normalize.py beat-pair.sh bounded.sh transcript-patterns.sh live-paths.sh cmux_payload.py repo-set.sh cmux-dispatch-path.sh cell-home.sh systemd-unit-parse.sh)
+# ⛔ agent-infra#4105 — `code-identity.py` IS A SIBLING OF THE RECORDER, AND THE RECORDER IS THE MERGE
+# GATE. `merge_gate_srcs` delivers `record-review.sh` FLAT into `$DEST/scripts/`, and that recorder
+# resolves this file as `$(dirname "${BASH_SOURCE[0]}")/lib/code-identity.py` — so `lib_srcs` is the
+# ONLY array that can carry it. Not carrying it does not degrade gracefully: the arm returns 1 at its
+# `[ -s "$CODE_IDENTITY_PY" ]` guard on EVERY head move, so the delivered copy behaves exactly as it did
+# before #4105 (3 fresh reviews discarded in 40 minutes, the issue's own measurement) while the repo
+# copy the `21.x` vectors drive stays green. That is a false PASS over a deployment, not a missing
+# nicety. `test-setup-no-nesting.sh` derives the lane-producer population from the CODE and reds
+# `ADDED: lib:code-identity.py` unless `LANE_PRODUCERS_CANONICAL` is re-cut with `--cut` in this change.
+lib_srcs=(pid-identity.sh diff-normalize.py code-identity.py beat-pair.sh bounded.sh transcript-patterns.sh live-paths.sh cmux_payload.py repo-set.sh cmux-dispatch-path.sh cell-home.sh systemd-unit-parse.sh)
 mkdir -p "$DEST/scripts/lib"
 lib_copied=0
 lib_failed=0

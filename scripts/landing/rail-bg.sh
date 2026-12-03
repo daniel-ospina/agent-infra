@@ -37,11 +37,29 @@
 #
 # ENV
 #   LAND_DIR       the checkout the rail runs in (default: the git top level of this script's
-#                  directory). The rail is $LAND_DIR/scripts/atomic-land.sh (or LAND_RAIL).
+#                  directory, else that directory's parent — which is what a FARM-only box has, where
+#                  there is no git root above `$HOME/.pi/agent/scripts/landing`).
+#   LAND_RAIL      the rail executable. Default: the first existing of
+#                  `$LAND_DIR/scripts/atomic-land.sh`, the rail in this script's PARENT directory (the
+#                  FARM's flat layout: this file is `$DEST/scripts/landing/`, so the rail beside it is
+#                  `$DEST/scripts/atomic-land.sh` one level up — the `..` in `"$SELF_DIR/../<rail>"` is
+#                  what that resolves to, and the same rung WITHOUT the `..` names a path that exists in
+#                  NEITHER layout) and `$LAND_DIR/atomic-land.sh` — so one deployment of this file drives
+#                  the rail from a checkout AND from `~/.pi/agent/scripts/` (agent-infra#4176).
+#                  ⛔ `SCRIPT_DIR` IS SPELLED AS A NAMED VARIABLE, NOT AS AN INLINE `..`, because the
+#                  producer pin in `pi-bootstrap/tests/test-setup-no-nesting.sh` DERIVES the set of
+#                  scripts a farmed consumer EXECS from the declared F1 form (`"${SCRIPT_DIR}/<n>"`) —
+#                  an inline `"$SELF_DIR/../<n>"` is not one of its forms, so the exec would be
+#                  invisible to the pin and `atomic-land.sh` would read as a producer nothing produces.
+#                  ⛔ AND THIS BLOCK DELIBERATELY DOES NOT SPELL THAT PATH (#4176 review round 2, P2).
+#                  The scan greps the WHOLE file and does not strip comments, so a doc line spelling the
+#                  F1 form satisfied the pin on its own — measured: with an inline `..` in the code rung,
+#                  the derivation still produced `script:atomic-land.sh` from this comment. The prose
+#                  above names the rung without naming the file it resolves to, so the only thing that
+#                  can now derive it is `rail_candidates()` — which is the point of the pin.
 #   LAND_REPO      [HOST/]owner/name — the identity passed to rail-run with `--repo`, which also keys
 #                  its run state. Default: `gh repo view` in LAND_DIR. A failed resolve is an
 #                  environment error, never a guess.
-#   LAND_RAIL      the rail executable (default: $LAND_DIR/scripts/atomic-land.sh)
 #   LAND_POLL_MAX  default max_s for `wait`/`poll` (default: 1500); must be numeric
 #   LAND_LOG_DIR   where this CLI remembers WHICH run it started
 #                  ($LAND_LOG_DIR/rail-<hex(identity)>-<pr>.run — keyed by identity AND PR, because
@@ -49,10 +67,15 @@
 #                  any repo (default: $TMPDIR/pi-landing-lane)
 #   RAIL_RUN_SH    the rail-run.sh to delegate to (default: the one beside this script's repo)
 #
-# Exit: 0 = landed · 2 = usage or environment error · 3 = a live run already holds <pr> · 5 = the
-#       launch did not start (rail-run could not record a pid) · 78 = rail-run's identity library is
-#       missing (it refuses to guess liveness) · otherwise rail-run's own state code (10 running ·
-#       20 refused · 21 killed · 22 gone-without-verdict · 23 exited-zero · 24 no-run · 25 unknown).
+# Exit: 0 = landed · 2 = usage or environment error · 3 = a start was refused — READ rail-run's own
+#       line: it names the cause and prints the exact `rm -rf` only where removing a claim by hand IS
+#       the remedy (the causes are NOT enumerated here, by design: rail-run adds a refusal whenever a
+#       review finds a real one, and every list written so far was too narrow somewhere else) · 5 = the launch did not
+#       start — rail-run's line names the step (no pid recorded, or `latest` could not be published),
+#       and when it leaves state behind it names the exact removal to perform · 78 = rail-run's identity
+#       library is missing (it refuses to guess liveness) · otherwise rail-run's own state code (10
+#       running · 20 refused · 21 killed · 22 gone-without-verdict · 23 exited-zero · 24 no-run · 25
+#       unknown).
 #       `start`/`wait` exit with rail-run's own code, with two stated divergences:
 #         (i) a RETRACTION — a row exists but the code and its state disagree — exits 25 (rail-run's own
 #             abstention), never the retracted 0/20;
@@ -68,12 +91,39 @@
 set -uo pipefail
 
 SELF_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-LAND_DIR="${LAND_DIR:-$(git -C "$SELF_DIR" rev-parse --show-toplevel 2>/dev/null || pwd)}"
+# The farm is FLAT: this file lives at `$DEST/scripts/landing/`, so the rail sits in its PARENT
+# directory. Named (not an inline `..`) so the farm's producer derivation can see the exec — see the
+# `LAND_RAIL` note in the header.
+SCRIPT_DIR="$(dirname -- "$SELF_DIR")"
+LAND_DIR="${LAND_DIR:-$(git -C "$SELF_DIR" rev-parse --show-toplevel 2>/dev/null || dirname "$SELF_DIR")}"
 LAND_POLL_MAX="${LAND_POLL_MAX:-1500}"
 LAND_LOG_DIR="${LAND_LOG_DIR:-${TMPDIR:-/tmp}/pi-landing-lane}"
-RAIL="${LAND_RAIL:-$LAND_DIR/scripts/atomic-land.sh}"
-# The delegate. Default: the rail-run.sh in this repo (scripts/landing/../rail-run.sh). The seam
-# exists because the suite must exercise the delegation without a real rail or a real `gh`.
+# ⛔ THE RAIL IS RESOLVED BY A LADDER, NOT BY ONE ASSUMED LAYOUT (agent-infra#4176). The previous
+# default was `$LAND_DIR/scripts/atomic-land.sh`, which is right in a CHECKOUT and WRONG on a FARM: the
+# farm is FLAT (`$DEST/scripts/atomic-land.sh`), while this script sits at `$DEST/scripts/landing/`, and
+# `LAND_DIR` on a farm-only box resolved to the caller's `pwd` (there is no git root above the farm) —
+# so the farmed copy answered `no rail at …/scripts/atomic-land.sh` about a rail that IS installed. That
+# is the #1552 "delivered by nothing" shape one layer down: the batch machinery would have been deployed
+# and still unable to drive anything. Each candidate is tried in order and the FIRST EXISTING one wins;
+# `LAND_RAIL` still overrides all of them, and `cmd_start` names every candidate when none exists.
+rail_candidates() {
+  printf '%s\n' "$LAND_DIR/scripts/atomic-land.sh" "${SCRIPT_DIR}/atomic-land.sh" "$LAND_DIR/atomic-land.sh"
+}
+RAIL="${LAND_RAIL:-}"
+if [ -z "$RAIL" ]; then
+  while IFS= read -r _cand; do
+    if [ -f "$_cand" ]; then RAIL="$_cand"; break; fi
+  done <<EOF_RAIL
+$(rail_candidates)
+EOF_RAIL
+  # Nothing found: keep the CHECKOUT-shaped name so the error names a path the operator recognises,
+  # and `cmd_start` lists the rest.
+  [ -n "$RAIL" ] || RAIL="$LAND_DIR/scripts/atomic-land.sh"
+fi
+# The delegate. Default: the rail-run.sh beside this script (`landing/../rail-run.sh`), which is
+# `scripts/rail-run.sh` in a checkout and `$DEST/scripts/rail-run.sh` on the farm — the same file by
+# the same relative shape, which is why no ladder is needed here. The seam exists because the suite
+# must exercise the delegation without a real rail or a real `gh`.
 RAIL_RUN="${RAIL_RUN_SH:-$SELF_DIR/../rail-run.sh}"
 # Resolved once per invocation by resolve_repo; empty until then (never read before it is set).
 REPO=""
@@ -178,10 +228,16 @@ report() {
   # ⛔ ABSENCE IS NOT A VERDICT (AGENTS.md) — and it is not a disagreement either. Checked BEFORE the
   # transcription, because a missing row means there is no `merged=`/`pr_state=` to read at all.
   if [ -z "$state" ]; then
+    # ⛔ THESE ARE SUMMARIES, AND THE CAUSE LIST IS DELIBERATELY NOT REPEATED HERE — the full detail is in
+    # `rail-run`'s own line, printed just above, and any enumeration this file writes is a SECOND copy that
+    # goes stale the moment rail-run gains a refusal (it gained two in review round 3 alone: a claim it
+    # could not record, and a steal that caught a claim another start had just created). A summary that
+    # names causes it does not own is how a lane gets sent to the wrong remedy. Exit 5 keeps its two
+    # because its two arms are in THIS script's reader.
     case "$rc" in
       2)  why="rail-run reported a usage/configuration error" ;;
-      3)  why="a live run already holds this PR" ;;
-      5)  why="the launch did not start (rail-run could not record a pid)" ;;
+      3)  why="a start was refused — rail-run's line above names the cause and, where removing a claim by hand is the remedy, prints the exact rm -rf" ;;
+      5)  why="the launch did not start: no pid was recorded, or the run's latest pointer could not be published — its line above says which" ;;
       78) why="rail-run refused to guess liveness: scripts/lib/pid-identity.sh is missing" ;;
       *)  why="rail-run produced no state row, so there is nothing to transcribe" ;;
     esac
@@ -262,7 +318,7 @@ cmd_start() {
         die_usage "start does not take --repo: this CLI's identity comes from LAND_REPO (and keys the run state, so start and wait cannot disagree). Set LAND_REPO=<owner/repo> instead" ;;
     esac
   done
-  [ -f "$RAIL" ] || die "no rail at $RAIL — set LAND_DIR to the checkout holding scripts/atomic-land.sh, or LAND_RAIL"
+  [ -f "$RAIL" ] || die "no rail at $RAIL — no atomic-land.sh on any candidate: $(rail_candidates | tr '\n' ' ')(set LAND_RAIL, or LAND_DIR to the checkout/farm holding the rail)"
   [ -f "$RAIL_RUN" ] || die "no rail-run.sh at $RAIL_RUN — set RAIL_RUN_SH to the fleet's scripts/rail-run.sh"
   REPO="$(resolve_repo)" || die "cannot tell which repository PR $pr belongs to — set LAND_REPO owner/repo (gh repo view in $LAND_DIR returned nothing)"
   mkdir -p "$LAND_LOG_DIR" || die "cannot create $LAND_LOG_DIR"

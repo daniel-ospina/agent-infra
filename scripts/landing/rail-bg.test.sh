@@ -197,7 +197,7 @@ assert_rc 2 "$rc" "the --repo=VALUE spelling is refused too"
 # a failed launch propagates rail-run's code and records no run
 : > "$FIXTURE_ARGV"
 out="$(env FIXTURE_START_RC=3 bash "$RB" start 8 2>&1)"; rc=$?
-assert_rc 3 "$rc" "a refused launch propagates rail-run's exit code (3 = a live run holds the PR)"
+assert_rc 3 "$rc" "a refused launch propagates rail-run's exit code (3: a start was refused — see rail-run's own line for the cause)"
 out="$(env FIXTURE_START_RC=5 bash "$RB" start 8 2>&1)"; rc=$?
 assert_rc 5 "$rc" "rail-run's 'launch did not start' (5) is propagated, not remapped"
 
@@ -409,6 +409,41 @@ out="$(env FIXTURE_START_NO_RUNLINE=1 bash "$RB" start 45 2>&1)"; rc=$?
 assert_rc 0 "$rc" "a launch that printed no run id still succeeds"
 assert_contains "$out" 'will read its NEWEST run' "…and says the follow-up poll will read the newest run"
 assert_eq '' "$(cat "$(runf 45)" 2>/dev/null)" "…and records no invented id"
+
+# ── 13. the DOCUMENTED ladder rung is the one directory UP (agent-infra#4176) ────────────────
+# The ENV block (and the README) used to describe the middle rung as `$(dirname this)/atomic-land.sh`
+# — "the FARM's flat layout". That literal names a path that exists in NEITHER layout: in a checkout
+# the rail is `scripts/atomic-land.sh` and on a farm it is `$DEST/scripts/atomic-land.sh`, so this
+# file, at `…/scripts/landing/`, reaches it one directory UP. Reaching one directory up IS the fix, so
+# a doc that drops it documents a rail that does not exist.
+# ⛔ RE-CUT to the NAMED-VARIABLE spelling (2026-12-02, same change). The rung was first written
+# `"$SELF_DIR/../atomic-land.sh"` and this arm pinned that literal — which was the wrong thing to pin:
+# the producer pin in `pi-bootstrap/tests/test-setup-no-nesting.sh` DERIVES the scripts a farmed consumer
+# EXECS from the declared F1 form `"${SCRIPT_DIR}/<n>"`, and `_producer_kind` files a `..` path as a
+# DECLARED RESIDUAL, so the exec site was invisible to it and `atomic-land.sh` read as REMOVED. The code
+# therefore names `SCRIPT_DIR` (this file's directory's parent) and the docs say the same; THIS arm keeps
+# pinning the property the literal was standing in for — "the documented rung is one directory UP, and
+# that path exists" — so a doc/code drift still reddens.
+# MUTANT: drop the parent step from `SCRIPT_DIR` (or spell the rung `"$SELF_DIR/atomic-land.sh"`) → the
+# ladder arm and the doc arm redden; spell the two sides differently → the "SAME words" arm reddens.
+LADDER_MID='${SCRIPT_DIR}/atomic-land.sh'
+assert_contains "$(cat "$RB")" 'SCRIPT_DIR="$(dirname -- "$SELF_DIR")"' \
+  '13: the middle rung names SCRIPT_DIR as this file''s directory''s PARENT — the step that reaches the rail'
+assert_contains "$(cat "$RB")" "$LADDER_MID" \
+  '13: rail-bg.sh ENV block documents the rung one directory up (the path that exists)'
+assert_contains "$(cat "$DIR/README.md")" "$LADDER_MID" \
+  '13: README.md documents the same rung with the SAME words (one literal)'
+assert_not_contains "$(cat "$RB")" '$(dirname this)/atomic-land.sh' \
+  '13: rail-bg.sh no longer names the `..`-less rung (a path in neither layout)'
+assert_not_contains "$(cat "$DIR/README.md")" '$(dirname this)/atomic-land.sh' \
+  '13: README.md no longer names the `..`-less rung either'
+# …and the code's own rung is that same shape, so the doc and the ladder cannot drift apart silently.
+assert_contains "$(sed -n '/^rail_candidates()/,/^}/p' "$RB")" "$LADDER_MID" \
+  '13: the code middle rung is ${SCRIPT_DIR}/atomic-land.sh — the doc describes the real ladder'
+assert_eq 'yes' "$([ -f "$DIR/../atomic-land.sh" ] && echo yes || echo no)" \
+  '13: the documented rung resolves to this checkout''s scripts/atomic-land.sh (the parent step is not decoration)'
+assert_eq 'no' "$([ -f "$DIR/atomic-land.sh" ] && echo yes || echo no)" \
+  '13: and the ``..``-less path does NOT exist here, which is why dropping it documented nothing'
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

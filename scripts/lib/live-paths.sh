@@ -54,6 +54,40 @@ lp_num() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; 0) return 0 ;; 0*) return 1
 #   LP_CENSUS_PIDS  distinct pids seen (readable cwd OR exe OR argv)
 # Returns 0 on a real census (including a partial one), 1 when it could not be read at all.
 LP_CENSUS_ROWS=0; LP_CENSUS_PIDS=0; LP_CENSUS_MECH=""
+# ⛔ THE FIELD SEPARATOR IS BUILT ONCE, NOT ONCE PER ROW (#4194). Every reader below splits a census
+# row on a TAB, and the idiomatic `while IFS="$(printf '\t')" read …` re-forks a subshell for that
+# substitution on EVERY ROW. MEASURED on macOS (cmux, 2026-12-01) over the box's own 2,555-row census:
+#   hoisted separator     2,555 rows in  2 s
+#   per-row substitution  2,555 rows in 82 s
+# i.e. 41× the cost, and `lp_path_held` — the FIRST guard of every worktree arm, called once per
+# candidate — took **77 s per candidate**. The #4194 arm has a 300 s per-repo budget, so on a box of
+# this size it could decide ~2 trees per pass while reporting a clean pass: a reaper that is
+# unreachable rather than wrong, which is the inert-enforcer shape this family exists to remove.
+# `lp_path_named`'s relative-prefix pass carried the same defect one line further (beside a comment
+# that already claimed "NO FORK PER ROW"). One assignment, three readers.
+# ⛔ AND IT IS READONLY, BECAUSE EMPTY IS A FAIL-OPEN. `IFS=` means "split on nothing": the whole row
+# lands in `kind`, `case "$kind" in cwd|exe)` never matches, every census row is skipped, and a tree a
+# live process is working in reads as HOLDER-FREE — the direction this library exists to make impossible.
+# Verified by the reviewer with a one-row census: `LP_TAB=''` turned `rc=0 why=cwd pid 21` into
+# `rc=1 why=[]`.
+# ⛔ AND "NON-EMPTY" IS NOT THE PROPERTY THAT MATTERS — IT MUST BE **EXACTLY A TAB** (#4289 review F1,
+# MEASURED). The first cut validated EMPTINESS only, which made `LP_TAB` an IMPORTED SEAM with a
+# destructive fail-open: an ambient `LP_TAB=x` (or `' '`) splits nothing useful, every row lands in
+# `kind`, no `case` arm matches, and the tree a live process is working in reads HOLDER-FREE. MEASURED
+# on a one-row census (`cwd\t111\t<tree>`): unset → `rc=0 why=cwd pid 111`; `LP_TAB=''` → HELD; and the
+# pre-fix line with `LP_TAB=x` or `LP_TAB=' '` → `rc=1 why=[]` — NOT held. End-to-end through the arm
+# entry point that is a REMOVED live-held worktree, rc=0, `failed=0`, `removed=1`. `origin/main` is
+# immune (`IFS="$(printf '\t')"` reads no variable), so this is a regression introduced with the seam.
+# `readonly` alone does NOT defend: the value is already set from the environment before it runs, and
+# it only makes the EMPTY case unreachable — never a wrong non-empty one.
+# ⛔ SO THE VALUE IS VALIDATED, and the `case` keeps the double-`source` case safe: a second source of
+# this file finds the separator already correct and does NOT re-assign a readonly variable (which bash
+# reports as an error on stderr — noise in a suite that asserts on output).
+case "${LP_TAB-}" in
+    $'\t') : ;;                       # already the separator — nothing to do (also the double-source path)
+    *)     LP_TAB=$'\t' ;;             # unset, EMPTY, or WRONG: all three are the same answer
+ esac
+readonly LP_TAB 2>/dev/null || true
 # _lp_emit_relarg <pid> <token> — one row saying "this token is resolved against this pid's own cwd".
 # `relarg` = the token contains a `/`; `relbare` = a bare, non-flag token (`git -C wt-x` names a tree
 # with no `/` at all, so refusing those rows left that spelling invisible to every witness — measured).
@@ -251,7 +285,7 @@ lp_path_held() { # <census> <canonical-path>
     local f="$1" path="$2" kind pid p
     LP_HOLD_WHY=""
     [ -n "$path" ] && [ -r "$f" ] || return 1
-    while IFS="$(printf '\t')" read -r kind pid p; do
+    while IFS="$LP_TAB" read -r kind pid p; do
         case "$kind" in cwd|exe) ;; *) continue ;; esac
         if _lp_rel "$p" "$path"; then LP_HOLD_WHY="$kind pid $pid"; return 0; fi
     done <"$f"
@@ -268,7 +302,7 @@ lp_path_named() { # <census> <canonical-path>
     base="${path##*/}"
     LP_NAME_WHY=""
     [ -n "$path" ] && [ -r "$f" ] || return 1
-    while IFS="$(printf '\t')" read -r kind pid p; do
+    while IFS="$LP_TAB" read -r kind pid p; do
         [ "$kind" = arg ] || continue
         if _lp_rel "$p" "$path"; then LP_NAME_WHY="argv pid $pid"; return 0; fi
         # ⛔ THE TOKEN IS A RAW SPELLING; THE CANDIDATE IS A PHYSICAL ONE. Comparing them directly made
@@ -369,7 +403,7 @@ lp_path_named() { # <census> <canonical-path>
                 id = $3
                 i = index(id, "/")
                 printf "%s\t%s\t%s\t%s\n", $2, cwd[$2], substr(id, 1, i - 1), substr(id, i + 1)
-            }' "$f" 2>/dev/null | while IFS="$(printf '\t')" read -r _rpid _rcwd _rcomp _rrest; do
+            }' "$f" 2>/dev/null | while IFS="$LP_TAB" read -r _rpid _rcwd _rcomp _rrest; do
             [ -n "${_rpid:-}" ] || continue
             [ -n "${_rcomp:-}" ] || continue
             # ONLY a symlinked (or just-created) first component can resolve somewhere the lexical join
