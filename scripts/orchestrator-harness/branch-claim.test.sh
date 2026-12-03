@@ -763,7 +763,7 @@ check_in_bare() { ( cd "$T/$1" && env -u AGENT_INFRA_PATH -u BRANCH_CLAIM_BIN "$
 _n15c="$(check_in_bare nohook)"; _r15c=$?
 case "$_r15c" in 1) ok "15) a hook whose BAKED GATE PATH is gone FAILS (rc 1)" ;; *) bad "15) gone-gate rc=$_r15c (want 1): $_n15c" ;; esac
 case "$_n15c" in *GATE-ABSENT*) ok "15) ...naming GATE-ABSENT with its fallback ALSO exhausted (the shape that refuses EVERY push on that box)" ;; *) bad "15) verdict: $_n15c" ;; esac
-case "$_n15c" in *"fallback finds no gate"*) ok "15) ...and the verdict says the fallback was SEARCHED, not assumed" ;; *) bad "15) verdict does not name the fallback search: $_n15c" ;; esac
+case "$_n15c" in *"neither the checkout's own fallbacks nor the env seams"*) ok "15) ...and the verdict says the fallbacks AND the seams were SEARCHED, not assumed" ;; *) bad "15) verdict does not name the fallback search: $_n15c" ;; esac
 chmod -x "$T/nohook/.git/hooks/pre-push"
 _n15d="$( ( cd "$T/nohook" && "$BC" check-hook 2>/dev/null ) )"; _r15d=$?
 case "$_r15d" in 1) ok "15) a NON-EXECUTABLE hook FAILS (git runs no non-executable hook: inert while looking installed)" ;; *) bad "15) non-exec rc=$_r15d: $_n15d" ;; esac
@@ -863,11 +863,15 @@ _g15d="$(gen_verdict)"; eq "15) …and the SAME checkout verifies again after a 
 #   (h) env-INDEPENDENT fallback, one generation stale → GATE-STALE naming the fallback path
 #   (i) env-INDEPENDENT fallback → a real push succeeds; with nothing resolvable it is REFUSED (the only
 #       state in which "refuses EVERY push" is a measured fact)
-#   (j) ENV-DEPENDENT fallback only → GATE-FALLBACK-ENV at rc 1: gated with the variable, REFUSED without
-#       it. Never a pass — a green there is an unqualified claim about the pusher's environment.
-#   (k) BRANCH_CLAIM_BIN set-but-NOT-executable → the hook NEVER retries the baked path (its `bc` is
-#       replaced by the variable BEFORE the `-x` test), so a verifier that tried "env, then baked" read a
-#       box whose every push is refused as HOOK-OK (measured in review: verifier rc 0, hook replay rc 1).
+#   (j) ENV-DEPENDENT fallback only → GATE-FALLBACK-ENV at rc 1: the checkout carries NO gate of its own,
+#       so a push from an environment without the seam is REFUSED and one that exports it runs the seam's
+#       copy. Never a pass — a green there is a claim about a stranger's shell, and it was measured both
+#       ways: a green from `$AGENT_INFRA_PATH` for an ungated checkout, and GATE-ABSENT from the
+#       launchd-driven doctor over a box whose lanes do export it.
+#   (k) BRANCH_CLAIM_BIN set-but-NOT-executable → the checkout is still armed, so the verdict is GREEN
+#       plus a NOTE naming the variable (a push that exports it is refused by the hook, which never
+#       retries its baked path after a bad seam value). A checkout fault here would have made
+#       `install-hook` reject a correct install because the operator's shell carried a variable.
 FBDEAD='/nonexistent/4262fw/branch-claim.sh'
 fbfixture() { sed "s|@BC@|$FBDEAD|g" "$SELFDIR/branch-claim-hook.sh" > "$T/gen/.git/hooks/pre-push" \
   && chmod +x "$T/gen/.git/hooks/pre-push"; }
@@ -911,11 +915,15 @@ else
   case "$_r15j" in 1) ok "15) a gate reachable ONLY through an env seam is a FAULT (rc 1), never a green — a push without that variable is REFUSED" ;; *) bad "15) env-only fallback rc=$_r15j (want 1 — a green here is an unqualified claim): $_g15j" ;; esac
   case "$_g15j" in *GATE-FALLBACK-ENV*) ok "15) …naming GATE-FALLBACK-ENV" ;; *) bad "15) verdict: $_g15j" ;; esac
   case "$_g15j" in *REFUSED*) ok "15) …and saying that a push WITHOUT the variable is refused (both halves, because both are true)" ;; *) bad "15) verdict names only one half: $_g15j" ;; esac
-  # (k) the ORDERING pin: a set-but-non-executable BRANCH_CLAIM_BIN makes the hook skip the baked path.
-  ( cd "$T/gen" && "$BC" install-hook >/dev/null 2>&1 ) || bad "15) fixture: reinstall in gen for the ordering arm"
+  # (k) THE ENV SEAM IS A REPORT, NEVER A PASS AND NEVER A CHECKOUT FAULT (review cycle 3, MEASURED):
+  # a set-but-non-executable BRANCH_CLAIM_BIN makes the HOOK skip its baked path, so a push exporting it
+  # is refused — but the CHECKOUT is still armed, and `install-hook` must not call a correct install bad
+  # because the operator's shell carries the variable (measured: it did, before this arm).
+  ( cd "$T/gen" && "$BC" install-hook >/dev/null 2>&1 ) || bad "15) fixture: reinstall in gen for the seam arm"
   _g15k="$( cd "$T/gen" && env -u AGENT_INFRA_PATH BRANCH_CLAIM_BIN=/nonexistent/4262fw/notexec "$BC" check-hook 2>/dev/null )"; _r15k=$?
-  case "$_r15k" in 1) ok "15) a set-but-NON-EXECUTABLE BRANCH_CLAIM_BIN fails (rc 1): the hook does NOT retry the baked path after a bad env value, so the box refuses every push" ;; *) bad "15) bad-env-seam rc=$_r15k (want 1 — 'env, then baked' is the ordering bug this pins): $_g15k" ;; esac
-  case "$_g15k" in *GATE-ENV-SEAM*) ok "15) …naming GATE-ENV-SEAM and the variable, over a baked gate that IS executable (an instrument must not blame a file it did not read)" ;; *) bad "15) verdict: $_g15k" ;; esac
+  case "$_r15k" in 0) ok "15) a set-but-NON-EXECUTABLE BRANCH_CLAIM_BIN is a NOTE on an armed checkout, not a fault (the checkout has its own gate)" ;; *) bad "15) bad-env-seam rc=$_r15k (want 0 — the checkout is armed; the seam is the pusher's problem): $_g15k" ;; esac
+  case "$_g15k" in *BRANCH_CLAIM_BIN*) ok "15) …and the verdict NAMES the variable, because a push that exports it is refused" ;; *) bad "15) verdict hides the seam: $_g15k" ;; esac
+  case "$_g15k" in *REFUSED*) ok "15) …and says what happens to such a push" ;; *) bad "15) verdict does not say the push is refused: $_g15k" ;; esac
   eq "15) …while the same checkout is GREEN as soon as that variable is dropped (so the arm measured the seam, not the hook)" "$( cd "$T/gen" && env -u BRANCH_CLAIM_BIN -u AGENT_INFRA_PATH "$BC" check-hook >/dev/null 2>&1; echo $? )" "0"
 fi
 # ⛔ MUTATION (#3442): the fix reverted is the `_eff` resolution and nothing else. The mutant's own
