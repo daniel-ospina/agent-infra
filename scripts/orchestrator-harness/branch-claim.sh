@@ -493,9 +493,9 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
       # is what a lane shell runs — and byte-compared, because it is also what that shell ENFORCES.
       gate="$_eff"
       if [ -f "$SELF_DIR/branch-claim.sh" ] && ! cmp -s "$gate" "$SELF_DIR/branch-claim.sh"; then
-        fault="GATE-FALLBACK-ENV (this checkout carries NO gate of its own: $hook's baked gate does not resolve and neither of its hooks-dir fallbacks exists, so a push from an environment without a seam is REFUSED. The only gate reachable here is $gate, through a variable in THIS process's environment (BRANCH_CLAIM_BIN or AGENT_INFRA_PATH) — and it is NOT the current generation ($SELF_DIR/branch-claim.sh), so a push that exports that variable enforces THAT copy's scope; bake the gate instead; $_remedy)"
+        fault="GATE-FALLBACK-ENV (this checkout carries NO gate of its own: $hook's baked gate does not resolve and neither of its hooks-dir fallbacks is an executable gate, so a push from an environment without a seam is REFUSED. The only gate reachable here is $gate, through a variable in THIS process's environment (BRANCH_CLAIM_BIN or AGENT_INFRA_PATH) — and it is NOT the current generation ($SELF_DIR/branch-claim.sh), so a push that exports that variable enforces THAT copy's scope; bake the gate instead; $_remedy)"
       else
-        fault="GATE-FALLBACK-ENV (this checkout carries NO gate of its own: $hook's baked gate does not resolve and neither of its hooks-dir fallbacks exists, so a push from an environment without a seam is REFUSED. A push from an environment that exports BRANCH_CLAIM_BIN or AGENT_INFRA_PATH runs $gate, which IS current — name the seam, not the checkout: the branch is gated only for a pusher that carries it; $_remedy)"
+        fault="GATE-FALLBACK-ENV (this checkout carries NO gate of its own: $hook's baked gate does not resolve and neither of its hooks-dir fallbacks is an executable gate, so a push from an environment without a seam is REFUSED. A push from an environment that exports BRANCH_CLAIM_BIN or AGENT_INFRA_PATH runs $gate, which IS current — name the seam, not the checkout: the branch is gated only for a pusher that carries it; $_remedy)"
       fi
     else
       # From here `$_eff` resolves from the CHECKOUT alone (baked, or a hooks-dir fallback) — no seam.
@@ -562,9 +562,23 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     # harness would turn that into the outage the arm above describes. This is a note on a green
     # verdict, not a second fault: reporting it as FAIL is the can-never-clear alarm this change exists
     # to remove, and a green verdict that hides the latent re-break is the other error.
+    # ⛔ THE NOTE MEASURES THE SEAM VALUE INSTEAD OF ASSERTING ONE CONSEQUENCE (review cycle 4,
+    # MEASURED). It used to say "a push that exports it is REFUSED" for any non-`-x` value — false in
+    # this repo's own layout, where the hook's `$here/../../scripts/…` fallback resolves and the push
+    # SUCCEEDS; and `-x` is not "the hook can run it", so a DIRECTORY seam was silent while the hook
+    # refused it (`Is a directory`), and an executable-but-different seam — the worse one, a stale
+    # scope a push really does enforce — was not reported at all. Both shapes are now named, and each
+    # note states only what this process read: the hook REPLACES its baked path with the seam value,
+    # so the gate named above is not necessarily the one such a push runs.
     _seamnote=""
-    if [ -n "${BRANCH_CLAIM_BIN:-}" ] && [ ! -x "${BRANCH_CLAIM_BIN:-}" ]; then
-      _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process is not an executable gate, and the hook REPLACES its baked path with it — a push that exports it is REFUSED"
+    if [ -n "${BRANCH_CLAIM_BIN:-}" ]; then
+      if [ -f "$BRANCH_CLAIM_BIN" ] && [ -x "$BRANCH_CLAIM_BIN" ]; then
+        if [ -f "$SELF_DIR/branch-claim.sh" ] && ! cmp -s "$BRANCH_CLAIM_BIN" "$SELF_DIR/branch-claim.sh"; then
+          _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process IS an executable gate but is NOT this tree\047s gate — the hook REPLACES its baked path with it, so a push that exports it enforces THAT copy\047s scope"
+        fi
+      else
+        _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process is not a runnable gate (not an executable file) — the hook REPLACES its baked path with it and then falls through to its own hooks-dir fallbacks, so a push that exports it does not run the gate named above"
+      fi
     fi
     if [ "$gate" != "$_baked" ]; then
       printf 'HOOK-OK %s gate=%s (fallback: the baked %s does not resolve; the hook runs the copy above, which IS this tree\047s gate%s; %s)\n' \

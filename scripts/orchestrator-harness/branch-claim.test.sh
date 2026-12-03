@@ -922,8 +922,21 @@ else
   ( cd "$T/gen" && "$BC" install-hook >/dev/null 2>&1 ) || bad "15) fixture: reinstall in gen for the seam arm"
   _g15k="$( cd "$T/gen" && env -u AGENT_INFRA_PATH BRANCH_CLAIM_BIN=/nonexistent/4262fw/notexec "$BC" check-hook 2>/dev/null )"; _r15k=$?
   case "$_r15k" in 0) ok "15) a set-but-NON-EXECUTABLE BRANCH_CLAIM_BIN is a NOTE on an armed checkout, not a fault (the checkout has its own gate)" ;; *) bad "15) bad-env-seam rc=$_r15k (want 0 — the checkout is armed; the seam is the pusher's problem): $_g15k" ;; esac
-  case "$_g15k" in *BRANCH_CLAIM_BIN*) ok "15) …and the verdict NAMES the variable, because a push that exports it is refused" ;; *) bad "15) verdict hides the seam: $_g15k" ;; esac
-  case "$_g15k" in *REFUSED*) ok "15) …and says what happens to such a push" ;; *) bad "15) verdict does not say the push is refused: $_g15k" ;; esac
+  case "$_g15k" in *BRANCH_CLAIM_BIN*) ok "15) …and the verdict NAMES the variable" ;; *) bad "15) verdict hides the seam: $_g15k" ;; esac
+  # ⛔ AND THE NOTE MUST NOT CLAIM WHAT IT DID NOT MEASURE (review cycle 4, MEASURED): with this repo's
+  # own layout the hooks-dir fallback RESOLVES, so "a push that exports it is REFUSED" was false. The
+  # text now says the hook replaces its baked path and falls through — which is what the hook does.
+  case "$_g15k" in *"falls through to its own hooks-dir fallbacks"*) ok "15) …and says the hook falls THROUGH to its fallbacks, not that the push is refused (this checkout HAS that fallback)" ;; *) bad "15) the note asserts a consequence it did not measure: $_g15k" ;; esac
+  case "$_g15k" in *"is REFUSED"*) bad "15) the note still claims a refusal this checkout's fallback makes false: $_g15k" ;; *) ok "15) …and does not claim 'REFUSED' over a checkout whose fallback resolves" ;; esac
+  # an executable-but-DIFFERENT seam is the worse shape (a stale scope a push really enforces) — it must be
+  # named too, and `-x` alone is not "runnable": a DIRECTORY passed as the seam makes the hook refuse.
+  mkdir -p "$T/prevseam"; cp "$BC" "$T/prevseam/branch-claim.sh"; chmod +x "$T/prevseam/branch-claim.sh"
+  printf '\n# a previous generation\n' >> "$T/prevseam/branch-claim.sh"
+  _g15l="$( cd "$T/gen" && env -u AGENT_INFRA_PATH BRANCH_CLAIM_BIN="$T/prevseam/branch-claim.sh" "$BC" check-hook 2>/dev/null )"; _r15l=$?
+  case "$_r15l" in 0) ok "15) an executable-but-STALE seam is still a NOTE on an armed checkout (rc 0)" ;; *) bad "15) stale-seam rc=$_r15l (want 0): $_g15l" ;; esac
+  case "$_g15l" in *"enforces THAT copy"*) ok "15) …and the note names the worse shape: a push that exports it enforces THAT copy's scope" ;; *) bad "15) a stale executable seam is silent (the worse seam got less reporting): $_g15l" ;; esac
+  _g15m="$( cd "$T/gen" && env -u AGENT_INFRA_PATH BRANCH_CLAIM_BIN="$T" "$BC" check-hook 2>/dev/null )"; _r15m=$?
+  case "$_g15m" in *"not a runnable gate"*) ok "15) a DIRECTORY seam is named as not-runnable (-x alone is not 'the hook can run it')" ;; *) bad "15) directory seam not named: $_g15m" ;; esac
   eq "15) …while the same checkout is GREEN as soon as that variable is dropped (so the arm measured the seam, not the hook)" "$( cd "$T/gen" && env -u BRANCH_CLAIM_BIN -u AGENT_INFRA_PATH "$BC" check-hook >/dev/null 2>&1; echo $? )" "0"
 fi
 # ⛔ MUTATION (#3442): the fix reverted is the `_eff` resolution and nothing else. The mutant's own
