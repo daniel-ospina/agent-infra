@@ -787,7 +787,8 @@ ln -s "$N7/outside" "$R/.worktrees/link-outside" || exit 1
 # something real, not a refusal of an empty repo.
 run_sut "$N7" --repo "$R"
 assert_contains "$OUT" "examined=5" "N7: the fixture really has 5 candidates to decide (the refusal below is not vacuous)"
-assert_absent "$OUT" "WOULD-REMOVE path=$N7/outside" "N7: …and with the belt established the outside tree is already refused"
+assert_absent "$OUT" "WOULD-REMOVE path=$N7/outside" \
+    "N7: …and `-L` refuses the symlinked container, so the outside tree is never even a candidate (the belt itself is race-only and a static fixture cannot exercise it — N4b does, with `-L` cut)"
 # (a) THE REAL FAILURE MODE: a `.worktrees` that cannot be enumerated. The glob in that state expands to
 # nothing, so the pre-fix pass printed `examined=0 … pass complete` and exited 0 — a completed sweep over
 # a population it never saw, the false PASS the #4258 review-2 block exists to close. MEASURED: stat on
@@ -829,7 +830,8 @@ mutrun "$N7" "$T/m_canon_empty.sh" --repo "$R" --apply
 assert_eq "$SUT_RC" 3 "N7b: an unprovable canonical path REFUSES the repo (exit 3)"
 assert_contains "$OUT" "SKIP reason=worktrees-canon-unprovable" "N7b: the refusal names the cause"
 assert_absent "$OUT" "pass complete" "N7b: …and does not sweep: an empty canon is not a licence to proceed"
-assert_absent "$OUT" "kept-outside=0" "N7b: …and the belt is not silently reported as having run"
+assert_absent "$OUT" "SUMMARY" \
+    "N7b: …and the refusal emits NO SUMMARY at all (so `kept-outside=` is absent because nothing ran, not because the belt ran silently)"
 [ -d "$R/.worktrees/landed" ] && ok "N7b: nothing was removed while containment could not be proved" \
     || bad "N7b: a tree was removed without a proved containment root"
 # (c) THE REVERT — the pre-fix shape, and what it costs. Three mechanical cuts, each asserted: the canon
@@ -882,6 +884,125 @@ assert_contains "$OUT" "REMOVED path=$N7C/outside/wt-outside" \
 [ -d "$N7C/outside/wt-outside" ] \
     && bad "N7c: the pre-fix shape removed a worktree OUTSIDE the repo — this is the damage the refusal prevents" \
     || ok "N7c: the revert DESTROYS an outside checkout (nothing held it back but the belt that vanished)"
+
+# ── C2. `LP_TAB` must BE the separator, not merely non-empty (#4289 review F1) ─────────────────
+# ⛔ MEASURED FAIL-OPEN, DESTRUCTIVE, AND INTRODUCED BY THIS PR. The first cut validated EMPTINESS only
+# (`[ -n "${LP_TAB:-}" ] || LP_TAB="$(printf '\t')"`), which made `LP_TAB` an IMPORTED SEAM: an ambient
+# `LP_TAB=x` (or `' '`) splits nothing useful, every census row lands in `kind`, no `case` arm matches,
+# and the tree a live process is working in reads HOLDER-FREE. Through the arm entry point that is a
+# REMOVED live-held checkout with `removed=1 failed=0 rc=0` — the one direction the holder guard exists
+# to make impossible. `origin/main` is immune (`IFS="$(printf '\t')"` reads no variable), so it is a
+# regression, not a pre-existing shape.
+C2F="$T/c2-census.tsv"
+printf 'cwd\t111\t%s\n' "$R/.worktrees/landed" >"$C2F"
+c2_held() { # c2_held <library> <value|unset> — does the census row naming the tree still read HELD?
+    if [ "$2" = "unset" ]; then
+        env -u LP_TAB bash -c '. "$1"; lp_path_held "$2" "$3"; printf "%s|%s\n" "$?" "$LP_HOLD_WHY"' _ "$1" "$C2F" "$R/.worktrees/landed"
+    else
+        LP_TAB="$2" bash -c '. "$1"; lp_path_held "$2" "$3"; printf "%s|%s\n" "$?" "$LP_HOLD_WHY"' _ "$1" "$C2F" "$R/.worktrees/landed"
+    fi
+}
+assert_eq "$(c2_held "$LIB" unset)" "0|cwd pid 111" "C2: the control — an unset LP_TAB finds the holder"
+assert_eq "$(c2_held "$LIB" '')" "0|cwd pid 111" "C2: an EMPTY LP_TAB falls back to the separator (the arm the first cut had)"
+assert_eq "$(c2_held "$LIB" x)" "0|cwd pid 111" \
+    "C2: a WRONG non-empty LP_TAB is corrected too — the destructive case (x is not a separator)"
+assert_eq "$(c2_held "$LIB" ' ')" "0|cwd pid 111" "C2: …and a SPACE is no more a separator than a letter"
+# The REVERT: restore the pre-fix non-emptiness test, and the wrong value must go back to reading
+# HOLDER-FREE. Without this the arm could pass because the variable is ignored entirely.
+N2LIB="$T/m_lib_lptab.sh"
+python3 - "$LIB" >"$N2LIB" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+old = '''case "${LP_TAB-}" in
+    $'\\t') : ;;                       # already the separator — nothing to do (also the double-source path)
+    *)     LP_TAB=$'\\t' ;;             # unset, EMPTY, or WRONG: all three are the same answer
+ esac'''
+new = '[ -n "${LP_TAB:-}" ] || LP_TAB="$(printf \'\\t\')"   # PRE-FIX: emptiness only'
+if src.count(old) != 1:
+    sys.exit(f"the LP_TAB validation block appears {src.count(old)} times, expected 1 — the revert would be vacuous")
+sys.stdout.write(src.replace(old, new))
+PY
+grep -qF 'PRE-FIX: emptiness only' "$N2LIB" \
+    && ok "C2-CONTROL: the mutant really restored the emptiness-only test" \
+    || bad "C2-CONTROL: the mutant did not restore the pre-fix line — the arm would be vacuous"
+bash -n "$N2LIB" && ok "C2-CONTROL: the reverted library parses" || bad "C2-CONTROL: the reverted library does not parse"
+assert_eq "$(c2_held "$N2LIB" x)" "1|" \
+    "C2-CONTROL: with the pre-fix line an ambient LP_TAB=x reads a LIVE-HELD tree as holder-free (❌ the fail-open)"
+assert_eq "$(c2_held "$N2LIB" '')" "0|cwd pid 111" \
+    "C2-CONTROL: …while the EMPTY case it did handle still works (the fix is about the case nobody tested)"
+# …and the destructive CONSEQUENCE through the arm entry point: a held tree survives `--apply` with a
+# wrong `LP_TAB`. The fixture's `held` tree is pinned by the synthetic /proc row at pid 11, so this is
+# the same witness the H1 mutation proves is load-bearing.
+C2B="$(newbase C2b)"; mkfixture "$C2B" || exit 1
+# shellcheck disable=SC2086
+OUT="$(env $GITENV -u REPO -u REAP_LW_REPOS -u LP_PROC_ROOT LP_TAB=x REAP_LW_LIVE_PATHS="$LIB" \
+            REAP_LW_PROC_ROOT="$C2B/proc" REAP_LW_STATE_DIR="$C2B/state" \
+            bash "$SUT" --repo "$R" --apply 2>&1)"; SUT_RC=$?
+assert_contains "$OUT" "KEPT reason=held detail=cwd pid 11 path=$R/.worktrees/held" \
+    "C2: an --apply pass with a WRONG LP_TAB still sees the live holder and keeps its tree"
+assert_absent "$OUT" "REMOVED path=$R/.worktrees/held" "C2: …so the held checkout is never removed"
+[ -d "$R/.worktrees/held" ] && ok "C2: …and it is still on disk (the destructive case the finding measured)" \
+    || bad "C2: --apply removed a LIVE-HELD tree because LP_TAB was wrong (the F1 fail-open is back)"
+
+# ── N9. an UNENUMERABLE level-2 container is a refusal, not a `skipped=` (#4289 review F2) ──────
+# ⛔ MEASURED FALSE PASS. The `-r`/`-x` refusal covers `$canon/.worktrees`, but a second-level container
+# that cannot be listed — the level this PR introduced as TRAVERSED — yields no candidate, leaves
+# `_container_had=0`, and was folded into `skipped`, which by this block's own definition cannot
+# distinguish it from a plain data directory. MEASURED: baseline `examined=2`; after
+# `chmod 000 .worktrees/fix` → `examined=1 skipped=1 … pass complete`, rc=0, the nested tree never named.
+# Nothing is destroyed on that path (nothing unseen can be removed) — the RECORD lies, and
+# `disk-reaper.sh` reads `REMOVED=`/rc, so it lands as `verdict_worktree=ok`.
+N9="$(newbase N9)"; mknested "$N9" || exit 1
+# Non-vacuity: the nested population is real and visible before the mode change.
+run_sut "$N9" --repo "$R"
+assert_contains "$OUT" "examined=7" "N9: the fixture really has 7 candidates (5 depth-1 + 2 depth-2) before the mode change"
+if [ "$(id -u)" = 0 ]; then
+    printf 'note N9: running as uid 0, which bypasses mode bits — the unenumerable-container arm is NOT asserted here\n'
+else
+    chmod 000 "$R/.worktrees/fix"
+    run_sut "$N9" --repo "$R" --apply
+    chmod 755 "$R/.worktrees/fix"
+    assert_eq "$SUT_RC" 3 "N9: an unenumerable container is FAIL-CLOSED (exit 3, not a silent skipped=1 sweep)"
+    assert_contains "$OUT" "SKIP reason=container-unreadable" "N9: the refusal names the cause and the container"
+    assert_absent "$OUT" "pass complete" "N9: …and never reports a sweep it did not perform"
+    [ -d "$R/.worktrees/fix/nested-clean" ] && ok "N9: nothing was removed" \
+        || bad "N9: a tree was removed while its container could not be enumerated"
+fi
+# The REVERT: cut the container guard and the false PASS must come back verbatim.
+N9C="$(newbase N9c)"; mknested "$N9C" || exit 1
+python3 - "$SUT" >"$T/m_nocontainer.sh" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+old = '''            if [ ! -r "$c" ] || [ ! -x "$c" ]; then
+                rm -rf "$censusdir" 2>/dev/null
+                note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — '$c' under $canon cannot be enumerated".*?
+                emit "SKIP reason=container-unreadable repo=$canon path=$c"
+                RC=3; return 1
+            fi
+'''
+import re
+m = list(re.finditer(re.escape(old.split('\n')[0]), src))
+if len(m) != 1:
+    sys.exit(f"the container refusal appears {len(m)} times, expected 1 — the revert would be vacuous")
+start = m[0].start()
+end = src.index('            fi\n', src.index('emit "SKIP reason=container-unreadable')) + len('            fi\n')
+sys.stdout.write(src[:start] + src[end:])
+PY
+grep -qF 'container-unreadable' "$T/m_nocontainer.sh" \
+    && bad "N9-CONTROL: the container refusal survived the cut — the arm would be vacuous" \
+    || ok "N9-CONTROL: the mutant really removed the container refusal (the pre-fix shape)"
+bash -n "$T/m_nocontainer.sh" && ok "N9-CONTROL: the revert mutant parses" \
+    || bad "N9-CONTROL: the revert mutant does not parse"
+if [ "$(id -u)" = 0 ]; then
+    printf 'note N9-CONTROL: uid 0 bypasses mode bits — the revert arm is NOT asserted here\n'
+else
+    chmod 000 "$R/.worktrees/fix"
+    mutrun "$N9C" "$T/m_nocontainer.sh" --repo "$R"
+    chmod 755 "$R/.worktrees/fix"
+    assert_contains "$OUT" "pass complete" "N9-CONTROL: without the guard the pass COMPLETES over a population it never saw"
+    assert_contains "$OUT" "skipped=" "N9-CONTROL: …folding the unenumerable container into skipped= (indistinguishable from a data dir)"
+    assert_absent "$OUT" "container-unreadable" "N9-CONTROL: …with nothing said, which is the false PASS the finding measured"
+fi
 
 # ── summary ─────────────────────────────────────────────────────────────────────────────────────
 printf '\n%s: %d passed, %d failed\n' "$(basename "$0")" "$PASS" "$FAIL"

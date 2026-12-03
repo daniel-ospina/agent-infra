@@ -69,9 +69,24 @@ LP_CENSUS_ROWS=0; LP_CENSUS_PIDS=0; LP_CENSUS_MECH=""
 # lands in `kind`, `case "$kind" in cwd|exe)` never matches, every census row is skipped, and a tree a
 # live process is working in reads as HOLDER-FREE — the direction this library exists to make impossible.
 # Verified by the reviewer with a one-row census: `LP_TAB=''` turned `rc=0 why=cwd pid 21` into
-# `rc=1 why=[]`. Nothing in this repo assigns it, so the hazard is latent rather than live; `readonly`
-# is one word and makes the latent case unreachable.
-[ -n "${LP_TAB:-}" ] || LP_TAB="$(printf '\t')"
+# `rc=1 why=[]`.
+# ⛔ AND "NON-EMPTY" IS NOT THE PROPERTY THAT MATTERS — IT MUST BE **EXACTLY A TAB** (#4289 review F1,
+# MEASURED). The first cut validated EMPTINESS only, which made `LP_TAB` an IMPORTED SEAM with a
+# destructive fail-open: an ambient `LP_TAB=x` (or `' '`) splits nothing useful, every row lands in
+# `kind`, no `case` arm matches, and the tree a live process is working in reads HOLDER-FREE. MEASURED
+# on a one-row census (`cwd\t111\t<tree>`): unset → `rc=0 why=cwd pid 111`; `LP_TAB=''` → HELD; and the
+# pre-fix line with `LP_TAB=x` or `LP_TAB=' '` → `rc=1 why=[]` — NOT held. End-to-end through the arm
+# entry point that is a REMOVED live-held worktree, rc=0, `failed=0`, `removed=1`. `origin/main` is
+# immune (`IFS="$(printf '\t')"` reads no variable), so this is a regression introduced with the seam.
+# `readonly` alone does NOT defend: the value is already set from the environment before it runs, and
+# it only makes the EMPTY case unreachable — never a wrong non-empty one.
+# ⛔ SO THE VALUE IS VALIDATED, and the `case` keeps the double-`source` case safe: a second source of
+# this file finds the separator already correct and does NOT re-assign a readonly variable (which bash
+# reports as an error on stderr — noise in a suite that asserts on output).
+case "${LP_TAB-}" in
+    $'\t') : ;;                       # already the separator — nothing to do (also the double-source path)
+    *)     LP_TAB=$'\t' ;;             # unset, EMPTY, or WRONG: all three are the same answer
+ esac
 readonly LP_TAB 2>/dev/null || true
 # _lp_emit_relarg <pid> <token> — one row saying "this token is resolved against this pid's own cwd".
 # `relarg` = the token contains a `/`; `relbare` = a bare, non-flag token (`git -C wt-x` names a tree

@@ -456,7 +456,30 @@ sweep_repo() { # <repo-path>
             CANDS=(${CANDS[@]:+"${CANDS[@]}"} "$_n")
             _container_had=1; nested=$((nested + 1))
         done
-        [ "$_container_had" = 1 ] || skipped=$((skipped + 1))
+        if [ "$_container_had" = 0 ]; then
+            # ⛔ AN UNENUMERABLE ENTRY IS NOT A BENIGN ONE (#4289 review F2, MEASURED). The `-r`/`-x`
+            # refusal below covers `$canon/.worktrees` itself, but a SECOND-LEVEL container that
+            # cannot be listed — a level this very change introduced as TRAVERSED — makes its own
+            # `for _n in "$c"/*/` yield nothing, leaves `_container_had=0`, and was folded into
+            # `skipped`, which cannot distinguish it from a plain data directory (`skipped` is "entries
+            # that YIELDED no candidate", by this block's own definition). MEASURED on a repo holding
+            # `.worktrees/fix/deep` and `.worktrees/shallow`: baseline `examined=2`; after
+            # `chmod 000 .worktrees/fix` → `examined=1 skipped=1 … pass complete`, rc=0, and `fix/deep`
+            # is never named — a completed sweep over a population the pass never saw, which
+            # `disk-reaper.sh` folds into `verdict_worktree=ok` because it reads `REMOVED=`/rc, not
+            # `skipped=`. Nothing is destroyed on this path (nothing unseen can be removed); the RECORD
+            # lies, and that is the one thing a deletion tool's record may not do. So it REFUSES — the
+            # same fail-closed answer as an unreadable `.worktrees`, and the test is the same access
+            # test: `-r` to list, `-x` to descend (under uid 0 both are true because uid 0 really can
+            # enumerate, so this never becomes a false block there).
+            if [ ! -r "$c" ] || [ ! -x "$c" ]; then
+                rm -rf "$censusdir" 2>/dev/null
+                note "$SCRIPT_NAME: ⛔ FAIL-CLOSED — '$c' under $canon cannot be enumerated (listing needs read, descending needs search), so no candidate under it can be proved; nothing was reaped (exit 3)"
+                emit "SKIP reason=container-unreadable repo=$canon path=$c"
+                RC=3; return 1
+            fi
+            skipped=$((skipped + 1))
+        fi
     done
     # ⛔ THE CONTAINMENT BELT MUST NOT BE DISABLEABLE BY AN UNPROVABLE CANONICAL PATH (#4289 review
     # finding 2) — this is the recorded `#3268` decision applied to the belt: FAIL CLOSED ON UNREADABLE
@@ -551,7 +574,8 @@ sweep_repo() { # <repo-path>
         # moved or deleted: git-worktree(1) — "This also prevents it from being moved or deleted" — and
         # removal needs `--force` TWICE. `git worktree list --porcelain` already carries that signal as a
         # `locked` / `locked <reason>` line on the record this pass read ONCE, for the whole repo, at
-        # `:367`. The membership gate at the bottom of this loop discarded it, so an otherwise eligible
+        # `:399` (`member_list="$(git_at "$canon" worktree list --porcelain)"`). The membership gate at
+        # the bottom of this loop discarded it, so an otherwise eligible
         # locked tree reached `git worktree remove` — which is NEVER `--force` here — was REFUSED
         # (MEASURED, git 2.43.0: rc=128, "cannot remove a locked working tree"), and produced
         # `failed=1`, rc=1 on EVERY pass; `disk-reaper.sh`'s `delegate_rc worktree 1`→`3` then pins
