@@ -592,6 +592,39 @@ assert_contains "$OUT" "why=precheck-unreadable" "T2-1 an UNRECOGNISED precheck 
 assert_eq "$RC" "3" "T2-2 …exit 3"
 assert_eq "$(git -C "$TDREPO" rev-parse HEAD)" "$UBEFORE" "T2-3 …and nothing moved"
 
+printf '\n── U. the ATTACH own predicate gates report mode too ──────────────────────\n'
+
+# ⛔ `attach.sh` refuses when HEAD carries commits `refs/heads/<base>` does NOT have, and that is a
+# DIFFERENT relation from `origin/<base>..HEAD`. A detached HEAD parked exactly ON the upstream tip
+# while the LOCAL base branch trails it reads `ahead=0` on the upstream relation — so the plan said
+# `KIND=attached` and report printed `would-attach` rc 0 — while apply refused `why=attach-failed`,
+# the one false PASS this pass must never emit (agent-infra#4283 review, F1). Both arms are asserted
+# here, and the two relation counts are asserted FIRST so a fixture that stops reproducing the shape
+# reddens this arm instead of passing it vacuously.
+UO="$REAL/uo.git"; UR="$REAL/urepo"; US="$REAL/useed"
+git init -q --bare -b main "$UO" || exit 1
+git init -q -b main "$UR" || exit 1
+git -C "$UR" config user.email t@t; git -C "$UR" config user.name t
+printf 'u\n' >"$UR/u.txt"; git -C "$UR" add . >/dev/null; git -C "$UR" commit -qm uinit
+git -C "$UR" remote add origin "$UO"; git -C "$UR" push -q origin main
+git clone -q "$UO" "$US"
+git -C "$US" config user.email t@t; git -C "$US" config user.name t
+printf 'u2\n' >"$US/u2.txt"; git -C "$US" add . >/dev/null; git -C "$US" commit -qm u2
+printf 'u3\n' >"$US/u3.txt"; git -C "$US" add . >/dev/null; git -C "$US" commit -qm u3
+git -C "$US" push -q origin main
+git -C "$UR" fetch -q origin
+git -C "$UR" checkout -q --detach origin/main
+assert_eq "$(git -C "$UR" rev-list --count origin/main..HEAD)" "0" "U0 HEAD is level with the UPSTREAM (ahead=0 — the old plan said 'attached')"
+assert_eq "$(git -C "$UR" rev-list --count refs/heads/main..HEAD)" "2" "U0b …yet the LOCAL base is 2 behind, which is what attach refuses on"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$UR" 2>&1)"; RC=$?
+assert_contains "$OUT" "why=attach-failed" "U1 report mode REFUSES the shape apply refuses"
+assert_not_contains "$OUT" "would-attach" "U2 …and never advertises would-attach for it"
+assert_eq "$RC" "3" "U3 …exit 3 in report mode"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$UR" --apply 2>&1)"; RC=$?
+assert_contains "$OUT" "why=attach-failed" "U4 apply mode refuses the same way"
+assert_eq "$RC" "3" "U5 …exit 3"
+assert_eq "$(git -C "$UR" rev-list --count origin/main..HEAD)" "0" "U6 …and the tree did not move"
+
 printf '\n──────────────────────────────────────────────────────────────────────────\n'
 printf 'cell-checkout-converge: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

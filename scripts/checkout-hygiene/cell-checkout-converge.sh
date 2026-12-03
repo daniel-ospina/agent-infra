@@ -167,9 +167,12 @@ some arm (a label advertised here that no run can print is how a `--help` starts
   still-behind               the upstream moved between the advance and the re-read
   lock-held                  another pass is mid-flight (exit 4)
 
-⛔ REPORT MODE NAMES THE VERDICT APPLY MODE WILL PRODUCE. `would-salvaged` / `would-attached` /
+⛔ REPORT MODE NAMES THE VERDICT APPLY MODE WILL PRODUCE. `would-salvage` / `would-attach` /
 `would-advance` are the same labels apply emits, minus the prefix; `current` is unprefixed in both
-because nothing moves. A report that advertises a plan its own apply run refuses is a false PASS on
+because nothing moves. (These are the strings the code actually prints — an earlier cut of this text
+advertised `would-salvaged` / `would-attached`, which NO run can emit, so a caller keying on the
+documented form matched nothing. A label advertised here that no run can print is how a `--help`
+starts lying.) A report that advertises a plan its own apply run refuses is a false PASS on
 the surface an operator decides from, so the two are computed from ONE plan and the suite asserts they
 agree.
 
@@ -249,6 +252,18 @@ count_behind() { # <repo> <base> -> digits, or empty when unreadable
 count_ahead() { # <repo> <base>
   local n
   n="$(git_ "$1" rev-list --count "origin/$2..HEAD")"
+  case "$n" in ''|*[!0-9]*) printf '' ;; *) printf '%s' "$n" ;; esac
+}
+# ⛔ THE ATTACH READS A DIFFERENT RELATION, SO THE PLAN MUST READ IT TOO (agent-infra#4283 review, F1).
+# `attach.sh` refuses when HEAD carries commits `refs/heads/<base>` does not; `count_ahead` above measures
+# `origin/<base>..HEAD`. Those differ whenever the LOCAL base branch trails its upstream — a detached HEAD
+# parked exactly on the upstream tip has `ahead=0` upstream but is 2 ahead of a local `main` that is 2
+# behind. Planned from the upstream relation alone that box is `KIND=attached` → report `would-attach` rc 0,
+# while the attach refuses `why=attach-failed`: the one false PASS this pass must never emit. Read the
+# attach's OWN predicate here so report and apply cannot disagree.
+count_ahead_local() { # <repo> <base> — commits HEAD carries that the LOCAL base branch does not
+  local n
+  n="$(git_ "$1" rev-list --count "refs/heads/$2..HEAD")"
   case "$n" in ''|*[!0-9]*) printf '' ;; *) printf '%s' "$n" ;; esac
 }
 dirty_count() { # tracked-modified + untracked, the same set salvage captures
@@ -445,6 +460,16 @@ converge_one() { # <repo>
   # class of lie as `would-attach` was.
   if [ "$detached" = "0" ] && [ "$behind_before" -gt 0 ] && [ "$ahead" -gt 0 ]; then
     emit 3 refused "why=diverged ahead=$ahead behind=$behind_before"
+    return 3
+  fi
+  # The attach's own predicate, gated in BOTH modes for the same reason as `diverged` above: a detached
+  # HEAD that would strand commits against the LOCAL base branch cannot be attached, so report mode must
+  # not advertise `would-attach` for it. The label is the one `attach.sh` emits, so the two vocabularies
+  # cannot drift; an unreadable count is a refusal, never a 0.
+  local_ahead="$(count_ahead_local "$repo" "$branch")"
+  case "$local_ahead" in ''|*[!0-9]*) emit 3 refused "why=ahead-unreadable behind=$behind_before"; return 3 ;; esac
+  if [ "$detached" = "1" ] && [ "$local_ahead" -gt 0 ]; then
+    emit 3 refused "why=attach-failed ahead=$local_ahead behind=$behind_before"
     return 3
   fi
 
