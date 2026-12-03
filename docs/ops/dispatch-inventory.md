@@ -46,8 +46,8 @@ The `[gatevec:begin]` block at `8987`–`9149` (#2924/#2927) is the **issue path
 
 ## 3. Which triggers violate it
 
-**Every fixer arm** — rows 4, 6, 7, 8's findings remedy, and 12 — violates the second half of the invariant
-for any PR branch outside the push guard's scope.
+**At `b526f3c79`, before this change**, every fixer arm — rows 4, 6, 7, 8's findings remedy, and 12 —
+violates the second half of the invariant for any PR branch outside the push guard's scope.
 
 The dispatch side of these arms is *already* keyed at the right granularity. This is not an inference: it is
 what `fix-one.sh:798`–`808` records and implements. The per-head claim (`refs/claims/<PR>-<head12>`) cannot
@@ -55,19 +55,21 @@ stop the #3696 writer, because **its push creates a new head**, so it takes a fr
 every time (measured on tortoise PR #11385: 11 superseded heads, five clean reviews on five different heads,
 zero landings). The coarse key that answers the real question — *does another lane own this BRANCH right
 now?* — is `refs/claims/branch-<slug>`, and `fix-one.sh:874`–`900` takes it **first, before the fixer runs**.
-`branch-claim.sh:60`–`67` records the property that matters here: **the acquire is pattern-independent** —
+`branch-claim.sh:78`–`87` records the property that matters here: **the acquire is pattern-independent** —
 `fix-one.sh` claims whatever branch it was handed.
 
 So the key exists, is coarse enough, and is taken by every fixer. `refs/claims/branch-<slug>` is acquired at
 **exactly one site in the tree** — `fix-one.sh:879`, after the PR-owner lock (`:753`) and before the head claim
 (`:952`) — and released by its EXIT trap; `merge-one.sh` never takes it, because the fixer's chain hands over
-the PR lock instead (`fix-one.sh:1428`). What is narrower than the key is the **guard**: `claim_branch_guard` is only consulted for branches matching `BRANCH_CLAIM_PATTERN`
-(`branch-claim.sh:57`, `:196`), defaulting to `integration/* fix/* rescue/*`. For a `feat/*`, `pr-go/*`,
+the PR lock instead (`fix-one.sh:1428`). What is narrower than the key is the **guard**: `branch_in_scope()`
+(`branch-claim.sh:164`–`169`) is only consulted for branches matching `BRANCH_CLAIM_PATTERN` (default at
+`:93`, trunk excluded at `:97`, single call site `:273`), and it defaulted to `integration/* fix/* rescue/*`.
+For a `feat/*`, `pr-go/*`,
 `design/*`, `scope/*` or `…-tm` branch the claim is taken and enforced against *peers' acquires*, but the
 push itself is unguarded — and the measured population was on exactly those prefixes (6 of 10 open PRs).
-`branch-claim.sh:68`–`74` already states this direction honestly ("the claim still refuses a peer's
-`acquire`, and an unguarded push is simply the status quo"); #4260 is the issue that says the status quo is
-the defect.
+The pre-change script stated this direction honestly (the claim still refuses a peer's `acquire`, and an
+unguarded push is the status quo); #4260 is the issue that says the status quo is the defect — and this
+change removes it, which is why §3 is written as the state *before* it.
 
 **Therefore the fix belongs in the guard, not in the dispatch key.** A dispatch-side change would be a second
 implementation of a key that already ships and is already at the right granularity — the #4228 failure mode.
@@ -113,7 +115,7 @@ What is being closed in this paragraph is that the change shipped on a sentence 
 | Issue-keyed claims (#1871, shipped 2026-10-16) | **PRESENT** | `refs/claims/issue-<N>` CAS at `orch-loop.sh:9829`–`9890`; `claims.sh` `claim_issue_acquire` / `claim_issue_release_record`; `dispatch-merge.sh:50`–`72` releases through it |
 | The already-resolved guard (#4190, `fixgate-prresolve`) | **PRESENT** | `fix-one.sh` `[fixgate-prresolve:…]` markers + its own suite `fix-one-prresolve.test.sh` |
 | P3-only findings → an advisory record, no fixer (#4241 → #4242) | **PRESENT** | `state/advisory-<PR>-<head>` tested at `orch-loop.sh:7877`; `review_round_remaining` (`:2149`) deliberately does not count advisory records (`:2143`–`2150`) |
-| Branch-keyed claims (#3328 / #3696) | **PRESENT** — acquire is pattern-independent, guard is prefix-scoped | `branch-claim.sh:57`, `:107`, `:196`; `fix-one.sh:874`–`900` |
+| Branch-keyed claims (#3328 / #3696) | **PRESENT** — acquire is pattern-independent, guard is prefix-scoped | `branch-claim.sh:93` (include), `:97` (trunk exclude), `:164` (`branch_in_scope`); `fix-one.sh:874`–`900` |
 
 Nothing in this inventory proposes to re-derive any of the four.
 
@@ -125,13 +127,19 @@ Nothing in this inventory proposes to re-derive any of the four.
   this row is where the key must be added.
 - **The guard's INSTALL COVERAGE — the FIRST half of #4260 §4.2 — is not closed by this change, and the residual
   is stated rather than implied.** §4.2 asks two things: how does every checkout on every cell get the hook, and
-  how is that proven. This change delivers the second half. Measured at this head:
+  how is that proven. This change delivers the second half. Re-run at this head (`f7e68af2d`), and note the
+  pathspec: `:!branch-claim.sh` alone does NOT exclude the file — git matches an exclusion against the
+  repo-relative path, so a bare basename silently excludes nothing and the block below was not what the
+  documented command printed at all (it returned 12 lines). `:!*/branch-claim.sh` is the form that bites:
 
   ```
-  $ git grep -n 'install-hook' -- ':!*.test.sh' ':!*.md' ':!branch-claim.sh' ':!branch-claim-hook.sh'
-  cloud-cell-doctor.sh:2529   # a comment ABOUT it
-  install.sh:1730             # a comment ABOUT it
+  $ git grep -n 'install-hook' -- ':!*.test.sh' ':!*.md' ':!*/branch-claim.sh' ':!*/branch-claim-hook.sh'
+  scripts/orchestrator-harness/cloud-cell-doctor.sh:2529:  # worktree until `install-hook` runs) would make the role permanently red on boxes whose actual job —
+  scripts/orchestrator-harness/install.sh:1743:# `docs/ops/dispatch-inventory.md` §5: nothing in the tree ever runs `install-hook`, so every cell had
+  scripts/orchestrator-harness/install.sh:1746:# `$O` and it does not arm a hook. `branch-claim-hook.sh` is here because `install-hook` reads it from
   ```
+
+  All three are **comments**, which is what the claim below rests on.
 
   **Zero callers.** The script and its template reach `$O` — and that is the *script*, not the *hook*: a
   seeded `$O/branch-claim.sh` leaves `$REPO/.git/hooks/pre-push` absent. They reach it by a GLOB on a cell
