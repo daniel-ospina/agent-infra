@@ -116,6 +116,52 @@ else
   fi
 fi
 
+echo "── A4: the rendered fixer brief carries the TEST SCOPE contract (agent-infra#4309) ──"
+# ⛔ #4309: the counterweight lives in the canonical `--section fixer` text. Grading the SECTION would prove
+# only that the gate can PRINT it; this arm renders the brief the way fix-one.sh builds it — the REAL
+# section output spliced into the REAL heredoc — and grades the FILE that would be handed to the fixer.
+# That is the "it reaches the fixer, not just the source" claim, and it is the only content assertion
+# available: whether a lane OBEYS the brief is not testable.
+GATE="$HERE/brief-gate.sh"
+if [ ! -x "$GATE" ]; then
+  bad "(A4) brief-gate.sh not found beside this test ($GATE) — cannot render the real fixer section"
+elif [ ! -s "$T/region.sh" ]; then
+  bad "(A4) the fixer heredoc region was not extracted (A2 could not find it)"
+else
+  real_section="$(bash "$GATE" --section fixer 2>/dev/null)"
+  if [ -z "$real_section" ]; then
+    bad "(A4) brief-gate.sh --section fixer rendered NOTHING"
+  else
+    ( L="$T/y"; BR=fix/branch; PR=12345; OR=owner/repo; HEAD=0123456789abcdef; O="$T/o"; WT="$T/wt"
+      FIX_RESEARCH_BRIEF="$real_section"; FIX_DELIVERY_BRIEF="DELIVERY-MARKER"
+      FIX_REVIEW_LEAD="REVIEW-LEAD-MARKER"; FIX_BRIEF_HEAD="HEAD-MARKER"
+      mkdir -p "$O/state" "$WT"
+      # shellcheck disable=SC1090
+      . "$T/region.sh" ) > "$T/run4.log" 2>&1
+    brief4="$T/y-fixer.txt"
+    if [ ! -s "$brief4" ]; then
+      bad "(A4) the heredoc produced no brief with the REAL research section — stderr: $(head -2 "$T/run4.log" | tr '\n' ' ')"
+    else
+      # The real section, not a marker: both the shared contract and the new block must be in the file.
+      if grep -qF '## RESEARCH FIRST' "$brief4"; then
+        ok "(A4) the real --section fixer output reaches the brief (## RESEARCH FIRST present)"
+      else
+        bad "(A4) the brief lacks the real research section — the splice is not the gate's output"
+      fi
+      if grep -qF '## TEST SCOPE' "$brief4"; then
+        ok "(A4) …and the TEST SCOPE block reaches the fixer's brief file (not only the gate's stdout)"
+      else
+        bad "(A4) the TEST SCOPE block is MISSING from the rendered fixer brief — a main-red lane is still told only to grow the suite (#4309)"
+      fi
+      if grep -qF 'making the suite bigger to make a red go away' "$brief4"; then
+        ok "(A4) …including the named failure mode (the counterweight is not just a heading)"
+      else
+        bad "(A4) the rendered brief carries no named failure mode — the heading without the licence is inert"
+      fi
+    fi
+  fi
+fi
+
 echo "── A3: fix-one.sh still parses after the template change ──"
 if /bin/bash -n "$FIXER" 2>"$T/n.log"; then ok "(A3) bash -n passes"
 else bad "(A3) bash -n fails: $(head -2 "$T/n.log" | tr '\n' ' ')"; fi
