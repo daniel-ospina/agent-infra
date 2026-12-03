@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15107-1796325690-p831539-cc10afbd",
+  "_sha": "7979de64df15ad2f432dfa373dbe92ad735a5eca",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15107.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15076-placement-cost"
+    },
+    {
+      "kind": "sha",
+      "value": "ed901174089e2dea8e4a3858f92ba1f5959a9ea8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15107"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1583,
+  "ended_at": 1796327273,
+  "exit_code": 0,
+  "heartbeat_at": 1796327273,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15107-1796325690-p831539-cc10afbd",
+  "lease_until": 1796363873,
+  "pid": 831539,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796325690,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15107",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15107"
+}
