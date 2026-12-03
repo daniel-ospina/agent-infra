@@ -66,16 +66,16 @@ confidence** — plus the *why*: the top reasons (edges) that moved each option.
 
 Use the Tortoise MCP tools (no local FalkorDB needed for hosted tenants; self-hosted users with a local MCP server use the same names — otherwise use the script variant below):
 
-1. **Create the nodes** — `tortoise_create_point` per point (dedup by
+1. **Create the nodes** — `tortoise_create_entity(type="point", name=…, props={"pointKind": …})` per point (dedup by
    content): options → `pointKind: option`, criteria → `criterion`,
    findings → `evidence`; keep ids stable (`opt:a`, `crit:1`, `finding:1`).
-2. **Wire the edges** — `tortoise_create_operator` for each IMPL/NAND;
+2. **Wire the edges** — `tortoise_link_entities(relation="IMPL"|"NAND", from_id=…, target_ids=[…], operator=True)` for each edge;
    mitigation strength in `[0.10, 0.50]` for relevance edges (0.50 =
    strongest dampening — single source: `tortoise/weights.py` module
    docstring, #2315).
-3. **Compute** — `tortoise_compute_confidence` (EP belief propagation on the
+3. **Compute** — `tortoise_check_confidence` (EP belief propagation on the
    decision subgraph) → the per-option confidence.
-4. **Sanity** — `tortoise_check_structure` before presenting (the graph must
+4. **Sanity** — `tortoise_graph_overview(section="structure_check")` before presenting (the graph must
    be structurally sound: no orphan operators, edges well-formed).
 
 ### Output contract

@@ -100,7 +100,18 @@ using-git-worktrees # git worktree add|git worktree remove # hard # Raw worktree
 
 supabase # supabase|migration|RLS|apply_migration_safe|pg_ # hard # Use supabase/SKILL.md for all Supabase operations. Unsafe migrations can cause data loss.
 
-how-to-use-tortoise # tortoise_create_point|tortoise_create_operator|tortoise_mitigate_operator|tortoise_delete_point|tortoise_invalidate|tortoise_supersede|tortoise_annotate_operator|tortoise_update|tortoise_delete # hard # Use how-to-use-tortoise/SKILL.md for all Tortoise graph writes. Wrong edges can corrupt EP propagation. The generic update/delete take the Point arm for operators too, so the SKILL.md Hard Gate names them; arming them here keeps the prose list and this manifest 1:1 (issue 6131).
+# ⛔ THE HARD GATE MUST ARM THE TOOLS THAT EXIST, NOT ONLY THE SPELLINGS THAT RETIRED (#4303).
+# Every name below was armed when the surface had 68+ tools. #11609/#3883 retired all nine of them
+# and replaced them with the consolidated doors — and the retired names were KEPT armed, deliberately:
+# #3883's shims still ANSWER, so a lane calling `tortoise_create_point` still mutates the graph and
+# must still read the skill first. But the CURRENT doors (`tortoise_create_entity(type="point", …)`,
+# `tortoise_link_entities(…)`, …) were armed by NOTHING but the broad `tortoise_` NUDGE rule below,
+# and a nudge is not a gate: it escalates only after repeated bypasses. That left the exact mutation
+# this skill exists to guard — a write to the graph — reachable without the skill ever being read, by
+# using the door the docs now point at. An enforcer whose pattern only matches retired names looks
+# like protection and is not; the `#4303` arm in extensions/skill-enforcer.test.ts pins the current
+# doors so a later retirement cannot silently empty it again.
+how-to-use-tortoise # tortoise_create_point|tortoise_create_operator|tortoise_mitigate_operator|tortoise_delete_point|tortoise_invalidate|tortoise_supersede|tortoise_annotate_operator|tortoise_update|tortoise_delete|tortoise_create_entity|tortoise_link_entities|tortoise_update_knowledge|tortoise_supersede_knowledge|tortoise_delete_knowledge|tortoise_adjust_relationship|tortoise_record_decision|tortoise_write_question|tortoise_ingest|tortoise_register_source|tortoise_manage_sources|tortoise_manage_source_trust|tortoise_graph_set_recording|tortoise_approve_merge|tortoise_mine_knowledge_from_session # hard # Use how-to-use-tortoise/SKILL.md for all Tortoise graph writes. Wrong edges can corrupt EP propagation. The generic update/delete take the Point arm for operators too, so the SKILL.md Hard Gate names them; the first nine are the RETIRED spellings the skill's Hard Gate was written against (the 3883 shims still answer, so they stay armed); the rest are the CURRENT write doors those shims point at, and the skill's Hard Gate now names them too (issue 4303).
 
 commit-workflow # gh pr review|gh pr approve # hard # Use commit-workflow/SKILL.md for PR review operations.
 

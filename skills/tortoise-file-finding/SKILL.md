@@ -7,7 +7,7 @@ type: capability
 domain: capability
 subjects.team: organisation-design-team
 status: live
-allowed-tools: mcp__tortoise__tortoise_create_point, mcp__tortoise__tortoise_query
+allowed-tools: mcp__tortoise__tortoise_create_entity, mcp__tortoise__tortoise_query
 ---
 > ⛔ **This skill MUST be read in full — not skimmed.** Formal review gates depend on its workflow.
 > Skipping steps silently bypasses quality checks. Missing gates = undetected breakages.
@@ -26,8 +26,8 @@ The steps below use the MCP tools, which work for both audiences when an MCP ser
 ## Steps
 
 1. Accept finding content and source from the user or calling agent.
-2. Call `tortoise_create_point(kind='statement', content=<finding>, extractedFrom=<source_url>)` to create the Point with provenance.
-3. Call `tortoise_list_sources()` for discovery — identify what sources already exist in the graph.
+2. Call `tortoise_create_entity(type="point", name=<finding>, props={"pointKind": "statement", "extractedFrom": <source_url>})` to create the Point with provenance.
+3. Call `tortoise_graph_overview(section="sources")` for discovery — identify what sources already exist in the graph.
 4. Call `tortoise_query(kind='statement')` to find existing Points; post-filter by source to find Points from the same origin.
 5. If existing Points found, surface them as potential connection candidates.
 6. Offer to create IMPL/NAND connections or flag for review.
@@ -39,7 +39,7 @@ The steps below use the MCP tools, which work for both audiences when an MCP ser
 
 ## Error Handling
 
-- If `tortoise_create_point` fails, report the error and do not proceed to query.
+- If `tortoise_create_entity` fails, report the error and do not proceed to query.
 - If `tortoise_query` returns empty, report "no existing Points from this source" — this is a success state.
 ---
 > Continue following the workflow as mandated by this skill. Do not skip steps.

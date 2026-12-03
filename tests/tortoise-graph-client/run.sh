@@ -13,11 +13,26 @@
 #     own documented contract ("Prints the tool result as JSON on stdout") stopped holding.
 #     `get <id> | python3 -c 'json.load(sys.stdin)'` fails. Nothing reddened.
 #
-# The arms below therefore assert three things, and the second is the one that would have caught it:
+# The arms below therefore assert FOUR things, and the fourth is what would have caught #4303:
 #   1. THE CALL: the recorded `tools/call` name is an ADVERTISED tool, with the right arguments.
 #   2. THE PAYLOAD: stdout parses as JSON on its own — a retired-tool notice is a REFUSAL (exit 4),
 #      not a commentary appended to the answer.
 #   3. THE NOT-FOUND CASE: `{}` from the server is a failed read (exit 4), never a green.
+#   4. THE PIN (`check-emitted-tools.py`): every tool name the client's SOURCE can emit is in the
+#      recorded surface snapshot — so a name on a path no arm drives is still covered. SCOPE, STATED
+#      HONESTLY: it compares the client to a COMMITTED snapshot, so it catches CLIENT-side drift (a
+#      lane reintroducing a retired name — the direction that shipped in #4303). A SERVER-side
+#      retirement leaves this pin green; that is caught at call time by the client's
+#      `GRAPH-RETIRED-TOOL` guard, and by `scripts/tortoise_surface_snapshot.py --check` on a box
+#      with a key (opt-in here via TORTOISE_GRAPH_LIVE_CHECK=1, and skipped loudly otherwise).
+#
+# ⛔ AND IT HAPPENED AGAIN, ONE LEVEL UP (#4303). #11609 retired `tortoise_search`,
+# `tortoise_create_point` and `tortoise_create_operator` — three of the client's five verbs — and
+# EVERY ARM BELOW STAYED GREEN (26 of them), because this suite's fixture held a HAND-WRITTEN tool
+# list. A fixture that restates the surface does not detect drift, it FREEZES it: the client called
+# retired handlers and the suite certified the retired names as "advertised". The surface is now
+# `served-surface.json`, RECORDED FROM THE SERVER by `scripts/tortoise_surface_snapshot.py --record`
+# (dated) and served verbatim by `stub.py` — one copy, one provenance.
 #
 # Hermetic: a local stub (`stub.py`) answers every call; no network, no key, no real graph.
 # `TORTOISE_API_URL` points the wrapper at it — the same seam a self-hosted box uses.
@@ -99,8 +114,10 @@ PY
 #
 # `WRITE_TOOLS` is NOT a second copy of that list: it is this suite's REQUIREMENT of the surface (the
 # two handlers the write path must be able to call), declared once and passed to every arm that needs
-# it — the surface probe below and the non-vacuity check in the R5 python.
-WRITE_TOOLS="tortoise_create_point tortoise_create_operator"
+# it — the surface probe below and the non-vacuity check in the R5 python. It was
+# `tortoise_create_point tortoise_create_operator` until #11609 retired BOTH; the current write path
+# is `tortoise_create_entity(type="point", …)` plus `tortoise_link_entities(…)` (#4303).
+WRITE_TOOLS="tortoise_create_entity tortoise_link_entities"
 served_list() {   # served_list — POST tools/list, write the names to $TMP/served.json, print them
   python3 - "$PORT" "$TMP/served.json" "$TMP/served-schema.json" <<'PY'
 import json, sys, urllib.request
@@ -234,10 +251,10 @@ name="$(last_call | cut -f1)"; args="$(last_call | cut -f2)"
 mode ok
 call search 'attestation staleness'
 name="$(last_call | cut -f1)"; args="$(last_call | cut -f2)"
-[ "$RC" -eq 0 ] && [ "$name" = "tortoise_search" ] \
+[ "$RC" -eq 0 ] && [ "$name" = "tortoise_search_knowledge" ] \
   && case "$args" in *'attestation staleness'*) true ;; *) false ;; esac \
-  && pass "search calls tortoise_search with the query it was given (the graph mandate's most-used read verb)" \
-  || fail "search called '$name' $args (rc=$RC) — it must issue tortoise_search carrying the query"
+  && pass "search calls tortoise_search_knowledge with the query it was given (#11609 RETIRED tortoise_search)" \
+  || fail "search called '$name' $args (rc=$RC) — `tortoise_search` is RETIRED; the advertised single search door is tortoise_search_knowledge"
 
 echo "== R5 as data: no verb calls a tool the surface does not advertise"
 mode ok
@@ -268,8 +285,17 @@ call evidence 'measured 42 things' --to pt_target
 # supports" when it is not. The stub ignores `arguments` by design (it dispatches on mode), so the
 # record in calls.jsonl is the only evidence — which is why it is asserted HERE, exactly as the read
 # verbs do at their own arms.
-python3 - "$TMP/calls.jsonl" <<'PY' && pass "the WRITE calls carry the SERVED arguments (semantics, not label; op_type/ids as served)" \
-  || fail "a write call's arguments are not the served signature — on tortoise_create_operator that means the predicate is dropped AFTER the point was written and the verb still exits 0"
+#
+# ⛔ AND #11609 MOVED EVERY ONE OF THESE ARGUMENTS (#4303). The retired `tortoise_create_point`
+# took `{kind, content}`; its replacement `tortoise_create_entity` takes `{type, name, props}` with
+# the kind inside `props.pointKind`. The retired `tortoise_create_operator` took
+# `{op_type, source_id, …}`; its replacement `tortoise_link_entities` takes `{relation, from_id, …}`
+# plus `operator: true` (WITHOUT it, an `IMPL` relation writes a BARE EDGE and the carrying operator
+# the verb's contract promises is silently downgraded — the same class of quiet half-write the
+# `label`/`semantics` defect was). A rename-only migration would therefore pass a name check and
+# still write the wrong shape, which is why the dicts below are exact equality, not membership.
+python3 - "$TMP/calls.jsonl" <<'PY' && pass "the WRITE calls carry the SERVED arguments (create_entity{type,name,props.pointKind}; link_entities{relation,from_id,operator:true,semantics})" \
+  || fail "a write call's arguments are not the served signature — on tortoise_create_entity/tortoise_link_entities that means the retired {kind,content}/{op_type,source_id} spelling, or a link without operator:true (a BARE edge where a predicate was promised), and the verb still exits 0"
 import json, sys
 seen = {}
 for line in open(sys.argv[1]):
@@ -277,17 +303,19 @@ for line in open(sys.argv[1]):
     if b.get("method") == "tools/call":
         p = b.get("params") or {}
         seen[p.get("name", "-")] = p.get("arguments") or {}
-op = seen.get("tortoise_create_operator") or {}
-pt = seen.get("tortoise_create_point") or {}
-ok_op = op == {
-    "op_type": "IMPL",
-    "source_id": "pt_abc",
+link = seen.get("tortoise_link_entities") or {}
+pt = seen.get("tortoise_create_entity") or {}
+ok_link = link == {
+    "relation": "IMPL",
+    "from_id": "pt_abc",
     "target_ids": ["pt_target"],
+    "operator": True,
     "direction": "unidirectional",
     "semantics": "supports",
 }
-ok_pt = pt.get("kind") == "evidence" and bool((pt.get("content") or "").strip())
-sys.exit(0 if ok_op and ok_pt else 1)
+ok_pt = pt.get("type") == "point" and bool((pt.get("name") or "").strip()) \
+    and (pt.get("props") or {}).get("pointKind") == "evidence"
+sys.exit(0 if ok_link and ok_pt else 1)
 PY
 # ⛔ THE PIN ABOVE IS AGAINST A HAND-WRITTEN EXPECTATION, NOT AGAINST THE SERVED SCHEMA (#3374
 # review, round 10 P2). It asserts `semantics` and not `label` because someone wrote that dict — so
@@ -332,11 +360,17 @@ bad_args="$(_arg_schema "$TMP/calls.jsonl" "$TMP/served-schema.json")"
 # THE CONTROL: the same checker must CATCH a call spelled the old way. Without this the arm above can
 # be satisfied by a checker that never inspects anything (an unreadable schema, a key-name typo in
 # the lookup) — a green that measures the checker's silence rather than the client's correctness.
-printf '%s\n' '{"method":"tools/call","params":{"name":"tortoise_create_operator","arguments":{"op_type":"IMPL","source_id":"a","target_ids":["b"],"label":"supports"}}}' > "$TMP/calls-badlabel.jsonl"
-bad_args="$(_arg_schema "$TMP/calls-badlabel.jsonl" "$TMP/served-schema.json")"
-grep -q 'undeclared label' <<<"$bad_args" \
-  && pass "…and the checker CATCHES the 'label' spelling the defect shipped (it is not declared — the served property is 'semantics')" \
-  || fail "the argument checker did NOT catch a call sending 'label' instead of 'semantics' (got: '${bad_args}') — the arm above is then measuring its own silence, which is the very 'pins against belief' defect it was added to close"
+# The old spelling moved with #11609: `tortoise_create_entity` has no `kind`/`content` (its served
+# properties are `type`, `name`, `props`, and `name` is REQUIRED), so the control drives the retired
+# `{kind, content}` payload — the exact shape a rename-only migration would still send.
+printf '%s\n' '{"method":"tools/call","params":{"name":"tortoise_create_entity","arguments":{"type":"point","kind":"evidence","content":"x"}}}' > "$TMP/calls-badold.jsonl"
+bad_args="$(_arg_schema "$TMP/calls-badold.jsonl" "$TMP/served-schema.json")"
+grep -q 'undeclared content,kind' <<<"$bad_args" \
+  && pass '…and the checker CATCHES the retired {kind, content} spelling (undeclared on tortoise_create_entity, whose served property is `name`)' \
+  || fail "the argument checker did NOT catch a call sending the retired {kind, content} payload to tortoise_create_entity (got: '${bad_args}') — the arm above is then measuring its own silence, which is the very 'pins against belief' defect it was added to close"
+grep -q 'omits required name' <<<"$bad_args" \
+  && pass '…and the MISSING REQUIRED side too: the same call omits `name`, which the served schema requires' \
+  || fail "the argument checker did not report the missing required `name` (got: '${bad_args}')"
 # ⛔ THE HERE-DOC LIVES IN A FUNCTION BODY, NEVER INSIDE THE `$( )` (#2248, #2930). bash 3.2's
 # substitution scanner walks the body as if it were code, so a here-doc nested in a command
 # substitution desynchronises the parse state for the REST OF THE FILE. Measured on the real
@@ -374,6 +408,84 @@ else
   [ -z "$bad" ] && pass "every recorded tools/call is an ADVERTISED handler — and both WRITE tools were exercised" \
     || fail "the client calls UNadvertised handler(s), or the write path was never driven: $bad — the surface will append a retirement notice to each answer and the JSON contract breaks"
 fi
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════════
+# THE PIN (#4303): every tool name the client's SOURCE can emit is in the recorded surface snapshot.
+# ⛔ WHY THIS IS NOT A DUPLICATE OF R5 ABOVE. R5 asserts on RECORDED calls — i.e. on what this run
+# actually drove. A verb whose arm never fires, or a name on a branch no arm reaches, contributes no
+# record and is invisible to it. That is precisely how three retired names shipped green in a suite
+# written to catch exactly this. This checker reads the SOURCE, so the population is the client, not
+# the test run.
+PIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-emitted-tools.py"
+SNAP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/served-surface.json"
+[ -f "$PIN" ] && [ -f "$SNAP" ] \
+  && pass "the pin and its snapshot are present (${SNAP##*/}: $(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d["count"],"tools recorded",d["recorded"])' "$SNAP" 2>/dev/null))" \
+  || fail "missing $PIN or $SNAP — the pin cannot run, so the next retirement would go uncaught"
+pin_out="$(python3 "$PIN" "$ROOT/scripts/tortoise_graph_client.py" "$SNAP" 2>&1)"
+[ $? -eq 0 ] \
+  && pass "PIN: $pin_out" \
+  || fail "PIN RED — the client can emit a tool name the recorded surface does not advertise: $pin_out"
+# THE CONTROL: the pin must RED with exit 1 (STALE-TOOL-NAME) on a retired name. ⛔ THE EXIT CODE IS
+# ASSERTED, NOT `-ne 0` (review 2026-12-03 P2): exit 2 means "I could not enumerate", which is a
+# DIFFERENT failure, so a control that accepts any non-zero can pass for a reason unrelated to the leak
+# it claims to prove. The mutant is the MIGRATED client with one literal swapped back — the smallest
+# edit a later hand could make; it is not `origin/main`'s client (that one reds on all three names,
+# pasted in the PR body as the pre-fix measurement).
+sed 's/tool("tortoise_search_knowledge"/tool("tortoise_search"/' "$ROOT/scripts/tortoise_graph_client.py" > "$TMP/mutant-retired.py"
+pin_out="$(python3 "$PIN" "$TMP/mutant-retired.py" "$SNAP" 2>&1)"; pin_rc=$?
+[ "$pin_rc" -eq 1 ] \
+  && pass "…and the pin REDS (exit 1, STALE-TOOL-NAME) on a mutant that emits the RETIRED tortoise_search — it is not measuring its own silence" \
+  || fail "the pin exited $pin_rc (want 1 = STALE-TOOL-NAME) on a client that emits the retired tortoise_search — a pin that cannot red, or reds for the wrong reason, is not a pin ($pin_out)"
+# …and an UNENUMERABLE emission is exit 2, never a silent skip: a computed tool name would otherwise
+# shrink the population the pin checks while still reporting OK.
+sed 's/tool("tortoise_search_knowledge", {"query": q})/tool(VERB_TOOL, {"query": q})/' "$ROOT/scripts/tortoise_graph_client.py" > "$TMP/mutant-dynamic.py"
+pin_out="$(python3 "$PIN" "$TMP/mutant-dynamic.py" "$SNAP" 2>&1)"; pin_rc=$?
+[ "$pin_rc" -eq 2 ] \
+  && pass "…and an UNENUMERABLE emission (a computed tool name) exits 2 — refused rather than skipped" \
+  || fail "the pin exited $pin_rc (want 2) on a client whose tool name is computed at runtime ($pin_out) — it can no longer enumerate the surface, so an OK would be a claim about nothing"
+# ⛔ AND THE KEYWORD SPELLING (review 2026-12-03 P1). `tool(name="x", args={})` is the same wrapper,
+# and the first version of this checker read `node.args` only: measured, it emitted a retired name and
+# the pin printed OK with its population silently falling from 5 names to 4.
+sed 's|print(tool("tortoise_search_knowledge", {"query": q}))|print(tool(name="tortoise_search", args={"query": q}))|' "$ROOT/scripts/tortoise_graph_client.py" > "$TMP/mutant-keyword.py"
+pin_out="$(python3 "$PIN" "$TMP/mutant-keyword.py" "$SNAP" 2>&1)"; pin_rc=$?
+[ "$pin_rc" -eq 1 ] \
+  && pass "…and the same name spelled as a KEYWORD argument (tool(name=…)) is caught too, not silently dropped from the population" \
+  || fail "the pin exited $pin_rc (want 1) on tool(name=\"tortoise_search\", …) — the keyword spelling is invisible to the walk, which is the leak the pin exists to close ($pin_out)"
+# …and a SECOND call path that builds its params with `dict(...)` instead of a literal is refused.
+{ cat "$ROOT/scripts/tortoise_graph_client.py"; printf '\n\ndef raw(name):\n    return call("tools/call", dict(name=name, arguments={}))\n'; } > "$TMP/mutant-dictpath.py"
+pin_out="$(python3 "$PIN" "$TMP/mutant-dictpath.py" "$SNAP" 2>&1)"; pin_rc=$?
+[ "$pin_rc" -eq 2 ] \
+  && pass "…and a second tools/call path with unreadable params (dict(name=…)) is refused, not reported as an enumerated surface" \
+  || fail "the pin exited $pin_rc (want 2) on a second tools/call built with dict(...) — it enumerates nothing there and said so anyway ($pin_out)"
+
+# ⛔ SERVER-SIDE FRESHNESS IS A DIFFERENT QUESTION, AND THIS SUITE CANNOT ANSWER IT HERMETICALLY
+# (review 2026-12-03 P1). Everything above compares the CLIENT to a COMMITTED snapshot: a name retired
+# on the SERVER while the snapshot still lists it does NOT red here. What catches that is the client's
+# runtime `GRAPH-RETIRED-TOOL` guard, and `scripts/tortoise_surface_snapshot.py --check`, which needs a
+# key and therefore cannot be a CI arm. It is wired here as an explicit opt-in and SKIPPED LOUDLY —
+# a skip that prints, so "no drift" is never inferred from a check that did not run.
+if [ "${TORTOISE_GRAPH_LIVE_CHECK:-0}" = "1" ]; then
+  live_out="$(python3 "$ROOT/scripts/tortoise_surface_snapshot.py" --check 2>&1)"; live_rc=$?
+  [ "$live_rc" -eq 0 ] \
+    && pass "LIVE freshness (opt-in): $live_out" \
+    || fail "LIVE drift (opt-in) — the recorded snapshot no longer matches the deployed surface: $live_out"
+else
+  pass "SKIPPED (not a pass): live snapshot freshness needs TORTOISE_MCP_API_KEY, so this hermetic run did not check it — run 'scripts/tortoise_surface_snapshot.py --check' on a keyed box, or set TORTOISE_GRAPH_LIVE_CHECK=1. Server-side retirement is caught at call time by GRAPH-RETIRED-TOOL"
+fi
+
+echo "== a RETIRED-tool notice on a WRITE verb is a REFUSAL too (#4303 scope item 3)"
+# The client already refuses a `RETIRED TOOL:` payload from ANY call — but the suite only ever drove
+# that arm through `get` (a READ). The defect that matters most is the WRITE: a lane believes it
+# recorded a finding. This arm drives the write path into the retired shape.
+mode retired
+call evidence 'measured 42 things'
+[ "$RC" -eq 4 ] && pass "a RETIRED notice on an evidence WRITE exits 4 — a write that did not land is never reported as recorded" \
+  || fail "a retired-tool answer on the evidence WRITE exited $RC (must be 4): a lane then reports a finding the server refused to store"
+grep -q 'GRAPH-RETIRED-TOOL' <<<"$ERR" \
+  && pass "…and names it: GRAPH-RETIRED-TOOL" \
+  || fail "…but never named the retirement (stderr: $ERR)"
+[ -z "$OUT" ] && pass "…and prints NOTHING on stdout" \
+  || fail "…but printed a payload on stdout: $(printf '%s' "$OUT" | head -c 120)"
 
 echo
 if [ "$failures" -eq 0 ]; then

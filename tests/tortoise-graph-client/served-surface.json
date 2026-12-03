@@ -1,0 +1,402 @@
+{
+ "_readme": "RECORDED FROM THE SERVER by scripts/tortoise_surface_snapshot.py --record. tests/tortoise-graph-client/ asserts that every tool name scripts/tortoise_graph_client.py can emit is a member of this map, so CLIENT-side drift (a lane reintroducing a retired name) reddens a test instead of a lane's research step (#4303). SCOPE, STATED HONESTLY: this is the surface as recorded on `recorded`, not as it is now \u2014 a SERVER-side retirement leaves that pin green, and is caught at call time by the client's GRAPH-RETIRED-TOOL guard or by `tortoise_surface_snapshot.py --check` against the live endpoint. Never hand-edit: re-record (which re-dates the file) and migrate the client in the same change.",
+ "count": 26,
+ "endpoint": "https://api.premiselabs.co/mcp/",
+ "recorded": "2026-12-03",
+ "tools": {
+  "tortoise_adjust_relationship": {
+   "properties": [
+    "action",
+    "bias",
+    "consistency",
+    "credibility",
+    "directness",
+    "graph",
+    "id",
+    "precision",
+    "reason",
+    "strength"
+   ],
+   "required": [
+    "id"
+   ],
+   "summary": "Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: reason=/strength=/credibility= \u2192 mitigate the edge (a g"
+  },
+  "tortoise_approve_merge": {
+   "properties": [
+    "action",
+    "candidate_id",
+    "graph"
+   ],
+   "required": [
+    "candidate_id"
+   ],
+   "summary": "Review a dedup/temporal candidate \u2014 action=merge|reject. Wiring deferred to promotion for live priors. WRITES review fla"
+  },
+  "tortoise_check_confidence": {
+   "properties": [
+    "anchors",
+    "calibrate",
+    "centrality_weight",
+    "claim_id",
+    "completeness",
+    "confidence_exp",
+    "depth",
+    "direction",
+    "evidence",
+    "factors",
+    "graph",
+    "include_provenance",
+    "include_superseded",
+    "kind",
+    "limit",
+    "max_hops",
+    "max_nodes",
+    "max_support",
+    "min_confidence",
+    "min_load",
+    "mode",
+    "query",
+    "recall",
+    "recompute",
+    "rel_filter",
+    "relevance_exp",
+    "require_calibration",
+    "seed",
+    "session",
+    "topic"
+   ],
+   "required": [],
+   "summary": "How confident the graph is \u2014 the confidence view, its recompute, and its recall (#4282 row 5). Dispatch is by argument: "
+  },
+  "tortoise_check_connection": {
+   "properties": [
+    "graph",
+    "key_id"
+   ],
+   "required": [],
+   "summary": "What does this credential reach? (#4282 row 40 \u2014 programmatic, returns a result, NOT a wizard). Omit key_id: connectivit"
+  },
+  "tortoise_create_entity": {
+   "properties": [
+    "goalState",
+    "graph",
+    "name",
+    "props",
+    "type"
+   ],
+   "required": [
+    "name",
+    "type"
+   ],
+   "summary": "Create an entity \u2014 type: subject|object|event|document|point|diary. Event entities wire about* edges from aboutSubject/a"
+  },
+  "tortoise_delete_knowledge": {
+   "properties": [
+    "confirmation",
+    "dry_run",
+    "graph",
+    "id"
+   ],
+   "required": [
+    "id"
+   ],
+   "summary": "Delete one item by id \u2014 a Point, a relation (operators are Points), a Source, an Object, a Subject, or an Event. DESTRUC"
+  },
+  "tortoise_explore_connections": {
+   "properties": [
+    "confidence_min",
+    "graph",
+    "hops",
+    "include_content",
+    "node_id",
+    "point_kind",
+    "query"
+   ],
+   "required": [],
+   "summary": "Walk outward from a node through its links (#4282 row 8). node_id = the entity-centric BFS from that node, neighbours ca"
+  },
+  "tortoise_get_entity": {
+   "properties": [
+    "graph",
+    "id",
+    "limit",
+    "type"
+   ],
+   "required": [],
+   "summary": "Get any entity by ID, eventId, or url. `type` selects the node kind (point | entity | operator | event | session | event"
+  },
+  "tortoise_get_historical_knowledge": {
+   "properties": [
+    "at_date",
+    "graph",
+    "point_id"
+   ],
+   "required": [
+    "at_date",
+    "point_id"
+   ],
+   "summary": "Point-in-time read: what was true at `at_date`. Walks the CORRECTS chain from `point_id` (a current or superseded Point)"
+  },
+  "tortoise_graph_overview": {
+   "properties": [
+    "days",
+    "domain",
+    "entity_id",
+    "graph",
+    "limit",
+    "point_kinds",
+    "section"
+   ],
+   "required": [],
+   "summary": "What is in this memory graph and how it is shaped \u2014 ONE orientation call (#4282 row 6). section: taxonomy|structure|stru"
+  },
+  "tortoise_graph_set_recording": {
+   "properties": [
+    "graph_id",
+    "recording"
+   ],
+   "required": [
+    "recording"
+   ],
+   "summary": "Set or clear a graph's session-recording override (#2302) \u2014 the MCP twin of PATCH /v1/graphs/{graph_id} (recording), sha"
+  },
+  "tortoise_ingest": {
+   "properties": [
+    "bundle",
+    "granularity",
+    "graph",
+    "promotion_policy"
+   ],
+   "required": [],
+   "summary": "Heterogeneous bulk write (epic #888 W4) \u2014 one call writes points + entities + sources + connections coherently (nodes fi"
+  },
+  "tortoise_link_entities": {
+   "properties": [
+    "batch_id",
+    "confidence",
+    "direction",
+    "entity_label",
+    "from_id",
+    "graph",
+    "label",
+    "operator",
+    "promote_source",
+    "relation",
+    "semantics",
+    "source_kind",
+    "target_ids",
+    "to_id",
+    "weight"
+   ],
+   "required": [
+    "from_id",
+    "relation"
+   ],
+   "summary": "Connect two nodes \u2014 the relation decides HOW. One linking verb for five writers: `wasDerivedFrom` \u2192 the derivation write"
+  },
+  "tortoise_list_knowledge": {
+   "properties": [
+    "agent",
+    "entity_id",
+    "graph",
+    "id",
+    "include_retracted",
+    "kind",
+    "limit",
+    "offset",
+    "point_kind",
+    "url",
+    "wing"
+   ],
+   "required": [],
+   "summary": "One list method; kind selects the collection (#4282 row 4). Browse and filter WITHOUT a text search. kind: claim (defaul"
+  },
+  "tortoise_manage_source_trust": {
+   "properties": [
+    "assessor",
+    "graph",
+    "rationale",
+    "score",
+    "tier",
+    "url"
+   ],
+   "required": [
+    "url"
+   ],
+   "summary": "Set how far a source is trusted (#4282 row 18). Dispatch is BY ARGUMENT: `tier=` (T0-T4) sets the credibility tier; `sco"
+  },
+  "tortoise_manage_sources": {
+   "properties": [
+    "action",
+    "source"
+   ],
+   "required": [
+    "action"
+   ],
+   "summary": "Configure the memory sources this team uses (the ones Tortoise reads FROM). action: list|enable|disable; source: github_"
+  },
+  "tortoise_mine_knowledge_from_session": {
+   "properties": [
+    "agent_name",
+    "content_dedup",
+    "conversation",
+    "extract_entities",
+    "graph",
+    "harness",
+    "items",
+    "machine_id",
+    "model",
+    "participants",
+    "session_date",
+    "session_id",
+    "source_id",
+    "threshold"
+   ],
+   "required": [],
+   "summary": "Mine ONE session (#4282 row 16). Dispatch is BY ARGUMENT: `conversation=` files an agent session (turns become episodic "
+  },
+  "tortoise_poll_events": {
+   "properties": [
+    "after",
+    "graph",
+    "limit",
+    "types"
+   ],
+   "required": [],
+   "summary": "Poll graph/claim events after an opaque cursor (at-least-once). Returns {events, next_cursor}. Event types: 12 registere"
+  },
+  "tortoise_query": {
+   "properties": [
+    "entity_type",
+    "filters",
+    "graph",
+    "include_retracted",
+    "kind",
+    "limit",
+    "min_confidence",
+    "offset",
+    "order_by",
+    "page",
+    "tag",
+    "text"
+   ],
+   "required": [],
+   "summary": "Query points by pointKind and/or property filters \u2014 structural exact-match retrieval for known shapes (Epic #888: pagina"
+  },
+  "tortoise_record_decision": {
+   "properties": [
+    "approver_id",
+    "artifact_id",
+    "decision_content",
+    "graph",
+    "point_ids"
+   ],
+   "required": [
+    "approver_id",
+    "artifact_id",
+    "point_ids"
+   ],
+   "summary": "Record that a question was resolved \u2014 a human approval of a planning artifact: an Event (eventKind humanApproval) with f"
+  },
+  "tortoise_register_source": {
+   "properties": [
+    "graph",
+    "props",
+    "sourceDate",
+    "sourceKind",
+    "tier",
+    "url"
+   ],
+   "required": [
+    "sourceKind",
+    "url"
+   ],
+   "summary": "Declare a source exists \u2014 the URL is its identity (#4282 row 14). The one declaring door: the retired per-kind entry poi"
+  },
+  "tortoise_review_link_candidates": {
+   "properties": [
+    "candidate_type",
+    "graph",
+    "kind",
+    "limit",
+    "mode",
+    "scope",
+    "threshold"
+   ],
+   "required": [],
+   "summary": "Connections found but not made \u2014 READ-ONLY (#4282 row 10). kind: connections (default) = related-but-missing suggestions"
+  },
+  "tortoise_search_knowledge": {
+   "properties": [
+    "after",
+    "agent",
+    "before",
+    "body",
+    "entity_type",
+    "graph",
+    "include_retracted",
+    "kind",
+    "limit",
+    "min_confidence",
+    "mode",
+    "offset",
+    "order_by",
+    "query",
+    "relationship_filter",
+    "repo",
+    "tag",
+    "threshold",
+    "title",
+    "topics",
+    "traversal_path"
+   ],
+   "required": [],
+   "summary": "Find things by text \u2014 ONE search door (#4282 row 3). mode selects which question: hybrid (default) = meaning-ranked RRF "
+  },
+  "tortoise_supersede_knowledge": {
+   "properties": [
+    "dry_run",
+    "graph",
+    "new_id",
+    "old_id",
+    "transfer_edges"
+   ],
+   "required": [
+    "new_id",
+    "old_id"
+   ],
+   "summary": "Replace a node with a successor, keeping the history. The arm follows the OLD node's label: a Point gets a full supersed"
+  },
+  "tortoise_update_knowledge": {
+   "properties": [
+    "annotation",
+    "corrected_by_id",
+    "dry_run",
+    "graph",
+    "id",
+    "invalid_at",
+    "props",
+    "valid_until"
+   ],
+   "required": [
+    "id"
+   ],
+   "summary": "Change what a stored thing says \u2014 ONE revise verb for a Point, an entity or an epistemic link \u2014 or retract it. Dispatche"
+  },
+  "tortoise_write_question": {
+   "properties": [
+    "choice",
+    "evidence",
+    "graph",
+    "options"
+   ],
+   "required": [
+    "choice",
+    "evidence",
+    "options"
+   ],
+   "summary": "File a QUESTION with its options and the evidence behind them \u2014 not a decision. Creates the question, its option Points,"
+  }
+ }
+}
