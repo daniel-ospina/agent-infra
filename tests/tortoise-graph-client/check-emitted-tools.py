@@ -26,7 +26,7 @@ import sys
 
 
 def literal_tool_calls(tree):
-    """(literal names emitted, dynamic `tools/call` sites outside the `tool()` wrapper)."""
+    """(literal names emitted, dynamic `tools/call` sites the walk cannot read)."""
     names, dynamic = [], []
 
     def enclosing_func(stack):
@@ -35,29 +35,52 @@ def literal_tool_calls(tree):
                 return node.name
         return None
 
+    def first_name_arg(node):
+        """The tool-name expression of a `tool(...)` call — positional OR `name=` (review P1).
+
+        `def tool(name, args=None, allow_empty=True)` is callable BOTH ways, and an earlier version
+        of this checker only looked at `node.args`. Measured: `tool(name="tortoise_search", args={})`
+        emitted a RETIRED name while the pin printed OK, its population silently falling from 5 names
+        to 4. A keyword spelling is not exotic — it is one edit away.
+        """
+        if node.args:
+            return node.args[0], node.lineno
+        for kw in node.keywords:
+            if kw.arg == "name":
+                return kw.value, node.lineno
+        return None, node.lineno
+
     def walk(node, stack):
         if isinstance(node, ast.Call):
             fn = node.func
             fname = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
-            # `tool("name", {...})` — the client's one emission point.
-            if fname == "tool" and node.args:
-                arg = node.args[0]
+            # `tool("name", {...})` / `tool(name="name", ...)` — the client's one emission point.
+            if fname == "tool":
+                arg, line = first_name_arg(node)
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    names.append((arg.value, node.lineno))
+                    names.append((arg.value, line))
                 else:
                     # `tool` is the wrapper: a call to it with a computed name is not enumerable.
-                    dynamic.append(("tool(...) with a non-literal name", node.lineno))
-            # `call("tools/call", {"name": …})` — legal only inside the wrapper.
-            if fname == "call" and len(node.args) >= 2 and isinstance(node.args[0], ast.Constant) \
-                    and node.args[0].value == "tools/call":
-                params = node.args[1]
-                if isinstance(params, ast.Dict):
+                    dynamic.append(("tool(...) with a non-literal name", line))
+            # `call("tools/call", {...})` — legal ONLY inside the wrapper. Any other shape is
+            # UNENUMERABLE, not merely "not a Dict": `dict(name=...)`, `{**d}`, a variable, or a
+            # helper's return all carry a name this walk cannot read. An earlier version refused
+            # only the literal-Dict case — measured: a second `call("tools/call", dict(name=n))`
+            # path left the pin reporting OK: 5 names.
+            if fname == "call" and node.args and isinstance(node.args[0], ast.Constant) \
+                    and node.args[0].value == "tools/call" and enclosing_func(stack) != "tool":
+                params = node.args[1] if len(node.args) >= 2 else None
+                readable = isinstance(params, ast.Dict) and all(
+                    isinstance(k, ast.Constant) and isinstance(k.value, str) for k in params.keys)
+                if not readable:
+                    dynamic.append(
+                        ("tools/call outside tool() with params this walk cannot read", node.lineno))
+                else:
                     for k, v in zip(params.keys, params.values):
-                        if isinstance(k, ast.Constant) and k.value == "name" \
-                                and not (isinstance(v, ast.Constant) and isinstance(v.value, str)):
-                            if enclosing_func(stack) != "tool":
-                                dynamic.append(
-                                    ("tools/call with a non-literal name outside tool()", node.lineno))
+                        if k.value == "name" and not (
+                                isinstance(v, ast.Constant) and isinstance(v.value, str)):
+                            dynamic.append(
+                                ("tools/call with a non-literal name outside tool()", node.lineno))
         for child in ast.iter_child_nodes(node):
             walk(child, stack + [node])
 

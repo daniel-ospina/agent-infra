@@ -19,8 +19,12 @@
 #      not a commentary appended to the answer.
 #   3. THE NOT-FOUND CASE: `{}` from the server is a failed read (exit 4), never a green.
 #   4. THE PIN (`check-emitted-tools.py`): every tool name the client's SOURCE can emit is in the
-#      recorded surface snapshot — so a name on a path no arm drives is still covered, and the NEXT
-#      retirement fails here instead of in some lane's research step.
+#      recorded surface snapshot — so a name on a path no arm drives is still covered. SCOPE, STATED
+#      HONESTLY: it compares the client to a COMMITTED snapshot, so it catches CLIENT-side drift (a
+#      lane reintroducing a retired name — the direction that shipped in #4303). A SERVER-side
+#      retirement leaves this pin green; that is caught at call time by the client's
+#      `GRAPH-RETIRED-TOOL` guard, and by `scripts/tortoise_surface_snapshot.py --check` on a box
+#      with a key (opt-in here via TORTOISE_GRAPH_LIVE_CHECK=1, and skipped loudly otherwise).
 #
 # ⛔ AND IT HAPPENED AGAIN, ONE LEVEL UP (#4303). #11609 retired `tortoise_search`,
 # `tortoise_create_point` and `tortoise_create_operator` — three of the client's five verbs — and
@@ -421,20 +425,53 @@ pin_out="$(python3 "$PIN" "$ROOT/scripts/tortoise_graph_client.py" "$SNAP" 2>&1)
 [ $? -eq 0 ] \
   && pass "PIN: $pin_out" \
   || fail "PIN RED — the client can emit a tool name the recorded surface does not advertise: $pin_out"
-# THE CONTROL: the pin must RED on a retired name, or it certifies a spelling rather than the surface.
-# The mutant is the client THIS PR REPLACED — the exact text the retired-name client shipped.
+# THE CONTROL: the pin must RED with exit 1 (STALE-TOOL-NAME) on a retired name. ⛔ THE EXIT CODE IS
+# ASSERTED, NOT `-ne 0` (review 2026-12-03 P2): exit 2 means "I could not enumerate", which is a
+# DIFFERENT failure, so a control that accepts any non-zero can pass for a reason unrelated to the leak
+# it claims to prove. The mutant is the MIGRATED client with one literal swapped back — the smallest
+# edit a later hand could make; it is not `origin/main`'s client (that one reds on all three names,
+# pasted in the PR body as the pre-fix measurement).
 sed 's/tool("tortoise_search_knowledge"/tool("tortoise_search"/' "$ROOT/scripts/tortoise_graph_client.py" > "$TMP/mutant-retired.py"
-pin_out="$(python3 "$PIN" "$TMP/mutant-retired.py" "$SNAP" 2>&1)"
-[ $? -ne 0 ] \
-  && pass "…and the pin REDS on a mutant that emits the RETIRED tortoise_search — it is not measuring its own silence" \
-  || fail "the pin PASSED a client that emits the retired tortoise_search ($pin_out) — a pin that cannot red is not a pin"
-# …and an UNENUMERABLE emission is a RED, never a silent skip: a computed tool name would otherwise
+pin_out="$(python3 "$PIN" "$TMP/mutant-retired.py" "$SNAP" 2>&1)"; pin_rc=$?
+[ "$pin_rc" -eq 1 ] \
+  && pass "…and the pin REDS (exit 1, STALE-TOOL-NAME) on a mutant that emits the RETIRED tortoise_search — it is not measuring its own silence" \
+  || fail "the pin exited $pin_rc (want 1 = STALE-TOOL-NAME) on a client that emits the retired tortoise_search — a pin that cannot red, or reds for the wrong reason, is not a pin ($pin_out)"
+# …and an UNENUMERABLE emission is exit 2, never a silent skip: a computed tool name would otherwise
 # shrink the population the pin checks while still reporting OK.
 sed 's/tool("tortoise_search_knowledge", {"query": q})/tool(VERB_TOOL, {"query": q})/' "$ROOT/scripts/tortoise_graph_client.py" > "$TMP/mutant-dynamic.py"
-pin_out="$(python3 "$PIN" "$TMP/mutant-dynamic.py" "$SNAP" 2>&1)"
-[ $? -ne 0 ] \
-  && pass "…and an UNENUMERABLE emission (a computed tool name) is refused rather than skipped" \
-  || fail "the pin accepted a client whose tool name is computed at runtime ($pin_out) — it can no longer enumerate the surface, so an OK would be a claim about nothing"
+pin_out="$(python3 "$PIN" "$TMP/mutant-dynamic.py" "$SNAP" 2>&1)"; pin_rc=$?
+[ "$pin_rc" -eq 2 ] \
+  && pass "…and an UNENUMERABLE emission (a computed tool name) exits 2 — refused rather than skipped" \
+  || fail "the pin exited $pin_rc (want 2) on a client whose tool name is computed at runtime ($pin_out) — it can no longer enumerate the surface, so an OK would be a claim about nothing"
+# ⛔ AND THE KEYWORD SPELLING (review 2026-12-03 P1). `tool(name="x", args={})` is the same wrapper,
+# and the first version of this checker read `node.args` only: measured, it emitted a retired name and
+# the pin printed OK with its population silently falling from 5 names to 4.
+sed 's|print(tool("tortoise_search_knowledge", {"query": q}))|print(tool(name="tortoise_search", args={"query": q}))|' "$ROOT/scripts/tortoise_graph_client.py" > "$TMP/mutant-keyword.py"
+pin_out="$(python3 "$PIN" "$TMP/mutant-keyword.py" "$SNAP" 2>&1)"; pin_rc=$?
+[ "$pin_rc" -eq 1 ] \
+  && pass "…and the same name spelled as a KEYWORD argument (tool(name=…)) is caught too, not silently dropped from the population" \
+  || fail "the pin exited $pin_rc (want 1) on tool(name=\"tortoise_search\", …) — the keyword spelling is invisible to the walk, which is the leak the pin exists to close ($pin_out)"
+# …and a SECOND call path that builds its params with `dict(...)` instead of a literal is refused.
+{ cat "$ROOT/scripts/tortoise_graph_client.py"; printf '\n\ndef raw(name):\n    return call("tools/call", dict(name=name, arguments={}))\n'; } > "$TMP/mutant-dictpath.py"
+pin_out="$(python3 "$PIN" "$TMP/mutant-dictpath.py" "$SNAP" 2>&1)"; pin_rc=$?
+[ "$pin_rc" -eq 2 ] \
+  && pass "…and a second tools/call path with unreadable params (dict(name=…)) is refused, not reported as an enumerated surface" \
+  || fail "the pin exited $pin_rc (want 2) on a second tools/call built with dict(...) — it enumerates nothing there and said so anyway ($pin_out)"
+
+# ⛔ SERVER-SIDE FRESHNESS IS A DIFFERENT QUESTION, AND THIS SUITE CANNOT ANSWER IT HERMETICALLY
+# (review 2026-12-03 P1). Everything above compares the CLIENT to a COMMITTED snapshot: a name retired
+# on the SERVER while the snapshot still lists it does NOT red here. What catches that is the client's
+# runtime `GRAPH-RETIRED-TOOL` guard, and `scripts/tortoise_surface_snapshot.py --check`, which needs a
+# key and therefore cannot be a CI arm. It is wired here as an explicit opt-in and SKIPPED LOUDLY —
+# a skip that prints, so "no drift" is never inferred from a check that did not run.
+if [ "${TORTOISE_GRAPH_LIVE_CHECK:-0}" = "1" ]; then
+  live_out="$(python3 "$ROOT/scripts/tortoise_surface_snapshot.py" --check 2>&1)"; live_rc=$?
+  [ "$live_rc" -eq 0 ] \
+    && pass "LIVE freshness (opt-in): $live_out" \
+    || fail "LIVE drift (opt-in) — the recorded snapshot no longer matches the deployed surface: $live_out"
+else
+  pass "SKIPPED (not a pass): live snapshot freshness needs TORTOISE_MCP_API_KEY, so this hermetic run did not check it — run 'scripts/tortoise_surface_snapshot.py --check' on a keyed box, or set TORTOISE_GRAPH_LIVE_CHECK=1. Server-side retirement is caught at call time by GRAPH-RETIRED-TOOL"
+fi
 
 echo "== a RETIRED-tool notice on a WRITE verb is a REFUSAL too (#4303 scope item 3)"
 # The client already refuses a `RETIRED TOOL:` payload from ANY call — but the suite only ever drove

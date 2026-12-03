@@ -1,5 +1,5 @@
 {
- "_readme": "RECORDED FROM THE SERVER by scripts/tortoise_surface_snapshot.py --record. tests/tortoise-graph-client/ asserts that every tool name scripts/tortoise_graph_client.py can emit is a member of this map, so the NEXT retirement reddens CI instead of a lane's research step (#4303). Never hand-edit: re-record (which re-dates the file) and migrate the client in the same change.",
+ "_readme": "RECORDED FROM THE SERVER by scripts/tortoise_surface_snapshot.py --record. tests/tortoise-graph-client/ asserts that every tool name scripts/tortoise_graph_client.py can emit is a member of this map, so CLIENT-side drift (a lane reintroducing a retired name) reddens a test instead of a lane's research step (#4303). SCOPE, STATED HONESTLY: this is the surface as recorded on `recorded`, not as it is now \u2014 a SERVER-side retirement leaves that pin green, and is caught at call time by the client's GRAPH-RETIRED-TOOL guard or by `tortoise_surface_snapshot.py --check` against the live endpoint. Never hand-edit: re-record (which re-dates the file) and migrate the client in the same change.",
  "count": 26,
  "endpoint": "https://api.premiselabs.co/mcp/",
  "recorded": "2026-12-03",

@@ -17,7 +17,8 @@ USAGE
   tortoise_surface_snapshot.py --check             # fetch tools/list, exit 1 on any drift
   tortoise_surface_snapshot.py --print             # print the live surface, one name per line
 
-EXIT CODES: 0 ok · 2 usage · 3 graph unreachable / not configured (never a silent skip) · 5 drift
+EXIT CODES: 0 ok · 2 usage · 3 graph unreachable / not configured (never a silent skip) · 4 a
+            2xx that carried no usable surface · 5 drift · 6 the snapshot is unreadable
 
 ⛔ A snapshot is a PIN, not an oracle. When the surface legitimately moves, RE-RECORD with
 `--record` (which states today's date) and migrate the client in the same change — never hand-edit
@@ -124,6 +125,16 @@ def main(argv):
         sys.stderr.write(__doc__ or "")
         return 2
     live = shape(fetch())
+    # ⛔ THE NON-EMPTY GUARD MUST RUN ON THE SHAPED SURFACE, NOT THE RAW REPLY (review 2026-12-03 P2).
+    # `fetch()` rejects an empty `result.tools`, but `shape()` is what drops entries with no usable
+    # name — and `--record` wrote whatever `shape()` returned. Measured: `shape([{'foo':1}])`,
+    # `shape({'error': 'Unauthorized'})` and `shape('unauthorized')` all return `{}`, so a 200 whose
+    # `tools` was garbage would have OVERWRITTEN a good snapshot with `count: 0`, destroying the very
+    # oracle the pin reads (the suite would red afterwards — against a pin that no longer exists).
+    if not live:
+        sys.stderr.write("GRAPH-EMPTY-RESULT(tools/list): the reply carried no tool with a usable "
+                         "name — refusing to record an empty surface\n")
+        return 4
     if argv[0] == "--print":
         for name in live:
             print(name)
@@ -133,8 +144,11 @@ def main(argv):
             with open(SNAPSHOT) as f:
                 pinned = json.load(f).get("tools") or {}
         except (OSError, ValueError) as e:
+            # ⛔ A DISTINCT CODE FROM DRIFT (review 2026-12-03 P2): "the pin drifted" and "I could not
+            # read the pin" are different facts, and a shared exit code lets a caller treat an
+            # unreadable snapshot as a detector that fired.
             sys.stderr.write("SNAPSHOT-UNREADABLE: %s\n" % e)
-            return 5
+            return 6
         added = sorted(set(live) - set(pinned))
         gone = sorted(set(pinned) - set(live))
         changed = sorted(n for n in set(live) & set(pinned) if live[n] != pinned[n])
@@ -147,9 +161,12 @@ def main(argv):
         "_readme": (
             "RECORDED FROM THE SERVER by scripts/tortoise_surface_snapshot.py --record. "
             "tests/tortoise-graph-client/ asserts that every tool name scripts/tortoise_graph_client.py "
-            "can emit is a member of this map, so the NEXT retirement reddens CI instead of a lane's "
-            "research step (#4303). Never hand-edit: re-record (which re-dates the file) and migrate "
-            "the client in the same change."
+            "can emit is a member of this map, so CLIENT-side drift (a lane reintroducing a retired "
+            "name) reddens a test instead of a lane's research step (#4303). SCOPE, STATED HONESTLY: "
+            "this is the surface as recorded on `recorded`, not as it is now — a SERVER-side retirement "
+            "leaves that pin green, and is caught at call time by the client's GRAPH-RETIRED-TOOL "
+            "guard or by `tortoise_surface_snapshot.py --check` against the live endpoint. Never "
+            "hand-edit: re-record (which re-dates the file) and migrate the client in the same change."
         ),
         "recorded": __import__("datetime").date.today().isoformat(),
         "endpoint": URL.rstrip("/") + "/mcp/",

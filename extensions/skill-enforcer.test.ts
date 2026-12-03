@@ -613,6 +613,14 @@ async function main() {
     // silently empty the gate again.
     const rules = MANIFEST_RULES["how-to-use-tortoise"] ?? [];
     const hard = rules.filter(r => r.mode === "hard").flatMap(r => r.patterns);
+    // ⛔ ASSERT THE NAME IS AN EXPLICIT ALTERNATIVE, NOT MERELY MATCHED (review 2026-12-03 P2). A
+    // bare `p.test("mcp__tortoise__tortoise_update_knowledge")` is satisfied by the RETIRED
+    // `tortoise_update` alternative in the same pattern — measured: deleting the explicit
+    // `tortoise_update_knowledge` / `tortoise_supersede_knowledge` / `tortoise_delete_knowledge`
+    // alternatives leaves those three assertions green, i.e. three of the ten have no discriminating
+    // power. Splitting the pattern source on "|" and requiring the exact alternative makes each one
+    // able to fail on its own.
+    const armed = hard.map(p => p.source);
     for (const verb of [
       "tortoise_create_entity",
       "tortoise_link_entities",
@@ -626,8 +634,8 @@ async function main() {
       "tortoise_manage_sources",
     ]) {
       ok(
-        hard.some(p => p.test(`mcp__tortoise__${verb}`)),
-        `${verb} is a CURRENT graph write door and must be armed by a HARD rule — the nudge rule is not a gate (#4303)`,
+        armed.some(src => src.split("|").includes(verb)),
+        `${verb} must be an EXPLICIT alternative of a HARD rule — a prefix match on a retired name (or the nudge rule) is not a gate (#4303)`,
       );
     }
   });

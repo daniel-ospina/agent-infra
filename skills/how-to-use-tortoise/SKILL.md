@@ -80,7 +80,7 @@ The write operations appear once in this skill (by operation name). Invoke them 
 
 ## Hard Gate
 
-**Any graph write** (create_point, create_operator, mitigate_operator, supersede_point, delete_point, annotate_point, invalidate_point, and the operator-taking `update(<operator_id>, …)` / `delete(<operator_id>)`) **MUST** go through this skill. Bypassing it risks:
+**Any graph write** **MUST** go through this skill — on the CURRENT surface that means `tortoise_create_entity` (nodes), `tortoise_link_entities` (edges), `tortoise_adjust_relationship` (mitigate/annotate), `tortoise_supersede_knowledge`, `tortoise_delete_knowledge`, `tortoise_update_knowledge`, and the operator-taking generic update/delete. ⛔ The pre-#11609 spellings (`create_point`, `create_operator`, `mitigate_operator`, `supersede_point`, `delete_point`, `annotate_point`, `invalidate_point`) are RETIRED — their shims still answer and are still gated, but they are not the doors to reach for (agent-infra#4303). Bypassing it risks:
 - EP weights nuked by batch-connected mitigations
 - Orphaned NAND edges with no cleanup
 - Superseded operators with active edges still propagating
@@ -499,11 +499,11 @@ When connecting Points with operators, use the `label` parameter to add domain c
 | **addresses** | IMPL | unidirectional (A→B) | "Feature addresses Need", "Task implements Feature" |
 | **opposes** | NAND | unidirectional (A→B) | "Feature competesWith Competitor", "Issue blocks Issue" |
 
-**Direction is explicit, not label-derived.** `create_operator(..., direction="bidirectional"|"unidirectional")` (hosted: `tortoise_link_entities(relation=…, direction=…)`) controls EP back-propagation: `bidirectional` (default) propagates both ways; `unidirectional` is source→target only. The `label` carries domain semantics only — EP reads `direction`, never the label. NAND defaults to bidirectional but also supports unidirectional. (Hosted: `tortoise_create_operator`; self-hosted: `sdk.create_operator`.)
+**Direction is explicit, not label-derived.** `create_operator(..., direction="bidirectional"|"unidirectional")` (hosted: `tortoise_link_entities(relation=…, direction=…)`; self-hosted: `sdk.create_operator`) controls EP back-propagation: `bidirectional` (default) propagates both ways; `unidirectional` is source→target only. The `label` carries domain semantics only — EP reads `direction`, never the label. NAND defaults to bidirectional but also supports unidirectional.
 
 **Backward compatibility:** existing operators without a `direction` property default to bidirectional in EP (with a warning log). Self-hosted: run `graph-scripts/migrate_direction.py` to backfill `direction` on existing operators per their old semantics (NAND / hasPart / part-of → bidirectional; other IMPL → unidirectional). Hosted tenants do not run graph-scripts — the hosted API does not expose them.
 
-**Strength:** Set via `set_point_baseline(operator_id, alpha, beta)` (hosted: `tortoise_adjust_relationship(strength=…)`; self-hosted: `sdk.set_point_baseline`). High alpha = strong support. High beta = strong contradiction.
+**Strength:** Set via `set_point_baseline(operator_id, alpha, beta)` (self-hosted: `sdk.set_point_baseline`). ⛔ On the hosted surface this is `tortoise_refresh_confidence(scope="baseline", point_id=…, alpha=…, beta=…)` **where that verb is exposed — it is NOT advertised on the tenant HTTP MCP** (`scope='baseline'` was withdrawn from it; measured `tools/list`, 26 names, 2026-12-03), so a hosted tenant has no advertised baseline door and must not substitute one. `tortoise_adjust_relationship(strength=…)` is NOT this: that is a graded MITIGATION Point (0.10–0.50), a different object from the α/β prior. High alpha = strong support. High beta = strong contradiction.
 
 ```python
 # Create a relationship with semantic context + explicit direction

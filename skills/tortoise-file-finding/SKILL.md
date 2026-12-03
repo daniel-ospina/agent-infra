@@ -7,7 +7,7 @@ type: capability
 domain: capability
 subjects.team: organisation-design-team
 status: live
-allowed-tools: mcp__tortoise__tortoise_create_point, mcp__tortoise__tortoise_query
+allowed-tools: mcp__tortoise__tortoise_create_entity, mcp__tortoise__tortoise_query
 ---
 > ⛔ **This skill MUST be read in full — not skimmed.** Formal review gates depend on its workflow.
 > Skipping steps silently bypasses quality checks. Missing gates = undetected breakages.

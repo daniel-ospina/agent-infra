@@ -5,7 +5,7 @@ description: Checks whether a proposed change duplicates something that already 
 domain: capability
 subjects.team: organisation-design-team
 status: live
-allowed-tools: read bash grep find todo_write task mcp__tortoise__tortoise_search mcp__tortoise__tortoise_query mcp__tortoise__tortoise_entity_profile
+allowed-tools: read bash grep find todo_write task mcp__tortoise__tortoise_search_knowledge mcp__tortoise__tortoise_query mcp__tortoise__tortoise_explore_connections
 summary: "Reviewer — duplication-with-existing + whole-system architectural soundness, at scope and plan gates (epics and issues)."
 created: 2026-09-10
 updated: 2026-09-10
