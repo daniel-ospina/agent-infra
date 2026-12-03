@@ -397,6 +397,178 @@ def ancestry(pid: str, rows: dict[str, dict], depth: int = 25) -> list[str]:
     return path
 
 
+# ═══════════════════════════════════════════════════════════════════════════════════════════════
+# GATE 6 — CONTAINER-OWNED (agent-infra#1142)
+# ═══════════════════════════════════════════════════════════════════════════════════════════════
+# ⛔ A CONTAINER IS THE UNIT, NOT THE PROCESS. Measured on this host (2026-12-03): inside the
+# OrbStack `pi-runner` VM, 260 orphaned `redis-server` processes were killed by hand and the count
+# returned to 8 WITHIN SECONDS, because those are owned by containers with restart policies. Killing
+# the process is a treadmill: the supervisor notices, restarts, and the population regenerates. A
+# reaper that reports such a child as "reaped" has reported a RESPAWN it caused, and the next
+# census will show the same process — which is how a 16-day leak reads as "nothing to reap here".
+#
+# So a container-managed candidate is CLASSIFIED, never signalled, and the report names the container
+# as the target. Two independent readings, because neither alone is decisive:
+#
+#   1. the process's OWN cgroup (Linux, `/proc/<pid>/cgroup`) — a member of a container's cgroup
+#      carries `docker-<id>`, `kubepods.slice/…`, `lxc.payload.…`, `containerd-…`, `libpod-…`.
+#      This is the DECISIVE read where it exists: membership is inherited and cannot be shed, the
+#      same property that makes cgroups the right prevention primitive (scripts/lib/exec-scope.sh).
+#   2. the ANCESTRY walk — a `containerd-shim`, `dockerd`, `docker-proxy`, `podman`/`conmon`/`runc`,
+#      a VM supervisor (`qemu-system-*`, OrbStack/Colima/Lima), or `com.apple.Virtualization`.
+#      It is a FALLBACK and it is weaker on purpose: the whole point of reparenting is that the
+#      chain may have been cut, and `ppid 1` alone names no owner (a daemon reparents by design).
+#
+# ⛔ macOS HAS NO `/proc`, so on macOS only reading 2 is available — and a container there runs inside
+# a VM, which this process cannot see into at all. That is a DECLARED BLIND SPOT, not a silent one:
+# the host-side census cannot enumerate a VM's processes, so it can neither reap nor definitively
+# exclude them. The class needs a per-VM path (or an explicit exclusion), which is a separate
+# decision; what this gate guarantees is narrower and honest — a candidate we CAN identify as
+# container-owned is never signalled by us.
+CONTAINER_ANCESTOR = re.compile(
+    r"containerd-shim|dockerd|docker-proxy|com\.docker|podman|conmon|(?:^|/)runc$|(?:^|/)crun$|"
+    r"qemu-system|orbstack|colima|lima|Virtualization\.VirtualMachine|lxc-start",
+    re.I)
+CONTAINER_CGROUP = re.compile(r"docker[-/]|docker\.service|containerd|kubepods|lxc[./]|libpod|"
+                             r"crio[-/]|garden[-/]", re.I)
+
+
+def cgroup_of_pid(pid: str) -> Optional[str]:
+    """The process's cgroup path (Linux), or None where the read is unavailable.
+
+    ⛔ `None` IS AN ABSTENTION AND IS NOT "NOT A CONTAINER". On macOS there is no `/proc` at all; on
+    Linux a restored/without-/proc container may refuse the read. The gate below reports what it
+    actually read (`cgroup=unreadable`) so a missing read can never be quoted later as evidence that
+    the process was host-owned.
+    """
+    try:
+        with open(f"/proc/{pid}/cgroup", "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def container_owner(pid: str, chain: Sequence[str],
+                    cgroup_text: Optional[str] = None) -> Optional[str]:
+    """Gate 6. Returns the evidence that a CONTAINER (not we) owns this process, or None."""
+    if cgroup_text is None:
+        cgroup_text = cgroup_of_pid(pid)
+    if cgroup_text:
+        m = CONTAINER_CGROUP.search(cgroup_text)
+        if m:
+            return f"cgroup names a container runtime ({m.group(0)})"
+    for a in chain:
+        m = CONTAINER_ANCESTOR.search(a)
+        if m:
+            return f"ancestor {a.strip()} is a container/VM supervisor ({m.group(0)})"
+    return None
+
+
+# ── THE ORPHAN POOL'S DECISION, AS ONE PURE FUNCTION ─────────────────────────────────────────────
+# ⛔ REFACTORED OUT OF `main()` SO IT CAN BE TESTED AND MUTATED (agent-infra#1142). The decision was
+# five chained conditions inside the census loop, which meant the only way to test it was to run a
+# census over the live `ps` — i.e. never. The gates were therefore unproven: a suite that cannot
+# drive a gate cannot show the gate is load-bearing, and `scripts/orphan-reap-orphan.test.py` now
+# drives each one and requires its DROPPED counterpart to go red.
+ORPHAN_STATES = ("REAPABLE", "KEEP-HUMAN", "CONTAINER-OWNED", "DESIGNED", "REGISTERED",
+                 "ALIVE", "IN-DISTRIBUTION", "EXITED", "UNREADABLE")
+# Gate 3's bound for THIS class: our test/tooling processes should finish in minutes, so two hours is
+# two orders out (the same figure the original census carried, and the same claim #1142 makes about an
+# 11 h run against a 26 m slowest shard). It is a class constant, not a global: a different class
+# needs its own.
+OVERLONG_S = 2 * 3600
+
+
+def orphan_verdict(pid: str, before: Optional[dict], after: Optional[dict], *,
+                   registered: set, chain: Optional[Sequence[str]] = None,
+                   designed: Optional[str] = None, cgroup_text: Optional[str] = None) -> dict:
+    """One orphan-pool candidate -> {state, reason, gate, reading}. NEVER signals anything.
+
+    Gate order is the recorded one (#1207 / #1142): the SAFETY gates first (a human's terminal, a
+    container's ownership, a registered job, a designed daemon), then liveness.
+    """
+    chain = list(chain if chain is not None else [])
+    reading: dict = {
+        "pid": pid,
+        "ppid": (before or {}).get("ppid", "?"),
+        "age_s": None,
+        "cpu_s": None,
+        "cpu_delta_s": None,
+        "chain": chain,
+        "cgroup": "container" if (cgroup_text and CONTAINER_CGROUP.search(cgroup_text))
+                  else ("unreadable" if cgroup_text is None else "host"),
+    }
+    if before is None:
+        return {"state": "EXITED", "reason": "not in the BEFORE snapshot", "gate": "0-snapshot",
+                "reading": reading}
+    age = etime_or_none(before.get("etime"))
+    reading["age_s"] = age
+    cpu_before = cpu_seconds(before.get("time", ""))
+    reading["cpu_s"] = cpu_before if cpu_before >= 0 else None
+    if after is None:
+        return {"state": "EXITED", "reason": "exited during the sample window", "gate": "1-liveness",
+                "reading": reading}
+    cpu_after = cpu_seconds(after.get("time", ""))
+    delta = cpu_after - cpu_before
+    reading["cpu_delta_s"] = round(delta, 2)
+    if cpu_before < 0 or cpu_after < 0:
+        return {"state": "UNREADABLE", "reason": "cpu-unreadable", "gate": "1-liveness",
+                "reading": reading}
+    if delta < 0:
+        return {"state": "UNREADABLE", "reason": "cpu-read-went-backwards", "gate": "1-liveness",
+                "reading": reading}
+
+    # ── gate 2: A HUMAN'S TERMINAL WINS EVERYTHING, AND IT IS CHECKED BEFORE ANY OTHER OWNER ──
+    # ⛔ THIS ORDER IS THE SAFETY PROPERTY, and it is not interchangeable with the others: the
+    # measured near-miss (#1207's pids 10589/10607) was a human's parked `codex` that every liveness
+    # gate would have called reapable. A container-owned or designed-daemon verdict reached first
+    # would also refuse to signal — but it would LABEL a human's process as a container's, and the
+    # next lane reading that census would have a false reason to act on. Human first, always.
+    human = [h for h in HUMAN if any(h in a for a in chain)]
+    if human:
+        return {"state": "KEEP-HUMAN", "reason": f"human-ancestor:{human[0]}", "gate": "2-ancestry",
+                "reading": reading}
+    # ── gate 6: a container is the unit; killing the process is a treadmill ──
+    ev = container_owner(pid, chain, cgroup_text)
+    if ev:
+        return {"state": "CONTAINER-OWNED", "reason": ev, "gate": "6-container",
+                "reading": reading}
+    # ── gates 4/5: a registered job or a designed daemon has an owner already ──
+    if pid in registered:
+        return {"state": "REGISTERED", "reason": "registered launchd job", "gate": "4-launchd",
+                "reading": reading}
+    if designed is None:
+        designed = designed_daemon(pid, before.get("args", ""))
+    if designed:
+        return {"state": "DESIGNED", "reason": designed, "gate": "5-designed",
+                "reading": reading}
+    # ── gate 1: parked, with the tolerance STATED (a sub-0.1 s twitch is not progress, and it is
+    #    also not evidence of a spin: the same reading comes from a parked fork child, a human's
+    #    prompt redraw and a timer wake) ──
+    if delta >= TOLERANCE_S:
+        return {"state": "ALIVE", "reason": f"cpu-advancing:+{delta:.2f}s/{TOLERANCE_S}s",
+                "gate": "1-liveness", "reading": reading}
+    # ── gate 3: age against THIS class's own expected distribution ──
+    if age is None:
+        return {"state": "UNREADABLE", "reason": "age-unreadable", "gate": "3-expected",
+                "reading": reading}
+    if age < OVERLONG_S:
+        return {"state": "IN-DISTRIBUTION", "reason": f"{age/3600:.1f}h < {OVERLONG_S/3600:.0f}h",
+                "gate": "3-expected", "reading": reading}
+    return {"state": "REAPABLE", "reason": f"parked +{delta:.2f}s in {age/3600:.1f}h, no owner on the walk",
+            "gate": "ALL", "reading": reading}
+
+
+def format_reading(v: dict) -> str:
+    """The numbers the verdict USED, on one line. A reaper that acts without them guessed."""
+    r = v["reading"]
+    age = "unreadable" if r["age_s"] is None else f"{r['age_s']:.0f}s"
+    cpu = "unreadable" if r["cpu_s"] is None else f"{r['cpu_s']:.2f}s"
+    d = "unreadable" if r["cpu_delta_s"] is None else f"{r['cpu_delta_s']:+.2f}s"
+    return (f"reading pid={r['pid']} ppid={r['ppid']} age={age} cpu={cpu} delta={d} "
+            f"chain={' > '.join(r['chain'][:5]) or '(empty)'} cgroup={r['cgroup']}")
+
+
 # ═════════════════════════════════════════════════════════════════════════════════════════════
 # THE `pi` SESSION POOL — four states, three gates, one verdict (header: "THE `pi` POOL")
 # ═════════════════════════════════════════════════════════════════════════════════════════════
@@ -1396,52 +1568,62 @@ def main() -> int:
     after = ps_fields()
 
     reap, report = [], []
-    for pid, r in sorted(cands.items(), key=lambda kv: etime_seconds(kv[1]["etime"]),
+    for pid, r in sorted(cands.items(), key=lambda kv: etime_or_none(kv[1]["etime"]) or 0.0,
                          reverse=True):
         now = after.get(pid)
-        if now is None:
-            print(f"  {pid}  EXITED during sample — nothing to do")
-            continue
-        d = cpu_seconds(now["time"]) - cpu_seconds(r["time"])
-        if d < 0:
-            d = -1.0
-        parked = 0.0 <= d < TOLERANCE_S
-        elapsed = etime_seconds(r["etime"])
-        path = ancestry(pid, before)
-        human = [h for h in HUMAN if any(h in p for p in path)]
-        is_reg = pid in reg
-        designed = designed_daemon(pid, r["args"])
-        # gate 3: our test/tooling class should finish in minutes; >=2h is two orders out.
-        overlong = elapsed >= 2 * 3600
-
-        verdicts = {
-            "1_cpu": "PARKED" if parked else ("NEEDS-READ" if d < 0 else f"ALIVE +{d:.2f}s"),
-            "2_ancestry": "human:" + human[0] if human else "no-human-ancestor",
-            "3_expected": f"{elapsed/3600:.1f}h " + ("OVERLONG" if overlong else "plausible"),
-            "4_launchd": "REGISTERED (never reap)" if is_reg else "unmanaged",
-            "5_designed": designed or "no daemon trace",
-        }
+        chain = ancestry(pid, before)
+        v = orphan_verdict(pid, r, now, registered=reg, chain=chain)
         print(f"  {pid}  {r['comm']}")
         print(f"        {r['args'][:130]}")
-        for k, v in verdicts.items():
-            print(f"        gate {k:12s} {v}")
-
-        if is_reg or human or designed or not parked or not overlong:
-            report.append((pid, verdicts))
-            print("        => REPORT ONLY (a gate did not pass)\n")
-        else:
+        # ⛔ THE READING IS PRINTED BEFORE THE VERDICT, ON EVERY ROW (#1142). A reaper that acts
+        # without printing the numbers it acted on is indistinguishable from one that guessed, and
+        # the numbers are also what lets an operator REFUTE a wrong decision after the fact — which
+        # is the only protection a `--apply` run has.
+        print(f"        {format_reading(v)}")
+        print(f"        => {v['state']}  ({v['gate']}: {v['reason']})")
+        if v["state"] == "REAPABLE":
             reap.append((pid, r))
-            print("        => PASSES ALL FIVE GATES\n")
+            print("        => PASSES EVERY GATE\n")
+        else:
+            report.append((pid, v))
+            print("        => REPORT ONLY\n")
 
-    print(f"==== {len(reap)} reapable · {len(report)} report-only ====")
+    # The four classes that are NOT "a gate did not pass" are counted separately, because reading
+    # them as one number is how `container-owned` and `human-owned` became the same word.
+    def _n(state: str) -> int:
+        return sum(1 for _p, v in report if v["state"] == state)
+
+    print(f"==== {len(reap)} reapable · {len(report)} report-only "
+          f"(human {_n('KEEP-HUMAN')} · container-owned {_n('CONTAINER-OWNED')} · "
+          f"designed {_n('DESIGNED')} · registered {_n('REGISTERED')} · "
+          f"alive {_n('ALIVE')} · in-distribution {_n('IN-DISTRIBUTION')} · "
+          f"unreadable/exited {_n('UNREADABLE') + _n('EXITED')}) ====")
     if not a.apply:
         print("dry run — re-run with --apply to SIGTERM the reapable set.")
         return 0
 
     for pid, r in reap:
+        # ⛔ SIGNAL THE SCOPE, NOT THE PID (#1142). The measured 16-day fixture RESPAWNED whenever a
+        # child was killed, because the parent loop was still running — so a pid-only reap reports
+        # success over a population that regenerates within seconds. When the candidate is a group
+        # leader (`pgid == pid`, which is what `set -m` and `setpgrp` callers produce) the whole group
+        # goes, and the row says which primitive was used. When it is NOT a leader there is no group
+        # of ours to signal, so the pid is signalled and the row says THAT — a bare `SIGTERM -> pid`
+        # line is indistinguishable from a scoped kill without the column.
+        scope = "pid"
         try:
-            os.kill(int(pid), 15)
-            print(f"  SIGTERM -> {pid} ({r['comm']})")
+            pgid = os.getpgid(int(pid))
+        except OSError:
+            pgid = -1
+        if pgid == int(pid):
+            scope = "group"
+        try:
+            if scope == "group":
+                os.killpg(pgid, 15)
+                print(f"  SIGTERM -> group {pgid} (pid {pid} leads it) ({r['comm']})")
+            else:
+                os.kill(int(pid), 15)
+                print(f"  SIGTERM -> pid {pid} (no process group of its own) ({r['comm']})")
         except ProcessLookupError:
             # ⛔ `print`, NOT `log`: `log` is the closure defined INSIDE `_apply_parked`. This is
             # the ORPHAN pool's apply path (a different function), where an undefined `log` would
@@ -1455,9 +1637,20 @@ def main() -> int:
     still = ps_fields()
     for pid, r in reap:
         if pid in still:
+            # The escalation follows the SAME scope as the first signal — a group that survived
+            # TERM gets a group SIGKILL. Falling back to a bare pid here would kill exactly one
+            # member of a group that is still running its loop, i.e. regenerate the population.
             try:
-                os.kill(int(pid), 9)
-                print(f"  SIGKILL -> {pid} (did not exit on TERM)")
+                try:
+                    leads = os.getpgid(int(pid)) == int(pid)
+                except OSError:
+                    leads = False
+                if leads:
+                    os.killpg(os.getpgid(int(pid)), 9)
+                    print(f"  SIGKILL -> group {pid} (did not exit on TERM)")
+                else:
+                    os.kill(int(pid), 9)
+                    print(f"  SIGKILL -> pid {pid} (did not exit on TERM; no group of its own)")
             except Exception as e:
                 print(f"  {pid} still alive, kill failed: {e}")
         else:

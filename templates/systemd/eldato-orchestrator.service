@@ -96,6 +96,14 @@ RestartSec={{RESTART_SEC}}
 # rationale — "a stop must not orphan a half-spawned worker" — does not survive contact with the
 # measured shape: a LANE lives in a tmux session on the shared server, which `mixed` kills wholesale
 # rather than selectively, and the helpers that are genuine children are short-lived `gh`/`git` clients.
+# KILLMODE-PROCESS-JUSTIFIED(#2402): `mixed`/`control-group` SIGKILLs this unit's whole control group,
+# and that group contains the SHARED per-user tmux server (born here when no server was running), so a
+# stop would kill every lane on the box mid-flight — before `cmd_stop`'s ownership proof can run.
+# `process` signals the controller, which traps TERM and exits in ~0.1 s (agent-infra#1715).
+# KILLMODE-CONTAINMENT(#1142): what this unit detaches is a tmux SESSION, owned and torn down by
+# `cmd_stop`'s ownership proof (#1856), and a reparented lane `pi` is owned by the `pi` pool census
+# (`scripts/orphan-reap.py --pool pi`, the one liveness verdict). So `KillMode=process` does not leave
+# an unowned process population behind — which is the only condition under which it is defensible.
 KillMode=process
 TimeoutStopSec=30
 # ⛔ THE START BOUND IS THE PROCESS'S, NOT THIS DIRECTIVE (review P1, #2402). `ExecStart` runs the WHOLE of

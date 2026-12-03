@@ -665,6 +665,19 @@ jobs:
         # pass requires each of gates 1-3 to be load-bearing (drop one and its paired test must
         # go RED). Its own step, so one verdict cannot suppress another.
         run: python3.12 scripts/orphan-reap.test.py --mutations
+      - name: orphan-pool reaper gate suite (#1142, zero-dep)
+        timeout-minutes: 4
+        # The ORPHAN pool had no suite at all: its decision was five chained conditions inside the
+        # census loop, so a gate could only be exercised by running a census over the live `ps` — i.e.
+        # never. That is how a reaper "existed" for sixteen days while three test children burned 1.5
+        # cores (agent-infra#1142). The `pi`-pool suite above cannot cover it: different population,
+        # different gates. This one drives the pool through injected `ps` / launchd / cgroup / daemon
+        # readings (no live process is touched; `os.kill` and `os.killpg` are recorders), and its
+        # --mutations pass requires gates 1, 2, 3, 5 and 6 to be load-bearing — including the two
+        # that carry a safety property: a human-terminal ancestor is NEVER signalled, and a
+        # container-owned child is classified rather than killed (a container restarts what we kill,
+        # so reporting that as "reaped" is a false PASS).
+        run: python3.12 scripts/orphan-reap-orphan.test.py --mutations
       - name: finished-lane reaper suite (#2163, zero-dep)
         timeout-minutes: 11
         # A lane's reader treats a missing `<tag>.rc` as RUNNING, so a print-mode `pi` whose turn

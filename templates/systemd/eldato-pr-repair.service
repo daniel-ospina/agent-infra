@@ -106,6 +106,14 @@ RestartSec=15
 # `disown`ed by the dispatcher and are supposed to outlive the pass. ⛔ Any future ExecStart that
 # reaches `nonblocking-dispatch.sh` needs this property too — `pr-repair-loop.test.sh` asserts it for
 # every shipped unit rather than trusting the next author to remember.
+# KILLMODE-PROCESS-JUSTIFIED(#2716): a pass DISPATCHES by backgrounding workers through
+# `nonblocking-dispatch.sh` and returning at once, so a cgroup teardown at the end of the pass SIGTERMs
+# the workers it just started (two workers "launched, running", 0-byte logs, no `.rc`, 290 MB of orphan
+# worktrees, `is-active=active` throughout).
+# KILLMODE-CONTAINMENT(#1142): those workers are lanes with a lifecycle owner — the dispatcher writes
+# `.rc`/`.end` per worker, and one that reparents is owned by the `pi` pool census
+# (`scripts/orphan-reap.py --pool pi`). `scripts/lib/exec-scope.sh` is the wrapper that collects a
+# worker's own subtree. `scripts/check-killmode-audit.sh` keeps these two lines honest.
 KillMode=process
 TimeoutStopSec=30
 StandardOutput=journal
