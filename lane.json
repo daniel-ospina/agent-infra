@@ -1,0 +1,23 @@
+{
+  "_ref": "refs/lanes/cmux.kfixer-14987-1796248163-p1055640-866f5baa",
+  "_sha": "3c727490b84c8066fcd03baad910133626d7f1e9",
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1796266552,
+  "host": "cmux",
+  "issue": 14987,
+  "kind": "fixer",
+  "lane_id": "cmux.kfixer-14987-1796248163-p1055640-866f5baa",
+  "lease_until": 1796303152,
+  "pid": 1055640,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796248163,
+  "state": "RUNNING",
+  "tag": "14987",
+  "worktree": "/home/cmux/tortoise"
+}
