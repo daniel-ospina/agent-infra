@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15068-1796317213-p1076475-78193906",
+  "_sha": "4e412e04d279d4417e3613e50d4a9bdd286d0af4",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15068.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15049-guard-holder-scoping"
+    },
+    {
+      "kind": "sha",
+      "value": "8a09013f12578a4e840e93e34ebbf167e1ab7b1d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15068"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "duration_s": 4873,
+  "ended_at": 1796322086,
+  "exit_code": 0,
+  "heartbeat_at": 1796322086,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15068-1796317213-p1076475-78193906",
+  "lease_until": 1796329886,
+  "pid": 1076475,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796317213,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15068",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15068"
+}
