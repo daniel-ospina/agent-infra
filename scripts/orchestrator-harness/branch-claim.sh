@@ -345,7 +345,7 @@ cmd_install_hook() {
 # NO ref while being present, executable, ours-by-marker and syntax-clean — the "inert while LOOKING
 # installed" class this block already names for NOT-EXECUTABLE, reached a different way.
 # So the last two arms are BYTE COMPARISONS against this tree, which is what "current" actually means:
-#   GATE-STALE  the gate the hook names is not the `branch-claim.sh` beside this verifier
+#   GATE-STALE  the gate the hook would RUN is not the `branch-claim.sh` beside this verifier
 #   HOOK-STALE  the hook itself is not what this tree's template installs
 # A byte compare, not a path compare: a byte-identical copy at another path (a consumer repo's
 # vendored tree, a synced `$O` reached by a different root) IS current and must not be flagged, and
@@ -367,8 +367,8 @@ cmd_install_hook() {
 # So the resolution below answers "which gate would this hook RUN?" by replaying the hook's own
 # resolution order, and the byte compare is applied to THAT path. Every claim left in the text is then
 # one this verifier has measured: `…refuses EVERY push` is printed only when the fallback finds no gate
-# either (the hook's `[ -n "$bc" ] || exit 1` branch), and a fallback that resolves to an OLDER gate is
-# named `GATE-STALE` instead of hiding behind "absent".
+# either (the hook's `[ -n "$bc" ] || exit 1` branch), and a fallback that resolves to a DIFFERENT gate
+# is named `GATE-STALE` instead of hiding behind "absent".
 # ⛔ ONE BOUNDED ANSWER, NOT A SECOND REAPER: this adds no new state and no new caller — it makes the
 # existing verifier's answer true (recorded decision #2034: extend the instrument, never add one).
 hook_effective_gate() { # <hooks-dir> <baked-gate> -> "<class>??<path>", '' when nothing resolves
@@ -495,7 +495,28 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
       # push from an environment WITHOUT that variable is REFUSED. The seam's path is named because it
       # is what a lane shell runs — and byte-compared, because it is also what that shell ENFORCES.
       gate="$_eff"
-      if [ -f "$SELF_DIR/branch-claim.sh" ] && ! cmp -s "$gate" "$SELF_DIR/branch-claim.sh"; then
+      # ⛔ `cmp` IS THREE-VALUED AND rc 2 IS NOT "THEY DIFFER" (review cycle 3, MEASURED): 1 is
+      # "differ", 2 is "could not compare" — a directory candidate (the hook would exec it and die), or
+      # an executable-but-unreadable file. Collapsing 2 into 1 made the fault below assert a byte
+      # comparison that never ran, and the hook's behaviour there is the OPPOSITE of "enforces that
+      # copy": it enforces nothing and REFUSES. So 2 is the file's own CANNOT-VERIFY answer.
+      _crc=0
+      if [ -f "$SELF_DIR/branch-claim.sh" ]; then
+        cmp -s "$gate" "$SELF_DIR/branch-claim.sh" || _crc=$?
+        # ⛔ POLARITY, NOT VOCABULARY: 0 (same) and 1 (differ) are the ONLY answers this arm knows how
+        # to read. ANY other rc — 2 today, anything cmp grows tomorrow — is CANNOT-VERIFY, never a
+        # green and never a claimed difference. Measured: handling 1 and 2 with an open `if` left rc 3
+        # falling through to HOOK-OK, a false PASS over a gate nobody compared.
+        case "$_crc" in
+          0|1) : ;;
+          *)
+            printf 'HOOK-UNVERIFIED %s: cannot compare %s with %s (cmp rc %s — not "same" and not "different", so the hook cannot run it either) — no generation answer\n' \
+              "$_host" "$gate" "$SELF_DIR/branch-claim.sh" "$_crc"
+            return 2
+            ;;
+        esac
+      fi
+      if [ "$_crc" = 1 ]; then
         fault="GATE-FALLBACK-ENV (this checkout carries NO gate of its own: $hook's baked gate does not resolve and neither of its hooks-dir fallbacks is an executable gate, so a push from an environment without a seam is REFUSED. The only gate reachable here is $gate, through a variable in THIS process's environment (BRANCH_CLAIM_BIN or AGENT_INFRA_PATH) — and it is NOT the current generation ($SELF_DIR/branch-claim.sh), so a push that exports that variable enforces THAT copy's scope; bake the gate instead; $_remedy)"
       else
         fault="GATE-FALLBACK-ENV (this checkout carries NO gate of its own: $hook's baked gate does not resolve and neither of its hooks-dir fallbacks is an executable gate, so a push from an environment without a seam is REFUSED. A push from an environment that exports BRANCH_CLAIM_BIN or AGENT_INFRA_PATH runs $gate, which IS current — name the seam, not the checkout: the branch is gated only for a pusher that carries it; $_remedy)"
@@ -506,15 +527,38 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
       # and before this arm it was reported as "absent" and never read.
       # ⛔ AND `cmp -s` ANSWERS ONE QUESTION — DO THE BYTES DIFFER — SO THE FAULT REPORTS THAT AS THE
       # MEASURED FACT AND MARKS THE CAUSE UNCLASSIFIED (review residual, same class as the "refuses
-      # EVERY push" sentence this PR removed). The sentence
+      # EVERY push" sentence this PR removed). And rc 2 is NOT "they differ" (review cycle 3): a
+      # candidate the comparison could not read is reported CANNOT-VERIFY, not as a generation fault.
+      # The sentence
       # used to name a CAUSE: it said the copy "can be the pre-#4260 three-prefix default" over a test
       # that had classified nothing, so a copy differing by one unrelated comment drew a claim about
       # SCOPE the verifier never read — an instrument asserting a fact about an artifact it did not
       # measure. The difference is now explicitly reported as unclassified, and the row is unchanged in
       # polarity: a differing gate is still a fault, still rc 1, still names the path that executes.
+      # ⛔ AND THE CLAUSE IS QUALIFIED OVER THE PUSHER'S ENVIRONMENT (review cycle 3): `$_eff` is the
+      # ENV-FREE resolution, while the hook prefers `BRANCH_CLAIM_BIN`/`$AGENT_INFRA_PATH` FIRST, so a
+      # pusher exporting either runs someone else's copy. `GATE-FALLBACK-ENV` already said "a push from
+      # an environment without a seam"; this row, the one most likely to be read as "this box's gate is
+      # X", now says it too.
       gate="$_eff"
-      if [ -f "$SELF_DIR/branch-claim.sh" ] && ! cmp -s "$gate" "$SELF_DIR/branch-claim.sh"; then
-        fault="GATE-STALE ($gate is not the gate this verifier ships ($SELF_DIR/branch-claim.sh) — the two files DIFFER byte for byte, so the hook enforces THAT copy's rules rather than the ones this verdict implies; the difference was NOT classified (an older scope and an unrelated edit are indistinguishable to a byte test), so treat this box as enforcing an unknown variant of the gate; $_remedy)"
+      _crc=0
+      if [ -f "$SELF_DIR/branch-claim.sh" ]; then
+        cmp -s "$gate" "$SELF_DIR/branch-claim.sh" || _crc=$?
+        # ⛔ POLARITY, NOT VOCABULARY: 0 (same) and 1 (differ) are the ONLY answers this arm knows how
+        # to read. ANY other rc — 2 today, anything cmp grows tomorrow — is CANNOT-VERIFY, never a
+        # green and never a claimed difference. Measured: handling 1 and 2 with an open `if` left rc 3
+        # falling through to HOOK-OK, a false PASS over a gate nobody compared.
+        case "$_crc" in
+          0|1) : ;;
+          *)
+            printf 'HOOK-UNVERIFIED %s: cannot compare %s with %s (cmp rc %s — not "same" and not "different", so the hook cannot run it either) — no generation answer\n' \
+              "$_host" "$gate" "$SELF_DIR/branch-claim.sh" "$_crc"
+            return 2
+            ;;
+        esac
+      fi
+      if [ "$_crc" = 1 ]; then
+        fault="GATE-STALE ($gate is not the gate this verifier ships ($SELF_DIR/branch-claim.sh) — the two files DIFFER byte for byte, so a push from an environment without a seam runs THAT copy's rules rather than the ones this verdict implies; the difference was NOT classified (an older scope and an unrelated edit are indistinguishable to a byte test), so treat this box as enforcing an unknown variant of the gate; $_remedy)"
       fi
     fi
   fi

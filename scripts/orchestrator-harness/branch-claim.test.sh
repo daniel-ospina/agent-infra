@@ -899,6 +899,22 @@ else
   # (i) the consequence, measured: a REAL push through the installed hook in each state.
   git -C "$T/gen" checkout -q -B fbprobe 2>/dev/null || bad "15) fixture: cannot branch gen for the push probe"
   _fbpush() { ( cd "$T/gen" && env -u BRANCH_CLAIM_BIN -u AGENT_INFRA_PATH git push -q origin "fbprobe:refs/heads/fbprobe-$1" >/dev/null 2>&1 ); }
+  # ⛔ PIN THE FIXTURE, NOT JUST THE OUTCOME (review cycle 3, MEASURED): both `stale` and `cur` assert
+  # rc 0 and both succeed, so neither identifies WHICH gate ran — if the narrow-scope copy were missing
+  # from disk at this moment the two arms would pass while measuring the same gate twice, which is the
+  # regression cycle 1 shipped. This asserts the subject is on disk before the probe fires.
+  # ⛔ AND THE PIN MUST BE A MEASUREMENT, NOT A SUBSTRING (MEASURED on my own first two attempts).
+  # `grep -F 'integration/* fix/* rescue/*'` passes against the CURRENT gate too — that literal appears
+  # in branch-claim.sh's own comments — and so does `grep -F 'BRANCH_CLAIM_PATTERN:-integration…'`, which
+  # the shipped file also quotes when it documents the pre-#4260 default. Both mutants passed while the
+  # arm measured the wrong subject, twice. A pin that cannot fail is not a pin, so this one is the byte
+  # test: the gate under the stale probe must DIFFER from the gate shipped beside it. That is precisely
+  # the property whose loss made `stale` and `cur` the same measurement.
+  if cmp -s "$FBDIR/branch-claim.sh" "$BC" 2>/dev/null; then
+    bad "15) the gate under the stale probe is BYTE-IDENTICAL to the shipped gate — the probe would measure the current gate twice and pass for the wrong reason"
+  else
+    ok "15) the gate under the stale probe is NOT the shipped gate (so it is a different measurement from the cur probe, not the same one twice)"
+  fi
   _fbpush stale; _r15h=$?
   case "$_r15h" in 0) ok "15) …and a REAL push under that STALE fallback (env-free) gate SUCCEEDS — the state pre-fix called an outage, and the 'worse than reported' one" ;; *) bad "15) push under a stale env-free fallback rc=$_r15h (want 0): this arm is what the GATE-STALE row exists for" ;; esac
   cp "$BC" "$FBDIR/branch-claim.sh"     # restore current
@@ -924,9 +940,19 @@ else
     # ⛔ THE CLASS PIN IS "NOT classified", NOT A BLACKLIST OF HISTORY. Denying only `three-prefix`
     # passes a REWORDED scope claim ("the pre-widening default", "a narrower pattern"); requiring the
     # unclassified statement is what a guessed cause cannot satisfy.
-    case "$_g15h2" in *"NOT classified"*|*[Uu]nclassified*) ok "15) …and marking the difference UNCLASSIFIED, so no cause is asserted over bytes it never read" ;; *) bad "15) the verdict asserts without marking the difference unclassified: $_g15h2" ;; esac
+    case "$_g15h2" in *[Nn][Oo][Tt]" "classified*|*[Uu]nclassified*) ok "15) …and marking the difference UNCLASSIFIED, so no cause is asserted over bytes it never read" ;; *) bad "15) the verdict asserts without marking the difference unclassified: $_g15h2" ;; esac
     case "$_g15h2" in *three-prefix*|*"pre-#4260"*|*"narrower"*) bad "15) the verdict named a CAUSE it never measured (three-prefix / pre-#4260 / narrower) over a comment-only difference — report the difference read, never guess it" ;; *) ok "15) …and names no scope as the cause (no three-prefix / pre-#4260 / narrower claim)" ;; esac
   fi
+  # ⛔ `cmp` rc 2 IS NOT "THEY DIFFER" (review cycle 3, MEASURED). A DIRECTORY candidate is `-x`, so the
+  # verifier resolves it — and the hook would exec it and die, so the behaviour there is "refuses", the
+  # OPPOSITE of "enforces that copy's rules". Collapsing rc 2 into 1 made the fault assert a byte
+  # comparison that never ran, which is the class this change exists to end.
+  rm -f "$FBDIR/branch-claim.sh"; mkdir -p "$FBDIR/branch-claim.sh"
+  _g15h3="$(fb_verdict)"; _r15h3=$?
+  case "$_r15h3" in 2) ok "15) a fallback candidate that is a DIRECTORY is CANNOT-VERIFY (rc 2), not a generation fault" ;; *) bad "15) directory candidate rc=$_r15h3 (want 2): $_g15h3" ;; esac
+  case "$_g15h3" in *HOOK-UNVERIFIED*) ok "15) …and says it cannot verify, naming cmp" ;; *) bad "15) directory candidate verdict: $_g15h3" ;; esac
+  case "$_g15h3" in *GATE-STALE*) bad "15) …and does NOT claim the two files differ — cmp never compared them: $_g15h3" ;; *) ok "15) …without claiming a difference it did not measure" ;; esac
+  rmdir "$FBDIR/branch-claim.sh" 2>/dev/null
   rm -rf "$T/gen/scripts"
   _fbpush bare; _r15i=$?
   case "$_r15i" in 0) bad "15) a push with NO resolvable gate SUCCEEDED — then 'refuses EVERY push' is still not the whole truth" ;; *) ok "15) …while with NO resolvable gate the same push is REFUSED — the one state the sentence is about" ;; esac
