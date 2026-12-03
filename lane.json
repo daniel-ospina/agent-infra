@@ -1,0 +1,23 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-fix-4302-1796321856-p880694-c79ec59a",
+  "_sha": "8f056f90fda41a8143a461f58abe3b86bbd2fa90",
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3300,
+  "exit_code": null,
+  "heartbeat_at": 1796323522,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-fix-4302-1796321856-p880694-c79ec59a",
+  "lease_until": 1796326822,
+  "pid": 880694,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796321856,
+  "state": "RUNNING",
+  "tag": "fix-4302",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fix-4302"
+}
