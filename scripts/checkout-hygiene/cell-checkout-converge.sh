@@ -580,7 +580,11 @@ converge_one() { # <repo>
   if [ "$detached" = "1" ]; then
     if ! ATTACH_OUT="$(bash "$ATTACH_SH" "$repo" "$branch" 2>&1)"; then
       printf '%s\n' "$ATTACH_OUT" | sed 's/^/  attach: /' >&2
-      emit 3 refused "why=attach-failed behind=$behind_before branch=$branch dirty=$dirty"
+      # ⛔ `base_ahead=` IS EMITTED BY BOTH PRODUCERS OF THIS LABEL. The other one is the plan-stage gate
+      # above; `--help` documents the field unconditionally, so a producer that omitted it would make the
+      # documented contract false for this arm (review round 3). At this point it is 0 by construction —
+      # the plan-stage gate already refused any `> 0` — and saying so is what keeps the field honest.
+      emit 3 refused "why=attach-failed base_ahead=$local_ahead behind=$behind_before branch=$branch dirty=$dirty"
       return 3
     fi
     [ "$did" = "salvaged" ] || did="attached"
