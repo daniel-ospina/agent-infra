@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-pin-4302-1796332650-p1066598-9591dcac",
+  "_sha": "3085bf564c73a9ba2d2d9716008d16ac19e08f05",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/pin-4302.log"
+    },
+    {
+      "kind": "branch",
+      "value": "pr-4302-pin"
+    },
+    {
+      "kind": "sha",
+      "value": "bd1cad9fb2f8111ef3414fe079121905cd49f101"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/pin-4302"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2100,
+  "duration_s": 1561,
+  "ended_at": 1796334211,
+  "exit_code": 143,
+  "heartbeat_at": 1796334211,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-pin-4302-1796332650-p1066598-9591dcac",
+  "lease_until": 1796336311,
+  "pid": 1066598,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796332650,
+  "state": "FAILED",
+  "tag": "pin-4302",
+  "worktree": "/home/cmux/agent-infra/.worktrees/pin-4302"
+}
