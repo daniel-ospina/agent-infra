@@ -896,21 +896,6 @@ else
   _g15f="$(fb_verdict)"; _r15f=$?
   case "$_r15f" in 1) ok "15) an env-free fallback gate ONE GENERATION STALE fails (rc 1) — byte-compared at the path that executes" ;; *) bad "15) fallback-stale rc=$_r15f (want 1): $_g15f" ;; esac
   case "$_g15f" in *GATE-STALE*".git/hooks/../../scripts/orchestrator-harness/branch-claim.sh"*) ok "15) …naming GATE-STALE and the FALLBACK path (pre-fix this read GATE-ABSENT, and the stale gate was never read)" ;; *) bad "15) verdict does not name the stale fallback: $_g15f" ;; esac
-  # ⛔ (h2) THE BYTE TEST MEASURES INEQUALITY, NOT A CAUSE (review residual, same class as the
-  # "refuses EVERY push" sentence). `cmp -s` says the two files DIFFER; it never says HOW. So a copy
-  # differing by ONE unrelated byte drew the same sentence as a copy carrying an older scope — the
-  # verdict named "the pre-#4260 three-prefix default" over a difference it had not read. This arm is
-  # the one the old wording cannot pass: the fixture differs by a comment, so any scope claim is a guess.
-  { cat "$BC"; printf '# differs by nothing but this line; the SCOPE is identical\n'; } > "$FBDIR/branch-claim.sh"
-  if cmp -s "$BC" "$FBDIR/branch-claim.sh"; then
-    bad "15) the unrelated-bytes mutant is IDENTICAL — arm (h2) is unpinned"
-  else
-    _g15h2="$(fb_verdict)"; _r15h2=$?
-    case "$_r15h2" in 1) ok "15) a fallback gate differing by ONE unrelated byte is STILL refused (rc 1) — the byte test stays fail-closed whatever the difference means" ;; *) bad "15) unrelated-bytes fallback rc=$_r15h2 (want 1): $_g15h2" ;; esac
-    case "$_g15h2" in *GATE-STALE*) ok "15) …naming GATE-STALE" ;; *) bad "15) unrelated-bytes verdict: $_g15h2" ;; esac
-    case "$_g15h2" in *DIFFER*|*differ*) ok "15) …and stating the MEASURED fact (the bytes differ), which is all a byte test knows" ;; *) bad "15) the verdict does not state what was measured (that the bytes differ): $_g15h2" ;; esac
-    case "$_g15h2" in *three-prefix*|*"pre-#4260"*) bad "15) the verdict named a CAUSE it never measured ('three-prefix'/'pre-#4260') over a one-byte difference — report the difference read, never guess it" ;; *) ok "15) …and does NOT name a cause it never measured (no scope claim over an unclassified difference)" ;; esac
-  fi
   # (i) the consequence, measured: a REAL push through the installed hook in each state.
   git -C "$T/gen" checkout -q -B fbprobe 2>/dev/null || bad "15) fixture: cannot branch gen for the push probe"
   _fbpush() { ( cd "$T/gen" && env -u BRANCH_CLAIM_BIN -u AGENT_INFRA_PATH git push -q origin "fbprobe:refs/heads/fbprobe-$1" >/dev/null 2>&1 ); }
@@ -919,6 +904,29 @@ else
   cp "$BC" "$FBDIR/branch-claim.sh"     # restore current
   _fbpush cur; _r15g=$?
   case "$_r15g" in 0) ok "15) …and under the CURRENT env-free fallback gate it also succeeds (so pre-fix's 'refuses EVERY push' was false)" ;; *) bad "15) push under a current fallback rc=$_r15g (want 0): the consequence sentence is wrong in the doc and here" ;; esac
+  # ⛔ (h2) THE BYTE TEST MEASURES INEQUALITY, NOT A CAUSE (review residual, same class as the
+  # "refuses EVERY push" sentence). `cmp -s` says the two files DIFFER; it never says HOW. So a copy
+  # differing by one unrelated LINE drew the same sentence as a copy carrying an older scope — the
+  # verdict named "the pre-#4260 three-prefix default" over a difference it had not read. This arm is
+  # the one the old wording cannot pass: the fixture differs by a comment only, so any scope claim is a
+  # guess.
+  # ⛔ PLACED AFTER THE (i) PUSH PROBES ON PURPOSE (review cycle 1, MEASURED): this fixture overwrites
+  # `$FBDIR/branch-claim.sh`, and the probe above must push under the NARROW-SCOPE copy, not this one —
+  # inserted before it, `_fbpush stale` and `_fbpush cur` became the same measurement twice.
+  { cat "$BC"; printf '# differs by nothing but this line; the SCOPE is identical\n'; } > "$FBDIR/branch-claim.sh"
+  if cmp -s "$BC" "$FBDIR/branch-claim.sh"; then
+    bad "15) the unrelated-line mutant is IDENTICAL — arm (h2) is unpinned"
+  else
+    _g15h2="$(fb_verdict)"; _r15h2=$?
+    case "$_r15h2" in 1) ok "15) a fallback gate differing by ONE unrelated line (a comment, not a scope change) is STILL refused (rc 1) — the byte test stays fail-closed whatever the difference means" ;; *) bad "15) unrelated-line fallback rc=$_r15h2 (want 1): $_g15h2" ;; esac
+    case "$_g15h2" in *GATE-STALE*) ok "15) …naming GATE-STALE" ;; *) bad "15) unrelated-line verdict: $_g15h2" ;; esac
+    case "$_g15h2" in *"the two files DIFFER byte for byte"*) ok "15) …and stating the MEASURED fact in the words the code emits (the bytes differ), which is all a byte test knows" ;; *) bad "15) the verdict does not state what was measured (that the bytes differ): $_g15h2" ;; esac
+    # ⛔ THE CLASS PIN IS "NOT classified", NOT A BLACKLIST OF HISTORY. Denying only `three-prefix`
+    # passes a REWORDED scope claim ("the pre-widening default", "a narrower pattern"); requiring the
+    # unclassified statement is what a guessed cause cannot satisfy.
+    case "$_g15h2" in *"NOT classified"*) ok "15) …and marking the difference UNCLASSIFIED, so no cause is asserted over bytes it never read" ;; *) bad "15) the verdict asserts without marking the difference unclassified: $_g15h2" ;; esac
+    case "$_g15h2" in *three-prefix*|*"pre-#4260"*|*"narrower"*) bad "15) the verdict named a CAUSE it never measured (three-prefix / pre-#4260 / narrower) over a comment-only difference — report the difference read, never guess it" ;; *) ok "15) …and names no scope as the cause (no three-prefix / pre-#4260 / narrower claim)" ;; esac
+  fi
   rm -rf "$T/gen/scripts"
   _fbpush bare; _r15i=$?
   case "$_r15i" in 0) bad "15) a push with NO resolvable gate SUCCEEDED — then 'refuses EVERY push' is still not the whole truth" ;; *) ok "15) …while with NO resolvable gate the same push is REFUSED — the one state the sentence is about" ;; esac

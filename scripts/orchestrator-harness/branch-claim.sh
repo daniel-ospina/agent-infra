@@ -504,8 +504,9 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
       # From here `$_eff` resolves from the CHECKOUT alone (baked, or a hooks-dir fallback) — no seam.
       # Byte-compare THAT: a fallback copy carrying an older scope is exactly as stale as a baked one,
       # and before this arm it was reported as "absent" and never read.
-      # ⛔ AND `cmp -s` ANSWERS ONE QUESTION — DO THE BYTES DIFFER — SO THE FAULT REPORTS ONLY THAT
-      # (review residual, same class as the "refuses EVERY push" sentence this PR removed). The sentence
+      # ⛔ AND `cmp -s` ANSWERS ONE QUESTION — DO THE BYTES DIFFER — SO THE FAULT REPORTS THAT AS THE
+      # MEASURED FACT AND MARKS THE CAUSE UNCLASSIFIED (review residual, same class as the "refuses
+      # EVERY push" sentence this PR removed). The sentence
       # used to name a CAUSE: it said the copy "can be the pre-#4260 three-prefix default" over a test
       # that had classified nothing, so a copy differing by one unrelated comment drew a claim about
       # SCOPE the verifier never read — an instrument asserting a fact about an artifact it did not
