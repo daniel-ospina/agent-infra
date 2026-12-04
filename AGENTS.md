@@ -482,6 +482,36 @@ This is bounded hard, and a lane that reads it as a general licence has read it 
 
 ---
 
+- **⛔ TESTS PROVE THE PRODUCT WORKS, AT THE COARSEST SENSIBLE GRAIN — they do not pin the design.**
+  Owner ruling (2026-12-03): *"A test that has failed is not necessarily a good test. We don't need
+  mega-granular tests because agents can find bugs relatively well. The point is test coverage across
+  the functionality, so e.g. 10 overly granular tests are worse than 1 bigger test, as the mega-granular
+  tests can have failed but might be testing for a specific design (the code should be the design)
+  rather than for an output/functionality."*
+  **The code IS the design.** A test asserts an **output or a functionality**; the implementation under it
+  is free to change. A test that constrains *how* something is built is not coverage — it is a second,
+  worse copy of the design, and it fails whenever the design legitimately improves.
+  - **One test per functionality, at the largest sensible grain.** Ten granular tests describing one
+    behaviour are worse than one test asserting it: each facet is a design assertion, and any of them can
+    red for a reason that is not a defect.
+  - **"It caught a bug once" is not evidence to keep it** — the bug may have been the test's own
+    assumption about the design. ⛔ Do not use a past failure to justify a test; that reasoning preserves
+    exactly the ones that pin shape.
+  - **Coverage is counted in behaviours, never in assertions.** Under-covered = a user-visible behaviour
+    has no test. Over-covered = the same behaviour has five design-shaped ones.
+  - **Keep:** functionality/output coverage; data-loss, security and integrity invariants; customer
+    contract surfaces (MCP/SDK calls, the write path, search, onboarding).
+  - **Delete or collapse:** shape-pinning (key order, log wording, mock call counts, helper signatures),
+    several granular tests for one behaviour (**collapse into one**), tests that exist only to satisfy
+    another gate, and fixtures encoding the output of a known defect.
+  - ⛔ **Never delete coverage to make CI green** — that is the opposite failure, and it ships bugs.
+  - **Measure before deleting.** Report **per-file wall time**, not a test count; a 900 s file and a 0.2 s
+    file are both "one file", and an always-loaded file's stale cost figures must be re-measured rather
+    than quoted.
+  - ⛔ **The treadmill test:** a test whose only job is to verify another test's plumbing (or a guard that
+    exists to satisfy a guard) is the bloat this rule names. Fix the seam, or delete the guard — do not
+    add a third layer to watch the second.
+
 - **⛔ A MEASUREMENT ARTIFACT IS NOT A STATE — never take a destructive action from a FIRST-MATCH
   reading.** This has now happened **three times on healthy systems**, each caught only because the
   read was re-measured before acting: (1) a compaction **summary** — a cache of a past read, not a
