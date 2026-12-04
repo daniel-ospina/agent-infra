@@ -1,0 +1,38 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-rev-4314-1796422953-p288128-0b18af7d",
+  "_sha": "39a2c49a3cd37afa366fc00dee02ba84474fd1a3",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/rev-4314.log"
+    },
+    {
+      "kind": "sha",
+      "value": "8669fcddf977d9726a3c655a73ad2a6401d6b52a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/rev-4314"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2900,
+  "duration_s": 833,
+  "ended_at": 1796423786,
+  "exit_code": 0,
+  "heartbeat_at": 1796423786,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-rev-4314-1796422953-p288128-0b18af7d",
+  "lease_until": 1796426686,
+  "pid": 288128,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796422953,
+  "state": "DONE",
+  "tag": "rev-4314",
+  "worktree": "/home/cmux/agent-infra/.worktrees/rev-4314"
+}
