@@ -567,6 +567,10 @@
 #                        file, a malformed or empty one all FAIL CLOSED to the
 #                        defaults above, and the refusals that a wrong default can
 #                        cause name the declaration state and say WHY it was not used.
+#                        ⛔ A READ THAT FAILED IS NOT A REPO THAT DECLARES NOTHING: a
+#                        throttle/5xx/outage is reported even when the merge SUCCEEDS,
+#                        and its source line says the surface was unknown rather than
+#                        claiming the repo declares nothing.
 #   --any-workflow       drop the lane filter (opt-out; re-opens the bogus zero).
 #                        Written AFTER the `--` separator it is RECOVERED for the
 #                        parser (loudly) rather than handed to gh — but the natural
@@ -6789,8 +6793,15 @@ lane_applicable() {
 # So both are DECLARED by the repo, in one small file at the repo root:
 #
 #     # .agent-infra-rail.yml — in the repo's own tree, on the BASE branch
-#     lane: ci.yml                  # a workflow FILE name, not a display name
-#     shard_prefix: "Unit tests"    # a job-NAME prefix; quote it if it has spaces
+#     # a workflow FILE name, not a display name
+#     lane: ci.yml
+#     # a job-NAME prefix; quote it if it has spaces
+#     shard_prefix: "Unit tests"
+#
+# ⛔ A TRAILING COMMENT ON THE `lane:` LINE IS ALSO ACCEPTED (`lane: ci.yml  # …`) and
+# ignored; `shard_prefix` keeps every `#` it is given, because a real job name may carry
+# one. The example above puts its comments on their OWN lines, which works for both keys
+# and is the spelling to copy.
 #
 # and RESOLVED per repo, once, with the old defaults as the fallback.
 #
@@ -6809,12 +6820,19 @@ lane_applicable() {
 # operator must never again have to infer `.agent-infra-rail.yml` from an HTTP 404
 # about somebody else's workflow file.
 #
+# ⛔ AND THE TWO "NOTHING" ANSWERS ARE NOT THE SAME ONE. `absent` (a clean 404: this
+# repo declares nothing) and `unreadable` (the read DIED — a throttle, a 5xx, an outage)
+# both fail closed, but only `absent` is a fact about the repo. `unreadable` is printed
+# even when the merge goes on to SUCCEED, and its source line says the surface was
+# UNKNOWN rather than claiming nothing is declared — otherwise the default's own log
+# line is a false statement about the repo on the one path nobody re-examines.
+#
 # The format is deliberately NOT YAML-parsed: one `key: value` per line, so the rail
 # keeps no parser dependency and no parser can mangle a value. It is still a YAML
 # mapping (a `key: value` line IS valid YAML), and the rail reads exactly the two
 # keys below.
 RAIL_DECL_PATH=".agent-infra-rail.yml"
-RAIL_DECL_STATUS=""   # unreadable | empty | malformed | ok
+RAIL_DECL_STATUS=""   # absent | unreadable | empty | malformed | ok
 RAIL_DECL_LANE=""     # declared lane FILE name; empty unless status=ok
 RAIL_DECL_SHARD=""    # declared shard prefix;   empty unless status=ok
 RAIL_DECL_WHY=""      # human reason; ALWAYS set by rail_decl_read/rail_decl_parse
@@ -6837,7 +6855,7 @@ SHARD_SOURCE=""; SHARD_SOURCE_TXT=""
 # repo fact and built-in guess, which is worse than either — the operator would see
 # a merge refused against a family nobody declared and have no line to blame.
 rail_decl_parse() {
-  local body="$1" line trim key val from="" lane="" shard="" bad=""
+  local body="$1" line trim key val val_raw from="" lane="" shard="" bad="" lane_nc="" shard_v="" q="" rest="" after=""
   # ⛔ CLEARED FIRST. The parser must never be able to answer with a value from a
   # PREVIOUS body — that is the stale-flag class this repo names explicitly, and a
   # leftover here would let a malformed declaration grade with an older repo fact.
@@ -6855,6 +6873,10 @@ rail_decl_parse() {
     val="${trim#*:}"
     val="${val#"${val%%[![:space:]]*}"}"        # ltrim the value
     val="${val%"${val##*[![:space:]]}"}"        # rtrim the value
+    # The value AS WRITTEN (post-rtrim, pre-quote-strip). The quote strip below
+    # discards the one piece of evidence a QUOTED scalar's boundary needs, so it is
+    # recorded here — see the `shard_prefix` arm.
+    val_raw="$val"
     # ONE layer of matching surrounding quotes, so a value with spaces (or one
     # starting with `#`) can be written either way.
     case "$val" in
@@ -6868,14 +6890,72 @@ rail_decl_parse() {
         # URL, so `--workflow`'s display-name tolerance does NOT apply here: a
         # declaration names the FILE. This also makes `..`/absolute paths
         # unrepresentable rather than merely unlikely.
+        #
+        # ⛔ A TRAILING ` # …` IS A COMMENT ON THIS LINE, AND IS IGNORED — HERE ONLY.
+        # YAML starts a comment at a `#` PRECEDED BY WHITESPACE, so `ci.yml  # a lane`
+        # declares `ci.yml` while `ci.yml#x` is the scalar `ci.yml#x`; the strip is
+        # space-gated for exactly that reason, and it is a FALLBACK — a value that
+        # already parses is never rewritten, so no valid lane is mangled. It is THIS
+        # KEY only: `shard_prefix` KEEPS its `#` (real job names carry `(#821)`) because
+        # truncating a family is the silent narrowing this file exists to prevent (a4).
+        # Before this, the example below in this file's own header — the format the rail
+        # DOCUMENTS — was refused as `malformed`, and the reason told the operator their
+        # `.yml` value was not a `.yml` value (#4301 review).
         case "$val" in
           '') bad="the 'lane:' key declares no value" ;;
+          '#'*) bad="the 'lane:' key declares no value (its value begins a comment)" ;;
           -* | */* | *\\*) bad="'lane: $val' is not a workflow FILE name (a value beginning with '-' or containing '/' cannot be one)" ;;
           *.yml | *.yaml) lane="$val" ;;
-          *) bad="'lane: $val' is not a workflow FILE name (it must end in .yml or .yaml — the rail reads .github/workflows/<lane>)" ;;
+          *)
+            lane_nc="${val%%[[:space:]]#*}"
+            lane_nc="${lane_nc%"${lane_nc##*[![:space:]]}"}"   # rtrim what the comment left
+            case "$lane_nc" in
+              \"*\") lane_nc="${lane_nc#\"}"; lane_nc="${lane_nc%\"}" ;;
+              \'*\') lane_nc="${lane_nc#\'}"; lane_nc="${lane_nc%\'}" ;;
+            esac
+            if [ "$lane_nc" = "$val" ]; then
+              bad="'lane: $val' is not a workflow FILE name (it must end in .yml or .yaml — the rail reads .github/workflows/<lane>)"
+            else
+              case "$lane_nc" in
+                '' | -* | */* | *\\*) bad="'lane: $lane_nc' is not a workflow FILE name even with its trailing comment ignored (a value beginning with '-' or containing '/' cannot be one)" ;;
+                *.yml | *.yaml) lane="$lane_nc" ;;
+                *) bad="'lane: $lane_nc' is not a workflow FILE name even with its trailing comment ignored (it must end in .yml or .yaml — the rail reads .github/workflows/<lane>)" ;;
+              esac
+            fi ;;
         esac ;;
       shard_prefix)
-        if [ -n "$val" ]; then shard="$val"; else bad="the 'shard_prefix:' key declares no value"; fi ;;
+        # ⛔ A `#` IS DATA IN AN UNQUOTED FAMILY AND A COMMENT AFTER A QUOTED ONE.
+        # Real job names carry a parenthesised `(#821)` / `#375 …`, so an UNQUOTED
+        # value keeps every `#` it was given (a4) — cutting there would silently
+        # narrow the family. A QUOTED scalar is delimited instead: it ENDS at its
+        # closing quote, so `shard_prefix: "Unit tests"  # a note` declares the family
+        # `Unit tests` — which is what the header example and any YAML reader mean, and
+        # leaving the note in the family would refuse a tree over a family nobody has.
+        # Anything BETWEEN the two spellings (text after a closing quote that is not a
+        # comment) is diagnosed, never guessed.
+        if [ -n "$val" ]; then
+          shard_v="${val}"
+          case "$val_raw" in
+            \"* | \'*)
+              q="${val_raw:0:1}"
+              rest="${val_raw#?}"
+              case "$rest" in
+                *"$q"*)
+                  # The scalar is everything before the CLOSING quote — never the
+                  # generic strip's answer, which only applies when the quote is the
+                  # last character of the line.
+                  shard_v="${rest%%"$q"*}"
+                  after="${rest#*"$q"}"
+                  after="${after#"${after%%[![:space:]]*}"}"      # ltrim
+                  case "$after" in
+                    '' | '#'*) : ;;                              # blank, or a comment
+                    *) bad="'shard_prefix: $val_raw' carries text AFTER its closing $q — a quoted value ends at that quote, so the text is neither part of the name nor a comment" ;;
+                  esac ;;
+                *) bad="'shard_prefix: $val_raw' opens with $q and never closes it" ;;
+              esac ;;
+          esac
+          [ -z "$bad" ] && shard="$shard_v"
+        else bad="the 'shard_prefix:' key declares no value"; fi ;;
       *) : ;;   # an unknown key is not this file's business (forward compatible)
     esac
   done <<< "$body"
@@ -6931,11 +7011,36 @@ rail_decl_read() {
     errtxt="$(tail -n 1 "$errf" 2>/dev/null || true)"
   fi
   [ -n "$errf" ] && rm -f "$errf"
-  if [ -z "$body" ]; then
-    RAIL_DECL_WHY="the read of $RAIL_DECL_PATH at ref '$ref' (the base branch) returned NOTHING — either there is no declaration on that ref or the read failed"
+  if [ "$rc" -ne 0 ]; then
+    # ⛔ A FAILED READ IS NOT AN ABSENT DECLARATION, AND THE RAIL MUST TELL THEM APART.
+    # Both arrive here as an empty body, and the difference is the whole point: ABSENT
+    # means "this repo declares nothing" — the normal case for most repos, quiet on the
+    # happy path — while UNREADABLE means the read died (a throttle, a 5xx, an outage)
+    # and says NOTHING about the repo. Grading with the built-in default is right in both
+    # cases (fail closed), but reporting a failed read as an absent declaration is a
+    # false statement about the repo on the path where a merge PROCEEDS: the operator
+    # stops looking for the broken declaration, which is the DMeer misdiagnosis #4301
+    # exists to end. gh's own diagnostic is the only evidence that separates them, and
+    # real gh names the status: a file missing on a resolvable ref is `Not Found
+    # (HTTP 404)`.
+    # ⛔ `HTTP 404` ALONE IS NOT THE TEST: a DELETED or misspelled base ref also answers
+    # 404, but as `No commit found for the ref` — the REF is broken, so nothing was
+    # learned about the file and it is NOT an absent declaration. That arm comes first.
+    case "$errtxt" in
+      *'No commit found for the ref'*) RAIL_DECL_STATUS="unreadable" ;;
+      *'HTTP 404'*)                    RAIL_DECL_STATUS="absent" ;;
+      *)                               RAIL_DECL_STATUS="unreadable" ;;
+    esac
+    if [ "$RAIL_DECL_STATUS" = absent ]; then
+      RAIL_DECL_WHY="there is no $RAIL_DECL_PATH on ref '$ref' (the base branch) — the contents read answered HTTP 404, so this repo declares nothing there"
+    else
+      RAIL_DECL_WHY="the read of $RAIL_DECL_PATH at ref '$ref' (the base branch) FAILED — that is NOT a statement that the repo declares nothing"
+    fi
     [ -n "$errtxt" ] && RAIL_DECL_WHY="$RAIL_DECL_WHY (gh said: $errtxt)"
     return 0
   fi
+  # A SUCCESSFUL read reaches the parser even with an EMPTY body (a zero-byte file):
+  # that is a declaration which declares nothing (`empty`), not a failed read.
   rail_decl_parse "$body"
   return 0
 }
@@ -6955,7 +7060,20 @@ rail_decl_read() {
 # LANE_JOB_PREFIX_EXPLICIT and RAIL_DECL_*; writes WORKFLOW, LANE_JOB_PREFIX and
 # the SOURCE strings the printed line and `rail_decl_note` quote.
 rail_lane_resolve() {
-  local lane_disp=""
+  local lane_disp="" default_lane_txt="" default_shard_txt=""
+  # ⛔ A DEFAULT IS NOT A CLAIM ABOUT THE REPO. "the built-in default (NOTHING declared
+  # this lane)" is a statement ABOUT THE REPO, and it is FALSE whenever the read died:
+  # a throttle/outage leaves the rail knowing NOTHING about what the repo declares. Once
+  # a merge PROCEEDS on that default, this line is the operator's only explanation for
+  # why the rail is grading with a lane nobody named — so it must say the surface was
+  # UNKNOWN, not that the repo is empty.
+  if [ "${RAIL_DECL_STATUS:-}" = "unreadable" ]; then
+    default_lane_txt="the built-in default (the repo declaration could NOT be READ — this is NOT a claim that nothing is declared)"
+    default_shard_txt="the built-in default (the repo declaration could NOT be READ — this is NOT a claim that this family is undeclared)"
+  else
+    default_lane_txt="the built-in default (NOTHING declared this lane)"
+    default_shard_txt="the built-in default (NOTHING declared this family)"
+  fi
   if [ "${ANY_WORKFLOW:-0}" -eq 1 ]; then
     LANE_SOURCE="any-workflow"
     LANE_SOURCE_TXT="--any-workflow (no lane filter at all)"
@@ -6974,7 +7092,7 @@ rail_lane_resolve() {
   else
     WORKFLOW="python-ci.yml"
     LANE_SOURCE="default"
-    LANE_SOURCE_TXT="the built-in default (NOTHING declared this lane)"
+    LANE_SOURCE_TXT="$default_lane_txt"
   fi
   if [ "${LANE_JOB_PREFIX_EXPLICIT:-0}" -eq 1 ]; then
     SHARD_SOURCE="env"
@@ -6986,16 +7104,21 @@ rail_lane_resolve() {
   else
     LANE_JOB_PREFIX="test"
     SHARD_SOURCE="default"
-    SHARD_SOURCE_TXT="the built-in default (NOTHING declared this family)"
+    SHARD_SOURCE_TXT="$default_shard_txt"
   fi
   if [ "${ANY_WORKFLOW:-0}" -ne 1 ]; then lane_disp="${WORKFLOW:-<none>}"; fi
   info "admin-merge: lane from $LANE_SOURCE_TXT — '$lane_disp'"
   info "admin-merge: shard family from $SHARD_SOURCE_TXT — '${LANE_JOB_PREFIX}*'"
   # A declaration that was READ and NOT used is never silent: the repo owner would
-  # otherwise believe a broken declaration is in force. An ABSENT one stays quiet on
-  # the happy path (most repos need none) — the refusal paths state it.
+  # otherwise believe a broken declaration is in force. An ABSENT one (a clean 404 — the
+  # normal case, most repos need none) stays quiet on the happy path, and so does an `ok`
+  # one that supplied what was asked for; the refusal paths state both.
+  # ⛔ `unreadable` IS NOT SILENT. A FAILED read is not an absent declaration: leaving it
+  # in the quiet arm let a merge proceed on the built-in default while the log claimed the
+  # repo declared nothing — a false statement about the repo on the ONE path where nobody
+  # re-examines it (#4301 review, P2).
   case "${RAIL_DECL_STATUS:-}" in
-    ok | unreadable) : ;;
+    ok | absent) : ;;
     *) info "admin-merge: … the repo declaration was NOT used ($RAIL_DECL_STATUS): $RAIL_DECL_WHY" ;;
   esac
   return 0
