@@ -876,8 +876,12 @@ _g15d="$(gen_verdict)"; eq "15) …and the SAME checkout verifies again after a 
 #       ways: a green from `$AGENT_INFRA_PATH` for an ungated checkout, and GATE-ABSENT from the
 #       launchd-driven doctor over a box whose lanes do export it.
 #   (k) BRANCH_CLAIM_BIN set-but-NOT-executable → the checkout is still armed, so the verdict is GREEN
-#       plus a NOTE naming the variable (a push that exports it is refused by the hook, which never
-#       retries its baked path after a bad seam value). A checkout fault here would have made
+#       plus a NOTE naming the variable. The hook does NOT retry its baked path after a bad seam value
+#       (`bc` goes empty), but it does not simply refuse either: it falls through to
+#       `$AGENT_INFRA_PATH` and then its hooks-dir fallbacks, and the note now names whichever of those
+#       is next (review P3 — the old text here said "is refused by the hook", which
+#       `branch-claim.sh` names as the false claim it removed, and the row below it asserts the
+#       opposite). A checkout fault here would have made
 #       `install-hook` reject a correct install because the operator's shell carried a variable.
 FBDEAD='/nonexistent/4262fw/branch-claim.sh'
 fbfixture() { sed "s|@BC@|$FBDEAD|g" "$SELFDIR/branch-claim-hook.sh" > "$T/gen/.git/hooks/pre-push" \
@@ -927,6 +931,17 @@ else
     0) bad "15) the gate under the stale probe is BYTE-IDENTICAL to the shipped gate — the probe would measure the current gate twice and pass for the wrong reason" ;;
     *) bad "15) the gate under the stale probe could NOT BE COMPARED (cmp rc $_pcrc) — the pin cannot say which gate the probe measures" ;;
   esac
+  # ⛔ INEQUALITY IS NOT THE PROPERTY THE ARM NEEDS (review P3, MEASURED). Any two differing files satisfy
+  # the pin above, so substituting the (h2) COMMENT-ONLY fixture for the narrow-scope copy left both push
+  # probes green and the pin green — the cycle-1 regression was back, and nothing reddened. What the arm
+  # actually needs is that the gate under the stale probe carries the NARROW SCOPE, so the pin reads the
+  # operative ASSIGNMENT line (`-x`: whole line, so the copies of that literal inside this file's own
+  # comments cannot satisfy it — the two substring pins that failed here before did exactly that).
+  if grep -qxF 'BRANCH_CLAIM_PATTERN="${BRANCH_CLAIM_PATTERN:-integration/* fix/* rescue/*}"' "$FBDIR/branch-claim.sh" 2>/dev/null; then
+    ok "15) …and the stale probe\047s gate carries the NARROW default on its operative assignment line (the property the probe exists to measure)"
+  else
+    bad "15) the gate under the stale probe differs but does NOT carry the narrow default — the probe is not measuring the older scope (substituting a comment-only fixture must redden this row)"
+  fi
   _fbpush stale; _r15h=$?
   case "$_r15h" in 0) ok "15) …and a REAL push under that STALE fallback (env-free) gate SUCCEEDS — the state pre-fix called an outage, and the 'worse than reported' one" ;; *) bad "15) push under a stale env-free fallback rc=$_r15h (want 0): this arm is what the GATE-STALE row exists for" ;; esac
   cp "$BC" "$FBDIR/branch-claim.sh"     # restore current
@@ -1288,6 +1303,73 @@ case "$_r18g" in
   *) bad "18) check-hook <repo> rc=$_r18g (want 1): $_v18g" ;;
 esac
 case "$_v18g" in *"$T/seam18"*) ok "18) …and the verdict names THAT checkout's hook" ;; *) bad "18) the verdict names another checkout: $_v18g" ;; esac
+# ⛔ SIBLING SITE 4 — THE INSTALLER'S SUBJECT (review B, P2, MEASURED). `install-hook` baked
+# `$SELF_DIR/branch-claim.sh`, so installing FROM a second-name copy wrote a hook naming a gate that does
+# not exist: `INSTALLED`, then GATE-ABSENT rc 2, "the push is NOT gated by this install" — and the
+# remedy printed inside that fault is the same command, which reproduces it. A loop with no way out, on
+# the invocation this change makes the compare's subject.
+git clone -q "$T/origin.git" "$T/inst18" 2>/dev/null || bad "18) fixture: cannot clone inst18"
+_i18="$( ( cd "$T/inst18" && CLAIM_REPO="$T/inst18" env -u AGENT_INFRA_PATH -u BRANCH_CLAIM_BIN \
+  bash "$T/asname18/verifier-copy.sh" install-hook 2>&1 ) )"; _ri18=$?
+case "$_ri18" in
+  0) ok "18) install-hook FROM a second-name copy succeeds (rc 0) — the installer's subject is the file that runs" ;;
+  *) bad "18) install-hook from a second-name copy rc=$_ri18 (want 0): $_i18" ;;
+esac
+case "$_i18" in *INSTALLED*) ok "18) …and it names the hook it wrote" ;; *) bad "18) no INSTALLED line: $_i18" ;; esac
+if grep -qF "bc=\"\${BRANCH_CLAIM_BIN:-$T/asname18/verifier-copy.sh}\"" "$T/inst18/.git/hooks/pre-push" 2>/dev/null; then
+  ok "18) …and the hook it wrote BAKES the copy that installed it (a path that exists), not a shipped-name path beside it"
+else
+  bad "18) the installed hook bakes $(sed -n 's/^bc=//p' "$T/inst18/.git/hooks/pre-push" 2>/dev/null) — not the verifier that ran ($T/asname18/verifier-copy.sh), so every push would look for a gate nothing lives at"
+fi
+# ⛔ AND AN ABSTENTION IS NOT A VERDICT ABOUT THE HOOK (review B, P2, MEASURED): `install-hook` collapsed
+# rc 1 and rc 2 into "the push is NOT gated by this install". Here the verification cannot run at all
+# (unwritable TMPDIR — the disk-full state the doctor exists to manage) while the hook on disk is correct.
+( cd "$T/inst18" && CLAIM_REPO="$T/inst18" env -u AGENT_INFRA_PATH -u BRANCH_CLAIM_BIN TMPDIR="$T/no-such-18" \
+  bash "$SELFDIR/branch-claim.sh" install-hook >"$T/i18b.out" 2>&1 ); _ri18b=$?
+case "$_ri18b" in 2) ok "18) install-hook whose VERIFY cannot run still aborts (rc 2) — it does not claim success" ;; *) bad "18) abstained install rc=$_ri18b (want 2): $(cat "$T/i18b.out")" ;; esac
+case "$(cat "$T/i18b.out")" in
+  *"NOT gated by this install"*) bad "18) the abstention was reported as a fact about the hook ('the push is NOT gated by this install') — the hook was never verified, one way or the other: $(cat "$T/i18b.out")" ;;
+  *"could NOT BE VERIFIED"*) ok "18) …and says the check could not answer, not that the hook is unarmed" ;;
+  *) bad "18) the abstention names neither state: $(cat "$T/i18b.out")" ;;
+esac
+eq "18) …while the SAME checkout verifies on a normal TMPDIR (so the abort above measured the check, not the hook)" \
+  "$( cd "$T/inst18" && env -u AGENT_INFRA_PATH -u BRANCH_CLAIM_BIN bash "$SELFDIR/branch-claim.sh" check-hook >/dev/null 2>&1; echo $? )" "0"
+# ⛔ SIBLING SITE 5 — THE OTHER SEAM (review A, P2, MEASURED). The hook tries `BRANCH_CLAIM_BIN`/the baked
+# path FIRST and reaches `$AGENT_INFRA_PATH` only when that is not executable, so on an ARMED box a push
+# never consults the seam. The note claimed otherwise — a definitive false statement about which file a
+# push runs, printed on a GREEN verdict, on the fleet's normal state (AGENTS.md exports the variable).
+mkdir -p "$T/agin18/scripts/orchestrator-harness"
+cp "$BC" "$SELFDIR/claims.sh" "$T/agin18/scripts/orchestrator-harness/"
+_v18h="$(hook_at env AGENT_INFRA_PATH="$T/agin18" bash "$SELFDIR/branch-claim.sh")"; _r18h=$?
+case "$_r18h" in 0) ok "18) an ARMED checkout stays green with AGENT_INFRA_PATH exported" ;; *) bad "18) armed+AGENT rc=$_r18h (want 0): $_v18h" ;; esac
+case "$_v18h" in
+  *"NOTE AGENT_INFRA_PATH"*) bad "18) the green claims a push 'runs' the AGENT seam on a box whose baked gate is executable — the hook never consults it: $_v18h" ;;
+  *) ok "18) …and says NOTHING about the AGENT seam, because the hook runs the byte-compared baked gate" ;;
+esac
+# …while in the branch where the note IS true — the baked path does not resolve, so the seam really does
+# outrank the hooks-dir candidates — it must still be emitted (so the fix is a scope change, not a delete).
+git clone -q "$T/origin.git" "$T/fb18" 2>/dev/null || bad "18) fixture: cannot clone fb18"
+mkdir -p "$T/fb18/scripts/orchestrator-harness"
+cp "$BC" "$SELFDIR/claims.sh" "$SELFDIR/branch-claim-hook.sh" "$T/fb18/scripts/orchestrator-harness/"
+chmod +x "$T/fb18/scripts/orchestrator-harness/branch-claim.sh"
+sed "s|@BC@|$T/fb18/.git/hooks/absent-gate.sh|g" "$SELFDIR/branch-claim-hook.sh" \
+  > "$T/fb18/.git/hooks/pre-push" && chmod +x "$T/fb18/.git/hooks/pre-push" \
+  || bad "18) fixture: cannot write the fb18 hook"
+_v18i="$( ( cd "$T/fb18" && env -u BRANCH_CLAIM_BIN AGENT_INFRA_PATH="$T/agin18" bash "$SELFDIR/branch-claim.sh" check-hook 2>/dev/null ) )"; _r18i=$?
+case "$_r18i" in 0) ok "18) the fallback branch is still green when the ENV-FREE fallback is this tree's gate" ;; *) bad "18) fb18 rc=$_r18i (want 0): $_v18i" ;; esac
+case "$_v18i" in
+  *"NOTE AGENT_INFRA_PATH"*) ok "18) …and THERE the note IS emitted (the seam really does outrank the hooks-dir candidates)" ;;
+  *) bad "18) the note was deleted rather than scoped — the true case lost its warning: $_v18i" ;;
+esac
+# ⛔ AND THE FALL-THROUGH NOTES NAME THE CANDIDATES IN THE ORDER THE HOOK TRIES THEM (review P3, MEASURED):
+# with the variable exported, `$AGENT_INFRA_PATH` is tried BEFORE the hooks-dir pair, so "falls through to
+# its own hooks-dir fallbacks" alone is a claim about a file the pusher's hook never reaches first.
+_v18j="$(hook_at env AGENT_INFRA_PATH="$T/agin18" BRANCH_CLAIM_BIN=/nonexistent/4262fx/notexec bash "$SELFDIR/branch-claim.sh")"; _r18j=$?
+case "$_r18j" in 0) ok "18) a non-executable BRANCH_CLAIM_BIN is a note on an armed checkout (rc 0)" ;; *) bad "18) non-exec seam rc=$_r18j (want 0): $_v18j" ;; esac
+case "$_v18j" in
+  *"AGENT_INFRA_PATH first, then its hooks-dir fallbacks"*) ok "18) …and the note names the order the hook actually tries (AGENT seam first)" ;;
+  *) bad "18) the fall-through note names only the hooks-dir fallbacks while the hook tries AGENT first: $_v18j" ;;
+esac
 
 echo
 printf 'branch-claim.test.sh: %d passed, %d failed\n' "$PASSES" "$FAILS"

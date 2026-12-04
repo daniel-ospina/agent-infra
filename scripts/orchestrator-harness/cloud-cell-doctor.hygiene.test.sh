@@ -849,6 +849,39 @@ else
 fi
 chmod 755 "$T/repo-locked"
 
+# ── (h6) check-hook's ABSTENTION (rc 2) is CANNOT-VERIFY — never `armed`, never NOT ARMED ────────
+# ⛔ THE UNPINNED ARM (review P3, MEASURED): the `*)` branch at `cloud-cell-doctor.sh` is the ONLY
+# thing keeping a box whose gate could not be COMPARED out of the `armed` row — the false PASS #4260
+# §3(b) is entirely about. Nothing in this suite asserted it: rewriting that arm as `armed`, or as
+# NOT ARMED, left every check green. Fixture: a hook that IS present, executable, ours and parseable,
+# whose baked gate is a DIRECTORY — `-x` passes (so the hook would exec it) and `cmp` answers rc 2 for
+# every user (root included, unlike a mode-111 file, which root can read).
+mkdir -p "$T/gate-dir"
+sed "s|@BC@|$T/gate-dir|g" "$HERE/branch-claim-hook.sh" > "$T/repo/.git/hooks/pre-push" \
+  && chmod +x "$T/repo/.git/hooks/pre-push" \
+  || bad "h6 fixture: cannot write the uncomparable-gate hook"
+_hc6="$( cd "$T/repo" && env -u BRANCH_CLAIM_BIN -u AGENT_INFRA_PATH bash "$HC" check-hook 2>/dev/null )"; _rc6=$?
+[ "$_rc6" -eq 2 ] \
+  && ok "h6 fixture: an armed-but-UNCOMPARABLE gate makes check-hook answer rc=2 (an abstention, not a fault)" \
+  || bad "h6 fixture: rc=$_rc6 (want 2) — the abstention fixture is unavailable, so the arm below proves nothing: $_hc6"
+reset_state; reset_out; reset_calls; : > "$T/tmux/sessions"
+doc_from "$T" hygiene
+result_has "CANNOT-VERIFY: branch-claim check-hook answered rc=2 in $T/repo" \
+  && ok "h6: an abstention is recorded as CANNOT-VERIFY, naming the rc and the checkout" \
+  || bad "h6: the record does not say the gate could not answer — $(sed -n 's/^last_result=//p' "$T/o/state/roles/hygiene.state" 2>/dev/null)"
+result_has "branch-claim hook armed in" \
+  && bad "h6: a box the gate could NOT verify was reported ARMED — the exact false PASS the arm exists to prevent" \
+  || ok "h6: …and it does not claim armed"
+result_has "NOT ARMED" \
+  && bad "h6: an abstention was reported as a FAULT about a hook nobody compared" \
+  || ok "h6: …and it does not claim NOT ARMED either (an abstention is not a verdict)"
+[ "$DOC_RC" -eq 0 ] \
+  && ok "h6: …and the disk-reclaim role stays rc=0 (reported, never fatal)" \
+  || bad "h6: rc=$DOC_RC (want 0) — $(printf '%s' "$DOC_OUT" | tail -2)"
+rm -rf "$T/gate-dir"
+( cd "$T/repo" && CLAIM_REPO="$T/repo" bash "$HC" install-hook >/dev/null 2>&1 ) \
+  || bad "h6 fixture restore: install-hook failed"
+
 # ════════════════ summary ═══════════════════════════════════════════════════════════════════════
 echo
 echo "── Summary ───────────────────────────────────────────────────────"

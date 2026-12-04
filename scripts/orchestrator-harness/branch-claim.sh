@@ -97,6 +97,14 @@ SELF_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # "hook armed in $REPO". The subject is therefore THIS file, resolved once, by the same rule `SELF_DIR`
 # uses (so a relative invocation cannot be re-resolved against a cwd that has since moved).
 SELF_FILE="$SELF_DIR/${BASH_SOURCE[0]##*/}"
+# The path a HUMAN is told to re-run, which is not always the compare's subject: a verifier run from a
+# pipe or a device (`$SELF_FILE` not a regular file) is a legitimate rc-2 ABSTENTION, and a remedy that
+# interpolated it would hand the operator a command that BLOCKS (measured: `bash <fifo> install-hook`
+# waits on an unwritable FIFO) — the same "a string naming an artifact the reader cannot use" class the
+# verdicts below are about, one level down. Regular file → the running copy (right for a renamed tree);
+# otherwise the shipped-name path beside this verifier.
+SELF_HINT="$SELF_FILE"
+[ -f "$SELF_HINT" ] || SELF_HINT="$SELF_DIR/branch-claim.sh"
 # shellcheck source=claims.sh
 . "$SELF_DIR/claims.sh" || { echo "branch-claim: cannot load claims.sh from $SELF_DIR" >&2; exit 2; }
 
@@ -153,8 +161,10 @@ branch_matches_pattern() {
   # verified from the source and unreachable only by accident). With `${2:-…}` a caller passing `""`
   # — an empty `BRANCH_CLAIM_EXCLUDE_PATTERN` someone exported to turn exclusions OFF — fell back to
   # `$BRANCH_CLAIM_PATTERN`, i.e. `*`, which matches EVERY branch: `branch_in_scope` then answered "out
-  # of scope" for the whole tree and the gate refused nothing, silently. Today only `:92`'s `:-` default
-  # keeps an empty value from reaching here, so the function must not depend on a caller's defaulting to
+  # of scope" for the whole tree and the gate refused nothing, silently. Today only the `:-` default on
+  # `BRANCH_CLAIM_EXCLUDE_PATTERN`'s assignment keeps an empty value from reaching here (cited by NAME,
+  # not by line — a line number in this file rots every time an arm above it is added, and this PR moved
+  # it twice), so the function must not depend on a caller's defaulting to
   # stay fail-closed: `${2-…}` (`-`, not `:-`) makes an empty argument an empty list.
   local br="${1:-}" list="${2-$BRANCH_CLAIM_PATTERN}" pat _had_f=0
   case "$-" in *f*) _had_f=1 ;; esac
@@ -168,9 +178,11 @@ branch_matches_pattern() {
 }
 
 # branch_in_scope <branch> — the SCOPE decision, in one place: IN by kind, unless the name is the
-# shared trunk. One predicate, so the guard, the hook helper and `check-hook` cannot disagree about
-# what is gated (a gate whose own verifier uses a different rule than the gate is the false PASS this
-# repo has shipped before).
+# shared trunk. The guard and the HOOK HELPER share this one predicate, so the gate being enforced and
+# the gate's own `hook-ref` entry cannot disagree about what is gated (a gate whose own helper uses a
+# different rule than the gate is the false PASS this repo has shipped before). `check-hook` deliberately
+# does NOT re-decide scope — it byte-compares the gate that would run, which is the stronger check
+# (a narrowed scope in that file is a byte difference, whatever the predicate says).
 branch_in_scope() {
   local br="${1:-}"
   [ -n "$br" ] || return 1
@@ -191,8 +203,9 @@ usage: branch-claim.sh <command> [args]
                            VERIFY it (the write is not the proof)
   check-hook [<repo>]      verify the hook installed in THIS checkout (or in <repo> when one is named):
                            present, executable, ours, its gate path resolves, it parses, AND both the
-                           hook and its baked gate are THIS tree's bytes (a present hook from an older
-                           generation is a named fault, not a pass). rc 0 = OK, 1 = a named fault, 2 = cannot
+                           hook and the gate it would RUN are THIS tree's bytes (a present hook from an
+                           older generation is a named fault, not a pass). rc 0 = OK, 1 = a named fault,
+                           2 = cannot
                            verify (the compare itself could not run). Prints one verdict line
                            (`HOOK-OK ...` / `HOOK-FAIL ...` / `HOOK-UNVERIFIED ...`), so a clock
                            can run it on every box and a reader can tell WHICH box fails and why
@@ -289,7 +302,7 @@ cmd_hook_ref() {
 # replacing a repo's hook is a change nobody asked for and the usual outcome is that the hook is
 # removed wholesale the first time it surprises someone.
 cmd_install_hook() {
-  local force=0 dir hook
+  local force=0 dir hook _bake _vrc=0
   [ "${1:-}" = "--force" ] && force=1
   claim_repo_init
   dir="$(cd "$CLAIM_REPO" && git rev-parse --git-path hooks 2>/dev/null)" || die2 "cannot resolve the hooks dir"
@@ -313,7 +326,20 @@ cmd_install_hook() {
   # `branch-claim-hook.sh` beside this script; only the gate's own path is substituted.
   tmpl="$SELF_DIR/branch-claim-hook.sh"
   [ -r "$tmpl" ] || die2 "cannot read the hook template at $tmpl"
-  sed "s|@BC@|$SELF_DIR/branch-claim.sh|g" "$tmpl" > "$hook" || die2 "cannot write $hook"
+  # ⛔ THE BAKED GATE IS THE VERIFIER THAT INSTALLS IT, NOT A PATH BESIDE IT (review P2, MEASURED). The
+  # substitution was `$SELF_DIR/branch-claim.sh`, which is the same file only when this script is invoked
+  # under its SHIPPED name. Install from `…/verifier-copy.sh` — a vendored/versioned copy (the shape §5 of
+  # `docs/ops/dispatch-inventory.md` contemplates) or an operator's saved copy — and the hook was baked
+  # with a path nothing lives at: `INSTALLED`, then `GATE-ABSENT` rc 2, "the push is NOT gated by this
+  # install", and the remedy printed inside that fault is the same command, which reproduces the failure.
+  # A loop with no way out, on exactly the invocation this change makes the compare's SUBJECT. Baking
+  # `$SELF_FILE` makes the installer's subject and the verifier's subject one file by construction; for a
+  # shipped-name run it bakes the identical path as before. `\`, `|` and `&` are escaped into the
+  # replacement, the same way the verifier's own template render does, so a path containing one cannot
+  # corrupt the hook.
+  _bake="$(printf '%s' "$SELF_FILE" | sed 's/[\\|&]/\\&/g' 2>/dev/null)"
+  [ -n "$_bake" ] || die2 "cannot escape '${SELF_FILE:-<empty>}' for the hook template — refusing to write a hook that would name a gate nobody can run"
+  sed "s|@BC@|$_bake|g" "$tmpl" > "$hook" || die2 "cannot write $hook"
   chmod +x "$hook" || die2 "cannot chmod $hook"
   printf 'INSTALLED %s\n' "$hook"
   # ⛔ THE INSTALL IS NOT THE PROOF (agent-infra#4260 §3b: the hook was present, executable and
@@ -326,8 +352,18 @@ cmd_install_hook() {
   # `$CLAIM_REPO/.git/hooks/pre-push`, printed INSTALLED, and then died rc 2 claiming "the push is NOT
   # gated by this install" — telling the operator the opposite of the state on disk, and aborting a
   # bootstrap that had actually succeeded. The subject is passed in, so the two can never disagree.
-  check_hook_report "$CLAIM_REPO" \
-    || die2 "the hook was written to $hook but does not VERIFY — the push is NOT gated by this install; fix the fault above (the refusal names it) and re-run"
+  # ⛔ AND AN ABSTENTION IS NOT A FAULT (review P2, MEASURED). rc 2 is this verifier's word for "I could
+  # not answer" — no `grep`/`cmp` on PATH, a disk-full `TMPDIR`, a hook template that is not readable —
+  # and the vocabulary exists precisely so that answer is never read as a fact. Collapsing 1 and 2 into
+  # one `die2` told the operator "the push is NOT gated by this install" over a hook that was present,
+  # executable, this tree's template, correctly baked, and `HOOK-OK` on the very next command, and then
+  # told them to "fix the fault above" over a line that says "this is no answer" (both measured).
+  check_hook_report "$CLAIM_REPO" || _vrc=$?
+  case "$_vrc" in
+    0) : ;;
+    2) die2 "the hook WAS written to $hook but could NOT BE VERIFIED — the line above is a REASON, not a fault in the hook, and the hook is on disk; re-run the check when it can answer: bash $SELF_HINT check-hook" ;;
+    *) die2 "the hook was written to $hook but does not VERIFY — the push is NOT gated by this install; fix the fault above (the refusal names it) and re-run" ;;
+  esac
 }
 
 # ── check-hook: IS THE GATE ARMED IN THIS CHECKOUT? (agent-infra#4260 §4.2) ────────────────────
@@ -438,7 +474,7 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
   # Resolving from cwd here made the verifier answer about a different checkout than the one the
   # installer just wrote to. The argument form also keeps the ONE source of the not-a-work-tree verdict
   # (rc 2 below) for both callers, which is why the caller does not pre-check it.
-  local repo dir hook gate fault="" rc=0 tmpl _stale_gate _stale_a _tool _host _eff _baked _res _cls _seamnote _remedy _self
+  local repo dir hook gate fault="" rc=0 tmpl _stale_gate _stale_a _tool _host _eff _baked _res _cls _seamnote _seamfall _remedy _self
   # ⛔ THE COMPARE'S SUBJECT (`SELF_FILE`), not a path that only happens to exist when this script was
   # invoked under its shipped name — see the assignment's comment at the top of the file.
   _self="$SELF_FILE"
@@ -482,7 +518,7 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
   case "$dir" in /*) ;; *) dir="$repo/$dir" ;; esac
   hook="$dir/pre-push"
   if [ ! -e "$hook" ]; then
-    fault="MISSING (no $hook — every push from this checkout is ungated; run: bash $_self install-hook)"
+    fault="MISSING (no $hook — every push from this checkout is ungated; run: bash $SELF_HINT install-hook)"
   elif [ ! -f "$hook" ]; then
     fault="NOT-A-FILE ($hook is not a regular file)"
   elif [ ! -x "$hook" ]; then
@@ -505,7 +541,7 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     if [ -n "$_res" ]; then
       _cls="${_res%%\?\?*}"; _eff="${_res#*\?\?}"
     fi
-    _remedy="reinstall: bash $_self install-hook"
+    _remedy="reinstall: bash $SELF_HINT install-hook"
     if [ -z "$_eff" ]; then
       # ⛔ EACH ARM NAMES THE CAUSE IT ACTUALLY READ (review cycle 2, MEASURED). `_eff` is empty for
       # three different reasons and the first version of this block blamed the baked gate's `-x` bit
@@ -666,7 +702,7 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     cmp -s "$hook" "$_stale_a" || _crc=$?
     case "$_crc" in
       0) : ;;
-      1) fault="HOOK-STALE ($hook is not what $tmpl installs — the two files DIFFER byte for byte, so this hook is not this tree's template; the difference was NOT classified (an older generation, an operator edit and a foreign hook are indistinguishable to a byte test), and the generation measured before — a pre-#3329 template that buffered no stdin — can validate NO ref while looking installed; reinstall: bash $_self install-hook)" ;;
+      1) fault="HOOK-STALE ($hook is not what $tmpl installs — the two files DIFFER byte for byte, so this hook is not this tree's template; the difference was NOT classified (an older generation, an operator edit and a foreign hook are indistinguishable to a byte test), and the generation measured before — a pre-#3329 template that buffered no stdin — can validate NO ref while looking installed; reinstall: bash $SELF_HINT install-hook)" ;;
       *) rm -f "$_stale_a"
          printf 'HOOK-UNVERIFIED %s: cannot compare %s with the rendered template (cmp rc %s) — no generation answer\n' "$_host" "$hook" "$_crc"
          return 2 ;;
@@ -696,6 +732,12 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     # The earlier versions of this note merged 2 and 3, then merged 3 into 4; each merge made a false
     # statement about one of them ("Is a directory" versus the fallback gate's own refusal, side by side).
     _seamnote=""
+    # ⛔ WHICH FALLBACKS, MEASURED, NOT ASSUMED (review P3, MEASURED): the hook tries `$AGENT_INFRA_PATH`
+    # FIRST in the same loop that holds the two hooks-dir candidates (`branch-claim-hook.sh:21-29`), so
+    # "falls through to its own hooks-dir fallbacks" was false whenever that variable is exported — the
+    # next thing a pusher's hook does. The note below names the order it actually takes.
+    _seamfall="its own hooks-dir fallbacks"
+    [ -n "${AGENT_INFRA_PATH:-}" ] && _seamfall="AGENT_INFRA_PATH first, then its hooks-dir fallbacks"
     if [ -n "${BRANCH_CLAIM_BIN:-}" ]; then
       if [ -f "$BRANCH_CLAIM_BIN" ] && [ -x "$BRANCH_CLAIM_BIN" ]; then
         # ⛔ rc 2 IS NOT "DIFFERS" HERE EITHER (review cycle 4, MEASURED): an exec-only file (mode 111)
@@ -719,10 +761,10 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
         if [ -x "$BRANCH_CLAIM_BIN" ]; then
           _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process exists but is not a regular file, so the hook's executable test PASSES and it tries to EXEC it - a push that exports it fails outright (measured: 'Is a directory') and never reaches the gate named above"
         else
-          _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process exists but is not an executable regular file, so the hook falls through to its own hooks-dir fallbacks and a push that exports it does not run the gate named above"
+          _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process exists but is not an executable regular file, so the hook falls through to $_seamfall and a push that exports it does not run the gate named above"
         fi
       else
-        _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process is missing or non-executable, so the hook falls through to its own hooks-dir fallbacks and a push that exports it does not run the gate named above"
+        _seamnote="; NOTE BRANCH_CLAIM_BIN=$BRANCH_CLAIM_BIN in THIS process is missing or non-executable, so the hook falls through to $_seamfall and a push that exports it does not run the gate named above"
       fi
     fi
     # ⛔ AND THE SEAM NOTE MUST COVER BOTH SEAMS, NOT ONE (review cycle 4, MEASURED): the hook ranks
@@ -731,16 +773,23 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     # `$AGENT_INFRA_PATH` exported, a green said `IS this tree's gate` about a box whose pushes run
     # ANOTHER copy. The claim is now scoped to "a push that exports neither seam", and the other seam is
     # named when it would change the answer.
-    if [ -n "${AGENT_INFRA_PATH:-}" ]; then
-      _ain_note="; NOTE AGENT_INFRA_PATH=$AGENT_INFRA_PATH is exported in THIS process and the hook prefers it OVER its hooks-dir fallbacks, so a push that exports it runs $AGENT_INFRA_PATH/scripts/orchestrator-harness/branch-claim.sh, which this verdict did not compare"
-    else
-      _ain_note=""
-    fi
+    # ⛔ THE AGENT_SEAM NOTE IS ONLY TRUE IN THE FALLBACK BRANCH (review P2, MEASURED). The hook tries
+    # `BRANCH_CLAIM_BIN`/the BAKED path FIRST and reaches `$AGENT_INFRA_PATH` only when that candidate is
+    # not executable (`branch-claim-hook.sh:21-29`) — and a class-0 green means the baked path IS
+    # executable, so a push never consults the seam. Emitting the note there claimed a push "runs <seam>,
+    # which this verdict did not compare" about a box whose push provably ran the byte-compared baked
+    # gate (measured with a marker-appending seam tree: MARKER ABSENT), i.e. a definitive false statement
+    # printed on a GREEN verdict — and on the fleet's NORMAL state, since AGENTS.md exports the variable.
+    # When the fallback is what resolves, the baked path does NOT resolve, so the seam really does outrank
+    # the hooks-dir candidates and the note is true: that is the branch it now belongs to.
     if [ "$gate" != "$_baked" ]; then
+      if [ -n "${AGENT_INFRA_PATH:-}" ]; then
+        _ain_note="; NOTE AGENT_INFRA_PATH=$AGENT_INFRA_PATH is exported in THIS process and the hook tries it BEFORE its hooks-dir fallbacks, so a push that exports it may run $AGENT_INFRA_PATH/scripts/orchestrator-harness/branch-claim.sh, which this verdict did not compare"
+      fi
       printf 'HOOK-OK %s gate=%s (fallback: the baked %s does not resolve; a push that exports neither BRANCH_CLAIM_BIN nor AGENT_INFRA_PATH runs the copy above, which IS this tree\047s gate%s%s; %s)\n' \
         "$hook" "$gate" "$_baked" "$_seamnote" "$_ain_note" "$_remedy"
     else
-      printf 'HOOK-OK %s gate=%s%s%s\n' "$hook" "$gate" "$_seamnote" "$_ain_note"
+      printf 'HOOK-OK %s gate=%s%s\n' "$hook" "$gate" "$_seamnote"
     fi
     return 0
   fi

@@ -173,8 +173,10 @@ Nothing in this inventory proposes to re-derive any of the four.
   stable gate path is the seeded `$O` copy; that is the one to install from.
   ⛔ **AND THE VERIFIER NO LONGER WAITS FOR `prune` TO NOTICE (review P1).** `check-hook` byte-compares the
   gate the hook would **run** in the ENV-FREE resolution order the paragraph above describes (baked path,
-  then the two hooks-dir fallbacks) — NOT merely the path baked into the hook — against the
-  `branch-claim.sh` beside it (`GATE-STALE`), and the hook itself against
+  then the two hooks-dir fallbacks) — NOT merely the path baked into the hook — against the verifier that
+  is **RUNNING** (`SELF_FILE`, not a `branch-claim.sh` path beside it: the same bytes invoked under a
+  second name must reach the same verdict, and an unreadable subject is rc 2, never equality —
+  `GATE-STALE`), and the hook itself against
   `branch-claim-hook.sh` (`HOOK-STALE`). Both compares are closed-polarity: `cmp` rc 2 (a directory, an
   unreadable file) is `HOOK-UNVERIFIED` at rc 2, never a claimed difference, because a byte test answers
   "same or different" and nothing else. Before that, the window between installing from a pin and `prune`
