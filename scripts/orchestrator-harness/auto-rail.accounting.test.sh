@@ -13,14 +13,34 @@
 #     three answers and the reclaim), `report_search` (a failed search is a verdict, not an empty
 #     queue) and the shipped `python3` candidate search itself, run from its extracted heredoc against
 #     a stubbed `gh`. Mutating any of them reddens this suite.
+#   * DRIVEN FROM THE SHIPPED FILE, THROUGH `bash "$SUT"` (the env seam): every startup refusal —
+#     `MAX`, `MAX_TOTAL`, `INTERVAL`, `RED_CAP`, the review knobs, and now `REPOS` (a comma/colon/single
+#     word, a trailing slash, and a whitespace-only population that names ZERO repos). Each arm is
+#     bounded by the guard it tests, which is a requirement, not a style: a population that is NOT
+#     refused sails on into the `while :` pass loop against the real rail hub and hangs the suite
+#     (measured — the first version of the empty-population arm did exactly that, because `${REPOS:-…}`
+#     substitutes the SHIPPED default for an empty value).
+#   * DRIVEN FROM THE SHIPPED FILE, `eval`'d (the shipped lines themselves, never a copy): the `REPOS=`,
+#     `MAX=` and `MAX_TOTAL=` defaults — so the SHIPPED population is asserted to still name every repo
+#     this actuator drives, in GitHub's own lowercase spelling, and to be well-formed enough to pass its
+#     own startup guard. That block is what makes reverting the fix REDDEN: without it the whole of
+#     #4284 could be undone with this suite byte-identical.
+#   * DRIVEN AGAINST A CAPITALISED FIXTURE: `rails_for_repo` and `rail_already_running` are asked about a
+#     CAPITALISED slug while the process table carries a live rail for that repo. `slug_of` lowercases
+#     every slug it derives, so without the comparison sites' normalisation these read the repo's own
+#     rail as `unknown` load and answer "no rail" for a live one (a duplicate-rail FAIL-OPEN). Removing
+#     either normalisation reddens this block — measured (`0/2/1` and `1/2/1` before the fix).
 #   * GREPPED (text, and declared as text): the pass LOOP's invocation of `candidate_deferred`, of
-#     `rail_already_running`/`rail_says_skip`, and the `2>> "$LOG"` on the search. The loop runs
-#     `while :` around a live `gh`/`ps`/supervisor pass, so driving it here would mean stub-driving the
-#     whole actuator; those lines are pinned by whole-literal comparison at "the loop's own call"
-#     below, so a reordering or an edit inside either line reddens. What they cannot see is a line
-#     becoming UNREACHABLE (moved below a `continue`, or wrapped in `if false`) — for THE LOOP'S OWN CALL
-#     LINES that class is still not pinned by anything here (later rounds pinned it for the RECORD GATE,
-#     which is pinned by reachability and not by text), and saying so is the point of this paragraph.
+#     `rail_already_running`/`rail_says_skip`, the `2>> "$LOG"` on the search, and the STARTUP LINE's
+#     `repos=`/`max_total=` fields. The loop runs `while :` around a live `gh`/`ps`/supervisor pass, so
+#     driving it here would mean stub-driving the whole actuator; those lines are pinned by whole-literal
+#     comparison at "the loop's own call" below, so a reordering or an edit inside either line reddens.
+#     What they cannot see is a line becoming UNREACHABLE (moved below a `continue`, or wrapped in
+#     `if false`) — for THE LOOP'S OWN CALL LINES that class is still not pinned by anything here (later
+#     rounds pinned it for the RECORD GATE, which is pinned by reachability and not by text), and saying
+#     so is the point of this paragraph. The startup line's PRINT of the resolved population was verified
+#     by DRIVING it (a throwaway rail hub, a bounded run); what is pinned here is that the line still
+#     carries the field.
 #   * NOT PINNED AT ALL, declared rather than left to be discovered: the loop's HEAD-READ guard, the
 #     ordering of `cooldown_for` against the head read, and the aggregate `REFUSED` at `MAX_TOTAL=0`
 #     being reached before the rail-hub check. All are loop/startup sequencing, and driving them means
@@ -37,7 +57,9 @@
 # recorded in agent-infra#3224; `rails_live` reads 0 at 17:12:08Z and that is the same table, emptied).
 # It is 8 rows: 7 on agent-infra — six carrying `--repo daniel-ospina/agent-infra`, one of them the
 # duplicate launch of #3136, PLUS another lane's worktree dry-run attributed by its script path — and 1
-# on tortoise.
+# on tortoise. It is the FIXTURE population (two repos, 2026-11-01), not the shipped one: arms that are
+# about the SHIPPED population read it from the SUT itself (`eval "$(grep -m1 '^REPOS=' "$SUT")"`), so a
+# later change to the shipped list cannot silently leave the aggregate arms measuring this fixture.
 # ⛔ THAT PATH-ONLY ROW NOW READS `unattributed`, AND THAT IS THE FIX, NOT A REGRESSION (review round 5,
 # P0). Its path is `/Users/danielospina/Documents/GitHub/agent-infra/...`, which names a DIRECTORY called
 # `agent-infra` and no owner: on this box that directory is a clone whose `origin` resolves the owner, so
@@ -208,6 +230,43 @@ read -r b_own _b_total b_unk <<< "$(rails_for_repo daniel-ospina/agent-infra $RE
 [ "$b_own" -eq 0 ] && [ "$b_unk" -eq 1 ] || bad "a --repo with no owner must be UNKNOWN (own=$b_own unk=$b_unk)"
 rm -rf "$_gitroot"
 
+# ══ THE SLUG'S CASING IS NOT THE OPERATOR'S (P0, measured on the shipped functions) ══════════════════
+# `slug_of()` lowercases every slug it DERIVES — from a `--repo` argument and from a clone's origin — so
+# the population a comparison sees is always lowercase while the population an OPERATOR (or a shipped
+# literal) supplies need not be. Driving the shipped functions with a CAPITALISED population and a live
+# `--repo daniel-ospina/DMeer` row measured, before the fix:
+#   * `rail_already_running daniel-ospina/DMeer 5` -> rc 1, "no rail" — while a rail for that PR was
+#     live. rc 1 IS the launch path, so the DUPLICATE-RAIL GUARD FAILED OPEN and launched a second rail
+#     on a PR that already had one: two merge attempts, two slots, double the shared REST budget.
+#   * `rails_for_repo` read `0 1 1` for the repo asked about and `1 2 1` for its neighbour where the truth
+#     is `1 2 0` / `1 2 0` — the repo's OWN rails landed in `unknown`, so the pass line overstated
+#     unattributed load (the P0 class this file's header says was fixed) AND `own+unk >= MAX` deferred
+#     every one of that repo's candidates for ever, reintroducing the 2026-11-01 cross-repo starvation.
+# Both halves are pinned: the SHIPPED literal is lowercase (the population arm below) AND the comparison
+# sites normalise (this block). ⛔ THE FIXTURE IS CAPITALISED ON PURPOSE — removing either normalisation
+# reddens this block, which is what makes "the code does not depend on the operator's casing" a checked
+# claim rather than a comment.
+TABLE="$(cat <<'ROWS'
+bash /Users/danielospina/rail-hub/scripts/admin-merge.sh 5 --repo daniel-ospina/DMeer --any-workflow
+bash /Users/danielospina/rail-hub/scripts/admin-merge.sh 10010 --repo daniel-ospina/tortoise
+ROWS
+)"
+CAP_POP="daniel-ospina/tortoise daniel-ospina/agent-infra daniel-ospina/DMeer"
+read -r k_own k_total k_unk <<< "$(rails_for_repo daniel-ospina/DMeer $CAP_POP)"
+[ "$k_own" -eq 1 ] && [ "$k_total" -eq 2 ] && [ "$k_unk" -eq 0 ] \
+  || bad "asking about a CAPITALISED repo must still find its own live rail (got $k_own/$k_total/$k_unk, want 1/2/0) — anything else counts DMeer's own rail as unattributed load and defers its candidates for ever"
+read -r l_own l_total l_unk <<< "$(rails_for_repo daniel-ospina/dmeer $CAP_POP)"
+[ "$l_own" -eq 1 ] && [ "$l_total" -eq 2 ] && [ "$l_unk" -eq 0 ] \
+  || bad "the lowercase spelling must answer identically (got $l_own/$l_total/$l_unk, want 1/2/0) — a slug whose answer depends on casing is the defect"
+read -r n_own n_total n_unk <<< "$(rails_for_repo daniel-ospina/tortoise $CAP_POP)"
+[ "$n_own" -eq 1 ] && [ "$n_total" -eq 2 ] && [ "$n_unk" -eq 0 ] \
+  || bad "a CAPITALISED population word must still count as DRIVEN for the OTHER repo (got $n_own/$n_total/$n_unk, want 1/2/0) — pre-fix this was 1/2/1, i.e. the 8 live DMeer rails deferred a tortoise candidate (the 2026-11-01 cross-repo starvation)"
+rail_already_running daniel-ospina/DMeer 5; [ $? -eq 0 ] \
+  || bad "the DUPLICATE-RAIL GUARD must answer 'a rail IS running' (rc 0) for a live capitalised row — rc 1 here is the FAIL-OPEN that launches a second rail for a PR that already has one"
+rail_already_running daniel-ospina/DMeer 6; [ $? -eq 1 ] \
+  || bad "a PR with NO rail must still answer rc 1 — normalising the repo must not turn every PR into a skip"
+TABLE=""
+
 # ══ THE LOOP'S OWN CALL — TEXT assertions, labelled as text ══════════════════════════════════════════
 loop_call=$(sed -n 's/^[[:space:]]*if candidate_deferred \(.*\); then$/\1/p' "$SUT")
 [ "$loop_call" = '"$repo" $REPOS' ] \
@@ -250,6 +309,24 @@ search_redirect=$(sed -n 's/^[[:space:]]*python3 - "\$repo" "\$RED_CAP" <<.PY. \
 case "$search_redirect" in
   '2>> "$LOG" > "$_cand"') ;;
   *) bad "the candidate search's stderr must go to \$LOG, not to the script's inherited stderr (got '$search_redirect') — unredirected it lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect" ;;
+esac
+# ⛔ THE STARTUP LINE MUST NAME THE POPULATION IT RESOLVED (P2, text — and declared as text, for the same
+# reason as the two lines above: reaching this line means running the actuator into its `while :` pass
+# loop, and the arms that DO start it have to be bounded by a later refusal or by a kill). Measured: the
+# line carried `max= max_total= interval= red_cap= rail=` and never the list, so an operator could not
+# answer "which repos is this actuator driving?" from the log at all — the one question #4284 is about,
+# and the one a scoped `REPOS=` override silently changes. Driving the line (a throwaway rail hub, a
+# `MAX_TOTAL=0`-style bound) is how the print was verified when it was added; what is pinned HERE is that
+# the line still carries it, because a text pin cannot be reverted by an unrelated refactor the way an
+# unasserted log line is.
+startup_line=$(sed -n 's/^log_line "auto-rail started \(.*\)"$/\1/p' "$SUT")
+case "$startup_line" in
+  *'repos=$REPOS'*) ;;
+  *) bad "the startup line must print the RESOLVED population (got 'auto-rail started ${startup_line:-<no startup line>}') — max=/max_total=/interval=/red_cap=/rail= and never the list leaves 'which repos does this drive' unanswerable from the log" ;;
+esac
+case "$startup_line" in
+  *'max_total=$MAX_TOTAL'*) ;;
+  *) bad "the startup line must keep printing max_total (got 'auto-rail started ${startup_line:-<no startup line>}') — the aggregate is the bound an operator has to be able to read back" ;;
 esac
 
 # ══ THE BOUND STILL BITES, in both clauses ═══════════════════════════════════════════════════════════
@@ -433,6 +510,43 @@ _check_refusal "LAUNCH_VERIFY_S=abc"         "REFUSED: LAUNCH_VERIFY_S="        
 _check_refusal "REVIEW_PER_PASS=99999999999999999999"          "REFUSED: REVIEW_PER_PASS="          "longer than 9 digits"
 _check_refusal "REVIEW_COOLDOWN_S=99999999999999999999"         "REFUSED: REVIEW_COOLDOWN_S="         "longer than 9 digits"
 _check_refusal "REVIEW_MAX_ATTEMPTS=99999999999999999999"       "REFUSED: REVIEW_MAX_ATTEMPTS="       "longer than 9 digits"
+# ⛔ REPOS GETS THE SAME GUARD (P2, measured) — and its failure is the QUIETEST of the set: `a/b,c/d` is
+# ONE word to `for repo in $REPOS`, so the population collapses to a single unqueryable repo, MAX_TOTAL
+# derives 8, the one `gh pr list --repo a/b,c/d` fails, and the pass logs CANDIDATE-PASS-FAILED for ever
+# with NO repo driven — an actuator that cannot act while its log reads like a broken queue. The COMMA
+# form is not hypothetical: a sibling script BUILDS the population that way
+# (`scripts/reap-landed-worktrees.sh:128`), so a copy-paste is the likely edit. The refusal must name the
+# SPACE separator, the way MAX names its own failure, or an operator learns nothing from it.
+_check_refusal "REPOS=daniel-ospina/tortoise,daniel-ospina/dmeer" "REFUSED: REPOS=" "SPACE-separated"
+_check_refusal "REPOS=daniel-ospina/tortoise:daniel-ospina/dmeer" "REFUSED: REPOS=" "comma or colon"
+_check_refusal "REPOS=daniel-ospina"                          "REFUSED: REPOS=" "not one <owner>/<name> slug"
+_check_refusal "REPOS=daniel-ospina/tortoise/"                "REFUSED: REPOS=" "not one <owner>/<name> slug"
+# ⛔ AND A WHITESPACE-ONLY POPULATION IS REFUSED TOO — 0 repos driven is not a small population, it is an
+# actuator that can never act while its pass line looks like an idle box. ⛔ THE ARM USES A WHITESPACE
+# VALUE, NOT `REPOS=`: `${REPOS:-…}` substitutes the SHIPPED default for an EMPTY value, so `REPOS=` does
+# not exercise this guard at all — measured, and it is how the first version of this arm hung this suite
+# for over an hour: the run took the shipped 3-repo default, sailed past every guard, and entered the
+# `while :` pass loop against the REAL rail hub. A population guard arm must therefore be proven to exit
+# at the guard, and a whitespace value is the one form that reaches it.
+: > "$_sutlog"
+env "REPOS= " LOG="$_sutlog" bash "$SUT" >/dev/null 2>&1; _zrc=$?
+[ "$_zrc" -eq 3 ] || bad "a WHITESPACE-only population must be REFUSED (exit 3), got rc=$_zrc — anything else means the actuator ran on with zero repos"
+grep -qF 'names ZERO repos' "$_sutlog" \
+  || bad "a whitespace-only population must log 'names ZERO repos' (log: $(cat "$_sutlog"))"
+# ⛔ NON-VACUITY IN THE OTHER DIRECTION: a WELL-FORMED population must not be refused. Without this arm
+# the guard could refuse EVERY population (a `=~` whose right-hand side is quoted is matched literally by
+# bash 3.2, so `^…$` never matches) and every arm above would still pass. ⛔ THE RUN IS BOUNDED BY A LATER
+# GUARD ON PURPOSE: a well-formed REPOS sails past this one, and a bare `bash "$SUT"` then reaches the
+# `while :` pass loop and never returns (measured — this is how the first version of this arm hung the
+# suite). `MAX_TOTAL=0` stops it at the NEXT refusal, so the arm is bounded and still discriminating: the
+# second grep proves the run got PAST the population guard, i.e. that its silence about REPOS means
+# "accepted" rather than "never reached".
+: > "$_sutlog"
+env REPOS="a/one b/two" MAX_TOTAL=0 LOG="$_sutlog" bash "$SUT" >/dev/null 2>&1
+grep -qF 'REFUSED: REPOS=' "$_sutlog" \
+  && bad "a WELL-FORMED population (\"a/one b/two\") must NOT be refused — the guard is refusing everything, and the arms above cannot see that (log: $(cat "$_sutlog"))"
+grep -qF 'REFUSED: MAX_TOTAL=' "$_sutlog" \
+  || bad "the non-vacuity control did not reach the MAX_TOTAL guard, so its silence about REPOS proves nothing (log: $(cat "$_sutlog"))"
 
 # ⛔ THE RAIL-VERDICT DIRECTORY IS A PRECONDITION TOO — and its absence used to be invisible: a launch
 # whose redirect cannot be opened returns 0 to the caller, so the log said `launching rail` for a rail
@@ -456,7 +570,7 @@ rm -rf "$_thumb"
 # `MAX_TOTAL=16` used to appear here as a constant, so `MAX_TOTAL=${MAX_TOTAL:-$(max_total_for …)}` could
 # be replaced by `MAX * 1`, `MAX * 1000` or a flat `16` with this suite still green — and the aggregate is
 # the ONLY thing stopping per-repo budgets from silently multiplying the load bound.
-( MAX=8; MAX_TOTAL=; eval "$(grep -m1 '^MAX_TOTAL=' "$SUT")"; [ "$MAX_TOTAL" = 16 ] ) \
+( REPOS="a/one b/two"; MAX=8; MAX_TOTAL=; eval "$(grep -m1 '^MAX_TOTAL=' "$SUT")"; [ "$MAX_TOTAL" = 16 ] ) \
   || bad "MAX_TOTAL must derive from MAX x the repos driven (2 repos x MAX=8 => 16)"
 ( REPOS="a/one b/two c/three"; MAX=8; MAX_TOTAL=; eval "$(grep -m1 '^MAX_TOTAL=' "$SUT")"; [ "$MAX_TOTAL" = 24 ] ) \
   || bad "a THIRD driven repo must widen the aggregate to 24 — a derivation that ignores REPOS lets per-repo budgets multiply the bound"
@@ -467,12 +581,51 @@ rm -rf "$_thumb"
 # ⛔ AND THE DERIVED DEFAULT IS EXERCISED WITH NOTHING SUPPLIED (review round 5 P1): every arm used to
 # hand `MAX_TOTAL` a literal, so re-introducing round 2's defect — the aggregate derived from a name
 # assigned eleven lines later — left this suite at PASS/RC=0 while the script died `line N: unbound
-# variable` under `set -u` before the `while` loop. Both shipped lines are evaluated with an EMPTY
-# environment here, and `set -u` is on in this file, so an undefined name in either derivation aborts
-# the subshell and fails the arm.
-( unset MAX MAX_TOTAL; set -u; eval "$(grep -m1 '^MAX=' "$SUT")"; eval "$(grep -m1 '^MAX_TOTAL=' "$SUT")"
-  [ "$MAX" = 8 ] && [ "$MAX_TOTAL" = 16 ] ) \
-  || bad "the SHIPPED defaults must be MAX=8 and MAX_TOTAL=16 with nothing supplied (the body and the plist-justifying comment both say 8; \`MAX=\${MAX:-2}\` re-shipped the recorded 'DIFFERENT POLICY … MAX=2 while the plist said 8' incident as a 4x disagreement)"
+# variable` under `set -u` before the `while` loop.
+# ⛔ AND `REPOS` IS UNSET WITH THE REST OF THEM (measured at this head, P1): this arm used to unset only
+# MAX and MAX_TOTAL, so the derivation was evaluated against THIS FILE'S fixture population (2 repos) and
+# required 16 — the shipped 3-repo population was never seen, and the shipped aggregate could drift to
+# any value with the suite green. With `REPOS` genuinely unset the arm died `REPOS: unbound variable`
+# instead, which is a FATAL, not a clean pass. So the shipped `REPOS=` line is evaluated too: the arm now
+# derives the aggregate from the SHIPPED population, and requires 8 and 24 (MAX x the three repos this
+# actuator drives — see the body for why the ceiling moves 16 -> 24). All three shipped lines are
+# evaluated with an EMPTY environment here, and `set -u` is on in this file, so an undefined name in any
+# derivation aborts the subshell and fails the arm.
+( unset MAX MAX_TOTAL REPOS; set -u
+  eval "$(grep -m1 '^REPOS=' "$SUT")"
+  eval "$(grep -m1 '^MAX=' "$SUT")"; eval "$(grep -m1 '^MAX_TOTAL=' "$SUT")"
+  [ "$MAX" = 8 ] && [ "$MAX_TOTAL" = 24 ] ) \
+  || bad "the SHIPPED defaults must be MAX=8 and MAX_TOTAL=24 with nothing supplied (8 x the 3 repos the shipped REPOS= drives; the body and the plist-justifying comment both say 8, and \`MAX=\${MAX:-2}\` re-shipped the recorded 'DIFFERENT POLICY … MAX=2 while the plist said 8' incident as a 4x disagreement)"
+
+# ⛔ THE SHIPPED POPULATION ITSELF IS PINNED (P1, measured — and this is the arm whose absence let the
+# WHOLE fix be reverted with this suite byte-identical): every other arm here evaluates the DERIVATION
+# against its own fixture REPOS, so `daniel-ospina/dmeer` could be dropped from the shipped literal (the
+# one line #4284 exists to change) without a single assertion moving. What must hold of the shipped list:
+#   * it still names every repo this actuator drives — the two it drove before #4284 plus DMeer, so a
+#     revert to the 2-repo literal, or a "tidy" that drops a slug, reddens here;
+#   * every word is GITHUB'S OWN LOWERCASE SPELLING. A capitalised word is not a style question: `slug_of`
+#     lowercases every slug it derives, so a capitalised literal can never match one (the fail-open the
+#     block above pins at the comparison sites) — and pinning the literal means the shipped file does not
+#     depend on that normalisation staying.
+#   * and every word is a well-formed `<owner>/<name>` slug, i.e. the shipped population itself passes
+#     the startup guard the next section drives.
+# Read through ONE evaluation of the shipped line, so the assertion is about the file, not a copy of it.
+_shipped_repos=$( ( unset REPOS; set -u; eval "$(grep -m1 '^REPOS=' "$SUT")"; printf '%s\n' "$REPOS" ) )
+for _want in daniel-ospina/tortoise daniel-ospina/agent-infra daniel-ospina/dmeer; do
+  case " $_shipped_repos " in
+    *" $_want "*) : ;;
+    *) bad "the SHIPPED population must still drive $_want — it reads '$_shipped_repos'. Dropping a slug is the whole of #4284 (or of the 2026-11-01 cross-repo fix) undone, and it must redden rather than pass byte-identically" ;;
+  esac
+done
+case "$_shipped_repos" in
+  *[A-Z]*) bad "the SHIPPED population must be lowercase (GitHub's own spelling) — it reads '$_shipped_repos'; `slug_of` lowercases every derived slug, so a capitalised word can never match one and the duplicate-rail guard fails OPEN" ;;
+  *) : ;;
+esac
+_slug_re='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
+for _word in $_shipped_repos; do
+  [[ "$_word" =~ $_slug_re ]] \
+    || bad "the SHIPPED population word '$_word' is not one <owner>/<name> slug — the shipped list must pass its own startup guard"
+done
 
 # ══ A FAILED DATA SOURCE IS NOT AN EMPTY QUEUE ═══════════════════════════════════════════════════════
 ps() { return 1; }

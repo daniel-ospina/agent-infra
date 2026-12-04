@@ -35,7 +35,9 @@ knob_fits() {  # $1 = knob name, $2 = its value; refuses a value whose LENGTH br
 # The tracked copy becomes the source of truth the moment it lands (self-healing-contract C5), so it
 # must ship the documented policy, and the comment below ("MAX=8 was justified against this machine's
 # CPU ceiling") is only true at 8. Pinned by an arm in the accounting suite, which evaluates the SHIPPED
-# `MAX=` and `MAX_TOTAL=` lines with nothing supplied and requires 8 and 16.
+# `REPOS=`, `MAX=` and `MAX_TOTAL=` lines with nothing supplied and requires 8 and 24 — and by a second
+# arm that the shipped population still names every slug this actuator drives (a reverted population is
+# the whole of #4284 undone, so it must redden rather than pass byte-identically).
 MAX=${MAX:-8}
 case "${MAX}" in ''|*[!0-9]*)
   echo "$(date -u +%FT%TZ) REFUSED: MAX='${MAX}' is not a positive integer — this actuator would not know its own bound" >> "$LOG"; exit 3;; esac
@@ -48,7 +50,54 @@ case "${MAX}" in ''|*[!0-9]*)
 # The repos this actuator drives. `rails_for_repo` takes the FULL slug for the repo being asked about
 # plus this same list for the population, and derives every short name itself — one call shape, so the
 # two cannot drift apart (the bug that made `unattributed` read 1 for a rail that WAS attributed).
-REPOS="daniel-ospina/tortoise daniel-ospina/agent-infra"
+# ⛔ OVERRIDABLE, because a repo this actuator does not drive is INVISIBLE rather than broken: measured
+# 2026-11-30, DMeer was absent from this literal, so every one of its merges had to be driven by hand
+# while tortoise's landed themselves (agent-infra#4284). A host may scope the population with
+# REPOS="<slug> …" (SPACE-separated) — the derivation below still receives the SAME list, so scoping
+# cannot cause the drift this comment was written about.
+# ⛔ AND THE SHIPPED SPELLING IS GITHUB'S OWN: `daniel-ospina/dmeer`, all lowercase. `slug_of()` in
+# `rail_rows` lowercases EVERY slug it derives (from a `--repo` argument or from a clone's origin), so a
+# capitalised word in this literal can never match a derived one at either comparison site — the
+# duplicate-rail guard then fails OPEN (a live rail reads as "no rail", and a second one is launched)
+# and the repo's own rails land in the `unknown` bucket, which is the P0-class false pass line this
+# file's header says was fixed. The two comparison sites normalise as well (`rails_for_repo`,
+# `rail_already_running`), so an OPERATOR'S casing cannot reintroduce that; both halves are pinned, and
+# the suite's capitalised-fixture arm reddens if either half is removed.
+REPOS="${REPOS:-daniel-ospina/tortoise daniel-ospina/agent-infra daniel-ospina/dmeer}"
+# ⛔ REPOS WAS THE ONE STARTUP KNOB WITH NO GUARD, AND ITS SEPARATOR IS THE FAILURE (P2, measured).
+# `REPOS="a/b,c/d"` — the COMMA form a sibling script builds (`scripts/reap-landed-worktrees.sh:128`) —
+# is ONE word to `for repo in $REPOS`, so the population silently collapses: MAX_TOTAL derives 8, the
+# single `gh pr list --repo a/b,c/d` fails, and the pass logs `CANDIDATE-PASS-FAILED` for ever with NO
+# repo driven — total invisibility, which is the very condition this knob exists to remove. So a word
+# that is not exactly `<owner>/<name>` is refused BY NAME, the way MAX refuses its own failure, and the
+# refusal names the separator. An EMPTY population is refused for the same reason: 0 repos driven is
+# not a small population, it is an actuator that can never act while its log looks healthy.
+repo_slug_ok() {  # $1 = one word of REPOS; rc 0 = exactly one <owner>/<name> of GitHub's own characters
+  # ⛔ THE REGEX IS A VARIABLE, NOT A QUOTED LITERAL: this box's /bin/bash is 3.2, where a QUOTED
+  # right-hand side of `=~` is matched as a literal string — every population would then be refused.
+  local re='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
+  [[ "$1" =~ $re ]]
+}
+REPOS_N=0
+for _r in $REPOS; do
+  REPOS_N=$(( REPOS_N + 1 ))
+  repo_slug_ok "$_r" || {
+    # ⛔ THE MESSAGE NAMES THE WHOLE POPULATION AND THE OFFENDING WORD, and carries the `REPOS=` prefix
+    # every sibling guard uses — the suite asserts on that prefix precisely because `rc=3` is also what a
+    # missing rail produces, so a refusal that is not self-identifying is indistinguishable from one.
+    echo "$(date -u +%FT%TZ) REFUSED: REPOS='${REPOS}' — the word '$_r' is not one <owner>/<name> slug. REPOS is SPACE-separated ('a/b c/d'); a comma or colon makes ONE word, so the population collapses to a single unqueryable repo and NO repo is driven at all" >> "$LOG"
+    exit 3
+  }
+done
+[ "$REPOS_N" -gt 0 ] || {
+  # ⛔ REACHED ONLY BY A WHITESPACE-ONLY VALUE, AND THAT IS SAID OUT LOUD: `${REPOS:-…}` substitutes the
+  # shipped default for an EMPTY value, so a plist `REPOS=""` scopes nothing and means "use the default".
+  # A value of spaces passes that substitution and then drives zero repos, which is the state this guard
+  # exists for.
+  echo "$(date -u +%FT%TZ) REFUSED: REPOS='${REPOS}' names ZERO repos — an empty population is an actuator that can never act, and its pass line would look like an idle box" >> "$LOG"
+  exit 3
+}
+unset _r
 # The aggregate's derivation is a FUNCTION, for the same reason `rails_should_defer` is: a test must be
 # able to pin the SHIPPED arithmetic instead of a copy of it. Every review round on this branch rewrote
 # the MAX_TOTAL line (three of five rounds), which is exactly the line that cannot be left unpinned — a
@@ -831,10 +880,29 @@ for _slug, _pr, _wrapped in rows_out:
 ' "$@"
 }
 # $1 = the repo asked about; $2.. = every repo driven. Prints "<own> <total> <unknown>".
+# ⛔ BOTH SIDES ARE LOWERCASED BEFORE THEY ARE COMPARED (P0, measured on the shipped functions). `slug_of`
+# lowercases every slug it DERIVES, so a comparison against the operator's casing was asymmetric in one
+# direction only: with a capitalised word in REPOS and a live `--repo daniel-ospina/dmeer` row, this
+# function read `0 1 1` where the truth is `0 1 0` — the repo's OWN rails landed in `unknown`, so the pass
+# line overstated unattributed load (the P0 class the header says was fixed) and at `own+unk >= MAX` the
+# repo deferred its own candidates for ever. Normalising HERE means an operator's casing cannot reach the
+# comparison at all, which is the half that survives someone editing REPOS by hand.
 rails_for_repo() {
-  local rows me=$1
+  local rows me _known="" _k
+  local -a _lower
+  me=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
   shift
-  rows=$(rail_rows "$me" "$@") || return 1
+  # ⛔ THE LOWERED WORDS GO TO `rail_rows` AS SEPARATE ARGUMENTS, NOT AS ONE JOINED ARGUMENT: its
+  # `slug_of()` splits a single string on `/` and keeps the last two parts, so handing it
+  # `"a/b c/d"` would derive the one bogus slug `b c/d` — the population would silently become a repo
+  # that does not exist and every rail would read `unknown`. `_known` is the SAME words for awk, which
+  # splits its own `-v` string on spaces.
+  for _k in "$@"; do
+    _k=$(printf '%s' "$_k" | tr 'A-Z' 'a-z')
+    _lower+=("$_k")
+    _known="${_known:+$_known }$_k"
+  done
+  rows=$(rail_rows "$me" ${_lower[@]+"${_lower[@]}"}) || return 1
   # ⛔ AN EMPTY POPULATION IS `0 0 0`, NOT ONE UNKNOWN RAIL (measured, review round 6). `printf '%s\n'
   # "$rows"` on an empty string emits ONE EMPTY LINE, which awk counts as a record: total=1, no slug,
   # so unk=1. Every idle pass logged `rails_live=1 unattributed=1` — a per-repo pass line that was false
@@ -843,7 +911,7 @@ rails_for_repo() {
   # first and separate: a FAILED `rail_rows` must still print NOTHING (that is what defers), while a
   # successful empty read prints `0 0 0`.
   [ -n "$rows" ] || { printf '0 0 0\n'; return 0; }
-  printf '%s\n' "$rows" | awk -v me="$me" -v known="$*" '
+  printf '%s\n' "$rows" | awk -v me="$me" -v known="$_known" '
     BEGIN { n = split(known, k, " ") }
     { total++;
       if ($1 == me) { own++; next }
@@ -891,7 +959,14 @@ candidate_deferred() {  # $1 = this repo, $2.. = every repo driven  (rc 0 = defe
 # the counter, and a rail that names this repo OR that cannot be attributed at all (UNKNOWN — it might
 # be this repo's) counts; a rail attributed to a DIFFERENT driven repo does not.
 rail_already_running() {  # $1 = repo, $2 = PR number
-  local repo=$1 pr=$2 rows
+  # ⛔ THE REPO IS LOWERCASED HERE TOO, AND THIS ONE FAILS OPEN WHEN IT IS NOT (measured on the shipped
+  # functions): every row's slug comes from `slug_of`, which lowercases, so `rail_already_running
+  # daniel-ospina/DMeer 5` against a live `--repo daniel-ospina/DMeer` row answered rc 1 ("no rail") — and
+  # rc 1 is the LAUNCH path, i.e. a duplicate rail on a PR that already had one: a second merge attempt,
+  # a second slot, and double the shared REST budget. The PR NUMBER half was already repo-scoped; the
+  # repo half was not.
+  local repo pr=$2 rows
+  repo=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
   rows=$(rail_rows "$repo") || { log_line "COUNTER-FAILED: ps rc=$? — cannot rule out an existing rail for $repo#$pr (fail-closed)"; return 2; }
   [ -n "$rows" ] || return 1
   # A row's second field is EVERY numeric token of that rail's argv, comma-separated (see `rail_rows`):
@@ -1934,7 +2009,7 @@ if [ -f "$REVIEW_SCRIPT" ] && [ -x "$REVIEW_SCRIPT" ] && [ -s "$REVIEW_SCRIPT" ]
 else
   echo "$(date -u +%FT%TZ) REVIEW-UNAVAILABLE: no usable reviewer at $REVIEW_SCRIPT (needs to exist, be executable, non-empty and parseable) — unattested green PRs will stay unattested (the rail path is unaffected)" >> "$LOG"
 fi
-log_line "auto-rail started max=$MAX max_total=$MAX_TOTAL interval=${INTERVAL}s red_cap=$RED_CAP rail=$RAIL_SCRIPT"
+log_line "auto-rail started max=$MAX max_total=$MAX_TOTAL repos=$REPOS interval=${INTERVAL}s red_cap=$RED_CAP rail=$RAIL_SCRIPT"
 
 while :; do
   for repo in $REPOS; do
