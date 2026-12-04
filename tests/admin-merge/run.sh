@@ -17642,12 +17642,14 @@ done
 # ── #4301: THE LANE AND THE SHARD FAMILY ARE REPO FACTS, NOT GLOBAL DEFAULTS ──
 # The rail defaulted its lane to `python-ci.yml` and its shard family to `test` — two
 # TORTOISE layouts. A repo whose CI lives in `ci.yml` and whose only test job is named
-# `Unit tests` got THREE FALSE REFUSALS on a fully green tree (measured: DMeer
+# `Unit tests` got TWO FALSE REFUSALS on a fully green tree (measured: DMeer
 # #1697/#1702, 2026-12-03): an HTTP 404 for a workflow it does not have, then
 # `BLOCK — NOT COMPARABLE … the shard FAMILY selects nothing … NONE is named 'test*'`,
 # and then — with both named by hand — a MERGE whose own success path printed
-# `vacuous comparison`. Two guards disagreeing about the same tree, decided by whether
-# the operator remembered two env vars.
+# `vacuous comparison`. ⛔ THAT LINE IS NOT A THIRD REFUSAL AND IS NOT CHANGED: it is the
+# correct verdict once both sides execute the same family, and arms (a)/(h) assert it.
+# Two guards disagreeing about the same tree, decided by whether the operator remembered
+# two env vars.
 #
 # The fix makes both a DECLARED repo fact (`.agent-infra-rail.yml`: `lane:` and
 # `shard_prefix:`), resolved per repo and READ FROM THE BASE BRANCH — never from the PR
@@ -17690,7 +17692,9 @@ dmmer_shape() {
 }
 
 # (a) A DECLARATION WHOSE VALUES DIFFER FROM THE DEFAULTS RESOLVES WITH NO ENV AND NO
-# FLAG, and the green tree merges with NONE of the three refusals DMeer paid for.
+# FLAG, and the green tree merges with NEITHER of the two refusals DMeer paid for (the
+# third line in that report was the SUCCESS path's `vacuous comparison`, which is the
+# correct verdict here and is asserted below, not fixed).
 new_scen decl-resolves
 HEAD_DCL="d1d1000000000000000000000000000000000001"
 dmmer_shape "$HEAD_DCL"
@@ -17719,6 +17723,37 @@ grep -qi 'vacuous comparison' "$SCEN/out" \
 grep 'contents/.agent-infra-rail.yml' "$SCEN/calls" | grep -q -- '-f ref=main' \
   && pass "(a) the declaration was read from the BASE ref ('-f ref=main')" \
   || fail "(a) the declaration read was not pinned to the base ref: $(grep 'agent-infra-rail' "$SCEN/calls" | head -2)"
+
+# (d2) ⛔ THE DECLARATION IS READ AT THE PR's OWN BASE REF — NOT AT `main` (#4301 review, P1).
+# The unit pin only proves `decl_base` is assigned from `resolve_base_ref`; this arm proves
+# WHICH ref reaches the wire, with a base that is NOT `main`. A hard-coded `main` (the mutant
+# the unit pin now kills) would grade a PR targeting `release` with main's declaration — i.e.
+# a branch point's file choosing the lane for a PR that never lands into it. The two refs
+# declare DIFFERENT lanes on purpose, so a wrong-base read is visible in the verdict, not just
+# in a log line: `release` declares the lane this DMeer-shaped tree actually has, `main`
+# declares one it does not, so reading main would refuse with refusal #1.
+new_scen decl-other-base
+HEAD_DOB="d4d4000000000000000000000000000000000004"
+dmmer_shape "$HEAD_DOB"
+printf 'release\n' > "$SCEN/base-ref"
+rail_decl release 'lane: ci.yml' 'shard_prefix: "Unit tests"'
+rail_decl main 'lane: not-this-repos-ci.yml' 'shard_prefix: "test"'
+run_admin_here 43 >/dev/null 2>&1
+rc=$?
+[ "$rc" -eq 0 ] && pass "(d2) a PR whose base is 'release' is graded by RELEASE's declaration (exit 0)" \
+  || fail "(d2) the rail ignored the non-main base's declaration (exit $rc): $(grep -m1 'BLOCK\|\u2717' "$SCEN/err" 2>/dev/null)"
+grep 'contents/.agent-infra-rail.yml' "$SCEN/calls" | grep -q -- '-f ref=release' \
+  && pass "(d2) …the contents read was pinned to the BASE ref ('-f ref=release')" \
+  || fail "(d2) the declaration was not read at the PR's base ref: $(grep 'agent-infra-rail' "$SCEN/calls" | head -2)"
+grep 'contents/.agent-infra-rail.yml' "$SCEN/calls" | grep -q -- '-f ref=main' \
+  && fail "(d2) ⛔ the read ALSO hit ref=main — a declaration is never read from a ref the PR does not target" \
+  || pass "(d2) …and NEVER at ref=main (the head/base refs the PR controls decide it)"
+grep -q "lane from the repo's declaration (release:.agent-infra-rail.yml" "$SCEN/out" \
+  && pass "(d2) …and the printed resolution names RELEASE, not main" \
+  || fail "(d2) the resolution line does not name the base ref it read: $(grep -m2 'lane from' "$SCEN/out" 2>/dev/null)"
+grep -q "UNIT-DECL-SENTINEL" "$SCEN/out" 2>/dev/null \
+  && fail "(d2) a main-side sentinel leaked into the resolution" \
+  || pass "(d2) …and nothing from main's declaration was used"
 
 # (b) AN ABSENT DECLARATION STILL REFUSES — the fail-closed behaviour must survive, and
 # the refusal must now say WHY the declaration was not used (the operator's real remedy).

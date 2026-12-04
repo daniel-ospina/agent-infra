@@ -5620,7 +5620,7 @@ wait_for_first_checks() {
           args=()
           [ -n "${REPO:-}" ] && args+=(--repo "$REPO")
           FIRST_CHECKS_REDERIVED="$WORKFLOW"
-          info "admin-merge: … FIRST-CHECKS wait: the configured lane '$WORKFLOW' has NO run at head $head, but this head carries $head_checks check-run(s) across every workflow — so '$WORKFLOW' is not this repo's CI (it is the TORTOISE default; a repo may name its CI anything, premise-labs uses ci.yml). DROPPING the lane filter for this wait and re-reading the head unfiltered. The merge decision is NOT loosened: §4.5 grades the head's evaluated tree across EVERY workflow, so a red required check is refused there exactly as before."
+          info "admin-merge: … FIRST-CHECKS wait: the configured lane '$WORKFLOW' has NO run at head $head, but this head carries $head_checks check-run(s) across every workflow — so '$WORKFLOW' is not this repo's CI (lane source: ${LANE_SOURCE_TXT:-not resolved}). DROPPING the lane filter for this wait and re-reading the head unfiltered. The merge decision is NOT loosened: §4.5 grades the head's evaluated tree across EVERY workflow, so a red required check is refused there exactly as before."
           continue
         fi
       else
@@ -6752,12 +6752,14 @@ lane_applicable() {
 # ── THE LANE AND THE SHARD FAMILY ARE REPO FACTS (#4301) ───────────────────
 # BOTH were GLOBAL defaults — the lane `python-ci.yml` and the shard family `test`,
 # two TORTOISE layouts. A repo whose CI lives in `ci.yml` and whose only test job
-# is named `Unit tests` therefore got THREE FALSE REFUSALS on a fully green tree
-# (measured on DMeer #1697/#1702, 2026-12-03): an `HTTP 404` for a workflow it does
-# not have, then `NOT COMPARABLE … the shard FAMILY selects nothing … NONE is named
-# 'test*'`, and then, once BOTH were named by hand, a MERGE whose own success path
-# reported `vacuous comparison`. Only the operator's memory decided which verdict a
-# green PR got — that is the defect, not the refusal.
+# is named `Unit tests` therefore got TWO FALSE REFUSALS on a fully green tree
+# (measured on DMeer #1697/#1702, 2026-12-03): the two — an `HTTP 404` for a
+# workflow it does not have, then `NOT COMPARABLE … the shard FAMILY selects nothing …
+# NONE is named 'test*'` — and then, once BOTH were named by hand, a merge whose success
+# path printed `vacuous comparison`. ⛔ THAT THIRD LINE IS NOT A DEFECT AND IS NOT
+# CHANGED: it is the correct, expected verdict once both sides execute the same family
+# (arms (a) and (h) assert exactly that). The defect was that the operator's MEMORY
+# decided which of the two verdicts a green tree got.
 #
 # So both are DECLARED by the repo, in one small file at the repo root:
 #
@@ -11453,7 +11455,14 @@ main() {
     elif [ "$ANY_WORKFLOW" -eq 1 ]; then
       baseline_source_note="the lane filter was DROPPED for this run (--any-workflow, or step 0b's lane-applicability fallback), so EVERY workflow on main was read"
     else
-      baseline_source_note="that name is the watched lane (--workflow, or the CI_FAILURE_SET_WORKFLOW/python-ci.yml default), and no --baseline-workflow was named"
+      # ⛔ THE DECLARATION IS ONE OF THE SOURCES NOW (#4301): naming only --workflow / env /
+      # the built-in default told an operator their lane came from a default when it came from
+      # their own file, which is the "infer where the lane came from" defect this issue closes.
+      if [ "${LANE_SOURCE:-}" = "declaration" ]; then
+        baseline_source_note="that name came from THE REPO'S DECLARATION (${RAIL_DECL_REF}:${RAIL_DECL_PATH}), and no --baseline-workflow was named"
+      else
+        baseline_source_note="that name is the watched lane (--workflow, or the CI_FAILURE_SET_WORKFLOW/python-ci.yml default), and no --baseline-workflow was named"
+      fi
     fi
     say_err "admin-merge: ✗ BLOCK — BASELINE-INAPPLICABLE: the baseline lane '$blane' never TESTED main, so there is no baseline."
     say_err "   Looked for: runs of '$blane' on main — ${baseline_source_note}."

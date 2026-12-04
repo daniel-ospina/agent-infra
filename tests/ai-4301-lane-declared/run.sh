@@ -5,12 +5,15 @@
 # THE DEFECT. `scripts/admin-merge.sh` defaulted its lane (the workflow file the PR and
 # base sides are read from) to `python-ci.yml` and its shard family (the job-name prefix
 # the lane-coverage gate compares) to `test`. Both are TORTOISE layouts. A repo whose CI
-# lives in `ci.yml` and whose only test job is named `Unit tests` therefore got THREE
-# FALSE REFUSALS on a fully green tree (measured: DMeer #1697/#1702, 2026-12-03): an
-# `HTTP 404` for a workflow it does not have, then `NOT COMPARABLE … the shard FAMILY
-# selects nothing … NONE is named 'test*'`, and then, once BOTH were named by hand, a
-# MERGE whose own success path printed `vacuous comparison`. Two guards disagreeing about
-# the same tree, decided by whether the operator happened to remember two env vars.
+# lives in `ci.yml` and whose only test job is named `Unit tests` therefore got TWO FALSE
+# REFUSALS on a fully green tree (measured: DMeer #1697/#1702, 2026-12-03): an `HTTP 404`
+# for a workflow it does not have, then `NOT COMPARABLE … the shard FAMILY selects
+# nothing … NONE is named 'test*'`. ⛔ A THIRD LINE IS NOT A REFUSAL AND IS NOT FIXED
+# HERE: once BOTH were named by hand that same tree merged, and its success path printed
+# `vacuous comparison` — the CORRECT verdict when both sides execute the same family
+# (arms (a) and (h) in tests/admin-merge/run.sh assert exactly that). Two guards
+# disagreeing about the same tree, decided by whether the operator happened to remember
+# two env vars.
 #
 # THE FIX, and what this file pins (each arm names the mechanism, not the symptom):
 #
@@ -449,8 +452,19 @@ ck "(e2) the resolution runs BEFORE the lane is turned into wf_args (resolve=$LN
 LN_READ="$(grep -n '^  rail_decl_read ' "$SRC" | head -1 | cut -d: -f1)"
 ck "(e3) the read happens BEFORE the resolution (read=$LN_READ < resolve=$LN_RESOLVE)" \
    "$([ -n "$LN_READ" ] && [ -n "$LN_RESOLVE" ] && [ "$LN_READ" -lt "$LN_RESOLVE" ] && echo 0 || echo 1)"
-ck "(e4) ⛔ the base ref is resolved for the read — the declaration is never read from the head" \
-   "$(awk '/^  rail_decl_read /{f=1} f&&/resolve_base_ref/{print "yes"; exit}' "$SRC" | grep -q yes && echo 0 || echo 1)"
+# ⛔ THIS PIN WAS VACUOUS AND IS NOW MEASURED (review finding, P1). It used to ask "is
+# there a `resolve_base_ref` anywhere AFTER the `rail_decl_read` line" — which an
+# unrelated later call site satisfies, so BOTH of these mutants passed the whole suite:
+# a HARD-CODED base (a PR targeting `release` graded by main's declaration) and no base
+# resolved at all. The pin now asserts the ASSIGNMENT itself, and the integration arm
+# (d2) in tests/admin-merge/run.sh proves it end-to-end with a non-main base.
+DECL_ASSIGN="$(grep -B8 '^  rail_decl_read ' "$SRC" | grep -E '^  decl_base=' | head -1)"
+ck "(e4) ⛔ the base ref is resolved FOR the read — the declaration is never read from the head" \
+   "$(printf '%s' "$DECL_ASSIGN" | grep -q 'resolve_base_ref "\$PR"' && echo 0 || echo 1)"
+ck "(e4b) ⛔ …and decl_base is never a LITERAL (a hard-coded base grades other branches with this branch's file)" \
+   "$(printf '%s' "$DECL_ASSIGN" | grep -qE 'decl_base="[^$]' && echo 1 || echo 0)"
+ck "(e4c) ⛔ …and never the PR HEAD (no head-ref spelling is joined into decl_base)" \
+   "$(printf '%s' "$DECL_ASSIGN" | grep -qE '(HEAD|headRefOid|head)' && echo 1 || echo 0)"
 HELP="$(bash "$SRC" 2>&1 | head -1400)"
 help_has() { case "$HELP" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
 e5() { help_has '.agent-infra-rail.yml' && help_has 'baseRefName' && help_has 'DECLARATION on the BASE branch'; }
