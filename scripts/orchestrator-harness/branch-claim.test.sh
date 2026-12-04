@@ -1231,9 +1231,24 @@ case "$_r18b" in 0) ok "18) …while a SECOND NAME over an IDENTICAL gate is HOO
 # file (a pipe here) is the shape `[ -f "$subject" ]` abstains on; abstaining must read rc 2, because
 # `0` — the value the old guard left behind — is the code's word for "identical".
 mkfifo "$T/asname18/pipe18.sh" 2>/dev/null || bad "18) fixture: cannot mkfifo"
+# ⛔ BOUNDED, PORTABLY. bash opens the pipe ONCE to read the script (that is the writer's reader); the
+# shipped guard must answer WITHOUT opening the subject a second time, because `cmp` on a pipe with no
+# writer BLOCKS for ever. A regression that opens it therefore REDDENS this row instead of hanging the
+# suite — measured on the mutant that dropped the guard. No `timeout(1)`: it is absent on a stock macOS.
+( cd "$T/subj" && env -u BRANCH_CLAIM_BIN -u AGENT_INFRA_PATH bash "$T/asname18/pipe18.sh" check-hook \
+  >"$T/p18.out" 2>/dev/null ) &
+_p18=$!
 cat "$BC" > "$T/asname18/pipe18.sh" &
-_v18c="$(hook_at bash "$T/asname18/pipe18.sh")"; _r18c=$?
-wait
+_c18w=$!
+_i=0
+while kill -0 "$_p18" 2>/dev/null && [ "$_i" -lt 100 ]; do sleep 0.1; _i=$((_i+1)); done
+kill -0 "$_p18" 2>/dev/null && kill -9 "$_p18" 2>/dev/null
+wait "$_p18" 2>/dev/null; _r18c=$?
+kill -9 "$_c18w" 2>/dev/null; wait "$_c18w" 2>/dev/null
+_v18c="$(cat "$T/p18.out" 2>/dev/null)"
+if [ "$_r18c" = "137" ] || [ "$_i" -ge 100 ]; then
+  bad "18) the verifier BLOCKED on a non-regular subject instead of answering rc 2 (killed after ${_i}00ms)"
+fi
 case "$_r18c" in
   2) ok "18) a running copy that is NOT a readable regular file is CANNOT-VERIFY (rc 2)" ;;
   0) bad "18) the compare's subject was absent and it read as 'the same' (rc 0): $_v18c" ;;
