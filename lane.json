@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15135-1796349588-p3573019-846440e8",
+  "_sha": "df3970cddd1e3f606f550931fcdff35ceb678871",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15135.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/13989-arm-eviction"
+    },
+    {
+      "kind": "sha",
+      "value": "7a9c33214fbe05b78c2a7c6d43b56ebfa9fc63aa"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15135"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "duration_s": 906,
+  "ended_at": 1796350494,
+  "exit_code": 0,
+  "heartbeat_at": 1796350494,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15135-1796349588-p3573019-846440e8",
+  "lease_until": 1796358294,
+  "pid": 3573019,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796349588,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15135",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15135"
+}
