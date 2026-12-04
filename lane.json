@@ -1,0 +1,38 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-78-1796401774-p632878-6aaa39f4",
+  "_sha": "61e6723d2b04bab61b51bf1c98ff2fffb5364039",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.wUPBqpbCfN/pg.log"
+    },
+    {
+      "kind": "sha",
+      "value": "47846a2f26f77b9c78ed1ca33bbcb6b82cfd51a9"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.wUPBqpbCfN/lbwt2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 81,
+  "ended_at": 1796401855,
+  "exit_code": 0,
+  "heartbeat_at": 1796401855,
+  "host": "cmux",
+  "issue": 78,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-78-1796401774-p632878-6aaa39f4",
+  "lease_until": 1796402460,
+  "pid": 632878,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796401774,
+  "state": "DONE",
+  "tag": "78",
+  "worktree": "/tmp/tmp.wUPBqpbCfN/lbwt2"
+}
