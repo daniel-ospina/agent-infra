@@ -19,19 +19,30 @@
 #
 #   A. `rail_decl_parse` — `.agent-infra-rail.yml`, one `key: value` per line, keys
 #      `lane:` (a workflow FILE) and `shard_prefix:` (a job-name prefix). INLINE `#` is
-#      PRESERVED (real test-job names carry `(#821)`), whole-line comments are skipped,
-#      unknown keys are ignored, and a MALFORMED value drops BOTH keys — a half-read
-#      declaration would grade with a mix of repo fact and built-in guess.
+#      PRESERVED for an UNQUOTED `shard_prefix` (real test-job names carry `(#821)`),
+#      while a trailing ` # …` on the `lane:` line — and anything after a QUOTED family's
+#      closing quote — is a COMMENT, because that is where YAML ends a comment and where
+#      it ends a quoted scalar. ⛔ This last part is a fix, not a nicety: the example this
+#      file's own header documented put comments on both lines, was refused as
+#      `malformed`, and MALFORMED drops BOTH keys (a12/a13 pin it). Whole-line comments
+#      are skipped, unknown keys are ignored, and a MALFORMED value still drops BOTH keys.
 #   B. `rail_decl_read` — the fetch is PINNED to the base ref (`-f ref=<base>`). ⛔ This
 #      is the arm that matters most: the rail grades a PR, so a PR must not be able to
 #      choose the lane that grades it. b1 asserts the pin is present in argv, b2 that an
 #      unresolvable base ref reads NOTHING rather than falling back to the head, and b5
 #      that the URL is the resolved repo (never an ambient one, never a guessed one).
+#      ⛔ AND A FAILED READ IS NOT AN ABSENT DECLARATION (b3/b6/b7/b8): `absent` (a clean
+#      404 — the ordinary repo) is a FACT about the repo, `unreadable` (a throttle, a 5xx,
+#      a 404 ABOUT THE REF) is a fact about the READ. Both fail closed; only `absent` is
+#      allowed to stay quiet.
 #   C. `rail_lane_resolve` — the precedence, applied once and PRINTED: `--any-workflow`
 #      > `--workflow` > `$CI_FAILURE_SET_WORKFLOW` > the repo's declaration > the built-in
 #      default, with `$ADMIN_MERGE_LANE_JOB_PREFIX` above the declaration for the family.
 #      c6 is the non-obvious one: `--any-workflow` drops the LANE filter but must NOT
 #      lose the declared FAMILY — the family is what the coverage gate compares.
+#      ⛔ c9/c9b/c10: an `unreadable` declaration is PRINTED on the happy path and its
+#      source line claims nothing about the repo, while an `absent` one stays quiet and
+#      there the claim "NOTHING declared" is TRUE.
 #   D. `rail_decl_note` — ONE spelling, called by both refusals a wrong default can cause,
 #      so the reader learns which value won and why the declaration did not supply it.
 #   E. The WIRING: the resolution runs before the lane is used, reads the base ref (never
@@ -43,7 +54,7 @@
 # arm). Nothing in this file weakens the zero-unique gate, the flake re-run, the evidence
 # requirement or the family's refusal — it only lets a repo NAME the two facts.
 #
-# SIX MUTATIONS, each proved RED on a named arm (a mutation that changes nothing proves
+# ELEVEN MUTATIONS, each proved RED on a named arm (a mutation that changes nothing proves
 # nothing, so each is also asserted to have applied EXACTLY once and to still produce a
 # lib carrying the code under test):
 #   m1 the base-ref PIN dropped from the fetch            → b1 RED (a PR could pick its lane)
@@ -52,6 +63,11 @@
 #   m4 `$CI_FAILURE_SET_WORKFLOW` dropped                 → c4 RED
 #   m5 the "declaration NOT used" line removed            → c7 RED (a broken file goes silent)
 #   m6 the value RESOLVED but never APPLIED               → c2 RED (prints the right answer)
+#   m7 the lane's comment strip applied to the FAMILY too  → a15 RED (a real name truncated)
+#   m8 the lane's comment strip removed                   → a12 RED (the documented example refused)
+#   m9 every failed read called `absent`                  → b3 RED (a throttle claims NOTHING)
+#   m10 `unreadable` back in the SILENT arm                → c9 RED (a failed read goes quiet)
+#   m11 the default's source text made unconditional      → c9b RED (it claims NOTHING declared)
 #
 # ✖ The rail's whole behaviour under the declaration is pinned by
 # `tests/admin-merge/run.sh` §#4301 (a green DMeer-shaped tree MERGES with no env and no
@@ -218,6 +234,48 @@ shard_prefix: Unit tests'
   rail_decl_parse 'lane: CI Suite'
   [ "$RAIL_DECL_STATUS" = malformed ] && [ -z "$RAIL_DECL_LANE" ] && [ -z "$RAIL_DECL_SHARD" ] ); }
 
+a12() { ( . "$1"
+  # ⛔ THE EXAMPLE THIS FILE ITSELF DOCUMENTED WAS REFUSED (#4301 review, BLOCKING). It
+  # wrote both values with a TRAILING INLINE COMMENT; the parser does not strip them, so
+  # `lane:` became `ci.yml  # …`, failed the *.yml arm, set `bad`, and MALFORMED dropped
+  # BOTH keys — `shard_prefix` included — restoring the two false refusals #4301 exists to
+  # remove. This is the exact old header text, copied verbatim from it.
+  rail_decl_parse 'lane: ci.yml                  # a workflow FILE name, not a display name
+shard_prefix: "Unit tests"    # a job-NAME prefix; quote it if it has spaces'
+  [ "$RAIL_DECL_STATUS" = ok ] && [ "$RAIL_DECL_LANE" = "ci.yml" ] \
+    && [ "$RAIL_DECL_SHARD" = "Unit tests" ] ); }
+
+a13() { ( . "$1"
+  # A COMMENT IS IGNORED, NEVER A RESCUE. What remains must still BE a workflow file, and
+  # when it is not, the message must NAME the trailing comment as what it ignored — the
+  # old message told the operator that a `.yml` value was not a `.yml` value, which is the
+  # misleading-diagnostic class this PR exists to remove.
+  rail_decl_parse 'lane: CI Suite  # the display name'
+  [ "$RAIL_DECL_STATUS" = malformed ] && [ -z "$RAIL_DECL_LANE" ] \
+    && case "$RAIL_DECL_WHY" in *"trailing comment ignored"*) true ;; *) false ;; esac ); }
+
+a14() { ( . "$1"
+  # A QUOTED FAMILY ENDS AT ITS CLOSING QUOTE — which is what lets a12's `"Unit tests"  #
+  # note` be the family `Unit tests`. The other half of that rule: text after the closing
+  # quote that is NOT a comment is neither part of the name nor a comment, so it is
+  # DIAGNOSED instead of being silently folded into the family; and an unterminated quote
+  # is not silently closed for the operator either.
+  rail_decl_parse 'shard_prefix: "Unit tests" extra'
+  [ "$RAIL_DECL_STATUS" = malformed ] \
+    && case "$RAIL_DECL_WHY" in *"AFTER its closing"*) true ;; *) false ;; esac \
+    && rail_decl_parse 'shard_prefix: "Unit tests'
+  [ "$RAIL_DECL_STATUS" = malformed ] \
+    && case "$RAIL_DECL_WHY" in *"never closes it"*) true ;; *) false ;; esac ); }
+
+a15() { ( . "$1"
+  # ⛔ THE COMMENT STRIP IS THE LANE'S, AND A QUOTED FAMILY'S — AN UNQUOTED FAMILY KEEPS
+  # EVERY `#`. This is a4 seen from the other side, and it is the arm that stops someone
+  # generalising "strip a trailing comment" to the family: a real job name may BE
+  # `… #375 like-before-follow`, and cutting it would silently narrow the coverage family.
+  rail_decl_parse 'shard_prefix: Regression guards   #375 like-before-follow'
+  [ "$RAIL_DECL_STATUS" = ok ] \
+    && [ "$RAIL_DECL_SHARD" = "Regression guards   #375 like-before-follow" ] ); }
+
 # ══ PHASE B — the reader (the grading-immunity pin) ══════════════════════════
 b1() { ( . "$1"
   # ⛔ THE PIN THAT MATTERS MOST. The fetch MUST carry `ref=<base>`: the declaration is
@@ -239,15 +297,49 @@ b2() { ( . "$1"
     && case "$RAIL_DECL_WHY" in *"NEVER read from the PR head"*) true ;; *) false ;; esac ); }
 
 b3() { ( . "$1"
-  # A FAILED read is `unreadable` (fail closed), and gh's own diagnostic is QUOTED:
-  # a 404 (no such file on that ref) and a rate limit are the same empty answer to
-  # this code but NOT the same thing to the operator.
+  # A FAILED read is `unreadable` (fail closed), and gh's own diagnostic is QUOTED.
+  # ⛔ RE-POINTED (#4301 review): this arm used a `HTTP 404` fixture, which is the ABSENT
+  # case (b6) — so the arm that exists to prove a FAILED read stays loud was itself
+  # exercising the quiet one. A throttle/5xx is the failure class: nothing was learned
+  # about the repo, so the declaration is unreadable and never "absent".
   GH_CALLS="$TMP/b3.calls"; : > "$GH_CALLS"
-  FAKE_BODY=""; FAKE_RC=1; FAKE_ERR='gh: Not Found (HTTP 404)'
+  FAKE_BODY=""; FAKE_RC=1; FAKE_ERR='gh: API rate limit exceeded for 1.2.3.4 (HTTP 403)'
   rail_decl_read repos/daniel-ospina/DMeer main
   [ "$RAIL_DECL_STATUS" = unreadable ] && [ -z "$RAIL_DECL_LANE" ] \
     && case "$RAIL_DECL_WHY" in *"ref 'main'"*) true ;; *) false ;; esac \
-    && case "$RAIL_DECL_WHY" in *"HTTP 404"*) true ;; *) false ;; esac ); }
+    && case "$RAIL_DECL_WHY" in *"HTTP 403"*) true ;; *) false ;; esac \
+    && case "$RAIL_DECL_WHY" in *"NOT a statement that the repo declares nothing"*) true ;; *) false ;; esac ); }
+
+b6() { ( . "$1"
+  # ⛔ A CLEAN 404 IS AN ABSENT DECLARATION, NOT A FAILED READ. "Most repos need none", so
+  # this is the ORDINARY answer — and it is a fact ABOUT THE REPO, which is why it is a
+  # different state from b3's throttle. Both fail closed; only this one may stay quiet.
+  GH_CALLS="$TMP/b6.calls"; : > "$GH_CALLS"
+  FAKE_BODY=""; FAKE_RC=1; FAKE_ERR='gh: Not Found (HTTP 404)'
+  rail_decl_read repos/daniel-ospina/DMeer main
+  [ "$RAIL_DECL_STATUS" = absent ] && [ -z "$RAIL_DECL_LANE" ] \
+    && case "$RAIL_DECL_WHY" in *"there is no .agent-infra-rail.yml"*) true ;; *) false ;; esac ); }
+
+b7() { ( . "$1"
+  # ⛔ A 404 ABOUT THE REF IS NOT AN ABSENT DECLARATION. gh answers `No commit found for
+  # the ref` when the BASE REF is missing/deleted — nothing was learned about the FILE, so
+  # reading it as "this repo declares nothing" would be a false statement about the repo
+  # on the merging path, which is the defect (finding 2) in its other shape.
+  GH_CALLS="$TMP/b7.calls"; : > "$GH_CALLS"
+  FAKE_BODY=""; FAKE_RC=1; FAKE_ERR='gh: No commit found for the ref nope (HTTP 404)'
+  rail_decl_read repos/daniel-ospina/DMeer nope
+  [ "$RAIL_DECL_STATUS" = unreadable ] && [ -z "$RAIL_DECL_LANE" ] \
+    && case "$RAIL_DECL_WHY" in *"FAILED"*) true ;; *) false ;; esac ); }
+
+b8() { ( . "$1"
+  # A READ THAT SUCCEEDED WITH AN EMPTY BODY IS A ZERO-BYTE FILE — it EXISTS and declares
+  # nothing (`empty`), it is not a failed read. Routing it through the failure arm would
+  # report a throttle that never happened.
+  GH_CALLS="$TMP/b8.calls"; : > "$GH_CALLS"
+  FAKE_BODY=""; FAKE_RC=0; FAKE_ERR=""
+  rail_decl_read repos/daniel-ospina/DMeer main
+  [ "$RAIL_DECL_STATUS" = empty ] && [ -z "$RAIL_DECL_LANE" ] \
+    && case "$RAIL_DECL_WHY" in *"READABLE but declares neither"*) true ;; *) false ;; esac ); }
 
 b4() { ( . "$1"
   # read → parse, end to end: a body the fake serves becomes the two repo facts.
@@ -368,6 +460,54 @@ c8() { ( . "$1"
     && ! case "$out" in *"was NOT used"*) true ;; *) false ;; esac \
     && case "$out" in *"shard family from the built-in default (NOTHING declared this family)"*) true ;; *) false ;; esac ); }
 
+c9() { ( . "$1"
+  # ⛔ A FAILED READ IS NOT SILENT ON THE HAPPY PATH (#4301 review, BLOCKING). A throttle /
+  # 5xx / outage graded with the built-in default AND printed only "lane from the built-in
+  # default (NOTHING declared this lane)" — so on the ONE path where a merge proceeds and
+  # nobody re-examines it, the log made a false statement about the repo and the operator
+  # could not tell a broken declaration from no declaration. The "NOT used" line carries
+  # gh's diagnostic.
+  WORKFLOW=python-ci.yml LANE_WORKFLOW_EXPLICIT=0 ANY_WORKFLOW=0
+  LANE_JOB_PREFIX=test LANE_JOB_PREFIX_EXPLICIT=0
+  CI_FAILURE_SET_WORKFLOW="" ADMIN_MERGE_LANE_JOB_PREFIX=""
+  RAIL_DECL_STATUS=unreadable RAIL_DECL_LANE="" RAIL_DECL_SHARD="" RAIL_DECL_REF=main \
+    RAIL_DECL_WHY="the read of .agent-infra-rail.yml at ref 'main' (the base branch) FAILED — that is NOT a statement that the repo declares nothing (gh said: gh: API rate limit exceeded (HTTP 403))"
+  rail_lane_resolve > "$TMP/resolve.out" 2>&1
+  out="$(cat "$TMP/resolve.out")"
+  [ "$WORKFLOW" = python-ci.yml ] && [ "$LANE_SOURCE" = default ] \
+    && case "$out" in *"the repo declaration was NOT used (unreadable)"*) true ;; *) false ;; esac \
+    && case "$out" in *"HTTP 403"*) true ;; *) false ;; esac ); }
+
+c9b() { ( . "$1"
+  # ⛔ …AND IT MAKES NO CLAIM ABOUT THE REPO, in EITHER half. Printing the "NOT used" line
+  # while the source line still says "(NOTHING declared this lane)" leaves the louder false
+  # statement standing, and the source line is the one an operator quotes back.
+  WORKFLOW=python-ci.yml LANE_WORKFLOW_EXPLICIT=0 ANY_WORKFLOW=0
+  LANE_JOB_PREFIX=test LANE_JOB_PREFIX_EXPLICIT=0
+  CI_FAILURE_SET_WORKFLOW="" ADMIN_MERGE_LANE_JOB_PREFIX=""
+  RAIL_DECL_STATUS=unreadable RAIL_DECL_LANE="" RAIL_DECL_SHARD="" RAIL_DECL_REF=main RAIL_DECL_WHY=x
+  rail_lane_resolve > "$TMP/resolve.out" 2>&1
+  out="$(cat "$TMP/resolve.out")"
+  ! case "$out" in *"NOTHING declared this lane"*) true ;; *) false ;; esac \
+    && ! case "$out" in *"NOTHING declared this family"*) true ;; *) false ;; esac \
+    && case "$out" in *"lane from the built-in default (the repo declaration could NOT be READ"*) true ;; *) false ;; esac \
+    && case "$out" in *"shard family from the built-in default (the repo declaration could NOT be READ"*) true ;; *) false ;; esac ); }
+
+c10() { ( . "$1"
+  # THE OTHER HALF, and the reason c9 is not just "print everything": an ABSENT
+  # declaration — the ordinary repo — STAYS QUIET on the happy path, and there the source
+  # line's "NOTHING declared" is TRUE. Making the failure loud must not make the routine
+  # case noisy.
+  WORKFLOW=python-ci.yml LANE_WORKFLOW_EXPLICIT=0 ANY_WORKFLOW=0
+  LANE_JOB_PREFIX=test LANE_JOB_PREFIX_EXPLICIT=0
+  CI_FAILURE_SET_WORKFLOW="" ADMIN_MERGE_LANE_JOB_PREFIX=""
+  RAIL_DECL_STATUS=absent RAIL_DECL_LANE="" RAIL_DECL_SHARD="" RAIL_DECL_REF=main RAIL_DECL_WHY=x
+  rail_lane_resolve > "$TMP/resolve.out" 2>&1
+  out="$(cat "$TMP/resolve.out")"
+  ! case "$out" in *"was NOT used"*) true ;; *) false ;; esac \
+    && case "$out" in *"lane from the built-in default (NOTHING declared this lane)"*) true ;; *) false ;; esac \
+    && case "$out" in *"shard family from the built-in default (NOTHING declared this family)"*) true ;; *) false ;; esac ); }
+
 # ══ PHASE D — the refusal note (ONE spelling) ═══════════════════════════════
 d1() { ( . "$1"
   WORKFLOW=ci.yml LANE_SOURCE_TXT="the repo's declaration (main:.agent-infra-rail.yml, read from the base branch)"
@@ -409,13 +549,20 @@ ck "(a8) a non-FILE lane (path, traversal, absolute, display name, dash) is refu
 ck "(a9) an empty \`lane:\` value is malformed, and says so"                "$(a9 "$LIB" && echo 0 || echo 1)"
 ck "(a10) a readable file that declares nothing is \`empty\`, never \`ok\`"  "$(a10 "$LIB" && echo 0 || echo 1)"
 ck "(a11) ⛔ a previous parse cannot survive a re-parse (stale-value class)" "$(a11 "$LIB" && echo 0 || echo 1)"
+ck "(a12) ⛔ the example this file DOCUMENTED (trailing comments on both lines) parses" "$(a12 "$LIB" && echo 0 || echo 1)"
+ck "(a13) a comment is ignored, never a rescue — and the refusal NAMES it" "$(a13 "$LIB" && echo 0 || echo 1)"
+ck "(a14) a quoted family ends at its closing quote; stray text / an unclosed quote are DIAGNOSED" "$(a14 "$LIB" && echo 0 || echo 1)"
+ck "(a15) ⛔ an UNQUOTED family keeps every '#' (the strip is the lane's, never the family's)" "$(a15 "$LIB" && echo 0 || echo 1)"
 
 echo "── B. the reader (rail_decl_read) — read from the BASE, never the head"
 ck "(b1) ⛔ the fetch is PINNED to the base ref ('-f ref=release' in argv)" "$(b1 "$LIB" && echo 0 || echo 1)"
 ck "(b2) ⛔ an unresolvable base ref reads NOTHING (ZERO gh calls)"        "$(b2 "$LIB" && echo 0 || echo 1)"
-ck "(b3) a failed read is \`unreadable\` and quotes gh's own diagnostic"    "$(b3 "$LIB" && echo 0 || echo 1)"
+ck "(b3) a FAILED read (throttle/5xx) is \`unreadable\`, quotes gh, and claims nothing about the repo" "$(b3 "$LIB" && echo 0 || echo 1)"
 ck "(b4) a served body reaches the parser end to end"                     "$(b4 "$LIB" && echo 0 || echo 1)"
 ck "(b5) the URL names the RESOLVED repo — never a guessed one"           "$(b5 "$LIB" && echo 0 || echo 1)"
+ck "(b6) ⛔ a CLEAN 404 is \`absent\` — the ordinary repo, a fact and not a failure" "$(b6 "$LIB" && echo 0 || echo 1)"
+ck "(b7) ⛔ a 404 ABOUT THE REF (\`No commit found for the ref\`) is NOT absent" "$(b7 "$LIB" && echo 0 || echo 1)"
+ck "(b8) a successful read with an EMPTY body is a zero-byte file → \`empty\`, not a failure" "$(b8 "$LIB" && echo 0 || echo 1)"
 
 echo "── C. the resolution order (rail_lane_resolve)"
 ck "(c1) no declaration → both built-in defaults, and BOTH sources say so" "$(c1 "$LIB" && echo 0 || echo 1)"
@@ -426,6 +573,9 @@ ck "(c5) \$ADMIN_MERGE_LANE_JOB_PREFIX outranks the declaration"           "$(c5
 ck "(c6) ⛔ --any-workflow drops the LANE filter but KEEPS the declared FAMILY" "$(c6 "$LIB" && echo 0 || echo 1)"
 ck "(c7) ⛔ a malformed declaration falls back AND says it was NOT used"    "$(c7 "$LIB" && echo 0 || echo 1)"
 ck "(c8) a partial declaration names the defaulted half on its source line" "$(c8 "$LIB" && echo 0 || echo 1)"
+ck "(c9) ⛔ a FAILED read is NOT SILENT on the happy path (and quotes gh)"    "$(c9 "$LIB" && echo 0 || echo 1)"
+ck "(c9b) ⛔ …and its source line never claims the repo declares nothing"    "$(c9b "$LIB" && echo 0 || echo 1)"
+ck "(c10) ⛔ an ABSENT declaration still stays quiet, and there the claim is TRUE" "$(c10 "$LIB" && echo 0 || echo 1)"
 
 echo "── D. the refusal note (rail_decl_note)"
 ck "(d1) an \`ok\` declaration prints both provenances and no complaint"    "$(d1 "$LIB" && echo 0 || echo 1)"
@@ -580,6 +730,82 @@ ck "(m6) the mutation applied EXACTLY once" "$M6_RC"
 M6LIB="$TMP/m6-lib.sh"; build_lib "$M6" "$M6LIB"
 mut_ok "(m6)" "$M6" 'rail_lane_resolve() {'
 mut_red "(m6) the declaration RESOLVED but not APPLIED → (c2) is RED" c2 "$M6LIB"
+
+# m7 — the LANE's trailing-comment strip applied to the FAMILY as well. That is the
+# "tidy up the asymmetry" edit, and it SILENTLY NARROWS the coverage family: a real job
+# name may itself carry ` #375 …`, so the family would be cut where the name starts. a15
+# pins the unquoted rule and a4 pins the same shape from the parser's side.
+M7="$TMP/m7.sh"
+mutate "$M7" '{
+  if (index($0, "shard_v=\"${val}\"") > 0) { print "          shard_v=\"${val%%[[:space:]]#*}\""; n++; next }
+  print
+}
+END { exit (n == 1 ? 0 : 1) }'
+M7_RC=$?
+ck "(m7) the mutation applied EXACTLY once (the shard's raw take was present)" "$M7_RC"
+M7LIB="$TMP/m7-lib.sh"; build_lib "$M7" "$M7LIB"
+mut_ok "(m7)" "$M7" 'rail_decl_parse() {'
+mut_red "(m7) ⛔ the lane's comment strip applied to the FAMILY → (a15) is RED (a real name is truncated)" a15 "$M7LIB"
+
+# m8 — the lane's comment strip REMOVED (`lane_nc` takes the value unchanged), i.e. the
+# documented example is refused again. This is finding 1 restored.
+M8="$TMP/m8.sh"
+mutate "$M8" '{
+  if (index($0, "lane_nc=\"${val%%[[:space:]]#*}\"") > 0) { print "            lane_nc=\"$val\""; n++; next }
+  print
+}
+END { exit (n == 1 ? 0 : 1) }'
+M8_RC=$?
+ck "(m8) the mutation applied EXACTLY once (the lane's comment strip was present)" "$M8_RC"
+M8LIB="$TMP/m8-lib.sh"; build_lib "$M8" "$M8LIB"
+mut_ok "(m8)" "$M8" 'rail_decl_parse() {'
+mut_red "(m8) ⛔ the lane's trailing-comment strip removed → (a12) is RED (the documented example is refused)" a12 "$M8LIB"
+
+# m9 — EVERY failed read classified `absent`. That is finding 2's exact before-state in
+# its most dangerous shape: a throttle/5xx becomes "this repo declares nothing", which is
+# both a false statement about the repo and the state that stays QUIET on the happy path.
+M9="$TMP/m9.sh"
+mutate "$M9" '{
+  if (index($0, "*)                               RAIL_DECL_STATUS=\"unreadable\" ;;") > 0) {
+    print "      *)                               RAIL_DECL_STATUS=\"absent\" ;;"; n++; next
+  }
+  print
+}
+END { exit (n == 1 ? 0 : 1) }'
+M9_RC=$?
+ck "(m9) the mutation applied EXACTLY once (the failure arm was present)" "$M9_RC"
+M9LIB="$TMP/m9-lib.sh"; build_lib "$M9" "$M9LIB"
+mut_ok "(m9)" "$M9" 'rail_decl_read() {'
+mut_red "(m9) ⛔ every failed read called \`absent\` → (b3) is RED (a throttle claims the repo declares nothing)" b3 "$M9LIB"
+
+# m10 — `unreadable` put BACK into the silent arm. The merge still proceeds on the
+# default (fail closed is untouched); what dies is the operator's ability to tell a broken
+# read from an absent declaration on the path where nobody re-examines it.
+M10="$TMP/m10.sh"
+mutate "$M10" '{
+  if (index($0, "    ok | absent) : ;;") > 0) { print "    ok | absent | unreadable) : ;;"; n++; next }
+  print
+}
+END { exit (n == 1 ? 0 : 1) }'
+M10_RC=$?
+ck "(m10) the mutation applied EXACTLY once (the silent arm was present)" "$M10_RC"
+M10LIB="$TMP/m10-lib.sh"; build_lib "$M10" "$M10LIB"
+mut_ok "(m10)" "$M10" 'rail_lane_resolve() {'
+mut_red "(m10) ⛔ \`unreadable\` back in the SILENT arm → (c9) is RED (a failed read goes quiet)" c9 "$M10LIB"
+
+# m11 — the default's SOURCE text made unconditional. The "NOT used" line still prints,
+# so c9 still passes; what returns is the FALSE CLAIM on the line an operator quotes back.
+M11="$TMP/m11.sh"
+mutate "$M11" '{
+  if (index($0, "  if [ \"${RAIL_DECL_STATUS:-}\" = \"unreadable\" ]; then") > 0) { print "  if false; then"; n++; next }
+  print
+}
+END { exit (n == 1 ? 0 : 1) }'
+M11_RC=$?
+ck "(m11) the mutation applied EXACTLY once (the read-failure source branch was present)" "$M11_RC"
+M11LIB="$TMP/m11-lib.sh"; build_lib "$M11" "$M11LIB"
+mut_ok "(m11)" "$M11" 'rail_lane_resolve() {'
+mut_red "(m11) ⛔ the default source text made unconditional → (c9b) is RED (it claims the repo declares nothing)" c9b "$M11LIB"
 
 if [ "$FAIL" -gt 0 ]; then
   echo "❌ $FAIL of $PASS checks failed"

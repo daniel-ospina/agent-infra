@@ -845,12 +845,31 @@ case "$key" in
         case "${a2##*\?}" in ref=*) [ -n "$wref" ] || wref="${a2##*ref=}" ;; esac
         wpath="$(printf '%s' "$a2" | sed -n 's#.*/contents/\(.*\)$#\1#p')"
         wpath="${wpath%%\?*}"
+        # ── #4301 review: THE DECLARATION READ IS THE ONE CONTENTS CALL WHOSE STDERR THE
+        # RAIL CLASSIFIES. `rail_decl_read` separates `absent` (a clean 404 — the ordinary
+        # repo) from `unreadable` (a throttle/5xx/outage) using gh's OWN diagnostic, so its
+        # fixtures have to model gh faithfully on both sides:
+        #   • no `.agent-infra-rail.yml` fixture ⇒ real gh prints `gh: Not Found (HTTP 404)`,
+        #     which the rail MUST read as "this repo declares nothing" (and stay quiet);
+        #   • `contents-raildecl-stderr` ⇒ a read that DIED, whose body is empty too but whose
+        #     meaning is the opposite one.
+        # Scoped to the declaration path on purpose: every other contents fixture keeps its
+        # silent `exit 1`, so no pre-existing scenario's stderr changes.
+        wraildecl=0
+        case "$wpath" in *agent-infra-rail.yml) wraildecl=1 ;; esac
+        if [ "$wraildecl" = "1" ] && [ -f "$SCEN/contents-raildecl-404" ]; then
+          printf 'gh: No commit found for the ref (HTTP 404)\n' >&2; exit 1
+        fi
+        if [ "$wraildecl" = "1" ] && [ -f "$SCEN/contents-raildecl-stderr" ]; then
+          cat "$SCEN/contents-raildecl-stderr" >&2; exit 1
+        fi
         if [ -n "$wref" ] && [ -n "$wpath" ] && [ -f "$SCEN/wf-contents/$wref/$wpath" ]; then
           cat "$SCEN/wf-contents/$wref/$wpath"; exit 0
         fi
         if [ -n "$wpath" ] && [ -f "$SCEN/wf-contents/$wpath" ]; then
           cat "$SCEN/wf-contents/$wpath"; exit 0
         fi
+        [ "$wraildecl" = "1" ] && printf 'gh: Not Found (HTTP 404)\n' >&2
         exit 1 ;;
       */pulls/*)
         # ── #6928: the PR's CHANGED-FILE list, for the lane-parity forgiveness.
@@ -17691,6 +17710,23 @@ dmmer_shape() {
   pr_green_surface
 }
 
+tortoise_shape() {
+  local head="$1"
+  printf '%s\n' "$head" > "$SCEN/head"
+  wf_declares_ref "$head" .github/workflows/python-ci.yml pull_request
+  printf 'src/app.js\n' > "$SCEN/pr-changed-files"
+  # The TORTOISE layout the built-in defaults describe — so a tree shaped like this needs
+  # NO declaration and grades GREEN on the defaults. That is what makes the #4301
+  # declaration arms expressible the other way round: a declaration that cannot be READ
+  # must not change a verdict it was never needed for.
+  lane_pass "$head" 7511 > "$SCEN/runs-$head"
+  cp "$SCEN/runs-$head" "$SCEN/runs-$head.by-workflow.python-ci.yml"
+  lane_pass maintt 7512 > "$SCEN/runs-main"
+  cp "$SCEN/runs-main" "$SCEN/runs-main.by-workflow.python-ci.yml"
+  main_green_surface
+  pr_green_surface
+}
+
 # (a) A DECLARATION WHOSE VALUES DIFFER FROM THE DEFAULTS RESOLVES WITH NO ENV AND NO
 # FLAG, and the green tree merges with NEITHER of the two refusals DMeer paid for (the
 # third line in that report was the SUCCESS path's `vacuous comparison`, which is the
@@ -17775,9 +17811,19 @@ grep -q "lane from the built-in default" "$SCEN/out" \
 grep -q 'the repo declaration (main:.agent-infra-rail.yml) did NOT supply it' "$SCEN/err" \
   && pass "(b) …the refusal NAMES the declaration it looked for, and where" \
   || fail "(b) the refusal does not name the declaration: $(grep -m2 'declaration' "$SCEN/err" 2>/dev/null)"
-grep -q 'returned NOTHING' "$SCEN/err" \
-  && pass "(b) …and says the read returned nothing (so 'no file' and 'read failed' are both named)" \
-  || fail "(b) the refusal does not say WHY the declaration was not used"
+# ⛔ RE-POINTED (#4301 review, finding 2): this arm used to require `returned NOTHING`,
+# which was the CONFLATED reason that made an absent declaration and a FAILED read
+# indistinguishable — the defect the review named. With no `rail_decl` fixture the read
+# answers a clean 404, so the state is `absent` and the reason must say so plainly. The
+# assertion is not weaker: it now demands the ABSENT cause by name, and it also refuses
+# the old wording, so a regression back to "either there is no declaration or the read
+# failed" is caught here.
+grep -q 'there is no .agent-infra-rail.yml on ref' "$SCEN/err" \
+  && pass "(b) …and says WHY: there is no declaration on that ref (an ABSENT declaration)" \
+  || fail "(b) the refusal does not say WHY the declaration was not used: $(grep -m2 'declaration' "$SCEN/err" 2>/dev/null)"
+grep -q 'returned NOTHING — either' "$SCEN/err" \
+  && fail "(b) ⛔ the refusal is back to the CONFLATED reason ('either there is no declaration or the read failed') — finding 2" \
+  || pass "(b) ⛔ …and does NOT hedge between absent and unreadable (the conflation finding 2 named)"
 grep -q "Unit tests" "$SCEN/err" \
   && pass "(b) …while still reporting the job names main's lane DID execute (the naming mismatch)" \
   || fail "(b) the refusal stopped naming the executed shards"
@@ -17896,6 +17942,48 @@ REFUSAL_HAND_OUT="$(grep -c 'LANE APPLICABILITY UNMEASURED' "$SCEN/out" || true)
 [ "$REFUSAL_DECL" -eq 0 ] && [ "$REFUSAL_HAND" -eq 0 ] && [ "$REFUSAL_DECL_OUT" -eq 0 ] && [ "$REFUSAL_HAND_OUT" -eq 0 ] \
   && pass "(h) …and NEITHER run emitted a lane-coverage refusal (the guards no longer disagree)" \
   || fail "(h) a refusal appeared (NOT-COMPARABLE x$REFUSAL_DECL/$REFUSAL_HAND, UNMEASURED x$REFUSAL_DECL_OUT/$REFUSAL_HAND_OUT)"
+
+# (i) ⛔ A FAILED DECLARATION READ IS NOT AN ABSENT ONE — ON THE PATH WHERE THE MERGE
+# SUCCEEDS. This is the end-to-end falsification of the review's finding 2, which was a
+# statement about the HAPPY path: a throttled/5xx read grades with the built-in default
+# AND used to print, as the whole explanation, `the built-in default (NOTHING declared
+# this lane)` — a false statement about the repo on the one path nobody re-examines, so
+# an operator could not tell a broken declaration from no declaration. The rail must
+# still merge (fail-closed was never in question for a repo that needs no declaration),
+# and it must SAY the read failed, quoting gh.
+new_scen decl-read-failed
+HEAD_DRF="d9d9000000000000000000000000000000000009"
+tortoise_shape "$HEAD_DRF"
+printf 'gh: API rate limit exceeded for 1.2.3.4 (HTTP 403)\n' > "$SCEN/contents-raildecl-stderr"
+run_admin_here 42 >/dev/null 2>&1
+rc=$?
+[ "$rc" -eq 0 ] && pass "(i) a THROTTLED declaration read still merges a tree that needs no declaration (exit 0)" \
+  || fail "(i) a failed declaration read changed a verdict it was never needed for (exit $rc): $(grep -m1 'BLOCK\|✗' "$SCEN/err" 2>/dev/null)"
+grep -q 'the repo declaration was NOT used (unreadable)' "$SCEN/out" \
+  && pass "(i) ⛔ …and the HAPPY path says the declaration was NOT used because the READ failed" \
+  || fail "(i) ⛔ the failed read went silent on the merging path: $(grep -m2 'declaration' "$SCEN/out" 2>/dev/null)"
+grep -q 'HTTP 403' "$SCEN/out" \
+  && pass "(i) …quoting gh's own diagnostic, so a throttle is not read as an outage" \
+  || fail "(i) gh's diagnostic was swallowed on the happy path"
+grep -q 'NOTHING declared this lane' "$SCEN/out" \
+  && fail "(i) ⛔ the merging path claims the repo declares NOTHING after a FAILED read — the review's finding 2" \
+  || pass "(i) ⛔ …and NEVER claims the repo declares nothing (the false statement the finding named)"
+
+# (j) THE CONTROL, and the reason (i) is not "print a warning always": an ABSENT
+# declaration is the ORDINARY repo (most need none), so it stays QUIET — and there the
+# string "NOTHING declared" is TRUE. Without this arm, (i) could be satisfied by
+# printing the failure line unconditionally, which would make every routine merge noisy
+# and teach operators to ignore the line that matters.
+new_scen decl-absent-quiet
+HEAD_DAQ="dad0000000000000000000000000000000000010"
+tortoise_shape "$HEAD_DAQ"
+run_admin_here 42 >/dev/null 2>&1
+rc=$?
+[ "$rc" -eq 0 ] && pass "(j) a repo with NO declaration still merges on the defaults (exit 0)" \
+  || fail "(j) an absent declaration changed the verdict (exit $rc)"
+grep -q 'was NOT used' "$SCEN/out" \
+  && fail "(j) ⛔ an ABSENT declaration is noisy on the happy path: $(grep -m1 'was NOT used' "$SCEN/out")" \
+  || pass "(j) …and it stays QUIET (an absent declaration is the ordinary repo)"
 
 # ── (q) EVERY `--jq` PROGRAM IN THE THREE DECLARED FORMS MUST COMPILE ─────────
 # #2598's sibling, and the reason #2598's own repro could not find it: `wait_for_run`'s
