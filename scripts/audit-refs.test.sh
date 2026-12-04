@@ -27,10 +27,20 @@
 #      exit 5 with the rows still printed.
 #  11. MUTATION ARMS: each verdict the suite asserts above is re-checked against a mutated copy of
 #      the script that breaks exactly that rule, and the assertion must REDDEN. A suite that only
-#      ever sees green lights cannot tell a passing check from a check that never ran. The five
+#      ever sees green lights cannot tell a passing check from a check that never ran. The seven
 #      mutations are: (A) the patch-id membership test broken so every commit looks present;
 #      (B) the patch-id step removed; (C) `unmeasurable` reported as `in-main`; (D) the unique count
-#      flattened to zero; (E) PR state restored above `unique` in the precedence.
+#      flattened to zero; (E) PR state restored above `unique` in the precedence; (F) the `git cherry`
+#      confirmation of every zero removed; (G) the patch-id comparison unable to run — which must read
+#      `unmeasurable` and never a zero.
+#
+# ⛔ THE SUITE'S OWN SIZE — ONE MEASURED NUMBER, STATED ONCE (this file is its authoritative copy):
+#   `bash scripts/audit-refs.test.sh` on 2026-12-04 printed
+#   PASS=54  FAIL=0  SKIP=0  ✅ audit-refs contract passed.
+# The COUNT is the claim and it is stable; the WALL TIME is not — two consecutive runs on this box took
+# 142 s and 97 s (same tree, same arms), so quote the count and not a duration. A PASS count quoted
+# anywhere else (an issue, a PR body, a report) is a claim about THIS run and goes stale the moment an
+# arm is added — which is why `scripts/audit-refs.sh` points here instead of echoing it.
 #
 # Run:  bash scripts/audit-refs.test.sh
 set -uo pipefail
@@ -357,9 +367,9 @@ fi
 # (C) a measurement failure reported as a verdict. ⛔ This runs BEFORE arm 6's fetch-enabled run: once
 # that fetch has pulled the ghost object into the clone there is no `unmeasurable` row left to mutate,
 # and the arm would compare two identical `unique` rows and pass while measuring nothing (#review).
-# All five `unmeasurable` prints carry the same literal (`unmeasurable<TAB>-<TAB>-`), so one /g
+# All seven `unmeasurable` prints carry the same literal (`unmeasurable<TAB>-<TAB>-`), so one /g
 # substitution covers them; the paths that fail through a *successful* read are pinned by mutation G.
-# (C) a measurement failure reported as a verdict. `/g`: all five prints, not just the first.
+# (C) a measurement failure reported as a verdict. `/g`: every print, not just the first.
 MC="$(mutant_or_fail unmeasurable 's/unmeasurable\\t-\\t-\\n/in-main\\t0\\t-\\n/g')"
 if [ -n "$MC" ] && [ -f "$MC" ]; then
         OUTMC="$T/out.mutC"

@@ -37,11 +37,30 @@
 # LOWER BOUND: measured on agent-infra, integration/train-r9 read 69 by the fast path and 72 by
 # `git cherry` (both `unique`), and every zero was exact.
 #
-# COST, MEASURED (agent-infra, 2026-12-01, 716 refs, --jobs 8): 7m0s wall on this box, of which
-# ~1m40s is fetching 354 `refs/wip/*`, ~75s is the single pass over main's 2,120 commits that builds
-# the patch-id set (cached per base sha afterwards), and the rest is the per-ref `rev-list` +
-# `diff-tree`/`patch-id` pair (~2.1 s serially per ref; a serial sweep measured ~25 min, so the
-# shards are what make it "a few minutes"). The confirmation adds ~3 s per zero-count ref.
+# ⛔ COST — ONE MEASURED NUMBER, STATED ONCE, WITH THE INVOCATION THAT PRODUCED IT.
+# `bash scripts/audit-refs.sh --jobs 8` on agent-infra, 2026-12-04, base b4acaef67:
+#   737 refs enumerated (381 `refs/heads/*` + 356 `refs/wip/*`), exit 0, zero stderr,
+#   4m33s wall (273 s); the run's own `# elapsed_seconds=` is 196, and the ~77 s difference is the
+#   pre-sweep work — fetching the refs whose objects are absent, and building main's patch-id set
+#   for this base (cached per base sha afterwards).
+# Counts that run printed:
+#   total=737 in-main=23 unique=659 open-pr=14 merged-pr=39 closed-pr=2 unmeasurable=0
+#   refs/heads (381): in-main 22, unique 312, open-pr 14, merged-pr 31, closed-pr 2
+#   refs/wip   (356): in-main 1, unique 347, merged-pr 8
+# The full row-per-ref output of that run is committed at
+# `docs/ops/evidence/2026-12-04-issue-4290-refs-audit.tsv`, so the counts above are checkable in-repo
+# rather than on one box; its own `repo=` header names the checkout it ran in (a worktree at base
+# b4acaef67) so the artifact states its provenance rather than implying a canonical one. Per-ref work is derivable from the same two numbers: 196 s of sweep across
+# 8 shards for 737 refs ≈ 2.1 s of `rev-list` + `diff-tree`/`patch-id` per ref, which is why the
+# sweep is sharded. NO OTHER WALL TIME IS CLAIMED HERE — a serial sweep is not re-measured, and a
+# different `--jobs` value has not been timed.
+# The regression suite's own size (its PASS count) is stated once, with its invocation, in
+# `scripts/audit-refs.test.sh`'s header — not echoed here, for the same reason: the stale copy is the
+# one a reader believes.
+# ⛔ The ref surface this script sees is `refs/heads/*` and `refs/wip/*` ONLY. On the same remote
+# `git ls-remote origin` returned 26,107 refs (17,843 `refs/lanes/*`, 5,955 `refs/reviews/*`,
+# 1,507 `refs/pull/*` …) — those are outside this enumeration, so a "ref count" quoted without naming
+# the surface it covers is not comparable to these numbers.
 #
 # ⛔ PATCH-ID ALONE UNDER-COUNTS SQUASH-MERGES, AND THE PR RECORD IS THE OTHER HALF OF THE EVIDENCE.
 # A single-commit branch squash-merged onto main has its patch present, so patch-id calls it `in-main`.
@@ -83,7 +102,7 @@
 #   refs/wip/foo	in-main	0	2026-10-31T18:20:11+00:00
 #
 # One row per ENUMERATED ref, always: the row count is asserted against the enumeration, because a
-# sweep that quietly prints 700 rows for 716 refs is a false pass, not a partial success.
+# sweep that quietly prints 700 rows for 737 refs is a false pass, not a partial success.
 #
 # EXIT CODES
 #   0  every ref measured (PR state may still be declared unavailable in the header)
@@ -620,9 +639,10 @@ worker() {
 }
 
 # ── shard, run, assemble ────────────────────────────────────────────────────────
-# Sharded because each ref costs a `rev-list` + `diff-tree`/`patch-id` pair; a serial sweep of the
-# 716 refs in agent-infra measured ~25 min, the same sweep at --jobs 6 measured ~4 min. Every shard
-# writes its own part file, so interleaving cannot corrupt a row.
+# Sharded because each ref costs a `rev-list` + `diff-tree`/`patch-id` pair. The cost is stated ONCE,
+# with the invocation that produced it, in the COST block at the top of this file — deliberately not
+# repeated here, because two copies of a measured number drift and the stale copy is the one a reader
+# believes. Every shard writes its own part file, so interleaving cannot corrupt a row.
 START_TS="$(date +%s)"
 SHARD_DIR="$WORK/shard"
 mkdir -p "$SHARD_DIR"
