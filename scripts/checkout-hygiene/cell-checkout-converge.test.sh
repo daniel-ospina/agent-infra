@@ -867,13 +867,15 @@ case "$RC" in
 esac
 assert_eq "$(cat "$YQ/ysecret.txt")" "PRECIOUS-SWEEP" "Y15b …and the hub-local content is untouched"
 
-# Y16: FD PRESSURE, AS A PROPERTY OVER THE WHOLE RANGE — not one sampled limit. Two distinct fail-opens
-# lived here: at `ulimit -n 9` a failed `<&8` install returns status 1, which is also check-ignore's "no
-# path is ignored"; and at `ulimit -n 8` bash's OWN script-reader fd is 7, so `exec 7< "$DIFF_LIST"`
-# replaced it and the rest of the "program" was parsed out of the DIFF'S PATH BYTES — a changed path named
-# `true` made the guard exit 0 over a real collision (measured, end to end through the caller). The
-# helper now DECLARES a floor (`ulimit -n >= 16`) instead of proving a fence, so every limit below the
-# floor is a refusal and every limit above it answers correctly. The sweep is what makes that a property.
+# Y16: FD PRESSURE — the fixed-fd reservation must never be clobbered. Three distinct fail-opens lived
+# here: at `ulimit -n 9` a failed `<&8` install returns status 1, which is also check-ignore's "no path is
+# ignored"; at `ulimit -n 8` bash's OWN script-reader fd is 7, so `exec 7< "$DIFF_LIST"` replaced it and
+# the rest of the "program" was parsed out of the DIFF'S PATH BYTES (a changed path named `true` exits 0);
+# and — the reason a limit floor was the WRONG check — bash takes the HIGHEST FREE fd, so an inherited fd
+# block lands that reader on a fixed fd at limits a floor calls safe. The helper now refuses below a small
+# floor, refuses when the fd-table probe cannot see (`/dev/fd` unreadable), and refuses when any fixed fd
+# is already in use. The sweep below is a SAMPLE of limits plus the inherited-block shapes; it asserts the
+# property (never a silent "clear"), not every value in the range.
 YSCR2="$REAL/yscratch2"; mkdir -p "$YSCR2"
 Y16_BAD=""
 for y16n in 6 7 8 9 10 12 16 20 40; do
@@ -914,6 +916,36 @@ if [ -z "$Y16_BAD" ]; then
 else
   bad "Y16 under FD PRESSURE a real collision read as 'no collision' at:$Y16_BAD"
 fi
+
+# Y20: THE SUBTREE SCAN, DIRECTLY. It is verdict-critical and it only fires in one shape: a TRACKED
+# directory the target replaces with a NON-directory, whose ignored entries no changed path names. Nothing
+# in this suite covered it (measured by review round 9, Reviewer B: disabling it left 200/0 green while a
+# real collision flipped rc 3 -> 0; the hub suite pins it through the advance, this pins the predicate).
+YSUBO="$REAL/ysub.git"; YSUB="$REAL/ysubrepo"
+git init -q --bare -b main "$YSUBO" || exit 1
+git init -q -b main "$YSUB" || exit 1
+git -C "$YSUB" config user.email t@t; git -C "$YSUB" config user.name t
+printf '.worktrees/\n*.bin\n' >"$YSUB/.gitignore"
+mkdir -p "$YSUB/sub"; printf 'kept\n' >"$YSUB/sub/keep.txt"
+git -C "$YSUB" add . >/dev/null; git -C "$YSUB" commit -qm ys0
+git -C "$YSUB" remote add origin "$YSUBO"; git -C "$YSUB" push -q origin main
+YS0="$(git -C "$YSUB" rev-parse HEAD)"
+git -C "$YSUB" branch --no-track ysub
+git -C "$YSUB" checkout -q ysub
+git -C "$YSUB" rm -q -r sub; printf 'now a file\n' >"$YSUB/sub"
+git -C "$YSUB" add -f sub; git -C "$YSUB" commit -qm ys1
+git -C "$YSUB" checkout -q --detach "$YS0"
+printf 'PRECIOUS-SUBTREE\n' >"$YSUB/sub/junk.bin"
+assert_eq "$(git -C "$YSUB" check-ignore sub/junk.bin)" "sub/junk.bin" "Y20a the entry inside the replaced directory IS ignored"
+YSCHANGED="$(git -C "$YSUB" diff --name-only HEAD refs/heads/ysub | tr '\n' ' ')"
+assert_contains "$YSCHANGED" "sub " "Y20b the replaced directory IS in the diff"
+case "$YSCHANGED" in
+  *"junk.bin"*) bad "Y20b2 …but the ignored entry must NOT be named, or the subtree scan is not what fires";;
+  *)            ok "Y20b2 …and no changed path NAMES the ignored entry inside it";;
+esac
+OUT="$(bash "$SCRIPT_DIR/ignored-collision.sh" "$YSUB" refs/heads/ysub 2>&1)"; RC=$?
+assert_eq "$RC" "3" "Y20 the subtree scan finds an ignored entry inside a directory the move replaces"
+assert_contains "$OUT" "sub/junk.bin" "Y20c …and names the entry, not just the directory"
 
 # Y19: `ulimit -n` prints the WORD `unlimited` when RLIMIT_NOFILE is infinity — the MOST headroom there
 # is, so treating it as "unreadable" refused every move on such a box forever (over-block, fail-closed).

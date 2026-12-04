@@ -77,9 +77,25 @@ REPO="$1"; TARGET="$2"
 LIMIT="$(ulimit -n 2>/dev/null)" || LIMIT=""
 case "$LIMIT" in
   ''|*[!0-9]*) : ;;                              # 'unlimited' (or unreadable): no ceiling to respect
-  *) [ "$LIMIT" -ge 16 ] || { echo "ignored-collision: fd table too small (ulimit -n=$LIMIT, need >= 16) — cannot determine" >&2; exit 1; } ;;
+  *) [ "$LIMIT" -ge 10 ] || { echo "ignored-collision: fd table too small (ulimit -n=$LIMIT, need >= 10) — cannot determine" >&2; exit 1; } ;;
 esac
-for _fd in 4 5 6 7 8 9; do
+# ⛔ AND THE PROBE'S OWN NEGATIVES MUST BE EARNED. `[ -e /dev/fd/N ]` is FALSE wherever /dev/fd does not
+# resolve (a chroot, /proc unmounted, an empty /dev), so "the fd is free" and "I cannot see the fd table"
+# were the same answer — MEASURED with the committed bytes in an empty-/dev mount namespace: every probe
+# said free, `exec 7<` then replaced bash's script reader, and the rest of the program was parsed out of
+# the DIFF'S PATH BYTES (rc 127 with ordinary names, rc 0 when a changed path is a command name). So an fd
+# the protocol never assigns (9) is opened on a path that needs no /dev, and the probe must SEE it.
+# The control uses fd 1, which is ALWAYS open and which this protocol never assigns. ⛔ NOT a freshly
+# opened fd: at a small limit the fd we opened could itself BE the script reader, and clobbering it is the
+# failure being guarded against (measured: a probe on fd 9 at `ulimit -n 10` replaced bash's reader and the
+# run answered rc 0).
+_fd_probe_ok=0
+[ -e "/dev/fd/1" ] && _fd_probe_ok=1
+if [ "$_fd_probe_ok" != "1" ]; then
+  echo "ignored-collision: the fd table cannot be inspected on this host (/dev/fd does not resolve) — cannot determine" >&2
+  exit 1
+fi
+for _fd in 4 5 6 7 8; do
   if [ -e "/dev/fd/$_fd" ]; then
     echo "ignored-collision: fd $_fd is already in use in this shell, so the scratch fds cannot be reserved safely — cannot determine" >&2
     exit 1
