@@ -29,6 +29,14 @@ THE PRECEDENCE RULE (deliberately explicit)
   * modelOverrides    — shipped wins per override KEY; a live-only key is preserved.
                         (The same per-provider replacement dropped these too.)
   * any other provider field — shipped wins.
+  * apiKey — shipped wins UNLESS the shipped value is an env-REFERENCE (`$NAME`/`${NAME}`, or a
+                        `!command`) while the live one is a LITERAL credential. A reference is not
+                        a credential, so letting it overwrite a working literal key would DEGRADE
+                        the box on every sync — and it is silent, since `pi` then answers "No API
+                        key found" and the operator's natural remedy (re-login) is for a different
+                        problem (agent-infra#3488). Kept live literals are NAMED in the report, and
+                        `apiKey` is the only field with this exception; a live reference still
+                        takes the shipped reference.
 
 PRESERVE, AND STILL FAIL CLOSED
 -------------------------------
@@ -45,9 +53,52 @@ Exit:   0 = merged (the live path was written); 1 = refused (nothing written);
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
+
+
+# ── apiKey: an env-REFERENCE is not a credential (#3488) ────────────────────────────────────
+# The shipped file declares credentials as pi config values: `$NAME` / `${NAME}` (interpolated),
+# `$$` and `$!` (escapes for a literal `$` / `!`), or `!cmd` (a shell command). pi resolves those
+# at load; anything else is a literal credential. This module only needs the DISTINCTION, not a
+# resolution — `scripts/lib/models-api-key.py` owns resolution, and
+# `pi-bootstrap/tests/test-models-apikey.sh` pins these two implementations against one table so
+# they cannot drift apart without a red test.
+_COMMAND_RE = re.compile(r"^!")
+
+def _strip_escapes(value):
+    return value.replace("$$", "").replace("$!", "")
+
+
+def _is_credential_reference(value):
+    """True when pi would RESOLVE this value rather than send it (`$NAME`, `${NAME}`, `!cmd`)."""
+    if not isinstance(value, str) or value == "":
+        return False
+    if _COMMAND_RE.match(value):
+        return True
+    return "$" in _strip_escapes(value)
+
+
+def _keep_live_literal_key(prov, live, shipped):
+    """Restore a LIVE literal `apiKey` the shipped env-reference just overwrote.
+
+    Returns True when the live credential was kept. The exception is deliberately narrow: it
+    fires only on (shipped is a reference) AND (live is a non-empty literal). Every other pair
+    keeps the documented "shipped wins" rule, including reference-over-reference, so a box
+    that legitimately configures providers by environment sees no change at all.
+    """
+    live_key = live.get("apiKey")
+    shipped_key = shipped.get("apiKey")
+    if not isinstance(live_key, str) or live_key.strip() == "":
+        return False
+    if not _is_credential_reference(shipped_key):
+        return False
+    if _is_credential_reference(live_key):
+        return False
+    prov["apiKey"] = live_key
+    return True
 
 
 def _str_id(entry):
@@ -79,7 +130,7 @@ def merge(src, dst):
     models preserved) and `overrides` (labels of live-only modelOverrides keys preserved).
     """
     merged = {**dst, **src} if isinstance(dst, dict) else dict(src or {})
-    report = {"replaced": 0, "added": 0, "models": [], "overrides": []}
+    report = {"replaced": 0, "added": 0, "models": [], "overrides": [], "kept_literal_keys": []}
 
     src_providers = src.get("providers") if isinstance(src, dict) else None
     dst_providers = dst.get("providers") if isinstance(dst, dict) else None
@@ -98,6 +149,8 @@ def merge(src, dst):
         # (e.g. a live provider that ships only `modelOverrides`, or a `models[]`
         # array on such a provider) survives from `dp` and is reconciled below.
         prov = {**dp, **sp}
+        if _keep_live_literal_key(prov, dp, sp):
+            report["kept_literal_keys"].append(name)
 
         shipped_models = sp.get("models")
         live_models = dp.get("models")
@@ -296,6 +349,14 @@ def main(argv):
         print(
             "    models.json: preserved %d live-only modelOverrides key(s): %s"
             % (len(overrides), ", ".join(overrides))
+        )
+    kept = sorted(report["kept_literal_keys"])
+    if kept:
+        # LOUD by design: the operator needs to know the box is on a hand-set credential that the
+        # shipped file describes only as a reference, and that env/auth.json is NOT what is feeding it.
+        print(
+            "    models.json: kept %d live LITERAL apiKey(s) the shipped env-reference would have "
+            "replaced: %s" % (len(kept), ", ".join(kept))
         )
     return 0
 

@@ -52,6 +52,13 @@ REPO="${PLT_REPO:-daniel-ospina/agent-infra}"
 LOG="${PLT_LOG:-/tmp/provider-latency-tripwire.log}"
 GH_BIN="${GH_BIN:-gh}"
 TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# The credential comes from ONE resolver (#3488) — see `resolve_key` below.
+MODELS_JSON="${PLT_MODELS_JSON:-$HOME/.pi/agent/models.json}"
+KEY_RESOLVER="${PLT_KEY_RESOLVER:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/models-api-key.py}"
+# Scratch file for the resolver's stderr (its NAMED refusal); removed on exit. `mktemp` is used
+# rather than a fixed name so two concurrent runs cannot read each other's diagnostic.
+TMP_WHY="$(mktemp "${TMPDIR:-/tmp}/provider-latency-tripwire.why.XXXXXX")"
+trap 'rm -f "$TMP_WHY"' EXIT
 
 log() { printf '%s\n' "$*" | tee -a "$LOG" >&2; }
 
@@ -65,18 +72,26 @@ resolve_key() {
     key="$(bash -c 'source "$HOME/pi-keys.env" >/dev/null 2>&1; printf "%s" "${DEEPSEEK_API_KEY:-}"' 2>/dev/null || true)"
   fi
   if [ -z "$key" ]; then
-    # models.json may hold a literal key or an env-ref ($VAR); only literals
-    # are usable here (env-refs need a shell that sources pi-keys.env anyway).
-    local ref
-    ref="$(python3 -c 'import json,os
-try:
-    print(json.load(open(os.path.expanduser("~/.pi/agent/models.json")))["providers"]["deepseek"].get("apiKey",""))
-except Exception:
-    print("")' 2>/dev/null || true)"
-    case "$ref" in
-      \$*|"") key="" ;;
-      *) key="$ref" ;;
-    esac
+    # models.json may hold a literal key, or an env-REFERENCE (`$DEEPSEEK_API_KEY`).
+    # ⛔ THE REFERENCE IS NOT A KEY (#3488): this script is not pi, so it inherits none of
+    # pi's resolution, and sending the 17-character string as the credential produces a 401
+    # that reads as a revoked key on a healthy account. `scripts/lib/models-api-key.py`
+    # resolves exactly what pi would resolve and REFUSES BY NAME when the variable is unset
+    # — so the failure says "$DEEPSEEK_API_KEY is unset", never "401 invalid api key".
+    local resolved rc=0 why
+    resolved="$(python3 "$KEY_RESOLVER" --models "$MODELS_JSON" deepseek 2>"$TMP_WHY")" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      key="$resolved"
+    else
+      why="$(tr '\n' ' ' < "$TMP_WHY" | sed 's/[[:space:]]*$//')"
+      if [ "$rc" -eq 2 ]; then
+        # LOUD, non-fatal (the probe is skipped below): a config error is reported as one.
+        log "$TS SKIP no deepseek api key — ${why:-models.json declares no usable apiKey}"
+      else
+        log "$TS SKIP no deepseek api key — credential resolver exited $rc: ${why:-no diagnostic}"
+      fi
+      key=""
+    fi
   fi
   printf '%s' "$key"
 }

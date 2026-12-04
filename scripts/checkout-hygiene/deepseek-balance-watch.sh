@@ -58,6 +58,14 @@ LOG="${DBW_LOG:-/tmp/deepseek-balance-watch.log}"
 LATCH_PY="${DBW_LATCH_PY:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deepseek-balance-latch.py}"
 TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 CONSEC_FAIL_FILE="${DBW_CONSEC_FILE:-/tmp/deepseek-balance-watch.consec}"
+# Credential resolution for the deepseek leg goes through ONE resolver (#3488): a
+# `models.json` env-REFERENCE is resolved exactly as pi resolves it, and an unresolvable one
+# is refused BY NAME instead of being sent as a 17-character "key" (which a provider answers
+# with 401 — indistinguishable from a revoked credential on a healthy account).
+MODELS_JSON="${DBW_MODELS_JSON:-$HOME/.pi/agent/models.json}"
+KEY_RESOLVER="${DBW_KEY_RESOLVER:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/models-api-key.py}"
+TMP_WHY="$(mktemp "${TMPDIR:-/tmp}/deepseek-balance-watch.why.XXXXXX")"
+trap 'rm -f "$TMP_WHY"' EXIT
 
 log() { printf '%s\n' "$*" | tee -a "$LOG" >&2; }
 
@@ -69,23 +77,23 @@ if [ "${STAGGER_S:-0}" -gt 0 ] 2>/dev/null; then sleep "$STAGGER_S"; fi
 
 # ── key resolution (launchd env does not inherit the shell profile) ─────────
 resolve_key() { # <var> <env-override>
-  local var="$1" override="${2:-}" key="" ref=""
+  local var="$1" override="${2:-}" key=""
   if [ -n "$override" ]; then printf '%s' "$override"; return; fi
   if [ -f "$HOME/pi-keys.env" ]; then
     key="$(bash -c "source \"$HOME/pi-keys.env\" >/dev/null 2>&1; printf '%s' \"\${$var:-}\"" 2>/dev/null || true)"
   fi
   if [ -z "$key" ] && [ "$var" = "DEEPSEEK_API_KEY" ]; then
-    # models.json may hold a literal key or an env-ref ($VAR); only literals
-    # are usable here (tripwire precedent). OpenRouter keys are env-only.
-    ref="$(python3 -c 'import json,os
-try:
-    print(json.load(open(os.path.expanduser("~/.pi/agent/models.json")))["providers"]["deepseek"].get("apiKey",""))
-except Exception:
-    print("")' 2>/dev/null || true)"
-    case "$ref" in
-      \$*|"") key="" ;;
-      *) key="$ref" ;;
-    esac
+    # models.json may hold a literal key or an env-reference (`$DEEPSEEK_API_KEY`); only a
+    # resolved value is usable here (tripwire precedent, same resolver — #3488).
+    local resolved rc=0 why
+    resolved="$(python3 "$KEY_RESOLVER" --models "$MODELS_JSON" deepseek 2>"$TMP_WHY")" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      key="$resolved"
+    else
+      why="$(tr '\n' ' ' < "$TMP_WHY" | sed 's/[[:space:]]*$//')"
+      log "$TS SKIP deepseek credential unavailable — ${why:-models.json declares no usable apiKey} (resolver exit $rc)"
+      key=""
+    fi
   fi
   printf '%s' "$key"
 }

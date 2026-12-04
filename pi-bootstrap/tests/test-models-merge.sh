@@ -288,6 +288,14 @@ while IFS= read -r d; do
     ln -s "$f" "$SHIM/$b" 2>/dev/null || true
   done
 done <<< "$(printf '%s\n' "$PATH" | tr ':' '\n')"
+# ⛔ `hash -r` IS LOAD-BEARING, not tidiness: this suite invoked python3 at top level earlier,
+# so bash HASHED its absolute path — and `command -v` reports the HASH, not a PATH lookup. Without
+# the reset the probe below answers from the hash, fails, and reports "the PATH sweep is
+# incomplete" on a box where the sweep is perfect (measured 2026-11-05: same one-assertion failure
+# with and without this change; `python3 -c pass; PATH=/nonexistent command -v python3` prints
+# /usr/bin/python3, and prints nothing after `hash -r`). A probe that cannot answer its own
+# question is a false red, not evidence.
+hash -r
 if PATH="$SHIM" command -v python3 >/dev/null 2>&1; then
   fail "the shim still exposes python3 — (g) cannot be tested (PATH sweep is incomplete)"
 else
