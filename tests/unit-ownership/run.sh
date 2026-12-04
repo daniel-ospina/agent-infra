@@ -46,8 +46,17 @@
 # print `<unit>  ←  owner: <installer>` for a template nothing installs.
 #
 #   1. "is this a COMMENT?" — answerable, and now answered: `#…` is stripped from every line before
-#      the match, so prose can never be the evidence that owns a unit. Stripping can only REMOVE a
-#      reference, so its failure direction is a false RED, never a false PASS (#3268: fail closed).
+#      the match, so a `#` comment can never be the evidence that owns a unit. Stripping can only
+#      REMOVE a reference, so its failure direction is a false RED, never a false PASS (#3268).
+#      ⛔ THE ABSOLUTE IS NARROWER THAN THAT, and saying it plainly is part of the fix: a STRING
+#      LITERAL in a `log`/`ok`/`die` message DOES still credit an owner. MEASURED (was blocking):
+#      `eldato-orchestrator.service` was credited to `cell-self-pin.sh:538` and
+#      `cloud-cell-bringup.sh:2832`, both message text, while its real installer was invisible — so
+#      stubbing that installer out left the audit GREEN. The boundary matcher is fixed (see §3), but
+#      message text remains a declared residual: the audit evidences a REFERENCE, and a reference is
+#      not an install. What changed is that the real installer is now credited too, so the false PASS
+#      is gone for that unit; the residual is that any unit whose ONLY reference is a message would
+#      still read as owned. Detecting that needs execution, not source text.
 #   2. "is that reference an INSTALL?" — still not answerable from source text, and the attempt to
 #      answer it by line shape is worse than the residual: MEASURED, `install-harness-apply-timer.sh`,
 #      `install-disk-reaper-timer.sh` and `install-runner-autoscale-timer.sh` derive their launchd
@@ -168,6 +177,7 @@ UNITS="$TMPR/units"; : >"$UNITS"
 # #4291 P2 — the ENV-GATED half of ownership, so an unset-placeholder SKIP cannot read as an install.
 GATEDS="$TMPR/gateds"; : >"$GATEDS"       # `unit|placeholders|reason` from the GATED records
 RESOLVED="$TMPR/resolved"; : >"$RESOLVED" # `rel<TAB>how<TAB>who` — what §3 resolved, read back by §4b
+OWNERS_HIT="$TMPR/owners_hit"; : >"$OWNERS_HIT"  # every OWNER that credited a unit by name (§3a-bis)
 INSTALLER_FILES="$TMPR/installers"; : >"$INSTALLER_FILES"
 PH_ARRAYS="$TMPR/ph_arrays"; : >"$PH_ARRAYS"       # `installer<TAB>placeholder` members of PLIST_PLACEHOLDERS
 ENVONLY="$TMPR/envonly"; : >"$ENVONLY"             # `installer<TAB>placeholder` with NO DEFAULT (unset ⇒ SKIP)
@@ -455,7 +465,18 @@ FNR == 1 { owner = substr(FILENAME, length(root) + 1) }
             if (p == 0) break
             p = p + from - 1
             before = (p == 1) ? "" : substr($0, p - 1, 1)
-            okb = (before == "" || before !~ /[A-Za-z0-9_.-]/)
+            # ⛔ A LEADING `-` IS HOW THE SHELL SPELLS A DEFAULT, NOT AN IDENTIFIER CHARACTER (#4291
+            # review, blocking). The shipped `${CONTROLLER_UNIT:-eldato-orchestrator.service}`
+            # (`install-controller-service.sh:109`) is that unit's ONLY install reference, and the
+            # leading class used to list `-`, so the REAL installer was invisible — while two
+            # `log`/`ok` MESSAGE strings reading "… eldato-orchestrator.service is active" were
+            # credited in its place. MEASURED on the shipped tree: replacing
+            # `scripts/install-controller-service.sh` with a no-op left the audit printing
+            # `PASS: 89 assertions, 0 failures` — a false PASS over a controller unit whose only
+            # installer installs nothing, the class this file exists to catch.
+            # `-` STAYS in the trailing class: `eldato-orchestrator-x` must not be credited to
+            # stem `eldato-orchestrator`, and a trailing hyphen is never a shell default marker.
+            okb = (before == "" || before !~ /[A-Za-z0-9_.]/)
             if (okb) {
                 tail = substr($0, p + L)
                 if (tail == "") oka = 1
@@ -902,9 +923,40 @@ if [ -n "$amb_stale" ]; then
 else
     ok "the shell-ambient placeholders ($(printf '%s' "$SHELL_AMBIENT" | tr ' ' ',' | sed 's/,$//')) are exempt from GATED rows, and no installer gives them a value"
 fi
+# ⛔ AN UNREADABLE TEMPLATE IS NOT A TEMPLATE WITH NO PLACEHOLDERS (#4291 review, blocking).
+# This was the read the whole GATED arm depends on, and it failed OPEN: `unit_phs.awk` printed
+# `fatal: cannot open file … Permission denied` and exited non-zero, and the line read that failure as
+# success — so `$UNIT_PHS` came out SHORT, §3's completeness arm had nothing to demand for the
+# template it never read, and the audit printed `PASS` over exactly the unit it failed to read.
+# MEASURED before this fix: a new template carrying `{{SWARM_ROOT}}` with no GATED row was
+# `❌ … FAIL: 1` while readable, and `✅ … ← scope:` / `PASS: 90 assertions, 0 failures` after
+# `chmod 000` on that one file — making the audit MORE permissive, the direction #3268 forbids.
+# Its neighbours all fail closed (declarations unreadable → `FAIL: 45`; `scripts/install-launchd.sh`
+# unreadable → `FAIL: 27`), which is what makes this read the one asymmetric one. BOTH halves are
+# checked: readability of every discovered template up front, AND the scan's own exit status —
+# because a file can be readable at discovery and gone by the read (a reaped worktree), and because
+# a truncated read is the same lie as no read. "Could not determine" ≠ "there is nothing to demand".
+unreadable_units=""
+while IFS= read -r u; do
+    [ -n "$u" ] || continue
+    [ -r "$u" ] || unreadable_units="$unreadable_units ${u#"$ROOT"/}"
+done <"$UNITS"
+if [ -n "$unreadable_units" ]; then
+    bad "unit template(s) UNREADABLE:${unreadable_units} — the placeholders of a template this audit cannot read are a state it could NOT DETERMINE, and a GATED row it cannot demand is a skip it then certifies. Fix the permissions and re-run (fail closed, #3268)"
+else
+    ok "every discovered unit template is readable, so the placeholder scan sees the whole population"
+fi
 if [ -s "$UNITS" ]; then
     # shellcheck disable=SC2046
-    awk -v root="$ROOT/" -f "$TMPR/unit_phs.awk" $(cat "$UNITS") | sort -u >"$UNIT_PHS"
+    if awk -v root="$ROOT/" -f "$TMPR/unit_phs.awk" $(cat "$UNITS") >"$TMPR/unit_phs.raw" 2>"$TMPR/unit_phs.err"; then
+        sort -u "$TMPR/unit_phs.raw" >"$UNIT_PHS"
+    else
+        # `rc` first: the very next command overwrites `$?`.
+        rc=$?
+        : >"$TMPR/unit_phs.raw"
+        : >"$UNIT_PHS"
+        bad "the placeholder scan FAILED (rc=${rc}): $(head -1 "$TMPR/unit_phs.err" 2>/dev/null | cut -c1-200) — reading a failed scan as 'no placeholders' is how an unreadable template certified itself. Treat the GATED arm as undetermined until this passes (fail closed, #3268)"
+    fi
 fi
 # Space-delimited `installer|placeholder` PAIRS, so the completeness arm in §3 matches with `case`
 # instead of one grep per (template × placeholder) — the expensive-spawn rule in PERFORMANCE. ⛔ PAIRS,
@@ -1034,6 +1086,58 @@ while IFS= read -r u; do
         fi
     fi
 done <"$UNITS"
+
+# ── 3a-bis. A DECLARED OWNER THAT RESOLVES NOTHING IS A SILENT HOLE ─────────────────────────────
+# The ALLOW list has a DEAD-ENTRY arm; OWNER had none, so an OWNER row that credits ZERO units sat in
+# the declarations looking like coverage. MEASURED (and the reason this arm exists):
+# `OWNER|scripts/install-controller-service.sh` resolved nothing at all, because the boundary matcher
+# could not read `:-` — the row was a comment in effect, and the gap was invisible because the unit it
+# was written for was credited to two message strings instead. A dead OWNER also means the drift gate
+# is one-sided: someone can point an OWNER at a script that installs nothing and only a human reads it.
+# ⛔ An OWNER that holds a VERIFIED SCOPE row is exempt, and that is not a loophole: for the sweep
+# installers (`install-launchd.sh`) the SCOPE row IS the claim — they place a whole directory and name
+# no individual template — so demanding a by-name credit of them would be a false RED. The exemption
+# is `$SCOPES_OK`, i.e. rows that passed §2's proving-token validation, never raw declaration text.
+# ⛔ AND AN OWNER MAY OWN A UNIT OUTSIDE THIS UNIVERSE. The universe is `templates/systemd` +
+# `templates/launchd/*.plist`; `scripts/orchestrator-harness/install.sh` renders
+# `scripts/orchestrator-harness/launchd.plist.template`, which is in neither. Zero audited hits is the
+# CORRECT answer for it, so it is declared here WITH A REASON — and like `SHELL_AMBIENT`, the
+# exemption is re-checked: if such an owner ever starts crediting an audited template, the exemption
+# is STALE and reds, so it cannot quietly become a place a real gap hides.
+OWNERS_OUTSIDE="scripts/orchestrator-harness/install.sh"
+# The arm is a claim about the SHIPPED declarations, so it is measured there: a fixture tree's OWNER
+# rows describe the fixture (an installer that deliberately credits nothing, an ALLOW case), and
+# demanding a hit of them would red fixtures built for other rules. The arm's own falsification is
+# fixture-free by construction — see the PR's mutation table (delete the unit reference) — and the
+# release valve is that a fixture may set UNIT_OWNERSHIP_ROOT; the shipped tree never does.
+if [ -n "${UNIT_OWNERSHIP_ROOT:-}" ]; then
+    ok "fixture tree — the dead-OWNER arm is a claim about the SHIPPED declarations and is measured there"
+else
+    awk -F'\t' '$2 == "owner" { n = split($3, a, ", "); for (i = 1; i <= n; i++) print a[i] }' \
+        "$RESOLVED" | sort -u >"$OWNERS_HIT"
+    dead_owners=""
+    stale_exempt=""
+    for o in $OWNERS_OUTSIDE; do
+        awk -v s="$o" '$0 == s { f = 1 } END { exit !f }' "$OWNERS_HIT" && stale_exempt="$stale_exempt $o"
+    done
+    while IFS= read -r o; do
+        [ -n "$o" ] || continue
+        case " $OWNERS_OUTSIDE " in *" $o "*) continue ;; esac
+        # its claim is the sweep, not a by-name reference (§3's SCOPE arm already demands the sweep verify)
+        awk -F'|' -v s="$o" '$1 == s { f = 1 } END { exit !f }' "$SCOPES_OK" && continue
+        awk -v s="$o" '$0 == s { f = 1 } END { exit !f }' "$OWNERS_HIT" || dead_owners="$dead_owners $o"
+    done <"$OWNERS"
+    if [ -n "$stale_exempt" ]; then
+        bad "OWNERS_OUTSIDE exemption is STALE for:${stale_exempt} — that surface now credits an audited template, so it belongs in the by-name audit, and leaving it exempt would hide the next dead reference"
+    else
+        ok "the out-of-universe owner exemption (${OWNERS_OUTSIDE}) still credits nothing audited, as declared"
+    fi
+    if [ -n "$dead_owners" ]; then
+        bad "declared OWNER(s) resolve ZERO shipped templates:${dead_owners} — an OWNER row that credits nothing is a comment that reads as coverage, and it hides that the surface's real units are owned by something else (or by nothing). Point it at the unit it installs (a leading \`-\` is a shell default, not an identifier boundary), give it a SCOPE row if it owns a directory, declare it in OWNERS_OUTSIDE if its template lives outside this universe, or remove the row"
+    else
+        ok "every declared OWNER credits at least one shipped template, holds a verified SCOPE row, or is a declared out-of-universe owner"
+    fi
+fi
 
 # ── 3b. THE GATED ROWS THEMSELVES: a declaration that cannot be checked is a comment ──────────
 # §3's completeness arm can demand a GATED row; this is what makes the row mean something. Five
