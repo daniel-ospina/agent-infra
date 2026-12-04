@@ -5616,21 +5616,27 @@ wait_for_first_checks() {
         # state from an unread one, and the refusal must be able to say which.
         FIRST_CHECKS_HEAD_CHECKS="$head_checks"
         if [ "$head_checks" -gt 0 ]; then
+          # ⛔ A DECLARED LANE IS NOT A GUESS, SO THE #2862 DISCRIMINATOR MUST NOT FIRE FOR IT (#4301
+          # review). The drop is justified when the lane NAME is a guess — "the configured name is not
+          # one of the workflows this head ran, so this repo calls its CI something else". A repo's own
+          # DECLARATION is not that: the name is a repo fact, and the honest reading of "no run of it at
+          # head" is the fresh-PR race. Dropping here clears the wait on an UNRELATED workflow, and the
+          # caller then re-reads the PR report lane-FILTERED and refuses at once ("no run of the lane
+          # actually TESTED head") — a false refusal, for a lane name that is finally right, which is
+          # the class #4301 exists to remove. So KEEP the filter and the BOUNDED window; if the window
+          # expires, block_on_first_checks NAMES the declaration it used (measured by arm (i2)), so a WRONG declaration
+          # is still diagnosable and still costs a bounded wait, not an unbounded one.
+          if [ "${LANE_SOURCE:-}" = "declaration" ]; then
+            info "admin-merge: … FIRST-CHECKS wait: the DECLARED lane '$WORKFLOW' has NO run at head $head yet, and the head carries $head_checks check-run(s) from other workflows — KEEPING the lane filter: '$WORKFLOW' is the repo's own declaration (${LANE_SOURCE_TXT:-source unresolved}), not a guess, so 'this repo calls its CI something else' is not the reading here (a run that has not attached yet is). The bounded window still applies; if it expires, the refusal names the declaration it used."
+            continue
+          fi
           lane_filter_active=0
           args=()
           [ -n "${REPO:-}" ] && args+=(--repo "$REPO")
           FIRST_CHECKS_REDERIVED="$WORKFLOW"
-          # ⛔ THE DIAGNOSIS MUST NOT CONTRADICT THE SOURCE (#4301 review). When the lane came from the
-          # repo's own DECLARATION, "it is not this repo's CI" is false by construction — the true
-          # observation is that no run of the DECLARED lane attached to this head (a path filter, a
-          # non-attaching trigger). Saying the first invites the operator to "fix" a declaration that
-          # is not broken. The guess-wording is kept for the sources that ARE guesses (flag / env /
-          # the built-in default), and the unread-surface arm still asserts its absence.
-          if [ "${LANE_SOURCE:-}" = "declaration" ]; then
-            info "admin-merge: … FIRST-CHECKS wait: the DECLARED lane '$WORKFLOW' has NO run at head $head, but this head carries $head_checks check-run(s) across every workflow — so no run of the declared lane has attached to this head yet (lane source: ${LANE_SOURCE_TXT:-not resolved}). DROPPING the lane filter for this wait and re-reading the head unfiltered. The merge decision is NOT loosened: §4.5 grades the head's evaluated tree across EVERY workflow, so a red required check is refused there exactly as before."
-          else
-            info "admin-merge: … FIRST-CHECKS wait: the configured lane '$WORKFLOW' has NO run at head $head, but this head carries $head_checks check-run(s) across every workflow — so '$WORKFLOW' is not this repo's CI (lane source: ${LANE_SOURCE_TXT:-not resolved}). DROPPING the lane filter for this wait and re-reading the head unfiltered. The merge decision is NOT loosened: §4.5 grades the head's evaluated tree across EVERY workflow, so a red required check is refused there exactly as before."
-          fi
+          # (The DECLARED-lane case never reaches here — it kept its filter above — so this wording is
+          # only ever about a lane name that IS a guess: --workflow / env / the built-in default.)
+          info "admin-merge: … FIRST-CHECKS wait: the configured lane '$WORKFLOW' has NO run at head $head, but this head carries $head_checks check-run(s) across every workflow — so '$WORKFLOW' is not this repo's CI (lane source: ${LANE_SOURCE_TXT:-not resolved}). DROPPING the lane filter for this wait and re-reading the head unfiltered. The merge decision is NOT loosened: §4.5 grades the head's evaluated tree across EVERY workflow, so a red required check is refused there exactly as before."
           continue
         fi
       else
@@ -6105,6 +6111,15 @@ block_on_first_checks() {
       else
         say_err "   what was missing: NO run of the lane ever attached to this head. This is the"
         say_err "   fresh-PR race (or the lane does not trigger on pull requests), not a failure."
+      fi
+      # ⛔ WHERE THE LANE CAME FROM, WHEN IT CAME FROM THE REPO ITSELF (#4301). A declared lane that never
+      # attaches and a declaration that names the WRONG lane read identically above — and the window just
+      # spent has a cause the operator cannot see. The source is printed from the resolved strings, not by
+      # calling `rail_decl_note` (this body is extracted on its own by the suite, so it must stay
+      # dependency-free). Without this line the KEEP path's own message would be promising a diagnosis
+      # this refusal does not deliver — measured by a verification round.
+      if [ "${LANE_SOURCE:-}" = "declaration" ]; then
+        say_err "   the lane this wait watched came from THE REPO'S DECLARATION (${RAIL_DECL_REF:-?}:${RAIL_DECL_PATH:-?}) — so a declaration that names a lane this repo does not run will look exactly like a slow start: check that file, or pass --workflow to override it for one run."
       fi
       say_err "   There is no run whose progress could be observed, so this wait keeps the LEGACY"
       say_err "   bounded window rather than a stall bound."
