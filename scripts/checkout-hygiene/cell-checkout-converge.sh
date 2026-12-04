@@ -115,6 +115,7 @@ PROG="$(basename "$0")"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 HUB_WT="$SELF_DIR/hub-worktree.sh"
 ATTACH_SH="$SELF_DIR/cell-checkout-converge-attach.sh"
+IGNORED_SH="$SELF_DIR/ignored-collision.sh"
 
 log_line() { printf '%s\n' "$*"; }
 err()      { printf '%s: %s\n' "$PROG" "$*" >&2; }
@@ -152,6 +153,14 @@ some arm (a label advertised here that no run can print is how a `--help` starts
   capture-left-residue       the capture LANDED (ref on the line) but the hub still holds residue
                              `hub-worktree.sh` leaves for a human, so the advance could not proceed
   sanctioned-path-refuses    `hub-worktree.sh` refused for another reason; its own words are printed
+  ignored-collision          the move this pass would make writes a path this hub holds as a local
+                             IGNORED file (a hub's `.env`, typically). `git checkout` and `git reset`
+                             overwrite an ignored path SILENTLY (`git merge` merely aborts), and
+                             `salvage` captures no ignored content — so nothing could recover it.
+                             Asked of the SHARED `ignored-collision.sh`, the same predicate both
+                             moves use, in BOTH modes; `target=` names the ref it would write
+  ignored-collision-unreadable  that predicate could not answer, so nothing may be assumed about the
+                             paths the move would write (fail closed, never fail open)
   tmp-repo-refused           the sanctioned path refuses a main repo under /tmp that this box does NOT
                              declare durable — a SCRATCH copy. A cell's own clone under /tmp IS durable
                              and converges (see Env below); the refusal names the line that declares it
@@ -511,6 +520,45 @@ converge_one() { # <repo>
       emit 3 refused "why=precheck-unreadable behind=$behind_before"
       return 3 ;;
   esac
+
+  # ── 0d. THE IGNORED-COLLISION GUARD, ASKED — IN BOTH MODES ──────────────────────────────────
+  # ⛔ A MOVE MUST NOT WRITE OVER A HUB-LOCAL IGNORED PATH, AND THE PLAN MUST KNOW IT TOO. `git status
+  # --porcelain` is EMPTY for an ignored file, so every gate above passes; the attach's own predicate is
+  # satisfied by construction when the detached HEAD is an ancestor of the base; and `salvage` captures
+  # no ignored junk — so a detached hub with a local `.env` at a path the base writes was ATTACHED, the
+  # file overwritten without a word, no ref to recover from, and the pass record said
+  # `applied=1 ok=1 verdict=converged` (measured; agent-infra#4283 review at d0c6ba2d1). The advance arm
+  # refused the identical collision, which is what made the attach's silence a defect rather than a
+  # design choice.
+  #
+  # ASKED, not mirrored: the predicate is `ignored-collision.sh`, the same file the advance and the
+  # attach run at their point of mutation. A second copy here would be free to drift from the one that
+  # actually refuses — and a report that advertises a plan its own apply refuses is the false PASS this
+  # pass exists to remove, which is why both modes are gated.
+  #
+  # WHICH RELATIONS: the attach writes `refs/heads/<base>`; the advance writes `origin/<base>`. A
+  # detached box that is also behind does BOTH (attach, then advance), so both are asked — refusing the
+  # second one here, before the attach, is strictly better than moving the tree and then refusing.
+  ask_targets=""
+  if [ "$detached" = "1" ]; then
+    ask_targets="refs/heads/$branch"
+    [ "$behind_before" -gt 0 ] && ask_targets="$ask_targets origin/$branch"
+  elif [ "$behind_before" -gt 0 ]; then
+    ask_targets="origin/$branch"
+  fi
+  for tgt in $ask_targets; do
+    ign_rc=0
+    ign_out="$(bash "$IGNORED_SH" "$repo" "$tgt" 2>&1)" || ign_rc=$?
+    case "$ign_rc" in
+      0) : ;;
+      3) printf '%s\n' "$ign_out" | sed 's/^/  ignored: /' >&2
+         emit 3 refused "why=ignored-collision base=$branch target=$tgt behind=$behind_before dirty=$dirty"
+         return 3 ;;
+      *) printf '%s\n' "$ign_out" | sed 's/^/  ignored: /' >&2
+         emit 3 refused "why=ignored-collision-unreadable base=$branch target=$tgt behind=$behind_before"
+         return 3 ;;
+    esac
+  done
 
   # ⛔ THE CAPTURE IS DECIDED FIRST, AND IT PRECEDES THE ATTACH. One reason per shape, and both are
   # measured rather than theoretical:

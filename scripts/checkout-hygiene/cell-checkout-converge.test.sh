@@ -302,6 +302,7 @@ STUB="$REAL/passdir"
 mkdir -p "$STUB"
 cp "$PASS_SH" "$STUB/cell-checkout-converge.sh"
 cp "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$STUB/cell-checkout-converge-attach.sh"
+cp "$SCRIPT_DIR/ignored-collision.sh" "$STUB/ignored-collision.sh"
 cat >"$STUB/hub-worktree.sh" <<'STUBEOF'
 #!/usr/bin/env bash
 # The pass ASKS `precheck` before it plans (so report mode refuses what apply refuses). This stub models
@@ -365,6 +366,7 @@ printf '\n── Q. --verify RECORDS the gate'"'"'s own verdict, in the artifact
 PFDIR="$REAL/pfstub"; mkdir -p "$PFDIR"
 cp "$PASS_SH" "$PFDIR/cell-checkout-converge.sh"
 cp "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$PFDIR/cell-checkout-converge-attach.sh"
+cp "$SCRIPT_DIR/ignored-collision.sh" "$PFDIR/ignored-collision.sh"
 cp "$SCRIPT_DIR/hub-worktree.sh" "$PFDIR/hub-worktree.sh"
 cat >"$PFDIR/stub-preflight.sh" <<'PFEOF'
 #!/usr/bin/env bash
@@ -383,6 +385,7 @@ assert_contains "$(cat "$STATE/last-pass.env")" "LANE_CAPABILITY=ok" "Q3 …and 
 NOPF="$REAL/nopf"; mkdir -p "$NOPF"
 cp "$PASS_SH" "$NOPF/cell-checkout-converge.sh"
 cp "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$NOPF/cell-checkout-converge-attach.sh"
+cp "$SCRIPT_DIR/ignored-collision.sh" "$NOPF/ignored-collision.sh"
 cp "$SCRIPT_DIR/hub-worktree.sh" "$NOPF/hub-worktree.sh"
 rm -rf "$STATE"
 OUT="$(CELL_CONVERGE_PREFLIGHT_SH="$NOPF/absent.sh" CELL_CONVERGE_STATE_DIR="$STATE" bash "$NOPF/cell-checkout-converge.sh" --repo "$REPO" --apply --verify 2>&1)"; RC=$?
@@ -533,6 +536,7 @@ printf '\n── T. a STALE paired hub-worktree.sh must not make a report-only r
 TDIR="$REAL/tstale"; mkdir -p "$TDIR"
 cp "$PASS_SH" "$TDIR/cell-checkout-converge.sh"
 cp "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$TDIR/cell-checkout-converge-attach.sh"
+cp "$SCRIPT_DIR/ignored-collision.sh" "$TDIR/ignored-collision.sh"
 cat >"$TDIR/hub-worktree.sh" <<'STUBEOF'
 #!/usr/bin/env bash
 # A pre-`precheck` copy, FAITHFUL about the consequence: CREATE mode really does this to `precheck <path>`,
@@ -579,6 +583,7 @@ assert_eq "$(git -C "$TDREPO" worktree list | wc -l | tr -d ' ')" "1" "T5 …and
 UIDIR="$REAL/tunknown"; mkdir -p "$UIDIR"
 cp "$PASS_SH" "$UIDIR/cell-checkout-converge.sh"
 cp "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$UIDIR/cell-checkout-converge-attach.sh"
+cp "$SCRIPT_DIR/ignored-collision.sh" "$UIDIR/ignored-collision.sh"
 cat >"$UIDIR/hub-worktree.sh" <<'STUBEOF'
 #!/usr/bin/env bash
 # A future copy: a new verdict format, exit 0. Nothing here is a line the caller knows.
@@ -626,6 +631,95 @@ OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$UR" --apply 2>&
 assert_contains "$OUT" "why=attach-failed" "U4 apply mode refuses the same way"
 assert_eq "$RC" "3" "U5 …exit 3"
 assert_eq "$(git -C "$UR" rev-list --count origin/main..HEAD)" "0" "U6 …and the tree did not move"
+
+printf '\n── W. the ATTACH never overwrites a hub-local IGNORED file ────────────────\n'
+
+# ⛔ THE P1 THIS PINS (agent-infra#4283 review at d0c6ba2d1). `git checkout` refuses to overwrite an
+# UNTRACKED file and **silently overwrites an IGNORED one** — measured directly: a detached tree with
+# `.gitignore`d `secret.txt` present locally, `main` tracking the same path, `git checkout main` → rc 0,
+# no warning, local content GONE. Every plan-stage gate passes BY CONSTRUCTION (the file is ignored, so
+# `git status --porcelain -uall` is empty; and the detached HEAD is an ancestor of the local base, so the
+# attach's own `refs/heads/main..HEAD` predicate is 0) and `salvage` deliberately captures no ignored
+# junk, so there is no ref to recover from — while the pass record says `applied=1 ok=1 verdict=converged`.
+# The ADVANCE arm refuses the identical collision (`why=sanctioned-path-refuses`, measured); this is the
+# attach's missing guard, and the arms below assert the OUTCOME (the content survives) rather than the
+# pass's own claim, because a refusal that still moved the file is the same defect with a nicer line.
+WO="$REAL/wo.git"; WR="$REAL/wrepo"; WS="$REAL/wseed"
+git init -q --bare -b main "$WO" || exit 1
+git init -q -b main "$WR" || exit 1
+git -C "$WR" config user.email t@t; git -C "$WR" config user.name t
+printf '.worktrees/\nsecret.txt\nlocal-only.env\n' >"$WR/.gitignore"
+printf 'base\n' >"$WR/a.txt"
+git -C "$WR" add . >/dev/null; git -C "$WR" commit -qm winit
+git -C "$WR" remote add origin "$WO"; git -C "$WR" push -q origin main
+git clone -q "$WO" "$WS"; git -C "$WS" config user.email t@t; git -C "$WS" config user.name t
+printf 'w2\n' >"$WS/w2.txt"; git -C "$WS" add w2.txt; git -C "$WS" commit -qm w2
+printf 'UPSTREAM-OWNED\n' >"$WS/secret.txt"; git -C "$WS" add -f secret.txt; git -C "$WS" commit -qm w3
+git -C "$WS" push -q origin main
+git -C "$WR" fetch -q origin
+WC1="$(git -C "$WR" rev-parse HEAD)"
+# The LOCAL base carries the commit that writes secret.txt; the hub is parked on the ORIGINAL commit, so
+# the move is allowed by every existing gate while it writes that path.
+git -C "$WR" reset -q --hard origin/main
+git -C "$WR" checkout -q --detach "$WC1"
+printf 'PRECIOUS-LOCAL-ONLY\n' >"$WR/secret.txt"
+assert_eq "$(git -C "$WR" status --porcelain=v1 -uall)" "" "W0a the hub-local ignored file is INVISIBLE to git status (why no gate saw it)"
+assert_eq "$(git -C "$WR" check-ignore secret.txt)" "secret.txt" "W0b …it is IGNORED, not merely untracked (checkout protects only the latter)"
+assert_eq "$(git -C "$WR" rev-list --count refs/heads/main..HEAD)" "0" "W0c …and the attach's own predicate ALLOWS the move"
+assert_eq "$(git -C "$WR" rev-list --count HEAD..origin/main)" "2" "W0d …which is 2 commits behind the upstream"
+
+# The STANDALONE failsafe first: the outer file's plan gate must not be the only protection, because
+# `attach.sh` is the file that runs at the point of mutation.
+OUT="$(bash "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$WR" main 2>&1)"; RC=$?
+assert_contains "$OUT" "IGNORES" "W1 the ATTACH refuses the collision in its own words (point-of-mutation failsafe)"
+assert_eq "$RC" "1" "W2 …exit 1"
+assert_eq "$(cat "$WR/secret.txt")" "PRECIOUS-LOCAL-ONLY" "W3 …and the hub-local content SURVIVES (git checkout alone overwrites it silently)"
+assert_eq "$(git -C "$WR" branch --show-current)" "" "W4 …nothing was attached (still detached)"
+
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$WR" 2>&1)"; RC=$?
+assert_contains "$OUT" "why=ignored-collision" "W5 report mode REFUSES the shape apply refuses"
+assert_not_contains "$OUT" "would-attach" "W6 …and never advertises would-attach for it"
+assert_eq "$RC" "3" "W7 …exit 3 in report mode"
+
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$WR" --apply 2>&1)"; RC=$?
+assert_contains "$OUT" "why=ignored-collision" "W8 apply mode refuses the same way"
+assert_eq "$RC" "3" "W9 …exit 3"
+assert_eq "$(cat "$WR/secret.txt")" "PRECIOUS-LOCAL-ONLY" "W10 …and the hub-local content is INTACT (the defect: it was overwritten)"
+assert_eq "$(git -C "$WR" rev-parse HEAD)" "$WC1" "W11 …the detached HEAD did not move"
+assert_eq "$(git -C "$WO" for-each-ref refs/salvage --format='%(refname)' | wc -l | tr -d ' ')" "0" "W12 …and no salvage ref exists — which is WHY losing it was unrecoverable"
+
+# ⛔ THE GUARD IS PATH-AWARE, NOT "refuse anything ignored". An ignored file the move does NOT write must
+# not block the attach: a blanket refusal is a false block on every hub carrying a `.env` the upstream
+# never touches (the shape `hub-worktree.test.sh` 8n already pins for the advance arm).
+rm -f "$WR/secret.txt"
+printf 'still-local\n' >"$WR/local-only.env"
+assert_eq "$(git -C "$WR" check-ignore local-only.env)" "local-only.env" "W13 the control file is IGNORED too"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$WR" --apply 2>&1)"; RC=$?
+assert_contains "$OUT" "converge=attached" "W14 an ignored file the move does NOT write still attaches"
+assert_eq "$RC" "0" "W15 …exit 0"
+assert_eq "$(cat "$WR/local-only.env")" "still-local" "W16 …and that file is untouched"
+
+printf '\n── X. the ADVANCE arm collision is REFUSED IN REPORT MODE TOO ────────────\n'
+
+# ⛔ THE SAME CLASS, ONE ARM OVER (review F1's ignored half). The advance's point-of-mutation guard is
+# real, so apply refuses — but report mode answered `would-advance` rc 0 over the identical box, which is
+# the false PASS the file's own header says this pass must never emit. The gate is ASKED, from the same
+# shared predicate the attach uses, so the two cannot drift.
+XR="$REAL/xrepo"
+git clone -q "$WO" "$XR"; git -C "$XR" config user.email t@t; git -C "$XR" config user.name t
+git -C "$XR" checkout -q main
+git -C "$XR" reset -q --hard "$WC1"
+# Move the branch forward WITHOUT moving the work tree's secret.txt aside: the hub-local ignored content
+# is present and the advance writes it.
+printf 'PRECIOUS-ADVANCE\n' >"$XR/secret.txt"
+git -C "$XR" fetch -q origin
+assert_eq "$(git -C "$XR" status --porcelain=v1 -uall)" "" "X0 the advance fixture is clean-but-ignored-content-bearing"
+assert_eq "$(git -C "$XR" rev-list --count HEAD..origin/main)" "2" "X0b …and 2 behind the upstream"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$XR" 2>&1)"; RC=$?
+assert_contains "$OUT" "why=ignored-collision" "X1 report mode refuses instead of advertising would-advance"
+assert_not_contains "$OUT" "would-advance" "X2 …and never advertises the advance it cannot make"
+assert_eq "$RC" "3" "X3 …exit 3"
+assert_eq "$(cat "$XR/secret.txt")" "PRECIOUS-ADVANCE" "X4 …the ignored content survives the report run"
 
 printf '\n──────────────────────────────────────────────────────────────────────────\n'
 printf 'cell-checkout-converge: %d passed, %d failed\n' "$PASS" "$FAIL"

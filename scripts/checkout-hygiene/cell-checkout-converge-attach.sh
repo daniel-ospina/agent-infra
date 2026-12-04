@@ -20,14 +20,27 @@
 #      justification for the move, and the reason a detach that carries commits is refused outside;
 #   5. the working tree is CLEAN (tracked AND untracked) — a dirty tree is the SALVAGE case, and the
 #      outer pass runs the capture before ever reaching here.
+#   6. NO hub-local IGNORED path that `refs/heads/<branch>` writes — the SAME shared predicate
+#      (`ignored-collision.sh`) the advance arm asks.
 #
-# `git checkout <branch>` refuses rather than forces on a conflicting untracked/ignored file, so even a
-# fault in every check above cannot discard content — the worst case is a normal git refusal. That is
-# stated because it is the reason this verb is acceptable where `reset --hard` would not be.
+# ⛔ `git checkout <branch>` is NOT a safe verb on its own, and the sentence that used to stand here —
+# "`git checkout` refuses rather than forces on a conflicting untracked/ignored file, so even a fault in
+# every check above cannot discard content" — was FALSE in the half that mattered. Measured directly: a
+# detached tree with `.gitignore`d `secret.txt` present locally and the target tracking the same path
+# gets `Switched to branch …` rc 0, no warning, and the local content is GONE. `git checkout` protects
+# UNTRACKED files only; it overwrites IGNORED ones silently. That is the worst case available to this
+# file, not a normal git refusal: `git status --porcelain` cannot see an ignored file (so every gate
+# above passes), and `salvage` deliberately captures no ignored junk (so there is no ref to recover
+# from). The advance arm has refused this collision for as long as it has existed; this file now asks
+# the same predicate rather than describing a protection it never had (agent-infra#4283 review at
+# d0c6ba2d1).
 #
 # Usage: cell-checkout-converge-attach.sh <main-repo> <branch>
 # Exit: 0 attached · 1 refused or git failure (nothing moved).
 set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+IGNORED_COLLISION_SH="$SELF_DIR/ignored-collision.sh"
 
 [ "$#" -eq 2 ] || { echo "attach: usage: <main-repo> <branch>" >&2; exit 1; }
 REPO="$1"; BRANCH="$2"
@@ -77,6 +90,21 @@ if ! PORCELAIN="$(git -C "$REPO" -c core.quotepath=false status --porcelain=v1 -
   echo "attach: could not read $REPO's status — refusing" >&2; exit 1
 fi
 [ -z "$PORCELAIN" ] || { echo "attach: $REPO is DIRTY — refusing (the capture runs first)" >&2; exit 1; }
+
+# ⛔ THE IGNORED-COLLISION GUARD — immediately before the move, because `git checkout` would overwrite
+# these paths SILENTLY (see the header). An unreadable answer is a refusal, never a clear one.
+IGN_RC=0
+IGN_OUT="$(bash "$IGNORED_COLLISION_SH" "$REPO" "refs/heads/$BRANCH" 2>&1)" || IGN_RC=$?
+case "$IGN_RC" in
+  0) : ;;
+  3) echo "attach: '$BRANCH' writes path(s) this hub IGNORES — refusing (git checkout would overwrite them without a word):" >&2
+     printf '%s\n' "$IGN_OUT" | sed 's/^/     /' >&2
+     echo "   Move the hub-local file(s) aside, then re-run. Nothing was moved." >&2
+     exit 1 ;;
+  *) printf '%s\n' "$IGN_OUT" | sed 's/^/  /' >&2
+     echo "attach: could not determine whether attaching would overwrite a hub-local IGNORED path — refusing" >&2
+     exit 1 ;;
+esac
 
 git -C "$REPO" checkout --quiet "$BRANCH" || { echo "attach: 'git checkout $BRANCH' failed — nothing was moved" >&2; exit 1; }
 echo "attach: $REPO is now on $BRANCH ($(git -C "$REPO" rev-parse --short HEAD))"
