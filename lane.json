@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15176-1796358676-p1826217-9f2490d7",
+  "_sha": "b213f978d326fe3bb09873e9e35d418d2735b9b3",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15176.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15170-floor-axis-and-pins"
+    },
+    {
+      "kind": "sha",
+      "value": "560cb6ac1e524c5afb923d37ddb2f6329628b4bf"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15176"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 19214,
+  "ended_at": 1796377890,
+  "exit_code": 0,
+  "heartbeat_at": 1796377890,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15176-1796358676-p1826217-9f2490d7",
+  "lease_until": 1796414490,
+  "pid": 1826217,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796358676,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15176",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15176"
+}
