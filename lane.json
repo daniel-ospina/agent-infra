@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15278-1796414176-p3507746-f06a3cab",
+  "_sha": "b5c55598fc5423711e600e0bb669813d901e408b",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15278.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15263-prose-truth"
+    },
+    {
+      "kind": "sha",
+      "value": "3951a5e477b34529726c170310b41bb0ed01f349"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15278"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "duration_s": 137,
+  "ended_at": 1796414313,
+  "exit_code": 0,
+  "heartbeat_at": 1796414313,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15278-1796414176-p3507746-f06a3cab",
+  "lease_until": 1796422113,
+  "pid": 3507746,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796414176,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15278",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15278"
+}
