@@ -115,6 +115,11 @@
 #   W   a template with a NO-DEFAULT placeholder and NO GATED row     → FAIL (a skip read as an install)
 #   X   the same tree WITH the declaration                           → PASS, and the line says ENV-GATED
 #   Y   a GATED row for an UNOWNED template                          → FAIL (it annotates, never confers)
+#   Z   a NO-DEFAULT placeholder in ANY of its three shapes         → FAIL (never assigned, `PH=""`,
+#                                                                       `PH="${PH:-}"` twice; and a
+#                                                                       placeholder WITH a default is
+#                                                                       NOT demanded)
+#   Z2  the same tree WITH the GATED rows                             → PASS, and the lines say ENV-GATED
 #
 # ── PERFORMANCE (measured, because it decides whether the suite survives) ──────────────────────
 # The first draft fired one `grep` per (template × installer) — 572 process spawns — and took 268 s
@@ -764,10 +769,25 @@ FNR == 1 { inarr = 0 }
 AWK
 
 cat >"$TMPR/envonly.awk" <<'AWK'
-# ENV-ONLY = a member of PLIST_PLACEHOLDERS (so `install_job` really skips on it) that the installer
-# assigns EXACTLY ONCE, in the `NAME="${NAME:-}"` shape (so it has no default). Both halves are
-# required: the array alone would include names with defaults, and the shape alone would include
-# ordinary variables that are not placeholders at all (`TEMPLATES_DIR`, `HARNESS`).
+# NO DEFAULT = a member of PLIST_PLACEHOLDERS (so `install_job` really skips on it, `:1521-1533`) that
+# the installer never GIVES A VALUE TO. There are three ordinary shapes, and the first audit of this
+# arm knew only the third (#4291 finding 1):
+#   1. named in the array and assigned NOWHERE in the installer — the value can only come from the
+#      operator's environment. MEASURED: `{{NEW_GATE_XYZ}}` added to the array with no assignment line
+#      left the audit printing `✅ … ← scope:` / `PASS: 54 assertions, 0 failures` while `install_job`
+#      returned 0 with `SKIP … unresolved placeholder(s)` — the audit certified a unit that installs
+#      by nothing. (`HOME`/`PATH` are the one exemption; see SHELL_AMBIENT in the caller, which is
+#      itself checked so a name that gains an assignment cannot hide in it.)
+#   2. assigned ONCE to the literal empty string — `PH=""` supplies no value.
+#   3. assigned `NAME="${NAME:-}"` ANY number of times — an empty default is still no default. The
+#      old rule demanded EXACTLY ONE such assignment, so `PH="${PH:-}"` twice escaped it.
+# ⛔ One assignment that supplies a value is enough to give the name a default, and that is what keeps
+# the rule from swallowing `TORTOISE_REPO` (empty default, then set by the fallback loop) or
+# `AGENT_INFRA_PATH`/`SWARM_ENV_FILE`/`PYTHON_BIN` (each with a real fallback): those templates must
+# NOT be forced to declare a GATED row.
+# Output: `<kind>TAB<installer>TAB<name>`; the caller keeps `no-value` and (non-ambient)
+# `never-assigned` rows as ENVONLY, and uses the orthogonal `value-assigned` rows to check that the
+# ambient exemption is not stale.
 FNR == 1 { inarr = 0 }
 {
     f = substr(FILENAME, length(root) + 1)
@@ -783,13 +803,23 @@ FNR == 1 { inarr = 0 }
         k = f SUBSEP s
         cnt[k]++
         rest = substr($0, RSTART + RLENGTH)
-        if (rest ~ ("^\"\\$\\{" s ":-\\}\"")) { if (!(k in es)) es[k] = 1 } else es[k] = 0
+        # The two shapes that supply NO value: a literal empty string, or an empty `${NAME:-}` default.
+        # Anything else — a literal, `$OTHER`, `$(cmd)`, `${NAME:-default}` — IS a value.
+        if (rest ~ ("^\"\\$\\{" s ":-\\}\"") || rest ~ /^(""|'')[ \t]*(#.*)?$/) {
+            if (!(k in es)) es[k] = 1
+        } else es[k] = 0
     }
 }
 END {
     for (k in arr) {
         split(k, a, SUBSEP); kk = a[1] SUBSEP a[2]
-        if (cnt[kk] == 1 && es[kk] == 1) print a[1] "\t" a[2]
+        # `value-assigned` is an ORTHOGONAL fact (does ANY assignment supply a value?), so the ambient
+        # exemption below is checked against the installer's assignments and not against whichever
+        # no-default rule this file happens to run — otherwise a change to the classification would
+        # report the exemption as stale and send a reader to the wrong line.
+        if (cnt[kk] > 0 && !es[kk]) print "value-assigned\t" a[1] "\t" a[2]
+        if (cnt[kk] == 0) print "never-assigned\t" a[1] "\t" a[2]
+        else if (es[kk]) print "no-value\t" a[1] "\t" a[2]
     }
 }
 AWK
@@ -807,11 +837,46 @@ cat >"$TMPR/unit_phs.awk" <<'AWK'
 }
 AWK
 
+PH_KINDS="$TMPR/ph_kinds"; : >"$PH_KINDS"
 if [ -s "$INSTALLER_FILES" ]; then
     # shellcheck disable=SC2046
     awk -v root="$ROOT/" -f "$TMPR/ph_arrays.awk" $(cat "$INSTALLER_FILES") | sort -u >"$PH_ARRAYS"
     # shellcheck disable=SC2046
-    awk -v root="$ROOT/" -f "$TMPR/envonly.awk" $(cat "$INSTALLER_FILES") | sort -u >"$ENVONLY"
+    awk -v root="$ROOT/" -f "$TMPR/envonly.awk" $(cat "$INSTALLER_FILES") | sort -u >"$PH_KINDS"
+fi
+# ── the ONE exemption, and it is checked rather than trusted ────────────────────────────────────
+# `HOME` and `PATH` are set by every shell that can run an installer, so `[ -z "${!ph:-}" ]` cannot
+# fire for them; demanding a GATED row for the ~20 shipped templates that name `{{HOME}}`/`{{PATH}}`
+# would be a false red, and a false red is how this arm gets deleted. They are NOT a hand-kept list of
+# TREE data (the drift this file refuses) but a fact about shells, and the exemption is therefore
+# checked: a name any installer GIVES A VALUE TO cannot be ambient, so it cannot hide here. A fixture
+# tree names neither, and its PERSECUTED names are all non-ambient, so the exemption is inert there
+# rather than wrong.
+SHELL_AMBIENT="HOME PATH"
+amb_assigned=""
+if [ -s "$PH_KINDS" ]; then
+    while IFS='	' read -r kind inst name; do
+        [ -n "${name:-}" ] || continue
+        case "$kind" in
+            no-value)       printf '%s\t%s\n' "$inst" "$name" >>"$ENVONLY" ;;
+            value-assigned) amb_assigned="$amb_assigned $name" ;;
+            never-assigned)
+                case " $SHELL_AMBIENT " in
+                    *" $name "*) : ;;
+                    *) printf '%s\t%s\n' "$inst" "$name" >>"$ENVONLY" ;;
+                esac ;;
+            *)              : ;;
+        esac
+    done <"$PH_KINDS"
+fi
+amb_stale=""
+for amb in $SHELL_AMBIENT; do
+    case "$amb_assigned " in *" $amb "*) amb_stale="$amb_stale $amb" ;; esac
+done
+if [ -n "$amb_stale" ]; then
+    bad "SHELL_AMBIENT exemption is STALE for:$amb_stale — an audited installer now GIVES that name a value, so it has a default and the exemption would hide a real \`install_job\` skip. Remove it from SHELL_AMBIENT"
+else
+    ok "the shell-ambient placeholders ($(printf '%s' "$SHELL_AMBIENT" | tr ' ' ',' | sed 's/,$//')) are exempt from GATED rows, and no installer gives them a value"
 fi
 if [ -s "$UNITS" ]; then
     # shellcheck disable=SC2046
@@ -1645,6 +1710,76 @@ elif ! grep -q 'GATED .unownedthing. annotates a unit the audit did NOT resolve 
     bad "fixture Y: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
 else
     ok "fixture Y: a GATED row for an unowned template FAILS (it annotates ownership, it cannot confer it)"
+fi
+
+zshape() { # <dir> — the five-template shape Arm Z/Z2 measure: THREE no-default placeholders (each a
+    # different way `install_job` ends up SKIPPING the unit) and TWO with a real default (which must NOT
+    # be demanded, or the widened rule is a false red). Lays out the tree only; the caller writes the
+    # declarations, because that is the one thing the two arms differ in.
+    mkdir -p "$1/templates/systemd"
+    for pair in neverassigned:FX_NEVER emptylit:FX_EMPTY twice:FX_TWICE defaulted:FX_DEFAULTED latebound:FX_LATE; do
+        printf 'x={{%s}}\n' "${pair#*:}" >"$1/templates/systemd/${pair%%:*}.service"
+    done
+    # FX_NEVER: named in the array, assigned NOWHERE → operator-only. FX_EMPTY: literal empty. FX_TWICE:
+    # the empty default, twice (the old rule's "exactly once" clause let this through).
+    # FX_DEFAULTED: `${NAME:-fallback}` → a default. FX_LATE: empty default, then SET — the
+    # `TORTOISE_REPO` shape that must not be classified as env-only.
+    printf '#!/usr/bin/env bash\nTEMPLATES_DIR="${TEMPLATES_DIR:-/repo/templates/systemd}"\nFX_EMPTY=""\nFX_TWICE="${FX_TWICE:-}"\nFX_TWICE="${FX_TWICE:-}"\nFX_DEFAULTED="${FX_DEFAULTED:-pkg/thing}"\nFX_LATE="${FX_LATE:-}"\nFX_LATE="$TEMPLATES_DIR/latebound"\nPLIST_PLACEHOLDERS=(\n    FX_NEVER\n    FX_EMPTY\n    FX_TWICE\n    FX_DEFAULTED\n    FX_LATE\n)\ninstall_job() {\n    local ph unset_ph=""\n    for ph in "${PLIST_PLACEHOLDERS[@]}"; do\n        if grep -q "{{$ph}}" "$1" && [ -z "${!ph:-}" ]; then unset_ph="$unset_ph {{$ph}}"; fi\n    done\n}\nfor template in "$TEMPLATES_DIR"/*.service; do\n    install_job "$template" || fail=1\ndone\n' >"$1/scripts/install-fake.sh"
+}
+
+# ── Arm Z — EVERY SHAPE WHERE `install_job` SKIPS IS A SKIP, NOT AN INSTALL (#4291 finding 1). The
+# completeness arm recognised ONLY `NAME="${NAME:-}"` assigned EXACTLY ONCE, so two ordinary no-default
+# shapes walked straight through it: a placeholder named in `PLIST_PLACEHOLDERS` and assigned NOWHERE
+# (its value can only come from the operator's environment), and one assigned to the literal empty
+# string — plus the same empty default assigned TWICE, which the "exactly once" clause excluded even
+# though a repeat supplies no default either. MEASURED before this fix: `{{NEW_GATE_XYZ}}` added to
+# `PLIST_PLACEHOLDERS` with no assignment line printed `✅ … ← scope:` and `PASS: …`, while
+# `install_job` returned 0 with `SKIP … unresolved placeholder(s)` — the audit certified a unit that
+# installs by nothing.
+# ⛔ THE OTHER DIRECTION IS ASSERTED IN THE SAME ARM. `FX_DEFAULTED` has a real fallback and `FX_LATE`
+# is empty-defaulted and THEN set (the shipped `TORTOISE_REPO` shape); demanding a GATED row for those
+# would be a false red on templates that install fine — which is why widening the pattern to "any
+# `NAME=` line" is not the fix.
+rm -rf "$FX"; fixture_root "$FX"; zshape "$FX"
+{
+    printf 'OWNER|scripts/install-fake.sh\n'
+    printf 'SCOPE|scripts/install-fake.sh|templates/systemd/*.service|install_job "$template" || fail=1\n'
+} >"$FX/templates/UNIT-OWNERSHIP-DECLARATIONS"
+if run_fixture "$FX"; then
+    bad "fixture Z: a template carrying a NO-DEFAULT placeholder passed as plainly OWNED — the skip is still being read as an install, which is the defect this arm exists for"
+else
+    z_missing=""; z_over=""
+    for n in FX_NEVER FX_EMPTY FX_TWICE; do
+        grep -qF "'{{$n}}' has NO DEFAULT" "$TMPR/fxout" || z_missing="$z_missing $n"
+    done
+    for n in FX_DEFAULTED FX_LATE; do
+        grep -qF "'{{$n}}' has NO DEFAULT" "$TMPR/fxout" && z_over="$z_over $n"
+    done
+    if [ -n "$z_missing" ]; then
+        bad "fixture Z: no-default placeholder(s) NOT demanded:${z_missing} — a skip read as an install (never-assigned, literal-empty and empty-default-twice are all no-default shapes)"
+    elif [ -n "$z_over" ]; then
+        bad "fixture Z: placeholder(s) WITH a default WERE demanded:${z_over} — the rule has been widened past no-default, which turns a working template into a false red"
+    else
+        ok "fixture Z: all three no-default shapes FAIL (never assigned, \`PH=\"\"\`, \`PH=\"\${PH:-}\"\` twice), and a placeholder WITH a default is NOT demanded"
+    fi
+fi
+
+# ── Arm Z2 — and the red is CLEARABLE by the honest remedy: the same tree with three GATED rows
+# passes, and each of the three lines says ENV-GATED instead of implying an install.
+rm -rf "$FX"; fixture_root "$FX"; zshape "$FX"
+{
+    printf 'OWNER|scripts/install-fake.sh\n'
+    printf 'SCOPE|scripts/install-fake.sh|templates/systemd/*.service|install_job "$template" || fail=1\n'
+    printf 'GATED|neverassigned|FX_NEVER|FX_NEVER is exported by the operator per box and never defaulted.\n'
+    printf 'GATED|emptylit|FX_EMPTY|FX_EMPTY is set by the operator per box; the installer supplies none.\n'
+    printf 'GATED|twice|FX_TWICE|FX_TWICE is exported by the operator; both assignments are empty defaults.\n'
+} >"$FX/templates/UNIT-OWNERSHIP-DECLARATIONS"
+if ! run_fixture "$FX"; then
+    bad "fixture Z2: the declared tree FAILED — a declaration that cannot clear its own red gets deleted in favour of a weaker rule: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+elif ! grep -q 'ENV-GATED (FX_NEVER)' "$TMPR/fxout" || ! grep -q 'ENV-GATED (FX_TWICE)' "$TMPR/fxout"; then
+    bad "fixture Z2: the declared tree passed but its ownership lines do not say ENV-GATED — the pass is still indistinguishable from 'installed'"
+else
+    ok "fixture Z2: GATED rows for the three no-default shapes PASS, and their lines say ENV-GATED"
 fi
 
 # ── summary ────────────────────────────────────────────────────────────────────────────────────
