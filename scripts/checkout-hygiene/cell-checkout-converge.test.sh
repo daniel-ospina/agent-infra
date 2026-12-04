@@ -721,6 +721,60 @@ assert_not_contains "$OUT" "would-advance" "X2 …and never advertises the advan
 assert_eq "$RC" "3" "X3 …exit 3"
 assert_eq "$(cat "$XR/secret.txt")" "PRECIOUS-ADVANCE" "X4 …the ignored content survives the report run"
 
+printf '\n── Y. the SHARED predicate directly, and its fail-closed arm ──────────────\n'
+
+# ⛔ ONE PREDICATE, ASKED BY BOTH MOVES, so it is tested as a unit as well as through them. Y1-Y3 pin
+# the three exit codes; Y4 pins the direction that matters most — an UNREADABLE predicate must never read
+# as "clear", which is the whole reason the helper distinguishes 3 (collision) from 1 (indeterminate)
+# instead of exiting 1 for both. Measured mutant: `*) : ;;` in the pass's ask loop (treat anything that
+# is not a collision as clear) reddens Y4.
+YO="$REAL/yo.git"; YR="$REAL/yrepo"; YS="$REAL/yseed"
+git init -q --bare -b main "$YO" || exit 1
+git init -q -b main "$YR" || exit 1
+git -C "$YR" config user.email t@t; git -C "$YR" config user.name t
+printf '.worktrees/\nysecret.txt\n' >"$YR/.gitignore"; printf 'y\n' >"$YR/y.txt"
+git -C "$YR" add . >/dev/null; git -C "$YR" commit -qm yinit
+git -C "$YR" remote add origin "$YO"; git -C "$YR" push -q origin main
+git clone -q "$YO" "$YS"; git -C "$YS" config user.email t@t; git -C "$YS" config user.name t
+printf 'YSECRET-UPSTREAM\n' >"$YS/ysecret.txt"; git -C "$YS" add -f ysecret.txt; git -C "$YS" commit -qm y2
+git -C "$YS" push -q origin main
+git -C "$YR" fetch -q origin
+git -C "$YR" branch --no-track -f ybase origin/main
+git -C "$YR" checkout -q --detach origin/main~1
+printf 'YSECRET-LOCAL\n' >"$YR/ysecret.txt"
+OUT="$(bash "$SCRIPT_DIR/ignored-collision.sh" "$YR" refs/heads/ybase 2>&1)"; RC=$?
+assert_eq "$RC" "3" "Y1 a collision is exit 3 (distinct from 'could not determine')"
+assert_contains "$OUT" "ysecret.txt" "Y2 …and it NAMES the path that would be overwritten"
+rm -f "$YR/ysecret.txt"
+OUT="$(bash "$SCRIPT_DIR/ignored-collision.sh" "$YR" refs/heads/ybase 2>&1)"; RC=$?
+assert_eq "$RC" "0" "Y3 no hub-local content at a written path is exit 0 (the question was answered)"
+OUT="$(bash "$SCRIPT_DIR/ignored-collision.sh" "$YR" refs/heads/does-not-exist 2>&1)"; RC=$?
+assert_eq "$RC" "1" "Y4 an unresolvable target is exit 1 — INDETERMINATE, not 'clear'"
+
+# Y5-Y7: and the pass refuses on that indeterminate answer rather than assuming the move is safe. The
+# paired copy is missing the helper (a partial deployment is the realistic shape).
+YPART="$REAL/ypartial"; mkdir -p "$YPART"
+cp "$PASS_SH" "$YPART/cell-checkout-converge.sh"
+cp "$SCRIPT_DIR/cell-checkout-converge-attach.sh" "$YPART/cell-checkout-converge-attach.sh"
+cp "$SCRIPT_DIR/hub-worktree.sh" "$YPART/hub-worktree.sh"
+YREPO="$REAL/yfixture"
+git init -q --bare -b main "$YREPO-o.git"
+git init -q -b main "$YREPO"
+git -C "$YREPO" config user.email t@t; git -C "$YREPO" config user.name t
+printf '.worktrees/\n' >"$YREPO/.gitignore"; printf 'y\n' >"$YREPO/y.txt"
+git -C "$YREPO" add . >/dev/null; git -C "$YREPO" commit -qm yi
+git -C "$YREPO" remote add origin "$YREPO-o.git"; git -C "$YREPO" push -q origin main
+YREPO_C="$REAL/yfixture-c"
+git clone -q "$YREPO-o.git" "$YREPO_C"; git -C "$YREPO_C" config user.email t@t; git -C "$YREPO_C" config user.name t
+printf 'y2\n' >"$YREPO_C/y2.txt"; git -C "$YREPO_C" add . >/dev/null; git -C "$YREPO_C" commit -qm yii
+git -C "$YREPO_C" push -q origin main
+git -C "$YREPO" fetch -q origin
+YBEFORE="$(git -C "$YREPO" rev-parse HEAD)"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$YPART/cell-checkout-converge.sh" --repo "$YREPO" 2>&1)"; RC=$?
+assert_contains "$OUT" "why=ignored-collision-unreadable" "Y5 an UNREADABLE collision predicate REFUSES (never reads as clear)"
+assert_eq "$RC" "3" "Y6 …exit 3"
+assert_eq "$(git -C "$YREPO" rev-parse HEAD)" "$YBEFORE" "Y7 …and nothing moved"
+
 printf '\n──────────────────────────────────────────────────────────────────────────\n'
 printf 'cell-checkout-converge: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

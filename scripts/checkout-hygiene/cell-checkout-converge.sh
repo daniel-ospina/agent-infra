@@ -170,6 +170,9 @@ some arm (a label advertised here that no run can print is how a `--help` starts
   status-unreadable          `git status` failed — a tree this pass cannot see is never moved
   precheck-unreadable        `hub-worktree.sh precheck` could not answer, so nothing may be assumed
                              about the delegated path's own guards (fail closed, never fail open)
+  precheck-refused           `hub-worktree.sh precheck` refused and named no code of its own, so this
+                             pass reports the refusal under a label that says where the answer came
+                             from rather than inventing the delegate's reason
   attach-failed              attaching the detached HEAD failed; nothing was moved. Both modes read the
                              same plan, so a report can no longer say `would-attach` over this. Carries
                              `base_ahead=` — commits HEAD has that the LOCAL base branch does not (a
