@@ -1,0 +1,38 @@
+{
+  "_ref": "refs/lanes/cmux.klane-102-1796349342-p3924337-956494c9",
+  "_sha": "ecb4788b41102e961afeaefb1fa5b4d93ac4548b",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.sCpg0uPHfb/O/logs/lane-102.log"
+    },
+    {
+      "kind": "sha",
+      "value": "319649d52cf058d6f40443b6fb1b0b225ce38c5d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.sCpg0uPHfb/lbwt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 89,
+  "ended_at": 1796349431,
+  "exit_code": 0,
+  "heartbeat_at": 1796349431,
+  "host": "cmux",
+  "issue": 102,
+  "kind": "lane",
+  "lane_id": "cmux.klane-102-1796349342-p3924337-956494c9",
+  "lease_until": 1796350036,
+  "pid": 3924337,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796349342,
+  "state": "DONE",
+  "tag": "102",
+  "worktree": "/tmp/tmp.sCpg0uPHfb/lbwt"
+}
