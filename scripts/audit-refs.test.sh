@@ -37,14 +37,15 @@
 #      one measured per-ref cost, and agent-infra#4314's review found it stating the figure while
 #      naming inputs that do not yield it (196/737 = 0.27, not the stated 2.1). So this arm asserts the
 #      block performs a multiplication and a division that COMPUTE, that the enumerated ref count is
-#      restated nowhere outside the block, and that no wall time is claimed outside the block that
-#      declares there is none. Four assertions, four mutants of their own (MH1-MH4) — a header number
-#      whose derivation no longer computes is the exact defect class the tool's own COST block exists
-#      to remove, one layer down.
+#      restated nowhere outside the block, that no wall time is claimed outside the block that declares
+#      there is none, and that the block's per-ref cost is not restated outside it either. Five
+#      assertions, five mutants of their own (costmul, costdiv, costcount, costwall, costperref) — a
+#      header number whose derivation no longer computes is the exact defect class the tool's own COST
+#      block exists to remove, one layer down.
 #
 # ⛔ THE SUITE'S OWN SIZE — ONE MEASURED NUMBER, STATED ONCE (this file is its authoritative copy):
 #   `bash scripts/audit-refs.test.sh` on 2026-12-04 printed
-#   PASS=62  FAIL=0  SKIP=0  ✅ audit-refs contract passed.
+#   PASS=64  FAIL=0  SKIP=0  ✅ audit-refs contract passed.
 # The COUNT is the claim and it is stable; the WALL TIME is not — two consecutive runs on this box took
 # 142 s and 97 s (same tree, same arms), so quote the count and not a duration. A PASS count quoted
 # anywhere else (an issue, a PR body, a report) is a claim about THIS run and goes stale the moment an
@@ -714,6 +715,26 @@ hc_foreign_walltime() { # hc_foreign_walltime <script-path> -> failure text when
     fi
 }
 
+hc_foreign_perref() { # hc_foreign_perref <script-path> -> failure text when a per-ref cost is restated outside the block
+    local sr="$1" range s e hits
+    range="$(cost_block_range "$sr")"; set -- $range; s="$1"; e="$2"
+    if [ "$s" -eq 0 ] || [ "$e" -le "$s" ]; then
+        echo "the COST block has no resolvable line range, so the single-copy rule for the per-ref cost cannot be checked"
+        return
+    fi
+    # A per-ref figure outside the block is a SECOND copy of the one number the block owns — unless the
+    # line attributes it to `git cherry`, the one deliberately out-of-scope measurement (a different
+    # command, which this script does not run). Without this arm, F2's second half walks through: a
+    # plain `~2 s/ref here` restated at :20 is invisible to the wall-time shapes above and the suite
+    # stays green over exactly the duplicate the finding named.
+    hits="$(awk -v s="$s" -v e="$e" 'NR<s || NR>e {print NR": "$0}' "$sr" \
+        | grep -E '[0-9]+(\.[0-9]+)? ?s/ref|[0-9]+(\.[0-9]+)? ?s (of [^ ]+ )?per ref' \
+        | grep -v 'git cherry')"
+    if [ -n "$hits" ]; then
+        echo "a per-ref cost is restated OUTSIDE the COST block that owns it: $(printf '%s' "$hits" | head -1)"
+    fi
+}
+
 hc_report() { # hc_report <label> <failure-text>  -> ok when the check passed
     if [ -z "$2" ]; then ok "$1"; else bad "$1 — $2"; fi
 }
@@ -740,23 +761,31 @@ hc_mutant_red() { # hc_mutant_red <label> <mutant-name> <perl-subst> <check-fn>
 }
 
 echo "  ── COST-block arithmetic arms ──"
-hc_report "the COST block performs its multiplication, and 196 x 8 computes" "$(hc_multiplies "$SR")"
-hc_report "the COST block performs its division, and 1568 / 737 reconciles with the stated per-ref figure" "$(hc_divides "$SR")"
+# ⛔ These labels carry NO measured literal: the assertions check that the arithmetic COMPUTES, not
+# which run it came from, so a label quoting `196 x 8 = 1568` would be a second copy of a measured
+# number that goes stale on the next legitimate re-measure — the drift rule this PR applies to the
+# block, applied one layer up.
+hc_report "the COST block performs a multiplication, and its product computes" "$(hc_multiplies "$SR")"
+hc_report "the COST block performs a division, and it reconciles with the per-ref figure it states" "$(hc_divides "$SR")"
 hc_report "the enumerated ref count is stated ONLY inside the COST block" "$(hc_single_count "$SR")"
 hc_report "no wall time is claimed outside the COST block that declares there is none" "$(hc_foreign_walltime "$SR")"
+hc_report "the per-ref cost is not restated outside the COST block (bar the git-cherry figure it names)" "$(hc_foreign_perref "$SR")"
 
-# ── arm 12 mutations: each of the four arms above must be able to go RED ──────
-# The reviewer's own predicted regression is MH2: the next reader "corrects" the correct 2.1 into
-# the 0.266 that 196/737 actually yields, because the block shows both numbers. That is the exact
-# failure this arm exists to catch.
-hc_mutant_red "product miscomputed (196 x 8 stated as 1570)" \
+# ── arm 12 mutations: each of the five arms above must be able to go RED ──────
+# costdiv is the reviewer's own predicted regression: the next reader "corrects" the correct 2.1 into
+# the quotient of the block's other two numbers (0.266), because the block shows all three. costperref
+# closes the half of F2 the wall-time shapes cannot see — F2 named a quoted wall time AND a duplicated
+# per-ref cost, and only pinning both closes the finding.
+hc_mutant_red "a miscomputed product" \
     costmul 's/196 s × 8 = 1568 s/196 s × 8 = 1570 s/' hc_multiplies
-hc_mutant_red "stated per-ref figure 'corrected' to 196/737 = 0.27" \
+hc_mutant_red "the stated per-ref figure 'corrected' to the quotient of the block's other two numbers" \
     costdiv 's/≈ 2.1 s of that work per ref/≈ 0.27 s of that work per ref/' hc_divides
 hc_mutant_red "the enumerated ref count restated outside the COST block" \
     costcount 's/fewer rows than it enumerated is a false pass/fewer rows than 737 enumerated is a false pass/' hc_single_count
-hc_mutant_red "a wall time claimed outside the COST block" \
+hc_mutant_red "a quoted wall time claimed outside the COST block" \
     costwall 's/own per-ref cost, which the COST block below measures/own per-ref cost (~50 min for 700 refs), which the COST block below measures/' hc_foreign_walltime
+hc_mutant_red "the per-ref cost restated outside the COST block" \
+    costperref 's/own per-ref cost, which the COST block below measures/own per-ref cost (~2 s\/ref here), which the COST block below measures/' hc_foreign_perref
 
 # ── summary ────────────────────────────────────────────────────────────────────
 echo
