@@ -33,8 +33,11 @@
 #   · the ADVANCE  → `hub-worktree.sh refresh`   (fast-forward, with its ignored-collision guard)
 #   · the ATTACH   → `cell-checkout-converge-attach.sh` (detached HEAD → base branch)
 # The attach is a real `git checkout`, so it is a MOVE and not a no-op; it is `git checkout <branch>`,
-# which REFUSES rather than forces on a conflicting file, and the sub-script re-runs every failsafe at
-# the point of mutation. It is delegated rather than inlined for the reason that matters operationally:
+# which protects UNTRACKED files and SILENTLY OVERWRITES IGNORED ones (measured: rc 0, no warning, the
+# hub-local content gone — so this is NOT the "it refuses, nothing can be lost" verb an earlier draft of
+# this header described), and the sub-script re-runs every failsafe at the point of mutation — including
+# the shared `ignored-collision.sh` predicate, which is what makes the ignore case safe. It is delegated
+# rather than inlined for the reason that matters operationally:
 # the main-worktree-guard cannot statically prove a bare `git checkout` safe, so authoring it here made
 # this whole file — `--help` and its own suite included — unrunnable from a hub-rooted session.
 #
@@ -147,16 +150,21 @@ some arm (a label advertised here that no run can print is how a `--help` starts
   main-held-by-worktree      another worktree has the base branch checked out
   detached-ahead             the detached HEAD carries commits the base does not have
   diverged                   the base carries commits an advance cannot carry forward (`behind > 0`
-                             plus local commits IS divergence, so there is one label, not two)
+                             plus local commits IS divergence, so there is one label, not two). On a
+                             DETACHED hub the commits counted are the LOCAL BASE BRANCH's, because the
+                             pass attaches first and advances second — so the refusal can arrive before
+                             either move, carrying `local_base_ahead=`. Refused in the PLAN, in both
+                             modes: advertising `would-attach` for it was a measured false PASS
   off-base-branch            the base checkout stands on a branch that is not the base
   salvage-refused            the sanctioned capture produced NO ref on the origin (a HUMAN is next)
   capture-left-residue       the capture LANDED (ref on the line) but the hub still holds residue
                              `hub-worktree.sh` leaves for a human, so the advance could not proceed
   sanctioned-path-refuses    `hub-worktree.sh` refused for another reason; its own words are printed
   ignored-collision          the move this pass would make writes a path this hub holds as a local
-                             IGNORED file (a hub's `.env`, typically). `git checkout` and `git reset`
-                             overwrite an ignored path SILENTLY (`git merge` merely aborts), and
-                             `salvage` captures no ignored content — so nothing could recover it.
+                             IGNORED file (a hub's `.env`, typically). `git checkout`, `git reset
+                             --hard` AND a plain `git merge` all overwrite an ignored path SILENTLY
+                             (measured; only `git merge --no-overwrite-ignore` aborts), and `salvage`
+                             captures no ignored content — so nothing could recover it.
                              Asked of the SHARED `ignored-collision.sh`, the same predicate both
                              moves use, in BOTH modes; `target=` names the ref it would write
   ignored-collision-unreadable  that predicate could not answer, so nothing may be assumed about the
@@ -283,6 +291,19 @@ count_ahead_local() { # <repo> <base> — commits HEAD carries that the LOCAL ba
   n="$(git_ "$1" rev-list --count "refs/heads/$2..HEAD")"
   case "$n" in ''|*[!0-9]*) printf '' ;; *) printf '%s' "$n" ;; esac
 }
+# ⛔ THE THIRD RELATION, AND IT IS THE ONE THAT MAKES `would-attach` HONEST WHEN THE LOCAL BASE HAS ITS OWN
+# COMMITS. A detached hub is attached FIRST and advanced SECOND, so after the attach the diverged gate
+# reads `origin/<base>..HEAD` where HEAD is now the LOCAL BASE — i.e. exactly `origin/<base>..refs/heads/<base>`.
+# Planned from `origin/<base>..HEAD` alone (the detached HEAD), those local-base-only commits are
+# INVISIBLE: report said `converge=would-attach` rc 0 while apply attached and then refused
+# `why=diverged ahead=1 behind=1` — the false PASS this pass exists to remove, and it left the box
+# half-moved. Read the relation apply will actually use (measured on the fixture; agent-infra#4283
+# review round 4, Reviewer B).
+count_local_base_ahead() { # <repo> <base> — commits the LOCAL base branch carries that the upstream lacks
+  local n
+  n="$(git_ "$1" rev-list --count "origin/$2..refs/heads/$2")"
+  case "$n" in ''|*[!0-9]*) printf '' ;; *) printf '%s' "$n" ;; esac
+}
 dirty_count() { # tracked-modified + untracked, the same set salvage captures
   local out
   out="$(git -C "$1" -c core.quotepath=false status --porcelain=v1 --untracked-files=all 2>/dev/null)" || { printf 'unknown'; return 0; }
@@ -357,6 +378,7 @@ run_refresh() { # <repo> ; sets REFRESH_OUT
 converge_one() { # <repo>
   local repo="$1" behind_before="" behind_after="" ahead="" dirty="" branch="" head_before="" head_after=""
   local cur_branch="" did="" kind="" capture="" detached="" KIND="" residue="" pc_out="" pc_why=""
+  local local_ahead="" local_base_ahead=""
 
   # ⛔ EXACTLY ONE `converge=` LINE PER REPO, EMITTED ONLY AT THE POINT THE VERDICT IS KNOWN. An earlier
   # form printed the success line and THEN tested `behind_after`, so a repo whose upstream advanced
@@ -493,6 +515,24 @@ converge_one() { # <repo>
     # cannot tell this box needs a capture from one that merely needs a fast-forward.
     emit 3 refused "why=attach-failed base_ahead=$local_ahead behind=$behind_before dirty=$dirty"
     return 3
+  fi
+  # ⛔ THE POST-ATTACH DIVERGENCE, REFUSED BEFORE THE MOVE INSTEAD OF AFTER IT. A detached hub whose LOCAL
+  # base carries a commit the upstream lacks is divergence the moment it is attached — but the gate at
+  # `diverged` below is `detached = 0` (it measures `origin/<base>..HEAD`, and a detached HEAD's commits
+  # are not the base's). So apply attached, then refused `why=diverged`, while report had already said
+  # `would-attach`: the operator is told the box is repairable and it is not, and the tree was left on the
+  # base branch by a run that reports a refusal. Measured. The relation is the one the post-attach advance
+  # reads (`origin/<base>..refs/heads/<base>`), and the label is the one apply emits, so the two modes
+  # agree on the word as well as the refusal.
+  if [ "$detached" = "1" ] && [ "$behind_before" -gt 0 ]; then
+    local_base_ahead="$(count_local_base_ahead "$repo" "$branch")"
+    case "$local_base_ahead" in
+      ''|*[!0-9]*) emit 3 refused "why=rev-list-unreadable behind=$behind_before"; return 3 ;;
+    esac
+    if [ "$local_base_ahead" -gt 0 ]; then
+      emit 3 refused "why=diverged local_base_ahead=$local_base_ahead behind=$behind_before dirty=$dirty"
+      return 3
+    fi
   fi
 
   # ── 0c. ASK THE DELEGATED PATH'S PRE-MUTATION GUARD, BEFORE PLANNING ────────────────────────

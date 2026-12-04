@@ -724,10 +724,12 @@ assert_eq "$(cat "$XR/secret.txt")" "PRECIOUS-ADVANCE" "X4 …the ignored conten
 printf '\n── Y. the SHARED predicate directly, and its fail-closed arm ──────────────\n'
 
 # ⛔ ONE PREDICATE, ASKED BY BOTH MOVES, so it is tested as a unit as well as through them. Y1-Y3 pin
-# the three exit codes; Y4 pins the direction that matters most — an UNREADABLE predicate must never read
-# as "clear", which is the whole reason the helper distinguishes 3 (collision) from 1 (indeterminate)
-# instead of exiting 1 for both. Measured mutant: `*) : ;;` in the pass's ask loop (treat anything that
-# is not a collision as clear) reddens Y4.
+# the three exit codes; Y4-Y11 pin the direction that matters most — an UNREADABLE predicate must never
+# read as "clear", which is the whole reason the helper distinguishes 3 (collision) from 1 (indeterminate)
+# instead of exiting 1 for both. Measured mutants: `*) : ;;` in the pass's ask loop (treat anything that
+# is not a collision as clear) reddens Y5-Y6; the same edit in the ATTACH's arm reddens Y8-Y11. (An
+# earlier note here named Y4 — wrong: Y4 calls the helper directly and cannot be reached by a mutant in
+# any caller. Caught by review round 4, Reviewer A.)
 YO="$REAL/yo.git"; YR="$REAL/yrepo"; YS="$REAL/yseed"
 git init -q --bare -b main "$YO" || exit 1
 git init -q -b main "$YR" || exit 1
@@ -774,6 +776,63 @@ OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$YPART/cell-checkout-converge.sh" 
 assert_contains "$OUT" "why=ignored-collision-unreadable" "Y5 an UNREADABLE collision predicate REFUSES (never reads as clear)"
 assert_eq "$RC" "3" "Y6 …exit 3"
 assert_eq "$(git -C "$YREPO" rev-parse HEAD)" "$YBEFORE" "Y7 …and nothing moved"
+
+# Y8-Y11: the ATTACH's own fail-closed arm. It is the last thing between "the helper could not answer"
+# (rc 127 on a partial deployment) and a `git checkout` that overwrites an ignored path. Measured
+# mutant: reverting the attach's `*)` arm to `: ;;` left the whole suite GREEN before this arm existed.
+git -C "$YREPO" checkout -q --detach main
+YADETACHED="$(git -C "$YREPO" rev-parse HEAD)"
+OUT="$(bash "$YPART/cell-checkout-converge-attach.sh" "$YREPO" main 2>&1)"; RC=$?
+assert_contains "$OUT" "could not determine" "Y8 the ATTACH refuses when the predicate cannot answer"
+assert_eq "$RC" "1" "Y9 …exit 1 (not 0)"
+assert_eq "$(git -C "$YREPO" branch --show-current)" "" "Y10 …nothing was attached"
+assert_eq "$(git -C "$YREPO" rev-parse HEAD)" "$YADETACHED" "Y11 …and HEAD did not move"
+git -C "$YREPO" checkout -q main
+
+# Y12-Y13: the scratch-space boundary. With no usable $TMPDIR the helper cannot build its candidate
+# lists, and "could not build the list" must be INDETERMINATE (exit 1) — not "no collision" (exit 0),
+# which is what a `mktemp` failure with an unchecked variable becomes. Mutant: the mktemp guard's
+# `exit 1` reverted to `exit 0` reddens Y12.
+OUT="$(TMPDIR="$REAL/does-not-exist-fx1" bash "$SCRIPT_DIR/ignored-collision.sh" "$WR" refs/heads/main 2>&1)"; RC=$?
+assert_eq "$RC" "1" "Y12 no usable scratch space is exit 1 (never a silent 'clear')"
+assert_contains "$OUT" "could not" "Y13 …and it says it could not"
+
+printf '\n── Z. a DETACHED hub whose local base is diverged is refused in BOTH modes ────\n'
+
+# ⛔ THE POST-ATTACH DIVERGENCE (review round 4, Reviewer B, measured). The pass attaches FIRST and advances
+# SECOND, so the divergent relation is `origin/<base>..refs/heads/<base>` — INVISIBLE to a plan that reads
+# `origin/<base>..HEAD` on a detached HEAD. Measured before the fix: report `converge=would-attach` rc 0,
+# while `--apply` attached and then refused `why=diverged ahead=1 behind=1` rc 3 — the false PASS this pass
+# exists to remove, plus a half-move (the hub was left standing on the base branch by a run that reports a
+# refusal). Z0a/Z0b assert the shape FIRST so a fixture that stops reproducing it reddens the arm.
+ZO="$REAL/zo.git"; ZR="$REAL/zrepo"; ZS="$REAL/zseed"
+git init -q --bare -b main "$ZO" || exit 1
+git init -q -b main "$ZR" || exit 1
+git -C "$ZR" config user.email t@t; git -C "$ZR" config user.name t
+printf '.worktrees/\n' >"$ZR/.gitignore"; printf 'z\n' >"$ZR/z.txt"
+git -C "$ZR" add . >/dev/null; git -C "$ZR" commit -qm z0
+git -C "$ZR" remote add origin "$ZO"; git -C "$ZR" push -q origin main
+ZC0="$(git -C "$ZR" rev-parse HEAD)"
+git clone -q "$ZO" "$ZS"; git -C "$ZS" config user.email t@t; git -C "$ZS" config user.name t
+printf 'zu\n' >"$ZS/zu1.txt"; git -C "$ZS" add . >/dev/null; git -C "$ZS" commit -qm zu1
+git -C "$ZS" push -q origin main
+git -C "$ZR" fetch -q origin
+printf 'zb\n' >"$ZR/zb1.txt"; git -C "$ZR" add . >/dev/null; git -C "$ZR" commit -qm zb1
+git -C "$ZR" checkout -q --detach "$ZC0"
+assert_eq "$(git -C "$ZR" rev-list --count refs/heads/main..HEAD)" "0" "Z0a the attach's own predicate ALLOWS the move"
+assert_eq "$(git -C "$ZR" rev-list --count origin/main..HEAD)" "0" "Z0b …and the detached HEAD carries nothing the upstream lacks"
+assert_eq "$(git -C "$ZR" rev-list --count HEAD..origin/main)" "1" "Z0c …yet the upstream has moved (behind=1)"
+assert_eq "$(git -C "$ZR" rev-list --count origin/main..refs/heads/main)" "1" "Z0d …and the LOCAL base carries a commit the upstream lacks (the divergence)"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$ZR" 2>&1)"; RC=$?
+assert_contains "$OUT" "why=diverged" "Z1 report mode REFUSES the post-attach divergence"
+assert_not_contains "$OUT" "would-attach" "Z2 …and never advertises an attach apply cannot complete"
+assert_contains "$OUT" "local_base_ahead=1" "Z3 …naming the relation the post-attach advance measures"
+assert_eq "$RC" "3" "Z4 …exit 3 in report mode"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$ZR" --apply 2>&1)"; RC=$?
+assert_contains "$OUT" "why=diverged" "Z5 apply mode refuses the same way"
+assert_eq "$RC" "3" "Z6 …exit 3"
+assert_eq "$(git -C "$ZR" branch --show-current)" "" "Z7 …and it refuses BEFORE the move (no half-moved hub)"
+assert_eq "$(git -C "$ZR" rev-parse HEAD)" "$ZC0" "Z8 …HEAD is still the detached commit"
 
 printf '\n──────────────────────────────────────────────────────────────────────────\n'
 printf 'cell-checkout-converge: %d passed, %d failed\n' "$PASS" "$FAIL"

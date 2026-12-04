@@ -722,5 +722,31 @@ assert_eq "$(git -C "$REPO" worktree list | wc -l | tr -d ' ')" "$WT_BEFORE" "pr
 assert_eq "$(git -C "$REPO" branch --list | wc -l | tr -d ' ')" "$BR_BEFORE" "…and NO branch"
 
 echo ""
+echo "── the shared collision predicate: a MISSING one must REFUSE, not read as clear ──"
+
+# ⛔ THE ADVANCE'S `*)` ARM IS THE LAST THING between "the predicate could not answer" (rc 127 on a
+# partial deployment — `ignored-collision.sh` is a NEW sibling file) and a `reset --hard` that overwrites
+# an ignored hub-local file. Measured mutant: reverting that arm to `: ;;` left EVERY suite green, so the
+# arm was load-bearing and unasserted (agent-infra#4283 review round 4, Reviewer E).
+ICDIR="$FIX/icpartial"; mkdir -p "$ICDIR"
+cp "$SCRIPT_DIR/hub-worktree-refresh-advance.sh" "$ICDIR/hub-worktree-refresh-advance.sh"
+ICO="$FIX/icorigin.git"; ICR="$FIX/icrepo"; ICC="$FIX/icclone"
+git init -q --bare -b main "$ICO"
+git init -q -b main "$ICR"
+git -C "$ICR" config user.email t@t; git -C "$ICR" config user.name t
+printf '.worktrees/\n' >"$ICR/.gitignore"; printf 'ic\n' >"$ICR/ic.txt"
+git -C "$ICR" add . >/dev/null; git -C "$ICR" commit -qm ic0
+git -C "$ICR" remote add origin "$ICO"; git -C "$ICR" push -q origin main
+git clone -q "$ICO" "$ICC"; git -C "$ICC" config user.email t@t; git -C "$ICC" config user.name t
+printf 'ic2\n' >"$ICC/ic2.txt"; git -C "$ICC" add . >/dev/null; git -C "$ICC" commit -qm ic1
+git -C "$ICC" push -q origin main
+git -C "$ICR" fetch -q origin
+ICBEFORE="$(git -C "$ICR" rev-parse HEAD)"
+out="$(bash "$ICDIR/hub-worktree-refresh-advance.sh" "$ICR" ff 2>&1)" && rc=0 || rc=$?
+assert_contains "$out" "could not determine" "an unanswerable predicate is a REFUSAL (the helper is absent)"
+assert_eq "$rc" 1 "…exit 1, never 0"
+assert_eq "$(git -C "$ICR" rev-parse HEAD)" "$ICBEFORE" "…and nothing moved"
+
+echo ""
 echo "hub-worktree.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

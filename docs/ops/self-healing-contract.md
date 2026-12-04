@@ -1064,7 +1064,8 @@ An off-main **stranded branch** is still refused there: that work belongs on a b
 ⛔ **AND IT NEVER OVERWRITES HUB-LOCAL IGNORED CONTENT, on EITHER move.** `git status --porcelain` is
 EMPTY for an ignored file, so a hub's local `.env` at a path the base writes was invisible to every gate;
 the ATTACH then overwrote it SILENTLY (`git checkout` protects untracked paths only, while `git reset`
-overwrites ignored ones without warning and `git merge` merely aborts), and `salvage` deliberately
+overwrites ignored ones without warning, and a plain `git merge` overwrites them too — measured;
+only `git merge --no-overwrite-ignore` aborts), and `salvage` deliberately
 captures no ignored junk — so the content was unrecoverable and the record still said `verdict=converged`.
 The advance arm had always refused this collision; the predicate is now ONE shared script
 (`ignored-collision.sh`) asked by both moves AND by the plan, so `why=ignored-collision` is emitted in
