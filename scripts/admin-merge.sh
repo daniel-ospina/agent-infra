@@ -544,7 +544,8 @@
 #                        first), and the resolution is PRINTED as
 #                        `admin-merge: lane from <source> …`:
 #                          1. `--any-workflow`            (no lane filter)
-#                          2. `--workflow <f>` / `--workflow=<f>`
+#                          2. `--workflow <f>`            (the value is the NEXT argument;
+#                                                          an inline `--workflow=<f>` is REFUSED)
 #                          3. `$CI_FAILURE_SET_WORKFLOW`
 #                          4. the repo's DECLARATION on the BASE branch —
 #                             `.agent-infra-rail.yml` at the repo root, with
