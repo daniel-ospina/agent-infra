@@ -1,0 +1,38 @@
+{
+  "_ref": "refs/lanes/cmux.kreviewer-0-1796349097-p3709405-fd017268",
+  "_sha": "095408c096bf7c926b4088b11fcb4399222463c5",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/mandate-preflight.ZYPO76/seam3d2.log"
+    },
+    {
+      "kind": "sha",
+      "value": "0888edef87c846fdd5472f4b9c3cc7639f39af17"
+    },
+    {
+      "kind": "worktree",
+      "value": "/opt/gh-runner-ai-cell1-3/_work/agent-infra/agent-infra"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 77,
+  "ended_at": 1796349174,
+  "exit_code": 0,
+  "heartbeat_at": 1796349174,
+  "host": "cmux",
+  "issue": 0,
+  "kind": "reviewer",
+  "lane_id": "cmux.kreviewer-0-1796349097-p3709405-fd017268",
+  "lease_until": 1796349779,
+  "pid": 3709405,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796349097,
+  "state": "DONE",
+  "tag": "0",
+  "worktree": "/opt/gh-runner-ai-cell1-3/_work/agent-infra/agent-infra"
+}
