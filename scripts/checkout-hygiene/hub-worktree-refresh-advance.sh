@@ -39,7 +39,9 @@
 # a directory), on main/master, with an empty porcelain (tracked AND untracked)
 # read AFTER the fetch, and with no hub-local IGNORED path that the upstream
 # writes (the merge aborts on such a collision; `git reset` would overwrite it
-# without warning). The
+# without warning). That last predicate is NOT written here — it is the shared
+# `ignored-collision.sh`, asked by this file and by the attach arm, so the two
+# moves cannot drift apart (agent-infra#4283 review at d0c6ba2d1). The
 # `discard-contentless` path additionally re-runs the content-loss check — a
 # per-local-only-commit `git show --name-only` scan (empty for an empty commit
 # or a clean merge, non-empty for any real change) — so it is safe even if the
@@ -50,6 +52,9 @@
 # only fast-forwards (no commit is dropped); `discard-contentless` drops
 # local-only commits ONLY when none of them changes a file.
 set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+IGNORED_COLLISION_SH="$SELF_DIR/ignored-collision.sh"
 
 [ "$#" -eq 2 ] || { echo "hub-worktree-refresh-advance: usage: <main-repo> <ff|discard-contentless>" >&2; exit 1; }
 MAIN_REPO="$1"; MODE="$2"
@@ -95,92 +100,28 @@ fi
 
 # `git status --porcelain` OMITS ignored files, and BOTH moves would write over a
 # hub-local ignored path the upstream now writes (a hub's .env, typically).
-# `--no-overwrite-ignore` makes the merge abort on such a collision, but
-# `git reset` has no such flag — it overwrites silently — so refuse before
-# either move.
-#
-# The test is path-aware and covers the ways the move can destroy hub-local
-# ignored content:
-#   - the diff of HEAD against the upstream gives the paths the move writes;
-#   - for each changed path, the first existing component is the candidate —
-#     that path itself (a file, a symlink, or a DIRECTORY the move would replace
-#     with a non-directory), or, when the path does not exist, the nearest
-#     existing ancestor, which matters when it is a non-directory (it blocks
-#     writing the path) or a symlink (git replaces it with a real directory) —
-#     a plain directory ancestor does not;
-#   - when the candidate at the changed path is a directory and the upstream
-#     replaces it with a non-directory, the ignored entries INSIDE it are
-#     destroyed with it and no changed path names them, so that subtree is
-#     scanned too.
-# `git check-ignore` consults the index, so a tracked path that merely matches an
-# ignore pattern is not mis-flagged.
-DIFF_LIST="$(mktemp "${TMPDIR:-/tmp}/hub-refresh-diff.XXXXXX")"
-HIT_LIST="$(mktemp "${TMPDIR:-/tmp}/hub-refresh-hits.XXXXXX")"
-COLLIDE_FILE="$(mktemp "${TMPDIR:-/tmp}/hub-refresh-collide.XXXXXX")"
-trap 'rm -f "${DIFF_LIST:-}" "${HIT_LIST:-}" "${COLLIDE_FILE:-}"' EXIT
-# Write through a pre-opened fd: with a plain `cmd >> file` a redirect-open
-# failure and "nothing matched" are both status 1, which would read as a clean
-# result — a fail-open in the very guard. The open below is checked instead, so
-# the recorded status is the COMMAND's.
-if ! exec 9>> "$COLLIDE_FILE"; then
-  echo "hub-worktree-refresh-advance: could not open the collision list at $COLLIDE_FILE — refusing" >&2
-  exit 1
-fi
-if ! git -C "$MAIN_REPO" diff --name-only -z HEAD "$UPSTREAM" > "$DIFF_LIST"; then
-  echo "hub-worktree-refresh-advance: could not diff the hub against $UPSTREAM — refusing" >&2
-  exit 1
-fi
-HITS=0
-while IFS= read -r -d '' P; do
-  [ -z "$P" ] && continue
-  HIT=""
-  CUR="$P"
-  while [ -n "$CUR" ]; do
-    if [ -e "$MAIN_REPO/$CUR" ] || [ -L "$MAIN_REPO/$CUR" ]; then
-      # The changed path itself is always a candidate (it may be a directory the
-      # move replaces with a non-directory); an ancestor matters when it is a
-      # non-directory (which blocks writing the path) or a SYMLINK, which git
-      # replaces with a real directory — a plain directory ancestor does not.
-      if [ "$CUR" = "$P" ] || [ ! -d "$MAIN_REPO/$CUR" ] || [ -L "$MAIN_REPO/$CUR" ]; then HIT="$CUR"; fi
-      break
-    fi
-    [ "$CUR" = "${CUR%/*}" ] && break
-    CUR="${CUR%/*}"
-  done
-  [ -n "$HIT" ] || continue
-  printf '%s\0' "$HIT" >> "$HIT_LIST"
-  HITS=$((HITS + 1))
-  # A directory at the changed path that the upstream replaces with a
-  # non-directory: the ignored entries inside it die with it, and no changed
-  # path names them — so record those entries themselves (not the directory,
-  # which is tracked and not itself ignored).
-  if [ "$HIT" = "$P" ] && [ -d "$MAIN_REPO/$P" ]; then
-    UP_MODE="$(git -C "$MAIN_REPO" ls-tree "$UPSTREAM" -- "$P" 2>/dev/null | sed -n '1s/ .*//p')"
-    if [ -n "$UP_MODE" ] && [ "$UP_MODE" != "040000" ]; then
-      if ! git -C "$MAIN_REPO" ls-files -z --others --ignored --exclude-standard -- "$P" >&9; then
-        echo "hub-worktree-refresh-advance: could not list the ignored files under '$P' — refusing" >&2
-        exit 1
-      fi
-    fi
-  fi
-done < "$DIFF_LIST"
-if [ "$HITS" -gt 0 ]; then
-  # One batched `check-ignore --stdin` (a stale hub's diff is thousands of paths;
-  # one process per path would be thousands of subprocesses).
-  RC=0
-  git -C "$MAIN_REPO" check-ignore -z --stdin < "$HIT_LIST" >&9 || RC=$?
-  if [ "$RC" -gt 1 ]; then
-    echo "hub-worktree-refresh-advance: could not determine the ignore status of the hub's local paths — refusing" >&2
-    exit 1
-  fi
-fi
-exec 9>&-
-if [ -s "$COLLIDE_FILE" ]; then
-  echo "hub-worktree-refresh-advance: the upstream writes path(s) this hub IGNORES — refusing (the merge would abort on them; the reset would overwrite them silently):" >&2
-  tr '\0' '\n' < "$COLLIDE_FILE" | sed '/^$/d' | sort -u | sed 's/^/     /' >&2
-  echo "   Move the hub-local file(s) aside, or refresh from a human terminal — nothing was moved." >&2
-  exit 1
-fi
+# `--no-overwrite-ignore` makes a FAST-FORWARD merge abort on such a collision
+# (and this arm passes `--ff-only`), but `git reset` has no such flag — it
+# overwrites silently — so refuse before either move. ⛔ The flag is NOT a
+# general safety net: on a NON-fast-forward merge it does not abort (measured,
+# git 2.43.0: `--no-overwrite-ignore` + a real merge commit → rc 0, the ignored
+# content replaced), which is why the shared predicate below — not the flag — is
+# what this file relies on. The predicate itself lives in `ignored-collision.sh`, SHARED with
+# the attach arm: one copy, asked by every move, so the arms cannot disagree
+# about what a collision is (the attach used to have no copy at all and destroyed
+# the file — agent-infra#4283 review at d0c6ba2d1).
+IGN_RC=0
+IGN_OUT="$(bash "$IGNORED_COLLISION_SH" "$MAIN_REPO" "$UPSTREAM")" || IGN_RC=$?
+case "$IGN_RC" in
+  0) : ;;
+  3) echo "hub-worktree-refresh-advance: the upstream writes path(s) this hub IGNORES — refusing (the merge would abort on them; the reset would overwrite them silently):" >&2
+     printf '%s\n' "$IGN_OUT" | sed 's/^/     /' >&2
+     echo "   Move the hub-local file(s) aside, or refresh from a human terminal — nothing was moved." >&2
+     exit 1 ;;
+  *) printf '%s\n' "$IGN_OUT" | sed 's/^/  /' >&2
+     echo "hub-worktree-refresh-advance: could not determine whether the move would overwrite a hub-local IGNORED path — refusing" >&2
+     exit 1 ;;
+esac
 
 if [ "$MODE" = "discard-contentless" ]; then
   # Content-loss check, re-run at the point of mutation: the local-only commits

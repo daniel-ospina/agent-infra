@@ -693,6 +693,60 @@ assert_eq "$rc" 1 "refresh refuses an ignored symlink ancestor with an upstream 
 assert_contains "$out" "IGNORES" "symlink-ancestor refusal names the state"
 [ -L "$REPO/hubd" ] && ok "the ignored symlink ancestor was not replaced" || bad "the ignored symlink ancestor was replaced"
 
+# ── 9. `precheck`: the argument parser, and the skew it exists to make inert ────────────────────────
+# ⛔ THE PARSER HAD NO ARM AT ALL, while the caller's whole skew defence rests on it (grep `precheck` in
+# this file before this block: 0 hits). Its `--repo`-REQUIRED shape is what makes a STALE paired copy of
+# this script — one that predates `precheck` and parses `precheck <dir>` as CREATE mode, building a
+# worktree — fail inertly instead of MUTATING the hub. Measured by review: every one of these was unpinned.
+out="$(bash "$HELPER" precheck --repo "$REPO" 2>&1)" && rc=0 || rc=$?
+assert_eq "$rc" 0 "precheck --repo <clean repo> answers ok"
+assert_contains "$out" "precheck=ok" "…with the machine line a caller keys on"
+out="$(bash "$HELPER" precheck "$REPO" 2>&1)" && rc=0 || rc=$?
+assert_eq "$rc" 2 "precheck with a POSITIONAL path is a usage error (this is the skew defence)"
+assert_contains "$out" "unexpected argument" "…and says so"
+case "$out" in
+  *"precheck="*) bad "…and emits NO verdict line for a caller to trust" ;;
+  *)             ok "…and emits NO verdict line for a caller to trust" ;;
+esac
+out="$(bash "$HELPER" precheck 2>&1)" && rc=0 || rc=$?
+assert_eq "$rc" 2 "precheck with no --repo is a usage error"
+assert_contains "$out" "is required" "…and names the requirement"
+out="$(bash "$HELPER" precheck --repo 2>&1)" && rc=0 || rc=$?
+assert_eq "$rc" 2 "precheck --repo with no value is a usage error"
+out="$(bash "$HELPER" precheck --repo="$REPO" 2>&1)" && rc=0 || rc=$?
+assert_eq "$rc" 0 "precheck accepts the --repo=<path> spelling too"
+WT_BEFORE="$(git -C "$REPO" worktree list | wc -l | tr -d ' ')"
+BR_BEFORE="$(git -C "$REPO" branch --list | wc -l | tr -d ' ')"
+bash "$HELPER" precheck --repo "$REPO" >/dev/null 2>&1 || true
+assert_eq "$(git -C "$REPO" worktree list | wc -l | tr -d ' ')" "$WT_BEFORE" "precheck created NO worktree"
+assert_eq "$(git -C "$REPO" branch --list | wc -l | tr -d ' ')" "$BR_BEFORE" "…and NO branch"
+
+echo ""
+echo "── the shared collision predicate: a MISSING one must REFUSE, not read as clear ──"
+
+# ⛔ THE ADVANCE'S `*)` ARM IS THE LAST THING between "the predicate could not answer" (rc 127 on a
+# partial deployment — `ignored-collision.sh` is a NEW sibling file) and a `reset --hard` that overwrites
+# an ignored hub-local file. Measured mutant: reverting that arm to `: ;;` left EVERY suite green, so the
+# arm was load-bearing and unasserted (agent-infra#4283 review round 4, Reviewer E).
+ICDIR="$FIX/icpartial"; mkdir -p "$ICDIR"
+cp "$SCRIPT_DIR/hub-worktree-refresh-advance.sh" "$ICDIR/hub-worktree-refresh-advance.sh"
+ICO="$FIX/icorigin.git"; ICR="$FIX/icrepo"; ICC="$FIX/icclone"
+git init -q --bare -b main "$ICO"
+git init -q -b main "$ICR"
+git -C "$ICR" config user.email t@t; git -C "$ICR" config user.name t
+printf '.worktrees/\n' >"$ICR/.gitignore"; printf 'ic\n' >"$ICR/ic.txt"
+git -C "$ICR" add . >/dev/null; git -C "$ICR" commit -qm ic0
+git -C "$ICR" remote add origin "$ICO"; git -C "$ICR" push -q origin main
+git clone -q "$ICO" "$ICC"; git -C "$ICC" config user.email t@t; git -C "$ICC" config user.name t
+printf 'ic2\n' >"$ICC/ic2.txt"; git -C "$ICC" add . >/dev/null; git -C "$ICC" commit -qm ic1
+git -C "$ICC" push -q origin main
+git -C "$ICR" fetch -q origin
+ICBEFORE="$(git -C "$ICR" rev-parse HEAD)"
+out="$(bash "$ICDIR/hub-worktree-refresh-advance.sh" "$ICR" ff 2>&1)" && rc=0 || rc=$?
+assert_contains "$out" "could not determine" "an unanswerable predicate is a REFUSAL (the helper is absent)"
+assert_eq "$rc" 1 "…exit 1, never 0"
+assert_eq "$(git -C "$ICR" rev-parse HEAD)" "$ICBEFORE" "…and nothing moved"
+
 echo ""
 echo "hub-worktree.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1
