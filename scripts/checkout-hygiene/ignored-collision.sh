@@ -33,7 +33,8 @@
 #   · ⛔ AND THE VERDICT ITSELF MUST NOT BE TAKEN FROM A SCRATCH FILE'S PATH. The candidates and the
 #     scratch output are all `mktemp` files under `$TMPDIR`, which on a CELL is the durable root every
 #     lane shares — so a sweep (or any same-uid cleanup) can unlink one mid-run, and the window is the
-#     whole run (measured: ~35 s on a 50 000-path diff). Measured against an earlier cut that re-opened
+#     whole run (it scales with the diff: measured seconds, not milliseconds, on a large one). Measured
+#     against an earlier cut that re-opened
 #     the files by path per candidate and decided with `[ -s "$COLLIDE_FILE" ]`: unlinking either file
 #     made a real collision read as `rc 0`, "no collision". So today: the append side is ONE checked fd
 #     (`exec 6>>`), the read-back is a checked open (`exec 8<`) that REFUSES if the path no longer
@@ -58,6 +59,20 @@ set -uo pipefail
 
 [ "$#" -eq 2 ] || { echo "ignored-collision: usage: <repo> <target-ref>" >&2; exit 1; }
 REPO="$1"; TARGET="$2"
+
+# ⛔ THE FD PLAN BELOW USES FIXED NUMBERS (4-8), AND bash KEEPS ITS OWN SCRIPT-READER FD AT `limit-1`.
+# At `ulimit -n 8` that is 7 — the same number as the changed-path list — so `exec 7< "$DIFF_LIST"`
+# REPLACED bash's script descriptor and the rest of the "program" was parsed out of the DIFF'S PATH
+# BYTES: with the only changed path named `true`, the guard executed `true`, hit EOF and exited **0**
+# over a real collision (measured, and measured end-to-end: the caller then checked out and the
+# hub-local ignored file was overwritten). A prose probe cannot close that class — it has to hold at
+# every limit — so the limit is declared and checked instead. 16 leaves every fixed fd far below
+# `limit-1`, so no assignment below can ever land on bash's script descriptor.
+LIMIT="$(ulimit -n 2>/dev/null)" || LIMIT=""
+case "$LIMIT" in
+  ''|*[!0-9]*) echo "ignored-collision: could not read the fd table size — cannot determine" >&2; exit 1 ;;
+esac
+[ "$LIMIT" -ge 16 ] || { echo "ignored-collision: fd table too small (ulimit -n=$LIMIT, need >= 16) — cannot determine" >&2; exit 1; }
 
 git -C "$REPO" rev-parse --verify --quiet "$TARGET" >/dev/null 2>&1 \
   || { echo "ignored-collision: '$TARGET' does not resolve in $REPO — cannot determine the paths a move would write" >&2; exit 1; }
@@ -194,7 +209,17 @@ exec 6>&-
 if [ "$FOUND" = "1" ]; then
   # Names are deduped for the operator's remedy. A path containing a newline is split across lines here —
   # cosmetic only: the VERDICT is $FOUND, so such a path cannot make the guard answer "clear".
-  printf '%s' "$COLLIDES" | sed '/^$/d' | sort -u
+  # ⛔ AND A FORMATTING FAILURE IS ANNOUNCED. The verdict legitimately stands (a collision WAS found), so
+  # this is not a refusal — but `sed`/`sort` failing used to print the caller's "writes path(s) this hub
+  # IGNORES — refusing:" with NOTHING after the colon and no explanation (measured), which loses the only
+  # remedy the message carries. So the failure is named on stderr and the exit stays 3.
+  NAMED_RC=0
+  NAMED="$(printf '%s' "$COLLIDES" | sed '/^$/d' | sort -u)" || NAMED_RC=$?
+  if [ "$NAMED_RC" -ne 0 ]; then
+    echo "ignored-collision: a collision WAS found but the path list could not be formatted (sed/sort failed) — the colliding paths are not listed here" >&2
+  else
+    printf '%s\n' "$NAMED"
+  fi
   exit 3
 fi
 exit 0

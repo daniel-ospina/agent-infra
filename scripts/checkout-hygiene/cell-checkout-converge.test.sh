@@ -811,8 +811,7 @@ assert_contains "$OUT" "could not" "Y13 …and it says it could not"
 # ⛔ MEASURED FAIL-OPEN THIS PINS: an earlier cut re-opened the scratch files BY PATH per candidate and
 # decided with `[ -s "$COLLIDE_FILE" ]`, so unlinking either one mid-run made a real collision read as
 # `rc 0`. `$TMPDIR` on a cell is the durable root every lane shares, so a sweep is not hypothetical — and
-# the window is the whole run (measured: 0.7 s at 20 000 changed paths here, and far longer on the
-# earlier per-candidate cut). The arm runs a private scratch dir (so it
+# the window is the whole run — seconds, not milliseconds, on a stale hub's diff. The arm runs a private scratch dir (so it
 # cannot disturb another run) with a big enough diff to give the sweeper a real chance; whichever side
 # wins, the assertion is the same and is NOT flaky: a collision exists, so `0` is wrong.
 YSCR="$REAL/yscratch"; mkdir -p "$YSCR"
@@ -863,33 +862,47 @@ case "$RC" in
 esac
 assert_eq "$(cat "$YQ/ysecret.txt")" "PRECIOUS-SWEEP" "Y15b …and the hub-local content is untouched"
 
-# Y16: FD PRESSURE. bash reports a failed `<&8` redirect install as status 1 — the same number as
-# check-ignore's "no path is ignored" — so without a probe a real collision reads as a CLEAN answer.
-# Measured before the fix: `ulimit -n 9` → `rc 0` over a fixture that answers `rc 3` at any normal limit.
-# The assertion is "never 0", so it holds on a host whose fd table differs (or where the limit cannot be
-# lowered — the run is then simply normal and passes).
+# Y16: FD PRESSURE, AS A PROPERTY OVER THE WHOLE RANGE — not one sampled limit. Two distinct fail-opens
+# lived here: at `ulimit -n 9` a failed `<&8` install returns status 1, which is also check-ignore's "no
+# path is ignored"; and at `ulimit -n 8` bash's OWN script-reader fd is 7, so `exec 7< "$DIFF_LIST"`
+# replaced it and the rest of the "program" was parsed out of the DIFF'S PATH BYTES — a changed path named
+# `true` made the guard exit 0 over a real collision (measured, end to end through the caller). The
+# helper now DECLARES a floor (`ulimit -n >= 16`) instead of proving a fence, so every limit below the
+# floor is a refusal and every limit above it answers correctly. The sweep is what makes that a property.
 YSCR2="$REAL/yscratch2"; mkdir -p "$YSCR2"
-RC=0
-( ulimit -n 9 2>/dev/null; TMPDIR="$YSCR2" bash "$SCRIPT_DIR/ignored-collision.sh" "$YQ" refs/heads/yqbase >/dev/null 2>&1 ) || RC=$?
-if [ "$RC" -ne 0 ]; then
-  ok "Y16 under FD PRESSURE the guard still never says 'clear' (rc=$RC)"
+Y16_BAD=""
+for y16n in 6 7 8 9 10 12 16 20 40; do
+  RC=0
+  ( ulimit -n "$y16n" 2>/dev/null; TMPDIR="$YSCR2" bash "$SCRIPT_DIR/ignored-collision.sh" "$YQ" refs/heads/yqbase >/dev/null 2>&1 ) || RC=$?
+  [ "$RC" -eq 0 ] && Y16_BAD="$Y16_BAD $y16n"
+done
+if [ -z "$Y16_BAD" ]; then
+  ok "Y16 under FD PRESSURE (limits 6-40) the guard never says 'clear'"
 else
-  bad "Y16 under FD PRESSURE a real collision read as 'no collision' (rc=0)"
+  bad "Y16 under FD PRESSURE a real collision read as 'no collision' at limit(s):$Y16_BAD"
 fi
 
-# Y17: A BROKEN PLUMBING BINARY. Taking check-ignore's status through a pipeline (`git … | tr …`) makes a
-# failing `tr` (status 1) indistinguishable from check-ignore's "no path is ignored", so a REAL collision
-# reads as clean — measured by review round 6 (Reviewer B). The status is now the command's alone, and the
-# names conversion has its own `||` arm, so either failure refuses.
+# Y17: A BROKEN `tr`. Taking check-ignore's status through a pipeline (`git … | tr …`) makes a failing
+# `tr` (status 1) indistinguishable from check-ignore's "no path is ignored", so a REAL collision read as
+# clean (measured by review round 6, Reviewer B). The status is now the command's alone and the names
+# conversion has its own `||` arm. ⛔ ASSERT THE REASON, NOT JUST "NON-ZERO": with the names arm deleted
+# the run is still rc 3 with an EMPTY list, so a `!= 0` assertion would pass over the deleted guard
+# (measured, and it is why this arm pins the code and the wording separately).
 YFAKE="$REAL/yfaketr"; mkdir -p "$YFAKE"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$YFAKE/tr"; chmod +x "$YFAKE/tr"
-RC=0
-( PATH="$YFAKE:$PATH" TMPDIR="$YSCR2" bash "$SCRIPT_DIR/ignored-collision.sh" "$YQ" refs/heads/yqbase >/dev/null 2>&1 ) || RC=$?
-if [ "$RC" -ne 0 ]; then
-  ok "Y17 a broken plumbing binary (tr) is a REFUSAL, never a clean answer (rc=$RC)"
-else
-  bad "Y17 a failing tr turned a real collision into 'no collision' (rc=0)"
-fi
+OUT="$( ( PATH="$YFAKE:$PATH" TMPDIR="$YSCR2" bash "$SCRIPT_DIR/ignored-collision.sh" "$YQ" refs/heads/yqbase ) 2>&1 )"; RC=$?
+assert_eq "$RC" "1" "Y17 a failed names conversion REFUSES (never reports a collision with no paths)"
+assert_contains "$OUT" "could not read the ignored-path names" "Y17b …naming what it could not read"
+
+# Y18: A BROKEN FORMATTER (`sort`). A collision WAS found, so the verdict legitimately stays 3 — but a
+# failing `sort` used to print the caller's "writes path(s) this hub IGNORES — refusing:" with NOTHING
+# after the colon and no explanation (measured), i.e. the message lost the only remedy it carries. The
+# verdict must stand and the loss must be SAID.
+YFAKES="$REAL/yfakesort"; mkdir -p "$YFAKES"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$YFAKES/sort"; chmod +x "$YFAKES/sort"
+OUT="$( ( PATH="$YFAKES:$PATH" TMPDIR="$YSCR2" bash "$SCRIPT_DIR/ignored-collision.sh" "$YQ" refs/heads/yqbase ) 2>&1 )"; RC=$?
+assert_eq "$RC" "3" "Y18 a broken formatter still REFUSES (the collision is real; only the list is lost)"
+assert_contains "$OUT" "could not be formatted" "Y18b …and it says so instead of ending in a bare colon"
 
 printf '\n── ZB. the success line reads `ahead=` AFTER the attach, not before ──────\n'
 
