@@ -100,6 +100,9 @@
 #   P   a ONE-LINE wildcard sweep                                    → PASS (a legal sweep shape)
 #   Q   the token in a wildcard loop over ANOTHER directory          → FAIL (§2b binds the loop)
 #   R   a template whose label is in templates/launchd/RETIRED       → FAIL (--install skips it)
+#   R2  the same, with templates/launchd/RETIRED UNREADABLE (`chmod
+#       000`)                                                        → FAIL (fail closed: the set is
+#                                                                       undetermined, not empty)
 #   S   a token found ONLY in a commented-out call, exact-file row   → FAIL (the count ignores comments)
 #   T   two one-line loops on one line, token in the unbound one     → FAIL (loop-wide, not line-wide)
 #   J2  an exact-file row whose DIRECTORY the installer never names   → FAIL (§2c-i, isolated)
@@ -685,14 +688,31 @@ fi
 # `com.eldato.hub-state-check.plist`). Treating RETIRED as exempt also makes the honest declaration
 # reachable: without this, `ALLOW|<retired stem>|…` was refused as a DEAD ENTRY because the sweep
 # "owned" it — the audit forced a false exception into the one place it forbids.
+RETIRED_REL="templates/launchd/RETIRED"
 RETIRED_LABELS="$TMPR/retired"; : >"$RETIRED_LABELS"
-if [ -f "$ROOT/templates/launchd/RETIRED" ]; then
-    while IFS= read -r l || [ -n "$l" ]; do
-        l="${l%%[[:space:]]#*}"
-        trim "$l"; l="$TRIM"
-        [ -n "$l" ] || continue
-        printf '%s\n' "$l" >>"$RETIRED_LABELS"
-    done <"$ROOT/templates/launchd/RETIRED"
+# ⛔ AN UNREADABLE MANIFEST IS NOT AN EMPTY ONE (#4291 finding 2, and #3268: fail closed, never guess).
+# This block used to read the manifest with `done <"$ROOT/templates/launchd/RETIRED"`, and a failing
+# redirection is SILENT: the loop body runs ZERO times, RETIRED_LABELS comes out empty, and every
+# retired label stops being excluded — so making the file unreadable made the audit MORE permissive,
+# the one direction #3268 forbids (MEASURED before this fix: `chmod 000 templates/launchd/RETIRED`
+# printed `PASS: 84 assertions, 0 failures`). The audit and the installer would then disagree about
+# the same file, because `install-launchd.sh --install/--status` still honour the manifest. The read
+# is therefore CHECKED, and a failure is a NAMED red: "could not determine the retired set" and
+# "nothing is retired" are different states with different right answers, and guessing the second
+# certifies units the manifest says are installed by nothing. The same guard covers a DIRECTORY or a
+# dangling symlink in its place (`-e` fails on a broken link, `-L` catches it), and a read that
+# errors part-way — `cat` exits non-zero for both, where the redirect does not report it at all.
+if [ -e "$ROOT/$RETIRED_REL" ] || [ -L "$ROOT/$RETIRED_REL" ]; then
+    if ! cat "$ROOT/$RETIRED_REL" >"$TMPR/retired.raw" 2>/dev/null; then
+        bad "$RETIRED_REL exists but CANNOT BE READ — the retired set is a state this audit could not determine, and treating it as empty would credit units \`install-launchd.sh --install\` SKIPS (fail closed, #3268). Fix its permissions and re-run"
+    else
+        while IFS= read -r l || [ -n "$l" ]; do
+            l="${l%%[[:space:]]#*}"
+            trim "$l"; l="$TRIM"
+            [ -n "$l" ] || continue
+            printf '%s\n' "$l" >>"$RETIRED_LABELS"
+        done <"$TMPR/retired.raw"
+    fi
 fi
 is_retired_unit() { # <stem> → 0 when the RETIRED manifest lists it
     [ -s "$RETIRED_LABELS" ] || return 1
@@ -1456,6 +1476,33 @@ elif grep -q 'listed in templates/launchd/RETIRED' "$TMPR/fxout" \
 else
     bad "fixture R: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
 fi
+
+# ── Arm R2 — AN UNREADABLE RETIRED MANIFEST MUST FAIL CLOSED (#4291 finding 2). Arm R proves a
+# READABLE manifest is honoured. This is the other half, and it is the more serious one: the retired
+# set is the only input whose LOSS makes this audit more permissive, because every unit the manifest
+# retires starts being credited by the sweep again. A silent redirect (`done <"$file"`) turns
+# `chmod 000` into exactly that — the loop body never runs and nothing reports it — so the manifest's
+# state becomes undetermined and the audit must say so instead of assuming "nothing is retired".
+rm -rf "$FX"; fixture_root "$FX"
+mkdir -p "$FX/templates/launchd"
+{
+    printf 'OWNER|scripts/install-fake.sh\n'
+    printf 'SCOPE|scripts/install-fake.sh|templates/launchd/*.plist|install_job "$template" || fail=1\n'
+} >"$FX/templates/UNIT-OWNERSHIP-DECLARATIONS"
+printf '# a retired label\ncom.fx.retired\n' >"$FX/templates/launchd/RETIRED"
+fx_unit "$FX" templates/launchd/com.fx.retired.plist
+printf '#!/usr/bin/env bash\nTEMPLATES_DIR="${TEMPLATES_DIR:-/repo/templates/launchd}"\nfor template in "$TEMPLATES_DIR"/*.plist; do\n    install_job "$template" || fail=1\ndone\n' >"$FX/scripts/install-fake.sh"
+chmod 000 "$FX/templates/launchd/RETIRED"
+if [ -r "$FX/templates/launchd/RETIRED" ]; then
+    bad "fixture R2: could not make the fixture manifest unreadable (running as root?) — the arm cannot measure what it exists for"
+elif run_fixture "$FX"; then
+    bad "fixture R2: an UNREADABLE templates/launchd/RETIRED passed the audit — the retired set degrades to 'nothing is retired', which makes unreadable state MORE permissive than readable state (#3268: fail closed)"
+elif grep -q 'exists but CANNOT BE READ' "$TMPR/fxout"; then
+    ok "fixture R2: an UNREADABLE templates/launchd/RETIRED FAILS CLOSED, and says the set could not be determined"
+else
+    bad "fixture R2: audit failed for the wrong reason: $(grep '❌' "$TMPR/fxout" | tr '\n' ' ')"
+fi
+chmod 644 "$FX/templates/launchd/RETIRED" 2>/dev/null || true
 
 # Arm S — A COMMENTED-OUT CALL IS NOT AN INSTALL — on an EXACT-FILE row too. Wildcard rows are saved by
 # §2b (which strips comments); an exact-file row had no such backstop, so the token found only in
