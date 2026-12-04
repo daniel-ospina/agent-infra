@@ -1031,8 +1031,9 @@ must not read as success (§3.15's owner, `#2198`, is the measured precedent for
 script's `--help`, which is the one place it is maintained (`not-a-main-checkout`, `not-a-git-work-tree`,
 `no-local-main`, `no-upstream`, `main-held-by-worktree`, `detached-ahead`, `diverged`,
 `off-base-branch`, `salvage-refused`, `capture-left-residue`, `sanctioned-path-refuses`,
-`tmp-repo-refused`, `fetch-failed`, `rev-list-unreadable`, `ahead-unreadable`, `status-unreadable`,
-`attach-failed`, `behind-unreadable`, `still-behind`); **4** = another pass holds the lock. ⛔ An earlier
+`ignored-collision`, `ignored-collision-unreadable`, `tmp-repo-refused`, `precheck-refused`,
+`precheck-unreadable`, `fetch-failed`, `rev-list-unreadable`, `ahead-unreadable`, `status-unreadable`,
+`attach-failed`, `behind-unreadable`, `still-behind`, `lock-held`); **4** = another pass holds the lock. ⛔ An earlier
 draft of this row called that a "closed list" and then carried only eleven of them, so a caller
 enumerating it had no bucket for six real refusals — the "a code that is not defined is how a summary
 starts lying" rule at the top of §2, violated by this very file. `--status` answers IDLE-vs-never-ran from the pass record and reports
@@ -1060,6 +1061,14 @@ capture that runs after it can therefore never run at all. That is why `hub-work
 a **detached** hub — it bases the capture on the detached HEAD and returns the hub to HEAD+CLEAN *still
 detached*, stating that endpoint rather than claiming `main+CLEAN`; re-attaching is the pass's next move.
 An off-main **stranded branch** is still refused there: that work belongs on a branch that exists.
+⛔ **AND IT NEVER OVERWRITES HUB-LOCAL IGNORED CONTENT, on EITHER move.** `git status --porcelain` is
+EMPTY for an ignored file, so a hub's local `.env` at a path the base writes was invisible to every gate;
+the ATTACH then overwrote it SILENTLY (`git checkout` protects untracked paths only, while `git reset`
+overwrites ignored ones without warning and `git merge` merely aborts), and `salvage` deliberately
+captures no ignored junk — so the content was unrecoverable and the record still said `verdict=converged`.
+The advance arm had always refused this collision; the predicate is now ONE shared script
+(`ignored-collision.sh`) asked by both moves AND by the plan, so `why=ignored-collision` is emitted in
+report mode too and the two arms cannot drift apart.
 It **adds no staleness threshold** (`CELL_PREFLIGHT_MAX_BEHIND`
 remains the one number, and `--verify` records the preflight's own verdict line, so the gate still
 answers "is this box admissible"). And it **is not a reaper**: a box under the disk floor is a refusal
