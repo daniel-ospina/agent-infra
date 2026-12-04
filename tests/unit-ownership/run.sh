@@ -758,14 +758,36 @@ sort -u "$INSTALLER_FILES" -o "$INSTALLER_FILES"
 
 cat >"$TMPR/ph_arrays.awk" <<'AWK'
 # `installer<TAB>placeholder` for every member of that installer's PLIST_PLACEHOLDERS array.
+# ⛔ ONE PARSER, EVERY LEGAL SHAPE (#4291 review round 2). The first version only matched
+# `PLIST_PLACEHOLDERS=(` with the members on FOLLOWING lines, so `PLIST_PLACEHOLDERS+=(X)` and
+# `PLIST_PLACEHOLDERS=(X HOME)` were invisible — measured: a template carrying a placeholder from such
+# an array PASSED (`PASS: 9 assertions, 0 failures`) while `install_job` SKIPPED it, AND the honest
+# GATED row was refused ("NOT in … PLIST_PLACEHOLDERS"), i.e. a fail-open paired with a red that cannot
+# be cleared. Members are now taken from the declaration LINE and from the lines that follow it, until
+# the bracket that closes the array, for both `=` and `+=`.
 FNR == 1 { inarr = 0 }
+function emit(list, f,   n, i, a) {
+    n = split(list, a, /[ \t]+/)
+    for (i = 1; i <= n; i++) if (a[i] != "" && a[i] != ")") print f "\t" a[i]
+}
 {
     f = substr(FILENAME, length(root) + 1)
-    if ($0 ~ /^[ \t]*PLIST_PLACEHOLDERS=\(/) { inarr = 1; next }
+    if (match($0, /^[ \t]*PLIST_PLACEHOLDERS[+]?=\(/)) {
+        rest = substr($0, RSTART + RLENGTH)
+        sub(/[ \t]#.*$/, "", rest)
+        if (rest ~ /\)/) {                                  # a ONE-LINE array opens and closes
+            sub(/\)[^)]*$/, "", rest)
+            emit(rest, f)
+            next
+        }
+        emit(rest, f)                                       # members on the declaration line
+        inarr = 1
+        next
+    }
     if (inarr) {
-        if ($0 ~ /^[ \t]*\)/) { inarr = 0; next }
-        l = $0; sub(/[ \t]#.*$/, "", l); gsub(/^[ \t]+|[ \t]+$/, "", l)
-        if (l != "") print f "\t" l
+        l = $0; sub(/[ \t]#.*$/, "", l)
+        if (l ~ /^[ \t]*\)/) { inarr = 0; next }
+        emit(l, f)
     }
 }
 AWK
@@ -790,16 +812,18 @@ cat >"$TMPR/envonly.awk" <<'AWK'
 # Output: `<kind>TAB<installer>TAB<name>`; the caller keeps `no-value` and (non-ambient)
 # `never-assigned` rows as ENVONLY, and uses the orthogonal `value-assigned` rows to check that the
 # ambient exemption is not stale.
-FNR == 1 { inarr = 0 }
+BEGIN {
+    # Membership comes from ph_arrays.awk's output, NOT from a second parse of the same arrays: a
+    # duplicate parser is what let `PLIST_PLACEHOLDERS+=`/same-line members be invisible to the skip arm
+    # while a GATED row for them was still refused as "not in PLIST_PLACEHOLDERS" (#4291 review round 2).
+    while ((getline line < arrfile) > 0) {
+        split(line, a, "\t")
+        if (a[1] != "" && a[2] != "") arr[a[1], a[2]] = 1
+    }
+    close(arrfile)
+}
 {
     f = substr(FILENAME, length(root) + 1)
-    if ($0 ~ /^[ \t]*PLIST_PLACEHOLDERS=\(/) { inarr = 1; next }
-    if (inarr) {
-        if ($0 ~ /^[ \t]*\)/) { inarr = 0; next }
-        l = $0; sub(/[ \t]#.*$/, "", l); gsub(/^[ \t]+|[ \t]+$/, "", l)
-        if (l != "") arr[f, l] = 1
-        next
-    }
     if (match($0, /^[ \t]*[A-Z_][A-Z0-9_]*=/)) {
         s = substr($0, RSTART, RLENGTH); gsub(/^[ \t]*|=/, "", s)
         k = f SUBSEP s
@@ -820,11 +844,9 @@ FNR == 1 { inarr = 0 }
 # token, and ask whether anything is left. Leftover text, another variable (`$OTHER`) or a command
 # substitution is a value; nothing left is no value. An unrecognised shape that leaves nothing behind
 # therefore FAILS CLOSED (demands the GATED row) instead of passing silently.
-function supplies_value(rhs, name,   g, tail) {
-    g = rhs
-    sub(/[ \t]+#.*$/, "", g)                     # a trailing comment is not part of the value
-    gsub(/["']/, "", g); gsub(/[ \t]/, "", g)
-    if (g == "") return 0                        # PH=   PH=""   PH=''
+function selfref_empty(s, name,   g, tail) {
+    g = s
+    # every SELF-reference supplies nothing: $PH, ${PH}, ${PH-}, ${PH=}, ${PH:-}, ${PH:=}
     while (match(g, ("[$][{]" name "([:][-=]|[-=])?[}]"))) \
         g = substr(g, 1, RSTART - 1) substr(g, RSTART + RLENGTH)
     while (match(g, ("[$]" name))) {
@@ -832,7 +854,44 @@ function supplies_value(rhs, name,   g, tail) {
         if (tail ~ /[A-Za-z0-9_]/) break          # `$NAMEX` is a DIFFERENT variable
         g = substr(g, 1, RSTART - 1) substr(g, RSTART + RLENGTH)
     }
-    return (g != "")
+    return (g == "")
+}
+
+# Is the WORD this assignment supplies EMPTY? ⛔ Answering "which spellings do I recognise?" is what
+# produced two rounds of fail-open here, so the question is asked the other way round: take the WORD
+# the shell would assign — the RHS up to the first TOP-LEVEL statement separator, honouring quotes and
+# `$( … )` — and then ask whether anything in it survives, after removing whitespace that is not
+# inside quotes and every self-reference token. Anything left (a literal, another variable, a command
+# substitution, whitespace inside quotes) is a value; nothing left is no value, so an UNRECOGNISED
+# shape FAILS CLOSED (demands the GATED row) rather than passing silently (#3268).
+# ⛔ THE SEPARATOR AND THE QUOTES ARE WHY THIS IS A SCAN AND NOT A SUBSTITUTION (review round 2,
+# measured): `FX="" ;`, `FX=""; FXB=1`, `FX= ;`, `FX="${FX:-}"; # c` and `FX=""; FXB=""` all leave
+# shell SYNTAX behind after a naive strip, which read as a value and certified units `install_job`
+# SKIPS; and `gsub(/[ \t]/,"")` erased whitespace INSIDE a value, so `FX=" "` (which the installer
+# DOES place) was read as empty and a GATED row was demanded for it. Both directions are now correct:
+# quoted content is reduced to one literal marker iff it survives its own self-reference strip, and
+# unquoted whitespace is dropped.
+function supplies_value(rhs, name,   g, n, i, c, q, qb, depth, w) {
+    g = rhs
+    sub(/[ \t]+#.*$/, "", g)                     # a whitespace-preceded `#` starts a comment
+    w = ""; q = ""; qb = ""; depth = 0
+    n = length(g)
+    for (i = 1; i <= n; i++) {
+        c = substr(g, i, 1)
+        if (q != "") {                            # inside a quoted span: content is literal
+            if (c == q) { if (!selfref_empty(qb, name)) w = w "Q"; q = ""; qb = "" }
+            else qb = qb c
+            continue
+        }
+        if (c == "\"" || c == "'" || c == "`") { q = c; qb = ""; continue }
+        if (c == "(") { depth++; w = w c; continue }
+        if (c == ")") { if (depth > 0) { depth--; w = w c; continue } break }
+        if (depth == 0 && (c == ";" || c == "&" || c == "|")) break   # statement separator
+        w = w c
+    }
+    if (q != "" && !selfref_empty(qb, name)) w = w "Q"    # unterminated quote: its content is literal
+    gsub(/[ \t]/, "", w)                         # UNQUOTED whitespace is not part of the word
+    return !selfref_empty(w, name)
 }
 END {
     for (k in arr) {
@@ -866,7 +925,7 @@ if [ -s "$INSTALLER_FILES" ]; then
     # shellcheck disable=SC2046
     awk -v root="$ROOT/" -f "$TMPR/ph_arrays.awk" $(cat "$INSTALLER_FILES") | sort -u >"$PH_ARRAYS"
     # shellcheck disable=SC2046
-    awk -v root="$ROOT/" -f "$TMPR/envonly.awk" $(cat "$INSTALLER_FILES") | sort -u >"$PH_KINDS"
+    awk -v root="$ROOT/" -v arrfile="$PH_ARRAYS" -f "$TMPR/envonly.awk" $(cat "$INSTALLER_FILES") | sort -u >"$PH_KINDS"
 fi
 # ── the ONE exemption, and it is checked rather than trusted ────────────────────────────────────
 # `HOME` and `PATH` are set by every shell that can run an installer, so `[ -z "${!ph:-}" ]` cannot
