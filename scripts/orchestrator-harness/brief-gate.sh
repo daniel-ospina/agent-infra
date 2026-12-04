@@ -1339,6 +1339,80 @@ BRIEF
   # the same shape for the two suite classes the issue measured (a bash suite and a python mutation
   # harness) so the copyable form exists where a suite's own author will look for it.
   if [ "$role" = "reviewer" ]; then brief_gate_mutation_section; fi
+  # ⛔ THE TEST-SCOPE COUNTERWEIGHT IS FOR THE FIXER ROLE ONLY (#4309), and for the same reason the
+  # mutation block is reviewer-only: this block authorises CORRECTING OR DELETING a test, which is a
+  # licence a lane opening new work and a reviewer grading a diff must not be handed ("delete the test"
+  # would become the default answer to any red — the opposite defect). A FIXER is the one actor whose
+  # brief otherwise says only "make it green", which is the asymmetry this closes.
+  if [ "$role" = "fixer" ]; then brief_gate_test_scope_section; fi
+}
+
+# brief_gate_test_scope_section — the canonical TEST SCOPE block (#4309). ONE home: `--section fixer`
+# prints it, so the generated fixer brief cannot miss it — `fix-one.sh` splices `--section fixer` as its
+# research contract, and `pr-sickness.sh` PROBES that same section (`--section fixer`, output discarded)
+# before it spends a fixer, so the contract it proves present on the box is the one the fixer receives.
+# A second copy in `fix-one.sh`'s heredoc would be the drift the single-source rule refuses.
+#
+# WHY IT EXISTS (owner ruling, 2026-12-03, and the measurement behind it). The fixer brief ordered
+# "add/adjust tests so they genuinely FAIL on the pre-fix code" and carried NOTHING authorising the
+# opposite move, so a lane facing a red had exactly one direction available: make the suite bigger.
+# Measured on 44a07e526: `bloat|over-specific|product output|test bureaucracy` → 0 matches across 190
+# harness scripts. That is bureaucratic multiplication by construction, not by accident: the brief is
+# the whole of what an auto-dispatched fixer knows, so a one-sided brief is a one-directional policy.
+#
+# ⛔ IT DOES NOT WEAKEN A GATE. Nothing here is validated (`--check fixer` requires the RESEARCH and
+# PREVIOUS WORK contracts only) and no required check, branch protection or rail rule changes. It is
+# brief text: it tells the fixer what a legitimate fix is, and keeps the prohibition against silent
+# weakening, so the new licence is a STATED, reasoned correction — never a quiet deletion.
+#
+# ⛔ AND WITHIN THE TEXT, NO CLAIM ABOUT WHERE SOMETHING ELSE LIVES (review rounds 2 and 3, both P2).
+# Two iterations of the opening sentence were false in one of the two shapes this text ships in:
+#   "The requirements ABOVE include …"  — false in the generated brief (the block is spliced near
+#                                        the top and the requirements are listed well BELOW it);
+#   "The fixer requirements IN THIS BRIEF include …" — false in the standalone `--section fixer`
+#                                         render, which carries no requirements section at all
+#                                         (only `## RESEARCH FIRST`, `## PREVIOUS WORK`, `## TEST SCOPE`).
+# So it is now a fact about the ROLE, not a reference into the artifact: "A fixer must make tests FAIL on
+# the pre-fix code." That is true in both shapes. (The reverse pointer is fine and stays: `fix-one.sh`'s
+# bullet says "READ THE TEST SCOPE BLOCK ABOVE FIRST" and the block really is above that bullet.)
+brief_gate_test_scope_section() {
+  cat <<'TSBRIEF'
+
+## TEST SCOPE — a failing test is not proof the code is wrong (agent-infra#4309)
+
+A fixer must make tests FAIL on the pre-fix code. This is the counterweight, because without one a lane
+facing a red has only ONE direction available: make the suite bigger, and nothing ever asks whether the
+test was defending the product or merely pinning the implementation.
+
+Decide FIRST what the failing test defends — before you touch the code or the test:
+
+- **Product output / behaviour** — a result, a refusal, an emitted artifact, a stored state: something
+  the product PROMISES to a caller. A red here is the code's fault. Fix the code.
+- **An incidental shape** — a count ("exactly 7 rows"), a line offset or position, an internal name or
+  call order, one letter of a lexicon, the word order of a help string, a fixture's exact byte size,
+  an exact log line. A red here is usually the TEST's fault: it pinned the implementation, not the
+  product. **Correcting or deleting such a test is a VALID fix** — often the right one. State the
+  behaviour that is actually being defended, and why the assertion you removed pinned a shape nobody
+  promised.
+
+⛔ THE FAILURE MODE THIS FORBIDS, BY NAME: **making the suite bigger to make a red go away** — adding an
+assertion, a fixture, an expected literal or a whole new test that "captures" whatever the code now
+does, so the red turns green and the suite starts defending the accident too. If your fix grows the
+suite and you cannot say which product behaviour the new assertions defend, it is the wrong fix — say
+so in your final message rather than shipping the growth.
+
+⛔ THE PROHIBITION STANDS: **never weaken or delete an assertion SILENTLY.** A correction or a
+deletion is authorised only when it is STATED — the behaviour defended, the incidental shape that was
+being pinned, and why the two are not the same thing. A quiet deletion that makes a red vanish without
+anyone learning what stopped being defended is a gate bypass, not a fix.
+
+THE ONE NARROW EXCEPTION: a test defending an anchor named in this repo's `docs/ONTOLOGY.md` or
+`docs/architecture/STORAGE-ARCHITECTURE.md` is NOT deletable — those anchors are product promises, and
+they are the exception precisely because they are kept few and well designed on purpose rather than
+proliferated. You may still correct an incidental shape around such an anchor; you may not remove the
+anchor it defends. Where the repo has neither document, there is no exception to invoke: say which doc
+you looked for.
+TSBRIEF
 }
 
 # brief_gate_mutation_section — the canonical NON-VACUITY block (#3442). ONE home: the reviewer's
