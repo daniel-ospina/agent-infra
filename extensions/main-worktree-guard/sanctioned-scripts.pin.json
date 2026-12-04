@@ -15,7 +15,7 @@
     "scripts/checkout-hygiene/hub-worktree-refresh-advance.sh": "a79d326e644cfe0ca2cd6700904a1d420d5c524da3ef38502c1d13d872563e96",
     "scripts/checkout-hygiene/hub-worktree-salvage-commit.sh": "f747ad00b5babe4474a625b3564f27d3e6523f05147bef79126ff5e4a5a5c29e",
     "scripts/checkout-hygiene/hub-worktree.sh": "077f53d6737ddee14898b927ec0bd11284a957fa891a870560c4eabf98f7bf3d",
-    "scripts/checkout-hygiene/ignored-collision.sh": "1419ee4bce8137c9700d3eb2d845dcf39f567e4c1f674e8c23de410a852954d9",
+    "scripts/checkout-hygiene/ignored-collision.sh": "ecc71643d464991f160a0ee88b66074c3e9e3996e1c8cf9768975193d5c995c4",
     "scripts/ci-failure-set.sh": "97072b9fb111030dfec0e45416892bb68ae70428755aa21fc757f86b7a54adfb",
     "scripts/ci-workflow-pr-evaluable.sh": "9db2703be4442e2cd11ccb983d5312cb62934e9cbfd51d20e7fd6fb5c0430bb3",
     "scripts/ci_exemption.py": "b0fdd26b97dc4d2c820869c670e5e48b4eae7a185199da353abfca772bb0cc68",

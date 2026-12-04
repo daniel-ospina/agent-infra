@@ -60,19 +60,31 @@ set -uo pipefail
 [ "$#" -eq 2 ] || { echo "ignored-collision: usage: <repo> <target-ref>" >&2; exit 1; }
 REPO="$1"; TARGET="$2"
 
-# ⛔ THE FD PLAN BELOW USES FIXED NUMBERS (4-8), AND bash KEEPS ITS OWN SCRIPT-READER FD AT `limit-1`.
-# At `ulimit -n 8` that is 7 — the same number as the changed-path list — so `exec 7< "$DIFF_LIST"`
-# REPLACED bash's script descriptor and the rest of the "program" was parsed out of the DIFF'S PATH
-# BYTES: with the only changed path named `true`, the guard executed `true`, hit EOF and exited **0**
-# over a real collision (measured, and measured end-to-end: the caller then checked out and the
-# hub-local ignored file was overwritten). A prose probe cannot close that class — it has to hold at
-# every limit — so the limit is declared and checked instead. 16 leaves every fixed fd far below
-# `limit-1`, so no assignment below can ever land on bash's script descriptor.
+# ⛔ THE FD PLAN BELOW USES FIXED NUMBERS (4-8) — SO THE INVARIANT IS "NONE OF THEM IS ALREADY TAKEN".
+# Two wrong beliefs got this wrong twice, so both are stated:
+#   · bash does NOT put its script-reader fd at `limit-1`. It takes the HIGHEST FREE fd below
+#     `min(limit, 256)` (measured: limit 16 → 15 plain; but with fds 9-15 inherited → 8, and with 8-15
+#     inherited → 7; limit 64 with 8..63 inherited → 7). An inherited fd block therefore lands the
+#     reader exactly on one of the fixed fds AT LIMITS A FLOOR CALLS SAFE: measured `rc 0` over a real
+#     collision, end to end through the attach (the hub-local ignored file was overwritten). A `limit`
+#     floor cannot express that, which is why it was the wrong check.
+#   · `ulimit -n` prints the WORD `unlimited` for an infinite table (bash's spelling of
+#     RLIM_INFINITY). That is the MOST headroom available, not an unreadable answer, so it must not be
+#     treated as one (it would refuse every move on such a box, forever).
+# So: a non-numeric limit means "no ceiling to respect", and the real check is that every fixed fd is
+# FREE. `/dev/fd/N` reports this shell's own table, so it sees an inherited fd AND the script reader
+# itself (measured: limit 16 with 8-15 held → fd 7 shows OPEN, and 7 is the reader).
 LIMIT="$(ulimit -n 2>/dev/null)" || LIMIT=""
 case "$LIMIT" in
-  ''|*[!0-9]*) echo "ignored-collision: could not read the fd table size — cannot determine" >&2; exit 1 ;;
+  ''|*[!0-9]*) : ;;                              # 'unlimited' (or unreadable): no ceiling to respect
+  *) [ "$LIMIT" -ge 16 ] || { echo "ignored-collision: fd table too small (ulimit -n=$LIMIT, need >= 16) — cannot determine" >&2; exit 1; } ;;
 esac
-[ "$LIMIT" -ge 16 ] || { echo "ignored-collision: fd table too small (ulimit -n=$LIMIT, need >= 16) — cannot determine" >&2; exit 1; }
+for _fd in 4 5 6 7 8 9; do
+  if [ -e "/dev/fd/$_fd" ]; then
+    echo "ignored-collision: fd $_fd is already in use in this shell, so the scratch fds cannot be reserved safely — cannot determine" >&2
+    exit 1
+  fi
+done
 
 git -C "$REPO" rev-parse --verify --quiet "$TARGET" >/dev/null 2>&1 \
   || { echo "ignored-collision: '$TARGET' does not resolve in $REPO — cannot determine the paths a move would write" >&2; exit 1; }

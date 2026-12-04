@@ -828,6 +828,11 @@ git -C "$YQ" branch --no-track yqbase
 git -C "$YQ" checkout -q yqbase
 i=1; while [ "$i" -le 300 ]; do printf 'g%s\n' "$i" >"$YQ/f$i.txt"; i=$((i + 1)); done
 printf 'UPSTREAM-OWNED\n' >"$YQ/ysecret.txt"; git -C "$YQ" add -f ysecret.txt
+# ⛔ A COMMAND-NAMED CHANGED PATH, DELIBERATELY. When bash's own script-reader fd is clobbered it parses
+# the rest of the "program" out of the DIFF'S PATH BYTES; a path named `true` makes that exit 0, while
+# ordinary names make it `command not found` (127). With only ordinary names the arm's "never 0" holds
+# even with the mechanism removed — measured by two reviewers, which is why this file is here.
+printf 'x\n' >"$YQ/true"; git -C "$YQ" add true
 git -C "$YQ" add . >/dev/null; git -C "$YQ" commit -qm yq1
 git -C "$YQ" checkout -q --detach "$YQC0"
 printf 'PRECIOUS-SWEEP\n' >"$YQ/ysecret.txt"
@@ -874,13 +879,55 @@ Y16_BAD=""
 for y16n in 6 7 8 9 10 12 16 20 40; do
   RC=0
   ( ulimit -n "$y16n" 2>/dev/null; TMPDIR="$YSCR2" bash "$SCRIPT_DIR/ignored-collision.sh" "$YQ" refs/heads/yqbase >/dev/null 2>&1 ) || RC=$?
-  [ "$RC" -eq 0 ] && Y16_BAD="$Y16_BAD $y16n"
+  [ "$RC" -eq 0 ] && Y16_BAD="$Y16_BAD limit$y16n"
 done
+# ⛔ AND THE SHAPE A LIMIT FLOOR CANNOT EXPRESS: bash takes the HIGHEST FREE fd for its script reader, so
+# an inherited fd block lands that reader on a fixed fd (4-8) at limits the floor calls safe — measured
+# rc 0 over a real collision, end-to-end through the attach (the ignored file was overwritten). This
+# needs its OWN fixture: when the clobber happens bash parses the rest of the "program" out of the diff's
+# path bytes, so only a diff whose single changed path IS a command name yields `0` — with a 300-path
+# list the outcome is `command not found` (127), which the "never 0" assertion would pass over.
+YC="$REAL/ycmdrepo"; YCO="$REAL/yc.git"
+git init -q --bare -b main "$YCO" || exit 1
+git init -q -b main "$YC" || exit 1
+git -C "$YC" config user.email t@t; git -C "$YC" config user.name t
+printf '.worktrees/\ntrue\n' >"$YC/.gitignore"; printf 'a\n' >"$YC/a.txt"
+git -C "$YC" add . >/dev/null; git -C "$YC" commit -qm yc0
+git -C "$YC" remote add origin "$YCO"; git -C "$YC" push -q origin main
+YC0="$(git -C "$YC" rev-parse HEAD)"
+git -C "$YC" branch --no-track ycbase; git -C "$YC" checkout -q ycbase
+printf 'UPSTREAM\n' >"$YC/true"; git -C "$YC" add -f true; git -C "$YC" commit -qm yc1
+git -C "$YC" checkout -q --detach "$YC0"
+printf 'PRECIOUS-CMD\n' >"$YC/true"
+assert_eq "$(git -C "$YC" diff --name-only HEAD refs/heads/ycbase | tr '\n' ' ')" "true " "Y16a the fixture's ONLY changed path is a command name (or the clobber cannot answer 0)"
+for y16shape in "16 8 15" "16 9 15" "64 8 63"; do
+  set -- $y16shape; y16lim="$1"; y16lo="$2"; y16hi="$3"
+  RC=0
+  ( ulimit -n "$y16lim" 2>/dev/null
+    y16i="$y16lo"; while [ "$y16i" -le "$y16hi" ]; do eval "exec $y16i</dev/null"; y16i=$((y16i + 1)); done
+    TMPDIR="$YSCR2" bash "$SCRIPT_DIR/ignored-collision.sh" "$YC" refs/heads/ycbase >/dev/null 2>&1 ) || RC=$?
+  [ "$RC" -eq 0 ] && Y16_BAD="$Y16_BAD inherited${y16lo}-${y16hi}@limit${y16lim}"
+done
+assert_eq "$(cat "$YC/true")" "PRECIOUS-CMD" "Y16b …and the hub-local ignored content is untouched by every shape above"
 if [ -z "$Y16_BAD" ]; then
-  ok "Y16 under FD PRESSURE (limits 6-40) the guard never says 'clear'"
+  ok "Y16 under FD PRESSURE (limits 6-40, plus inherited-fd blocks) the guard never says 'clear'"
 else
-  bad "Y16 under FD PRESSURE a real collision read as 'no collision' at limit(s):$Y16_BAD"
+  bad "Y16 under FD PRESSURE a real collision read as 'no collision' at:$Y16_BAD"
 fi
+
+# Y19: `ulimit -n` prints the WORD `unlimited` when RLIMIT_NOFILE is infinity — the MOST headroom there
+# is, so treating it as "unreadable" refused every move on such a box forever (over-block, fail-closed).
+# The value cannot be produced on this host (raising the hard limit is EPERM), so the branch is driven by
+# a shell function that shadows the builtin — the honest form of "this input reaches the code".
+YSHADOW="$REAL/yshadow"; mkdir -p "$YSHADOW"
+cat >"$YSHADOW/ulimit.sh" <<'SHADOWEOF'
+ulimit() { if [ "${1:-}" = "-n" ]; then echo unlimited; else builtin ulimit "$@"; fi; }
+export -f ulimit
+SHADOWEOF
+RC=0
+OUT="$( . "$YSHADOW/ulimit.sh"; TMPDIR="$YSCR2" bash "$SCRIPT_DIR/ignored-collision.sh" "$YQ" refs/heads/yqbase 2>&1 )" || RC=$?
+assert_eq "$RC" "3" "Y19 an 'unlimited' fd table is NOT read as unreadable (the collision is still reported)"
+assert_contains "$OUT" "ysecret.txt" "Y19b …and the path is named"
 
 # Y17: A BROKEN `tr`. Taking check-ignore's status through a pipeline (`git … | tr …`) makes a failing
 # `tr` (status 1) indistinguishable from check-ignore's "no path is ignored", so a REAL collision read as
