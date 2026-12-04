@@ -534,12 +534,38 @@
 #                        window than N.
 #   --workflow <f>       the TEST lane the PR side is read from (and the BASE
 #                        side too, unless `--baseline-workflow` names another —
-#                        see below). Default is
-#                        `python-ci.yml`. NOT cosmetic: an unfiltered main
+#                        see below). NOT cosmetic: an unfiltered main
 #                        window is dominated by cron/watchdog lanes and can
 #                        contain ZERO test runs, so the baseline extracts EMPTY
 #                        and every PR failure reads as new — the bogus zero. See
 #                        THE BOGUS ZERO in ci-failure-set.sh.
+#                        ⛔ THE DEFAULT IS THE LAST RESORT, NOT THE ANSWER (#4301).
+#                        The lane is resolved per repo, in this order (highest
+#                        first), and the resolution is PRINTED as
+#                        `admin-merge: lane from <source> …`:
+#                          1. `--any-workflow`            (no lane filter)
+#                          2. `--workflow <f>` / `--workflow=<f>`
+#                          3. `$CI_FAILURE_SET_WORKFLOW`
+#                          4. the repo's DECLARATION on the BASE branch —
+#                             `.agent-infra-rail.yml` at the repo root, with
+#                             `lane: <workflow file>` and (optionally)
+#                             `shard_prefix: <job-name prefix>`
+#                          5. `python-ci.yml` (the TORTOISE layout)
+#                        The shard family resolves the same way with
+#                        `$ADMIN_MERGE_LANE_JOB_PREFIX` at step 2-3 and `test`
+#                        as the final default. An EXPLICIT selector (1-3) always
+#                        wins: the operator is looking at the repo now, the
+#                        declaration may be stale.
+#                        ⛔ THE DECLARATION IS READ FROM THE BASE BRANCH, NEVER FROM
+#                        THE PR HEAD (nor from a local checkout): the rail grades a
+#                        PR, so a PR must not be able to choose the lane that grades
+#                        it. The read is pinned to the PR's `baseRefName` — the ref
+#                        the merge LANDS INTO — so a branch's declaration can only
+#                        grade a PR that targets that branch, and a merge into it
+#                        lands nothing on the protected base. No file, an unreadable
+#                        file, a malformed or empty one all FAIL CLOSED to the
+#                        defaults above, and the refusals that a wrong default can
+#                        cause name the declaration state and say WHY it was not used.
 #   --any-workflow       drop the lane filter (opt-out; re-opens the bogus zero).
 #                        Written AFTER the `--` separator it is RECOVERED for the
 #                        parser (loudly) rather than handed to gh — but the natural
@@ -864,10 +890,15 @@
 #   ADMIN_MERGE_LANE_JOB_PREFIX          job-name prefix that identifies a TEST
 #                                         shard for the lane-coverage gate
 #                                         (default `test`). A repo whose test
-#                                         shards are named otherwise must set
-#                                         this, or the gate refuses EVERY
-#                                         vacuous comparison (fail-closed: an
-#                                         unreadable lane is never `the same`).
+#                                         shards are named otherwise can declare
+#                                         this as `shard_prefix:` in
+#                                         `.agent-infra-rail.yml` on its base
+#                                         branch (#4301) — this variable is the
+#                                         explicit override and wins over that
+#                                         declaration. Without either, the gate
+#                                         refuses EVERY vacuous comparison
+#                                         (fail-closed: an unreadable lane is
+#                                         never `the same`).
 #                                         A job outside the prefix LEAVES the
 #                                         comparison — narrowing it disables the
 #                                         gate for the excluded family.
@@ -6717,6 +6748,244 @@ lane_applicable() {
   return 0
 }
 
+# ── THE LANE AND THE SHARD FAMILY ARE REPO FACTS (#4301) ───────────────────
+# BOTH were GLOBAL defaults — the lane `python-ci.yml` and the shard family `test`,
+# two TORTOISE layouts. A repo whose CI lives in `ci.yml` and whose only test job
+# is named `Unit tests` therefore got THREE FALSE REFUSALS on a fully green tree
+# (measured on DMeer #1697/#1702, 2026-12-03): an `HTTP 404` for a workflow it does
+# not have, then `NOT COMPARABLE … the shard FAMILY selects nothing … NONE is named
+# 'test*'`, and then, once BOTH were named by hand, a MERGE whose own success path
+# reported `vacuous comparison`. Only the operator's memory decided which verdict a
+# green PR got — that is the defect, not the refusal.
+#
+# So both are DECLARED by the repo, in one small file at the repo root:
+#
+#     # .agent-infra-rail.yml — in the repo's own tree, on the BASE branch
+#     lane: ci.yml                  # a workflow FILE name, not a display name
+#     shard_prefix: "Unit tests"    # a job-NAME prefix; quote it if it has spaces
+#
+# and RESOLVED per repo, once, with the old defaults as the fallback.
+#
+# ⛔ READ FROM THE BASE BRANCH, NEVER FROM THE PR HEAD. The rail grades a PR, so a
+# PR must not be able to choose the lane that grades it. The read is pinned to the
+# PR's own `baseRefName` (`gh api …/contents/<file>?ref=<base>`), which is the ref
+# the merge LANDS INTO — so the only way a branch's declaration can grade a PR is
+# for the PR to be retargeted at that branch, and a merge into it lands nothing on
+# the protected base. (§0b reads the WORKFLOW FILE at the HEAD, because its question
+# is about the head's own trigger block; this is the mirror question, and it takes
+# the mirror ref. Same seam, opposite pin, and both are deliberate.)
+#
+# ⛔ FAIL CLOSED, AND SAY WHY. No file, an unreadable file, a malformed value or an
+# empty one all leave the BUILT-IN defaults in place, and every refusal that a wrong
+# default can cause names the declaration state through `rail_decl_note` — an
+# operator must never again have to infer `.agent-infra-rail.yml` from an HTTP 404
+# about somebody else's workflow file.
+#
+# The format is deliberately NOT YAML-parsed: one `key: value` per line, so the rail
+# keeps no parser dependency and no parser can mangle a value. It is still a YAML
+# mapping (a `key: value` line IS valid YAML), and the rail reads exactly the two
+# keys below.
+RAIL_DECL_PATH=".agent-infra-rail.yml"
+RAIL_DECL_STATUS=""   # unreadable | empty | malformed | ok
+RAIL_DECL_LANE=""     # declared lane FILE name; empty unless status=ok
+RAIL_DECL_SHARD=""    # declared shard prefix;   empty unless status=ok
+RAIL_DECL_WHY=""      # human reason; ALWAYS set by rail_decl_read/rail_decl_parse
+RAIL_DECL_REF=""      # the base ref the read was pinned to ("" = never read)
+# The two resolution sources, for the printed line and for `rail_decl_note`.
+LANE_SOURCE=""; LANE_SOURCE_TXT=""
+SHARD_SOURCE=""; SHARD_SOURCE_TXT=""
+
+# rail_decl_parse <body> — parse a declaration body into RAIL_DECL_LANE /
+# RAIL_DECL_SHARD / RAIL_DECL_STATUS / RAIL_DECL_WHY.
+#
+# ⛔ INLINE COMMENTS ARE NOT STRIPPED, ON PURPOSE. Real test-job names carry a
+# parenthesised issue reference (DMeer's `Regression guards — #375 like-before-follow`,
+# `Probe side-effect gate (#821)`), so `#` is a LEGAL character in a shard prefix and
+# cutting at the first `#` would silently truncate the family — the very silent
+# narrowing this file exists to prevent. Whole-line comments (first non-blank char
+# is `#`) are skipped.
+#
+# ⛔ MALFORMED DROPS BOTH KEYS. A half-read declaration would grade with a mix of
+# repo fact and built-in guess, which is worse than either — the operator would see
+# a merge refused against a family nobody declared and have no line to blame.
+rail_decl_parse() {
+  local body="$1" line trim key val from="" lane="" shard="" bad=""
+  # ⛔ CLEARED FIRST. The parser must never be able to answer with a value from a
+  # PREVIOUS body — that is the stale-flag class this repo names explicitly, and a
+  # leftover here would let a malformed declaration grade with an older repo fact.
+  RAIL_DECL_LANE=""; RAIL_DECL_SHARD=""; RAIL_DECL_STATUS=""; RAIL_DECL_WHY=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    # ltrim, then skip blank lines and WHOLE-LINE comments
+    trim="${line#"${line%%[![:space:]]*}"}"
+    case "$trim" in '' | '#'*) continue ;; esac
+    # A recognised key requires its own colon. A line without one is not a
+    # `key: value` declaration (a YAML list item, a nested block, …) and is
+    # IGNORED rather than diagnosed: this file only speaks about two keys.
+    case "$trim" in *:*) : ;; *) continue ;; esac
+    key="${trim%%:*}"
+    key="${key%"${key##*[![:space:]]}"}"      # rtrim the key
+    val="${trim#*:}"
+    val="${val#"${val%%[![:space:]]*}"}"        # ltrim the value
+    val="${val%"${val##*[![:space:]]}"}"        # rtrim the value
+    # ONE layer of matching surrounding quotes, so a value with spaces (or one
+    # starting with `#`) can be written either way.
+    case "$val" in
+      \"*\") val="${val#\"}"; val="${val%\"}" ;;
+      \'*\') val="${val#\'}"; val="${val%\'}" ;;
+    esac
+    case "$key" in
+      lane)
+        # ⛔ A VALUE THAT IS NOT A FILE NAME IS REFUSED, not passed through. The
+        # lane is joined into `.github/workflows/<lane>` (§0b) and into a contents
+        # URL, so `--workflow`'s display-name tolerance does NOT apply here: a
+        # declaration names the FILE. This also makes `..`/absolute paths
+        # unrepresentable rather than merely unlikely.
+        case "$val" in
+          '') bad="the 'lane:' key declares no value" ;;
+          -* | */* | *\\*) bad="'lane: $val' is not a workflow FILE name (a value beginning with '-' or containing '/' cannot be one)" ;;
+          *.yml | *.yaml) lane="$val" ;;
+          *) bad="'lane: $val' is not a workflow FILE name (it must end in .yml or .yaml — the rail reads .github/workflows/<lane>)" ;;
+        esac ;;
+      shard_prefix)
+        if [ -n "$val" ]; then shard="$val"; else bad="the 'shard_prefix:' key declares no value"; fi ;;
+      *) : ;;   # an unknown key is not this file's business (forward compatible)
+    esac
+  done <<< "$body"
+  if [ -n "$bad" ]; then
+    RAIL_DECL_STATUS="malformed"
+    RAIL_DECL_WHY="the declaration is MALFORMED — $bad — so NEITHER key is trusted (a half-read declaration would grade with a mix of repo fact and built-in guess)"
+    return 0
+  fi
+  if [ -z "$lane" ] && [ -z "$shard" ]; then
+    RAIL_DECL_STATUS="empty"
+    RAIL_DECL_WHY="the declaration is READABLE but declares neither 'lane:' nor 'shard_prefix:'"
+    return 0
+  fi
+  RAIL_DECL_LANE="$lane"
+  RAIL_DECL_SHARD="$shard"
+  RAIL_DECL_STATUS="ok"
+  [ -n "$lane" ] || from="$from lane=<undeclared>"
+  [ -n "$shard" ] || from="$from shard_prefix=<undeclared>"
+  RAIL_DECL_WHY="the declaration supplied$( [ -n "$lane" ] && printf " lane='%s'" "$lane" )$( [ -n "$shard" ] && printf " shard_prefix='%s'" "$shard" )$from — each key it did not declare keeps its built-in default"
+  return 0
+}
+
+# rail_decl_read <api-slug|""> <base-ref> — fetch and parse the declaration from
+# the BASE branch. Never fails, never exits: a caller that finds RAIL_DECL_STATUS
+# is not `ok` keeps the built-in defaults (fail closed).
+#
+# ⛔ THE SLUG ARRIVES ALREADY PREFIXED (`repos/<owner>/<repo>`), which is the form every
+# other fetch helper in this rail takes — `$slug` carrying `repos/` is the #1569
+# convention, and a helper that prefixed it again would compose `repos/repos/…` (a 404
+# whose empty body reads as "no declaration" and silently restores the defaults).
+#
+# ⛔ THE REF IS MANDATORY AND IS NEVER DEFAULTED TO THE HEAD. An unresolvable base
+# ref reads NOTHING — `main` would be a guess about a repo the rail has not
+# established anything about, and the head is the one ref the graded PR controls.
+rail_decl_read() {
+  local slug="$1" ref="$2" url="" body="" errf="" errtxt="" rc=0
+  RAIL_DECL_STATUS="unreadable"
+  RAIL_DECL_LANE=""; RAIL_DECL_SHARD=""; RAIL_DECL_REF="$ref"
+  if [ -z "$ref" ]; then
+    RAIL_DECL_WHY="the PR's base ref could not be resolved, so $RAIL_DECL_PATH could not be located on it — and a declaration is NEVER read from the PR head (a PR must not choose the lane that grades it)"
+    return 0
+  fi
+  if [ -n "$slug" ]; then url="$slug/contents/$RAIL_DECL_PATH"
+  else url="repos/{owner}/{repo}/contents/$RAIL_DECL_PATH"; fi
+  errf="$(mktemp "${TMPDIR:-/tmp}/admin-merge-decl.XXXXXX" 2>/dev/null || true)"
+  # The raw body (`Accept: …vnd.github.raw`) is what the parser reads, and the
+  # fetch is pinned to the BASE ref. gh's own diagnostic is captured: a 404 (no
+  # such file on that ref) and a rate-limit/outage are the same empty answer to
+  # this code, but they are NOT the same thing to the operator, and gh names which.
+  body="$($GH api "$url" -X GET -f "ref=$ref" -H 'Accept: application/vnd.github.raw' 2>"${errf:-/dev/null}")" || rc=$?
+  [ "$rc" -eq 0 ] || body=""
+  if [ -n "$errf" ] && [ -s "$errf" ]; then
+    errtxt="$(tail -n 1 "$errf" 2>/dev/null || true)"
+  fi
+  [ -n "$errf" ] && rm -f "$errf"
+  if [ -z "$body" ]; then
+    RAIL_DECL_WHY="the read of $RAIL_DECL_PATH at ref '$ref' (the base branch) returned NOTHING — either there is no declaration on that ref or the read failed"
+    [ -n "$errtxt" ] && RAIL_DECL_WHY="$RAIL_DECL_WHY (gh said: $errtxt)"
+    return 0
+  fi
+  rail_decl_parse "$body"
+  return 0
+}
+
+# rail_lane_resolve — the RESOLUTION ORDER, applied ONCE and PRINTED (#4301).
+#
+#   lane          --any-workflow > --workflow > $CI_FAILURE_SET_WORKFLOW
+#                 > the repo's declaration (base branch) > python-ci.yml
+#   shard family  $ADMIN_MERGE_LANE_JOB_PREFIX > the repo's declaration > test
+#
+# An EXPLICIT operator selector always wins (the operator is looking at the repo
+# now; the declaration may be stale), and a declaration always wins over a
+# DEFAULT — a default is not a claim about this repo at all, which is the whole
+# defect this resolves.
+#
+# Reads WORKFLOW / LANE_WORKFLOW_EXPLICIT / ANY_WORKFLOW / LANE_JOB_PREFIX /
+# LANE_JOB_PREFIX_EXPLICIT and RAIL_DECL_*; writes WORKFLOW, LANE_JOB_PREFIX and
+# the SOURCE strings the printed line and `rail_decl_note` quote.
+rail_lane_resolve() {
+  local lane_disp=""
+  if [ "${ANY_WORKFLOW:-0}" -eq 1 ]; then
+    LANE_SOURCE="any-workflow"
+    LANE_SOURCE_TXT="--any-workflow (no lane filter at all)"
+    lane_disp="<filter dropped — no lane is read>"
+  elif [ "${LANE_WORKFLOW_EXPLICIT:-0}" -eq 1 ]; then
+    LANE_SOURCE="flag"
+    LANE_SOURCE_TXT="--workflow (explicit)"
+  elif [ -n "${CI_FAILURE_SET_WORKFLOW:-}" ]; then
+    WORKFLOW="$CI_FAILURE_SET_WORKFLOW"
+    LANE_SOURCE="env"
+    LANE_SOURCE_TXT="\$CI_FAILURE_SET_WORKFLOW (explicit)"
+  elif [ "${RAIL_DECL_STATUS:-}" = "ok" ] && [ -n "${RAIL_DECL_LANE:-}" ]; then
+    WORKFLOW="$RAIL_DECL_LANE"
+    LANE_SOURCE="declaration"
+    LANE_SOURCE_TXT="the repo's declaration ($RAIL_DECL_REF:$RAIL_DECL_PATH, read from the base branch)"
+  else
+    WORKFLOW="python-ci.yml"
+    LANE_SOURCE="default"
+    LANE_SOURCE_TXT="the built-in default (NOTHING declared this lane)"
+  fi
+  if [ "${LANE_JOB_PREFIX_EXPLICIT:-0}" -eq 1 ]; then
+    SHARD_SOURCE="env"
+    SHARD_SOURCE_TXT="\$ADMIN_MERGE_LANE_JOB_PREFIX (explicit)"
+  elif [ "${RAIL_DECL_STATUS:-}" = "ok" ] && [ -n "${RAIL_DECL_SHARD:-}" ]; then
+    LANE_JOB_PREFIX="$RAIL_DECL_SHARD"
+    SHARD_SOURCE="declaration"
+    SHARD_SOURCE_TXT="the repo's declaration ($RAIL_DECL_REF:$RAIL_DECL_PATH, read from the base branch)"
+  else
+    LANE_JOB_PREFIX="test"
+    SHARD_SOURCE="default"
+    SHARD_SOURCE_TXT="the built-in default (NOTHING declared this family)"
+  fi
+  if [ "${ANY_WORKFLOW:-0}" -ne 1 ]; then lane_disp="${WORKFLOW:-<none>}"; fi
+  info "admin-merge: lane from $LANE_SOURCE_TXT — '$lane_disp'"
+  info "admin-merge: shard family from $SHARD_SOURCE_TXT — '${LANE_JOB_PREFIX}*'"
+  # A declaration that was READ and NOT used is never silent: the repo owner would
+  # otherwise believe a broken declaration is in force. An ABSENT one stays quiet on
+  # the happy path (most repos need none) — the refusal paths state it.
+  case "${RAIL_DECL_STATUS:-}" in
+    ok | unreadable) : ;;
+    *) info "admin-merge: … the repo declaration was NOT used ($RAIL_DECL_STATUS): $RAIL_DECL_WHY" ;;
+  esac
+  return 0
+}
+
+# rail_decl_note — the LANE and SHARD provenance at a REFUSAL (#4301). ONE spelling,
+# called by every refusal a wrong default can cause, so a reader sees which value won
+# and — when the repo's declaration did not supply it — exactly why not.
+rail_decl_note() {
+  say_err "   lane '${WORKFLOW:-<none>}' — source: ${LANE_SOURCE_TXT:-not resolved}"
+  say_err "   shard family '${LANE_JOB_PREFIX}*' — source: ${SHARD_SOURCE_TXT:-not resolved}"
+  case "${RAIL_DECL_STATUS:-}" in
+    ok) : ;;
+    *) say_err "   the repo declaration (${RAIL_DECL_REF:+$RAIL_DECL_REF:}$RAIL_DECL_PATH) did NOT supply it: ${RAIL_DECL_WHY:-not read}" ;;
+  esac
+  return 0
+}
+
 # lane_no_pr_trigger <reason> — TRUE (0) only when the MEASURED applicability
 # reason is the STRUCTURAL class: the lane's own `on:` block declares neither
 # `pull_request` nor `pull_request_target`, whatever else it declares (#2465).
@@ -9668,6 +9937,14 @@ validate_rail_bounds() {
 main() {
   local PR="" MAIN_RUNS="${MAIN_RUNS:-10}" REPO="" DRY_RUN=0 NO_RERUN=0
   local WORKFLOW="${CI_FAILURE_SET_WORKFLOW:-python-ci.yml}" ANY_WORKFLOW=0
+  # ── #4301: WAS THE LANE NAMED, OR MERELY DEFAULTED? ──────────────────────
+  # The resolution order puts an EXPLICIT selector above the repo's declaration and
+  # the declaration above the built-in default, so the parser has to remember which
+  # of the two it is holding. `CI_FAILURE_SET_WORKFLOW` is read at resolution time
+  # (it is an explicit selector too, and it may be exported by the caller).
+  local LANE_WORKFLOW_EXPLICIT=0
+  local LANE_JOB_PREFIX_EXPLICIT=0
+  [ -n "${ADMIN_MERGE_LANE_JOB_PREFIX:-}" ] && LANE_JOB_PREFIX_EXPLICIT=1
   # The BASE-side lane, when the operator names one (see --baseline-workflow).
   # Empty means "the same lane as --workflow" — the pre-existing behaviour, so a
   # rail invocation that does not use the flag is byte-unchanged.
@@ -9748,7 +10025,7 @@ main() {
           say_err "   silent widening; pass --any-workflow if that is what you mean."
           exit 2
         fi
-        WORKFLOW="$2"; shift 2 ;;
+        WORKFLOW="$2"; LANE_WORKFLOW_EXPLICIT=1; shift 2 ;;
       --any-workflow) ANY_WORKFLOW=1; shift ;;
       --baseline-workflow)
         # ⛔ A TRAILING FLAG (no value) MUST BE REFUSED, NOT SHIFTED PAST THE END.
@@ -9927,7 +10204,7 @@ main() {
     while [ "$ri" -lt "$rn" ]; do
       case "${RECOVERED[$ri]}" in
         --any-workflow) ANY_WORKFLOW=1; ri=$((ri + 1)) ;;
-        --workflow) WORKFLOW="${RECOVERED[$((ri + 1))]:-}"; ri=$((ri + 2)) ;;
+        --workflow) WORKFLOW="${RECOVERED[$((ri + 1))]:-}"; LANE_WORKFLOW_EXPLICIT=1; ri=$((ri + 2)) ;;
         --baseline-workflow) BASELINE_WORKFLOW="${RECOVERED[$((ri + 1))]:-}"; BASELINE_WORKFLOW_SET=1; ri=$((ri + 2)) ;;
         *) ri=$((ri + 1)) ;;
       esac
@@ -10081,6 +10358,20 @@ main() {
   # point where its answer starts pinning every downstream call.)
   local repo_args=()
   [ -n "$REPO" ] && repo_args=(--repo "$REPO")
+
+  # ── THE LANE AND THE SHARD FAMILY ARE REPO FACTS, RESOLVED ONCE (#4301) ──
+  # Read the repo's declaration from the ref the merge LANDS INTO — the PR's own
+  # `baseRefName`, never the head — then apply the precedence and PRINT the answer,
+  # BEFORE anything reads a lane. An unresolvable base ref reads NOTHING, so the
+  # built-in defaults stay in force exactly as they did before this existed.
+  local decl_base="" decl_slug=""
+  # shellcheck disable=SC2086
+  decl_base="$(resolve_base_ref "$PR" ${repo_args[@]+"${repo_args[@]}"} 2>/dev/null || true)"
+  # the #1569 convention: the API slug ALREADY carries `repos/`, so the helper never
+  # composes the prefix a second time.
+  [ -n "$REPO" ] && decl_slug="repos/$REPO"
+  rail_decl_read "$decl_slug" "$decl_base"
+  rail_lane_resolve
 
   # The lane both sides are read from. An unfiltered main window is how the
   # baseline reads EMPTY while main is red (the bogus zero) — so the filter is
@@ -10600,6 +10891,11 @@ main() {
         local lane_why_unmeasured="${LANE_APPLICABILITY_REASON:-}"
         [ -n "$lane_why_unmeasured" ] || lane_why_unmeasured="the lane applicability could not be measured"
         info "admin-merge: … LANE APPLICABILITY UNMEASURED — keeping the lane filter '$WORKFLOW' (fail closed: an unreadable exemption is not an exemption). Reason: $lane_why_unmeasured. If this lane can in fact never attach a run to a PR head (a reusable workflow_call-only lane is the common case), pass --any-workflow: the FIRST-CHECKS wait would otherwise burn its whole window on a run that cannot exist (#2465)."
+        # #4301: a lane that cannot be READ is the signature of a lane that is not
+        # this repo's CI at all, so name WHERE the value came from. An operator who
+        # never passed --workflow learns here that the rail used a built-in default
+        # and how to declare the real one — instead of chasing an HTTP 404.
+        rail_decl_note
         ;;
     esac
   fi
@@ -12303,6 +12599,11 @@ $attribution_line"
             say_err "   cannot be told from 'both sides were clean' when the shard lists are not"
             say_err "   readable — and an unreadable shard list is NOT an empty one." ;;
         esac
+        # #4301: A FAMILY THAT SELECTED NOTHING IS VERY OFTEN A REPO FACT THE RAIL
+        # GUESSED. State both values and their sources before the reason, so the
+        # remedy (declare them) is available at the refusal rather than inferred
+        # from a 404 further up the log.
+        rail_decl_note
         say_err "   WHY: ${LANE_PARITY_REASON}."
         # #2842: THE REMEDY MUST CARRY A VALUE THAT WORKS. Naming the knob and the
         # names it saw still leaves the operator to guess the value, and the guess the
