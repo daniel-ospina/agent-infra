@@ -66,7 +66,9 @@ DIFF_LIST="$(mktemp "${TMPDIR:-/tmp}/ignored-collision-diff.XXXXXX")" \
   || { echo "ignored-collision: could not create a scratch file" >&2; exit 1; }
 HIT_LIST="$(mktemp "${TMPDIR:-/tmp}/ignored-collision-hits.XXXXXX")" \
   || { rm -f "$DIFF_LIST"; echo "ignored-collision: could not create a scratch file" >&2; exit 1; }
-trap 'rm -f "${DIFF_LIST:-}" "${HIT_LIST:-}"' EXIT
+NAMES_LIST="$(mktemp "${TMPDIR:-/tmp}/ignored-collision-names.XXXXXX")" \
+  || { rm -f "$DIFF_LIST" "$HIT_LIST"; echo "ignored-collision: could not create a scratch file" >&2; exit 1; }
+trap 'rm -f "${DIFF_LIST:-}" "${HIT_LIST:-}" "${NAMES_LIST:-}"' EXIT
 
 # The changed-path list: written by a checked command, read back through a CHECKED fd. An unopenable
 # list would otherwise present as an empty one — "no changed paths", i.e. no collision.
@@ -140,18 +142,50 @@ if [ "$HITS" -gt 0 ]; then
     echo "ignored-collision: the candidate list at $HIT_LIST no longer resolves — cannot determine" >&2
     exit 1
   fi
+  # ⛔ PROVE THE REDIRECT INSTALLS BEFORE TRUSTING ANY STATUS THAT FOLLOWS IT. bash reports a failed
+  # `<&8` install as status **1** — which is ALSO check-ignore's own "no path is ignored". Without the
+  # probe below the two are the same number, so a failure to install the redirect reads as a CLEAN
+  # answer: measured over a fixture with a REAL collision, `ulimit -n 9` → `rc 0` (the only output was
+  # bash's `8: Bad file descriptor`), while the same fixture answers `rc 3` at any normal limit. Every
+  # caller treats `0` as clear and proceeds to `git checkout` / `git reset --hard`. This is the same
+  # conflation the `< "$HIT_LIST"` form had, one level in — the checked `exec 8<` protects the OPEN, not
+  # the redirect at execution time.
+  if ! ( : <&8 ); then
+    echo "ignored-collision: could not install the candidate-list read on fd 8 — cannot determine" >&2
+    exit 1
+  fi
   # One batched `check-ignore --stdin` (a stale hub's diff is thousands of paths; one process per path
-  # would be thousands of subprocesses). rc 0 = at least one path IS ignored, 1 = none, >1 = an error —
-  # so the FLAG is taken from the command's own contract, and the names are only for the operator.
+  # would be thousands of subprocesses), with its status taken from the COMMAND ALONE — not from a
+  # pipeline, where a failing `tr` would mask it (measured: a `tr` exiting 1 turned a `check-ignore` error
+  # AND a real collision into a clean `rc 0`).
+  if ! exec 4>> "$NAMES_LIST"; then
+    echo "ignored-collision: could not open the ignored-path list at $NAMES_LIST" >&2
+    exit 1
+  fi
   RC=0
-  IGNORED_OUT="$(git -C "$REPO" check-ignore -z --stdin <&8 | tr '\0' '\n')" || RC=$?
+  git -C "$REPO" check-ignore -z --stdin <&8 >&4 || RC=$?
+  exec 4>&-
   exec 8<&-
   if [ "$RC" -gt 1 ]; then
     echo "ignored-collision: could not determine the ignore status of $REPO's local paths" >&2
     exit 1
   fi
-  if [ "$RC" -eq 0 ] && [ -n "$IGNORED_OUT" ]; then
+  # ⛔ THE VERDICT IS `check-ignore`'s OWN CONTRACT — 0 means at least one path IS ignored — and it does
+  # NOT depend on the names. The names are read afterwards, only to give the operator the remedy, and a
+  # failure to read them is a REFUSAL rather than a silently smaller list.
+  if [ "$RC" -eq 0 ]; then
     FOUND=1
+    if ! exec 5< "$NAMES_LIST"; then
+      echo "ignored-collision: could not reopen the ignored-path list at $NAMES_LIST" >&2
+      exit 1
+    fi
+    NAMES_RC=0
+    IGNORED_OUT="$(tr '\0' '\n' <&5)" || NAMES_RC=$?
+    exec 5<&-
+    if [ "$NAMES_RC" -ne 0 ]; then
+      echo "ignored-collision: could not read the ignored-path names — cannot determine" >&2
+      exit 1
+    fi
     COLLIDES="${COLLIDES}${IGNORED_OUT}"$'\n'
   fi
 fi

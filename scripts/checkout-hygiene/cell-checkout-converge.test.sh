@@ -811,7 +811,8 @@ assert_contains "$OUT" "could not" "Y13 …and it says it could not"
 # ⛔ MEASURED FAIL-OPEN THIS PINS: an earlier cut re-opened the scratch files BY PATH per candidate and
 # decided with `[ -s "$COLLIDE_FILE" ]`, so unlinking either one mid-run made a real collision read as
 # `rc 0`. `$TMPDIR` on a cell is the durable root every lane shares, so a sweep is not hypothetical — and
-# the window is the whole run (~35 s on a 50 000-path diff). The arm runs a private scratch dir (so it
+# the window is the whole run (measured: 0.7 s at 20 000 changed paths here, and far longer on the
+# earlier per-candidate cut). The arm runs a private scratch dir (so it
 # cannot disturb another run) with a big enough diff to give the sweeper a real chance; whichever side
 # wins, the assertion is the same and is NOT flaky: a collision exists, so `0` is wrong.
 YSCR="$REAL/yscratch"; mkdir -p "$YSCR"
@@ -831,6 +832,13 @@ printf 'UPSTREAM-OWNED\n' >"$YQ/ysecret.txt"; git -C "$YQ" add -f ysecret.txt
 git -C "$YQ" add . >/dev/null; git -C "$YQ" commit -qm yq1
 git -C "$YQ" checkout -q --detach "$YQC0"
 printf 'PRECIOUS-SWEEP\n' >"$YQ/ysecret.txt"
+# ⛔ THE PRECONDITION IS ASSERTED FIRST. Without it a fixture that stops colliding still passes: the
+# sweep alone makes the helper refuse, so the `*)` branch (which accepts any refusal wording) is green on
+# a box with NOTHING to collide with — measured by review round 6, Reviewer A, and the arm was then
+# reporting 189 passed over a fixture whose collision had been removed.
+OUT="$(TMPDIR="$YSCR" bash "$SCRIPT_DIR/ignored-collision.sh" "$YQ" refs/heads/yqbase 2>&1)"; RC=$?
+assert_eq "$RC" "3" "Y14a the fixture really collides (an UNSWEPT run is exit 3)"
+assert_contains "$OUT" "ysecret.txt" "Y14b …and the unswept run NAMES the path"
 ( i=0; while [ "$i" -lt 3000 ]; do
     for f in "$YSCR"/ignored-collision-*; do [ -e "$f" ] && rm -f "$f"; done
     i=$((i + 1))
@@ -854,6 +862,34 @@ case "$RC" in
      esac;;
 esac
 assert_eq "$(cat "$YQ/ysecret.txt")" "PRECIOUS-SWEEP" "Y15b …and the hub-local content is untouched"
+
+# Y16: FD PRESSURE. bash reports a failed `<&8` redirect install as status 1 — the same number as
+# check-ignore's "no path is ignored" — so without a probe a real collision reads as a CLEAN answer.
+# Measured before the fix: `ulimit -n 9` → `rc 0` over a fixture that answers `rc 3` at any normal limit.
+# The assertion is "never 0", so it holds on a host whose fd table differs (or where the limit cannot be
+# lowered — the run is then simply normal and passes).
+YSCR2="$REAL/yscratch2"; mkdir -p "$YSCR2"
+RC=0
+( ulimit -n 9 2>/dev/null; TMPDIR="$YSCR2" bash "$SCRIPT_DIR/ignored-collision.sh" "$YQ" refs/heads/yqbase >/dev/null 2>&1 ) || RC=$?
+if [ "$RC" -ne 0 ]; then
+  ok "Y16 under FD PRESSURE the guard still never says 'clear' (rc=$RC)"
+else
+  bad "Y16 under FD PRESSURE a real collision read as 'no collision' (rc=0)"
+fi
+
+# Y17: A BROKEN PLUMBING BINARY. Taking check-ignore's status through a pipeline (`git … | tr …`) makes a
+# failing `tr` (status 1) indistinguishable from check-ignore's "no path is ignored", so a REAL collision
+# reads as clean — measured by review round 6 (Reviewer B). The status is now the command's alone, and the
+# names conversion has its own `||` arm, so either failure refuses.
+YFAKE="$REAL/yfaketr"; mkdir -p "$YFAKE"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$YFAKE/tr"; chmod +x "$YFAKE/tr"
+RC=0
+( PATH="$YFAKE:$PATH" TMPDIR="$YSCR2" bash "$SCRIPT_DIR/ignored-collision.sh" "$YQ" refs/heads/yqbase >/dev/null 2>&1 ) || RC=$?
+if [ "$RC" -ne 0 ]; then
+  ok "Y17 a broken plumbing binary (tr) is a REFUSAL, never a clean answer (rc=$RC)"
+else
+  bad "Y17 a failing tr turned a real collision into 'no collision' (rc=0)"
+fi
 
 printf '\n── ZB. the success line reads `ahead=` AFTER the attach, not before ──────\n'
 
