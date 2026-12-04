@@ -726,10 +726,11 @@ printf '\n── Y. the SHARED predicate directly, and its fail-closed arm ─�
 # ⛔ ONE PREDICATE, ASKED BY BOTH MOVES, so it is tested as a unit as well as through them. Y1-Y3 pin
 # the three exit codes; Y4-Y11 pin the direction that matters most — an UNREADABLE predicate must never
 # read as "clear", which is the whole reason the helper distinguishes 3 (collision) from 1 (indeterminate)
-# instead of exiting 1 for both. Measured mutants: `*) : ;;` in the pass's ask loop (treat anything that
-# is not a collision as clear) reddens Y5-Y6; the same edit in the ATTACH's arm reddens Y8-Y11. (An
-# earlier note here named Y4 — wrong: Y4 calls the helper directly and cannot be reached by a mutant in
-# any caller. Caught by review round 4, Reviewer A.)
+# instead of exiting 1 for both. Measured mutants: `*) : ;;` in the pass's ask loop reddens Y5-Y6; the
+# same edit in the ATTACH's arm reddens Y8-Y11 (Y11 only because the fixture detaches at a commit the
+# branch does NOT point at — with the detach point AT the tip, a completed attach leaves the same sha and
+# Y11 could never fail; measured by two reviewers). (An earlier note named Y4 — wrong: Y4 calls the helper
+# directly and cannot be reached by a mutant in any caller.)
 YO="$REAL/yo.git"; YR="$REAL/yrepo"; YS="$REAL/yseed"
 git init -q --bare -b main "$YO" || exit 1
 git init -q -b main "$YR" || exit 1
@@ -780,8 +781,17 @@ assert_eq "$(git -C "$YREPO" rev-parse HEAD)" "$YBEFORE" "Y7 …and nothing move
 # Y8-Y11: the ATTACH's own fail-closed arm. It is the last thing between "the helper could not answer"
 # (rc 127 on a partial deployment) and a `git checkout` that overwrites an ignored path. Measured
 # mutant: reverting the attach's `*)` arm to `: ;;` left the whole suite GREEN before this arm existed.
-git -C "$YREPO" checkout -q --detach main
+# The fixture must detach at a commit the BRANCH DOES NOT POINT AT, or "HEAD did not move" is true for
+# a successful attach too and the assertion cannot fail (measured by two reviewers: a mutant that let the
+# attach proceed left Y11 green when the detach point WAS the branch tip).
+printf 'y3\n' >"$YREPO/y3.txt"; git -C "$YREPO" add . >/dev/null; git -C "$YREPO" commit -qm y3
+git -C "$YREPO" checkout -q --detach main~1
 YADETACHED="$(git -C "$YREPO" rev-parse HEAD)"
+if [ "$(git -C "$YREPO" rev-parse refs/heads/main)" != "$(git -C "$YREPO" rev-parse HEAD)" ]; then
+  ok "Y7b the detach point is NOT the branch tip (or Y11 could never fail)"
+else
+  bad "Y7b fixture is wrong: HEAD is AT the branch tip, so Y11 cannot discriminate"
+fi
 OUT="$(bash "$YPART/cell-checkout-converge-attach.sh" "$YREPO" main 2>&1)"; RC=$?
 assert_contains "$OUT" "could not determine" "Y8 the ATTACH refuses when the predicate cannot answer"
 assert_eq "$RC" "1" "Y9 …exit 1 (not 0)"
@@ -796,6 +806,78 @@ git -C "$YREPO" checkout -q main
 OUT="$(TMPDIR="$REAL/does-not-exist-fx1" bash "$SCRIPT_DIR/ignored-collision.sh" "$WR" refs/heads/main 2>&1)"; RC=$?
 assert_eq "$RC" "1" "Y12 no usable scratch space is exit 1 (never a silent 'clear')"
 assert_contains "$OUT" "could not" "Y13 …and it says it could not"
+
+# Y14-Y15: a sweep of the guard's OWN scratch files must not turn a real collision into a clean answer.
+# ⛔ MEASURED FAIL-OPEN THIS PINS: an earlier cut re-opened the scratch files BY PATH per candidate and
+# decided with `[ -s "$COLLIDE_FILE" ]`, so unlinking either one mid-run made a real collision read as
+# `rc 0`. `$TMPDIR` on a cell is the durable root every lane shares, so a sweep is not hypothetical — and
+# the window is the whole run (~35 s on a 50 000-path diff). The arm runs a private scratch dir (so it
+# cannot disturb another run) with a big enough diff to give the sweeper a real chance; whichever side
+# wins, the assertion is the same and is NOT flaky: a collision exists, so `0` is wrong.
+YSCR="$REAL/yscratch"; mkdir -p "$YSCR"
+YQO="$REAL/yq.git"; YQ="$REAL/yqrepo"
+git init -q --bare -b main "$YQO" || exit 1
+git init -q -b main "$YQ" || exit 1
+git -C "$YQ" config user.email t@t; git -C "$YQ" config user.name t
+printf '.worktrees/\nysecret.txt\n' >"$YQ/.gitignore"
+i=1; while [ "$i" -le 300 ]; do printf 'f%s\n' "$i" >"$YQ/f$i.txt"; i=$((i + 1)); done
+git -C "$YQ" add . >/dev/null; git -C "$YQ" commit -qm yq0
+git -C "$YQ" remote add origin "$YQO"; git -C "$YQ" push -q origin main
+YQC0="$(git -C "$YQ" rev-parse HEAD)"
+git -C "$YQ" branch --no-track yqbase
+git -C "$YQ" checkout -q yqbase
+i=1; while [ "$i" -le 300 ]; do printf 'g%s\n' "$i" >"$YQ/f$i.txt"; i=$((i + 1)); done
+printf 'UPSTREAM-OWNED\n' >"$YQ/ysecret.txt"; git -C "$YQ" add -f ysecret.txt
+git -C "$YQ" add . >/dev/null; git -C "$YQ" commit -qm yq1
+git -C "$YQ" checkout -q --detach "$YQC0"
+printf 'PRECIOUS-SWEEP\n' >"$YQ/ysecret.txt"
+( i=0; while [ "$i" -lt 3000 ]; do
+    for f in "$YSCR"/ignored-collision-*; do [ -e "$f" ] && rm -f "$f"; done
+    i=$((i + 1))
+  done ) &
+YSWEEPER=$!
+OUT="$(TMPDIR="$YSCR" bash "$SCRIPT_DIR/ignored-collision.sh" "$YQ" refs/heads/yqbase 2>&1)"; RC=$?
+wait "$YSWEEPER" 2>/dev/null || true
+if [ "$RC" -ne 0 ]; then
+  ok "Y14 a swept scratch file is NEVER a clean answer (rc=$RC)"
+else
+  bad "Y14 a swept scratch file read as 'no collision' (rc=0) — the fail-open is back"
+fi
+case "$RC" in
+  3) assert_contains "$OUT" "ysecret.txt" "Y15 …and a collision that was seen is still NAMED";;
+  # Which scratch file the sweep wins decides which read refuses ("could not …" for the changed-path or
+  # candidate list, "no longer resolves" for the read-back), so both refusal wordings are accepted —
+  # what is asserted is that the refusal is EXPLICIT (never a silent 1, and never a 0).
+  *) case "$OUT" in
+       *"could not"*|*"no longer resolves"*) ok "Y15 …or the vanished list is a REFUSAL in words";;
+       *) bad "Y15 …rc=$RC with no refusal reason: [${OUT:-<empty>}]";;
+     esac;;
+esac
+assert_eq "$(cat "$YQ/ysecret.txt")" "PRECIOUS-SWEEP" "Y15b …and the hub-local content is untouched"
+
+printf '\n── ZB. the success line reads `ahead=` AFTER the attach, not before ──────\n'
+
+# ⛔ A DETACHED hub standing AT the upstream tip whose LOCAL base carries an unpushed commit: behind=0, so
+# no gate fires and the pass attaches — a real move. `ahead` was read against the detached HEAD, i.e. 0,
+# and the success line then reported `ahead=0` about a base that is 1 ahead (measured by review round 5).
+# One line mixing a pre-move reading with a post-move `head=` misdescribes the box — the same family as
+# `head_before=` being rewritten, and the reason `ahead=` exists on this line at all.
+ZBO="$REAL/zbo.git"; ZBR="$REAL/zbrepo"
+git init -q --bare -b main "$ZBO" || exit 1
+git init -q -b main "$ZBR" || exit 1
+git -C "$ZBR" config user.email t@t; git -C "$ZBR" config user.name t
+printf '.worktrees/\n' >"$ZBR/.gitignore"; printf 'zb\n' >"$ZBR/zb.txt"
+git -C "$ZBR" add . >/dev/null; git -C "$ZBR" commit -qm zb0
+git -C "$ZBR" remote add origin "$ZBO"; git -C "$ZBR" push -q origin main
+printf 'zb1\n' >"$ZBR/zb1.txt"; git -C "$ZBR" add . >/dev/null; git -C "$ZBR" commit -qm zb1
+git -C "$ZBR" checkout -q --detach origin/main
+assert_eq "$(git -C "$ZBR" rev-list --count HEAD..origin/main)" "0" "ZB0a the hub is AT the upstream tip (nothing to advance)"
+assert_eq "$(git -C "$ZBR" rev-list --count origin/main..refs/heads/main)" "1" "ZB0b …yet the LOCAL base carries an unpushed commit"
+OUT="$(CELL_CONVERGE_STATE_DIR="$STATE" bash "$PASS_SH" --repo "$ZBR" --apply 2>&1)"; RC=$?
+assert_contains "$OUT" "converge=attached" "ZB1 the pass attaches (a real move, no advance to make)"
+assert_eq "$RC" "0" "ZB2 …exit 0"
+assert_contains "$OUT" "ahead=1" "ZB3 …and the line reports the POST-attach ahead=, not the pre-attach 0"
+assert_eq "$(git -C "$ZBR" rev-list --count origin/main..HEAD)" "1" "ZB4 …which is TRUE of the tree, not just of the line"
 
 printf '\n── Z. a DETACHED hub whose local base is diverged is refused in BOTH modes ────\n'
 

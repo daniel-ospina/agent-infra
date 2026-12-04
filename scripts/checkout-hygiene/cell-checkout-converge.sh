@@ -163,8 +163,10 @@ some arm (a label advertised here that no run can print is how a `--help` starts
   ignored-collision          the move this pass would make writes a path this hub holds as a local
                              IGNORED file (a hub's `.env`, typically). `git checkout`, `git reset
                              --hard` AND a plain `git merge` all overwrite an ignored path SILENTLY
-                             (measured; only `git merge --no-overwrite-ignore` aborts), and `salvage`
-                             captures no ignored content — so nothing could recover it.
+                             (measured), and `--no-overwrite-ignore` aborts only on the FAST-FORWARD
+                             path — a non-fast-forward merge ignores it (measured) — so the predicate,
+                             not the flag, is the guard. `salvage` captures no ignored content, so
+                             nothing could recover it.
                              Asked of the SHARED `ignored-collision.sh`, the same predicate both
                              moves use, in BOTH modes; `target=` names the ref it would write
   ignored-collision-unreadable  that predicate could not answer, so nothing may be assumed about the
@@ -517,10 +519,10 @@ converge_one() { # <repo>
     return 3
   fi
   # ⛔ THE POST-ATTACH DIVERGENCE, REFUSED BEFORE THE MOVE INSTEAD OF AFTER IT. A detached hub whose LOCAL
-  # base carries a commit the upstream lacks is divergence the moment it is attached — but the gate at
-  # `diverged` below is `detached = 0` (it measures `origin/<base>..HEAD`, and a detached HEAD's commits
-  # are not the base's). So apply attached, then refused `why=diverged`, while report had already said
-  # `would-attach`: the operator is told the box is repairable and it is not, and the tree was left on the
+  # base carries a commit the upstream lacks is divergence the moment it is attached — but the `diverged`
+  # gate ABOVE (section 0b) is `detached = 0`, because it measures `origin/<base>..HEAD` and on a detached
+  # HEAD those are not the base's commits; the `diverged` arm BELOW (section 3) is only reached AFTER the
+  # move. So apply attached, then refused `why=diverged`, while report had already said `would-attach`: the operator is told the box is repairable and it is not, and the tree was left on the
   # base branch by a run that reports a refusal. Measured. The relation is the one the post-attach advance
   # reads (`origin/<base>..refs/heads/<base>`), and the label is the one apply emits, so the two modes
   # agree on the word as well as the refusal.
@@ -687,6 +689,12 @@ converge_one() { # <repo>
     # `ahead=` is reported even here: a base that carries unpushed commits is NOT a convergence
     # problem (there is nothing to advance onto), but it IS something the reader must see, and the
     # `current` line would otherwise imply a clean, empty-of-local-work base.
+    # ⛔ RE-READ AFTER THE ATTACH. `ahead` was taken against a DETACHED HEAD, so on the `attached` arm it
+    # describes the PRE-move commit: a detached hub at the upstream tip whose LOCAL base carried an
+    # unpushed commit emitted `ahead=0` on a success line whose `head=` was already the post-attach head
+    # (measured). One line mixing a pre-move reading with a post-move head misdescribes the box, and that
+    # is the defect class this pass exists to remove — the same family as `head_before=` being rewritten.
+    [ "$detached" = "1" ] && ahead="$(count_ahead "$repo" "$branch")"
     case "$ahead" in ''|*[!0-9]*) ahead=unknown ;; esac
     if [ "$detached" = "1" ]; then
       emit 0 "$KIND" "behind_before=0 behind_after=0 ahead=$ahead head=$head_before branch=$cur_branch dirty=$dirty"

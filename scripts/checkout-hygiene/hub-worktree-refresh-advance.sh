@@ -100,9 +100,13 @@ fi
 
 # `git status --porcelain` OMITS ignored files, and BOTH moves would write over a
 # hub-local ignored path the upstream now writes (a hub's .env, typically).
-# `--no-overwrite-ignore` makes the merge abort on such a collision, but
-# `git reset` has no such flag — it overwrites silently — so refuse before
-# either move. The predicate itself lives in `ignored-collision.sh`, SHARED with
+# `--no-overwrite-ignore` makes a FAST-FORWARD merge abort on such a collision
+# (and this arm passes `--ff-only`), but `git reset` has no such flag — it
+# overwrites silently — so refuse before either move. ⛔ The flag is NOT a
+# general safety net: on a NON-fast-forward merge it does not abort (measured,
+# git 2.43.0: `--no-overwrite-ignore` + a real merge commit → rc 0, the ignored
+# content replaced), which is why the shared predicate below — not the flag — is
+# what this file relies on. The predicate itself lives in `ignored-collision.sh`, SHARED with
 # the attach arm: one copy, asked by every move, so the arms cannot disagree
 # about what a collision is (the attach used to have no copy at all and destroyed
 # the file — agent-infra#4283 review at d0c6ba2d1).

@@ -6,20 +6,20 @@
 # overwrites an IGNORED one** — measured: a detached tree with `.gitignore`d `secret.txt` present locally
 # and `main` tracking the same path, `git checkout main` → rc 0, no warning, the local content is gone.
 # A plain `git merge` does the same (measured: "Merge made by the 'ort' strategy", rc 0, ignored content
-# replaced) — only `git merge --no-overwrite-ignore` aborts — and `git reset --hard` overwrites silently
-# too. So every move this repo makes on a hub needs the SAME path-aware predicate before it, and the two
-# that exist — the attach (`cell-checkout-converge-attach.sh`) and the advance
-# (`hub-worktree-refresh-advance.sh`) — must not carry two copies free to drift apart. One copy,
-# asked by both. (The advance refused this collision while the attach destroyed the file: the same
-# defect, one arm over — agent-infra#4283 review at d0c6ba2d1.)
+# replaced) — and `--no-overwrite-ignore` only aborts on the FAST-FORWARD path; on a non-fast-forward
+# merge it does NOT abort (measured, git 2.43.0: the flag plus a real merge commit → rc 0, content
+# replaced). `git reset --hard` overwrites silently too. So the predicate — not the flag — is the guard,
+# and every move this repo makes on a hub needs the SAME one before it. The two that exist — the attach
+# (`cell-checkout-converge-attach.sh`) and the advance (`hub-worktree-refresh-advance.sh`) — must not
+# carry two copies free to drift apart. One copy, asked by both. (The advance refused this collision while
+# the attach destroyed the file: the same defect, one arm over — agent-infra#4283 review at d0c6ba2d1.)
 #
 # Read-only by construction: `git diff`, `git ls-tree`, `git ls-files` and `git check-ignore` (which
 # consults the index, so a TRACKED path that merely matches an ignore pattern is not mis-flagged).
 # Nothing here writes a ref, an index entry or a worktree file.
 #
 # ⛔ EVERY ONE OF THOSE READS IS FAIL-CLOSED, AND THAT IS NOT DECORATION — it is the property the whole
-# file exists for, one level in. A verdict of `0` means the question was ANSWERED. So each read below
-# either runs behind a checked pre-opened fd or has its own `||` arm, because the naive forms are
+# file exists for, one level in. A verdict of `0` means the question was ANSWERED. The naive forms are
 # indistinguishable from a clean answer:
 #   · `git check-ignore -z --stdin < "$HIT_LIST"` with an UNOPENABLE list is the shell's status 1, which
 #     is also check-ignore's own "no path is ignored" — measured: rc 1 for a missing list, rc 1 for an
@@ -27,10 +27,18 @@
 #   · an unguarded `printf … >> "$HIT_LIST"` shrinks the candidate list silently while the hit count
 #     still increments — measured under ENOSPC/`/dev/full`: `write error: No space left on device`, and
 #     the script went on to exit 0. (The inline block this was extracted from ran under `set -euo
-#     pipefail`, where the same failure aborted; losing `-e` in the extraction re-opened it — found by
-#     three reviewers at the next round.)
+#     pipefail`, where the same failure aborted; losing `-e` in the extraction re-opened it.)
 #   · an unguarded `UP_MODE="$(git ls-tree …)"` turns a failed read into an empty mode, i.e. "the target
 #     does not replace this directory with a non-directory", skipping the subtree scan.
+#   · ⛔ AND THE VERDICT ITSELF MUST NOT BE TAKEN FROM A SCRATCH FILE'S PATH. The candidates and the
+#     scratch output are all `mktemp` files under `$TMPDIR`, which on a CELL is the durable root every
+#     lane shares — so a sweep (or any same-uid cleanup) can unlink one mid-run, and the window is the
+#     whole run (measured: ~35 s on a 50 000-path diff). Measured against an earlier cut that re-opened
+#     the files by path per candidate and decided with `[ -s "$COLLIDE_FILE" ]`: unlinking either file
+#     made a real collision read as `rc 0`, "no collision". So today: the append side is ONE checked fd
+#     (`exec 6>>`), the read-back is a checked open (`exec 8<`) that REFUSES if the path no longer
+#     resolves, and the verdict is a shell FLAG set where a collision is found — never a stat of a path.
+#     The candidate walk stays file-fed because a pipe would put the loop in a subshell and lose the flag.
 #
 # The test is path-aware and covers the ways a move can destroy hub-local ignored content:
 #   - the diff of HEAD against the target gives the paths the move writes;
@@ -58,27 +66,27 @@ DIFF_LIST="$(mktemp "${TMPDIR:-/tmp}/ignored-collision-diff.XXXXXX")" \
   || { echo "ignored-collision: could not create a scratch file" >&2; exit 1; }
 HIT_LIST="$(mktemp "${TMPDIR:-/tmp}/ignored-collision-hits.XXXXXX")" \
   || { rm -f "$DIFF_LIST"; echo "ignored-collision: could not create a scratch file" >&2; exit 1; }
-COLLIDE_FILE="$(mktemp "${TMPDIR:-/tmp}/ignored-collision-collide.XXXXXX")" \
-  || { rm -f "$DIFF_LIST" "$HIT_LIST"; echo "ignored-collision: could not create a scratch file" >&2; exit 1; }
-trap 'rm -f "${DIFF_LIST:-}" "${HIT_LIST:-}" "${COLLIDE_FILE:-}"' EXIT
+trap 'rm -f "${DIFF_LIST:-}" "${HIT_LIST:-}"' EXIT
 
-# Write through a pre-opened fd: with a plain `cmd >> file` a redirect-open failure and "nothing
-# matched" are both status 1, which would read as a clean result — a fail-open in the very guard. The
-# open below is checked instead, so the recorded status is the COMMAND's.
-if ! exec 9>> "$COLLIDE_FILE"; then
-  echo "ignored-collision: could not open the collision list at $COLLIDE_FILE" >&2
-  exit 1
-fi
+# The changed-path list: written by a checked command, read back through a CHECKED fd. An unopenable
+# list would otherwise present as an empty one — "no changed paths", i.e. no collision.
 if ! git -C "$REPO" diff --name-only -z HEAD "$TARGET" > "$DIFF_LIST"; then
   echo "ignored-collision: could not diff $REPO's HEAD against $TARGET" >&2
   exit 1
 fi
-# The diff list is read back through a CHECKED fd: an unopenable list would otherwise present as an empty
-# one — "no changed paths", i.e. no collision — which is the same fail-open as the input redirect below.
 if ! exec 7< "$DIFF_LIST"; then
   echo "ignored-collision: could not reopen the changed-path list at $DIFF_LIST" >&2
   exit 1
 fi
+# The candidate list is appended through ONE pre-opened fd, so an unlink mid-loop cannot silently start a
+# fresh file and drop the candidates already collected (which would shrink the list while HITS rose).
+if ! exec 6>> "$HIT_LIST"; then
+  echo "ignored-collision: could not open the candidate list at $HIT_LIST" >&2
+  exit 1
+fi
+
+COLLIDES=""      # newline-separated collision names, as TEXT (a shell variable cannot hold NUL)
+FOUND=0          # ⛔ THE VERDICT. Set where a collision is FOUND, never re-derived from a path.
 HITS=0
 while IFS= read -r -d '' P; do
   [ -z "$P" ] && continue
@@ -96,9 +104,7 @@ while IFS= read -r -d '' P; do
     CUR="${CUR%/*}"
   done
   [ -n "$HIT" ] || continue
-  # Guarded: a failure here would silently SHRINK the candidate list while the count still rose, and a
-  # short list is indistinguishable from "fewer collisions" at the other end.
-  if ! printf '%s\0' "$HIT" >> "$HIT_LIST"; then
+  if ! printf '%s\0' "$HIT" >&6; then
     echo "ignored-collision: could not record the candidate path '$HIT'" >&2
     exit 1
   fi
@@ -107,41 +113,54 @@ while IFS= read -r -d '' P; do
   # inside it die with it, and no changed path names them — so record those entries themselves (not the
   # directory, which is tracked and not itself ignored).
   if [ "$HIT" = "$P" ] && [ -d "$REPO/$P" ]; then
-    # Guarded: a failed read must not become an empty mode, which reads as "not replaced by a
-    # non-directory" and skips the subtree scan entirely.
+    # A failed read must not become an empty mode, which reads as "not replaced by a non-directory" and
+    # skips the subtree scan entirely.
     if ! UP_MODE="$(git -C "$REPO" ls-tree "$TARGET" -- "$P" 2>/dev/null | sed -n '1s/ .*//p')"; then
       echo "ignored-collision: could not read $TARGET's mode for '$P'" >&2
       exit 1
     fi
     if [ -n "$UP_MODE" ] && [ "$UP_MODE" != "040000" ]; then
-      if ! git -C "$REPO" ls-files -z --others --ignored --exclude-standard -- "$P" >&9; then
+      if ! SUBTREE="$(git -C "$REPO" ls-files -z --others --ignored --exclude-standard -- "$P" | tr '\0' '\n')"; then
         echo "ignored-collision: could not list the ignored files under '$P'" >&2
         exit 1
+      fi
+      if [ -n "$SUBTREE" ]; then
+        FOUND=1
+        COLLIDES="${COLLIDES}${SUBTREE}"$'\n'
       fi
     fi
   fi
 done <&7
 exec 7<&-
+
 if [ "$HITS" -gt 0 ]; then
-  # The input is a CHECKED pre-opened fd: `git … < "$HIT_LIST"` with an unopenable list is rc 1, which is
-  # ALSO check-ignore's "no path is ignored" — so the naive form turns a vanished list into a clean answer.
+  # The input is a CHECKED open: if an unlink has removed the path, this REFUSES rather than reading an
+  # absent list as "nothing is ignored" (the rc conflation the naive `< "$HIT_LIST"` form has).
   if ! exec 8< "$HIT_LIST"; then
-    echo "ignored-collision: could not open the candidate list at $HIT_LIST" >&2
+    echo "ignored-collision: the candidate list at $HIT_LIST no longer resolves — cannot determine" >&2
     exit 1
   fi
   # One batched `check-ignore --stdin` (a stale hub's diff is thousands of paths; one process per path
-  # would be thousands of subprocesses).
+  # would be thousands of subprocesses). rc 0 = at least one path IS ignored, 1 = none, >1 = an error —
+  # so the FLAG is taken from the command's own contract, and the names are only for the operator.
   RC=0
-  git -C "$REPO" check-ignore -z --stdin <&8 >&9 || RC=$?
+  IGNORED_OUT="$(git -C "$REPO" check-ignore -z --stdin <&8 | tr '\0' '\n')" || RC=$?
   exec 8<&-
   if [ "$RC" -gt 1 ]; then
     echo "ignored-collision: could not determine the ignore status of $REPO's local paths" >&2
     exit 1
   fi
+  if [ "$RC" -eq 0 ] && [ -n "$IGNORED_OUT" ]; then
+    FOUND=1
+    COLLIDES="${COLLIDES}${IGNORED_OUT}"$'\n'
+  fi
 fi
-exec 9>&-
-if [ -s "$COLLIDE_FILE" ]; then
-  tr '\0' '\n' < "$COLLIDE_FILE" | sed '/^$/d' | sort -u
+exec 6>&-
+
+if [ "$FOUND" = "1" ]; then
+  # Names are deduped for the operator's remedy. A path containing a newline is split across lines here —
+  # cosmetic only: the VERDICT is $FOUND, so such a path cannot make the guard answer "clear".
+  printf '%s' "$COLLIDES" | sed '/^$/d' | sort -u
   exit 3
 fi
 exit 0
