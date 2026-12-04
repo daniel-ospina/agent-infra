@@ -2058,8 +2058,10 @@ bash "$GATE" --check "$TEMPLATE" lane >/dev/null 2>&1; rc=$?
 grep -q '^CONTRADICTION TEST:' "$TEMPLATE"; ck $? "…and carries the contradiction test as its own labelled line"
 
 echo
-echo
-echo "§F the fixer's TEST SCOPE contract — a red can be a TEST defect, not only a code defect (agent-infra#4309)"
+echo "§I the fixer's TEST SCOPE contract — a red can be a TEST defect, not only a code defect (agent-infra#4309)"
+# ⛔ §I, NOT §F: §F is the PRE-EXISTING non-vacuity section and §G cross-references it by name
+# ("§G NON-VACUITY of §F"), so reusing the label made a CI line prefixed §F identify two unrelated
+# blocks — and this PR's own review brief had to disambiguate by hand (review finding, P2).
 # ⛔ THE MEASURED GAP THIS CLOSES. #4309: the generated fixer brief orders "add/adjust tests so they
 # genuinely FAIL on the pre-fix code" and carried NOTHING that authorised the opposite move, so a lane
 # facing a red had exactly ONE direction available — make the suite bigger. Every auto-dispatched fixer,

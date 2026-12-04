@@ -1390,7 +1390,7 @@ does, so the red turns green and the suite starts defending the accident too. If
 suite and you cannot say which product behaviour the new assertions defend, it is the wrong fix — say
 so in your final message rather than shipping the growth.
 
-⛔ THE EXISTING PROHIBITION STANDS: **never weaken or delete an assertion SILENTLY.** A correction or a
+⛔ THE PROHIBITION STANDS: **never weaken or delete an assertion SILENTLY.** A correction or a
 deletion is authorised only when it is STATED — the behaviour defended, the incidental shape that was
 being pinned, and why the two are not the same thing. A quiet deletion that makes a red vanish without
 anyone learning what stopped being defended is a gate bypass, not a fix.

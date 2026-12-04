@@ -133,7 +133,16 @@ else
     bad "(A4) brief-gate.sh --section fixer rendered NOTHING"
   else
     ( L="$T/y"; BR=fix/branch; PR=12345; OR=owner/repo; HEAD=0123456789abcdef; O="$T/o"; WT="$T/wt"
-      FIX_RESEARCH_BRIEF="$real_section"; FIX_DELIVERY_BRIEF="DELIVERY-MARKER"
+      FIX_RESEARCH_BRIEF="$real_section"
+      # ⛔ THE STUB MUST KEEP THE DELIVERY BRIEF'S SHAPE — a `## ` HEADING — and that is not cosmetic
+      # (review finding, P2/third iteration). The real `--delivery-brief prfix` begins with
+      # `## COMMIT AS YOU GO`, and that heading is what ENDS the TEST SCOPE block's region. A bare
+      # `DELIVERY-MARKER` supplied no heading at all, so the block's region ran to EOF, swallowed the
+      # heredoc's `- Make the fix …` bullet (which carries this same phrase), and the failure-mode arm
+      # could NOT fail in the artifact this test actually builds — measured: with the block's paragraph
+      # deleted and the heading kept, the arm still passed. A fixture that does not have the production
+      # shape grades a brief that is never shipped.
+      FIX_DELIVERY_BRIEF="## DELIVERY-MARKER"
       FIX_REVIEW_LEAD="REVIEW-LEAD-MARKER"; FIX_BRIEF_HEAD="HEAD-MARKER"
       mkdir -p "$O/state" "$WT"
       # shellcheck disable=SC1090
@@ -153,10 +162,18 @@ else
       else
         bad "(A4) the TEST SCOPE block is MISSING from the rendered fixer brief — a main-red lane is still told only to grow the suite (#4309)"
       fi
-      if grep -qF 'making the suite bigger to make a red go away' "$brief4"; then
-        ok "(A4) …including the named failure mode (the counterweight is not just a heading)"
+      # ⛔ SCOPED TO THE BLOCK, heading to heading — and the bound is load-bearing (review findings, P2 x2).
+      # A grep over the WHOLE file could not fail: fix-one.sh's own bullet carries this same phrase, so with
+      # the block deleted the assertion still went GREEN. A line WINDOW (`grep -A200`) could not fail either:
+      # it reached PAST the block's closing heading to that same bullet, so deleting the block's paragraph
+      # while keeping its heading still passed — measured. The region must END where the block ends.
+      # An assertion whose value cannot vary under a mutation of the thing it claims to protect is dead
+      # weight that reads as coverage (#3442 rule 3).
+      if awk '/^## TEST SCOPE/ { on = 1 } on && /^## / && !/^## TEST SCOPE/ { exit } on' "$brief4" \
+           | grep -qF 'making the suite bigger to make a red go away'; then
+        ok "(A4) …and the BLOCK's own text carries the named failure mode (heading-bounded, so deleting it reddens this row)"
       else
-        bad "(A4) the rendered brief carries no named failure mode — the heading without the licence is inert"
+        bad "(A4) the block region is absent or carries no named failure mode — the heading without the licence is inert"
       fi
     fi
   fi
