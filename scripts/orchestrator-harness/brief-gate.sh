@@ -1365,22 +1365,24 @@ BRIEF
 # brief text: it tells the fixer what a legitimate fix is, and keeps the prohibition against silent
 # weakening, so the new licence is a STATED, reasoned correction — never a quiet deletion.
 #
-# ⛔ AND WITHIN THE TEXT, NO DIRECTIONAL CLAIM (review round 2, P2). The opening sentence used to read
-# "The requirements ABOVE include …", which is false in the artifact the fixer actually reads: the
-# `fix-one.sh` heredoc splices this block near the TOP and lists the requirements ~50 lines BELOW, while
-# a standalone `--section fixer` render has them nowhere above it. Two ship-shapes, one of which makes
-# the sentence a lie — so it names the requirements without a position. (The reverse pointer is fine and
-# stays: `fix-one.sh`'s bullet says "READ THE TEST SCOPE BLOCK ABOVE FIRST" and the block really is
-# above that bullet.)
+# ⛔ AND WITHIN THE TEXT, NO CLAIM ABOUT WHERE SOMETHING ELSE LIVES (review rounds 2 and 3, both P2).
+# Two iterations of the opening sentence were false in one of the two shapes this text ships in:
+#   "The requirements ABOVE include …"  — false in the generated brief (the block is spliced near
+#                                        the top and the requirements are listed well BELOW it);
+#   "The fixer requirements IN THIS BRIEF include …" — false in the standalone `--section fixer`
+#                                         render, which carries no requirements section at all
+#                                         (only `## RESEARCH FIRST`, `## PREVIOUS WORK`, `## TEST SCOPE`).
+# So it is now a fact about the ROLE, not a reference into the artifact: "A fixer must make tests FAIL on
+# the pre-fix code." That is true in both shapes. (The reverse pointer is fine and stays: `fix-one.sh`'s
+# bullet says "READ THE TEST SCOPE BLOCK ABOVE FIRST" and the block really is above that bullet.)
 brief_gate_test_scope_section() {
   cat <<'TSBRIEF'
 
 ## TEST SCOPE — a failing test is not proof the code is wrong (agent-infra#4309)
 
-The fixer requirements in this brief include making tests FAIL on the pre-fix code. This is their
-counterweight, because without one a lane facing a red has only ONE direction available: make the suite
-bigger, and nothing ever asks whether the test was defending the product or merely pinning the
-implementation.
+A fixer must make tests FAIL on the pre-fix code. This is the counterweight, because without one a lane
+facing a red has only ONE direction available: make the suite bigger, and nothing ever asks whether the
+test was defending the product or merely pinning the implementation.
 
 Decide FIRST what the failing test defends — before you touch the code or the test:
 

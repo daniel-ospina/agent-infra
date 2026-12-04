@@ -2088,10 +2088,22 @@ grep -qF 'docs/ONTOLOGY.md' "$FIX_SEC"; ck $? "…the exception names the ontolo
 grep -qF 'docs/architecture/STORAGE-ARCHITECTURE.md' "$FIX_SEC"; ck $? "…and the storage-architecture anchors (docs/architecture/STORAGE-ARCHITECTURE.md)"
 # ⛔ NO POSITIONAL CLAIM ABOUT THE REQUIREMENTS (review round 2, P2). The block used to open with "The
 # requirements ABOVE include …", which is FALSE in the artifact the fixer reads: `fix-one.sh` splices this
-# block near the TOP and lists the requirements ~50 lines below it. The sentence is now position-free, and
-# this arm pins that — restore the directional wording and it reddens.
+# block near the TOP and lists the requirements well below it. The sentence is now position-free, and this
+# arm pins that — restore the directional wording and it reddens. (No line count is quoted here on
+# purpose: the distance depends on the delivery-brief splice, and a number in a comment rots — the earlier
+# "~50 lines" was measured wrong once already.)
 ! grep -qF 'requirements above' "$FIX_SEC"; ck $? "…and it makes NO directional claim about where the requirements sit (false in the generated brief)"
-grep -qF 'The fixer requirements in this brief include' "$FIX_SEC"; ck $? "…while still naming them (position-free wording present)"
+# ⛔ THE OPENING SENTENCE IS A FACT ABOUT THE ROLE, NOT A REFERENCE INTO THE ARTIFACT (review rounds 2
+# AND 3, both P2). Two earlier spellings were false in one of the two shapes this text ships in: "The
+# requirements ABOVE include …" (false in the generated brief — the block is spliced near the top and
+# the requirements are listed well BELOW it) and "The fixer requirements IN THIS BRIEF include …" (false
+# in the standalone `--section fixer` render, which carries no requirements section at all). "A fixer
+# must make tests FAIL on the pre-fix code" is true in both shapes.
+# The two arms below pin BOTH halves: the current spelling (so a revert reddens) and the ABSENCE of each
+# prior spelling (so an ADDITION of the old wording reddens too — an exact-sentence arm alone catches
+# only a revert, which is the round-3 gap the reviewer named).
+grep -qF 'A fixer must make tests FAIL on the pre-fix code' "$FIX_SEC"; ck $? "…it states the requirement as a fact about the ROLE (true in both ship-shapes), not a reference into the artifact"
+! grep -qF 'in this brief' "$FIX_SEC"; ck $? "…and no self-reference to text 'in this brief' returns (absent from the standalone render)"
 # ⛔ SCOPE, AND IT IS THE POINT OF PUTTING IT IN THE FIXER ARM RATHER THAN THE SHARED BODY: a lane opening
 # new work and a reviewer grading a diff are NOT given a deletion licence. If this block leaks into the
 # lane section, "delete the test" becomes the default answer to any red, which is the opposite defect.
