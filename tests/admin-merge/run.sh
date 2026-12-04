@@ -17737,7 +17737,11 @@ HEAD_DOB="d4d4000000000000000000000000000000000004"
 dmmer_shape "$HEAD_DOB"
 printf 'release\n' > "$SCEN/base-ref"
 rail_decl release 'lane: ci.yml' 'shard_prefix: "Unit tests"'
-rail_decl main 'lane: not-this-repos-ci.yml' 'shard_prefix: "test"'
+# ⛔ MAIN DECLARES A SENTINEL FAMILY, so "nothing from main's declaration was used" is MEASURED, not
+# asserted vacuously: if the rail read main instead of the PR's base, the shard-family info line would
+# print `UNIT-DECL-SENTINEL*` into $SCEN/out and the negative below goes red. (A `shard_prefix: "test"`
+# here made that assertion unfalsifiable — review finding.)
+rail_decl main 'lane: not-this-repos-ci.yml' 'shard_prefix: "UNIT-DECL-SENTINEL"'
 run_admin_here 43 >/dev/null 2>&1
 rc=$?
 [ "$rc" -eq 0 ] && pass "(d2) a PR whose base is 'release' is graded by RELEASE's declaration (exit 0)" \

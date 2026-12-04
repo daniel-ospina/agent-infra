@@ -5620,7 +5620,17 @@ wait_for_first_checks() {
           args=()
           [ -n "${REPO:-}" ] && args+=(--repo "$REPO")
           FIRST_CHECKS_REDERIVED="$WORKFLOW"
-          info "admin-merge: … FIRST-CHECKS wait: the configured lane '$WORKFLOW' has NO run at head $head, but this head carries $head_checks check-run(s) across every workflow — so '$WORKFLOW' is not this repo's CI (lane source: ${LANE_SOURCE_TXT:-not resolved}). DROPPING the lane filter for this wait and re-reading the head unfiltered. The merge decision is NOT loosened: §4.5 grades the head's evaluated tree across EVERY workflow, so a red required check is refused there exactly as before."
+          # ⛔ THE DIAGNOSIS MUST NOT CONTRADICT THE SOURCE (#4301 review). When the lane came from the
+          # repo's own DECLARATION, "it is not this repo's CI" is false by construction — the true
+          # observation is that no run of the DECLARED lane attached to this head (a path filter, a
+          # non-attaching trigger). Saying the first invites the operator to "fix" a declaration that
+          # is not broken. The guess-wording is kept for the sources that ARE guesses (flag / env /
+          # the built-in default), and the unread-surface arm still asserts its absence.
+          if [ "${LANE_SOURCE:-}" = "declaration" ]; then
+            info "admin-merge: … FIRST-CHECKS wait: the DECLARED lane '$WORKFLOW' has NO run at head $head, but this head carries $head_checks check-run(s) across every workflow — so no run of the declared lane has attached to this head yet (lane source: ${LANE_SOURCE_TXT:-not resolved}). DROPPING the lane filter for this wait and re-reading the head unfiltered. The merge decision is NOT loosened: §4.5 grades the head's evaluated tree across EVERY workflow, so a red required check is refused there exactly as before."
+          else
+            info "admin-merge: … FIRST-CHECKS wait: the configured lane '$WORKFLOW' has NO run at head $head, but this head carries $head_checks check-run(s) across every workflow — so '$WORKFLOW' is not this repo's CI (lane source: ${LANE_SOURCE_TXT:-not resolved}). DROPPING the lane filter for this wait and re-reading the head unfiltered. The merge decision is NOT loosened: §4.5 grades the head's evaluated tree across EVERY workflow, so a red required check is refused there exactly as before."
+          fi
           continue
         fi
       else
