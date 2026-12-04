@@ -16,7 +16,9 @@
 # the main side introduces the same patch (`git patch-id`). `git cherry origin/main <ref>` prints
 # exactly that (`-` present, `+` unique), and this script implements its rule — one pass over main's
 # patch-ids, then one pass per ref — because `git cherry` per ref recomputes main's patch-ids every
-# time (measured 4.2 s/ref on this repo: ~50 min for 700 refs, vs ~2 s/ref here).
+# time (measured 4.2 s of `git cherry` per ref on this repo — a different quantity from this script's
+# own per-ref cost, which the COST block below measures — because recomputing main's patch-ids for
+# every ref is exactly what makes `git cherry` the slow way to ask this question).
 #
 # TWO CONSEQUENCES OF THAT RULE, both deliberate and both stated rather than hidden:
 #   - MERGE COMMITS ARE EXCLUDED from the unique count, which is `git cherry`'s own definition
@@ -50,10 +52,14 @@
 # The full row-per-ref output of that run is committed at
 # `docs/ops/evidence/2026-12-04-issue-4290-refs-audit.tsv`, so the counts above are checkable in-repo
 # rather than on one box; its own `repo=` header names the checkout it ran in (a worktree at base
-# b4acaef67) so the artifact states its provenance rather than implying a canonical one. Per-ref work is derivable from the same two numbers: 196 s of sweep across
-# 8 shards for 737 refs ≈ 2.1 s of `rev-list` + `diff-tree`/`patch-id` per ref, which is why the
-# sweep is sharded. NO OTHER WALL TIME IS CLAIMED HERE — a serial sweep is not re-measured, and a
-# different `--jobs` value has not been timed.
+# b4acaef67) so the artifact states its provenance rather than implying a canonical one.
+# PER-REF COST, with the arithmetic shown rather than asserted: 196 s is the sweep's WALL time across
+# 8 concurrent shards, so the aggregate work is 196 s × 8 = 1568 s of `rev-list` +
+# `diff-tree`/`patch-id`, and 1568 ÷ 737 ≈ 2.1 s of that work per ref — the cost a SERIAL sweep would
+# pay per ref, which is why this sweep is sharded. Do NOT read 196 ÷ 737 = 0.27 s as the per-ref cost:
+# that is one shard's own share of a ref, and 2.1 needs the shard count (a third number) to derive.
+# NO OTHER WALL TIME IS CLAIMED HERE — a serial sweep is not re-measured, and a different `--jobs`
+# value has not been timed.
 # The regression suite's own size (its PASS count) is stated once, with its invocation, in
 # `scripts/audit-refs.test.sh`'s header — not echoed here, for the same reason: the stale copy is the
 # one a reader believes.
@@ -102,7 +108,8 @@
 #   refs/wip/foo	in-main	0	2026-10-31T18:20:11+00:00
 #
 # One row per ENUMERATED ref, always: the row count is asserted against the enumeration, because a
-# sweep that quietly prints 700 rows for 737 refs is a false pass, not a partial success.
+# sweep that quietly prints fewer rows than it enumerated is a false pass, not a partial success.
+# (The enumerated count itself is stated once, in the COST block, and is not repeated here.)
 #
 # EXIT CODES
 #   0  every ref measured (PR state may still be declared unavailable in the header)
