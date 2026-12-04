@@ -1,0 +1,28 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T//mandate-preflight.mxP9Io/seam3c2.log"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 33,
+  "ended_at": 1796428682,
+  "exit_code": 0,
+  "heartbeat_at": 1796428682,
+  "host": "Daniels-MacBook-Air-new",
+  "issue": 0,
+  "kind": "reviewer",
+  "lane_id": "Daniels-MacBook-Air-new.kreviewer-0-1796428649-p2825-523b5b4f",
+  "lease_until": 1796429287,
+  "pid": 2825,
+  "reason": "cap-hit:rc=0",
+  "repo": null,
+  "schema": 1,
+  "started_at": 1796428649,
+  "state": "FAILED",
+  "tag": "0",
+  "worktree": "/private/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.5hje3c4mGW"
+}
