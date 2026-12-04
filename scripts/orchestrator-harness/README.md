@@ -4636,7 +4636,13 @@ every worktree on the box. Fail-closed is the intended polarity and is unchanged
 `branch-claim.sh check-hook`
 verifies that the hook is actually armed in a checkout **and that it is THIS tree's generation of it**
 (review P1): the installed hook is byte-compared against the template beside the script (`HOOK-STALE`)
-and the gate the hook would **run** is byte-compared against this `branch-claim.sh` (`GATE-STALE`).
+and the gate the hook would **run** is byte-compared against the verifier that is **RUNNING**
+(`GATE-STALE`). ⛔ The compare's subject is the RUNNING FILE (`SELF_FILE`), not a `branch-claim.sh`
+path beside it (review P1, MEASURED): the old guard was `[ -f "$SELF_DIR/branch-claim.sh" ]`, so the
+same bytes invoked under a second name (a vendored/versioned copy, an operator's saved copy) skipped
+the compare, left `_crc` at its initialised `0` — the value that means "identical" — and returned
+`HOOK-OK` at rc 0 over a one-generation-stale gate, which is the "the fleet read the defect as fixed"
+failure this whole section exists to prevent. An unreadable subject is `HOOK-UNVERIFIED` at rc 2.
 The subject is the gate the hook would RUN, not merely the path baked into it — a dead baked path is
 replayed through the hook's own resolution order before anything is compared. That replay is the
 ENV-FREE order (baked path, then the hooks-dir fallbacks), because `check-hook` answers about the
@@ -4653,7 +4659,8 @@ OLD `integration/* fix/* rescue/*` scope, so a box whose `feat/*` pushes are sti
 `HOOK-OK`; the same door admitted a pre-#3329 template that buffered no stdin and validated no ref. Both
 arms compare CONTENT, never a path, so a byte-identical copy at another path stays green and the doctor's
 clock keeps no network dependency. And when the generation compare **cannot run** — no template beside the
-verifier, no `mktemp` (a disk-full box), a `sed`/`cmp` that is not on `PATH` — the verdict is
+verifier, no `mktemp` (a disk-full box), a `sed`/`cmp` that is not on `PATH`, or a verifier whose own
+file cannot be read — the verdict is
 `HOOK-UNVERIFIED` at rc 2, never `HOOK-OK` (review P1): a compare that was skipped is "not asked", and an
 instrument that could not answer must not read clean, because rc 0 is what puts `armed` in the pass record. `cloud-cell-doctor.sh hygiene` asks it on a
 clock **about the checkout the box pushes from (`$REPO`)** — recording `HOOK-OK` / `HOOK-FAIL <host>

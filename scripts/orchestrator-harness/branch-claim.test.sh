@@ -45,6 +45,13 @@
 #                          INSTALLED **and** rc 0. The pre-fix code printed INSTALLED and then exited 2
 #                          claiming "the push is NOT gated by this install" over a hook that was armed and
 #                          correct — the operator told the opposite of the state on disk (review F3).
+#  17 UNRUN COMPARE        a generation compare that could NOT run (no template, no temp file, no `cmp`)
+#                          is rc 2 HOOK-UNVERIFIED, never `HOOK-OK` — rc 0 is what `install-hook` and the
+#                          doctor's pass record read as "verified" / "armed".
+#  18 COMPARE'S SUBJECT    the byte compares read the verifier that is RUNNING (`SELF_FILE`), not a
+#                          `branch-claim.sh` path beside it, so the same bytes run under a second name
+#                          still flag a stale gate; an unreadable subject is rc 2; and `check-hook <repo>`
+#                          reads the checkout it was NAMED (agent-infra#4262 review P1 + follow-up F1).
 #
 # ⛔ NO `git checkout` ANYWHERE: every push names its destination ref (`HEAD:refs/heads/...`).
 #
@@ -1167,6 +1174,105 @@ case "$_u17d" in
   HOOK-UNVERIFIED*"no cmp"*) ok "17) …naming cmp as the missing program" ;;
   *) bad "17) the no-cmp verdict names no program: $_u17d" ;;
 esac
+
+# ── 18. THE COMPARISON'S SUBJECT IS THE FILE THAT IS RUNNING (#4262 review P1, cycle 5)
+echo "== 18. the generation compare reads the RUNNING verifier; an absent subject is rc 2, never a green"
+# ⛔ THE DEFECT: every byte-compare was guarded by `if [ -f "$SELF_DIR/branch-claim.sh" ]`. The subject
+# was a PATH BESIDE the verifier, not the verifier itself, so running the same bytes under a second name
+# (a vendored/versioned copy — the doc's own §5 contemplates consumer-repo copies — or an operator's saved
+# copy) skipped the compare, left `_crc` at its initialised 0, and `0` is the code's word for "the two
+# files ARE the same". `fault` therefore stayed empty and the function returned `HOOK-OK` + rc 0 over a
+# gate nobody compared — the same "an instrument asserting a fact about an artifact it never read" class
+# the three other skip paths in this block were closed for, and the class `install-hook` and
+# `cloud-cell-doctor.sh` both read as "the install verified" / "hook armed in $REPO".
+# Three sites shared the shape — the class-0 GATE-STALE arm, the class-1 GATE-FALLBACK-ENV arm, and the
+# seam NOTE — so each gets its own row: a fix at one site leaves the other two asserting a comparison
+# that never ran. The mutant that pins all of them is the RENAME (there is no code edit to revert beyond
+# the subject itself), and the 644-file/fifo row pins the absent-subject polarity.
+git clone -q "$T/origin.git" "$T/subj" 2>/dev/null || bad "18) fixture: cannot clone subj"
+# a ONE-GENERATION-STALE gate at a FOREIGN basename: comparable by bytes, and under no name is it this
+# tree's gate — the pre-#4260 three-prefix default is the generation #4260 exists to replace.
+mkdir -p "$T/stale18"
+cp "$SELFDIR/claims.sh" "$SELFDIR/branch-claim-hook.sh" "$T/stale18/"
+sed 's|BRANCH_CLAIM_PATTERN="${BRANCH_CLAIM_PATTERN:-\*}"|BRANCH_CLAIM_PATTERN="${BRANCH_CLAIM_PATTERN:-integration/* fix/* rescue/*}"|' \
+  "$BC" > "$T/stale18/gate.sh" || bad "18) fixture: cannot write the stale gate"
+chmod +x "$T/stale18/gate.sh"
+if cmp -s "$BC" "$T/stale18/gate.sh"; then
+  bad "18) the stale-gate fixture is BYTE-IDENTICAL to this tree — the default was not found, so every row below is unpinned"
+fi
+# the verifier under a SECOND NAME, in a dir with NO branch-claim.sh beside it — the box the defect is
+# about. `claims.sh` and the hook template stay, so the ONLY difference from a shipped-name run is the name.
+mkdir -p "$T/asname18"
+cp "$BC" "$SELFDIR/claims.sh" "$SELFDIR/branch-claim-hook.sh" "$T/asname18/"
+mv "$T/asname18/branch-claim.sh" "$T/asname18/verifier-copy.sh"
+subj_hook() { # bake a hook whose gate is <arg1>
+  sed "s|@BC@|$1|g" "$SELFDIR/branch-claim-hook.sh" > "$T/subj/.git/hooks/pre-push" \
+    && chmod +x "$T/subj/.git/hooks/pre-push"
+}
+hook_at() { ( cd "$T/subj" && env -u BRANCH_CLAIM_BIN -u AGENT_INFRA_PATH "$@" check-hook 2>/dev/null ); }
+subj_hook "$T/stale18/gate.sh" || bad "18) fixture: cannot write the hook"
+# control: the SHIPPED name, in this tree, flags it. Without this the row below could be the fixture.
+_c18="$(hook_at bash "$BC")"; _r18=$?
+case "$_r18" in 1) ok "18) control: the SHIPPED name flags a stale gate (rc 1)" ;; *) bad "18) control rc=$_r18 (want 1): $_c18" ;; esac
+case "$_c18" in *GATE-STALE*) ok "18) …naming GATE-STALE" ;; *) bad "18) control verdict: $_c18" ;; esac
+# ⛔ THE ROW THAT REDDENS: the SAME BYTES under a second name must reach the SAME verdict.
+_v18="$(hook_at bash "$T/asname18/verifier-copy.sh")"; _r18v=$?
+case "$_r18v" in
+  1) ok "18) the SAME verifier bytes under a SECOND NAME still flag the stale gate (rc 1)" ;;
+  0) bad "18) a verifier with no branch-claim.sh beside it answered HOOK-OK (rc 0) over a gate it never compared: $_v18" ;;
+  *) bad "18) renamed-verifier rc=$_r18v (want 1): $_v18" ;;
+esac
+case "$_v18" in *GATE-STALE*) ok "18) …and names GATE-STALE, so the row measured the verdict and not only the rc" ;; *) bad "18) renamed-verifier verdict: $_v18" ;; esac
+# ANTI-VACUITY: the NAME is not the fault. Reinstall from this tree, run the renamed copy again — green.
+( cd "$T/subj" && CLAIM_REPO="$T/subj" "$BC" install-hook >/dev/null 2>&1 ) || bad "18) fixture: reinstall in subj"
+_v18b="$(hook_at bash "$T/asname18/verifier-copy.sh")"; _r18b=$?
+case "$_r18b" in 0) ok "18) …while a SECOND NAME over an IDENTICAL gate is HOOK-OK (the rename is not itself a fault)" ;; *) bad "18) renamed-name rc=$_r18b (want 0): $_v18b" ;; esac
+# ⛔ THE ABSENT SUBJECT IS CANNOT-VERIFY, NEVER 'SAME'. A running copy that is not a readable regular
+# file (a pipe here) is the shape `[ -f "$subject" ]` abstains on; abstaining must read rc 2, because
+# `0` — the value the old guard left behind — is the code's word for "identical".
+mkfifo "$T/asname18/pipe18.sh" 2>/dev/null || bad "18) fixture: cannot mkfifo"
+cat "$BC" > "$T/asname18/pipe18.sh" &
+_v18c="$(hook_at bash "$T/asname18/pipe18.sh")"; _r18c=$?
+wait
+case "$_r18c" in
+  2) ok "18) a running copy that is NOT a readable regular file is CANNOT-VERIFY (rc 2)" ;;
+  0) bad "18) the compare's subject was absent and it read as 'the same' (rc 0): $_v18c" ;;
+  *) bad "18) non-regular subject rc=$_r18c (want 2): $_v18c" ;;
+esac
+case "$_v18c" in *HOOK-UNVERIFIED*verifier*) ok "18) …naming the verifier copy it could not read (nobody is sent to the wrong file)" ;; *) bad "18) the rc-2 verdict does not name the subject: $_v18c" ;; esac
+# ⛔ SIBLING SITE 1 — the class-1 arm (a seam is the ONLY reachable gate). Pre-fix it skipped the same
+# compare and reported the seam as "which IS current" over a comparison that never ran: a green CLAIM
+# inside a fault. Same fixture, same renamed verifier, a hook whose baked gate resolves to nothing.
+git clone -q "$T/origin.git" "$T/seam18" 2>/dev/null || bad "18) fixture: cannot clone seam18"
+sed "s|@BC@|$T/seam18/.git/hooks/absent-gate.sh|g" "$SELFDIR/branch-claim-hook.sh" \
+  > "$T/seam18/.git/hooks/pre-push" && chmod +x "$T/seam18/.git/hooks/pre-push" \
+  || bad "18) fixture: cannot write the seam18 hook"
+_v18e="$( ( cd "$T/seam18" && env -u AGENT_INFRA_PATH BRANCH_CLAIM_BIN="$T/stale18/gate.sh" \
+  bash "$T/asname18/verifier-copy.sh" check-hook 2>/dev/null ) )"; _r18e=$?
+case "$_r18e" in 1) ok "18) a seam-only gate is a FAULT (rc 1), never a green" ;; *) bad "18) seam-only rc=$_r18e (want 1): $_v18e" ;; esac
+case "$_v18e" in
+  *"NOT the current generation"*) ok "18) …and says NOT CURRENT, because the compare against the RUNNING verifier actually ran" ;;
+  *) bad "18) the seam row claimed the stale gate IS current over a comparison that never ran: $_v18e" ;;
+esac
+# ⛔ SIBLING SITE 2 — the seam NOTE on a green verdict. Pre-fix, the same guarded compare left `_src` at 0,
+# so an executable-but-DIFFERENT `BRANCH_CLAIM_BIN` drew NO note at all: the worse seam (a push from that
+# shell enforces another tree's scope) got less reporting than the missing one.
+_v18f="$(hook_at env -u AGENT_INFRA_PATH BRANCH_CLAIM_BIN="$T/stale18/gate.sh" bash "$T/asname18/verifier-copy.sh")"; _r18f=$?
+case "$_r18f" in 0) ok "18) the checkout itself is armed (rc 0) while a DIFFERENT seam is exported" ;; *) bad "18) armed+seam rc=$_r18f (want 0): $_v18f" ;; esac
+case "$_v18f" in
+  *"NOTE BRANCH_CLAIM_BIN"*"NOT this tree"*) ok "18) …and the seam note compared against the RUNNING verifier (pre-fix it was silently omitted)" ;;
+  *) bad "18) an executable seam that is a DIFFERENT copy drew no note: $_v18f" ;;
+esac
+# ⛔ SIBLING SITE 3 — the ENTRY POINT, same class one step out (review F1, MEASURED): `cmd_check_hook`
+# called `check_hook_report` with NO argument, so a checkout named on the command line was never read and
+# the verdict described the CALLER's cwd instead — an answer about an artifact the command did not open.
+_v18g="$( ( cd "$T" && env -u BRANCH_CLAIM_BIN -u AGENT_INFRA_PATH bash "$BC" check-hook "$T/seam18" 2>/dev/null ) )"; _r18g=$?
+case "$_r18g" in
+  1) ok "18) check-hook <repo> reads the NAMED checkout (an unarmed one: rc 1), not the caller's cwd" ;;
+  2) bad "18) check-hook ignored its argument and answered about the caller's cwd (rc 2 — not a work tree): $_v18g" ;;
+  *) bad "18) check-hook <repo> rc=$_r18g (want 1): $_v18g" ;;
+esac
+case "$_v18g" in *"$T/seam18"*) ok "18) …and the verdict names THAT checkout's hook" ;; *) bad "18) the verdict names another checkout: $_v18g" ;; esac
 
 echo
 printf 'branch-claim.test.sh: %d passed, %d failed\n' "$PASSES" "$FAILS"
