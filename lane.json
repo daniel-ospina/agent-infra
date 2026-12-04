@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1796357056,
+  "host": "cmux",
+  "issue": 15171,
+  "kind": "fixer",
+  "lane_id": "cmux.kfixer-15171-1796357056-p2062975-db074dd2",
+  "lease_until": 1796393656,
+  "pid": 2062975,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796357056,
+  "state": "RUNNING",
+  "tag": "15171",
+  "worktree": "/home/cmux/tortoise"
+}
