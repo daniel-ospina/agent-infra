@@ -1362,16 +1362,25 @@ BRIEF
 #
 # ⛔ IT DOES NOT WEAKEN A GATE. Nothing here is validated (`--check fixer` requires the RESEARCH and
 # PREVIOUS WORK contracts only) and no required check, branch protection or rail rule changes. It is
-# brief text: it tells the fixer what a legitimate fix is, and keeps the existing prohibition against
-# silent weakening, so the new licence is a STATED, reasoned correction — never a quiet deletion.
+# brief text: it tells the fixer what a legitimate fix is, and keeps the prohibition against silent
+# weakening, so the new licence is a STATED, reasoned correction — never a quiet deletion.
+#
+# ⛔ AND WITHIN THE TEXT, NO DIRECTIONAL CLAIM (review round 2, P2). The opening sentence used to read
+# "The requirements ABOVE include …", which is false in the artifact the fixer actually reads: the
+# `fix-one.sh` heredoc splices this block near the TOP and lists the requirements ~50 lines BELOW, while
+# a standalone `--section fixer` render has them nowhere above it. Two ship-shapes, one of which makes
+# the sentence a lie — so it names the requirements without a position. (The reverse pointer is fine and
+# stays: `fix-one.sh`'s bullet says "READ THE TEST SCOPE BLOCK ABOVE FIRST" and the block really is
+# above that bullet.)
 brief_gate_test_scope_section() {
   cat <<'TSBRIEF'
 
 ## TEST SCOPE — a failing test is not proof the code is wrong (agent-infra#4309)
 
-The requirements above include making tests FAIL on the pre-fix code. This is their counterweight,
-because without one a lane facing a red has only ONE direction available: make the suite bigger, and
-nothing ever asks whether the test was defending the product or merely pinning the implementation.
+The fixer requirements in this brief include making tests FAIL on the pre-fix code. This is their
+counterweight, because without one a lane facing a red has only ONE direction available: make the suite
+bigger, and nothing ever asks whether the test was defending the product or merely pinning the
+implementation.
 
 Decide FIRST what the failing test defends — before you touch the code or the test:
 

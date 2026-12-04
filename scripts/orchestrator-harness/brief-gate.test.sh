@@ -2086,6 +2086,12 @@ grep -qF 'making the suite bigger to make a red go away' "$FIX_SEC"; ck $? "…t
 grep -qF 'never weaken or delete an assertion SILENTLY' "$FIX_SEC"; ck $? "…and the existing prohibition is KEPT: never weaken or delete an assertion silently"
 grep -qF 'docs/ONTOLOGY.md' "$FIX_SEC"; ck $? "…the exception names the ontology anchors (docs/ONTOLOGY.md)"
 grep -qF 'docs/architecture/STORAGE-ARCHITECTURE.md' "$FIX_SEC"; ck $? "…and the storage-architecture anchors (docs/architecture/STORAGE-ARCHITECTURE.md)"
+# ⛔ NO POSITIONAL CLAIM ABOUT THE REQUIREMENTS (review round 2, P2). The block used to open with "The
+# requirements ABOVE include …", which is FALSE in the artifact the fixer reads: `fix-one.sh` splices this
+# block near the TOP and lists the requirements ~50 lines below it. The sentence is now position-free, and
+# this arm pins that — restore the directional wording and it reddens.
+! grep -qF 'requirements above' "$FIX_SEC"; ck $? "…and it makes NO directional claim about where the requirements sit (false in the generated brief)"
+grep -qF 'The fixer requirements in this brief include' "$FIX_SEC"; ck $? "…while still naming them (position-free wording present)"
 # ⛔ SCOPE, AND IT IS THE POINT OF PUTTING IT IN THE FIXER ARM RATHER THAN THE SHARED BODY: a lane opening
 # new work and a reviewer grading a diff are NOT given a deletion licence. If this block leaks into the
 # lane section, "delete the test" becomes the default answer to any red, which is the opposite defect.
