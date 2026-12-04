@@ -54,9 +54,15 @@
 #      `cloud-cell-bringup.sh:2832`, both message text, while its real installer was invisible — so
 #      stubbing that installer out left the audit GREEN. The boundary matcher is fixed (see §3), but
 #      message text remains a declared residual: the audit evidences a REFERENCE, and a reference is
-#      not an install. What changed is that the real installer is now credited too, so the false PASS
-#      is gone for that unit; the residual is that any unit whose ONLY reference is a message would
-#      still read as owned. Detecting that needs execution, not source text.
+#      not an install. What changed is that the real installer is now credited too — so the AUDIT no
+#      longer passes over a unit whose real installer was invisible. ⛔ But the closure is CONDITIONAL
+#      ON THE OWNER ROW SURVIVING (#4291 review cycle 2, measured): the dead-OWNER arm reds only while an
+#      installer is still DECLARED as that unit's owner, so reclassifying the stubbed installer to
+#      NOTUNIT — which the arm's own failure message invites — restores `PASS` with the message strings
+#      as the credited owners. The honest statement of this diff is therefore: it credits the real
+#      installer and makes a DEAD declared OWNER loud; it does not make "a string literal can be an
+#      owner" untrue, and a unit whose only non-message credit is deliberately removed is caught by
+#      review, not by this file. Detecting a credited surface that does not install needs execution.
 #   2. "is that reference an INSTALL?" — still not answerable from source text, and the attempt to
 #      answer it by line shape is worse than the residual: MEASURED, `install-harness-apply-timer.sh`,
 #      `install-disk-reaper-timer.sh` and `install-runner-autoscale-timer.sh` derive their launchd
@@ -474,9 +480,18 @@ FNR == 1 { owner = substr(FILENAME, length(root) + 1) }
             # `scripts/install-controller-service.sh` with a no-op left the audit printing
             # `PASS: 89 assertions, 0 failures` — a false PASS over a controller unit whose only
             # installer installs nothing, the class this file exists to catch.
-            # `-` STAYS in the trailing class: `eldato-orchestrator-x` must not be credited to
-            # stem `eldato-orchestrator`, and a trailing hyphen is never a shell default marker.
-            okb = (before == "" || before !~ /[A-Za-z0-9_.]/)
+            # ⛔ BUT A BARE `-` IS NOT A BOUNDARY — `:` IS (#4291 review cycle 2, blocking). The first
+            # form of this fix dropped `-` from the leading class outright, and that credited a
+            # DIFFERENT, longer, hyphen-prefixed unit: MEASURED, `OTHER_UNIT="team-eldato-fx-orphan.service"`
+            # in a declared installer turned an orphan template into `✅ ← owner:` / `PASS: 93`, where
+            # the prior head correctly printed `❌ UNOWNED`. So a hyphen is a boundary ONLY as the
+            # middle of a shell default — `${X:-stem}` / `${X-stem}` — i.e. when the character before
+            # it is `:`. Every bare `foo-<stem>` stays uncredited, and `-` STAYS in the trailing class
+            # (`eldato-orchestrator-x` is not stem `eldato-orchestrator`; a trailing hyphen is never a
+            # default marker either).
+            before2 = (p <= 2) ? "" : substr($0, p - 2, 1)
+            if (before == "-") okb = (before2 == ":") ? 1 : 0
+            else okb = (before == "" || before !~ /[A-Za-z0-9_.]/)
             if (okb) {
                 tail = substr($0, p + L)
                 if (tail == "") oka = 1
@@ -944,7 +959,7 @@ done <"$UNITS"
 if [ -n "$unreadable_units" ]; then
     bad "unit template(s) UNREADABLE:${unreadable_units} — the placeholders of a template this audit cannot read are a state it could NOT DETERMINE, and a GATED row it cannot demand is a skip it then certifies. Fix the permissions and re-run (fail closed, #3268)"
 else
-    ok "every discovered unit template is readable, so the placeholder scan sees the whole population"
+    ok "every discovered unit template is readable, so the placeholder scan sees every template \`find\` DISCOVERS (discovery itself is \`-type f\`, so a SYMLINKED template is outside this population — a declared residual)"
 fi
 if [ -s "$UNITS" ]; then
     # shellcheck disable=SC2046
