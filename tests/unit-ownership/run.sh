@@ -58,8 +58,8 @@
 #      longer passes over a unit whose real installer was invisible. ⛔ But the closure is CONDITIONAL
 #      ON THE OWNER ROW SURVIVING (#4291 review cycle 2, measured): the dead-OWNER arm reds only while an
 #      installer is still DECLARED as that unit's owner, so reclassifying the stubbed installer to
-#      NOTUNIT — which the arm's own failure message invites — restores `PASS` with the message strings
-#      as the credited owners. The honest statement of this diff is therefore: it credits the real
+#      NOTUNIT (`run.sh` §1's declaration gate names that form after its own red) restores `PASS` with
+#      the message strings as the credited owners. The honest statement of this diff is therefore: it credits the real
 #      installer and makes a DEAD declared OWNER loud; it does not make "a string literal can be an
 #      owner" untrue, and a unit whose only non-message credit is deliberately removed is caught by
 #      review, not by this file. Detecting a credited surface that does not install needs execution.
@@ -485,12 +485,20 @@ FNR == 1 { owner = substr(FILENAME, length(root) + 1) }
             # DIFFERENT, longer, hyphen-prefixed unit: MEASURED, `OTHER_UNIT="team-eldato-fx-orphan.service"`
             # in a declared installer turned an orphan template into `✅ ← owner:` / `PASS: 93`, where
             # the prior head correctly printed `❌ UNOWNED`. So a hyphen is a boundary ONLY as the
-            # middle of a shell default — `${X:-stem}` / `${X-stem}` — i.e. when the character before
-            # it is `:`. Every bare `foo-<stem>` stays uncredited, and `-` STAYS in the trailing class
+            # middle of a shell default — `${X:-stem}` OR `${X-stem}` (POSIX's dash-only form) — and the
+            # test is the EXPANSION CONTEXT, not a bare `:` (#4291 review cycle 3, measured): keying on
+            # `before2 == ":"` alone rejected `${X-stem}` (a behaviour regression against the prior
+            # head, and `${SUDO-sudo -n}` is live 14× in this repo) while still crediting the cycle-1
+            # shape one character further out, `team:-stem`. Requiring `${NAME` (with or without the
+            # `:`) immediately before the hyphen fixes both ends: every bare `foo-<stem>` and every
+            # `…:-<stem>` outside an expansion stays uncredited. `-` STAYS in the trailing class
             # (`eldato-orchestrator-x` is not stem `eldato-orchestrator`; a trailing hyphen is never a
             # default marker either).
-            before2 = (p <= 2) ? "" : substr($0, p - 2, 1)
-            if (before == "-") okb = (before2 == ":") ? 1 : 0
+            # ⛔ NOTE the trailing `-` in the regex: `substr($0,1,p-1)` INCLUDES the hyphen itself, so
+            # the shape to match is `${NAME:-` / `${NAME-` — not `${NAME:` / `${NAME`. (Getting this
+            # wrong is silent and fail-CLOSED: it rejected the real installer and the dead-OWNER arm
+            # caught it immediately, which is the point of having that arm.)
+            if (before == "-") okb = (p > 2 && substr($0, 1, p - 1) ~ /\$\{[A-Za-z_][A-Za-z0-9_]*:?-$/) ? 1 : 0
             else okb = (before == "" || before !~ /[A-Za-z0-9_.]/)
             if (okb) {
                 tail = substr($0, p + L)
@@ -1148,7 +1156,7 @@ else
         ok "the out-of-universe owner exemption (${OWNERS_OUTSIDE}) still credits nothing audited, as declared"
     fi
     if [ -n "$dead_owners" ]; then
-        bad "declared OWNER(s) resolve ZERO shipped templates:${dead_owners} — an OWNER row that credits nothing is a comment that reads as coverage, and it hides that the surface's real units are owned by something else (or by nothing). Point it at the unit it installs (a leading \`-\` is a shell default, not an identifier boundary), give it a SCOPE row if it owns a directory, declare it in OWNERS_OUTSIDE if its template lives outside this universe, or remove the row"
+        bad "declared OWNER(s) resolve ZERO shipped templates:${dead_owners} — an OWNER row that credits nothing is a comment that reads as coverage, and it hides that the surface's real units are owned by something else (or by nothing). Point it at the unit it installs (a leading \`-\` is a shell default, not an identifier boundary), give it a SCOPE row if it owns a directory, declare it in OWNERS_OUTSIDE if its template lives outside this universe, declare it NOTUNIT if it genuinely cannot own a unit here, or remove the row"
     else
         ok "every declared OWNER credits at least one shipped template, holds a verified SCOPE row, or is a declared out-of-universe owner"
     fi
