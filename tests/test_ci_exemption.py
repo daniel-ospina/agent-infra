@@ -5330,3 +5330,138 @@ def test_complete_capture_still_yields_its_ids(tmp_path):
     )
     assert proc.returncode == 0, proc.stderr[-1500:]
     assert proc.stdout.strip().splitlines() == ["bash-shard::scripts/a.test.sh"]
+
+
+# ─── a long nodeid's failure block must SPLIT from its neighbour ───────────────
+# Measured on tortoise #15350 / #15341 (2026-12-05). One
+# `tests/test_13036_capstone_v2.py::test_every_live_tool_is_accounted_for` failure —
+# byte-identical on both sides — produced `AssertionError: <message>` on the PR and
+# `AttributeError: AssertionError: <message>` on main (TWO main runs), so the SUBSET rule
+# (`_signatures_overlap`) refused a red the PR inherited and `python-ci-gate` could not go
+# green on a diff that touched neither.
+#
+# The prefix came from the NEXT test's trailer, absorbed because its block header was never
+# split: pytest sizes a failure header to the terminal width with `max(1, …)` underscores per
+# side, so a long nodeid renders as `_ TestCls.test_x _` (N = 1 or 2), and the rule required 3.
+#
+# ⛔ THE FIX IS AT THE HEADER, NOT AT THE PAIRING. Re-pairing `cur_e` (first `E`) with the
+# FIRST trailer also silences the splice, and was REFUSED: a chained exception is ONE block
+# with TWO `E` lines and two trailers, so the later trailer IS the propagated type, and
+# dropping it collapses `ValueError: KeyError: '<cause>'` to `KeyError: '<cause>'` — one
+# signature for two different failures, which exempts a red that changed (fail-OPEN). The
+# third case below is that refusal, kept as a guard.
+_SPLICE_CAPTURE = """\
+____________________ test_every_live_tool_is_accounted_for _____________________
+    def test_every_live_tool_is_accounted_for():
+>       assert not unknown, (
+E       AssertionError: this file names tool(s) that are not live (retired or never existed)
+E       assert not {'some_retired_door'}
+tests/test_13036_capstone_v2.py:689: AssertionError
+_ TestWritesAreReadableBack.test_ingest_returns_a_batch_receipt_for_a_REAL_bundle _
+    def test_ingest_returns_a_batch_receipt_for_a_REAL_bundle(self, seeded):
+>       assert out.get("batch_id"), out
+E       AttributeError: '_PlainText' object has no attribute 'get'
+tests/test_13036_capstone_v2.py:1574: AttributeError
+FAILED tests/test_13036_capstone_v2.py::test_every_live_tool_is_accounted_for - AssertionError: this file names tool(s) that are not live (retired or never existed)
+FAILED tests/test_13036_capstone_v2.py::TestWritesAreReadableBack::test_ingest_returns_a_batch_receipt_for_a_REAL_bundle - AttributeError: '_PlainText' object has no attribute 'get'
+"""
+
+#: ONE block, ONE trailer — the healthy path. The `E` line deliberately does NOT repeat the
+#: exception class (`E       assert False`, not `E       AssertionError: …`), so the class can
+#: only come from the trailer: a pairing/accumulator change that drops `cur_exc` is VISIBLE
+#: here. With a class-repeating `E` line this fixture would pass either way and buy nothing
+#: (review cycle 1, P2 — measured: a `cur_exc = None` mutant passed the earlier version).
+_SINGLE_BLOCK_CAPTURE = """\
+____________________ test_only_one_failure_here _____________________
+    def test_only_one_failure_here():
+>       assert False, "the stable message"
+E       assert False
+tests/test_alpha.py:12: AssertionError
+FAILED tests/test_alpha.py::test_only_one_failure_here - assert False
+"""
+
+#: A CHAINED exception: one block, TWO `E` lines, TWO trailers. `KeyError` is the cause and
+#: `ValueError` the propagated type; the signature must carry BOTH, or a PR that changes only
+#: the propagated type would match main's row and be exempted.
+_CHAINED_CAPTURE = """\
+____________________ test_chain _____________________
+    def test_chain():
+        try:
+>           raise KeyError('inner-cause')
+E           KeyError: 'inner-cause'
+tests/test_chain.py:3: KeyError
+During handling of the above exception, another exception occurred:
+    def test_chain():
+>       raise ValueError('outer-final')
+E       ValueError: outer-final
+tests/test_chain.py:5: ValueError
+FAILED tests/test_chain.py::test_chain - ValueError: outer-final
+"""
+
+
+def _signatures_from(tmp_path, name, text):
+    """Run the CLI door, exactly as `scripts/ci-failure-set.sh` does, and return stdout."""
+    log = tmp_path / name
+    log.write_text(text)
+    proc = subprocess.run(
+        [sys.executable, str(_CANONICAL_PATH), "signatures", "--log", str(log)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr[-1500:]
+    return proc.stdout
+
+
+def test_a_long_nodeid_header_splits_from_its_neighbour(tmp_path):
+    """The neighbour's exception class must not be prefixed onto this id's assertion.
+
+    The neighbour's header renders with 1–2 underscores per side (`_ TestCls.test_x _`);
+    with a `_{3,}` header rule it never splits, the neighbour's body folds into this block,
+    and `cur_exc` becomes the neighbour's `AttributeError`. The id's signature is then a
+    function of which NEIGHBOUR failed — which main can never be made to match.
+    """
+    out = _signatures_from(tmp_path, "splice.log", _SPLICE_CAPTURE)
+    row = [
+        line
+        for line in out.splitlines()
+        if line.startswith(
+            "tests/test_13036_capstone_v2.py::test_every_live_tool_is_accounted_for\t"
+        )
+    ]
+    assert row, f"the id is missing from the signature table entirely: {out!r}"
+    signature = row[0].split("\t")[1]
+    assert not signature.startswith("AttributeError:"), (
+        "the neighbour's exception class was prefixed onto this id's assertion — the block "
+        f"did not split: {signature!r}"
+    )
+    assert signature.startswith("AssertionError: this file names tool(s)"), signature
+
+
+def test_one_block_one_trailer_keeps_its_exception_class(tmp_path):
+    """CONTROL ARM: the healthy single-block path must keep consulting the trailer.
+
+    The `E` line names no exception class, so the signature's type can only come from
+    `tests/test_alpha.py:12: AssertionError`. A mutant that drops `cur_exc` (e.g. a
+    "pair the first `E` with the first trailer" rewrite that never assigns) loses the type
+    and REDs here.
+    """
+    out = _signatures_from(tmp_path, "single.log", _SINGLE_BLOCK_CAPTURE)
+    assert (
+        "tests/test_alpha.py::test_only_one_failure_here\tAssertionError: assert False" in out
+    ), out
+
+
+def test_a_chained_exception_keeps_its_propagated_type(tmp_path):
+    """GUARD ARM: the propagated exception type is part of the signature.
+
+    This is the REFUSAL behind `_BLOCK_HEADER_RE`'s own comment: re-pairing `cur_e` with the
+    FIRST trailer silences the splice above but drops the outer type, so
+    `ValueError: KeyError: '<cause>'` and `TypeError: KeyError: '<cause>'` collapse into one
+    signature — a PR that changed the failure would be exempted against main's row. Measured
+    on this capture: the pairing rewrite answers `KeyError: 'inner-cause'`, the header fix
+    answers `ValueError: KeyError: 'inner-cause'`.
+    """
+    out = _signatures_from(tmp_path, "chained.log", _CHAINED_CAPTURE)
+    assert (
+        "tests/test_chain.py::test_chain\tValueError: KeyError: 'inner-cause'" in out
+    ), out
