@@ -7018,18 +7018,16 @@ rail_decl_read() {
   else url="repos/{owner}/{repo}/contents/$RAIL_DECL_PATH"; fi
   # ⛔ THIS FILE IS PRIVATE, AND THAT IS A RECORDED RESIDUAL — DO NOT "FIX" IT TO USE
   # `READ_ERRTMP`. It looks like the same seam the neighbouring read helpers use (they take
-  # `${READ_ERRTMP:-}` precisely so the EXIT trap can remove the file after a process-group
-  # signal), but at THIS call site the value is empty and that trap does not exist yet: the
-  # declaration is read at the §0 step, while the `READ_ERRTMP` `mktemp` and the chained EXIT
-  # trap are both assigned FURTHER DOWN in `main()` — so the file-scope `READ_ERRTMP=""`
-  # initialisation is all this call ever sees, and the reuse would be INERT while reading as
-  # if it worked (measured at review: those two are the only non-initialising assignment and
-  # the only trap, and both come after the sole `rail_decl_read` call). Doing it properly
-  # means hoisting the TMP dir + `READ_ERRTMP` + the chained EXIT trap (`rail_lock_release`)
-  # above the §0 read, which re-orders the cleanup for every earlier step of the rail — too
-  # much blast radius for a temp-file leak. So: a private file, removed inline on every
-  # normal exit, and a Ctrl-C mid-read can leak one. That is a known, unfixed residual, not
-  # an oversight.
+  # `${READ_ERRTMP:-}` precisely so an EXIT trap can remove the file after a process-group
+  # signal), but at THIS call site the value is empty and the trap that removes it is not yet
+  # installed: the declaration is read at the §0 step, while the `READ_ERRTMP` `mktemp` and the
+  # chained EXIT trap are set up FURTHER DOWN in `main()`. So the file-scope `READ_ERRTMP=""`
+  # initialisation is all this call ever sees, and a `${READ_ERRTMP:-}` reuse would be INERT
+  # while reading as if it worked. Doing it properly means hoisting the TMP dir + `READ_ERRTMP`
+  # + the chained EXIT trap (`rail_lock_release`) above the §0 read, which re-orders the
+  # cleanup for every earlier step of the rail — too much blast radius for a temp-file leak.
+  # So: a private file, removed inline on every normal exit, and a Ctrl-C mid-read can leak
+  # one. That is a known, unfixed residual, not an oversight.
   errf="$(mktemp "${TMPDIR:-/tmp}/admin-merge-decl.XXXXXX" 2>/dev/null || true)"
   # The raw body (`Accept: …vnd.github.raw`) is what the parser reads, and the
   # fetch is pinned to the BASE ref. gh's own diagnostic is captured: a 404 (no
