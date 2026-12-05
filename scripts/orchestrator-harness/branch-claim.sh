@@ -105,6 +105,20 @@ SELF_FILE="$SELF_DIR/${BASH_SOURCE[0]##*/}"
 # otherwise the shipped-name path beside this verifier.
 SELF_HINT="$SELF_FILE"
 [ -f "$SELF_HINT" ] || SELF_HINT="$SELF_DIR/branch-claim.sh"
+# ⛔ ONE TRANSFORM, TWO CALLERS, AND THEY MUST AGREE BY CONSTRUCTION (agent-infra#4324). `install-hook`
+# substitutes this text for the hook template's `@BC@`, and `check_hook_report`'s HOOK-STALE arm renders
+# the SAME template with the SAME text — if the two ever disagreed, every CORRECT install would be
+# reported HOOK-STALE. So there is one function and no second copy of the rule.
+# The value lands inside a SINGLE-QUOTED assignment (`bcz='@BC@'`), a context the shell does not expand.
+# The only byte special there is `'`, which CLOSES the string and becomes `'\''`; the result is then
+# escaped for the `s|…|…|g` replacement it is delivered through, where `\`, `|` and `&` are special.
+# A value the transform cannot express (a newline makes `sed`'s replacement invalid) returns non-zero so
+# every caller fails CLOSED and LOUD rather than writing a hook that names a gate nobody can run.
+bc_template_escape() { # <path> -> text safe inside bcz='<here>' AND as a sed replacement; rc 1 on failure
+  local e
+  e="$(printf '%s' "${1:-}" | sed "s/'/'\\\\''/g" 2>/dev/null)" || return 1
+  printf '%s' "$e" | sed 's/[\\|&]/\\&/g' 2>/dev/null
+}
 # shellcheck source=claims.sh
 . "$SELF_DIR/claims.sh" || { echo "branch-claim: cannot load claims.sh from $SELF_DIR" >&2; exit 2; }
 
@@ -334,10 +348,13 @@ cmd_install_hook() {
   # install", and the remedy printed inside that fault is the same command, which reproduces the failure.
   # A loop with no way out, on exactly the invocation this change makes the compare's SUBJECT. Baking
   # `$SELF_FILE` makes the installer's subject and the verifier's subject one file by construction; for a
-  # shipped-name run it bakes the identical path as before. `\`, `|` and `&` are escaped into the
-  # replacement, the same way the verifier's own template render does, so a path containing one cannot
-  # corrupt the hook.
-  _bake="$(printf '%s' "$SELF_FILE" | sed 's/[\\|&]/\\&/g' 2>/dev/null)"
+  # shipped-name run it bakes the identical path as before.
+  # ⛔ AND IT IS BAKED INTO A NON-EXPANDING CONTEXT (agent-infra#4324, MEASURED FALSE PASS). Escaping the
+  # value was NOT enough and could never be: the template put it inside a double-quoted `${…:-@BC@}`, so
+  # `$`/backtick expanded at PUSH time while `check-hook` read the line back literally and compared it to
+  # the file that exists — identical bytes, `HOOK-OK` rc 0, and every push refused. The template now bakes
+  # into `bcz='@BC@'`, and `bc_template_escape` is the single transform that makes it safe there.
+  _bake="$(bc_template_escape "$SELF_FILE")" || _bake=""
   [ -n "$_bake" ] || die2 "cannot escape '${SELF_FILE:-<empty>}' for the hook template — refusing to write a hook that would name a gate nobody can run"
   sed "s|@BC@|$_bake|g" "$tmpl" > "$hook" || die2 "cannot write $hook"
   chmod +x "$hook" || die2 "cannot chmod $hook"
@@ -528,8 +545,39 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
   elif ! bash -n "$hook" 2>/dev/null; then
     fault="SYNTAX ($hook does not parse — every push from this checkout FAILS until it is reinstalled)"
   else
-    # The baked gate path: `bc="${BRANCH_CLAIM_BIN:-@BC@}"` with @BC@ substituted at install time.
-    gate="$(sed -n 's/^bc="\${BRANCH_CLAIM_BIN:-//; s/}"$//p' "$hook" 2>/dev/null | head -1)"
+    _remedy="reinstall: bash $SELF_HINT install-hook"
+    # ⛔ READ WHAT THE HOOK PRODUCES, NOT WHAT THE HOOK SAYS (agent-infra#4324 — a MEASURED FALSE PASS).
+    # This used to be a regex over the hook's TEXT (`sed -n 's/^bc="\${BRANCH_CLAIM_BIN:-//; s/}"$//p'`),
+    # which returns the LITERAL characters between the quotes. For an expanding line that is not the value
+    # the hook will use: with `bc="${BRANCH_CLAIM_BIN:-…/ver$ifier.sh}"` the hook expands `$ifier` (and
+    # dies under `set -u` at push time), while the regex returned `…/ver$ifier.sh` — a real file, so `cmp`
+    # said "the same", `fault` stayed empty, and the verdict was `HOOK-OK` rc 0 over a hook that REFUSED
+    # EVERY PUSH. A literal read can only certify a string; the question is about the VALUE the shell
+    # produces, so the value is what is read: the hook's own baked assignment, evaluated by the same bash
+    # that will run it, with the seam unset so only the baked literal can answer. That read is also the
+    # round-trip proof — any path `install-hook` cannot reproduce byte-for-byte shows up here as a fault.
+    # ⛔ AND NO BAKED LINE IS NOT "NO GATE": it is a hook that is not what this tree installs (a pre-#4324
+    # generation carries its path in the expanding `bc=` line, which cannot be read the same way). That is
+    # NAMED rather than guessed — the alternative is asserting a gate path this verifier did not obtain.
+    _baked_src="$(grep -m1 '^bcz=' "$hook" 2>/dev/null)" || _baked_src=""
+    gate=""; _brc=0
+    if [ -n "$_baked_src" ]; then
+      gate="$(bash -c 'set -u; unset BRANCH_CLAIM_BIN; eval "$1" || exit 3; printf %s "${bcz-}"' _ "$_baked_src" 2>/dev/null)" || _brc=$?
+    fi
+    if [ "$_brc" -ne 0 ]; then
+      printf 'HOOK-UNVERIFIED %s: cannot evaluate the baked gate this hook carries (%s) — the assignment does not run, so "which gate would a push run?" is unanswered\n' \
+        "$_host" "$hook"
+      return 2
+    fi
+    if [ -z "$_baked_src" ]; then
+      # Not a guess about a path: the sentence says only that the line this verifier reads is absent.
+      fault="GATE-UNREADABLE ($hook carries no non-expanding baked-gate line, so this verifier cannot read which gate a push would RUN — the hook is not the template this tree installs, most likely because it predates agent-infra#4324; $_remedy)"
+    fi
+  fi
+  # ⛔ THE RESOLUTION RUNS ONLY WHEN THE BAKED LINE WAS ACTUALLY READ. With `GATE-UNREADABLE` above there
+  # is no `$gate` to replay the hook's fallbacks from, and asking "is the gate current?" about a path
+  # nobody obtained is the same class as answering it about a path nobody compared.
+  if [ -z "$fault" ]; then
     # `_baked` keeps what the hook NAMES, so a green verdict can say the baked path is unusable.
     _baked="$gate"
     # ⛔ THE HOOK MAY RESOLVE A GATE THE BAKED LINE DOES NOT NAME — so ask what it would RUN. `_eff`
@@ -541,7 +589,6 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     if [ -n "$_res" ]; then
       _cls="${_res%%\?\?*}"; _eff="${_res#*\?\?}"
     fi
-    _remedy="reinstall: bash $SELF_HINT install-hook"
     if [ -z "$_eff" ]; then
       # ⛔ EACH ARM NAMES THE CAUSE IT ACTUALLY READ (review cycle 2, MEASURED). `_eff` is empty for
       # three different reasons and the first version of this block blamed the baked gate's `-x` bit
@@ -642,13 +689,17 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     fi
   fi
   # ⛔ AND THE HOOK ITSELF MUST BE THIS TREE'S TEMPLATE, not merely present and parseable (review P1).
-  # The installer runs ONE transform — `sed "s|@BC@|<gate>|g"` over the template — so the generation test
-  # is that same transform applied to this tree's template with the gate path the hook actually carries,
-  # compared byte for byte. A pre-#3329 template (which consumed its ref lines and replayed none, so a
-  # chained hook validated nothing) is byte-different and gets named. The transform is NOT limited to the
-  # `bc=` line: `@BC@` also appears in the template's own comment, and the installer rewrites that too
-  # (measured — comparing only the `bc=` line flags every CORRECT install). `|`, `&` and `\` are escaped
-  # into the replacement so a path containing one cannot make a correct hook read as stale.
+  # The installer runs ONE transform — `sed "s|@BC@|<escapable gate>|g"` over the template — so the
+  # generation test is that same transform applied to this tree's template with the gate path the hook
+  # actually carries, compared byte for byte. A pre-#3329 template (which consumed its ref lines and
+  # replayed none, so a chained hook validated nothing) is byte-different and gets named.
+  # ⛔ THE ESCAPING IS `bc_template_escape`, THE INSTALLER'S OWN FUNCTION (agent-infra#4324). It used to
+  # be a second, hand-copied expression here; two copies of "how the value is encoded" is how a correct
+  # install starts reading as HOOK-STALE the day one of them is adjusted. One function, both callers.
+  # ⛔ AND TRYING TO ESCAPE THE VALUE IS NOT THE SAME AS THE VALUE BEING SAFE: the old template put it in
+  # an EXPANDING double-quoted context, where `$` and backtick could not be escaped into correctness at
+  # all (they would have to be un-escaped when read back). The template now bakes into `bcz='@BC@'`, a
+  # non-expanding context, so this transform only has to handle `'` (and sed's own three bytes).
   # ⛔ AND A COMPARISON THAT COULD NOT RUN IS CANNOT-VERIFY, NEVER `HOOK-OK` (review P1, MEASURED FROM
   # THE SOURCE). This block used to SKIP itself on three paths — no readable template beside the
   # verifier (exactly the partial-`$O` this PR's own `install.sh` change exists to detect), `mktemp`
@@ -673,7 +724,14 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     # resolves, and the hook's BYTES carry the baked path. Rendering with the fallback path reddened
     # `HOOK-STALE` on a hook that IS this tree's template (measured on the new fallback fixtures), i.e.
     # the newest arm would have manufactured a fault about the artifact it was not comparing.
-    _stale_gate="$(printf '%s' "$_baked" | sed 's/[\\|&]/\\&/g' 2>/dev/null)"
+    # ⛔ AND A FAILED ESCAPE IS CANNOT-VERIFY, NOT AN EMPTY SUBSTITUTION (agent-infra#4324): the shared
+    # transform refuses a value it cannot express (a newline breaks sed's replacement), and rendering
+    # with an empty one would compare the hook against a template that names no gate at all.
+    _stale_gate="$(bc_template_escape "$_baked")" || {
+      printf 'HOOK-UNVERIFIED %s: cannot encode %s for the template render — the generation compare could not run\n' \
+        "$_host" "$_baked"
+      return 2
+    }
     _stale_a="$(mktemp "${TMPDIR:-/tmp}/branch-claim-stale.XXXXXX" 2>/dev/null)" || _stale_a=""
     if [ -z "$_stale_a" ]; then
       printf 'HOOK-UNVERIFIED %s: cannot create a temp file under %s — the generation compare could not run\n' \

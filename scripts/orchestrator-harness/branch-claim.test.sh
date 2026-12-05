@@ -759,7 +759,7 @@ case "$_n15" in *"$(hostname 2>/dev/null || uname -n)"*) ok "15) ...and NAMES TH
 ( cd "$T/nohook" && "$BC" install-hook >/dev/null 2>&1 ) || bad "15) fixture: install-hook in nohook"
 _n15b="$(check_in nohook)"; eq "15) ...and the same box PASSES once the hook is installed" "$?" "0"
 case "$_n15b" in HOOK-OK*) ok "15) ...printing HOOK-OK" ;; *) bad "15) after install: $_n15b" ;; esac
-sed 's|^bc="${BRANCH_CLAIM_BIN:-.*}"$|bc="${BRANCH_CLAIM_BIN:-/nonexistent/4260/branch-claim.sh}"|' "$T/nohook/.git/hooks/pre-push" > "$T/nohook/.git/hooks/pre-push.new" \
+sed "s|^bcz=.*$|bcz='/nonexistent/4260/branch-claim.sh'|" "$T/nohook/.git/hooks/pre-push" > "$T/nohook/.git/hooks/pre-push.new" \
   && cat "$T/nohook/.git/hooks/pre-push.new" > "$T/nohook/.git/hooks/pre-push" \
   && rm -f "$T/nohook/.git/hooks/pre-push.new"
 # ⛔ THE FALLBACK ENVIRONMENT IS CLEARED EXPLICITLY, because this arm asserts the ONE state in which
@@ -1316,10 +1316,10 @@ case "$_ri18" in
   *) bad "18) install-hook from a second-name copy rc=$_ri18 (want 0): $_i18" ;;
 esac
 case "$_i18" in *INSTALLED*) ok "18) …and it names the hook it wrote" ;; *) bad "18) no INSTALLED line: $_i18" ;; esac
-if grep -qF "bc=\"\${BRANCH_CLAIM_BIN:-$T/asname18/verifier-copy.sh}\"" "$T/inst18/.git/hooks/pre-push" 2>/dev/null; then
+if grep -qF "bcz='$T/asname18/verifier-copy.sh'" "$T/inst18/.git/hooks/pre-push" 2>/dev/null; then
   ok "18) …and the hook it wrote BAKES the copy that installed it (a path that exists), not a shipped-name path beside it"
 else
-  bad "18) the installed hook bakes $(sed -n 's/^bc=//p' "$T/inst18/.git/hooks/pre-push" 2>/dev/null) — not the verifier that ran ($T/asname18/verifier-copy.sh), so every push would look for a gate nothing lives at"
+  bad "18) the installed hook bakes $(sed -n 's/^bcz=//p' "$T/inst18/.git/hooks/pre-push" 2>/dev/null) — not the verifier that ran ($T/asname18/verifier-copy.sh), so every push would look for a gate nothing lives at"
 fi
 # ⛔ AND AN ABSTENTION IS NOT A VERDICT ABOUT THE HOOK (review B, P2, MEASURED): `install-hook` collapsed
 # rc 1 and rc 2 into "the push is NOT gated by this install". Here the verification cannot run at all
