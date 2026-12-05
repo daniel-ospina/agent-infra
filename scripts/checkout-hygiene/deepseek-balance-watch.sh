@@ -64,8 +64,13 @@ CONSEC_FAIL_FILE="${DBW_CONSEC_FILE:-/tmp/deepseek-balance-watch.consec}"
 # with 401 — indistinguishable from a revoked credential on a healthy account).
 MODELS_JSON="${DBW_MODELS_JSON:-$HOME/.pi/agent/models.json}"
 KEY_RESOLVER="${DBW_KEY_RESOLVER:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/models-api-key.py}"
-TMP_WHY="$(mktemp "${TMPDIR:-/tmp}/deepseek-balance-watch.why.XXXXXX")"
-trap 'rm -f "$TMP_WHY"' EXIT
+# ⛔ A FAILED `mktemp` MUST NOT KILL THE JOB (#3488 review B4) — see the same guard in
+# provider-latency-tripwire.sh for the measurement. `rm -f /dev/null` is guarded, not assumed:
+# on a root-run cell that is a device node, not a scratch file.
+TMP_WHY="$(mktemp "${TMPDIR:-/tmp}/deepseek-balance-watch.why.XXXXXX" 2>/dev/null)" || TMP_WHY=/dev/null
+WHY_DIR="$TMP_WHY"
+[ "$TMP_WHY" = /dev/null ] && WHY_DIR=""
+trap '[ -n "$WHY_DIR" ] && rm -f "$WHY_DIR"' EXIT
 
 log() { printf '%s\n' "$*" | tee -a "$LOG" >&2; }
 
@@ -90,7 +95,11 @@ resolve_key() { # <var> <env-override>
     if [ "$rc" -eq 0 ]; then
       key="$resolved"
     else
-      why="$(tr '\n' ' ' < "$TMP_WHY" | sed 's/[[:space:]]*$//')"
+      why="$(tr '\n' ' ' < "$TMP_WHY" 2>/dev/null | sed 's/[[:space:]]*$//')"
+      if [ -z "$WHY_DIR" ]; then
+        # The reason was not capturable; name that rather than log an unnamed skip (B4).
+        why="(diagnostic not captured: no writable scratch dir for the resolver's stderr)"
+      fi
       log "$TS SKIP deepseek credential unavailable — ${why:-models.json declares no usable apiKey} (resolver exit $rc)"
       key=""
     fi

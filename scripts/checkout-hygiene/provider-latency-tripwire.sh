@@ -57,8 +57,18 @@ MODELS_JSON="${PLT_MODELS_JSON:-$HOME/.pi/agent/models.json}"
 KEY_RESOLVER="${PLT_KEY_RESOLVER:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/models-api-key.py}"
 # Scratch file for the resolver's stderr (its NAMED refusal); removed on exit. `mktemp` is used
 # rather than a fixed name so two concurrent runs cannot read each other's diagnostic.
-TMP_WHY="$(mktemp "${TMPDIR:-/tmp}/provider-latency-tripwire.why.XXXXXX")"
-trap 'rm -f "$TMP_WHY"' EXIT
+#
+# ⛔ A FAILED `mktemp` MUST NOT KILL THE JOB (#3488 review B4). Under `set -euo pipefail` a bare
+# `TMP_WHY="$(mktemp …)"` aborts the whole script — before `log()` even exists — on a box whose
+# `$TMPDIR` is unwritable: no alert filed, the consecutive-failure latch never incremented, the
+# escalation unreachable. Measured: `TMPDIR=/nonexistent/dir … --dry-run` → rc=1 with no log.
+# The scratch is a DIAGNOSTIC, not a dependency: fall back to /dev/null and say so in the SKIP
+# line rather than die on it. (`rm -f /dev/null` is guarded below for the same reason the
+# fallback is safe: on a root-run cell it would DELETE the device node.)
+TMP_WHY="$(mktemp "${TMPDIR:-/tmp}/provider-latency-tripwire.why.XXXXXX" 2>/dev/null)" || TMP_WHY=/dev/null
+WHY_DIR="$TMP_WHY"
+[ "$TMP_WHY" = /dev/null ] && WHY_DIR=""
+trap '[ -n "$WHY_DIR" ] && rm -f "$WHY_DIR"' EXIT
 
 log() { printf '%s\n' "$*" | tee -a "$LOG" >&2; }
 
@@ -83,7 +93,12 @@ resolve_key() {
     if [ "$rc" -eq 0 ]; then
       key="$resolved"
     else
-      why="$(tr '\n' ' ' < "$TMP_WHY" | sed 's/[[:space:]]*$//')"
+      why="$(tr '\n' ' ' < "$TMP_WHY" 2>/dev/null | sed 's/[[:space:]]*$//')"
+      if [ -z "$WHY_DIR" ]; then
+        # No scratch file: the reason is not recoverable, and saying nothing would rebuild the
+        # bare "no api key" this PR removed. Name the lost diagnostic instead.
+        why="(diagnostic not captured: no writable scratch dir for the resolver's stderr)"
+      fi
       if [ "$rc" -eq 2 ]; then
         # LOUD, non-fatal (the probe is skipped below): a config error is reported as one.
         log "$TS SKIP no deepseek api key — ${why:-models.json declares no usable apiKey}"

@@ -16,19 +16,24 @@
 # WHAT THIS SUITE PINS
 #   (1) the ONE resolver (`scripts/lib/models-api-key.py`): `${NAME}` interpolation, `$$`/`$!`
 #       escapes, literal passthrough, and — the point — an UNSET reference exits 2 with the
-#       MISSING VARIABLE NAME on stderr and NOTHING on stdout;
+#       MISSING VARIABLE NAME on stderr and NOTHING on stdout; a MALFORMED `$` value (`${FOO`,
+#       `sk-abc$`) is refused the same way rather than transmitted (review B1);
 #   (2) a `!command` value is refused and NEVER executed;
 #   (3) THE WIRE: against a real localhost HTTP server, an unresolvable reference produces NO
 #       request at all, and a resolvable one carries the RESOLVED value — never the 17-char
 #       reference — in `Authorization`;
 #   (4) THE REAL SENDER: `provider-latency-tripwire.sh` puts the resolved key in curl's argv,
-#       and with the variable unset it does not call curl at all and logs the NAMED reason;
-#   (5) the shipped file: every `apiKey` reference is well-formed and names an UPPERCASE env
-#       var, and every referenced provider FAILS BY NAME (never silently) when the box has no
-#       credential;
+#       and with the variable unset it does not call curl at all and logs the NAMED reason —
+#       including on a box whose `$TMPDIR` is unwritable, which used to kill both launchd jobs
+#       before they could log (review B4);
+#   (5) the shipped file: every `apiKey` is a well-formed REFERENCE by the resolver's own
+#       `classify()`, and every referenced provider FAILS BY NAME (never silently) when the box
+#       has no credential;
 #   (6) the MERGE no longer degrades a live literal credential with a shipped reference, still
-#       lets shipped win in every other pairing, and the resolver and the merge agree on the
-#       reference-vs-literal classification (one table, two implementations — drift is red).
+#       lets shipped win in every other pairing, and IMPORT the resolver's classification for
+#       it. The drift pin is a GENERATED CORPUS (review B2): the ten hand-picked values this
+#       suite used to compare all sat in the intersection of the two predicates, so it reported
+#       ALL PASS while the implementations disagreed on 178 of the corpus's 1,110 values.
 #
 # Hermetic: temp fixtures only, `env -i` for the resolution cases, a 127.0.0.1 server, a stub
 # `curl`/`gh`/`npm`/`launchctl`, no live ~/.pi, no network, and no writes outside $TMP.
@@ -138,6 +143,53 @@ mkmodels "$TMP/esc.json" '"sk-$$literal"'
 out="$(res "$TMP/esc.json")"
 [ "$out" = 'sk-$literal' ] && ok "'\$\$' is pi's escape for a literal '\$' (not a reference)" \
   || fail "escape handling wrong: '$out'"
+
+# ⛔ (B3) NO WARNING NOISE ON EITHER PATH. The module docstring carried an invalid escape
+# (`\$`), so EVERY run emitted `SyntaxWarning: invalid escape sequence` on stderr — which both
+# senders splice verbatim into their SKIP line, putting Python noise in front of the named
+# refusal — and under `-W error::SyntaxWarning` the resolver exited 1 on every box, reporting a
+# healthy credential as absent. `py_compile` cannot see it (it warns, it does not fail).
+out="$(res "$TMP/ref.json" FAKE_KEY_FOR_TESTS=sk-fake-silent 2>"$TMP/silent-err")"; rc=$?
+silent_err="$(cat "$TMP/silent-err")"
+[ "$rc" -eq 0 ] && [ "$out" = "sk-fake-silent" ] && [ ! -s "$TMP/silent-err" ] \
+  && ok "resolver: stderr is EMPTY on the SUCCESS path (a sender's log carries no warning noise)" \
+  || fail "success path: exit $rc, stderr '$silent_err'"
+
+out="$(env -i PATH="$PATH" HOME="$TMP/home" FAKE_KEY_FOR_TESTS=sk-fake-strict \
+        python3 -W error::SyntaxWarning "$RESOLVER" --models "$TMP/ref.json" 2>"$TMP/strict-err")"; rc=$?
+strict_err="$(cat "$TMP/strict-err")"
+[ "$rc" -eq 0 ] && [ "$out" = "sk-fake-strict" ] \
+  && ok "resolver: works under -W error::SyntaxWarning (the class that used to be a hard rc=1 on every box)" \
+  || fail "-W error::SyntaxWarning: exit $rc, stderr '$strict_err'"
+
+res "$TMP/ref.json" >/dev/null 2>"$TMP/refuse-err"
+[ "$(wc -l < "$TMP/refuse-err" | tr -d ' ')" -eq 1 ] && ! grep -qi 'warning' "$TMP/refuse-err" \
+  && ok "resolver: the REFUSAL path's stderr is exactly ONE line — the named reason, no warning" \
+  || fail "refusal stderr is not a single warning-free line: $(cat "$TMP/refuse-err")"
+
+# ── section 1b: a MALFORMED '$' value is refused, never transmitted (review B1) ────────
+say_section "(1b) resolver: a malformed '\$' value is refused BY NAME, never sent as a key"
+# pi degrades each of these to a literal and sends it. A caller that is not pi must not: the
+# two things such a value could be (a typo'd `${NAME}`, a credential containing `$`) have
+# opposite fixes, and neither is a 401 on a healthy account. This is a REGRESSION the first
+# draft of this PR introduced — the guards it replaced refused EVERY `$`-leading value.
+for bad in '$' '${FOO' '${DEEPSEEK-API-KEY}' 'pre$-x' '$1' 'sk-abc$' '${}'; do
+  mkmodels "$TMP/bad.json" "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$bad")"
+  out="$(res "$TMP/bad.json" 2>"$TMP/bad-err")"; rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] && grep -q 'not a well-formed reference' "$TMP/bad-err" \
+    && ok "malformed '$bad' → exit 2, EMPTY stdout, NAMED refusal (never transmitted)" \
+    || fail "malformed '$bad' -> exit $rc, stdout '$out', stderr '$(cat "$TMP/bad-err")'"
+done
+mkmodels "$TMP/bad.json" '"sk-abc$"'
+grep -q 'Write `\$\$`' "$TMP/bad-err" \
+  && ok "the malformed refusal names the REMEDY (pi's own '\$\$' escape) rather than only the fault" \
+  || fail "the malformed refusal does not name the remedy: $(cat "$TMP/bad-err")"
+# The escape is the control: the same shape WITH pi's escape is a legitimate literal.
+mkmodels "$TMP/good.json" '"sk-abc$$"'
+out="$(res "$TMP/good.json" 2>"$TMP/good-err")"; rc=$?
+[ "$rc" -eq 0 ] && [ "$out" = 'sk-abc$' ] \
+  && ok "the control: 'sk-abc\$\$' is a LITERAL (the escape is what makes the '\$' legal)" \
+  || fail "escaped control failed: exit $rc, '$out', '$(cat "$TMP/good-err")"
 
 mkmodels "$TMP/empty.json" '"$FAKE_KEY_FOR_TESTS"'
 out="$(res "$TMP/empty.json" FAKE_KEY_FOR_TESTS= 2>"$TMP/empty-err")"; rc=$?
@@ -279,10 +331,43 @@ grep -q 'FAKE_KEY_FOR_TESTS' "$TMP/plt.log" \
 [ ! -s "$TMP/gh-called" ] && ok "sender: no alert was filed for a missing credential (a config error is not an incident)" \
   || fail "sender: gh was called for a missing credential"
 
+# ⛔ (B4) AN UNWRITABLE $TMPDIR MUST NOT DISABLE THE JOB. A bare `mktemp` under `set -euo
+# pipefail` aborted both launchd jobs — before `log()` existed — so no alert was filed, the
+# consecutive-failure latch never incremented and the escalation could never fire. Measured
+# before the fix: `TMPDIR=/nonexistent/dir … --dry-run` → rc=1, no log line at all.
+: > "$TMP/curl-argv"; : > "$TMP/plt.log"; : > "$TMP/gh-called"
+run_tripwire "$TMP/ref.json" TMPDIR=/nonexistent/dir >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ] && ok "sender: an UNWRITABLE \$TMPDIR still exits 0 (the documented SKIP), not 1 (B4)" \
+  || fail "sender: unwritable \$TMPDIR exited $rc — the scratch file is still a hard dependency"
+grep -q 'SKIP' "$TMP/plt.log" && ok "sender: and it still LOGS (no alert survives a dead scratch file)" \
+  || fail "sender: unwritable \$TMPDIR produced no log line: $(cat "$TMP/plt.log")"
+[ ! -s "$TMP/curl-argv" ] && ok "sender: and it still sends nothing" \
+  || fail "sender: curl was called with: $(cat "$TMP/curl-argv")"
+[ -e /dev/null ] && ok "sender: /dev/null survives the cleanup trap (an unguarded \`rm -f\` would delete it as root)" \
+  || fail "sender: /dev/null is GONE — the cleanup trap removed the fallback scratch path"
+
+: > "$TMP/dbw.log"
+env -i PATH="$TMP/bin:$PATH" HOME="$TMP/home" TMPDIR=/nonexistent/dir \
+  DBW_LOG="$TMP/dbw.log" DBW_MODELS_JSON="$TMP/ref.json" DBW_CURL_STATE="$TMP/dbwstate" \
+  CURL_ARGV_LOG="$TMP/dbw-argv" bash scripts/checkout-hygiene/deepseek-balance-watch.sh >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ] && ok "sender: balance-watch also survives an unwritable \$TMPDIR (exit 0, B4)" \
+  || fail "sender: balance-watch exited $rc on an unwritable \$TMPDIR"
+grep -q 'SKIP' "$TMP/dbw.log" && ok "sender: balance-watch logs its named SKIP there too" \
+  || fail "sender: balance-watch produced no SKIP line: $(cat "$TMP/dbw.log")"
+
 # ── section 6: the SHIPPED file ─────────────────────────────────────────────
 say_section "(6) shipped config: every reference is well-formed and fails BY NAME"
-python3 - "$SHIPPED" <<'PY' && ok "shipped: every apiKey reference names an UPPERCASE env var, and none is a non-reference placeholder" || FAILURES=$((FAILURES + 1))
-import json, re, sys
+python3 - "$SHIPPED" "$RESOLVER" <<'PY' && ok "shipped: every apiKey is a WELL-FORMED REFERENCE by the resolver's own classify() (malformed-brace shapes are RED, not passed by a substring test)" || FAILURES=$((FAILURES + 1))
+import importlib.util, json, sys
+
+# ⛔ THE PREDICATE IS THE RESOLVER'S, NOT A SUBSTRING TEST (#3488 review B1). The old audit asked
+# "does the value contain a `$` after stripping $$/$!" — and `docs/providers.md` rule 4 claimed that
+# closed the malformed class. Measured false: `${DEEPSEEK-API-KEY}` and `${FOO` BOTH passed it.
+# classify() answers the same question the senders act on, so the claim and the gate are one thing.
+spec = importlib.util.spec_from_file_location("models_api_key", sys.argv[2])
+mk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mk)
+
 doc = json.load(open(sys.argv[1]))
 provs = doc.get("providers") or {}
 bad = []
@@ -291,21 +376,18 @@ for name, p in provs.items():
     if not isinstance(p, dict) or "apiKey" not in p:
         continue
     v = p["apiKey"]
-    if not isinstance(v, str) or v.strip() == "":
-        bad.append("%s: apiKey is not a non-empty string" % name)
+    seen.append(name)
+    kind = mk.classify(v)
+    if kind != mk.REFERENCE:
+        bad.append("%s: apiKey %r classifies as %r, not a well-formed reference "
+                   "(a literal credential must never be committed; a malformed `$` value belongs "
+                   "in no shipped file)" % (name, v, kind))
         continue
-    if v.startswith("!"):
-        bad.append("%s: apiKey is a shell command — a shipped config must not execute one" % name)
-        continue
-    if "$" not in v.replace("$$", "").replace("$!", ""):
-        bad.append("%s: apiKey is a LITERAL value — a credential must never be committed" % name)
-        continue
-    for env in re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", v):
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", env):
+    for env in mk.env_names(v):
+        if not env.isupper():
             bad.append("%s: %r names %r, which is not an UPPERCASE env var" % (name, v, env))
     if v.strip() != v:
         bad.append("%s: apiKey has surrounding whitespace (%r)" % (name, v))
-    seen.append(name)
 print(("ok: " if not bad else "FAIL: ") + "shipped apiKey audit — %d reference(s) on %s" % (len(seen), ", ".join(sorted(seen)) or "(none)"))
 for b in bad:
     print("  - " + b)
@@ -385,9 +467,15 @@ for i, (src_key, live_key, want, label) in enumerate(cases):
 sys.exit(1 if bad else 0)
 PY
 
-# One table, two implementations: the merge's reference test and the resolver's must agree.
-python3 - "$MERGE" "$RESOLVER" <<'PY' && ok "merge/resolver: ONE classification for reference-vs-literal (drift is red)" || FAILURES=$((FAILURES + 1))
-import importlib.util, sys
+# ⛔ ONE IMPLEMENTATION, PINNED BY A GENERATED CORPUS (#3488 review B2).
+# What stood here was a ten-value comparison table whose own label claimed drift is red. It was
+# VACUOUS: evaluated over all ten values the shipped (wrong) predicate and the correct one agreed
+# on 10/10 — they happened to sit in the intersection — so the suite reported ALL PASS while the
+# two implementations disagreed on 178 of the 1,110 values of length <= 3 over this alphabet. The
+# divergence ran one way only ("the live value is a reference"), which made the merge's exception
+# NOT FIRE and REPLACED a live literal credential on every sync.
+python3 - "$MERGE" "$RESOLVER" <<'PY' && ok "merge/resolver: ONE implementation — the merge IMPORTS the resolver's classifier, and a GENERATED corpus of short values agrees with no divergence" || FAILURES=$((FAILURES + 1))
+import importlib.util, itertools, os, sys
 
 def load(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -397,16 +485,63 @@ def load(path, name):
 
 merge = load(sys.argv[1], "merge_models")
 resolver = load(sys.argv[2], "models_api_key")
-table = ["$DEEPSEEK_API_KEY", "${A}_${B}", "sk-literal", "$$literal", "sk-$$esc", "$!bang",
-         "!security find-generic-password -ws 'x'", "", "  ", "prefix-$NAME"]
-bad = 0
-for value in table:
-    a = merge._is_credential_reference(value)
-    b = resolver.is_reference(value)
-    if a != b:
-        print("FAIL: %r → merge says %s, resolver says %s" % (value, a, b))
-        bad += 1
-print(("ok: " if not bad else "FAIL: ") + "%d value(s) classified identically by merge and resolver" % len(table))
+bad = []
+
+# (a) BY CONSTRUCTION. The classifier the merge consults must be a function DEFINED IN THE
+# RESOLVER'S FILE — the mutant this reddens is re-forking a hand-written predicate into the merge
+# (which is exactly what shipped, and what the table above could not see).
+fn = merge._resolver().is_reference
+if not fn.__code__.co_filename.endswith(os.path.join("scripts", "lib", "models-api-key.py")):
+    bad.append("the merge's classifier is defined in %r, not the resolver" % fn.__code__.co_filename)
+if merge._RESOLVER["module"] is not merge._resolver():
+    bad.append("the merge reloaded the resolver — two module instances, not one implementation")
+merge_src = open(sys.argv[1]).read()
+for copy_marker in ("_strip_escapes", "_COMMAND_RE = "):
+    if copy_marker in merge_src:
+        bad.append("merge-models.py carries its own reference predicate again (%r)" % copy_marker)
+
+# (b) THE CORPUS: generated, not hand-picked. Any correct pair of implementations agrees on it;
+# the shipped pair diverged on 178 of these, which is why a ten-value table could not see it.
+ALPHABET = ["$", "!", "{", "}", "A", "1", "-", "_", " ", "a"]
+CORPUS = ["".join(t) for n in (1, 2, 3) for t in itertools.product(ALPHABET, repeat=n)]
+if len(CORPUS) < 1000:
+    bad.append("the corpus is only %d values — too small to see a divergence" % len(CORPUS))
+diverged = []
+for v in CORPUS:
+    if merge._is_credential_reference(v) != resolver.is_reference(v):
+        diverged.append(v)
+if diverged:
+    bad.append("%d corpus value(s) classified differently, e.g. %r"
+               % (len(diverged), [(v, merge._is_credential_reference(v), resolver.is_reference(v))
+                                  for v in diverged[:5]]))
+
+# (c) THE DAMAGE ITSELF, end to end through the real merge(): for EVERY corpus value the resolver
+# does not call a reference, a shipped reference must not replace it. This is the destruction
+# property, not a proxy for it.
+shipped = {"providers": {"deepseek": {"apiKey": "$DEEPSEEK_API_KEY", "models": [{"id": "m1"}]}}}
+subject = [v for v in CORPUS if not resolver.is_reference(v) and v.strip()]
+lost = []
+for v in subject:
+    live = {"providers": {"deepseek": {"apiKey": v, "models": [{"id": "m1"}]}}}
+    merged, _report = merge.merge(shipped, live)
+    got = merged["providers"]["deepseek"]["apiKey"]
+    if got != v:
+        lost.append((v, got))
+if lost:
+    bad.append("%d live value(s) DESTROYED by the merge, e.g. %r" % (len(lost), lost[:5]))
+if len(subject) < 500:
+    bad.append("only %d live-value(s) exercised — the destruction property is barely tested" % len(subject))
+
+# (d) The corpus must actually exercise the malformed class, or (1b)'s coverage is incidental.
+malformed = [v for v in CORPUS if resolver.classify(v) == resolver.MALFORMED]
+if len(malformed) < 20:
+    bad.append("the corpus exercises the MALFORMED class on only %d value(s)" % len(malformed))
+
+for b in bad:
+    print("FAIL: " + b)
+print(("ok: " if not bad else "FAIL: ") +
+      "%d generated value(s): 0 divergences, %d live value(s) survived, %d malformed"
+      % (len(CORPUS), len(subject), len(malformed)))
 sys.exit(1 if bad else 0)
 PY
 

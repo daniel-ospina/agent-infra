@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""models-api-key.py — resolve ONE provider credential out of `models.json`, or refuse by NAME.
+r"""models-api-key.py — resolve ONE provider credential out of `models.json`, or refuse by NAME.
 
 WHY THIS FILE EXISTS (agent-infra#3488, the defect not just the code)
 ---------------------------------------------------------------------
@@ -11,6 +11,15 @@ WHY THIS FILE EXISTS (agent-infra#3488, the defect not just the code)
     "$$" / "$!"            escapes for a literal `$` / `!`
     "!cmd"                 a shell command
     "sk-…"                 a literal credential
+
+There is a FIFTH class, and it is the one that bites: a value carrying a `$` that pi's
+parser cannot consume as an escape or a reference and that yields NO env name — `${FOO`
+(unclosed), `${DEEPSEEK-API-KEY}` (a dash is not a legal NAME character), `pre$-x`, `$1`,
+`sk-abc$`. pi degrades each to a literal and sends it, so a caller that mirrors pi would
+send it too. **This file refuses it by name (exit 2)**, because for a non-pi consumer the
+only alternatives are worse: send a string that a healthy account answers 401 to (a config
+error dressed as an auth error), or guess the author's intent. `$$` is pi's documented
+escape for a literal `$`, so the remedy is one keystroke and the refusal says so.
 
 pi itself never sends the reference: it resolves the template, and when the variable is
 unset it stops with a NAMED failure rather than a 401 (`dist/core/resolve-config-value.js`
@@ -37,8 +46,12 @@ So: ONE resolver, used by every repo-owned sender, with three properties the ad-
      file on a launchd timer is a decision this file does not take; it refuses by name.
 
 `--name` prints the env var names a provider's apiKey references (nothing for a literal,
-nothing for a command) — the "cannot say" answer the spawn gate's `key_gate_var` uses, and
-what a reader needs to know WHICH variable to provision.
+nothing for a command) — the "cannot say" answer, and what a READER needs to know WHICH
+variable to provision. It is a reader's aid and nothing pretends otherwise: the spawn
+gate's `key_gate_var` (`scripts/orchestrator-harness/key-gate.sh`) runs its own parse and
+does not call this script, so a change here does not move the gate. Every "cannot say"
+shape — an absent provider, a missing or unreadable file, a literal, a command — prints
+NOTHING and exits 0; only a real credential question exits non-zero.
 
 Usage
     models-api-key.py [--models PATH] [--name] [PROVIDER]
@@ -49,9 +62,13 @@ Usage
 
 Exit
     0  a credential was printed (or, with --name, the answer was printed — possibly empty)
-    2  no credential: an unresolvable reference (NAMED), a `!command`, an empty resolution,
-       a provider that declares no apiKey, or a provider absent from the file
-    3  usage error, or the file is missing/unreadable/not JSON
+    2  no credential: an unresolvable reference (NAMED), a MALFORMED `$` value (NAMED), a
+       `!command`, an empty resolution, a provider that declares no apiKey, a provider
+       absent from the file, or a models.json that does not exist
+    3  usage error, or the file exists but is unreadable / not JSON
+
+(2 for a MISSING file and 3 for an UNREADABLE one is deliberate: both senders branch on
+2 vs 3, and "the box has no models.json" is the "no credential, skip" case, not a fault.)
 
 stdout carries ONLY the value (or the names). Every diagnostic goes to stderr, and no
 diagnostic ever echoes a resolved credential.
@@ -66,13 +83,71 @@ ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ENV_VAR_NAME_PREFIX_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*")
 
 
+def _tokenize(config):
+    """Yield (kind, text) tokens for a pi config value — the ONE scanner in this repo.
+
+    Mirrors `dist/core/resolve-config-value.js::parseConfigValueTemplate`. Kinds:
+
+      literal    text pi sends verbatim (including the `$$` / `$!` escapes, unescaped)
+      env        a reference pi RESOLVES at load (`$NAME` / `${NAME}`)
+      u    a `$` pi's parser could not consume and degrades to a literal `$`
+
+    The `u` token is the whole reason this is a generator rather than a list of parts: that
+    `$` is a literal to pi, but it is also the only way a value MEANT as a reference can
+    miss — see `classify()`. Collapsing it into the neighbouring literal (which
+    `parse_template` does, faithfully) loses the one bit the refusal needs, and re-scanning
+    for it with a second hand-written loop is how the two predicates in this repo drifted
+    apart in the first place (#3488 review B2).
+    """
+    index = 0
+    while index < len(config):
+        dollar = config.find("$", index)
+        if dollar < 0:
+            yield ("literal", config[index:])
+            return
+        if dollar > index:
+            yield ("literal", config[index:dollar])
+        nxt = config[dollar + 1:dollar + 2]
+        if nxt in ("$", "!"):
+            yield ("literal", nxt)
+            index = dollar + 2
+            continue
+        if nxt == "{":
+            end = config.find("}", dollar + 2)
+            if end < 0:
+                yield ("u", "$")
+                index = dollar + 1
+                continue
+            name = config[dollar + 2:end]
+            if ENV_VAR_NAME_RE.match(name):
+                yield ("env", name)
+            else:
+                # `${NOT A NAME}` — pi takes the whole token as a literal, but the leading
+                # `$` was NOT consumed as a reference or an escape, so this is the malformed
+                # class, not a literal credential (`${DEEPSEEK-API-KEY}` is the measured
+                # shape: a dash is not a legal name character). Emit the `$` as unconsumed
+                # and hand the rest over as literal text — `parse_template` folds them back
+                # into the byte-identical part pi produces.
+                yield ("u", "$")
+                yield ("literal", config[dollar + 1:end + 1])
+            index = end + 1
+            continue
+        match = ENV_VAR_NAME_PREFIX_RE.match(config[dollar + 1:])
+        if match:
+            yield ("env", match.group(0))
+            index = dollar + 1 + len(match.group(0))
+            continue
+        yield ("u", "$")
+        index = dollar + 1
+
+
 def parse_template(config):
     """Split a pi config value into template parts, mirroring
     `dist/core/resolve-config-value.js::parseConfigValueTemplate`.
 
-    Returns a list of ("literal", text) / ("env", NAME) tuples. `$$` and `$!` are the
-    documented escapes for a literal `$` / `!`; `${NAME}` and `$NAME` are references;
-    anything else after a `$` is a literal `$`.
+    Returns a list of ("literal", text) / ("env", NAME) tuples — pi's own view of the
+    value, in which a `$` it cannot consume is just a literal `$`. That is faithful to pi
+    and is NOT the classification this file acts on; `classify()` is.
     """
     parts = []
 
@@ -84,38 +159,11 @@ def parse_template(config):
             return
         parts.append(("literal", value))
 
-    index = 0
-    while index < len(config):
-        dollar = config.find("$", index)
-        if dollar < 0:
-            append_literal(config[index:])
-            break
-        append_literal(config[index:dollar])
-        nxt = config[dollar + 1:dollar + 2]
-        if nxt in ("$", "!"):
-            append_literal(nxt)
-            index = dollar + 2
-            continue
-        if nxt == "{":
-            end = config.find("}", dollar + 2)
-            if end < 0:
-                append_literal("$")
-                index = dollar + 1
-                continue
-            name = config[dollar + 2:end]
-            if ENV_VAR_NAME_RE.match(name):
-                parts.append(("env", name))
-            else:
-                append_literal(config[dollar:end + 1])
-            index = end + 1
-            continue
-        match = ENV_VAR_NAME_PREFIX_RE.match(config[dollar + 1:])
-        if match:
-            parts.append(("env", match.group(0)))
-            index = dollar + 1 + len(match.group(0))
-            continue
-        append_literal("$")
-        index = dollar + 1
+    for kind, value in _tokenize(config):
+        if kind == "env":
+            parts.append(("env", value))
+        else:
+            append_literal(value)
     return parts
 
 
@@ -135,14 +183,53 @@ def env_names(config):
     return names
 
 
+# The five classes of an `apiKey` value. Declared as strings (not an enum) so a caller can
+# print the one it got, and so the corpus pin in `pi-bootstrap/tests/test-models-apikey.sh`
+# can read them without importing an enum member per value.
+ABSENT = "absent"        # no apiKey at all, or whitespace only
+COMMAND = "command"      # `!cmd` — pi executes it; this file never does
+REFERENCE = "reference"  # `$NAME` / `${NAME}` somewhere in the value — pi resolves it
+MALFORMED = "malformed"  # a `$` pi degrades to a literal and NO env name — refused here
+LITERAL = "literal"      # a credential pi sends verbatim
+
+
+def classify(config):
+    """The ONE classification of a config value this repo takes decisions on.
+
+    `pi-bootstrap/lib/merge-models.py` IMPORTS this (it does not re-implement it), and the
+    suite pins the corpus; so "shipped reference vs live literal" and "may I send this"
+    cannot disagree.
+
+    MALFORMED is separated from LITERAL deliberately, and the reason is the asymmetry
+    between pi and every other consumer. pi would send `sk-abc$` as-is; a sender in this
+    repo must not, because a value that half-looks like a reference is far more likely a
+    typo'd `${NAME}` than a credential with a `$` in it — and getting it wrong costs a 401
+    on a healthy account. So `is_reference()` answers pi's question ("would pi resolve
+    this?") and MALFORMED answers pi's way — False — while `main()` refuses to transmit it.
+    """
+    if not isinstance(config, str) or config.strip() == "":
+        return ABSENT
+    if is_command(config):
+        return COMMAND
+    kinds = [kind for kind, _ in _tokenize(config)]
+    if "env" in kinds:
+        return REFERENCE
+    if "u" in kinds:
+        return MALFORMED
+    return LITERAL
+
+
 def is_reference(config):
     """True when pi would RESOLVE this value rather than send it.
 
-    The same predicate `pi-bootstrap/lib/merge-models.py` applies (a shipped reference must
-    never overwrite a live literal credential); `pi-bootstrap/tests/test-models-apikey.sh`
-    pins the two implementations against one table so they cannot drift apart silently.
+    THE single implementation: `pi-bootstrap/lib/merge-models.py` imports this very
+    function (a shipped reference must never overwrite a live literal credential). It used
+    to carry its own hand-written copy of the test, and the copy disagreed with this one on
+    178 of the 1,110 values of length <= 3 over `$ ! { } A 1 - _ ' ' a` — every divergence
+    in the direction that DESTROYED a live credential (#3488 review B2). A test table of
+    ten hand-picked values could not see it, because all ten sat in the intersection.
     """
-    return is_command(config) or bool(env_names(config))
+    return classify(config) in (COMMAND, REFERENCE)
 
 
 def resolve(config, env=None):
@@ -215,8 +302,15 @@ def main(argv):
     except FileNotFoundError:
         # A box with no models.json has no declared provider — that is "no credential", not
         # a crash: the senders turn this into their documented SKIP, never a placeholder.
+        # Under --name it is the "cannot say" answer, which is exit 0 with no output (#3488
+        # review F1: the read used to run before the want_names branch, so a reader asking
+        # "which variable should I provision" got exit 2 on the box most in need of it).
+        if want_names:
+            return 0
         return _fail(2, 'no credential for provider "%s": %s does not exist' % (provider, models_path))
     except (OSError, ValueError) as exc:
+        if want_names:
+            return 0
         return _fail(3, 'cannot read provider credentials from %s: %s' % (models_path, exc))
 
     providers = doc.get("providers") if isinstance(doc, dict) else None
@@ -231,16 +325,36 @@ def main(argv):
                 sys.stdout.write(name + "\n")
         return 0
 
-    if not isinstance(config, str) or config.strip() == "":
+    if classify(config) == ABSENT:
+        # ⛔ NAME ONLY REMEDIES THAT WORK FOR THIS CONSUMER (#3488 review F4). The previous
+        # wording offered `auth.json` and `pi /login`; this file never reads `auth.json`, so
+        # those send an operator to a fix that leaves the sender skipping forever — the
+        # unnamed-skip failure mode in a different costume.
         return _fail(
             2,
-            'no credential for provider "%s": %s declares no apiKey (set it in auth.json, '
-            "in the provider's environment variable, or with `pi /login`)" % (provider, models_path),
+            'no credential for provider "%s": %s declares no apiKey — nothing for this '
+            "consumer to resolve (it reads the environment only; export the provider's "
+            "variable, or declare `\"apiKey\": \"$VAR\"` in the file)"
+            % (provider, models_path),
+        )
+
+    if classify(config) == MALFORMED:
+        # ⛔ THE CLASS pi ITSELF SENDS (#3488 review B1). pi degrades an unconsumable `$` to a
+        # literal; a caller that is not pi must not, because the two things it could be
+        # (a typo'd reference, a credential that happens to contain `$`) have opposite
+        # fixes and neither one is a 401 on a healthy account. The remedy is pi's own escape.
+        return _fail(
+            2,
+            'no credential for provider "%s": %s apiKey carries a `$` that is not a '
+            "well-formed reference (a legal name is `[A-Za-z_][A-Za-z0-9_]*`) and names no "
+            "variable, so it is neither resolvable nor a literal this resolver will send — "
+            "refusing to guess. Write `$$` where a literal `$` was meant, or `${NAME}` to "
+            "reference a variable" % (provider, models_path),
         )
 
     value = resolve(config)
     if value is None:
-        if is_command(config):
+        if classify(config) == COMMAND:
             return _fail(
                 2,
                 'no credential for provider "%s": %s apiKey is a shell command ("!"); this '
