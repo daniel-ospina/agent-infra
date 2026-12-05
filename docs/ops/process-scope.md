@@ -109,9 +109,14 @@ is the same directive as `KillMode=process`), so the audit tolerates it rather t
 carrying no directive at all.
 
 **macOS is already correct, measured rather than assumed:** launchd's analogue is
-`AbandonProcessGroup`, and the audit counts it across every shipped plist and requires **zero**
-(19 top-level plists read, 0 set — the four NESTED plist directories are not read yet; that gap is #4329). There is nothing to fix there; the count is printed so the claim is a reading
-rather than a belief.
+`AbandonProcessGroup`, and the audit reads the plists it can **see** and requires that none of them
+sets it **true** (19 top-level plists read, 0 set. The four NESTED plist directories are not read
+yet — that gap is #4329, and it is a population gap, not a measurement one). There is nothing to fix
+there; the count is printed so the claim is a reading rather than a belief.
+
+The audit reads the **value**, not the key: `<key>AbandonProcessGroup</key><false/>` is launchd's safe
+default spelled out, so failing it would refuse a correct file while asserting it disables group
+teardown.
 
 ## Detection: what the reaper now refuses, and what it still cannot see
 

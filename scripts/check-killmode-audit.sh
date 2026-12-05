@@ -207,13 +207,21 @@ if [ "${#plists[@]}" -eq 0 ]; then
 fi
 abandon=0
 for p in "${plists[@]}"; do
-    n="$(grep -c 'AbandonProcessGroup' "$p" 2>/dev/null || true)"
-    case "${n:-0}" in
-        0) ;;
-        *) abandon=$((abandon + 1))
-           v "$(basename "$p") sets AbandonProcessGroup — launchd will NOT signal the job's process
-   group on teardown, so its children can outlive it BY DESIGN. That plist can never reap what it
-   starts (#1142)." ;;
+    # ⛔ THE VALUE, NOT THE KEY (#4307 round 2). `<key>AbandonProcessGroup</key><false/>` is launchd's
+    # SAFE default written out explicitly — the opposite of opting out — and a key-presence grep
+    # failed it while asserting the plist disables group teardown. A violation whose sentence is
+    # untrue is how a correct file gets "fixed" into a wrong one. So the arm reads the token that
+    # follows the key, and a key whose value it cannot read is reported as exactly that.
+    grep -q 'AbandonProcessGroup' "$p" 2>/dev/null || continue
+    val="$(grep -A1 'AbandonProcessGroup' "$p" 2>/dev/null | tail -1 || true)"
+    case "$val" in
+        *'<true'*)  abandon=$((abandon + 1))
+                    v "$(basename "$p") SETS AbandonProcessGroup true — launchd will NOT signal the
+   job's process group on teardown, so its children can outlive it BY DESIGN. That plist can never
+   reap what it starts (#1142)." ;;
+        *'<false'*) ;;   # the default, spelled out — nothing to fix and nothing to report
+        *)          v "$(basename "$p") carries an AbandonProcessGroup key with NO readable value —
+   the audit cannot certify it either way. A key it cannot read is not a key that is absent." ;;
     esac
 done
 printf '   plists read: %s   with AbandonProcessGroup: %s\n' "${#plists[@]}" "$abandon"

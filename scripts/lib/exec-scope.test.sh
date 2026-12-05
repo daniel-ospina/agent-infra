@@ -13,7 +13,8 @@
 #   2b a child that could not be STARTED is 124 on both scoped arms, never 0 (a wrapper that ran
 #      nothing must not report success)
 #   3  the wrapper PRINTS the reading (mechanism, pid, pgid/cgroup) and the teardown's outcome
-#   4  `--sweep-group` refuses the two ids that would make it a self-kill or a whole-box kill
+#   4  `--sweep-group` refuses the three ids that would make it a self-kill or a whole-box kill
+#      (0 = the caller's own group, 1 = "every process I may signal", non-numeric)
 #   5  `--sweep-group` collects a genuinely live group started by someone else
 #   6  the cgroup arm writes `cgroup.kill` (the only primitive that survives `setsid`) and says so
 #   7  requiring the cgroup arm on a host without it is a REFUSAL, never a silent degrade
@@ -116,6 +117,13 @@ EXEC_SCOPE_QUIET=1 bash "$SCOPE" --sweep-group "$own" >/dev/null 2>"$T/e4b"; rc=
 ck "$([ "$rc" -ne 0 ] && echo 0 || echo 1)" "THIS process's own pgid is REFUSED (a sweep would signal the driver)"
 EXEC_SCOPE_QUIET=1 bash "$SCOPE" --sweep-group notanumber >/dev/null 2>&1; rc=$?
 ck "$([ "$rc" -ne 0 ] && echo 0 || echo 1)" "a non-numeric pgid is REFUSED"
+# ⛔ `1` IS NOT A GROUP — IT IS "EVERY PROCESS THIS USER MAY SIGNAL" (#4307 round 2). The kernel reads
+# `kill(-1, sig)` as the POSIX all-processes case, so one CLI argument would TERM→KILL the harness,
+# every lane, every session and the caller's own shell. It looked safe because `ps -o pgid= -p 1` IS 1,
+# so the tool's own `members=1 … member 1 1 /sbin/init` reading endorsed the id.
+EXEC_SCOPE_QUIET=1 bash "$SCOPE" --sweep-group 1 >/dev/null 2>"$T/e4c"; rc=$?
+ck "$([ "$rc" -ne 0 ] && echo 0 || echo 1)" "pgid 1 is REFUSED ('kill -- -1' would signal the whole box)"
+ck "$(grep -q 'refusing pgid 1' "$T/e4c" && echo 0 || echo 1)" "…and says why"
 
 printf '\n── arm 5: --sweep-group collects a live group started elsewhere ──\n'
 # A real group leader, started the way a runner starts a shard: setpgrp, then a background spinner.
@@ -256,6 +264,21 @@ start_arm() { # start_arm <script> -> 0 when the mutation was CAUGHT
 }
 mut_flip launch 's/setpgrp(0,0); exec @ARGV; exit 124/setpgrp(0,0); exec @ARGV/' \
     start_arm "delete the launcher's \`exit 124\` => a wrapper that started NOTHING exits 0 (the false PASS)"
+
+# ⛔ AND THE CGROUP LAUNCHER'S OWN COPY OF THE SAME GUARD (#4307 round 2). The arms disagreeing on a
+# status is how finding 2 happened in the first place, so the attribution has to cover BOTH — the
+# mutation row named only the pgroup launcher.
+CGX="$T/cgroot-x"; mkdir -p "$CGX/eldato-scopes" && : > "$CGX/cgroup.controllers"
+start_arm_cg() { # start_arm_cg <script> -> 0 when the mutation was CAUGHT
+    local s="$1" rc
+    EXEC_SCOPE_CGROUP_EMULATE=1 EXEC_SCOPE_CGROUP_ROOT="$CGX" EXEC_SCOPE_MECHANISM=cgroup \
+        EXEC_SCOPE_GRACE=1 EXEC_SCOPE_QUIET=1 bash "$s" -- /nonexistent-cmd-xyz >/dev/null 2>&1
+    rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    return 1
+}
+mut_flip cgex 's/^        exit 124;.*$/        exit 0;/' \
+    start_arm_cg "delete the CGROUP launcher's \`exit 124\` => that arm reports success for an unstarted child"
 
 printf '\n'
 if [ "$fails" -ne 0 ]; then

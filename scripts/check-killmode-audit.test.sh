@@ -162,8 +162,24 @@ cat > "$R/templates/launchd/com.fixture.abandon.plist" <<'PLIST'
 PLIST
 run_audit "$R"
 ck_rc 1 "$RC" "a plist setting AbandonProcessGroup FAILS — that job can never reap its children"
-ck "$(has "$OUT" 'com.fixture.abandon.plist sets AbandonProcessGroup' && echo 0 || echo 1)" \
-   "…and the violation NAMES the plist"
+ck "$(has "$OUT" 'com.fixture.abandon.plist SETS AbandonProcessGroup true' && echo 0 || echo 1)" \
+   "…and the violation NAMES the plist AND the value it read"
+
+printf '\n── arm 8b: a plist that SPELLS OUT the safe default (key present, value false) ──\n'
+# ⛔ THE VALUE, NOT THE KEY (#4307 round 2). `<key>AbandonProcessGroup</key><false/>` is launchd's
+# default written explicitly — the opposite of opting out — and a key-presence grep failed it with a
+# sentence asserting the plist disables group teardown. A gate whose finding is untrue is how a
+# correct file gets "fixed" into a wrong one.
+R="$T/a8b"; mkroot "$R"; unit "$R" clean.service "Restart=always"
+cat > "$R/templates/launchd/com.fixture.false.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>AbandonProcessGroup</key>
+<false/></dict></plist>
+PLIST
+run_audit "$R"
+ck_rc 0 "$RC" "AbandonProcessGroup = false is CLEAN (it is the default, spelled out)"
+ck "$(has "$OUT" 'com.fixture.false.plist' && echo 1 || echo 0)" \
+   "…and it is not named as a violation"
 
 printf '\n── arm 9: a RENDERER that emits the directive ──\n'
 R="$T/a9"; mkroot "$R"; unit "$R" clean.service "Restart=always"
@@ -216,8 +232,8 @@ mut_gone 1 '/if \[ -z "\$cont" \]; then/,/^            fi$/d' "$T/a3" "NO 'KILLM
     "drop the CONTAINMENT check => the reason-only unit stops reporting a containment violation"
 mut_gone 2 '/if \[ -z "\$just" \]; then/,/^            fi$/d' "$T/a2" "NO 'KILLMODE-PROCESS-JUSTIFIED" \
     "drop the JUSTIFICATION check => the bare unit stops reporting a justification violation"
-mut_gone 3 "s/grep -c 'AbandonProcessGroup'/grep -c 'AbandonProcessGroupNEVER'/" \
-    "$T/a8" "sets AbandonProcessGroup" \
+mut_gone 3 "s/grep -q 'AbandonProcessGroup'/grep -q 'AbandonProcessGroupNEVER'/" \
+    "$T/a8" "SETS AbandonProcessGroup true" \
     "drop the AbandonProcessGroup rule => the plist stops being named"
 
 # ⛔ THE SPACED SPELLING'S MUTANT IS THE ANCHOR ITSELF: put `KillMode=` back (no whitespace tolerance)
@@ -247,6 +263,11 @@ mut_rc() { # mut_rc <name> <sed-expr> <root> <expected-rc-after> <label>
 }
 mut_rc 4 's/^    exit 2$/    exit 0 # mutated: the refusal is now a PASS/' "$T/a10" 0 \
     "turn the empty-population REFUSAL into a pass => an empty tree reports clean"
+# ⛔ AND THE PLIST VALUE'S MUTANT: go back to counting the KEY (`grep -c AbandonProcessGroup`) and the
+# `<false/>` plist is failed again — rc 0 -> 1.
+mut_rc 7 "s/^    grep -q 'AbandonProcessGroup' \"\$p\" 2>\/dev\/null || continue$/    :/" \
+    "$T/a8b" 1 \
+    "count the KEY instead of the VALUE => a plist that spells out the safe default is failed"
 # ⛔ AND THE DUPLICATE RULE'S OWN MUTATION. `mut_gone` needs the rule's verdict TEXT to vanish; the
 # duplicate rule's text is fatal only for T6 above, so its mutant deletes the count comparison itself.
 mut_gone 6 '/if \[ "\${count_all:-0}" -gt 1 \]; then/,/^    fi$/d' "$T/a6" \

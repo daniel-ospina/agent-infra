@@ -153,6 +153,19 @@ def case_incomplete_cycle():
     return verdict(chain=CYCLE, cgroup_text="")
 
 
+def case_human_and_container():
+    """BOTH owners on one chain: a human terminal AND a container-runtime ancestor.
+
+    ⛔ THIS PINS GATE ORDER (#4307 round 2). Both verdicts refuse to signal, so the ordering has no
+    safety consequence — but it has a CENSUS consequence: reaching gate 6 first would label a human's
+    process as a container's, and the next lane reading that row would have a false reason to act on.
+    The comment calls the order "THE SAFETY PROPERTY" and nothing tested it. (Its mutation is a source
+    reorder, which the in-suite seam cannot express — the arm is the durable guard.)
+    """
+    return verdict(chain=["redis-server", "containerd-shim-runc-v2", "-zsh", "/usr/bin/login"],
+                   cgroup_text="")
+
+
 # ── (4/5) other owners, and the exits ────────────────────────────────────────────────────────────
 def case_designed():
     # `--port` is what the REAL `designed_daemon()` recognises as daemon-ish argv (it answers before
@@ -229,6 +242,9 @@ def suite() -> int:
     ck("(3) the evidence names the runtime", "docker" in v["reason"], f"got {v['reason']}")
     ck("(3) the container read is recorded in the reading", v["reading"]["cgroup"] == "container",
        f"got {v['reading']['cgroup']}")
+    both = case_human_and_container()
+    ck("(3a) a chain with BOTH a human and a container names the HUMAN (gate order is pinned)",
+       both["state"] == "KEEP-HUMAN", f"got {both['state']} ({both['reason']})")
     v = case_container_ancestor()
     ck("(3b) a containerd-shim ancestor => CONTAINER-OWNED (the fallback read)",
        v["state"] == "CONTAINER-OWNED", f"got {v['state']} ({v['reason']})")
@@ -267,7 +283,7 @@ def suite() -> int:
 
 @contextlib.contextmanager
 def _census(rows_before, rows_after, *, rows_postsignal=None, registered=(), designed=None,
-            kills=None, survives=(), vanished=()):
+            kills=None, survives=(), vanished=(), dies_after_probes=0):
     """Run the REAL main() against injected readings. Nothing on this machine is signalled.
 
     ⛔ THE SNAPSHOTS CARRY PID 1, because a real `ps -Ao` read always does. The first draft omitted
@@ -277,8 +293,14 @@ def _census(rows_before, rows_after, *, rows_postsignal=None, registered=(), des
 
     `survives` names process groups that stay alive through TERM and KILL, so an arm can express the
     one thing the old verification could not be caught by: the LEADER gone and a MEMBER alive.
+    `dies_after_probes` models the OTHER real property: a SIGKILL is delivered asynchronously, so the
+    group is still visible to `killpg(pgid, 0)` for a moment after `killpg(pgid, 9)` returns
+    (measured on a real group: alive at +0 ms, gone by +50 ms). Without it, a model that discards the
+    group synchronously inside the kill call makes "did the escalation settle?" untestable — the
+    suite would certify a settle that is not there, which is exactly what it did (#4307 round 2).
     """
     calls = kills if kills is not None else []
+    survs = set(survives)          # mutable: a group may stop surviving once its KILL lands
     saved = {n: getattr(mod, n) for n in
              ("ps_fields", "registered_launchd_pids", "designed_daemon", "cgroup_of_pid")}
     init = {"1": row(pid="1", ppid="0", comm="/sbin/launchd", args="/sbin/launchd")}
@@ -306,17 +328,34 @@ def _census(rows_before, rows_after, *, rows_postsignal=None, registered=(), des
         """Model the kernel: signal 0 ASKS whether any member is alive."""
         calls.append(("group", pgid, sig))
         if sig == 0:
+            if late["pgid"] == pgid:
+                # A KILLED group is still visible for a short while (kill(2) queues, the targets
+                # then die and are reaped asynchronously). Each probe burns one unit of that window.
+                if late["probes"] > 0:
+                    late["probes"] -= 1
+                    return None
+                alive_groups.discard(pgid)
+                survs.discard(pgid)
             if pgid not in alive_groups:
                 raise ProcessLookupError(3, "no such process")
             return None
         if pgid in vanished:
             raise ProcessLookupError(3, "no such process")
-        if pgid in survives:
+        if pgid in survs:
             return None
         alive_groups.discard(pgid)
         return None
 
-    os.killpg = _killpg
+    late = {"pgid": None, "probes": 0}      # set when a KILL is delivered to a dying group
+
+    def _killpg2(pgid, sig):
+        if sig == 9 and dies_after_probes:
+            late["pgid"], late["probes"] = pgid, dies_after_probes
+            calls.append(("group", pgid, sig))
+            return None
+        return _killpg(pgid, sig)
+
+    os.killpg = _killpg2
     os.getpgid = lambda pid: int(pid)          # a group leader: the shape `set -m` produces
     argv = sys.argv
     sys.argv = ["orphan-reap.py"]
@@ -350,6 +389,17 @@ def leader_absent_member_alive() -> tuple:
     calls: list = []
     with _census({"4242": row(time_=PARKED_BEFORE)}, {"4242": row(time_=PARKED_AFTER)},
                  rows_postsignal={}, kills=calls, survives=(4242,)):
+        return _run_main(["--pool", "orphan", "--apply", "--sample", "0"])
+
+
+def dies_late() -> tuple:
+    """The escalation's own reading: the group is still visible for a moment after `killpg(9)`.
+
+    Shared by arm (6e) and by the mutation that removes the settle, so both drive the same reading.
+    """
+    calls: list = []
+    with _census({"4242": row(time_=PARKED_BEFORE)}, {"4242": row(time_=PARKED_AFTER)},
+                 kills=calls, survives=(4242,), dies_after_probes=3):
         return _run_main(["--pool", "orphan", "--apply", "--sample", "0"])
 
 
@@ -413,6 +463,15 @@ def apply_path() -> int:
        "already gone" in out4, out4[-400:])
     ck("(6d) …and is NOT reported `verified gone` (nothing was signalled for it)",
        "verified gone" not in out4, out4[-400:])
+
+    # (6e) A SIGKILL IS DELIVERED ASYNCHRONOUSLY. `killpg(pgid, 9)` returns as soon as the signal is
+    # QUEUED; the members die and are reaped on their own schedule, so a `killpg(pgid, 0)` taken on
+    # the next statement still finds them. Reading it there printed `SURVIVED SIGKILL` over a group it
+    # had just killed and saturated the non-zero status this whole arm exists to make meaningful.
+    rc5, out5 = dies_late()
+    ck("(6e) a group that dies just AFTER the KILL is verified gone, not reported a survivor",
+       "SURVIVED SIGKILL" not in out5 and "verified gone" in out5, out5[-400:])
+    ck("(6e) …and the run exits 0, because it did reap it", rc5 == 0, f"rc={rc5}")
     return FAILS - fails0
 
 
@@ -509,6 +568,22 @@ def mutations() -> int:
     # snapshot about the LEADER (`pid in still`), so the reverted predicate is exactly
     # `pid in ps_fields()`. If the group-wide verification is removed, the leader-absent /
     # member-alive arm must print `verified gone` and return 0 — the false PASS the fix exists for.
+    # ⛔ AND THE SAME SHAPE FOR THE SETTLE: with no grace at all the escalation reads a group it has
+    # just killed as a survivor. (A stub that discards the group synchronously inside the kill call
+    # cannot see this — which is why the model has to age the group across probes.)
+    saved_k = mod.KILL_SETTLE_S
+    mod.KILL_SETTLE_S = 0
+    try:
+        rc_set, out_set = dies_late()
+    finally:
+        mod.KILL_SETTLE_S = saved_k
+    red = ("SURVIVED SIGKILL" in out_set) and rc_set != 0
+    print(f"{'PASS' if red else 'FAIL'} verify the KILL with no settle => a group that dies 50 ms "
+          f"later reads {('a survivor, rc ' + str(rc_set)) if red else f'rc {rc_set}'} "
+          f"(expected the arm to go RED)")
+    if not red:
+        bad += 1
+
     saved = mod.group_alive
     mod.group_alive = lambda pgid: str(pgid) in mod.ps_fields()
     try:

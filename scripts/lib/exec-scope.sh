@@ -155,6 +155,14 @@ sweep_group() { # <pgid> -> 0 clean, 1 survivors; ALWAYS prints the reading
     case "$g" in
         ''|*[!0-9]*) warn "  $PROG: --sweep-group needs a numeric pgid, got '$g' — nothing signalled"; return 1 ;;
         0) warn "  $PROG: refusing pgid 0 — that is the CALLER'S OWN process group ('kill -0 -- -0' succeeds), so this would be a self-kill"; return 1 ;;
+        # ⛔ AND `1` IS NOT A GROUP EITHER — it is POSIX's "every process I may signal". The kernel
+        # does not treat `-1` as pgid 1: `kill(-1, sig)` walks the whole process table, so this tool
+        # would TERM→KILL the harness, every lane, every agent session and the caller's own shell
+        # from one CLI argument. It looked safe because `ps -o pgid= -p 1` IS 1 (init leads it), so
+        # `group_members 1` printed a plausible member row and the reading endorsed the id. The
+        # guard below is `group_alive()`'s rule in `scripts/orphan-reap.py` (`pgid <= 1` is never
+        # signalled), which caught the general case and did not get carried here (#4307 round 2).
+        1) warn "  $PROG: refusing pgid 1 — 'kill -- -1' signals EVERY process this user may signal, not the group init leads"; return 1 ;;
     esac
     if [ "$g" = "${SELF_PGID:-}" ]; then
         warn "  $PROG: refusing pgid $g — it is THIS process's own group; the sweep would signal the driver"
@@ -194,9 +202,12 @@ sweep_group() { # <pgid> -> 0 clean, 1 survivors; ALWAYS prints the reading
 
 # ── the complete arm ────────────────────────────────────────────────────────────────────────
 # The subtree is created UNDER `$CGROUP_PARENT` and removed on teardown. Delegation is delegated: we
-# create our own child cgroup, move OURSELVES into it (so every descendant inherits the membership
-# without a fork race), and both `cgroup.procs` and `cgroup.events` are read back to prove what was
-# in it and that it is empty.
+# create our own child cgroup and the CHILD moves ITSELF into it before `exec` (so every descendant
+# inherits the membership without a fork race), and both `cgroup.procs` and `cgroup.events` are read
+# back to prove what was in it and that it is empty.
+# ⛔ NOT "move OURSELVES into it" — that was the wording here until #4307's second review round, and
+# it is the exact design the header warns against: `cgroup.kill` SIGKILLs the writer, so a supervisor
+# inside the subtree could never verify emptiness, print the reading or return the child's status.
 CGROUP_PATH=""
 cgroup_begin() { # sets CGROUP_PATH; returns nonzero when no subtree could be created
     # ⛔ NO COMMAND SUBSTITUTION AROUND THIS CALL. `$(cgroup_begin)` would run in a SUBSHELL, so the

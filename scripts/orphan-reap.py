@@ -253,6 +253,9 @@ def gate2_host_decision(chain: List[str]) -> Tuple[str, str]:
     return "hostless", " > ".join(chain[:6]) or "(empty chain)"
 
 TOLERANCE_S = 0.10          # gate 1: below this the process is PARKED
+# How long to let a SIGKILL land before calling a group a survivor. Bounded and short: 20 polls of
+# 50 ms = 1 s, which is 20x the measured death latency (~50 ms) and still bounded for a 200-row run.
+KILL_SETTLE_S = 20
 HTTP_BUDGET_S = 8           # bound the launchctl call; an unbounded helper is an unbounded step
 
 
@@ -1714,9 +1717,9 @@ def main() -> int:
             # by its leader.
             continue
         kind, sid = decided[pid]
+        what = f"group {sid} (pid {pid})" if kind == "group" else f"pid {pid}"
         alive = group_alive(sid) if kind == "group" else (pid in still)
         if not alive:
-            what = f"group {sid} (pid {pid})" if kind == "group" else f"pid {pid}"
             print(f"  verified gone: {what}")
             continue
         # The escalation follows the SAME scope as the first signal — a group that survived TERM gets
@@ -1734,11 +1737,30 @@ def main() -> int:
         # ⛔ AND THE ESCALATION IS VERIFIED TOO, with the SAME predicate on the SAME id. A reap that
         # reports success after an escalation that did not land is the false PASS this arm exists to
         # stop.
-        alive_after = group_alive(sid) if kind == "group" else (pid in ps_fields())
+        # ⛔ BUT A SIGKILL IS DELIVERED ASYNCHRONOUSLY, SO THE READING MUST SETTLE FIRST (#4307
+        # round 2). `killpg(pgid, 9)` returns as soon as the signal is QUEUED; the members then die
+        # and are reaped on their own schedule, so a `killpg(pgid, 0)` on the very next statement
+        # still finds them (measured on a real group: alive at +0 ms, gone by +50 ms). That printed
+        # `SURVIVED SIGKILL` over a group it had just killed and saturated the non-zero status this
+        # arm exists to make meaningful. The TERM stage above waits 3 s for the same reason — this is
+        # that wait, bounded, and it is the pattern `scripts/lib/exec-scope.sh`'s `sweep_group`
+        # already ships (`kill -KILL` → `sleep 0.2` → re-check).
+        if kind == "group":
+            waited = 0
+            while group_alive(sid) and waited < KILL_SETTLE_S:
+                time.sleep(0.05)
+                waited += 1
+            alive_after = group_alive(sid)
+        else:
+            alive_after = pid in ps_fields()
         if alive_after:
             survivors += 1
-            what = f"group {sid} (pid {pid})" if kind == "group" else f"pid {pid}"
             print(f"  ❌ SURVIVED SIGKILL: {what} — this row was NOT reaped")
+        else:
+            # ⛔ AND A REAP THAT SUCCEEDED SAYS SO, on the same line shape as the TERM-time verdict.
+            # Without this branch a row collected by the escalation printed only `SIGKILL -> …` and
+            # nothing confirmed it worked — the same unmeasured claim, in the opposite direction.
+            print(f"  verified gone: {what} (after SIGKILL)")
     # ⛔ THE ORPHAN POOL RETURNS A STATUS (#1142 review finding 3). It used to contribute none, so a
     # survivor was indistinguishable from a clean reap to every caller and to `--pool all`. rc 2 is
     # this file's "the answer could not be established as clean" code (the same one the `pi` pool uses
