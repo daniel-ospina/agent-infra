@@ -316,7 +316,7 @@ cmd_hook_ref() {
 # replacing a repo's hook is a change nobody asked for and the usual outcome is that the hook is
 # removed wholesale the first time it surprises someone.
 cmd_install_hook() {
-  local force=0 dir hook _bake _vrc=0
+  local force=0 dir hook _bake _vrc=0 _chain=0 _tmp
   [ "${1:-}" = "--force" ] && force=1
   claim_repo_init
   dir="$(cd "$CLAIM_REPO" && git rev-parse --git-path hooks 2>/dev/null)" || die2 "cannot resolve the hooks dir"
@@ -328,10 +328,13 @@ cmd_install_hook() {
     if [ "$force" -ne 1 ]; then
       die2 "$hook exists and is not ours — refusing to overwrite. Re-run with --force to chain it (this script keeps the previous hook as pre-push.chain and calls it after its own check)."
     fi
-    # ⛔ NEVER OVERWRITE AN EXISTING CHAIN FILE: a second install over a user-replaced hook would
-    # destroy the peer hook that was chained first, with no backup and no message.
-    [ -e "$hook.chain" ] && mv "$hook.chain" "$hook.chain.$(date +%s)" 2>/dev/null
-    mv "$hook" "$hook.chain" || die2 "could not move the existing hook aside"
+    # ⛔ THE EXISTING HOOK IS NOT DISTURBED UNTIL THE REPLACEMENT IS RENDERED (agent-infra#4324). This
+    # block used to MOVE the peer hook aside and only then write ours, with `sed … > "$hook"` — a
+    # redirect that TRUNCATES the destination before `sed` knows whether it can render at all. A path the
+    # template cannot express (a newline: `unterminated 's' command`, measured) therefore left a
+    # half-written or empty `pre-push` AND the peer hook stranded at `.chain`: an install that FAILED had
+    # silently left the box ungated. The render now goes to a temp beside the hook and is moved in whole.
+    _chain=1
   fi
   # ⛔ THE HOOK IS A REAL FILE, NOT A HEREDOC (agent-infra#3329 cycle-2 review, F2). The generated
   # artifact is the program that decides whether a push proceeds; a heredoc cannot be syntax-checked or
@@ -356,8 +359,21 @@ cmd_install_hook() {
   # into `bcz='@BC@'`, and `bc_template_escape` is the single transform that makes it safe there.
   _bake="$(bc_template_escape "$SELF_FILE")" || _bake=""
   [ -n "$_bake" ] || die2 "cannot escape '${SELF_FILE:-<empty>}' for the hook template — refusing to write a hook that would name a gate nobody can run"
-  sed "s|@BC@|$_bake|g" "$tmpl" > "$hook" || die2 "cannot write $hook"
-  chmod +x "$hook" || die2 "cannot chmod $hook"
+  # ⛔ RENDER TO A TEMP AND MOVE IT IN WHOLE (agent-infra#4324): the destination is the artifact that
+  # decides pushes, and a `> "$hook"` redirect destroys the previous one before the render has succeeded.
+  _tmp="$hook.$$.tmp"
+  if ! sed "s|@BC@|$_bake|g" "$tmpl" > "$_tmp" 2>/dev/null; then
+    rm -f "$_tmp"
+    die2 "cannot render '$tmpl' for ${SELF_FILE:-<empty>} — the existing hook at $hook was left untouched (a path the template cannot carry is refused, not half-written)"
+  fi
+  if ! chmod +x "$_tmp"; then rm -f "$_tmp"; die2 "cannot chmod $_tmp"; fi
+  if [ "$_chain" -eq 1 ]; then
+    # ⛔ NEVER OVERWRITE AN EXISTING CHAIN FILE: a second install over a user-replaced hook would
+    # destroy the peer hook that was chained first, with no backup and no message.
+    [ -e "$hook.chain" ] && mv "$hook.chain" "$hook.chain.$(date +%s)" 2>/dev/null
+    mv "$hook" "$hook.chain" || { rm -f "$_tmp"; die2 "could not move the existing hook aside"; }
+  fi
+  mv -f "$_tmp" "$hook" || { rm -f "$_tmp"; die2 "cannot install $hook"; }
   printf 'INSTALLED %s\n' "$hook"
   # ⛔ THE INSTALL IS NOT THE PROOF (agent-infra#4260 §3b: the hook was present, executable and
   # resolvable on one cell of five, and NOBODY KNEW about the other four). Verify what was just

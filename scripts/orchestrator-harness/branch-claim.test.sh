@@ -1371,6 +1371,120 @@ case "$_v18j" in
   *) bad "18) the fall-through note names only the hooks-dir fallbacks while the hook tries AGENT first: $_v18j" ;;
 esac
 
+# ── 19. THE BAKED GATE IS A LITERAL, AND THE VERDICT READS ITS VALUE (#4324)
+echo "== 19. the baked gate lands in a NON-EXPANDING context, and a green verdict implies a push that RUNS it"
+# ⛔ THE DEFECT (#4324, MEASURED — cycle-2's blocking finding, a false PASS the cycle-2 fix introduced).
+# `install-hook` baked the gate into `"${BRANCH_CLAIM_BIN:-@BC@}"`, a DOUBLE-quoted — EXPANDING — context.
+# A path carrying `$` or a backtick therefore died at push time under `set -u` (`…/ver$ifier.sh` ->
+# `ifier: unbound variable`, hook exit 1, EVERY push refused), while `check-hook` read the `bc=` line back
+# LITERALLY, compared that text to the file that exists, found them byte-identical and printed `HOOK-OK`
+# at rc 0 — which `install-hook` reads as "the install verified" and `cloud-cell-doctor.sh` records as
+# `branch-claim hook armed in $REPO`. Escaping the value cannot fix it: the reader would have to UN-escape.
+# ⛔ SO THE ROW THAT MATTERS IS THE PUSH. A verdict is a claim that a push will be gated; a literal read
+# can only ever certify a string. Each shape below installs, then PUSHES, then re-verifies.
+exp19_case() { # <suffix> <basename> <label>
+  local sfx="$1" base="$2" label="$3" d v ir=0 cv=0
+  d="$T/exp19$sfx"
+  git clone -q "$T/origin.git" "$d" 2>/dev/null || { bad "19) fixture: cannot clone exp19$sfx"; return; }
+  mkdir -p "$T/exp19v$sfx"
+  cp "$BC" "$SELFDIR/claims.sh" "$SELFDIR/branch-claim-hook.sh" "$T/exp19v$sfx/"
+  mv "$T/exp19v$sfx/branch-claim.sh" "$T/exp19v$sfx/$base"
+  chmod +x "$T/exp19v$sfx/$base"
+  v="$T/exp19v$sfx/$base"
+  ( cd "$d" && CLAIM_REPO="$d" env -u AGENT_INFRA_PATH -u BRANCH_CLAIM_BIN \
+    bash "$v" install-hook >"$T/exp19$sfx.inst" 2>&1 ) || ir=$?
+  case "$ir" in
+    0) ok "19) $label: install-hook from that path succeeds (rc 0)" ;;
+    *) bad "19) $label: install rc=$ir (want 0): $(cat "$T/exp19$sfx.inst" 2>/dev/null)" ;;
+  esac
+  # ⛔ THE VALUE ITSELF, not a claim about it: a single-quoted literal is a context the shell does not
+  # expand. Asserted as the two properties that make it one — the assignment EVALUATES to exactly this
+  # path (whatever quoting it needed), and no path sits inside the expanding `${BRANCH_CLAIM_BIN:-…}` form
+  # (which is where #4324 lived). A raw-substring match would fail on the ONE shape that legitimately
+  # needs quoting to differ from its bytes (`it'\''s.sh`), which is how an assertion rots into a lie.
+  _hnl="$(grep -m1 '^bcz=' "$d/.git/hooks/pre-push" 2>/dev/null)" || _hnl=""
+  _hval="$(bash -c 'set -u; unset BRANCH_CLAIM_BIN; eval "$1" || exit 3; printf %s "${bcz-}"' _ "$_hnl" 2>/dev/null)" || _hval=""
+  if [ "$_hval" = "$v" ] && ! grep -qE '^bc="\$\{BRANCH_CLAIM_BIN:-/' "$d/.git/hooks/pre-push" 2>/dev/null; then
+    ok "19) $label: the gate is a NON-EXPANDING assignment that evaluates to that exact path"
+  else
+    bad "19) $label: the baked gate is an EXPANDING assignment, or evaluates elsewhere: ${_hnl:-<no bcz= line>} $(grep -m1 '^bc=' "$d/.git/hooks/pre-push" 2>/dev/null)"
+  fi
+  # ⛔ THE ROW THE FALSE PASS DIED ON. No seam is exported, so only the baked literal can make this work.
+  ( cd "$d" && echo "$sfx" >> f.txt && git commit -qam "19 $sfx" ) >/dev/null 2>&1
+  if ( cd "$d" && env -u AGENT_INFRA_PATH -u BRANCH_CLAIM_BIN \
+       git push -q origin "HEAD:refs/heads/probe19$sfx" 2>"$T/exp19$sfx.push" ); then
+    ok "19) $label: a REAL push under the installed hook SUCCEEDS — the gate ran, so green meant green"
+  else
+    bad "19) $label: the hook REFUSED a push while install and check reported GREEN — the #4324 false PASS: $(tail -2 "$T/exp19$sfx.push" 2>/dev/null | tr '\n' ' ')"
+  fi
+  ( cd "$d" && env -u AGENT_INFRA_PATH -u BRANCH_CLAIM_BIN \
+    bash "$v" check-hook >"$T/exp19$sfx.chk" 2>/dev/null ) || cv=$?
+  case "$cv" in
+    0) ok "19) $label: check-hook reads the VALUE back and verifies it (rc 0)" ;;
+    *) bad "19) $label: check-hook rc=$cv: $(cat "$T/exp19$sfx.chk" 2>/dev/null)" ;;
+  esac
+}
+exp19_case d1 'ver$ifier.sh' 'a "$" in the path'
+exp19_case d2 'back`tick.sh' 'a backtick in the path'
+exp19_case d3 "it's.sh" "an apostrophe in the path (single-quote quoting)"
+exp19_case d4 'a|b&c\d.sh' 'pipe, ampersand and backslash in the path'
+# ⛔ AND A HOOK WHOSE BAKED LINE THE VERIFIER CANNOT READ IS A FAULT, NEVER "NO DIFFERENCE" (#4324).
+# A pre-#4324 generation carries its path in the expanding `bc=` line; guessing a path there is exactly the
+# class this PR removes, so the verdict SAYS it could not read one.
+git clone -q "$T/origin.git" "$T/exp19nb" 2>/dev/null || bad "19) fixture: cannot clone exp19nb"
+grep -v '^bcz=' "$T/exp19d1/.git/hooks/pre-push" > "$T/exp19nb/.git/hooks/pre-push" 2>/dev/null
+chmod +x "$T/exp19nb/.git/hooks/pre-push"
+_nb="$( ( cd "$T/exp19nb" && env -u AGENT_INFRA_PATH -u BRANCH_CLAIM_BIN \
+  bash "$SELFDIR/branch-claim.sh" check-hook 2>/dev/null ) )"; _rnb=$?
+case "$_rnb" in
+  1) ok "19) a hook with NO non-expanding baked line is a FAULT (rc 1), not equality" ;;
+  0) bad "19) a hook the verifier could not read a gate from answered HOOK-OK (rc 0): $_nb" ;;
+  *) bad "19) unreadable-baked rc=$_rnb (want 1): $_nb" ;;
+esac
+case "$_nb" in
+  *GATE-UNREADABLE*) ok "19) …naming GATE-UNREADABLE (the sentence says what it could not read, not what it guessed)" ;;
+  *) bad "19) the fault does not name the unreadable baked line: $_nb" ;;
+esac
+# ⛔ AND AN ASSIGNMENT THE SHELL CANNOT RUN IS CANNOT-VERIFY (rc 2): the third answer exists so an
+# unevaluable line is never silently read as "no gate" (a claimed fault) or as "same" (a false pass).
+git clone -q "$T/origin.git" "$T/exp19bad" 2>/dev/null || bad "19) fixture: cannot clone exp19bad"
+sed "s|^bcz=.*$|bcz=\$(no-such-command-19)| " "$T/exp19d1/.git/hooks/pre-push" > "$T/exp19bad/.git/hooks/pre-push" 2>/dev/null
+chmod +x "$T/exp19bad/.git/hooks/pre-push"
+_bad19="$( ( cd "$T/exp19bad" && env -u AGENT_INFRA_PATH -u BRANCH_CLAIM_BIN \
+  bash "$SELFDIR/branch-claim.sh" check-hook 2>/dev/null ) )"; _rbad19=$?
+case "$_rbad19" in
+  2) ok "19) a baked assignment that cannot be EVALUATED is CANNOT-VERIFY (rc 2), not a gate path" ;;
+  *) bad "19) unevaluable-baked rc=$_rbad19 (want 2): $_bad19" ;;
+esac
+case "$_bad19" in
+  *HOOK-UNVERIFIED*) ok "19) …and says HOOK-UNVERIFIED rather than inventing a verdict" ;;
+  *) bad "19) the rc-2 verdict does not say UNVERIFIED: $_bad19" ;;
+esac
+
+# ⛔ AND AN INSTALL THAT FAILS DOES NOT DISTURB THE HOOK THAT IS ALREADY THERE (#4324, MEASURED). The
+# installer rendered with `sed … > "$hook"`, a redirect that TRUNCATES the destination before the render
+# is known to succeed — so a path the template cannot carry (a newline: `unterminated 's' command`) left
+# a half-written `pre-push` and, on a chained box, the PEER hook stranded at `.chain`. An install that
+# FAILED must leave the box exactly as gated as it found it.
+mkdir -p "$T/exp19v5"
+cp "$BC" "$SELFDIR/claims.sh" "$SELFDIR/branch-claim-hook.sh" "$T/exp19v5/"
+mv "$T/exp19v5/branch-claim.sh" "$T/exp19v5/nl"$'\n'"name.sh"
+chmod +x "$T/exp19v5/nl"$'\n'"name.sh"
+cp "$T/exp19d1/.git/hooks/pre-push" "$T/p19v5.hookcopy" 2>/dev/null || bad "19) fixture: cannot snapshot the armed hook"
+_r19v5=0
+( cd "$T/exp19d1" && CLAIM_REPO="$T/exp19d1" env -u AGENT_INFRA_PATH -u BRANCH_CLAIM_BIN \
+  bash "$T/exp19v5/nl"$'\n'"name.sh" install-hook >"$T/p19v5.out" 2>&1 ) || _r19v5=$?
+case "$_r19v5" in
+  2) ok "19) a path the template CANNOT carry is refused (rc 2), not half-written" ;;
+  0) bad "19) a path the template cannot carry reported SUCCESS (rc 0) — the hook it wrote cannot run" ;;
+  *) bad "19) uncarriable-path install rc=$_r19v5 (want 2): $(tail -2 "$T/p19v5.out" 2>/dev/null | tr '\n' ' ')" ;;
+esac
+if cmp -s "$T/p19v5.hookcopy" "$T/exp19d1/.git/hooks/pre-push" 2>/dev/null; then
+  ok "19) …and the hook that was ALREADY installed is untouched (a failed install left the gate armed)"
+else
+  bad "19) the failed install CLOBBERED the armed hook — a transient bad path silently ungated the box"
+fi
+
 echo
 printf 'branch-claim.test.sh: %d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1
