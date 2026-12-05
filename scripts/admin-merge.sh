@@ -5631,7 +5631,11 @@ wait_for_first_checks() {
           # expires, block_on_first_checks NAMES the declaration it used (measured by arm (i2)), so a WRONG declaration
           # is still diagnosable and still costs a bounded wait, not an unbounded one.
           if [ "${LANE_SOURCE:-}" = "declaration" ]; then
-            info "admin-merge: … FIRST-CHECKS wait: the DECLARED lane '$WORKFLOW' has NO run at head $head yet, and the head carries $head_checks check-run(s) from other workflows — KEEPING the lane filter: '$WORKFLOW' is the repo's own declaration (${LANE_SOURCE_TXT:-source unresolved}), not a guess, so 'this repo calls its CI something else' is not the reading here (a run that has not attached yet is). The bounded window still applies; if it expires, the refusal names the declaration it used."
+            # ⛔ ONE ATTEMPT, ONCE. This branch changes no state (the filter stays, the clocks still
+            # run), so repeating it would only re-read the same two surfaces without sleeping — the
+            # budget is spent here, which is exactly what the DROP branch does by construction.
+            rederive_left=0
+            info "admin-merge: … FIRST-CHECKS wait: the DECLARED lane '$WORKFLOW' has NO run at head $head yet, and the head carries $head_checks check-run(s) from other workflows — KEEPING the lane filter: '$WORKFLOW' is the repo's own declaration (${LANE_SOURCE_TXT:-source unresolved}), not a guess, so 'this repo calls its CI something else' is not the reading here (a run that has not attached yet is). The bounded window still applies; if it expires with no run of this lane ever attaching, that refusal names the declaration it used (an UNREADABLE expiry names its own cause instead: gh auth/--repo/network)."
             continue
           fi
           lane_filter_active=0
