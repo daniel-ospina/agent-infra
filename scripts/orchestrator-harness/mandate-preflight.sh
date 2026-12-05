@@ -13,24 +13,31 @@
 #
 # ⛔ ONE CLAIM HERE IS THE BRIEF'S, NOT THIS TREE'S, AND IT IS LABELLED SO ON PURPOSE. The shipped
 # `templates/LANE-BRIEF.md` does NOT cite the preamble (measured: `grep -c LANE-BRIEF-PREAMBLE` = 0),
-# and NO FILE OF THAT NAME exists in either repo at `origin/main` (`git ls-tree -r` matches nothing in
-# agent-infra or tortoise) — the preamble is hand-authored out-of-tree state, and "every brief" above
-# is the one sample that was measured, not a survey. The GRAPH brief, by contrast, IS witnessed
-# in-tree: `skills/research/SKILL.md` names it as the graph's write path and error-code table, and a
-# consumer repo's `AGENTS.md` skill table orders the read. So the preamble line below attributes the
-# order to the DISPATCH BRIEF, which is where it is actually issued, and a template-derived brief that
-# never gave that order reads the block as a statement about the box rather than a rule it was handed.
-# A next reader cannot verify an in-repo claim about out-of-tree text, and must not be invited to trust
-# one.
+# and at the time of that measurement NO FILE OF THAT NAME existed in either repo (`git ls-tree -r`
+# matched nothing in agent-infra or tortoise) — the preamble was hand-authored out-of-tree state, and
+# "every brief" above is the one sample that was measured, not a survey. ⛔ THAT HALF IS NO LONGER TRUE
+# FOR THE PREAMBLE (agent-infra#4319): its text now ships as `templates/LANE-BRIEF-PREAMBLE.md`, and
+# `pi-bootstrap/setup.sh` + `pi-bootstrap/cell-install.sh` INSTALL it to `~/.pi/agent/state/` on every box
+# from that one source, each ending in a read-back `cmp` (`pi-bootstrap/lib/state-doc.sh`). The GRAPH
+# brief, by contrast, is STILL hand-authored out-of-tree and still has no provisioning path — that
+# asymmetry is the current state and the next reader can check both halves in the tree. The GRAPH brief
+# IS witnessed in-tree: `skills/research/SKILL.md` names it as the graph's write path and error-code
+# table, and a consumer repo's `AGENTS.md` skill table orders the read. So the preamble line below
+# attributes the order to the DISPATCH BRIEF, which is where it is actually issued, and a template-derived
+# brief that never gave that order reads the block as a statement about the box rather than a rule it was
+# handed. A next reader cannot verify an in-repo claim about out-of-tree text, and must not be invited to
+# trust one.
 #
-# THE ROOT is why this file CHECKS instead of copying. There is no provisioning path for these files on
-# ANY box: `pi-bootstrap/setup.sh` states that the farm never creates or copies into `$DEST/state/`, and
-# NEITHER NAME EXISTS IN ANY REPO — `git ls-tree -r origin/main` on agent-infra AND tortoise matches
-# neither — so the only copies are hand-authored state on the orchestrator's own machine, and no cell can
-# ever receive one. Shipping the CONTENT is #1193's job (a live, hand-added instruction with no source of
-# truth); inventing it here would mint a SECOND source of truth for rules the owner authored by hand,
-# which is the defect #1193 records, not a fix for it. What this file does is the half that is
-# unambiguous: name the absence, per box, at the moment a lane starts.
+# THE ROOT is why this file CHECKS instead of copying. Historically there was no provisioning path for
+# these files on ANY box (`pi-bootstrap/setup.sh` states that the FARM never creates or copies into
+# `$DEST/state/`, and that remains true of every farm array), so the only copies were hand-authored state
+# on the orchestrator's own machine and no cell could ever receive one. ONLY THE PREAMBLE HALF OF THAT IS
+# CLOSED (agent-infra#4319, above); the graph brief still has no source of truth, and shipping its CONTENT
+# remains #1193's job — inventing it HERE would mint a SECOND source of truth for rules the owner authored
+# by hand, which is the defect #1193 records, not a fix for it. What this file does is the half that is
+# unambiguous: name the absence, per box, at the moment a lane starts. Nothing about the MISSING report's
+# wording or polarity changes with the install: a box that never ran an installer still gets the same
+# disclosure, which is how #4319 itself was found.
 #
 # ⛔ WARNS, NEVER REFUSES — AND THE POLARITY IS DELIBERATE. Precedents: #3256's `check_graph_client`
 # ("warns, never dies … what must not survive is the SILENT version"), #2148's `reviewer-preflight.sh`.
