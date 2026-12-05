@@ -244,15 +244,22 @@ sys.exit(1 if bad else 0)
 PY
 
 echo "== (f) RED CONTROL: a merge that drops live-only models must be refused, not written"
+# ⛔ THE MUTANT MUST SIT WHERE THE REAL MODULE SITS (#3488 review B2). The merge IMPORTS the
+# reference-vs-literal classifier from `scripts/lib/models-api-key.py` at the repo root rather
+# than re-implementing it, so a copy in `$TMP` root cannot load it and is refused for THAT
+# reason — the control would silently stop testing the drop it exists to test. Mirror the
+# production layout so the path resolution under test is the real one.
+mkdir -p "$TMP/mutated-repo/pi-bootstrap/lib" "$TMP/mutated-repo/scripts/lib"
+cp "$ROOT/scripts/lib/models-api-key.py" "$TMP/mutated-repo/scripts/lib/models-api-key.py"
 sed 's/prov\["models"\] = list(shipped_models) + live_only/prov["models"] = list(shipped_models)/' \
-  "$MERGE" > "$TMP/mutated.py"
-if cmp -s "$MERGE" "$TMP/mutated.py"; then
+  "$MERGE" > "$TMP/mutated-repo/pi-bootstrap/lib/mutated.py"
+if cmp -s "$MERGE" "$TMP/mutated-repo/pi-bootstrap/lib/mutated.py"; then
   fail "RED CONTROL is vacuous: the mutation did not apply (the append line moved?)"
 else
   ok "RED CONTROL mutation applied (live-only models are dropped by the mutated copy)"
 fi
 cp "$TMP/live.json" "$TMP/mutated-out.json"
-python3 "$TMP/mutated.py" "$TMP/src.json" "$TMP/mutated-out.json" > "$TMP/mutated.log" 2>&1
+python3 "$TMP/mutated-repo/pi-bootstrap/lib/mutated.py" "$TMP/src.json" "$TMP/mutated-out.json" > "$TMP/mutated.log" 2>&1
 mut_rc=$?
 if [ "$mut_rc" -ne 0 ]; then
   ok "the mutated merge exits $mut_rc (refused) instead of dropping entries"
@@ -288,6 +295,18 @@ while IFS= read -r d; do
     ln -s "$f" "$SHIM/$b" 2>/dev/null || true
   done
 done <<< "$(printf '%s\n' "$PATH" | tr ':' '\n')"
+# ⛔ `hash -r` IS A DEFENSIVE RESET, and the mechanism once stated here was WRONG (#3488 review
+# F6). This suite invoked python3 at top level earlier, so bash may have HASHED its absolute path,
+# and a `command -v` that answers from the hash instead of from PATH is a probe that cannot answer
+# its own question. Measured on bash 5.2.21 (2026-12-05): with `python3` in the hash table,
+# `PATH=/nonexistent command -v python3` prints NOTHING and exits 1 — BEFORE and AFTER `hash -r`
+# — so on this bash the hash is not consulted and the reset changes no outcome. The earlier
+# comment claimed the opposite (`command -v` reports the hash; the probe "prints /usr/bin/python3"
+# before the reset), which does not reproduce here. The reset is kept: it is harmless, it is the
+# safe direction on a bash that DOES consult the hash (bash 3.2, the macOS operator box), and
+# (g)'s actual requirement is that the probe measure a PATH LOOKUP rather than shell state. A
+# probe that cannot answer its own question is a false red, not evidence.
+hash -r
 if PATH="$SHIM" command -v python3 >/dev/null 2>&1; then
   fail "the shim still exposes python3 — (g) cannot be tested (PATH sweep is incomplete)"
 else

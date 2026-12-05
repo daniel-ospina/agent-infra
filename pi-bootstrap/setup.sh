@@ -1010,7 +1010,14 @@ echo "    scripts fleet farm: $fleet_copied copied (fleet cadence, #373 + runner
 # copy the `21.x` vectors drive stays green. That is a false PASS over a deployment, not a missing
 # nicety. `test-setup-no-nesting.sh` derives the lane-producer population from the CODE and reds
 # `ADDED: lib:code-identity.py` unless `LANE_PRODUCERS_CANONICAL` is re-cut with `--cut` in this change.
-lib_srcs=(pid-identity.sh diff-normalize.py code-identity.py beat-pair.sh bounded.sh transcript-patterns.sh live-paths.sh cmux_payload.py repo-set.sh cmux-dispatch-path.sh cell-home.sh systemd-unit-parse.sh)
+lib_srcs=(pid-identity.sh diff-normalize.py code-identity.py beat-pair.sh bounded.sh transcript-patterns.sh live-paths.sh cmux_payload.py repo-set.sh cmux-dispatch-path.sh cell-home.sh systemd-unit-parse.sh models-api-key.py)
+# ⛔ agent-infra#3488 — `models-api-key.py` IS A DEPLOYMENT DEPENDENCY OF TWO LAUNCHD JOBS.
+# `provider-latency-tripwire.sh` and `deepseek-balance-watch.sh` (farmed from
+# `scripts/checkout-hygiene/` at their own leg) resolve it as
+# `$(dirname "${BASH_SOURCE[0]}")/../lib/models-api-key.py`, so it must arrive at
+# `$DEST/scripts/lib/`. Omitted, the resolver invocation fails, the sender takes its documented
+# SKIP path and reports "no deepseek api key" every hour on a box that HAS one — a healthy
+# credential silently reported as absent, which is the failure direction this file removes.
 mkdir -p "$DEST/scripts/lib"
 lib_copied=0
 lib_failed=0
