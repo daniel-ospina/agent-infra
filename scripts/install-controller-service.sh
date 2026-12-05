@@ -1189,6 +1189,12 @@ sed_esc() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 # verify_unit <rendered file> — the properties the ISSUE names, asserted on the ARTIFACT rather than
 # trusted to the template. A unit that renders `Restart=on-failure` would be a supervisor for crashes
 # only, and the measured case is an orderly exit 0 — the exact defect, re-shipped.
+# KILLMODE-PROCESS-JUSTIFIED(#2402): this installer RENDERS `KillMode=process` into the controller
+# unit, because `control-group`/`mixed` would SIGKILL the SHARED per-user tmux server that lives in the
+# unit's cgroup, killing every lane on the box before `cmd_stop`'s ownership proof runs.
+# KILLMODE-CONTAINMENT(#1142): the sessions it detaches are owned by `cmd_stop`'s ownership proof
+# (#1856), and a reparented lane `pi` is owned by the `pi` pool census. The rendering is pinned on the
+# ARTIFACT by `verify_unit()` below and audited by `scripts/check-killmode-audit.sh`.
 verify_unit() {
     local f="$1" k
     for k in "Restart=always" "RestartSec=$RESTART_SEC" "After=network-online.target" \

@@ -68,6 +68,13 @@ RestartSec=15
 # "launched, running", 0-byte logs, `is-active=active`). `process` signals this unit's main process and
 # nothing else. `worker-supply.test.sh` pins this property for every shipped unit whose ExecStart
 # reaches the dispatcher.
+# KILLMODE-PROCESS-JUSTIFIED(#2716): the supervisor re-offers orders through
+# `nonblocking-dispatch.sh`, which BACKGROUNDS a worker and returns at once — under a cgroup teardown the
+# end of a pass SIGTERMs the worker it just started (the measured #2716 defect: two workers "launched,
+# running", 0-byte logs, `is-active=active`).
+# KILLMODE-CONTAINMENT(#1142): same as `eldato-pr-repair.service` — the workers are lanes with a
+# lifecycle owner (`nonblocking-dispatch.sh`'s `.rc`/`.end`, then the `pi` pool census once reparented).
+# `worker-supply.test.sh` pins the directive; `scripts/check-killmode-audit.sh` pins these two lines.
 KillMode=process
 TimeoutStopSec=30
 StandardOutput=journal
