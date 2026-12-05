@@ -149,8 +149,19 @@ machine's pi instance.
   base MCP config (`templates/.mcp.base.json` → `~/.pi/agent/.mcp.json`), the
   `scripts/checkout-hygiene/` farm (real copies refreshed into
   `~/.pi/agent/scripts/`; #427 — symlinks into the repo were TCC-blocked for
-  launchd bash, so setup.sh copies instead), and
-  the launchd agents (via `scripts/install-launchd.sh`, #304).
+  launchd bash, so setup.sh copies instead), the launchd agents (via
+  `scripts/install-launchd.sh`, #304), and — since #4319 — the SHIPPED STATE
+  DOCUMENTS: `templates/LANE-BRIEF-PREAMBLE.md` →
+  `~/.pi/agent/state/LANE-BRIEF-PREAMBLE.md`, declared by `state_doc_srcs_rel` in
+  `pi-bootstrap/setup.sh` and installed from that ONE declaration on both this
+  path and the cell one (`pi-bootstrap/cell-install.sh`). Each install is
+  **verified by read-back** (`cmp` against the shipped bytes) and the run fails
+  rather than reporting success over a missing or stale copy; that file is READ
+  by the harness on every dispatch (`scripts/orchestrator-harness/mandate-preflight.sh`),
+  so edit the REPO copy — a box-local edit is overwritten (kept once as
+  `…md.bak-bootstrap`). It is the only INSTRUCTION SURFACE the installer puts in
+  `state/` — `state/farm-declared.txt` is also written there, by the farm's own
+  snapshot leg (`farm_record_declared`), and that is machinery, not something a lane reads.
 - **`models.json` is MERGED, not replaced (#682).** A re-run reconciles the shipped
   `pi-config/models.json` into your live `~/.pi/agent/models.json` at three levels, and
   the shipped file wins **per key**: per provider, per model `id`, and per
