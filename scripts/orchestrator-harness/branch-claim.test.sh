@@ -1485,6 +1485,28 @@ else
   bad "19) the failed install CLOBBERED the armed hook — a transient bad path silently ungated the box"
 fi
 
+# ⛔ A *TRAILING* NEWLINE IS THE SHAPE THE MID-STRING ROW DOES NOT COVER (review cycle 2, N1 — MEASURED).
+# `$( )` strips a trailing newline, so the value reached the render SHORTER but real-looking: the render
+# SUCCEEDED, and the install replaced an armed hook with one naming a gate the installer never verified.
+# The transform now refuses a newline ON THE VALUE, so both shapes are the same answer.
+mkdir -p "$T/exp19v6"
+cp "$BC" "$SELFDIR/claims.sh" "$SELFDIR/branch-claim-hook.sh" "$T/exp19v6/"
+mv "$T/exp19v6/branch-claim.sh" "$T/exp19v6/trail.sh"$'\n'
+chmod +x "$T/exp19v6/trail.sh"$'\n'
+_r19v6=0
+( cd "$T/exp19d1" && CLAIM_REPO="$T/exp19d1" env -u AGENT_INFRA_PATH -u BRANCH_CLAIM_BIN \
+  bash "$T/exp19v6/trail.sh"$'\n' install-hook >"$T/p19v6.out" 2>&1 ) || _r19v6=$?
+case "$_r19v6" in
+  2) ok "19) a path with a TRAILING newline is refused too (rc 2) — the value is checked, not the sed" ;;
+  0) bad "19) a trailing-newline path reported SUCCESS (rc 0) — the baked value lost its last byte" ;;
+  *) bad "19) trailing-newline install rc=$_r19v6 (want 2): $(tail -2 "$T/p19v6.out" 2>/dev/null | tr '\n' ' ')" ;;
+esac
+if cmp -s "$T/p19v5.hookcopy" "$T/exp19d1/.git/hooks/pre-push" 2>/dev/null; then
+  ok "19) …and the armed hook is still untouched (both newline shapes fail before anything is written)"
+else
+  bad "19) a trailing-newline path CLOBBERED the armed hook — the transform's fail-closed contract is false"
+fi
+
 # ⛔ AND THE REMEDY NEVER NAMES A FILE THAT IS NOT THERE (residual R1 of agent-infra#4325, MEASURED).
 # A verifier run from a PIPE, over a checkout with NO shipped-name copy beside it, used to fall back to
 # `$SELF_DIR/branch-claim.sh` unconditionally and print a reinstall command naming a path that does not

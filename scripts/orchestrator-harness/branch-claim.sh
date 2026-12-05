@@ -133,6 +133,13 @@ fi
 # every caller fails CLOSED and LOUD rather than writing a hook that names a gate nobody can run.
 bc_template_escape() { # <path> -> text safe inside bcz='<here>' AND as a sed replacement; rc 1 on failure
   local e
+  # ⛔ A NEWLINE IS REFUSED HERE, NOT LEFT TO `sed` (review cycle 2, N1 — MEASURED). The first version
+  # relied on the render's `sed` rejecting a multi-line replacement, which is true only for a newline in
+  # the MIDDLE of the value: `$( )` strips a TRAILING one, so `…/gate.sh` + `\n` became a shorter, real-
+  # looking path, the render SUCCEEDED, and the install replaced an armed hook with one naming a gate the
+  # installer never verified — the caller's contract ("fail CLOSED and LOUD") was false for exactly the
+  # byte the comment promised. The check is on the VALUE, so every caller inherits it.
+  case "${1:-}" in *$'\n'*) return 1 ;; esac
   e="$(printf '%s' "${1:-}" | sed "s/'/'\\\\''/g" 2>/dev/null)" || return 1
   printf '%s' "$e" | sed 's/[\\|&]/\\&/g' 2>/dev/null
 }
@@ -530,7 +537,10 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
   # Resolving from cwd here made the verifier answer about a different checkout than the one the
   # installer just wrote to. The argument form also keeps the ONE source of the not-a-work-tree verdict
   # (rc 2 below) for both callers, which is why the caller does not pre-check it.
-  local repo dir hook gate fault="" rc=0 tmpl _stale_gate _stale_a _tool _host _eff _baked _res _cls _seamnote _seamfall _remedy _self
+  local repo dir hook gate fault="" rc=0 tmpl _stale_gate _stale_a _tool _host _eff _baked _res _cls _seamnote _seamfall _remedy _self _baked_src _brc=0
+  # ⛔ `_baked_src`/`_brc` JOIN THE LOCALS FOR THE REASON STATED THREE LINES DOWN (review cycle 2, N4):
+  # the caller `cmd_install_hook` runs this function in the SAME shell, and an un-local scratch name is
+  # the class that makes a verifier answer about the previous question. They are the read's intermediates.
   # ⛔ THE COMPARE'S SUBJECT (`SELF_FILE`), not a path that only happens to exist when this script was
   # invoked under its shipped name — see the assignment's comment at the top of the file.
   _self="$SELF_FILE"

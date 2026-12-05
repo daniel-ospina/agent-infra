@@ -27,9 +27,13 @@ here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # report, green. A SINGLE-quoted assignment performs no expansion at all, so the value is the same bytes
 # in the installer, in this hook, and in the verifier that reads it back. `install-hook` escapes the
 # one byte that matters here (`'` closes the string and becomes `'\''`); nothing else needs escaping.
-# ⛔ AND THE PLACEHOLDER APPEARS ONLY IN THIS ONE POSITION. It used to be rewritten inside the header
-# comment too, where an injected newline would END the comment and turn the rest of a path into CODE.
-# One placeholder, in the position whose quoting it was designed for.
+# ⛔ AND THE PLACEHOLDER SITS IN A QUOTING POSITION ONLY ONCE (review cycle 2, N2 — the first version of
+# this comment claimed the placeholder existed in ONE place, and it is wrong: it appears twice more above,
+# in PROSE). The installer's `s|@BC@|…|g` is global, so those two comment occurrences ARE rewritten too.
+# They are inert because they sit in `#` comments; what made them worth narrowing is that a newline in the
+# value ENDS the comment and turns the rest of the path into CODE — so the transform now REFUSES a value
+# containing a newline outright (`bc_template_escape`), which makes the hazard unreachable rather than
+# merely unlikely. The one position whose QUOTING the value depends on is the `bcz=` assignment below.
 bcz='@BC@'
 bc="${BRANCH_CLAIM_BIN:-$bcz}"
 [ -n "$bc" ] && [ -x "$bc" ] || bc=""
