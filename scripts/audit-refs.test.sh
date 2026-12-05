@@ -27,10 +27,29 @@
 #      exit 5 with the rows still printed.
 #  11. MUTATION ARMS: each verdict the suite asserts above is re-checked against a mutated copy of
 #      the script that breaks exactly that rule, and the assertion must REDDEN. A suite that only
-#      ever sees green lights cannot tell a passing check from a check that never ran. The five
+#      ever sees green lights cannot tell a passing check from a check that never ran. The seven
 #      mutations are: (A) the patch-id membership test broken so every commit looks present;
 #      (B) the patch-id step removed; (C) `unmeasurable` reported as `in-main`; (D) the unique count
-#      flattened to zero; (E) PR state restored above `unique` in the precedence.
+#      flattened to zero; (E) PR state restored above `unique` in the precedence; (F) the `git cherry`
+#      confirmation of every zero removed; (G) the patch-id comparison unable to run — which must read
+#      `unmeasurable` and never a zero.
+#  12. THE COST BLOCK'S ARITHMETIC IS PERFORMED, NOT ASSERTED. The header of `audit-refs.sh` states
+#      one measured per-ref cost, and agent-infra#4314's review found it stating the figure while
+#      naming inputs that do not yield it (196/737 = 0.27, not the stated 2.1). So this arm asserts the
+#      block performs a multiplication and a division that COMPUTE, that the enumerated ref count is
+#      restated nowhere outside the block, that no wall time is claimed outside the block that declares
+#      there is none, and that the block's per-ref cost is not restated outside it either. Five
+#      assertions, five mutants of their own (costmul, costdiv, costcount, costwall, costperref) — a
+#      header number whose derivation no longer computes is the exact defect class the tool's own COST
+#      block exists to remove, one layer down.
+#
+# ⛔ THE SUITE'S OWN SIZE — ONE MEASURED NUMBER, STATED ONCE (this file is its authoritative copy):
+#   `bash scripts/audit-refs.test.sh` on 2026-12-04 printed
+#   PASS=64  FAIL=0  SKIP=0  ✅ audit-refs contract passed.
+# The COUNT is the claim and it is stable; the WALL TIME is not — two consecutive runs on this box took
+# 142 s and 97 s (same tree, same arms), so quote the count and not a duration. A PASS count quoted
+# anywhere else (an issue, a PR body, a report) is a claim about THIS run and goes stale the moment an
+# arm is added — which is why `scripts/audit-refs.sh` points here instead of echoing it.
 #
 # Run:  bash scripts/audit-refs.test.sh
 set -uo pipefail
@@ -357,9 +376,9 @@ fi
 # (C) a measurement failure reported as a verdict. ⛔ This runs BEFORE arm 6's fetch-enabled run: once
 # that fetch has pulled the ghost object into the clone there is no `unmeasurable` row left to mutate,
 # and the arm would compare two identical `unique` rows and pass while measuring nothing (#review).
-# All five `unmeasurable` prints carry the same literal (`unmeasurable<TAB>-<TAB>-`), so one /g
+# All seven `unmeasurable` prints carry the same literal (`unmeasurable<TAB>-<TAB>-`), so one /g
 # substitution covers them; the paths that fail through a *successful* read are pinned by mutation G.
-# (C) a measurement failure reported as a verdict. `/g`: all five prints, not just the first.
+# (C) a measurement failure reported as a verdict. `/g`: every print, not just the first.
 MC="$(mutant_or_fail unmeasurable 's/unmeasurable\\t-\\t-\\n/in-main\\t0\\t-\\n/g')"
 if [ -n "$MC" ] && [ -f "$MC" ]; then
         OUTMC="$T/out.mutC"
@@ -617,6 +636,156 @@ if [ -n "$MG" ] && [ -f "$MG" ]; then
         expect_row "an in-main claim cannot survive a failed comparison (wip row, mutant)" \
             "$OUTMG" "refs/wip/wip-landed" "unmeasurable" "-"
 fi
+
+# ── arm 12: the COST block PERFORMS its arithmetic, and states each number once ─
+# The review at 1c8b09c1b (agent-infra#4314) found the block stating `≈ 2.1 s ... per ref` while naming
+# only 196 s and 737 refs and calling the figure "derivable from the same two numbers": 196/737 is
+# 0.266, so a reader who did exactly what the block invited got 0.27 and concluded the block's
+# arithmetic was unsound. The figure was right; the DERIVATION was 8x off, because it needs a THIRD
+# input (the shard count) that the sentence never multiplied by.
+#
+# That is the defect class this PR exists to remove, recurring one layer down: a number a reader
+# cannot check. These arms pin the property that makes it checkable — a derived figure is stated WITH
+# the arithmetic that produces it, the step COMPUTES, and nothing restates a measured number outside
+# the block that owns it. All four RED at 1c8b09c1b; each has its own mutant below.
+cost_block() { # cost_block <script-path> -> the COST block on stdout
+    awk '/ONE MEASURED NUMBER/{on=1} on{print} on && /NO OTHER WALL TIME IS CLAIMED HERE/{on=0}' "$1"
+}
+
+cost_block_range() { # cost_block_range <script-path> -> "start end" (0 0 when the block is absent)
+    awk '/ONE MEASURED NUMBER/{s=NR; on=1} on && /NO OTHER WALL TIME IS CLAIMED HERE/{if(!e)e=NR} END{print s+0, e+0}' "$1"
+}
+
+hc_multiplies() { # hc_multiplies <script-path> -> failure text when the block performs no computing product
+    local step a b c
+    step="$(cost_block "$1" | sed -nE 's/.*[^0-9]([0-9]+) s × ([0-9]+) = ([0-9]+) s.*/\1 \2 \3/p' | head -1)"
+    if [ -z "$step" ]; then
+        echo "it performs no multiplication: a per-ref figure is stated with no 'N s x K = M s' step, so the derivation is asserted rather than shown"
+        return
+    fi
+    set -- $step; a="$1"; b="$2"; c="$3"
+    if [ "$((a * b))" -ne "$c" ]; then
+        echo "its multiplication does not compute: ${a} s x ${b} is not ${c} s"
+    fi
+}
+
+hc_divides() { # hc_divides <script-path> -> failure text when the division step does not reconcile
+    local step c d e got diff
+    step="$(cost_block "$1" | sed -nE 's/.*[^0-9]([0-9]+) ÷ ([0-9]+) ≈ ([0-9]+\.[0-9]+) s.*/\1 \2 \3/p' | head -1)"
+    if [ -z "$step" ]; then
+        echo "it performs no division: the per-ref figure is stated with no 'M ÷ N ≈ P s' step"
+        return
+    fi
+    set -- $step; c="$1"; d="$2"; e="$3"
+    got="$(awk -v x="$c" -v y="$d" 'BEGIN{printf "%.3f", x/y}')"
+    diff="$(awk -v x="$got" -v y="$e" 'BEGIN{printf "%.3f", (x>y ? x-y : y-x)}')"
+    if awk -v d="$diff" 'BEGIN{exit !(d > 0.05)}'; then
+        echo "its division does not reconcile: ${c} ÷ ${d} = ${got} s, but the block states ${e} s"
+    fi
+}
+
+hc_single_count() { # hc_single_count <script-path> -> failure text when the ref count is copied outside the block
+    local sr="$1" range s e refs outside
+    range="$(cost_block_range "$sr")"; set -- $range; s="$1"; e="$2"
+    if [ "$s" -eq 0 ] || [ "$e" -le "$s" ]; then
+        echo "the COST block has no resolvable line range, so 'stated once' cannot be checked"
+        return
+    fi
+    refs="$(cost_block "$sr" | sed -nE 's/.*total=([0-9]+) .*/\1/p' | head -1)"
+    if [ -z "$refs" ]; then
+        echo "the COST block states no 'total=N' count, so the single-copy rule has no anchor"
+        return
+    fi
+    outside="$(grep -nE "(^|[^0-9])${refs}([^0-9]|\$)" "$sr" | awk -F: -v s="$s" -v e="$e" '$1+0<s || $1+0>e')"
+    if [ -n "$outside" ]; then
+        echo "the enumerated count ${refs} is restated OUTSIDE the COST block — two copies of a measured number drift, and the stale copy is the one a reader believes: $(printf '%s' "$outside" | head -1)"
+    fi
+}
+
+hc_foreign_walltime() { # hc_foreign_walltime <script-path> -> failure text when a wall time is claimed outside the block
+    local sr="$1" range s e hits
+    range="$(cost_block_range "$sr")"; set -- $range; s="$1"; e="$2"
+    if [ "$s" -eq 0 ] || [ "$e" -le "$s" ]; then
+        echo "the COST block has no resolvable line range, so the no-other-wall-time declaration cannot be checked"
+        return
+    fi
+    hits="$(awk -v s="$s" -v e="$e" 'NR<s || NR>e {print NR": "$0}' "$sr" | grep -E '[0-9]+ ?min|[0-9]+m[0-9]+s|[0-9]+ ?s wall')"
+    if [ -n "$hits" ]; then
+        echo "a wall time is claimed OUTSIDE the COST block, which declares that no other wall time is claimed: $(printf '%s' "$hits" | head -1)"
+    fi
+}
+
+hc_foreign_perref() { # hc_foreign_perref <script-path> -> failure text when a per-ref cost is restated outside the block
+    local sr="$1" range s e hits
+    range="$(cost_block_range "$sr")"; set -- $range; s="$1"; e="$2"
+    if [ "$s" -eq 0 ] || [ "$e" -le "$s" ]; then
+        echo "the COST block has no resolvable line range, so the single-copy rule for the per-ref cost cannot be checked"
+        return
+    fi
+    # A per-ref figure outside the block is a SECOND copy of the one number the block owns — unless the
+    # line attributes it to `git cherry`, the one deliberately out-of-scope measurement (a different
+    # command, which this script does not run). Without this arm, F2's second half walks through: a
+    # plain `~2 s/ref here` restated at :20 is invisible to the wall-time shapes above and the suite
+    # stays green over exactly the duplicate the finding named.
+    hits="$(awk -v s="$s" -v e="$e" 'NR<s || NR>e {print NR": "$0}' "$sr" \
+        | grep -E '[0-9]+(\.[0-9]+)? ?s/ref|[0-9]+(\.[0-9]+)? ?s (of [^ ]+ )?per ref' \
+        | grep -v 'git cherry')"
+    if [ -n "$hits" ]; then
+        echo "a per-ref cost is restated OUTSIDE the COST block that owns it: $(printf '%s' "$hits" | head -1)"
+    fi
+}
+
+hc_report() { # hc_report <label> <failure-text>  -> ok when the check passed
+    if [ -z "$2" ]; then ok "$1"; else bad "$1 — $2"; fi
+}
+
+# ⛔ The mutant arms below deliberately do NOT use `mutant_or_fail`: it calls `bad` for a
+# substitution that matched nothing, and every caller invokes it inside `$( ... )`, where that
+# `bad` is captured into the variable instead of printed AND its FAIL increment dies with the
+# subshell — so a pin broken by a refactor silently leaves the suite GREEN. This helper calls
+# `bad` in the CURRENT shell, so a broken pin here reddens the suite as intended.
+hc_mutant_red() { # hc_mutant_red <label> <mutant-name> <perl-subst> <check-fn>
+    local out rc txt
+    out="$(mutant "$2" "$3")"
+    rc=$?
+    if [ "$rc" -ne 0 ] || [ -z "$out" ] || [ ! -f "$out" ]; then
+        bad "$2: the mutation substitution matched NOTHING in $SR (a refactor broke this arm's pin)"
+        return
+    fi
+    txt="$("$4" "$out")"
+    if [ -n "$txt" ]; then
+        ok "mutation reddens: $1 [$(printf '%s' "$txt" | head -c 96)]"
+    else
+        bad "MUTATION NOT LOAD-BEARING: $1 — the mutant still passed"
+    fi
+}
+
+echo "  ── COST-block arithmetic arms ──"
+# ⛔ These labels carry NO measured literal: the assertions check that the arithmetic COMPUTES, not
+# which run it came from, so a label quoting `196 x 8 = 1568` would be a second copy of a measured
+# number that goes stale on the next legitimate re-measure — the drift rule this PR applies to the
+# block, applied one layer up.
+hc_report "the COST block performs a multiplication, and its product computes" "$(hc_multiplies "$SR")"
+hc_report "the COST block performs a division, and it reconciles with the per-ref figure it states" "$(hc_divides "$SR")"
+hc_report "the enumerated ref count is stated ONLY inside the COST block" "$(hc_single_count "$SR")"
+hc_report "no wall time is claimed outside the COST block that declares there is none" "$(hc_foreign_walltime "$SR")"
+hc_report "the per-ref cost is not restated outside the COST block (bar the git-cherry figure it names)" "$(hc_foreign_perref "$SR")"
+
+# ── arm 12 mutations: each of the five arms above must be able to go RED ──────
+# costdiv is the reviewer's own predicted regression: the next reader "corrects" the correct 2.1 into
+# the quotient of the block's other two numbers (0.266), because the block shows all three. costperref
+# closes the half of F2 the wall-time shapes cannot see — F2 named a quoted wall time AND a duplicated
+# per-ref cost, and only pinning both closes the finding.
+hc_mutant_red "a miscomputed product" \
+    costmul 's/196 s × 8 = 1568 s/196 s × 8 = 1570 s/' hc_multiplies
+hc_mutant_red "the stated per-ref figure 'corrected' to the quotient of the block's other two numbers" \
+    costdiv 's/≈ 2.1 s of that work per ref/≈ 0.27 s of that work per ref/' hc_divides
+hc_mutant_red "the enumerated ref count restated outside the COST block" \
+    costcount 's/fewer rows than it enumerated is a false pass/fewer rows than 737 enumerated is a false pass/' hc_single_count
+hc_mutant_red "a quoted wall time claimed outside the COST block" \
+    costwall 's/own per-ref cost, which the COST block below measures/own per-ref cost (~50 min for 700 refs), which the COST block below measures/' hc_foreign_walltime
+hc_mutant_red "the per-ref cost restated outside the COST block" \
+    costperref 's/own per-ref cost, which the COST block below measures/own per-ref cost (~2 s\/ref here), which the COST block below measures/' hc_foreign_perref
 
 # ── summary ────────────────────────────────────────────────────────────────────
 echo
