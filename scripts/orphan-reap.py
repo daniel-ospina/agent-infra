@@ -380,9 +380,28 @@ def designed_daemon(pid: str, args: str) -> str | None:
 
 
 def ancestry(pid: str, rows: dict[str, dict], depth: int = 25) -> list[str]:
-    """Walk parent chain TO THE TOP. Returns the path (comm strings)."""
+    """Walk parent chain TO THE TOP. Returns the path (comm strings).
+
+    ⛔ EVERY WAY THIS WALK CAN STOP EARLY WRITES A `<pid …>` MARKER, and that is load-bearing rather
+    than tidy: `ancestry_complete()` is the ONE predicate for "the walk broke", and a walk that ran
+    out of BUDGET is exactly as uninformative as one that hit a pid missing from the snapshot. Only
+    the second wrote a marker, so a truncated walk read as a clean walk — the same fail-open, one
+    branch over, and it is the branch that fires on the pathological deep chain a hidden human
+    session would produce (#1142 review finding 1).
+    """
     path, cur, seen = [], pid, set()
-    while cur and cur != "0" and cur not in seen and depth > 0:
+    while cur and cur != "0":
+        # ⛔ EVERY EARLY EXIT WRITES ITS OWN MARKER, and the first draft of this fix did not: it
+        # appended the cycle marker AFTER the loop, where `cur in seen` is also true for a hop that
+        # broke out as `not visible` (it had been added to `seen` a line earlier) — so every
+        # incomplete walk reported TWO contradictory reasons. One exit, one marker, written where it
+        # happens.
+        if cur in seen:
+            path.append(f"<pid {cur} not walked (cycle)>")
+            break
+        if depth <= 0:
+            path.append(f"<pid {cur} not walked (depth bound reached)>")
+            break
         seen.add(cur)
         r = rows.get(cur)
         if r is None:
@@ -524,10 +543,27 @@ def orphan_verdict(pid: str, before: Optional[dict], after: Optional[dict], *,
     # gate would have called reapable. A container-owned or designed-daemon verdict reached first
     # would also refuse to signal — but it would LABEL a human's process as a container's, and the
     # next lane reading that census would have a false reason to act on. Human first, always.
-    human = [h for h in HUMAN if any(h in a for a in chain)]
-    if human:
-        return {"state": "KEEP-HUMAN", "reason": f"human-ancestor:{human[0]}", "gate": "2-ancestry",
-                "reading": reading}
+    # ⛔ THE WALK IS NOT COMPLETE UNTIL IT SAYS SO — AND AN INCOMPLETE WALK ABSTAINS (#1142 review
+    # finding 1, T1). This is the file's OWN recorded rule (#1207, ten lines above and implemented by
+    # the `pi` pool) and the orphan pool was the one place that asked a weaker question: it looked
+    # for a human string and never asked whether the chain it searched was whole. So a human's parked
+    # process whose parent exited between two `ps` reads — the COMMON case, per `ancestry()`'s own
+    # comment — was classified REAPABLE, and `--apply` SIGTERMed its whole group.
+    #
+    # `gate2_host_decision()` is the SAME function the `pi` pool's census and its signal-time
+    # re-check use, so there is one definition of "a human owns this" and one of "the walk broke".
+    # ⚠️ `hostless` is NOT an abstention HERE and must not become one: a reparented test child with no
+    # owner on a COMPLETE walk is this pool's target population, and `AUTHORISE_HOSTLESS_CHAINS =
+    # False` is the `pi` pool's decision about a different question (whether a lane `pi` may be
+    # reaped). Turning `hostless` into report-only here would silently empty the pool the issue is
+    # about — a false NEGATIVE dressed as caution.
+    host_kind, host_detail = gate2_host_decision(chain)
+    if host_kind == "human":
+        return {"state": "KEEP-HUMAN", "reason": f"human-ancestor:{host_detail}",
+                "gate": "2-ancestry", "reading": reading}
+    if host_kind == "unknown-incomplete":
+        return {"state": "UNREADABLE", "reason": f"ancestry-incomplete:{host_detail}",
+                "gate": "2-ancestry", "reading": reading}
     # ── gate 6: a container is the unit; killing the process is a treadmill ──
     ev = container_owner(pid, chain, cgroup_text)
     if ev:
@@ -1515,6 +1551,32 @@ def _same_incarnation(row: dict, cur: dict) -> bool:
     return now + FENCE_S >= measured
 
 
+def group_alive(pgid: int) -> bool:
+    """Is ANY member of this process group still alive? The measurement, not an inference.
+
+    ⛔ `killpg(pgid, 0)` ASKS THE GROUP; THE OLD CODE ASKED THE LEADER (#1142 review finding 3). The
+    signal this reaper sends is `killpg(pgid, 15)` — the whole group — so the only valid evidence of a
+    reap is that the WHOLE GROUP is empty. Checking `pid in ps_fields()` proves the leader exited and
+    says nothing about the members, which is precisely the measured 16-day shape: the leader dies and
+    the loop it started keeps respawning. That printed `verified gone: <leader>` over a live population.
+
+    `EPERM` means the group EXISTS (a member we are not allowed to signal) — a survivor, never an
+    absence. An unexpected `OSError` is likewise reported as a survivor: an unreadable answer is not
+    evidence of death (the file's own rule, three functions up). `pgid <= 1` is refused for the same
+    reason `sweep_group` refuses it — 0 is the caller's own group and 1 is init — so a row can never be
+    certified gone on an id that means something else entirely.
+    """
+    if pgid <= 1:
+        return True
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="actually SIGTERM (default: dry run)")
@@ -1602,6 +1664,12 @@ def main() -> int:
         print("dry run — re-run with --apply to SIGTERM the reapable set.")
         return 0
 
+    # ⛔ THE SCOPE IS DECIDED ONCE, AT TERM TIME, AND CARRIED (#1142 review finding 3). It is the
+    # scope that was SIGNALLED, so it is the only scope whose emptiness is evidence of a reap.
+    # Re-deriving it from `os.getpgid()` after the 3 s wait asks about a group the process may have
+    # left, and on the leader-exit window it asks about nothing at all while the members run on.
+    decided: dict[str, tuple[str, int]] = {}   # pid -> (kind, the id actually signalled)
+    survivors = 0
     for pid, r in reap:
         # ⛔ SIGNAL THE SCOPE, NOT THE PID (#1142). The measured 16-day fixture RESPAWNED whenever a
         # child was killed, because the parent loop was still running — so a pid-only reap reports
@@ -1620,9 +1688,11 @@ def main() -> int:
         try:
             if scope == "group":
                 os.killpg(pgid, 15)
+                decided[pid] = ("group", pgid)
                 print(f"  SIGTERM -> group {pgid} (pid {pid} leads it) ({r['comm']})")
             else:
                 os.kill(int(pid), 15)
+                decided[pid] = ("pid", int(pid))
                 print(f"  SIGTERM -> pid {pid} (no process group of its own) ({r['comm']})")
         except ProcessLookupError:
             # ⛔ `print`, NOT `log`: `log` is the closure defined INSIDE `_apply_parked`. This is
@@ -1636,29 +1706,49 @@ def main() -> int:
     time.sleep(3)
     still = ps_fields()
     for pid, r in reap:
-        if pid in still:
-            # The escalation follows the SAME scope as the first signal — a group that survived
-            # TERM gets a group SIGKILL. Falling back to a bare pid here would kill exactly one
-            # member of a group that is still running its loop, i.e. regenerate the population.
-            try:
-                try:
-                    leads = os.getpgid(int(pid)) == int(pid)
-                except OSError:
-                    leads = False
-                if leads:
-                    os.killpg(os.getpgid(int(pid)), 9)
-                    print(f"  SIGKILL -> group {pid} (did not exit on TERM)")
-                else:
-                    os.kill(int(pid), 9)
-                    print(f"  SIGKILL -> pid {pid} (did not exit on TERM; no group of its own)")
-            except Exception as e:
-                print(f"  {pid} still alive, kill failed: {e}")
-        else:
-            print(f"  verified gone: {pid}")
-    # `--pool all`: the `pi` census's status IS this run's status (it is the only census that
-    # returns one — 0/1/2 above). A silent 0 here would report success for a pi census that read
-    # nothing; the orphan class contributes no status of its own, so this is not a max over two.
-    return max(0 if rc_pi is None else rc_pi, 0)
+        if pid not in decided:
+            # ⛔ NOTHING WAS SIGNALLED FOR THIS ROW, so it is neither a survivor nor a reap. The old
+            # loop printed `verified gone` for every row it did not find in `ps` — including a row
+            # that vanished before the signal and one it refused with EPERM. A `verified gone` over a
+            # process that was never signalled is a false PASS of the same shape as verifying a group
+            # by its leader.
+            continue
+        kind, sid = decided[pid]
+        alive = group_alive(sid) if kind == "group" else (pid in still)
+        if not alive:
+            what = f"group {sid} (pid {pid})" if kind == "group" else f"pid {pid}"
+            print(f"  verified gone: {what}")
+            continue
+        # The escalation follows the SAME scope as the first signal — a group that survived TERM gets
+        # a group SIGKILL. Falling back to a bare pid here would kill exactly one member of a group
+        # that is still running its loop, i.e. regenerate the population.
+        try:
+            if kind == "group":
+                os.killpg(sid, 9)
+                print(f"  SIGKILL -> group {sid} (did not exit on TERM)")
+            else:
+                os.kill(int(pid), 9)
+                print(f"  SIGKILL -> pid {pid} (did not exit on TERM; no group of its own)")
+        except Exception as e:
+            print(f"  {sid} still alive after TERM, kill failed: {e}")
+        # ⛔ AND THE ESCALATION IS VERIFIED TOO, with the SAME predicate on the SAME id. A reap that
+        # reports success after an escalation that did not land is the false PASS this arm exists to
+        # stop.
+        alive_after = group_alive(sid) if kind == "group" else (pid in ps_fields())
+        if alive_after:
+            survivors += 1
+            what = f"group {sid} (pid {pid})" if kind == "group" else f"pid {pid}"
+            print(f"  ❌ SURVIVED SIGKILL: {what} — this row was NOT reaped")
+    # ⛔ THE ORPHAN POOL RETURNS A STATUS (#1142 review finding 3). It used to contribute none, so a
+    # survivor was indistinguishable from a clean reap to every caller and to `--pool all`. rc 2 is
+    # this file's "the answer could not be established as clean" code (the same one the `pi` pool uses
+    # for an unverifiable read); it is never 0 while a signalled scope is still alive.
+    if survivors:
+        print(f"❌ {survivors} signalled scope(s) are STILL ALIVE after SIGKILL — NOT reaped")
+    # `--pool all`: the `pi` census's status and the orphan pool's status are BOTH this run's status;
+    # taking either one alone would let the other report a clean run over a survivor.
+    rc_orphan = 2 if survivors else 0
+    return max(0 if rc_pi is None else rc_pi, rc_orphan)
 
 
 if __name__ == "__main__":

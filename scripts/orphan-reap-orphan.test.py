@@ -16,6 +16,11 @@ WHAT THIS SUITE DRIVES, AND WHY EACH ARM EXISTS
                 (#1207's pids 10589/10607 is the recorded near-miss). Everything about the fixture
                 makes the process look reapable EXCEPT the walk, because that is the only thing
                 carrying the property.
+  (2x) INCOMPLETE a walk that could not be RESOLVED is UNREADABLE, never REAPABLE — an unreadable
+                hop, a depth-truncated walk and a cyclic one. `drop gate 2` above only proves gate 2
+                for a chain in which the terminal is VISIBLE; this is the arm that covers the branch
+                the review found running the other way (a human's process with a broken walk read
+                as ownerless).
   (3) CONTAINER a container-managed process is CONTAINER-OWNED — classified, never killed, and
                 never counted as reaped. Measured (2026-12-03): 4 kills → 8 processes within
                 seconds, because the container restarts what we kill.
@@ -26,6 +31,9 @@ WHAT THIS SUITE DRIVES, AND WHY EACH ARM EXISTS
   (5) SCOPE     the apply path signals the process GROUP when the candidate leads one, and says so;
                 a pid-only signal is reported as such rather than passed off as a scope kill —
                 because the measured 16-day leak RESPAWNED whenever a single child was killed.
+  (6c/d) VERIFY the reap is verified over the SCOPE THAT WAS SIGNALLED: a leader that exited over a
+                live group is a SURVIVOR and a non-zero status, never `verified gone`; and a row that
+                was never signalled is never reported as verified gone either.
 
 Everything is INJECTED: `ps` snapshots, the launchd registry, the cgroup read and the designed-daemon
 probe. The only real process touched is the test's own, and `os.kill`/`os.killpg` are replaced by
@@ -121,6 +129,30 @@ def case_container_unreadable_cgroup():
     return verdict(chain=["python", "/sbin/launchd"], cgroup_text=None)
 
 
+# ── (2x) THE INCOMPLETE WALK: a chain that could not be resolved is never a licence to reap ─────
+# ⛔ THE GAP THE REVIEW FOUND (finding 1, declared threat T1). Every other arm here builds a chain in
+# which the human terminal is VISIBLE, so `drop gate 2` proves gate 2 is load-bearing only for a walk
+# that worked. An unreadable hop is the COMMON case (`ancestry()`'s own comment: a parent that exits
+# between two `ps` reads), and it read as "no human on the walk" => REAPABLE => a group SIGKILL.
+HOP = ["python", "<pid 999 not visible>"]
+DEPTH = ["python"] + [f"lvl{i}" for i in range(30)] + ["<pid 2 not walked (depth bound reached)>"]
+CYCLE = ["python", "a", "<pid a not walked (cycle)>"]
+
+
+def case_incomplete_hop():
+    """A walk that hit a pid missing from the snapshot — indistinguishable from a clean walk before."""
+    return verdict(chain=HOP, cgroup_text="")
+
+
+def case_incomplete_depth():
+    """A walk truncated by the depth bound, with no marker: the second half of the same fail-open."""
+    return verdict(chain=DEPTH, cgroup_text="")
+
+
+def case_incomplete_cycle():
+    return verdict(chain=CYCLE, cgroup_text="")
+
+
 # ── (4/5) other owners, and the exits ────────────────────────────────────────────────────────────
 def case_designed():
     # `--port` is what the REAL `designed_daemon()` recognises as daemon-ish argv (it answers before
@@ -173,6 +205,23 @@ def suite() -> int:
     ck("(2b) the same reading WITHOUT the terminal is REAPABLE (arm is not vacuous)",
        bare["state"] == "REAPABLE", f"got {bare['state']}")
 
+    print("\n── (2x) an INCOMPLETE walk abstains (a chain that cannot be resolved is not a licence) ──")
+    for name, fn in (("(2c) an unreadable hop", case_incomplete_hop),
+                     ("(2d) a depth-truncated walk", case_incomplete_depth),
+                     ("(2e) a cyclic walk", case_incomplete_cycle)):
+        v = fn()
+        ck(f"{name} is UNREADABLE, never REAPABLE", v["state"] == "UNREADABLE",
+           f"got {v['state']} ({v['reason']})")
+        ck(f"{name} names 2-ancestry as the deciding gate", v["gate"] == "2-ancestry",
+           f"got {v['gate']}")
+        ck(f"{name} reports WHY the walk broke", "ancestry-incomplete:" in v["reason"],
+           f"got {v['reason']}")
+    # ⛔ AND THE OTHER DIRECTION MUST NOT MOVE: `hostless` is the orphan pool's TARGET population. A
+    # fix that turned a complete, ownerless walk into an abstention would empty the pool this issue
+    # exists for — a false negative dressed as caution, and the suite would still look safe.
+    ck("(2f) a COMPLETE ownerless walk is still REAPABLE (the fix must not empty the pool)",
+       case_spin()["state"] == "REAPABLE", case_spin()["state"])
+
     print("\n── (3) container-owned: classified, never killed ──")
     v = case_container_cgroup()
     ck("(3) a docker cgroup => CONTAINER-OWNED", v["state"] == "CONTAINER-OWNED",
@@ -217,15 +266,33 @@ def suite() -> int:
 
 
 @contextlib.contextmanager
-def _census(rows_before, rows_after, *, registered=(), designed=None, kills=None):
-    """Run the REAL main() against injected readings. Nothing on this machine is signalled."""
+def _census(rows_before, rows_after, *, rows_postsignal=None, registered=(), designed=None,
+            kills=None, survives=(), vanished=()):
+    """Run the REAL main() against injected readings. Nothing on this machine is signalled.
+
+    ⛔ THE SNAPSHOTS CARRY PID 1, because a real `ps -Ao` read always does. The first draft omitted
+    it, which made every fixture chain an INCOMPLETE walk and hid the walk's own incompleteness
+    behind an artefact of the injection — a fixture that is not the shape of the reading it stands in
+    for cannot test the code that reads it.
+
+    `survives` names process groups that stay alive through TERM and KILL, so an arm can express the
+    one thing the old verification could not be caught by: the LEADER gone and a MEMBER alive.
+    """
     calls = kills if kills is not None else []
     saved = {n: getattr(mod, n) for n in
              ("ps_fields", "registered_launchd_pids", "designed_daemon", "cgroup_of_pid")}
-    snapshots = [rows_before, rows_after]
+    init = {"1": row(pid="1", ppid="0", comm="/sbin/launchd", args="/sbin/launchd")}
+    # THREE reads, like the real thing: the BEFORE census, the AFTER sample window, and the
+    # post-signal verification. The middle one is not the verification, and conflating them makes it
+    # impossible to express "the leader was alive when we signalled it and gone when we checked".
+    post = rows_after if rows_postsignal is None else rows_postsignal
+    snapshots = [{**init, **rows_before}, {**init, **rows_after}, {**init, **post}]
+    alive_groups = {int(p) for p in rows_before}
 
     def _ps():
-        return snapshots.pop(0) if snapshots else rows_after
+        return snapshots.pop(0) if snapshots else snapshots_after
+
+    snapshots_after = snapshots[2]
 
     mod.ps_fields = _ps
     mod.registered_launchd_pids = lambda: set(registered)
@@ -234,7 +301,22 @@ def _census(rows_before, rows_after, *, registered=(), designed=None, kills=None
     real_sleep, real_kill, real_killpg, real_getpgid = mod.time.sleep, os.kill, os.killpg, os.getpgid
     mod.time.sleep = lambda *_: None
     os.kill = lambda pid, sig: calls.append(("pid", pid, sig))
-    os.killpg = lambda pgid, sig: calls.append(("group", pgid, sig))
+
+    def _killpg(pgid, sig):
+        """Model the kernel: signal 0 ASKS whether any member is alive."""
+        calls.append(("group", pgid, sig))
+        if sig == 0:
+            if pgid not in alive_groups:
+                raise ProcessLookupError(3, "no such process")
+            return None
+        if pgid in vanished:
+            raise ProcessLookupError(3, "no such process")
+        if pgid in survives:
+            return None
+        alive_groups.discard(pgid)
+        return None
+
+    os.killpg = _killpg
     os.getpgid = lambda pid: int(pid)          # a group leader: the shape `set -m` produces
     argv = sys.argv
     sys.argv = ["orphan-reap.py"]
@@ -257,6 +339,18 @@ def _run_main(argv) -> tuple:
     finally:
         sys.argv = sys.argv[:1]
     return rc, buf.getvalue()
+
+
+def leader_absent_member_alive() -> tuple:
+    """The finding-3 shape: the leader exited, the group it led is still alive.
+
+    Shared by arm (6c) and by the mutation that reverts the verification to the leader-keyed
+    predicate, so the mutation drives the SAME reading the arm does rather than a re-typed copy.
+    """
+    calls: list = []
+    with _census({"4242": row(time_=PARKED_BEFORE)}, {"4242": row(time_=PARKED_AFTER)},
+                 rows_postsignal={}, kills=calls, survives=(4242,)):
+        return _run_main(["--pool", "orphan", "--apply", "--sample", "0"])
 
 
 def apply_path() -> int:
@@ -295,6 +389,30 @@ def apply_path() -> int:
     ck("(6b) …and the summary counts it separately from 'no gate passed'",
        "container-owned 1" in out2, out2[-300:])
     ck("(6b) it is NOT reported as reaped", "1 reapable" not in out2, out2[-300:])
+
+    # ⛔ (6c) THE ROW THE REVIEW FOUND (finding 3, P1). SIGTERM/SIGKILL go to the whole GROUP; the old
+    # verification asked `ps` about the LEADER. So a leader that exited while its members kept
+    # respawning printed `verified gone: <leader>` and the run returned 0 — the 16-day leak reported
+    # as reaped. The arm is the exact shape: the leader is GONE from the post-signal snapshot and the
+    # group it led is still alive.
+    rc3, out3 = leader_absent_member_alive()
+    ck("(6c) a leader that exited is NOT evidence the GROUP is gone",
+       "verified gone" not in out3, out3[-400:])
+    ck("(6c) …the survivors are named, with the scope that was signalled",
+       "SURVIVED SIGKILL" in out3 and "group 4242" in out3, out3[-400:])
+    ck("(6c) …and the run does not exit 0 over a live scope", rc3 != 0, f"rc={rc3}")
+
+    # (6d) A row nothing was signalled for is not a reap either: `vanished` makes the TERM raise
+    # ProcessLookupError, so the row is reported as already gone and must NOT then be reported
+    # `verified gone` — the same false PASS, one branch over.
+    calls4: list = []
+    with _census({"4242": row(time_=PARKED_BEFORE)}, {"4242": row(time_=PARKED_AFTER)},
+                 kills=calls4, vanished=(4242,)):
+        rc4, out4 = _run_main(["--pool", "orphan", "--apply", "--sample", "0"])
+    ck("(6d) a row that vanished before the signal is reported as such",
+       "already gone" in out4, out4[-400:])
+    ck("(6d) …and is NOT reported `verified gone` (nothing was signalled for it)",
+       "verified gone" not in out4, out4[-400:])
     return FAILS - fails0
 
 
@@ -337,6 +455,12 @@ def _drop(what: str):
     elif what == "age":
         saved["OVERLONG_S"] = mod.OVERLONG_S
         mod.OVERLONG_S = 0                 # every reading is "overlong"
+    elif what == "incomplete":
+        # ⛔ THE REVERT OF FINDING 1, expressed as the predicate it replaced: gate 2 searched the chain
+        # for a human string and never asked whether the chain was WHOLE. `ancestry_complete` going
+        # back to "always True" is exactly that code.
+        saved["ancestry_complete"] = mod.ancestry_complete
+        mod.ancestry_complete = lambda chain: True
     try:
         yield
     finally:
@@ -353,6 +477,10 @@ MUTATIONS = [
      "drop gate 5 => a designed daemon becomes REAPABLE"),
     ("age", case_spin_young, "IN-DISTRIBUTION",
      "drop gate 3 => a 10-minute-old process becomes REAPABLE"),
+    ("incomplete", case_incomplete_hop, "UNREADABLE",
+     "stop asking whether the walk is COMPLETE => an unresolved chain reads REAPABLE again"),
+    ("incomplete", case_incomplete_depth, "UNREADABLE",
+     "stop asking whether the walk is COMPLETE => a DEPTH-TRUNCATED walk reads REAPABLE again"),
 ]
 
 
@@ -376,10 +504,28 @@ def mutations() -> int:
           f"{got} (expected REAPABLE, i.e. the arm went RED)")
     if not red:
         bad += 1
+
+    # ⛔ FINDING 3'S MUTATION IS A REVERT, NOT A GATE DROP. The old verification asked the `ps`
+    # snapshot about the LEADER (`pid in still`), so the reverted predicate is exactly
+    # `pid in ps_fields()`. If the group-wide verification is removed, the leader-absent /
+    # member-alive arm must print `verified gone` and return 0 — the false PASS the fix exists for.
+    saved = mod.group_alive
+    mod.group_alive = lambda pgid: str(pgid) in mod.ps_fields()
+    try:
+        rc_rev, out_rev = leader_absent_member_alive()
+    finally:
+        mod.group_alive = saved
+    red = ("verified gone" in out_rev) and rc_rev == 0
+    print(f"{'PASS' if red else 'FAIL'} verify the group by its LEADER => a dead leader over a live "
+          f"group reads {('verified gone, rc 0' if red else f'rc {rc_rev}')} "
+          f"(expected the arm to go RED)")
+    if not red:
+        bad += 1
     if bad:
         print(f"\n{bad} mutation(s) did NOT go red — that gate is not load-bearing")
         return 1
-    print("\nall five mutations go RED: gates 1, 2, 3, 5 and 6 are each load-bearing")
+    print("\nall mutations go RED: gates 1, 2, 3, 5 and 6 are each load-bearing, an incomplete walk\n"
+          "is caught in both shapes, and the reap verification is bound to the signalled scope")
     return 0
 
 
