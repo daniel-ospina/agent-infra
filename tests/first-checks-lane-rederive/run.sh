@@ -161,6 +161,8 @@ drive_wait() {
     FC_JOBS_JSON="${FC_JOBS_JSON:-}" \
     TMP="$SCEN" GH="$GHF" HEAD="deadbeef" REPO="o/r" LIB="$LIB" \
     WORKFLOW="${W_WORKFLOW-python-ci.yml}" ANY_WORKFLOW="${W_ANY:-0}" \
+    LANE_SOURCE="${W_LANE_SOURCE:-}" LANE_SOURCE_TXT="${W_LANE_SOURCE_TXT:-}" \
+    RAIL_DECL_REF="${W_DECL_REF:-}" RAIL_DECL_PATH="${W_DECL_PATH:-}" \
     FIRST_CHECKS_WAIT="${W_WAIT:-2}" FIRST_CHECKS_STALL="${W_STALL:-8760}" \
     FIRST_CHECKS_JOBS_MAX="${W_JOBS_MAX:-8}" \
     FIRST_CHECKS_CEILING="${W_CEIL:-18064}" FIRST_CHECKS_POLL=1 \
@@ -361,6 +363,70 @@ W_WORKFLOW=python-ci.yml FC_HAVE_WF=python-ci.yml FC_CHECKS_TOTAL=0 \
 LIB="$LIB_REAL_H"
 ck "(h) MUTATION: with the cap branch disabled the REPORT quotes a duration again — the arm is load-bearing" \
    "$(grep -qE 'fallback window in total' <<<"$W_ERR" && echo 0 || echo 1)"
+
+# ── (i) a DECLARED lane is NOT a guess, so the #2862 discriminator must not fire (#4301 review)
+# The drop is justified when the lane NAME is a guess ("this repo calls its CI something else"). A
+# repo's own DECLARATION is a FACT: dropping there clears the wait on an UNRELATED workflow, and the
+# caller then re-reads the PR report lane-FILTERED and refuses immediately — a false refusal, for a
+# lane name that is finally right, on the fresh-PR race (a run that has not attached yet).
+echo "(i) a DECLARED lane keeps its filter — 'named differently' is not the reading for a repo fact"
+printf 'completed|success|8001|2026-10-26T02:00:00Z\n' > "$SCEN/runs"
+W_WORKFLOW=ci.yml FC_HAVE_WF=other.yml FC_CHECKS_TOTAL=12 \
+  W_LANE_SOURCE=declaration W_LANE_SOURCE_TXT="the repo's declaration (main:.agent-infra-rail.yml)" \
+  W_WAIT=2 drive_wait
+ck "(i) the DECLARED lane's filter was NOT dropped (REDERIVED='${W_REDERIVED:-}')" \
+   "$([ -z "${W_REDERIVED:-}" ] && echo 0 || echo 1)"
+# EVERY run-list call must stay filtered (the probe is a different call and is expected there).
+UNFILTERED_I="$(grep -E '^run list' "$SCEN/gh.log" 2>/dev/null | grep -vc -- '--workflow' || true)"
+ck "(i) …EVERY run-list call stayed lane-FILTERED (unfiltered=$UNFILTERED_I — a re-read cannot see an unrelated workflow)" \
+   "$([ "${UNFILTERED_I:-0}" = "0" ] && echo 0 || echo 1)"
+ck "(i) …and the message says KEEPING, naming the declaration as the reason" \
+   "$(grep -q 'KEEPING the lane filter' <<<"$W_ERR" && echo 0 || echo 1)"
+ck "(i) …and never calls the DECLARED lane 'not this repo's CI'" \
+   "$(grep -q "is not this repo's CI" <<<"$W_ERR" && echo 1 || echo 0)"
+# MUTATION: flip the guard so the declaration takes the DROP path again — the arm must go RED.
+LIB_MUT_I="$TMP/lib-mut-i.sh"
+sed -E 's/^( {10})if \[ "\$\{LANE_SOURCE:-\}" = "declaration" \]; then$/\1if false; then/' "$LIB" > "$LIB_MUT_I"
+ck "(i) MUTATION seam applied: the declaration guard is now \`if false\` (exactly one line)" \
+   "$([ "$(grep -cE '^ *if false; then$' "$LIB_MUT_I")" -eq 1 ] && echo 0 || echo 1)"
+LIB_REAL_I="$LIB"; LIB="$LIB_MUT_I"
+printf 'completed|success|8001|2026-10-26T02:00:00Z\n' > "$SCEN/runs"
+W_WORKFLOW=ci.yml FC_HAVE_WF=other.yml FC_CHECKS_TOTAL=12 \
+  W_LANE_SOURCE=declaration W_LANE_SOURCE_TXT="the repo's declaration" W_WAIT=2 drive_wait
+LIB="$LIB_REAL_I"
+ck "(i) MUTATION: with the guard disabled the declared lane IS dropped again — the arm is load-bearing" \
+   "$([ "${W_REDERIVED:-}" = ci.yml ] && echo 0 || echo 1)"
+
+# ── (i2) THE EXPIRY REFUSAL NAMES THE DECLARATION when one supplied the lane (#4301 review)
+# The KEEP path tells the operator "the bounded window still applies" — so the window's OWN
+# refusal must say whose lane was watched, or a WRONG declaration is indistinguishable from a
+# slow start after the operator has already spent the window.
+echo "(i2) a declared lane that never attaches says SO in its expiry refusal — and a guessed lane does not"
+printf 'completed|success|8001|2026-10-26T02:00:00Z\n' > "$SCEN/runs"
+W_WORKFLOW=ci.yml FC_HAVE_WF=other.yml FC_CHECKS_TOTAL=12 \
+  W_LANE_SOURCE=declaration W_LANE_SOURCE_TXT="the repo's declaration (main:.agent-infra-rail.yml)" \
+  W_DECL_REF=main W_DECL_PATH=.agent-infra-rail.yml W_WAIT=1 drive_wait
+ck "(i2) the wait EXPIRED (rc non-zero) with the filter kept" \
+   "$([ "$W_RC" -ne 0 ] && [ -z "${W_REDERIVED:-}" ] && echo 0 || echo 1)"
+ck "(i2) …and the refusal NAMES the declaration and its ref:path" \
+   "$(grep -q "THE REPO'S DECLARATION (main:.agent-infra-rail.yml)" <<<"$W_ERR" && echo 0 || echo 1)"
+# The same expiry for a GUESSED lane must not claim a declaration supplied it (it did not).
+W_WORKFLOW=python-ci.yml FC_HAVE_WF=other.yml FC_CHECKS_TOTAL=12 W_WAIT=1 drive_wait
+ck "(i2) a GUESSED lane's expiry refusal does NOT mention a declaration" \
+   "$(grep -q "THE REPO'S DECLARATION" <<<"$W_ERR" && echo 1 || echo 0)"
+
+# ── (i3) the KEEP decision spends the budget: ONE poll, no matter how large the knob is (#4301 review)
+# The branch changes no state (filter kept, clocks running), so retrying it would only re-read the same two
+# surfaces back-to-back WITHOUT sleeping — a knob value above the default would spend the window on polls
+# that decide nothing. Measured: the KEEP line appeared once per budget unit before this pin.
+echo "(i3) the declared-lane KEEP branch is ONE-SHOT, even with a large re-derive budget"
+printf 'completed|success|8001|2026-10-26T02:00:00Z\n' > "$SCEN/runs"
+W_WORKFLOW=ci.yml FC_HAVE_WF=other.yml FC_CHECKS_TOTAL=12 \
+  W_LANE_SOURCE=declaration W_LANE_SOURCE_TXT="the repo's declaration" W_WAIT=2 W_REDERIVE_MAX=5 drive_wait
+ck "(i3) ONE KEEP line, not one per budget unit (budget 5)" \
+   "$([ "$(grep -c 'KEEPING the lane filter' <<<"$W_ERR")" = 1 ] && echo 0 || echo 1)"
+ck "(i3) …and the check-runs probe was paid ONCE (a no-op retry would pay it again)" \
+   "$([ "$(grep -c 'check-runs' "$SCEN/gh.log")" = 1 ] && echo 0 || echo 1)"
 
 echo
 printf 'first-checks lane re-derive: %s passed, %s failed\n' "$PASS" "$FAIL"
