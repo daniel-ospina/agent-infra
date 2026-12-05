@@ -25,11 +25,17 @@
 #
 # ⛔ THE TWO BACKENDS ARE NOT EQUIVALENT, AND THIS FILE DOES NOT PRETEND THEY ARE:
 #
-#   cgroup v2 (Linux)   A delegated subtree under the cgroup root. The wrapper moves ITSELF into it
-#                       before forking, so the child and every descendant inherit membership —
+#   cgroup v2 (Linux)   A delegated subtree under the cgroup root. The CHILD moves itself into it as
+#                       its first act, BEFORE `exec`, so it and every descendant inherit membership —
 #                       including anything that calls `setsid()`, which is precisely the property a
 #                       process group lacks. Teardown writes `1` to `cgroup.kill`, which atomically
 #                       SIGKILLs every member of the subtree. COMPLETE.
+#                       ⛔ IT IS THE CHILD, NOT THE WRAPPER (`cgroup_enter_and_exec`, and the note
+#                       there): a wrapper that moved ITSELF in could never verify emptiness, print the
+#                       reading, or return the child's status, because `cgroup.kill` SIGKILLs the
+#                       writer too. This paragraph said "the wrapper moves ITSELF into it" until
+#                       #4307's review; a maintainer restoring THAT design would build a supervisor
+#                       that kills itself on every teardown.
 #
 #   process group (POSIX, incl. macOS)
 #                       The child is started as its own group leader (`setpgrp` before `exec`), and
@@ -63,6 +69,16 @@
 # Exit status: the child's own status; 124 if the child could not be started; 1 when the teardown ran
 # and SURVIVORS were found (a leak is a failure, not a warning — the #3011 precedent: a suite that
 # exits 0 while leaving live processes behind is a FALSE PASS).
+#
+# ⛔ 124 IS A CONTRACT BOTH SCOPED ARMS IMPLEMENT, AND IT USED TO EXIST ONLY IN THIS COMMENT (#4307
+# review finding 2). The process-group arm launched `perl -e 'setpgrp(0,0); exec @ARGV'` with no
+# failure branch, so a mistyped path / missing interpreter / unexecutable target fell off the end of
+# `-e` and returned PERL'S status — 0. A suite adopted onto this wrapper went green having executed
+# nothing, while the cgroup arm returned 4 for the same event (a third value, also undocumented).
+# Both launchers now `exit 124` after a failed `exec`, so "could not start" is one number on both
+# arms. The unscoped degrades (`setsid`, and the no-scope arm) return the TOOL's own status — for a
+# missing command that is 127 — and that is stated rather than folded into 124, because a tool that
+# legitimately exits 127 must not be indistinguishable from a wrapper that never started it.
 #
 # ── ENVIRONMENT (complete — anything else changes nothing) ────────────────────────────────────
 #   EXEC_SCOPE_MECHANISM    auto (default) | cgroup | pgroup. `pgroup` forces the portable arm —
@@ -226,7 +242,7 @@ cgroup_enter_and_exec() { # <cg> <cmd...> — writes own pid into cgroup.procs, 
         print $out "$$\n";
         close $out or exit 3;
         exec @ARGV;
-        exit 4;
+        exit 124;          # could not start the child — the documented status, never perl-0
     ' -- "$cg/cgroup.procs" "$@"
 }
 
@@ -323,9 +339,15 @@ run_scoped() {
         # `setpgrp(0,0)` then `exec`: the child keeps perl's pid and already leads its own group, so
         # the recorded id IS the pgid — no fork, no window where we hold the wrong id. Perl is on
         # both platforms we ship to (verified darwin + the cell image); the fallback is stated.
+        #
+        # ⛔ `exit 124` IS NOT DECORATION (#4307 review finding 2). Without it a failed `exec` — a
+        # mistyped path, a missing interpreter, an unexecutable target — falls off the end of `-e`
+        # and returns PERL's status, which is 0. The wrapper then exits 0 having started nothing, so
+        # a suite adopted onto it goes green having executed nothing: the false PASS this whole file
+        # exists to prevent, on the arm that most hosts actually use.
         if command -v perl >/dev/null 2>&1; then
             say "EXEC-SCOPE mechanism=pgroup pid=$$ child-tbd scope=new-group"
-            perl -e 'setpgrp(0,0); exec @ARGV' -- "$@" &
+            perl -e 'setpgrp(0,0); exec @ARGV; exit 124' -- "$@" &
             CHILD_PID=$!
             SCOPE_ID="$CHILD_PID"
             say "EXEC-SCOPE child=$CHILD_PID pgid=$SCOPE_ID (child leads its own group)"

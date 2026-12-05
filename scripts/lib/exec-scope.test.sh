@@ -10,6 +10,8 @@
 #
 #   1  a child that backgrounds a spinner and exits 0 leaves NOTHING behind (the leak shape)
 #   2  the wrapper returns the child's own status, so adopting it cannot change a suite's verdict
+#   2b a child that could not be STARTED is 124 on both scoped arms, never 0 (a wrapper that ran
+#      nothing must not report success)
 #   3  the wrapper PRINTS the reading (mechanism, pid, pgid/cgroup) and the teardown's outcome
 #   4  `--sweep-group` refuses the two ids that would make it a self-kill or a whole-box kill
 #   5  `--sweep-group` collects a genuinely live group started by someone else
@@ -75,6 +77,24 @@ printf '\n── arm 2: status propagation, and stdout inherits ──\n'
 out="$(EXEC_SCOPE_QUIET=1 bash "$SCOPE" -- bash -c 'echo HELLO; exit 7' 2>/dev/null)"; rc=$?
 ck_eq 7 "$rc" "a child that exits 7 exits the wrapper 7 (adopting it cannot change a verdict)"
 ck "$(has "$out" 'HELLO' && echo 0 || echo 1)" "the child's stdout is inherited, not swallowed"
+
+printf '\n── arm 2b: a child that could NOT BE STARTED is 124, on BOTH scoped arms ──\n'
+# ⛔ THE FALSE PASS THE REVIEW FOUND (#4307 finding 2). A mistyped path / missing interpreter /
+# unexecutable target is not a status to propagate: there is nothing to propagate, so `perl -e …
+# exec @ARGV` used to fall off the end of `-e` and return PERL'S 0. The wrapper exited 0 having
+# started nothing, so a suite adopted onto it went green having executed nothing. The contract in the
+# header says 124, and it now exists in both launchers rather than only in the comment.
+EXEC_SCOPE_MECHANISM=pgroup EXEC_SCOPE_GRACE=1 EXEC_SCOPE_QUIET=1 \
+    bash "$SCOPE" -- /nonexistent-cmd-xyz >/dev/null 2>&1; rc=$?
+ck_eq 124 "$rc" "process-group arm: a command that cannot start => 124 (NOT perl's 0)"
+CG0="$T/cgroot0"; mkdir -p "$CG0/eldato-scopes" && : > "$CG0/cgroup.controllers"
+EXEC_SCOPE_CGROUP_EMULATE=1 EXEC_SCOPE_CGROUP_ROOT="$CG0" EXEC_SCOPE_MECHANISM=cgroup \
+    EXEC_SCOPE_GRACE=1 EXEC_SCOPE_QUIET=1 bash "$SCOPE" -- /nonexistent-cmd-xyz >/dev/null 2>&1; rc=$?
+ck_eq 124 "$rc" "cgroup arm: the same event => the SAME 124 (the arms must not disagree)"
+# A child that exits 124 BY ITSELF is still the child's own status — 124 is not a magic wrapper
+# value that swallows a real verdict. Stated because the two are indistinguishable by number alone.
+out="$(EXEC_SCOPE_QUIET=1 bash "$SCOPE" -- bash -c 'exit 124' 2>/dev/null)"; rc=$?
+ck_eq 124 "$rc" "a child that exits 124 itself still reports 124 (status is propagated, not invented)"
 
 printf '\n── arm 3: the reading ──\n'
 out="$(EXEC_SCOPE_MECHANISM=pgroup EXEC_SCOPE_GRACE=1 bash "$SCOPE" -- /bin/true 2>&1)"
@@ -223,6 +243,19 @@ prim_arm() { # prim_arm <script> -> 0 when the mutation was CAUGHT
 }
 mut_flip cgkill 's/^    if \[ -w "\$cg\/cgroup.kill" \]; then$/    if false; then # mutated: never use cgroup.kill/' \
     prim_arm "never use cgroup.kill => the arm falls back and the reading says so (the mutation is caught)"
+
+# runner: a command that cannot be started. Returns 0 when the mutation was CAUGHT, i.e. when the
+# wrapper reports SUCCESS for a child it never ran.
+start_arm() { # start_arm <script> -> 0 when the mutation was CAUGHT
+    local s="$1" rc
+    EXEC_SCOPE_MECHANISM=pgroup EXEC_SCOPE_GRACE=1 EXEC_SCOPE_QUIET=1 \
+        bash "$s" -- /nonexistent-cmd-xyz >/dev/null 2>&1
+    rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    return 1
+}
+mut_flip launch 's/setpgrp(0,0); exec @ARGV; exit 124/setpgrp(0,0); exec @ARGV/' \
+    start_arm "delete the launcher's \`exit 124\` => a wrapper that started NOTHING exits 0 (the false PASS)"
 
 printf '\n'
 if [ "$fails" -ne 0 ]; then
