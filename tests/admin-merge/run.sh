@@ -803,9 +803,15 @@ case "$key" in
         # are therefore checked separately — absent-method is the real case.
         # ── #4301: A CONTENTS READ THAT FAILS WITH A DIAGNOSTIC. Real gh prints its own
         # message (`gh: Not Found (HTTP 404)`, a rate-limit note) on stderr, and the rail
-        # QUOTES it in the declaration's "not used" reason, because a 404 (no such file
-        # on that ref) and a throttled read are the same EMPTY answer to the code and very
-        # different news to the operator. Absent → every pre-existing scenario unchanged.
+        # QUOTES it in the declaration's "not used" reason.
+        # ⛔ THE TWO ARE NOT THE SAME ANSWER (#4301 review, finding 2): a 404 on a
+        # resolvable ref is `absent` — quiet, because it is a TRUE statement that the repo
+        # declares nothing — while ANY other diagnostic (a throttle, a 5xx, `No commit
+        # found for the ref`) is `unreadable` and is PRINTED even when the merge succeeds.
+        # This generic fixture fails EVERY contents read, so it models the pre-fix
+        # conflation; a scenario that wants ONE meaning uses `contents-raildecl-stderr` or
+        # `contents-raildecl-404` below, which affect the declaration read only.
+        # Absent → every pre-existing scenario unchanged.
         [ -f "$SCEN/contents-stderr" ] && { cat "$SCEN/contents-stderr" >&2; exit 1; }
         wmethod=""
         wmethod_explicit=0
@@ -17684,7 +17690,7 @@ done
 # be the merge the hand-named run always got, not two different passes.
 #
 # The unit-level decisions (parser, precedence, the base-ref pin, drop-both-on-malformed,
-# and six mutations) live in tests/ai-4301-lane-declared/run.sh; these arms pin what the
+# and the unit suite's mutations) live in tests/ai-4301-lane-declared/run.sh; these arms pin what the
 # whole rail does.
 PM_CMD='pr merge'
 
@@ -17899,19 +17905,31 @@ grep -q 'lane from \$CI_FAILURE_SET_WORKFLOW (explicit)' "$SCEN/out" \
   && pass "(f) \$CI_FAILURE_SET_WORKFLOW outranks the declaration" \
   || fail "(f) the declaration overrode an explicit \$CI_FAILURE_SET_WORKFLOW"
 
-# (g) A READ THAT FAILS WITH A DIAGNOSTIC IS QUOTED. A 404 and a throttled read are the
-# same empty answer to the code and very different news to the operator.
+# (g) ⛔ A READ THAT FAILS WITH A DIAGNOSTIC IS QUOTED, AND IS NOT AN ABSENT DECLARATION.
+# RE-POINTED (#4301 review, Reviewer A): this arm was called "unreadable" but drove a
+# `gh: Not Found (HTTP 404)` fixture — which IS the absent case (unit arm b6) — through the
+# GENERIC `contents-stderr` knob, which fails EVERY contents read, so its `rc -ne 0` was
+# also satisfiable by §0b's lane-applicability path. Two consequences, both measured: it
+# was GREEN on the pre-fix conflated code (the old WHY appended `(gh said: …)` too), and it
+# could not discriminate the defect at all. It now drives a THROTTLE through the
+# declaration-only knob, and asserts the two strings the conflated code could not print.
 new_scen decl-unreadable
 HEAD_DUR="d7d7000000000000000000000000000000000007"
 dmmer_shape "$HEAD_DUR"
-printf 'gh: Not Found (HTTP 404)\n' > "$SCEN/contents-stderr"
+printf 'gh: API rate limit exceeded for 1.2.3.4 (HTTP 403)\n' > "$SCEN/contents-raildecl-stderr"
 run_admin_here 42 >/dev/null 2>&1
 rc=$?
 [ "$rc" -ne 0 ] && pass "(g) an UNREADABLE declaration fails closed (exit $rc)" \
   || fail "(g) an unreadable declaration did not fail closed"
-grep -q 'gh said: gh: Not Found (HTTP 404)' "$SCEN/err" \
+grep -q 'gh said: gh: API rate limit exceeded' "$SCEN/err" \
   && pass "(g) …and the declaration's not-used reason QUOTES gh's own diagnostic" \
   || fail "(g) gh's diagnostic was swallowed: $(grep -m2 'declaration' "$SCEN/err" 2>/dev/null)"
+grep -q 'the read of .agent-infra-rail.yml .* FAILED' "$SCEN/err" \
+  && pass "(g) …saying the READ failed, not that the declaration is absent" \
+  || fail "(g) ⛔ a failed read is reported as an absent declaration: $(grep -m2 'declaration' "$SCEN/err" 2>/dev/null)"
+grep -q 'the repo declaration was NOT used (unreadable)' "$SCEN/out" \
+  && pass "(g) …and the refusal names the state \`unreadable\`" \
+  || fail "(g) ⛔ the refusal does not name \`unreadable\` (the pre-fix code could not print this)"
 
 # (h) ⛔ THE TWO GUARDS AGREE. The same green tree, graded twice: once by DECLARATION (no
 # env, no flag) and once with the values NAMED BY HAND. Both must reach the SAME verdict,

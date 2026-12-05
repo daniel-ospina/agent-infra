@@ -20,12 +20,16 @@
 #   A. `rail_decl_parse` — `.agent-infra-rail.yml`, one `key: value` per line, keys
 #      `lane:` (a workflow FILE) and `shard_prefix:` (a job-name prefix). INLINE `#` is
 #      PRESERVED for an UNQUOTED `shard_prefix` (real test-job names carry `(#821)`),
-#      while a trailing ` # …` on the `lane:` line — and anything after a QUOTED family's
+#      while a trailing ` # …` on the `lane:` line — and anything after a QUOTED value's
 #      closing quote — is a COMMENT, because that is where YAML ends a comment and where
-#      it ends a quoted scalar. ⛔ This last part is a fix, not a nicety: the example this
-#      file's own header documented put comments on both lines, was refused as
-#      `malformed`, and MALFORMED drops BOTH keys (a12/a13 pin it). Whole-line comments
-#      are skipped, unknown keys are ignored, and a MALFORMED value still drops BOTH keys.
+#      it ends a quoted scalar. ⛔ THE COMMENT IS REMOVED BEFORE THE SHAPE ARMS RUN, not
+#      as a fallback after they fail: as a fallback a comment containing `/` tripped the
+#      traversal arm (both keys dropped) and a comment ENDING in `.yml` made the whole
+#      line the lane (a silent value rewrite) — a16/a17/a18 pin all three shapes.
+#      ⛔ This last part is a fix, not a nicety: the example this file's own header
+#      documented put comments on both lines, was refused as `malformed`, and MALFORMED
+#      drops BOTH keys (a12/a13 pin it). Whole-line comments are skipped, unknown keys are
+#      ignored, and a MALFORMED value still drops BOTH keys.
 #   B. `rail_decl_read` — the fetch is PINNED to the base ref (`-f ref=<base>`). ⛔ This
 #      is the arm that matters most: the rail grades a PR, so a PR must not be able to
 #      choose the lane that grades it. b1 asserts the pin is present in argv, b2 that an
@@ -54,7 +58,7 @@
 # arm). Nothing in this file weakens the zero-unique gate, the flake re-run, the evidence
 # requirement or the family's refusal — it only lets a repo NAME the two facts.
 #
-# ELEVEN MUTATIONS, each proved RED on a named arm (a mutation that changes nothing proves
+# TWELVE MUTATIONS, each proved RED on a named arm (a mutation that changes nothing proves
 # nothing, so each is also asserted to have applied EXACTLY once and to still produce a
 # lib carrying the code under test):
 #   m1 the base-ref PIN dropped from the fetch            → b1 RED (a PR could pick its lane)
@@ -64,10 +68,13 @@
 #   m5 the "declaration NOT used" line removed            → c7 RED (a broken file goes silent)
 #   m6 the value RESOLVED but never APPLIED               → c2 RED (prints the right answer)
 #   m7 the lane's comment strip applied to the FAMILY too  → a15 RED (a real name truncated)
-#   m8 the lane's comment strip removed                   → a12 RED (the documented example refused)
+#   m8 the lane's comment INTERPRETATION removed      → a12/a16/a17 RED (refused, and the
+#                                                        whole line becomes the lane)
 #   m9 every failed read called `absent`                  → b3 RED (a throttle claims NOTHING)
 #   m10 `unreadable` back in the SILENT arm                → c9 RED (a failed read goes quiet)
 #   m11 the default's source text made unconditional      → c9b RED (it claims NOTHING declared)
+#   m12 the lane's QUOTED-scalar boundary dropped          → a18 RED (a quoted lane + comment
+#                                                        stops parsing at all)
 #
 # ✖ The rail's whole behaviour under the declaration is pinned by
 # `tests/admin-merge/run.sh` §#4301 (a green DMeer-shaped tree MERGES with no env and no
@@ -275,6 +282,34 @@ a15() { ( . "$1"
   rail_decl_parse 'shard_prefix: Regression guards   #375 like-before-follow'
   [ "$RAIL_DECL_STATUS" = ok ] \
     && [ "$RAIL_DECL_SHARD" = "Regression guards   #375 like-before-follow" ] ); }
+
+a16() { ( . "$1"
+  # ⛔ THE COMMENT IS REMOVED BEFORE THE SHAPE ARMS RUN, NOT AFTER THEY FAIL. As a
+  # FALLBACK it was pre-empted by both arms above it: a comment containing `/` tripped the
+  # traversal arm, so MALFORMED dropped BOTH keys — the documented spelling refused for a
+  # reason about a character INSIDE a comment (review of 16125b2f3, P1).
+  local rc=0
+  rail_decl_parse 'lane: ci.yml  # see .github/workflows/ for runners'
+  [ "$RAIL_DECL_STATUS" = ok ] && [ "$RAIL_DECL_LANE" = "ci.yml" ] || rc=1
+  rail_decl_parse 'lane: ci.yml  # C:\ci\lanes'
+  [ "$RAIL_DECL_STATUS" = ok ] && [ "$RAIL_DECL_LANE" = "ci.yml" ] || rc=1
+  return $rc ); }
+
+a17() { ( . "$1"
+  # ⛔ THE DANGEROUS SHAPE, and the one that makes "interpret BEFORE validate"
+  # load-bearing rather than tidy: a comment whose text ENDS in `.yml` made the WHOLE LINE
+  # pass the `*.yml` arm, so the rail fetched `.github/workflows/ci.yml  # replaces
+  # python-ci.yml` — a silent value rewrite with no diagnostic anywhere. Fail-closed is
+  # not a defence here: nothing refused, nothing was said, and the lane simply vanished.
+  rail_decl_parse 'lane: ci.yml  # replaces python-ci.yml'
+  [ "$RAIL_DECL_STATUS" = ok ] && [ "$RAIL_DECL_LANE" = "ci.yml" ] \
+    && ! case "$RAIL_DECL_LANE" in *'#'*) true ;; *) false ;; esac ); }
+
+a18() { ( . "$1"
+  # A QUOTED LANE ENDS AT ITS CLOSING QUOTE, so a comment after it is a comment — the same
+  # delimiter rule the family uses, applied to the key whose `#` THIS IS.
+  rail_decl_parse 'lane: "ci.yml"  # the lane'
+  [ "$RAIL_DECL_STATUS" = ok ] && [ "$RAIL_DECL_LANE" = "ci.yml" ] ); }
 
 # ══ PHASE B — the reader (the grading-immunity pin) ══════════════════════════
 b1() { ( . "$1"
@@ -553,6 +588,9 @@ ck "(a12) ⛔ the example this file DOCUMENTED (trailing comments on both lines)
 ck "(a13) a comment is ignored, never a rescue — and the refusal NAMES it" "$(a13 "$LIB" && echo 0 || echo 1)"
 ck "(a14) a quoted family ends at its closing quote; stray text / an unclosed quote are DIAGNOSED" "$(a14 "$LIB" && echo 0 || echo 1)"
 ck "(a15) ⛔ an UNQUOTED family keeps every '#' (the strip is the lane's, never the family's)" "$(a15 "$LIB" && echo 0 || echo 1)"
+ck "(a16) ⛔ a lane COMMENT containing '/' or '\\' does not trip the traversal arm" "$(a16 "$LIB" && echo 0 || echo 1)"
+ck "(a17) ⛔ a lane comment ENDING in '.yml' is a comment, never the lane value" "$(a17 "$LIB" && echo 0 || echo 1)"
+ck "(a18) a QUOTED lane ends at its closing quote (a comment after it is a comment)" "$(a18 "$LIB" && echo 0 || echo 1)"
 
 echo "── B. the reader (rail_decl_read) — read from the BASE, never the head"
 ck "(b1) ⛔ the fetch is PINNED to the base ref ('-f ref=release' in argv)" "$(b1 "$LIB" && echo 0 || echo 1)"
@@ -751,15 +789,17 @@ mut_red "(m7) ⛔ the lane's comment strip applied to the FAMILY → (a15) is RE
 # documented example is refused again. This is finding 1 restored.
 M8="$TMP/m8.sh"
 mutate "$M8" '{
-  if (index($0, "lane_nc=\"${val%%[[:space:]]#*}\"") > 0) { print "            lane_nc=\"$val\""; n++; next }
+  if (index($0, "lane_v=\"${val_raw%%[[:space:]]#*}\"") > 0) { print "            lane_v=\"$val_raw\""; n++; next }
   print
 }
 END { exit (n == 1 ? 0 : 1) }'
 M8_RC=$?
-ck "(m8) the mutation applied EXACTLY once (the lane's comment strip was present)" "$M8_RC"
+ck "(m8) the mutation applied EXACTLY once (the lane's comment interpretation was present)" "$M8_RC"
 M8LIB="$TMP/m8-lib.sh"; build_lib "$M8" "$M8LIB"
 mut_ok "(m8)" "$M8" 'rail_decl_parse() {'
-mut_red "(m8) ⛔ the lane's trailing-comment strip removed → (a12) is RED (the documented example is refused)" a12 "$M8LIB"
+mut_red "(m8) ⛔ the lane's trailing-comment interpretation removed → (a12) is RED (the documented example is refused)" a12 "$M8LIB"
+mut_red "(m8) ⛔ …and → (a16) is RED (a '/' inside a comment trips the traversal arm)" a16 "$M8LIB"
+mut_red "(m8) ⛔ …and → (a17) is RED (the whole line becomes the lane)" a17 "$M8LIB"
 
 # m9 — EVERY failed read classified `absent`. That is finding 2's exact before-state in
 # its most dangerous shape: a throttle/5xx becomes "this repo declares nothing", which is
@@ -806,6 +846,22 @@ ck "(m11) the mutation applied EXACTLY once (the read-failure source branch was 
 M11LIB="$TMP/m11-lib.sh"; build_lib "$M11" "$M11LIB"
 mut_ok "(m11)" "$M11" 'rail_lane_resolve() {'
 mut_red "(m11) ⛔ the default source text made unconditional → (c9b) is RED (it claims the repo declares nothing)" c9b "$M11LIB"
+
+# m12 — the lane's QUOTED-scalar boundary dropped (the value taken post-quote-strip instead
+# of up to its closing quote). A quoted lane with a comment then stops being a lane at all,
+# so the ONE spelling that works for both keys — a quoted scalar ends where its quote ends —
+# is what makes `lane: "ci.yml"  # a note` mean `ci.yml`.
+M12="$TMP/m12.sh"
+mutate "$M12" '{
+  if (index($0, "lane_v=\"${rest%%\"$q\"*}\"") > 0) { print "                lane_v=\"$val\""; n++; next }
+  print
+}
+END { exit (n == 1 ? 0 : 1) }'
+M12_RC=$?
+ck "(m12) the mutation applied EXACTLY once (the quoted-lane boundary was present)" "$M12_RC"
+M12LIB="$TMP/m12-lib.sh"; build_lib "$M12" "$M12LIB"
+mut_ok "(m12)" "$M12" 'rail_decl_parse() {'
+mut_red "(m12) ⛔ the quoted-lane boundary dropped → (a18) is RED (a quoted lane + comment stops parsing)" a18 "$M12LIB"
 
 if [ "$FAIL" -gt 0 ]; then
   echo "❌ $FAIL of $PASS checks failed"
