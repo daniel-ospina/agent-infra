@@ -125,6 +125,29 @@ run_audit "$R"
 ck_rc 1 "$RC" "two KillMode= lines FAIL (systemd takes the LAST, so the mode read first may not be in force)"
 ck "$(has "$OUT" 'carries 2 KillMode= directives' && echo 0 || echo 1)" \
    "…and the violation states the count it read"
+# ⛔ THE T5 DUPLICATE RULE HAD NO MUTATION ROW (#4307 review, mutation table): its rc alone would not
+# catch it, because the last-wins `process` still fails for missing markers — its coverage is a TEXT
+# assertion, so deleting that assertion removes the only evidence the rule fires. mut_gone 6 is that
+# evidence, and it deliberately deletes ONLY the duplicate rule.
+
+printf '\n── arm 6b: white space around the `=` (systemd.syntax(7): "Whitespace immediately\n   before or after the `=` is ignored") ──\n'
+# ⛔ THE SPELLING THE REVIEW FOUND CERTIFIED CLEAN (#4307 finding 4). `KillMode = process` is valid
+# systemd and is the form an operator is most likely to type, so an anchored `KillMode=` read it as
+# NO DIRECTIVE — "inherits control-group, the default" — and the gate whose ONLY job is to catch that
+# unit exited 0 on it.
+R="$T/a6b"; mkroot "$R"; unit "$R" spaced.service "KillMode = process"
+run_audit "$R"
+ck_rc 1 "$RC" "'KillMode = process' (space before the =) FAILS the audit"
+ck "$(has "$OUT" "NO 'KILLMODE-PROCESS-JUSTIFIED" && echo 0 || echo 1)" \
+   "…and it is reported as an UNJUSTIFIED process unit, not as 'no directive'"
+R="$T/a6c"; mkroot "$R"; unit "$R" spaced2.service "KillMode= process"
+run_audit "$R"
+ck_rc 1 "$RC" "'KillMode= process' (space after the =) FAILS the audit too"
+R="$T/a6d"; mkroot "$R"; unit "$R" spaceddup.service "KillMode=control-group" "KillMode = process"
+run_audit "$R"
+ck_rc 1 "$RC" "a duplicate directive using the SPACED spelling FAILS (systemd takes the last of them)"
+ck "$(has "$OUT" 'carries 2 KillMode= directives' && echo 0 || echo 1)" \
+   "…and the duplicate is counted, not silently merged into one"
 
 printf '\n── arm 7: an unrecognised KillMode ──\n'
 R="$T/a7"; mkroot "$R"; unit "$R" odd.service "KillMode=none"
@@ -197,6 +220,12 @@ mut_gone 3 "s/grep -c 'AbandonProcessGroup'/grep -c 'AbandonProcessGroupNEVER'/"
     "$T/a8" "sets AbandonProcessGroup" \
     "drop the AbandonProcessGroup rule => the plist stops being named"
 
+# ⛔ THE SPACED SPELLING'S MUTANT IS THE ANCHOR ITSELF: put `KillMode=` back (no whitespace tolerance)
+# and the spaced unit stops being read at all, so the violation text disappears. This is the guard for
+# finding 4 — the rule that certified `KillMode = process` clean and exited 0.
+mut_gone 5 's/KillMode\[\[:space:\]\]\*=/KillMode=/g' "$T/a6b" "NO 'KILLMODE-PROCESS-JUSTIFIED" \
+    "anchor the directive at 'KillMode=' => 'KillMode = process' reads as NO directive and passes"
+
 # ⛔ THE FOURTH ARM IS AN RC ASSERTION, AND SAYS WHY. Its rule is a REFUSAL whose message prints
 # BEFORE it exits, so deleting the exit leaves the same words on stdout and only the STATUS changes —
 # a text-based arm would be blind to it. `mut_rc` requires the status to move from the refusal (2) to
@@ -218,6 +247,11 @@ mut_rc() { # mut_rc <name> <sed-expr> <root> <expected-rc-after> <label>
 }
 mut_rc 4 's/^    exit 2$/    exit 0 # mutated: the refusal is now a PASS/' "$T/a10" 0 \
     "turn the empty-population REFUSAL into a pass => an empty tree reports clean"
+# ⛔ AND THE DUPLICATE RULE'S OWN MUTATION. `mut_gone` needs the rule's verdict TEXT to vanish; the
+# duplicate rule's text is fatal only for T6 above, so its mutant deletes the count comparison itself.
+mut_gone 6 '/if \[ "\${count_all:-0}" -gt 1 \]; then/,/^    fi$/d' "$T/a6" \
+    "carries 2 KillMode= directives" \
+    "drop the DUPLICATE rule => two directives stop being counted (the last-wins mode is still audited)"
 
 printf '\n'
 if [ "$fails" -ne 0 ]; then

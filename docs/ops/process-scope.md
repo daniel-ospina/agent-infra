@@ -62,6 +62,21 @@ What neither covers is the case `exec-scope.sh` exists for: an invocation starte
 them, which on macOS is what a `tests/…/run.sh` driver started by hand, by a lane, or by another suite
 actually is.
 
+### ⛔ `exec-scope.sh` is shipped as a PRIMITIVE, and NOTHING INVOKES IT YET
+
+Stated plainly because it was implied otherwise until #4307's review: **no runner, dispatch path or
+suite in this repo calls `scripts/lib/exec-scope.sh`.** `git grep -n exec-scope` outside the wrapper and
+its own suite returns prose and one unit-file marker (that marker has since been corrected). Nothing
+sets `EXEC_SCOPE_MECHANISM`, so **nothing is on the complete arm**, and the measured 16-day class is
+unchanged in practice by this file's existence. It is not "prevention deployed"; it is prevention
+**available**, with real arms and mutations proving the tool, and no adopter.
+
+Its adoption is tracked on **issue #4329**. It is deliberately not wired into
+`scripts/orchestrator-harness/nonblocking-dispatch.sh`: that path `disown`s its workers so they outlive
+the pass, and wrapping it in a scope that tears down at the end of the invocation is the behaviour
+#2716's `KillMode=process` exists to prevent. The first real adoption has to be an invocation whose
+descendants are meant to die with it.
+
 ## `KillMode=process` — audited, not banned
 
 `KillMode=process` is systemd's documented anti-pattern (`control-group` is the default *because* it
@@ -85,9 +100,17 @@ carry **two** markers, in its own file, within reach of the directive:
 mode, and refuses to certify an empty population (rc 2) rather than passing vacuously.
 `scripts/check-killmode-audit.test.sh` is its suite, and its mutations prove each rule is load-bearing.
 
+**What the audit measures, and what it cannot.** It measures that a containment is *named*, in the
+unit's own file, in a form an operator can grep. It cannot verify that the named mechanism *runs* — and
+a marker that named an unwired wrapper was certified exactly that way. So a marker may only name a
+mechanism something invokes and a test asserts, or say plainly that it does not yet (#4329). Two
+spellings are also handled explicitly: whitespace around `=` is ignored by systemd (`KillMode = process`
+is the same directive as `KillMode=process`), so the audit tolerates it rather than reading the unit as
+carrying no directive at all.
+
 **macOS is already correct, measured rather than assumed:** launchd's analogue is
 `AbandonProcessGroup`, and the audit counts it across every shipped plist and requires **zero**
-(19 plists read, 0 set). There is nothing to fix there; the count is printed so the claim is a reading
+(19 top-level plists read, 0 set — the four NESTED plist directories are not read yet; that gap is #4329). There is nothing to fix there; the count is printed so the claim is a reading
 rather than a belief.
 
 ## Detection: what the reaper now refuses, and what it still cannot see

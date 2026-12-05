@@ -33,12 +33,29 @@
 # missing on all three units when #1142 was filed. A single marker would have been satisfied by the
 # reason alone — which is exactly the state that leaked for 16 days.
 #
+# ⛔ WHAT THIS RULE MEASURES, AND WHAT IT CANNOT — stated because the difference is the whole review
+# finding this line was added for (#4307). It measures that a containment is NAMED, in the unit's own
+# file, in a form an operator can grep. It CANNOT verify that the named mechanism runs: a shipped
+# marker named `scripts/lib/exec-scope.sh` as the wrapper collecting a worker's subtree while no
+# dispatch path invoked it, and this audit certified it — a record asserting a mechanism nothing ran.
+# So the marker is the AUTHOR's claim and the audit is a presence check. Any marker naming a mechanism
+# must name one that is invoked by something a test asserts, or say plainly that it is not yet
+# (adoption of `exec-scope.sh` is tracked on issue #4329). Removing the containment rule instead is
+# not an option: arm 3 below is the state that leaked for sixteen days, and it is a real failure.
+#
 # ── macOS: ALREADY CORRECT, AND MEASURED RATHER THAN ASSUMED ────────────────────────────────────
 # launchd's analogue of the anti-pattern is `AbandonProcessGroup`, which tells launchd NOT to signal
-# the job's process group on teardown. This audit counts it across every shipped plist and REQUIRES
-# ZERO. The correct statement is not "we fixed macOS" — there is nothing to fix: launchd already
-# collects the group, and no plist we ship opts out. The count is printed so that claim is a reading
-# rather than a belief, and so the first plist that sets it trips this audit.
+# the job's process group on teardown. This audit counts it across the shipped plists it can SEE and
+# REQUIRES ZERO. The correct statement is not "we fixed macOS" — there is nothing to fix: launchd
+# already collects the group, and no plist we ship opts out. The count is printed so that claim is a
+# reading rather than a belief, and so the first plist that sets it trips this audit.
+#
+# ⛔ AND "the plists it can see" IS NOT "EVERY SHIPPED PLIST" (#4307 review finding 7). The glob is
+# non-recursive, so four shipped plist directories (`conflict-rebase/`, `harness-apply/`, `reaper/`,
+# `runner-autoscale/`) are outside this population — 19 read, 23 shipped at review time. The sentence
+# said "every" until #4307; the enumeration fix is deferred to issue #4329 rather than silently
+# claimed, because a population that is narrower than its label is the same defect as a `cgroup=`
+# column that prints `unreadable` over a successful read.
 #
 # ── USAGE / EXIT ───────────────────────────────────────────────────────────────────────────────
 #   bash scripts/check-killmode-audit.sh            # audit the checkout; 0 = clean, 1 = violation
@@ -101,9 +118,17 @@ for f in "${unit_files[@]}"; do
     # is decided by the LAST directive (systemd.service(5)), so reading "does it contain process?"
     # would pass a unit whose effective mode is something else entirely. The effective value is what
     # is audited; the duplicate itself is a separate failure below.
-    effective="$(grep -E '^[[:space:]]*KillMode=' "$f" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '[:space:]')"
-    count_process="$(grep -cE '^[[:space:]]*KillMode=process[[:space:]]*$' "$f" 2>/dev/null || true)"
-    count_all="$(grep -cE '^[[:space:]]*KillMode=' "$f" 2>/dev/null || true)"
+    #
+    # ⛔ AND THE `=` MAY BE SURROUNDED BY WHITESPACE, which systemd.syntax(7) states outright:
+    # "Whitespace immediately before or after the `=` is ignored." An anchored `KillMode=` matched
+    # none of those spellings, so `KillMode = process` — the form an operator is most likely to type
+    # — was read as NO DIRECTIVE and the audit reported "inherits control-group, the default" and
+    # exited 0. The gate whose only job is to catch that unit certified it. (This lesson is already
+    # recorded twice in this repo: `scripts/disk-reaper.test.sh` and `scripts/cell-home-migrate.test.sh`.)
+    # The dead `count_process` grep that used to sit here is gone: it read the file and nothing ever
+    # consulted it, which is the "instrument that cannot answer its own question" shape.
+    effective="$(grep -E '^[[:space:]]*KillMode[[:space:]]*=' "$f" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '[:space:]')"
+    count_all="$(grep -cE '^[[:space:]]*KillMode[[:space:]]*=' "$f" 2>/dev/null || true)"
     name="$(basename "$f")"
 
     if [ "${count_all:-0}" -gt 1 ]; then
@@ -157,7 +182,7 @@ printf '\n── renderers that emit a unit ──\n'
 for r in "$ROOT/scripts/install-controller-service.sh" "$ROOT/scripts/install-repair-service.sh"; do
     [ -f "$r" ] || continue
     rn="$(basename "$r")"
-    if grep -qE 'KillMode=process' "$r" 2>/dev/null; then
+    if grep -qE 'KillMode[[:space:]]*=[[:space:]]*process' "$r" 2>/dev/null; then
         just="$(marker_re KILLMODE-PROCESS-JUSTIFIED "$r")"
         cont="$(marker_re KILLMODE-CONTAINMENT "$r")"
         if [ -z "$just" ] || [ -z "$cont" ]; then

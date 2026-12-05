@@ -112,8 +112,15 @@ RestartSec=15
 # worktrees, `is-active=active` throughout).
 # KILLMODE-CONTAINMENT(#1142): those workers are lanes with a lifecycle owner — the dispatcher writes
 # `.rc`/`.end` per worker, and one that reparents is owned by the `pi` pool census
-# (`scripts/orphan-reap.py --pool pi`). `scripts/lib/exec-scope.sh` is the wrapper that collects a
-# worker's own subtree. `scripts/check-killmode-audit.sh` keeps these two lines honest.
+# (`scripts/orphan-reap.py --pool pi`). `scripts/check-killmode-audit.sh` keeps these two lines honest.
+# ⛔ THIS LINE NAMED `scripts/lib/exec-scope.sh` AS THE COLLECTING WRAPPER UNTIL #4307'S REVIEW, AND
+# THAT WAS FALSE: no dispatch path invokes the wrapper (`git grep -n exec-scope` outside the wrapper
+# and its suite returns prose only), so the marker certified a mechanism that does not run. It was
+# removed rather than wired, because wrapping `nonblocking-dispatch.sh` in a scope that tears down at
+# the end of the invocation is the exact behaviour #2716's `KillMode=process` exists to prevent — a
+# disowned worker is SUPPOSED to outlive the pass. The wrapper stays a primitive; its adoption is
+# tracked on issue #4329, and this line may only name it again once a call site exists that a test
+# asserts.
 KillMode=process
 TimeoutStopSec=30
 StandardOutput=journal
