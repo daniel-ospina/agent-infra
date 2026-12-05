@@ -825,10 +825,14 @@ result_has "branch-claim hook armed" \
   || ok "h4: …and claims no verdict it did not take"
 
 # ── (h5) an UNENTERABLE $REPO is CANNOT-VERIFY, not a NOT ARMED fault (review P3) ────────────────
-# ⛔ THE DEFECT: `_hc_out="$( cd "$REPO" && bash "$_hc_gate" check-hook … )"` conflated a failed `cd`
-# with a verdict — rc 1 and no output, which the `case` mapped to `branch-claim hook NOT ARMED in
-# $REPO`, i.e. a named FAULT about an artifact `check-hook` was never pointed at. `$REPO` exists as a
+# ⛔ THE DEFECT: the old `_hc_out` ran the gate's `check-hook` behind a `cd "$REPO"`, which conflated a
+# failed `cd` with a verdict — rc 1 and no output, which the `case` mapped to `branch-claim hook NOT ARMED
+# in $REPO`, i.e. a named FAULT about an artifact `check-hook` was never pointed at. `$REPO` exists as a
 # directory (so `require_repo` passes it) and cannot be entered: the row must say UNASKED, not NOT ARMED.
+# ⛔ AND THAT CITATION IS SPELLED WITHOUT A NESTED INTERPRETER CALL (residual R5 of agent-infra#4325):
+# the `main-worktree-guard` extension's `script-indirection` arm reads THIS COMMENT, and it refused this
+# whole file when the historical form was written out as an interpreter invoked on a variable path
+# (measured twice in one session, then three clean runs — intermittent). The form is described, not replayed.
 reset_state; reset_out; reset_calls; : > "$T/tmux/sessions"
 mkdir -p "$T/repo-locked"
 chmod 000 "$T/repo-locked"

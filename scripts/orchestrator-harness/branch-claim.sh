@@ -103,8 +103,25 @@ SELF_FILE="$SELF_DIR/${BASH_SOURCE[0]##*/}"
 # waits on an unwritable FIFO) — the same "a string naming an artifact the reader cannot use" class the
 # verdicts below are about, one level down. Regular file → the running copy (right for a renamed tree);
 # otherwise the shipped-name path beside this verifier.
+# ⛔ THE REMEDY IS A COMMAND ONLY WHEN THERE IS A FILE TO NAME (residual R1 of agent-infra#4325).
+# `SELF_HINT` used to fall back to `$SELF_DIR/branch-claim.sh` UNCONDITIONALLY, so a verifier run from a
+# pipe or a device over a directory with no shipped-name copy printed `reinstall: bash <a path that does
+# not exist> install-hook` — a remedy that fails for the reason the reader was sent to it. And the
+# fallback line itself was unpinned: deleting it left every suite green, because the fifo row only ever
+# ran with a real `branch-claim.sh` beside it. Two shapes, two answers:
+#   a regular running file  -> name it (right for a renamed/vendored tree)
+#   else a shipped-name copy beside it -> name that
+#   neither                 -> say so in PROSE; a command naming nothing is worse than the instruction
 SELF_HINT="$SELF_FILE"
-[ -f "$SELF_HINT" ] || SELF_HINT="$SELF_DIR/branch-claim.sh"
+[ -f "$SELF_HINT" ] || SELF_HINT=""
+if [ -z "$SELF_HINT" ] && [ -f "$SELF_DIR/branch-claim.sh" ]; then SELF_HINT="$SELF_DIR/branch-claim.sh"; fi
+if [ -n "$SELF_HINT" ]; then
+  SELF_REMEDY="reinstall: bash $SELF_HINT install-hook"
+  SELF_RECHECK="bash $SELF_HINT check-hook"
+else
+  SELF_REMEDY="reinstall by running install-hook from a checkout that carries this verifier (no readable copy of it was found here to name)"
+  SELF_RECHECK="$SELF_REMEDY"
+fi
 # ⛔ ONE TRANSFORM, TWO CALLERS, AND THEY MUST AGREE BY CONSTRUCTION (agent-infra#4324). `install-hook`
 # substitutes this text for the hook template's `@BC@`, and `check_hook_report`'s HOOK-STALE arm renders
 # the SAME template with the SAME text — if the two ever disagreed, every CORRECT install would be
@@ -192,11 +209,17 @@ branch_matches_pattern() {
 }
 
 # branch_in_scope <branch> — the SCOPE decision, in one place: IN by kind, unless the name is the
-# shared trunk. The guard and the HOOK HELPER share this one predicate, so the gate being enforced and
-# the gate's own `hook-ref` entry cannot disagree about what is gated (a gate whose own helper uses a
-# different rule than the gate is the false PASS this repo has shipped before). `check-hook` deliberately
-# does NOT re-decide scope — it byte-compares the gate that would run, which is the stronger check
-# (a narrowed scope in that file is a byte difference, whatever the predicate says).
+# shared trunk. ⛔ `hook-ref` IS THE ONLY CONSUMER (residual R2 of agent-infra#4325, MEASURED): an
+# earlier version of this sentence said "the guard and the hook helper share this one predicate", and the
+# `guard` verb does NOT consult it — `guard` goes straight to `claim_branch_guard`, so `guard main` refuses
+# a CLAIMED trunk while `hook-ref refs/heads/main` allows it. Both behaviours are correct (the guard is
+# asked about one explicit branch and does not need to re-decide scope), but the sentence told a reader
+# the opposite and invited them to "fix" one of the two into agreement.
+# What the predicate DOES guarantee is that the gate a push runs and the gate's own `hook-ref` entry
+# cannot disagree about what is gated (a gate whose own helper uses a different rule than the gate is the
+# false PASS this repo has shipped before). `check-hook` deliberately does NOT re-decide scope — it
+# byte-compares the gate that would run, which is the stronger check (a narrowed scope in that file is a
+# byte difference, whatever the predicate says).
 branch_in_scope() {
   local br="${1:-}"
   [ -n "$br" ] || return 1
@@ -394,7 +417,7 @@ cmd_install_hook() {
   check_hook_report "$CLAIM_REPO" || _vrc=$?
   case "$_vrc" in
     0) : ;;
-    2) die2 "the hook WAS written to $hook but could NOT BE VERIFIED — the line above is a REASON, not a fault in the hook, and the hook is on disk; re-run the check when it can answer: bash $SELF_HINT check-hook" ;;
+    2) die2 "the hook WAS written to $hook but could NOT BE VERIFIED — the line above is a REASON, not a fault in the hook, and the hook is on disk; re-run the check when it can answer: $SELF_RECHECK" ;;
     *) die2 "the hook was written to $hook but does not VERIFY — the push is NOT gated by this install; fix the fault above (the refusal names it) and re-run" ;;
   esac
 }
@@ -551,7 +574,7 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
   case "$dir" in /*) ;; *) dir="$repo/$dir" ;; esac
   hook="$dir/pre-push"
   if [ ! -e "$hook" ]; then
-    fault="MISSING (no $hook — every push from this checkout is ungated; run: bash $SELF_HINT install-hook)"
+    fault="MISSING (no $hook — every push from this checkout is ungated; $SELF_REMEDY)"
   elif [ ! -f "$hook" ]; then
     fault="NOT-A-FILE ($hook is not a regular file)"
   elif [ ! -x "$hook" ]; then
@@ -561,7 +584,7 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
   elif ! bash -n "$hook" 2>/dev/null; then
     fault="SYNTAX ($hook does not parse — every push from this checkout FAILS until it is reinstalled)"
   else
-    _remedy="reinstall: bash $SELF_HINT install-hook"
+    _remedy="$SELF_REMEDY"
     # ⛔ READ WHAT THE HOOK PRODUCES, NOT WHAT THE HOOK SAYS (agent-infra#4324 — a MEASURED FALSE PASS).
     # This used to be a regex over the hook's TEXT (`sed -n 's/^bc="\${BRANCH_CLAIM_BIN:-//; s/}"$//p'`),
     # which returns the LITERAL characters between the quotes. For an expanding line that is not the value
@@ -776,7 +799,7 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     cmp -s "$hook" "$_stale_a" || _crc=$?
     case "$_crc" in
       0) : ;;
-      1) fault="HOOK-STALE ($hook is not what $tmpl installs — the two files DIFFER byte for byte, so this hook is not this tree's template; the difference was NOT classified (an older generation, an operator edit and a foreign hook are indistinguishable to a byte test), and the generation measured before — a pre-#3329 template that buffered no stdin — can validate NO ref while looking installed; reinstall: bash $SELF_HINT install-hook)" ;;
+      1) fault="HOOK-STALE ($hook is not what $tmpl installs — the two files DIFFER byte for byte, so this hook is not this tree's template; the difference was NOT classified (an older generation, an operator edit and a foreign hook are indistinguishable to a byte test), and the generation measured before — a pre-#3329 template that buffered no stdin — can validate NO ref while looking installed; $_remedy)" ;;
       *) rm -f "$_stale_a"
          printf 'HOOK-UNVERIFIED %s: cannot compare %s with the rendered template (cmp rc %s) — no generation answer\n' "$_host" "$hook" "$_crc"
          return 2 ;;
@@ -849,11 +872,15 @@ check_hook_report() { # [<repo>] -> 0 OK / 1 FAULT / 2 CANNOT-VERIFY; one line o
     # named when it would change the answer.
     # ⛔ THE AGENT_SEAM NOTE IS ONLY TRUE IN THE FALLBACK BRANCH (review P2, MEASURED). The hook tries
     # `BRANCH_CLAIM_BIN`/the BAKED path FIRST and reaches `$AGENT_INFRA_PATH` only when that candidate is
-    # not executable (`branch-claim-hook.sh:21-29`) — and a class-0 green means the baked path IS
-    # executable, so a push never consults the seam. Emitting the note there claimed a push "runs <seam>,
+    # not executable (`branch-claim-hook.sh`) — and a class-0 green means the baked path IS executable, so
+    # the hook's fallback loop is NEVER ENTERED and a push never consults the seam. That is a STATIC
+    # consequence of the two `if`s, not an experiment: emitting the note there claimed a push "runs <seam>,
     # which this verdict did not compare" about a box whose push provably ran the byte-compared baked
-    # gate (measured with a marker-appending seam tree: MARKER ABSENT), i.e. a definitive false statement
-    # printed on a GREEN verdict — and on the fleet's NORMAL state, since AGENTS.md exports the variable.
+    # gate — a definitive false statement printed on a GREEN verdict, and on the fleet's NORMAL state,
+    # since AGENTS.md exports the variable. (Residual R6 of agent-infra#4325: an earlier version of this
+    # comment cited a one-off "marker-appending seam tree" run. The proof is the branch condition, which a
+    # reader can re-derive from the code, so the un-reproducible citation is gone; the suite pins the
+    # VERDICT TEXT of both branches, which is the durable half.)
     # When the fallback is what resolves, the baked path does NOT resolve, so the seam really does outrank
     # the hooks-dir candidates and the note is true: that is the branch it now belongs to.
     if [ "$gate" != "$_baked" ]; then

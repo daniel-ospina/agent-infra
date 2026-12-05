@@ -160,8 +160,10 @@ Nothing in this inventory proposes to re-derive any of the four.
   **Where the arming step belongs** (not done here — it changes a box-bootstrap path, not the guard): the
   provisioning that seeds `$O` — `install.sh` for the macOS orchestrator, `cloud-cell-supervisor.sh apply/start`
   for the cells — is what would run `install-hook` against `$REPO` and let `check-hook` gate the result.
-  ⛔ **AND IT MUST RUN THE DEPLOYED `$O/branch-claim.sh`, NOT A PIN'S COPY.** `install-hook` bakes
-  `$SELF_DIR/branch-claim.sh` into the hook, and `cloud-cell-supervisor.sh prune` deletes old harness pins —
+  ⛔ **AND IT MUST RUN THE DEPLOYED `$O/branch-claim.sh`, NOT A PIN'S COPY.** `install-hook` bakes the path
+  of **the verifier that RAN** (`$SELF_FILE`) into the hook — not `$SELF_DIR/branch-claim.sh` beside it, which
+  is the same file only under a shipped-name invocation (residual R3 of agent-infra#4325; agent-infra#4321 and
+  #4324 are the two halves of that correction) — and `cloud-cell-supervisor.sh prune` deletes old harness pins —
   so an arming step run out of a pin directory would leave a hook naming a path that is later removed, which
   is the `GATE-ABSENT` shape the verifier exists to catch, and which **refuses every push on that box ONLY
   when the hook's own fallback finds no gate either** — the hook's `bc` resolution walks

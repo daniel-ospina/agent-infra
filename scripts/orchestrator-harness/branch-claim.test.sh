@@ -1485,6 +1485,42 @@ else
   bad "19) the failed install CLOBBERED the armed hook — a transient bad path silently ungated the box"
 fi
 
+# ⛔ AND THE REMEDY NEVER NAMES A FILE THAT IS NOT THERE (residual R1 of agent-infra#4325, MEASURED).
+# A verifier run from a PIPE, over a checkout with NO shipped-name copy beside it, used to fall back to
+# `$SELF_DIR/branch-claim.sh` unconditionally and print a reinstall command naming a path that does not
+# exist — a remedy that fails for the reason the reader was sent to it. The fallback line was also
+# UNPINNED: deleting it left every suite green, because the existing fifo row only ever ran with a real
+# `branch-claim.sh` beside it. Bounded with the same wait-loop the case-18 fifo row uses, so a regression
+# that BLOCKS on the pipe reddens instead of hanging the suite.
+git clone -q "$T/origin.git" "$T/exp19hint" 2>/dev/null || bad "19) fixture: cannot clone exp19hint"
+mkdir -p "$T/exp19lone"
+cp "$SELFDIR/claims.sh" "$T/exp19lone/"
+mkfifo "$T/exp19lone/pipe19.sh" 2>/dev/null || bad "19) fixture: cannot mkfifo"
+( cd "$T/exp19hint" && env -u BRANCH_CLAIM_BIN -u AGENT_INFRA_PATH bash "$T/exp19lone/pipe19.sh" check-hook \
+  >"$T/p19hint.out" 2>/dev/null ) &
+_ph=$!
+cat "$BC" > "$T/exp19lone/pipe19.sh" &
+_phw=$!
+_i=0
+while kill -0 "$_ph" 2>/dev/null && [ "$_i" -lt 100 ]; do sleep 0.1; _i=$((_i+1)); done
+kill -0 "$_ph" 2>/dev/null && kill -9 "$_ph" 2>/dev/null
+wait "$_ph" 2>/dev/null; _r19h=$?
+kill -9 "$_phw" 2>/dev/null; wait "$_phw" 2>/dev/null
+_phint="$(cat "$T/p19hint.out" 2>/dev/null)"
+if [ "$_r19h" = "137" ] || [ "$_i" -ge 100 ]; then
+  bad "19) the verifier BLOCKED on a pipe with no shipped-name copy beside it (killed after ${_i}00ms)"
+fi
+case "$_r19h" in
+  1) ok "19) an UNARMED checkout still answers rc 1 (a named fault) when run from a pipe" ;;
+  *) bad "19) pipe-verifier rc=$_r19h (want 1): $_phint" ;;
+esac
+case "$_phint" in
+  *pipe19.sh*) bad "19) the remedy NAMES THE PIPE the reader cannot run: $_phint" ;;
+  *branch-claim.sh*) bad "19) the remedy names a shipped-name path that does not exist here: $_phint" ;;
+  *"no readable copy"*) ok "19) …and the remedy says in PROSE that there is no copy to name, instead of a command that fails" ;;
+  *) bad "19) the remedy neither names a real file nor says why: $_phint" ;;
+esac
+
 echo
 printf 'branch-claim.test.sh: %d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1
