@@ -7019,15 +7019,17 @@ rail_decl_read() {
   # ⛔ THIS FILE IS PRIVATE, AND THAT IS A RECORDED RESIDUAL — DO NOT "FIX" IT TO USE
   # `READ_ERRTMP`. It looks like the same seam the neighbouring read helpers use (they take
   # `${READ_ERRTMP:-}` precisely so the EXIT trap can remove the file after a process-group
-  # signal), but this call site runs BEFORE `main()` creates `READ_ERRTMP` and installs that
-  # trap (the declaration is read at the §0 step; the temp file and the trap are set up
-  # further down), so `READ_ERRTMP` is EMPTY here and the reuse would be INERT while reading
-  # as if it worked — measured at review: the only `rail_decl_read` call precedes both
-  # assignments. Doing it properly means hoisting the TMP dir + `READ_ERRTMP` + the chained
-  # EXIT trap (`rail_lock_release`) above the §0 read, which re-orders the cleanup for every
-  # earlier step of the rail — too much blast radius for a temp-file leak. So: a private
-  # file, removed inline on every normal exit, and a Ctrl-C mid-read can leak one. That is
-  # a known, unfixed residual, not an oversight.
+  # signal), but at THIS call site the value is empty and that trap does not exist yet: the
+  # declaration is read at the §0 step, while the `READ_ERRTMP` `mktemp` and the chained EXIT
+  # trap are both assigned FURTHER DOWN in `main()` — so the file-scope `READ_ERRTMP=""`
+  # initialisation is all this call ever sees, and the reuse would be INERT while reading as
+  # if it worked (measured at review: those two are the only non-initialising assignment and
+  # the only trap, and both come after the sole `rail_decl_read` call). Doing it properly
+  # means hoisting the TMP dir + `READ_ERRTMP` + the chained EXIT trap (`rail_lock_release`)
+  # above the §0 read, which re-orders the cleanup for every earlier step of the rail — too
+  # much blast radius for a temp-file leak. So: a private file, removed inline on every
+  # normal exit, and a Ctrl-C mid-read can leak one. That is a known, unfixed residual, not
+  # an oversight.
   errf="$(mktemp "${TMPDIR:-/tmp}/admin-merge-decl.XXXXXX" 2>/dev/null || true)"
   # The raw body (`Accept: …vnd.github.raw`) is what the parser reads, and the
   # fetch is pinned to the BASE ref. gh's own diagnostic is captured: a 404 (no
