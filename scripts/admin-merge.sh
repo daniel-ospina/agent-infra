@@ -7016,14 +7016,19 @@ rail_decl_read() {
   fi
   if [ -n "$slug" ]; then url="$slug/contents/$RAIL_DECL_PATH"
   else url="repos/{owner}/{repo}/contents/$RAIL_DECL_PATH"; fi
-  # ⛔ THE TEMP FILE IS THE FILE-SCOPE ONE WHEN THE RAIL MADE IT (`READ_ERRTMP`, removed by
-  # the EXIT trap set up with the lease/tmp files). A process-group signal is what a
-  # terminal Ctrl-C actually delivers, and it kills this function before its inline `rm`
-  # runs — so a private `mktemp` here leaks one `admin-merge-decl.XXXXXX` per interruption,
-  # the exact class this file already names. The `mktemp` fallback keeps the helper
-  # SELF-CONTAINED: the unit suite extracts it standalone, where `READ_ERRTMP` is unset.
-  errf="${READ_ERRTMP:-}"
-  [ -n "$errf" ] || errf="$(mktemp "${TMPDIR:-/tmp}/admin-merge-decl.XXXXXX" 2>/dev/null || true)"
+  # ⛔ THIS FILE IS PRIVATE, AND THAT IS A RECORDED RESIDUAL — DO NOT "FIX" IT TO USE
+  # `READ_ERRTMP`. It looks like the same seam the neighbouring read helpers use (they take
+  # `${READ_ERRTMP:-}` precisely so the EXIT trap can remove the file after a process-group
+  # signal), but this call site runs BEFORE `main()` creates `READ_ERRTMP` and installs that
+  # trap (the declaration is read at the §0 step; the temp file and the trap are set up
+  # further down), so `READ_ERRTMP` is EMPTY here and the reuse would be INERT while reading
+  # as if it worked — measured at review: the only `rail_decl_read` call precedes both
+  # assignments. Doing it properly means hoisting the TMP dir + `READ_ERRTMP` + the chained
+  # EXIT trap (`rail_lock_release`) above the §0 read, which re-orders the cleanup for every
+  # earlier step of the rail — too much blast radius for a temp-file leak. So: a private
+  # file, removed inline on every normal exit, and a Ctrl-C mid-read can leak one. That is
+  # a known, unfixed residual, not an oversight.
+  errf="$(mktemp "${TMPDIR:-/tmp}/admin-merge-decl.XXXXXX" 2>/dev/null || true)"
   # The raw body (`Accept: …vnd.github.raw`) is what the parser reads, and the
   # fetch is pinned to the BASE ref. gh's own diagnostic is captured: a 404 (no
   # such file on that ref) and a rate-limit/outage both arrive as an empty answer,

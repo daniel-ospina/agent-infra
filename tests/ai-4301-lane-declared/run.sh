@@ -302,8 +302,12 @@ a17() { ( . "$1"
   # python-ci.yml` — a silent value rewrite with no diagnostic anywhere. Fail-closed is
   # not a defence here: nothing refused, nothing was said, and the lane simply vanished.
   rail_decl_parse 'lane: ci.yml  # replaces python-ci.yml'
-  [ "$RAIL_DECL_STATUS" = ok ] && [ "$RAIL_DECL_LANE" = "ci.yml" ] \
-    && ! case "$RAIL_DECL_LANE" in *'#'*) true ;; *) false ;; esac ); }
+  # ⛔ NO `! case "$RAIL_DECL_LANE" in *'#'*)` HERE ON PURPOSE. It looks like a second
+  # assertion but it is a TAUTOLOGY under the equality above (`ci.yml` contains no `#`),
+  # so it can never be the decider — an assertion that cannot vary, which is itself a
+  # finding. The equality IS the discriminator: the pre-fix parser answered
+  # `ci.yml  # replaces python-ci.yml` here, which fails it by construction.
+  [ "$RAIL_DECL_STATUS" = ok ] && [ "$RAIL_DECL_LANE" = "ci.yml" ] ); }
 
 a18() { ( . "$1"
   # A QUOTED LANE ENDS AT ITS CLOSING QUOTE, so a comment after it is a comment — the same
@@ -785,8 +789,11 @@ M7LIB="$TMP/m7-lib.sh"; build_lib "$M7" "$M7LIB"
 mut_ok "(m7)" "$M7" 'rail_decl_parse() {'
 mut_red "(m7) ⛔ the lane's comment strip applied to the FAMILY → (a15) is RED (a real name is truncated)" a15 "$M7LIB"
 
-# m8 — the lane's comment strip REMOVED (`lane_nc` takes the value unchanged), i.e. the
-# documented example is refused again. This is finding 1 restored.
+# m8 — the lane's comment INTERPRETATION removed (`lane_v` takes the raw value unchanged),
+# i.e. the documented example is refused again AND the whole line becomes the lane. It
+# reddens THREE arms because interpretation gates three shapes: a12 (the header's own
+# example), a16 (a `/` inside a comment), a17 (a comment ending in `.yml` — the silent
+# value rewrite).
 M8="$TMP/m8.sh"
 mutate "$M8" '{
   if (index($0, "lane_v=\"${val_raw%%[[:space:]]#*}\"") > 0) { print "            lane_v=\"$val_raw\""; n++; next }
