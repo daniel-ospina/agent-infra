@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.klane-15428-1796584417-p3264922-eea01249",
+  "_sha": "15774aca11cb8a26eb7dc5a0255530dbe1de137f",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/lane-15428.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15428-capture-diagnostic"
+    },
+    {
+      "kind": "sha",
+      "value": "1c16bbafe531e18ec9d3b95caf2d3642a56fcfc8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15428-diag"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 14137,
+  "ended_at": 1796598554,
+  "exit_code": 0,
+  "heartbeat_at": 1796598554,
+  "host": "cmux",
+  "issue": 15428,
+  "kind": "lane",
+  "lane_id": "cmux.klane-15428-1796584417-p3264922-eea01249",
+  "lease_until": 1796635154,
+  "pid": 3264922,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796584417,
+  "state": "DONE",
+  "tag": "15428",
+  "worktree": "/home/cmux/tortoise/.worktrees/15428-diag"
+}
