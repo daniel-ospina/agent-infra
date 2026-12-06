@@ -249,10 +249,17 @@ case "$(fixture_ledger_owner "$FIXTURE_PGID_FILE")" in
 esac
 
 echo "=== H9b: the NEXT run reaps what a KILLED run could not — and leaves a CONCURRENT run alone ==="
-# ⛔ THIS IS THE ARM THAT GOES RED IF THE SWEEP IS REMOVED, and it is a PAIR: the stale ledger must be
-# swept, and the live-owner ledger must NOT be. Without the second half the "fix" is `kill everything
-# that matches`, which on a cell kills another lane's live fixtures — the failure the fleet's reaping
-# rules exist to prevent. Both plants are REAL controllers in their own groups.
+# ⛔ WHAT THIS ARM CAN AND CANNOT SEE — corrected after review F2 on PR #4311 (agent-infra#3442). It
+# calls `fixture_sweep_stale` DIRECTLY, so it has FUNCTION-level power only: neuter the FUNCTION (its
+# body reduced to `return 0`) and two rows here red, but remove only the CALL SITE — the
+# `fixture_sweep_stale || { … exit 2; }` block in `fixture_hermetic_init` — and every row here stays
+# green. MEASURED: `: || {` at the call site (sweep never invoked, refusal gone) left this whole suite
+# at `PASS=53 FAIL=0`. The comment here previously claimed "THIS IS THE ARM THAT GOES RED IF THE SWEEP
+# IS REMOVED", which was false at the level that matters; the WIRING is H9c's job, below.
+# It is a PAIR: the stale ledger must be swept, and the live-owner ledger must NOT be. Without the
+# second half the "fix" is `kill everything that matches`, which on a cell kills another lane's live
+# fixtures — the failure the fleet's reaping rules exist to prevent. Both plants are REAL controllers
+# in their own groups.
 PSTALE="$(plant "$T/h9-stale" | tail -1)"
 PLIVE="$(plant "$T/h9-live" | tail -1)"
 # a ledger whose owner pid cannot be alive (999999): its run was killed. Its recorded argv is the one
@@ -282,6 +289,97 @@ rm -f "$FIXTURE_LEDGER_DIR/run-$$-concurrent.pids"
 printf '%s|bash %s\n' "$PLIVE" "$T/h9-live/scripts/orchestrator-harness/orch-loop.sh" >> "$FIXTURE_PGID_FILE"
 fixture_reap_all >/dev/null 2>&1
 ck "…and the control fixture is reaped by the ordinary path (pid $PLIVE)" "$(alive "$PLIVE" && echo 1 || echo 0)"
+
+# ── H9c: the WIRING — init() must SWEEP, and must REFUSE when it cannot (agent-infra#3442) ────
+# ⛔ WHY THIS ARM EXISTS (review F2 on PR #4311). H9b drives `fixture_sweep_stale` DIRECTLY, and
+# `fixture_hermetic_init` runs ONCE at line 36 — BEFORE anything is planted — so the sweep-at-init
+# WIRING was never exercised by any arm. MEASURED: mutating the CALL SITE to `: || {` (the sweep never
+# invoked and the `exit 2` refusal deleted) left the suite `PASS=53 FAIL=0`, rc 0: an arm that stays
+# green with the fix reverted is worse than no arm (#3442). This arm drives the SHIPPED init in a
+# FRESH PROCESS, so `fixture_sweep_stale` can only run as a CONSEQUENCE of it, and asserts the two
+# effects the call site has — reap, and refuse — separately, because a mutation can remove either one.
+#
+# ⛔ IT RUNS IN A CHILD FOR THREE REASONS: init installs the EXIT/INT/TERM/HUP traps and (on the
+# refusal path) calls `exit 2`, which would end THIS suite; the child's own ledger must be a DIFFERENT
+# file from the stale one under test; and the child is exactly the shape the defect is about — "the
+# NEXT run" — so the arm measures the shipped startup, not a function call.
+wire_init() { # <ledger-dir> <child-temp-dir> -> the child's own output; rc is the child's
+  FIXTURE_LEDGER_DIR="$1" FIXTURE_REAP_GRACE=1 \
+    bash -c '. "$1"; fixture_hermetic_init "$2"; printf "INIT-RETURNED\n"' _ "$HELPER" "$2"
+}
+# An UNREAPABLE fixture: a ZOMBIE. `kill -0` succeeds (it is still a process) and SIGKILL cannot
+# remove it — only its parent can, by reaping — so the sweep cannot succeed however long it waits.
+# That is the shape the refusal exists for, and it is real: a SIGKILLed run's own child that nobody
+# reaped. Forged by a holder process that forks and then sleeps (perl, or python3 as the fallback).
+forge_unreapable() { # -> prints "<zombie-pid> <holder-pid>"; nonzero when it cannot forge one
+  local prog holder zpid i
+  prog="$T/forge-unreapable.$$"
+  if command -v perl >/dev/null 2>&1; then
+    printf '%s\n' 'my $p = fork();' 'exit 3 unless defined $p;' 'exit 0 if $p == 0;' 'sleep 300;' > "$prog.pl"
+    holder="$(perl "$prog.pl" >/dev/null 2>&1 </dev/null & echo $!)"
+  elif command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' 'import os, time' 'p = os.fork()' 'if p == 0:' '    os._exit(0)' 'time.sleep(300)' > "$prog.py"
+    holder="$(python3 "$prog.py" >/dev/null 2>&1 </dev/null & echo $!)"
+  else
+    return 1
+  fi
+  i=0; zpid=""
+  while [ "$i" -lt 100 ]; do
+    zpid="$(ps -A -o pid=,ppid=,stat= -ww 2>/dev/null | awk -v hp="$holder" '$2 == hp && $3 ~ /^Z/ { print $1; exit }')"
+    [ -n "$zpid" ] && break
+    sleep 0.05; i=$((i + 1))
+  done
+  if [ -z "$zpid" ]; then kill "$holder" 2>/dev/null; return 1; fi
+  printf '%s %s\n' "$zpid" "$holder"
+}
+
+echo "=== H9c: the SWEEP IS WIRED — init() reaps the killed run's fixture, and REFUSES (exit 2) if it cannot ==="
+LDW="$T/wire-ledgers"; mkdir -p "$LDW"
+# An owner pid that cannot be alive. H9b hardcodes 999999; this walks down from it, because a box whose
+# pid_max reaches that value would make the ledger read as a LIVE run — the sweep would then abstain BY
+# DESIGN and the arm would measure nothing while staying green.
+WIRE_OWNER=999999; while kill -0 "$WIRE_OWNER" 2>/dev/null; do WIRE_OWNER=$((WIRE_OWNER - 1)); done
+PW="$(plant "$T/wire-fixture" | tail -1)"
+printf '%s|bash %s\n' "$PW" "$T/wire-fixture/scripts/orchestrator-harness/orch-loop.sh" > "$LDW/run-$WIRE_OWNER-wire.pids"
+sleep 0.3
+ck "the wiring fixture is ALIVE and recorded only in a KILLED run's ledger (pid $PW, owner $WIRE_OWNER) — otherwise this arm measures nothing" \
+   "$(alive "$PW" && [ -f "$LDW/run-$WIRE_OWNER-wire.pids" ] && echo 0 || echo 1)"
+OUT="$(wire_init "$LDW" "$T/wire-child1" 2>&1)"; rc=$?
+ck "fixture_hermetic_init RETURNS when the stale fixture is reapable (rc=$rc, want 0)" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+case "$OUT" in *"swept 1 fixture"*) ok "…and the SWEEP RAN as a consequence of init (it reported 'swept 1 fixture') — this is the wiring, not a direct call" ;;
+                *) bad "init did not sweep a killed run's ledger (mutant M1: the call site was neutralised): $OUT" ;; esac
+sleep 0.2
+ck "…and the killed run's fixture is GONE from the process table (pid $PW), so the next run really does recover what a kill left" \
+   "$(alive "$PW" && echo 1 || echo 0)"
+[ -f "$LDW/run-$WIRE_OWNER-wire.pids" ] && bad "the swept ledger was left behind — every later run re-walks it" \
+  || ok "…and its ledger is removed, so no later run re-walks it"
+
+# ── H9c-2: the REFUSAL at the call site — unreadable/unreapable state fails CLOSED (#3268) ──────
+# ⛔ A SWEEP THAT FAILS SILENTLY IS THE #3416 DEFECT ITSELF: the old code degraded to "nothing to do"
+# and the box accumulated 145 controllers. The call site's second effect is that a survivor turns into
+# `exit 2` with a message, so the suite REFUSES to add fixtures to a box that is already leaking.
+# A mutation that keeps the sweep but drops the refusal must red HERE and nowhere else.
+LDR="$T/wire-refuse"; mkdir -p "$LDR"
+WIRE_Z="$(forge_unreapable)"
+WIRE_ZPID="${WIRE_Z%% *}"; WIRE_ZHOLD="${WIRE_Z##* }"
+if [ -z "$WIRE_ZPID" ]; then
+  bad "could not forge an unreapable fixture (no perl and no python3 to fork a zombie) — the refusal arm measured NOTHING"
+else
+  ck "the forged survivor is a ZOMBIE that SIGKILL cannot remove (pid $WIRE_ZPID), so the sweep cannot succeed" \
+     "$(kill -0 "$WIRE_ZPID" 2>/dev/null && echo 0 || echo 1)"
+  ck "…and it is NOT a process-group id, so the reaper signals that pid alone (no unrelated group is hit)" \
+     "$(kill -0 -- "-$WIRE_ZPID" 2>/dev/null && echo 1 || echo 0)"
+  printf '%s\n' "$WIRE_ZPID" > "$LDR/run-$WIRE_OWNER-refuse.pids"
+  OUT="$(wire_init "$LDR" "$T/wire-child2" 2>&1)"; rc=$?
+  ck "fixture_hermetic_init REFUSES (rc=$rc, want 2) when a previous run's fixture survived the sweep" \
+     "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
+  case "$OUT" in *"SURVIVED the sweep"*) ok "…and the sweep's own report names the survivor, so the refusal is a MEASUREMENT" ;;
+                  *) bad "the survivor was not reported, so the refusal is not evidence: $OUT" ;; esac
+  case "$OUT" in *"refusing to add more fixtures"*) ok "…and init says it will not add fixtures to a box that is already leaking (fail CLOSED)" ;;
+                  *) bad "init did not refuse in words: $OUT" ;; esac
+fi
+[ -n "$WIRE_ZHOLD" ] && { kill "$WIRE_ZHOLD" 2>/dev/null; wait "$WIRE_ZHOLD" 2>/dev/null; }
+rm -rf "$LDR" "$LDW" "$T/forge-unreapable.$$" 2>/dev/null
 
 echo "=== H10: this suite asserts its OWN hermeticity — the read is not vacuous, and it ends empty ==="
 # ⛔ THE ASSERTION THE SUITE COULD NOT MAKE ABOUT ITSELF. `fixture_reap_all` can only speak about ids
