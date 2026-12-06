@@ -1249,8 +1249,40 @@ _PYTEST_KILL_ID = "watchdog-kill::pytest"
 _COLLECT_ERROR_SIG = "collect-error"
 _WATCHDOG_KILL_SIG = "watchdog-kill"
 
-# pytest's failure-block header: ``________ test_name[param] _________``.
-_BLOCK_HEADER_RE = re.compile(r"^_{3,}\s*(?P<name>.+?)\s*_{3,}$")
+# pytest's failure-block header: ``________ test_name[param] ________``.
+#
+# ⛔ ONE underscore per side is ENOUGH, and requiring more was a real defect
+# (tortoise #15350 / #15341, 2026-12-05). pytest sizes the header to the terminal
+# width — `_pytest/_io/terminalwriter.py` `sep()` computes
+# `N = max((fullwidth - len(title) - 2) // (2 * len(sepchar)), 1)` — so any nodeid
+# long enough leaves N = 1 or 2 underscores per side, and a `{3,}` rule did not
+# split it. The unsplit block then absorbed the NEXT failure's body, and the
+# accumulator's `cur_e` (first `E`, this test) was combined with the neighbour's
+# trailer, producing `AttributeError: AssertionError: <this test's message>`.
+#
+# WHY THAT MATTERS AND IS NOT COSMETIC: a signature that depends on which
+# NEIGHBOUR failed cannot be compared with main's, and `decide()` exempts a PR red
+# only when its signature is a SUBSET of main's for the same id. Measured: one
+# byte-identical failure rendered `AttributeError: AssertionError: …` on two main
+# runs and `AssertionError: …` on the PR, so an inherited red was reported as
+# `signature differs from main's — same id, a DIFFERENT failure is not exempt` and
+# the required `python-ci-gate` could not go green on a diff that touched neither.
+#
+# ⛔ NOT FIXED BY RE-PAIRING THE FIELDS (first `E` with the FIRST trailer): that was
+# tried and REFUSED — a chained exception is ONE block with TWO `E` lines and two
+# trailers, and dropping the later trailer drops the PROPAGATED type, so
+# `ValueError: KeyError: '<cause>'` collapsed to `KeyError: '<cause>'` for every
+# outer type. Two different failures then share one signature, which exempts a red
+# that changed (the fail-OPEN direction). Measured on a chained-exception capture:
+# the pairing change answered `KeyError: 'inner-cause'` where the header fix answers
+# `ValueError: KeyError: 'inner-cause'`. Split the block at its real boundary; never
+# move the pairing.
+#
+# The separator is `[ \t]+` (not `\s*`) so a captured output line that merely begins
+# and ends with `_` — `_text_`, no padding — cannot be mistaken for a header. A
+# FALSE split costs a fail-CLOSED flush (the block's id becomes unsigned and BLOCKS),
+# which is the direction this module errs in by design.
+_BLOCK_HEADER_RE = re.compile(r"^_{1,}[ \t]+(?P<name>.+?)[ \t]+_{1,}$")
 # ``E       <assertion or exception>`` — the ``+  where …`` continuations are
 # not the primary failure and are skipped.
 _E_LINE_RE = re.compile(r"^E\s+(?P<rest>\S.*)$")
