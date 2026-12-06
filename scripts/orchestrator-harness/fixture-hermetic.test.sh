@@ -360,7 +360,7 @@ ck "the wiring fixture is ALIVE and recorded only in a KILLED run's ledger (pid 
    "$(alive "$PW" && [ -f "$LDW/run-$WIRE_OWNER-wire.pids" ] && echo 0 || echo 1)"
 OUT="$(wire_init "$LDW" "$T/wire-child1" 2>&1)"; rc=$?
 ck "fixture_hermetic_init RETURNS when the stale fixture is reapable (rc=$rc, want 0)" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
-ck "…and it returned to the CALLER, so what follows is init's own output and not the teardown's" \
+ck "…and it returned to the CALLER, so everything BEFORE the marker is init's own output and everything after it belongs to the teardown" \
    "$([ -n "$(wire_phase "$OUT")" ] && echo 0 || echo 1)"
 # ⛔ THE SWEEP MUST HAVE HAPPENED DURING init, which is the contract that makes the refusal message
 # ("refusing to add more FIXTURES") true: a run that sweeps only at teardown has already planted.
@@ -398,8 +398,10 @@ else
   case "$(wire_init_output "$OUT")" in *"refusing to add more fixtures"*) ok "…and init says it will not add fixtures to a box that is already leaking (fail CLOSED)" ;;
                   *) bad "init did not refuse in words: $OUT" ;; esac
   # ⛔ AND THE REFUSAL MUST FIRE BEFORE init RETURNS — otherwise the run already planted its own
-  # fixtures on top of the leak, and the message above is a lie (review cycle 2, P1; the M3 mutant
-  # sweeps at teardown and satisfies every other row in this arm).
+  # fixtures on top of the leak, and the message above is a lie (review cycle 2, P1). Scope, stated
+  # exactly as measured: under M3 the `rc=2` row still PASSES (a teardown `exit 2` is still an
+  # `exit 2`), and the two message rows above red only because `wire_init_output` slices them to
+  # init's own output — this row is the one that NAMES the phase and says why it is wrong.
   case "$OUT" in
     *INIT-RETURNED*) bad "the refusal did NOT fire before init returned — either it fired at TEARDOWN (the run had already planted on top of the leak) or not at all: $OUT" ;;
     *) ok "…and it refused BEFORE returning control to the caller, so nothing was planted on top of the leak" ;;
