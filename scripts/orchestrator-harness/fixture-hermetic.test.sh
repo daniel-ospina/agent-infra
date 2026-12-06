@@ -307,6 +307,20 @@ wire_init() { # <ledger-dir> <child-temp-dir> -> the child's own output; rc is t
   FIXTURE_LEDGER_DIR="$1" FIXTURE_REAP_GRACE=1 \
     bash -c '. "$1"; fixture_hermetic_init "$2"; printf "INIT-RETURNED\n"' _ "$HELPER" "$2"
 }
+# ⛔ THE MARKER IS WHY THE PHASE IS TESTABLE (review cycle 2, P1). The capture above spans the child's
+# WHOLE lifetime — init PLUS the EXIT trap's `fixture_teardown` — so a bare `case "$OUT" in *swept*`
+# cannot tell a sweep at STARTUP from a sweep at SHUTDOWN. MEASURED: moving the very same call-site
+# block from `fixture_hermetic_init` to the top of `fixture_teardown` left the suite at
+# `PASS=63 FAIL=0` — the run planted its fixtures on top of the leak and only refused at exit, which
+# contradicts the helper's own contract ("REAPED *HERE*, BEFORE THIS RUN PLANTS ANYTHING") and
+# re-opens #3011's accumulation for any run killed before its teardown. Everything BEFORE the marker
+# is init's own output; everything after it belongs to the teardown.
+wire_phase() { # <captured-output> -> "init" when the marker is present, empty when init never returned
+  case "$1" in *INIT-RETURNED*) printf 'init\n' ;; esac
+}
+wire_init_output() { # <captured-output> -> only what init itself emitted (before the marker)
+  printf '%s' "${1%%INIT-RETURNED*}"
+}
 # An UNREAPABLE fixture: a ZOMBIE. `kill -0` succeeds (it is still a process) and SIGKILL cannot
 # remove it — only its parent can, by reaping — so the sweep cannot succeed however long it waits.
 # That is the shape the refusal exists for, and it is real: a SIGKILLed run's own child that nobody
@@ -346,8 +360,14 @@ ck "the wiring fixture is ALIVE and recorded only in a KILLED run's ledger (pid 
    "$(alive "$PW" && [ -f "$LDW/run-$WIRE_OWNER-wire.pids" ] && echo 0 || echo 1)"
 OUT="$(wire_init "$LDW" "$T/wire-child1" 2>&1)"; rc=$?
 ck "fixture_hermetic_init RETURNS when the stale fixture is reapable (rc=$rc, want 0)" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
-case "$OUT" in *"swept 1 fixture"*) ok "…and the SWEEP RAN as a consequence of init (it reported 'swept 1 fixture') — this is the wiring, not a direct call" ;;
-                *) bad "init did not sweep a killed run's ledger (mutant M1: the call site was neutralised): $OUT" ;; esac
+ck "…and it returned to the CALLER, so what follows is init's own output and not the teardown's" \
+   "$([ -n "$(wire_phase "$OUT")" ] && echo 0 || echo 1)"
+# ⛔ THE SWEEP MUST HAVE HAPPENED DURING init, which is the contract that makes the refusal message
+# ("refusing to add more FIXTURES") true: a run that sweeps only at teardown has already planted.
+case "$(wire_init_output "$OUT")" in
+  *"swept 1 fixture"*) ok "…and the SWEEP RAN DURING init — before this run plants anything — not at its teardown" ;;
+  *) bad "the sweep did not run during init (mutant M1: the call site was neutralised; or M3: it was moved to the teardown): $OUT" ;;
+esac
 sleep 0.2
 ck "…and the killed run's fixture is GONE from the process table (pid $PW), so the next run really does recover what a kill left" \
    "$(alive "$PW" && echo 1 || echo 0)"
@@ -373,13 +393,30 @@ else
   OUT="$(wire_init "$LDR" "$T/wire-child2" 2>&1)"; rc=$?
   ck "fixture_hermetic_init REFUSES (rc=$rc, want 2) when a previous run's fixture survived the sweep" \
      "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
-  case "$OUT" in *"SURVIVED the sweep"*) ok "…and the sweep's own report names the survivor, so the refusal is a MEASUREMENT" ;;
+  case "$(wire_init_output "$OUT")" in *"SURVIVED the sweep"*) ok "…and the sweep's own report names the survivor, so the refusal is a MEASUREMENT" ;;
                   *) bad "the survivor was not reported, so the refusal is not evidence: $OUT" ;; esac
-  case "$OUT" in *"refusing to add more fixtures"*) ok "…and init says it will not add fixtures to a box that is already leaking (fail CLOSED)" ;;
+  case "$(wire_init_output "$OUT")" in *"refusing to add more fixtures"*) ok "…and init says it will not add fixtures to a box that is already leaking (fail CLOSED)" ;;
                   *) bad "init did not refuse in words: $OUT" ;; esac
+  # ⛔ AND THE REFUSAL MUST FIRE BEFORE init RETURNS — otherwise the run already planted its own
+  # fixtures on top of the leak, and the message above is a lie (review cycle 2, P1; the M3 mutant
+  # sweeps at teardown and satisfies every other row in this arm).
+  case "$OUT" in
+    *INIT-RETURNED*) bad "the refusal did NOT fire before init returned — either it fired at TEARDOWN (the run had already planted on top of the leak) or not at all: $OUT" ;;
+    *) ok "…and it refused BEFORE returning control to the caller, so nothing was planted on top of the leak" ;;
+  esac
 fi
-[ -n "$WIRE_ZHOLD" ] && { kill "$WIRE_ZHOLD" 2>/dev/null; wait "$WIRE_ZHOLD" 2>/dev/null; }
-rm -rf "$LDR" "$LDW" "$T/forge-unreapable.$$" 2>/dev/null
+# ⛔ BOUNDED, AND WITHOUT `wait`: the holder is a background child of the `$( … )` SUBSTITUTION, not
+# of this shell, so `wait` cannot reap it (it answers 127 and waits for nothing). Its leftover argv
+# also carries `$T/`, so a slow exit would make H10/H12 report a survivor that is not a fixture — the
+# wrong diagnosis at the end of the suite. Poll, then escalate.
+if [ -n "$WIRE_ZHOLD" ]; then
+  kill "$WIRE_ZHOLD" 2>/dev/null
+  WIRE_I=0
+  while kill -0 "$WIRE_ZHOLD" 2>/dev/null && [ "$WIRE_I" -lt 40 ]; do sleep 0.05; WIRE_I=$((WIRE_I + 1)); done
+  kill -9 "$WIRE_ZHOLD" 2>/dev/null
+fi
+rm -rf "$LDR" "$LDW" 2>/dev/null
+rm -f "$T"/forge-unreapable.$$.* 2>/dev/null
 
 echo "=== H10: this suite asserts its OWN hermeticity — the read is not vacuous, and it ends empty ==="
 # ⛔ THE ASSERTION THE SUITE COULD NOT MAKE ABOUT ITSELF. `fixture_reap_all` can only speak about ids
