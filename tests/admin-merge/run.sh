@@ -801,6 +801,18 @@ case "$key" in
         # invoking this arm with the rail's argv: `-f ref=abc` -> rc=0 + body,
         # while only an EXPLICIT `-X POST` was refused.) The two conditions below
         # are therefore checked separately — absent-method is the real case.
+        # ── #4301: A CONTENTS READ THAT FAILS WITH A DIAGNOSTIC. Real gh prints its own
+        # message (`gh: Not Found (HTTP 404)`, a rate-limit note) on stderr, and the rail
+        # QUOTES it in the declaration's "not used" reason.
+        # ⛔ THE TWO ARE NOT THE SAME ANSWER (#4301 review, finding 2): a 404 on a
+        # resolvable ref is `absent` — quiet, because it is a TRUE statement that the repo
+        # declares nothing — while ANY other diagnostic (a throttle, a 5xx, `No commit
+        # found for the ref`) is `unreadable` and is PRINTED even when the merge succeeds.
+        # This generic fixture fails EVERY contents read, so it models the pre-fix
+        # conflation; a scenario that wants ONE meaning uses `contents-raildecl-stderr` or
+        # `contents-raildecl-404` below, which affect the declaration read only.
+        # Absent → every pre-existing scenario unchanged.
+        [ -f "$SCEN/contents-stderr" ] && { cat "$SCEN/contents-stderr" >&2; exit 1; }
         wmethod=""
         wmethod_explicit=0
         whasparam=0
@@ -839,12 +851,31 @@ case "$key" in
         case "${a2##*\?}" in ref=*) [ -n "$wref" ] || wref="${a2##*ref=}" ;; esac
         wpath="$(printf '%s' "$a2" | sed -n 's#.*/contents/\(.*\)$#\1#p')"
         wpath="${wpath%%\?*}"
+        # ── #4301 review: THE DECLARATION READ IS THE ONE CONTENTS CALL WHOSE STDERR THE
+        # RAIL CLASSIFIES. `rail_decl_read` separates `absent` (a clean 404 — the ordinary
+        # repo) from `unreadable` (a throttle/5xx/outage) using gh's OWN diagnostic, so its
+        # fixtures have to model gh faithfully on both sides:
+        #   • no `.agent-infra-rail.yml` fixture ⇒ real gh prints `gh: Not Found (HTTP 404)`,
+        #     which the rail MUST read as "this repo declares nothing" (and stay quiet);
+        #   • `contents-raildecl-stderr` ⇒ a read that DIED, whose body is empty too but whose
+        #     meaning is the opposite one.
+        # Scoped to the declaration path on purpose: every other contents fixture keeps its
+        # silent `exit 1`, so no pre-existing scenario's stderr changes.
+        wraildecl=0
+        case "$wpath" in *agent-infra-rail.yml) wraildecl=1 ;; esac
+        if [ "$wraildecl" = "1" ] && [ -f "$SCEN/contents-raildecl-404" ]; then
+          printf 'gh: No commit found for the ref (HTTP 404)\n' >&2; exit 1
+        fi
+        if [ "$wraildecl" = "1" ] && [ -f "$SCEN/contents-raildecl-stderr" ]; then
+          cat "$SCEN/contents-raildecl-stderr" >&2; exit 1
+        fi
         if [ -n "$wref" ] && [ -n "$wpath" ] && [ -f "$SCEN/wf-contents/$wref/$wpath" ]; then
           cat "$SCEN/wf-contents/$wref/$wpath"; exit 0
         fi
         if [ -n "$wpath" ] && [ -f "$SCEN/wf-contents/$wpath" ]; then
           cat "$SCEN/wf-contents/$wpath"; exit 0
         fi
+        [ "$wraildecl" = "1" ] && printf 'gh: Not Found (HTTP 404)\n' >&2
         exit 1 ;;
       */pulls/*)
         # ── #6928: the PR's CHANGED-FILE list, for the lane-parity forgiveness.
@@ -1616,6 +1647,27 @@ main_run_map() {
     printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$SCEN/main-run-map"
     shift 3
   done
+}
+
+# ── #4301: THE REPO'S LANE DECLARATION, ON THE BASE BRANCH ─────────────
+# rail_decl <ref> <line>... → `.agent-infra-rail.yml` as the contents API serves it AT
+#   <ref>, one declaration line per argument. The fake already answers REF-PINNED
+#   contents reads, so "declared on `main`" and "declared only on the PR head" are
+#   different fixtures — which is what makes the grading-immunity arm expressible.
+rail_decl() {
+  local ref="$1"; shift
+  mkdir -p "$SCEN/wf-contents/$ref"
+  printf '%s\n' "$@" > "$SCEN/wf-contents/$ref/.agent-infra-rail.yml"
+}
+
+# lane_pass_jobs <sha> <run-id> <shard>... — a PASSING lane run whose executed job
+#   names are given. `lane_pass` hard-codes the TORTOISE `test (a)`/`test (b)` shards,
+#   so a repo whose only test job is named `Unit tests` had no fixture at all — which
+#   is why the lane-coverage gate's behaviour on such a repo was never pinned (#4301).
+lane_pass_jobs() {
+  local sha="$1" id="$2"; shift 2
+  lane_line completed success "$sha" "$id"
+  lane_jobset "$id" success "$@"
 }
 
 # A main surface that is genuinely MEASURED AND GREEN (two successes), so the
@@ -17612,6 +17664,345 @@ for _bad in 0300 abc; do
     && pass "(f) ADMIN_MERGE_FIRST_CHECKS_POLL_MAX='${_bad}' is REFUSED (rc=$rc), not coerced" \
     || fail "(f) ADMIN_MERGE_FIRST_CHECKS_POLL_MAX='${_bad}' was accepted (rc=$rc): ${_} $(head -2 "$SCEN/fqb" | tr '\n' ' ')"
 done
+# ── #4301: THE LANE AND THE SHARD FAMILY ARE REPO FACTS, NOT GLOBAL DEFAULTS ──
+# The rail defaulted its lane to `python-ci.yml` and its shard family to `test` — two
+# TORTOISE layouts. A repo whose CI lives in `ci.yml` and whose only test job is named
+# `Unit tests` got TWO FALSE REFUSALS on a fully green tree (measured: DMeer
+# #1697/#1702, 2026-12-03): an HTTP 404 for a workflow it does not have, then
+# `BLOCK — NOT COMPARABLE … the shard FAMILY selects nothing … NONE is named 'test*'`,
+# and then — with both named by hand — a MERGE whose own success path printed
+# `vacuous comparison`. ⛔ THAT LINE IS NOT A THIRD REFUSAL AND IS NOT CHANGED: it is the
+# correct verdict once both sides execute the same family, and arms (a)/(h) assert it.
+# Two guards disagreeing about the same tree, decided by whether the operator remembered
+# two env vars.
+#
+# The fix makes both a DECLARED repo fact (`.agent-infra-rail.yml`: `lane:` and
+# `shard_prefix:`), resolved per repo and READ FROM THE BASE BRANCH — never from the PR
+# head, because the rail grades a PR and a PR must not choose the lane that grades it.
+#
+# ⛔ WHICH WAY THE TWO GUARDS NOW AGREE, and why: NEITHER refuses when the repo declares,
+# and BOTH refuse when nothing names the lane. The guards themselves are UNTOUCHED (no
+# change to the zero-unique gate, the flake re-run, the evidence requirement, or the
+# coverage family's refusal); what changes is that the lane/shard a repo actually has is
+# now sayable, so the verdict is a function of (tree, repo declaration) instead of
+# (tree, operator's memory). Arm (h) pins the agreement directly: the SAME green tree,
+# graded once by declaration and once by hand, must reach the SAME verdict — and it must
+# be the merge the hand-named run always got, not two different passes.
+#
+# The unit-level decisions (parser, precedence, the base-ref pin, drop-both-on-malformed,
+# and the unit suite's mutations) live in tests/ai-4301-lane-declared/run.sh; these arms pin what the
+# whole rail does.
+PM_CMD='pr merge'
+
+# dmmer_shape <head> — the DMeer layout: CI in `ci.yml`, ONE test job named
+# `Unit tests`, GREEN on both sides, and NOTHING named `test*` anywhere. With the
+# built-in defaults this tree is ungradeable; with a declaration it is a plain merge.
+dmmer_shape() {
+  local head="$1"
+  printf '%s\n' "$head" > "$SCEN/head"
+  # the workflow FILE at the head, declaring a PR trigger (so §0b can MEASURE that the
+  # lane is applicable rather than fall back to UNMEASURED)
+  wf_declares_ref "$head" .github/workflows/ci.yml pull_request
+  # the PR's changed set — without it §0b's applicability is UNMEASURED by construction
+  printf 'src/app.js\n' > "$SCEN/pr-changed-files"
+  # ONE run per side, filtered under the lane that actually exists; the bare surface is
+  # written too so the scenario is about the DECLARATION, not about which fixture the
+  # fake happened to serve.
+  lane_pass_jobs "$head" 7411 'Unit tests' > "$SCEN/runs-$head"
+  cp "$SCEN/runs-$head" "$SCEN/runs-$head.by-workflow.ci.yml"
+  lane_pass_jobs maindm 7412 'Unit tests' > "$SCEN/runs-main"
+  cp "$SCEN/runs-main" "$SCEN/runs-main.by-workflow.ci.yml"
+  main_green_surface
+  pr_green_surface
+}
+
+tortoise_shape() {
+  local head="$1"
+  printf '%s\n' "$head" > "$SCEN/head"
+  wf_declares_ref "$head" .github/workflows/python-ci.yml pull_request
+  printf 'src/app.js\n' > "$SCEN/pr-changed-files"
+  # The TORTOISE layout the built-in defaults describe — so a tree shaped like this needs
+  # NO declaration and grades GREEN on the defaults. That is what makes the #4301
+  # declaration arms expressible the other way round: a declaration that cannot be READ
+  # must not change a verdict it was never needed for.
+  lane_pass "$head" 7511 > "$SCEN/runs-$head"
+  cp "$SCEN/runs-$head" "$SCEN/runs-$head.by-workflow.python-ci.yml"
+  lane_pass maintt 7512 > "$SCEN/runs-main"
+  cp "$SCEN/runs-main" "$SCEN/runs-main.by-workflow.python-ci.yml"
+  main_green_surface
+  pr_green_surface
+}
+
+# (a) A DECLARATION WHOSE VALUES DIFFER FROM THE DEFAULTS RESOLVES WITH NO ENV AND NO
+# FLAG, and the green tree merges with NEITHER of the two refusals DMeer paid for (the
+# third line in that report was the SUCCESS path's `vacuous comparison`, which is the
+# correct verdict here and is asserted below, not fixed).
+new_scen decl-resolves
+HEAD_DCL="d1d1000000000000000000000000000000000001"
+dmmer_shape "$HEAD_DCL"
+rail_decl main 'lane: ci.yml' 'shard_prefix: "Unit tests"'
+run_admin_here 42 >/dev/null 2>&1
+rc=$?
+[ "$rc" -eq 0 ] && pass "(a) a declared lane+family merges a green DMeer-shaped tree with NO env and NO flag (exit 0)" \
+  || fail "(a) the rail refused a green tree whose repo DECLARES its lane (exit $rc): $(grep -m1 'BLOCK\|✗' "$SCEN/err" 2>/dev/null)"
+grep -q "$PM_CMD" "$SCEN/calls" && pass "(a) …and the merge actually happened" || fail "(a) no merge was attempted"
+grep -q "lane from the repo's declaration (main:.agent-infra-rail.yml" "$SCEN/out" \
+  && pass "(a) …and the resolution is PRINTED, naming its source ref and path" \
+  || fail "(a) the resolution was not printed: $(grep -m2 'lane from' "$SCEN/out" 2>/dev/null)"
+grep -q "shard family from the repo's declaration .*— 'Unit tests\*'" "$SCEN/out" \
+  && pass "(a) …and so is the shard FAMILY the coverage gate compared" \
+  || fail "(a) the shard family's source was not printed"
+grep -q 'LANE APPLICABILITY UNMEASURED' "$SCEN/out" \
+  && fail "(a) REFUSAL #1 is back — the lane was still treated as unmeasured" \
+  || pass "(a) refusal #1 (the HTTP-404 lane) does not fire"
+grep -q 'NOT COMPARABLE' "$SCEN/err" \
+  && fail "(a) REFUSAL #2 is back — the family still selected nothing" \
+  || pass "(a) refusal #2 (the shard family selecting nothing) does not fire"
+grep -qi 'vacuous comparison' "$SCEN/out" \
+  && pass "(a) …and the run reaches the SAME 'vacuous comparison' merge a hand-named run gets" \
+  || fail "(a) the vacuous-outcome line is missing, so this is not the hand-named verdict"
+# the read was PINNED to the base branch, on the wire
+grep 'contents/.agent-infra-rail.yml' "$SCEN/calls" | grep -q -- '-f ref=main' \
+  && pass "(a) the declaration was read from the BASE ref ('-f ref=main')" \
+  || fail "(a) the declaration read was not pinned to the base ref: $(grep 'agent-infra-rail' "$SCEN/calls" | head -2)"
+
+# (d2) ⛔ THE DECLARATION IS READ AT THE PR's OWN BASE REF — NOT AT `main` (#4301 review, P1).
+# The unit pin only proves `decl_base` is assigned from `resolve_base_ref`; this arm proves
+# WHICH ref reaches the wire, with a base that is NOT `main`. A hard-coded `main` (the mutant
+# the unit pin now kills) would grade a PR targeting `release` with main's declaration — i.e.
+# a branch point's file choosing the lane for a PR that never lands into it. The two refs
+# declare DIFFERENT lanes on purpose, so a wrong-base read is visible in the verdict, not just
+# in a log line: `release` declares the lane this DMeer-shaped tree actually has, `main`
+# declares one it does not, so reading main would refuse with refusal #1.
+new_scen decl-other-base
+HEAD_DOB="d4d4000000000000000000000000000000000004"
+dmmer_shape "$HEAD_DOB"
+printf 'release\n' > "$SCEN/base-ref"
+rail_decl release 'lane: ci.yml' 'shard_prefix: "Unit tests"'
+# ⛔ MAIN DECLARES A SENTINEL FAMILY, so "nothing from main's declaration was used" is MEASURED, not
+# asserted vacuously: if the rail read main instead of the PR's base, the shard-family info line would
+# print `UNIT-DECL-SENTINEL*` into $SCEN/out and the negative below goes red. (A `shard_prefix: "test"`
+# here made that assertion unfalsifiable — review finding.)
+rail_decl main 'lane: not-this-repos-ci.yml' 'shard_prefix: "UNIT-DECL-SENTINEL"'
+run_admin_here 43 >/dev/null 2>&1
+rc=$?
+[ "$rc" -eq 0 ] && pass "(d2) a PR whose base is 'release' is graded by RELEASE's declaration (exit 0)" \
+  || fail "(d2) the rail ignored the non-main base's declaration (exit $rc): $(grep -m1 'BLOCK\|\u2717' "$SCEN/err" 2>/dev/null)"
+grep 'contents/.agent-infra-rail.yml' "$SCEN/calls" | grep -q -- '-f ref=release' \
+  && pass "(d2) …the contents read was pinned to the BASE ref ('-f ref=release')" \
+  || fail "(d2) the declaration was not read at the PR's base ref: $(grep 'agent-infra-rail' "$SCEN/calls" | head -2)"
+grep 'contents/.agent-infra-rail.yml' "$SCEN/calls" | grep -q -- '-f ref=main' \
+  && fail "(d2) ⛔ the read ALSO hit ref=main — a declaration is never read from a ref the PR does not target" \
+  || pass "(d2) …and NEVER at ref=main (the head/base refs the PR controls decide it)"
+grep -q "lane from the repo's declaration (release:.agent-infra-rail.yml" "$SCEN/out" \
+  && pass "(d2) …and the printed resolution names RELEASE, not main" \
+  || fail "(d2) the resolution line does not name the base ref it read: $(grep -m2 'lane from' "$SCEN/out" 2>/dev/null)"
+grep -q "UNIT-DECL-SENTINEL" "$SCEN/out" 2>/dev/null \
+  && fail "(d2) a main-side sentinel leaked into the resolution" \
+  || pass "(d2) …and nothing from main's declaration was used"
+
+# (b) AN ABSENT DECLARATION STILL REFUSES — the fail-closed behaviour must survive, and
+# the refusal must now say WHY the declaration was not used (the operator's real remedy).
+new_scen decl-absent
+HEAD_DAB="d2d2000000000000000000000000000000000002"
+dmmer_shape "$HEAD_DAB"
+# NO rail_decl
+run_admin_here 42 >/dev/null 2>&1
+rc=$?
+[ "$rc" -ne 0 ] && pass "(b) with NO declaration an unnameable lane still REFUSES (fail-closed preserved, exit $rc)" \
+  || fail "(b) an undeclared repo merged on a guessed lane — the fail-closed default was lost"
+grep -q "lane from the built-in default" "$SCEN/out" \
+  && pass "(b) …and the printed source says the lane is a BUILT-IN default, not a repo fact" \
+  || fail "(b) the resolution line does not distinguish a default from a declaration"
+grep -q 'the repo declaration (main:.agent-infra-rail.yml) did NOT supply it' "$SCEN/err" \
+  && pass "(b) …the refusal NAMES the declaration it looked for, and where" \
+  || fail "(b) the refusal does not name the declaration: $(grep -m2 'declaration' "$SCEN/err" 2>/dev/null)"
+# ⛔ RE-POINTED (#4301 review, finding 2): this arm used to require `returned NOTHING`,
+# which was the CONFLATED reason that made an absent declaration and a FAILED read
+# indistinguishable — the defect the review named. With no `rail_decl` fixture the read
+# answers a clean 404, so the state is `absent` and the reason must say so plainly. The
+# assertion is not weaker: it now demands the ABSENT cause by name, and it also refuses
+# the old wording, so a regression back to "either there is no declaration or the read
+# failed" is caught here.
+grep -q 'there is no .agent-infra-rail.yml on ref' "$SCEN/err" \
+  && pass "(b) …and says WHY: there is no declaration on that ref (an ABSENT declaration)" \
+  || fail "(b) the refusal does not say WHY the declaration was not used: $(grep -m2 'declaration' "$SCEN/err" 2>/dev/null)"
+grep -q 'returned NOTHING — either' "$SCEN/err" \
+  && fail "(b) ⛔ the refusal is back to the CONFLATED reason ('either there is no declaration or the read failed') — finding 2" \
+  || pass "(b) ⛔ …and does NOT hedge between absent and unreadable (the conflation finding 2 named)"
+grep -q "Unit tests" "$SCEN/err" \
+  && pass "(b) …while still reporting the job names main's lane DID execute (the naming mismatch)" \
+  || fail "(b) the refusal stopped naming the executed shards"
+[ -f "$SCEN/comment" ] && fail "(b) evidence was posted over an ungradeable tree" || pass "(b) no evidence comment posted"
+grep -q "$PM_CMD" "$SCEN/calls" && fail "(b) a merge was attempted on a guessed lane" || pass "(b) no merge attempted"
+
+# (c) A MALFORMED DECLARATION FALLS BACK AND SAYS SO. A silent fallback is how a repo
+# owner keeps believing a broken file is in force, so the file having been READ and
+# REJECTED is printed even on the happy path.
+new_scen decl-malformed
+HEAD_DML="d3d3000000000000000000000000000000000003"
+dmmer_shape "$HEAD_DML"
+rail_decl main 'lane: CI Suite' 'shard_prefix: "Unit tests"'
+run_admin_here 42 >/dev/null 2>&1
+rc=$?
+[ "$rc" -ne 0 ] && pass "(c) a MALFORMED declaration falls back to the defaults and refuses (exit $rc)" \
+  || fail "(c) the rail trusted a malformed declaration (exit $rc)"
+grep -q 'the repo declaration was NOT used (malformed)' "$SCEN/out" \
+  && pass "(c) …and SAYS the declaration was malformed and not used" \
+  || fail "(c) a malformed declaration was dropped in silence: $(grep -m2 'declaration' "$SCEN/out" 2>/dev/null)"
+grep -q "lane from the built-in default" "$SCEN/out" \
+  && pass "(c) …naming the default it fell back to" || fail "(c) the fallback source is not named"
+grep -q "lane 'python-ci.yml'" "$SCEN/err" \
+  && pass "(c) …and the refusal's provenance line names the lane actually used" \
+  || fail "(c) the refusal does not name the lane it graded with"
+
+# (d) ⛔ THE GRADING-IMMUNITY ARM. A declaration on the PR HEAD but NOT on the base is
+# IGNORED: the rail grades a PR, so a PR must not be able to choose the lane that grades
+# it. This is the arm that matters most — without it the whole feature is a bypass.
+new_scen decl-head-only
+HEAD_DHO="d4d4000000000000000000000000000000000004"
+dmmer_shape "$HEAD_DHO"
+rail_decl "$HEAD_DHO" 'lane: ci.yml' 'shard_prefix: "Unit tests"'   # on the HEAD only
+run_admin_here 42 >/dev/null 2>&1
+rc=$?
+[ "$rc" -ne 0 ] && pass "(d) a declaration that exists ONLY on the PR head does not grade the PR (exit $rc)" \
+  || fail "(d) ⛔ THE PR CHOSE ITS OWN LANE — a head-only declaration was honoured"
+grep -q "lane from the repo's declaration" "$SCEN/out" \
+  && fail "(d) ⛔ the head-only declaration WAS used (the resolution cites it)" \
+  || pass "(d) …the resolution does not cite the head's declaration"
+grep -q "lane from the built-in default" "$SCEN/out" \
+  && pass "(d) …it falls back to the built-in default, exactly as before the feature existed" \
+  || fail "(d) the resolution names neither source"
+grep -q "shard family from the built-in default .*— 'test\*'" "$SCEN/out" \
+  && pass "(d) …and the shard FAMILY stayed the built-in 'test*' (a head file cannot widen the gate)" \
+  || fail "(d) the head's declaration reached the coverage gate: $(grep -m2 'shard family' "$SCEN/out" 2>/dev/null)"
+grep 'contents/.agent-infra-rail.yml' "$SCEN/calls" | grep -q -- "-f ref=$HEAD_DHO" \
+  && fail "(d) ⛔ the rail READ the declaration at the PR HEAD" \
+  || pass "(d) ⛔ …and it never read the declaration at the PR head sha"
+
+# (e) THE OPERATOR STILL WINS. `--workflow` and `$ADMIN_MERGE_LANE_JOB_PREFIX` outrank the
+# resolved value — the operator is looking at the repo now, the declaration may be stale.
+new_scen decl-override
+HEAD_DOV="d5d5000000000000000000000000000000000005"
+dmmer_shape "$HEAD_DOV"
+rail_decl main 'lane: ci.yml' 'shard_prefix: "Unit tests"'
+ADMIN_MERGE_LANE_JOB_PREFIX='test' run_admin_here 42 --workflow python-ci.yml >/dev/null 2>&1
+grep -q "lane from --workflow (explicit) — 'python-ci.yml'" "$SCEN/out" \
+  && pass "(e) --workflow overrides the resolved lane and the printed source says so" \
+  || fail "(e) an explicit --workflow was overridden by the declaration: $(grep -m2 'lane from' "$SCEN/out" 2>/dev/null)"
+grep -q "shard family from \$ADMIN_MERGE_LANE_JOB_PREFIX (explicit) — 'test\*'" "$SCEN/out" \
+  && pass "(e) …and so does \$ADMIN_MERGE_LANE_JOB_PREFIX for the family" \
+  || fail "(e) the env override for the shard family was not applied: $(grep -m2 'shard family' "$SCEN/out" 2>/dev/null)"
+
+# (f) $CI_FAILURE_SET_WORKFLOW still outranks the declaration (the pre-existing env seam
+# the parser shares), so no caller that already names its lane is silently re-pointed.
+new_scen decl-env
+HEAD_DEN="d6d6000000000000000000000000000000000006"
+dmmer_shape "$HEAD_DEN"
+rail_decl main 'lane: ci.yml' 'shard_prefix: "Unit tests"'
+CI_FAILURE_SET_WORKFLOW='python-ci.yml' run_admin_here 42 >/dev/null 2>&1
+grep -q 'lane from \$CI_FAILURE_SET_WORKFLOW (explicit)' "$SCEN/out" \
+  && pass "(f) \$CI_FAILURE_SET_WORKFLOW outranks the declaration" \
+  || fail "(f) the declaration overrode an explicit \$CI_FAILURE_SET_WORKFLOW"
+
+# (g) ⛔ A READ THAT FAILS WITH A DIAGNOSTIC IS QUOTED, AND IS NOT AN ABSENT DECLARATION.
+# RE-POINTED (#4301 review, Reviewer A): this arm was called "unreadable" but drove a
+# `gh: Not Found (HTTP 404)` fixture — which IS the absent case (unit arm b6) — through the
+# GENERIC `contents-stderr` knob, which fails EVERY contents read, so its `rc -ne 0` was
+# also satisfiable by §0b's lane-applicability path. Two consequences, both measured: it
+# was GREEN on the pre-fix conflated code (the old WHY appended `(gh said: …)` too), and it
+# could not discriminate the defect at all. It now drives a THROTTLE through the
+# declaration-only knob, and asserts the two strings the conflated code could not print.
+new_scen decl-unreadable
+HEAD_DUR="d7d7000000000000000000000000000000000007"
+dmmer_shape "$HEAD_DUR"
+printf 'gh: API rate limit exceeded for 1.2.3.4 (HTTP 403)\n' > "$SCEN/contents-raildecl-stderr"
+run_admin_here 42 >/dev/null 2>&1
+rc=$?
+[ "$rc" -ne 0 ] && pass "(g) an UNREADABLE declaration fails closed (exit $rc)" \
+  || fail "(g) an unreadable declaration did not fail closed"
+grep -q 'gh said: gh: API rate limit exceeded' "$SCEN/err" \
+  && pass "(g) …and the declaration's not-used reason QUOTES gh's own diagnostic" \
+  || fail "(g) gh's diagnostic was swallowed: $(grep -m2 'declaration' "$SCEN/err" 2>/dev/null)"
+grep -q 'the read of .agent-infra-rail.yml .* FAILED' "$SCEN/err" \
+  && pass "(g) …saying the READ failed, not that the declaration is absent" \
+  || fail "(g) ⛔ a failed read is reported as an absent declaration: $(grep -m2 'declaration' "$SCEN/err" 2>/dev/null)"
+grep -q 'the repo declaration was NOT used (unreadable)' "$SCEN/out" \
+  && pass "(g) …and the refusal names the state \`unreadable\`" \
+  || fail "(g) ⛔ the refusal does not name \`unreadable\` (the pre-fix code could not print this)"
+
+# (h) ⛔ THE TWO GUARDS AGREE. The same green tree, graded twice: once by DECLARATION (no
+# env, no flag) and once with the values NAMED BY HAND. Both must reach the SAME verdict,
+# and it must be the merge the hand-named run always got — the disagreement that cost
+# DMeer three cycles cannot be expressible any more.
+new_scen decl-two-guards
+HEAD_DTG="d8d8000000000000000000000000000000000008"
+dmmer_shape "$HEAD_DTG"
+rail_decl main 'lane: ci.yml' 'shard_prefix: "Unit tests"'
+run_admin_here 42 >/dev/null 2>&1
+rc_decl=$?
+VERDICT_DECL="$(grep -c 'vacuous comparison' "$SCEN/out" || true)"
+REFUSAL_DECL="$(grep -c 'NOT COMPARABLE' "$SCEN/err" || true)"
+REFUSAL_DECL_OUT="$(grep -c 'LANE APPLICABILITY UNMEASURED' "$SCEN/out" || true)"
+# reset only the ARTIFACTS the first run produced, never the fixtures
+rm -f "$SCEN/merged"
+ADMIN_MERGE_LANE_JOB_PREFIX='Unit tests' run_admin_here 42 --workflow ci.yml >/dev/null 2>&1
+rc_hand=$?
+VERDICT_HAND="$(grep -c 'vacuous comparison' "$SCEN/out" || true)"
+REFUSAL_HAND="$(grep -c 'NOT COMPARABLE' "$SCEN/err" || true)"
+REFUSAL_HAND_OUT="$(grep -c 'LANE APPLICABILITY UNMEASURED' "$SCEN/out" || true)"
+[ "$rc_decl" -eq 0 ] && [ "$rc_hand" -eq 0 ] \
+  && pass "(h) declaration-graded and hand-named runs of ONE green tree BOTH merge (exit 0/0)" \
+  || fail "(h) the same green tree got two verdicts: declaration=$rc_decl hand=$rc_hand"
+[ "$VERDICT_DECL" = "$VERDICT_HAND" ] && [ "$VERDICT_DECL" -ge 1 ] \
+  && pass "(h) …with the SAME verdict line ('vacuous comparison' x$VERDICT_DECL / x$VERDICT_HAND)" \
+  || fail "(h) the two runs reached different verdicts ($VERDICT_DECL vs $VERDICT_HAND)"
+[ "$REFUSAL_DECL" -eq 0 ] && [ "$REFUSAL_HAND" -eq 0 ] && [ "$REFUSAL_DECL_OUT" -eq 0 ] && [ "$REFUSAL_HAND_OUT" -eq 0 ] \
+  && pass "(h) …and NEITHER run emitted a lane-coverage refusal (the guards no longer disagree)" \
+  || fail "(h) a refusal appeared (NOT-COMPARABLE x$REFUSAL_DECL/$REFUSAL_HAND, UNMEASURED x$REFUSAL_DECL_OUT/$REFUSAL_HAND_OUT)"
+
+# (i) ⛔ A FAILED DECLARATION READ IS NOT AN ABSENT ONE — ON THE PATH WHERE THE MERGE
+# SUCCEEDS. This is the end-to-end falsification of the review's finding 2, which was a
+# statement about the HAPPY path: a throttled/5xx read grades with the built-in default
+# AND used to print, as the whole explanation, `the built-in default (NOTHING declared
+# this lane)` — a false statement about the repo on the one path nobody re-examines, so
+# an operator could not tell a broken declaration from no declaration. The rail must
+# still merge (fail-closed was never in question for a repo that needs no declaration),
+# and it must SAY the read failed, quoting gh.
+new_scen decl-read-failed
+HEAD_DRF="d9d9000000000000000000000000000000000009"
+tortoise_shape "$HEAD_DRF"
+printf 'gh: API rate limit exceeded for 1.2.3.4 (HTTP 403)\n' > "$SCEN/contents-raildecl-stderr"
+run_admin_here 42 >/dev/null 2>&1
+rc=$?
+[ "$rc" -eq 0 ] && pass "(i) a THROTTLED declaration read still merges a tree that needs no declaration (exit 0)" \
+  || fail "(i) a failed declaration read changed a verdict it was never needed for (exit $rc): $(grep -m1 'BLOCK\|✗' "$SCEN/err" 2>/dev/null)"
+grep -q 'the repo declaration was NOT used (unreadable)' "$SCEN/out" \
+  && pass "(i) ⛔ …and the HAPPY path says the declaration was NOT used because the READ failed" \
+  || fail "(i) ⛔ the failed read went silent on the merging path: $(grep -m2 'declaration' "$SCEN/out" 2>/dev/null)"
+grep -q 'HTTP 403' "$SCEN/out" \
+  && pass "(i) …quoting gh's own diagnostic, so a throttle is not read as an outage" \
+  || fail "(i) gh's diagnostic was swallowed on the happy path"
+grep -q 'NOTHING declared this lane' "$SCEN/out" \
+  && fail "(i) ⛔ the merging path claims the repo declares NOTHING after a FAILED read — the review's finding 2" \
+  || pass "(i) ⛔ …and NEVER claims the repo declares nothing (the false statement the finding named)"
+
+# (j) THE CONTROL, and the reason (i) is not "print a warning always": an ABSENT
+# declaration is the ORDINARY repo (most need none), so it stays QUIET — and there the
+# string "NOTHING declared" is TRUE. Without this arm, (i) could be satisfied by
+# printing the failure line unconditionally, which would make every routine merge noisy
+# and teach operators to ignore the line that matters.
+new_scen decl-absent-quiet
+HEAD_DAQ="dad0000000000000000000000000000000000010"
+tortoise_shape "$HEAD_DAQ"
+run_admin_here 42 >/dev/null 2>&1
+rc=$?
+[ "$rc" -eq 0 ] && pass "(j) a repo with NO declaration still merges on the defaults (exit 0)" \
+  || fail "(j) an absent declaration changed the verdict (exit $rc)"
+grep -q 'was NOT used' "$SCEN/out" \
+  && fail "(j) ⛔ an ABSENT declaration is noisy on the happy path: $(grep -m1 'was NOT used' "$SCEN/out")" \
+  || pass "(j) …and it stays QUIET (an absent declaration is the ordinary repo)"
+
 # ── (q) EVERY `--jq` PROGRAM IN THE THREE DECLARED FORMS MUST COMPILE ─────────
 # #2598's sibling, and the reason #2598's own repro could not find it: `wait_for_run`'s
 # RE-RUN read carried an UNTERMINATED jq string — one closing `"` short:
