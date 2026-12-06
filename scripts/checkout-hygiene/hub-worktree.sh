@@ -60,6 +60,12 @@
 #           a preserved copy is an unrecoverable loss, and clearing the hub is
 #           never worth more than the work in it.
 #
+#   hub-worktree.sh precheck --repo <path>
+#     READ-ONLY. Prints `precheck=ok` when the top-level guards that run before mode dispatch would let
+#     <repo> through, or `precheck=refused why=<name>` when they would refuse it. It asks the guard
+#     rather than re-deriving it, so a caller's report mode can refuse exactly what its apply mode
+#     would refuse. Creates nothing.
+#
 #   hub-worktree.sh refresh [--repo <path>] [--discard-contentless]
 #     Clean-but-stale hub refresh (#1309): fetch, then advance a CLEAN hub's
 #     own branch (main/master) to its upstream.
@@ -128,12 +134,47 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" # hub-worktree.sh's own dir (the internal sub-script lives here)
 
+# ⛔ THE "NO BRANCH" SENTINEL MUST NOT BE A LEGAL BRANCH NAME. It used to be the bare word `detached`,
+# which git happily accepts as a branch name (`git checkout -b detached`) — so a hub standing on such a
+# branch was indistinguishable from a detached HEAD, was ADMITTED past the stranded-branch refusal, had
+# its dirty set captured and reverted, and was reported "STILL DETACHED". Measured by review (no work was
+# lost — the capture landed on the origin — but the refusal whose whole purpose is "this work belongs on a
+# branch that exists, push that branch" did not fire). A branch name can never contain a space, so this
+# sentinel cannot collide with one.
+DETACHED_SENTINEL="(detached HEAD)"
+
 MODE=create
 DISCARD_CONTENTLESS=0
 if [ "${1:-}" = "salvage" ]; then
   MODE=salvage
   BRANCH="${2:-}"
   REPO_ARG="${3:-$PWD}"
+elif [ "${1:-}" = "precheck" ]; then
+  # READ-ONLY verdict for the guards that can refuse BEFORE any mutation, so a caller's REPORT mode can
+  # name the same refusal its APPLY mode would hit. `cell-checkout-converge.sh` asks this before it
+  # prints a `would-…` line: without it, report mode named `would-salvage` on a /tmp checkout that apply
+  # refuses as `tmp-repo-refused` — the very divergence (#4283 review, defect 1) this lane exists to close,
+  # reproduced live on pi-cell-4. The predicate is NOT re-implemented at the caller: the guard is asked.
+  MODE=precheck
+  BRANCH=""
+  shift
+  REPO_ARG=""
+  # ⛔ `--repo` IS REQUIRED, AND THAT IS A SAFETY PROPERTY RATHER THAN A STYLE. An OLDER copy of this file
+  # (one from before `precheck` existed) parses `precheck <dir>` as CREATE mode — branch `precheck`, a NEW
+  # WORKTREE — so asking it a question could MUTATE the hub. With `--repo` it instead sees `--repo` as the
+  # repo path, fails `[ ! -d ]`, and exits 2 having created nothing: the version skew becomes inert
+  # instead of productive. Measured by review, and the arm that pins it is `cell-checkout-converge.test.sh`
+  # T (a faithful pre-`precheck` stub).
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --repo)
+        if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then echo "hub-worktree: precheck: --repo needs a path" >&2; exit 2; fi
+        REPO_ARG="$2"; shift 2 ;;
+      --repo=*) REPO_ARG="${1#--repo=}"; shift ;;
+      *) echo "hub-worktree: precheck: unexpected argument '$1' (usage: precheck --repo <path>)" >&2; exit 2 ;;
+    esac
+  done
+  [ -n "$REPO_ARG" ] || { echo "hub-worktree: precheck: --repo <path> is required" >&2; exit 2; }
 elif [ "${1:-}" = "refresh" ]; then
   MODE=refresh
   BRANCH="" # refresh has no feature branch; keep `set -u` from tripping on the checks below
@@ -165,9 +206,9 @@ else
   REPO_ARG="${2:-$PWD}"
 fi
 
-# The branch-name checks are create/salvage-only: refresh has no branch — it
-# advances the hub's own main.
-if [[ "$MODE" != "refresh" ]]; then
+# The branch-name checks are create/salvage-only: neither refresh nor precheck
+# has a branch.
+if [[ "$MODE" != "refresh" && "$MODE" != "precheck" ]]; then
   if [[ -z "$BRANCH" ]]; then
     echo "usage: hub-worktree.sh <branch> [<repo>]" >&2
     echo "       hub-worktree.sh salvage <branch> [<repo>]" >&2
@@ -207,11 +248,102 @@ esac
 MAIN_REPO="${MAIN_REPO%.git}" # strip trailing .git → the main repo root
 MAIN_REPO="${MAIN_REPO%/}"    # ... and its preceding slash
 
-# Never /tmp — the reaper reaps OS temp (the incident's broken
-# /private/tmp/wt-1460-HEAD worktree) — and never a detached checkout.
+# ── THE /tmp REFUSAL, NARROWED TO WHAT THE PATH *IS* (agent-infra#4283 review, defect 2) ───────
+# It was written against a WORKTREE under a temp root — the incident's broken
+# `/private/tmp/wt-1460-HEAD` — i.e. against a SCRATCH COPY a lane made under the OS temp dir. Applied
+# to every `/tmp` main repo it also refused a box whose checkout legitimately lives there, and that is
+# the CELL TOPOLOGY, not a corner case: `cloud-cell-bringup.sh:2810` states "a cell's checkout lives
+# under /tmp (`/tmp/cell-ai`)" and `docs/ops/disk-consumers.md` measures `/tmp/cell-ai` and
+# `/tmp/cell-t3` — on a cell `/tmp` IS the working filesystem, so "under /tmp" alone cannot mean
+# "volatile" (AGENTS.md, Durable Paths: "on a cell, under /tmp is not the test; the durable ROOT is").
+#
+# So the test is no longer the LOCATION, it is the IDENTITY: is this path one the box DECLARES durable?
+# Three declarations, each with its own owner and no new literal baked in here:
+#   $AGENT_INFRA_PATH    the layer this box's units run. pi-bootstrap writes it into the profile, and
+#                        `cloud-cell-bringup.sh:2817` passes it as `AGENT_INFRA_PATH=$LAYER_ROOT` for
+#                        exactly the `/tmp/cell-ai` case.
+#   $CELL_HOME           the box's ONE durable home (#3453), DERIVED by `scripts/lib/cell-home.sh` —
+#                        consumed through that resolver, never spelled here.
+#   $INFRA_ROOT          the checkout this box installs FROM — the variable a cell's systemd units
+#                        carry (`cloud-cell-bringup.sh`, `cell-install.sh:180`). Measured present on
+#                        pi-cell-4 while `$AGENT_INFRA_PATH` was not.
+#   $CELL_DURABLE_ROOTS  colon-separated, for any OTHER primary clone (a cell's second repo under
+#                        /tmp, e.g. `/tmp/cell-t3`). The refusal below names this seam, so the fix is
+#                        one line at the caller rather than a code edit.
+# A SCRATCH COPY has none of the three and is refused exactly as before — that is the class the guard
+# exists for, and it is still refused.
+_under() { # <path> <root> -> 0 iff <path> is <root> or inside it
+  local p="$1" r="$2"
+  [ -n "$r" ] || return 1
+  case "$p" in "$r"|"$r"/*) return 0 ;; esac
+  return 1
+}
+
+# Prints this box's declared durable roots, one per line, CANONICALISED (a root that is a symlink must
+# match the realpath of the repo, or `/tmp` → `/private/tmp` alone would defeat the test on macOS).
+durable_roots() {
+  local lib="$SCRIPT_DIR/../lib/cell-home.sh" home="" roots=""
+  [ -n "${AGENT_INFRA_PATH:-}" ] && roots="${AGENT_INFRA_PATH}"$'\n'
+  # ⛔ `INFRA_ROOT` IS NOT A SECOND SPELLING OF THE SAME THING — it is the one cell UNITS actually carry.
+  # Measured on pi-cell-4 (2026-12-01): `systemctl show eldato-orchestrator -p Environment` gives
+  # `INFRA_ROOT=/home/cmux/agent-infra CELL_HOME=/home/cmux …` and NO `AGENT_INFRA_PATH` — that one is a
+  # profile variable AGENTS.md asks a HUMAN to add, and it is absent on the box this was written on. So
+  # relying on it alone would leave a `/tmp/cell-ai` cell (c3's topology) still refused from the very
+  # units that need to converge it, while reading as fixed. Both are honoured; INFRA_ROOT is the one
+  # that is present without a human step. `cloud-cell-bringup.sh` passes `INFRA_ROOT` as the checkout
+  # this box installs FROM (`cell-install.sh:180`), which is the same question.
+  [ -n "${INFRA_ROOT:-}" ] && roots="${roots}${INFRA_ROOT}"$'\n'
+  # The one-home derivation is CONSUMED, in a subshell so this file's `set -euo pipefail` never meets
+  # the library's own variable surface. An unreadable library yields no root — never a guessed one.
+  if [ -f "$lib" ]; then
+    # SOURCED, not `bash -c`. A `bash -c '<inline script>'` inside a SANCTIONED helper is the script
+    # backdoor shape (#1484) whatever its argument is: the guard cannot prove the inline body is the
+    # library's, so it blocks the file — measured on this change, and the fix is not to re-cut the pin
+    # over it but to not write it. The command substitution is its own subshell, so the library's
+    # variables do not leak into this file either.
+    home="$( . "$lib" >/dev/null 2>&1 && cell_home_resolve 2>/dev/null || true )"
+  fi
+  [ -n "$home" ] && roots="${roots}${home}"$'\n'
+  if [ -n "${CELL_DURABLE_ROOTS:-}" ]; then
+    roots="${roots}$(printf '%s' "$CELL_DURABLE_ROOTS" | tr ':' '\n')"$'\n'
+  fi
+  printf '%s\n' "$roots" | while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    case "$r" in /*) ;; *) continue ;; esac
+    ( cd "$r" 2>/dev/null && pwd -P ) || printf '%s\n' "$r"
+  done
+}
+
+# Never a SCRATCH /tmp main repo — the reaper reaps OS temp (the incident's broken
+# /private/tmp/wt-1460-HEAD worktree) — and, on a cell, never anything outside a declared durable root.
 case "$MAIN_REPO" in
-  /tmp/*|/private/tmp/*) echo "hub-worktree: refusing a /tmp main repo ($MAIN_REPO) — worktrees there get reaped" >&2; exit 1 ;;
+  /tmp/*|/private/tmp/*)
+    MAIN_REPO_REAL="$(cd "$MAIN_REPO" 2>/dev/null && pwd -P)" || MAIN_REPO_REAL="$MAIN_REPO"
+    ROOT_HIT=""
+    while IFS= read -r _root; do
+      [ -n "$_root" ] || continue
+      if _under "$MAIN_REPO_REAL" "$_root"; then ROOT_HIT="$_root"; break; fi
+    done <<EOF
+$(durable_roots)
+EOF
+    if [ -n "$ROOT_HIT" ]; then
+      # Named on every run: an exception that is not printed is an exception nobody can audit.
+      echo "hub-worktree: $MAIN_REPO is under /tmp and IS a declared durable root of this box ($ROOT_HIT) — proceeding (a cell's checkout lives under /tmp: #4283, AGENTS.md Durable Paths)" >&2
+    else
+      echo "hub-worktree: refusing a /tmp main repo ($MAIN_REPO) — worktrees there get reaped" >&2
+      echo "   It is not under a root this box DECLARES durable (checked: \$AGENT_INFRA_PATH, \$INFRA_ROOT, \$CELL_HOME, \$CELL_DURABLE_ROOTS)." >&2
+      echo "   A cell's own primary clone under /tmp IS durable — declare it rather than moving it:" >&2
+      echo "     CELL_DURABLE_ROOTS=$MAIN_REPO hub-worktree.sh ...        (colon-separated for more than one)" >&2
+      [ "$MODE" = "precheck" ] && echo "precheck=refused why=tmp-repo-refused path=$MAIN_REPO"
+      exit 1
+    fi ;;
 esac
+
+# precheck has had its answer from the guard above: it takes no further step, and creates nothing.
+if [[ "$MODE" = "precheck" ]]; then
+  echo "precheck=ok path=$MAIN_REPO"
+  exit 0
+fi
 
 WT_PATH="$MAIN_REPO/.worktrees/$BRANCH"
 if [[ "$MODE" != "refresh" && -e "$WT_PATH" ]]; then
@@ -355,7 +487,17 @@ is_registered_worktree_exact() { # $1=hub-relative path  $2=registered_worktrees
 
 salvage() {
   local hub_branch porcelain clean_rel registered
-  hub_branch="$(git -C "$MAIN_REPO" branch --show-current 2>/dev/null || echo "detached")"
+  # ⛔ `branch --show-current` SUCCEEDS AND PRINTS NOTHING on a detached HEAD, so `|| echo detached`
+  # never fired — the "detached" arm was unreachable and the branch read as the empty string (#4283).
+  # ⛔ AND "SUCCEEDED, EMPTY" MUST NOT BE CONFLATED WITH "FAILED". Both yield the empty string, so a read
+  # that ERRORED (corrupt HEAD, permissions) got folded into `detached` — which is admitted past the
+  # stranded-branch guard below, i.e. a failure would have read as the one shape this mode newly accepts.
+  # The exit status separates them: an EMPTY SUCCESS is detached; a FAILURE refuses, as before.
+  if ! hub_branch="$(git -C "$MAIN_REPO" branch --show-current 2>/dev/null)"; then
+    echo "hub-worktree: could not read the branch at $MAIN_REPO — refusing (a branch this cannot name is never assumed detached)" >&2
+    exit 1
+  fi
+  [ -n "$hub_branch" ] || hub_branch="$DETACHED_SENTINEL"
   # #1919 — resolved ONCE, before anything is captured. A FAILED listing is not
   # an empty one: without the registered set the capture pass below cannot tell a
   # live worktree from scratch dirt, so it would copy the worktree as a gitlink
@@ -381,12 +523,25 @@ salvage() {
     echo "hub-worktree: salvage: the hub is CLEAN on '$hub_branch' — nothing to salvage" >&2
     exit 1
   fi
-  if [[ "$hub_branch" != "main" && "$hub_branch" != "master" ]]; then
+  if [[ "$hub_branch" != "main" && "$hub_branch" != "master" && "$hub_branch" != "$DETACHED_SENTINEL" ]]; then
     echo "hub-worktree: salvage: hub is on '$hub_branch' (not main/master)." >&2
     echo "   The WIP-preservation path for a stranded branch is: git push origin $hub_branch" >&2
     echo "   then recover the branch state; salvage targets the DIRTY-ON-MAIN hub." >&2
     exit 1
   fi
+  # ── A DETACHED hub IS a salvage subject, and refusing it was the reason a cell could not be
+  # repaired (agent-infra#4283 review, defect 1). Two of the four cells in #3932 were DETACHED HEAD with
+  # a dirty set on top (c2: detached, 84 dirty files), and the only sanctioned capture declined them —
+  # so the one lossless move available was unreachable, and the shapes that most needed it were the
+  # shapes it refused.
+  #   The off-main refusal above is about a STRANDED BRANCH: the work belongs on a branch that exists, so
+  # pushing that branch is the answer and salvage is not. A detached HEAD has NO branch to push; its
+  # commits are named by nothing, so a capture branch based on the detached HEAD is the only lossless
+  # move — same mechanics, same push, same cleanup (every revert below is `git show HEAD:path`, which is
+  # branch-agnostic). What changes is the ENDPOINT CLAIM, and it is stated rather than assumed: salvage
+  # returns the hub to **HEAD + CLEAN, still detached**; re-attaching is a separate move (the converge
+  # pass does it next, after the capture), and pretending otherwise here would be the same false PASS
+  # #2198 is about.
 
   echo "hub-worktree: salvage: fetching origin main…"
   git -C "$MAIN_REPO" fetch origin main --quiet
@@ -667,7 +822,14 @@ salvage() {
   fi
 
   echo ""
-  echo "✅ Salvage complete: dirty set captured on $BRANCH (pushed) and the hub is back to main+CLEAN."
+  if [[ "$hub_branch" == "$DETACHED_SENTINEL" ]]; then
+    echo "✅ Salvage complete: dirty set captured on $BRANCH (pushed) and the hub is back to HEAD+CLEAN"
+    echo "   at $(git -C "$MAIN_REPO" rev-parse --short HEAD 2>/dev/null || echo '?') — STILL DETACHED." >&2
+    echo "   Re-attaching to a base branch is a SEPARATE move (a detached HEAD has no branch to advance):" >&2
+    echo "     cell-checkout-converge.sh --repo $MAIN_REPO --apply    # attaches, then advances" >&2
+  else
+    echo "✅ Salvage complete: dirty set captured on $BRANCH (pushed) and the hub is back to main+CLEAN."
+  fi
   if (( reverted > 0 )) || (( removed > 0 )); then
     echo "   The hub cleanup named every path it reversed (above) — carry that list"
     echo "   into your report; a path you did not author is a sibling session's work."
@@ -703,7 +865,12 @@ salvage() {
 refresh() {
   local hub_branch porcelain head origin_head local_only changed count sha subj
 
-  hub_branch="$(git -C "$MAIN_REPO" branch --show-current 2>/dev/null || echo "detached")"
+  # An EMPTY SUCCESS is detached; a FAILURE refuses (the two are not the same answer — see salvage()).
+  if ! hub_branch="$(git -C "$MAIN_REPO" branch --show-current 2>/dev/null)"; then
+    echo "hub-worktree: refresh: could not read the branch at $MAIN_REPO — refusing." >&2
+    exit 1
+  fi
+  [ -n "$hub_branch" ] || hub_branch="$DETACHED_SENTINEL"
   if [[ "$hub_branch" != "main" && "$hub_branch" != "master" ]]; then
     echo "hub-worktree: refresh: refusing — the hub is on '$hub_branch' (not main/master)." >&2
     echo "   refresh advances a CLEAN hub's own branch to its upstream. An off-main hub" >&2
