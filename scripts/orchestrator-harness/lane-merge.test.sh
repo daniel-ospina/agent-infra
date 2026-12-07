@@ -2543,6 +2543,27 @@ new_o "$T/pr4015.tsv"
 run_req 'secrets (gitleaks)' 313 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-opaque-green.tsv"
 ck "…and the SAME name GREEN satisfies the surface (the chain is reached, no dead wait)" \
    $([ "$RC" = 11 ] && ! grep -q 'NOT PUBLISHED YET' <<<"$OUT" && grep -q 'launched the merge chain' <<<"$OUT" && echo 0 || echo 1)
+# ── 4014-m. A STALE MODULE MUST NOT BLANK THE FIX_REQUIRED MESSAGE (review F1 round 5) ──
+# This loop's stale-module guard DECLINES TO RESOLVE rather than aborting, so `LM_REQ_TRUSTED` stays 0,
+# every red is treated as required, and `emit_fix` is reached — where the message rendered the set
+# through `names_render`, a helper the guard had just found ABSENT. Measured on the shipped line shape:
+# `checks are RED: ` with the names gone, plus a bare `command not found`. That is the one state the
+# guard exists for, and the message is the only thing telling the operator what to fix.
+pr_open_4014
+new_o "$T/pr4014.tsv"
+printf 'docs\tcompleted\tfailure\t91\n' > "$T/checks-stale-red.tsv"
+# a STALE copy of the contract home: the resolver answers (so the guard is what fires), and the #4339
+# name helpers do not exist here — the rolling-deploy shape, reproduced.
+cat > "$OT/repo-authority.sh" <<'STALEMOD'
+resolve_required_checks() { REQ="pipeline-compliance"; REQ_SOURCE=protection; return 0; }
+merge_authority() { printf 'rail\n'; }
+STALEMOD
+OUT="$(PATH="$BIN:$PATH" GH_LOG="$T/gh.log" O="$OT" HOME="$T/home" LANE_MERGE_POLL=0 \
+      bash "$SCRIPT" 314 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-stale-red.tsv" 2>&1)"; RC=$?
+ck "a STALE contract home still names the RED check in FIX_REQUIRED (the guard declines, it does not abort)" \
+   $([ "$RC" = 10 ] && grep -qF 'required checks are RED: docs' <<<"$OUT" && echo 0 || echo 1)
+ck "…and no bare 'command not found' reaches the operator's surface" \
+   $(! grep -qi 'command not found' <<<"$OUT" && echo 0 || echo 1)
 echo
 if [ "$fail" -eq 0 ]; then
   printf '\033[32mALL %d lane-merge checks passed\033[0m\n' "$pass"

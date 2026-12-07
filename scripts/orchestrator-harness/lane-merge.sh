@@ -785,6 +785,18 @@ printf '%s %s\n' "${ISSUE:-}" "$(date +%s)" > "$PHASE_F" 2>/dev/null || true
 # account, so one extra read at startup is the price of not waiting on 24 checks nobody requires; it is
 # the same read `merge-one.sh` already pays once per chain.
 LM_REQ=""; LM_REQ_SRC=""; LM_REQ_TRUSTED=0
+# ⛔ ONE RENDERER, WITH A DEGRADED ARM (review F1 round 5, agent-infra#4339). The set is newline-
+# delimited, so every message that names it renders through `names_render` (repo-authority.sh). But
+# this loop's stale-module guard only DECLINES TO RESOLVE — it does not abort — so a render BELOW it
+# must not depend on a helper the guard just found absent: `emit_fix` then printed
+# `checks are RED: ` with the names gone (and a bare `command not found`) in exactly the state the
+# guard exists for. The shipped rule is used when it is there; the identical rule is spelled here
+# only for the degraded deploy, where a missing definition cannot be quoted from another file.
+lm_render() { # lm_render <newline-delimited names>
+  if command -v names_render >/dev/null 2>&1; then names_render "${1-}"; return 0; fi
+  printf '%s\n' "${1-}" | awk 'NF { printf "%s%s", (n++ ? " | " : ""), $0 }'
+  return 0
+}
 # ⛔ `--watch` MUST NOT PAY FOR IT (review P2, #4039 — verified). `--watch` never classifies a
 # check-run surface (it reads the chain's LOCAL state; the only `WATCH` tests in this file are the
 # `WAIT_S` cap guard and the `--watch` branch, both BELOW this block), so every `--watch` chunk would
@@ -845,9 +857,9 @@ lm_resolve_required_surface() {
       if [ -n "$LM_REQ" ]; then LM_REQ_TRUSTED=1; fi ;;
   esac
   if [ "$LM_REQ_TRUSTED" = 1 ]; then
-    # ⛔ `names_render`, not the raw value (#4339): the set is newline-delimited, and an operator
+    # ⛔ `lm_render`, not the raw value (#4339): the set is newline-delimited, and an operator
     # reading this line must see `secrets (gitleaks)` as ONE name rather than as a wrapped block.
-    say_err "lane-merge: required surface for $OR (source=$LM_REQ_SRC, contract=$_ra): $(names_render "$LM_REQ")"
+    say_err "lane-merge: required surface for $OR (source=$LM_REQ_SRC, contract=$_ra): $(lm_render "$LM_REQ")"
   else
     say_err "lane-merge: the required-check contract for $OR is UNREADABLE (source=${LM_REQ_SRC:-none}, contract=$_ra) — every check on this head is treated as required (fail-closed)"
   fi
@@ -2377,10 +2389,10 @@ while :; do
   # MERGE decision is still not made here: the chain re-reads the surface through the repo's own
   # authority (see the block that resolves `LM_REQ` above).
   if [ -n "${RED_ADV:-}" ]; then
-    log_line "… ADVISORY (not in $OR's required set: $(names_render "${LM_REQ:-none}")) — reported, NOT a fix round and NOT waited for: $(names_render "$RED_ADV")"
+    log_line "… ADVISORY (not in $OR's required set: $(lm_render "${LM_REQ:-none}")) — reported, NOT a fix round and NOT waited for: $(lm_render "$RED_ADV")"
   fi
   if [ -n "${REQ_MISSING:-}" ]; then
-    log_line "… required check(s) NOT PUBLISHED YET at head ${HEAD:0:12} — a missing required check is in flight, never green: $(names_render "$REQ_MISSING")"
+    log_line "… required check(s) NOT PUBLISHED YET at head ${HEAD:0:12} — a missing required check is in flight, never green: $(lm_render "$REQ_MISSING")"
   fi
   if [ -n "${RED_REQ:-}" ]; then
     # ── A FLAKE IS NOT A FIX (#2866) ──────────────────────────────────────────────────────────
@@ -2410,7 +2422,7 @@ while :; do
       esac
     fi
     [ "${lsick_action:-}" = "RERUN-FLAKE" ] && exit 11
-    emit_fix FIX_REQUIRED "this head's own required checks are RED: $(names_render "$RED_REQ")"
+    emit_fix FIX_REQUIRED "this head's own required checks are RED: $(lm_render "$RED_REQ")"
   fi
   # ⛔ THE WAIT IS ON THE REQUIRED SURFACE (#4014). `IF` is already required-only when the contract
   # was read (untouched otherwise), and an UNPUBLISHED required name is in flight too. Continuing to
@@ -2433,7 +2445,7 @@ while :; do
   # see DURING the wait — and it is the normal state for most of a wait, not a corner. The unpublished
   # names travel with it because a reason of `0` is not a count.
   if [ "${_eff:-}" != "${_last_if:-}" ] || [ $(( now - ${_last_say:-0} )) -ge 60 ]; then
-    log_line "… ${_eff} required check(s) outstanding at head ${HEAD:0:12}${REQ_MISSING:+ ($(names_render "$REQ_MISSING") not published yet)} — waiting ($(( deadline - now ))s left in this bound)"
+    log_line "… ${_eff} required check(s) outstanding at head ${HEAD:0:12}${REQ_MISSING:+ ($(lm_render "$REQ_MISSING") not published yet)} — waiting ($(( deadline - now ))s left in this bound)"
     _last_if="$_eff"; _last_say="$now"
   fi
   if [ "$now" -ge "$deadline" ]; then
@@ -2458,10 +2470,10 @@ while :; do
     # An unpublished required check is an IN FLIGHT reason, not an in-flight COUNT, so a bound reached
     # solely because it is missing would otherwise print `(0)` and send the reader after a slow CI run.
     if [ -n "${REQ_MISSING:-}" ]; then
-      log_line "… the ONLY thing outstanding is required check(s) not published at this head: $(names_render "$REQ_MISSING") — a required check that GitHub never reports leaves the merge blocked, so waiting is the correct direction"
+      log_line "… the ONLY thing outstanding is required check(s) not published at this head: $(lm_render "$REQ_MISSING") — a required check that GitHub never reports leaves the merge blocked, so waiting is the correct direction"
     fi
     disposition WAITING_CHECKS
-    verdict WAITING_CHECKS "checks still in flight after ${_waited}s${REQ_MISSING:+ (required and unpublished: $(names_render "$REQ_MISSING"))}"
+    verdict WAITING_CHECKS "checks still in flight after ${_waited}s${REQ_MISSING:+ (required and unpublished: $(lm_render "$REQ_MISSING"))}"
     exit 11
   fi
   # ⛔ WATCHDOG-VISIBLE PROGRESS, EVERY POLL (#3584 review, P1 — measured). `lane_bound`'s only working
@@ -2472,7 +2484,7 @@ while :; do
   if [ -n "$HB_F" ]; then
     printf '[lane-merge] heartbeat %s: %s required check(s) outstanding at head %s%s (%ss left in this bound)\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)" "${_eff:-?}" "${HEAD:0:12}" \
-      "${REQ_MISSING:+ ($(names_render "$REQ_MISSING") not published yet)}" \
+      "${REQ_MISSING:+ ($(lm_render "$REQ_MISSING") not published yet)}" \
       "$(( deadline - $(date +%s) ))" >> "$HB_F" 2>/dev/null || {
         say_err "lane-merge: the heartbeat target '$HB_F' became unwritable — progress is no longer visible to lane-bound.sh's ${IDLE_BOUND_S}s allowance; re-run with LANE_MERGE_HB pointing at the lane log."
         HB_F=""
