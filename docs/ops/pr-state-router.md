@@ -32,6 +32,12 @@ python3 tools/fleet/pr_state.py --repo owner/name --suppress --terminal-only   #
 python3 tools/fleet/pr_state.py --repo owner/name --cancelled            # what was cancelled + re-trigger
 ```
 
+⛔ `--json` means **stdout is ONE JSON body** — a `--suppress` pass sends its per-run progress to
+stderr, so the JSON stays parseable. The body's `terminal_arm` block carries `ran`, `not_applicable`
+and `disabled` alongside `proven_dead`/`refused`: an empty `proven_dead` alone cannot distinguish "the
+arm examined the population and proved nothing dead" from "the arm was skipped" or "it was DISABLED",
+and a machine consumer must not read silence as a clean pass.
+
 ## The actions
 
 | action | when | what it means |
@@ -77,7 +83,10 @@ a real red from repair.
 **An unreadable read is never a zero.** A check surface that could not be read is
 `WAIT:no-check-surface` with *that* reason (an empty-but-read surface keeps its own reason — the two
 are reported differently), and a queued-run inventory that could not be read renders the `Q` column
-as `?` with a header note, never `0` (its count is also `--suppress`'s `before=` figure). Only
+as `?` with a header note, never `0`. ⛔ The `Q` column counts the queued runs **on the open PRs in the
+table**; it is NOT `--suppress`'s `before=` figure, which is the WHOLE repo inventory (open PRs, `main`,
+and the terminal branches of the merged/closed arm) and therefore reads higher than the `Q` total by
+exactly the populations the table cannot hold. Only
 `--action` + `--only <pr>` produces a row: a bare `--action` would answer with whichever PR sorts
 first in the whole table. An **empty or truncated API body is a failed read**, not an empty surface:
 `gh` exits 0 with no body when a token or a proxy eats the answer, and that used to arrive as `[]` —

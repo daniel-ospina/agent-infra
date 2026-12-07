@@ -1432,7 +1432,17 @@ def main(argv):
 
     rc = 0
     cancelled, skipped, err = [], [], None
-    terminal_todo, terminal_kept = [], []
+    terminal_todo, terminal_kept, terminal_err, arm_ran = [], [], None, False
+
+    def say(*a):
+        """Progress for a cancel pass. With `--json` it goes to STDERR, so stdout stays ONE JSON body.
+
+        Without this, `--suppress --json` printed the per-run lines ahead of the JSON and the body
+        could not be parsed at all — which made the arm's own state (`ran` / `disabled`) unreachable
+        in exactly the mode a machine consumer uses, the surface the JSON fields were added for.
+        """
+        print(*a, file=sys.stderr if as_json else sys.stdout)
+
     if suppress_flag:
         if only is not None:
             # NOT APPLICABLE, not a failure: a `--only` population is one PR, so the open-PR listing it
@@ -1461,26 +1471,26 @@ def main(argv):
             cancelled, skipped, err = suppress(repo, [], dry_run=dry_run, terminal=terminal_todo)
         for c in cancelled:
             if c.get("arm") == TERMINAL_ARM:
-                print("suppress%s: run %s on %s — PR #%s %s (%s)" % (
+                say("suppress%s: run %s on %s — PR #%s %s (%s)" % (
                     " (dry-run)" if c.get("dry_run") else "", c["run_id"], c.get("branch"),
                     c["pr"], c.get("pr_state"), c.get("reason")))
             else:
-                print("suppress%s: PR #%s %s run %s (%s)" % (
+                say("suppress%s: PR #%s %s run %s (%s)" % (
                     " (dry-run)" if c.get("dry_run") else "", c["pr"], c["head_sha"][:12],
                     c["run_id"], c["action"]))
         for s in skipped:
-            print("suppress: PR #%s run %s NOT cancelled — %s" % (s.get("pr"), s["run_id"], s["why"]))
+            say("suppress: PR #%s run %s NOT cancelled — %s" % (s.get("pr"), s["run_id"], s["why"]))
         for k in terminal_kept:
             # EVERY refusal is printed, as the supersession reader logs its KEEPs: a pass can then be
             # audited from its output alone, and "cancelled nothing" carries the reasons that made it so.
-            print("suppress: run %s on %s KEPT — %s" % (k.get("run_id"), k.get("branch") or "?", k.get("why")))
+            say("suppress: run %s on %s KEPT — %s" % (k.get("run_id"), k.get("branch") or "?", k.get("why")))
         if arm_ran:
             # The arm's own arithmetic, so a refusal is as visible as a cancel: `kept` carries every
             # branch the arm declined, and "no queued run was even eligible" cannot read as "clean".
-            print("suppress: terminal arm — %d proven dead, %d refused (of %d queued run(s) read)" % (
+            say("suppress: terminal arm — %d proven dead, %d refused (of %d queued run(s) read)" % (
                 len(terminal_todo), len(terminal_kept), len(ctx.get("queued_runs") or [])))
         elif only is not None and not terminal_err:
-            print("suppress: terminal arm — NOT APPLICABLE (--only %s: a one-PR population cannot "
+            say("suppress: terminal arm — NOT APPLICABLE (--only %s: a one-PR population cannot "
                   "prove a branch terminal, so the closed-PR surface was never read)" % only)
         if not dry_run:
             # The measurement the issue asks for: the queue BEFORE and AFTER, re-read — never the
@@ -1491,16 +1501,24 @@ def main(argv):
                 after = None
                 print("suppress: the queue could not be re-read after the pass (%s)" % e, file=sys.stderr)
             before = ("%d" % len(ctx["queued_runs"])) if ctx.get("queued_runs") is not None else "?"
-            print("suppress: queued runs before=%s after=%s (cancelled=%d, not_cancelled=%d)" % (
+            say("suppress: queued runs before=%s after=%s (cancelled=%d, not_cancelled=%d)" % (
                 before, "?" if after is None else after, len(cancelled), len(skipped)))
         if err:
             print("suppress: %s" % err, file=sys.stderr)
             rc = 2
 
     if as_json:
+        # ⛔ WHETHER THE ARM RAN IS IN THE MACHINE-READABLE SURFACE TOO (#2866 review, cycle 3). The
+        # fleet's orchestrator MCP server reads this mode (`mcp-servers/orchestrator/server.py`), and
+        # an empty `proven_dead` list is otherwise identical for "ran, proved nothing dead", "never
+        # invoked" and "DISABLED" — the same defect the text path's `arm_ran` fixed, left uncovered
+        # here. `disabled` carries the reason, so a consumer can never read silence as a clean pass.
         print(json.dumps({"repo": repo, "rows": rows,
                           "suppressed": cancelled, "not_cancelled": skipped,
-                          "terminal_arm": {"proven_dead": terminal_todo, "refused": terminal_kept},
+                          "terminal_arm": {"ran": arm_ran,
+                                           "not_applicable": bool(suppress_flag and only is not None),
+                                           "disabled": terminal_err,
+                                           "proven_dead": terminal_todo, "refused": terminal_kept},
                           "suppression_error": err}, indent=2, sort_keys=True))
     else:
         print(render_table(rows, repo))

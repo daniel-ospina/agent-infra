@@ -1462,6 +1462,39 @@ def _(M):
         w.cleanup()
 
 
+@test("terminal-json-arm-state")
+def _(M):
+    """`--json` says whether the arm RAN — an empty `proven_dead` is not the same fact as "it never ran".
+
+    The fleet's orchestrator MCP server reads this mode, so a JSON body that cannot distinguish
+    "ran, proved nothing dead" from "disabled" is the cycle-2 defect one surface over.
+    """
+    w = World()
+    try:
+        w.prs([w.pr(7, "d" * 40), w.pr(8, "e" * 40)])
+        w.queued([])
+        # (a) no --suppress at all: the arm was never invoked.
+        rc, out, err = w.cli("--repo", REPO, "--json")
+        assert rc == 0, (rc, err)
+        body = json.loads(out)
+        assert body["terminal_arm"]["ran"] is False, body["terminal_arm"]
+        # (b) DISABLED (a possibly-truncated population): exit 2, and the reason is IN the JSON.
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--json", "--limit", "2")
+        assert rc == 2, (rc, err)
+        body = json.loads(out)
+        arm = body["terminal_arm"]
+        assert arm["ran"] is False and arm["disabled"], arm
+        assert "not known complete" in arm["disabled"], arm
+        # (c) NOT APPLICABLE (`--only`): exits 0, and the JSON says so rather than implying a pass.
+        w.view(w.pr(7, "d" * 40))
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--json", "--only", "7")
+        assert rc == 0, (rc, err)
+        arm = json.loads(out)["terminal_arm"]
+        assert arm["ran"] is False and arm["not_applicable"] is True and arm["disabled"] is None, arm
+    finally:
+        w.cleanup()
+
+
 @test("unreadable-board")
 def _(M):
     """An unreadable listing exits 2 and prints NO table — never 'no open PRs'."""
@@ -1760,6 +1793,18 @@ MUTATIONS = [
      '    if terminal_only and only is not None:',
      '    if False:',
      "`--terminal-only --only` silently cancels nothing instead of refusing"),
+    ("terminal-json-arm-state",
+     '                          "terminal_arm": {"ran": arm_ran,',
+     '                          "terminal_arm": {"ran": True,',
+     "`--json` reports an arm that ran for every pass, so a skipped/disabled arm reads as a clean one"),
+    ("terminal-json-arm-state",
+     '                                           "disabled": terminal_err,',
+     '                                           "disabled": None,',
+     "`--json` drops the DISABLED reason, so a consumer cannot tell an abstention from a clean pass"),
+    ("terminal-json-arm-state",
+     '        print(*a, file=sys.stderr if as_json else sys.stdout)',
+     '        print(*a)',
+     "`--suppress --json` mixes progress lines into stdout, so the JSON body cannot be parsed"),
 ]
 
 
