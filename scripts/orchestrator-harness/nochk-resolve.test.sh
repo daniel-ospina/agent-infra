@@ -232,11 +232,12 @@ OUT="$(run --retries 0)"
 [ "$(det "$OUT")" = "$(printf 'FAILED:ai-review-gate\npython-ci-gate')" ] \
   && ok "a TWO-name red set is recovered WHOLE (one name per line, none dropped)" \
   || bad "the recovery truncated the class to '$(det "$OUT")'"
-# …and the wire itself carries the set: the token is line one, the DETAIL is every name (the sweep
-# splits on the first TAB with parameter expansion, so a `cut -f1` line-by-line split is not used).
-[ "$(tok "$OUT")" = "RECOVERED" ] \
-  && ok "…and the wire still has ONE token (a multi-line detail does not become a second token)" \
-  || bad "a multi-line detail split the wire: token='$(tok "$OUT")'"
+# ⛔ (review P3 round 7) A ROW THAT CANNOT FAIL FOR THE REASON IT NAMES IS DEAD WEIGHT. An earlier
+# row here asserted `tok "$OUT" = RECOVERED` to "prove the wire keeps ONE token" — but `tok()` is
+# `${1%%<TAB>*}`, which yields the token whatever the payload's line count, so the row was green on
+# the PRE-FIX code and under every mutant of this diff. The property it claimed is covered by the row
+# above, which drives the SHIPPED `[nochk]` glue (a `cut -f1` split turns it into
+# `NOCHECKS:UNKNOWN:RECOVERED`). Deleted rather than reworded.
 
 # ══ CASE 6 — a TRUNCATED authority is never classified (#2704) ═════════════════════════════════
 case_ "case 6: a truncated authority surface is refused, never classified from part of the evidence"

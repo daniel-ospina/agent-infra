@@ -1002,7 +1002,13 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
 # was actually READ. Untrusted => EVERY name is required, i.e. the pre-#4014 behaviour, which is the
 # fail-closed default (see `lm_resolve_required_surface`).
 # ⛔ SPLIT ON NEWLINES ONLY (agent-infra#4339): `.split()` cut a whitespace-bearing name in two.
-required = [n for n in (sys.argv[2].split("\n") if len(sys.argv) > 2 and sys.argv[2] else []) if n.strip()]
+# ⛔ THE SAME SIX-ASCII-BLANK EMPTINESS RULE AS `name_list` / `check-class.py` (review P2 round 7).
+# This is the THIRD reader of the same value (it receives $LM_REQ straight from the resolver), so
+# `n.strip()` here made the "a line is a name in both readers or in neither" invariant FALSE for this
+# file: a required name consisting solely of NBSP/ is ONE name to the authority and to the sweep's
+# classifier, and NO name here — so `required` emptied, no `REQRED_COUNT` was printed, and the split
+# election degraded to "every red is required", silently changing what this loop waits for.
+required = [n for n in (sys.argv[2].split("\n") if len(sys.argv) > 2 and sys.argv[2] else []) if n.strip(" \t\r\v\f")]
 trusted = (len(sys.argv) > 3 and sys.argv[3] == "1")
 
 

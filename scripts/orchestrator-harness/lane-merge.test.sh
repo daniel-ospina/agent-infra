@@ -2550,6 +2550,22 @@ new_o "$T/pr4015.tsv"
 run_req 'secrets (gitleaks)' 313 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-opaque-green.tsv"
 ck "…and the SAME name GREEN satisfies the surface (the chain is reached, no dead wait)" \
    $([ "$RC" = 11 ] && ! grep -q 'NOT PUBLISHED YET' <<<"$OUT" && grep -q 'launched the merge chain' <<<"$OUT" && echo 0 || echo 1)
+# ⛔ AND THE THIRD READER USES THE SAME EMPTINESS RULE (review P2 round 7). A required name consisting
+# solely of NON-ASCII whitespace is ONE name to the authority and to the sweep's classifier; when this
+# loop's classifier used `n.strip()` it saw NO name, so `required` emptied, no REQRED_COUNT printed and
+# the split election degraded to "every red is required" — the same value, three readers, two answers.
+# ⛔ THE OBSERVABLE IS THE ADVISORY SPLIT, NOT THE MESSAGE. If this reader drops the non-ASCII name,
+# `required` empties, the classifier prints no REQRED_COUNT, the caller's fail-closed election makes
+# EVERY red required, and a red that is genuinely NOT required becomes a FIX round. So the fixture is:
+# required = [NBSP, unit]; surface = NBSP green, unit green, `junk` RED-and-advisory. Correct rule ->
+# exit 11 (the chain is reached, `junk` reported as ADVISORY). Dropped name -> exit 10 on `junk`.
+printf '\302\240\tcompleted\tsuccess\t83\njunk\tcompleted\tfailure\t85\n' > "$T/checks-nbsp-split.tsv"
+pr_open_4014
+new_o "$T/pr4016.tsv"
+run_req "$(printf '\302\240')" 315 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-nbsp-split.tsv"
+ck "a NON-ASCII whitespace required name is ONE name here too (the advisory split survives, no phantom fix round)" \
+   $([ "$RC" = 11 ] && grep -q 'ADVISORY' <<<"$OUT" && ! grep -q 'required checks are RED' <<<"$OUT" && echo 0 || echo 1)
+
 # ── 4014-m. A STALE MODULE MUST NOT BLANK THE FIX_REQUIRED MESSAGE (review F1 round 5) ──
 # This loop's stale-module guard DECLINES TO RESOLVE rather than aborting, so `LM_REQ_TRUSTED` stays 0,
 # every red is treated as required, and `emit_fix` is reached — where the message rendered the set
