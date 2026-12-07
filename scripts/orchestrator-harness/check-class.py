@@ -48,7 +48,12 @@ def main() -> int:
     # which cut `secrets (gitleaks)` into `secrets` and `(gitleaks)`, two required checks that can
     # never appear on a surface. The list is newline-delimited precisely so that a name is opaque;
     # blank/whitespace-only lines are not names and are dropped, and a name is never trimmed.
-    want = [n for n in (os.environ.get('REQ') or '').split('\n') if n.strip()]
+    # ⛔ THE SAME EMPTINESS RULE AS `name_list` (review P2 round 6, agent-infra#4339): ASCII blanks
+    # only — exactly the six bytes `LC_ALL=C awk ... /^[[:space:]]*$/` drops in repo-authority.sh.
+    # `n.strip()` uses Python's `str.isspace()`, a SUPERSET (NBSP, \x1c-\x1f, U+2028), so the two
+    # readers disagreed about the same bytes: a whitespace-only override was ONE name to the
+    # authority and NO names to this file — a nameless contract that routed instead of refusing.
+    want = [n for n in (os.environ.get('REQ') or '').split('\n') if n.strip(' \t\r\v\f')]
     # ⛔ ALLOW-LISTS, NEVER A DENY-LIST (agent-infra#1714). A conclusion is NON-RED only if it is NAMED
     # here - the identical five spellings admin-merge.sh (NON_RED_CONC) and record-review.sh
     # (target_head_red) use, so the harness and the merge rail cannot disagree. 'not in the red set' is

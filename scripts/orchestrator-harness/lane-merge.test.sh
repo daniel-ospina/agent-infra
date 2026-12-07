@@ -1014,8 +1014,15 @@ printf 'newhead1\n' > "$OT/state/lanemerge-68.lasthead"   # the head those names
 API_BODY="$T/gh-body2.log"; : > "$API_BODY"
 OUT="$(REPO_PATH="${REPO_PATH:-$RUN_REPO}" PATH="$BIN:$PATH" GH_LOG="$API_BODY" O="$OT" HOME="$T/home" LANE_MERGE_POLL=0 MERGED_API_FAIL=1 \
       bash "$SCRIPT" 68 --watch --repo o/r --pr-tsv "$T/pr-open20.tsv" 2>&1)"; RC=$?
-ck "…and an unreadable-read hand-off DOES record the CI names it actually read (without claiming CI finished)" \
-   $([ "$RC" = 13 ] && grep -q 'A CI run was read at THIS head' "$API_BODY" && grep -q 'lint,unit' "$API_BODY" \
+# ⛔ ONE NAME PER LINE IN THE HAND-OFF COMMENT (review P2 round 6, agent-infra#4339). The names are
+# stored one per line; `tr '\n' ','` flattened them back into `lint,unit`, which cannot be told apart
+# from a check literally named that (or from `lint,u` + `nit`) — the ambiguity this change removes
+# everywhere else, in the ONE artifact the next holder reads to know what to fix.
+ck "…and an unreadable-read hand-off DOES record the CI names it actually read (one per line, no comma join)" \
+   $([ "$RC" = 13 ] && grep -q 'A CI run was read at THIS head' "$API_BODY" \
+      && grep -q 'Last failing check names observed (one per line)' "$API_BODY" \
+      && grep -qx '    - lint' "$API_BODY" && grep -qx '    - unit' "$API_BODY" \
+      && ! grep -q 'lint,unit' "$API_BODY" \
       && ! grep -q 'read to terminal' "$API_BODY" && echo 0 || echo 1)
 
 # …but names recorded at a DIFFERENT head are not rendered at this one (they are not "already done")

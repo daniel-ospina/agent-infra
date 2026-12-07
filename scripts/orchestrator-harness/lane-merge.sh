@@ -1593,7 +1593,14 @@ post_handoff() { # post_handoff <verdict-token> <reason>
       printf -- '- A CI run was read at THIS head; the failing names observed are recorded below.\n'
     fi
     if [ "$_last_current" = 1 ]; then
-      printf -- '- Last failing check names observed: `%s`\n' "$(tr '\n' ',' < "$LAST_F" | sed 's/,$//')"
+      # ⛔ ONE NAME PER LINE, NEVER A COMMA- OR SPACE-RE-JOIN (review P2 round 6, agent-infra#4339).
+      # `$LAST_F` holds the RED set one name per line; `tr '\n' ','` flattened it back into the exact
+      # ambiguity this change removes — `docs,secrets (gitleaks)` cannot be told apart from a check
+      # literally named that, or from two checks `secrets` and `(gitleaks)`. This comment is what the
+      # NEXT holder reads to know what to fix, so a mis-split name sends them after a check that does
+      # not exist — the one class the issue orders fixed in this same change.
+      printf -- '- Last failing check names observed (one per line):\n'
+      sed -e 's/^/    - /' "$LAST_F" 2>/dev/null
     fi
     _rs="$(round_of)"; [ "$_rs" -gt "$MAX_ROUNDS" ] && _rs="$MAX_ROUNDS"   # never render "4/3"
     # ⛔ THE BOX ARM MUST NOT RENDER A BUDGET IT DID NOT SPEND (round-21 review, P2). This line was

@@ -232,7 +232,7 @@ eqv "a TAB inside a one-line value is ONE name, not two (no silent re-split)" "r
 # normaliser are GONE: both readers split the SAME newline-delimited value on newlines and compare
 # whole lines, so they agree by construction without a third definition in between. This pin is the
 # line `name_list` implements in bash (`awk 'NF'`) — a revert of either side turns it red.
-_CLS_RULE="want = [n for n in (os.environ.get('REQ') or '').split('\\n') if n.strip()]"
+_CLS_RULE="want = [n for n in (os.environ.get('REQ') or '').split('\\n') if n.strip(' \\t\\r\\v\\f')]"
 # Capture, then classify in the SHELL — never `… | grep -qF`: the quiet grep exits at
 # its FIRST match, the upstream `grep -vE` takes SIGPIPE (141), and under `pipefail`
 # a FAILING drift guard reads as a pass (#864's class; the producer here writes the
@@ -250,6 +250,25 @@ _agree() { # _agree <set> -> both readers' verdicts on the SAME value, using the
     "$(REQ="${1:-}" python3 -c 'import os;print("required" if "ai-review-gate" in [n for n in (os.environ.get("REQ") or "").split("\n") if n.strip()] else "not-required")')"
 }
 eqv "both readers agree a newline-delimited set REQUIRES the gate" "authority=gate classifier=required" "$(_agree "$(nl3 ai-review-gate docs)")"
+# ⛔ A WHITESPACE-ONLY LINE IS A NAME IN BOTH READERS OR IN NEITHER (review P2 round 6, #4339).
+# `awk 'NF'` and Python's `str.strip()` are DIFFERENT functions: NF is 0 only for spaces/tabs, while
+# `strip()` also eats \r, NBSP, \x1c-\x1f and U+2028. On a value of one `\r` the authority carried a
+# name and the classifier carried none — a NAMELESS contract that ROUTED (`rail`) instead of being
+# discarded, the round-8 B3 arm. Both sides now use the six ASCII blanks, so these two rows are the
+# invariant: an ASCII-blank-only line is NO name (the override is discarded loudly and the repo's own
+# declaration is used), and a non-ASCII-whitespace line is ONE name in both readers.
+eqv "a lone CR is NOT a name: the override is discarded and the repo declaration is used" "protection" \
+  "$( REQ_OVERRIDE="$(printf '\r')"; REQ=''; REQ_SOURCE=''; resolve_required_checks daniel-ospina/agent-infra "$G" 2>"$TMP/cr.err"; printf '%s' "${REQ_SOURCE:-<EMPTY>}" )"
+grep -q 'whitespace-only' "$TMP/cr.err" 2>/dev/null \
+  && { echo "  ✅ …and it is discarded LOUDLY (a nameless contract must never route silently)"; PASS=$((PASS+1)); } \
+  || { echo "  ❌ the CR-only override was not reported: err=[$(cat "$TMP/cr.err" 2>/dev/null)]"; FAIL=$((FAIL+1)); }
+# NBSP is NOT one of the six ASCII blanks, so it IS one name — in both readers. Asserted as the
+# AGREEMENT (the classifier lists the same single entry the authority matches against), never as a
+# particular verdict: what matters is that neither reader invents or drops a name the other sees.
+eqv "a non-ASCII whitespace line is ONE name to the authority" "rail" \
+  "$( merge_authority "$(printf '\302\240')" )"
+eqv "…and the SAME single name to the classifier (agreement, not a verdict)" "PENDING:$(printf '\302\240')" \
+  "$(printf '[{"name":"x","state":"SUCCESS"}]' | REQ="$(printf '\302\240')" REVIEW_GATE=ai-review-gate python3 "$HERE/check-class.py" 2>/dev/null)"
 eqv "a set WITHOUT the gate: both readers agree it is NOT required (the other direction)" "authority=rail classifier=not-required" "$(_agree "$(nl3 pipeline-compliance docs)")"
 # ⛔ AN EXOTIC WHITESPACE INSIDE A NAME IS ORDINARY NOW, AND THAT IS THE FIX (agent-infra#4339). These
 # three bytes used to split for Python's `str.split()` and not for bash, which is why a python
@@ -808,7 +827,7 @@ _RA_CODE="$(grep -vE '^[[:space:]]*#' "$RA")"
 _rule_ok=1
 grep -qF 'name_list() {' <<<"$_RA_CODE" || _rule_ok=0
 grep -qF 'name_in_list() {' <<<"$_RA_CODE" || _rule_ok=0
-grep -qF "printf '%s\\n' \"\${1-}\" | awk 'NF'" <<<"$_RA_CODE" || _rule_ok=0
+grep -qF "LC_ALL=C awk 'length(\$0) && \$0 !~ /^[[:space:]]*\$/'" <<<"$_RA_CODE" || _rule_ok=0
 grep -qF "case \$'\\n'\"\$_l\"\$'\\n' in" <<<"$_RA_CODE" || _rule_ok=0
 # The twins: the python normaliser, the whitespace refusal, and the comma-screened override.
 if grep -qE '_normalise_set|_unrepresentable|_override_usable|split\(\)' <<<"$_RA_CODE"; then _rule_ok=0; fi

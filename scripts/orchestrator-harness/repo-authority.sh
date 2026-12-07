@@ -99,7 +99,15 @@ pricing-artifact"
 # byte preserved. ⛔ `awk 'NF'` tests the line and prints `$0` UNTOUCHED, so a name's internal runs of
 # whitespace survive exactly — a `tr`/`join`/`.split()` anywhere in this file is the defect.
 name_list() {
-  printf '%s\n' "${1-}" | awk 'NF'
+  # ⛔ THE EMPTINESS RULE IS ASCII WHITESPACE, SPELLED IDENTICALLY IN check-class.py (review P2
+  # round 6, agent-infra#4339). `awk 'NF'` alone is NOT the same rule: NF is 0 only for a line of
+  # SPACES/TABS, so a line holding a single `\r` (a CRLF artefact) SURVIVED here while Python's
+  # `str.strip()` dropped it — and a line holding NBSP was the mirror image. The two readers then
+  # disagreed about the same bytes, and a NAMELESS contract could ROUTE (`rail` here, nothing in the
+  # classifier) instead of being discarded — the round-8 B3 arm, regressed by the deletion of the
+  # python normaliser. LC_ALL=C fixes `[[:space:]]` to the six ASCII blanks, and check-class.py strips
+  # exactly `" \t\r\v\f"`, so a line is a name in BOTH readers or in NEITHER.
+  printf '%s\n' "${1-}" | LC_ALL=C awk 'length($0) && $0 !~ /^[[:space:]]*$/'
 }
 
 # name_in_list <name> <newline-delimited list> — rc 0 iff <name> is one WHOLE entry.
@@ -303,7 +311,9 @@ required_checks() {
   # so joining here would re-create the defect (#4339). `awk 'NF'` drops blank lines and prints `$0`
   # untouched, so `secrets (gitleaks)` stays ONE entry with its space.
   # ⛔ `!seen[$0]++` keys the WHOLE LINE, which is exactly the identity a dedupe here must use.
-  joined="$(printf '%s\n' "$raw" | awk 'NF && !seen[$0]++')"
+  # ⛔ THE SAME EMPTINESS RULE AS `name_list` (review P2 round 6): a CRLF artefact (`\r`) is not a name,
+  # and ONE rule must decide that everywhere or the readers disagree about the same bytes.
+  joined="$(printf '%s\n' "$raw" | LC_ALL=C awk 'length($0) && $0 !~ /^[[:space:]]*$/ && !seen[$0]++')"
   [ -n "$joined" ] || return 1
   printf '%s\n' "$joined"
 }

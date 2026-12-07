@@ -3016,9 +3016,10 @@ case "$LAST" in
     # `:3269-3271`, "stripped of a reusable-workflow caller prefix (`<caller> / <called>`, which gh
     # renders for a `workflow_call` job)"). It is NOT a substring match: `REVIEW_GATE=compliance`
     # must never select `pipeline-compliance` — the round-12 review recorded exactly that substring
-    # behaviour as a §5.1 bypass, and test-gates.sh pins it. `$REVIEW_GATE` can only ever BE the
-    # bare job name for such a repo, because a context containing a space is refused outright by
-    # `repo-authority.sh::_unrepresentable`, so suffix matching is the only form that can name it.
+    # behaviour as a §5.1 bypass, and test-gates.sh pins it. A context name containing a space is
+    # REPRESENTABLE and matched exactly first (agent-infra#4339 removed the refusal that used to
+    # forbid it), so the suffix match below is a FALLBACK for the `<caller> / <job>` composite form,
+    # never the only form that can name a spaced gate.
     #
     # ⛔ AND A WIDENED MATCH IS NEVER DECIDED BY ROW ORDER. Stripping the caller prefix means two
     # rows can canonicalise to the gate, so "the first one that matches" can take a green
