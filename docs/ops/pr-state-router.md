@@ -143,8 +143,11 @@ window** (`PR_STATE_TERMINAL_GRACE_S`, 300 s), a run that postdates the close on
 open-PR population that is not known **complete** (a listing that returned `--limit` rows, or an
 unreadable default branch), and a **queued-run inventory the pass could not read completely** (a
 `total_count` above the `PR_STATE_QUEUE_PAGES` budget of 1000 runs, a SHORT page — a proxy clamping
-`per_page` — a missing `total_count`, or an empty page while the API reports more: every one of those is
-a failed read, never a partial queue presented as the whole one) — then the arm is DISABLED, names why on stderr, and the pass **exits 2**,
+`per_page` — a missing or boolean `total_count`, or an empty page while the API reports more: every one
+of those is a failed read, never a partial queue presented as the whole one). ⚠️ The one shape that is
+NOT a failed read is a last page whose row count differs from `total_count` by a run or two: that is
+live churn (a run completing as the answer is built — measured: `total_count: 13` with 12 rows), and a
+missing run is the safe direction anyway, since it stays queued for the next pass — then the arm is DISABLED, names why on stderr, and the pass **exits 2**,
 because a pass that could not read the population is never "nothing to do". With `--only` the arm is
 **not applicable** rather than failed: it is skipped, no error, it prints `NOT APPLICABLE` (never the
 arm's own arithmetic — "0 proven dead of N read" would claim an examination that did not happen), and

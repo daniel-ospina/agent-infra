@@ -1555,6 +1555,43 @@ def _(M):
                                                      "head_repository": {"full_name": REPO}}]})
         rc, out, err = w.cli("--repo", REPO)
         assert "? queued runs on ? PRs" in out, out
+        # A BOOLEAN total_count is not a count (`bool` is an `int` subclass, so `isinstance(tc, int)`
+        # let a normalising proxy reopen the `or 0` hole: every completeness check went dead).
+        for bad in (False, True):
+            w.write("queued-1.json", {"total_count": bad,
+                                      "workflow_runs": [{"id": 8, "head_sha": "%040d" % 1,
+                                                         "head_branch": "b", "name": "CI",
+                                                         "head_repository": {"full_name": REPO}}]})
+            rc, out, err = w.cli("--repo", REPO)
+            assert "? queued runs on ? PRs" in out, (bad, out)
+    finally:
+        w.cleanup()
+
+
+@test("queued-total-churn")
+def _(M):
+    """A `total_count` that disagrees with its own page by one is CHURN, not truncation — measured live.
+
+    GitHub answered `total_count: 13` with 12 rows (one run completed as the answer was built). Counting
+    that as a failed read disabled BOTH arms on a healthy queue; a missing run is also the safe
+    direction (it stays queued, so the next pass reads it).
+    """
+    w = World()
+    try:
+        w.prs([])
+        w.write("queued-1.json", {"total_count": 13,
+                                  "workflow_runs": [{"id": 4000 + i, "head_sha": "%040d" % i,
+                                                     "head_branch": "b-%d" % i,
+                                                     "head_repository": {"full_name": REPO},
+                                                     "name": "CI", "status": "queued"}
+                                                    for i in range(12)]})
+        rc, out, err = w.cli("--repo", REPO, "--json")
+        assert rc == 0, (rc, err)
+        q = json.loads(out)["queue"]
+        assert q["known"] is True and q["queued_runs"] == 12, q
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert "could not be read" not in err, err
     finally:
         w.cleanup()
 
@@ -1601,6 +1638,17 @@ def _(M):
                                                     for i in range(100)]})
         rc, out, err = w.cli("--repo", REPO)
         assert "? queued runs on ? PRs" in out, out           # default budget = 10 pages
+        # DISTINCT pages: the same 100 rows served fifteen times would satisfy a row-count assertion
+        # without proving the pagination advanced (review, cycle 9).
+        for pg in range(1, 17):
+            w.write("queued-%d.json" % pg, {"total_count": 1500,
+                                            "workflow_runs": [{"id": pg * 1000 + i,
+                                                               "head_sha": "%040d" % (pg * 100 + i),
+                                                               "head_branch": "b-%d-%d" % (pg, i),
+                                                               "head_repository": {"full_name": REPO},
+                                                               "name": "CI", "status": "queued",
+                                                               "created_at": "2025-01-01T00:00:00Z"}
+                                                              for i in range(100)]})
         os.environ["PR_STATE_QUEUE_PAGES"] = "16"
         try:
             rc, out, err = w.cli("--repo", REPO, "--json")
@@ -1609,6 +1657,16 @@ def _(M):
         assert rc == 0, (rc, err)
         q = json.loads(out)["queue"]
         assert q["known"] is True and q["queued_runs"] == 1500, q
+        # The MEASUREMENT the issue asks for must obey the same budget: a hard-wired 10-page re-read
+        # reported `after=?` plus a refusal-shaped stderr line naming a knob the operator had just set.
+        os.environ["PR_STATE_QUEUE_PAGES"] = "16"
+        try:
+            rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        finally:
+            os.environ.pop("PR_STATE_QUEUE_PAGES", None)
+        assert rc == 0, (rc, err)
+        assert "could not be re-read" not in err, err
+        assert "before=1500 after=1500" in out, out
     finally:
         w.cleanup()
 
@@ -1889,9 +1947,17 @@ MUTATIONS = [
      '        except ZeroDivisionError as e:',
      "a truncated body escapes as a JSONDecodeError traceback instead of a named ReadError"),
     ("suppress-unknown-queue",
-     '    if rows and not all(r.get("queued_known", True) for r in rows):',
-     '    if False:',
+     '        if not ctx.get("queued_known"):',
+     '        if False:',
      "a suppression pass that could enumerate NOTHING reports success (cancelled=0, exit 0)"),
+    ("queued-budget-override",
+     '                after = sum(len(v) for v in read_queued(repo, page_limit=ctx.get("queue_pages") or 10).values())',
+     '                after = sum(len(v) for v in read_queued(repo).values())',
+     "the post-pass re-read ignores the page budget, so a raised knob still reports after=? and a refusal"),
+    ("queued-inventory-truncated",
+     '        if not isinstance(tc, int) or isinstance(tc, bool):',
+     '        if not isinstance(tc, int):',
+     "a BOOLEAN total_count passes the count check, so completeness cannot be confirmed and is not"),
     ("workflow-listing-unreadable",
      '"repos/%s/actions/runs?head_sha=%s&per_page=100" % (repo, sha)])\n    except ReadError:\n        return None',
      '"repos/%s/actions/runs?head_sha=%s&per_page=100" % (repo, sha)])\n    except ReadError:\n        return {}',
@@ -2056,17 +2122,17 @@ MUTATIONS = [
      '                          "dry_run": False,',
      "the JSON body has no dry-run marker, so a preview is counted as a drain"),
     ("queued-inventory-truncated",
-     '    if len(out) < total:',
+     '    if page > page_limit and len(out) < total:',
      '    if False:',
      "a queue larger than the page budget is reported as the whole queue (a partial read dressed as complete)"),
+    ("queued-total-churn",
+     '    if page > page_limit and len(out) < total:',
+     '    if len(out) < total:',
+     "a total_count that differs from its own rows by one under churn DISABLES both arms on a healthy queue"),
     ("queued-short-page",
      '        if page * 100 < total and (not runs or len(runs) < 100):',
      '        if False:',
      "a SHORT page inside the budget is accepted, so a per_page-clamping proxy understates the queue"),
-    ("queued-inventory-truncated",
-     '        if not isinstance(tc, int):',
-     '        if False:',
-     "a payload with no total_count is read as complete (`or 0` made every completeness check unfireable)"),
     ("queued-budget-override",
      '            pages = max(1, int(env("PR_STATE_QUEUE_PAGES") or 10))',
      '            pages = 10',

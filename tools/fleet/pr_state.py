@@ -621,11 +621,18 @@ def read_queued_runs(repo, page_limit=10):
     `?` (never `0`) and a `--suppress` pass exits 2 — cancelling nothing.
     """
     out, page, total = [], 1, 0
+    # NOTE ON THE ROW-COUNT INVARIANT (#2866 review, cycle 9): completeness is counted in ROWS, and the
+    # read is offset-paginated (`page*100`), so a queue that COMPLETES runs while it is being read can
+    # shift a run past the window and leave it unread while `len(out) == total`. That direction is safe
+    # — the run stays `queued`, so the NEXT pass reads it, and nothing is cancelled on the strength of
+    # a run that was never seen — and it is not silently reported as an error either. What is refused
+    # is the arithmetic that can be PROVEN wrong: a short page, an empty page with rows outstanding, a
+    # missing/unnamed `total_count`, and a total above the budget.
     while page <= page_limit:
         d = gh_json(["api", "repos/%s/actions/runs?status=queued&per_page=100&page=%d" % (repo, page)])
         runs = d.get("workflow_runs") or []
         tc = d.get("total_count")
-        if not isinstance(tc, int):
+        if not isinstance(tc, int) or isinstance(tc, bool):
             # A missing/unnamed total cannot confirm completeness, so it is a FAILED read — the same
             # rule as an empty body. (`or 0` used to make every completeness check unfireable.)
             raise ReadError("the queued-run read (page %d) carried no numeric total_count (%r) — "
@@ -654,7 +661,16 @@ def read_queued_runs(repo, page_limit=10):
         if not runs or page * 100 >= total:
             break
         page += 1
-    if len(out) < total:
+    # ⛔ THE BUDGET IS THE ONLY CASE WHERE A SHORTFALL IS PROVABLE TRUNCATION (#2866 review, cycle 9;
+    # measured live). The loop ends either because the page budget ran out (`page > page_limit`, with
+    # rows still outstanding — the queue is larger than this pass reads) or because the last page was
+    # reached (`page*100 >= total`). On the last page GitHub's own `total_count` and its rows can differ
+    # by one under live churn — measured on tortoise 2026-12-07: `total_count: 13`, 12 rows, one run
+    # completing as the answer was built. Counting that as a failed read disabled BOTH arms on a
+    # healthy queue, and a pass that cannot run on a busy repo protects nothing. A missing run is also
+    # the SAFE direction here: it stays queued, so the next pass sees it, and nothing was cancelled on
+    # the strength of a run that was never read.
+    if page > page_limit and len(out) < total:
         raise ReadError("read %d of %d queued runs before the %d-page budget ran out — refusing to "
                         "report a partial queue as the whole one (raise PR_STATE_QUEUE_PAGES)"
                         % (len(out), total, page_limit))
@@ -866,10 +882,9 @@ def build_rows(repo, limit=100, only=None, threads=6, ctx=None):
     """
     prs = read_prs(repo, limit, only=only)
     authority = read_authority(repo)
-    queued_runs = None
-    queue_error = None
+    queued_runs, queue_error = None, None
+    pages = 10
     try:
-        pages = 10
         try:
             pages = max(1, int(env("PR_STATE_QUEUE_PAGES") or 10))
         except ValueError:
@@ -890,6 +905,7 @@ def build_rows(repo, limit=100, only=None, threads=6, ctx=None):
         ctx["queued_runs"] = queued_runs
         ctx["queued_known"] = queued_by_head is not None
         ctx["queue_error"] = queue_error
+        ctx["queue_pages"] = pages
         ctx["open_heads"] = {(p.get("headRefOid") or "").lower() for p in prs if p.get("headRefOid")}
         ctx["open_keys"] = {run_key(((p.get("headRepository") or {}).get("nameWithOwner") or ""),
                                      p.get("headRefName") or "") for p in prs}
@@ -1239,14 +1255,13 @@ def suppress(repo, rows, dry_run=False, terminal=None):
     population — runs on branches with no open PR — so it cannot be derived from `rows`, and it is
     passed in already-decided so this function stays a cancel loop with one re-read per run.
 
-    ⛔ A PASS THAT COULD NOT ENUMERATE ANYTHING IS NOT A PASS THAT FOUND NOTHING. With an unreadable
-    queued-run inventory every row's `queued_runs` is empty, so the loop below would cancel nothing,
-    report `cancelled=0` and exit 0 — a success signal for a pass that never ran, against this
-    module's own contract ("`--suppress` returns 2 when the cancel pass could not be completed").
+    ⛔ A PASS THAT COULD NOT ENUMERATE ANYTHING IS NOT A PASS THAT FOUND NOTHING — but the INVENTORY
+    failure is reported by `main`, ONCE, in every pass mode, with its reason (#2866 review, cycle 9).
+    The generic sentence that used to live here was wrong for the refusal cases it also covered: a
+    queue above the page budget or a SHORT page never "succeeds on a re-run", so "re-run `--suppress`
+    when the read succeeds" was a remedy that could never be taken — and on a repo with open PRs it was
+    the LAST line on the wire, after the accurate one.
     """
-    if rows and not all(r.get("queued_known", True) for r in rows):
-        return [], [], ("the queued-run inventory could not be read, so no queued run could be "
-                        "enumerated and NOTHING was cancelled — re-run --suppress when the read succeeds")
     todo = [r for r in rows if r["action"] in SUPPRESS_ACTIONS]
     terminal = list(terminal or [])
     cancelled, skipped, error = [], [], None
@@ -1524,7 +1539,8 @@ def main(argv):
             # The inventory failure, named ONCE, for every pass mode (a `--dry-run` or `--terminal-only`
             # pass never reaches the post-pass re-read, which was the only place this reason surfaced —
             # and there it was misdescribed as a consequence of the pass).
-            print("suppress: the queued-run inventory could not be read — %s"
+            print("suppress: the queued-run inventory could not be read — %s — NOTHING was cancelled, "
+                  "in either arm (a budget or short-page refusal is not a transient 'try again')"
                   % (ctx.get("queue_error") or "unknown reason"), file=sys.stderr)
         if terminal_err:
             # ⛔ A DISABLED ARM IS NOT "NOTHING TO DO" (#2866 review P1). The arm exists because the
@@ -1566,7 +1582,7 @@ def main(argv):
             # The measurement the issue asks for: the queue BEFORE and AFTER, re-read — never the
             # arithmetic from what we think we cancelled.
             try:
-                after = sum(len(v) for v in read_queued(repo).values())
+                after = sum(len(v) for v in read_queued(repo, page_limit=ctx.get("queue_pages") or 10).values())
             except ReadError as e:
                 after = None
                 print("suppress: the queue could not be re-read after the pass (%s)" % e, file=sys.stderr)
