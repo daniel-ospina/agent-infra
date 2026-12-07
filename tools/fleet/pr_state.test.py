@@ -1539,6 +1539,76 @@ def _(M):
         assert rc == 2, (rc, out, err)
         assert "partial queue" in err, err
         assert w.cancelled_ids() == [], w.cancelled_ids()
+        # A dry run never reaches the post-pass re-read: the REASON must still be printed, and it must
+        # be the cause (a budget), not the generic "could not be read".
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only", "--dry-run")
+        assert rc == 2, (rc, out, err)
+        assert "page budget" in err, err
+        assert w.cancelled_ids() == [], w.cancelled_ids()
+        # ...and the machine-readable surface carries it too.
+        rc, out, err = w.cli("--repo", REPO, "--json")
+        body = json.loads(out)
+        assert body["queue"]["known"] is False and "page budget" in (body["queue"]["error"] or ""), body
+        # A payload with NO total_count cannot confirm completeness either.
+        w.write("queued-1.json", {"workflow_runs": [{"id": 7, "head_sha": "%040d" % 1,
+                                                     "head_branch": "b", "name": "CI",
+                                                     "head_repository": {"full_name": REPO}}]})
+        rc, out, err = w.cli("--repo", REPO)
+        assert "? queued runs on ? PRs" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("queued-short-page")
+def _(M):
+    """A SHORT page inside the budget is an incomplete read: a proxy clamping per_page must not pass.
+
+    Measured shape: `per_page` clamped to 30, `total_count: 300` -> 90 rows returned with `known: true`;
+    the budget test cannot see it, because 90 < 1000.
+    """
+    w = World()
+    try:
+        w.prs([])
+        w.write("queued-1.json", {"total_count": 300,
+                                  "workflow_runs": [{"id": 2000 + i, "head_sha": "%040d" % i,
+                                                     "head_branch": "b-%d" % i,
+                                                     "head_repository": {"full_name": REPO},
+                                                     "name": "CI", "status": "queued"}
+                                                    for i in range(30)]})
+        rc, out, err = w.cli("--repo", REPO)
+        assert rc == 0, (rc, err)
+        assert "? queued runs on ? PRs" in out, out
+        rc, out, err = w.cli("--repo", REPO, "--suppress")
+        assert rc == 2, (rc, out, err)
+        assert "short page" in err and "INCOMPLETE" in err, err
+        assert w.cancelled_ids() == [], w.cancelled_ids()
+    finally:
+        w.cleanup()
+
+
+@test("queued-budget-override")
+def _(M):
+    """`PR_STATE_QUEUE_PAGES` is the remedy the refusal names, so raising it must actually work."""
+    w = World()
+    try:
+        w.prs([])
+        w.write("queued-1.json", {"total_count": 1500,
+                                  "workflow_runs": [{"id": 3000 + i, "head_sha": "%040d" % i,
+                                                     "head_branch": "b-%d" % i,
+                                                     "head_repository": {"full_name": REPO},
+                                                     "name": "CI", "status": "queued",
+                                                     "created_at": "2025-01-01T00:00:00Z"}
+                                                    for i in range(100)]})
+        rc, out, err = w.cli("--repo", REPO)
+        assert "? queued runs on ? PRs" in out, out           # default budget = 10 pages
+        os.environ["PR_STATE_QUEUE_PAGES"] = "16"
+        try:
+            rc, out, err = w.cli("--repo", REPO, "--json")
+        finally:
+            os.environ.pop("PR_STATE_QUEUE_PAGES", None)
+        assert rc == 0, (rc, err)
+        q = json.loads(out)["queue"]
+        assert q["known"] is True and q["queued_runs"] == 1500, q
     finally:
         w.cleanup()
 
@@ -1986,9 +2056,21 @@ MUTATIONS = [
      '                          "dry_run": False,',
      "the JSON body has no dry-run marker, so a preview is counted as a drain"),
     ("queued-inventory-truncated",
-     '    if total > page_limit * 100:',
+     '    if len(out) < total:',
      '    if False:',
      "a queue larger than the page budget is reported as the whole queue (a partial read dressed as complete)"),
+    ("queued-short-page",
+     '        if page * 100 < total and (not runs or len(runs) < 100):',
+     '        if False:',
+     "a SHORT page inside the budget is accepted, so a per_page-clamping proxy understates the queue"),
+    ("queued-inventory-truncated",
+     '        if not isinstance(tc, int):',
+     '        if False:',
+     "a payload with no total_count is read as complete (`or 0` made every completeness check unfireable)"),
+    ("queued-budget-override",
+     '            pages = max(1, int(env("PR_STATE_QUEUE_PAGES") or 10))',
+     '            pages = 10',
+     "the refusal names a remedy that does nothing: the page budget is hard-wired"),
 ]
 
 

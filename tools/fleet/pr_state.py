@@ -167,6 +167,10 @@ Environment seams (all optional; tests drive them):
     PR_STATE_LEDGER    the suppression ledger (default `${O:-$HOME/orchestrator}/state/pr-state-suppressed.jsonl`)
     PR_STATE_TERMINAL_GRACE_S  the MERGED/CLOSED arm's grace window in seconds (default 300)
     PR_STATE_TERMINAL_LIMIT    the most distinct branches the terminal arm will read (default 200)
+    PR_STATE_QUEUE_PAGES       the most pages of 100 queued runs the inventory read will take
+                               (default 10 = 1000 runs). A queue LARGER than that is a FAILED read, not
+                               a partial one: the pass reports `?`, cancels nothing and exits 2, and the
+                               refusal names this knob as the remedy.
     REVIEW_GATE        the review-gate check name (default `ai-review-gate`)
 """
 
@@ -620,7 +624,13 @@ def read_queued_runs(repo, page_limit=10):
     while page <= page_limit:
         d = gh_json(["api", "repos/%s/actions/runs?status=queued&per_page=100&page=%d" % (repo, page)])
         runs = d.get("workflow_runs") or []
-        total = d.get("total_count") or 0
+        tc = d.get("total_count")
+        if not isinstance(tc, int):
+            # A missing/unnamed total cannot confirm completeness, so it is a FAILED read — the same
+            # rule as an empty body. (`or 0` used to make every completeness check unfireable.)
+            raise ReadError("the queued-run read (page %d) carried no numeric total_count (%r) — "
+                            "completeness cannot be confirmed" % (page, tc))
+        total = tc
         for r in runs:
             out.append({
                 "id": r.get("id"), "name": r.get("name") or "", "workflow_id": r.get("workflow_id"),
@@ -629,13 +639,25 @@ def read_queued_runs(repo, page_limit=10):
                 "branch": r.get("head_branch") or "",
                 "head_repo": ((r.get("head_repository") or {}).get("full_name") or ""),
             })
+        # ⛔ COMPLETENESS IS `rows < total`, NEVER A PAGE-COUNT PROXY (#2866 review, cycle 8). The
+        # budget test alone missed every short INSIDE the budget: a proxy clamping `per_page` to 30
+        # returned 90 of 300 rows with `known: true`, and an empty page mid-stream returned 100 of 300.
+        # A page that returned fewer rows than asked for — while the API says more remain — is a short
+        # answer, and a short answer is a FAILED read. A page reached on the last-page arithmetic
+        # (`page*100 >= total`) is exempt, so a queue that drains WHILE it is being read is not a
+        # failure (its rows simply completed).
+        if page * 100 < total and (not runs or len(runs) < 100):
+            raise ReadError("page %d of the queued-run inventory returned %d rows while the API reports "
+                            "%d queued runs — a short page means the read is INCOMPLETE (a proxy "
+                            "clamping per_page, or a truncated answer), so it cannot be read as the "
+                            "whole queue" % (page, len(runs), total))
         if not runs or page * 100 >= total:
             break
         page += 1
-    if total > page_limit * 100:
-        raise ReadError("the queued-run inventory is larger than the %d runs this pass reads "
-                        "(total_count=%d) — refusing to report a partial queue as the whole one"
-                        % (page_limit * 100, total))
+    if len(out) < total:
+        raise ReadError("read %d of %d queued runs before the %d-page budget ran out — refusing to "
+                        "report a partial queue as the whole one (raise PR_STATE_QUEUE_PAGES)"
+                        % (len(out), total, page_limit))
     return out
 
 
@@ -845,10 +867,19 @@ def build_rows(repo, limit=100, only=None, threads=6, ctx=None):
     prs = read_prs(repo, limit, only=only)
     authority = read_authority(repo)
     queued_runs = None
+    queue_error = None
     try:
-        queued_runs = read_queued_runs(repo)
+        pages = 10
+        try:
+            pages = max(1, int(env("PR_STATE_QUEUE_PAGES") or 10))
+        except ValueError:
+            pages = 10
+        queued_runs = read_queued_runs(repo, page_limit=pages)
         queued_by_head = group_by_head(queued_runs)
-    except ReadError:
+    except ReadError as e:
+        # The REASON is kept, not discarded (#2866 review, cycle 8): a budget/shape refusal is not a
+        # transient network error, and the remedy the caller prints must be the one that works.
+        queue_error = str(e)
         # ⛔ AN UNREADABLE QUEUE IS NOT AN EMPTY QUEUE. `None` (not `{}`) is what carries that
         # difference to the renderer, which prints `?` — a `0` here would be indistinguishable from
         # a genuinely empty queue and would silently understate the operator's only queue reading
@@ -858,6 +889,7 @@ def build_rows(repo, limit=100, only=None, threads=6, ctx=None):
     if ctx is not None:
         ctx["queued_runs"] = queued_runs
         ctx["queued_known"] = queued_by_head is not None
+        ctx["queue_error"] = queue_error
         ctx["open_heads"] = {(p.get("headRefOid") or "").lower() for p in prs if p.get("headRefOid")}
         ctx["open_keys"] = {run_key(((p.get("headRepository") or {}).get("nameWithOwner") or ""),
                                      p.get("headRefName") or "") for p in prs}
@@ -1488,6 +1520,12 @@ def main(argv):
         # `--suppress --only N` print "0 proven dead, 0 refused (of N queued run(s) read)" — an arm
         # that examined nothing, reported as an arm that examined the whole queue and declined.
         arm_ran = only is None and not terminal_err
+        if not ctx.get("queued_known"):
+            # The inventory failure, named ONCE, for every pass mode (a `--dry-run` or `--terminal-only`
+            # pass never reaches the post-pass re-read, which was the only place this reason surfaced —
+            # and there it was misdescribed as a consequence of the pass).
+            print("suppress: the queued-run inventory could not be read — %s"
+                  % (ctx.get("queue_error") or "unknown reason"), file=sys.stderr)
         if terminal_err:
             # ⛔ A DISABLED ARM IS NOT "NOTHING TO DO" (#2866 review P1). The arm exists because the
             # population it drains is the LARGEST dead class in the queue; a pass that could not read
@@ -1548,6 +1586,7 @@ def main(argv):
         print(json.dumps({"repo": repo, "rows": rows,
                           "dry_run": dry_run,
                           "queue": {"known": ctx.get("queued_known"),
+                                    "error": ctx.get("queue_error"),
                                     "queued_runs": (len(ctx["queued_runs"])
                                                     if ctx.get("queued_runs") is not None else None)},
                           "suppressed": cancelled, "not_cancelled": skipped,

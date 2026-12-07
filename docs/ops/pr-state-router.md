@@ -139,9 +139,12 @@ branch, or a head repository that is not exactly `owner/name` — never aliased 
 any state** (absence is not evidence), a key **collision** (the REST `head=owner:ref` filter is
 owner-scoped, so a same-owner fork's PR comes back and is dropped), a closed-PR read that **fails or
 returns a full page**, a `workflow_dispatch` run (a human started it), a PR closed inside the **grace
-window** (`PR_STATE_TERMINAL_GRACE_S`, 300 s), a run that postdates the close on another head, and an
+window** (`PR_STATE_TERMINAL_GRACE_S`, 300 s), a run that postdates the close on another head, an
 open-PR population that is not known **complete** (a listing that returned `--limit` rows, or an
-unreadable default branch) — then the arm is DISABLED, names why on stderr, and the pass **exits 2**,
+unreadable default branch), and a **queued-run inventory the pass could not read completely** (a
+`total_count` above the `PR_STATE_QUEUE_PAGES` budget of 1000 runs, a SHORT page — a proxy clamping
+`per_page` — a missing `total_count`, or an empty page while the API reports more: every one of those is
+a failed read, never a partial queue presented as the whole one) — then the arm is DISABLED, names why on stderr, and the pass **exits 2**,
 because a pass that could not read the population is never "nothing to do". With `--only` the arm is
 **not applicable** rather than failed: it is skipped, no error, it prints `NOT APPLICABLE` (never the
 arm's own arithmetic — "0 proven dead of N read" would claim an examination that did not happen), and
