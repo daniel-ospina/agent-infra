@@ -1979,8 +1979,21 @@ run_remote_scope() {
     echo "  Total:   ${#STALE_BRANCHES[@]}"
 
     if [ "$REFUSED" -gt 0 ]; then
-        echo "ERROR: $REFUSED remote delete(s) were REFUSED: origin's real ref could not be shown to" >&2
-        echo "ERROR: be the ref this sweep classified. The sweep does NOT report success." >&2
+        # ⛔ THE ROLLUP ATTRIBUTES NOTHING (fresh review of #4351, P3). It used to
+        # say every refusal meant "origin's real ref could not be shown to be the
+        # ref this sweep classified" — true when the ref-identity and merge-premise
+        # gates were the only causes. The delete-time OPEN-PR read (#4343) is now a
+        # FOURTH cause, and the old sentence told an operator whose sweep refused on
+        # an in-flight PR that its ls-remote/lease provenance was wrong: a different,
+        # and in that case FALSE, diagnosis. That is the class this file has already
+        # closed twice (the F22/F24 note above: a refusal must not misname its own
+        # rule). So the rollup names the UNION of causes and points at the per-branch
+        # block, which is where WHICH one is already printed.
+        echo "ERROR: $REFUSED remote delete(s) were REFUSED — the sweep does NOT report success." >&2
+        echo "ERROR: A refusal is one of: the DELETE TARGET's real $MAIN_BRANCH does not provably contain" >&2
+        echo "ERROR: the classified tip; origin's real ref is not the ref this sweep classified; the delete" >&2
+        echo "ERROR: lease found a moved ref; or an OPEN pull request names the ref AT THE MOMENT OF THE" >&2
+        echo "ERROR: DELETE (agent-infra#4343). The per-branch REFUSING block above names WHICH." >&2
         return 1
     fi
     # ⛔ A non-zero push exit that is NOT a lease refusal (`stale info`) is counted

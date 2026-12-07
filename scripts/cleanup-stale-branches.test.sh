@@ -4898,6 +4898,16 @@ assert_contains "$OUT" "Failed:  0" "#4343 execute: a refusal is not also counte
 assert_eq "$(dt_origin_oid dt-pr-open)" "$DT_OPEN_OID" \
     "#4343 execute: the branch an OPEN PR names SURVIVES --execute (the defect)"
 assert_eq "$(dt_origin_oid dt-pr-free)" "GONE" "#4343 execute: the control branch is deleted"
+# The ROLLUP must not misattribute the refusal (fresh review of #4351, P3): the old
+# summary line claimed EVERY refusal meant the ref-identity proof failed, which is a
+# FALSE diagnosis for a refusal caused by an in-flight PR. Reverting the rollup reds
+# this row.
+assert_contains "$OUT" "remote delete(s) were REFUSED — the sweep does NOT report success." \
+    "#4343 execute: the refusal rollup states the count without a single-cause attribution"
+assert_contains "$OUT" "an OPEN pull request names the ref AT THE MOMENT OF THE" \
+    "#4343 execute: the rollup names the delete-time OPEN-PR cause among the possible ones"
+assert_not_contains "$OUT" "were REFUSED: origin's real ref could not be shown to" \
+    "#4343 execute: the rollup no longer claims every refusal was a ref-identity failure"
 dt_restore
 
 # ── (b) the OTHER direction: the map says OPEN, the live read says none ──────
