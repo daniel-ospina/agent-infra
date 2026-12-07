@@ -4843,6 +4843,12 @@ case "${DT_PR_MODE:-open-branch}" in
     shadow-name) printf '[{"number":4242,"headRefName":"dt-pr-open-shadow","state":"OPEN"}]' ;;
     all-clear)   printf '[]' ;;
     fail)        echo "simulated gh failure" >&2; exit 1 ;;
+    # A FULL PAGE (100 rows, the reader's bound) carrying NO OPEN row for this
+    # branch: the bound was reached, so rows may have been dropped and one of them
+    # could be the OPEN PR this gate exists to find. Must REFUSE, never be read as
+    # "no open PR names this ref".
+    full-page)
+        jq -cn '[range(0;100) | {number: (1000 + .), headRefName: ("other-" + (tostring)), state: "CLOSED"}]' ;;
     garbage)     printf '{}' ;;
     lowercase)   printf '[{"number":4242,"headRefName":"dt-pr-open","state":"open"}]' ;;
 esac
@@ -4962,6 +4968,18 @@ run_script env CLEANUP_DELETE_TIME_PR_CMD="$DT_NOT_EXEC" \
 assert_eq "$RC" "1" "#4343 (d): a non-executable seam refuses the sweep (rc=1)"
 assert_contains "$OUT" "which is not an executable file" "#4343 (d): the refusal names the seam contract"
 assert_eq "$(dt_origin_oid dt-pr-open)" "$DT_OPEN_OID" "#4343 (d): a broken seam cannot pass a delete through"
+# (d4) TRUNCATION: a page that REACHES the reader's bound may have dropped rows, and
+# a dropped row is a row this gate never saw. The rows here match no OPEN PR, so a
+# reader without the bound would delete both branches; it must refuse instead.
+dt_restore
+run_script env CLEANUP_DELETE_TIME_PR_CMD="$DT_SEAM" DT_PR_MODE=full-page \
+    bash "$DT_SCRIPT" --scope remote --execute --pr-map-file "$DT_STALE_MAP"
+assert_eq "$RC" "1" "#4343 (d4): a FULL page refuses the sweep (rc=1)"
+assert_contains "$OUT" "is a FULL page (100 of 100)" \
+    "#4343 (d4): the truncation refusal names the bound and the count"
+assert_contains "$OUT" "Refused: 2" "#4343 (d4): a possibly-truncated answer refuses every candidate"
+assert_eq "$(dt_origin_oid dt-pr-open)" "$DT_OPEN_OID" "#4343 (d4): a possibly-truncated answer is not an empty one"
+assert_eq "$(dt_origin_oid dt-pr-free)" "$DT_FREE_OID" "#4343 (d4): the control branch is refused too"
 
 # ── (e) a github.com endpoint that yields NO owner/repo is unmeasurable ──────
 # The no-PR-surface exemption must not be reachable by a url that merely MENTIONS

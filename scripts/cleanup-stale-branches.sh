@@ -199,7 +199,7 @@
 # a backstop here: the opt-in report log runs the pass under `set +e` (see the
 # dispatch tail), AND under `--scope both` `run_remote_scope || rc=1` suppresses
 # errexit for the WHOLE function body, log or no log (F37). The config guards are
-# early, loud, and strictly additional; the three proofs above are what close the
+# early, loud, and strictly additional; the proof list above is what closes the
 # class.
 #
 # The exit status means "everything the sweep selected was reaped": a REFUSAL and
@@ -357,6 +357,12 @@ PR_MAP_FILE=""
 # a result whose count reaches the limit, so an estate that outgrows this is a
 # loud refusal rather than a silently truncated map.
 PR_LIMIT="${CLEANUP_PR_LIMIT:-10000}"
+# The DELETE-TIME OPEN-PR read's page size (agent-infra#4343). Deliberately NOT an
+# env knob: it is a page BOUND, and the reader REFUSES a page that reaches it (a
+# dropped row is a row the gate never saw), so raising it only widens the window in
+# which the gate can answer at all — there is nothing an operator could want from a
+# larger value.
+DELETE_TIME_PR_LIMIT=100
 MAIN_BRANCH="main"
 # Opt-in capped report log (unset = stdout only). See the header.
 CLEANUP_BRANCH_LOG="${CLEANUP_BRANCH_LOG:-}"
@@ -1040,15 +1046,19 @@ endpoint_mentions_github() {
 # memoised across the sweep.
 #
 # ⛔ THE ANSWER IS INSPECTED, NOT TRUSTED: the rows are re-read and compared on
-# `headRefName` equality. `gh pr list --head <br>` also matches `owner:br`, and a
-# query parameter is not evidence about the rows that came back — the same
-# discipline `verify_remote_target` applies to `ls-remote` suffix matching. The
-# payload is SHAPE-CHECKED by the same validator the classification map uses.
+# `headRefName` equality, and a query parameter is never treated as evidence about
+# the rows that came back — the same discipline `verify_remote_target` applies to
+# `ls-remote` suffix matching. TODAY's documented `gh pr list --head` does not even
+# accept an `owner:br` form, so a fork's same-named branch is not the expected
+# answer; the reason the equality check stays is that the filter's semantics are a
+# VENDOR DETAIL (the manual says so, and it has moved across versions) while the
+# rows are the data we were handed. If the filter ever widens, this refuses rather
+# than passes. The payload is SHAPE-CHECKED by the same validator the map uses.
 #
-# ⛔ A SAME-NAMED BRANCH ON A FORK IS A REFUSAL TOO. The rows carry no head
-# repository here, so a fork's same-named branch cannot be told apart from ours:
-# refusing is the safe direction, and the refusal names the PR so the operator
-# sees it in one line.
+# ⛔ A SAME-NAMED BRANCH ON A FORK IS THEREFORE A FAIL-SAFE CONSEQUENCE, not an
+# expected path. The rows carry no head repository here, so such a row could not be
+# told apart from ours: refusing is the safe direction, and the refusal names the PR
+# so the operator sees it in one line.
 #
 # SEAM. CLEANUP_DELETE_TIME_PR_CMD names an EXECUTABLE, invoked with the branch
 # as its single argument, that must print the same raw payload
@@ -1109,13 +1119,21 @@ verify_no_open_pr_at_delete_time() {
         # load_pr_map documents: a bare `owner/repo` resolves against an ambient
         # GH_HOST, and no --repo at all honours an exported GH_REPO — either
         # would answer for a DIFFERENT repository and silently certify this one.
+        # ⛔ A FULL PAGE IS A REFUSAL HERE TOO — the same contract `load_pr_map`
+        # enforces, for the same reason (a row the page dropped is a row this gate
+        # never saw). The two readers were one function apart, and "one
+        # implementation, two readers" is this file's own thesis: leaving the
+        # truncation arm in only one of them is the asymmetry a later reader trips
+        # over. It is genuinely improbable here (≥100 open PRs sharing one head
+        # ref), which is why it was not a defect — but the check is three lines and
+        # the asymmetry costs more than the lines.
         errf="$(mktemp "${TMPDIR:-/tmp}/cleanup-dt-pr.XXXXXX" 2>/dev/null)" || errf=""
         if [ -n "$errf" ]; then
             payload="$(gh pr list --repo "github.com/$slug" --state open --head "$branch" \
-                        --limit 100 --json number,headRefName,state,headRefOid,baseRefName 2>"$errf")" || read_rc=$?
+                        --limit "$DELETE_TIME_PR_LIMIT" --json number,headRefName,state,headRefOid,baseRefName 2>"$errf")" || read_rc=$?
         else
             payload="$(gh pr list --repo "github.com/$slug" --state open --head "$branch" \
-                        --limit 100 --json number,headRefName,state,headRefOid,baseRefName)" || read_rc=$?
+                        --limit "$DELETE_TIME_PR_LIMIT" --json number,headRefName,state,headRefOid,baseRefName)" || read_rc=$?
         fi
         if [ "$read_rc" -ne 0 ]; then
             printf '%s' "gh pr list failed for refs/heads/$branch (rc=$read_rc), so an OPEN PR cannot be ruled out at the moment of the delete"
@@ -1145,6 +1163,22 @@ verify_no_open_pr_at_delete_time() {
             return 1
             ;;
     esac
+    # ⛔ TRUNCATION (the `load_pr_map` contract, applied here): a page of EXACTLY
+    # the limit may have dropped rows, and a dropped row is a row this gate never
+    # saw. Read AFTER the shape check so a malformed payload still reports the shape
+    # defect rather than a count.
+    local nrows=""
+    nrows="$(printf '%s' "$payload" | jq -r 'length' 2>/dev/null)" || nrows=""
+    case "$nrows" in
+        ''|*[!0-9]*)
+            printf '%s' "the delete-time PR answer for refs/heads/$branch could not be counted, so a truncated page cannot be ruled out"
+            return 1
+            ;;
+    esac
+    if [ "$nrows" -ge "$DELETE_TIME_PR_LIMIT" ]; then
+        printf '%s' "the delete-time PR answer for refs/heads/$branch is a FULL page ($nrows of $DELETE_TIME_PR_LIMIT), so rows may have been dropped and an OPEN PR naming this ref may be among them"
+        return 1
+    fi
     if [ "$matching" -gt 0 ]; then
         prs="$(printf '%s' "$payload" | jq -r --arg br "$branch" \
             '[ .[] | select((.headRefName == $br) and (.state == "OPEN")) | ((.number // 0) | tostring) ] | join(",")' 2>/dev/null || true)"
