@@ -82,11 +82,14 @@ function freshReply(): Reply {
 class FakeClient {
   calls = 0;
   closed = false;
-  constructor(private reply: Reply | (() => Promise<Reply>)) {}
+  constructor(
+    private reply: Reply | (() => Promise<Reply>),
+    private toolDefs: any[] = [
+      { name: "search", description: "search the graph", inputSchema: { type: "object" } },
+    ]
+  ) {}
   async listTools() {
-    return {
-      tools: [{ name: "search", description: "search the graph", inputSchema: { type: "object" } }],
-    };
+    return { tools: this.toolDefs };
   }
   async callTool() {
     this.calls++;
@@ -250,9 +253,92 @@ await test("a call that arrives DURING a replacement lands on the new process, n
   equal(client.calls, 1, "the overlapping call must NOT be sent to the process being reaped");
   releaseSpawn();
   const second = await overlapping;
-  equal(second.details?.isError, undefined, "it must land on the replacement");
+  equal(second.details?.isError, undefined, "it must land on the replacement: " + JSON.stringify(second.content));
   equal(spawned.length, 1);
   equal(spawned[0]!.calls, 1, "and it is the REPLACEMENT that served it");
+});
+
+await test("the replacement re-registers the tools so a CHANGED schema reaches the model", async () => {
+  const { m, spawned, tools, pi } = harness({ reply: staleReply() });
+  (m as any).connectServer = async (name: string) => {
+    // The new process describes the SAME tool with an ADDED argument — an in-place upgrade.
+    const next = new FakeClient(staleReply(), [
+      {
+        name: "search",
+        description: "search the graph",
+        inputSchema: {
+          type: "object",
+          properties: { addedAfterUpgrade: { type: "string" } },
+          required: ["addedAfterUpgrade"],
+        },
+      },
+    ]);
+    spawned.push(next);
+    (m as any).connections.push(connection(next, true));
+  };
+  await m.registerTools(pi as any);
+  const before = JSON.stringify(tools.get("mcp__tortoise__search").parameters);
+  ok(!before.includes("addedAfterUpgrade"), before);
+
+  await tools.get("mcp__tortoise__search").execute("call-1", {});
+  await m.respawnPending("tortoise");
+
+  const after = JSON.stringify(tools.get("mcp__tortoise__search").parameters);
+  ok(
+    after.includes("addedAfterUpgrade"),
+    `the model must be handed the NEW process's tool contract, got: ${after}`
+  );
+});
+
+await test("mcp_load during a replacement joins it instead of spawning a second child", async () => {
+  let releaseSpawn: () => void = () => {};
+  const spawnGate = new Promise<void>((r) => (releaseSpawn = r));
+  const { m, spawned, tools, pi } = harness({ reply: staleReply() });
+  let spawns = 0;
+  (m as any).connectServer = async (name: string) => {
+    spawns++;
+    await spawnGate;
+    const next = new FakeClient(freshReply());
+    spawned.push(next);
+    (m as any).connections.push(connection(next, true));
+  };
+  await m.registerTools(pi as any);
+  await tools.get("mcp__tortoise__search").execute("call-1", {}); // replacement starts, blocked in spawn
+  // Land INSIDE the window: the old process is closed and the new one has not arrived, which is the
+  // state in which `mcp_catalog` reports the server "not-loaded".
+  for (let i = 0; i < 100 && (m as any).connections.length > 0; i++) await tick(5);
+  equal((m as any).connections.length, 0, "precondition: the old process is closed");
+
+  const load = m.loadServer("tortoise"); // the window in which the catalog says "not-loaded"
+  await tick();
+  equal(spawns, 1, "loadServer must not spawn a SECOND child while a replacement is spawning");
+  releaseSpawn();
+  const loaded = await load;
+  equal(loaded.alreadyLoaded, true, "it reports the replacement as the loaded server");
+  equal(spawns, 1);
+});
+
+await test("a reply observed with no connection is not reported as a URL endpoint", async () => {
+  const m = new McpServerManager();
+  (m as any).config = { mcpServers: { tortoise: { command: "python3" } } };
+  (m as any).connections = [];
+  const decision = await m.noteServedRevision("tortoise", staleReply());
+  await tick();
+  equal(decision?.reason, "no-connection", "a missing connection is its own reason, not 'remote'");
+  equal(m.respawnPending("tortoise"), undefined, "there is no process of ours to replace");
+});
+
+await test("a shutdown that lands DURING the spawn reaps the child it just created", async () => {
+  const { m, tools, pi } = harness({ reply: staleReply() });
+  (m as any).connectServer = async (name: string) => {
+    await m.disconnectAll(); // the session shuts down while the replacement is spawning…
+    (m as any).connections.push(connection(new FakeClient(freshReply()), true)); // …and the child lands after
+  };
+  await m.registerTools(pi as any);
+  await tools.get("mcp__tortoise__search").execute("call-1", {});
+  await m.respawnPending("tortoise");
+  await tick();
+  equal((m as any).connections.length, 0, "a child spawned after shutdown must not be left running");
 });
 
 // ── scope 3: no restart loop ─────────────────────────────────────────────

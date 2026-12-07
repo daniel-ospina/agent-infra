@@ -163,10 +163,12 @@ export function readHandshakeRevision(serverInfo: unknown): string | undefined {
 }
 
 export type RespawnReason =
-  /** The process measured itself fresh (or the stamp was for a different process). */
+  /** The process measured itself fresh. */
   | "fresh"
   /** No stamp on the reply: this server cannot say. Unknown is not stale. */
   | "no-stamp"
+  /** Stale, but the server is no longer connected here — there is no process to replace. */
+  | "no-connection"
   /** Stale, but the entry is a URL endpoint — not a process this client spawned. */
   | "remote"
   /** Stale, and this revision has not been replaced yet: replace the process. */
@@ -231,14 +233,32 @@ export class ServedRevisionPolicy {
   observe(
     serverName: string,
     stamp: ServedRevision | undefined,
-    opts: { localProcess: boolean }
+    opts: {
+      /** `true` only for a child process this client spawned (stdio transport). */
+      localProcess: boolean;
+      /**
+       * Whether this server is still connected at all. `false` means the reply is from a process the
+       * client no longer has — there is nothing to replace, and it must NOT be reported as a URL
+       * endpoint (that line tells the operator to restart something they may not own).
+       *
+       * Default `true`, so a caller that only knows the transport kind is not silently downgraded.
+       */
+      connected?: boolean;
+    }
   ): RespawnDecision {
     if (!stamp) return { replace: false, reason: "no-stamp", announce: false };
+    // A process that measures itself fresh proves the replacement worked; the ceiling is about the
+    // next drift, not this one. The remembered revisions are NOT cleared — they are the loop guard.
     if (!stamp.stale) {
-      // A process that measures itself fresh proves the replacement worked; the ceiling is about the
-      // next drift, not this one. The remembered revisions are NOT cleared — they are the loop guard.
       this.replacements.delete(serverName);
       return { replace: false, reason: "fresh", announce: false };
+    }
+    if (opts.connected === false) {
+      return {
+        replace: false,
+        reason: "no-connection",
+        announce: this.announce(serverName, stamp, "no-connection"),
+      };
     }
     if (!opts.localProcess) {
       return { replace: false, reason: "remote", announce: this.announce(serverName, stamp, "remote") };
@@ -315,6 +335,12 @@ export function formatServedRevisionLine(input: RespawnLineInput): string {
   const spawned = previousRevision ? ` — spawned as ${previousRevision}` : "";
 
   switch (decision.reason) {
+    case "no-connection":
+      return (
+        `[mcp-client] '${serverName}' reports it was serving stale code (${drift})${spawned} — ` +
+        `nothing to replace: this server is no longer connected here (it was closed or its session ` +
+        `ended), so there is no process of ours to restart`
+      );
     case "remote":
       return (
         `[mcp-client] '${serverName}' reports it is serving stale code (${drift})${spawned} — ` +
