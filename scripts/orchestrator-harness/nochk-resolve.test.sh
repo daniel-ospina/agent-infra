@@ -428,6 +428,18 @@ OUT="$(drive_glue)"
 [ "$OUT" = "FAILED:python-ci-gate" ] \
   && ok "RECOVERED:FAILED:python-ci-gate → V keeps the RED (nothing can launder a red through the arm)" \
   || bad "a RED recovery became '$OUT'"
+# ⛔ THE **SWEEP-SIDE** SPLIT ON A MULTI-LINE PAYLOAD (review F1 round 4, agent-infra#4339). This is
+# the scoring half of the recovered-set wire: the resolver keeps the newlines, so the `[nochk]` glue
+# MUST split the wire on the FIRST TAB over the WHOLE value. The drive below runs the SHIPPED glue
+# (extracted between its markers, exactly as production runs it) — the earlier row proved the
+# resolver's half and the test's own `tok()`/`det()` helpers, neither of which is what routes a red in
+# the sweep. Measured: with the pre-#4339 `cut -f1` restored, this payload comes back as
+# `NOCHECKS:UNKNOWN:RECOVERED` (one line per `cut` record), so this row is what fails.
+GLUE_VERDICT="$(printf 'RECOVERED\tFAILED:ai-review-gate\npython-ci-gate')"
+OUT="$(drive_glue)"
+[ "$OUT" = "$(printf 'FAILED:ai-review-gate\npython-ci-gate')" ] \
+  && ok "the SWEEP glue keeps a TWO-name red (a \`cut -f1\` split would return NOCHECKS:UNKNOWN)" \
+  || bad "the sweep truncated a multi-line recovered class to '$OUT'"
 GLUE_VERDICT="$(printf 'RECOVERED\tNOCHECKS')"
 OUT="$(drive_glue)"
 case "$OUT" in NOCHECKS:READ-FAILED:*)

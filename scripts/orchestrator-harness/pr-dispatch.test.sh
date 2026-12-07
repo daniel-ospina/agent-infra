@@ -2780,6 +2780,17 @@ grep -q 'DOUBLE ACT this cycle' "$TMP/d.log" \
   && ok "…and the double act is DISCLOSED in the log (residual stated, not hidden)" \
   || bad "…the double act is still undisclosed"
 
+# ── the ledger FOLDS a multi-line class token to ONE field, without losing a name (agent-infra#4339) ──
+# `disp` writes a TAB-delimited row that other code trusts; the classifier token may now span lines
+# (`FAILED:` + one name per line). Deleting the newlines ran two names together into one unreadable
+# word, and joining them on a space or a comma would make one name indistinguishable from two — so
+# the fold is a NAMED display separator. This is display only (the decision was made from `V` before
+# the row existed), which is exactly why it needs an assertion: nothing else reads this field.
+drive "$(printf 'FAILED:docs\nsecrets (gitleaks)')" rail 0 1
+_f3="$(awk -F'\t' 'NR==1{print $3}' "$LEDGER")"
+[ "$_f3" = 'FAILED:docs | secrets (gitleaks)' ] && [ "$(rows)" = 1 ] \
+  && ok "a MULTI-LINE class token is folded to ONE field with a named separator (got: [$_f3])" \
+  || bad "a multi-line class token was mangled in the ledger: field3=[$_f3] rows=$(rows)"
 echo
 echo "=== The summariser: what the cycle SAYS about the PR path ==="
 # The `[pr]` line is the artifact an operator reads, and it was untested (review P2). Driven on a
