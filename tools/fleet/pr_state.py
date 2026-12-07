@@ -122,7 +122,10 @@ Every refusal in ARM 1 is kept verbatim and ARM 2 adds its own, all in the cance
     open PR on the branch     the open arm owns it (current head or superseded head); this arm abstains
     fork head repository      not ours to judge (the supersession reader's standing refusal)
     unkeyable key             no branch, no head repository, or a name that is not exactly owner/name
-    no PR in ANY state        KEEP — absence of a PR is not evidence of death
+    no PR in ANY state        KEEP — absence of a PR is not evidence of death (`refs/pull/<N>/head|merge`
+                              is the exception that proves the rule: that ref IS PR N's own ref, so
+                              it is read by number — one PR, no filter, no collision — and the same
+                              terminal test applies)
     key collision             the REST `head=owner:ref` filter is OWNER-scoped, so a same-owner fork
                               (o/r vs o/r-fork) matches it; a returned PR whose head repository is not
                               EXACTLY the run's, or whose head ref is not exactly the branch, is
@@ -191,6 +194,9 @@ OWNER_NAME = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 DETAILS_RUN = re.compile(r"/actions/runs/(\d+)")
+# `refs/pull/<N>/head|merge` — GitHub's own per-PR refs. The PR number is IN the ref, so this key is
+# unique to that PR by construction (a same-owner fork cannot collide with it).
+PULL_REF = re.compile(r"^refs/pull/(\d+)/(?:head|merge)$")
 MARKER = re.compile(
     r"review recorded: reviews/(\d+)\.json verdict=(?P<verdict>[a-z][a-z-]*) @ "
     r"(?P<sha>[0-9a-f]{7,40})(?: diff=(?P<diff>[0-9a-f]{64}))?"
@@ -921,7 +927,26 @@ def read_closed_prs(repo, head_repo, branch):
     ⛔ A FAILED OR FULL-PAGE READ PROVES NOTHING. A read that errors, or answers with a full 100-row
     page (so the answer may be truncated), raises — and the caller KEEPS that branch's runs. This is
     a destructive arm: silence is a refusal, never a supersession.
+
+    `refs/pull/<N>/head|merge` takes a direct single-PR read instead: that ref IS PR N's own ref, so
+    the identity is in the URL and no owner-scoped filter (or key collision) is involved. Without
+    this arm a merge-ref run is permanently undrainable — measured on tortoise 2026-12-07, three
+    `refs/pull/15320/head` runs whose PR had merged, refused for ever as "no PR in any state".
     """
+    m = PULL_REF.match((branch or "").strip())
+    if m:
+        n = int(m.group(1))
+        p = gh_json(["api", "repos/%s/pulls/%d" % (repo, n)])
+        if not isinstance(p, dict):
+            raise ReadError("the PR #%d read for %s answered %s, not an object" % (n, branch, type(p).__name__))
+        full = ((((p.get("head") or {}).get("repo") or {}).get("full_name") or "")).strip().lower()
+        if full != head_repo:
+            return []                                    # not this key's PR — same refusal as a collision
+        if not (p.get("merged_at") or (p.get("state") or "").strip().lower() == "closed"):
+            return []                                    # still open: no terminal state to prove
+        return [{"number": p.get("number") or n,
+                 "state": "MERGED" if p.get("merged_at") else "CLOSED",
+                 "closed_at": p.get("merged_at") or p.get("closed_at") or ""}]
     owner = head_repo.split("/")[0]
     path = "repos/%s/pulls?state=closed&per_page=100&head=%s:%s" % (
         repo, quote(owner, safe=""), quote(branch, safe=""))
@@ -953,7 +978,7 @@ def terminal_verdict(key, prs, now, grace_s):
     never cancelled, and "no PR in any state" is a refusal, not a supersession.
     """
     if not prs:
-        return "keep", None, "no PR in any state for this branch — absence is not evidence"
+        return "keep", None, "no merged or closed PR for this branch/ref — absence is not evidence"
     decisive = sorted(prs, key=lambda p: (p.get("closed_at") or ""), reverse=True)[0]
     closed_at = _ts(decisive.get("closed_at"))
     if closed_at is None:

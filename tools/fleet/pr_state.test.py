@@ -187,6 +187,12 @@ if a and a[0] == "api":
         if os.path.exists(errp):
             sys.stderr.write(open(errp).read()); sys.exit(1)
         emit(jload("closed-%s.json" % key, []))
+    m = re.search(r"repos/[^/]+/[^/]+/pulls/(\d+)$", path)
+    if m:
+        errp = os.path.join(D, "pull-%s.err" % m.group(1))
+        if os.path.exists(errp):
+            sys.stderr.write(open(errp).read()); sys.exit(1)
+        emit(jload("pull-%s.json" % m.group(1)))
     sys.stderr.write("stub gh: unhandled %r\n" % path); sys.exit(1)
 sys.stderr.write("stub gh: unhandled argv %r\n" % a); sys.exit(1)
 '''
@@ -304,6 +310,15 @@ class World:
         """Make the closed-PR read for `branch` FAIL, so the arm must keep those runs."""
         with open(os.path.join(self.dir, "closed-%s.err" % branch.replace("/", "_")), "w") as f:
             f.write(why + "\n")
+
+    def pull(self, number, state="MERGED", closed_at="2026-01-01T00:00:00Z", head_repo=REPO,
+             ref="fix/x"):
+        """The single-PR `pulls/<n>` fixture the `refs/pull/<N>/*` read consumes."""
+        self.write("pull-%d.json" % number, {
+            "number": number, "state": "closed" if state != "OPEN" else "open",
+            "merged_at": closed_at if state == "MERGED" else None,
+            "closed_at": closed_at if state != "OPEN" else None,
+            "head": {"ref": ref, "sha": "1" * 40, "repo": {"full_name": head_repo}}})
 
     def run_status(self, run_id, status):
         self.write("run-%s.json" % run_id, {"id": int(run_id), "status": status})
@@ -1281,6 +1296,39 @@ def _(M):
         w.cleanup()
 
 
+@test("terminal-pull-ref")
+def _(M):
+    """`refs/pull/<N>/head` is read BY NUMBER: a merged PR's merge-ref run is cancelled, an open one is not.
+
+    Without this arm that class is permanently undrainable — measured on tortoise 2026-12-07, three
+    `refs/pull/15320/head` runs on a PR that had merged, refused for ever as "no PR in any state"
+    because no PR's `head.ref` is literally `refs/pull/15320/head`.
+    """
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([
+            {"head_sha": "1" * 40, "id": "818", "branch": "refs/pull/15320/head", "repo": REPO,
+             "event": "pull_request_target"},
+            {"head_sha": "2" * 40, "id": "819", "branch": "refs/pull/15516/merge", "repo": REPO,
+             "event": "pull_request_target"},
+        ])
+        for rid in ("818", "819"):
+            w.run_status(rid, "queued")
+        w.pull(15320, state="MERGED")
+        w.pull(15516, state="OPEN")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == ["818"], (w.cancelled_ids(), out, err)
+        assert "#15320 MERGED" in out, out
+        assert "run 819" in out and "KEPT" in out, out
+        # The OPEN PR must be refused as NOT TERMINAL — not merely fall through on a unreadable
+        # timestamp, which would make the arm look correct while never proving the discrimination.
+        assert "no merged or closed PR" in out, out
+    finally:
+        w.cleanup()
+
+
 @test("unreadable-board")
 def _(M):
     """An unreadable listing exits 2 and prints NO table — never 'no open PRs'."""
@@ -1474,8 +1522,8 @@ MUTATIONS = [
      "the evidence_for guard lets an unresolved workflow map through to the grouping"),
     # ── the MERGED/CLOSED arm (#2866) ────────────────────────────────────────────────────────
     ("terminal-merged",
-     '"state": "MERGED" if p.get("merged_at") else "CLOSED",',
-     '"state": "CLOSED" if p.get("merged_at") else "CLOSED",',
+     'got.append({"number": p.get("number"),\n                    "state": "MERGED" if p.get("merged_at") else "CLOSED",',
+     'got.append({"number": p.get("number"),\n                    "state": "CLOSED" if p.get("merged_at") else "CLOSED",',
      "a merged PR is recorded as merely closed, losing the proof the ledger prints"),
     ("terminal-closed",
      '    label = "pr-merged" if decisive.get("state") == "MERGED" else "pr-closed-unmerged"',
@@ -1538,6 +1586,14 @@ MUTATIONS = [
      '            error = str(e)\n            skipped.append({"pr": item.get("pr"), "run_id": item["run_id"],',
      '            error = str(e)\n            return\n        if False:\n            skipped.append({"pr": item.get("pr"), "run_id": item["run_id"],',
      "an attempted cancel that failed is neither cancelled nor skipped (unaccounted work)"),
+    ("terminal-pull-ref",
+     '    m = PULL_REF.match((branch or "").strip())\n    if m:',
+     '    m = PULL_REF.match((branch or "").strip())\n    if False:',
+     "a `refs/pull/<N>/*` run is never readable by number, so merge-ref runs are undrainable"),
+    ("terminal-pull-ref",
+     '        if not (p.get("merged_at") or (p.get("state") or "").strip().lower() == "closed"):\n            return []',
+     '        if False:\n            return []',
+     "an OPEN PR's merge-ref run is treated as terminal"),
 ]
 
 
