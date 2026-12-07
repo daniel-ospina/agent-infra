@@ -28,6 +28,7 @@ python3 tools/fleet/pr_state.py --repo owner/name            # the table
 python3 tools/fleet/pr_state.py --repo owner/name --json     # the same rows, machine-readable
 python3 tools/fleet/pr_state.py --repo owner/name --only 1234 --action   # the actor seam (one TSV row)
 python3 tools/fleet/pr_state.py --repo owner/name --suppress # cancel queued CI on heads about to change
+python3 tools/fleet/pr_state.py --repo owner/name --suppress --terminal-only   # MERGED/CLOSED arm only
 python3 tools/fleet/pr_state.py --repo owner/name --cancelled            # what was cancelled + re-trigger
 ```
 
@@ -88,13 +89,48 @@ queued-run inventory could not be read, no run id exists to cancel, so `--suppre
 **exits 2** with that reason — never `cancelled=0` and exit 0, which is a success signal for a pass
 that never ran.
 
-**Suppression.** A row in `REVIEW`, `REPAIR-CONFLICT` or `FIX-RED` has a head that is *about to
-change*, so `--suppress` cancels its **queued** runs before they are spent. A run is re-read
+**Suppression — two arms.** ARM 1: a row in `REVIEW`, `REPAIR-CONFLICT` or `FIX-RED` has a head that is
+*about to change*, so `--suppress` cancels its **queued** runs before they are spent. A run is re-read
 immediately before the cancel and is **never** cancelled if it is no longer `queued` (the
 measurement-artifact rule: re-measure at the moment of action). Every cancelled id is appended to
 `${O:-$HOME/orchestrator}/state/pr-state-suppressed.jsonl`, and `--cancelled` prints each one with the
 `gh run rerun <id>` that re-triggers it. Re-trigger is otherwise automatic: a push starts the new
 head's runs.
+
+ARM 2 — the **MERGED/CLOSED** arm (`--terminal-only` restricts a pass to it). ARM 1's population is
+the *open* PR listing, so it cannot see the largest dead population in the queue: a queued run whose
+branch has **no open PR at all**. Measured on `daniel-ospina/tortoise` 2026-12-04 — 142 queued runs,
+**75 on MERGED PRs**, 15 on superseded heads, 37 current, 12 on main, 3 unmatched: ≈63% could gate
+nothing. `scripts/ci-queue-hygiene.sh` (the supersession reader) KEEPs the no-open-PR population on
+purpose — absence of an open PR is not evidence of death — so **this module owns that arm**, and no
+third queue reader is added.
+
+The premise is different and stronger, not loosened: a run is dead when `(head repository full name,
+branch)` resolves to a PR that is **affirmatively MERGED or CLOSED**, because a terminal PR has no
+live head and no reader can ever consume the run's conclusion. `refs/pull/<N>/head|merge` IS PR N's
+own ref, so that class is read by number instead of by filter.
+
+Every ARM 1 refusal is kept verbatim, and ARM 2 adds only refusals that cancel **nothing**: the
+default branch (`main` validates what shipped), `in_progress`, a branch carrying an OPEN PR (the open
+arm owns it), a fork head repository, an **UNKEYABLE** key (no branch, or a head repository that is
+not exactly `owner/name` — never aliased onto a key), **no PR in any state** (absence is not
+evidence), a key **collision** (the REST `head=owner:ref` filter is owner-scoped, so a same-owner
+fork's PR comes back and is dropped), a closed-PR read that **fails or returns a full page**, a
+`workflow_dispatch` run (a human started it), a PR closed inside the **grace window**
+(`PR_STATE_TERMINAL_GRACE_S`, 300 s), and an open-PR population that is not known **complete**
+(`--only`, or a listing that returned `--limit` rows — an unlisted PR's superseded head would
+otherwise look terminal). The arm is then DISABLED, and says why on stderr.
+
+⛔ **A terminal run is never re-triggered** — ledger rows carry `arm=terminal` with the proving PR
+number and state, and `--cancelled` prints `NEVER (PR #N MERGED|CLOSED)` in the re-trigger column
+instead of a `gh run rerun` that would re-spend a runner on a conclusion nobody reads (#14658).
+
+⛔ **A cancel GitHub refuses is a skip, not a failure.** Measured on tortoise 2026-12-07: runs created
+2026-11-05 still read `status=queued` 32 days after their PR merged, and GitHub answers
+`409 Cannot cancel a workflow run that is not in progress` (`gh run cancel`: *"Cannot cancel a
+workflow run that is completed"*). The pass reports them as `NOT cancelled` with the API's own words
+and completes; a 403/5xx/unreadable answer still fails it loudly, and every attempt lands in
+`cancelled` or `not_cancelled` so the printed arithmetic closes.
 
 ## Fidelity: `attested_sha == head_sha`, with the carry the gate already has
 
