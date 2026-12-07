@@ -699,6 +699,29 @@ checks 132 sigpipe-grep:success
 OUT_SO="$(O="$O" TMPDIR=/proc/definitely-not-writable GH_TOKEN=stub-invalid-token bash "$LANDER" --repo stub/repo --max 5 2>&1)"
 has "$OUT_SO" "no scratch directory" && ok "GUARD(tmpdir): an unusable TMPDIR produces a LINE, not silence" \
                                      || bad "GUARD(tmpdir): the step went silent ($(printf '%s\n' "$OUT_SO" | grep stale-rerun | head -2))"
+say_case 'case 28 — a STALE $O module that lacks the #4339 helper is a NAMED refusal (review F1, P3)'
+# `lander_authority` sources `$O/repo-authority.sh` (the deploy-order-first copy) and then RENDERS the
+# required set with `names_render`. A `$O` one file behind carries the resolver but not the helper, so
+# before this guard the authority line printed an EMPTY set beside a bare "command not found" — the
+# same rolling-deploy skew the other four consumers were given a named refusal for in this PR.
+new_case
+STALEO="$T/stale-o"; mkdir -p "$STALEO"
+printf 'resolve_required_checks() { REQ="stale-name"; REQ_SOURCE=protection; return 0; }\nmerge_authority() { printf "gate\\n"; }\n' > "$STALEO/repo-authority.sh"
+sed -n '/^lander_authority() {/,/^}/p' "$LANDER" > "$T/la.sh"
+[ -s "$T/la.sh" ] && ok "STALE-MODULE: lander_authority is extractable" || bad "STALE-MODULE: could not extract lander_authority"
+( O="$STALEO"; OR=acme/widget; AUTH=""; LINES=""
+  log_line() { LINES="${LINES}$*"$'\n'; }
+  . "$T/la.sh"
+  lander_authority; printf 'AUTH=%s\n%s' "$AUTH" "$LINES" ) > "$T/la.out" 2>&1
+grep -q '^AUTH=unknown' "$T/la.out" \
+  && ok "STALE-MODULE: the authority is UNKNOWN, not gate/rail (nothing merges this run)" \
+  || bad "STALE-MODULE: a module without names_render still produced an authority ($(head -2 "$T/la.out" | tr '\n' ';'))"
+grep -q 'no #4339 names_render' "$T/la.out" \
+  && ok "STALE-MODULE: …and the line NAMES the missing helper, so the operator re-seeds \$O" \
+  || bad "STALE-MODULE: the refusal does not name the helper ($(head -2 "$T/la.out" | tr '\n' ';'))"
+grep -q 'command not found' "$T/la.out" \
+  && bad "STALE-MODULE: it still called the missing helper (a bare command-not-found reached the log)" \
+  || ok "STALE-MODULE: the helper is never CALLED once the guard refuses"
 # ══ summary ═════════════════════════════════════════════════════════════════════════════════
 printf '\n%s of %s assertions passed, %s failed\n' "$PASS" "$((PASS+FAIL))" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
