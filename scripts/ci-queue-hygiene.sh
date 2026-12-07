@@ -12,10 +12,16 @@
 # is dead. Four readings are reachable and only one is safe:
 #   * the branch has an OPEN PR, owned by the SAME repository, whose head DIFFERS from this run's
 #     -> provably not the head anyone will read. CANCEL.
-#   * the branch has NO open PR at all -> NOT provable. It may be `release/2.0`, a `staging` line, a
-#     `workflow_dispatch` branch, or a branch whose PR is being written right now. KEEP. (A head-set
-#     diff cannot tell "no PR" from "not opened yet"; only a closed-PR read could, and that is a
-#     second surface this tool deliberately does not take.)
+#   * the branch has NO open PR at all -> NOT provable BY THIS TOOL. It may be `release/2.0`, a
+#     `staging` line, a `workflow_dispatch` branch, or a branch whose PR is being written right now.
+#     KEEP. (A head-set diff cannot tell "no PR" from "not opened yet".)
+#     ⛔ THAT POPULATION IS NOT UNOWNED — `tools/fleet/pr_state.py --suppress` OWNS IT. Its TERMINAL
+#     ARM takes the closed-PR read this tool deliberately does not, and cancels a queued run only when
+#     the branch's PR is AFFIRMATIVELY merged or closed (keyed on the head REPOSITORY + branch, the
+#     same key discipline as below, with an unkeyable key KEPT). Measured 2026-12-04 on tortoise: 75 of
+#     142 queued runs sat on MERGED PRs — this tool KEEPs every one of them by design, so the router is
+#     the reader that drains them. Do NOT add a third reader here: this file is the supersession reader
+#     for OPEN PRs, and `pr_state.py` (farmed in `fleet_tools`) is the router.
 #   * the run's head IS the open PR's head -> KEEP, unconditionally.
 #   * the branch's PR is a FORK PR, or two open PRs share the branch name -> AMBIGUOUS. KEEP. A
 #     branch name is not an identity: keying on it alone let a fork PR's `patch-1` decide the fate
@@ -43,6 +49,9 @@
 #     cancelling on an unknown is the fail-open direction.
 #   * runs younger than GRACE_S are never touched (a second commit landing while the PR head update
 #     is in flight is not a supersession worth acting on).
+#   * a branch with no open PR is KEPT HERE, and the reader that owns that population is named above
+#     (`tools/fleet/pr_state.py`'s terminal arm) — the division is deliberate, and neither tool
+#     weakens the other's premise to cover the gap.
 #   * any surface that cannot be read COMPLETELY aborts the pass with nothing cancelled, and a repo
 #     with ZERO open PRs is a FAIL-CLOSED rather than a pass: both surfaces agree on zero, so no run
 #     could be proven superseded, and "nothing to do" would be a claim about a read that could
