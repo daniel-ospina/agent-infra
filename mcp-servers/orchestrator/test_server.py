@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the orchestrator MCP server (#3382): the 11 tools / 12 names, and invariants 1-6.
+"""Tests for the orchestrator MCP server (#3382): the 12 tools / 13 names, and invariants 1-6.
 
 THE SURFACE IS PINNED BY A TEST, NOT BY A DOCSTRING (S3). The owner steer of 2026-11-04 is that a tool
 surface grown without approval is a **contract change**, so the surface is an assertion: a thirteenth name,
@@ -31,7 +31,7 @@ Each case names the failure it excludes:
     S1  `initialize` names the server AND the registry's sha256 — a stale deployed copy is
         DETECTABLE, not silent (inventory invariant 5, and #3016's stale-checkout incident)
     S2  a notification is NEVER answered (answering one desynchronises a strict client)
-    S3  the surface is EXACTLY the approved set (11 tools / 12 names), and EVERY tool declares ALL FOUR
+    S3  the surface is EXACTLY the approved set (12 tools / 13 names), and EVERY tool declares ALL FOUR
         MCP annotations — an unannotated tool is treated as destructive and open-world by default
     S4  `lane.list` answers the five questions the fleet could not ask on 2026-11-04
     S5  `lane.show` on a stale heartbeat with no terminal record reports EXPIRED, and the reason cites
@@ -46,6 +46,8 @@ Each case names the failure it excludes:
         WIDER population, unlabelled)
     S13 `lane.show` refuses to assert NOT-FOUND from a PARTIAL (local-only) read
     S14 an illegal `state` filter is a tool ERROR, never a confident `counts = 0`
+    S21 `fleet.branch_watch` (#4340) is ONE tool with a read-only arm and a mutating arm: `--read-only`
+        still ANSWERS `status` and refuses only `notify`, and `repo` is never implicit
 """
 
 # The surface pin lives in `server.APPROVED_SURFACE`; it is restated here ON PURPOSE so that changing the
@@ -53,7 +55,7 @@ Each case names the failure it excludes:
 APPROVED = [
     "lane.list", "lane.show", "lane.artifact", "fleet.census", "pr.queue", "claim.check",
     "lane.dispatch", "box.exec", "pr.review_record", "pr.closure_audit", "fleet.reminder",
-    "fleet.beat_checkpoint",
+    "fleet.beat_checkpoint", "fleet.branch_watch",
 ]
 READ_ONLY_NAMES = ["lane.list", "lane.show", "lane.artifact", "fleet.census", "pr.queue", "claim.check",
                    "pr.review_record", "pr.closure_audit"]
@@ -164,7 +166,7 @@ def test_S2_a_notification_is_never_answered(env):
 
 
 def test_S3_the_surface_is_EXACTLY_the_approved_set_with_all_four_annotations(env):
-    """A thirteenth name, or a tool without all four annotations, is a CONTRACT CHANGE — it fails here.
+    """A fourteenth name, or a tool without all four annotations, is a CONTRACT CHANGE — it fails here.
 
     The MCP spec's defaults are pessimistic: an unannotated tool is treated as destructive,
     non-idempotent and open-world. So "omitted" is not neutral, it is the worst available reading — which
@@ -203,6 +205,12 @@ def test_S3_the_surface_is_EXACTLY_the_approved_set_with_all_four_annotations(en
     assert by_name["lane.dispatch"]["destructiveHint"] is False       # additive: it launches, it kills none
     assert by_name["fleet.reminder"]["readOnlyHint"] is False
     assert by_name["fleet.beat_checkpoint"]["readOnlyHint"] is False
+    # ⛔ `fleet.branch_watch` (#4340) IS NOT A READ TOOL — it sends to a pane in its `notify` arm — but it
+    # is not DESTRUCTIVE either (worst case: one duplicate nudge and a state file), and it reaches a git
+    # remote, so `openWorldHint` is true. The per-op split lives in the handler, not in the annotation.
+    assert by_name["fleet.branch_watch"]["readOnlyHint"] is False
+    assert by_name["fleet.branch_watch"]["destructiveHint"] is False
+    assert by_name["fleet.branch_watch"]["openWorldHint"] is True
 
 
 # ── S4 / S5 / S6 — the five questions ────────────────────────────────────────────────────────
@@ -1476,9 +1484,46 @@ def test_T_read_only_mode_refuses_every_mutating_tool(tmp_path, monkeypatch):
     for name, args in (("lane.dispatch", {"name": "L", "worktree": "/tmp", "brief": "/tmp/x"}),
                        ("box.exec", {"box": "b", "argv": ["uname"]}),
                        ("fleet.reminder", {"action": "set", "message": "m"}),
-                       ("fleet.beat_checkpoint", {"action": "write", "state": {"a": "b"}})):
+                       ("fleet.beat_checkpoint", {"action": "write", "state": {"a": "b"}}),
+                       ("fleet.branch_watch", {"op": "notify", "repo": "/tmp", "branches": ["b"],
+                                              "workspace": "w"})):
         is_err, payload = one(mod, name, args)
         assert is_err and payload["refused"] == "read-only", (name, payload)
+
+
+def test_S21_branch_watch_answers_status_under_read_only_and_refuses_only_notify(tmp_path, monkeypatch):
+    """#4340: ONE tool, two ops — the read-only switch must not take the check away with the nudge.
+
+    A separate `status` tool plus a separate `notify` tool would make this asymmetry impossible to state
+    (two names, two modes), which is why the surface is one name with `op`. The `repo` refusal is pinned
+    for the same reason `claim.check`'s is: this server's cwd is `$AGENT_INFRA_PATH`, so an implicit
+    repo answers about a DIFFERENT repo than the caller asked about — confidently, and wrongly.
+    """
+    monkeypatch.setenv("ORCH_MCP_READ_ONLY", "1")
+    stub_path = stub_json(tmp_path, "bw.py", {"op": "status", "branches": [
+        {"branch": "fix/1", "sha": "cafe1234", "present": True, "appeared": True,
+         "moved": None, "announced_sha": None}]})
+    mod = server_mod(monkeypatch, ORCH_MCP_BRANCH_WATCH=stub_path)
+    is_err, payload = one(mod, "fleet.branch_watch",
+                          {"op": "status", "repo": "/repo", "branches": ["fix/1"]})
+    assert is_err is False, payload
+    assert payload["branches"][0]["sha"] == "cafe1234"
+    # the mutating arm is refused, with a typed refusal — not an error from the module
+    is_err, payload = one(mod, "fleet.branch_watch",
+                          {"op": "notify", "repo": "/repo", "branches": ["fix/1"],
+                           "workspace": "w"})
+    assert is_err is True and payload["refused"] == "read-only", payload
+    # no repo, no answer
+    is_err, payload = one(mod, "fleet.branch_watch", {"op": "status", "branches": ["fix/1"]})
+    assert is_err is True and payload["refused"] == "repo-required", payload
+    # an unreadable remote is UNMEASURED + isError, never `present: false`
+    monkeypatch.setenv("ORCH_MCP_BRANCH_WATCH", stub_json(
+        tmp_path, "bw3.py", {"op": "status", "unreadable": "rc=128"}, code=3))
+    fresh = _load(_SERVER, "orchestrator_mcp_unreadable")
+    is_err, payload = one(fresh, "fleet.branch_watch",
+                          {"op": "status", "repo": "/repo", "branches": ["fix/1"]})
+    assert is_err is True and payload["unreadable"], payload
+    assert "branches" not in payload, payload
 
 
 def test_T_the_registry_is_read_only_across_the_whole_surface(env):
