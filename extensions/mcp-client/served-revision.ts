@@ -1,0 +1,355 @@
+/**
+ * #4348 — the SERVED revision of a local MCP server, and when the client may replace its process.
+ *
+ * ## The defect this exists for
+ *
+ * A local MCP server is a long-lived child process that imports its module graph **once** (measured
+ * 2026-10-13: five `tortoise.mcp_server` children live, none supervised, and a read-path fix landed
+ * 11 hours after they started was invisible to every one of them). The failure presents as an EMPTY
+ * GRAPH, which invites an agent to conclude the data is absent and re-create what already exists.
+ *
+ * ## Who measures what
+ *
+ * The MCP lifecycle spec makes teardown the CLIENT's call for a stdio child (close stdin, wait for
+ * exit, `SIGTERM` if needed), so replacing a stale local process is this client's to do — but the
+ * client cannot see another project's source tree, so it cannot measure "is the child serving the
+ * code that is on disk". The SERVER measures that: tortoise#15440 publishes `stale` / `changed` on
+ * `_meta.tortoise.server_code` of every successful tool reply (and on `tortoise_health`).
+ *
+ * So this module does NOT re-derive the measurement. It reads the stamp the server published,
+ * decides whether the process must be replaced, and remembers which revisions have already been
+ * replaced so a stale server cannot become a restart loop.
+ *
+ * Two wire carriers, because the standard remedy and tortoise's shipped shape differ:
+ *   * `initialize` → `serverInfo` — where claude-code#59500 and opencode#55695 propose carrying a
+ *     build/install fingerprint (`version`, or a `_meta` stamp). Read for CONTEXT: it names the
+ *     revision the process was spawned with, in the one output line.
+ *   * a tool reply's `_meta` — where tortoise#15440 actually publishes the verdict. This is the
+ *     actionable one, and it arrives AFTER the call has finished, which is exactly the ordering
+ *     acceptance #4 requires (never replace a process mid-call).
+ *
+ * ⛔ An ABSENT stamp is not a fresh one. Only an explicit `stale: true` may trigger a replacement —
+ * "this server cannot say" keeps meaning "unknown" (the fail-open tortoise#15440 refused at its own
+ * health boundary).
+ *
+ * ⛔ Only a process THIS CLIENT spawned may be replaced. A URL endpoint is shared with every other
+ * lane, and reconnecting to it cannot change the code it serves — see `RespawnReason: "remote"`.
+ */
+import { createHash } from "node:crypto";
+
+/** A revision stamp as a server published it on the wire, normalised. */
+export interface ServedRevision {
+  /** The `_meta.<namespace>` the stamp arrived under — named in the output line. */
+  namespace: string;
+  /**
+   * Stable identity of the code this process says it is serving, derived from WHAT DRIFTED.
+   *
+   * A process serving revision R reports the set of modules that moved under it; that set is the
+   * only revision identity the wire carries, so it is what the give-up budget is keyed on. Two
+   * genuinely different revisions that happen to have drifted over the SAME listed set and the SAME
+   * total are indistinguishable here — stated rather than hidden (the server caps its listed rows,
+   * so `changedCount` is part of the key to keep that collision rare).
+   */
+  revision: string;
+  /** The process measured that what it serves differs from what is installed on disk. */
+  stale: boolean;
+  /** Repo-relative files it reports as drifted (the server caps this list; see `changedCount`). */
+  changed: string[];
+  /** TOTAL drifted files, which may exceed `changed.length`. */
+  changedCount: number;
+  /** The server's own remediation sentence, if it sent one. */
+  hint?: string;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return value as Record<string, unknown>;
+}
+
+/**
+ * The stamp object inside one `_meta` namespace, if this namespace carries one.
+ *
+ * Two shapes, both real: the namespace's payload IS the stamp (`_meta.<ns>: {stale: …}`), or it
+ * nests one level under `server_code` (tortoise#15440's shipped shape). Nothing broader is guessed —
+ * a namespace that carries neither is not a stamp, and inventing one from `revision`-shaped fields
+ * would make the client act on a value the server never declared to be a staleness verdict.
+ */
+function stampIn(value: unknown): Record<string, unknown> | undefined {
+  const own = asRecord(value);
+  if (!own) return undefined;
+  if (typeof own.stale === "boolean") return own;
+  const nested = asRecord(own.server_code);
+  if (nested && typeof nested.stale === "boolean") return nested;
+  return undefined;
+}
+
+/** Derive the revision identity from what the process says drifted. */
+export function revisionIdentity(stamp: {
+  changed: string[];
+  changedCount: number;
+}): string {
+  const listed = [...new Set(stamp.changed)].sort().join("\n");
+  const basis = `${stamp.changedCount}\n${listed}`;
+  return createHash("sha256").update(basis).digest("hex").slice(0, 12);
+}
+
+/**
+ * Read a served-revision stamp out of a tool reply's `_meta` (or a `serverInfo._meta`).
+ *
+ * The namespace that matches the configured server name wins; otherwise the first namespace
+ * carrying a stamp is used. Neither is filtered by name, because a server's `_meta` namespace is the
+ * SERVER's choice (`tortoise` publishes under `tortoise`) and an entry may be declared under any
+ * alias this repo prefers.
+ */
+export function readServedRevision(
+  meta: unknown,
+  serverName?: string
+): ServedRevision | undefined {
+  const root = asRecord(meta);
+  if (!root) return undefined;
+  const entries = Object.entries(root);
+  const ordered = serverName
+    ? [
+        ...entries.filter(([ns]) => ns === serverName),
+        ...entries.filter(([ns]) => ns !== serverName),
+      ]
+    : entries;
+  for (const [namespace, value] of ordered) {
+    const raw = stampIn(value);
+    if (!raw) continue;
+    const changed = Array.isArray(raw.changed)
+      ? raw.changed
+          .map((row) => {
+            const record = asRecord(row);
+            if (!record) return undefined;
+            const name = typeof record.module === "string" ? record.module : record.file;
+            return typeof name === "string" && name ? name : undefined;
+          })
+          .filter((n): n is string => Boolean(n))
+      : [];
+    const changedCount =
+      typeof raw.changed_count === "number" && Number.isFinite(raw.changed_count)
+        ? raw.changed_count
+        : changed.length;
+    return {
+      namespace,
+      revision: revisionIdentity({ changed, changedCount }),
+      stale: raw.stale === true,
+      changed,
+      changedCount,
+      hint: typeof raw.hint === "string" && raw.hint ? raw.hint : undefined,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * The revision a process reported in `initialize`, for CONTEXT in the output line.
+ *
+ * `serverInfo.version` is where the standard remedy puts a build/install fingerprint; a server that
+ * publishes the #15440 stamp at handshake time is read from `serverInfo._meta`. A server that
+ * declares no version yields `undefined` — ⛔ never invent a revision, because a fabricated one would
+ * be compared against nothing and reported as fact.
+ */
+export function readHandshakeRevision(serverInfo: unknown): string | undefined {
+  const info = asRecord(serverInfo);
+  if (!info) return undefined;
+  const fromMeta = readServedRevision(info._meta);
+  if (fromMeta) return `${fromMeta.namespace}:${fromMeta.revision}`;
+  const version = typeof info.version === "string" ? info.version.trim() : "";
+  if (!version) return undefined;
+  const name = typeof info.name === "string" ? info.name.trim() : "";
+  return name ? `${name}@${version}` : version;
+}
+
+export type RespawnReason =
+  /** The process measured itself fresh (or the stamp was for a different process). */
+  | "fresh"
+  /** No stamp on the reply: this server cannot say. Unknown is not stale. */
+  | "no-stamp"
+  /** Stale, but the entry is a URL endpoint — not a process this client spawned. */
+  | "remote"
+  /** Stale, and this revision has not been replaced yet: replace the process. */
+  | "replace"
+  /** Stale, and this exact revision was already replaced once: give up (the restart loop). */
+  | "already-attempted"
+  /** Stale, but the session-wide replacement ceiling is spent: give up. */
+  | "budget-spent";
+
+export interface RespawnDecision {
+  replace: boolean;
+  reason: RespawnReason;
+  /**
+   * `true` only the FIRST time this (server, revision, reason) is seen.
+   *
+   * The one line of output is per EVENT, not per call: a server that stays stale for the rest of a
+   * session must not write a line on every tool call, and a silent reuse must still say something.
+   */
+  announce: boolean;
+}
+
+export interface ServedRevisionPolicyOptions {
+  /**
+   * Runaway guard BEHIND the per-revision budget: replacements per server per session before giving
+   * up regardless of revision. Reset when a process reports itself fresh (a fresh observation proves
+   * the last replacement worked, so the remaining allowance is about the NEXT drift, not this one).
+   */
+  maxReplacements?: number;
+  /** Bound on remembered revision identities per server — a long session must not grow without end. */
+  maxRemembered?: number;
+}
+
+/**
+ * The give-up budget: one replacement attempt per distinct revision, plus a session ceiling.
+ *
+ * ⛔ The attempt is recorded WHEN THE DECISION IS MADE, not after it succeeds. A replacement that
+ * fails (the new process will not spawn) must still spend its attempt for that revision, or a
+ * server that cannot start becomes an infinite restart loop — strictly worse than the staleness.
+ */
+export class ServedRevisionPolicy {
+  private readonly maxReplacements: number;
+  private readonly maxRemembered: number;
+  private readonly attempted = new Map<string, Set<string>>();
+  private readonly replacements = new Map<string, number>();
+  private readonly reported = new Map<string, true>();
+
+  constructor(opts: ServedRevisionPolicyOptions = {}) {
+    this.maxReplacements = opts.maxReplacements ?? 3;
+    this.maxRemembered = opts.maxRemembered ?? 16;
+  }
+
+  /** How many replacements have been attempted for this server in this session. */
+  replacementsFor(serverName: string): number {
+    return this.replacements.get(serverName) ?? 0;
+  }
+
+  /** Revisions already replaced for this server (exposed for the diagnostics line and tests). */
+  attemptedFor(serverName: string): string[] {
+    return [...(this.attempted.get(serverName) ?? [])];
+  }
+
+  observe(
+    serverName: string,
+    stamp: ServedRevision | undefined,
+    opts: { localProcess: boolean }
+  ): RespawnDecision {
+    if (!stamp) return { replace: false, reason: "no-stamp", announce: false };
+    if (!stamp.stale) {
+      // A process that measures itself fresh proves the replacement worked; the ceiling is about the
+      // next drift, not this one. The remembered revisions are NOT cleared — they are the loop guard.
+      this.replacements.delete(serverName);
+      return { replace: false, reason: "fresh", announce: false };
+    }
+    if (!opts.localProcess) {
+      return { replace: false, reason: "remote", announce: this.announce(serverName, stamp, "remote") };
+    }
+    const seen = this.attempted.get(serverName) ?? new Set<string>();
+    if (seen.has(stamp.revision)) {
+      return {
+        replace: false,
+        reason: "already-attempted",
+        announce: this.announce(serverName, stamp, "already-attempted"),
+      };
+    }
+    if (this.replacementsFor(serverName) >= this.maxReplacements) {
+      return {
+        replace: false,
+        reason: "budget-spent",
+        announce: this.announce(serverName, stamp, "budget-spent"),
+      };
+    }
+    seen.add(stamp.revision);
+    while (seen.size > this.maxRemembered) {
+      const oldest = seen.values().next();
+      if (oldest.done) break;
+      seen.delete(oldest.value);
+    }
+    this.attempted.set(serverName, seen);
+    this.replacements.set(serverName, this.replacementsFor(serverName) + 1);
+    return { replace: true, reason: "replace", announce: this.announce(serverName, stamp, "replace") };
+  }
+
+  private announce(serverName: string, stamp: ServedRevision, reason: RespawnReason): boolean {
+    const key = `${serverName}\u0000${stamp.revision}\u0000${reason}`;
+    if (this.reported.has(key)) return false;
+    this.reported.set(key, true);
+    while (this.reported.size > this.maxRemembered * 8) {
+      const oldest = this.reported.keys().next();
+      if (oldest.done) break;
+      this.reported.delete(oldest.value);
+    }
+    return true;
+  }
+}
+
+export interface RespawnLineInput {
+  serverName: string;
+  stamp: ServedRevision;
+  decision: RespawnDecision;
+  /** The revision the process reported at its handshake, if it reported one. */
+  previousRevision?: string;
+  /** What the replacement actually did, when one was attempted. */
+  outcome?: { replaced: boolean; spawnedRevision?: string; error?: string; replacements: number };
+  /** How many drifted files to name (the server already caps the list). */
+  listed?: number;
+}
+
+/**
+ * The ONE line of output for a served-revision event.
+ *
+ * "No silent reuse" is the acceptance: a stale process that is deliberately NOT replaced says so and
+ * says why, so the operator can act where the client cannot (a URL endpoint, a spent budget, a
+ * revision already tried).
+ */
+export function formatServedRevisionLine(input: RespawnLineInput): string {
+  const { serverName, stamp, decision, previousRevision, outcome } = input;
+  const listed = input.listed ?? 3;
+  const named = stamp.changed.slice(0, listed);
+  const rest = Math.max(0, stamp.changedCount - named.length);
+  const drift =
+    stamp.changedCount > 0
+      ? `${stamp.changedCount} module(s) changed under it: ${named.join(", ")}${
+          rest > 0 ? ` (+${rest} more)` : ""
+        }`
+      : "it reports its served code as stale";
+  const spawned = previousRevision ? ` — spawned as ${previousRevision}` : "";
+
+  switch (decision.reason) {
+    case "remote":
+      return (
+        `[mcp-client] '${serverName}' reports it is serving stale code (${drift})${spawned} — ` +
+        `NOT replacing: this entry is a URL endpoint, not a process this client spawned, so a reconnect ` +
+        `cannot change the code it serves; whoever runs that endpoint must restart it`
+      );
+    case "already-attempted":
+      return (
+        `[mcp-client] '${serverName}' still reports stale code (revision ${stamp.revision}, ${drift}) — ` +
+        `NOT replacing again: this revision was already replaced once in this session, and replacing it ` +
+        `a second time is the restart loop, not the fix`
+      );
+    case "budget-spent":
+      return (
+        `[mcp-client] '${serverName}' reports stale code (revision ${stamp.revision}, ${drift}) — ` +
+        `NOT replacing: ${outcome?.replacements ?? "the session's"} replacement(s) already spent`
+      );
+    default:
+      break;
+  }
+
+  if (decision.replace) {
+    const what = `[mcp-client] '${serverName}' is serving stale code (${drift})${spawned}`;
+    if (!outcome) return `${what} — replacing the process now`;
+    if (outcome.replaced) {
+      return (
+        `${what} — replaced the process (${outcome.replacements} replacement(s) this session` +
+        `${outcome.spawnedRevision ? `, now ${outcome.spawnedRevision}` : ""}); ` +
+        `the next call runs against the installed code`
+      );
+    }
+    return (
+      `${what} — replacing the process FAILED (${outcome.error ?? "unknown error"}); ` +
+      `this revision will not be retried`
+    );
+  }
+  return `[mcp-client] '${serverName}' reports its served code is stale (${drift})${spawned}`;
+}

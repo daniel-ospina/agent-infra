@@ -1124,6 +1124,14 @@ jobs:
         # it. The drift-pins that stop the two extensions re-declaring their own
         # copies live in their SDK-bearing index.test.ts (post-merge glob).
         run: npx tsx extensions/shared/git-command-parse.test.ts
+      - name: MCP served-revision decision (#4348, zero-dep)
+        timeout-minutes: 4
+        # #4348 — served-revision.ts imports `node:crypto` ONLY, so its suite runs in THIS job (no
+        # `npm ci`). VISIBLE, not merge-blocking (`pipeline-compliance` is the repo's only required
+        # check, #646); the BLOCKING backstop is the ci-main.yml mcp-client loop, which also runs the
+        # SDK-bearing `respawn.test.ts` — the half that drives the REAL tool-call path and proves a
+        # client replaces a process whose served revision differs instead of reusing it.
+        run: npx tsx extensions/mcp-client/served-revision.test.ts
       - name: Load-scale doc↔code contract (#1073, zero-dep)
         timeout-minutes: 4
         # #1073 — docs/ops/load-policy.md once named two watchdog scale knobs

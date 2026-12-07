@@ -176,6 +176,38 @@ recovery command:
 the rest of the session — the manual escape hatch when even the retry loses the
 race.
 
+## Served revision — a stale local server is replaced (#4348)
+
+A local MCP server is a long-lived child that imports its module graph **once**. Measured
+2026-10-13: five `tortoise.mcp_server` children live, none supervised, and a read-path fix landed
+11 hours after they started was invisible to every one of them — presenting as an **empty graph**,
+which invites an agent to re-create data that already exists.
+
+The client now reads the revision the server says it is serving and replaces a stale **local**
+process:
+
+* **Where the stamp comes from.** On every successful tool reply's `_meta` — tortoise#15440
+  publishes `_meta.tortoise.server_code` (`stale`, `changed`, `changed_count`, `hint`). The client
+  does **not** re-derive the measurement: it cannot see another project's source tree, and the
+  process that imported the code is the only party that can say what it imported. `initialize`'s
+  `serverInfo` (the carrier claude-code#59500 / opencode#55695 propose) is read too, for the
+  revision the process was *spawned* with, which names the process in the output line.
+* **When it replaces.** Only on an explicit `stale: true`. An absent stamp — including tortoise's
+  `server_code: null` for "could not measure" — is **unknown**, never fresh.
+* **Never mid-call.** The stamp is read *after* the call returned, and the replacement drains any
+  other in-flight call for that server first.
+* **No restart loop.** One replacement per distinct revision, plus a session ceiling; the attempt is
+  spent when the decision is made, so a replacement that cannot spawn is not retried either.
+* **Never a shared endpoint.** A `url` entry is not a process this client spawned — a reconnect
+  cannot change the code that endpoint serves — so it is reported and left alone.
+
+One line per event, never per call:
+
+```
+[mcp-client] 'tortoise' is serving stale code (2 module(s) changed under it: tortoise.vector_write, tortoise.search_engine) — spawned as tortoise-mcp@1.2.3 — replaced the process (1 replacement(s) this session, now tortoise-mcp@1.2.3); the next call runs against the installed code
+[mcp-client] 'tortoise' still reports stale code (revision 112432c3f13c, 1 module(s) changed under it: tortoise.vector_write) — NOT replacing again: this revision was already replaced once in this session, and replacing it a second time is the restart loop, not the fix
+```
+
 ## Tests
 
 ```
@@ -184,6 +216,8 @@ npx tsx extensions/mcp-client/lifecycle.test.ts
 npx tsx extensions/mcp-client/oauth.test.ts
 npx tsx extensions/mcp-client/eager-retry.test.ts
 npx tsx extensions/mcp-client/oauth-refresh.integration.test.ts
+npx tsx extensions/mcp-client/served-revision.test.ts
+npx tsx extensions/mcp-client/respawn.test.ts
 npx tsx extensions/mcp-client/mcp-load.integration.test.ts
 ```
 

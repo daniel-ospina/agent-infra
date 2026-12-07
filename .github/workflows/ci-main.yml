@@ -463,9 +463,14 @@ jobs:
         # import @modelcontextprotocol/sdk + typebox (real runtime deps), so
         # npm ci once (same route as builtin-tools/subagent above), then run
         # from the repo root — resolution.test.ts reads templates/ via cwd.
+        # #4348 adds served-revision.test.ts (the pure stamp/decision half —
+        # also run per-PR in ci.yml's verify job, which needs no npm ci) and
+        # respawn.test.ts (the acceptance: a client that REUSES a process whose
+        # served revision differs is the defect, driven through the registered
+        # tool's real execute path).
         mark "extensions/mcp-client (npm ci)"
         (cd extensions/mcp-client && npm ci --no-audit --no-fund --loglevel=error) || failures=$((failures+1))
-        for t in resolution.test.ts lifecycle.test.ts oauth.test.ts eager-retry.test.ts oauth-refresh.integration.test.ts; do
+        for t in resolution.test.ts lifecycle.test.ts oauth.test.ts eager-retry.test.ts oauth-refresh.integration.test.ts served-revision.test.ts respawn.test.ts; do
           mark "extensions/mcp-client/$t"
           npx tsx "extensions/mcp-client/$t" || failures=$((failures+1))
         done
