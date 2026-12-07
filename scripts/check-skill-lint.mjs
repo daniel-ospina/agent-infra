@@ -18,21 +18,28 @@
  *   - missing subjects.team frontmatter → writing-skills REQUIRED field (#381)
  *   - missing mandatory blocks (gate warning + continuity directive) →
  *     writing-skills Mandatory Blocks — no exceptions (#381)
+ *   - the MODEL-VISIBLE skill set drifted from its declared baseline (#4356)
  *
  * Usage:
  *   node scripts/check-skill-lint.mjs --repo /path/to/repo
  *   node scripts/check-skill-lint.mjs --skills-dir /path/to/skills
  *   REPO_PATH=/path/to/repo node scripts/check-skill-lint.mjs
+ *   node scripts/check-skill-lint.mjs --emit-baseline   # rewrite the declared set
  *
  * Exit: 0 = clean, 1 = findings (P0 or P1 — any finding fails, D3),
  *       2 = script error. An EXPLICIT --skills-dir pointing at a missing
  *       directory → exit 2 (fail-closed, D9); an implicitly resolved missing
  *       skills dir → exit 0 (the reusable workflow runs on consumer repos
  *       that may have no skills tree — flipping would break every consumer).
+ *       A missing baseline FILE is not a finding in a tree that does not OWN
+ *       the declaration (consumer repos have none, and are never graded); in
+ *       the tree that owns it — skills/ that ships this gate — a missing or
+ *       unreadable file is a P0, so `rm` cannot silently turn the check off.
  */
 
-import { readFileSync, readdirSync, existsSync } from 'fs';
-import { join, basename, dirname } from 'path';
+import { readFileSync, readdirSync, existsSync, writeFileSync, realpathSync, statSync } from 'fs';
+import { join, basename, dirname, resolve as resolvePath, sep } from 'path';
+import { fileURLToPath } from 'url';
 import { isMain } from './is-main.mjs';
 import { validateFrontmatter } from './frontmatter-validate.mjs';
 
@@ -41,6 +48,7 @@ export function parseArgs(argv) {
   const args = {
     repo: null,
     skillsDir: null,
+    emitBaseline: false,
     help: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -57,6 +65,9 @@ export function parseArgs(argv) {
         args.skillsDir = v;
         break;
       }
+      case '--emit-baseline':
+        args.emitBaseline = true;
+        break;
       case '--help':
       case '-h':
         args.help = true;
@@ -73,11 +84,12 @@ export function printHelp() {
   console.log(`check-skill-lint.mjs — validate SKILL.md frontmatter
 
 Usage:
-  node check-skill-lint.mjs [--repo <path>] [--skills-dir <dir>]
+  node check-skill-lint.mjs [--repo <path>] [--skills-dir <dir>] [--emit-baseline]
 
 Options:
   --repo <path>        Repo root. Skills dir defaults to <repo>/operations/skills
   --skills-dir <dir>   Direct path to skills directory (overrides --repo derivation)
+  --emit-baseline      Rewrite the model-visible baseline from the tree, then exit 0
   --help, -h           Print this help
 
 Environment:
@@ -98,7 +110,18 @@ Exit codes:
      value is silently corrupted)
   2  script error (incl. explicit --skills-dir pointing at a missing dir — the
      fail-closed flip, D9; an IMPLICIT no-skills-dir stays exit 0 so consumer
-     repos without a skills tree keep passing)`);
+     repos without a skills tree keep passing)
+
+Model-visible registry baseline (#4356):
+  In the tree that OWNS the declaration (skills/ shipped alongside this gate),
+  the set of skills pi ADVERTISES — every skill whose frontmatter does NOT say
+  disable-model-invocation: true, discovered on pi's own rules — must EQUAL the
+  names <repo>/scripts/skill-visibility-baseline.tsv declares. A missing or
+  unreadable declaration there is a P0, not a pass.
+  Landing a new skill HIDDEN costs nothing; landing one VISIBLE changes the
+  budget, and the check refuses unless the baseline moves in the same commit —
+  so the change is visible and attributable in the diff. It does not and cannot
+  verify that a decision was made; the diff is the record.`);
 }
 
 // ── Resolve skills directory ────────────────────────────────────────────────
@@ -138,6 +161,243 @@ export function findSkillFiles(dir) {
     else if (e.name === 'SKILL.md') out.push(full);
   }
   return out;
+}
+
+// ── model-visible registry baseline (#4356) ────────────────────────────────
+// A skill's `description` and `location` are emitted into EVERY request's system
+// prompt, so the advertised set is a recurring token cost, not a one-off. Nothing
+// reported that it changed: the owner's #412 decision (2026-09-02) pinned 76
+// visible / 42 hidden, and by 2026-12-07 the farm read 103 visible / 47 hidden
+// (+26 skills, none triaged). Both writers are additive by construction
+// (pi-bootstrap/setup.sh copies with "local extras preserved" and never prunes;
+// skill-registry.ts rule 2 is additive-only by design), so the population can only
+// grow and visibility was a one-time manual pass. This asserts the OTHER side of
+// that decision: landing a skill HIDDEN costs nothing, landing one VISIBLE must
+// update the baseline in the same commit, so the PR has to say which side it lands
+// on. It is enforcement of an existing decision, not a new policy — the only
+// in-decision lever remains `disable-model-invocation: true` (#412 option 2,
+// per-repo allowlists, was REJECTED by the owner and is not reintroduced here).
+
+export const BASELINE_NAME = 'skill-visibility-baseline.tsv';
+
+/**
+ * The files pi LOADS as skills. Mirrors `loadSkillsFromDirInternal`
+ * (pi dist/core/skills.js:123-200), because a walker that disagrees with the
+ * loader measures a set pi never advertises — in either direction:
+ *   - a directory that has its own SKILL.md IS a skill, and pi returns without
+ *     descending (line 137-159), so nested SKILL.md files under it are NOT
+ *     skills. Three such files exist today (skills/post-deploy-verify/{desktop-
+ *     clickthrough,infra-verify,web-clickthrough}/SKILL.md); a walker that
+ *     recursed would demand a baseline line for, or count, a skill pi never
+ *     shows a model.
+ *   - `.`-prefixed entries and `node_modules` are skipped, symlinked dirs are
+ *     followed.
+ *   - a DIRECT `*.md` child of the skills root is a skill (`includeRootFiles`,
+ *     pi's second loop lines 161-176), so `skills/foo.md` is advertised exactly
+ *     like `skills/foo/SKILL.md`. It is a DIRECT-child rule only: pi does not
+ *     pick up `.md` files further down, and neither does this walker. Left out,
+ *     the flat layout — the shape most agent-skills distributions ship — would
+ *     grow the advertised set with no baseline line and no finding (#4356
+ *     review finding 1). A root `.md` that is not a skill is harmless here: it
+ *     fails the description test in `visibleSet` and is never demanded.
+ * NOT modelled: pi also honours .gitignore rules (`addIgnoreRules`). A skills
+ * tree whose SKILL.md files are gitignored is out of reach of a dep-free check.
+ */
+export function skillFilesAsPiLoads(dir, includeRootFiles = true) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  if (entries.some((e) => e.name === 'SKILL.md')) return [join(dir, 'SKILL.md')];
+  const out = [];
+  for (const e of entries) {
+    if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+    const full = join(dir, e.name);
+    let isDir = e.isDirectory();
+    if (e.isSymbolicLink()) {
+      try {
+        isDir = statSync(full).isDirectory();
+      } catch {
+        continue; // broken symlink — pi skips it too
+      }
+    }
+    if (isDir) out.push(...skillFilesAsPiLoads(full, false));
+    // Direct child of the ROOT only — pi's `includeRootFiles` does not nest.
+    else if (includeRootFiles && e.name.endsWith('.md')) out.push(full);
+  }
+  return out;
+}
+
+/**
+ * The advertised set, on pi's own rules (`dist/core/skills.js:225-266`):
+ *   - `disableModelInvocation: frontmatter["disable-model-invocation"] === true`,
+ *     so a QUOTED `"true"` is a string and does NOT hide — testing truthiness
+ *     here would report a skill hidden while pi advertises it (a false green);
+ *   - `name = frontmatter.name || parentDirectoryName`, NOT the directory alone:
+ *     `skills/planning/shared/research` is the skill `shared-research` while
+ *     `skills/research` is `research`, so a directory-keyed set collapses two
+ *     different advertised skills into one line;
+ *   - a skill with no non-empty string description is DROPPED, not advertised;
+ *   - a name collision keeps the FIRST loaded (pi `loadSkills`, else-branch) and
+ *     drops the rest, so a second skill can be silently unadvertised. That
+ *     ambiguity is reported instead of resolved here.
+ */
+export function visibleSet(skillsDir) {
+  const root = resolvePath(skillsDir); // absolute — pi's filePath is absolute too
+  const visible = [];
+  const hidden = [];
+  const notAdvertised = [];
+  const collisions = [];
+  const seen = new Map();
+  for (const file of skillFilesAsPiLoads(root)) {
+    let content;
+    try {
+      content = readFileSync(file, 'utf-8');
+    } catch {
+      continue; // unreadable → lintFile already reports a P0
+    }
+    const data = validateFrontmatter(content).data || {};
+    const dirName = basename(dirname(file));
+    const name = (typeof data.name === 'string' && data.name) || dirName;
+    const description = typeof data.description === 'string' ? data.description : '';
+    if (description.trim() === '') {
+      notAdvertised.push({ name, filePath: file });
+      continue; // pi loads no skill without a description
+    }
+    const priority = data['disable-model-invocation'] === true ? hidden : visible;
+    const entry = { name, description, filePath: file, hidden: priority === hidden };
+    if (seen.has(name)) {
+      collisions.push({ name, kept: seen.get(name).filePath, dropped: file });
+      continue;
+    }
+    seen.set(name, entry);
+    priority.push(entry);
+  }
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  visible.sort(byName);
+  hidden.sort(byName);
+  return { visible, hidden, notAdvertised, collisions };
+}
+
+/**
+ * Bytes pi adds to the system prompt for this visible set — the same block
+ * `formatSkillsForPrompt` builds (pi dist/core/skills.js), so the printed cost is
+ * the real one and not a proxy. REPORT-ONLY: it never fails the gate, because a
+ * pi-side format change must not redden a repo whose visible set did not move.
+ *
+ * ⚠️ It is measured with THIS invocation's `<location>` root, and `<location>` is
+ * the absolute file path — so the same visible set reports ~31.6 KB from a repo
+ * root and ~38.0 KB from a deep worktree (#4356 review finding 4). Read it as a
+ * number to compare against ITSELF over time in one checkout, never as a figure
+ * to quote across boxes, and when citing it say which root produced it.
+ */
+export function registryBlockBytes(visible) {
+  const xmlEscape = (s) => s
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+  if (visible.length === 0) return 0;
+  const lines = [
+    '\n\nThe following skills provide specialized instructions for specific tasks.',
+    "Use the read tool to load a skill's file when the task matches its description.",
+    'When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.',
+    '',
+    '<available_skills>',
+  ];
+  for (const s of visible) {
+    lines.push('  <skill>');
+    lines.push(`    <name>${xmlEscape(s.name)}</name>`);
+    lines.push(`    <description>${xmlEscape(s.description)}</description>`);
+    lines.push(`    <location>${xmlEscape(s.filePath)}</location>`);
+    lines.push('  </skill>');
+  }
+  lines.push('</available_skills>');
+  return Buffer.byteLength(lines.join('\n'), 'utf-8');
+}
+
+/**
+ * Where the declaration lives, and whether THIS tree owns it.
+ *
+ * The declaration lives beside the checker and is resolved from the CHECKER's real
+ * location (`<repo>/scripts/`), never from the skills dir — so the path in every
+ * message is the path that was read, in both the `skills/` and `operations/skills`
+ * layouts.
+ *
+ * Ownership decides two things that must not be guessed:
+ *   - a consumer that symlinks `skills/` and `scripts/` into agent-infra (tortoise and
+ *     premise-labs both do) must not be graded against agent-infra's names when its
+ *     skills are its OWN; when its `skills/` really resolves into agent-infra, the
+ *     declaration is agent-infra's and it does apply.
+ *   - in a tree that SHIPS this gate, a missing or unreadable declaration is a P0: it
+ *     turns the gate off with one deleted file, and a silent off-switch is the same
+ *     defect class (#4356: a flag that records a past state and is never revalidated).
+ */
+export function resolveDeclaration(skillsDir) {
+  let gateRoot, skillsReal;
+  try {
+    gateRoot = dirname(realpathSync(dirname(fileURLToPath(import.meta.url))));
+    skillsReal = realpathSync(resolvePath(skillsDir));
+  } catch {
+    return { owned: false, file: null };
+  }
+  const owned = skillsReal === join(gateRoot, 'skills') || skillsReal.startsWith(gateRoot + sep);
+  return { owned, file: join(gateRoot, 'scripts', BASELINE_NAME) };
+}
+
+export function renderBaseline(visible) {
+  return [
+    `# scripts/${BASELINE_NAME} — the MODEL-VISIBLE skill set (agent-infra#4356)`,
+    '#',
+    '# WHY THIS EXISTS: a skill\'s description and location are emitted into every request\'s',
+    '# system prompt, so the advertised set is a recurring token cost. #412 (owner, 2026-09-02)',
+    '# pinned 76 visible / 42 hidden; the registry now advertises 103 — 26 skills arrived',
+    '# and none was triaged, because the farm is additive by construction and NOTHING reported',
+    '# that the visible set had changed. This file is that report.',
+    '#',
+    '# THE RULE: the measured advertised set must EQUAL the names below. Enforced by',
+    '# scripts/check-skill-lint.mjs (CI: ci-main.yml `skill-lint`, node-ci.yml `skill-lint`).',
+    '#   - a new skill with `disable-model-invocation: true`  → no change here, no ceremony',
+    '#   - a new skill WITHOUT it (model-visible)            → update this file in the SAME commit',
+    '# and the PR body must say which side it lands on. Set equality, both directions: hiding or',
+    '# deleting an advertised skill is also a change to what a model can discover.',
+    '#',
+    '# MEASURED ON PI\'S OWN RULES (dist/core/skills.js), not on a plain recursive walk:',
+    '#   - a directory that has its own SKILL.md is a skill and is NOT descended into, so the',
+    '#     three SKILL.md files under skills/post-deploy-verify/*/ are not skills and cannot',
+    '#     appear here;',
+    '#   - the name is frontmatter `name`, falling back to the directory name;',
+    '#   - a quoted "true" does NOT hide (pi compares `=== true`);',
+    '#   - a skill with no description is not advertised, and a duplicate name keeps the first.',
+    '#',
+    '# ⚠️ THE FARM (`~/.pi/agent/skills`) IS A DIFFERENT POPULATION: skills an external pack',
+    '# installs there land in NO repo file, so no repo check can see them (the AWS pack, #4356',
+    '# part 3, is exactly that class and is blocked on an owner decision). This file declares',
+    '# what THIS repo ships.',
+    '#',
+    '# FORMAT: one advertised skill name per line, sorted. Rewrite deliberately with:',
+    '#   node scripts/check-skill-lint.mjs --emit-baseline',
+    '',
+    ...visible.map((s) => s.name),
+    '',
+  ].join('\n');
+}
+
+export function readBaseline(file) {
+  const names = readFileSync(file, 'utf-8')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l !== '' && !l.startsWith('#'));
+  return new Set(names);
+}
+
+/** Compare measured vs declared. Both directions — equal sets, not "growth only". */
+export function diffVisibleSet(visible, declared) {
+  const measured = new Set(visible.map((s) => s.name));
+  return {
+    added: [...measured].filter((n) => !declared.has(n)).sort(),
+    gone: [...declared].filter((n) => !measured.has(n)).sort(),
+  };
 }
 
 // ── lint one file → issue lines ─────────────────────────────────────────────
@@ -240,6 +500,77 @@ export function run(argv, deps = {}) {
   for (const file of files) {
     const rel = file.startsWith(cwd) ? file.slice(cwd.length + 1) : file;
     issues.push(...lintFile(file, rel));
+  }
+
+  // ── model-visible registry baseline (#4356) ──
+  const { visible, hidden, notAdvertised, collisions } = visibleSet(SKILLS_DIR);
+  const blockBytes = registryBlockBytes(visible);
+  const decl = resolveDeclaration(SKILLS_DIR);
+  const summary = `${visible.length} visible / ${hidden.length} hidden / ${blockBytes} B block`;
+
+  if (args.emitBaseline) {
+    if (!decl.owned) {
+      console.error(
+        `Error: this tree does not own a visibility declaration — ${SKILLS_DIR} is not the skills tree of the repo that ships this gate` +
+        ` (declaration would be ${decl.file}).`,
+      );
+      return 2;
+    }
+    writeFileSync(decl.file, renderBaseline(visible));
+    console.log(`Wrote ${decl.file} — ${visible.length} model-visible skill(s), ${blockBytes} B registry block.`);
+    return issues.length === 0 ? 0 : 1;
+  }
+
+  if (decl.owned) {
+    // A tree that ships this gate must declare its budget: a missing or unreadable
+    // declaration turns the gate off, and a silent off-switch is a FAIL-OPEN.
+    let declared = null;
+    if (!existsSync(decl.file)) {
+      issues.push(
+        `[P0] visibility-baseline: ${decl.file} is missing.\n` +
+        `  This repo ships the check, so it must declare what it advertises. Recreate it with:` +
+        ` \`node scripts/check-skill-lint.mjs --emit-baseline\` (measured now: ${summary}).`,
+      );
+    } else {
+      try {
+        declared = readBaseline(decl.file);
+      } catch (e) {
+        issues.push(`[P0] visibility-baseline: ${decl.file} is unreadable (${e.message}) — an unreadable declaration is not a pass`);
+      }
+    }
+    if (declared) {
+      const { added, gone } = diffVisibleSet(visible, declared);
+      console.log(`Model-visible registry: ${summary} (declared: ${declared.size}).`);
+      if (added.length || gone.length) {
+        const what = [];
+        if (added.length) what.push(`newly ADVERTISED (not in the baseline): ${added.join(', ')}`);
+        if (gone.length) what.push(`no longer advertised or gone (declared, not measured): ${gone.join(', ')}`);
+        issues.push(
+          `[P0] visibility-baseline: the model-visible skill set drifted from ${decl.file} — ${what.join('; ')}.\n` +
+          `  A skill's description+location is emitted into EVERY request's system prompt, so this is a per-request token cost (#4356).\n` +
+          `  Land the skill HIDDEN with \`disable-model-invocation: true\` in its frontmatter (no ceremony), or update the baseline` +
+          ` IN THIS COMMIT with \`node scripts/check-skill-lint.mjs --emit-baseline\` and say in the PR body which side it lands on.`,
+        );
+      }
+    }
+  } else {
+    // Declared population, stated not silent: a run with no enforcement must be
+    // distinguishable from a clean run.
+    console.log(`Model-visible registry: ${summary} — no declaration owned by this tree, NOT ENFORCED.`);
+  }
+
+  // Both are ambiguities pi resolves silently, so the datum cannot be trusted.
+  for (const c of collisions) {
+    issues.push(
+      `[P0] visibility-baseline: two skills claim the name '${c.name}' — pi advertises only the first it loads` +
+      ` (${c.kept}) and drops ${c.dropped}, so this budget cannot be measured. Give one of them a distinct \`name:\`.`,
+    );
+  }
+  if (notAdvertised.length) {
+    console.log(
+      `ℹ  ${notAdvertised.length} SKILL.md file(s) are not advertised (no description — pi loads no skill without one): ` +
+      notAdvertised.map((s) => s.filePath).join(', '),
+    );
   }
 
   console.log(`${files.length} SKILL.md files checked. ${issues.length} issue(s).`);

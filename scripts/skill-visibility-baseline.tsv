@@ -1,0 +1,120 @@
+# scripts/skill-visibility-baseline.tsv — the MODEL-VISIBLE skill set (agent-infra#4356)
+#
+# WHY THIS EXISTS: a skill's description and location are emitted into every request's
+# system prompt, so the advertised set is a recurring token cost. #412 (owner, 2026-09-02)
+# pinned 76 visible / 42 hidden; the FARM had drifted to 103 visible / 47 hidden (measured
+# 2026-12-07) — 26 skills arrived and none was triaged, because the farm is additive by
+# construction and NOTHING reported that the visible set had changed. This file is that
+# report. (103/47 is the farm's number, which spans skills no repo ships; this repo's own
+# tree declares fewer, and the farm kept growing after this file landed.)
+#
+# THE RULE: the measured advertised set must EQUAL the names below. Enforced by
+# scripts/check-skill-lint.mjs (CI: ci-main.yml `skill-lint`, node-ci.yml `skill-lint`).
+#   - a new skill with `disable-model-invocation: true`  → no change here, no ceremony
+#   - a new skill WITHOUT it (model-visible)            → update this file in the SAME commit
+# Set equality, both directions: hiding or deleting an advertised skill is also a change to
+# what a model can discover.
+#
+# ⚠️ WHAT THIS DOES AND DOES NOT BUY: it makes a visible-set change VISIBLE and attributable —
+# it cannot be landed without moving this file, so it shows up in the diff and the PR has to
+# move it deliberately. It does NOT verify that a decision was made: `--emit-baseline` rewrites
+# the set in one command, so the record is the diff and the review, not the check. Read it as
+# a tripwire on silent drift, never as an approval gate.
+#
+# MEASURED ON PI'S OWN RULES (dist/core/skills.js), not on a plain recursive walk:
+#   - a directory that has its own SKILL.md is a skill and is NOT descended into, so the
+#     three SKILL.md files under skills/post-deploy-verify/*/ are not skills and cannot
+#     appear here;
+#   - a DIRECT `skills/<name>.md` child is a skill too (pi's `includeRootFiles`), so the
+#     flat layout is measured here like any other — but a nested `.md` is not;
+#   - the name is frontmatter `name`, falling back to the directory name;
+#   - a quoted "true" does NOT hide (pi compares `=== true`);
+#   - a skill with no description is not advertised, and a duplicate name keeps the first.
+#
+# ⚠️ THE FARM (`~/.pi/agent/skills`) IS A DIFFERENT POPULATION: skills an external pack
+# installs there land in NO repo file, so no repo check can see them (the AWS pack, #4356
+# part 3, is exactly that class and is blocked on an owner decision). This file declares
+# what THIS repo ships.
+#
+# FORMAT: one advertised skill name per line, sorted. Rewrite deliberately with:
+#   node scripts/check-skill-lint.mjs --emit-baseline
+
+android-deploy
+app-test
+art-director
+brainstorming
+carousel-b2b-strategy
+cmux-cells
+code-review
+codebase-audit
+commit-workflow
+competitor-research
+content-fact-checker-writing
+content-humanizer
+content-reviewer-breadth
+content-reviewer-depth
+content-staleness-scanner
+debug-workflow
+define-product-strategy
+define-product-vision
+define-strategy
+define-subject-identity
+define-team-strategy
+define-team-vision
+enforcement
+epic-executor
+epic-plan
+epic-workflow
+executing-plans
+experiment-analysis
+experiment-workflow
+find-bugs
+friction-triage
+goal-setting
+google-slides
+how-to-use-tortoise
+insecure-defaults
+issue-creation
+issue-scoping
+issue-workflow
+local-app-testing
+meta-framework-research
+plan-review
+post-deploy-verify
+project-workflow
+prototype-review
+qa-mission
+research
+security-review
+seo-content-generation
+skill-sync
+strategy-builder
+strategy-to-pitch-components
+subagent-driven-development
+supabase
+supabase-postgres-best-practices
+supply-chain-risk-auditor
+task-workflow
+task-workflow-standard
+team-registration
+team-strategist
+test-design
+test-e2e
+test-integration
+test-review
+test-routing
+test-writing
+tortoise-decide
+tortoise-file-finding
+tortoise-rebuild
+tortoise-verify-chain
+using-git-worktrees
+ux-design-review
+ux-path-auditor
+ux-path-mapper
+ux-problem-triage
+ux-qa
+ux-verification
+verification-before-completion
+writing-plans
+writing-skills
