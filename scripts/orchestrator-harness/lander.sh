@@ -251,7 +251,10 @@ lander_authority() {
     log_line "merge authority: UNKNOWN — $why. Nothing merges this run (the same fail-closed refusal merge-one.sh makes, agent-infra#1764): an unreadable contract is not a licence to merge."
     return 0
   fi
-  log_line "merge authority: $AUTH (required checks: [${REQ}] source=${REQ_SOURCE:-read}${REQ_OVERRIDE:+ — OPERATOR OVERRIDE})"
+  # ⛔ `names_render`, NOT THE RAW VALUE (agent-infra#4339): the set is newline-delimited, so interpolating
+  # it here printed a multi-line log record. Display only — every mechanical reader of this state counts
+  # rows — but a log line that wraps is the one thing an operator has to re-read by hand.
+  log_line "merge authority: $AUTH (required checks: $(names_render "${REQ:-}") source=${REQ_SOURCE:-read}${REQ_OVERRIDE:+ — OPERATOR OVERRIDE})"
 }
 
 # ── merge queue presence, once per run ───────────────────────────────────────────────────────

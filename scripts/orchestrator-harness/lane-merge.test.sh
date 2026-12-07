@@ -2520,6 +2520,29 @@ ck "the contract comes from \$O_WORK — the file merge-one.sh will source — n
 ck "…and the log NAMES the file it read, so a cross-reader divergence is visible instead of silent" \
    $(grep -q "contract=$WR/repo-authority.sh" <<<"$OUT" && echo 0 || echo 1)
 
+# ── 4014-l. THE CLASSIFIER'S REQUIRED SET IS NEWLINE-DELIMITED — PROVED ON AN OPAQUE NAME ──
+# review F2 (agent-infra#4339). Every required set this suite drives is space-free, so `sys.argv[2]
+# .split('\n')` and the pre-fix `.split()` return the SAME list and reverting the split reddens
+# nothing. The consequence of the revert is the reported OUTAGE one layer down: `secrets (gitleaks)`
+# becomes ['secrets','(gitleaks)'], `is_required()` classifies the real row as ADVISORY, `missing`
+# names two required checks that can never be published, and the loop spends its whole bound before
+# WAITING_CHECKS on a surface that was already complete.
+printf 'secrets (gitleaks)\tcompleted\tfailure\t81\n' > "$T/checks-opaque-red.tsv"
+printf 'secrets (gitleaks)\tcompleted\tsuccess\t82\n' > "$T/checks-opaque-green.tsv"
+pr_open_4014
+new_o "$T/pr4014.tsv"
+# the OPERATOR shape: ONE name, so the driver hands `REQ` exactly one entry (the resolver warns that
+# a newline-free whitespace-bearing override is one name — which is the contract, agent-infra#4339).
+run_req 'secrets (gitleaks)' 312 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-opaque-red.tsv"
+ck "an OPAQUE required name that is RED is FIX_REQUIRED by its whole name (not split, not advisory)" \
+   $([ "$RC" = 10 ] && grep -qF 'required checks are RED: secrets (gitleaks)' <<<"$OUT" && echo 0 || echo 1)
+ck "…and it is NOT reported as an unpublished required check (the split would invent two)" \
+   $(! grep -q 'NOT PUBLISHED YET' <<<"$OUT" && echo 0 || echo 1)
+pr_open_4014
+new_o "$T/pr4015.tsv"
+run_req 'secrets (gitleaks)' 313 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-opaque-green.tsv"
+ck "…and the SAME name GREEN satisfies the surface (the chain is reached, no dead wait)" \
+   $([ "$RC" = 11 ] && ! grep -q 'NOT PUBLISHED YET' <<<"$OUT" && grep -q 'launched the merge chain' <<<"$OUT" && echo 0 || echo 1)
 echo
 if [ "$fail" -eq 0 ]; then
   printf '\033[32mALL %d lane-merge checks passed\033[0m\n' "$pass"
