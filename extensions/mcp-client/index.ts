@@ -2462,7 +2462,11 @@ export class McpServerManager {
     // Acceptance 4: let every OTHER in-flight call finish before the process is replaced. The loop
     // is not defensive — a NEW call may count itself while this drains (it is served by the old
     // process, which is what keeps one slow query from stalling the server), and the loop is what
-    // waits for those too.
+    // waits for those too. ⛔ The `while` is not covered by a test (no deterministic interleaving
+    // reaches it — a call would have to start between the drain's resolution and its continuation);
+    // it is kept because that interleaving is reachable on a busy server and the consequence is a
+    // close under a live call. The single-await case IS covered ("a call in flight finishes before
+    // the process is replaced").
     while ((this.callsInFlight.get(serverName) ?? 0) > 0) {
       await this.drainCalls(serverName);
     }

@@ -371,6 +371,41 @@ await test("a shutdown that lands DURING the spawn reaps the child it just creat
   equal((m as any).connections.length, 0, "a child spawned after shutdown must not be left running");
 });
 
+await test("a call arriving while the OLD process is still tearing down is not sent to it", async () => {
+  // The REAL teardown shape: `closeServer` awaits the transport's close BEFORE it drops the
+  // connection, so `findConnection` still answers for the whole teardown window. This is the half of
+  // the acceptance-4 fix that the early `!conn` join cannot cover — it needs the `closing` mark.
+  let releaseClose: () => void = () => {};
+  const closeGate = new Promise<void>((r) => (releaseClose = r));
+  let releaseSpawn: () => void = () => {};
+  const spawnGate = new Promise<void>((r) => (releaseSpawn = r));
+  const { m, client, spawned, tools, pi } = harness({ reply: staleReply() });
+  (m as any).closeServer = async (name: string) => {
+    await closeGate; // still answering findConnection() here — exactly like the real one
+    (m as any).connections = (m as any).connections.filter((c: any) => c.serverName !== name);
+  };
+  (m as any).connectServer = async (name: string) => {
+    await spawnGate;
+    const next = new FakeClient(freshReply());
+    spawned.push(next);
+    (m as any).connections.push(connection(next, true));
+  };
+  await m.registerTools(pi as any);
+  const tool = tools.get("mcp__tortoise__search");
+
+  await tool.execute("call-1", {}); // stale → replacement begins and blocks inside closeServer
+  const overlapping = tool.execute("call-2", {});
+  await tick();
+  equal(client.calls, 1, "the overlapping call must NOT be sent to the process being torn down");
+  releaseClose();
+  await tick();
+  releaseSpawn();
+  const second = await overlapping;
+  equal(second.details?.isError, undefined, "it must be served by the replacement");
+  equal(spawned.length, 1);
+  equal(spawned[0]!.calls, 1, "and it is the replacement that served it");
+});
+
 // ── scope 3: no restart loop ─────────────────────────────────────────────
 section("no restart loop");
 

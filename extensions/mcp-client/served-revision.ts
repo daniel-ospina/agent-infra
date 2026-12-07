@@ -48,7 +48,13 @@ import { createHash } from "node:crypto";
 export interface ServedRevisionRow {
   /** Module (or repo-relative file) name — what the output line names. */
   module: string;
-  /** The on-disk mtime of the file the process is NOT serving; `null`/absent when it was removed. */
+  /**
+   * The on-disk mtime of the file the process is NOT serving.
+   *
+   * `null` when the file was removed, and ALSO when the server published no `disk_mtime` at all —
+   * the two are distinguished by `removed`, and the identity hashes the missing case as `unknown`
+   * rather than silently reusing a removed file's key.
+   */
   diskMtime: string | null;
   /** The file is gone from disk since the process imported it. */
   removed: boolean;
@@ -65,15 +71,25 @@ export interface ServedRevision {
    * edits of the same module into one revision, so the second edit would be refused forever as
    * "already attempted" — the ordinary iterate-on-a-file case, silently never picked up. A genuine
    * restart loop still collides, because there the file has not moved and its `disk_mtime` is
-   * identical. (A content-identical rewrite never reaches this list: the server counts it in
-   * `mtime_only` and re-arms its baseline, so an mtime here always means the bytes moved.)
+   * identical.
+   *
+   * A content-identical rewrite is NORMALLY filtered by the server (it counts the row in `mtime_only`
+   * and re-arms its baseline), but not always: `code_freshness` reports a drifted row even when it
+   * never held a content digest (`content_verified: false`, the shallow-baseline window for a module
+   * imported lazily at call time). So "same bytes, new mtime" can reach this key. The cost is ONE
+   * spurious replacement and a line naming a module whose bytes did not change — not a loop, because
+   * the next process re-baselines and reports fresh.
    *
    * What remains indistinguishable, stated rather than hidden:
    *   * the server CAPS its listed rows, so if more files drift than it lists, two states differing
    *     only in unlisted modules share a key (`changedCount` is in the key to make that rarer);
    *   * the mtime is what the SERVER publishes, and it is second-resolution (`code_freshness._iso`
-   *     formats `%Y-%m-%dT%H:%M:%SZ`), so two edits of the SAME module inside one second collide.
-   *     This client cannot widen that without inventing a fingerprint of another project's tree.
+   *     formats `%Y-%m-%dT%H:%M:%SZ`), so two edits of the SAME module inside one second collide;
+   *   * a row that publishes NO `disk_mtime` and is not `removed` hashes as the literal `unknown`,
+   *     so for such a server two edits of that module collapse — the second is refused as already
+   *     attempted. That is the safe direction (it cannot become a loop), and it is the reason the
+   *     field is read at all; tortoise#15440 always publishes it.
+   * This client cannot widen any of these without inventing a fingerprint of another project's tree.
    */
   revision: string;
   /** The process measured that what it serves differs from what is installed on disk. */

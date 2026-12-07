@@ -98,6 +98,39 @@ await test("no stamp → undefined (an absent verdict is NOT a fresh one)", () =
   equal(readServedRevision({ tortoise: { stale: "yes" } }, "tortoise"), undefined);
 });
 
+await test("a SECOND edit of the same module is a DIFFERENT revision (the on-disk mtime is keyed)", () => {
+  const edit = (disk_mtime: string) =>
+    readServedRevision(
+      tortoiseMeta({ changed: [{ module: "tortoise.sdk", disk_mtime }], changed_count: 1 }),
+      "tortoise"
+    )!;
+  const first = edit("2026-10-13T18:00:00+00:00");
+  const second = edit("2026-10-13T19:30:00+00:00");
+  ok(
+    first.revision !== second.revision,
+    "keying on the file NAME alone collapses two edits into one revision, so the second is refused forever"
+  );
+  equal(first.rows[0]?.diskMtime, "2026-10-13T18:00:00+00:00");
+});
+
+await test("a RESTART LOOP still collides: the same unchanged edit reports the same revision", () => {
+  const stamp = () =>
+    readServedRevision(
+      tortoiseMeta({ changed: [{ module: "tortoise.sdk", disk_mtime: "2026-10-13T18:00:00+00:00" }], changed_count: 1 }),
+      "tortoise"
+    )!;
+  equal(stamp().revision, stamp().revision, "an unchanged file must not look like a new revision");
+});
+
+await test("a removed file is its own identity, not a null mtime", () => {
+  const removed = readServedRevision(
+    tortoiseMeta({ changed: [{ module: "tortoise.sdk", disk_mtime: null, removed: true }], changed_count: 1 }),
+    "tortoise"
+  )!;
+  ok(removed.rows[0]!.removed, "the row records the removal");
+  ok(removed.revision.length === 12);
+});
+
 await test("the revision identity is stable for one drifted set and differs across sets", () => {
   const a1 = readServedRevision(tortoiseMeta(), "tortoise")!;
   const a2 = readServedRevision(tortoiseMeta(), "tortoise")!;
