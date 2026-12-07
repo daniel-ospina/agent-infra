@@ -607,8 +607,16 @@ def read_queued_runs(repo, page_limit=10):
     Each row carries the `(head repository, branch)` identity the terminal arm keys on, plus the
     created_at/event the arm's own refusals need. A row the API does not name keeps empty strings
     (never a guessed value), and `run_key` turns those into UNKEYABLE rather than a key.
+
+    ⛔ A READ THAT RAN OUT OF PAGES IS A FAILED READ, NOT A COMPLETE ONE (#2866 review, cycle 7). The
+    loop stops at `page_limit*100` runs; when `total_count` says there are more, the STOPPED list used
+    to be returned as if it were the whole queue — so a repo in the queue-debt state this arm exists
+    for (1500 queued, measured in a fixture) reported `known: true, queued_runs: 1000` and an arm
+    summary that read "examined the queue". It now raises, which is what the OTHER possibly-truncated
+    read in this module already does (`read_closed_prs`: a full page raises). The caller turns that into
+    `?` (never `0`) and a `--suppress` pass exits 2 — cancelling nothing.
     """
-    out, page = [], 1
+    out, page, total = [], 1, 0
     while page <= page_limit:
         d = gh_json(["api", "repos/%s/actions/runs?status=queued&per_page=100&page=%d" % (repo, page)])
         runs = d.get("workflow_runs") or []
@@ -624,6 +632,10 @@ def read_queued_runs(repo, page_limit=10):
         if not runs or page * 100 >= total:
             break
         page += 1
+    if total > page_limit * 100:
+        raise ReadError("the queued-run inventory is larger than the %d runs this pass reads "
+                        "(total_count=%d) — refusing to report a partial queue as the whole one"
+                        % (page_limit * 100, total))
     return out
 
 
@@ -1534,6 +1546,7 @@ def main(argv):
         # invoked" and "DISABLED" — the same defect the text path's `arm_ran` fixed, left uncovered
         # here. `disabled` carries the reason, so a consumer can never read silence as a clean pass.
         print(json.dumps({"repo": repo, "rows": rows,
+                          "dry_run": dry_run,
                           "queue": {"known": ctx.get("queued_known"),
                                     "queued_runs": (len(ctx["queued_runs"])
                                                     if ctx.get("queued_runs") is not None else None)},

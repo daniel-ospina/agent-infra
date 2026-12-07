@@ -1502,6 +1502,43 @@ def _(M):
         arm = json.loads(out)["terminal_arm"]
         assert arm["ran"] is True and arm["disabled"] is None and arm["not_applicable"] is False, arm
         assert [r["run_id"] for r in arm["proven_dead"]] == ["901"], arm
+        # (e) A PREVIEW IS MARKED IN THE BODY. Dry-run entries are published under `suppressed` (they
+        # are the would-be cancels), so without a top-level marker a consumer counts cancellations that
+        # never happened and that `--cancelled` will never show.
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--json", "--terminal-only", "--dry-run")
+        assert rc == 0, (rc, err)
+        body = json.loads(out)
+        assert body["dry_run"] is True and len(body["suppressed"]) == 1, body.get("suppressed")
+        assert body["suppressed"][0]["dry_run"] is True, body["suppressed"][0]
+    finally:
+        w.cleanup()
+
+
+@test("queued-inventory-truncated")
+def _(M):
+    """A queue larger than the page budget is a FAILED read, not the whole queue (fail-closed).
+
+    Measured shape: `total_count: 1500` with a 10-page budget reported `known: true, queued_runs:
+    1000` and an arm summary that read "examined the queue" — on exactly the queue-debt state this arm
+    exists for, and while the module's other possibly-truncated read already raises on a full page.
+    """
+    w = World()
+    try:
+        w.prs([])
+        w.write("queued-1.json", {"total_count": 1500,
+                                  "workflow_runs": [{"id": 1000 + i, "head_sha": "%040d" % i,
+                                                     "head_branch": "b-%d" % i,
+                                                     "head_repository": {"full_name": REPO},
+                                                     "name": "CI", "status": "queued",
+                                                     "created_at": "2025-01-01T00:00:00Z"}
+                                                    for i in range(100)]})
+        rc, out, err = w.cli("--repo", REPO)
+        assert rc == 0, (rc, err)
+        assert "? queued runs on ? PRs" in out, out
+        rc, out, err = w.cli("--repo", REPO, "--suppress")
+        assert rc == 2, (rc, out, err)
+        assert "partial queue" in err, err
+        assert w.cancelled_ids() == [], w.cancelled_ids()
     finally:
         w.cleanup()
 
@@ -1944,6 +1981,14 @@ MUTATIONS = [
      '    if dry_run and not suppress_flag:',
      '    if False:',
      "`--dry-run` without `--suppress` is a silent no-op, so a mistaken preview reads as a clean result"),
+    ("terminal-json-arm-state",
+     '                          "dry_run": dry_run,',
+     '                          "dry_run": False,',
+     "the JSON body has no dry-run marker, so a preview is counted as a drain"),
+    ("queued-inventory-truncated",
+     '    if total > page_limit * 100:',
+     '    if False:',
+     "a queue larger than the page budget is reported as the whole queue (a partial read dressed as complete)"),
 ]
 
 
