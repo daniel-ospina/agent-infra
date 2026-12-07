@@ -178,13 +178,58 @@ OUT5="$(status "$TMP/o5" "$GOODD:$MIN")"
 ck "gh=OK with the RESOLVED PATH (an operator can point AGENT_GH_REAL at it)" \
    "$(q "path=$GOODD/gh" "$OUT5" && echo 0 || echo 1)"
 ck "…naming where it came from (source=path)" "$(q 'source=path' "$OUT5" && echo 0 || echo 1)"
-ck "…and the contract OK with its contexts" \
-   "$(q 'contract=OK' "$OUT5" && q 'required=\[pipeline-compliance\]' "$OUT5" && echo 0 || echo 1)"
+# ⛔ THE CONTRACT IS A SET AND IS PRINTED AS ONE (agent-infra#4339): a count, then one name per
+# line — never a space- or comma-joined rendering, which is what made `secrets (gitleaks)` two names.
+ck "…and the contract OK with its contexts (a count, then ONE NAME PER LINE)" \
+   "$(q 'contract=OK' "$OUT5" && q 'required=\[1\]' "$OUT5" && q '^ *pipeline-compliance$' "$OUT5" && echo 0 || echo 1)"
 OUT5J="$(env PATH="$GOODD:$MIN" OR=acme/widget O="$TMP/o5" bash "$HARNESS_BIN" status --json 2>&1)"
 _j5="$(printf '%s' "$OUT5J" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["landing"]["ok"], d["landing"]["ghPath"], d["landing"]["required"], d["landing"]["contractRepo"])' 2>&1)"
 ck "…and the JSON carries ok/path/required/repo (got: $_j5)" \
-   "$([ "$_j5" = "True $GOODD/gh pipeline-compliance acme/widget" ] && echo 0 || echo 1)"
+   "$([ "$_j5" = "True $GOODD/gh ['pipeline-compliance'] acme/widget" ] && echo 0 || echo 1)"
 
+# ── §4b A STALE `$O` MODULE: THE OLD FLATTENED PROTOCOL IS UNVERIFIABLE, NEVER "requires nothing" ──
+# review F3 (agent-infra#4339). `bin/harness` refuses a protocol it cannot read, but NOTHING in the
+# tree referenced that refusal, so deleting it reddened no row — and on the box shape it exists for
+# (a rolling deploy leaves `$O` one file behind) the regression would be SILENT: the old one-line
+# `CONTRACT=OK required=<space-joined names>` would parse as zero names and render as
+# `contract=OK required=[]`, which is exactly the false "this repo requires nothing".
+#
+# ⛔ THE `$O` COPY IS THE ONLY OVERRIDE. The real `bin/harness` is run (its `cycle-record.sh` and
+# `repo-slug.sh` come from the canonical tree), and `$O/repo-authority.sh` — which the read prefers
+# FIRST — is the pre-#4339 module. That is the rolling-deploy state, reproduced without pretending.
+OLDP="$TMP/oldproto"; mkdir -p "$OLDP"
+printf '#!/bin/bash\nprintf "pipeline-compliance docs\\n"\n' > "$OLDP/gh"; chmod +x "$OLDP/gh"
+OLDM="$TMP/o-old"; mko "$OLDM" no_candidate
+{ sed -n '/^name_list()/,/^}/p;/^name_in_list()/,/^}/p;/^names_render()/,/^}/p' "$HERE/scripts/orchestrator-harness/repo-authority.sh"
+  cat <<OLDMOD
+gh_chain_read() { printf 'GH=OK source=env ver=gh version 2.0 path=$OLDP/gh\\n'; }
+merge_contract_read() { printf 'CONTRACT=OK required=pipeline-compliance docs repos=%s\\n' "\${1:-}"; }
+OLDMOD
+} > "$OLDM/repo-authority.sh"
+OLDPATH="$OLDP:$MIN"
+OUTOLD="$(env PATH="$OLDPATH" OR=acme/widget O="$OLDM" bash "$HARNESS_BIN" status 2>&1)"
+ck "an OLD flattened \`required=<names>\` protocol reads UNVERIFIABLE (never contract=OK)" \
+   "$(q 'contract=UNVERIFIABLE' "$OUTOLD" && nq 'contract=OK' "$OUTOLD" && echo 0 || echo 1)"
+ck "…and it NAMES the cause (why=contract_protocol_mismatch), so the operator re-seeds \$O" \
+   "$(q 'why=contract_protocol_mismatch' "$OUTOLD" && echo 0 || echo 1)"
+ck "…and never renders the old one-liner as an EMPTY required set" \
+   "$(nq 'required=\[\]' "$OUTOLD" && q 'predates the #4339 name-set protocol' "$OUTOLD" && echo 0 || echo 1)"
+OUTOLDJ="$(env PATH="$OLDPATH" OR=acme/widget O="$OLDM" bash "$HARNESS_BIN" status --json 2>&1)"
+_jold="$(printf '%s' "$OUTOLDJ" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["landing"]["ok"], d["landing"]["contract"], d["landing"]["required"])' 2>&1)"
+ck "…and the machine surface says ok=false with an EMPTY list (never a green contract) — got: $_jold" \
+   "$( [ "$_jold" = "False UNVERIFIABLE []" ] && echo 0 || echo 1)"
+# …and a protocol TRUNCATED after its header is refused too: the declared count is reconciled with
+# the names that arrived (review F2's rule, on this reader).
+TRUNCM="$TMP/o-trunc"; mko "$TRUNCM" no_candidate
+{ sed -n '/^name_list()/,/^}/p;/^name_in_list()/,/^}/p;/^names_render()/,/^}/p' "$HERE/scripts/orchestrator-harness/repo-authority.sh"
+  cat <<TRUNCMOD
+gh_chain_read() { printf 'GH=OK source=env ver=gh version 2.0 path=$OLDP/gh\\n'; }
+merge_contract_read() { printf 'CONTRACT=OK required=3 repos=%s\\nREQNAME a\\nREQNAME b\\n' "\${1:-}"; }
+TRUNCMOD
+} > "$TRUNCM/repo-authority.sh"
+OUTTR="$(env PATH="$OLDPATH" OR=acme/widget O="$TRUNCM" bash "$HARNESS_BIN" status 2>&1)"
+ck "a protocol TRUNCATED after its header (3 declared, 2 arrived) is UNVERIFIABLE, not a short set" \
+   "$(q 'contract=UNVERIFIABLE' "$OUTTR" && q 'why=contract_truncated' "$OUTTR" && echo 0 || echo 1)"
 # ⛔ A PATH WITH A SPACE MUST SURVIVE THE ROUND TRIP (fresh review P2). `path=` is the LAST field of
 # the one-line protocol for exactly this; with the old order the printed remedy path and the JSON's
 # `ghPath` both stopped at the space — naming a file that does not exist.
@@ -413,11 +458,18 @@ p = sys.argv[1]
 s = open(p).read()
 before = s
 # an empty read becomes OK with an empty context list — the exact falsification §5 refuses
+# ⛔ THE TARGET MOVED WITH THE PROTOCOL (agent-infra#4339): `required=` now carries a COUNT and the
+# names follow as `REQNAME` lines, so the falsification is "answer OK with an EMPTY set".
 s = s.replace('  if out="$(required_checks "$or" "$gh" 2>/dev/null)"; then\n'
-              '    printf \'CONTRACT=OK required=%s repos=%s\\n\' "$out" "$or"; return 0\n'
+              '    local _n\n'
+              '    _n="$(printf \'%s\\n\' "$out" | awk \'NF\' | wc -l | tr -d \' \')"\n'
+              '    printf \'CONTRACT=OK required=%s repos=%s\\n\' "$_n" "$or"\n'
+              '    printf \'%s\\n\' "$out" | awk \'NF { print "REQNAME " $0 }\'\n'
+              '    return 0\n'
               '  fi\n',
               '  out="$(required_checks "$or" "$gh" 2>/dev/null)"; out=""\n'
-              '  printf \'CONTRACT=OK required=%s repos=%s\\n\' "$out" "$or"; return 0\n')
+              '  printf \'CONTRACT=OK required=%s repos=%s\\n\' "0" "$or"\n'
+              '  return 0\n')
 assert s != before, "mutation target not found — merge_contract_read changed; update this control"
 open(p, "w").write(s)
 PY

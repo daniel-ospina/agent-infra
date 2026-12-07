@@ -11,9 +11,13 @@ must be this file's answer and not a lookalike.
             * the flat list `gh pr checks --json name,state,workflow` prints, or
             * the check-runs API shape (an object carrying a `check_runs` list) — what the REST
               adapter and `/commits/<sha>/check-runs` return.
-  env     REQ          space-separated required check names (branch protection), may be empty
+  env     REQ          the repo's required check names, NEWLINE-separated (branch protection), may
+                       be empty. ⛔ A name is OPAQUE: `secrets (gitleaks)` is ONE name, and the
+                       list is split on NEWLINES only (agent-infra#4339) — never on whitespace.
           REVIEW_GATE  the repo's review-gate check name (default `ai-review-gate`)
   stdout  ONE token: `GREEN` | `PENDING:<names>` | `FAILED:<names>` | `NOCHECKS`
+          ⛔ The `<names>` payload is NEWLINE-separated too, so a name containing a comma or a
+          space survives into the token and out to the operator message (agent-infra#4339).
 
 `NOCHECKS` means "this read produced no check rows" — an EMPTY surface, or an unreadable one. It is
 NOT a pass and NOT a pending: this TOKEN reaches neither the merge arm nor the fixer arm. The NOCHECKS arm
@@ -40,10 +44,16 @@ def main() -> int:
     if not isinstance(rows, list):
         print('NOCHECKS')
         return 0
-    # ⛔ SPELLED EXACTLY AS THE SHIPPED RULE (agent-infra#2719): test-gates.sh pins this line as the
-    # classifier's split rule, and _normalise_set shares it — a whitespace change here is drift the pin
-    # is meant to see, so the extraction keeps the original spelling rather than reformatting it.
-    want=(os.environ.get('REQ') or '').split()
+    # ⛔ SPLIT ON NEWLINES ONLY (agent-infra#4339). This was `.split()` — Python's whitespace split —
+    # which cut `secrets (gitleaks)` into `secrets` and `(gitleaks)`, two required checks that can
+    # never appear on a surface. The list is newline-delimited precisely so that a name is opaque;
+    # blank/whitespace-only lines are not names and are dropped, and a name is never trimmed.
+    # ⛔ THE SAME EMPTINESS RULE AS `name_list` (review P2 round 6, agent-infra#4339): ASCII blanks
+    # only — exactly the six bytes `LC_ALL=C awk ... /^[[:space:]]*$/` drops in repo-authority.sh.
+    # `n.strip()` uses Python's `str.isspace()`, a SUPERSET (NBSP, \x1c-\x1f, U+2028), so the two
+    # readers disagreed about the same bytes: a whitespace-only override was ONE name to the
+    # authority and NO names to this file — a nameless contract that routed instead of refusing.
+    want = [n for n in (os.environ.get('REQ') or '').split('\n') if n.strip(' \t\r\v\f')]
     # ⛔ ALLOW-LISTS, NEVER A DENY-LIST (agent-infra#1714). A conclusion is NON-RED only if it is NAMED
     # here - the identical five spellings admin-merge.sh (NON_RED_CONC) and record-review.sh
     # (target_head_red) use, so the harness and the merge rail cannot disagree. 'not in the red set' is
@@ -120,8 +130,11 @@ def main() -> int:
     pend = [n for n in want if named.get(n) == 'pending' or n not in named]
     if rgate in want and not gate_ok and rgate not in fail:
         fail.insert(0, rgate)
-    print('NOCHECKS' if not groups else ('FAILED:' + ','.join(fail) if fail else (
-        'PENDING:' + ','.join(pend) if pend else ('GREEN' if want else 'NOCHECKS'))))
+    # ⛔ THE LISTS ARE NEWLINE-JOINED, NOT COMMA-JOINED (agent-infra#4339). The consumers split them
+    # on newlines, and `','.join` turned a name containing a comma into two names on the way to the
+    # fixer / the reviewer / the operator message. Every one of those readers was converted with this.
+    print('NOCHECKS' if not groups else ('FAILED:' + '\n'.join(fail) if fail else (
+        'PENDING:' + '\n'.join(pend) if pend else ('GREEN' if want else 'NOCHECKS'))))
     return 0
 
 

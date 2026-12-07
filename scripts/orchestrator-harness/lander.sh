@@ -234,8 +234,14 @@ lander_authority() {
   elif [ -f "$here/repo-authority.sh" ]; then . "$here/repo-authority.sh"
   else AUTH="unknown"; log_line "merge authority: UNKNOWN — repo-authority.sh was not found (looked in $O and ${here:-<unresolved>}), so nothing merges this run"; return 0
   fi
-  if ! command -v resolve_required_checks >/dev/null 2>&1 || ! command -v merge_authority >/dev/null 2>&1; then
-    AUTH="unknown"; log_line "merge authority: UNKNOWN — repo-authority.sh is stale/partial (no resolve_required_checks/merge_authority); nothing merges this run"; return 0
+  # ⛔ AND THE #4339 NAME HELPER IS PART OF THE CONTRACT (review F1, P3 — the one consumer this PR
+  # missed). A rolling deploy leaves `$O` one file behind, and a pre-#4339 copy has the resolver but not
+  # `names_render`, which the authority line below renders with — so the guard passed and the line
+  # printed an EMPTY required set beside a bare "command not found". The other four consumers got this
+  # same named refusal in this PR; this is the fifth.
+  if ! command -v resolve_required_checks >/dev/null 2>&1 || ! command -v merge_authority >/dev/null 2>&1 \
+     || ! command -v names_render >/dev/null 2>&1; then
+    AUTH="unknown"; log_line "merge authority: UNKNOWN — repo-authority.sh is stale/partial (no resolve_required_checks/merge_authority, or no #4339 names_render); nothing merges this run"; return 0
   fi
   REQ_OVERRIDE="${REQ_OVERRIDE:-${LANDER_REQ:-}}"
   resolve_required_checks "$OR"
@@ -251,7 +257,10 @@ lander_authority() {
     log_line "merge authority: UNKNOWN — $why. Nothing merges this run (the same fail-closed refusal merge-one.sh makes, agent-infra#1764): an unreadable contract is not a licence to merge."
     return 0
   fi
-  log_line "merge authority: $AUTH (required checks: [${REQ}] source=${REQ_SOURCE:-read}${REQ_OVERRIDE:+ — OPERATOR OVERRIDE})"
+  # ⛔ `names_render`, NOT THE RAW VALUE (agent-infra#4339): the set is newline-delimited, so interpolating
+  # it here printed a multi-line log record. Display only — every mechanical reader of this state counts
+  # rows — but a log line that wraps is the one thing an operator has to re-read by hand.
+  log_line "merge authority: $AUTH (required checks: $(names_render "${REQ:-}") source=${REQ_SOURCE:-read}${REQ_OVERRIDE:+ — OPERATOR OVERRIDE})"
 }
 
 # ── merge queue presence, once per run ───────────────────────────────────────────────────────

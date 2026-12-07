@@ -1007,7 +1007,9 @@ for c in (d if isinstance(d,list) else []):
     s=str(c.get('state') or '').lower()
     if s in INFLIGHT or s in NONRED: continue
     red.append(str(c.get('name') or ''))
-print(' '.join(red))
+# ⛔ ONE NAME PER LINE (agent-infra#4339). A space-joined list split a check named `secrets (gitleaks)`
+# into two, so the fixer was told to fix checks that do not exist and the real red lost its section.
+print('\n'.join(red))
 " 2>/dev/null)"
 # ⛔ THE END LINE ABOVE IS PINNED BY SHAPE, deliberately: scripts/orchestrator-harness/selftest.sh
 # extracts this assignment with `awk '/^FAILING_CHECKS="/,/^" 2>\/dev\/null\)"$/'` and runs the
@@ -1061,8 +1063,11 @@ if [ -n "$FAILING_CHECKS" ]; then
   # shellcheck source=/dev/null
   elif ! . "$FIX_REQ_RA" 2>/dev/null; then
     checks_required_unknown="$FIX_REQ_RA did not source"
-  elif ! command -v resolve_required_checks >/dev/null 2>&1; then
-    checks_required_unknown="$FIX_REQ_RA is stale (no resolve_required_checks)"
+  elif ! command -v resolve_required_checks >/dev/null 2>&1 \
+       || ! command -v name_in_list >/dev/null 2>&1 || ! command -v names_render >/dev/null 2>&1; then
+    # ⛔ THE NAME-SET HELPERS ARE PART OF THE CONTRACT (#4339): without `name_in_list` this file
+    # cannot answer "is this red required", and the safe answer is UNKNOWN — never "advisory".
+    checks_required_unknown="$FIX_REQ_RA is stale (no resolve_required_checks, or no #4339 name_in_list/names_render)"
   else
     # `REQ` in the environment is the operator override the other consumers honour; capture it ONCE
     # because the resolver overwrites `REQ` with the resolved value IN THIS SHELL — that in-place
@@ -1099,13 +1104,23 @@ fi
 # suffixed name must still match its required parent. The direction makes MORE names required, never
 # fewer, so a red can be promoted to "required" but never demoted to "advisory" by this matcher.
 fix_req_is() {
-  local n="${1:-}" r
+  local n="${1:-}" r _ifs="$IFS"
   if [ -n "${checks_required_unknown:-}" ]; then return 0; fi
   [ -n "${FIX_REQ:-}" ] || return 1
+  # ⛔ THE SET IS NEWLINE-DELIMITED, SO THE LOOP SPLITS ON NEWLINES ONLY (agent-infra#4339). With the
+  # default IFS a required context named `secrets (gitleaks)` became TWO entries, neither of which
+  # matched its own check — so the red was labelled NON-required and the fixer was told fixing it
+  # could not unblock the merge. `name_in_list` is the same whole-entry test `merge_authority` uses.
+  # ⛔ A MISSING HELPER IS NOT "NOT REQUIRED": a `$O` one file behind can carry a resolver without the
+  # name helpers, and demoting a red on that basis is the fail-OPEN direction this block exists to
+  # close. Undecidable ⇒ treat it as blocking (the same direction `checks_required_unknown` takes).
+  if ! command -v name_in_list >/dev/null 2>&1; then IFS="$_ifs"; return 0; fi
+  if name_in_list "$n" "$FIX_REQ"; then IFS="$_ifs"; return 0; fi
+  IFS=$'\n'; set -f
   for r in $FIX_REQ; do
-    [ "$n" = "$r" ] && return 0
-    case "$n" in *" / $r") return 0 ;; esac
+    case "$n" in *" / $r") IFS="$_ifs"; set +f; return 0 ;; esac
   done
+  set +f; IFS="$_ifs"
   return 1
 }
 
@@ -1124,24 +1139,34 @@ _fix_check_section() { # <check-name>
   if [ -n "${rid:-}" ]; then gh run view "$rid" --repo "$OR" --log-failed 2>/dev/null | tail -80 >> "$L-failing.txt"; fi
 }
 
+# ⛔ BOTH LISTS ARE NEWLINE-DELIMITED (agent-infra#4339), like every other name set in this harness:
+# the loops below iterate LINES, and a name containing a space stays one entry all the way into the
+# brief's headings.
 FIX_REQ_FAIL=""; FIX_ADV_FAIL=""
+_fx_ifs="$IFS"; IFS=$'\n'; set -f
 for c in $FAILING_CHECKS; do
+  if [ -z "$c" ]; then continue; fi
   if fix_req_is "$c"; then
-    FIX_REQ_FAIL="${FIX_REQ_FAIL:+$FIX_REQ_FAIL }$c"
+    FIX_REQ_FAIL="${FIX_REQ_FAIL:+$FIX_REQ_FAIL
+}$c"
   else
-    FIX_ADV_FAIL="${FIX_ADV_FAIL:+$FIX_ADV_FAIL }$c"
+    FIX_ADV_FAIL="${FIX_ADV_FAIL:+$FIX_ADV_FAIL
+}$c"
   fi
 done
+IFS="$_fx_ifs"; set +f
 if [ -n "$checks_required_unknown" ]; then
   echo "=== NOTE: the required-check contract for $OR could not be read ($checks_required_unknown) — EVERY heading below is 'required-status UNKNOWN' and is NOT a claim that the check blocks the merge. Treat every failing check as possibly blocking, and read this repo's branch protection yourself before concluding that any of its reds are informational ===" >> "$L-failing.txt"
   echo "[fix $PR] required-check contract UNKNOWN ($checks_required_unknown) — every failing check is labelled 'required-status UNKNOWN' in $L-failing.txt (neither widened to 'all required' nor demoted to 'advisory')" >> "$L.log"
 fi
 if [ -n "$FIX_ADV_FAIL" ]; then
-  echo "[fix $PR] ALSO RED and NOT required by $OR (reported here so it is never silently dropped — it is not the reason for this dispatch, and fixing it cannot unblock the merge): $FIX_ADV_FAIL" >> "$L.log"
+  echo "[fix $PR] ALSO RED and NOT required by $OR (reported here so it is never silently dropped — it is not the reason for this dispatch, and fixing it cannot unblock the merge): $(names_render "$FIX_ADV_FAIL")" >> "$L.log"
 fi
 # REQUIRED FIRST: the fixer's budget should meet the blocking reds first, and that ordering is a fact
 # about the repo's contract rather than a preference.
-for c in $FIX_REQ_FAIL $FIX_ADV_FAIL; do _fix_check_section "$c"; done
+_fx_ifs="$IFS"; IFS=$'\n'; set -f
+for c in $FIX_REQ_FAIL $FIX_ADV_FAIL; do [ -n "$c" ] && _fix_check_section "$c"; done
+IFS="$_fx_ifs"; set +f
 # ── FIX-ONE-REQ-SPLIT:END ─────────────────────────────────────────────────────────────────────────
 
 # capture the reviewer's findings (the latest code-review comment on the PR)

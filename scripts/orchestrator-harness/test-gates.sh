@@ -134,7 +134,12 @@ eqv() { # eqv <label> <expected> <actual>
 
 # (a) the resolver reads each repo's OWN protection
 eqv "agent-infra resolves to [pipeline-compliance]" "pipeline-compliance" "$(required_checks daniel-ospina/agent-infra "$G")"
-eqv "tortoise resolves to its eight-name set" "pricing-artifact docs test-isolation license-surface legal-e2e python-ci-gate ai-review-gate" "$(required_checks daniel-ospina/tortoise "$G")"
+# ⛔ ONE NAME PER LINE (agent-infra#4339). The fake gh prints `.contexts[]` exactly as GitHub does
+# — one context per line — and that IS the contract now: a space-joined rendering of this set is
+# what made `secrets (gitleaks)` two names.
+eqv "tortoise resolves to its name set, one name per line" \
+    "$(printf 'pricing-artifact\ndocs\ntest-isolation\nlicense-surface\nlegal-e2e\npython-ci-gate\nai-review-gate')" \
+    "$(required_checks daniel-ospina/tortoise "$G")"
 required_checks daniel-ospina/readfail "$G" >/dev/null 2>&1; rrc=$?
 [ "$rrc" -ne 0 ] && { echo "  ✅ an unreadable protection read reports FAILURE (rc=$rrc), not an empty set"; PASS=$((PASS+1)); } \
   || { echo "  ❌ an unreadable protection read exited 0 — a fail-OPEN read"; FAIL=$((FAIL+1)); }
@@ -174,10 +179,26 @@ REQ_OVERRIDE='custom-check'; REQ_SOURCE=''; resolve_required_checks daniel-ospin
 eqv "caller shape (override): REQ_OVERRIDE wins" "custom-check" "${REQ:-}"
 eqv "caller shape (override): REQ_SOURCE is 'env'" "env" "${REQ_SOURCE:-<EMPTY>}"
 REQ_OVERRIDE=''
-# (c) the authority follows from the set, by WHOLE NAME (a substring is not a match)
-eqv "tortoise's set -> gate authority" "gate" "$(merge_authority "pricing-artifact docs ai-review-gate")"
+# (c) the authority follows from the set, by WHOLE NAME (a substring is not a match).
+# ⛔ THE SET IS NEWLINE-DELIMITED (agent-infra#4339) — `nl3` is how a multi-name set is written now.
+nl3() { printf '%s\n' "$@"; }
+eqv "tortoise's set -> gate authority" "gate" "$(merge_authority "$(nl3 pricing-artifact docs ai-review-gate)")"
 eqv "a NAME that merely contains the gate is not the gate" "rail" "$(merge_authority "ai-review-gate-extra")"
 eqv "an empty set -> unknown (a stale contract refuses; never rail, never a raw merge)" "unknown" "$(merge_authority "")"
+# ⛔ ROUND-12's BYPASS IS NOW CLOSED STRUCTURALLY, NOT BY A REFUSAL (agent-infra#4339). The old
+# `case " $_set "` matched `REVIEW_GATE` as a SUBSTRING SPAN of a space-joined set, so
+# `REVIEW_GATE='docs license-surface'` read `gate` (a RAW `gh pr merge` on the GREEN arm) while the
+# classifier never enforced it. Whole-LINE membership — the same test the classifier applies — is
+# what `merge_authority` uses now, so the two agree BY CONSTRUCTION for every name, including one
+# containing a space, and no refusal is needed to keep them aligned.
+eqv "a gate name that is a SUBSTRING SPAN of two entries is NOT the gate" "rail" \
+  "$( REVIEW_GATE='docs license-surface'; merge_authority "$(nl3 pipeline-compliance docs license-surface)" )"
+eqv "a gate name containing a space IS representable and is MATCHED exactly" "gate" \
+  "$( REVIEW_GATE='secrets (gitleaks)'; merge_authority "$(nl3 pipeline-compliance 'secrets (gitleaks)')" )"
+eqv "…and a whitespace-only REVIEW_GATE matches nothing (rail, never a silent gate)" "rail" \
+  "$( REVIEW_GATE=' '; merge_authority "$(nl3 pipeline-compliance docs)" )"
+eqv "…while a whitespace-only SET is still an empty contract, which must refuse" "unknown" \
+  "$( REVIEW_GATE=' '; merge_authority " " )"
 # ⛔ round-8 review (classes B2/B3). A WHITESPACE-bearing set made the classifier (`str.split()`,
 # which splits on ANY whitespace) and `merge_authority` (a whole-name test delimited on a literal
 # SPACE) disagree about the SAME string — the gate was enforced while the authority answered
@@ -186,8 +207,12 @@ eqv "an empty set -> unknown (a stale contract refuses; never rail, never a raw 
 # classifier while a bare `-z` test called it non-empty and ROUTED it to `rail` instead of
 # refusing. Both are "an empty contract must refuse, never route".
 eqv "a whitespace-only set -> unknown (an empty contract must refuse, never route)" "unknown" "$(merge_authority " ")"
-eqv "a TAB-separated set is normalised, so the gate is still recognised" "gate" "$(merge_authority "$(printf 'ai-review-gate\tdocs')")"
-eqv "a NEWLINE-separated set is normalised too" "gate" "$(merge_authority "$(printf 'ai-review-gate\ndocs')")"
+eqv "a NEWLINE-separated set is the contract, so the gate is recognised" "gate" "$(merge_authority "$(printf 'ai-review-gate\ndocs')")"
+# ⛔ A TAB-SEPARATED VALUE IS NO LONGER SPLIT — and that is deliberate (#4339): a tab is a legal
+# byte inside a name, and guessing that it means "two names" is the same defect as guessing it for
+# a space. One unrecognised name = no match = `rail`/missing, which is the fail-closed direction and
+# is NAMED in the caller's log line.
+eqv "a TAB inside a one-line value is ONE name, not two (no silent re-split)" "rail" "$(merge_authority "$(printf 'ai-review-gate\tdocs')")"
 # ⛔⛔ round-9 review, P2 — THE FIRST FIX ENUMERATED THE BYTES TO FOLD, AND AN ENUMERATION CANNOT BE
 # RIGHT. The classifier splits on Python's `str.isspace()`, a SUPERSET of the POSIX `[:space:]` class
 # `tr` folds; \x1c-\x1f, \x85, NBSP and U+2028 all split for Python and not for `tr`. Measured at
@@ -203,7 +228,11 @@ eqv "a NEWLINE-separated set is normalised too" "gate" "$(merge_authority "$(pri
 # normaliser. (Round-11 review, P3: the original claim was that a change to either side would turn
 # one of the _agree assertions red, which was false — on a UTF-8 host both readers coincide, and
 # reverting the normaliser to a hard-coded "utf-8" left the suite green.)
-_CLS_RULE="want=(os.environ.get('REQ') or '').split()"
+# ⛔ THE SHARED RULE IS NOW THE NEWLINE SPLIT (agent-infra#4339). `_normalise_set` and its python
+# normaliser are GONE: both readers split the SAME newline-delimited value on newlines and compare
+# whole lines, so they agree by construction without a third definition in between. This pin is the
+# line `name_list` implements in bash (`awk 'NF'`) — a revert of either side turns it red.
+_CLS_RULE="want = [n for n in (os.environ.get('REQ') or '').split('\\n') if n.strip(' \\t\\r\\v\\f')]"
 # Capture, then classify in the SHELL — never `… | grep -qF`: the quiet grep exits at
 # its FIRST match, the upstream `grep -vE` takes SIGPIPE (141), and under `pipefail`
 # a FAILING drift guard reads as a pass (#864's class; the producer here writes the
@@ -213,32 +242,64 @@ _CLS_RULE="want=(os.environ.get('REQ') or '').split()"
 # one file while the other runs is precisely the drift this assertion exists to catch.
 _ORCH_RULE_HITS="$({ grep -vE '^[[:space:]]*#' "$ORCH" 2>/dev/null; grep -vE '^[[:space:]]*#' "$HERE/check-class.py" 2>/dev/null; } || true)"
 case "$_ORCH_RULE_HITS" in
-  *"$_CLS_RULE"*) { echo "  ✅ the classifier still splits with Python .split() — the rule _normalise_set shares"; PASS=$((PASS+1)); } ;;
-  *) { echo "  ❌ the classifier's split rule is in NEITHER orch-loop.sh nor check-class.py; _normalise_set shares it and must change with it (the two MUST agree) "; FAIL=$((FAIL+1)); } ;;
+  *"$_CLS_RULE"*) { echo "  ✅ the classifier splits the REQ set on NEWLINES only — the rule name_list shares (#4339)"; PASS=$((PASS+1)); } ;;
+  *) { echo "  ❌ the classifier's split rule is in NEITHER orch-loop.sh nor check-class.py; name_list shares it and the two MUST agree — a whitespace split re-creates the `secrets (gitleaks)` defect (#4339) "; FAIL=$((FAIL+1)); } ;;
 esac
-_agree() { # _agree <set> -> both readers' verdicts on the SAME string
+_agree() { # _agree <set> -> both readers' verdicts on the SAME value, using the SHIPPED rule
   printf 'authority=%s classifier=%s' "$(merge_authority "${1:-}")" \
-    "$(REQ="${1:-}" python3 -c 'import os;print("required" if "ai-review-gate" in (os.environ.get("REQ") or "").split() else "not-required")')"
+    "$(REQ="${1:-}" python3 -c 'import os;print("required" if "ai-review-gate" in [n for n in (os.environ.get("REQ") or "").split("\n") if n.strip()] else "not-required")')"
 }
-eqv "\\x1c: both readers agree the gate IS required (Python whitespace, not POSIX)" "authority=gate classifier=required" "$(_agree "$(printf 'ai-review-gate\034docs')")"
-eqv "\\x1d: both readers agree the gate IS required" "authority=gate classifier=required" "$(_agree "$(printf 'ai-review-gate\035docs')")"
-eqv "NBSP: both readers agree the gate IS required (the case no \`tr\` set can express)" "authority=gate classifier=required" "$(_agree "$(printf 'ai-review-gate\302\240docs')")"
-eqv "a set WITHOUT the gate: both readers agree it is NOT required (the other direction)" "authority=rail classifier=not-required" "$(_agree 'pipeline-compliance docs')"
+eqv "both readers agree a newline-delimited set REQUIRES the gate" "authority=gate classifier=required" "$(_agree "$(nl3 ai-review-gate docs)")"
+# ⛔ A WHITESPACE-ONLY LINE IS A NAME IN BOTH READERS OR IN NEITHER (review P2 round 6, #4339).
+# `awk 'NF'` and Python's `str.strip()` are DIFFERENT functions: NF is 0 only for spaces/tabs, while
+# `strip()` also eats \r, NBSP, \x1c-\x1f and U+2028. On a value of one `\r` the authority carried a
+# name and the classifier carried none — a NAMELESS contract that ROUTED (`rail`) instead of being
+# discarded, the round-8 B3 arm. Both sides now use the six ASCII blanks, so these two rows are the
+# invariant: an ASCII-blank-only line is NO name (the override is discarded loudly and the repo's own
+# declaration is used), and a non-ASCII-whitespace line is ONE name in both readers.
+eqv "a lone CR is NOT a name: the override is discarded and the repo declaration is used" "protection" \
+  "$( REQ_OVERRIDE="$(printf '\r')"; REQ=''; REQ_SOURCE=''; resolve_required_checks daniel-ospina/agent-infra "$G" 2>"$TMP/cr.err"; printf '%s' "${REQ_SOURCE:-<EMPTY>}" )"
+grep -q 'whitespace-only' "$TMP/cr.err" 2>/dev/null \
+  && { echo "  ✅ …and it is discarded LOUDLY (a nameless contract must never route silently)"; PASS=$((PASS+1)); } \
+  || { echo "  ❌ the CR-only override was not reported: err=[$(cat "$TMP/cr.err" 2>/dev/null)]"; FAIL=$((FAIL+1)); }
+# NBSP is NOT one of the six ASCII blanks, so it IS one name — in both readers. Asserted as the
+# AGREEMENT (the classifier lists the same single entry the authority matches against), never as a
+# particular verdict: what matters is that neither reader invents or drops a name the other sees.
+eqv "a non-ASCII whitespace line is ONE name to the authority" "rail" \
+  "$( merge_authority "$(printf '\302\240')" )"
+eqv "…and the SAME single name to the classifier (agreement, not a verdict)" "PENDING:$(printf '\302\240')" \
+  "$(printf '[{"name":"x","state":"SUCCESS"}]' | REQ="$(printf '\302\240')" REVIEW_GATE=ai-review-gate python3 "$HERE/check-class.py" 2>/dev/null)"
+eqv "a set WITHOUT the gate: both readers agree it is NOT required (the other direction)" "authority=rail classifier=not-required" "$(_agree "$(nl3 pipeline-compliance docs)")"
+# ⛔ AN EXOTIC WHITESPACE INSIDE A NAME IS ORDINARY NOW, AND THAT IS THE FIX (agent-infra#4339). These
+# three bytes used to split for Python's `str.split()` and not for bash, which is why a python
+# normaliser was invented to reconcile the two readers. With the separator being a NEWLINE, \x1c,
+# \x1d and NBSP are just bytes INSIDE one name — both readers keep the name whole, so the two agree
+# without any normaliser, and a name carrying them round-trips instead of being refused.
+eqv "\\x1c inside a name: both readers keep it whole (not a separator, not a refusal)" "authority=rail classifier=not-required" "$(_agree "$(printf 'ai-review-gate\034docs')")"
+eqv "\\x1d inside a name: both readers keep it whole" "authority=rail classifier=not-required" "$(_agree "$(printf 'ai-review-gate\035docs')")"
+eqv "NBSP inside a name: both readers keep it whole" "authority=rail classifier=not-required" "$(_agree "$(printf 'ai-review-gate\302\240docs')")"
 # ⛔ round-12 review, P2: `merge_authority` matched $REVIEW_GATE as a SUBSTRING SPAN of the
 # space-joined set while the classifier tests it as ONE TOKEN, so a gate NAME CONTAINING A SPACE
 # made the authority `gate` (the GREEN arm's RAW merge) while the classifier never enforced it — an
 # UNREVIEWED change merges. Measured at ed5ba51e: REVIEW_GATE='docs license-surface' over the set
 # 'pipeline-compliance docs license-surface' answered `gate`, and the classifier said NOT enforced.
-eqv "a WHITESPACE-bearing REVIEW_GATE refuses — it could raw-merge while never being enforced" "unknown" \
-  "$( REVIEW_GATE='docs license-surface'; merge_authority 'pipeline-compliance docs license-surface' )"
-eqv "a whitespace-only REVIEW_GATE refuses too" "unknown" \
-  "$( REVIEW_GATE=' '; merge_authority 'pipeline-compliance docs' )"
-eqv "…and a normal single-token REVIEW_GATE is unaffected (no over-refusal)" "gate" \
-  "$( REVIEW_GATE='ai-review-gate'; merge_authority 'pipeline-compliance ai-review-gate' )"
+eqv "a normal single-token REVIEW_GATE is unaffected (no over-refusal)" "gate" \
+  "$( REVIEW_GATE='ai-review-gate'; merge_authority "$(nl3 pipeline-compliance ai-review-gate)" )"
 eqv "a whitespace-only OVERRIDE is ABSENT, not a nameless env contract (fail-closed)" "fallback" \
   "$( REQ_OVERRIDE=' '; REQ=''; REQ_SOURCE=''; resolve_required_checks daniel-ospina/readfail "$G"; printf '%s' "${REQ_SOURCE:-<EMPTY>}" )"
-eqv "a TAB-separated OVERRIDE is normalised onto the space-joined contract" "a b" \
-  "$( REQ_OVERRIDE="$(printf 'a\tb')"; REQ=''; REQ_SOURCE=''; resolve_required_checks daniel-ospina/agent-infra "$G"; printf '%s' "${REQ:-}" )"
+# ⛔ ONE AMBIGUITY, NAMED RATHER THAN GUESSED, AND THE ESCAPE HATCH IS THE NEWLINE (#4339). A
+# newline-free override containing whitespace is ONE name (that is what lets `secrets (gitleaks)` be
+# an override at all); an operator who means several names separates them with newlines. Both halves
+# are asserted, including the stderr line that says so.
+eqv "a newline-separated OVERRIDE is carried one name per line" "$(nl3 a b)" \
+  "$( REQ_OVERRIDE="$(nl3 a b)"; REQ=''; REQ_SOURCE=''; resolve_required_checks daniel-ospina/agent-infra "$G"; printf '%s' "${REQ:-}" )"
+eqv "a newline-free OVERRIDE with whitespace is ONE name, never split" "secrets (gitleaks)" \
+  "$( REQ_OVERRIDE='secrets (gitleaks)'; REQ=''; REQ_SOURCE=''; resolve_required_checks daniel-ospina/agent-infra "$G" 2>"$TMP/ovwarn.err"; printf '%s' "${REQ:-}" )"
+if grep -q "ONE required-check name containing whitespace" "$TMP/ovwarn.err" 2>/dev/null; then
+  echo "  ✅ …and the operator is TOLD so, on stderr (never silently split into checks that do not exist)"; PASS=$((PASS+1))
+else
+  echo "  ❌ the one-name override drew no explanation — err=[$(cat "$TMP/ovwarn.err" 2>/dev/null)]"; FAIL=$((FAIL+1))
+fi
 
 # (d) the shipped classifier against BOTH shapes. Rendered from the measured surfaces:
 #     agent-infra PR #1763 = 22 checks, all non-red, NO ai-review-gate row.
@@ -250,7 +311,9 @@ if [ -s "$TMP/classify.py" ]; then
   clr() { printf '%s' "$2" | REQ="$1" REVIEW_GATE=ai-review-gate python3 "$TMP/classify.py" 2>/dev/null; }
   AISURF='[{"name":"vendor-drift","state":"SUCCESS"},{"name":"cost-config","state":"SUCCESS"},{"name":"verify","state":"SUCCESS"},{"name":"admin-merge","state":"SUCCESS"},{"name":"drift-check","state":"SUCCESS"},{"name":"ci / lint","state":"SUCCESS"},{"name":"sigpipe-grep","state":"SUCCESS"},{"name":"bash-suites","state":"SUCCESS"},{"name":"http-pool-hygiene","state":"SUCCESS"},{"name":"pipeline-compliance","state":"SUCCESS"},{"name":"Mergify Merge Queue","state":"NEUTRAL"}]'
   TORTSURF='[{"name":"ai-review-gate","state":"SUCCESS"},{"name":"python-ci-gate","state":"SUCCESS"},{"name":"docs","state":"SKIPPED"},{"name":"test-isolation","state":"SUCCESS"},{"name":"license-surface","state":"SUCCESS"},{"name":"legal-e2e","state":"NEUTRAL"},{"name":"pricing-artifact","state":"SUCCESS"}]'
-  TORTREQ='ai-review-gate python-ci-gate docs test-isolation license-surface legal-e2e pricing-artifact'
+  # NEWLINE-DELIMITED (agent-infra#4339): this is the shipped set shape, and with the old
+  # space-joined value the classifier would read it as ONE name and report everything PENDING.
+  TORTREQ="$(printf 'ai-review-gate\npython-ci-gate\ndocs\ntest-isolation\nlicense-surface\nlegal-e2e\npricing-artifact')"
   eqv "REGRESSION: the OLD answer (tortoise's REQ on agent-infra's surface) was FAILED:ai-review-gate" \
       "FAILED:ai-review-gate" "$(clr "$TORTREQ" "$AISURF")"
   eqv "the FIX: agent-infra's own REQ on the same surface reads GREEN" \
@@ -260,6 +323,11 @@ if [ -s "$TMP/classify.py" ]; then
   # the fail-closed rule INSIDE the correct set must not be weakened by the scoping
   eqv "a required check that never reported stays PENDING" \
       "PENDING:pipeline-compliance" "$(clr 'pipeline-compliance' '[{"name":"ci / lint","state":"SUCCESS"}]')"
+  # THE PAYLOAD IS NEWLINE-JOINED, SO A NAME WITH A SPACE IS ONE ENTRY (agent-infra#4339). With
+  # the old `','.join` a comma-bearing name became two, and with a space join a spaced name was
+  # indistinguishable from two — both reached the fixer/operator as checks nobody declared.
+  eqv "a MULTI-name PENDING payload is newline-joined, verbatim" \
+      "$(printf 'PENDING:docs\nsecrets (gitleaks)\ndeep,comma:(x)')" "$(clr "$(printf 'docs\nsecrets (gitleaks)\ndeep,comma:(x)')" '[{"name":"other","state":"SUCCESS"}]')"
   eqv "a required check that reported red stays FAILED" \
       "FAILED:pipeline-compliance" "$(clr 'pipeline-compliance' '[{"name":"pipeline-compliance","state":"FAILURE"}]')"
   eqv "a missing review gate on a repo that REQUIRES it stays FAILED" \
@@ -269,7 +337,11 @@ if [ -s "$TMP/classify.py" ]; then
   # this surface as GREEN and is RED here.
   clrg() { printf '%s' "$3" | REQ="$1" REVIEW_GATE="$2" python3 "$TMP/classify.py" 2>/dev/null; }
   eqv "a custom review-gate name is enforced (the name is an input)" \
-      "FAILED:my-gate" "$(clrg 'my-gate other' 'my-gate' '[{"name":"my-gate","state":"SKIPPED"},{"name":"other","state":"SUCCESS"}]')"
+      "FAILED:my-gate" "$(clrg "$(printf 'my-gate\nother')" 'my-gate' '[{"name":"my-gate","state":"SKIPPED"},{"name":"other","state":"SUCCESS"}]')"
+  # A GATE NAME CONTAINING A SPACE IS ENFORCED, NOT REFUSED (#4339): it is one required entry, and
+  # the row is compared to it as one name — SKIPPED is not satisfied, so it is FAILED by its name.
+  eqv "a gate NAME with a space is matched as ONE entry end to end" \
+      "FAILED:secrets (gitleaks)" "$(clrg "$(printf 'docs\nsecrets (gitleaks)')" 'secrets (gitleaks)' '[{"name":"secrets (gitleaks)","state":"SKIPPED"},{"name":"docs","state":"SUCCESS"}]')"
 else
   echo "  ❌ could not extract the classifier from $ORCH"; FAIL=$((FAIL+1))
 fi
@@ -745,22 +817,23 @@ _QPCT="$(grep -vE '^[[:space:]]*#' "$ORCH" | awk '{ if (sub(/\\$/, "")) printf "
 # refused on an unreadable contract appeared in no line at all), so the pin follows the shipped shape.
 # The CONDITION is unchanged, and it is still asserted to sit BEFORE the classifier below.
 _au_expr='[ "${AUTHORITY_UNKNOWN:-0}" = "1" ] && { disp "$PR" "${HEAD_N:-}" - wait "merge authority UNREADABLE this cycle (fail-closed: nothing spawned)"; continue; }'
-# ⛔ round-11 review, P3: `_agree` below runs on a UTF-8 host, where THIS commit's encoding defect
-# is INVISIBLE — reverting the normaliser to a hard-coded "utf-8" left the suite green.
-# ⛔ round-12 review, P3: a TOKEN-presence grep was STILL dodgeable (`enc = "utf-8" or
-# sys.getfilesystemencoding()` keeps the token and stayed green), and it pinned the decode only.
-# The pin is now the exact ASSIGNMENT (a shadowing literal cannot survive it) plus BOTH call sites
-# reading the variables, and it REJECTS a literal passed to decode.
+# THE NORMALISER IS GONE, AND THAT IS THE FIX (agent-infra#4339). This pin used to guard
+# `_normalise_set`'s filesystem-codec decode — a function that existed ONLY to make a space-joined
+# bash matcher and Python's `str.split()` agree about a string neither could represent. With the
+# separator being a NEWLINE there is nothing to normalise: both readers split the same bytes the
+# same way and compare whole lines. So the pin is now the ABSENCE of the twins plus the one shared
+# rule — a revert of any half turns this red.
 _RA_CODE="$(grep -vE '^[[:space:]]*#' "$RA")"
-_enc_ok=1
-grep -qF 'enc = sys.getfilesystemencoding() or "utf-8"' <<<"$_RA_CODE" || _enc_ok=0
-grep -qF 'err = sys.getfilesystemencodeerrors() or "surrogateescape"' <<<"$_RA_CODE" || _enc_ok=0
-grep -qF 'decode(enc, err)' <<<"$_RA_CODE" || _enc_ok=0
-grep -qF 'encode(enc, err)' <<<"$_RA_CODE" || _enc_ok=0
-if grep -qE 'decode\("utf-8"' <<<"$_RA_CODE"; then _enc_ok=0; fi
-[ "$_enc_ok" = 1 ] \
-  && { echo "  ✅ _normalise_set decodes AND encodes with the FILESYSTEM codec (the exact assignment, no shadowing literal) — the same source os.environ uses"; PASS=$((PASS+1)); } \
-  || { echo "  ❌ _normalise_set no longer decodes/encodes with sys.getfilesystemencoding()/encodeerrors() — under a single-byte locale the classifier and the authority can disagree again (the §5.1 bypass) "; FAIL=$((FAIL+1)); }
+_rule_ok=1
+grep -qF 'name_list() {' <<<"$_RA_CODE" || _rule_ok=0
+grep -qF 'name_in_list() {' <<<"$_RA_CODE" || _rule_ok=0
+grep -qF "LC_ALL=C awk 'length(\$0) && \$0 !~ /^[[:space:]]*\$/'" <<<"$_RA_CODE" || _rule_ok=0
+grep -qF "case \$'\\n'\"\$_l\"\$'\\n' in" <<<"$_RA_CODE" || _rule_ok=0
+# The twins: the python normaliser, the whitespace refusal, and the comma-screened override.
+if grep -qE '_normalise_set|_unrepresentable|_override_usable|split\(\)' <<<"$_RA_CODE"; then _rule_ok=0; fi
+[ "$_rule_ok" = 1 ] \
+  && { echo "  ✅ the name rule is ONE shared definition (name_list + whole-line membership) and no normaliser/refusal twin survives"; PASS=$((PASS+1)); } \
+  || { echo "  ❌ repo-authority.sh lost the shared name rule, or kept a normaliser/refusal twin — the two readers can disagree again (#4339) "; FAIL=$((FAIL+1)); }
 _au_ln="$(grep -nF -- "$_au_expr" "$ORCH" | head -1 | cut -d: -f1)"
 _cls_ln="$(grep -nE 'V="\$\((gh|gh_bounded) pr checks' "$ORCH" | head -1 | cut -d: -f1)"
 if [ -n "$_au_ln" ] && [ -n "$_cls_ln" ] && [ "$_au_ln" -lt "$_cls_ln" ]; then
@@ -889,7 +962,8 @@ if [ -s "$TMP/gatehit.sh" ] && bash -n "$TMP/gatehit.sh" 2>/dev/null; then
   . "$TMP/gatehit.sh"
   [ "${_gate_hit:-}" = "0" ] && { echo "  ✅ gate hit is whole-name: compliance does NOT match pipeline-compliance"; PASS=$((PASS+1)); } \
     || { echo "  ❌ gate hit matched a substring (compliance vs pipeline-compliance) — a substring REVIEW_GATE misroutes red CI checks into the review arm"; FAIL=$((FAIL+1)); }
-  REVIEW_GATE=ai-review-gate; V='FAILED:ai-review-gate,docs'; _gate_hit=0
+  # ⛔ THE PAYLOAD IS NEWLINE-JOINED (#4339) — a comma would split a name that legitimately has one.
+  REVIEW_GATE=ai-review-gate; V="$(printf 'FAILED:ai-review-gate\ndocs')"; _gate_hit=0
   # shellcheck disable=SC1090
   . "$TMP/gatehit.sh"
   [ "${_gate_hit:-}" = "1" ] && { echo "  ✅ …and the exact gate name DOES match"; PASS=$((PASS+1)); } \
@@ -967,33 +1041,41 @@ _drive_park() { # <anchor-regex> <label>
 _drive_park 'PARKED (still CONFLICTING after' 'CONFLICTING-arm park refresh'
 _drive_park 'PARKED (CI still red after' 'CI-red-arm park refresh'
 
-# (n) a spaced context name is REJECTED as a failed read (review round 3: `ci / lint` in the
-# required set would split into three names and sit PENDING forever — silently). It must
-# refuse LOUDLY: rc 1 from required_checks, fallback from the resolver, stderr names the cause.
-_spg="$TMP/spaced-gh"
-printf '#!/bin/bash\ncase "$*" in *required_status_checks*) printf "ci / lint\\n" ;; *) exit 1 ;; esac\n' > "$_spg"; chmod +x "$_spg"
-_sp_out="$(required_checks daniel-ospina/spaced "$_spg" 2>"$TMP/spaced.err")"; _sp_rc=$?
-if [ "$_sp_rc" != "0" ] && grep -q 'contains whitespace' "$TMP/spaced.err" 2>/dev/null; then
-  echo "  ✅ a spaced required name (\`ci / lint\`) is a FAILED read, loudly — not a silent 3-name split"; PASS=$((PASS+1))
-else
-  echo "  ❌ a spaced required name was not rejected loudly (rc=$_sp_rc err=[$(cat "$TMP/spaced.err" 2>/dev/null)])"; FAIL=$((FAIL+1))
-fi
-REQ_SOURCE=''; resolve_required_checks daniel-ospina/spaced "$_spg" 2>/dev/null
-[ "${REQ_SOURCE:-}" = "fallback" ] && { echo "  ✅ …and the resolver answers fallback (authority-unknown: the sweep and every worker refuse)"; PASS=$((PASS+1)); } \
-  || { echo "  ❌ the resolver did not treat the spaced read as fallback (source=${REQ_SOURCE:-?})"; FAIL=$((FAIL+1)); }
-
-# (n2) …and the SAME for a COMMA (review round 4). The required set is SPACE-joined but the RED set
-# the controller derives is COMMA-joined, so `a,b` passes the whitespace screen and then splits
-# into two names in the FAILED arm — the same silent misroute, one layer down.
-_cmg="$TMP/comma-gh"
-printf '#!/bin/bash\ncase "$*" in *required_status_checks*) printf "ci,lint\\n" ;; *) exit 1 ;; esac\n' > "$_cmg"; chmod +x "$_cmg"
-_cm_out="$(required_checks daniel-ospina/comma "$_cmg" 2>"$TMP/comma.err")"; _cm_rc=$?
-if [ "$_cm_rc" != "0" ] && grep -q 'contains whitespace or a comma' "$TMP/comma.err" 2>/dev/null; then
-  echo "  ✅ a comma in a required name is a FAILED read, loudly — it would split in the comma-joined RED list"; PASS=$((PASS+1))
-else
-  echo "  ❌ a comma-bearing required name was not rejected (rc=$_cm_rc out=[$_cm_out] err=[$(cat "$TMP/comma.err" 2>/dev/null)])"; FAIL=$((FAIL+1))
-fi
-
+# (n) A REQUIRED CONTEXT NAME IS OPAQUE — the round trip IS the deliverable (agent-infra#4339).
+#
+# This block used to assert the OPPOSITE: a spaced name (`ci / lint`) and a comma-bearing name
+# were both REFUSED as an unrepresentable contract, which made every repo adopting a
+# `<job> (<arg>)` context unmergeable — measured on daniel-ospina/tortoise, where `merge-one.sh`
+# exited 5 before it could dispatch a reviewer, so no attestation could ever be minted. The owner
+# reversed that ruling (mandate 2026-12-06): carry the set as a SET. So the assertions below are the
+# proof it asks for — a synthetic set containing a space, a comma and parentheses round-trips
+# BYTE-IDENTICALLY through the read, the authority comparison and the RED refusal message.
+_synth_names() { printf '%s\n' 'name with spaces' 'name,with,commas' 'name:(parens)' 'secrets (gitleaks)'; }
+_synthg="$TMP/synth-gh"
+# The stub answers the API's real shape: `.contexts[]` prints one context per LINE.
+{ printf '#!/bin/bash\ncase "$*" in *required_status_checks*)\n'
+  printf "  printf '%%s\\\\n' 'name with spaces' 'name,with,commas' 'name:(parens)' 'secrets (gitleaks)'\n"
+  printf '  exit 0 ;;\nesac\nexit 1\n'; } > "$_synthg"
+chmod +x "$_synthg"
+_synth_out="$(required_checks daniel-ospina/synth "$_synthg" 2>"$TMP/synth.err")"; _synth_rc=$?
+eqv "a set of opaque names reads back BYTE-IDENTICALLY (space, comma, parens)" "$(_synth_names)" "$_synth_out"
+[ "$_synth_rc" = "0" ] && { echo "  ✅ …and the read SUCCEEDS (rc=0): such a name is no longer a refused contract"; PASS=$((PASS+1)); } \
+  || { echo "  ❌ the synthetic read was refused (rc=$_synth_rc err=[$(cat "$TMP/synth.err" 2>/dev/null)])"; FAIL=$((FAIL+1)); }
+REQ_SOURCE=''; resolve_required_checks daniel-ospina/synth "$_synthg" 2>/dev/null
+eqv "…so the resolver reports the repo's OWN declaration, not the fallback" "protection" "${REQ_SOURCE:-<EMPTY>}"
+eqv "…and REQ carries every name unchanged" "$(_synth_names)" "${REQ:-}"
+# The AUTHORITY comparison, on the same set: a gate name containing a space is a whole-line match.
+eqv "the merge authority recognises 'secrets (gitleaks)' as the gate on this set" "gate" \
+  "$( REVIEW_GATE='secrets (gitleaks)'; merge_authority "$(_synth_names)" )"
+eqv "…and a name that is NOT in the set does not become the gate" "rail" \
+  "$( REVIEW_GATE='secrets' ; merge_authority "$(_synth_names)" )"
+# The REFUSAL MESSAGE: a red name reaches the operator with its whitespace intact. This is the half
+# the issue says must stay legible — "an operator must be able to see the exact names that failed".
+_synth_surf='[{"name":"name with spaces","state":"FAILURE"},{"name":"name,with,commas","state":"FAILURE"},{"name":"name:(parens)","state":"SUCCESS"}]'
+cat "$HERE/check-class.py" > "$TMP/classify-synth.py" 2>/dev/null || : > "$TMP/classify-synth.py"
+eqv "a red opaque name is reported with its exact bytes (and NOT split)" \
+  "$(printf 'FAILED:name with spaces\nname,with,commas')" \
+  "$(printf '%s' "$_synth_surf" | REQ="$(_synth_names)" REVIEW_GATE=ai-review-gate python3 "$TMP/classify-synth.py" 2>/dev/null)"
 # (n3) …and an rc-0 read with NO contexts is a FAILED read, not "this repo requires nothing"
 # (review round 4: the guard was unpinned — deleting it stayed green everywhere). This is
 # defence in depth: the consumers refuse an empty REQ anyway, but the header's promise ("an
@@ -1014,7 +1096,7 @@ REQ='x'; REQ_SOURCE='x'; resolve_required_checks daniel-ospina/empty "$_emg" 2>/
 # round 4: hardcoding `ai-review-gate` stayed green while diverging the classifier from the
 # authority decision — a custom-gate repo would be routed to the rail while the classifier still
 # enforced the gate).
-[ "$(REVIEW_GATE=my-gate merge_authority 'my-gate other')" = "gate" ] \
+[ "$(REVIEW_GATE=my-gate merge_authority "$(printf 'my-gate\nother')")" = "gate" ] \
   && { echo "  ✅ a custom REVIEW_GATE name still reads gate (the gate name is repo-dependent)"; PASS=$((PASS+1)); } \
   || { echo "  ❌ merge_authority ignored a non-default REVIEW_GATE: got [$(REVIEW_GATE=my-gate merge_authority 'my-gate other')]"; FAIL=$((FAIL+1)); }
 [ "$(REVIEW_GATE=my-gate merge_authority 'other only')" = "rail" ] \
@@ -1076,12 +1158,12 @@ if [ -s "$TMP/ovr.sh" ] && bash -n "$TMP/ovr.sh" 2>/dev/null; then
       # shellcheck disable=SC1090
       . "$TMP/ovr.sh" >/dev/null 2>&1; cat "$LOG" )
   }
-  _o1="$(_ovr 'pipeline-compliance' 'gate' 'pipeline-compliance ai-review-gate')"
+  _o1="$(_ovr 'pipeline-compliance' 'gate' "$(printf 'pipeline-compliance\nai-review-gate')")"
   case "$_o1" in
     *"CHANGES the merge authority"*) echo "  ✅ an override that flips rail->gate is logged as an authority CHANGE (never silent)"; PASS=$((PASS+1)) ;;
     *) echo "  ❌ an authority-changing override was silent — log=[$_o1]"; FAIL=$((FAIL+1)) ;;
   esac
-  _o2="$(_ovr 'ai-review-gate docs' 'gate' 'ai-review-gate docs')"
+  _o2="$(_ovr "$(printf 'ai-review-gate\ndocs')" 'gate' "$(printf 'ai-review-gate\ndocs')")"
   case "$_o2" in
     *"CHANGES the merge authority"*) echo "  ❌ an override that AGREES with the repo's declaration drew a false change warning"; FAIL=$((FAIL+1)) ;;
     *) echo "  ✅ an override that agrees with the repo's own declaration warns about nothing (gate repo, gate name required)"; PASS=$((PASS+1)) ;;
@@ -1117,11 +1199,11 @@ if [ -s "$TMP/ovr.sh" ] && bash -n "$TMP/ovr.sh" 2>/dev/null; then
     *"CHANGES the merge authority"*) echo "  ❌ an UNREADABLE baseline drew a false authority-change warning — log=[$_o4]"; FAIL=$((FAIL+1)) ;;
     *) echo "  ✅ an unreadable baseline (unknown) draws NO change warning — only a real disagreement does"; PASS=$((PASS+1)) ;;
   esac
-  # (t) a MALFORMED override is discarded, loudly, and never travels the contract (review round 5).
-  # The screen lived only in required_checks, so an override skipped it: `REQ='ci,lint'` reached the
-  # classifier as a comma-joined RED set, split there, and a red required check matched no worker at
-  # all — silently. Discarding (rather than merely refusing) is what keeps the authority-unknown
-  # refusal armed, since that refusal keys on REQ_OVERRIDE being EMPTY.
+  # (t) A COMMA IS A LEGAL NAME NOW; the form that must still be DISCARDED is the NAMELESS one
+  # (agent-infra#4339). The old screen rejected `ci,lint` because a comma-joined RED list could not
+  # carry it — that list is newline-joined now, so `ci,lint` is simply one required check. What must
+  # stay fail-closed is an override carrying NO name at all: discarding it is what keeps the
+  # authority-unknown refusal armed, since that refusal keys on REQ_OVERRIDE being EMPTY.
   _og="$TMP/ovr-gh"; printf '#!/bin/bash\ncase "$*" in *required_status_checks*) printf "pipeline-compliance\\n" ;; *) exit 1 ;; esac\n' > "$_og"; chmod +x "$_og"
   REQ_OVERRIDE='ci,lint'; REQ=''; REQ_SOURCE=''
   # ⛔ called DIRECTLY, never in `$( )`: a command substitution runs the resolver in a subshell and
@@ -1129,13 +1211,21 @@ if [ -s "$TMP/ovr.sh" ] && bash -n "$TMP/ovr.sh" 2>/dev/null; then
   # assertion fell into the first time it was written).
   resolve_required_checks daniel-ospina/agent-infra "$_og" 2>"$TMP/ov.err"
   _ov_req="$REQ"; _ov_src="${REQ_SOURCE:-}"; _ov_kept="${REQ_OVERRIDE:-}"
-  if [ "$_ov_req" = "pipeline-compliance" ] && [ "$_ov_src" = "protection" ] && [ -z "$_ov_kept" ] \
-     && grep -q 'contains a comma' "$TMP/ov.err" 2>/dev/null; then
-    echo "  ✅ a comma-bearing REQ override is discarded loudly and the repo's own declaration is used"; PASS=$((PASS+1))
+  if [ "$_ov_req" = "ci,lint" ] && [ "$_ov_src" = "env" ] && [ -n "$_ov_kept" ]; then
+    echo "  ✅ a comma-bearing REQ override is carried VERBATIM as one name (no silent split, no refusal)"; PASS=$((PASS+1))
   else
-    echo "  ❌ a malformed override leaked through: REQ=[$_ov_req] source=[$_ov_src] override-left=[$_ov_kept] err=[$(cat "$TMP/ov.err" 2>/dev/null)]"; FAIL=$((FAIL+1))
+    echo "  ❌ a comma-bearing override was mangled: REQ=[$_ov_req] source=[$_ov_src] override-left=[$_ov_kept]"; FAIL=$((FAIL+1))
   fi
-  REQ_OVERRIDE='ci,lint'; REQ=''; REQ_SOURCE=''
+  REQ_OVERRIDE=' '; REQ=''; REQ_SOURCE=''
+  resolve_required_checks daniel-ospina/agent-infra "$_og" 2>"$TMP/ov.err"
+  _ov_req="$REQ"; _ov_src="${REQ_SOURCE:-}"; _ov_kept="${REQ_OVERRIDE:-}"
+  if [ "$_ov_req" = "pipeline-compliance" ] && [ "$_ov_src" = "protection" ] && [ -z "$_ov_kept" ] \
+     && grep -q 'whitespace-only' "$TMP/ov.err" 2>/dev/null; then
+    echo "  ✅ a NAMELESS (whitespace-only) override is discarded loudly and the repo's own declaration is used"; PASS=$((PASS+1))
+  else
+    echo "  ❌ a nameless override leaked through: REQ=[$_ov_req] source=[$_ov_src] override-left=[$_ov_kept] err=[$(cat "$TMP/ov.err" 2>/dev/null)]"; FAIL=$((FAIL+1))
+  fi
+  REQ_OVERRIDE=' '; REQ=''; REQ_SOURCE=''
   resolve_required_checks daniel-ospina/agent-infra /nonexistent-gh 2>/dev/null
   [ "${REQ_SOURCE:-}" = "fallback" ] && [ -z "${REQ_OVERRIDE:-}" ] \
     && { echo "  ✅ …and with the read ALSO failing it lands on the fallback with the override EMPTY (so every caller still REFUSES) — not on a non-empty override that would defeat the refusal"; PASS=$((PASS+1)); } \

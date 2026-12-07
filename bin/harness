@@ -127,7 +127,7 @@ if [ "$cmd" = "status" ]; then
   # word `gh_chain_read` prints and the doctor's own fork arm already uses in this file. Two spellings
   # (`UNVERIFIED` beside `UNVERIFIABLE`) is how a reader ends up testing for the wrong one.
   LAND_GH="UNVERIFIABLE"; LAND_GH_PATH=""; LAND_GH_DETAIL=""; LAND_GH_VER=""; LAND_GH_SOURCE=""
-  LAND_CON="UNVERIFIABLE"; LAND_REPO=""; LAND_REQ=""; LAND_CON_WHY=""
+  LAND_CON="UNVERIFIABLE"; LAND_REPO=""; LAND_REQ=""; LAND_REQ_N=""; LAND_CON_WHY=""
   if [ -n "$_ramod" ]; then
     # shellcheck source=/dev/null
     . "$_ramod"
@@ -183,7 +183,31 @@ if [ "$cmd" = "status" ]; then
     case "$_conline" in
       'CONTRACT=OK'*)
         LAND_CON="OK"
-        LAND_REQ="$(printf '%s\n' "$_conline" | sed -n 's/.* required=\(.*\) repos=.*/\1/p')" ;;
+        # ⛔ THE REQUIRED SET IS A SET, NOT A SENTENCE (agent-infra#4339). The protocol prints a
+        # `required=<count>` header plus ONE `REQNAME <name>` line per required check, because a
+        # context name may contain a space (`secrets (gitleaks)`) and flattening the list onto one
+        # line is what made it unrepresentable. Everything after `REQNAME ` is the name, verbatim.
+        LAND_REQ="$(printf '%s\n' "$_conline" | sed -n 's/^REQNAME //p')"
+        LAND_REQ_N="$(printf '%s\n' "$_conline" | sed -n 's/^CONTRACT=OK required=\([0-9][0-9]*\) repos=.*/\1/p')"
+        # ⛔ THE DECLARED COUNT IS RECONCILED WITH WHAT ARRIVED (review F2, agent-infra#4339). A
+        # protocol truncated after its header would otherwise report `requiredCount: 3` beside two
+        # names — a partial set presented as the repo's contract. Same rule as lane-merge's: a count
+        # nobody compares is a comment, not a guard.
+        if [ -n "${LAND_REQ_N:-}" ]; then
+          _req_seen="$(printf '%s\n' "$LAND_REQ" | sed '/^$/d' | wc -l | tr -d ' ')"
+          if [ "$_req_seen" != "$LAND_REQ_N" ]; then
+            LAND_CON="UNVERIFIABLE"
+            LAND_CON_WHY="contract_truncated"
+          fi
+        fi
+        # ⛔ A STALE `$O` MODULE MUST NOT READ AS "this repo requires nothing" (#4339). A pre-#4339
+        # copy answers the OLD one-line protocol (`required=<space-joined names>`), which yields no
+        # count here — and an empty required set is exactly the false answer this read exists to
+        # refuse. Say the protocol did not match instead of printing an empty list.
+        if [ -z "${LAND_REQ_N:-}" ]; then
+          LAND_CON="UNVERIFIABLE"
+          LAND_CON_WHY="contract_protocol_mismatch"
+        fi ;;
       'CONTRACT=UNREADABLE'*)
         # ⛔ THE `why=` TOKEN IS THE DIAGNOSIS, NOT DECORATION (fresh review P2). `no_real_gh` means the
         # chain could not ASK — no protection read was ever made — while `empty_or_unreadable` means the
@@ -194,7 +218,14 @@ if [ "$cmd" = "status" ]; then
       *)  LAND_CON="UNVERIFIABLE" ;;
     esac
   fi
-
+  # ⛔ `required` IS A JSON ARRAY (agent-infra#4339). It used to be a STRING, which could only ever
+  # be a flattened set — and `_json` collapses newlines, so a name containing a space was
+  # indistinguishable from two names. One element per required check, byte-exact.
+  _req_json=""
+  while IFS= read -r _rn; do
+    [ -n "$_rn" ] || continue
+    _req_json="${_req_json:+$_req_json, }\"$(_json "$_rn")\""
+  done <<<"${LAND_REQ:-}"
   if [ "$JSON" -eq 1 ]; then
     _h="$(cycle_history "$O_DIR" "$LAST" 2>/dev/null)"
     # ⛔ `landing.ok` IS A REAL BOOLEAN and it is FALSE for anything that is not a positive OK —
@@ -206,8 +237,8 @@ if [ "$cmd" = "status" ]; then
       "$(_json "$_verdict")" "$(_json "$_out")" "$(_json "$O_DIR")"
     printf '  "landing": { "ok": %s, "gh": "%s", "ghPath": "%s", "ghSource": "%s", "ghDetail": "%s",\n' \
       "$_land_ok" "$(_json "$LAND_GH")" "$(_json "$LAND_GH_PATH")" "$(_json "$LAND_GH_SOURCE")" "$(_json "$LAND_GH_DETAIL")"
-    printf '               "contract": "%s", "contractWhy": "%s", "contractRepo": "%s", "required": "%s" },\n' \
-      "$(_json "$LAND_CON")" "$(_json "$LAND_CON_WHY")" "$(_json "$LAND_REPO")" "$(_json "$LAND_REQ")"
+    printf '               "contract": "%s", "contractWhy": "%s", "contractRepo": "%s", "requiredCount": %s, "required": [%s] },\n' \
+      "$(_json "$LAND_CON")" "$(_json "$LAND_CON_WHY")" "$(_json "$LAND_REPO")" "${LAND_REQ_N:-0}" "$_req_json"
     printf '  "cycles": ['
     _first=1
     printf '%s\n' "$_h" | while IFS= read -r _line; do
@@ -249,7 +280,15 @@ if [ "$cmd" = "status" ]; then
     fi
     case "$LAND_CON" in
       OK)
-        echo "  landing       contract=OK repos=${LAND_REPO:-?} required=[${LAND_REQ:-}]" ;;
+        echo "  landing       contract=OK repos=${LAND_REPO:-?} required=[${LAND_REQ_N:-?}]"
+        # ⛔ ONE LINE PER NAME, indented: joined with a space or a comma, `a b` is ambiguous — is it one
+        # check or two? Nothing downstream should have to guess, and neither should the operator.
+        if [ -n "${LAND_REQ:-}" ]; then
+          printf '%s\n' "$LAND_REQ" | while IFS= read -r _rn; do
+            [ -n "$_rn" ] || continue
+            echo "                    $_rn"
+          done
+        fi ;;
       UNREADABLE)
         echo "  landing       contract=UNREADABLE${LAND_CON_WHY:+ why=$LAND_CON_WHY} repos=${LAND_REPO:-?}"
         # ⛔ ONE BRANCH PER FACT (fresh review P2). "the chain could not ask" and "the read came back
@@ -265,6 +304,20 @@ if [ "$cmd" = "status" ]; then
         else
           echo "                the contract read came back UNREADABLE${LAND_CON_WHY:+ (why=$LAND_CON_WHY)} — an"
           echo "                unread contract is never \"this repo requires nothing\": every merge is REFUSED."
+        fi ;;
+      UNVERIFIABLE)
+        echo "  landing       contract=UNVERIFIABLE${LAND_CON_WHY:+ why=$LAND_CON_WHY}${LAND_REPO:+ repos=$LAND_REPO}"
+        # ⛔ A PROTOCOL MISMATCH IS NOT "CANNOT ASK" (#4339): the repo-authority.sh this command
+        # sourced predates the name-set protocol and answered the OLD flattened line. That answer
+        # cannot be read as a set — and an old one-line answer is never "this repo requires nothing".
+        if [ "${LAND_CON_WHY:-}" = "contract_truncated" ]; then
+          echo "                the read answered contract=OK but the names that arrived do not match the"
+          echo "                count it declared — a TRUNCATED set is not this repo's contract, and a"
+          echo "                partial list is never 'these are the required checks'."
+        elif [ "${LAND_CON_WHY:-}" = "contract_protocol_mismatch" ]; then
+          echo "                the repo-authority.sh beside this command predates the #4339 name-set protocol,"
+          echo "                so its required-check answer cannot be read as a SET (and one-old-line is not"
+          echo "                'this repo requires nothing'). Re-seed \$O and re-run."
         fi ;;
       *)
         echo "  landing       contract=$LAND_CON${LAND_REPO:+ repos=$LAND_REPO}" ;;

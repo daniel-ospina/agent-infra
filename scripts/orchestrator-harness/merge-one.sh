@@ -173,8 +173,12 @@ elif [ -f "$_M1_HERE/repo-authority.sh" ]; then . "$_M1_HERE/repo-authority.sh"
 else echo "[merge $PR] FATAL repo-authority.sh not found (looked in $_M1_MOD and ${_M1_HERE:-<unresolved>}) — refusing to run without the per-repo merge contract" >> "$L.log"; exit 1; fi
 # ⚠️ review round 3: a PRESENT but stale/partial repo-authority.sh sources cleanly, yields
 # REQ="" (read as `rail`), and the refusal below never fires — the resolver must actually exist.
+# ⛔ THE NAME-SET HELPERS TOO (#4339): a rolling deploy leaves `$O` one file behind, and a pre-#4339
+# copy has the resolver but not `names_render` — which this file uses to render the contract it
+# merged on. A stale module is a NAMED fatal here, exactly like a missing resolver.
 command -v resolve_required_checks >/dev/null 2>&1 && command -v merge_authority >/dev/null 2>&1 \
-  || { echo "[merge $PR] FATAL repo-authority.sh is stale (no resolve_required_checks/merge_authority) — refusing to run without the per-repo merge contract" >> "$L.log"; exit 1; }
+  && command -v names_render >/dev/null 2>&1 \
+  || { echo "[merge $PR] FATAL repo-authority.sh is stale (no resolve_required_checks/merge_authority, or no #4339 names_render) — refusing to run without the per-repo merge contract" >> "$L.log"; exit 1; }
 REQ_OVERRIDE="${REQ:-}"
 REQ=""
 # ── AGENT_GH_REAL: pin the ONE real gh this box resolves (agent-infra#2320) ──────────────────────
@@ -959,7 +963,10 @@ if ! declare -F review_abandoned_record >/dev/null 2>&1; then review_abandoned_r
 # subshells the resolver and REQ_SOURCE cannot survive it (the log line below would print source=?).
 resolve_required_checks "$OR"
 MERGE_AUTHORITY="$(merge_authority "$REQ")"
-echo "[merge $PR] repo-authority: required=[$REQ] source=${REQ_SOURCE:-?} authority=$MERGE_AUTHORITY" >> "$L.log"
+# ⛔ THE REQUIRED SET IS RENDERED ONE NAME PER LINE IN THE LOG, VIA `names_render` (#4339): a
+# space-joined `required=[$REQ]` made `secrets (gitleaks)` indistinguishable from two checks, and the
+# log line is where an operator confirms what contract this worker merged on.
+echo "[merge $PR] repo-authority: required=[$(names_render "$REQ")] source=${REQ_SOURCE:-?} authority=$MERGE_AUTHORITY" >> "$L.log"
 
 # ⛔ AUTHORITY-UNKNOWN REFUSAL (review P1, round 2). The CONTROLLER's AUTHORITY_UNKNOWN guard
 # covers only its own sweep — this script is ALSO invoked directly by chain-merge.sh and
@@ -3009,9 +3016,10 @@ case "$LAST" in
     # `:3269-3271`, "stripped of a reusable-workflow caller prefix (`<caller> / <called>`, which gh
     # renders for a `workflow_call` job)"). It is NOT a substring match: `REVIEW_GATE=compliance`
     # must never select `pipeline-compliance` — the round-12 review recorded exactly that substring
-    # behaviour as a §5.1 bypass, and test-gates.sh pins it. `$REVIEW_GATE` can only ever BE the
-    # bare job name for such a repo, because a context containing a space is refused outright by
-    # `repo-authority.sh::_unrepresentable`, so suffix matching is the only form that can name it.
+    # behaviour as a §5.1 bypass, and test-gates.sh pins it. A context name containing a space is
+    # REPRESENTABLE and matched exactly first (agent-infra#4339 removed the refusal that used to
+    # forbid it), so the suffix match below is a FALLBACK for the `<caller> / <job>` composite form,
+    # never the only form that can name a spaced gate.
     #
     # ⛔ AND A WIDENED MATCH IS NEVER DECIDED BY ROW ORDER. Stripping the caller prefix means two
     # rows can canonicalise to the gate, so "the first one that matches" can take a green
