@@ -68,9 +68,12 @@ export interface ServedRevision {
    * identical. (A content-identical rewrite never reaches this list: the server counts it in
    * `mtime_only` and re-arms its baseline, so an mtime here always means the bytes moved.)
    *
-   * What remains indistinguishable, stated rather than hidden: the server CAPS its listed rows, so
-   * if more files drift than it lists, two states differing only in unlisted modules share a key.
-   * `changedCount` is part of the key to make that rarer.
+   * What remains indistinguishable, stated rather than hidden:
+   *   * the server CAPS its listed rows, so if more files drift than it lists, two states differing
+   *     only in unlisted modules share a key (`changedCount` is in the key to make that rarer);
+   *   * the mtime is what the SERVER publishes, and it is second-resolution (`code_freshness._iso`
+   *     formats `%Y-%m-%dT%H:%M:%SZ`), so two edits of the SAME module inside one second collide.
+   *     This client cannot widen that without inventing a fingerprint of another project's tree.
    */
   revision: string;
   /** The process measured that what it serves differs from what is installed on disk. */
