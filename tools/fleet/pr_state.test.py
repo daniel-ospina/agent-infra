@@ -1530,6 +1530,33 @@ def _(M):
         w.cleanup()
 
 
+@test("dry-run-summary")
+def _(M):
+    """A DRY RUN never reports a cancellation, and never claims a ledger row it did not write.
+
+    The would-be cancels ARE collected (so the per-run lines can print), so the summary — the line an
+    operator greps — said `# suppressed N queued run(s); ledger: …` after a pass that sent no cancel
+    POST and created no ledger file, and `--cancelled` then answered "nothing has been cancelled on
+    this box". Only the arithmetic line was unlabelled; the per-run lines were already `(dry-run)`.
+    """
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "6" * 40, "id": "902", "branch": "fix/gone", "repo": REPO}])
+        w.run_status("902", "queued")
+        w.closed_pr("fix/gone", 4401, state="MERGED")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only", "--dry-run")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], w.cancelled_ids()
+        assert "WOULD be suppressed" in out, out
+        assert "# suppressed" not in out, out
+        assert not os.path.exists(w.ledger), "a dry run wrote a ledger row"
+        rc, led_out, err = w.cli("--cancelled")
+        assert "nothing has been cancelled" in led_out, led_out
+    finally:
+        w.cleanup()
+
+
 @test("unreadable-board")
 def _(M):
     """An unreadable listing exits 2 and prints NO table — never 'no open PRs'."""
@@ -1852,6 +1879,10 @@ MUTATIONS = [
      '                          "queue": {"known": ctx.get("queued_known"),',
      '                          "queue": {"known": True,',
      "the JSON claims the queue was read when it was not"),
+    ("dry-run-summary",
+     '            if dry_run:\n                print("# DRY RUN — %d run(s) WOULD be suppressed; nothing was cancelled and no ledger "',
+     '            if False:\n                print("# DRY RUN — %d run(s) WOULD be suppressed; nothing was cancelled and no ledger "',
+     "a dry run reports a cancel count under the real pass's label, so a preview reads as a drain"),
 ]
 
 

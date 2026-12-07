@@ -1534,7 +1534,16 @@ def main(argv):
         print(render_table(rows, repo, queued_known=ctx.get("queued_known")))
         if suppress_flag:
             print("")
-            print("# suppressed %d queued run(s); ledger: %s" % (len(cancelled), ledger_path()))
+            # ⛔ A DRY RUN CANCELS NOTHING AND WRITES NO LEDGER ROW (#2866 review, cycle 5). The would-be
+            # cancels are collected so the per-run lines can be printed, but this summary — the line an
+            # operator greps — claimed `# suppressed N queued run(s)` after a pass that sent no cancel
+            # POST and created no ledger file, so `--cancelled` then said "nothing has been cancelled on
+            # this box". The arithmetic carries its own label instead of borrowing the real one.
+            if dry_run:
+                print("# DRY RUN — %d run(s) WOULD be suppressed; nothing was cancelled and no ledger "
+                      "row was written (%s)" % (len(cancelled), ledger_path()))
+            else:
+                print("# suppressed %d queued run(s); ledger: %s" % (len(cancelled), ledger_path()))
     return rc
 
 
