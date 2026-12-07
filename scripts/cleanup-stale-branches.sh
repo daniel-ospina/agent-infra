@@ -618,6 +618,60 @@ github_slug() {
     printf '%s\n' "$path"
 }
 
+# validate_pr_payload <json> <from_gh 0|1> — the SHAPE check for a
+# `gh pr list --json …` payload. Returns 0 (printing nothing) when the payload
+# is safe to read, or 1 printing a one-line reason.
+#
+# ⛔ ONE implementation, TWO readers. The classification map's loader
+# (`load_pr_map`) and the DELETE-TIME OPEN-PR read
+# (`verify_no_open_pr_at_delete_time`, agent-infra#4343) both call this, because
+# a second copy is the drift defect this file has now closed twice
+# (`validate_commit_date` F22/F24, the real-main read F34/F36): two readers that
+# reject different payloads disagree silently, and the one that passes what the
+# other refuses is the one whose answer nobody double-checks.
+#
+# `{}` is the trap this catches: `jq` iterates an empty OBJECT to zero values
+# and exits 0, which disables the OPEN-PR keep rule exactly as an empty file
+# does. ONE jq pass asserts every field the rules read.
+#
+# `--argjson from_gh` carries the SOURCE distinction: an empty array from `gh`
+# is authoritative (the repository has no PRs, so the OPEN-PR rule is vacuously
+# satisfied and the pass may run), while an empty array injected through a
+# seam is not evidence of anything and is refused. A delete-time read is always
+# a live, `<branch>`-scoped answer — `[]` there means "no open PR names this
+# ref", which IS the answer the gate needs — so it passes 1.
+validate_pr_payload() {
+    local payload="$1" from_gh="$2" shape_err="" shape_rc=0
+    shape_err="$(printf '%s' "$payload" | jq -r --argjson from_gh "$from_gh" '
+        if type != "array" then
+          "not a JSON array (top-level type: \(type))"
+        elif length == 0 then
+          if $from_gh == 1 then empty
+          else "an empty array — the OPEN-PR keep rule would silently not be applied" end
+        else
+          ([ .[] | select((.headRefName|type) != "string" or (.state|type) != "string") ] | length) as $bad
+          | if $bad > 0 then
+              "\($bad) element(s) lack a string headRefName and/or state"
+            else
+              ([ .[] | select(.state != "OPEN" and .state != "CLOSED" and .state != "MERGED") ] | length) as $badst
+              | if $badst > 0 then
+                  "\($badst) element(s) carry a state outside OPEN|CLOSED|MERGED (gh emits uppercase; a case variant such as \"open\" would silently bypass the OPEN-PR keep rule)"
+                else
+                  ([ .[] | select(.state == "MERGED")
+                           | select((.headRefOid|type) != "string" or (.baseRefName|type) != "string") ] | length) as $badm
+                  | if $badm > 0 then
+                      "\($badm) MERGED element(s) lack a string headRefOid and/or baseRefName (the merged gate cannot be evaluated)"
+                    else empty end
+                end
+            end
+        end' 2>&1)" || shape_rc=$?
+    if [ "$shape_rc" -ne 0 ] || [ -n "$shape_err" ]; then
+        printf '%s' "${shape_err:-malformed JSON}"
+        return 1
+    fi
+    return 0
+}
+
 # load_pr_map <file> — prints "STATE<TAB>branch<TAB>headRefOid<TAB>base" lines,
 # ONE line per PR. Non-zero exit (and no output) when no source resolves, when
 # the payload is EMPTY, when its SHAPE is wrong, or when the `gh` result is
@@ -708,39 +762,10 @@ load_pr_map() {
     esac
 
     # ── fail closed on the SHAPE ──────────────────────────────────
-    # `{}` is the trap this catches: `jq` iterates an empty OBJECT to zero
-    # values and exits 0, which disables the OPEN-PR keep rule exactly as an
-    # empty file does. ONE jq pass asserts every field the two rules read.
-    #
-    # `--argjson from_gh` carries the SOURCE distinction: an empty array from
-    # `gh` is authoritative (the repository has no PRs, so the OPEN-PR rule is
-    # vacuously satisfied and the pass may run), while an empty array injected
-    # through the seam is not evidence of anything and is refused.
-    local shape_err="" shape_rc=0
-    shape_err="$(printf '%s' "$src" | jq -r --argjson from_gh "$from_gh" '
-        if type != "array" then
-          "not a JSON array (top-level type: \(type))"
-        elif length == 0 then
-          if $from_gh == 1 then empty
-          else "an empty array — the OPEN-PR keep rule would silently not be applied" end
-        else
-          ([ .[] | select((.headRefName|type) != "string" or (.state|type) != "string") ] | length) as $bad
-          | if $bad > 0 then
-              "\($bad) element(s) lack a string headRefName and/or state"
-            else
-              ([ .[] | select(.state != "OPEN" and .state != "CLOSED" and .state != "MERGED") ] | length) as $badst
-              | if $badst > 0 then
-                  "\($badst) element(s) carry a state outside OPEN|CLOSED|MERGED (gh emits uppercase; a case variant such as \"open\" would silently bypass the OPEN-PR keep rule)"
-                else
-                  ([ .[] | select(.state == "MERGED")
-                           | select((.headRefOid|type) != "string" or (.baseRefName|type) != "string") ] | length) as $badm
-                  | if $badm > 0 then
-                      "\($badm) MERGED element(s) lack a string headRefOid and/or baseRefName (the merged gate cannot be evaluated)"
-                    else empty end
-                end
-            end
-        end' 2>&1)" || shape_rc=$?
-    if [ "$shape_rc" -ne 0 ] || [ -n "$shape_err" ]; then
+    # One implementation, shared with the delete-time OPEN-PR read — see
+    # validate_pr_payload. A payload this refuses may never reach the rules.
+    local shape_err=""
+    if ! shape_err="$(validate_pr_payload "$src" "$from_gh")"; then
         echo "PR map refused: ${shape_err:-malformed JSON}" >&2
         return 1
     fi
@@ -909,6 +934,144 @@ verify_remote_target() {
     fi
     if [ "$real_oid" != "$tracking_oid" ]; then
         printf '%s' "origin's real refs/heads/$local_branch is $real_oid but this sweep classified $tracking_oid from refs/remotes/origin/$local_branch"
+        return 1
+    fi
+    return 0
+}
+
+# ── the DELETE-TIME OPEN-PR read (agent-infra#4343) ───────────────
+# verify_no_open_pr_at_delete_time <push_url> <branch> — returns 0 when NO OPEN
+# pull request names refs/heads/<branch> IN THE REPOSITORY THE DELETE LANDS ON,
+# read AT THE MOMENT OF THE DELETE. It prints a one-line reason and returns 1
+# both when an OPEN PR names the ref and when the read CANNOT BE MADE — an
+# unreadable answer is a refusal, never a pass.
+#
+# WHY IT EXISTS. Every other gate in this scope proves something about the
+# CLASSIFICATION's reading — the fetch, the tracking refs, the PR map captured
+# when the pass started. None of them asks the one question that decides whether
+# this delete destroys in-flight work: does an OPEN pull request name this ref
+# RIGHT NOW? The classification's PR map is read ONCE, so a PR opened after that
+# read is invisible to it for the rest of the sweep: a lane pushes a branch, a
+# slow release pass is already deleting, and the branch is reaped underneath its
+# own PR. #4343 is that window measured on the fleet (daniel-ospina/tortoise
+# #15439 and #15437 were OPEN while their branches were gone from origin; the
+# commits survived only because a cell worktree still held them). A measurement
+# made BEFORE the action is not a measurement OF the action, so this one is
+# taken per candidate, immediately before that candidate's push, and it is never
+# memoised across the sweep.
+#
+# ⛔ THE ANSWER IS INSPECTED, NOT TRUSTED: the rows are re-read and compared on
+# `headRefName` equality. `gh pr list --head <br>` also matches `owner:br`, and a
+# query parameter is not evidence about the rows that came back — the same
+# discipline `verify_remote_target` applies to `ls-remote` suffix matching. The
+# payload is SHAPE-CHECKED by the same validator the classification map uses.
+#
+# ⛔ A SAME-NAMED BRANCH ON A FORK IS A REFUSAL TOO. The rows carry no head
+# repository here, so a fork's same-named branch cannot be told apart from ours:
+# refusing is the safe direction, and the refusal names the PR so the operator
+# sees it in one line.
+#
+# SEAM. CLEANUP_DELETE_TIME_PR_CMD names an EXECUTABLE, invoked with the branch
+# as its single argument, that must print the same raw payload
+# (`gh pr list --json number,headRefName,state,headRefOid,baseRefName`). It is
+# the hermetic suite's stand-in for `gh` and an operator's way to point the check
+# at another PR source. When set it is authoritative — and its answer is still
+# shape-checked: a seam that cannot answer is a refusal, not a bypass. It takes
+# precedence over the endpoint decision below precisely so a test can exercise
+# this gate against a local fixture remote.
+#
+# NO PR SURFACE. A delete endpoint that is provably NOT github.com carries no
+# pull requests at all, so the question is vacuous there; the caller says so
+# ONCE, loudly, before its delete phase (see the note in run_remote_scope). A url
+# that MENTIONS github.com but yields no owner/repo is NOT exempt — it is
+# unmeasurable, and it refuses.
+verify_no_open_pr_at_delete_time() {
+    local push_url="$1" branch="$2"
+    local payload="" slug="" read_rc=0 errf="" shape_err="" matching="" prs=""
+    local seam="${CLEANUP_DELETE_TIME_PR_CMD:-}"
+
+    if [ -n "$seam" ]; then
+        if [ ! -x "$seam" ]; then
+            printf '%s' "CLEANUP_DELETE_TIME_PR_CMD is set to '$seam', which is not an executable file, so an OPEN PR cannot be ruled out for refs/heads/$branch"
+            return 1
+        fi
+        errf="$(mktemp "${TMPDIR:-/tmp}/cleanup-dt-pr.XXXXXX" 2>/dev/null)" || errf=""
+        if [ -n "$errf" ]; then
+            payload="$("$seam" "$branch" 2>"$errf")" || read_rc=$?
+        else
+            payload="$("$seam" "$branch" 2>/dev/null)" || read_rc=$?
+        fi
+        if [ "$read_rc" -ne 0 ]; then
+            printf '%s' "CLEANUP_DELETE_TIME_PR_CMD failed for refs/heads/$branch (rc=$read_rc), so an OPEN PR cannot be ruled out"
+            if [ -n "$errf" ] && [ -s "$errf" ]; then
+                printf ' — %s' "$(head -n 1 "$errf" 2>/dev/null || true)"
+            fi
+            [ -z "$errf" ] || rm -f "$errf"
+            return 1
+        fi
+        [ -z "$errf" ] || rm -f "$errf"
+    else
+        # Does a PR surface exist at the DELETE endpoint? `$push_url` is the url
+        # `git push origin` resolves to, already proved to be the proof endpoint
+        # too (F29), so this is the right repository to ask about.
+        slug="$(github_slug "$push_url")"
+        if [ -z "$slug" ]; then
+            case "$push_url" in
+                *github.com*)
+                    printf '%s' "the delete endpoint ($push_url) mentions github.com but yields no owner/repo, so no PR state can be read for refs/heads/$branch"
+                    return 1
+                    ;;
+            esac
+            return 0
+        fi
+        if ! command -v gh >/dev/null 2>&1; then
+            printf '%s' "gh not found on PATH, so an OPEN PR naming refs/heads/$branch cannot be ruled out at the moment of the delete"
+            return 1
+        fi
+        # --repo is passed EXPLICITLY and with the host pinned, for the reason
+        # load_pr_map documents: a bare `owner/repo` resolves against an ambient
+        # GH_HOST, and no --repo at all honours an exported GH_REPO — either
+        # would answer for a DIFFERENT repository and silently certify this one.
+        errf="$(mktemp "${TMPDIR:-/tmp}/cleanup-dt-pr.XXXXXX" 2>/dev/null)" || errf=""
+        if [ -n "$errf" ]; then
+            payload="$(gh pr list --repo "github.com/$slug" --state open --head "$branch" \
+                        --limit 100 --json number,headRefName,state,headRefOid,baseRefName 2>"$errf")" || read_rc=$?
+        else
+            payload="$(gh pr list --repo "github.com/$slug" --state open --head "$branch" \
+                        --limit 100 --json number,headRefName,state,headRefOid,baseRefName)" || read_rc=$?
+        fi
+        if [ "$read_rc" -ne 0 ]; then
+            printf '%s' "gh pr list failed for refs/heads/$branch (rc=$read_rc), so an OPEN PR cannot be ruled out at the moment of the delete"
+            if [ -n "$errf" ] && [ -s "$errf" ]; then
+                printf ' — %s' "$(head -n 1 "$errf" 2>/dev/null || true)"
+            fi
+            [ -z "$errf" ] || rm -f "$errf"
+            return 1
+        fi
+        [ -z "$errf" ] || rm -f "$errf"
+    fi
+
+    # A `<branch>`-scoped live answer: `[]` means "no open PR names this ref",
+    # which is the answer this gate needs — so an empty array is ACCEPTED here
+    # (from_gh=1) while a payload that is not a JSON array, or whose rows lack a
+    # string headRefName/state, is refused exactly as the map loader refuses it.
+    if ! shape_err="$(validate_pr_payload "$payload" 1)"; then
+        printf '%s' "the delete-time PR answer for refs/heads/$branch was refused: ${shape_err:-malformed JSON}"
+        return 1
+    fi
+
+    matching="$(printf '%s' "$payload" | jq -r --arg br "$branch" \
+        '[ .[] | select((.headRefName == $br) and (.state == "OPEN")) ] | length' 2>/dev/null)" || matching=""
+    case "$matching" in
+        ''|*[!0-9]*)
+            printf '%s' "the delete-time PR answer for refs/heads/$branch could not be inspected (the OPEN-row count was not a number)"
+            return 1
+            ;;
+    esac
+    if [ "$matching" -gt 0 ]; then
+        prs="$(printf '%s' "$payload" | jq -r --arg br "$branch" \
+            '[ .[] | select((.headRefName == $br) and (.state == "OPEN")) | ((.number // 0) | tostring) ] | join(",")' 2>/dev/null || true)"
+        printf '%s' "an OPEN pull request (#${prs:-unknown}) names refs/heads/$branch at the moment of the delete"
         return 1
     fi
     return 0
@@ -1483,6 +1646,31 @@ run_remote_scope() {
     # returns above).
     local real_main_oid="" real_main_resolve_reason=""
 
+    # ⛔ THE DELETE-TIME OPEN-PR CHECK'S SCOPE, SAID ONCE AND LOUDLY (#4343). The
+    # check runs per candidate because the PR map the sweep classified against
+    # was read when the pass STARTED; it does not run at all only where there is
+    # provably no PR surface to read — a delete endpoint that is not github.com.
+    # Saying it here (rather than per candidate) is what keeps a 500-branch sweep
+    # from repeating the same note 500 times, and saying it at all is what keeps
+    # this from being an inert enforcer: an exemption nobody can see is
+    # indistinguishable from a check that silently passes.
+    # ⛔ The note names NO url. The endpoint is `git remote get-url --push origin`
+    # in the swept checkout, and the plan's contract is that it never ECHOES the
+    # resolved push url as a push target (R5-1) — a note repeating it as prose is
+    # exactly the string an operator or a test cannot tell apart from an
+    # instruction to push there.
+    if [ -z "${CLEANUP_DELETE_TIME_PR_CMD:-}" ] && [ -z "$(github_slug "$push_url")" ]; then
+        case "$push_url" in
+            *github.com*) ;;
+            *)
+                echo "  note   no-pr-surface  the delete endpoint is not a github.com remote, so no pull request"
+                echo "                          can name these refs and the delete-time OPEN-PR check has nothing to"
+                echo "                          read there. This is the ONLY case in which it does not run."
+                echo ""
+                ;;
+        esac
+    fi
+
     if [ "$EXECUTE" = false ]; then
         echo "── DRY-RUN: no branches deleted ──"
         echo "To delete: bash scripts/cleanup-stale-branches.sh --execute"
@@ -1543,6 +1731,17 @@ run_remote_scope() {
                 continue
             fi
             if ! plan_refusal="$(verify_remote_target "$push_url" "$local_branch" "$tracking_oid")"; then
+                printf '  # REFUSED — --execute will not run this: %s\n' "$plan_refusal"
+                continue
+            fi
+            # ⛔ #4343: the SAME delete-time OPEN-PR read `--execute` makes, in the
+            # SAME position, for the reason F20/F36 give for the two gates above:
+            # the plan prints a raw, paste-safe `git push origin --delete`, and
+            # NOTHING re-gates a pasted line. A plan that printed a command for a
+            # branch an OPEN PR names would hand the operator exactly the delete
+            # this gate exists to refuse. Plan and execute therefore ask the same
+            # question at the same point in the sequence, per entry.
+            if ! plan_refusal="$(verify_no_open_pr_at_delete_time "$push_url" "$local_branch")"; then
                 printf '  # REFUSED — --execute will not run this: %s\n' "$plan_refusal"
                 continue
             fi
@@ -1617,6 +1816,24 @@ run_remote_scope() {
             echo "     or negative fetch refspec leaves refs/remotes/$branch STALE while the fetch" >&2
             echo "     exits 0, or origin changed between the fetch and this delete. Deleting on" >&2
             echo "     the stale tip would destroy commits that exist nowhere else." >&2
+            REFUSED=$((REFUSED + 1))
+            continue
+        fi
+        # ⛔ THE DELETE-TIME OPEN-PR READ (#4343) — LAST, so it is the reading
+        # closest to the push. The classification's PR map is a snapshot of the
+        # moment the pass STARTED, and a branch can acquire an OPEN pull request
+        # at any point after it: a lane pushing its branch and opening its PR
+        # while this sweep is a few hundred candidates in. The gates above prove
+        # the merge premise and the ref identity; none of them asks whether the
+        # ref is IN FLIGHT. This does, per candidate, and refuses on an
+        # unreadable answer exactly as it refuses on an OPEN one — an unreadable
+        # state is not an empty one.
+        if ! refusal="$(verify_no_open_pr_at_delete_time "$push_url" "$local_branch")"; then
+            echo "  ⛔ REFUSING to delete origin/$local_branch" >&2
+            echo "     $refusal" >&2
+            echo "     Read AT THE MOMENT OF THE DELETE, not from the map this pass classified against." >&2
+            echo "     Deleting it would disarm that PR mid-flight and leave commits reachable only from a" >&2
+            echo "     live worktree — work that is unrecoverable once the worktree is reaped." >&2
             REFUSED=$((REFUSED + 1))
             continue
         fi
