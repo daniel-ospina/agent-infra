@@ -77,7 +77,10 @@ command -v fixture_guard_placement >/dev/null 2>&1 || {
 # directory existing — a stale `/tmp/cell-home` on a laptop must not block a local run.
 fixture_guard_placement "harness-refresh.test.sh"
 T="$(mktemp -d "${TMPDIR:-/tmp}/harness-refresh.XXXXXX")"
-fixture_hermetic_init "$T/.fixture-pgids" "$T"
+# ⛔ ONE ARGUMENT — THE TEMP DIR (agent-infra#3416). The pid ledger is derived by the helper and kept
+# OUTSIDE `$T`: a ledger inside the temp dir is deleted by the very teardown that failed to reap it,
+# so a SIGKILLed run (or the shard bound's `kill -KILL`) left its controllers with no record anywhere.
+fixture_hermetic_init "$T"
 echo "==> harness-refresh contract ($HERE)"
 
 [ -f "$RR" ]   || { echo "  ❌ missing $RR"; exit 1; }
