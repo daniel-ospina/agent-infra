@@ -1066,12 +1066,32 @@ def ledger_path():
 
 
 def cancel_run(repo, run_id):
-    """Cancel ONE run, after re-reading it. A run that is no longer `queued` is NEVER cancelled."""
+    """Cancel ONE run, after re-reading it. A run that is no longer `queued` is NEVER cancelled.
+
+    Returns (cancelled, why). A run that has STARTED is skipped, never cancelled.
+
+    ⛔ A REFUSAL IS NOT A FAILURE, AND IT MUST NOT BE REPORTED AS ONE. GitHub refuses the cancel of a
+    run it considers finished while the run still reads `status=queued` (measured 2026-12-07 on
+    tortoise: three runs created 2026-11-05, still `queued` 32 days later, answer
+    `409 Cannot cancel a workflow run that is not in progress`; `gh run cancel` says
+    "Cannot cancel a workflow run that is completed" for the same ids). Raising on that made the pass
+    exit 2 and the run vanish from its own accounting. The refusal is returned as a SKIP with the
+    API's own words, so the pass stays complete and the run stays visible as queue debt a human must
+    resolve. Every OTHER failure (a 403, a 5xx, an unreadable answer) still raises — a permissions
+    problem must be loud.
+    """
     cur = gh_json(["api", "repos/%s/actions/runs/%s" % (repo, run_id)])
     status = (cur.get("status") or "").strip().lower()
     if status != "queued":
         return False, "status is %r now, not queued — not cancelled" % (status or "?")
-    gh(["api", "-X", "POST", "repos/%s/actions/runs/%s/cancel" % (repo, run_id)])
+    try:
+        gh(["api", "-X", "POST", "repos/%s/actions/runs/%s/cancel" % (repo, run_id)])
+    except ReadError as e:
+        msg = str(e)
+        if "(HTTP 409)" in msg or "Cannot cancel" in msg:
+            return False, ("GitHub refused the cancel while the run still reads queued (%s) — the run "
+                           "stays in the queue and is reported, never silently dropped" % msg[:200])
+        raise
     return True, "cancelled while queued"
 
 
@@ -1097,12 +1117,20 @@ def suppress(repo, rows, dry_run=False, terminal=None):
         return cancelled, skipped, error
 
     def attempt(item):
-        """One cancel, re-read immediately before the POST (a stale read must not stop a live job)."""
+        """One cancel, re-read immediately before the POST (a stale read must not stop a live job).
+
+        ⛔ EVERY ATTEMPT LANDS IN `cancelled` OR `skipped`. An item that fell through — as four did
+        while a refused cancel raised out of the loop — leaves the printed arithmetic short of the
+        work it claims ("6 proven dead" with two rows shown), which is the unaccounted-work class the
+        supersession reader counts its skips to avoid.
+        """
         nonlocal error
         try:
             ok, why = cancel_run(repo, item["run_id"])
         except ReadError as e:
             error = str(e)
+            skipped.append({"pr": item.get("pr"), "run_id": item["run_id"],
+                            "why": "the cancel could not be completed — %s" % e})
             return
         if ok:
             cancelled.append(dict(item, why=why))

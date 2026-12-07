@@ -166,6 +166,9 @@ if a and a[0] == "api":
         emit(jload("run-%s.json" % m.group(1)))
     m = re.search(r"actions/runs/(\d+)/cancel$", path)
     if m:
+        errp = os.path.join(D, "cancel-%s.err" % m.group(1))
+        if os.path.exists(errp):
+            sys.stderr.write(open(errp).read()); sys.exit(1)
         with open(os.path.join(D, "cancelled.log"), "a") as f:
             f.write(m.group(1) + "\n")
         emit({})
@@ -304,6 +307,11 @@ class World:
 
     def run_status(self, run_id, status):
         self.write("run-%s.json" % run_id, {"id": int(run_id), "status": status})
+
+    def cancel_fails(self, run_id, why="gh: Cannot cancel a workflow run that is not in progress. (HTTP 409)"):
+        """Make the cancel POST for `run_id` fail with the given `gh` stderr line."""
+        with open(os.path.join(self.dir, "cancel-%s.err" % run_id), "w") as f:
+            f.write(why + "\n")
 
     def ref(self, sha):
         self.write("ref.json", {"object": {"sha": sha}})
@@ -1231,6 +1239,48 @@ def _(M):
         w.cleanup()
 
 
+@test("terminal-cancel-refused")
+def _(M):
+    """A REFUSED cancel is a SKIP, not a failed pass — and the run never vanishes from the accounting.
+
+    Measured on tortoise 2026-12-07: three runs created 2026-11-05 still read `status=queued` 32 days
+    later, but GitHub answers `409 Cannot cancel a workflow run that is not in progress`. Raising on
+    that made the pass exit 2 AND dropped four runs out of its own output ("6 proven dead", two rows).
+    """
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "d" * 40, "id": "816", "branch": "fix/gone", "repo": REPO}])
+        w.run_status("816", "queued")
+        w.cancel_fails("816")
+        w.closed_pr("fix/gone", 4252, state="MERGED")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, out, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "NOT cancelled" in out and "refused" in out and "816" in out, out
+        assert "proven dead" in out and "1 proven dead" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("terminal-cancel-forbidden")
+def _(M):
+    """A PERMISSIONS failure is NOT a state refusal: it stays loud (exit 2), never a quiet skip."""
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "e" * 40, "id": "817", "branch": "fix/gone", "repo": REPO}])
+        w.run_status("817", "queued")
+        w.cancel_fails("817", why="gh: Must have admin rights to Repository. (HTTP 403)")
+        w.closed_pr("fix/gone", 4253, state="MERGED")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 2, (rc, out, err)
+        assert "403" in err, err
+        assert "817" in out, out                       # still accounted for, not dropped
+    finally:
+        w.cleanup()
+
+
 @test("unreadable-board")
 def _(M):
     """An unreadable listing exits 2 and prints NO table — never 'no open PRs'."""
@@ -1476,6 +1526,18 @@ MUTATIONS = [
      '        if r.get("arm") == TERMINAL_ARM:',
      '        if False:',
      "`--cancelled` prints a RE-TRIGGER command for a merged PR's run"),
+    ("terminal-cancel-refused",
+     'if "(HTTP 409)" in msg or "Cannot cancel" in msg:',
+     'if False:',
+     "a refused cancel raises, so the pass fails and the run drops out of its own accounting"),
+    ("terminal-cancel-forbidden",
+     'if "(HTTP 409)" in msg or "Cannot cancel" in msg:',
+     'if True:',
+     "EVERY cancel failure is read as a state refusal, so a permissions problem is silenced"),
+    ("terminal-cancel-forbidden",
+     '            error = str(e)\n            skipped.append({"pr": item.get("pr"), "run_id": item["run_id"],',
+     '            error = str(e)\n            return\n        if False:\n            skipped.append({"pr": item.get("pr"), "run_id": item["run_id"],',
+     "an attempted cancel that failed is neither cancelled nor skipped (unaccounted work)"),
 ]
 
 
