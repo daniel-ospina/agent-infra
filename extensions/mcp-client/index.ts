@@ -1843,11 +1843,15 @@ export class McpServerManager {
   /**
    * Servers whose old process is being closed right now (#4348).
    *
-   * From the moment this is set, a NEW call does not count itself and instead joins the replacement —
-   * so a call can never be counted after the drain that guards `closeServer`. It is deliberately set
-   * only when the close BEGINS, not when the replacement is decided: a call arriving while a slow
-   * call is still draining must be served by the old process (and extend the drain), not queued
-   * behind the whole replacement.
+   * A call that arrives AFTER this is set does not count itself — it joins the replacement. Combined
+   * with the drain loop that runs after the mark, that is what makes "a call is never in flight when
+   * the process is closed" true: a new call cannot raise the count once the closing has begun, and
+   * the count that the drain waits on is final.
+   *
+   * It is set only when the replacement is actually about to close the process, NOT when it is
+   * decided: a call arriving while a slow call is still draining must be served by the old process
+   * (and extend the drain), not queued behind the whole replacement — measured: blocking it turned
+   * one slow query into a whole-server stall for up to the tool timeout.
    */
   private closing = new Set<string>();
 
@@ -2323,18 +2327,16 @@ export class McpServerManager {
   // ── #4348: served revision → replace a stale local process ───────
 
   /**
-   * A tool call is starting — the count every replacement must drain to zero (#4348, acceptance 4).
+   * A tool call is starting — the count every replacement drains to zero (#4348, acceptance 4).
    *
    * ⛔ Counting does NOT wait for a replacement. It used to, and that was wrong: a replacement waits
    * for the ONE slow call still in flight, so blocking every new call behind it turned a single slow
-   * query into a whole-server stall for up to the tool timeout. A call that arrives while the old
-   * process is still open is served by it (and extends the drain); a call that arrives after it has
-   * been closed finds no connection and joins the replacement there (see the dispatch path).
+   * query into a whole-server stall for up to the tool timeout.
    *
-   * Residual, stated: a call that starts in the microtask between the drain resolving and
-   * `closeServer` runs on a client that is about to be closed, and gets one error result from the
-   * tool's own error path. Closing that window would need the close to be synchronous with the
-   * count check, which the transport does not allow.
+   * The dispatch path checks `closing` first and counts with NO `await` in between, and
+   * `replaceServedProcess` sets `closing` BEFORE the drain it guards `closeServer` with. So either
+   * this call is counted before the mark — and the drain waits for it — or it arrives after the mark,
+   * never counts, and joins the replacement at the `closing` check. Both are safe.
    */
   private beginCall(serverName: string): void {
     this.callsInFlight.set(serverName, (this.callsInFlight.get(serverName) ?? 0) + 1);
@@ -2457,12 +2459,20 @@ export class McpServerManager {
       return;
     }
 
-    // Acceptance 4: let every OTHER in-flight call finish before the process is replaced.
-    await this.drainCalls(serverName);
+    // Acceptance 4: let every OTHER in-flight call finish before the process is replaced. The loop
+    // is not defensive — a NEW call may count itself while this drains (it is served by the old
+    // process, which is what keeps one slow query from stalling the server), and the loop is what
+    // waits for those too.
+    while ((this.callsInFlight.get(serverName) ?? 0) > 0) {
+      await this.drainCalls(serverName);
+    }
     // A shutdown landed while we waited: spawning here would resurrect a child we just reaped.
     if (this.disposed) return;
-    // ⛔ From here on NO new call counts itself (they join this replacement instead), so the count
-    // below cannot rise again and `closeServer` cannot land under a call. Cleared in the `finally`.
+    // ⛔ THE MARK AND THE LOOP EXIT ABOVE MUST STAY SYNCHRONOUS — no `await` between them. Both
+    // sides pair a check with an act in one synchronous block (here: "count is 0" + mark; in the
+    // dispatch path: "not closing" + count), so the two cannot interleave: a call either counted
+    // before this mark (and the loop above saw it) or sees the mark and joins the replacement. That
+    // is what makes "no call is in flight when the old process is closed" true.
     this.closing.add(serverName);
 
     let error: string | undefined;

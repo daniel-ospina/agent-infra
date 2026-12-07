@@ -44,25 +44,42 @@
  */
 import { createHash } from "node:crypto";
 
+/** One drifted module as the server published it. */
+export interface ServedRevisionRow {
+  /** Module (or repo-relative file) name — what the output line names. */
+  module: string;
+  /** The on-disk mtime of the file the process is NOT serving; `null`/absent when it was removed. */
+  diskMtime: string | null;
+  /** The file is gone from disk since the process imported it. */
+  removed: boolean;
+}
+
 /** A revision stamp as a server published it on the wire, normalised. */
 export interface ServedRevision {
   /** The `_meta.<namespace>` the stamp arrived under — named in the output line. */
   namespace: string;
   /**
-   * Stable identity of the code this process says it is serving, derived from WHAT DRIFTED.
+   * Stable identity of the code on disk that the live process is NOT serving.
    *
-   * A process serving revision R reports the set of modules that moved under it; that set is the
-   * only revision identity the wire carries, so it is what the give-up budget is keyed on. Two
-   * genuinely different revisions that happen to have drifted over the SAME listed set and the SAME
-   * total are indistinguishable here — stated rather than hidden (the server caps its listed rows,
-   * so `changedCount` is part of the key to keep that collision rare).
+   * ⛔ KEYED ON `disk_mtime`, not on the file names. Keying on names alone collapses two DIFFERENT
+   * edits of the same module into one revision, so the second edit would be refused forever as
+   * "already attempted" — the ordinary iterate-on-a-file case, silently never picked up. A genuine
+   * restart loop still collides, because there the file has not moved and its `disk_mtime` is
+   * identical. (A content-identical rewrite never reaches this list: the server counts it in
+   * `mtime_only` and re-arms its baseline, so an mtime here always means the bytes moved.)
+   *
+   * What remains indistinguishable, stated rather than hidden: the server CAPS its listed rows, so
+   * if more files drift than it lists, two states differing only in unlisted modules share a key.
+   * `changedCount` is part of the key to make that rarer.
    */
   revision: string;
   /** The process measured that what it serves differs from what is installed on disk. */
   stale: boolean;
-  /** Repo-relative files it reports as drifted (the server caps this list; see `changedCount`). */
+  /** The drifted modules' names, for the output line (already capped by the server). */
   changed: string[];
-  /** TOTAL drifted files, which may exceed `changed.length`. */
+  /** The same rows with the identity fields the server published. */
+  rows: ServedRevisionRow[];
+  /** TOTAL drifted files, which may exceed `rows.length`. */
   changedCount: number;
   /** The server's own remediation sentence, if it sent one. */
   hint?: string;
@@ -90,13 +107,16 @@ function stampIn(value: unknown): Record<string, unknown> | undefined {
   return undefined;
 }
 
-/** Derive the revision identity from what the process says drifted. */
-export function revisionIdentity(stamp: {
-  changed: string[];
-  changedCount: number;
-}): string {
-  const listed = [...new Set(stamp.changed)].sort().join("\n");
-  const basis = `${stamp.changedCount}\n${listed}`;
+/**
+ * Derive the revision identity from the rows the server published: WHICH module AND at WHICH on-disk
+ * mtime. The mtime is what makes a second edit of the same file a different revision.
+ */
+export function revisionIdentity(rows: ServedRevisionRow[], changedCount: number): string {
+  const listed = [...rows]
+    .sort((a, b) => (a.module < b.module ? -1 : a.module > b.module ? 1 : 0))
+    .map((row) => `${row.module}@${row.removed ? "removed" : (row.diskMtime ?? "unknown")}`)
+    .join("\n");
+  const basis = `${changedCount}\n${listed}`;
   return createHash("sha256").update(basis).digest("hex").slice(0, 12);
 }
 
@@ -124,25 +144,31 @@ export function readServedRevision(
   for (const [namespace, value] of ordered) {
     const raw = stampIn(value);
     if (!raw) continue;
-    const changed = Array.isArray(raw.changed)
+    const rows: ServedRevisionRow[] = Array.isArray(raw.changed)
       ? raw.changed
           .map((row) => {
             const record = asRecord(row);
             if (!record) return undefined;
             const name = typeof record.module === "string" ? record.module : record.file;
-            return typeof name === "string" && name ? name : undefined;
+            if (typeof name !== "string" || !name) return undefined;
+            const diskMtime =
+              typeof record.disk_mtime === "string" && record.disk_mtime
+                ? record.disk_mtime
+                : null;
+            return { module: name, diskMtime, removed: record.removed === true };
           })
-          .filter((n): n is string => Boolean(n))
+          .filter((r): r is ServedRevisionRow => Boolean(r))
       : [];
     const changedCount =
       typeof raw.changed_count === "number" && Number.isFinite(raw.changed_count)
         ? raw.changed_count
-        : changed.length;
+        : rows.length;
     return {
       namespace,
-      revision: revisionIdentity({ changed, changedCount }),
+      revision: revisionIdentity(rows, changedCount),
       stale: raw.stale === true,
-      changed,
+      changed: rows.map((r) => r.module),
+      rows,
       changedCount,
       hint: typeof raw.hint === "string" && raw.hint ? raw.hint : undefined,
     };

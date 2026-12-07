@@ -49,8 +49,13 @@ interface Reply {
   _meta?: unknown;
 }
 
+type Row = string | { module: string; disk_mtime?: string | null; removed?: boolean };
+
 /** A reply from a process that says it is serving code that is no longer on disk. */
-function staleReply(changed: string[] = ["tortoise.vector_write"]): Reply {
+function staleReply(changed: Row[] = ["tortoise.vector_write"]): Reply {
+  const rows = changed.map((row) =>
+    typeof row === "string" ? { module: row } : { module: row.module, disk_mtime: row.disk_mtime ?? null, removed: row.removed === true }
+  );
   return {
     content: [{ type: "text", text: "ok" }],
     _meta: {
@@ -58,8 +63,8 @@ function staleReply(changed: string[] = ["tortoise.vector_write"]): Reply {
         server_code: {
           stale: true,
           tracked: 80,
-          changed: changed.map((module) => ({ module })),
-          changed_count: changed.length,
+          changed: rows,
+          changed_count: rows.length,
           hint: "STALE PROCESS: restart the MCP server",
         },
       },
@@ -368,6 +373,67 @@ await test("a shutdown that lands DURING the spawn reaps the child it just creat
 
 // ── scope 3: no restart loop ─────────────────────────────────────────────
 section("no restart loop");
+
+await test("a stamp observed DURING a replacement is not decided on (no attempt is burned)", async () => {
+  let releaseSpawn: () => void = () => {};
+  const spawnGate = new Promise<void>((r) => (releaseSpawn = r));
+  const { m } = harness({ reply: staleReply() });
+  (m as any).connectServer = async (name: string) => {
+    await spawnGate;
+    (m as any).connections.push(connection(new FakeClient(freshReply()), true));
+  };
+  const policy = (m as any).servedRevisionPolicy;
+
+  // First observation starts a replacement and records ITS revision.
+  const first = m.noteServedRevision("tortoise", staleReply(["tortoise.a"]));
+  await tick();
+  ok(m.respawnPending("tortoise"), "a replacement must be running");
+  equal(policy.attemptedFor("tortoise").length, 1);
+
+  // Second observation, a DISTINCT revision, arrives while that replacement is still spawning: it
+  // describes the process being removed, so it must not be decided on — the single-flight guard.
+  // (Not awaited here: with the guard it parks until the replacement finishes, which is below.)
+  const second = m.noteServedRevision("tortoise", staleReply(["tortoise.b"]));
+  await tick();
+  equal(
+    policy.attemptedFor("tortoise").length,
+    1,
+    "it must not spend the attempt it never acted on (that is the silent budget burn)"
+  );
+
+  releaseSpawn();
+  await first;
+  equal(await second, undefined, "a stamp from the outgoing process decides nothing");
+  equal((m as any).connections.length, 1, "one connection for one entry — never two children");
+  equal(policy.replacementsFor("tortoise"), 1, "one attempt spent, not two");
+});
+
+await test("a SECOND edit of the same file IS replaced (identity is not the file name)", async () => {
+  // The ordinary iterate-on-a-file case: the first process drifted from edit #1, and the process that
+  // replaces it has itself drifted from edit #2 — same MODULE, later on-disk mtime.
+  const { m, spawned, tools, pi } = harness({
+    reply: staleReply([{ module: "tortoise.sdk", disk_mtime: "2026-10-13T18:00:00+00:00" }]),
+  });
+  (m as any).connectServer = async (name: string) => {
+    const next = new FakeClient(
+      staleReply([{ module: "tortoise.sdk", disk_mtime: "2026-10-13T19:30:00+00:00" }])
+    );
+    spawned.push(next);
+    (m as any).connections.push(connection(next, true));
+  };
+  await m.registerTools(pi as any);
+  const tool = tools.get("mcp__tortoise__search");
+
+  await tool.execute("call-1", {});
+  await m.respawnPending("tortoise");
+  equal(spawned.length, 1);
+
+  await tool.execute("call-2", {});
+  const second = m.respawnPending("tortoise");
+  ok(second, "a different edit of the SAME file must not be refused as 'already attempted'");
+  await second;
+  equal(spawned.length, 2, "the second edit is served by a freshly replaced process");
+});
 
 await test("the same revision is not replaced a second time", async () => {
   const changed = ["tortoise.vector_write"];
