@@ -1441,6 +1441,11 @@ def main(argv):
             terminal_todo, terminal_kept, terminal_err = [], [], None
         else:
             terminal_todo, terminal_kept, terminal_err = terminal_arm(repo, ctx)
+        # ⛔ WHETHER THE ARM RAN IS A FACT, NOT AN INFERENCE FROM ITS EMPTY RESULT (#2866 review,
+        # cycle 2). A skipped arm produces `[], [], None` too, so gating only on `terminal_err` made
+        # `--suppress --only N` print "0 proven dead, 0 refused (of N queued run(s) read)" — an arm
+        # that examined nothing, reported as an arm that examined the whole queue and declined.
+        arm_ran = only is None and not terminal_err
         if terminal_err:
             # ⛔ A DISABLED ARM IS NOT "NOTHING TO DO" (#2866 review P1). The arm exists because the
             # population it drains is the LARGEST dead class in the queue; a pass that could not read
@@ -1469,11 +1474,14 @@ def main(argv):
             # EVERY refusal is printed, as the supersession reader logs its KEEPs: a pass can then be
             # audited from its output alone, and "cancelled nothing" carries the reasons that made it so.
             print("suppress: run %s on %s KEPT — %s" % (k.get("run_id"), k.get("branch") or "?", k.get("why")))
-        if not terminal_err:
+        if arm_ran:
             # The arm's own arithmetic, so a refusal is as visible as a cancel: `kept` carries every
             # branch the arm declined, and "no queued run was even eligible" cannot read as "clean".
             print("suppress: terminal arm — %d proven dead, %d refused (of %d queued run(s) read)" % (
                 len(terminal_todo), len(terminal_kept), len(ctx.get("queued_runs") or [])))
+        elif only is not None and not terminal_err:
+            print("suppress: terminal arm — NOT APPLICABLE (--only %s: a one-PR population cannot "
+                  "prove a branch terminal, so the closed-PR surface was never read)" % only)
         if not dry_run:
             # The measurement the issue asks for: the queue BEFORE and AFTER, re-read — never the
             # arithmetic from what we think we cancelled.

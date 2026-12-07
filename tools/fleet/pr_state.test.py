@@ -1431,6 +1431,11 @@ def _(M):
         rc, out, err = w.cli("--repo", REPO, "--suppress", "--only", "7")
         assert rc == 0, (rc, out, err)
         assert "DISABLED" not in err, err
+        # ⛔ A SKIPPED ARM MUST NOT PRINT THE ARM'S OWN ARITHMETIC: "0 proven dead, 0 refused (of N
+        # queued run(s) read)" reads as "the arm examined the whole queue and declined", which is a
+        # different fact from "the arm was never invoked".
+        assert "NOT APPLICABLE" in out, out
+        assert "proven dead" not in out, out
         rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only", "--only", "7")
         assert rc == 2, (rc, out, err)
         assert "cannot be combined with --only" in err, err
@@ -1747,6 +1752,10 @@ MUTATIONS = [
      '            print("suppress: terminal arm DISABLED — %s" % terminal_err, file=sys.stderr)\n            rc = 2',
      '            print("suppress: terminal arm DISABLED — %s" % terminal_err, file=sys.stderr)',
      "a DISABLED arm exits 0, so a cron reads 'queue drained' over a pass that never ran"),
+    ("terminal-only-needs-a-population",
+     '    arm_ran = only is None and not terminal_err',
+     '    arm_ran = not terminal_err',
+     "a skipped arm prints the arm's own arithmetic, so \"examined nothing\" reads as \"declined everything\""),
     ("terminal-only-needs-a-population",
      '    if terminal_only and only is not None:',
      '    if False:',

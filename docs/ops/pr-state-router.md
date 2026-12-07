@@ -130,8 +130,9 @@ window** (`PR_STATE_TERMINAL_GRACE_S`, 300 s), a run that postdates the close on
 open-PR population that is not known **complete** (a listing that returned `--limit` rows, or an
 unreadable default branch) — then the arm is DISABLED, names why on stderr, and the pass **exits 2**,
 because a pass that could not read the population is never "nothing to do". With `--only` the arm is
-**not applicable** rather than failed: it is skipped, no error, and `--terminal-only --only` is
-refused outright.
+**not applicable** rather than failed: it is skipped, no error, it prints `NOT APPLICABLE` (never the
+arm's own arithmetic — "0 proven dead of N read" would claim an examination that did not happen), and
+`--terminal-only --only` is refused outright.
 
 ⛔ **A terminal run is never re-triggered** — ledger rows carry `arm=terminal` with the proving PR
 number and state, and `--cancelled` prints `NEVER (PR #N MERGED|CLOSED)` in the re-trigger column
