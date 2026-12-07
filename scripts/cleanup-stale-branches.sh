@@ -144,7 +144,7 @@
 #
 # Deletion mechanics (remote): the classification reads
 # refs/remotes/origin/<br>, but the destructive action targets origin's REAL
-# refs/heads/<br>, so before each delete THREE things are proved, and the delete
+# refs/heads/<br>, so before each delete FOUR things are proved, and the delete
 # is REFUSED — loudly, and with a non-zero exit — on any failure:
 #   1. the MERGE PREMISE against the DELETE TARGET's REAL main (`git ls-remote
 #      <origin's resolved push url> refs/heads/<main>` + `git merge-base
@@ -177,6 +177,12 @@
 #      resolution as the delete, so the receiving repository itself refuses
 #      unless its ref is exactly what the sweep classified. This is what closes
 #      the class; a lease rejection (`stale info`) is a REFUSAL.
+#   4. the IN-FLIGHT PREMISE: that no OPEN pull request names the ref AT THE
+#      MOMENT OF THE DELETE (agent-infra#4343), read per candidate immediately
+#      before the push — see "the delete-time OPEN-PR read" below. This is the
+#      one gate the other three cannot substitute for: each of them proves
+#      something about the CLASSIFICATION's reading, and a branch can acquire an
+#      OPEN pull request at any point after that reading is taken.
 # ALL of origin's push urls are resolved first (`git remote get-url --push
 # --all`); zero is a refusal, and MORE THAN ONE is a refusal as well, because
 # `git push origin` reaches every one of them and no single URL can pin the
@@ -200,6 +206,57 @@
 # any other non-zero push exit (a generic `Failed`) both make it non-zero, so a
 # scheduler that reads only the status never mistakes a partial sweep for success.
 #
+# ── the delete-time OPEN-PR read (agent-infra#4343) ───────────────
+# The remote leg asks, per candidate and immediately before its push: does an OPEN
+# pull request name refs/heads/<br> RIGHT NOW?
+#
+# WHY IT IS SEPARATE FROM THE PR MAP. The map is read ONCE, at classification,
+# so a PR opened after that read is invisible for the rest of the sweep — a lane
+# pushes its branch and opens its PR while a slow release pass is already
+# hundreds of candidates in, and the branch is reaped underneath its own PR. That
+# is #4343 measured on the fleet: daniel-ospina/tortoise #15439 and #15437 were
+# OPEN while their branches were gone from origin, and the commits survived only
+# because a cell worktree still held them. A measurement made BEFORE the action
+# is not a measurement OF the action, so this one is taken at the delete and is
+# never memoised across the sweep. (It is also why the remote scope asks at all:
+# its candidates are branches ALREADY MERGED into origin/main, and an OPEN PR on
+# such a branch is unusual — which is exactly why nothing else looks for it.)
+#
+# WHAT IT READS. The DELETE endpoint (the resolved push url, already proved to be
+# the proof endpoint, F29), `gh pr list --state open --head <branch>` with `--repo`
+# pinned to `github.com/<owner/repo>`. It then re-reads `headRefName` on the rows
+# that came back and compares for EQUALITY: the query's own filter also matches
+# `owner:br`, and a query parameter is not evidence about the rows returned (the
+# same discipline verify_remote_target applies to `ls-remote` suffix matching).
+# The payload is shape-checked by validate_pr_payload — the SAME validator the
+# classification map uses, so the two readers cannot drift.
+#
+# FAIL-CLOSED. An OPEN row, a read that fails, and a payload of the wrong shape
+# are ALL refusals. An unreadable PR state is not an empty one.
+#
+# THE ONE EXEMPTION, AND WHY IT IS SAID OUT LOUD. A delete endpoint that is
+# provably NOT github.com carries no pull requests at all, so the question is
+# vacuous there and the pass says so ONCE, by name, before its delete phase — an
+# exemption nobody can see is indistinguishable from a check that silently
+# passes. A url that merely MENTIONS github.com but yields no owner/repo is NOT
+# exempt: it is unmeasurable, and it REFUSES.
+#
+# ── recovering a branch that was deleted anyway (any actor) ───────
+# The guard above covers THIS script. When something else wins the race, the
+# branch can still be recovered while the PR is open, because a PR keeps its own
+# copy of the head:
+#
+#     git fetch origin pull/<N>/head:<branch>     # serves refs/pull/<N>/head
+#     git push -u origin <branch>                  # restore it
+#
+# That is the recipe that worked for #15439/#15437 (measured 2026-12-06), and it
+# works because `refs/pull/<N>/head` lives in the PR's own storage rather than in
+# the head branch. It does NOT work when the commit is unreachable there too: a
+# PR whose head storage no longer carries the commit, or a branch whose commits
+# existed only in a worktree that has since been reaped, leaves nothing to fetch
+# — the delete is then unrecoverable, which is exactly why the check has to come
+# BEFORE the delete rather than after it.
+#
 # ── PR-state injection (the test seam) ────────────────────────────
 # The branch→PR-state map is read ONCE, from the first source that resolves:
 #   1. --pr-map-file <path>            a file holding the RAW `gh pr list --json
@@ -211,6 +268,14 @@
 #      --repo is passed EXPLICITLY, WITH the host pinned, so neither an exported
 #      GH_REPO nor an ambient GH_HOST can redirect the map to another repository
 #      or host (see load_pr_map).
+#
+# The delete-time OPEN-PR read is NOT part of that map and never uses it: it is a
+# live, per-candidate, `<branch>`-scoped answer, so its seam is a different one —
+# `CLEANUP_DELETE_TIME_PR_CMD`, an EXECUTABLE invoked with the branch and expected
+# to print the same raw payload (see "the delete-time OPEN-PR read" above). It
+# takes precedence over the endpoint decision so the hermetic suite can drive the
+# gate against a fixture remote, and its answer is shape-checked like any other:
+# a seam that cannot answer is a refusal, not a bypass.
 #
 # 1 and 2 are the injection seam: scripts/cleanup-stale-branches.test.sh uses a
 # fixture file, so the suite needs no `gh`, no network and no real PRs. They are
