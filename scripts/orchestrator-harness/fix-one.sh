@@ -1063,8 +1063,11 @@ if [ -n "$FAILING_CHECKS" ]; then
   # shellcheck source=/dev/null
   elif ! . "$FIX_REQ_RA" 2>/dev/null; then
     checks_required_unknown="$FIX_REQ_RA did not source"
-  elif ! command -v resolve_required_checks >/dev/null 2>&1; then
-    checks_required_unknown="$FIX_REQ_RA is stale (no resolve_required_checks)"
+  elif ! command -v resolve_required_checks >/dev/null 2>&1 \
+       || ! command -v name_in_list >/dev/null 2>&1 || ! command -v names_render >/dev/null 2>&1; then
+    # ⛔ THE NAME-SET HELPERS ARE PART OF THE CONTRACT (#4339): without `name_in_list` this file
+    # cannot answer "is this red required", and the safe answer is UNKNOWN — never "advisory".
+    checks_required_unknown="$FIX_REQ_RA is stale (no resolve_required_checks, or no #4339 name_in_list/names_render)"
   else
     # `REQ` in the environment is the operator override the other consumers honour; capture it ONCE
     # because the resolver overwrites `REQ` with the resolved value IN THIS SHELL — that in-place
@@ -1108,6 +1111,10 @@ fix_req_is() {
   # default IFS a required context named `secrets (gitleaks)` became TWO entries, neither of which
   # matched its own check — so the red was labelled NON-required and the fixer was told fixing it
   # could not unblock the merge. `name_in_list` is the same whole-entry test `merge_authority` uses.
+  # ⛔ A MISSING HELPER IS NOT "NOT REQUIRED": a `$O` one file behind can carry a resolver without the
+  # name helpers, and demoting a red on that basis is the fail-OPEN direction this block exists to
+  # close. Undecidable ⇒ treat it as blocking (the same direction `checks_required_unknown` takes).
+  if ! command -v name_in_list >/dev/null 2>&1; then IFS="$_ifs"; return 0; fi
   if name_in_list "$n" "$FIX_REQ"; then IFS="$_ifs"; return 0; fi
   IFS=$'\n'; set -f
   for r in $FIX_REQ; do

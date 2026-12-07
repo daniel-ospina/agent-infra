@@ -825,8 +825,12 @@ lm_resolve_required_surface() {
     say_err "lane-merge: $_ra did not source — EVERY check on this head counts as required (fail-closed)"
     return 0
   }
-  if ! command -v resolve_required_checks >/dev/null 2>&1; then
-    say_err "lane-merge: $_ra is stale (no resolve_required_checks) — EVERY check on this head counts as required (fail-closed)"
+  # ⛔ THE NAME-SET HELPERS ARE PART OF THE CONTRACT (#4339). Without them this loop cannot compare a
+  # red against the required set at all, and "every check required" is the direction that does not
+  # silently stop waiting on a blocking red.
+  if ! command -v resolve_required_checks >/dev/null 2>&1 \
+     || ! command -v names_render >/dev/null 2>&1; then
+    say_err "lane-merge: $_ra is stale (no resolve_required_checks, or no #4339 names_render) — EVERY check on this head counts as required (fail-closed)"
     return 0
   fi
   # `REQ` in the environment is the operator/controller override the other consumers honour; capture

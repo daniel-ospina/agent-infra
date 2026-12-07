@@ -25,7 +25,9 @@ case_() { echo; echo "── $1"; }
 [ -f "$RESOLVE" ] || { echo "FATAL: $RESOLVE not found"; exit 1; }
 [ -f "$HERE/check-class.py" ] || { echo "FATAL: check-class.py missing — the resolver cannot classify"; exit 1; }
 
-REQ="ai-review-gate python-ci-gate"
+# ⛔ NEWLINE-DELIMITED (agent-infra#4339): the shipped set shape. A space-joined value is ONE name
+# now, so the classifier would report a class about a check nobody declares.
+REQ="$(printf 'ai-review-gate\npython-ci-gate')"
 GREEN='[{"name":"ai-review-gate","state":"SUCCESS","workflow":"AI"},{"name":"python-ci-gate","state":"SUCCESS","workflow":"CI"}]'
 RED='[{"name":"ai-review-gate","state":"FAILURE","workflow":"AI"},{"name":"python-ci-gate","state":"SUCCESS","workflow":"CI"}]'
 PENDING='[{"name":"ai-review-gate","state":"SUCCESS","workflow":"AI"},{"name":"python-ci-gate","state":"IN_PROGRESS","workflow":"CI"}]'
@@ -393,7 +395,7 @@ fi
 drive_glue() {   # drive_glue <resolver-stdout> -> prints the V the sweep would act on
   ( PR=4242; HEAD_N=abc1234def5678; OR=daniel-ospina/tortoise; REPO=/nonexistent
     O="$TMP/O"; LOG="$TMP/glue.log"; mkdir -p "$O/state"; : > "$LOG"
-    REQ='ai-review-gate python-ci-gate'; REVIEW_GATE='ai-review-gate'
+    REQ="$(printf 'ai-review-gate\npython-ci-gate')"; REVIEW_GATE='ai-review-gate'
     _NCHK_PY=/stub/nochk-resolve.py; V=NOCHECKS
     python3() { printf '%s' "$GLUE_VERDICT"; }
     . "$GLUE"

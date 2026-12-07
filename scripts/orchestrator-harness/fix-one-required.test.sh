@@ -61,15 +61,20 @@ done
 drive() {
   local want="${1-}" src="${2-}" failing="${3-}" preset="${4-__absent__}" d
   d="$T/run"; rm -rf "$d"; mkdir -p "$d/mod" "$d/o/logs" "$d/o/state"
-  cat > "$d/mod/repo-authority.sh" <<STUB
-# stub of the ONE contract home: the resolver's in-place REQ/REQ_SOURCE contract, nothing else.
-resolve_required_checks() { REQ="$want"; REQ_SOURCE="$src"; return 0; }
-STUB
+  # ⛔ THE SHIPPED NAME HELPERS, THEN A STUBBED RESOLVER (agent-infra#4339). Production loads
+  # `repo-authority.sh`, which owns `name_list`/`name_in_list`/`names_render`; a stub that omitted them
+  # graded a code path production never takes ("command not found" where the real helper answers), so
+  # the partition below was measured against nothing.
+  { sed -n '/^name_list()/,/^}/p;/^name_in_list()/,/^}/p;/^names_render()/,/^}/p' "$HERE/repo-authority.sh"
+    # the resolver's in-place REQ/REQ_SOURCE contract; the driver's space-separated argument becomes
+    # the shipped NEWLINE shape here, so these cases exercise the real contract.
+    printf 'resolve_required_checks() { REQ="$(printf %%s "%s" | tr " " "\\n")"; REQ_SOURCE="%s"; return 0; }\n' "$want" "$src"
+  } > "$d/mod/repo-authority.sh"
   : > "$d/o/logs/fix-99-failing.txt"; : > "$d/o/logs/fix-99.log"
   (
     set -u
     SELF="$d/mod"; O="$d/o"; _FIX_MOD_DIR="$d/mod"
-    PR=99; OR=o/r; FAILING_CHECKS="$failing"
+    PR=99; OR=o/r; FAILING_CHECKS="$(printf '%s' "$failing" | tr ' ' '\n')"
     L="$d/o/logs/fix-99"
     if [ "$preset" != "__absent__" ]; then export REQ="$preset"; else unset REQ; fi
     gh() { :; }   # no network, no real gh: the contract read is the stub above
@@ -129,8 +134,11 @@ ck "5) the heading is UNKNOWN" $(grep -q 'required-status UNKNOWN' "$FFAIL" && e
 ck "5) the empty answer is named as such" $(grep -q 'returned NO NAMES' "$FFAIL" && echo 0 || echo 1)
 
 printf '── 6. the shared _bare_is normalisation: a suffixed surface name matches its required parent ──\n'
-sed -n '/^fix_req_is()/,/^}/p' "$FIXER" > "$T/matcher.sh"
-ck "6) the matcher is extractable from fix-one.sh" $([ -s "$T/matcher.sh" ] && echo 0 || echo 1)
+# ⛔ THE MATCHER AND ITS ONE SHARED DEPENDENCY (agent-infra#4339). `fix_req_is` answers the question
+# with `name_in_list`, the whole-entry test `merge_authority` and the classifier also use — so the
+# extraction carries the shipped helper too, exactly as production does by sourcing repo-authority.sh.
+{ sed -n '/^name_in_list()/,/^}/p' "$HERE/repo-authority.sh"; sed -n '/^fix_req_is()/,/^}/p' "$FIXER"; } > "$T/matcher.sh"
+ck "6) the matcher (and the shared whole-entry helper it uses) is extractable" $([ -s "$T/matcher.sh" ] && grep -q 'name_in_list' "$T/matcher.sh" && echo 0 || echo 1)
 ( set -u; FIX_REQ="lint"; checks_required_unknown=""; . "$T/matcher.sh"
   fix_req_is "lint" && fix_req_is "agent-infra-ci / lint" && ! fix_req_is "bash-suites" && ! fix_req_is "agent-infra-ci / bash" )
 ck "6) 'agent-infra-ci / lint' IS required for contract 'lint'; 'bash-suites' is not" $?

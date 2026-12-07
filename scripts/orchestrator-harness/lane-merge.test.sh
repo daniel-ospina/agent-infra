@@ -216,7 +216,7 @@ printf 'a\tcompleted\tsuccess\t1\nb\tcompleted\tfailure\t2\nc\tcompleted\tsucces
 new_o "$T/pr5.tsv"
 run 11 --repo o/r --pr-tsv "$T/pr4.tsv" --checks-tsv "$T/checks-pol.tsv"
 ck "unknown conclusion + null conclusion are RED; cancelled/stale are not; newest attempt by id wins (c → red)" \
-   $(grep -q "RED: b c f" <<<"$OUT" && echo 0 || echo 1)
+   $(grep -qF "RED: b | c | f" <<<"$OUT" && echo 0 || echo 1)
 
 # ── 6b. TWO WORKFLOWS SHARING A JOB NAME must not mask each other (group by app+name) ──────────
 printf 'packaging-smoke\tcompleted\tfailure\t10\tgithub-actions\npackaging-smoke\tcompleted\tsuccess\t11\tother-app\n' > "$T/checks-apps.tsv"
@@ -2439,7 +2439,10 @@ ck "the bound verdict NAMES the unpublished required check instead of reporting 
 pr_open_4014
 new_o "$T/pr4014.tsv"
 : > "$T/chain-env.txt"
-run_req 'a,b' 309 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-ok.tsv"
+# ⛔ `a,b` USED TO BE THE "unusable override" (agent-infra#4339): the comma screen existed only
+# because the RED list was comma-joined. It is newline-joined now, so a comma is just a byte in a
+# name — the form that must still be laundered OUT is one carrying NO name at all.
+run_req ' ' 309 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-ok.tsv"
 sleep 1
 ck "a discarded/unreadable contract is NOT laundered into the chain's REQ (merge-one.sh's own refusal stays armed)" \
    $([ "$(cat "$T/chain-env.txt" 2>/dev/null)" = '[]' ] && echo 0 || echo 1)
@@ -2464,16 +2467,22 @@ ck "…while the operator's own usable override still reaches the chain verbatim
 # with different sets: the run must report the WORK ROOT's, and must name that file.
 WR="$T/workroot"
 rm -rf "$WR"; mkdir -p "$WR"
-cat > "$WR/repo-authority.sh" <<'EOF'
+# ⛔ A SYNCED MODULE CARRIES THE #4339 NAME HELPERS. A stub without them is the STALE-module shape
+# (which lane-merge now answers with "every check required, fail-closed"), so it would grade that
+# path instead of the one under test here (WHICH home the contract is read from).
+{ sed -n '/^name_list()/,/^}/p;/^name_in_list()/,/^}/p;/^names_render()/,/^}/p' "$HERE/repo-authority.sh"
+  cat <<'EOF'
 FALLBACK_REQ="workroot-required"
 resolve_required_checks() { REQ="workroot-required"; REQ_SOURCE=protection; return 0; }
 merge_authority() { printf 'gate\n'; }
 EOF
+} > "$WR/repo-authority.sh"
 pr_open_4014
 new_o "$T/pr4014.tsv"
 # The state dir's copy answers something ELSE, so the two arms cannot both be satisfied.
-printf '%s\n' 'resolve_required_checks() { REQ="statedir-required"; REQ_SOURCE=protection; return 0; }' \
-  > "$OT/repo-authority.sh"
+{ sed -n '/^name_list()/,/^}/p;/^name_in_list()/,/^}/p;/^names_render()/,/^}/p' "$HERE/repo-authority.sh"
+  printf '%s\n' 'resolve_required_checks() { REQ="statedir-required"; REQ_SOURCE=protection; return 0; }'
+} > "$OT/repo-authority.sh"
 OUT="$(PATH="$BIN:$PATH" GH_LOG="$T/gh.log" O="$OT" O_WORK="$WR" HOME="$T/home" REQ= \
       REPO_PATH="${REPO_PATH:-$RUN_REPO}" \
       LANE_MERGE_INTERVAL=5 LANE_MERGE_WAIT=0 LANE_MERGE_POLL=0 \

@@ -188,7 +188,15 @@ if [ "$cmd" = "status" ]; then
         # context name may contain a space (`secrets (gitleaks)`) and flattening the list onto one
         # line is what made it unrepresentable. Everything after `REQNAME ` is the name, verbatim.
         LAND_REQ="$(printf '%s\n' "$_conline" | sed -n 's/^REQNAME //p')"
-        LAND_REQ_N="$(printf '%s\n' "$_conline" | sed -n 's/^CONTRACT=OK required=\([0-9][0-9]*\) repos=.*/\1/p')" ;;
+        LAND_REQ_N="$(printf '%s\n' "$_conline" | sed -n 's/^CONTRACT=OK required=\([0-9][0-9]*\) repos=.*/\1/p')"
+        # ⛔ A STALE `$O` MODULE MUST NOT READ AS "this repo requires nothing" (#4339). A pre-#4339
+        # copy answers the OLD one-line protocol (`required=<space-joined names>`), which yields no
+        # count here — and an empty required set is exactly the false answer this read exists to
+        # refuse. Say the protocol did not match instead of printing an empty list.
+        if [ -z "${LAND_REQ_N:-}" ]; then
+          LAND_CON="UNVERIFIABLE"
+          LAND_CON_WHY="contract_protocol_mismatch"
+        fi ;;
       'CONTRACT=UNREADABLE'*)
         # ⛔ THE `why=` TOKEN IS THE DIAGNOSIS, NOT DECORATION (fresh review P2). `no_real_gh` means the
         # chain could not ASK — no protection read was ever made — while `empty_or_unreadable` means the
@@ -285,6 +293,16 @@ if [ "$cmd" = "status" ]; then
         else
           echo "                the contract read came back UNREADABLE${LAND_CON_WHY:+ (why=$LAND_CON_WHY)} — an"
           echo "                unread contract is never \"this repo requires nothing\": every merge is REFUSED."
+        fi ;;
+      UNVERIFIABLE)
+        echo "  landing       contract=UNVERIFIABLE${LAND_CON_WHY:+ why=$LAND_CON_WHY}${LAND_REPO:+ repos=$LAND_REPO}"
+        # ⛔ A PROTOCOL MISMATCH IS NOT "CANNOT ASK" (#4339): the repo-authority.sh this command
+        # sourced predates the name-set protocol and answered the OLD flattened line. That answer
+        # cannot be read as a set — and an old one-line answer is never "this repo requires nothing".
+        if [ "${LAND_CON_WHY:-}" = "contract_protocol_mismatch" ]; then
+          echo "                the repo-authority.sh beside this command predates the #4339 name-set protocol,"
+          echo "                so its required-check answer cannot be read as a SET (and one-old-line is not"
+          echo "                'this repo requires nothing'). Re-seed \$O and re-run."
         fi ;;
       *)
         echo "  landing       contract=$LAND_CON${LAND_REPO:+ repos=$LAND_REPO}" ;;

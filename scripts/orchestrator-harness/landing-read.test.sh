@@ -178,12 +178,14 @@ OUT5="$(status "$TMP/o5" "$GOODD:$MIN")"
 ck "gh=OK with the RESOLVED PATH (an operator can point AGENT_GH_REAL at it)" \
    "$(q "path=$GOODD/gh" "$OUT5" && echo 0 || echo 1)"
 ck "…naming where it came from (source=path)" "$(q 'source=path' "$OUT5" && echo 0 || echo 1)"
-ck "…and the contract OK with its contexts" \
-   "$(q 'contract=OK' "$OUT5" && q 'required=\[pipeline-compliance\]' "$OUT5" && echo 0 || echo 1)"
+# ⛔ THE CONTRACT IS A SET AND IS PRINTED AS ONE (agent-infra#4339): a count, then one name per
+# line — never a space- or comma-joined rendering, which is what made `secrets (gitleaks)` two names.
+ck "…and the contract OK with its contexts (a count, then ONE NAME PER LINE)" \
+   "$(q 'contract=OK' "$OUT5" && q 'required=\[1\]' "$OUT5" && q '^ *pipeline-compliance$' "$OUT5" && echo 0 || echo 1)"
 OUT5J="$(env PATH="$GOODD:$MIN" OR=acme/widget O="$TMP/o5" bash "$HARNESS_BIN" status --json 2>&1)"
 _j5="$(printf '%s' "$OUT5J" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["landing"]["ok"], d["landing"]["ghPath"], d["landing"]["required"], d["landing"]["contractRepo"])' 2>&1)"
 ck "…and the JSON carries ok/path/required/repo (got: $_j5)" \
-   "$([ "$_j5" = "True $GOODD/gh pipeline-compliance acme/widget" ] && echo 0 || echo 1)"
+   "$([ "$_j5" = "True $GOODD/gh ['pipeline-compliance'] acme/widget" ] && echo 0 || echo 1)"
 
 # ⛔ A PATH WITH A SPACE MUST SURVIVE THE ROUND TRIP (fresh review P2). `path=` is the LAST field of
 # the one-line protocol for exactly this; with the old order the printed remedy path and the JSON's
@@ -413,11 +415,18 @@ p = sys.argv[1]
 s = open(p).read()
 before = s
 # an empty read becomes OK with an empty context list — the exact falsification §5 refuses
+# ⛔ THE TARGET MOVED WITH THE PROTOCOL (agent-infra#4339): `required=` now carries a COUNT and the
+# names follow as `REQNAME` lines, so the falsification is "answer OK with an EMPTY set".
 s = s.replace('  if out="$(required_checks "$or" "$gh" 2>/dev/null)"; then\n'
-              '    printf \'CONTRACT=OK required=%s repos=%s\\n\' "$out" "$or"; return 0\n'
+              '    local _n\n'
+              '    _n="$(printf \'%s\\n\' "$out" | awk \'NF\' | wc -l | tr -d \' \')"\n'
+              '    printf \'CONTRACT=OK required=%s repos=%s\\n\' "$_n" "$or"\n'
+              '    printf \'%s\\n\' "$out" | awk \'NF { print "REQNAME " $0 }\'\n'
+              '    return 0\n'
               '  fi\n',
               '  out="$(required_checks "$or" "$gh" 2>/dev/null)"; out=""\n'
-              '  printf \'CONTRACT=OK required=%s repos=%s\\n\' "$out" "$or"; return 0\n')
+              '  printf \'CONTRACT=OK required=%s repos=%s\\n\' "0" "$or"\n'
+              '  return 0\n')
 assert s != before, "mutation target not found — merge_contract_read changed; update this control"
 open(p, "w").write(s)
 PY

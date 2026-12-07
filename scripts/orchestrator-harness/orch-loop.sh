@@ -494,8 +494,14 @@ elif [ -f "$_HERE_RA/repo-authority.sh" ]; then . "$_HERE_RA/repo-authority.sh"
 else echo "orch-loop: FATAL repo-authority.sh not found (looked in $O and ${_HERE_RA:-<unresolved>}) — refusing to run without the per-repo merge contract" >&2; exit 78; fi
 # ⚠️ review round 3: a PRESENT but stale/partial repo-authority.sh sources cleanly and silently
 # yields REQ="" — which used to read as `rail`. The resolver must actually exist.
+# ⛔ AND SO MUST THE NAME-SET HELPERS (#4339) — a rolling deploy leaves `$O` ONE FILE BEHIND, and a
+# pre-#4339 copy has the resolver but not `name_in_list`/`names_render`. This cycle uses them to route
+# a red to the fixer and to render the contract, so a missing helper would silently empty the RED
+# routing (a red that reaches no worker) rather than fail. Same treatment as a missing resolver: a
+# NAMED fatal, never a half-working cycle.
 command -v resolve_required_checks >/dev/null 2>&1 && command -v merge_authority >/dev/null 2>&1 \
-  || { echo "orch-loop: FATAL repo-authority.sh at $O is stale (no resolve_required_checks/merge_authority) — refusing to run without the per-repo merge contract" >&2; exit 78; }
+  && command -v name_in_list >/dev/null 2>&1 && command -v names_render >/dev/null 2>&1 \
+  || { echo "orch-loop: FATAL repo-authority.sh at $O is stale (no resolve_required_checks/merge_authority, or no #4339 name-set helpers name_in_list/names_render) — refusing to run without the per-repo merge contract" >&2; exit 78; }
 REQ_OVERRIDE="${REQ:-}"
 REQ=""
 # ── AGENT_GH_REAL: pin the ONE real gh this box resolves (agent-infra#2320) ──────────────────────

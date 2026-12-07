@@ -173,8 +173,12 @@ elif [ -f "$_M1_HERE/repo-authority.sh" ]; then . "$_M1_HERE/repo-authority.sh"
 else echo "[merge $PR] FATAL repo-authority.sh not found (looked in $_M1_MOD and ${_M1_HERE:-<unresolved>}) — refusing to run without the per-repo merge contract" >> "$L.log"; exit 1; fi
 # ⚠️ review round 3: a PRESENT but stale/partial repo-authority.sh sources cleanly, yields
 # REQ="" (read as `rail`), and the refusal below never fires — the resolver must actually exist.
+# ⛔ THE NAME-SET HELPERS TOO (#4339): a rolling deploy leaves `$O` one file behind, and a pre-#4339
+# copy has the resolver but not `names_render` — which this file uses to render the contract it
+# merged on. A stale module is a NAMED fatal here, exactly like a missing resolver.
 command -v resolve_required_checks >/dev/null 2>&1 && command -v merge_authority >/dev/null 2>&1 \
-  || { echo "[merge $PR] FATAL repo-authority.sh is stale (no resolve_required_checks/merge_authority) — refusing to run without the per-repo merge contract" >> "$L.log"; exit 1; }
+  && command -v names_render >/dev/null 2>&1 \
+  || { echo "[merge $PR] FATAL repo-authority.sh is stale (no resolve_required_checks/merge_authority, or no #4339 names_render) — refusing to run without the per-repo merge contract" >> "$L.log"; exit 1; }
 REQ_OVERRIDE="${REQ:-}"
 REQ=""
 # ── AGENT_GH_REAL: pin the ONE real gh this box resolves (agent-infra#2320) ──────────────────────
