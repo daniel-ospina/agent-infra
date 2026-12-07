@@ -154,7 +154,7 @@ if a and a[0] == "api":
         # one JSON object per page, exactly like `gh api --paginate`
         emit("".join(json.dumps(jload(p)) for p in sorted(pages)))
     if "actions/runs" in path and "status=queued" in path:
-        page = re.search(r"page=(\d+)", path)
+        page = re.search(r"[?&]page=(\d+)", path)
         page = page.group(1) if page else "1"
         p = "queued-%s.json" % page
         emit(jload(p) if os.path.exists(os.path.join(D, p)) else jload("queued-1.json"))
@@ -840,6 +840,12 @@ def _(M):
         assert rc == 2, (rc, out, err)
         assert "NOTHING was cancelled" in err, err
         assert w.cancelled_ids() == [], w.cancelled_ids()
+        # ⛔ AND `--only` MUST TOO: it forces `terminal_err` to None (the arm is not applicable there),
+        # so without the report setting `rc` that mode exited 0 over an inventory it never read.
+        w.view(w.pr(7, head))
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--only", "7")
+        assert rc == 2, (rc, out, err)
+        assert "could not be read" in err, err
         # CONTROL: with a readable inventory the pass still runs and still exits 0.
         w.queued([(head, 4242, "CI")])
         rc, out, err = w.cli("--repo", REPO, "--suppress", "--dry-run")
@@ -1614,10 +1620,17 @@ def _(M):
                                                     for i in range(30)]})
         rc, out, err = w.cli("--repo", REPO)
         assert rc == 0, (rc, err)
-        assert "? queued runs on ? PRs" in out, out
-        rc, out, err = w.cli("--repo", REPO, "--suppress")
-        assert rc == 2, (rc, out, err)
-        assert "short page" in err and "INCOMPLETE" in err, err
+        # PARTIAL, and SAID SO: the count carries `+`, so a clamped page cannot be read as a complete
+        # inventory. (It is neither a refusal — that disabled the arms on live churn — nor a silent
+        # complete count, which understated a 90-run queue as 30.)
+        assert "0+ queued runs on 0 PRs" in out, out
+        rc, out, err = w.cli("--repo", REPO, "--json")
+        q = json.loads(out)["queue"]
+        assert q["known"] is True and q["partial"] is True, q
+        assert q["queued_runs"] < q["total"] == 300, q
+        # …and the runs that WERE read stay usable: a missing run is the safe direction.
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
         assert w.cancelled_ids() == [], w.cancelled_ids()
     finally:
         w.cleanup()
@@ -1644,7 +1657,7 @@ def _(M):
             w.write("queued-%d.json" % pg, {"total_count": 1500,
                                             "workflow_runs": [{"id": pg * 1000 + i,
                                                                "head_sha": "%040d" % (pg * 100 + i),
-                                                               "head_branch": "b-%d-%d" % (pg, i),
+                                                               "head_branch": "b-%d" % (i % 10),
                                                                "head_repository": {"full_name": REPO},
                                                                "name": "CI", "status": "queued",
                                                                "created_at": "2025-01-01T00:00:00Z"}
@@ -1951,8 +1964,8 @@ MUTATIONS = [
      '        if False:',
      "a suppression pass that could enumerate NOTHING reports success (cancelled=0, exit 0)"),
     ("queued-budget-override",
-     '                after = sum(len(v) for v in read_queued(repo, page_limit=ctx.get("queue_pages") or 10).values())',
-     '                after = sum(len(v) for v in read_queued(repo).values())',
+     '                after_runs, ainfo = read_queued_runs(repo, page_limit=ctx.get("queue_pages") or 10)',
+     '                after_runs, ainfo = read_queued_runs(repo)',
      "the post-pass re-read ignores the page budget, so a raised knob still reports after=? and a refusal"),
     ("queued-inventory-truncated",
      '        if not isinstance(tc, int) or isinstance(tc, bool):',
@@ -2130,9 +2143,13 @@ MUTATIONS = [
      '    if len(out) < total:',
      "a total_count that differs from its own rows by one under churn DISABLES both arms on a healthy queue"),
     ("queued-short-page",
-     '        if page * 100 < total and (not runs or len(runs) < 100):',
-     '        if False:',
-     "a SHORT page inside the budget is accepted, so a per_page-clamping proxy understates the queue"),
+     '    return out, {"total": total, "partial": len(out) < total}',
+     '    return out, {"total": total, "partial": False}',
+     "a SHORT page is reported as a COMPLETE inventory, so a per_page-clamping proxy understates the queue"),
+    ("suppress-unknown-queue",
+     '            rc = 2      # ⛔ AND IT MUST SET THE EXIT CODE: `--only` forces `terminal_err` to None, so the',
+     '            rc = 0      # ⛔ AND IT MUST SET THE EXIT CODE: `--only` forces `terminal_err` to None, so the',
+     "an unreadable inventory exits 0 in `--only` mode (nothing enumerated, reported as a completed pass)"),
     ("queued-budget-override",
      '            pages = max(1, int(env("PR_STATE_QUEUE_PAGES") or 10))',
      '            pages = 10',

@@ -646,35 +646,27 @@ def read_queued_runs(repo, page_limit=10):
                 "branch": r.get("head_branch") or "",
                 "head_repo": ((r.get("head_repository") or {}).get("full_name") or ""),
             })
-        # ⛔ COMPLETENESS IS `rows < total`, NEVER A PAGE-COUNT PROXY (#2866 review, cycle 8). The
-        # budget test alone missed every short INSIDE the budget: a proxy clamping `per_page` to 30
-        # returned 90 of 300 rows with `known: true`, and an empty page mid-stream returned 100 of 300.
-        # A page that returned fewer rows than asked for — while the API says more remain — is a short
-        # answer, and a short answer is a FAILED read. A page reached on the last-page arithmetic
-        # (`page*100 >= total`) is exempt, so a queue that drains WHILE it is being read is not a
-        # failure (its rows simply completed).
-        if page * 100 < total and (not runs or len(runs) < 100):
-            raise ReadError("page %d of the queued-run inventory returned %d rows while the API reports "
-                            "%d queued runs — a short page means the read is INCOMPLETE (a proxy "
-                            "clamping per_page, or a truncated answer), so it cannot be read as the "
-                            "whole queue" % (page, len(runs), total))
         if not runs or page * 100 >= total:
             break
         page += 1
-    # ⛔ THE BUDGET IS THE ONLY CASE WHERE A SHORTFALL IS PROVABLE TRUNCATION (#2866 review, cycle 9;
-    # measured live). The loop ends either because the page budget ran out (`page > page_limit`, with
-    # rows still outstanding — the queue is larger than this pass reads) or because the last page was
-    # reached (`page*100 >= total`). On the last page GitHub's own `total_count` and its rows can differ
-    # by one under live churn — measured on tortoise 2026-12-07: `total_count: 13`, 12 rows, one run
-    # completing as the answer was built. Counting that as a failed read disabled BOTH arms on a
-    # healthy queue, and a pass that cannot run on a busy repo protects nothing. A missing run is also
-    # the SAFE direction here: it stays queued, so the next pass sees it, and nothing was cancelled on
-    # the strength of a run that was never read.
+    # ⛔ TWO DIFFERENT SHORTFALLS, AND THEY MUST NOT BE CONFUSED (#2866 review, cycles 8-10).
+    #
+    # 1. THE PAGE BUDGET RAN OUT (`page > page_limit` with rows outstanding) is PROVABLE truncation:
+    #    full pages were served and `total_count` still reports more. That is a REFUSAL — the queue is
+    #    larger than this pass reads, and the reason names the knob that fixes it.
+    # 2. ANY OTHER SHORTFALL is AMBIGUOUS and is reported as PARTIAL, never as a failure and never as a
+    #    complete count. Two shapes produce it and they are indistinguishable from one page: a proxy
+    #    clamping `per_page` (30 of 90 rows — a real understatement) and GitHub's own live churn (12
+    #    rows for `total_count: 13`, one run completing as the answer was built — measured on tortoise
+    #    2026-12-07). Refusing both disabled the arms on a healthy queue; accepting both silently
+    #    understated the queue 3x. So the count is REPORTED AS `N+` (`queue.partial`), the runs that WERE
+    #    read stay usable — a missing run is the safe direction, since it stays queued for the next pass
+    #    and nothing is cancelled on the strength of a run that was never read.
     if page > page_limit and len(out) < total:
         raise ReadError("read %d of %d queued runs before the %d-page budget ran out — refusing to "
                         "report a partial queue as the whole one (raise PR_STATE_QUEUE_PAGES)"
                         % (len(out), total, page_limit))
-    return out
+    return out, {"total": total, "partial": len(out) < total}
 
 
 def group_by_head(runs):
@@ -687,7 +679,7 @@ def group_by_head(runs):
 
 def read_queued(repo, page_limit=10):
     """The repo's QUEUED runs, keyed by head sha: one paginated read, not one call per PR."""
-    return group_by_head(read_queued_runs(repo, page_limit=page_limit))
+    return group_by_head(read_queued_runs(repo, page_limit=page_limit)[0])
 
 
 def read_main_reds(repo, base="main"):
@@ -882,14 +874,14 @@ def build_rows(repo, limit=100, only=None, threads=6, ctx=None):
     """
     prs = read_prs(repo, limit, only=only)
     authority = read_authority(repo)
-    queued_runs, queue_error = None, None
+    queued_runs, queue_error, qinfo = None, None, {"total": 0, "partial": False}
     pages = 10
     try:
         try:
             pages = max(1, int(env("PR_STATE_QUEUE_PAGES") or 10))
         except ValueError:
             pages = 10
-        queued_runs = read_queued_runs(repo, page_limit=pages)
+        queued_runs, qinfo = read_queued_runs(repo, page_limit=pages)
         queued_by_head = group_by_head(queued_runs)
     except ReadError as e:
         # The REASON is kept, not discarded (#2866 review, cycle 8): a budget/shape refusal is not a
@@ -906,6 +898,8 @@ def build_rows(repo, limit=100, only=None, threads=6, ctx=None):
         ctx["queued_known"] = queued_by_head is not None
         ctx["queue_error"] = queue_error
         ctx["queue_pages"] = pages
+        ctx["queue_total"] = qinfo.get("total") or 0
+        ctx["queue_partial"] = bool(qinfo.get("partial"))
         ctx["open_heads"] = {(p.get("headRefOid") or "").lower() for p in prs if p.get("headRefOid")}
         ctx["open_keys"] = {run_key(((p.get("headRepository") or {}).get("nameWithOwner") or ""),
                                      p.get("headRefName") or "") for p in prs}
@@ -1360,7 +1354,7 @@ def print_cancelled(limit=200):
 TABLE_COLS = ("PR", "HEAD", "ATTESTED", "FIDELITY", "MERGEABLE", "CHECKS", "Q", "ACTION", "REASON")
 
 
-def render_table(rows, repo, queued_known=None):
+def render_table(rows, repo, queued_known=None, queued_partial=False):
     out = []
     with_q = [r for r in rows if r["queued_runs"]]
     # ⛔ A QUEUE READ THAT FAILED RENDERS AS `?`, NEVER `0`. Every row carries the same flag (it is a
@@ -1384,7 +1378,8 @@ def render_table(rows, repo, queued_known=None):
         sum(1 for r in rows if r["mergeable"] == "MERGEABLE"),
         sum(1 for r in rows if r["mergeable"] == "CONFLICTING"),
         green, red,
-        ("%d" % sum(len(r["queued_runs"]) for r in rows)) if queued_known else "?",
+        (("%d%s" % (sum(len(r["queued_runs"]) for r in rows), "+" if queued_partial else ""))
+         if queued_known else "?"),
         ("%d" % len(with_q)) if queued_known else "?"))
     if not queued_known:
         out.append("# the queued-run inventory could not be read — Q is UNKNOWN on every row, not 0 "
@@ -1542,7 +1537,9 @@ def main(argv):
             print("suppress: the queued-run inventory could not be read — %s — NOTHING was cancelled, "
                   "in either arm (a budget or short-page refusal is not a transient 'try again')"
                   % (ctx.get("queue_error") or "unknown reason"), file=sys.stderr)
-        if terminal_err:
+            rc = 2      # ⛔ AND IT MUST SET THE EXIT CODE: `--only` forces `terminal_err` to None, so the
+                        # deleted generic guard was the only thing that made that mode exit non-zero.
+        if terminal_err and ctx.get("queued_known"):
             # ⛔ A DISABLED ARM IS NOT "NOTHING TO DO" (#2866 review P1). The arm exists because the
             # population it drains is the LARGEST dead class in the queue; a pass that could not read
             # it must not report success, or a cron reads exit 0 as "queue drained" while 63% of the
@@ -1578,15 +1575,19 @@ def main(argv):
         elif only is not None and not terminal_err:
             say("suppress: terminal arm — NOT APPLICABLE (--only %s: a one-PR population cannot "
                   "prove a branch terminal, so the closed-PR surface was never read)" % only)
-        if not dry_run:
+        if not dry_run and ctx.get("queued_known"):
             # The measurement the issue asks for: the queue BEFORE and AFTER, re-read — never the
-            # arithmetic from what we think we cancelled.
+            # arithmetic from what we think we cancelled. ⛔ SKIPPED WHEN THE INVENTORY WAS UNREADABLE:
+            # there was nothing cancelled, so a second read can only repeat the same cause (and it used
+            # to misdescribe it as a consequence of the pass).
             try:
-                after = sum(len(v) for v in read_queued(repo, page_limit=ctx.get("queue_pages") or 10).values())
+                after_runs, ainfo = read_queued_runs(repo, page_limit=ctx.get("queue_pages") or 10)
+                after = "%d%s" % (len(after_runs), "+" if ainfo.get("partial") else "")
             except ReadError as e:
                 after = None
                 print("suppress: the queue could not be re-read after the pass (%s)" % e, file=sys.stderr)
-            before = ("%d" % len(ctx["queued_runs"])) if ctx.get("queued_runs") is not None else "?"
+            before = ("%d%s" % (len(ctx["queued_runs"]), "+" if ctx.get("queue_partial") else "")) \
+                if ctx.get("queued_runs") is not None else "?"
             say("suppress: queued runs before=%s after=%s (cancelled=%d, not_cancelled=%d)" % (
                 before, "?" if after is None else after, len(cancelled), len(skipped)))
         if err:
@@ -1603,6 +1604,8 @@ def main(argv):
                           "dry_run": dry_run,
                           "queue": {"known": ctx.get("queued_known"),
                                     "error": ctx.get("queue_error"),
+                                    "partial": ctx.get("queue_partial"),
+                                    "total": ctx.get("queue_total"),
                                     "queued_runs": (len(ctx["queued_runs"])
                                                     if ctx.get("queued_runs") is not None else None)},
                           "suppressed": cancelled, "not_cancelled": skipped,
@@ -1612,7 +1615,8 @@ def main(argv):
                                            "proven_dead": terminal_todo, "refused": terminal_kept},
                           "suppression_error": err}, indent=2, sort_keys=True))
     else:
-        print(render_table(rows, repo, queued_known=ctx.get("queued_known")))
+        print(render_table(rows, repo, queued_known=ctx.get("queued_known"),
+                           queued_partial=ctx.get("queue_partial")))
         if suppress_flag:
             print("")
             # ⛔ A DRY RUN CANCELS NOTHING AND WRITES NO LEDGER ROW (#2866 review, cycle 5). The would-be
