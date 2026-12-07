@@ -43,6 +43,8 @@ import {
   formatServedRevisionLine,
   readHandshakeRevision,
   readServedRevision,
+  type RespawnDecision,
+  type ServedRevision,
 } from "./served-revision.js";
 
 // ── OAuth config (#595) ────────────────────────────────────────────
@@ -2364,6 +2366,9 @@ export class McpServerManager {
     serverName: string,
     result: { _meta?: unknown } | undefined
   ): Promise<void> {
+    // A session that has already shut down owns no process to replace; observing here would only
+    // record an attempt that can never be carried out.
+    if (this.disposed) return;
     const stamp = readServedRevision(result?._meta, serverName);
     if (!stamp) return; // no stamp is not "fresh" — the server cannot say, so nothing is decided
     const conn = this.findConnection(serverName);
@@ -2413,8 +2418,8 @@ export class McpServerManager {
    */
   private async replaceServedProcess(
     serverName: string,
-    stamp: Parameters<typeof formatServedRevisionLine>[0]["stamp"],
-    decision: Parameters<typeof formatServedRevisionLine>[0]["decision"],
+    stamp: ServedRevision,
+    decision: RespawnDecision,
     previousRevision?: string
   ): Promise<void> {
     const cfg = this.config?.mcpServers[serverName];
