@@ -93,6 +93,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODULE = os.path.join(HERE, "pr_state.py")
@@ -120,6 +121,7 @@ def test(name):
 
 STUB = r'''#!/usr/bin/env python3
 import json, os, re, sys
+from urllib.parse import unquote
 D = os.environ["PR_STATE_STUB_DIR"]
 def jload(name, default=None):
     p = os.path.join(D, name)
@@ -171,6 +173,17 @@ if a and a[0] == "api":
         emit(jload("ref.json"))
     if "protection/required_status_checks" in path:
         emit(jload("contexts.json"))
+    # ── the terminal arm's two surfaces (#2866 merged/closed arm) ──────────────────────────────
+    if re.match(r"^repos/[^/?]+/[^/?]+$", path.rstrip("/")):
+        emit(jload("repo.json", {"default_branch": "main"}))
+    if "/pulls" in path and "state=closed" in path:
+        branch = unquote(path.split("head=", 1)[1]) if "head=" in path else ""
+        branch = branch.split(":", 1)[-1]
+        key = branch.replace("/", "_")
+        errp = os.path.join(D, "closed-%s.err" % key)
+        if os.path.exists(errp):
+            sys.stderr.write(open(errp).read()); sys.exit(1)
+        emit(jload("closed-%s.json" % key, []))
     sys.stderr.write("stub gh: unhandled %r\n" % path); sys.exit(1)
 sys.stderr.write("stub gh: unhandled argv %r\n" % a); sys.exit(1)
 '''
@@ -252,6 +265,42 @@ class World:
                     "workflow_runs": [{"id": rid, "head_sha": head, "name": name,
                                        "status": "queued", "event": "pull_request"}
                                       for (head, rid, name) in rows]})
+
+    def queued_full(self, rows):
+        """rows: dicts with head_sha / id / name / branch / repo / event (the terminal arm's fields).
+
+        The terminal arm keys on the RUN's own (head repository, branch), so it needs fields the
+        PR-shaped fixtures never carried — a fixture without them would make every row UNKEYABLE and
+        the arm would look correct while testing nothing.
+        """
+        self.write("queued-1.json",
+                   {"total_count": len(rows),
+                    "workflow_runs": [{"id": r["id"], "head_sha": r["head_sha"],
+                                       "head_branch": r.get("branch", ""),
+                                       "head_repository": {"full_name": r.get("repo", "")},
+                                       "name": r.get("name", "CI"), "status": "queued",
+                                       "event": r.get("event", "pull_request")}
+                                      for r in rows]})
+
+    def closed_pr(self, branch, number, state="MERGED", closed_at="2026-01-01T00:00:00Z",
+                  head_repo=REPO, ref=None, append=False):
+        """Add a CLOSED/MERGED PR to the fixture the terminal arm reads, in REST `pulls` payload shape."""
+        name = "closed-%s.json" % (ref if ref is not None else branch).replace("/", "_")
+        rows = []
+        if append and os.path.exists(os.path.join(self.dir, name)):
+            with open(os.path.join(self.dir, name)) as f:
+                rows = json.load(f)
+        rows.append({"number": number, "state": "closed",
+                     "merged_at": closed_at if state == "MERGED" else None,
+                     "closed_at": closed_at,
+                     "head": {"ref": branch if ref is None else ref,
+                              "repo": {"full_name": head_repo}}})
+        self.write(name, rows)
+
+    def closed_fail(self, branch, why="the pulls endpoint answered 500"):
+        """Make the closed-PR read for `branch` FAIL, so the arm must keep those runs."""
+        with open(os.path.join(self.dir, "closed-%s.err" % branch.replace("/", "_")), "w") as f:
+            f.write(why + "\n")
 
     def run_status(self, run_id, status):
         self.write("run-%s.json" % run_id, {"id": int(run_id), "status": status})
@@ -954,6 +1003,234 @@ def _(M):
         w.cleanup()
 
 
+@test("terminal-merged")
+def _(M):
+    """A queued run whose branch's PR is AFFIRMATIVELY MERGED is cancelled, recorded with the proving PR."""
+    w = World()
+    try:
+        w.prs([])                                          # no open PR on that branch at all
+        w.queued_full([{"head_sha": "1" * 40, "id": "801", "branch": "fix/gone", "repo": REPO}])
+        w.run_status("801", "queued")
+        w.closed_pr("fix/gone", 4242, state="MERGED")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == ["801"], (w.cancelled_ids(), out, err)
+        with open(w.ledger) as f:
+            led = [json.loads(l) for l in f if l.strip()]
+        assert led[0]["arm"] == "terminal" and led[0]["pr"] == 4242, led
+        assert led[0]["pr_state"] == "MERGED" and "merged" in led[0]["reason"], led
+        rc, out, err = w.cli("--cancelled")
+        assert "NEVER (PR #4242 MERGED)" in out, out
+        assert "gh run rerun 801" not in out, out              # ⛔ never re-trigger a terminal run
+    finally:
+        w.cleanup()
+
+
+@test("terminal-closed")
+def _(M):
+    """A CLOSED (unmerged) PR is decisive too: the branch's work is terminal either way."""
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "1" * 40, "id": "802", "branch": "fix/abandoned", "repo": REPO}])
+        w.run_status("802", "queued")
+        w.closed_pr("fix/abandoned", 4243, state="CLOSED")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == ["802"], (w.cancelled_ids(), out, err)
+        with open(w.ledger) as f:
+            led = [json.loads(l) for l in f if l.strip()]
+        assert led[0]["pr_state"] == "CLOSED" and "pr-closed-unmerged" in led[0]["reason"], led
+    finally:
+        w.cleanup()
+
+
+@test("terminal-open-current")
+def _(M):
+    """A run on an OPEN PR's current head is never touched by the terminal arm (the open arm owns it)."""
+    w = World()
+    try:
+        head = "1" * 40
+        w.prs([w.pr(7, head)])
+        green(w, head)
+        w.queued_full([{"head_sha": head, "id": "803", "branch": "b-7", "repo": REPO}])
+        w.run_status("803", "queued")
+        w.closed_pr("b-7", 4244, state="MERGED")          # a terminal PR on the SAME key — still not ours
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "open-pr-on-branch" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("terminal-main")
+def _(M):
+    """A run on the DEFAULT branch is never cancelled — main validates what shipped."""
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "2" * 40, "id": "804", "branch": "main", "repo": REPO,
+                        "event": "push"}])
+        w.run_status("804", "queued")
+        w.closed_pr("main", 4245, state="MERGED")          # even with a "terminal PR" on the key
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "default-branch(main)" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("terminal-unkeyable")
+def _(M):
+    """UNKEYABLE keys are kept: no branch, a head repository that is not exactly owner/name, no PR at all."""
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([
+            {"head_sha": "3" * 40, "id": "805", "branch": "", "repo": REPO},
+            {"head_sha": "4" * 40, "id": "806", "branch": "fix/x", "repo": "not-a-repo-name"},
+            {"head_sha": "5" * 40, "id": "807", "branch": "fix/no-pr", "repo": REPO},
+            {"head_sha": "6" * 40, "id": "808", "branch": "fix/forked", "repo": REPO},
+        ])
+        for rid in ("805", "806", "807", "808"):
+            w.run_status(rid, "queued")
+        # a PR on the SAME branch whose head repository is a same-owner FORK — the REST filter is
+        # owner-scoped, so it comes back; the re-key must drop it rather than alias it onto the key.
+        w.closed_pr("fix/forked", 4246, state="MERGED", head_repo=REPO + "-fork")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "unkeyable" in out, out
+        assert "absence is not evidence" in out, out                       # \"no PR in any state\"
+    finally:
+        w.cleanup()
+
+
+@test("terminal-fork-run")
+def _(M):
+    """A run whose head repository is a FORK is kept, even with a merged PR on the matching branch."""
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "7" * 40, "id": "809", "branch": "patch-1",
+                        "repo": "someone/tortoise"}])
+        w.run_status("809", "queued")
+        w.closed_pr("patch-1", 4247, state="MERGED")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "foreign-head-repository" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("terminal-grace")
+def _(M):
+    """A PR closed inside the grace window proves nothing yet — a merge still finishing is not a supersession."""
+    w = World()
+    try:
+        just_now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+        w.prs([])
+        w.queued_full([{"head_sha": "8" * 40, "id": "810", "branch": "fix/fresh", "repo": REPO}])
+        w.run_status("810", "queued")
+        w.closed_pr("fix/fresh", 4248, state="MERGED", closed_at=just_now)
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "grace" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("terminal-read-fail")
+def _(M):
+    """A closed-PR read that FAILS proves nothing: the branch's runs are kept and the reason is printed."""
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "9" * 40, "id": "811", "branch": "fix/unreadable", "repo": REPO}])
+        w.run_status("811", "queued")
+        w.closed_fail("fix/unreadable")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "closed-pr-read-failed" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("terminal-truncated")
+def _(M):
+    """A FULL page of closed PRs may be truncated, so it cancels nothing (fail-closed, not partial)."""
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "a" * 40, "id": "812", "branch": "fix/many", "repo": REPO}])
+        w.run_status("812", "queued")
+        for i in range(100):
+            w.closed_pr("fix/many", 5000 + i, state="MERGED", append=True)
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "may be truncated" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("terminal-dispatch")
+def _(M):
+    """A `workflow_dispatch` run is a human act: kept even on a merged PR's branch."""
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "b" * 40, "id": "813", "branch": "fix/gone", "repo": REPO,
+                        "event": "workflow_dispatch"}])
+        w.run_status("813", "queued")
+        w.closed_pr("fix/gone", 4249, state="MERGED")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "workflow_dispatch" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("terminal-in-flight")
+def _(M):
+    """The terminal arm re-reads before cancelling: a run that has STARTED is never cancelled."""
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "c" * 40, "id": "814", "branch": "fix/gone", "repo": REPO}])
+        w.run_status("814", "in_progress")
+        w.closed_pr("fix/gone", 4250, state="MERGED")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "NOT cancelled" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("terminal-population-truncated")
+def _(M):
+    """An open-PR listing that may be TRUNCATED disables the arm: an unlisted PR's head would look terminal."""
+    w = World()
+    try:
+        w.prs([w.pr(7, "d" * 40), w.pr(8, "e" * 40)])
+        w.queued_full([{"head_sha": "f" * 40, "id": "815", "branch": "fix/x", "repo": REPO}])
+        w.run_status("815", "queued")
+        w.closed_pr("fix/x", 4251, state="MERGED")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only", "--limit", "2")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "DISABLED" in err and "not known complete" in err, err
+    finally:
+        w.cleanup()
+
+
 @test("unreadable-board")
 def _(M):
     """An unreadable listing exits 2 and prints NO table — never 'no open PRs'."""
@@ -1145,6 +1422,60 @@ MUTATIONS = [
      '            if names is None:',
      '            if False:',
      "the evidence_for guard lets an unresolved workflow map through to the grouping"),
+    # ── the MERGED/CLOSED arm (#2866) ────────────────────────────────────────────────────────
+    ("terminal-merged",
+     '"state": "MERGED" if p.get("merged_at") else "CLOSED",',
+     '"state": "CLOSED" if p.get("merged_at") else "CLOSED",',
+     "a merged PR is recorded as merely closed, losing the proof the ledger prints"),
+    ("terminal-closed",
+     '    label = "pr-merged" if decisive.get("state") == "MERGED" else "pr-closed-unmerged"',
+     '    label = "pr-merged"',
+     "a CLOSED (unmerged) PR is reported as merged"),
+    ("terminal-open-current",
+     '        if (r.get("head_sha") or "").lower() in open_heads or key in open_keys:',
+     '        if False:',
+     "the terminal arm judges branches that carry an OPEN PR (live work it must abstain on)"),
+    ("terminal-main",
+     '        if (r.get("branch") or "") == default_branch:',
+     '        if False:',
+     "a run on the DEFAULT branch is cancelled (main validates what shipped)"),
+    ("terminal-unkeyable",
+     '        if full != head_repo or ref != branch:\n            continue',
+     '        if False:\n            continue',
+     "an owner-scoped REST answer is aliased onto the key: a same-owner fork's PR decides our branch"),
+    ("terminal-fork-run",
+     '        if key[0] != repo_lc:',
+     '        if False:',
+     "a fork's run is judged by our repo's PRs"),
+    ("terminal-grace",
+     '    if age < grace_s:',
+     '    if False:',
+     "a PR closed seconds ago (a merge still finishing) is treated as a supersession"),
+    ("terminal-read-fail",
+     '            except ReadError as e:\n                unreadable[k] = str(e)',
+     '            except ReadError as e:\n                prs_by_key[k] = [{"number": 0, "state": "MERGED", '
+     '"closed_at": "2000-01-01T00:00:00Z"}]',
+     "an UNREADABLE closed-PR answer is read as a merged PR, so its runs are cancelled"),
+    ("terminal-truncated",
+     '    if len(out) >= 100:',
+     '    if False:',
+     "a full page of closed PRs (possibly truncated) is accepted as proof"),
+    ("terminal-dispatch",
+     '        if (r.get("event") or "").strip().lower() == "workflow_dispatch":',
+     '        if False:',
+     "a human-dispatched run on a merged branch is cancelled"),
+    ("terminal-in-flight",
+     '            ok, why = cancel_run(repo, item["run_id"])',
+     '            ok, why = True, "assumed still queued"',
+     "the arm cancels on the STALE queue read instead of re-reading the run"),
+    ("terminal-population-truncated",
+     '    if not ctx.get("open_complete"):',
+     '    if False:',
+     "the arm acts on a possibly-truncated open-PR listing, so an unlisted PR's head looks terminal"),
+    ("terminal-merged",
+     '        if r.get("arm") == TERMINAL_ARM:',
+     '        if False:',
+     "`--cancelled` prints a RE-TRIGGER command for a merged PR's run"),
 ]
 
 
