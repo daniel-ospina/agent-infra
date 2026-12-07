@@ -6002,8 +6002,8 @@ while true; do
     AUTHORITY_UNKNOWN=0
   fi
   case "${REQ_SOURCE:-}" in
-    protection) echo "[req] $OR: required checks from branch protection: $REQ" >>"$LOG" ;;
-    env)        echo "[req] $OR: required checks from the REQ environment override: $REQ" >>"$LOG" ;;
+    protection) echo "[req] $OR: required checks from branch protection ($(printf '%s\n' "$REQ" | awk 'NF' | wc -l | tr -d ' ') name(s)): $(names_render "$REQ")" >>"$LOG" ;;
+    env)        echo "[req] $OR: required checks from the REQ environment override ($(printf '%s\n' "$REQ" | awk 'NF' | wc -l | tr -d ' ') name(s)): $(names_render "$REQ")" >>"$LOG" ;;
     fallback)
       # ⚠️ review P2, round 1: the fallback set deliberately carries the review gate, which on a
       # foreign repo reads FAILED — NOT PENDING — and the FAILED arm would then spawn a
@@ -6014,7 +6014,7 @@ while true; do
       # refuses on ITS OWN unreadable read — see merge-one.sh's authority-unknown refusal.
       echo "[req] ⚠️ $OR: branch protection UNREADABLE — the merge contract is UNKNOWN; the sweep merges, auto-arms, and spawns nothing this cycle (fail-closed, no burn loop; workers refuse on their own read)" >>"$LOG"
       AUTHORITY_UNKNOWN=1 ;;
-    *)          echo "[req] $OR: resolver returned no source (REQ='${REQ:-}')" >>"$LOG" ;;
+    *)          echo "[req] $OR: resolver returned no source (REQ='$(names_render "${REQ:-}")')" >>"$LOG" ;;
   esac
   # ⛔ round-11 review, P3: for an authority of `unknown` this line asserted the gate "is NOT
   # required" — a determination the controller cannot make (unknown means it does not know). A
@@ -6040,7 +6040,7 @@ while true; do
   if [ "${REQ_SOURCE:-}" = "env" ] || [ "${REVIEW_GATE_SOURCE:-default}" = "env" ]; then
     _own_auth="$(REVIEW_GATE="$REVIEW_GATE_DEFAULT" merge_authority "$(required_checks "$OR" 2>/dev/null || true)")"
     if [ "$_own_auth" != "unknown" ] && [ "$_own_auth" != "$MERGE_AUTHORITY" ]; then
-      echo "[authority] ⚠️ $OR: an operator override CHANGES the merge authority away from this repo's own declaration ('$_own_auth' -> '$MERGE_AUTHORITY'; REQ='$REQ' REQ_SOURCE=${REQ_SOURCE:-?} REVIEW_GATE='$REVIEW_GATE' REVIEW_GATE_SOURCE=${REVIEW_GATE_SOURCE:-default}) — the override wins, but verify it is intended$([ "$MERGE_AUTHORITY" = gate ] && printf ' — GATE authority issues a RAW gh pr merge, which on a rail repo lands the PR on the required checks alone with no head-bound evidence')" >>"$LOG"
+      echo "[authority] ⚠️ $OR: an operator override CHANGES the merge authority away from this repo's own declaration ('$_own_auth' -> '$MERGE_AUTHORITY'; REQ='$(names_render "$REQ")' REQ_SOURCE=${REQ_SOURCE:-?} REVIEW_GATE='$REVIEW_GATE' REVIEW_GATE_SOURCE=${REVIEW_GATE_SOURCE:-default}) — the override wins, but verify it is intended$([ "$MERGE_AUTHORITY" = gate ] && printf ' — GATE authority issues a RAW gh pr merge, which on a rail repo lands the PR on the required checks alone with no head-bound evidence')" >>"$LOG"
     fi
   fi
   # ⛔ THE SWEEP'S OWN LISTING IS NOT `authority`, AND CHARGING IT THERE WAS THE MISATTRIBUTION A
@@ -6651,17 +6651,22 @@ while true; do
   # (worse) would skip the re-read that recovers the 82% of the class a retry fixes.
   : > "$O/state/nochk-breaker" 2>/dev/null || true
   DISP_SEP="$(printf '\t')"
-  # ⛔ SANITISE EVERY FIELD. Field 3 is the classifier token (`FAILED:<name>,<name>`) and field 5 is a
-  # reason, and check names come from the GitHub API. The record is TAB-delimited and every consumer
-  # splits on it, so a name containing a tab or a newline could forge a whole row (`9999<TAB>…<TAB>act`)
-  # or flip a real row's decision field. Check names are attacker-influenced only with repo write
-  # access, which is why this is hardening and not a gate — but a record other code trusts must not
-  # carry the delimiter.
+  # ⛔ SANITISE EVERY FIELD. Field 3 is the classifier token (`FAILED:` + one name per line) and field 5
+  # is a reason, and check names come from the GitHub API. The record is TAB-delimited and every
+  # consumer splits on it, so a name containing a tab or a newline could forge a whole row
+  # (`9999<TAB>…<TAB>act`) or flip a real row's decision field. Check names are attacker-influenced
+  # only with repo write access, which is why this is hardening and not a gate — but a record other
+  # code trusts must not carry the delimiter.
+  # ⛔ THE TOKEN'S NEWLINES ARE FOLDED TO A NAMED DISPLAY SEPARATOR (` | `), NOT DELETED (#4339).
+  # Deleting them ran `FAILED:docs` + `secrets (gitleaks)` together into one unreadable word; a space
+  # or a comma would make one name indistinguishable from two. This field is a record of what the sweep
+  # DID (`UPN_WORK`/`mp_reason` are pinned not to read it), so it is display — the machine decision was
+  # already made from `V`, before this row existed.
   disp() { # disp <pr> <head> <token> <act|wait> <reason>
     local _a _b _c _d _e
     _a="$(printf '%s' "${1:-?}"   | tr -d '\t\n')"
     _b="$(printf '%s' "${2:--}"   | tr -d '\t\n')"
-    _c="$(printf '%s' "${3:--}"   | tr -d '\t\n')"
+    _c="$(printf '%s' "${3:--}"   | tr -d '\t' | awk 'NF { printf "%s%s", (n++ ? " | " : ""), $0 }')"
     _d="$(printf '%s' "${4:-wait}" | tr -d '\t\n')"
     _e="$(printf '%s' "${5:-unspecified}" | tr -d '\t\n')"
     # ⛔ THE HARNESS RIDES ON EVERY DISPATCH ROW (agent-infra#2215). A lane spawned from a checkout that
@@ -7685,19 +7690,24 @@ while true; do
         # pipeline-compliance, which the old literal arm could not match at all.
         RERUN_RED="python-ci-gate"
         CI_RED=""
-        _redifs="$IFS"; IFS=','; set -f
+        # ⛔ THE RED LIST IS NEWLINE-SEPARATED AND COMPARED AS WHOLE NAMES (#4339). It used to be
+        # comma-joined and split with `IFS=','`, so a required check whose name contains a comma
+        # reached no worker at all — and the membership test was a `case " $REQ "` substring span, so
+        # `compliance` matched `pipeline-compliance`. `name_in_list` is the same whole-entry test
+        # `merge_authority` uses, so the arm that fixes and the authority that merges agree.
+        _redifs="$IFS"; IFS=$'\n'; set -f
         for _rn in ${V#FAILED:}; do
           [ -n "$_rn" ] || continue
           [ "$_rn" = "$REVIEW_GATE" ] && continue
           [ "$_rn" = "$RERUN_RED" ] && continue
-          case " $REQ " in *" $_rn "*) CI_RED="$_rn"; break ;; esac
+          if name_in_list "$_rn" "$REQ"; then CI_RED="$_rn"; break; fi
         done
         set +f; IFS="$_redifs"
         # Whole-NAME gate test (review P2, round 2): `grep -qF` matched a SUBSTRING, so a
         # REVIEW_GATE that is a substring of another red required check (compliance vs
         # pipeline-compliance) misrouted that check into the review arm instead of the CI fixer
         # that fetches its failing log — while merge_authority and CI_RED test whole names.
-        _gate_hit=0; _gifs="$IFS"; IFS=','; set -f
+        _gate_hit=0; _gifs="$IFS"; IFS=$'\n'; set -f
         for _vn in ${V#FAILED:}; do
           [ "$_vn" = "$REVIEW_GATE" ] && _gate_hit=1
         done
@@ -8078,7 +8088,7 @@ while true; do
           # neither arm fires and nothing is printed. The PR is still counted un-owned, so it holds the
           # issue path shut while the log says nothing about it. Not acting is right (a non-required red
           # is not this box's work); being SILENT about it is the defect.
-          echo "#$PR $V — no arm: no red check in this class is in this repo's required set (REQ='$REQ'); nothing spawned" >>"$LOG"
+          echo "#$PR $V — no arm: no red check in this class is in this repo's required set (REQ='$(names_render "$REQ")'); nothing spawned" >>"$LOG"
           disp "$PR" "${HEAD_N:-}" "$V" wait "red checks are not in this repo's required set — nothing to act on"
         fi
         # ⛔ THE RERUN IS A SECOND ACTUATOR ON THE SAME PR (#2126, residual T3). It sits AFTER the

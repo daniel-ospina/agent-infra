@@ -959,7 +959,10 @@ if ! declare -F review_abandoned_record >/dev/null 2>&1; then review_abandoned_r
 # subshells the resolver and REQ_SOURCE cannot survive it (the log line below would print source=?).
 resolve_required_checks "$OR"
 MERGE_AUTHORITY="$(merge_authority "$REQ")"
-echo "[merge $PR] repo-authority: required=[$REQ] source=${REQ_SOURCE:-?} authority=$MERGE_AUTHORITY" >> "$L.log"
+# ⛔ THE REQUIRED SET IS RENDERED ONE NAME PER LINE IN THE LOG, VIA `names_render` (#4339): a
+# space-joined `required=[$REQ]` made `secrets (gitleaks)` indistinguishable from two checks, and the
+# log line is where an operator confirms what contract this worker merged on.
+echo "[merge $PR] repo-authority: required=[$(names_render "$REQ")] source=${REQ_SOURCE:-?} authority=$MERGE_AUTHORITY" >> "$L.log"
 
 # ⛔ AUTHORITY-UNKNOWN REFUSAL (review P1, round 2). The CONTROLLER's AUTHORITY_UNKNOWN guard
 # covers only its own sweep — this script is ALSO invoked directly by chain-merge.sh and

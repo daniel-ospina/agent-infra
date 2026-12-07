@@ -702,7 +702,16 @@ def main(argv: list[str] | None = None) -> int:
     token = resolve(a)
     # ONE line, TAB-separated: the ledger splits on the tab and refuses a forged row.
     tok, _, detail = token.partition(":")
-    print(f"{tok}\t{one_line(detail, 320)}")
+    # ⛔ A RECOVERED PAYLOAD IS A CLASS TOKEN, NOT A SENTENCE (agent-infra#4339). `one_line` collapses
+    # every whitespace run, which DESTROYED a required check name containing a space inside the
+    # `FAILED:`/`PENDING:` set the sweep acts on — `secrets (gitleaks)` became `secrets (gitleaks)`
+    # flattened into the next name. The class travels verbatim: newlines separate names and MUST
+    # survive; only a TAB is removed, because the tab is this wire's field delimiter.
+    if tok == "RECOVERED":
+        payload = detail.replace("\t", " ")
+    else:
+        payload = one_line(detail, 320)
+    print(f"{tok}\t{payload}")
     return 0
 
 
