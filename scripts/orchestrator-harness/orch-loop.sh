@@ -7407,8 +7407,14 @@ while true; do
       _NCHK="$(REQ="$REQ" REVIEW_GATE="$REVIEW_GATE" python3 "${_NCHK_PY:-/nonexistent/nochk-resolve.py}" \
                 --repo "$OR" --pr "$PR" --head "${HEAD_N:-}" --state-dir "$O/state" \
                 --repo-dir "${REPO:-}" --breaker "$O/state/nochk-breaker" --post 2>>"$LOG")"
-      _NTOK="$(printf '%s' "$_NCHK" | cut -f1)"
-      _NDET="$(printf '%s' "$_NCHK" | cut -f2-)"
+      # ⛔ SPLIT ON THE FIRST TAB IN THE SHELL, NOT WITH `cut` (agent-infra#4339, review F1). The
+      # detail can now be MULTI-LINE (a `FAILED:` class carries one name per line), and `cut` works
+      # line by line: `printf 'RECOVERED\tFAILED:a\nb' | cut -f1` prints TWO lines ("RECOVERED" and
+      # "b"), so `_NTOK` stopped being the token and the `RECOVERED` arm fell through to `*`. The
+      # parameter expansions treat the whole value as one record, which is what the wire is.
+      _NTOK="${_NCHK%%$'\t'*}"
+      _NDET=""
+      case "$_NCHK" in *$'\t'*) _NDET="${_NCHK#*$'\t'}" ;; esac
       case "$_NTOK" in
         RECOVERED)
           # ⛔ A RECOVERY THAT CANNOT BE GRADED IS A READ FAILURE, NEVER A VERDICT (review P1,

@@ -149,7 +149,13 @@ def classify(rows: Any, req: str, rgate: str) -> str:
         return f"UNCLASSIFIABLE:the classifier did not run ({e!r})"
     if p.returncode != 0:
         return f"UNCLASSIFIABLE:the classifier exited {p.returncode}: {one_line(p.stderr, 80)}"
-    line = (p.stdout.strip().splitlines() or [""])[0]
+    # ⛔ THE WHOLE TOKEN, NOT ITS FIRST LINE (agent-infra#4339, review F1). The class token is
+    # `FAILED:` + ONE NAME PER LINE now, so `splitlines()[0]` silently dropped every red after the
+    # first — a required `secrets (gitleaks)` (or a second red) reached no worker, and the
+    # `_gate_hit`/rerun carve-outs could not see a gate name that was not line one. `graded()`
+    # already tolerates a multi-line label; taking the whole stdout is what makes the wire below
+    # (and the `RECOVERED` pass-through in `main`) carry the set intact.
+    line = p.stdout.strip()
     if not line:
         return "UNCLASSIFIABLE:the classifier printed nothing"
     return line

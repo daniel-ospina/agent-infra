@@ -30,6 +30,8 @@ case_() { echo; echo "── $1"; }
 REQ="$(printf 'ai-review-gate\npython-ci-gate')"
 GREEN='[{"name":"ai-review-gate","state":"SUCCESS","workflow":"AI"},{"name":"python-ci-gate","state":"SUCCESS","workflow":"CI"}]'
 RED='[{"name":"ai-review-gate","state":"FAILURE","workflow":"AI"},{"name":"python-ci-gate","state":"SUCCESS","workflow":"CI"}]'
+# TWO red required names through the CONTROLLER's read (review F1): the second used to be truncated away.
+MULTIRED='[{"name":"ai-review-gate","state":"FAILURE","workflow":"AI"},{"name":"python-ci-gate","state":"FAILURE","workflow":"CI"}]'
 PENDING='[{"name":"ai-review-gate","state":"SUCCESS","workflow":"AI"},{"name":"python-ci-gate","state":"IN_PROGRESS","workflow":"CI"}]'
 
 # ── the stub gh ───────────────────────────────────────────────────────────────────────────────────
@@ -220,6 +222,21 @@ reset "ok:$RED"
 OUT="$(run --retries 0)"
 [ "$(det "$OUT")" = "NOCHECKS" ] && bad "a RED read classified as NOCHECKS" \
   || ok "a RED controller read classifies as '$(det "$OUT")' through the same file"
+# ⛔ THE WHOLE RED SET SURVIVES THE RECOVERY, NOT JUST ITS FIRST LINE (review F1, agent-infra#4339).
+# `classify()` took `p.stdout.splitlines()[0]`, so the second red required name was dropped BEFORE
+# anything read it — a `secrets (gitleaks)`-style name (or any second red) reached no worker, and the
+# sweep's `_gate_hit` / rerun carve-out could not see a gate name that was not line one. Every other
+# drive in this file feeds ONE red name, which is why that truncation had no failing row.
+reset "ok:$MULTIRED"
+OUT="$(run --retries 0)"
+[ "$(det "$OUT")" = "$(printf 'FAILED:ai-review-gate\npython-ci-gate')" ] \
+  && ok "a TWO-name red set is recovered WHOLE (one name per line, none dropped)" \
+  || bad "the recovery truncated the class to '$(det "$OUT")'"
+# …and the wire itself carries the set: the token is line one, the DETAIL is every name (the sweep
+# splits on the first TAB with parameter expansion, so a `cut -f1` line-by-line split is not used).
+[ "$(tok "$OUT")" = "RECOVERED" ] \
+  && ok "…and the wire still has ONE token (a multi-line detail does not become a second token)" \
+  || bad "a multi-line detail split the wire: token='$(tok "$OUT")'"
 
 # ══ CASE 6 — a TRUNCATED authority is never classified (#2704) ═════════════════════════════════
 case_ "case 6: a truncated authority surface is refused, never classified from part of the evidence"

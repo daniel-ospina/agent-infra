@@ -2321,7 +2321,28 @@ while :; do
     # ⛔ A COUNT, NOT A PREFIX MATCH (#4339). The RED list is one line per entry now, so "no red" and
     # "the RED section never printed" BOTH produce no `^RED ` line — they must be distinguishable, or a
     # truncated classification reads as GREEN and merges. The count line is what separates them.
-    if ! grep -q '^INFLIGHT ' <<<"$classified" || ! grep -q '^RED_COUNT ' <<<"$classified"; then
+    # ⛔⛔ AND THE COUNT MUST BE CHECKED, NOT MERELY PRESENT (review F2, agent-infra#4339). A header
+    # whose VALUE is never compared with the entries that arrived is a comment, not a guard: a
+    # classification truncated AFTER `RED_COUNT 2` passed the presence test, produced no `^RED ` line,
+    # and `RED=""` then reached `_eff=0 -> break` — the merge arm, on a head whose red was never
+    # reported. (The pre-#4339 `grep -q '^RED '` happened to catch that tail; the new header caught
+    # only "nothing at all".) Every section's declared count is now reconciled with what arrived.
+    _lm_sec_declared() { # <classified> <KEY> — the COUNT header's value, empty when the section is absent
+      printf '%s\n' "$1" | awk -v p="$2_COUNT " 'index($0, p) == 1 { print substr($0, length(p) + 1); exit }'
+    }
+    _lm_sec_got() { # <classified> <KEY> — how many KEY lines actually arrived
+      printf '%s\n' "$1" | awk -v p="$2 " 'index($0, p) == 1 { n++ } END { print n + 0 }'
+    }
+    _lm_truncated=""
+    for _sec in RED REQRED ADVRED REQMISSING; do
+      _decl="$(_lm_sec_declared "$classified" "$_sec")"
+      [ -n "$_decl" ] || continue    # an ABSENT section is a different case (see the REQRED_COUNT test)
+      _got="$(_lm_sec_got "$classified" "$_sec")"
+      [ "$_decl" = "$_got" ] || _lm_truncated="${_lm_truncated:+$_lm_truncated; }$_sec declared $_decl, arrived $_got"
+    done
+    if ! grep -q '^INFLIGHT ' <<<"$classified" || ! grep -q '^RED_COUNT ' <<<"$classified" \
+       || [ -n "$_lm_truncated" ]; then
+      [ -n "$_lm_truncated" ] && say_err "lane-merge: the classifier's surface is TRUNCATED (${_lm_truncated}) — a partial list is never a green head."
       say_err "lane-merge: the check-run classifier produced no verdict (python3 missing or its"
       say_err "            output was not understood) — refusing to call this head green."
       disposition WAITING_CLASSIFIER

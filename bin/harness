@@ -189,6 +189,17 @@ if [ "$cmd" = "status" ]; then
         # line is what made it unrepresentable. Everything after `REQNAME ` is the name, verbatim.
         LAND_REQ="$(printf '%s\n' "$_conline" | sed -n 's/^REQNAME //p')"
         LAND_REQ_N="$(printf '%s\n' "$_conline" | sed -n 's/^CONTRACT=OK required=\([0-9][0-9]*\) repos=.*/\1/p')"
+        # ⛔ THE DECLARED COUNT IS RECONCILED WITH WHAT ARRIVED (review F2, agent-infra#4339). A
+        # protocol truncated after its header would otherwise report `requiredCount: 3` beside two
+        # names — a partial set presented as the repo's contract. Same rule as lane-merge's: a count
+        # nobody compares is a comment, not a guard.
+        if [ -n "${LAND_REQ_N:-}" ]; then
+          _req_seen="$(printf '%s\n' "$LAND_REQ" | sed '/^$/d' | wc -l | tr -d ' ')"
+          if [ "$_req_seen" != "$LAND_REQ_N" ]; then
+            LAND_CON="UNVERIFIABLE"
+            LAND_CON_WHY="contract_truncated"
+          fi
+        fi
         # ⛔ A STALE `$O` MODULE MUST NOT READ AS "this repo requires nothing" (#4339). A pre-#4339
         # copy answers the OLD one-line protocol (`required=<space-joined names>`), which yields no
         # count here — and an empty required set is exactly the false answer this read exists to
@@ -299,7 +310,11 @@ if [ "$cmd" = "status" ]; then
         # ⛔ A PROTOCOL MISMATCH IS NOT "CANNOT ASK" (#4339): the repo-authority.sh this command
         # sourced predates the name-set protocol and answered the OLD flattened line. That answer
         # cannot be read as a set — and an old one-line answer is never "this repo requires nothing".
-        if [ "${LAND_CON_WHY:-}" = "contract_protocol_mismatch" ]; then
+        if [ "${LAND_CON_WHY:-}" = "contract_truncated" ]; then
+          echo "                the read answered contract=OK but the names that arrived do not match the"
+          echo "                count it declared — a TRUNCATED set is not this repo's contract, and a"
+          echo "                partial list is never 'these are the required checks'."
+        elif [ "${LAND_CON_WHY:-}" = "contract_protocol_mismatch" ]; then
           echo "                the repo-authority.sh beside this command predates the #4339 name-set protocol,"
           echo "                so its required-check answer cannot be read as a SET (and one-old-line is not"
           echo "                'this repo requires nothing'). Re-seed \$O and re-run."

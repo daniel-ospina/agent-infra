@@ -187,6 +187,49 @@ _j5="$(printf '%s' "$OUT5J" | python3 -c 'import json,sys;d=json.load(sys.stdin)
 ck "…and the JSON carries ok/path/required/repo (got: $_j5)" \
    "$([ "$_j5" = "True $GOODD/gh ['pipeline-compliance'] acme/widget" ] && echo 0 || echo 1)"
 
+# ── §4b A STALE `$O` MODULE: THE OLD FLATTENED PROTOCOL IS UNVERIFIABLE, NEVER "requires nothing" ──
+# review F3 (agent-infra#4339). `bin/harness` refuses a protocol it cannot read, but NOTHING in the
+# tree referenced that refusal, so deleting it reddened no row — and on the box shape it exists for
+# (a rolling deploy leaves `$O` one file behind) the regression would be SILENT: the old one-line
+# `CONTRACT=OK required=<space-joined names>` would parse as zero names and render as
+# `contract=OK required=[]`, which is exactly the false "this repo requires nothing".
+#
+# ⛔ THE `$O` COPY IS THE ONLY OVERRIDE. The real `bin/harness` is run (its `cycle-record.sh` and
+# `repo-slug.sh` come from the canonical tree), and `$O/repo-authority.sh` — which the read prefers
+# FIRST — is the pre-#4339 module. That is the rolling-deploy state, reproduced without pretending.
+OLDP="$TMP/oldproto"; mkdir -p "$OLDP"
+printf '#!/bin/bash\nprintf "pipeline-compliance docs\\n"\n' > "$OLDP/gh"; chmod +x "$OLDP/gh"
+OLDM="$TMP/o-old"; mko "$OLDM" no_candidate
+{ sed -n '/^name_list()/,/^}/p;/^name_in_list()/,/^}/p;/^names_render()/,/^}/p' "$HERE/scripts/orchestrator-harness/repo-authority.sh"
+  cat <<OLDMOD
+gh_chain_read() { printf 'GH=OK source=env ver=gh version 2.0 path=$OLDP/gh\\n'; }
+merge_contract_read() { printf 'CONTRACT=OK required=pipeline-compliance docs repos=%s\\n' "\${1:-}"; }
+OLDMOD
+} > "$OLDM/repo-authority.sh"
+OLDPATH="$OLDP:$MIN"
+OUTOLD="$(env PATH="$OLDPATH" OR=acme/widget O="$OLDM" bash "$HARNESS_BIN" status 2>&1)"
+ck "an OLD flattened \`required=<names>\` protocol reads UNVERIFIABLE (never contract=OK)" \
+   "$(q 'contract=UNVERIFIABLE' "$OUTOLD" && nq 'contract=OK' "$OUTOLD" && echo 0 || echo 1)"
+ck "…and it NAMES the cause (why=contract_protocol_mismatch), so the operator re-seeds \$O" \
+   "$(q 'why=contract_protocol_mismatch' "$OUTOLD" && echo 0 || echo 1)"
+ck "…and never renders the old one-liner as an EMPTY required set" \
+   "$(nq 'required=\[\]' "$OUTOLD" && q 'predates the #4339 name-set protocol' "$OUTOLD" && echo 0 || echo 1)"
+OUTOLDJ="$(env PATH="$OLDPATH" OR=acme/widget O="$OLDM" bash "$HARNESS_BIN" status --json 2>&1)"
+_jold="$(printf '%s' "$OUTOLDJ" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["landing"]["ok"], d["landing"]["contract"], d["landing"]["required"])' 2>&1)"
+ck "…and the machine surface says ok=false with an EMPTY list (never a green contract) — got: $_jold" \
+   "$( [ "$_jold" = "False UNVERIFIABLE []" ] && echo 0 || echo 1)"
+# …and a protocol TRUNCATED after its header is refused too: the declared count is reconciled with
+# the names that arrived (review F2's rule, on this reader).
+TRUNCM="$TMP/o-trunc"; mko "$TRUNCM" no_candidate
+{ sed -n '/^name_list()/,/^}/p;/^name_in_list()/,/^}/p;/^names_render()/,/^}/p' "$HERE/scripts/orchestrator-harness/repo-authority.sh"
+  cat <<TRUNCMOD
+gh_chain_read() { printf 'GH=OK source=env ver=gh version 2.0 path=$OLDP/gh\\n'; }
+merge_contract_read() { printf 'CONTRACT=OK required=3 repos=%s\\nREQNAME a\\nREQNAME b\\n' "\${1:-}"; }
+TRUNCMOD
+} > "$TRUNCM/repo-authority.sh"
+OUTTR="$(env PATH="$OLDPATH" OR=acme/widget O="$TRUNCM" bash "$HARNESS_BIN" status 2>&1)"
+ck "a protocol TRUNCATED after its header (3 declared, 2 arrived) is UNVERIFIABLE, not a short set" \
+   "$(q 'contract=UNVERIFIABLE' "$OUTTR" && q 'why=contract_truncated' "$OUTTR" && echo 0 || echo 1)"
 # ⛔ A PATH WITH A SPACE MUST SURVIVE THE ROUND TRIP (fresh review P2). `path=` is the LAST field of
 # the one-line protocol for exactly this; with the old order the printed remedy path and the JSON's
 # `ghPath` both stopped at the space — naming a file that does not exist.

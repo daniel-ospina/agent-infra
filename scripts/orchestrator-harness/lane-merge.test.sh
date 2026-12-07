@@ -897,6 +897,34 @@ ck "a classifier that cannot run → it STAMPS WAITING_CLASSIFIER (an unjudged h
    $([ "$RC" = 2 ] && [ "$(cat "$OT/state/lanemerge-61.lastdisp" 2>/dev/null)" = "WAITING_CLASSIFIER" ] \
       && [ "$(cut -d' ' -f1 "$OT/state/lanemerge-61.verdict" 2>/dev/null)" = WAITING_CLASSIFIER ] && echo 0 || echo 1)
 
+# ── 11c-trunc. A CLASSIFICATION TRUNCATED **AFTER** ITS HEADER IS NOT A GREEN HEAD (review F2) ──
+# The section headers declare a count; a header whose VALUE is never compared with the entries that
+# arrived is a comment, not a guard. Measured against the shipped guard: `INFLIGHT 0` + `RED_COUNT 2`
+# and NO `RED` lines passed the presence test, `RED` came out empty, `_eff` reached 0 and the loop
+# left the wait for the GREEN/merge arm — a head whose red was never reported, read as mergeable.
+# (The pre-#4339 `grep -q '^RED '` happened to catch that tail; the new header alone caught only
+# 'nothing at all', so the reconciliation below is what restores the direction.)
+TRUNC_PY="$T/trunc"; mkdir -p "$TRUNC_PY"
+printf '#!/usr/bin/env bash\nprintf "INFLIGHT 0\\nRED_COUNT 2\\n"\n' > "$TRUNC_PY/python3"
+chmod +x "$TRUNC_PY/python3"
+OUT="$(REPO_PATH="${REPO_PATH:-$RUN_REPO}" PATH="$TRUNC_PY:$BIN:/usr/bin:/bin" O="$OT" HOME="$T/home" LANE_MERGE_POLL=0 \
+      bash "$SCRIPT" 62 --repo o/r --pr-tsv "$T/pr-open14.tsv" --checks-tsv "$T/checks-any.tsv" 2>&1)"; RC=$?
+ck "a classification truncated after its header → WAITING_CLASSIFIER (a partial list is never green)" \
+   $([ "$RC" = 2 ] && [ "$(cut -d' ' -f1 "$OT/state/lanemerge-62.verdict" 2>/dev/null)" = WAITING_CLASSIFIER ] && echo 0 || echo 1)
+case "$OUT" in
+  *TRUNCATED*) ok "…and the line NAMES the truncation (declared vs arrived), so the cause is not a mystery" ;;
+  *) bad "a truncated classification was refused without naming it: $(printf '%s' "$OUT" | tail -2 | tr '\n' ';')" ;;
+esac
+# …and the harness does not over-refuse: a COMPLETE classification with the same header passes (this
+# is the row that keeps the reconciliation from becoming an always-fail).
+OK_PY="$T/okcls"; mkdir -p "$OK_PY"
+printf '#!/usr/bin/env bash\nprintf "INFLIGHT 0\\nRED_COUNT 1\\nRED o/r:lint\\n"\n' > "$OK_PY/python3"
+chmod +x "$OK_PY/python3"
+OUT="$(REPO_PATH="${REPO_PATH:-$RUN_REPO}" PATH="$OK_PY:$BIN:/usr/bin:/bin" O="$OT" HOME="$T/home" LANE_MERGE_POLL=0 \
+      bash "$SCRIPT" 63 --repo o/r --pr-tsv "$T/pr-open14.tsv" --checks-tsv "$T/checks-any.tsv" 2>&1)"; RC=$?
+ck "…while a COMPLETE classification is graded normally (the reconciliation does not always fail)" \
+   $([ "$RC" = 10 ] && echo 0 || echo 1)
+
 # ── 11c-septendecies. `O` MUST NOT BE REQUIRED IN THE ENVIRONMENT (fresh review, P1) ───────────
 # ⛔ THE GATE-SOURCING LOOP LANDED AT FILE SCOPE ABOVE THE `O` DEFAULT AND DIED ON `set -u`. `O` is
 # documented as optional (`O="${O:-$HOME/orchestrator}"`) but that default is set BELOW argv parsing,
