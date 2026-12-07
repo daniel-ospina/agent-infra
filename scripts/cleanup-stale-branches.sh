@@ -1005,6 +1005,20 @@ verify_remote_target() {
 }
 
 # ── the DELETE-TIME OPEN-PR read (agent-infra#4343) ───────────────
+# endpoint_mentions_github <url> — 0 when the url's HOST-OR-PATH TEXT mentions
+# github.com, compared CASE-INSENSITIVELY (the same LC_ALL=C ASCII fold github_slug
+# applies to a host, so `https://GITHUB.COM/o` cannot slip past the guard below).
+# It answers one question only: "is this an endpoint a PR surface could be meant
+# for?" — a TRUE answer never grants an exemption, it only forbids one.
+endpoint_mentions_github() {
+    local folded=""
+    folded="$(printf '%s' "${1:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    case "$folded" in
+        *github.com*) return 0 ;;
+    esac
+    return 1
+}
+
 # verify_no_open_pr_at_delete_time <push_url> <branch> — returns 0 when NO OPEN
 # pull request names refs/heads/<branch> IN THE REPOSITORY THE DELETE LANDS ON,
 # read AT THE MOMENT OF THE DELETE. It prints a one-line reason and returns 1
@@ -1081,12 +1095,10 @@ verify_no_open_pr_at_delete_time() {
         # too (F29), so this is the right repository to ask about.
         slug="$(github_slug "$push_url")"
         if [ -z "$slug" ]; then
-            case "$push_url" in
-                *github.com*)
-                    printf '%s' "the delete endpoint ($push_url) mentions github.com but yields no owner/repo, so no PR state can be read for refs/heads/$branch"
-                    return 1
-                    ;;
-            esac
+            if endpoint_mentions_github "$push_url"; then
+                printf '%s' "the delete endpoint ($push_url) mentions github.com but yields no owner/repo, so no PR state can be read for refs/heads/$branch"
+                return 1
+            fi
             return 0
         fi
         if ! command -v gh >/dev/null 2>&1; then
@@ -1724,16 +1736,12 @@ run_remote_scope() {
     # resolved push url as a push target (R5-1) — a note repeating it as prose is
     # exactly the string an operator or a test cannot tell apart from an
     # instruction to push there.
-    if [ -z "${CLEANUP_DELETE_TIME_PR_CMD:-}" ] && [ -z "$(github_slug "$push_url")" ]; then
-        case "$push_url" in
-            *github.com*) ;;
-            *)
-                echo "  note   no-pr-surface  the delete endpoint is not a github.com remote, so no pull request"
-                echo "                          can name these refs and the delete-time OPEN-PR check has nothing to"
-                echo "                          read there. This is the ONLY case in which it does not run."
-                echo ""
-                ;;
-        esac
+    if [ -z "${CLEANUP_DELETE_TIME_PR_CMD:-}" ] && [ -z "$(github_slug "$push_url")" ] \
+        && ! endpoint_mentions_github "$push_url"; then
+        echo "  note   no-pr-surface  the delete endpoint is not a github.com remote, so no pull request"
+        echo "                          can name these refs and the delete-time OPEN-PR check has nothing to"
+        echo "                          read there. This is the ONLY case in which it does not run."
+        echo ""
     fi
 
     if [ "$EXECUTE" = false ]; then

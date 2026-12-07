@@ -4981,6 +4981,23 @@ assert_contains "$OUT" "mentions github.com but yields no owner/repo" \
 assert_eq "$(git -C "$DT_GH_ORIGIN" rev-parse -q --verify refs/heads/dt-gh-merged 2>/dev/null || echo GONE)" "$DT_GH_OID" \
     "#4343 (e): the branch survives — 'cannot read' is never 'nothing to read'"
 
+# (e2) the SAME shape with an UPPERCASE host: URL host names are case-insensitive,
+# and github_slug already folds them, so the exemption's own predicate must too —
+# otherwise `https://GITHUB.COM/o` (a github endpoint the slug parser cannot name)
+# would be read as "not github" and inherit the exemption.
+DT_GH_UPPER="$FIX/ghfake/GITHUB.COM/o/r.git"
+mkdir -p "$(dirname "$DT_GH_UPPER")"
+cp -a "$DT_GH_ORIGIN" "$DT_GH_UPPER"
+git -C "$DT_GH_REPO" remote set-url origin "$DT_GH_UPPER"
+run_script bash "$DT_GH_SCRIPT" --scope remote --execute
+assert_eq "$RC" "1" "#4343 (e2): an UPPERCASE github.com endpoint with no owner/repo also REFUSES (rc=1)"
+assert_contains "$OUT" "mentions github.com but yields no owner/repo" \
+    "#4343 (e2): the host fold applies to the exemption predicate too"
+assert_not_contains "$OUT" "no-pr-surface" \
+    "#4343 (e2): a github-ish endpoint does NOT inherit the no-PR-surface exemption"
+assert_eq "$(git -C "$DT_GH_UPPER" rev-parse -q --verify refs/heads/dt-gh-merged 2>/dev/null || echo GONE)" "$DT_GH_OID" \
+    "#4343 (e2): the branch survives behind the uppercase endpoint"
+
 cd "$REPO"
 echo ""
 echo "── Summary ───────────────────────────────────────────────────────"
