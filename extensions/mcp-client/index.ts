@@ -2544,15 +2544,21 @@ export class McpServerManager {
                   };
                 }
               }
-              this.markUsed(serverName);
-              const client = conn.client;
               console.log(`[mcp-client] → ${serverName}/${tool.name}`);
-              // #4348 acceptance 4: the process may only be replaced BETWEEN calls. Counting the call
-              // here makes `noteServedRevision`'s replacement wait for any OTHER call still running.
+              // #4348 acceptance 4: the process may only be replaced BETWEEN calls. This counts the
+              // call AND joins a replacement already under way — so the connection is read AFTER the
+              // join. Reading it before would send the call to the process being reaped.
               await this.beginCall(serverName);
-              let result: Awaited<ReturnType<typeof client.callTool>>;
+              let result: { content: any[]; _meta?: unknown };
               try {
-                result = await client.callTool(
+                const live = this.findConnection(serverName);
+                if (!live) {
+                  throw new Error(
+                    `the process for '${serverName}' was replaced and the replacement did not come back`
+                  );
+                }
+                this.markUsed(serverName);
+                result = await live.client.callTool(
                   { name: tool.name, arguments: params },
                   undefined,
                   { timeout: 3_600_000 }

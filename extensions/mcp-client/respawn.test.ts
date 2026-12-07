@@ -230,6 +230,31 @@ await test("a FAILED call still drains (a leaked count would block every future 
   equal(spawned.length, 1);
 });
 
+await test("a call that arrives DURING a replacement lands on the new process, not the reaped one", async () => {
+  let releaseSpawn: () => void = () => {};
+  const spawnGate = new Promise<void>((r) => (releaseSpawn = r));
+  const { m, client, spawned, tools, pi } = harness({ reply: staleReply() });
+  // A replacement that is SLOW to spawn — the window in which a naive call would grab the closed client.
+  (m as any).connectServer = async (name: string) => {
+    await spawnGate;
+    const next = new FakeClient(freshReply());
+    spawned.push(next);
+    (m as any).connections.push(connection(next, true));
+  };
+  await m.registerTools(pi as any);
+  const tool = tools.get("mcp__tortoise__search");
+
+  await tool.execute("call-1", {}); // → replacement starts and blocks on spawnGate
+  const overlapping = tool.execute("call-2", {});
+  await tick();
+  equal(client.calls, 1, "the overlapping call must NOT be sent to the process being reaped");
+  releaseSpawn();
+  const second = await overlapping;
+  equal(second.details?.isError, undefined, "it must land on the replacement");
+  equal(spawned.length, 1);
+  equal(spawned[0]!.calls, 1, "and it is the REPLACEMENT that served it");
+});
+
 // ── scope 3: no restart loop ─────────────────────────────────────────────
 section("no restart loop");
 
@@ -382,6 +407,13 @@ await test("a real stale child is replaced, and the new child serves the install
 
     const first = await tool.execute("call-1", {});
     equal(first.details?.isError, undefined);
+    // The handshake read is not decoration: a real server's `serverInfo` must reach the connection,
+    // or the output line would name no revision at all.
+    equal(
+      (m as any).findConnection("svc")?.servedRevision,
+      "revision-test@1.0.0",
+      "the served revision read at `initialize` is recorded on the connection"
+    );
     const pending = m.respawnPending("svc");
     ok(pending, "the real child said it is stale — the client must schedule a replacement");
     await pending;
