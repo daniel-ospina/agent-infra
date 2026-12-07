@@ -244,6 +244,16 @@ sed -n '/# \[parked-guard:begin\]/,/# \[parked-guard:end\]/p' "$ORCH" | sed '1d;
   && ok "the parked guard is extracted from the shipped loop" \
   || bad "the [parked-guard] block is missing or does not parse — a park can hide a conflicting head again"
 
+# ── extraction 1g: the WHOLE-NAME test the acting case uses (agent-infra#4339) ────────────────
+# ⛔ THE CI-RED ARM ASKS `name_in_list` (the shipped whole-entry test), whose home is
+# repo-authority.sh — sourced by orch-loop.sh at startup and by NOTHING in this suite until now, so
+# the red routing graded a silent `command not found` (output discarded) and the arm spawned nothing.
+# Extracted, never re-typed: a re-typed matcher would grade itself.
+sed -n '/^name_in_list()/,/^}/p' "$HERE/repo-authority.sh" > "$TMP/names.sh"
+[ -s "$TMP/names.sh" ] && grep -q '^name_in_list() {' "$TMP/names.sh" \
+  && ok "the shipped whole-name helper is extracted from repo-authority.sh" \
+  || bad "name_in_list() could not be extracted — the CI-red routing drives would grade nothing"
+
 # ── extraction 2: the acting case ────────────────────────────────────────────────────────────────
 sed -n '/# \[acting-case:begin\]/,/# \[acting-case:end\]/p' "$ORCH" | sed '1d;$d' > "$TMP/arm.sh"
 if [ -s "$TMP/arm.sh" ] && grep -q "no acting arm for class" "$TMP/arm.sh"; then
@@ -277,7 +287,9 @@ drive() {
     # INSIDE the subshell: `$O` is set here, so a marker written in the function body would land in
     # `/state/…` and the review-gate fixer arm would silently take the re-record path instead.
     [ "${NEEDSFIX:-0}" = "1" ] && : > "$O/state/needsfix-$PR-abc1234"
-    MF=9; MR=9; MAX_FIX_TRIES=3; MAX_REVIEW_TRIES=3; REQ='ai-review-gate python-ci-gate pipeline-compliance'
+    # ⛔ THE REQUIRED SET IS NEWLINE-DELIMITED (agent-infra#4339): space-joined it is ONE name, so the
+    # CI-red arm would route nothing and every "fixer spawned" assertion below would grade nothing.
+    MF=9; MR=9; MAX_FIX_TRIES=3; MAX_REVIEW_TRIES=3; REQ="$(printf 'ai-review-gate\npython-ci-gate\npipeline-compliance')"
     # ⛔ MAX_REVIEW IS PINNED HERE, NOT INHERITED (#3441, fresh review P2). `install.sh` renders it into the
     # launchd plist, so every child of a live controller inherits it — the live box is configured for 12,
     # and a box pinned at 4 makes the ceiling arms below read 10 against a 4 budget. A suite that grades a
@@ -395,6 +407,8 @@ PY
     # shellcheck disable=SC1090
     . "$TMP/parkctrl.sh"
     . "$TMP/spend.sh"          # sourced, not stubbed: a 127 here is a SILENT loss of the booking
+    # shellcheck disable=SC1090
+    . "$TMP/names.sh"       # the shipped whole-name test the CI-red arm asks (extraction 1g, #4339)
     # ⛔ THE CI-QUEUE PREDICATE IS STUBBED LIKE EVERY OTHER NEIGHBOUR (#2333 review cycle 2, P1).
     # It is not decoration: `orch-loop.sh` now calls `ciq_push_ok` in both fixer arms, and an
     # UNDEFINED command returns 127 — `! 127` is TRUE, so every arm here would take the DEFERRAL path
@@ -488,6 +502,8 @@ PY
     . "$TMP/spawntok.sh"
     . "$TMP/isnum.sh"        # the blocks' `is_num "$NFC" || NFC=0` guards (see drive() for why)
     . "$TMP/spend.sh"        # the CONFLICT arm books its spend record at spawn — sourced (see extraction 1f)
+    # shellcheck disable=SC1090
+    . "$TMP/names.sh"       # the shipped whole-name test the CI-red arm asks (extraction 1g, #4339)
     L=0; MAX_LOAD=40; MIN_MEM_FREE_MB=512; MEMAVAIL_MB=9000; MEM_UNKNOWN=0
     . "$TMP/disp.sh"
     for _once in 1; do
@@ -579,6 +595,8 @@ PY
     . "$TMP/isnum.sh"
     . "$TMP/parkctrl.sh"        # the SHIPPED park: the bound is only a bound if the file lands
     . "$TMP/spend.sh"           # …and the CONFLICT arm's own booking (extraction 1f)
+    # shellcheck disable=SC1090
+    . "$TMP/names.sh"       # the shipped whole-name test the CI-red arm asks (extraction 1g, #4339)
     L=0; MAX_LOAD=40; MIN_MEM_FREE_MB=512; MEMAVAIL_MB=9000; MEM_UNKNOWN=0
     . "$TMP/disp.sh"
     # ⛔ THE PARKED GUARD RUNS FIRST, EXACTLY AS IT DOES IN THE SWEEP (agent-infra#4120). With
@@ -2752,7 +2770,9 @@ echo "=== T3: one PR gets ONE ledger row, and a second act is DISCLOSED ==="
 # an appended second row made the summary report two PRs for one and turned a zero-spawn cycle into
 # "1 acted" (review P1). This drives the SHIPPED arm chain with a real needsfix marker and a real
 # python-ci-gate row, so both paths actually fire.
-NEEDSFIX=1 PYCI=1 drive 'FAILED:ai-review-gate,python-ci-gate' rail 0 1
+# ⛔ THE RED LIST IS NEWLINE-JOINED (agent-infra#4339): a comma would split a name that legitimately
+# carries one, so the shipped arm reads entries as lines.
+NEEDSFIX=1 PYCI=1 drive "$(printf 'FAILED:ai-review-gate\npython-ci-gate')" rail 0 1
 [ "$(spawns)" = "1" ] && [ "$(rows)" = "1" ] && [ "$(acts)" = "1" ] && [ "$(waits)" = "0" ] \
   && ok "a fixer + a CI rerun in one cycle: 1 spawn, 1 ROW, 1 act (no double row, no phantom second PR)" \
   || bad "double-act cycle: spawns=$(spawns) rows=$(rows) acts=$(acts) waits=$(waits) — the record and the spawns disagree"

@@ -163,7 +163,9 @@ fi
 # artifact IS `check-class.py`: a missing file is a hard FAIL here (never a silently empty classifier,
 # which would grade GREEN on an empty answer). The required set and the review-gate NAME are still read
 # from the ENVIRONMENT (agent-infra#1764), so the driver supplies them the same way the loop does.
-CL_REQ="ai-review-gate python-ci-gate docs test-isolation license-surface legal-e2e pricing-artifact"
+# ⛔ NEWLINE-DELIMITED (agent-infra#4339): the shipped set shape. A space-joined value is ONE name, so
+# every fixture below would be grading a required check nobody declares.
+CL_REQ="$(printf 'ai-review-gate\npython-ci-gate\ndocs\ntest-isolation\nlicense-surface\nlegal-e2e\npricing-artifact')"
 CL_GATE="ai-review-gate"
 cat "$HERE/check-class.py" > "$TMP/classify.py" 2>/dev/null || : > "$TMP/classify.py"
 cl() { printf '%s' "$1" | REQ="$CL_REQ" REVIEW_GATE="$CL_GATE" python3 "$TMP/classify.py" 2>/dev/null; }
@@ -303,13 +305,13 @@ ck "shipped classifier: a same-named check under two apps cannot mask a red" $rc
 # a "not FAILED" match — an empty string from a crashed extractor satisfies that form (the pre-fix
 # classifier raises TypeError on this payload and prints nothing).
 got="$(cl '{"check_runs":[{"id":1,"name":"ai-review-gate","status":"completed","conclusion":"success","app":{"slug":"a"}},{"id":5,"name":"docs","status":"completed","conclusion":"failure","app":{"slug":"a"}},{"id":9,"name":"docs","status":"completed","conclusion":"success","app":{"slug":"a"}}]}')"
-[ "$got" = "PENDING:python-ci-gate,test-isolation,license-surface,legal-e2e,pricing-artifact" ] && rc=0 || { rc=1; echo "      got '$got'"; }
+[ "$got" = "$(printf 'PENDING:python-ci-gate\ntest-isolation\nlicense-surface\nlegal-e2e\npricing-artifact')" ] && rc=0 || { rc=1; echo "      got '$got'"; }
 ck "shipped classifier: a newer passing attempt supersedes an older red" $rc
 # (i2) …and it is by ID, not by position: with the NEWEST attempt listed FIRST and the older red
 # LAST, "last row wins" would read the red. Pinned in both directions, so a regression to
 # last-wins cannot survive whichever order an API happens to return.
 got="$(cl '{"check_runs":[{"id":1,"name":"ai-review-gate","status":"completed","conclusion":"success","app":{"slug":"a"}},{"id":9,"name":"docs","status":"completed","conclusion":"success","app":{"slug":"a"}},{"id":5,"name":"docs","status":"completed","conclusion":"failure","app":{"slug":"a"}}]}')"
-[ "$got" = "PENDING:python-ci-gate,test-isolation,license-surface,legal-e2e,pricing-artifact" ] && rc=0 || { rc=1; echo "      got '$got'"; }
+[ "$got" = "$(printf 'PENDING:python-ci-gate\ntest-isolation\nlicense-surface\nlegal-e2e\npricing-artifact')" ] && rc=0 || { rc=1; echo "      got '$got'"; }
 ck "shipped classifier: the newest attempt by id governs even when it is not the last row" $rc
 got="$(cl '{"check_runs":[{"id":1,"name":"ai-review-gate","status":"completed","conclusion":"success","app":{"slug":"a"}},{"id":12,"name":"docs","status":"completed","conclusion":"failure","app":{"slug":"a"}},{"id":9,"name":"docs","status":"completed","conclusion":"success","app":{"slug":"a"}}]}')"
 [ "$got" = "FAILED:docs" ] && rc=0 || { rc=1; echo "      got '$got'"; }
@@ -331,7 +333,7 @@ got="$(fc '[{"name":"docs","state":"FAILURE"},{"name":"legal-e2e","state":"CANCE
 [ "$got" = "docs" ] && rc=0 || { rc=1; echo "      got '$got'"; }
 ck "shipped fixer list: CANCELLED/STALE are not handed to the fixer" $rc
 got="$(fc '[{"name":"docs","state":null},{"name":"legal-e2e","state":"MYSTERY_FAILURE"}]')"
-[ "$got" = "docs legal-e2e" ] && rc=0 || { rc=1; echo "      got '$got'"; }
+[ "$got" = "$(printf 'docs\nlegal-e2e')" ] && rc=0 || { rc=1; echo "      got '$got'"; }
 ck "shipped fixer list: a null/unrecognised state IS handed to the fixer (fail closed)" $rc
 got="$(fc '[{"name":"docs","state":"SUCCESS"},{"name":"python-ci-gate","state":"IN_PROGRESS"}]')"
 [ -z "$got" ] && rc=0 || { rc=1; echo "      got '$got'"; }
@@ -374,7 +376,7 @@ SH
     printf '%s\n' 'set -u'
     printf '%s\n' "OR='example/repo'"
     printf '%s\n' 'PR=8518'
-    printf '%s\n' "REQ='ai-review-gate python-ci-gate docs test-isolation license-surface legal-e2e pricing-artifact'"
+    printf '%s\n' "REQ=\"$(printf 'ai-review-gate\npython-ci-gate\ndocs\ntest-isolation\nlicense-surface\nlegal-e2e\npricing-artifact')\""
     printf '%s\n' "REVIEW_GATE='ai-review-gate'"
     # The shipped assignment calls `gh_bounded` (the bounded gh wrapper). The driver stands it in for
     # the PATH shim below, so the SHELL still runs the real line and the shim counts the calls.
@@ -2533,7 +2535,9 @@ ck "the drift guard matches the pre-fix phrasings (non-vacuous)" $rc
 # would be wrong for one of the two repos, so the guard is INVERTED: the README must DESCRIBE the
 # per-repo resolution, the shipped fallback must be non-empty (an unreadable endpoint must not
 # become an empty required set), and the README must not spell a fixed count beside it.
-nreq="$(sed -n 's/^FALLBACK_REQ="\(.*\)"$/\1/p' "$HERE/repo-authority.sh" | tr ' ' '\n' | grep -c .)"
+# ⛔ THE FALLBACK IS A NEWLINE-DELIMITED SET (agent-infra#4339), so it is counted between its own
+# quote marks — one name per line. A `tr ' ' '\n'` here counted the OLD shape and would now report 1.
+nreq="$(awk '/^FALLBACK_REQ="/ { inf=1; sub(/^FALLBACK_REQ="/,""); } inf { if ($0 ~ /"$/) { sub(/"$/,""); if ($0 != "") n++; inf=0; next } n++ } END { print n+0 }' "$HERE/repo-authority.sh")"
 [ "$nreq" -ge 1 ] && rc=0 || { rc=1; echo "      fallback names: $nreq"; }
 ck "the shipped FALLBACK_REQ is NON-EMPTY ($nreq names — the unreadable-protection arm fails CLOSED)" $rc
 grep -q 'branch protection' "$HERE/README.md" && rc=0 || rc=1
@@ -2821,6 +2825,11 @@ ck "the CI-red arm derives its red name from the required set" $rc
 # arm), on agent-infra's set and on tortoise's.
 sed -n '/^        RERUN_RED=/,/^        set +f; IFS="\$_redifs"$/p' "$LOOP" > "$TMP/ci-red-classify.sh"
 if need "$TMP/ci-red-classify.sh" "the CI-red derivation is extracted from the shipped orch-loop.sh"; then
+  # ⛔ THE DERIVATION USES THE SHIPPED WHOLE-NAME HELPER (agent-infra#4339): `name_in_list` lives in
+  # repo-authority.sh, which orch-loop.sh sources at startup. Load THAT definition (never a re-typed
+  # copy), or the drive grades a 'command not found' that production never sees.
+  eval "$(sed -n '/^name_in_list()/,/^}/p' "$HERE/repo-authority.sh")"
+  command -v name_in_list >/dev/null 2>&1 || { echo "  ❌ the shipped name_in_list helper could not be loaded"; FAIL=$((FAIL+1)); }
   REQ='pipeline-compliance'; REVIEW_GATE='ai-review-gate'; V='FAILED:pipeline-compliance'
   # shellcheck disable=SC1090
   . "$TMP/ci-red-classify.sh"
@@ -2831,8 +2840,8 @@ if need "$TMP/ci-red-classify.sh" "the CI-red derivation is extracted from the s
   . "$TMP/ci-red-classify.sh"
   [ -z "${CI_RED:-}" ] && rc=0 || { rc=1; echo "      CI_RED='${CI_RED:-}' (non-required must not route)"; }
   ck "CI-red derivation: a non-required red does not route to the fixer" $rc
-  REQ='ai-review-gate python-ci-gate docs test-isolation license-surface legal-e2e pricing-artifact'
-  V='FAILED:ai-review-gate,docs'; CI_RED=""
+  REQ="$(printf 'ai-review-gate\npython-ci-gate\ndocs\ntest-isolation\nlicense-surface\nlegal-e2e\npricing-artifact')"
+  V="$(printf 'FAILED:ai-review-gate\ndocs')"; CI_RED=""
   # shellcheck disable=SC1090
   . "$TMP/ci-red-classify.sh"
   [ "${CI_RED:-}" = "docs" ] && rc=0 || { rc=1; echo "      CI_RED='${CI_RED:-}' (review gate must be excluded)"; }
@@ -2840,7 +2849,7 @@ if need "$TMP/ci-red-classify.sh" "the CI-red derivation is extracted from the s
   # Review P2, round 1 — the RERUN carve-out: python-ci-gate is owned by the rerun block at the
   # bottom of the case, exactly as in the pre-#1764 arm, so a flaky CI lane must NOT route to the
   # code-pushing fixer (it would also double-fire: rerun AND fixer).
-  REQ='ai-review-gate python-ci-gate docs test-isolation license-surface legal-e2e pricing-artifact'
+  REQ="$(printf 'ai-review-gate\npython-ci-gate\ndocs\ntest-isolation\nlicense-surface\nlegal-e2e\npricing-artifact')"
   V='FAILED:python-ci-gate'; CI_RED=""
   # shellcheck disable=SC1090
   . "$TMP/ci-red-classify.sh"
