@@ -1553,6 +1553,55 @@ def _(M):
         assert not os.path.exists(w.ledger), "a dry run wrote a ledger row"
         rc, led_out, err = w.cli("--cancelled")
         assert "nothing has been cancelled" in led_out, led_out
+        # ⛔ THE OTHER DIRECTION: a REAL pass must print the real label. Without this half, an edit
+        # that inverts/widens the condition (`if dry_run:` → `if True:`) ships a genuine drain that
+        # reports itself as a preview — the operator reads "nothing was cancelled", never checks
+        # `--cancelled`, and no re-trigger ever happens.
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert "# suppressed 1 queued run(s)" in out, out
+        assert "DRY RUN" not in out, out
+        assert w.cancelled_ids() == ["902"], w.cancelled_ids()
+    finally:
+        w.cleanup()
+
+
+@test("unnamed-head")
+def _(M):
+    """A PR row with NO head never claims queued runs whose head the API did not name (no `""` bucket).
+
+    Reproduced pre-fix: a row with `headRefOid` absent and `mergeable: CONFLICTING` matched the `""`
+    bucket and `--suppress` cancelled two runs on unrelated branches — the aliasing the terminal arm
+    already refuses via UNKEYABLE.
+    """
+    w = World()
+    try:
+        w.prs([{"number": 7, "headRefName": "b-7", "isDraft": False, "mergeable": "CONFLICTING",
+                "changedFiles": 3, "body": "", "headRepository": {"nameWithOwner": REPO}}])
+        w.queued_full([{"head_sha": "", "id": "903", "branch": "stray", "repo": REPO},
+                        {"head_sha": "", "id": "904", "branch": "other", "repo": REPO}])
+        for rid in ("903", "904"):
+            w.run_status(rid, "queued")
+        r = by_pr(rows_of(w))[7]
+        assert r["queued_runs"] == [], r
+        rc, out, err = w.cli("--repo", REPO, "--suppress")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+    finally:
+        w.cleanup()
+
+
+@test("dry-run-needs-suppress")
+def _(M):
+    """`--dry-run` without `--suppress` is REFUSED, not silently ignored (the `--terminal-only` rule)."""
+    w = World()
+    try:
+        w.prs([w.pr(7, "1" * 40)])
+        w.queued([])
+        rc, out, err = w.cli("--repo", REPO, "--dry-run")
+        assert rc == 2, (rc, out, err)
+        assert "--dry-run needs --suppress" in err, err
+        assert "PR\tHEAD" not in out, out
     finally:
         w.cleanup()
 
@@ -1883,6 +1932,18 @@ MUTATIONS = [
      '            if dry_run:\n                print("# DRY RUN — %d run(s) WOULD be suppressed; nothing was cancelled and no ledger "',
      '            if False:\n                print("# DRY RUN — %d run(s) WOULD be suppressed; nothing was cancelled and no ledger "',
      "a dry run reports a cancel count under the real pass's label, so a preview reads as a drain"),
+    ("dry-run-summary",
+     '            if dry_run:\n                print("# DRY RUN — %d run(s) WOULD be suppressed; nothing was cancelled and no ledger "',
+     '            if True:\n                print("# DRY RUN — %d run(s) WOULD be suppressed; nothing was cancelled and no ledger "',
+     "a REAL drain labels itself as a preview, so the operator sees 'nothing was cancelled'"),
+    ("unnamed-head",
+     '    ev["queued"] = [q for q in ((queued_by_head or {}).get(head) or [])] if head else []',
+     '    ev["queued"] = [q for q in ((queued_by_head or {}).get(head) or [])]',
+     "an unnamed head is used as an identity key, so a row claims (and cancels) unrelated runs"),
+    ("dry-run-needs-suppress",
+     '    if dry_run and not suppress_flag:',
+     '    if False:',
+     "`--dry-run` without `--suppress` is a silent no-op, so a mistaken preview reads as a clean result"),
 ]
 
 

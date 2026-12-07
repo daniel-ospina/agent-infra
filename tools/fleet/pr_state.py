@@ -795,7 +795,13 @@ def evidence_for(repo, pr, authority, queued_by_head, main_reds_getter):
         # unreachable, so the one row a reader sees was wrong about WHY it was waiting.
         ev["checks"] = verdict(rows)
 
-    ev["queued"] = [q for q in ((queued_by_head or {}).get(head) or [])]
+    ev["queued"] = [q for q in ((queued_by_head or {}).get(head) or [])] if head else []
+    #      ^ ⛔ AN UNNAMED HEAD IS NOT AN IDENTITY (#2866 review, cycle 6). `group_by_head` buckets runs
+    #      whose `head_sha` the API did not name under `""`, and a PR row whose `headRefOid` is also
+    #      `""` would then CLAIM those runs — a real pass cancelled two runs on unrelated branches off
+    #      a value the API never supplied (reproduced). The terminal arm already refuses that aliasing
+    #      (`run_key` → UNKEYABLE); the per-row arm gets the same refusal here, and the inventory count
+    #      stays complete because the runs remain in the map.
 
     rec = read_local_record(repo, number)
     if isinstance(rec, dict) and rec.get("error"):
@@ -1412,6 +1418,13 @@ def main(argv):
         # Asking for the arm ALONE over that population could only ever cancel nothing, silently.
         print("pr-state: --terminal-only cannot be combined with --only (a one-PR population cannot "
               "prove any branch terminal)", file=sys.stderr)
+        return 2
+    if dry_run and not suppress_flag:
+        # ⛔ THE SAME SILENT NO-OP AS `--terminal-only` WITHOUT `--suppress` (review, cycle 6). A
+        # preview flag on a pass that is not running does nothing at all; an operator who meant the
+        # documented `--suppress --dry-run` and dropped the `--suppress` got an ordinary table at
+        # exit 0 and read it as "the preview found nothing to cancel".
+        print("pr-state: --dry-run needs --suppress (it previews the cancel pass)", file=sys.stderr)
         return 2
 
     ctx = {}
