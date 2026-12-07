@@ -318,6 +318,31 @@ await test("mcp_load during a replacement joins it instead of spawning a second 
   equal(spawns, 1);
 });
 
+await test("absence is UNKNOWN, not fresh: the decision says so", async () => {
+  const { m, spawned, tools, pi } = harness({ reply: { content: [{ type: "text", text: "ok" }] } });
+  await m.registerTools(pi as any);
+  // The tool path's observation is fire-and-forget, so assert the DECISION itself: "no replacement"
+  // is not enough, because reading absence as FRESH also replaces nothing (that is the fail-open).
+  const decision = await m.noteServedRevision("tortoise", { content: [] });
+  ok(
+    decision === undefined || decision.reason === "no-stamp",
+    `absence must never read as FRESH (got ${JSON.stringify(decision)}) — that is the fail-open`
+  );
+  await tools.get("mcp__tortoise__search").execute("call-1", {});
+  await tick();
+  equal(spawned.length, 0);
+});
+
+await test("after shutdown, an observation decides nothing (no attempt is spent)", async () => {
+  const { m, spawned } = harness({ reply: staleReply() });
+  await m.disconnectAll();
+  const decision = await m.noteServedRevision("tortoise", staleReply());
+  equal(decision, undefined, "a shut-down manager owns no process, so it records no decision");
+  await tick();
+  equal(spawned.length, 0);
+  equal((m as any).connections.length, 0);
+});
+
 await test("a reply observed with no connection is not reported as a URL endpoint", async () => {
   const m = new McpServerManager();
   (m as any).config = { mcpServers: { tortoise: { command: "python3" } } };

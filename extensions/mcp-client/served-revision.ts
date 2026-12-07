@@ -20,13 +20,20 @@
  * decides whether the process must be replaced, and remembers which revisions have already been
  * replaced so a stale server cannot become a restart loop.
  *
- * Two wire carriers, because the standard remedy and tortoise's shipped shape differ:
- *   * `initialize` → `serverInfo` — where claude-code#59500 and opencode#55695 propose carrying a
- *     build/install fingerprint (`version`, or a `_meta` stamp). Read for CONTEXT: it names the
- *     revision the process was spawned with, in the one output line.
+ * Two wire carriers, and only one of them is a trigger:
+ *   * `initialize` → `serverInfo` — read for CONTEXT only: it names the revision the process was
+ *     spawned with, in the one output line. `serverInfo.version` is a static package version that does
+ *     not move when a source file changes in place, and a handshake-time verdict is fresh by
+ *     construction (the process has just imported the code), so it cannot be the trigger.
  *   * a tool reply's `_meta` — where tortoise#15440 actually publishes the verdict. This is the
  *     actionable one, and it arrives AFTER the call has finished, which is exactly the ordering
  *     acceptance #4 requires (never replace a process mid-call).
+ *
+ * comparable client bugs (claude-code#59500, opencode#55695) report this same defect and both put the
+ * REPLACEMENT on the client side — opencode: "restart the server process at the next tool call" when
+ * the local command changed; claude-code: a respawn from inside the client. (Their fingerprints differ
+ * — command mtime/size, package version vs disk — so this file does not claim they converge on one;
+ * what they converge on is that the CLIENT owns the restart.)
  *
  * ⛔ An ABSENT stamp is not a fresh one. Only an explicit `stale: true` may trigger a replacement —
  * "this server cannot say" keeps meaning "unknown" (the fail-open tortoise#15440 refused at its own
@@ -146,7 +153,7 @@ export function readServedRevision(
 /**
  * The revision a process reported in `initialize`, for CONTEXT in the output line.
  *
- * `serverInfo.version` is where the standard remedy puts a build/install fingerprint; a server that
+ * `serverInfo.version` is the standard carrier for a build/install fingerprint; a server that
  * publishes the #15440 stamp at handshake time is read from `serverInfo._meta`. A server that
  * declares no version yields `undefined` — ⛔ never invent a revision, because a fabricated one would
  * be compared against nothing and reported as fact.

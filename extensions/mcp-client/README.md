@@ -190,8 +190,11 @@ process:
   publishes `_meta.tortoise.server_code` (`stale`, `changed`, `changed_count`, `hint`). The client
   does **not** re-derive the measurement: it cannot see another project's source tree, and the
   process that imported the code is the only party that can say what it imported. `initialize`'s
-  `serverInfo` (the carrier claude-code#59500 / opencode#55695 propose) is read too, for the
-  revision the process was *spawned* with, which names the process in the output line.
+  `serverInfo` is read too, for the revision the process was *spawned* with, which names the process
+  in the output line. It cannot be the trigger: `serverInfo.version` is a static package version that
+  does not move when a source file changes in place, and a verdict computed at handshake time is fresh
+  by construction. The comparable client bugs (claude-code#59500, opencode#55695) report this same
+  defect and agree on who acts — the **client** restarts the server — not on which fingerprint to use.
 * **When it replaces.** Only on an explicit `stale: true`. An absent stamp — including tortoise's
   `server_code: null` for "could not measure" — is **unknown**, never fresh.
 * **Never mid-call.** The stamp is read *after* the call returned, and the replacement drains any
