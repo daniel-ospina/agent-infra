@@ -242,9 +242,13 @@ class World:
     def prs(self, rows):
         self.write("prs.json", rows)
 
-    def pr(self, number, head, mergeable="MERGEABLE", draft=False, files=3, body=""):
-        return {"number": number, "headRefOid": head, "headRefName": "b-%d" % number,
-                "isDraft": draft, "mergeable": mergeable, "changedFiles": files, "body": body}
+    def pr(self, number, head, mergeable="MERGEABLE", draft=False, files=3, body="",
+           head_repo=REPO):
+        row = {"number": number, "headRefOid": head, "headRefName": "b-%d" % number,
+               "isDraft": draft, "mergeable": mergeable, "changedFiles": files, "body": body}
+        if head_repo is not None:
+            row["headRepository"] = {"nameWithOwner": head_repo}
+        return row
 
     def view(self, obj):
         self.write("view.json", obj)
@@ -278,9 +282,10 @@ class World:
     def queued_full(self, rows):
         """rows: dicts with head_sha / id / name / branch / repo / event (the terminal arm's fields).
 
-        The terminal arm keys on the RUN's own (head repository, branch), so it needs fields the
-        PR-shaped fixtures never carried — a fixture without them would make every row UNKEYABLE and
-        the arm would look correct while testing nothing.
+        The terminal arm keys on the RUN's own (head repository, branch) AND binds the run to the
+        proving PR by `head_sha` / `created_at`, so all four are fixture inputs — a fixture without
+        them would make every row UNKEYABLE (or unprovable) and the arm would look correct while
+        testing nothing. `created_at` defaults to the distant past, i.e. "predates every close".
         """
         self.write("queued-1.json",
                    {"total_count": len(rows),
@@ -288,11 +293,12 @@ class World:
                                        "head_branch": r.get("branch", ""),
                                        "head_repository": {"full_name": r.get("repo", "")},
                                        "name": r.get("name", "CI"), "status": "queued",
+                                       "created_at": r.get("created_at", "2025-01-01T00:00:00Z"),
                                        "event": r.get("event", "pull_request")}
                                       for r in rows]})
 
     def closed_pr(self, branch, number, state="MERGED", closed_at="2026-01-01T00:00:00Z",
-                  head_repo=REPO, ref=None, append=False):
+                  head_repo=REPO, ref=None, append=False, head_sha=None):
         """Add a CLOSED/MERGED PR to the fixture the terminal arm reads, in REST `pulls` payload shape."""
         name = "closed-%s.json" % (ref if ref is not None else branch).replace("/", "_")
         rows = []
@@ -303,6 +309,7 @@ class World:
                      "merged_at": closed_at if state == "MERGED" else None,
                      "closed_at": closed_at,
                      "head": {"ref": branch if ref is None else ref,
+                              "sha": head_sha if head_sha is not None else "0" * 40,
                               "repo": {"full_name": head_repo}}})
         self.write(name, rows)
 
@@ -312,13 +319,13 @@ class World:
             f.write(why + "\n")
 
     def pull(self, number, state="MERGED", closed_at="2026-01-01T00:00:00Z", head_repo=REPO,
-             ref="fix/x"):
+             ref="fix/x", head_sha="1" * 40):
         """The single-PR `pulls/<n>` fixture the `refs/pull/<N>/*` read consumes."""
         self.write("pull-%d.json" % number, {
             "number": number, "state": "closed" if state != "OPEN" else "open",
             "merged_at": closed_at if state == "MERGED" else None,
             "closed_at": closed_at if state != "OPEN" else None,
-            "head": {"ref": ref, "sha": "1" * 40, "repo": {"full_name": head_repo}}})
+            "head": {"ref": ref, "sha": head_sha, "repo": {"full_name": head_repo}}})
 
     def run_status(self, run_id, status):
         self.write("run-%s.json" % run_id, {"id": int(run_id), "status": status})
@@ -1247,7 +1254,7 @@ def _(M):
         w.run_status("815", "queued")
         w.closed_pr("fix/x", 4251, state="MERGED")
         rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only", "--limit", "2")
-        assert rc == 0, (rc, err)
+        assert rc == 2, (rc, err)
         assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
         assert "DISABLED" in err and "not known complete" in err, err
     finally:
@@ -1325,6 +1332,127 @@ def _(M):
         # The OPEN PR must be refused as NOT TERMINAL — not merely fall through on a unreadable
         # timestamp, which would make the arm look correct while never proving the discrimination.
         assert "no merged or closed PR" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("terminal-fresh-push")
+def _(M):
+    """A PUSH AFTER the merge, on a head that is not the PR's head, is fresh work on a reused branch name.
+
+    The class the P0 was reproduced on: `staging` (or `release/2.0`, or a `fix/x` pushed again after
+    the merge) has a MERGED PR from months ago; the new push has no PR yet, so `(repo, branch)` alone
+    would cancel a live run — and the ledger would mark it NEVER re-triggered while nothing re-creates
+    it (the push already happened).
+    """
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "9" * 40, "id": "820", "branch": "staging", "repo": REPO,
+                        "event": "push", "created_at": "2026-06-01T00:00:00Z"}])
+        w.run_status("820", "queued")
+        w.closed_pr("staging", 1111, state="MERGED", closed_at="2026-01-01T00:00:00Z",
+                    head_sha="0" * 40)
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "fresh work on a reusable branch name" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("terminal-pr-head-after-close")
+def _(M):
+    """A run created AFTER the close whose head IS the PR's head is still covered (the merge flush)."""
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "9" * 40, "id": "821", "branch": "fix/gone", "repo": REPO,
+                        "created_at": "2026-12-08T00:00:00Z"}])
+        w.run_status("821", "queued")
+        w.closed_pr("fix/gone", 4254, state="MERGED", closed_at="2026-01-01T00:00:00Z",
+                    head_sha="9" * 40)
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == ["821"], (w.cancelled_ids(), out, err)
+        assert "IS the PR's head" in out, out
+    finally:
+        w.cleanup()
+
+
+@test("terminal-open-branch-guard")
+def _(M):
+    """A SUPERSEDED head on a listed OPEN PR's branch stays kept — with and without `headRepository`.
+
+    The second half is the fallback: a `gh` that does not return `headRepository` leaves every open
+    key unbuildable, and without the bare-branch guard the arm would cancel that live branch's
+    superseded run and ledger it `NEVER` re-triggered.
+    """
+    for with_repo in (True, False):
+        w = World()
+        try:
+            open_head = "a" * 40
+            w.prs([w.pr(8, open_head, head_repo=REPO if with_repo else None)])
+            w.queued_full([{"head_sha": "c" * 40, "id": "950", "branch": "b-8", "repo": REPO}])
+            w.run_status("950", "queued")
+            w.closed_pr("b-8", 900, state="MERGED")
+            rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+            assert rc == 0, (rc, err)
+            assert w.cancelled_ids() == [], (with_repo, w.cancelled_ids(), out, err)
+            assert "open-pr-on-branch" in out, (with_repo, out)
+        finally:
+            w.cleanup()
+
+
+@test("terminal-disabled-exits-2")
+def _(M):
+    """A DISABLED arm exits 2 — a pass that could not read its population is never "nothing to do"."""
+    w = World()
+    try:
+        w.prs([w.pr(7, "d" * 40), w.pr(8, "e" * 40)])
+        w.queued([])
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only", "--limit", "2")
+        assert rc == 2, (rc, out, err)
+        assert "DISABLED" in err, err
+    finally:
+        w.cleanup()
+
+
+@test("terminal-only-needs-a-population")
+def _(M):
+    """With `--only` the arm is NOT APPLICABLE: a `--suppress` pass skips it (rc 0), `--terminal-only` refuses."""
+    w = World()
+    try:
+        head = "1" * 40
+        w.prs([w.pr(7, head)])
+        w.view(w.pr(7, head))
+        green(w, head)
+        w.queued([])
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--only", "7")
+        assert rc == 0, (rc, out, err)
+        assert "DISABLED" not in err, err
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only", "--only", "7")
+        assert rc == 2, (rc, out, err)
+        assert "cannot be combined with --only" in err, err
+    finally:
+        w.cleanup()
+
+
+@test("terminal-unreadable-created-at")
+def _(M):
+    """An unreadable `created_at` cannot exclude "created after the close", so the run is KEPT."""
+    w = World()
+    try:
+        w.prs([])
+        w.queued_full([{"head_sha": "7" * 40, "id": "822", "branch": "fix/x", "repo": REPO,
+                        "created_at": ""}])
+        w.run_status("822", "queued")
+        w.closed_pr("fix/x", 4255, state="MERGED", closed_at="2026-01-01T00:00:00Z",
+                    head_sha="0" * 40)
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--terminal-only")
+        assert rc == 0, (rc, err)
+        assert w.cancelled_ids() == [], (w.cancelled_ids(), out, err)
+        assert "created_at could not be read" in out, out
     finally:
         w.cleanup()
 
@@ -1530,7 +1658,7 @@ MUTATIONS = [
      '    label = "pr-merged"',
      "a CLOSED (unmerged) PR is reported as merged"),
     ("terminal-open-current",
-     '        if (r.get("head_sha") or "").lower() in open_heads or key in open_keys:',
+     '        if (r.get("head_sha") or "").lower() in open_heads or key in open_keys \\\n                or (r.get("branch") or "") in open_branches:',
      '        if False:',
      "the terminal arm judges branches that carry an OPEN PR (live work it must abstain on)"),
     ("terminal-main",
@@ -1594,6 +1722,35 @@ MUTATIONS = [
      '        if not (p.get("merged_at") or (p.get("state") or "").strip().lower() == "closed"):\n            return []',
      '        if False:\n            return []',
      "an OPEN PR's merge-ref run is treated as terminal"),
+    # ── binding the run to the proving PR, and the arm's exit code (#2866 review P0/P1/P2) ────
+    ("terminal-fresh-push",
+     '            covered, why = run_proven_terminal(r, pr)',
+     '            covered, why = True, ""',
+     "a branch name alone proves a run dead, so a push after the merge is cancelled (live work)"),
+    ("terminal-pr-head-after-close",
+     '    if hs and ph and hs == ph:',
+     '    if False:',
+     "the run that IS the PR's head is refused once it postdates the close (a merge-flush run survives)"),
+    ("terminal-merged",
+     '    if run_ts <= close_ts:',
+     '    if False:',
+     "only an exact head match is covered, so every older run on the branch is kept"),
+    ("terminal-unreadable-created-at",
+     '    if run_ts is None:\n        return False,',
+     '    if run_ts is None:\n        return True,',
+     "an unreadable created_at is read as 'before the close', so the fresh-work class cannot be excluded"),
+    ("terminal-open-branch-guard",
+     '                or (r.get("branch") or "") in open_branches:',
+     '                or False:',
+     "without `headRepository` an open PR's superseded head is cancelled (the abstention disappears)"),
+    ("terminal-disabled-exits-2",
+     '            print("suppress: terminal arm DISABLED — %s" % terminal_err, file=sys.stderr)\n            rc = 2',
+     '            print("suppress: terminal arm DISABLED — %s" % terminal_err, file=sys.stderr)',
+     "a DISABLED arm exits 0, so a cron reads 'queue drained' over a pass that never ran"),
+    ("terminal-only-needs-a-population",
+     '    if terminal_only and only is not None:',
+     '    if False:',
+     "`--terminal-only --only` silently cancels nothing instead of refusing"),
 ]
 
 

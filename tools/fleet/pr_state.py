@@ -119,7 +119,16 @@ Every refusal in ARM 1 is kept verbatim and ARM 2 adds its own, all in the cance
     default branch (main)     never touched — main validates what shipped (python-ci.yml:126)
     in_progress               never touched — the queue read is `status=queued` and every cancel
                               re-reads the run, so a started job escapes (measurement-artifact rule)
-    open PR on the branch     the open arm owns it (current head or superseded head); this arm abstains
+    open PR on the branch     the open arm owns it (current head, the keyed branch, or the bare branch
+                              name of any open PR — the last is the fallback that keeps the abstention
+                              when `headRepository` is absent)
+    not this PR's head AND
+    created after the close   ⛔ A TERMINAL PR PROVES A *BRANCH NAME* DEAD, NOT A RUN. Branch names are
+                              reusable (`staging`, `release/2.0`, `fix/x`), so a queued run from a
+                              PUSH AFTER the merge/close, on a head that is not the PR's head, is
+                              fresh work with no PR yet: KEEP it. A run is covered only when its head
+                              IS the PR's head, or when it PREDATES the close. (An unreadable
+                              created_at keeps the run — the class cannot be excluded.)
     fork head repository      not ours to judge (the supersession reader's standing refusal)
     unkeyable key             no branch, no head repository, or a name that is not exactly owner/name
     no PR in ANY state        KEEP — absence of a PR is not evidence of death (`refs/pull/<N>/head|merge`
@@ -148,7 +157,8 @@ state, and `--cancelled` prints NO re-trigger command for them.
 
 Exit codes: 0 the table was produced (whatever it decided); 2 the pass could not be made (the PR
 listing, the queue, or the authority could not be read — an unreadable read is never "nothing to
-do"). `--suppress` returns 2 when the cancel pass could not be completed.
+do"; and a DISABLED terminal arm is not "nothing to cancel"). `--suppress` returns 2 when the cancel
+pass could not be completed.
 
 Environment seams (all optional; tests drive them):
     PR_STATE_GH        the gh binary (default `gh`)
@@ -834,6 +844,10 @@ def build_rows(repo, limit=100, only=None, threads=6, ctx=None):
         ctx["open_keys"] = {run_key(((p.get("headRepository") or {}).get("nameWithOwner") or ""),
                                      p.get("headRefName") or "") for p in prs}
         ctx["open_keys"].discard(None)
+        # The BARE branch names of the open population, as the terminal arm's last abstention guard:
+        # a `gh` that does not return `headRepository` leaves `open_keys` empty, and a superseded head
+        # of a listed open PR must still be kept.
+        ctx["open_branches"] = {(p.get("headRefName") or "") for p in prs if p.get("headRefName")}
         # ⛔ A LISTING THAT RETURNED `limit` ROWS MAY BE TRUNCATED, and a superseded head of an
         # unlisted open PR would then look terminal — the one way this arm could cancel live work.
         # `--only` is a one-PR population by construction, so it cannot ever answer it either.
@@ -946,7 +960,8 @@ def read_closed_prs(repo, head_repo, branch):
             return []                                    # still open: no terminal state to prove
         return [{"number": p.get("number") or n,
                  "state": "MERGED" if p.get("merged_at") else "CLOSED",
-                 "closed_at": p.get("merged_at") or p.get("closed_at") or ""}]
+                 "closed_at": p.get("merged_at") or p.get("closed_at") or "",
+                 "head_sha": ((p.get("head") or {}).get("sha") or "")}]
     owner = head_repo.split("/")[0]
     path = "repos/%s/pulls?state=closed&per_page=100&head=%s:%s" % (
         repo, quote(owner, safe=""), quote(branch, safe=""))
@@ -966,8 +981,45 @@ def read_closed_prs(repo, head_repo, branch):
         closed = (p.get("merged_at") or p.get("closed_at") or "")
         got.append({"number": p.get("number"),
                     "state": "MERGED" if p.get("merged_at") else "CLOSED",
-                    "closed_at": closed})
+                    "closed_at": closed,
+                    "head_sha": (head.get("sha") or "")})
     return got
+
+
+def run_proven_terminal(run, pr):
+    """Is THIS run provably covered by the terminal PR? (bool, why). Pure.
+
+    ⛔ A TERMINAL PR PROVES A *BRANCH NAME* DEAD, WHICH IS NOT THE SAME AS PROVING A RUN DEAD. A branch
+    name is reusable: `staging`, `release/2.0` and `fix/x` are pushed again after their PR merges, and
+    a queued run from that push has no PR *yet* — so `(head repository, branch)` alone would cancel
+    live work, and the ledger would then mark it `NEVER` re-triggered, so nothing re-creates it (the
+    push already happened). Measured shape: `ci-queue-hygiene.sh` KEEPs a `staging` line for exactly
+    this reason; this arm must not remove that guard while adding its own.
+
+    So the run is bound to the proving PR by DATA, not by a branch name:
+
+        covered  the run's head IS the PR's head (a merge-flush or re-run of a known-dead head)
+        covered  the run PREDATES the PR's close (nothing it could conclude was still awaited)
+        keep     the run POSTDATES the close and its head is not the PR's head — fresh work on a
+                 reusable branch name (`created_at` is unreadable ⇒ keep: the class cannot be excluded)
+
+    An unreadable timestamp is never "before the close": absence of evidence is a refusal here too.
+    """
+    hs = (run.get("head_sha") or "").strip().lower()
+    ph = (pr.get("head_sha") or "").strip().lower()
+    if hs and ph and hs == ph:
+        return True, "the run's head IS the PR's head"
+    run_ts, close_ts = _ts(run.get("created_at")), _ts(pr.get("closed_at"))
+    if run_ts is None:
+        return False, ("the run's created_at could not be read, so 'created after the close' cannot be "
+                       "excluded")
+    if close_ts is None:
+        return False, "the proving PR's close time could not be read"
+    if run_ts <= close_ts:
+        return True, "the run predates the PR's close"
+    return False, ("a push AFTER PR #%s terminated — head %s is not the PR's head and the run postdates "
+                   "the close %s, so it is fresh work on a reusable branch name" % (
+                       pr.get("number"), hs[:12] or "?", pr.get("closed_at") or "?"))
 
 
 def terminal_verdict(key, prs, now, grace_s):
@@ -989,9 +1041,8 @@ def terminal_verdict(key, prs, now, grace_s):
                              "supersession" % (decisive.get("number"), age, grace_s)
     label = "pr-merged" if decisive.get("state") == "MERGED" else "pr-closed-unmerged"
     return ("cancel", decisive,
-            "%s(#%s, closed %s) — %s PR has no live head, so no reader can ever consume this run" % (
-                label, decisive.get("number"), (decisive.get("closed_at") or "?"),
-                "a merged" if decisive.get("state") == "MERGED" else "a closed"))
+            "%s(#%s, closed %s) — the branch's PR is terminal" % (
+                label, decisive.get("number"), (decisive.get("closed_at") or "?")))
 
 
 def terminal_arm(repo, ctx, threads=6, now=None):
@@ -1016,7 +1067,8 @@ def terminal_arm(repo, ctx, threads=6, now=None):
     if not default_branch:
         return [], [], ("the repository's default branch could not be read — main's runs are never "
                         "cancelled, so the arm cannot tell main from a branch: DISABLED")
-    repo_lc, open_heads, open_keys = repo.strip().lower(), ctx.get("open_heads") or set(), ctx.get("open_keys") or set()
+    repo_lc, open_heads = repo.strip().lower(), ctx.get("open_heads") or set()
+    open_keys, open_branches = ctx.get("open_keys") or set(), ctx.get("open_branches") or set()
     kept, buckets = [], {}
     for r in runs:
         key = run_key(r.get("head_repo"), r.get("branch"))
@@ -1028,7 +1080,13 @@ def terminal_arm(repo, ctx, threads=6, now=None):
             kept.append({"run_id": r.get("id"), "branch": r.get("branch"),
                          "why": "unkeyable — no branch, or a head repository that is not exactly owner/name"})
             continue
-        if (r.get("head_sha") or "").lower() in open_heads or key in open_keys:
+        if (r.get("head_sha") or "").lower() in open_heads or key in open_keys \
+                or (r.get("branch") or "") in open_branches:
+            # ⛔ THREE guards, not one: a CURRENT head, the keyed branch, and the BARE BRANCH NAME of
+            # any open PR. The last one is the fallback that makes the abstention survive a `gh` that
+            # does not return `headRepository` (then every open key is unbuildable) — without it a
+            # SUPERSEDED head of a listed open PR would be cancelled and ledgered `NEVER` re-triggered.
+            # A branch-name match over-keeps when a fork shares the name, which is the safe direction.
             kept.append({"run_id": r.get("id"), "branch": key[1],
                          "why": "open-pr-on-branch — the head-about-to-change arm owns it"})
             continue
@@ -1069,12 +1127,16 @@ def terminal_arm(repo, ctx, threads=6, now=None):
             continue
         state, pr, reason = terminal_verdict(k, prs_by_key.get(k) or [], now, grace_s)
         for r in rs:
-            if state == "cancel":
-                todo.append({"run_id": r.get("id"), "branch": k[1], "head_sha": r.get("head_sha") or "",
-                             "pr": pr["number"], "pr_state": pr["state"], "closed_at": pr["closed_at"],
-                             "reason": reason, "arm": TERMINAL_ARM, "action": TERMINAL_ARM})
-            else:
+            if state != "cancel":
                 kept.append({"run_id": r.get("id"), "branch": k[1], "why": reason})
+                continue
+            covered, why = run_proven_terminal(r, pr)
+            if not covered:
+                kept.append({"run_id": r.get("id"), "branch": k[1], "why": why})
+                continue
+            todo.append({"run_id": r.get("id"), "branch": k[1], "head_sha": r.get("head_sha") or "",
+                         "pr": pr["number"], "pr_state": pr["state"], "closed_at": pr["closed_at"],
+                         "reason": "%s — %s" % (reason, why), "arm": TERMINAL_ARM, "action": TERMINAL_ARM})
     return todo, kept, None
 
 
@@ -1337,6 +1399,13 @@ def main(argv):
         # A flag that narrows a pass that is not running would be a silent no-op: refuse it.
         print("pr-state: --terminal-only needs --suppress (it narrows the cancel pass)", file=sys.stderr)
         return 2
+    if terminal_only and only is not None:
+        # `--only` is a one-PR population, so the open-PR abstention cannot be established and the
+        # terminal arm is not applicable (it is skipped without an error in the `--suppress` path).
+        # Asking for the arm ALONE over that population could only ever cancel nothing, silently.
+        print("pr-state: --terminal-only cannot be combined with --only (a one-PR population cannot "
+              "prove any branch terminal)", file=sys.stderr)
+        return 2
 
     ctx = {}
     try:
@@ -1365,11 +1434,22 @@ def main(argv):
     cancelled, skipped, err = [], [], None
     terminal_todo, terminal_kept = [], []
     if suppress_flag:
-        terminal_todo, terminal_kept, terminal_err = terminal_arm(repo, ctx)
+        if only is not None:
+            # NOT APPLICABLE, not a failure: a `--only` population is one PR, so the open-PR listing it
+            # would have to contradict is not read at all. Skipped WITHOUT an error and without an
+            # exit code, because there is no read that could have been made.
+            terminal_todo, terminal_kept, terminal_err = [], [], None
+        else:
+            terminal_todo, terminal_kept, terminal_err = terminal_arm(repo, ctx)
         if terminal_err:
-            # A DISABLED ARM IS A REFUSAL, NOT A FAILURE: the row arm still ran, and the reason is
-            # named so no reader mistakes "cancelled nothing" for "nothing to cancel".
+            # ⛔ A DISABLED ARM IS NOT "NOTHING TO DO" (#2866 review P1). The arm exists because the
+            # population it drains is the LARGEST dead class in the queue; a pass that could not read
+            # it must not report success, or a cron reads exit 0 as "queue drained" while 63% of the
+            # queue was never examined. This matches the module's own contract ("2 the pass could not
+            # be made … an unreadable read is never 'nothing to do'"), and the work the OTHER arm did
+            # still stands and is reported.
             print("suppress: terminal arm DISABLED — %s" % terminal_err, file=sys.stderr)
+            rc = 2
         if not terminal_only:
             cancelled, skipped, err = suppress(repo, rows, dry_run=dry_run, terminal=terminal_todo)
         else:

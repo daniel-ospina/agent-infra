@@ -106,20 +106,32 @@ purpose — absence of an open PR is not evidence of death — so **this module 
 third queue reader is added.
 
 The premise is different and stronger, not loosened: a run is dead when `(head repository full name,
-branch)` resolves to a PR that is **affirmatively MERGED or CLOSED**, because a terminal PR has no
-live head and no reader can ever consume the run's conclusion. `refs/pull/<N>/head|merge` IS PR N's
-own ref, so that class is read by number instead of by filter.
+branch)` resolves to a PR that is **affirmatively MERGED or CLOSED**. `refs/pull/<N>/head|merge` IS
+PR N's own ref, so that class is read by number instead of by filter.
+
+⛔ **A terminal PR proves a BRANCH NAME dead — which is not the same as proving a RUN dead.** Branch
+names are reusable (`staging`, `release/2.0`, a `fix/x` pushed again after its merge), so the run is
+bound to the proving PR by **data**: it is covered only when its head **IS** the PR's head (a
+merge-flush or re-run of a known-dead head) or when it **PREDATES** the PR's close. A run that
+postdates the close on a head that is not the PR's head is **fresh work with no PR yet** → KEPT (and
+an unreadable `created_at` keeps it too, because the class cannot be excluded). Without that binding,
+the arm would cancel live work and the ledger would then mark it `NEVER` re-triggered while nothing
+re-creates it — the push already happened.
 
 Every ARM 1 refusal is kept verbatim, and ARM 2 adds only refusals that cancel **nothing**: the
-default branch (`main` validates what shipped), `in_progress`, a branch carrying an OPEN PR (the open
-arm owns it), a fork head repository, an **UNKEYABLE** key (no branch, or a head repository that is
-not exactly `owner/name` — never aliased onto a key), **no PR in any state** (absence is not
-evidence), a key **collision** (the REST `head=owner:ref` filter is owner-scoped, so a same-owner
-fork's PR comes back and is dropped), a closed-PR read that **fails or returns a full page**, a
-`workflow_dispatch` run (a human started it), a PR closed inside the **grace window**
-(`PR_STATE_TERMINAL_GRACE_S`, 300 s), and an open-PR population that is not known **complete**
-(`--only`, or a listing that returned `--limit` rows — an unlisted PR's superseded head would
-otherwise look terminal). The arm is then DISABLED, and says why on stderr.
+default branch (`main` validates what shipped), `in_progress`, a branch carrying an OPEN PR (matched
+on its current head, on the keyed branch, **or on the bare branch name** — the last keeps the
+abstention when `gh` returns no `headRepository`), a fork head repository, an **UNKEYABLE** key (no
+branch, or a head repository that is not exactly `owner/name` — never aliased onto a key), **no PR in
+any state** (absence is not evidence), a key **collision** (the REST `head=owner:ref` filter is
+owner-scoped, so a same-owner fork's PR comes back and is dropped), a closed-PR read that **fails or
+returns a full page**, a `workflow_dispatch` run (a human started it), a PR closed inside the **grace
+window** (`PR_STATE_TERMINAL_GRACE_S`, 300 s), a run that postdates the close on another head, and an
+open-PR population that is not known **complete** (a listing that returned `--limit` rows, or an
+unreadable default branch) — then the arm is DISABLED, names why on stderr, and the pass **exits 2**,
+because a pass that could not read the population is never "nothing to do". With `--only` the arm is
+**not applicable** rather than failed: it is skipped, no error, and `--terminal-only --only` is
+refused outright.
 
 ⛔ **A terminal run is never re-triggered** — ledger rows carry `arm=terminal` with the proving PR
 number and state, and `--cancelled` prints `NEVER (PR #N MERGED|CLOSED)` in the re-trigger column
