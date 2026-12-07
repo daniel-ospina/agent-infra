@@ -1491,6 +1491,41 @@ def _(M):
         assert rc == 0, (rc, err)
         arm = json.loads(out)["terminal_arm"]
         assert arm["ran"] is False and arm["not_applicable"] is True and arm["disabled"] is None, arm
+        # (d) THE ARM ACTUALLY RAN — otherwise a hardcoded `ran: False` would keep this test green
+        # while the one consumer the field exists for reads every real drain as "skipped".
+        w.prs([])
+        w.queued_full([{"head_sha": "7" * 40, "id": "901", "branch": "fix/gone", "repo": REPO}])
+        w.run_status("901", "queued")
+        w.closed_pr("fix/gone", 4400, state="MERGED")
+        rc, out, err = w.cli("--repo", REPO, "--suppress", "--json", "--terminal-only")
+        assert rc == 0, (rc, err)
+        arm = json.loads(out)["terminal_arm"]
+        assert arm["ran"] is True and arm["disabled"] is None and arm["not_applicable"] is False, arm
+        assert [r["run_id"] for r in arm["proven_dead"]] == ["901"], arm
+    finally:
+        w.cleanup()
+
+
+@test("queued-unreadable-empty")
+def _(M):
+    """With NO open PRs an unreadable queue still renders `?`, never `0` — `all()` over no rows is vacuous.
+
+    The state is not exotic: every PR merged (so `--state open` is empty) plus one transient/rejected
+    `gh api …/actions/runs?status=queued` — i.e. exactly the state the merged/closed arm exists for.
+    """
+    w = World()
+    try:
+        w.prs([])                                        # no open PR → the vacuous-`all()` shape
+        os.remove(os.path.join(w.dir, "queued-1.json"))   # …and the queue read now fails
+        rc, out, err = w.cli("--repo", REPO)
+        assert rc == 0, (rc, err)
+        assert "? queued runs on ? PRs" in out, out
+        assert "0 queued runs on 0 PRs" not in out, out
+        assert "could not be read" in out, out
+        # The machine-readable surface carries the same fact, or a consumer reads row_count 0.
+        rc, out, err = w.cli("--repo", REPO, "--json")
+        body = json.loads(out)
+        assert body["queue"]["known"] is False and body["queue"]["queued_runs"] is None, body["queue"]
     finally:
         w.cleanup()
 
@@ -1805,6 +1840,18 @@ MUTATIONS = [
      '        print(*a, file=sys.stderr if as_json else sys.stdout)',
      '        print(*a)',
      "`--suppress --json` mixes progress lines into stdout, so the JSON body cannot be parsed"),
+    ("terminal-json-arm-state",
+     '                          "terminal_arm": {"ran": arm_ran,',
+     '                          "terminal_arm": {"ran": False,',
+     "the JSON reports `ran: false` for every pass, so a real drain reads as a skipped arm"),
+    ("queued-unreadable-empty",
+     '    if queued_known is None:\n        queued_known = all(r.get("queued_known", True) for r in rows)',
+     '    if True:\n        queued_known = all(r.get("queued_known", True) for r in rows)',
+     "an EMPTY row set makes the queue flag vacuously known, so an unreadable queue renders 0"),
+    ("queued-unreadable-empty",
+     '                          "queue": {"known": ctx.get("queued_known"),',
+     '                          "queue": {"known": True,',
+     "the JSON claims the queue was read when it was not"),
 ]
 
 

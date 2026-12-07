@@ -32,11 +32,15 @@ python3 tools/fleet/pr_state.py --repo owner/name --suppress --terminal-only   #
 python3 tools/fleet/pr_state.py --repo owner/name --cancelled            # what was cancelled + re-trigger
 ```
 
-⛔ `--json` means **stdout is ONE JSON body** — a `--suppress` pass sends its per-run progress to
-stderr, so the JSON stays parseable. The body's `terminal_arm` block carries `ran`, `not_applicable`
-and `disabled` alongside `proven_dead`/`refused`: an empty `proven_dead` alone cannot distinguish "the
-arm examined the population and proved nothing dead" from "the arm was skipped" or "it was DISABLED",
-and a machine consumer must not read silence as a clean pass.
+⛔ `--json` means **stdout is ONE JSON body for a table or `--suppress` pass** — those passes send their
+per-run progress to stderr, so the JSON stays parseable. (The two OUTPUT modes are their own formats and
+are not JSON: `--action --only <pr>` prints one TSV row, `--cancelled` prints the ledger table.) The
+body's `terminal_arm` block carries `ran`, `not_applicable` and `disabled` alongside
+`proven_dead`/`refused`: an empty `proven_dead` alone cannot distinguish "the arm examined the population
+and proved nothing dead" from "the arm was skipped" or "it was DISABLED", and a machine consumer must
+not read silence as a clean pass. `queue.known` / `queue.queued_runs` carry the inventory read itself
+(`false`/`null` when it FAILED — including when there are no open PRs at all and the row set is empty),
+so a consumer never answers "0 queued" from a read that never happened.
 
 ## The actions
 

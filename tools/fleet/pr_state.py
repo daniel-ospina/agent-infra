@@ -1295,13 +1295,20 @@ def print_cancelled(limit=200):
 TABLE_COLS = ("PR", "HEAD", "ATTESTED", "FIDELITY", "MERGEABLE", "CHECKS", "Q", "ACTION", "REASON")
 
 
-def render_table(rows, repo):
+def render_table(rows, repo, queued_known=None):
     out = []
     with_q = [r for r in rows if r["queued_runs"]]
     # ⛔ A QUEUE READ THAT FAILED RENDERS AS `?`, NEVER `0`. Every row carries the same flag (it is a
     # property of the one inventory read), so it is stated once in the header and once in the Q
     # column; `0` is reserved for a queue that was actually READ and is empty.
-    queued_known = all(r.get("queued_known", True) for r in rows)
+    #
+    # ⛔ AND AN EMPTY ROW SET MAKES `all(...)` VACUOUSLY TRUE (#2866 review, cycle 4). `all()` over no
+    # rows answers "known", so "every PR merged, no open PRs" + a failed queue read rendered
+    # `0 queued runs on 0 PRs` at exit 0 — a measurement where the queue was never read, in exactly
+    # the state the merged/closed arm exists for. The caller's own flag therefore WINS when it has one;
+    # the row-derived value is only the fallback for a caller that has no inventory of its own.
+    if queued_known is None:
+        queued_known = all(r.get("queued_known", True) for r in rows)
     green = sum(1 for r in rows if r["checks_verdict"] == "GREEN")
     red = sum(1 for r in rows if r["checks_verdict"] == "RED")
     hist = {}
@@ -1514,6 +1521,9 @@ def main(argv):
         # invoked" and "DISABLED" — the same defect the text path's `arm_ran` fixed, left uncovered
         # here. `disabled` carries the reason, so a consumer can never read silence as a clean pass.
         print(json.dumps({"repo": repo, "rows": rows,
+                          "queue": {"known": ctx.get("queued_known"),
+                                    "queued_runs": (len(ctx["queued_runs"])
+                                                    if ctx.get("queued_runs") is not None else None)},
                           "suppressed": cancelled, "not_cancelled": skipped,
                           "terminal_arm": {"ran": arm_ran,
                                            "not_applicable": bool(suppress_flag and only is not None),
@@ -1521,7 +1531,7 @@ def main(argv):
                                            "proven_dead": terminal_todo, "refused": terminal_kept},
                           "suppression_error": err}, indent=2, sort_keys=True))
     else:
-        print(render_table(rows, repo))
+        print(render_table(rows, repo, queued_known=ctx.get("queued_known")))
         if suppress_flag:
             print("")
             print("# suppressed %d queued run(s); ledger: %s" % (len(cancelled), ledger_path()))
