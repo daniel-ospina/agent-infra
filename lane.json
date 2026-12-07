@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15472-1796594242-p2892453-b80b8ec2",
+  "_sha": "08336beb0fb5a7e4cea70110faf7e1a8262e1ca7",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15472.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14015-miss-rate-per-tenant"
+    },
+    {
+      "kind": "sha",
+      "value": "0bc32b800a45a213b6a79b89bb238a05d4e4b4b4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15472"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 13915,
+  "ended_at": 1796608157,
+  "exit_code": 0,
+  "heartbeat_at": 1796608157,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15472-1796594242-p2892453-b80b8ec2",
+  "lease_until": 1796644757,
+  "pid": 2892453,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796594242,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15472",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15472"
+}
