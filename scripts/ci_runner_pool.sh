@@ -1961,8 +1961,11 @@ cmd_add() {
   # `start_listener` and here, and a peer `add` claimed and stamped the freed path, this pass would delete
   # the PEER's stamp — its next re-read fails, it refuses rc 4, and the directory the peer made blocks the
   # name until an operator removes it: EMPTY at the pre-copy re-read (which copies nothing — its own message
-  # says so), or holding a PARTIAL COPY at the pre-config one. On a claim that was legitimate. That is the same rule the stamp-failure branch and the `config.sh` re-read
-  # state (a stamp that is not ours is never deleted), applied to the one site that was bypassing it.
+  # says so), or holding a COMPLETE COPY that no `config.sh` ever configured at the pre-config one (a FAILED
+  # `cp` returns rc 2 there and deletes its own partial copy, so "partial copy" is the one state that cannot
+  # be present). All of it on a claim that was legitimate. That is the same rule the stamp-failure branch and
+  # the `config.sh` re-read state (a stamp that is not ours is never deleted), applied to the one site that
+  # was bypassing it.
   claim_is_ours "$dir" "$claim_token" && rm -f "$dir/.claim"
   log_line "added name=$name dir=$dir listener_pid=$(listener_pid "$dir")"
   return 0
