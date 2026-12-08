@@ -2320,9 +2320,8 @@ assert_eq "$(listeners_for "$RUNNER_ROOT/pi-runner-race")" "1" "and exactly one 
 #   the path at all, which is the OTHER branch, and the arm would then prove less than it claims. The create is
 #   synchronous, so there is no race here: this arm is deterministic by construction (#4282's requirement —
 #   an arm that reds both ways re-manufactures the flake this PR exists to end).
-# ⛔ PATH IS SET VIA `env`, NOT AS A PREFIX TO `run`. An assignment before a shell FUNCTION call persists in the
-#   calling shell, so `PATH=… run add` would leave this shim on PATH for every later case — a fixture that
-#   silently changes the subject of the rest of the suite.
+# ⛔ PATH IS SET VIA `env` SO THE SHIM REACHES ONLY THE POOL CHILD THIS ARM INVOKES — the suite's own PATH
+#   is never touched, so no later case can inherit the shim.
 echo "── add: mkdir REFUSED and the name released again ──"
 fresh_pool claimrel; reset_logs
 CLAIMREL_MKDIR="$(command -v mkdir)"; CLAIMREL_RMDIR="$(command -v rmdir)"

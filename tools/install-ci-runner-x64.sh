@@ -124,8 +124,8 @@
 #          `<root>/gh-runner-x64-2/.runner` and exited 4, and the pass recorded action-failed
 #          although the runner existed. Two passes adding the same index is a REAL condition here —
 #          the caller takes no inter-pass lock and its own docs note passes racing.
-#        · rc 4 with NO `.runner` → exit 8, SLOT UNUSABLE. All three sub-states land here because the
-#          caller's response is identical for all three — skip this index, ask for the next free one
+#        · rc 4 with NO `.runner` → exit 8, SLOT UNUSABLE. All four sub-states land here because the
+#          caller's response is identical for all four — skip this index, ask for the next free one
 #          — and the difference between them is the MESSAGE, never the channel:
 #            – the path APPEARED during this call: a peer won the race for this index.
 #            – the path PRE-EXISTED with no `.runner`: a peer's add mid-flight, or a stale leftover
@@ -136,6 +136,9 @@
 #              the caller's `Path.exists()` follows the link and says FREE, so the two tools disagree
 #              about the same bytes and only a human can break the tie. The caller still skips it, so
 #              the rest of the box can grow; the slot stays named in the record for that human.
+#            – `mkdir` was REFUSED while the path is ABSENT at the re-read: another pass claimed this
+#              name and released it again, so there is NO registration to restart — the caller skips
+#              this index exactly as for the other three.
 #          ⛔ NEITHER 2 NOR 6: 2 is the caller's capacity-answer channel (a lost race is not an answer
 #          about capacity — it paged a human about arithmetic), and 6 is a FAILURE, which stopped the
 #          fill loop dead and made one leftover directory a permanent block on the whole box.
@@ -408,7 +411,8 @@ case "$rc" in
        err "guard-refused by pool tool for slot $COUNT name=$NAME (nothing added): another pass took this slot while this add ran — $DIR appeared during the call; retry on the next pass, or run: bash $POOL_TOOL restart --name $NAME"
      else
        # ⛔ THE FOURTH SENTENCE, AND THE ONE THIS ARM WAS MISSING (agent-infra#4363 P2-2). `ci_runner_pool.sh::add`
-       # returns rc 4 from TWO different facts, and this file used to answer both with the sentence above —
+       # returns rc 4 from four facts, TWO of which are reachable when the path was absent beforehand; this file
+       # used to answer both of those with the sentence above —
        # *"$DIR appeared during the call"* — for every call where the path was absent beforehand. The pool's
        # newer rc-4 path in the pool's `add` answers when `mkdir` was REFUSED and the re-read **measured that the path did
        # not appear**: another pass claimed the name and released it again inside its own window, or an operator
