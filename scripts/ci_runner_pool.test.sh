@@ -2241,7 +2241,21 @@ race_gate="$T/race-go.$$"; rm -f "$race_gate"
 #   witness by name; the CONCURRENT arm in `rail-run.test.sh` got the same treatment in #4278.)
 race_launch() {
   : >"$T/race-$1.ready"
-  while [ ! -e "$race_gate" ]; do sleep 0.01; done
+  # ⛔ THE WITNESS FOR THE CONSTRUCT, AND IT MUST BE RECORDED HERE. The row the parent checks below is
+  #   worth nothing if it infers "the barrier held" from the absence of an rc file: `add` takes ~1-3 s
+  #   and the launchers park for ~10 ms, so a launcher that IGNORED the gate entirely would also have no
+  #   rc at check time — the row would be green for the exact regression it names. So each launcher
+  #   records the state of the gate AT THE INSTANT IT STARTS WAITING: if it already exists, the barrier
+  #   is PRE-RELEASED and the arm is measuring fork order, not a collision.
+  #   (`scripts/rail-run.test.sh:280-296` records that regression: an earlier revision created the gate
+  #   before the waiters forked, both subshells were pre-released, and NO EDIT COULD EVER REDDEN IT —
+  #   review P2-1 at a35ad9570f.)
+  [ -e "$race_gate" ] && : >"$T/race-$1.prereleased"
+  # Bounded on THIS side too: the parent's own wait cannot help a launcher whose parent is SIGKILLed
+  # (CI cancel, a job timeout, `timeout -s KILL`), and this loop used to park for ever — a hang no trap
+  # in this file cleans up, because `cleanup()` only kills `bin/Runner.Listener`. 600 x 10 ms = 6 s.
+  race_park=0
+  while [ ! -e "$race_gate" ] && [ "$race_park" -lt 600 ]; do sleep 0.01; race_park=$((race_park + 1)); done
   FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 bash "$POOL" add --name pi-runner-race >/dev/null 2>"$T/race-$1.err"
   echo $? >"$T/race-$1.rc"
 }
@@ -2258,17 +2272,14 @@ while [ "$race_ready" -lt 2 ] && [ "$race_budget" -lt 300 ]; do
   sleep 0.01; race_budget=$((race_budget + 1))
  done
 [ "$race_ready" -ge 2 ] || echo "  ⚠️ both launchers did not reach the barrier in 3s — released anyway (the arm still asserts the property)"
-# ⛔ THE BARRIER IS ASSERTED, NOT ASSUMED. `scripts/rail-run.test.sh:280-296` is the same construct and
-#   it learned this the hard way: an earlier revision CREATED the gate file before the waiters forked,
-#   so both were PRE-RELEASED, the release was still fork-ordered, and NO EDIT COULD EVER REDDEN IT
-#   (review P2-1 at a35ad9570f). Here the gate is `rm -f`'d above and written ONLY on the release line
-#   below, so a launcher cannot pass it early — and this row PROVES that instead of trusting it: while
-#   the gate is still closed, neither launcher may have produced its rc. A red here means the CONSTRUCT
-#   the arm is built on broke, not the property under test.
-if [ -e "$T/race-a.rc" ] || [ -e "$T/race-b.rc" ]; then
-  bad "CONCURRENT: the add barrier HELD — no launcher finished before release"
+# ⛔ THE BARRIER IS ASSERTED, NOT ASSUMED — and asserted on EVIDENCE THAT DISCRIMINATES. The gate is
+#   `rm -f`'d above and written ONLY on the release line below, so a launcher cannot pass it early; this
+#   row checks the one fact that would falsify that (a launcher finding the gate already present), which
+#   is the a35ad9570f shape. A red here means the CONSTRUCT broke, not the property under test.
+if [ -e "$T/race-a.prereleased" ] || [ -e "$T/race-b.prereleased" ]; then
+  bad "CONCURRENT: the add barrier HELD — neither launcher found the gate already open"
 else
-  ok "CONCURRENT: the add barrier HELD — no launcher finished before release"
+  ok "CONCURRENT: the add barrier HELD — neither launcher found the gate already open"
 fi
 : >"$race_gate"
 wait "$race_a" "$race_b"

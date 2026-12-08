@@ -1642,7 +1642,7 @@ cmd_status() {
 }
 
 cmd_add() {
-  local name="" dir token rc
+  local name="" dir token rc probe
   while [ $# -gt 0 ]; do
     case "$1" in
       --name) take_name_value add "$#" "${2:-}" || return 1; name="${2:-}"; shift 2 ;;
@@ -1742,25 +1742,31 @@ cmd_add() {
     fi
     # ⛔ A REFUSED CLAIM IS NOT A TEMPLATE FAILURE, EVEN IF THE PATH IS GONE BY THE TIME WE RE-READ IT.
     # The `-e` probe above is a SECOND read, and it is not the one that decided: `mkdir` refused, and
-    # then a winner that claimed this name and RELEASED it in its own window (the eleven paths between
-    # the claim and `start_listener` that `rm -rf "$dir"`) leaves that probe reading an absent path —
-    # so the loser fell through to `template-copy-failed`, a report about a template it never tried to
-    # copy, for a name another pass had just taken. Worse than the false `why=`: the loser's ANSWER
-    # depended on the winner's later fate, so one box condition could make BOTH passes refuse a name
-    # that was free (measured on CI: `exactly ONE of two concurrent adds succeeds (got: 0, want: 1)`,
-    # all four counters zero, 137 ms — neither add reached `config.sh`).
-    # ⛔ SO THE QUESTION IS ASKED AS A POSITIVE MEASUREMENT, NOT AN INFERENCE: create a brand-new
-    # directory beside it. If the parent accepts a fresh name NOW, then `$dir` could not be created for
-    # the only reason that is not about the box — another pass held it — and the answer is "that name is
-    # taken", which is what the loser actually observed. If the parent refuses a fresh name too, the
-    # claim failure IS a box condition and `cannot-act` is the honest report.
-    # ⛔ NOT A LOCK AND NOT A RETRY: the probe carries no `.runner`, so `registered_dirs` never counts it
-    # as a slot, and taking the name here would make the loser a second registration — the exact thing
-    # this arm exists to prevent.
-    probe="$RUNNER_ROOT/.claim-probe.$$.$RANDOM"
-    if mkdir "$probe" 2>/dev/null; then
-      rmdir "$probe" 2>/dev/null || true
-      err "name-unavailable name=$name path=$dir was claimed by another pass and released again while this add ran (mkdir was refused, and the path was already gone when it was re-read) — use restart"; return 4
+    # the path can be legitimately absent again before the re-read — an operator `rm -rf`, or a pass
+    # that claimed and released this name inside its own window. Reporting `template-copy-failed` there
+    # is a statement about a template this pass never tried to copy, and it hid the one reading that
+    # mattered behind a `why=` that points at the wrong subsystem.
+    # ⛔ SO THE QUESTION IS ASKED AS A MEASUREMENT, AND THE MEASUREMENT IS A REAL DICHOTOMY: `mkdir` the
+    # SAME NAME WITH ONE CHARACTER APPENDED. That is a fresh, unique path (never the claimed one, never a
+    # name another pass is working on) and it is strictly LONGER than `$dir`, so:
+    #   • it SUCCEEDS  ⇒ a path of length len($dir)+1 is creatable in this parent, therefore length,
+    #                    permissions and free space cannot explain the failure of the SHORTER path —
+    #                    another pass was involved, and "that name is taken" is what this pass observed;
+    #   • it FAILS     ⇒ the parent or the path length is the cause (ENOSPC, EROFS, EACCES,
+    #                    ENAMETOOLONG — `valid_name` sets no length bound, so `add --name <300 chars>`
+    #                    is a legal name whose own path is too long), and `cannot-act` is honest.
+    # ⛔ A PLAIN SIBLING PROBE WAS NOT A DICHOTOMY AND IS NOT USED: a fresh SHORT name in the same parent
+    # succeeds while the real path is over PATH_MAX, which reported a too-long name as "taken — use
+    # restart", a remedy that cannot work (there is no registration to restart).
+    # ⛔ A FILE, NOT A DIRECTORY. `registered_dirs` counts directories, and its UNREADABLE arm
+    # (`:717`) counts a dir it cannot inspect as capacity — so a leaked probe DIRECTORY is one
+    # unsearchable-inode away from being counted against the ceiling, while a file is never a member
+    # (`[ -d "$d" ]` excludes it by construction). The probe is removed immediately either way, and a
+    # pass killed in between leaves an inert file rather than pool capacity.
+    probe="$RUNNER_ROOT/${name}x"
+    if : 2>/dev/null >"$probe"; then
+      rm -f "$probe" 2>/dev/null || true
+      err "name-unavailable name=$name path=$dir was refused by mkdir and was already absent when it was re-read, while a longer fresh path in $RUNNER_ROOT was creatable — another pass took this name and released it again; use restart"; return 4
     fi
     # ⛔ THE PRIMARY LINE IS LEFT EXACTLY AS IT WAS, because `tests/install-ci-runner-x64/run.sh`
     #   QUOTES it (`for _pool_line in … "cannot-act why=template-copy-failed from=/tpl to=/root/n
@@ -1769,7 +1775,7 @@ cmd_add() {
     #   one — documentation drift introduced by this very fix. The box evidence goes on its OWN line,
     #   which carries no `why=` token, so the adapter's classification is untouched.
     err "cannot-act why=template-copy-failed from=$RUNNER_TEMPLATE to=$dir (the instance dir could not be created)"
-    err "box-unresponsive path=$RUNNER_ROOT (a brand-new directory $probe could not be created there either, so this is the parent, not the name)"; return 2
+    err "box-unresponsive path=$RUNNER_ROOT (a longer fresh path $probe could not be created there either, so the cause is the parent or the path length, not another pass)"; return 2
   fi
   # ⛔ THE CEILING IS RE-READ AFTER THE NAME IS CLAIMED. The gate above is a SNAPSHOT taken before the
   # token mint, so two passes adding DIFFERENT names both clear it and the box ends ABOVE the owner's
