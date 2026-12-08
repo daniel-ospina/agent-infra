@@ -1759,9 +1759,14 @@ cmd_add() {
     # ⚠️ Residuals:
     #   (a) the probe's own component is TWO CHARACTERS LONGER than `$dir`'s, so anything that makes it fail
     #       while `$dir` was merely taken reads as rc 2 where rc 4 was true. Fail-closed (nothing is
-    #       registered), but it is a wrong `why=`, which is the defect this branch exists to remove. Three
-    #       reachable causes: a stale probe; a file an operator parked there; an install `add` cannot mint.
-    #       The fourth is the length band the two characters create — measured on a box whose `NAME_MAX` is
+    #       registered), but it is a wrong `why=`, which is the defect this branch exists to remove. FOUR
+    #       reachable causes, and this list must agree with the `box-unresponsive` sentence below, which is
+    #       the same list: a stale probe; a FILE OR DIRECTORY an operator parked there (the probe is a
+    #       `mkdir`/`rmdir` directory, so a directory blocks it exactly as a file does); a LIVE PEER PROBE
+    #       (`$probe` is a pure function of the NAME, so two passes adding the SAME name share it and that
+    #       occupant can be the other pass — #4363 review round 4, P3: it was named in the sentence below
+    #       and missing here); and an install `add` cannot mint.
+    #       The fifth is the length band the two characters create — measured on a box whose `NAME_MAX` is
     #       255: a name of 250-253 characters still reads rc 4 (probe component <= 255), and 254-255 reads
     #       rc 2 because the probe component is then 256-257. (At 256 and above the name's own component is
     #       already over `NAME_MAX`, which is the preceding sentence's case, not this band.) The
