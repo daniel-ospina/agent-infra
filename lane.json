@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-mint2-4307-1796755736-p2810885-9d8881fa",
+  "_sha": "02b6cbdb248918afca6fb54c183196eecf3aaf44",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/mint2-4307.log"
+    },
+    {
+      "kind": "branch",
+      "value": "pr4307-mint"
+    },
+    {
+      "kind": "sha",
+      "value": "10b7b37c139c204eb976c51c27a582bd66d8f0be"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/mint-4307"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 1700,
+  "duration_s": 296,
+  "ended_at": 1796756032,
+  "exit_code": 0,
+  "heartbeat_at": 1796756032,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-mint2-4307-1796755736-p2810885-9d8881fa",
+  "lease_until": 1796757732,
+  "pid": 2810885,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796755736,
+  "state": "DONE",
+  "tag": "mint2-4307",
+  "worktree": "/home/cmux/agent-infra/.worktrees/mint-4307"
+}
