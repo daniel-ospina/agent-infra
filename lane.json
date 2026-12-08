@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 1700,
+  "exit_code": null,
+  "heartbeat_at": 1796754404,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-mint-4307-1796754404-p2665770-2c6f6e7c",
+  "lease_until": 1796756104,
+  "pid": 2665770,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796754404,
+  "state": "RUNNING",
+  "tag": "mint-4307",
+  "worktree": "/home/cmux/agent-infra/.worktrees/mint-4307"
+}
