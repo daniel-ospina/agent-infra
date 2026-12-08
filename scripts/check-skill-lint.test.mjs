@@ -22,6 +22,10 @@
  *   (f) name≠dir with quoted-name regression (quote-aware data)
  *   (f2) issue-381 structural rules (subjects.team + mandatory blocks)
  *   (g) 122-tree sweep: validator over skills/ → ZERO findings
+ *   (h) #4356 model-visible registry baseline: a skill landing VISIBLE without a
+ *       baseline update fails; landing HIDDEN is free; identification follows pi
+ *       (frontmatter name, no descent past a directory's own SKILL.md); a deleted
+ *       declaration is a fail-open; a tree that does not ship the gate is not graded
  * The pi-pin lockstep tripwires live in scripts/check-pi-pin-lockstep.mjs.
  *
  * Repo-convention harness: node:assert, custom test() with ✅/❌ markers,
@@ -355,6 +359,390 @@ test("CLI over the live tree → '0 issue(s). Clean.' exit 0", () => {
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /0 issue\(s\)\./);
   assert.match(r.stdout, /Clean\./);
+});
+
+// ── (h) model-visible registry baseline (#4356) ────────────────────────────
+// The behaviour under test is "the set of skills pi ADVERTISES is a reviewed budget,
+// not a drift". The incident: #412 pinned 76 visible, the registry advertised 103, and
+// nothing reported the change. Each test below is one behaviour a reviewer must be able
+// to trust — the fail-open directions (a visible addition that passes, a gate that can be
+// switched off with one deleted file) get their own.
+section("model-visible registry baseline — growth is a deliberate act (#4356)");
+
+const VALID_SKILL = (name, extra = "") =>
+  `---\nname: ${name}\ndescription: "A test skill."\nsubjects.team: organisation-design-team\n${extra}---\n` +
+  `> ⛔ **This skill MUST be read in full.**\n\nbody\n\nContinue following the workflow\n`;
+
+/** The gate's own modules, copied so the tmp tree OWNS the check (ownership is by realpath). */
+const GATE_MODULES = ["check-skill-lint.mjs", "is-main.mjs", "frontmatter-validate.mjs"];
+
+/**
+ * A tmp repo that ships the gate: skills/ + scripts/ (the real layout). `baselineNames`
+ * undefined ⇒ no declaration file at all. `rootFiles` are written as `skills/<name>.md` —
+ * pi's flat layout, where a DIRECT `.md` child of the skills root is a skill.
+ */
+function tmpRepo(skills, baselineNames, rootFiles = {}, opts = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "skill-vis-baseline-test-"));
+  fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+  for (const m of GATE_MODULES) {
+    fs.copyFileSync(path.join(REPO_ROOT, "scripts", m), path.join(root, "scripts", m));
+  }
+  // Ownership is DECLARED (#4356 review round 2, finding 4): a tree is the declaration's
+  // owner only if it is the repo this gate ships from. A fixture that wants enforcement
+  // must therefore say so — which is also the shape every consumer carries.
+  if (opts.packageName !== null) {
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: opts.packageName ?? "agent-infra", version: "0.0.0" }, null, 2)
+    );
+  }
+  for (const [rel, content] of Object.entries(skills)) {
+    const full = path.join(root, "skills", rel, "SKILL.md");
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
+  for (const [name, content] of Object.entries(rootFiles)) {
+    fs.mkdirSync(path.join(root, "skills"), { recursive: true });
+    fs.writeFileSync(path.join(root, "skills", `${name}.md`), content);
+  }
+  if (baselineNames) {
+    fs.writeFileSync(
+      path.join(root, "scripts", "skill-visibility-baseline.tsv"),
+      `# declared\n\n${baselineNames.map((n) => `${n}\n`).join("")}`
+    );
+  }
+  return root;
+}
+
+const runGate = (root, extra = []) =>
+  spawnSync(process.execPath, [path.join(root, "scripts", "check-skill-lint.mjs"), "--repo", root, ...extra], {
+    cwd: root,
+    encoding: "utf8",
+  });
+
+const decl = (root) => path.join(root, "scripts", "skill-visibility-baseline.tsv");
+
+test("declared set matches the tree → clean, and the cost is reported", () => {
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha") }, ["alpha"]);
+  const r = runGate(root);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /visibility-baseline/);
+  assert.match(r.stdout, /Model-visible registry: 1 visible \/ 0 hidden \/ \d+ B block/);
+});
+
+test("a flat skills/<name>.md is measured exactly like a skill directory", () => {
+  // pi loads DIRECT `*.md` children of the skills root (includeRootFiles). A walker that
+  // saw only SKILL.md let the flat layout — the shape most agent-skills distributions
+  // ship — grow the advertised set with no baseline line and no finding.
+  const grown = tmpRepo({ alpha: VALID_SKILL("alpha") }, ["alpha"], { flat: VALID_SKILL("flat") });
+  const r = runGate(grown);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /\[P0\] visibility-baseline/);
+  assert.match(r.stdout, /newly ADVERTISED[^:]*: flat/);
+
+  // …and a root `.md` that is not a skill (no description) is never demanded.
+  const notASkill = tmpRepo({ alpha: VALID_SKILL("alpha") }, ["alpha"], {
+    notes: "# just a note, no frontmatter\n",
+  });
+  const ok = runGate(notASkill);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+});
+
+test("a copy of the gate in a consumer repo is never graded against agent-infra's names", () => {
+  // `eldato` keeps a real tracked COPY of check-skill-lint.mjs beside its own 97-skill
+  // skills tree. Layout alone made it the "owner" of a declaration it never had, so its
+  // next reconciliation got an unearnable [P0] ... is missing (#4356 review finding 4).
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha") }, null, {}, { packageName: "eldato" });
+  const r = runGate(root);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /\[P0\] visibility-baseline/);
+  assert.match(r.stdout, /NOT ENFORCED/);
+  assert.match(r.stdout, /ships a COPY of the gate/);
+
+  // …and the same copy cannot rewrite a declaration it does not own.
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 2);
+});
+
+test("--emit-baseline preserves the existing header — a rewrite touches the NAMES only", () => {
+  // The inspected tool's own remedy must not undo the reviewed file. Regenerating the header
+  // silently re-instated a corrected claim and deleted a disclaimer (#4356 review round 2,
+  // finding 1) — this is the test whose absence let that happen.
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, ["alpha"]);
+  const bespoke = "# hand-reviewed header\n#\n# ⚠️ a disclaimer a rewrite must not delete\n";
+  fs.writeFileSync(decl(root), `${bespoke}\nalpha\n`);
+
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 0);
+  const after = fs.readFileSync(decl(root), "utf8");
+  assert.equal(after, `${bespoke}\nalpha\nomega\n`);
+
+  // idempotent: a second emit changes nothing, so header churn cannot ride along
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 0);
+  assert.equal(fs.readFileSync(decl(root), "utf8"), after);
+});
+
+test("stdout's FIRST whitespace-delimited token is the checked count, on every reporting path", () => {
+  // The shipped consumer block (skills/post-deploy-verify/infra-verify/SKILL.md) reads
+  // `n=${out%% *}` and refuses on `*[!0-9]*`. A report line printed BEFORE the count line made
+  // that token `Model-visible`, so the consumer's fail-closed arm fired and skill-lint
+  // verification died in every tree running the shipped skill — including agent-infra's own
+  // `verify` job, 94/4 at the PR head against 98/0 on the base (#4359 review round 5, blocking
+  // 1). This arm is the missing one that let a report line silently retire a consumer.
+  const firstTokenIsCount = (r, what) => {
+    const first = r.stdout.split(/\s+/)[0];
+    assert.match(first, /^\d+$/, `${what}: stdout's first token is not the checked count — got ${JSON.stringify(first)} from ${JSON.stringify(r.stdout.slice(0, 120))}`);
+    assert.ok(Number(first) > 0, `${what}: checked count is 0`);
+  };
+
+  // (a) enforced path — a declaration is owned and clean, so the registry summary prints.
+  firstTokenIsCount(runGate(tmpRepo({ alpha: VALID_SKILL("alpha") }, ["alpha"])), "enforced");
+
+  // (b) the `ℹ not-advertised` note is a second line that used to print before the count.
+  firstTokenIsCount(
+    runGate(tmpRepo({ alpha: VALID_SKILL("alpha") }, ["alpha"], { notes: "# not a skill\n" })),
+    "enforced + not-advertised note",
+  );
+
+  // (c) NOT ENFORCED path — a consumer that ships a copy of the gate.
+  firstTokenIsCount(runGate(tmpRepo({ alpha: VALID_SKILL("alpha") }, null, {}, { packageName: "eldato" })), "not-enforced");
+});
+
+test("--emit-baseline keeps BOTH prose blocks when the declaration carries a BOM", () => {
+  // `headerLines` tested the UNTRIMMED line, so a leading U+FEFF made the first `#` line read as
+  // a name line: the lead block came back empty, `renderBaseline` wrote names only, and it exited
+  // 0 with a success message. `readBaseline` trims, so the check kept passing on the headerless
+  // file — the reviewed rationale deleted, silently, by the tool's own printed remedy. A `.tsv`
+  // is exactly what an editor/Excel round-trip adds a BOM to (#4359 review round 5, blocking 2).
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, null);
+  fs.writeFileSync(
+    decl(root),
+    "\uFEFF# hand-reviewed header\n#\n# ⚠️ a disclaimer a rewrite must not delete\n\nalpha\n# a trailing note after the names\n",
+  );
+
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 0);
+  const lines = fs.readFileSync(decl(root), "utf8").split("\n");
+  assert.ok(lines.includes("# hand-reviewed header"), "the header was deleted by --emit-baseline");
+  assert.ok(lines.includes("# ⚠️ a disclaimer a rewrite must not delete"), "the header disclaimer was deleted");
+  assert.ok(lines.includes("# a trailing note after the names"), "prose AFTER the names was deleted");
+  assert.ok(!fs.readFileSync(decl(root), "utf8").startsWith("\uFEFF"), "the BOM should be dropped, not carried");
+  // …and the names are still rewritten (a preserved header must not mean a frozen file).
+  assert.deepEqual(
+    lines.map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#")),
+    ["alpha", "omega"],
+    "the emitted declaration does not carry the measured names",
+  );
+});
+
+test("the COMMITTED declaration is a fixed point of --emit-baseline (byte-identical)", () => {
+  // The arm the review named as missing: an emit round-trip against the real file, not a
+  // synthetic header. The synthetic test above proves preservation; this proves the committed
+  // artifact — every paragraph of reviewed prose, the separator, the trailing newline — comes
+  // back EXACTLY as reviewed. Any renderer that regenerates or reflows the header reddens here,
+  // which is the defect that survived a fix round (#4356 review round 3, blocking finding 1).
+  const committed = fs.readFileSync(path.join(REPO_ROOT, "scripts", "skill-visibility-baseline.tsv"), "utf8");
+  const names = committed
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "" && !l.startsWith("#"));
+  assert.ok(names.length > 50, `expected the real declared set, read ${names.length} names`);
+
+  // Hermetic: the tree is rebuilt from the DECLARED names, so this asserts the renderer against
+  // the committed bytes without depending on the live skills/ tree's contents.
+  const root = tmpRepo(Object.fromEntries(names.map((n) => [n, VALID_SKILL(n)])), null);
+  fs.writeFileSync(decl(root), committed);
+
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 0);
+  assert.equal(
+    fs.readFileSync(decl(root), "utf8"),
+    committed,
+    "--emit-baseline rewrote the committed declaration — the printed remedy must be a no-op on a correct file",
+  );
+});
+
+test("--emit-baseline that cannot write exits 2, not 1 (1 means findings)", () => {
+  // `--help` documents 2 for a failed write. It used to throw, and node exits 1 — the same code
+  // as "lint issues found", so an operator could not tell a write failure from a finding
+  // (#4356 review round 3, finding 2).
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha") }, ["alpha"]);
+  fs.chmodSync(decl(root), 0o444);
+  try {
+    const r = runGate(root, ["--emit-baseline"]);
+    if (process.getuid && process.getuid() === 0) return; // root ignores the mode bits
+    assert.equal(r.status, 2, `want 2 (write failed), got ${r.status}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /could not write/);
+  } finally {
+    fs.chmodSync(decl(root), 0o644);
+  }
+});
+
+test("a skill landing VISIBLE without a baseline update fails, naming it (the incident)", () => {
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, ["alpha"]);
+  const r = runGate(root);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /\[P0\] visibility-baseline/);
+  assert.match(r.stdout, /newly ADVERTISED[^:]*: omega/);
+  assert.doesNotMatch(r.stdout, /newly ADVERTISED[^:]*: alpha/, "only the new name is named");
+});
+
+test("the same skill landing HIDDEN needs no baseline change (#412's lever stays free)", () => {
+  const root = tmpRepo(
+    { alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega", "disable-model-invocation: true\n") },
+    ["alpha"]
+  );
+  const r = runGate(root);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /1 visible \/ 1 hidden/);
+});
+
+test("identification is pi's: frontmatter name first, NOT the directory", () => {
+  // Live case: skills/planning/shared/research/ is the skill `shared-research`, while
+  // skills/research/ is `research`. Keying by directory collapses the two into one
+  // declaration line, so `shared-research` becoming visible would pass unseen.
+  const root = tmpRepo(
+    {
+      research: VALID_SKILL("research"),
+      "planning/shared/research": VALID_SKILL("shared-research"),
+    },
+    ["research"]
+  );
+  const r = runGate(root);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /newly ADVERTISED[^:]*: shared-research/);
+});
+
+test("a SKILL.md under a directory that has its own is NOT a skill (pi does not descend)", () => {
+  // pi returns after loading a directory's own SKILL.md, so the live
+  // skills/post-deploy-verify/*/SKILL.md files are not advertised. A walker that
+  // recursed would demand a line for a skill no model ever sees.
+  const root = tmpRepo(
+    { holder: VALID_SKILL("holder"), "holder/nested": VALID_SKILL("nested") },
+    ["holder"]
+  );
+  const r = runGate(root);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /1 visible \/ 0 hidden/);
+});
+
+test('a QUOTED "true" does not hide (pi compares === true) — not a false green', () => {
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha", 'disable-model-invocation: "true"\n') }, []);
+  const r = runGate(root);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /newly ADVERTISED[^:]*: alpha/);
+});
+
+test("hiding a declared skill also fails — set equality, not growth-only", () => {
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha", "disable-model-invocation: true\n") }, ["alpha"]);
+  const r = runGate(root);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /no longer advertised or gone[^:]*: alpha/);
+});
+
+test("two skills claiming one name is an unmeasurable budget, not a silent drop", () => {
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha"), "pack/alpha": VALID_SKILL("alpha") }, ["alpha"]);
+  const r = runGate(root);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /two skills claim the name 'alpha'/);
+});
+
+test("--emit-baseline REFUSES to empty a declaration that declares something", () => {
+  // A declaration is repo-wide, but `--skills-dir` can point at a SUBDIRECTORY: emitting from
+  // there measured 0 skills, wrote `0` names over the reviewed declaration and exited 0 — the
+  // artifact destroyed, with a success message (#4356 review round 4, finding 1).
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha") }, ["alpha"]);
+  fs.mkdirSync(path.join(root, "skills", "planning"), { recursive: true });
+  const before = fs.readFileSync(decl(root), "utf8");
+  const r = runGate(root, ["--skills-dir", path.join(root, "skills", "planning"), "--emit-baseline"]);
+  assert.equal(r.status, 2, `want 2 (refused), got ${r.status}: ${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /refusing to rewrite/);
+  assert.equal(fs.readFileSync(decl(root), "utf8"), before, "the declaration was damaged by a refused emit");
+});
+
+test("ownership is not a one-keystroke off-switch: a declaration beside the gate is enough", () => {
+  // Deleting `package.json`, or just its `name` key, used to turn enforcement off silently — the
+  // same class this file argues must be a P0, one key away (#4356 review round 4, finding 2).
+  const nameless = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, ["alpha"]);
+  fs.writeFileSync(path.join(nameless, "package.json"), JSON.stringify({ version: "0.0.0" }));
+  const r1 = runGate(nameless);
+  assert.equal(r1.status, 1, `drift must still be enforced: ${r1.stdout}`);
+  assert.match(r1.stdout, /newly ADVERTISED[^:]*: omega/);
+
+  const noManifest = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, ["alpha"]);
+  fs.unlinkSync(path.join(noManifest, "package.json"));
+  assert.equal(runGate(noManifest).status, 1);
+
+  // …and a tree that only carries a COPY of the gate, with no declaration, is still not graded.
+  const copyOnly = tmpRepo({ alpha: VALID_SKILL("alpha") }, null, {}, { packageName: null });
+  const r3 = runGate(copyOnly);
+  assert.equal(r3.status, 0, r3.stdout + r3.stderr);
+  assert.match(r3.stdout, /NOT ENFORCED/);
+  assert.match(r3.stdout, /no owner marker/);
+});
+
+test("a consumer whose scripts/ is SYMLINKED into agent-infra is never graded", () => {
+  const consumer = fs.mkdtempSync(path.join(os.tmpdir(), "skill-vis-symlink-test-"));
+  fs.symlinkSync(path.join(REPO_ROOT, "scripts"), path.join(consumer, "scripts"), "dir");
+  const full = path.join(consumer, "operations", "skills", "alpha", "SKILL.md");
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, VALID_SKILL("alpha"));
+
+  // invoked THROUGH the symlink, so the gate's realpath is agent-infra's while the skills are the
+  // consumer's own — the shape tortoise and premise-labs carry.
+  const gate = path.join(consumer, "scripts", "check-skill-lint.mjs");
+  const r = spawnSync(process.execPath, [gate, "--repo", consumer], { cwd: consumer, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /NOT ENFORCED/);
+  assert.doesNotMatch(r.stdout, /\[P0\] visibility-baseline/);
+  // and it cannot rewrite agent-infra's declaration from here
+  assert.equal(
+    spawnSync(process.execPath, [gate, "--repo", consumer, "--emit-baseline"], { cwd: consumer, encoding: "utf8" }).status,
+    2,
+  );
+});
+
+test("a DIRECTORY named SKILL.md does not shadow the real skills beneath it (pi recurses)", () => {
+  // pi requires SKILL.md to be a FILE; a `SKILL.md/` directory falls through to recursion. The
+  // walker only checked the NAME, so it shadowed x's real skills — pi advertised `y`, the budget
+  // never demanded it, and the frontmatter lint stayed green: fail-open, one predicate wide
+  // (#4356 review round 4, finding 3).
+  const root = tmpRepo({ "x/y": VALID_SKILL("y") }, ["y"]);
+  fs.mkdirSync(path.join(root, "skills", "x", "SKILL.md"), { recursive: true });
+  const r = runGate(root);
+  assert.equal(r.status, 0, `y must still be advertised: ${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /1 visible/);
+});
+
+test("--emit-baseline rewrites the declaration and clears the finding", () => {
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, ["alpha"]);
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 0);
+  assert.equal(runGate(root).status, 0);
+  assert.match(fs.readFileSync(decl(root), "utf8"), /^(alpha|omega)$/m);
+});
+
+test("DELETING the declaration fails — a one-file off-switch is a fail-open", () => {
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, ["alpha"]);
+  fs.unlinkSync(decl(root));
+  const r = runGate(root);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /\[P0\] visibility-baseline: .* is missing/);
+  // and the documented remedy really clears it
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 0);
+  assert.equal(runGate(root).status, 0);
+});
+
+test("a tree that does not ship the gate is never graded, and says so", () => {
+  // The consumer shape: tortoise/premise-labs resolve operations/skills while the gate's
+  // realpath is agent-infra's, so those trees must not inherit agent-infra's names — and a
+  // run with no enforcement must be distinguishable from a clean one.
+  const consumer = fs.mkdtempSync(path.join(os.tmpdir(), "skill-vis-consumer-test-"));
+  const full = path.join(consumer, "operations", "skills", "alpha", "SKILL.md");
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, VALID_SKILL("alpha"));
+  const r = runLint(["--repo", consumer], REPO_ROOT);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /NOT ENFORCED/);
+  assert.doesNotMatch(r.stdout, /visibility-baseline/);
+  // --emit-baseline must not write a declaration into a tree that does not own one
+  assert.equal(runLint(["--repo", consumer, "--emit-baseline"], REPO_ROOT).status, 2);
+  assert.equal(fs.existsSync(path.join(consumer, "scripts")), false);
 });
 
 // agent-infra#2723 — ONE attributable aggregate through the shared emitter. This

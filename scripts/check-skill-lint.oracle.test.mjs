@@ -34,6 +34,7 @@ import {
   extractFrontmatter,
   validateFrontmatter,
 } from "./frontmatter-validate.mjs";
+import { visibleSet } from "./check-skill-lint.mjs";
 import { FIXTURES, PI_VERSION_PIN, FUZZ_SEED, FUZZ_TRIAGE } from "./frontmatter-fixtures.mjs";
 import { resolvePiBundle } from "./probe-frontmatter-fixtures.mjs";
 
@@ -239,6 +240,70 @@ function piLoadedSet() {
   loadDir(SKILLS_DIR);
   return { loaded, diag };
 }
+
+// ── (b2) model-visible walk parity (#4356) ─────────────────────────────────
+// `skillFilesAsPiLoads`/`visibleSet` claim to mirror pi's loader. That claim had no
+// check, so a pi loader change could desync the measured set in the FAIL-OPEN
+// direction — a skill pi starts advertising is simply never demanded of the baseline,
+// and the run stays green while the prompt grew (#4356 review round 2, finding 3).
+// One call to pi's own recursive discovery is the ground truth for both sets.
+section("model-visible walk parity — the checker measures what pi advertises (#4356)");
+
+/**
+ * The ONE comparison: does our walk advertise exactly what pi advertises, and hide
+ * exactly what pi hides? Kept in one place so the live test and its mutant cannot
+ * drift into two different assertions.
+ */
+function assertVisibleParity(piResult, ours) {
+  const piAdvertised = piResult.skills
+    .filter((s) => s.disableModelInvocation !== true)
+    .map((s) => s.name)
+    .sort();
+  const piHidden = piResult.skills
+    .filter((s) => s.disableModelInvocation === true)
+    .map((s) => s.name)
+    .sort();
+  assert.deepEqual(
+    ours.visible.map((s) => s.name).sort(),
+    piAdvertised,
+    "skillFilesAsPiLoads/visibleSet disagrees with pi about who is ADVERTISED — the baseline is measuring a different population than the prompt",
+  );
+  assert.deepEqual(
+    ours.hidden.map((s) => s.name).sort(),
+    piHidden,
+    "skillFilesAsPiLoads/visibleSet disagrees with pi about who is HIDDEN",
+  );
+  return { piAdvertised, piHidden };
+}
+
+test("visibleSet agrees with pi.loadSkillsFromDir on who is advertised and who is hidden", () => {
+  const piResult = pi.loadSkillsFromDir({ dir: SKILLS_DIR, source: "oracle-visibility" });
+  assertVisibleParity(piResult, visibleSet(SKILLS_DIR));
+});
+
+test("MUTANT: a skill pi starts advertising that our walk misses is RED, not a green run", () => {
+  // The parity assertion is only worth having if it DISCRIMINATES. Mutate the loader's own
+  // answer — pi advertising one skill the walk never demanded — and require the comparison to
+  // fail. This is the fail-open direction the review named: without it, a pi loader change
+  // desyncs the measured set and the run stays green while the per-request prompt grew
+  // (#4356 review rounds 2 and 3, finding 3). The mutation is on the SIDE THE CHECKER TRUSTS,
+  // never on the checker's own output.
+  const piResult = pi.loadSkillsFromDir({ dir: SKILLS_DIR, source: "oracle-visibility" });
+  const ours = visibleSet(SKILLS_DIR);
+
+  // control: the unmutated pair passes, so a red below cannot be blamed on the corpus
+  assertVisibleParity(piResult, ours);
+
+  const mutant = {
+    ...piResult,
+    skills: [...piResult.skills, { name: "zz-mutant-pi-only", disableModelInvocation: false }],
+  };
+  assert.throws(
+    () => assertVisibleParity(mutant, ours),
+    /disagrees with pi about who is ADVERTISED/,
+    "a skill pi advertises but visibleSet never demands went UNDETECTED — the parity check is vacuous",
+  );
+});
 
 // checkout currency — a stale checkout would give parity against a stale corpus
 let checkoutStale = false;
