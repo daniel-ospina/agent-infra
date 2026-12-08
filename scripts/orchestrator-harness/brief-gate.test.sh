@@ -2058,6 +2058,65 @@ bash "$GATE" --check "$TEMPLATE" lane >/dev/null 2>&1; rc=$?
 grep -q '^CONTRADICTION TEST:' "$TEMPLATE"; ck $? "…and carries the contradiction test as its own labelled line"
 
 echo
+echo "§I the fixer's TEST SCOPE contract — a red can be a TEST defect, not only a code defect (agent-infra#4309)"
+# ⛔ §I, NOT §F: §F is the PRE-EXISTING non-vacuity section and §G cross-references it by name
+# ("§G NON-VACUITY of §F"), so reusing the label made a CI line prefixed §F identify two unrelated
+# blocks — and this PR's own review brief had to disambiguate by hand (review finding, P2).
+# ⛔ THE MEASURED GAP THIS CLOSES. #4309: the generated fixer brief orders "add/adjust tests so they
+# genuinely FAIL on the pre-fix code" and carried NOTHING that authorised the opposite move, so a lane
+# facing a red had exactly ONE direction available — make the suite bigger. Every auto-dispatched fixer,
+# every main-red lane, inherited that asymmetry (0 matches for bloat/product-output/test-quality wording
+# across 190 harness scripts). The counterweight lives in the canonical `--section fixer` text because
+# that is the ONE home both generated fixer briefs splice (`fix-one.sh`, `pr-sickness.sh`); this arm
+# grades the SECTION — CONTENT, never a lane's obedience, which no test can assert.
+FIX_SEC="$TMP/section-fixer.txt"
+[ -s "$FIX_SEC" ]; ck $? "the fixer section fixture exists (rendered in §A from the shipped helper)"
+grep -qF '## TEST SCOPE' "$FIX_SEC"; ck $? "the FIXER section carries a TEST SCOPE block"
+# Each of the owner's required statements, asserted as content: a rewrite that keeps the heading and drops
+# the licence (or the prohibition, or the exception) reddens here instead of shipping to every fixer.
+grep -qF 'Product output / behaviour' "$FIX_SEC"; ck $? "…it names the side a red may legitimately defend: PRODUCT output / behaviour"
+grep -qF 'incidental shape' "$FIX_SEC"; ck $? "…and the other side by name: an INCIDENTAL SHAPE"
+for shape in 'a count' 'a line offset' 'an internal name' 'one letter of a lexicon'; do
+  grep -qF -- "$shape" "$FIX_SEC"; ck $? "…spelling out an incidental it means ('$shape')"
+done
+grep -qF 'deleting such a test is a VALID fix' "$FIX_SEC"; ck $? "…CORRECTING OR DELETING an over-specific test is stated as a VALID fix (the whole counterweight)"
+grep -qF 'making the suite bigger to make a red go away' "$FIX_SEC"; ck $? "…the failure mode is NAMED: making the suite bigger to make a red go away"
+# ⛔ THE PROHIBITION IS NOT RELAXED BY THE NEW LICENCE — asserted so a later edit cannot read the block as
+# "deletion is free" and drop the sentence that makes it a STATED correction instead of a quiet one.
+grep -qF 'never weaken or delete an assertion SILENTLY' "$FIX_SEC"; ck $? "…and the existing prohibition is KEPT: never weaken or delete an assertion silently"
+grep -qF 'docs/ONTOLOGY.md' "$FIX_SEC"; ck $? "…the exception names the ontology anchors (docs/ONTOLOGY.md)"
+grep -qF 'docs/architecture/STORAGE-ARCHITECTURE.md' "$FIX_SEC"; ck $? "…and the storage-architecture anchors (docs/architecture/STORAGE-ARCHITECTURE.md)"
+# ⛔ NO POSITIONAL CLAIM ABOUT THE REQUIREMENTS (review round 2, P2). The block used to open with "The
+# requirements ABOVE include …", which is FALSE in the artifact the fixer reads: `fix-one.sh` splices this
+# block near the TOP and lists the requirements well below it. The sentence is now position-free, and this
+# arm pins that — restore the directional wording and it reddens. (No line count is quoted here on
+# purpose: the distance depends on the delivery-brief splice, and a number in a comment rots — the earlier
+# "~50 lines" was measured wrong once already.)
+! grep -qF 'requirements above' "$FIX_SEC"; ck $? "…and it makes NO directional claim about where the requirements sit (false in the generated brief)"
+# ⛔ THE OPENING SENTENCE IS A FACT ABOUT THE ROLE, NOT A REFERENCE INTO THE ARTIFACT (review rounds 2
+# AND 3, both P2). Two earlier spellings were false in one of the two shapes this text ships in: "The
+# requirements ABOVE include …" (false in the generated brief — the block is spliced near the top and
+# the requirements are listed well BELOW it) and "The fixer requirements IN THIS BRIEF include …" (false
+# in the standalone `--section fixer` render, which carries no requirements section at all). "A fixer
+# must make tests FAIL on the pre-fix code" is true in both shapes.
+# The two arms below pin BOTH halves: the current spelling (so a revert reddens) and the ABSENCE of each
+# prior spelling (so an ADDITION of the old wording reddens too — an exact-sentence arm alone catches
+# only a revert, which is the round-3 gap the reviewer named).
+grep -qF 'A fixer must make tests FAIL on the pre-fix code' "$FIX_SEC"; ck $? "…it states the requirement as a fact about the ROLE (true in both ship-shapes), not a reference into the artifact"
+! grep -qF 'in this brief' "$FIX_SEC"; ck $? "…and no self-reference to text 'in this brief' returns (absent from the standalone render)"
+# ⛔ SCOPE, AND IT IS THE POINT OF PUTTING IT IN THE FIXER ARM RATHER THAN THE SHARED BODY: a lane opening
+# new work and a reviewer grading a diff are NOT given a deletion licence. If this block leaks into the
+# lane section, "delete the test" becomes the default answer to any red, which is the opposite defect.
+for other in lane reviewer; do
+  bash "$GATE" --section "$other" > "$TMP/section-$other-scope.txt" 2>/dev/null
+  ! grep -qF '## TEST SCOPE' "$TMP/section-$other-scope.txt"; ck $? "the TEST SCOPE block stays OUT of --section $other (no deletion licence for work that is not a fix)"
+done
+# …and the block did not cost the section its admission (the §A loop already ran --check on this same
+# role; this re-runs it HERE so a failure names the block rather than the loop).
+bash "$GATE" --check "$FIX_SEC" fixer >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "the fixer section with the block still PASSES --check fixer (the gate cannot refuse its own advice) (got $rc)"
+
+echo
 echo "§E the census — every file that touches the gate is declared, and the population is not empty"
 # ⛔ AN EQUALITY, NOT A FLOOR (the shape spawn-gate.test.sh uses for `pi -p` invokers): a dispatch path
 # added tomorrow that never gates must REDDEN this, and so must a caller that silently drops its gate.
@@ -2223,7 +2282,16 @@ found="$(cd "$ROOT" && { grep -rlE 'brief-gate\.sh|brief_gate_(lib|run|verify|se
 #     spends a pass. Undeclared it reddens this equality with `found` = EXPECTED + this file and 0
 #     MISSING, so the delta attributes itself to nothing this change did: measured on this branch, that
 #     is exactly the red reproduced. Declaring it is the census's own remedy.
-EXPECTED="AGENTS.md scripts/check-farm-drift.sh scripts/cloud-cell-supervisor.sh scripts/harness-apply-pass.sh scripts/orch-send.sh scripts/orchestrator-harness/ARCHITECTURE.md scripts/orchestrator-harness/README.md scripts/orchestrator-harness/adopt-fix.sh scripts/orchestrator-harness/ai-drainer.sh scripts/orchestrator-harness/ai-drainer.test.sh scripts/orchestrator-harness/brief-gate.sh scripts/orchestrator-harness/capacity-transfer.test.sh scripts/orchestrator-harness/check-single-source.sh scripts/orchestrator-harness/claim-reaper.sh scripts/orchestrator-harness/claim-reaper.test.sh scripts/orchestrator-harness/claims.sh scripts/orchestrator-harness/disk-admission.test.sh scripts/orchestrator-harness/fix-one.sh scripts/orchestrator-harness/fixtures/mutation-attribution/README.md scripts/orchestrator-harness/fixtures/mutation-attribution/verdict-attribution.md scripts/orchestrator-harness/gh-auth.test.sh scripts/orchestrator-harness/install.sh scripts/orchestrator-harness/key-gate.sh scripts/orchestrator-harness/lane-bound.test.sh scripts/orchestrator-harness/lane.sh scripts/orchestrator-harness/mandate-preflight.sh scripts/orchestrator-harness/mandate-preflight.test.sh scripts/orchestrator-harness/merge-one.sh scripts/orchestrator-harness/mutation-attribution.test.sh scripts/orchestrator-harness/nonblocking-dispatch.sh scripts/orchestrator-harness/nonblocking-dispatch.test.sh scripts/orchestrator-harness/pr-sickness.sh scripts/orchestrator-harness/pr-sickness.test.sh scripts/orchestrator-harness/reviewer-preflight.test.sh scripts/orchestrator-harness/selftest.sh scripts/orchestrator-harness/spawn-gate.sh scripts/orchestrator-harness/spawn-gate.test.sh scripts/orchestrator-harness/wip-rescue-exit.test.sh scripts/orchestrator-harness/worker-supply.sh scripts/orchestrator-harness/worker-supply.test.sh scripts/pr-doctor.py scripts/record-review.sh scripts/record-review.test.sh scripts/review-pr.sh scripts/safe-send.sh scripts/test_cmux_dispatch_path.py scripts/test_cmux_payload.py scripts/test_pr_doctor.py templates/AGENTS.base.md templates/LANE-BRIEF.md"
+#   * ⛔ `scripts/orchestrator-harness/fix-one-brief.test.sh` (#4309) is a REFERENCER of the same class as
+#     `worker-supply.test.sh`: its A4 arm renders the brief the way `fix-one.sh` builds it — the REAL
+#     `--section fixer` output spliced into the REAL heredoc — and grades the produced file for the
+#     TEST SCOPE block, because "the gate can print the counterweight" is not "the fixer is told it". It
+#     dispatches no writer (the heredoc is sourced, no `pi` runs), so it joins this equality without
+#     joining the dispatch population. ⛔ It joined the scan the moment the arm called `brief-gate.sh`;
+#     undeclared it reddens this equality with `ADDED: scripts/orchestrator-harness/fix-one-brief.test.sh`,
+#     which is the attributable red the census exists for. Declared rather than filtered: the filter would
+#     have to be `*fix-one*`, which is the file the next brief assertion lands in.
+EXPECTED="AGENTS.md scripts/check-farm-drift.sh scripts/cloud-cell-supervisor.sh scripts/harness-apply-pass.sh scripts/orch-send.sh scripts/orchestrator-harness/ARCHITECTURE.md scripts/orchestrator-harness/README.md scripts/orchestrator-harness/adopt-fix.sh scripts/orchestrator-harness/ai-drainer.sh scripts/orchestrator-harness/ai-drainer.test.sh scripts/orchestrator-harness/brief-gate.sh scripts/orchestrator-harness/capacity-transfer.test.sh scripts/orchestrator-harness/check-single-source.sh scripts/orchestrator-harness/claim-reaper.sh scripts/orchestrator-harness/claim-reaper.test.sh scripts/orchestrator-harness/claims.sh scripts/orchestrator-harness/disk-admission.test.sh scripts/orchestrator-harness/fix-one-brief.test.sh scripts/orchestrator-harness/fix-one.sh scripts/orchestrator-harness/fixtures/mutation-attribution/README.md scripts/orchestrator-harness/fixtures/mutation-attribution/verdict-attribution.md scripts/orchestrator-harness/gh-auth.test.sh scripts/orchestrator-harness/install.sh scripts/orchestrator-harness/key-gate.sh scripts/orchestrator-harness/lane-bound.test.sh scripts/orchestrator-harness/lane.sh scripts/orchestrator-harness/mandate-preflight.sh scripts/orchestrator-harness/mandate-preflight.test.sh scripts/orchestrator-harness/merge-one.sh scripts/orchestrator-harness/mutation-attribution.test.sh scripts/orchestrator-harness/nonblocking-dispatch.sh scripts/orchestrator-harness/nonblocking-dispatch.test.sh scripts/orchestrator-harness/pr-sickness.sh scripts/orchestrator-harness/pr-sickness.test.sh scripts/orchestrator-harness/reviewer-preflight.test.sh scripts/orchestrator-harness/selftest.sh scripts/orchestrator-harness/spawn-gate.sh scripts/orchestrator-harness/spawn-gate.test.sh scripts/orchestrator-harness/wip-rescue-exit.test.sh scripts/orchestrator-harness/worker-supply.sh scripts/orchestrator-harness/worker-supply.test.sh scripts/pr-doctor.py scripts/record-review.sh scripts/record-review.test.sh scripts/review-pr.sh scripts/safe-send.sh scripts/test_cmux_dispatch_path.py scripts/test_cmux_payload.py scripts/test_pr_doctor.py templates/AGENTS.base.md templates/LANE-BRIEF.md"
 [ "$found" = "$EXPECTED" ]; crc=$?
 [ "$crc" -eq 0 ] || echo "      found: [$found]"
 ck "$crc" "the files touching the gate are EXACTLY the declared set (a new dispatch path must declare itself)"

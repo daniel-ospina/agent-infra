@@ -665,19 +665,6 @@ jobs:
         # pass requires each of gates 1-3 to be load-bearing (drop one and its paired test must
         # go RED). Its own step, so one verdict cannot suppress another.
         run: python3.12 scripts/orphan-reap.test.py --mutations
-      - name: orphan-pool reaper gate suite (#1142, zero-dep)
-        timeout-minutes: 4
-        # The ORPHAN pool had no suite at all: its decision was five chained conditions inside the
-        # census loop, so a gate could only be exercised by running a census over the live `ps` — i.e.
-        # never. That is how a reaper "existed" for sixteen days while three test children burned 1.5
-        # cores (agent-infra#1142). The `pi`-pool suite above cannot cover it: different population,
-        # different gates. This one drives the pool through injected `ps` / launchd / cgroup / daemon
-        # readings (no live process is touched; `os.kill` and `os.killpg` are recorders), and its
-        # --mutations pass requires gates 1, 2, 3, 5 and 6 to be load-bearing — including the two
-        # that carry a safety property: a human-terminal ancestor is NEVER signalled, and a
-        # container-owned child is classified rather than killed (a container restarts what we kill,
-        # so reporting that as "reaped" is a false PASS).
-        run: python3.12 scripts/orphan-reap-orphan.test.py --mutations
       - name: finished-lane reaper suite (#2163, zero-dep)
         timeout-minutes: 11
         # A lane's reader treats a missing `<tag>.rc` as RUNNING, so a print-mode `pi` whose turn
@@ -1137,6 +1124,14 @@ jobs:
         # it. The drift-pins that stop the two extensions re-declaring their own
         # copies live in their SDK-bearing index.test.ts (post-merge glob).
         run: npx tsx extensions/shared/git-command-parse.test.ts
+      - name: MCP served-revision decision (#4348, zero-dep)
+        timeout-minutes: 4
+        # #4348 — served-revision.ts imports `node:crypto` ONLY, so its suite runs in THIS job (no
+        # `npm ci`). VISIBLE, not merge-blocking (`pipeline-compliance` is the repo's only required
+        # check, #646); the BLOCKING backstop is the ci-main.yml mcp-client loop, which also runs the
+        # SDK-bearing `respawn.test.ts` — the half that drives the REAL tool-call path and proves a
+        # client replaces a process whose served revision differs instead of reusing it.
+        run: npx tsx extensions/mcp-client/served-revision.test.ts
       - name: Load-scale doc↔code contract (#1073, zero-dep)
         timeout-minutes: 4
         # #1073 — docs/ops/load-policy.md once named two watchdog scale knobs
@@ -1625,6 +1620,42 @@ jobs:
         # Task 4 acceptance, CI-enforced: FAIL on a match. docs/ is excluded
         # (provenance).
         run: '! grep -rE ''/Users/danielospina/swarm/operations/coordination'' skills/ extensions/ scripts/'
+
+  orphan-pool-gate:
+    # ⛔ ITS OWN JOB, NOT A STEP IN `verify` — AND THE REASON IS THE BOUND, NOT TASTE (#1142, the
+    # #2723/#3121 precedent below applied a second time). This suite was written as a `verify` step
+    # first, and on its first bound check that was refused: `verify` is bounded ONLY by its steps
+    # (deliberately — a job bound's trip is `cancelled`, NON-RED to the rail, #3242), main's #4348
+    # step had already taken Σ to 357 of GitHub's implicit 360-minute ceiling, and the 4-minute step
+    # this change adds makes it 361. `scripts/check-workflow-bounds.mjs` refuses that shape because
+    # the ceiling's trip is `cancelled`: the last few step bounds would be UNREACHABLE, so a
+    # cumulative overrun would land on the non-red conclusion while every individual bound looked
+    # like the red one.
+    #
+    # ⛔ SO THE REMEDY IS THE ONE `verify`'s OWN COMMENT PRESCRIBES — SPLIT THE JOB, NEVER TRIM A
+    # MEASURED BOUND. That comment predicted this exact crossing ("the next step added by ANY lane
+    # that cannot share an existing bound will cross 360 … the remedy is then to SPLIT the verify
+    # job rather than to trim a measured bound"); trimming a 12-run p90 to make arithmetic work
+    # would trade a real timeout for a decorative number, and the 4-minute bound below is not
+    # negotiable — it is this suite's own measured shape, the same size as its `pi`-pool sibling.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+      - name: orphan-pool reaper gate suite (#1142, zero-dep)
+        timeout-minutes: 4
+        # The ORPHAN pool had no suite at all: its decision was five chained conditions inside the
+        # census loop, so a gate could only be exercised by running a census over the live `ps` — i.e.
+        # never. That is how a reaper "existed" for sixteen days while three test children burned 1.5
+        # cores (agent-infra#1142). The `pi`-pool suite in `verify` cannot cover it: different
+        # population, different gates (and it is in a different job for the bound reason above). This
+        # one drives the pool through injected `ps` / launchd / cgroup / daemon readings (no live
+        # process is touched; `os.kill` and `os.killpg` are recorders), and its --mutations pass
+        # requires gates 1, 2, 3, 5 and 6 to be load-bearing — including the two that carry a safety
+        # property: a human-terminal ancestor is NEVER signalled, and a container-owned child is
+        # classified rather than killed (a container restarts what we kill, so reporting that as
+        # "reaped" is a false PASS).
+        run: python3.12 scripts/orphan-reap-orphan.test.py --mutations
 
   verdict-pin:
     # ⛔ ITS OWN JOB, NOT A STEP IN `verify` (agent-infra#2723, the #3121 rule). The

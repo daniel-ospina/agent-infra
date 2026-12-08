@@ -1780,6 +1780,71 @@ if hyg_rows == 0:
 PY
 }
 
+# ── the declared SHIPPED STATE DOCUMENTS, read out of setup.sh (ONE declaration) ───────
+# Prints one `<path relative to the checkout>` per line. setup.sh's `state_doc_srcs_rel` is the ONE
+# declaration; this reader exists so a cell and a Mac cannot install different lists (the #4319 defect was
+# a file NOBODY installed, and two hand-kept lists is how the second version of it happens).
+#
+# ⛔ IT DIES RATHER THAN RETURNING EMPTY. An absent or unreadable declaration would install nothing and
+# then `--verify` clean against its own empty reading — the truncated-parse false PASS that MIN_FARM_FILES
+# and MIN_SHIP_LIST exist for on the other surfaces. There is no floor to compare against here, so the
+# refusal has to be the missing declaration itself.
+read_state_doc_set() {
+  python3 - "$INFRA_ROOT/pi-bootstrap/setup.sh" <<'PY'
+import os
+import re
+import sys
+
+path = sys.argv[1]
+try:
+    src = open(path).read()
+except OSError as exc:
+    sys.exit("FATAL: cannot read %s (%s) — the shipped state documents cannot be located" % (path, exc))
+
+# ⛔ EXACTLY ONE ASSIGNMENT, OR NOTHING. `re.search` takes the FIRST match while bash executes the LAST
+# assignment, so a second `state_doc_srcs_rel=` anywhere in setup.sh would make a cell install one list and
+# a Mac another, each verifying clean against its OWN list — the silent Mac/cell divergence the
+# one-declaration design exists to make impossible (measured: bash resolves `templates/B.md`, this
+# parser resolved `templates/A.md`, and both reported success).
+# The VALUE may span lines (bash's own reading of a quoted multi-line assignment does), so the regex is
+# DOTALL rather than line-anchored at the close — a wrapped declaration is a legitimate value, not a parse
+# failure, and a reader that rejected it would be stricter than the shell it mirrors.
+found = re.findall(r'^state_doc_srcs_rel="([^"]*)"', src, re.M | re.S)
+if not found:
+    sys.exit(
+        "FATAL: %s no longer declares `state_doc_srcs_rel=\"...\"` — a cell would install NO state "
+        "document (the lane preamble among them) and then verify clean against that empty list" % path
+    )
+if len(found) > 1:
+    sys.exit(
+        "FATAL: %s declares `state_doc_srcs_rel=` %d times — this reader takes one list while bash executes "
+        "the LAST assignment, so a cell and a Mac would install DIFFERENT documents and each would verify "
+        "clean. Leave exactly one declaration." % (path, len(found))
+    )
+rows = [r.strip() for r in found[0].splitlines() if r.strip()]
+if not rows:
+    sys.exit(
+        "FATAL: state_doc_srcs_rel parsed as EMPTY in %s — the assignment moved or its quotes changed, so "
+        "this parse would install nothing and certify the cell" % path
+    )
+# THE DESTINATION IS DERIVED from the basename, so two rows sharing one would collapse onto one path and
+# both would be counted as installed while a single file exists (a false PASS on the line an operator
+# reads). Refused here, before any write, and in setup.sh's loop for the same reason.
+seen = {}
+for row in rows:
+    base = os.path.basename(row)
+    if base in seen:
+        sys.exit(
+            "FATAL: state_doc_srcs_rel declares both %r and %r, which share the destination basename %r — "
+            "they would overwrite each other at $DEST/state/%s while the leg counted both as installed"
+            % (seen[base], row, base, base)
+        )
+    seen[base] = row
+for row in rows:
+    print(row)
+PY
+}
+
 # ── the extension ship-list, read out of manifest.json (ONE declaration) ─────
 read_manifest_entries() {
   python3 - "$INFRA_ROOT/manifest.json" <<'PY'
@@ -2268,6 +2333,86 @@ PY
     fi
   else
     fail "templates/AGENTS.base.md is missing from $INFRA_ROOT — a cell would get no global rules"
+  fi
+}
+
+# ── 3b. the SHIPPED STATE DOCUMENTS (#4319) ───────────────────────────────────
+# `$DEST/state/LANE-BRIEF-PREAMBLE.md` is READ by the harness on every dispatch — `mandate-preflight.sh`
+# names it, `spawn-gate.sh` appends that block to every brief — and until #4319 NO script installed it:
+# no repo file of that name existed, setup.sh's farm does not copy into `$DEST/state/`, and this script
+# had no leg for it. Measured 2026-12-04 across the five cells: 4 had no preamble at all, so a rule added
+# to it reached one box out of five and the other four reported `MISSING` on every dispatch.
+#
+# The install AND the read-back live in ONE sourceable file, `pi-bootstrap/lib/state-doc.sh`, so a Mac
+# (setup.sh) and a cell apply byte-for-byte the same rule — a second copy of "copy and compare" is how
+# the two installers come to disagree about what "installed" means. Sourced from $INFRA_ROOT, not
+# $SELF_DIR, for the reason `load_farm_retire` states: the declaration and the checkout being installed
+# from must be the same tree.
+load_state_doc_lib() {
+  local lib="$INFRA_ROOT/pi-bootstrap/lib/state-doc.sh"
+  if [ ! -f "$lib" ]; then
+    printf 'the state-document leg is missing from the checkout being installed (%s)\n' "$lib" >&2
+    return 1
+  fi
+  # shellcheck source=lib/state-doc.sh
+  . "$lib"
+}
+
+install_state_docs() {
+  local rows rel base src dst out rc n=0
+  rows="$(read_state_doc_set)" || die "the declared state-document set could not be read from setup.sh (see above) — a cell would install NO lane preamble"
+  load_state_doc_lib || die "the state-document leg cannot run — the lane preamble would stay absent on this cell, which is the #4319 defect"
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    base="$(basename "$rel")"
+    src="$INFRA_ROOT/$rel"
+    dst="$DEST/state/$base"
+    # A DECLARED SOURCE THAT IS NOT IN THE CHECKOUT IS FATAL, not a skip: skipping it installs a partial
+    # layer that then verifies clean against itself (the #1931 class, one surface over).
+    [ -f "$src" ] || die "declared state document $rel is MISSING from the checkout — refusing to install a partial layer (the cell would keep reading whatever preamble it already had)"
+    rc=0
+    out="$(state_doc_install "$src" "$dst")" || rc=$?
+    [ -z "$out" ] || printf '%s\n' "$out" | while IFS= read -r line; do [ -n "$line" ] && log_line "$line"; done
+    # ⛔ THE INSTALL IS NOT THE VERDICT: `state_doc_install` ends in a read-back `cmp`, and a non-zero
+    # status here means the bytes on this cell are NOT the shipped ones — a hand-edited copy handed back
+    # to a lane as if it were the repo's, or a copy that never landed. Refusing is right: the whole point
+    # of the file is that every box reads the SAME instructions.
+    if [ "$rc" -ne 0 ]; then
+      verdict="$(printf '%s\n' "$out" | grep -E '^(OK|MISSING|SOURCE-MISSING|DIFFERS|IRREGULAR|UNREADABLE|WRITE-FAILED) ' | tail -1 || true)"
+      # ⛔ THE DIE NAMES WHAT DID NOT RUN. It sits after the spawn gate and the legacy `tools/` migration by
+      # design (see `main()`), so this failure costs the state document — but the UNFARM leg has NOT run,
+      # and a reader who assumes a complete install from a message that stops at one file would be wrong.
+      die "could not install $dst — $(state_doc_problem "$verdict" || true). The rest of the layer IS installed (scripts, extensions, skills, config, \$DEST/bin/pi); the UNFARM leg has NOT run and \`--verify\` will name this document again until it is fixed."
+    fi
+    n=$((n + 1))
+  done <<<"$rows"
+  log_line "state documents: $n installed and read back byte-identical to the checkout (#4319)"
+}
+
+# Check (both modes; READ-ONLY — `--verify` writes nothing, so this never repairs what it grades).
+verify_state_docs() {
+  local rows rel base src dst out rc n=0 doc_bad=0
+  rows="$(read_state_doc_set)" || { fail "the declared state-document set could not be re-read from setup.sh — verify cannot vouch for the lane preamble"; return 0; }
+  load_state_doc_lib || { fail "the state-document leg is missing from the checkout — verify cannot vouch for the lane preamble (#4319)"; return 0; }
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    base="$(basename "$rel")"
+    src="$INFRA_ROOT/$rel"
+    dst="$DEST/state/$base"
+    rc=0
+    out="$(state_doc_verify "$src" "$dst")" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      doc_bad=1
+      fail "state document: $(state_doc_problem "$out" || true)"
+      continue
+    fi
+    n=$((n + 1))
+  done <<<"$rows"
+  # A success line must not appear in a log whose verdict is FAIL about the same leg — the same rule the
+  # farm loop above follows, and the same FLAG it uses (`farm_bad`), not "some row matched": with two
+  # declared documents, `n -gt 0` would print a green line beside the red one about the other document.
+  if [ "$doc_bad" -eq 0 ]; then
+    log_line "verified $n shipped state document(s) byte-identical to the checkout"
   fi
 }
 
@@ -3001,6 +3146,7 @@ PY
   # not have), an env-indirect Authorization, and NO literal credential in the shared file.
   verify_graph_mcp || true
 
+  verify_state_docs || true
   guard_tools_dir
   guard_spawn_gate
   guard_gh_shim
@@ -3055,8 +3201,15 @@ main() {
     install_extension_deps
     install_skills
     install_config
+    # ⛔ THE STATE DOCUMENTS GO AFTER THE SPAWN GATE AND THE LEGACY `tools/` MIGRATION, not with the config
+    # (#4319 review, infra P2). `install_state_docs` DIES on a failure, and a die here would leave a cell
+    # with $DEST/bin/pi missing (the #1884 load cap is then absent for every lane on the box) and pi's
+    # boot-blocking `$DEST/tools/fleet/` unmigrated — strictly worse than before this leg existed. Placed
+    # last among the install legs, a failure costs only what this leg owed, and the die names the skipped
+    # work. It still runs before `install_unfarm`, which can also refuse.
     install_spawn_gate
     migrate_legacy_tools_farm
+    install_state_docs
     # LAST: the UNFARM leg can refuse (a contradiction, an unremovable artifact, a checkout
     # without the leg). Running it here means a refusal follows a COMPLETE install, so the
     # cell keeps its guards/extensions/skills and `--verify` reports the one remaining

@@ -116,6 +116,69 @@ else
   fi
 fi
 
+echo "── A4: the rendered fixer brief carries the TEST SCOPE contract (agent-infra#4309) ──"
+# ⛔ #4309: the counterweight lives in the canonical `--section fixer` text. Grading the SECTION would prove
+# only that the gate can PRINT it; this arm renders the brief the way fix-one.sh builds it — the REAL
+# section output spliced into the REAL heredoc — and grades the FILE that would be handed to the fixer.
+# That is the "it reaches the fixer, not just the source" claim, and it is the only content assertion
+# available: whether a lane OBEYS the brief is not testable.
+GATE="$HERE/brief-gate.sh"
+if [ ! -x "$GATE" ]; then
+  bad "(A4) brief-gate.sh not found beside this test ($GATE) — cannot render the real fixer section"
+elif [ ! -s "$T/region.sh" ]; then
+  bad "(A4) the fixer heredoc region was not extracted (A2 could not find it)"
+else
+  real_section="$(bash "$GATE" --section fixer 2>/dev/null)"
+  if [ -z "$real_section" ]; then
+    bad "(A4) brief-gate.sh --section fixer rendered NOTHING"
+  else
+    ( L="$T/y"; BR=fix/branch; PR=12345; OR=owner/repo; HEAD=0123456789abcdef; O="$T/o"; WT="$T/wt"
+      FIX_RESEARCH_BRIEF="$real_section"
+      # ⛔ THE STUB MUST KEEP THE DELIVERY BRIEF'S SHAPE — a `## ` HEADING — and that is not cosmetic
+      # (review finding, P2/third iteration). The real `--delivery-brief prfix` begins with
+      # `## COMMIT AS YOU GO`, and that heading is what ENDS the TEST SCOPE block's region. A bare
+      # `DELIVERY-MARKER` supplied no heading at all, so the block's region ran to EOF, swallowed the
+      # heredoc's `- Make the fix …` bullet (which carries this same phrase), and the failure-mode arm
+      # could NOT fail in the artifact this test actually builds — measured: with the block's paragraph
+      # deleted and the heading kept, the arm still passed. A fixture that does not have the production
+      # shape grades a brief that is never shipped.
+      FIX_DELIVERY_BRIEF="## DELIVERY-MARKER"
+      FIX_REVIEW_LEAD="REVIEW-LEAD-MARKER"; FIX_BRIEF_HEAD="HEAD-MARKER"
+      mkdir -p "$O/state" "$WT"
+      # shellcheck disable=SC1090
+      . "$T/region.sh" ) > "$T/run4.log" 2>&1
+    brief4="$T/y-fixer.txt"
+    if [ ! -s "$brief4" ]; then
+      bad "(A4) the heredoc produced no brief with the REAL research section — stderr: $(head -2 "$T/run4.log" | tr '\n' ' ')"
+    else
+      # The real section, not a marker: both the shared contract and the new block must be in the file.
+      if grep -qF '## RESEARCH FIRST' "$brief4"; then
+        ok "(A4) the real --section fixer output reaches the brief (## RESEARCH FIRST present)"
+      else
+        bad "(A4) the brief lacks the real research section — the splice is not the gate's output"
+      fi
+      if grep -qF '## TEST SCOPE' "$brief4"; then
+        ok "(A4) …and the TEST SCOPE block reaches the fixer's brief file (not only the gate's stdout)"
+      else
+        bad "(A4) the TEST SCOPE block is MISSING from the rendered fixer brief — a main-red lane is still told only to grow the suite (#4309)"
+      fi
+      # ⛔ SCOPED TO THE BLOCK, heading to heading — and the bound is load-bearing (review findings, P2 x2).
+      # A grep over the WHOLE file could not fail: fix-one.sh's own bullet carries this same phrase, so with
+      # the block deleted the assertion still went GREEN. A line WINDOW (`grep -A200`) could not fail either:
+      # it reached PAST the block's closing heading to that same bullet, so deleting the block's paragraph
+      # while keeping its heading still passed — measured. The region must END where the block ends.
+      # An assertion whose value cannot vary under a mutation of the thing it claims to protect is dead
+      # weight that reads as coverage (#3442 rule 3).
+      if awk '/^## TEST SCOPE/ { on = 1 } on && /^## / && !/^## TEST SCOPE/ { exit } on' "$brief4" \
+           | grep -qF 'making the suite bigger to make a red go away'; then
+        ok "(A4) …and the BLOCK's own text carries the named failure mode (heading-bounded, so deleting it reddens this row)"
+      else
+        bad "(A4) the block region is absent or carries no named failure mode — the heading without the licence is inert"
+      fi
+    fi
+  fi
+fi
+
 echo "── A3: fix-one.sh still parses after the template change ──"
 if /bin/bash -n "$FIXER" 2>"$T/n.log"; then ok "(A3) bash -n passes"
 else bad "(A3) bash -n fails: $(head -2 "$T/n.log" | tr '\n' ' ')"; fi

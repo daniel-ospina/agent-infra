@@ -82,7 +82,7 @@ Before starting the first cycle:
 4. **Collect codebase context:** read key files referenced in the plan's `Files:` sections
 5. **Resolve research brief:** derive path from epic or plan doc frontmatter
 6. **Research Resolution Gate (#2092):** if research brief exists, pre-read content once. Inject as `## Verified Research Context (author-provided)` header into every reviewer sub-agent prompt. If no brief exists, omit the section.
-7. **Tortoise — prior state and premises:** query the graph for what is already believed about the plan's subject (`tortoise_search`, `tortoise_recall` mode=state, `tortoise_belief_timeline`) and inject the result as `## Prior State (Tortoise)`. ADVISORY, never blocking: an empty or unreachable graph is not a finding, it means no priors (`how-to-use-tortoise`). When the plan rests on a genuinely contested design choice, deliberate it on the graph — options/criteria/findings → IMPL/NAND → `tortoise_compute_confidence` — and review the ranking (`tortoise-decide`).
+7. **Tortoise — prior state and premises:** query the graph for what is already believed about the plan's subject (`tortoise_search_knowledge` for the topic, `tortoise_check_confidence` for what the graph already recalls and how prior decisions scored) and inject the result as `## Prior State (Tortoise)`. ADVISORY, never blocking: an empty or unreachable graph is not a finding, it means no priors (`how-to-use-tortoise`). When the plan rests on a genuinely contested design choice, deliberate it on the graph — options/criteria/findings → IMPL/NAND → `tortoise_check_confidence` — and review the ranking (`tortoise-decide`).
 
 ## Review Cycle
 

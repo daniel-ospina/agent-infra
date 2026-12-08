@@ -216,7 +216,7 @@ printf 'a\tcompleted\tsuccess\t1\nb\tcompleted\tfailure\t2\nc\tcompleted\tsucces
 new_o "$T/pr5.tsv"
 run 11 --repo o/r --pr-tsv "$T/pr4.tsv" --checks-tsv "$T/checks-pol.tsv"
 ck "unknown conclusion + null conclusion are RED; cancelled/stale are not; newest attempt by id wins (c → red)" \
-   $(grep -q "RED: b c f" <<<"$OUT" && echo 0 || echo 1)
+   $(grep -qF "RED: b | c | f" <<<"$OUT" && echo 0 || echo 1)
 
 # ── 6b. TWO WORKFLOWS SHARING A JOB NAME must not mask each other (group by app+name) ──────────
 printf 'packaging-smoke\tcompleted\tfailure\t10\tgithub-actions\npackaging-smoke\tcompleted\tsuccess\t11\tother-app\n' > "$T/checks-apps.tsv"
@@ -897,6 +897,34 @@ ck "a classifier that cannot run → it STAMPS WAITING_CLASSIFIER (an unjudged h
    $([ "$RC" = 2 ] && [ "$(cat "$OT/state/lanemerge-61.lastdisp" 2>/dev/null)" = "WAITING_CLASSIFIER" ] \
       && [ "$(cut -d' ' -f1 "$OT/state/lanemerge-61.verdict" 2>/dev/null)" = WAITING_CLASSIFIER ] && echo 0 || echo 1)
 
+# ── 11c-trunc. A CLASSIFICATION TRUNCATED **AFTER** ITS HEADER IS NOT A GREEN HEAD (review F2) ──
+# The section headers declare a count; a header whose VALUE is never compared with the entries that
+# arrived is a comment, not a guard. Measured against the shipped guard: `INFLIGHT 0` + `RED_COUNT 2`
+# and NO `RED` lines passed the presence test, `RED` came out empty, `_eff` reached 0 and the loop
+# left the wait for the GREEN/merge arm — a head whose red was never reported, read as mergeable.
+# (The pre-#4339 `grep -q '^RED '` happened to catch that tail; the new header alone caught only
+# 'nothing at all', so the reconciliation below is what restores the direction.)
+TRUNC_PY="$T/trunc"; mkdir -p "$TRUNC_PY"
+printf '#!/usr/bin/env bash\nprintf "INFLIGHT 0\\nRED_COUNT 2\\n"\n' > "$TRUNC_PY/python3"
+chmod +x "$TRUNC_PY/python3"
+OUT="$(REPO_PATH="${REPO_PATH:-$RUN_REPO}" PATH="$TRUNC_PY:$BIN:/usr/bin:/bin" O="$OT" HOME="$T/home" LANE_MERGE_POLL=0 \
+      bash "$SCRIPT" 62 --repo o/r --pr-tsv "$T/pr-open14.tsv" --checks-tsv "$T/checks-any.tsv" 2>&1)"; RC=$?
+ck "a classification truncated after its header → WAITING_CLASSIFIER (a partial list is never green)" \
+   $([ "$RC" = 2 ] && [ "$(cut -d' ' -f1 "$OT/state/lanemerge-62.verdict" 2>/dev/null)" = WAITING_CLASSIFIER ] && echo 0 || echo 1)
+case "$OUT" in
+  *TRUNCATED*) ok "…and the line NAMES the truncation (declared vs arrived), so the cause is not a mystery" ;;
+  *) bad "a truncated classification was refused without naming it: $(printf '%s' "$OUT" | tail -2 | tr '\n' ';')" ;;
+esac
+# …and the harness does not over-refuse: a COMPLETE classification with the same header passes (this
+# is the row that keeps the reconciliation from becoming an always-fail).
+OK_PY="$T/okcls"; mkdir -p "$OK_PY"
+printf '#!/usr/bin/env bash\nprintf "INFLIGHT 0\\nRED_COUNT 1\\nRED o/r:lint\\n"\n' > "$OK_PY/python3"
+chmod +x "$OK_PY/python3"
+OUT="$(REPO_PATH="${REPO_PATH:-$RUN_REPO}" PATH="$OK_PY:$BIN:/usr/bin:/bin" O="$OT" HOME="$T/home" LANE_MERGE_POLL=0 \
+      bash "$SCRIPT" 63 --repo o/r --pr-tsv "$T/pr-open14.tsv" --checks-tsv "$T/checks-any.tsv" 2>&1)"; RC=$?
+ck "…while a COMPLETE classification is graded normally (the reconciliation does not always fail)" \
+   $([ "$RC" = 10 ] && echo 0 || echo 1)
+
 # ── 11c-septendecies. `O` MUST NOT BE REQUIRED IN THE ENVIRONMENT (fresh review, P1) ───────────
 # ⛔ THE GATE-SOURCING LOOP LANDED AT FILE SCOPE ABOVE THE `O` DEFAULT AND DIED ON `set -u`. `O` is
 # documented as optional (`O="${O:-$HOME/orchestrator}"`) but that default is set BELOW argv parsing,
@@ -986,8 +1014,15 @@ printf 'newhead1\n' > "$OT/state/lanemerge-68.lasthead"   # the head those names
 API_BODY="$T/gh-body2.log"; : > "$API_BODY"
 OUT="$(REPO_PATH="${REPO_PATH:-$RUN_REPO}" PATH="$BIN:$PATH" GH_LOG="$API_BODY" O="$OT" HOME="$T/home" LANE_MERGE_POLL=0 MERGED_API_FAIL=1 \
       bash "$SCRIPT" 68 --watch --repo o/r --pr-tsv "$T/pr-open20.tsv" 2>&1)"; RC=$?
-ck "…and an unreadable-read hand-off DOES record the CI names it actually read (without claiming CI finished)" \
-   $([ "$RC" = 13 ] && grep -q 'A CI run was read at THIS head' "$API_BODY" && grep -q 'lint,unit' "$API_BODY" \
+# ⛔ ONE NAME PER LINE IN THE HAND-OFF COMMENT (review P2 round 6, agent-infra#4339). The names are
+# stored one per line; `tr '\n' ','` flattened them back into `lint,unit`, which cannot be told apart
+# from a check literally named that (or from `lint,u` + `nit`) — the ambiguity this change removes
+# everywhere else, in the ONE artifact the next holder reads to know what to fix.
+ck "…and an unreadable-read hand-off DOES record the CI names it actually read (one per line, no comma join)" \
+   $([ "$RC" = 13 ] && grep -q 'A CI run was read at THIS head' "$API_BODY" \
+      && grep -q 'Last failing check names observed (one per line)' "$API_BODY" \
+      && grep -qx '    - lint' "$API_BODY" && grep -qx '    - unit' "$API_BODY" \
+      && ! grep -q 'lint,unit' "$API_BODY" \
       && ! grep -q 'read to terminal' "$API_BODY" && echo 0 || echo 1)
 
 # …but names recorded at a DIFFERENT head are not rendered at this one (they are not "already done")
@@ -2439,7 +2474,10 @@ ck "the bound verdict NAMES the unpublished required check instead of reporting 
 pr_open_4014
 new_o "$T/pr4014.tsv"
 : > "$T/chain-env.txt"
-run_req 'a,b' 309 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-ok.tsv"
+# ⛔ `a,b` USED TO BE THE "unusable override" (agent-infra#4339): the comma screen existed only
+# because the RED list was comma-joined. It is newline-joined now, so a comma is just a byte in a
+# name — the form that must still be laundered OUT is one carrying NO name at all.
+run_req ' ' 309 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-ok.tsv"
 sleep 1
 ck "a discarded/unreadable contract is NOT laundered into the chain's REQ (merge-one.sh's own refusal stays armed)" \
    $([ "$(cat "$T/chain-env.txt" 2>/dev/null)" = '[]' ] && echo 0 || echo 1)
@@ -2464,16 +2502,22 @@ ck "…while the operator's own usable override still reaches the chain verbatim
 # with different sets: the run must report the WORK ROOT's, and must name that file.
 WR="$T/workroot"
 rm -rf "$WR"; mkdir -p "$WR"
-cat > "$WR/repo-authority.sh" <<'EOF'
+# ⛔ A SYNCED MODULE CARRIES THE #4339 NAME HELPERS. A stub without them is the STALE-module shape
+# (which lane-merge now answers with "every check required, fail-closed"), so it would grade that
+# path instead of the one under test here (WHICH home the contract is read from).
+{ sed -n '/^name_list()/,/^}/p;/^name_in_list()/,/^}/p;/^names_render()/,/^}/p' "$HERE/repo-authority.sh"
+  cat <<'EOF'
 FALLBACK_REQ="workroot-required"
 resolve_required_checks() { REQ="workroot-required"; REQ_SOURCE=protection; return 0; }
 merge_authority() { printf 'gate\n'; }
 EOF
+} > "$WR/repo-authority.sh"
 pr_open_4014
 new_o "$T/pr4014.tsv"
 # The state dir's copy answers something ELSE, so the two arms cannot both be satisfied.
-printf '%s\n' 'resolve_required_checks() { REQ="statedir-required"; REQ_SOURCE=protection; return 0; }' \
-  > "$OT/repo-authority.sh"
+{ sed -n '/^name_list()/,/^}/p;/^name_in_list()/,/^}/p;/^names_render()/,/^}/p' "$HERE/repo-authority.sh"
+  printf '%s\n' 'resolve_required_checks() { REQ="statedir-required"; REQ_SOURCE=protection; return 0; }'
+} > "$OT/repo-authority.sh"
 OUT="$(PATH="$BIN:$PATH" GH_LOG="$T/gh.log" O="$OT" O_WORK="$WR" HOME="$T/home" REQ= \
       REPO_PATH="${REPO_PATH:-$RUN_REPO}" \
       LANE_MERGE_INTERVAL=5 LANE_MERGE_WAIT=0 LANE_MERGE_POLL=0 \
@@ -2483,6 +2527,66 @@ ck "the contract comes from \$O_WORK — the file merge-one.sh will source — n
 ck "…and the log NAMES the file it read, so a cross-reader divergence is visible instead of silent" \
    $(grep -q "contract=$WR/repo-authority.sh" <<<"$OUT" && echo 0 || echo 1)
 
+# ── 4014-l. THE CLASSIFIER'S REQUIRED SET IS NEWLINE-DELIMITED — PROVED ON AN OPAQUE NAME ──
+# review F2 (agent-infra#4339). Every required set this suite drives is space-free, so `sys.argv[2]
+# .split('\n')` and the pre-fix `.split()` return the SAME list and reverting the split reddens
+# nothing. The consequence of the revert is the reported OUTAGE one layer down: `secrets (gitleaks)`
+# becomes ['secrets','(gitleaks)'], `is_required()` classifies the real row as ADVISORY, `missing`
+# names two required checks that can never be published, and the loop spends its whole bound before
+# WAITING_CHECKS on a surface that was already complete.
+printf 'secrets (gitleaks)\tcompleted\tfailure\t81\n' > "$T/checks-opaque-red.tsv"
+printf 'secrets (gitleaks)\tcompleted\tsuccess\t82\n' > "$T/checks-opaque-green.tsv"
+pr_open_4014
+new_o "$T/pr4014.tsv"
+# the OPERATOR shape: ONE name, so the driver hands `REQ` exactly one entry (the resolver warns that
+# a newline-free whitespace-bearing override is one name — which is the contract, agent-infra#4339).
+run_req 'secrets (gitleaks)' 312 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-opaque-red.tsv"
+ck "an OPAQUE required name that is RED is FIX_REQUIRED by its whole name (not split, not advisory)" \
+   $([ "$RC" = 10 ] && grep -qF 'required checks are RED: secrets (gitleaks)' <<<"$OUT" && echo 0 || echo 1)
+ck "…and it is NOT reported as an unpublished required check (the split would invent two)" \
+   $(! grep -q 'NOT PUBLISHED YET' <<<"$OUT" && echo 0 || echo 1)
+pr_open_4014
+new_o "$T/pr4015.tsv"
+run_req 'secrets (gitleaks)' 313 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-opaque-green.tsv"
+ck "…and the SAME name GREEN satisfies the surface (the chain is reached, no dead wait)" \
+   $([ "$RC" = 11 ] && ! grep -q 'NOT PUBLISHED YET' <<<"$OUT" && grep -q 'launched the merge chain' <<<"$OUT" && echo 0 || echo 1)
+# ⛔ AND THE THIRD READER USES THE SAME EMPTINESS RULE (review P2 round 7). A required name consisting
+# solely of NON-ASCII whitespace is ONE name to the authority and to the sweep's classifier; when this
+# loop's classifier used `n.strip()` it saw NO name, so `required` emptied, no REQRED_COUNT printed and
+# the split election degraded to "every red is required" — the same value, three readers, two answers.
+# ⛔ THE OBSERVABLE IS THE ADVISORY SPLIT, NOT THE MESSAGE. If this reader drops the non-ASCII name,
+# `required` empties, the classifier prints no REQRED_COUNT, the caller's fail-closed election makes
+# EVERY red required, and a red that is genuinely NOT required becomes a FIX round. So the fixture is:
+# required = [NBSP, unit]; surface = NBSP green, unit green, `junk` RED-and-advisory. Correct rule ->
+# exit 11 (the chain is reached, `junk` reported as ADVISORY). Dropped name -> exit 10 on `junk`.
+printf '\302\240\tcompleted\tsuccess\t83\njunk\tcompleted\tfailure\t85\n' > "$T/checks-nbsp-split.tsv"
+pr_open_4014
+new_o "$T/pr4016.tsv"
+run_req "$(printf '\302\240')" 315 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-nbsp-split.tsv"
+ck "a NON-ASCII whitespace required name is ONE name here too (the advisory split survives, no phantom fix round)" \
+   $([ "$RC" = 11 ] && grep -q 'ADVISORY' <<<"$OUT" && ! grep -q 'required checks are RED' <<<"$OUT" && echo 0 || echo 1)
+
+# ── 4014-m. A STALE MODULE MUST NOT BLANK THE FIX_REQUIRED MESSAGE (review F1 round 5) ──
+# This loop's stale-module guard DECLINES TO RESOLVE rather than aborting, so `LM_REQ_TRUSTED` stays 0,
+# every red is treated as required, and `emit_fix` is reached — where the message rendered the set
+# through `names_render`, a helper the guard had just found ABSENT. Measured on the shipped line shape:
+# `checks are RED: ` with the names gone, plus a bare `command not found`. That is the one state the
+# guard exists for, and the message is the only thing telling the operator what to fix.
+pr_open_4014
+new_o "$T/pr4014.tsv"
+printf 'docs\tcompleted\tfailure\t91\n' > "$T/checks-stale-red.tsv"
+# a STALE copy of the contract home: the resolver answers (so the guard is what fires), and the #4339
+# name helpers do not exist here — the rolling-deploy shape, reproduced.
+cat > "$OT/repo-authority.sh" <<'STALEMOD'
+resolve_required_checks() { REQ="pipeline-compliance"; REQ_SOURCE=protection; return 0; }
+merge_authority() { printf 'rail\n'; }
+STALEMOD
+OUT="$(PATH="$BIN:$PATH" GH_LOG="$T/gh.log" O="$OT" HOME="$T/home" LANE_MERGE_POLL=0 \
+      bash "$SCRIPT" 314 --repo o/r --pr-tsv "$T/pr4014.tsv" --checks-tsv "$T/checks-stale-red.tsv" 2>&1)"; RC=$?
+ck "a STALE contract home still names the RED check in FIX_REQUIRED (the guard declines, it does not abort)" \
+   $([ "$RC" = 10 ] && grep -qF 'required checks are RED: docs' <<<"$OUT" && echo 0 || echo 1)
+ck "…and no bare 'command not found' reaches the operator's surface" \
+   $(! grep -qi 'command not found' <<<"$OUT" && echo 0 || echo 1)
 echo
 if [ "$fail" -eq 0 ]; then
   printf '\033[32mALL %d lane-merge checks passed\033[0m\n' "$pass"

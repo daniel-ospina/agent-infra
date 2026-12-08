@@ -742,7 +742,10 @@ beginning *"THE `task`/SUB-AGENT DISPATCH IS ANOTHER SPAWN POINT"*, #1920), so t
 modern lane actually uses is ungated.
 
 **What repairs it.** `disk` → prune (§3.15). `fork` → from outside the box. `load` → wait, or let
-placement (§3.10) move the work. `land-backlog` → drain (§3.4).
+placement (§3.10) move the work. `land-backlog` → drain (§3.4). **`stale-code` (its own refusal code,
+`AGENT_STALE_CODE_REFUSED`) → §3.17's converge pass**, which the refusal's remedy now NAMES — it was a
+paragraph for as long as the fleet had zero usable cell capacity, and the paragraph's own command was
+inapplicable on half the measured cells.
 
 **state.** cell-4: present, ledger **22 rows, 964 min old** (no spawn through the gate in 16 h — the
 live workers were started by the controller directly).
@@ -1004,6 +1007,129 @@ IDLE = the queue is below the bound; REFUSING = at/over it, with the version str
 is what §3.10's placement is for.
 
 **state.** NC on cell-4.
+
+---
+
+### 3.17 Checkout convergence — `scripts/checkout-hygiene/cell-checkout-converge.sh`
+
+**Promises.** Make a box's LANE-BASE checkout current with its upstream, losslessly — or refuse by
+name — so a lane is never cut from a base whose code is not what the box says it is (agent-infra#3932
+ask 2). The refusal half of that defect shipped earlier and is what this capability answers to:
+`cell-lane-preflight.sh` emits `LANE_CAPABILITY=refused why=stale-code` (§3.9), and until this pass
+existed the remedy was a PARAGRAPH. The measured cost of that gap: every reachable cell refused every
+dispatch — **zero usable cell capacity while every resource reading looked healthy** — because the
+paragraph's own command (`git pull --ff-only`) is inapplicable on the two cells that were **detached**
+(no branch to advance) and unsafe on the two carrying 76/493 uncommitted files, where a `reset`/`clean`
+is the silent-destruction-of-work class.
+
+**ALIVE vs REFUSING vs IDLE.** One `converge=` line per named repo, and the exit code partitions
+exactly as §2 requires: **0** = `current` / `advanced` / `salvaged` / `attached` (an answer it knows how
+to read, including one that had nothing to do); **1** = operational failure; **2** = usage, which is
+what an invocation naming **no repo** returns — deliberately, because a pass that converges nothing
+must not read as success (§3.15's owner, `#2198`, is the measured precedent for the other choice);
+**3** = REFUSED, with a named `why=` — the full set is emitted by some arm and is listed verbatim in the
+script's `--help`, which is the one place it is maintained (`not-a-main-checkout`, `not-a-git-work-tree`,
+`no-local-main`, `no-upstream`, `main-held-by-worktree`, `detached-ahead`, `diverged`,
+`off-base-branch`, `salvage-refused`, `capture-left-residue`, `sanctioned-path-refuses`,
+`ignored-collision`, `ignored-collision-unreadable`, `tmp-repo-refused`, `precheck-refused`,
+`precheck-unreadable`, `fetch-failed`, `rev-list-unreadable`, `ahead-unreadable`, `status-unreadable`,
+`attach-failed`, `behind-unreadable`, `still-behind`, `lock-held`); **4** = another pass holds the lock. ⛔ An earlier
+draft of this row called that a "closed list" and then carried only eleven of them, so a caller
+enumerating it had no bucket for six real refusals — the "a code that is not defined is how a summary
+starts lying" rule at the top of §2, violated by this very file. `--status` answers IDLE-vs-never-ran from the pass record and reports
+`converge-status=never` (exit 1) rather than a clean pass, because an installed pass that never ran
+reads identical to one that ran clean — the §1 defect this whole document is about.
+⛔ **`0` IN REPORT MODE MEANS "THE READINGS WERE TAKEN", NOT "THE BOX IS CURRENT".** Report-only is the
+default, so a `would-…` verdict on a stale box is exit 0 — and the pass record therefore stores
+`applied=0 ok=unknown verdict=reported` for it, never `converged`. A record that claimed an effect it did
+not produce is the same false PASS one layer down (`history.jsonl` is what a monitor reads to answer "is
+this box converged"), and it is why `applied=` is its own field: `ok=1` is derived from `applied=1`.
+⛔ **AND THE TWO MODES READ ONE PLAN, SO A REPORT CANNOT ADVERTISE MORE THAN APPLY CAN DO.** The verdict
+is computed from the readings BEFORE any move, report prints `would-$KIND`, and apply performs exactly the
+moves `KIND` names and emits `$KIND` — the suite asserts the two agree. That is a repair, not a polish:
+the first form computed the report and the apply path separately, so a **detached + dirty** box (c2's
+measured shape: detached HEAD, 84 dirty files) reported `would-attach` while `--apply` refused
+`why=attach-failed` — an operator reading the report concludes a box is repairable when its own apply
+mode cannot repair it.
+
+⛔ **What it does NOT do, stated because the absence is load-bearing.** It **never discards
+uncommitted work**: a dirty set is captured FIRST, through `hub-worktree.sh salvage`, to a branch that
+is pushed to the origin and named on the line (`salvaged_ref=`), and a capture that declines ends the
+run — the next actor is a human, not a retry. ⛔ **FIRST is load-bearing and was once false:** the
+capture now precedes the ATTACH as well as the advance, because an attach refuses a dirty tree and a
+capture that runs after it can therefore never run at all. That is why `hub-worktree.sh salvage` accepts
+a **detached** hub — it bases the capture on the detached HEAD and returns the hub to HEAD+CLEAN *still
+detached*, stating that endpoint rather than claiming `main+CLEAN`; re-attaching is the pass's next move.
+An off-main **stranded branch** is still refused there: that work belongs on a branch that exists.
+⛔ **AND IT NEVER OVERWRITES HUB-LOCAL IGNORED CONTENT, on EITHER move.** `git status --porcelain` is
+EMPTY for an ignored file, so a hub's local `.env` at a path the base writes was invisible to every gate;
+the ATTACH then overwrote it SILENTLY (`git checkout` protects untracked paths only, while `git reset`
+overwrites ignored ones without warning, and a plain `git merge` overwrites them too — measured;
+`--no-overwrite-ignore` aborts only on the FAST-FORWARD path — a non-fast-forward merge ignores it
+(measured) — so the predicate, not the flag, is the guard), and `salvage` deliberately
+captures no ignored junk — so the content was unrecoverable and the record still said `verdict=converged`.
+The advance arm had always refused this collision; the predicate is now ONE shared script
+(`ignored-collision.sh`) asked by both moves AND by the plan, so `why=ignored-collision` is emitted in
+report mode too and the two arms cannot drift apart.
+It **adds no staleness threshold** (`CELL_PREFLIGHT_MAX_BEHIND`
+remains the one number, and `--verify` records the preflight's own verdict line, so the gate still
+answers "is this box admissible"). And it **is not a reaper**: a box under the disk floor is a refusal
+here, never something to clean up (§3.15 owns that, and `#3268`'s fail-closed rule is honoured — every
+unreadable reading refuses rather than guessing).
+
+⛔ **REPORT MODE MUST REFUSE WHAT APPLY REFUSES, INCLUDING WHEN THE REFUSAL LIVES ONE LEVEL DOWN.**
+The plan is computed here, but a refusal can be raised by the delegated verb this pass calls — and report
+mode calls none of them. Measured on pi-cell-4, after the first repair: an UNDECLARED `/tmp` checkout
+printed `converge=would-salvage` (rc 0) while `--apply` refused `why=tmp-repo-refused`. The guard is
+therefore **asked, not mirrored** — `hub-worktree.sh precheck --repo <path>` returns `precheck=ok` or
+`precheck=refused why=<name>` from the same top-level guards that run before mode dispatch, and the pass
+consults it in the plan stage. A second copy of the predicate at the caller would be free to drift from
+the one that actually refuses. `--repo` is **required** there, and that is safety rather than style: a
+copy of `hub-worktree.sh` from before `precheck` existed parses `precheck <dir>` as CREATE mode and builds
+a worktree, so asking it a question would MUTATE the hub — with `--repo` it sees a non-directory, exits 2
+and creates nothing. A precheck that cannot answer is `why=precheck-unreadable`, whatever its exit code:
+an unknown verdict must never read as "the delegated path will accept this".
+
+⛔ **A `/tmp` CHECKOUT IS JUDGED BY WHAT IT IS, NOT WHERE IT LIVES.** A cell's lane base legitimately
+lives under `/tmp` — `cloud-cell-bringup.sh:2810`, and `docs/ops/disk-consumers.md` measures
+`/tmp/cell-ai` and `/tmp/cell-t3` — so a blanket `/tmp` refusal made every mutating verb refuse on every
+real cell. `hub-worktree.sh`'s refusal (written for a SCRATCH COPY under a temp root, the incident's
+`/private/tmp/wt-1460-HEAD`) now admits a `/tmp` root only when the box **declares it durable**:
+`$AGENT_INFRA_PATH`, **`$INFRA_ROOT`** (measured on pi-cell-4: the orchestrator unit carries
+`INFRA_ROOT=` and no `AGENT_INFRA_PATH`, so this is the source that works on a real cell without a human
+step), `$CELL_HOME` (derived by `scripts/lib/cell-home.sh`, never spelled twice), or the explicit
+`$CELL_DURABLE_ROOTS` seam, which the refusal names so the fix is one line at the caller. An undeclared
+`/tmp` copy is refused verbatim, in report mode as well as apply.
+
+**What repairs it.** `why=salvage-refused` → a human (the sanctioned capture
+declined, and every way round it loses work). `why=tmp-repo-refused` → one line at the caller:
+`CELL_DURABLE_ROOTS=<that path>`, when the checkout really is this box's own primary clone (it is not a
+scratch copy, and moving it is not the answer). `why=diverged` / `detached-ahead` / `off-base-branch` →
+a human, per the `stale-code` remedy in §3.9: integrate `origin/main` INTO the branch, never re-cut it.
+`why=fetch-failed` → the box's network/credential, not the checkout.
+
+⚠️ **Named residuals — report optimism AFTER a capture, stated rather than hidden.** Both are
+*post-capture* verdicts, so report mode cannot know them without performing the capture it exists to
+predict; neither loses work, and both end in a refusal rather than a cleanup.
+  · **junk-only dirty set.** A set made ENTIRELY of tool junk (`__pycache__`, `*.pyc`, `.DS_Store` — the
+    classes `hub-worktree.sh salvage` deliberately does not capture) counts toward `dirty=`, so report
+    says `would-salvage` and apply ends `why=salvage-refused`, junk left in place. Closing it means this
+    pass deciding what counts as junk, i.e. a second copy of a predicate the capture owns.
+  · **capture landed, hub still holds residue** (`.worktrees/` not gitignored, a staged index entry, a
+    preserved-when-uncapturable path). Report says `would-salvage`; apply captures — the ref is on the
+    line and on the origin — and then refuses `why=capture-left-residue`, because the advance cannot run
+    over a dirty tree. That refusal is correct and `#854`'s whole design: the residue is a human's, and
+    the capture never reverts more than it preserved.
+
+⚠️ **Named gap (not yet closed).** Nothing SCHEDULES this pass yet, so a box that nobody dispatches to
+still drifts. The pass is built to be idempotent and cheap so a clock is a wiring change rather than a
+redesign, and until one exists the recurrence guard is the `stale-code` refusal itself — which refuses
+rather than serving a stale base, and is the correct behaviour in the absence of a clock.
+
+**state.** cell-4 (pi-cell-4, 2026-12-01): the pass was run against this box's own hub and advanced it
+`behind_before=6 behind_after=0` (`834227b25` → `5f31cb60b`), tree still clean, all 110 registered
+worktrees untouched, and `cell-lane-preflight.sh` then answered `LANE_CAPABILITY=ok … behind=0`. The
+other cells: **NC — no channel** (§1.1; `#2345` is the transport defect, still open).
 
 ---
 

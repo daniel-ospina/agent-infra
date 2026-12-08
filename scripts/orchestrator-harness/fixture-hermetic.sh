@@ -43,6 +43,24 @@
 FIXTURE_PGID_FILE=""
 FIXTURE_REAP_GRACE="${FIXTURE_REAP_GRACE:-5}"
 FIXTURE_TMP_TO_REMOVE=""
+# ── the durable run ledger (agent-infra#3416) ───────────────────────────────────────────────────
+# ⛔ THE LEDGER MUST OUTLIVE THE SUITE, OR THE REAPER CANNOT BE REACHED. Before #3416 the ledger was
+# `<suite temp dir>/.pgids` — INSIDE the directory `fixture_teardown` `rm -rf`s. That is harmless on
+# the one path where the teardown runs, and useless on every path where it does not:
+#   • SIGKILL is UNCATCHABLE, and the shard driver's own bound is exactly `kill -TERM -<pgid>`, then
+#     ONE SECOND later `kill -KILL -<pgid>` (`scripts/run-bash-shards.sh`, shard_shard_escalate).
+#   • Every fixture is deliberately put in its OWN process group (fixture_start_group), so the
+#     driver's group signal does not reach it either — only the suite's trap can.
+#   • So a killed suite's fixtures are never signalled, and their pids were recorded in a file that
+#     the NEXT run never reads: it builds a fresh `$T/.pgids` and truncates that.
+# MEASURED on this box before the fix: one SIGKILLed run left
+#   `bash <tmp>/fixture-hermetic.C4xS3X/root2/scripts/orchestrator-harness/orch-loop.sh` at `ppid 1`,
+# and it was still there — reaped by nothing — across the next three runs, i.e. exactly the #3011
+# accumulation (145 controllers, load 39) that the guard refuses over, one level up.
+# The ledger now lives OUTSIDE the suite's temp dir, one file per run, and `fixture_hermetic_init`
+# SWEEPS the files whose owner is gone BEFORE it plants anything of its own (fixture_sweep_stale).
+FIXTURE_LEDGER_DIR="${FIXTURE_LEDGER_DIR:-${TMPDIR:-/tmp}/fixture-hermetic-ledgers}"
+FIXTURE_RUN_LEDGER=""
 
 # ── placement guard ──────────────────────────────────────────────────────────────────────────────
 # ⛔ THE POLARITY IS "A CONTROLLER IS EXECUTING FROM A LIVE CELL ROOT", NOT "A CELL DIRECTORY EXISTS".
@@ -75,8 +93,18 @@ fixture_live_controllers() { # -> "<pid> <root>" per line
   # controller whose path matched two roots (e.g. `$HOME` and `$HOME/orchestrator`), inflating the
   # count in the refusal. `-ww` because `ps` otherwise truncates the command at the terminal width —
   # and the root path is exactly the part that gets cut, so the guard would abstain about a live cell.
-  ps -A -o pid=,args= -ww 2>/dev/null | awk -v roots="$live_roots" '
-    BEGIN { n = split(roots, R, " ") }
+  # ⛔ THE ROOTS GO IN THE ENVIRONMENT, NOT IN `awk -v` (agent-infra#3416). `ps | awk -v roots=…`
+  # forked into ONE pipeline, so `ps` can list the awk process itself — and its own argv then carries
+  # every live root, which the loop below reads as a controller. Measured: a probe built this way
+  # reported its own `awk -v roots /var/…/fixture-hermetic.qrIYuQ/root1` as pid 71111 of the cell. A
+  # false match here REFUSES an honest run (a false block on a healthy box), and under load — when the
+  # scan is slow and overlap is likely — it is not rare. `ENVIRON` never appears in an argv.
+  # ⛔ AND THE ASSIGNMENT IS REPEATED ON THE `awk` STAGE, because `F_ROOTS=… ps | awk` exports it to
+  # `ps` ONLY. The first cut of this fix did exactly that, so awk saw an EMPTY root list, the guard
+  # found no controller, and H8's driver ran the WHOLE derived shard list (the recursive
+  # full-population run that file's own H8 comment warns about) — the suite then never finished.
+  F_ROOTS="$live_roots" ps -A -o pid=,args= -ww 2>/dev/null | F_ROOTS="$live_roots" awk '
+    BEGIN { n = split(ENVIRON["F_ROOTS"], R, " ") }
     /orch-loop\.sh/ {
       for (i = 1; i <= n; i++) if (R[i] != "" && index($0, R[i] "/")) { print $1, R[i]; next }
     }'
@@ -159,7 +187,11 @@ fixture_start_group() { # <cmd...> -> prints the pid (== pgid) of the started pr
     "$@" >/dev/null 2>&1 </dev/null &
   fi
   pid=$!
-  [ -n "$FIXTURE_PGID_FILE" ] && printf '%s\n' "$pid" >> "$FIXTURE_PGID_FILE" 2>/dev/null
+  # ⛔ THE ARGV IS RECORDED WITH THE PID (agent-infra#3416). A pid alone cannot be acted on safely a
+  # run later: the number may have been RECYCLED, and signalling it then kills something that has
+  # nothing to do with us. The recorded argv is the proof `fixture_reap_one` re-checks before it
+  # signals, so a stale ledger can only ever reach a process that is demonstrably this fixture.
+  [ -n "$FIXTURE_PGID_FILE" ] && printf '%s|%s\n' "$pid" "$*" >> "$FIXTURE_PGID_FILE" 2>/dev/null
   printf '%s\n' "$pid"
 }
 
@@ -193,6 +225,125 @@ fixture_alive_id() { # <id> -> 0 when the recorded group OR process is still ali
   kill -0 -- "-$1" 2>/dev/null || kill -0 "$1" 2>/dev/null
 }
 
+# ── durable run ledger ────────────────────────────────────────────────────────────────────────
+fixture_ledger_path() { # -> a fresh, DURABLE, per-run ledger path (never inside the suite's temp dir)
+  mkdir -p "$FIXTURE_LEDGER_DIR" 2>/dev/null || return 1
+  chmod 700 "$FIXTURE_LEDGER_DIR" 2>/dev/null
+  printf '%s\n' "$FIXTURE_LEDGER_DIR/run-$$-${RANDOM}${RANDOM}.pids"
+}
+
+fixture_ledger_owner() { # <ledger-path> -> the pid of the run that created it (empty when absent)
+  # ⛔ THE OWNER LIVES IN THE FILE'S NAME, NOT IN A HEADER LINE. A header is the natural place, and it
+  # does not survive: `fixture_reap_all` TRUNCATES the ledger before it signals (so a re-entrant trap
+  # cannot re-signal a recycled id), which erases any header the moment the first reap runs. The name
+  # is written once by the kernel-level fact of the fork and is never rewritten. Caught by H9, which
+  # is why that arm asserts the owner is recoverable instead of assuming it.
+  local b
+  b="$(basename "${1:-}" 2>/dev/null)" || return 0
+  case "$b" in run-*) ;; *) return 0 ;; esac
+  b="${b#run-}"
+  b="${b%%-*}"
+  case "$b" in ''|*[!0-9]*) return 0 ;; esac
+  printf '%s\n' "$b"
+}
+
+fixture_argv_of() { # <pid> -> that process's argv (empty when the pid is gone)
+  # ⛔ THE PID GOES IN THE ENVIRONMENT, NOT IN `awk -v` — the same self-match hazard the placement
+  # guard carries a note about. `ps | awk -v p=…` can list the awk process itself.
+  # ⛔ REPEATED ON THE `awk` STAGE: a variable prefixed to `ps` is exported to `ps` ONLY. Missing this
+  # made `ENVIRON["F_WATCH_PID"]` empty, so this returned nothing for a LIVE pid, `fixture_reap_one`
+  # read that as "already gone", and the teardown reported success over four live fixtures — a false
+  # PASS in the reaper itself. (Caught by H12, which is exactly why that arm reads the process table.)
+  F_WATCH_PID="$1" ps -A -o pid=,args= -ww 2>/dev/null | F_WATCH_PID="$1" awk '
+    ENVIRON["F_WATCH_PID"] != "" && $1 == ENVIRON["F_WATCH_PID"] {
+      sub(/^[[:space:]]*[0-9]+[[:space:]]*/, ""); print; exit
+    }'
+}
+
+fixture_owner_alive() { # <pid> -> 0 when that pid is still the LIVE run that wrote a ledger
+  local args
+  case "${1:-}" in ''|*[!0-9]*|0) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null || return 1
+  # ⛔ ALIVE IS NOT ENOUGH: a pid from an old ledger may have been recycled by anything at all. The
+  # owner must still LOOK like a fixture run, or a stale ledger would pin a live sweep for ever and
+  # (worse) a concurrent-run check would be satisfied by an unrelated process.
+  args="$(fixture_argv_of "$1")"
+  case "$args" in
+    *fixture-hermetic* | *harness-refresh*) return 0 ;;
+  esac
+  return 1
+}
+
+fixture_run_survivors() { # [dir] -> "<pid> <ppid> <argv>" for every process executing from <dir>/
+  # ⛔ THE ASSERTION THIS SUITE COULD NOT MAKE ABOUT ITSELF (#3416). The reaper can only speak about
+  # ids it RECORDED; a fixture that slipped the ledger would make a green teardown a FALSE PASS, the
+  # class #3011/#3416 both belong to. This reads the PROCESS TABLE for the run's own temp dir instead
+  # of the ledger, so it catches what the ledger missed. `ENVIRON` again: the read must not match the
+  # awk that performs it.
+  local d="${1:-$FIXTURE_TMP_TO_REMOVE}"
+  [ -n "$d" ] || return 0
+  case "$d" in */) ;; *) d="$d/" ;; esac
+  F_RUN_DIR="$d" ps -A -o pid=,ppid=,args= -ww 2>/dev/null | F_RUN_DIR="$d" awk '
+    ENVIRON["F_RUN_DIR"] != "" && index($0, ENVIRON["F_RUN_DIR"]) { print }'
+}
+
+fixture_reap_one() { # <id> [expected-argv-marker] -> 0 gone (or never ours); 1 could not be reaped
+  # ⛔ VERIFY BY PID **AND** ARGV BEFORE SIGNALLING. A reaper that signals a number it merely
+  # recognises is the "killed the wrong thing" failure the fleet's reaping rules forbid: on the group
+  # path the id is a pgid, and a recycled one is somebody else's process group. A mismatch is
+  # REPORTED and left alone — a false negative costs one stale fixture and is visible; a false
+  # positive costs a lane.
+  local id="$1" want="${2:-}" i
+  fixture_verify_id "$id" "$want" || return 0
+  fixture_terminate TERM "$id"
+  i=0
+  while [ "$i" -lt $(( FIXTURE_REAP_GRACE * 5 )) ]; do
+    fixture_alive_id "$id" || return 0
+    sleep 0.2; i=$((i + 1))
+  done
+  fixture_terminate KILL "$id"
+  sleep 0.2
+  fixture_alive_id "$id" && return 1
+  return 0
+}
+
+fixture_sweep_stale() { # -> 0 when no previous run's fixture is left; nonzero = survivors
+  # ⛔ THIS IS THE RECOVERY THE `trap` CANNOT PROVIDE (#3416). A run killed by SIGKILL — the shard
+  # bound's own escalation, a platform kill, `kill -9` — never reaches ANY trap, so its fixtures are
+  # orphaned to `ppid 1` with their only record in this directory. The next run reaps them here, by
+  # the exact pid the dead run recorded, and only after proving that pid is still that fixture.
+  # ⛔ AND IT MUST NOT TOUCH A CONCURRENT RUN: a ledger whose owner is ALIVE is that run's property —
+  # it will reap its own file. That is the control which keeps this from killing another lane's live
+  # fixtures on a busy box, and it is why the sweep keys on the owner pid rather than on a name
+  # pattern (`pkill -f` is how a live lane gets killed; it is never the answer).
+  local f owner line id want survivors=0 total=0 gone=0
+  [ -d "$FIXTURE_LEDGER_DIR" ] || return 0
+  for f in "$FIXTURE_LEDGER_DIR"/run-*.pids; do
+    [ -f "$f" ] || continue
+    [ "$f" = "$FIXTURE_RUN_LEDGER" ] && continue
+    owner="$(fixture_ledger_owner "$f")"
+    if fixture_owner_alive "$owner"; then continue; fi
+    total=0; gone=0
+    while IFS= read -r line; do
+      case "$line" in ''|'#'*) continue ;; esac
+      id="${line%%|*}"
+      want="${line#*|}"
+      [ "$want" = "$line" ] && want=""     # a legacy pid-only line: no argv to verify against
+      total=$((total + 1))
+      if fixture_reap_one "$id" "$want"; then gone=$((gone + 1)); else survivors=$((survivors + 1)); fi
+    done < "$f"
+    if [ "$survivors" -eq 0 ]; then
+      rm -f "$f"
+      [ "$total" -eq 0 ] || printf '  ♻️  fixture-hermetic: swept %s fixture(s) left by a previous (killed) run — ledger %s\n' \
+        "$gone" "$(basename "$f")" >&2
+    else
+      printf '  ❌ fixture-hermetic: %s fixture(s) from a previous run SURVIVED the sweep (ledger %s)\n' \
+        "$survivors" "$f" >&2
+    fi
+  done
+  return "$survivors"
+}
+
 fixture_survivors() { # <id...> -> prints each survivor; returns the count (READ ONLY)
   local id survivors=0 what
   for id in "$@"; do
@@ -210,52 +361,130 @@ fixture_survivors() { # <id...> -> prints each survivor; returns the count (READ
   return "$survivors"
 }
 
+fixture_verify_id() { # <id> [argv-marker] -> 0 when the id is alive AND is still this fixture
+  # The ownership check that both reapers share. Split out so "is this ours?" is answered in ONE
+  # place: a bug here is a signal aimed at a process that has nothing to do with us.
+  local id="$1" want="${2:-}" args
+  case "$id" in ''|*[!0-9]*|0) return 1 ;; esac
+  fixture_alive_id "$id" || return 1
+  [ -n "$want" ] || return 0
+  args="$(fixture_argv_of "$id")"
+  [ -n "$args" ] || return 1
+  case "$args" in
+    *"$want"*) return 0 ;;
+  esac
+  printf '  ⚠️  fixture-hermetic: recorded id %s no longer carries the recorded argv of this fixture — NOT signalling (recycled id)\n' \
+    "$id" >&2
+  return 1
+}
+
 fixture_reap_all() { # -> 0 when every recorded group is gone; nonzero = number of survivors
-  local pgid list alive i
+  local content line id want survivors=0 survived_ids="" ids="" i alive
   [ -n "$FIXTURE_PGID_FILE" ] && [ -f "$FIXTURE_PGID_FILE" ] || return 0
-  list="$(sort -u "$FIXTURE_PGID_FILE" 2>/dev/null)"
-  : > "$FIXTURE_PGID_FILE"          # truncate first: a re-entrant trap must not re-signal a recycled id
-  [ -n "$list" ] || return 0
-  for pgid in $list; do
-    case "$pgid" in ''|*[!0-9]*|0) continue ;; esac
-    fixture_terminate TERM "$pgid"
-  done
+  # ⛔ READ, THEN TRUNCATE, THEN ACT — and read onto the STACK (`<<<`), not from the file, so the
+  # re-entrant case is safe: a trap that fires while this is running must not re-signal a recycled id,
+  # and the work list must not disappear underneath the loop.
+  content="$(grep -v '^#' "$FIXTURE_PGID_FILE" 2>/dev/null)"
+  : > "$FIXTURE_PGID_FILE"
+  [ -n "$content" ] || return 0
+  # ⛔ TWO PHASES, NOT ONE LOOP OF `fixture_reap_one` (measured against the shard bound). The driver's
+  # bound gives the suite ONE SECOND between `kill -TERM -<pgid>` and `kill -KILL -<pgid>`, so the
+  # TERM MUST REACH EVERY FIXTURE BEFORE ANY OF THEM IS WAITED ON. A per-fixture "TERM, then wait up to
+  # FIXTURE_REAP_GRACE" loop spends the whole window on the first stubborn fixture and lets the group
+  # KILL land on fixtures that were never signalled at all — the leak this file exists to close.
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    id="${line%%|*}"
+    want="${line#*|}"
+    [ "$want" = "$line" ] && want=""
+    fixture_verify_id "$id" "$want" || continue
+    case " $ids " in *" $id "*) continue ;; esac   # a duplicate line must not be signalled twice
+    ids="$ids $id"
+    fixture_terminate TERM "$id"
+  done <<< "$content"
+  [ -n "$ids" ] || return 0
   i=0
-  while [ "$i" -lt "$(( FIXTURE_REAP_GRACE * 5 ))" ]; do
+  while [ "$i" -lt $(( FIXTURE_REAP_GRACE * 5 )) ]; do
     alive=""
-    for pgid in $list; do fixture_alive_id "$pgid" && alive="$alive $pgid"; done
+    for id in $ids; do fixture_alive_id "$id" && alive="$alive $id"; done
     [ -z "$alive" ] && break
     sleep 0.2; i=$((i + 1))
   done
-  for pgid in $list; do
-    fixture_alive_id "$pgid" || continue
-    fixture_terminate KILL "$pgid"
+  for id in $ids; do
+    fixture_alive_id "$id" || continue
+    fixture_terminate KILL "$id"
   done
   sleep 0.2
+  for id in $ids; do
+    fixture_alive_id "$id" || continue
+    survivors=$((survivors + 1))
+    survived_ids="$survived_ids $id"
+  done
+  [ "$survivors" -eq 0 ] && return 0
   # shellcheck disable=SC2086
-  fixture_survivors $list
+  fixture_survivors $survived_ids >/dev/null || :     # the evidence goes to stderr
+  return "$survivors"
 }
 
-fixture_hermetic_init() { # <pgid-ledger-path> [temp-dir-to-remove]
-  FIXTURE_PGID_FILE="$1"
-  FIXTURE_TMP_TO_REMOVE="${2:-}"
+fixture_hermetic_init() { # [temp-dir-to-remove]
+  # ⛔ ONE ARGUMENT, AND IT IS THE TEMP DIR — THE LEDGER IS NOT THE CALLER'S TO PLACE (#3416). The
+  # old signature took the ledger path first, and both callers passed a path INSIDE the temp dir they
+  # then deleted, which is the defect: the record of what to kill was deleted by the teardown that
+  # failed to kill it. A legacy two-argument call still degrades safely (the first argument is only
+  # `rm -rf`d, and the ledger is derived durably), so an unmigrated caller leaks nothing.
+  FIXTURE_TMP_TO_REMOVE="${1:-}"
+  FIXTURE_RUN_LEDGER="$(fixture_ledger_path)" || FIXTURE_RUN_LEDGER=""
   # ⛔ A LEDGER THAT CANNOT BE WRITTEN TURNS THE REAPER INTO A NO-OP WITH NO MESSAGE: every record
   # would be silently skipped and `fixture_reap_all` would answer "nothing to do" forever — the same
   # "an enforcer that cannot fire" class the header calls category A. Refuse instead of degrading.
+  if [ -z "$FIXTURE_RUN_LEDGER" ]; then
+    printf '  ❌ fixture-hermetic: cannot create a durable run ledger under %s — refusing to run fixtures that cannot be reaped\n' \
+      "$FIXTURE_LEDGER_DIR" >&2
+    exit 2
+  fi
+  FIXTURE_PGID_FILE="$FIXTURE_RUN_LEDGER"
   : > "$FIXTURE_PGID_FILE" 2>/dev/null || {
     printf '  ❌ fixture-hermetic: cannot write the pgid ledger at %s — refusing to run fixtures that cannot be reaped\n' "$FIXTURE_PGID_FILE" >&2
+    exit 2
+  }
+  # ⛔ THE PREVIOUS RUNS ARE REAPED *HERE*, BEFORE THIS RUN PLANTS ANYTHING (#3416). A suite that
+  # only cleans up after itself cannot clean up after the run that was killed — the whole point of the
+  # durable ledger is that the NEXT run is the one that can. Refusing (exit 2, a REFUSAL rather than a
+  # test failure) when a stale fixture cannot be reaped is the explicit, paged check the issue asks
+  # for: a silent leak is what let 145 controllers accumulate unnoticed.
+  fixture_sweep_stale || {
+    printf '  ❌ fixture-hermetic: a fixture of a previous run survived the sweep — refusing to add more fixtures to a box that is already leaking\n' >&2
     exit 2
   }
   # shellcheck disable=SC2064
   trap 'fixture_teardown' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  # ⛔ HUP TOO. A cancelled CI step, a closed terminal and the driver's own HUP handling all deliver
+  # it; bash would run the EXIT trap anyway, but trapping it makes the exit STATUS say what happened
+  # (129) instead of leaving it to an implicit path nobody asserted on. The contract suite pins the
+  # whole trap set (H11) so a future edit cannot silently drop one.
+  trap 'exit 129' HUP
 }
 
 fixture_teardown() {
-  local rc=0
+  local rc=0 left
   fixture_reap_all || rc=1
+  # ⛔ ASSERT THE INVARIANT; DO NOT ASSUME IT. Everything above speaks about ids the ledger RECORDED,
+  # so a fixture the ledger never caught would still leave a GREEN teardown over a live process — the
+  # false PASS this file exists to close, one layer up (#3416: a reaper is not a leak guard if its
+  # only witness is its own bookkeeping). This reads the process table for THIS run's own temp dir.
+  left="$(fixture_run_survivors "$FIXTURE_TMP_TO_REMOVE" 2>/dev/null)"
+  if [ -n "$left" ]; then
+    rc=1
+    printf '  ❌ FIXTURE LEAK: %s process(es) are still executing from the fixture dir of this run (%s):\n' \
+      "$(printf '%s\n' "$left" | grep -c .)" "$FIXTURE_TMP_TO_REMOVE" >&2
+    printf '%s\n' "$left" | sed 's/^/       /' >&2
+  fi
   [ -n "$FIXTURE_TMP_TO_REMOVE" ] && rm -rf "$FIXTURE_TMP_TO_REMOVE"
+  # A CLEAN teardown leaves NOTHING to find, so the durable ledger goes too. A DIRTY one KEEPS it, on
+  # purpose: that file is the only thing that can name a survivor to the next run.
+  if [ "$rc" -eq 0 ] && [ -n "$FIXTURE_RUN_LEDGER" ]; then rm -f "$FIXTURE_RUN_LEDGER"; fi
   # A leak is a suite FAILURE, and the EXIT trap is the only place that can still say so: the
   # suite's own verdict was computed before its fixtures died. `exit` from an EXIT trap sets the
   # final status, which is what CI and `run-bash-shards.sh` read.

@@ -69,8 +69,10 @@ printf '#!/usr/bin/env bash\nprintf "pipeline-compliance\\nai-review-gate\\n"\n'
 chmod +x "$TMP/gh-ok"
 GH_LIMIT_DIR="$TMP/s1" bash -c 'source "$1"; required_checks o/r "$2"' _ "$RA" "$TMP/gh-ok" >"$TMP/out" 2>"$TMP/err"
 RC=$?
-ck "(4) exit 0 with the deduplicated, space-joined set" \
-   $([ "$RC" -eq 0 ] && [ "$(cat "$TMP/out")" = "pipeline-compliance ai-review-gate" ] && echo 0 || echo 1)
+# ⛔ THE SET IS NEWLINE-DELIMITED AND DEDUPLICATED PER LINE (agent-infra#4339) — a space-joined
+# rendering is what made `secrets (gitleaks)` two names, so this read is asserted in its own shape.
+ck "(4) exit 0 with the deduplicated, ONE-NAME-PER-LINE set" \
+   $([ "$RC" -eq 0 ] && [ "$(cat "$TMP/out")" = "$(printf 'pipeline-compliance\nai-review-gate')" ] && echo 0 || echo 1)
 ck "(4) it prints nothing on stderr even with an exhausted record present" $([ ! -s "$TMP/err" ] && echo 0 || echo 1)
 
 echo "── (5) UNDATED records, and a window the two readers must agree about ───────────────────────"

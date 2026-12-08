@@ -1,0 +1,256 @@
+# templates/UNIT-OWNERSHIP-DECLARATIONS — the audit's two data sets, in one place
+# (agent-infra#4217).
+#
+# WHY THIS FILE EXISTS
+# --------------------
+# #4217 reported that 3 of the 47 files under `templates/` (`cell-self-pin`, `com.eldato.ai-multi-repo`,
+# `eldato-ai-drainer`) were "owned by no installer". That 47 was a FILE count, not the unit population:
+# it is 44 templates plus three launchd group manifests, and the audit measures 44. Re-measured, the
+# report was the AUDIT's defect, not the repo's: the audit grepped only `scripts/install-*` and `pi-bootstrap/*`, so it could not see
+# `scripts/orchestrator-harness/install-drainer-timer.sh` (one directory down), nor
+# `scripts/cell-self-pin.sh` (a script that installs its own unit and is not named `install-*`), nor
+# `scripts/install-launchd.sh` (which owns its whole template DIRECTORY and therefore names no
+# individual template). Every one of the three has an owning installer. This is #4195's lesson in the
+# other direction: measure the ARTIFACT, and measure it against the right population.
+#
+# The audit is now `tests/unit-ownership/run.sh`, and it reads its data from THIS file rather than
+# carrying a glob. Two things follow, and they are the point:
+#
+#   1. "which files are installers" is a DECISION with a reason, not a glob — so the next installer
+#      that lives somewhere a glob does not reach is visible instead of silently unowned.
+#   2. a template that is deliberately not installed is an ENTRY WITH A REASON, not an omission
+#      nobody can distinguish from an oversight.
+#
+# The test is drift-gated in BOTH directions: an undeclared `install-*` script FAILS (a new installer
+# cannot land invisible), and a declaration naming a file that no longer exists FAILS (the list cannot
+# go stale). A stub file is not enough to own a unit either — see OWNERSHIP below.
+#
+# ── FORMAT ──────────────────────────────────────────────────────────────────────────────────────
+# Pipe-separated, one record per line. A `#` starts a comment only at the START of a line or after
+# whitespace, so a FIELD may contain one (`LABEL="com.eldato.${UNIT_NAME#eldato-}"` is a token, not a
+# comment — cutting at the first `#` truncated it to a prefix, and a drifted derivation then verified).
+# Blank lines are ignored. Four record kinds:
+#
+#   OWNER|<path>
+#       A surface that renders a unit template and places it on a box. It may own several units.
+#       A unit is OWNED BY NAME when its stem appears in one of these files as a whole token
+#       (`eldato-ai-drainer`, `eldato-ai-drainer.service`, `"com.eldato.ai-multi-repo"` — but NOT
+#       `eldato-ai-drainerX`, and not a `.sh` script that merely shares the prefix).
+#       ⛔ COMMENTS DO NOT COUNT. `#…` is stripped from every line before the match, so a `#` line in
+#       a declared owner cannot own a unit — measured before that rule: one
+#       `# TODO: <unit> is not installed yet` line made the audit exit 0 and print
+#       `<unit>  ←  owner: <installer>` for a template nothing installs.
+#
+#   SCOPE|<installer>|<glob>|<proving-token>
+#       Directory-scope ownership: <installer> installs EVERY template matching <glob>, so it owns
+#       them without naming them. <proving-token> is a literal string that must be present in
+#       <installer> — the loop, or the manifest, that makes the claim true. Remove that loop and the
+#       declaration stops verifying, so SCOPE cannot outlive the mechanism it describes.
+#       ⛔ THE TOKEN MUST OCCUR EXACTLY ONCE in <installer>. A token that appears more than once
+#       cannot distinguish the mechanism that makes the claim true from one that does not — measured:
+#       `for template in "$TEMPLATES_DIR"/*.plist` is the header of THREE loops in
+#       `scripts/install-launchd.sh` (`--install` :2598, `--uninstall` :2303, `--status` :2327), so
+#       replacing the `--install` sweep with a loop that placed nothing left the audit GREEN over 23
+#       plists. The token is now the install CALL, which exists only in the install path.
+#       ⛔ A WILDCARD glob ALSO REQUIRES A SWEEP **BOUND TO THAT DIRECTORY**. When <glob> contains `*`,
+#       the token must sit INSIDE a `for … in <wildcard>; do … done` block whose own header names the
+#       glob's directory (literally, or through a variable whose assignment in the installer contains
+#       it) — not merely somewhere in the file. Two measured defeats of the weaker rules: `for template
+#       in ; do` (an emptied iteration list) leaves `install_job "$template" || fail=1` in place and
+#       unreachable; and "the directory is mentioned somewhere" let a fabricated unit be certified by a
+#       body line of a loop over a DIFFERENT directory (`install-controller-service.sh` installs one
+#       unit and merely lists `templates/systemd` as a candidate path). A ONE-LINE sweep
+#       (`for t in "$D"/*.plist; do install_job "$t" || fail=1; done`) counts — that is a shape this
+#       repo already writes. An EXACT-FILE glob is exempt: no sweep is involved in "this installer
+#       renders this one file", which the derivation token proves.
+#       ⛔ THE TOKEN MUST SIT ON A BODY LINE of the sweep, not on its header — the header is what OPENS
+#       the sweep, so a header token is (correctly) "not inside" one.
+#       ⛔ THE GLOB MUST BE BOUND TO THE INSTALLER, or the row is a blank cheque. MEASURED: with only
+#       the token rules above, ANY template could be certified by ANY unique string in ANY declared
+#       installer with NO installer edit — a new `templates/systemd/eldato-fake-orphan.service` plus one
+#       row pointing at `retire_pass || fail=1` gave exit 0 / `orphaned: 0`, while the installer names
+#       neither that unit nor `templates/systemd`. So:
+#         (i)  the glob's DIRECTORY must be referenced by the installer, as a whole token on a
+#              non-comment line — a claim about a directory the installer never names is a claim about a
+#              directory it does not manage;
+#         (ii) an EXACT-FILE glob must also reference the unit's OWN OTHER SPELLING. Those rows exist
+#              for a DERIVED launchd label (`eldato-x` → `com.eldato.x.plist`), so `com.eldato.x` must
+#              come with `eldato-x` in the installer. A basename with no `com.eldato.`/`eldato-`
+#              transliteration is refused here — a unit whose stem appears whole belongs in OWNER.
+#       ⛔ A NAME FROM THE OTHER PLATFORM IS A COLLISION, NOT AN OWNER. A launchd template's identity is a
+#       `com.*` label and a systemd unit's never is, so an OWNER reference to a stem spelled for the
+#       other platform proves nothing. Measured: `templates/launchd/<group>/eldato-harness-apply.plist`
+#       — which nobody renders — inherited THREE owners from the systemd name `eldato-harness-apply`,
+#       and a fabricated `templates/systemd/com.eldato.worker-supply.service` was credited to an
+#       installer whose only reference is a `die` message naming the LAUNCHD template.
+#       ⛔ A COMMENTED-OUT CALL IS NOT AN INSTALL, and the occurrence count ignores comments for that
+#       reason (measured: an exact-file row satisfied by `# DISABLED: install_job …`).
+#       ⛔ A ROW THAT FAILS ANY OF THIS CERTIFIES NOTHING. An invalidated row is not merely reported:
+#       it is removed from the set the forward audit may resolve against, so the log never prints
+#       `<unit>  ←  scope: <installer>` beside a red that says the row was rejected.
+#       ⛔ MORE THAN ONE TOKEN FOR ONE CLAIM IS SPELLED AS MORE THAN ONE ROW on the same
+#       (installer, glob), and the rows are a CONJUNCTION: every row is validated, and a pair with ANY
+#       failed row covers NOTHING (the unit then reads UNOWNED). Otherwise a broken derivation hides
+#       behind its intact siblings — the log printed `← scope:` beside the red that rejected the row.
+#
+#   A label listed in `templates/launchd/RETIRED` is installed by NOTHING (`--install` skips it), so no
+#   SCOPE may credit it, and the honest declaration is `ALLOW|<stem>|<why>` — which is refused as a DEAD
+#   ENTRY whenever a sweep pretends to own it.
+#       ⛔ A SCOPE glob is deliberately NON-recursive where the installer's own loop is: a template
+#       dropped into a SUBdirectory is not covered by the top-level sweep, which is exactly how the
+#       per-group templates (`reaper/`, `harness-apply/`, `conflict-rebase/`, `runner-autoscale/`)
+#       came to have their own installers. Where the group installer renders ONE basename derived
+#       from its unit name, the glob is that exact FILE and not `<dir>/*.plist`: a second plist
+#       dropped in that directory is installed by nothing and must read as an orphan.
+#
+#   NOTUNIT|<path>|<reason>
+#       A file whose NAME looks like an installer but which cannot own a unit in this universe, with
+#       the reason. Required — this is how "no glob could see it" becomes "a human read it and said
+#       why". A reason is mandatory and must say something (the test rejects an empty or stub one).
+#
+#   ALLOW|<unit-stem>|<reason>
+#       A unit template that is DELIBERATELY installed by nothing, with the reason. ⛔ This is the
+#       narrow case, and the test enforces the narrowness: an ALLOW entry for a unit that IS owned
+#       fails as a DEAD ENTRY (take it off the list — the mechanism exists for the genuinely
+#       uninstalled, not for quieting the audit), and an ALLOW entry naming no shipped template fails
+#       as STALE.
+#
+#   GATED|<unit-stem>|<placeholder[,placeholder]>|<reason>
+#       A unit that IS owned, but which its installer SKIPS whenever one of these placeholders is
+#       unset (`install_job` refuses to place a job with an empty argument). On such a box the unit is
+#       installed by NOTHING, so a bare `← owner:` / `← scope:` line for it would read as an install
+#       it is not. The audit prints the GATED state on that line and counts it in the summary.
+#       ⛔ GATED ANNOTATES OWNERSHIP; IT NEVER CONFERS IT. A GATED entry for an unowned unit, or for
+#       one that is also on the ALLOW list, FAILS — nothing installs those even when the value IS set,
+#       and the honest record for them is ALLOW or a real installer.
+#       Every named placeholder is checked three ways, so a row cannot outlive its mechanism: it must
+#       appear as `{{NAME}}` in the template, it must be in the OWNING installer's
+#       `PLIST_PLACEHOLDERS` array (the set the skip arm iterates), and the skip arm itself is
+#       re-read. The reverse direction is gated too: a template carrying a NO-DEFAULT placeholder
+#       without a GATED row FAILS, so a new env-gated template cannot land looking owned.
+#
+# ── OWNERSHIP ──────────────────────────────────────────────────────────────────────────────────
+# OWNER, SCOPE, ALLOW. Resolution order per template file; the first that answers wins and the test
+# prints which one did, so a reader can audit the mapping from the CI log alone.
+# GATED is not in that order: it ANNOTATES the answer (and qualifies the line the audit prints), which
+# is why a GATED row for an unowned or ALLOW-listed unit is refused rather than resolved.
+
+# ── OWNER: surfaces that render + place a unit from this repo's templates ──────────────────────
+#
+# scripts/cell-self-pin.sh is here even though its name is not `install-*`: `--install` renders
+# `templates/systemd/cell-self-pin.{service,timer}` (`for tpl in cell-self-pin.service
+# cell-self-pin.timer`, :754) and places them. ⛔ It is NOT armed by any bootstrap, and that is a
+# RECORDED DECISION, not a gap: it is the ALTERNATIVE pin actuator, and two mutating actors on one pin
+# is a race (see its own header, and `activate-harness.sh`'s `exclusive` row for it). Adoption is the
+# operator migration `cell-self-pin.sh --install --takeover`. So "has an owning installer" is TRUE and
+# "is enabled after a bootstrap" is deliberately FALSE — #4217's Indicator (1) cannot hold for an
+# exclusive unit without reversing that decision.
+OWNER|scripts/cell-self-pin.sh
+OWNER|scripts/cloud-cell-bringup.sh
+OWNER|scripts/install-cell-timers.sh
+OWNER|scripts/install-conflict-rebase-timer.sh
+OWNER|scripts/install-controller-service.sh
+OWNER|scripts/install-disk-reaper-timer.sh
+OWNER|scripts/install-harness-apply-timer.sh
+OWNER|scripts/install-launchd.sh
+OWNER|scripts/install-repair-service.sh
+OWNER|scripts/install-runner-autoscale-timer.sh
+OWNER|scripts/install-worker-supply.sh
+# One directory down from `scripts/install-*` — the glob #4217's audit used could not reach it, which
+# is why `eldato-ai-drainer` read as unowned. It owns the pair: `UNIT_SRC_SERVICE`/`UNIT_SRC_TIMER`.
+OWNER|scripts/orchestrator-harness/install-drainer-timer.sh
+# Renders `scripts/orchestrator-harness/launchd.plist.template` (`com.eldato.orchestrator-loop`) rather
+# than a `templates/launchd/` file — that is why the label is in templates/launchd/
+# OWNED-BY-OTHER-INSTALLERS. Declared an OWNER anyway: if that plist ever moves into the universe, the
+# reference already exists by name.
+OWNER|scripts/orchestrator-harness/install.sh
+
+# ── SCOPE: a directory sweep owns every template its glob matches ───────────────────────────────
+#
+# `install-launchd.sh` installs, uninstalls and reports EVERY `templates/launchd/*.plist` — it names
+# none of them because it does not need to. That is the real reason `com.eldato.ai-multi-repo` (and
+# two more in the same sweep: `com.eldato.corruption-canary`, `com.eldato.deepseek-balance-watch`)
+# carry no installer reference: their owner is the sweep.
+#
+# ⛔ THE PROVING TOKEN IS THE INSTALL CALL, NOT THE LOOP HEADER. The header
+# `for template in "$TEMPLATES_DIR"/*.plist` occurs three times in that file (`--install` :2598,
+# `--uninstall` :2303, `--status` :2327), so as a token it certified the claim while only the two
+# non-installing loops existed — measured: with the `--install` sweep replaced, the audit still exited
+# 0 and reported `orphaned: 0` over 23 plists. `install_job "$template" || fail=1` occurs once, in the
+# install path only — and because the glob is a WILDCARD, the token must also sit inside a loop over a
+# wildcard (see the FORMAT note), so an emptied iteration list reds as well as a removed call.
+#
+# ⛔ NON-RECURSIVE, matching the installer: `"$TEMPLATES_DIR"/*.plist` is one level. A plist in a
+# subdirectory is NOT covered (and must name its own installer — see the three below).
+SCOPE|scripts/install-launchd.sh|templates/launchd/*.plist|install_job "$template" || fail=1
+
+# ── SCOPE: the three group installers that DERIVE their label ────────────────────────────────────
+#
+# These were the measured false reds of a naive comment-strip: each renders
+# `$LAUNCHD_TEMPLATES_DIR/$LABEL.plist` from a template directory it owns, derives
+# `LABEL="com.eldato.${UNIT_NAME#eldato-}"`, and names the RESOLVED label only inside comments. Strip
+# the comments and the three OWNED templates read as NAMED ORPHANS (measured: `orphaned: 3`, exactly
+# these three) — so they are declared by SCOPE against the one plist each actually renders, with the
+# derivation as the evidence.
+#
+# Three rows for one claim = three required tokens (see the FORMAT note: every row is validated
+# independently, so duplicate (installer, glob) rows are a conjunction):
+#   `UNIT_NAME="eldato-<x>"`            the unit this installer is FOR
+#   `LABEL="com.eldato.${UNIT_NAME#eldato-}"`  the derivation from unit name to launchd label
+#   `local src_plist="$LAUNCHD_TEMPLATES_DIR/$LABEL.plist"`   the render source it installs from
+# ⛔ The glob is the exact FILE, not `<dir>/*.plist`: each installer renders the single basename its
+# label derives, so a second plist placed in one of these directories is installed by nothing.
+SCOPE|scripts/install-harness-apply-timer.sh|templates/launchd/harness-apply/com.eldato.harness-apply.plist|UNIT_NAME="eldato-harness-apply"
+SCOPE|scripts/install-harness-apply-timer.sh|templates/launchd/harness-apply/com.eldato.harness-apply.plist|LABEL="com.eldato.${UNIT_NAME#eldato-}"
+SCOPE|scripts/install-harness-apply-timer.sh|templates/launchd/harness-apply/com.eldato.harness-apply.plist|local src_plist="$LAUNCHD_TEMPLATES_DIR/$LABEL.plist"
+SCOPE|scripts/install-disk-reaper-timer.sh|templates/launchd/reaper/com.eldato.disk-reaper.plist|UNIT_NAME="eldato-disk-reaper"
+SCOPE|scripts/install-disk-reaper-timer.sh|templates/launchd/reaper/com.eldato.disk-reaper.plist|LABEL="com.eldato.${UNIT_NAME#eldato-}"
+SCOPE|scripts/install-disk-reaper-timer.sh|templates/launchd/reaper/com.eldato.disk-reaper.plist|local src_plist="$LAUNCHD_TEMPLATES_DIR/$LABEL.plist"
+SCOPE|scripts/install-runner-autoscale-timer.sh|templates/launchd/runner-autoscale/com.eldato.runner-autoscale.plist|UNIT_NAME="eldato-runner-autoscale"
+SCOPE|scripts/install-runner-autoscale-timer.sh|templates/launchd/runner-autoscale/com.eldato.runner-autoscale.plist|LABEL="com.eldato.${UNIT_NAME#eldato-}"
+SCOPE|scripts/install-runner-autoscale-timer.sh|templates/launchd/runner-autoscale/com.eldato.runner-autoscale.plist|local src_plist="$LAUNCHD_TEMPLATES_DIR/$LABEL.plist"
+
+# ── GATED: owned, but SKIPPED whenever a no-default placeholder is unset ────────────────────────
+#
+# Three templates in the launchd sweep carry placeholders no default can be derived for, and
+# `install_job` deliberately SKIPS a template whose placeholder resolves empty
+# (`scripts/install-launchd.sh:1523-1529`) instead of installing a job with an empty argument. So on a
+# cell — or any box that has not set them — these three are installed by NOTHING, while the audit
+# resolved them to the sweep and printed an unqualified `✅ … ← scope:` line for them.
+#
+# ⛔ THAT REASON LIVED ONLY IN A PR BODY (#4291 review P2-1). It is a DECLARATION now, and the audit
+# refuses to credit a template carrying such a placeholder without one.
+#
+# Why they have no default is a DECISION, not an omission: a default for {{SWARM_ROOT}} would put a
+# canary job on every machine, and one for the `AI_DRAINER_*` / `AI_MULTI_REPO_*` trios would put a
+# lane DISPATCHER on the whole fleet and start a SECOND controller per box, which double-dispatches
+# every queue (`install-launchd.sh:208-225`). Activation is an explicit, per-box operator step.
+GATED|com.eldato.corruption-canary|SWARM_ROOT|The canary is swarm-only by decision: with no {{SWARM_ROOT}} there is no swarm to check, so the template is skipped rather than installed with an empty argument. It IS installed by scripts/install-launchd.sh (the declared sweep) once an operator sets SWARM_ROOT on a swarm host.
+GATED|com.eldato.ai-drainer|AI_DRAINER_O,AI_DRAINER_STATE|The drainer is a per-box lane DISPATCHER: a default would put one on the whole fleet, so the unit is skipped until an operator sets AI_DRAINER_O and AI_DRAINER_STATE. Its owning surface is still the launchd sweep, which is why this is GATED and not ALLOW.
+GATED|com.eldato.ai-multi-repo|AI_MULTI_REPO_SLUG,AI_MULTI_REPO_REPO,AI_MULTI_REPO_STATE|The multi-repo controller is a SECOND controller: a default would double-dispatch every queue, so the unit is skipped until an operator sets all three identity placeholders. FleetResident refuses it on a cell regardless, so on a cell this template installs by nothing — that is its DELIBERATE state, declared here rather than left to be read as coverage.
+
+
+# ── NOTUNIT: installer-shaped, but cannot own a unit here ──────────────────────────────────────
+NOTUNIT|scripts/install-lane-arm-timer.sh|It renders its unit bodies INLINE (`service_body`/`timer_body` heredocs) and reads no template, so there is no template it could own. The unit it installs is `eldato-lane-arm`, whose launchd twin is declared in templates/launchd/OWNED-BY-OTHER-INSTALLERS.
+NOTUNIT|scripts/install-tortoise-skills.sh|It installs skills into the pi config, not units. It has no template and no unit name.
+NOTUNIT|pi-bootstrap/setup.sh|It is a DISPATCHER: it invokes `scripts/install-launchd.sh` (:1446) and renders no template itself. It names unit labels only in prose comments, so counting it as an owner would credit a comment with an install.
+NOTUNIT|pi-bootstrap/cell-install.sh|It installs AGENTS.md, `.mcp.json` and skills onto a cell. It touches no unit template.
+NOTUNIT|scripts/fleet-schedule.py|It is a SUPERVISED IN-SESSION LOOP, not a unit installer: it reads the `templates/launchd/*.plist` declarations to decide what to run and writes no unit to systemd or launchd.
+
+# ── ALLOW: templates deliberately installed by nothing, each with its reason ────────────────────
+#
+# EMPTY, and that is the measured result rather than an omission: all 44 audited templates resolve to
+# an OWNER or a SCOPE (3 of them are additionally GATED). 44 is the population the audit MEASURES
+# (`templates audited: 44 (systemd 21, launchd 23) … env-gated: 3`), not the file count under the two
+# directories: that file count is 47, and the three
+# extra files are the launchd group MANIFESTS (`LAUNCHD-INCOMPATIBLE`, `OWNED-BY-OTHER-INSTALLERS`,
+# `RETIRED`), which are declarations ABOUT units rather than units, and which nothing audits — a
+# non-plist file is not in the universe. Quoting 47 as "shipped templates" was the same wrong-
+# population class this file exists to prevent, in the reviewed data file itself.
+#
+# The mechanism stays because the next genuinely-uninstallable template needs a place to be declared
+# WITH A REASON instead of becoming a silent gap — and because a test that can only fail is a test
+# whose escape hatch gets invented at 3am in a way nobody reviews.
+#
+# Entry shape, for whoever needs it first:
+#   ALLOW|<unit-stem>|<why nothing installs this, and what would have to change for something to>

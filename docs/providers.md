@@ -460,3 +460,92 @@ shipped clamp, moved 300000→800000 by the owner decision of 2026-10-31,
 **#284 carve-out**: `COLD_CLASS_PROVIDER` is an operator override that applies
 only to default-leg (flash) cache-cold reviewer/eval dispatches an operator has
 explicitly opted in.
+
+---
+
+## 9. `models.json` credentials — a `$VAR` value is a REFERENCE, not a key (#3488)
+
+`pi-bootstrap/pi-config/models.json` declares each provider's credential with pi's own
+config-value syntax (`pi/docs/models.md` § "value resolution"):
+
+| shape | meaning |
+|---|---|
+| `"$NAME"` / `"${NAME}"` | an environment reference — **pi resolves it at load** |
+| `"${PREFIX}_${SUFFIX}"` | interpolation inside a larger literal |
+| `"$$"` / `"$!"` | escapes, for a literal `$` / `!` |
+| `"!cmd"` | a shell command |
+| `"sk-…"` | a literal credential |
+| `"${NOT-A-NAME}"`, `"pre$-x"`, `"sk-abc$"` | **MALFORMED** — a `$` pi degrades to a literal that names no variable |
+
+**pi never sends the reference.** Measured on pi 0.85.1 (2026-11-05, fake provider on
+127.0.0.1): with `DEEPSEEK_API_KEY` unset and no `auth.json` entry, `pi -p` answers
+`No API key found for deepseek.` and makes **zero** requests; with the variable set the
+request carries the resolved value. `auth.json` outranks the reference when both exist
+(measured: `auth.json`'s key was sent). So the placeholder is *masked* on a box whose
+`auth.json` carries that provider — and **not masked** on a box it does not, which is why
+the same file behaves differently on a cell and on the operator's laptop.
+
+**Any consumer that is not pi inherits none of that.** Reading
+`providers.<p>.apiKey` out of the JSON and putting it in `Authorization: Bearer …` sends
+the 17-character string `$DEEPSEEK_API_KEY` *as the key*; the provider answers
+`401 … "Your api key … is invalid"`, which is indistinguishable from a revoked key, so the
+natural remedy (re-login, rotate) is the wrong one and does not help.
+
+Rules for anything in this repo that needs a provider credential:
+
+1. **Use the ONE resolver** — `scripts/lib/models-api-key.py`. The full, runnable pattern
+   (this is `provider-latency-tripwire.sh::resolve_key`, which is the reference implementation
+   — copy it rather than re-deriving it):
+
+   ```bash
+   # a DIAGNOSTIC scratch, never a dependency: an unwritable $TMPDIR must not kill the caller
+   # (under `set -euo pipefail` a bare `mktemp` does exactly that — #3488 review B4).
+   TMP_WHY="$(mktemp "${TMPDIR:-/tmp}/my-sender.why.XXXXXX" 2>/dev/null)" || TMP_WHY=/dev/null
+   WHY_DIR="$TMP_WHY"; [ "$TMP_WHY" = /dev/null ] && WHY_DIR=""
+   # ⛔ guard the cleanup: an unguarded `rm -f "$TMP_WHY"` DELETES /dev/null on a root-run box
+   trap '[ -n "$WHY_DIR" ] && rm -f "$WHY_DIR"' EXIT
+
+   if ! key="$(python3 "$KEY_RESOLVER" --models "$MODELS_JSON" deepseek 2>"$TMP_WHY")"; then
+     why="$(tr '\n' ' ' < "$TMP_WHY" 2>/dev/null | sed 's/[[:space:]]*$//')"
+     log "SKIP no deepseek api key — ${why:-resolver exited non-zero without a diagnostic}"
+   fi
+   ```
+
+   Exit 2 prints NOTHING on stdout and NAMES the reason on stderr —
+   `no credential for provider "deepseek": … apiKey references $DEEPSEEK_API_KEY, which is
+   UNSET — refusing to send the reference as a key`, and for the malformed class another
+   named refusal (`… carries a `$` that is not a well-formed reference … Write `$$` where a
+   literal `$` was meant`). A send-only-on-exit-0 `if ! …` is therefore the whole gate: there
+   is no stdout to leak on a refusal.
+
+   `--name` prints the env var name a provider's `apiKey` references (nothing for a
+   literal, a `!command`, an absent provider or a missing file) — the "what do I have to
+   provision" answer for a READER. It refuses a `!command` value rather than executing it.
+   `provider-latency-tripwire.sh` and `deepseek-balance-watch.sh` both go through the
+   resolver's value path; a hand-written `case "$ref" in \$*) skip ;;` is the shape this
+   replaces, and it was both narrower (it missed `pre$-x`) and noisier (it called the
+   reference a missing key).
+2. **Report a config error as a config error.** A skip whose reason is "the variable is
+   unset" is not an incident: log it by name, do not page, do not file an alert.
+3. **A sync must never degrade a box.** `pi-bootstrap/lib/merge-models.py` keeps a live
+   **literal** `apiKey` against a shipped *reference* (and names it:
+   `kept 1 live LITERAL apiKey(s) …`). Shipped still wins in every other pairing, so a
+   box that configures providers by environment sees no change. Without that exception a
+   hand-set working key was silently replaced by `$VAR` on every `setup.sh` run — which is
+   how a box ends up with "no API key" and an operator re-login that appears unrelated.
+   The reference-vs-literal test it applies is **imported from the resolver**, not a second
+   implementation: the two hand-written copies disagreed on 178 of 1,110 short values, and
+   every disagreement destroyed a live credential (#3488 review B2).
+4. **Never commit a literal credential** to `models.json`, and never commit a *bare* value
+   that is neither a well-formed reference nor a literal. Both are gated by
+   `pi-bootstrap/tests/test-models-apikey.sh`, and "well-formed" there means the resolver's
+   own `classify()` — so the malformed-brace family (`${NOT-A-NAME}`, `${FOO`) is RED, not
+   passed by a substring test.
+
+**Why the references are not simply deleted from the shipped file:** they are the only
+declarative env binding for the provider ids that pi does not have built in
+(`qwen-tp`, `moonshot`, `venice` — measured: a custom id with no `apiKey` answers
+`No API key found` even with its env var exported), and the *name* of the variable is what
+the spawn gate provisions into a lane's pane (`scripts/orchestrator-harness/key-gate.sh`
+`MODE=var`, `worker-terminal.sh::wt_provider_key_var`). Deleting them would trade a
+recoverable misconfiguration for two lost capabilities.

@@ -5,7 +5,7 @@ description: Checks whether a proposed change duplicates something that already 
 domain: capability
 subjects.team: organisation-design-team
 status: live
-allowed-tools: read bash grep find todo_write task mcp__tortoise__tortoise_search mcp__tortoise__tortoise_query mcp__tortoise__tortoise_entity_profile
+allowed-tools: read bash grep find todo_write task mcp__tortoise__tortoise_search_knowledge mcp__tortoise__tortoise_query mcp__tortoise__tortoise_explore_connections
 summary: "Reviewer — duplication-with-existing + whole-system architectural soundness, at scope and plan gates (epics and issues)."
 created: 2026-09-10
 updated: 2026-09-10
@@ -59,7 +59,7 @@ Also valid on its own: any time a change proposes a **new** component, module, s
 You must search before asserting novelty. Three sources, in order:
 
 1. **The repo itself** — `grep`/`find` for components serving the same function; read adjacent modules; check manifests and indexes. **Always available. Always do this.**
-2. **Tortoise** (`tortoise_search`, `tortoise_query`, `tortoise_entity_profile`) — the intended long-term registry of components (`objectKind: skill|tool|agent|workflow`). **One source among several — not the only one, and not a required one.**
+2. **Tortoise** (`tortoise_search_knowledge`, `tortoise_query`, `tortoise_explore_connections`) — the intended long-term registry of components (`objectKind: skill|tool|agent|workflow`). **One source among several — not the only one, and not a required one.**
 3. **Any other index the repo exposes** — manifests, component catalogs, generated indexes.
 
 **Mandatory rules:**
@@ -244,7 +244,7 @@ Dimension: Duplication | Architecture
 Severity: P0 | P1 | P2
 Location: [plan/scope section, or component path]
 Problem: [what is duplicated or unsound]
-Evidence: [source — file path, component name, or `tortoise_search` query. Required.]
+Evidence: [source — file path, component name, or `tortoise_search_knowledge` query. Required.]
 Fix: [unify / keep separate / change the design — and if keep separate, state the reason]
 Verdict: unify | keep separate | unify-contract-keep-drivers   # required for every duplication finding
 Writers: [ALL writers of the state, path:line]                  # required for D3

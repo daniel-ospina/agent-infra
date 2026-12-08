@@ -54,71 +54,79 @@ REVIEW_GATE="${REVIEW_GATE:-$REVIEW_GATE_DEFAULT}"
 
 # LAST-RESORT ONLY, and the one place the pre-#1764 constant still lives — as the documented
 # fallback for a repo whose protection cannot be read (see the header). It is NOT a default, and
-# it never overrides a successful read or an explicit REQ.
-FALLBACK_REQ="ai-review-gate python-ci-gate docs test-isolation license-surface legal-e2e pricing-artifact"
+# it never overrides a successful read or an explicit REQ. It is a NEWLINE-delimited name set, like
+# every other set in this contract (see THE NAME-SET RULE below).
+FALLBACK_REQ="ai-review-gate
+python-ci-gate
+docs
+test-isolation
+license-surface
+legal-e2e
+pricing-artifact"
 
-# _unrepresentable <owner/repo> <newline-delimited names> — rc 1 (loud) if any NAME carries
-# whitespace or a comma.
-# ⚠️ GitHub allows both in a context name (`ci / lint`, `a,b`), but neither can travel this
-# contract: the set is SPACE-joined (the classifier splits on whitespace) and the RED set the
-# controller derives is COMMA-joined (the FAILED arm splits on commas), so such a name silently
-# becomes two names — the PR sits PENDING forever or misroutes to the wrong arm, with nothing
-# logged (review rounds 3-4). The test is PER NAME, on the raw newline-delimited lines.
-# Supporting such names end-to-end (bash splits, the python split, case matching) is a redesign;
-# REFUSING loudly is the fail-closed answer: this counts as a FAILED read, so the fallback
-# applies and the sweep — and every merge worker — refuses to act on a contract it cannot
-# represent.
-_unrepresentable() {
-  grep -Eq '[[:space:],]' <<<"${2:-}" || return 0
-  printf 'repo-authority: %s: a required context name contains whitespace or a comma [%s] — the space-joined contract (and the comma-joined RED list) cannot represent it; treating the read as FAILED (fail-closed)\n' "${1:-}" "$(grep -E '[[:space:],]' <<<"${2:-}" | tr '\n' ' ')" >&2
+# ══════════════════════════════════════════════════════════════════════════════════════════════════
+# THE NAME-SET RULE (agent-infra#4339) — a name is OPAQUE, and the set travels as NEWLINES.
+#
+# THE DEFECT THIS REPLACES. The set used to be stored SPACE-joined (and the red set the controller
+# derives COMMA-joined), so a context name containing a space — `secrets (gitleaks)` — silently
+# became two names. When that was noticed the harness chose to REFUSE the whole repo
+# (`_unrepresentable`), and `_normalise_set` existed only to keep the space-joined bash matcher and
+# the classifier's `str.split()` agreeing about a string neither could carry. Both halves were the
+# same defect: a representation that cannot hold the value it is given. Measured on
+# daniel-ospina/tortoise, whose required set carries `secrets (gitleaks)` and
+# `dependencies (dependency-review)`: `merge-one.sh` exited 5 before it could dispatch a reviewer, so
+# no attestation could ever be minted and the repo could not merge AT ALL.
+#
+# THE RULE. A name set is NEWLINE-delimited, end to end: the protection read, the classifier, the
+# merge authority, the RED lists, the lane report. NOTHING re-joins a set on a space or a comma.
+#   * GitHub context names are opaque strings — spaces, parentheses, `:`, `,` and `/` are legal, and
+#     are compared EXACTLY (never trimmed, collapsed or re-split);
+#   * a newline is the one byte a name cannot contain, and GitHub's own API prints `.contexts[]` one
+#     per line, so a name with a newline cannot survive the read that produced it either;
+#   * a blank or whitespace-ONLY line is not a name and is dropped — that is what makes a
+#     whitespace-only override read as ABSENT rather than as one impossible required check.
+#
+# OVERRIDES: the `REQ`/`REQ_OVERRIDE` convention was documented as space-separated. It is
+# newline-separated now — one name per line — because on a space-separated value a name containing a
+# space cannot be expressed at all. A newline-free override that contains whitespace is taken as ONE
+# name and NAMED on stderr, never silently split into required checks that do not exist.
+#
+# FAIL-CLOSED IS UNCHANGED, and only for real unknowns: an unreadable or EMPTY read is still a
+# refusal (see the header's three arms). What is gone is refusing a VALUE that is merely awkward to
+# represent — the refusal the owner reversed (mandate 2026-12-06, #4339: carry the set as a SET).
+
+# name_list <string> -> its names, one per line, blank/whitespace-only lines dropped, every other
+# byte preserved. ⛔ `awk 'NF'` tests the line and prints `$0` UNTOUCHED, so a name's internal runs of
+# whitespace survive exactly — a `tr`/`join`/`.split()` anywhere in this file is the defect.
+name_list() {
+  # ⛔ THE EMPTINESS RULE IS ASCII WHITESPACE, SPELLED IDENTICALLY IN check-class.py (review P2
+  # round 6, agent-infra#4339). `awk 'NF'` alone is NOT the same rule: NF is 0 only for a line of
+  # SPACES/TABS, so a line holding a single `\r` (a CRLF artefact) SURVIVED here while Python's
+  # `str.strip()` dropped it — and a line holding NBSP was the mirror image. The two readers then
+  # disagreed about the same bytes, and a NAMELESS contract could ROUTE (`rail` here, nothing in the
+  # classifier) instead of being discarded — the round-8 B3 arm, regressed by the deletion of the
+  # python normaliser. LC_ALL=C fixes `[[:space:]]` to the six ASCII blanks, and check-class.py strips
+  # exactly `" \t\r\v\f"`, so a line is a name in BOTH readers or in NEITHER.
+  printf '%s\n' "${1-}" | LC_ALL=C awk 'length($0) && $0 !~ /^[[:space:]]*$/'
+}
+
+# name_in_list <name> <newline-delimited list> — rc 0 iff <name> is one WHOLE entry.
+# ⛔ WHOLE-LINE, never a substring and never a `case " $set "` span: `compliance` must not match
+# `pipeline-compliance`, and a name containing a space must match as ONE entry, not two. This is the
+# identical test the classifier applies (`rgate in want` over the newline-split lines), so the
+# authority and the enforcement agree BY CONSTRUCTION.
+name_in_list() {
+  local _n="${1-}" _l="${2-}"
+  [ -n "$_n" ] || return 1
+  case $'\n'"$_l"$'\n' in *$'\n'"$_n"$'\n'*) return 0 ;; esac
   return 1
 }
 
-# _normalise_set <string> — collapse every whitespace RUN to one space and trim both ends, so the
-# bash matchers (which delimit a name on a literal SPACE) and the classifier's `str.split()` can
-# never disagree about the SAME string. A whitespace-only value normalises to EMPTY, which every
-# caller here reads as "absent" — never as a non-empty contract.
-# ⛔ review round 8, classes B2/B3. `_override_usable` screened only a comma, so a tab-separated
-# override made `merge_authority` answer `rail` while the classifier enforced the gate: on a gate
-# repo `merge-one.sh` then took its RAIL branch, skipping the fresh-context reviewer and the signed
-# record — a §5.1 bypass — and a whitespace-only override routed to `rail` instead of refusing.
-# ⛔⛔ THE DEFINITION MUST BE SHARED, NOT COPIED (round-9 review, P2). The first fix ENUMERATED the
-# bytes to fold (`tr '\n\t\r\v\f'`), and an enumeration cannot be right: the classifier splits on
-# Python's `str.isspace()`, a SUPERSET of POSIX `[:space:]`. Measured at 10c56ed5, a set joined by
-# \x1c, \x1d or NBSP still made the classifier report GATE-ENFORCED while `merge_authority`
-# answered `rail` — the identical bypass, still open. python3 is ALREADY the classifier's own
-# dependency, so this normalises with the classifier's own rule and the two readers now agree BY
-# CONSTRUCTION. rc 1 = the normaliser is unavailable; every caller must then treat the contract as
-# ABSENT (fail-closed) rather than let an un-normalised value reach both readers differently.
-_normalise_set() {
-  local py
-  py="$(command -v python3 2>/dev/null || true)"
-  [ -n "$py" ] || return 1
-  printf '%s' "${1:-}" | "$py" -c '
-import sys
-# ⛔ DECODE EXACTLY AS THE CLASSIFIER DOES (round-10 review, P2). The classifier reads
-# os.environ["REQ"], which Python decodes with the FILESYSTEM encoding — NOT utf-8. Hard-coding
-# utf-8 made the two definitions differ on a host whose filesystem encoding is single-byte:
-# measured under a localedef ISO-8859-1 locale, a lone 0xA0 decoded to NBSP for the classifier
-# (whitespace, so it SPLIT and enforced the gate) and to a surrogate here (not whitespace, so it
-# did not, and merge_authority answered `rail`) — the same §5.1 bypass, one environment away.
-enc = sys.getfilesystemencoding() or "utf-8"
-err = sys.getfilesystemencodeerrors() or "surrogateescape"
-d = sys.stdin.buffer.read().decode(enc, err)
-sys.stdout.buffer.write(" ".join(d.split()).encode(enc, err))
-' 2>/dev/null || return 1
-}
-
-# _override_usable <owner/repo> <space-joined REQ_OVERRIDE> — rc 1 (loud) if the override carries
-# a comma (review round 5). The override is itself SPACE-separated, so a name containing a space
-# is indistinguishable from two names there and cannot be screened; the comma IS detectable and is
-# the destructive one, because it splits the comma-joined RED list — a red required check then
-# reaches no worker at all. An unusable override is discarded by the resolvers, which fall through
-# to the repo's own declaration (and, if that read also fails, to the refusal).
-_override_usable() {
-  grep -q ',' <<<"${2:-}" || return 0
-  printf 'repo-authority: %s: the REQ override [%s] contains a comma — the comma-joined RED list cannot represent it, so the override is IGNORED (fail-closed: the repo declaration is used instead, or every caller refuses)\n' "${1:-}" "${2:-}" >&2
-  return 1
+# names_render <newline-delimited list> — ONE line for a log/comment, ` | ` between names.
+# ⛔ DISPLAY ONLY: it is never parsed back. Names are verbatim (a call site must not re-join them
+# with a space or a comma, which is what made the operator-facing message ambiguous).
+names_render() {
+  printf '%s\n' "${1-}" | awk 'NF { printf "%s%s", (n++ ? " | " : ""), $0 } END { if (n) printf "\n" }'
 }
 
 # _gh_named_state — the gh layer's NAMED budget state (`gh-core-exhausted resets_in=12m`), or empty
@@ -278,7 +286,7 @@ _gh_named_state() {
 }
 
 # required_checks <owner/repo> [<gh-binary>]
-# Print the repo's required status-check contexts, space-separated, once each.
+# Print the repo's required status-check contexts, ONE NAME PER LINE (see THE NAME-SET RULE), deduped.
 #   rc 0 -> READ from branch protection (the printed set is NON-EMPTY)
 #   rc 1 -> could NOT be read (network / permission / shape); nothing is printed
 # A zero-name read is a FAILED read, never "this repo requires nothing".
@@ -299,11 +307,13 @@ required_checks() {
     fi
     return 1
   }
-  # De-duplicate and join on one line: the classifier splits on whitespace, and a newline would
-  # otherwise reach it as part of the value rather than as a separator.
-  _unrepresentable "$or" "$raw" || return 1
-  joined="$(printf '%s\n' "$raw" | awk 'NF && !seen[$0]++' | tr '\n' ' ')"
-  joined="${joined% }"
+  # De-duplicate, keeping ONE NAME PER LINE: the newline IS the separator the classifier splits on,
+  # so joining here would re-create the defect (#4339). `awk 'NF'` drops blank lines and prints `$0`
+  # untouched, so `secrets (gitleaks)` stays ONE entry with its space.
+  # ⛔ `!seen[$0]++` keys the WHOLE LINE, which is exactly the identity a dedupe here must use.
+  # ⛔ THE SAME EMPTINESS RULE AS `name_list` (review P2 round 6): a CRLF artefact (`\r`) is not a name,
+  # and ONE rule must decide that everywhere or the readers disagree about the same bytes.
+  joined="$(printf '%s\n' "$raw" | LC_ALL=C awk 'length($0) && $0 !~ /^[[:space:]]*$/ && !seen[$0]++')"
   [ -n "$joined" ] || return 1
   printf '%s\n' "$joined"
 }
@@ -321,24 +331,32 @@ required_checks() {
 resolve_required_checks() {
   local _ov
   if [ -n "${REQ_OVERRIDE:-}" ]; then
-    if ! _ov="$(_normalise_set "${REQ_OVERRIDE:-}")"; then
-      # The normaliser itself is unavailable (no python3). Discard the override rather than let an
-      # un-normalised value reach the classifier and the matcher unalike — fail-closed.
-      printf 'repo-authority: %s: the REQ override CANNOT be normalised (python3 is required) — the override is IGNORED (fail-closed: the repo declaration is used instead)\n' "${1:-}" >&2
-    elif [ -z "$_ov" ]; then
-      # ⛔ A whitespace-only override is NOT an override: `' '.split()` is `[]` for the classifier,
-      # so a non-empty-but-NAMELESS contract would ROUTE (`rail`) instead of refusing — the round-8
-      # B3 bypass. Discard it and fall through to the repo's own declaration (fail-closed).
+    _ov="$(name_list "${REQ_OVERRIDE:-}")"
+    if [ -z "$_ov" ]; then
+      # ⛔ A whitespace-only override is NOT an override: it carries no names at all, so a
+      # non-empty-but-NAMELESS contract would ROUTE (`rail`) instead of refusing — the round-8 B3
+      # bypass. Discard it and fall through to the repo's own declaration (fail-closed).
       printf 'repo-authority: %s: the REQ override is whitespace-only — it carries no names, so it is treated as ABSENT (fail-closed: the repo declaration is used instead)\n' "${1:-}" >&2
-    elif _override_usable "$1" "$_ov"; then REQ="$_ov"; REQ_SOURCE=env; return 0
+    else
+      # ⛔ THE ONE AMBIGUITY LEFT, AND IT IS NAMED RATHER THAN GUESSED (#4339). A newline-free
+      # override containing whitespace is taken as ONE name — that IS the fix: the old contract
+      # split it, so `secrets (gitleaks)` could never be an override at all. An operator who meant
+      # several names writes them on separate lines; the line below says so, on the surface the
+      # operator reads, instead of silently inventing required checks that do not exist.
+      case "${REQ_OVERRIDE}" in
+        *$'\n'*) : ;;  # newline-separated: the authoritative form
+        *[[:space:]]*)
+          printf 'repo-authority: %s: the REQ override [%s] has NO newline, so it is ONE required-check name containing whitespace — a name set is newline-separated (agent-infra#4339); separate names with newlines if you meant several\n' "${1:-}" "${REQ_OVERRIDE:-}" >&2 ;;
+      esac
+      REQ="$_ov"; REQ_SOURCE=env; return 0
     fi
-    REQ_OVERRIDE=""  # malformed or nameless: discard (loudly) and use the repo's own declaration
+    REQ_OVERRIDE=""  # nameless: discard (loudly) and use the repo's own declaration
   fi
   if REQ="$(required_checks "$1" "${2:-gh}")"; then REQ_SOURCE=protection; return 0; fi
   REQ="$FALLBACK_REQ"; REQ_SOURCE=fallback; return 0
 }
 
-# merge_authority <required-check-string> -> `gate` | `rail` | `unknown`
+# merge_authority <newline-delimited required-check set> -> `gate` | `rail` | `unknown`
 # ⚠️ An EMPTY set is `unknown` (review round 3): a stale or partial repo-authority.sh used to
 # yield REQ="" here, which read as `rail` and silently rerouted a gate repo onto the rail —
 # an empty contract must refuse, never route.
@@ -348,35 +366,19 @@ resolve_required_checks() {
 # agent-infra's own AGENTS.md forbids ("merge via `scripts/admin-merge.sh <PR>`, never raw
 # `gh pr merge`").
 merge_authority() {
-  # ⛔ NORMALISE FIRST (review round 8, B3). A whitespace-bearing set makes the classifier
-  # (`str.split()`, which splits on ANY whitespace) and this whole-name test (which delimited on a
-  # literal space) disagree about the same string — `rail` here, gate enforced there. And a
-  # whitespace-only set is `[]` to the classifier while a bare `-z` test called it non-empty and
-  # routed it to `rail`; both are "an empty contract must refuse, never route".
   local _set
-  if ! _set="$(_normalise_set "${1:-}")"; then
-    printf 'repo-authority: the required-check set CANNOT be normalised (python3 is required) — refusing (fail-closed)\n' >&2
-    printf 'unknown\n'; return 0
-  fi
+  # ⛔ A whitespace-only set carries no names (name_list drops it), and an empty contract must
+  # refuse rather than route — the round-8 B3 bypass, kept intact.
+  _set="$(name_list "${1:-}")"
   if [ -z "$_set" ]; then printf 'unknown\n'; return 0; fi
-  # ⛔ round-12 review, P2. The classifier tests the gate name as ONE WHOLE TOKEN (`rgate in
-  # want`), while the `case` below matches it as a SUBSTRING SPAN of the space-joined set. Those
-  # agree for every single-token name and DIVERGE for a name containing whitespace: with
-  # REVIEW_GATE='docs license-surface' and the set 'pipeline-compliance docs license-surface', the
-  # span MATCHED (authority=gate, so the GREEN arm issued a RAW `gh pr merge`) while the classifier
-  # never enforced the gate (no such TOKEN existed) — an UNREVIEWED change merges. Measured at
-  # ed5ba51e. A whitespace-bearing name is not representable as one token in this space-joined
-  # model, so it REFUSES rather than answering `gate`; reachable from an ambient / keys.env
-  # REVIEW_GATE, which the harness otherwise does not screen.
-  case "${REVIEW_GATE:-}" in
-    *[[:space:]]*)
-      printf 'repo-authority: REVIEW_GATE=[%s] contains whitespace — REQ is space-joined, so a name with an internal space can never be matched as ONE token by the classifier; the merge authority is UNKNOWN and nothing merges (fail-closed)\n' "${REVIEW_GATE:-}" >&2
-      printf 'unknown\n'; return 0 ;;
-  esac
-  case " $_set " in
-    *" $REVIEW_GATE "*) printf 'gate\n' ;;
-    *)                  printf 'rail\n' ;;
-  esac
+  # ⛔ WHOLE-NAME MEMBERSHIP — the SAME test the classifier applies (`rgate in want`, over the
+  # newline-split set), so the authority and the enforcement cannot disagree (agent-infra#4339).
+  # This replaces two defects at once: the `case " $_set "` substring SPAN (which matched
+  # `REVIEW_GATE='docs license-surface'` against two adjacent entries while the classifier never
+  # enforced the gate — the round-12 §5.1 bypass, measured at ed5ba51e) AND the refusal that was
+  # added to paper over it. A gate name containing a space is now representable, so it is MATCHED
+  # exactly rather than refused; a name that is not in the set is `rail`, as before.
+  if name_in_list "${REVIEW_GATE:-}" "$_set"; then printf 'gate\n'; else printf 'rail\n'; fi
 }
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════════
@@ -671,7 +673,10 @@ gh_chain_read() {
 }
 
 # merge_contract_read <owner/repo> [<gh-command>] — is the merge contract readable HERE?
-#   CONTRACT=OK required=<space-joined> repos=<slug>        rc 0
+#   CONTRACT=OK required=<count> repos=<slug>               rc 0
+#     ...followed by ONE `REQNAME <name>` LINE PER NAME (agent-infra#4339: a set is not flattened
+#     onto one line, because the name `secrets (gitleaks)` is one entry and a space-joined
+#     rendering of it is two). Everything after `REQNAME ` is the name, verbatim.
 #   CONTRACT=UNREADABLE why=<token> repos=<slug>            rc 1  (EMPTY or unreadable — never "requires nothing")
 #   CONTRACT=UNVERIFIED why=<token>                         rc 2  (no slug, or no gh to ask through)
 # ⛔ THIS IS `required_checks`, NOT A SECOND IMPLEMENTATION. The rule that an empty read is a FAILED
@@ -698,7 +703,11 @@ merge_contract_read() {
     printf 'CONTRACT=UNREADABLE why=no_real_gh repos=%s\n' "$or"; return 1
   fi
   if out="$(required_checks "$or" "$gh" 2>/dev/null)"; then
-    printf 'CONTRACT=OK required=%s repos=%s\n' "$out" "$or"; return 0
+    local _n
+    _n="$(printf '%s\n' "$out" | awk 'NF' | wc -l | tr -d ' ')"
+    printf 'CONTRACT=OK required=%s repos=%s\n' "$_n" "$or"
+    printf '%s\n' "$out" | awk 'NF { print "REQNAME " $0 }'
+    return 0
   fi
   printf 'CONTRACT=UNREADABLE why=empty_or_unreadable repos=%s\n' "$or"; return 1
 }

@@ -785,6 +785,18 @@ printf '%s %s\n' "${ISSUE:-}" "$(date +%s)" > "$PHASE_F" 2>/dev/null || true
 # account, so one extra read at startup is the price of not waiting on 24 checks nobody requires; it is
 # the same read `merge-one.sh` already pays once per chain.
 LM_REQ=""; LM_REQ_SRC=""; LM_REQ_TRUSTED=0
+# ⛔ ONE RENDERER, WITH A DEGRADED ARM (review F1 round 5, agent-infra#4339). The set is newline-
+# delimited, so every message that names it renders through `names_render` (repo-authority.sh). But
+# this loop's stale-module guard only DECLINES TO RESOLVE — it does not abort — so a render BELOW it
+# must not depend on a helper the guard just found absent: `emit_fix` then printed
+# `checks are RED: ` with the names gone (and a bare `command not found`) in exactly the state the
+# guard exists for. The shipped rule is used when it is there; the identical rule is spelled here
+# only for the degraded deploy, where a missing definition cannot be quoted from another file.
+lm_render() { # lm_render <newline-delimited names>
+  if command -v names_render >/dev/null 2>&1; then names_render "${1-}"; return 0; fi
+  printf '%s\n' "${1-}" | awk 'NF { printf "%s%s", (n++ ? " | " : ""), $0 }'
+  return 0
+}
 # ⛔ `--watch` MUST NOT PAY FOR IT (review P2, #4039 — verified). `--watch` never classifies a
 # check-run surface (it reads the chain's LOCAL state; the only `WATCH` tests in this file are the
 # `WAIT_S` cap guard and the `--watch` branch, both BELOW this block), so every `--watch` chunk would
@@ -825,8 +837,12 @@ lm_resolve_required_surface() {
     say_err "lane-merge: $_ra did not source — EVERY check on this head counts as required (fail-closed)"
     return 0
   }
-  if ! command -v resolve_required_checks >/dev/null 2>&1; then
-    say_err "lane-merge: $_ra is stale (no resolve_required_checks) — EVERY check on this head counts as required (fail-closed)"
+  # ⛔ THE NAME-SET HELPERS ARE PART OF THE CONTRACT (#4339). Without them this loop cannot compare a
+  # red against the required set at all, and "every check required" is the direction that does not
+  # silently stop waiting on a blocking red.
+  if ! command -v resolve_required_checks >/dev/null 2>&1 \
+     || ! command -v names_render >/dev/null 2>&1; then
+    say_err "lane-merge: $_ra is stale (no resolve_required_checks, or no #4339 names_render) — EVERY check on this head counts as required (fail-closed)"
     return 0
   fi
   # `REQ` in the environment is the operator/controller override the other consumers honour; capture
@@ -841,7 +857,9 @@ lm_resolve_required_surface() {
       if [ -n "$LM_REQ" ]; then LM_REQ_TRUSTED=1; fi ;;
   esac
   if [ "$LM_REQ_TRUSTED" = 1 ]; then
-    say_err "lane-merge: required surface for $OR (source=$LM_REQ_SRC, contract=$_ra): $LM_REQ"
+    # ⛔ `lm_render`, not the raw value (#4339): the set is newline-delimited, and an operator
+    # reading this line must see `secrets (gitleaks)` as ONE name rather than as a wrapped block.
+    say_err "lane-merge: required surface for $OR (source=$LM_REQ_SRC, contract=$_ra): $(lm_render "$LM_REQ")"
   else
     say_err "lane-merge: the required-check contract for $OR is UNREADABLE (source=${LM_REQ_SRC:-none}, contract=$_ra) — every check on this head is treated as required (fail-closed)"
   fi
@@ -934,9 +952,16 @@ checks_read() { # checks_read <head> [--full]
   gh api "$q" --jq "([\"TOTAL\", (.total_count | tostring)] | @tsv), $rows" 2>/dev/null
 }
 
-# classify <tsv-file> → prints exactly two lines:
+# classify <tsv-file> → prints a SECTION PROTOCOL, one fact per line:
 #   "INFLIGHT <n>"
-#   "RED <comma-separated names>"      (empty list = green)
+#   "RED <app:name>"            (one line per red row; NO line when nothing is red)
+#   "REQRED_COUNT <n>" + "REQRED <app:name>" per required red   (only when the contract was read)
+#   "ADVRED_COUNT <n>" + "ADVRED <app:name>" per advisory red
+#   "REQMISSING_COUNT <n>" + "REQMISSING <name>" per required name not published yet
+# ⛔ A NAME SET IS NEVER JOINED (#4339). These lists used to be comma-joined and split with `IFS=','`,
+# so a required check whose name contains a comma became two names and reached no fixer at all. Each
+# entry now has its OWN line, and everything after the prefix is the value verbatim — the same
+# newline-delimited rule `repo-authority.sh` states (THE NAME-SET RULE).
 # ⛔ IT TAKES A FILE, NOT A PIPE. `python3 - <<'PY'` reads the PROGRAM from stdin, so piping rows
 # into it delivers the heredoc instead of the data and the classifier sees NOTHING — every red set
 # comes back empty and a red head reads GREEN. That is a FALSE PASS in a merge gate; it was caught by
@@ -972,10 +997,18 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     if cur is None or cid > cur[2]:
         newest[key] = (status, conclusion, cid)
 # ── NUMBER 4014: THE REQUIRED SURFACE DECIDES WHAT IS WAITED FOR AND WHAT IS FIXED ────────────
-# `required` is the repo's own branch-protection set (space-separated) and `trusted` says whether it
+# `required` is the repo's own branch-protection set, NEWLINE-separated — one name per line, so a
+# name may contain a space (`secrets (gitleaks)`) or a comma — and `trusted` says whether it
 # was actually READ. Untrusted => EVERY name is required, i.e. the pre-#4014 behaviour, which is the
 # fail-closed default (see `lm_resolve_required_surface`).
-required = sys.argv[2].split() if len(sys.argv) > 2 and sys.argv[2] else []
+# ⛔ SPLIT ON NEWLINES ONLY (agent-infra#4339): `.split()` cut a whitespace-bearing name in two.
+# ⛔ THE SAME SIX-ASCII-BLANK EMPTINESS RULE AS `name_list` / `check-class.py` (review P2 round 7).
+# This is the THIRD reader of the same value (it receives $LM_REQ straight from the resolver), so
+# `n.strip()` here made the "a line is a name in both readers or in neither" invariant FALSE for this
+# file: a required name consisting solely of NBSP/ is ONE name to the authority and to the sweep's
+# classifier, and NO name here — so `required` emptied, no `REQRED_COUNT` was printed, and the split
+# election degraded to "every red is required", silently changing what this loop waits for.
+required = [n for n in (sys.argv[2].split("\n") if len(sys.argv) > 2 and sys.argv[2] else []) if n.strip(" \t\r\v\f")]
 trusted = (len(sys.argv) > 3 and sys.argv[3] == "1")
 
 
@@ -1025,12 +1058,26 @@ for (app, name), (status, conclusion, _cid) in sorted(newest.items()):
 # bound on a complete green required surface and exited `WAITING_CHECKS`, printing `(0) in flight`. Two
 # harness readers disagreed about one head. One rule now decides both questions.
 missing = [n for n in required if not any(_bare_is(x, n) for x in names)] if (trusted and required) else []
+
+
+def section(key, items):
+    """Emit ONE LINE PER ENTRY, prefixed by its key. Never a joined list (agent-infra#4339)."""
+    for it in items:
+        print("%s %s" % (key, it))
+
+
 print("INFLIGHT %d" % inflight_req)
-print("RED %s" % ",".join(red))
+print("RED_COUNT %d" % len(red))
+section("RED", red)
 if trusted and required:
-    print("REQRED %s" % ",".join(red_req))
-    print("ADVRED %s" % ",".join(red_adv))
-    print("REQMISSING %s" % ",".join(missing))
+    # The COUNT line makes "the list exists and is empty" distinguishable from "the list was not
+    # produced at all" — the caller's fail-closed election reads it (see the `REQRED_COUNT` test).
+    print("REQRED_COUNT %d" % len(red_req))
+    section("REQRED", red_req)
+    print("ADVRED_COUNT %d" % len(red_adv))
+    section("ADVRED", red_adv)
+    print("REQMISSING_COUNT %d" % len(missing))
+    section("REQMISSING", missing)
 PY
 }
 
@@ -1552,7 +1599,14 @@ post_handoff() { # post_handoff <verdict-token> <reason>
       printf -- '- A CI run was read at THIS head; the failing names observed are recorded below.\n'
     fi
     if [ "$_last_current" = 1 ]; then
-      printf -- '- Last failing check names observed: `%s`\n' "$(tr '\n' ',' < "$LAST_F" | sed 's/,$//')"
+      # ⛔ ONE NAME PER LINE, NEVER A COMMA- OR SPACE-RE-JOIN (review P2 round 6, agent-infra#4339).
+      # `$LAST_F` holds the RED set one name per line; `tr '\n' ','` flattened it back into the exact
+      # ambiguity this change removes — `docs,secrets (gitleaks)` cannot be told apart from a check
+      # literally named that, or from two checks `secrets` and `(gitleaks)`. This comment is what the
+      # NEXT holder reads to know what to fix, so a mis-split name sends them after a check that does
+      # not exist — the one class the issue orders fixed in this same change.
+      printf -- '- Last failing check names observed (one per line):\n'
+      sed -e 's/^/    - /' "$LAST_F" 2>/dev/null
     fi
     _rs="$(round_of)"; [ "$_rs" -gt "$MAX_ROUNDS" ] && _rs="$MAX_ROUNDS"   # never render "4/3"
     # ⛔ THE BOX ARM MUST NOT RENDER A BUDGET IT DID NOT SPEND (round-21 review, P2). This line was
@@ -2287,11 +2341,33 @@ while :; do
     classified="$(classify "$CHECK_TMP" "${LM_REQ:-}" "$LM_REQ_TRUSTED")"
     # ⛔ FAIL CLOSED ON AN UNREADABLE CLASSIFICATION. A missing/broken python3 yields EMPTY output,
     # which would read as "no red, no inflight" — i.e. GREEN — and launch a merge on a head nobody
-    # classified. The classifier's own contract is two lines; anything else is "I cannot judge".
-    # BOTH LINES, NOT JUST THE FIRST: a truncated classification (INFLIGHT present, RED missing — a
-    # crash between the two prints, a broken pipe, a future edit) left RED empty and read as GREEN,
-    # launching a merge on a head whose red was never reported (reviewer finding). Fail closed.
-    if ! grep -q '^INFLIGHT ' <<<"$classified" || ! grep -q '^RED ' <<<"$classified"; then
+    # classified. The classifier's own contract is at least the INFLIGHT and the RED COUNT lines;
+    # anything else is "I cannot judge".
+    # ⛔ A COUNT, NOT A PREFIX MATCH (#4339). The RED list is one line per entry now, so "no red" and
+    # "the RED section never printed" BOTH produce no `^RED ` line — they must be distinguishable, or a
+    # truncated classification reads as GREEN and merges. The count line is what separates them.
+    # ⛔⛔ AND THE COUNT MUST BE CHECKED, NOT MERELY PRESENT (review F2, agent-infra#4339). A header
+    # whose VALUE is never compared with the entries that arrived is a comment, not a guard: a
+    # classification truncated AFTER `RED_COUNT 2` passed the presence test, produced no `^RED ` line,
+    # and `RED=""` then reached `_eff=0 -> break` — the merge arm, on a head whose red was never
+    # reported. (The pre-#4339 `grep -q '^RED '` happened to catch that tail; the new header caught
+    # only "nothing at all".) Every section's declared count is now reconciled with what arrived.
+    _lm_sec_declared() { # <classified> <KEY> — the COUNT header's value, empty when the section is absent
+      printf '%s\n' "$1" | awk -v p="$2_COUNT " 'index($0, p) == 1 { print substr($0, length(p) + 1); exit }'
+    }
+    _lm_sec_got() { # <classified> <KEY> — how many KEY lines actually arrived
+      printf '%s\n' "$1" | awk -v p="$2 " 'index($0, p) == 1 { n++ } END { print n + 0 }'
+    }
+    _lm_truncated=""
+    for _sec in RED REQRED ADVRED REQMISSING; do
+      _decl="$(_lm_sec_declared "$classified" "$_sec")"
+      [ -n "$_decl" ] || continue    # an ABSENT section is a different case (see the REQRED_COUNT test)
+      _got="$(_lm_sec_got "$classified" "$_sec")"
+      [ "$_decl" = "$_got" ] || _lm_truncated="${_lm_truncated:+$_lm_truncated; }$_sec declared $_decl, arrived $_got"
+    done
+    if ! grep -q '^INFLIGHT ' <<<"$classified" || ! grep -q '^RED_COUNT ' <<<"$classified" \
+       || [ -n "$_lm_truncated" ]; then
+      [ -n "$_lm_truncated" ] && say_err "lane-merge: the classifier's surface is TRUNCATED (${_lm_truncated}) — a partial list is never a green head."
       say_err "lane-merge: the check-run classifier produced no verdict (python3 missing or its"
       say_err "            output was not understood) — refusing to call this head green."
       disposition WAITING_CLASSIFIER
@@ -2301,33 +2377,35 @@ while :; do
     IF="$(printf '%s' "$classified" | awk '/^INFLIGHT /{print $2}')"
     RED="$(printf '%s' "$classified" | awk '/^RED /{sub(/^RED /,""); print}')"
     # ── THE REQUIRED / ADVISORY SPLIT (#4014). Only present when the contract was READ; when it
-    # was not, the classifier prints neither line and `RED_REQ` falls back to the WHOLE red set —
+    # was not, the classifier prints no split and `RED_REQ` falls back to the WHOLE red set —
     # the fail-closed default (every check required). A `REQMISSING` name is a required check that
     # has not been published yet, and it is counted as in flight below.
+    # ⛔ ONE ENTRY PER LINE, from a COUNT line and a set of NAME lines — never a comma-joined string
+    # (agent-infra#4339). `awk` prints `$0` after the prefix, so a name containing a space survives.
     RED_REQ="$(printf '%s' "$classified" | awk '/^REQRED /{sub(/^REQRED /,""); print}')"
     RED_ADV="$(printf '%s' "$classified" | awk '/^ADVRED /{sub(/^ADVRED /,""); print}')"
     REQ_MISSING="$(printf '%s' "$classified" | awk '/^REQMISSING /{sub(/^REQMISSING /,""); print}')"
-    # ⛔ A TRUNCATED SPLIT MUST NOT READ AS "EVERYTHING IS ADVISORY". The two lines above were the
-    # classifier's whole contract before #4014, so the guard below still only demands them; the SPLIT
-    # is elected here instead — absent, `RED_REQ` reverts to the WHOLE red set, which is the fail-closed
-    # direction (every red is a fix round). A crash between the prints lands here, not in a false green.
-    if [ "$LM_REQ_TRUSTED" = 1 ] && ! grep -q '^REQRED ' <<<"$classified"; then
+    # ⛔ A TRUNCATED SPLIT MUST NOT READ AS "EVERYTHING IS ADVISORY". The guard above demands the
+    # decision lines; the SPLIT is elected here instead — absent, `RED_REQ` reverts to the WHOLE red
+    # set, which is the fail-closed direction (every red is a fix round). A crash between the prints
+    # lands here, not in a false green.
+    if [ "$LM_REQ_TRUSTED" = 1 ] && ! grep -q '^REQRED_COUNT ' <<<"$classified"; then
       say_err "lane-merge: the classifier printed no required/advisory split — treating EVERY red as required (fail-closed)"
       LM_REQ_TRUSTED=0
     fi
     if [ "$LM_REQ_TRUSTED" != 1 ]; then RED_REQ="${RED:-}"; RED_ADV=""; REQ_MISSING=""; fi
   fi
-  [ -n "$RED" ] && { printf '%s\n' "$(printf '%s' "$RED" | tr ',' '\n')" > "$LAST_F"
+  [ -n "$RED" ] && { printf '%s\n' "$RED" > "$LAST_F"
                      printf '%s\n' "${HD:-${HEAD:-}}" > "$LASTHEAD_F" 2>/dev/null || true; }
   # ⛔ AN ADVISORY RED IS REPORTED, NEVER HIDDEN (#4014). It spends no fix round and is not waited
   # for, but a lane that was told nothing would be the silence this file exists to abolish — and the
   # MERGE decision is still not made here: the chain re-reads the surface through the repo's own
   # authority (see the block that resolves `LM_REQ` above).
   if [ -n "${RED_ADV:-}" ]; then
-    log_line "… ADVISORY (not in $OR's required set: ${LM_REQ:-none}) — reported, NOT a fix round and NOT waited for: $(printf '%s' "$RED_ADV" | tr ',' ' ')"
+    log_line "… ADVISORY (not in $OR's required set: $(lm_render "${LM_REQ:-none}")) — reported, NOT a fix round and NOT waited for: $(lm_render "$RED_ADV")"
   fi
   if [ -n "${REQ_MISSING:-}" ]; then
-    log_line "… required check(s) NOT PUBLISHED YET at head ${HEAD:0:12} — a missing required check is in flight, never green: $(printf '%s' "$REQ_MISSING" | tr ',' ' ')"
+    log_line "… required check(s) NOT PUBLISHED YET at head ${HEAD:0:12} — a missing required check is in flight, never green: $(lm_render "$REQ_MISSING")"
   fi
   if [ -n "${RED_REQ:-}" ]; then
     # ── A FLAKE IS NOT A FIX (#2866) ──────────────────────────────────────────────────────────
@@ -2357,7 +2435,7 @@ while :; do
       esac
     fi
     [ "${lsick_action:-}" = "RERUN-FLAKE" ] && exit 11
-    emit_fix FIX_REQUIRED "this head's own required checks are RED: $(printf '%s' "$RED_REQ" | tr ',' ' ')"
+    emit_fix FIX_REQUIRED "this head's own required checks are RED: $(lm_render "$RED_REQ")"
   fi
   # ⛔ THE WAIT IS ON THE REQUIRED SURFACE (#4014). `IF` is already required-only when the contract
   # was read (untouched otherwise), and an UNPUBLISHED required name is in flight too. Continuing to
@@ -2380,7 +2458,7 @@ while :; do
   # see DURING the wait — and it is the normal state for most of a wait, not a corner. The unpublished
   # names travel with it because a reason of `0` is not a count.
   if [ "${_eff:-}" != "${_last_if:-}" ] || [ $(( now - ${_last_say:-0} )) -ge 60 ]; then
-    log_line "… ${_eff} required check(s) outstanding at head ${HEAD:0:12}${REQ_MISSING:+ (${REQ_MISSING} not published yet)} — waiting ($(( deadline - now ))s left in this bound)"
+    log_line "… ${_eff} required check(s) outstanding at head ${HEAD:0:12}${REQ_MISSING:+ ($(lm_render "$REQ_MISSING") not published yet)} — waiting ($(( deadline - now ))s left in this bound)"
     _last_if="$_eff"; _last_say="$now"
   fi
   if [ "$now" -ge "$deadline" ]; then
@@ -2405,10 +2483,10 @@ while :; do
     # An unpublished required check is an IN FLIGHT reason, not an in-flight COUNT, so a bound reached
     # solely because it is missing would otherwise print `(0)` and send the reader after a slow CI run.
     if [ -n "${REQ_MISSING:-}" ]; then
-      log_line "… the ONLY thing outstanding is required check(s) not published at this head: $(printf '%s' "$REQ_MISSING" | tr ',' ' ') — a required check that GitHub never reports leaves the merge blocked, so waiting is the correct direction"
+      log_line "… the ONLY thing outstanding is required check(s) not published at this head: $(lm_render "$REQ_MISSING") — a required check that GitHub never reports leaves the merge blocked, so waiting is the correct direction"
     fi
     disposition WAITING_CHECKS
-    verdict WAITING_CHECKS "checks still in flight after ${_waited}s${REQ_MISSING:+ (required and unpublished: $(printf '%s' "$REQ_MISSING" | tr ',' ' '))}"
+    verdict WAITING_CHECKS "checks still in flight after ${_waited}s${REQ_MISSING:+ (required and unpublished: $(lm_render "$REQ_MISSING"))}"
     exit 11
   fi
   # ⛔ WATCHDOG-VISIBLE PROGRESS, EVERY POLL (#3584 review, P1 — measured). `lane_bound`'s only working
@@ -2419,7 +2497,7 @@ while :; do
   if [ -n "$HB_F" ]; then
     printf '[lane-merge] heartbeat %s: %s required check(s) outstanding at head %s%s (%ss left in this bound)\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)" "${_eff:-?}" "${HEAD:0:12}" \
-      "${REQ_MISSING:+ (${REQ_MISSING} not published yet)}" \
+      "${REQ_MISSING:+ ($(lm_render "$REQ_MISSING") not published yet)}" \
       "$(( deadline - $(date +%s) ))" >> "$HB_F" 2>/dev/null || {
         say_err "lane-merge: the heartbeat target '$HB_F' became unwritable — progress is no longer visible to lane-bound.sh's ${IDLE_BOUND_S}s allowance; re-run with LANE_MERGE_HB pointing at the lane log."
         HB_F=""

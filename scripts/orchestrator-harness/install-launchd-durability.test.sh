@@ -439,6 +439,37 @@ for _m in live-ownership.sh repo-slug.sh claims.sh repo-authority.sh spawn-gate.
   if drift_names "$DRIFT_LIST" | grep -qxF "$_m"; then ok "the drift list covers the loop module $_m"
   else bad "the drift list omits $_m — orch-loop.sh reads it from \$O, so a stale copy is silent"; fi
 done
+# ⛔ THE ONE-WRITER PUSH GUARD AND ITS HOOK TEMPLATE (agent-infra#4260 review, mutation table: this was
+# the diff's ONE changed line no assertion protected — reverting both names left every suite green).
+# The guard is a PRE-PUSH HOOK: a box must carry the gate AND the template, because `install-hook`
+# SUBSTITUTES `@BC@` into `branch-claim-hook.sh` read from `$SELF_DIR`, so a `$O` with the gate and not
+# the template dies on "cannot read the hook template". ⛔ WHAT THIS LIST IS NOT (review P1, corrected):
+# it is a presence/byte CHECK, not seeding — `install.sh` seeds only `$O/gh-rest/gh` and `$O/gh-limit.py`
+# (`write_provenance()`), the `*.sh` payload arrives via `deploy-harness.sh`, and a cell's
+# `cloud-cell-supervisor.sh` `seed_and_stamp()` globs `"$HARNESS"/*.sh`. Nor is this list the mechanism
+# behind "installed on 1 of 5 cells": that is "zero callers of `install-hook`" (dispatch-inventory §5).
+# ⛔ NON-VACUITY, AND THE ROW MUST BE ABLE TO GO RED (review P3: the previous control computed
+# `_GUARD_OMITTED` FROM the list under test, so a list that had already lost the names produced an
+# "omitted" list equal to itself — never containing them — and the row still printed DISCRIMINATES,
+# i.e. it was vacuous in exactly the case its comment named). The control is now a pair on the SAME
+# predicate: removal must actually have removed something (length strictly smaller), and the result must
+# read NOT covered.
+_GUARD_NAMES="branch-claim.sh branch-claim-hook.sh"
+_guard_covers() { drift_names "$1" | grep -qxF "$2"; }
+for _m in $_GUARD_NAMES; do
+  if _guard_covers "$DRIFT_LIST" "$_m"; then ok "the drift list covers the push guard's $_m"
+  else bad "the drift list omits $_m — a \$O without it has no push gate (or no hook template to install one from)"; fi
+done
+_GUARD_OMITTED="$(for _n in $(drift_names "$DRIFT_LIST"); do case " $_GUARD_NAMES " in *" $_n "*) ;; *) printf '%s ' "$_n" ;; esac; done)"
+_GUARD_STILL=0
+for _m in $_GUARD_NAMES; do _guard_covers "$_GUARD_OMITTED" "$_m" && _GUARD_STILL=1; done
+_GUARD_N_LIST="$(drift_names "$DRIFT_LIST" | grep -c . || true)"
+_GUARD_N_OMIT="$(drift_names "$_GUARD_OMITTED" | grep -c . || true)"
+if [ -n "$DRIFT_LIST" ] && [ "$_GUARD_N_OMIT" -lt "$_GUARD_N_LIST" ] && [ "$_GUARD_STILL" -eq 0 ]; then
+  ok "the guard-name membership check DISCRIMINATES (removing them shortens the list, and the shortened list reads NOT covered)"
+else
+  bad "the guard-name membership check does not discriminate — the \$O list lost the branch-claim names ($_GUARD_N_LIST -> $_GUARD_N_OMIT entries, still-covered=$_GUARD_STILL), so neither arm above can red on a drop"
+fi
 # Every listed name must EXIST in the harness dir. A renamed/typo'd name would otherwise report
 # "<name>(missing)" on every install forever — noise an operator learns to skip.
 MISSING_IN_LIST=""

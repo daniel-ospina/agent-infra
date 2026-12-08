@@ -25,9 +25,13 @@ case_() { echo; echo "── $1"; }
 [ -f "$RESOLVE" ] || { echo "FATAL: $RESOLVE not found"; exit 1; }
 [ -f "$HERE/check-class.py" ] || { echo "FATAL: check-class.py missing — the resolver cannot classify"; exit 1; }
 
-REQ="ai-review-gate python-ci-gate"
+# ⛔ NEWLINE-DELIMITED (agent-infra#4339): the shipped set shape. A space-joined value is ONE name
+# now, so the classifier would report a class about a check nobody declares.
+REQ="$(printf 'ai-review-gate\npython-ci-gate')"
 GREEN='[{"name":"ai-review-gate","state":"SUCCESS","workflow":"AI"},{"name":"python-ci-gate","state":"SUCCESS","workflow":"CI"}]'
 RED='[{"name":"ai-review-gate","state":"FAILURE","workflow":"AI"},{"name":"python-ci-gate","state":"SUCCESS","workflow":"CI"}]'
+# TWO red required names through the CONTROLLER's read (review F1): the second used to be truncated away.
+MULTIRED='[{"name":"ai-review-gate","state":"FAILURE","workflow":"AI"},{"name":"python-ci-gate","state":"FAILURE","workflow":"CI"}]'
 PENDING='[{"name":"ai-review-gate","state":"SUCCESS","workflow":"AI"},{"name":"python-ci-gate","state":"IN_PROGRESS","workflow":"CI"}]'
 
 # ── the stub gh ───────────────────────────────────────────────────────────────────────────────────
@@ -218,6 +222,22 @@ reset "ok:$RED"
 OUT="$(run --retries 0)"
 [ "$(det "$OUT")" = "NOCHECKS" ] && bad "a RED read classified as NOCHECKS" \
   || ok "a RED controller read classifies as '$(det "$OUT")' through the same file"
+# ⛔ THE WHOLE RED SET SURVIVES THE RECOVERY, NOT JUST ITS FIRST LINE (review F1, agent-infra#4339).
+# `classify()` took `p.stdout.splitlines()[0]`, so the second red required name was dropped BEFORE
+# anything read it — a `secrets (gitleaks)`-style name (or any second red) reached no worker, and the
+# sweep's `_gate_hit` / rerun carve-out could not see a gate name that was not line one. Every other
+# drive in this file feeds ONE red name, which is why that truncation had no failing row.
+reset "ok:$MULTIRED"
+OUT="$(run --retries 0)"
+[ "$(det "$OUT")" = "$(printf 'FAILED:ai-review-gate\npython-ci-gate')" ] \
+  && ok "a TWO-name red set is recovered WHOLE (one name per line, none dropped)" \
+  || bad "the recovery truncated the class to '$(det "$OUT")'"
+# ⛔ (review P3 round 7) A ROW THAT CANNOT FAIL FOR THE REASON IT NAMES IS DEAD WEIGHT. An earlier
+# row here asserted `tok "$OUT" = RECOVERED` to "prove the wire keeps ONE token" — but `tok()` is
+# `${1%%<TAB>*}`, which yields the token whatever the payload's line count, so the row was green on
+# the PRE-FIX code and under every mutant of this diff. The property it claimed is covered by the row
+# above, which drives the SHIPPED `[nochk]` glue (a `cut -f1` split turns it into
+# `NOCHECKS:UNKNOWN:RECOVERED`). Deleted rather than reworded.
 
 # ══ CASE 6 — a TRUNCATED authority is never classified (#2704) ═════════════════════════════════
 case_ "case 6: a truncated authority surface is refused, never classified from part of the evidence"
@@ -393,7 +413,7 @@ fi
 drive_glue() {   # drive_glue <resolver-stdout> -> prints the V the sweep would act on
   ( PR=4242; HEAD_N=abc1234def5678; OR=daniel-ospina/tortoise; REPO=/nonexistent
     O="$TMP/O"; LOG="$TMP/glue.log"; mkdir -p "$O/state"; : > "$LOG"
-    REQ='ai-review-gate python-ci-gate'; REVIEW_GATE='ai-review-gate'
+    REQ="$(printf 'ai-review-gate\npython-ci-gate')"; REVIEW_GATE='ai-review-gate'
     _NCHK_PY=/stub/nochk-resolve.py; V=NOCHECKS
     python3() { printf '%s' "$GLUE_VERDICT"; }
     . "$GLUE"
@@ -409,6 +429,18 @@ OUT="$(drive_glue)"
 [ "$OUT" = "FAILED:python-ci-gate" ] \
   && ok "RECOVERED:FAILED:python-ci-gate → V keeps the RED (nothing can launder a red through the arm)" \
   || bad "a RED recovery became '$OUT'"
+# ⛔ THE **SWEEP-SIDE** SPLIT ON A MULTI-LINE PAYLOAD (review F1 round 4, agent-infra#4339). This is
+# the scoring half of the recovered-set wire: the resolver keeps the newlines, so the `[nochk]` glue
+# MUST split the wire on the FIRST TAB over the WHOLE value. The drive below runs the SHIPPED glue
+# (extracted between its markers, exactly as production runs it) — the earlier row proved the
+# resolver's half and the test's own `tok()`/`det()` helpers, neither of which is what routes a red in
+# the sweep. Measured: with the pre-#4339 `cut -f1` restored, this payload comes back as
+# `NOCHECKS:UNKNOWN:RECOVERED` (one line per `cut` record), so this row is what fails.
+GLUE_VERDICT="$(printf 'RECOVERED\tFAILED:ai-review-gate\npython-ci-gate')"
+OUT="$(drive_glue)"
+[ "$OUT" = "$(printf 'FAILED:ai-review-gate\npython-ci-gate')" ] \
+  && ok "the SWEEP glue keeps a TWO-name red (a \`cut -f1\` split would return NOCHECKS:UNKNOWN)" \
+  || bad "the sweep truncated a multi-line recovered class to '$OUT'"
 GLUE_VERDICT="$(printf 'RECOVERED\tNOCHECKS')"
 OUT="$(drive_glue)"
 case "$OUT" in NOCHECKS:READ-FAILED:*)

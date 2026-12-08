@@ -386,6 +386,25 @@ fi
 # this leg used `farm_declared_rel=()` and `test-cell-install.sh` failed on it.
 farm_declared_rel=""
 
+# ⛔ THE SHIPPED STATE DOCUMENTS (#4319) — the OTHER half of what this checkout ships, declared HERE
+# for the same single-declaration reason as the farm arrays, and parsed by pi-bootstrap/cell-install.sh
+# (`read_state_doc_set`), so the Mac path and the cell path cannot disagree about the list.
+#
+# <source path relative to $INFRA_ROOT>, one per line. The DESTINATION is not written here: a state
+# document lands at $DEST/state/<basename>, which is derived, because that is the path its READERS
+# resolve (`mandate-preflight.sh` derives $CELL_HOME/.pi/agent/state) and a declaration that could
+# name a different destination is a second way to be wrong.
+# ⛔ ONE LINE, AND DELIBERATELY NOT AN ARRAY — the same constraint `farm_declared_rel` states above:
+# cell-install.sh's read_farm_set() reads EVERY top-level `name=(...)` as a FARM and dies on one it does
+# not know, so a `state_docs=(...)` array here would break every cell install. It is a plain string, and
+# `read_state_doc_set` reads the assignment off THIS line (a wrapped assignment would parse as EMPTY).
+#
+# WHY THESE NEED A LEG AT ALL. A state document is an instruction surface that is SHIPPED (identical on
+# every box) but READ from `$DEST/state/`, so it cannot ride the script farm, whose destination is
+# `$DEST/scripts/` — and until #4319 nothing installed any, which is how 4 of 5 cmux cells came to have
+# no LANE-BRIEF-PREAMBLE.md and every dispatch on them reported `MISSING` while the lane read nothing.
+state_doc_srcs_rel="templates/LANE-BRIEF-PREAMBLE.md"
+
 # A farm array is a DECLARATION of what this checkout ships. A name it lists but the
 # checkout does not contain is an INCOMPLETE checkout, and skipping it in silence is how a
 # farm quietly delivers less than the repo says (#1931) — and, since #1924, how a
@@ -566,10 +585,17 @@ fi
 # repo↔deployed identity instrument that would report drift continuously is #1760/#1759's — not
 # this list's.
 # The same applies one directory over, to the `state/`-resident dependencies of the farmed consumers.
-# The farm NEVER creates or copies into `$DEST/state/` — no `mkdir` and no `cp` target it anywhere in
-# this file (measured at #1899) — so these are broken on every fresh farm. #1899's derivation found
-# FIVE of them; agent-infra#1874 then retired the lane-table dispatcher, which took TWO of the five
-# out of the class with their only readers. The THREE that remain are the live class:
+# NO FARM ARRAY COPIES INTO `$DEST/state/` — none of the arrays below has a `state/` name in it and no
+# `cp` in a farm leg targets that directory (measured at #1899, and still true of every farm leg here) —
+# so these are broken on every fresh farm. ⛔ THE ONE EXCEPTION IS NOT A FARM LEG AND IS DECLARED
+# SEPARATELY (#4319): `state_doc_srcs_rel` above installs the SHIPPED instruction surface
+# `templates/LANE-BRIEF-PREAMBLE.md` → `$DEST/state/` with its own read-back verify, because the harness
+# READS it there (`mandate-preflight.sh`) and nothing delivered it on any box. The distinction is the one
+# that matters: a farm ships EXECUTED scripts, a state document ships an INSTRUCTION the harness reads —
+# and a state document is still not runtime state (nothing on a box writes it; the repo copy is the
+# source of truth). #1899's derivation found FIVE of them; agent-infra#1874 then retired the lane-table
+# dispatcher, which took TWO of the five out of the class with their only readers. The THREE that remain
+# are the live class:
 #   * `state/lane-confirm.py`  — read FAIL-SILENTLY (a non-zero exit is read as "screened, not
 #                                stalled"; see the filed #1797); exec'd through a hardcoded
 #                                /Users/<owner>/ absolute path at orchestrator-heartbeat.sh:336.
@@ -800,7 +826,7 @@ fi
 # would deliver the bytes where nothing looks. Both copy loops create the parent directory.
 # ⛔ `bulk.py`/`landability.py` are read-only operator/beat tools AND `batch-land.py`'s dependencies;
 # `landability.test.sh`/`rail-bg.test.sh` are NOT farmed (tests are not part of the layer).
-fleet_srcs=(atomic-land.sh rail-run.sh landing/bulk.py landing/landability.py landing/rail-bg.sh landing/batch-land.py fleet-cost-weekly.sh fleet-cost-report.sh fleet-schedule.py conflict-rebase.py conflict-rebase-timer.sh install-conflict-rebase-timer.sh watch-truncation.sh session-postmortem.sh pi-reap-idle.sh pi-task-session-prune.sh pi-cache-reap.sh pi-reap-orphans.sh pi-reap-worktrees.sh reap-lane-venvs.sh venv-real-cost.py reap-abandoned-worktrees.sh reap-landed-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh reap-runner-cache.sh disk-reaper.sh disk-reaper-run.sh disk-reaper-deployed-check.sh install-disk-reaper-timer.sh harness-apply-pass.sh install-harness-apply-timer.sh install-runner-autoscale-timer.sh pi-reap-worktrees-launchd.py worktree-disk-probe.sh cleanup-stale-branches.sh ci_runner_gate.sh ask-owner.py beta-progress.py cadence-nudge.sh cadence-timer.sh child-check.py cloud-cell-quiesce.sh install-controller-service.sh cloud-cell-supervisor.sh deploy-crossbox.sh deploy-mac-orchestrator.sh goal-state.py lane-actions.py lane-arm.sh install-lane-arm-timer.sh lane-guard.py lane-read.py lane-scan-fallback.sh lane-watchdog.py lane-wip.py live-workspaces-publisher.py merge-queue.py orch-send.sh orchestrator-heartbeat.sh orphan-reap.py pr-doctor-machine.sh pr-doctor.py objective.py probe-one.py publish-live-workspaces.py safe-send.sh seed-goal-map.py tree-cpu.py _bounce_state.py turn-classify.py turn-end.py lane-route.py unblock-lane.sh undelivered-answers.py worktree-hygiene-sweep.sh registry-sync.sh pr-repair-loop.sh install-repair-service.sh pr-doctor-trigger.py bg-rescue-wip.sh wip-sweep.sh objective-reminder.sh orchestrator-harness/worker-supply.sh orchestrator-harness/watchdog-loop.sh)
+fleet_srcs=(atomic-land.sh rail-run.sh orchestrator-harness/auto-rail.sh landing/bulk.py landing/landability.py landing/rail-bg.sh landing/batch-land.py fleet-cost-weekly.sh fleet-cost-report.sh fleet-schedule.py conflict-rebase.py conflict-rebase-timer.sh install-conflict-rebase-timer.sh watch-truncation.sh session-postmortem.sh pi-reap-idle.sh pi-task-session-prune.sh pi-cache-reap.sh pi-reap-orphans.sh pi-reap-worktrees.sh reap-lane-venvs.sh venv-real-cost.py reap-abandoned-worktrees.sh reap-landed-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh reap-runner-cache.sh disk-reaper.sh disk-reaper-run.sh disk-reaper-deployed-check.sh install-disk-reaper-timer.sh harness-apply-pass.sh install-harness-apply-timer.sh install-runner-autoscale-timer.sh pi-reap-worktrees-launchd.py worktree-disk-probe.sh cleanup-stale-branches.sh ci_runner_gate.sh ask-owner.py beta-progress.py cadence-nudge.sh cadence-timer.sh child-check.py cloud-cell-quiesce.sh install-controller-service.sh cloud-cell-supervisor.sh deploy-crossbox.sh deploy-mac-orchestrator.sh goal-state.py lane-actions.py lane-arm.sh install-lane-arm-timer.sh lane-guard.py lane-read.py lane-scan-fallback.sh lane-watchdog.py lane-wip.py live-workspaces-publisher.py merge-queue.py orch-send.sh orchestrator-heartbeat.sh orphan-reap.py pr-doctor-machine.sh pr-doctor.py objective.py probe-one.py publish-live-workspaces.py safe-send.sh seed-goal-map.py tree-cpu.py _bounce_state.py turn-classify.py turn-end.py lane-route.py unblock-lane.sh undelivered-answers.py worktree-hygiene-sweep.sh registry-sync.sh pr-repair-loop.sh install-repair-service.sh pr-doctor-trigger.py bg-rescue-wip.sh wip-sweep.sh objective-reminder.sh orchestrator-harness/worker-supply.sh orchestrator-harness/watchdog-loop.sh)
 mkdir -p "$DEST/scripts"
 fleet_copied=0
 for base in "${fleet_srcs[@]}"; do
@@ -899,7 +925,30 @@ done
 # `fleet_srcs`: the destination this consumer searches is the FLAT `$DEST/scripts/`, the same
 # src-one-down/dest-flat shape `repo-slug.sh` above already takes. Its one optional dependency,
 # `scripts/lib/bounded.sh`, is already farmed by `lib_srcs` and resolved from the sibling `lib/`.
-mcp_harness_srcs=(lane_registry.py cloud-cell-doctor.sh repo-slug.sh brief-gate.sh)
+# ⛔ `lane-bound.sh` (#4308) IS A PRODUCER `auto-rail.sh` CANNOT LAUNCH WITHOUT, and the flat rung of
+# its ladder is the only one a farm-only box can fill. `auto-rail.sh` is farmed by `fleet_srcs` NESTED
+# (`$DEST/scripts/orchestrator-harness/auto-rail.sh`), so its `lane_bound_path()` candidates resolve as:
+# `$here/lane-bound.sh` -> `$DEST/scripts/orchestrator-harness/lane-bound.sh` (NOT written by any array),
+# `$HOME/orchestrator/…` (the deployed `$O`) and `$AGENT_INFRA_PATH/…` (a clone's), and the LAST rung
+# `$HOME/.pi/agent/scripts/lane-bound.sh` — the FLAT `$DEST/scripts/` this array writes. On a farm-only
+# box the first three cannot exist, so without this entry `lane_bound_path()` returns 1 and EVERY pass is
+# REFUSED AT STARTUP: the file is `set -u` only (no `set -e`), so the assignment simply leaves `LANE_BOUND`
+# empty and the STARTUP ladder's bound check then logs `REFUSED: no usable rail lifetime bound …` and
+# `exit 3`. NO PASS CAN LAND ANYTHING while the bound is undelivered.
+# ⛔ WHICH REFUSAL AN OPERATOR SEES DEPENDS ON THE BOX, so this comment names them by MESSAGE rather than
+# by line: `RAIL_SCRIPT` defaults under `$HOME/rail-hub/`, and the startup ladder checks the `gh-shim/gh`,
+# the rail script, and the lifetime bound in that order — so a farm-only box with no `~/rail-hub` is
+# stopped by the gh-shim or "rail not found" refusal BEFORE the bound is ever consulted. The bound
+# refusal is what a box that HAS a rail-hub and lacks only this file prints. (No line numbers: this
+# file's own `farm_dest_kind` note records six citations going stale inside one base move.)
+# ⛔ THAT IS NOT the #1552/#1899 shape and should not be described as it: #1552/#1899 is a missing file
+# that reads as SILENT SUCCESS, while this one is a LOUD, correct refusal (an unbounded rail is the #4001
+# defect the actuator may not fall back to) whose cost is that the actuator never runs at all. The gate's
+# own words for the DEFECT are `DELIVERED BY NOTHING: lane-bound.sh` (measured on this change, before the
+# entry landed); the refusal is what that gap MEANS on a box that reaches the check.
+# Same src-one-down/dest-flat shape as `repo-slug.sh` and `brief-gate.sh` above, and the same destination:
+# `scripts/orchestrator-harness/lane-bound.sh` -> `$DEST/scripts/lane-bound.sh`.
+mcp_harness_srcs=(lane_registry.py cloud-cell-doctor.sh repo-slug.sh brief-gate.sh lane-bound.sh)
 for base in "${mcp_harness_srcs[@]}"; do
   farm_declared_rel+="scripts/$base"$'\n'
   f="$INFRA_ROOT/scripts/orchestrator-harness/$base"
@@ -984,7 +1033,14 @@ echo "    scripts fleet farm: $fleet_copied copied (fleet cadence, #373 + runner
 # copy the `21.x` vectors drive stays green. That is a false PASS over a deployment, not a missing
 # nicety. `test-setup-no-nesting.sh` derives the lane-producer population from the CODE and reds
 # `ADDED: lib:code-identity.py` unless `LANE_PRODUCERS_CANONICAL` is re-cut with `--cut` in this change.
-lib_srcs=(pid-identity.sh diff-normalize.py code-identity.py beat-pair.sh bounded.sh transcript-patterns.sh live-paths.sh cmux_payload.py repo-set.sh cmux-dispatch-path.sh cell-home.sh systemd-unit-parse.sh)
+lib_srcs=(pid-identity.sh diff-normalize.py code-identity.py beat-pair.sh bounded.sh transcript-patterns.sh live-paths.sh cmux_payload.py repo-set.sh cmux-dispatch-path.sh cell-home.sh systemd-unit-parse.sh models-api-key.py)
+# ⛔ agent-infra#3488 — `models-api-key.py` IS A DEPLOYMENT DEPENDENCY OF TWO LAUNCHD JOBS.
+# `provider-latency-tripwire.sh` and `deepseek-balance-watch.sh` (farmed from
+# `scripts/checkout-hygiene/` at their own leg) resolve it as
+# `$(dirname "${BASH_SOURCE[0]}")/../lib/models-api-key.py`, so it must arrive at
+# `$DEST/scripts/lib/`. Omitted, the resolver invocation fails, the sender takes its documented
+# SKIP path and reports "no deepseek api key" every hour on a box that HAS one — a healthy
+# credential silently reported as absent, which is the failure direction this file removes.
 mkdir -p "$DEST/scripts/lib"
 lib_copied=0
 lib_failed=0
@@ -1083,12 +1139,17 @@ fi
 # gap is still a gap). `triage_arms.py` rides along because `triage.py` is the decision and the arms
 # are the only consumer of `PROOFS`/`REMEDIES`: separating them would leave the farm holding a router
 # whose route table no shipped file implements.
+# branch_watch.py (#4340): the BRANCH WATCHER the orchestrator MCP wraps as `fleet.branch_watch`. It goes
+# in this farm because the MCP server is itself started from `${AGENT_INFRA_PATH}` on some boxes and from
+# a copy on others, and `Modules._candidate_paths` offers `~/.pi/agent/scripts/fleet/<base>` as its last
+# candidate — without this entry the wrapped module is a MISSING instrument there and the server's own
+# invariant-5 start gate refuses to start (the loud direction, but an outage).
 # ⛔ ONE LINE, AND THE CLOSING PAREN MUST END IT (#1899). `pi-bootstrap/tests/test-setup-no-nesting.sh`
 # derives this array with `sed -n 's/^fleet_tools=(\(.*\))$/\1/p'`, so a WRAPPED array reads as EMPTY and
 # the farm's whole disposition check reports "could not read the fleet_tools array" — measured on the
 # first version of this very entry, which wrapped after `pr_state.py \`. The comment at the top of this
 # block says the same thing; this is the second time it has bitten, which is why it is repeated here.
-fleet_tools=(liveness.py lane_liveness.py claim_lanes.py fleet-health.py map-sessions.py pr_state.py triage.py triage_arms.py)
+fleet_tools=(liveness.py lane_liveness.py claim_lanes.py fleet-health.py map-sessions.py pr_state.py triage.py triage_arms.py branch_watch.py)
 mkdir -p "$DEST/scripts/fleet"
 tools_copied=0
 for base in "${fleet_tools[@]}"; do
@@ -1110,7 +1171,7 @@ for base in "${fleet_tools[@]}"; do
     farm_missing+="scripts/fleet/$base (install failed)"$'\n'
   fi
 done
-echo "    scripts/fleet farm: $tools_copied copied (lane-liveness + claim-lanes + fleet-health + map-sessions + pr-state + triage/triage-arms, #1178/#1777/#2866/#4046)"
+echo "    scripts/fleet farm: $tools_copied copied (lane-liveness + claim-lanes + fleet-health + map-sessions + pr-state + triage/triage-arms + branch-watch, #1178/#1777/#2866/#4046/#4340)"
 
 # Migration off the deprecated location (#1277). The farm used to write
 # $DEST/tools/fleet/, one of the very paths pi's startup scan rejects — so a
@@ -1330,6 +1391,95 @@ else
   exit 1
 fi
 
+# ── SHIPPED STATE DOCUMENTS → $DEST/state/, INSTALLED AND READ BACK (#4319) ───────────────────────
+# Runs BEFORE the farm verdict below, deliberately: the preamble is the file every dispatched lane reads
+# FIRST, and gating its delivery on the completeness of an unrelated farm leg would leave it absent on a
+# box whose farm is broken — the exact silence #4319 exists to remove. A failure here is still fatal and
+# still exit 1 (the same posture as `FARM DID NOT CONVERGE`: a delivery nothing verified is not a pass).
+#
+# ⛔ VERIFIED, NOT MERELY COPIED. `state_doc_install` ends in `state_doc_verify` (a read-back `cmp`), and
+# the verdict — not this script's exit — is what decides. Measured 2026-12-04 across the five cells: four
+# had no preamble at all while every installer had reported success, because none of them ever ran a step
+# that looked at the file (agent-infra#4319).
+if [ ! -f "$BOOTSTRAP_DIR/lib/state-doc.sh" ]; then
+  echo "ERROR: $BOOTSTRAP_DIR/lib/state-doc.sh is missing — the shipped state documents cannot be" >&2
+  echo "       installed OR verified, so this box's lanes would read whatever happened to be there." >&2
+  echo "       Re-clone agent-infra and re-run this script." >&2
+  exit 1
+fi
+# shellcheck source=lib/state-doc.sh
+. "$BOOTSTRAP_DIR/lib/state-doc.sh"
+# ⛔ A FLOOR, for the reason cell-install.sh's `read_state_doc_set` DIES on the same input: an EMPTY
+# declaration makes the loop below run zero times, so nothing fails, the success line prints "0 installed
+# and read back byte-identical" and the script exits 0 — a positive certification for zero delivery, which
+# is the #4319 silence itself, and the one direction in which the Mac and the cell could still disagree
+# (the cell refuses). This is the `MIN_FARM_FILES` idea with the only true floor available: one declared
+# document is the whole population, so zero is never legitimate.
+state_doc_declared="$(printf '%s\n' "$state_doc_srcs_rel" | grep -c '[^[:space:]]' || true)"   # rows, by the loop's own definition
+if [ "${state_doc_declared:-0}" -lt 1 ]; then
+  echo "ERROR: state_doc_srcs_rel declares NO state document (#4319) — the loop would install nothing and" >&2
+  echo "       report success over it. This box's lanes would then read whatever happened to be at" >&2
+  echo "       \$DEST/state/. Declare templates/LANE-BRIEF-PREAMBLE.md again (git status)." >&2
+  exit 1
+fi
+state_doc_failed=""
+state_doc_n=0
+state_doc_seen=""
+while IFS= read -r _sd_rel; do
+  # ⛔ TRIM, AND SKIP WHITESPACE-ONLY LINES — the same rule `cell-install.sh`'s `read_state_doc_set` applies
+  # (it strips every row). Without this an INDENTED or WRAPPED multi-line declaration, which this file's own
+  # comment invites as legitimate, would make the Mac look for a path with leading spaces, report
+  # "the CHECKOUT does not ship … (incomplete checkout — re-clone)" and abort — a false block with the wrong
+  # remedy, while the same declaration installs cleanly on a cell. That is the Mac/cell disagreement the
+  # one-declaration design exists to make impossible.
+  _sd_rel="$(state_doc_trim "$_sd_rel")"
+  [ -n "$_sd_rel" ] || continue
+  _sd_src="$INFRA_ROOT/$_sd_rel"
+  _sd_base="$(basename "$_sd_rel")"
+  _sd_dest="$DEST/state/$_sd_base"
+  # THE DESTINATION IS DERIVED, so two declared sources sharing a basename would land on ONE path: the
+  # second overwrites the first, both count as installed, and the leg reports "2 installed and read back
+  # byte-identical" over a directory holding one file. Refused rather than counted.
+  case "$state_doc_seen" in
+    *"|$_sd_base|"*)
+      state_doc_failed+="$_sd_rel → $_sd_dest: TWO declared sources share the basename '$_sd_base' and would overwrite each other (rename one)"$'\n'
+      continue ;;
+  esac
+  state_doc_seen+="|$_sd_base|"
+  _sd_rc=0
+  if _sd_out="$(state_doc_install "$_sd_src" "$_sd_dest")"; then _sd_rc=0; else _sd_rc=$?; fi
+  # Every line is printed: a preserved pre-existing copy (the NOTE) is information the operator must see
+  # in the same breath as the verdict, not a footnote they might have suppressed.
+  [ -z "$_sd_out" ] || printf '%s\n' "$_sd_out" | sed 's/^/    /'
+  if [ "$_sd_rc" -ne 0 ]; then
+    _sd_verdict="$(printf '%s\n' "$_sd_out" | grep -E '^(OK|MISSING|SOURCE-MISSING|DIFFERS|IRREGULAR|UNREADABLE|WRITE-FAILED) ' | tail -1 || true)"
+    _sd_reason="$(state_doc_problem "$_sd_verdict" || true)"
+    state_doc_failed+="$_sd_rel → $_sd_dest: $_sd_reason"$'\n'
+    continue
+  fi
+  state_doc_n=$((state_doc_n + 1))
+done <<<"$state_doc_srcs_rel"
+if [ -n "$state_doc_failed" ]; then
+  echo "" >&2
+  echo "ERROR: the SHIPPED STATE DOCUMENT(S) below are not what this box would read:" >&2
+  while IFS= read -r _sd_line; do
+    if [ -n "$_sd_line" ]; then echo "         $_sd_line" >&2; fi
+  done <<<"$state_doc_failed"
+  echo "       These are READ by the harness on every dispatch (mandate-preflight.sh names them), so a" >&2
+  echo "       missing or stale copy is an instruction a lane was ordered to read and cannot — silent at" >&2
+  echo "       the point of use, which is the defect agent-infra#4319 records (4 of 5 cells had none)." >&2
+  echo "       The farm legs above already ran; NOTHING BELOW ran (UNFARM, launchd, PATH wiring)." >&2
+  exit 1
+fi
+# The success line must be true of EVERY declared row, not merely of the ones that ran (a row skipped by
+# the duplicate guard above fails the run, so reaching here means n == declared — asserted, not assumed).
+if [ "$state_doc_n" -ne "$state_doc_declared" ]; then
+  echo "ERROR: only $state_doc_n of $state_doc_declared declared state document(s) were installed and" >&2
+  echo "       verified (#4319) — refusing to print a read-back verdict over a partial delivery." >&2
+  exit 1
+fi
+echo "    state documents: $state_doc_n installed and read back byte-identical to the checkout (#4319)"
+
 # ── UNFARM leg (#1924) ────────────────────────────────────────────────────
 # Every farm above is COPY-ONLY: `farm_install` writes the names an array lists (its only
 # undeclared output is its own `<name>.tmp.<pid>` scratch, which `check-farm-drift.sh`
@@ -1362,6 +1512,7 @@ fi
 # the snapshot check (it was farmed here last run). Miss 3 and every later sync FAILS
 # at the launchd step on a broken target — loud, but it strands the whole sync, which
 # pi-bootstrap/tests/test-farm-unfarm.sh now catches at merge time.
+
 if [ -n "$farm_missing" ]; then
   echo "ERROR: the farm is INCOMPLETE — name(s) this checkout DECLARES were not delivered:" >&2
   while IFS= read -r missed; do
@@ -1509,10 +1660,12 @@ if [ -f "$INFRA_ROOT/scripts/check-farm-drift.sh" ]; then
   # would red a farm that is byte-identical to the tree this script was told to farm from (the normal
   # hot-fix path: box at pin, a farmed script edited, setup.sh re-run) — a false CRASH, the mirror of
   # the false PASS this whole leg exists against. Pin identity is still checked inside.
-  # NOTHING IS WRITTEN INTO $DEST/state: that directory is not created by this file (:466 says so), and
-  # a log path there failed closed in the worst way — the STALE detail went to /dev/null and a
-  # non-writable dir turned a MATCHING farm into "FARM DID NOT CONVERGE". The detail is captured in a
-  # shell variable and always printed.
+  # NOTHING OF THE FARM DRIFT CHECK IS WRITTEN INTO $DEST/state: a log path there failed closed in the
+  # worst way — the STALE detail went to /dev/null and a non-writable dir turned a MATCHING farm into
+  # "FARM DID NOT CONVERGE". (The directory exists by this point — `farm_record_declared` creates it for
+  # its snapshot, and #4319's state-document leg above creates it earlier still, because it runs first —
+  # which changes nothing here: this check still writes no file of its own, and the detail is captured in a
+  # shell variable and always printed.)
   _farm_rc=0
   _farm_msg="$(bash "$INFRA_ROOT/scripts/check-farm-drift.sh" \
                 --dest "$DEST/scripts" --src "$INFRA_ROOT" --ref HEAD --src-mode worktree \

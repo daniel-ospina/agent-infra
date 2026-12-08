@@ -8,7 +8,7 @@ status: live
 tags: [tortoise, graph, epistemology, knowledge-graph, operations, search, entity-type, pack, decision-comparison, discovery]
 summary: "Safe Tortoise graph write operations — teaches edge semantics (IMPL vs NAND), mitigation ranges, supersession cleanup, sourceKind taxonomy, annotation rules, decision comparison workflow, structural discovery, and ID fragmentation. Routed for hosted (MCP tools) and self-hosted (SDK) invocation."
 created: 2026-07-14
-updated: 2026-08-23
+updated: 2026-12-03
 allowed-tools: read write edit bash grep find
 ---
 
@@ -31,7 +31,7 @@ exceeds pi's default connect budget and a core server blocks every session start
 memory-constrained cell, so the entry is on-demand: until you load it, no `mcp__tortoise__*` tool
 exists and a call fails as "unknown tool". The shell client below needs no load step.
 
-⛔ **PREFER THE CLI ON A FLEET BOX.** The MCP entry's `Authorization` header is env-expanded by the pi process, so in a long-lived process started before the key existed it expands to EMPTY and every call fails `Unauthorized: invalid or missing Bearer token` — measured 2026-11-02 on a cell that CARRIES the key (agent-infra#3253). The same tools are reachable through `~/.pi/agent/scripts/tortoise-graph.sh` (farmed by `pi-bootstrap/setup.sh`; `scripts/tortoise-graph.sh` where that pointer resolves), which reads the key AT CALL TIME: `tortoise-graph.sh evidence 'MEASURED: …' --to <id>` / `decision` / `search` / `get` / `health`. Same MCP tools underneath, so the operation names below are unchanged.
+⛔ **PREFER THE CLI ON A FLEET BOX.** The MCP entry's `Authorization` header is env-expanded by the pi process, so in a long-lived process started before the key existed it expands to EMPTY and every call fails `Unauthorized: invalid or missing Bearer token` — measured 2026-11-02 on a cell that CARRIES the key (agent-infra#3253). The same tools are reachable through `~/.pi/agent/scripts/tortoise-graph.sh` (farmed by `pi-bootstrap/setup.sh`; `scripts/tortoise-graph.sh` where that pointer resolves), which reads the key AT CALL TIME: `tortoise-graph.sh evidence 'MEASURED: …' --to <id>` / `decision` / `search` / `get` / `health`. Same MCP tools underneath — but the tool NAMES move with the surface, so read the invocation map below against `tools/list` (measured 26 names, 2026-12-03) rather than from memory.
 
 ### Self-hosted
 
@@ -44,25 +44,24 @@ The write operations appear once in this skill (by operation name). Invoke them 
 | Operation | Hosted — MCP tool | Self-hosted — SDK |
 |---|---|---|
 | _(reads, and the `evidence`/`decision` writes)_ | `~/.pi/agent/scripts/tortoise-graph.sh <verb>` — preferred ON A FLEET BOX, reads the key at call time. Verbs it implements: `health`, `search`, `get`, `stats`, `evidence`, `decision`; any other verb exits 2 `unknown verb`, so the mutations below have NO CLI verb (use the MCP tool or the SDK) | n/a |
-| Create point | `tortoise_create_point` | `sdk.create_point(kind, content)` |
-| Create operator (IMPL/NAND edge) | `tortoise_create_operator` | `sdk.create_operator(op_type, src, [targets])` |
-| Mitigate operator | `tortoise_mitigate_operator` | `sdk.mitigate_operator(id, reason, strength)` |
-| Annotate operator | `tortoise_annotate_operator` | `sdk.annotate_operator(id, bias, precision, …)` |
-| Supersede point | `tortoise_supersede` | `sdk.supersede_point(old, new)` |
-| Invalidate point | `tortoise_invalidate` | `sdk.supersede(old, new, transfer_edges=False)` |
-| Delete point | `tortoise_delete_point` | `sdk.delete_point(id)` |
-| Update point | `tortoise_update_point` | `sdk.update_point(id, **props)` |
-| **Edit an operator edge** (relabel) | `tortoise_update` | `sdk.update(<operator_id>, label=…)` |
-| **Delete any entity or edge** | `tortoise_delete` (preview, then confirm) | `sdk.delete(<operator_id>)` |
-| Compute confidence | `tortoise_compute_confidence` | `sdk.compute_confidence(anchors=…)` |
-| Check structure | `tortoise_check_structure` | `sdk.check_structure()` |
+| Create point | `tortoise_create_entity(type="point", name=…, props={"pointKind": …})` | `sdk.create_point(kind, content)` |
+| Create operator (IMPL/NAND edge) | `tortoise_link_entities(relation=…, from_id=…, target_ids=[…], operator=True)` | `sdk.create_operator(op_type, src, [targets])` |
+| Mitigate operator | `tortoise_adjust_relationship(strength=…)` | `sdk.mitigate_operator(id, reason, strength)` |
+| Annotate operator | `tortoise_adjust_relationship(bias=…, precision=…, consistency=…, directness=…)` | `sdk.annotate_operator(id, bias, precision, …)` |
+| Supersede point | `tortoise_supersede_knowledge` | `sdk.supersede_point(old, new)` |
+| Invalidate point | `tortoise_supersede_knowledge` (or `tortoise_update_knowledge` to retract) | `sdk.supersede(old, new, transfer_edges=False)` |
+| Delete point | `tortoise_delete_knowledge` | `sdk.delete_point(id)` |
+| Update point | `tortoise_update_knowledge` | `sdk.update_point(id, **props)` |
+| **Edit an operator edge** (relabel) | `tortoise_update_knowledge` | `sdk.update(<operator_id>, label=…)` |
+| **Delete any entity or edge** | `tortoise_delete_knowledge` (preview, then confirm) | `sdk.delete(<operator_id>)` |
+| Compute confidence | `tortoise_check_confidence` | `sdk.compute_confidence(anchors=…)` |
+| Check structure | `tortoise_graph_overview(section="structure_check")` | `sdk.check_structure()` |
 
-> **`tortoise_delete` is two calls.** Call it with the id alone and **nothing is deleted**: you get a
+> **`tortoise_delete_knowledge` is two calls.** Call it with the id alone and **nothing is deleted**: you get a
 > preview of what that id is and what else would go with it, plus a short-lived `confirmation` token bound
 > to that id. Call it again with `confirmation=<token>` to delete. The token expires in ten minutes and is
 > bound to the id, so a stale one is refused rather than acting on the wrong thing. It is one tool for every
-> kind — sources, points, objects, subjects, events and operators are all ids. `tortoise_delete_point` and
-> `tortoise_delete_entity` still exist and are proposed for merge into this one. Whole graphs are not
+> kind — sources, points, objects, subjects, events and operators are all ids. `tortoise_delete_point` and `tortoise_delete_entity` were merged into it. Whole graphs are not
 > deletable through it; that stays a dashboard action.
 >
 > **An operator IS a Point.** Operators carry `is_operator=true` on a `:Point` node, so they take
@@ -81,7 +80,7 @@ The write operations appear once in this skill (by operation name). Invoke them 
 
 ## Hard Gate
 
-**Any graph write** (create_point, create_operator, mitigate_operator, supersede_point, delete_point, annotate_point, invalidate_point, and the operator-taking `update(<operator_id>, …)` / `delete(<operator_id>)`) **MUST** go through this skill. Bypassing it risks:
+**Any graph write** **MUST** go through this skill — on the CURRENT surface that means `tortoise_create_entity` (nodes), `tortoise_link_entities` (edges), `tortoise_adjust_relationship` (mitigate/annotate), `tortoise_supersede_knowledge`, `tortoise_delete_knowledge`, `tortoise_update_knowledge`, and the operator-taking generic update/delete. ⛔ The pre-#11609 spellings (`create_point`, `create_operator`, `mitigate_operator`, `supersede_point`, `delete_point`, `annotate_point`, `invalidate_point`) are RETIRED — their shims still answer and are still gated, but they are not the doors to reach for (agent-infra#4303). Bypassing it risks:
 - EP weights nuked by batch-connected mitigations
 - Orphaned NAND edges with no cleanup
 - Superseded operators with active edges still propagating
@@ -127,7 +126,7 @@ looks, and annotation when the connection's quality is known and should be grade
 | `directness` | How directly the evidence bears on the claim | High reads BETTER |
 
 Each is a number in `0.0–1.0`. Set all four together:
-`tortoise_annotate_operator` (hosted) /
+`tortoise_adjust_relationship` (hosted) /
 `sdk.annotate_operator(id, bias, precision, consistency, directness)` (self-hosted).
 
 ```
@@ -256,7 +255,7 @@ An agent auditing an ADR can walk the full chain: understand not just what was d
 
 When superseding a point:
 1. Create the new point with updated content
-2. Call `supersede_point(old_id, new_id)` — this cleans up edges (hosted: `tortoise_supersede`; self-hosted: `sdk.supersede_point`)
+2. Call `supersede_point(old_id, new_id)` — this cleans up edges (hosted: `tortoise_supersede_knowledge`; self-hosted: `sdk.supersede_point`)
 3. Verify old point's edges are properly transferred
 
 ## Annotation Rules
@@ -306,7 +305,7 @@ The most common high-value agent operation: comparing options against weighted c
 
 ## Anchors Convention
 
-Decision comparisons use explicit anchor lists to scope EP propagation. Collect all option IDs into a list and pass them to `compute_confidence(anchors=...)` (hosted: `tortoise_compute_confidence`; self-hosted: `sdk.compute_confidence`).
+Decision comparisons use explicit anchor lists to scope EP propagation. Collect all option IDs into a list and pass them to `compute_confidence(anchors=...)` (hosted: `tortoise_check_confidence`; self-hosted: `sdk.compute_confidence`).
 
 ## Code Pattern
 
@@ -368,18 +367,18 @@ for pid, confidence in ranked:
     print(f"  {pid}: {confidence:.4f}")
 ```
 
-**Hosted equivalent:** the same flow runs on the hosted MCP server with the `tortoise_*` tools — `tortoise_create_point` per node, `tortoise_create_operator` per edge, then `tortoise_compute_confidence` with the option ids as `anchors`. No local SDK or database needed.
+**Hosted equivalent:** the same flow runs on the hosted MCP server with the `tortoise_*` tools — `tortoise_create_entity(type="point", …)` per node, `tortoise_link_entities(…)` per edge, then `tortoise_check_confidence` with the option ids as `anchors`. No local SDK or database needed.
 
 ## Link-Before-Create Rule
 
 Before creating a new evidence point, search whether it already exists:
-- Use `tortoise_search` with the evidence claim as query (self-hosted SDK: `sdk.tortoise_fts_query`)
+- Use `tortoise_search_knowledge` with the evidence claim as query (self-hosted SDK: `sdk.tortoise_fts_query`)
 - Use `create_point` with `dedup=True` (idempotent — returns existing if content matches)
 - This prevents duplicate evidence points that fragment EP propagation
 
 ## Worked Examples (self-hosted)
 
-These run against a local FalkorDB via the SDK — the self-hosted path. Hosted tenants run the identical pattern with the MCP tools (`tortoise_create_point` → `tortoise_create_operator` → `tortoise_compute_confidence`); the scripts are reference implementations of the flow, not a hosted requirement.
+These run against a local FalkorDB via the SDK — the self-hosted path. Hosted tenants run the identical pattern with the MCP tools (`tortoise_create_entity(type="point", …)` → `tortoise_link_entities(…)` → `tortoise_check_confidence`); the scripts are reference implementations of the flow, not a hosted requirement.
 
 ### `graph-scripts/file_pricing_decision.py`
 Compares Pro ($29/$49/$79) and Team ($99 flat / $199 flat / $99+$20-per-seat) pricing options using criteria (competitor positioning, conversion rate, ARPU, and others) and findings (devtool sweetspot, OSS conversion rates, and others). Wires IMPL to chosen options, NAND to rejected ones. EP computes per-option confidence. **⚠️ Superseded prices — this is a worked example of the flow, not our price list.** The decided tiers are **free $0 · solo $9 · pro $25 · team $149** in `daniel-ospina/tortoise`'s `product/pricing.json` (`"status": "current"`, `"owner_confirmed": "2026-08-07"`).
@@ -417,7 +416,7 @@ Tortoise supports two search modes for different use cases.
 | Mode | Tool | What It Does | When to Use |
 |------|------|-------------|-------------|
 | **Full-scan** | `tortoise_query` (kind only, no query) | Returns ALL Points of a given pointKind | Graph review, finding weak spots, integrity checks, duplicate detection |
-| **Best-match** | `tortoise_search` (with query string) | Returns top-N Points ranked by RRF fusion | Agent context retrieval, entity resolution, "what does the graph believe about X?" |
+| **Best-match** | `tortoise_search_knowledge` (with query string) | Returns top-N Points ranked by RRF fusion | Agent context retrieval, entity resolution, "what does the graph believe about X?" |
 
 **Key rule:** Full-scan mode **never filters by confidence** — low-confidence points are exactly what reviewers need to see. Best-match mode annotates confidence but defaults to no filter.
 
@@ -425,9 +424,9 @@ Tortoise supports two search modes for different use cases.
 
 | Tool | Use When |
 |------|----------|
-| `tortoise_search` | You have a text query and want ranked, relevant results. Returns RRF-fused results from FTS + vector + structural indexes with full EP breakdown. |
+| `tortoise_search_knowledge` | You have a text query and want ranked, relevant results. Returns RRF-fused results from FTS + vector + structural indexes with full EP breakdown. |
 | `tortoise_query` | You want to filter by kind without text search. Use `text` param for hybrid search. Supports `order_by` (relevance/confidence) and `min_confidence`. |
-| `tortoise_suggest_entry_points` | You need to resolve an entity name from natural language (e.g., "what entities relate to pricing?"). Uses hybrid search for semantic matching. |
+| `tortoise_search_knowledge(mode="entry_points")` | You need to resolve an entity name from natural language (e.g., "what entities relate to pricing?"). Uses hybrid search for semantic matching. |
 
 ## EP Breakdown Fields
 
@@ -456,7 +455,7 @@ Every search result includes an `ep` object with:
 
 ## Entity Types
 
-`tortoise_search` and `tortoise_query` support cross-entity search via `entity_type`:
+`tortoise_search_knowledge` and `tortoise_query` support cross-entity search via `entity_type`:
 
 | entity_type | Searches | ID Field | Kind Field | FTS Index |
 |------------|----------|----------|------------|-----------|
@@ -473,7 +472,7 @@ Kind values are expanded through pack registries before queries execute. When yo
 - **subclassOf**: Subclasses registered in packs (e.g., `dev:issue`, `pm:task`)
 - **equivalentTo**: Bidirectional equivalents (e.g., `dev:issue` ↔ `pm:task`)
 
-This means `tortoise_search(query="auth bug", kind="WorkItem")` matches both dev and PM work items automatically. No manual kind expansion needed.
+This means `tortoise_search_knowledge(query="auth bug", kind="WorkItem")` matches both dev and PM work items automatically. No manual kind expansion needed.
 
 Pack relations are queryable via `list_relations()`, which returns declared edge schemas with fromKind/toKind/mechanism triplets across all installed packs.
 
@@ -500,11 +499,11 @@ When connecting Points with operators, use the `label` parameter to add domain c
 | **addresses** | IMPL | unidirectional (A→B) | "Feature addresses Need", "Task implements Feature" |
 | **opposes** | NAND | unidirectional (A→B) | "Feature competesWith Competitor", "Issue blocks Issue" |
 
-**Direction is explicit, not label-derived.** `create_operator(..., direction="bidirectional"|"unidirectional")` controls EP back-propagation: `bidirectional` (default) propagates both ways; `unidirectional` is source→target only. The `label` carries domain semantics only — EP reads `direction`, never the label. NAND defaults to bidirectional but also supports unidirectional. (Hosted: `tortoise_create_operator`; self-hosted: `sdk.create_operator`.)
+**Direction is explicit, not label-derived.** `create_operator(..., direction="bidirectional"|"unidirectional")` (hosted: `tortoise_link_entities(relation=…, direction=…)`; self-hosted: `sdk.create_operator`) controls EP back-propagation: `bidirectional` (default) propagates both ways; `unidirectional` is source→target only. The `label` carries domain semantics only — EP reads `direction`, never the label. NAND defaults to bidirectional but also supports unidirectional.
 
 **Backward compatibility:** existing operators without a `direction` property default to bidirectional in EP (with a warning log). Self-hosted: run `graph-scripts/migrate_direction.py` to backfill `direction` on existing operators per their old semantics (NAND / hasPart / part-of → bidirectional; other IMPL → unidirectional). Hosted tenants do not run graph-scripts — the hosted API does not expose them.
 
-**Strength:** Set via `set_point_baseline(operator_id, alpha, beta)` (hosted: `tortoise_set_point_baseline`; self-hosted: `sdk.set_point_baseline`). High alpha = strong support. High beta = strong contradiction.
+**Strength:** Set via `set_point_baseline(operator_id, alpha, beta)` (self-hosted: `sdk.set_point_baseline`). ⛔ On the hosted surface this is `tortoise_refresh_confidence(scope="baseline", point_id=…, alpha=…, beta=…)` **where that verb is exposed — it is NOT advertised on the tenant HTTP MCP** (`scope='baseline'` was withdrawn from it; measured `tools/list`, 26 names, 2026-12-03), so a hosted tenant has no advertised baseline door and must not substitute one. `tortoise_adjust_relationship(strength=…)` is NOT this: that is a graded MITIGATION Point (0.10–0.50), a different object from the α/β prior. High alpha = strong support. High beta = strong contradiction.
 
 ```python
 # Create a relationship with semantic context + explicit direction
@@ -522,7 +521,7 @@ Points are organized by `pointKind` (structural type) and source provenance (`ex
 
 ```python
 sdk.list_pointkinds()
-# or via MCP: tortoise_list_pointkinds()
+# or via MCP: tortoise_graph_overview(section="pointkinds")
 ```
 
 Returns `[{pointKind, count}, ...]` ordered by count DESC — what structural types actually EXIST in the graph.
@@ -531,7 +530,7 @@ Returns `[{pointKind, count}, ...]` ordered by count DESC — what structural ty
 
 ```python
 sdk.list_sources()
-# or via MCP: tortoise_list_sources()
+# or via MCP: tortoise_graph_overview(section="sources")
 ```
 
 Returns sources grouped by `sourceKind` with point counts — where data came FROM.
@@ -590,12 +589,12 @@ Before any graph operation, confirm you're on the right database:
 
 ```python
 # Via SDK
-sdk.taxonomy()  # or tortoise_status() — returns point counts, pointKinds, graph name
+sdk.taxonomy()  # or tortoise_graph_overview() — returns point counts, pointKinds, graph name
 ```
 
 Or via MCP:
 ```
-tortoise_summarize_structure  # returns {gateN_*, total}; zero total on an empty/wrong graph
+tortoise_graph_overview(section="structure")  # returns {gateN_*, total}; zero total on an empty/wrong graph
 ```
 
 ## Common Failure Mode
@@ -638,7 +637,7 @@ Restart the MCP server after changing the URI — the connection is resolved onc
 
 - **Always use the returned `id` property** — never construct or guess an ID
 - **Store IDs, not derive them** — if you need to reference a point later, save its `id` from the response
-- **Search by content, not ID** — `dedup=True` and `tortoise_search` handle resolution; you don't need to know the format
+- **Search by content, not ID** — `dedup=True` and `tortoise_search_knowledge` handle resolution; you don't need to know the format
 
 ## Related Issues
 
@@ -683,7 +682,7 @@ explicit, NEVER automatic. An explicit `status:"live"` on a point item
 under gated is a VIOLATION (row 9 — case variants, nested `props:{...}`,
 and terminal statuses too). The sanctioned promotion routes:
 
-- **Interim route (pre-#785):** `tortoise_update_point(id, props={"status":"live"})`
+- **Interim route (pre-#785):** `tortoise_update_knowledge(id, props={"status":"live"})`
   — the guarded draft→live promote (single point). Caveat: it does NOT
   resolve ZOMBIE draft operators (an operator whose endpoints are all live
   stays inert until IT is explicitly promoted; auto-resolution ships with

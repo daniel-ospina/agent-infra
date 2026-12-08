@@ -28,7 +28,18 @@ THE PRECEDENCE RULE (deliberately explicit)
                         is the thing a sync exists to refresh.
   * modelOverrides    — shipped wins per override KEY; a live-only key is preserved.
                         (The same per-provider replacement dropped these too.)
-  * any other provider field — shipped wins.
+  * apiKey — shipped wins UNLESS the shipped value is an env-REFERENCE (`$NAME`/`${NAME}`, or a
+                        `!command`) while the live one is a LITERAL credential. A reference is not
+                        a credential, so letting it overwrite a working literal key would DEGRADE
+                        the box on every sync — and it is silent, since `pi` then answers "No API
+                        key found" and the operator's natural remedy (re-login) is for a different
+                        problem (agent-infra#3488). Kept live literals are NAMED in the report, and
+                        `apiKey` is the only field with this exception; a live reference still
+                        takes the shipped reference.
+  * any other provider field — shipped wins. (`apiKey` is NOT one of these: it is the row
+                        above, and the reference/literal test it applies is the resolver's own,
+                        imported and never re-implemented. This table used to list "any other
+                        provider field" ABOVE the exception, so it read as contradicting itself.)
 
 PRESERVE, AND STILL FAIL CLOSED
 -------------------------------
@@ -48,6 +59,112 @@ import os
 import shutil
 import sys
 import tempfile
+
+
+# ── apiKey: an env-REFERENCE is not a credential (#3488) ────────────────────────────────────
+# The shipped file declares credentials as pi config values: `$NAME` / `${NAME}` (interpolated),
+# `$$` and `$!` (escapes for a literal `$` / `!`), or `!cmd` (a shell command). pi resolves those
+# at load; anything else is a literal credential.
+#
+# ⛔ THIS MODULE DOES NOT CLASSIFY THEM — it IMPORTS the classification from
+# `scripts/lib/models-api-key.py`, the same function the senders use. It used to carry its own
+# hand-written copy ("strip `$$`/`$!`, then does a `$` remain?"), and that copy disagreed with the
+# resolver on 178 of the 1,110 values of length <= 3 over `$ ! { } A 1 - _ ' ' a` — always in the
+# same direction, "the live value is a reference", which made the exception below NOT FIRE for a
+# live literal credential containing a `$` and REPLACED it on every sync: the producer defect
+# #3488 closes, restored for that shape (#3488 review B2). The suite's ten-value comparison table
+# could not see it, because all ten values sat in the intersection of the two predicates.
+#
+# The import is a real deployment dependency, and it fails CLOSED: a tree without the resolver
+# refuses to merge rather than classify with a second, divergent implementation.
+_RESOLVER_REL = os.path.join("scripts", "lib", "models-api-key.py")
+_RESOLVER = {"module": None, "error": None, "tried": []}
+
+
+class ResolverUnavailable(RuntimeError):
+    """The ONE classifier could not be loaded — refuse rather than re-implement it."""
+
+
+def _resolver_candidates():
+    """Where the resolver can be, most authoritative first.
+
+    `setup.sh` — this module's only production caller — runs it from
+    `<repo>/pi-bootstrap/lib/`, so two levels up IS the repo root. `AGENT_INFRA_PATH` (a checkout
+    elsewhere) is the fallback for a caller invoked from a copy.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    yield os.path.join(here, os.pardir, os.pardir, _RESOLVER_REL)
+    infra = os.environ.get("AGENT_INFRA_PATH") or ""
+    if infra.strip():
+        yield os.path.join(infra, _RESOLVER_REL)
+
+
+def _load_resolver():
+    import importlib.util
+
+    for candidate in _resolver_candidates():
+        path = os.path.normpath(candidate)
+        if path in _RESOLVER["tried"]:
+            continue
+        _RESOLVER["tried"].append(path)
+        if not os.path.isfile(path):
+            continue
+        spec = importlib.util.spec_from_file_location("models_api_key", path)
+        if spec is None or spec.loader is None:
+            continue
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if not hasattr(module, "is_reference"):
+            continue
+        _RESOLVER["module"] = module
+        _RESOLVER["error"] = None
+        return module
+    _RESOLVER["error"] = (
+        "scripts/lib/models-api-key.py could not be loaded (tried: %s)"
+        % (", ".join(_RESOLVER["tried"]) or "nothing")
+    )
+    return None
+
+
+def _resolver():
+    module = _RESOLVER["module"]
+    if module is not None:
+        return module
+    module = _load_resolver()
+    if module is None:
+        raise ResolverUnavailable(_RESOLVER["error"])
+    return module
+
+
+def _is_credential_reference(value):
+    """True when pi would RESOLVE this value rather than send it (`$NAME`, `${NAME}`, `!cmd`).
+
+    An ALIAS of the resolver's `is_reference`, not a re-implementation — that is the point.
+    Note what it deliberately answers for a MALFORMED `$` value (`${FOO`, `sk-abc$`): False, i.e.
+    "pi would send this". So a live value of that shape is a LIVE LITERAL here and is KEPT —
+    while the resolver, which is the thing that actually transmits it, refuses to send it.
+    """
+    return bool(_resolver().is_reference(value))
+
+
+def _keep_live_literal_key(prov, live, shipped):
+    """Restore a LIVE literal `apiKey` the shipped env-reference just overwrote.
+
+    Returns True when the live credential was kept. The exception is deliberately narrow: it
+    fires only on (shipped is a reference) AND (live is a non-empty literal). Every other pair
+    keeps the documented "shipped wins" rule, including reference-over-reference, so a box
+    that legitimately configures providers by environment sees no change at all.
+    """
+    live_key = live.get("apiKey")
+    shipped_key = shipped.get("apiKey")
+    if not isinstance(live_key, str) or live_key.strip() == "":
+        return False
+    if not _is_credential_reference(shipped_key):
+        return False
+    if _is_credential_reference(live_key):
+        return False
+    prov["apiKey"] = live_key
+    return True
 
 
 def _str_id(entry):
@@ -79,7 +196,7 @@ def merge(src, dst):
     models preserved) and `overrides` (labels of live-only modelOverrides keys preserved).
     """
     merged = {**dst, **src} if isinstance(dst, dict) else dict(src or {})
-    report = {"replaced": 0, "added": 0, "models": [], "overrides": []}
+    report = {"replaced": 0, "added": 0, "models": [], "overrides": [], "kept_literal_keys": []}
 
     src_providers = src.get("providers") if isinstance(src, dict) else None
     dst_providers = dst.get("providers") if isinstance(dst, dict) else None
@@ -98,6 +215,8 @@ def merge(src, dst):
         # (e.g. a live provider that ships only `modelOverrides`, or a `models[]`
         # array on such a provider) survives from `dp` and is reconciled below.
         prov = {**dp, **sp}
+        if _keep_live_literal_key(prov, dp, sp):
+            report["kept_literal_keys"].append(name)
 
         shipped_models = sp.get("models")
         live_models = dp.get("models")
@@ -215,6 +334,19 @@ def main(argv):
     src_path, dst_path = argv[1], argv[2]
     src = _read_json(src_path)
     dst = _read_json(dst_path) if os.path.exists(dst_path) else {}
+    # ⛔ FAIL CLOSED ON THE CLASSIFIER (#3488 review B2). If the resolver cannot be loaded, the
+    # honest answer is not "classify with a second copy" — that copy is exactly what destroyed
+    # live credentials — but "nothing was written; fix the tree".
+    try:
+        _resolver()
+    except ResolverUnavailable as exc:
+        sys.stderr.write("ERROR: refusing to write %s — %s\n" % (dst_path, exc))
+        sys.stderr.write(
+            "       The merge's reference-vs-literal test IS the resolver's (one implementation),\n"
+            "       so without it a shipped reference could replace a live literal credential.\n"
+            "       Nothing was written; the live file is unchanged.\n"
+        )
+        return 1
     merged, report = merge(src, dst)
 
     # ⛔ A live `models` that is not a list cannot be MERGED, only replaced — and both the merge and
@@ -296,6 +428,14 @@ def main(argv):
         print(
             "    models.json: preserved %d live-only modelOverrides key(s): %s"
             % (len(overrides), ", ".join(overrides))
+        )
+    kept = sorted(report["kept_literal_keys"])
+    if kept:
+        # LOUD by design: the operator needs to know the box is on a hand-set credential that the
+        # shipped file describes only as a reference, and that env/auth.json is NOT what is feeding it.
+        print(
+            "    models.json: kept %d live LITERAL apiKey(s) the shipped env-reference would have "
+            "replaced: %s" % (len(kept), ", ".join(kept))
         )
     return 0
 

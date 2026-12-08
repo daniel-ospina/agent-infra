@@ -50,6 +50,13 @@
 #                    `git branch -d` legitimately refuses. It must be reported
 #                    FAILED and must NOT be force-deleted.
 #
+# The DELETE-TIME OPEN-PR read (section 56, agent-infra#4343) is driven through
+# CLEANUP_DELETE_TIME_PR_CMD, a seam that stands in for `gh pr list`: no test in
+# this suite needs `gh`, and the two directions are asserted (a stale map says
+# MERGED while the live read says OPEN → REFUSED; the map says OPEN while the
+# live read says none → deleted), so the assertion measures the delete-time read
+# rather than the map.
+#
 # Cross-platform: no macOS-only flags (no `date -v`, `shasum`, BSD `sed -i`,
 # `stat -f`). Fixture commits are backdated with GIT_*_DATE, so no clock
 # injection is needed.
@@ -4772,6 +4779,252 @@ run_script env PATH="$F35_WRAP:$PATH" F35_REAL_SORT="$F35_REAL_SORT" F35_SORT_MO
 assert_eq "$RC" "0" "F37 control: a working ordering pipeline still runs both legs (rc=0)"
 assert_contains "$OUT" "Found 2 stale merged branch(es)" "F37 control: the remote leg still classifies both candidates"
 assert_contains "$OUT" "Selected:" "F37 control: the local leg still runs after the remote one"
+
+cd "$REPO"
+echo ""
+echo "== 56. #4343: the delete-time OPEN-PR read refuses a delete a STALE map would allow =="
+# THE DEFECT. The classification's PR map is a snapshot of the moment the pass
+# STARTED. Every other gate proves something about that snapshot (the merge
+# premise, the tracking refs, the map's OPEN rows) and NONE of them asks whether
+# an OPEN pull request names the ref RIGHT NOW — so a PR opened after the map was
+# read is invisible and its branch is reaped underneath it. Measured on the
+# fleet: daniel-ospina/tortoise #15439 and #15437 were OPEN while their branches
+# were gone from origin; the commits survived only because a cell worktree still
+# held them (agent-infra#4343).
+#
+# The two directions the assertions below pin, because either one alone can be
+# satisfied by reading the map instead of the ref:
+#   (a) the map says MERGED (a stale reading that ALLOWS the delete) while the
+#       live read says OPEN  → the delete is REFUSED;
+#   (b) the map says OPEN (a reading that BLOCKS it) while the live read says no
+#       open PR exists          → the delete PROCEEDS.
+DT_ORIGIN="$FIX/dt-origin.git"
+DT_REPO="$FIX/dt-repo"
+new_repo "$DT_REPO" "$DT_ORIGIN"
+cd "$DT_REPO"
+mkdir -p scripts
+cp "$SCRIPT" scripts/
+DT_SCRIPT="$DT_REPO/scripts/cleanup-stale-branches.sh"
+echo dtbase > dt.txt; git add dt.txt; old_commit "init"; git push -q origin main
+# Two branches, each MERGED into main and STALE, so both are remote-scope
+# candidates: dt-pr-open is the one an OPEN PR names, dt-pr-free is the control.
+for dt_br in dt-pr-open dt-pr-free; do
+    git checkout -q -b "$dt_br" main
+    echo "$dt_br" > "$dt_br.txt"; git add "$dt_br.txt"; old_commit "$dt_br"
+    git push -q -u origin "$dt_br"
+    git checkout -q main
+    git merge -q --ff-only "$dt_br"
+    git push -q origin main
+done
+git fetch -q origin --prune
+DT_OPEN_OID="$(git rev-parse origin/dt-pr-open)"
+DT_FREE_OID="$(git rev-parse origin/dt-pr-free)"
+# Re-push the fixture branches: the execute cases below delete them for real (in
+# the fixture remote), and each case needs the same starting state.
+dt_restore() {
+    git push -q origin refs/heads/dt-pr-open:refs/heads/dt-pr-open \
+                      refs/heads/dt-pr-free:refs/heads/dt-pr-free
+}
+dt_origin_oid() { git -C "$DT_ORIGIN" rev-parse -q --verify "refs/heads/$1" 2>/dev/null || echo GONE; }
+
+# The seam: stands in for `gh pr list --repo … --state open --head <br> --json …`.
+# DT_PR_MODE selects the answer; the DEFAULT is the defect's shape.
+DT_SEAM="$FIX/dt-pr-cmd.sh"
+cat > "$DT_SEAM" <<'DT_SEAM_EOF'
+#!/usr/bin/env bash
+# $1 = branch. Prints a `gh pr list --json number,headRefName,state,…` payload.
+case "${DT_PR_MODE:-open-branch}" in
+    open-branch)
+        case "$1" in
+            dt-pr-open) printf '[{"number":4242,"headRefName":"dt-pr-open","state":"OPEN"}]' ;;
+            *)          printf '[]' ;;
+        esac
+        ;;
+    shadow-name) printf '[{"number":4242,"headRefName":"dt-pr-open-shadow","state":"OPEN"}]' ;;
+    all-clear)   printf '[]' ;;
+    fail)        echo "simulated gh failure" >&2; exit 1 ;;
+    # A FULL PAGE (100 rows, the reader's bound) carrying NO OPEN row for this
+    # branch: the bound was reached, so rows may have been dropped and one of them
+    # could be the OPEN PR this gate exists to find. Must REFUSE, never be read as
+    # "no open PR names this ref".
+    full-page)
+        jq -cn '[range(0;100) | {number: (1000 + .), headRefName: ("other-" + (tostring)), state: "CLOSED"}]' ;;
+    garbage)     printf '{}' ;;
+    lowercase)   printf '[{"number":4242,"headRefName":"dt-pr-open","state":"open"}]' ;;
+esac
+DT_SEAM_EOF
+chmod +x "$DT_SEAM"
+
+# A DELIBERATELY STALE map: both PRs read as MERGED, i.e. a snapshot that would
+# have let this sweep delete both branches.
+DT_STALE_MAP="$FIX/dt-stale-map.json"
+printf '[{"headRefName":"dt-pr-open","state":"MERGED","headRefOid":"%s","baseRefName":"main"},{"headRefName":"dt-pr-free","state":"MERGED","headRefOid":"%s","baseRefName":"main"}]' \
+    "$DT_OPEN_OID" "$DT_FREE_OID" > "$DT_STALE_MAP"
+# The OPPOSITE stale map: both read as OPEN, so a sweep that trusted the map
+# would delete neither. Used by direction (b).
+DT_OPEN_MAP="$FIX/dt-open-map.json"
+printf '[{"headRefName":"dt-pr-open","state":"OPEN"},{"headRefName":"dt-pr-free","state":"OPEN"}]' > "$DT_OPEN_MAP"
+
+# ── (0) no seam, a NON-github remote: the check cannot run, and SAYS SO ──────
+# A delete endpoint that is not github.com carries no pull requests at all, so
+# the question is vacuous there. The exemption must be VISIBLE (an exemption
+# nobody can see is indistinguishable from a check that silently passes) and it
+# must be printed ONCE per pass, not once per candidate.
+run_script bash "$DT_SCRIPT" --scope remote
+assert_eq "$RC" "0" "#4343: a non-github endpoint still classifies (dry-run, rc=0)"
+assert_contains "$OUT" "Found 2 stale merged branch(es)" "#4343 fixture: both merged+stale branches are candidates"
+assert_contains "$OUT" "no-pr-surface" "#4343: the no-PR-surface exemption is NAMED, not silent"
+assert_eq "$(grep -c 'no-pr-surface' <<<"$OUT")" "1" "#4343: the exemption note is printed ONCE, not per candidate"
+
+# ── (a) plan parity: a stale map says MERGED, the live read says OPEN ────────
+run_script env CLEANUP_DELETE_TIME_PR_CMD="$DT_SEAM" DT_PR_MODE=open-branch \
+    bash "$DT_SCRIPT" --scope remote --pr-map-file "$DT_STALE_MAP"
+assert_eq "$RC" "0" "#4343 plan: a dry-run still exits 0 (dry-run)"
+assert_match "$OUT" '^  # REFUSED .*an OPEN pull request \(#4242\) names refs/heads/dt-pr-open' \
+    "#4343 plan: the OPEN-PR refusal is a COMMENT, never an executable line"
+assert_no_match "$OUT" 'git push origin --delete .*refs/heads/dt-pr-open' \
+    "#4343 plan: no executable delete is printed for the branch an OPEN PR names"
+assert_match "$OUT" 'git push origin --delete .*refs/heads/dt-pr-free' \
+    "#4343 plan: the control branch (no OPEN PR) is still printed executable"
+assert_eq "$(dt_origin_oid dt-pr-open)" "$DT_OPEN_OID" "#4343 plan: the dry-run deleted nothing"
+
+# ── (a) execute: the delete is REFUSED, read at the moment of the delete ─────
+run_script env CLEANUP_DELETE_TIME_PR_CMD="$DT_SEAM" DT_PR_MODE=open-branch \
+    bash "$DT_SCRIPT" --scope remote --execute --pr-map-file "$DT_STALE_MAP"
+assert_eq "$RC" "1" "#4343 execute: a refusal makes the sweep's status non-zero"
+assert_contains "$OUT" "REFUSING to delete origin/dt-pr-open" "#4343 execute: the refusal names the branch"
+assert_contains "$OUT" "an OPEN pull request (#4242) names refs/heads/dt-pr-open at the moment of the delete" \
+    "#4343 execute: the refusal names the PR and says WHEN it was read"
+assert_contains "$OUT" "Read AT THE MOMENT OF THE DELETE, not from the map" \
+    "#4343 execute: the refusal says the map is not the input"
+assert_not_contains "$OUT" "Deleting origin/dt-pr-open" "#4343 execute: the refused delete is never attempted"
+assert_contains "$OUT" "Deleted: 1" "#4343 execute: the control branch is still reaped"
+assert_contains "$OUT" "Refused: 1" "#4343 execute: exactly one refusal is counted"
+assert_contains "$OUT" "Failed:  0" "#4343 execute: a refusal is not also counted as a failure"
+assert_eq "$(dt_origin_oid dt-pr-open)" "$DT_OPEN_OID" \
+    "#4343 execute: the branch an OPEN PR names SURVIVES --execute (the defect)"
+assert_eq "$(dt_origin_oid dt-pr-free)" "GONE" "#4343 execute: the control branch is deleted"
+# The ROLLUP must not misattribute the refusal (fresh review of #4351, P3): the old
+# summary line claimed EVERY refusal meant the ref-identity proof failed, which is a
+# FALSE diagnosis for a refusal caused by an in-flight PR. Reverting the rollup reds
+# this row.
+assert_contains "$OUT" "remote delete(s) were REFUSED — the sweep does NOT report success." \
+    "#4343 execute: the refusal rollup states the count without a single-cause attribution"
+assert_contains "$OUT" "an OPEN pull request names the ref AT THE MOMENT OF THE" \
+    "#4343 execute: the rollup names the delete-time OPEN-PR cause among the possible ones"
+assert_not_contains "$OUT" "were REFUSED: origin's real ref could not be shown to" \
+    "#4343 execute: the rollup no longer claims every refusal was a ref-identity failure"
+dt_restore
+
+# ── (b) the OTHER direction: the map says OPEN, the live read says none ──────
+# A sweep that decided from the map would refuse BOTH. A sweep that reads at
+# delete time deletes both, because no OPEN PR names either ref any more. This
+# is what makes the assertions above a measurement of the READ rather than of
+# the map.
+dt_restore
+run_script env CLEANUP_DELETE_TIME_PR_CMD="$DT_SEAM" DT_PR_MODE=all-clear \
+    bash "$DT_SCRIPT" --scope remote --execute --pr-map-file "$DT_OPEN_MAP"
+assert_eq "$RC" "0" "#4343 (b): a map-only sweep would have refused both; the live read clears them (rc=0)"
+assert_contains "$OUT" "Deleted: 2" "#4343 (b): both branches are deleted — the MAP was not the input"
+assert_eq "$(dt_origin_oid dt-pr-open)" "GONE" "#4343 (b): dt-pr-open deleted although the map says OPEN"
+assert_eq "$(dt_origin_oid dt-pr-free)" "GONE" "#4343 (b): dt-pr-free deleted although the map says OPEN"
+
+# ── (c) the answer is INSPECTED: a row for another ref is not a match ────────
+# The gate compares `headRefName` on the rows it got back; it never trusts the
+# query's own filter. A row naming a DIFFERENT ref is not this ref.
+dt_restore
+run_script env CLEANUP_DELETE_TIME_PR_CMD="$DT_SEAM" DT_PR_MODE=shadow-name \
+    bash "$DT_SCRIPT" --scope remote --execute --pr-map-file "$DT_STALE_MAP"
+assert_eq "$RC" "0" "#4343 (c): a row for a DIFFERENT headRefName does not block the delete (rc=0)"
+assert_contains "$OUT" "Deleted: 2" "#4343 (c): the name is compared, not assumed from the query"
+
+# ── (d) FAIL CLOSED: an answer that cannot be read is a refusal, never a pass ─
+# Three shapes, each of which a careless gate would read as "no open PR":
+# a failing command, a payload that is not a JSON array, and a seam that is not
+# executable. Every one must leave the branches ALIVE and the status non-zero.
+dt_restore
+run_script env CLEANUP_DELETE_TIME_PR_CMD="$DT_SEAM" DT_PR_MODE=fail \
+    bash "$DT_SCRIPT" --scope remote --execute --pr-map-file "$DT_STALE_MAP"
+assert_eq "$RC" "1" "#4343 (d): a FAILING delete-time read refuses the sweep (rc=1)"
+assert_contains "$OUT" "CLEANUP_DELETE_TIME_PR_CMD failed for refs/heads/dt-pr-open (rc=1)" \
+    "#4343 (d): the refusal names the seam and its exit status"
+assert_contains "$OUT" "Refused: 2" "#4343 (d): BOTH candidates are refused, not just the named one"
+assert_eq "$(dt_origin_oid dt-pr-open)" "$DT_OPEN_OID" "#4343 (d): an unreadable PR state is not an empty one — dt-pr-open survives"
+assert_eq "$(dt_origin_oid dt-pr-free)" "$DT_FREE_OID" "#4343 (d): an unreadable PR state is not an empty one — dt-pr-free survives"
+dt_restore
+run_script env CLEANUP_DELETE_TIME_PR_CMD="$DT_SEAM" DT_PR_MODE=garbage \
+    bash "$DT_SCRIPT" --scope remote --execute --pr-map-file "$DT_STALE_MAP"
+assert_eq "$RC" "1" "#4343 (d): a bare-object payload refuses the sweep (rc=1)"
+assert_contains "$OUT" "the delete-time PR answer for refs/heads/dt-pr-open was refused: not a JSON array" \
+    "#4343 (d): the payload SHAPE is checked by the same validator the map uses"
+assert_contains "$OUT" "Refused: 2" "#4343 (d): a malformed answer refuses every candidate"
+assert_eq "$(dt_origin_oid dt-pr-open)" "$DT_OPEN_OID" "#4343 (d): a malformed answer is not an empty one — dt-pr-open survives"
+dt_restore
+DT_NOT_EXEC="$FIX/dt-pr-cmd-not-exec.sh"
+printf '#!/usr/bin/env bash\nprintf %s "[]"\n' '[]' > "$DT_NOT_EXEC"
+chmod -x "$DT_NOT_EXEC"
+run_script env CLEANUP_DELETE_TIME_PR_CMD="$DT_NOT_EXEC" \
+    bash "$DT_SCRIPT" --scope remote --execute --pr-map-file "$DT_STALE_MAP"
+assert_eq "$RC" "1" "#4343 (d): a non-executable seam refuses the sweep (rc=1)"
+assert_contains "$OUT" "which is not an executable file" "#4343 (d): the refusal names the seam contract"
+assert_eq "$(dt_origin_oid dt-pr-open)" "$DT_OPEN_OID" "#4343 (d): a broken seam cannot pass a delete through"
+# (d4) TRUNCATION: a page that REACHES the reader's bound may have dropped rows, and
+# a dropped row is a row this gate never saw. The rows here match no OPEN PR, so a
+# reader without the bound would delete both branches; it must refuse instead.
+dt_restore
+run_script env CLEANUP_DELETE_TIME_PR_CMD="$DT_SEAM" DT_PR_MODE=full-page \
+    bash "$DT_SCRIPT" --scope remote --execute --pr-map-file "$DT_STALE_MAP"
+assert_eq "$RC" "1" "#4343 (d4): a FULL page refuses the sweep (rc=1)"
+assert_contains "$OUT" "is a FULL page (100 of 100)" \
+    "#4343 (d4): the truncation refusal names the bound and the count"
+assert_contains "$OUT" "Refused: 2" "#4343 (d4): a possibly-truncated answer refuses every candidate"
+assert_eq "$(dt_origin_oid dt-pr-open)" "$DT_OPEN_OID" "#4343 (d4): a possibly-truncated answer is not an empty one"
+assert_eq "$(dt_origin_oid dt-pr-free)" "$DT_FREE_OID" "#4343 (d4): the control branch is refused too"
+
+# ── (e) a github.com endpoint that yields NO owner/repo is unmeasurable ──────
+# The no-PR-surface exemption must not be reachable by a url that merely MENTIONS
+# github.com: that would turn "cannot read" into "nothing to read". A local path
+# containing `github.com` is exactly that shape — a github-ish endpoint the slug
+# parser cannot name — so the delete must REFUSE, not proceed.
+DT_GH_ORIGIN="$FIX/ghfake/github.com/o/r.git"
+mkdir -p "$(dirname "$DT_GH_ORIGIN")"
+DT_GH_REPO="$FIX/dt-gh-repo"
+new_repo "$DT_GH_REPO" "$DT_GH_ORIGIN"
+cd "$DT_GH_REPO"
+mkdir -p scripts
+cp "$SCRIPT" scripts/
+DT_GH_SCRIPT="$DT_GH_REPO/scripts/cleanup-stale-branches.sh"
+echo gh > gh.txt; git add gh.txt; old_commit "init"; git push -q origin main
+git checkout -q -b dt-gh-merged main
+echo ghm > ghm.txt; git add ghm.txt; old_commit "ghm"
+git push -q -u origin dt-gh-merged
+git checkout -q main
+git merge -q --ff-only dt-gh-merged
+git push -q origin main
+DT_GH_OID="$(git -C "$DT_GH_ORIGIN" rev-parse refs/heads/dt-gh-merged)"
+run_script bash "$DT_GH_SCRIPT" --scope remote --execute
+assert_eq "$RC" "1" "#4343 (e): a github-ish endpoint with no owner/repo REFUSES (rc=1)"
+assert_contains "$OUT" "mentions github.com but yields no owner/repo" \
+    "#4343 (e): the refusal names the unmeasurable endpoint"
+assert_eq "$(git -C "$DT_GH_ORIGIN" rev-parse -q --verify refs/heads/dt-gh-merged 2>/dev/null || echo GONE)" "$DT_GH_OID" \
+    "#4343 (e): the branch survives — 'cannot read' is never 'nothing to read'"
+
+# (e2) the SAME shape with an UPPERCASE host: URL host names are case-insensitive,
+# and github_slug already folds them, so the exemption's own predicate must too —
+# otherwise `https://GITHUB.COM/o` (a github endpoint the slug parser cannot name)
+# would be read as "not github" and inherit the exemption.
+DT_GH_UPPER="$FIX/ghfake/GITHUB.COM/o/r.git"
+mkdir -p "$(dirname "$DT_GH_UPPER")"
+cp -a "$DT_GH_ORIGIN" "$DT_GH_UPPER"
+git -C "$DT_GH_REPO" remote set-url origin "$DT_GH_UPPER"
+run_script bash "$DT_GH_SCRIPT" --scope remote --execute
+assert_eq "$RC" "1" "#4343 (e2): an UPPERCASE github.com endpoint with no owner/repo also REFUSES (rc=1)"
+assert_contains "$OUT" "mentions github.com but yields no owner/repo" \
+    "#4343 (e2): the host fold applies to the exemption predicate too"
+assert_not_contains "$OUT" "no-pr-surface" \
+    "#4343 (e2): a github-ish endpoint does NOT inherit the no-PR-surface exemption"
+assert_eq "$(git -C "$DT_GH_UPPER" rev-parse -q --verify refs/heads/dt-gh-merged 2>/dev/null || echo GONE)" "$DT_GH_OID" \
+    "#4343 (e2): the branch survives behind the uppercase endpoint"
 
 cd "$REPO"
 echo ""

@@ -3,8 +3,9 @@
 
 WHAT THIS IS, IN ONE PARAGRAPH
 ------------------------------
-Eleven tools, expressed as **twelve MCP names**: `lane.list` / `lane.show` (extended with the liveness
-axis, the `finished`/`dead` mapping and the tree recursion) plus ten new names. Every one of them is a
+Twelve tools, expressed as **thirteen MCP names**: `lane.list` / `lane.show` (extended with the liveness
+axis, the `finished`/`dead` mapping and the tree recursion) plus ten new names (§5.9) plus
+`fleet.branch_watch` (#4340, §5.10b). Every one of them is a
 WRAPPER over an implementation that already exists in this repo, and the mapping is
 `docs/ops/orchestrator-mcp-inventory.md` §5.10 — not a re-description of it. The server adds typing, one
 stable name, the `UNMEASURED(<cmd> + <error>)` contract, and `instrument_versions()`. **No tool re-derives
@@ -25,6 +26,7 @@ another module's answer**, and where a module cannot answer the tool's own signa
     pr.review_record      current | stale | absent + the head the record is bound to
     pr.closure_audit      what a merge ACTUALLY closed, vs what it merely mentioned
     fleet.reminder        set/list/cancel a durable reminder (file-backed queue + timer lifecycle)
+    fleet.branch_watch    "has this branch appeared / moved?" + ONE nudge per shove (#4340)
     fleet.beat_checkpoint the durable cycle record: `report.sh` (read) + `cycle-record.sh`'s verdict
 
 ⛔ ANNOTATIONS ARE DECLARED FOR EVERY TOOL, ALL FOUR OF THEM. The MCP spec's defaults are pessimistic — an
@@ -112,6 +114,7 @@ WRAPPED: Tuple[Tuple[str, str, str, str], ...] = (
      "scripts/orchestrator-harness/merge-reminder.py", "python"),
     ("cycle_record", "ORCH_MCP_CYCLE_RECORD", "scripts/orchestrator-harness/cycle-record.sh", "bash"),
     ("report", "ORCH_MCP_REPORT", "scripts/orchestrator-harness/report.sh", "bash"),
+    ("branch_watch", "ORCH_MCP_BRANCH_WATCH", "tools/fleet/branch_watch.py", "python"),
 )
 
 # External CLI verbs. Reported, never gated (see the module docstring).
@@ -440,6 +443,45 @@ TOOLS: List[Dict[str, Any]] = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
                         "openWorldHint": False},
     },
+    {
+        "name": "fleet.branch_watch",
+        "description": (
+            "Has this branch appeared / moved on its remote? A CHECK, NEVER A WAIT — no loop, no sleep, "
+            "no watch mode, no daemon and no timer live behind this tool: it answers from one targeted "
+            "`git ls-remote --heads <remote> refs/heads/<branch>` per branch (no fetch, no worktree, no "
+            "graph) and the CALLER polls on its own clock. `op: status` reports per branch "
+            "{branch, sha, present, appeared, moved, announced_sha} and writes NOTHING, so --read-only "
+            "still answers it. `op: notify` sends ONE flattened line through `cmux_dispatch.py` for a "
+            "branch whose sha differs from the last one that pane was told about, and records that sha "
+            "ONLY when the dispatcher's verdict is `consumed` (0) — a `queued` (4), "
+            "`sent-but-not-consumed` (1) or transport (3) verdict records nothing, so the next poll "
+            "retries. MUTATING for `notify` only. An unreadable remote is `UNMEASURED(unreadable + ...)`, "
+            "NEVER `present: false`: an absence nobody measured is the one answer that cannot be checked."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["status", "notify"]},
+                "repo": {"type": "string",
+                         "description": "a path to a git checkout (or any URL git accepts) whose "
+                                        "`remote` is configured. NEVER implicit: this server's own cwd is "
+                                        "$AGENT_INFRA_PATH, so a default would answer about a different "
+                                        "repo than the caller asked about"},
+                "branches": {"type": "array", "items": {"type": "string"},
+                             "description": "branch names, at most 20 per call"},
+                "remote": {"type": "string", "description": "remote name (default origin)"},
+                "pane": {"type": "string",
+                         "description": "status: derive appeared/moved from THIS pane's last announced "
+                                        "sha; omitted means no prior observation, so moved is null"},
+                "workspace": {"type": "string", "description": "notify: the cmux workspace to nudge"},
+                "label": {"type": "string", "description": "notify: the dispatcher's display label"},
+            },
+            "required": ["op", "repo", "branches"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
+                        "openWorldHint": True},
+    },
 ]
 
 TOOL_NAMES = tuple(t["name"] for t in TOOLS)
@@ -448,7 +490,7 @@ TOOL_NAMES = tuple(t["name"] for t in TOOLS)
 APPROVED_SURFACE = (
     "lane.list", "lane.show", "lane.artifact", "fleet.census", "pr.queue", "claim.check",
     "lane.dispatch", "box.exec", "pr.review_record", "pr.closure_audit", "fleet.reminder",
-    "fleet.beat_checkpoint",
+    "fleet.beat_checkpoint", "fleet.branch_watch",
 )
 
 # Exit codes the WATCHDOG/inventory already use, mapped to typed refusal names. Never re-derived.
@@ -2939,6 +2981,70 @@ def _beat_checkpoint(mods: Modules, args: Dict[str, Any], read_only: bool) -> Tu
     return True, payload
 
 
+def _branch_watch(mods: Modules, args: Dict[str, Any],
+                  read_only: bool) -> Tuple[bool, Dict[str, Any]]:
+    """#4340 — `status` (read-only) and `notify` (the ONE mutating arm).
+
+    ⛔ `repo` IS REQUIRED AND HAS NO DEFAULT. This server's cwd is `$AGENT_INFRA_PATH`, so an implicit
+    repo would answer about a DIFFERENT repo than the caller asked about — a confident wrong answer of
+    exactly the kind the `claim.check` row already refuses. ⛔ `notify` is refused under `--read-only`
+    while `status` still answers: that asymmetry is why this is one tool with two ops, not two tools.
+    """
+    op = str(args.get("op") or "")
+    repo = args.get("repo")
+    branches = [str(b) for b in (args.get("branches") or []) if str(b or "").strip()]
+    payload: Dict[str, Any] = {
+        "measured_at": _now(), "op": op, "repo": repo,
+        "delivery_contract": ("a shove is announced ONCE per (pane, branch, sha) and the sha is recorded "
+                              "ONLY on the dispatcher's `consumed` verdict — `queued` is DELIVERED but "
+                              "not consumed (#7743), so it is retried rather than remembered"),
+    }
+    if op not in ("status", "notify"):
+        payload["refused"] = "unknown-op"
+        payload["allowed"] = ["status", "notify"]
+        return True, payload
+    if not repo:
+        payload["refused"] = "repo-required"
+        payload["note"] = ("pass the checkout PATH (or a URL git accepts): the watcher never uses the "
+                           "server's cwd implicitly")
+        return True, payload
+    if not branches:
+        payload["refused"] = "branches-required"
+        return True, payload
+    if op == "notify" and read_only:
+        payload["refused"] = "read-only"
+        payload["note"] = "notify is the mutating arm (it sends to a pane and writes the announced sha)"
+        return True, payload
+    if op == "notify" and not args.get("workspace"):
+        payload["refused"] = "workspace-required"
+        return True, payload
+
+    argv = ["--json", op, "--repo", str(repo)]
+    for branch in branches:
+        argv += ["--branch", branch]
+    if args.get("remote"):
+        argv += ["--remote", str(args["remote"])]
+    if op == "status" and args.get("pane"):
+        argv += ["--pane", str(args["pane"])]
+    if op == "notify":
+        argv += ["--workspace", str(args["workspace"])]
+        if args.get("label"):
+            argv += ["--label", str(args["label"])]
+    # 240 s: the dispatcher's own send is bounded at 180 s inside the module, so this budget can only
+    # expire when something OUTSIDE that bound is wedged — and a timeout records nothing, so the
+    # shove stays unannounced and the caller's next poll retries it.
+    ran = run_module(mods, "branch_watch", argv, timeout=240.0)
+    data, why = parse_payload(ran, "the branch watcher")
+    if data is None:
+        return True, {"measured_at": _now(), "unmeasured": why, "exit_code": ran.rc}
+    data["exit_code"] = ran.rc
+    data["source"] = "tools/fleet/branch_watch.py (%s)" % (mods.path("branch_watch") or "")
+    # 0 answered · 1 a send did not reach `consumed` · 2 usage · 3 UNMEASURED (unreadable remote /
+    # unresolved dispatcher). ⛔ ALL BUT 0 ARE `isError`: a nudge that was not consumed is not a quiet
+    # success, and an unreadable remote never becomes `present: false`.
+    return ran.rc != 0, data
+
+
 # ── JSON-RPC ──────────────────────────────────────────────────────────────────────────────────
 
 def _result(msg_id: Any, result: Any) -> Dict[str, Any]:
@@ -3016,6 +3122,8 @@ class Server:
             return _reminder(self.mods, args, self.read_only)
         if name == "fleet.beat_checkpoint":
             return _beat_checkpoint(self.mods, args, self.read_only)
+        if name == "fleet.branch_watch":
+            return _branch_watch(self.mods, args, self.read_only)
         return True, {"error": "no handler for %r" % name}
 
 

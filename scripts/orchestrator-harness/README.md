@@ -4616,7 +4616,69 @@ never wrong.)*
 
 **The branch key is taken by the FIXER too, and it covers PR branches** (agent-infra#3696, P0).
 `refs/claims/branch-<slug>` was introduced by #3328 for *batch* branches and is now also taken by
-`fix-one.sh` before it runs, with `BRANCH_CLAIM_PATTERN` defaulting to `integration/* fix/* rescue/*`.
+`fix-one.sh` before it runs. **The guard's scope is by KIND, not by a prefix list** (agent-infra#4260):
+`BRANCH_CLAIM_PATTERN` defaults to `*` — every branch a lane can write — and only the shared trunk is
+excluded, by `BRANCH_CLAIM_EXCLUDE_PATTERN` (default `main master`). The measured reason the prefix list
+is gone: 6 of 10 open PRs were on `feat/*`/`pr-go/*` branches the old default
+(`integration/* fix/* rescue/*`) never inspected, and no merge landed for 5.2 h. The acquire was always
+pattern-independent, so the only thing narrower than the key was the guard.
+**What the widening COSTS, stated** (review F2): the "an unclaimed branch is never refused" bound holds for
+the UNCLAIMED arm only. `claim_branch_guard` has five arms that REFUSE before ownership is decided
+(`registry-unreadable`, `claim-unreadable`, `clock-unreadable`, `lease-unreadable`,
+`claim-expired-unreclaimed`) and the hook refuses on any non-zero, so a box whose claim registry cannot be
+read refuses **every push to every non-trunk branch on that box**, where the old three-prefix default refused
+three prefixes. Two of the three causes CLEAR on their own — a network/DNS blip, a git/`gh` outage. The third
+does **not** (review P3): `claims.sh` hardcodes the remote name `origin`, so a checkout whose remote is named
+otherwise refuses every such push **permanently** until the remote is renamed (`git remote rename <name>
+origin`) — a named one-line remedy, not a wait. Hooks are per REPOSITORY, not per worktree
+(`git rev-parse --git-path hooks` in a linked worktree resolves the COMMON hooks dir), so one install arms
+every worktree on the box. Fail-closed is the intended polarity and is unchanged.
+`branch-claim.sh check-hook`
+verifies that the hook is actually armed in a checkout **and that it is THIS tree's generation of it**
+(review P1): the installed hook is byte-compared against the template beside the script (`HOOK-STALE`)
+and the gate the hook would **run** is byte-compared against the verifier that is **RUNNING**
+(`GATE-STALE`). ⛔ The compare's subject is the RUNNING FILE (`SELF_FILE`), not a `branch-claim.sh`
+path beside it (review P1, MEASURED): the old guard was `[ -f "$SELF_DIR/branch-claim.sh" ]`, so the
+same bytes invoked under a second name (a vendored/versioned copy, an operator's saved copy) skipped
+the compare, left `_crc` at its initialised `0` — the value that means "identical" — and returned
+`HOOK-OK` at rc 0 over a one-generation-stale gate, which is the "the fleet read the defect as fixed"
+failure this whole section exists to prevent. An unreadable subject is `HOOK-UNVERIFIED` at rc 2.
+The subject is the gate the hook would RUN, not merely the path baked into it — a dead baked path is
+replayed through the hook's own resolution order before anything is compared. That replay is the
+ENV-FREE order (baked path, then the hooks-dir fallbacks), because `check-hook` answers about the
+CHECKOUT; a seam (`BRANCH_CLAIM_BIN`, `$AGENT_INFRA_PATH`) is reported, never treated as a pass, and
+the green is scoped to "a push that exports neither". The rows are split by WHICH kind resolved: a gate
+resolving from the checkout itself that differs is `GATE-STALE`; a gate reachable only through a seam
+is `GATE-FALLBACK-ENV`, never a pass; and a candidate `cmp` cannot read (a directory, an unreadable
+file) is `HOOK-UNVERIFIED` at rc 2, never a claimed difference — a seedier directory reached through a
+seam is not a candidate at all (the seam class requires a regular file), so that shape reports
+`GATE-ABSENT`. Presence alone was
+a false PASS on the exact state #4260 measured — a hook installed from a pin, a consumer repo's vendored
+tree or any pre-#4260 checkout is present, executable, ours, parseable and resolvable while enforcing the
+OLD `integration/* fix/* rescue/*` scope, so a box whose `feat/*` pushes are still ungated read
+`HOOK-OK`; the same door admitted a pre-#3329 template that buffered no stdin and validated no ref. Both
+arms compare CONTENT, never a path, so a byte-identical copy at another path stays green and the doctor's
+clock keeps no network dependency. And when the generation compare **cannot run** — no template beside the
+verifier, no `mktemp` (a disk-full box), a `sed`/`cmp` that is not on `PATH`, or a verifier whose own
+file cannot be read — the verdict is
+`HOOK-UNVERIFIED` at rc 2, never `HOOK-OK` (review P1): a compare that was skipped is "not asked", and an
+instrument that could not answer must not read clean, because rc 0 is what puts `armed` in the pass record. `cloud-cell-doctor.sh hygiene` asks it on a
+clock **about the checkout the box pushes from (`$REPO`)** — recording `HOOK-OK` / `HOOK-FAIL <host>
+<fault>` in the pass record, so an unarmed box is named instead of silent. That row is REPORTED, never
+fatal: it never touches the disk-reclaim role's own rc, because a fresh clone, a CI runner and a new
+worktree all legitimately have no hook yet and an alarm that can never clear gets trained away (the same
+reason `status` reads the reaper's `rc=4` as INERT rather than FAILED). The hook was measured present on 1
+cell of 5.
+**THE ARMING STEP DOES NOT EXIST YET, and that is stated rather than implied** (review F1, #4260 §4.2's
+first half): nothing in this tree runs `install-hook`. The script and its template reach `$O` (a cell's
+`seed_and_stamp()` seeds every `*.sh` by glob; the orchestrator's `deploy-harness.sh` copies the whole
+tree, and `install.sh`'s drift list only byte-CHECKS them — it seeds no `*.sh` at all) — that is the
+SCRIPT, not the HOOK — so a box that never ran
+`bash <tree>/scripts/orchestrator-harness/branch-claim.sh install-hook` in its `$REPO` has no `pre-push` and
+every push from it is ungated. What this change buys is that the state is now NAMED (with the remedy command
+inside the `MISSING (...)` text) on every scheduled pass, instead of being unobservable; the arming belongs
+in box provisioning (`install.sh` on the orchestrator, `cloud-cell-supervisor.sh apply/start` on a cell) and
+is tracked separately.
 The measured reason: on tortoise PR #11385 two lanes wrote ONE PR for ~6 h — 11 superseded heads, five
 clean reviews on five different heads, **0 landings** — because the per-head key (`<PR>-<head12>`) cannot
 express this. The losing writer *creates a new head*, so it mints a fresh key and wins its own CAS every
