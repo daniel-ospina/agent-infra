@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-lm-4363-1796763602-p1173200-77b3afe5",
+  "_sha": "57815887d11632ca6bfd1b12b496236beeb1c3f7",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/lm-4363.log"
+    },
+    {
+      "kind": "branch",
+      "value": "lm4363"
+    },
+    {
+      "kind": "sha",
+      "value": "56306d7bb0d98ea1c82a5968ff0470300727af22"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/lm4363"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 3123,
+  "ended_at": 1796766725,
+  "exit_code": 143,
+  "heartbeat_at": 1796766725,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-lm-4363-1796763602-p1173200-77b3afe5",
+  "lease_until": 1796769725,
+  "pid": 1173200,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796763602,
+  "state": "FAILED",
+  "tag": "lm-4363",
+  "worktree": "/home/cmux/agent-infra/.worktrees/lm4363"
+}
