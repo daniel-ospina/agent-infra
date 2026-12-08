@@ -826,7 +826,7 @@ fi
 # would deliver the bytes where nothing looks. Both copy loops create the parent directory.
 # ⛔ `bulk.py`/`landability.py` are read-only operator/beat tools AND `batch-land.py`'s dependencies;
 # `landability.test.sh`/`rail-bg.test.sh` are NOT farmed (tests are not part of the layer).
-fleet_srcs=(atomic-land.sh rail-run.sh landing/bulk.py landing/landability.py landing/rail-bg.sh landing/batch-land.py fleet-cost-weekly.sh fleet-cost-report.sh fleet-schedule.py conflict-rebase.py conflict-rebase-timer.sh install-conflict-rebase-timer.sh watch-truncation.sh session-postmortem.sh pi-reap-idle.sh pi-task-session-prune.sh pi-cache-reap.sh pi-reap-orphans.sh pi-reap-worktrees.sh reap-lane-venvs.sh venv-real-cost.py reap-abandoned-worktrees.sh reap-landed-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh reap-runner-cache.sh disk-reaper.sh disk-reaper-run.sh disk-reaper-deployed-check.sh install-disk-reaper-timer.sh harness-apply-pass.sh install-harness-apply-timer.sh install-runner-autoscale-timer.sh pi-reap-worktrees-launchd.py worktree-disk-probe.sh cleanup-stale-branches.sh ci_runner_gate.sh ask-owner.py beta-progress.py cadence-nudge.sh cadence-timer.sh child-check.py cloud-cell-quiesce.sh install-controller-service.sh cloud-cell-supervisor.sh deploy-crossbox.sh deploy-mac-orchestrator.sh goal-state.py lane-actions.py lane-arm.sh install-lane-arm-timer.sh lane-guard.py lane-read.py lane-scan-fallback.sh lane-watchdog.py lane-wip.py live-workspaces-publisher.py merge-queue.py orch-send.sh orchestrator-heartbeat.sh orphan-reap.py pr-doctor-machine.sh pr-doctor.py objective.py probe-one.py publish-live-workspaces.py safe-send.sh seed-goal-map.py tree-cpu.py _bounce_state.py turn-classify.py turn-end.py lane-route.py unblock-lane.sh undelivered-answers.py worktree-hygiene-sweep.sh registry-sync.sh pr-repair-loop.sh install-repair-service.sh pr-doctor-trigger.py bg-rescue-wip.sh wip-sweep.sh objective-reminder.sh orchestrator-harness/worker-supply.sh orchestrator-harness/watchdog-loop.sh)
+fleet_srcs=(atomic-land.sh rail-run.sh orchestrator-harness/auto-rail.sh landing/bulk.py landing/landability.py landing/rail-bg.sh landing/batch-land.py fleet-cost-weekly.sh fleet-cost-report.sh fleet-schedule.py conflict-rebase.py conflict-rebase-timer.sh install-conflict-rebase-timer.sh watch-truncation.sh session-postmortem.sh pi-reap-idle.sh pi-task-session-prune.sh pi-cache-reap.sh pi-reap-orphans.sh pi-reap-worktrees.sh reap-lane-venvs.sh venv-real-cost.py reap-abandoned-worktrees.sh reap-landed-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh reap-runner-cache.sh disk-reaper.sh disk-reaper-run.sh disk-reaper-deployed-check.sh install-disk-reaper-timer.sh harness-apply-pass.sh install-harness-apply-timer.sh install-runner-autoscale-timer.sh pi-reap-worktrees-launchd.py worktree-disk-probe.sh cleanup-stale-branches.sh ci_runner_gate.sh ask-owner.py beta-progress.py cadence-nudge.sh cadence-timer.sh child-check.py cloud-cell-quiesce.sh install-controller-service.sh cloud-cell-supervisor.sh deploy-crossbox.sh deploy-mac-orchestrator.sh goal-state.py lane-actions.py lane-arm.sh install-lane-arm-timer.sh lane-guard.py lane-read.py lane-scan-fallback.sh lane-watchdog.py lane-wip.py live-workspaces-publisher.py merge-queue.py orch-send.sh orchestrator-heartbeat.sh orphan-reap.py pr-doctor-machine.sh pr-doctor.py objective.py probe-one.py publish-live-workspaces.py safe-send.sh seed-goal-map.py tree-cpu.py _bounce_state.py turn-classify.py turn-end.py lane-route.py unblock-lane.sh undelivered-answers.py worktree-hygiene-sweep.sh registry-sync.sh pr-repair-loop.sh install-repair-service.sh pr-doctor-trigger.py bg-rescue-wip.sh wip-sweep.sh objective-reminder.sh orchestrator-harness/worker-supply.sh orchestrator-harness/watchdog-loop.sh)
 mkdir -p "$DEST/scripts"
 fleet_copied=0
 for base in "${fleet_srcs[@]}"; do
@@ -925,7 +925,30 @@ done
 # `fleet_srcs`: the destination this consumer searches is the FLAT `$DEST/scripts/`, the same
 # src-one-down/dest-flat shape `repo-slug.sh` above already takes. Its one optional dependency,
 # `scripts/lib/bounded.sh`, is already farmed by `lib_srcs` and resolved from the sibling `lib/`.
-mcp_harness_srcs=(lane_registry.py cloud-cell-doctor.sh repo-slug.sh brief-gate.sh)
+# ⛔ `lane-bound.sh` (#4308) IS A PRODUCER `auto-rail.sh` CANNOT LAUNCH WITHOUT, and the flat rung of
+# its ladder is the only one a farm-only box can fill. `auto-rail.sh` is farmed by `fleet_srcs` NESTED
+# (`$DEST/scripts/orchestrator-harness/auto-rail.sh`), so its `lane_bound_path()` candidates resolve as:
+# `$here/lane-bound.sh` -> `$DEST/scripts/orchestrator-harness/lane-bound.sh` (NOT written by any array),
+# `$HOME/orchestrator/…` (the deployed `$O`) and `$AGENT_INFRA_PATH/…` (a clone's), and the LAST rung
+# `$HOME/.pi/agent/scripts/lane-bound.sh` — the FLAT `$DEST/scripts/` this array writes. On a farm-only
+# box the first three cannot exist, so without this entry `lane_bound_path()` returns 1 and EVERY pass is
+# REFUSED AT STARTUP: the file is `set -u` only (no `set -e`), so the assignment simply leaves `LANE_BOUND`
+# empty and the STARTUP ladder's bound check then logs `REFUSED: no usable rail lifetime bound …` and
+# `exit 3`. NO PASS CAN LAND ANYTHING while the bound is undelivered.
+# ⛔ WHICH REFUSAL AN OPERATOR SEES DEPENDS ON THE BOX, so this comment names them by MESSAGE rather than
+# by line: `RAIL_SCRIPT` defaults under `$HOME/rail-hub/`, and the startup ladder checks the `gh-shim/gh`,
+# the rail script, and the lifetime bound in that order — so a farm-only box with no `~/rail-hub` is
+# stopped by the gh-shim or "rail not found" refusal BEFORE the bound is ever consulted. The bound
+# refusal is what a box that HAS a rail-hub and lacks only this file prints. (No line numbers: this
+# file's own `farm_dest_kind` note records six citations going stale inside one base move.)
+# ⛔ THAT IS NOT the #1552/#1899 shape and should not be described as it: #1552/#1899 is a missing file
+# that reads as SILENT SUCCESS, while this one is a LOUD, correct refusal (an unbounded rail is the #4001
+# defect the actuator may not fall back to) whose cost is that the actuator never runs at all. The gate's
+# own words for the DEFECT are `DELIVERED BY NOTHING: lane-bound.sh` (measured on this change, before the
+# entry landed); the refusal is what that gap MEANS on a box that reaches the check.
+# Same src-one-down/dest-flat shape as `repo-slug.sh` and `brief-gate.sh` above, and the same destination:
+# `scripts/orchestrator-harness/lane-bound.sh` -> `$DEST/scripts/lane-bound.sh`.
+mcp_harness_srcs=(lane_registry.py cloud-cell-doctor.sh repo-slug.sh brief-gate.sh lane-bound.sh)
 for base in "${mcp_harness_srcs[@]}"; do
   farm_declared_rel+="scripts/$base"$'\n'
   f="$INFRA_ROOT/scripts/orchestrator-harness/$base"
