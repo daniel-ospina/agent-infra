@@ -1607,6 +1607,7 @@ MUT_S="$T/mut-s.sh"; MUT_T="$T/mut-t.sh"; MUT_B2="$T/mut-b2.sh"; MUT_U="$T/mut-u
 MUT_B3="$T/mut-b3.sh"; MUT_V="$T/mut-v.sh"; MUT_W="$T/mut-w.sh"; MUT_X="$T/mut-x.sh"
 MUT_Y="$T/mut-y.sh"
 MUT_Z="$T/mut-z.sh"; MUT_ZF="$T/mut-zf.sh"; MUT_ZS="$T/mut-zs.sh"; MUT_ZD="$T/mut-zd.sh"
+MUT_ZO="$T/mut-zo.sh"
 MUT_CL="$T/mut-cl.sh"; MUT_CU="$T/mut-cu.sh"
 MUT_CS="$T/mut-cs.sh"; MUT_CA="$T/mut-ca.sh"; MUT_CW="$T/mut-cw.sh"
 MUT_CN="$T/mut-cn.sh"; MUT_CD="$T/mut-cd.sh"; MUT_CP="$T/mut-cp.sh"
@@ -1704,6 +1705,11 @@ apply_mutation "$OWNER" "$MUT_ZS" 's/^            \[ -L "\$f" \] && continue$/  
 # deferral sticky and put the per-file `du` back).
 apply_mutation "$OWNER" "$MUT_ZD" 's/^            _need_du=0$/            :/' \
     || { printf '  ❌ mutation ZD could not be applied (the per-entry _need_du reset moved)\n'; mut_ok=0; }
+# ⛔ ZO — the DEFERRAL itself: sweep this install's scratch right here instead of registering it, which
+# is the pre-fix interleaved order. The registration's two-line append is kept, so the mutant still
+# parses (it sweeps twice; the ORDER is what the row reads).
+apply_mutation "$OWNER" "$MUT_ZO" 's|^    SCRATCH_PENDING="\${SCRATCH_PENDING}\${d}$|    sweep_scratch "$d"; SCRATCH_PENDING="${SCRATCH_PENDING}${d}|' \
+    || { printf '  ❌ mutation ZO could not be applied (the scratch deferral moved)\n'; mut_ok=0; }
 # ⛔ V — the ATOMIC removal: `mv` out of the way, then free. Neutering the rename is the pre-fix
 # check-then-act (nothing is moved, so nothing may be deleted either).
 apply_mutation "$OWNER" "$MUT_V" 's/^mv_path() { mv -- "\$1" "\$2" 2>\/dev\/null; }$/mv_path() { :; }/' \
@@ -1865,7 +1871,7 @@ printf '\n── the BATCHED census: the population is measured per CHUNK, and o
 # ⛔ WHY THIS CASE EXISTS AT ALL (#4361 review, P2): every other `_diag` fixture holds one or two logs, so
 # none of them crosses `CENSUS_CHUNK=256` and none could tell a batched census from a per-file one — and
 # "per file" IS the defect this change removes (4 process spawns per log = the whole 30-minute pass
-# budget on the measured 26 777-log installs). A case that asserts only which files were reaped cannot
+# budget on the measured 26 787-log installs). A case that asserts only which files were reaped cannot
 # see the difference, because both spellings reap the same files; the fixture therefore COUNTS the
 # `stat` invocations through a wrapper and asserts the SHAPE of the population's measurement.
 STAT_COUNT_STUB="$T/stat-count-stub"
@@ -2058,6 +2064,42 @@ case_zd() { # <owner-script>
     return $((CASE_FAIL > 0))
 }
 
+# ── ZO: the DEFERRAL is the fix — every install's cache is swept BEFORE any install's logs ──────────
+# ⛔ THE HEADLINE ARM HAD NO ROW (#4361 review round 4, P2), and that was measured: reverting the
+# registration to an immediate `sweep_scratch` reddened NOTHING in this suite. The pass's whole failure
+# was that a 26 787-log census in install 1 made install N's cache unreachable, so the ORDER is the fix —
+# and the journal's own line order asserts it deterministically, with no timer and no fork budget:
+# install `za`'s `_diag` lines must come AFTER install `zb`'s `.cache` line, even though `za` sorts
+# first and its log arm is the expensive one.
+case_zo() { # <owner-script>
+    local owner="$1" base a b out rc cache_line diag_line i
+    base="$(mktemp -d "$T/zo.XXXXXX")"
+    a="$base/gh-runner-za"; b="$base/gh-runner-zb"
+    mk_install "$a"; mk_install "$b"
+    mk_cache "$b" 2
+    for i in 1 2 3 4 5; do
+        printf 'x\n' >"$a/_diag/Runner_o${i}.log"; age_path "$a/_diag/Runner_o${i}.log" 30
+    done
+    printf 'newest\n' >"$a/_diag/Runner_o999.log"; age_path "$a/_diag/Runner_o999.log" 8
+    idle_work "$a"; idle_work "$b"
+    mk_ps "$base/ps" "$a" idle
+    printf '  4244 %s/bin/Runner.Listener run\n' "$b" >>"$base/ps"
+    out="$(RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" \
+           REAP_RC_GLOBS="$base/gh-runner-*" REAP_RC_EXPLICIT=1 \
+           REAP_RC_SHARED_GLOBS="$base/no-shared" REAP_RC_MIN_CACHE_MB=1 \
+           REAP_RC_STATE_DIR="$base/state" \
+           bash "$owner" --apply --log-days 7 2>&1)"; rc=$?
+    [ -n "${DRC_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    cache_line="$(printf '%s\n' "$out" | grep -n "^REAPED .*$b/.cache " | head -1 | cut -d: -f1)"
+    diag_line="$(printf '%s\n' "$out" | grep -n "$a/_diag/" | head -1 | cut -d: -f1)"
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
+    case_check "$([ ! -e "$b/.cache" ] && echo 0 || echo 1)" "the SECOND install's cache was reaped"
+    case_check "$([ ! -f "$a/_diag/Runner_o1.log" ] && echo 0 || echo 1)" "and the FIRST install's aged logs were reaped too"
+    case_check "$([ -n "$cache_line" ] && [ -n "$diag_line" ] && [ "$cache_line" -lt "$diag_line" ] && echo 0 || echo 1)" \
+               "and the CACHE line comes BEFORE the first LOG line (cache=$cache_line diag=$diag_line) — the deferral held"
+    return $((CASE_FAIL > 0))
+}
+
 expect_pass "Z  a population bigger than one chunk is censused in BATCHES (not one stat per file)" case_z "$OWNER"
 expect_fail "Z mutant: the batching removed (CENSUS_CHUNK=1 = one stat per file again)"          case_z "$MUT_Z"
 expect_pass "ZF one un-answerable operand re-measures its chunk and the journal says so"        case_zf "$OWNER"
@@ -2066,6 +2108,9 @@ expect_pass "ZS a _diag symlink cannot steal the newest-log keep from the real n
 expect_fail "ZS mutant: the newest scan admits symlinks again (the real newest is reaped)"       case_zs "$MUT_ZS"
 expect_pass "ZD the deferred du is per ENTRY, not sticky (one bad cell does not re-size the rest)" case_zd "$OWNER"
 expect_fail "ZD mutant: the per-entry reset removed (the deferral becomes sticky)"            case_zd "$MUT_ZD"
+
+expect_pass "ZO every install's CACHE is swept before any install's logs (the deferral held)"    case_zo "$OWNER"
+expect_fail "ZO mutant: the scratch arm back IN the install loop (cache behind logs again)"      case_zo "$MUT_ZO"
 
 printf '\n── the owner never removes anything it was not asked to ──\n'
 # ⛔ A SCOPE CASE, not a policy one: the owner is handed a tree that contains an install AND an

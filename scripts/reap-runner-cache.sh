@@ -491,8 +491,10 @@ FREED_MB=0
 CACHE_TOTAL_MB=0
 # ⛔ HOW MANY `_diag` ENTRIES THE BATCHED CENSUS COULD NOT ANSWER FOR, so a per-file re-measurement is
 # NAMED in the journal instead of silently costing what the batch exists to remove (#4361 review, P1).
-# `CHUNK_FALLBACK` counts CHUNKS re-measured per operand (the batched call could not answer for that
-# chunk); `FALLBACK` counts entries even that re-measurement could not answer (they stay unmeasurable).
+# `CENSUS_CHUNK_FALLBACK` counts CHUNKS re-measured per operand (the batched call could not answer for
+# that chunk); `CENSUS_FALLBACK` counts entries whose census cells stay EMPTY — they are re-measured per
+# file in the delete loop, which is why they are NOT `unmeasurable=` (that counter is "a probe could not
+# answer at all" and it is what forces rc 3).
 CENSUS_CHUNK_FALLBACK=0
 CENSUS_FALLBACK=0
 # ⛔ PRUNING IS ITS OWN OUTCOME (#4216): the cache class can now reclaim bytes from an install it did
@@ -1155,7 +1157,10 @@ SEEN_INSTALLS=" "
 # swept only after EVERY install's cache (the deferral's reason is at the registration site).
 SCRATCH_PENDING=""
 sweep_install() { # <install-dir>
-    local d="$1" cache="$1/.cache" sz="" reading cutoff_s cutoff_l f fm newest_log newest_lm _lm
+    # ⛔ THE SCRATCH LOCALS LIVE IN `sweep_scratch`, WHICH IS WHERE THE ARM WENT (#4361 review round 4,
+    # P2): leaving `cutoff_s cutoff_l f fm newest_log newest_lm _lm` declared here read as if the log
+    # sweep still ran in this function, which is exactly the confusion the deferral has to not create.
+    local d="$1" cache="$1/.cache" sz="" reading
     local _press="" _press_state="none" _defer=""
     INSTALLS=$((INSTALLS + 1))
     # ── THE CHEAP GATE FIRST, THE READING AFTER (#4169 review, P3) ───────────────────────────────
