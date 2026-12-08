@@ -1606,7 +1606,7 @@ MUT_P="$T/mut-p.sh"; MUT_Q="$T/mut-q.sh"; MUT_R="$T/mut-r.sh"
 MUT_S="$T/mut-s.sh"; MUT_T="$T/mut-t.sh"; MUT_B2="$T/mut-b2.sh"; MUT_U="$T/mut-u.sh"
 MUT_B3="$T/mut-b3.sh"; MUT_V="$T/mut-v.sh"; MUT_W="$T/mut-w.sh"; MUT_X="$T/mut-x.sh"
 MUT_Y="$T/mut-y.sh"
-MUT_Z="$T/mut-z.sh"; MUT_ZF="$T/mut-zf.sh"
+MUT_Z="$T/mut-z.sh"; MUT_ZF="$T/mut-zf.sh"; MUT_ZS="$T/mut-zs.sh"; MUT_ZD="$T/mut-zd.sh"
 MUT_CL="$T/mut-cl.sh"; MUT_CU="$T/mut-cu.sh"
 MUT_CS="$T/mut-cs.sh"; MUT_CA="$T/mut-ca.sh"; MUT_CW="$T/mut-cw.sh"
 MUT_CN="$T/mut-cn.sh"; MUT_CD="$T/mut-cd.sh"; MUT_CP="$T/mut-cp.sh"
@@ -1697,6 +1697,13 @@ apply_mutation "$OWNER" "$MUT_Z" 's/^CENSUS_CHUNK=256$/CENSUS_CHUNK=1/' \
     || { printf '  ❌ mutation Z could not be applied (CENSUS_CHUNK moved)\n'; mut_ok=0; }
 apply_mutation "$OWNER" "$MUT_ZF" 's/^                CENSUS_CHUNK_FALLBACK=\$((CENSUS_CHUNK_FALLBACK + 1))$/                :/' \
     || { printf '  ❌ mutation ZF could not be applied (the chunk-fallback counter moved)\n'; mut_ok=0; }
+# ⛔ ZS — the symlink filter in the NEWEST scan (the delete loop's own `-L` arm is a different line).
+apply_mutation "$OWNER" "$MUT_ZS" 's/^            \[ -L "\$f" \] && continue$/            :/' \
+    || { printf '  ❌ mutation ZS could not be applied (the newest-scan symlink filter moved)\n'; mut_ok=0; }
+# ⛔ ZD — the PER-ENTRY reset of the deferred-size flag (a function-local that, left set, made the
+# deferral sticky and put the per-file `du` back).
+apply_mutation "$OWNER" "$MUT_ZD" 's/^            _need_du=0$/            :/' \
+    || { printf '  ❌ mutation ZD could not be applied (the per-entry _need_du reset moved)\n'; mut_ok=0; }
 # ⛔ V — the ATOMIC removal: `mv` out of the way, then free. Neutering the rename is the pre-fix
 # check-then-act (nothing is moved, so nothing may be deleted either).
 apply_mutation "$OWNER" "$MUT_V" 's/^mv_path() { mv -- "\$1" "\$2" 2>\/dev\/null; }$/mv_path() { :; }/' \
@@ -1882,6 +1889,32 @@ n=$(( n - 2 ))
 exec stat "$@"
 STUB
 chmod +x "$STAT_FLAKY_STUB"
+# A `stat` whose census answer is non-numeric for EXACTLY ONE path, and only in `%b` form: the chunk
+# falls back, that one entry ends up with an EMPTY cell (`_bad`), and its age is still answerable — which
+# is the only shape in which the deferred-`du` arm is reached at all.
+STAT_NAN_STUB="$T/stat-nan-stub"
+cat >"$STAT_NAN_STUB" <<'STUB'
+#!/bin/sh
+fmt="$2"
+n=$#
+n=$(( n - 2 ))
+last=""
+for a in "$@"; do last="$a"; done
+[ "$n" -gt 1 ] && exit 1
+case "$fmt" in
+    *%b*) case "$last" in *Runner_a002.log) printf 'NAN 0\n'; exit 0 ;; esac ;;
+esac
+exec stat "$@"
+STUB
+chmod +x "$STAT_NAN_STUB"
+# A `du` that COUNTS its invocations, for the deferred-size arm.
+DU_COUNT_STUB="$T/du-count-stub"
+cat >"$DU_COUNT_STUB" <<'STUB'
+#!/bin/sh
+printf 'x\n' >>"$RC_TEST_DU_LOG"
+exec du "$@"
+STUB
+chmod +x "$DU_COUNT_STUB"
 
 # ── Z: a population BIGGER THAN ONE CHUNK is censused in batches, and the newest log still survives ─
 case_z() { # <owner-script>
@@ -1891,12 +1924,17 @@ case_z() { # <owner-script>
     mk_install "$inst"
     # 259 AGED logs (30 d) + one aged-but-NEWEST (8 d, still past the 7-day bound), so the survivor can
     # only be explained by the newest-log keep — and with 260 entries the population spans two chunks.
+    # ⛔ THE NAMES ARE ZERO-PADDED SO GLOSSARY ORDER IS NUMERIC ORDER (#4361 review round 2, P2): with
+    # `Runner_1..Runner_259` the glob sorts `Runner_1` FIRST and `Runner_999` LAST, so the chunk each
+    # entry lands in was the opposite of what the labels said. `a001..a259` puts `a999` in the LAST
+    # chunk by construction, and `a001`/`a259` are then readable as "first chunk" and "second chunk"
+    # without the reader having to re-derive LC_COLLATE.
     for i in $(seq 1 259); do
-        printf 'x\n' >"$inst/_diag/Runner_${i}.log"
-        age_path "$inst/_diag/Runner_${i}.log" 30
+        printf 'x\n' >"$inst/_diag/Runner_a$(printf '%03d' "$i").log"
+        age_path "$inst/_diag/Runner_a$(printf '%03d' "$i").log" 30
     done
-    printf 'newest\n' >"$inst/_diag/Runner_999.log"
-    age_path "$inst/_diag/Runner_999.log" 8
+    printf 'newest\n' >"$inst/_diag/Runner_a999.log"
+    age_path "$inst/_diag/Runner_a999.log" 8
     idle_work "$inst"
     mk_ps "$base/ps" "$inst" idle
     : >"$base/stat.log"
@@ -1913,13 +1951,44 @@ case_z() { # <owner-script>
                "the population was censused in BATCHES ($batches multi-operand \`stat\` calls for 260 logs)"
     case_check "$([ "$singles" -le 1 ] && echo 0 || echo 1)" \
                "and NOT one \`stat\` per file ($singles single-operand calls — at most the one flavour probe)"
-    case_check "$(grep -qF "KEPT   $inst/_diag/Runner_999.log reason=newest-log" <<<"$out" && echo 0 || echo 1)" \
-               "the newest log — in the FIRST chunk — is still KEPT by name (reason=newest-log)"
-    case_check "$([ -f "$inst/_diag/Runner_999.log" ] && echo 0 || echo 1)" "and it still exists afterwards"
-    case_check "$([ ! -f "$inst/_diag/Runner_1.log" ] && echo 0 || echo 1)" \
-               "while an AGED log from the SECOND chunk was reaped (the whole population was measured)"
+    case_check "$(grep -qF "KEPT   $inst/_diag/Runner_a999.log reason=newest-log" <<<"$out" && echo 0 || echo 1)" \
+               "the newest log — in the LAST chunk — is still KEPT by name (reason=newest-log)"
+    case_check "$([ -f "$inst/_diag/Runner_a999.log" ] && echo 0 || echo 1)" "and it still exists afterwards"
+    case_check "$([ ! -f "$inst/_diag/Runner_a001.log" ] && echo 0 || echo 1)" \
+               "while an AGED log from the FIRST chunk was reaped (the whole population was measured)"
+    case_check "$([ ! -f "$inst/_diag/Runner_a259.log" ] && echo 0 || echo 1)" \
+               "and so was an AGED log from the SECOND chunk — both sides of the boundary, not just one"
     case_check "$(grep -qF 'candidates=259 ' <<<"$out" && echo 0 || echo 1)" \
                "and the census counted all 259 candidates (candidates=259)"
+    return $((CASE_FAIL > 0))
+}
+
+# ── ZS: a `_diag` SYMLINK cannot win the newest-log keep (so the real newest is not reaped) ─────────
+# ⛔ PRE-EXISTING BUG IN THE BLOCK THIS CHANGE REWRITES, pinned here because nothing else covered it
+# (#4361 review round 2, P2): the newest scan admitted symlinks while the removal loop skips them, so a
+# fresh `_diag/*.log` symlink (`ln -s` gives it a NOW mtime) took `newest_log`, protected nothing, and
+# let the listener's REAL current log be aged-and-reaped — against the promise that exactly one file per
+# install is kept.
+case_zs() { # <owner-script>
+    local owner="$1" base inst out rc
+    base="$(mktemp -d "$T/zs.XXXXXX")"
+    inst="$base/gh-runner-zs"
+    mk_install "$inst"
+    printf 'newest\n' >"$inst/_diag/Runner_a999.log"; age_path "$inst/_diag/Runner_a999.log" 8
+    printf 'old\n'    >"$inst/_diag/Runner_a001.log"; age_path "$inst/_diag/Runner_a001.log" 30
+    printf 'target\n' >"$base/outside.log"
+    ln -s "$base/outside.log" "$inst/_diag/Runner_cur.log"
+    idle_work "$inst"
+    mk_ps "$base/ps" "$inst" idle
+    out="$(run_owner "$owner" "$base" "$base/ps" --apply --log-days 7)"; rc=$?
+    [ -n "${DRC_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
+    case_check "$([ -f "$inst/_diag/Runner_a999.log" ] && echo 0 || echo 1)" \
+               "the REAL newest log survives (a fresh symlink beside it did not steal the keep)"
+    case_check "$(grep -qF "KEPT   $inst/_diag/Runner_a999.log reason=newest-log" <<<"$out" && echo 0 || echo 1)" \
+               "and it is the file NAMED as the newest (reason=newest-log)"
+    case_check "$([ -L "$inst/_diag/Runner_cur.log" ] && echo 0 || echo 1)" "the symlink itself is never followed or removed"
+    case_check "$([ ! -f "$inst/_diag/Runner_a001.log" ] && echo 0 || echo 1)" "while the AGED plain log beside them was reaped"
     return $((CASE_FAIL > 0))
 }
 
@@ -1952,10 +2021,51 @@ case_zf() { # <owner-script>
                "the fallback is NAMED in the journal (census_fallback chunks=1), not silent"
     return $((CASE_FAIL > 0))
 }
+# ── ZD: the deferred `du` is PER ENTRY — one un-answerable cell must not re-size the rest ──────────────
+# ⛔ THE SHAPE THAT CAUGHT A REAL BUG (#4361 VGATE, round 3): `_need_du` is a function-local, so setting
+# it in the degraded arm and never clearing it made the deferral STICKY — after ONE un-answerable cell
+# every following healthy entry re-ran `du` and had its census-derived size overwritten, which is the
+# per-file fork this whole change removes. The fixture needs a population where exactly ONE entry has an
+# un-answerable census while its age is still answerable, and a `du` that COUNTS calls: with the reset,
+# 1 call; without it, one per healthy entry after the bad one.
+case_zd() { # <owner-script>
+    local owner="$1" base inst out rc i du_calls
+    base="$(mktemp -d "$T/zd.XXXXXX")"
+    inst="$base/gh-runner-zd"
+    mk_install "$inst"
+    for i in 001 002 003 004 005; do
+        printf 'x\n' >"$inst/_diag/Runner_a${i}.log"
+        age_path "$inst/_diag/Runner_a${i}.log" 30
+    done
+    printf 'newest\n' >"$inst/_diag/Runner_a999.log"; age_path "$inst/_diag/Runner_a999.log" 8
+    idle_work "$inst"
+    mk_ps "$base/ps" "$inst" idle
+    : >"$base/du.log"
+    out="$(RC_TEST_DU_LOG="$base/du.log" REAP_RC_DU_BIN="$DU_COUNT_STUB" \
+           REAP_RC_STAT_BIN="$STAT_NAN_STUB" \
+           REAP_RC_GLOBS="$base/gh-runner-*" REAP_RC_EXPLICIT=1 \
+           REAP_RC_SHARED_GLOBS="$base/no-shared" REAP_RC_STATE_DIR="$base/state" \
+           bash "$owner" --apply --log-days 7 2>&1)"; rc=$?
+    [ -n "${DRC_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    du_calls="$(wc -l <"$base/du.log" | tr -d ' ')"
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
+    case_check "$([ ! -f "$inst/_diag/Runner_a002.log" ] && echo 0 || echo 1)" \
+               "the entry with the un-answerable CENSUS is still handled (its age was answerable)"
+    case_check "$([ ! -f "$inst/_diag/Runner_a004.log" ] && echo 0 || echo 1)" \
+               "and a healthy entry AFTER it is still reaped"
+    case_check "$([ "$du_calls" = 1 ] && echo 0 || echo 1)" \
+               "and du ran ONCE — only for the un-answerable cell ($du_calls call(s), not one per healthy entry)"
+    return $((CASE_FAIL > 0))
+}
+
 expect_pass "Z  a population bigger than one chunk is censused in BATCHES (not one stat per file)" case_z "$OWNER"
 expect_fail "Z mutant: the batching removed (CENSUS_CHUNK=1 = one stat per file again)"          case_z "$MUT_Z"
 expect_pass "ZF one un-answerable operand re-measures its chunk and the journal says so"        case_zf "$OWNER"
 expect_fail "ZF mutant: the chunk-fallback counter removed (a silent per-file fallback)"        case_zf "$MUT_ZF"
+expect_pass "ZS a _diag symlink cannot steal the newest-log keep from the real newest log"      case_zs "$OWNER"
+expect_fail "ZS mutant: the newest scan admits symlinks again (the real newest is reaped)"       case_zs "$MUT_ZS"
+expect_pass "ZD the deferred du is per ENTRY, not sticky (one bad cell does not re-size the rest)" case_zd "$OWNER"
+expect_fail "ZD mutant: the per-entry reset removed (the deferral becomes sticky)"            case_zd "$MUT_ZD"
 
 printf '\n── the owner never removes anything it was not asked to ──\n'
 # ⛔ A SCOPE CASE, not a policy one: the owner is handed a tree that contains an install AND an

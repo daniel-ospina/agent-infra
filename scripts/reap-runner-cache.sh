@@ -618,9 +618,12 @@ stat_flavour() { # sets STAT_FLAVOUR to gnu|bsd; prints nothing (a $() would los
 stat_census() { # <flavour> <path>... → "<mtime_s> <blocks_512>" per operand, in OPERAND ORDER; rc!=0 = unanswered
     # ⛔ THE FLAVOUR IS PASSED IN, NOT RESOLVED HERE: this function is called from `$( )`, so a memo it
     # assigned would die with its subshell and re-probe the host once per chunk.
-    # ⛔ AND rc!=0 MAY STILL CARRY USABLE LINES: GNU `stat` prints every operand it COULD read and exits
-    # 1 for the one it could not (a `_diag/*.log` that vanished between the glob and the call). The
-    # caller therefore counts lines per chunk instead of trusting rc — see `sweep_scratch`.
+    # ⛔ AND rc!=0 DISCARDS THE WHOLE CHUNK'S OUTPUT — the fix for that is the CALLER's, not a salvage
+    # here: on a partial read GNU `stat` omits the operand it could not read but still prints the
+    # others, and there is no way to tell WHICH positions were omitted, so mapping k printed lines back
+    # onto n operands would put an mtime on the wrong file. That is why this returns before printing
+    # anything: a chunk that cannot be answered WHOLE is re-measured one operand at a time by
+    # `sweep_scratch`, which is bounded (≤ CENSUS_CHUNK calls) and index-exact (#4361 review round 2, P2).
     local fmt="$1" out
     shift
     if [ "$fmt" = gnu ]; then
@@ -1252,7 +1255,7 @@ sweep_install() { # <install-dir>
             # `/tmp` in the trigger's prefix set fired it 144×/day over a healthy cache volume), but the
             # HOURLY pass did the same thing. A cache is a WARM cache, not a leak.
             KEPT=$((KEPT + 1))
-            log_line "KEPT   $cache reason=install-free-above-trigger free_mb=${_press} trigger_mb=${INSTALL_TRIGGER_FREE_MB} cache_mb=not-measured (a WARM cache on a filesystem with space: this filesystem does not need the bytes, the next job would re-download them, and its size was NOT read — one `df` instead of a `du` of the whole tree)"
+            log_line "KEPT   $cache reason=install-free-above-trigger free_mb=${_press} trigger_mb=${INSTALL_TRIGGER_FREE_MB} cache_mb=not-measured (a WARM cache on a filesystem with space: this filesystem does not need the bytes, the next job would re-download them, and its size was NOT read — one \`df\` instead of a \`du\` of the whole tree)"
         else
             # ⛔ RE-MEASURE AT THE MOMENT OF ACTION for the cap: the `sz` above is a reading, the
             # number that must respect the cap is the one taken immediately before the delete.
@@ -1285,8 +1288,13 @@ sweep_install() { # <install-dir>
 # ── the installs' own SCRATCH sink, swept AFTER every cache (see the deferral's reason above) ────
 sweep_scratch() { # <install-dir>
     local d="$1" cutoff_s cutoff_l f fm sz newest_log newest_lm _lm _kb _bad _sf _f _one _want _got
-    local i=0 line part
+    local i=0 line part _need_du=0 _fb0 _fu0
     local -a logs=() log_mt=() log_kb=() chunk=() _cmt=() _ckb=()
+    # ⛔ THE FALLBACK COUNTERS ARE PASS-GLOBAL, SO THIS INSTALL REPORTS ITS OWN DELTA (#4361 review round
+    # 2, P2): reading them raw printed the CUMULATIVE number once per install, so a clean install after a
+    # degraded one claimed a fallback it never paid for — twelve installs, twelve copies of one fact.
+    _fb0="$CENSUS_CHUNK_FALLBACK"
+    _fu0="$CENSUS_FALLBACK"
     # ⛔ THE IDLE GATE IN `sweep_install` IS WHAT MAKES `_work/_temp` SAFE HERE, and it is the whole
     # difference from `reap-runner-work.sh`, which RETAINS `_temp` because a LIVE job's step script can
     # look stale while its checkout is fresh (a long step writes once). That reasoning holds for a
@@ -1363,14 +1371,21 @@ sweep_scratch() { # <install-dir>
             log_kb+=("${_ckb[@]}")
             i=$(( i + CENSUS_CHUNK ))
         done
-        if [ "$CENSUS_CHUNK_FALLBACK" -gt 0 ] || [ "$CENSUS_FALLBACK" -gt 0 ]; then
-            log_line "reap-runner-cache: census_fallback chunks=$CENSUS_CHUNK_FALLBACK unmeasured=$CENSUS_FALLBACK (a chunk's batched \`stat\` could not answer — GNU \`stat\` exits 1 for ONE unreadable operand while still printing the rest — so those chunks were re-measured one operand at a time; the rest of the population stayed batched)"
+        if [ "$(( CENSUS_CHUNK_FALLBACK - _fb0 ))" -gt 0 ] || [ "$(( CENSUS_FALLBACK - _fu0 ))" -gt 0 ]; then
+            log_line "reap-runner-cache: census_fallback chunks=$(( CENSUS_CHUNK_FALLBACK - _fb0 )) unmeasured=$(( CENSUS_FALLBACK - _fu0 )) (a chunk's batched \`stat\` could not answer — one unreadable operand makes GNU \`stat\` exit 1 and its partial output is discarded, because which operands were omitted cannot be known — so that chunk was re-measured one operand at a time; the rest of the population stayed batched)"
         fi
         newest_log=""; newest_lm=-1
         i=0
         for f in "${logs[@]}"; do
             _lm="${log_mt[$i]}"
             i=$(( i + 1 ))
+            # ⛔ A SYMLINK CAN NEVER BE THE KEPT FILE, so it must not be allowed to WIN the newest scan
+            # either (#4361 review round 2, P2 — pre-existing, in the block this change rewrites). The
+            # removal loop skips a symlink before the newest check, so a fresh `_diag/*.log` symlink
+            # (`ln -s` gives it a NOW mtime) took `newest_log`, protected nothing, and let the listener's
+            # REAL current log be aged-and-reaped — against this line's promise that exactly one file
+            # per install is kept. Skipped here, the keep lands on the newest REAL file.
+            [ -L "$f" ] && continue
             case "$_lm" in ''|*[!0-9]*) _lm="$(mtime_of "$f")" || continue ;; esac
             [ "$_lm" -gt "$newest_lm" ] && { newest_lm="$_lm"; newest_log="$f"; }
         done
@@ -1380,14 +1395,23 @@ sweep_scratch() { # <install-dir>
             i=$(( i + 1 ))
             [ -L "$f" ] && { KEPT=$((KEPT + 1)); log_line "KEPT   $f reason=symlink (never followed in a delete path)"; continue; }
             _bad=0
+            # ⛔ AND IT IS RESET HERE, PER ENTRY (#4361 review round 3 / VGATE): `_need_du` is a
+            # function-local, so setting it in the degraded arm and never clearing it made the deferral
+            # STICKY — after ONE un-answerable cell every following HEALthy entry re-ran `du` and had its
+            # census-derived size overwritten, which is the per-file `du` fork this whole change removes.
+            _need_du=0
             case "$fm" in ''|*[!0-9]*) _bad=1 ;; esac
             case "$_kb" in ''|*[!0-9]*) _bad=1 ;; esac
             if [ "$_bad" = 1 ]; then
-                # the chunk's fallback could not answer for THIS entry: measure it alone, and keep it
-                # if even that fails (the file may have vanished, which is not a failure to reap).
+                # the chunk's fallback could not answer for THIS entry: measure its mtime alone, and keep
+                # it if even that fails (the file may have vanished, which is not a failure to reap).
+                # ⛔ THE SIZE IS DEFERRED TOO (#4361 review round 2, P2): `du` used to run HERE, before the
+                # age and newest gates, so every too-young and the kept newest log paid a fork and an IO
+                # read for a number nothing was going to delete — in exactly the degraded mode where this
+                # class's pass budget is the thing that dies. It is resolved just above `reap_one`.
                 fm="$(mtime_of "$f")" || { UNMEASURABLE=$((UNMEASURABLE + 1))
                     log_line "KEPT   $f reason=unmeasurable-mtime (the age gate could not answer; NOT removed)"; continue; }
-                sz="$(du_mb "$f")" || sz=""
+                _need_du=1
             else
                 # `%b` is 512-byte blocks; `du -sk` reports KiB and `du_mb` divides to MiB, so
                 # `blocks / 2048` is the same reading in the same unit the ledger already prints.
@@ -1403,6 +1427,7 @@ sweep_scratch() { # <install-dir>
                 log_line "KEPT   $f reason=newest-log (the listener's CURRENT log: held open, so unlinking it reclaims no bytes and costs the next failure its diagnostics; the aged-and-closed logs beside it are still reaped)"
                 continue
             fi
+            [ "$_need_du" = 1 ] && { sz="$(du_mb "$f")" || sz=""; }
             reap_one "$f" "${sz:-?}" diag "$d"
         done
     fi
