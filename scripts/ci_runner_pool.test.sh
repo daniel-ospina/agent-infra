@@ -2223,19 +2223,297 @@ assert_contains "$out" "cannot-measure why=cores-per-slot-unreadable" "it names 
 #   the expected first production shape once a schedule arms the pass (doc §8).
 echo "── two concurrent adds for ONE name ──"
 fresh_pool race; reset_logs
-( FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 bash "$POOL" add --name pi-runner-race >/dev/null 2>&1; echo $? >"$T/race-a.rc" ) &
-race_a=$!
-( FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 bash "$POOL" add --name pi-runner-race >/dev/null 2>&1; echo $? >"$T/race-b.rc" ) &
-race_b=$!
+# ⛔ THEY MUST COLLIDE AT THE CLAIM, NOT MERELY BE STARTED IN THE SAME BREATH. Two `&` spawns run
+#   `bash ci_runner_pool.sh` (~2.4 k lines) through ~8 gates before `mkdir`, and process-startup skew
+#   is the whole window the claim is being tested in: a launcher that arrives late finds the winner's
+#   `.runner` already written and takes the `-e … / -e .runner` path — which passes the four assertions
+#   while proving nothing about the atomic claim. A barrier makes the COLLISION the exercised case.
+#   Each launcher parks on its own bound (no unbounded wait), announces readiness, and is released by
+#   the parent, so both enter the gate region together — measured skew at the `mkdir` claim is 0.3-28 ms over 12 runs, not a scheduler tick.
+race_gate="$T/race-go.$$"; rm -f "$race_gate"
+# race_launch <tag> — runs one add, records BOTH its rc and its own stderr.
+# ⛔ THE STDERR IS THE POINT, and it used to be discarded (`>/dev/null 2>&1`). Every CI red of this arm
+#   so far reported four COUNTERS and no evidence, so `got: 0` (both adds refused, nothing configured —
+#   measured on `main`, run 47747218070) could not be attributed to a gate: `mkdir` refusing, a
+#   post-claim release, `slots`, `require_pool_complete`, the ceiling, the token mint and the template
+#   copy all land in the same four lines. `cannot-measure why=…` / `cannot-act why=…` names the gate,
+#   and it is printed below on red only — it never changes a verdict. (agent-infra#4282 asked for this
+#   witness by name; the CONCURRENT arm in `rail-run.test.sh` got the same treatment in #4278.)
+race_launch() {
+  # ⛔ THE ORDER HERE IS THE WITNESS. The gate check must come BEFORE `.ready` is written, and the parent
+  #   must read the witness AFTER both `.ready` files exist — otherwise the row is INERT: an earlier
+  #   draft wrote `.ready` first, so every `.prereleased` marker landed AFTER the row had already printed,
+  #   and a launcher that was pre-released on a loaded box still produced `✅ the barrier HELD`. Measured
+  #   by round-2 review with a 0.01 s launcher delay: both launchers found the gate ALREADY OPEN and the
+  #   row still said it held. `.ready` is therefore the statement "I have already made the check", which
+  #   is what makes the parent's read of `.prereleased` sound.
+  #
+  # ⛔ THE WITNESS ITSELF: a launcher records that it found the gate already open at the instant it starts
+  #   waiting — the `a35ad9570f` shape, which `scripts/rail-run.test.sh:280-296` records as a construct
+  #   whose regression NO EDIT COULD EVER REDDEN.
+  [ -e "$race_gate" ] && : >"$T/race-$1.prereleased"
+  : >"$T/race-$1.ready"
+  # Bounded on THIS side too: the parent's own wait cannot help a launcher whose parent is SIGKILLed
+  # (CI cancel, a job timeout, `timeout -s KILL`), and this loop used to park for ever — a hang no trap
+  # in this file cleans up, because `cleanup()` only kills `bin/Runner.Listener`. 600 x 10 ms = 6 s.
+  race_park=0
+  while [ ! -e "$race_gate" ] && [ "$race_park" -lt 600 ]; do sleep 0.01; race_park=$((race_park + 1)); done
+  FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 bash "$POOL" add --name pi-runner-race >/dev/null 2>"$T/race-$1.err"
+  echo $? >"$T/race-$1.rc"
+}
+race_launch a & race_a=$!
+race_launch b & race_b=$!
+# Bounded: a launcher that never becomes ready must not hang the suite. On timeout the gate is opened
+# anyway — the arm then measures what it can and says so, rather than passing by not running.
+race_ready=0; race_budget=0
+while [ "$race_ready" -lt 2 ] && [ "$race_budget" -lt 300 ]; do
+  race_ready=0
+  [ -e "$T/race-a.ready" ] && race_ready=$((race_ready + 1))
+  [ -e "$T/race-b.ready" ] && race_ready=$((race_ready + 1))
+  [ "$race_ready" -ge 2 ] && break
+  sleep 0.01; race_budget=$((race_budget + 1))
+ done
+[ "$race_ready" -ge 2 ] || echo "  ⚠️ both launchers did not reach the barrier in 3s — released anyway (the arm still asserts the property)"
+: >"$race_gate"
 wait "$race_a" "$race_b"
+# ⛔ THE BARRIER IS ASSERTED, NOT ASSUMED — AND READ *AFTER* `wait`, WHICH IS THE WHOLE POINT. Two
+#   placements fail:
+#     · BEFORE the release + `.ready` written BEFORE the check — an earlier draft — is INERT: the row is
+#       decided before any `.prereleased` marker can land, so it prints `✅ the barrier HELD` even for a
+#       launcher that was pre-released (review round 2 measured exactly that with a 0.01 s delay);
+#     · BEFORE the release with `.ready` written AFTER the check still misses the ONE case
+#       the row exists for: a launcher slower than the parent's 3 s readiness bound, which can only find
+#       the gate open AFTER the release — i.e. after the row was already decided.
+#   Read after `wait`, both launchers have exited, every marker is on disk, and the row states what
+#   actually happened — the `a35ad9570f` shape whose regression no edit could redden.
+if [ -e "$T/race-a.prereleased" ] || [ -e "$T/race-b.prereleased" ]; then
+  bad "CONCURRENT: the add barrier did NOT hold — a launcher found the gate already open (pre-released, so this arm measured fork order, not a collision)"
+else
+  ok "CONCURRENT: the add barrier HELD — neither launcher found the gate already open"
+fi
 race_ok=0; race_taken=0
 for race_rc in "$(cat "$T/race-a.rc" 2>/dev/null)" "$(cat "$T/race-b.rc" 2>/dev/null)"; do
   case "$race_rc" in 0) race_ok=$((race_ok + 1)) ;; 4) race_taken=$((race_taken + 1)) ;; esac
 done
+if [ "$race_ok" != 1 ] || [ "$race_taken" != 1 ]; then
+  echo "  ⛔ the launchers' own stderr, which this arm used to discard (it names the gate that refused):"
+  for race_tag in a b; do
+    printf '     launcher %s rc=%s\n' "$race_tag" "$(cat "$T/race-$race_tag.rc" 2>/dev/null)"
+    sed 's/^/       | /' "$T/race-$race_tag.err" 2>/dev/null
+  done
+fi
 assert_eq "$race_ok" "1" "exactly ONE of two concurrent adds for one name succeeds"
 assert_eq "$race_taken" "1" "the other reports the name unavailable (rc 4), not a second registration"
 assert_eq "$(count_lines "$CONFIG_LOG")" "1" "config.sh ran exactly ONCE for that name"
 assert_eq "$(listeners_for "$RUNNER_ROOT/pi-runner-race")" "1" "and exactly one listener runs"
+
+# ── a claim that disappears between `mkdir` and the copy cannot become TWO complete adds ─────────
+# ⛔ THE ROW THE ARM ABOVE CANNOT REACH, AND THAT `main` DID (agent-infra#4363 P2-1). `mkdir "$dir"` is
+#   tested ONCE. Nothing between it and `config.sh` re-reads ownership, and `cp -aL "$RUNNER_TEMPLATE/."
+#   "$dir/"` CREATES its destination — so a pass whose directory disappears in that window re-establishes
+#   the claim by copying and goes on to configure and start a listener, while a second pass claims the freed
+#   path and does the same. TWO complete adds for one name: `ok=2 taken=0 config=2 listeners=2`, byte for
+#   byte the shape `main` `b9fe102473cc` reded on (run 48140635899 / job 147740978426).
+# ⛔ THE SEAM MODELS AN OUTSIDE REMOVER IN THE UN-RE-CHECKED WINDOW, not a broken `mkdir`: the shim does the
+#   real `mkdir` (so the claim genuinely succeeds), then a real `rmdir` — the shape an operator `rm -rf`, a
+#   racing `reclaim`, or a third `add`'s unconditional `rm -rf "$dir"` produces. Every other `mkdir`
+#   invocation (the dot probe, `_tmp`, the private roots) DELEGATES, so the shipped path is untouched.
+# ⛔ THE ASSERTION IS THE PROPERTY, NOT AN rc PAIR: at most ONE pass may configure; on the unfixed tree
+#   BOTH do. Which pass survives is implementation detail — and it is not always "neither": the shim's real
+#   `mkdir` can fail because the PEER created the path first, and `&&` then short-circuits to `exit 0`, so
+#   that pass never enters the pool's refusal branch and can legitimately stamp a directory the peer made
+#   and complete. That is why the two rows below are `<= 1` rather than `== 0` (#4363 review round 4, P3:
+#   this preamble used to claim BOTH passes refuse, which that interleaving falsifies). "config.sh ran at
+#   most once" and "at most one listener" are the invariant; pinning rcs would make this arm fail for a
+#   reason that is not a defect.
+echo "── two adds where the claim disappears between mkdir and the copy ──"
+fresh_pool claimgone; reset_logs
+STEAL_MKDIR="$(command -v mkdir)"; STEAL_RMDIR="$(command -v rmdir)"
+mkdir -p "$T/bin-steal"
+cat >"$T/bin-steal/mkdir" <<STUB
+#!/usr/bin/env bash
+# For the ONE path named in FIXTURE_CLAIM_GONE: make the claim, then remove it and still exit 0 — the
+# outside remover landing in the window between the claim and the template copy. Every firing is recorded,
+# so the arm can prove the seam is LIVE even on a tree that correctly refuses both passes.
+if [ "\${1:-}" = "\${FIXTURE_CLAIM_GONE:-__unset__}" ]; then
+  printf 'seam %s\n' "\$1" >>"\${FIXTURE_CLAIM_GONE_LOG:?}"
+  "$STEAL_MKDIR" "\$1" 2>/dev/null && "$STEAL_RMDIR" "\$1" 2>/dev/null
+  exit 0
+fi
+exec "$STEAL_MKDIR" "\$@"
+STUB
+chmod +x "$T/bin-steal/mkdir"
+claimgone_name="pi-runner-claimgone"
+claimgone_log="$T/claimgone-seam.log"; : >"$claimgone_log"
+(
+  FIXTURE_CLAIM_GONE="$RUNNER_ROOT/$claimgone_name" FIXTURE_CLAIM_GONE_LOG="$claimgone_log" \
+    FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 \
+    env PATH="$T/bin-steal:$PATH" bash "$POOL" add --name "$claimgone_name" >/dev/null 2>"$T/claimgone-a.err"
+  echo $? >"$T/claimgone-a.rc"
+) & claimgone_a=$!
+(
+  FIXTURE_CLAIM_GONE="$RUNNER_ROOT/$claimgone_name" FIXTURE_CLAIM_GONE_LOG="$claimgone_log" \
+    FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 \
+    env PATH="$T/bin-steal:$PATH" bash "$POOL" add --name "$claimgone_name" >/dev/null 2>"$T/claimgone-b.err"
+  echo $? >"$T/claimgone-b.rc"
+) & claimgone_b=$!
+wait "$claimgone_a" "$claimgone_b"
+claimgone_configs="$(count_lines "$CONFIG_LOG")"
+claimgone_listeners="$(listeners_for "$RUNNER_ROOT/$claimgone_name")"
+if [ "$claimgone_configs" -gt 1 ] || [ "$claimgone_listeners" -gt 1 ]; then
+  echo "  ⛔ both passes' own stderr and rc — this is a SECOND COMPLETE ADD for one name:"
+  for claimgone_tag in a b; do
+    printf '     pass %s rc=%s\n' "$claimgone_tag" "$(cat "$T/claimgone-$claimgone_tag.rc" 2>/dev/null)"
+    sed 's/^/       | /' "$T/claimgone-$claimgone_tag.err" 2>/dev/null
+  done
+fi
+assert_eq "$([ "$claimgone_configs" -le 1 ] && printf 0 || printf 1)" "0" \
+  "a claim that disappears before the copy does NOT configure twice"
+assert_eq "$([ "$claimgone_listeners" -le 1 ] && printf 0 || printf 1)" "0" \
+  "and it does not start a second listener"
+# ⛔ THE SEAM IS ASSERTED LIVE, or the two rows above could be green because nothing happened at all: on the
+#   fixed tree the counter is only meaningful alongside proof that the claim really was removed under each
+#   pass. It is 2 because EACH pass runs the shim once, not because each pass refuses.
+assert_eq "$(count_lines "$claimgone_log")" "2" \
+  "the seam fired for BOTH passes — the claim really was removed between mkdir and the copy"
+
+# ── a claim lost INSIDE the window must not configure, either ──────────────────────────────
+# ⛔ THE ARM ABOVE CANNOT ASSERT THE TWO RE-VERIFICATIONS, AND THE ROUND-3 REVIEW MEASURED IT (#4363 P2):
+#   its seam removes the directory BEFORE the stamp exists, so a pass that loses the name there refuses at
+#   the stamp step (and the one that wins it may reach the re-verifications with a valid stamp — see the
+#   preamble above), which means removing those checks leaves this arm green. Deleting BOTH re-verifications
+#   left this suite at `✅ all 815 assertions passed` — one green run with the commit's central mechanism
+#   gone. So these two arms put the remover in the two windows the re-verifications exist for, and the row
+#   is the PROPERTY (`config.sh` did not run), not an rc: on the fixed tree the pass refuses, and a tree
+#   without the guard configures and registers.
+# ⛔ SEAM 1 lands between the template copy and `config.sh` (the LAST window, the one the commit calls the
+#   difference between a property and a hope): a `cp` shim delegates the REAL copy and then removes
+#   `<dest>/.claim` — the claim changing hands while the copy finishes. Without the guard the pass goes on
+#   to `config.sh` and completes.
+# ⛔ SEAM 2 lands between the stamp and the copy: an `ls` shim removes `.claim` if it is present and then
+#   delegates. `registered_dirs` is listed by the post-claim ceiling re-read, so this fires after the stamp
+#   and before `claim_is_ours` at the copy — deterministically, because the PRE-claim `slots` call sees no
+#   stamp and is a no-op, and every later call finds the file already gone.
+# ⛔ BOTH ARE SCOPED WITH `env PATH`, so no other case inherits the shim.
+echo "── a claim lost between the copy and config.sh does NOT register ──"
+fresh_pool claimlost; reset_logs
+LOST_CP="$(command -v cp)"
+mkdir -p "$T/bin-lostcopy"
+cat >"$T/bin-lostcopy/cp" <<STUB
+#!/usr/bin/env bash
+# Delegate the real copy, then take the claim away — the window between the copy and \`config.sh\`.
+"$LOST_CP" "\$@"; lostrc=\$?
+for a in "\$@"; do last="\$a"; done
+if [ -n "\${FIXTURE_CLAIM_LOST_AFTER_COPY:-}" ] && [ "\$last" = "\${FIXTURE_CLAIM_LOST_AFTER_COPY%/}/" ]; then
+  printf 'seam %s\n' "\$last" >>"\${FIXTURE_CLAIM_LOST_LOG:?}"
+  rm -f "\${last%/}/.claim" 2>/dev/null
+fi
+exit "\$lostrc"
+STUB
+chmod +x "$T/bin-lostcopy/cp"
+lost_name="pi-runner-claimlost"
+lost_log="$T/claimlost-seam.log"; : >"$lost_log"
+out="$(FIXTURE_CLAIM_LOST_AFTER_COPY="$RUNNER_ROOT/$lost_name/" FIXTURE_CLAIM_LOST_LOG="$lost_log" \
+  FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 \
+  env PATH="$T/bin-lostcopy:$PATH" bash "$POOL" add --name "$lost_name" 2>&1)"; lost_rc=$?
+assert_eq "$(count_lines "$lost_log")" "1" "the copy seam fired — the claim was taken after the copy"
+assert_eq "$(count_lines "$CONFIG_LOG")" "0" "a claim lost between the copy and config.sh does NOT configure"
+assert_eq "$(listeners_for "$RUNNER_ROOT/$lost_name")" "0" "and it starts no listener"
+assert_contains "$out" "lost this pass's claim stamp between the template copy and config.sh" \
+  "it says WHICH window the claim was lost in"
+assert_eq "$lost_rc" "4" "and it is name-unavailable (rc 4), not a config failure"
+
+echo "── a claim lost between the stamp and the copy does NOT register ──"
+fresh_pool claimpre; reset_logs
+LOST_LS="$(command -v ls)"
+mkdir -p "$T/bin-lostls"
+cat >"$T/bin-lostls/ls" <<STUB
+#!/usr/bin/env bash
+# The first listing that finds the stamp takes it away — the window between the stamp and the copy.
+if [ -n "\${FIXTURE_CLAIM_LOST_BEFORE_COPY:-}" ] && [ -f "\${FIXTURE_CLAIM_LOST_BEFORE_COPY}/.claim" ]; then
+  printf 'seam %s\n' "\${FIXTURE_CLAIM_LOST_BEFORE_COPY}" >>"\${FIXTURE_CLAIM_LOST_LOG:?}"
+  rm -f "\${FIXTURE_CLAIM_LOST_BEFORE_COPY}/.claim" 2>/dev/null
+fi
+exec "$LOST_LS" "\$@"
+STUB
+chmod +x "$T/bin-lostls/ls"
+pre_name="pi-runner-claimpre"
+pre_log="$T/claimpre-seam.log"; : >"$pre_log"
+out="$(FIXTURE_CLAIM_LOST_BEFORE_COPY="$RUNNER_ROOT/$pre_name" FIXTURE_CLAIM_LOST_LOG="$pre_log" \
+  FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 \
+  env PATH="$T/bin-lostls:$PATH" bash "$POOL" add --name "$pre_name" 2>&1)"; pre_rc=$?
+assert_eq "$(count_lines "$pre_log")" "1" "the listing seam fired — the claim was taken before the copy"
+assert_eq "$(count_lines "$CONFIG_LOG")" "0" "a claim lost between the stamp and the copy does NOT configure"
+assert_eq "$(listeners_for "$RUNNER_ROOT/$pre_name")" "0" "and it starts no listener"
+assert_contains "$out" "no longer carries this pass's claim stamp" \
+  "it says WHICH window the claim was lost in"
+assert_eq "$pre_rc" "4" "and it is name-unavailable (rc 4), not a template failure"
+
+# ── add: mkdir refused while the path is ABSENT (rc 4, not a template failure) ───────────
+# ⛔ THE rc-4/rc-2 SPLIT ADDED FOR agent-infra#4282 WAS UNASSERTED (review P2-1, #4363): the suite reached
+#   799 assertions with no reference to `name-unavailable`'s released-claim arm and none to `box-unresponsive`,
+#   so reverting `ci_runner_pool.sh` to `main` left it 799/799 green — a behavioural change no assertion could
+#   detect. This arm and the next are that assertion.
+# ⛔ THE SEAM IS A `mkdir` SHIM, AND IT MODELS THE MEASURED WINDOW RATHER THAN FAKING THE READING: another
+#   pass CLAIMS this name (creates it) and RELEASES it again (removes it) before our re-read, so `mkdir` is
+#   refused while `[ -e "$dir" ]` is FALSE. That is exactly the state the pool now asks a question about, and
+#   the ONLY path by which a refused claim legitimately reaches a path that is already gone. A shim that merely
+#   failed without creating anything would also pass — but it would be modelling a parent that cannot create
+#   the path at all, which is the OTHER branch, and the arm would then prove less than it claims. The create is
+#   synchronous, so there is no race here: this arm is deterministic by construction (#4282's requirement —
+#   an arm that reds both ways re-manufactures the flake this PR exists to end).
+# ⛔ PATH IS SET VIA `env` SO THE SHIM REACHES ONLY THE POOL CHILD THIS ARM INVOKES — the suite's own PATH
+#   is never touched, so no later case can inherit the shim.
+echo "── add: mkdir REFUSED and the name released again ──"
+fresh_pool claimrel; reset_logs
+CLAIMREL_MKDIR="$(command -v mkdir)"; CLAIMREL_RMDIR="$(command -v rmdir)"
+mkdir -p "$T/bin-claim"
+cat >"$T/bin-claim/mkdir" <<STUB
+#!/usr/bin/env bash
+# For the ONE path named in FIXTURE_CLAIM_RELEASE: model a claim-and-release (create, remove, refuse).
+# Every other invocation — including the pool's own dot probe — delegates to the real mkdir, so the arm
+# leaves the shipped path of that probe intact.
+if [ "\${1:-}" = "\${FIXTURE_CLAIM_RELEASE:-__unset__}" ]; then
+  "$CLAIMREL_MKDIR" "\$1" 2>/dev/null && "$CLAIMREL_RMDIR" "\$1" 2>/dev/null
+  exit 1
+fi
+exec "$CLAIMREL_MKDIR" "\$@"
+STUB
+chmod +x "$T/bin-claim/mkdir"
+claimrel_name="pi-runner-claimrel"
+out="$(FIXTURE_CLAIM_RELEASE="$RUNNER_ROOT/$claimrel_name" FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 \
+  env PATH="$T/bin-claim:$PATH" bash "$POOL" add --name "$claimrel_name" 2>&1)"; claimrel_rc=$?
+assert_eq "$claimrel_rc" "4" "a refused claim whose path is already gone is name-unavailable (rc 4), not cannot-act"
+assert_contains "$out" "name-unavailable name=$claimrel_name path=$RUNNER_ROOT/$claimrel_name was refused by mkdir" \
+  "and says WHICH reading it made (mkdir refused, path absent at the re-read)"
+assert_omits "$out" "template-copy-failed" \
+  "it does NOT answer with a template failure — this pass never tried to copy a template"
+assert_absent "$RUNNER_ROOT/$claimrel_name" "nothing occupies the instance path"
+assert_absent "$RUNNER_ROOT/.${claimrel_name}x" "and the dot probe was removed, not leaked into the pool"
+assert_eq "$(count_lines "$CONFIG_LOG")" "0" "and config.sh never ran (no token spent, no registration made)"
+
+# ── add: a name whose OWN PATH is over the limit is cannot-act (rc 2) ────────────────────
+# ⛔ THE OTHER HALF OF THE DICHOTOMY, AND THE REASON THE PROBE IS STRICTLY LONGER THAN `$dir`. `valid_name`
+#   sets no length bound, so a 310-character component is a LEGAL name whose own path exceeds NAME_MAX: the
+#   real `mkdir` fails with ENAMETOOLONG, the path is absent at the re-read, and the probe — `${name}x`, TWO
+#   characters LONGER — cannot be created either. That must stay `cannot-act` rc 2. An earlier draft probed a
+#   SHORT fresh sibling, which SUCCEEDED here and reported a too-long name as "taken — use restart": a remedy
+#   that cannot work, which is the class of wrong answer this whole branch exists to stop.
+#   ⚠️ Those two characters also put a narrow band of names (254-255 on a NAME_MAX-255 box) at rc 2 where rc 4
+#   was true. That is residual (a) at the probe in `ci_runner_pool.sh` — documented there, NOT asserted by this
+#   arm: at 310 characters the name's OWN component is already over the limit, which is the case above.
+echo "── add: a name longer than the filesystem allows ──"
+fresh_pool longname; reset_logs
+long_name="pi-runner-$(printf '%0300d' 0 | tr '0' 'x')"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 run add --name "$long_name")"; long_rc=$?
+assert_eq "$long_rc" "2" "a name whose own path is too long is cannot-act (rc 2), never a collision"
+assert_contains "$out" "cannot-act why=template-copy-failed from=" "it keeps the cannot-act line the adapter classifies on"
+assert_contains "$out" "box-unresponsive path=$RUNNER_ROOT" \
+  "and names the PARENT as the unresponsive box, so a length problem is never read as another pass"
+assert_omits "$out" "name-unavailable" "a too-long name is never reported as taken — its remedy could not work"
+assert_absent "$RUNNER_ROOT/$long_name" "nothing was created"
+assert_absent "$RUNNER_ROOT/.${long_name}x" "and the (longer) probe left no directory behind"
+assert_eq "$(count_lines "$CONFIG_LOG")" "0" "and config.sh never ran"
 
 # ── a SYMLINKED instance dir must still read LIVE ────────────────────────────────────────
 # ⛔ `run.sh` resolves its own dir with `cd -P`, so `ps` shows the PHYSICAL path whenever the instance
