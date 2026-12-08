@@ -1786,13 +1786,15 @@ cmd_add() {
     #   (a) the probe's own component is TWO CHARACTERS LONGER than `$dir`'s, so anything that makes it fail
     #       while `$dir` was merely taken reads as rc 2 where rc 4 was true. Fail-closed (nothing is
     #       registered), but it is a wrong `why=`, which is the defect this branch exists to remove. FOUR
-    #       reachable causes — and this list must NOT DISAGREE with the `box-unresponsive` sentence below,
-    #       whose OCCUPANT arm ("something already occupying `$probe`", plus "that occupant can itself be
-    #       another pass") and "the path length" arm are exactly these four. It is a SUBSET relation, not an
-    #       identity, and saying "the same list" would be a new false claim: that sentence also names "the
-    #       parent", which is a case where rc 2 is CORRECT and is not part of this residual at all
-    #       (#4363 review round 5, P3 — this commit's own wording asserted agreement the quoted text does
-    #       not support, the same class it set out to remove). The four: a stale probe; a FILE OR DIRECTORY
+    #       reachable OCCUPANT causes — and this list must NOT DISAGREE with the `box-unresponsive` sentence
+    #       below, whose OCCUPANT arm ("something already occupying `$probe`", plus "that occupant can itself
+    #       be another pass") is exactly these four, and whose "path length" arm is the FIFTH below (it also
+    #       covers a name whose own component is over `NAME_MAX`, where rc 2 is the right answer, so that
+    #       arm is only PARTLY this residual). It is a SUBSET relation, not an identity, and saying "the
+    #       same list" would be a new false claim: that sentence also names "the parent", which is a case
+    #       where rc 2 is CORRECT and is not part of this residual at all (#4363 review rounds 5 and 6, P3
+    #       — this paragraph has now twice asserted an agreement its own quoted text does not support, the
+    #       same class it set out to remove). The four: a stale probe; a FILE OR DIRECTORY
     #       an operator parked there (the probe is a `mkdir`/`rmdir` directory, so a directory blocks it
     #       exactly as a file does); a LIVE PEER PROBE (`$probe` is a pure function of the NAME, so two
     #       passes adding the SAME name share it and that occupant can be the other pass — #4363 review
