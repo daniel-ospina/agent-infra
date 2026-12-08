@@ -1,0 +1,23 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-fx-4308-1796732639-p1079350-87aea5bf",
+  "_sha": "87b9ba0eaadd7ae096a0865cf142a2f15f1d3e82",
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2500,
+  "exit_code": null,
+  "heartbeat_at": 1796733950,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-fx-4308-1796732639-p1079350-87aea5bf",
+  "lease_until": 1796736450,
+  "pid": 1079350,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796732639,
+  "state": "RUNNING",
+  "tag": "fx-4308",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fx-4308"
+}
