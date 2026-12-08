@@ -326,6 +326,10 @@ let pendingRehashFiles: string[] = [];
 // #7591: auto-bypass after N persistent blocks on the same files.
 // Tracks block attempts per file; resets when file is successfully verified.
 const blockAttempts = new Map<string, number>();
+// agent-infra#4335: per-file count of blocked git ops for a TASK SUB-AGENT — messaging only
+// (`repeatRefusalLines`). Deliberately NOT `blockAttempts`: that map feeds the #7591 auto-bypass
+// DECISION, and a child must never accumulate toward a decision it is excluded from.
+const repeatAttempts = new Map<string, number>();
 const BLOCK_ATTEMPT_THRESHOLD = 3;
 const BRIDGE_DIR = join(homedir(), ".pi", "agent", "verification");
 
@@ -808,6 +812,7 @@ function recoverBridgeForRoot(normRoot: string): number {
       // root/path this entry is keyed by.
       verifiedSet.set(vf.path, digest.stored);
       blockAttempts.delete(vf.path);
+      repeatAttempts.delete(vf.path);
       recovered++;
     } catch {
       // Deleted/unhashable file — treat as no-match (fail-closed skip).
@@ -3911,6 +3916,7 @@ export function mergeVerifiedFiles(
     // digest is stored verbatim so the block check still reports the disagreement.
     verifiedSet.set(key, storedDigestFor(projectRoot, relPath, vf.hash));
     blockAttempts.delete(key);
+    repeatAttempts.delete(key); // agent-infra#4335: a verified file's refusal count clears with it
     merged++;
   }
   return { merged, skipped };
@@ -3940,6 +3946,7 @@ export function hashAndMergeFiles(
       const hash = hashFile(projectRoot, relPath);
       verifiedSet.set(key, hash);
       blockAttempts.delete(key);
+      repeatAttempts.delete(key);
       merged++;
     } catch {
       // file may not exist at expected path — skip (deleted/unhashable)
@@ -4068,6 +4075,17 @@ export function isValidResult(obj: any): obj is VerificationResult {
   if (!obj || typeof obj !== "object") return false;
   if (typeof obj.status !== "string" || !["PASS", "FAIL"].includes(obj.status)) return false;
   if (!Array.isArray(obj.failures)) return false;
+  // ⛔ DELIBERATELY UNTYPED ENTRIES (agent-infra#4335). `VerificationResult.failures` is declared
+  // `string[]`, but the SCHEMA has never required that — `Array.isArray` is the whole test — so a
+  // verifier answering with the shape it actually emits
+  // (`"failures":[{"path":"a.ts","reason":"…"}]`, the same object keys as `verified_files`)
+  // passes validation and reaches the renderer. `String(entry)` / `.join()` on such an entry is
+  // `[object Object]`, which is what a task child's captured stderr carried for 22 lane-hours: the
+  // datum EXISTS and the caller cannot read it. The renderer below is therefore total — it accepts
+  // ANY entry — and validation stays permissive on purpose: tightening it would demote a
+  // legible-but-object-shaped FAIL into a schema failure, i.e. the `unparseable` class, where a
+  // task child gets #285's fail-open REFUSED and a FORMAT remedy that has nothing to do with the
+  // content the verifier rejected.
   if (!Array.isArray(obj.verified_files)) return false;
   return obj.verified_files.every(
     (f: any) =>
@@ -4308,6 +4326,11 @@ let lastVerdictLineSeq = -1;
 /** Bumped at the START of every [VGATE] dispatch, before any outcome is recorded. */
 function beginVerdictDispatch(): void {
   verdictLineDispatchSeq++;
+  // agent-infra#4335: the rendered FAIL reason is dropped at the START of every dispatch, so a
+  // LATER dispatch's refusal can never present a superseded verdict's failures as its own — the
+  // (d2) attribution rule, applied to the second reader. This reset is the ONLY thing that keeps
+  // the note per-dispatch: do not remove it believing something else guards it.
+  lastVerifierFailures = null;
 }
 function noteVerdictText(text: string): void {
   const line = text.split("\n").map((l) => l.trim()).find((l) => l.length > 0 && /PASS|FAIL/i.test(l));
@@ -4320,6 +4343,155 @@ function clearVerdictLine(): void {
   lastVerdictLineKnown = false;
   lastVerdictLineSeq = -1;
 }
+// ── agent-infra#4335: render a FAIL verdict for the caller that must ACT on it ────────────────
+//
+// The gate's terminal FAIL path used to be `result.failures.join("; ")`, correct only if every
+// entry is a string. A verifier answering the way models answer
+// (`[{"path":"src/a.ts","reason":"no null check"}]`) produced
+// `❌ Verifier returned FAIL: [object Object]; [object Object]; [object Object]` — a refusal whose
+// reason is present and unreadable, so the only move left to a task child is to re-dispatch: the
+// loop the measured lanes died in.
+//
+// ⛔ And the SAME datum has a second reader, where it was worse. `console.error` inside a task child
+// lands in the CHILD's process stderr, which the child agent never reads — only the PARENT sees it,
+// after the child is dead. So the caller-facing artifact (the blocked git op's `reason`) said
+// "address the failures it listed" while listing nothing. Both readers are served from THIS
+// renderer: one function, one meaning, no second formatter to drift.
+const FAILURE_ENTRY_MAX = 300;
+const FAILURE_TOTAL_MAX = 1_500;
+
+/** Subject-ish keys a verifier uses for the file a failure is about, then body-ish keys for the
+ *  reason. First STRING value wins, so an entry carrying both `file` and `path` never renders the
+ *  empty one. */
+const FAILURE_SUBJECT_KEYS = ["path", "file", "filename", "filepath", "target", "location"] as const;
+const FAILURE_BODY_KEYS = ["reason", "error", "message", "detail", "details", "problem", "issue", "why", "summary", "what"] as const;
+
+export function renderFailureEntry(entry: unknown): string {
+  let text: string;
+  if (typeof entry === "string") {
+    text = entry.trim();
+  } else if (typeof entry === "number" || typeof entry === "boolean" || typeof entry === "bigint") {
+    text = String(entry);
+  } else if (entry === null || entry === undefined) {
+    // A null entry is a verifier defect, not a reason: say so rather than render "null".
+    text = "(empty failure entry)";
+  } else if (typeof entry === "object") {
+    const obj = entry as Record<string, unknown>;
+    const pick = (keys: readonly string[]): string => {
+      for (const k of keys) {
+        const v = obj[k];
+        if (typeof v === "string" && v.trim().length > 0) return v.trim();
+      }
+      return "";
+    };
+    const subject = pick(FAILURE_SUBJECT_KEYS);
+    const line = obj.line ?? obj.lineNumber ?? null;
+    const where = subject !== "" && (typeof line === "number" || (typeof line === "string" && line.trim() !== ""))
+      ? `${subject}:${String(line).trim()}`
+      : subject;
+    const body = pick(FAILURE_BODY_KEYS);
+    if (where !== "" && body !== "") text = `${where}: ${body}`;
+    else if (body !== "") text = body;
+    // ⛔ A MATCHED SUBJECT WITH NO USABLE BODY MUST NOT EAT THE REASON (review P2). The JSON fallback
+    // below used to be reachable only when NO key matched, so `{"path":"a.ts","extra":"the real
+    // problem"}` — or `reason: {line:4, msg:"…"}`, or `reason: 0` — rendered as the bare subject and
+    // the caller was handed a file name where the reason should be: the datum present and unreadable,
+    // which is the exact defect this renderer exists to remove. Render the ENTRY, not the fragment.
+    else if (where !== "") {
+      // A matched subject with no USABLE body: the reason is in the entry somewhere — a nested
+      // object, a number, an unrecognised key. Prefer a PRESENT body key (stringified one level) over
+      // the whole entry, so the reason lands before the payload and `FAILURE_ENTRY_MAX` cannot cut it
+      // away; the whole entry is the last resort (review r2).
+      const present = FAILURE_BODY_KEYS.map((k) => obj[k]).find((v) => v !== undefined && v !== null);
+      let nested: string | null = null;
+      if (typeof present === "string") nested = present.trim();
+      else if (present !== undefined && present !== null) {
+        try { nested = JSON.stringify(present); } catch { nested = null; }
+      }
+      if (nested !== null && nested !== "") text = `${where}: ${nested}`;
+      else { try { text = `${where}: ${JSON.stringify(obj)}`; } catch { text = where; } }
+    } else {
+      // No recognised key at all: the ENTRY ITSELF is the message. JSON (not `String`) is the whole
+      // point — `String(obj)` is the `[object Object]` this function exists to make unreachable.
+      try { text = JSON.stringify(obj); } catch { text = "[unrenderable failure entry]"; }
+    }
+  } else {
+    text = String(entry);
+  }
+  text = text.replace(/\s+/g, " ").trim();
+  return text.length > FAILURE_ENTRY_MAX ? `${text.slice(0, FAILURE_ENTRY_MAX)}…` : text;
+}
+
+/** The ONE rendering of a verifier's `failures` array — for the human reading stderr and for the
+ *  agent that must fix the files. Total over any JSON value: never `[object Object]`, never a bare
+ *  `undefined`. */
+export function renderVerifierFailures(failures: unknown[]): string {
+  const parts = (Array.isArray(failures) ? failures : [])
+    .map(renderFailureEntry)
+    .filter((p) => p.length > 0);
+  if (parts.length === 0) {
+    return "(the verifier returned status FAIL with no failure entries — its reply is the only statement of the problem: fix what it says, then re-dispatch naming the same files)";
+  }
+  const joined = parts.join("; ");
+  return joined.length > FAILURE_TOTAL_MAX ? `${joined.slice(0, FAILURE_TOTAL_MAX)}…` : joined;
+}
+
+/** agent-infra#4335: the last verifier FAIL verdict, rendered once for the caller-facing refusal. */
+let lastVerifierFailures: { root: string; text: string } | null = null;
+
+/**
+ * agent-infra#4335: the same note, for a verdict delivered as PROSE.
+ *
+ * The JSON path is not the only `fail-verdict`. `hasFail` (`verdictLine("FAIL")`) also catches the
+ * most common markdown shape — `FAIL`, `Result: FAIL`, `- FAIL: …`, `FAILED` prose — and that branch
+ * files NO `failures` array, so before this helper it recorded the `fail-verdict` class while
+ * attaching nothing: the caller then got `address the failures it listed` (`DISPATCH_CLASS_REMEDIES`)
+ * with an empty list, in the mode that cannot fail-open (#285), i.e. the #4335 loop one arm over
+ * (review P1). The lines the gate already matched ARE the reply's statement of the problem, so they
+ * are what gets rendered — no second parser, same `renderFailureEntry` caps.
+ */
+const PROSE_VERDICT_LINES_MAX = 3;
+
+/** The verdict TOKEN, not its substrings. A bare /PASS|FAIL/ filter matches `password`, `bypass` and
+ *  `passing` — MEASURED by review r2: three such lines ahead of the FAIL line pushed the real reason
+ *  out of the 3-line window, and the caller was told `the FAIL verdict named these failures` about
+ *  prose that named nothing. `(?!\w)` keeps `PASSED`/`passing` and `FAILURE` out while keeping the
+ *  shapes the gate itself accepts (`FAIL`, `FAIL:`, `FAILED`, `PASS`, `PASS:`). */
+const PROSE_FAIL_TOKEN = /\bFAIL(?:ED)?(?!\w)/i;
+const PROSE_PASS_TOKEN = /\bPASS(?!\w)/i;
+function renderProseVerdictLines(text: string, want: "FAIL" | "PASS"): string {
+  const lines = text.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+  const token = want === "FAIL" ? PROSE_FAIL_TOKEN : PROSE_PASS_TOKEN;
+  // The TOKEN lines first; the loose set is only a fallback for a reply whose verdict was rendered in
+  // a shape neither token reaches, and the whole reply is the last resort.
+  const tokenLines = lines.filter((l) => token.test(l));
+  const picked = (tokenLines.length > 0 ? tokenLines : lines.filter((l) => PROSE_PASS_TOKEN.test(l) || PROSE_FAIL_TOKEN.test(l)))
+    .slice(0, PROSE_VERDICT_LINES_MAX);
+  return renderFailureEntry(picked.length > 0 ? picked.join("; ") : text.trim());
+}
+
+/**
+ * agent-infra#4335: the FAIL verdict's failures, for the CALLER-FACING refusal.
+ *
+ * Why a separate note rather than `formatCeremonyDiagnostics`: that function is hermetic and pinned
+ * by its own tests, and its `fail-verdict` remedy ("address the failures it listed") is only TRUE
+ * once something actually lists them. This is the something — appended at the CALL SITE, exactly
+ * like `verdictLineDiag`, and suppressed unless the note belongs to THIS dispatch and THIS root.
+ */
+export function verifierFailuresDiagnostics(root: string | null): string {
+  const note = lastVerifierFailures;
+  if (note === null) return "";
+  // A verdict for ANOTHER worktree cannot describe why THIS root's files are unverified (#1660:
+  // the single-slot state is never the authority for a per-root question).
+  if (root === null || note.root !== normalizeWorktreeRoot(root)) return "";
+  return [
+    "",
+    `  ⛔ The verifier's FAIL verdict named these failures: ${note.text}`,
+    "  → Fix what it names (it is judged content, not a dispatch-format problem), then re-dispatch",
+    "    naming the same files. Re-dispatching unchanged returns the identical verdict.",
+  ].join("\n");
+}
+
 /** The #10219 diagnostic appended to a block whose last dispatch was a FORMAT failure. */
 export function verdictLineDiagnostics(): string {
   if (!lastVerdictLineKnown) return "";
@@ -4432,6 +4604,53 @@ export function orderMattersLines(allBlocked: string[], indent = "  "): string[]
     "  usable base, whose fallback scope is the staged index: stage it as for a commit).",
   ];
   return lines.map(l => `${indent}${l}`);
+}
+
+/**
+ * agent-infra#4335: test seam — the child's repeat-refusal count for one file (0 when cleared).
+ *
+ * Read-only, and deliberately narrow: `repeatAttempts` must never be readable by a decision (only
+ * `repeatRefusalLines` consumes it). This exists because the clearing has no e2e discriminator in
+ * this repo's gate harnesses — they ask the gate for a VERDICT and never execute the command, so a
+ * "resolved, then blocked again on the same file" cycle cannot be constructed without the #7574
+ * post-commit re-hash re-blessing the new bytes first. A seam that returns the number is honest;
+ * a case that could not reach the state would have passed for the wrong reason.
+ */
+export function repeatAttemptCount(root: string, relPath: string): number {
+  return repeatAttempts.get(compoundKey(normalizeWorktreeRoot(root), relPath)) ?? 0;
+}
+
+/**
+ * agent-infra#4335: a task sub-agent stuck on the SAME refusal, told plainly to surface.
+ *
+ * The measured shape (two lanes, 22 lane-hours, 0 commits): a child repeats an identical blocked
+ * git op because the gate refuses forever by construction — correctly, for files no verifier
+ * recorded — and every existing bound is silent for a child. #7591's auto-bypass is deliberately
+ * refused for sub-agents (#825), so the retry never converges; the FORMAT-class escalation in
+ * `formatCeremonyDiagnostics` only speaks at streak ≥ 3 AND only for parse classes, so a
+ * `fail-verdict` loop never reaches it; and the remaining clock is `TASK_HARD_CAP_MS` (21600s),
+ * which kills the lane instead of surfacing it. So the gate says the one thing it knows: `this is
+ * attempt N on the same files, nothing has changed, retrying cannot clear it`.
+ *
+ * MESSAGING ONLY — it changes no allow/block decision, and a task child still NEVER auto-bypasses.
+ * `attempts` is the per-file block counter maintained at the refusal site (now counted for
+ * sub-agents too, precisely so this can be said truthfully).
+ */
+export function repeatRefusalLines(attempts: number): string {
+  if (!isTaskSubAgent()) return "";
+  if (!Number.isFinite(attempts) || attempts < BLOCK_ATTEMPT_THRESHOLD) return "";
+  return [
+    "",
+    // ⛔ "nothing has changed" was a claim the gate never measured — it counts REFUSALS, not byte
+    // identity (review P1). A child that edits the file and retries is the normal shape, and telling
+    // it nothing changed points it at the wrong thing. Say what was counted.
+    `⛔ SAME REFUSAL ${attempts}× — these files are still unverified after ${attempts} refusals (the count clears when a change is verified).`,
+    "  A task sub-agent gets NO #7591 auto-bypass (#825), so repeating this operation cannot clear it,",
+    "  and waiting ends at the task hard cap (TASK_HARD_CAP_MS) with the work unlanded.",
+    "  → If a verifier returned FAIL, its failures are printed above — fix THOSE files, then re-dispatch.",
+    "  → If the gate cannot be satisfied in-band, STOP now and return this block message to the parent",
+    "    session: it holds the verified-file registry and will re-dispatch you with the bridge populated.",
+  ].join("\n");
 }
 
 /**
@@ -4555,9 +4774,11 @@ export default function (pi: ExtensionAPI) {
     pendingRehash = null;
     pendingRehashFiles = [];
     blockAttempts.clear();
+    repeatAttempts.clear(); // agent-infra#4335: the child's repeat-refusal count is session-scoped
     lastDispatchClass = null; // #561: ceremony diagnostics are session-scoped
     dispatchStreak = 0;
     clearVerdictLine(); // #10219: the tested-line note is session-scoped too
+    lastVerifierFailures = null; // agent-infra#4335: the caller-facing note is session-scoped too (review P2 — do not leave it guarded only by `lastDispatchClass`)
 
     // Detect: disabled when no write/edit capability or opt-out
     // ponytail: dedicated escape hatch — ELDATO_ALLOW_MAIN_EDITS is the worktree
@@ -5211,16 +5432,38 @@ export default function (pi: ExtensionAPI) {
     // interactive / non-task-sub-agent sessions only; #825 sub-agents get NO
     // auto-bypass (a block is final). Track block attempts per file; allow
     // only when ALL blocked files hit the threshold.
+    //
+    // agent-infra#4335: the ATTEMPT COUNT is kept for task sub-agents too — in its OWN map, so the
+    // decision above is not touched by it (a child still never auto-bypasses, #825). It was
+    // previously scoped away together with the decision, so a child had no notion of "the same
+    // refusal, N times": it could repeat an identical refusal until the 21600s hard cap killed it,
+    // which is how two lanes spent their whole lives on a loop with nothing to surface it.
+    //
+    // ⛔ A SEPARATE MAP, NOT `blockAttempts` (measured: sharing it turned e2e 1265a red). The modes
+    // are mutually exclusive per PROCESS, so in production one map would do — but they are not
+    // exclusive in a test harness, and a counter whose meaning changes with the reader's mode is
+    // exactly the kind of state that later auto-bypasses something in the wrong direction. Counting
+    // for children in `blockAttempts` made N child-mode refusals accumulate toward an
+    // INTERACTIVE auto-bypass in the same process. One map per decision; this one feeds messaging
+    // only (`repeatRefusalLines`) and nothing else reads it.
+    let repeatRefusals = 0;
     if (unverified.length > 0 || mismatched.length > 0) {
-      // #825/#264: task sub-agents (builtin-tools children — TASK_HEARTBEAT=1 +
-      // PI_MODE=print) get NO #7591 auto-bypass: a block is final. They inherit
-      // the parent's verified registry via the bridge; retrying must never
-      // silently commit unverified files. The sub-agent self-satisfies the gate
-      // in-band — it HAS the task tool, so it dispatches its own VGATE
-      // verification (the tool_result handler below merges PASS exactly like
-      // the parent's) and only then retries the commit.
-      if (!isTaskSubAgent()) {
+      if (isTaskSubAgent()) {
+        for (const f of [...unverified, ...mismatched.map(m => m.file)]) {
+          const key = compoundKey(worktreeRoot, f);
+          const attempts = (repeatAttempts.get(key) ?? 0) + 1;
+          repeatAttempts.set(key, attempts);
+          repeatRefusals = Math.max(repeatRefusals, attempts);
+        }
+      } else {
         const allBlockedFiles = [...unverified, ...mismatched.map(m => m.file)];
+        // #825/#264: task sub-agents (builtin-tools children — TASK_HEARTBEAT=1 +
+        // PI_MODE=print) get NO #7591 auto-bypass: a block is final. They inherit
+        // the parent's verified registry via the bridge; retrying must never
+        // silently commit unverified files. The sub-agent self-satisfies the gate
+        // in-band — it HAS the task tool, so it dispatches its own VGATE
+        // verification (the tool_result handler below merges PASS exactly like
+        // the parent's) and only then retries the commit.
         let autoBypassed = 0;
         for (const f of allBlockedFiles) {
           const key = compoundKey(worktreeRoot, f);
@@ -5239,7 +5482,14 @@ export default function (pi: ExtensionAPI) {
 
     if (unverified.length === 0 && mismatched.length === 0) {
       // All verified, hashes match — reset block counters for these files
-      for (const f of changedFiles) { blockAttempts.delete(compoundKey(worktreeRoot, f)); }
+      for (const f of changedFiles) {
+        blockAttempts.delete(compoundKey(worktreeRoot, f));
+        // agent-infra#4335 (review P1): the repeat-refusal count must clear with the refusal it
+        // counted. Without this, a child that CLEARS a block and starts a new change is greeted with
+        // `SAME REFUSAL 4× … STOP now` on its FIRST refusal of a fresh cycle — an instruction to
+        // abandon work, fired where the pre-#4335 code said nothing. Measured by review.
+        repeatAttempts.delete(compoundKey(worktreeRoot, f));
+      }
       console.log(`[verification-gate] ✅ ${changedFiles.length} files verified — allowing`);
       // #7574: if we just allowed a commit, flag for re-hash on next git op.
       // lint-staged (pre-commit hook) modifies files on disk, changing their hashes.
@@ -5318,8 +5568,15 @@ export default function (pi: ExtensionAPI) {
     // #10219: name the line the gate tested — only for the FORMAT classes (a fail-verdict or
     // a zero-merge PASS is a judgment, not a parse failure, and must not claim a line was rejected).
     const verdictLineDiag = lastDispatchClass && FORMAT_CLASSES.has(lastDispatchClass) ? verdictLineDiagnostics() : "";
+    // agent-infra#4335 (reader 2 of 2): the FAIL verdict's own failures, for the caller that has to
+    // fix them. `fail-verdict`'s remedy above says "address the failures it listed" — this is what
+    // lists them. Keyed on the class AND on its own dispatch seq + root inside the helper.
+    const verdictFailuresDiag = lastDispatchClass === "fail-verdict" ? verifierFailuresDiagnostics(worktreeRoot) : "";
+    // agent-infra#4335 (item 5 of the scope map): a task child repeating the SAME refusal has no
+    // auto-bypass and no clock that would ever surface it — end the wait by telling it to stop.
+    const repeatDiag = repeatRefusalLines(repeatRefusals);
     const reason = isTaskSubAgent()
-      ? buildSubAgentBlockMessage(reasons, cwd, allBlocked) + ceremonyDiag + verdictLineDiag
+      ? buildSubAgentBlockMessage(reasons, cwd, allBlocked) + ceremonyDiag + verdictLineDiag + verdictFailuresDiag + repeatDiag
       : [
           "⛔ Verification gate — blocking git operation.",
           "",
@@ -5331,7 +5588,7 @@ export default function (pi: ExtensionAPI) {
           ...orderMattersLines(allBlocked),
           "",
           "  → Or set ELDATO_SKIP_VGATE=1 to bypass (emergency only).",
-        ].join("\n") + ceremonyDiag + verdictLineDiag;
+        ].join("\n") + ceremonyDiag + verdictLineDiag + verdictFailuresDiag + repeatDiag;
 
     console.log(`[verification-gate] 🚫 Blocked: ${unverified.length} unverified, ${mismatched.length} mismatched`);
     lastBlockedCwd = cwd; // stash authoritative cwd for the merge path (#5607)
@@ -5481,6 +5738,13 @@ export default function (pi: ExtensionAPI) {
         || /(?:^|[^\w])['"]?status['"]?\s*[:=]\s*['"]?FAIL['"]?/i.test(textContent);
       if (hasFail) {
         console.error("[verification-gate] ❌ Verifier FAILED (unparseable verdict): keep blocking, no merge");
+        // agent-infra#4335 (review P1): a PROSE FAIL is a `fail-verdict` too, and it used to file no
+        // note — so the retry said "address the failures it listed" with nothing listed. File the
+        // lines the detector matched; they are what the reply said.
+        lastVerifierFailures = {
+          root: normalizeWorktreeRoot(resolveMergeRoot(lastBlockedCwd, prompt).root),
+          text: renderProseVerdictLines(textContent, "FAIL"),
+        };
         recordDispatchJudgment("fail-verdict"); // #561: judgment class — remedy text only, streak unchanged (#132)
         lastBlockedCwd = null;   // consume stale block state (#5607)
         lastBlockedFiles = [];
@@ -5512,6 +5776,12 @@ export default function (pi: ExtensionAPI) {
       //     simply never reaches it. This is what makes the fix hold in BOTH modes.
       if (!hasPass && passShapeMentioned(textContent)) {
         console.error("[verification-gate] \u274c Verifier REFUSED to attest (its PASS is negated): keep blocking, no merge");
+        // agent-infra#4335 (review P1): a refusal is a JUDGMENT with a stated reason — file it, or the
+        // caller is told to "address the failures it listed" about a reply that listed nothing.
+        lastVerifierFailures = {
+          root: normalizeWorktreeRoot(resolveMergeRoot(lastBlockedCwd, prompt).root),
+          text: renderProseVerdictLines(textContent, "PASS"),
+        };
         recordDispatchJudgment("fail-verdict"); // #561/#132: judgment class — remedy text only, streak unchanged
         lastBlockedCwd = null;   // consume stale block state (#5607)
         lastBlockedFiles = [];
@@ -5637,6 +5907,7 @@ export default function (pi: ExtensionAPI) {
             const key = compoundKey(normRoot, relPath);
             verifiedSet.set(key, hashFile(projectRoot, file));
             blockAttempts.delete(key);
+            repeatAttempts.delete(key);
             merged++;
           } catch { /* file may not exist at expected path */ }
         }
@@ -5675,7 +5946,16 @@ export default function (pi: ExtensionAPI) {
     // FAIL intent is handled deliberately by A.3b (blocks).
 
     if (result.status !== "PASS") {
-      console.error(`[verification-gate] ❌ Verifier returned FAIL: ${result.failures.join("; ")}`);
+      // agent-infra#4335: RENDER the verdict — `failures.join("; ")` emitted `[object Object]` for
+      // the object-shaped entries the schema admits, and this line is the only place the reason
+      // exists for a reader at all.
+      const renderedFailures = renderVerifierFailures(result.failures);
+      const verdictRoot = resolveMergeRoot(lastBlockedCwd, prompt).root;
+      console.error(`[verification-gate] ❌ Verifier returned FAIL: ${renderedFailures}`);
+      // …and file it for the CALLER-FACING refusal, which is the artifact a task child actually
+      // reads (its own process stderr is invisible to it). Without this the retry block says
+      // "address the failures it listed" while listing none — the loop, verbatim.
+      lastVerifierFailures = { root: normalizeWorktreeRoot(verdictRoot), text: renderedFailures };
       recordDispatchJudgment("fail-verdict"); // #561: judgment class — remedy text only, streak unchanged (#132)
       // #132: a FAIL is a SUCCESSFUL dispatch — the verifier ran and judged the
       // files unready. Keep blocking (nothing to merge) but do NOT count it as a
