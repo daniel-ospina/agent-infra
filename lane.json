@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "exit_code": null,
+  "heartbeat_at": 1796763222,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-fx2-4363-1796763222-p993666-9044d138",
+  "lease_until": 1796766222,
+  "pid": 993666,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796763222,
+  "state": "RUNNING",
+  "tag": "fx2-4363",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fx2-4363"
+}
