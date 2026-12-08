@@ -2223,15 +2223,54 @@ assert_contains "$out" "cannot-measure why=cores-per-slot-unreadable" "it names 
 #   the expected first production shape once a schedule arms the pass (doc §8).
 echo "── two concurrent adds for ONE name ──"
 fresh_pool race; reset_logs
-( FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 bash "$POOL" add --name pi-runner-race >/dev/null 2>&1; echo $? >"$T/race-a.rc" ) &
-race_a=$!
-( FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 bash "$POOL" add --name pi-runner-race >/dev/null 2>&1; echo $? >"$T/race-b.rc" ) &
-race_b=$!
+# ⛔ THEY MUST COLLIDE AT THE CLAIM, NOT MERELY BE STARTED IN THE SAME BREATH. Two `&` spawns run
+#   `bash ci_runner_pool.sh` (~2.4 k lines) through ~8 gates before `mkdir`, and process-startup skew
+#   is the whole window the claim is being tested in: a launcher that arrives late finds the winner's
+#   `.runner` already written and takes the `-e … / -e .runner` path — which passes the four assertions
+#   while proving nothing about the atomic claim. A barrier makes the COLLISION the exercised case.
+#   Each launcher parks on its own bound (no unbounded wait), announces readiness, and is released by
+#   the parent, so both enter the gate region within one scheduler tick of each other.
+race_gate="$T/race-go.$$"; rm -f "$race_gate"
+# race_launch <tag> — runs one add, records BOTH its rc and its own stderr.
+# ⛔ THE STDERR IS THE POINT, and it used to be discarded (`>/dev/null 2>&1`). Every CI red of this arm
+#   so far reported four COUNTERS and no evidence, so `got: 0` (both adds refused, nothing configured —
+#   measured on `main`, run 47747218070) could not be attributed to a gate: `mkdir` refusing, a
+#   post-claim release, `slots`, `require_pool_complete`, the ceiling, the token mint and the template
+#   copy all land in the same four lines. `cannot-measure why=…` / `cannot-act why=…` names the gate,
+#   and it is printed below on red only — it never changes a verdict. (agent-infra#4282 asked for this
+#   witness by name; the CONCURRENT arm in `rail-run.test.sh` got the same treatment in #4278.)
+race_launch() {
+  : >"$T/race-$1.ready"
+  while [ ! -e "$race_gate" ]; do sleep 0.01; done
+  FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 bash "$POOL" add --name pi-runner-race >/dev/null 2>"$T/race-$1.err"
+  echo $? >"$T/race-$1.rc"
+}
+race_launch a & race_a=$!
+race_launch b & race_b=$!
+# Bounded: a launcher that never becomes ready must not hang the suite. On timeout the gate is opened
+# anyway — the arm then measures what it can and says so, rather than passing by not running.
+race_ready=0; race_budget=0
+while [ "$race_ready" -lt 2 ] && [ "$race_budget" -lt 300 ]; do
+  race_ready=0
+  [ -e "$T/race-a.ready" ] && race_ready=$((race_ready + 1))
+  [ -e "$T/race-b.ready" ] && race_ready=$((race_ready + 1))
+  [ "$race_ready" -ge 2 ] && break
+  sleep 0.01; race_budget=$((race_budget + 1))
+ done
+[ "$race_ready" -ge 2 ] || echo "  ⚠️ both launchers did not reach the barrier in 3s — released anyway (the arm still asserts the property)"
+: >"$race_gate"
 wait "$race_a" "$race_b"
 race_ok=0; race_taken=0
 for race_rc in "$(cat "$T/race-a.rc" 2>/dev/null)" "$(cat "$T/race-b.rc" 2>/dev/null)"; do
   case "$race_rc" in 0) race_ok=$((race_ok + 1)) ;; 4) race_taken=$((race_taken + 1)) ;; esac
 done
+if [ "$race_ok" != 1 ] || [ "$race_taken" != 1 ]; then
+  echo "  ⛔ the launchers' own stderr, which this arm used to discard (it names the gate that refused):"
+  for race_tag in a b; do
+    printf '     launcher %s rc=%s\n' "$race_tag" "$(cat "$T/race-$race_tag.rc" 2>/dev/null)"
+    sed 's/^/       | /' "$T/race-$race_tag.err" 2>/dev/null
+  done
+fi
 assert_eq "$race_ok" "1" "exactly ONE of two concurrent adds for one name succeeds"
 assert_eq "$race_taken" "1" "the other reports the name unavailable (rc 4), not a second registration"
 assert_eq "$(count_lines "$CONFIG_LOG")" "1" "config.sh ran exactly ONCE for that name"

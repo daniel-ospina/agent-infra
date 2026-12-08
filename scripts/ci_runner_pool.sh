@@ -1740,7 +1740,29 @@ cmd_add() {
     if [ -e "$dir" ] || [ -L "$dir" ]; then
       err "name-unavailable name=$name path=$dir appeared while this add ran (another pass took it) — use restart"; return 4
     fi
-    err "cannot-act why=template-copy-failed from=$RUNNER_TEMPLATE to=$dir (the instance dir could not be created)"; return 2
+    # ⛔ A REFUSED CLAIM IS NOT A TEMPLATE FAILURE, EVEN IF THE PATH IS GONE BY THE TIME WE RE-READ IT.
+    # The `-e` probe above is a SECOND read, and it is not the one that decided: `mkdir` refused, and
+    # then a winner that claimed this name and RELEASED it in its own window (the eleven paths between
+    # the claim and `start_listener` that `rm -rf "$dir"`) leaves that probe reading an absent path —
+    # so the loser fell through to `template-copy-failed`, a report about a template it never tried to
+    # copy, for a name another pass had just taken. Worse than the false `why=`: the loser's ANSWER
+    # depended on the winner's later fate, so one box condition could make BOTH passes refuse a name
+    # that was free (measured on CI: `exactly ONE of two concurrent adds succeeds (got: 0, want: 1)`,
+    # all four counters zero, 137 ms — neither add reached `config.sh`).
+    # ⛔ SO THE QUESTION IS ASKED AS A POSITIVE MEASUREMENT, NOT AN INFERENCE: create a brand-new
+    # directory beside it. If the parent accepts a fresh name NOW, then `$dir` could not be created for
+    # the only reason that is not about the box — another pass held it — and the answer is "that name is
+    # taken", which is what the loser actually observed. If the parent refuses a fresh name too, the
+    # claim failure IS a box condition and `cannot-act` is the honest report.
+    # ⛔ NOT A LOCK AND NOT A RETRY: the probe carries no `.runner`, so `registered_dirs` never counts it
+    # as a slot, and taking the name here would make the loser a second registration — the exact thing
+    # this arm exists to prevent.
+    probe="$RUNNER_ROOT/.claim-probe.$$.$RANDOM"
+    if mkdir "$probe" 2>/dev/null; then
+      rmdir "$probe" 2>/dev/null || true
+      err "name-unavailable name=$name path=$dir was claimed by another pass and released again while this add ran (mkdir was refused, and the path was already gone when it was re-read) — use restart"; return 4
+    fi
+    err "cannot-act why=template-copy-failed from=$RUNNER_TEMPLATE to=$dir (the instance dir could not be created, and $RUNNER_ROOT refused a fresh directory too, so the failure is the box rather than the name)"; return 2
   fi
   # ⛔ THE CEILING IS RE-READ AFTER THE NAME IS CLAIMED. The gate above is a SNAPSHOT taken before the
   # token mint, so two passes adding DIFFERENT names both clear it and the box ends ABOVE the owner's
