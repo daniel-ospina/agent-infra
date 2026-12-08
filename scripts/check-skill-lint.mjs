@@ -304,15 +304,22 @@ export function visibleSet(skillsDir) {
  * the real one and not a proxy. REPORT-ONLY: it never fails the gate, because a
  * pi-side format change must not redden a repo whose visible set did not move.
  *
- * ⚠️ It is measured with THIS invocation's `<location>` root, and `<location>` is
- * the ABSOLUTE file path, so the figure moves with the length of that root:
- * measured on this tree's 79 visible skills, a 48-character root gives
- * 35 432 B and this worktree's 81-character root gives 38 039 B — the block is
- * `38039 - 79 x (81 - rootLen)`, i.e. ~1 KB per 13 characters of root. Read it
- * as a number to compare against ITSELF over time in one checkout, never as a
- * figure to quote across boxes, and when citing it say which root produced it
- * (#4356 review round 2, finding 2: the previous version of this note quoted an
- * impossible second figure).
+ * ⚠️ NO SINGLE NUMBER IS QUOTABLE ACROSS BOXES. `<location>` is the ABSOLUTE file path,
+ * so the figure moves with the length of the repo root this run was started from. With
+ * this repo's 79 visible skills the block is
+ *
+ *     bytes = 38039 - 79 x (81 - len(absolute repo root))
+ *
+ * i.e. ~1 KB per 13 characters of root. Derive yours instead of trusting one: re-run
+ * and read it off the same line that reports the counts —
+ *
+ *     node scripts/check-skill-lint.mjs --repo .      # "79 visible / N hidden / <bytes> B block"
+ *
+ * Two anchors, both produced that way and both consistent with the formula: a
+ * 41-character root (this worktree, `/home/cmux/agent-infra/.worktrees/fx-4359`) gives
+ * 34 879 B, and a 19-character root gives 33 141 B. Quote the figure WITH its root, or
+ * quote the formula — a bare number here is a claim no reader can reproduce, which is
+ * the #4336 class (#4356 review rounds 2 and 3, finding 2).
  */
 export function registryBlockBytes(visible) {
   const xmlEscape = (s) => s
@@ -596,12 +603,20 @@ export function run(argv, deps = {}) {
       );
       return 2;
     }
-    writeFileSync(
-      decl.file,
-      // Preserve the existing header: a rewrite changes the NAMES, nothing else. Regenerating
-      // the header reverted reviewed corrections (#4356 review round 2, finding 1).
-      renderBaseline(visible, existsSync(decl.file) ? readFileSync(decl.file, 'utf-8') : null),
-    );
+    try {
+      writeFileSync(
+        decl.file,
+        // Preserve the existing header: a rewrite changes the NAMES, nothing else. Regenerating
+        // the header reverted reviewed corrections (#4356 review round 2, finding 1).
+        renderBaseline(visible, existsSync(decl.file) ? readFileSync(decl.file, 'utf-8') : null),
+      );
+    } catch (e) {
+      // `--help` documents 2 for a failed write. Uncaught, this threw and node exited 1 — the
+      // SAME code as "findings found", so a caller could not tell a write failure from a lint
+      // finding (#4356 review round 3, finding 2: a documented exit code the code never returns).
+      console.error(`Error: could not write ${decl.file}: ${e.message}`);
+      return 2;
+    }
     console.log(`Wrote ${decl.file} — ${visible.length} model-visible skill(s), ${blockBytes} B registry block.`);
     return issues.length === 0 ? 0 : 1;
   }

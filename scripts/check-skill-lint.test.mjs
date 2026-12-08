@@ -480,6 +480,48 @@ test("--emit-baseline preserves the existing header — a rewrite touches the NA
   assert.equal(fs.readFileSync(decl(root), "utf8"), after);
 });
 
+test("the COMMITTED declaration is a fixed point of --emit-baseline (byte-identical)", () => {
+  // The arm the review named as missing: an emit round-trip against the real file, not a
+  // synthetic header. The synthetic test above proves preservation; this proves the committed
+  // artifact — every paragraph of reviewed prose, the separator, the trailing newline — comes
+  // back EXACTLY as reviewed. Any renderer that regenerates or reflows the header reddens here,
+  // which is the defect that survived a fix round (#4356 review round 3, blocking finding 1).
+  const committed = fs.readFileSync(path.join(REPO_ROOT, "scripts", "skill-visibility-baseline.tsv"), "utf8");
+  const names = committed
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "" && !l.startsWith("#"));
+  assert.ok(names.length > 50, `expected the real declared set, read ${names.length} names`);
+
+  // Hermetic: the tree is rebuilt from the DECLARED names, so this asserts the renderer against
+  // the committed bytes without depending on the live skills/ tree's contents.
+  const root = tmpRepo(Object.fromEntries(names.map((n) => [n, VALID_SKILL(n)])), null);
+  fs.writeFileSync(decl(root), committed);
+
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 0);
+  assert.equal(
+    fs.readFileSync(decl(root), "utf8"),
+    committed,
+    "--emit-baseline rewrote the committed declaration — the printed remedy must be a no-op on a correct file",
+  );
+});
+
+test("--emit-baseline that cannot write exits 2, not 1 (1 means findings)", () => {
+  // `--help` documents 2 for a failed write. It used to throw, and node exits 1 — the same code
+  // as "lint issues found", so an operator could not tell a write failure from a finding
+  // (#4356 review round 3, finding 2).
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha") }, ["alpha"]);
+  fs.chmodSync(decl(root), 0o444);
+  try {
+    const r = runGate(root, ["--emit-baseline"]);
+    if (process.getuid && process.getuid() === 0) return; // root ignores the mode bits
+    assert.equal(r.status, 2, `want 2 (write failed), got ${r.status}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /could not write/);
+  } finally {
+    fs.chmodSync(decl(root), 0o644);
+  }
+});
+
 test("a skill landing VISIBLE without a baseline update fails, naming it (the incident)", () => {
   const root = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, ["alpha"]);
   const r = runGate(root);
