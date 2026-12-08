@@ -2307,6 +2307,73 @@ assert_eq "$race_taken" "1" "the other reports the name unavailable (rc 4), not 
 assert_eq "$(count_lines "$CONFIG_LOG")" "1" "config.sh ran exactly ONCE for that name"
 assert_eq "$(listeners_for "$RUNNER_ROOT/pi-runner-race")" "1" "and exactly one listener runs"
 
+# ── add: mkdir refused while the path is ABSENT (rc 4, not a template failure) ───────────
+# ⛔ THE rc-4/rc-2 SPLIT ADDED FOR agent-infra#4282 WAS UNASSERTED (review P2-1, #4363): the suite reached
+#   799 assertions with no reference to `name-unavailable`'s released-claim arm and none to `box-unresponsive`,
+#   so reverting `ci_runner_pool.sh` to `main` left it 799/799 green — a behavioural change no assertion could
+#   detect. This arm and the next are that assertion.
+# ⛔ THE SEAM IS A `mkdir` SHIM, AND IT MODELS THE MEASURED WINDOW RATHER THAN FAKING THE READING: another
+#   pass CLAIMS this name (creates it) and RELEASES it again (removes it) before our re-read, so `mkdir` is
+#   refused while `[ -e "$dir" ]` is FALSE. That is exactly the state the pool now asks a question about, and
+#   the ONLY path by which a refused claim legitimately reaches a path that is already gone. A shim that merely
+#   failed without creating anything would also pass — but it would be modelling a parent that cannot create
+#   the path at all, which is the OTHER branch, and the arm would then prove less than it claims. The create is
+#   synchronous, so there is no race here: this arm is deterministic by construction (#4282's requirement —
+#   an arm that reds both ways re-manufactures the flake this PR exists to end).
+# ⛔ PATH IS SET VIA `env`, NOT AS A PREFIX TO `run`. An assignment before a shell FUNCTION call persists in the
+#   calling shell, so `PATH=… run add` would leave this shim on PATH for every later case — a fixture that
+#   silently changes the subject of the rest of the suite.
+echo "── add: mkdir REFUSED and the name released again ──"
+fresh_pool claimrel; reset_logs
+CLAIMREL_MKDIR="$(command -v mkdir)"; CLAIMREL_RMDIR="$(command -v rmdir)"
+mkdir -p "$T/bin-claim"
+cat >"$T/bin-claim/mkdir" <<STUB
+#!/usr/bin/env bash
+# For the ONE path named in FIXTURE_CLAIM_RELEASE: model a claim-and-release (create, remove, refuse).
+# Every other invocation — including the pool's own dot probe — delegates to the real mkdir, so the arm
+# leaves the shipped path of that probe intact.
+if [ "\${1:-}" = "\${FIXTURE_CLAIM_RELEASE:-__unset__}" ]; then
+  "$CLAIMREL_MKDIR" "\$1" 2>/dev/null && "$CLAIMREL_RMDIR" "\$1" 2>/dev/null
+  exit 1
+fi
+exec "$CLAIMREL_MKDIR" "\$@"
+STUB
+chmod +x "$T/bin-claim/mkdir"
+claimrel_name="pi-runner-claimrel"
+out="$(FIXTURE_CLAIM_RELEASE="$RUNNER_ROOT/$claimrel_name" FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 \
+  env PATH="$T/bin-claim:$PATH" bash "$POOL" add --name "$claimrel_name" 2>&1)"; claimrel_rc=$?
+assert_eq "$claimrel_rc" "4" "a refused claim whose path is already gone is name-unavailable (rc 4), not cannot-act"
+assert_contains "$out" "name-unavailable name=$claimrel_name path=$RUNNER_ROOT/$claimrel_name was refused by mkdir" \
+  "and says WHICH reading it made (mkdir refused, path absent at the re-read)"
+assert_omits "$out" "template-copy-failed" \
+  "it does NOT answer with a template failure — this pass never tried to copy a template"
+assert_absent "$RUNNER_ROOT/$claimrel_name" "nothing occupies the instance path"
+assert_absent "$RUNNER_ROOT/.${claimrel_name}x" "and the dot probe was removed, not leaked into the pool"
+assert_eq "$(count_lines "$CONFIG_LOG")" "0" "and config.sh never ran (no token spent, no registration made)"
+
+# ── add: a name whose OWN PATH is over the limit is cannot-act (rc 2) ────────────────────
+# ⛔ THE OTHER HALF OF THE DICHOTOMY, AND THE REASON THE PROBE IS STRICTLY LONGER THAN `$dir`. `valid_name`
+#   sets no length bound, so a 310-character component is a LEGAL name whose own path exceeds NAME_MAX: the
+#   real `mkdir` fails with ENAMETOOLONG, the path is absent at the re-read, and the probe — `${name}x`, TWO
+#   characters LONGER — cannot be created either. That must stay `cannot-act` rc 2. An earlier draft probed a
+#   SHORT fresh sibling, which SUCCEEDED here and reported a too-long name as "taken — use restart": a remedy
+#   that cannot work, which is the class of wrong answer this whole branch exists to stop.
+#   ⚠️ Those two characters also put a narrow band of names (254-255 on a NAME_MAX-255 box) at rc 2 where rc 4
+#   was true. That is residual (a) at the probe in `ci_runner_pool.sh` — documented there, NOT asserted by this
+#   arm: at 310 characters the name's OWN component is already over the limit, which is the case above.
+echo "── add: a name longer than the filesystem allows ──"
+fresh_pool longname; reset_logs
+long_name="pi-runner-$(printf '%0300d' 0 | tr '0' 'x')"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 run add --name "$long_name")"; long_rc=$?
+assert_eq "$long_rc" "2" "a name whose own path is too long is cannot-act (rc 2), never a collision"
+assert_contains "$out" "cannot-act why=template-copy-failed from=" "it keeps the cannot-act line the adapter classifies on"
+assert_contains "$out" "box-unresponsive path=$RUNNER_ROOT" \
+  "and names the PARENT as the unresponsive box, so a length problem is never read as another pass"
+assert_omits "$out" "name-unavailable" "a too-long name is never reported as taken — its remedy could not work"
+assert_absent "$RUNNER_ROOT/$long_name" "nothing was created"
+assert_absent "$RUNNER_ROOT/.${long_name}x" "and the (longer) probe left no directory behind"
+assert_eq "$(count_lines "$CONFIG_LOG")" "0" "and config.sh never ran"
+
 # ── a SYMLINKED instance dir must still read LIVE ────────────────────────────────────────
 # ⛔ `run.sh` resolves its own dir with `cd -P`, so `ps` shows the PHYSICAL path whenever the instance
 #   is reached through a symlink — which the migration population (hand-provisioned dirs) legally is.

@@ -103,6 +103,28 @@ EOF
   printf '%s\n' "$body"
 }
 
+# fake_pool_released <rc> — the pool's NEWEST rc-4 path (agent-infra#4282/#4363 P2-2), quoted from
+# `scripts/ci_runner_pool.sh::add`: `mkdir` was REFUSED and the re-read **measured that the path did not
+# appear**, while a longer fresh path in the same parent WAS creatable — so another pass claimed this name
+# and released it again. ⛔ IT CREATES NOTHING, AND THAT IS THE WHOLE POINT: this is the fact that used to be
+# collapsed into the race sentence ("$DIR appeared during the call") on the strength of `DIR_EXISTED_BEFORE=0`
+# alone. The adapter separates them by re-testing the path AFTER the call, so a fixture that created the dir
+# would model the race instead and leave the release sentence unreachable.
+fake_pool_released() {
+  local rc=$1 body=$TMP/fake-pool-released.sh
+  cat > "$body" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TMP/calls.log"
+name=""
+while [ \$# -gt 0 ]; do case "\$1" in --name) shift; name="\${1:-}" ;; esac; shift; done
+[ -n "\$name" ] || { printf 'fake: no --name on argv\n' >&2; exit 99; }
+printf 'name-unavailable name=%s path=%s/\$name was refused by mkdir and was already absent when it was re-read, while a longer fresh path in %s was creatable — another pass took this name and released it again; retry the add, or pick another name\n' "\$name" "\$RUNNER_ROOT" "\$RUNNER_ROOT" >&2
+exit $rc
+EOF
+  chmod +x "$body"
+  printf '%s\n' "$body"
+}
+
 # fake_pool_saying <rc> <line> — a pool tool that prints ONE line VERBATIM (stderr) and exits rc.
 # The adapter splits the pool's rc-2 family from its rc-3 gate verdict by the pool's own CODE, so the
 # fixture has to reproduce the pool's real shapes byte for byte: `fake_pool` prefixes a human line
@@ -426,6 +448,30 @@ check "…and offering the pool's own restart" 0 0 "restart --name gh-runner-x64
 case "$out" in
   *"rm -rf"*) bad "the race must NEVER prescribe rm -rf over a peer's in-progress registration";;
   *) ok "the race does not prescribe rm -rf over a peer's in-progress registration";;
+esac
+
+# 20b. ⛔ THE OTHER rc-4 FACT, WHICH USED TO GET THE RACE'S SENTENCE (agent-infra#4363 P2-2). The pool now
+# also returns rc 4 when it has MEASURED that `<root>/<name>` did NOT appear (a claim that was released
+# again inside its own window), and `DIR_EXISTED_BEFORE=0` is true of BOTH facts — so the old third arm
+# told the operator "$DIR appeared during the call" about a path the tool had just proved absent, and
+# offered `restart`, which the pool itself refuses when there is no instance dir to restart
+# (`no registration at …`, rc 3). ⛔ THE ASSERTION IS THE POINT: without it, the release path is
+# indistinguishable from the race path and the wrong sentence can come back silently.
+out=$(CI_RUNNER_POOL_TOOL=$(fake_pool_released 4) bash "$SUT" --count 12 --fallback auto 2>&1); rc=$?
+check "rc 4 on a path that did NOT appear is SLOT-UNUSABLE (8) — not a capacity answer, not a failure" 8 "$rc" "guard-refused" "$out"
+check "…naming the CLAIM-AND-RELEASE" 0 0 "claimed by another pass and released again" "$out"
+check "…and saying the path is absent now, which is what was measured" 0 0 "is absent now and was absent before this call" "$out"
+case "$out" in
+  *"appeared during the call"*) bad "the release path must not say the directory appeared — the pool measured that it did not";;
+  *) ok "the release path never claims the directory appeared during the call";;
+esac
+case "$out" in
+  *"restart --name"*) bad "the release path must not prescribe restart — there is no registration to restart, and the pool refuses it (rc 3)";;
+  *) ok "the release path prescribes no restart";;
+esac
+case "$out" in
+  *added=1*) bad "a released claim never claims to have provisioned";;
+  *) ok "a released claim never claims to have provisioned";;
 esac
 
 # 21. ⛔ THE ADAPTER PRESCRIBES `rm -rf` NOWHERE, AND THAT IS A PINNED PROPERTY, NOT A STYLE CHOICE.

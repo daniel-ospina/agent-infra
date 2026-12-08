@@ -178,9 +178,11 @@ unreadable pool tool, disagreeing root/base/repo seams), and a pool rc 2 (`canno
 `cannot-act` — the pool could not measure or could not act on THIS box). It is deliberately NOT 2:
 the caller records a 2 as a capacity answer and exits 0, so a misconfiguration would read as a clean
 pass.
-exit 8 is SLOT UNUSABLE — neither an answer nor a failure. The pool's rc 4 with no `.runner` (a path
-that appeared during the call, a pre-existing path with no registration, or a dangling `.runner`
-link). Nothing was added at that index and the caller SKIPS it for the next free one, so one
+exit 8 is SLOT UNUSABLE — neither an answer nor a failure. The pool's rc 4 with no `.runner`, which
+has FOUR sub-states and four sentences: a path that appeared during the call (a peer won the race), a
+pre-existing path with no registration (a wedge), a dangling `.runner` link, or a name whose claim was
+REFUSED while the path was measured absent — another pass claimed it and released it again. Nothing was
+added at that index and the caller SKIPS it for the next free one, so one
 unusable slot cannot freeze the box's growth, and a lost race is never reported as a capacity
 disagreement (#4004). It is deliberately NOT 2 (not an answer) and NOT 6 (not this box's failure).
 EOF
@@ -399,8 +401,21 @@ case "$rc" in
        err "guard-refused by pool tool for slot $COUNT name=$NAME (nothing added): $DIR/.runner is a SYMLINK with no target — the pool tool reports the slot REGISTERED ('use restart') while runner_autoscale.py's .runner test counts it FREE, so live never moves and this index is re-asked every pass; repair the link or name another slot (this adapter never deletes the path)"
      elif [ "$DIR_EXISTED_BEFORE" -eq 1 ]; then
        err "guard-refused by pool tool for slot $COUNT name=$NAME (nothing added): $DIR existed before this pass without a .runner registration — either a stale leftover from an interrupted add or a peer's add that has not written .runner yet; nothing was added, retry on the next pass. If it is still there with no .runner afterwards, a human must inspect and clear it — this adapter never deletes a path it did not create"
-     else
+     elif [ -e "$DIR" ] || [ -L "$DIR" ]; then
        err "guard-refused by pool tool for slot $COUNT name=$NAME (nothing added): another pass took this slot while this add ran — $DIR appeared during the call; retry on the next pass, or run: bash $POOL_TOOL restart --name $NAME"
+     else
+       # ⛔ THE FOURTH SENTENCE, AND THE ONE THIS ARM WAS MISSING (agent-infra#4363 P2-2). `ci_runner_pool.sh::add`
+       # returns rc 4 from TWO different facts, and this file used to answer both with the sentence above —
+       # *"$DIR appeared during the call"* — for every call where the path was absent beforehand. The pool's
+       # newer rc-4 path (`:1795`) answers when `mkdir` was REFUSED and the re-read **measured that the path did
+       # not appear**: another pass claimed the name and released it again inside its own window, or an operator
+       # removed it. Telling an operator a directory appeared when the tool has just proved it did not is how a
+       # real claim-and-release gets misdiagnosed as a transient, and the remedy above (`restart`) cannot work
+       # there either: the pool refuses `restart` on an absent instance dir (rc 3 `no registration at …`), because
+       # there is no registration TO restart. So: state the absent-both-times reading, and offer only remedies that
+       # exist. The filesystem at THIS point is the discriminator — absent before (`DIR_EXISTED_BEFORE=0`) and
+       # absent now — which is the durable test this file already uses everywhere else.
+       err "guard-refused by pool tool for slot $COUNT name=$NAME (nothing added): the name was claimed by another pass and released again — $DIR is absent now and was absent before this call, so nothing was added here and there is NO registration to restart; retry on the next pass, or pick another slot"
      fi
      # ⛔ ONE CODE FOR ALL THREE, because the caller's action is identical: skip this index, ask for
      # the next free one. 2 would page a human about capacity arithmetic it never answered; 6 would
