@@ -575,6 +575,51 @@ mtime_of() { # <path> — epoch mtime, portable across GNU and BSD stat; empty w
     case "$m" in ''|*[!0-9]*) return 1 ;; *) printf '%s' "$m" ;; esac
 }
 
+# ── the path-list CENSUS: ONE `stat` per CHUNK, never one per file ──────────────────────────────
+# ⛔ THE MEASURED DEFECT THIS EXISTS FOR (2026-12-08, pi-runner-cmux, agent-infra#4361). A runner
+# install holds 26 787 `_diag/*.log` files. `mtime_of` pays TWO `stat` calls per file — BSD `-f %m`
+# first, and on GNU `stat` `-f` is not a format at all but "filesystem status", which SUCCEEDS and
+# prints nine lines of totals, so the `-c %Y` arm ran for EVERY file (the #3434 class) — and each of
+# those sits inside `tb_timeout`, itself a fork. Four process spawns per file, and the newest-log scan
+# ran that over the whole population purely to name ONE file, after which the age loop ran it again.
+#   Measured: four consecutive `--size-trigger --apply` passes (11:17:49Z, 11:47:49Z, 12:17:50Z,
+#   12:47:51Z) each consumed the full 30-minute watchdog (`Consumed 31min 3x.xxx s CPU time`) and freed
+#   0 / 0 / 1135 / 253 MB of the 34 GB this class owns, reporting `candidates=? reaped=?` and
+#   `verdict=fail-closed`. The pass died inside the FIRST install's log loop, so every later install's
+#   cache was unreachable BY CONSTRUCTION — and the box then sat at 87–100% until every shard that
+#   needs headroom died on `OSError: [Errno 28] No space left on device` (`test (b)/(d)/(h)/(j)` red
+#   on main at 949f2c298b).
+# An mtime and an allocated-block count are properties of a PATH LIST, not of one path: one `stat`
+# answers a whole chunk, so a population costs ~n/256 forks instead of 4n. `%b` is the same 512-byte
+# block count `du -sk` is built from, so the size the ledger prints does not change KIND.
+# ⛔ GNU IS PROBED FIRST AND THE ANSWER IS REMEMBERED FOR THE PASS: `-c %Y` FAILS CLEANLY on BSD,
+# while `-f %m` does not fail on GNU — probing the BSD spelling first is what made the cost permanent.
+CENSUS_CHUNK=256
+STAT_FLAVOUR=""
+stat_flavour() { # gnu|bsd — probed ONCE per pass, memoised in STAT_FLAVOUR
+    local m
+    [ -n "$STAT_FLAVOUR" ] || {
+        m="$(tb_timeout 60 "$STAT_BIN" -c '%Y' / 2>/dev/null)"
+        case "$m" in ''|*[!0-9]*) STAT_FLAVOUR=bsd ;; *) STAT_FLAVOUR=gnu ;; esac
+    }
+    printf '%s' "$STAT_FLAVOUR"
+}
+
+stat_census() { # <flavour> <path>... → "<mtime_s> <blocks_512>" per operand, in OPERAND ORDER; rc!=0 = unanswered
+    # ⛔ THE FLAVOUR IS PASSED IN, NOT RESOLVED HERE: this function is called from `$( )`, so a memo it
+    # assigned would die with its subshell and re-probe the host once per chunk. `sweep_scratch` resolves
+    # it ONCE in its own shell and hands it over.
+    local fmt="$1" out
+    shift
+    if [ "$fmt" = gnu ]; then
+        out="$(tb_timeout 60 "$STAT_BIN" -c '%Y %b' "$@" 2>/dev/null)" || return 1
+    else
+        out="$(tb_timeout 60 "$STAT_BIN" -f '%m %b' "$@" 2>/dev/null)" || return 1
+    fi
+    case "$out" in ''|*[!0-9[:space:]]*) return 1 ;; esac
+    printf '%s\n' "$out"
+}
+
 # ── the process census: ONE read for the pass, and a FRESH one before every removal ─────────────
 # A per-install `ps` would be N walks of the same table on a 12-runner box; and a census that cannot
 # answer is not "idle" (see the header), so it is captured once and its failure is sticky.
@@ -1091,6 +1136,9 @@ live_cache_prune() {
 is_install() { [ -f "$1/bin/Runner.Listener" ] || [ -L "$1/bin/Runner.Listener" ]; }
 
 SEEN_INSTALLS=" "
+# Installs whose SCRATCH sink (`_work/_temp`, `_diag`) is still owed a sweep, one path per line, and
+# swept only after EVERY install's cache (the deferral's reason is at the registration site).
+SCRATCH_PENDING=""
 sweep_install() { # <install-dir>
     local d="$1" cache="$1/.cache" sz="" reading cutoff_s cutoff_l f fm newest_log newest_lm _lm
     local _press="" _press_state="none" _defer=""
@@ -1203,14 +1251,38 @@ sweep_install() { # <install-dir>
         log_line "KEPT   $cache reason=absent (this install keeps no cache here — nothing to reclaim)"
     fi
 
-    # ── _work/_temp and _diag/*.log: the install's own scratch, age-bounded ─────────────────────
-    # ⛔ THE IDLE GATE ABOVE IS WHAT MAKES `_work/_temp` SAFE HERE, and it is the whole difference from
-    # `reap-runner-work.sh`, which RETAINS `_temp` because a LIVE job's step script can look stale
-    # while its checkout is fresh (a long step writes once). That reasoning holds for a class whose
-    # only gate is an mtime floor. This class has a second gate — the install has no job in flight —
-    # so an aged entry here belongs to a job that is over, which is precisely the state
+    # ── _work/_temp and _diag/*.log: DEFERRED to `sweep_scratch`, after EVERY install's cache ──────
+    # ⛔ WHY THE SCRATCH ARM MOVES (measured 2026-12-08, agent-infra#4361). This arm sweeps ONE
+    # population per install — the runner's `_diag/*.log`, 26 787 files on a measured install — and
+    # while it ran HERE, interleaved with the cache arm, the cache of every LATER install was
+    # unreachable by construction. Four consecutive `--size-trigger --apply` passes consumed the full
+    # 30-minute watchdog inside the FIRST install's log loop and freed 0 / 0 / 1135 / 253 MB of the
+    # 34 GB this class owns; the 12.8 GB / 10.1 GB / 10.1 GB caches on installs 3, 4 and 6 were never
+    # reached, and with the box at 87–100% every shard that needs headroom died on
+    # `OSError: [Errno 28] No space left on device`. So the bytes that decide whether the box can run
+    # a job are reclaimed FIRST (`for d in $INSTALL_DIRS` above, then the shared roots), and the
+    # population that merely tidies an install's own logs follows last.
+    # ⛔ THE TOCTOU GATE IS NOT WEAKENED BY THE DEFERRAL: `reap_one` re-probes the process census
+    # immediately before every removal, so an install that starts a job between the two phases loses
+    # nothing — exactly as it loses nothing when a job starts mid-cache-arm.
+    SCRATCH_PENDING="${SCRATCH_PENDING}${d}
+"
+    return 0
+}
+
+# ── the installs' own SCRATCH sink, swept AFTER every cache (see the deferral's reason above) ────
+sweep_scratch() { # <install-dir>
+    local d="$1" cutoff_s cutoff_l f fm sz newest_log newest_lm _lm _kb _bad _sf
+    local i=0 line part census_ok=1
+    local -a logs=() log_mt=() log_kb=()
+    # ⛔ THE IDLE GATE IN `sweep_install` IS WHAT MAKES `_work/_temp` SAFE HERE, and it is the whole
+    # difference from `reap-runner-work.sh`, which RETAINS `_temp` because a LIVE job's step script can
+    # look stale while its checkout is fresh (a long step writes once). That reasoning holds for a
+    # class whose only gate is an mtime floor. This class has a second gate — the install has no job in
+    # flight — so an aged entry here belongs to a job that is over, which is precisely the state
     # `reap-runner-work.sh` refuses to reason about at all. `_diag` is the same trade with the runner's
-    # own listener logs (they are diagnostics, never inputs of a job).
+    # own listener logs (they are diagnostics, never inputs of a job). Only installs that were idle
+    # when `sweep_install` read the census reach this function at all.
     cutoff_s=$(( $(now) - SCRATCH_DAYS * 86400 ))
     for f in "$d/_work/_temp"/*; do
         [ -e "$f" ] || [ -L "$f" ] || continue
@@ -1234,30 +1306,71 @@ sweep_install() { # <install-dir>
     # the box lost the diagnostics an operator needs for the NEXT failure. Exactly one file per install
     # is kept — the newest, which is the one a live listener holds — and the older, closed logs under
     # here are still reaped on the same age bound.
-    newest_log=""; newest_lm=-1
+    # ⛔ AND THE POPULATION IS CENSUSED IN CHUNKS, NOT ONE `stat` PER FILE (see `stat_census`):
+    # mtime and allocated blocks for every log arrive from ~n/256 forks, so the scan that USED to eat
+    # the whole pass budget now costs a handful of processes. The per-file `mtime_of` path below is
+    # kept as the FAIL-SAFE for a census that did not answer — never as the plan: nothing is removed on
+    # a census that failed.
     for f in "$d/_diag"/*.log; do
         [ -e "$f" ] || [ -L "$f" ] || continue
-        _lm="$(mtime_of "$f")" || continue
-        [ "$_lm" -gt "$newest_lm" ] && { newest_lm="$_lm"; newest_log="$f"; }
+        logs+=("$f")
     done
-    for f in "$d/_diag"/*.log; do
-        [ -e "$f" ] || [ -L "$f" ] || continue
-        [ -L "$f" ] && { KEPT=$((KEPT + 1)); log_line "KEPT   $f reason=symlink (never followed in a delete path)"; continue; }
-        fm="$(mtime_of "$f")" || { UNMEASURABLE=$((UNMEASURABLE + 1))
-            log_line "KEPT   $f reason=unmeasurable-mtime (the age gate could not answer; NOT removed)"; continue; }
-        if [ "$fm" -gt "$cutoff_l" ]; then
-            KEPT=$((KEPT + 1))
-            log_line "KEPT   $f reason=too-young (newer than ${LOG_DAYS}d)"
-            continue
-        fi
-        if [ -n "$newest_log" ] && [ "$f" = "$newest_log" ]; then
-            KEPT=$((KEPT + 1))
-            log_line "KEPT   $f reason=newest-log (the listener's CURRENT log: held open, so unlinking it reclaims no bytes and costs the next failure its diagnostics; the aged-and-closed logs beside it are still reaped)"
-            continue
-        fi
-        sz="$(du_mb "$f")" || sz=""
-        reap_one "$f" "${sz:-?}" diag "$d"
-    done
+    if [ "${#logs[@]}" -gt 0 ]; then
+        _sf="$(stat_flavour)"
+        while [ "$i" -lt "${#logs[@]}" ]; do
+            part="$(stat_census "$_sf" "${logs[@]:$i:$CENSUS_CHUNK}")" || { census_ok=0; break; }
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                log_mt+=("${line%% *}")
+                log_kb+=("${line##* }")
+            done <<< "$part"
+            i=$(( i + CENSUS_CHUNK ))
+        done
+        if [ "${#log_mt[@]}" -ne "${#logs[@]}" ] || [ "${#log_kb[@]}" -ne "${#logs[@]}" ]; then census_ok=0; fi
+        [ "$census_ok" = 1 ] || { log_mt=(); log_kb=(); }
+        newest_log=""; newest_lm=-1
+        i=0
+        for f in "${logs[@]}"; do
+            if [ "$census_ok" = 1 ]; then _lm="${log_mt[$i]}"
+            else _lm="$(mtime_of "$f")" || _lm=""; fi
+            i=$(( i + 1 ))
+            case "$_lm" in ''|*[!0-9]*) continue ;; esac
+            [ "$_lm" -gt "$newest_lm" ] && { newest_lm="$_lm"; newest_log="$f"; }
+        done
+        i=0
+        for f in "${logs[@]}"; do
+            if [ "$census_ok" = 1 ]; then fm="${log_mt[$i]}"; _kb="${log_kb[$i]}"; else fm=""; _kb=""; fi
+            i=$(( i + 1 ))
+            [ -L "$f" ] && { KEPT=$((KEPT + 1)); log_line "KEPT   $f reason=symlink (never followed in a delete path)"; continue; }
+            if [ "$census_ok" = 1 ]; then
+                _bad=0
+                case "$fm" in ''|*[!0-9]*) _bad=1 ;; esac
+                case "$_kb" in ''|*[!0-9]*) _bad=1 ;; esac
+                if [ "$_bad" = 1 ]; then
+                    UNMEASURABLE=$((UNMEASURABLE + 1))
+                    log_line "KEPT   $f reason=unmeasurable-mtime (the age gate could not answer; NOT removed)"; continue
+                fi
+                # `%b` is 512-byte blocks; `du -sk` reports KiB and `du_mb` divides to MiB, so
+                # `blocks / 2048` is the same reading in the same unit the ledger already prints.
+                sz=$(( _kb / 2048 ))
+            else
+                fm="$(mtime_of "$f")" || { UNMEASURABLE=$((UNMEASURABLE + 1))
+                    log_line "KEPT   $f reason=unmeasurable-mtime (the age gate could not answer; NOT removed)"; continue; }
+                sz="$(du_mb "$f")" || sz=""
+            fi
+            if [ "$fm" -gt "$cutoff_l" ]; then
+                KEPT=$((KEPT + 1))
+                log_line "KEPT   $f reason=too-young (newer than ${LOG_DAYS}d)"
+                continue
+            fi
+            if [ -n "$newest_log" ] && [ "$f" = "$newest_log" ]; then
+                KEPT=$((KEPT + 1))
+                log_line "KEPT   $f reason=newest-log (the listener's CURRENT log: held open, so unlinking it reclaims no bytes and costs the next failure its diagnostics; the aged-and-closed logs beside it are still reaped)"
+                continue
+            fi
+            reap_one "$f" "${sz:-?}" diag "$d"
+        done
+    fi
     return 0
 }
 
@@ -1514,6 +1627,21 @@ done
 for p in $SHARED_DIRS; do
     sweep_shared "$p"
 done
+
+# ── the SCRATCH sink LAST: every install's cache and the shared roots are already swept ─────────
+# ⛔ THE ORDER IS THE FIX, not a cleanup (agent-infra#4361). The scratch arm sweeps one huge
+# population per install (26 787 `_diag/*.log` files measured) and it used to run interleaved with the
+# cache arm, so a pass that ran out of budget inside install 1's log loop never reached install 6's
+# 10 GB cache at all — 34 GB resident while the box filled and every shard on it died on ENOSPC. What
+# runs last is what loses the budget, and an install's own diagnostics are the right thing to lose it
+# to. `SCRATCH_PENDING` was filled by `sweep_install` for exactly the installs whose liveness it read
+# as idle, and `reap_one` still re-probes the census immediately before every removal.
+if [ -n "$SCRATCH_PENDING" ]; then
+    while IFS= read -r _sd; do
+        [ -n "$_sd" ] || continue
+        sweep_scratch "$_sd"
+    done <<< "$SCRATCH_PENDING"
+fi
 # ⛔ A SHARED ROOT THAT MATCHED NOTHING IS PRINTED, NOT ASSUMED AWAY (#4169 review, P1). The class's
 # durable half moves every pooled install's writes into ONE root the pool derives
 # (`$RUNNER_ROOT/_cache`), so a box whose pool root lands outside this seam's globs has its bytes one

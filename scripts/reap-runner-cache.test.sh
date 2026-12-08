@@ -1652,7 +1652,7 @@ apply_mutation "$OWNER" "$MUT_M" 's/^    case "\$sz" in .*shared-root reading jo
     || { printf '  ❌ mutation M could not be applied (the shared-root accumulate moved)\n'; mut_ok=0; }
 # ⛔ N — the newest `_diag` log is no longer kept (an open file's unlink reclaims nothing and loses the
 # diagnostics of the next failure).
-apply_mutation "$OWNER" "$MUT_N" 's/^        if \[ -n "\$newest_log" \] && \[ "\$f" = "\$newest_log" \]; then$/        if false; then/' \
+apply_mutation "$OWNER" "$MUT_N" 's/^            if \[ -n "\$newest_log" \] && \[ "\$f" = "\$newest_log" \]; then$/            if false; then/' \
     || { printf '  ❌ mutation N could not be applied (the newest-log keep moved)\n'; mut_ok=0; }
 # ⛔ O — the ARGV-INDEPENDENT `_work` witness is deleted (the pre-fix shape: only a literal listener
 # argv could make a job visible).
@@ -1690,7 +1690,7 @@ apply_mutation "$OWNER" "$MUT_U" 's/^    if \[ -n "\$INSTALL_DIRS" \]; then$/   
 # none for the log bound, so DELETING the log gate was invisible: the row that named it was kept by the
 # newest-log arm instead (#4169 review, P2). `case_b` now asserts an OLDER young log beside a newer one,
 # which only this gate can keep.
-apply_mutation "$OWNER" "$MUT_B3" 's/^        if \[ "\$fm" -gt "\$cutoff_l" \]; then$/        if false; then/' \
+apply_mutation "$OWNER" "$MUT_B3" 's/^            if \[ "\$fm" -gt "\$cutoff_l" \]; then$/            if false; then/' \
     || { printf '  ❌ mutation B3 could not be applied (the _diag age gate moved)\n'; mut_ok=0; }
 # ⛔ V — the ATOMIC removal: `mv` out of the way, then free. Neutering the rename is the pre-fix
 # check-then-act (nothing is moved, so nothing may be deleted either).
