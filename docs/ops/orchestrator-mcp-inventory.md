@@ -2,7 +2,8 @@
 
 **Status:** Phase 1 deliverable. Ships **no code**. Phase 2 does not start until this document is
 reviewed. **What Phase 2 actually ships is 11 tools expressed as 12 MCP names** — 10 new names plus an
-*extension* of the two already-shipped ones (§5.9) — in one PR, one CI run. The 14 rows below are the
+*extension* of the two already-shipped ones (§5.9) — in one PR, one CI run. **The surface is 12 tools /
+13 names since #4340** (`fleet.branch_watch`, §5.10b). The 14 rows below are the
 issue's original list; three of them do not ship as tools (#8 dropped, #2 merged into #1, #11 deferred)
 and the reasons are file evidence, not preference.
 
@@ -986,8 +987,9 @@ already produce**, and it must be expressible as a delta rather than a re-implem
 **Plus, as prerequisites rather than tools:** the F3 landings (`fleet-report.py`, `orch-checkpoint.sh`,
 **and its launchd template**, `lane-verdict.py`), and the `safe-send.sh` print-mode refusal plus its
 `4 → DELIVERED-NOT-CONSUMED` carry-forward (§5.0 V8). ⛔ **`lane_status` is therefore not a 12th name and
-not a 13th tool** — it is the delta on the pair, which is why the counts in this document are "11 tools /
-12 names" and never "12 tools" or "13 tools".
+not a 13th tool** — it is the delta on the pair, which is why the counts for Phase 2 are "11 tools /
+12 names" and never "12 tools" or "13 tools". (#4340 adds a genuine twelfth tool later — see §5.10b —
+so the CURRENT surface is 12 / 13; the arithmetic above is Phase 2's and is left as it was decided.)
 
 **What this saves, stated concretely:** one tool that would have been a third delivery path (#8), one tool
 that is a rendering of another (#2), one tool that would have been a second lane-state vocabulary (#1 as a new
@@ -999,8 +1001,8 @@ reaper (#9).
 
 ## 5.10 PHASE 2 AS IMPLEMENTED — the mapping, and what it did NOT do
 
-**Shipped surface: 11 tools / 12 MCP names** (§5.9), in `mcp-servers/orchestrator/server.py`, every tool a
-wrapper over a tracked implementation. Nothing here re-derives another module's answer; where a module could
+**Shipped surface: 12 tools / 13 MCP names** (§5.9 + §5.10b), in `mcp-servers/orchestrator/server.py`, every
+tool a wrapper over a tracked implementation. Nothing here re-derives another module's answer; where a module could
 not answer the tool's own signature, the missing half was written **into that module**, once.
 
 | tool (MCP name) | wraps | what Phase 2 WROTE (the `PARTIAL` half) |
@@ -1016,6 +1018,7 @@ not answer the tool's own signature, the missing half was written **into that mo
 | `pr.closure_audit` (**row 12**) | `gh pr view --json closingIssuesReferences` + each issue's live `state` | the **comparison** nothing else makes: `closed` / `still_open` / `mentioned_but_not_closing`, with “a mention is not a closure” as a field |
 | `fleet.reminder` (**row 13**) | `merge-reminder.py` (`--install-timer` / `--uninstall-timer` / `--interval`) | a **file-backed queue** under the state dir (atomic write), `set`/`list`/`cancel` as one tool |
 | `fleet.beat_checkpoint` (**row 14**) | `report.sh` (**the loop-safe read path**), `cycle-record.sh::cycle_verdict` / `cycle_record_write` | the typed read (report + verdict, `ABSENT` never `HEALTHY`) and the typed write — **no third checkpoint reader** |
+| `fleet.branch_watch` (**#4340**, §5.10b) | `tools/fleet/branch_watch.py` (new, `status`/`notify`), `scripts/lib/cmux-dispatch-path.sh` (the ONE dispatcher resolver) | **the primitive itself**, because no existing module could answer "has this branch been pushed": one targeted `ls-remote --heads` per branch, a `(pane, branch) -> sha` record, and the dispatcher's five exit codes as the recording rule |
 
 **Declared, not done — with the reason, because a silent omission is the failure this whole issue is about:**
 
@@ -1054,6 +1057,35 @@ name, which is the shape §5.9 sanctions. Three properties are pinned in `test_s
 non-JSON document from a successful run is a PARSE failure, not a command failure), `S18` (an unrequested
 pool is `UNMEASURED(pool + not requested)`, never an absent key — an omitted reading is not a clean one).
 
+**§5.10b — `fleet.branch_watch` (#4340), the twelfth tool.** The owner asked for a **branch watcher**: a
+session that says "I'll check back when any of my lanes pushes" had no mechanism behind it, because a pi
+turn starts only when something sends the pane a message. Recorded here because the MCP-surface rule
+requires a surface change to be recorded where the next reader looks, and because the count moved.
+
+- **NEW TOOL, NOT AN ARM OF `fleet.reminder` — and that was the question the issue told us to decide.**
+  `fleet.reminder`'s schema is `{action: set|list|cancel, id, message, due_at, every_s, install_timer}`, a
+  CLOCK-shaped record whose implementation is a durable queue plus a launchd/systemd **timer**. A branch
+  trigger has no `due_at`, no `id`, and must not acquire a timer — the caller's clock is the trigger — so
+  an arm would have put a branch event inside the one surface that owns a daemon.
+- **Wraps `tools/fleet/branch_watch.py`** (new, farmed to `scripts/fleet/`) and
+  `scripts/lib/cmux-dispatch-path.sh` (the #1957 resolver — never a literal path, and the same resolver
+  supplies the >= 3.12 interpreter the dispatcher needs). One targeted `git ls-remote --heads <remote>
+  refs/heads/<branch>` per branch, ≤ 20 per call, no fetch, no worktree, no graph, no `gh`.
+- **ONE name, two ops, and the asymmetry is the point.** `op: status` writes nothing, so `--read-only`
+  still answers it; `op: notify` is the mutating arm and is refused with a typed `read-only`. Splitting
+  them into two names would have made that statement impossible to express. `repo` is **required** with
+  no default: this server's cwd is `$AGENT_INFRA_PATH`, so an implicit repo would answer about a
+  different repo than the caller asked about.
+- **The recording rule is the dispatcher's own contract**: the sha is written to
+  `$ORCH_MCP_STATE_DIR/branch-watch.json` **only** on a `consumed` verdict (exit 0). `queued` (4),
+  `sent-but-not-consumed` (1) and transport (3) record nothing, so the next poll retries. ⚠️ **Named
+  residual:** `queued` IS delivery, so a retry can produce a duplicate nudge for one shove; recording it
+  instead would lose the nudge on the #7743 wedge, where the pane cannot end its turn. A duplicate costs
+  a poll, a lost nudge costs the mechanism — and `delivered` travels in the payload so a caller can see
+  the difference.
+- **NOT done, per the issue's mandate:** no daemon, no timer, no CI job, no required check, no watch
+  mode, no retry/backoff policy of its own, no general event bus. One check and one nudge.
+
 **Still not on this surface, and deliberately so:** the CI queue composition (`ci_queue_health.py` lives in
 the product repo) and the heartbeat's CADENCE measurement (in-band rate / worst gap / missed sends —
 `fleet.reminder` owns delivery and its timer lifecycle, not a cadence statistic). Both are named in #2921's
@@ -1069,6 +1101,7 @@ definition-of-done and remain open there.
 | 4 | `test_I4a_…`, `test_I4b_…` | STALE CLOCK — a future stamp is **clamped** (never `-4m ago`), and every census figure carries `measured_at` + `source` |
 | 5 | `test_I5a_…`, `test_I5b_…` | a missing wrapped module **refuses to start** (rc 3, naming it); `deployed_drift` is `unknown`, never a pass; a one-byte change to a module changes its sha256 |
 | 6 | `test_I6_…` | MUTATION, **RED FIRST** — `git show b54b117fc:scripts/beta-progress.py` renders a negative age and HEAD clamps it, both executed |
+| surface delta | `test_S21_…` | `fleet.branch_watch` (#4340) is ONE name with a read-only arm and a mutating arm: `--read-only` still ANSWERS `status` and refuses only `notify`; `repo` is never implicit; an unreadable remote is `UNMEASURED` + `isError`, never `present: false` |
 | annotations | `test_S3_…` | every tool declares **all four** annotations; `box.exec` is `destructive + openWorld`; the surface is EXACTLY the approved 12 names |
 
 **The two capacity calibrations are implemented as TWO rows, not one** (§10.1): `fleet.census` reports
