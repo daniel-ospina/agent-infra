@@ -86,7 +86,10 @@ PLIST_DIR="$ROOT/templates/launchd"
 units_seen=0
 violations=0
 v() { printf '❌ %s\n' "$1"; violations=$((violations + 1)); }
-say() { [ "$VERBOSE" = 1 ] && printf '%s\n' "$1"; return 0; }
+# ⛔ NOT `say`. macOS ships /usr/bin/say (text-to-speech): a helper with that name that is ever
+# missing — a slice of this file executed in a fresh shell, a stale worktree — does not log, it
+# SPEAKS the audit line aloud (#2910). The name is `log_line`, the one print helper this repo uses.
+log_line() { [ "$VERBOSE" = 1 ] && printf '%s\n' "$1"; return 0; }
 
 # A marker must be in the unit's own text (the SAME file that carries the directive) — a justification
 # parked in a README is invisible to the operator reading the unit under `systemctl cat`.
@@ -140,13 +143,13 @@ for f in "${unit_files[@]}"; do
         "" )
             # No directive at all: control-group is systemd's default, which is what we want. Say so
             # rather than treating absence as a violation — absence is the CORRECT state.
-            say "  $name: (no KillMode= — inherits control-group, the default)" ;;
+            log_line "  $name: (no KillMode= — inherits control-group, the default)" ;;
         control-group|mixed)
             # `mixed` sends SIGTERM to the main process only and SIGKILL to the whole cgroup — it is
             # not the anti-pattern (the cgroup IS collected), so it is not refused here. It is
             # reported because #2402 measured it killing the shared tmux server, which is a reason to
             # prefer `process` on the two units that own one, not a violation of this audit.
-            say "  $name: KillMode=$effective (cgroup collected)" ;;
+            log_line "  $name: KillMode=$effective (cgroup collected)" ;;
         process )
             just="$(marker_re KILLMODE-PROCESS-JUSTIFIED "$f")"
             cont="$(marker_re KILLMODE-CONTAINMENT "$f")"
@@ -163,9 +166,9 @@ for f in "${unit_files[@]}"; do
    systemd will collect them — the 16-day / 1.5-core leak #1142 measured. Name the mechanism that
    DOES own them (the dispatcher's own scope, the pi pool reaper, tmux session teardown, …)."
             fi
-            [ -n "$just" ] && [ -n "$cont" ] && say "  $name: KillMode=process JUSTIFIED + CONTAINED"
-            [ -n "$just" ] && [ -n "$cont" ] && say "    $just"
-            [ -n "$just" ] && [ -n "$cont" ] && say "    $cont"
+            [ -n "$just" ] && [ -n "$cont" ] && log_line "  $name: KillMode=process JUSTIFIED + CONTAINED"
+            [ -n "$just" ] && [ -n "$cont" ] && log_line "    $just"
+            [ -n "$just" ] && [ -n "$cont" ] && log_line "    $cont"
             ;;
         * )
             v "$name: unrecognised KillMode='$effective'. Only control-group (the default), mixed and
@@ -188,10 +191,10 @@ for r in "$ROOT/scripts/install-controller-service.sh" "$ROOT/scripts/install-re
         if [ -z "$just" ] || [ -z "$cont" ]; then
             v "$rn emits or asserts KillMode=process without both markers (justified=${just:+yes}${just:-no}, containment=${cont:+yes}${cont:-no})."
         else
-            say "  $rn: renders KillMode=process — JUSTIFIED + CONTAINED"
+            log_line "  $rn: renders KillMode=process — JUSTIFIED + CONTAINED"
         fi
     else
-        say "  $rn: (no KillMode=process)"
+        log_line "  $rn: (no KillMode=process)"
     fi
 done
 

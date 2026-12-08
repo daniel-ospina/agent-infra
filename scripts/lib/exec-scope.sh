@@ -102,7 +102,11 @@ QUIET="${EXEC_SCOPE_QUIET:-0}"
 SELF_PID=$$
 SELF_PGID="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')"
 
-say() { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
+# ⛔ NOT `say`. macOS ships /usr/bin/say (text-to-speech), so a helper with that name that is ever
+# missing — a slice of this file run in a fresh shell, a pre-fix worktree — SPEAKS the reading aloud
+# instead of logging it (#2910). `log_line` is the print helper this file defines for itself; it is a
+# file-scope function here, so any fragment must stub it (scripts/lib/frag-stubs.sh's FRAG_STUBS does).
+log_line() { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
 warn() { printf '%s\n' "$*" >&2; }
 die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 2; }
 
@@ -169,10 +173,10 @@ sweep_group() { # <pgid> -> 0 clean, 1 survivors; ALWAYS prints the reading
         return 1
     fi
     before="$(group_members "$g" | wc -l | tr -d ' ')"
-    say "EXEC-SCOPE sweep pgid=$g members=$before live=$(group_alive "$g" && echo yes || echo no)"
+    log_line "EXEC-SCOPE sweep pgid=$g members=$before live=$(group_alive "$g" && echo yes || echo no)"
     [ "$QUIET" = 1 ] || group_members "$g" | sed 's/^/    member /'
     if ! group_alive "$g"; then
-        say "  ✅ group $g is already gone — nothing to signal"
+        log_line "  ✅ group $g is already gone — nothing to signal"
         return 0
     fi
     # ⛔ THE SIGNALS GO TO THE GROUP AND NOT TO THE MEMBER PIDS. Signalling members by pid is exactly
@@ -186,7 +190,7 @@ sweep_group() { # <pgid> -> 0 clean, 1 survivors; ALWAYS prints the reading
         i=$((i + 1))
     done
     if group_alive "$g"; then
-        say "  ⏱ group $g survived TERM for ${GRACE}s — escalating to KILL"
+        log_line "  ⏱ group $g survived TERM for ${GRACE}s — escalating to KILL"
         kill -KILL -- "-$g" 2>/dev/null
         sleep 0.2
     fi
@@ -196,7 +200,7 @@ sweep_group() { # <pgid> -> 0 clean, 1 survivors; ALWAYS prints the reading
         group_members "$g" | sed 's/^/       survivor /' >&2
         return 1
     fi
-    say "  ✅ group $g collected (members before: ${before})"
+    log_line "  ✅ group $g collected (members before: ${before})"
     return 0
 }
 
@@ -259,10 +263,10 @@ cgroup_enter_and_exec() { # <cg> <cmd...> — writes own pid into cgroup.procs, 
 
 cgroup_teardown() { # <cg> -> 0 clean, 1 survivors; prints the reading
     local cg="$1" procs
-    [ -d "$cg" ] || { say "  ✅ cgroup $cg already gone"; return 0; }
+    [ -d "$cg" ] || { log_line "  ✅ cgroup $cg already gone"; return 0; }
     procs="$(wc -l < "$cg/cgroup.procs" 2>/dev/null | tr -d ' ')"
     if [ -w "$cg/cgroup.kill" ]; then
-        say "EXEC-SCOPE cgroup-teardown path=$cg members_before=${procs:-unreadable} primitive=cgroup.kill"
+        log_line "EXEC-SCOPE cgroup-teardown path=$cg members_before=${procs:-unreadable} primitive=cgroup.kill"
         # `cgroup.kill` is the atomic whole-subtree SIGKILL (cgroup v2, kernel 5.14+). It is the ONLY
         # correct primitive here: it cannot be escaped by `setsid`, and it does not depend on a pid
         # list read a moment earlier.
@@ -271,7 +275,7 @@ cgroup_teardown() { # <cg> -> 0 clean, 1 survivors; prints the reading
         # A kernel/tree without cgroup.kill: fall back to signalling the pids read from cgroup.procs.
         # STATED LIMIT — this is the pid-list shape, so a concurrent fork can escape it, and the
         # reading says which primitive ran so a survivor is not mistaken for a clean teardown.
-        say "EXEC-SCOPE cgroup-teardown path=$cg members_before=${procs:-unreadable} primitive=per-pid (DEGRADED)"
+        log_line "EXEC-SCOPE cgroup-teardown path=$cg members_before=${procs:-unreadable} primitive=per-pid (DEGRADED)"
         warn "  $PROG: $cg/cgroup.kill is not writable — falling back to per-pid signalling (a concurrent fork can escape this arm)"
         local p i=0
         while read -r p; do
@@ -299,7 +303,7 @@ cgroup_teardown() { # <cg> -> 0 clean, 1 survivors; prints the reading
         rm -f "$cg/cgroup.procs" "$cg/cgroup.kill" "$cg/cgroup.events" 2>/dev/null
     fi
     rmdir "$cg" 2>/dev/null || { [ -e "$cg" ] && warn "  $PROG: cgroup $cg could not be removed (empty but busy?)"; }
-    say "  ✅ cgroup $cg collected"
+    log_line "  ✅ cgroup $cg collected"
     return 0
 }
 
@@ -341,10 +345,10 @@ run_scoped() {
         # membership is irrelevant once cgroup membership applies — and creating one here would
         # fight a caller that already isolated the shard (`run-bash-shards.sh` runs shards under
         # `set -m`).
-        say "EXEC-SCOPE mechanism=cgroup pid=$$ child-tbd scope=$SCOPE_ID"
+        log_line "EXEC-SCOPE mechanism=cgroup pid=$$ child-tbd scope=$SCOPE_ID"
         cgroup_enter_and_exec "$SCOPE_ID" "$@" &
         CHILD_PID=$!
-        say "EXEC-SCOPE child=$CHILD_PID enters $SCOPE_ID (wrapper stays OUTSIDE the kill subtree)"
+        log_line "EXEC-SCOPE child=$CHILD_PID enters $SCOPE_ID (wrapper stays OUTSIDE the kill subtree)"
         wait "$CHILD_PID"; rc=$?
     else
         # `setpgrp(0,0)` then `exec`: the child keeps perl's pid and already leads its own group, so
@@ -357,18 +361,18 @@ run_scoped() {
         # a suite adopted onto it goes green having executed nothing: the false PASS this whole file
         # exists to prevent, on the arm that most hosts actually use.
         if command -v perl >/dev/null 2>&1; then
-            say "EXEC-SCOPE mechanism=pgroup pid=$$ child-tbd scope=new-group"
+            log_line "EXEC-SCOPE mechanism=pgroup pid=$$ child-tbd scope=new-group"
             perl -e 'setpgrp(0,0); exec @ARGV; exit 124' -- "$@" &
             CHILD_PID=$!
             SCOPE_ID="$CHILD_PID"
-            say "EXEC-SCOPE child=$CHILD_PID pgid=$SCOPE_ID (child leads its own group)"
+            log_line "EXEC-SCOPE child=$CHILD_PID pgid=$SCOPE_ID (child leads its own group)"
             wait "$CHILD_PID"; rc=$?
         elif command -v setsid >/dev/null 2>&1; then
-            say "EXEC-SCOPE mechanism=pgroup pid=$$ child-tbd scope=new-session (setsid)"
+            log_line "EXEC-SCOPE mechanism=pgroup pid=$$ child-tbd scope=new-session (setsid)"
             setsid "$@" &
             CHILD_PID=$!
             SCOPE_ID="$CHILD_PID"
-            say "EXEC-SCOPE child=$CHILD_PID pgid=$SCOPE_ID (setsid)"
+            log_line "EXEC-SCOPE child=$CHILD_PID pgid=$SCOPE_ID (setsid)"
             wait "$CHILD_PID"; rc=$?
         else
             # ⛔ THE DEGRADE IS LOUD, AND IT IS NOT A SCOPE. Without perl or setsid the child stays in
@@ -376,7 +380,7 @@ run_scoped() {
             # The run still happens — refusing to run tests because a tool is missing would be a false
             # block — but nothing is claimed: scope=none, and the teardown says it did nothing.
             warn "  $PROG: neither perl nor setsid on PATH — running in the CALLER's group; NO scope is created and NOTHING is collected (descendants may outlive this run)"
-            say "EXEC-SCOPE mechanism=none pid=$$ scope=none"
+            log_line "EXEC-SCOPE mechanism=none pid=$$ scope=none"
             "$@"
             return $?
         fi
