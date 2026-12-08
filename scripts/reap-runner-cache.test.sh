@@ -1606,6 +1606,7 @@ MUT_P="$T/mut-p.sh"; MUT_Q="$T/mut-q.sh"; MUT_R="$T/mut-r.sh"
 MUT_S="$T/mut-s.sh"; MUT_T="$T/mut-t.sh"; MUT_B2="$T/mut-b2.sh"; MUT_U="$T/mut-u.sh"
 MUT_B3="$T/mut-b3.sh"; MUT_V="$T/mut-v.sh"; MUT_W="$T/mut-w.sh"; MUT_X="$T/mut-x.sh"
 MUT_Y="$T/mut-y.sh"
+MUT_Z="$T/mut-z.sh"; MUT_ZF="$T/mut-zf.sh"
 MUT_CL="$T/mut-cl.sh"; MUT_CU="$T/mut-cu.sh"
 MUT_CS="$T/mut-cs.sh"; MUT_CA="$T/mut-ca.sh"; MUT_CW="$T/mut-cw.sh"
 MUT_CN="$T/mut-cn.sh"; MUT_CD="$T/mut-cd.sh"; MUT_CP="$T/mut-cp.sh"
@@ -1692,6 +1693,10 @@ apply_mutation "$OWNER" "$MUT_U" 's/^    if \[ -n "\$INSTALL_DIRS" \]; then$/   
 # which only this gate can keep.
 apply_mutation "$OWNER" "$MUT_B3" 's/^            if \[ "\$fm" -gt "\$cutoff_l" \]; then$/            if false; then/' \
     || { printf '  ❌ mutation B3 could not be applied (the _diag age gate moved)\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_Z" 's/^CENSUS_CHUNK=256$/CENSUS_CHUNK=1/' \
+    || { printf '  ❌ mutation Z could not be applied (CENSUS_CHUNK moved)\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_ZF" 's/^                CENSUS_CHUNK_FALLBACK=\$((CENSUS_CHUNK_FALLBACK + 1))$/                :/' \
+    || { printf '  ❌ mutation ZF could not be applied (the chunk-fallback counter moved)\n'; mut_ok=0; }
 # ⛔ V — the ATOMIC removal: `mv` out of the way, then free. Neutering the rename is the pre-fix
 # check-then-act (nothing is moved, so nothing may be deleted either).
 apply_mutation "$OWNER" "$MUT_V" 's/^mv_path() { mv -- "\$1" "\$2" 2>\/dev\/null; }$/mv_path() { :; }/' \
@@ -1848,6 +1853,109 @@ expect_fail "CACHE-NOPRUNABLE mutant: the counted keep removed" case_cache_nopru
 expect_fail "CACHE-BUDGET mutant: the cap-truncation report removed (capped=0 over a cut-short prune)" case_cache_budget "$MUT_CT"
 expect_fail "CACHE-EMPTYSEAM mutant: the set-but-empty seam refusal removed (bound silently 0)" case_cache_emptyseam "$MUT_CE"
 expect_fail "CACHE-SKIP mutant: the live arm deleted (the keep stops NAMING the bound)" case_cache_skip "$MUT_A"
+
+printf '\n── the BATCHED census: the population is measured per CHUNK, and one bad operand costs one chunk ──\n'
+# ⛔ WHY THIS CASE EXISTS AT ALL (#4361 review, P2): every other `_diag` fixture holds one or two logs, so
+# none of them crosses `CENSUS_CHUNK=256` and none could tell a batched census from a per-file one — and
+# "per file" IS the defect this change removes (4 process spawns per log = the whole 30-minute pass
+# budget on the measured 26 777-log installs). A case that asserts only which files were reaped cannot
+# see the difference, because both spellings reap the same files; the fixture therefore COUNTS the
+# `stat` invocations through a wrapper and asserts the SHAPE of the population's measurement.
+STAT_COUNT_STUB="$T/stat-count-stub"
+cat >"$STAT_COUNT_STUB" <<'STUB'
+#!/bin/sh
+n=$#
+n=$(( n - 2 ))
+printf '%s\n' "$n" >>"$RC_TEST_STAT_LOG"
+exec stat "$@"
+STUB
+chmod +x "$STAT_COUNT_STUB"
+# A `stat` that CANNOT answer a multi-operand call, for the chunk-fallback arm. GNU `stat` exits 1 when
+# ONE operand cannot be read while still printing the others, so this is the real-world shape (a log
+# that vanished between the glob and the call), not a synthetic one.
+STAT_FLAKY_STUB="$T/stat-flaky-stub"
+cat >"$STAT_FLAKY_STUB" <<'STUB'
+#!/bin/sh
+n=$#
+n=$(( n - 2 ))
+[ "$n" -gt 1 ] && exit 1
+exec stat "$@"
+STUB
+chmod +x "$STAT_FLAKY_STUB"
+
+# ── Z: a population BIGGER THAN ONE CHUNK is censused in batches, and the newest log still survives ─
+case_z() { # <owner-script>
+    local owner="$1" base inst out rc i n=260 singles batches
+    base="$(mktemp -d "$T/z.XXXXXX")"
+    inst="$base/gh-runner-z"
+    mk_install "$inst"
+    # 259 AGED logs (30 d) + one aged-but-NEWEST (8 d, still past the 7-day bound), so the survivor can
+    # only be explained by the newest-log keep — and with 260 entries the population spans two chunks.
+    for i in $(seq 1 259); do
+        printf 'x\n' >"$inst/_diag/Runner_${i}.log"
+        age_path "$inst/_diag/Runner_${i}.log" 30
+    done
+    printf 'newest\n' >"$inst/_diag/Runner_999.log"
+    age_path "$inst/_diag/Runner_999.log" 8
+    idle_work "$inst"
+    mk_ps "$base/ps" "$inst" idle
+    : >"$base/stat.log"
+    out="$(RC_TEST_STAT_LOG="$base/stat.log" REAP_RC_STAT_BIN="$STAT_COUNT_STUB" \
+           RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" \
+           REAP_RC_GLOBS="$base/gh-runner-*" REAP_RC_EXPLICIT=1 \
+           REAP_RC_SHARED_GLOBS="$base/no-shared" REAP_RC_STATE_DIR="$base/state" \
+           bash "$owner" --apply --log-days 7 2>&1)"; rc=$?
+    [ -n "${DRC_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    singles="$(awk '$1 == 1' "$base/stat.log" | wc -l | tr -d ' ')"
+    batches="$(awk '$1 > 1' "$base/stat.log" | wc -l | tr -d ' ')"
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
+    case_check "$([ "$batches" -ge 2 ] && echo 0 || echo 1)" \
+               "the population was censused in BATCHES ($batches multi-operand \`stat\` calls for 260 logs)"
+    case_check "$([ "$singles" -le 1 ] && echo 0 || echo 1)" \
+               "and NOT one \`stat\` per file ($singles single-operand calls — at most the one flavour probe)"
+    case_check "$(grep -qF "KEPT   $inst/_diag/Runner_999.log reason=newest-log" <<<"$out" && echo 0 || echo 1)" \
+               "the newest log — in the FIRST chunk — is still KEPT by name (reason=newest-log)"
+    case_check "$([ -f "$inst/_diag/Runner_999.log" ] && echo 0 || echo 1)" "and it still exists afterwards"
+    case_check "$([ ! -f "$inst/_diag/Runner_1.log" ] && echo 0 || echo 1)" \
+               "while an AGED log from the SECOND chunk was reaped (the whole population was measured)"
+    case_check "$(grep -qF 'candidates=259 ' <<<"$out" && echo 0 || echo 1)" \
+               "and the census counted all 259 candidates (candidates=259)"
+    return $((CASE_FAIL > 0))
+}
+
+# ── ZF: one un-answerable operand re-measures ITS CHUNK, and says so in the journal ─────────────
+case_zf() { # <owner-script>
+    local owner="$1" base inst out rc i
+    base="$(mktemp -d "$T/zf.XXXXXX")"
+    inst="$base/gh-runner-zf"
+    mk_install "$inst"
+    for i in 1 2 3 4 5; do
+        printf 'x\n' >"$inst/_diag/Runner_${i}.log"
+        age_path "$inst/_diag/Runner_${i}.log" 30
+    done
+    printf 'newest\n' >"$inst/_diag/Runner_999.log"
+    age_path "$inst/_diag/Runner_999.log" 8
+    idle_work "$inst"
+    mk_ps "$base/ps" "$inst" idle
+    out="$(REAP_RC_STAT_BIN="$STAT_FLAKY_STUB" \
+           RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" \
+           REAP_RC_GLOBS="$base/gh-runner-*" REAP_RC_EXPLICIT=1 \
+           REAP_RC_SHARED_GLOBS="$base/no-shared" REAP_RC_STATE_DIR="$base/state" \
+           bash "$owner" --apply --log-days 7 2>&1)"; rc=$?
+    [ -n "${DRC_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
+    case_check "$(grep -qF "KEPT   $inst/_diag/Runner_999.log reason=newest-log" <<<"$out" && echo 0 || echo 1)" \
+               "the newest log survives the fallback (reason=newest-log)"
+    case_check "$([ ! -f "$inst/_diag/Runner_1.log" ] && echo 0 || echo 1)" \
+               "and the aged logs are STILL reaped — one un-readable operand does not abandon the population"
+    case_check "$(grep -qF 'census_fallback chunks=1' <<<"$out" && echo 0 || echo 1)" \
+               "the fallback is NAMED in the journal (census_fallback chunks=1), not silent"
+    return $((CASE_FAIL > 0))
+}
+expect_pass "Z  a population bigger than one chunk is censused in BATCHES (not one stat per file)" case_z "$OWNER"
+expect_fail "Z mutant: the batching removed (CENSUS_CHUNK=1 = one stat per file again)"          case_z "$MUT_Z"
+expect_pass "ZF one un-answerable operand re-measures its chunk and the journal says so"        case_zf "$OWNER"
+expect_fail "ZF mutant: the chunk-fallback counter removed (a silent per-file fallback)"        case_zf "$MUT_ZF"
 
 printf '\n── the owner never removes anything it was not asked to ──\n'
 # ⛔ A SCOPE CASE, not a policy one: the owner is handed a tree that contains an install AND an

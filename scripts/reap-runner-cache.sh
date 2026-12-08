@@ -489,6 +489,12 @@ CAPPED=0
 REMAINING=0
 FREED_MB=0
 CACHE_TOTAL_MB=0
+# ⛔ HOW MANY `_diag` ENTRIES THE BATCHED CENSUS COULD NOT ANSWER FOR, so a per-file re-measurement is
+# NAMED in the journal instead of silently costing what the batch exists to remove (#4361 review, P1).
+# `CHUNK_FALLBACK` counts CHUNKS re-measured per operand (the batched call could not answer for that
+# chunk); `FALLBACK` counts entries even that re-measurement could not answer (they stay unmeasurable).
+CENSUS_CHUNK_FALLBACK=0
+CENSUS_FALLBACK=0
 # ⛔ PRUNING IS ITS OWN OUTCOME (#4216): the cache class can now reclaim bytes from an install it did
 # NOT reap whole, so "how many installs had a cache pruned" and "how many bytes that bought" cannot be
 # inferred from `reaped`/`freed_mb` — and `freed_mb` alone would make a 19 GB prune and a 19 GB of
@@ -592,23 +598,29 @@ mtime_of() { # <path> — epoch mtime, portable across GNU and BSD stat; empty w
 # An mtime and an allocated-block count are properties of a PATH LIST, not of one path: one `stat`
 # answers a whole chunk, so a population costs ~n/256 forks instead of 4n. `%b` is the same 512-byte
 # block count `du -sk` is built from, so the size the ledger prints does not change KIND.
-# ⛔ GNU IS PROBED FIRST AND THE ANSWER IS REMEMBERED FOR THE PASS: `-c %Y` FAILS CLEANLY on BSD,
-# while `-f %m` does not fail on GNU — probing the BSD spelling first is what made the cost permanent.
+# ⛔ GNU IS PROBED FIRST, AND THE MEASUREMENT MATTERS MORE THAN THE ORDER (#4361 review, P2). On GNU,
+# `stat -f '%m' <path>` does NOT treat `-f` as a format: it prints the filesystem totals (nine lines on
+# stdout) and exits **1**. So the old two-call `mtime_of` paid TWO `stat` invocations — plus TWO
+# `tb_timeout` wrappers — per file not because the BSD probe "succeeded" but because its OUTPUT was
+# non-numeric and the numeric guard rejected it. BSD's `stat -c '%Y'` fails with EMPTY stdout, so
+# probing `-c` first costs one call on every host and never a wasted second one. Trust only numeric
+# output, whichever spelling produced it.
 CENSUS_CHUNK=256
 STAT_FLAVOUR=""
-stat_flavour() { # gnu|bsd — probed ONCE per pass, memoised in STAT_FLAVOUR
+stat_flavour() { # sets STAT_FLAVOUR to gnu|bsd; prints nothing (a $() would lose the memo)
     local m
-    [ -n "$STAT_FLAVOUR" ] || {
-        m="$(tb_timeout 60 "$STAT_BIN" -c '%Y' / 2>/dev/null)"
-        case "$m" in ''|*[!0-9]*) STAT_FLAVOUR=bsd ;; *) STAT_FLAVOUR=gnu ;; esac
-    }
-    printf '%s' "$STAT_FLAVOUR"
+    [ -n "$STAT_FLAVOUR" ] && return 0
+    m="$(tb_timeout 60 "$STAT_BIN" -c '%Y' / 2>/dev/null)"
+    case "$m" in ''|*[!0-9]*) STAT_FLAVOUR=bsd ;; *) STAT_FLAVOUR=gnu ;; esac
+    return 0
 }
 
 stat_census() { # <flavour> <path>... → "<mtime_s> <blocks_512>" per operand, in OPERAND ORDER; rc!=0 = unanswered
     # ⛔ THE FLAVOUR IS PASSED IN, NOT RESOLVED HERE: this function is called from `$( )`, so a memo it
-    # assigned would die with its subshell and re-probe the host once per chunk. `sweep_scratch` resolves
-    # it ONCE in its own shell and hands it over.
+    # assigned would die with its subshell and re-probe the host once per chunk.
+    # ⛔ AND rc!=0 MAY STILL CARRY USABLE LINES: GNU `stat` prints every operand it COULD read and exits
+    # 1 for the one it could not (a `_diag/*.log` that vanished between the glob and the call). The
+    # caller therefore counts lines per chunk instead of trusting rc — see `sweep_scratch`.
     local fmt="$1" out
     shift
     if [ "$fmt" = gnu ]; then
@@ -1272,9 +1284,9 @@ sweep_install() { # <install-dir>
 
 # ── the installs' own SCRATCH sink, swept AFTER every cache (see the deferral's reason above) ────
 sweep_scratch() { # <install-dir>
-    local d="$1" cutoff_s cutoff_l f fm sz newest_log newest_lm _lm _kb _bad _sf
-    local i=0 line part census_ok=1
-    local -a logs=() log_mt=() log_kb=()
+    local d="$1" cutoff_s cutoff_l f fm sz newest_log newest_lm _lm _kb _bad _sf _f _one _want _got
+    local i=0 line part
+    local -a logs=() log_mt=() log_kb=() chunk=() _cmt=() _ckb=()
     # ⛔ THE IDLE GATE IN `sweep_install` IS WHAT MAKES `_work/_temp` SAFE HERE, and it is the whole
     # difference from `reap-runner-work.sh`, which RETAINS `_temp` because a LIVE job's step script can
     # look stale while its checkout is fresh (a long step writes once). That reasoning holds for a
@@ -1309,54 +1321,77 @@ sweep_scratch() { # <install-dir>
     # ⛔ AND THE POPULATION IS CENSUSED IN CHUNKS, NOT ONE `stat` PER FILE (see `stat_census`):
     # mtime and allocated blocks for every log arrive from ~n/256 forks, so the scan that USED to eat
     # the whole pass budget now costs a handful of processes. The per-file `mtime_of` path below is
-    # kept as the FAIL-SAFE for a census that did not answer — never as the plan: nothing is removed on
-    # a census that failed.
+    # kept as the FAIL-SAFE for a census that did not answer — never as the plan. ⛔ AND THE FAIL-SAFE IS
+    # NOT AN ABSTENTION: a file whose census cells are empty is measured per file and may STILL be
+    # removed on that measurement (the pre-fix path); what never happens is a removal on a number no
+    # probe produced. A chunk that cannot be answered is re-measured ONE OPERAND AT A TIME, so one
+    # vanished log cannot throw the whole population's census away — that fallback would cost exactly
+    # the 4-forks-per-file the batch exists to remove, and with the scratch arm now running LAST it
+    # would spend the budget before any SUMMARY line (#4361 review, P1).
     for f in "$d/_diag"/*.log; do
         [ -e "$f" ] || [ -L "$f" ] || continue
         logs+=("$f")
     done
     if [ "${#logs[@]}" -gt 0 ]; then
-        _sf="$(stat_flavour)"
+        stat_flavour
+        _sf="$STAT_FLAVOUR"
         while [ "$i" -lt "${#logs[@]}" ]; do
-            part="$(stat_census "$_sf" "${logs[@]:$i:$CENSUS_CHUNK}")" || { census_ok=0; break; }
-            while IFS= read -r line; do
+            chunk=("${logs[@]:$i:$CENSUS_CHUNK}")
+            _want="${#chunk[@]}"
+            _cmt=(); _ckb=(); _got=0
+            part="$(stat_census "$_sf" "${chunk[@]}")" && while IFS= read -r line; do
                 [ -n "$line" ] || continue
-                log_mt+=("${line%% *}")
-                log_kb+=("${line##* }")
+                _cmt+=("${line%% *}")
+                _ckb+=("${line##* }")
+                _got=$(( _got + 1 ))
             done <<< "$part"
+            if [ "$_got" -ne "$_want" ]; then
+                # ── the chunk could not be answered WHOLE: re-measure just this chunk, per operand ──
+                CENSUS_CHUNK_FALLBACK=$((CENSUS_CHUNK_FALLBACK + 1))
+                _cmt=(); _ckb=()
+                for _f in "${chunk[@]}"; do
+                    if _one="$(stat_census "$_sf" "$_f")" && [ -n "$_one" ]; then
+                        _cmt+=("${_one%% *}")
+                        _ckb+=("${_one##* }")
+                    else
+                        _cmt+=(""); _ckb+=("")
+                        CENSUS_FALLBACK=$((CENSUS_FALLBACK + 1))
+                    fi
+                done
+            fi
+            log_mt+=("${_cmt[@]}")
+            log_kb+=("${_ckb[@]}")
             i=$(( i + CENSUS_CHUNK ))
         done
-        if [ "${#log_mt[@]}" -ne "${#logs[@]}" ] || [ "${#log_kb[@]}" -ne "${#logs[@]}" ]; then census_ok=0; fi
-        [ "$census_ok" = 1 ] || { log_mt=(); log_kb=(); }
+        if [ "$CENSUS_CHUNK_FALLBACK" -gt 0 ] || [ "$CENSUS_FALLBACK" -gt 0 ]; then
+            log_line "reap-runner-cache: census_fallback chunks=$CENSUS_CHUNK_FALLBACK unmeasured=$CENSUS_FALLBACK (a chunk's batched \`stat\` could not answer — GNU \`stat\` exits 1 for ONE unreadable operand while still printing the rest — so those chunks were re-measured one operand at a time; the rest of the population stayed batched)"
+        fi
         newest_log=""; newest_lm=-1
         i=0
         for f in "${logs[@]}"; do
-            if [ "$census_ok" = 1 ]; then _lm="${log_mt[$i]}"
-            else _lm="$(mtime_of "$f")" || _lm=""; fi
+            _lm="${log_mt[$i]}"
             i=$(( i + 1 ))
-            case "$_lm" in ''|*[!0-9]*) continue ;; esac
+            case "$_lm" in ''|*[!0-9]*) _lm="$(mtime_of "$f")" || continue ;; esac
             [ "$_lm" -gt "$newest_lm" ] && { newest_lm="$_lm"; newest_log="$f"; }
         done
         i=0
         for f in "${logs[@]}"; do
-            if [ "$census_ok" = 1 ]; then fm="${log_mt[$i]}"; _kb="${log_kb[$i]}"; else fm=""; _kb=""; fi
+            fm="${log_mt[$i]}"; _kb="${log_kb[$i]}"
             i=$(( i + 1 ))
             [ -L "$f" ] && { KEPT=$((KEPT + 1)); log_line "KEPT   $f reason=symlink (never followed in a delete path)"; continue; }
-            if [ "$census_ok" = 1 ]; then
-                _bad=0
-                case "$fm" in ''|*[!0-9]*) _bad=1 ;; esac
-                case "$_kb" in ''|*[!0-9]*) _bad=1 ;; esac
-                if [ "$_bad" = 1 ]; then
-                    UNMEASURABLE=$((UNMEASURABLE + 1))
-                    log_line "KEPT   $f reason=unmeasurable-mtime (the age gate could not answer; NOT removed)"; continue
-                fi
-                # `%b` is 512-byte blocks; `du -sk` reports KiB and `du_mb` divides to MiB, so
-                # `blocks / 2048` is the same reading in the same unit the ledger already prints.
-                sz=$(( _kb / 2048 ))
-            else
+            _bad=0
+            case "$fm" in ''|*[!0-9]*) _bad=1 ;; esac
+            case "$_kb" in ''|*[!0-9]*) _bad=1 ;; esac
+            if [ "$_bad" = 1 ]; then
+                # the chunk's fallback could not answer for THIS entry: measure it alone, and keep it
+                # if even that fails (the file may have vanished, which is not a failure to reap).
                 fm="$(mtime_of "$f")" || { UNMEASURABLE=$((UNMEASURABLE + 1))
                     log_line "KEPT   $f reason=unmeasurable-mtime (the age gate could not answer; NOT removed)"; continue; }
                 sz="$(du_mb "$f")" || sz=""
+            else
+                # `%b` is 512-byte blocks; `du -sk` reports KiB and `du_mb` divides to MiB, so
+                # `blocks / 2048` is the same reading in the same unit the ledger already prints.
+                sz=$(( _kb / 2048 ))
             fi
             if [ "$fm" -gt "$cutoff_l" ]; then
                 KEPT=$((KEPT + 1))
