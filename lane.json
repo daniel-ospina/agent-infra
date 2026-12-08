@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "exit_code": null,
+  "heartbeat_at": 1796745058,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-diag-race-1796745058-p3064854-539dfd10",
+  "lease_until": 1796748058,
+  "pid": 3064854,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796745058,
+  "state": "RUNNING",
+  "tag": "diag-race",
+  "worktree": "/home/cmux/agent-infra/.worktrees/diag-race"
+}
