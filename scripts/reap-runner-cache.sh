@@ -587,9 +587,9 @@ mtime_of() { # <path> — epoch mtime, portable across GNU and BSD stat; empty w
 # ⛔ THE MEASURED DEFECT THIS EXISTS FOR (2026-12-08, pi-runner-cmux, agent-infra#4361). A runner
 # install holds 26 787 `_diag/*.log` files. `mtime_of` pays TWO `stat` calls per file — BSD `-f %m`
 # first, and on GNU `stat` `-f` is NOT a format: it treats `'%m'` as a PATH operand, prints the
-# filesystem totals on stdout and exits **1**, so the numeric guard rejected that output and the
-# `-c %Y` arm ran for EVERY file (the #3434 class) — and each of those sits inside `tb_timeout`, itself
-# a fork. Four process spawns per file, and the newest-log scan
+# filesystem totals on stdout (five lines here; version- and filesystem-dependent) and exits **1**, so the
+# numeric guard rejected that output and the `-c %Y` arm ran for EVERY file (the #3434 class) — and each
+# of those sits inside `tb_timeout`, itself a fork. Four process spawns per file, and the newest-log scan
 # ran that over the whole population purely to name ONE file, after which the age loop ran it again.
 #   Measured: four consecutive `--size-trigger --apply` passes (11:17:49Z, 11:47:49Z, 12:17:50Z,
 #   12:47:51Z) each consumed the full 30-minute watchdog (`Consumed 31min 3x.xxx s CPU time`) and freed
@@ -602,8 +602,9 @@ mtime_of() { # <path> — epoch mtime, portable across GNU and BSD stat; empty w
 # answers a whole chunk, so a population costs ~n/256 forks instead of 4n. `%b` is the same 512-byte
 # block count `du -sk` is built from, so the size the ledger prints does not change KIND.
 # ⛔ GNU IS PROBED FIRST, AND THE MEASUREMENT MATTERS MORE THAN THE ORDER (#4361 review, P2). On GNU,
-# `stat -f '%m' <path>` does NOT treat `-f` as a format: it prints the filesystem totals (nine lines on
-# stdout) and exits **1**. So the old two-call `mtime_of` paid TWO `stat` invocations — plus TWO
+# `stat -f '%m' <path>` does NOT treat `-f` as a format: it prints the filesystem totals (five lines on
+# stdout here; version- and filesystem-dependent) and exits **1**. So the old two-call `mtime_of` paid
+# TWO `stat` invocations — plus TWO
 # `tb_timeout` wrappers — per file not because the BSD probe "succeeded" but because its OUTPUT was
 # non-numeric and the numeric guard rejected it. BSD's `stat -c '%Y'` fails with EMPTY stdout, so
 # probing `-c` first costs one call on every host and never a wasted second one. Trust only numeric
