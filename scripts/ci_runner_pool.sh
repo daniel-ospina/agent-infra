@@ -1746,55 +1746,40 @@ cmd_add() {
     # that claimed and released this name inside its own window. Reporting `template-copy-failed` there
     # is a statement about a template this pass never tried to copy, and it hid the one reading that
     # mattered behind a `why=` that points at the wrong subsystem.
-    # ⛔ SO THE QUESTION IS ASKED AS A MEASUREMENT, AND THE MEASUREMENT IS A REAL DICHOTOMY: create a
-    # probe path that is THE SAME NAME WITH A LEADING DOT AND A TRAILING CHARACTER (`.${name}x`). Three
-    # properties are load-bearing and each closes a measured failure of an earlier draft:
-    #   • it is STRICTLY LONGER than `$dir`, so SUCCESS proves that a path of greater length is creatable
-    #     in this parent — length, permissions and free space cannot explain the failure of the SHORTER
-    #     path, and another pass was involved ⇒ `name-unavailable` rc 4. FAILURE keeps `cannot-act` rc 2
-    #     (the parent, or the path length — `valid_name` sets no length bound, so `add --name <300 chars>`
-    #     is a legal name whose own path is over PATH_MAX). A fresh SHORT sibling probe is NOT a dichotomy
-    #     and is not used: it succeeded while the real path was over PATH_MAX, reporting a too-long name
-    #     as "taken — use restart", a remedy that cannot work.
-    #   • it begins with a DOT, and `valid_name` (`:755`) REJECTS a leading dot — so no install THAT `add`
-    #     ITSELF CAN CREATE can occupy the probe path. That is the whole of the provable half, and the
-    #     width matters twice:
-    #       – `registered_dirs` DELIBERATELY enumerates dot installs (`:447-450`, the hand-provisioned
-    #         migration population of #2892), so a HAND-MADE dot install named exactly `.<name>x` is a
-    #         supported pool member and CAN occupy the probe path — and ANY registrable GitHub name can
-    #         live inside it, because occupancy is by DIRECTORY name while the runner's name lives in
-    #         `.runner` (`registration_name`, `:515-516`). So a claim about registrable NAMES is not made
-    #         here: only about directory names this tool mints. If such an install does occupy it, `mkdir`
-    #         fails, the pass takes the conservative rc 2 branch and says so — it does not fabricate rc 4.
-    #       – `"${name}x"` was worse in exactly this dimension: that path is a name `add` itself mints, so
-    #         the collision was reachable from the tool's own normal use, and a registered `<name>x` made
-    #         the pass report `box-unresponsive … not another pass` while another pass was exactly what had
-    #         happened (review round 2, measured).
-    #   • it is a DIRECTORY created and removed with `mkdir`/`rmdir`, NOT a file opened with `>` and
-    #     deleted with `rm -f`. A file probe TRUNCATES and then DELETES an operator's file at that path
-    #     (measured: a plain file at the probe path was gone after the pass) — silent destruction of work,
-    #     which outranks the residual below. `rmdir` removes only an EMPTY directory, and on anything else
-    #     it fails and the pass takes the conservative rc 2 branch.
-    # ⚠️ Residuals, stated rather than claimed away:
-    #   (a) anything already AT the probe path — an empty directory, a file, a hand-made dot install —
+    # ⛔ SO THE QUESTION IS ASKED AS A MEASUREMENT: create `$RUNNER_ROOT/.${name}x` — the same name with a
+    # leading dot and one extra character. Three properties are load-bearing, and each is a fact about THIS
+    # code rather than about a past draft:
+    #   • STRICTLY LONGER than `$dir`, so its creation succeeding proves that a LONGER path is creatable in
+    #     this parent, and only another pass can explain the shorter `$dir` being refused ⇒ rc 4. Its
+    #     creation failing keeps rc 2, which is the correct answer for a name whose own path COMPONENT is
+    #     over NAME_MAX: `valid_name` sets no length bound, so `add --name <256+ chars>` passes the
+    #     validator and then cannot be created.
+    #   • a LEADING DOT, which `valid_name` (`:755`) rejects: no name `add` itself can mint occupies the
+    #     probe path. A HAND-PROVISIONED dot install can (`registered_dirs` enumerates dot installs,
+    #     `:447-450`), and any runner name may live inside it, because occupancy is by DIRECTORY name while
+    #     the runner's name lives in `.runner` (`registration_name`, `:515-516`). That is residual (a).
+    #   • a DIRECTORY, created and removed with `mkdir`/`rmdir` rather than a file opened with `>` and
+    #     unlinked — so a file an operator parked at that path is never truncated. `rmdir` removes only an
+    #     EMPTY directory.
+    # ⚠️ Residuals:
+    #   (a) anything already AT the probe path — a file, an empty directory, a hand-made dot install —
     #       makes `mkdir` fail, so the pass reports rc 2 where rc 4 was true. Fail-closed, and reachable
     #       only with a stale probe or an install `add` cannot mint.
-    #   (b) a pass killed between `mkdir` and `rmdir` leaves a dot directory. While it is readable AND
-    #       searchable it is NOT counted — `registered_dirs` requires `.runner` (`:482`), and a leaked 0755
-    #       probe measures `slots=0`, `status` rc 0, `add` rc 0. ⛔ IT IS COUNTED WHEN THE DIRECTORY HAS NO
-    #       SEARCH BIT: the unreadable arm (`:478-481`) runs BEFORE the `.runner` test, and the exclusion
-    #       inside it (`:479`) only rescues the SEARCHABLE-but-unreadable, marker-less class — so mode 000
-    #       is counted and mode 0111 is not (both measured: 0111 → `slots=0`, `status` rc 0; 000 →
-    #       `slots=1` for the leak ALONE, on a pool with no other install, and `status` rc 2
-    #       `cannot-measure why=instance-unreadable`). A umask that strips owner-exec produces that shape
-    #       (verified: `umask 0777; mkdir` → mode 000). The direction is fail-closed — a phantom slot means
-    #       UNDER-add, and `cannot-measure` instead of a wrong number — but it is a real residual, not a
-    #       non-issue, and round 2 chose a FILE probe for this reason. A directory is kept because `rmdir`
-    #       cannot destroy an operator's file, and silent destruction ranks above a phantom slot that only
-    #       appears on an unusual umask.
+    #   (b) a directory can be LEFT BEHIND — a pass killed between `mkdir` and `rmdir`, or an `rmdir` that
+    #       fails (not fatal: the verdict is about the name, so the pass still returns rc 4). While it is
+    #       readable AND searchable it is not counted, because `registered_dirs` requires `.runner`
+    #       (`:482`). ⛔ WITH NO SEARCH BIT IT IS COUNTED: the unreadable arm (`:478-481`) runs BEFORE that
+    #       test, and its exclusion (`:479`) rescues only the SEARCHABLE-but-unreadable, marker-less class —
+    #       so mode 0111 is not counted and mode 000 is (one slot, and `status` then exits 2
+    #       `cannot-measure why=instance-unreadable`). The direction is fail-closed: a phantom slot means
+    #       UNDER-add, and `cannot-measure` instead of a wrong number. A FILE probe would not have this
+    #       residual; a directory is used because `rmdir` cannot destroy an operator's file, and silent
+    #       destruction of work outranks a phantom slot reachable only on an unusual umask.
     probe="$RUNNER_ROOT/.${name}x"
     if mkdir "$probe" 2>/dev/null; then
-      rmdir "$probe" 2>/dev/null || true
+      # A failed `rmdir` does not change the verdict — the name was taken either way — but it does leave the
+      # directory behind, so the operator is told rather than left to find it.
+      rmdir "$probe" 2>/dev/null || err "probe-left-behind path=$probe (the probe directory could not be removed; it holds no .runner, so it is not counted as a slot while it is readable and searchable — remove it by hand)"
       # ⛔ NOT "use restart": the name was released, so there is no registration TO restart — `restart`
       # on an absent instance dir answers rc 3 `REFUSED … no registration at … — nothing changed`
       # (cmd_restart's absent-dir refusal) on a complete pool, and rc 2 `cannot-measure why=pool-root-incomplete` EARLIER
