@@ -1621,6 +1621,52 @@ jobs:
         # (provenance).
         run: '! grep -rE ''/Users/danielospina/swarm/operations/coordination'' skills/ extensions/ scripts/'
 
+  orphan-pool-gate:
+    # ⛔ ITS OWN JOB, NOT A STEP IN `verify` — AND THE REASON IS THE BOUND, NOT TASTE (#1142, the
+    # #2723/#3121 precedent below applied a second time). This suite was written as a `verify` step
+    # first, and on its first bound check that was refused: `verify` is bounded ONLY by its steps
+    # (deliberately — a job bound's trip is `cancelled`, NON-RED to the rail, #3242), main's #4348
+    # step had already taken Σ to 357 of GitHub's implicit 360-minute ceiling, and the 4-minute step
+    # this change adds makes it 361. `scripts/check-workflow-bounds.mjs` refuses that shape because
+    # the ceiling's trip is `cancelled`: the last few step bounds would be UNREACHABLE, so a
+    # cumulative overrun would land on the non-red conclusion while every individual bound looked
+    # like the red one.
+    #
+    # ⛔ SO THE REMEDY IS THE ONE `verify`'s OWN COMMENT PRESCRIBES — SPLIT THE JOB, NEVER TRIM A
+    # MEASURED BOUND. That comment predicted this exact crossing ("the next step added by ANY lane
+    # that cannot share an existing bound will cross 360 … the remedy is then to SPLIT the verify
+    # job rather than to trim a measured bound"); trimming a 12-run p90 to make arithmetic work
+    # would trade a real timeout for a decorative number, and the 4-minute bound below is not
+    # negotiable — it is this suite's own measured shape, the same size as its `pi`-pool sibling.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+      - uses: actions/setup-python@v5
+        timeout-minutes: 10
+        # ⛔ THIS JOB MUST PIN ITS INTERPRETER, NOT INHERIT ONE. The step below was written inside
+        # `verify`, which provisions 3.12 — so a split that moved the STEP and not the PROVISION
+        # would leave `python3.12` resolving to whatever the runner image happens to ship, and the
+        # gate would exit 127 with its suite never run (the failure class `verdict-pin` was caught
+        # by in the other direction: "`verify` has none of its own to borrow here"). The rail pins
+        # nothing, so the workflow is the only place this can be pinned.
+        with:
+          python-version: '3.12'
+      - name: orphan-pool reaper gate suite (#1142, zero-dep)
+        timeout-minutes: 4
+        # The ORPHAN pool had no suite at all: its decision was five chained conditions inside the
+        # census loop, so a gate could only be exercised by running a census over the live `ps` — i.e.
+        # never. That is how a reaper "existed" for sixteen days while three test children burned 1.5
+        # cores (agent-infra#1142). The `pi`-pool suite in `verify` cannot cover it: different
+        # population, different gates (and it is in a different job for the bound reason above). This
+        # one drives the pool through injected `ps` / launchd / cgroup / daemon readings (no live
+        # process is touched; `os.kill` and `os.killpg` are recorders), and its --mutations pass
+        # requires gates 1, 2, 3, 5 and 6 to be load-bearing — including the two that carry a safety
+        # property: a human-terminal ancestor is NEVER signalled, and a container-owned child is
+        # classified rather than killed (a container restarts what we kill, so reporting that as
+        # "reaped" is a false PASS).
+        run: python3.12 scripts/orphan-reap-orphan.test.py --mutations
+
   verdict-pin:
     # ⛔ ITS OWN JOB, NOT A STEP IN `verify` (agent-infra#2723, the #3121 rule). The
     # #2723 pin was first written as step ~63 of `verify`, and on its FIRST CI run

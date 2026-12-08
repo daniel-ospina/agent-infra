@@ -232,6 +232,12 @@ render() { # <template> <dest>
     # backgrounds its workers and returns; under systemd's default `KillMode=control-group` the end of
     # the pass SIGTERMs exactly the work it dispatched. Measured on `pi-cell-4`: two workers
     # "launched, running", both 0-byte logs, no `.rc`, 290 MB of orphan worktrees, `is-active=active`.
+    # KILLMODE-PROCESS-JUSTIFIED(#2716): a repair pass backgrounds its workers and returns; under the
+    # default `KillMode=control-group` the end of the pass SIGTERMs exactly the work it dispatched.
+    # KILLMODE-CONTAINMENT(#1142): a rendered unit must carry BOTH markers — the directive is only
+    # defensible because the workers it detaches have a lifecycle owner (the dispatcher's `.rc`/`.end`,
+    # then the `pi` pool census). `scripts/check-killmode-audit.sh` fails a `process` unit that records
+    # the reason but not the containment, which is the state that leaked for sixteen days.
     if ! grep -qx 'KillMode=process' "$dest"; then
         die "REFUSING: the rendered unit does not carry 'KillMode=process'. Without it the end of every pass kills the workers the pass just dispatched (#2716)."
     fi
