@@ -7,6 +7,7 @@ ONE command. ONE row per open PR. ONE action per row, with a machine-readable re
     python3 tools/fleet/pr_state.py --repo owner/name --json           # the same rows
     python3 tools/fleet/pr_state.py --repo owner/name --only 1234      # one row (actor seam)
     python3 tools/fleet/pr_state.py --repo owner/name --suppress       # cancel queued CI on
+    python3 tools/fleet/pr_state.py --repo owner/name --suppress --terminal-only   # MERGED/CLOSED arm
     python3 tools/fleet/pr_state.py --repo owner/name --cancelled      # what was cancelled + re-trigger
     python3 tools/fleet/pr_state.py --repo owner/name --suppress --dry-run
 
@@ -87,30 +88,95 @@ a side door, so this module implements the DECISION, not the literal wording:
 written at `f46cc23ee`. Benign there (the diff carried), and the same row would have shown the
 mismatch BEFORE anyone spent a merge attempt on it.
 
-SUPPRESSION (the policy that actually saves the CI)
----------------------------------------------------
-A row in `REVIEW`, `REPAIR-CONFLICT` or `FIX-RED` has a head that is ABOUT TO CHANGE, so its queued
-runs are cancelled before they are spent: `--suppress` (dry-run by default off; `--dry-run` to
-preview). Nothing in flight is ever cancelled (`status == queued` re-read per run, immediately before
-the cancel — a stale reading must not cancel a job that has started). Every cancelled run is written
-to an append-only JSONL ledger with repo, PR, head, run id, workflow and the action that justified it,
-and `--cancelled` prints those rows WITH the re-trigger command for each. Re-trigger is otherwise
-automatic: a push starts the new head's runs.
+SUPPRESSION (the policy that actually saves the CI) — TWO ARMS
+---------------------------------------------------------------
+ARM 1, `head-about-to-change`. A row in `REVIEW`, `REPAIR-CONFLICT` or `FIX-RED` has a head that is
+ABOUT TO CHANGE, so its queued runs are cancelled before they are spent. Nothing in flight is ever
+cancelled (`status == queued` re-read per run, immediately before the cancel — a stale reading must
+not cancel a job that has started). Every cancelled run is written to an append-only JSONL ledger with
+repo, PR, head, run id, workflow and the action that justified it, and `--cancelled` prints those rows
+WITH the re-trigger command for each. Re-trigger is otherwise automatic: a push starts the new head's
+runs.
+
+ARM 2, `terminal` (the MERGED/CLOSED arm, #2866). The population ARM 1 cannot even see: a queued run
+whose branch has NO OPEN PR at all. Measured on daniel-ospina/tortoise 2026-12-04 — 142 queued runs,
+**75 on MERGED PRs**, 15 on superseded heads, 37 current, 12 on main, 3 unmatched: ≈63% could gate
+nothing. `scripts/ci-queue-hygiene.sh` (the supersession reader) deliberately KEEPS the no-open-PR
+population — absence of an open PR is not evidence of death — and `read_prs` above is an OPEN-PR
+listing, so ARM 1's per-row loop never reaches those runs at all. The missing arm is therefore a
+DIFFERENT, STRONGER premise, not a loosened one:
+
+    a queued run is dead when (head repository full name, branch) resolves to a PR that is
+    AFFIRMATIVELY MERGED or CLOSED — a terminal PR has no live head, so no one can ever read
+    the run's conclusion.
+
+**The reader that owns this arm is THIS MODULE** (farmed in `fleet_tools`, so it exists on the boxes);
+`scripts/ci-queue-hygiene.sh` stays the supersession reader for open PRs and its header says so
+rather than silently diverging. No third queue reader is added.
+
+Every refusal in ARM 1 is kept verbatim and ARM 2 adds its own, all in the cancel-nothing direction:
+
+    default branch (main)     never touched — main validates what shipped (python-ci.yml:126)
+    in_progress               never touched — the queue read is `status=queued` and every cancel
+                              re-reads the run, so a started job escapes (measurement-artifact rule)
+    open PR on the branch     the open arm owns it (current head, the keyed branch, or the bare branch
+                              name of any open PR — the last is the fallback that keeps the abstention
+                              when `headRepository` is absent)
+    not this PR's head AND
+    created after the close   ⛔ A TERMINAL PR PROVES A *BRANCH NAME* DEAD, NOT A RUN. Branch names are
+                              reusable (`staging`, `release/2.0`, `fix/x`), so a queued run from a
+                              PUSH AFTER the merge/close, on a head that is not the PR's head, is
+                              fresh work with no PR yet: KEEP it. A run is covered only when its head
+                              IS the PR's head, or when it PREDATES the close. (An unreadable
+                              created_at keeps the run — the class cannot be excluded.)
+    fork head repository      not ours to judge (the supersession reader's standing refusal)
+    unkeyable key             no branch, no head repository, or a name that is not exactly owner/name
+    no PR in ANY state        KEEP — absence of a PR is not evidence of death (`refs/pull/<N>/head|merge`
+                              is the exception that proves the rule: that ref IS PR N's own ref, so
+                              it is read by number — one PR, no filter, no collision — and the same
+                              terminal test applies)
+    key collision             the REST `head=owner:ref` filter is OWNER-scoped, so a same-owner fork
+                              (o/r vs o/r-fork) matches it; a returned PR whose head repository is not
+                              EXACTLY the run's, or whose head ref is not exactly the branch, is
+                              dropped — never aliased onto the key
+    a full/`unreadable` read  a closed-PR read that fails, or returns a full page (possibly
+                              truncated), proves nothing for that branch: KEEP it
+    population incomplete     with `--only`, or when the open-PR listing may be truncated (`--limit`
+                              rows returned), a SUPERSEDED head of an unlisted open PR would look
+                              terminal — so the arm is DISABLED and says why
+    workflow_dispatch         a human deliberately started it; cancelling that intent is the
+                              over-block direction, so it is kept (narrower than the owner's rule,
+                              in the safe direction)
+    grace window              a PR closed seconds ago — a merge that is still finishing is not a
+                              supersession yet (`PR_STATE_TERMINAL_GRACE_S`, default 300)
+
+⛔ NEVER RE-TRIGGER A TERMINAL RUN. Its PR is merged or closed, so `gh run rerun` would only re-spend
+a runner on a conclusion nobody can read (and #14658: re-running a stale run cancels the live head's
+run). Ledger rows from this arm therefore carry `arm="terminal"`, the proving PR number and its
+state, and `--cancelled` prints NO re-trigger command for them.
 
 Exit codes: 0 the table was produced (whatever it decided); 2 the pass could not be made (the PR
 listing, the queue, or the authority could not be read — an unreadable read is never "nothing to
-do"). `--suppress` returns 2 when the cancel pass could not be completed.
+do"; and a DISABLED terminal arm is not "nothing to cancel"). `--suppress` returns 2 when the cancel
+pass could not be completed.
 
 Environment seams (all optional; tests drive them):
     PR_STATE_GH        the gh binary (default `gh`)
     PR_STATE_REVIEWS   the review store (default `~/.pi/agent/reviews`)
     PR_STATE_RECORD_SH record-review.sh, for `--print-diff-hash` (default: resolved beside this tree)
     PR_STATE_LEDGER    the suppression ledger (default `${O:-$HOME/orchestrator}/state/pr-state-suppressed.jsonl`)
+    PR_STATE_TERMINAL_GRACE_S  the MERGED/CLOSED arm's grace window in seconds (default 300)
+    PR_STATE_TERMINAL_LIMIT    the most distinct branches the terminal arm will read (default 200)
+    PR_STATE_QUEUE_PAGES       the most pages of 100 queued runs the inventory read will take
+                               (default 10 = 1000 runs). A queue LARGER than that is a FAILED read, not
+                               a partial one: the pass reports `?`, cancels nothing and exits 2, and the
+                               refusal names this knob as the remedy.
     REVIEW_GATE        the review-gate check name (default `ai-review-gate`)
 """
 
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import re
@@ -119,6 +185,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
 
 # ── the ONE polarity (#2866). Nothing below may re-decide a conclusion. ───────────────────────
 GREEN = frozenset({"success", "neutral", "skipped"})
@@ -128,9 +195,22 @@ IN_FLIGHT = frozenset({"queued", "in_progress", "waiting", "requested", "pending
 # The three actions whose head is about to change, so their queued CI is spent for nothing.
 SUPPRESS_ACTIONS = frozenset({"REVIEW", "REPAIR-CONFLICT", "FIX-RED"})
 
+# The terminal arm's ledger tag (#2866): a run cancelled BECAUSE ITS PR IS MERGED/CLOSED. It is never
+# re-triggered, so `--cancelled` prints no command for a row carrying it.
+TERMINAL_ARM = "terminal"
+DEFAULT_TERMINAL_GRACE_S = 300
+DEFAULT_TERMINAL_LIMIT = 200
+
+# An `owner/name` that is EXACTLY that — the supersession reader's key discipline. A name with a
+# second `/` could print the same `repo`+`/`+`branch` key as another repository's branch.
+OWNER_NAME = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 DETAILS_RUN = re.compile(r"/actions/runs/(\d+)")
+# `refs/pull/<N>/head|merge` — GitHub's own per-PR refs. The PR number is IN the ref, so this key is
+# unique to that PR by construction (a same-owner fork cannot collide with it).
+PULL_REF = re.compile(r"^refs/pull/(\d+)/(?:head|merge)$")
 MARKER = re.compile(
     r"review recorded: reviews/(\d+)\.json verdict=(?P<verdict>[a-z][a-z-]*) @ "
     r"(?P<sha>[0-9a-f]{7,40})(?: diff=(?P<diff>[0-9a-f]{64}))?"
@@ -447,7 +527,7 @@ def gh_stream(args, timeout=180):
 
 def read_prs(repo, limit, only=None):
     """The candidate set. `mergeable` comes from the list read where GitHub has computed it."""
-    fields = "number,headRefOid,headRefName,isDraft,mergeable,changedFiles,body"
+    fields = "number,headRefOid,headRefName,isDraft,mergeable,changedFiles,body,headRepository"
     if only is not None:
         pr = gh_json(["pr", "view", str(only), "--repo", repo, "--json", fields])
         return [pr]
@@ -525,24 +605,81 @@ def resolve_workflows(repo, sha):
     return out
 
 
-def read_queued(repo, page_limit=10):
-    """The repo's QUEUED runs, keyed by head sha: one paginated read, not one call per PR."""
-    by_head, page = {}, 1
+def read_queued_runs(repo, page_limit=10):
+    """The repo's QUEUED runs as a FLAT list — one paginated read, not one call per PR.
+
+    Each row carries the `(head repository, branch)` identity the terminal arm keys on, plus the
+    created_at/event the arm's own refusals need. A row the API does not name keeps empty strings
+    (never a guessed value), and `run_key` turns those into UNKEYABLE rather than a key.
+
+    ⛔ A READ THAT RAN OUT OF PAGES IS A FAILED READ, NOT A COMPLETE ONE (#2866 review, cycle 7). The
+    loop stops at `page_limit*100` runs; when `total_count` says there are more, the STOPPED list used
+    to be returned as if it were the whole queue — so a repo in the queue-debt state this arm exists
+    for (1500 queued, measured in a fixture) reported `known: true, queued_runs: 1000` and an arm
+    summary that read "examined the queue". It now raises, which is what the OTHER possibly-truncated
+    read in this module already does (`read_closed_prs`: a full page raises). The caller turns that into
+    `?` (never `0`) and a `--suppress` pass exits 2 — cancelling nothing.
+    """
+    out, page, total = [], 1, 0
+    # NOTE ON THE ROW-COUNT INVARIANT (#2866 review, cycle 9): completeness is counted in ROWS, and the
+    # read is offset-paginated (`page*100`), so a queue that COMPLETES runs while it is being read can
+    # shift a run past the window and leave it unread while `len(out) == total`. That direction is safe
+    # — the run stays `queued`, so the NEXT pass reads it, and nothing is cancelled on the strength of
+    # a run that was never seen — and it is not silently reported as an error either. What is refused
+    # is the arithmetic that can be PROVEN wrong: a short page, an empty page with rows outstanding, a
+    # missing/unnamed `total_count`, and a total above the budget.
     while page <= page_limit:
         d = gh_json(["api", "repos/%s/actions/runs?status=queued&per_page=100&page=%d" % (repo, page)])
         runs = d.get("workflow_runs") or []
-        total = d.get("total_count") or 0
+        tc = d.get("total_count")
+        if not isinstance(tc, int) or isinstance(tc, bool):
+            # A missing/unnamed total cannot confirm completeness, so it is a FAILED read — the same
+            # rule as an empty body. (`or 0` used to make every completeness check unfireable.)
+            raise ReadError("the queued-run read (page %d) carried no numeric total_count (%r) — "
+                            "completeness cannot be confirmed" % (page, tc))
+        total = tc
         for r in runs:
-            head = r.get("head_sha") or ""
-            by_head.setdefault(head, []).append({
+            out.append({
                 "id": r.get("id"), "name": r.get("name") or "", "workflow_id": r.get("workflow_id"),
                 "status": r.get("status") or "", "event": r.get("event") or "",
-                "created_at": r.get("created_at") or "",
+                "created_at": r.get("created_at") or "", "head_sha": r.get("head_sha") or "",
+                "branch": r.get("head_branch") or "",
+                "head_repo": ((r.get("head_repository") or {}).get("full_name") or ""),
             })
         if not runs or page * 100 >= total:
             break
         page += 1
+    # ⛔ TWO DIFFERENT SHORTFALLS, AND THEY MUST NOT BE CONFUSED (#2866 review, cycles 8-10).
+    #
+    # 1. THE PAGE BUDGET RAN OUT (`page > page_limit` with rows outstanding) is PROVABLE truncation:
+    #    full pages were served and `total_count` still reports more. That is a REFUSAL — the queue is
+    #    larger than this pass reads, and the reason names the knob that fixes it.
+    # 2. ANY OTHER SHORTFALL is AMBIGUOUS and is reported as PARTIAL, never as a failure and never as a
+    #    complete count. Two shapes produce it and they are indistinguishable from one page: a proxy
+    #    clamping `per_page` (30 of 90 rows — a real understatement) and GitHub's own live churn (12
+    #    rows for `total_count: 13`, one run completing as the answer was built — measured on tortoise
+    #    2026-12-07). Refusing both disabled the arms on a healthy queue; accepting both silently
+    #    understated the queue 3x. So the count is REPORTED AS `N+` (`queue.partial`), the runs that WERE
+    #    read stay usable — a missing run is the safe direction, since it stays queued for the next pass
+    #    and nothing is cancelled on the strength of a run that was never read.
+    if page > page_limit and len(out) < total:
+        raise ReadError("read %d of %d queued runs before the %d-page budget ran out — refusing to "
+                        "report a partial queue as the whole one (raise PR_STATE_QUEUE_PAGES)"
+                        % (len(out), total, page_limit))
+    return out, {"total": total, "partial": len(out) < total}
+
+
+def group_by_head(runs):
+    """head sha → its queued runs (the shape the per-row suppression loop consumes)."""
+    by_head = {}
+    for r in runs:
+        by_head.setdefault(r.get("head_sha") or "", []).append(r)
     return by_head
+
+
+def read_queued(repo, page_limit=10):
+    """The repo's QUEUED runs, keyed by head sha: one paginated read, not one call per PR."""
+    return group_by_head(read_queued_runs(repo, page_limit=page_limit)[0])
 
 
 def read_main_reds(repo, base="main"):
@@ -700,7 +837,13 @@ def evidence_for(repo, pr, authority, queued_by_head, main_reds_getter):
         # unreachable, so the one row a reader sees was wrong about WHY it was waiting.
         ev["checks"] = verdict(rows)
 
-    ev["queued"] = [q for q in ((queued_by_head or {}).get(head) or [])]
+    ev["queued"] = [q for q in ((queued_by_head or {}).get(head) or [])] if head else []
+    #      ^ ⛔ AN UNNAMED HEAD IS NOT AN IDENTITY (#2866 review, cycle 6). `group_by_head` buckets runs
+    #      whose `head_sha` the API did not name under `""`, and a PR row whose `headRefOid` is also
+    #      `""` would then CLAIM those runs — a real pass cancelled two runs on unrelated branches off
+    #      a value the API never supplied (reproduced). The terminal arm already refuses that aliasing
+    #      (`run_key` → UNKEYABLE); the per-row arm gets the same refusal here, and the inventory count
+    #      stays complete because the runs remain in the map.
 
     rec = read_local_record(repo, number)
     if isinstance(rec, dict) and rec.get("error"):
@@ -721,19 +864,57 @@ def evidence_for(repo, pr, authority, queued_by_head, main_reds_getter):
     return ev
 
 
-def build_rows(repo, limit=100, only=None, threads=6):
-    """The table. Raises ReadError when the pass cannot be made — never an empty table."""
+def build_rows(repo, limit=100, only=None, threads=6, ctx=None):
+    """The table. Raises ReadError when the pass cannot be made — never an empty table.
+
+    `ctx` (optional dict) is filled with the POPULATION the terminal arm needs to decide whether it
+    may act at all: the open PRs' heads and `(head repository, branch)` keys, whether that listing is
+    known COMPLETE, and the flat queued-run inventory. It is passed in rather than returned so the
+    table's shape (and every caller of it) stays unchanged.
+    """
     prs = read_prs(repo, limit, only=only)
     authority = read_authority(repo)
+    queued_runs, queue_error, qinfo = None, None, {"total": 0, "partial": False}
+    pages = 10
     try:
-        queued_by_head = read_queued(repo)
-    except ReadError:
+        try:
+            pages = max(1, int(env("PR_STATE_QUEUE_PAGES") or 10))
+        except ValueError:
+            pages = 10
+        queued_runs, qinfo = read_queued_runs(repo, page_limit=pages)
+        queued_by_head = group_by_head(queued_runs)
+    except ReadError as e:
+        # The REASON is kept, not discarded (#2866 review, cycle 8): a budget/shape refusal is not a
+        # transient network error, and the remedy the caller prints must be the one that works.
+        queue_error = str(e)
         # ⛔ AN UNREADABLE QUEUE IS NOT AN EMPTY QUEUE. `None` (not `{}`) is what carries that
         # difference to the renderer, which prints `?` — a `0` here would be indistinguishable from
         # a genuinely empty queue and would silently understate the operator's only queue reading
         # (and `--suppress`'s `before=` figure). It also disables suppression, which CANCELS NOTHING
         # in that state — and says so with exit 2 rather than reporting an empty pass as success.
         queued_by_head = None
+    if ctx is not None:
+        ctx["queued_runs"] = queued_runs
+        ctx["queued_known"] = queued_by_head is not None
+        ctx["queue_error"] = queue_error
+        ctx["queue_pages"] = pages
+        ctx["queue_total"] = qinfo.get("total") or 0
+        ctx["queue_partial"] = bool(qinfo.get("partial"))
+        ctx["open_heads"] = {(p.get("headRefOid") or "").lower() for p in prs if p.get("headRefOid")}
+        ctx["open_keys"] = {run_key(((p.get("headRepository") or {}).get("nameWithOwner") or ""),
+                                     p.get("headRefName") or "") for p in prs}
+        ctx["open_keys"].discard(None)
+        # The BARE branch names of the open population, as the terminal arm's last abstention guard:
+        # a `gh` that does not return `headRepository` leaves `open_keys` empty, and a superseded head
+        # of a listed open PR must still be kept.
+        ctx["open_branches"] = {(p.get("headRefName") or "") for p in prs if p.get("headRefName")}
+        # ⛔ A LISTING THAT RETURNED `limit` ROWS MAY BE TRUNCATED, and a superseded head of an
+        # unlisted open PR would then look terminal — the one way this arm could cancel live work.
+        # `--only` is a one-PR population by construction, so it cannot ever answer it either.
+        ctx["open_complete"] = (only is None and len(prs) < limit)
+        ctx["open_count"] = len(prs)
+        ctx["limit"] = limit
+        ctx["only"] = only
     cache = {}
     lock = threading.Lock()
 
@@ -768,6 +949,258 @@ def build_rows(repo, limit=100, only=None, threads=6):
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════
+# POLICY 1b — THE MERGED/CLOSED ARM (#2866). Cancels queued runs whose branch's PR is AFFIRMATIVELY
+# terminal — the population no per-row loop can reach, because `build_rows` is an OPEN-PR listing.
+# ══════════════════════════════════════════════════════════════════════════════════════════════
+
+
+def run_key(head_repo, branch):
+    """(head repository full name, branch) — the supersession reader's key discipline, or None.
+
+    ⛔ THE KEY IS THE HEAD *REPOSITORY*, NOT THE OWNER: an owner cannot separate `o/repo` from
+    `o/repo-fork` (GitHub allows a same-organisation fork), so an owner-keyed map lets a fork's
+    `patch-1` decide our `patch-1`'s fate. A name that is not EXACTLY `owner/name` is UNKEYABLE — it
+    is refused, never aliased onto an empty-owner key — because a key is `repo`+`/`+`branch` with no
+    escaping, so `o/r` + `feat/x` and `o/r/feat` + `x` would print the same key.
+    """
+    full = (head_repo or "").strip().lower()
+    br = (branch or "").strip()
+    if not br or not full or full.count("/") != 1 or not OWNER_NAME.match(full):
+        return None
+    return (full, br)
+
+
+def _ts(value):
+    """A GitHub UTC timestamp → epoch seconds, or None when it cannot be READ."""
+    s = (value or "").strip()
+    if not s:
+        return None
+    try:
+        return calendar.timegm(time.strptime(s[:19], "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return None
+
+
+def read_default_branch(repo):
+    """The repo's default branch, or None. `None` disables the terminal arm — never "no main"."""
+    try:
+        d = gh_json(["api", "repos/%s" % repo])
+    except ReadError:
+        return None
+    name = ((d or {}).get("default_branch") or "").strip()
+    return name or None
+
+
+def read_closed_prs(repo, head_repo, branch):
+    """Closed/merged PRs whose head is EXACTLY (head_repo, branch). Raises ReadError on a bad read.
+
+    The REST filter is `head=<owner>:<ref>`, and its user component is an OWNER — so it returns a
+    same-owner fork's PR too. Every answer is therefore RE-KEYED: a PR whose head repository is not
+    exactly `head_repo`, or whose head ref is not exactly `branch`, is a collision and is dropped.
+
+    ⛔ A FAILED OR FULL-PAGE READ PROVES NOTHING. A read that errors, or answers with a full 100-row
+    page (so the answer may be truncated), raises — and the caller KEEPS that branch's runs. This is
+    a destructive arm: silence is a refusal, never a supersession.
+
+    `refs/pull/<N>/head|merge` takes a direct single-PR read instead: that ref IS PR N's own ref, so
+    the identity is in the URL and no owner-scoped filter (or key collision) is involved. Without
+    this arm a merge-ref run is permanently undrainable — measured on tortoise 2026-12-07, three
+    `refs/pull/15320/head` runs whose PR had merged, refused for ever as "no PR in any state".
+    """
+    m = PULL_REF.match((branch or "").strip())
+    if m:
+        n = int(m.group(1))
+        p = gh_json(["api", "repos/%s/pulls/%d" % (repo, n)])
+        if not isinstance(p, dict):
+            raise ReadError("the PR #%d read for %s answered %s, not an object" % (n, branch, type(p).__name__))
+        full = ((((p.get("head") or {}).get("repo") or {}).get("full_name") or "")).strip().lower()
+        if full != head_repo:
+            return []                                    # not this key's PR — same refusal as a collision
+        if not (p.get("merged_at") or (p.get("state") or "").strip().lower() == "closed"):
+            return []                                    # still open: no terminal state to prove
+        return [{"number": p.get("number") or n,
+                 "state": "MERGED" if p.get("merged_at") else "CLOSED",
+                 "closed_at": p.get("merged_at") or p.get("closed_at") or "",
+                 "head_sha": ((p.get("head") or {}).get("sha") or "")}]
+    owner = head_repo.split("/")[0]
+    path = "repos/%s/pulls?state=closed&per_page=100&head=%s:%s" % (
+        repo, quote(owner, safe=""), quote(branch, safe=""))
+    out = gh_json(["api", path])
+    if not isinstance(out, list):
+        raise ReadError("the closed-PR read for %s answered %s, not a list" % (branch, type(out).__name__))
+    if len(out) >= 100:
+        raise ReadError("the closed-PR read for %s returned a full page (%d rows) — the answer may be "
+                        "truncated" % (branch, len(out)))
+    got = []
+    for p in out:
+        head = (p or {}).get("head") or {}
+        full = ((head.get("repo") or {}).get("full_name") or "").strip().lower()
+        ref = (head.get("ref") or "").strip()
+        if full != head_repo or ref != branch:
+            continue                                    # a key collision, not our PR
+        closed = (p.get("merged_at") or p.get("closed_at") or "")
+        got.append({"number": p.get("number"),
+                    "state": "MERGED" if p.get("merged_at") else "CLOSED",
+                    "closed_at": closed,
+                    "head_sha": (head.get("sha") or "")})
+    return got
+
+
+def run_proven_terminal(run, pr):
+    """Is THIS run provably covered by the terminal PR? (bool, why). Pure.
+
+    ⛔ A TERMINAL PR PROVES A *BRANCH NAME* DEAD, WHICH IS NOT THE SAME AS PROVING A RUN DEAD. A branch
+    name is reusable: `staging`, `release/2.0` and `fix/x` are pushed again after their PR merges, and
+    a queued run from that push has no PR *yet* — so `(head repository, branch)` alone would cancel
+    live work, and the ledger would then mark it `NEVER` re-triggered, so nothing re-creates it (the
+    push already happened). Measured shape: `ci-queue-hygiene.sh` KEEPs a `staging` line for exactly
+    this reason; this arm must not remove that guard while adding its own.
+
+    So the run is bound to the proving PR by DATA, not by a branch name:
+
+        covered  the run's head IS the PR's head (a merge-flush or re-run of a known-dead head)
+        covered  the run PREDATES the PR's close (nothing it could conclude was still awaited)
+        keep     the run POSTDATES the close and its head is not the PR's head — fresh work on a
+                 reusable branch name (`created_at` is unreadable ⇒ keep: the class cannot be excluded)
+
+    An unreadable timestamp is never "before the close": absence of evidence is a refusal here too.
+    """
+    hs = (run.get("head_sha") or "").strip().lower()
+    ph = (pr.get("head_sha") or "").strip().lower()
+    if hs and ph and hs == ph:
+        return True, "the run's head IS the PR's head"
+    run_ts, close_ts = _ts(run.get("created_at")), _ts(pr.get("closed_at"))
+    if run_ts is None:
+        return False, ("the run's created_at could not be read, so 'created after the close' cannot be "
+                       "excluded")
+    if close_ts is None:
+        return False, "the proving PR's close time could not be read"
+    if run_ts <= close_ts:
+        return True, "the run predates the PR's close"
+    return False, ("a push AFTER PR #%s terminated — head %s is not the PR's head and the run postdates "
+                   "the close %s, so it is fresh work on a reusable branch name" % (
+                       pr.get("number"), hs[:12] or "?", pr.get("closed_at") or "?"))
+
+
+def terminal_verdict(key, prs, now, grace_s):
+    """("cancel" | "keep", proving PR, reason) for ONE key and its closed PRs. Pure.
+
+    `cancel` requires POSITIVE evidence: a PR that is affirmatively MERGED or CLOSED, and whose close
+    is older than the grace window. Everything else is `keep` WITH its reason — an unproven branch is
+    never cancelled, and "no PR in any state" is a refusal, not a supersession.
+    """
+    if not prs:
+        return "keep", None, "no merged or closed PR for this branch/ref — absence is not evidence"
+    decisive = sorted(prs, key=lambda p: (p.get("closed_at") or ""), reverse=True)[0]
+    closed_at = _ts(decisive.get("closed_at"))
+    if closed_at is None:
+        return "keep", None, "PR #%s carries no readable close timestamp" % decisive.get("number")
+    age = int(now - closed_at)
+    if age < grace_s:
+        return "keep", None, "PR #%s closed %ds ago (< %ds grace) — a merge still finishing is not a " \
+                             "supersession" % (decisive.get("number"), age, grace_s)
+    label = "pr-merged" if decisive.get("state") == "MERGED" else "pr-closed-unmerged"
+    return ("cancel", decisive,
+            "%s(#%s, closed %s) — the branch's PR is terminal" % (
+                label, decisive.get("number"), (decisive.get("closed_at") or "?")))
+
+
+def terminal_arm(repo, ctx, threads=6, now=None):
+    """Which queued runs are provably dead because their branch's PR is merged/closed.
+
+    Returns (todo, kept, error). `todo` rows are cancellable; `kept` rows are the audit trail of every
+    refusal (a refusal is logged as loudly as a cancel); `error` is set when the ARM may not act AT
+    ALL — never when it merely declines one branch. Every arm-disabling condition is fail-closed:
+    nothing is cancelled and the reason is named.
+    """
+    now = time.time() if now is None else now
+    runs = ctx.get("queued_runs")
+    if runs is None:
+        return [], [], ("the queued-run inventory could not be read — the terminal arm cancelled "
+                        "nothing (an unreadable queue is not an empty one)")
+    if not ctx.get("open_complete"):
+        return [], [], ("the open-PR population is not known complete (%d rows read, --limit %s, "
+                        "--only %s) — a superseded head of an UNLISTED open PR would look terminal, "
+                        "so the arm is DISABLED" % (ctx.get("open_count", 0), ctx.get("limit"),
+                                                    "yes" if ctx.get("only") else "no"))
+    default_branch = read_default_branch(repo)
+    if not default_branch:
+        return [], [], ("the repository's default branch could not be read — main's runs are never "
+                        "cancelled, so the arm cannot tell main from a branch: DISABLED")
+    repo_lc, open_heads = repo.strip().lower(), ctx.get("open_heads") or set()
+    open_keys, open_branches = ctx.get("open_keys") or set(), ctx.get("open_branches") or set()
+    kept, buckets = [], {}
+    for r in runs:
+        key = run_key(r.get("head_repo"), r.get("branch"))
+        if (r.get("branch") or "") == default_branch:
+            kept.append({"run_id": r.get("id"), "branch": r.get("branch"),
+                         "why": "default-branch(%s)" % default_branch})
+            continue
+        if key is None:
+            kept.append({"run_id": r.get("id"), "branch": r.get("branch"),
+                         "why": "unkeyable — no branch, or a head repository that is not exactly owner/name"})
+            continue
+        if (r.get("head_sha") or "").lower() in open_heads or key in open_keys \
+                or (r.get("branch") or "") in open_branches:
+            # ⛔ THREE guards, not one: a CURRENT head, the keyed branch, and the BARE BRANCH NAME of
+            # any open PR. The last one is the fallback that makes the abstention survive a `gh` that
+            # does not return `headRepository` (then every open key is unbuildable) — without it a
+            # SUPERSEDED head of a listed open PR would be cancelled and ledgered `NEVER` re-triggered.
+            # A branch-name match over-keeps when a fork shares the name, which is the safe direction.
+            kept.append({"run_id": r.get("id"), "branch": key[1],
+                         "why": "open-pr-on-branch — the head-about-to-change arm owns it"})
+            continue
+        if key[0] != repo_lc:
+            kept.append({"run_id": r.get("id"), "branch": key[1],
+                         "why": "foreign-head-repository(%s) — not ours to judge" % key[0]})
+            continue
+        if (r.get("event") or "").strip().lower() == "workflow_dispatch":
+            kept.append({"run_id": r.get("id"), "branch": key[1],
+                         "why": "workflow_dispatch — a human deliberately started it"})
+            continue
+        buckets.setdefault(key, []).append(r)
+    try:
+        budget = max(1, int(env("PR_STATE_TERMINAL_LIMIT") or DEFAULT_TERMINAL_LIMIT))
+    except ValueError:
+        budget = DEFAULT_TERMINAL_LIMIT
+    if len(buckets) > budget:
+        return [], kept, ("%d distinct branches carry queued runs, above the %d-branch read budget — "
+                          "refusing to act on a partial read: nothing cancelled" % (len(buckets), budget))
+    try:
+        grace_s = max(0, int(env("PR_STATE_TERMINAL_GRACE_S") or DEFAULT_TERMINAL_GRACE_S))
+    except ValueError:
+        grace_s = DEFAULT_TERMINAL_GRACE_S
+    prs_by_key, unreadable = {}, {}
+    with ThreadPoolExecutor(max_workers=max(1, threads)) as pool:
+        futs = {k: pool.submit(read_closed_prs, repo, k[0], k[1]) for k in buckets}
+        for k, f in futs.items():
+            try:
+                prs_by_key[k] = f.result()
+            except ReadError as e:
+                unreadable[k] = str(e)
+    todo = []
+    for k, rs in buckets.items():
+        if k in unreadable:
+            for r in rs:
+                kept.append({"run_id": r.get("id"), "branch": k[1],
+                             "why": "closed-pr-read-failed — %s" % unreadable[k]})
+            continue
+        state, pr, reason = terminal_verdict(k, prs_by_key.get(k) or [], now, grace_s)
+        for r in rs:
+            if state != "cancel":
+                kept.append({"run_id": r.get("id"), "branch": k[1], "why": reason})
+                continue
+            covered, why = run_proven_terminal(r, pr)
+            if not covered:
+                kept.append({"run_id": r.get("id"), "branch": k[1], "why": why})
+                continue
+            todo.append({"run_id": r.get("id"), "branch": k[1], "head_sha": r.get("head_sha") or "",
+                         "pr": pr["number"], "pr_state": pr["state"], "closed_at": pr["closed_at"],
+                         "reason": "%s — %s" % (reason, why), "arm": TERMINAL_ARM, "action": TERMINAL_ARM})
+    return todo, kept, None
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════
 # POLICY 1 — SUPPRESSION. Cancels QUEUED runs on heads whose row says the head is about to change.
 # ══════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -780,46 +1213,89 @@ def ledger_path():
 
 
 def cancel_run(repo, run_id):
-    """Cancel ONE run, after re-reading it. A run that is no longer `queued` is NEVER cancelled."""
+    """Cancel ONE run, after re-reading it. A run that is no longer `queued` is NEVER cancelled.
+
+    Returns (cancelled, why). A run that has STARTED is skipped, never cancelled.
+
+    ⛔ A REFUSAL IS NOT A FAILURE, AND IT MUST NOT BE REPORTED AS ONE. GitHub refuses the cancel of a
+    run it considers finished while the run still reads `status=queued` (measured 2026-12-07 on
+    tortoise: three runs created 2026-11-05, still `queued` 32 days later, answer
+    `409 Cannot cancel a workflow run that is not in progress`; `gh run cancel` says
+    "Cannot cancel a workflow run that is completed" for the same ids). Raising on that made the pass
+    exit 2 and the run vanish from its own accounting. The refusal is returned as a SKIP with the
+    API's own words, so the pass stays complete and the run stays visible as queue debt a human must
+    resolve. Every OTHER failure (a 403, a 5xx, an unreadable answer) still raises — a permissions
+    problem must be loud.
+    """
     cur = gh_json(["api", "repos/%s/actions/runs/%s" % (repo, run_id)])
     status = (cur.get("status") or "").strip().lower()
     if status != "queued":
         return False, "status is %r now, not queued — not cancelled" % (status or "?")
-    gh(["api", "-X", "POST", "repos/%s/actions/runs/%s/cancel" % (repo, run_id)])
+    try:
+        gh(["api", "-X", "POST", "repos/%s/actions/runs/%s/cancel" % (repo, run_id)])
+    except ReadError as e:
+        msg = str(e)
+        if "(HTTP 409)" in msg or "Cannot cancel" in msg:
+            return False, ("GitHub refused the cancel while the run still reads queued (%s) — the run "
+                           "stays in the queue and is reported, never silently dropped" % msg[:200])
+        raise
     return True, "cancelled while queued"
 
 
-def suppress(repo, rows, dry_run=False):
-    """Cancel queued runs for rows whose head is about to change. Returns (cancelled, skipped, error).
+def suppress(repo, rows, dry_run=False, terminal=None):
+    """Cancel queued runs for rows whose head is about to change — and for terminal-PR runs.
 
-    ⛔ A PASS THAT COULD NOT ENUMERATE ANYTHING IS NOT A PASS THAT FOUND NOTHING. With an unreadable
-    queued-run inventory every row's `queued_runs` is empty, so the loop below would cancel nothing,
-    report `cancelled=0` and exit 0 — a success signal for a pass that never ran, against this
-    module's own contract ("`--suppress` returns 2 when the cancel pass could not be completed").
+    `terminal` is the merged/closed arm's own `todo` (see `terminal_arm`). It is a SEPARATE
+    population — runs on branches with no open PR — so it cannot be derived from `rows`, and it is
+    passed in already-decided so this function stays a cancel loop with one re-read per run.
+
+    ⛔ A PASS THAT COULD NOT ENUMERATE ANYTHING IS NOT A PASS THAT FOUND NOTHING — but the INVENTORY
+    failure is reported by `main`, ONCE, in every pass mode, with its reason (#2866 review, cycle 9).
+    The generic sentence that used to live here was wrong for the refusal cases it also covered: a
+    queue above the page budget or a SHORT page never "succeeds on a re-run", so "re-run `--suppress`
+    when the read succeeds" was a remedy that could never be taken — and on a repo with open PRs it was
+    the LAST line on the wire, after the accurate one.
     """
-    if rows and not all(r.get("queued_known", True) for r in rows):
-        return [], [], ("the queued-run inventory could not be read, so no queued run could be "
-                        "enumerated and NOTHING was cancelled — re-run --suppress when the read succeeds")
     todo = [r for r in rows if r["action"] in SUPPRESS_ACTIONS]
+    terminal = list(terminal or [])
     cancelled, skipped, error = [], [], None
-    if not todo:
+    if not todo and not terminal:
         return cancelled, skipped, error
+
+    def attempt(item):
+        """One cancel, re-read immediately before the POST (a stale read must not stop a live job).
+
+        ⛔ EVERY ATTEMPT LANDS IN `cancelled` OR `skipped`. An item that fell through — as four did
+        while a refused cancel raised out of the loop — leaves the printed arithmetic short of the
+        work it claims ("6 proven dead" with two rows shown), which is the unaccounted-work class the
+        supersession reader counts its skips to avoid.
+        """
+        nonlocal error
+        try:
+            ok, why = cancel_run(repo, item["run_id"])
+        except ReadError as e:
+            error = str(e)
+            skipped.append({"pr": item.get("pr"), "run_id": item["run_id"],
+                            "why": "the cancel could not be completed — %s" % e})
+            return
+        if ok:
+            cancelled.append(dict(item, why=why))
+        else:
+            skipped.append({"pr": item.get("pr"), "run_id": item["run_id"], "why": why})
+
     for r in todo:
         for run_id in r["queued_runs"]:
+            item = {"pr": r["pr"], "head_sha": r["head_sha"], "run_id": run_id,
+                    "action": r["action"], "reason": r["reason"], "arm": "head-about-to-change"}
             if dry_run:
-                cancelled.append({"dry_run": True, "pr": r["pr"], "head_sha": r["head_sha"],
-                                  "run_id": run_id, "action": r["action"], "reason": r["reason"]})
-                continue
-            try:
-                ok, why = cancel_run(repo, run_id)
-            except ReadError as e:
-                error = str(e)
-                continue
-            if ok:
-                cancelled.append({"pr": r["pr"], "head_sha": r["head_sha"], "run_id": run_id,
-                                  "action": r["action"], "reason": r["reason"], "why": why})
+                cancelled.append(dict(item, dry_run=True))
             else:
-                skipped.append({"pr": r["pr"], "run_id": run_id, "why": why})
+                attempt(item)
+    for t in terminal:
+        if dry_run:
+            cancelled.append(dict(t, dry_run=True))
+        else:
+            attempt(t)
     if cancelled and not dry_run:
         path = ledger_path()
         try:
@@ -858,9 +1334,16 @@ def print_cancelled(limit=200):
     print("# %d suppressed run(s) — re-trigger one with the printed command (same sha, same event)" % len(rows))
     print("# PR\tHEAD\tRUN\tACTION\tRETRIGGER")
     for r in rows[-limit:]:
-        print("%s\t%s\t%s\t%s\tgh run rerun %s" % (
+        if r.get("arm") == TERMINAL_ARM:
+            # ⛔ NEVER RE-TRIGGER A TERMINAL RUN. Its PR is merged/closed, so a re-run re-spends a
+            # runner on a conclusion no one can read — and (#14658) re-running a stale run cancels
+            # the live head's run. The column says why instead of printing a command that must not run.
+            trig = "NEVER (PR #%s %s)" % (r.get("pr", "?"), r.get("pr_state", "terminal"))
+        else:
+            trig = "gh run rerun %s" % r.get("run_id", "?")
+        print("%s\t%s\t%s\t%s\t%s" % (
             r.get("pr", "?"), (r.get("head_sha") or "?")[:12], r.get("run_id", "?"),
-            r.get("action", "?"), r.get("run_id", "?")))
+            r.get("action", "?"), trig))
     return 0
 
 
@@ -871,13 +1354,20 @@ def print_cancelled(limit=200):
 TABLE_COLS = ("PR", "HEAD", "ATTESTED", "FIDELITY", "MERGEABLE", "CHECKS", "Q", "ACTION", "REASON")
 
 
-def render_table(rows, repo):
+def render_table(rows, repo, queued_known=None, queued_partial=False):
     out = []
     with_q = [r for r in rows if r["queued_runs"]]
     # ⛔ A QUEUE READ THAT FAILED RENDERS AS `?`, NEVER `0`. Every row carries the same flag (it is a
     # property of the one inventory read), so it is stated once in the header and once in the Q
     # column; `0` is reserved for a queue that was actually READ and is empty.
-    queued_known = all(r.get("queued_known", True) for r in rows)
+    #
+    # ⛔ AND AN EMPTY ROW SET MAKES `all(...)` VACUOUSLY TRUE (#2866 review, cycle 4). `all()` over no
+    # rows answers "known", so "every PR merged, no open PRs" + a failed queue read rendered
+    # `0 queued runs on 0 PRs` at exit 0 — a measurement where the queue was never read, in exactly
+    # the state the merged/closed arm exists for. The caller's own flag therefore WINS when it has one;
+    # the row-derived value is only the fallback for a caller that has no inventory of its own.
+    if queued_known is None:
+        queued_known = all(r.get("queued_known", True) for r in rows)
     green = sum(1 for r in rows if r["checks_verdict"] == "GREEN")
     red = sum(1 for r in rows if r["checks_verdict"] == "RED")
     hist = {}
@@ -888,7 +1378,8 @@ def render_table(rows, repo):
         sum(1 for r in rows if r["mergeable"] == "MERGEABLE"),
         sum(1 for r in rows if r["mergeable"] == "CONFLICTING"),
         green, red,
-        ("%d" % sum(len(r["queued_runs"]) for r in rows)) if queued_known else "?",
+        (("%d%s" % (sum(len(r["queued_runs"]) for r in rows), "+" if queued_partial else ""))
+         if queued_known else "?"),
         ("%d" % len(with_q)) if queued_known else "?"))
     if not queued_known:
         out.append("# the queued-run inventory could not be read — Q is UNKNOWN on every row, not 0 "
@@ -915,7 +1406,7 @@ def render_table(rows, repo):
 def main(argv):
     args = list(argv[1:])
     repo, limit, only = env("PR_STATE_REPO"), 100, None
-    as_json = suppress_flag = dry_run = show_cancelled = action_only = False
+    as_json = suppress_flag = dry_run = show_cancelled = action_only = terminal_only = False
     i = 0
     while i < len(args):
         a = args[i]
@@ -948,6 +1439,11 @@ def main(argv):
             action_only = True
         elif a == "--suppress":
             suppress_flag = True
+        elif a == "--terminal-only":
+            # The MERGED/CLOSED arm ALONE. The row arm is the tool's standing policy and cancels on
+            # open PRs whose head is about to change; a pass that must not touch open PRs at all
+            # (the arm's own measurement, or a box that wants only this population) says so here.
+            terminal_only = True
         elif a == "--dry-run":
             dry_run = True
         elif a == "--cancelled":
@@ -966,9 +1462,28 @@ def main(argv):
     if not repo or "/" not in repo:
         print("pr-state: --repo owner/name is required (or PR_STATE_REPO)", file=sys.stderr)
         return 2
+    if terminal_only and not suppress_flag:
+        # A flag that narrows a pass that is not running would be a silent no-op: refuse it.
+        print("pr-state: --terminal-only needs --suppress (it narrows the cancel pass)", file=sys.stderr)
+        return 2
+    if terminal_only and only is not None:
+        # `--only` is a one-PR population, so the open-PR abstention cannot be established and the
+        # terminal arm is not applicable (it is skipped without an error in the `--suppress` path).
+        # Asking for the arm ALONE over that population could only ever cancel nothing, silently.
+        print("pr-state: --terminal-only cannot be combined with --only (a one-PR population cannot "
+              "prove any branch terminal)", file=sys.stderr)
+        return 2
+    if dry_run and not suppress_flag:
+        # ⛔ THE SAME SILENT NO-OP AS `--terminal-only` WITHOUT `--suppress` (review, cycle 6). A
+        # preview flag on a pass that is not running does nothing at all; an operator who meant the
+        # documented `--suppress --dry-run` and dropped the `--suppress` got an ordinary table at
+        # exit 0 and read it as "the preview found nothing to cancel".
+        print("pr-state: --dry-run needs --suppress (it previews the cancel pass)", file=sys.stderr)
+        return 2
 
+    ctx = {}
     try:
-        rows = build_rows(repo, limit=limit, only=only)
+        rows = build_rows(repo, limit=limit, only=only, ctx=ctx)
     except ReadError as e:
         # ⛔ AN UNREADABLE BOARD IS NOT AN EMPTY BOARD. Nothing is reported as "no open PRs".
         print("pr-state: the pass could not be made — %s" % e, file=sys.stderr)
@@ -991,38 +1506,129 @@ def main(argv):
 
     rc = 0
     cancelled, skipped, err = [], [], None
+    terminal_todo, terminal_kept, terminal_err, arm_ran = [], [], None, False
+
+    def say(*a):
+        """Progress for a cancel pass. With `--json` it goes to STDERR, so stdout stays ONE JSON body.
+
+        Without this, `--suppress --json` printed the per-run lines ahead of the JSON and the body
+        could not be parsed at all — which made the arm's own state (`ran` / `disabled`) unreachable
+        in exactly the mode a machine consumer uses, the surface the JSON fields were added for.
+        """
+        print(*a, file=sys.stderr if as_json else sys.stdout)
+
     if suppress_flag:
-        cancelled, skipped, err = suppress(repo, rows, dry_run=dry_run)
+        if only is not None:
+            # NOT APPLICABLE, not a failure: a `--only` population is one PR, so the open-PR listing it
+            # would have to contradict is not read at all. Skipped WITHOUT an error and without an
+            # exit code, because there is no read that could have been made.
+            terminal_todo, terminal_kept, terminal_err = [], [], None
+        else:
+            terminal_todo, terminal_kept, terminal_err = terminal_arm(repo, ctx)
+        # ⛔ WHETHER THE ARM RAN IS A FACT, NOT AN INFERENCE FROM ITS EMPTY RESULT (#2866 review,
+        # cycle 2). A skipped arm produces `[], [], None` too, so gating only on `terminal_err` made
+        # `--suppress --only N` print "0 proven dead, 0 refused (of N queued run(s) read)" — an arm
+        # that examined nothing, reported as an arm that examined the whole queue and declined.
+        arm_ran = only is None and not terminal_err
+        if not ctx.get("queued_known"):
+            # The inventory failure, named ONCE, for every pass mode (a `--dry-run` or `--terminal-only`
+            # pass never reaches the post-pass re-read, which was the only place this reason surfaced —
+            # and there it was misdescribed as a consequence of the pass).
+            print("suppress: the queued-run inventory could not be read — %s — NOTHING was cancelled, "
+                  "in either arm (a budget or short-page refusal is not a transient 'try again')"
+                  % (ctx.get("queue_error") or "unknown reason"), file=sys.stderr)
+            rc = 2      # ⛔ AND IT MUST SET THE EXIT CODE: `--only` forces `terminal_err` to None, so the
+                        # deleted generic guard was the only thing that made that mode exit non-zero.
+        if terminal_err and ctx.get("queued_known"):
+            # ⛔ A DISABLED ARM IS NOT "NOTHING TO DO" (#2866 review P1). The arm exists because the
+            # population it drains is the LARGEST dead class in the queue; a pass that could not read
+            # it must not report success, or a cron reads exit 0 as "queue drained" while 63% of the
+            # queue was never examined. This matches the module's own contract ("2 the pass could not
+            # be made … an unreadable read is never 'nothing to do'"), and the work the OTHER arm did
+            # still stands and is reported.
+            print("suppress: terminal arm DISABLED — %s" % terminal_err, file=sys.stderr)
+            rc = 2
+        if not terminal_only:
+            cancelled, skipped, err = suppress(repo, rows, dry_run=dry_run, terminal=terminal_todo)
+        else:
+            cancelled, skipped, err = suppress(repo, [], dry_run=dry_run, terminal=terminal_todo)
         for c in cancelled:
-            print("suppress%s: PR #%s %s run %s (%s)" % (
-                " (dry-run)" if c.get("dry_run") else "", c["pr"], c["head_sha"][:12], c["run_id"], c["action"]))
+            if c.get("arm") == TERMINAL_ARM:
+                say("suppress%s: run %s on %s — PR #%s %s (%s)" % (
+                    " (dry-run)" if c.get("dry_run") else "", c["run_id"], c.get("branch"),
+                    c["pr"], c.get("pr_state"), c.get("reason")))
+            else:
+                say("suppress%s: PR #%s %s run %s (%s)" % (
+                    " (dry-run)" if c.get("dry_run") else "", c["pr"], c["head_sha"][:12],
+                    c["run_id"], c["action"]))
         for s in skipped:
-            print("suppress: PR #%s run %s NOT cancelled — %s" % (s["pr"], s["run_id"], s["why"]))
-        if not dry_run:
+            say("suppress: PR #%s run %s NOT cancelled — %s" % (s.get("pr"), s["run_id"], s["why"]))
+        for k in terminal_kept:
+            # EVERY refusal is printed, as the supersession reader logs its KEEPs: a pass can then be
+            # audited from its output alone, and "cancelled nothing" carries the reasons that made it so.
+            say("suppress: run %s on %s KEPT — %s" % (k.get("run_id"), k.get("branch") or "?", k.get("why")))
+        if arm_ran:
+            # The arm's own arithmetic, so a refusal is as visible as a cancel: `kept` carries every
+            # branch the arm declined, and "no queued run was even eligible" cannot read as "clean".
+            say("suppress: terminal arm — %d proven dead, %d refused (of %d queued run(s) read)" % (
+                len(terminal_todo), len(terminal_kept), len(ctx.get("queued_runs") or [])))
+        elif only is not None and not terminal_err:
+            say("suppress: terminal arm — NOT APPLICABLE (--only %s: a one-PR population cannot "
+                  "prove a branch terminal, so the closed-PR surface was never read)" % only)
+        if not dry_run and ctx.get("queued_known"):
             # The measurement the issue asks for: the queue BEFORE and AFTER, re-read — never the
-            # arithmetic from what we think we cancelled.
+            # arithmetic from what we think we cancelled. ⛔ SKIPPED WHEN THE INVENTORY WAS UNREADABLE:
+            # there was nothing cancelled, so a second read can only repeat the same cause (and it used
+            # to misdescribe it as a consequence of the pass).
             try:
-                after = sum(len(v) for v in read_queued(repo).values())
+                after_runs, ainfo = read_queued_runs(repo, page_limit=ctx.get("queue_pages") or 10)
+                after = "%d%s" % (len(after_runs), "+" if ainfo.get("partial") else "")
             except ReadError as e:
                 after = None
                 print("suppress: the queue could not be re-read after the pass (%s)" % e, file=sys.stderr)
-            before = ("%d" % sum(len(r["queued_runs"]) for r in rows)) \
-                if all(r.get("queued_known", True) for r in rows) else "?"
-            print("suppress: queued runs before=%s after=%s (cancelled=%d, not_cancelled=%d)" % (
+            before = ("%d%s" % (len(ctx["queued_runs"]), "+" if ctx.get("queue_partial") else "")) \
+                if ctx.get("queued_runs") is not None else "?"
+            say("suppress: queued runs before=%s after=%s (cancelled=%d, not_cancelled=%d)" % (
                 before, "?" if after is None else after, len(cancelled), len(skipped)))
         if err:
             print("suppress: %s" % err, file=sys.stderr)
             rc = 2
 
     if as_json:
+        # ⛔ WHETHER THE ARM RAN IS IN THE MACHINE-READABLE SURFACE TOO (#2866 review, cycle 3). The
+        # fleet's orchestrator MCP server reads this mode (`mcp-servers/orchestrator/server.py`), and
+        # an empty `proven_dead` list is otherwise identical for "ran, proved nothing dead", "never
+        # invoked" and "DISABLED" — the same defect the text path's `arm_ran` fixed, left uncovered
+        # here. `disabled` carries the reason, so a consumer can never read silence as a clean pass.
         print(json.dumps({"repo": repo, "rows": rows,
+                          "dry_run": dry_run,
+                          "queue": {"known": ctx.get("queued_known"),
+                                    "error": ctx.get("queue_error"),
+                                    "partial": ctx.get("queue_partial"),
+                                    "total": ctx.get("queue_total"),
+                                    "queued_runs": (len(ctx["queued_runs"])
+                                                    if ctx.get("queued_runs") is not None else None)},
                           "suppressed": cancelled, "not_cancelled": skipped,
+                          "terminal_arm": {"ran": arm_ran,
+                                           "not_applicable": bool(suppress_flag and only is not None),
+                                           "disabled": terminal_err,
+                                           "proven_dead": terminal_todo, "refused": terminal_kept},
                           "suppression_error": err}, indent=2, sort_keys=True))
     else:
-        print(render_table(rows, repo))
+        print(render_table(rows, repo, queued_known=ctx.get("queued_known"),
+                           queued_partial=ctx.get("queue_partial")))
         if suppress_flag:
             print("")
-            print("# suppressed %d queued run(s); ledger: %s" % (len(cancelled), ledger_path()))
+            # ⛔ A DRY RUN CANCELS NOTHING AND WRITES NO LEDGER ROW (#2866 review, cycle 5). The would-be
+            # cancels are collected so the per-run lines can be printed, but this summary — the line an
+            # operator greps — claimed `# suppressed N queued run(s)` after a pass that sent no cancel
+            # POST and created no ledger file, so `--cancelled` then said "nothing has been cancelled on
+            # this box". The arithmetic carries its own label instead of borrowing the real one.
+            if dry_run:
+                print("# DRY RUN — %d run(s) WOULD be suppressed; nothing was cancelled and no ledger "
+                      "row was written (%s)" % (len(cancelled), ledger_path()))
+            else:
+                print("# suppressed %d queued run(s); ledger: %s" % (len(cancelled), ledger_path()))
     return rc
 
 
