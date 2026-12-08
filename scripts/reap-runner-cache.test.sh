@@ -1607,7 +1607,7 @@ MUT_S="$T/mut-s.sh"; MUT_T="$T/mut-t.sh"; MUT_B2="$T/mut-b2.sh"; MUT_U="$T/mut-u
 MUT_B3="$T/mut-b3.sh"; MUT_V="$T/mut-v.sh"; MUT_W="$T/mut-w.sh"; MUT_X="$T/mut-x.sh"
 MUT_Y="$T/mut-y.sh"
 MUT_Z="$T/mut-z.sh"; MUT_ZF="$T/mut-zf.sh"; MUT_ZS="$T/mut-zs.sh"; MUT_ZD="$T/mut-zd.sh"
-MUT_ZO="$T/mut-zo.sh"
+MUT_ZO="$T/mut-zo.sh"; MUT_ZG="$T/mut-zg.sh"
 MUT_CL="$T/mut-cl.sh"; MUT_CU="$T/mut-cu.sh"
 MUT_CS="$T/mut-cs.sh"; MUT_CA="$T/mut-ca.sh"; MUT_CW="$T/mut-cw.sh"
 MUT_CN="$T/mut-cn.sh"; MUT_CD="$T/mut-cd.sh"; MUT_CP="$T/mut-cp.sh"
@@ -1710,6 +1710,9 @@ apply_mutation "$OWNER" "$MUT_ZD" 's/^            _need_du=0$/            :/' \
 # parses (it sweeps twice; the ORDER is what the row reads).
 apply_mutation "$OWNER" "$MUT_ZO" 's|^    SCRATCH_PENDING="\${SCRATCH_PENDING}\${d}$|    sweep_scratch "$d"; SCRATCH_PENDING="${SCRATCH_PENDING}${d}|' \
     || { printf '  ❌ mutation ZO could not be applied (the scratch deferral moved)\n'; mut_ok=0; }
+# ⛔ ZG — the census SHAPE gate (a one-field line must not put the mtime in the size cell).
+apply_mutation "$OWNER" "$MUT_ZG" 's#awk .NF != 2.*#awk "{ exit 0 }"#' \
+    || { printf '  ❌ mutation ZG could not be applied (the census shape gate moved)\n'; mut_ok=0; }
 # ⛔ V — the ATOMIC removal: `mv` out of the way, then free. Neutering the rename is the pre-fix
 # check-then-act (nothing is moved, so nothing may be deleted either).
 apply_mutation "$OWNER" "$MUT_V" 's/^mv_path() { mv -- "\$1" "\$2" 2>\/dev\/null; }$/mv_path() { :; }/' \
@@ -1921,6 +1924,19 @@ printf 'x\n' >>"$RC_TEST_DU_LOG"
 exec du "$@"
 STUB
 chmod +x "$DU_COUNT_STUB"
+# A `stat` that answers with ONE field (a timestamp) per operand. That shape, taken at face value, puts
+# the MTIME in the BLOCK cell — a numeric, plausible size — which would fabricate `freed_mb` and exhaust
+# the per-pass cap. The census must reject the shape and fall back to the per-file path.
+STAT_ONEFIELD_STUB="$T/stat-onefield-stub"
+cat >"$STAT_ONEFIELD_STUB" <<'STUB'
+#!/bin/sh
+n=$#
+n=$(( n - 2 ))
+i=0
+while [ "$i" -lt "$n" ]; do printf '1796000000\n'; i=$(( i + 1 )); done
+exit 0
+STUB
+chmod +x "$STAT_ONEFIELD_STUB"
 
 # ── Z: a population BIGGER THAN ONE CHUNK is censused in batches, and the newest log still survives ─
 case_z() { # <owner-script>
@@ -2100,6 +2116,39 @@ case_zo() { # <owner-script>
     return $((CASE_FAIL > 0))
 }
 
+# ── ZG: a one-field census line must be REJECTED, not read as "mtime = size" ─────────────────────────
+# ⛔ THE SHAPE GATE (#4361 review round 5, P2): on a line with no space, `${line##* }` returns the WHOLE
+# line, so the block cell becomes the mtime — numeric, so the `_bad` guard never fires and
+# `sz = mtime / 2048` fabricates ~877 000 MiB per log. Measured consequences before the gate: a false
+# `freed_mb`, and `cap_reached` then keeping every later candidate `reason=pass-cap` — a fabricated
+# number exhausting the one gate that stops the pass from becoming the load problem it exists to fix.
+case_zg() { # <owner-script>
+    local owner="$1" base inst out rc i freed
+    base="$(mktemp -d "$T/zg.XXXXXX")"
+    inst="$base/gh-runner-zg"
+    mk_install "$inst"
+    for i in 1 2 3 4 5 6; do printf 'x\n' >"$inst/_diag/Runner_g${i}.log"; done
+    idle_work "$inst"
+    mk_ps "$base/ps" "$inst" idle
+    out="$(REAP_RC_STAT_BIN="$STAT_ONEFIELD_STUB" \
+           RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" \
+           REAP_RC_GLOBS="$base/gh-runner-*" REAP_RC_EXPLICIT=1 \
+           REAP_RC_SHARED_GLOBS="$base/no-shared" REAP_RC_STATE_DIR="$base/state" \
+           bash "$owner" --apply --log-days 7 2>&1)"; rc=$?
+    [ -n "${DRC_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    freed="$(printf '%s\n' "$out" | sed -n 's/.*freed_mb=\([0-9]*\).*/\1/p' | tail -1)"
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
+    case_check "$(grep -qF 'census_fallback chunks=1' <<<"$out" && echo 0 || echo 1)" \
+               "the mis-shaped chunk was rejected and re-measured (census_fallback chunks=1)"
+    case_check "$([ -f "$inst/_diag/Runner_g1.log" ] && echo 0 || echo 1)" \
+               "one log survives as the newest keep (the give-away mtime is still a usable AGE)"
+    case_check "$([ ! -f "$inst/_diag/Runner_g2.log" ] && echo 0 || echo 1)" \
+               "and the others were still reaped on their real per-file measurements"
+    case_check "$([ -n "$freed" ] && [ "$freed" -lt 100 ] && echo 0 || echo 1)" \
+               "and NO fabricated size reached the ledger (freed_mb=${freed:-?}, not ~877000 per log)"
+    return $((CASE_FAIL > 0))
+}
+
 expect_pass "Z  a population bigger than one chunk is censused in BATCHES (not one stat per file)" case_z "$OWNER"
 expect_fail "Z mutant: the batching removed (CENSUS_CHUNK=1 = one stat per file again)"          case_z "$MUT_Z"
 expect_pass "ZF one un-answerable operand re-measures its chunk and the journal says so"        case_zf "$OWNER"
@@ -2111,6 +2160,9 @@ expect_fail "ZD mutant: the per-entry reset removed (the deferral becomes sticky
 
 expect_pass "ZO every install's CACHE is swept before any install's logs (the deferral held)"    case_zo "$OWNER"
 expect_fail "ZO mutant: the scratch arm back IN the install loop (cache behind logs again)"      case_zo "$MUT_ZO"
+
+expect_pass "ZG a one-field census line is REJECTED (no mtime-equals-size fabrication)" case_zg "$OWNER"
+expect_fail "ZG mutant: the census shape gate removed (the mtime becomes the size cell)"     case_zg "$MUT_ZG"
 
 printf '\n── the owner never removes anything it was not asked to ──\n'
 # ⛔ A SCOPE CASE, not a policy one: the owner is handed a tree that contains an install AND an

@@ -492,9 +492,9 @@ CACHE_TOTAL_MB=0
 # ⛔ HOW MANY `_diag` ENTRIES THE BATCHED CENSUS COULD NOT ANSWER FOR, so a per-file re-measurement is
 # NAMED in the journal instead of silently costing what the batch exists to remove (#4361 review, P1).
 # `CENSUS_CHUNK_FALLBACK` counts CHUNKS re-measured per operand (the batched call could not answer for
-# that chunk); `CENSUS_FALLBACK` counts entries whose census cells stay EMPTY — they are re-measured per
-# file in the delete loop, which is why they are NOT `unmeasurable=` (that counter is "a probe could not
-# answer at all" and it is what forces rc 3).
+# that chunk); `CENSUS_FALLBACK` counts entries whose census cells stay EMPTY — each is then re-measured
+# per file, and an entry that even THAT cannot answer is counted `unmeasurable=`, which is the counter
+# that fails the pass closed (rc 3). Both halves are true and the journal does not conflate them.
 CENSUS_CHUNK_FALLBACK=0
 CENSUS_FALLBACK=0
 # ⛔ PRUNING IS ITS OWN OUTCOME (#4216): the cache class can now reclaim bytes from an install it did
@@ -586,9 +586,10 @@ mtime_of() { # <path> — epoch mtime, portable across GNU and BSD stat; empty w
 # ── the path-list CENSUS: ONE `stat` per CHUNK, never one per file ──────────────────────────────
 # ⛔ THE MEASURED DEFECT THIS EXISTS FOR (2026-12-08, pi-runner-cmux, agent-infra#4361). A runner
 # install holds 26 787 `_diag/*.log` files. `mtime_of` pays TWO `stat` calls per file — BSD `-f %m`
-# first, and on GNU `stat` `-f` is not a format at all but "filesystem status", which SUCCEEDS and
-# prints nine lines of totals, so the `-c %Y` arm ran for EVERY file (the #3434 class) — and each of
-# those sits inside `tb_timeout`, itself a fork. Four process spawns per file, and the newest-log scan
+# first, and on GNU `stat` `-f` is NOT a format: it treats `'%m'` as a PATH operand, prints the
+# filesystem totals on stdout and exits **1**, so the numeric guard rejected that output and the
+# `-c %Y` arm ran for EVERY file (the #3434 class) — and each of those sits inside `tb_timeout`, itself
+# a fork. Four process spawns per file, and the newest-log scan
 # ran that over the whole population purely to name ONE file, after which the age loop ran it again.
 #   Measured: four consecutive `--size-trigger --apply` passes (11:17:49Z, 11:47:49Z, 12:17:50Z,
 #   12:47:51Z) each consumed the full 30-minute watchdog (`Consumed 31min 3x.xxx s CPU time`) and freed
@@ -634,6 +635,13 @@ stat_census() { # <flavour> <path>... → "<mtime_s> <blocks_512>" per operand, 
         out="$(tb_timeout 60 "$STAT_BIN" -f '%m %b' "$@" 2>/dev/null)" || return 1
     fi
     case "$out" in ''|*[!0-9[:space:]]*) return 1 ;; esac
+    # ⛔ AND EVERY LINE MUST BE EXACTLY "<digits> <digits>" (#4361 review round 5, P2). A one-field
+    # answer — a `stat` that ignored the format, or a partial write — would put the MTIME in the BLOCK
+    # cell, and a numeric mtime is a perfectly plausible "size": `blocks / 2048` then fabricates a figure
+    # that exhausts the per-pass cap (`KEPT reason=pass-cap` for everything after it) and prints a false
+    # `freed_mb` in a class whose rule is that the numbers are printed, not implied. The shape gate is
+    # here rather than in the caller so the per-OPERAND re-measurement is covered by it too.
+    printf '%s\n' "$out" | awk 'NF != 2 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ { bad = 1 } END { exit (bad || NR == 0) }' || return 1
     printf '%s\n' "$out"
 }
 
@@ -1408,8 +1416,12 @@ sweep_scratch() { # <install-dir>
             case "$fm" in ''|*[!0-9]*) _bad=1 ;; esac
             case "$_kb" in ''|*[!0-9]*) _bad=1 ;; esac
             if [ "$_bad" = 1 ]; then
-                # the chunk's fallback could not answer for THIS entry: measure its mtime alone, and keep
-                # it if even that fails (the file may have vanished, which is not a failure to reap).
+                # the chunk's fallback could not answer for THIS entry: measure its mtime alone.
+                # ⛔ BOTH HALVES, SAID (#4361 review round 5, P2). If even that fails the entry is NOT
+                # removed AND it is counted `unmeasurable=`, which is what fails the pass closed (rc 3) —
+                # so a log that vanished between the glob and the probe really does paint the class
+                # fail-closed, and the comment must not claim otherwise. (Bounded: the next pass does not
+                # carry it, so this is a record-accuracy cost, not a durable false red on this path.)
                 # ⛔ THE SIZE IS DEFERRED TOO (#4361 review round 2, P2): `du` used to run HERE, before the
                 # age and newest gates, so every too-young and the kept newest log paid a fork and an IO
                 # read for a number nothing was going to delete — in exactly the degraded mode where this
