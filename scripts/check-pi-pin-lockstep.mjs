@@ -1277,7 +1277,21 @@ const ALLOWED_NON_PI = {
 // name pi, which is what they are stamping). A stamp line reworded to drop the pi token falls out of
 // coverage and trips the per-surface floor below, loudly, instead of silently weakening the guard.
 const PI_STAMP_MARKER_RE = /\bpi\b/i;
-const VERSION_LITERAL_RE = /\d+\.\d+\.\d+/g;
+// Take the MAXIMAL dotted run and keep only an exactly-3-component one — do NOT
+// search for a bare `\d+\.\d+\.\d+`. A 3-component search SPLITS a 4-component
+// dotted quad, so the IPv4 loopback in `…on 127.0.0.1)` yielded the phantom
+// "version" `127.0.0` and reddened this arm on a pi-naming docs line whose real
+// stamp beside it was the pin (measured 2026-11, PR #4312). A pi release is always
+// exactly three components, so requiring the run to be length 3 is a PRECISION
+// fix, not a relaxation: a stale stamp (`0.85.0`, `0.0.1`) is still reported,
+// including when it shares its line with an address — the RED control in the #779
+// fixture test below pins that, and the mutation control in (i) pins it per
+// surface. Swapping this back to a 3-component search re-introduces the split.
+const DOTTED_RUN_RE = /\d+(?:\.\d+)+/g;
+/** The version literal(s) a line actually carries — a 4-component address carries none. */
+function versionLiteralsIn(line) {
+  return (line.match(DOTTED_RUN_RE) ?? []).filter((run) => run.split(".").length === 3);
+}
 // Per-surface FLOOR, not an exact count: coverage may GROW (adding a correct
 // stamp is a deliberate act, not a tripwire event) but must never SHRINK below
 // the coverage this guard was written against. A shrink is the genuine "a stamp
@@ -1301,7 +1315,7 @@ function collectStampLiterals(file, src) {
   const out = [];
   src.split("\n").forEach((line, idx) => {
     if (!PI_STAMP_MARKER_RE.test(line)) return;
-    for (const value of line.match(VERSION_LITERAL_RE) ?? []) {
+    for (const value of versionLiteralsIn(line)) {
       if (allowed.includes(value)) continue;
       out.push({ line: idx + 1, value });
     }
@@ -1435,6 +1449,17 @@ test("prose carrying a 3-component literal is not a pi stamp (#779 GREEN fixture
     ["docs/providers.md", "See the parity notes for build 24.04.1 LTS.\n"],
     ["docs/providers.md", "A probe of the 3.11.4 runtime is pending.\n"],
     ["scripts/frontmatter-validate.mjs", "// Runner image parity: 22.11.0\n"],
+    // The cases above cannot cover an ADDRESS, because none of them names pi (the pi
+    // token is what admits a line to stamp context at all). These do — they are the
+    // live shape of `docs/providers.md`, where the correct pin and an IPv4 loopback
+    // sit on one pi-naming line. A 4-component dotted quad is not a version literal,
+    // and must not be split into one (`127.0.0.1` → `127.0.0`).
+    [
+      "docs/providers.md",
+      "**pi never sends the reference.** Measured on pi 0.85.1 (fake provider on 127.0.0.1).\n",
+    ],
+    ["docs/providers.md", "pi only ever talks to the fake provider bound on 192.168.1.10\n"],
+    ["docs/providers.md", "pi binds 0.0.0.0 when the cell has no host address\n"],
   ];
   for (const [file, line] of cases) {
     assert.deepEqual(
@@ -1450,6 +1475,23 @@ test("prose carrying a 3-component literal is not a pi stamp (#779 GREEN fixture
     stampFindings([{ file: "scripts/frontmatter-validate.mjs", src: "// pi v0.0.1 x\n" }], PI_VERSION_PIN).length,
     1,
     "a pi-naming line with a wrong version must still be reported"
+  );
+  // PRECISION control for the address fix above: skipping an IPv4 must not swallow a
+  // REAL stale stamp that shares its line with one. Without this, `versionLiteralsIn`
+  // could be neutered into `return []` and the fixture cases above would stay GREEN
+  // while guard (i) reported nothing, ever.
+  assert.deepEqual(
+    stampFindings(
+      [
+        {
+          file: "docs/providers.md",
+          src: "**pi never sends the reference.** Measured on pi 0.0.1 (fake provider on 127.0.0.1).\n",
+        },
+      ],
+      PI_VERSION_PIN
+    ),
+    ["docs/providers.md:1: 0.0.1"],
+    "a stale stamp beside an IPv4 address must STILL be reported — the address is skipped, not the line"
   );
 });
 
