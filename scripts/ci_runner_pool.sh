@@ -1757,8 +1757,17 @@ cmd_add() {
     #   • a DIRECTORY made with `mkdir` and removed with `rmdir`, never a file opened with `>`, so nothing
     #     an operator parked at that path is truncated.
     # ⚠️ Residuals:
-    #   (a) anything already at the probe path makes `mkdir` fail ⇒ rc 2 where rc 4 was true. Fail-closed.
-    #       Reachable from a stale probe, a file an operator parked there, or an install `add` cannot mint.
+    #   (a) the probe's own component is TWO CHARACTERS LONGER than `$dir`'s, so anything that makes it fail
+    #       while `$dir` was merely taken reads as rc 2 where rc 4 was true. Fail-closed (nothing is
+    #       registered), but it is a wrong `why=`, which is the defect this branch exists to remove. Three
+    #       reachable causes: a stale probe; a file an operator parked there; an install `add` cannot mint.
+    #       The fourth is the length band the two characters create — measured on a box whose `NAME_MAX` is
+    #       255: a name of 250-253 characters still reads rc 4 (probe component <= 255), and 254-255 reads
+    #       rc 2 because the probe component is then 256-257. (At 256 and above the name's own component is
+    #       already over `NAME_MAX`, which is the preceding sentence's case, not this band.) The
+    #       band is not removed because the alternatives are worse: dropping a character to keep the length
+    #       makes the probe non-injective, so two DIFFERENT names would share one probe and a common-name
+    #       collision would fabricate rc 2, and an undotted probe is a name `add` itself mints.
     #   (b) the probe directory can be left behind (a killed pass, or an `rmdir` that fails — reported, and
     #       not fatal: the verdict is about the name, so the pass still returns rc 4). It has no `.runner`,
     #       so it is not counted as a slot while it is readable AND searchable; with no search bit the

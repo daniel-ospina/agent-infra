@@ -2229,7 +2229,7 @@ fresh_pool race; reset_logs
 #   `.runner` already written and takes the `-e … / -e .runner` path — which passes the four assertions
 #   while proving nothing about the atomic claim. A barrier makes the COLLISION the exercised case.
 #   Each launcher parks on its own bound (no unbounded wait), announces readiness, and is released by
-#   the parent, so both enter the gate region within one scheduler tick of each other.
+#   the parent, so both enter the gate region together — measured skew at the `mkdir` claim is 0.3-28 ms over 12 runs, not a scheduler tick.
 race_gate="$T/race-go.$$"; rm -f "$race_gate"
 # race_launch <tag> — runs one add, records BOTH its rc and its own stderr.
 # ⛔ THE STDERR IS THE POINT, and it used to be discarded (`>/dev/null 2>&1`). Every CI red of this arm
