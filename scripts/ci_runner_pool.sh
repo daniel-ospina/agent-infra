@@ -1956,7 +1956,13 @@ cmd_add() {
   fi
   # The install is complete, so the stamp has done its job: a finished runner must not carry this tool's
   # bookkeeping, and its absence is what a later `add`/`restart` reads as "registered" anyway (`-e .runner`).
-  rm -f "$dir/.claim"
+  # ⛔ AND IT IS OWNERSHIP-CHECKED LIKE EVERY OTHER TOUCH OF A STAMP (#4363 review round 4, P3). A plain
+  # `rm -f` would unlink whatever is at that path: if `$dir` were removed by an outside remover between
+  # `start_listener` and here, and a peer `add` claimed and stamped the freed path, this pass would delete
+  # the PEER's stamp — its next re-read fails and it refuses rc 4 with a partial copy blocking the name, on
+  # a claim that was legitimate. That is the same rule the stamp-failure branch and the `config.sh` re-read
+  # state (a stamp that is not ours is never deleted), applied to the one site that was bypassing it.
+  claim_is_ours "$dir" "$claim_token" && rm -f "$dir/.claim"
   log_line "added name=$name dir=$dir listener_pid=$(listener_pid "$dir")"
   return 0
 }

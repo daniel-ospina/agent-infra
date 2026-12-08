@@ -2318,10 +2318,14 @@ assert_eq "$(listeners_for "$RUNNER_ROOT/pi-runner-race")" "1" "and exactly one 
 #   real `mkdir` (so the claim genuinely succeeds), then a real `rmdir` — the shape an operator `rm -rf`, a
 #   racing `reclaim`, or a third `add`'s unconditional `rm -rf "$dir"` produces. Every other `mkdir`
 #   invocation (the dot probe, `_tmp`, the private roots) DELEGATES, so the shipped path is untouched.
-# ⛔ THE ASSERTION IS THE PROPERTY, NOT AN rc PAIR: on the fixed tree BOTH passes refuse (the stamp is gone,
-#   so neither may configure), on the unfixed tree BOTH complete. "config.sh ran at most once" and "at most
-#   one listener" are the invariant; which rcs the two passes take is implementation, and pinning them would
-#   make this arm fail for a reason that is not a defect.
+# ⛔ THE ASSERTION IS THE PROPERTY, NOT AN rc PAIR: at most ONE pass may configure; on the unfixed tree
+#   BOTH do. Which pass survives is implementation detail — and it is not always "neither": the shim's real
+#   `mkdir` can fail because the PEER created the path first, and `&&` then short-circuits to `exit 0`, so
+#   that pass never enters the pool's refusal branch and can legitimately stamp a directory the peer made
+#   and complete. That is why the two rows below are `<= 1` rather than `== 0` (#4363 review round 4, P3:
+#   this preamble used to claim BOTH passes refuse, which that interleaving falsifies). "config.sh ran at
+#   most once" and "at most one listener" are the invariant; pinning rcs would make this arm fail for a
+#   reason that is not a defect.
 echo "── two adds where the claim disappears between mkdir and the copy ──"
 fresh_pool claimgone; reset_logs
 STEAL_MKDIR="$(command -v mkdir)"; STEAL_RMDIR="$(command -v rmdir)"
@@ -2368,18 +2372,20 @@ assert_eq "$([ "$claimgone_configs" -le 1 ] && printf 0 || printf 1)" "0" \
 assert_eq "$([ "$claimgone_listeners" -le 1 ] && printf 0 || printf 1)" "0" \
   "and it does not start a second listener"
 # ⛔ THE SEAM IS ASSERTED LIVE, or the two rows above could be green because nothing happened at all: on the
-#   fixed tree BOTH passes refuse (the stamp is gone), so the zero counter is only meaningful alongside proof
-#   that the claim really was removed under each of them.
+#   fixed tree the counter is only meaningful alongside proof that the claim really was removed under each
+#   pass. It is 2 because EACH pass runs the shim once, not because each pass refuses.
 assert_eq "$(count_lines "$claimgone_log")" "2" \
   "the seam fired for BOTH passes — the claim really was removed between mkdir and the copy"
 
 # ── a claim lost INSIDE the window must not configure, either ──────────────────────────────
-# ⛔ THE ARM ABOVE CANNOT REACH THE TWO RE-VERIFICATIONS, AND THE ROUND-3 REVIEW MEASURED IT (#4363 P2):
-#   its seam removes the directory BEFORE the stamp exists, so both passes refuse at the stamp step and
-#   never reach `claim_is_ours` before the copy or before `config.sh`. Deleting BOTH re-verifications left
-#   this suite at `✅ all 815 assertions passed` — one green run with the commit's central mechanism gone.
-#   So these two arms put the remover in the two windows the re-verifications exist for, and the row is the
-#   PROPERTY (`config.sh` did not run), not an rc: on the fixed tree the pass refuses, and a tree without
+# ⛔ THE ARM ABOVE CANNOT ASSERT THE TWO RE-VERIFICATIONS, AND THE ROUND-3 REVIEW MEASURED IT (#4363 P2):
+#   its seam removes the directory BEFORE the stamp exists, so a pass that loses the name there refuses at
+#   the stamp step (and the one that wins it may reach the re-verifications with a valid stamp — see the
+#   preamble above), which means removing those checks leaves this arm green. Deleting BOTH re-verifications
+#   left this suite at `✅ all 815 assertions passed` — one green run with the commit's central mechanism
+#   gone. So these two arms put the remover in the two windows the re-verifications exist for, and the row
+#   is the PROPERTY (`config.sh` did not run), not an rc: on the fixed tree the pass refuses, and a tree
+#   without
 #   the guard configures and registers.
 # ⛔ SEAM 1 lands between the template copy and `config.sh` (the LAST window, the one the commit calls the
 #   difference between a property and a hope): a `cp` shim delegates the REAL copy and then removes
