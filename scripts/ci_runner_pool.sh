@@ -1756,24 +1756,43 @@ cmd_add() {
     #     is a legal name whose own path is over PATH_MAX). A fresh SHORT sibling probe is NOT a dichotomy
     #     and is not used: it succeeded while the real path was over PATH_MAX, reporting a too-long name
     #     as "taken — use restart", a remedy that cannot work.
-    #   • it begins with a DOT, and `valid_name` (`:755`) REJECTS a leading dot — so the probe path can
-    #     never be another runner's registration. `"${name}x"` could be: a registered sibling named
-    #     `<name>x` made the probe fail and the pass reported `box-unresponsive … not another pass` while
-    #     another pass was exactly what had happened (review round 2, measured).
+    #   • it begins with a DOT, and `valid_name` (`:755`) REJECTS a leading dot — so NO INSTALL THAT `add`
+    #     ITSELF CAN CREATE, and no GitHub-registrable runner name, can ever occupy the probe path. That is
+    #     the narrower true statement, and the width matters: `registered_dirs` DELIBERATELY enumerates dot
+    #     installs (`:447-450`, the hand-provisioned migration population of #2892), so a HAND-MADE dot
+    #     install named exactly `.<name>x` is a supported pool member and CAN occupy the probe path. If it
+    #     does, `mkdir` fails, the pass takes the conservative rc 2 branch and says so — it does not
+    #     fabricate rc 4. `"${name}x"` was worse: that path is a name `add` itself mints, so the collision
+    #     was reachable from the tool's own normal use, and a registered `<name>x` made the pass report
+    #     `box-unresponsive … not another pass` while another pass was exactly what had happened
+    #     (review round 2, measured).
     #   • it is a DIRECTORY created and removed with `mkdir`/`rmdir`, NOT a file opened with `>` and
     #     deleted with `rm -f`. A file probe TRUNCATES and then DELETES an operator's file at that path
     #     (measured: a plain file at the probe path was gone after the pass) — silent destruction of work,
     #     which outranks the residual below. `rmdir` removes only an EMPTY directory, and on anything else
     #     it fails and the pass takes the conservative rc 2 branch.
-    # ⚠️ Residuals, stated rather than discovered later: (a) an empty directory already at the probe path
-    #   makes `mkdir` fail, so the pass reports rc 2 where rc 4 was true — fail-closed, and it can only
-    #   happen with a stale probe or a hand-made dot-dir; (b) a pass killed between `mkdir` and `rmdir`
-    #   leaves an inert dot directory, which `registered_dirs` never counts because it has no `.runner`
-    #   (verified: a stale probe leaves `status` rc 0, `slots=0`, `add` rc 0).
+    # ⚠️ Residuals, stated rather than claimed away:
+    #   (a) anything already AT the probe path — an empty directory, a file, a hand-made dot install —
+    #       makes `mkdir` fail, so the pass reports rc 2 where rc 4 was true. Fail-closed, and reachable
+    #       only with a stale probe or an install `add` cannot mint.
+    #   (b) a pass killed between `mkdir` and `rmdir` leaves a dot directory. While it is readable and
+    #       searchable it is NOT counted — `registered_dirs` requires `.runner` (`:483`), and a leaked 0755
+    #       probe measures `slots=0`, `status` rc 0, `add` rc 0. ⛔ BUT THE UNREADABLE ARM (`:478-481`)
+    #       counts any directory it cannot inspect, and that runs BEFORE the `.runner` test: the same probe
+    #       at mode 000 measures `slots=2` and `status` rc 2 `cannot-measure why=instance-unreadable`. A
+    #       umask that strips owner-exec can produce exactly that (verified: `umask 0777; mkdir` → mode 000).
+    #       The direction is fail-closed — a phantom slot means UNDER-add, and `cannot-measure` instead of a
+    #       wrong number — but it is a real residual, not a non-issue, and round 2 chose a FILE probe for
+    #       this reason. A directory is kept because `rmdir` cannot destroy an operator's file, and silent
+    #       destruction ranks above a phantom slot that only appears on an unusual umask.
     probe="$RUNNER_ROOT/.${name}x"
     if mkdir "$probe" 2>/dev/null; then
       rmdir "$probe" 2>/dev/null || true
-      err "name-unavailable name=$name path=$dir was refused by mkdir and was already absent when it was re-read, while a longer fresh path in $RUNNER_ROOT was creatable — another pass took this name and released it again; use restart"; return 4
+      # ⛔ NOT "use restart": the name was released, so there is no registration TO restart — `restart`
+      # on an absent instance dir answers rc 3 `REFUSED … no registration at … — nothing changed`
+      # (`:1937`). The sibling message above may say "use restart" because there the directory still
+      # exists; here the fitting remedy is to try again.
+      err "name-unavailable name=$name path=$dir was refused by mkdir and was already absent when it was re-read, while a longer fresh path in $RUNNER_ROOT was creatable — another pass took this name and released it again; retry the add, or pick another name"; return 4
     fi
     # ⛔ THE PRIMARY LINE IS LEFT EXACTLY AS IT WAS, because `tests/install-ci-runner-x64/run.sh`
     #   QUOTES it (`for _pool_line in … "cannot-act why=template-copy-failed from=/tpl to=/root/n
@@ -1782,7 +1801,7 @@ cmd_add() {
     #   one — documentation drift introduced by this very fix. The box evidence goes on its OWN line,
     #   which carries no `why=` token, so the adapter's classification is untouched.
     err "cannot-act why=template-copy-failed from=$RUNNER_TEMPLATE to=$dir (the instance dir could not be created)"
-    err "box-unresponsive path=$RUNNER_ROOT (a longer fresh path $probe could not be created there either, so the cause is the parent or the path length, not another pass — unless a stale probe path occupies $probe)"; return 2
+    err "box-unresponsive path=$RUNNER_ROOT (a longer fresh path $probe could not be created there either, so the cause is the parent, the path length, or something already occupying $probe — not another pass)"; return 2
   fi
   # ⛔ THE CEILING IS RE-READ AFTER THE NAME IS CLAIMED. The gate above is a SNAPSHOT taken before the
   # token mint, so two passes adding DIFFERENT names both clear it and the box ends ABOVE the owner's
