@@ -1285,16 +1285,23 @@ const PI_STAMP_MARKER_RE = /\bpi\b/i;
 // unrelated dependency, so neither `ALLOWED_NON_PI` nor a pin bump was the remedy:
 // `127.0.0` is not a version at all, it is three quarters of an address.
 //
-// A 4-component run is an ADDRESS only when all four components are valid octets
-// (0–255) — that is the definition of IPv4, not a heuristic. Any other 4-component
-// run is not an address, so its 3-component prefix is kept and reported exactly as
-// before (`pi 0.85.0.4521` → `0.85.0`). Range-checking rather than "drop every
-// 4-part run" is what keeps this a PRECISION fix instead of a quiet widening of the
-// blind spot in the FAIL-OPEN direction: dropping all 4-part runs would have made a
-// stamp mistyped with a 4th component invisible to both the offender arm and the
-// per-surface floor. Swapping this back to a 3-component search re-introduces the
-// split; making it drop every 4-part run re-opens the blind spot. The #779 fixture
-// test pins both directions.
+// A 4-component run is treated as an ADDRESS when all four components are valid
+// octets (0–255) — the definition of IPv4 — and its 3-prefix is then NOT reported.
+// Any other >3-component run keeps its 3-component prefix, as before
+// (`pi 0.85.0.4521` → `0.85.0`).
+//
+// ⛔ KNOWN RESIDUAL, pinned below and NOT claimed closed: every pi version in the
+// `0.x.y` era has all components ≤255, so a STALE stamp mistyped with a fourth
+// `≤255` component is byte-identical in shape to an address and is skipped —
+// `pi 0.85.0.1` reads as `[a.b.c.d]` and yields nothing, where the old 3-component
+// search reported `0.85.0`. No syntactic rule can separate the two: `0.85.0.1` IS a
+// well-formed IPv4 address (0.0.0.0/8). The per-surface floor does not catch it
+// either (`docs/providers.md` carries 2 stamps against a floor of 1). So the fix
+// trades that narrow fail-open for the false positive that actually reddened CI, and
+// the trade is pinned as a RESIDUAL by the #779 fixture test — it is a declared,
+// tested bound, not a silent one. Making this drop every 4-part run instead would
+// widen the residual to ALL fourth components; swapping back to a 3-component search
+// re-introduces the `127.0.0` split. Both directions are pinned below.
 const DOTTED_RUN_RE = /\d+(?:\.\d+)+/g;
 /** True for a valid IPv4 octet — the test that makes a 4-component run an ADDRESS. */
 const isOctet = (part) => /^\d{1,3}$/.test(part) && Number(part) <= 255;
@@ -1304,10 +1311,12 @@ function versionLiteralsIn(line) {
     const parts = run.split(".");
     if (parts.length === 3) return [run];
     if (parts.length === 4 && parts.every(isOctet)) return [];
-    // MORE than three components and not an address: keep the 3-prefix, as the old
-    // extractor reported it. A ONE- or TWO-component run (`HTTP/1.1`, `§5.3`) was never
-    // a version literal and must yield nothing — taking `parts.slice(0, 3)` of it would
-    // hand back the short run itself.
+    // MORE than three components and not an address: keep the 3-component prefix. (A
+    // >4-component run therefore yields its 3-prefix only — `1.2.3.4.5.6` → `1.2.3`,
+    // where the old regex also found a second `4.5.6`; the run is one token and reading
+    // it twice was the old regex's own artifact, not a property worth preserving.) A ONE-
+    // or TWO-component run (`HTTP/1.1`, `§5.3`) was never a version literal and must
+    // yield nothing — `parts.slice(0, 3)` of it would hand the short run straight back.
     return parts.length > 3 ? [parts.slice(0, 3).join(".")] : [];
   });
 }
@@ -1507,7 +1516,7 @@ test("prose carrying a 3-component literal is not a pi stamp (#779 GREEN fixture
   // REAL stale stamp that shares its line with one. This uniquely closes the
   // LINE-LEVEL skip — an implementation that returns `[]` for the whole line as soon
   // as it carries an address. Nothing else catches that class: the pre-existing
-  // `pi v0.0.1 x` control below has no address in it, and the floor counts stamps per
+  // `pi v0.0.1 x` control ABOVE has no address in it, and the floor counts stamps per
   // surface, so a skipped line can still leave `docs/providers.md` at its floor of 1.
   // (Verified: a line-level skip leaves this assertion the ONLY one firing.)
   assert.deepEqual(
@@ -1523,14 +1532,35 @@ test("prose carrying a 3-component literal is not a pi stamp (#779 GREEN fixture
     ["docs/providers.md:1: 0.0.1"],
     "a stale stamp beside an IPv4 address must STILL be reported — the address is skipped, not the line"
   );
-  // OCTET-BOUND control: the address exemption is an octet RANGE test, not "any four
-  // components". A 4-component run that is not a valid address must keep reporting its
-  // 3-component prefix exactly as the old extractor did, or the fix would widen the
-  // fail-open blind spot to a stamp mistyped with a fourth component.
+  // OCTET-BOUND controls: the address exemption is an octet RANGE test with a digit-length
+  // half, not "any four components". Each half is pinned separately, because deleting the
+  // range half leaves `0.0.1.999` skipped and deleting the length half leaves `0.0.1.0255`
+  // skipped — both were measured GREEN before these fixtures existed (an inert control).
+  for (const [src, expected] of [
+    // `999` is three digits but not an octet → not an address → the prefix is reported.
+    ["### Verified against pi 0.0.1.999 internals\n", ["docs/providers.md:1: 0.0.1"]],
+    // `0255` is ≤255 numerically but four digits → not an octet → the prefix is reported.
+    ["### Verified against pi 0.0.1.0255 internals\n", ["docs/providers.md:1: 0.0.1"]],
+    // A non-address quad with a >255 component: reported exactly as the old extractor did.
+    ["### Verified against pi 0.0.1.4521 internals\n", ["docs/providers.md:1: 0.0.1"]],
+    // The accepting boundary of the octet test — all four are valid octets → an address.
+    ["### Verified against pi 255.255.255.255 internals\n", []],
+  ]) {
+    assert.deepEqual(
+      stampFindings([{ file: "docs/providers.md", src }], PI_VERSION_PIN),
+      expected,
+      `octet bound: ${JSON.stringify(src.trim())} must yield ${JSON.stringify(expected)}`
+    );
+  }
+  // RESIDUAL (pinned, not a guarantee — #675 convention): a stale stamp mistyped with a
+  // fourth `≤255` component is shaped exactly like an IPv4 address and is therefore NOT
+  // reported. This assertion records the bound the comment at `versionLiteralsIn` declares,
+  // so the limitation stays deliberate and visible instead of being discovered later as a
+  // surprise. If a detection story for it ever exists, this fixture flips with that change.
   assert.deepEqual(
-    stampFindings([{ file: "docs/providers.md", src: "### Verified against pi 0.0.1.4521 internals\n" }], PI_VERSION_PIN),
-    ["docs/providers.md:1: 0.0.1"],
-    "a 4-component run that is NOT a valid IPv4 address must still be reported via its 3-component prefix"
+    stampFindings([{ file: "docs/providers.md", src: "### Verified against pi 0.0.1.1 internals\n" }], PI_VERSION_PIN),
+    [],
+    "RESIDUAL: `0.0.1.1` is a well-formed IPv4 address, so it is skipped — this pins the bound, not a guarantee"
   );
 });
 
