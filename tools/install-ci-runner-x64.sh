@@ -178,9 +178,11 @@ unreadable pool tool, disagreeing root/base/repo seams), and a pool rc 2 (`canno
 `cannot-act` — the pool could not measure or could not act on THIS box). It is deliberately NOT 2:
 the caller records a 2 as a capacity answer and exits 0, so a misconfiguration would read as a clean
 pass.
-exit 8 is SLOT UNUSABLE — neither an answer nor a failure. The pool's rc 4 with no `.runner` (a path
-that appeared during the call, a pre-existing path with no registration, or a dangling `.runner`
-link). Nothing was added at that index and the caller SKIPS it for the next free one, so one
+exit 8 is SLOT UNUSABLE — neither an answer nor a failure. The pool's rc 4 with no `.runner`, which
+has FOUR sub-states and four sentences: a path that appeared during the call (a peer won the race), a
+pre-existing path with no registration (a wedge), a dangling `.runner` link, or a name whose claim was
+REFUSED while the path was measured absent — another pass claimed it and released it again. Nothing was
+added at that index and the caller SKIPS it for the next free one, so one
 unusable slot cannot freeze the box's growth, and a lost race is never reported as a capacity
 disagreement (#4004). It is deliberately NOT 2 (not an answer) and NOT 6 (not this box's failure).
 EOF
