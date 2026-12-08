@@ -747,8 +747,11 @@ other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-
 # `$DEST/scripts/orchestrator-harness/lane-bound.sh`, which NO array writes; the flat
 # `$HOME/.pi/agent/scripts/lane-bound.sh` rung is the only one a farm-only box can fill and it is now
 # carried by `mcp_harness_srcs` (src `scripts/orchestrator-harness/`, dest flat). Without it
-# `lane_bound_path()` returns 1 and the actuator REFUSES AT STARTUP on every pass — exiting 0 and landing
-# nothing, the #1552 class one layer up from the file this PR set out to farm.
+# `lane_bound_path()` returns 1 and the actuator REFUSES AT STARTUP ON EVERY PASS — `auto-rail.sh:543-545`
+# prints `REFUSED: no usable rail lifetime bound …` and `exit 3`, so no pass can land anything and the
+# batch-merge actuator is dead on a farm-only box. ⛔ NOT the #1552 silent-success shape: this refusal is
+# LOUD and CORRECT (an unbounded rail is the #4001 defect it may not fall back to), and #1552 is a missing
+# file that reads as success — the gate's own name for the DEFECT is `DELIVERED BY NOTHING: lane-bound.sh`.
 
 # RE-CUT 2026-11-27 (computed by `--cut` from the CODE, never hand-typed): ONE PIN LINE added
 # (`lib:code-identity.py`), nothing removed. `scripts/record-review.sh` resolves

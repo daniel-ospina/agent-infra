@@ -906,9 +906,15 @@ done
 # `$HOME/orchestrator/…` and `$AGENT_INFRA_PATH/…` (a clone's), and the LAST rung
 # `$HOME/.pi/agent/scripts/lane-bound.sh` — the FLAT `$DEST/scripts/` this array writes. On a farm-only
 # box the first three cannot exist, so without this entry `lane_bound_path()` returns 1 and the actuator
-# REFUSES AT STARTUP on every pass ("this actuator cannot launch a bounded rail, and an unbounded rail is
-# the #4001 defect it may not fall back to") — the harness would exit 0 and land nothing, the exact
-# #1552/#1899 shape this farm exists to end. Measured as `DELIVERED BY NOTHING: lane-bound.sh`.
+# REFUSES AT STARTUP ON EVERY PASS — `auto-rail.sh`'s bound check prints a `REFUSED: no usable rail
+# lifetime bound …` line and `exit 3` (measured at `auto-rail.sh:543-545`; the file is `set -u` only, no
+# `set -e`, so a `$(lane_bound_path)` that returned 1 simply leaves `LANE_BOUND` empty and the next
+# statement is the refusal), i.e. NO PASS CAN LAND ANYTHING and the batch-merge actuator is dead on a
+# farm-only box. ⛔ THAT IS NOT the #1552/#1899 shape and should not be described as it: #1552/#1899 is a
+# missing file that reads as SILENT SUCCESS, while this one is a LOUD, correct refusal (an unbounded rail
+# is the #4001 defect the actuator may not fall back to) whose cost is that the actuator never runs at
+# all. The gate's own words for the DEFECT are `DELIVERED BY NOTHING: lane-bound.sh` (measured on this
+# change, before the entry landed) — the refused-at-startup consequence is what that gap MEANS on a box.
 # Same src-one-down/dest-flat shape as `repo-slug.sh` and `brief-gate.sh` above, and the same destination:
 # `scripts/orchestrator-harness/lane-bound.sh` -> `$DEST/scripts/lane-bound.sh`.
 mcp_harness_srcs=(lane_registry.py cloud-cell-doctor.sh repo-slug.sh brief-gate.sh lane-bound.sh)
