@@ -2281,12 +2281,11 @@ wait "$race_a" "$race_b"
 #     · BEFORE the release + `.ready` written BEFORE the check — an earlier draft — is INERT: the row is
 #       decided before any `.prereleased` marker can land, so it prints `✅ the barrier HELD` even for a
 #       launcher that was pre-released (review round 2 measured exactly that with a 0.01 s delay);
-#     · BEFORE the release with `.ready` written AFTER the check (this draft) still misses the ONE case
+#     · BEFORE the release with `.ready` written AFTER the check still misses the ONE case
 #       the row exists for: a launcher slower than the parent's 3 s readiness bound, which can only find
 #       the gate open AFTER the release — i.e. after the row was already decided.
 #   Read after `wait`, both launchers have exited, every marker is on disk, and the row states what
-#   actually happened. It is the `a35ad9570f` shape `scripts/rail-run.test.sh:280-296` records as a
-#   construct whose regression NO EDIT COULD EVER REDDEN — so it is measured, not trusted.
+#   actually happened — the `a35ad9570f` shape whose regression no edit could redden.
 if [ -e "$T/race-a.prereleased" ] || [ -e "$T/race-b.prereleased" ]; then
   bad "CONCURRENT: the add barrier did NOT hold — a launcher found the gate already open (pre-released, so this arm measured fork order, not a collision)"
 else
