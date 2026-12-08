@@ -2258,6 +2258,18 @@ while [ "$race_ready" -lt 2 ] && [ "$race_budget" -lt 300 ]; do
   sleep 0.01; race_budget=$((race_budget + 1))
  done
 [ "$race_ready" -ge 2 ] || echo "  ⚠️ both launchers did not reach the barrier in 3s — released anyway (the arm still asserts the property)"
+# ⛔ THE BARRIER IS ASSERTED, NOT ASSUMED. `scripts/rail-run.test.sh:280-296` is the same construct and
+#   it learned this the hard way: an earlier revision CREATED the gate file before the waiters forked,
+#   so both were PRE-RELEASED, the release was still fork-ordered, and NO EDIT COULD EVER REDDEN IT
+#   (review P2-1 at a35ad9570f). Here the gate is `rm -f`'d above and written ONLY on the release line
+#   below, so a launcher cannot pass it early — and this row PROVES that instead of trusting it: while
+#   the gate is still closed, neither launcher may have produced its rc. A red here means the CONSTRUCT
+#   the arm is built on broke, not the property under test.
+if [ -e "$T/race-a.rc" ] || [ -e "$T/race-b.rc" ]; then
+  bad "CONCURRENT: the add barrier HELD — no launcher finished before release"
+else
+  ok "CONCURRENT: the add barrier HELD — no launcher finished before release"
+fi
 : >"$race_gate"
 wait "$race_a" "$race_b"
 race_ok=0; race_taken=0

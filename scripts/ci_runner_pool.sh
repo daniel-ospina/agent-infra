@@ -1762,7 +1762,14 @@ cmd_add() {
       rmdir "$probe" 2>/dev/null || true
       err "name-unavailable name=$name path=$dir was claimed by another pass and released again while this add ran (mkdir was refused, and the path was already gone when it was re-read) — use restart"; return 4
     fi
-    err "cannot-act why=template-copy-failed from=$RUNNER_TEMPLATE to=$dir (the instance dir could not be created, and $RUNNER_ROOT refused a fresh directory too, so the failure is the box rather than the name)"; return 2
+    # ⛔ THE PRIMARY LINE IS LEFT EXACTLY AS IT WAS, because `tests/install-ci-runner-x64/run.sh`
+    #   QUOTES it (`for _pool_line in … "cannot-act why=template-copy-failed from=/tpl to=/root/n
+    #   (the instance dir could not be created)"`) to prove a reworded pool cannot silently re-open the
+    #   adapter's answer channel. Appending to that sentence would turn an exact quotation into a stale
+    #   one — documentation drift introduced by this very fix. The box evidence goes on its OWN line,
+    #   which carries no `why=` token, so the adapter's classification is untouched.
+    err "cannot-act why=template-copy-failed from=$RUNNER_TEMPLATE to=$dir (the instance dir could not be created)"
+    err "box-unresponsive path=$RUNNER_ROOT (a brand-new directory $probe could not be created there either, so this is the parent, not the name)"; return 2
   fi
   # ⛔ THE CEILING IS RE-READ AFTER THE NAME IS CLAIMED. The gate above is a SNAPSHOT taken before the
   # token mint, so two passes adding DIFFERENT names both clear it and the box ends ABOVE the owner's
