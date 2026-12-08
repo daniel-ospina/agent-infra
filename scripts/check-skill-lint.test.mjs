@@ -591,6 +591,73 @@ test("two skills claiming one name is an unmeasurable budget, not a silent drop"
   assert.match(r.stdout, /two skills claim the name 'alpha'/);
 });
 
+test("--emit-baseline REFUSES to empty a declaration that declares something", () => {
+  // A declaration is repo-wide, but `--skills-dir` can point at a SUBDIRECTORY: emitting from
+  // there measured 0 skills, wrote `0` names over the reviewed declaration and exited 0 — the
+  // artifact destroyed, with a success message (#4356 review round 4, finding 1).
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha") }, ["alpha"]);
+  fs.mkdirSync(path.join(root, "skills", "planning"), { recursive: true });
+  const before = fs.readFileSync(decl(root), "utf8");
+  const r = runGate(root, ["--skills-dir", path.join(root, "skills", "planning"), "--emit-baseline"]);
+  assert.equal(r.status, 2, `want 2 (refused), got ${r.status}: ${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /refusing to rewrite/);
+  assert.equal(fs.readFileSync(decl(root), "utf8"), before, "the declaration was damaged by a refused emit");
+});
+
+test("ownership is not a one-keystroke off-switch: a declaration beside the gate is enough", () => {
+  // Deleting `package.json`, or just its `name` key, used to turn enforcement off silently — the
+  // same class this file argues must be a P0, one key away (#4356 review round 4, finding 2).
+  const nameless = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, ["alpha"]);
+  fs.writeFileSync(path.join(nameless, "package.json"), JSON.stringify({ version: "0.0.0" }));
+  const r1 = runGate(nameless);
+  assert.equal(r1.status, 1, `drift must still be enforced: ${r1.stdout}`);
+  assert.match(r1.stdout, /newly ADVERTISED[^:]*: omega/);
+
+  const noManifest = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, ["alpha"]);
+  fs.unlinkSync(path.join(noManifest, "package.json"));
+  assert.equal(runGate(noManifest).status, 1);
+
+  // …and a tree that only carries a COPY of the gate, with no declaration, is still not graded.
+  const copyOnly = tmpRepo({ alpha: VALID_SKILL("alpha") }, null, {}, { packageName: null });
+  const r3 = runGate(copyOnly);
+  assert.equal(r3.status, 0, r3.stdout + r3.stderr);
+  assert.match(r3.stdout, /NOT ENFORCED/);
+  assert.match(r3.stdout, /no owner marker/);
+});
+
+test("a consumer whose scripts/ is SYMLINKED into agent-infra is never graded", () => {
+  const consumer = fs.mkdtempSync(path.join(os.tmpdir(), "skill-vis-symlink-test-"));
+  fs.symlinkSync(path.join(REPO_ROOT, "scripts"), path.join(consumer, "scripts"), "dir");
+  const full = path.join(consumer, "operations", "skills", "alpha", "SKILL.md");
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, VALID_SKILL("alpha"));
+
+  // invoked THROUGH the symlink, so the gate's realpath is agent-infra's while the skills are the
+  // consumer's own — the shape tortoise and premise-labs carry.
+  const gate = path.join(consumer, "scripts", "check-skill-lint.mjs");
+  const r = spawnSync(process.execPath, [gate, "--repo", consumer], { cwd: consumer, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /NOT ENFORCED/);
+  assert.doesNotMatch(r.stdout, /\[P0\] visibility-baseline/);
+  // and it cannot rewrite agent-infra's declaration from here
+  assert.equal(
+    spawnSync(process.execPath, [gate, "--repo", consumer, "--emit-baseline"], { cwd: consumer, encoding: "utf8" }).status,
+    2,
+  );
+});
+
+test("a DIRECTORY named SKILL.md does not shadow the real skills beneath it (pi recurses)", () => {
+  // pi requires SKILL.md to be a FILE; a `SKILL.md/` directory falls through to recursion. The
+  // walker only checked the NAME, so it shadowed x's real skills — pi advertised `y`, the budget
+  // never demanded it, and the frontmatter lint stayed green: fail-open, one predicate wide
+  // (#4356 review round 4, finding 3).
+  const root = tmpRepo({ "x/y": VALID_SKILL("y") }, ["y"]);
+  fs.mkdirSync(path.join(root, "skills", "x", "SKILL.md"), { recursive: true });
+  const r = runGate(root);
+  assert.equal(r.status, 0, `y must still be advertised: ${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /1 visible/);
+});
+
 test("--emit-baseline rewrites the declaration and clears the finding", () => {
   const root = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, ["alpha"]);
   assert.equal(runGate(root, ["--emit-baseline"]).status, 0);

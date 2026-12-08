@@ -91,7 +91,8 @@ Options:
   --skills-dir <dir>   Direct path to skills directory (overrides --repo derivation)
   --emit-baseline      Rewrite the NAME list from the tree, preserving the file's header;
                        exit 0 (clean) / 1 (lint issues found) / 2 (this tree does not own
-                       a declaration, or the write failed)
+                       a declaration, the write failed, or the emit would EMPTY a
+                       declaration that declares something)
   --help, -h           Print this help
 
 Environment:
@@ -212,7 +213,11 @@ export function skillFilesAsPiLoads(dir, includeRootFiles = true) {
   } catch {
     return [];
   }
-  if (entries.some((e) => e.name === 'SKILL.md')) return [join(dir, 'SKILL.md')];
+  // pi requires SKILL.md to be a FILE here (`entries.find(... e.isFile())`, dist/core/skills.js).
+  // Not requiring it made `skills/x/SKILL.md/` a DIRECTORY quietly shadow x's real nested skills:
+  // pi advertised `y`, the walker advertised nothing, and the budget never demanded it — the
+  // fail-open direction, one predicate wide (#4356 review round 4, finding 3).
+  if (entries.some((e) => e.name === 'SKILL.md' && e.isFile())) return [join(dir, 'SKILL.md')];
   const out = [];
   for (const e of entries) {
     if (e.name.startsWith('.') || e.name === 'node_modules') continue;
@@ -366,19 +371,40 @@ export function registryBlockBytes(visible) {
  * it the "owner" of a declaration it never had and reddened its next reconciliation with
  * an unearnable `[P0] … is missing` (#4356 review round 2, finding 4). A copy of a gate
  * must not be governed by the original's bookkeeping, so ownership also requires the
- * tree to be the repo this gate SHIPS FROM — declared by name, not inferred.
+ * tree to be the repo this gate SHIPS FROM.
+ *
+ * ⚠️ AND THE MARKER MUST NOT BE A ONE-KEY OFF-SWITCH. `package.json`'s `name` is a
+ * declared owner marker, but deleting the file (or just that key) once turned enforcement
+ * off silently — the very class this file argues must be a P0, one keystroke away
+ * (#4356 review round 4, finding 2). So a READABLE marker is decisive in both directions,
+ * and when there is none the DECLARATION BESIDE THE GATE decides: a tree that already
+ * ships the declaration owns it. A consumer copy carries neither, so it stays ungraded.
  */
 export const OWNER_PACKAGE = 'agent-infra';
 
 /** Is `gateRoot` the repo this gate ships from? Declared, not inferred from layout. */
 function shipsFromHere(gateRoot) {
+  const declBeside = (function () {
+    try {
+      return existsSync(join(gateRoot, 'scripts', BASELINE_NAME));
+    } catch {
+      return false;
+    }
+  })();
+  let name;
   try {
-    return JSON.parse(readFileSync(join(gateRoot, 'package.json'), 'utf-8')).name === OWNER_PACKAGE;
+    name = JSON.parse(readFileSync(join(gateRoot, 'package.json'), 'utf-8')).name;
   } catch {
-    // No readable package.json: refuse to claim ownership. An unearnable P0 on a consumer
-    // is worse than a missing P0 here, because agent-infra's own CI asserts the file exists.
-    return false;
+    // No readable package.json — the DECLARATION BESIDE THE GATE decides. A tree that already
+    // carries the declaration owns it, so deleting `package.json` cannot turn the gate off:
+    // that was a one-file silent off-switch of exactly the class this file argues must be a P0
+    // (#4356 review round 4, finding 2).
+    return declBeside;
   }
+  // An explicit marker is DECISIVE in both directions: a consumer that says who it is is never
+  // graded, even if it also carries a copy of the declaration.
+  if (typeof name === 'string' && name !== '') return name === OWNER_PACKAGE;
+  return declBeside;
 }
 
 export function resolveDeclaration(skillsDir) {
@@ -391,7 +417,15 @@ export function resolveDeclaration(skillsDir) {
   }
   const ownsTree = skillsReal === join(gateRoot, 'skills') || skillsReal.startsWith(gateRoot + sep);
   const owned = ownsTree && shipsFromHere(gateRoot);
-  return { owned, file: join(gateRoot, 'scripts', BASELINE_NAME), copiedGate: ownsTree && !owned };
+  // `copiedGate` drives the printed reason, so it must not conflate "this tree says it is
+  // someone else" with "this tree carries no owner marker at all" — saying "ships a COPY" for
+  // the second was factually wrong (#4356 review round 4, finding 2).
+  let foreignMarker = false;
+  try {
+    const n = JSON.parse(readFileSync(join(gateRoot, 'package.json'), 'utf-8')).name;
+    foreignMarker = typeof n === 'string' && n !== '' && n !== OWNER_PACKAGE;
+  } catch { /* no readable marker — the declaration-beside-the-gate rule decided it */ }
+  return { owned, file: join(gateRoot, 'scripts', BASELINE_NAME), copiedGate: ownsTree && !owned, foreignMarker };
 }
 
 /**
@@ -471,11 +505,15 @@ export function renderBaseline(visible, existing = null) {
 }
 
 export function readBaseline(file) {
-  const names = readFileSync(file, 'utf-8')
+  return new Set(parseBaselineNames(readFileSync(file, 'utf-8')));
+}
+
+/** The name lines of a declaration's TEXT (what `readBaseline` reads off disk). */
+export function parseBaselineNames(text) {
+  return text
     .split('\n')
     .map((l) => l.trim())
     .filter((l) => l !== '' && !l.startsWith('#'));
-  return new Set(names);
 }
 
 /** Compare measured vs declared. Both directions — equal sets, not "growth only". */
@@ -603,12 +641,25 @@ export function run(argv, deps = {}) {
       );
       return 2;
     }
+    const existingText = existsSync(decl.file) ? readFileSync(decl.file, 'utf-8') : null;
+    const existingNames = existingText === null ? [] : parseBaselineNames(existingText);
+    // Refuse to EMPTY a declaration that declares something. `--emit-baseline --skills-dir
+    // skills/planning` used to write `0` names over the repo-wide declaration and exit 0 — the
+    // reviewed artifact destroyed, with a success message (#4356 review round 4, finding 1).
+    if (visible.length === 0 && existingNames.length > 0) {
+      console.error(
+        `Error: refusing to rewrite ${decl.file} — ${SKILLS_DIR} advertises 0 skills, but the declaration` +
+        ` declares ${existingNames.length}. A declaration is repo-wide; --skills-dir pointing at a` +
+        ` SUBDIRECTORY is the usual cause. Nothing was written.`,
+      );
+      return 2;
+    }
     try {
       writeFileSync(
         decl.file,
         // Preserve the existing header: a rewrite changes the NAMES, nothing else. Regenerating
         // the header reverted reviewed corrections (#4356 review round 2, finding 1).
-        renderBaseline(visible, existsSync(decl.file) ? readFileSync(decl.file, 'utf-8') : null),
+        renderBaseline(visible, existingText),
       );
     } catch (e) {
       // `--help` documents 2 for a failed write. Uncaught, this threw and node exited 1 — the
@@ -659,7 +710,9 @@ export function run(argv, deps = {}) {
     console.log(
       `Model-visible registry: ${summary} — NOT ENFORCED` +
       (decl.copiedGate
-        ? ' (this tree ships a COPY of the gate but is not the repo it ships from; its skills are its own)'
+        ? decl.foreignMarker
+          ? ' (this tree ships a COPY of the gate but is not the repo it ships from; its skills are its own)'
+          : ' (no owner marker: package.json does not name this gate\'s repo and no declaration sits beside the gate)'
         : ' (no declaration owned by this tree)'),
     );
   }
