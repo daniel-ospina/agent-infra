@@ -903,18 +903,23 @@ done
 # its ladder is the only one a farm-only box can fill. `auto-rail.sh` is farmed by `fleet_srcs` NESTED
 # (`$DEST/scripts/orchestrator-harness/auto-rail.sh`), so its `lane_bound_path()` candidates resolve as:
 # `$here/lane-bound.sh` -> `$DEST/scripts/orchestrator-harness/lane-bound.sh` (NOT written by any array),
-# `$HOME/orchestrator/…` and `$AGENT_INFRA_PATH/…` (a clone's), and the LAST rung
+# `$HOME/orchestrator/…` (the deployed `$O`) and `$AGENT_INFRA_PATH/…` (a clone's), and the LAST rung
 # `$HOME/.pi/agent/scripts/lane-bound.sh` — the FLAT `$DEST/scripts/` this array writes. On a farm-only
-# box the first three cannot exist, so without this entry `lane_bound_path()` returns 1 and the actuator
-# REFUSES AT STARTUP ON EVERY PASS — `auto-rail.sh`'s bound check prints a `REFUSED: no usable rail
-# lifetime bound …` line and `exit 3` (measured at `auto-rail.sh:543-545`; the file is `set -u` only, no
-# `set -e`, so a `$(lane_bound_path)` that returned 1 simply leaves `LANE_BOUND` empty and the next
-# statement is the refusal), i.e. NO PASS CAN LAND ANYTHING and the batch-merge actuator is dead on a
-# farm-only box. ⛔ THAT IS NOT the #1552/#1899 shape and should not be described as it: #1552/#1899 is a
-# missing file that reads as SILENT SUCCESS, while this one is a LOUD, correct refusal (an unbounded rail
-# is the #4001 defect the actuator may not fall back to) whose cost is that the actuator never runs at
-# all. The gate's own words for the DEFECT are `DELIVERED BY NOTHING: lane-bound.sh` (measured on this
-# change, before the entry landed) — the refused-at-startup consequence is what that gap MEANS on a box.
+# box the first three cannot exist, so without this entry `lane_bound_path()` returns 1 and EVERY pass is
+# REFUSED AT STARTUP: the file is `set -u` only (no `set -e`), so the assignment simply leaves `LANE_BOUND`
+# empty and the STARTUP ladder's bound check then logs `REFUSED: no usable rail lifetime bound …` and
+# `exit 3`. NO PASS CAN LAND ANYTHING while the bound is undelivered.
+# ⛔ WHICH REFUSAL AN OPERATOR SEES DEPENDS ON THE BOX, so this comment names them by MESSAGE rather than
+# by line: `RAIL_SCRIPT` defaults under `$HOME/rail-hub/`, and the startup ladder checks the `gh-shim/gh`,
+# the rail script, and the lifetime bound in that order — so a farm-only box with no `~/rail-hub` is
+# stopped by the gh-shim or "rail not found" refusal BEFORE the bound is ever consulted. The bound
+# refusal is what a box that HAS a rail-hub and lacks only this file prints. (No line numbers: this
+# file's own `farm_dest_kind` note records six citations going stale inside one base move.)
+# ⛔ THAT IS NOT the #1552/#1899 shape and should not be described as it: #1552/#1899 is a missing file
+# that reads as SILENT SUCCESS, while this one is a LOUD, correct refusal (an unbounded rail is the #4001
+# defect the actuator may not fall back to) whose cost is that the actuator never runs at all. The gate's
+# own words for the DEFECT are `DELIVERED BY NOTHING: lane-bound.sh` (measured on this change, before the
+# entry landed); the refusal is what that gap MEANS on a box that reaches the check.
 # Same src-one-down/dest-flat shape as `repo-slug.sh` and `brief-gate.sh` above, and the same destination:
 # `scripts/orchestrator-harness/lane-bound.sh` -> `$DEST/scripts/lane-bound.sh`.
 mcp_harness_srcs=(lane_registry.py cloud-cell-doctor.sh repo-slug.sh brief-gate.sh lane-bound.sh)

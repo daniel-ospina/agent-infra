@@ -730,9 +730,9 @@ other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-
 # first FARMS — before it, the consumer was outside the scanned population, so its producers were
 # invisible and nothing about them could be pinned or dispositioned.
 # ⛔ THE TWO KINDS FOR `batch-land.py` ARE NOT A DUPLICATE PIN LINE, they are TWO SPELLINGS of one file and
-# both needed a disposition. `auto-rail.sh` resolves it over a FOUR-rung candidate list because
-# `#4001` records the running actuator at `~/.pi/agent/state/auto-rail.sh` while `install.sh` puts the
-# bound in the harness dir. F3 reads rung 1 (`$HOME/.pi/agent/scripts/landing/batch-land.py`) as
+# both needed a disposition. `auto-rail.sh` resolves it over a FOUR-rung candidate list because the
+# controller runs from `$O` or `~/.pi/agent/state/`, so `dirname "$0"` says nothing about where `landing/`
+# is (`#4001`; the reason is recorded in the function's own comment). F3 reads rung 1 (`$HOME/.pi/agent/scripts/landing/batch-land.py`) as
 # `script:landing/batch-land.py` — delivered, because `fleet_srcs` carries the nested word
 # `landing/batch-land.py` and the copy loop keeps the `/` — and F1 reads rung 3
 # (`$(dirname "$here")/scripts/landing/batch-land.py`) as `other:landing/batch-land.py`. ⛔ THE SECOND
@@ -746,10 +746,18 @@ other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-
 # `fleet_srcs` (`$DEST/scripts/orchestrator-harness/auto-rail.sh`), so its `$here/lane-bound.sh` rung is
 # `$DEST/scripts/orchestrator-harness/lane-bound.sh`, which NO array writes; the flat
 # `$HOME/.pi/agent/scripts/lane-bound.sh` rung is the only one a farm-only box can fill and it is now
-# carried by `mcp_harness_srcs` (src `scripts/orchestrator-harness/`, dest flat). Without it
-# `lane_bound_path()` returns 1 and the actuator REFUSES AT STARTUP ON EVERY PASS — `auto-rail.sh:543-545`
-# prints `REFUSED: no usable rail lifetime bound …` and `exit 3`, so no pass can land anything and the
-# batch-merge actuator is dead on a farm-only box. ⛔ NOT the #1552 silent-success shape: this refusal is
+# carried by `mcp_harness_srcs` (src `scripts/orchestrator-harness/`, dest flat) — the same array that
+# carries `lane_bound_path()`'s flat rung for any other harness consumer, and the same destination
+# `scripts/orchestrator-harness/install.sh` installs the bound into for the pinned harness.
+# Without it `lane_bound_path()` returns 1 and EVERY pass is REFUSED AT STARTUP: `auto-rail.sh` is `set -u`
+# only, so the assignment leaves `LANE_BOUND` empty and the STARTUP ladder's bound check logs
+# `REFUSED: no usable rail lifetime bound …` and `exit 3`. ⛔ WHICH refusal fires depends on the box —
+# `RAIL_SCRIPT` defaults under `$HOME/rail-hub/`, so a farm-only box with no rail-hub is stopped by the
+# gh-shim or "rail not found" refusal FIRST; the bound refusal is what a box that has a rail-hub and
+# lacks only this file prints. Cited by MESSAGE, never by line: this file's own `farm_dest_kind` note
+# records six line citations going stale inside one base move, and these had already drifted on
+# `origin/main`.
+# ⛔ NOT the #1552 silent-success shape: this refusal is
 # LOUD and CORRECT (an unbounded rail is the #4001 defect it may not fall back to), and #1552 is a missing
 # file that reads as success — the gate's own name for the DEFECT is `DELIVERED BY NOTHING: lane-bound.sh`.
 
