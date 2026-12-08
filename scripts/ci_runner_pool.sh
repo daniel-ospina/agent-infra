@@ -1746,26 +1746,33 @@ cmd_add() {
     # that claimed and released this name inside its own window. Reporting `template-copy-failed` there
     # is a statement about a template this pass never tried to copy, and it hid the one reading that
     # mattered behind a `why=` that points at the wrong subsystem.
-    # ⛔ SO THE QUESTION IS ASKED AS A MEASUREMENT, AND THE MEASUREMENT IS A REAL DICHOTOMY: `mkdir` the
-    # SAME NAME WITH ONE CHARACTER APPENDED. That is a fresh, unique path (never the claimed one, never a
-    # name another pass is working on) and it is strictly LONGER than `$dir`, so:
-    #   • it SUCCEEDS  ⇒ a path of length len($dir)+1 is creatable in this parent, therefore length,
-    #                    permissions and free space cannot explain the failure of the SHORTER path —
-    #                    another pass was involved, and "that name is taken" is what this pass observed;
-    #   • it FAILS     ⇒ the parent or the path length is the cause (ENOSPC, EROFS, EACCES,
-    #                    ENAMETOOLONG — `valid_name` sets no length bound, so `add --name <300 chars>`
-    #                    is a legal name whose own path is too long), and `cannot-act` is honest.
-    # ⛔ A PLAIN SIBLING PROBE WAS NOT A DICHOTOMY AND IS NOT USED: a fresh SHORT name in the same parent
-    # succeeds while the real path is over PATH_MAX, which reported a too-long name as "taken — use
-    # restart", a remedy that cannot work (there is no registration to restart).
-    # ⛔ A FILE, NOT A DIRECTORY. `registered_dirs` counts directories, and its UNREADABLE arm
-    # (`:717`) counts a dir it cannot inspect as capacity — so a leaked probe DIRECTORY is one
-    # unsearchable-inode away from being counted against the ceiling, while a file is never a member
-    # (`[ -d "$d" ]` excludes it by construction). The probe is removed immediately either way, and a
-    # pass killed in between leaves an inert file rather than pool capacity.
-    probe="$RUNNER_ROOT/${name}x"
-    if : 2>/dev/null >"$probe"; then
-      rm -f "$probe" 2>/dev/null || true
+    # ⛔ SO THE QUESTION IS ASKED AS A MEASUREMENT, AND THE MEASUREMENT IS A REAL DICHOTOMY: create a
+    # probe path that is THE SAME NAME WITH A LEADING DOT AND A TRAILING CHARACTER (`.${name}x`). Three
+    # properties are load-bearing and each closes a measured failure of an earlier draft:
+    #   • it is STRICTLY LONGER than `$dir`, so SUCCESS proves that a path of greater length is creatable
+    #     in this parent — length, permissions and free space cannot explain the failure of the SHORTER
+    #     path, and another pass was involved ⇒ `name-unavailable` rc 4. FAILURE keeps `cannot-act` rc 2
+    #     (the parent, or the path length — `valid_name` sets no length bound, so `add --name <300 chars>`
+    #     is a legal name whose own path is over PATH_MAX). A fresh SHORT sibling probe is NOT a dichotomy
+    #     and is not used: it succeeded while the real path was over PATH_MAX, reporting a too-long name
+    #     as "taken — use restart", a remedy that cannot work.
+    #   • it begins with a DOT, and `valid_name` (`:755`) REJECTS a leading dot — so the probe path can
+    #     never be another runner's registration. `"${name}x"` could be: a registered sibling named
+    #     `<name>x` made the probe fail and the pass reported `box-unresponsive … not another pass` while
+    #     another pass was exactly what had happened (review round 2, measured).
+    #   • it is a DIRECTORY created and removed with `mkdir`/`rmdir`, NOT a file opened with `>` and
+    #     deleted with `rm -f`. A file probe TRUNCATES and then DELETES an operator's file at that path
+    #     (measured: a plain file at the probe path was gone after the pass) — silent destruction of work,
+    #     which outranks the residual below. `rmdir` removes only an EMPTY directory, and on anything else
+    #     it fails and the pass takes the conservative rc 2 branch.
+    # ⚠️ Residuals, stated rather than discovered later: (a) an empty directory already at the probe path
+    #   makes `mkdir` fail, so the pass reports rc 2 where rc 4 was true — fail-closed, and it can only
+    #   happen with a stale probe or a hand-made dot-dir; (b) a pass killed between `mkdir` and `rmdir`
+    #   leaves an inert dot directory, which `registered_dirs` never counts because it has no `.runner`
+    #   (verified: a stale probe leaves `status` rc 0, `slots=0`, `add` rc 0).
+    probe="$RUNNER_ROOT/.${name}x"
+    if mkdir "$probe" 2>/dev/null; then
+      rmdir "$probe" 2>/dev/null || true
       err "name-unavailable name=$name path=$dir was refused by mkdir and was already absent when it was re-read, while a longer fresh path in $RUNNER_ROOT was creatable — another pass took this name and released it again; use restart"; return 4
     fi
     # ⛔ THE PRIMARY LINE IS LEFT EXACTLY AS IT WAS, because `tests/install-ci-runner-x64/run.sh`
@@ -1775,7 +1782,7 @@ cmd_add() {
     #   one — documentation drift introduced by this very fix. The box evidence goes on its OWN line,
     #   which carries no `why=` token, so the adapter's classification is untouched.
     err "cannot-act why=template-copy-failed from=$RUNNER_TEMPLATE to=$dir (the instance dir could not be created)"
-    err "box-unresponsive path=$RUNNER_ROOT (a longer fresh path $probe could not be created there either, so the cause is the parent or the path length, not another pass)"; return 2
+    err "box-unresponsive path=$RUNNER_ROOT (a longer fresh path $probe could not be created there either, so the cause is the parent or the path length, not another pass — unless a stale probe path occupies $probe)"; return 2
   fi
   # ⛔ THE CEILING IS RE-READ AFTER THE NAME IS CLAIMED. The gate above is a SNAPSHOT taken before the
   # token mint, so two passes adding DIFFERENT names both clear it and the box ends ABOVE the owner's

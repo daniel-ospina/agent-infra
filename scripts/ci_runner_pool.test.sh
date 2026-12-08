@@ -2240,17 +2240,19 @@ race_gate="$T/race-go.$$"; rm -f "$race_gate"
 #   and it is printed below on red only — it never changes a verdict. (agent-infra#4282 asked for this
 #   witness by name; the CONCURRENT arm in `rail-run.test.sh` got the same treatment in #4278.)
 race_launch() {
-  : >"$T/race-$1.ready"
-  # ⛔ THE WITNESS FOR THE CONSTRUCT, AND IT MUST BE RECORDED HERE. The row the parent checks below is
-  #   worth nothing if it infers "the barrier held" from the absence of an rc file: `add` takes ~1-3 s
-  #   and the launchers park for ~10 ms, so a launcher that IGNORED the gate entirely would also have no
-  #   rc at check time — the row would be green for the exact regression it names. So each launcher
-  #   records the state of the gate AT THE INSTANT IT STARTS WAITING: if it already exists, the barrier
-  #   is PRE-RELEASED and the arm is measuring fork order, not a collision.
-  #   (`scripts/rail-run.test.sh:280-296` records that regression: an earlier revision created the gate
-  #   before the waiters forked, both subshells were pre-released, and NO EDIT COULD EVER REDDEN IT —
-  #   review P2-1 at a35ad9570f.)
+  # ⛔ THE ORDER HERE IS THE WITNESS. The gate check must come BEFORE `.ready` is written, and the parent
+  #   must read the witness AFTER both `.ready` files exist — otherwise the row is INERT: an earlier
+  #   draft wrote `.ready` first, so every `.prereleased` marker landed AFTER the row had already printed,
+  #   and a launcher that was pre-released on a loaded box still produced `✅ the barrier HELD`. Measured
+  #   by round-2 review with a 0.01 s launcher delay: both launchers found the gate ALREADY OPEN and the
+  #   row still said it held. `.ready` is therefore the statement "I have already made the check", which
+  #   is what makes the parent's read of `.prereleased` sound.
+  #
+  # ⛔ THE WITNESS ITSELF: a launcher records that it found the gate already open at the instant it starts
+  #   waiting — the `a35ad9570f` shape, which `scripts/rail-run.test.sh:280-296` records as a construct
+  #   whose regression NO EDIT COULD EVER REDDEN.
   [ -e "$race_gate" ] && : >"$T/race-$1.prereleased"
+  : >"$T/race-$1.ready"
   # Bounded on THIS side too: the parent's own wait cannot help a launcher whose parent is SIGKILLed
   # (CI cancel, a job timeout, `timeout -s KILL`), and this loop used to park for ever — a hang no trap
   # in this file cleans up, because `cleanup()` only kills `bin/Runner.Listener`. 600 x 10 ms = 6 s.
@@ -2272,17 +2274,24 @@ while [ "$race_ready" -lt 2 ] && [ "$race_budget" -lt 300 ]; do
   sleep 0.01; race_budget=$((race_budget + 1))
  done
 [ "$race_ready" -ge 2 ] || echo "  ⚠️ both launchers did not reach the barrier in 3s — released anyway (the arm still asserts the property)"
-# ⛔ THE BARRIER IS ASSERTED, NOT ASSUMED — and asserted on EVIDENCE THAT DISCRIMINATES. The gate is
-#   `rm -f`'d above and written ONLY on the release line below, so a launcher cannot pass it early; this
-#   row checks the one fact that would falsify that (a launcher finding the gate already present), which
-#   is the a35ad9570f shape. A red here means the CONSTRUCT broke, not the property under test.
+: >"$race_gate"
+wait "$race_a" "$race_b"
+# ⛔ THE BARRIER IS ASSERTED, NOT ASSUMED — AND READ *AFTER* `wait`, WHICH IS THE WHOLE POINT. Two
+#   placements fail:
+#     · BEFORE the release + `.ready` written BEFORE the check — an earlier draft — is INERT: the row is
+#       decided before any `.prereleased` marker can land, so it prints `✅ the barrier HELD` even for a
+#       launcher that was pre-released (review round 2 measured exactly that with a 0.01 s delay);
+#     · BEFORE the release with `.ready` written AFTER the check (this draft) still misses the ONE case
+#       the row exists for: a launcher slower than the parent's 3 s readiness bound, which can only find
+#       the gate open AFTER the release — i.e. after the row was already decided.
+#   Read after `wait`, both launchers have exited, every marker is on disk, and the row states what
+#   actually happened. It is the `a35ad9570f` shape `scripts/rail-run.test.sh:280-296` records as a
+#   construct whose regression NO EDIT COULD EVER REDDEN — so it is measured, not trusted.
 if [ -e "$T/race-a.prereleased" ] || [ -e "$T/race-b.prereleased" ]; then
-  bad "CONCURRENT: the add barrier HELD — neither launcher found the gate already open"
+  bad "CONCURRENT: the add barrier did NOT hold — a launcher found the gate already open (pre-released, so this arm measured fork order, not a collision)"
 else
   ok "CONCURRENT: the add barrier HELD — neither launcher found the gate already open"
 fi
-: >"$race_gate"
-wait "$race_a" "$race_b"
 race_ok=0; race_taken=0
 for race_rc in "$(cat "$T/race-a.rc" 2>/dev/null)" "$(cat "$T/race-b.rc" 2>/dev/null)"; do
   case "$race_rc" in 0) race_ok=$((race_ok + 1)) ;; 4) race_taken=$((race_taken + 1)) ;; esac
