@@ -1786,7 +1786,7 @@ cmd_add() {
     #   (a) the probe's own component is TWO CHARACTERS LONGER than `$dir`'s, so anything that makes it fail
     #       while `$dir` was merely taken reads as rc 2 where rc 4 was true. Fail-closed (nothing is
     #       registered), but it is a wrong `why=`, which is the defect this branch exists to remove. FOUR
-    #       reachable OCCUPANT causes — and this list must NOT DISAGREE with the `box-unresponsive` sentence
+    #       NAMED reachable OCCUPANT causes — and this list must NOT DISAGREE with the `box-unresponsive` sentence
     #       below, whose OCCUPANT arm ("something already occupying `$probe`", plus "that occupant can itself
     #       be another pass") is exactly these four, and whose "path length" arm is the FIFTH below (it also
     #       covers a name whose own component is over `NAME_MAX`, where rc 2 is the right answer, so that
@@ -1794,12 +1794,14 @@ cmd_add() {
     #       same list" would be a new false claim: that sentence also names "the parent", which is a case
     #       where rc 2 is CORRECT and is not part of this residual at all (#4363 review rounds 5 and 6, P3
     #       — this paragraph has now twice asserted an agreement its own quoted text does not support, the
-    #       same class it set out to remove). The four: a stale probe; a FILE OR DIRECTORY
-    #       an operator parked there (the probe is a `mkdir`/`rmdir` directory, so a directory blocks it
-    #       exactly as a file does); a LIVE PEER PROBE (`$probe` is a pure function of the NAME, so two
-    #       passes adding the SAME name share it and that occupant can be the other pass — #4363 review
-    #       round 4, P3: it was named in the sentence below and missing here); and an install `add` cannot
-    #       mint.
+    #       same class it set out to remove). "NAMED" is deliberate: the code's test is `mkdir "$probe"`, which
+    #       refuses for ANY entry at that path — a dangling symlink and a fifo block it as surely as a file
+    #       does — so this is the list of causes an operator can act on, not a closure over the filesystem.
+    #       The four: a stale probe; ANY ENTRY parked there (a file, a directory, a symlink, a fifo — the
+    #       probe is a `mkdir`/`rmdir` directory, so a parked directory blocks it exactly as a file does);
+    #       a LIVE PEER PROBE (`$probe` is a pure function of the NAME, so two passes adding the SAME name
+    #       share it and that occupant can be the other pass — #4363 review round 4, P3: it was named in the
+    #       sentence below and missing here); and an install `add` cannot mint.
     #       The fifth is the length band the two characters create — measured on a box whose `NAME_MAX` is
     #       255: a name of 250-253 characters still reads rc 4 (probe component <= 255), and 254-255 reads
     #       rc 2 because the probe component is then 256-257. (At 256 and above the name's own component is
@@ -1833,18 +1835,36 @@ cmd_add() {
     #   one — documentation drift introduced by this very fix. The box evidence goes on its OWN line,
     #   which carries no `why=` token, so the adapter's classification is untouched.
     err "cannot-act why=template-copy-failed from=$RUNNER_TEMPLATE to=$dir (the instance dir could not be created)"
-    err "box-unresponsive path=$RUNNER_ROOT (a longer fresh path $probe could not be created there either, so the cause is the parent, the path length, or something already occupying $probe — and $probe is a pure function of the NAME, so two passes adding the SAME name share it and that occupant can itself be another pass)"; return 2
+    err "box-unresponsive path=$RUNNER_ROOT (a longer fresh path $probe could not be created there either, so the cause is the parent, the path length, no free space, or something already occupying $probe — and $probe is a pure function of the NAME, so two passes adding the SAME name share it and that occupant can itself be another pass)"; return 2
   fi
   # ⛔ STAMP THE CLAIM THE MOMENT IT EXISTS. `mkdir` proved the name was free; this proves, later, that the
   # directory we are about to configure is the one WE made. A failed write is cannot-measure (nothing
   # registered, and the claim is given back), never a silent pass on an unverifiable claim.
   claim_token="$$.${RANDOM:-0}.${SECONDS:-0}.$name"
-  if ! printf '%s\n' "$claim_token" >"$dir/.claim" 2>/dev/null; then
-    # TWO different failures, named apart because the operator's next action differs: no directory at all
-    # means the claim was RELEASED under us (retry, or pick another name); a directory that exists but will
-    # not take the stamp is a box problem (permissions, a full disk) and is cannot-measure.
+  # ⛔ THE STAMP IS WRITTEN WITH `noclobber`, NOT A BARE `>` (#4363 review round 3, P2). `>` TRUNCATES: a
+  # racing pass that had just stamped this path would have its stamp OVERWRITTEN, and its own later re-read
+  # would then refuse — ownership transferred by the WRITER instead of re-read by the owner, which is the
+  # opposite of what the stamp is for. `set -C` makes an existing stamp unclobberable, so the write is the
+  # exclusive acquire it looks like (measured on the round-3 reviewer's instrumented copy: a bare `>`
+  # clobbered a LIVE stamp in 6 of 40 iterations).
+  if ! ( set -C; printf '%s\n' "$claim_token" >"$dir/.claim" ) 2>/dev/null; then
+    # THREE different failures, named apart because the operator's next action differs.
+    if [ -f "$dir/.claim" ]; then
+      # ⛔ AND NOTHING IS REMOVED HERE (#4363 review round 3, P1). `rm -rf "$dir"` in this branch — which an
+      # earlier version of this commit did — DELETES A PEER'S CLAIM: the only way this write fails with a
+      # stamp present is that another pass stamped the path we thought we held, so the directory is
+      # emphatically NOT ours to remove, and if that pass is inside `config.sh` its partial registration is
+      # GitHub's to know about (the orphaned-registration class this file exists to prevent). This is the
+      # same rule the `config.sh` re-read states below: a directory whose stamp is not ours is NAMED, never
+      # deleted.
+      err "name-unavailable name=$name path=$dir already carries another pass's claim stamp (this pass lost the name between the mkdir that claimed it and the stamp) — nothing was added, and NOTHING WAS REMOVED: $dir is not this pass's to remove. Retry the add, or pick another name"; return 4
+    fi
     if [ -d "$dir" ]; then
-      rm -rf "$dir"
+      # ⛔ `rmdir`, NEVER `rm -rf` (#4363 review round 3, P1): `rmdir` removes only an EMPTY directory, so a
+      # peer that has already copied into this path is never destroyed by this pass — while an unstamped
+      # empty directory is provably the one THIS pass made and could not stamp (permissions, a full disk).
+      # A non-empty one is named and left for its owner.
+      rmdir "$dir" 2>/dev/null || err "cannot-measure why=claim-unstamped-nonempty path=$dir (the stamp could not be written and the directory is not empty, so it was LEFT IN PLACE — it may hold another pass's copy; inspect it before removing it)"
       err "cannot-measure why=claim-unwritable path=$dir/.claim (the name was claimed but could not be stamped, so ownership of it cannot be verified; nothing was added)"; return 2
     fi
     err "name-unavailable name=$name path=$dir disappeared between the mkdir that claimed it and the ownership stamp (another pass released the claim) — nothing was added; retry the add, or pick another name"; return 4

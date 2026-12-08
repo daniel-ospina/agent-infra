@@ -2373,6 +2373,77 @@ assert_eq "$([ "$claimgone_listeners" -le 1 ] && printf 0 || printf 1)" "0" \
 assert_eq "$(count_lines "$claimgone_log")" "2" \
   "the seam fired for BOTH passes — the claim really was removed between mkdir and the copy"
 
+# ── a claim lost INSIDE the window must not configure, either ──────────────────────────────
+# ⛔ THE ARM ABOVE CANNOT REACH THE TWO RE-VERIFICATIONS, AND THE ROUND-3 REVIEW MEASURED IT (#4363 P2):
+#   its seam removes the directory BEFORE the stamp exists, so both passes refuse at the stamp step and
+#   never reach `claim_is_ours` before the copy or before `config.sh`. Deleting BOTH re-verifications left
+#   this suite at `✅ all 815 assertions passed` — one green run with the commit's central mechanism gone.
+#   So these two arms put the remover in the two windows the re-verifications exist for, and the row is the
+#   PROPERTY (`config.sh` did not run), not an rc: on the fixed tree the pass refuses, and a tree without
+#   the guard configures and registers.
+# ⛔ SEAM 1 lands between the template copy and `config.sh` (the LAST window, the one the commit calls the
+#   difference between a property and a hope): a `cp` shim delegates the REAL copy and then removes
+#   `<dest>/.claim` — the claim changing hands while the copy finishes. Without the guard the pass goes on
+#   to `config.sh` and completes.
+# ⛔ SEAM 2 lands between the stamp and the copy: an `ls` shim removes `.claim` if it is present and then
+#   delegates. `registered_dirs` is listed by the post-claim ceiling re-read, so this fires after the stamp
+#   and before `claim_is_ours` at the copy — deterministically, because the PRE-claim `slots` call sees no
+#   stamp and is a no-op, and every later call finds the file already gone.
+# ⛔ BOTH ARE SCOPED WITH `env PATH`, so no other case inherits the shim.
+echo "── a claim lost between the copy and config.sh does NOT register ──"
+fresh_pool claimlost; reset_logs
+LOST_CP="$(command -v cp)"
+mkdir -p "$T/bin-lostcopy"
+cat >"$T/bin-lostcopy/cp" <<STUB
+#!/usr/bin/env bash
+# Delegate the real copy, then take the claim away — the window between the copy and \`config.sh\`.
+"$LOST_CP" "\$@"; lostrc=\$?
+for a in "\$@"; do last="\$a"; done
+if [ -n "\${FIXTURE_CLAIM_LOST_AFTER_COPY:-}" ] && [ "\$last" = "\${FIXTURE_CLAIM_LOST_AFTER_COPY%/}/" ]; then
+  printf 'seam %s\n' "\$last" >>"\${FIXTURE_CLAIM_LOST_LOG:?}"
+  rm -f "\${last%/}/.claim" 2>/dev/null
+fi
+exit "\$lostrc"
+STUB
+chmod +x "$T/bin-lostcopy/cp"
+lost_name="pi-runner-claimlost"
+lost_log="$T/claimlost-seam.log"; : >"$lost_log"
+out="$(FIXTURE_CLAIM_LOST_AFTER_COPY="$RUNNER_ROOT/$lost_name/" FIXTURE_CLAIM_LOST_LOG="$lost_log" \
+  FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 \
+  env PATH="$T/bin-lostcopy:$PATH" bash "$POOL" add --name "$lost_name" 2>&1)"; lost_rc=$?
+assert_eq "$(count_lines "$lost_log")" "1" "the copy seam fired — the claim was taken after the copy"
+assert_eq "$(count_lines "$CONFIG_LOG")" "0" "a claim lost between the copy and config.sh does NOT configure"
+assert_eq "$(listeners_for "$RUNNER_ROOT/$lost_name")" "0" "and it starts no listener"
+assert_contains "$out" "lost this pass's claim stamp between the template copy and config.sh" \
+  "it says WHICH window the claim was lost in"
+assert_eq "$lost_rc" "4" "and it is name-unavailable (rc 4), not a config failure"
+
+echo "── a claim lost between the stamp and the copy does NOT register ──"
+fresh_pool claimpre; reset_logs
+LOST_LS="$(command -v ls)"
+mkdir -p "$T/bin-lostls"
+cat >"$T/bin-lostls/ls" <<STUB
+#!/usr/bin/env bash
+# The first listing that finds the stamp takes it away — the window between the stamp and the copy.
+if [ -n "\${FIXTURE_CLAIM_LOST_BEFORE_COPY:-}" ] && [ -f "\${FIXTURE_CLAIM_LOST_BEFORE_COPY}/.claim" ]; then
+  printf 'seam %s\n' "\${FIXTURE_CLAIM_LOST_BEFORE_COPY}" >>"\${FIXTURE_CLAIM_LOST_LOG:?}"
+  rm -f "\${FIXTURE_CLAIM_LOST_BEFORE_COPY}/.claim" 2>/dev/null
+fi
+exec "$LOST_LS" "\$@"
+STUB
+chmod +x "$T/bin-lostls/ls"
+pre_name="pi-runner-claimpre"
+pre_log="$T/claimpre-seam.log"; : >"$pre_log"
+out="$(FIXTURE_CLAIM_LOST_BEFORE_COPY="$RUNNER_ROOT/$pre_name" FIXTURE_CLAIM_LOST_LOG="$pre_log" \
+  FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 \
+  env PATH="$T/bin-lostls:$PATH" bash "$POOL" add --name "$pre_name" 2>&1)"; pre_rc=$?
+assert_eq "$(count_lines "$pre_log")" "1" "the listing seam fired — the claim was taken before the copy"
+assert_eq "$(count_lines "$CONFIG_LOG")" "0" "a claim lost between the stamp and the copy does NOT configure"
+assert_eq "$(listeners_for "$RUNNER_ROOT/$pre_name")" "0" "and it starts no listener"
+assert_contains "$out" "no longer carries this pass's claim stamp" \
+  "it says WHICH window the claim was lost in"
+assert_eq "$pre_rc" "4" "and it is name-unavailable (rc 4), not a template failure"
+
 # ── add: mkdir refused while the path is ABSENT (rc 4, not a template failure) ───────────
 # ⛔ THE rc-4/rc-2 SPLIT ADDED FOR agent-infra#4282 WAS UNASSERTED (review P2-1, #4363): the suite reached
 #   799 assertions with no reference to `name-unavailable`'s released-claim arm and none to `box-unresponsive`,
