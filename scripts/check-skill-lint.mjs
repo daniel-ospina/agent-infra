@@ -480,28 +480,57 @@ function defaultHeader() {
 }
 
 /**
- * The leading comment block of an existing declaration — everything before the first
- * name line, minus the blank separator this function re-adds. Preserved verbatim, so a
- * rewrite touches the NAMES and nothing else.
+ * Split an existing declaration into the prose BEFORE the names and the prose AFTER them,
+ * preserved verbatim — a rewrite touches the NAMES and nothing else.
+ *
+ * Two shapes this has to survive, both of which `headerLines` silently destroyed:
+ *   - a leading U+FEFF. Testing the UNTRIMMED line made a BOM'd `#` line read as a name
+ *     line, so the lead block came back EMPTY and `renderBaseline` wrote names only — the
+ *     reviewed rationale deleted by the tool's own printed remedy, with a success message,
+ *     on a `.tsv` that a spreadsheet round-trip adds a BOM to (#4359 review round 5,
+ *     blocking 2).
+ *   - prose AFTER the name list. A leading-block-only reader dropped it (#4359 round 5).
+ * The BOM is dropped on re-emit rather than carried: it is an editor artifact, and keeping
+ * it would make the emitted bytes differ from the reviewed ones for no reason.
  */
-export function headerLines(text) {
-  const out = [];
-  for (const line of text.split('\n')) {
-    if (line.trim() !== '' && !line.startsWith('#')) break;
-    out.push(line);
+export function splitDeclaration(text) {
+  const lines = text.replace(/^\uFEFF/, '').split('\n');
+  const isName = (l) => l.trim() !== '' && !l.trimStart().startsWith('#');
+  const first = lines.findIndex(isName);
+  if (first === -1) {
+    // No name lines at all — the whole file is prose (or empty).
+    const header = [...lines];
+    while (header.length && header[header.length - 1].trim() === '') header.pop();
+    return { header, trailer: [] };
   }
-  while (out.length && out[out.length - 1].trim() === '') out.pop();
-  return out;
+  let last = first;
+  for (let i = lines.length - 1; i > first; i--) {
+    if (isName(lines[i])) {
+      last = i;
+      break;
+    }
+  }
+  const header = lines.slice(0, first);
+  while (header.length && header[header.length - 1].trim() === '') header.pop();
+  return { header, trailer: lines.slice(last + 1) };
+}
+
+/** The leading comment block of a declaration. Kept as the narrow reader other tools expect. */
+export function headerLines(text) {
+  return splitDeclaration(text).header;
 }
 
 /**
  * Render a declaration: the header (preserved from `existing` when the file is already
- * there, else the seed), a blank line, then the measured names. `existing` being the
- * file's CURRENT contents is what makes a rewrite idempotent and non-destructive.
+ * there, else the seed), a blank line, the measured names, then any trailing prose. `existing`
+ * being the file's CURRENT contents is what makes a rewrite idempotent and non-destructive.
  */
 export function renderBaseline(visible, existing = null) {
-  const header = existing === null ? defaultHeader() : headerLines(existing);
-  return [...header, '', ...visible.map((s) => s.name), ''].join('\n');
+  const { header, trailer } = existing === null
+    ? { header: defaultHeader(), trailer: [] }
+    : splitDeclaration(existing);
+  const tail = trailer.length ? trailer : ['']; // always terminate the file with a newline
+  return [...header, '', ...visible.map((s) => s.name), ...tail].join('\n');
 }
 
 export function readBaseline(file) {
@@ -632,6 +661,15 @@ export function run(argv, deps = {}) {
   const blockBytes = registryBlockBytes(visible);
   const decl = resolveDeclaration(SKILLS_DIR);
   const summary = `${visible.length} visible / ${hidden.length} hidden / ${blockBytes} B block`;
+  // ⛔ NOTHING MAY BE PRINTED BEFORE `${files.length} SKILL.md files checked.`
+  // The shipped consumer block (skills/post-deploy-verify/infra-verify/SKILL.md) reads the
+  // checked count as `n=${out%% *}` — THE FIRST whitespace-delimited token of stdout — and
+  // refuses on `*[!0-9]*`. Prepending a report line made that token `Model-visible`, so the
+  // consumer's fail-closed arm fired and skill-lint verification went dead in every tree that
+  // runs the shipped skill (#4359 review round 5, blocking 1: four #1051 arms red at the PR
+  // head, four green on origin/main). Report lines are therefore BUFFERED here and flushed
+  // after the count line.
+  const reportLines = [];
 
   if (args.emitBaseline) {
     if (!decl.owned) {
@@ -691,7 +729,7 @@ export function run(argv, deps = {}) {
     }
     if (declared) {
       const { added, gone } = diffVisibleSet(visible, declared);
-      console.log(`Model-visible registry: ${summary} (declared: ${declared.size}).`);
+      reportLines.push(`Model-visible registry: ${summary} (declared: ${declared.size}).`);
       if (added.length || gone.length) {
         const what = [];
         if (added.length) what.push(`newly ADVERTISED (not in the baseline): ${added.join(', ')}`);
@@ -707,7 +745,7 @@ export function run(argv, deps = {}) {
   } else {
     // Declared population, stated not silent: a run with no enforcement must be
     // distinguishable from a clean run.
-    console.log(
+    reportLines.push(
       `Model-visible registry: ${summary} — NOT ENFORCED` +
       (decl.copiedGate
         ? decl.foreignMarker
@@ -725,13 +763,15 @@ export function run(argv, deps = {}) {
     );
   }
   if (notAdvertised.length) {
-    console.log(
+    reportLines.push(
       `ℹ  ${notAdvertised.length} SKILL.md file(s) are not advertised (no description — pi loads no skill without one): ` +
       notAdvertised.map((s) => s.filePath).join(', '),
     );
   }
 
+  // The checked count is stdout's FIRST line — the consumer's parse contract (see `reportLines`).
   console.log(`${files.length} SKILL.md files checked. ${issues.length} issue(s).`);
+  for (const line of reportLines) console.log(line);
   if (issues.length === 0) {
     console.log('Clean.');
     return 0;
