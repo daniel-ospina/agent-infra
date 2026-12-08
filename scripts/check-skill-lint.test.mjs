@@ -381,11 +381,20 @@ const GATE_MODULES = ["check-skill-lint.mjs", "is-main.mjs", "frontmatter-valida
  * undefined ⇒ no declaration file at all. `rootFiles` are written as `skills/<name>.md` —
  * pi's flat layout, where a DIRECT `.md` child of the skills root is a skill.
  */
-function tmpRepo(skills, baselineNames, rootFiles = {}) {
+function tmpRepo(skills, baselineNames, rootFiles = {}, opts = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "skill-vis-baseline-test-"));
   fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
   for (const m of GATE_MODULES) {
     fs.copyFileSync(path.join(REPO_ROOT, "scripts", m), path.join(root, "scripts", m));
+  }
+  // Ownership is DECLARED (#4356 review round 2, finding 4): a tree is the declaration's
+  // owner only if it is the repo this gate ships from. A fixture that wants enforcement
+  // must therefore say so — which is also the shape every consumer carries.
+  if (opts.packageName !== null) {
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: opts.packageName ?? "agent-infra", version: "0.0.0" }, null, 2)
+    );
   }
   for (const [rel, content] of Object.entries(skills)) {
     const full = path.join(root, "skills", rel, "SKILL.md");
@@ -437,6 +446,38 @@ test("a flat skills/<name>.md is measured exactly like a skill directory", () =>
   });
   const ok = runGate(notASkill);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+});
+
+test("a copy of the gate in a consumer repo is never graded against agent-infra's names", () => {
+  // `eldato` keeps a real tracked COPY of check-skill-lint.mjs beside its own 97-skill
+  // skills tree. Layout alone made it the "owner" of a declaration it never had, so its
+  // next reconciliation got an unearnable [P0] ... is missing (#4356 review finding 4).
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha") }, null, {}, { packageName: "eldato" });
+  const r = runGate(root);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /\[P0\] visibility-baseline/);
+  assert.match(r.stdout, /NOT ENFORCED/);
+  assert.match(r.stdout, /ships a COPY of the gate/);
+
+  // …and the same copy cannot rewrite a declaration it does not own.
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 2);
+});
+
+test("--emit-baseline preserves the existing header — a rewrite touches the NAMES only", () => {
+  // The inspected tool's own remedy must not undo the reviewed file. Regenerating the header
+  // silently re-instated a corrected claim and deleted a disclaimer (#4356 review round 2,
+  // finding 1) — this is the test whose absence let that happen.
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, ["alpha"]);
+  const bespoke = "# hand-reviewed header\n#\n# ⚠️ a disclaimer a rewrite must not delete\n";
+  fs.writeFileSync(decl(root), `${bespoke}\nalpha\n`);
+
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 0);
+  const after = fs.readFileSync(decl(root), "utf8");
+  assert.equal(after, `${bespoke}\nalpha\nomega\n`);
+
+  // idempotent: a second emit changes nothing, so header churn cannot ride along
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 0);
+  assert.equal(fs.readFileSync(decl(root), "utf8"), after);
 });
 
 test("a skill landing VISIBLE without a baseline update fails, naming it (the incident)", () => {

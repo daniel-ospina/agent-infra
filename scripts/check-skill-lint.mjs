@@ -89,7 +89,9 @@ Usage:
 Options:
   --repo <path>        Repo root. Skills dir defaults to <repo>/operations/skills
   --skills-dir <dir>   Direct path to skills directory (overrides --repo derivation)
-  --emit-baseline      Rewrite the model-visible baseline from the tree, then exit 0
+  --emit-baseline      Rewrite the NAME list from the tree, preserving the file's header;
+                       exit 0 (clean) / 1 (lint issues found) / 2 (this tree does not own
+                       a declaration, or the write failed)
   --help, -h           Print this help
 
 Environment:
@@ -251,7 +253,22 @@ export function visibleSet(skillsDir) {
   const notAdvertised = [];
   const collisions = [];
   const seen = new Map();
+  // pi dedupes by CANONICAL PATH before its collision branch (`loadSkills`), so the same
+  // skill reached twice — a symlink pointing at a sibling, say — loads ONCE with no
+  // diagnostic. Keying by name alone reported that as a collision: a [P0] whose message
+  // ("pi advertises only the first it loads") is then factually wrong about pi (#4356
+  // review round 2, finding 3). Same path ⇒ silently the same skill; different paths ⇒ a
+  // real name collision that pi really does resolve silently.
+  const seenPaths = new Set();
   for (const file of skillFilesAsPiLoads(root)) {
+    let canonical;
+    try {
+      canonical = realpathSync(file);
+    } catch {
+      canonical = file; // unreadable path → lintFile already reports a P0
+    }
+    if (seenPaths.has(canonical)) continue; // one skill, reached twice
+    seenPaths.add(canonical);
     let content;
     try {
       content = readFileSync(file, 'utf-8');
@@ -288,10 +305,14 @@ export function visibleSet(skillsDir) {
  * pi-side format change must not redden a repo whose visible set did not move.
  *
  * ⚠️ It is measured with THIS invocation's `<location>` root, and `<location>` is
- * the absolute file path — so the same visible set reports ~31.6 KB from a repo
- * root and ~38.0 KB from a deep worktree (#4356 review finding 4). Read it as a
- * number to compare against ITSELF over time in one checkout, never as a figure
- * to quote across boxes, and when citing it say which root produced it.
+ * the ABSOLUTE file path, so the figure moves with the length of that root:
+ * measured on this tree's 79 visible skills, a 48-character root gives
+ * 35 432 B and this worktree's 81-character root gives 38 039 B — the block is
+ * `38039 - 79 x (81 - rootLen)`, i.e. ~1 KB per 13 characters of root. Read it
+ * as a number to compare against ITSELF over time in one checkout, never as a
+ * figure to quote across boxes, and when citing it say which root produced it
+ * (#4356 review round 2, finding 2: the previous version of this note quoted an
+ * impossible second figure).
  */
 export function registryBlockBytes(visible) {
   const xmlEscape = (s) => s
@@ -332,7 +353,27 @@ export function registryBlockBytes(visible) {
  *   - in a tree that SHIPS this gate, a missing or unreadable declaration is a P0: it
  *     turns the gate off with one deleted file, and a silent off-switch is the same
  *     defect class (#4356: a flag that records a past state and is never revalidated).
+ *
+ * ⚠️ LAYOUT ALONE IS NOT OWNERSHIP. `eldato` keeps a real, tracked COPY of this checker
+ * (`c8410f930`) beside its own 97-skill `operations/skills` tree, so a layout test made
+ * it the "owner" of a declaration it never had and reddened its next reconciliation with
+ * an unearnable `[P0] … is missing` (#4356 review round 2, finding 4). A copy of a gate
+ * must not be governed by the original's bookkeeping, so ownership also requires the
+ * tree to be the repo this gate SHIPS FROM — declared by name, not inferred.
  */
+export const OWNER_PACKAGE = 'agent-infra';
+
+/** Is `gateRoot` the repo this gate ships from? Declared, not inferred from layout. */
+function shipsFromHere(gateRoot) {
+  try {
+    return JSON.parse(readFileSync(join(gateRoot, 'package.json'), 'utf-8')).name === OWNER_PACKAGE;
+  } catch {
+    // No readable package.json: refuse to claim ownership. An unearnable P0 on a consumer
+    // is worse than a missing P0 here, because agent-infra's own CI asserts the file exists.
+    return false;
+  }
+}
+
 export function resolveDeclaration(skillsDir) {
   let gateRoot, skillsReal;
   try {
@@ -341,32 +382,49 @@ export function resolveDeclaration(skillsDir) {
   } catch {
     return { owned: false, file: null };
   }
-  const owned = skillsReal === join(gateRoot, 'skills') || skillsReal.startsWith(gateRoot + sep);
-  return { owned, file: join(gateRoot, 'scripts', BASELINE_NAME) };
+  const ownsTree = skillsReal === join(gateRoot, 'skills') || skillsReal.startsWith(gateRoot + sep);
+  const owned = ownsTree && shipsFromHere(gateRoot);
+  return { owned, file: join(gateRoot, 'scripts', BASELINE_NAME), copiedGate: ownsTree && !owned };
 }
 
-export function renderBaseline(visible) {
+/**
+ * The header written when a declaration is created from scratch. It is NOT applied to
+ * an existing declaration: `--emit-baseline` preserves whatever header that file already
+ * carries (`headerLines`), because regenerating it made the tool's own printed remedy
+ * silently revert the reviewed header — re-instating a corrected claim and deleting a
+ * disclaimer, buried in ~30 lines of churn (#4356 review round 2, finding 1). One
+ * source of truth for a header is the FILE; this is only the seed for a new one.
+ */
+function defaultHeader() {
   return [
     `# scripts/${BASELINE_NAME} — the MODEL-VISIBLE skill set (agent-infra#4356)`,
     '#',
     '# WHY THIS EXISTS: a skill\'s description and location are emitted into every request\'s',
     '# system prompt, so the advertised set is a recurring token cost. #412 (owner, 2026-09-02)',
-    '# pinned 76 visible / 42 hidden; the registry now advertises 103 — 26 skills arrived',
-    '# and none was triaged, because the farm is additive by construction and NOTHING reported',
-    '# that the visible set had changed. This file is that report.',
+    '# pinned 76 visible / 42 hidden; the FARM had drifted to 103 visible / 47 hidden (measured',
+    '# 2026-12-07) — 26 skills arrived and none was triaged, because the farm is additive by',
+    '# construction and NOTHING reported that the visible set had changed. This file is that',
+    '# report. (103/47 is the farm\'s number, which spans skills no repo ships; this file declares',
+    '# what THIS repo ships.)',
     '#',
     '# THE RULE: the measured advertised set must EQUAL the names below. Enforced by',
     '# scripts/check-skill-lint.mjs (CI: ci-main.yml `skill-lint`, node-ci.yml `skill-lint`).',
     '#   - a new skill with `disable-model-invocation: true`  → no change here, no ceremony',
     '#   - a new skill WITHOUT it (model-visible)            → update this file in the SAME commit',
-    '# and the PR body must say which side it lands on. Set equality, both directions: hiding or',
-    '# deleting an advertised skill is also a change to what a model can discover.',
+    '# Set equality, both directions: hiding or deleting an advertised skill is also a change to',
+    '# what a model can discover.',
+    '#',
+    '# ⚠️ WHAT THIS BUYS: a visible-set change is visible and attributable — it cannot land without',
+    '# moving this file, so it shows up in the diff. It does NOT verify that a decision was made:',
+    '# `--emit-baseline` rewrites the set in one command, so the record is the diff and the review.',
     '#',
     '# MEASURED ON PI\'S OWN RULES (dist/core/skills.js), not on a plain recursive walk:',
     '#   - a directory that has its own SKILL.md is a skill and is NOT descended into, so the',
     '#     three SKILL.md files under skills/post-deploy-verify/*/ are not skills and cannot',
     '#     appear here;',
-    '#   - the name is frontmatter `name`, falling back to the directory name;',
+    '#   - a DIRECT skills/<name>.md child is a skill too (pi\'s `includeRootFiles`), so the flat',
+    '#     layout is measured here like any other — but a nested `.md` is not;',
+    '#   - the name is frontmatter `name`, falling back to the directory name;', 
     '#   - a quoted "true" does NOT hide (pi compares `=== true`);',
     '#   - a skill with no description is not advertised, and a duplicate name keeps the first.',
     '#',
@@ -377,10 +435,32 @@ export function renderBaseline(visible) {
     '#',
     '# FORMAT: one advertised skill name per line, sorted. Rewrite deliberately with:',
     '#   node scripts/check-skill-lint.mjs --emit-baseline',
-    '',
-    ...visible.map((s) => s.name),
-    '',
-  ].join('\n');
+  ];
+}
+
+/**
+ * The leading comment block of an existing declaration — everything before the first
+ * name line, minus the blank separator this function re-adds. Preserved verbatim, so a
+ * rewrite touches the NAMES and nothing else.
+ */
+export function headerLines(text) {
+  const out = [];
+  for (const line of text.split('\n')) {
+    if (line.trim() !== '' && !line.startsWith('#')) break;
+    out.push(line);
+  }
+  while (out.length && out[out.length - 1].trim() === '') out.pop();
+  return out;
+}
+
+/**
+ * Render a declaration: the header (preserved from `existing` when the file is already
+ * there, else the seed), a blank line, then the measured names. `existing` being the
+ * file's CURRENT contents is what makes a rewrite idempotent and non-destructive.
+ */
+export function renderBaseline(visible, existing = null) {
+  const header = existing === null ? defaultHeader() : headerLines(existing);
+  return [...header, '', ...visible.map((s) => s.name), ''].join('\n');
 }
 
 export function readBaseline(file) {
@@ -516,7 +596,12 @@ export function run(argv, deps = {}) {
       );
       return 2;
     }
-    writeFileSync(decl.file, renderBaseline(visible));
+    writeFileSync(
+      decl.file,
+      // Preserve the existing header: a rewrite changes the NAMES, nothing else. Regenerating
+      // the header reverted reviewed corrections (#4356 review round 2, finding 1).
+      renderBaseline(visible, existsSync(decl.file) ? readFileSync(decl.file, 'utf-8') : null),
+    );
     console.log(`Wrote ${decl.file} — ${visible.length} model-visible skill(s), ${blockBytes} B registry block.`);
     return issues.length === 0 ? 0 : 1;
   }
@@ -556,7 +641,12 @@ export function run(argv, deps = {}) {
   } else {
     // Declared population, stated not silent: a run with no enforcement must be
     // distinguishable from a clean run.
-    console.log(`Model-visible registry: ${summary} — no declaration owned by this tree, NOT ENFORCED.`);
+    console.log(
+      `Model-visible registry: ${summary} — NOT ENFORCED` +
+      (decl.copiedGate
+        ? ' (this tree ships a COPY of the gate but is not the repo it ships from; its skills are its own)'
+        : ' (no declaration owned by this tree)'),
+    );
   }
 
   // Both are ambiguities pi resolves silently, so the datum cannot be trusted.

@@ -34,6 +34,7 @@ import {
   extractFrontmatter,
   validateFrontmatter,
 } from "./frontmatter-validate.mjs";
+import { visibleSet } from "./check-skill-lint.mjs";
 import { FIXTURES, PI_VERSION_PIN, FUZZ_SEED, FUZZ_TRIAGE } from "./frontmatter-fixtures.mjs";
 import { resolvePiBundle } from "./probe-frontmatter-fixtures.mjs";
 
@@ -239,6 +240,37 @@ function piLoadedSet() {
   loadDir(SKILLS_DIR);
   return { loaded, diag };
 }
+
+// ── (b2) model-visible walk parity (#4356) ─────────────────────────────────
+// `skillFilesAsPiLoads`/`visibleSet` claim to mirror pi's loader. That claim had no
+// check, so a pi loader change could desync the measured set in the FAIL-OPEN
+// direction — a skill pi starts advertising is simply never demanded of the baseline,
+// and the run stays green while the prompt grew (#4356 review round 2, finding 3).
+// One call to pi's own recursive discovery is the ground truth for both sets.
+section("model-visible walk parity — the checker measures what pi advertises (#4356)");
+test("visibleSet agrees with pi.loadSkillsFromDir on who is advertised and who is hidden", () => {
+  const piResult = pi.loadSkillsFromDir({ dir: SKILLS_DIR, source: "oracle-visibility" });
+  const piAdvertised = piResult.skills
+    .filter((s) => s.disableModelInvocation !== true)
+    .map((s) => s.name)
+    .sort();
+  const piHidden = piResult.skills
+    .filter((s) => s.disableModelInvocation === true)
+    .map((s) => s.name)
+    .sort();
+
+  const ours = visibleSet(SKILLS_DIR);
+  assert.deepEqual(
+    ours.visible.map((s) => s.name).sort(),
+    piAdvertised,
+    "skillFilesAsPiLoads/visibleSet disagrees with pi about who is ADVERTISED — the baseline is measuring a different population than the prompt",
+  );
+  assert.deepEqual(
+    ours.hidden.map((s) => s.name).sort(),
+    piHidden,
+    "skillFilesAsPiLoads/visibleSet disagrees with pi about who is HIDDEN",
+  );
+});
 
 // checkout currency — a stale checkout would give parity against a stale corpus
 let checkoutStale = false;
