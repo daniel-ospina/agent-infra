@@ -701,15 +701,15 @@ check_farm_arrays() { # <repo-root> <label>
 # green over a population that shrank — which is exactly the #1899 defect.
 # Format: `kind:name`, kind ∈ script | lib | state | foreign | other.
 LANE_PRODUCERS_CANONICAL="
-script:admin-merge.sh script:ai_pr_status.py script:ask-owner.py script:atomic-land.sh
-script:beta-progress.py script:bg-rescue-wip.sh script:brief-gate.sh script:cadence-nudge.sh script:cloud-cell-doctor.sh
+script:admin-merge.sh script:ai_pr_status.py script:ask-owner.py script:atomic-land.sh script:beta-progress.py
+script:bg-rescue-wip.sh script:brief-gate.sh script:cadence-nudge.sh script:cloud-cell-doctor.sh
 script:cloud-cell-supervisor.sh script:cmux_dispatch.py script:conflict-rebase-timer.sh
 script:conflict-rebase.py script:disk-reaper-run.sh script:disk-reaper.sh script:fleet-cost-report.sh
 script:fleet-schedule.py script:goal-state.py script:harness-apply-pass.sh script:heartbeat-loop.sh
-script:install-ci-runner-x64.sh script:install-controller-service.sh script:lane-actions.py
-script:lane-guard.py script:lane-relaunch.py script:lane-route.py script:lane-scan-fallback.sh
-script:lane-status.py script:lane-watchdog.py
-script:merge-queue.py script:objective.py script:orchestrator-heartbeat.sh script:pi-cache-reap.sh
+script:install-ci-runner-x64.sh script:install-controller-service.sh script:landing/batch-land.py
+script:lane-actions.py script:lane-bound.sh script:lane-guard.py script:lane-relaunch.py script:lane-route.py
+script:lane-scan-fallback.sh script:lane-status.py script:lane-watchdog.py script:merge-queue.py
+script:objective.py script:orchestrator-heartbeat.sh script:pi-cache-reap.sh
 script:pi-reap-worktrees-launchd.py script:pi-reap-worktrees.sh script:pr-doctor-trigger.py
 script:pr-doctor.py script:pr-repair-loop.sh script:publish-live-workspaces.py script:reap-lane-venvs.sh
 script:record-review.sh script:registry-sync.sh script:repo-slug.sh script:repo-target.sh
@@ -720,9 +720,35 @@ lib:beat-pair.sh lib:bounded.sh lib:cell-home.sh lib:cmux-dispatch-path.sh lib:c
 lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh lib:pid-identity.sh lib:transcript-patterns.sh
 state:lane-confirm.py state:lane-triage.py state:lane-verdict.py
 foreign:nonblocking-dispatch.sh foreign:orch-loop.sh
-other:orchestrator-harness/brief-gate.sh other:orchestrator-harness/capacity.sh
+other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh other:orchestrator-harness/capacity.sh
 other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-slug.sh
 "
+
+# RE-CUT 2026-12-08 (#4308, computed by `--cut` from the CODE, never hand-typed): THREE pin lines added
+# (`script:landing/batch-land.py`, `script:lane-bound.sh`, `other:landing/batch-land.py`), nothing
+# removed. They are all exec sites of `orchestrator-harness/auto-rail.sh`, which this change is what
+# first FARMS — before it, the consumer was outside the scanned population, so its producers were
+# invisible and nothing about them could be pinned or dispositioned.
+# ⛔ THE TWO KINDS FOR `batch-land.py` ARE NOT A DUPLICATE PIN LINE, they are TWO SPELLINGS of one file and
+# both needed a disposition. `auto-rail.sh` resolves it over a FOUR-rung candidate list because
+# `#4001` records the running actuator at `~/.pi/agent/state/auto-rail.sh` while `install.sh` puts the
+# bound in the harness dir. F3 reads rung 1 (`$HOME/.pi/agent/scripts/landing/batch-land.py`) as
+# `script:landing/batch-land.py` — delivered, because `fleet_srcs` carries the nested word
+# `landing/batch-land.py` and the copy loop keeps the `/` — and F1 reads rung 3
+# (`$(dirname "$here")/scripts/landing/batch-land.py`) as `other:landing/batch-land.py`. ⛔ THE SECOND
+# SPELLING EXPOSED A GATE DEFECT, not a farm defect: the `other)` disposition arm had no
+# flat-array-membership test, so it reported `DELIVERED BY NOTHING` over a file `fleet_srcs` has carried
+# since #4176, and the remedy its own FAIL printed ("add it to the farm array whose destination it
+# belongs in") was ALREADY SATISFIED — leaving a dishonest `LANE_PRODUCERS_EXEMPT` entry as the only way
+# to green. The arm now calls `delivered_flat` like the `script)` arm does, and both directions are probed
+# (`dispo-probe-other-nested-flat` / `-gap`).
+# `script:lane-bound.sh` is the OTHER half and it was a REAL farm gap: `auto-rail.sh` is farmed NESTED by
+# `fleet_srcs` (`$DEST/scripts/orchestrator-harness/auto-rail.sh`), so its `$here/lane-bound.sh` rung is
+# `$DEST/scripts/orchestrator-harness/lane-bound.sh`, which NO array writes; the flat
+# `$HOME/.pi/agent/scripts/lane-bound.sh` rung is the only one a farm-only box can fill and it is now
+# carried by `mcp_harness_srcs` (src `scripts/orchestrator-harness/`, dest flat). Without it
+# `lane_bound_path()` returns 1 and the actuator REFUSES AT STARTUP on every pass — exiting 0 and landing
+# nothing, the #1552 class one layer up from the file this PR set out to farm.
 
 # RE-CUT 2026-11-27 (computed by `--cut` from the CODE, never hand-typed): ONE PIN LINE added
 # (`lib:code-identity.py`), nothing removed. `scripts/record-review.sh` resolves
@@ -1278,15 +1304,31 @@ check_producer_farm_declared() { # <label> <derived-population>
           delivered=$((delivered+1)); continue
         fi ;;
       other)
-        # A subdirectory destination has TWO ways to be delivered, and both are checked before the
+        # A subdirectory destination has THREE ways to be delivered, and all are checked before the
         # disclosure path — otherwise the check false-blocks a file that IS farmed (and the natural
         # "fix" for a false block is to weaken the list, i.e. to make the gate worse):
+        #   * a NESTED entry of a FLAT array. The copy loop writes `dest="$DEST/scripts/$base"` and
+        #     `$base` KEEPS its `/`, so the word `landing/batch-land.py` in `fleet_srcs` delivers
+        #     `$DEST/scripts/landing/batch-land.py` — exactly what `other:landing/batch-land.py` denotes.
+        #     ⛔ This arm was MISSING and it was a FALSE BLOCK, measured on #4308: `auto-rail.sh` resolves
+        #     `batch-land.py` over a candidate list whose FIRST rung is
+        #     `$HOME/.pi/agent/scripts/landing/batch-land.py`, F3 reads that rung as
+        #     `script:landing/batch-land.py` (delivered, by this very membership) while
+        #     `$(dirname "$here")/scripts/landing/batch-land.py` reads as `other:landing/batch-land.py`,
+        #     which fell through to the exemption path and reported `DELIVERED BY NOTHING` over a file
+        #     `fleet_srcs` has carried since #4176. The remedy the FAIL printed — "add it to the farm
+        #     array whose destination it belongs in" — was ALREADY DONE, so the only action left was to
+        #     weaken the gate with a false exemption. `delivered_flat` is the same membership test the
+        #     `script)` arm uses, so this arm is that arm's `other:` counterpart, not a second ladder.
         #   * `fleet_tools` farms `tools/fleet/` INTO `$DEST/scripts/fleet/`, so a `$SCRIPTS/fleet/<n>`
         #     exec site is delivered by that array;
         #   * setup.sh also DIRECTORY-GLOB farms `scripts/checkout-hygiene/*` (a loop, not an array), so
         #     any member of that source dir is delivered without appearing in any array. Checked against
         #     the SOURCE dir, which is what the loop iterates.
         sub="${name%%/*}"; base="${name##*/}"
+        if delivered_flat "$name" "$root"; then
+          delivered=$((delivered+1)); continue
+        fi
         if [ "$sub" = "fleet" ] && farm_declares fleet_tools "$base" "$root"; then
           delivered=$((delivered+1)); continue
         fi
@@ -1910,6 +1952,21 @@ case "$OTHER_EXEMPT_MSG" in
   *FAIL*) fail "an EXEMPTED subdir producer was still reported as a defect — the FAIL remedy does not work for other: ($(printf '%s' "$OTHER_EXEMPT_MSG" | head -c 300))" ;;
   *) echo "ok: an EXEMPTED subdir producer is a disclosed gap, not a failure (the remedy works)" ;;
 esac
+# A NESTED producer a FLAT array DOES carry is delivered at `$DEST/scripts/<sub>/<n>` (the copy loop's
+# `dest="$DEST/scripts/$base"` keeps the `/`), so it must NOT read as a gap. Probed in BOTH directions:
+# the positive arm is the live `landing/batch-land.py` membership, and the negative arm is a sibling of
+# the same SHAPE (`subdir/…`) that no array carries — without it, an arm that delivered EVERY `other:`
+# entry would pass the positive probe alone, i.e. the false PASS the ladder exists to refuse.
+NESTED_FLAT_MSG="$(producer_probe_msg check_producer_farm_declared "dispo-probe-other-nested-flat" "$POP_PROBE other:landing/batch-land.py")"
+case "$NESTED_FLAT_MSG" in
+  *FAIL*) fail "a NESTED producer carried by a FLAT array read as DELIVERED BY NOTHING — the remedy the FAIL prints ('add it to the farm array whose destination it belongs in') is already satisfied, so the only action left is a dishonest exemption (#4308): $(printf '%s' "$NESTED_FLAT_MSG" | grep 'DELIVERED BY NOTHING' | head -c 300)" ;;
+  *) echo "ok: a NESTED producer carried by a FLAT array is delivered (a farm entry is not a gap, #4308)" ;;
+esac
+if [ "$(producer_probe check_producer_farm_declared "dispo-probe-other-nested-gap" "$POP_PROBE other:nosuchdir/nosuch-producer.py")" -gt 0 ]; then
+  echo "ok: an UNDECLARED nested producer still trips the disposition check (the nested-delivery arm is membership, not a blanket pass)"
+else
+  fail "an UNDECLARED nested producer passed — delivering every other: entry is a false PASS, not a fix (#4308)"
+fi
 # STALE-AFTER-DELIVERY — the direction the whole stale rule exists for, and the one a "is it still in
 # the population" test CANNOT see: once #1553 lands, `lane-status.py` is delivered, so its exemption is
 # inert — and an inert exemption would absorb a LATER regression (the file dropped back out of

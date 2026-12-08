@@ -899,7 +899,19 @@ done
 # `fleet_srcs`: the destination this consumer searches is the FLAT `$DEST/scripts/`, the same
 # src-one-down/dest-flat shape `repo-slug.sh` above already takes. Its one optional dependency,
 # `scripts/lib/bounded.sh`, is already farmed by `lib_srcs` and resolved from the sibling `lib/`.
-mcp_harness_srcs=(lane_registry.py cloud-cell-doctor.sh repo-slug.sh brief-gate.sh)
+# ⛔ `lane-bound.sh` (#4308) IS A PRODUCER `auto-rail.sh` CANNOT LAUNCH WITHOUT, and the flat rung of
+# its ladder is the only one a farm-only box can fill. `auto-rail.sh` is farmed by `fleet_srcs` NESTED
+# (`$DEST/scripts/orchestrator-harness/auto-rail.sh`), so its `lane_bound_path()` candidates resolve as:
+# `$here/lane-bound.sh` -> `$DEST/scripts/orchestrator-harness/lane-bound.sh` (NOT written by any array),
+# `$HOME/orchestrator/…` and `$AGENT_INFRA_PATH/…` (a clone's), and the LAST rung
+# `$HOME/.pi/agent/scripts/lane-bound.sh` — the FLAT `$DEST/scripts/` this array writes. On a farm-only
+# box the first three cannot exist, so without this entry `lane_bound_path()` returns 1 and the actuator
+# REFUSES AT STARTUP on every pass ("this actuator cannot launch a bounded rail, and an unbounded rail is
+# the #4001 defect it may not fall back to") — the harness would exit 0 and land nothing, the exact
+# #1552/#1899 shape this farm exists to end. Measured as `DELIVERED BY NOTHING: lane-bound.sh`.
+# Same src-one-down/dest-flat shape as `repo-slug.sh` and `brief-gate.sh` above, and the same destination:
+# `scripts/orchestrator-harness/lane-bound.sh` -> `$DEST/scripts/lane-bound.sh`.
+mcp_harness_srcs=(lane_registry.py cloud-cell-doctor.sh repo-slug.sh brief-gate.sh lane-bound.sh)
 for base in "${mcp_harness_srcs[@]}"; do
   farm_declared_rel+="scripts/$base"$'\n'
   f="$INFRA_ROOT/scripts/orchestrator-harness/$base"
