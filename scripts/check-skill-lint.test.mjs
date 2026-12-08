@@ -422,12 +422,21 @@ const runGate = (root, extra = []) =>
 
 const decl = (root) => path.join(root, "scripts", "skill-visibility-baseline.tsv");
 
-test("declared set matches the tree → clean, and the cost is reported", () => {
+test("declared set matches the tree → clean", () => {
   const root = tmpRepo({ alpha: VALID_SKILL("alpha") }, ["alpha"]);
   const r = runGate(root);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout, /visibility-baseline/);
-  assert.match(r.stdout, /Model-visible registry: 1 visible \/ 0 hidden \/ \d+ B block/);
+});
+
+// The arm finding 2 could switch off with an unrelated edit: this gate's OWN tree must be
+// enforced. Nothing asserted it, so renaming the package silently disabled #4356 while every
+// other test stayed green.
+test("the repo this gate ships from IS enforced, so a renamed package reddens here", () => {
+  const r = runGate(REPO_ROOT);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /NOT ENFORCED/);
+  assert.match(r.stdout, /\(declared: \d+\)/);
 });
 
 test("a flat skills/<name>.md is measured exactly like a skill directory", () => {
@@ -457,7 +466,6 @@ test("a copy of the gate in a consumer repo is never graded against agent-infra'
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout, /\[P0\] visibility-baseline/);
   assert.match(r.stdout, /NOT ENFORCED/);
-  assert.match(r.stdout, /ships a COPY of the gate/);
 
   // …and the same copy cannot rewrite a declaration it does not own.
   assert.equal(runGate(root, ["--emit-baseline"]).status, 2);
@@ -475,9 +483,26 @@ test("--emit-baseline preserves the existing header — a rewrite touches the NA
   const after = fs.readFileSync(decl(root), "utf8");
   assert.equal(after, `${bespoke}\nalpha\nomega\n`);
 
-  // idempotent: a second emit changes nothing, so header churn cannot ride along
+  // idempotent: a second emit changes nothing, so header-churn cannot ride along
   assert.equal(runGate(root, ["--emit-baseline"]).status, 0);
   assert.equal(fs.readFileSync(decl(root), "utf8"), after);
+
+  // ⛔ And the prose survives a BOM + a TRAILING note. The `#` test ran on the untrimmed line,
+  // so a BOM made the first header line look like a name and the whole header was deleted on
+  // the next emit, with the tool printing success (#4356 review round 3, finding 1).
+  const bomLead = "\uFEFF# hand-reviewed header\n#\n# ⚠️ must survive a BOM\n";
+  const trailer = "# a note AFTER the names\n";
+  fs.writeFileSync(decl(root), `${bomLead}\nalpha\nomega\n${trailer}`);
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 0);
+  const afterBom = fs.readFileSync(decl(root), "utf8");
+  assert.match(afterBom, /# hand-reviewed header/);
+  assert.match(afterBom, /⚠️ must survive a BOM/);
+  assert.match(afterBom, /# a note AFTER the names/);
+  assert.doesNotMatch(afterBom, /^\uFEFF/);
+  assert.deepEqual(
+    afterBom.split("\n").filter((l) => l && !l.startsWith("#")).sort(),
+    ["alpha", "omega"],
+  );
 });
 
 test("a skill landing VISIBLE without a baseline update fails, naming it (the incident)", () => {

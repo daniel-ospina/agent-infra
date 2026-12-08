@@ -368,8 +368,14 @@ function shipsFromHere(gateRoot) {
   try {
     return JSON.parse(readFileSync(join(gateRoot, 'package.json'), 'utf-8')).name === OWNER_PACKAGE;
   } catch {
-    // No readable package.json: refuse to claim ownership. An unearnable P0 on a consumer
-    // is worse than a missing P0 here, because agent-infra's own CI asserts the file exists.
+    // No readable package.json: refuse to claim ownership. The trade is deliberate and
+    // stated without a false warrant: a consumer that keeps a COPY of this gate must never
+    // be graded against agent-infra's names, so an unreadable manifest loses enforcement here
+    // rather than inventing a P0 on someone else's repo. What holds the owner side is a TEST,
+    // not a CI step — `check-skill-lint.test.mjs` asserts the real tree prints `(declared: N)`
+    // and never `NOT ENFORCED`, so renaming this package reddens instead of silently switching
+    // #4356 off. (An earlier version of this comment claimed a CI assertion that did not
+    // exist — #4356 review round 3, finding 2.)
     return false;
   }
 }
@@ -444,23 +450,48 @@ function defaultHeader() {
  * rewrite touches the NAMES and nothing else.
  */
 export function headerLines(text) {
-  const out = [];
-  for (const line of text.split('\n')) {
-    if (line.trim() !== '' && !line.startsWith('#')) break;
-    out.push(line);
-  }
-  while (out.length && out[out.length - 1].trim() === '') out.pop();
-  return out;
+  return splitDeclaration(text).lead;
 }
 
 /**
- * Render a declaration: the header (preserved from `existing` when the file is already
- * there, else the seed), a blank line, then the measured names. `existing` being the
- * file's CURRENT contents is what makes a rewrite idempotent and non-destructive.
+ * Split a declaration into its prose, so a rewrite can put it back EXACTLY: `lead` is the
+ * comment block before the first name, `trailer` any comment block after the last one.
+ *
+ * ⛔ The `#` test is on `trimStart()`, and a leading BOM is stripped first: tested on the
+ * untrimmed line, a UTF-8 BOM made the FIRST header line read as a name line, so the whole
+ * header (the #412 rationale, the disclaimer, the measured figures) was deleted on the next
+ * `--emit-baseline` while the tool printed success — and nothing reds, because `readBaseline`
+ * DOES trim, so the check kept working on the headerless file. A `.tsv` is exactly the file
+ * an editor round-trip can BOM (#4356 review round 3, finding 1).
+ */
+export function splitDeclaration(text) {
+  const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const lines = src.split('\n');
+  const isProse = (l) => l.trimStart().startsWith('#');
+  const lead = [];
+  let i = 0;
+  for (; i < lines.length; i += 1) {
+    if (lines[i].trim() !== '' && !isProse(lines[i])) break;
+    lead.push(lines[i]);
+  }
+  let last = lines.length - 1;
+  while (last > i && (lines[last].trim() === '' || isProse(lines[last]))) last -= 1;
+  const trailer = lines.slice(last + 1).filter((l) => l.trim() !== '');
+  while (lead.length && lead[lead.length - 1].trim() === '') lead.pop();
+  return { lead, trailer };
+}
+
+/**
+ * Render a declaration: the lead prose (preserved from `existing` when the file is already
+ * there, else the seed), a blank line, the measured names, then any trailing prose.
+ * `existing` being the file's CURRENT contents is what makes a rewrite idempotent and
+ * non-destructive — prose in, prose out, same bytes.
  */
 export function renderBaseline(visible, existing = null) {
-  const header = existing === null ? defaultHeader() : headerLines(existing);
-  return [...header, '', ...visible.map((s) => s.name), ''].join('\n');
+  const { lead, trailer } = existing === null
+    ? { lead: defaultHeader(), trailer: [] }
+    : splitDeclaration(existing);
+  return [...lead, '', ...visible.map((s) => s.name), ...trailer, ''].join('\n');
 }
 
 export function readBaseline(file) {
@@ -596,12 +627,22 @@ export function run(argv, deps = {}) {
       );
       return 2;
     }
-    writeFileSync(
-      decl.file,
-      // Preserve the existing header: a rewrite changes the NAMES, nothing else. Regenerating
-      // the header reverted reviewed corrections (#4356 review round 2, finding 1).
-      renderBaseline(visible, existsSync(decl.file) ? readFileSync(decl.file, 'utf-8') : null),
+    // Preserve the existing prose: a rewrite changes the NAMES. Regenerating the header
+    // reverted reviewed corrections (#4356 review round 2, finding 1); a lead-only version
+    // lost a trailing note, and a BOM ate the lead entirely (round 3, finding 1).
+    const rendered = renderBaseline(
+      visible,
+      existsSync(decl.file) ? readFileSync(decl.file, 'utf-8') : null,
     );
+    try {
+      writeFileSync(decl.file, rendered);
+    } catch (e) {
+      // A failed write must NOT exit 1: this script defines 1 as "findings found", so an
+      // operator or a CI consumer would chase a phantom lint issue while the declaration was
+      // never written (#4356 review round 3, finding 3).
+      console.error(`Error: could not write ${decl.file}: ${e.message}`);
+      return 2;
+    }
     console.log(`Wrote ${decl.file} — ${visible.length} model-visible skill(s), ${blockBytes} B registry block.`);
     return issues.length === 0 ? 0 : 1;
   }
