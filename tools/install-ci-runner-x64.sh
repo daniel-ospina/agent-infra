@@ -392,6 +392,9 @@ case "$rc" in
      #   · path appeared DURING this call → exit 8. A peer won this index — not an answer about this
      #     box's capacity, and the caller's next free index is a better use of this pass (agent-infra
      #     #4004 P1-a: this used to be exit 2, which the caller read as a capacity disagreement).
+     #   · `mkdir` REFUSED while the path is ABSENT at the re-read → exit 8. Another pass claimed this
+     #     name and released it again, so there is no registration to restart; the caller skips this
+     #     index and asks for the next free one, exactly as above.
      if [ -L "$DIR/.runner" ]; then
        # ⛔ THE TWO TOOLS DISAGREE ABOUT THESE BYTES, AND THE RECORD MUST SAY SO RATHER THAN PICK A SIDE.
        # The pool's occupancy test is `[ -e ] || [ -L ]`, so it answers "already registered — use
@@ -407,7 +410,7 @@ case "$rc" in
        # ⛔ THE FOURTH SENTENCE, AND THE ONE THIS ARM WAS MISSING (agent-infra#4363 P2-2). `ci_runner_pool.sh::add`
        # returns rc 4 from TWO different facts, and this file used to answer both with the sentence above —
        # *"$DIR appeared during the call"* — for every call where the path was absent beforehand. The pool's
-       # newer rc-4 path (`:1795`) answers when `mkdir` was REFUSED and the re-read **measured that the path did
+       # newer rc-4 path in the pool's `add` answers when `mkdir` was REFUSED and the re-read **measured that the path did
        # not appear**: another pass claimed the name and released it again inside its own window, or an operator
        # removed it. Telling an operator a directory appeared when the tool has just proved it did not is how a
        # real claim-and-release gets misdiagnosed as a transient, and the remedy above (`restart`) cannot work
