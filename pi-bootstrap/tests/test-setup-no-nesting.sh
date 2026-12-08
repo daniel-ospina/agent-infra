@@ -1304,9 +1304,12 @@ check_producer_farm_declared() { # <label> <derived-population>
           delivered=$((delivered+1)); continue
         fi ;;
       other)
-        # A subdirectory destination has THREE ways to be delivered, and all are checked before the
-        # disclosure path — otherwise the check false-blocks a file that IS farmed (and the natural
-        # "fix" for a false block is to weaken the list, i.e. to make the gate worse):
+        # A subdirectory destination is delivered by ANY of the routes below, and EVERY one of them is
+        # checked before the disclosure path — otherwise the check false-blocks a file that IS farmed
+        # (and the natural "fix" for a false block is to weaken the list, i.e. to make the gate worse).
+        # ⛔ NO ORDINALS IN THIS LIST, deliberately: it said "TWO ways" and then "a THIRD delivery
+        # surface" until #4308 added a route, at which point both counts were silently wrong while the
+        # bullets were right — a comment a next lane quotes as authority must still be true.
         #   * a NESTED entry of a FLAT array. The copy loop writes `dest="$DEST/scripts/$base"` and
         #     `$base` KEEPS its `/`, so the word `landing/batch-land.py` in `fleet_srcs` delivers
         #     `$DEST/scripts/landing/batch-land.py` — exactly what `other:landing/batch-land.py` denotes.
@@ -1332,7 +1335,7 @@ check_producer_farm_declared() { # <label> <derived-population>
         if [ "$sub" = "fleet" ] && farm_declares fleet_tools "$base" "$root"; then
           delivered=$((delivered+1)); continue
         fi
-        # ...and the ORCHESTRATOR payload is a THIRD delivery surface: `deploy-mac-orchestrator.sh`
+        # ...and the ORCHESTRATOR payload is ANOTHER delivery surface: `deploy-mac-orchestrator.sh`
         # archives the WHOLE `scripts/orchestrator-harness/` directory into `$O`
         # (`git archive … scripts/orchestrator-harness | tar -x -C "$STAGE"`), which is a different
         # installer with its own destination layout — the gap this file's header names as out of
