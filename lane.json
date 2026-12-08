@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-port-4363-1796757627-p3412004-1775c4ae",
+  "_sha": "c47f4e76fb5d605dba65d6b377ea918d85e80723",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/port-4363.log"
+    },
+    {
+      "kind": "branch",
+      "value": "pr4363-port"
+    },
+    {
+      "kind": "sha",
+      "value": "861294c5278c442f0a51e5229cb40fc4ad779e59"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/port-4363"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2800,
+  "duration_s": 2289,
+  "ended_at": 1796759916,
+  "exit_code": 143,
+  "heartbeat_at": 1796759916,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-port-4363-1796757627-p3412004-1775c4ae",
+  "lease_until": 1796762716,
+  "pid": 3412004,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796757627,
+  "state": "FAILED",
+  "tag": "port-4363",
+  "worktree": "/home/cmux/agent-infra/.worktrees/port-4363"
+}
