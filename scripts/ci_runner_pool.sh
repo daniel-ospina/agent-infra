@@ -1641,8 +1641,34 @@ cmd_status() {
   return 0
 }
 
+# claim_is_ours <dir> <token> — rc 0 = `dir` still carries THIS pass's claim stamp.
+# ⛔ `mkdir` IS A CREATION, NOT A LEASE (agent-infra#4363, P2-1). `mkdir "$dir"` is tested ONCE, at the
+# claim, and the directory it makes is then treated as if holding it were the same thing as having made it.
+# Two things around it break that: (1) `cp -aL "$RUNNER_TEMPLATE/." "$dir/"` CREATES its destination when
+# it is absent, so a pass whose directory disappeared between the claim and the copy silently RE-ESTABLISHES
+# the claim and goes on to configure and start a listener; and (2) every release below is an `rm -rf "$dir"`
+# that deletes the PATH, never the claim this pass made, so it also deletes a directory another pass has
+# claimed in the meantime. Either way "one complete add per name" holds only against the interleavings where
+# the only remover of `$dir` is the pass that created it — and an operator `rm -rf`, a racing `reclaim`, or a
+# third `add` in that window is enough for TWO complete adds: claim, template copy, `config.sh`, listener
+# (measured on `main` `b9fe102473cc`, run 48140635899: `config.sh (got: 2)` and `listener (got: 2)`).
+# The stamp makes ownership a FACT the pass can re-read, so the claim can be re-verified where it matters and
+# released only by its owner. It is not a security boundary: any name `add` mints is a directory its owner
+# could also write, and this defends against interleaving, not against an adversary.
+claim_is_ours() {
+  local d="$1" want="$2" have
+  [ -n "$want" ] || return 1
+  [ -f "$d/.claim" ] || return 1
+  have="$(cat "$d/.claim" 2>/dev/null)" || return 1
+  [ "$have" = "$want" ]
+}
+
+# claim_release <dir> <token> — give the claim back, but ONLY while it is still ours. A release is a
+# courtesy to the next pass; it may never be the thing that deletes the next pass's claim.
+claim_release() { claim_is_ours "$1" "$2" && rm -rf "$1"; return 0; }
+
 cmd_add() {
-  local name="" dir token rc probe
+  local name="" dir token rc probe claim_token=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --name) take_name_value add "$#" "${2:-}" || return 1; name="${2:-}"; shift 2 ;;
@@ -1807,6 +1833,20 @@ cmd_add() {
     err "cannot-act why=template-copy-failed from=$RUNNER_TEMPLATE to=$dir (the instance dir could not be created)"
     err "box-unresponsive path=$RUNNER_ROOT (a longer fresh path $probe could not be created there either, so the cause is the parent, the path length, or something already occupying $probe — and $probe is a pure function of the NAME, so two passes adding the SAME name share it and that occupant can itself be another pass)"; return 2
   fi
+  # ⛔ STAMP THE CLAIM THE MOMENT IT EXISTS. `mkdir` proved the name was free; this proves, later, that the
+  # directory we are about to configure is the one WE made. A failed write is cannot-measure (nothing
+  # registered, and the claim is given back), never a silent pass on an unverifiable claim.
+  claim_token="$$.${RANDOM:-0}.${SECONDS:-0}.$name"
+  if ! printf '%s\n' "$claim_token" >"$dir/.claim" 2>/dev/null; then
+    # TWO different failures, named apart because the operator's next action differs: no directory at all
+    # means the claim was RELEASED under us (retry, or pick another name); a directory that exists but will
+    # not take the stamp is a box problem (permissions, a full disk) and is cannot-measure.
+    if [ -d "$dir" ]; then
+      rm -rf "$dir"
+      err "cannot-measure why=claim-unwritable path=$dir/.claim (the name was claimed but could not be stamped, so ownership of it cannot be verified; nothing was added)"; return 2
+    fi
+    err "name-unavailable name=$name path=$dir disappeared between the mkdir that claimed it and the ownership stamp (another pass released the claim) — nothing was added; retry the add, or pick another name"; return 4
+  fi
   # ⛔ THE CEILING IS RE-READ AFTER THE NAME IS CLAIMED. The gate above is a SNAPSHOT taken before the
   # token mint, so two passes adding DIFFERENT names both clear it and the box ends ABOVE the owner's
   # core-aware bound with both rc 0 (measured: 4 registrations on a 3-slot box). `mkdir` is the
@@ -1815,15 +1855,15 @@ cmd_add() {
   # completely needs a pool-level lock, which is a declared follow-up (a lock that survives a killed
   # pass is machinery of its own).
   if ! slots; then
-    rm -rf "$dir"
+    claim_release "$dir" "$claim_token"
     err "cannot-measure why=runner-root-unreadable path=$RUNNER_ROOT (the ceiling could not be re-read after claiming $name; the claim was released)"; return 2
   fi
   # The SAME completeness check as the pre-claim gate: an outside listener can appear (a hand add, a
   # peer pass with a different root) between the two reads, and the claim is released rather than
   # turned into a registration the ceiling never counted.
-  if ! require_pool_complete add; then rm -rf "$dir"; return 2; fi
+  if ! require_pool_complete add; then claim_release "$dir" "$claim_token"; return 2; fi
   if [ "$SLOTS" -ge "$CEILING" ]; then
-    rm -rf "$dir"
+    claim_release "$dir" "$claim_token"
     err "REFUSED add name=$name slots=$SLOTS ceiling=$CEILING — another pass took the free slot while this add ran; nothing added"
     return 3
   fi
@@ -1832,12 +1872,18 @@ cmd_add() {
   # them all LIVE through the shared physical path (so a dead one is never restarted), the template
   # is mutated by the first config, and each alias eats a slot it does not own. Dereferenced, the copy
   # is a real install or it is nothing — so the install is checked, not assumed.
+  # ⛔ RE-VERIFY OWNERSHIP IMMEDIATELY BEFORE THE COPY, because the copy is where a lost claim is silently
+  # replaced: `cp -aL src/. dest/` CREATES `dest`, so a pass whose directory was removed here would recreate
+  # it and configure a name it no longer holds.
+  if ! claim_is_ours "$dir" "$claim_token"; then
+    err "name-unavailable name=$name path=$dir no longer carries this pass's claim stamp (another pass removed the claim between the mkdir and the template copy) — nothing was copied; retry the add, or pick another name"; return 4
+  fi
   if ! cp -aL "$RUNNER_TEMPLATE/." "$dir/" 2>/dev/null; then
-    rm -rf "$dir"   # a partial install is invisible to `slots` and would block this name forever
+    claim_release "$dir" "$claim_token"   # a partial install is invisible to `slots` and would block this name forever
     err "cannot-act why=template-copy-failed from=$RUNNER_TEMPLATE to=$dir (the partial copy was removed)"; return 2
   fi
   if [ -L "$dir" ] || [ ! -f "$dir/config.sh" ]; then
-    rm -rf "$dir"
+    claim_release "$dir" "$claim_token"
     err "cannot-act why=template-not-copied template=$RUNNER_TEMPLATE ($dir has no config.sh — the copy was removed)"; return 2
   fi
   # ⛔ THE LOG LIVES OUTSIDE THE INSTANCE DIR, because the instance dir is REMOVED on failure and
@@ -1852,12 +1898,21 @@ cmd_add() {
   # token's repo. Without it every real add failed at config and reported it as a NAME problem
   # (rc 5, "a token it consumed may have registered the name") — and the suite stayed green because
   # its config stub ignored argv. Derived from POOL_REPO in ONE place so the two cannot drift.
+  # ⛔ AND AGAIN IMMEDIATELY BEFORE `config.sh` — the copy above takes real time, so this is the LAST window
+  # in which the claim can change hands. Only this check makes "a pass configures only the instance dir it
+  # created" a property rather than a hope; it is what turns a second COMPLETE add into a refusal.
+  # ⚠️ The copy may already have re-created the directory here, and it is NOT ours to delete (its stamp is
+  # not ours) — so it is named instead, and the name stays blocked until an operator removes it. That is
+  # fail-closed: nothing is registered, and nothing of another pass's is destroyed.
+  if ! claim_is_ours "$dir" "$claim_token"; then
+    err "name-unavailable name=$name path=$dir lost this pass's claim stamp between the template copy and config.sh (another pass took the name) — nothing was registered; if $dir exists, it was left by that other pass and this pass did not remove it: retry the add, or pick another name"; return 4
+  fi
   local pool_url="https://github.com/$POOL_REPO"
   local -a args=(--unattended --url "$pool_url" --name "$name" --work "$dir/_work" --labels "$label" --token "$token")
   if ! "$dir/config.sh" "${args[@]}" >"$cfglog" 2>&1; then
     # Nothing valid exists yet, and a full runner install left behind is invisible to `slots`, never
     # bounded by the ceiling, and would make the next pass mint another name — so it goes.
-    rm -rf "$dir"
+    claim_release "$dir" "$claim_token"
     # ⛔ rc 5, NOT rc 2: a config failure is about THIS NAME (GitHub already holds it, the token was
     # spent, this dir's permissions), while the gates an rc 2 reports are about the BOX. Ending the
     # pass here is how a box that rebooted `/tmp` — every local `.runner` gone, every name still taken
@@ -1867,7 +1922,7 @@ cmd_add() {
   # config.sh's own `.runner` marker is the proof the registration happened — never the exit code
   # alone (a config that "succeeded" without writing `.runner` has registered nothing).
   if [ ! -f "$dir/.runner" ]; then
-    rm -rf "$dir"
+    claim_release "$dir" "$claim_token"
     err "name-failed why=no-registration-marker dir=$dir see=$cfglog (the installation was removed); trying the next name"; return 5
   fi
   rm -f "$cfglog"   # the marker proves the registration; a successful log is no longer news
@@ -1877,6 +1932,9 @@ cmd_add() {
     err "registered=1 listener=dead name=$name dir=$dir — the registration is in place; run: $SELF restart --name $name"
     return 2
   fi
+  # The install is complete, so the stamp has done its job: a finished runner must not carry this tool's
+  # bookkeeping, and its absence is what a later `add`/`restart` reads as "registered" anyway (`-e .runner`).
+  rm -f "$dir/.claim"
   log_line "added name=$name dir=$dir listener_pid=$(listener_pid "$dir")"
   return 0
 }

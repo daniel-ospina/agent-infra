@@ -2307,6 +2307,72 @@ assert_eq "$race_taken" "1" "the other reports the name unavailable (rc 4), not 
 assert_eq "$(count_lines "$CONFIG_LOG")" "1" "config.sh ran exactly ONCE for that name"
 assert_eq "$(listeners_for "$RUNNER_ROOT/pi-runner-race")" "1" "and exactly one listener runs"
 
+# ── a claim that disappears between `mkdir` and the copy cannot become TWO complete adds ─────────
+# ⛔ THE ROW THE ARM ABOVE CANNOT REACH, AND THAT `main` DID (agent-infra#4363 P2-1). `mkdir "$dir"` is
+#   tested ONCE. Nothing between it and `config.sh` re-reads ownership, and `cp -aL "$RUNNER_TEMPLATE/."
+#   "$dir/"` CREATES its destination — so a pass whose directory disappears in that window re-establishes
+#   the claim by copying and goes on to configure and start a listener, while a second pass claims the freed
+#   path and does the same. TWO complete adds for one name: `ok=2 taken=0 config=2 listeners=2`, byte for
+#   byte the shape `main` `b9fe102473cc` reded on (run 48140635899 / job 147740978426).
+# ⛔ THE SEAM MODELS AN OUTSIDE REMOVER IN THE UN-RE-CHECKED WINDOW, not a broken `mkdir`: the shim does the
+#   real `mkdir` (so the claim genuinely succeeds), then a real `rmdir` — the shape an operator `rm -rf`, a
+#   racing `reclaim`, or a third `add`'s unconditional `rm -rf "$dir"` produces. Every other `mkdir`
+#   invocation (the dot probe, `_tmp`, the private roots) DELEGATES, so the shipped path is untouched.
+# ⛔ THE ASSERTION IS THE PROPERTY, NOT AN rc PAIR: on the fixed tree BOTH passes refuse (the stamp is gone,
+#   so neither may configure), on the unfixed tree BOTH complete. "config.sh ran at most once" and "at most
+#   one listener" are the invariant; which rcs the two passes take is implementation, and pinning them would
+#   make this arm fail for a reason that is not a defect.
+echo "── two adds where the claim disappears between mkdir and the copy ──"
+fresh_pool claimgone; reset_logs
+STEAL_MKDIR="$(command -v mkdir)"; STEAL_RMDIR="$(command -v rmdir)"
+mkdir -p "$T/bin-steal"
+cat >"$T/bin-steal/mkdir" <<STUB
+#!/usr/bin/env bash
+# For the ONE path named in FIXTURE_CLAIM_GONE: make the claim, then remove it and still exit 0 — the
+# outside remover landing in the window between the claim and the template copy. Every firing is recorded,
+# so the arm can prove the seam is LIVE even on a tree that correctly refuses both passes.
+if [ "\${1:-}" = "\${FIXTURE_CLAIM_GONE:-__unset__}" ]; then
+  printf 'seam %s\n' "\$1" >>"\${FIXTURE_CLAIM_GONE_LOG:?}"
+  "$STEAL_MKDIR" "\$1" 2>/dev/null && "$STEAL_RMDIR" "\$1" 2>/dev/null
+  exit 0
+fi
+exec "$STEAL_MKDIR" "\$@"
+STUB
+chmod +x "$T/bin-steal/mkdir"
+claimgone_name="pi-runner-claimgone"
+claimgone_log="$T/claimgone-seam.log"; : >"$claimgone_log"
+(
+  FIXTURE_CLAIM_GONE="$RUNNER_ROOT/$claimgone_name" FIXTURE_CLAIM_GONE_LOG="$claimgone_log" \
+    FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 \
+    env PATH="$T/bin-steal:$PATH" bash "$POOL" add --name "$claimgone_name" >/dev/null 2>"$T/claimgone-a.err"
+  echo $? >"$T/claimgone-a.rc"
+) & claimgone_a=$!
+(
+  FIXTURE_CLAIM_GONE="$RUNNER_ROOT/$claimgone_name" FIXTURE_CLAIM_GONE_LOG="$claimgone_log" \
+    FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 \
+    env PATH="$T/bin-steal:$PATH" bash "$POOL" add --name "$claimgone_name" >/dev/null 2>"$T/claimgone-b.err"
+  echo $? >"$T/claimgone-b.rc"
+) & claimgone_b=$!
+wait "$claimgone_a" "$claimgone_b"
+claimgone_configs="$(count_lines "$CONFIG_LOG")"
+claimgone_listeners="$(listeners_for "$RUNNER_ROOT/$claimgone_name")"
+if [ "$claimgone_configs" -gt 1 ] || [ "$claimgone_listeners" -gt 1 ]; then
+  echo "  ⛔ both passes' own stderr and rc — this is a SECOND COMPLETE ADD for one name:"
+  for claimgone_tag in a b; do
+    printf '     pass %s rc=%s\n' "$claimgone_tag" "$(cat "$T/claimgone-$claimgone_tag.rc" 2>/dev/null)"
+    sed 's/^/       | /' "$T/claimgone-$claimgone_tag.err" 2>/dev/null
+  done
+fi
+assert_eq "$([ "$claimgone_configs" -le 1 ] && printf 0 || printf 1)" "0" \
+  "a claim that disappears before the copy does NOT configure twice"
+assert_eq "$([ "$claimgone_listeners" -le 1 ] && printf 0 || printf 1)" "0" \
+  "and it does not start a second listener"
+# ⛔ THE SEAM IS ASSERTED LIVE, or the two rows above could be green because nothing happened at all: on the
+#   fixed tree BOTH passes refuse (the stamp is gone), so the zero counter is only meaningful alongside proof
+#   that the claim really was removed under each of them.
+assert_eq "$(count_lines "$claimgone_log")" "2" \
+  "the seam fired for BOTH passes — the claim really was removed between mkdir and the copy"
+
 # ── add: mkdir refused while the path is ABSENT (rc 4, not a template failure) ───────────
 # ⛔ THE rc-4/rc-2 SPLIT ADDED FOR agent-infra#4282 WAS UNASSERTED (review P2-1, #4363): the suite reached
 #   799 assertions with no reference to `name-unavailable`'s released-claim arm and none to `box-unresponsive`,
