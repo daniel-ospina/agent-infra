@@ -36,6 +36,16 @@ import { readFile, writeFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isPrintMode } from "../shared/print-mode.js";
+// #4348 — the served-revision stamp a long-lived local server publishes, and the give-up budget
+// that keeps replacing a stale process from becoming a restart loop. Pure module, no SDK imports.
+import {
+  ServedRevisionPolicy,
+  formatServedRevisionLine,
+  readHandshakeRevision,
+  readServedRevision,
+  type RespawnDecision,
+  type ServedRevision,
+} from "./served-revision.js";
 
 // ── OAuth config (#595) ────────────────────────────────────────────
 
@@ -490,6 +500,15 @@ interface McpConnection {
   lastUsed: number;
   /** OAuth provider, if the server uses OAuth (#595). */
   oauthProvider?: McpOAuthClientProvider;
+  /**
+   * #4348 — `true` when this client spawned the process (stdio transport).
+   *
+   * ⛔ A URL endpoint is NOT this client's to replace: it is shared with every other lane, and a
+   * reconnect cannot change the code that endpoint serves. Only `true` here permits a respawn.
+   */
+  localProcess: boolean;
+  /** #4348 — the revision this process reported in `initialize`, if it reported one. */
+  servedRevision?: string;
 }
 
 // ── MCP Server Manager ──────────────────────────────────────────────
@@ -1810,6 +1829,31 @@ export class McpServerManager {
   private registeredTools = new Set<string>();
   private seededTools = false;
   private idleSweepTimer: ReturnType<typeof setInterval> | null = null;
+  // ── #4348: served-revision tracking ──────────────────────────────
+  /** The give-up budget: one replacement per distinct revision, plus a session ceiling. */
+  private readonly servedRevisionPolicy = new ServedRevisionPolicy();
+  /** Tool calls in flight per server — a replacement waits for these to drain (never mid-call). */
+  private callsInFlight = new Map<string, number>();
+  /** Callers waiting for `callsInFlight` to reach 0 for a server. */
+  private drainWaiters = new Map<string, Array<() => void>>();
+  /** Server → the replacement currently running, so two stale replies cannot replace twice. */
+  private pendingRespawns = new Map<string, Promise<void>>();
+  /** Set by disconnectAll: a replacement that lands after shutdown must not resurrect a child. */
+  private disposed = false;
+  /**
+   * Servers whose old process is being closed right now (#4348).
+   *
+   * A call that arrives AFTER this is set does not count itself — it joins the replacement. Combined
+   * with the drain loop that runs after the mark, that is what makes "a call is never in flight when
+   * the process is closed" true: a new call cannot raise the count once the closing has begun, and
+   * the count that the drain waits on is final.
+   *
+   * It is set only when the replacement is actually about to close the process, NOT when it is
+   * decided: a call arriving while a slow call is still draining must be served by the old process
+   * (and extend the drain), not queued behind the whole replacement — measured: blocking it turned
+   * one slow query into a whole-server stall for up to the tool timeout.
+   */
+  private closing = new Set<string>();
 
   constructor() {
     // #92: last-resort synchronous sweep — if the process exits without
@@ -2236,6 +2280,16 @@ export class McpServerManager {
       idleTimeoutMs: config.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
       lastUsed: Date.now(),
       oauthProvider,
+      // #4348: a stdio child is a process this client owns and may replace; a URL endpoint is not.
+      localProcess: transport instanceof StdioClientTransport,
+      // #4348: the revision the process declared in `initialize`, for the respawn line's context.
+      // Read defensively — `getServerVersion()` is on the SDK client, and a future/other
+      // implementation that omits it must yield `undefined`, never a throw at connect time.
+      servedRevision: readHandshakeRevision(
+        typeof (client as any).getServerVersion === "function"
+          ? (client as any).getServerVersion()
+          : undefined
+      ),
     });
   }
 
@@ -2268,6 +2322,209 @@ export class McpServerManager {
 
   private findConnection(serverName: string): McpConnection | undefined {
     return this.connections.find((c) => c.serverName === serverName);
+  }
+
+  // ── #4348: served revision → replace a stale local process ───────
+
+  /**
+   * A tool call is starting — the count every replacement drains to zero (#4348, acceptance 4).
+   *
+   * ⛔ Counting does NOT wait for a replacement. It used to, and that was wrong: a replacement waits
+   * for the ONE slow call still in flight, so blocking every new call behind it turned a single slow
+   * query into a whole-server stall for up to the tool timeout.
+   *
+   * The dispatch path checks `closing` first and counts with NO `await` in between, and
+   * `replaceServedProcess` sets `closing` BEFORE the drain it guards `closeServer` with. So either
+   * this call is counted before the mark — and the drain waits for it — or it arrives after the mark,
+   * never counts, and joins the replacement at the `closing` check. Both are safe.
+   */
+  private beginCall(serverName: string): void {
+    this.callsInFlight.set(serverName, (this.callsInFlight.get(serverName) ?? 0) + 1);
+  }
+  private endCall(serverName: string): void {
+    const remaining = (this.callsInFlight.get(serverName) ?? 0) - 1;
+    if (remaining > 0) {
+      this.callsInFlight.set(serverName, remaining);
+      return;
+    }
+    this.callsInFlight.delete(serverName);
+    const waiters = this.drainWaiters.get(serverName);
+    if (!waiters) return;
+    this.drainWaiters.delete(serverName);
+    for (const resolve of waiters) resolve();
+  }
+
+  /** Resolve once no tool call is in flight for this server. Never replaced mid-call. */
+  private drainCalls(serverName: string): Promise<void> {
+    if ((this.callsInFlight.get(serverName) ?? 0) === 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const waiters = this.drainWaiters.get(serverName) ?? [];
+      waiters.push(resolve);
+      this.drainWaiters.set(serverName, waiters);
+    });
+  }
+
+  /** The replacement currently running for a server, if any (also the test seam). */
+  respawnPending(serverName: string): Promise<void> | undefined {
+    return this.pendingRespawns.get(serverName);
+  }
+
+  /**
+   * Observe the served-revision stamp on a tool reply and, when the server says it is serving stale
+   * code, replace the process (#4348).
+   *
+   * Called AFTER the call returned — the whole point is that the replacement never lands mid-call.
+   * Never throws: the call that produced the reply has already succeeded, and a bookkeeping failure
+   * must not turn it into an error.
+   */
+  async noteServedRevision(
+    serverName: string,
+    result: { _meta?: unknown } | undefined
+  ): Promise<RespawnDecision | undefined> {
+    // A session that has already shut down owns no process to replace; observing here would only
+    // record an attempt that can never be carried out.
+    if (this.disposed) return undefined;
+    const stamp = readServedRevision(result?._meta, serverName);
+    if (!stamp) return undefined; // no stamp is not "fresh" — the server cannot say, so nothing is decided
+    // A replacement is already running: this stamp was produced by the process that replacement is
+    // removing, so it describes the OUTGOING process and says nothing about the new one. Deciding on
+    // it would either spend an attempt that is never acted on, or reset the ceiling for a process it
+    // did not see. The event already has its line.
+    if (this.pendingRespawns.has(serverName)) {
+      await this.pendingRespawns.get(serverName);
+      return;
+    }
+    const conn = this.findConnection(serverName);
+    const decision = this.servedRevisionPolicy.observe(serverName, stamp, {
+      localProcess: conn?.localProcess === true,
+      // "no connection" is NOT "a URL endpoint": conflating them told the operator to go restart an
+      // endpoint nobody may own, for a process the client simply no longer has.
+      connected: conn !== undefined,
+    });
+    const previousRevision = conn?.servedRevision;
+    const replacements = this.servedRevisionPolicy.replacementsFor(serverName);
+
+    if (!decision.replace) {
+      if (decision.announce) {
+        console.log(
+          formatServedRevisionLine({
+            serverName,
+            stamp,
+            decision,
+            previousRevision,
+            outcome: { replaced: false, replacements },
+          })
+        );
+      }
+      return decision;
+    }
+
+    // Single-flight: two stale replies to two concurrent calls are ONE replacement. The map entry is
+    // set before the first await inside `replaceServedProcess`, so no caller can observe a window in
+    // which the process has been closed and no replacement is running.
+    const run = this.replaceServedProcess(serverName, stamp, decision, previousRevision);
+    this.pendingRespawns.set(serverName, run);
+    try {
+      await run;
+    } finally {
+      this.pendingRespawns.delete(serverName);
+    }
+    return decision;
+  }
+
+  /**
+   * Close the stale process and spawn its replacement, then say so in one line.
+   *
+   * The attempt is spent in `ServedRevisionPolicy` BEFORE this runs, so a replacement that cannot
+   * spawn is not retried for the same revision — a failing restart must never become a restart loop.
+   */
+  private async replaceServedProcess(
+    serverName: string,
+    stamp: ServedRevision,
+    decision: RespawnDecision,
+    previousRevision?: string
+  ): Promise<void> {
+    const cfg = this.config?.mcpServers[serverName];
+    const replacements = this.servedRevisionPolicy.replacementsFor(serverName);
+    if (!cfg) {
+      console.log(
+        formatServedRevisionLine({
+          serverName,
+          stamp,
+          decision,
+          previousRevision,
+          outcome: { replaced: false, error: "this server has no config entry", replacements },
+        })
+      );
+      return;
+    }
+
+    // Acceptance 4: let every OTHER in-flight call finish before the process is replaced. The loop
+    // is not defensive — a NEW call may count itself while this drains (it is served by the old
+    // process, which is what keeps one slow query from stalling the server), and the loop is what
+    // waits for those too. ⛔ The `while` is not covered by a test (no deterministic interleaving
+    // reaches it — a call would have to start between the drain's resolution and its continuation);
+    // it is kept because that interleaving is reachable on a busy server and the consequence is a
+    // close under a live call. The single-await case IS covered ("a call in flight finishes before
+    // the process is replaced").
+    while ((this.callsInFlight.get(serverName) ?? 0) > 0) {
+      await this.drainCalls(serverName);
+    }
+    // A shutdown landed while we waited: spawning here would resurrect a child we just reaped.
+    if (this.disposed) return;
+    // ⛔ THE MARK AND THE LOOP EXIT ABOVE MUST STAY SYNCHRONOUS — no `await` between them. Both
+    // sides pair a check with an act in one synchronous block (here: "count is 0" + mark; in the
+    // dispatch path: "not closing" + count), so the two cannot interleave: a call either counted
+    // before this mark (and the loop above saw it) or sees the mark and joins the replacement. That
+    // is what makes "no call is in flight when the old process is closed" true.
+    this.closing.add(serverName);
+
+    let error: string | undefined;
+    let spawnedRevision: string | undefined;
+    let replaced = false;
+    try {
+      await this.closeServer(serverName);
+      // Re-checked AFTER the await that can straddle a shutdown: `disconnectAll` may have run while
+      // `closeServer` was tearing the old child down, and `connectServer` would then spawn a child
+      // into a manager nobody owns any more — the "five children live, none supervised" state.
+      if (this.disposed) return;
+      await this.connectServer(serverName, cfg, cfg.timeoutMs ?? 15000);
+      if (this.disposed) {
+        // The shutdown landed during the spawn; reap what we just created instead of leaking it.
+        await this.closeServer(serverName);
+        return;
+      }
+      spawnedRevision = this.findConnection(serverName)?.servedRevision;
+      // ⛔ Drop this server's names from the dedupe set FIRST: `registerTool` replaces by name, so
+      // re-registering hands the model the NEW `inputSchema`. Without this the operator gets the new
+      // process while the model still holds the pre-upgrade tool contract — the exact gap this
+      // replacement exists to close.
+      const prefix = `mcp__${serverName}__`.replace(/\./g, "_");
+      for (const name of [...this.registeredTools]) {
+        if (name.startsWith(prefix)) this.registeredTools.delete(name);
+      }
+      // Additive: `registerServerTools` dedups by name, so the tools the old process served keep
+      // their registrations and any tool the new process added becomes callable.
+      await this.registerServerTools(serverName);
+      replaced = this.findConnection(serverName) !== undefined;
+      if (!replaced) error = "the replacement connected no process";
+    } catch (err: any) {
+      error = err?.message ?? String(err);
+    } finally {
+      this.closing.delete(serverName);
+    }
+
+    if (decision.announce) {
+      console.log(
+        formatServedRevisionLine({
+          serverName,
+          stamp,
+          decision,
+          previousRevision,
+          outcome: { replaced, spawnedRevision, error, replacements },
+        })
+      );
+    }
   }
 
   /** Register every tool from one connected server under mcp__<server>__<tool>. */
@@ -2313,6 +2570,16 @@ export class McpServerManager {
               // (lazy proxy: the server starts again on first tool call).
               let conn = this.findConnection(serverName);
               if (!conn) {
+                // #4348: a replacement in progress has already closed the old process and is spawning
+                // the new one. Joining it is what keeps one entry from getting TWO children — the
+                // orphan the rest of this file spends so much effort killing.
+                const pendingRespawn = this.pendingRespawns.get(serverName);
+                if (pendingRespawn) {
+                  await pendingRespawn;
+                  conn = this.findConnection(serverName);
+                }
+              }
+              if (!conn) {
                 const cfg = this.config?.mcpServers[serverName];
                 if (!cfg) {
                   return {
@@ -2333,16 +2600,40 @@ export class McpServerManager {
                   };
                 }
               }
-              this.markUsed(serverName);
-              const client = conn.client;
               console.log(`[mcp-client] → ${serverName}/${tool.name}`);
-              const result = await client.callTool(
-                { name: tool.name, arguments: params },
-                undefined,
-                { timeout: 3_600_000 }
-              );
+              // #4348 acceptance 4: a replacement that has BEGUN closing the old process is spawning
+              // the new one — wait it out, then count and read the connection with NO `await` between
+              // the two. That synchronous pair is what makes "the process cannot be closed under a
+              // call" true: the replacement's drain only proceeds while the count is zero.
+              while (this.closing.has(serverName)) {
+                const pendingRespawn = this.pendingRespawns.get(serverName);
+                if (!pendingRespawn) break;
+                await pendingRespawn;
+              }
+              this.beginCall(serverName);
+              let result: { content: any[]; _meta?: unknown };
+              try {
+                const live = this.findConnection(serverName);
+                if (!live) {
+                  throw new Error(
+                    `the process for '${serverName}' was replaced and the replacement did not come back`
+                  );
+                }
+                this.markUsed(serverName);
+                result = await live.client.callTool(
+                  { name: tool.name, arguments: params },
+                  undefined,
+                  { timeout: 3_600_000 }
+                );
+              } finally {
+                this.endCall(serverName);
+              }
 
               console.log(`[mcp-client] ← ${serverName}/${tool.name} (${Date.now() - startMs}ms)`);
+              // #4348: the reply may carry the served-revision stamp (tortoise#15440 publishes it as
+              // `_meta.tortoise.server_code`). The call is FINISHED at this point, which is why this is
+              // here and not before it. Never allowed to fail a tool call that already succeeded.
+              void this.noteServedRevision(serverName, result).catch(() => {});
               const textContent = result.content
                 .filter((c: any) => c.type === "text")
                 .map((c: any) => c.text)
@@ -2446,6 +2737,7 @@ export class McpServerManager {
   }
 
   async disconnectAll(): Promise<void> {
+    this.disposed = true;
     this.stopIdleSweep();
     // Snapshot names first: closeServer mutates this.connections.
     const names = this.connections.map((c) => c.serverName);
@@ -2470,6 +2762,17 @@ export class McpServerManager {
 
     if (this.findConnection(serverName)) {
       return { registered: [], alreadyLoaded: true };
+    }
+    // #4348: a replacement has already closed the old process and is spawning the new one, so
+    // `findConnection` is empty for the whole window. Without joining it here, `mcp_load` during a
+    // replacement spawned a SECOND child, overwrote the first one's pid, and left an untracked
+    // stale-code orphan that neither the idle sweep nor the exit kill could reach.
+    const pendingRespawn = this.pendingRespawns.get(serverName);
+    if (pendingRespawn) {
+      await pendingRespawn;
+      if (this.findConnection(serverName)) {
+        return { registered: [], alreadyLoaded: true };
+      }
     }
 
     const timeoutMs = cfg.timeoutMs ?? 15000;
