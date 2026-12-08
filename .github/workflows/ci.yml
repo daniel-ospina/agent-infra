@@ -1642,6 +1642,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         timeout-minutes: 10
+      - uses: actions/setup-python@v5
+        timeout-minutes: 10
+        # ⛔ THIS JOB MUST PIN ITS INTERPRETER, NOT INHERIT ONE. The step below was written inside
+        # `verify`, which provisions 3.12 — so a split that moved the STEP and not the PROVISION
+        # would leave `python3.12` resolving to whatever the runner image happens to ship, and the
+        # gate would exit 127 with its suite never run (the failure class `verdict-pin` was caught
+        # by in the other direction: "`verify` has none of its own to borrow here"). The rail pins
+        # nothing, so the workflow is the only place this can be pinned.
+        with:
+          python-version: '3.12'
       - name: orphan-pool reaper gate suite (#1142, zero-dep)
         timeout-minutes: 4
         # The ORPHAN pool had no suite at all: its decision was five chained conditions inside the
