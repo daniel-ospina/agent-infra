@@ -2385,8 +2385,7 @@ assert_eq "$(count_lines "$claimgone_log")" "2" \
 #   left this suite at `✅ all 815 assertions passed` — one green run with the commit's central mechanism
 #   gone. So these two arms put the remover in the two windows the re-verifications exist for, and the row
 #   is the PROPERTY (`config.sh` did not run), not an rc: on the fixed tree the pass refuses, and a tree
-#   without
-#   the guard configures and registers.
+#   without the guard configures and registers.
 # ⛔ SEAM 1 lands between the template copy and `config.sh` (the LAST window, the one the commit calls the
 #   difference between a property and a hope): a `cp` shim delegates the REAL copy and then removes
 #   `<dest>/.claim` — the claim changing hands while the copy finishes. Without the guard the pass goes on
