@@ -417,7 +417,7 @@ case "$rc" in
        # absent now — which is the durable test this file already uses everywhere else.
        err "guard-refused by pool tool for slot $COUNT name=$NAME (nothing added): the name was claimed by another pass and released again — $DIR is absent now and was absent before this call, so nothing was added here and there is NO registration to restart; retry on the next pass, or pick another slot"
      fi
-     # ⛔ ONE CODE FOR ALL THREE, because the caller's action is identical: skip this index, ask for
+     # ⛔ ONE CODE FOR ALL FOUR, because the caller's action is identical: skip this index, ask for
      # the next free one. 2 would page a human about capacity arithmetic it never answered; 6 would
      # end the pass's fill loop, which is how one leftover directory froze a box's growth for ever
      # (agent-infra#4004 P1-b). The MESSAGES above keep the sub-states apart for the human reader.
