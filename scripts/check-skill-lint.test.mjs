@@ -480,6 +480,58 @@ test("--emit-baseline preserves the existing header — a rewrite touches the NA
   assert.equal(fs.readFileSync(decl(root), "utf8"), after);
 });
 
+test("stdout's FIRST whitespace-delimited token is the checked count, on every reporting path", () => {
+  // The shipped consumer block (skills/post-deploy-verify/infra-verify/SKILL.md) reads
+  // `n=${out%% *}` and refuses on `*[!0-9]*`. A report line printed BEFORE the count line made
+  // that token `Model-visible`, so the consumer's fail-closed arm fired and skill-lint
+  // verification died in every tree running the shipped skill — including agent-infra's own
+  // `verify` job, 94/4 at the PR head against 98/0 on the base (#4359 review round 5, blocking
+  // 1). This arm is the missing one that let a report line silently retire a consumer.
+  const firstTokenIsCount = (r, what) => {
+    const first = r.stdout.split(/\s+/)[0];
+    assert.match(first, /^\d+$/, `${what}: stdout's first token is not the checked count — got ${JSON.stringify(first)} from ${JSON.stringify(r.stdout.slice(0, 120))}`);
+    assert.ok(Number(first) > 0, `${what}: checked count is 0`);
+  };
+
+  // (a) enforced path — a declaration is owned and clean, so the registry summary prints.
+  firstTokenIsCount(runGate(tmpRepo({ alpha: VALID_SKILL("alpha") }, ["alpha"])), "enforced");
+
+  // (b) the `ℹ not-advertised` note is a second line that used to print before the count.
+  firstTokenIsCount(
+    runGate(tmpRepo({ alpha: VALID_SKILL("alpha") }, ["alpha"], { notes: "# not a skill\n" })),
+    "enforced + not-advertised note",
+  );
+
+  // (c) NOT ENFORCED path — a consumer that ships a copy of the gate.
+  firstTokenIsCount(runGate(tmpRepo({ alpha: VALID_SKILL("alpha") }, null, {}, { packageName: "eldato" })), "not-enforced");
+});
+
+test("--emit-baseline keeps BOTH prose blocks when the declaration carries a BOM", () => {
+  // `headerLines` tested the UNTRIMMED line, so a leading U+FEFF made the first `#` line read as
+  // a name line: the lead block came back empty, `renderBaseline` wrote names only, and it exited
+  // 0 with a success message. `readBaseline` trims, so the check kept passing on the headerless
+  // file — the reviewed rationale deleted, silently, by the tool's own printed remedy. A `.tsv`
+  // is exactly what an editor/Excel round-trip adds a BOM to (#4359 review round 5, blocking 2).
+  const root = tmpRepo({ alpha: VALID_SKILL("alpha"), omega: VALID_SKILL("omega") }, null);
+  fs.writeFileSync(
+    decl(root),
+    "\uFEFF# hand-reviewed header\n#\n# ⚠️ a disclaimer a rewrite must not delete\n\nalpha\n# a trailing note after the names\n",
+  );
+
+  assert.equal(runGate(root, ["--emit-baseline"]).status, 0);
+  const lines = fs.readFileSync(decl(root), "utf8").split("\n");
+  assert.ok(lines.includes("# hand-reviewed header"), "the header was deleted by --emit-baseline");
+  assert.ok(lines.includes("# ⚠️ a disclaimer a rewrite must not delete"), "the header disclaimer was deleted");
+  assert.ok(lines.includes("# a trailing note after the names"), "prose AFTER the names was deleted");
+  assert.ok(!fs.readFileSync(decl(root), "utf8").startsWith("\uFEFF"), "the BOM should be dropped, not carried");
+  // …and the names are still rewritten (a preserved header must not mean a frozen file).
+  assert.deepEqual(
+    lines.map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#")),
+    ["alpha", "omega"],
+    "the emitted declaration does not carry the measured names",
+  );
+});
+
 test("the COMMITTED declaration is a fixed point of --emit-baseline (byte-identical)", () => {
   // The arm the review named as missing: an emit round-trip against the real file, not a
   // synthetic header. The synthetic test above proves preservation; this proves the committed
