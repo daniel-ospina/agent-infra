@@ -1071,7 +1071,18 @@ fi
 # the installer also ships (agent-infra#4460). See `lock_uid_owner` for the degraded path.
 BOX_LIB="${BOX_LIB:-}"
 if [ -z "$BOX_LIB" ]; then
-    for cand in "$(dirname "${BOUNDED_LIB:-/nonexistent}" 2>/dev/null)/box.sh" \
+    # ⛔ THE PIN'S SIBLING IS SPELLED AS A `lib/` DIRECTORY, NOT THROUGH `dirname` ON THE PIN FILE.
+    # The value is the same file either way; the SPELLING is what differs, and it is load-bearing —
+    # including in THIS COMMENT, which is why the old spelling is described and not written out.
+    # `test-setup-no-nesting.sh` derives the lane-producer population from these exec sites, and its
+    # F2 form reads a bare `dirname` expression followed by a file name as the FLAT destination
+    # `scripts/<name>` — so the directory form claimed `script:box.sh` was DELIVERED BY NOTHING and
+    # reddened `bash-suites (3)` on agent-infra#4377, over a file `lib_srcs` does deliver. The class
+    # this candidate actually resolves is `lib/` (it sits beside the `bounded.sh` the pin names), so
+    # it is named that way and the scan derives `lib:box.sh` from the two rungs below. Behaviour is
+    # unchanged: `${BOUNDED_LIB%/*}` is `dirname` without the subprocess.
+    _bounded_lib_dir="${BOUNDED_LIB%/*}"
+    for cand in "$_bounded_lib_dir/box.sh" \
                 "$SELF_DIR/lib/box.sh" \
                 "${HOME:-}/.pi/agent/scripts/lib/box.sh"; do
         [ -n "$cand" ] || continue
