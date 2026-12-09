@@ -294,8 +294,12 @@
 #      ⛔ DEFERRED IS NOT FAIL-CLOSED. Only codes that mean "ran, declined, claimed nothing" may
 #      become 6; anything that means "I could not do the work" stays 3 and stays red.
 #   8  SKIPPED-WITHOUT-RUNNING, SUSTAINED — the pass did not run because a live holder kept THIS lock for
-#      DISK_REAPER_SKIP_ALERT_AFTER consecutive ticks (agent-infra#4460). Distinct from 6 ON PURPOSE:
-#      6 is one overlap, 8 is the scheduled work not happening for hours. A run that did not happen is
+#      DISK_REAPER_SKIP_ALERT_AFTER consecutive ticks OF ITS OWN CADENCE (agent-infra#4460). Distinct from
+#      6 ON PURPOSE: 6 is one overlap, 8 is the scheduled work not happening for hours. The count is PER
+#      CADENCE because the two units tick at 3600 s and 600 s: the default is the number of that unit's
+#      ticks spanning three hours (3 hourly, 18 at 600 s), so one slow working cache pass — bounded by
+#      CLASS_TIMEOUT=1800 s, i.e. three of its own ticks — cannot redden a unit that is doing its job.
+#      A run that did not happen is
 #      the no-op-gate class (#4336), so it must NOT stay green — the unit does not accept 8 and
 #      `systemctl --failed` shows it.                                                       unit RED
 #
@@ -689,7 +693,10 @@ if [ "$SIZE_TRIGGER" = 1 ]; then ONLY="runner-cache"; fi
 # reported as a failure, so the reaping predicate is untouched.
 case "$SKIP_CADENCE" in
     hourly|cache) ;;
-    *) die "DISK_REAPER_CADENCE='$SKIP_CADENCE' is not a cadence this pass knows (hourly|cache) — it keys the skip-streak file, so an unknown value would silently start a THIRD counter that nothing reads" ;;
+    *)
+        printf '%s: ⛔ FAIL-CLOSED at startup — DISK_REAPER_CADENCE=%s is not a cadence this pass knows (hourly|cache); it keys the skip-streak file, so an unknown value would silently start a THIRD counter that nothing reads.\n' \
+            "$SCRIPT_NAME" "'$SKIP_CADENCE'" >&2
+        exit 3 ;;
 esac
 if [ "$SKIP_CADENCE" = hourly ] && [ "$SIZE_TRIGGER" = 1 ]; then
     SKIP_CADENCE=cache
@@ -699,8 +706,17 @@ case "$SKIP_CADENCE" in
 esac
 # FAIL-CLOSED ON A ZERO THRESHOLD: 0 would make `_streak >= 0` true on the FIRST skip and exit 8 on a
 # box that is merely busy, which is the false alarm this fix exists to remove, arriving by another door.
-case "$SKIP_ALERT_AFTER" in ''|*[!0-9]*) die "DISK_REAPER_SKIP_ALERT_AFTER must be a whole number of consecutive skips (got '$SKIP_ALERT_AFTER')" ;; esac
-[ "$SKIP_ALERT_AFTER" -ge 1 ] || die "DISK_REAPER_SKIP_ALERT_AFTER=0 would exit 8 on the FIRST skip — one overlap is not a sustained failure; use at least 1"
+case "$SKIP_ALERT_AFTER" in
+    ''|*[!0-9]*)
+        printf '%s: ⛔ FAIL-CLOSED at startup — DISK_REAPER_SKIP_ALERT_AFTER must be a whole number of consecutive skips (got %s).\n' \
+            "$SCRIPT_NAME" "'$SKIP_ALERT_AFTER'" >&2
+        exit 3 ;;
+esac
+if [ "$SKIP_ALERT_AFTER" -lt 1 ]; then
+    printf '%s: ⛔ FAIL-CLOSED at startup — DISK_REAPER_SKIP_ALERT_AFTER=0 would satisfy `_streak >= 0` on the FIRST skip and redden a box that is merely busy; one overlap is not a sustained failure. Use at least 1.\n' \
+        "$SCRIPT_NAME" >&2
+    exit 3
+fi
 # A class the operator did not select did not run: its reclaim is NOT a measured zero, and the record
 # must not present it as one (the supervisor renders these per-class values verbatim).
 WANT_UV=0; WANT_VENV=0; WANT_WT=0
