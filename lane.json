@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "exit_code": null,
+  "heartbeat_at": 1796827596,
+  "host": "cmux",
+  "issue": null,
+  "kind": "reviewer",
+  "lane_id": "cmux.kreviewer-statedocs-1796827596-p4096922-a2e3331d",
+  "lease_until": 1796828201,
+  "pid": 4096922,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796827596,
+  "state": "RUNNING",
+  "tag": "statedocs",
+  "worktree": "/home/cmux/agent-infra/.worktrees/statedocs"
+}
