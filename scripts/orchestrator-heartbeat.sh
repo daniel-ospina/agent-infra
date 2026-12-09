@@ -1165,9 +1165,12 @@ fi
 # for exactly this reason. `test_lane_relaunch.py` derives the correct form from the farm arrays, so
 # if #1553 lands and the farm starts carrying it, the test moves with it instead of going stale.
 # ⛔ DO NOT SPELL THAT GATE'S FILENAME IN THIS FILE (review round 4, P1):
-# `scripts/orchestrator-harness/brief-gate.test.sh` keeps a census of every file that mentions it,
-# and an undeclared mention turns that census permanently RED — attributing nothing. A prose
-# reference is not a dispatch path and must not declare itself as one.
+# `scripts/orchestrator-harness/brief-gate.test.sh` §E reads a DECLARED REGISTRY, and the membership
+# EQUALITY that used to redden on an undeclared mention is deleted (#4336 Part A, PIN row 1) — so a
+# prose mention no longer turns anything RED. The rule stands on its own ground: a prose reference is
+# not a dispatch path, must not be mistaken for one, and must not appear in the registry as if it
+# were; an operator reading this file should not learn the gate's location from a comment whose
+# subject is something else.
 if [ "${N_DEAD:-0}" -gt 0 ]; then
   CAPTEXT="${CAPTEXT} ⛔ DEAD LANES — CONFIRMED BARE SHELL, no pi in the pane: ${DEAD}. These are NOT free capacity and are NOT dispatchable: a send into one would be typed into a BARE LOGIN SHELL and executed. They need a RELAUNCH via \$AGENT_INFRA_PATH/scripts/lane-relaunch.py --ws <uuid>, not an item. (If AGENT_INFRA_PATH is unset, it is your agent-infra checkout — the tool is not farmed, because it imports lane-status.py, which #1553 withholds.) It types the launch line into the pane's OWN login shell (where the user's PATH lives); it never uses respawn-pane, which DELETES the workspace when its command fails (#942)."
 fi
