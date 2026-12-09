@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15679-1796852294-p2872299-81e617f7",
+  "_sha": "58f8f762fc9c2e60150dcf6887b10e501cf74c11",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15679.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15646-reduced-passive-agent"
+    },
+    {
+      "kind": "sha",
+      "value": "e5e6682b549f71afa0b38b10eb717ea4f55a51ab"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15679"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4530,
+  "ended_at": 1796856824,
+  "exit_code": 0,
+  "heartbeat_at": 1796856824,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15679-1796852294-p2872299-81e617f7",
+  "lease_until": 1796893424,
+  "pid": 2872299,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796852294,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15679",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15679"
+}
