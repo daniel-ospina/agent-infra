@@ -40,6 +40,7 @@ set -u
 BOX_OS="${BOX_OS:-}"
 BOX_NCPU_MECH=""
 BOX_MTIME_MECH=""
+BOX_UID_MECH=""
 BOX_DATE_MECH=""
 BOX_SED_MECH=""
 
@@ -93,6 +94,38 @@ box_mtime() {
   fi
   if [ -z "$v" ]; then
     if v="$(stat -c %Y "$f" 2>/dev/null)"; then BOX_MTIME_MECH="stat-c"; fi  # portability-ok: LAST-RESORT ARM of the probe chain — it runs only after the `stat -f` arm above declined, and `box_mtime` is the shim the rule points at
+  fi
+  case "$v" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$v"
+}
+
+# box_uid_owner <file> — the numeric uid owning <file>, or non-zero when it cannot be read.
+#
+# ⛔ WHY THIS EXISTS BESIDE `box_mtime` (agent-infra#4460). `disk-reaper.sh` must tell a CROSS-UID
+# lock (a `User=root` cache pass's lock directory that the `User=cmux` hourly pass can never write
+# into) apart from ordinary contention, and it read the owner with a bare `stat -c '%u'`. That
+# answered on Linux and FAILED on macOS, where the installer ships a launchd unit for the same tool:
+# the uid came back empty, the `if [ -n "$_lock_uid" ]` arm was skipped, and the `sudo -n` escalation
+# that D3 exists for was SILENTLY Linux-only — an inert enforcer, one state later than the one the
+# D3 work removed. `box_mtime`'s probe order and shape are reused deliberately: BSD-first is wrong
+# here (GNU `stat -f` means "filesystem status" and its output is not a uid), so the Linux-looking
+# box takes `stat -c` FIRST and everything else takes `stat -f`, with `-c` as the last resort.
+box_uid_owner() {
+  local f="$1" v=""
+  [ -e "$f" ] || return 1
+  case "$(box_os)" in
+    linux)
+      if v="$(stat -c %u "$f" 2>/dev/null)"; then BOX_UID_MECH="stat-c"; fi  # portability-ok: OS-GUARDED — this arm runs only inside `case "$(box_os)" in linux)`; macOS takes the `stat -f %u` arm below, so no BSD host can reach it
+      ;;
+  esac
+  if [ -z "$v" ]; then
+    if v="$(stat -f %u "$f" 2>/dev/null)"; then BOX_UID_MECH="stat-f"; fi
+  fi
+  if [ -z "$v" ]; then
+    # ⛔ LAST-RESORT ARM, and it is what keeps the macOS case from going inert when a box reports
+    # itself as `linux` while carrying a BSD userland (a Linux container with a BSD `stat`): the
+    # numeric filter below is what rejects GNU `stat -f`'s filesystem-status text.
+    if v="$(stat -c %u "$f" 2>/dev/null)"; then BOX_UID_MECH="stat-c"; fi  # portability-ok: LAST-RESORT ARM of box_uid_owner's probe chain — it runs only after the `stat -f %u` arm above declined, and this function IS the shim the rule points at
   fi
   case "$v" in ''|*[!0-9]*) return 1 ;; esac
   printf '%s\n' "$v"
@@ -207,9 +240,10 @@ box_provenance() {
   tmp="$(mktemp "${TMPDIR:-/tmp}/box-prov-XXXXXX" 2>/dev/null)" || { printf 'os=%s provenance=unavailable\n' "$(box_os)"; return 1; }
   printf 'x\n' > "$tmp"; box_ncpu >/dev/null 2>&1 || true
   m="$(box_mtime "$tmp")"; box_mtime "$tmp" >/dev/null 2>&1 || true
+  box_uid_owner "$tmp" >/dev/null 2>&1 || true
   box_epoch_to_iso "${m:-0}" >/dev/null 2>&1 || true
   box_sed_i 's/x/x/' "$tmp" >/dev/null 2>&1 || true
-  printf 'os=%s ncpu=%s mtime=%s sed=%s date=%s\n' "$(box_os)" "$BOX_NCPU_MECH" "$BOX_MTIME_MECH" "$BOX_SED_MECH" "$BOX_DATE_MECH"
+  printf 'os=%s ncpu=%s mtime=%s uid=%s sed=%s date=%s\n' "$(box_os)" "$BOX_NCPU_MECH" "$BOX_MTIME_MECH" "$BOX_UID_MECH" "$BOX_SED_MECH" "$BOX_DATE_MECH"
   rm -f "$tmp"
 }
 
@@ -264,7 +298,7 @@ pin_dirty() {
 # box_selftest — exercise every primitive and print PROVENANCE, so a test asserts behaviour rather
 # than trusting this file's comments. macOS-only branches print a SKIP line WITH the reason.
 box_selftest() {
-  local fails=0 os ncpu tmp m1 iso sched
+  local fails=0 os ncpu tmp m1 u1 iso sched
   os="$(box_os)"
   printf 'box: os=%s scheduler=%s\n' "$os" "$(box_scheduler)"
 
@@ -280,6 +314,14 @@ box_selftest() {
   m1="$(box_mtime "$tmp")" || m1=""
   case "$m1" in ''|*[!0-9]*) printf 'FAIL mtime=%s\n' "$m1"; fails=$((fails+1)) ;;
     *) printf 'PASS mtime=%s via=%s\n' "$m1" "$BOX_MTIME_MECH" ;;
+  esac
+  # The owner uid is a SEPARATE primitive with a separate failure (the D3 arm went silently inert
+  # because this one answered nothing on macOS), so it is asserted rather than assumed: the uid of a
+  # file this process just created must resolve, and must match `id -u`.
+  u1="$(box_uid_owner "$tmp")" || u1=""
+  case "$u1" in ''|*[!0-9]*) printf 'FAIL uid_owner=%s (unreadable)\n' "$u1"; fails=$((fails+1)) ;;
+    *) if [ "$u1" = "$(id -u 2>/dev/null)" ]; then printf 'PASS uid_owner=%s via=%s\n' "$u1" "$BOX_UID_MECH"
+       else printf 'FAIL uid_owner=%s != id -u %s via=%s\n' "$u1" "$(id -u 2>/dev/null)" "$BOX_UID_MECH"; fails=$((fails+1)); fi ;;
   esac
   if iso="$(box_epoch_to_iso "$m1" 2>/dev/null)"; then
     printf 'PASS epoch_to_iso=%s via=%s\n' "$iso" "$BOX_DATE_MECH"

@@ -371,21 +371,33 @@ RUNNER_CACHE_LOG_DAYS="${DISK_REAPER_RUNNER_CACHE_LOG_DAYS:-7}"
 RUNNER_CACHE_JOB_WINDOW="${DISK_REAPER_RUNNER_CACHE_JOB_WINDOW_S:-900}"
 # ── the size trigger and the per-pass cap (§SCHEDULING above) ──────────────────────────────────
 # ⛔ A FIXED 40960 MB WAS AN UNATTAINABLE TRIGGER ON A 24 GB-FREE BOX (agent-infra#4460). The default
-# reserve is now RELATIVE — `PCT` of the capacity of the filesystem the sinks live on, floored — so it
-# is clearable BY CONSTRUCTION: a fraction of capacity cannot exceed the space the box can have, which
-# a fixed number can. Measured on pi-cell-3: `/` is 257844 MB total with 24064 MB free, so the old
-# 40960 MB sat 16 GB above what the box holds, the trigger NEVER cleared, the 10-minute pass fired for
-# ever, its 1800 s timeout made it a permanent lock holder, and the hourly pass deferred every hour
-# with "not running (benign)" — an enacting enforcer turned inert by its own threshold.
+# reserve is now RELATIVE — `PCT` of the capacity of the filesystem the sinks live on, floored and
+# CLAMPED BELOW THAT CAPACITY — so it is clearable BY CONSTRUCTION. Measured on pi-cell-3: `/` is
+# 257844 MB total with 24064 MB free, so the old 40960 MB sat 16 GB above what the box holds, the
+# trigger NEVER cleared, the 10-minute pass fired for ever, its 1800 s class timeout made it a
+# permanent lock holder, and the hourly pass deferred every hour with "not running (benign)" — an
+# enacting enforcer turned inert by its own threshold.
+# ⛔ THE PERCENTAGE ALONE WAS NOT ENOUGH, AND THE OLD SENTENCE HERE WAS FALSE (P2 on #4377). It claimed
+# "a fraction of capacity cannot exceed the space the box can have" — true of the fraction, FALSE of the
+# `max(FLOOR, fraction)` the code actually returns: on any filesystem at or below FLOOR (a 4 GB tmpfs,
+# a small overlay) the result was the floor, which is `>= total`, so free could never exceed it and the
+# fast pass fired every tick for ever — the #4460 failure, relocated to a smaller mount. The clamp in
+# `resolve_trigger_mb` is what makes the sentence true, and it is asserted by
+# `scripts/disk-reaper-4460.test.sh` rather than trusted.
 # ⛔ AN EMPTY MB DIAL MEANS "DERIVE" AND IS NOT THE SAME AS 0. `0` keeps its documented meaning
 # (both class gates disabled, fast pass can never fire); empty resolves to the relative default at the
 # point of use (`resolve_trigger_mb`), so an operator's explicit MB still wins outright.
 RUNNER_CACHE_TRIGGER_FREE_MB="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB-}"
 RUNNER_CACHE_TRIGGER_FREE_PCT="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_PCT:-8}"
 RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB:-4096}"
-# ⛔ ONE DIAL, THREE CONSUMERS. `RUNNER_CACHE_TRIGGER_FREE_MB` decides whether the frequent pass RUNS;
-# the same number is the class's own pressure gate on the shared root AND on each install's `.cache`,
-# so the operator's unit file and the class can never disagree about what "40 GB" means.
+# ⛔ ONE DIAL, THREE CONSUMERS — WITH ONE STATED EXCEPTION (P2 on #4377). `RUNNER_CACHE_TRIGGER_FREE_MB`
+# decides whether the frequent pass RUNS, and an EXPLICIT value is forwarded verbatim to both class
+# gates (install + shared), so the operator's unit file and the class can never disagree about what
+# "40 GB" means. ⛔ AN EMPTY DIAL IS DERIVED PER SINK INSTEAD: `size_trigger_gate` resolves per target,
+# and the delegate's two gates are resolved from the install globs and the shared root respectively (see
+# `reap_runner_cache`), because ONE number taken from `$STATE_DIR` and applied to a different mount is
+# two derivation bases wearing one dial's name. The only fan-out that remains is intra-sink-kind (one
+# number for N install mounts), which is `reap-runner-cache.sh`'s own interface.
 # ⛔ AND `0` IS THREE DECISIONS, NOT ONE: it can never fire the fast pass (free < 0 is impossible) AND
 # it disables BOTH class pressure gates, so an operator who sets 0 to stop the 10-minute clock silently
 # turns the HOURLY pass into an ungated warm-cache flusher. It stays legal (the suites pin it to keep
@@ -399,10 +411,29 @@ SIZE_TRIGGER=0   # 1 = a `--size-trigger` pass (`--only runner-cache` + the free
 # ⛔ D1 (#4460): how long a tick WAITS for a live holder before it records a skip, and how many
 # consecutive skips make that skip a FAILURE instead of a routine overlap. 120 s converts an ordinary
 # short overlap into a real pass (the measured holder age was 735–773 s, so the threshold fix — not
-# this wait — is what removes that case). 3 consecutive hourly skips is three hours in which the
-# scheduled work did not happen, which is the inert state; one or two is a busy cell.
+# this wait — is what removes that case).
+# ⛔ THE COUNT IS PER CADENCE, AND THAT IS NOT A REFINEMENT (P1 on #4377). The threshold means "the
+# scheduled work did not happen for THREE HOURS", and the two units that take this lock tick at
+# different rates: the hourly pass every 3600 s, the `--size-trigger` cache pass every 600 s
+# (`eldato-disk-reaper-cache.timer`, `OnCalendar=*:0/10`). ONE tick count therefore meant THREE HOURS
+# on one unit and THIRTY MINUTES on the other, and the cache unit was not merely early — it was WRONG:
+# a single legitimate cache pass may run to `CLASS_TIMEOUT` (1800 s = 3 of its OWN ticks), so one slow
+# working pass produced skips 1,2,3 and exited 8 with the unit RED while the pass was doing exactly
+# what it exists for. That converts the routine overlap the old code called `benign` into a failure,
+# which is the opposite of the distinction this file draws. So the counter is keyed per cadence (each
+# unit counts only its own ticks, never the other's) and the DEFAULT count is the number of that
+# cadence's ticks that span three hours: 3 hourly, 18 at 600 s. Both units then mean the same interval
+# the comment and the exit-8 log line claim. `DISK_REAPER_SKIP_ALERT_AFTER` still overrides both.
+SKIP_ALERT_AFTER_DIAL="${DISK_REAPER_SKIP_ALERT_AFTER:-}"
+SKIP_ALERT_DEFAULT_HOURLY=3    # 3 x 3600 s = 3 h
+SKIP_ALERT_DEFAULT_CACHE=18    # 18 x 600 s = 3 h
+SKIP_ALERT_AFTER="${SKIP_ALERT_AFTER_DIAL:-$SKIP_ALERT_DEFAULT_HOURLY}"
+# Which cadence THIS tick belongs to. An explicit `DISK_REAPER_CADENCE` wins (an operator running a
+# hand-written timer says so); otherwise `--size-trigger` IS the cache cadence by construction — the
+# cache unit's ExecStart is the only caller that passes it, and the hourly unit's does not.
+SKIP_CADENCE="${DISK_REAPER_CADENCE:-hourly}"
+CACHE_TICK_SECONDS=600
 LOCK_WAIT_SECONDS="${DISK_REAPER_LOCK_WAIT_SECONDS:-120}"
-SKIP_ALERT_AFTER="${DISK_REAPER_SKIP_ALERT_AFTER:-3}"
 CLASS_TIMEOUT="${DISK_REAPER_CLASS_TIMEOUT:-1800}"
 DU_TIMEOUT="${DISK_REAPER_DU_TIMEOUT:-120}"
 # One bound for the small non-delegate probes (git / ps). They are cheap; a hung mount is not.
@@ -647,6 +678,29 @@ ONLY="$ONLY_CLASSES"
 # than documenting "pass --only too") means a unit that got the arguments wrong cannot turn a frequent
 # pass into a 144-times-a-day venv/worktree sweep — the classes whose gates are about AGE, not space.
 if [ "$SIZE_TRIGGER" = 1 ]; then ONLY="runner-cache"; fi
+# ⛔ THE CADENCE IS RESOLVED HERE, AFTER ARGV, BECAUSE `--size-trigger` IS WHAT DECIDES IT (D1/#4460,
+# P1 on #4377). Before the fix the counter was ONE file shared by both units, so the 10-minute cache
+# tick incremented the streak the hourly unit reads: `SKIP_ALERT_AFTER=3` meant 30 minutes on the cache
+# unit while the log asserted "the SCHEDULED PASS HAS NOT RUN" for three hours — a false statement
+# printed as evidence — and one slow cache pass (bounded by CLASS_TIMEOUT, 3 of its own ticks) reddened
+# a unit that was doing work. Keying the streak per cadence makes each unit count only its own ticks,
+# and the per-cadence default count makes the threshold the same THREE HOURS on both. A per-cadence
+# counter changes nothing about WHICH REMOVALS ARE PERMITTED: it only decides when a run of skips is
+# reported as a failure, so the reaping predicate is untouched.
+case "$SKIP_CADENCE" in
+    hourly|cache) ;;
+    *) die "DISK_REAPER_CADENCE='$SKIP_CADENCE' is not a cadence this pass knows (hourly|cache) — it keys the skip-streak file, so an unknown value would silently start a THIRD counter that nothing reads" ;;
+esac
+if [ "$SKIP_CADENCE" = hourly ] && [ "$SIZE_TRIGGER" = 1 ]; then
+    SKIP_CADENCE=cache
+fi
+case "$SKIP_CADENCE" in
+    cache) [ -n "$SKIP_ALERT_AFTER_DIAL" ] || SKIP_ALERT_AFTER=$SKIP_ALERT_DEFAULT_CACHE ;;
+esac
+# FAIL-CLOSED ON A ZERO THRESHOLD: 0 would make `_streak >= 0` true on the FIRST skip and exit 8 on a
+# box that is merely busy, which is the false alarm this fix exists to remove, arriving by another door.
+case "$SKIP_ALERT_AFTER" in ''|*[!0-9]*) die "DISK_REAPER_SKIP_ALERT_AFTER must be a whole number of consecutive skips (got '$SKIP_ALERT_AFTER')" ;; esac
+[ "$SKIP_ALERT_AFTER" -ge 1 ] || die "DISK_REAPER_SKIP_ALERT_AFTER=0 would exit 8 on the FIRST skip — one overlap is not a sustained failure; use at least 1"
 # A class the operator did not select did not run: its reclaim is NOT a measured zero, and the record
 # must not present it as one (the supervisor renders these per-class values verbatim).
 WANT_UV=0; WANT_VENV=0; WANT_WT=0
@@ -992,6 +1046,35 @@ if [ ! -f "$BOUNDED_LIB" ]; then
 fi
 # shellcheck source=lib/bounded.sh
 . "$BOUNDED_LIB"
+# ⛔ THE PORTABILITY SHIM IS RESOLVED FROM THE SAME `lib/` AS `bounded.sh`, and the sibling is the
+# FIRST candidate because the installer already pins `BOUNDED_LIB` to the installed copy — a pin is
+# authoritative and its sibling is exactly as trustworthy, so no second unit pin is needed (and a
+# second pin is a second thing that can be stale). `scripts/lib/box.sh` owns `box_uid_owner`, the
+# primitive D3 needed and did not have: a bare `stat -c '%u'` answers on Linux and returns NOTHING on
+# macOS, which made the cross-uid escalation silently Linux-only on the flavour whose launchd unit
+# the installer also ships (agent-infra#4460). See `lock_uid_owner` for the degraded path.
+BOX_LIB="${BOX_LIB:-}"
+if [ -z "$BOX_LIB" ]; then
+    for cand in "$(dirname "${BOUNDED_LIB:-/nonexistent}" 2>/dev/null)/box.sh" \
+                "$SELF_DIR/lib/box.sh" \
+                "${HOME:-}/.pi/agent/scripts/lib/box.sh"; do
+        [ -n "$cand" ] || continue
+        [ -f "$cand" ] && { BOX_LIB="$cand"; break; }
+    done
+fi
+if [ -f "$BOX_LIB" ]; then
+    # shellcheck source=lib/box.sh
+    . "$BOX_LIB"
+    BOX_SHIM="$(basename "$BOX_LIB")"
+else
+    # ⛔ NOT A REFUSAL, ON PURPOSE. `bounded.sh` fails closed at startup because without it every class
+    # reports fail-closed and the pass fakes a run; a missing shim only degrades ONE diagnostic (the
+    # owner uid in the EACCES message) and ONE escalation hint. Refusing to start would make a disk
+    # reaper inert on a full box because a helper file was not farmed — the inert-enforcer shape this
+    # whole reaper exists to remove, with the fail direction backwards. The degraded path NAMES itself
+    # in the log (`uid-unreadable`), so it can never be mistaken for "the owner is this pass".
+    BOX_SHIM=""
+fi
 # ⛔ THE EXIT TRAP IS INSTALLED BEFORE ANY SCRATCH EXISTS. It used to be installed ~190 lines later, so
 # the two STARTUP REFUSALS below (an unusable TB_TIMEOUT_BIN, an uncreatable state dir) exited without
 # removing the probe scratch — one leaked `bounded.*` directory per refused start, hourly on a
@@ -1084,9 +1167,16 @@ total_kb_for_path() {
 
 # resolve_trigger_mb <path> — the EFFECTIVE free-space trigger in MiB for the filesystem at <path>.
 # An explicit MB dial (including 0, the documented "disarmed") is returned untouched; an empty dial
-# yields `max(FLOOR, PCT% of capacity)`. The floor exists because 8% of a small tmpfs is a handful of
-# MB, and a reserve that tiny would fire on noise. Prints nothing when the capacity cannot be read —
-# the caller treats that as "measure it and fire", which is `size_trigger_gate`'s existing rule.
+# yields `max(FLOOR, PCT% of capacity)`, CLAMPED below that filesystem's capacity. The floor exists
+# because 8% of a small tmpfs is a handful of MB, and a reserve that tiny would fire on noise.
+# ⛔ THE CLAMP IS NOT BELT-AND-BRACES (P2 on #4377): `max(FLOOR, …)` can EXCEED the capacity. On any
+# filesystem whose total is at or below the floor — a 4 GB tmpfs, a small overlay — the trigger was
+# `FLOOR >= total`, so free could NEVER exceed it, the pass fired on EVERY tick, and the #4460 failure
+# this whole fix removes was re-created on a smaller mount. Half the capacity is the rule: it is
+# reachable by construction (a box above 50% free does not need the fast pass) and it keeps the
+# "relative" half of the default relative, which a fixed number cannot be.
+# Prints nothing when the capacity cannot be read — the caller treats that as "measure it and fire",
+# which is `size_trigger_gate`'s existing rule.
 resolve_trigger_mb() {
     local mb total_kb total_mb pct
     mb="$RUNNER_CACHE_TRIGGER_FREE_MB"
@@ -1098,6 +1188,14 @@ resolve_trigger_mb() {
     case "$pct" in ''|*[!0-9]*) pct=8 ;; esac
     mb=$(( total_mb * pct / 100 ))
     [ "$mb" -lt "$RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB" ] && mb="$RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB"
+    # ⛔ CLAMP AFTER THE FLOOR, NOT INSTEAD OF IT — the floor is what makes a small filesystem's
+    # reserve sane, and the clamp is what stops it from swallowing the whole filesystem. `total_mb -gt 0`
+    # is load-bearing: a capacity read that answered `0` is a FAILED read, and clamping it to 0 would
+    # turn "unknown" into "never fire", which is the fail-open direction the gate must not take.
+    if [ "$total_mb" -gt 0 ] && [ "$mb" -ge "$total_mb" ]; then
+        mb=$(( total_mb / 2 ))
+        [ "$mb" -ge 1 ] || mb=1
+    fi
     printf '%s' "$mb"
 }
 
@@ -1115,6 +1213,24 @@ file_mtime() {
     m="$(tb_timeout "${GIT_TIMEOUT:-$DU_TIMEOUT}" stat -f '%m' "$1" 2>/dev/null)"
     case "$m" in ''|*[!0-9]*) ;; *) printf '%s' "$m"; return 0 ;; esac
     tb_timeout "${GIT_TIMEOUT:-$DU_TIMEOUT}" stat -c '%Y' "$1" 2>/dev/null
+}
+
+# lock_uid_owner <path> — the numeric uid owning <path>, empty when it cannot be read. Empty is a
+# NAMED state at every call site (`uid=?` / `uid-unreadable`), never a silent pass.
+# ⛔ WHY THIS WRAPPER EXISTS AT ALL. `scripts/lib/box.sh` (box_uid_owner) is the shim, and it is
+# preferred. But the shim is resolved at startup from the `lib/` beside `bounded.sh`, and a box whose
+# farm predates it has no copy: the probe below is the LAST-RESORT arm, and it deliberately repeats
+# the SHAPE `scripts/pi-cache-reap.sh`'s `mtime_of` already uses — BSD `stat -f` FIRST and GNU
+# `stat -c` only after it declined — because that shape is what the portability detector accepts
+# (the GNU form is guarded by the BSD attempt, not left bare, which is the defect `stat-c-gnu` names).
+lock_uid_owner() {
+    local u=""
+    if command -v box_uid_owner >/dev/null 2>&1; then
+        box_uid_owner "$1" && return 0
+    fi
+    u="$(stat -f %u "$1" 2>/dev/null)" || u="$(stat -c %u "$1" 2>/dev/null)" || u=""
+    case "$u" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$u"
 }
 
 # ⛔ BOUNDED EXECUTION HAS EXACTLY ONE IMPLEMENTATION (#2046) and it is NOT here. `scripts/lib/
@@ -1347,7 +1463,10 @@ proc_lstart() {
 # reset_skip_streak — a pass that RAN clears the consecutive-skip counter (D1, #4460). Best-effort by
 # design: the counter is an observability aid, and the journal line is the authoritative record, so an
 # unwritable state dir must never turn a successful pass into a failure.
-reset_skip_streak() { printf 'skips=0\n' >"$STATE_DIR/disk-reaper-skipped-streak" 2>/dev/null || true; }
+# ⛔ PER CADENCE (P1 on #4377): `skip_streak_file` is the ONE place the key is built, so a reader and a
+# writer cannot disagree about which counter they mean.
+skip_streak_file() { printf '%s/disk-reaper-skipped-streak.%s' "$STATE_DIR" "${SKIP_CADENCE:-hourly}"; }
+reset_skip_streak() { printf 'skips=0\n' >"$(skip_streak_file)" 2>/dev/null || true; }
 
 # pid_seen <pid> — is a process with that pid visible, and what is its start time? Sets PID_LSTART.
 # Returns 0 = exists (ANY uid, including one `kill -0` cannot signal), 1 = absent, 2 = could not look.
@@ -1387,26 +1506,34 @@ holder_verdict() {
 # (#4336), and the word is what stopped anyone noticing five consecutive hourly ticks that never ran.
 # The CONSECUTIVE count is carried so a run of skips cannot read like a single one, and past
 # DISK_REAPER_SKIP_ALERT_AFTER the code stops being the green one: the unit does not accept 8.
+# ⛔ THE COUNTER IS PER CADENCE (`skip_streak_file`), because the two units that take this lock tick at
+# 3600 s and 600 s: one count cannot mean the same interval on both, and the reviewer measured both
+# consequences of pretending it did (P1 on #4377 — see the SKIP_ALERT_AFTER declaration).
 record_skip() {
-    local _why="$1" _sfile _streak
-    _sfile="$STATE_DIR/disk-reaper-skipped-streak"
+    local _why="$1" _sfile _streak _ticks_secs
+    _sfile="$(skip_streak_file)"
     _streak=0
     [ -r "$_sfile" ] && _streak="$(sed -n 's/^skips=\([0-9][0-9]*\).*/\1/p' "$_sfile" 2>/dev/null | head -1)"
     case "$_streak" in ''|*[!0-9]*) _streak=0 ;; esac
     _streak=$((_streak + 1))
-    printf 'skips=%s last_pid=%s last_started=%s waited=%s at=%s\n' \
-        "$_streak" "${owner:-?}" "${owner_started:-?}" "${waited:-0}" "$(now)" >"$_sfile" 2>/dev/null || true
+    printf 'skips=%s cadence=%s last_pid=%s last_started=%s waited=%s at=%s\n' \
+        "$_streak" "${SKIP_CADENCE:-hourly}" "${owner:-?}" "${owner_started:-?}" "${waited:-0}" "$(now)" >"$_sfile" 2>/dev/null || true
     if [ "$_streak" -ge "$SKIP_ALERT_AFTER" ]; then
-        log_line "disk-reaper: ⛔ SKIPPED-WITHOUT-RUNNING (${_streak} consecutive) — ${_why}. The SCHEDULED PASS HAS NOT RUN for ${_streak} ticks (waited ${waited:-0}s). This is NOT benign: it is the scheduled work not happening. Exiting 8 so the unit is RED and systemctl --failed shows it"
+        # ⛔ THE SPAN IS THE CLAIM, SO THE LINE CARRIES IT. "The scheduled pass has not run" is only
+        # evidence if a reader can see over WHAT interval, and with a per-cadence count that interval
+        # is no longer the same number of ticks on both units.
+        _ticks_secs=$(( _streak * 3600 ))
+        [ "${SKIP_CADENCE:-hourly}" = cache ] && _ticks_secs=$(( _streak * ${CACHE_TICK_SECONDS:-600} ))
+        log_line "disk-reaper: ⛔ SKIPPED-WITHOUT-RUNNING (${_streak} consecutive ${SKIP_CADENCE:-hourly} ticks) — ${_why}. This unit's scheduled work has been blocked across ${_streak} of its own ticks (${_ticks_secs}s), which is the sustained interval this threshold means. This is NOT benign: it is the scheduled work not happening. Exiting 8 so the unit is RED and systemctl --failed shows it"
         exit 8
     fi
-    log_line "disk-reaper: SKIPPED-WITHOUT-RUNNING (${_streak} consecutive) — ${_why}. This tick DID NOT RUN and reaped nothing (waited ${waited:-0}s; exit 8 after ${SKIP_ALERT_AFTER} consecutive)"
+    log_line "disk-reaper: SKIPPED-WITHOUT-RUNNING (${_streak} consecutive ${SKIP_CADENCE:-hourly} ticks) — ${_why}. This tick DID NOT RUN and reaped nothing (waited ${waited:-0}s; exit 8 after ${SKIP_ALERT_AFTER} consecutive skips on the ${SKIP_CADENCE:-hourly} cadence)"
     exit 6
 }
 
 acquire_lock() {
     local owner owner_started owner_lstart now_lstart ABANDONED=0
-    local waited=0 _live=0 lm age _n _streak _sfile _lock_uid
+    local waited=0 _live=0 lm age _n _streak _sfile _lock_uid _self_uid
     if mkdir "$LOCK_DIR" 2>/dev/null; then
         printf 'pid=%s started=%s lstart=%s\n' "$$" "$(now)" "$(proc_lstart $$)" >"$LOCK_DIR/token" 2>/dev/null || true
         reset_skip_streak
@@ -1495,15 +1622,28 @@ acquire_lock() {
         # truth is a cross-uid lock that THIS pass can never break: an inert enforcer one state later.
         # Escalate with `sudo -n` (verified available on this fleet) and, if it still fails, COUNT AND
         # NAME the failure with the owner uid so the cause is fixed instead of re-classified as benign.
+        #
+        # ⛔ THE ESCALATION IS CONDITIONED ON THE LOCK SURVIVING, NOT ON THE UID BEING READABLE. The
+        # first version keyed the whole `sudo -n` arm on `[ -n "$_lock_uid" ]`, and it read the uid with
+        # a bare `stat -c '%u'` — which returns NOTHING on macOS. So on macOS the uid was empty, the arm
+        # was skipped, and the escalation D3 exists for was silently Linux-only while the EACCES line
+        # printed `owner uid=?`. A diagnostic that cannot be read must never be the gate on a repair: the
+        # removal already failed without privilege, so privilege is the next thing to try, and the uid
+        # now only decides HOW THE LINE READS (cross-uid permission failure vs. unexplained EACCES).
         if [ -e "$LOCK_DIR" ]; then
-            _lock_uid="$(stat -c '%u' "$LOCK_DIR" 2>/dev/null)"
-            if [ -n "$_lock_uid" ] && [ "$(id -u 2>/dev/null)" != "$_lock_uid" ]; then
-                log_line "disk-reaper: ⛔ the stale lock $LOCK_DIR is owned by uid ${_lock_uid}, this pass is uid $(id -u 2>/dev/null) — EACCES on removal (cross-uid lock). Escalating 'sudo -n rm -rf'"
-                sudo -n rm -rf "$LOCK_DIR" 2>/dev/null || true
+            _lock_uid="$(lock_uid_owner "$LOCK_DIR" 2>/dev/null)" || _lock_uid=""
+            _self_uid="$(id -u 2>/dev/null)"
+            if [ -n "$_lock_uid" ] && [ "$_self_uid" != "$_lock_uid" ]; then
+                log_line "disk-reaper: ⛔ the stale lock $LOCK_DIR is owned by uid ${_lock_uid}, this pass is uid ${_self_uid:-?} — EACCES on removal (cross-uid lock). Escalating 'sudo -n rm -rf'"
+            elif [ -n "$_lock_uid" ]; then
+                log_line "disk-reaper: the stale lock $LOCK_DIR is owned by this pass (uid ${_self_uid:-?}) and was still not removable — escalating 'sudo -n rm -rf' anyway"
+            else
+                log_line "disk-reaper: the stale lock $LOCK_DIR could not be removed as uid ${_self_uid:-?} and its owner uid is UNREADABLE (uid-unreadable; box.sh shim ${BOX_SHIM:-NOT RESOLVED}) — escalating 'sudo -n rm -rf' rather than going inert on an unread diagnostic"
             fi
+            sudo -n rm -rf "$LOCK_DIR" 2>/dev/null || true
         fi
         if [ -e "$LOCK_DIR" ]; then
-            log_line "disk-reaper: ⛔ REMOVAL FAILED (EACCES) — the stale lock $LOCK_DIR could not be removed as uid $(id -u 2>/dev/null), even with sudo -n. This pass CANNOT run and will fail until the lock is removed; owner uid=$(stat -c '%u' "$LOCK_DIR" 2>/dev/null || printf '?'). Refusing to run without mutual exclusion"
+            log_line "disk-reaper: ⛔ REMOVAL FAILED (EACCES) — the stale lock $LOCK_DIR could not be removed as uid $(id -u 2>/dev/null), even with sudo -n. This pass CANNOT run and will fail until the lock is removed; owner uid=$(lock_uid_owner "$LOCK_DIR" 2>/dev/null || printf 'unreadable'). Refusing to run without mutual exclusion"
             exit 4
         fi
         mkdir "$LOCK_DIR" 2>/dev/null || { log_line "disk-reaper: cannot create the lock after removing the stale one — refusing to run without mutual exclusion"; exit 4; }
@@ -3251,6 +3391,22 @@ glob_df_targets() {
 # rc_df_targets — the filesystems this class's sinks live on (installs AND the shared root).
 rc_df_targets() { glob_df_targets "$RUNNER_CACHE_GLOBS" "$RUNNER_CACHE_SHARED_GLOBS"; }
 
+# min_resolve_trigger_mb <glob-list> — the STRICTEST derived trigger across the filesystems ONE sink
+# kind's globs reach, or nothing when none can be measured. The class takes ONE number per gate, so a
+# set that straddles two mounts must be reduced; the MINIMUM is the reduction that can never be larger
+# than any member's own relative reserve, so it cannot reap a warm cache on a mount whose reserve is
+# satisfied (see the derivation in `reap_runner_cache`).
+min_resolve_trigger_mb() {
+    local _tgt _thr _min=""
+    while IFS= read -r _tgt; do
+        [ -n "$_tgt" ] || continue
+        _thr="$(resolve_trigger_mb "$_tgt")"
+        case "$_thr" in ''|*[!0-9]*) continue ;; esac
+        if [ -z "$_min" ] || [ "$_thr" -lt "$_min" ]; then _min="$_thr"; fi
+    done <<<"$(glob_df_targets "$1")"
+    printf '%s' "$_min"
+}
+
 # size_trigger_gate — decide whether a `--size-trigger` pass runs the class, and RECORD the reading.
 # Sets TRIGGER_FIRES (1/0) and TRIGGER_READING (the numbers, printed and carried into `detail=`).
 # ⛔ THE READING IS PRINTED WHETHER OR NOT IT FIRES (agent-infra#2344): "the pass did nothing" and
@@ -3339,17 +3495,27 @@ reap_runner_cache() {
         log "class=runner-cache pressure gates DISARMED — DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB=0 forwards 0 to install_trigger_free_mb and shared_trigger_free_mb, so BOTH free-space gates are off AND this fast pass can never fire; the hourly pass reaps warm caches ungated (disable the cache timer unit to stop only the clock)"
         NOTE_RC="${NOTE_RC:+$NOTE_RC; }class pressure gates disarmed by DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB=0"
     fi
-    # ⛔ AN EMPTY DIAL IS DERIVED HERE, ONCE, FROM THIS BOX (#4460). The class receives ONE number for
-    # both of its own gates, so it must be resolved before the delegate starts — otherwise an empty dial
-    # would reach `reap-runner-cache.sh` as an empty `REAP_RC_*_TRIGGER_FREE_MB`, which its fail-closed
-    # seam rejects (rc 3) on every pass. The reserve is taken against the filesystem the STATE DIR lives
-    # on, which is the same filesystem the pass writes its own bookkeeping to.
+    # ⛔ AN EMPTY DIAL IS DERIVED HERE, ONCE PER SINK KIND, FROM THIS BOX (#4460, and P2 on #4377).
+    # The class needs a number before it starts — otherwise an empty dial would reach
+    # `reap-runner-cache.sh` as an empty `REAP_RC_*_TRIGGER_FREE_MB`, which its fail-closed seam rejects
+    # (rc 3) on every pass — and the FIRST version resolved it ONCE from `$STATE_DIR` and forwarded that
+    # one number to BOTH gates.
+    # ⛔ THAT WAS TWO DERIVATION BASES UNDER ONE DIAL. `size_trigger_gate` resolves the threshold PER
+    # TARGET, so on a box whose cache sinks and `$STATE_DIR` are on different mounts the gate that decided
+    # to RUN and the pressure gate the class applied were different numbers, while this comment still
+    # claimed "ONE DIAL, THREE CONSUMERS". Each delegate number is now resolved from ITS OWN sinks:
+    # the install gate from the install globs' filesystems, the shared gate from the shared root's.
+    # ⛔ WHERE A SINK SET SPANS SEVERAL FILESYSTEMS THE MINIMUM WINS, because the class applies ONE number
+    # to all of them and the alternative (the maximum) would reap a warm cache on a mount whose own
+    # relative reserve is satisfied — the delete direction this class must never take by accident. One
+    # number per sink KIND is the delegate's own interface (`REAP_RC_*_TRIGGER_FREE_MB`); making it
+    # per-install is a change to that owner, not to this caller.
     if [ -z "$RUNNER_CACHE_TRIGGER_FREE_MB" ]; then
-        RUNNER_CACHE_TRIGGER_FREE_MB="$(resolve_trigger_mb "$STATE_DIR")"
-        case "$RUNNER_CACHE_TRIGGER_FREE_MB" in ''|*[!0-9]*) RUNNER_CACHE_TRIGGER_FREE_MB=4096 ;; esac
-        RUNNER_CACHE_INSTALL_TRIGGER_FREE_MB="$RUNNER_CACHE_TRIGGER_FREE_MB"
-        RUNNER_CACHE_SHARED_TRIGGER_FREE_MB="$RUNNER_CACHE_TRIGGER_FREE_MB"
-        log_line "disk-reaper: runner-cache trigger is RELATIVE (${RUNNER_CACHE_TRIGGER_FREE_PCT}% of capacity, floor ${RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB}MB) — resolved to ${RUNNER_CACHE_TRIGGER_FREE_MB}MB for the filesystem at $STATE_DIR. Set DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB to override"
+        RUNNER_CACHE_INSTALL_TRIGGER_FREE_MB="$(min_resolve_trigger_mb "$RUNNER_CACHE_GLOBS")"
+        RUNNER_CACHE_SHARED_TRIGGER_FREE_MB="$(min_resolve_trigger_mb "$RUNNER_CACHE_SHARED_GLOBS")"
+        case "$RUNNER_CACHE_INSTALL_TRIGGER_FREE_MB" in ''|*[!0-9]*) RUNNER_CACHE_INSTALL_TRIGGER_FREE_MB=4096 ;; esac
+        case "$RUNNER_CACHE_SHARED_TRIGGER_FREE_MB" in ''|*[!0-9]*) RUNNER_CACHE_SHARED_TRIGGER_FREE_MB=4096 ;; esac
+        log_line "disk-reaper: runner-cache trigger is RELATIVE (${RUNNER_CACHE_TRIGGER_FREE_PCT}% of each sink filesystem's capacity, floor ${RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB}MB, clamped below capacity) — resolved PER SINK: install_trigger_free_mb=${RUNNER_CACHE_INSTALL_TRIGGER_FREE_MB} (from the install globs) shared_trigger_free_mb=${RUNNER_CACHE_SHARED_TRIGGER_FREE_MB} (from the shared root). Set DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB to override both with one operator number"
     fi
     # df BEFORE, per distinct filesystem (the installs and the shared root can be on different mounts).
     while IFS= read -r tgt; do
