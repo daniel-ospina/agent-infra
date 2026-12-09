@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kreviewer-statedocs-1796827508-p4038245-ad50ba61",
+  "_sha": "cd664bad835c0383b9f14b5a51269419bcad84a1",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/mandate-preflight.151rzA/seam3d2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/state-doc-graph-brief-and-review-churn"
+    },
+    {
+      "kind": "sha",
+      "value": "b5e5858a195521696b762f9fce1f7ac2d6124ccc"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/statedocs"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 83,
+  "ended_at": 1796827591,
+  "exit_code": 0,
+  "heartbeat_at": 1796827591,
+  "host": "cmux",
+  "issue": null,
+  "kind": "reviewer",
+  "lane_id": "cmux.kreviewer-statedocs-1796827508-p4038245-ad50ba61",
+  "lease_until": 1796828196,
+  "pid": 4038245,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796827508,
+  "state": "DONE",
+  "tag": "statedocs",
+  "worktree": "/home/cmux/agent-infra/.worktrees/statedocs"
+}
