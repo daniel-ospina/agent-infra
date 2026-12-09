@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-fm4372-1796827334-p3920059-0772f002",
+  "_sha": "d3e43e1d3e5c2186b1f952e094a82b0426e06ba1",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fm4372.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fm4372"
+    },
+    {
+      "kind": "sha",
+      "value": "a3876d360b1f12e09c7d83a0e02d4cb8d75ae39d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/fm4372"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2500,
+  "duration_s": 1431,
+  "ended_at": 1796828765,
+  "exit_code": 0,
+  "heartbeat_at": 1796828765,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-fm4372-1796827334-p3920059-0772f002",
+  "lease_until": 1796831265,
+  "pid": 3920059,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796827334,
+  "state": "DONE",
+  "tag": "fm4372",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fm4372"
+}
