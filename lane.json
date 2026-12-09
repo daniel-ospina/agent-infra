@@ -1,0 +1,23 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-rv4367-1796784052-p3786366-f167a8d8",
+  "_sha": "75935922b22fe4ac8fd050b6083cd949e5fe2bd0",
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2500,
+  "exit_code": null,
+  "heartbeat_at": 1796785302,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-rv4367-1796784052-p3786366-f167a8d8",
+  "lease_until": 1796787802,
+  "pid": 3786366,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796784052,
+  "state": "RUNNING",
+  "tag": "rv4367",
+  "worktree": "/home/cmux/agent-infra/.worktrees/rv4367"
+}
