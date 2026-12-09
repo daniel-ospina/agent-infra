@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-fix4367b-1796785514-p3913155-0e13c38c",
+  "_sha": "bd177a8b8402d7d529f8a7f767836c549415c092",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix4367b.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fx4367b"
+    },
+    {
+      "kind": "sha",
+      "value": "863a106dc33f7919166028d2d7060ab11c10842d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/fx4367b"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2700,
+  "duration_s": 2191,
+  "ended_at": 1796787705,
+  "exit_code": 143,
+  "heartbeat_at": 1796787705,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-fix4367b-1796785514-p3913155-0e13c38c",
+  "lease_until": 1796790405,
+  "pid": 3913155,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796785514,
+  "state": "FAILED",
+  "tag": "fix4367b",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fx4367b"
+}
