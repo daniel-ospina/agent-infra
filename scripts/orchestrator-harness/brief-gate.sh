@@ -184,8 +184,11 @@
 # `lane.sh`, `fix-one.sh` and any future caller of the helper), `merge-one.sh`'s own `run_agent`,
 # `nonblocking-dispatch.sh` (in the FOREGROUND, before it backgrounds the worker),
 # `orch-send.sh`, `safe-send.sh`, and `pr-doctor.py` (which splices `--section` into the brief it
-# writes). `brief-gate.test.sh` asserts that set as an EQUALITY, so a dispatch path added tomorrow
-# without a gate reddens a test instead of drifting in ungated.
+# writes). `brief-gate.test.sh` §E reads the DECLARED REGISTRY of those paths
+# (`brief-gate-census.tsv`) and asserts each declared one still carries its gate call — so a declared
+# dispatch path cannot lose its gate silently. ⛔ A path added tomorrow that is NOT in the registry
+# reddens NOTHING: the membership EQUALITY that used to catch that was a content pin, deleted under
+# #4336 Part A row 1. Declaring a new dispatch path there is a choice, not something the suite infers.
 set -u
 
 BRIEF_GATE_REFUSED=80
