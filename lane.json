@@ -1,0 +1,34 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-bgskew-1796822919-p2134549-31394ea4",
+  "_sha": "ad534d1c06416b8ec388306ffb6220a95254959a",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.Jj8B3705pN/bg-o/bg/bgskew.log"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.Jj8B3705pN/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "duration_s": 97,
+  "ended_at": 1796823016,
+  "exit_code": 0,
+  "heartbeat_at": 1796823016,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-bgskew-1796822919-p2134549-31394ea4",
+  "lease_until": 1796823636,
+  "pid": 2134549,
+  "reason": null,
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1796822919,
+  "state": "DONE",
+  "tag": "bgskew",
+  "worktree": "/tmp/tmp.Jj8B3705pN/wt"
+}
