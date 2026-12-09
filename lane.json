@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15652-1796843562-p2052458-12b5f2c1",
+  "_sha": "515cce6bcca230b56ce422d87673ec330aab57db",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15652.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15646-determiners-clobber"
+    },
+    {
+      "kind": "sha",
+      "value": "cc127fdd70ecdadba4721e25de618863956296f2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15652"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 7990,
+  "ended_at": 1796851552,
+  "exit_code": 0,
+  "heartbeat_at": 1796851552,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15652-1796843562-p2052458-12b5f2c1",
+  "lease_until": 1796888152,
+  "pid": 2052458,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796843562,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15652",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15652"
+}
