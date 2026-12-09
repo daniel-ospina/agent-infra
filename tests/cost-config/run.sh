@@ -35,8 +35,9 @@
 #  24. patch-pi-retry.sh idempotency/normalization over a fake pi tree:
 #      pristine → patched, re-run → byte-identical, stale-comment + wrong cap →
 #      rewritten, changed upstream shape → loud failure (never a silent no-op)
-#  25. no doc states a stale retry/hang number (the duplicate-drift pin — three
-#      copies of the idle value drifted exactly this way twice in review)
+#  25. RETIRED (#4336 Part A) — was: no doc states a stale retry/hang number. The
+#      prose census is deleted; the doc↔guard pin is test 19 and is the surviving
+#      assertion for the same numbers.
 #  26. COST_CLAMP_OVERRIDE=1 does NOT silence the compaction/settings class
 #      either (the escape is for the models.json clamp rollback window only)
 #  27. a non-integer settings value must not skip the derived-window check
@@ -824,269 +825,20 @@ if [ "$(printf '%s\n' "$PATHS" | head -1)" = "$PKG" ]; then
 fi
 rm -rf "$TMP24"
 
-echo ""
-echo "25. no doc states a stale retry/hang number (duplicate-drift pin)"
-python3 - "$ROOT" "$CLAMP_EXPECTED" "$HTTP_IDLE_TIMEOUT_MS_G" "$RETRY_PROVIDER_TIMEOUT_MS_G" "$CAP_GUARD" \
-         "$RETRY_MAX_RETRIES_G" "$RETRY_BASE_DELAY_MS_G" <<'PY' >"$OUT" 2>&1
-import os, re, sys
-root, clamp, idle, prov, cap, n, base = sys.argv[1:8]
-IDLE, PROV, CAP, N, BASE = int(idle), int(prov), int(cap), int(n), int(base)
-# The derived windows, recomputed in closed form from the guard's constants (the
-# same independent arithmetic test 15 uses) so a doc that restates one of them
-# wrongly fails here instead of drifting green.
-BACKOFF = sum(min(BASE * 2 ** i, CAP) for i in range(N))
-HANG_MS = (N + 1) * IDLE + BACKOFF
-WORST_MS = (N + 1) * PROV + BACKOFF
-
-# Rule 4: the derived durations are SINGLE-SOURCED in the policy doc, and the
-# docs that summarise the contract must not restate them. This replaced a
-# regex prose-parser that produced both false blocks (a reverse pattern bridged
-# a comma into the next phrase's number) and false passes (a continuation-line
-# restatement was unreachable) — #1088 review. A figure the summary docs never
-# state cannot drift; §2's own table is pinned by test 19.
-# Built FROM the guard's constants, so the ban cannot itself go stale when the
-# contract changes: restating a duration in a summary doc is the defect, whatever
-# the duration currently is. The two trailing phrase forms catch a restatement
-# carrying a WRONG number ("...window is ~40 min"), which the literals cannot.
-# Durations are matched as PATTERNS, not literals: a copy-paste of §2's own
-# rendering ("43.0 min", "43 minutes", "~43-minute") must not slip past a ban
-# that only knows "43 min". Millisecond forms are matched in both plain and
-# comma-grouped spellings. The two phrase forms catch a restatement carrying a
-# WRONG number, which no value-derived pattern can.
-def _num(v):
-    """`v` as a regex, in BOTH spellings: plain ("2582") and thousands-grouped
-    ("2,582").
-
-    The millisecond patterns below already accept both, and a duration restated
-    with a separator is the same restatement — `"2,582 s"` / `"4,982 s"`
-    false-passed while only the plain integer was matched, the same class of
-    gap as the bare-letter one (#1088 review cycle 7).
-    """
-    return rf"(?:{v:,}|{v})" if v >= 1000 else str(v)
-
-def _dur(ms, unit="min"):
-    """Match a prose duration whose unit is SPELLED OUT, in either number
-    spelling: "43 min" / "43.0 min" / "43-minute" / "182 sec" / "2,582 seconds".
-
-    This helper deliberately does NOT match the bare unit letter. It used to
-    look as if it did: this docstring advertised `"182 s"` while the seconds
-    tail was `sec(?:ond)?s?`, which REQUIRES the word `sec` — so every "N s"
-    restatement false-passed the pin the helper exists to enforce
-    (#1088 review cycle 7). The bare letter is now matched by explicit
-    patterns in BANNED_RE below, which is where the value-by-value collision
-    rules live: `60 s` cannot be banned bare without false-blocking unrelated
-    prose, so its bare form is context-anchored there, while 182 / 2582 / 4982
-    collide with nothing and are banned bare. Docstring and matcher agree.
-    """
-    v = int(ms / 60000) if unit == "min" else int(ms / 1000)
-    tail = r"min(?:ute)?s?" if unit == "min" else r"sec(?:ond)?s?"
-    return re.compile(rf"(?<![\d.]){_num(v)}(?:\.\d+)?[\s-]*{tail}\b")
-BANNED_RE = (
-    (_dur(HANG_MS), f"no-progress window ({HANG_MS // 60000} min)"),
-    (_dur(WORST_MS), f"worst case ({WORST_MS // 60000} min)"),
-    (_dur(BACKOFF, "s"), f"retry ladder ({BACKOFF // 1000} s)"),
-    (re.compile(rf"(?<![\d.]){HANG_MS:,}(?![\d])"), "no-progress window (ms)"),
-    (re.compile(rf"(?<![\d.]){HANG_MS}(?![\d])"), "no-progress window (ms)"),
-    (re.compile(rf"(?<![\d.]){WORST_MS:,}(?![\d])"), "worst case (ms)"),
-    (re.compile(rf"(?<![\d.]){WORST_MS}(?![\d])"), "worst case (ms)"),
-    (re.compile(r"no-progress window is ~"), "no-progress window (restated)"),
-    (re.compile(r"retry ladder is ~"), "retry ladder (restated)"),
-    # The CAP and the per-step LADDER are derived quantities too — a summary doc
-    # restating them drifts exactly like the windows did (#1088 review cycle 6).
-    (re.compile(rf"(?:capped at|cap of)[^\n]{{0,10}}?{CAP // 60000}[\s-]*min"),
-     f"backoff cap ({CAP // 60000} min)"),
-    (re.compile(rf"(?<![\d.]){CAP // 60000}[\s-]*min(?:ute)?s?\s+(?:retry\s+)?cadence"),
-     f"backoff cap ({CAP // 60000} min cadence)"),
-    (re.compile(rf"(?<![\d.]){BASE // 1000}s[/,\s]+{2 * BASE // 1000}s(?![\d])"),
-     "ladder steps (s)"),
-    (re.compile(rf"(?<![\d.]){8 * BASE // 1000}s(?![\d])"), "ladder step (s)"),
-    # The backoff cap restated as a phrase. Value-derived like the rest, so it
-    # stays correct when the cap changes; the paragraph-scoped match in the
-    # loop below is what lets it see a restatement that wraps mid-phrase.
-    (re.compile(rf"(?<![\d.]){CAP // 60000}[\s-]*min(?:ute)?s?\s+backoff\s+cap"),
-     f"backoff cap ({CAP // 60000} min)"),
-    # ...and the cap in MILLISECONDS, both spellings.
-    (re.compile(rf"(?<![\d.]){CAP:,}(?![\d])"), f"backoff cap ({CAP:,} ms)"),
-    (re.compile(rf"(?<![\d.]){CAP}(?![\d])"), f"backoff cap ({CAP} ms)"),
-    # A restatement is a restatement in ANY unit: the cap and both windows in
-    # seconds, the ladder sum in ms, and the ladder written out step by step
-    # ("2, 4, 8, 16, 32, 60, 60 seconds"). All value-derived, so they cannot go
-    # stale with the contract (#1088 review).
-    (_dur(CAP, "s"), f"backoff cap ({CAP // 1000} s)"),
-    (_dur(HANG_MS, "s"), f"no-progress window ({HANG_MS // 1000} s)"),
-    (_dur(WORST_MS, "s"), f"worst case ({WORST_MS // 1000} s)"),
-    # ...and the same seconds values with the BARE unit letter, mirroring the
-    # `43m` forms below. These are the very spellings `_dur`'s docstring used to
-    # promise and the matcher did not deliver: "182 s" / "2582 s" / "4982 s"
-    # false-passed because the seconds tail demanded the word `sec`.
-    # `60 s` — the cap — is the ONE value that cannot be banned bare: `60 s` /
-    # `60s` is also how unrelated current-state prose reads (a 60-second poll in
-    # docs/ops/load-policy.md, a 60 s LB idle timeout in
-    # docs/upstream-pi-bugs.md), and banning it bare false-blocks three innocent
-    # paragraphs. So the cap's bare form is matched only where the paragraph
-    # attaches it to the contract ("60 s backoff cap", "capped at 60 s").
-    # The number goes through `_num`, so the comma-grouped spelling ("2,582 s")
-    # is banned too; `(?:\.\d+)?` keeps the decimal spelling the unit-word
-    # `_dur` already tolerates ("182.0 s"); and the cap's context word ends on a
-    # word boundary so `capacity` / `capable` are not read as `cap`.
-    (re.compile(rf"(?<![\d.]){_num(BACKOFF // 1000)}(?:\.\d+)?[\s-]*s(?![\w])"),
-     f"retry ladder ({BACKOFF // 1000} s)"),
-    (re.compile(rf"(?<![\d.]){_num(HANG_MS // 1000)}(?:\.\d+)?[\s-]*s(?![\w])"),
-     f"no-progress window ({HANG_MS // 1000} s)"),
-    (re.compile(rf"(?<![\d.]){_num(WORST_MS // 1000)}(?:\.\d+)?[\s-]*s(?![\w])"),
-     f"worst case ({WORST_MS // 1000} s)"),
-    (re.compile(rf"(?<![\d.]){_num(CAP // 1000)}(?:\.\d+)?[\s-]*s(?![\w])[^\n]{{0,24}}?(?:backoff[\s-]+)?(?:capped|cap|cadence)\b"),
-     f"backoff cap ({CAP // 1000} s)"),
-    (re.compile(rf"(?:capped\s+at|cap\s+of|(?:backoff|retry)\s+(?:capped|cap|cadence)\b)\D{{0,10}}?(?<![\d.]){_num(CAP // 1000)}(?:\.\d+)?[\s-]*s(?![\w])"),
-     f"backoff cap ({CAP // 1000} s)"),
-    # ...and the reverse/copula/assignment order ("the cap is 60 s"), which
-    # review cycle 7 found the seconds family missing entirely. Unlike the
-    # MINUTE twin below, the contract noun is REQUIRED here — option (a) of the
-    # cycle-8 review. `60 s` / `60s` is also unrelated current-state prose in
-    # this repo (a 60-second poll, an LB idle timeout), so requiring a prefix
-    # only when the number carries a *bare seconds* unit is what keeps the
-    # innocent prose "the market cadence is 60 s" / "the LB idle timeout cap is
-    # 60 s" out of the ban (both reproduced as false blocks with the prefix
-    # optional). The reverse-order CLASS stays covered by two arms, both
-    # asserted in test 34: the prefixed seconds form here ("the backoff cap is
-    # 60 s", "the backoff-cap is 60 s" — the hyphen is accepted, not just the
-    # space) and the unprefixed MINUTE form in the twin below ("the cap is
-    # 1 min"). What this leaves uncaught — unprefixed `cap`/`cadence` in bare
-    # seconds — is a documented false-pass, never a false block.
-    (re.compile(rf"(?:backoff|retry)[\s-]+(?:cap|cadence)\s*(?:is|of|=|:)\s*(?<![\d.]){_num(CAP // 1000)}(?:\.\d+)?[\s-]*s(?![\w])"),
-     f"backoff cap ({CAP // 1000} s)"),
-    (re.compile(rf"(?<![\d.]){BACKOFF:,}(?![\d])"), f"retry ladder ({BACKOFF:,} ms)"),
-    (re.compile(rf"(?<![\d.]){BACKOFF}(?![\d])"), f"retry ladder ({BACKOFF} ms)"),
-    # Noun-FIRST and copula phrasings ("the backoff cap is 1 min", "retry
-    # cadence is 1 minute", "cap = 1 min") — the ordered forms above miss the
-    # reverse order, which is how a summary doc would naturally state it
-    # (#1088 review). The prefix stays OPTIONAL here on purpose: the minute unit
-    # has no innocent-prose collision (nothing else in this repo is "1 min"), so
-    # this arm is the fail-CLOSED side and is what still covers the
-    # unprefixed reverse-order class the seconds arm above now declines — the
-    # deliberate asymmetry, asserted in test 34 (#1088 cycle 8, option (a)).
-    (re.compile(rf"(?:(?:backoff|retry)\s+)?(?:cap|cadence)\s*(?:is|of|=|:)\s*{CAP // 60000}[\s-]*min(?:ute)?s?"),
-     f"backoff cap ({CAP // 60000} min)"),
-    # ...and the bare abbreviation forms ("43m window").
-    (re.compile(rf"(?<![\d.]){HANG_MS // 60000}m(?![\d])"), f"no-progress window ({HANG_MS // 60000}m)"),
-    (re.compile(rf"(?<![\d.]){WORST_MS // 60000}m(?![\d])"), f"worst case ({WORST_MS // 60000}m)"),
-    (re.compile(r"[,\s]+".join(str(min(BASE * 2 ** i, CAP) // 1000) for i in range(N))),
-     "ladder steps (s, listed)"),
-)
-# The ban must apply to EVERY current-state doc under docs/ — not a hand-kept
-# allowlist. A 2-doc allowlist (`providers.md`, `upstream-pi-bugs.md`) let this
-# very PR introduce a derived-cap restatement in a THIRD doc
-# (`docs/ops/session-lifecycle-contract.md`: "`retry.maxRetries` 7 / 1-min
-# backoff cap") that the pin could not see, so the new text could drift
-# silently — the exact defect this test exists to prevent (#1088 review). Only
-# two things are exempt and both are declared here.
-SOURCE_DOC = "docs/ops/cost-config-policy.md"   # §2 is the single source
-# Dated snapshots (plans / research / scoping notes committed at a point in
-# time) record what the fleet ran THEN; they are not current-state docs and are
-# not edited. `docs/scoping/` is all-dated files; it also carries a coincidental
-# numeric collision (a websocket reconnect ladder "8s→16s→…→60s" in
-# 2026-08-31-issue-386-lease-fencing.md reaches the same "16s" the LLM retry
-# ladder does), which is why the doc CLASS is the exemption rather than a prose
-# anchor.
-SNAPSHOT_DIRS = ("docs/plans/", "docs/research/", "docs/scoping/")
-
-def _sec2_range(text):
-    """1-based [lo, hi] line range of the `## 2.` section; (0, 0) if absent."""
-    m = re.search(r'^## 2\..*?^(?=## )', text, re.M | re.S)
-    if not m:
-        return (0, 0)
-    lo = text[:m.start()].count("\n") + 1
-    return (lo, lo + m.group(0).count("\n"))
-
-
-bad = []
-for dirpath, dirnames, filenames in os.walk(os.path.join(root, "docs")):
-    dirnames[:] = [d for d in dirnames if d not in {"node_modules", ".git"}]
-    for fn in filenames:
-        if not fn.endswith(".md"):
-            continue
-        p = os.path.join(dirpath, fn)
-        rel = os.path.relpath(p, root)
-        snap = rel.startswith(SNAPSHOT_DIRS)
-        _lines = open(p, encoding="utf-8").readlines()
-        for ln, line in enumerate(_lines, 1):
-            # (1) a value ATTACHED to the idle key (`httpIdleTimeoutMs: 300000`,
-            # `| httpIdleTimeoutMs | 300000 |`) must be the contract value. The
-            # per-call ceiling is only legitimate on such a line when the SAME
-            # line names the per-call key it belongs to — otherwise it is this
-            # key's pre-#1088 value (600000) and it is stale.
-            snap = rel.startswith(SNAPSHOT_DIRS)
-            for m in (() if snap else re.finditer(r"httpIdleTimeoutMs[^0-9\n]{0,6}(\d{5,7})", line)):
-                v = m.group(1)
-                # ONLY the contract's idle value is acceptable attached to the
-                # idle key. No carve-out for the per-call 600000 (that is this
-                # key's pre-#1088 value wherever it appears) and none for the
-                # deepseek contextWindow clamp, which happens to share the
-                # digit string today — allowing it made a stale restatement in a
-                # summary doc pass (#1088 coverage review). Dated snapshots are
-                # skipped wholesale (SNAPSHOT_DIRS below).
-                if v != idle:
-                    bad.append(f"{rel}:{ln} states httpIdleTimeoutMs {v} "
-                               f"(contract idle={IDLE}, per-call={PROV})")
-            # (2) the backoff cap, restated in prose as a duration.
-            m = None if snap else re.search(r"(\d+)-minute capped retry", line)
-            if m and int(m.group(1)) * 60000 != CAP:
-                bad.append(f"{rel}:{ln} says '{m.group(1)}-minute capped retry' "
-                           f"but the cap is {CAP}ms")
-            # (3) the fleet's live idle value, named in passing (the exact drift
-            # this pin exists for — it was 600000 in three places after #1088).
-            m = None if snap else re.search(r"the fleet runs (\d+)", line)
-            if m and m.group(1) != str(IDLE):
-                bad.append(f"{rel}:{ln} says 'the fleet runs {m.group(1)}' "
-                           f"but the contract idle ceiling is {IDLE}")
-        # (4) no current-state doc other than §2 may restate a derived figure at
-        # all. PARAGRAPH-scoped (blank-line separators), not line- or N-line
-        # scoped: a restatement WRAPS ("…7 / 1-min backoff" / "cap, per …") and
-        # a line-scoped search is blind to it — the continuation-line false pass
-        # the BANNED_RE rewrite was meant to remove. A fixed N-line window was
-        # the first attempt: it still missed a 3-line wrap, and it kept the
-        # newline in the join, so `[^\n]`-based patterns could not bridge while
-        # `[\s-]`-based ones over-matched across unrelated breaks (#1088 review).
-        if snap:
-            continue
-        # §2 — and ONLY §2 — is the single-source exemption. A whole-FILE
-        # exemption made the policy doc's own later sections invisible, and §5
-        # ("Guard classes") did restate the contract values there, so they could
-        # drift while both this pin and test 19 (which reads §2 only) stayed
-        # green (#1088 review).
-        s2_lo, s2_hi = _sec2_range("".join(_lines)) if rel == SOURCE_DOC else (0, 0)
-        para, para_ln = [], 0
-        for _i, _l in enumerate(_lines + [""], 1):
-            if _l.strip():
-                if not para:
-                    para_ln = _i
-                para.append(_l.rstrip("\n"))
-                continue
-            if not para:
-                continue
-            if s2_lo <= para_ln <= s2_hi:
-                para = []
-                continue
-            text = " ".join(para)
-            para = []
-            for rx, what in BANNED_RE:
-                m = rx.search(text)
-                if m:
-                    # A false block is possible in principle (an innocent "43
-                    # minutes" in a current-state doc matches the derived
-                    # no-progress window). That side is fail-CLOSED and names
-                    # the figure, so it is the deliberate side to err on.
-                    bad.append(f"{rel}:{para_ln} restates the derived {what} as "
-                               f"'{m.group(0).strip()}' — those live only in "
-                               f"docs/ops/cost-config-policy.md §2")
-if bad:
-    print("❌ " + "\n❌ ".join(bad))
-    sys.exit(1)
-print(f"OK no stale retry/hang numbers (idle={IDLE}, per-call={PROV}, cap={CAP}); derived durations "
-      f"single-sourced in the policy doc's §2, absent from every other current-state doc "
-      f"(banned {len(BANNED_RE)} derived figures/forms)")
-PY
-if [ $? -eq 0 ]; then pass "$(cat "$OUT")"; else fail "stale retry/hang number in a doc: $(cat "$OUT")"; fi
+# ── 25 RETIRED (#4336 Part A, PIN row 5, executed 2026-12-09). This was the prose census: it walked
+# every `docs/**/*.md` and failed when a paragraph re-formed one of the derived context/retry
+# durations. `BANNED_RE` was built from the guard constants and an enumerated set of "innocent prose"
+# controls decided what counted as a hit. That is a PIN, not a product assertion — it reddens on a
+# PROSE EDIT, never on a wrong clamp, and its own comment conceded the false-block side was
+# "fail-CLOSED … the deliberate side to err on". `#4367` measured the class (`b5e5858a1`: the
+# body-preparation is STILL a net loss; 12-run/34-broken trade).
+# WHAT STILL GUARDS THE REAL INVARIANTS, none of it touched by this deletion:
+#   * test 19 — the policy doc §2 carries the guard's contract numbers (doc <-> guard pin)
+#   * tests 15-18 — the derived window recomputed independently, its isolation, the patch cap, and
+#     fail-closed when the window is uncomputable
+#   * tests 35-36 — reserveTokens wrong value + unparseable models.json, both fail-closed
+#   * `scripts/check-cost-config.sh` itself reads its values from the instruments BY EXECUTION and
+#     never restates them (that paragraph in the guard is KEPT — it is the anti-pin).
 
 echo ""
 echo "26. COST_CLAMP_OVERRIDE=1 must NOT silence the compaction/settings class either"
@@ -1486,73 +1238,12 @@ else
   rm -rf "$TMP33" "$OUTSIDE33"
 fi
 
-echo ""
-echo "34. the derived-duration pin must be able to FAIL (a pin, not a no-op)"
-# Test 25 asserts only "no hit over the real docs/". That passes even if every
-# pattern in BANNED_RE is deleted — which is exactly how the `182 s` false-pass
-# survived: _dur's docstring advertised the bare-letter seconds form while the
-# pattern it built required the word `sec`. So drive the matcher OUT OF THIS
-# FILE, over the spellings that must be caught and the innocent prose that must
-# not be: this is the assertion whose absence let the two disagree (#1088).
-python3 - "$ROOT/tests/cost-config/run.sh" "$HTTP_IDLE_TIMEOUT_MS_G" \
-         "$RETRY_PROVIDER_TIMEOUT_MS_G" "$CAP_GUARD" "$RETRY_MAX_RETRIES_G" \
-         "$RETRY_BASE_DELAY_MS_G" <<'PY' >"$OUT" 2>&1
-import re, sys
-path = sys.argv[1]
-IDLE, PROV, CAP, N, BASE = (int(x) for x in sys.argv[2:7])
-BACKOFF = sum(min(BASE * 2 ** i, CAP) for i in range(N))
-HANG_MS = (N + 1) * IDLE + BACKOFF
-WORST_MS = (N + 1) * PROV + BACKOFF
-src = open(path, encoding="utf-8").read()
-start = src.index("def _num(")   # the numeric-spelling helper is used by both
-end = src.index(")\n# The ban must apply to EVERY")
-ns = dict(globals())          # so the extracted block sees the constants above
-exec(src[start:end + 1], ns)  # defines _dur and BANNED_RE
-BANNED_RE = ns["BANNED_RE"]
-
-def caught(text):
-    return [what for rx, what in BANNED_RE if rx.search(text)]
-
-# Every seconds spelling the old pattern MISSED: the word form, and the bare
-# letter the docstring claimed to match.
-must_catch = ["182 s", "2582 s", "4982 s", "182s", "182 sec", "182 seconds",
-              "2,582 s", "2,582 sec", "4,982 s", "2,582 seconds",
-              "182.0 s", "2,582.0 s", "4,982.0 s",
-              "60 s backoff cap", "the backoff cap is 60 s", "capped at 60 s",
-              "the backoff-cap is 60 s", "backoff cap = 60 s",
-              "retry cadence is 60 s"]
-# The reverse-order CLASS that cycle 7 found missing, in the ONE spelling the
-# seconds arm deliberately declines: the cap named WITHOUT the contract noun.
-# The minute twin is the arm that still covers it, so it is asserted here —
-# otherwise `the cap is 60 s` (option (a)) would be a class silently dropped
-# rather than a spelling shifted to its fail-closed twin.
-must_catch_minute = ["the cap is 1 min", "cap = 1 min", "cadence is 1 min"]
-# Innocent current-state prose. `60 s` / `60s` is ALSO a 60-second poll and an
-# LB idle timeout in this repo's own docs, so the cap's bare form is anchored;
-# a blanket bare-letter ban false-blocks all three (verified against the real
-# docs/ tree). These must stay clean or the pin trades a false-pass for blocks.
-# The last two are the option-(a) controls: an unprefixed `cap` / `cadence` with
-# bare seconds is innocent here, and was a reproduced false block while the
-# seconds copula pattern accepted the contract noun as optional.
-# NB: the MINUTE word forms ("43 minutes") are deliberately the fail-CLOSED
-# side — see the note at the ban loop — so they are not controls here.
-must_not = ["common 60 s LB idle timeout", "re-checks every 60s up to",
-            "the <=60s figure holds at 1x only", "a 30 s connect timeout",
-            "a 60 s capacity limit", "the export has 60 s capable throughput",
-            "the market cadence is 60 s", "the LB idle timeout cap is 60 s"]
-bad = ["NOT CAUGHT: %r" % s for s in must_catch if not caught(s)]
-bad += ["MINUTE TWIN MISSED: %r" % s for s in must_catch_minute if not caught(s)]
-bad += ["FALSE BLOCK: %r -> %s" % (s, caught(s)) for s in must_not if caught(s)]
-print("\n".join(bad) if bad else
-      "OK catch=%d minute=%d not=%d" % (len(must_catch), len(must_catch_minute),
-                                        len(must_not)))
-sys.exit(1 if bad else 0)
-PY
-if [ $? -eq 0 ] && grep -q '^OK catch=' "$OUT"; then
-  pass "the duration pin catches all $(sed -n 's/^OK catch=\([0-9]*\).*/\1/p' "$OUT") enumerated restatements (incl. the prefixed copula seconds form) and all $(sed -n 's/^OK catch=[0-9]* minute=\([0-9]*\).*/\1/p' "$OUT") unprefixed reverse-order samples via the minute twin, and false-blocks none of the $(sed -n 's/^OK catch=[0-9]* minute=[0-9]* not=\([0-9]*\).*/\1/p' "$OUT") innocent-prose controls enumerated here"
-else
-  fail "the duration pin is not doing its job"; sed -n '1,30p' "$OUT"
-fi
+# ── 34 RETIRED (#4336 Part A, PIN row 5, executed 2026-12-09). This arm drove `BANNED_RE` over
+# enumerated spellings and innocent-prose controls — a test OF THE DELETED PROSE CENSUS (its own
+# name said so: "the derived-duration pin must be able to FAIL"). With the census gone there is no
+# subject, and a test whose only job is to exercise a regex nothing consumes is the treadmill
+# `#675 P2-c` forbids. The product assertions this file exists for — the clamp, the retry contract,
+# and the geometry read from the instruments BY EXECUTION — are untouched above and below.
 
 echo ""
 # ── 35. the reserve expectation must fail closed on a WRONG VALUE, not just on
