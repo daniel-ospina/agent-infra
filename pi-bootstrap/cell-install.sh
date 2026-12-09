@@ -1991,7 +1991,21 @@ install_pin_preflight() {
   fi
   # shellcheck source=lib/pin-preflight.sh
   . "$lib"
-  if ! pin_preflight "$INFRA_ROOT" "$DEST/state/HARNESS-PIN"; then
+  # THREE answers, THREE outcomes (see the lib header). rc=2 = the pin record exists but this
+  # pre-flight COULD NOT GRADE it (unreadable record, or a pin this checkout cannot resolve). It is
+  # NOT a pass — a note that prints and an install that still reports success is the false-PASS class
+  # (#4336). rc=1 = the dirty-checkout refusal, whose message the lib has already printed by name.
+  local pin_rc=0
+  pin_preflight "$INFRA_ROOT" "$DEST/state/HARNESS-PIN" || pin_rc=$?
+  if [ "$pin_rc" -eq 2 ]; then
+    printf '⛔ INSTALL INCOMPLETE — the dirty-checkout pre-flight COULD NOT GRADE this checkout, so it\n' >&2
+    printf '   cannot report a pass and this install will not report one either. Nothing was installed.\n' >&2
+    printf '   The reason is printed above. That is NOT the same as a clean checkout: fix the pin record\n' >&2
+    printf '   (or make the commit it names resolvable here), then re-run. An absent pin record is fine —\n' >&2
+    printf '   a present one that cannot be read or resolved is not.\n' >&2
+    exit 1
+  fi
+  if [ "$pin_rc" -ne 0 ]; then
     printf '⛔ INSTALL INCOMPLETE — nothing was installed, and this checkout is NOT at its pin.\n' >&2
     printf '   The path(s) above are what refuse the move; committing or preserving them is the whole fix.\n' >&2
     printf '   Preserve them somewhere first (a wip branch) — do NOT discard a change to make this pass:\n' >&2
