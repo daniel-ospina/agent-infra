@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-audit-a-1796794823-p3867133-95c03f78",
+  "_sha": "3541f9deed6d32f2bbb1f996964286a9929f6f09",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/audit-a.log"
+    },
+    {
+      "kind": "branch",
+      "value": "audit/part-a-pins"
+    },
+    {
+      "kind": "sha",
+      "value": "b5e5858a195521696b762f9fce1f7ac2d6124ccc"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/audit-a"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 268,
+  "ended_at": 1796795091,
+  "exit_code": 0,
+  "heartbeat_at": 1796795091,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-audit-a-1796794823-p3867133-95c03f78",
+  "lease_until": 1796798091,
+  "pid": 3867133,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796794823,
+  "state": "DONE",
+  "tag": "audit-a",
+  "worktree": "/home/cmux/agent-infra/.worktrees/audit-a"
+}
