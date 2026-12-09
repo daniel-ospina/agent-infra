@@ -98,13 +98,11 @@ for _c in RETRY_MAX_RETRIES HTTP_IDLE_TIMEOUT_MS RETRY_BASE_DELAY_MS \
   fi
 done
 
-# Test 24-25 need the contract constants as VALUES (the loop above only
-# presence-checks them).
+# Test 24 needs the backoff cap as a VALUE (the loop above only presence-checks
+# the constants). ⛔ THE FOUR `_G` SIBLINGS ARE GONE (#4336 Part A, PIN row 5):
+# they existed solely to feed the deleted prose census, and each occurred exactly
+# once — its own assignment. `CAP_GUARD` still has readers.
 CAP_GUARD="$(sed -n 's/^RETRY_MAX_BACKOFF_MS=\([0-9][0-9]*\)$/\1/p' "$GUARD" | head -1)"
-HTTP_IDLE_TIMEOUT_MS_G="$(sed -n 's/^HTTP_IDLE_TIMEOUT_MS=\([0-9][0-9]*\)$/\1/p' "$GUARD" | head -1)"
-RETRY_PROVIDER_TIMEOUT_MS_G="$(sed -n 's/^RETRY_PROVIDER_TIMEOUT_MS=\([0-9][0-9]*\)$/\1/p' "$GUARD" | head -1)"
-RETRY_MAX_RETRIES_G="$(sed -n 's/^RETRY_MAX_RETRIES=\([0-9][0-9]*\)$/\1/p' "$GUARD" | head -1)"
-RETRY_BASE_DELAY_MS_G="$(sed -n 's/^RETRY_BASE_DELAY_MS=\([0-9][0-9]*\)$/\1/p' "$GUARD" | head -1)"
 
 # mkroot <dir> — a self-contained guard root (guard + patch script + configs)
 # so mutation tests can perturb one input without touching the repo.
@@ -612,8 +610,9 @@ assert any(re.search(rf"\|[^\n]*patch-pi-retry\.sh[^\n]*\|\s*`{cap}`\s*\|", ln) 
 ceiling_min = str(int(const("HANG_WINDOW_CEILING_MS")) // 60000)
 assert f"{ceiling_min}-minute" in sec2, f"§2 must state the {ceiling_min}-minute hang-window ceiling"
 assert "#1088" in sec2, "§2 must cite issue #1088"
-# §2 is the SINGLE SOURCE for the derived durations — test 25 bans them from the
-# summary docs, so nothing else would notice if §2's own numbers went stale.
+# §2 is the SINGLE SOURCE for the derived durations. The census that banned them
+# from every other doc is DELETED (#4336 Part A, PIN row 5), so this arm is now
+# the ONLY thing that notices if §2's own numbers go stale.
 _n = int(const("RETRY_MAX_RETRIES")); _idle = int(const("HTTP_IDLE_TIMEOUT_MS"))
 _base = int(const("RETRY_BASE_DELAY_MS")); _cap = int(cap)
 _ptimeout = int(const("RETRY_PROVIDER_TIMEOUT_MS"))

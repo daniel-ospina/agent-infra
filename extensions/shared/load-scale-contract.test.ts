@@ -3,7 +3,7 @@
  *
  * Pins the load-scale contract so that a documented env var with no reader, a
  * doc-named callable that does not exist, a doc band that disagrees with the
- * code's literals, or a skill that restates the bands all go RED. It pins the
+ * code's literals all go RED. It pins the
  * wiring, not every property of the doc — see LIMITS for what it does not.
  *
  * WHY THIS EXISTS: §2/§3 once documented `TASK_LOAD_SCALE_START` / `_MAX` as the
@@ -29,9 +29,10 @@
  *     the thresholds asserted here are parsed FROM THE DOC, never hardcoded — a
  *     test that hardcodes both sides is a tautology and would accept a
  *     doc-only edit.
- *  4. ONE DECLARATION OF THE BAND VOCABULARY. No `skills/**\/*.md` may restate
- *     the numeric bands; the doc is the single source (a skill that restates
- *     them goes stale the moment #1116 recalibrates, with nothing red).
+ *  4. THE BAND VOCABULARY'S SHAPE. §1c keeps the restatement PREDICATE and its
+ *     unit test. The GOVERNOR that ran it over skill prose is DELETED as a
+ *     content pin (#4336 Part A, PIN row 4) — so "a skill restates the bands"
+ *     no longer reds anything, deliberately, and must not be read as covered.
  *  5. THE TWO COPIES AGREE. `loadScaledBound` (extensions/builtin-tools) and
  *     `loadScaledTimeoutMs` (extensions/slack-bridge) are a keep-in-sync
  *     duplicate held together by a comment; they were the one such pair with no
@@ -112,8 +113,8 @@
  *    Also `process.env[\`NAME\`]`. A
  *    differently named helper (`readCfg("NAME")`, `cfg("NAME")`) is therefore
  *    still a false BLOCK.
- *  - PIN 4 COVERS THE BAND VOCABULARY, NOT EVERY PROSE RESTATEMENT. The
- *    restatement scan runs over `skills/**` only, and the band parser reads
+ *  - PIN 4 IS A PREDICATE, NOT A SCAN (#4336 Part A): nothing here reads skill
+ *    prose any more. The band parser reads
  *    §6's sentence in `docs/ops/load-policy.md` only. Prose restatements
  *    elsewhere — §7's ratio form, `docs/research/*` (e.g. the #279 note), the
  *    #209 plan/scope doc BODIES (their banners were reworded to point at §6 in
@@ -121,10 +122,10 @@
  *    are NOT pinned, so when #1116 recalibrates they can go stale with the suite
  *    green. §7 was reworded in #1073 to avoid adding a
  *    third restatement; the other docs are out of this PR's scope and left as a
- *    known gap. Pin 4 itself is a heuristic: a line that co-locates a band word,
- *    a `Nx` multiplier and 8/16 without being a restatement ("concurrency 3x,
- *    load 8") still false-blocks — the failure message names the file, and the
- *    fix is a reword.
+ *    known gap. (The old pin 4 governor was a HEURISTIC that false-blocked
+ *    innocent prose — a line co-locating a band word, a `Nx` multiplier and 8/16
+ *    without being a restatement, e.g. "concurrency 3x, load 8" — and that
+ *    false-positive side is one of the reasons it is gone.)
  *  - UNCLOSED QUOTES ARE NOT STRINGS: a quote that does not close on its own
  *    line is treated as ordinary code, so an apostrophe or a quote inside a
  *    regex literal (`/don't/`, `/^https?:\/\//`) cannot swallow the rest of the

@@ -339,8 +339,10 @@ each attempt may itself burn the full provider timeout (#1088).
   derived durations are stated, computed and asserted in
   `docs/ops/cost-config-policy.md` §2, which is the single source for them —
   they are deliberately not restated here). Asserted (not just documented) by
-  `scripts/check-cost-config.sh`, and `tests/cost-config/run.sh` test 25 fails
-  if a summary doc restates one of the derived figures. The budget is finite because #1110
+  `scripts/check-cost-config.sh`. (`tests/cost-config/run.sh` test 25, which
+  failed when a summary doc restated one of the derived figures, was DELETED as
+  a prose pin — #4336 Part A, PIN row 5 — so this paragraph is no longer
+  guarded against its own restatement.) The budget is finite because #1110
   (below) makes retries able to *succeed* again.
 - `extensions/builtin-tools/index.ts` suppresses task-tool sub-agent kills
   while the network is unreachable (fresh heartbeat markers prove the child is

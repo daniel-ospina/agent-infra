@@ -2132,14 +2132,14 @@ echo "§E the census — every DECLARED dispatch path still carries its gate cal
 # `brief-gate-census.tsv` next to this file, one row per member, with its role and its reason.
 CENSUS="$HERE/brief-gate-census.tsv"
 [ -s "$CENSUS" ]; ck $? "the declared registry exists and is non-empty ($(basename "$CENSUS"))"
-declared=0; dispatchers=0; needled=0; reasonless=0
+declared=0; dispatchers=0; needled=0; reasonless=0; dashdispatchers=0
 missing=(); gone=(); badrole=()
 while IFS=$'\t' read -r path role needle reason; do
   case "$path" in ''|'#'*) continue ;; esac
   declared=$((declared+1))
   [ -f "$ROOT/$path" ] || missing+=("$path")
   case "$role" in
-    dispatcher) dispatchers=$((dispatchers+1)) ;;
+    dispatcher) dispatchers=$((dispatchers+1)); [ "$needle" = "-" ] && dashdispatchers=$((dashdispatchers+1)) ;;
     module|referencer) ;;
     *) badrole+=("$path:$role") ;;
   esac
@@ -2164,6 +2164,12 @@ done < "$CENSUS"
 [ "$declared" -ge 40 ]; ck $? "…the registry declares the whole population, not a token row (declared: $declared)"
 [ "$dispatchers" -ge 8 ]; ck $? "…including the DISPATCH paths — a census of referencers with no dispatchers is inert (dispatchers: $dispatchers)"
 [ "$needled" -ge 8 ]; ck $? "…and their gate calls are pinned by needle, not merely named (needled: $needled)"
+# ⛔ AND A DISPATCHER ROW'S NEEDLE IS THE WHOLE POINT, SO IT CANNOT BE `-` (review P1). Without this,
+# every dispatcher needle could be changed to `-` and the suite would read GREEN: the aggregate floors
+# are satisfiable by referencer needles alone (21 needled rows, 11 of them referencers), and 40 of the
+# 51 rows use `-`, so the next author adding a dispatcher copies that pattern and ships a row that pins
+# nothing. The registry's own header states the rule; this asserts it.
+[ "$dashdispatchers" -eq 0 ]; ck $? "…and NOT ONE dispatcher row is declared without a needle — a dispatcher declared 'MUST carry a needle' and pinned by nothing is the pin this section exists to delete (needle-less dispatchers: $dashdispatchers)"
 
 
 echo
