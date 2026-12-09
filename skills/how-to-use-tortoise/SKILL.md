@@ -510,7 +510,7 @@ When connecting Points with operators, use the `label` parameter to add domain c
 |---|---|---|
 | competitors | `NAND` | These are alternatives for the same choice. Record the set, not a pair. |
 | collaborators | `none` | These are used together. A partner set carries no charge — collaboration is not evidence, and a charged partner set would collide with a competitor set over the same pair. |
-| `mutuallyExclusive` between two entities | `none` | A pair is a claim, not a market fact. To say two companies compete, put them in a set. |
+| `mutuallyExclusive` between two entities | — not a set | A pair is a claim, not a market fact, and takes no charge. To say two companies compete, put them in a set — that set IS charged `NAND`. |
 | `mutuallyExclusive` — claims only | `NAND` | "A and B can't both hold": "Issue blocks Issue" and "finding opposes option" stay CLAIM pairs and keep the pair form. Never two entities. The retired spelling `opposes` resolves here and warns. |
 
 **Three words, one per belief:** `mutuallyExclusive` (`NAND`) · `hasPart` (`IMPL`) · `hasMember` (`none`).
