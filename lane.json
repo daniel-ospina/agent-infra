@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-fix-guard-1796773855-p448776-a328fa41",
+  "_sha": "fe29a1be356a349d4800e85817cc893f6355a806",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-guard.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/guard-comment-body"
+    },
+    {
+      "kind": "sha",
+      "value": "a2b47471252e81b6f97a0d08bce0226b4dd69d7c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/fix-guard"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2700,
+  "duration_s": 2194,
+  "ended_at": 1796776049,
+  "exit_code": 143,
+  "heartbeat_at": 1796776049,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-fix-guard-1796773855-p448776-a328fa41",
+  "lease_until": 1796778749,
+  "pid": 448776,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796773855,
+  "state": "FAILED",
+  "tag": "fix-guard",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fix-guard"
+}
