@@ -502,24 +502,22 @@ When connecting Points with operators, use the `label` parameter to add domain c
 
 ### Choice sets — when several things stand in the SAME relationship
 
-`hasPart` and `addresses` describe **one** thing. When several things are alternatives, collaborators, or
-members of one arena, record the **SET**, not a pair: one source entity (your product, the market, the
-decision) plus its members. **The word you pass derives the set's charge.**
+**A single thing** gets a predicate (`hasPart`, `addresses`). **Several things standing in the same relationship** get a SET — one source entity plus its members — and the word you pass derives the set's charge:
 
-| a choice set | charge | how it reads |
+| a choice set | charge | what it says |
 |---|---|---|
-| competitors | NAND | "these are alternatives for the same choice." Record the SET, not a pair: one source entity (your product, the market, the decision) plus its members. |
-| collaborators | none | "these are used together." A partner set carries no charge — collaboration is not evidence, and a charged partner set would collide with a competitor set over the same pair. |
-| mutuallyExclusive between two entities | no | A pair is a claim, not a market fact. To say two companies compete, put them in a set. |
-| mutuallyExclusive — claims only | NAND | "A and B can't both hold"; "Issue blocks Issue", "finding opposes option" stay CLAIM pairs, which keep the pair form. Never two entities. The retired spelling opposes resolves here and warns. |
+| competitors | `NAND` | These are alternatives for the same choice. Record the set, not a pair. |
+| collaborators | `none` | These are used together. A partner set carries no charge — collaboration is not evidence, and a charged partner set would collide with a competitor set over the same pair. |
+| `mutuallyExclusive` between two entities | `none` | A pair is a claim, not a market fact. To say two companies compete, put them in a set. |
+| `mutuallyExclusive` — claims only | `NAND` | "A and B can't both hold": "Issue blocks Issue" and "finding opposes option" stay CLAIM pairs and keep the pair form. Never two entities. The retired spelling `opposes` resolves here and warns. |
 
-**Three words, one per belief:** `mutuallyExclusive` (NAND) · `hasPart` (IMPL) · `hasMember` (no charge).
+**Three words, one per belief:** `mutuallyExclusive` (`NAND`) · `hasPart` (`IMPL`) · `hasMember` (`none`).
 
-- **Write with `tortoise_choices`** — `operation: "add" | "retire" | "merge"`. ⛔ `tortoise_link_entities(relation="hasMember")` is REFUSED: a bare edge carries no set record, so the fold that computes membership would never see it.
-- **Read with `tortoise_graph_overview(section="choices", read=…)`** — `browse` (every set, with the id you pass as `set`), `competitors`, `participants` (candidates in an arena — NOT competitors), `decision` (a decision's options and what it settled).
-- **Older spellings are synonyms, not errors** — `competesWith` / `options` → `mutuallyExclusive`, `participants` / `partner` → `hasMember`. The reply echoes both (`word_echo: {asked, stored}`), so you can confirm what was actually stored.
-- **`chosen` is not a word, it is a redirect** — recording a choice is `tortoise_link_entities(relation="selectedIn")` from the option to the decision.
-- **Belief cost is per set, and grows quadratically** — a NAND set of n live members has `n + C(n,2)` couplings; IMPL has `n`; `hasMember` has `0`. A `draft` member counts in `N members` but prices no pairs until promoted.
+- **Write with `tortoise_choices`** — `operation: "add" | "retire" | "merge"`. On the SDK the same write is the underscore-private `_choice_set_write` (not a public door yet), so use the MCP tool rather than a private method. ⛔ A bare `hasMember` EDGE is refused: a membership needs its set record, so the fold that computes membership would never see a bare edge.
+- **Read with `tortoise_graph_overview(section="choices", read=…)`** — `browse` (the default: every set, with the id you pass as `set`), `competitors`, `participants` (candidates in an arena — NOT competitors), `decision` (a decision's options and what it settled).
+- **Older spellings are synonyms, not errors** — `competesWith` / `options` → `mutuallyExclusive`, `participants` / `partner` → `hasMember`. The reply echoes both (`word_echo: {asked, stored}`) so you can confirm what was actually stored.
+- **`chosen` is not a word, it is a redirect** — recording a choice is an `selectedIn` edge from the option to the decision.
+- **Belief cost is per set, and grows quadratically** — a `NAND` set of n live members has `n + C(n,2)` couplings; `IMPL` has `n`; `hasMember` has `0`. A `draft` member counts in `N members` but prices no pairs until promoted.
 
 **Direction is explicit, not label-derived.** `create_operator(..., direction="bidirectional"|"unidirectional")` (hosted: `tortoise_link_entities(relation=…, direction=…)`; self-hosted: `sdk.create_operator`) controls EP back-propagation: `bidirectional` (default) propagates both ways; `unidirectional` is source→target only. The `label` carries domain semantics only — EP reads `direction`, never the label. NAND defaults to bidirectional but also supports unidirectional.
 
