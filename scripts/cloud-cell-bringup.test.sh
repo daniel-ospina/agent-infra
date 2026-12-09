@@ -407,6 +407,30 @@ git -C "$INFRA" remote add origin "$INFRA_ORIGIN"
 git -C "$INFRA" push -q origin main
 export HARNESS_REPO="$INFRA" GIT_STUB_REAL=1
 
+# repin_from_layer_checkout — give the cell home the pin record a PROVISIONED cell really carries.
+#
+# ⛔ WHY THIS EXISTS (#4373). `cell-install.sh --install` now runs the dirty-checkout pre-flight FIRST,
+# and it grades the cell's `state/HARNESS-PIN` against THE CHECKOUT IT INSTALLS FROM: an unresolvable
+# pin is rc=2, which the installer turns into `INSTALL INCOMPLETE` (an unreachable pin is not a clean
+# checkout — that is the false-PASS class #4373 exists to close).
+#
+# This suite's pin is materialised from `$INFRA`, a throwaway repo that stands in for the harness
+# checkout, while the operational layer is installed from the runner's own agent-infra checkout — so
+# the record `check_harness_pin` leaves names a commit NO real checkout can resolve. That pairing
+# cannot occur on a cell: bring-up resolves the pin from `HARNESS_REPO`, defaulting to the very
+# `LAYER_ROOT` it installs the layer from (cloud-cell-bringup.sh, `check_harness_pin`), so a cell's pin
+# is a commit of the checkout that grades it. Where the two DO diverge (another clone of agent-infra,
+# ahead of the layer checkout) the refusal is correct and actionable — the layer would farm
+# behind-pin bytes, which is #4373 itself.
+#
+# So an arm that hands the REAL installer an already-provisioned cell home uses THIS instead of
+# inheriting the fixture repo's sha.
+repin_from_layer_checkout() {
+  mkdir -p "$T/home/.pi/agent/state"
+  printf '%s\n%s\n' "$(git -C "$HERE/.." rev-parse HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    > "$T/home/.pi/agent/state/HARNESS-PIN"
+}
+
 # br <gh-mode> <curl-mode> [extra args…] — run the REAL script with the stub toolchain. Capture rc
 # in BR_RC and combined output in BR_OUT, exactly as cloud-cell-supervisor.test.sh does.
 BR_RC=0; BR_OUT=''
@@ -1272,6 +1296,9 @@ CAPTURE_LINE='capture extension present on a cell: it blocks session_start and c
 mkdir -p "$T/home/.pi/agent/extensions/tortoise-capture"
 echo '// hand-pushed by the test' > "$T/home/.pi/agent/extensions/tortoise-capture/index.ts"
 printf '%s\n' "$TOK_BODY" > "$TOK"
+# This is a REPAIR of an already-provisioned cell, and the repair runs the real installer — so the home
+# carries the pin such a cell carries (see repin_from_layer_checkout).
+repin_from_layer_checkout
 br ok normal --check
 case "$BR_OUT" in
   *"$CAPTURE_LINE"*) ok "--check surfaces the (b) failure verbatim: $CAPTURE_LINE" ;;
