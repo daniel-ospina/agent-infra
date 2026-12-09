@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "exit_code": null,
+  "heartbeat_at": 1796843706,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fix4373-1796843706-p1216417-3632a9fb",
+  "lease_until": 1796846706,
+  "pid": 1216417,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796843706,
+  "state": "RUNNING",
+  "tag": "fix4373",
+  "worktree": "/home/cmux/agent-infra/.worktrees/wt4373"
+}
