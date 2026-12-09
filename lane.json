@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-close4367-1796791047-p2269516-0030aa22",
+  "_sha": "5df420a82a9ecdfa8776bc55e996a61d300178dc",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/close4367.log"
+    },
+    {
+      "kind": "branch",
+      "value": "close4367"
+    },
+    {
+      "kind": "sha",
+      "value": "97f2355de2e02795f76455d43e325b34785664c2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/close4367"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 1500,
+  "duration_s": 439,
+  "ended_at": 1796791486,
+  "exit_code": 0,
+  "heartbeat_at": 1796791486,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-close4367-1796791047-p2269516-0030aa22",
+  "lease_until": 1796792986,
+  "pid": 2269516,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796791047,
+  "state": "DONE",
+  "tag": "close4367",
+  "worktree": "/home/cmux/agent-infra/.worktrees/close4367"
+}
