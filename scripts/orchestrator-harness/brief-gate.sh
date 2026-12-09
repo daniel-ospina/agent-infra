@@ -185,10 +185,12 @@
 # `nonblocking-dispatch.sh` (in the FOREGROUND, before it backgrounds the worker),
 # `orch-send.sh`, `safe-send.sh`, and `pr-doctor.py` (which splices `--section` into the brief it
 # writes). `brief-gate.test.sh` §E reads the DECLARED REGISTRY of those paths
-# (`brief-gate-census.tsv`) and asserts each declared one still carries its gate call — so a declared
-# dispatch path cannot lose its gate silently. ⛔ A path added tomorrow that is NOT in the registry
-# reddens NOTHING: the membership EQUALITY that used to catch that was a content pin, deleted under
-# #4336 Part A row 1. Declaring a new dispatch path there is a choice, not something the suite infers.
+# (`brief-gate-census.tsv`) and asserts every declared DISPATCHER still carries its gate call and every
+# declared NEEDLE is still present — so a declared dispatch path cannot lose its gate silently.
+# ⛔ BOUNDED CLAIM: a file that merely MENTIONS the gate reddens nothing (the membership EQUALITY that
+# used to catch that was a content pin, deleted under #4336 Part A row 1), and declaring a new path in
+# the registry is a choice, not something this suite infers. A new LAUNCH path that spawns `pi` is still
+# caught — by `spawn-gate.test.sh`'s invoker-set equalities, not by this census.
 set -u
 
 BRIEF_GATE_REFUSED=80

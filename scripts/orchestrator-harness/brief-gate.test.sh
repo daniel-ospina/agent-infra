@@ -18,9 +18,10 @@
 #       the assertion is "the agent DID NOT RUN", not "the source contains a word".
 #   §E  the DECLARED REGISTRY (`brief-gate-census.tsv`): every declared member exists and every
 #       declared NEEDLE is still present, so a dispatch path in the registry cannot lose its gate call
-#       silently. ⛔ A dispatch path added tomorrow that is NOT in the registry does NOT redden
-#       anything — the membership EQUALITY that used to catch that was a content pin and was deleted
-#       (#4336 Part A, PIN row 1).
+#       silently. ⛔ BOUNDED CLAIM: a file added tomorrow that merely MENTIONS the gate reddens nothing
+#       here — the membership EQUALITY that used to catch that was a content pin and was deleted
+#       (#4336 Part A, PIN row 1). This census is NOT what catches a new launch path: `spawn-gate.test.sh`
+#       still pins its `pi -p` invoker sets as equalities and fails a new one BY NAME.
 #   §J  the AGREEMENT (#4152): the cheap check (`--check <file>`) and the DISPATCH PATH
 #       (`nonblocking-dispatch.sh`) are driven on the SAME brief and compared BY BYTES, so the two
 #       callers cannot give one brief two verdicts — and a refusal reports every missing requirement in
