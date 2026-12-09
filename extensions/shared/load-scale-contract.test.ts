@@ -58,8 +58,10 @@
  * LIMITS (stated, not implied — a pin that over-states its reach is the failure
  * mode this suite exists to prevent):
  *  - The reader census is ONE-DIRECTIONAL (doc ⇒ reader). A new env knob added
- *    to code without a doc row is not caught here; the only reverse pins are
- *    the scale-function read set (pin 5) and the skill-surface pin (pin 4).
+ *    to code without a doc row is not caught here; the only reverse pin is the
+ *    scale-function read set (pin 5). The skill-surface pin (pin 4) that used to
+ *    be listed here is DELETED as a prose census (#4336 Part A) — do not read
+ *    its absence as coverage.
  *    `unreadEnvTokens` is a pure predicate so a reverse check can be added later.
  *  - Pin 5 scans the EXTRACTED body of each scale function. Extracting a helper
  *    that reads a knob out of that body would evade it — the compensating pin is
@@ -635,12 +637,8 @@ function scannedFiles(): string[] {
   return [...new Set(files)];
 }
 
-/** `skills/**\/*.md` — prose surfaces that must NOT restate the numeric bands. */
-function skillMarkdownFiles(): string[] {
-  return walk(join(REPO_ROOT, "skills")).filter((f) => f.endsWith(".md"));
-}
-
-/** A restatement of the numeric load bands (what the skill must not carry). */
+/** A restatement of the numeric load bands. Kept as a PREDICATE with its own unit test (#4336 Part A,
+ * PIN row 4); the governor that ran it over every skill markdown file is deleted — see §1c. */
 const BAND_RESTATEMENT =
   /(?:\d+x\s*[<≥]|≤\s*load1|load1?\s*[<≥]\s*\d)|(?=.*\b(?:band|bands|load|scale)\b)(?=.*\b[123]x\b)(?=.*\b(?:8|16)\b)/;
 
@@ -835,18 +833,18 @@ test("the doc names the suite that pins it (a renamed pin must not leave the doc
   );
 });
 
-// ── 1c. one declaration of the band vocabulary (pin 4) ─────────────────────
+// ── 1c. the band vocabulary's shape — predicate only (#4336 Part A, PIN row 4 executed) ─────
+// ⛔ THE GOVERNOR IS GONE, THE PREDICATE STAYS. This section used to run `BAND_RESTATEMENT` over every
+// `skills/**/*.md` and fail if any file matched — a prose census whose failure mode is a FALSE POSITIVE
+// on innocent text that merely co-locates a multiplier and a number (the residual `LIMITS` names).
+// `#4336` Part A classified that governor as a PIN: it reddens on a prose EDIT, not on wrong product
+// behaviour. What it was protecting ("the doc is the only declaration of the bands") is asserted as a
+// PRODUCT property in §2 below — `the code implements exactly the bands the doc declares` compares the
+// shipped functions' literals against the doc's declared bands. A skill that restates a band number
+// cannot change what the code does.
+// The PREDICATE and its control are kept: they state the rule's shape and scan no one's prose.
 
-test("no skill restates the numeric load bands — the doc is the only declaration", () => {
-  const restating = skillMarkdownFiles().filter((f) => BAND_RESTATEMENT.test(readFileSync(f, "utf-8")));
-  deepEqual(
-    restating.map((f) => f.slice(REPO_ROOT.length + 1)),
-    [],
-    "a skill restates the band numbers; point at docs/ops/load-policy.md §6 instead (#1073)"
-  );
-});
-
-test("mutation control: the band-restatement predicate fires on the old wording", () => {
+test("the band-restatement predicate recognises the old wording (unit test, no prose scan)", () => {
   ok(BAND_RESTATEMENT.test("(loadScaledBound: 1x <8, 2x 8–15, 3x ≥16; TASK_LOAD_SCALE_OFF=1 bypasses)"));
   ok(BAND_RESTATEMENT.test("2x at `8 ≤ load1 < 16`"));
   // prose restatements that carry no operator (the false-PASS class)
