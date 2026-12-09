@@ -1384,6 +1384,20 @@ jobs:
         # suppress the other (the rule every sibling suite here follows).
         # Zero-dep, ~5s.
         run: node extensions/main-worktree-guard/test-653-delete-target.mjs --mutations
+      - name: main-worktree-guard #3243 census trust model (P1-1 hatch, P1-2 inert classifier)
+        timeout-minutes: 4
+        # The census is the INSTRUMENT this PR uses to refuse a regression, so its
+        # own trust model has to be a red check, not a claim: before this suite,
+        # dropping the `PI_SESSION_ID` strip or the marker snapshot restored both
+        # review P1s with no failing check anywhere (the `extensions/*/test*.mjs`
+        # glob lives in ci-main.yml, which has no `pull_request` trigger).
+        # Drives the SHIPPED census as a child process against hermetic fixtures,
+        # both directions each time: an ACTIVE marker → exit 2 with no artifact; a
+        # marker that appears BETWEEN legs → exit 1; an EXPIRED or SIBLING marker →
+        # still measures (over-blocking is its own defect); a classify-git shim
+        # that LOADS but is short → exit 2; and a healthy guard → exit 0 with a
+        # real pair. Zero-dep (`node:*` + the `git` binary), ~4s.
+        run: node extensions/main-worktree-guard/test-census-3243.mjs
       - name: main-worktree-guard hub working-tree SWEEP detection (#718)
         # Sized from this step's own documented wall clock (~16s: a dozen deliberate `pause(1600)`
         # bursts inside the arms), NOT from a 12-run p90 — the step landed on main today (#3781), so

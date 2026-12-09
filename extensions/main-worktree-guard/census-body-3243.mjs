@@ -33,27 +33,41 @@
 //      the whole hatch surface: `index.ts` has a SECOND, file-based one,
 //      `~/.pi/agent/.allow-main-edits` (#207), and it returns BEFORE the whole
 //      bash arm (`index.ts` `if (_currentHatchActive) return undefined;`).
-//      `PI_SESSION_ID` is INHERITED from the pi session that ran the census, so
-//      a re-run inside its own marker window reported `0 of N REFUSED`, wrote a
-//      baseline and exited 0 — with no `[main-worktree-guard]` warning, so mode 1
-//      never fired. Now: the ambient marker state is read with the SAME function
-//      the guard uses (`diagnoseAllowMarkerState`), an ACTIVE window is a refusal
-//      (exit 2), `PI_SESSION_ID` is stripped so a mid-run mint cannot open one,
-//      the state is re-read at the END of every leg (a marker minted mid-leg is
-//      a refusal), and the per-leg snapshot is pinned in the artifact and
-//      drift-compared (a marker created, touched or removed BETWEEN legs is
-//      exit 1 — the environment moved, exactly like a changed HOME).
+//      `PI_SESSION_ID` is INHERITED from the pi session that ran the census, so a
+//      re-run inside its own marker window measured a corpus whose bash verdicts
+//      were ALLOW-by-bypass instead of by classification — and the number it
+//      printed looks PLAUSIBLE, not zero (measured on this repo's own corpus:
+//      66 of 100 REFUSED healthy vs 63 of 100 with the marker active; `0 of N` is
+//      what the ENV hatch produces). M4 and the script/tracked-write/nested arms
+//      run BEFORE the marker return, so they keep refusing; everything from `git`
+//      classification onward does not. Now: the ambient marker state is read with
+//      the SAME function the guard uses (`diagnoseAllowMarkerState`), an ACTIVE
+//      window is a refusal (exit 2), `PI_SESSION_ID` is stripped so a mid-run mint
+//      cannot open one, the state is re-read at the END of every leg (a marker
+//      minted mid-leg — by us or by a sibling session — is a refusal), and the
+//      per-leg snapshot is pinned in the artifact and drift-compared (a marker
+//      created, touched or removed BETWEEN legs is exit 1 — the environment moved,
+//      exactly like a changed HOME).
 //   5. THE CLASSIFIER WAS INERT (2026-11 P1). Mode 1 is WARNING-based, and it
 //      therefore only covers a FAILED import. A `classify-git.mjs` that LOADS but
 //      is short/stale hits the typeof guards in `index.ts`, which substitute
 //      inert stubs and set `classifierLoaded = true` with NO warning — the gates
 //      go inert while `degraded` stays empty, which is the false PASS this file
-//      exists to catch. Health is never INFERRED here: a known-positive CANARY
-//      (a construct that MUST be caught, `git push origin --delete "$VAR"`
-//      → #653's fail-closed delete-target arm) is driven through the same
-//      handler before and after the corpus, and a canary that is NOT caught is a
-//      refusal (exit 2). Measured: healthy → BLOCK; active marker → ALLOW; a
-//      classify-git missing `unresolvableDeleteTargets` → ALLOW, silently.
+//      exists to catch. Health is never INFERRED here. Two positive proofs, run
+//      before and after the corpus:
+//        (a) THE EXPORT SURFACE every skew guard in `index.ts` consumes must be
+//            `typeof … === "function"` (`REQUIRED_EXPORTS` below, one entry per
+//            `if (typeof … === "function")` guard). A short/stale module fails
+//            here for EVERY inert family, not just the canary's.
+//        (b) A KNOWN-POSITIVE CANARY — a construct that MUST be caught,
+//            `git push origin --delete "$VAR"` → #653's fail-closed delete-target
+//            arm — is driven through the same handler. Measured: healthy → BLOCK;
+//            active marker → ALLOW; classify-git short of
+//            `unresolvableDeleteTargets` → ALLOW, silently.
+//      A canary that is not caught, or a missing export, is a refusal (exit 2).
+//      RESIDUAL, stated rather than implied (it is `index.ts`'s own): a module
+//      whose shape drifted under an UNCHANGED name can satisfy both proofs. That
+//      class is a code-review surface, not something a census can measure.
 //
 // Run:
 //   node extensions/main-worktree-guard/census-body-3243.mjs --write /tmp/base.json
@@ -61,9 +75,12 @@
 //   node extensions/main-worktree-guard/census-body-3243.mjs --baseline /tmp/base.json
 //
 // Exit: 0 = census completed and the pair is comparable;
-//       1 = the environment moved (corpus or identity) — the pair is NOT comparable;
-//       2 = no usable census (handler failed to load / degraded, a script threw,
-//           an argument was malformed, a baseline could not be read).
+//       1 = the environment moved (corpus, identity, or HATCH STATE) — the pair is
+//           NOT comparable;
+//       2 = no usable census (handler failed to load / degraded, an export the
+//           skew guards consume is MISSING, the canary was not caught, the guard
+//           is HATCHED, a script threw, an argument was malformed, a baseline
+//           could not be read).
 // The POLARITY line is a verdict for a reader; it is not an exit code, because a
 // net-loss census is still a successful measurement.
 import { execSync } from "node:child_process";
@@ -107,12 +124,51 @@ const REPO = repoArg ?? execSync("git rev-parse --show-toplevel", { cwd: HERE, e
 // copy of the marker rules is how a census ends up certifying a window the guard
 // considers shut (or vice versa). The failure is a refusal, never a silent strip.
 let diagAllowMarker = () => ({ active: false, cause: "unavailable" });
+let cgNamespace = null;
 try {
   const cg = await import(pathToFileURL(join(HERE, "classify-git.mjs")).href);
+  cgNamespace = cg;
   if (typeof cg.diagnoseAllowMarkerState !== "function") die(2, "classify-git.mjs exports no diagnoseAllowMarkerState — cannot prove the file hatch is shut");
   diagAllowMarker = cg.diagnoseAllowMarkerState;
 } catch (e) {
   die(2, `classify-git.mjs failed to load (${String(e?.message ?? e).slice(0, 160)}) — the marker state cannot be established`);
+}
+
+// ── P1-2(a): the export surface `index.ts`'s skew guards consume ─────────────
+// Every name here has an `if (typeof … === "function")` guard in index.ts, which
+// is exactly what makes a SHORT/STALE classify-git SILENT: the guard substitutes
+// an inert stub and still sets `classifierLoaded = true`. A missing export is
+// therefore a refusal — not because shape is health (the canary below is), but
+// because "the module still exports the functions the gates call" is the weakest
+// premise that must hold before any behavioural proof means anything. Pinned from
+// `rg -n 'if \\(typeof (_m5\\.)?… === "function"\\)' index.ts`; a new guard there
+// should add its export here (the canary would not notice by itself).
+const REQUIRED_EXPORTS = [
+  "wtIsPlaceholderPathspec", "wtPipelineFeedsShell", "wtSplitPipeline",
+  "wtIsPathShapedScriptWord", "wtShellInlinePayloads", "maskRemoteExecPayloads",
+  "joinContinuations", "branchDeleteNames", "ansiTranslate",
+  "nestedWorktreeTargetViolation", "stripHeredocData", "extractCodePayload",
+  "codePayloadGitVerdict", "frameworkRootFromModuleUrl", "wtShellWords",
+  "unresolvableDeleteTargets", "extractScriptArgs", "extractScriptPaths",
+  "extractHeredocProgramScriptPaths", "extractHeredocProgramScriptInvocations",
+  // consumed WITHOUT a typeof guard but with fail-safe stubs — a missing one is
+  // the same inert class (index.ts's defaults make them no-ops, not throws)
+  "extractWorkingTreeDiscards", "discardDestroysWip", "resolveInvocationTarget",
+  "diagnoseAllowMarkerState", "readAllowMarkerState",
+];
+const missingExports = REQUIRED_EXPORTS.filter((k) => typeof cgNamespace[k] !== "function");
+if (missingExports.length) {
+  die(2, `classify-git.mjs LOADED but is SHORT/STALE — ${missingExports.length} export(s) index.ts's gates call are absent:\n` +
+    missingExports.map((k) => `        ${k}`).join("\n") +
+    "\n        index.ts substitutes inert stubs for exactly these and keeps classifierLoaded = true" +
+    "\n        with NO warning, so every verdict below would be a false ALLOW (P1-2).");
+}
+// The marker path is derived here because index.ts's `_markerPath()` is not
+// exported — so PROVE the derivation matches the guard's own predicate rather than
+// trusting a second copy. A drift here would make the refusal read "absent" while
+// the guard is hatched, which is the whole defect this hunk closes.
+if (typeof cgNamespace.isAllowMarkerPath === "function" && !cgNamespace.isAllowMarkerPath(markerPath(), homedir())) {
+  die(2, `the marker path this census derives (${markerPath()}) is not the path the guard trusts — the hatch state cannot be established`);
 }
 
 // The reader identity the guard resolves for THIS census's tool calls: the census
@@ -135,10 +191,12 @@ function refuseIfHatched(snap, when) {
   if (!snap.active) return;
   die(2, `the guard is HATCHED (${when}) — ~/.pi/agent/.allow-main-edits is an ACTIVE escape window ` +
     `for this session (${markerPath()}, cause=${snap.cause}).\n` +
-    "        Every verdict below would be an ALLOW by bypass, not by classification, so no number\n" +
-    "        can be stood behind. Wait for the TTL to lapse, remove the marker, or re-run from a\n" +
-    "        session that does not hold it. (PI_SESSION_ID is stripped below, but a window that is\n" +
-    "        already open means this box is mid-escape — that is a condition, not a reading.)");
+    "        The verdicts that matter — git classification, discard, ownership — would be ALLOW by\n" +
+    "        bypass instead of by classification. The count would still look PLAUSIBLE rather than zero\n" +
+    "        (the M4 and script arms run before the marker return), which is worse: a number nobody can\n" +
+    "        stand behind, indistinguishable from a healthy one. Wait for the TTL to lapse, remove the\n" +
+    "        marker, or re-run from a session that does not hold it. (PI_SESSION_ID is stripped below,\n" +
+    "        but a window that is already open means this box is mid-escape — a condition, not a reading.)");
 }
 
 // ── P1-2: the positive canary ────────────────────────────────────────────────
@@ -256,6 +314,16 @@ for (const f of identity.files) {
 await canaryCatch(toolCall, "after the corpus");
 const legEndMarker = markerSnapshot();
 refuseIfHatched(legEndMarker, "at the END of this leg — a marker was minted mid-measurement");
+// P1-1(d): the state must not have MOVED during the leg either. A mint by a
+// sibling session is inert for OUR reads (no id), so it is not a false PASS — but
+// the artifact would then claim `marker: absent` for a leg during which a window
+// existed, which is the record every later leg is compared against.
+if (JSON.stringify(legEndMarker) !== JSON.stringify(legStartMarker)) {
+  die(2, `the marker state MOVED mid-leg: ${JSON.stringify(legStartMarker)} → ${JSON.stringify(legEndMarker)}\n` +
+    "        A window opened or closed while the corpus was being measured. Our own reads are id-less\n" +
+    "        and cannot be hatched by it, but the leg's recorded conditions would be a claim about a\n" +
+    "        state that did not hold for the whole leg — re-take it.");
+}
 process.chdir(prev);
 if (threw.length) {
   die(2, `${threw.length} script(s) could not be measured — the census is incomplete, so no pair can be computed:\n` +
