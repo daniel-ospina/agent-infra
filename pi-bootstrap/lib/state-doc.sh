@@ -11,6 +11,13 @@
 # no preamble at all, so a rule added to it reached one box out of five, and `mandate-preflight` reported
 # `MISSING` on every dispatch on the other four (agent-infra#4319).
 #
+# ⛔ N DOCUMENTS, ONE LEG — and it was written general on purpose. The SECOND reader of this same defect is
+# `TORTOISE-GRAPH-BRIEF.md` (named by `mandate-preflight.sh`, ordered by tortoise's `AGENTS.md` skill table,
+# and the graph's write path per `skills/research/SKILL.md`): no copy of it existed on any box either. It is
+# delivered by adding a ROW to `state_doc_srcs_rel` in `pi-bootstrap/setup.sh` — this file needed no change
+# for it, which is the property to preserve: a per-document install, verify or backup path is how one leg
+# becomes two, and two legs are how a Mac and a cell come to disagree about what "installed" means.
+#
 # WHAT A "state document" IS, AND WHY IT IS NOT A FARMED SCRIPT. It is an instruction surface that is
 # SHIPPED (authored in this repo, identical on every box) but READ from `$DEST/state/`, because that is
 # the path the readers resolve — `mandate-preflight.sh` derives it from `$CELL_HOME/.pi/agent/state`.
