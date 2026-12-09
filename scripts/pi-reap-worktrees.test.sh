@@ -348,6 +348,29 @@ cat >"$T/bin/gh" <<'SHIM'
 # FAKE_GH_EXIT carries an ARBITRARY exit code, so the auth arm (gh documents 4 as "requires
 # authentication") is testable — a real cell failure that `exit 1` cannot express.
 [ -n "${FAKE_GH_EXIT:-}" ] && exit "$FAKE_GH_EXIT"
+# ⛔ A PER-HEAD QUERY ANSWERS FOR ONE HEAD (#4371). `--head <ref>` is what the pass uses when the
+# bulk read was truncated or failed, and the whole fix rests on it being EXACT — so the shim models
+# that: only the rows whose headRefName IS that ref come back. A fixture that wants a head answered
+# differently from the bulk view sets FAKE_GH_PRS for the bulk and FAKE_GH_HEAD_PRS for this path.
+case " $* " in
+    *" --head "*)
+        _href=""; _prev=""
+        for _a in "$@"; do [ "$_prev" = "--head" ] && _href="$_a"; _prev="$_a"; done
+        _src="${FAKE_GH_HEAD_PRS-${FAKE_GH_PRS:-}}"
+        printf '%s\n' "$_src" | awk -F'\t' -v r="$_href" 'NF && $1 == r'
+        exit 0 ;;
+esac
+# The DERIVED bound's input: an exact total across all states. FAKE_GH_TOTAL_RC drives the
+# derivation-unavailable arm without failing anything else.
+case " $* " in
+    *"search/issues"*)
+        [ -n "${FAKE_GH_TOTAL_RC:-}" ] && exit "$FAKE_GH_TOTAL_RC"
+        printf '%s\n' "${FAKE_GH_TOTAL:-}"
+        exit 0 ;;
+    *"/commits/"*)
+        printf '%s\n' "${FAKE_GH_COMMIT_PRS:-}"
+        exit 0 ;;
+esac
 # FAKE_GH_PRS is the POST-#2721 shape — one PR per line as `headRefName<TAB>headRefOid<TAB>
 # state<TAB>number` — which is what `--state all --json …` returns. FAKE_GH_REFS is the
 # pre-#2721 shape (bare head refs, implicitly OPEN); both are supported because the script
