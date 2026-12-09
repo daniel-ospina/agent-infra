@@ -26,12 +26,13 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, copyFi
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { reportVerdict } from "../shared/verdict.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CENSUS = join(HERE, "census-body-3243.mjs");
 const SID = "census-test-session-id";
 
-let pass = 0, fail = 0;
+let pass = 0, fail = 0, skip = 0;
 function expectTrue(label, cond, detail = "") {
   if (cond) { pass++; console.log(`  ✅ ${label}`); }
   else { fail++; console.log(`  ❌ ${label}${detail ? ` — ${detail}` : ""}`); }
@@ -165,6 +166,7 @@ async function main() {
     console.log("\nE. P1-2 — classify-git LOADS but is short/stale");
     const short = shortClassifierTree(root);
     if (!short.ok) {
+      skip++;
       console.log("  ⏭  E skipped — this platform cannot symlink ../shared into the copy");
     } else {
       const e1 = spawnSync(process.execPath, [short.census, "--repo", repo, "--write", join(root, "short.json")], {
@@ -185,5 +187,11 @@ async function main() {
 }
 
 await main();
-console.log(`\n${fail === 0 ? "✅" : "❌"} test-census-3243: ${pass} passed, ${fail} failed`);
-process.exit(fail === 0 ? 0 : 1);
+// ONE attributable aggregate through the shared emitter (#2723). This suite is a
+// `ci.yml` step, so the merge rail builds this PR's failing set from this line:
+// a hand-rolled `✅/❌ N passed, M failed` carries no `runner::` identity, and the
+// rail then refuses the PR BLIND instead of naming the failure. `reportVerdict`
+// RETURNS the code and the caller owns `process.exit` (`verdict.mjs`), so the
+// exit status stays exactly what it was: a suite that prints ❌ exits non-zero.
+const code = reportVerdict("test-census-3243", pass, fail, { skip });
+process.exit(code);
