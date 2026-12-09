@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-finish-reaper-1796841180-p249134-b6ba66fb",
+  "_sha": "cb08821f15300248bcc6ee73b7ed79b186a10540",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/finish-reaper.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4336-reaper-inert-trigger"
+    },
+    {
+      "kind": "sha",
+      "value": "0033420ae7a97401aad7bb88be78c535b2e0efb6"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/fix-reaper"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2600,
+  "duration_s": 387,
+  "ended_at": 1796841567,
+  "exit_code": 0,
+  "heartbeat_at": 1796841567,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-finish-reaper-1796841180-p249134-b6ba66fb",
+  "lease_until": 1796844167,
+  "pid": 249134,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796841180,
+  "state": "DONE",
+  "tag": "finish-reaper",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fix-reaper"
+}
