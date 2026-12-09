@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-plumb4367-1796789398-p2020065-d2155fb6",
+  "_sha": "e00bde4cdac3d797b498c09f166ccf9b0fd84fac",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/plumb4367.log"
+    },
+    {
+      "kind": "branch",
+      "value": "plumb4367"
+    },
+    {
+      "kind": "sha",
+      "value": "97f2355de2e02795f76455d43e325b34785664c2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/plumb4367"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2700,
+  "duration_s": 1604,
+  "ended_at": 1796791002,
+  "exit_code": 0,
+  "heartbeat_at": 1796791002,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-plumb4367-1796789398-p2020065-d2155fb6",
+  "lease_until": 1796793702,
+  "pid": 2020065,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796789398,
+  "state": "DONE",
+  "tag": "plumb4367",
+  "worktree": "/home/cmux/agent-infra/.worktrees/plumb4367"
+}
