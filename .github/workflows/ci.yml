@@ -1388,10 +1388,11 @@ jobs:
         # 2 min, NOT 4 (`check-workflow-bounds.mjs`, agent-infra#2055): `jobs.verify`
         # carries no job-level bound, so its step bounds must SUM to < 360 or the
         # last of them can never fire — the job-level `cancelled` is NON-RED to the
-        # rail and pre-empts the red step that actually hung. The 75 step bounds
-        # summed to 361 with this step at 4 (359 before it), which is the violation
-        # this comment exists to keep from recurring: the suite is ~4 s locally, so
-        # 2 min is still ~30x headroom. Re-measure the sum if you raise this.
+        # rail and pre-empts the red step that actually hung. Measured: the 74
+        # step bounds before this step existed summed to 357; this step at 4 took
+        # them to 361 (75 steps); at 2 the sum is 359, which is the fix. That
+        # margin is the whole point — 359 < 360, so all 75 bounds are reachable.
+        # Re-measure the sum if you raise this.
         timeout-minutes: 2
         # The census is the INSTRUMENT this PR uses to refuse a regression, so its
         # own trust model has to be a red check, not a claim: before this suite,
