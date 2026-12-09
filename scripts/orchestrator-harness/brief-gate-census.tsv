@@ -1,0 +1,89 @@
+# brief-gate-census.tsv — the DECLARED population of files that touch the brief gate.
+#
+# ⛔ THIS IS A DECLARATION, NOT A MEMBERSHIP EQUALITY (#4336 Part A, PIN row 1, executed).
+# It replaces a 47-string constant in `brief-gate.test.sh` that was compared for EXACT equality against
+# every file under `scripts/`, `templates/` and root `AGENTS.md` that merely MENTIONS `brief-gate.sh`.
+# That equality was a content pin: it reddened on `ADDED: <any new test that names the gate>` — not a
+# product defect — it had already reddened for `fix-one-brief.test.sh`, and the constant had drifted to
+# 51 entries while its quote in the comments still read 47. "A new dispatch path must declare itself"
+# is a PERMISSION question; a path list cannot stand in for it.
+#
+# WHAT THE SUITE ASSERTS NOW (`brief-gate.test.sh` §E), and it is the direction that IS a product
+# assertion:
+#   1. every declared member exists on disk          → a declaration cannot name a file that is gone
+#   2. every declared member carries a REASON        → this cannot rot into a bare name list
+#   3. every declared NEEDLE is still present        → a dispatch path cannot silently lose its gate call
+#   4. the registry declares the whole population    → floors on total rows and on dispatcher rows, so
+#                                                      a token row cannot make the census read green
+#
+# COLUMNS (TAB-separated, order matters):
+#   path    repo-relative path
+#   role    module | dispatcher | referencer
+#             module     = the gate itself / its library
+#             dispatcher = calls the gate immediately before starting work; MUST carry a needle
+#             referencer = names the gate (fixture renderer, reporter, doc, suite); may carry a needle
+#   needle  a literal the file must still contain, or `-` for none. This is the half that catches a
+#           caller whose gate line was deleted while its comment stayed.
+#   reason  what this entry IS. Free text, one clause; asserted non-empty.
+#
+# ADDING A MEMBER IS NOT REQUIRED TO ADD A ROW HERE unless you want the needle assertion for it — this
+# file is not an allowlist, and a new file that mentions the gate does not redden anything. Adding a
+# row IS required if you want that file's gate call pinned.
+#
+# STATED LIMIT, unchanged from the equality it replaces: this population is REFERENCERS under
+# `scripts/` + `templates/` + `AGENTS.md`. A suite that drives `run_agent` (or a dispatcher) through a
+# fixture WITHOUT naming the gate is invisible here — `tests/pi-shim/run.sh` was exactly that, and it
+# was red for a missing brief fixture no census could have caught.
+#
+#path	role	needle	reason
+AGENTS.md	referencer	-	the root instruction file orders the dispatch pass; it names the gate so a lane can run it
+scripts/check-farm-drift.sh	referencer	-	the farm's drift check names the gate among the modules it compares
+scripts/cloud-cell-supervisor.sh	referencer	-	the cell supervisor names the gate when it reports a box's harness state
+scripts/harness-apply-pass.sh	referencer	-	REFERENCER, prose only: lists the gate among helpers "merged on main and INERT here"; dispatches nothing
+scripts/orch-send.sh	dispatcher	--check -	the pane-order sender validates a brief before it sends it
+scripts/orchestrator-harness/ARCHITECTURE.md	referencer	-	the harness architecture doc describes the gate's contract
+scripts/orchestrator-harness/README.md	referencer	-	the harness README documents the gate
+scripts/orchestrator-harness/adopt-fix.sh	referencer	AGENT_BRIEF_REFUSED	REPORTS the gate's refusal by name; never dispatches without it (the gate runs in fix-one/lane first)
+scripts/orchestrator-harness/ai-drainer.sh	referencer	brief-gate.sh	dispatches through nonblocking-dispatch, which gates in the foreground before launching
+scripts/orchestrator-harness/ai-drainer.test.sh	referencer	-	suite; renders fixtures against the gate's contract
+scripts/orchestrator-harness/brief-gate.sh	module	brief_gate_section	THE GATE: the one source of the canonical brief block and of every refusal
+scripts/orchestrator-harness/capacity-transfer.test.sh	referencer	--section lane	suite; renders its brief fixture FROM this validator so it grades the shipped contract
+scripts/orchestrator-harness/check-single-source.sh	referencer	-	the single-source instrument lists the gate among the harness files whose fork it detects
+scripts/orchestrator-harness/claim-reaper.sh	referencer	-	the reaper names the gate when it explains what a released claim did not do
+scripts/orchestrator-harness/claim-reaper.test.sh	referencer	-	suite for the reaper; names the gate in its fixture prose
+scripts/orchestrator-harness/claims.sh	referencer	-	the claim registry names the gate when it describes the dispatch population
+scripts/orchestrator-harness/disk-admission.test.sh	referencer	-	REFERENCER by comment only: records WHY it declined a `--section fixer` option (the flag belongs to the gate)
+scripts/orchestrator-harness/fix-one-brief.test.sh	referencer	--section fixer	suite; renders the fixer brief the way fix-one.sh builds it (real section spliced into the real heredoc)
+scripts/orchestrator-harness/fix-one.sh	dispatcher	--section fixer	the fixer launcher renders the fixer contract and refuses without it
+scripts/orchestrator-harness/fixtures/mutation-attribution/README.md	referencer	-	fixture doc: names the gate where a suite author copies the mutation-attribution shape from
+scripts/orchestrator-harness/fixtures/mutation-attribution/verdict-attribution.md	referencer	-	fixture doc: same, for the verdict shape
+scripts/orchestrator-harness/gh-auth.test.sh	referencer	--section lane	suite; its run_lane arms drive the real spawn-gate, which refuses a non-compliant brief with 80
+scripts/orchestrator-harness/install.sh	referencer	-	the installer ships the gate and names it among the files a box must carry
+scripts/orchestrator-harness/key-gate.sh	referencer	-	the key gate names the brief gate among the pre-dispatch checks
+scripts/orchestrator-harness/lane-bound.test.sh	referencer	-	suite; names the gate in its lane-bound fixture prose
+scripts/orchestrator-harness/lane.sh	dispatcher	--section lane	the lane launcher renders the lane contract and refuses without it
+scripts/orchestrator-harness/mandate-preflight.sh	referencer	-	the mandate disclosure names the gate among the state docs it reports on
+scripts/orchestrator-harness/mandate-preflight.test.sh	referencer	-	suite for the mandate disclosure; names the gate in its fixtures
+scripts/orchestrator-harness/merge-one.sh	dispatcher	--section reviewer	the reviewer dispatcher renders the reviewer contract and refuses without it
+scripts/orchestrator-harness/mutation-attribution.test.sh	referencer	-	suite that DRIVES the gate's mutation parser
+scripts/orchestrator-harness/nonblocking-dispatch.sh	dispatcher	--check	the async dispatcher validates the authored brief in the foreground before launching
+scripts/orchestrator-harness/nonblocking-dispatch.test.sh	referencer	-	suite; drives the dispatcher's gate-carrying path with a stub pi
+scripts/orchestrator-harness/pr-sickness.sh	dispatcher	--section fixer	revalidates the fixer contract on THIS box before it spends a fixer
+scripts/orchestrator-harness/pr-sickness.test.sh	referencer	brief_gate_probe	suite; calls the module's own probe in a subshell, both directions
+scripts/orchestrator-harness/reviewer-preflight.test.sh	referencer	-	suite for the reviewer preflight; names the gate in its fixtures
+scripts/orchestrator-harness/selftest.sh	referencer	-	the harness selftest runs the gate's suite and names it
+scripts/orchestrator-harness/spawn-gate.sh	dispatcher	brief_gate_run	run_agent runs the gate before it spawns any writer — the seam every dispatcher above goes through
+scripts/orchestrator-harness/spawn-gate.test.sh	referencer	brief-gate.sh	suite; asserts the refusal codes the gate and its callers agree on
+scripts/orchestrator-harness/wip-rescue-exit.test.sh	referencer	-	suite; names the gate in its rescued-work fixture prose
+scripts/orchestrator-harness/worker-supply.sh	referencer	--check	the supervisor revalidates a cached brief with the gate's own `--check` before it spends a worker
+scripts/orchestrator-harness/worker-supply.test.sh	referencer	--section worker	suite; renders its healthy-path fixture by CALLING the gate, then preconditions on admission
+scripts/pr-doctor.py	dispatcher	brief-gate.sh	resolves the gate's four homes and renders the brief from it rather than copying the text
+scripts/record-review.sh	referencer	-	the review recorder names the gate among the artifacts a reviewer's attestation reads
+scripts/record-review.test.sh	referencer	-	suite for the recorder; names the gate in its fixtures
+scripts/review-pr.sh	dispatcher	--mutation-missing	renders the mutation section for the reviewer and re-validates the artifact before it posts
+scripts/safe-send.sh	dispatcher	--check	the safe sender validates a brief before it sends it
+scripts/test_cmux_dispatch_path.py	referencer	-	suite; drives the real safe-send end to end and asserts the gate's refusal BY ITS MESSAGE
+scripts/test_cmux_payload.py	referencer	--section lane	suite; asks the gate for the research contract its dispatch fixtures must carry
+scripts/test_pr_doctor.py	referencer	-	suite for pr-doctor; names the gate in its fixtures
+templates/AGENTS.base.md	referencer	-	the consumer-repo instruction base carries the dispatch contract the gate enforces
+templates/LANE-BRIEF.md	referencer	-	the authored brief template a controller copies; must itself be a compliant brief

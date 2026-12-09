@@ -96,9 +96,14 @@ function runLint(args, cwd) {
 // ── (a) fixture verdict parity (validator-only) ─────────────────────────────
 section("fixture verdict classes match expected");
 
+// ⛔ NO VERSION LITERAL HERE (#4336 Part A, PIN row 2). This suite used to assert
+// `PI_VERSION_PIN === "0.85.1"` — a constant equal to itself, which reddened on every pi upgrade
+// and told you nothing about behaviour. The real invariant (the fixture corpus runs under the pi
+// the bundle pins) is guard (h)/(i) in `scripts/check-pi-pin-lockstep.mjs`, which reads the pin
+// itself as the anchor. The pin is still printed in this test's NAME, so a reader sees which pi
+// the matrix was validated against without an assertion that can only drift.
 test(`FIXTURES module loads (${FIXTURES.length} fixtures, pi pin ${PI_VERSION_PIN})`, () => {
   assert.ok(FIXTURES.length >= 100, "matrix should cover every enumerated class");
-  assert.equal(PI_VERSION_PIN, "0.85.1");
 });
 
 for (const fx of FIXTURES) {
