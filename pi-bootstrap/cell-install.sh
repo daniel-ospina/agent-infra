@@ -1976,6 +1976,30 @@ read_declared_farm_rel_paths() {   # $1 = rows, as emitted by read_farm_set
   return 0
 }
 
+# ── 0. THE DIRTY-CHECKOUT PRE-FLIGHT (#4373) ─────────────────────────────────
+# Runs FIRST in `--install`, before `install_farms` and therefore long before `install_unfarm`'s
+# `farm_check_declared_shrink`. ORDERING IS THE FIX: on `pi-cell-2` (measured 2026-12-09) one staged
+# file made `git checkout --detach <pin>` abort, the harness stayed 147 commits behind its pin, and
+# the shrink check then named the wrong defect — "modules was DECLARED and INSTALLED here … now
+# NEITHER farmed NOR retired" — with an OPPOSITE remedy (declare it retired) that would have
+# deleted an artifact the repo still ships. Same rule as setup.sh, one implementation
+# (`pi-bootstrap/lib/pin-preflight.sh`), so a cell and a laptop cannot disagree about it.
+install_pin_preflight() {
+  local lib="$INFRA_ROOT/pi-bootstrap/lib/pin-preflight.sh"
+  if [ ! -f "$lib" ]; then
+    die "the dirty-checkout pre-flight ($lib) is missing from this checkout, so a tree pinned in place by a dirty file would farm bytes that are not the pin's while this install reported success (#4373). Install from a complete checkout"
+  fi
+  # shellcheck source=lib/pin-preflight.sh
+  . "$lib"
+  if ! pin_preflight "$INFRA_ROOT" "$DEST/state/HARNESS-PIN"; then
+    printf '⛔ INSTALL INCOMPLETE — nothing was installed, and this checkout is NOT at its pin.\n' >&2
+    printf '   The path(s) above are what refuse the move; committing or preserving them is the whole fix.\n' >&2
+    printf '   Preserve them somewhere first (a wip branch) — do NOT discard a change to make this pass:\n' >&2
+    printf '   it may be the only copy, and this install cannot judge its worth. Then re-run.\n' >&2
+    exit 1
+  fi
+}
+
 install_unfarm() {
   local rows
   rows="$(read_farm_set)" || die "the declared farm set could not be read from setup.sh (see above)"
@@ -3200,6 +3224,7 @@ main() {
 
   if [ "$MODE" = "--install" ]; then
     mkdir -p "$DEST" || die "cannot create $DEST"
+    install_pin_preflight
     install_farms
     install_extensions
     install_extension_deps
