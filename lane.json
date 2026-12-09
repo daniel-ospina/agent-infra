@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-done-4367-1796782377-p2924854-f906709f",
+  "_sha": "f5e8db74085afa0b02c604f1b2bff34e9e2ca826",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/done-4367.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/guard-comment-body"
+    },
+    {
+      "kind": "sha",
+      "value": "ab141848d16d943f722b54c3ba85e7d89b991a02"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/fix-guard"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 1600,
+  "duration_s": 1061,
+  "ended_at": 1796783438,
+  "exit_code": 0,
+  "heartbeat_at": 1796783438,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-done-4367-1796782377-p2924854-f906709f",
+  "lease_until": 1796785038,
+  "pid": 2924854,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796782377,
+  "state": "DONE",
+  "tag": "done-4367",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fix-guard"
+}
