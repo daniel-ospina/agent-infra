@@ -39,8 +39,11 @@
 #     distinguish a work order from a one-line provider probe (`scripts/cloud-cell-bringup.sh:342`
 #     asks the model to "reply with OK"), so a gate here would refuse the box's own health probe, and
 #     any name/heuristic list that told them apart would be the bypass the next caller hides behind;
-#     the dispatch entry points are enumerated AND asserted as an equality by brief-gate.test.sh
-#     instead, so a new path reddens a test rather than drifting in unvalidated. (b) THE `task` TOOL
+#     the dispatch entry points are DECLARED in `brief-gate-census.tsv` and each declared dispatcher's
+#     gate call is asserted to still be present — so a DECLARED path cannot lose its gate silently.
+#     A file that merely MENTIONS the gate now reddens nothing (the membership equality is deleted under
+#     #4336 Part A row 1) — but a new LAUNCH path is still caught, and loudly, by THIS suite's
+#     `pi -p` invoker-set equalities (:28-29 above), which is the half that was never a pin. (b) THE `task` TOOL
 #     resolves its child through `process.execPath`, not PATH (see the spawn-point limits below), and
 #     a TS-native rule set would be a SECOND implementation of the validator — the thing #2258's
 #     "one implementation" requires it not have. Both are named residuals, not oversights.

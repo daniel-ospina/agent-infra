@@ -16,9 +16,12 @@
 #       `merge-one.sh`'s own run_agent, `nonblocking-dispatch.sh` (foreground), `orch-send.sh`,
 #       `safe-send.sh`, and `pr-doctor.py`'s generated brief — each driven with a stub `pi`/`cmux`, so
 #       the assertion is "the agent DID NOT RUN", not "the source contains a word".
-#   §E  the census: the files that touch the gate are an EQUALITY, so a dispatch path added tomorrow
-#       without one reddens this suite instead of drifting in unvalidated (the shape
-#       spawn-gate.test.sh already uses for `pi -p` invokers).
+#   §E  the DECLARED REGISTRY (`brief-gate-census.tsv`): every declared member exists and every
+#       declared NEEDLE is still present, so a dispatch path in the registry cannot lose its gate call
+#       silently. ⛔ BOUNDED CLAIM: a file added tomorrow that merely MENTIONS the gate reddens nothing
+#       here — the membership EQUALITY that used to catch that was a content pin and was deleted
+#       (#4336 Part A, PIN row 1). This census is NOT what catches a new launch path: `spawn-gate.test.sh`
+#       still pins its `pi -p` invoker sets as equalities and fails a new one BY NAME.
 #   §J  the AGREEMENT (#4152): the cheap check (`--check <file>`) and the DISPATCH PATH
 #       (`nonblocking-dispatch.sh`) are driven on the SAME brief and compared BY BYTES, so the two
 #       callers cannot give one brief two verdicts — and a refusal reports every missing requirement in
@@ -2117,204 +2120,63 @@ bash "$GATE" --check "$FIX_SEC" fixer >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ]; ck $? "the fixer section with the block still PASSES --check fixer (the gate cannot refuse its own advice) (got $rc)"
 
 echo
-echo "§E the census — every file that touches the gate is declared, and the population is not empty"
-# ⛔ AN EQUALITY, NOT A FLOOR (the shape spawn-gate.test.sh uses for `pi -p` invokers): a dispatch path
-# added tomorrow that never gates must REDDEN this, and so must a caller that silently drops its gate.
-# The allowlist is by name and by ROLE, and each entry says what it is — a name list with no reasons
-# is the thing this census exists to prevent.
-# STATED LIMIT (the shape the `pi`-census above uses): the population is `scripts/`, `templates/` and
-# the root `AGENTS.md` — a reference from anywhere else (a skill, a docs/ page) is outside this scan,
-# by design, because a doc mention must never be able to redden a gate census.
-found="$(cd "$ROOT" && { grep -rlE 'brief-gate\.sh|brief_gate_(lib|run|verify|section|line|missing)' \
-          --include='*.sh' --include='*.py' --include='*.md' scripts templates 2>/dev/null
-          grep -lE 'brief-gate\.sh' AGENTS.md 2>/dev/null; } \
-          | grep -v 'brief-gate\.test\.sh$' | sort | tr '\n' ' ' | sed 's/ $//')"
-# The CALLERS are the eight below; the rest NAME the gate on purpose and are declared rather than
-# filtered out by a pattern — a filter would silently absorb the next caller that happens to be a
-# `.md` file, which is the "gate that cannot see the thing it exists for" shape.
-#
-# ⛔ AND A SUITE THAT DRIVES `run_agent` IS A MEMBER TOO (review cycle 3, P1). `capacity-transfer.test.sh`
-# renders its brief fixture FROM this validator, so it references the gate; but the class it belongs to
-# is broader than "references": ANY suite that drives a dispatch path needs a COMPLIANT fixture, and
-# this census cannot see one that merely *drives* the path. That gap let two registered shards go red
-# in one commit (capacity-transfer and tests/pi-shim — the latter with a brief that was never created
-# at all). Declared here so the reference is accounted for; the broader class is named in the STATED
-# LIMIT below rather than silently believed to be covered.
-#
-# ⛔ AND A SUITE THAT BUILDS ITS OWN FIXTURES FROM THIS VALIDATOR IS A MEMBER TOO (#1881 review P2).
-# `scripts/test_cmux_payload.py` asks `brief-gate.sh --section lane` for the RESEARCH contract its
-# dispatch fixtures must carry (the same construction `capacity-transfer.test.sh` uses, and for the
-# same reason: a hard-coded block would drift from the gate and the suite would pin a brief no
-# dispatcher accepts). It reaches the gate through `orch-send.sh`, which this census already counts,
-# so it is a deliberate NAMER of the gate rather than a new dispatch path — but it is a REFERENCER,
-# and an undeclared one reddens this equality. Measured: unregistered, this arm fails with
-# `ADDED: scripts/test_cmux_payload.py`, which is exactly the attributable red the census exists for.
-# ⛔ AND THE LIST IS AN EQUALITY, SO IT MUST BE KEPT CURRENT BY WHOEVER MOVES THE SCAN (#1881 LANE,
-# measured). The `orchestrator-harness` entries without a comment above arrived on `main` after the last
-# time this list was edited — `ai-drainer.sh` dispatches through `brief_gate_run`, and the suites drive
-# gate-carrying paths — so the arm was ALREADY red on `main` (`found` is a strict superset),
-# independently of any branch. Declared here because an equality that is red on its own base stops being
-# a signal: every PR inherits the same red and nobody can attribute it.
-# ⛔ THE COUNT IS DELIBERATELY NOT NAMED (this list changes; a pinned integer is the drift
-# `check-single-source.sh` warns about). What each entry IS still has to be said:
-#   * `mandate-preflight.sh` / `mandate-preflight.test.sh` (#3377) are REFERENCERs — the helper names
-#     `brief-gate.sh` in its header prose and the suite quotes it — and neither dispatches a `pi`
-#     invocation, so they join this equality without joining the dispatch population.
-#   * `check-farm-drift.sh` (88c720f54, #3120) and `nonblocking-dispatch.test.sh` (e9b8b7663, #3219 —
-#     issue #3162) landed on `main` after the list was last edited and are the same class: a REFERENCER
-#     (it names the gate in prose, `:19`) and a SUITE (it stubs the gate). They are TWO of the four names
-#     that kept this equality red at this change's base — measured there (29b3af07), `found`=30 vs the 26
-#     declared — which is the condition this block's own paragraph calls out: an equality red on its own
-#     base attributes nothing, so a NEW dispatch path added tomorrow would inherit the same red and stay
-#     invisible. They are declared here so the arm can pass and therefore say something again.
-#   * `cloud-cell-supervisor.sh` and `key-gate.sh` (29b3af07, #3331/#3342) are the OTHER two of those
-#     four, arriving with that same commit and declared for the same reason: the supervisor NAMES the
-#     gate in prose and in its own preflight list (`:2654`, `:2656`), the key gate names it in prose
-#     (`:33`). Measured at this change's rebase head (19f1c6fe), `found`=32 vs the 30 declared. Neither
-#     dispatches a `pi` invocation, so neither joins the dispatch population.
-#   * ⛔ THE `pi`-INVOKER CENSUS COVERS THE HELPER ONLY, NOT ITS SUITE (measured): `spawn-gate.test.sh`'s
-#     scan excludes `*.test.*` by name, so `mandate-preflight.test.sh` is invisible to it. That is why the
-#     suite's own E5 states its residual in-line instead of pointing at that census for protection.
-#   * ⛔ AND #3442 ADDS FIVE MEMBERS OF ITS OWN, declared on the same terms: `record-review.sh` (it calls
-#     `brief-gate.sh --mutation-missing` rather than merely naming it), `record-review.test.sh` and
-#     `mutation-attribution.test.sh` (both DRIVE that parser), and the two `fixtures/mutation-attribution/`
-#     documents (they name the parser where a suite's author copies the shape from). Declared rather than
-#     filtered out of the scan: a filter on a directory would silently absorb the next caller that happens
-#     to live there, which is the "gate that cannot see the thing it exists for" shape this list exists
-#     to prevent.
-#   * ⛔ `disk-admission.test.sh` (c2b7f2bf0, #3395/#3409) is a REFERENCER, and it was the ONE name that
-#     kept this equality red at this change's base — measured on `2c18ff89a`, `found`=42 vs the 41
-#     declared, the same "red on its own base" condition the paragraph above calls out. Its only
-#     reference is a comment (`:1260`-`:1261`) recording WHY it declined to grow a `--section fixer`
-#     option: the flag belongs to `brief-gate.sh`. It dispatches no `pi` invocation, so it joins this
-#     equality without joining the dispatch population.
-#   * ⛔ `scripts/test_cmux_dispatch_path.py` (#1957, declared on ITS owner's terms) is a SUITE that
-#     drives the REAL `scripts/safe-send.sh` end to end — including its gate call, whose refusal it
-#     asserts by the validator's own message (`brief-gate.sh not found` → 78). So it is a REFERENCER
-#     of the class this block already carries (`capacity-transfer.test.sh`, `nonblocking-dispatch.test.sh`),
-#     not a new dispatch path: it never launches `pi` and never sends anything. It joined the scan
-#     when the 78-precedence arm started naming the validator's message (#3836 F4) — an ARM that
-#     asserts WHICH refusal it got cannot do so without naming it — and an undeclared member reddens
-#     this equality with `ADDED: scripts/test_cmux_dispatch_path.py`, which is the attributable red
-#     the census exists for. Declared rather than filtered out: a filter on `scripts/test_*.py` would
-#     silently absorb the next suite that becomes a CALLER.
-#   * ⛔ `scripts/orchestrator-harness/gh-auth.test.sh` (#2509) is the SAME class as
-#     `capacity-transfer.test.sh` and `nonblocking-dispatch.test.sh`, one level higher: its `run_lane`
-#     arms drive the REAL `spawn-gate.sh` `run_agent`, and the gate refuses a non-compliant brief with
-#     80 (`AGENT_BRIEF_REFUSED` in `spawn-gate.sh` — NOT 74, which is `AGENT_LAND_BACKLOG`) BEFORE the code
-#     under test is reached. ⛔ CITED BY SYMBOL, NOT BY LINE — the line NUMBER was in the first cut of this
-#     sentence and the same commit's edits shifted it (review round 13, P3; the class `gh-auth.test.sh`'s
-#     header already declares: a line number in a comment about claim-accuracy is itself a claim that rots) — so the suite renders its brief fixture by CALLING
-#     `$HERE/brief-gate.sh --section lane` from its own `run_lane` rather than hard-coding a block that would
-#     drift (cited by SYMBOL too: the line number this sentence first carried had already rotted by round 15)
-#     from the gate. It dispatches no writer of its own (the `pi` it starts is a stub), so it is a
-#     REFERENCER: it joins this equality without joining the dispatch population. Undeclared it
-#     reddens the arm with `ADDED: scripts/orchestrator-harness/gh-auth.test.sh`, which is the
-#     attributable red this census exists for. Declared rather than hidden behind a filter: a filter on
-#     `*gh-auth*` would silently absorb the next suite that starts driving the gate.
-#   * ⛔ `worker-supply.sh` (#3958) is a CALLER of the gate's own verdict, and it is the FIRST one that
-#     asks a DIFFERENT question: not "may this be dispatched?" but "is the brief already cached for this
-#     order still ADMISSIBLE?". `brief_verdict()` (:517) runs the resolved copy's `--check`, and
-#     `brief_gate_path()` (:488) walks the dispatcher's OWN four-rung ladder in its order, so the
-#     supervisor's verdict and the dispatcher's are the same verdict from the same copy (#2708). It is
-#     declared rather than filtered because a filter on `*supply*` would absorb the next supervisor that
-#     revalidates: undeclared, this equality reddens with `ADDED:
-#     scripts/orchestrator-harness/worker-supply.sh`, which is exactly how it was found.
-#   * ⛔ `worker-supply.test.sh` (#3958) is a REFERENCER of the same class as `capacity-transfer.test.sh`
-#     one level up: it does not hard-code a brief, it RENDERS its healthy-path fixture by CALLING
-#     `brief-gate.sh --section worker` (:210) and then preconditions on that fixture being ADMITTED
-#     (:211-214), so the healthy-path arms grade the supervisor rather than a stub's idea of a brief.
-#     It dispatches no writer of its own (its dispatcher is a stub), so it joins this equality without
-#     joining the dispatch population. Declared rather than filtered: the filter would have to be
-#     `*worker-supply*`, which is the file the next revalidation lands in.
-#   * ⛔ `scripts/orchestrator-harness/pr-sickness.sh` (#4011) is a CALLER of the gate's verdict and it
-#     is the SECOND supervisor of the same question: before it spends a fixer it renders the fixer
-#     contract on THIS box with `brief_gate_probe()` — which resolves the SAME copy `fix-one.sh` would
-#     (`brief_gate_lib` first, then the checkout, then the farm destination) and runs
-#     `--section fixer` — and refuses with its own named skip when it cannot. Undeclared it reddens
-#     this equality with `ADDED: scripts/orchestrator-harness/pr-sickness.sh`, which is exactly how it
-#     was found (agent-infra#3906: this arm was the whole `brief-gate.test.sh` shard on `main` for
-#     four days). Declared rather than filtered: the filter would have to be `*sickness*`, which is the
-#     file the next revalidation arm lands in.
-#   * ⛔ `scripts/orchestrator-harness/pr-sickness.test.sh` is a REFERENCER of the same class as
-#     `capacity-transfer.test.sh`: it does not hard-code a brief — it calls the module's own
-#     `brief_gate_probe()` in a subshell ((v6), both directions, plus the `noBrief` mutant), so it
-#     grades the shipped contract rather than a stub's idea of one. It dispatches no writer of its own
-#     (its dispatcher is a stub). Declared, not filtered, for the same reason as its module.
-#   * ⛔ `scripts/orchestrator-harness/adopt-fix.sh` (#2981/#3932/#4076) is a REFERENCER of the same
-#     class as `worker-supply.sh`: it does not call the gate, it REPORTS the gate's refusal by name (the
-#     `80` BRIEF arm (`elif [ "$rc" = "${AGENT_BRIEF_REFUSED:-80}" ]`) — cited by SYMBOL for the reason
-#     recorded above: this change inserts ten lines at :14 of that file, and the `:170` this sentence first
-#     carried was already wrong the moment it landed (found in review). The arm is the sentence that tells
-#     an operator this is a HARNESS defect and not a
-#     capacity refusal), so the log says why the fixer did not start instead of leaving the refusal
-#     silent. It never dispatches without the gate: the gate runs inside `fix-one.sh`/`lane.sh` before
-#     `adopt-fix.sh` launches anything. Declared rather than filtered — a filter on `*adopt*` would absorb
-#     the next adopter that becomes a CALLER, which is where the next gate report lands.
-#     ⛔ UNDECLARED IT WAS THE WHOLE CENSUS: 957e48620 added the message and not the name, so `found`=48
-#     against 47 declared and every branch based on that `main` inherited `❌ the files touching the gate
-#     are EXACTLY the declared set` (measured on this branch at fbe6f636a, CI job 132995472045, and
-#     reproduced locally). The equality is read by BOTH lanes' shards (`bash-suites` on a PR,
-#     `script-validate` on main), so the red was measurable there too. Declaring it is the census's own
-#   * ⛔ `scripts/review-pr.sh` (#3987) is a CALLER of the gate's MUTATION parser, and it is the first
-#     member that reaches the gate from the RECORDER's side rather than the dispatcher's: the seam renders
-#     the canonical `--mutation-section` block it hands the reviewer, then re-validates the artifact it is
-#     about to POST with `--mutation-missing` before publishing it (`exit 11`, nothing posted). It joins
-#     this equality because it names the gate (0 mentions before #3987, 14 after — that delta is how it
-#     was found: `bash-suites` 451 passed / 1 failed, this very arm, `ADDED: scripts/review-pr.sh`), and
-#     it joins the pairs loop below with `--mutation-missing` so the arm reddens if that pre-post check
-#     is deleted while this comment stays. It dispatches a `pi` of its own (the reviewer), but that
-#     invocation is not a lane brief and carries no `--section`; declaring it here does NOT admit it to
-#     the dispatch population. Declared rather than filtered: a filter on `*review*` would absorb the
-#     next reviewer-side gate caller, which is where the next #3442-class skew would land.
-#     ⛔ UNDECLARED IT WAS THE WHOLE CENSUS: measured on this branch at 914fc2634 (CI run 44088825696,
-#     job 134058464157) and reproduced locally — `found` was exactly `EXPECTED` + `scripts/review-pr.sh`,
-#     one ADDED member and zero MISSING, so the delta attributed itself to this change and nothing else.
-#     Declaring it is the census's own remedy.
-#   * ⛔ `scripts/harness-apply-pass.sh` (#4258) is a REFERENCER, and the weakest kind: its only two
-#     mentions are PROSE (`brief-gate.sh` listed among the helpers that are "merged on main and INERT
-#     here", and a paragraph about `pr-doctor.py` being behind the ref). It calls no `--section`, no
-#     `brief_gate_run` and no gate `--check` (its two `--check` occurrences are `cell-home-migrate.sh`,
-#     a different tool) — it neither dispatches through the gate nor grades its verdict, so
-#     it joins this equality without joining the dispatch population. Declared rather than filtered: the
-#     filter would have to be `*apply-pass*` (or the broader `*harness*`), either of which would silently
-#     absorb the NEXT real caller that lands in this file — the one now being written is the one that
-#     spends a pass. Undeclared it reddens this equality with `found` = EXPECTED + this file and 0
-#     MISSING, so the delta attributes itself to nothing this change did: measured on this branch, that
-#     is exactly the red reproduced. Declaring it is the census's own remedy.
-#   * ⛔ `scripts/orchestrator-harness/fix-one-brief.test.sh` (#4309) is a REFERENCER of the same class as
-#     `worker-supply.test.sh`: its A4 arm renders the brief the way `fix-one.sh` builds it — the REAL
-#     `--section fixer` output spliced into the REAL heredoc — and grades the produced file for the
-#     TEST SCOPE block, because "the gate can print the counterweight" is not "the fixer is told it". It
-#     dispatches no writer (the heredoc is sourced, no `pi` runs), so it joins this equality without
-#     joining the dispatch population. ⛔ It joined the scan the moment the arm called `brief-gate.sh`;
-#     undeclared it reddens this equality with `ADDED: scripts/orchestrator-harness/fix-one-brief.test.sh`,
-#     which is the attributable red the census exists for. Declared rather than filtered: the filter would
-#     have to be `*fix-one*`, which is the file the next brief assertion lands in.
-EXPECTED="AGENTS.md scripts/check-farm-drift.sh scripts/cloud-cell-supervisor.sh scripts/harness-apply-pass.sh scripts/orch-send.sh scripts/orchestrator-harness/ARCHITECTURE.md scripts/orchestrator-harness/README.md scripts/orchestrator-harness/adopt-fix.sh scripts/orchestrator-harness/ai-drainer.sh scripts/orchestrator-harness/ai-drainer.test.sh scripts/orchestrator-harness/brief-gate.sh scripts/orchestrator-harness/capacity-transfer.test.sh scripts/orchestrator-harness/check-single-source.sh scripts/orchestrator-harness/claim-reaper.sh scripts/orchestrator-harness/claim-reaper.test.sh scripts/orchestrator-harness/claims.sh scripts/orchestrator-harness/disk-admission.test.sh scripts/orchestrator-harness/fix-one-brief.test.sh scripts/orchestrator-harness/fix-one.sh scripts/orchestrator-harness/fixtures/mutation-attribution/README.md scripts/orchestrator-harness/fixtures/mutation-attribution/verdict-attribution.md scripts/orchestrator-harness/gh-auth.test.sh scripts/orchestrator-harness/install.sh scripts/orchestrator-harness/key-gate.sh scripts/orchestrator-harness/lane-bound.test.sh scripts/orchestrator-harness/lane.sh scripts/orchestrator-harness/mandate-preflight.sh scripts/orchestrator-harness/mandate-preflight.test.sh scripts/orchestrator-harness/merge-one.sh scripts/orchestrator-harness/mutation-attribution.test.sh scripts/orchestrator-harness/nonblocking-dispatch.sh scripts/orchestrator-harness/nonblocking-dispatch.test.sh scripts/orchestrator-harness/pr-sickness.sh scripts/orchestrator-harness/pr-sickness.test.sh scripts/orchestrator-harness/reviewer-preflight.test.sh scripts/orchestrator-harness/selftest.sh scripts/orchestrator-harness/spawn-gate.sh scripts/orchestrator-harness/spawn-gate.test.sh scripts/orchestrator-harness/wip-rescue-exit.test.sh scripts/orchestrator-harness/worker-supply.sh scripts/orchestrator-harness/worker-supply.test.sh scripts/pr-doctor.py scripts/record-review.sh scripts/record-review.test.sh scripts/review-pr.sh scripts/safe-send.sh scripts/test_cmux_dispatch_path.py scripts/test_cmux_payload.py scripts/test_pr_doctor.py templates/AGENTS.base.md templates/LANE-BRIEF.md"
-[ "$found" = "$EXPECTED" ]; crc=$?
-[ "$crc" -eq 0 ] || echo "      found: [$found]"
-ck "$crc" "the files touching the gate are EXACTLY the declared set (a new dispatch path must declare itself)"
-# STATED LIMIT, so the next lane does not read this census as covering a class it cannot see: it counts
-# REFERENCERS under scripts/ + templates/ + AGENTS.md. A suite that drives `run_agent` (or a dispatcher)
-# through a fixture WITHOUT naming the gate is invisible here — `tests/pi-shim/run.sh` was exactly that,
-# and it was red for a missing brief fixture no census could have caught.
-[ -n "$found" ]; ck $? "…and the census found something (an empty scan is never a clean scan)"
-# …and each DISPATCH path is listed with a call, not merely a mention. This is the half that catches a
-# caller whose gate line was deleted while its comment stayed.
-for pair in "scripts/orchestrator-harness/lane.sh:--section lane" \
-            "scripts/orchestrator-harness/fix-one.sh:--section fixer" \
-            "scripts/orchestrator-harness/merge-one.sh:--section reviewer" \
-            "scripts/orchestrator-harness/nonblocking-dispatch.sh:--check" \
-            "scripts/orchestrator-harness/spawn-gate.sh:brief_gate_run" \
-            "scripts/orchestrator-harness/pr-sickness.sh:--section fixer" \
-            "scripts/orch-send.sh:--check -" \
-            "scripts/safe-send.sh:--check" \
-            "scripts/pr-doctor.py:brief-gate.sh" \
-            "scripts/review-pr.sh:--mutation-missing"; do
-  f="${pair%%:*}"; needle="${pair#*:}"
-  grep -qF -e "$needle" "$ROOT/$f"; ck $? "$(basename "$f") still carries its gate call ('$needle')"
-done
+echo "§E the census — every DECLARED dispatch path still carries its gate call"
+# ⛔ A DECLARED REGISTRY, NOT A MEMBERSHIP EQUALITY (#4336 Part A, PIN row 1, executed 2026-12-09).
+# This section used to compute `found` — every file under `scripts/` + `templates/` + root `AGENTS.md`
+# that MENTIONS `brief-gate.sh` — and assert it EQUAL to a constant string of paths. That was a content
+# pin, not a product assertion: adding a TEST that names the gate reddened it with `ADDED: …`, which is
+# not a defect of any product behaviour. It had already reddened for `fix-one-brief.test.sh`, and the
+# constant had drifted to 51 entries while the prose around it still called it 47 — a quoted count that
+# was wrong at the head it shipped on.
+# The INTENT ("a new dispatch path must declare itself") is a PERMISSION question, and a path string
+# cannot stand in for it. The assertion that can be made about the product is the other direction and it
+# is what runs now: a DECLARED path cannot silently lose its gate call, a declaration cannot name a file
+# that is gone, and the registry cannot rot into a bare name list. The declaration lives in
+# `brief-gate-census.tsv` next to this file, one row per member, with its role and its reason.
+CENSUS="$HERE/brief-gate-census.tsv"
+[ -s "$CENSUS" ]; ck $? "the declared registry exists and is non-empty ($(basename "$CENSUS"))"
+declared=0; dispatchers=0; needled=0; reasonless=0; dashdispatchers=0
+missing=(); gone=(); badrole=()
+while IFS=$'\t' read -r path role needle reason; do
+  case "$path" in ''|'#'*) continue ;; esac
+  declared=$((declared+1))
+  [ -f "$ROOT/$path" ] || missing+=("$path")
+  case "$role" in
+    dispatcher) dispatchers=$((dispatchers+1)); [ "$needle" = "-" ] && dashdispatchers=$((dashdispatchers+1)) ;;
+    module|referencer) ;;
+    *) badrole+=("$path:$role") ;;
+  esac
+  [ -n "$needle" ] || badrole+=("$path:<no-needle-column>")
+  [ -n "$reason" ] || reasonless=$((reasonless+1))
+  if [ "${needle:--}" != "-" ]; then
+    needled=$((needled+1))
+    grep -qF -e "$needle" "$ROOT/$path" || gone+=("$path <- '$needle'")
+  fi
+done < "$CENSUS"
+# AGGREGATED, NOT ONE ARM PER ROW: one assertion per FUNCTIONALITY (the registry is consistent with
+# the tree in four ways), each naming every offender — a per-row arm would multiply this suite's size
+# by the population, which is the ratchet direction `#4336` exists to reverse. The offenders are in the
+# message, so an attributable red is not lost.
+[ ${#missing[@]} -eq 0 ]; ck $? "every declared member exists on disk (missing: ${missing[*]:-none})"
+[ ${#gone[@]} -eq 0 ]; ck $? "every declared gate call is still present — a dispatch path cannot drop its gate silently (gone: ${gone[*]:-none})"
+[ ${#badrole[@]} -eq 0 ]; ck $? "every declared row carries a role of dispatcher|referencer|module and an explicit needle (bad: ${badrole[*]:-none})"
+[ "$reasonless" -eq 0 ]; ck $? "every declared row says WHAT it is (a name list with no reasons is the thing this census exists to prevent) (unexplained: $reasonless)"
+# Floors, not equalities (a count is a drift the moment the population moves — `check-single-source.sh`
+# warns about exactly that). Non-vacuity: a registry trimmed to one row, or one that declares only
+# referencers, reads green while asserting nothing about dispatch.
+[ "$declared" -ge 40 ]; ck $? "…the registry declares the whole population, not a token row (declared: $declared)"
+[ "$dispatchers" -ge 8 ]; ck $? "…including the DISPATCH paths — a census of referencers with no dispatchers is inert (dispatchers: $dispatchers)"
+[ "$needled" -ge 8 ]; ck $? "…and their gate calls are pinned by needle, not merely named (needled: $needled)"
+# ⛔ AND A DISPATCHER ROW'S NEEDLE IS THE WHOLE POINT, SO IT CANNOT BE `-` (review P1). Without this,
+# every dispatcher needle could be changed to `-` and the suite would read GREEN: the aggregate floors
+# are satisfiable by referencer needles alone (21 needled rows, 11 of them referencers), and the other
+# 30 of the 51 rows use `-`, so the next author adding a dispatcher copies that pattern and ships a row
+# that pins nothing. The registry's own header states the rule; this asserts it. (Counts are measured,
+# not asserted: `awk -F'\t' '$3=="-"' brief-gate-census.tsv | wc -l` -> 30. The suite prints the three
+# live tallies in its own arm messages — declared/dispatchers/needled — so a drifted integer here is
+# not a claim anyone has to trust.)
+[ "$dashdispatchers" -eq 0 ]; ck $? "…and NOT ONE dispatcher row is declared without a needle — a dispatcher declared 'MUST carry a needle' and pinned by nothing is the pin this section exists to delete (needle-less dispatchers: $dashdispatchers)"
+
 
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
