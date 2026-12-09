@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-fix4378-1796848558-p2156670-0a667a49",
+  "_sha": "c846008c31ef75bcb34cf956accf7c938f82a7db",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix4378.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4373-dirty-checkout-preflight"
+    },
+    {
+      "kind": "sha",
+      "value": "17d24f133449c19df5400325e0db7fc01099688d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/wt4373"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2700,
+  "duration_s": 1708,
+  "ended_at": 1796850266,
+  "exit_code": 0,
+  "heartbeat_at": 1796850266,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fix4378-1796848558-p2156670-0a667a49",
+  "lease_until": 1796852966,
+  "pid": 2156670,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796848558,
+  "state": "DONE",
+  "tag": "fix4378",
+  "worktree": "/home/cmux/agent-infra/.worktrees/wt4373"
+}
