@@ -1012,7 +1012,11 @@ WEDGED_MIN = 150
 # `test_the_beat_names_the_wedged_check_and_its_age` (it drives `classify_queue` only); the
 # rest pin the contract.
 GATED_FOR_TEST = ("pricing-artifact", "docs", "test-isolation", "license-surface",
-                  "legal-e2e", "python-ci-gate")
+                  "legal-e2e", "python-ci-gate",
+                  # tortoise's protection gained these two (measured 2026-12-09 — see
+                  # objective.py's REQUIRED_DEFAULT comment); the aged set derives from REQUIRED,
+                  # so this mirror has to move with it or the pin reports a drift that is not one.
+                  "secrets (gitleaks)", "dependencies (dependency-review)")
 
 _SEQ = itertools.count(1)
 
