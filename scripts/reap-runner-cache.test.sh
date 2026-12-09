@@ -1624,7 +1624,15 @@ apply_mutation "$OWNER" "$MUT_D" 's/^    if \[ "\$CENSUS" != "ok" \]; then LIVE_
 # case E's neighbour carries a cache ABOVE the size bound precisely so the bound cannot answer for it.
 apply_mutation "$OWNER" "$MUT_E" 's/^is_install() { .*$/is_install() { true; }/' \
     || { printf '  ❌ mutation E could not be applied (the install marker test moved)\n'; mut_ok=0; }
-apply_mutation "$REAPER" "$MUT_C" 's/\[ "\$mb" -lt "\$RUNNER_CACHE_TRIGGER_FREE_MB" \] && low=1/[ "$mb" -gt "$RUNNER_CACHE_TRIGGER_FREE_MB" ] \&\& low=1/' \
+# ⛔ THE ANCHOR MOVED WITH #4460, AND LEAVING IT BEHIND IS THE #4336 CLASS ITSELF (agent-infra#4377).
+# The trigger comparison used to read `[ "$mb" -lt "$RUNNER_CACHE_TRIGGER_FREE_MB" ]`; the derived
+# default replaced it with a PER-TARGET threshold (`thr="$(resolve_trigger_mb "$tgt")"`), so this
+# mutation stopped applying — `apply_mutation` refused, `mut_ok=0`, and `case C` (THE SIZE TRIGGER,
+# BOTH DIRECTIONS) went on reporting itself as coverage while proving nothing. That is the exact
+# defect this repo files as #4336, and it shipped a RED `bash-suites` until it was caught in review.
+# The anchor tracks the CURRENT comparison; `apply_mutation`'s `cmp -s` guard is what makes a future
+# move loud instead of silent (it returns 1 rather than mutating nothing).
+apply_mutation "$REAPER" "$MUT_C" 's/^        \[ "\$mb" -lt "\$thr" \] && low=1$/        [ "$mb" -gt "$thr" ] \&\& low=1/' \
     || { printf '  ❌ mutation C could not be applied (the trigger comparison moved)\n'; mut_ok=0; }
 apply_mutation "$OWNER" "$MUT_C2" 's/^    \[ "\$(( FREED_MB + UNSIZED_MB + pending ))" -gt "\$MAX_MB" \]$/    false/' \
     || { printf '  ❌ mutation C2 could not be applied (the cap test moved)\n'; mut_ok=0; }
