@@ -287,12 +287,17 @@
 #   6  a delegate DEFERRED the pass — it ran, declined to act, and claimed nothing: another pass holds
 #      its lock (pi-cache-reap.sh 4), or a live `uv` holds the cache so evicting it would be
 #      unprovable (pi-cache-reap.sh 7, #2036) — OR this pass itself did not run because another
-#      disk-reaper holds THIS lock (benign and routine: a manual pass may outrun the hourly tick).
+#      disk-reaper holds THIS lock (routine when a manual pass outruns the hourly tick).
 #      That is the routine state of a busy cell, so it must not paint the unit red — an alarm that
 #      fires hourly on a healthy box is one nobody reads — while the RECORD still says
 #      `ok=0 verdict_<class>=deferred`. The verdict channel is the record; the unit's colour is not.
 #      ⛔ DEFERRED IS NOT FAIL-CLOSED. Only codes that mean "ran, declined, claimed nothing" may
 #      become 6; anything that means "I could not do the work" stays 3 and stays red.
+#   8  SKIPPED-WITHOUT-RUNNING, SUSTAINED — the pass did not run because a live holder kept THIS lock for
+#      DISK_REAPER_SKIP_ALERT_AFTER consecutive ticks (agent-infra#4460). Distinct from 6 ON PURPOSE:
+#      6 is one overlap, 8 is the scheduled work not happening for hours. A run that did not happen is
+#      the no-op-gate class (#4336), so it must NOT stay green — the unit does not accept 8 and
+#      `systemctl --failed` shows it.                                                       unit RED
 #
 # Severity, worst wins: 3 > 4 > 6 > 5 > 0 — in `_rc_rank`, one place.
 #
@@ -365,7 +370,19 @@ RUNNER_CACHE_LOG_DAYS="${DISK_REAPER_RUNNER_CACHE_LOG_DAYS:-7}"
 # has not been written for 15 minutes on an install with a live listener has no job in flight.
 RUNNER_CACHE_JOB_WINDOW="${DISK_REAPER_RUNNER_CACHE_JOB_WINDOW_S:-900}"
 # ── the size trigger and the per-pass cap (§SCHEDULING above) ──────────────────────────────────
-RUNNER_CACHE_TRIGGER_FREE_MB="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB:-40960}"
+# ⛔ A FIXED 40960 MB WAS AN UNATTAINABLE TRIGGER ON A 24 GB-FREE BOX (agent-infra#4460). The default
+# reserve is now RELATIVE — `PCT` of the capacity of the filesystem the sinks live on, floored — so it
+# is clearable BY CONSTRUCTION: a fraction of capacity cannot exceed the space the box can have, which
+# a fixed number can. Measured on pi-cell-3: `/` is 257844 MB total with 24064 MB free, so the old
+# 40960 MB sat 16 GB above what the box holds, the trigger NEVER cleared, the 10-minute pass fired for
+# ever, its 1800 s timeout made it a permanent lock holder, and the hourly pass deferred every hour
+# with "not running (benign)" — an enacting enforcer turned inert by its own threshold.
+# ⛔ AN EMPTY MB DIAL MEANS "DERIVE" AND IS NOT THE SAME AS 0. `0` keeps its documented meaning
+# (both class gates disabled, fast pass can never fire); empty resolves to the relative default at the
+# point of use (`resolve_trigger_mb`), so an operator's explicit MB still wins outright.
+RUNNER_CACHE_TRIGGER_FREE_MB="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB-}"
+RUNNER_CACHE_TRIGGER_FREE_PCT="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_PCT:-8}"
+RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB:-4096}"
 # ⛔ ONE DIAL, THREE CONSUMERS. `RUNNER_CACHE_TRIGGER_FREE_MB` decides whether the frequent pass RUNS;
 # the same number is the class's own pressure gate on the shared root AND on each install's `.cache`,
 # so the operator's unit file and the class can never disagree about what "40 GB" means.
@@ -374,10 +391,18 @@ RUNNER_CACHE_TRIGGER_FREE_MB="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB:-40960}
 # turns the HOURLY pass into an ungated warm-cache flusher. It stays legal (the suites pin it to keep
 # fixtures host-independent), and `reap_runner_cache` NAMES it in the journal and the record every pass
 # it is in force — see the comment there. Disabling the timer unit is how to stop only the clock.
+# Resolved lazily in `reap_runner_cache` (an empty dial is derived there, once, from the box).
 RUNNER_CACHE_INSTALL_TRIGGER_FREE_MB="$RUNNER_CACHE_TRIGGER_FREE_MB"
 RUNNER_CACHE_SHARED_TRIGGER_FREE_MB="$RUNNER_CACHE_TRIGGER_FREE_MB"
 RUNNER_CACHE_PASS_CAP_MB="${DISK_REAPER_RUNNER_CACHE_PASS_CAP_MB:-20480}"
 SIZE_TRIGGER=0   # 1 = a `--size-trigger` pass (`--only runner-cache` + the free-space gate)
+# ⛔ D1 (#4460): how long a tick WAITS for a live holder before it records a skip, and how many
+# consecutive skips make that skip a FAILURE instead of a routine overlap. 120 s converts an ordinary
+# short overlap into a real pass (the measured holder age was 735–773 s, so the threshold fix — not
+# this wait — is what removes that case). 3 consecutive hourly skips is three hours in which the
+# scheduled work did not happen, which is the inert state; one or two is a busy cell.
+LOCK_WAIT_SECONDS="${DISK_REAPER_LOCK_WAIT_SECONDS:-120}"
+SKIP_ALERT_AFTER="${DISK_REAPER_SKIP_ALERT_AFTER:-3}"
 CLASS_TIMEOUT="${DISK_REAPER_CLASS_TIMEOUT:-1800}"
 DU_TIMEOUT="${DISK_REAPER_DU_TIMEOUT:-120}"
 # One bound for the small non-delegate probes (git / ps). They are cheap; a hung mount is not.
@@ -1027,6 +1052,37 @@ free_kb_for_path() {
     free_kb "/"
 }
 
+# total_kb_for_path <path> — capacity of the filesystem a sink lives on, resolved the same way
+# `free_kb_for_path` resolves its mount (walk up to the nearest existing ancestor).
+total_kb_for_path() {
+    local p="$1" i
+    for i in 1 2 3 4 5 6 7 8; do
+        [ -e "$p" ] && { tb_timeout "$DU_TIMEOUT" "$DF_BIN" -Pk "$p" 2>/dev/null | awk 'NR==2 && $2 ~ /^[0-9]+$/ {print $2}'; return; }
+        [ "$p" = "/" ] && break
+        p="$(dirname "$p")"
+    done
+    tb_timeout "$DU_TIMEOUT" "$DF_BIN" -Pk / 2>/dev/null | awk 'NR==2 && $2 ~ /^[0-9]+$/ {print $2}'
+}
+
+# resolve_trigger_mb <path> — the EFFECTIVE free-space trigger in MiB for the filesystem at <path>.
+# An explicit MB dial (including 0, the documented "disarmed") is returned untouched; an empty dial
+# yields `max(FLOOR, PCT% of capacity)`. The floor exists because 8% of a small tmpfs is a handful of
+# MB, and a reserve that tiny would fire on noise. Prints nothing when the capacity cannot be read —
+# the caller treats that as "measure it and fire", which is `size_trigger_gate`'s existing rule.
+resolve_trigger_mb() {
+    local mb total_kb total_mb pct
+    mb="$RUNNER_CACHE_TRIGGER_FREE_MB"
+    case "$mb" in ''|*[!0-9]*) ;; *) printf '%s' "$mb"; return 0 ;; esac
+    total_kb="$(total_kb_for_path "$1")"
+    case "$total_kb" in ''|*[!0-9]*) return 0 ;; esac
+    total_mb=$(( total_kb / 1024 ))
+    pct="$RUNNER_CACHE_TRIGGER_FREE_PCT"
+    case "$pct" in ''|*[!0-9]*) pct=8 ;; esac
+    mb=$(( total_mb * pct / 100 ))
+    [ "$mb" -lt "$RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB" ] && mb="$RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB"
+    printf '%s' "$mb"
+}
+
 # file_mtime <path> — epoch mtime, portable across GNU and BSD stat. Empty when unstatable.
 # ⛔ THE TARGET DECIDES THE FLAVOUR, NOT `$0`. The old probe was `stat -f '%m' "$0"`: it used `$0` only
 # to pick the FLAVOUR and took the VALUE from the target, so on this host it happened to work — but the
@@ -1270,10 +1326,17 @@ proc_lstart() {
 # ⛔ MUTUAL EXCLUSION. Two concurrent passes computing `df` deltas over one filesystem credit each
 # other's reclaim — the same reason each delegate locks. A lock we cannot create is a refusal, not a
 # pass; a STALE lock (older than LOCK_STALE_SECONDS) is removed and named.
+# reset_skip_streak — a pass that RAN clears the consecutive-skip counter (D1, #4460). Best-effort by
+# design: the counter is an observability aid, and the journal line is the authoritative record, so an
+# unwritable state dir must never turn a successful pass into a failure.
+reset_skip_streak() { printf 'skips=0\n' >"$STATE_DIR/disk-reaper-skipped-streak" 2>/dev/null || true; }
+
 acquire_lock() {
     local owner owner_started owner_lstart now_lstart ABANDONED=0
+    local waited=0 _live=0 lm age _n _streak _sfile _lock_uid
     if mkdir "$LOCK_DIR" 2>/dev/null; then
         printf 'pid=%s started=%s lstart=%s\n' "$$" "$(now)" "$(proc_lstart $$)" >"$LOCK_DIR/token" 2>/dev/null || true
+        reset_skip_streak
         LOCK_HELD=1
         return 0
     fi
@@ -1314,17 +1377,95 @@ acquire_lock() {
         # A permanent false block is recoverable (remove the stale lock, name it on the unit); a broken
         # live lock is not. Recorded here because the trade is deliberate, not an oversight.
         if [ -z "$owner_lstart" ] || [ -z "$now_lstart" ] || [ "$owner_lstart" = "$now_lstart" ]; then
-            log_line "disk-reaper: another pass holds the lock ($LOCK_DIR, pid $owner${owner_started:+, started $owner_started}) — not running (benign: the other pass is doing this hour's work)"
-            exit 6
+            # ⛔ D1 (agent-infra#4460): A HOLDER IS NOT A REASON TO DO NOTHING FOR EVER — WAIT, BOUNDED.
+            # The measured starvation was structural: the 10-minute cache pass ran for its full 1800 s
+            # timeout, so a holder was ALWAYS live and every hourly tick deferred, five times in a row,
+            # logging "benign". A bounded wait converts a short overlap into a real pass; the threshold
+            # fix removes the structural overlap. Both are needed: a wait alone cannot outrun a 30-minute
+            # holder, and a correct trigger alone cannot help a genuinely manual pass that overlaps.
+            while [ "$waited" -lt "$LOCK_WAIT_SECONDS" ]; do
+                sleep 5; waited=$((waited + 5))
+                # Re-read the token every round: the holder may release and a NEW pass may take it, and
+                # `age` must follow the CURRENT holder (it is the stale-break clock).
+                owner="$(sed -n 's/^pid=\([0-9][0-9]*\).*/\1/p' "$LOCK_DIR/token" 2>/dev/null | head -1)"
+                owner_started="$(sed -n 's/.*started=\([0-9][0-9]*\).*/\1/p' "$LOCK_DIR/token" 2>/dev/null | head -1)"
+                owner_lstart="$(sed -n 's/.*lstart=//p' "$LOCK_DIR/token" 2>/dev/null | head -1)"
+                lm="$(file_mtime "$LOCK_DIR")"
+                case "$lm" in ''|*[!0-9]*) age=0 ;; *) age=$(( $(now) - lm )) ;; esac
+                _live=0
+                if [ ! -d "$LOCK_DIR" ]; then
+                    break                       # released during the wait — take it below
+                fi
+                if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+                    now_lstart="$(proc_lstart "$owner")"
+                    if [ -z "$owner_lstart" ] || [ -z "$now_lstart" ] || [ "$owner_lstart" = "$now_lstart" ]; then
+                        _live=1
+                    fi
+                fi
+                [ "$_live" = 1 ] || break
+            done
+            if [ -n "$owner" ] && [ "$_live" = 1 ]; then
+                # ⛔ D1: THE WORD `benign` IS GONE FROM THIS LINE, AND IT IS NOT COMING BACK. A scheduled
+                # pass that DID NOT RUN is the no-op-gate class (#4336), and "benign" is the word that
+                # stopped anyone noticing five consecutive hourly ticks that never executed. The verdict
+                # is now distinct, it carries the CONSECUTIVE count, and after
+                # DISK_REAPER_SKIP_ALERT_AFTER the exit code stops being the green one.
+                _sfile="$STATE_DIR/disk-reaper-skipped-streak"
+                _streak=0
+                [ -r "$_sfile" ] && _streak="$(sed -n 's/^skips=\([0-9][0-9]*\).*/\1/p' "$_sfile" 2>/dev/null | head -1)"
+                case "$_streak" in ''|*[!0-9]*) _streak=0 ;; esac
+                _streak=$((_streak + 1))
+                if printf 'skips=%s last_pid=%s last_started=%s waited=%s at=%s\n' "$_streak" "${owner:-?}" "${owner_started:-?}" "$waited" "$(now)" >"$_sfile" 2>/dev/null; then :; else
+                    log_line "disk-reaper: (the skip streak could not be recorded at $_sfile — the JOURNAL line below is the record)"
+                fi
+                if [ "$_streak" -ge "$SKIP_ALERT_AFTER" ]; then
+                    log_line "disk-reaper: ⛔ SKIPPED-WITHOUT-RUNNING (${_streak} consecutive) — lock $LOCK_DIR is held by pid ${owner:-?} after waiting ${waited}s; the SCHEDULED PASS HAS NOT RUN for ${_streak} ticks. This is NOT benign: it is the scheduled work not happening. Exit 8 so the unit goes RED and \`systemctl --failed\` shows it"
+                    exit 8
+                fi
+                log_line "disk-reaper: SKIPPED-WITHOUT-RUNNING (${_streak} consecutive) — lock $LOCK_DIR is held by pid ${owner:-?} after waiting ${waited}s; another pass is doing the work, so this tick did NOT run and performed no reaping"
+                exit 6
+            fi
+            # The holder released (or its pid was recycled) during the wait: fall through to the arms
+            # below, which break a stale lock or take a free one.
+            if [ ! -d "$LOCK_DIR" ]; then
+                mkdir "$LOCK_DIR" 2>/dev/null || { log_line "disk-reaper: cannot take the released lock $LOCK_DIR — refusing to run without mutual exclusion"; exit 4; }
+                printf 'pid=%s started=%s lstart=%s\n' "$$" "$(now)" "$(proc_lstart $$)" >"$LOCK_DIR/token" 2>/dev/null || true
+                reset_skip_streak
+                LOCK_HELD=1
+                return 0
+            fi
+            now_lstart="$(proc_lstart "$owner" 2>/dev/null)"
+            if [ -n "$owner_lstart" ] && [ -n "$now_lstart" ] && [ "$owner_lstart" != "$now_lstart" ]; then
+                log_line "disk-reaper: lock owner pid $owner is a RECYCLED pid (start time '$now_lstart' != '$owner_lstart') — the recorded pass is gone"
+                ABANDONED=1
+            fi
         fi
-        log_line "disk-reaper: lock owner pid $owner is a RECYCLED pid (start time '$now_lstart' != '$owner_lstart') — the recorded pass is gone"
-        ABANDONED=1
     fi
     if [ "$age" -gt "$LOCK_STALE_SECONDS" ]; then
         log_line "disk-reaper: removing STALE lock ($LOCK_DIR, ${age}s old, pid ${owner:-?} gone)"
         rm -rf "$LOCK_DIR" 2>/dev/null || true
-        mkdir "$LOCK_DIR" 2>/dev/null || { log_line "disk-reaper: cannot take the lock — refusing to run without mutual exclusion"; exit 4; }
+        # ⛔ D3 (agent-infra#4460): AN EACCES IS A PERMISSION FAILURE, NOT "cannot take the lock".
+        # Measured on pi-cell-3: the 10-minute cache unit runs `User=root` while the hourly unit runs
+        # `User=cmux`, so the root pass creates a lock DIRECTORY the cmux pass can never write into
+        # (`touch …/disk-reaper.lock/probe` -> Permission denied). `rm -rf … || true` swallowed that, and
+        # the next line said "cannot take the lock" — which reads as contention on a busy box when the
+        # truth is a cross-uid lock that THIS pass can never break: an inert enforcer one state later.
+        # Escalate with `sudo -n` (verified available on this fleet) and, if it still fails, COUNT AND
+        # NAME the failure with the owner uid so the cause is fixed instead of re-classified as benign.
+        if [ -e "$LOCK_DIR" ]; then
+            _lock_uid="$(stat -c '%u' "$LOCK_DIR" 2>/dev/null)"
+            if [ -n "$_lock_uid" ] && [ "$(id -u 2>/dev/null)" != "$_lock_uid" ]; then
+                log_line "disk-reaper: ⛔ the stale lock $LOCK_DIR is owned by uid ${_lock_uid}, this pass is uid $(id -u 2>/dev/null) — EACCES on removal (cross-uid lock). Escalating 'sudo -n rm -rf'"
+                sudo -n rm -rf "$LOCK_DIR" 2>/dev/null || true
+            fi
+        fi
+        if [ -e "$LOCK_DIR" ]; then
+            log_line "disk-reaper: ⛔ REMOVAL FAILED (EACCES) — the stale lock $LOCK_DIR could not be removed as uid $(id -u 2>/dev/null), even with sudo -n. This pass CANNOT run and will fail until the lock is removed; owner uid=$(stat -c '%u' "$LOCK_DIR" 2>/dev/null || printf '?'). Refusing to run without mutual exclusion"
+            exit 4
+        fi
+        mkdir "$LOCK_DIR" 2>/dev/null || { log_line "disk-reaper: cannot create the lock after removing the stale one — refusing to run without mutual exclusion"; exit 4; }
         printf 'pid=%s started=%s lstart=%s\n' "$$" "$(now)" "$(proc_lstart $$)" >"$LOCK_DIR/token" 2>/dev/null || true
+        reset_skip_streak
         LOCK_HELD=1
         return 0
     fi
@@ -3077,7 +3218,7 @@ rc_df_targets() { glob_df_targets "$RUNNER_CACHE_GLOBS" "$RUNNER_CACHE_SHARED_GL
 TRIGGER_FIRES=0
 TRIGGER_READING=""
 size_trigger_gate() {
-    local tgt kb mb low=0 unread=0 parts="" first=""
+    local tgt kb mb thr low=0 unread=0 parts="" first=""
     TRIGGER_FIRES=0
     while IFS= read -r tgt; do
         [ -n "$tgt" ] || continue
@@ -3087,26 +3228,41 @@ size_trigger_gate() {
         fi
         mb=$(( kb / 1024 ))
         [ -n "$first" ] || first="$mb"
-        [ "$mb" -lt "$RUNNER_CACHE_TRIGGER_FREE_MB" ] && low=1
+        # ⛔ THE THRESHOLD IS PER TARGET, BECAUSE THE DEFAULT IS A FRACTION OF THAT FILESYSTEM'S
+        # CAPACITY. One box-wide number is right for an explicit operator MB and wrong for a derived
+        # one: a 2 TB mount and a 4 GB tmpfs demand very different reserves for the same percentage.
+        thr="$(resolve_trigger_mb "$tgt")"
+        case "$thr" in
+            ''|*[!0-9]*)
+                # No capacity readable for a target whose FREE was readable: cannot judge the reserve,
+                # so fire — the same direction (and the same reasoning) as the `df-unreadable` arm.
+                low=1; parts="${parts}${parts:+, }${tgt}=${mb}MB($(( mb / 1024 ))GB)/thr-unreadable"; continue ;;
+        esac
+        [ "$mb" -lt "$thr" ] && low=1
         # MB is the reading; GB is the same number in the unit an operator thinks in. Both are printed
         # because "40960 MB" and "40 GB" being the same value is exactly the thing a reader should not
-        # have to do in their head at 2 GB free.
+        # have to do in their head at 2 GB free. The EFFECTIVE threshold is printed beside it, because
+        # with a relative default the number a reader needs is not the one in the unit file.
         parts="${parts}${parts:+, }${tgt}=${mb}MB($(( mb / 1024 ))GB)"
     done <<<"$(rc_df_targets)"
+    # The resolved trigger for the record: an explicit dial verbatim, else the derived value for the
+    # first target (what an operator would read off the unit).
+    local _thr_shown; _thr_shown="$(resolve_trigger_mb "$STATE_DIR")"
+    case "$_thr_shown" in ''|*[!0-9]*) _thr_shown="${RUNNER_CACHE_TRIGGER_FREE_MB:-unreadable}" ;; esac
     if [ -z "$parts" ]; then parts="<no target>"; fi
     if [ "$unread" = 1 ]; then
         TRIGGER_FIRES=1
-        TRIGGER_READING="reason=df-unreadable free=${parts} threshold_mb=${RUNNER_CACHE_TRIGGER_FREE_MB}"
+        TRIGGER_READING="reason=df-unreadable free=${parts} threshold_mb=${_thr_shown}"
         log_line "disk-reaper: ⛔ size-trigger: free space could not be measured (${parts}) — the trigger FIRES rather than skip, because the owner's idle proof (not this gate) is what makes the pass safe"
         return 0
     fi
     if [ "$low" = 1 ]; then
         TRIGGER_FIRES=1
-        TRIGGER_READING="free=${parts} threshold_mb=${RUNNER_CACHE_TRIGGER_FREE_MB} fired=below-threshold"
+        TRIGGER_READING="free=${parts} threshold_mb=${_thr_shown} fired=below-threshold"
         log_line "disk-reaper: size-trigger FIRED — ${TRIGGER_READING}"
     else
         TRIGGER_FIRES=0
-        TRIGGER_READING="free=${parts} threshold_mb=${RUNNER_CACHE_TRIGGER_FREE_MB} fired=no"
+        TRIGGER_READING="free=${parts} threshold_mb=${_thr_shown} fired=no"
         log_line "disk-reaper: size-trigger NOT fired — ${TRIGGER_READING} (no class runs; the hourly pass still covers every class)"
     fi
     return 0
@@ -3138,6 +3294,18 @@ reap_runner_cache() {
         log_line "disk-reaper: ⚠ class=runner-cache pressure gates DISARMED — DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB=0 forwards install_trigger_free_mb=0 shared_trigger_free_mb=0 to the class (both free-space gates OFF) and can never fire this fast pass (free < 0 is impossible). The HOURLY pass will reap warm caches ungated. This is the documented way to disable the GATE; to disable only the 10-minute CLOCK, disable the cache timer unit instead"
         log "class=runner-cache pressure gates DISARMED — DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB=0 forwards 0 to install_trigger_free_mb and shared_trigger_free_mb, so BOTH free-space gates are off AND this fast pass can never fire; the hourly pass reaps warm caches ungated (disable the cache timer unit to stop only the clock)"
         NOTE_RC="${NOTE_RC:+$NOTE_RC; }class pressure gates disarmed by DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB=0"
+    fi
+    # ⛔ AN EMPTY DIAL IS DERIVED HERE, ONCE, FROM THIS BOX (#4460). The class receives ONE number for
+    # both of its own gates, so it must be resolved before the delegate starts — otherwise an empty dial
+    # would reach `reap-runner-cache.sh` as an empty `REAP_RC_*_TRIGGER_FREE_MB`, which its fail-closed
+    # seam rejects (rc 3) on every pass. The reserve is taken against the filesystem the STATE DIR lives
+    # on, which is the same filesystem the pass writes its own bookkeeping to.
+    if [ -z "$RUNNER_CACHE_TRIGGER_FREE_MB" ]; then
+        RUNNER_CACHE_TRIGGER_FREE_MB="$(resolve_trigger_mb "$STATE_DIR")"
+        case "$RUNNER_CACHE_TRIGGER_FREE_MB" in ''|*[!0-9]*) RUNNER_CACHE_TRIGGER_FREE_MB=4096 ;; esac
+        RUNNER_CACHE_INSTALL_TRIGGER_FREE_MB="$RUNNER_CACHE_TRIGGER_FREE_MB"
+        RUNNER_CACHE_SHARED_TRIGGER_FREE_MB="$RUNNER_CACHE_TRIGGER_FREE_MB"
+        log_line "disk-reaper: runner-cache trigger is RELATIVE (${RUNNER_CACHE_TRIGGER_FREE_PCT}% of capacity, floor ${RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB}MB) — resolved to ${RUNNER_CACHE_TRIGGER_FREE_MB}MB for the filesystem at $STATE_DIR. Set DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB to override"
     fi
     # df BEFORE, per distinct filesystem (the installs and the shared root can be on different mounts).
     while IFS= read -r tgt; do

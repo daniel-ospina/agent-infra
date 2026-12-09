@@ -124,7 +124,21 @@ CACHE_UNIT_NAME="eldato-disk-reaper-cache"
 # The two numbers this unit exists for, rendered into its Environment= so the thresholds a box runs
 # with are readable in the artifact rather than hidden in a script default (the same rule MODE_FLAG
 # follows). ⛔ VALIDATED: they are baked into a persistent unit, so a typo must fail the install.
-CACHE_TRIGGER_FREE_MB="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB:-40960}"
+# ⛔ THE TRIGGER IS DERIVED FROM THIS BOX'S CAPACITY BY DEFAULT (#4460), NOT BAKED AS 40960. A fixed
+# 40960 MB sat 16 GB ABOVE the free space pi-cell-3 actually has (24064 MB on a 257844 MB root), so the
+# trigger could never clear: the 10-minute pass fired for ever, its 1800 s timeout made it a permanent
+# lock holder, and the hourly pass deferred every hour with "not running (benign)". A fraction of
+# capacity cannot exceed the space the box can have, which a fixed number can. An operator's explicit
+# MB still wins outright, and 0 keeps its documented "disarmed" meaning.
+CACHE_TRIGGER_FREE_PCT="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_PCT:-8}"
+CACHE_TRIGGER_FREE_FLOOR_MB="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB:-4096}"
+CACHE_TRIGGER_FREE_MB="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB-}"
+if [ -z "$CACHE_TRIGGER_FREE_MB" ]; then
+    _cap_kb="$(df -Pk / 2>/dev/null | awk 'NR==2 && $2 ~ /^[0-9]+$/ {print $2}')"
+    case "$_cap_kb" in ''|*[!0-9]*) _cap_kb=0 ;; esac
+    CACHE_TRIGGER_FREE_MB=$(( _cap_kb / 1024 * CACHE_TRIGGER_FREE_PCT / 100 ))
+    [ "$CACHE_TRIGGER_FREE_MB" -lt "$CACHE_TRIGGER_FREE_FLOOR_MB" ] && CACHE_TRIGGER_FREE_MB="$CACHE_TRIGGER_FREE_FLOOR_MB"
+fi
 CACHE_PASS_CAP_MB="${DISK_REAPER_RUNNER_CACHE_PASS_CAP_MB:-20480}"
 
 log_line() { printf '%s\n' "$*"; }
