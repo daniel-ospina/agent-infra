@@ -108,7 +108,19 @@ chmod +x "$T/bsd/bin/stat"
 printf 'x\n' >"$T/uid-probe"
 
 # A1 — the shim really IS BSD-shaped (an unapplied mutation is not a control).
-if PATH="$T/bsd/bin:$PATH" stat -c %u "$T/uid-probe" >/dev/null 2>&1; then
+#
+# ⛔ THIS ROW IS THE SEAM `#4377` ROUND 3 CLOSED, AND IT IS NOT A COSMETIC EDIT (agent-infra#4377).
+# Its first version probed `stat -c %u` and expected failure. The ASSERTION was right; the SPELLING was
+# the trap the production fix had just removed — re-introduced in the very file written to validate that
+# fix, where the portability gate refused it (`stat-c-gnu: baseline=0 live=1`, i.e. a brand-new rule in a
+# brand-new file, so no grandfathering could absorb it). A negative control does NOT need the GNU form:
+# prove (i) `stat` on this PATH IS the shim, and (ii) the shim rejects `-c`. Together they entail exactly
+# what the original row asserted, and neither needs a GNU-only option — so this file cannot seed the next
+# trap. The shim is addressed by PATH, never a second time by a bare `stat -c`.
+STAT_ON_PATH="$(PATH="$T/bsd/bin:$PATH" command -v stat)"
+assert_eq "$STAT_ON_PATH" "$T/bsd/bin/stat" \
+    "A1 \`stat\` on the fake PATH resolves to the BSD shim (the rows below cannot be a real GNU stat)"
+if "$T/bsd/bin/stat" -c %u "$T/uid-probe" >/dev/null 2>&1; then
     bad "A1 the BSD stat shim still accepts -c — the rows below would prove nothing"
 else
     ok "A1 the BSD stat shim rejects -c (macOS behaviour reproduced)"

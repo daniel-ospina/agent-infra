@@ -1535,7 +1535,16 @@ for case39 in "3:1" "4:1" "5:0" "6:0"; do
     OUT="$(STATE39="$T/t39/state" env39 active 2>&1)"; RC=$?
     assert_eq "$RC" "$want" "T39 a record rc=$rrc gives --status rc $want (3/4 fail readiness, 5/6 do not)"
 done
-printf 'epoch=%s\nok=0\nrc=6\nfreed_mb=0\n' "$(date +%s -d '3 days ago' 2>/dev/null || echo 1)" >"$T/t39/state/disk-reaper.status"
+# ⛔ THE STALE-RECORD FIXTURE IS BUILT WITH ARITHMETIC, NOT `date -d` (agent-infra#4377 round 3).
+# `date +%s -d '3 days ago'` is GNU-only: BSD/macOS rejects `-d`, the `|| echo 1` arm then supplied
+# epoch 1, and the row passed for the WRONG REASON — it asserted "stale" about a record dated 1970
+# rather than one dated three days ago, so the 7-day/3-day boundary it names was never actually crossed.
+# ⛔ AND IT IS NOT `box_epoch_to_iso`: that shim converts epoch→ISO, and this record field is consumed
+# as a NUMBER (`int(kv["epoch"])` in tools/fleet/fleet-health.py, `status_field epoch` here), so an ISO
+# string would make the record unreadable instead of stale. `date +%s` is portable on both userlands —
+# the trap is the `-d` EXPRESSION parser, not the epoch read — so the subtraction belongs in the shell.
+# 259200 = 3 * 24 * 60 * 60: three days, which is inside the 7-day staleness bound below.
+printf 'epoch=%s\nok=0\nrc=6\nfreed_mb=0\n' "$(( $(date +%s) - 259200 ))" >"$T/t39/state/disk-reaper.status"
 OUT="$(STATE39="$T/t39/state" env39 active 2>&1)"; RC=$?
 assert_eq "$RC" "1" "T39 a STALE record fails readiness even with a benign rc"
 
