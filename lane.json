@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-fix4380b-1796852676-p1805870-3a5977e0",
+  "_sha": "272b747936f66a4aae413d328b2511ab6a517aaf",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix4380b.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4371-reaper-pr-limit"
+    },
+    {
+      "kind": "sha",
+      "value": "a270384204505ee10ee458937a842938dfb69c9b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/wt4371"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2800,
+  "duration_s": 2289,
+  "ended_at": 1796854965,
+  "exit_code": 143,
+  "heartbeat_at": 1796854965,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fix4380b-1796852676-p1805870-3a5977e0",
+  "lease_until": 1796857765,
+  "pid": 1805870,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796852676,
+  "state": "FAILED",
+  "tag": "fix4380b",
+  "worktree": "/home/cmux/agent-infra/.worktrees/wt4371"
+}
