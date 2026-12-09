@@ -371,12 +371,19 @@ case " $* " in
         printf '%s\n' "${FAKE_GH_TOTAL:-}"
         exit 0 ;;
     *"/commits/"*)
+        # FAKE_GH_COMMIT_RC makes the HEAD-SHA lookup FAIL, which is the arm that must PRESERVE
+        # (#4380 review, P0): it is the one query a DETACHED head depends on.
+        [ -n "${FAKE_GH_COMMIT_RC:-}" ] && exit "$FAKE_GH_COMMIT_RC"
         printf '%s\n' "${FAKE_GH_COMMIT_PRS:-}"
         exit 0 ;;
 esac
 # FAKE_GH_BULK_FAIL fails ONLY the bulk `pr list --state all` path (and not `--head`, not
 # `search/issues`), which is the arm where a derived bound lands outside the accepted window: the
 # bulk read is discarded and every head is still answered (#4371, G14m).
+# ⛔ DRIVEN BY ITS OWN SEAM, NOT BY THE SHIM'S NAME: `run_reaper` sets FAKE_GH_BULK_FAIL from
+# REAP_WT_PR_BULK_FAIL_OVERRIDE (defaulting to EMPTY), so a fixture that exported FAKE_GH_BULK_FAIL
+# directly had it STRIPPED — the bulk read then succeeded and G14m's assertion passed vacuously for
+# years (#4380 review round 2, found while writing G14p).
 [ -n "${FAKE_GH_BULK_FAIL:-}" ] && exit 1
 # FAKE_GH_PRS is the POST-#2721 shape — one PR per line as `headRefName<TAB>headRefOid<TAB>
 # state<TAB>number` — which is what `--state all --json …` returns. FAKE_GH_REFS is the
@@ -850,6 +857,7 @@ run_reaper() {
     REAP_WT_PR_HEAD_LIMIT="${REAP_WT_PR_HEAD_LIMIT_OVERRIDE:-100}" \
     REAP_WT_PR_HEAD_MAX_CALLS="${REAP_WT_PR_HEAD_MAX_CALLS_OVERRIDE:-256}" \
     REAP_WT_PR_HEAD_MAX_FAILURES="${REAP_WT_PR_HEAD_MAX_FAILURES_OVERRIDE:-3}" \
+    REAP_WT_PR_ROWS_FILE="${REAP_WT_PR_ROWS_FILE_OVERRIDE:-}" \
     REAP_WT_LOG_MAX_BYTES="${REAP_WT_LOG_MAX_BYTES_OVERRIDE:-4194304}" \
     REAP_WT_BACKOFF_SECONDS="${REAP_WT_BACKOFF_SECONDS_OVERRIDE:-3600}" \
     REAP_WT_BACKOFF_FILE="${REAP_WT_BACKOFF_FILE_OVERRIDE:-$T/$envname/state/reap-backoff}" \
@@ -889,6 +897,7 @@ run_reaper() {
     FAKE_GH_TOTAL="${FAKE_GH_TOTAL:-}" \
     FAKE_GH_TOTAL_RC="${FAKE_GH_TOTAL_RC:-}" \
     FAKE_GH_COMMIT_PRS="${FAKE_GH_COMMIT_PRS:-}" \
+    FAKE_GH_COMMIT_RC="${FAKE_GH_COMMIT_RC:-}" \
     REAP_WT_MAIN_PROOF="local" \
     REAP_WT_MIN_AGE_MINUTES="${REAP_WT_MIN_AGE_MINUTES_OVERRIDE:-45}" \
     REAP_WT_GHOST_AGE_HOURS="${REAP_WT_GHOST_AGE_HOURS_OVERRIDE:-2}" \
@@ -2220,7 +2229,7 @@ ENV=G14m; REPO="$(mk_repo $ENV)"
 WT_MM="$(add_named_wt "$REPO" "$ENV-merged" feat/g14m-merged)"
 commit_in_wt "$WT_MM" "$OLD_DATE" mmerged
 MM_SHA="$("$REAL_GIT" -C "$WT_MM" rev-parse HEAD)"
-OUT="$(FAKE_GH_BULK_FAIL=1 FAKE_GH_HEAD_PRS="$(printf 'feat/g14m-merged\t%s\tMERGED\t5201' "$MM_SHA")" \
+OUT="$(REAP_WT_PR_BULK_FAIL_OVERRIDE=1 FAKE_GH_HEAD_PRS="$(printf 'feat/g14m-merged\t%s\tMERGED\t5201' "$MM_SHA")" \
     run_reaper $ENV --dry-run --repo "$REPO" 2>&1)"; RC=$?
 assert_eq "$RC" "0" \
     "G14m a bulk read that FAILS falls back per head instead of aborting the repo (#4371, item 2)"
@@ -2290,6 +2299,108 @@ assert_contains "$(cat "$LOG_O")" "BACKOFF released" \
     "G14o a pass that is no longer below the floor RELEASES the back-off (a stale flag is never left)"
 assert_eq "$([ -f "$BO_O" ] && echo present || echo cleared)" "cleared" \
     "G14o …and the stamp is GONE, so no reader mistakes it for the box's current state"
+# ── G14p/G14q/G14r (#4380 review): EVERY FAILURE TO ANSWER MUST PRESERVE — ON THE REMOVAL SIDE ──────
+# The reaper REMOVES working trees. If a gate concludes "not merged" from something it could not
+# verify, it deletes work that exists nowhere else, so every one of these legs is a data-loss gate and
+# not a robustness nit. Each fixture below is a REMOVAL if the gate mis-reads, and a PRESERVE if it is
+# honest: the same repo, the same age, the same clean tree — only the answerability differs.
+#
+# G14p — THE MEMO RECORDS WHAT WAS ANSWERED, NOT MERELY WHAT WAS ASKED (P0). Two DETACHED records on
+# ONE sha reachable only from an unlanded branch: the same head, asked once, unanswerable. Before the
+# fix the first record was preserved and the SECOND was REMOVED — the memo held only the key, so the
+# second lookup skipped the query and `pr_row_best` answered "" (= a VERIFIED "no PR"). Duplicate head
+# shas are the NORMAL case on a 203-worktree box (several checkouts from the same main tip), and the
+# per-head budget is guaranteed to run out there, so the trigger is `REAP_WT_PR_HEAD_MAX_CALLS=0`
+# (budget exhausted before the first query: the production state on pi-cell-2, not a corner).
+ENV=G14p; REPO="$(mk_repo $ENV)"
+"$REAL_GIT" -C "$REPO" remote add origin https://github.com/daniel-ospina/does-not-exist.git
+P0_TREE="$("$REAL_GIT" -C "$REPO" rev-parse 'HEAD^{tree}')"
+P0_SHA="$(GIT_AUTHOR_DATE="$OLD_DATE" GIT_COMMITTER_DATE="$OLD_DATE" \
+    "$REAL_GIT" -C "$REPO" commit-tree "$P0_TREE" -m p0)"
+"$REAL_GIT" -C "$REPO" update-ref refs/heads/feat/g14p-live "$P0_SHA"
+"$REAL_GIT" -C "$REPO" worktree add -q --detach "$T/$ENV-b" "$P0_SHA"
+"$REAL_GIT" -C "$REPO" worktree add -q --detach "$T/$ENV-c" "$P0_SHA"
+WT_P0B="$("$REAL_GIT" -C "$T/$ENV-b" rev-parse --show-toplevel)"
+WT_P0C="$("$REAL_GIT" -C "$T/$ENV-c" rev-parse --show-toplevel)"
+OUT="$(REAP_WT_PR_BULK_FAIL_OVERRIDE=1 REAP_WT_PR_HEAD_MAX_CALLS_OVERRIDE=0 \
+    run_reaper $ENV --dry-run --repo "$REPO" 2>&1)"; RC=$?
+OUT_P="$OUT"
+assert_eq "$RC" "0" "G14p an unanswerable per-head gate degrades to per-record verdicts, never a repo abort"
+assert_eq "$(reason_token "$(row_for "$OUT" "$WT_P0B")")" "pr-unverifiable" \
+    "G14p the FIRST record on an unanswerable head is preserved"
+assert_eq "$(reason_token "$(row_for "$OUT" "$WT_P0C")")" "pr-unverifiable" \
+    "G14p the SECOND record on the SAME unanswerable head is preserved too (the memo records the ANSWER, not the question)"
+assert_absent "$(row_for "$OUT" "$WT_P0C")" "reason=reclaimable" \
+    "G14p …so the same head cannot be preserved on one record and REMOVED on the next"
+assert_contains "$(row_for "$OUT" "$WT_P0C")" "per-head-budget-exhausted" \
+    "G14p …and the row NAMES why it could not be answered (the reason travels out of the subshell)"
+# ⛔ CONTROL: the fixture IS removable when the answer really is "no PR". Without this the two
+# assertions above could be green for any reason (a fixture that can never be reclaimed at all).
+OUT="$(run_reaper $ENV --dry-run --repo "$REPO" 2>&1)"; RC=$?
+assert_eq "$(reason_token "$(row_for "$OUT" "$WT_P0C")")" "reclaimable" \
+    "G14p control: a COMPLETE bulk read that answers 'no PR' still reclaims the same checkout (absence is evidence only when the read was answerable)"
+
+# G14q — AN ANSWER THAT CANNOT BE PERSISTED IS "COULD NOT ANSWER" (P1, per-head). The store guard only
+# proved `mktemp` CREATED the files; the write's error was discarded, so a correctly-read OPEN PR was
+# thrown away and the reader saw "no PR". Modelled by pointing the row store at a DIRECTORY (a write to
+# a directory fails on every host, which is what ENOSPC/EIO does on the box #4371 is about).
+ENV=G14q; REPO="$(mk_repo $ENV)"
+"$REAL_GIT" -C "$REPO" remote add origin https://github.com/daniel-ospina/does-not-exist.git
+WT_Q="$(add_named_wt "$REPO" "$ENV-open" feat/g14q-open)"
+commit_in_wt "$WT_Q" "$OLD_DATE" qopen
+Q_SHA="$("$REAL_GIT" -C "$WT_Q" rev-parse HEAD)"
+mkdir -p "$T/$ENV/rows-is-a-directory"
+OUT="$(REAP_WT_PR_BULK_FAIL_OVERRIDE=1 \
+    FAKE_GH_HEAD_PRS="$(printf 'feat/g14q-open\t%s\tOPEN\t5401' "$Q_SHA")" \
+    REAP_WT_PR_ROWS_FILE_OVERRIDE="$T/$ENV/rows-is-a-directory" \
+    run_reaper $ENV --dry-run --repo "$REPO" 2>&1)"; RC=$?
+OUT_Q="$OUT"
+assert_eq "$(reason_token "$(row_for "$OUT" "$WT_Q")")" "pr-unverifiable" \
+    "G14q a per-head answer that could NOT be stored is preserved, never read as 'no PR'"
+assert_absent "$(row_for "$OUT" "$WT_Q")" "reason=reclaimable" \
+    "G14q …the OPEN-PR veto it carried is not silently lost (this was a REMOVAL before the fix)"
+assert_contains "$(row_for "$OUT" "$WT_Q")" "row-store-unwritable" \
+    "G14q …and the row says WHICH failure it was, not the generic fallback token"
+
+# G14r — THE SAME DOOR ON THE BULK PATH (P1). A COMPLETE bulk read whose rows never reached the store
+# makes `pr_row_best` answer "" for EVERY head — every head "no PR" on a repo whose PRs were read
+# correctly. The store cannot answer anything, so the repo refuses (the same arm as an un-creatable
+# scratch file) instead of reclaiming.
+ENV=G14r; REPO="$(mk_repo $ENV)"
+"$REAL_GIT" -C "$REPO" remote add origin https://github.com/daniel-ospina/does-not-exist.git
+WT_R="$(add_named_wt "$REPO" "$ENV-wt" feat/g14r-wt)"
+commit_in_wt "$WT_R" "$OLD_DATE" rwt
+mkdir -p "$T/$ENV/rows-is-a-directory"
+OUT="$(FAKE_GH_PRS="$(printf 'feat/other\t\tMERGED\t5501')" \
+    REAP_WT_PR_ROWS_FILE_OVERRIDE="$T/$ENV/rows-is-a-directory" \
+    run_reaper $ENV --dry-run --repo "$REPO" 2>&1)"; RC=$?
+OUT_R="$OUT"; RC_R="$RC"
+assert_eq "$RC" "3" \
+    "G14r an unpersisted COMPLETE bulk read is a fail-closed refusal, not 'no PR on every head'"
+assert_contains "$OUT" "reason=row-store-unwritable" \
+    "G14r …and the skip token names the store, not the PR surface"
+assert_absent "$(row_for "$OUT" "$WT_R")" "reclaimable" \
+    "G14r …so nothing is removed on a read that could not be answered"
+
+# G14s — THE BACK-OFF WINDOW IS COMPARED, NOT MERELY PRINTED (P2). `backoff_active` computed `now` and
+# never used it, so `BACKOFF armed until=<t>` advertised a window that could not expire — an inert
+# dial, the same shape as the memo bug. An EXPIRED stamp must let a real pass run; a LIVE one must
+# still suppress.
+ENV=G14s; REPO="$(mk_repo $ENV)"
+"$REAL_GIT" -C "$REPO" remote add origin https://github.com/daniel-ospina/does-not-exist.git
+add_named_wt "$REPO" "$ENV-wt" feat/g14s-wt >/dev/null
+BO_S="$T/$ENV/state/reap-backoff"
+mkdir -p "$T/$ENV/state"
+printf '%s\nreason=g14s\n' "$((NOW + 3600))" >"$BO_S"
+FAKE_GH_FAIL=1 REAP_WT_FREE_MB_OVERRIDE=0 run_reaper $ENV --dry-run --repo "$REPO" >/dev/null 2>&1
+assert_contains "$(cat "$T/$ENV/reap.log")" "VERDICT=backoff" \
+    "G14s a LIVE back-off window still suppresses a below-floor pass"
+printf '%s\nreason=g14s\n' "$((NOW - 10))" >"$BO_S"
+FAKE_GH_FAIL=1 REAP_WT_FREE_MB_OVERRIDE=0 run_reaper $ENV --dry-run --repo "$REPO" >/dev/null 2>&1
+assert_contains "$(cat "$T/$ENV/reap.log")" "BACKOFF EXPIRED" \
+    "G14s an EXPIRED window releases the back-off (the stamp is a WINDOW, not a permanent silence)"
+assert_absent "$(tail -3 "$T/$ENV/reap.log")" "VERDICT=backoff" \
+    "G14s …and the pass that ran after it is a REAL pass, not another back-off line"
 # ── G14-MUT: the three mutations the fix must not survive ──
 MUTP_TRUNC="$T/mutant-truncation-is-absence.sh"
 if mutate_reaper_anchored "$MUTP_TRUNC" truncation-is-absence; then

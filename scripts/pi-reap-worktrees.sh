@@ -1303,8 +1303,18 @@ backoff_active() {
     case "$until" in ''|*[!0-9]*) return 1 ;; esac
     now="$(now_epoch)"
     case "$now" in ''|*[!0-9]*) return 1 ;; esac
-    # ⛔ THE DISK OUTRANKS THE STAMP: space that appeared since the stamp was armed un-arms the
-    # back-off, or a recovered box would sit quiet until the window expired on its own.
+    # ⛔ THE WINDOW IS COMPARED, NOT MERELY PRINTED (#4380 review, P2). `now` used to be computed and
+    # never used, so the stamp was permanent while the box stayed under the floor and the
+    # `BACKOFF armed until=<t>` line advertised a window that could not expire — an INERT DIAL, the same
+    # shape as the memo bug above. The window exists so a full box is not silenced for ever: on expiry
+    # the stamp is dropped and a real (log-capped) pass runs, and if the box is still short the arm
+    # re-stamps. The disk still OUTRANKS the stamp: the caller re-measures free MB and releases early
+    # when space appeared, so a recovered box never sits quiet until the window runs out.
+    if [ "$now" -ge "$until" ]; then
+        backoff_clear
+        log "BACKOFF EXPIRED (stamp until=$until now=$now) — the window is over, so a real pass runs"
+        return 1
+    fi
     printf '%s\n' "$until"
     return 0
 }
@@ -2634,9 +2644,19 @@ pr_state_load() {
     PR_BULK=""; PR_LAST_ERROR=""
     # The per-head store is FILES, not variables: lookups run inside `classify_one`'s command
     # substitution, where a variable would die with the subshell (see the PER-HEAD block).
-    PR_ROWS_FILE="$(mktemp "${TMPDIR:-/tmp}/pi-reap-prrows.XXXXXX" 2>/dev/null)" || PR_ROWS_FILE=""
+    # ⛔ REAP_WT_PR_ROWS_FILE IS A TEST SEAM, and the reason it exists is the class this PR is about: the
+    # row store's WRITE failing (ENOSPC/EIO on a box with 0 bytes free) must be fail-closed, and there is
+    # no hermetic way to fill a filesystem from a test. Pointing the store at a path whose writes fail is
+    # the only portable way to exercise that arm; it overrides the `mktemp` path only, so the creation
+    # guard below still applies to a store the seam did not name.
+    if [ -n "${REAP_WT_PR_ROWS_FILE:-}" ]; then
+        PR_ROWS_FILE="$REAP_WT_PR_ROWS_FILE"
+    else
+        PR_ROWS_FILE="$(mktemp "${TMPDIR:-/tmp}/pi-reap-prrows.XXXXXX" 2>/dev/null)" || PR_ROWS_FILE=""
+    fi
     PR_SEEN_FILE="$(mktemp "${TMPDIR:-/tmp}/pi-reap-prseen.XXXXXX" 2>/dev/null)" || PR_SEEN_FILE=""
     PR_CALLS_FILE="$(mktemp "${TMPDIR:-/tmp}/pi-reap-prcalls.XXXXXX" 2>/dev/null)" || PR_CALLS_FILE=""
+    PR_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/pi-reap-prerr.XXXXXX" 2>/dev/null)" || PR_ERR_FILE=""
     # The DEAD marker is a PATH whose PRESENCE means dead: create it, then remove it, so the file's
     # existence (not its content) is the flag — and the subshells that set it all see the same path.
     PR_DEAD_FILE="$(mktemp "${TMPDIR:-/tmp}/pi-reap-prdead.XXXXXX" 2>/dev/null)" || PR_DEAD_FILE=""
@@ -2650,14 +2670,15 @@ pr_state_load() {
         PR_SKIP_REMEDY="the PR probe needs ONE scratch file and could not create it under ${TMPDIR:-/tmp} — a full or read-only scratch dir"
         return 1
     }
-    # ⛔ AN UNWRITABLE ROW STORE IS FAIL-CLOSED, NOT "NO PR" (#4371). `pr_row_best` answers through
-    # PR_ROWS_FILE, so a store that could not be created would make EVERY lookup return the empty
+    # ⛔ AN UNWRITABLE ROW STORE IS FAIL-CLOSED, NOT "NO PR" (#4371, and #4380 review P1: this guard also
+    # covers the WRITE, not only the creation). `pr_row_best` answers through PR_ROWS_FILE, so a store
+    # that could not be created OR could not be written would make EVERY lookup return the empty
     # string — which every classification reads as "no PR on this head", i.e. the aged rule removes a
     # checkout whose PR state was never read. That is the delete-unlanded-work class, so it is the
     # same repo-level refusal as the `out` scratch failure above rather than a silent degradation.
-    if [ -z "$PR_ROWS_FILE" ] || [ -z "$PR_SEEN_FILE" ] || [ -z "$PR_CALLS_FILE" ]; then
+    if [ -z "$PR_ROWS_FILE" ] || [ -z "$PR_SEEN_FILE" ] || [ -z "$PR_CALLS_FILE" ] || [ -z "$PR_ERR_FILE" ]; then
         rm -f "$out" 2>/dev/null || true
-        rm -f "${PR_ROWS_FILE:-}" "${PR_SEEN_FILE:-}" "${PR_CALLS_FILE:-}" 2>/dev/null || true
+        rm -f "${PR_ROWS_FILE:-}" "${PR_SEEN_FILE:-}" "${PR_CALLS_FILE:-}" "${PR_ERR_FILE:-}" 2>/dev/null || true
         GH_OK=0; GH_STATE="unavailable"
         PR_SKIP_REASON="scratch-unwritable"
         PR_SKIP_REMEDY="the PR probe needs scratch files for its row store and could not create them under ${TMPDIR:-/tmp} — a full or read-only scratch dir; a missing row store would read as 'no PR', so this pass refuses"
@@ -2760,7 +2781,19 @@ pr_state_load() {
         NF == 1 && $1 != ""  { printf "%s\t\tOPEN\t\n", $1 }
     ' "$out")"
     rm -f "$out"
-    [ -n "$PR_ROWS" ] && [ -n "$PR_ROWS_FILE" ] && printf '%s\n' "$PR_ROWS" >"$PR_ROWS_FILE" 2>/dev/null
+    # ⛔ THE SAME FAIL-CLOSED ARM AS THE PER-HEAD STORE (#4380 review, P1). The read was `ok`, so every
+    # head is supposed to be answered from it — and if the rows never reached the store, `pr_row_best`
+    # answers "" for ALL of them, which is a verified "no PR" on a repo whose PRs were read correctly.
+    # A repo-level refusal is the honest outcome: no lookup can be answered from a store that does not
+    # hold the read.
+    if [ -n "$PR_ROWS" ] && ! pr_rows_store_append "$PR_ROWS"; then
+        PR_ROWS=""
+        GH_OK=0; GH_STATE="unavailable"
+        PR_SKIP_REASON="row-store-unwritable"
+        PR_SKIP_REMEDY="the complete bulk PR read for ${slug} could NOT be persisted to its row store under ${TMPDIR:-/tmp} (out of space or read-only) — an unpersisted read answers 'no PR' for every head, so this pass refuses rather than reclaim"
+        log "GH pr-list rows could NOT be stored (row store unwritable) for $slug — fail-closed: no head is answerable from a store that did not take the read"
+        return 1
+    fi
     PR_ROWS=""
     PR_BULK="ok"; GH_OK=1; GH_STATE="ok"
     log "GH pr-list complete for $slug (rows=$nrows limit=$limit) — every head is answered from this read"
@@ -2796,14 +2829,16 @@ pr_row_best() {
 # cache would re-query a head for every record (turning one pass into hundreds of network calls) and
 # would never accumulate the failure count that declares the gate dead.
 #   PR_ROWS_FILE  appended rows (same shape as the bulk read) — the ONE store `pr_row_best` reads
-#   PR_SEEN_FILE  one line per head already asked (`r:<ref>` / `s:<sha>`) — the memo
+#   PR_SEEN_FILE  one line per head already asked: `<outcome>\t<key>\t<reason>` — the memo
 #   PR_CALLS_FILE one line per per-head call (`ok` / `err:<rc>`) — the counters
 #   PR_DEAD_FILE  present = the surface answered nothing; every later head is UNVERIFIABLE
+#   PR_ERR_FILE   the LAST failure token, so a preserve row can name WHY a head was unanswerable
 PR_UNVERIFIED="UNVERIFIABLE"
 PR_ROWS_FILE=""
 PR_SEEN_FILE=""
 PR_CALLS_FILE=""
 PR_DEAD_FILE=""
+PR_ERR_FILE=""
 
 # pr_gate_dead <rc> — the PR surface is unusable for the REST of this pass; every remaining head is
 # UNVERIFIABLE (preserved) and the pass exits fail-closed at the end. It is set when the surface has
@@ -2829,6 +2864,47 @@ pr_gate_dead() {
     esac
     printf '%s\n%s\n%s\n' "$state" "$reason" "$remedy" >"$PR_DEAD_FILE" 2>/dev/null || return 0
     log "GH gate DEAD for ${PR_SLUG} (reason=$reason) — every remaining head is UNVERIFIABLE and therefore preserved, never removed (fail-closed)"
+    return 0
+}
+
+# ⛔ THE MEMO RECORDS WHAT WAS ASKED **AND WHAT WAS ANSWERED** (#4380 review, P0). The memo used to be
+# written BEFORE the query, so a head that could NOT be answered left its key behind with nothing in the
+# row store — and the next record carrying that head skipped the query, fell through to `pr_row_best`,
+# and was answered "" — which every classification reads as a VERIFIED "no PR on this head". The same
+# unanswerable head then got two verdicts depending only on how many records carried it: preserved on
+# first sight, REMOVED on the second. On a box with 203 worktrees duplicate head shas are the normal
+# case and the per-head budget is guaranteed to run out, so that was not a corner.
+# Lines are `<outcome>\t<key>\t<reason>`: `ok` (answered; its rows are in the store) or `err` (asked and
+# NOT answerable — re-emit the UNVERIFIABLE sentinel, never re-query, never answer "").
+# `PR_ERR_FILE` keeps the LAST failure token because `PR_LAST_ERROR` is assigned inside a command
+# substitution and dies with it, so the preserve row could not otherwise say WHY.
+pr_seen_get() {  # <key> -> "ok" / "err<TAB><reason>" / "" (never asked this pass)
+    [ -n "${PR_SEEN_FILE:-}" ] && [ -s "$PR_SEEN_FILE" ] || return 0
+    PR_SEEN_KEY="$1" awk -F'\t' '
+        $2 == ENVIRON["PR_SEEN_KEY"] { printf "%s%s\n", $1, ($1 == "ok" ? "" : "\t" $3); exit }
+    ' "$PR_SEEN_FILE" 2>/dev/null
+}
+pr_seen_put() {  # <outcome> <key> [reason]
+    [ -n "${PR_SEEN_FILE:-}" ] || return 0
+    printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >>"$PR_SEEN_FILE" 2>/dev/null || true
+}
+# pr_rows_store_append <rows> — append to the ONE store `pr_row_best` reads, and return non-zero when the
+# rows did NOT become readable. ⛔ AN ANSWER THAT CANNOT BE PERSISTED IS "COULD NOT ANSWER" (#4380 review,
+# P1): the store guard below only checks that `mktemp` CREATED the files, so a write that fails
+# (ENOSPC/EIO — the exact state #4371 describes, 0 bytes free) used to discard a correctly-read answer
+# and let the reader see "no PR". The rc is checked AND the store is read back, because a short write can
+# still report success.
+pr_rows_store_append() {
+    local rows="$1" before="" after="" last=""
+    [ -n "${PR_ROWS_FILE:-}" ] && [ -n "$rows" ] || return 1
+    before="$(printf '%s' "$rows" | wc -c 2>/dev/null | tr -d ' ')"
+    case "$before" in ''|*[!0-9]*) before=0 ;; esac
+    printf '%s\n' "$rows" >>"$PR_ROWS_FILE" 2>/dev/null || return 1
+    after="$(wc -c <"$PR_ROWS_FILE" 2>/dev/null | tr -d ' ')"
+    case "$after" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$after" -ge "$before" ] || return 1
+    last="${rows##*$'\n'}"
+    grep -qxF -- "$last" "$PR_ROWS_FILE" 2>/dev/null || return 1
     return 0
 }
 
@@ -2877,9 +2953,24 @@ pr_head_call() {
 # pr_head_rows <key> <gh args...> — memoised per key; on success the new rows are APPENDED to
 # PR_ROWS_FILE, so `pr_row_best` (the ONE matcher) resolves them exactly as it resolves bulk rows.
 pr_head_rows() {
-    local key="$1" rows=""; shift
-    printf '%s\n' "$key" >>"$PR_SEEN_FILE" 2>/dev/null || true
-    if ! pr_head_call "$@"; then return 1; fi
+    local key="$1" rows="" seen=""; shift
+    # A head already ANSWERED this pass needs no second query — its rows are in the store. A head that
+    # could not be answered keeps answering UNVERIFIABLE (preserve): never a re-query, never "no PR".
+    seen="$(pr_seen_get "$key")"
+    case "$seen" in
+        ok) return 0 ;;
+        err*)
+            # `seen` is "err<TAB><reason>"; `cut` is used because a backslash-escaped TAB is NOT a pattern
+            # in every bash this suite must run on, while a literal TAB is invisible in review.
+            PR_LAST_ERROR="$(printf '%s' "$seen" | cut -f2)"
+            printf '%s\n' "${PR_LAST_ERROR:-unstated}" >>"$PR_ERR_FILE" 2>/dev/null || true
+            return 1 ;;
+    esac
+    if ! pr_head_call "$@"; then
+        pr_seen_put err "$key" "${PR_LAST_ERROR:-unstated}"
+        printf '%s\n' "${PR_LAST_ERROR:-unstated}" >>"$PR_ERR_FILE" 2>/dev/null || true
+        return 1
+    fi
     # The pre-#2721 shape (a BARE head ref, one field, implicitly OPEN) is still readable; anything
     # that is not four fields is DROPPED (it cannot be resolved to a state, and dropping it keeps the
     # checkout) — never guessed.
@@ -2889,7 +2980,15 @@ pr_head_rows() {
     ' "$PR_HEAD_OUT" 2>/dev/null)"
     rm -f "$PR_HEAD_OUT" 2>/dev/null || true
     PR_HEAD_OUT=""
-    [ -n "$rows" ] && printf '%s\n' "$rows" >>"$PR_ROWS_FILE" 2>/dev/null
+    # ⛔ BOTH the query AND the store write must have succeeded before a head counts as ANSWERED.
+    if [ -n "$rows" ] && ! pr_rows_store_append "$rows"; then
+        PR_LAST_ERROR="row-store-unwritable"
+        log "GH per-head answer for $key could NOT be stored (row store unwritable) — UNVERIFIABLE and therefore preserved (fail-closed, not 'no PR')"
+        pr_seen_put err "$key" "$PR_LAST_ERROR"
+        printf '%s\n' "$PR_LAST_ERROR" >>"$PR_ERR_FILE" 2>/dev/null || true
+        return 1
+    fi
+    pr_seen_put ok "$key"
     return 0
 }
 
@@ -2898,12 +2997,12 @@ pr_head_rows() {
 pr_state_for_ref() {
     local ref="$1"
     if [ "$PR_BULK" != "ok" ]; then
-        if [ -z "$PR_SEEN_FILE" ] || ! grep -qxF "r:$ref" "$PR_SEEN_FILE" 2>/dev/null; then
-            pr_head_rows "r:$ref" pr list --repo "$PR_SLUG" --head "$ref" --state all \
-                --limit "$REAP_WT_PR_HEAD_LIMIT" --json headRefName,state,number,headRefOid \
-                --jq '.[] | [(.headRefName // ""), (.headRefOid // ""), (.state // ""), (.number|tostring)] | @tsv' \
-                || { printf '%s\t\t\t\n' "$PR_UNVERIFIED"; return 0; }
-        fi
+        # `pr_head_rows` owns the memo: it returns 0 only for a head that was ANSWERED (and whose rows
+        # are therefore in the store), non-zero for one that could not be — which is the sentinel.
+        pr_head_rows "r:$ref" pr list --repo "$PR_SLUG" --head "$ref" --state all \
+            --limit "$REAP_WT_PR_HEAD_LIMIT" --json headRefName,state,number,headRefOid \
+            --jq '.[] | [(.headRefName // ""), (.headRefOid // ""), (.state // ""), (.number|tostring)] | @tsv' \
+            || { printf '%s\t\t\t\n' "$PR_UNVERIFIED"; return 0; }
     fi
     pr_row_best 1 "$ref"
 }
@@ -2914,11 +3013,9 @@ pr_state_for_ref() {
 pr_state_for_sha() {
     local sha="$1"
     if [ "$PR_BULK" != "ok" ]; then
-        if [ -z "$PR_SEEN_FILE" ] || ! grep -qxF "s:$sha" "$PR_SEEN_FILE" 2>/dev/null; then
-            pr_head_rows "s:$sha" api "repos/${PR_SLUG}/commits/${sha}/pulls" \
-                --jq '.[] | [(.head.ref // ""), (.head.sha // ""), (if .merged_at then "MERGED" elif .state == "open" then "OPEN" else "CLOSED" end), (.number|tostring)] | @tsv' \
-                || { printf '%s\t\t\t\n' "$PR_UNVERIFIED"; return 0; }
-        fi
+        pr_head_rows "s:$sha" api "repos/${PR_SLUG}/commits/${sha}/pulls" \
+            --jq '.[] | [(.head.ref // ""), (.head.sha // ""), (if .merged_at then "MERGED" elif .state == "open" then "OPEN" else "CLOSED" end), (.number|tostring)] | @tsv' \
+            || { printf '%s\t\t\t\n' "$PR_UNVERIFIED"; return 0; }
     fi
     pr_row_best 2 "$sha"
 }
@@ -4800,9 +4897,14 @@ classify_one() {
     # with the reason named: the aged rule must never see "could not ask" as "no PR", or a truncated
     # or failed read becomes a deletion of unlanded work. This arm is reached only from the per-head
     # path — a complete bulk read always answers (a missing row in it is real evidence).
+    # The token comes from PR_ERR_FILE: `PR_LAST_ERROR` is set inside a command substitution (the read
+    # itself runs in one), so a local read of it here is always empty and every row would print the
+    # same useless fallback (#4380 review, P2).
     if [ "$pr_state" = "$PR_UNVERIFIED" ]; then
+        local why=""
+        [ -n "${PR_ERR_FILE:-}" ] && why="$(tail -1 "$PR_ERR_FILE" 2>/dev/null)"
         printf 'preserve\tpr-unverifiable\t\trule=6 proof=gh:per-head-unverifiable %s\n' \
-            "${PR_LAST_ERROR:-gh-unverifiable}"
+            "${why:-gh-unverifiable}"
         return 0
     fi
     subj="head ${sha:0:12}"
@@ -6374,6 +6476,7 @@ run() {
     rm -f "${PR_SEEN_FILE:-}" 2>/dev/null; PR_SEEN_FILE=""
     rm -f "${PR_CALLS_FILE:-}" 2>/dev/null; PR_CALLS_FILE=""
     rm -f "${PR_DEAD_FILE:-}" 2>/dev/null; PR_DEAD_FILE=""
+    rm -f "${PR_ERR_FILE:-}" 2>/dev/null; PR_ERR_FILE=""
 
     # Advance the rotation by what this pass actually CONSUMED, so a
     # budget-deferred tail is the head of the next pass rather than
