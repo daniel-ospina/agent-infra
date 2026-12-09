@@ -98,10 +98,21 @@ section("fixture verdict classes match expected");
 
 // ⛔ NO VERSION LITERAL HERE (#4336 Part A, PIN row 2). This suite used to assert
 // `PI_VERSION_PIN === "0.85.1"` — a constant equal to itself, which reddened on every pi upgrade
-// and told you nothing about behaviour. The real invariant (the fixture corpus runs under the pi
-// the bundle pins) is guard (h)/(i) in `scripts/check-pi-pin-lockstep.mjs`, which reads the pin
-// itself as the anchor. The pin is still printed in this test's NAME, so a reader sees which pi
-// the matrix was validated against without an assertion that can only drift.
+// and told you nothing about behaviour. The pin is still printed in this test's NAME, so a reader sees
+// which pi the matrix was validated against without an assertion that can only drift.
+//
+// WHAT STILL GUARDS IT, all three arms — and two of them are NOT the same protection:
+//  • guard (h) + guard (i) in `scripts/check-pi-pin-lockstep.mjs` red a PARTIAL bump (the pin moved and
+//    an `extensions/*/package.json` pin or a hand-synced mirror stamp did not). Both read the pin as the
+//    anchor and run in the PR lane.
+//  • the invariant that matters here — "this fixture matrix was PROBED against this pi" (the
+//    `piConsequence` records `frontmatter-fixtures.mjs` warns against hand-editing) — is guarded by
+//    `scripts/check-skill-lint.oracle.test.mjs:91`, which compares the LIVE `pi.VERSION` to the pin and
+//    refuses on a COHERENT bump (pin + extension pins + stamps moved together, which (h)/(i) accept).
+//    ⛔ IT IS CRON-ONLY: wired at `scripts/cron-quality-gates.sh:299`, hourly on a cron, NOT in the PR
+//    shard. So at PR time a coherent bump is green here where the old literal would have red it. That
+//    is a REDUCTION in PR-time coverage, accepted because the literal could not tell a coherent bump
+//    from a partial one and failed on every unrelated upgrade; it is not "unguarded".
 test(`FIXTURES module loads (${FIXTURES.length} fixtures, pi pin ${PI_VERSION_PIN})`, () => {
   assert.ok(FIXTURES.length >= 100, "matrix should cover every enumerated class");
 });

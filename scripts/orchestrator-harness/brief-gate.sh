@@ -1266,10 +1266,16 @@ brief_gate_verify() { # brief_gate_verify <brief-file|-> [role] [round] [repo]
 # copies it from `templates/LANE-BRIEF.md`; `brief-gate.test.sh` asserts that the canonical block passes
 # this validator, so the gate cannot drift into refusing its own advice.
 # ⛔ THE TEMPLATE'S COPY IS NOT ASSERTED TO MATCH THIS OUTPUT (#4336 Part A, row 3). This comment used to
-# say the suite "asserts the two agree"; it never did — the only template arms are a `--check`
-# COMPLIANCE assertion and a label grep. The two texts ARE byte-identical today (verified by diff), but
-# nothing reddens if they drift, and that unguarded duplication is the real finding behind row 3. Do not
-# re-add the claim without the comparison.
+# say `brief-gate.test.sh` "asserts the two agree"; it never did — the only template arms there are a
+# `--check` COMPLIANCE assertion and a label grep. The two texts ARE byte-identical today (verified by
+# diff), but nothing reddens if they drift, and that unguarded duplication is the real finding behind
+# row 3. ⛔ THE TEMPLATE IS NOT UNGUARDED AS A WHOLE — do not read the above as "no template block is
+# drift-pinned": `reviewer-preflight.test.sh` §F.3 / §G.3 byte-compare the `landing-artifacts` and
+# `delivery-contract` blocks of this same file against `reviewer-preflight.sh`'s renders (195 asserted
+# arms at the #4336 head), with "edit THERE, not here" markers in-band. The remedy for row 3 is a ~5-line
+# COPY OF THAT EXISTING SHAPE (a named marker block plus an equality), filed as a follow-up — NOT an
+# invented mechanism, and NOT a check added here, because #4336's anti-ratchet rule forbids adding a new
+# check alongside a deletion. Do not re-add the "the two agree" claim without the comparison.
 brief_gate_section() { # brief_gate_section [role] [round]
   local role="${1:-lane}" rnd internal round_note=""
   rnd="$(brief_gate_round_norm "${2:-0}")"

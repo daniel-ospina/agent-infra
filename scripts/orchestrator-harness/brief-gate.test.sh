@@ -2169,9 +2169,12 @@ done < "$CENSUS"
 [ "$needled" -ge 8 ]; ck $? "…and their gate calls are pinned by needle, not merely named (needled: $needled)"
 # ⛔ AND A DISPATCHER ROW'S NEEDLE IS THE WHOLE POINT, SO IT CANNOT BE `-` (review P1). Without this,
 # every dispatcher needle could be changed to `-` and the suite would read GREEN: the aggregate floors
-# are satisfiable by referencer needles alone (21 needled rows, 11 of them referencers), and 40 of the
-# 51 rows use `-`, so the next author adding a dispatcher copies that pattern and ships a row that pins
-# nothing. The registry's own header states the rule; this asserts it.
+# are satisfiable by referencer needles alone (21 needled rows, 11 of them referencers), and the other
+# 30 of the 51 rows use `-`, so the next author adding a dispatcher copies that pattern and ships a row
+# that pins nothing. The registry's own header states the rule; this asserts it. (Counts are measured,
+# not asserted: `awk -F'\t' '$3=="-"' brief-gate-census.tsv | wc -l` -> 30. The suite prints the three
+# live tallies in its own arm messages — declared/dispatchers/needled — so a drifted integer here is
+# not a claim anyone has to trust.)
 [ "$dashdispatchers" -eq 0 ]; ck $? "…and NOT ONE dispatcher row is declared without a needle — a dispatcher declared 'MUST carry a needle' and pinned by nothing is the pin this section exists to delete (needle-less dispatchers: $dashdispatchers)"
 
 
