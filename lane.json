@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.klane-15628-1796786535-p269132-fc6b50c0",
+  "_sha": "9fa1e1ff5c4e8824f732c1f51599d876fc0c1e6f",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/lane-15628.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15628-candidate-selection"
+    },
+    {
+      "kind": "sha",
+      "value": "ad3b16009d282aca4df7985ed6aaf3e94980b9e2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15628-candidates"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 8561,
+  "ended_at": 1796795096,
+  "exit_code": 0,
+  "heartbeat_at": 1796795096,
+  "host": "cmux",
+  "issue": 15628,
+  "kind": "lane",
+  "lane_id": "cmux.klane-15628-1796786535-p269132-fc6b50c0",
+  "lease_until": 1796831696,
+  "pid": 269132,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796786535,
+  "state": "DONE",
+  "tag": "15628",
+  "worktree": "/home/cmux/tortoise/.worktrees/15628-candidates"
+}
