@@ -112,19 +112,22 @@ for f in pi-bootstrap/setup.sh pi-bootstrap/cell-install.sh; do
 done
 
 # ── W3. the success banner is UNREACHABLE from the refusal. `Done!` over a refusal is the false-PASS
-# class (#4336). Catches M3 (banner restored on the refusal path).
+# class (#4336). Catches M3 (banner restored on the refusal path) — the whole refusal region, from the
+# pre-flight call to its `exit 1`, is scanned for the banner at ANY indentation and in any quoting,
+# because a mutation that re-adds it will not spell it the way the success path does.
 pre="$(grep -n 'pin_preflight "' "$ROOT/pi-bootstrap/setup.sh" | head -1 | cut -d: -f1)"
-ref="$(awk -v s="$pre" 'NR>s && /^  exit 1$/ {print NR; exit}' "$ROOT/pi-bootstrap/setup.sh")"
-banner="$(grep -n '^echo "Done!' "$ROOT/pi-bootstrap/setup.sh" | head -1 | cut -d: -f1)"
+ref="$(awk -v s="$pre" 'NR>s && /^[[:space:]]*exit 1$/ {print NR; exit}' "$ROOT/pi-bootstrap/setup.sh")"
+banner="$(grep -n 'Done!' "$ROOT/pi-bootstrap/setup.sh" | tail -1 | cut -d: -f1)"
 if [ -n "$ref" ] && [ -n "$banner" ] && [ "$ref" -lt "$banner" ]; then
   ok "W3: the refusal exits non-zero (line $ref) before the Done! banner (line $banner)"
 else
   fail "W3: the refusal path does not exit non-zero before the Done! banner (refusal=$ref banner=$banner) — a refusal that ends in 'Done!' is a false PASS"
 fi
-if grep -q '^echo "Done!' <(sed -n "$((pre)),$((pre + 40))p" "$ROOT/pi-bootstrap/setup.sh"); then
-  fail "W3: the refusal block itself prints Done!"
+region="$(sed -n "${pre},${ref}p" "$ROOT/pi-bootstrap/setup.sh")"
+if grep -q 'Done!' <<<"$region"; then
+  fail "W3: the refusal region prints 'Done!' — a refusal that reads as success is the false-PASS class"
 else
-  ok "W3: the refusal block prints no Done!"
+  ok "W3: the refusal region (lines $pre-$ref) prints no Done!"
 fi
 
 echo ""
