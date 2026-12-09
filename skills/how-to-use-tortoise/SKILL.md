@@ -383,7 +383,9 @@ Before creating a new evidence point, search whether it already exists:
 These run against a local FalkorDB via the SDK — the self-hosted path. Hosted tenants run the identical pattern with the MCP tools (`tortoise_create_entity(type="point", …)` → `tortoise_link_entities(…)` → `tortoise_check_confidence`); the scripts are reference implementations of the flow, not a hosted requirement.
 
 ### `graph-scripts/file_pricing_decision.py`
-Compares Pro ($29/$49/$79) and Team ($99 flat / $199 flat / $99+$20-per-seat) pricing options using criteria (competitor positioning, conversion rate, ARPU, and others) and findings (devtool sweetspot, OSS conversion rates, and others). Wires IMPL from evidence, and records the choice with `selectedIn` edges — the model writes no rejection (a non-selected option simply has no `selectedIn` edge). EP computes per-option confidence. **⚠️ Superseded prices — this is a worked example of the flow, not our price list.** The decided tiers are **free $0 · solo $9 · pro $25 · team $149** in `daniel-ospina/tortoise`'s `product/pricing.json` (`"status": "current"`, `"owner_confirmed": "2026-08-07"`).
+Compares Pro ($29/$49/$79) and Team ($99 flat / $199 flat / $99+$20-per-seat) pricing options using criteria (competitor positioning, conversion rate, ARPU, and others) and findings (devtool sweetspot, OSS conversion rates, and others). Wires IMPL from evidence and NAND to the options it rejects — this script predates the `selectedIn` edge,
+which is how a decision records its choice today, so a new decision needs no rejection edge at all.
+EP computes per-option confidence. **⚠️ Superseded prices — this is a worked example of the flow, not our price list.** The decided tiers are **free $0 · solo $9 · pro $25 · team $149** in `daniel-ospina/tortoise`'s `product/pricing.json` (`"status": "current"`, `"owner_confirmed": "2026-08-07"`).
 
 ### `graph-scripts/decide_licensing.py`
 Compares 3 license options (AGPLv3-dual, BSL+AGPL, SSPL) using 7 criteria and 20+ findings. Full pattern: criteria → options → findings → edges → compute_confidence → ranked output. Run as:
