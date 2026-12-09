@@ -155,6 +155,10 @@ const REQUIRED_EXPORTS = [
   // the same inert class (index.ts's defaults make them no-ops, not throws)
   "extractWorkingTreeDiscards", "discardDestroysWip", "resolveInvocationTarget",
   "diagnoseAllowMarkerState", "readAllowMarkerState",
+  // the predicate the marker-path assertion rests on: leaving it out made that
+  // assertion FAIL OPEN (review cycle-2 P3, measured — a shim exporting it as
+  // undefined measured a normal 1-of-4 census with `cause=absent`, exit 0)
+  "isAllowMarkerPath",
 ];
 const missingExports = REQUIRED_EXPORTS.filter((k) => typeof cgNamespace[k] !== "function");
 if (missingExports.length) {
@@ -167,7 +171,7 @@ if (missingExports.length) {
 // exported — so PROVE the derivation matches the guard's own predicate rather than
 // trusting a second copy. A drift here would make the refusal read "absent" while
 // the guard is hatched, which is the whole defect this hunk closes.
-if (typeof cgNamespace.isAllowMarkerPath === "function" && !cgNamespace.isAllowMarkerPath(markerPath(), homedir())) {
+if (!cgNamespace.isAllowMarkerPath(markerPath(), homedir())) {
   die(2, `the marker path this census derives (${markerPath()}) is not the path the guard trusts — the hatch state cannot be established`);
 }
 
@@ -185,6 +189,22 @@ function markerSnapshot() {
   let present = false, mtimeMs = null;
   try { const st = lstatSync(markerPath()); present = true; mtimeMs = Math.round(st.mtimeMs); } catch { /* absent/unreadable — d.cause says which */ }
   return { present, mtimeMs, active: d.active === true, cause: String(d.cause) };
+}
+
+/** The COMPARABLE part of a snapshot — identity only, never the diagnosis.
+ *  ⛔ `cause` is EXCLUDED ON PURPOSE (review cycle-2 P2, measured):
+ *  `diagnoseAllowMarkerState` tests `expired` BEFORE `session-mismatch`, so an
+ *  UNTOUCHED marker owned by a sibling session re-labels itself from
+ *  `session-mismatch` to `expired` the moment it ages past its TTL — mtime
+ *  identical, `active` false on both sides, nothing opened and nothing closed.
+ *  Comparing the whole snapshot turned that into "the marker state MOVED" and
+ *  killed a healthy leg (a leg on this repo's own corpus is 285 s against a
+ *  15-min TTL, so a sibling marker minted in the preceding quarter hour had
+ *  roughly a one-in-three chance of destroying the run). `cause` stays in the
+ *  ARTIFACT and in the `hatch:` line — as the recorded diagnosis it is. */
+function markerKey(snap) {
+  if (!snap || typeof snap !== "object") return JSON.stringify(snap);
+  return JSON.stringify({ present: snap.present === true, mtimeMs: snap.mtimeMs ?? null, active: snap.active === true });
 }
 
 function refuseIfHatched(snap, when) {
@@ -264,6 +284,16 @@ async function loadHandler() {
 const legStartMarker = markerSnapshot();
 refuseIfHatched(legStartMarker, "at the start of this leg");
 for (const v of ["AGENT_ALLOW_MAIN_EDITS", "ELDATO_ALLOW_MAIN_EDITS", "PI_SESSION_ID"]) delete process.env[v];
+// ⛔ SELF-ASSERTING, because the id strip is LOAD-BEARING and otherwise unpinned
+// (review cycle-2 P2, measured): with the strip removed, a marker minted and
+// REMOVED inside one leg — so both boundary checks see a clean state — produced
+// `228 of 400 REFUSED` with `canary=CAUGHT` and exit 0, a plausible number no
+// instrument disputed, where the shipped census answered 400 of 400. The canary
+// and the MOVED compare only sample at leg BOUNDARIES; the strip is the only
+// thing covering the window between them. Assert it instead of trusting it.
+if (process.env.PI_SESSION_ID) {
+  die(2, "PI_SESSION_ID is still set after the strip — a marker minted mid-leg could hatch the corpus (P1-1)");
+}
 
 const toolCall = await loadHandler();
 
@@ -318,8 +348,8 @@ refuseIfHatched(legEndMarker, "at the END of this leg — a marker was minted mi
 // sibling session is inert for OUR reads (no id), so it is not a false PASS — but
 // the artifact would then claim `marker: absent` for a leg during which a window
 // existed, which is the record every later leg is compared against.
-if (JSON.stringify(legEndMarker) !== JSON.stringify(legStartMarker)) {
-  die(2, `the marker state MOVED mid-leg: ${JSON.stringify(legStartMarker)} → ${JSON.stringify(legEndMarker)}\n` +
+if (markerKey(legEndMarker) !== markerKey(legStartMarker)) {
+  die(2, `the marker state MOVED mid-leg: ${markerKey(legStartMarker)} → ${markerKey(legEndMarker)}\n` +
     "        A window opened or closed while the corpus was being measured. Our own reads are id-less\n" +
     "        and cannot be hatched by it, but the leg's recorded conditions would be a claim about a\n" +
     "        state that did not hold for the whole leg — re-take it.");
@@ -347,7 +377,11 @@ if (BASE) {
   let base;
   try { base = JSON.parse(readFileSync(BASE, "utf8")); }
   catch (e) { die(2, `cannot read the baseline ${BASE}: ${String(e?.message ?? e).slice(0, 160)}`); }
-  const drift = ["corpus", "home", "toplevel", "node", "marker"].filter((k) => JSON.stringify(base[k]) !== JSON.stringify(census[k]));
+  const drift = ["corpus", "home", "toplevel", "node", "marker"].filter((k) => k === "marker"
+    // identity only — see markerKey(): a sibling marker AGEING past its TTL
+    // relabels its `cause` without anything opening or closing (cycle-2 P2)
+    ? markerKey(base[k]) !== markerKey(census[k])
+    : JSON.stringify(base[k]) !== JSON.stringify(census[k]));
   if (drift.length) {
     console.error("census: NOT COMPARABLE — the environment moved, so the pair would be two measurements, not one:");
     for (const k of drift) console.error(`         ${k}: baseline ${JSON.stringify(base[k])} → now ${JSON.stringify(census[k])}`);
