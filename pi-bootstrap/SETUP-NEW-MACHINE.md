@@ -152,14 +152,16 @@ machine's pi instance.
   launchd bash, so setup.sh copies instead), the launchd agents (via
   `scripts/install-launchd.sh`, #304), and — since #4319 — the SHIPPED STATE
   DOCUMENTS: `templates/LANE-BRIEF-PREAMBLE.md` →
-  `~/.pi/agent/state/LANE-BRIEF-PREAMBLE.md`, declared by `state_doc_srcs_rel` in
+  `~/.pi/agent/state/LANE-BRIEF-PREAMBLE.md` **and** `templates/TORTOISE-GRAPH-BRIEF.md` →
+  `~/.pi/agent/state/TORTOISE-GRAPH-BRIEF.md`, declared by ONE `state_doc_srcs_rel` in
   `pi-bootstrap/setup.sh` and installed from that ONE declaration on both this
-  path and the cell one (`pi-bootstrap/cell-install.sh`). Each install is
+  path and the cell one (`pi-bootstrap/cell-install.sh`). Both installs are
   **verified by read-back** (`cmp` against the shipped bytes) and the run fails
-  rather than reporting success over a missing or stale copy; that file is READ
+  rather than reporting success over a missing or stale copy; both files are READ
   by the harness on every dispatch (`scripts/orchestrator-harness/mandate-preflight.sh`),
-  so edit the REPO copy — a box-local edit is overwritten (kept once as
-  `…md.bak-bootstrap`). It is the only INSTRUCTION SURFACE the installer puts in
+  so edit the REPO copies — a box-local edit is overwritten (kept once as
+  `…md.bak-bootstrap`). A third state document needs one ROW in that declaration
+  and no new mechanism. These are the only INSTRUCTION SURFACES the installer puts in
   `state/` — `state/farm-declared.txt` is also written there, by the farm's own
   snapshot leg (`farm_record_declared`), and that is machinery, not something a lane reads.
 - **`models.json` is MERGED, not replaced (#682).** A re-run reconciles the shipped

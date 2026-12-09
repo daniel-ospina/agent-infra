@@ -2337,15 +2337,19 @@ PY
 }
 
 # ── 3b. the SHIPPED STATE DOCUMENTS (#4319) ───────────────────────────────────
-# `$DEST/state/LANE-BRIEF-PREAMBLE.md` is READ by the harness on every dispatch — `mandate-preflight.sh`
-# names it, `spawn-gate.sh` appends that block to every brief — and until #4319 NO script installed it:
-# no repo file of that name existed, setup.sh's farm does not copy into `$DEST/state/`, and this script
-# had no leg for it. Measured 2026-12-04 across the five cells: 4 had no preamble at all, so a rule added
-# to it reached one box out of five and the other four reported `MISSING` on every dispatch.
+# `$DEST/state/LANE-BRIEF-PREAMBLE.md` and `$DEST/state/TORTOISE-GRAPH-BRIEF.md` are READ by the harness
+# on every dispatch — `mandate-preflight.sh` names both, `spawn-gate.sh` appends that block to every brief —
+# and until #4319 NO script installed either: no repo file of those names existed, setup.sh's farm does not
+# copy into `$DEST/state/`, and this script had no leg for them. Measured 2026-12-04 across the five cells:
+# 4 had no preamble at all, so a rule added to it reached one box out of five and the other four reported
+# `MISSING` on every dispatch. The graph brief was in the same state and worse — no copy existed ANYWHERE
+# to copy from, so closing it meant SHIPPING a source, not installing one that already existed.
+# ⛔ ONE LEG, N ROWS: the loop below reads setup.sh's single declaration, so a further state document is a
+# ROW and never a second code path — a second "copy and compare" is exactly how a Mac and a cell come to
+# disagree about what "installed" means.
 #
 # The install AND the read-back live in ONE sourceable file, `pi-bootstrap/lib/state-doc.sh`, so a Mac
-# (setup.sh) and a cell apply byte-for-byte the same rule — a second copy of "copy and compare" is how
-# the two installers come to disagree about what "installed" means. Sourced from $INFRA_ROOT, not
+# (setup.sh) and a cell apply byte-for-byte the same rule. Sourced from $INFRA_ROOT, not
 # $SELF_DIR, for the reason `load_farm_retire` states: the declaration and the checkout being installed
 # from must be the same tree.
 load_state_doc_lib() {

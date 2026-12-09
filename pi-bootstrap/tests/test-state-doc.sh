@@ -101,6 +101,25 @@ cp -R "$ROOT/pi-bootstrap" "$ROOT/scripts" "$ROOT/extensions" "$ROOT/skills" "$R
 # declaration changed nothing and the arms passed against the wrong tree.
 cp "$ROOT/manifest.json" "$COPY/"
 SHIPPED_PREAMBLE="$COPY/templates/LANE-BRIEF-PREAMBLE.md"
+# ⛔ THE DECLARED SET IS READ ONCE, ABOVE EVERY ARM THAT USES IT. The suite now verifies MORE THAN ONE state
+# document (`templates/LANE-BRIEF-PREAMBLE.md` AND `templates/TORTOISE-GRAPH-BRIEF.md`, #4319's mechanism
+# with a second row), so an arm that hardcodes "one document" or one filename stops testing the mechanism
+# and starts testing the CURRENT list — it would stay green while the second row went uninstalled, which is
+# the exact silence (#4319) this leg exists to remove. Row counts are DERIVED from the declaration here.
+SETUP_ORIG="$(cat "$COPY/pi-bootstrap/setup.sh")"
+restore_setup() { printf '%s\n' "$SETUP_ORIG" > "$COPY/pi-bootstrap/setup.sh"; }
+DECLARED="$(python3 - "$ROOT/pi-bootstrap/setup.sh" <<'PYE'
+import re
+import sys
+
+src = open(sys.argv[1]).read()
+found = re.findall(r'^state_doc_srcs_rel="([^"]*)"', src, re.M | re.S)
+if len(found) != 1:
+    sys.exit(0)
+print("\n".join(r.strip() for r in found[0].splitlines() if r.strip()))
+PYE
+)"
+N_DECL="$(printf '%s\n' "$DECLARED" | grep -c '[^[:space:]]' || true)"
 
 run_setup() {
   echo "---- setup.sh (HOME=$HOME_DIR) ----" >> "$LOG"
@@ -114,28 +133,28 @@ hdr "(e) the declaration: ONE assignment in setup.sh, an INDEPENDENT reader, a f
 # lines (bash reads it that way, and so does `read_state_doc_set`), so a line-oriented `sed` here would red
 # a legitimate two-entry declaration with a message blaming the wrong cause (measured: python returned both
 # rows, sed returned nothing). One assignment is required, because two would make the shell and the cell
-# reader disagree about which list is real.
-DECLARED="$(python3 - "$ROOT/pi-bootstrap/setup.sh" <<'PYE'
-import re
-import sys
-
-src = open(sys.argv[1]).read()
-found = re.findall(r'^state_doc_srcs_rel="([^"]*)"', src, re.M | re.S)
-if len(found) != 1:
-    sys.exit(0)
-print("\n".join(r.strip() for r in found[0].splitlines() if r.strip()))
-PYE
-)"
+# reader disagree about which list is real. `$DECLARED` was read that way at the top of the suite.
 if [ -z "$DECLARED" ]; then
   fail "(e) pi-bootstrap/setup.sh does not declare state_doc_srcs_rel=\"…\" EXACTLY ONCE — nothing declares the preamble, so no installer owes it (or two do, and the shell and the cell reader would install different lists)"
-elif ! grep -qx 'templates/LANE-BRIEF-PREAMBLE.md' <<<"$DECLARED"; then
-  fail "(e) the declaration does not name templates/LANE-BRIEF-PREAMBLE.md (got: $(tr '\n' ' ' <<<"$DECLARED"))"
-elif [ ! -f "$ROOT/$DECLARED" ]; then
-  fail "(e) the declaration names $DECLARED but this checkout does not ship it — the box would install nothing and every reader would report MISSING"
-elif [ ! -s "$ROOT/$DECLARED" ]; then
-  fail "(e) $DECLARED is EMPTY — an empty preamble is indistinguishable from no preamble to a lane that reads it"
-else
-  ok "(e) one declaration (a multi-line value is allowed, as the shell allows it), and the checkout really ships every row it names"
+fi
+# ⛔ BOTH MANDATED FILES, BY NAME. The row loop below proves the mechanism carries EVERY row; this pair is
+# the part that is a REQUIREMENT rather than a consequence — `mandate-preflight.sh` names exactly these two
+# on every dispatch, so a declaration that lost one of them installs a clean, verified, WRONG set.
+for _required in templates/LANE-BRIEF-PREAMBLE.md templates/TORTOISE-GRAPH-BRIEF.md; do
+  if ! grep -qx "$_required" <<<"$DECLARED"; then
+    fail "(e) the declaration does not name $_required (got: $(tr '\n' ' ' <<<"$DECLARED")) — mandate-preflight names it on every dispatch, so a box would keep reporting it MISSING while this suite stayed green"
+  fi
+done
+if [ -n "$DECLARED" ]; then
+  while IFS= read -r _row; do
+    [ -n "$_row" ] || continue
+    if [ ! -f "$ROOT/$_row" ]; then
+      fail "(e) the declaration names $_row but this checkout does not ship it — the box would install nothing and every reader would report MISSING"
+    elif [ ! -s "$ROOT/$_row" ]; then
+      fail "(e) $_row is EMPTY — an empty document is indistinguishable from no document to a lane that reads it"
+    fi
+  done <<<"$DECLARED"
+  ok "(e) one declaration (a multi-line value is allowed, as the shell allows it), and the checkout really ships every one of its $N_DECL row(s)"
 fi
 
 if [ ! -f "$LIB" ]; then
@@ -304,10 +323,27 @@ elif [ ! -f "$PREAMBLE_DEST" ]; then
   fail "(c) setup.sh reported success and left NO preamble at $PREAMBLE_DEST — the harness would read nothing on every dispatch (#4319)"
 elif ! cmp -s "$SHIPPED_PREAMBLE" "$PREAMBLE_DEST"; then
   fail "(c) the installed preamble is not byte-identical to the shipped one"
-elif ! grep -q 'state documents: 1 installed and read back byte-identical' "$LOG"; then
-  fail "(c) setup.sh installed the preamble but did not say it READ IT BACK — the verification is not observable (see $LOG)"
+elif ! grep -q "state documents: $N_DECL installed and read back byte-identical" "$LOG"; then
+  fail "(c) setup.sh installed the documents but did not say it READ THEM BACK ($N_DECL declared) — the verification is not observable (see $LOG)"
 else
-  ok "(c) setup.sh: preamble installed at \$HOME/.pi/agent/state/, byte-identical, read back"
+  # EVERY declared row, not just the preamble: the mandated pair is verified by name above, and this loop is
+  # what proves the LEG carries all of them (a second row that the loop never reached would leave the graph
+  # brief absent on a box whose install printed a green read-back verdict over the other file).
+  _c_ok=1
+  while IFS= read -r _row; do
+    [ -n "$_row" ] || continue
+    _dest="$DEST_HOME/state/$(basename "$_row")"
+    if [ ! -f "$_dest" ]; then
+      fail "(c) setup.sh reported success and left NO $(basename "$_row") at $_dest — the harness would read nothing on every dispatch (#4319)"
+      _c_ok=0
+    elif ! cmp -s "$COPY/$_row" "$_dest"; then
+      fail "(c) the installed $(basename "$_row") is not byte-identical to the shipped one"
+      _c_ok=0
+    fi
+  done <<<"$DECLARED"
+  if [ "$_c_ok" -eq 1 ]; then
+    ok "(c) setup.sh: every declared state document installed at \$HOME/.pi/agent/state/, byte-identical, read back ($N_DECL of $N_DECL)"
+  fi
 fi
 
 # The source is what the checkout SHIPS. Remove it from the throwaway checkout: an incomplete checkout must
@@ -345,13 +381,11 @@ open(p, "w").write(s)
 PYC2
 C2_LOG="$TMP/c2.log"
 HOME="$ALTERED_HOME" bash "$COPY/pi-bootstrap/setup.sh" > "$C2_LOG" 2>&1; rc=$?
-python3 - "$COPY/pi-bootstrap/setup.sh" "$TMP/decl.txt" <<'PYC2R'
-import re, sys
-p, out = sys.argv[1], sys.argv[2]
-s = open(p).read()
-s = re.sub(r'^state_doc_srcs_rel="[^"]*"', 'state_doc_srcs_rel="templates/LANE-BRIEF-PREAMBLE.md"', s, count=1, flags=re.M | re.S)
-open(p, "w").write(s)
-PYC2R
+# ⛔ RESTORE THE WHOLE DECLARATION, NOT ONE ROW. Writing a single-row value back (what this did while the
+# leg carried one document) would silently drop every other declared document for all the arms BELOW —
+# they would then test a declaration this suite itself had rewritten, which is how a two-row declaration
+# could still be "verified" while one row was never installed anywhere.
+restore_setup
 if [ "$rc" -eq 0 ]; then
   fail "(c2) setup.sh ACCEPTED an EMPTY state_doc_srcs_rel and reported success — a certification over zero delivered documents"
 elif ! grep -q 'state_doc_srcs_rel declares NO state document' "$C2_LOG"; then
@@ -380,13 +414,21 @@ else
 fi
 
 cp "$SHIPPED_PREAMBLE" "$CELL_DEST/state/LANE-BRIEF-PREAMBLE.md"
+# Every declared row, for the same reason arm (c) loops: `--verify` prints ONE aggregate line, so placing
+# only the preamble would leave the graph brief ABSENT and the success line correctly suppressed — the arm
+# would fail for a fixture reason rather than a product one, and the next reader would "fix" it by
+# re-hardcoding a single document.
+while IFS= read -r _row; do
+  [ -n "$_row" ] || continue
+  cp "$COPY/$_row" "$CELL_DEST/state/$(basename "$_row")"
+done <<<"$DECLARED"
 out="$(env -u HARNESS -u AGENT_INFRA_PATH CELL_HOME="$CELL_HOME" INFRA_ROOT="$COPY" bash "$CELL_INSTALL" --verify 2>&1)"
-if ! grep -q 'verified 1 shipped state document(s) byte-identical' <<<"$out"; then
-  fail "(d) --verify did not certify a byte-identical preamble (see the output above)"
+if ! grep -q "verified $N_DECL shipped state document(s) byte-identical" <<<"$out"; then
+  fail "(d) --verify did not certify $N_DECL byte-identical state document(s) (see the output above)"
 elif grep -q 'LANE-BRIEF-PREAMBLE' <<<"$out"; then
   fail "(d) --verify mentioned the preamble in a FAIL while it matched the checkout"
 else
-  ok "(d) --verify certifies a byte-identical preamble and says nothing else about it"
+  ok "(d) --verify certifies every declared state document byte-identical ($N_DECL) and says nothing else about it"
 fi
 
 printf 'hand-edited\n' >> "$CELL_DEST/state/LANE-BRIEF-PREAMBLE.md"
@@ -435,11 +477,13 @@ fi
 # would count as installed while a single file exists.
 restore_decl
 python3 - "$SETUP_COPY" <<'PYF3'
+import re
 import sys
 p = sys.argv[1]
 s = open(p).read()
-s = s.replace('state_doc_srcs_rel="templates/LANE-BRIEF-PREAMBLE.md"',
-              'state_doc_srcs_rel="templates/LANE-BRIEF-PREAMBLE.md\ntemplates/../templates/LANE-BRIEF-PREAMBLE.md"', 1)
+s = re.sub(r'^state_doc_srcs_rel="[^"]*"',
+           'state_doc_srcs_rel="templates/LANE-BRIEF-PREAMBLE.md\\ntemplates/../templates/LANE-BRIEF-PREAMBLE.md"',
+           s, count=1, flags=re.M | re.S)
 open(p, "w").write(s)
 PYF3
 VRC=0; out="$(env -u HARNESS -u AGENT_INFRA_PATH CELL_HOME="$CELL_HOME" INFRA_ROOT="$COPY" bash "$CELL_INSTALL" --verify 2>&1)" || VRC=$?

@@ -321,6 +321,34 @@ The bound applies to the **gate** — the loop, or the area under review — not
 - **Paths that require a human** (non-exhaustive: `plan-review` → Requires Human Input; `carousel-b2b-copy` → BLOCKED; `code-review` → its convergence exit needs human acknowledgement and its cap/stall exit surfaces to a human via its Step 6.5 recovery; `test-writing` → halts while a P0 remains): **do not proceed past that skill's own halt point.**
 - **Paths that log-and-proceed** (`epic-plan`, `test-review`, `meta-framework-research`'s 3-cycle stall rule, `code-review`'s `adversarial-capped` exit — bounded by the declared threat surface, its `[ADVERSARIAL-BOUND]` disclosure being the marker — `test-writing` when only P1/P2 remain — **non-exhaustive**): continue **only** with the skill's own marker posted where it defines one, and the remaining issues — including any P0 — recorded in the artifact, exactly as the skill directs. A capped exit is never described as clean or complete.
 
+#### Review Churn — when the fix is what the next round finds
+
+**Owner ruling, 2026-12-07: when review keeps finding defects that the PREVIOUS fix introduced, that is a
+signal to research the problem — not to patch it a fourth time.** Run the `research` skill on the underlying
+question, and prefer a change that **removes the need for the patch** over another iteration of it.
+
+- **The tell is mechanical, so check it instead of feeling it.** The top findings of round N are changes
+  round N−1 introduced, and the fix and the finding are in the **same seam** — each round moves the defect
+  rather than closing it. Measured: *"three of the last rounds' top findings were defects introduced by the
+  previous round's fix"* after seven cycles; the eighth round is the loop's own cost curve, not evidence of
+  convergence.
+- **What to do:** stop patching, name the underlying question (not the symptom), run `research` against it,
+  and take the shape that dissolves the seam — a different data flow, one seam instead of two, deleting the
+  mechanism the patches kept repairing. **Say so on the PR** (`REVIEW CHURN: rounds 3–7 each fixed the
+  previous round's fix; researched <question> → <shape change>`), so a reader sees a decision, not a run of
+  unrelated fixes.
+- **Why research and not more rounds:** a patch spiral means the model of the problem is wrong, and more
+  rounds refine the fix while the model stays wrong. Research is cheap and it is the only step in the loop
+  that can change the SHAPE. The external frame agrees on the measurement (DORA's *change fail rate* and
+  *deployment rework rate* are literally "the fix became the next failure") and on the response — measure
+  rework, then restore a known state and rethink rather than iterate; ⛔ we do NOT adopt rollout/rollback
+  machinery from it, because our artifact is an unmerged branch: the analogue is a shape change, not a
+  revert.
+- ⛔ **This is NOT licence to leave a review loop early.** The clean verdict still gates the merge: the cap
+  still binds, the exits are still escalation exits, and `NO ISSUES FOUND` from a fresh reviewer is still
+  the only clean completion. What this changes is **what you do between rounds** — change the shape instead
+  of iterating on a bad one, and say so — never whether the review is required.
+
 #### FORBIDDEN — These Bypass the Quality Gate Entirely
 
 - ❌ Run review → get issues → fix → declare done without re-dispatching reviewer

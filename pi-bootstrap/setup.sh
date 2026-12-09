@@ -403,7 +403,19 @@ farm_declared_rel=""
 # every box) but READ from `$DEST/state/`, so it cannot ride the script farm, whose destination is
 # `$DEST/scripts/` — and until #4319 nothing installed any, which is how 4 of 5 cmux cells came to have
 # no LANE-BRIEF-PREAMBLE.md and every dispatch on them reported `MISSING` while the lane read nothing.
-state_doc_srcs_rel="templates/LANE-BRIEF-PREAMBLE.md"
+#
+# ⛔ TWO ROWS, ONE MECHANISM — NOT TWO MECHANISMS. `TORTOISE-GRAPH-BRIEF.md` is the second reader of this
+# same leg because it is the same defect one file over: `mandate-preflight.sh` names it on every dispatch
+# (a consumer repo's — tortoise's — AGENTS.md skill table orders the read, and `skills/research/SKILL.md`
+# names it as the graph's write path), it lived only as hand-authored state on individual boxes, and no
+# installer placed it — so `MANDATE-PREFLIGHT UNSATISFIABLE` fired on lanes that were then ordered to do
+# a graph read from a file the box could not produce. A second declaration, a second install function, or
+# a second verify would be the Mac/cell divergence this single line exists to prevent; the ONLY thing a
+# new state document needs is its row here (both installers read this one assignment, and the shared
+# `pi-bootstrap/lib/state-doc.sh` does the install + read-back for every row).
+# A THIRD state document needs a row here and nothing else.
+state_doc_srcs_rel="templates/LANE-BRIEF-PREAMBLE.md
+templates/TORTOISE-GRAPH-BRIEF.md"
 
 # A farm array is a DECLARATION of what this checkout ships. A name it lists but the
 # checkout does not contain is an INCOMPLETE checkout, and skipping it in silence is how a
@@ -589,8 +601,9 @@ fi
 # `cp` in a farm leg targets that directory (measured at #1899, and still true of every farm leg here) —
 # so these are broken on every fresh farm. ⛔ THE ONE EXCEPTION IS NOT A FARM LEG AND IS DECLARED
 # SEPARATELY (#4319): `state_doc_srcs_rel` above installs the SHIPPED instruction surface
-# `templates/LANE-BRIEF-PREAMBLE.md` → `$DEST/state/` with its own read-back verify, because the harness
-# READS it there (`mandate-preflight.sh`) and nothing delivered it on any box. The distinction is the one
+# `templates/LANE-BRIEF-PREAMBLE.md` and `templates/TORTOISE-GRAPH-BRIEF.md` → `$DEST/state/` with its own
+# read-back verify, because the harness READS them there (`mandate-preflight.sh`) and nothing delivered
+# either on any box. The distinction is the one
 # that matters: a farm ships EXECUTED scripts, a state document ships an INSTRUCTION the harness reads —
 # and a state document is still not runtime state (nothing on a box writes it; the repo copy is the
 # source of truth). #1899's derivation found FIVE of them; agent-infra#1874 then retired the lane-table
