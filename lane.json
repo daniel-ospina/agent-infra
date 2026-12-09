@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-finish4371-1796846992-p239211-f78f8a46",
+  "_sha": "7356131db4e1fa9e3bfa60b89bfc7a0a5f3cd3d9",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/finish4371.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4371-reaper-pr-limit"
+    },
+    {
+      "kind": "sha",
+      "value": "da861dce42db8f458377ff3dd4a15ef26eb2778a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/wt4371"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3300,
+  "duration_s": 2734,
+  "ended_at": 1796849726,
+  "exit_code": 0,
+  "heartbeat_at": 1796849726,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-finish4371-1796846992-p239211-f78f8a46",
+  "lease_until": 1796853026,
+  "pid": 239211,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796846992,
+  "state": "DONE",
+  "tag": "finish4371",
+  "worktree": "/home/cmux/agent-infra/.worktrees/wt4371"
+}
