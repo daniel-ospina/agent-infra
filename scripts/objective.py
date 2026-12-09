@@ -406,8 +406,21 @@ QUEUE_GROWTH_WINDOW_S = 3600
 # MERGEABLE, because `lint` is NOT required and is NOT a `needs:` of `python-ci-gate`.
 # So `main=GREEN` here means "every REQUIRED context is green" -- it does NOT mean "main's
 # tree is healthy". Read it as the former or not at all.
+# ⛔ AND IT IS A LIVE READ, SO IT GOES STALE (measured 2026-12-09, `gh api
+# repos/daniel-ospina/tortoise/branches/main/protection --jq .required_status_checks.contexts`):
+# protection now carries NINE contexts — the seven below PLUS `secrets (gitleaks)` and
+# `dependencies (dependency-review)`. The omission was not cosmetic: `objective.py`'s `req_red` arm
+# filters by NAME, so a red gitleaks or dependency-review on a tortoise PR was not a required red —
+# the box could report that PR rail-eligible while a branch-protection-REQUIRED check was red, which
+# is the fail-open direction (#4336's "a check that reports OK while doing nothing"). It also reddened
+# agent-infra's `test` job on every run whose token could READ that protection:
+# `test_lane_actions.py::test_REQUIRED_matches_branch_protection_or_says_unknown` asserts equality
+# with the live set, and it SKIPS when the read fails — so the same constant passed on the runs that
+# could not read and failed on the runs that could (#4380/#4378 green, #4379/#4377 red, none of them
+# touching this file).
 REQUIRED_DEFAULT = ("pricing-artifact", "docs", "test-isolation", "license-surface",
-                    "legal-e2e", "python-ci-gate", "ai-review-gate")
+                    "legal-e2e", "python-ci-gate", "ai-review-gate",
+                    "secrets (gitleaks)", "dependencies (dependency-review)")
 
 
 # ⛔ THE REQUIRED SET BELONGS TO THE REPO UNDER TEST, NOT TO THIS FILE (agent-infra#1989). The comment
