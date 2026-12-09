@@ -104,15 +104,20 @@ section("fixture verdict classes match expected");
 // WHAT STILL GUARDS IT, all three arms — and two of them are NOT the same protection:
 //  • guard (h) + guard (i) in `scripts/check-pi-pin-lockstep.mjs` red a PARTIAL bump (the pin moved and
 //    an `extensions/*/package.json` pin or a hand-synced mirror stamp did not). Both read the pin as the
-//    anchor and run in the PR lane.
+//    anchor and both run in the PR lane (`.github/workflows/ci.yml:52`).
 //  • the invariant that matters here — "this fixture matrix was PROBED against this pi" (the
-//    `piConsequence` records `frontmatter-fixtures.mjs` warns against hand-editing) — is guarded by
-//    `scripts/check-skill-lint.oracle.test.mjs:91`, which compares the LIVE `pi.VERSION` to the pin and
-//    refuses on a COHERENT bump (pin + extension pins + stamps moved together, which (h)/(i) accept).
-//    ⛔ IT IS CRON-ONLY: wired at `scripts/cron-quality-gates.sh:299`, hourly on a cron, NOT in the PR
-//    shard. So at PR time a coherent bump is green here where the old literal would have red it. That
-//    is a REDUCTION in PR-time coverage, accepted because the literal could not tell a coherent bump
-//    from a partial one and failed on every unrelated upgrade; it is not "unguarded".
+//    `piConsequence` records `frontmatter-fixtures.mjs` warns against hand-editing) — is guarded in
+//    `scripts/check-skill-lint.oracle.test.mjs` by its PARITY legs, which run the live `pi` over the
+//    fixture corpus and compare pi's verdict to the recorded `piConsequence` records — a coherent bump
+//    stops matching, and the file says so. ⛔ ITS `:90-91` VERSION CHECK IS *NOT* THAT GUARD: it refuses
+//    when the pin and live `pi.VERSION` DIFFER (the pin LAGGING an installed pi), and it passes a
+//    coherent bump by construction, since that makes the two equal.
+//    ⛔ AND THE FILE DOES NOT RUN IN THE PR LANE. It is invoked from
+//    `scripts/cron-quality-gates.sh:299`, and since the launchd retirement (#432) that path runs
+//    age-gated at >24 h from pi's `session_start` (`extensions/session-checks.ts:56`
+//    `ORACLE_H_DEFAULT = 24`) — not per-PR, and NOT hourly. So at PR time an un-re-probed coherent bump
+//    is green here where the deleted literal would have red it: a real REDUCTION in PR-time coverage,
+//    recorded as a reduction rather than implied away.
 test(`FIXTURES module loads (${FIXTURES.length} fixtures, pi pin ${PI_VERSION_PIN})`, () => {
   assert.ok(FIXTURES.length >= 100, "matrix should cover every enumerated class");
 });

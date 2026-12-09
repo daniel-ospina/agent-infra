@@ -1271,8 +1271,9 @@ brief_gate_verify() { # brief_gate_verify <brief-file|-> [role] [round] [repo]
 # diff), but nothing reddens if they drift, and that unguarded duplication is the real finding behind
 # row 3. ⛔ THE TEMPLATE IS NOT UNGUARDED AS A WHOLE — do not read the above as "no template block is
 # drift-pinned": `reviewer-preflight.test.sh` §F.3 / §G.3 byte-compare the `landing-artifacts` and
-# `delivery-contract` blocks of this same file against `reviewer-preflight.sh`'s renders (195 asserted
-# arms at the #4336 head), with "edit THERE, not here" markers in-band. The remedy for row 3 is a ~5-line
+# `delivery-contract` blocks of `templates/LANE-BRIEF.md` (NOT of this file — grep it: 0 matches here)
+# against `reviewer-preflight.sh`'s renders (195 asserted arms at the #4336 head), with "edit THERE, not
+# here" markers in-band. The remedy for row 3 is a ~5-line
 # COPY OF THAT EXISTING SHAPE (a named marker block plus an equality), filed as a follow-up — NOT an
 # invented mechanism, and NOT a check added here, because #4336's anti-ratchet rule forbids adding a new
 # check alongside a deletion. Do not re-add the "the two agree" claim without the comparison.
