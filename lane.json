@@ -1,0 +1,32 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.0EyrhrGeAf/bg-o/bg/bgskew.log"
+    },
+    {
+      "kind": "worktree",
+      "value": "/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.0EyrhrGeAf/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "duration_s": 33,
+  "ended_at": 1796859805,
+  "exit_code": 0,
+  "heartbeat_at": 1796859805,
+  "host": "Daniels-MacBook-Air-new",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "Daniels-MacBook-Air-new.kprfix-bgskew-1796859772-p12813-b0d89aca",
+  "lease_until": 1796860425,
+  "pid": 12813,
+  "reason": null,
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1796859772,
+  "state": "DONE",
+  "tag": "bgskew",
+  "worktree": "/private/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.0EyrhrGeAf/wt"
+}
