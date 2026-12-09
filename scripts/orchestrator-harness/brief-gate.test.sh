@@ -2132,30 +2132,38 @@ echo "§E the census — every DECLARED dispatch path still carries its gate cal
 # `brief-gate-census.tsv` next to this file, one row per member, with its role and its reason.
 CENSUS="$HERE/brief-gate-census.tsv"
 [ -s "$CENSUS" ]; ck $? "the declared registry exists and is non-empty ($(basename "$CENSUS"))"
-declared=0; dispatchers=0; reasonless=0; needled=0
+declared=0; dispatchers=0; needled=0; reasonless=0
+missing=(); gone=(); badrole=()
 while IFS=$'\t' read -r path role needle reason; do
   case "$path" in ''|'#'*) continue ;; esac
   declared=$((declared+1))
-  [ -f "$ROOT/$path" ]; ck $? "…declared member exists on disk: $path"
+  [ -f "$ROOT/$path" ] || missing+=("$path")
   case "$role" in
     dispatcher) dispatchers=$((dispatchers+1)) ;;
     module|referencer) ;;
-    *) printf '  ❌ %s: role "%s" is none of dispatcher|referencer|module\n' "$path" "$role"; FAIL=$((FAIL+1)) ;;
+    *) badrole+=("$path:$role") ;;
   esac
-  [ -n "$needle" ] || { printf '  ❌ %s: no needle column (declare `-` explicitly)\n' "$path"; FAIL=$((FAIL+1)); }
+  [ -n "$needle" ] || badrole+=("$path:<no-needle-column>")
   [ -n "$reason" ] || reasonless=$((reasonless+1))
   if [ "${needle:--}" != "-" ]; then
     needled=$((needled+1))
-    grep -qF -e "$needle" "$ROOT/$path"; ck $? "…$(basename "$path") still carries its gate call ('$needle')"
+    grep -qF -e "$needle" "$ROOT/$path" || gone+=("$path <- '$needle'")
   fi
 done < "$CENSUS"
+# AGGREGATED, NOT ONE ARM PER ROW: one assertion per FUNCTIONALITY (the registry is consistent with
+# the tree in four ways), each naming every offender — a per-row arm would multiply this suite's size
+# by the population, which is the ratchet direction `#4336` exists to reverse. The offenders are in the
+# message, so an attributable red is not lost.
+[ ${#missing[@]} -eq 0 ]; ck $? "every declared member exists on disk (missing: ${missing[*]:-none})"
+[ ${#gone[@]} -eq 0 ]; ck $? "every declared gate call is still present — a dispatch path cannot drop its gate silently (gone: ${gone[*]:-none})"
+[ ${#badrole[@]} -eq 0 ]; ck $? "every declared row carries a role of dispatcher|referencer|module and an explicit needle (bad: ${badrole[*]:-none})"
+[ "$reasonless" -eq 0 ]; ck $? "every declared row says WHAT it is (a name list with no reasons is the thing this census exists to prevent) (unexplained: $reasonless)"
 # Floors, not equalities (a count is a drift the moment the population moves — `check-single-source.sh`
-# warns about exactly that). These are the non-vacuity half: a registry trimmed to one row, or one that
-# declares only referencers, reads green while asserting nothing about dispatch.
-[ "$declared" -ge 40 ]; ck $? "…the registry declares the whole population, not a token row (got $declared)"
-[ "$dispatchers" -ge 8 ]; ck $? "…including every DISPATCH path (got $dispatchers): a census of referencers with no dispatchers is inert"
-[ "$needled" -ge 8 ]; ck $? "…and at least 8 of them have their gate call pinned by needle (got $needled)"
-[ "$reasonless" -eq 0 ]; ck $? "…and every row says WHAT it is (a name list with no reasons is the thing this census exists to prevent) (got $reasonless unexplained)"
+# warns about exactly that). Non-vacuity: a registry trimmed to one row, or one that declares only
+# referencers, reads green while asserting nothing about dispatch.
+[ "$declared" -ge 40 ]; ck $? "…the registry declares the whole population, not a token row (declared: $declared)"
+[ "$dispatchers" -ge 8 ]; ck $? "…including the DISPATCH paths — a census of referencers with no dispatchers is inert (dispatchers: $dispatchers)"
+[ "$needled" -ge 8 ]; ck $? "…and their gate calls are pinned by needle, not merely named (needled: $needled)"
 
 
 echo
