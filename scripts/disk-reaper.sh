@@ -910,6 +910,21 @@ esac
 # DISABLED the alert, the fail-open one size class up from the one this loop exists for.
 _urb_min="${DISK_REAPER_UNDER_RECLAIM_MB:-512}"
 _low_free="${DISK_REAPER_LOW_FREE_MB:-4096}"
+# ⛔ THE TRIGGER IS VALIDATED SEPARATELY BECAUSE EMPTY IS LEGAL AND MEANS "DERIVE" (#4460).
+# It used to be in the loop above, which is why an unset dial now refuses; `0` stays legal and keeps its
+# documented "both class gates disabled" meaning, and any other value must be a whole number.
+case "$RUNNER_CACHE_TRIGGER_FREE_MB" in
+    ''|0) ;;
+    *[!0-9]*)
+        printf '%s: ⛔ FAIL-CLOSED at startup — DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB must be empty (derive from capacity), 0 (disarmed), or a whole number of MiB (got %s).\n' \
+            "$SCRIPT_NAME" "'$RUNNER_CACHE_TRIGGER_FREE_MB'" >&2
+        exit 3 ;;
+esac
+if [ -n "$RUNNER_CACHE_TRIGGER_FREE_MB" ] && seam_too_large "$RUNNER_CACHE_TRIGGER_FREE_MB"; then
+    printf '%s: ⛔ FAIL-CLOSED at startup — DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB=%s is out of range: at most 9 digits can be compared.\n' \
+        "$SCRIPT_NAME" "'$RUNNER_CACHE_TRIGGER_FREE_MB'" >&2
+    exit 3
+fi
 for _seam in "DISK_REAPER_WT_AGED_DAYS=$WT_AGED_DAYS" \
              "DISK_REAPER_LOCK_STALE_SECONDS=$LOCK_STALE_SECONDS" \
              "DISK_REAPER_CLASS_TIMEOUT=$CLASS_TIMEOUT" \
@@ -920,8 +935,11 @@ for _seam in "DISK_REAPER_WT_AGED_DAYS=$WT_AGED_DAYS" \
              "DISK_REAPER_RUNNER_CACHE_SCRATCH_DAYS=$RUNNER_CACHE_SCRATCH_DAYS" \
              "DISK_REAPER_RUNNER_CACHE_LOG_DAYS=$RUNNER_CACHE_LOG_DAYS" \
              "DISK_REAPER_RUNNER_CACHE_JOB_WINDOW_S=$RUNNER_CACHE_JOB_WINDOW" \
-             "DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB=$RUNNER_CACHE_TRIGGER_FREE_MB" \
              "DISK_REAPER_RUNNER_CACHE_PASS_CAP_MB=$RUNNER_CACHE_PASS_CAP_MB" \
+             "DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_PCT=$RUNNER_CACHE_TRIGGER_FREE_PCT" \
+             "DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB=$RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB" \
+             "DISK_REAPER_LOCK_WAIT_SECONDS=$LOCK_WAIT_SECONDS" \
+             "DISK_REAPER_SKIP_ALERT_AFTER=$SKIP_ALERT_AFTER" \
              "DISK_REAPER_GIT_TIMEOUT=$GIT_TIMEOUT" \
              "DISK_REAPER_UNDER_RECLAIM_MB=$_urb_min" \
              "DISK_REAPER_LOW_FREE_MB=$_low_free"; do
@@ -1331,6 +1349,61 @@ proc_lstart() {
 # unwritable state dir must never turn a successful pass into a failure.
 reset_skip_streak() { printf 'skips=0\n' >"$STATE_DIR/disk-reaper-skipped-streak" 2>/dev/null || true; }
 
+# pid_seen <pid> — is a process with that pid visible, and what is its start time? Sets PID_LSTART.
+# Returns 0 = exists (ANY uid, including one `kill -0` cannot signal), 1 = absent, 2 = could not look.
+# ⛔ THE EXIT STATUS IS THE POINT: `ps -p PID` exits 1 for "no such process" and 0 for "here it is",
+# INCLUDING a process owned by another uid — which is exactly the case `kill -0` gets wrong (EPERM).
+pid_seen() {
+    local _pid="$1" out rc
+    out="$(tb_timeout "${GIT_TIMEOUT:-$DU_TIMEOUT}" env LC_ALL=C "$PS_BIN" -o lstart= -p "$_pid" 2>/dev/null)"; rc=$?
+    PID_LSTART="$(printf '%s' "$out" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    case "$rc" in
+        0) [ -n "$PID_LSTART" ] && return 0; return 2 ;;
+        1) [ -n "$PID_LSTART" ] && return 0; return 1 ;;
+        *) [ -n "$PID_LSTART" ] && return 0; return 2 ;;
+    esac
+}
+
+# holder_verdict — 0 = the token names a LIVE holder, 1 = no live holder, 3 = a RECYCLED pid.
+# Reads `owner` / `owner_lstart` from acquire_lock's scope (bash dynamic scoping) and sets PID_LSTART.
+# A token with no `lstart=` fence is treated as LIVE, matching the deliberate fail-closed choice the
+# header records for old-release tokens: a permanent false block is recoverable, a broken live lock is
+# not.
+holder_verdict() {
+    [ -n "$owner" ] || return 1
+    pid_seen "$owner"; local _st=$?
+    case "$_st" in
+        1) return 1 ;;
+        0) ;;
+        *) return 0 ;;
+    esac
+    [ -z "$owner_lstart" ] && return 0
+    [ "$owner_lstart" = "$PID_LSTART" ] || return 3
+    return 0
+}
+
+# record_skip <what-was-established> — THIS PASS DID NOT RUN, and says so unambiguously (D1, #4460).
+# `benign` is not in the vocabulary: a scheduled pass that did not execute is the no-op-gate class
+# (#4336), and the word is what stopped anyone noticing five consecutive hourly ticks that never ran.
+# The CONSECUTIVE count is carried so a run of skips cannot read like a single one, and past
+# DISK_REAPER_SKIP_ALERT_AFTER the code stops being the green one: the unit does not accept 8.
+record_skip() {
+    local _why="$1" _sfile _streak
+    _sfile="$STATE_DIR/disk-reaper-skipped-streak"
+    _streak=0
+    [ -r "$_sfile" ] && _streak="$(sed -n 's/^skips=\([0-9][0-9]*\).*/\1/p' "$_sfile" 2>/dev/null | head -1)"
+    case "$_streak" in ''|*[!0-9]*) _streak=0 ;; esac
+    _streak=$((_streak + 1))
+    printf 'skips=%s last_pid=%s last_started=%s waited=%s at=%s\n' \
+        "$_streak" "${owner:-?}" "${owner_started:-?}" "${waited:-0}" "$(now)" >"$_sfile" 2>/dev/null || true
+    if [ "$_streak" -ge "$SKIP_ALERT_AFTER" ]; then
+        log_line "disk-reaper: ⛔ SKIPPED-WITHOUT-RUNNING (${_streak} consecutive) — ${_why}. The SCHEDULED PASS HAS NOT RUN for ${_streak} ticks (waited ${waited:-0}s). This is NOT benign: it is the scheduled work not happening. Exiting 8 so the unit is RED and systemctl --failed shows it"
+        exit 8
+    fi
+    log_line "disk-reaper: SKIPPED-WITHOUT-RUNNING (${_streak} consecutive) — ${_why}. This tick DID NOT RUN and reaped nothing (waited ${waited:-0}s; exit 8 after ${SKIP_ALERT_AFTER} consecutive)"
+    exit 6
+}
+
 acquire_lock() {
     local owner owner_started owner_lstart now_lstart ABANDONED=0
     local waited=0 _live=0 lm age _n _streak _sfile _lock_uid
@@ -1368,78 +1441,48 @@ acquire_lock() {
     # NOT accept as success — a benign skip rendered as 5 would therefore redden the hour. The pass ran
     # and declined to act, claimed nothing: that is exactly 6 (DEFERRED), the one non-zero code the
     # unit accepts. NO record is written, so the previous one stands.
-    if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
-        now_lstart="$(proc_lstart "$owner")"
-        # ⛔ A TOKEN WITHOUT AN `lstart=` FENCE (one written by an older release) IS TREATED AS LIVE.
-        # The alternative — reclaim it once it is older than the bound — was tried and is FAIL-OPEN: an
-        # old-release pass still running past LOCK_STALE_SECONDS (3 classes x CLASS_TIMEOUT=1800s is
-        # 5400s) would have its lock broken, and two passes would then credit each other's `df` reclaim.
-        # A permanent false block is recoverable (remove the stale lock, name it on the unit); a broken
-        # live lock is not. Recorded here because the trade is deliberate, not an oversight.
-        if [ -z "$owner_lstart" ] || [ -z "$now_lstart" ] || [ "$owner_lstart" = "$now_lstart" ]; then
-            # ⛔ D1 (agent-infra#4460): A HOLDER IS NOT A REASON TO DO NOTHING FOR EVER — WAIT, BOUNDED.
-            # The measured starvation was structural: the 10-minute cache pass ran for its full 1800 s
-            # timeout, so a holder was ALWAYS live and every hourly tick deferred, five times in a row,
-            # logging "benign". A bounded wait converts a short overlap into a real pass; the threshold
-            # fix removes the structural overlap. Both are needed: a wait alone cannot outrun a 30-minute
-            # holder, and a correct trigger alone cannot help a genuinely manual pass that overlaps.
-            while [ "$waited" -lt "$LOCK_WAIT_SECONDS" ]; do
-                sleep 5; waited=$((waited + 5))
-                # Re-read the token every round: the holder may release and a NEW pass may take it, and
-                # `age` must follow the CURRENT holder (it is the stale-break clock).
-                owner="$(sed -n 's/^pid=\([0-9][0-9]*\).*/\1/p' "$LOCK_DIR/token" 2>/dev/null | head -1)"
-                owner_started="$(sed -n 's/.*started=\([0-9][0-9]*\).*/\1/p' "$LOCK_DIR/token" 2>/dev/null | head -1)"
-                owner_lstart="$(sed -n 's/.*lstart=//p' "$LOCK_DIR/token" 2>/dev/null | head -1)"
-                lm="$(file_mtime "$LOCK_DIR")"
-                case "$lm" in ''|*[!0-9]*) age=0 ;; *) age=$(( $(now) - lm )) ;; esac
-                _live=0
-                if [ ! -d "$LOCK_DIR" ]; then
-                    break                       # released during the wait — take it below
-                fi
-                if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
-                    now_lstart="$(proc_lstart "$owner")"
-                    if [ -z "$owner_lstart" ] || [ -z "$now_lstart" ] || [ "$owner_lstart" = "$now_lstart" ]; then
-                        _live=1
-                    fi
-                fi
-                [ "$_live" = 1 ] || break
-            done
-            if [ -n "$owner" ] && [ "$_live" = 1 ]; then
-                # ⛔ D1: THE WORD `benign` IS GONE FROM THIS LINE, AND IT IS NOT COMING BACK. A scheduled
-                # pass that DID NOT RUN is the no-op-gate class (#4336), and "benign" is the word that
-                # stopped anyone noticing five consecutive hourly ticks that never executed. The verdict
-                # is now distinct, it carries the CONSECUTIVE count, and after
-                # DISK_REAPER_SKIP_ALERT_AFTER the exit code stops being the green one.
-                _sfile="$STATE_DIR/disk-reaper-skipped-streak"
-                _streak=0
-                [ -r "$_sfile" ] && _streak="$(sed -n 's/^skips=\([0-9][0-9]*\).*/\1/p' "$_sfile" 2>/dev/null | head -1)"
-                case "$_streak" in ''|*[!0-9]*) _streak=0 ;; esac
-                _streak=$((_streak + 1))
-                if printf 'skips=%s last_pid=%s last_started=%s waited=%s at=%s\n' "$_streak" "${owner:-?}" "${owner_started:-?}" "$waited" "$(now)" >"$_sfile" 2>/dev/null; then :; else
-                    log_line "disk-reaper: (the skip streak could not be recorded at $_sfile — the JOURNAL line below is the record)"
-                fi
-                if [ "$_streak" -ge "$SKIP_ALERT_AFTER" ]; then
-                    log_line "disk-reaper: ⛔ SKIPPED-WITHOUT-RUNNING (${_streak} consecutive) — lock $LOCK_DIR is held by pid ${owner:-?} after waiting ${waited}s; the SCHEDULED PASS HAS NOT RUN for ${_streak} ticks. This is NOT benign: it is the scheduled work not happening. Exit 8 so the unit goes RED and \`systemctl --failed\` shows it"
-                    exit 8
-                fi
-                log_line "disk-reaper: SKIPPED-WITHOUT-RUNNING (${_streak} consecutive) — lock $LOCK_DIR is held by pid ${owner:-?} after waiting ${waited}s; another pass is doing the work, so this tick did NOT run and performed no reaping"
-                exit 6
-            fi
-            # The holder released (or its pid was recycled) during the wait: fall through to the arms
-            # below, which break a stale lock or take a free one.
-            if [ ! -d "$LOCK_DIR" ]; then
-                mkdir "$LOCK_DIR" 2>/dev/null || { log_line "disk-reaper: cannot take the released lock $LOCK_DIR — refusing to run without mutual exclusion"; exit 4; }
-                printf 'pid=%s started=%s lstart=%s\n' "$$" "$(now)" "$(proc_lstart $$)" >"$LOCK_DIR/token" 2>/dev/null || true
-                reset_skip_streak
-                LOCK_HELD=1
-                return 0
-            fi
-            now_lstart="$(proc_lstart "$owner" 2>/dev/null)"
-            if [ -n "$owner_lstart" ] && [ -n "$now_lstart" ] && [ "$owner_lstart" != "$now_lstart" ]; then
-                log_line "disk-reaper: lock owner pid $owner is a RECYCLED pid (start time '$now_lstart' != '$owner_lstart') — the recorded pass is gone"
-                ABANDONED=1
-            fi
+    # ⛔ D1 (agent-infra#4460) — `kill -0` CANNOT SEE A HOLDER OWNED BY ANOTHER UID. It returns EPERM,
+    # which through `||` is indistinguishable from "no such process", so the ROOT cache pass (its unit is
+    # User=root) was read as "not running" by the cmux hourly pass: the bounded wait below never ran (it
+    # only waits for a holder it can SEE), the age arm fell through, and the tick logged `benign`.
+    # MEASURED, every hourly tick for five hours: "lock … is held by pid <root pid> (735–952s) — not
+    # running (benign)". `ps -o lstart=` is world-readable and its EXIT STATUS separates absent (1) from
+    # could-not-look (2) — the test `peer_lock_live` already uses further down. One rule, one place.
+    waited=0
+    while :; do
+        holder_verdict; _hv=$?
+        if [ "$_hv" = 3 ]; then
+            log_line "disk-reaper: lock owner pid $owner is a RECYCLED pid (start time '$PID_LSTART' != '$owner_lstart') — the recorded pass is gone"
+            ABANDONED=1
+            break
         fi
+        if [ "$_hv" = 0 ]; then
+            # A LIVE holder (or one we cannot inspect, treated as live — fail-closed, same as
+            # `peer_lock_live`): wait for it, bounded, instead of reporting a skip for ever.
+            if [ "$waited" -ge "$LOCK_WAIT_SECONDS" ]; then break; fi
+            sleep 5; waited=$((waited + 5))
+            # Re-read the token every round: the holder may release and a NEW pass may take it, and
+            # `age` must follow the CURRENT holder (it is the stale-break clock).
+            owner="$(sed -n 's/^pid=\([0-9][0-9]*\).*/\1/p' "$LOCK_DIR/token" 2>/dev/null | head -1)"
+            owner_started="$(sed -n 's/.*started=\([0-9][0-9]*\).*/\1/p' "$LOCK_DIR/token" 2>/dev/null | head -1)"
+            owner_lstart="$(sed -n 's/.*lstart=//p' "$LOCK_DIR/token" 2>/dev/null | head -1)"
+            lm="$(file_mtime "$LOCK_DIR")"
+            case "$lm" in ''|*[!0-9]*) age=0 ;; *) age=$(( $(now) - lm )) ;; esac
+            [ -d "$LOCK_DIR" ] || break          # released during the wait — take it below
+            continue
+        fi
+        break
+    done
+    # The holder released during the wait: take the lock rather than fall through to the stale age arm.
+    if [ ! -d "$LOCK_DIR" ]; then
+        mkdir "$LOCK_DIR" 2>/dev/null || { log_line "disk-reaper: cannot take the released lock $LOCK_DIR — refusing to run without mutual exclusion"; exit 4; }
+        printf 'pid=%s started=%s lstart=%s\n' "$$" "$(now)" "$(proc_lstart $$)" >"$LOCK_DIR/token" 2>/dev/null || true
+        reset_skip_streak
+        LOCK_HELD=1
+        return 0
+    fi
+    if [ "${_hv:-1}" = 0 ]; then
+        record_skip "another live pass holds the lock (pid ${owner:-?}${owner_started:+, started $owner_started})"
     fi
     if [ "$age" -gt "$LOCK_STALE_SECONDS" ]; then
         log_line "disk-reaper: removing STALE lock ($LOCK_DIR, ${age}s old, pid ${owner:-?} gone)"
@@ -1473,11 +1516,12 @@ acquire_lock() {
     # owner is GONE, so falling through to "held by pid X" contradicted it in the next line: there is no
     # holder, only a lock too young to break.
     if [ "${ABANDONED:-0}" = 1 ]; then
-        log_line "disk-reaper: the lock at $LOCK_DIR is ABANDONED (its recorded owner is gone) and is only ${age}s old (< ${LOCK_STALE_SECONDS}s) — this pass skips; it self-heals on the next one past the bound"
-    else
-        log_line "disk-reaper: lock $LOCK_DIR is held by pid ${owner:-?} (${age}s) — not running (benign)"
+        record_skip "the lock is ABANDONED (its recorded owner is gone) and only ${age}s old (< ${LOCK_STALE_SECONDS}s); it self-heals past the bound"
     fi
-    exit 6
+    # ⛔ NO TOKEN, OR A TOKEN WE COULD NOT MATCH, ON A LOCK TOO YOUNG TO BREAK. The old line called this
+    # "not running (benign)" — but nothing was proven about whether a holder is ALIVE, only that this
+    # pass is not going to break the lock. Report what was actually established.
+    record_skip "lock ${age}s old (< ${LOCK_STALE_SECONDS}s) with pid ${owner:-?} that this pass could not confirm live — no token match, so it will not break it"
 }
 
 # Only the pass that WON the lock may release it. The EXIT trap is installed before acquire_lock
