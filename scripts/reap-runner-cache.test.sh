@@ -26,8 +26,11 @@
 #   C  THE SIZE TRIGGER, BOTH DIRECTIONS, through `disk-reaper.sh`: above the threshold NO class runs
 #      (the record says `not-run`, with the reading it took), below it the class runs; and a pass
 #      STOPS at the per-pass cap, leaving the remaining candidates for the next tick.
-#      Mutant: `[ "$mb" -lt "$RUNNER_CACHE_TRIGGER_FREE_MB" ]` -> `[ "$mb" -gt … ]` (the trigger
-#      inverted) — the "it fired" assertion reddens. The cap is mutated separately.
+#      Mutant: `[ "$mb" -lt "$thr" ]` -> `[ "$mb" -gt "$thr" ]` (the PER-TARGET trigger inverted —
+#      #4460 moved this comparison off the box-wide `$RUNNER_CACHE_TRIGGER_FREE_MB`) — the "it fired"
+#      assertion reddens. The cap is mutated separately. ⛔ Its anchor asserts its own match count (see
+#      `require_single_anchor`), because the previous spelling of this line left the mutation silently
+#      unapplied and the case reporting coverage it did not have (#4377 review, P0 / #4336 class).
 #   D  AN UNREADABLE PROCESS CENSUS REMOVES NOTHING and exits 3: an install's liveness cannot be proved,
 #      so neither its cache nor its scratch may go.
 #      Mutant: `if [ "$CENSUS" != "ok" ]; then LIVE_REASON="census-unreadable"; return 2; fi` -> deleted.
@@ -186,6 +189,23 @@ apply_mutation() {
     bash -n "$dest" 2>/dev/null || return 1        # a syntax error is not a mutation of behaviour
     chmod +x "$dest"
     return 0
+}
+# require_single_anchor <file> <exact-line> <label> — assert a mutation anchor matches EXACTLY once.
+# ⛔ `apply_mutation`'s `cmp -s` refuses a pattern that matched NOTHING, which is the stale-anchor trap
+# as it is normally met. It does NOT refuse a pattern that matched the WRONG number of lines: a rewrite
+# that leaves the comparison duplicated (a loop body extracted into a function, an arm copied for a
+# second sink) still compares unequal, `apply_mutation` still succeeds, and the mutation modifies some
+# other site while the case goes on reporting the arm as mutant-checked — #4336 again, silently. So the
+# one mutation whose production line this repo has already moved once asserts its OWN count, and a
+# future rewrite fails HERE, loudly, naming the count — instead of disarming the proof.
+require_single_anchor() {
+    local src="$1" line="$2" label="$3" n
+    n="$(grep -c -x -F "$line" "$src" 2>/dev/null)"
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    [ "$n" = 1 ] && return 0
+    printf '  ❌ %s: the anchor matches %s line(s) in %s, not 1 — the mutant would not bite the arm the case measures\n' \
+        "$label" "$n" "$(basename "$src")"
+    return 1
 }
 
 # ── fixtures ───────────────────────────────────────────────────────────────────────────────────
@@ -1632,6 +1652,12 @@ apply_mutation "$OWNER" "$MUT_E" 's/^is_install() { .*$/is_install() { true; }/'
 # defect this repo files as #4336, and it shipped a RED `bash-suites` until it was caught in review.
 # The anchor tracks the CURRENT comparison; `apply_mutation`'s `cmp -s` guard is what makes a future
 # move loud instead of silent (it returns 1 rather than mutating nothing).
+# ⛔ THE ANCHOR AND THE LITERAL BELOW ARE ONE UNIT: they must move TOGETHER with the production line,
+# and the count assert is what says so out loud. The mutation inverts the per-target comparison; the
+# assert pins that this file's anchor still names the line the case actually measures.
+MUT_C_LINE='        [ "$mb" -lt "$thr" ] && low=1'
+require_single_anchor "$REAPER" "$MUT_C_LINE" 'mutation C' \
+    || { printf '  ❌ mutation C could not be applied (the trigger comparison moved)\n'; mut_ok=0; }
 apply_mutation "$REAPER" "$MUT_C" 's/^        \[ "\$mb" -lt "\$thr" \] && low=1$/        [ "$mb" -gt "$thr" ] \&\& low=1/' \
     || { printf '  ❌ mutation C could not be applied (the trigger comparison moved)\n'; mut_ok=0; }
 apply_mutation "$OWNER" "$MUT_C2" 's/^    \[ "\$(( FREED_MB + UNSIZED_MB + pending ))" -gt "\$MAX_MB" \]$/    false/' \
