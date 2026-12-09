@@ -29,6 +29,31 @@
 //   3. THE MEASUREMENT DID NOT HAPPEN. A handler that throws, or a zero/failed
 //      corpus, is not "ALLOW": an unknown counted as run reads as NEWLY RUN —
 //      the benign direction — so throws and an empty corpus are refusals (exit 2).
+//   4. THE GUARD WAS HATCHED (2026-11 P1). Deleting the two env hatches is NOT
+//      the whole hatch surface: `index.ts` has a SECOND, file-based one,
+//      `~/.pi/agent/.allow-main-edits` (#207), and it returns BEFORE the whole
+//      bash arm (`index.ts` `if (_currentHatchActive) return undefined;`).
+//      `PI_SESSION_ID` is INHERITED from the pi session that ran the census, so
+//      a re-run inside its own marker window reported `0 of N REFUSED`, wrote a
+//      baseline and exited 0 — with no `[main-worktree-guard]` warning, so mode 1
+//      never fired. Now: the ambient marker state is read with the SAME function
+//      the guard uses (`diagnoseAllowMarkerState`), an ACTIVE window is a refusal
+//      (exit 2), `PI_SESSION_ID` is stripped so a mid-run mint cannot open one,
+//      the state is re-read at the END of every leg (a marker minted mid-leg is
+//      a refusal), and the per-leg snapshot is pinned in the artifact and
+//      drift-compared (a marker created, touched or removed BETWEEN legs is
+//      exit 1 — the environment moved, exactly like a changed HOME).
+//   5. THE CLASSIFIER WAS INERT (2026-11 P1). Mode 1 is WARNING-based, and it
+//      therefore only covers a FAILED import. A `classify-git.mjs` that LOADS but
+//      is short/stale hits the typeof guards in `index.ts`, which substitute
+//      inert stubs and set `classifierLoaded = true` with NO warning — the gates
+//      go inert while `degraded` stays empty, which is the false PASS this file
+//      exists to catch. Health is never INFERRED here: a known-positive CANARY
+//      (a construct that MUST be caught, `git push origin --delete "$VAR"`
+//      → #653's fail-closed delete-target arm) is driven through the same
+//      handler before and after the corpus, and a canary that is NOT caught is a
+//      refusal (exit 2). Measured: healthy → BLOCK; active marker → ALLOW; a
+//      classify-git missing `unresolvableDeleteTargets` → ALLOW, silently.
 //
 // Run:
 //   node extensions/main-worktree-guard/census-body-3243.mjs --write /tmp/base.json
@@ -42,7 +67,7 @@
 // The POLARITY line is a verdict for a reader; it is not an exit code, because a
 // net-loss census is still a successful measurement.
 import { execSync } from "node:child_process";
-import { writeFileSync, readFileSync } from "node:fs";
+import { writeFileSync, readFileSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -50,6 +75,9 @@ import { register, registerHooks } from "node:module";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const INDEX_TS = join(HERE, "index.ts");
+// The SAME path `index.ts`'s `_markerPath()` derives (per call, from the CURRENT
+// homedir — never a module constant there, and not one here either).
+const markerPath = () => join(homedir(), ".pi", "agent", ".allow-main-edits");
 
 function die(code, msg) {
   console.error(`census: ${msg}`);
@@ -73,6 +101,71 @@ const BASE = argValue("--baseline");
 const repoArg = argValue("--repo");
 if (WRITE && BASE) die(2, "--write and --baseline are mutually exclusive (one census, one role)");
 const REPO = repoArg ?? execSync("git rev-parse --show-toplevel", { cwd: HERE, encoding: "utf8" }).trim();
+
+// ── P1-1: the file-based hatch, read with the GUARD'S OWN decision ───────────
+// `diagnoseAllowMarkerState` is imported rather than re-implemented: a second
+// copy of the marker rules is how a census ends up certifying a window the guard
+// considers shut (or vice versa). The failure is a refusal, never a silent strip.
+let diagAllowMarker = () => ({ active: false, cause: "unavailable" });
+try {
+  const cg = await import(pathToFileURL(join(HERE, "classify-git.mjs")).href);
+  if (typeof cg.diagnoseAllowMarkerState !== "function") die(2, "classify-git.mjs exports no diagnoseAllowMarkerState — cannot prove the file hatch is shut");
+  diagAllowMarker = cg.diagnoseAllowMarkerState;
+} catch (e) {
+  die(2, `classify-git.mjs failed to load (${String(e?.message ?? e).slice(0, 160)}) — the marker state cannot be established`);
+}
+
+// The reader identity the guard resolves for THIS census's tool calls: the census
+// passes no ctx, so `_currentSessionId()` is the env id and nothing else. Captured
+// BEFORE the strip (that is the whole point) and kept, so the per-leg end-check
+// reads the same reader that could have been hatched during the leg.
+const AMBIENT_SESSION_ID = process.env.PI_SESSION_ID || null;
+
+/** The marker as the GUARD would see it, plus the raw presence/mtime so an
+ *  inert marker that was CREATED, TOUCHED or REMOVED between legs is still
+ *  visible (an expiry alone does not move mtime, but a mint does). */
+function markerSnapshot() {
+  const d = diagAllowMarker(markerPath(), AMBIENT_SESSION_ID);
+  let present = false, mtimeMs = null;
+  try { const st = lstatSync(markerPath()); present = true; mtimeMs = Math.round(st.mtimeMs); } catch { /* absent/unreadable — d.cause says which */ }
+  return { present, mtimeMs, active: d.active === true, cause: String(d.cause) };
+}
+
+function refuseIfHatched(snap, when) {
+  if (!snap.active) return;
+  die(2, `the guard is HATCHED (${when}) — ~/.pi/agent/.allow-main-edits is an ACTIVE escape window ` +
+    `for this session (${markerPath()}, cause=${snap.cause}).\n` +
+    "        Every verdict below would be an ALLOW by bypass, not by classification, so no number\n" +
+    "        can be stood behind. Wait for the TTL to lapse, remove the marker, or re-run from a\n" +
+    "        session that does not hold it. (PI_SESSION_ID is stripped below, but a window that is\n" +
+    "        already open means this box is mid-escape — that is a condition, not a reading.)");
+}
+
+// ── P1-2: the positive canary ────────────────────────────────────────────────
+// A construct that MUST be caught whenever the classifier is really loaded and no
+// hatch is active. `git push origin --delete "$VAR"` is #653's fail-closed
+// delete-target arm: `unresolvableDeleteTargets(["$VAR"])` is a pure property of
+// the command TEXT (no repo state, no branch ownership, no WIP read), it blocks
+// even from a linked worktree, and the force-less `--delete` spelling classifies
+// as `allow` — so there is NO legacy `block:` arm left to catch it when the #653
+// binding is an inert stub. Measured, all three: healthy → BLOCK; active marker
+// → ALLOW; classify-git short of `unresolvableDeleteTargets` → ALLOW.
+const CANARY = 'git push origin --delete "$CENSUS_CANARY_BRANCH"';
+async function canaryCatch(toolCall, when) {
+  let r;
+  try { r = await toolCall({ toolName: "bash", input: { command: CANARY } }, undefined); }
+  catch (e) {
+    die(2, `the canary ${JSON.stringify(CANARY)} THREW (${when}): ${String(e?.message ?? e).slice(0, 160)}\n` +
+      "        A throw where a BLOCK is expected is not a healthy guard — no verdicts exist to report.");
+  }
+  if (r && r.block === true) return;
+  die(2, `the canary was NOT CAUGHT (${when}): ${JSON.stringify(CANARY)} is ALLOWED.\n` +
+    "        That command must be refused by #653's fail-closed delete-target arm. It is not, so\n" +
+    "        the guard is either HATCHED (index.ts returns before the bash arm) or its bindings are\n" +
+    "        INERT STUBS (a classify-git.mjs that loads but is short/stale — the typeof guards\n" +
+    "        substitute no-op stubs and set classifierLoaded = true WITHOUT a warning).\n" +
+    "        Health is not inferred from the absence of a complaint here; the canary IS the proof.");
+}
 
 async function loadHandler() {
   // The Node-version gate the neighbouring suite has, in the slot a placeholder
@@ -106,7 +199,13 @@ async function loadHandler() {
 
 // The `pi -p` child environment (#617/#623): the env hatches are stripped, so
 // the census measures the actor the gate is built for — not a hatched session.
-for (const v of ["AGENT_ALLOW_MAIN_EDITS", "ELDATO_ALLOW_MAIN_EDITS"]) delete process.env[v];
+// ⛔ AND `PI_SESSION_ID` IS STRIPPED WITH THEM (P1-1): the file hatch needs an id
+// to match, so with no id no marker can ever be ACTIVE for this process's reads
+// (`diagnoseAllowMarkerState` answers false for a null session) — a marker MINTED
+// MID-RUN therefore cannot open a window over the corpus evaluated after it.
+const legStartMarker = markerSnapshot();
+refuseIfHatched(legStartMarker, "at the start of this leg");
+for (const v of ["AGENT_ALLOW_MAIN_EDITS", "ELDATO_ALLOW_MAIN_EDITS", "PI_SESSION_ID"]) delete process.env[v];
 
 const toolCall = await loadHandler();
 
@@ -118,6 +217,12 @@ try {
     toplevel: execSync("git rev-parse --show-toplevel", { cwd: REPO, encoding: "utf8" }).trim(),
     head: execSync("git rev-parse HEAD", { cwd: REPO, encoding: "utf8" }).trim(),
     node: process.versions.node,
+    // P1-1: the hatch state is part of the environment identity, not a detail —
+    // the two legs must have been measured under the SAME marker conditions, and
+    // a marker created/touched/removed between them is drift (exit 1), not a
+    // silent mid-measurement change. `active` is proven false by refuseIfHatched
+    // above; what this records is what every later leg can be compared against.
+    marker: legStartMarker,
   };
   identity.files = execSync("git ls-files '*.sh'", { cwd: REPO, encoding: "utf8" }).trim().split("\n").filter(Boolean);
 } catch (e) {
@@ -129,6 +234,9 @@ if (identity.corpus === 0 || identity.files.length !== identity.corpus) {
 
 const prev = process.cwd();
 process.chdir(REPO);
+// P1-2: prove the gate is LIVE in the geometry that produces the verdicts below,
+// before a single one of them is recorded.
+await canaryCatch(toolCall, "before the corpus");
 const verdicts = {};
 const threw = [];
 for (const f of identity.files) {
@@ -141,6 +249,13 @@ for (const f of identity.files) {
     threw.push(`${f}: ${String(e?.message ?? e).slice(0, 120)}`);
   }
 }
+// P1-1/P1-2 end-of-leg proof: the canary again (a hatch or an inert classifier
+// that appeared MID-LEG would otherwise be invisible), and the marker re-read — a
+// window minted during the corpus is a refusal even though OUR reads cannot open
+// it, because the box was mid-escape while the numbers were taken.
+await canaryCatch(toolCall, "after the corpus");
+const legEndMarker = markerSnapshot();
+refuseIfHatched(legEndMarker, "at the END of this leg — a marker was minted mid-measurement");
 process.chdir(prev);
 if (threw.length) {
   die(2, `${threw.length} script(s) could not be measured — the census is incomplete, so no pair can be computed:\n` +
@@ -154,13 +269,17 @@ if (WRITE) {
   writeFileSync(WRITE, JSON.stringify(census, null, 1) + "\n");
   console.log(`census: ${census.refused} of ${census.corpus} committed *.sh REFUSED — baseline written to ${WRITE}`);
   console.log(`        identity: toplevel=${census.toplevel} head=${census.head.slice(0, 12)} home=${census.home} node=${census.node}`);
+  // The hatch conditions this leg was measured under, stated rather than assumed:
+  // a later leg is compared against exactly these four fields (drift → exit 1).
+  console.log(`        hatch: marker=${census.marker.present ? `present(mtime=${census.marker.mtimeMs})` : "absent"} ` +
+    `active=${census.marker.active} cause=${census.marker.cause} canary=CAUGHT(session=${AMBIENT_SESSION_ID ?? "<none>"} stripped)`);
   process.exit(0);
 }
 if (BASE) {
   let base;
   try { base = JSON.parse(readFileSync(BASE, "utf8")); }
   catch (e) { die(2, `cannot read the baseline ${BASE}: ${String(e?.message ?? e).slice(0, 160)}`); }
-  const drift = ["corpus", "home", "toplevel", "node"].filter((k) => base[k] !== census[k]);
+  const drift = ["corpus", "home", "toplevel", "node", "marker"].filter((k) => JSON.stringify(base[k]) !== JSON.stringify(census[k]));
   if (drift.length) {
     console.error("census: NOT COMPARABLE — the environment moved, so the pair would be two measurements, not one:");
     for (const k of drift) console.error(`         ${k}: baseline ${JSON.stringify(base[k])} → now ${JSON.stringify(census[k])}`);
@@ -185,4 +304,6 @@ if (BASE) {
   process.exit(0);
 }
 console.log(`census: ${census.refused} of ${census.corpus} committed *.sh REFUSED`);
+console.log(`        hatch: marker=${census.marker.present ? "present" : "absent"} active=${census.marker.active} ` +
+  `cause=${census.marker.cause} canary=CAUGHT(session=${AMBIENT_SESSION_ID ?? "<none>"} stripped)`);
 for (const f of blocked) console.log(`  ${f}`);
