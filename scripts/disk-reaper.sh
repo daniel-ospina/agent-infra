@@ -1633,7 +1633,8 @@ acquire_lock() {
         # ⛔ D3 (agent-infra#4460): AN EACCES IS A PERMISSION FAILURE, NOT "cannot take the lock".
         # Measured on pi-cell-3: the 10-minute cache unit runs `User=root` while the hourly unit runs
         # `User=cmux`, so the root pass creates a lock DIRECTORY the cmux pass can never write into
-        # (`touch …/disk-reaper.lock/probe` -> Permission denied). `rm -rf … || true` swallowed that, and
+        # (`touch …/disk-reaper.lock/probe` -> Permission denied). A bare `rm -rf "$LOCK_DIR" 2>/dev/null
+        # || true` swallowed that, and
         # the next line said "cannot take the lock" — which reads as contention on a busy box when the
         # truth is a cross-uid lock that THIS pass can never break: an inert enforcer one state later.
         # Escalate with `sudo -n` (verified available on this fleet) and, if it still fails, COUNT AND

@@ -1252,7 +1252,13 @@ printf 'pid=%s started=%s\n' "$$" "$(date +%s)" >"$T/t28/state/disk-reaper.lock/
 touch -t 202001010000 "$T/t28/state/disk-reaper.lock"
 OUT="$(DISK_REAPER_LOCK_STALE_SECONDS=60 run_reaper --dry-run --repo "$REPO" --only venv 2>&1)"; RC=$?
 assert_eq "$RC" "6" "T28 a LIVE lock holder blocks the pass (exit 6: deferred, the holder is working) even when the lock is ancient"
-assert_contains "$OUT" "another pass holds the lock" "T28 ... and the pass says a live holder is why"
+# ⛔ THE ASSERTED SENTENCE MOVED WITH D1 (#4460), AND THE ROW FOLLOWS THE MESSAGE — not the other way
+# round. The old line said "not running (benign: the other pass is doing this hour's work)"; D1 replaced
+# it because `benign` is the word that stopped anyone noticing five consecutive ticks that never ran,
+# and because "a live pass holds it" is a PROVEN state while "not running" was not. The row's intent —
+# a live holder is the reason, said out loud — is unchanged; only its wording was stale, and a stale
+# string assertion here would have read as "the pass stopped explaining itself".
+assert_contains "$OUT" "another live pass holds the lock" "T28 ... and the pass says a live holder is why"
 assert_file "$T/t28/state/disk-reaper.lock/token" "T28 ... and it did NOT break the live owner's lock"
 assert_absent "$OUT" "removing STALE lock" "T28 ... and never reports a stale reclaim for a live pid"
 # The other half: a DEAD pid past the bound IS reclaimed (the age bound still does its job).
