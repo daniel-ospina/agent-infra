@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-rv4378-1796844961-p2214911-40804b78",
+  "_sha": "3b7eb4f0eaca4d4350d980f324040008b947126d",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/rv4378.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4373-dirty-checkout-preflight"
+    },
+    {
+      "kind": "sha",
+      "value": "0a791a11605ae70a45c5608e0311c2ea21c01f83"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/wt4373"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2100,
+  "duration_s": 253,
+  "ended_at": 1796845214,
+  "exit_code": 0,
+  "heartbeat_at": 1796845214,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-rv4378-1796844961-p2214911-40804b78",
+  "lease_until": 1796847314,
+  "pid": 2214911,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796844961,
+  "state": "DONE",
+  "tag": "rv4378",
+  "worktree": "/home/cmux/agent-infra/.worktrees/wt4373"
+}
