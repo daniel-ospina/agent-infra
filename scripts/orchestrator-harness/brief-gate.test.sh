@@ -16,9 +16,11 @@
 #       `merge-one.sh`'s own run_agent, `nonblocking-dispatch.sh` (foreground), `orch-send.sh`,
 #       `safe-send.sh`, and `pr-doctor.py`'s generated brief — each driven with a stub `pi`/`cmux`, so
 #       the assertion is "the agent DID NOT RUN", not "the source contains a word".
-#   §E  the census: the files that touch the gate are an EQUALITY, so a dispatch path added tomorrow
-#       without one reddens this suite instead of drifting in unvalidated (the shape
-#       spawn-gate.test.sh already uses for `pi -p` invokers).
+#   §E  the DECLARED REGISTRY (`brief-gate-census.tsv`): every declared member exists and every
+#       declared NEEDLE is still present, so a dispatch path in the registry cannot lose its gate call
+#       silently. ⛔ A dispatch path added tomorrow that is NOT in the registry does NOT redden
+#       anything — the membership EQUALITY that used to catch that was a content pin and was deleted
+#       (#4336 Part A, PIN row 1).
 #   §J  the AGREEMENT (#4152): the cheap check (`--check <file>`) and the DISPATCH PATH
 #       (`nonblocking-dispatch.sh`) are driven on the SAME brief and compared BY BYTES, so the two
 #       callers cannot give one brief two verdicts — and a refusal reports every missing requirement in
