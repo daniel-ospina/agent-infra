@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-build4336c-1796880874-p2393805-6fda13fe",
+  "_sha": "90045ea2244bf8b5a657cdaaf96272d4a3c26153",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/build4336c.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/4336-spend-governor"
+    },
+    {
+      "kind": "sha",
+      "value": "7a96d3e506da17b560684cc6daf4f263b4697a5b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/wt4336c"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 2488,
+  "ended_at": 1796883362,
+  "exit_code": 143,
+  "heartbeat_at": 1796883362,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-build4336c-1796880874-p2393805-6fda13fe",
+  "lease_until": 1796886362,
+  "pid": 2393805,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796880874,
+  "state": "FAILED",
+  "tag": "build4336c",
+  "worktree": "/home/cmux/agent-infra/.worktrees/wt4336c"
+}
