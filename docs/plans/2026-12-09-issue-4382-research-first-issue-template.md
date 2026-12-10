@@ -1,0 +1,155 @@
+<!-- research-path: https://github.com/daniel-ospina/agent-infra/issues/4382#issuecomment-7569769009 (`<!-- research: v1 -->`) -->
+<!-- plan-review: cycles=pending, status=pending, version=2.3.0 -->
+
+# #4382 — wire the canonical RESEARCH FIRST mandate into the issue-creation template
+
+## 1. Confirmed problem
+
+`brief-gate.sh` (#2258) refuses a **dispatched brief** that lacks `INTERNAL:` / `EXTERNAL:` / `RUNG:` /
+`CONTRADICTION TEST:` — but the refused brief is the only place the mandate ever lives. An issue created
+by `skills/issue-creation` and handed **straight to an agent outside the orchestrator harness** meets no
+gate anywhere: the author can omit the mandate and nobody downstream can tell it was never asked. The
+issue's own proposal ("wire the canonical block into the issue-creation template") follows from that
+mechanism rather than from a guess, and the falsification check is the research block's single
+`FALSIFIER:` (a second surface needing *different* wording would make equality the wrong relation).
+**Confidence:** 90/100.
+
+## 2. Alternatives considered
+
+| # | Alternative | Why not chosen |
+|---|---|---|
+| A | **A pointer only** — the template says "render `brief-gate.sh --section lane` and paste it" | "The author ran the script" leaves no artifact, so nothing can be checked; it is exactly the #2258 defect (a rule that lives in the actor's memory is as strong as the weakest actor) moved one hop out. Also gives the drift pin nothing to compare. |
+| B | **Copy the whole `--section lane` output**, `## PREVIOUS WORK` included | Those five fields (`CLAIM:`/`WIP:`/`BRANCH:`/`WORKTREE:`/`PRIOR:`) are dispatch-time measurements (#3484: `refs/claims/*`, `refs/wip/*`, `git worktree list`). An issue author cannot fill them, so every body would ship five empty slots and teach that the handover is a formality. |
+| C | **Embed the research half under named markers + a byte equality** (chosen) | It carries the mandate by construction (a copied template delivers it), and it is the one shape a test can check. See the CONTRADICTION TEST below for why this is the recorded follow-up route and not an adoption over row 3. |
+| D | **A new `--section issue` role in `brief-gate.sh`** | A new CLI surface for one consumer, when the render already exists: the research section is derivable from `--section lane` by a heading boundary. Adding a role would also need a `--check` arm to keep the gate from refusing its own advice. |
+
+### CONTRADICTION TEST — the recorded decision this work answers (fresh-context PLAN-VERIFY, finding 1)
+
+The first draft of this plan said row 3 "prescribed" the marker+equality shape. **That citation was wrong,
+and the correction is load-bearing.** The #4336 Part A audit's row 3 (§2 of that comment) says:
+
+> "No. Two copies of one text kept in step by a test is the duplication the test creates. `#4367`'s
+> measurement applies directly: scanning/comparing bodies is a **net loss**. **Single-source it** (the gate
+> emits; the template includes) and the pair disappears."
+
+So a recorded decision **reaches this work, and its stated verdict is single-sourcing, not a pin**. The
+pin is the *other* branch of that same record:
+
+- **PR #4372 §4** (the row's disposition, executed): "The audit's remedy ('single-source it…') needs
+  either a **generator for the template block** or a **new drift check** — the first is a product/UX
+  decision on an authoring surface (a template a controller *copies by hand* cannot simply hold a
+  placeholder), the second is a **new check**, which this PR is forbidden to add [under #4336's
+  anti-ratchet]."
+- **`scripts/orchestrator-harness/brief-gate.sh:1276-1279`** (landed by #4372's cycle 2), states the
+  follow-up's shape: "The remedy for row 3 is a ~5-line COPY OF THAT EXISTING SHAPE (a named marker block
+  plus an equality), filed as a follow-up — NOT an invented mechanism".
+
+**Why the pin branch and not the generator, on the merits (this is the part the plan owed):**
+
+1. **An issue BODY cannot be generated.** The body leaves the repo — it is read by whoever picks the issue
+   up, possibly with no checkout and no scripts. A generator would produce one frozen snapshot per body
+   anyway, so single-sourcing cannot remove the copy; it can only remove it from the *template*.
+2. **The template cannot hold a live placeholder either.** It is copied by hand by a human or an agent
+   (§5's own instruction), so the text has to be physically present — which is exactly the condition
+   #4372 §4 says makes the generator branch a product decision rather than a mechanical one.
+3. **This is not #4367's "net loss" class.** #4367 measured *prose-restatement censuses* over bodies —
+   broad scans that red innocent prose and cost 12 runs / 34 broken edits to prepare for. This pin is one
+   `cmp` over a 20-line block whose red message names the file and the fix, and whose only legitimate
+   trigger is a rewording of the mandate itself. The failure it prevents is the one row 3 named: a
+   mandate silently diverging on the path where nothing else checks it.
+4. **It does not add a check ALONGSIDE a deletion** (the anti-ratchet's actual prohibition): this PR
+   deletes nothing, and the third copy it introduces (the issue template) did not exist before — it is
+   guarded on arrival rather than left unguarded like the two existing ones.
+
+Stated plainly as the residual: **the duplication now has three copies and one equality**; if the owner
+prefers the generator branch, the equality becomes unnecessary and should be deleted with the copies it
+guards, not layered on top of them.
+
+## 3. Complexity + domains
+
+| Domain | Rating | Rationale |
+|---|---|---|
+| Org Infra | standard | Skill prose (agent-facing contract) + one new bash suite; no runtime code, no product surface. |
+
+## 4. Integration Surface Map
+
+| Surface | Test layer | Expected verification |
+|---|---|---|
+| `skills/issue-creation/SKILL.md` (agent-facing prose) | static lint | `node scripts/check-skill-lint.mjs --repo .` — parses, budgets, frontmatter |
+| The block's identity with `brief-gate.sh`'s render | bash shard (unit-level equality) | new `research-first-parity.test.sh` §1/§2 |
+| The block's position (inside the template a human copies) | bash shard | §4 (fence containment) |
+| CI discovery of the new suite | CI lane | `scripts/run-bash-shards.sh --list` contains it (no registration file to edit) |
+| A filed issue body (end product) | **none — stated** | No automated layer: bodies are authored by humans/agents through GitHub; §4's creation-time lint (assertion 4) is the only check, and it is a judgement step, not a machine gate |
+
+## 5. Research
+
+See the `<!-- research: v1 -->` comment linked above. The decisions it supports: open decision 1 (embed,
+not point) ← findings 1–8; open decision 3 (no lint over filed issues) ← finding 8 + #4336 Part B;
+the byte-equality shape ← findings 5–7 and the external render-then-compare convergence.
+
+## 6. Wiring
+
+| Touch point | Type | Covered by | Status |
+|---|---|---|---|
+| `skills/issue-creation/SKILL.md` §5 template | authoring surface (the mandate's new copy) | `research-first-parity.test.sh` §1, §4 | ✅ |
+| `skills/issue-creation/SKILL.md` §1 body lint | creation-time check | prose (assertion 4) + §1 parity (the rules it names are the gate's) | ✅ |
+| `skills/issue-creation/SKILL.md` micro fast-path | exemption | prose only — stated as a judgement, no machine check | ⚠️ accepted (named) |
+| `scripts/orchestrator-harness/brief-gate.sh` | the ONE home of the text | **comment updated**: its `brief_gate_section` note said "nothing reddens if they drift", which this diff falsifies (fresh-context PLAN-VERIFY, finding 2). It now names the suite that guards both copies, and keeps the anti-ratchet line so a reader does not add a second pin. No behaviour change (`--section lane` output byte-identical — §1 of the suite proves it). | ✅ |
+| `templates/LANE-BRIEF.md` | second copy (pre-existing, unguarded) | `research-first-parity.test.sh` §1b — #4336 row 3's stated remedy | ✅ |
+| `scripts/run-bash-shards.sh` | discovery of suites | `scripts/*/*.test.sh` glob — no registration needed (verified: suite appears in `--list`) | ✅ |
+| `check-pipeline-compliance.sh` check (b)/(d) | merge gate evidence | research comment + this plan comment (`### Wiring`) | ✅ |
+
+## 7. Implementation steps
+
+1. Add the marked block (research half of `--section lane`) to the §5 template; add the mandate
+   subsection, body-lint assertion 4, the micro exemption, and a Common Mistakes row.
+   **Test:** `research-first-parity.test.sh` §1 equality.
+2. Add the parity suite: §1 skill↔render and LANE-BRIEF↔render equalities, §2 validator verdict on the
+   shipped block, §3 non-vacuity mutations, §4 fence containment.
+   **Test:** the suite itself, run red-on-mutation in a copy tree (moved block / one reworded word /
+   LANE-BRIEF reworded → each reds; control green).
+3. Save this plan doc + post the plan comment (CI checks b and d), then correct the research record
+   where PLAN-VERIFY falsified it.
+   **Test:** `bash scripts/check-pipeline-compliance.sh <PR>` reaches (c) only, which the harness
+   reviewer mints at the final head.
+4. Spell the validator's path LITERALLY at each call site (+ `cd "$ROOT"`) so the suite is runnable by an
+   unhatched reviewer, not just by CI and a hatched session (PLAN-VERIFY finding 3, measured: as
+   committed → `Form: script-indirection` REFUSED; literal call sites → 22/22 green).
+   **Test:** the suite run from an unhatched `task` child.
+
+## 8. Rounds
+
+**Rounds:** 1 (verifiers: 1, class: protocol)
+
+One verifier round, 5 findings, all verified against their primary source before anything was applied:
+
+| # | finding (verified?) | disposition |
+|---|---|---|
+| 1 | P1 — the plan mis-cited #4336 row 3, whose verdict is *single-sourcing*, not a pin (quoted in the CONTRADICTION TEST above) | **APPLIED** — citation corrected, the decision answered on the merits, residual stated |
+| 2 | P2 — `brief-gate.sh`'s own comment still says the copies are unguarded, which this diff falsifies | **APPLIED** — comment corrected; re-verified that `--section lane` renders byte-identically (suite §1) |
+| 3 | P1 — the suite was REFUSED by `main-worktree-guard` in an unhatched session, so a reviewer could not reproduce a red from it | **APPLIED** — literal call sites + `cd "$ROOT"` (measured: refused as committed, green after); root recorded on #3243 |
+| 4 | P2 — research bullet 2 inverted the polarity of its cited page (there, byte-identity is a SKIP, not the acceptance predicate) | **APPLIED** — correction comment on #4382; the convergence claim restated at n=2, which the verified pages support |
+| 5 | OUT-OF-SCOPE — research locator 8 resolved at HEAD but not at the base the pass was run on | **APPLIED** — recorded in the same correction comment (the claim it supports is unaffected) |
+
+Confidence after the round: the declared surface (R1–R4) is covered by named, mutation-proved checks.
+
+### Review Scope Contract
+**Class:** protocol
+
+**Risk surface** — what this change can break, each with the check that would catch it:
+- R1 **The copy drifts from the gate's text** (someone rewords one side) → `research-first-parity.test.sh`
+  §1 equality red; mutation-proved in §3.
+- R2 **The block lands where it is not copied** (outside the fence, so the template delivers nothing
+  while §1 stays green) → §4 fence containment, mutation-proved (moved out of the fence → red).
+- R3 **The mandate indoctrinates a broken shape** (the block the skill teaches is refused by the
+  validator, so every issue written from it is unrecoverable at dispatch) → §2 `--missing` + `--check`
+  round trip against the SHIPPED validator.
+- R4 **The suite never runs in CI** (a test that exists and is never executed) → verified present in
+  `run-bash-shards.sh --list`; discovery is the same glob every other suite uses.
+
+**Out of scope — must NOT be raised:** pre-existing gaps in the micro exemption's witness; the wording
+of the canonical block itself (owned by `brief-gate.sh`, not this diff); `LANE-BRIEF.md`'s markers
+(absent by construction — the suite extracts it by heading boundary and says so); other skills that may
+want the block later.
+
+**Acceptance:** every `R<n>` has its named evidence, and no open item remains on the declared surface.

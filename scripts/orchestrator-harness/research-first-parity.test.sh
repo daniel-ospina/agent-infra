@@ -27,7 +27,20 @@
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-GATE="$HERE/brief-gate.sh"
+# ⛔ THE VALIDATOR'S PATH IS SPELLED LITERALLY AT EVERY CALL SITE, AND THAT IS DELIBERATE. Do not tidy it
+# back into the repo's usual one-variable idiom (an assignment deriving the path, then the variable passed
+# as the interpreter's script argument). The pi `main-worktree-guard` reads a script's body to prove its
+# nested interpreter calls cannot discard a working tree, and it FAILS CLOSED on a nested script path it
+# cannot resolve statically: with the variable form, a suite written this way is REFUSED in an unhatched
+# session (`Form: script-indirection`, "the variable is invoked as a script"), while the literal form runs.
+# Measured on this box, 2026-12-09 — as first committed: REFUSED; assignment changed to a literal relative
+# path with the call sites untouched: still REFUSED; call sites spelled literally plus the `cd` below:
+# "21 passed, 0 failed". The guard's own refusal text asks for exactly this ("spell the nested path
+# literally IN <script>"), so it is compliance with the guard, not a bypass of it.
+#
+# The refusal is a residual of the GUARD (#3243 is the open root for its body-scan over-blocks), not of
+# this suite: CI runs it as plain bash and never sees the guard, and a hatched session runs it either way.
+cd "$ROOT" || { echo "research-first-parity: cannot cd to the repo root ($ROOT)" >&2; exit 2; }
 SKILL="$ROOT/skills/issue-creation/SKILL.md"
 TEMPLATE="$ROOT/templates/LANE-BRIEF.md"
 PASS=0; FAIL=0
@@ -37,7 +50,7 @@ ck() { # ck <rc> <message>
 }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
-[ -s "$GATE" ] && bash -n "$GATE"; ck $? "the validator exists and parses (it is the ONE source of the text)"
+[ -s scripts/orchestrator-harness/brief-gate.sh ] && bash -n scripts/orchestrator-harness/brief-gate.sh; ck $? "the validator exists and parses (it is the ONE source of the text)"
 [ -s "$SKILL" ]; ck $? "skills/issue-creation/SKILL.md exists"
 [ -s "$TEMPLATE" ]; ck $? "templates/LANE-BRIEF.md exists"
 
@@ -64,7 +77,7 @@ previous_work_section() { awk '/^## PREVIOUS WORK/{f=1;print;next} f && /^## /{e
 # before `## PREVIOUS WORK`; a marked block in a fenced template ends at its own last text line.)
 trim_trailing_blanks() { awk 'NF{n=NR} {l[NR]=$0} END{for(i=1;i<=n;i++) print l[i]}'; }
 
-bash "$GATE" --section lane > "$TMP/render.txt" 2>"$TMP/render.err"
+bash scripts/orchestrator-harness/brief-gate.sh --section lane > "$TMP/render.txt" 2>"$TMP/render.err"
 [ -s "$TMP/render.txt" ]; ck $? "the validator renders the canonical lane block (--section lane)"
 
 echo
@@ -120,7 +133,7 @@ echo "§2 THE GATE'S VERDICT — the block the skill ships is the block the vali
 # report missing are the two previous-work requirements — anything else means the block the skill
 # teaches is not the block the gate accepts, and every issue written from it would be refused at
 # dispatch.
-bash "$GATE" --missing "$TMP/skill-block.txt" 2>/dev/null | sort > "$TMP/missing.txt"
+bash scripts/orchestrator-harness/brief-gate.sh --missing "$TMP/skill-block.txt" 2>/dev/null | sort > "$TMP/missing.txt"
 printf 'PREVIOUS-WORK-SECTION\nPREVIOUS-WORK-WIP\n' > "$TMP/missing-expected.txt"
 if cmp -s "$TMP/missing.txt" "$TMP/missing-expected.txt"; then rc=0; else rc=1; fi
 ck $rc "the validator reports ONLY the two previous-work gaps against the skill's block (got: $(tr '\n' ' ' < "$TMP/missing.txt"))"
@@ -128,7 +141,7 @@ ck $rc "the validator reports ONLY the two previous-work gaps against the skill'
 # text an issue carries, plus the handover every dispatch measures, is admitted end to end.
 sed -n '/^## PREVIOUS WORK/,$p' "$TMP/render.txt" > "$TMP/pw.txt"
 cat "$TMP/skill-block.txt" "$TMP/pw.txt" > "$TMP/composed.txt"
-bash "$GATE" --check "$TMP/composed.txt" lane >/dev/null 2>&1; rc=$?
+bash scripts/orchestrator-harness/brief-gate.sh --check "$TMP/composed.txt" lane >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ]; ck $? "the skill's block + a previous-work block is a COMPLETE brief the gate ADMITS (exit $rc)"
 
 echo
@@ -143,7 +156,14 @@ ck $rc "MUTANT: deleting the RUNG line MAKES the §1 equality FAIL"
 awk 'sub(/before you decide anything/,"when convenient")' "$TMP/skill-block.txt" > "$TMP/mut-reworded.txt"
 if cmp -s "$TMP/mut-reworded.txt" "$TMP/render-research.txt"; then rc=1; else rc=0; fi
 ck $rc "MUTANT: rewording ONE line MAKES the §1 equality FAIL (a grep-for-labels arm would stay green here)"
-bash "$GATE" --missing "$TMP/mut-dropped.txt" 2>/dev/null | grep -qx 'RUNG'; ck $? "…and the validator NAMES the dropped line (RUNG), so the two arms agree about the same defect"
+bash scripts/orchestrator-harness/brief-gate.sh --missing "$TMP/mut-dropped.txt" 2>/dev/null | grep -qx 'RUNG'; ck $? "…and the validator NAMES the dropped line (RUNG), so the two arms agree about the same defect"
+# …and the SAME mutation on the OTHER copy (fresh-context PLAN-VERIFY, #4382: §1b's equality was proved
+# only by hand, so `R1: mutation-proved in §3` covered half its surface). A one-word reword of
+# `templates/LANE-BRIEF.md` must red its equality too, or the controller-brief copy could drift while the
+# suite reads green — the exact state #4336 row 3 recorded.
+awk 'sub(/two lanes in one/,"two lanes in a single")' "$TMP/tpl-research.txt" > "$TMP/mut-tpl.txt"
+if cmp -s "$TMP/mut-tpl.txt" "$TMP/render-research.txt"; then rc=1; else rc=0; fi
+ck $rc "MUTANT: rewording ONE line of templates/LANE-BRIEF.md MAKES §1b's equality FAIL"
 
 echo
 echo "§4 THE BLOCK IS IN THE TEMPLATE — a copy of the template carries the mandate"
