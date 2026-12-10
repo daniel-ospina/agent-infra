@@ -2178,6 +2178,29 @@ done < "$CENSUS"
 [ "$dashdispatchers" -eq 0 ]; ck $? "…and NOT ONE dispatcher row is declared without a needle — a dispatcher declared 'MUST carry a needle' and pinned by nothing is the pin this section exists to delete (needle-less dispatchers: $dashdispatchers)"
 
 
+# ── §E #4386 — THE CELL RECEIVER MUST NOT RE-IMPLEMENT THE BRIEF GATE ────────────────────────────
+# The cloud-cell dispatch receiver (`cell-dispatch-recv.sh`) transfers and verifies a BRIEF, and the
+# obvious shortcut is to call this gate on the cell before launching. That would be a SECOND polity for
+# one question: `nonblocking-dispatch.sh` already runs the gate downstream (17 checks, the WIP/CLAIM
+# block, the role rules), and a receiver-side copy would drift from it silently — the same defect the
+# `agent-infra#2258` brief-gate dispatch contract records, one file over. So the receiver and its suite
+# must name the gate NOWHERE: not in code, not in a comment, not in an assertion message.
+#
+# ⛔ ASSERTED ON BOTH FILES, because a mention in the SUITE is how the next author learns the pattern.
+# ⛔ AND THE ARM IS NON-VACUOUS: it also asserts the files EXIST, so a renamed receiver turns this red
+# instead of vacuously green.
+for _recv_f in cell-dispatch-recv.sh cell-dispatch-recv.test.sh; do
+  _recv_p="$HERE/$_recv_f"
+  if [ -f "$_recv_p" ]; then
+    grep -c 'brief-gate' "$_recv_p" >/dev/null 2>&1
+    if [ "$(grep -c 'brief-gate' "$_recv_p" 2>/dev/null || printf '0')" = "0" ]; then rc=0; else rc=1; fi
+    ck $rc "§E $_recv_f does not re-implement the brief gate (zero mentions — one polity for one question)"
+  else
+    bad "§E $_recv_f is ABSENT, so this arm would have been vacuously green — a renamed receiver must red here"
+  fi
+done
+
+
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
