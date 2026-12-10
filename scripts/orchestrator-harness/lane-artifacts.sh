@@ -283,10 +283,7 @@ scan() {
           *[!/.]*) ;;
           *) echo "__NOK__ invalid-bg-root"; exit 0 ;;
         esac
-        case "$BG" in
-          /?*) ;;
-          *) echo "__NOK__ invalid-bg-root"; exit 0 ;;
-        esac
+        :
       else
         # The account home comes from the box PASSWD RECORD, never from $HOME: `cmux vm exec` hands over
         # `HOME=/home/ubuntu`, a directory that does not exist on the image (scripts/lib/cell-home.sh).
@@ -320,10 +317,7 @@ scan() {
           *[!/.]*) ;;
           *) _acct="" ;;
         esac
-        case "$_acct" in
-          /?*) ;;
-          *) _acct="" ;;
-        esac
+        :
         [ -n "$_acct" ] || { echo "__NOK__ unresolved-account-home"; exit 0; }
         while [ "${_acct%/}" != "$_acct" ]; do _acct="${_acct%/}"; done
         BG="$_acct/orchestrator/bg"
