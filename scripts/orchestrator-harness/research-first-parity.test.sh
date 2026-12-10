@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
-# research-first-parity.test.sh — the RESEARCH FIRST mandate has ONE home, and every artifact that
-# carries a copy of it is compared to that home BY BYTES, so no copy can drift silently
-# (agent-infra#4382).
+# research-first-parity.test.sh — the RESEARCH FIRST mandate has ONE home, and the copies that carry
+# THIS wording of it are compared to that home BY BYTES, so they cannot drift silently (agent-infra#4382).
+#
+# ⛔ "THIS WORDING", NOT "EVERY COPY IN THE TREE" — a fresh-context round measured the difference and the
+# narrower claim is the true one. `git grep -n 'RESEARCH FIRST — before you decide anything'` finds FIVE
+# carriers: the render (`brief-gate.sh`), the two this suite pins (`templates/LANE-BRIEF.md`,
+# `skills/issue-creation/SKILL.md`), and two more — `scripts/orchestrator-harness/ai-drainer.sh:1889` and
+# `scripts/orchestrator-harness/stall-fix.sh:287` — which carry a SHORTER, differently-worded block in
+# their own generated-brief heredocs. Those two are NOT copies of this text and are NOT pinned here, on
+# purpose: they are dispatch-brief GENERATORS, their briefs are validated by `brief-gate.sh --check` on
+# every dispatch (measured: both pass, rc 0), and forcing them to this wording would be a shape pin on a
+# legitimate variant. Stated rather than silently excluded — the next author should know the population.
 #
 # WHY THIS SUITE EXISTS. #2258 gated the research contract on DISPATCHED briefs: a brief without
 # `INTERNAL:`/`EXTERNAL:`/`RUNG:`/`CONTRADICTION TEST:` never reaches an agent (brief-gate.sh, exit 80).
@@ -98,14 +107,13 @@ grep -qF 'edit THERE, not here' "$SKILL"; ck $? "…and the marker says where th
 # §1b — the SAME equality for the other copy, which #4336 Part A row 3 recorded as unguarded (the
 # audit's remedy was "a ~5-line copy of the existing shape", and no such arm existed). Same suite, same
 # shape: a rewording of `templates/LANE-BRIEF.md` reddens here instead of reaching a controller's brief.
-block "$TEMPLATE" research-first > /dev/null 2>&1   # the template's copy predates markers; see below
-# ⛔ THE TEMPLATE'S RESEARCH BLOCK CARRIES NO MARKERS — it is followed immediately by `## PREVIOUS WORK`
-# with no `<!-- END … -->` between them, so the marker form is not available there and `block` above
-# returns nothing. So its section is extracted by the SAME heading-bounded rule used on the render, and
-# compared against the WHOLE lane render (the template carries the research half AND the previous-work
-# half; `--section lane` emits exactly those two for role `lane`).
+# ⛔ THE TEMPLATE'S RESEARCH BLOCK CARRIES NO MARKERS — it runs from `## RESEARCH FIRST` straight into
+# `## PREVIOUS WORK` with no `<!-- END … -->` between them (the only markers in that file are
+# `delivery-contract` and `landing-artifacts`), so the marker form above is not available for it and the
+# `block` helper returns nothing. Its section is therefore extracted by the SAME heading-bounded rule used
+# on the render, and compared against the render's research half — one comparison per half, so a mismatch
+# names which half drifted. (The previous-work half is compared separately, right below.)
 research_section "$TEMPLATE" | trim_trailing_blanks > "$TMP/tpl-research.txt"
-trim_trailing_blanks < "$TMP/render.txt" > "$TMP/render-whole.txt"
 [ -s "$TMP/tpl-research.txt" ]; ck $? "templates/LANE-BRIEF.md's research section is non-empty"
 if cmp -s "$TMP/tpl-research.txt" "$TMP/render-research.txt"; then rc=0; else rc=1; fi
 ck $rc "…its research section EQUALS the render's (#4336 Part A row 3's remedy: the duplication is now guarded)"

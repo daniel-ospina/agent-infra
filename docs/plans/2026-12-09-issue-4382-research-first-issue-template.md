@@ -40,9 +40,11 @@ pin is the *other* branch of that same record:
   decision on an authoring surface (a template a controller *copies by hand* cannot simply hold a
   placeholder), the second is a **new check**, which this PR is forbidden to add [under #4336's
   anti-ratchet]."
-- **`scripts/orchestrator-harness/brief-gate.sh:1276-1279`** (landed by #4372's cycle 2), states the
+- **`180ba425f:scripts/orchestrator-harness/brief-gate.sh:1276-1279`** — the PRE-CHANGE blob, cited by sha
+  because this PR rewrites that comment (round-2 finding 3; at HEAD the phrase is gone). It states the
   follow-up's shape: "The remedy for row 3 is a ~5-line COPY OF THAT EXISTING SHAPE (a named marker block
-  plus an equality), filed as a follow-up — NOT an invented mechanism".
+  plus an equality), filed as a follow-up — NOT an invented mechanism". The rewritten comment at HEAD
+  says the same thing in its own words and points at the suite that now is that follow-up.
 
 **Why the pin branch and not the generator, on the merits (this is the part the plan owed):**
 
@@ -61,9 +63,19 @@ pin is the *other* branch of that same record:
    deletes nothing, and the third copy it introduces (the issue template) did not exist before — it is
    guarded on arrival rather than left unguarded like the two existing ones.
 
-Stated plainly as the residual: **the duplication now has three copies and one equality**; if the owner
-prefers the generator branch, the equality becomes unnecessary and should be deleted with the copies it
-guards, not layered on top of them.
+Stated plainly as the residual: **the text now has three copies of this wording and one equality**; if
+the owner prefers the generator branch, the equality becomes unnecessary and should be deleted with the
+copies it guards, not layered on top of them.
+
+**And the population is larger than "three" — measured in round 2 (finding 1).**
+`git grep 'RESEARCH FIRST — before you decide anything'` finds FIVE carriers: the render, the two this
+suite pins, and `scripts/orchestrator-harness/ai-drainer.sh:1889` and
+`scripts/orchestrator-harness/stall-fix.sh:287`, which carry a SHORTER, differently-worded block in their
+own generated-brief heredocs. They are **declared and deliberately not pinned**: they are dispatch-brief
+generators whose briefs are validated by `brief-gate.sh --check` on every dispatch (measured: both pass,
+rc 0), so forcing them to this wording would be a shape pin on a legitimate variant. This is also the
+research block's own `FALSIFIER:` firing — a second consumer with a different wording — and the answer is
+the narrow claim, not a wider equality.
 
 ## 3. Complexity + domains
 
@@ -131,7 +143,19 @@ One verifier round, 5 findings, all verified against their primary source before
 | 4 | P2 — research bullet 2 inverted the polarity of its cited page (there, byte-identity is a SKIP, not the acceptance predicate) | **APPLIED** — correction comment on #4382; the convergence claim restated at n=2, which the verified pages support |
 | 5 | OUT-OF-SCOPE — research locator 8 resolved at HEAD but not at the base the pass was run on | **APPLIED** — recorded in the same correction comment (the claim it supports is unaffected) |
 
-Confidence after the round: the declared surface (R1–R4) is covered by named, mutation-proved checks.
+**Round 2** (fresh context, head `a73df2000`) verified all five round-1 dispositions FIXED against the
+artifacts (it ran the suite from an explicitly unhatched env: 22/0), and returned 4 new findings — all
+P2/P3, all applied, each re-verified against its source first:
+
+| # | finding (verified?) | disposition |
+|---|---|---|
+| 6 | P2 — the suite's opening claim ("every artifact that carries a copy") is false: five carriers exist, two (`ai-drainer.sh:1889`, `stall-fix.sh:287`) differ and are not compared | **APPLIED** — claim narrowed to "this wording", the two declared in-band as deliberately unpinned generators, and recorded above as the `FALSIFIER:` firing |
+| 7 | P2 — the new `brief-gate.sh` sentence said "each copy sits under a named marker"; `templates/LANE-BRIEF.md`'s research block has none | **APPLIED** — the sentence now says which copy has the marker and why the template's is pinned by heading boundary |
+| 8 | P2 — this doc cited `brief-gate.sh:1276-1279` for a quote the PR itself deletes (the mirror of round-1 finding 5) | **APPLIED** — cited as `180ba425f:…` (the pre-change blob), with the reason in-line |
+| 9 | P3 — §1b's comment described a whole-render comparison the code does not do, plus a dead `render-whole.txt` write and a no-op `block` call | **APPLIED** — comment matches the code, dead code removed |
+
+Confidence after round 2: the declared surface (R1–R4) is covered by named, mutation-proved checks, and
+the two claims that overstated their own coverage are narrowed to what is measured.
 
 ### Review Scope Contract
 **Class:** protocol

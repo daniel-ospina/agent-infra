@@ -1270,10 +1270,13 @@ brief_gate_verify() { # brief_gate_verify <brief-file|-> [role] [round] [repo]
 # either side reddens nothing THERE. ⛔ THE COPIES ARE GUARDED NOW, JUST NOT BY IT — since #4382
 # `scripts/orchestrator-harness/research-first-parity.test.sh` compares, byte for byte, BOTH copies that
 # carry this text: `templates/LANE-BRIEF.md` (its §1b, against this function's `--section lane` render)
-# and `skills/issue-creation/SKILL.md` (its §1, against the render's RESEARCH FIRST section). Each copy
-# sits under a named marker with an "edit THERE, not here" line, the shape `reviewer-preflight.test.sh`
-# §F.3 / §G.3 already uses for the `landing-artifacts` and `delivery-contract` blocks of
-# `templates/LANE-BRIEF.md`.
+# and `skills/issue-creation/SKILL.md` (its §1, against the render's RESEARCH FIRST section). The
+# issue-template copy sits under a named marker with an "edit THERE, not here" line — the shape
+# `reviewer-preflight.test.sh` §F.3 / §G.3 already uses for the `landing-artifacts` and
+# `delivery-contract` blocks of `templates/LANE-BRIEF.md`. ⛔ `templates/LANE-BRIEF.md`'s research block
+# has NO end marker (it runs straight into its `## PREVIOUS WORK` heading), so the suite pins that one by a
+# heading boundary and says so in-band; do not "fix" it by inventing a marker that the template's own
+# copy does not have.
 # ⛔ SO: DO NOT ADD A SECOND PIN HERE, and do not re-add the claim that `brief-gate.test.sh` "asserts the
 # two agree" — that claim was false, and a new check in this file beside the existing one is the
 # anti-ratchet #4336 refuses. One home for the TEXT (this function); one suite for the EQUALITY
