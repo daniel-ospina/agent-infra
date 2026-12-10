@@ -736,6 +736,37 @@ When you encounter a **pre-existing bug** (not introduced by your current work),
   amend **before** pushing; if it is already pushed, post a correction note instead of silently
   force-pushing. Worked example: `skills/commit-workflow/workflow/02-commit-pr.md`.
 
+#### Code Comments and Annotations
+
+**A code comment explains WHY, and that is all it is for.** 1–3 lines stating an invariant, a
+non-obvious trap, or a decision reference (`#N`) — never a review-cycle diary (`round 5`, `P3`), a
+restated count, a line-number citation, or a multi-paragraph proof of the mechanism. Long
+"what-it-does" commentary is *more* dangerous once stale than a short "why" line: it reads as
+authority while describing code that has since moved (measured: `scripts/record-review.sh` was
+63.5% comment lines, much of it review history, and `#4363` spent 12 of 21 commits rewriting it).
+
+- **Delete over patch.** When a review flags an inaccurate internal comment, docstring or stale
+  annotation, **delete** the wrong sentence or block. Appending a correction essay manufactures
+  the next round's surface.
+- **Never push a commit solely for a `P3` annotation nit** once the executable code is clean.
+  Internal code and test comments, non-contract docstrings, inline review-cycle provenance,
+  restated counts, commit-message wording and PR-body phrasing are **non-blocking**: report them
+  and move on.
+- **The boundary is executability.** Anything a machine or an operator *follows* — `AGENTS.md`,
+  `templates/**`, `skills/**`, `.github/**`, `.husky/**`, `enforcement/**`, `docs/ops/**`,
+  `MEMORY.md`, `VENDOR.md`, `config/surface-manifest.yml`, `config/ci-surfaces.yml` — plus any
+  public API/CLI contract or runbook command **still blocks when it is wrong**. A comment about
+  code is prose; an instruction that runs or is followed is a contract.
+- **A reviewer grades prose as `[P3]`, never as `[P2]` to signal thoroughness.** Zero `P0`–`P2`
+  findings is a **CLEAN** verdict with non-blocking notes, not an `ISSUES` verdict.
+
+> **OVERRIDES:** `#1537`'s rule that an inaccurate code comment can block once it names a wrong
+> outcome — narrowed by the 2026-12-09 owner ruling (*"after two cycles of review, the code itself
+> was good, and then it ended up doing six more cycles reviewing the annotations about the
+> code"*): internal annotation precision is `P3` by default, while executable/protocol docs and
+> public contracts keep full blocking force. Reopening this needs evidence on `#4384`, not one more
+> review round.
+
 ## ⛔ HARD RULE: Durable Paths — never park work under `/tmp`
 
 **`/tmp` is swept, and the sweep is silent.** macOS periodically clears `/tmp`/`/private/tmp`. On a

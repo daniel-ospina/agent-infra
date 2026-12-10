@@ -306,8 +306,20 @@ So the last step of every implementation brief is this, in this order — not a 
    - `Refs #N`  → a prose pointer. Nothing closes, nothing links, and the count never drops.
    If a PR only *relates* to an issue, use `Refs` — but then say in the body what still remains, because an
    issue that is nearly delivered is not delivered.
-2. **Dispatch the reviewer** with the `task` tool (fresh context, no memory of your work):
-   `task(prompt='[REVIEW] review the diff of PR <PR> at <HEAD>; return NO ISSUES FOUND or list issues')`.
+2. **Dispatch the reviewer** with the `task` tool (fresh context, no memory of your work), and give it the
+   blocking/non-blocking contract — a BINARY "NO ISSUES FOUND or list issues" prompt is what makes a lane
+   push and re-review for prose (`#4363` rounds 5–7 were comment-wording `P3`s only):
+   `task(prompt='[REVIEW] review the diff of PR <PR> at <HEAD>. Grade every finding by whether it BLOCKS the
+   merge: [P0|P1|P2] = blocking (a bug, a fail-open path, a vacuous test, a broken API/CLI contract, an
+   undelivered functional deliverable, or a wrong instruction in an executable/protocol doc). [P3] =
+   NON-blocking internal-annotation nit (a code or test comment, a non-contract docstring, inline
+   review-cycle provenance, a restated count, commit-message wording, PR-body phrasing) — report it, never
+   push for it. With zero P0–P2 findings the verdict is `Outcome: CLEAN (0 blocking findings)`, the P3
+   items are listed under `### Non-blocking notes (P3)`, and the review carries a `## MUTATION ATTRIBUTION`
+   block. With any P0–P2 finding it is `ISSUES <n> P[0-2]`. Return the verdict line first.')`.
+   ⛔ **Once the executable code is clean, do NOT push another commit or run another review cycle for a
+   `P3` annotation nit** — filed is filed. Patching the prose a sixth time IS the churn this contract
+   exists to stop, and the next round reviews the patch to the patch.
 3. **Post the reviewer's verdict as a PR comment** (`--body-file`; an inline body is refused) — that comment
    id IS the evidence artifact.
 4. **Record at the FINAL head** — `~/.pi/agent/scripts/record-review.sh <PR> <HEAD> clean <owner/repo>
@@ -350,8 +362,17 @@ read its exit code, because it already answers this question with three arms:
 --check-carry <pr> [owner/repo]
   0  carry        the reviewed DIFF is unchanged  → the gate carries the record as-is
   6  carry-patch  the RENDERED diff moved but the reviewed PATCH is the same → RE-RECORD at the current head
+  6  carry-code   only code-identity-exempt lines moved (`.py`/`.sh` comments, docstrings, blank lines):
+                  the CODE is identical → RE-RECORD at the current head, never re-review
   4  norecord     no record for this PR/repo     → there is nothing to carry; a FRESH mint needs a reviewer
 ```
+
+The two exit-`6` arms are the same instruction — **re-record, do not review** — and neither is ever a
+`0`: the merge gate will not carry the record as-is, so the record must be re-minted at the current head
+(`~/.pi/agent/scripts/record-review.sh <PR> <recorded head> <same verdict> <owner/repo>`; naming the LIVE
+head instead is a fresh mint, which a clean verdict cannot do without `--evidence`). A `carry-code` answer
+on a head whose check surface is red or unreadable is refused outright (`7`/`8`) — a broken build is not a
+review finding and re-reviewing is not the remedy for it.
 
 A forward merge of the new base into your reviewed head, or an unchanged PR diff, is a **carry** — not a
 review. A rebase rewrites the head so the LANE arm cannot carry it, but an unchanged DIFF digest still
