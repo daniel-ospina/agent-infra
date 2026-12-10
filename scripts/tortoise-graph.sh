@@ -26,13 +26,17 @@
 #   tortoise-graph.sh stats                                 # kind counts
 #
 # WHAT IT WRITES (tortoise docs/ONTOLOGY.md §5 — the canonical kinds, NOT the verb names):
-#   evidence → a Point with `pointKind: "statement"`, linked `IMPL` for supports / `NAND` for refutes,
-#              direction `unidirectional` (`->`), or `bidirectional` (`<->`) for the `mutually*` pair (§8).
+#   evidence → a Point with `pointKind: "statement"`, linked with the PREDICATE AS THE RELATION
+#              (`supports`/`refutes`/`mutually*`, `operator=true`, no `semantics` and no `direction`):
+#              the link door derives the mechanism (IMPL/NAND) and the direction from the meaning itself
+#              (§8), so the client has no opinion to get wrong.
 #   decision → an `:Event {eventKind: "decision", status: "live", startedAt}`, linked
 #              `(option)-[:selectedIn]->(decision)` by default (or `--pred consideredIn` for the menu);
+#              ⛔ a `selectedIn` link CONCLUDES the decision: the server stamps `endedAt` as it records
+#              the selection, so omit `--to` to record a decision that has selected nothing yet.
 #              any other STRUCTURAL `--pred` (produces, about*, …) runs `source -> target`.
 #              `--pred` is validated BEFORE anything is written, so a refused call creates NO node:
-#              an EPISTEMIC predicate (supports/refutes/mutuallySupportive/mutuallyExclusive) is
+#              an EPISTEMIC predicate (supports/refutes/mutuallySupportive/mutuallyExclusive/opposes) is
 #              `REFUSED(DECISION-LINK)` — a reason never hangs off a decision (tortoise#15147 §4) — and
 #              so is a predicate the link door cannot write (e.g. `aboutPoint`, which `create_edge`
 #              does not accept), because that link would fail AFTER the Event existed.

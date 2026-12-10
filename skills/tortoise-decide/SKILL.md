@@ -66,9 +66,13 @@ confidence** — plus the *why*: the top reasons (edges) that moved each option.
 
 Use the Tortoise MCP tools (no local FalkorDB needed for hosted tenants; self-hosted users with a local MCP server use the same names — otherwise use the script variant below):
 
-1. **Create the nodes** — `tortoise_create_entity(type="point", name=…, props={"pointKind": …})` per point (dedup by
-   content): options → `pointKind: option`, criteria → `criterion`,
-   findings → `evidence`; keep ids stable (`opt:a`, `crit:1`, `finding:1`).
+1. **Create the nodes** — `tortoise_create_entity(type="point", name=…, props={"pointKind": "statement"})` per point (dedup by
+   content). ⛔ `statement` is the ONLY canonical logic-layer Point kind (`docs/ONTOLOGY.md` §5) — **never write
+   `pointKind: option`, `criterion` or `evidence`**: none of the three is in §5's vocabulary at all, and on a cut-over
+   hosted graph they are refused (`refusal='write_failed'`), so a lane believes it recorded its options and nothing landed.
+   A decision's options and criteria are **ORDINARY entities, never a kind** (§4.5: "an option is whatever entity plays
+   that role"); a finding is an asserted belief, i.e. a `statement`. Keep ids stable (`opt:a`, `crit:1`, `finding:1`) —
+   the ROLE each entity played is held by the `selectedIn`/`consideredIn` edges, not by a kind.
 2. **Wire the edges** — `tortoise_link_entities(relation="IMPL"|"NAND", from_id=…, target_ids=[…], operator=True)` for each edge;
    mitigation strength in `[0.10, 0.50]` for relevance edges (0.50 =
    strongest dampening — single source: `tortoise/weights.py` module

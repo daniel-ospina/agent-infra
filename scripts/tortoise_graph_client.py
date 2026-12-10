@@ -119,28 +119,31 @@ def call(method, params, timeout=30):
         sys.exit(4)
 
 
-# ⛔ A FINDING'S `--pred` IS A MEANING, AND THE MECHANISM MUST FOLLOW IT (#9963). The wire carries an
-# explicit `relation` (IMPL/NAND), so the server records the mechanism the CALLER named even when
-# `semantics` names the other one: it WARNS and proceeds (`sdk._create_operator`, warn-not-block per
-# #1934) — and in the server's own words an IMPL wire carrying a NAND meaning "RAISES the target's
-# confidence where the meaning says it must LOWER it". The polarity check was a two-word blacklist,
-# so every OTHER spelling of a contradiction was written as SUPPORT at exit 0: `opposes`, a documented
-# alias of `mutuallyExclusive` (`pack_registry`'s TRANSITION table), or any typo (`refute`,
-# `contradicts`) — each one an inverted edge, silently (review cycle 4). A meaning this map cannot
-# place is therefore REFUSED before the write, the same shape as the decision allow-list: an unknown
-# predicate is a loud false block to re-measure, never an inverted edge on the belief graph.
-# The set is what the wrapper documents for `evidence --pred` (supports|refutes) plus the other two
-# epistemic meanings §3.1/§8 define; `operator=true` means these four are the whole operator vocabulary.
-_EVIDENCE_PRED_MECHANISM = {
-    "supports": "IMPL",
-    "mutuallySupportive": "IMPL",
-    "refutes": "NAND",
-    "mutuallyExclusive": "NAND",
-    "opposes": "NAND",          # `pack_registry` TRANSITION: canonicalised to mutuallyExclusive
+# ⛔ A FINDING'S `--pred` IS A MEANING — AND THE CLIENT SHOULD NOT DECIDE WHAT MECHANISM IT RIDES
+# (#9963, and review cycle 6's shape change). The wire used to carry a mechanism the CLIENT derived
+# from a table of its own, so the mechanism was a second copy of server state: if the server's table
+# moved, the client kept asserting the old polarity, and `sdk._create_operator` WARNS AND PROCEEDS
+# (warn-not-block, #1934) — in the server's own words an IMPL wire carrying a NAND meaning "RAISES
+# the target's confidence where the meaning says it must LOWER it". So the client now sends the
+# MEANING as `relation` and lets the door do what its own comment says it does: `relation` folded
+# into `SEMANTICS_MECHANISMS` (`tortoise/mcp_server.py`, the operator arm) sets `op_type` and
+# `semantics` itself. Polarity becomes impossible to invert client-side, and the duplicated table
+# is GONE rather than kept in sync by hand. What is left is one job the client must still own: a
+# CLOSED vocabulary, because a spelling the door cannot fold would otherwise reach `_create_operator`
+# as an `op_type` and be refused AFTER this client had already created the node. An unplaceable
+# meaning is a loud refusal before the write, never a guess (#9963's original defect was a two-word
+# blacklist that wrote `opposes` — a documented alias — as SUPPORT at exit 0).
+# `operator=true` means these spellings are the whole operator vocabulary §3.1/§8 define.
+_EVIDENCE_PRED_MEANING = {
+    "supports": "supports",
+    "mutuallySupportive": "mutuallySupportive",
+    "refutes": "refutes",
+    "mutuallyExclusive": "mutuallyExclusive",
+    "opposes": "mutuallyExclusive",   # `pack_registry` TRANSITION: canonicalised to mutuallyExclusive
 }
 
 
-def tool(name, args=None, allow_empty=True):
+def tool(name, args=None, allow_empty=True, empty_hint=""):
     r = call("tools/call", {"name": name, "arguments": args or {}})
     if "error" in r:
         sys.stderr.write("GRAPH-TOOL-ERROR(%s): %s\n" % (name, json.dumps(r["error"])[:400]))
@@ -197,8 +200,8 @@ def tool(name, args=None, allow_empty=True):
             parsed = None
         if parsed in ({}, []):
             sys.stderr.write(
-                "GRAPH-EMPTY-RESULT(%s): the tool answered %s — nothing matched. Never read as OK\n"
-                % (name, text.strip()[:40])
+                "GRAPH-EMPTY-RESULT(%s): the tool answered %s — nothing matched. Never read as OK%s\n"
+                % (name, text.strip()[:40], (" " + empty_hint) if empty_hint else "")
             )
             sys.exit(4)
         # ⛔ `residency: "not-hot"` IS THE SAME FALSE PASS, ONE FIELD OVER (#13093). With the record
@@ -268,11 +271,20 @@ def main(argv):
             # `_id_and_type` already named the malformed part (a flag with no value, an unknown flag,
             # two ids) — a second generic usage line would bury that specific message.
             return 2
-        eid, etype = parsed
+        eid, etype, explicit = parsed
         if not eid:
             sys.stderr.write("usage: tortoise-graph.sh get <point-id> [--type T]\n")
             return 2
-        print(tool("tortoise_get_entity", {"id": eid, "type": etype}, allow_empty=False))
+        print(tool("tortoise_get_entity", {"id": eid, "type": etype}, allow_empty=False,
+                   # ⛔ SAY THE REMEDY WHEN THE DEFAULT MAY BE THE REASON (review cycle 6). `type`
+                   # defaults to `point`, and the server dispatches `type="point"` to the POINT door —
+                   # so `get <eventId>` on a decision this very client just wrote answers `{}` and the
+                   # refusal said "nothing matched": a false statement about a node that exists. The
+                   # node is not missing, it is an `:Event`, and the caller was never told that the
+                   # default had excluded it.
+                   empty_hint=("" if explicit else
+                               "— NOTE: `--type` was not given, so the default type 'point' was "
+                               "asked for. A decision is an `:Event`: retry with `--type event`.")))
         return 0
 
     if verb == "stats":
@@ -310,6 +322,22 @@ def main(argv):
                     sys.stderr.write("usage: --pred needs a predicate (got %r)\n" % pred)
                     return 2
                 i += 2
+            elif rest[i].startswith("--") and len(rest[i]) > 2 and rest[i][2].isalnum():
+                # ⛔ AN UNKNOWN FLAG IS NOT PART OF THE CLAIM — AND IT MUST NOT BE (review cycle 6).
+                # This loop used to fold every unrecognised token into the TEXT, so
+                # `evidence 'MEASURED: 5 things' --prd refutes --to pt_target` wrote the claim
+                # "MEASURED: 5 things --prd refutes" AND, because `--pred` never matched, linked it
+                # with the DEFAULT `supports`: a contradiction recorded as SUPPORT at exit 0, plus a
+                # corrupted claim. `--to=pt_target` was worse still — the id joined the text and NO
+                # edge was written at all. `get`/`search` already refused exactly this input; these
+                # two write verbs were the ones that would silently record it.
+                # A bare `--` is NOT a flag (it is prose punctuation), which is why the test is
+                # `--` + an ALNUM, not the bare prefix.
+                sys.stderr.write(
+                    "usage: %s takes '<text>' and the flags --to ID / --pred P (unknown flag %r)\n"
+                    % (verb, rest[i])
+                )
+                return 2
             else:
                 text = (text + " " + rest[i]) if text else rest[i]
                 i += 1
@@ -325,12 +353,12 @@ def main(argv):
                 )
                 return 2
             pred = pred or "supports"
-            if pred not in _EVIDENCE_PRED_MECHANISM:
+            if pred not in _EVIDENCE_PRED_MEANING:
                 sys.stderr.write(
                     "REFUSED(EVIDENCE-PRED): %r is not an epistemic meaning this verb can place, so the "
                     "mechanism (IMPL/NAND) it must ride cannot be derived from it (ONTOLOGY §3.1/§8). "
                     "Nothing was written. Use one of: %s.\n"
-                    % (pred, ", ".join(sorted(_EVIDENCE_PRED_MECHANISM)))
+                    % (pred, ", ".join(sorted(_EVIDENCE_PRED_MEANING)))
                 )
                 return 2
         else:
@@ -346,12 +374,12 @@ def main(argv):
             # no option at all — while the refusal's own remedy ("record the decision alone by omitting
             # `--to`") is exactly what the caller just did (measured, review cycle 3).
             # ⛔ ONE EPISTEMIC VOCABULARY, NOT TWO. This was a hardcoded four-name tuple while the
-            # evidence arm was centralised on `_EVIDENCE_PRED_MECHANISM`, which also knows `opposes` —
+            # evidence arm was centralised on the SAME meaning table, which also knows `opposes` —
             # so `opposes` fell through to the ALLOW-LIST refusal instead and was told it "is not a
             # predicate the link door can write", steering the caller to `related` when the real menu
             # was `selectedIn`/`consideredIn` all along (measured, review cycle 5). Membership is the
             # meaning table itself: a second list of the same words can only drift from the first.
-            if to and pred in _EVIDENCE_PRED_MECHANISM:
+            if to and pred in _EVIDENCE_PRED_MEANING:
                 sys.stderr.write(
                     "REFUSED(DECISION-LINK): %r is an epistemic predicate and a decision is not a belief "
                     "(ONTOLOGY §3.9, #15147 §4). Link an OPTION to the decision instead: "
@@ -433,8 +461,14 @@ def main(argv):
                 # so `--pred refutes` / `mutuallyExclusive` wrote SUPPORT for a contradictory finding —
                 # the polarity was INVERTED and nothing said so. NAND is the operator kind for
                 # contradiction (§3.1); every other predicate is an IMPL carrying its `semantics`.
-                # The mechanism is READ FROM THE MEANING (`_EVIDENCE_PRED_MECHANISM`), never re-derived
-                # here, so the two cannot disagree about which meanings contradict.
+                # ⛔ THE MEANING IS THE `relation` — THE SERVER DERIVES THE MECHANISM (review cycle 6).
+                # Sending a client-derived IMPL/NAND made the polarity a SECOND copy of server state,
+                # and the door stores the mechanism the caller NAMES (warn-not-block, #1934), so drift
+                # there is a silently inverted edge. `tortoise/mcp_server.py`'s operator arm folds
+                # `relation` through `SEMANTICS_MECHANISMS` and sets BOTH `op_type` and `semantics`
+                # from it — and it refuses a `semantics` that conflicts with a meaning passed as
+                # `relation`, so passing one would be a second statement of the same fact. One keyword,
+                # one meaning; the client sends it and stops having an opinion about polarity.
                 # ⛔ AND THE DIRECTION IS DELIBERATELY **NOT** STATED (#4406). The server resolves it
                 # from `semantics` (ONTOLOGY §8's table: `->` for supports/refutes/addresses/causes,
                 # `<->` for the `mutually*` pair and hasPart, `<-` for produces, `-` for
@@ -445,10 +479,9 @@ def main(argv):
                 # flow, a `produces` edge inverted, and a direction on the neutral `related`. Stating
                 # nothing is what makes the meaning authoritative.
                 _link_and_print(tool("tortoise_link_entities", {
-                    "relation": _EVIDENCE_PRED_MECHANISM[pred],
+                    "relation": _EVIDENCE_PRED_MEANING[pred],
                     "from_id": src,
                     "target_ids": [to], "operator": True,
-                    "semantics": pred,
                 }), to)
             elif pred in ("selectedIn", "consideredIn"):
                 # ⛔ THE DECISION PREDICATES POINT AT THE DECISION (§3.9, #15147 §4):
@@ -564,7 +597,7 @@ def _id_and_type(rest):
     Returns `None` on a malformed part, having already said which one; an EMPTY id comes back as
     `""` so the caller prints its own usage line.
     """
-    eid, etype, i = None, "point", 0
+    eid, etype, explicit, i = None, "point", False, 0
     while i < len(rest):
         if rest[i] == "--type":
             if i + 1 >= len(rest):
@@ -574,6 +607,7 @@ def _id_and_type(rest):
             if not etype.strip() or etype.startswith("--"):
                 sys.stderr.write("usage: --type needs a value (got %r)\n" % etype)
                 return None
+            explicit = True
             i += 2
         elif rest[i].startswith("--"):
             # An unknown flag must never be folded into the ID — a mistyped flag would then be read
@@ -586,7 +620,7 @@ def _id_and_type(rest):
                 return None
             eid = rest[i]
             i += 1
-    return eid or "", etype
+    return eid or "", etype, explicit
 
 
 def _first_id(created):
