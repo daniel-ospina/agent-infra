@@ -186,6 +186,31 @@ CONST_LOCATE = (
 FAST_RECV_PATH = "~/.pi/agent/scripts/" + RECV_BASENAME
 
 
+# ── the receiver's outcome vocabulary, and how each one is CLASSIFIED ──────────────────────────
+# ⛔ THIS IS ONE TABLE, AND IT EXISTS BECAUSE THE CLASS KEPT RECURRING. Two review cycles each found an
+# outcome the receiver can answer that the host did not classify (`kind`'s argparse usage, then
+# `worktree-path-missing`), and an unclassified outcome falls through to `AMBIGUOUS / retry_safe: false`
+# — a false claim about the world that also tells the caller not to retry a one-line fix. `_classify`
+# now reads THESE sets instead of inline tuples, and a test parses the receiver's own `s:outcome "…"`
+# literals and asserts every one of them appears here (or in the two terminally-handled names below).
+# Adding a receiver outcome without classifying it therefore reds the suite.
+LAUNCH_REFUSALS = frozenset({
+    "usage", "lane-already-running", "detach-unavailable", "key-refused", "cannot-verify",
+    "branch-exists", "branch-existence-unmeasured", "disk-headroom", "repo-checkout-not-found",
+    "repo-target-refused", "worktree-path-exists", "worktree-path-missing",
+    "cannot-reuse-primary-checkout", "reuse-branch-not-found",
+    "brief-checksum-mismatch", "brief-too-large",
+    # `probe`/`stage` can answer these two as well; both are pre-mutation refusals.
+    "cell-skew", "repo-target-refused",
+})
+# Outcomes `launch` answers that are handled by name in `_classify` rather than by the refusal set.
+LAUNCH_TERMINAL = frozenset({"launched", "dispatch_poll_timeout"})
+# Outcomes the OTHER subcommands answer, listed so the parity test can see them deliberately.
+OTHER_SUBCOMMAND_OUTCOMES = frozenset({
+    "chunk-stored", "staged", "supervised", "run-live", "run-terminal", "inconclusive",
+})
+
+
 class Refusal(Exception):
     """A typed, pre-launch refusal: nothing was started, and the caller may retry after a fix."""
 
@@ -806,12 +831,7 @@ def _classify(args, dispatch_id, resolved, worktree, launch_payload, launch_ran,
     # released by the EXIT trap) — so reporting it as `AMBIGUOUS / retry_safe: false` was the same false
     # claim about the world that a malformed `kind` used to make, with the same wrong instruction ("do
     # not retry" for a request that never reached the spawn).
-    if outcome in ("lane-already-running", "detach-unavailable", "usage",
-                   "branch-exists", "branch-existence-unmeasured", "disk-headroom",
-                   "repo-checkout-not-found", "repo-target-refused", "worktree-path-exists",
-                   "worktree-path-missing",
-                   "cannot-reuse-primary-checkout", "reuse-branch-not-found",
-                   "brief-checksum-mismatch", "brief-too-large", "key-refused", "cannot-verify"):
+    if outcome in LAUNCH_REFUSALS:
         base.update({key: launch_payload[key] for key in
                      ("detail", "worktree", "detail") if key in launch_payload})
         base["outcome"] = str(outcome)

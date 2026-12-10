@@ -95,7 +95,21 @@ sys.stdout.write(json.dumps(d, sort_keys=True))
 ' "$@"
 }
 # `_emit` writes the object to the JSON channel and NOTHING else.
-_emit() { _j "$@" >&3; }
+#
+# ⛔ IT WIRES FD 3 ITSELF, AND THAT IS THE FIX FOR A CLASS, NOT AN INSTANCE. Three review cycles each
+# found another `_emit` reachable BEFORE a per-subcommand `exec 3>&1 1>&2` — the argument parser's
+# unexpected-argument arm, the unknown-subcommand tail, the lib-absent refusal — and each one silently
+# answered `bash: 3: Bad file descriptor`, i.e. NOTHING, which the host reads as "the cell did not
+# answer" and (worse) turns a version skew into a false AMBIGUOUS. Patching the fourth site leaves the
+# fifth for the next author. So the guard lives HERE: if fd 3 is not a usable descriptor, open it as the
+# original stdout (with stdout itself moved to stderr, exactly like the per-subcommand form), and every
+# present and future call site is correct by construction.
+_emit() {
+  if ! { : >&3 ; } 2>/dev/null; then
+    exec 3>&1 1>&2
+  fi
+  _j "$@" >&3
+}
 # `_say` is for the human log on stderr (which the host forwards verbatim on a refusal).
 _say() { printf '%s\n' "$*" >&2; }
 

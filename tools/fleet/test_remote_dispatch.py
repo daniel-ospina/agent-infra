@@ -541,3 +541,25 @@ def test_a_worktree_that_vanished_is_a_typed_refusal_not_an_ambiguity(cmux, tmp_
     assert code == rd.EXIT_REFUSED, payload
     assert payload["outcome"] == "worktree-path-missing"
     assert payload["retry_safe"] is True and payload["started"] is False
+
+
+def test_every_outcome_the_receiver_can_answer_is_classified_here():
+    """THE PARITY THAT STOPS THE RECURRING CLASS: an unclassified outcome becomes a false AMBIGUOUS.
+
+    Two review cycles each found one (`kind`'s argparse usage, then `worktree-path-missing`), so the
+    vocabulary is now one table in the module and this arm PARSES the receiver's own `s:outcome "…"`
+    literals. A new receiver outcome that nobody classified reds here instead of shipping as
+    `AMBIGUOUS / retry_safe: false` for a request that never reached the spawn.
+    """
+    import re as _re
+    recv = os.path.join(ROOT, "scripts", "orchestrator-harness", "cell-dispatch-recv.sh")
+    with open(recv, errors="replace") as fh:
+        body = fh.read()
+    emitted = set(_re.findall(r's:outcome "([a-z][a-z0-9_-]*)"', body))
+    assert emitted, "the receiver's outcome literals could not be read — an empty scan proves nothing"
+    known = set(rd.LAUNCH_REFUSALS) | set(rd.LAUNCH_TERMINAL) | set(rd.OTHER_SUBCOMMAND_OUTCOMES)
+    unclassified = sorted(emitted - known)
+    assert not unclassified, (
+        "the receiver can answer outcome(s) this CLI does not classify, which reports them as a false "
+        "AMBIGUOUS: %s — add them to LAUNCH_REFUSALS / LAUNCH_TERMINAL / OTHER_SUBCOMMAND_OUTCOMES"
+        % unclassified)
