@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-fixverify-1796923511-p2754396-e0437e22",
+  "_sha": "2c09773772da63e191f85e742aadc879765b9580",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fixverify.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4380-register-backoff-declaration"
+    },
+    {
+      "kind": "sha",
+      "value": "9791a0e113113722f9652d3942616bf0f0efb746"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/fixverify"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 1475,
+  "ended_at": 1796924986,
+  "exit_code": 0,
+  "heartbeat_at": 1796924986,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fixverify-1796923511-p2754396-e0437e22",
+  "lease_until": 1796927386,
+  "pid": 2754396,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796923511,
+  "state": "DONE",
+  "tag": "fixverify",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fixverify"
+}
