@@ -1,0 +1,38 @@
+{
+  "_ref": "refs/lanes/Daniels-MacBook-Air-new.kprfix-stallfix-20261210T094616Z-1796896013-p30957-6f06593e",
+  "_sha": "dc3421e8f34cd56a3d11e4494fb13688aa03d92a",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/Users/danielospina/orchestrator/bg/stallfix-20261210T094616Z.log"
+    },
+    {
+      "kind": "sha",
+      "value": "5588d8caf87a713e2b909ee015720db77cbf284c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/Users/danielospina/orchestrator/state/wt-stallfix"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 1549,
+  "ended_at": 1796897562,
+  "exit_code": 1,
+  "heartbeat_at": 1796897562,
+  "host": "Daniels-MacBook-Air-new",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "Daniels-MacBook-Air-new.kprfix-stallfix-20261210T094616Z-1796896013-p30957-6f06593e",
+  "lease_until": 1796899962,
+  "pid": 30957,
+  "reason": "exit:1",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796896013,
+  "state": "FAILED",
+  "tag": "stallfix-20261210T094616Z",
+  "worktree": "/Users/danielospina/orchestrator/state/wt-stallfix"
+}
