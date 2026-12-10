@@ -1,5 +1,6 @@
 <!-- research-path: https://github.com/daniel-ospina/agent-infra/issues/4382#issuecomment-7569769009 (`<!-- research: v1 -->`) -->
-<!-- plan-review: cycles=pending, status=pending, version=2.3.0 -->
+<!-- plan-review: cycles=3, status=clean, version=2.3.0 -->
+<!-- cap exit: 3 rounds spent (standard bound); round-3 P3 claim-accuracy findings applied by narrowing, no 4th round — see §8 -->
 
 # #4382 — wire the canonical RESEARCH FIRST mandate into the issue-creation template
 
@@ -106,7 +107,10 @@ the byte-equality shape ← findings 5–7 and the external render-then-compare 
 | `skills/issue-creation/SKILL.md` §5 template | authoring surface (the mandate's new copy) | `research-first-parity.test.sh` §1, §4 | ✅ |
 | `skills/issue-creation/SKILL.md` §1 body lint | creation-time check | prose (assertion 4) + §1 parity (the rules it names are the gate's) | ✅ |
 | `skills/issue-creation/SKILL.md` micro fast-path | exemption | prose only — stated as a judgement, no machine check | ⚠️ accepted (named) |
-| `scripts/orchestrator-harness/brief-gate.sh` | the ONE home of the text | **comment updated**: its `brief_gate_section` note said "nothing reddens if they drift", which this diff falsifies (fresh-context PLAN-VERIFY, finding 2). It now names the suite that guards both copies, and keeps the anti-ratchet line so a reader does not add a second pin. No behaviour change (`--section lane` output byte-identical — §1 of the suite proves it). | ✅ |
+| `scripts/orchestrator-harness/brief-gate.sh` | the ONE home of the text | **comment updated**: its `brief_gate_section` note said "nothing reddens if they drift", which this diff falsifies (fresh-context PLAN-VERIFY, finding 2). It now names the suite that guards both copies, and keeps the anti-ratchet line so a reader does not add a second pin. No behaviour change — and the evidence is the diff itself: it contains **zero non-`#` changed lines** in
+`brief-gate.sh` (round-3 finding 1: §1 of the suite compares the skill's block to a render, i.e. two
+artifacts of the SAME render, so it cannot prove neutrality against the base — an earlier draft of this
+line claimed that and was wrong). | ✅ |
 | `templates/LANE-BRIEF.md` | second copy (pre-existing, unguarded) | `research-first-parity.test.sh` §1b — #4336 row 3's stated remedy | ✅ |
 | `scripts/run-bash-shards.sh` | discovery of suites | `scripts/*/*.test.sh` glob — no registration needed (verified: suite appears in `--list`) | ✅ |
 | `check-pipeline-compliance.sh` check (b)/(d) | merge gate evidence | research comment + this plan comment (`### Wiring`) | ✅ |
@@ -131,7 +135,15 @@ the byte-equality shape ← findings 5–7 and the external render-then-compare 
 
 ## 8. Rounds
 
-**Rounds:** 1 (verifiers: 1, class: protocol)
+**Rounds:** 3 (verifiers: 1, class: protocol)
+
+⛔ **Cap exit, disclosed — not a fourth round.** `standard`'s cycle bound is 3
+(`skills/proportional-gates` §Review Cycles: Low-Medium). Round 3's three findings were **all P3 and all
+claim-accuracy in this lane's own explanatory prose** — the same seam rounds 2 and 3 both found (round 2
+found the prose round 1 wrote; round 3 found the prose round 2 wrote). That is the review-churn signal, so
+the response was the prescribed one: stop patching the wording and NARROW OR DELETE the claims. All three
+are applied above and below; none is outstanding. What is NOT spent is a fourth verifying round — the
+bound is spent, and this line says so rather than implying a clean re-check.
 
 One verifier round, 5 findings, all verified against their primary source before anything was applied:
 
@@ -154,8 +166,18 @@ P2/P3, all applied, each re-verified against its source first:
 | 8 | P2 — this doc cited `brief-gate.sh:1276-1279` for a quote the PR itself deletes (the mirror of round-1 finding 5) | **APPLIED** — cited as `180ba425f:…` (the pre-change blob), with the reason in-line |
 | 9 | P3 — §1b's comment described a whole-render comparison the code does not do, plus a dead `render-whole.txt` write and a no-op `block` call | **APPLIED** — comment matches the code, dead code removed |
 
-Confidence after round 2: the declared surface (R1–R4) is covered by named, mutation-proved checks, and
-the two claims that overstated their own coverage are narrowed to what is measured.
+**Round 3** (fresh context, head `8bec0b59d`) verified all four round-2 dispositions FIXED against the
+artifacts (and re-ran the suite unhatched: 22/0, nothing regressed), then returned 3 P3 findings, all
+claim-accuracy in prose and all applied by narrowing:
+
+| # | finding (verified?) | disposition |
+|---|---|---|
+| 10 | P3 — §6 said "§1 of the suite proves" the render is byte-identical to base; §1 compares two artifacts of the SAME render, so it cannot prove that (mirrored in the issue's round-1 table) | **APPLIED** — claim replaced by the checkable fact (zero non-`#` changed lines in the diff), with the error named |
+| 11 | P3 — the Rounds field said 1 while the doc itself recorded a round 2; the skill defines it as rounds SPENT | **APPLIED** — 3, with the cap exit disclosed above |
+| 12 | P3 — the suite said the two generator copies are "validated on every dispatch"; `ai-drainer.sh:1887` emits its heredoc only when no gate script resolves, so that copy is validated on NO dispatch | **APPLIED** — sentence narrowed to the measurement (both pass `--check`, rc 0), with the unvalidated path declared as a residual |
+
+Confidence after round 3: the declared surface (R1–R4) is covered by named, mutation-proved checks; every
+claim in the lane's artifacts is now either measured or explicitly marked unmeasured.
 
 ### Review Scope Contract
 **Class:** protocol
