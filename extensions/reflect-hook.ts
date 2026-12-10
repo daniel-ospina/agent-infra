@@ -277,6 +277,40 @@ const POLICY_STATUSES = [401, 403, 407];
  * reversible policy state.
  */
 const RETRYABLE_STATUSES = [402, 408, 409, 425, 429];
+/**
+ * The `code` a refusal LINE prints when the server sent no `detail.code`
+ * (tortoise#14700).
+ *
+ * ⛔ NAMING only — `classifyCaptureRefusal` above stays the ONE thing that
+ * decides what a status MEANS. Nothing here may narrow a class: the 402 and 409
+ * rows exist so a LINE says WHICH conflict it was, never so a caller can
+ * terminalise a status the class called `retryable` (the #4714 data-safety rule
+ * this leg shares with the spool).
+ *
+ * The names are tortoise `capture_spool._REFUSAL_CODE_BY_STATUS`'s on purpose:
+ * the same status must read the same on both capture legs, or a reader has to
+ * learn two vocabularies for one refusal.
+ */
+const REFUSAL_CODE_BY_STATUS: Record<number, string> = {
+  400: "capture_bad_request",
+  401: "capture_unauthorized",
+  402: "quota_exceeded",
+  403: "capture_forbidden",
+  404: "capture_not_found",
+  405: "capture_method_not_allowed",
+  406: "capture_not_acceptable",
+  407: "capture_proxy_auth_required",
+  408: "capture_request_timeout",
+  // The refusal #14700 was filed on: an UNTYPED 409 (a proxy's answer, or a
+  // tortoise build older than #14704) still has to be named, and it is named
+  // for the class — never for the capacity refusal it was hiding behind.
+  409: "capture_state_conflict",
+  413: "capture_payload_too_large",
+  415: "capture_unsupported_media",
+  422: "capture_unprocessable",
+  425: "capture_too_early",
+  429: "capture_capacity_saturated",
+};
 
 /** Total POSTs per capture, the inline first attempt INCLUDED. */
 const RETRY_MAX_ATTEMPTS = 4;
@@ -343,12 +377,51 @@ export function classifyCaptureRefusal(status: number | null | undefined): Captu
   return "permanent";
 }
 
+/**
+ * The `code` one refusal LINE carries — TOTAL, and never empty (tortoise#14700).
+ *
+ * A server-sent `detail.code` wins (it is the most specific thing anyone knows);
+ * otherwise the status supplies one from `REFUSAL_CODE_BY_STATUS`, then the
+ * class default below. That is the property #14700 asks for — "if a status has
+ * no code today, give it one" — because an OPTIONAL label is exactly how the
+ * 409 came to be logged as `HTTP 409 retry_after=30s` beside a labelled 429.
+ *
+ * ⛔ It reads NOTHING from prose: the body's `message`, or a string `detail`, is
+ * never matched (tortoise#11225). A client that matched wording would silently
+ * stop labelling the day the server reworded it.
+ */
+export function captureRefusalCode(
+  status: number | null | undefined,
+  typedCode?: string | null,
+): string {
+  if (typeof typedCode === "string" && typedCode.trim() !== "") return typedCode.trim();
+  if (typeof status !== "number" || !Number.isFinite(status)) return "capture_no_response";
+  // An out-of-range value is not a status any server sends; read it as the
+  // transport failure it must be rather than inventing a client-error code.
+  if (Math.abs(status) > 1e9) return "capture_no_response";
+  if (status >= 200 && status < 300) return "capture_landed";
+  if (status >= 300 && status < 400) return "capture_redirect";
+  if (status >= 500) return "capture_server_error";
+  return REFUSAL_CODE_BY_STATUS[status] ?? "capture_client_error";
+}
+
 /** What one refusal MEANS — the typed condition, not a bare `HTTP 429`. */
 export interface CaptureRefusal {
   outcome: CaptureOutcome;
   status: number | null;
-  /** The typed `detail.code` (tortoise#13000). Never the prose `message`. */
-  code: string | null;
+  /**
+   * The code this refusal's LINE prints. TOTAL — never empty (tortoise#14700):
+   * `captureRefusalCode` supplies a status-derived one when the server sent no
+   * `detail.code`, so a line rendered from this field cannot be unlabelled.
+   */
+  code: string;
+  /**
+   * The server's OWN `detail.code` — trimmed, and `null` when it typed none (or
+   * only whitespace, which is no name at all). Kept alongside `code` so the
+   * "prose is never parsed" question stays answerable: `typedCode === null` on a
+   * labelled refusal means the LABEL came from the status, not from the body.
+   */
+  typedCode: string | null;
   /** Advertised wait in seconds, UNCLAMPED. `null` = nothing was advertised. */
   retryAfterS: number | null;
 }
@@ -387,7 +460,10 @@ export function parseCaptureRefusal(
 ): CaptureRefusal {
   const detail = (body as { detail?: unknown } | null | undefined)?.detail;
   const typed = detail && typeof detail === "object" ? (detail as Record<string, unknown>) : null;
-  const code = typed && typeof typed.code === "string" ? typed.code : null;
+  const typedCode =
+    typed && typeof typed.code === "string" && typed.code.trim() !== ""
+      ? typed.code.trim()
+      : null;
   const bodyRetry =
     typed && typeof typed.retry_after === "number" && Number.isFinite(typed.retry_after)
       ? (typed.retry_after as number)
@@ -396,7 +472,8 @@ export function parseCaptureRefusal(
   return {
     outcome: classifyCaptureRefusal(status),
     status,
-    code,
+    code: captureRefusalCode(status, typedCode),
+    typedCode,
     retryAfterS: headerRetry ?? bodyRetry,
   };
 }
@@ -468,6 +545,20 @@ const MAX_MS = Number(e.REFLECT_RETRY_MAX_WAIT_MS || 120000);
 const MIN_MS = Number(e.REFLECT_RETRY_MIN_WAIT_MS || 1000);
 const POLICY = ${JSON.stringify(POLICY_STATUSES)};
 const RETRYABLE = ${JSON.stringify(RETRYABLE_STATUSES)};
+const CODES = ${JSON.stringify(REFUSAL_CODE_BY_STATUS)};
+
+// The same total NAMING rule as the parent's captureRefusalCode (#14700): a
+// refusal line must never print a status with no code. Interpolated CODES is
+// the parent's own table, so the two legs cannot disagree. Reads no prose.
+function refusalCode(status, typed) {
+  if (typeof typed === "string" && typed.trim() !== "") return typed.trim();
+  if (typeof status !== "number" || !isFinite(status)) return "capture_no_response";
+  if (Math.abs(status) > 1000000000) return "capture_no_response";
+  if (status >= 200 && status < 300) return "capture_landed";
+  if (status >= 300 && status < 400) return "capture_redirect";
+  if (status >= 500) return "capture_server_error";
+  return CODES[status] || "capture_client_error";
+}
 
 function log(line) {
   try { fs.appendFileSync(LOG, new Date().toISOString() + " [reflect-hook] " + line + "\\n", "utf-8"); } catch (_) { /* no log sink — the spool record is still durable */ }
@@ -510,11 +601,14 @@ async function main() {
   if (!isFinite(spent) || spent < 1) spent = 1;
   let advertised = e.REFLECT_RETRY_ADVERTISED_S ? Number(e.REFLECT_RETRY_ADVERTISED_S) : null;
   let lastStatus = e.REFLECT_RETRY_STATUS ? Number(e.REFLECT_RETRY_STATUS) : null;
-  let lastCode = e.REFLECT_RETRY_CODE || null;
+  // TOTAL, even against an OLDER parent's env (#14700): an empty/absent
+  // REFLECT_RETRY_CODE is derived from the status here, so the STARTED line
+  // cannot print a bare status either.
+  let lastCode = e.REFLECT_RETRY_CODE || refusalCode(lastStatus, null);
   let lastAdvertised = advertised;
   function last() {
     return (lastStatus === null ? "no response" : "HTTP " + lastStatus) +
-      (lastCode ? " code=" + lastCode : "") +
+      " code=" + lastCode +
       (lastAdvertised !== null ? " retry_after=" + lastAdvertised + "s" : "");
   }
   // FIRST line, BEFORE the first wait: a worker that execs and immediately dies
@@ -538,9 +632,15 @@ async function main() {
       });
     } catch (err) {
       const cause = err && err.cause && err.cause.message ? err.cause.message : String(err);
-      log("capture retry: attempt " + spent + "/" + MAX_ATTEMPTS + " got NO RESPONSE from " + API + " (" + cause + ") — class=retryable");
+      // A transport failure has no status, so it is named by the class default
+      // (review finding): last() is unconditional now, and leaving this null
+      // printed the literal code=null — strictly worse than the blank the
+      // totality rule exists to remove.
+      // ⚠️ NO BACKTICKS HERE EITHER — this is a template literal.
+      const noResponse = refusalCode(null, null);
+      log("capture retry: attempt " + spent + "/" + MAX_ATTEMPTS + " got NO RESPONSE from " + API + " (" + cause + ") code=" + noResponse + " — class=retryable");
       lastStatus = null;
-      lastCode = null;
+      lastCode = noResponse;
       advertised = null;
       lastAdvertised = null;
       continue;
@@ -563,7 +663,8 @@ async function main() {
     let parsed = null;
     try { parsed = await res.json(); } catch (_) { /* non-JSON refusal body — the status is the verdict */ }
     const detail = parsed && parsed.detail && typeof parsed.detail === "object" ? parsed.detail : null;
-    const code = detail && typeof detail.code === "string" ? detail.code : null;
+    const typed = detail && typeof detail.code === "string" ? detail.code : null;
+    const code = refusalCode(status, typed);
     const adv = headerSeconds(res.headers.get("retry-after"));
     const bodyAdv = (detail && typeof detail.retry_after === "number" && isFinite(detail.retry_after))
       ? detail.retry_after : null;
@@ -575,7 +676,7 @@ async function main() {
     lastCode = code;
     lastAdvertised = advertisedNow;
     log("capture retry: attempt " + spent + "/" + MAX_ATTEMPTS + " REFUSED (HTTP " + status +
-        (code ? " code=" + code : "") + (advertisedNow !== null ? " retry_after=" + advertisedNow + "s" : "") + " class=" + outcome + ")");
+        " code=" + code + (advertisedNow !== null ? " retry_after=" + advertisedNow + "s" : "") + " class=" + outcome + ")");
     if (outcome !== "retryable") {
       // Same ordering rule as LANDED above: no exit line is written while the staged body
       // is still on disk.
@@ -756,7 +857,9 @@ function refusalLabel(refusal: CaptureRefusal, networkReason: string | null): st
       ? `no response${networkReason ? ` (${networkReason})` : ""}`
       : `HTTP ${refusal.status}`,
   ];
-  if (refusal.code) parts.push(`code=${refusal.code}`);
+  // Unconditional (#14700): `code` is total, so no refusal line can print a
+  // bare status again. The alternative — an optional label — IS the defect.
+  parts.push(`code=${refusal.code}`);
   if (refusal.retryAfterS !== null) parts.push(`retry_after=${refusal.retryAfterS}s`);
   parts.push(`class=${refusal.outcome}`);
   return parts.join(" ");
@@ -840,7 +943,13 @@ export async function captureToHosted(
     networkReason = describeFetchError(err);
     attempt = {
       ok: false,
-      refusal: { outcome: "retryable", status: null, code: null, retryAfterS: null },
+      refusal: {
+        outcome: "retryable",
+        status: null,
+        code: "capture_no_response",
+        typedCode: null,
+        retryAfterS: null,
+      },
     };
   }
 
