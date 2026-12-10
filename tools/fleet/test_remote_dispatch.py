@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""Tests for `tools/fleet/remote_dispatch.py` (agent-infra#4386).
+
+WHAT THESE PROVE, AND WHY AT THIS GRAIN
+───────────────────────────────────────
+The owner's ruling (2026-12-03) is that a test asserts an OUTPUT or a FUNCTIONALITY, and that ten
+granular tests describing one behaviour are worse than one that asserts it. So this file is organised
+around BEHAVIOURS:
+
+  1. a box is resolved fail-closed or not at all (no silent fallback to the raw value);
+  2. a link refusal is a CHANNEL fact, including when the transport exits 0;
+  3. exit 75 is disambiguated from the worker's own record, never assumed;
+  4. the four-phase flow reaches a typed verdict end-to-end, driven through a real subprocess boundary;
+  5. an unparseable/timed-out LAUNCH is AMBIGUOUS and is NEVER retried;
+  6. a pre-launch transport failure is retry-safe and provably started nothing;
+  7. the wall-budget guard refuses BEFORE the one call that cannot be taken back;
+  8. the receiver-locating program refuses unowned, symlinked, world-writable and traversal paths;
+  9. the refusal vocabulary and the link-refusal contract agree with `server.py` byte for byte.
+
+⛔ NO DESIGN-PINNING. Nothing here asserts an argv's exact spelling, a helper's signature, or a log's
+wording. Where a stub must recognise a subcommand it matches on the SUBCOMMAND NAME (the wire contract),
+not on the flags the implementation happens to pass.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+MODULE_PATH = os.path.join(HERE, "remote_dispatch.py")
+SERVER_PATH = os.path.join(ROOT, "mcp-servers", "orchestrator", "server.py")
+
+
+def _load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+rd = _load(MODULE_PATH, "remote_dispatch_under_test")
+
+
+# ── a fake `cmux` ─────────────────────────────────────────────────────────────────────────────
+# The stub is the TRANSPORT, and it answers at the WIRE level (a subcommand name in, a JSON object or a
+# refusal line out). That keeps the test on the functionality — "does the CLI reach the right verdict" —
+# without pinning how the CLI spells its argv.
+STUB = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    import json, os, sys
+    argv = sys.argv[1:]
+    calls = os.environ["STUB_CALLS"]
+    with open(calls, "a") as fh:
+        fh.write(json.dumps(argv) + "\\n")
+
+    if argv[:2] == ["vm", "ls"]:
+        mode = os.environ.get("STUB_LS", "ok")
+        if mode == "link":
+            sys.stderr.write("cmux: link to 'pi-cell-9' exited; see /tmp/peer-links/x.log\\n")
+            raise SystemExit(0)                       # FAIL-OPEN: rc 0 while refusing
+        if mode == "empty":
+            print("  NAME\\tID\\tSTATE")
+            raise SystemExit(0)
+        sys.stdout.write(
+            "  NAME\\tID\\tSTATE\\tLINK\\tPEERS\\n"
+            "  pi-cell-1\\tvm-aaa\\trunning\\treachable\\tlinked\\n"
+            "* pi-cell-4\\tvm-bbb\\trunning\\t(this machine)\\n"
+            "  pi-cell-5\\tvm-ccc\\trunning\\treachable\\tlinked\\n")
+        raise SystemExit(0)
+
+    if argv[:2] == ["vm", "exec"]:
+        # … --timeout N <vm> -- bash <recv> <subcommand> [flags]
+        rest = argv[argv.index("--") + 1:] if "--" in argv else []
+        if len(rest) >= 3 and rest[2] == "probe":
+            mode = os.environ.get("STUB_PROBE", "ok")
+            if mode == "garbage":
+                sys.stdout.write("not json at all\\n")
+                raise SystemExit(0)
+            if mode == "skew":
+                sys.stdout.write(json.dumps({"protocol_version": 99}))
+                raise SystemExit(0)
+            sys.stdout.write(json.dumps({
+                "protocol_version": 1, "cell_home": "/cell", "o": "/cell/orchestrator",
+                "o_work": "/cell/orchestrator", "harness": "/cell/orchestrator",
+                "nonblocking_dispatch_path": "/cell/orchestrator/nonblocking-dispatch.sh",
+                "wt_lifecycle_path": "/cell/orchestrator/wt-lifecycle.sh",
+                "lane_env_path": "/cell/orchestrator/lane-env.sh",
+                "key_gate_path": "/cell/orchestrator/key-gate.sh",
+                "repo_target_path": "/cell/orchestrator/repo-target.sh",
+                "has_systemd_user": False, "has_systemd_linger": False, "has_tmux": True,
+                "hostname": "pi-cell-1"}))
+            raise SystemExit(0)
+        if len(rest) >= 3 and rest[2] == "stage":
+            sys.stdout.write(json.dumps({"outcome": "staged",
+                                         "brief_path": "/cell/orchestrator/state/x/brief.md",
+                                         "worktree": "/cell/repo/.worktrees/lane",
+                                         "brief_bytes": 12}))
+            raise SystemExit(0)
+        if len(rest) >= 3 and rest[2] == "stage-chunk":
+            sys.stdout.write(json.dumps({"outcome": "chunk-stored"}))
+            raise SystemExit(0)
+        if len(rest) >= 3 and rest[2] == "launch":
+            mode = os.environ.get("STUB_LAUNCH", "ok")
+            if mode == "garbage":
+                sys.stdout.write("<<transport noise, no object>>\\n")
+                raise SystemExit(0)
+            if mode == "poll-timeout":
+                sys.stdout.write(json.dumps({"outcome": "dispatch_poll_timeout",
+                                             "dispatch_poll_timeout": True, "detach_alive": True}))
+                raise SystemExit(0)
+            if mode == "lane-already-running":
+                sys.stdout.write(json.dumps({"outcome": "lane-already-running",
+                                             "detail": "held"}))
+                raise SystemExit(0)
+            sys.stdout.write(json.dumps({"outcome": "launched", "dispatch_id": "x",
+                                         "worktree": "/cell/repo/.worktrees/lane"}))
+            raise SystemExit(0)
+        if len(rest) >= 3 and rest[2] == "verify":
+            mode = os.environ.get("STUB_VERIFY", "live")
+            if mode == "garbage":
+                sys.stdout.write("no object here\\n")
+                raise SystemExit(0)
+            if mode == "no-manifest":
+                sys.stdout.write(json.dumps({"outcome": "inconclusive", "manifest_found": False}))
+                raise SystemExit(0)
+            if mode == "in-settle":
+                sys.stdout.write(json.dumps({"outcome": "inconclusive", "manifest_found": True,
+                                             "in_settle": True}))
+                raise SystemExit(0)
+            if mode == "finished":
+                sys.stdout.write(json.dumps({
+                    "outcome": "run-terminal", "dispatch_id": "x", "nb_rc": 0, "pid": "4242",
+                    "worker_rc": "0", "pid_alive": False, "detach_alive": False,
+                    "agent_started": True, "agent_ran": True,
+                    "log": "/cell/orchestrator/bg/lane.log", "log_bytes": 100}))
+                raise SystemExit(0)
+            if mode == "shim75":
+                sys.stdout.write(json.dumps({
+                    "outcome": "run-terminal", "dispatch_id": "x", "nb_rc": 75, "pid": "4242",
+                    "worker_rc": "80", "pid_alive": False, "detach_alive": False,
+                    "agent_started": True, "agent_ran": False,
+                    "log": "/cell/orchestrator/bg/lane.log", "log_bytes": 100}))
+                raise SystemExit(0)
+            sys.stdout.write(json.dumps({
+                "outcome": "run-live", "dispatch_id": "x", "nb_rc": 0, "pid": "4242",
+                "pid_alive": True, "detach_alive": True, "agent_started": False, "agent_ran": False,
+                "log": "/cell/orchestrator/bg/lane.log", "log_bytes": 10,
+                "detach_backend": "tmux", "unit_or_session": "lane-x-abcd1234"}))
+            raise SystemExit(0)
+        sys.stdout.write("{}")
+        raise SystemExit(0)
+
+    raise SystemExit(0)
+''')
+
+LS_TABLE = None  # kept for readability; the table lives in the stub
+
+
+@pytest.fixture()
+def cmux(tmp_path, monkeypatch):
+    """A real executable transport + the env seams, so the CLI runs its own code paths."""
+    stub = tmp_path / "cmux"
+    stub.write_text(STUB)
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    calls = tmp_path / "calls.jsonl"
+    calls.write_text("")
+    monkeypatch.setenv("REMOTE_DISPATCH_CMUX", str(stub))
+    monkeypatch.setenv("STUB_CALLS", str(calls))
+    monkeypatch.setenv("REMOTE_DISPATCH_SELF_HOST", "1")
+    monkeypatch.setenv("REMOTE_DISPATCH_RECV_PATH", "/cell/.pi/agent/scripts/cell-dispatch-recv.sh")
+    monkeypatch.setenv("REMOTE_DISPATCH_POST_CLOSE_SLEEP_S", "0")
+    monkeypatch.setattr(rd, "_valid_ref", lambda value: bool(value) and not value.startswith("-"))
+
+    def calls_for(subcommand):
+        out = []
+        for line in calls.read_text().splitlines():
+            argv = json.loads(line)
+            if argv[:2] == ["vm", "exec"] and "--" in argv:
+                rest = argv[argv.index("--") + 1:]
+                if len(rest) >= 3 and rest[2] == subcommand:
+                    out.append(rest)
+        return out
+
+    class Ctx:
+        pass
+
+    Ctx.path = stub
+    Ctx.calls = calls
+    Ctx.for_sub = staticmethod(calls_for)
+    return Ctx
+
+
+BRIEF = "a brief with $(id) and `backticks` and \"quotes\"\n"
+
+
+def run_dispatch(args):
+    """`dispatch()`, with a `Refusal` folded into the same (payload, exit-code) shape `main()` emits."""
+    try:
+        return rd.dispatch(args)
+    except rd.Refusal as exc:
+        payload = {"outcome": exc.outcome, "refused": exc.outcome, "detail": exc.detail,
+                   "started": False, "retry_safe": True}
+        link = exc.extra.get("link")
+        if isinstance(link, dict):
+            payload.update(link)
+        for key, value in exc.extra.items():
+            if key != "link":
+                payload[key] = value
+        return payload, exc.code
+
+
+def _args(**kw):
+    base = dict(cmd="dispatch", box="pi-cell-1", name="lane-x", brief="/tmp/brief.md",
+                dispatch_id=None, worktree="/cell/repo/.worktrees/x", repo=None, branch=None,
+                base=None, create_worktree=False, reuse_worktree=False, backstop_s=None,
+                kind=None, provider=None, model=None, settle_s=None, deadline_s=360, json=True)
+    base.update(kw)
+    return type("A", (), base)
+
+
+# ── 1. box resolution ────────────────────────────────────────────────────────────────────────
+
+def test_resolve_box_matches_name_and_label_and_never_a_status_word(cmux):
+    # `cmux vm exec` addresses the NAME column, so the resolution's job is to turn a LABEL (or a
+    # decorated row) into that name — and to refuse anything that is not one.
+    assert rd._resolve_box(str(cmux.path), "pi-cell-1")["vm_id"] == "pi-cell-1"
+    assert rd._resolve_box(str(cmux.path), "pi-cell-5")["vm_id"] == "pi-cell-5"
+    # `running` is a STATE column: resolving it would address a box that does not exist.
+    with pytest.raises(rd.Refusal) as exc:
+        rd._resolve_box(str(cmux.path), "running")
+    assert exc.value.outcome == "box-not-found"
+
+
+def test_resolve_box_refuses_unknown_and_prefixed_values(cmux):
+    with pytest.raises(rd.Refusal) as exc:
+        rd._resolve_box(str(cmux.path), "no-such-box")
+    assert exc.value.code == rd.EXIT_PRE_LAUNCH and exc.value.outcome == "box-not-found"
+    with pytest.raises(rd.Refusal) as exc:
+        rd._resolve_box(str(cmux.path), "-carrier")
+    assert exc.value.outcome == "box-invalid"
+
+
+def test_resolve_box_reports_a_link_refusal_even_when_the_transport_exits_zero(cmux, monkeypatch):
+    monkeypatch.setenv("STUB_LS", "link")
+    with pytest.raises(rd.Refusal) as exc:
+        rd._resolve_box(str(cmux.path), "pi-cell-1")
+    assert exc.value.outcome == "CHANNEL-REFUSED"
+    assert exc.value.extra.get("link", {}).get("fail_open"), \
+        "a rc=0 link refusal must be flagged as fail-open"
+
+
+# ── 2. the link contract ────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("stderr,kind", [
+    ("cmux: link to 'pi-cell-3' exited; see /tmp/peer-links/a.log", "link-refused"),
+    ("cmux-tui: no known daemon matches this route", "no-known-daemon"),
+    ("cmux-tui daemon binary not found at /usr/local/bin/cmux-tui", "daemon-binary-absent"),
+])
+def test_link_refusal_classifies_each_shipped_class(stderr, kind):
+    refusal = rd._link_refusal(1, "", stderr)
+    assert refusal is not None and refusal["channel_refused"] == kind
+    assert refusal["outcome"] == "CHANNEL-REFUSED"
+
+
+# ── 3. exit-75 disambiguation ───────────────────────────────────────────────────────────────
+
+def test_exit_75_is_read_from_the_worker_record_not_assumed():
+    # a shim refusal, no agent turn: the shim's own code wins over the multiplexed 75
+    assert rd.disambiguate_exit_75(75, 80, False)["refused"] == "brief-refused"
+    assert rd.disambiguate_exit_75(75, 84, False)["refused"] == "pi-gate-memory-refused"
+    # a REAL agent turn that exited 75 is a lane failure, not a load ceiling
+    assert rd.disambiguate_exit_75(75, 75, True)["refused"] == "failed-early"
+    # an out-of-vocabulary worker exit is a failure, not a refusal
+    assert rd.disambiguate_exit_75(75, 1, False)["refused"] == "failed-early"
+    # nothing ran and nothing was recorded
+    assert rd.disambiguate_exit_75(75, None, False)["refused"] == "not-started"
+    # any other status is not this function's business
+    assert rd.disambiguate_exit_75(0, 0, False) is None
+
+
+# ── 4. the flow, end to end ────────────────────────────────────────────────────────────────
+
+def test_dispatch_reaches_launched_and_reports_the_live_classification(cmux, tmp_path):
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_OK, payload
+    assert payload["outcome"] == "LAUNCHED"
+    assert payload["pid"] == "4242"
+    # the capability-gate 5–25 s window is disclosed, not reported as a failure
+    assert payload["agent_started"] is False and "capability_gate_note" in payload
+    # `#4387` disclosure travels with the payload
+    assert "4387" in payload["log_artifact_note"]
+    # the brief crossed the boundary intact (stage-chunk is not used for a small brief)
+    assert cmux.for_sub("launch"), "launch must have been called exactly for a staged brief"
+    assert len(cmux.for_sub("launch")) == 1
+
+
+def test_dispatch_reports_a_terminal_run(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_VERIFY", "finished")
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_OK
+    assert payload["outcome"] == "FINISHED-EARLY" and payload["finished_early"] is True
+
+
+def test_dispatch_surfaces_a_shim_refusal_through_the_exit_75_path(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_VERIFY", "shim75")
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert payload["outcome"] == "brief-refused"
+    assert code == rd.EXIT_REFUSED
+
+
+# ── 5. AMBIGUOUS is never retried ──────────────────────────────────────────────────────────
+
+def test_unparseable_launch_is_ambiguous_and_never_retried(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_LAUNCH", "garbage")
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_AMBIGUOUS
+    assert payload["outcome"] == "AMBIGUOUS"
+    assert payload["started"] == "unknown" and payload["retry_safe"] is False
+    assert "--dispatch-id" in payload["next_action"]
+    # ⛔ THE NON-RETRY INVARIANT, asserted on the transport: exactly ONE launch crossed the wire.
+    assert len(cmux.for_sub("launch")) == 1, "a non-idempotent launch must never be retried"
+
+
+def test_poll_timeout_and_missing_manifest_are_both_ambiguous(cmux, tmp_path, monkeypatch):
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF)
+    monkeypatch.setenv("STUB_LAUNCH", "poll-timeout")
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_AMBIGUOUS and payload["retry_safe"] is False
+
+    monkeypatch.setenv("STUB_LAUNCH", "ok")
+    monkeypatch.setenv("STUB_VERIFY", "no-manifest")
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_AMBIGUOUS
+    assert "no manifest" in payload["detail"]
+
+
+# ── 6. pre-launch failures provably start nothing ─────────────────────────────────────────
+
+def test_probe_garbage_is_retry_safe_and_launches_nothing(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_PROBE", "garbage")
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_PRE_LAUNCH
+    assert payload["outcome"] == "channel-error" and payload["retry_safe"] is True
+    assert cmux.for_sub("launch") == []
+
+
+def test_protocol_skew_fails_closed_before_any_mutation(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_PROBE", "skew")
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert payload["outcome"] == "cell-skew"
+    assert cmux.for_sub("stage") == [] and cmux.for_sub("launch") == []
+
+
+# ── 7. the wall-budget guard ──────────────────────────────────────────────────────────────
+
+def test_deadline_guard_refuses_before_the_non_idempotent_call(cmux, tmp_path):
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief), deadline_s=1, settle_s=30))
+    assert payload["outcome"] == "deadline-exhausted"
+    assert code == rd.EXIT_PRE_LAUNCH
+    assert cmux.for_sub("launch") == [], "the budget guard must fire BEFORE launch"
+
+
+# ── 8. brief bounds and validators ────────────────────────────────────────────────────────
+
+def test_brief_read_is_regular_file_and_size_bounded(tmp_path):
+    with pytest.raises(rd.Refusal) as exc:
+        rd._bounded_read(str(tmp_path))                  # a directory
+    assert exc.value.outcome == "brief-not-a-file"
+
+    big = tmp_path / "big.md"
+    with open(big, "wb") as fh:
+        fh.write(b"x" * (rd.BRIEF_MAX_BYTES + 10))
+    with pytest.raises(rd.Refusal) as exc:
+        rd._bounded_read(str(big))
+    assert exc.value.outcome == "brief-too-large"
+
+
+@pytest.mark.parametrize("value,ok", [
+    ("lane-x", True), ("../../etc/passwd", False), ("-dash", False), ("a b", False), ("", False),
+])
+def test_name_validation(value, ok):
+    assert rd._valid_name(value) is ok
+
+
+@pytest.mark.parametrize("value,ok", [
+    ("owner/repo", True), ("owner/..", False), ("owner/.", False), ("owner/-evil", False),
+    ("a/b/c", False), ("owner/", False),
+])
+def test_repo_validation(value, ok):
+    assert rd._valid_repo(value) is ok
+
+
+# ── 9. receiver discovery refuses hostile paths ───────────────────────────────────────────
+
+def test_locate_receiver_refuses_an_unowned_or_unsafe_override(tmp_path):
+    old = os.environ.get("REMOTE_DISPATCH_RECV_PATH")
+    try:
+        for bad in ("relative/cell-dispatch-recv.sh", "/tmp/../etc/cell-dispatch-recv.sh",
+                    "/tmp/not-the-receiver.sh"):
+            os.environ["REMOTE_DISPATCH_RECV_PATH"] = bad
+            with pytest.raises(rd.Refusal):
+                rd._locate_receiver("/bin/false", "vm-x")
+    finally:
+        if old is None:
+            os.environ.pop("REMOTE_DISPATCH_RECV_PATH", None)
+        else:
+            os.environ["REMOTE_DISPATCH_RECV_PATH"] = old
+
+
+def test_const_locate_refuses_a_hostile_script(tmp_path):
+    """The cell-side locator must reject an unowned, symlinked or world-writable receiver."""
+    home = tmp_path / "home"
+    scripts = home / ".pi" / "agent" / "scripts"
+    scripts.mkdir(parents=True)
+    target = scripts / "cell-dispatch-recv.sh"
+    target.write_text("#!/bin/sh\n")
+    target.chmod(0o755)
+
+    def locate():
+        # The locator derives the account home from passwd and ALSO honours CELL_HOME, which is the
+        # seam a cell fixture uses (and the only one that is not the host's own account home).
+        proc = subprocess.run([sys.executable, "-c", rd.CONST_LOCATE],
+                              capture_output=True, text=True,
+                              env=dict(os.environ, CELL_HOME=str(home)))
+        return proc.stdout.strip(), proc.returncode
+
+    # a clean, uid-owned, non-writable-chain script IS found
+    assert locate()[0] == str(target)
+
+    # a world-writable script is refused
+    target.chmod(0o777)
+    assert locate()[0] == ""
+    target.chmod(0o755)
+
+    # a world-writable parent directory is refused (the planted-shim class)
+    scripts.chmod(0o777)
+    assert locate()[0] == ""
+    scripts.chmod(0o755)
+
+    # a symlink in the script's place is refused (os.lstat, never a follow)
+    os.unlink(target)
+    elsewhere = tmp_path / "elsewhere.sh"
+    elsewhere.write_text("#!/bin/sh\n")
+    elsewhere.chmod(0o755)
+    os.symlink(elsewhere, target)
+    assert locate()[0] == ""
+
+
+# ── 10. cross-module parity ───────────────────────────────────────────────────────────────
+
+def test_vocabulary_and_link_contract_agree_with_server_py():
+    server = _load(SERVER_PATH, "orchestrator_server_parity")
+    assert rd.DISPATCH_REFUSALS == server.DISPATCH_REFUSALS
+    assert [k for k, _ in rd.LINK_REFUSAL_CLASSES] == [k for k, _ in server.LINK_REFUSAL_CLASSES]
+    assert [rx.pattern for _, rx in rd.LINK_REFUSAL_CLASSES] == \
+           [rx.pattern for _, rx in server.LINK_REFUSAL_CLASSES]
+    assert rd.LINK_REFUSAL_DETAIL == server.LINK_REFUSAL_DETAIL
+    assert rd.PEER_LOG_RE.pattern == server.PEER_LOG_RE.pattern

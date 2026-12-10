@@ -1,0 +1,1237 @@
+#!/usr/bin/env bash
+# cell-dispatch-recv.sh — the FORCED-COMMAND remote entrypoint for cloud-cell lane dispatch
+# (agent-infra#4386). One tracked, uid-owned receiver, invoked over `cmux vm exec` as
+#
+#     bash <this file> <subcommand> [--flag value]…
+#
+# with a POSITIONAL ARGV and NO `sh -c` ANYWHERE. That shape is the whole security argument: the host
+# client (`tools/fleet/remote_dispatch.py`) never builds a shell string out of caller data, so the
+# caller's `name`/`branch`/`provider` can only ever be a VALUE in a slot this file validates — never a
+# token the shell re-parses. It is the OpenBSD `sshd(8)` `command="…"` bastion pattern, adapted: one
+# fixed remote program, argv-typed parameters, stdin dropped by the transport.
+#
+# ── WHY A RECEIVER AND NOT "JUST RUN nonblocking-dispatch.sh OVER exec" ─────────────────────────
+# Measured on the cells (2026-12-09, `pi-cell-4`): a bare `cmux vm exec … nonblocking-dispatch.sh`
+# inherits a BROKEN environment and an unhelpful exit contract.
+#   * `cmux vm exec` hands over `HOME=/home/ubuntu`, a directory that does not exist on the image, so
+#     `gh`, `git`'s credential helper and `pi`'s own `auth.json` lookup all miss. `cell-home.sh` is the
+#     ONE derivation of a cell's home (agent-infra#3453); this file runs it for every subcommand and
+#     exports the result BEFORE anything else reads `$HOME`.
+#   * A dispatched lane needs credentials, and the only honest source is the box's own
+#     `${CELL_HOME}/keys.env`, sourced at TOP LEVEL (`lane-env.sh` explains why a function scope
+#     evaporates `declare -x`). The precedence restore below keeps the CALLER's `(provider, model)`
+#     over the file's, because a file must not silently re-target what the caller asked for.
+#   * The launcher multiplexes EARLY gate refusals and non-gate start failures onto foreground exit
+#     `75`. `tortoise`/`agent-infra` `#3161` and `FA5` pin that exit contract, so it is NOT changed
+#     here; instead this file records the launcher's real status in a per-dispatch `state.json` and the
+#     host disambiguates via the worker's own `.rc` plus `not agent_ran` (`[timeout] agent pid=`).
+#
+# ── STATE ISOLATION: WHY `$O/state/remote-dispatch/<dispatch_id>/` ────────────────────────────
+# `nonblocking-dispatch.sh` owns the FLAT `$O/bg/<name>.{pid,rc,log,cap,end}` namespace and every
+# reader in the fleet (`pr-doctor.py`, `lane-artifacts.sh`, `spawn-gate.sh`) assumes exactly one
+# producer for it. A second writer there would make "which run wrote this `.rc`?" unanswerable — the
+# stale-cross-run spoofing class. So EVERYTHING this receiver writes lives under its own
+# `dispatch_id`, and the only flat files touched are the launcher's own, through the launcher.
+#
+# ── INVARIANTS THIS FILE MUST NOT BREAK ───────────────────────────────────────────────────────
+#   1. `exec 3>&1 1>&2` in every JSON subcommand. `repo-target.sh`, `git worktree add`, `keys.env`,
+#      `systemd-run` and `tmux` all print to stdout; without the split, ANY of them corrupts the RPC
+#      JSON and the host reads an unparseable answer. Only the final object goes to `>&3`.
+#   2. `3>&-` on EVERY detached spawn. A freshly started `tmux` server inherits our fds as the daemon's
+#      stdio; if it holds fd 3 the host's read never sees EOF and the whole call dies on its timeout
+#      (measured live, `#4386` C2). Closing it on the spawn is the fix, and it is not optional.
+#   3. Bash 3.2. No `declare -A`, no `${x,,}`, no `mapfile`, no `&>>`, no `wait -n`. No `readlink -f`,
+#      no `stat -c`, no `date -d`, no `setsid`, no `/proc/…`, no bare `timeout` — the same file runs on
+#      the macOS box and on a Linux cell, and a trap proven only on one of them is not proven.
+#   4. No UPPERCASE `NAME=<70..89>` declaration outside the refusal namespace. The codes this file
+#      REPORTS are the launcher's/gates'; it declares none of its own, so `spawn-gate.test.sh`'s
+#      declarer scan sees nothing here to claim.
+#
+# Subcommands: probe · stage-chunk · stage · launch · _run · verify
+set -u
+
+# ── the wire version. A host that speaks a different number is REFUSED before any mutation, so a
+# half-upgraded fleet fails closed (`cell-skew`) instead of running a protocol it does not share.
+RECV_PROTOCOL_VERSION=1
+
+# ── the self path, portably, and only when it NAMES A FILE ────────────────────────────────────
+# `readlink -f` is absent on macOS's userland by default; `cd && pwd -P` is the portable physical
+# resolution the rest of this tree uses. A piped start (`… | bash -s`) has no `BASH_SOURCE`, and
+# `dirname ""` is `.` — i.e. the CWD — so a self path that does not exist is treated as ABSENT rather
+# than silently trusted (cell-home.sh's header records that shape).
+_SELF="${BASH_SOURCE[0]:-}"
+[ -f "$_SELF" ] || _SELF=""
+_RECV_DIR=""
+if [ -n "$_SELF" ]; then
+  _RECV_DIR="$(cd "$(dirname "$_SELF")" 2>/dev/null && pwd -P)" || _RECV_DIR=""
+fi
+SELF_ABS=""
+if [ -n "$_RECV_DIR" ] && [ -n "$_SELF" ]; then SELF_ABS="$_RECV_DIR/$(basename "$_SELF")"; fi
+
+# ── stdout isolation helpers ─────────────────────────────────────────────────────────────────
+# FD 3 is the ONLY channel a JSON subcommand may answer on. `_j` builds a single JSON object from
+# `type:key value` pairs; the typing prefix is how a boolean/number stays a JSON boolean/number
+# instead of becoming the strings "1"/"0" (a caller that does `if not resp["agent_started"]` must not
+# read `"False"`, which is truthy).
+_j() {
+  python3 -c '
+import json, sys
+a = sys.argv[1:]
+d = {}
+for i in range(0, len(a) - 1, 2):
+    k = a[i]
+    v = a[i + 1]
+    if k.startswith("raw:"):
+        d[k[4:]] = json.loads(v) if v != "" else None
+    elif k.startswith("int:"):
+        d[k[4:]] = int(v) if v != "" else None
+    elif k.startswith("bool:"):
+        d[k[5:]] = (v == "1")
+    elif k.startswith("s:"):
+        d[k[2:]] = v
+    else:
+        d[k] = v
+sys.stdout.write(json.dumps(d, sort_keys=True))
+' "$@"
+}
+# `_emit` writes the object to the JSON channel and NOTHING else.
+_emit() { _j "$@" >&3; }
+# `_say` is for the human log on stderr (which the host forwards verbatim on a refusal).
+_say() { printf '%s\n' "$*" >&2; }
+
+# ── global startup: CELL_HOME/HOME for ALL SIX subcommands ───────────────────────────────────
+# ⛔ BEFORE the subcommand is even parsed, because `probe` must report the home it would use and
+# `_run` (spawned detached, with a scrubbed environment) must not re-derive a different one.
+_RECV_CAND=""
+for _c in "${AGENT_INFRA_PATH:-}/scripts/lib/cell-home.sh" \
+          "${_RECV_DIR:-}/../lib/cell-home.sh" \
+          "${_RECV_DIR:-}/lib/cell-home.sh"; do
+  [ -n "$_c" ] || continue
+  if [ -f "$_c" ]; then _RECV_CAND="$_c"; break; fi
+done
+if [ -z "$_RECV_CAND" ]; then
+  # A receiver that cannot find the ONE home derivation must not invent a home (cell-home.sh's rule).
+  _emit raw:protocol_version "null" s:outcome "cell-skew" \
+        s:detail "cell-home.sh is not reachable beside the receiver (farmed lib absent) — refusing before any mutation"
+  exit 78
+fi
+# shellcheck source=/dev/null
+. "$_RECV_CAND" || exit 78
+CELL_HOME_UNRESOLVED="${CELL_HOME:-}"
+CELL_HOME="$(cell_home_resolve)"
+# ⛔ THE OVERRIDE MUST BE CLEARED. `cell_home_resolve` prints step 1 verbatim when CELL_HOME is set, so
+# caching it in the variable itself would make the resolve a no-op that always "succeeds".
+if [ -n "$CELL_HOME_UNRESOLVED" ]; then CELL_HOME="$CELL_HOME_UNRESOLVED"; fi
+export CELL_HOME
+export HOME="$CELL_HOME"
+unset CELL_HOME_UNRESOLVED
+
+# ── the ONE `O` / `O_WORK` / harness resolver (all phases agree, in this order) ──────────────
+# explicit --o/--o-work (threaded by the host through `probe`) · the environment · the box's
+# `.harness-path` DIR record · `$O` · `${AGENT_INFRA_PATH}/scripts/orchestrator-harness`.
+# ⛔ EVERY consumer reads `_RECV_HARNESS`, never a second spelling — two resolvers is how
+# `probe` reports one helper path and `launch` execs another.
+_RECV_O_ARG=""
+_RECV_OW_ARG=""
+_recv_resolve() {
+  local pin=""
+  O="${_RECV_O_ARG:-${O:-}}"
+  O_WORK="${_RECV_OW_ARG:-${O_WORK:-}}"
+  _RECV_HARNESS=""
+  if [ -n "${RECV_HARNESS_DIR:-}" ] && [ -d "${RECV_HARNESS_DIR:-}" ]; then
+    _RECV_HARNESS="$RECV_HARNESS_DIR"
+  fi
+  if [ -z "$_RECV_HARNESS" ] && [ -f "$HOME/.harness-path" ]; then
+    # The DIR record is ONE line (orch-pin-exec.sh's reader): a trailing newline or CR must not become
+    # part of a path, and a record with diagnostics appended still resolves.
+    pin="$(head -n1 "$HOME/.harness-path" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    case "$pin" in
+      /*) if [ -d "$pin" ]; then
+            if [ -f "$pin/nonblocking-dispatch.sh" ]; then _RECV_HARNESS="$pin"
+            elif [ -f "$pin/scripts/orchestrator-harness/nonblocking-dispatch.sh" ]; then
+              _RECV_HARNESS="$pin/scripts/orchestrator-harness"
+            fi
+          fi ;;
+    esac
+  fi
+  if [ -z "$_RECV_HARNESS" ] && [ -n "${O:-}" ] \
+     && [ -f "$O/nonblocking-dispatch.sh" ]; then _RECV_HARNESS="$O"; fi
+  if [ -z "$_RECV_HARNESS" ] && [ -n "${AGENT_INFRA_PATH:-}" ] \
+     && [ -d "$AGENT_INFRA_PATH/scripts/orchestrator-harness" ]; then
+    _RECV_HARNESS="$AGENT_INFRA_PATH/scripts/orchestrator-harness"
+  fi
+  if [ -z "$_RECV_HARNESS" ] && [ -n "${_RECV_DIR:-}" ] && [ -f "$_RECV_DIR/nonblocking-dispatch.sh" ]; then
+    _RECV_HARNESS="$_RECV_DIR"
+  fi
+  # `O` is the WORKER SURFACE (state, bg/, logs). It is what the launcher writes its flat files into,
+  # so it must be the same directory on every phase or `verify` reads a different `.rc` than `_run`
+  # wrote.
+  if [ -z "${O:-}" ]; then O="$HOME/orchestrator"; fi
+  if [ -z "${O_WORK:-}" ]; then O_WORK="$O"; fi
+  export O O_WORK
+  # ⛔ `_RECV_WORK` is the gh-shim split root (`gh-limit` then `gh-rest`); it is `O_WORK` here because
+  # the launcher's own `PATH` construction uses that name.
+  _RECV_WORK="$O_WORK"
+  if [ -n "$_RECV_HARNESS" ]; then export RECV_HARNESS_DIR="$_RECV_HARNESS"; fi
+}
+
+# ── per-dispatch state directory ───────────────────────────────────────────────────────────────
+# mode 0700 dir, 0600 files, and a REFUSAL (never a follow) when `$O/state` or the dispatch dir is a
+# symlink — the attack is a symlink planted in a shared state root redirecting our 0600 writes.
+_state_base() { printf '%s\n' "$O/state/remote-dispatch"; }
+_dstate() { printf '%s\n' "$O/state/remote-dispatch/$DISPATCH_ID"; }
+_ensure_dispatch_dir() {
+  local base
+  base="$(_state_base)"
+  if [ -L "$O/state" ]; then return 1; fi
+  mkdir -p "$base" 2>/dev/null || return 1
+  if [ -L "$base" ]; then return 1; fi
+  chmod 700 "$base" 2>/dev/null || true
+  if [ -e "$(_dstate)" ] && [ -L "$(_dstate)" ]; then return 1; fi
+  mkdir -p "$(_dstate)" 2>/dev/null || return 1
+  chmod 700 "$(_dstate)" 2>/dev/null || true
+  return 0
+}
+
+# ── validators (the same rules the host applies; enforced here too, because the host is not the only
+# possible caller of a forced-command entrypoint) ────────────────────────────────────────────────
+_valid_name() {
+  case "${1:-}" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  case "$1" in [!A-Za-z0-9]*) return 1 ;; esac
+  [ "${#1}" -le 96 ] || return 1
+  return 0
+}
+_valid_dispatch_id() {
+  case "${1:-}" in ''|*[!a-f0-9]*) return 1 ;; esac
+  [ "${#1}" -ge 8 ] && [ "${#1}" -le 32 ]
+}
+_valid_segment() { # an owner/name repo segment
+  case "${1:-}" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  case "$1" in [!A-Za-z0-9]*) return 1 ;; esac
+  [ "${#1}" -le 100 ]
+}
+_valid_repo() {
+  local seg rest
+  case "${1:-}" in */*/*) return 1 ;; */*) ;; *) return 1 ;; esac
+  seg="${1%%/*}"; rest="${1#*/}"
+  _valid_segment "$seg" && _valid_segment "$rest"
+}
+_valid_ref() { # branch / base
+  local b="${1:-}"
+  case "$b" in ''|*[!A-Za-z0-9._/-]*) return 1 ;; esac
+  case "$b" in [!A-Za-z0-9]*) return 1 ;; esac
+  [ "${#b}" -le 200 ] || return 1
+  case "$b" in *..*|*//*|*/.lock|*.lock|*'@{'*|*/) return 1 ;; esac
+  git check-ref-format "refs/heads/$b" >/dev/null 2>&1
+}
+_valid_abs_path() {
+  case "${1:-}" in /*) ;; *) return 1 ;; esac
+  case "$1" in *..*) return 1 ;; esac
+  case "$1" in *[!A-Za-z0-9._/@+-]*) return 1 ;; esac
+  [ -n "$1" ]
+}
+_valid_provider() {
+  case "${1:-}" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  case "$1" in [!A-Za-z0-9]*) return 1 ;; esac
+  [ "${#1}" -le 64 ]
+}
+_valid_model() {
+  case "${1:-}" in ''|*[!A-Za-z0-9._:/-]*) return 1 ;; esac
+  case "$1" in [!A-Za-z0-9]*) return 1 ;; esac
+  [ "${#1}" -le 128 ]
+}
+_valid_seq() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; return 0; }
+_valid_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; return 0; }
+
+# ── the dynamic GIT_* scrub ───────────────────────────────────────────────────────────────────
+# An inherited `GIT_DIR`/`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_PARAMETERS`/`GIT_ASKPASS` retargets every git
+# call — including `worktree add` — so the scrub is DYNAMIC (compgen over the environment), not a
+# hand-list that goes stale the next time git adds a variable. Bash 3.2 has `compgen -e`.
+_recv_scrub_git() {
+  local _v
+  for _v in $(compgen -e GIT_ 2>/dev/null || true); do unset "$_v"; done
+}
+
+# ── atomic 0600 write helpers ────────────────────────────────────────────────────────────────
+# The target must not be a symlink; the write goes to a sibling temp then `mv` so a reader never sees a
+# half-written record and a planted symlink is replaced rather than followed.
+_put() { # <path> <content>
+  local p="$1" t
+  [ -L "$p" ] && return 1
+  t="$p.tmp.$$"
+  ( umask 077; printf '%s' "$2" > "$t" ) 2>/dev/null || { rm -f "$t" 2>/dev/null; return 1; }
+  chmod 600 "$t" 2>/dev/null || true
+  mv -f "$t" "$p" 2>/dev/null || { rm -f "$t" 2>/dev/null; return 1; }
+  return 0
+}
+_put_json_file() { # <path> <json>
+  local p="$1"
+  [ -L "$p" ] && return 1
+  local t="$p.tmp.$$"
+  ( umask 077; printf '%s\n' "$2" > "$t" ) 2>/dev/null || { rm -f "$t" 2>/dev/null; return 1; }
+  chmod 600 "$t" 2>/dev/null || true
+  mv -f "$t" "$p" 2>/dev/null || { rm -f "$t" 2>/dev/null; return 1; }
+  return 0
+}
+
+# ── systemd user-bus environment, for EVERY systemctl/systemd-run call ───────────────────────
+_systemd_env() {
+  XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+  export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+}
+_has_systemd_user() {
+  _systemd_env
+  local s=""
+  s="$(systemctl --user is-system-running 2>/dev/null || true)"
+  case "$s" in
+    running|degraded) return 0 ;;
+  esac
+  # A bus that answers show-environment is a usable user manager even when the state word is
+  # unfamiliar (an older systemd prints `starting`/`initializing`).
+  systemctl --user show-environment >/dev/null 2>&1
+}
+_has_systemd_linger() {
+  local u l
+  u="$(id -un 2>/dev/null || printf '%s' "${USER:-}")"
+  [ -n "$u" ] || return 1
+  [ -f "/var/lib/systemd/linger/$u" ] && return 0
+  l="$(loginctl show-user "$u" -p Linger 2>/dev/null || true)"
+  [ "$l" = "Linger=yes" ]
+}
+_has_tmux() { command -v tmux >/dev/null 2>&1; }
+
+# ── find a repo's checkout on this cell, by SLUG, case-insensitively ────────────────────────
+# The cell holds several checkouts; `repo_target_slug` is the ONE reader that answers "what GitHub
+# repo is this directory", so matching is done through it rather than by directory name (a checkout may
+# be named anything). Roots are bounded (`$CELL_HOME` and its `repos/`), never a filesystem walk.
+_recv_find_repo() {
+  local want got r d
+  want="$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')"
+  [ -n "$want" ] || return 1
+  for r in "$CELL_HOME" "$CELL_HOME/repos"; do
+    [ -d "$r" ] || continue
+    got="$(repo_target_slug "$r" 2>/dev/null || true)"
+    if [ -n "$got" ] && [ "$(printf '%s' "$got" | tr 'A-Z' 'a-z')" = "$want" ]; then
+      printf '%s\n' "$r"; return 0
+    fi
+    for d in "$r"/*/; do
+      [ -d "$d" ] || continue
+      got="$(repo_target_slug "${d%/}" 2>/dev/null || true)"
+      if [ -n "$got" ] && [ "$(printf '%s' "$got" | tr 'A-Z' 'a-z')" = "$want" ]; then
+        printf '%s\n' "${d%/}"; return 0
+      fi
+    done
+  done
+  return 1
+}
+
+# ── safe_name: the systemd unit / tmux session spelling ──────────────────────────────────────
+# systemd rejects most punctuation in a unit name and tmux treats `:`/`.` as delimiters, so the name is
+# folded to `[A-Za-z0-9_-]` and truncated — collisions are then avoided by the dispatch-id suffix.
+_safe_name() {
+  local s="$1" out="" i ch
+  i=0
+  while [ "$i" -lt "${#s}" ] && [ "$i" -lt 40 ]; do
+    ch="${s:$i:1}"
+    case "$ch" in
+      [A-Za-z0-9_-]) out="$out$ch" ;;
+      *) out="$out-" ;;
+    esac
+    i=$((i + 1))
+  done
+  printf '%s' "$out"
+}
+
+# ── argument parsing ─────────────────────────────────────────────────────────────────────────
+SUB="${1:-}"
+[ -n "$SUB" ] || { _emit s:outcome "usage" s:detail "no subcommand"; exit 2; }
+shift 2>/dev/null || true
+
+DISPATCH_ID=""
+NAME=""
+BRIEF_B64=""
+BRIEF_SHA=""
+SEQ=""
+TOTAL=""
+WORKTREE=""
+REPO=""
+BRANCH=""
+BASE=""
+CREATE_WT=""
+REUSE_WT=""
+BACKSTOP_S=""
+KIND=""
+PROVIDER=""
+MODEL=""
+SETTLE_S=""
+MANIFEST=""
+BRIEF_PATH=""
+OPT_O=""
+OPT_OW=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dispatch-id) DISPATCH_ID="${2:-}"; shift 2 ;;
+    --name) NAME="${2:-}"; shift 2 ;;
+    --brief-gz-b64) BRIEF_B64="${2:-}"; shift 2 ;;
+    --brief-sha256) BRIEF_SHA="${2:-}"; shift 2 ;;
+    --seq) SEQ="${2:-}"; shift 2 ;;
+    --total) TOTAL="${2:-}"; shift 2 ;;
+    --worktree) WORKTREE="${2:-}"; shift 2 ;;
+    --repo) REPO="${2:-}"; shift 2 ;;
+    --branch) BRANCH="${2:-}"; shift 2 ;;
+    --base) BASE="${2:-}"; shift 2 ;;
+    --create-worktree) CREATE_WT=1; shift ;;
+    --reuse-worktree) REUSE_WT=1; shift ;;
+    --backstop-s) BACKSTOP_S="${2:-}"; shift 2 ;;
+    --kind) KIND="${2:-}"; shift 2 ;;
+    --provider) PROVIDER="${2:-}"; shift 2 ;;
+    --model) MODEL="${2:-}"; shift 2 ;;
+    --settle-s) SETTLE_S="${2:-}"; shift 2 ;;
+    --manifest) MANIFEST="${2:-}"; shift 2 ;;
+    --brief-path) BRIEF_PATH="${2:-}"; shift 2 ;;
+    --o) OPT_O="${2:-}"; shift 2 ;;
+    --o-work) OPT_OW="${2:-}"; shift 2 ;;
+    *) _emit s:outcome "usage" s:detail "unexpected argument: $1"; exit 2 ;;
+  esac
+done
+
+_RECV_O_ARG="$OPT_O"
+_RECV_OW_ARG="$OPT_OW"
+_recv_resolve
+
+# ══ probe ═══════════════════════════════════════════════════════════════════════════════════
+# Answers the ONE question the host must not guess: does this cell have the receiver's whole
+# precondition set? Reported, never partially: a helper that is absent is named, so the host can say
+# WHICH piece is missing rather than "the cell is broken".
+if [ "$SUB" = "probe" ]; then
+  exec 3>&1 1>&2
+  _nd=""; _wtl=""; _lenv=""; _kg=""; _rt=""
+  if [ -n "${_RECV_HARNESS:-}" ]; then
+    [ -f "$_RECV_HARNESS/nonblocking-dispatch.sh" ] && _nd="$_RECV_HARNESS/nonblocking-dispatch.sh"
+    [ -f "$_RECV_HARNESS/wt-lifecycle.sh" ] && _wtl="$_RECV_HARNESS/wt-lifecycle.sh"
+    [ -f "$_RECV_HARNESS/lane-env.sh" ] && _lenv="$_RECV_HARNESS/lane-env.sh"
+    [ -f "$_RECV_HARNESS/key-gate.sh" ] && _kg="$_RECV_HARNESS/key-gate.sh"
+    [ -f "$_RECV_HARNESS/repo-target.sh" ] && _rt="$_RECV_HARNESS/repo-target.sh"
+  fi
+  s_ok=0; _has_systemd_user && s_ok=1
+  l_ok=0; _has_systemd_linger && l_ok=1
+  t_ok=0; _has_tmux && t_ok=1
+  hn="$(hostname 2>/dev/null || printf '')"
+  _emit raw:protocol_version "$RECV_PROTOCOL_VERSION" \
+        s:cell_home "$CELL_HOME" s:o "$O" s:o_work "$O_WORK" \
+        s:harness "$_RECV_HARNESS" \
+        s:nonblocking_dispatch_path "$_nd" s:wt_lifecycle_path "$_wtl" \
+        s:lane_env_path "$_lenv" s:key_gate_path "$_kg" s:repo_target_path "$_rt" \
+        s:agent_infra_path "${AGENT_INFRA_PATH:-}" \
+        bool:has_systemd_user "$s_ok" bool:has_systemd_linger "$l_ok" bool:has_tmux "$t_ok" \
+        s:hostname "$hn" s:self "$SELF_ABS"
+  exit 0
+fi
+
+# Everything past `probe` MUTATES a cell, so every one of them is dispatch-bound.
+if ! _valid_dispatch_id "$DISPATCH_ID"; then
+  exec 3>&1 1>&2
+  _emit s:outcome "usage" s:detail "dispatch-id is required and must be 8..32 lowercase hex"
+  exit 2
+fi
+if ! _valid_name "$NAME"; then
+  exec 3>&1 1>&2
+  _emit s:outcome "usage" s:detail "name is required and must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$"
+  exit 2
+fi
+if ! _ensure_dispatch_dir; then
+  exec 3>&1 1>&2
+  _emit s:outcome "cannot-verify" s:detail "the per-dispatch state dir is not creatable or is a symlink ($(_dstate))"
+  exit 78
+fi
+DSTATE="$(_dstate)"
+
+# ══ stage-chunk ═════════════════════════════════════════════════════════════════════════════
+# One base64 gzip chunk of the brief. Bounded in three independent dimensions (count, per-chunk size,
+# alphabet) because a single missing bound turns the transfer into a memory/disk DoS on the cell.
+if [ "$SUB" = "stage-chunk" ]; then
+  exec 3>&1 1>&2
+  _valid_seq "$SEQ" || { _emit s:outcome "usage" s:detail "seq must be a non-negative integer"; exit 2; }
+  _valid_seq "$TOTAL" || { _emit s:outcome "usage" s:detail "total must be a non-negative integer"; exit 2; }
+  [ "$SEQ" -ge 0 ] && [ "$SEQ" -lt 64 ] || { _emit s:outcome "usage" s:detail "seq must be 0..63"; exit 2; }
+  [ "$TOTAL" -ge 1 ] && [ "$TOTAL" -le 64 ] || { _emit s:outcome "usage" s:detail "total must be 1..64"; exit 2; }
+  [ "$SEQ" -lt "$TOTAL" ] || { _emit s:outcome "usage" s:detail "seq must be below total"; exit 2; }
+  [ -n "$BRIEF_B64" ] || { _emit s:outcome "usage" s:detail "chunk data is empty"; exit 2; }
+  [ "${#BRIEF_B64}" -le 40000 ] || { _emit s:outcome "usage" s:detail "chunk exceeds 40000 base64 chars"; exit 2; }
+  case "$BRIEF_B64" in *[!A-Za-z0-9+/=]*) _emit s:outcome "usage" s:detail "chunk is not base64"; exit 2 ;; esac
+  mkdir -p "$DSTATE/chunks" 2>/dev/null || { _emit s:outcome "cannot-verify" s:detail "chunks dir not creatable"; exit 78; }
+  [ -L "$DSTATE/chunks" ] && { _emit s:outcome "cannot-verify" s:detail "chunks dir is a symlink"; exit 78; }
+  _cp="$DSTATE/chunks/$(printf '%02d' "$SEQ")"
+  _put "$_cp" "$BRIEF_B64" || { _emit s:outcome "cannot-verify" s:detail "chunk write failed"; exit 78; }
+  _emit s:outcome "chunk-stored" int:seq "$SEQ" int:total "$TOTAL"
+  exit 0
+fi
+
+# ══ stage ═══════════════════════════════════════════════════════════════════════════════════
+# Materialise the brief from the staged chunks (or the inline single chunk), verify its SHA-256, and
+# materialise/reuse the worktree. Both halves are refusals-first: nothing is created before the brief
+# is proven, and nothing is created in a worktree whose repo/branch/headroom cannot be proven.
+if [ "$SUB" = "stage" ]; then
+  exec 3>&1 1>&2
+  [ -n "$BRIEF_SHA" ] || { _emit s:outcome "usage" s:detail "brief-sha256 is required"; exit 2; }
+  case "$BRIEF_SHA" in *[!a-f0-9]*) _emit s:outcome "usage" s:detail "brief-sha256 must be lowercase hex"; exit 2 ;; esac
+  [ "${#BRIEF_SHA}" -eq 64 ] || { _emit s:outcome "usage" s:detail "brief-sha256 must be 64 hex chars"; exit 2; }
+  if [ -n "$WORKTREE" ] && { [ -n "$REUSE_WT" ] || [ -n "$CREATE_WT" ]; }; then
+    _emit s:outcome "usage" s:detail "--worktree cannot be combined with --create-worktree/--reuse-worktree"; exit 2
+  fi
+  if [ -n "$WORKTREE" ] && ! _valid_abs_path "$WORKTREE"; then
+    _emit s:outcome "usage" s:detail "worktree must be an absolute path with no '..' and no shell metacharacters"; exit 2
+  fi
+  if [ -n "$REPO" ] && ! _valid_repo "$REPO"; then
+    _emit s:outcome "usage" s:detail "repo must be <owner>/<name>, each segment alphanumeric-led"; exit 2
+  fi
+  if [ -n "$BRANCH" ] && ! _valid_ref "$BRANCH"; then
+    _emit s:outcome "usage" s:detail "branch failed validation (regex + git check-ref-format refs/heads/<branch>)"; exit 2
+  fi
+  if [ -n "$BASE" ] && ! _valid_ref "$BASE"; then
+    _emit s:outcome "usage" s:detail "base failed validation (regex + git check-ref-format refs/heads/<base>)"; exit 2
+  fi
+  _recv_scrub_git
+
+  # ── 1. the brief ────────────────────────────────────────────────────────────────────────────
+  BPATH="$DSTATE/brief.md"
+  if [ -e "$BPATH" ] && [ -L "$BPATH" ]; then
+    _emit s:outcome "cannot-verify" s:detail "the brief path is a symlink"; exit 78
+  fi
+  _stage_args=( "$DSTATE" "$BPATH" "$BRIEF_SHA" "${BRIEF_B64:-}" )
+  _sres="$(python3 - "${_stage_args[@]}" <<'PY'
+import base64, gzip, hashlib, io, os, sys
+
+dstate, target, want, inline = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+CAP = 2_000_000
+
+def fail(msg):
+    sys.stdout.write("FAIL\t" + msg)
+    raise SystemExit(0)
+
+parts = []
+if inline:
+    parts.append(inline)
+else:
+    cdir = os.path.join(dstate, "chunks")
+    if not os.path.isdir(cdir):
+        fail("no staged chunks and no inline payload")
+    names = sorted(n for n in os.listdir(cdir) if n.isdigit())
+    if not names:
+        fail("no staged chunks")
+    for n in names:
+        parts.append(open(os.path.join(cdir, n), "rb").read().decode("ascii", "replace"))
+
+blob = b"".join(base64.b64decode(p, validate=False) for p in parts if p)
+# ⛔ STREAMING DECOMPRESSION WITH A HARD CAP — `gzip.decompress` allocates the WHOLE plaintext before
+# anyone can check its size, so a 10 KB bomb is a cell-wide OOM before the cap is read.
+try:
+    fh = gzip.GzipFile(fileobj=io.BytesIO(blob))
+    out = b""
+    while True:
+        chunk = fh.read(65536)
+        if not chunk:
+            break
+        out += chunk
+        if len(out) > CAP:
+            fail("decompressed brief exceeds the 2000000-byte cap")
+except (OSError, EOFError, ValueError) as exc:
+    fail("gzip decode failed: %s" % (type(exc).__name__,))
+
+digest = hashlib.sha256(out).hexdigest()
+if digest != want:
+    fail("brief-checksum-mismatch: got %s want %s" % (digest, want))
+
+try:
+    if os.path.islink(target):
+        fail("brief target is a symlink")
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(out)
+    os.chmod(target, 0o600)
+except OSError as exc:
+    fail("brief write failed: %s" % (type(exc).__name__,))
+sys.stdout.write("OK\t%d\t%s" % (len(out), digest))
+PY
+)" || _sres="FAIL	python3 unavailable"
+  case "$_sres" in
+    OK*) ;;
+    *)
+      # ⛔ CHUNKS ARE CLEANED ON **BOTH** PATHS. A failure that leaves 64 chunks behind turns every
+      # retry into a second 2 MB of residue on a cell that is already the constrained one.
+      rm -rf "$DSTATE/chunks" 2>/dev/null || true
+      # The python helper answers `FAIL<TAB><reason>`; the reason is the typed refusal, so it travels
+      # as the outcome (the reasons it emits are the vocabulary: brief-checksum-mismatch, cap, gzip).
+      _sreason="$(printf '%s' "$_sres" | sed -n 's/^FAIL	//p' | cut -c1-300)"
+      _soutcome="cannot-verify"
+      case "$_sreason" in
+        brief-checksum-mismatch*) _soutcome="brief-checksum-mismatch" ;;
+        *cap*) _soutcome="brief-too-large" ;;
+      esac
+      _emit s:outcome "$_soutcome" s:detail "${_sreason:-brief staging refused}"
+      if [ "$_soutcome" = "cannot-verify" ]; then exit 78; fi
+      exit 5
+      ;;
+  esac
+  rm -rf "$DSTATE/chunks" 2>/dev/null || true
+  _sz="${_sres#OK	}"; _sz="${_sz%%	*}"
+
+  # ── 2. the worktree ─────────────────────────────────────────────────────────────────────────
+  WT="$WORKTREE"
+  WT_OUTCOME="worktree-given"
+  if [ -z "$WT" ]; then
+    if [ -z "$REPO" ] || [ -z "$BRANCH" ]; then
+      _emit s:outcome "usage" s:detail "either --worktree, or --repo with --branch, is required" \
+            s:brief_path "$BPATH" int:brief_bytes "$_sz"
+      exit 2
+    fi
+    BASE="${BASE:-main}"
+    [ -f "$_RECV_HARNESS/repo-target.sh" ] || {
+      _emit s:outcome "cannot-verify" s:detail "repo-target.sh absent from the harness"; exit 78; }
+    # shellcheck source=/dev/null
+    . "$_RECV_HARNESS/repo-target.sh" || { _emit s:outcome "cannot-verify" s:detail "repo-target.sh unreadable"; exit 78; }
+    PRIMARY="$(_recv_find_repo "$REPO")"
+    if [ -z "$PRIMARY" ]; then
+      _emit s:outcome "repo-checkout-not-found" s:repo "$REPO" s:detail "no checkout under $CELL_HOME matches that repo slug"; exit 5
+    fi
+    WT="$PRIMARY/.worktrees/$NAME"
+    WT_OUTCOME="worktree-created"
+    [ -f "$_RECV_HARNESS/wt-lifecycle.sh" ] || {
+      _emit s:outcome "cannot-verify" s:detail "wt-lifecycle.sh absent from the harness"; exit 78; }
+    # shellcheck source=/dev/null
+    . "$_RECV_HARNESS/wt-lifecycle.sh" || { _emit s:outcome "cannot-verify" s:detail "wt-lifecycle.sh unreadable"; exit 78; }
+
+    if [ -n "$REUSE_WT" ]; then
+      case "$BRANCH" in main|master)
+        _emit s:outcome "cannot-reuse-primary-checkout" s:detail "refusing to reuse a worktree on $BRANCH"; exit 5 ;;
+      esac
+      _wt_for_branch="$(git -C "$PRIMARY" worktree list --porcelain 2>/dev/null \
+        | awk -v b="refs/heads/$BRANCH" '$1=="worktree"{p=$2} $1=="branch" && $2==b {print p; exit}')"
+      if [ -n "$_wt_for_branch" ]; then
+        _preal="$(cd "$PRIMARY" 2>/dev/null && pwd -P)"
+        _wreal="$(cd "$_wt_for_branch" 2>/dev/null && pwd -P)"
+        if [ "$_preal" = "$_wreal" ] || [ -d "$_wt_for_branch/.git" ]; then
+          _emit s:outcome "cannot-reuse-primary-checkout" s:worktree "$_wt_for_branch" \
+                s:detail "that path is a PRIMARY checkout (.git is a directory), not a linked worktree"; exit 5
+        fi
+        if [ ! -f "$_wt_for_branch/.git" ]; then
+          _emit s:outcome "cannot-reuse-primary-checkout" s:worktree "$_wt_for_branch" \
+                s:detail "not a linked worktree (no .git file)"; exit 5
+        fi
+        WT="$_wt_for_branch"
+        WT_OUTCOME="worktree-reused"
+      else
+        # The branch may exist with no worktree yet: materialise one at the canonical path, never
+        # `reset --hard`/`clean` (the point of reuse is that the tree is preserved).
+        if [ -e "$WT" ]; then
+          _emit s:outcome "worktree-path-exists" s:worktree "$WT" s:detail "canonical path already holds something"; exit 5
+        fi
+        if ! git -C "$PRIMARY" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null 2>&1; then
+          git -C "$PRIMARY" fetch --quiet origin -- "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" >/dev/null 2>&1 || \
+            { _emit s:outcome "reuse-branch-not-found" s:branch "$BRANCH" s:detail "branch is neither local nor fetchable"; exit 5; }
+        fi
+        if ! wt_disk_admit "$PRIMARY" "$WT"; then
+          case "${WT_RESULT:-}" in
+            *REFUSED-UNKNOWN*) _emit s:outcome "cannot-verify" s:detail "${WT_RESULT:-disk admission unmeasurable}"; exit 78 ;;
+            *) _emit s:outcome "disk-headroom" s:detail "${WT_RESULT:-disk admission refused}"; exit 77 ;;
+          esac
+        fi
+        if ! git -C "$PRIMARY" worktree add -- "$WT" "$BRANCH" >/dev/null 2>&1; then
+          wt_rollback "$PRIMARY" "$WT" "$BRANCH" 0 "$BRANCH" >/dev/null 2>&1 || true
+          _emit s:outcome "cannot-verify" s:detail "git worktree add failed for reuse"; exit 78
+        fi
+        WT_OUTCOME="worktree-reused-new-linked"
+      fi
+    else
+      # create (explicit --create-worktree, or omitted --worktree with --repo/--branch)
+      if [ -e "$WT" ]; then
+        _emit s:outcome "worktree-path-exists" s:worktree "$WT" s:detail "the canonical path already exists"; exit 5
+      fi
+      _local_has=0
+      if git -C "$PRIMARY" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null 2>&1; then _local_has=1; fi
+      _remote_out="$(git -C "$PRIMARY" ls-remote --heads origin -- "refs/heads/$BRANCH" 2>/dev/null)"
+      _remote_rc=$?
+      _remote_has=0
+      [ -n "$_remote_out" ] && _remote_has=1
+      if [ "$_remote_rc" != 0 ]; then
+        _emit s:outcome "branch-existence-unmeasured" s:branch "$BRANCH" \
+              s:detail "the remote branch probe could not be read, so 'free' cannot be asserted"; exit 5
+      fi
+      if [ "$_local_has" = 1 ] || [ "$_remote_has" = 1 ]; then
+        _emit s:outcome "branch-exists" s:branch "$BRANCH" bool:local "$_local_has" bool:remote "$_remote_has"; exit 5
+      fi
+      git -C "$PRIMARY" fetch --quiet origin -- "+refs/heads/$BASE:refs/remotes/origin/$BASE" >/dev/null 2>&1 || {
+        _emit s:outcome "cannot-verify" s:detail "fetch of base '$BASE' failed"; exit 78; }
+      _remote_base="refs/remotes/origin/$BASE"
+      if ! git -C "$PRIMARY" rev-parse --verify --quiet "$_remote_base" >/dev/null 2>&1; then
+        _emit s:outcome "cannot-verify" s:detail "base '$BASE' does not resolve to a remote-tracking ref"; exit 78
+      fi
+      if ! wt_disk_admit "$PRIMARY" "$WT"; then
+        case "${WT_RESULT:-}" in
+          *REFUSED-UNKNOWN*) _emit s:outcome "cannot-verify" s:detail "${WT_RESULT:-disk admission unmeasurable}"; exit 78 ;;
+          *) _emit s:outcome "disk-headroom" s:detail "${WT_RESULT:-disk admission refused}"; exit 77 ;;
+        esac
+      fi
+      mkdir -p "$PRIMARY/.worktrees" 2>/dev/null || true
+      if ! git -C "$PRIMARY" worktree add -b "$BRANCH" -- "$WT" "$_remote_base" >/dev/null 2>&1; then
+        # ⛔ ROLLBACK ON A FAILED ADD. An interrupted add leaves a LOCKED record and a 0-ahead ghost
+        # branch; without the rollback the next attempt is refused by our own residue.
+        wt_rollback "$PRIMARY" "$WT" "$BRANCH" 1 "$_remote_base" >/dev/null 2>&1 || true
+        _emit s:outcome "cannot-verify" s:detail "git worktree add failed (rolled back)"; exit 78
+      fi
+    fi
+    # ⛔ POST-CHECKS: the repo and the branch the worktree is ACTUALLY on, not the ones we asked for.
+    if ! repo_target_assert "cell-dispatch $NAME" "$WT" "$REPO" >/dev/null 2>&1; then
+      _emit s:outcome "repo-target-refused" s:repo "$REPO" s:worktree "$WT" s:detail "the worktree's origin is not the requested repo"; exit 72
+    fi
+    if ! repo_target_branch_assert "cell-dispatch $NAME" "$WT" "$BRANCH" "$REPO" >/dev/null 2>&1; then
+      _emit s:outcome "repo-target-refused" s:branch "$BRANCH" s:worktree "$WT" s:detail "the worktree is not on the requested branch"; exit 72
+    fi
+  else
+    # An explicit worktree: proven to exist, proven to be a real directory (not a symlink), and — when
+    # a repo was named — proven to BE that repo.
+    if [ ! -d "$WT" ] || [ -L "$WT" ]; then
+      _emit s:outcome "worktree-path-missing" s:worktree "$WT" s:detail "not an existing real directory"; exit 5
+    fi
+    if [ -n "$REPO" ]; then
+      [ -f "$_RECV_HARNESS/repo-target.sh" ] || { _emit s:outcome "cannot-verify" s:detail "repo-target.sh absent"; exit 78; }
+      # shellcheck source=/dev/null
+      . "$_RECV_HARNESS/repo-target.sh" || { _emit s:outcome "cannot-verify" s:detail "repo-target.sh unreadable"; exit 78; }
+      if ! repo_target_assert "cell-dispatch $NAME" "$WT" "$REPO" >/dev/null 2>&1; then
+        _emit s:outcome "repo-target-refused" s:repo "$REPO" s:worktree "$WT" s:detail "the worktree's origin is not the requested repo"; exit 72
+      fi
+    fi
+  fi
+
+  _emit s:outcome "staged" s:brief_path "$BPATH" int:brief_bytes "$_sz" \
+        s:brief_sha256 "$BRIEF_SHA" s:worktree "$WT" s:worktree_outcome "$WT_OUTCOME"
+  exit 0
+fi
+
+# ══ launch / _run ══════════════════════════════════════════════════════════════════════════
+# `launch` is the foreground half (lock, validate, key-gate, write the manifest, DETACH the supervisor,
+# poll briefly for its state) and `_run` is the detached supervisor (clean env, run the launcher,
+# record the real status, hold the process lifetime). They share the clean-env bootstrap below — and it
+# is a TOP-LEVEL snippet in both, never inside a returning function (`lane-env.sh`'s whole argument).
+_clean_env_bootstrap() {
+  # 1. save
+  _S_HOME="${HOME:-}"; _S_CELL="${CELL_HOME:-}"; _S_O="${O:-}"; _S_OW="${O_WORK:-}"
+  _S_OR="${OR:-}"; _S_PROV="${PI_LANE_PROVIDER:-}"; _S_MODEL="${PI_LANE_MODEL:-}"
+  _S_AIP="${AGENT_INFRA_PATH:-}"; _S_REG="${LANE_REGISTRY_REPO:-}"
+  ENV_FILE="${ENV_FILE:-$HOME/keys.env}"
+  # 2. source at TOP LEVEL
+  if [ -f "$ENV_FILE" ] && [ -f "$_RECV_HARNESS/lane-env.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$_RECV_HARNESS/lane-env.sh" || true
+  fi
+  # 3. restore — `:-` EVERYWHERE, because `set -u` turns a bare `$OR` into an exit
+  HOME="$_S_HOME"; CELL_HOME="$_S_CELL"; export HOME CELL_HOME
+  if [ -n "$_S_O" ]; then O="$_S_O"; fi
+  if [ -n "$_S_OW" ]; then O_WORK="$_S_OW"; fi
+  if [ -n "$_S_OR" ]; then OR="$_S_OR"; fi
+  if [ -n "$_S_AIP" ]; then AGENT_INFRA_PATH="$_S_AIP"; fi
+  if [ -n "$_S_REG" ]; then LANE_REGISTRY_REPO="$_S_REG"; fi
+  # The CALLER's (provider, model) outranks the file's: a credentials file may not re-target the lane.
+  if [ -n "$_S_PROV" ]; then PI_LANE_PROVIDER="$_S_PROV"; fi
+  if [ -n "$_S_MODEL" ]; then PI_LANE_MODEL="$_S_MODEL"; fi
+  if [ -n "${AGENT_INFRA_PATH:-}" ] && [ -z "${LANE_REGISTRY_REPO:-}" ]; then
+    LANE_REGISTRY_REPO="$AGENT_INFRA_PATH"
+  fi
+  export O O_WORK HOME CELL_HOME
+  [ -n "${OR:-}" ] && export OR || true
+  [ -n "${AGENT_INFRA_PATH:-}" ] && export AGENT_INFRA_PATH || true
+  [ -n "${LANE_REGISTRY_REPO:-}" ] && export LANE_REGISTRY_REPO || true
+  [ -n "${PI_LANE_PROVIDER:-}" ] && export PI_LANE_PROVIDER || true
+  [ -n "${PI_LANE_MODEL:-}" ] && export PI_LANE_MODEL || true
+  # 4. PATH: `gh-limit` FIRST then `gh-rest` SECOND, so `gh-rest` WINS (the restricted shim must not
+  # shadow the full client) — the order the fleet's gh-limit test pins.
+  PATH="${_RECV_WORK:-$O}/gh-limit:${_RECV_WORK:-$O}/gh-rest:$HOME/.pi/agent/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+  export PATH
+  # ⛔ `GH_REPO` MUST GO. An inherited `GH_REPO` from the dispatching session retargets every `gh`
+  # call in the lane — the same silent-actuator class as an inherited `GIT_DIR`.
+  unset GH_REPO
+}
+
+_lock_dir() { printf '%s\n' "$O/state/remote-dispatch/lock-$NAME"; }
+_lock_owner() { # prints the dispatch_id recorded in the lock, if any
+  local d; d="$(_lock_dir)"
+  [ -f "$d/owner" ] || return 0
+  head -n1 "$d/owner" 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+_lock_release() {
+  local d; d="$(_lock_dir)"
+  # ⛔ OWNER-CHECKED. A supervisor that finished must not delete a lock a NEWER dispatch took after its
+  # own was reclaimed — that is how two runs end up believing they hold the name.
+  if [ "$(_lock_owner)" = "$DISPATCH_ID" ]; then rm -rf "$d" 2>/dev/null || true; fi
+}
+_lock_acquire() {
+  local d rc i age pid
+  d="$(_lock_dir)"
+  if mkdir "$d" 2>/dev/null; then
+    # Line 1 is the owning dispatch id, line 2 the locking pid: the id is what the OWNER CHECK compares
+    # and the pid is what proves the lock stale.
+    ( umask 077; printf '%s\n%s\n' "$DISPATCH_ID" "$$" > "$d/owner" ) 2>/dev/null || true
+    chmod 600 "$d/owner" 2>/dev/null || true
+    LOCK_HELD=1
+    return 0
+  fi
+  # Occupied. An EMPTY lock dir is HELD until a 15 s grace has passed: `mkdir` succeeds a moment before
+  # the owner file is written, so treating "no owner yet" as stale would hand the lock to a racing peer.
+  if [ -d "$d" ] && [ ! -f "$d/owner" ]; then
+    age=9999
+    # `stat -c` is GNU-only and `date -d` is GNU-only; `find -newermt` is not portable either. Use the
+    # directory's own mtime through `ls -dn` (portable: column 6/7/8 is date/time) — but the honest,
+    # portable primitive here is python3, which is already a hard dependency of this file.
+    age="$(python3 -c '
+import os, sys, time
+try:
+    st = os.stat(sys.argv[1])
+except OSError:
+    print(9999); raise SystemExit(0)
+print(int(time.time() - st.st_mtime))
+' "$d" 2>/dev/null || printf '9999')"
+    if [ "${age:-9999}" -lt 15 ]; then
+      return 1
+    fi
+  fi
+  # Provably stale: dead owner pid AND dead unit/session. Reclaim atomically with `mv`, so only ONE
+  # racing process can win the rename and retry `mkdir`.
+  pid=""
+  [ -f "$d/owner" ] && pid="$(sed -n '2p' "$d/owner" 2>/dev/null | tr -d '[:space:]')"
+  case "$pid" in ''|*[!0-9]*) pid="" ;; esac
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 1; fi
+  rc=0
+  mv "$d" "$d.reap.$$" 2>/dev/null || rc=1
+  [ "$rc" = 0 ] || return 1
+  rm -rf "$d.reap.$$" 2>/dev/null || true
+  if mkdir "$d" 2>/dev/null; then
+    ( umask 077; printf '%s\n%s\n' "$DISPATCH_ID" "$$" > "$d/owner" ) 2>/dev/null || true
+    LOCK_HELD=1
+    return 0
+  fi
+  return 1
+}
+
+_detach_alive() { # <unit_or_session> <backend>
+  case "${2:-}" in
+    systemd)
+      _systemd_env
+      systemctl --user is-active --quiet "${1:-}" 2>/dev/null
+      ;;
+    tmux)
+      local prev="${TMUX:-}"
+      unset TMUX
+      tmux has-session -t "=${1:-}" >/dev/null 2>&1
+      local rc=$?
+      if [ -n "$prev" ]; then TMUX="$prev"; export TMUX; fi
+      return "$rc"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+if [ "$SUB" = "launch" ]; then
+  exec 3>&1 1>&2
+  [ -n "$BRIEF_PATH" ] || { _emit s:outcome "usage" s:detail "brief-path is required"; exit 2; }
+  _valid_abs_path "$BRIEF_PATH" || { _emit s:outcome "usage" s:detail "brief-path must be absolute with no '..'"; exit 2; }
+  if [ -n "$BACKSTOP_S" ]; then
+    _valid_uint "$BACKSTOP_S" || { _emit s:outcome "usage" s:detail "backstop-s must be a non-negative integer"; exit 2; }
+    [ "$BACKSTOP_S" -ge 1 ] || { _emit s:outcome "usage" s:detail "backstop-s must be >= 1"; exit 2; }
+  fi
+  case "${KIND:-bg}" in bg|prfix) ;; *) _emit s:outcome "usage" s:detail "kind must be bg or prfix"; exit 2 ;; esac
+  KIND="${KIND:-bg}"
+  SETTLE_S="${SETTLE_S:-5}"
+  _valid_uint "$SETTLE_S" || { _emit s:outcome "usage" s:detail "settle-s must be an integer"; exit 2; }
+  [ "$SETTLE_S" -ge 2 ] && [ "$SETTLE_S" -le 30 ] || { _emit s:outcome "usage" s:detail "settle-s must be 2..30"; exit 2; }
+  if { [ -n "$PROVIDER" ] && [ -z "$MODEL" ]; } || { [ -z "$PROVIDER" ] && [ -n "$MODEL" ]; }; then
+    _emit s:outcome "usage" s:detail "provider and model must be given together"; exit 2
+  fi
+  if [ -n "$PROVIDER" ] && ! _valid_provider "$PROVIDER"; then
+    _emit s:outcome "usage" s:detail "provider failed validation"; exit 2
+  fi
+  if [ -n "$MODEL" ] && ! _valid_model "$MODEL"; then
+    _emit s:outcome "usage" s:detail "model failed validation"; exit 2
+  fi
+
+  # ⛔ LOCK FIRST, `.pid` SECOND. The launcher writes its `.pid` only after its own gates have run, so a
+  # concurrent `launch` in that window would see no `.pid` and start a SECOND lane on the same name.
+  LOCK_HELD=0
+  if ! _lock_acquire; then
+    _emit s:outcome "lane-already-running" s:name "$NAME" s:lock "$(_lock_dir)" \
+          s:detail "another dispatch holds this name's launch lock"; exit 5
+  fi
+  # EVERY pre-spawn refusal below must release the lock: a trap, disarmed on the handoff to `_run`.
+  _launch_cleanup() {
+    if [ "${LOCK_HELD:-0}" = "1" ]; then _lock_release; fi
+  }
+  trap _launch_cleanup EXIT
+
+  # The brief must still be the regular file we staged (a symlink swapped in after `stage` is the TOCTOU
+  # the launcher's own append would follow).
+  if [ -L "$BRIEF_PATH" ] || [ ! -f "$BRIEF_PATH" ]; then
+    _emit s:outcome "cannot-verify" s:detail "the brief is not a regular file (or is a symlink) at launch time"; exit 78
+  fi
+
+  # Existing flat state belongs to the launcher; a live pid with no `.rc` is a REAL running lane.
+  _old_pid="$(cat "$O/bg/$NAME.pid" 2>/dev/null | tr -d '[:space:]' || true)"
+  _old_rc="$(cat "$O/bg/$NAME.rc" 2>/dev/null | tr -d '[:space:]' || true)"
+  case "$_old_pid" in ''|*[!0-9]*) _old_pid="" ;; esac
+  if [ -n "$_old_pid" ] && [ -z "$_old_rc" ] && kill -0 "$_old_pid" 2>/dev/null; then
+    _emit s:outcome "lane-already-running" s:name "$NAME" int:pid "$_old_pid" \
+          s:detail "that name already has a live worker with no terminal record"; exit 5
+  fi
+
+  # The clean env bootstrap runs BEFORE the key gate, because the gate needs the credentials the file
+  # carries. It also runs OUTSIDE any subshell so `cd` and the exports survive.
+  _clean_env_bootstrap
+  if [ -z "$_RECV_HARNESS" ] || [ ! -f "$_RECV_HARNESS/key-gate.sh" ]; then
+    _emit s:outcome "cannot-verify" s:detail "key-gate.sh absent from the harness"; exit 78
+  fi
+  # shellcheck source=/dev/null
+  . "$_RECV_HARNESS/key-gate.sh" || { _emit s:outcome "cannot-verify" s:detail "key-gate.sh unreadable"; exit 78; }
+
+  cd "$WORKTREE" 2>/dev/null || { _emit s:outcome "worktree-path-missing" s:worktree "$WORKTREE" s:detail "cannot cd into the worktree"; exit 5; }
+
+  # `$KEY_GATE_OUT` must be WRITABLE and not a symlink: the probe's own line is the only evidence a
+  # refusal 82 carries, so a read-only or redirected file turns a key failure into a mystery.
+  KEY_GATE_OUT="$DSTATE/key-gate.line"
+  if [ -L "$KEY_GATE_OUT" ]; then
+    _emit s:outcome "cannot-verify" s:detail "the key-gate output path is a symlink"; exit 78
+  fi
+  if ! ( umask 077; : > "$KEY_GATE_OUT" ) 2>/dev/null; then
+    _emit s:outcome "cannot-verify" s:detail "the key-gate output path is not writable"; exit 78
+  fi
+  chmod 600 "$KEY_GATE_OUT" 2>/dev/null || true
+  # ⛔ REDIRECTED, NEVER CAPTURED WITH `$(…)`: a command substitution runs the gate in a subshell, so
+  # the `declare -x` names it resolves would evaporate exactly as `lane-env.sh` documents.
+  key_gate_assert "remote-dispatch $NAME" "$HOME" "${PI_LANE_PROVIDER:-deepseek}" "${PI_LANE_MODEL:-deepseek-flash}" > "$KEY_GATE_OUT" 2>&1
+  _kg_rc=$?
+  if [ "$_kg_rc" = 82 ]; then
+    _emit s:outcome "key-refused" int:gate_rc "$_kg_rc" s:key_gate_out "$KEY_GATE_OUT" \
+          s:detail "the key gate refused this cell's credentials for the requested provider/model"; exit 82
+  fi
+  if [ "$_kg_rc" != 0 ]; then
+    # Anything other than a clean pass or a typed 82 is UNKNOWN, and unknown must not spawn.
+    _emit s:outcome "cannot-verify" int:gate_rc "$_kg_rc" s:key_gate_out "$KEY_GATE_OUT" \
+          s:detail "the key gate neither passed nor produced its declared refusal"; exit 78
+  fi
+
+  _sn="$(_safe_name "$NAME")"
+  _sid="$(printf '%s' "$DISPATCH_ID" | cut -c1-8)"
+  _USVC="lane-${_sn}-${_sid}.service"
+  _TSESS="lane-${_sn}-${_sid}"
+
+  # The manifest is JSON — parsed by `_run` with python3 reading NUL-delimited fields, NEVER `. file`
+  # or `eval` (a name with a newline would otherwise become code).
+  MANIFEST_OUT="$DSTATE/manifest.json"
+  _j s:dispatch_id "$DISPATCH_ID" s:name "$NAME" s:worktree "$WORKTREE" s:brief "$BRIEF_PATH" \
+     s:backstop_s "${BACKSTOP_S:-}" s:kind "$KIND" s:provider "${PI_LANE_PROVIDER:-}" \
+     s:model "${PI_LANE_MODEL:-}" s:settle_s "$SETTLE_S" s:o "$O" s:o_work "$O_WORK" \
+     s:harness "${_RECV_HARNESS:-}" s:unit "$_USVC" s:session "$_TSESS" > "$MANIFEST_OUT.new" 2>/dev/null \
+     || { _emit s:outcome "cannot-verify" s:detail "could not serialise the manifest"; exit 78; }
+  if [ -L "$MANIFEST_OUT" ]; then
+    _emit s:outcome "cannot-verify" s:detail "the manifest path is a symlink"; exit 78
+  fi
+  chmod 600 "$MANIFEST_OUT.new" 2>/dev/null || true
+  mv -f "$MANIFEST_OUT.new" "$MANIFEST_OUT" 2>/dev/null || {
+    _emit s:outcome "cannot-verify" s:detail "could not install the manifest"; exit 78; }
+
+  BACKEND=""
+  if _has_systemd_user && _has_systemd_linger; then
+    _systemd_env
+    # `3>&-` IS THE FIX for the fd-3 leak: without it the transient unit inherits our stdout and the
+    # host never sees EOF (measured live, #4386 C2).
+    if systemd-run --user --unit="$_USVC" --collect --no-block --working-directory="$WORKTREE" \
+         -- /usr/bin/env bash "$SELF_ABS" _run --manifest "$MANIFEST_OUT" 3>&- >/dev/null 2>&1; then
+      BACKEND="systemd"
+    fi
+  fi
+  if [ -z "$BACKEND" ] && _has_tmux; then
+    unset TMUX
+    if tmux new-session -d -s "$_TSESS" -c "$WORKTREE" -- bash "$SELF_ABS" _run --manifest "$MANIFEST_OUT" 3>&- >/dev/null 2>&1; then
+      BACKEND="tmux"
+    fi
+  fi
+  if [ -z "$BACKEND" ]; then
+    _emit s:outcome "detach-unavailable" s:detail "neither an active systemd user bus with linger, nor tmux, could detach the supervisor"; exit 5
+  fi
+  if [ "$BACKEND" = "systemd" ]; then UNIT_OR_SESSION="$_USVC"; else UNIT_OR_SESSION="$_TSESS"; fi
+
+  # Record the backend for `verify` (a separate RPC cannot infer it: the lock is gone by then).
+  _j s:dispatch_id "$DISPATCH_ID" s:detach_backend "$BACKEND" s:unit_or_session "$UNIT_OR_SESSION" \
+     s:state "spawned" > "$DSTATE/spawn.json.new" 2>/dev/null || true
+  mv -f "$DSTATE/spawn.json.new" "$DSTATE/spawn.json" 2>/dev/null || true
+  chmod 600 "$DSTATE/spawn.json" 2>/dev/null || true
+
+  # The handoff succeeded: `_run` now owns the lock's lifetime (it releases it when it records state).
+  LOCK_HELD=0
+  trap - EXIT
+
+  # Bounded wait for the supervisor's state. The bound covers the launcher's own start work
+  # (its remote probe + reviewer preflight + `NB_START_SETTLE`), and it is strictly inside the host's
+  # `settle_s + 80` transport budget so the host never sees a transport timeout for a healthy start.
+  _deadline=$(( $(date +%s) + SETTLE_S + 45 ))
+  while [ "$(date +%s)" -lt "$_deadline" ]; do
+    if [ -f "$DSTATE/state.json" ]; then
+      _emit s:outcome "launched" s:dispatch_id "$DISPATCH_ID" s:worktree "$WORKTREE" \
+            s:brief "$BRIEF_PATH" s:detach_backend "$BACKEND" s:unit_or_session "$UNIT_OR_SESSION" \
+            s:log "$O/bg/$NAME.log" s:pid_file "$O/bg/$NAME.pid" bool:state_recorded 1
+      exit 0
+    fi
+    sleep 0.5 2>/dev/null || sleep 1
+  done
+  _alive=0; _detach_alive "$UNIT_OR_SESSION" "$BACKEND" && _alive=1
+  _emit s:outcome "dispatch_poll_timeout" bool:dispatch_poll_timeout 1 bool:detach_alive "$_alive" \
+        s:dispatch_id "$DISPATCH_ID" s:detach_backend "$BACKEND" s:unit_or_session "$UNIT_OR_SESSION" \
+        s:detail "the supervisor had not recorded its state within the launch window; a separate verify is required"
+  exit 0
+fi
+
+# ══ _run (the detached supervisor) ═══════════════════════════════════════════════════════════
+if [ "$SUB" = "_run" ]; then
+  exec 3>&1 1>&2
+  [ -n "$MANIFEST" ] || { _emit s:outcome "usage" s:detail "manifest is required"; exit 2; }
+  [ -f "$MANIFEST" ] || { _emit s:outcome "cannot-verify" s:detail "manifest does not exist"; exit 78; }
+
+  # ⛔ THE CRASH SENTINEL. If anything before the state write dies, the record must still say so —
+  # otherwise `launch`'s poll spins to its bound and the host reads a live-but-silent dispatch as
+  # AMBIGUOUS for a failure that was perfectly observable.
+  _run_write_sentinel() {
+    local st="$DSTATE/state.json"
+    [ -f "$st" ] && return 0
+    _j s:dispatch_id "$DISPATCH_ID" int:nb_rc 78 s:error "supervisor-crashed" \
+       s:started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')" > "$st.new" 2>/dev/null || true
+    mv -f "$st.new" "$st" 2>/dev/null || true
+    chmod 600 "$st" 2>/dev/null || true
+    _lock_release
+  }
+  trap '_run_write_sentinel' EXIT
+
+  # ── parse the manifest through python3, NUL-delimited. ──────────────────────────────────────
+  exec 4< <(python3 - "$MANIFEST" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    d = {}
+for k in ("dispatch_id", "name", "worktree", "brief", "backstop_s", "kind", "provider", "model",
+          "settle_s", "o", "o_work", "harness", "unit", "session"):
+    v = d.get(k)
+    sys.stdout.buffer.write(("" if v is None else str(v)).encode() + b"\0")
+PY
+)
+  IFS= read -r -d '' M_ID <&4 || true
+  IFS= read -r -d '' M_NAME <&4 || true
+  IFS= read -r -d '' M_WT <&4 || true
+  IFS= read -r -d '' M_BRIEF <&4 || true
+  IFS= read -r -d '' M_BACKSTOP <&4 || true
+  IFS= read -r -d '' M_KIND <&4 || true
+  IFS= read -r -d '' M_PROV <&4 || true
+  IFS= read -r -d '' M_MODEL <&4 || true
+  IFS= read -r -d '' M_SETTLE <&4 || true
+  IFS= read -r -d '' M_O <&4 || true
+  IFS= read -r -d '' M_OW <&4 || true
+  IFS= read -r -d '' M_HARNESS <&4 || true
+  IFS= read -r -d '' M_UNIT <&4 || true
+  IFS= read -r -d '' M_SESSION <&4 || true
+  exec 4<&-
+
+  # The manifest is the ONLY authority for this run: a `_run` whose id disagrees with the caller is a
+  # mis-spawned supervisor and must not touch another dispatch's state.
+  if [ "$M_ID" != "$DISPATCH_ID" ]; then
+    _emit s:outcome "usage" s:detail "manifest dispatch-id does not match the argument"; exit 2
+  fi
+  NAME="$M_NAME"; WORKTREE="$M_WT"; BRIEF_PATH="$M_BRIEF"
+  BACKSTOP_S="$M_BACKSTOP"; KIND="${M_KIND:-bg}"; SETTLE_S="${M_SETTLE:-5}"
+  PI_LANE_PROVIDER="$M_PROV"; PI_LANE_MODEL="$M_MODEL"
+  [ -n "$M_OW" ] && O_WORK="$M_OW"
+  [ -n "$M_HARNESS" ] && _RECV_HARNESS="$M_HARNESS"
+
+  # ⛔ SCRUB THE INHERITED GLOBAL ENVIRONMENT. A tmux server's global environment is shared between
+  # every session it hosts, so `ENV_FILE`, `LANE_PREFLIGHT`, `LANE_REGISTRY`, `WIP_RESCUE_DISABLE` and
+  # `GIT_*` can arrive from a COMPLETELY DIFFERENT lane's launcher.
+  unset GH_REPO TMUX ENV_FILE LANE_PREFLIGHT LANE_REGISTRY WIP_RESCUE_DISABLE
+  unset PI_LANE_PROVIDER PI_LANE_MODEL
+  _recv_scrub_git
+  # Re-apply the manifest's own (provider, model) AFTER the scrub: the scrub exists to drop INHERITED
+  # values, not the ones this dispatch was asked for.
+  [ -n "$M_PROV" ] && PI_LANE_PROVIDER="$M_PROV"
+  [ -n "$M_MODEL" ] && PI_LANE_MODEL="$M_MODEL"
+
+  if [ -L "$BRIEF_PATH" ] || [ ! -f "$BRIEF_PATH" ]; then
+    _j s:dispatch_id "$DISPATCH_ID" int:nb_rc 78 s:error "brief-not-a-regular-file" \
+       s:started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')" > "$DSTATE/state.json.new" 2>/dev/null || true
+    mv -f "$DSTATE/state.json.new" "$DSTATE/state.json" 2>/dev/null || true
+    chmod 600 "$DSTATE/state.json" 2>/dev/null || true
+    _lock_release
+    trap - EXIT
+    _emit s:outcome "cannot-verify" s:detail "the brief is not a regular file"; exit 78
+  fi
+
+  _clean_env_bootstrap
+  cd "$WORKTREE" 2>/dev/null || true
+
+  # Hand the process to the launcher with its argv EXACTLY as it documents, capturing the real status.
+  NB_DISPATCH="$_RECV_HARNESS/nonblocking-dispatch.sh"
+  if [ ! -f "$NB_DISPATCH" ]; then
+    _j s:dispatch_id "$DISPATCH_ID" int:nb_rc 78 s:error "launcher-absent" \
+       s:started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')" > "$DSTATE/state.json.new" 2>/dev/null || true
+    mv -f "$DSTATE/state.json.new" "$DSTATE/state.json" 2>/dev/null || true
+    chmod 600 "$DSTATE/state.json" 2>/dev/null || true
+    _lock_release; trap - EXIT
+    _emit s:outcome "cannot-verify" s:detail "the launcher is not present in the resolved harness"; exit 78
+  fi
+  if [ -n "$BACKSTOP_S" ]; then
+    NB_START_SETTLE="$SETTLE_S" bash "$NB_DISPATCH" "$NAME" "$WORKTREE" "$BRIEF_PATH" "$BACKSTOP_S" "$KIND" \
+      >"$DSTATE/dispatch.out" 2>"$DSTATE/dispatch.err"
+  else
+    # ⛔ WHEN `kind` IS GIVEN WITHOUT A BACKSTOP, THE 4TH POSITIONAL MUST STILL BE OCCUPIED — the
+    # launcher's argv is positional, so omitting it would put `prfix` in the backstop slot.
+    NB_START_SETTLE="$SETTLE_S" bash "$NB_DISPATCH" "$NAME" "$WORKTREE" "$BRIEF_PATH" "" "$KIND" \
+      >"$DSTATE/dispatch.out" 2>"$DSTATE/dispatch.err"
+  fi
+  nb_rc=$?
+
+  PID=""
+  if [ "$nb_rc" = 0 ]; then
+    PID="$(cat "$O/bg/$NAME.pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    case "$PID" in ''|*[!0-9]*) PID="" ;; esac
+  fi
+  # `detach_backend`/`unit_or_session` come from the spawn record `launch` wrote (this process cannot
+  # know which branch spawned it, and guessing would let `verify` look for the wrong object).
+  dev_backend=""
+  dev_unit=""
+  if [ -f "$DSTATE/spawn.json" ]; then
+    dev_backend="$(python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("detach_backend") or "")
+except Exception: print("")' "$DSTATE/spawn.json" 2>/dev/null || printf '')"
+    dev_unit="$(python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("unit_or_session") or "")
+except Exception: print("")' "$DSTATE/spawn.json" 2>/dev/null || printf '')"
+  fi
+  _now="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')"
+  _j s:dispatch_id "$DISPATCH_ID" int:nb_rc "$nb_rc" s:pid "${PID:-}" \
+     s:worktree "$WORKTREE" s:brief "$BRIEF_PATH" s:kind "$KIND" s:provider "${PI_LANE_PROVIDER:-}" \
+     s:model "${PI_LANE_MODEL:-}" s:detach_backend "$dev_backend" s:unit_or_session "$dev_unit" \
+     s:started_at "$_now" > "$DSTATE/state.json.new" 2>/dev/null || true
+  mv -f "$DSTATE/state.json.new" "$DSTATE/state.json" 2>/dev/null || true
+  chmod 600 "$DSTATE/state.json" 2>/dev/null || true
+  _lock_release
+  trap - EXIT
+
+  # ⛔ SUPERVISOR LIFETIME HOLD. `systemd-run --collect` and `tmux` both tear down when their main
+  # process exits; holding here is what keeps the detached session alive for as long as the WORKER is
+  # (the exec-close reaper's target is a session that has already returned).
+  if [ "$nb_rc" = 0 ] && [ -n "$PID" ]; then
+    while [ ! -f "$O/bg/$NAME.rc" ] && kill -0 "$PID" 2>/dev/null; do sleep 5; done
+  fi
+  _emit s:outcome "supervised" s:dispatch_id "$DISPATCH_ID" int:nb_rc "$nb_rc"
+  exit 0
+fi
+
+# ══ verify ══════════════════════════════════════════════════════════════════════════════════
+# The ONLY read allowed to describe a dispatch, and it is STRICTLY bound to this dispatch's own records.
+# ⛔ IT NEVER READS `$O/bg/<name>.{pid,rc}` FOR A RUN WITH NO MANIFEST. That read is the stale-cross-run
+# spoofing class: a previous dispatch of the same name left `.rc=0`, and a `verify` that trusted it
+# would report a run that never happened as FINISHED-EARLY.
+if [ "$SUB" = "verify" ]; then
+  exec 3>&1 1>&2
+  _man="$DSTATE/manifest.json"
+  _st="$DSTATE/state.json"
+  if [ ! -f "$_man" ] || [ -L "$_man" ]; then
+    # No manifest at all: this dispatch never got past `launch`. The dispatch-bound answer is
+    # `manifest_found: false` — NOT "not running", and never a read of the flat `.rc`.
+    _emit s:outcome "inconclusive" bool:manifest_found 0 s:dispatch_id "$DISPATCH_ID" s:name "$NAME" \
+          s:detail "no manifest for this dispatch id, so this dispatch never reached launch"
+    exec 3>&-; exit 0
+  fi
+  if [ ! -f "$_st" ] || [ -L "$_st" ]; then
+    _emit s:outcome "inconclusive" bool:manifest_found 1 bool:in_settle 1 s:dispatch_id "$DISPATCH_ID" \
+          s:name "$NAME" s:detail "the manifest exists but the supervisor has not recorded its state yet"
+    exec 3>&-; exit 0
+  fi
+  # Parse state.json + spawn.json through python3 (never `. file`).
+  exec 4< <(python3 - "$_st" "$DSTATE/spawn.json" <<'PY'
+import json, sys
+st = {}
+try:
+    st = json.load(open(sys.argv[1]))
+except Exception:
+    st = {}
+sp = {}
+try:
+    sp = json.load(open(sys.argv[2]))
+except Exception:
+    sp = {}
+unit = st.get("unit_or_session") or sp.get("unit_or_session") or ""
+backend = st.get("detach_backend") or sp.get("detach_backend") or ""
+for v in (st.get("nb_rc"), st.get("pid"), st.get("worktree"), st.get("started_at"), unit, backend):
+    sys.stdout.buffer.write(("" if v is None else str(v)).encode() + b"\0")
+PY
+)
+  IFS= read -r -d '' V_NBRC <&4 || true
+  IFS= read -r -d '' V_PID <&4 || true
+  IFS= read -r -d '' V_WT <&4 || true
+  IFS= read -r -d '' V_STARTED <&4 || true
+  IFS= read -r -d '' V_UNIT <&4 || true
+  IFS= read -r -d '' V_BACKEND <&4 || true
+  exec 4<&-
+
+  case "$V_NBRC" in ''|*[!0-9-]*) V_NBRC="78" ;; esac
+  case "$V_PID" in ''|*[!0-9]*) V_PID="" ;; esac
+
+  detach_alive=0
+  if [ -n "$V_UNIT" ]; then _detach_alive "$V_UNIT" "$V_BACKEND" && detach_alive=1; fi
+  pid_alive=0
+  if [ -n "$V_PID" ] && kill -0 "$V_PID" 2>/dev/null; then pid_alive=1; fi
+
+  # ⛔ THE FLAT `.rc` IS READ ONLY WHEN THE LAUNCHER COULD HAVE WRITTEN IT (`nb_rc` 0 or 75). On any
+  # other status the `.rc` belongs to whoever ran last, and quoting it would be a fabrication.
+  worker_rc=""
+  case "$V_NBRC" in
+    0|75) worker_rc="$(cat "$O/bg/$NAME.rc" 2>/dev/null | tr -d '[:space:]' || true)" ;;
+  esac
+  case "$worker_rc" in ''|*[!0-9]*) worker_rc="" ;; esac
+
+  log_path="$O/bg/$NAME.log"
+  log_bytes=0
+  if [ -f "$log_path" ]; then
+    log_bytes="$(wc -c < "$log_path" 2>/dev/null | tr -d '[:space:]' || printf '0')"
+  fi
+  case "$log_bytes" in ''|*[!0-9]*) log_bytes=0 ;; esac
+  # ⛔ TWO DIFFERENT FACTS, FROM TWO DIFFERENT LINES.
+  #   `agent_started` = spawn-gate printed `[agent] provider=` — the launch got as far as the model.
+  #   `agent_ran`     = `[timeout] agent pid=` — the WATCHDOG saw a live agent, i.e. work actually ran.
+  # The exit-75 disambiguation depends on the SECOND one (a shim refusal prints provider= before it
+  # refuses; only a real agent turn produces the watchdog line).
+  agent_started=0
+  agent_ran=0
+  if [ -f "$log_path" ]; then
+    if grep -qF '[agent] provider=' "$log_path" 2>/dev/null; then agent_started=1; fi
+    if grep -qF '[timeout] agent pid=' "$log_path" 2>/dev/null; then agent_ran=1; fi
+  fi
+  cap_present=0; [ -f "$O/bg/$NAME.cap" ] && cap_present=1
+  end_present=0; [ -f "$O/bg/$NAME.end" ] && end_present=1
+
+  if [ "$detach_alive" = 1 ] || [ "$pid_alive" = 1 ]; then
+    _emit s:outcome "run-live" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" s:worktree "$V_WT" \
+          int:nb_rc "$V_NBRC" s:pid "${V_PID:-}" s:log "$log_path" int:log_bytes "$log_bytes" \
+          bool:pid_alive "$pid_alive" bool:detach_alive "$detach_alive" \
+          bool:agent_started "$agent_started" bool:agent_ran "$agent_ran" \
+          s:detach_backend "$V_BACKEND" s:unit_or_session "$V_UNIT" s:started_at "$V_STARTED"
+  else
+    _emit s:outcome "run-terminal" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" s:worktree "$V_WT" \
+          int:nb_rc "$V_NBRC" s:pid "${V_PID:-}" s:log "$log_path" int:log_bytes "$log_bytes" \
+          s:worker_rc "$worker_rc" bool:pid_alive "$pid_alive" bool:detach_alive "$detach_alive" \
+          bool:agent_started "$agent_started" bool:agent_ran "$agent_ran" \
+          bool:cap_present "$cap_present" bool:end_present "$end_present" \
+          s:detach_backend "$V_BACKEND" s:unit_or_session "$V_UNIT" s:started_at "$V_STARTED"
+  fi
+  exec 3>&-
+  exit 0
+fi
+
+_emit s:outcome "usage" s:detail "unknown subcommand: $SUB"
+exit 2
