@@ -290,6 +290,7 @@ export MERGE_RETRY_S=3600 CONTROLLER_STALE_S=60
 # `$CELL_HOME` (the same defect `ATOMIC_LAND_REGISTRY_SYNC` exists to prevent in tests/atomic-land).
 # The cases that DO exercise the registry set it back to a fixture script and a fixture store.
 export DOCTOR_REGISTRY_SYNC=off
+export DOCTOR_LANE_REGISTRY_RECONCILE=off
 # The SAME hermetic-by-default rule for the repo-identity walk (agent-infra#3521): its shipped roots are
 # the cell's one home, `/tmp/cell-ai` and `/tmp/cell-home`, and a suite that let those stand would grade
 # THE MACHINE THAT RUNS IT (on a cell, `/tmp/cell-ai` really is a checkout — and a mislabelled one would
@@ -1465,6 +1466,45 @@ OUT="$(DOCTOR_REGISTRY_SYNC=off DOCTOR_SUPERVISOR="$T/bin/sup" DOCTOR_TEST_SUP="
   && ok "registry: the DOCTOR_REGISTRY_SYNC=off seam reports itself (the suite's hermetic switch)" \
   || bad "registry: the off seam is silent (rc=$RC) — $OUT"
 
+# ── 7b) lane-registry pending-queue reconciler (#2833 Track 1) ───────────────────────────────
+say_case "hygiene step 7b: lane-registry reconcile pushes LOCAL_ONLY records and honors --dry-run / off"
+LR_ORIGIN="$T/lr-origin.git"
+LR_STATE="$T/lr-state"
+mkdir -p "$LR_STATE"
+# Create a LOCAL_ONLY record against a not-yet-existing origin
+( LANE_REGISTRY_STATE="$LR_STATE" python3 "$HERE/lane_registry.py" start --kind lane --tag 7b \
+    --lane-id "doc.k7b-1" --remote "$LR_ORIGIN" >/dev/null 2>&1 || true )
+git init -q --bare "$LR_ORIGIN"
+# --dry-run must NOT push the pending record
+OUT="$( ( unset DOCTOR_LANE_REGISTRY_RECONCILE; LANE_REGISTRY_STATE="$LR_STATE" \
+          LANE_REGISTRY_REMOTE="$LR_ORIGIN" DOCTOR_SUPERVISOR="$T/bin/sup" DOCTOR_TEST_SUP="$T/sup" \
+          DOCTOR_WORKTREE_REAPER="$T/bin/wt-reaper.sh" DOCTOR_TEST_WT="$T/wt" \
+          MIN_FREE_MB=0 bash "$DOCTOR" hygiene --dry-run ) 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && result_has "would reconcile lane-registry" \
+  && ok "lane-registry 7b: --dry-run reports WOULD reconcile without pushing" \
+  || bad "lane-registry 7b: --dry-run unexpected (rc=$RC) — $OUT"
+[ -z "$(git -C "$LR_ORIGIN" for-each-ref refs/lanes/ 2>/dev/null)" ] \
+  && ok "lane-registry 7b: --dry-run left remote refs untouched" \
+  || bad "lane-registry 7b: --dry-run pushed refs!"
+# Live pass reconciles the pending record onto LR_ORIGIN
+OUT="$( ( unset DOCTOR_LANE_REGISTRY_RECONCILE; LANE_REGISTRY_STATE="$LR_STATE" \
+          LANE_REGISTRY_REMOTE="$LR_ORIGIN" DOCTOR_SUPERVISOR="$T/bin/sup" DOCTOR_TEST_SUP="$T/sup" \
+          DOCTOR_WORKTREE_REAPER="$T/bin/wt-reaper.sh" DOCTOR_TEST_WT="$T/wt" \
+          MIN_FREE_MB=0 bash "$DOCTOR" hygiene ) 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && result_has "lane-registry reconcile: pending=1 pushed=1" \
+  && ok "lane-registry 7b: live hygiene pass reconciled pending LOCAL_ONLY record (pushed=1)" \
+  || bad "lane-registry 7b: live pass did not reconcile (rc=$RC) — $OUT"
+git -C "$LR_ORIGIN" show-ref --verify --quiet "refs/lanes/doc.k7b-1" \
+  && ok "lane-registry 7b: reconciled ref exists on origin" \
+  || bad "lane-registry 7b: ref missing on origin after reconcile"
+# DOCTOR_LANE_REGISTRY_RECONCILE=off skips cleanly
+OUT="$(DOCTOR_LANE_REGISTRY_RECONCILE=off DOCTOR_SUPERVISOR="$T/bin/sup" DOCTOR_TEST_SUP="$T/sup" \
+        DOCTOR_WORKTREE_REAPER="$T/bin/wt-reaper.sh" DOCTOR_TEST_WT="$T/wt" \
+        MIN_FREE_MB=0 bash "$DOCTOR" hygiene 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && result_has "lane-registry reconcile skipped (by request)" \
+  && ok "lane-registry 7b: DOCTOR_LANE_REGISTRY_RECONCILE=off skips cleanly" \
+  || bad "lane-registry 7b: off switch silent (rc=$RC) — $OUT"
+
 say_case "doctor: a failed or impossible restart is NOT a clean pass"
 reset_state; : > "$T/o/state/roles/.desired"; reset_tmux
 rm -f "$T/sup/calls"; printf '1\n' > "$T/sup/rc"
@@ -1549,7 +1589,7 @@ kill "$SL_PID" 2>/dev/null || true
 [ "$RC" -eq 0 ] && ! result_has "STALE" \
   && ok "status: passes 300s old are not stale under a bound that covers the longest rail call" \
   || bad "status: reported a healthy cell stale (rc=$RC) — $OUT"
-[ "$(grep -cF 'WORST_PASS_S=$(( MERGE_BUDGET_S + RAIL_TIMEOUT + HYGIENE_TIMEOUT + REGISTRY_STEP_TIMEOUT + REGISTRY_STEP_TIMEOUT ))' "$DOCTOR")" -ge 1 ] \
+[ "$(grep -cF 'WORST_PASS_S=$(( MERGE_BUDGET_S + RAIL_TIMEOUT + HYGIENE_TIMEOUT + REGISTRY_STEP_TIMEOUT + REGISTRY_STEP_TIMEOUT + LANE_REGISTRY_RECONCILE_TIMEOUT ))' "$DOCTOR")" -ge 1 ] \
   && ok "status: the default doctor bound is DERIVED from the worst PASS (merge budget + one overrun + the hygiene pass's own bounded registry sub-step, #2577), not one call" \
   || bad "the default stale bound is not derived from the worst pass"
 

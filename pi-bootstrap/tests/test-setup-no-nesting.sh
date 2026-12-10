@@ -708,8 +708,8 @@ script:conflict-rebase.py script:disk-reaper-run.sh script:disk-reaper.sh script
 script:fleet-schedule.py script:goal-state.py script:harness-apply-pass.sh script:heartbeat-loop.sh
 script:install-ci-runner-x64.sh script:install-controller-service.sh script:landing/batch-land.py
 script:lane-actions.py script:lane-bound.sh script:lane-guard.py script:lane-relaunch.py script:lane-route.py
-script:lane-scan-fallback.sh script:lane-status.py script:lane-watchdog.py script:merge-queue.py
-script:objective.py script:orchestrator-heartbeat.sh script:pi-cache-reap.sh
+script:lane-scan-fallback.sh script:lane-status.py script:lane-watchdog.py script:lane_registry.py
+script:merge-queue.py script:objective.py script:orchestrator-heartbeat.sh script:pi-cache-reap.sh
 script:pi-reap-worktrees-launchd.py script:pi-reap-worktrees.sh script:pr-doctor-trigger.py
 script:pr-doctor.py script:pr-repair-loop.sh script:publish-live-workspaces.py script:reap-lane-venvs.sh
 script:record-review.sh script:registry-sync.sh script:repo-slug.sh script:repo-target.sh

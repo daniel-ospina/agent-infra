@@ -4950,6 +4950,22 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # ── THE STATE RECORD OPENS IMMEDIATELY BEFORE THE SPAWN (#3382) ─────────────────────────────
   # Not earlier: the gates above can still refuse, and a refusal has its own record (FAILED,
   # `agent-never-started`) rather than a RUNNING record that would read EXPIRED two hours later.
+  _RA_OWNER_BASHPID="${BASHPID:-$$}"
+  _RA_OWNER_SUBSHELL="${BASH_SUBSHELL:-0}"
+  _RA_TERMINATED=0
+  RUN_AGENT_PID=""
+  RUN_AGENT_WATCHDOG_PID=""
+  RUN_AGENT_LOG="$log"
+  RUN_AGENT_LABEL="$label"
+  local _ra_installed_term=0 _ra_installed_int=0
+  if [ -z "$(trap -p TERM 2>/dev/null)" ]; then
+    trap 'run_agent_terminate 143 "signal:TERM"; trap - TERM; exit 143' TERM
+    _ra_installed_term=1
+  fi
+  if [ -z "$(trap -p INT 2>/dev/null)" ]; then
+    trap 'run_agent_terminate 130 "signal:INT"; trap - INT; exit 130' INT
+    _ra_installed_int=1
+  fi
   lane_registry_begin "$label" "${KIND:-lane}" "$log" "$t"
   # ⛔ THE AGENT-START MARKER IS WRITTEN HERE, AND ONLY HERE (agent-infra#4047 review, P1). Every gate that
   # can refuse — brief, load, land-backlog, disk, capability/harness-skew — has already returned by this
@@ -4960,6 +4976,7 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   echo "[agent] provider=$lane_provider model=$lane_model label=$label" >> "$log"
   pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")" >> "$log" 2>&1 < /dev/null &
   pid=$!
+  RUN_AGENT_PID="$pid"
   # …and the lease starts renewing as soon as there is a pid to watch. The beat loop exits on its own
   # when the agent does; it is reaped explicitly on the far side of `wait` as well.
   lane_registry_beat "$LANE_ID" "$log" "$pid"
@@ -5038,12 +5055,15 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
     fi
   fi
   w=$!
+  RUN_AGENT_WATCHDOG_PID="$w"
   [ "$was_m" = "1" ] || { [ "$jobctl" = "1" ] && set +m 2>/dev/null; }
   wait "$pid" 2>/dev/null; rc=$?
+  RUN_AGENT_PID=""
   # ⛔ KILL THE WATCHDOG'S WHOLE GROUP, not just its shell (#2163). `kill $w` ends the subshell but
   # leaves its `sleep "$t"` child (up to the lane's 40-minute wall limit) reparented to init — a
   # resident the census would then have to account for. With job control on, `$w` is a group leader.
   kill "$w" 2>/dev/null; kill -TERM -- "-$w" 2>/dev/null; wait "$w" 2>/dev/null
+  RUN_AGENT_WATCHDOG_PID=""
   # ── reap the turn's stragglers ────────────────────────────────────────────────────────────────
   # The leader (pi) is gone by definition here, so the group can only still exist while a member of
   # the tree it measured lives. `kill` returning 0 is what tells us a member DOES still exist — a
@@ -5072,9 +5092,11 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   if [ "$rc" = "$PI_GATE_REFUSED" ]; then
     AGENT_STARTED=0
     echo "[load-gate] REFUSED $label: the pi spawn point refused the launch (load >= max_load=$MAX_LOAD) — no agent started, nothing consumed; the [pi-gate] line above carries the reading and the caller, and the controller re-dispatches when load falls" >> "$log"
-    # The record must say WHY this lane ended, or its id sits RUNNING until the lease lapses and a peer
-    # reads EXPIRED — an abstention where a fact was available.
+    _run_agent_reap_beat
     lane_registry_end "$LANE_ID" "$rc" "$label" "$log"
+    LANE_ID=""; _RA_TERMINATED=1
+    [ "$_ra_installed_term" = "1" ] && trap - TERM
+    [ "$_ra_installed_int" = "1" ] && trap - INT
     return "$AGENT_LOAD_REFUSED"
   fi
   # ⛔ THE SAME TRANSLATION FOR THE SPAWN POINT'S MEMORY REFUSAL (#2387), and it must be a SEPARATE
@@ -5086,6 +5108,11 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   if [ "$rc" = "$PI_GATE_MEM_REFUSED" ]; then
     AGENT_STARTED=0
     echo "[mem-gate] REFUSED $label: the pi spawn point refused the launch for MEMORY — no agent started, nothing consumed. The [pi-gate] line above carries the reading, the floor and the arithmetic; re-dispatch when resident lanes finish (this will NOT clear by waiting for load to fall). If the [pi-gate] line says UNREADABLE, the probe itself is broken and every spawn on this box is refusing until it is fixed" >> "$log"
+    _run_agent_reap_beat
+    lane_registry_end "$LANE_ID" "$rc" "$label" "$log"
+    LANE_ID=""; _RA_TERMINATED=1
+    [ "$_ra_installed_term" = "1" ] && trap - TERM
+    [ "$_ra_installed_int" = "1" ] && trap - INT
     return "$AGENT_MEM_REFUSED"
   fi
   # …and the same for the spawn point's FORK refusal (agent-infra#2293): the band between this gate
@@ -5094,7 +5121,11 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   if [ "$rc" = "$PI_FORK_REFUSED" ]; then
     AGENT_STARTED=0
     echo "[fork-gate] REFUSED $label: the pi spawn point refused the launch (this box could not fork) — no agent started, nothing consumed; the [pi-gate] line above carries the reading, and this box needs an external restart or a drain" >> "$log"
+    _run_agent_reap_beat
     lane_registry_end "$LANE_ID" "$rc" "$label" "$log"
+    LANE_ID=""; _RA_TERMINATED=1
+    [ "$_ra_installed_term" = "1" ] && trap - TERM
+    [ "$_ra_installed_int" = "1" ] && trap - INT
     return "$AGENT_FORK_REFUSED"
   fi
   # …and the spawn point's SYNC refusal: its copy of this gate could not find `capacity.sh` at all
@@ -5110,6 +5141,11 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
     # SINGLE-quoted printf and is safe; this one is not, so the tokens are plain. Anything added here that
     # needs markup has to be escaped or the message loses exactly the reading it exists to hand over.
     echo "[fork-gate] REFUSED $label: the pi spawn point could not read the fork instrument — no agent started, nothing consumed. The [pi-gate] line above is the authority on WHICH: it can name the file it read (mod=…, possibly INCOMPLETE or non-numeric), the dirs it searched, or both — so follow it, not a guess: redeploy over the named file, or into one of the listed dirs, or re-source the pair if it says mod=preloaded. Sync the helper pair with a VERIFIED redeploy where reviewers run (bash scripts/orchestrator-harness/deploy-harness.sh --repo . --o \$O); where that launcher exports no O, use a listed dir instead. Do NOT re-dispatch the item elsewhere, every box with these files refuses identically" >> "$log"
+    _run_agent_reap_beat
+    lane_registry_end "$LANE_ID" "$rc" "$label" "$log"
+    LANE_ID=""; _RA_TERMINATED=1
+    [ "$_ra_installed_term" = "1" ] && trap - TERM
+    [ "$_ra_installed_int" = "1" ] && trap - INT
     return "$AGENT_HARNESS_SKEW_REFUSED"
   fi
   # agent-infra#1709 item 3: wall_limit is the CAP, not the cost. elapsed is the measured
@@ -5168,13 +5204,72 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # registry hiccup can never sit in front of saving a dying lane's work, and it can never change `rc`:
   # a lane's exit status and its recorded verdict are two facts, and a caller that conflated them would
   # re-run a lane because the registry was unreachable.
+  _run_agent_reap_beat
+  lane_registry_end "$LANE_ID" "$rc" "$label" "$log"
+  LANE_ID=""; _RA_TERMINATED=1
+  [ "$_ra_installed_term" = "1" ] && trap - TERM
+  [ "$_ra_installed_int" = "1" ] && trap - INT
+  return "$rc"
+}
+
+# ── active-run signal teardown (#2833 Track 1) ────────────────────────────────────────────────────
+RUN_AGENT_PID=""
+RUN_AGENT_WATCHDOG_PID=""
+RUN_AGENT_LOG=""
+RUN_AGENT_LABEL=""
+_RA_OWNER_BASHPID=""
+_RA_OWNER_SUBSHELL=""
+_RA_TERMINATED=0
+
+_run_agent_reap_beat() {
   if [ -n "${LANE_BEAT_PID:-}" ]; then
-    kill "$LANE_BEAT_PID" 2>/dev/null; kill -TERM -- "-$LANE_BEAT_PID" 2>/dev/null
-    wait "$LANE_BEAT_PID" 2>/dev/null
+    kill "$LANE_BEAT_PID" 2>/dev/null || true
+    kill -TERM -- "-$LANE_BEAT_PID" 2>/dev/null || true
+    wait "$LANE_BEAT_PID" 2>/dev/null || true
     LANE_BEAT_PID=""
   fi
-  lane_registry_end "$LANE_ID" "$rc" "$label" "$log"
-  return "$rc"
+  return 0
+}
+
+# run_agent_terminate [rc] [reason] — idempotent signal teardown callable from lane.sh / fix-one.sh /
+# nonblocking-dispatch.sh traps. Fits comfortably inside the 15s TERM->KILL grace window.
+run_agent_terminate() {
+  local rc="${1:-143}" reason="${2:-signal:terminated}" p w _i
+  if [ -n "${_RA_OWNER_BASHPID:-}" ] && [ "${BASHPID:-$$}" != "$_RA_OWNER_BASHPID" ]; then
+    return 0
+  fi
+  if [ -n "${_RA_OWNER_SUBSHELL:-}" ] && [ "${BASH_SUBSHELL:-0}" != "$_RA_OWNER_SUBSHELL" ]; then
+    return 0
+  fi
+  [ "${_RA_TERMINATED:-0}" = "1" ] && return 0
+  _RA_TERMINATED=1
+  w="${RUN_AGENT_WATCHDOG_PID:-}"
+  if [ -n "$w" ]; then
+    kill "$w" 2>/dev/null || true
+    kill -TERM -- "-$w" 2>/dev/null || true
+    wait "$w" 2>/dev/null || true
+    RUN_AGENT_WATCHDOG_PID=""
+  fi
+  p="${RUN_AGENT_PID:-}"
+  if [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; then
+    kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || true
+    _i=0
+    while [ "$_i" -lt 20 ] && kill -0 "$p" 2>/dev/null; do
+      sleep 0.1
+      _i=$((_i + 1))
+    done
+    if kill -0 "$p" 2>/dev/null; then
+      kill -KILL -- "-$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null || true
+    fi
+    wait "$p" 2>/dev/null || true
+    RUN_AGENT_PID=""
+  fi
+  _run_agent_reap_beat
+  if [ -n "${LANE_ID:-}" ]; then
+    lane_registry_end "$LANE_ID" "$rc" "${RUN_AGENT_LABEL:-lane}" "${RUN_AGENT_LOG:-/dev/null}" "$reason" "5"
+    LANE_ID=""
+  fi
+  return 0
 }
 
 # ── THE LANE STATE REGISTRY (agent-infra#3382, owner steer 2026-11-04) ─────────────────────────────
@@ -5183,8 +5278,8 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
 # `git diff` from a fetch that never ran) and each proxy was WRONG at least once that night.
 #
 # ⛔ SO IT IS WIRED HERE, IN THE ONE FUNCTION EVERY WORKER GOES THROUGH, AND NOWHERE ELSE. `run_agent` is
-# the single agent invocation for `lane.sh`, `fix-one.sh` and `nonblocking-dispatch.sh` (this file's own
-# header states that, and `spawn-gate.test.sh` asserts the launch-path set as an EQUALITY). A per-caller
+# the single agent invocation for `lane.sh`, `fix-one.sh` and `nonblocking-dispatch.sh` (with `reconcile`
+# as the CAS push-recovery sibling; `spawn-gate.test.sh` asserts the launch-path set as an EQUALITY). A per-caller
 # hook would be the drift #1720 removed — a launcher added tomorrow would silently not satisfy the
 # contract, which is the "remembered, not enforced" failure this registry exists to end.
 #
@@ -5278,15 +5373,19 @@ lane_registry_begin() {
   # deliberately NOT used — stderr must stay in the log — so the substitution is now NON-PIPELINED and `$?`
   # is the VERB's own status (there is no PIPESTATUS to read here: `tail` was removed, not worked around).
   id="$("$py" "$sh" start --kind "$kind" --tag "$tag" --pid "$$" ${issue:+--issue "$issue"} \
-        ${repo:+--repo "$repo"} ${budget:+--budget "$budget"} 2>>"${3:-/dev/null}")"
+        ${repo:+--repo "$repo"} ${budget:+--budget "$budget"} \
+        ${LANE_REGISTRY_REMOTE:+--remote "$LANE_REGISTRY_REMOTE"} 2>>"${3:-/dev/null}")"
   _start_rc=$?
   id="$(printf '%s\n' "$id" | tail -1)"
-  # ⛔ A NON-ZERO `start` IS NOT A HANDLE. `6` (LOCAL_ONLY) still prints the id — it wrote this box's copy
-  # and failed to push — which is exactly the case where a beat could never renew a shared lease. Keep the
-  # id (the local record IS real and can still be closed), but say so.
+  # ⛔ A NON-ZERO `start` IS NOT A HANDLE EXCEPT `6` (LOCAL_ONLY). `7` (PERSIST_FAILED) means neither
+  # local witness nor remote ref was persisted — adopting an unpersisted id would spawn a doomed beat loop.
   if [ "$_start_rc" != "0" ]; then
-    echo "[lane-registry] WARN $label: start exited $_start_rc (6 = written here, NOT pushed — peers cannot see this lane until it is) — id=$id" >> "${3:-/dev/null}"
+    echo "[lane-registry] WARN $label: start exited $_start_rc (6 = written here, NOT pushed; 7 = PERSIST_FAILED — peers cannot see this lane until pushed) — id=$id" >> "${3:-/dev/null}"
   fi
+  case "$_start_rc" in
+    0|6) : ;;
+    *) LANE_ID=""; return 0 ;;
+  esac
   case "${id:-}" in
     ''|UNMEASURED*|*[!A-Za-z0-9._-]*) echo "[lane-registry] WARN $label: start produced no usable id (got '${id:-}') — this lane is INVISIBLE to lane.list" >> "${3:-/dev/null}"; LANE_ID=""; return 0 ;;
   esac
@@ -5295,17 +5394,20 @@ lane_registry_begin() {
   return 0
 }
 
-# lane_registry_end <lane-id> <rc> <label> <log> — the TERMINAL record. Never changes the caller's rc.
+# lane_registry_end <lane-id> <rc> <label> <log> [reason_override] [timeout_override] — the TERMINAL record.
+# Never changes the caller's rc.
 # ⛔ THE VERDICT IS `DONE` ONLY WHEN ALL THREE HOLD: the agent really started, no bound ended it, and it
 # exited 0. A bound-killed or refused spawn recorded as DONE is the FALSE-DEATH defect in reverse — the
 # fleet would stop re-dispatching a lane that produced nothing.
 lane_registry_end() {
-  local id="$1" rc="$2" label="$3" log="$4" sh py why verb erc
+  local id="$1" rc="$2" label="$3" log="$4" reason_override="${5:-}" timeout_override="${6:-}" sh py why verb erc
   [ -n "${id:-}" ] || return 0
   sh="$(lane_registry_path)" || return 0
   py="$(lane_registry_py)" || return 0
   why=""
-  if [ "${AGENT_STARTED:-0}" != "1" ]; then
+  if [ -n "$reason_override" ]; then
+    why="$reason_override"
+  elif [ "${AGENT_STARTED:-0}" != "1" ]; then
     why="agent-never-started:rc=$rc"
   elif [ -n "${AGENT_BOUND_VERDICT:-}" ]; then
     why="bound:$AGENT_BOUND_VERDICT"
@@ -5353,9 +5455,13 @@ lane_registry_end() {
   # something else entirely — this suite's own header records the same defect turning three checks green
   # on an empty file.
   if [ "$verb" = "done" ]; then
-    "$py" "$sh" done --lane-id "$id" "${artargs[@]}" --exit-code "${rc:-0}" >/dev/null 2>>"$log"
+    "$py" "$sh" done --lane-id "$id" "${artargs[@]}" --exit-code "${rc:-0}" \
+      ${LANE_REGISTRY_REMOTE:+--remote "$LANE_REGISTRY_REMOTE"} \
+      ${timeout_override:+--timeout "$timeout_override"} >/dev/null 2>>"$log"
   else
-    "$py" "$sh" fail --lane-id "$id" --reason "$why" "${artargs[@]}" --exit-code "${rc:-1}" >/dev/null 2>>"$log"
+    "$py" "$sh" fail --lane-id "$id" --reason "$why" "${artargs[@]}" --exit-code "${rc:-1}" \
+      ${LANE_REGISTRY_REMOTE:+--remote "$LANE_REGISTRY_REMOTE"} \
+      ${timeout_override:+--timeout "$timeout_override"} >/dev/null 2>>"$log"
   fi
   erc=$?
   case "$erc" in
@@ -5377,7 +5483,7 @@ lane_registry_beat() {
   ( trap 'kill "$s" 2>/dev/null; exit 0' TERM INT
     while kill -0 "$pid" 2>/dev/null; do
       sleep "$every" & s=$!; wait "$s" 2>/dev/null
-      "$py" "$sh" beat --lane-id "$id" >/dev/null 2>>"$log" || true
+      "$py" "$sh" beat --lane-id "$id" ${LANE_REGISTRY_REMOTE:+--remote "$LANE_REGISTRY_REMOTE"} >/dev/null 2>>"$log" || true
     done ) >/dev/null 2>&1 &
   LANE_BEAT_PID=$!
   return 0
