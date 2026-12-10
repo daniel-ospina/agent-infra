@@ -1757,8 +1757,11 @@ Three mechanisms, and mtime models only the third:
    lane is working hard.
 2. **A lane that finished without a verdict any reader recognised was indistinguishable from a
    crash.** `lane-bound.sh` had been writing one all along — see 13.3.
-3. **Real death** — the completion watchdog's `[task] sub-agent (pid N) completed but did not exit
-   within 15s — killing (completion watchdog)` line, a provider stall, or a true hang.
+3. **Real death** — a mid-work crash, OOM-kill, provider stall, or true hang. *(Note: the sub-agent
+   completion watchdog's `[task] sub-agent (pid N) completed but did not exit within 15s — killing
+   (completion watchdog — session_end already emitted; reaping post-completion cleanup hang)` line in
+   `extensions/builtin-tools/index.ts` fires ONLY after `session_end` has been emitted to reap a
+   post-completion cleanup hang, so it is **not** a mid-work real death; #4415.)*
 
 ### 13.2 The states, in the vocabulary of §1
 
@@ -1906,7 +1909,7 @@ CORROBORATED.** `lane-bound.sh` sets `V_RC=na` **unconditionally** in `watch` mo
 `V_RC=na` assignment), and `watch` is the mode `spawn-gate.sh`'s `run_agent` uses for **every**
 lane/fixer/worker; `run` mode — the only one that puts the child's real status on the bound line —
 is never used by the fleet. In `watch` mode a lane that **completed** and a lane that **crashed / was
-OOM-killed / was killed by the completion watchdog's 15 s TERM→KILL** write the *identical*
+OOM-killed / died to an external signal** write the *identical*
 `verdict=finished rc=na`. Accepting `na` on its own therefore makes the `rc` conjunct **inert for the
 axis's entire production population** and publishes `finished` for a crashed lane.
 
@@ -1924,7 +1927,7 @@ that line (`parse_runner_line` → `LogRead.runner_rc`):
 | `rc=na` | **present, but naming another incarnation** | **`unknown`** — the witness is not this lane's (`runner-rc-unbound` in `detail`) |
 | `rc=na` | **present, but its `pid=` is unusable** (`0x1f`, `?`, empty, over-long) | **`unknown`** — a line EXISTS but names no incarnation (`runner-pid-unreadable` in `detail`), and it is never adopted |
 | `rc=na` | **a `[timeout] agent` line with NO `pid=` token at all** (a truncated or garbled write) | **not a launcher report** — it is skipped, so an earlier readable line still corroborates; it never shadows the witness and never claims a pid token existed |
-| `rc=na` | the COMPLETION WATCHDOG's line — `[task] sub-agent (pid N) completed but did not exit within 15s — killing (completion watchdog)` (`extensions/builtin-tools/index.ts`) | **absent to this parser, for a different reason**: it carries no `[timeout] agent` marker at all, so it is never a candidate. (An earlier revision of this row quoted that line with a `[timeout] agent` prefix — a shape **no producer writes** — and attributed its skip to the missing `pid=`, which is the wrong guard) |
+| `rc=na` | the sub-agent COMPLETION WATCHDOG's line — `[task] sub-agent (pid N) completed but did not exit within 15s — killing (completion watchdog — session_end already emitted; reaping post-completion cleanup hang)` (`extensions/builtin-tools/index.ts`, a post-`session_end` cleanup reap, not a mid-work crash) | **absent to this parser, for a different reason**: it carries no `[timeout] agent` marker at all, so it is never a candidate. (An earlier revision of this row quoted that line with a `[timeout] agent` prefix — a shape **no producer writes** — and attributed its skip to the missing `pid=`, which is the wrong guard) |
 | `rc=na` | present but its `rc` is **unreadable** (not a 1–3 digit status, e.g. `0x0`, `exit:0`, a runaway token) | **`unknown`** (`finished-rc-uncorroborated`, and `detail` names `runner-rc-unreadable`) — an unreadable status is not a negative fact, and it is **not** the same fact as an absent line |
 | `rc=7` | (not consulted) | **`no-verdict`** (`bound-finished-rc:7`) |
 | `rc=` **present but unreadable** (`0x0`, a runaway token, …) | (not consulted) | **`unknown`** (`finished-rc-unreadable`, `detail` says the `rc=` was **PRESENT and UNREADABLE**) |
@@ -1999,8 +2002,8 @@ once the tree is gone, so only `child == root` remains). It proves the verdict c
 process with that PID NUMBER, not from THIS dispatch: `lane.sh` appends
 (`logs/lane-$N.log`, `tee -a`, never truncated), so a re-dispatched lane leaves the
 previous dispatch's `VERDICT … pid=` in the tail, and if the new dispatch draws a recycled
-pid and is killed hard (no bound line, no launcher line — the completion-watchdog shape
-§13.1 ranks as mechanism 3) the lane publishes **`finished` with work lost and nobody
+pid and is killed hard (no bound line, no launcher line — an OOM-kill or external SIGKILL of
+the kind §13.1 ranks as mechanism 3) the lane publishes **`finished` with work lost and nobody
 re-dispatching it**. The surface already holds the one fact that would settle it — the
 caller's `--start-seconds` — but it is used only to fence the LIVE `probe`, never the bound
 line, and no producer writes an incarnation or a start time onto that line. The launcher's
