@@ -90,6 +90,13 @@ if [ "${1:-}" = "vm" ] && [ "${2:-}" = "exec" ]; then
   IFS= read -r _dropped || true
   root=""
   while IFS='=' read -r l p; do [ "$l" = "$label" ] && root="$p"; done <<< "$boxes"
+  # STUB_BG_BOXES: "label=path" pairs for the CANONICAL lane-log root
+  # (`<account-home>/orchestrator/bg`, written by `nonblocking-dispatch.sh`). Its DEFAULT IS A
+  # GUARANTEED-ABSENT PATH, so every pre-#4387 case keeps scanning the legacy root alone and no case
+  # can accidentally read a live `~/orchestrator/bg` on the host running the suite.
+  bg=""
+  while IFS='=' read -r l p; do [ "$l" = "$label" ] && bg="$p"; done <<< "${STUB_BG_BOXES:-}"
+  [ -n "$bg" ] || bg="${STUB_Q:?}/no-bg-$label"
   args=("$@")
   # Retarget the root ARGUMENT to this label's OWN fixture root. The tool passes the root as an
   # argument (never interpolated into the script text) precisely so a stub can retarget it per box —
@@ -97,6 +104,10 @@ if [ "${1:-}" = "vm" ] && [ "${2:-}" = "exec" ]; then
   # not by index: an index-based version silently stopped matching when an argument was added.
   for i in "${!args[@]}"; do
     [ "${args[$i]}" = "${LANE_ARTIFACT_ROOT:-}" ] && args[$i]="$root"
+    # ⛔ ONLY WHEN THE TOOL ACTUALLY PASSED ONE. With `LANE_ARTIFACT_BG_ROOT` unset the tool passes an
+    # EMPTY argv slot (production lets the box resolve the account home), and matching empty would
+    # clobber the `--since` slot, which is empty on most invocations.
+    if [ -n "${LANE_ARTIFACT_BG_ROOT:-}" ] && [ "${args[$i]}" = "$LANE_ARTIFACT_BG_ROOT" ]; then args[$i]="$bg"; fi
   done
   # Simulate a TRUNCATED transfer: drop the last 8 base64 chars of the PAYLOAD, keeping the status line.
   # ⛔ The previous version used `$"\n"` (locale quoting) instead of `$'\n'`, so the pattern never
@@ -234,6 +245,13 @@ pi-cell-3=$Q/box-b
 pi-cell-4=$Q/box-c"
 export STUB_DEAD=""
 export LANE_ARTIFACT_ROOT="$Q/never-used"   # the stub retargets it per box
+# ⛔ THE BG ROOT IS PART OF THE CONTRACT NOW (`logs` searches it first), so it must be pinned GLOBALLY,
+# exactly like LANE_ARTIFACT_ROOT: unpinned it is EMPTY, which in production means "ask the box for the
+# account home" — and on the host running this suite that would scan the REAL ~/orchestrator/bg, which
+# is neither hermetic nor deterministic. Exported (not a `run`-prefix) because a prefix assignment is
+# not guaranteed to reach the `bash "$TOOL"` a FUNCTION spawns — see T50 for the same trap.
+export STUB_Q="$Q"
+export LANE_ARTIFACT_BG_ROOT="$Q/never-used-bg"
 
 run() { bash "$TOOL" "$@" 2>&1; }
 
