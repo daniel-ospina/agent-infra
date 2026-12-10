@@ -2086,6 +2086,16 @@ def _dispatch_remote(mods: Modules, args: Dict[str, Any], name: str, box: str,
         payload["refused"] = "usage"
         payload["note"] = "box must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ and may not begin with '-'"
         return True, payload
+    # ⛔ `kind` IS VALIDATED HERE, NOT LEFT TO argparse. A `kind="bogus"` reached argparse, which exits 2
+    # with an EMPTY stdout — and an empty stdout is indistinguishable from a transport that answered
+    # nothing, so the wrapper reported `AMBIGUOUS / retry_safe: false` for a request that never touched
+    # the wire, then sent the caller to a `verify` that could only answer "never reached launch". The
+    # LOCAL path already answers this input with a typed `usage`; the remote path now agrees.
+    if args.get("kind") not in (None, "", "bg", "prfix"):
+        payload["refused"] = "usage"
+        payload["kind"] = args.get("kind")
+        payload["note"] = "kind must be 'bg' or 'prfix' (nothing was dispatched)"
+        return True, payload
     brief = str(args["brief"])
     dispatch_id = secrets.token_hex(8)
     argv = ["dispatch", "--box", box, "--name", name, "--brief", brief,
@@ -2140,6 +2150,19 @@ def _dispatch_remote(mods: Modules, args: Dict[str, Any], name: str, box: str,
                 candidate = None
             if isinstance(candidate, dict):
                 parsed = candidate
+    if parsed is None and ran.rc == 2 and not ran.timed_out:
+        # ⛔ ARGPARSE'S EXIT 2 IS A USAGE ERROR, NOT AN UNKNOWN OUTCOME. It exits before any I/O, so
+        # `started: false` is a MEASURED fact here, and reporting AMBIGUOUS would both lie about the
+        # world and tell the caller not to retry a request that was simply malformed.
+        payload.update({
+            "refused": "usage",
+            "started": False,
+            "retry_safe": True,
+            "outcome": "usage",
+            "detail": ("remote_dispatch.py rejected the request before doing anything: %s"
+                       % ((ran.stderr or "").strip()[:400] or "no stderr")),
+        })
+        return True, payload
     if parsed is None:
         # ⛔ AMBIGUOUS, WITH THE DISPATCH ID AND THE EXACT NEXT ACTION. `retry_safe: false` is the whole
         # point: the launch may have started, and a blind retry is how one request becomes two lanes.

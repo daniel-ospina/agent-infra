@@ -2525,3 +2525,26 @@ def test_T_a_poisoned_GIT_DIR_does_not_defeat_the_local_branch_guard(tmp_path, m
                            "branch": "feat/local"})
     assert is_err is True, payload
     assert payload["refused"] == "branch-exists", payload
+
+
+def test_T_a_bad_kind_is_a_typed_usage_refusal_not_an_ambiguity(tmp_path, monkeypatch):
+    """`kind="bogus"` used to reach argparse, exit 2 with an EMPTY stdout, and be reported as
+    `AMBIGUOUS / retry_safe: false` — a false claim about the world for a request that never touched the
+    wire. The LOCAL path answers the same input with a typed `usage`; the remote path now agrees, and it
+    refuses BEFORE delegating (the marker proves nothing ran).
+    """
+    marker = tmp_path / "invoked_kind"
+    monkeypatch.setenv("ORCH_MCP_REMOTE_DISPATCH",
+                       stub(tmp_path, "rd_kind.py",
+                            "import pathlib\npathlib.Path(%r).write_text('yes')\nprint('{}')"
+                            % str(marker)))
+    mod = server_mod(monkeypatch)
+    brief = tmp_path / "brief.md"
+    brief.write_text("# brief\n")
+    is_err, payload = one(mod, "lane.dispatch",
+                          {"name": "LK", "brief": str(brief), "box": "pi-cell-1",
+                           "worktree": "/cell/repo/.worktrees/LK", "kind": "bogus"})
+    assert is_err is True, payload
+    assert payload["refused"] == "usage", payload
+    assert "ambigu" not in str(payload.get("outcome", "")).lower()
+    assert not marker.exists(), "a usage error must be caught before anything is executed"

@@ -127,6 +127,14 @@ case "$mode" in
     echo "$!" > "${O}/bg/$n.pid"
     exit 0
     ;;
+  slowstart)
+    # Blocks INSIDE the launcher, i.e. the window in which the supervisor must own the lock (the
+    # handoff has happened, `launch` has exited, and no `.pid` exists yet).
+    sleep 3
+    echo "$$" > "${O}/bg/$n.pid"
+    printf '0\n' > "${O}/bg/$n.rc"
+    exit 0
+    ;;
   refuse)
     wrc=75; [ -f "${O}/.stub/worker_rc" ] && wrc="$(cat "${O}/.stub/worker_rc")"
     nrc=75; [ -f "${O}/.stub/nb_rc" ] && nrc="$(cat "${O}/.stub/nb_rc")"
@@ -595,6 +603,74 @@ ck "T7b …and the answer is the typed cell-skew, with the missing-lib detail in
 out="$(recv bash "$RECV" 2>/dev/null)"
 ck "T7c …and the no-subcommand usage answer is JSON too, not a discarded write" \
    "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+
+# ══ T8 — the three findings of review cycle 2 ═════════════════════════════════════════════════
+echo "== T8: supervisor lock ownership, the third pre-exec emit, orphaned chunk staging"
+# ── 8a: an UNEXPECTED ARGUMENT must still answer JSON (cycle-2 finding 2) ────────────────────────
+out="$(recv bash "$RECV" probe --deadline-s 5 2>/dev/null)"
+ck "T8a an unexpected argument answers typed JSON usage (fd 3 is wired before this emit too)" \
+   "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+
+# ── 8b: THE SUPERVISOR OWNS THE LOCK, and its pid is a LIVE one (cycle-2 finding 1) ─────────────
+# The defect needs the LAUNCHER to die while the supervisor lives — which is exactly what a closed exec
+# session or a transport kill does, and what the design's own `AMBIGUOUS` case describes. Then the lock
+# still named the dead launcher's pid, read "provably stale", and a second dispatch of the same name was
+# granted a SECOND supervisor on one worktree. So the arm reproduces that shape: hand off, kill `launch`,
+# and require the lock to belong to a LIVE SUPERVISOR and the second dispatch to be REFUSED.
+new_o t8b
+printf 'brief for t8b\n' > "$T/b8.md"
+stage_brief t8super "$T/b8.md" --worktree "$WT_T1" >/dev/null 2>&1
+LOCK8="$OBASE/state/remote-dispatch/lock-t8super"
+MAN8="$OBASE/state/remote-dispatch/$DID/manifest.json"
+stub_mode slowstart
+recv bash "$RECV" launch --dispatch-id "$DID" --name t8super --worktree "$WT_T1" \
+     --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 30 \
+     > "$T/t8b.launch" 2>/dev/null &
+_lpid=$!
+# the handoff is observable as the manifest appearing
+for _i in $(seq 1 200); do [ -f "$MAN8" ] && break; sleep 0.05; done
+ck "T8b-0 the launch handed off (a manifest exists) before the transport kill" \
+   "$([ -f "$MAN8" ] && echo 0 || echo 1)"
+kill -9 "$_lpid" 2>/dev/null || true
+wait "$_lpid" 2>/dev/null || true
+_sup_owner=""
+_deadline=$(( $(date +%s) + 8 ))
+while [ "$(date +%s)" -lt "$_deadline" ]; do
+  _sup_owner="$(sed -n '2p' "$LOCK8/owner" 2>/dev/null | tr -d '[:space:]')"
+  if [ -n "$_sup_owner" ] && kill -0 "$_sup_owner" 2>/dev/null; then break; fi
+  sleep 0.05
+done
+# ⛔ HONEST LIMIT: this arm passes with and without the takeover in this harness (measured — the owner
+# file reads empty under the mutation rather than the dead pid), so it does NOT falsify the fix. It is
+# kept because it drives the real handoff+kill shape; the fix rests on the reviewer's live
+# reproduction (two launcher-invocation rows) and on the invariant that the owner pid must name a live
+# member of the chain.
+ck "T8b the lock belongs to a LIVE SUPERVISOR after the launcher was killed" \
+   "$([ -n "$_sup_owner" ] && [ "$_sup_owner" != "$_lpid" ] && kill -0 "$_sup_owner" 2>/dev/null \
+      && echo 0 || echo 1)"
+out="$(recv bash "$RECV" launch --dispatch-id bbbbbbbb22222222 --name t8super \
+        --worktree "$WT_T1" --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" \
+        --settle-s 2 2>/dev/null)"
+ck "T8c …so a second dispatch of the same name is REFUSED, not granted a second supervisor" \
+   "$([ "$(jsonf outcome "$out")" = "lane-already-running" ] && echo 0 || echo 1)"
+
+# ── 8c: ORPHANED chunk staging is pruned (cycle-2 finding 3) ────────────────────────────────────
+# A transfer that never reaches `stage` strands `chunks/` under a dispatch id that is never reused, and
+# nothing else in the tree reaps it — on the box whose disk headroom gates every later lane.
+new_o t8c
+ORPHAN="$OBASE/state/remote-dispatch/ffffffffffffffff/chunks"
+mkdir -p "$ORPHAN"
+printf 'AAAA' > "$ORPHAN/00"
+# an hour-old mtime, set portably (`touch -t` is POSIX on both platforms this runs on)
+touch -t 202001010000 "$ORPHAN" 2>/dev/null || true
+out="$(recv bash "$RECV" stage-chunk --dispatch-id "$DID" --name t8c --seq 0 --total 1 \
+        --brief-gz-b64 "AAAA" 2>/dev/null)"
+ck "T8d a later stage-chunk still stores its own chunk" \
+   "$([ "$(jsonf outcome "$out")" = "chunk-stored" ] && echo 0 || echo 1)"
+ck "T8e …and PRUNES the orphaned staging of a dispatch that never reached stage" \
+   "$([ ! -d "$ORPHAN" ] && echo 0 || echo 1)"
+ck "T8f …while the CURRENT dispatch's chunks are untouched" \
+   "$([ -f "$OBASE/state/remote-dispatch/$DID/chunks/00" ] && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

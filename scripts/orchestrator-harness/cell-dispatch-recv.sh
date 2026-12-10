@@ -179,6 +179,52 @@ _recv_resolve() {
   if [ -n "$_RECV_HARNESS" ]; then export RECV_HARNESS_DIR="$_RECV_HARNESS"; fi
 }
 
+# ── prune orphaned STAGING (a transfer that never reached `stage`) ───────────────────────────
+# ⛔ CLEANING `chunks/` INSIDE `stage` IS NOT ENOUGH. The host transfers chunks and THEN calls `stage`;
+# if the transport dies, a chunk is refused, or the host is killed between the two, up to
+# `64 x 40000` base64 chars (~1.9 MB) are stranded under a `dispatch_id` that is minted fresh on every
+# attempt and therefore never reused. The receiver would leak that on the constrained box whose disk
+# headroom gates every subsequent lane. So `stage-chunk` prunes OTHER dispatch dirs' stale staging first,
+# bounded two ways (age and a hard count) and never touching the current dispatch or a live lock.
+_recv_prune_staging() {
+  local base now_epoch cutoff victim
+  base="$(_state_base)"
+  [ -d "$base" ] || return 0
+  now_epoch="$(date +%s 2>/dev/null || printf '0')"
+  case "$now_epoch" in ''|*[!0-9]*|0) return 0 ;; esac
+  cutoff=$((now_epoch - 3600))
+  # The candidate list is produced by python3 (one bounded directory listing + mtime), so there is no
+  # `stat -c`/`date -d` and no unbounded shell walk.
+  for victim in $(python3 - "$base" "$DISPATCH_ID" "$cutoff" <<'PYP'
+import os, sys
+base, current, cutoff = sys.argv[1], sys.argv[2], int(sys.argv[3])
+try:
+    names = sorted(os.listdir(base))
+except OSError:
+    names = []
+shown = 0
+for name in names:
+    if name == current or name.startswith("lock-"):
+        continue
+    chunks = os.path.join(base, name, "chunks")
+    if not os.path.isdir(chunks):
+        continue
+    try:
+        st = os.lstat(chunks)
+    except OSError:
+        continue
+    if st.st_mtime < cutoff:
+        sys.stdout.write(chunks + "\n")
+        shown += 1
+        if shown >= 32:      # hard bound: at most 32 removals per call
+            break
+PYP
+  ); do
+    case "$victim" in "$base"/*/chunks) rm -rf "$victim" 2>/dev/null || true ;; esac
+  done
+  return 0
+}
+
 # ── per-dispatch state directory ───────────────────────────────────────────────────────────────
 # mode 0700 dir, 0600 files, and a REFUSAL (never a follow) when `$O/state` or the dispatch dir is a
 # symlink — the attack is a symlink planted in a shared state root redirecting our 0600 writes.
@@ -417,7 +463,10 @@ while [ $# -gt 0 ]; do
     --brief-path) BRIEF_PATH="${2:-}"; shift 2 ;;
     --o) OPT_O="${2:-}"; shift 2 ;;
     --o-work) OPT_OW="${2:-}"; shift 2 ;;
-    *) _emit s:outcome "usage" s:detail "unexpected argument: $1"; exit 2 ;;
+    # ⛔ fd 3 IS NOT WIRED YET AT THIS POINT (the per-subcommand `exec 3>&1 1>&2` comes later), so an
+    # unexpected argument used to be written to a CLOSED descriptor and discarded — the host then read
+    # "the cell did not answer" instead of "unexpected argument: …".
+    *) exec 3>&1 1>&2; _emit s:outcome "usage" s:detail "unexpected argument: $1"; exit 2 ;;
   esac
 done
 
@@ -492,6 +541,7 @@ if [ "$SUB" = "stage-chunk" ]; then
   [ -n "$BRIEF_B64" ] || { _emit s:outcome "usage" s:detail "chunk data is empty"; exit 2; }
   [ "${#BRIEF_B64}" -le 40000 ] || { _emit s:outcome "usage" s:detail "chunk exceeds 40000 base64 chars"; exit 2; }
   case "$BRIEF_B64" in *[!A-Za-z0-9+/=]*) _emit s:outcome "usage" s:detail "chunk is not base64"; exit 2 ;; esac
+  _recv_prune_staging
   mkdir -p "$DSTATE/chunks" 2>/dev/null || { _emit s:outcome "cannot-verify" s:detail "chunks dir not creatable"; exit 78; }
   [ -L "$DSTATE/chunks" ] && { _emit s:outcome "cannot-verify" s:detail "chunks dir is a symlink"; exit 78; }
   _cp="$DSTATE/chunks/$(printf '%02d' "$SEQ")"
@@ -795,8 +845,13 @@ print(int(time.time() - st.st_mtime))
       return 1
     fi
   fi
-  # Provably stale: dead owner pid AND dead unit/session. Reclaim atomically with `mv`, so only ONE
-  # racing process can win the rename and retry `mkdir`.
+  # Provably stale: the owner pid is DEAD.
+  # ⛔ THE OWNER PID MUST BE THE LIVE MEMBER OF THE CHAIN, AND THE SUPERVISOR TAKES IT OVER. `launch`'s
+  # process EXITS at the handoff, and `_run` (a different pid, in a different session) owns the lock from
+  # then on — so an owner file that still named the launcher's pid read "provably stale" for a dispatch
+  # that was merely mid-startup, and a second dispatch of the same name reclaimed it and ran a SECOND
+  # supervisor on one worktree. `_run` therefore rewrites this file with its own pid the moment it
+  # establishes ownership (and refuses if the id it finds there is not its own).
   pid=""
   [ -f "$d/owner" ] && pid="$(sed -n '2p' "$d/owner" 2>/dev/null | tr -d '[:space:]')"
   case "$pid" in ''|*[!0-9]*) pid="" ;; esac
@@ -1100,6 +1155,21 @@ PY
   if ! _ensure_dispatch_dir; then
     _emit s:outcome "cannot-verify" s:detail "the per-dispatch state dir is not creatable under $O"
     exit 78
+  fi
+  # ⛔ THE SUPERVISOR OWNS THE LOCK FROM HERE, AND SAYS SO. `launch` is about to exit; if the lock kept
+  # naming the launcher's pid it would read "provably stale" the moment that pid died, and a second
+  # dispatch of the same name would reclaim it while THIS supervisor was still starting its launcher —
+  # two supervisors, one worktree, one branch, one flat `$O/bg/<name>.*` (the duplicate-launch class).
+  # The id check is the other half: a lock that names a DIFFERENT dispatch means ours was reclaimed, and
+  # this run must not write another run's state.
+  _lock_owner_id="$(_lock_owner)"
+  if [ -n "$_lock_owner_id" ] && [ "$_lock_owner_id" != "$DISPATCH_ID" ]; then
+    _emit s:outcome "lane-already-running" s:detail "the launch lock now belongs to another dispatch"
+    exit 5
+  fi
+  if [ -d "$(_lock_dir)" ]; then
+    ( umask 077; printf '%s\n%s\n' "$DISPATCH_ID" "$$" > "$(_lock_dir)/owner" ) 2>/dev/null || true
+    LOCK_OWNER_PID="$$"
   fi
   trap '_run_write_sentinel' EXIT
 
