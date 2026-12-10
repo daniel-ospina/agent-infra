@@ -9,7 +9,7 @@
  */
 import { execSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync, readlinkSync, readFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { ok, equal } from "node:assert/strict";
 
@@ -39,6 +39,7 @@ import repoFreshness, {
 // #1245: the recovery primitive + the guard's disorder reader are read-only
 // imports here — this suite pins that NEITHER is changed for other-repo use.
 import { tryLosslessRecover } from "./auto-sync.js";
+import { lockDir } from "./shared/branch-ownership.mjs";
 import { readHubDisorder } from "./main-worktree-guard/classify-git.mjs";
 
 let passed = 0, failed = 0;
@@ -56,11 +57,21 @@ function section(name: string) { console.log(`\n${name}:`); }
 
 // ── fixture helpers ─────────────────────────────────────────────────────
 const TMP_DIRS: string[] = [];
+const PREV_AGENT_LOCKS_DIR = process.env.AGENT_LOCKS_DIR;
+process.on("exit", () => {
+  if (PREV_AGENT_LOCKS_DIR === undefined) delete process.env.AGENT_LOCKS_DIR;
+  else process.env.AGENT_LOCKS_DIR = PREV_AGENT_LOCKS_DIR;
+});
 function tmpDir(name: string): string {
   const d = mkdtempSync(join(tmpdir(), `rf-${name}-`));
   TMP_DIRS.push(d);
   return d;
 }
+// #4413 (split from #2833 Comment 1a): isolate repo locks into a per-run temp
+// directory BEFORE any tryLosslessRecover() or freshnessTick() call so this
+// suite never touches live ~/.pi/agent/locks.
+const TEST_LOCKS_DIR = tmpDir("locks");
+process.env.AGENT_LOCKS_DIR = TEST_LOCKS_DIR;
 function sh(cmd: string, cwd: string): string {
   return execSync(cmd, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
@@ -1262,6 +1273,13 @@ await test("Gap 2: the mid-session interval tick recovers a checkout stranded AF
     if (prevDisabled === undefined) delete process.env.AGENT_REPO_FRESHNESS_DISABLED; else process.env.AGENT_REPO_FRESHNESS_DISABLED = prevDisabled;
     if (prevWarn === undefined) delete process.env.AGENT_REPO_FRESHNESS_MODE; else process.env.AGENT_REPO_FRESHNESS_MODE = prevWarn;
   }
+});
+
+// ── #4413 lock isolation guard ──────────────────────────────────────────
+section("#4413 lock isolation");
+await test("lockDir resolves to per-run temp dir, never live ~/.pi/agent/locks", () => {
+  equal(lockDir(), TEST_LOCKS_DIR, `expected isolated lockDir ${TEST_LOCKS_DIR}, got ${lockDir()}`);
+  ok(lockDir() !== join(homedir(), ".pi", "agent", "locks"), "must never target live ~/.pi/agent/locks");
 });
 
 // ── cleanup + summary ───────────────────────────────────────────────────
