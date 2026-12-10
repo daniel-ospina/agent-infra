@@ -1923,7 +1923,7 @@ You are a FRESH-CONTEXT code reviewer for $OR. Review PR #$PR (branch $BR). Repo
     gh pr view $PR --repo $OR --json title,body,files
     gh pr diff $PR --repo $OR
 Read the changed files IN FULL at the PR head (\`git show origin/$BR:<path>\`), not just the diff hunks. Read skills/code-review/SKILL.md for the discipline.
-Report ONLY HIGH-confidence real issues: correctness bugs; security (injection/auth bypass/secrets); VACUOUS tests (would pass on the pre-fix code — prove it); scope/claim mismatch; regressions; fail-open paths; repo-rule violations — especially a NEW test file missing from config/ci-surfaces.yml (the manifest-integrity leg fails and the file is never selected).
+Report ONLY HIGH-confidence real issues: correctness bugs; security (injection/auth bypass/secrets); VACUOUS tests (would pass on the pre-fix code — prove it); an UNDELIVERED functional deliverable (behaviour the PR claims and the diff does not implement — NEVER PR-body phrasing, count wording, or a commit-message nit); regressions; fail-open paths; repo-rule violations — especially a NEW test file missing from config/ci-surfaces.yml (the manifest-integrity leg fails and the file is never selected). An internal code or test COMMENT, a non-contract docstring, inline review-cycle provenance, a restated count or commit-message wording is NON-BLOCKING (P3) — report it, do not rank it above P3.
 ⛔ NON-VACUITY IS PART OF YOUR VERDICT (agent-infra#3442), not an optional courtesy. Your comment MUST carry a \`## MUTATION ATTRIBUTION\` block: for every assertion the diff ADDS or CHANGES, name the edit that reverts the behaviour and the row that goes RED — the block above (brief-gate.sh --section reviewer) states the shape and the three rules. If the diff adds no assertion, write \`NO NEW ASSERTIONS: <why>\`. A CLEAN verdict without that block is INCOMPLETE, and \`record-review.sh\` will refuse to mint the record (exit 3) — so the merge cannot happen. An assertion whose value cannot vary under ANY mutation of the diff is a FINDING: make it reachable or delete it.
 TEST EXECUTION IS NOT AVAILABLE TO YOU. Your cwd is the main checkout and it has NO \`.venv\`. Do NOT go looking for an interpreter:
   ⛔ NEVER run \`find\`, \`rg\`, \`du\`, \`mdfind\` or a recursive \`ls\` outside the repository root — above all never under \`$HOME\`, \`/Users\`, \`/private/tmp\`. A \`find\` over the home directory BLOCKS for many minutes (measured: >120s cold, ~25 min under load) and has burned entire 30-minute review budgets, returning NO verdict at all.
@@ -1934,12 +1934,24 @@ Bound every command: explicit paths, \`-maxdepth\`, and never run the whole suit
 ## REQUIRED: post your review as a PR comment (this is the merge-gate audit artifact)
 Write your review to a file, then:
     gh pr comment $PR --repo $OR --body-file <your-review-file>
-Your comment MUST state the outcome plainly and MUST NOT contain an unresolved assertion. Forbidden phrases in a CLEAN comment: "issues remain", "NOT CLEAN", "requires human attention", "auto-fix stalled/failed/reached cap".
+Your comment MUST state the outcome plainly and MUST NOT contain an unresolved assertion. Forbidden phrases in a CLEAN comment: "issues remain", "N issues remain", "unresolved issues", "NOT CLEAN", "requires human attention", "auto-fix stalled/failed/reached cap".
+
+## SHAPE OF A CLEAN COMMENT — zero BLOCKING (P0-P2) findings (agent-infra#4384)
+A P3-only round is a CLEAN verdict, NOT an ISSUES verdict. Report the P3s, and do not let them read as
+an open finding: an \`ISSUES <n> P3\` verdict records an advisory and mints no clean record, so the PR is
+parked instead of merged. So when EVERY finding you have is P3 (or you have none), the comment you post
+must:
+  a) open with exactly:  Outcome: CLEAN (0 blocking findings)
+  b) list the P3 items under this heading:  ### Non-blocking notes (P3)
+     and never write "N issues remain", "unresolved issues" or "issues remain" anywhere in it
+  c) carry your \`## MUTATION ATTRIBUTION\` block (required for a clean record — the block above)
+  d) close with the CLEAN line below.
 
 ## FINAL MESSAGE — exactly one line:
     CLEAN <the comment URL that gh pr comment printed>
-  or, if you found real issues:
-    ISSUES <n> <P1|P2|P3>
+  for a CLEAN verdict — including a P3-only one (see the shape above), or, if you found BLOCKING
+  (P0-P2) issues:
+    ISSUES <n> <P0|P1|P2>
 ⛔ EXACTLY THOSE TWO FIELDS AND NOTHING AFTER THE RANK (agent-infra#4241). No prose, no parenthetical,
 no list of the ranks: the rank is judged from this line alone, by a machine, and any rank-shaped token
 on it OTHER THAN \`P3\` reads as BLOCKING (the safe direction — a false blocking costs a fixer round, a
@@ -1948,12 +1960,13 @@ blocking: the parser cannot tell a negated mention from a rank, so do not write 
 that can ever read as cosmetic is \`P3\` itself — \`P0\`, \`P1\`, \`P2\`, and any other \`P<digit>\` you might
 invent all block, so there is no spelling of "cosmetic" worth guessing at.
 ⛔ THE RANK ON THAT LINE IS WHAT DECIDES WHETHER YOUR FINDINGS AUTHORISE A PUSH (agent-infra#4241).
-It is the HIGHEST severity among the findings you are reporting, using the same P1/P2/P3 ranks your
-comment already assigns: \`P1\`/\`P2\` mean blocking (a fixer is dispatched and will push, which is
-correct) and \`P3\` means cosmetic only (recorded as an advisory: NO fixer, NO push, and a review
-record that was already good survives). Write \`ISSUES 2 P3\` for two prose nits and \`ISSUES 2 P1\` if
-either one is a real defect. ⛔ AN OMITTED RANK READS AS P1: if you are unsure, leave it off and the
-finding stays blocking — never write \`P3\` to avoid a fix.
+It is the HIGHEST severity among the findings you are reporting, using the same P0/P1/P2 ranks your
+comment already assigns: \`P0\`-\`P2\` mean blocking (a fixer is dispatched and will push, which is
+correct). The retired shape — \`ISSUES 2 P3\` for two prose nits — is kept ONLY as the fail-closed
+fallback: it records an advisory, mints no clean record and parks the PR, so do not use it. A P3-only
+round is a CLEAN verdict with the notes under \`### Non-blocking notes (P3)\` (see the shape above).
+⛔ AN OMITTED RANK READS AS P1: if you are unsure whether something blocks, emit \`ISSUES\` for it and
+the finding stays blocking — never write \`P3\` to avoid a fix.
 Do NOT modify code, commit, or merge.
 EOF
 # ⛔ THE ATTEMPT IS MARKED IN FLIGHT BEFORE THE REVIEWER STARTS (agent-infra#2971). Everything

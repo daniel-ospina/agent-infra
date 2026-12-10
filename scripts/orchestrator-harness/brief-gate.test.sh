@@ -2179,5 +2179,48 @@ done < "$CENSUS"
 
 
 echo
+echo "§K the SEVERITY RUBRIC and the ANNOTATION FINDINGS block (#4384) — one boundary, both roles"
+# ── WHAT THIS SECTION PINS. `P0/P1/P2` blocking and `P3` non-blocking were declared in both prompts
+# and DEFINED in neither, so a reviewer graded an internal comment `P2` to signal diligence and the
+# loop re-reviewed prose for six more cycles (measured: `#4363` rounds 5-7, `tortoise#15681` 10 of 13
+# commits). The rubric is the definition, and the fixer-side block is what stops a fixer actioning a
+# `P3` the reviewer already graded non-blocking. ONE assertion per functionality: the rubric is IN the
+# reviewer render (and carries the boundary + the override), it is BEFORE the non-vacuity block (which
+# must stay last), and the annotation block is SCOPED to the fixer role.
+rub_section() { bash "$GATE" "$@" 2>/dev/null; }
+rub_section --section reviewer > "$TMP/renderer-rubric.txt"
+rub_section --section fixer > "$TMP/renderer-annotation.txt"
+grep -qF 'SEVERITY RUBRIC' "$TMP/renderer-rubric.txt"; ck $? "the reviewer brief carries the SEVERITY RUBRIC (the rank is defined, not guessed)"
+grep -qF '### Non-blocking notes (P3)' "$TMP/renderer-rubric.txt"; ck $? "…and the shape a zero-blocking verdict is reported in (### Non-blocking notes (P3))"
+grep -qF 'internal code or test COMMENT' "$TMP/renderer-rubric.txt"; ck $? "…naming the non-blocking class by name: an internal code or test COMMENT"
+grep -qF 'UNDELIVERED functional deliverable' "$TMP/renderer-rubric.txt"; ck $? "…and the blocking side it must not be confused with: an UNDELIVERED functional deliverable"
+grep -qF 'docs/ops/**' "$TMP/renderer-rubric.txt"; ck $? "…plus the executable/protocol document paths that KEEP blocking force"
+grep -qF '**OVERRIDES:**' "$TMP/renderer-rubric.txt"; ck $? "…and the recorded override it carries (#1537), so the narrowing is findable at the point of adoption"
+# ⛔ ORDER IS A CONTRACT, NOT A PREFERENCE: `## MUTATION ATTRIBUTION` must stay LAST in the reviewer
+# render (§F truncates from its heading to build a brief complete in every other respect).
+rub_last="$(grep -n '^## ' "$TMP/renderer-rubric.txt" | tail -1 | cut -d: -f2-)"
+case "$rub_last" in *'MUTATION ATTRIBUTION'*) rub_order_ok=1 ;; *) rub_order_ok=0 ;; esac
+[ "$rub_order_ok" -eq 1 ]; ck $? "the rubric is spliced BEFORE the non-vacuity block (last section: ${rub_last})"
+grep -qF 'ANNOTATION FINDINGS' "$TMP/renderer-annotation.txt"; ck $? "the fixer brief carries ANNOTATION FINDINGS (fix blockers; leave a P3 alone)"
+grep -qF 'A fixer acts on BLOCKING findings' "$TMP/renderer-annotation.txt"; ck $? "…stating that only blocking findings are actioned"
+! grep -qF 'requirements above' "$TMP/renderer-annotation.txt"; ck $? "…with no positional claim about where the requirements sit (false in the generated brief)"
+! grep -qF 'in this brief' "$TMP/renderer-annotation.txt"; ck $? "…and no self-reference to text 'in this brief' (absent from the standalone render)"
+# SCOPE: the annotation block authorises leaving a finding alone, which is a fixer licence. A lane
+# opening new work and a reviewer grading a diff must not be handed it.
+for other in lane reviewer worker; do
+  rub_section --section "$other" > "$TMP/renderer-$other-scope.txt"
+  ! grep -qF '## ANNOTATION FINDINGS' "$TMP/renderer-$other-scope.txt"; ck $? "the ANNOTATION FINDINGS block stays OUT of --section $other (a non-fixer is not licensed to leave a finding alone)"
+done
+# Each standalone verb answers 0 and renders the same text the section splices — a second copy is how
+# two renderings drift, so the verb IS the section's source.
+rub_section --review-rubric-section > "$TMP/rubric-only.txt"
+grep -qF 'SEVERITY RUBRIC' "$TMP/rubric-only.txt"; ck $? "--review-rubric-section renders the rubric standalone (the verb review-pr.sh splices)"
+rub_section --annotation-fix-section > "$TMP/annotation-only.txt"
+grep -qF 'ANNOTATION FINDINGS' "$TMP/annotation-only.txt"; ck $? "--annotation-fix-section renders the annotation block standalone"
+# The blocks cannot cost the sections their admission (the gate cannot refuse its own advice).
+bash "$GATE" --check "$TMP/renderer-annotation.txt" fixer >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "the fixer render with the block still PASSES --check fixer (got $rc)"
+
+echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

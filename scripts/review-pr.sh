@@ -442,6 +442,31 @@ fi
 # one and not the other — is caught by the PRE-POST check below, which refuses (exit 11) rather than
 # posting. Keep the preflight to the one question that only it can answer.
 
+# ── THE SEVERITY RUBRIC — the same single source `--section reviewer` splices (#4384) ─────────────
+# `P0/P1/P2` blocking and `P3` non-blocking were declared in this prompt and defined nowhere, so a
+# reviewer graded an internal code comment `P2` to signal diligence and the loop re-reviewed prose
+# for six more cycles (`#4363` rounds 5-7; `tortoise#15681` 10 of 13 commits). `brief-gate.sh` owns
+# the definition, so the paid reviewer is handed the SAME text the harness reviewer is.
+# ⛔ A RENDER FAILURE HERE DOES NOT REFUSE THE REVIEW (unlike `--mutation-section`, whose absence
+# makes the record UNMINTABLE). The rubric is prompt guidance: a stale copy that cannot render it
+# costs precision in one prompt, never the attestation. So it falls back INLINE — the boundary is
+# still taught — instead of refusing a review the recorder could have recorded.
+REVIEW_RUBRIC_SECTION="$(bash "$BRIEF_GATE" --review-rubric-section 2>/dev/null)"
+if [ -z "${REVIEW_RUBRIC_SECTION//[[:space:]]/}" ]; then
+  REVIEW_RUBRIC_SECTION='## SEVERITY RUBRIC — code/contract vs internal annotation (agent-infra#4384)
+
+BLOCKING (P0/P1/P2): an executable bug, a fail-open or data-loss path, a security hole, a VACUOUS
+    test, a broken public API/CLI/MCP contract, an UNDELIVERED functional deliverable, or a WRONG
+    INSTRUCTION in an executable/protocol doc (AGENTS.md, templates/**, skills/**, .github/**,
+    .husky/**, enforcement/**, docs/ops/**, MEMORY.md, VENDOR.md, config/surface-manifest.yml,
+    config/ci-surfaces.yml) or in an operator runbook command.
+NON-BLOCKING (P3, never upgraded to look thorough): an internal code or test COMMENT that is
+    imprecise/stale/verbose or restates a count, a non-contract docstring, inline review-cycle
+    provenance, a commit-MESSAGE wording nit, or PR-body phrasing/count wording. Zero P0-P2 findings
+    => the verdict is CLEAN with the P3 items under `### Non-blocking notes (P3)`, never `ISSUES`.
+    Report the nit; the fixer will not be dispatched for it.'
+fi
+
 # ── 1) EVIDENCE: repo + head, from the PR object itself ───────────────────────
 # `env -u GH_REPO` is load-bearing, not hygiene: an ambient GH_REPO is a global
 # selector that makes gh answer about a repo nobody named (#2235/#2238), and the
@@ -1260,12 +1285,20 @@ loads, and name the rung you used:
 ⛔ NEVER use model="sonar-deep-research" or model="sonar-reasoning-pro": they cost
 \$5–40+ per call and require explicit human approval.
 
+$REVIEW_RUBRIC_SECTION
+
 ## What to report
 Only HIGH-confidence, real issues: correctness bugs; security (injection, auth
 bypass, secret leakage); VACUOUS tests (they would pass on the pre-fix code —
-prove it); a claim in the PR body the diff does not deliver; regressions;
-fail-open paths; and violations of the repo's own stated rules.
-Do NOT report style preferences, missing refactors, or "consider adding tests".
+prove it); an UNDELIVERED functional deliverable — behaviour the PR claims and the
+diff does not implement (NEVER a phrasing or count nit in the PR body, and never a
+commit-message wording); regressions; fail-open paths; and violations of the repo's
+own stated rules.
+Do NOT report style preferences, missing refactors, or "consider adding tests". And do
+NOT report, at any severity above P3, an internal code or test COMMENT, a non-contract
+docstring, inline review-cycle provenance, a restated count, or PR-body phrasing — the
+SEVERITY RUBRIC above places those in P3, and a P2 there buys a fixer round and a fresh
+review for prose.
 
 ## REQUIRED for a CLEAN verdict — the MUTATION ATTRIBUTION block (agent-infra#3442)
 The caller EXTRACTS this section from your output and publishes it in the review comment that

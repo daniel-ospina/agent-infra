@@ -1197,7 +1197,7 @@ IFS="$_fx_ifs"; set +f
 # defect this block removes, one level down.
 FIX_REVIEW_READ_RC=0
 FIX_REVIEW_LEAD="A fresh-context reviewer found real issues; the full review is the LAST comment in this file: $L-comments.txt — read it in full"
-FIX_REVIEW_FINDINGS_RE='^#{1,6}[[:space:]].*P[0-3]|\[P[0-3]\]'
+FIX_REVIEW_FINDINGS_RE='^#{1,6}[[:space:]].*P[0-2]|\[P[0-2]\]'
 gh pr view "$PR" --repo "$OR" --comments > "$L-comments.raw" 2>&1 || FIX_REVIEW_READ_RC=$?
 if [ "$FIX_REVIEW_READ_RC" -eq 0 ]; then
   cat "$L-comments.raw" > "$L-comments.txt"
@@ -1206,8 +1206,8 @@ if [ "$FIX_REVIEW_READ_RC" -eq 0 ]; then
     FIX_REVIEW_LEAD="⛔ THE PR CARRIES NO REVIEW COMMENT: the comment read succeeded but delivered an EMPTY findings file ($L-comments.txt says so on its first line), so this dispatch was not raised by reviewer findings — most likely by a failing check. Fix what the CI evidence names; if there is nothing to fix, say so plainly in your final message instead of manufacturing a change."
     echo "[fix $PR] WARN: the comment read succeeded but delivered NO content — $L-comments.txt is marked NOT-A-REVIEW and the brief no longer asserts a review that does not exist (#3608/#4190)" >> "$L.log"
   elif ! grep -qE "$FIX_REVIEW_FINDINGS_RE" "$L-comments.txt"; then
-    FIX_REVIEW_LEAD="the comment read SUCCEEDED and $L-comments.txt holds this PR's comments verbatim, but no findings heading ('### N. Px' or '[P1]') was DETECTED in it — read it and decide. If there is nothing to fix, say so plainly in your final message instead of manufacturing a change."
-    echo "[fix $PR] WARN: the comment read succeeded but no findings heading ('### N. Px' / '[P1]') was detected in $L-comments.txt — the brief no longer asserts findings it did not see (#4190 review F2)" >> "$L.log"
+    FIX_REVIEW_LEAD="the comment read SUCCEEDED and $L-comments.txt holds this PR's comments verbatim, but no findings heading ('### N. Px' or '[P1]', i.e. a BLOCKING P0-P2 one) was DETECTED in it — read it and decide. If there is nothing to fix, say so plainly in your final message instead of manufacturing a change."
+    echo "[fix $PR] WARN: the comment read succeeded but no findings heading ('### N. Px' / '[P1]', i.e. a BLOCKING P0-P2 one) was detected in $L-comments.txt — the brief no longer asserts findings it did not see (#4190 review F2)" >> "$L.log"
   fi
 else
   {
@@ -1245,7 +1245,11 @@ If the branch is behind \`origin/main\`, integrate it first (\`git fetch origin 
 **If this PR is CONFLICTING (mergeable=CONFLICTING), resolving the conflict IS the task** — GitHub reports it as unmergeable right now, so integrate \`origin/main\`, resolve every conflict hunk keeping both sides' intent, run the targeted tests, commit and push. If there are no review findings, the conflict is the whole job.
 ⛔ YOUR RESOLUTION IS A CONTENT CHANGE, SO A FRESH REVIEW IS OWED AT YOUR NEW HEAD AND THAT IS CORRECT — the review record is bound to the artifact the reviewer signed, and you have just changed the artifact. Do NOT try to make an older record "pass", do NOT hand-edit the record, and do NOT treat \`ai-review-gate\` going red as a defect to work around: re-binding a changed diff is exactly what the gate exists to refuse. (A base-only integration that leaves the normalized diff UNCHANGED is CARRIED, not re-reviewed — and YOUR push command below is what asks for it: it hands the record to the recorder's own carry arm, which re-binds it to your new head only when the reviewed content is byte-identical. If the ONLY thing that changed is the base, that is the whole story; say so in your final message instead of resolving code.)
 
-Apply a fix for EVERY finding (P3 notes: address or record explicitly). Requirements:
+Apply a fix for EVERY BLOCKING finding (P0-P2). A finding ranked \`P3\` is a non-blocking note: leave it
+alone and name it in your final message — DO NOT push a commit solely for a \`P3\` annotation nit, because
+that advances the head, invalidates the attestation and buys another review round for prose (agent-infra#4384).
+When a blocking finding is about an internal comment or docstring, the fix is DELETION of the wrong
+sentence, never an appended correction. Requirements:
 - Make the fix at the stated location, and add/adjust tests so they genuinely FAIL on the pre-fix code (prove non-vacuity where you can). ⛔ READ THE TEST SCOPE BLOCK ABOVE FIRST: a test that pins an incidental shape (a count, a line offset, an internal name, one letter of a lexicon) may be CORRECTED OR DELETED as the fix — stated with the behaviour it actually defends. What is NOT a fix is making the suite bigger to make a red go away, and an assertion is never weakened or deleted silently (agent-infra#4309).
 - Register any new test file in \`config/ci-surfaces.yml\` (correct surface) — verify with \`TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python tools/ci_selection.py --integrity\`.
 - Run the targeted tests: \`TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest <paths> -q -p no:cacheprovider\` (plus the sibling suites the review names). Never run the whole suite. Your worktree has its own \`.venv\` — use THAT one. ⛔ Never search the filesystem for an interpreter: no \`find\`/\`rg\`/\`du\` outside this worktree (a \`find\` under \`$HOME\` blocks for many minutes and has consumed whole agent budgets, producing no result). If \`.venv\` is genuinely missing here, run \`uv sync --extra embeddings --extra parity\` once.
