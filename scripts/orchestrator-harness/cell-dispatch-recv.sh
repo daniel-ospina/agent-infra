@@ -111,6 +111,10 @@ for _c in "${AGENT_INFRA_PATH:-}/scripts/lib/cell-home.sh" \
 done
 if [ -z "$_RECV_CAND" ]; then
   # A receiver that cannot find the ONE home derivation must not invent a home (cell-home.sh's rule).
+  # ⛔ `exec 3>&1 1>&2` MUST COME FIRST. Without it fd 3 is still closed, `_emit` writes nothing (bash:
+  # "3: Bad file descriptor"), and the ONE diagnosis an incomplete farm needs — "the farmed lib is
+  # absent" — is replaced at the host by "the cell did not answer", i.e. the wrong remedy.
+  exec 3>&1 1>&2
   _emit raw:protocol_version "null" s:outcome "cell-skew" \
         s:detail "cell-home.sh is not reachable beside the receiver (farmed lib absent) — refusing before any mutation"
   exit 78
@@ -365,7 +369,7 @@ _safe_name() {
 
 # ── argument parsing ─────────────────────────────────────────────────────────────────────────
 SUB="${1:-}"
-[ -n "$SUB" ] || { _emit s:outcome "usage" s:detail "no subcommand"; exit 2; }
+[ -n "$SUB" ] || { exec 3>&1 1>&2; _emit s:outcome "usage" s:detail "no subcommand"; exit 2; }
 shift 2>/dev/null || true
 
 DISPATCH_ID=""

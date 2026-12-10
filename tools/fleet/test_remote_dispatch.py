@@ -480,3 +480,44 @@ def test_vocabulary_and_link_contract_agree_with_server_py():
            [rx.pattern for _, rx in server.LINK_REFUSAL_CLASSES]
     assert rd.LINK_REFUSAL_DETAIL == server.LINK_REFUSAL_DETAIL
     assert rd.PEER_LOG_RE.pattern == server.PEER_LOG_RE.pattern
+
+
+# ── 11. the four defects the fresh-context review found (each gets a falsifier) ───────────────
+
+def test_verify_recv_path_is_validated_like_the_env_seam(tmp_path):
+    """`--recv-path` must not be an unvalidated executed path (review finding 3)."""
+    for bad in ("relative/cell-dispatch-recv.sh", "/tmp/../etc/cell-dispatch-recv.sh",
+                "/tmp/anything.sh"):
+        with pytest.raises(rd.Refusal) as exc:
+            rd.verify(_verify_args(recv_path=bad))
+        assert exc.value.outcome == "usage", bad
+
+
+def _verify_args(**kw):
+    base = dict(cmd="verify", box="pi-cell-1", name="lane-x", dispatch_id="aabbccdd11223344",
+                o="", recv_path="", json=True)
+    base.update(kw)
+    return type("A", (), base)
+
+
+def test_an_over_wide_brief_is_refused_naming_the_TRANSFER_ceiling(cmux, tmp_path):
+    """The two bounds are different numbers, and the refusal must name the one that bound it.
+
+    `BRIEF_MAX_BYTES` is the CELL's decompression cap; the wire carries
+    `CHUNK_MAX_CHARS × CHUNK_MAX_COUNT` base64 chars, i.e. ~1.92 MB of raw bytes. Before the fix an
+    incompressible brief just under the 2 MB cap was refused with "needs 67 chunks; the cap is 64",
+    which sends a caller to shrink a brief that already satisfied the documented cap.
+    """
+    assert rd.BRIEF_MAX_TRANSFER_BYTES == (rd.CHUNK_MAX_CHARS * rd.CHUNK_MAX_COUNT // 4) * 3
+    assert rd.BRIEF_MAX_TRANSFER_BYTES < rd.BRIEF_MAX_BYTES
+    # incompressible, over the wire bound but UNDER the documented brief cap
+    brief = tmp_path / "wide.md"
+    brief.write_bytes(os.urandom(rd.BRIEF_MAX_TRANSFER_BYTES + 10_000))
+    assert brief.stat().st_size < rd.BRIEF_MAX_BYTES
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_USAGE and payload["outcome"] == "brief-too-large", payload
+    detail = payload["detail"]
+    assert str(rd.BRIEF_MAX_TRANSFER_CHARS) in detail, detail
+    assert "chunks; the cap is" not in detail, "the refusal names the wrong limit: %r" % detail
+    # nothing crossed the wire for the transfer phases
+    assert cmux.for_sub("stage") == [] and cmux.for_sub("stage-chunk") == []

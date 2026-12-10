@@ -2495,3 +2495,33 @@ def test_T_the_refusal_vocabulary_matches_the_five_shell_declarers():
     assert (set(mod.DISPATCH_REFUSALS) - {2}) == (declared - {79}), (
         "the refusal table drifted from the declarers: table=%r declared=%r"
         % (sorted(set(mod.DISPATCH_REFUSALS)), sorted(declared)))
+
+
+def test_T_a_poisoned_GIT_DIR_does_not_defeat_the_local_branch_guard(tmp_path, monkeypatch):
+    """`GIT_DIR` OUTRANKS `-C`, so a scrubbed probe and an unscrubbed one measure DIFFERENT repos.
+
+    Measured with git: `GIT_DIR=<foreign>/.git git -C <wt> rev-parse --verify refs/heads/X` answers about
+    the FOREIGN repo. The remote probe was scrubbed and the local one was not, so a branch that exists in
+    the worktree read ABSENT locally while the (scrubbed) remote probe also read absent — neither refusal
+    arm fired and the dispatch proceeded, which is the guard failing open exactly where it exists to
+    refuse. Both probes now carry the same scrubbed env.
+    """
+    mod = server_mod(monkeypatch)
+    wt = _git_worktree(tmp_path)
+    # the branch exists ONLY in this worktree
+    subprocess.run(["git", "-C", str(wt), "branch", "feat/local"], check=True)
+    (tmp_path / "foreign").mkdir(exist_ok=True)
+    foreign = _git_worktree(tmp_path / "foreign")
+    brief = tmp_path / "brief.md"
+    brief.write_text("# brief\n")
+    o = tmp_path / "o"
+    (o / "bg").mkdir(parents=True)
+    monkeypatch.setenv("O", str(o))
+    monkeypatch.setenv("ORCH_MCP_DISPATCH", stub(tmp_path, "d_ok.py", "print('')"))
+    # a poisoned GIT_DIR pointing at the FOREIGN repo, which does NOT have the branch
+    monkeypatch.setenv("GIT_DIR", str(foreign / ".git"))
+    is_err, payload = one(mod, "lane.dispatch",
+                          {"name": "LG", "worktree": str(wt), "brief": str(brief),
+                           "branch": "feat/local"})
+    assert is_err is True, payload
+    assert payload["refused"] == "branch-exists", payload

@@ -105,6 +105,15 @@ PEER_LOG_RE = re.compile(r"(?P<path>(?:~|/)[^\s]*peer-links/[^\s]+)")
 BRIEF_MAX_BYTES = 2_000_000
 CHUNK_MAX_CHARS = 40_000
 CHUNK_MAX_COUNT = 64
+# ⛔ THE BRIEF CAP AND THE WIRE BOUND ARE TWO DIFFERENT NUMBERS, AND THEY DO NOT MEET. `BRIEF_MAX_BYTES`
+# is the CELL's decompression cap (the receiver refuses anything larger once expanded). The wire bound is
+# `CHUNK_MAX_CHARS * CHUNK_MAX_COUNT` base64 characters, and base64 inflates by 4/3 — so the largest
+# brief that can actually be CARRIED is about 1.92 MB. An incompressible brief between that and the
+# 2 MB cap used to be refused with a message blaming the chunk COUNT ("needs 67 chunks; the cap is 64"),
+# which names the wrong limit and sends a caller to shrink a brief that already satisfies the documented
+# cap. The transfer ceiling is therefore stated, named, and checked FIRST.
+BRIEF_MAX_TRANSFER_CHARS = CHUNK_MAX_CHARS * CHUNK_MAX_COUNT
+BRIEF_MAX_TRANSFER_BYTES = (BRIEF_MAX_TRANSFER_CHARS // 4) * 3
 DEFAULT_SETTLE_S = 5
 DEFAULT_DEADLINE_S = 360
 
@@ -632,6 +641,15 @@ def dispatch(args):
     sha = hashlib.sha256(data).hexdigest()
     blob = gzip.compress(data, 6)
     encoded = base64.b64encode(blob).decode("ascii")
+    # The wire bound, checked before chunking so the refusal names the limit that actually bound it.
+    if len(encoded) > BRIEF_MAX_TRANSFER_CHARS:
+        raise Refusal(EXIT_USAGE, "brief-too-large",
+                      "the gzipped brief base64-encodes to %d chars, over the transfer ceiling of %d "
+                      "(%d chunks x %d chars), which carries about %d raw bytes. %d bytes is the CELL's "
+                      "decompression cap, not the wire bound — a brief this large simply cannot be "
+                      "staged over this transport; split it or trim it"
+                      % (len(encoded), BRIEF_MAX_TRANSFER_CHARS, CHUNK_MAX_COUNT, CHUNK_MAX_CHARS,
+                         BRIEF_MAX_TRANSFER_BYTES, BRIEF_MAX_BYTES))
     chunks = [encoded[i:i + CHUNK_MAX_CHARS] for i in range(0, len(encoded), CHUNK_MAX_CHARS)]
 
     stage_common = ["--dispatch-id", dispatch_id, "--name", args.name, "--brief-sha256", sha]
@@ -653,9 +671,11 @@ def dispatch(args):
                           ["bash", recv, "stage"] + stage_common + ["--brief-gz-b64", chunks[0]],
                           PHASE_TIMEOUT_STAGE)
     else:
+        # The ceiling above makes this unreachable; it stays as the invariant's own guard, so the
+        # chunk count can never disagree with the receiver's `total <= 64` bound.
         if len(chunks) > CHUNK_MAX_COUNT:
             raise Refusal(EXIT_USAGE, "brief-too-large",
-                          "the compressed brief needs %d chunks; the cap is %d"
+                          "the compressed brief needs %d chunks; the transport bound is %d"
                           % (len(chunks), CHUNK_MAX_COUNT))
         for seq, chunk in enumerate(chunks):
             chunk_ran = _vm_exec(cmux, vm_id,
@@ -934,7 +954,17 @@ def verify(args):
         raise Refusal(EXIT_PRE_LAUNCH, "cmux-absent", "no `cmux` on PATH")
     resolved = _resolve_box(cmux, args.box)
     vm_id = resolved["vm_id"]
-    recv = args.recv_path or _locate_receiver(cmux, vm_id)
+    # ⛔ THE FLAG GOES THROUGH THE SAME DOOR AS THE ENV SEAM. `--recv-path` became an executed path with
+    # NO validation, which defeats the uid/ancestor-ownership chain that is this file's whole trust
+    # anchor: any caller could point `verify` at an arbitrary file on the cell.
+    if args.recv_path:
+        if not _HOST_PATH_OK.match(args.recv_path) or ".." in args.recv_path:
+            raise Refusal(EXIT_USAGE, "usage",
+                          "--recv-path must be an absolute path ending in %s with no '..'"
+                          % RECV_BASENAME)
+        recv = args.recv_path
+    else:
+        recv = _locate_receiver(cmux, vm_id)
     extra = ["--o", args.o] if args.o else []
     ran = _vm_exec(cmux, vm_id,
                    ["bash", recv, "verify", "--dispatch-id", args.dispatch_id,

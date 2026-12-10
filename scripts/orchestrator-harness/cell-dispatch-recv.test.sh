@@ -575,6 +575,27 @@ ck "T6e a cell with neither a user systemd bus nor tmux fails closed as detach-u
 ck "T6f …and released the lock, so the name is not wedged" \
    "$([ ! -d "$OBASE/state/remote-dispatch/lock-t6d" ] && echo 0 || echo 1)"
 
+# ══ T7 — the pre-subcommand refusal must still SPEAK (review finding 2) ═════════════════════════
+# A receiver that cannot find `cell-home.sh` refuses with `cell-skew` BEFORE any subcommand dispatch.
+# ⛔ That refusal used to `_emit` while fd 3 was still closed, so it wrote NOTHING and the host reported
+# "the cell did not answer" — replacing the one diagnosis an incomplete farm needs with a wrong remedy.
+# The arm is driven on an ISOLATED copy (no lib beside it, no AGENT_INFRA_PATH) so it takes that path.
+echo "== T7: the lib-absent refusal reaches the host as typed JSON"
+echo ""
+ISOLATED="$T/isolated"; mkdir -p "$ISOLATED"
+cp "$RECV" "$ISOLATED/"
+out="$(env -u AGENT_INFRA_PATH -u CELL_HOME HOME="$T/nohome" bash "$ISOLATED/cell-dispatch-recv.sh" probe 2>/dev/null)"
+ck "T7a a receiver with no reachable cell-home.sh still answers PARSEABLE JSON" \
+   "$(is_json "$out" && echo 0 || echo 1)"
+ck "T7b …and the answer is the typed cell-skew, with the missing-lib detail intact" \
+   "$([ "$(jsonf outcome "$out")" = "cell-skew" ] \
+      && case "$(jsonf detail "$out")" in *cell-home.sh*) true ;; *) false ;; esac \
+      && echo 0 || echo 1)"
+# The no-subcommand path is reached only when the lib IS present, so it runs on the fixture harness.
+out="$(recv bash "$RECV" 2>/dev/null)"
+ck "T7c …and the no-subcommand usage answer is JSON too, not a discarded write" \
+   "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ] || exit 1

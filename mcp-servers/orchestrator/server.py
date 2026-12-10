@@ -2213,8 +2213,14 @@ def _dispatch_local(mods: Modules, args: Dict[str, Any], name: str,
         # ⛔ `--` BEFORE THE REF, AND THE FULL REF. A bare `<branch>` argument is read by `ls-remote` as a
         # PATTERN, so `foo` also matches `feat/foo` and the guard refuses a dispatch that was free; and
         # without `--`, a branch named `--upload-pack=…` is an OPTION, not a ref.
+        # ⛔ BOTH PROBES CARRY THE SCRUBBED ENV. `GIT_DIR` OUTRANKS `-C` (measured: with
+        # `GIT_DIR=<foreign>/.git`, `git -C <worktree> rev-parse --verify refs/heads/X` answers about the
+        # FOREIGN repo — a branch that IS here reads absent and one that is NOT here reads present). The
+        # scrub was applied to `claimed` only, so the two probes could measure two different repositories
+        # and the guard then failed OPEN: `local_measured=True, local_has=False` plus a scrubbed
+        # `remote_exists=False` satisfies neither refusal arm, so the dispatch proceeded.
         exists = run(["git", "-C", worktree, "rev-parse", "--verify", "--quiet",
-                      "refs/heads/%s" % branch], timeout=30.0)
+                      "refs/heads/%s" % branch], timeout=30.0, env=env)
         claimed = run(["git", "-C", worktree, "ls-remote", "--heads", "origin", "--",
                        "refs/heads/%s" % branch], timeout=60.0, env=env)
         remote_exists = bool(claimed.stdout.strip()) if claimed.ok() else None
