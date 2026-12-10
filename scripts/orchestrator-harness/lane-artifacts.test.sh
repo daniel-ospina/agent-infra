@@ -280,6 +280,11 @@ n="$(ls "$Q/out3" | grep -c '^pi-cell-4-.*\.md$')"
 [ -n "$(ls "$Q/out3" | grep '^pi-cell-1-' || true)" ] && ok "T3 the FIRST box was scanned" || bad "T3 first box scanned" "$(head -6 "$Q/t3.txt")"
 [ -n "$(ls "$Q/out3" | grep '^pi-cell-4-' || true)" ] && ok "T3 the LAST box was scanned (not eaten)" || bad "T3 last box scanned" "$(head -8 "$Q/t3.txt")"
 [ "$n" -ge 4 ] && ok "T3 all 4 box-c .md files pulled ($n)" || bad "T3 all box-c files pulled" "got $n from: $(ls "$Q/out3")"
+# ⛔ THE SUMMARY'S FILE COUNT MUST BE THE FILES THAT LANDED. No assertion pinned it, so when `logs`
+# gained a per-box winner (#4387) the counter was left incrementing once per BOX and `collect '*'` over
+# three files printed "== 1 file(s) collected … ; 3 pulled" — a self-contradictory report at exit 0.
+eq "T3 the summary's file count equals the files installed" \
+  "$(awk '/ file\(s\) collected from /{print $2; exit}' "$Q/t3.txt")" "$(ls -A "$out" | grep -vc '^\.')"
 
 echo "T4 — nothing anywhere, every box reached ⇒ exit 3 ABSENT-EVERYWHERE"
 run collect no-such-artifact-anywhere > "$Q/t4.txt" 2>&1
@@ -1266,6 +1271,9 @@ grep -q 'shadowed duplicate' "$Q/t54.txt" \
 # `R_PULLED` would claim two files while the directory holds one.
 eq "T54 --out holds exactly ONE file" "$(ls -A "$out" | grep -vc '^\.')" "1"
 eq "T54 the index has exactly one row" "$(wc -l < "$out/.lane-artifacts-index" | tr -d ' ')" "1"
+# …and the disclosure must not be counted as a second FILE either: the summary counts emitted rows.
+eq "T54 the summary counts ONE file (the duplicate is a disclosure, not a hit)" \
+  "$(awk '/ file\(s\) collected from /{print $2; exit}' "$Q/t54.txt")" "1"
 # (b) A SYMLINKED bg root: followed (`-H`), and PHYSICALLY the legacy root, so the scan must not
 # double-report one file. `pwd -P` on both sides is the only thing that sees through the alias.
 b54b="$Q/box-54b"; rm -rf "$b54b"; mkdir -p "$b54b"

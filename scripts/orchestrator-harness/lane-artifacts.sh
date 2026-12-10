@@ -240,9 +240,16 @@ scan() {
     # so `logs x[1]` glob-matched, found nothing and returned a confident ABSENT-EVERYWHERE
     # about a file that EXISTED. The comment claimed a protection the code lacked.
     # ⛔ THE EXAMPLE IS WRITTEN WITHOUT QUOTES ON PURPOSE. This block is ONE single-quoted argument to the
-    # LOCAL shell, so a quote pair here would CLOSE and REOPEN it: the parser survives (they balance), but
-    # the characters never reach the remote shell — a comment that silently means something else, and one
-    # more quote anywhere would break every box. The rule is zero quote characters, comments included.
+    # LOCAL shell, so quoting here CLOSES and REOPENS it: the characters never reach the remote shell and a
+    # comment would silently mean something else.
+    # ⛔ THE INVARIANT IS NOT "ZERO QUOTES" — IT IS "NOT ONE UNPAIRED QUOTE". There is exactly ONE
+    # intentional pair in this block, on the `head -n` line below, and it is LOAD-BEARING: it closes the
+    # string so the LOCAL shell evaluates `ROW_CAP + 1` (ROW_CAP is not exported to the box), then reopens
+    # it. Adding an unbalanced quote anywhere — a prose apostrophe in a comment is the easy way — ends the
+    # block early and shifts every remote positional; rewriting the block to be literally quote-free would
+    # make the remote evaluate the cap with ROW_CAP unset, i.e. `head -n 1`, silently dropping every match
+    # after the first at exit 0 with a sentinel count that agrees with itself. Prefer double quotes, and
+    # count the quotes if you touch this block.
     case "$4" in
       1) NAME="$(printf "%s" "$1" | sed "s/[][*?\\\\]/\\\\&/g")" ;;
       *) NAME="*$1*" ;;
@@ -399,7 +406,7 @@ scan() {
       done < "$L"
       rm -f "$L"
       fi
-      if [ "$rc" -ne 0 ]; then rm -f "$T"; return 1; fi
+      if [ "$rc" -ne 0 ]; then rm -f "$T"; return "$rc"; fi
       cat "$T" >> "$ROWS"
       rm -f "$T"
       return 0
@@ -598,7 +605,11 @@ emit_box() {
     fi
   done <<< "$res"
   [ "$_n" -eq 0 ] && return 0
-  R_HITS=$((R_HITS + 1))
+  # ⛔ `R_HITS` IS COUNTED PER EMITTED ROW, IN `_emit_row`, NOT HERE. It feeds the summary (`== N file(s)
+  # collected`) and `FOUND-TRUNCATED`'s figure, both of which count FILES: incrementing once per BOX made
+  # `collect '*'` over three files print "== 1 file(s) collected … ; 3 pulled" — a self-contradictory
+  # report — and `FOUND-TRUNCATED(1 file(s) shown …)` about a 200-row cap, while `logs` (one emitted row per
+  # box, even on a dual hit) stayed correct by accident.
   # ── PHASE B: emit (and pull) the WINNER — every row for `collect`, row 1 only for `logs`.
   _n=0
   while IFS= read -r row; do
@@ -627,6 +638,9 @@ _emit_row() {
   echo
   echo "── $label  $p  (${sz:-?} bytes, ${mt:-?})"
   [ -n "$shadow" ] && printf '%s\n' "$shadow"
+  # ⛔ ONE HIT PER EMITTED ROW — the file count the summary and FOUND-TRUNCATED report. Unconditional
+  # (not inside the `--out` arm) so a preview-only run still counts its hits instead of ending at ABSENT.
+  R_HITS=$((R_HITS + 1))
   # The count and path go as argv, and stderr is kept OUT of the body: a remote "cannot open" — or a
   # `--lines` that `head` rejected — must never be rendered as though it were the artifact's content.
   # ⛔ A SCRATCH FILE IN $TMPDIR, NOT A FIXED /tmp PATH. The preview used `/tmp/.la-prev.$$`: it ignored
