@@ -801,9 +801,15 @@ def _classify(args, dispatch_id, resolved, worktree, launch_payload, launch_ran,
         return base, EXIT_AMBIGUOUS
 
     outcome = launch_payload.get("outcome")
+    # ⛔ EVERY OUTCOME `launch` CAN ANSWER IS CLASSIFIED HERE, and `worktree-path-missing` was the one
+    # that fell through: it is emitted when `cd "$WORKTREE"` fails, i.e. BEFORE any spawn (the lock is
+    # released by the EXIT trap) — so reporting it as `AMBIGUOUS / retry_safe: false` was the same false
+    # claim about the world that a malformed `kind` used to make, with the same wrong instruction ("do
+    # not retry" for a request that never reached the spawn).
     if outcome in ("lane-already-running", "detach-unavailable", "usage",
                    "branch-exists", "branch-existence-unmeasured", "disk-headroom",
                    "repo-checkout-not-found", "repo-target-refused", "worktree-path-exists",
+                   "worktree-path-missing",
                    "cannot-reuse-primary-checkout", "reuse-branch-not-found",
                    "brief-checksum-mismatch", "brief-too-large", "key-refused", "cannot-verify"):
         base.update({key: launch_payload[key] for key in
@@ -978,7 +984,13 @@ def verify(args):
             out.update(ran["link_refusal"])
         return out, EXIT_AMBIGUOUS
     out = dict(payload)
-    out.update({"box": args.box, "vm_id": vm_id, "dispatch_bound": True})
+    # ⛔ `dispatch_bound` IS THE RECEIVER'S VERDICT, NOT THIS CLI'S OPTIMISM. It is true only when the
+    # receiver found the manifest AND the id/name it was asked about actually agree with it — otherwise a
+    # mismatch (a renamed lane, a reused name, a directory copied between dispatches) would be stamped as
+    # bound while describing another run's records.
+    out.update({"box": args.box, "vm_id": vm_id,
+                "dispatch_bound": bool(payload.get("manifest_found"))
+                and not payload.get("name_mismatch") and not payload.get("dispatch_id_mismatch")})
     if payload.get("manifest_found") is False:
         out["outcome"] = "inconclusive"
         out["retry_safe"] = True

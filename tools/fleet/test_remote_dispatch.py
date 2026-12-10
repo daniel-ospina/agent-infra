@@ -121,6 +121,10 @@ STUB = textwrap.dedent('''\
                 sys.stdout.write(json.dumps({"outcome": "lane-already-running",
                                              "detail": "held"}))
                 raise SystemExit(0)
+            if mode == "worktree-missing":
+                sys.stdout.write(json.dumps({"outcome": "worktree-path-missing",
+                                             "detail": "cannot cd into the worktree"}))
+                raise SystemExit(0)
             sys.stdout.write(json.dumps({"outcome": "launched", "dispatch_id": "x",
                                          "worktree": "/cell/repo/.worktrees/lane"}))
             raise SystemExit(0)
@@ -521,3 +525,19 @@ def test_an_over_wide_brief_is_refused_naming_the_TRANSFER_ceiling(cmux, tmp_pat
     assert "chunks; the cap is" not in detail, "the refusal names the wrong limit: %r" % detail
     # nothing crossed the wire for the transfer phases
     assert cmux.for_sub("stage") == [] and cmux.for_sub("stage-chunk") == []
+
+
+def test_a_worktree_that_vanished_is_a_typed_refusal_not_an_ambiguity(cmux, tmp_path, monkeypatch):
+    """`worktree-path-missing` is emitted BEFORE any spawn, so it must not be reported as AMBIGUOUS.
+
+    Same false claim the malformed-`kind` fix removed: `AMBIGUOUS / retry_safe: false` tells a caller that
+    a request which never reached the spawn may have started, and sends them to a `verify` that can only
+    answer "never reached launch".
+    """
+    monkeypatch.setenv("STUB_LAUNCH", "worktree-missing")
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_REFUSED, payload
+    assert payload["outcome"] == "worktree-path-missing"
+    assert payload["retry_safe"] is True and payload["started"] is False

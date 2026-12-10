@@ -109,6 +109,23 @@ for _c in "${AGENT_INFRA_PATH:-}/scripts/lib/cell-home.sh" \
   [ -n "$_c" ] || continue
   if [ -f "$_c" ]; then _RECV_CAND="$_c"; break; fi
 done
+# ⛔ `--o` AND `--o-work` ARE PATH INPUTS THAT BECOME `$O/state/remote-dispatch/…`, so they get the same
+# validation as every other path slot. Unvalidated, `verify` (a READ-ONLY subcommand) would `mkdir -p`
+# and then READ an arbitrary tree — the split-brain class where the answer describes records this
+# dispatch never wrote. The host threads these from its own caller, so "the host checked already" is not
+# a defence: this entrypoint is reachable directly.
+_recv_validate_opt_paths() {
+  case "${OPT_O:-}" in
+    '') ;;
+    *) _valid_abs_path "$OPT_O" || return 1 ;;
+  esac
+  case "${OPT_OW:-}" in
+    '') ;;
+    *) _valid_abs_path "$OPT_OW" || return 1 ;;
+  esac
+  return 0
+}
+
 if [ -z "$_RECV_CAND" ]; then
   # A receiver that cannot find the ONE home derivation must not invent a home (cell-home.sh's rule).
   # ⛔ `exec 3>&1 1>&2` MUST COME FIRST. Without it fd 3 is still closed, `_emit` writes nothing (bash:
@@ -470,6 +487,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if ! _recv_validate_opt_paths; then
+  exec 3>&1 1>&2
+  _emit s:outcome "usage" s:detail "--o/--o-work must be absolute paths with no '..' and no shell metacharacters"
+  exit 2
+fi
 _RECV_O_ARG="$OPT_O"
 _RECV_OW_ARG="$OPT_OW"
 _recv_resolve
@@ -1310,22 +1332,27 @@ if [ "$SUB" = "verify" ]; then
           s:name "$NAME" s:detail "the manifest exists but the supervisor has not recorded its state yet"
     exec 3>&-; exit 0
   fi
-  # Parse state.json + spawn.json through python3 (never `. file`).
-  exec 4< <(python3 - "$_st" "$DSTATE/spawn.json" <<'PY'
+  # Parse manifest.json + state.json + spawn.json through python3 (never `. file`).
+  # ⛔ THE MANIFEST IS READ HERE TOO, BECAUSE THE DISPATCH ID ALONE DOES NOT BIND THE FLAT FILES. The
+  # manifest and `state.json` are keyed by `--dispatch-id`, but `$O/bg/<name>.{rc,log,cap,end}` is keyed
+  # by NAME — so a `verify` invoked with the id of one dispatch and the name of ANOTHER answered that
+  # other lane's exit record and log-derived `agent_ran`, under a payload the host stamped
+  # `dispatch_bound: true`. A renamed lane, or a re-run `next_action` after the name was reused, is
+  # enough. The name now has to AGREE with the manifest, and the flat reads use the manifest's spelling.
+  exec 4< <(python3 - "$_st" "$DSTATE/spawn.json" "$_man" <<'PY'
 import json, sys
-st = {}
-try:
-    st = json.load(open(sys.argv[1]))
-except Exception:
-    st = {}
-sp = {}
-try:
-    sp = json.load(open(sys.argv[2]))
-except Exception:
-    sp = {}
+def load(path):
+    try:
+        return json.load(open(path))
+    except Exception:
+        return {}
+st = load(sys.argv[1])
+sp = load(sys.argv[2])
+mf = load(sys.argv[3])
 unit = st.get("unit_or_session") or sp.get("unit_or_session") or ""
 backend = st.get("detach_backend") or sp.get("detach_backend") or ""
-for v in (st.get("nb_rc"), st.get("pid"), st.get("worktree"), st.get("started_at"), unit, backend):
+for v in (st.get("nb_rc"), st.get("pid"), st.get("worktree"), st.get("started_at"), unit, backend,
+          mf.get("dispatch_id"), mf.get("name")):
     sys.stdout.buffer.write(("" if v is None else str(v)).encode() + b"\0")
 PY
 )
@@ -1335,7 +1362,28 @@ PY
   IFS= read -r -d '' V_STARTED <&4 || true
   IFS= read -r -d '' V_UNIT <&4 || true
   IFS= read -r -d '' V_BACKEND <&4 || true
+  IFS= read -r -d '' V_MAN_ID <&4 || true
+  IFS= read -r -d '' V_MAN_NAME <&4 || true
   exec 4<&-
+
+  # ⛔ BOTH BINDINGS OR NONE. A dispatch id that does not match its own manifest, or a `--name` that
+  # disagrees with the manifest's, is a request about a DIFFERENT run: answer `inconclusive` and read
+  # NOTHING from the flat namespace rather than describing another lane's records under this digest.
+  if [ -n "$V_MAN_ID" ] && [ "$V_MAN_ID" != "$DISPATCH_ID" ]; then
+    _emit s:outcome "inconclusive" bool:manifest_found 1 bool:dispatch_id_mismatch 1 \
+          s:dispatch_id "$DISPATCH_ID" s:name "$NAME" s:manifest_dispatch_id "$V_MAN_ID" \
+          s:detail "the manifest in this dispatch directory belongs to a different dispatch id"
+    exec 3>&-; exit 0
+  fi
+  if [ -n "$V_MAN_NAME" ] && [ "$V_MAN_NAME" != "$NAME" ]; then
+    _emit s:outcome "inconclusive" bool:manifest_found 1 bool:name_mismatch 1 \
+          s:dispatch_id "$DISPATCH_ID" s:name "$NAME" s:manifest_name "$V_MAN_NAME" \
+          s:detail "that dispatch id was launched as '$V_MAN_NAME', not '$NAME' — the flat .rc/.log \
+are keyed by name, so describing them here would report another lane's run"
+    exec 3>&-; exit 0
+  fi
+  # From here on the flat reads use the MANIFEST's spelling, which is now proven equal to the argument.
+  if [ -n "$V_MAN_NAME" ]; then NAME="$V_MAN_NAME"; fi
 
   # ⛔ AN UNREADABLE STATUS IS *UNKNOWN*, NOT A NUMBER. Substituting a refusal code here would let this
   # file DECLARE an exit code it does not own — `spawn-gate.test.sh`'s namespace scan rightly refuses a
@@ -1400,5 +1448,10 @@ PY
   exit 0
 fi
 
+# ⛔ THE FOURTH PRE-`exec` SITE, and the one that matters most for skew: a receiver that predates a
+# subcommand answers `usage: unknown subcommand: …` — but only if fd 3 is wired. Without it bash prints
+# `3: Bad file descriptor` and the host reads "the cell did not answer", turning a version skew into a
+# false AMBIGUOUS (which tells the caller NOT to retry a one-line fix).
+exec 3>&1 1>&2
 _emit s:outcome "usage" s:detail "unknown subcommand: $SUB"
 exit 2

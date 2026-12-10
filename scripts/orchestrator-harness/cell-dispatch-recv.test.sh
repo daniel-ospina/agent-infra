@@ -672,6 +672,46 @@ ck "T8e …and PRUNES the orphaned staging of a dispatch that never reached stag
 ck "T8f …while the CURRENT dispatch's chunks are untouched" \
    "$([ -f "$OBASE/state/remote-dispatch/$DID/chunks/00" ] && echo 0 || echo 1)"
 
+# ══ T9 — the four findings of review cycle 3 ════════════════════════════════════════════════════
+echo "== T9: verify's name binding, worktree-path-missing, the last pre-exec emit, --o validation"
+# ── 9a: an UNKNOWN SUBCOMMAND must answer JSON (the fourth pre-exec emit site) ───────────────────
+out="$(recv bash "$RECV" frobnicate --dispatch-id "$DID" --name foo 2>/dev/null)"
+ck "T9a an unknown subcommand answers typed JSON usage (a skewed cell must not read as silent)" \
+   "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+
+# ── 9b: `verify` binds the NAME to the manifest, not just the dispatch id ──────────────────────
+# The flat `.rc`/`.log` are keyed by NAME while the manifest/state are keyed by ID, so an id from one
+# dispatch plus the name of another used to describe that other lane's run under this digest.
+new_o t9b
+printf 'brief for t9b\n' > "$T/b9.md"
+stage_brief ALPHA "$T/b9.md" --worktree "$WT_T1" >/dev/null 2>&1
+# a real manifest+state for ALPHA (only `launch` writes them), then a second lane's flat records, which
+# is the shape a reused name leaves behind.
+stub_mode fast
+recv bash "$RECV" launch --dispatch-id "$DID" --name ALPHA --worktree "$WT_T1" \
+     --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 >/dev/null 2>&1
+mkdir -p "$OBASE/bg"
+printf '0\n' > "$OBASE/bg/BETA.rc"
+printf '[agent] provider=x\n[timeout] agent pid=1\n' > "$OBASE/bg/BETA.log"
+out="$(recv bash "$RECV" verify --dispatch-id "$DID" --name BETA 2>/dev/null)"
+ck "T9b verify refuses to describe another name's records under this dispatch id" \
+   "$([ "$(jsonf name_mismatch "$out")" = "True" ] && echo 0 || echo 1)"
+# The mismatched answer omits the flat-derived fields ENTIRELY (rather than reporting false, which would
+# still be a claim about this dispatch's records).
+ck "T9c …and the mismatched answer carries no worker_rc / agent_ran from that other lane" \
+   "$([ -z "$(jsonf worker_rc "$out")" ] && [ -z "$(jsonf agent_ran "$out")" ] \
+      && echo 0 || echo 1)"
+out="$(recv bash "$RECV" verify --dispatch-id "$DID" --name ALPHA 2>/dev/null)"
+ck "T9d …while the manifest's own name is answered normally" \
+   "$([ -z "$(jsonf name_mismatch "$out")" ] && echo 0 || echo 1)"
+
+# ── 9c: `--o` is a PATH input and is validated ─────────────────────────────────────────────────
+out="$(recv bash "$RECV" verify --dispatch-id "$DID" --name ALPHA --o '../escape' 2>/dev/null)"
+ck "T9e a relative/traversal --o is refused before it becomes \$O" \
+   "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+ck "T9f …and no directory was created at the traversal target" \
+   "$([ ! -d "$T/escape" ] && [ ! -d "$OBASE/../escape" ] && echo 0 || echo 1)"
+
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ] || exit 1
