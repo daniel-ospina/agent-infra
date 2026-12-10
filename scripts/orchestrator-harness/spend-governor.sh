@@ -179,16 +179,19 @@ need_jq() {
 
 now_epoch() { date -u +%s; }
 
-# ISO-8601 UTC for a given epoch.
-iso_of() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+# ⛔ THE DATE SHIMS ARE THE REPO'S OWN (`scripts/lib/box.sh`), NOT A HAND-ROLLED `date -d`.
+# `date -d` is GNU-only: on macOS it prints midnight today (or fails), which would turn an
+# unreadable timestamp into a confident answer — and `check-portability-traps.sh` refuses the
+# spelling outright. `box_epoch_to_iso` / `box_iso_to_epoch` probe the platform in the right
+# order; using them keeps ONE implementation of the platform disagreement (#2046's rule).
+BOX_LIB="$(dirname "${BASH_SOURCE[0]}")/../lib/box.sh"
+# shellcheck source=../lib/box.sh
+# The lib is optional for THIS file's verdicts: nothing here gates on a timestamp (rows carry an
+# epoch integer; the ISO stamp is for human readers only). So a missing lib degrades the DISPLAY,
+# never the gate — and `decide` still fails closed on its own ledger read.
+if [ -r "$BOX_LIB" ]; then . "$BOX_LIB"; fi
 
-# Epoch of an ISO-8601 UTC stamp, tolerant of the trailing `Z`.
-epoch_of() {
-  local ts="$1"
-  date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$ts" +%s 2>/dev/null \
-    || date -u -d "$ts" +%s 2>/dev/null \
-    || printf ''
-}
+iso_of() { if command -v box_epoch_to_iso >/dev/null 2>&1; then box_epoch_to_iso "$1" 2>/dev/null || printf ''; else printf ''; fi; }
 
 is_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 
