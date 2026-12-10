@@ -1,0 +1,580 @@
+#!/usr/bin/env bash
+# cell-dispatch-recv.test.sh — the regression contract for the cloud-cell dispatch receiver
+# (agent-infra#4386).
+#
+# WHAT IS PINNED, AND WHY EACH ARM IS A DISTINCT FAILURE MODE
+# ──────────────────────────────────────────────────────────
+#   T1  the STARTUP CONTRACT — `CELL_HOME`/`HOME` resolve for every subcommand (the transport hands over
+#       `HOME=/home/ubuntu`, which does not exist on the image), and the RPC answer is ONE JSON object
+#       even when a sourced helper writes to stdout. A corrupted answer is unparseable at the host, i.e.
+#       a healthy dispatch looks like a dead cell.
+#   T2  the BRIEF — multi-chunk transfer with quotes/`$(…)`/backticks/newlines survives byte-for-byte;
+#       the sha256 is enforced; a gzip bomb is cut off by STREAMING (not `gzip.decompress`, which
+#       allocates the whole plaintext first); `chunks/` is removed on BOTH the success and failure paths.
+#   T3  the WORKTREE — materialised at the fleet-canonical `<primary>/.worktrees/<name>`; a second
+#       materialisation is refused (`worktree-path-exists`); `--reuse-worktree` refuses a primary
+#       checkout and `main`; and the dynamic `GIT_*` scrub is DRIVEN (a poisoned `GIT_DIR`/
+#       `GIT_CONFIG_GLOBAL` in the environment must not reach the provisioning git).
+#   T4  the CLEAN ENV — a top-level `lane-env.sh` actually takes effect (`declare -x` from a snippet is
+#       LOST inside a function, which is why the receiver sources it at top level), the CALLER's
+#       `(provider, model)` outrank the file's, and `gh-rest` ends up ahead of `gh-limit` on PATH.
+#   T5  DETACHMENT AND VERIFICATION — a real fresh tmux server completes `launch` inside a bounded wait
+#       (proving `3>&-` closes the inherited descriptor, without which a new daemon holds fd 3 and the
+#       host never sees EOF), a dispatch-bound `verify` classifies live vs terminal, and the exit-75
+#       disambiguation reads `agent_ran` from the log rather than assuming.
+#   T6  TRAVERSAL / SYMLINK / NO-DETACH — a `..` in `name`, `dispatch-id` or `branch`, a symlinked
+#       `$O/state`, a symlinked brief, and a cell with neither systemd nor tmux all fail closed.
+#
+# ⛔ EVERY ARM IS DRIVEN. No arm greps for a spelling: each one runs the shipped receiver and asserts an
+# OBSERVABLE (an exit status, a JSON field, a file's bytes, a directory's absence). A grep would pass on
+# a receiver that no longer does the thing.
+#
+# ⛔ THE FOUR DISK TERMS ARE NEUTRALISED AT TOP LEVEL so the worktree arms exercise the CRASH path
+# (provisioning) rather than this host's free space — the same seam `disk-admission.test.sh`'s Arms I/J/K
+# read. Without them the arm is a test of the box, green on a roomy one and red on a full one.
+export DISK_MIN_FREE_MB=1
+export DISK_LANE_TREE_MB=0
+export DISK_LANE_SELF_MB=0
+export DISK_LANE_RESERVE_MB=0
+
+set -uo pipefail
+bash -n "$0" || { echo "FATAL: the suite itself does not parse (see above)" >&2; exit 2; }
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RECV="$HERE/cell-dispatch-recv.sh"
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  ✅ %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  ❌ %s\n' "$1"; }
+ck()  { local msg="$1" rc="$2"; if [ "$rc" -eq 0 ]; then ok "$msg"; else bad "$msg"; fi; }
+
+[ -f "$RECV" ] || { echo "FATAL: no cell-dispatch-recv.sh beside this suite" >&2; exit 2; }
+REAL_GIT="$(command -v git)" || { echo "FATAL: git is required" >&2; exit 2; }
+
+T="$(mktemp -d "${TMPDIR:-/tmp}/recv-test.XXXXXX")" || { echo "FATAL: no temp dir" >&2; exit 2; }
+T="$(cd "$T" && pwd -P)"
+TMPDIR_RECV="$T/tmuxsock"; mkdir -p "$TMPDIR_RECV"
+_cleanup() {
+  # A tmux server started by THIS suite is killed by its own socket dir going away; be explicit so a
+  # failed arm cannot leave a daemon parked on the box.
+  TMUX_TMPDIR="$TMPDIR_RECV" command -v tmux >/dev/null 2>&1 && \
+    TMUX_TMPDIR="$TMPDIR_RECV" tmux kill-server >/dev/null 2>&1 || true
+  # `RECV_TEST_KEEP=1` keeps the fixture for a post-mortem. It is read, never written, by the suite
+  # itself, so an arm cannot accidentally leave a fixture behind on a normal run.
+  if [ -n "${RECV_TEST_KEEP:-}" ]; then
+    echo "KEPT=$T"
+  else
+    rm -rf "$T"
+  fi
+}
+trap _cleanup EXIT
+
+# ── the fixture harness: real lifecycle helpers, stubbed credential/launcher edges ──────────────
+# `repo-target.sh`, `wt-lifecycle.sh` and `spawn-gate.sh` are the SHIPPED files (the arms must exercise
+# the real disk predicate and the real slug reader); only the credential snippet, the key gate and the
+# launcher are stubs, because those are the three things this suite must control.
+FH="$T/harness"; mkdir -p "$FH"
+cp "$HERE/repo-target.sh" "$HERE/repo-slug.sh" "$HERE/wt-lifecycle.sh" "$HERE/spawn-gate.sh" "$FH/"
+
+# A credential snippet in the SHAPE the controller writes (`export -p` → `declare -x`), which is the
+# shape that evaporates inside a function. Findings are recorded to $ENVFILE_LOG so an arm can assert
+# the snippet RAN.
+cat > "$FH/lane-env.sh" <<'EOS'
+# fixture credential snippet — the shape `export -p > keys.env` writes.
+echo "NOISE-FROM-LANE-ENV-ON-STDOUT"
+declare -x PI_LANE_PROVIDER=from-file
+declare -x PI_LANE_MODEL=from-file-model
+declare -x O_WORK_FROM_FILE=1
+EOS
+
+# The key gate: pass by default, refuse 82 on demand. A gate that only ever passes would make the
+# 82 arm vacuous.
+cat > "$FH/key-gate.sh" <<'EOS'
+echo "NOISE-FROM-KEY-GATE-ON-STDOUT"
+key_gate_assert() {
+  if [ "${STUB_KEY_REFUSE:-0}" = "1" ]; then return 82; fi
+  if [ "${STUB_KEY_UNKNOWN:-0}" = "1" ]; then return 9; fi
+  return 0
+}
+EOS
+
+# The launcher. It mirrors the shipped launcher's OBSERVABLE contract — flat `$O/bg/<name>.{pid,rc,log}`
+# — because that contract is what the receiver and the host read.
+# ⛔ THE STUB READS ITS MODE FROM FILES, NOT FROM THE ENVIRONMENT. It runs inside the DETACHED
+# session, so it inherits the tmux server's environment — NOT the arm's. An arm that exported a control
+# variable would be asserting on a value the launcher never saw, which is precisely the environment
+# clobber this suite exists to catch.
+cat > "$FH/nonblocking-dispatch.sh" <<'EOS'
+#!/usr/bin/env bash
+# argv: <name> <worktree> <brief> [backstop] [kind]
+n="$1"
+mode=fast; [ -f "${O}/.stub/mode" ] && mode="$(cat "${O}/.stub/mode")"
+{
+  echo "ENV_PROVIDER=${PI_LANE_PROVIDER:-}"
+  echo "ENV_MODEL=${PI_LANE_MODEL:-}"
+  echo "ENV_O_WORK=${O_WORK:-}"
+  echo "PATH_ENTRIES=${PATH}"
+  echo "ARGV_COUNT=$#"
+  echo "ARGV4=${4-<absent>}"
+  echo "ARGV5=${5-<absent>}"
+} > "${O}/bg/$n.launcher"
+[ -n "${O_WORK_FROM_FILE:-}" ] && echo "SNIPPET_RAN=1" >> "${O}/bg/$n.launcher"
+echo "[agent] provider=${PI_LANE_PROVIDER:-none}" > "${O}/bg/$n.log"
+case "$mode" in
+  slow)
+    # A live worker with NO terminal record: `verify` must report the run as live.
+    sleep 300 &
+    echo "$!" > "${O}/bg/$n.pid"
+    exit 0
+    ;;
+  refuse)
+    wrc=75; [ -f "${O}/.stub/worker_rc" ] && wrc="$(cat "${O}/.stub/worker_rc")"
+    nrc=75; [ -f "${O}/.stub/nb_rc" ] && nrc="$(cat "${O}/.stub/nb_rc")"
+    printf '%s\n' "$wrc" > "${O}/bg/$n.rc"
+    echo "[agent] provider=deepseek" >> "${O}/bg/$n.log"
+    if [ -f "${O}/.stub/agent_ran" ]; then echo "[timeout] agent pid=4242" >> "${O}/bg/$n.log"; fi
+    exit "$nrc"
+    ;;
+  *)
+    echo "$$" > "${O}/bg/$n.pid"
+    printf '0\n' > "${O}/bg/$n.rc"
+    exit 0
+    ;;
+esac
+EOS
+chmod 755 "$FH/nonblocking-dispatch.sh"
+
+# ── helpers ──────────────────────────────────────────────────────────────────────────────────────
+# `recv` runs the receiver with the fixture harness and an isolated cell home.
+CELLH="$T/cellhome"; mkdir -p "$CELLH"
+# The real cell shape: a credentials FILE exists and the snippet is sourced beside the harness. The
+# receiver only sources `lane-env.sh` when the keys file is there (a box with no credentials has
+# nothing to load), so a fixture without it would test the absent branch and call it the present one.
+: > "$CELLH/keys.env"
+OBASE="$T/o"
+recv() {
+  env -u GIT_DIR -u GIT_CONFIG_GLOBAL -u GIT_WORK_TREE \
+      CELL_HOME="$CELLH" \
+      RECV_HARNESS_DIR="$FH" \
+      O="${O_OVERRIDE:-$OBASE}" \
+      TMUX_TMPDIR="$TMPDIR_RECV" \
+      "$@"
+}
+# `jsonf <field> <payload>` — read one field out of the receiver's answer WITHOUT a second JSON reader
+# dependency: python3 is already a hard requirement of the receiver itself.
+jsonf() {
+  printf '%s' "$2" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print("<unparseable>"); raise SystemExit(0)
+v = d.get(sys.argv[1])
+print("" if v is None else v)
+' "$1"
+}
+# ⛔ NO `grep -q` ON A PIPELINE (#841): `grep -q` exits on the first match, the producer takes SIGPIPE,
+# and under `pipefail` the pipeline returns 141 — so the idiom reads as "no match" ON A MATCH.
+is_json() {
+  case "$(printf '%s' "$1" | python3 -c 'import json,sys
+try:
+    json.load(sys.stdin); print("yes")
+except Exception:
+    print("no")')" in
+    yes) return 0 ;;
+  esac
+  return 1
+}
+
+# `new_o` moves BOTH the receiver's `O` and the assertion root: an arm that asserted against a stale
+# `OBASE` would report on a directory the run never wrote to — a green that proves nothing.
+new_o() {
+  O_OVERRIDE="$T/o-$1"; OBASE="$O_OVERRIDE"
+  mkdir -p "$O_OVERRIDE/bg" "$O_OVERRIDE/.stub"
+  export O_OVERRIDE
+}
+# `stub_mode <fast|slow|refuse> [worker_rc] [nb_rc] [agent_ran]` — written to FILES because the
+# launcher runs in the detached session (see the stub's own note).
+stub_mode() {
+  printf '%s\n' "$1" > "$OBASE/.stub/mode"
+  [ -n "${2:-}" ] && printf '%s\n' "$2" > "$OBASE/.stub/worker_rc"
+  [ -n "${3:-}" ] && printf '%s\n' "$3" > "$OBASE/.stub/nb_rc"
+  [ -n "${4:-}" ] && : > "$OBASE/.stub/agent_ran"
+  return 0
+}
+
+# `stage_brief <name> <brief-file> [extra stage args…]` — push a brief the way the host client does
+# (one `stage-chunk`, then `stage`), so every arm below drives the REAL two-phase path.
+stage_brief() {
+  local name="$1" f="$2"; shift 2
+  local c sha
+  c="$(python3 -c 'import base64,gzip,sys
+sys.stdout.write(base64.b64encode(gzip.compress(open(sys.argv[1],"rb").read(),6)).decode())' "$f")"
+  sha="$(python3 -c 'import hashlib,sys
+print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$f")"
+  recv bash "$RECV" stage-chunk --dispatch-id "$DID" --name "$name" --seq 0 --total 1 \
+       --brief-gz-b64 "$c" >/dev/null 2>&1
+  recv bash "$RECV" stage --dispatch-id "$DID" --name "$name" --brief-sha256 "$sha" "$@"
+}
+DID="aabbccdd11223344"
+
+# ══ T1 — the startup contract ═══════════════════════════════════════════════════════════════════
+echo "== T1: CELL_HOME/HOME for every subcommand + JSON stdout isolation"
+new_o t1
+out="$(CELL_HOME="$CELLH" RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       HOME=/home/ubuntu bash "$RECV" probe 2>/dev/null)"
+ck "T1a probe answers ONE parseable JSON object" "$(is_json "$out" && echo 0 || echo 1)"
+ck "T1b probe reports protocol_version=1" \
+   "$([ "$(jsonf protocol_version "$out")" = "1" ] && echo 0 || echo 1)"
+# ⛔ THE WHOLE POINT OF THIS ARM: the transport's bogus HOME must be replaced, not honoured.
+ck "T1c a bogus HOME=/home/ubuntu is replaced by the resolved cell home" \
+   "$([ "$(jsonf cell_home "$out")" = "$CELLH" ] && echo 0 || echo 1)"
+ck "T1d the receiver names its own resolvable self path" \
+   "$([ "$(jsonf self "$out")" = "$RECV" ] && echo 0 || echo 1)"
+ck "T1e the fixture harness's five helpers are all reported present" \
+   "$([ -n "$(jsonf nonblocking_dispatch_path "$out")" ] \
+      && [ -n "$(jsonf wt_lifecycle_path "$out")" ] \
+      && [ -n "$(jsonf lane_env_path "$out")" ] \
+      && [ -n "$(jsonf key_gate_path "$out")" ] \
+      && [ -n "$(jsonf repo_target_path "$out")" ] && echo 0 || echo 1)"
+# The stdout-isolation arm is DRIVEN: the fixture lane-env.sh and key-gate.sh both print to stdout when
+# sourced, so a `launch` that did not split fd 3 would answer with noise-prefixed JSON.
+printf 'brief body\n' > "$T/b1.md"
+out="$(recv bash "$RECV" stage-chunk --dispatch-id "$DID" --name t1 --seq 0 --total 1 \
+        --brief-gz-b64 "$(python3 -c 'import base64,gzip,sys;sys.stdout.write(base64.b64encode(gzip.compress(open(sys.argv[1],"rb").read(),6)).decode())' "$T/b1.md")" 2>/dev/null)"
+ck "T1f stage-chunk answers JSON on fd 3 while the cell stays quiet" \
+   "$([ "$(jsonf outcome "$out")" = "chunk-stored" ] && echo 0 || echo 1)"
+SHA1="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T/b1.md")"
+WT_T1="$T/wt-t1"; mkdir -p "$WT_T1"; git -C "$WT_T1" init -q
+out="$(recv bash "$RECV" stage --dispatch-id "$DID" --name t1 --brief-sha256 "$SHA1" \
+        --worktree "$WT_T1" 2>/dev/null)"
+ck "T1g stage answers a clean JSON object even though TWO sourced helpers print to stdout" \
+   "$([ "$(jsonf outcome "$out")" = "staged" ] && echo 0 || echo 1)"
+
+# ══ T2 — the brief: chunking, sha, streaming cap, chunk cleanup ══════════════════════════════════
+echo "== T2: chunked gzip transfer, sha256, streaming cap, chunks/ cleanup"
+new_o t2
+# A brief carrying every quoting shape the old `cmux vm push` glue used to corrupt.
+python3 - "$T/evil.md" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(
+    b"line with $(id) and `backticks` and \"double\" and 'single'\n"
+    b"a tab\tand a \\ backslash and a -- leading dash\n"
+    + b"x" * 200000 + b"\n")
+PY
+SHA_E="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T/evil.md")"
+# three chunks, delivered out of order on purpose (the receiver sorts by name)
+python3 - "$T/evil.md" "$T" <<'PY'
+import base64, gzip, sys
+blob = base64.b64encode(gzip.compress(open(sys.argv[1], "rb").read(), 6)).decode()
+parts = [blob[i:i + 40000] for i in range(0, len(blob), 40000)]
+for i, p in enumerate(parts):
+    open("%s/chunk-%02d" % (sys.argv[2], i), "w").write(p)
+open("%s/chunk-total" % sys.argv[2], "w").write(str(len(parts)))
+PY
+TOTAL="$(cat "$T/chunk-total")"
+for f in $(ls -1 "$T"/chunk-* | sort -r); do
+  case "$f" in *chunk-total) continue ;; esac
+  seq="${f##*-}"
+  recv bash "$RECV" stage-chunk --dispatch-id "$DID" --name t2 --seq "$seq" --total "$TOTAL" \
+       --brief-gz-b64 "$(cat "$f")" >/dev/null 2>&1
+done
+out="$(recv bash "$RECV" stage --dispatch-id "$DID" --name t2 --brief-sha256 "$SHA_E" \
+        --worktree "$WT_T1" 2>/dev/null)"
+ck "T2a a $TOTAL-chunk brief lands with the requested sha256" \
+   "$([ "$(jsonf outcome "$out")" = "staged" ] && echo 0 || echo 1)"
+ck "T2b the brief's bytes are IDENTICAL (quotes, \$(…), backticks, tabs all survive)" \
+   "$(cmp -s "$T/evil.md" "$OBASE/state/remote-dispatch/$DID/brief.md" && echo 0 || echo 1)"
+ck "T2c chunks/ is removed on the SUCCESS path" \
+   "$([ ! -d "$OBASE/state/remote-dispatch/$DID/chunks" ] && echo 0 || echo 1)"
+
+# a sha mismatch is a typed refusal AND cleans the chunks
+new_o t2b
+printf 'not the brief\n' > "$T/other.md"
+python3 - "$T/other.md" "$T" <<'PY'
+import base64, gzip, sys
+open("%s/c0" % sys.argv[2], "w").write(base64.b64encode(gzip.compress(open(sys.argv[1], "rb").read())).decode())
+PY
+recv bash "$RECV" stage-chunk --dispatch-id "$DID" --name t2b --seq 0 --total 1 \
+     --brief-gz-b64 "$(cat "$T/c0")" >/dev/null 2>&1
+out="$(recv bash "$RECV" stage --dispatch-id "$DID" --name t2b --brief-sha256 "$SHA_E" \
+        --worktree "$WT_T1" 2>/dev/null)"
+ck "T2d a sha256 mismatch is the typed brief-checksum-mismatch" \
+   "$([ "$(jsonf outcome "$out")" = "brief-checksum-mismatch" ] && echo 0 || echo 1)"
+ck "T2e chunks/ is removed on the FAILURE path too" \
+   "$([ ! -d "$OBASE/state/remote-dispatch/$DID/chunks" ] && echo 0 || echo 1)"
+
+# a gzip bomb: 3 MB of zeros compress to ~3 KB and must be cut off by the STREAMING cap
+new_o t2c
+python3 - "$T" <<'PY'
+import base64, gzip, sys
+open("%s/bomb" % sys.argv[1], "w").write(base64.b64encode(gzip.compress(b"\0" * 3000000, 9)).decode())
+PY
+recv bash "$RECV" stage-chunk --dispatch-id "$DID" --name t2c --seq 0 --total 1 \
+     --brief-gz-b64 "$(cat "$T/bomb")" >/dev/null 2>&1
+out="$(recv bash "$RECV" stage --dispatch-id "$DID" --name t2c --brief-sha256 "$SHA_E" \
+        --worktree "$WT_T1" 2>/dev/null)"
+ck "T2f a 3 MB decompression bomb is refused by the streaming cap" \
+   "$([ "$(jsonf outcome "$out")" = "brief-too-large" ] && echo 0 || echo 1)"
+# out-of-range and hostile seq values
+out="$(recv bash "$RECV" stage-chunk --dispatch-id "$DID" --name t2d --seq 64 --total 64 \
+        --brief-gz-b64 "AAAA" 2>/dev/null)"
+ck "T2g seq=64 is refused (the bound is 0..63)" \
+   "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+out="$(recv bash "$RECV" stage-chunk --dispatch-id "$DID" --name t2d --seq '../1' --total 2 \
+        --brief-gz-b64 "AAAA" 2>/dev/null)"
+ck "T2h a traversal seq is refused" \
+   "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+out="$(recv bash "$RECV" stage-chunk --dispatch-id "$DID" --name t2d --seq 0 --total 1 \
+        --brief-gz-b64 'not base64 !!' 2>/dev/null)"
+ck "T2i a non-base64 chunk is refused" \
+   "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+
+# ══ T3 — worktree materialisation, reuse, and the GIT_* scrub ════════════════════════════════════
+echo "== T3: canonical worktree path, refusals, dynamic GIT_* scrub"
+new_o t3
+ORIGIN="$T/origin.git"
+git init -q --bare "$ORIGIN"
+SEED="$T/seed"; git clone -q "$ORIGIN" "$SEED" 2>/dev/null
+git -C "$SEED" checkout -q -b main
+git -C "$SEED" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "seed"
+git -C "$SEED" push -q origin main
+mkdir -p "$CELLH/repos"
+PRIMARY="$CELLH/repos/primary"
+git clone -q "$ORIGIN" "$PRIMARY" 2>/dev/null
+# The slug must read as a GitHub owner/name (that is the ONE reader the receiver matches through), while
+# every git operation resolves locally through insteadOf — so the arm is hermetic, no network.
+git -C "$PRIMARY" remote set-url origin "https://github.com/daniel-ospina/agent-infra.git"
+git -C "$PRIMARY" config "url.file://$ORIGIN.insteadOf" "https://github.com/daniel-ospina/agent-infra.git"
+git -C "$PRIMARY" fetch -q origin
+printf 'brief for t3\n' > "$T/b3.md"
+SHA3="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T/b3.md")"
+
+# ⛔ THE SCRUB IS DRIVEN: a poisoned GIT_DIR points git at a directory that is not a repository. If the
+# receiver did not scrub it, EVERY git call below fails — so a green arm here proves the scrub ran.
+POISON="$T/not-a-repo"; mkdir -p "$POISON"
+out="$(GIT_DIR="$POISON" GIT_CONFIG_GLOBAL="$T/poisoned-gitconfig" \
+       stage_brief t3lane "$T/b3.md" --repo daniel-ospina/agent-infra --branch feat/t3 --base main 2>/dev/null)"
+ck "T3a a materialisation succeeds with a poisoned GIT_DIR/GIT_CONFIG_GLOBAL in the environment" \
+   "$([ "$(jsonf outcome "$out")" = "staged" ] && echo 0 || echo 1)"
+ck "T3b the worktree is at the fleet-canonical <primary>/.worktrees/<name>" \
+   "$([ "$(jsonf worktree "$out")" = "$PRIMARY/.worktrees/t3lane" ] && echo 0 || echo 1)"
+ck "T3c the branch exists in the primary checkout" \
+   "$(git -C "$PRIMARY" rev-parse --verify --quiet refs/heads/feat/t3 >/dev/null && echo 0 || echo 1)"
+
+out="$(stage_brief t3lane "$T/b3.md" --repo daniel-ospina/agent-infra --branch feat/t3b --base main 2>/dev/null)"
+ck "T3d a second materialisation at the same path is refused worktree-path-exists" \
+   "$([ "$(jsonf outcome "$out")" = "worktree-path-exists" ] && echo 0 || echo 1)"
+
+out="$(stage_brief other "$T/b3.md" --repo daniel-ospina/agent-infra --branch main --reuse-worktree 2>/dev/null)"
+ck "T3e --reuse-worktree refuses the main branch" \
+   "$([ "$(jsonf outcome "$out")" = "cannot-reuse-primary-checkout" ] && echo 0 || echo 1)"
+
+out="$(stage_brief other2 "$T/b3.md" --repo daniel-ospina/agent-infra --branch feat/t3 --reuse-worktree 2>/dev/null)"
+ck "T3f --reuse-worktree reuses the EXISTING linked worktree" \
+   "$([ "$(jsonf worktree "$out")" = "$PRIMARY/.worktrees/t3lane" ] && echo 0 || echo 1)"
+
+# The validators, on the fields that become argv slots and path segments.
+out="$(CELL_HOME="$CELLH" RECV_HARNESS_DIR="$FH" O="$OBASE" HOME="$CELLH" \
+       bash "$RECV" stage --dispatch-id "$DID" --name t3x --brief-sha256 "$SHA3" \
+       --repo 'daniel-ospina/..' --branch feat/x --base main 2>/dev/null)"
+ck "T3g repo='owner/..' is refused" \
+   "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+out="$(CELL_HOME="$CELLH" RECV_HARNESS_DIR="$FH" O="$OBASE" HOME="$CELLH" \
+       bash "$RECV" stage --dispatch-id "$DID" --name t3x --brief-sha256 "$SHA3" \
+       --repo daniel-ospina/agent-infra --branch '--upload-pack=x' --base main 2>/dev/null)"
+ck "T3h a branch that is a git OPTION is refused" \
+   "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+out="$(CELL_HOME="$CELLH" RECV_HARNESS_DIR="$FH" O="$OBASE" HOME="$CELLH" \
+       bash "$RECV" stage --dispatch-id "$DID" --name t3x --brief-sha256 "$SHA3" \
+       --repo daniel-ospina/agent-infra --branch '@{-1}' --base main 2>/dev/null)"
+ck "T3i branch='@{-1}' is refused" \
+   "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+out="$(CELL_HOME="$CELLH" RECV_HARNESS_DIR="$FH" O="$OBASE" HOME="$CELLH" \
+       bash "$RECV" stage --dispatch-id "$DID" --name 'x/../../y' --brief-sha256 "$SHA3" \
+       --worktree "$WT_T1" 2>/dev/null)"
+ck "T3j a traversal name is refused before anything is written" \
+   "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+
+# ══ T4 — the clean environment ══════════════════════════════════════════════════════════════════
+echo "== T4: top-level lane-env, caller (provider,model) precedence, gh shim order"
+new_o t4
+# A `gh-rest`/`gh-limit` pair so the PATH ORDER is observable. `gh-rest` must end up FIRST.
+mkdir -p "$OBASE/gh-limit" "$OBASE/gh-rest"
+printf '#!/bin/sh\necho limit\n'  > "$OBASE/gh-limit/gh"; chmod 755 "$OBASE/gh-limit/gh"
+printf '#!/bin/sh\necho rest\n'   > "$OBASE/gh-rest/gh";  chmod 755 "$OBASE/gh-rest/gh"
+printf 'brief for t4\n' > "$T/b4.md"
+SHA4="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T/b4.md")"
+stage_brief t4lane "$T/b4.md" --worktree "$WT_T1" >/dev/null 2>&1
+out="$(recv bash "$RECV" launch --dispatch-id "$DID" --name t4lane --worktree "$WT_T1" \
+        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 \
+        --provider callerP --model callerM 2>/dev/null)"
+ck "T4a launch answers a parseable JSON object (the key gate and snippet both print to stdout)" \
+   "$(is_json "$out" && echo 0 || echo 1)"
+L="$OBASE/bg/t4lane.launcher"
+ck "T4b the top-level snippet RAN (its \`declare -x\` survived — a function scope would have lost it)" \
+   "$([ -f "$L" ] && grep -qx 'SNIPPET_RAN=1' "$L" && echo 0 || echo 1)"
+ck "T4c the CALLER's provider/model outrank the credential file's" \
+   "$(grep -qx 'ENV_PROVIDER=callerP' "$L" && grep -qx 'ENV_MODEL=callerM' "$L" && echo 0 || echo 1)"
+# The order is read from the LAUNCHER's own PATH, not from the receiver's: the prepend runs again inside
+# the detached supervisor, so the launcher's view is the one that decides which `gh` a lane gets.
+_t4d() {
+  local rest_i lim_i
+  rest_i="$(awk -F: -v want="$OBASE/gh-rest" '
+    /^PATH_ENTRIES=/ { sub(/^PATH_ENTRIES=/, ""); for (i = 1; i <= NF; i++) if ($i == want) { print i; exit } }' "$L")"
+  lim_i="$(awk -F: -v want="$OBASE/gh-limit" '
+    /^PATH_ENTRIES=/ { sub(/^PATH_ENTRIES=/, ""); for (i = 1; i <= NF; i++) if ($i == want) { print i; exit } }' "$L")"
+  [ -n "$rest_i" ] && [ -n "$lim_i" ] && [ "$rest_i" -lt "$lim_i" ]
+}
+ck "T4d gh-rest precedes gh-limit on the launcher's PATH (gh-rest wins where it exists)" \
+   "$(_t4d && echo 0 || echo 1)"
+kout="$(STUB_KEY_REFUSE=1 CELL_HOME="$CELLH" RECV_HARNESS_DIR="$FH" O="$OBASE" HOME="$CELLH" \
+        bash "$RECV" launch --dispatch-id "$DID" --name t4b --worktree "$WT_T1" \
+        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+ck "T4e a key-gate refusal of 82 is reported as key-refused" \
+   "$([ "$(jsonf outcome "$kout")" = "key-refused" ] && echo 0 || echo 1)"
+kout="$(STUB_KEY_UNKNOWN=1 CELL_HOME="$CELLH" RECV_HARNESS_DIR="$FH" O="$OBASE" HOME="$CELLH" \
+        bash "$RECV" launch --dispatch-id "$DID" --name t4c --worktree "$WT_T1" \
+        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+ck "T4f a key gate that neither passes nor refuses 82 fails closed as cannot-verify" \
+   "$([ "$(jsonf outcome "$kout")" = "cannot-verify" ] && echo 0 || echo 1)"
+
+# ══ T5 — detachment, the fd-3 close, and dispatch-bound verification ═════════════════════════════
+echo "== T5: detached supervisor + fd-3 close + verify classification"
+new_o t5
+printf 'brief for t5\n' > "$T/b5.md"
+SHA5="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T/b5.md")"
+stage_brief t5lane "$T/b5.md" --worktree "$WT_T1" >/dev/null 2>&1
+# A SLOW worker: it records a live pid and NO terminal record, so the classification is unambiguous.
+# ⛔ THE BOUNDED WAIT IS THE fd-3 ARM. `launch`'s answer is captured through a pipe; a detached spawn
+# that inherited fd 3 keeps the pipe open and the capture never sees EOF. Here it must finish well
+# inside the bound, and the answer must be the JSON object.
+LSTART="$(date +%s)"
+stub_mode slow
+out="$(recv bash "$RECV" launch --dispatch-id "$DID" --name t5lane \
+       --worktree "$WT_T1" --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" \
+       --settle-s 2 2>/dev/null)"
+LEND="$(date +%s)"
+ck "T5a launch completed inside its bound with a fresh tmux server (fd 3 was CLOSED on the spawn)" \
+   "$([ $((LEND - LSTART)) -lt 40 ] && echo 0 || echo 1)"
+ck "T5b launch answered its JSON object, not a truncation" \
+   "$([ "$(jsonf outcome "$out")" = "launched" ] && is_json "$out" && echo 0 || echo 1)"
+ck "T5c the supervisor recorded state.json under the DISPATCH id" \
+   "$([ -f "$OBASE/state/remote-dispatch/$DID/state.json" ] && echo 0 || echo 1)"
+ck "T5d the manifest is JSON, not a shell snippet" \
+   "$(python3 -c 'import json,sys
+json.load(open(sys.argv[1]))' "$OBASE/state/remote-dispatch/$DID/manifest.json" 2>/dev/null && echo 0 || echo 1)"
+
+vout="$(recv bash "$RECV" verify --dispatch-id "$DID" --name t5lane 2>/dev/null)"
+ck "T5e verify reports the run LIVE from a separate RPC" \
+   "$([ "$(jsonf outcome "$vout")" = "run-live" ] && echo 0 || echo 1)"
+ck "T5f verify reports the dispatch-bound pid as alive" \
+   "$([ "$(jsonf pid_alive "$vout")" = "True" ] && echo 0 || echo 1)"
+# kill the slow worker so the suite does not leave one behind
+_wpid="$(cat "$OBASE/bg/t5lane.pid" 2>/dev/null || true)"
+case "$_wpid" in ''|*[!0-9]*) : ;; *) kill "$_wpid" 2>/dev/null || true ;; esac
+
+# An unknown dispatch id must NEVER be described from the flat `.rc` a previous run left behind.
+new_o t5b
+mkdir -p "$OBASE/bg"
+printf '0\n' > "$OBASE/bg/ghost.rc"
+printf 'stale log\n' > "$OBASE/bg/ghost.log"
+vout="$(recv bash "$RECV" verify --dispatch-id deadbeefdeadbeef --name ghost 2>/dev/null)"
+ck "T5g verify refuses to describe a run with no manifest (stale .rc is never read)" \
+   "$([ "$(jsonf manifest_found "$vout")" = "False" ] && echo 0 || echo 1)"
+# …and a dispatch that has a manifest but no state is IN SETTLE, not terminal.
+mkdir -p "$OBASE/state/remote-dispatch/$DID"
+printf '{"dispatch_id":"%s","name":"ghost"}\n' "$DID" > "$OBASE/state/remote-dispatch/$DID/manifest.json"
+vout="$(recv bash "$RECV" verify --dispatch-id "$DID" --name ghost 2>/dev/null)"
+ck "T5h a manifest without state.json is reported in-settle (never a terminal verdict)" \
+   "$([ "$(jsonf in_settle "$vout")" = "True" ] && echo 0 || echo 1)"
+
+# The exit-75 disambiguation: the RECEIVER reports both facts and lets the host decide.
+new_o t5c
+stage_brief t5shim "$T/b5.md" --worktree "$WT_T1" >/dev/null 2>&1
+stub_mode refuse 80 75
+recv bash "$RECV" launch --dispatch-id "$DID" --name t5shim --worktree "$WT_T1" \
+  --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 >/dev/null 2>&1
+vout="$(recv bash "$RECV" verify --dispatch-id "$DID" --name t5shim 2>/dev/null)"
+ck "T5i verify reports the launcher's 75 AND the worker's own 80 (the disambiguation inputs)" \
+   "$([ "$(jsonf nb_rc "$vout")" = "75" ] && [ "$(jsonf worker_rc "$vout")" = "80" ] \
+      && echo 0 || echo 1)"
+ck "T5j agent_ran is FALSE for a shim refusal that printed the provider line" \
+   "$([ "$(jsonf agent_ran "$vout")" = "False" ] && [ "$(jsonf agent_started "$vout")" = "True" ] \
+      && echo 0 || echo 1)"
+# …and TRUE when the watchdog's line is present.
+new_o t5d
+stage_brief t5ran "$T/b5.md" --worktree "$WT_T1" >/dev/null 2>&1
+stub_mode refuse 75 75 agent_ran
+recv bash "$RECV" launch --dispatch-id "$DID" --name t5ran --worktree "$WT_T1" \
+  --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 >/dev/null 2>&1
+vout="$(recv bash "$RECV" verify --dispatch-id "$DID" --name t5ran 2>/dev/null)"
+ck "T5k agent_ran is TRUE when the watchdog line is present" \
+   "$([ "$(jsonf agent_ran "$vout")" = "True" ] && echo 0 || echo 1)"
+
+# The launch lock: a name already locked by a LIVE holder is refused, never double-launched.
+new_o t5e
+stage_brief t5lock "$T/b5.md" --worktree "$WT_T1" >/dev/null 2>&1
+LOCK="$OBASE/state/remote-dispatch/lock-t5lock"
+mkdir -p "$LOCK"
+sleep 60 &
+_holder=$!
+printf '%s\n%s\n' "ffffffffffffffff" "$_holder" > "$LOCK/owner"
+out="$(recv bash "$RECV" launch --dispatch-id "$DID" --name t5lock --worktree "$WT_T1" \
+        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+ck "T5l a name locked by a LIVE holder is refused lane-already-running" \
+   "$([ "$(jsonf outcome "$out")" = "lane-already-running" ] && echo 0 || echo 1)"
+kill "$_holder" 2>/dev/null || true
+
+# ══ T6 — traversal, symlinks, and a cell with nothing to detach with ═════════════════════════════
+echo "== T6: traversal, symlinked state/brief, detach-unavailable"
+new_o t6
+out="$(CELL_HOME="$CELLH" RECV_HARNESS_DIR="$FH" O="$OBASE" HOME="$CELLH" \
+       bash "$RECV" stage-chunk --dispatch-id '../badid' --name t6 --seq 0 --total 1 \
+       --brief-gz-b64 "AAAA" 2>/dev/null)"
+ck "T6a a traversal dispatch-id is refused" \
+   "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
+# a symlinked $O/state must be refused, never followed (the 0600 writes would land wherever it points)
+new_o t6b
+mkdir -p "$OBASE/state-real"
+ln -s "$OBASE/state-real" "$OBASE/state"
+out="$(CELL_HOME="$CELLH" RECV_HARNESS_DIR="$FH" O="$OBASE" HOME="$CELLH" \
+       bash "$RECV" stage-chunk --dispatch-id "$DID" --name t6 --seq 0 --total 1 \
+       --brief-gz-b64 "AAAA" 2>/dev/null)"
+ck "T6b a symlinked \$O/state is refused" \
+   "$([ "$(jsonf outcome "$out")" = "cannot-verify" ] && echo 0 || echo 1)"
+# a symlinked brief at launch time (the TOCTOU the launcher's append would follow)
+new_o t6c
+printf 'brief for t6\n' > "$T/b6.md"
+SHA6="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T/b6.md")"
+stage_brief t6lane "$T/b6.md" --worktree "$WT_T1" >/dev/null 2>&1
+BP="$OBASE/state/remote-dispatch/$DID/brief.md"
+mv "$BP" "$BP.real"; ln -s "$BP.real" "$BP"
+out="$(recv bash "$RECV" launch --dispatch-id "$DID" --name t6lane --worktree "$WT_T1" \
+        --brief-path "$BP" --settle-s 2 2>/dev/null)"
+ck "T6c a brief swapped for a symlink after staging is refused at launch" \
+   "$([ "$(jsonf outcome "$out")" = "cannot-verify" ] && echo 0 || echo 1)"
+ck "T6d …and the lock was RELEASED by the EXIT trap (a refusal must not wedge the name)" \
+   "$([ ! -d "$OBASE/state/remote-dispatch/lock-t6lane" ] && echo 0 || echo 1)"
+# a cell with neither systemd nor tmux: fail closed, and release the lock
+new_o t6d
+printf 'brief for t6d\n' > "$T/b6d.md"
+SHA6D="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T/b6d.md")"
+stage_brief t6d "$T/b6d.md" --worktree "$WT_T1" >/dev/null 2>&1
+# A PATH with no tmux and no systemctl: detach is genuinely unavailable on this fixture.
+NOTMUX="$T/nobin"; mkdir -p "$NOTMUX"
+for tool in bash env python3 git id dirname basename head sed tr chmod mkdir mv rm cat wc date sleep \
+            hostname uname printf; do
+  p="$(command -v "$tool" 2>/dev/null)" && ln -sf "$p" "$NOTMUX/$tool" 2>/dev/null || true
+done
+out="$(env PATH="$NOTMUX" CELL_HOME="$CELLH" RECV_HARNESS_DIR="$FH" O="$OBASE" HOME="$CELLH" \
+       "$NOTMUX/bash" "$RECV" launch --dispatch-id "$DID" --name t6d --worktree "$WT_T1" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+ck "T6e a cell with neither a user systemd bus nor tmux fails closed as detach-unavailable" \
+   "$([ "$(jsonf outcome "$out")" = "detach-unavailable" ] && echo 0 || echo 1)"
+ck "T6f …and released the lock, so the name is not wedged" \
+   "$([ ! -d "$OBASE/state/remote-dispatch/lock-t6d" ] && echo 0 || echo 1)"
+
+echo
+echo "── results: $PASS passed, $FAIL failed ──"
+[ "$FAIL" -eq 0 ] || exit 1
+exit 0
