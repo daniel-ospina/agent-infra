@@ -345,7 +345,13 @@ def main(argv):
             # edge for it to describe, so refusing it refuses nothing and blocks a decision that names
             # no option at all — while the refusal's own remedy ("record the decision alone by omitting
             # `--to`") is exactly what the caller just did (measured, review cycle 3).
-            if to and pred in ("supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
+            # ⛔ ONE EPISTEMIC VOCABULARY, NOT TWO. This was a hardcoded four-name tuple while the
+            # evidence arm was centralised on `_EVIDENCE_PRED_MECHANISM`, which also knows `opposes` —
+            # so `opposes` fell through to the ALLOW-LIST refusal instead and was told it "is not a
+            # predicate the link door can write", steering the caller to `related` when the real menu
+            # was `selectedIn`/`consideredIn` all along (measured, review cycle 5). Membership is the
+            # meaning table itself: a second list of the same words can only drift from the first.
+            if to and pred in _EVIDENCE_PRED_MECHANISM:
                 sys.stderr.write(
                     "REFUSED(DECISION-LINK): %r is an epistemic predicate and a decision is not a belief "
                     "(ONTOLOGY §3.9, #15147 §4). Link an OPTION to the decision instead: "
@@ -536,6 +542,16 @@ def _text_and_type(rest):
                 sys.stderr.write("usage: --type needs a value (got %r)\n" % etype)
                 return None
             i += 2
+        elif rest[i].startswith("--"):
+            # ⛔ THE SAME RULE `get` ALREADY APPLIED, for the same reason: an unknown flag must never
+            # be folded into the QUERY. `search 'x' --typ event` (and `--type=event`) exited 0 having
+            # searched `"x --typ event"` — an UNFILTERED answer reported as a filtered one, which is
+            # the "silently degraded to no prior knowledge" class on the graph mandate's most-used
+            # read verb (measured, review cycle 5).
+            sys.stderr.write(
+                "usage: search takes the text and an optional --type (unknown flag %r)\n" % rest[i]
+            )
+            return None
         else:
             text = (text + " " + rest[i]) if text else rest[i]
             i += 1

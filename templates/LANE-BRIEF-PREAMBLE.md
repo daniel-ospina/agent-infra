@@ -91,8 +91,15 @@ $G stats                                   # reachability preflight — run this
 $G search 'the topic, in the words a prior lane would have used'
 $G get <point-id>                          # read one point in full
 $G evidence 'MEASURED: <number> — source: <run id | file:line>' --to <point-id> --pred supports
-$G decision 'DECIDED: <the direction> because <evidence>' --to <point-id>
+$G decision 'DECIDED: <the direction> because <evidence>' [--to <option-id>]
 ```
+
+⛔ **`decision --to` MEANS "THE OPTION IT CHOSE" — and a selection CONCLUDES the decision** (#4406).
+The target is the OPTION, written `(option)-[:selectedIn]->(decision)`, and the server stamps
+`endedAt` on the decision as it records the selection. So: pass `--to` when you have CHOSEN, and omit
+it to record a decision that has selected nothing yet. `--pred consideredIn` writes the menu edge
+(`(option)-[:consideredIn]->(decision)`) instead. A decision is an `:Event {eventKind: "decision"}`,
+never a first-class Point (`ONTOLOGY.md` §5).
 
 ⛔ **WARNING — `health` IS THE ONE VERB THAT LIES (measured 2026-11-03 07:20Z).** `health` returns
 `GRAPH-TOOL-ERROR: wait budget exceeded` **while `search` and `stats` work normally**: the same minute,

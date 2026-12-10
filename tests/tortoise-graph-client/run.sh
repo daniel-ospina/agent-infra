@@ -275,22 +275,29 @@ for line in open(sys.argv[1]):
 ok = (link or {}).get("relation") == "NAND" and (link or {}).get("semantics") == "refutes"
 sys.exit(0 if ok else 1)
 PY
-# ⛔ AND THE POLARITY MUST FOLLOW THE MEANING, NOT A SPELLING. `opposes` is a documented alias of
-# `mutuallyExclusive` (`pack_registry`'s TRANSITION table), so a two-word blacklist wrote it as IMPL —
-# SUPPORT for a contradiction — and the server WARNS but proceeds (warn-not-block, #1934), leaving an
-# inverted edge at exit 0. Any meaning the client cannot place is refused before the write instead.
-mode ok
-call evidence 'measured 5 things' --pred opposes --to pt_target
-python3 - "$TMP/calls.jsonl" <<'PY' && pass "evidence --pred opposes (an ALIAS of mutuallyExclusive) rides relation NAND — the mechanism follows the meaning, not the spelling" \
-  || fail "evidence --pred opposes did not write relation NAND (log: $(tail -1 "$TMP/calls.jsonl")): the server stores the mechanism the caller NAMED, warning but proceeding, so a contradiction lands as support"
+# ⛔ AND THE POLARITY MUST FOLLOW THE MEANING, NOT A SPELLING — AND THE WHOLE TABLE IS DRIVEN. The
+# polarity was a two-word blacklist, so `opposes` (a documented alias of `mutuallyExclusive` in
+# `pack_registry`'s TRANSITION table) was written IMPL — SUPPORT for a contradiction — and the server
+# WARNS but proceeds (warn-not-block, #1934), leaving an inverted edge at exit 0. ONE arm drives the
+# whole vocabulary instead of one hand-written arm per word: `mutuallySupportive` had no arm at all, so
+# mutating its polarity to NAND kept this entire suite green (measured, review cycle 5).
+for pair in supports:IMPL mutuallySupportive:IMPL refutes:NAND mutuallyExclusive:NAND opposes:NAND; do
+  _meaning="${pair%%:*}"; _want="${pair##*:}"
+  mode ok
+  call evidence 'measured 5 things' --pred "$_meaning" --to pt_target
+  python3 - "$TMP/calls.jsonl" "$_meaning" "$_want" <<'PY' && pass "evidence --pred $_meaning rides relation $_want — the mechanism follows the MEANING, for every meaning §3.1/§8 define" \
+    || fail "evidence --pred $_meaning did not write {relation:$_want, semantics:$_meaning} (log: $(tail -1 "$TMP/calls.jsonl")): the server stores the mechanism the caller NAMED, warning but proceeding, so an inverted polarity lands at exit 0"
 import json, sys
-link = None
+meaning, want = sys.argv[2], sys.argv[3]
+links = []
 for line in open(sys.argv[1]):
     b = json.loads(line)
     if b.get("method") == "tools/call" and (b.get("params") or {}).get("name") == "tortoise_link_entities":
-        link = (b.get("params") or {}).get("arguments") or {}
-sys.exit(0 if (link or {}).get("relation") == "NAND" else 1)
+        links.append((b.get("params") or {}).get("arguments") or {})
+link = links[0] if len(links) == 1 else {}
+sys.exit(0 if link.get("relation") == want and link.get("semantics") == meaning else 1)
 PY
+done
 # ⛔ AN UNPLACEABLE MEANING IS A LOUD REFUSAL, NOT A GUESS: `refute` is a typo, and a client that
 # guesses IMPL writes support for a contradiction. The empty log is the assertion (no node created).
 mode ok
@@ -471,6 +478,19 @@ grep -q 'REFUSED(DECISION-LINK)' <<<"$ERR" \
 [ ! -s "$TMP/calls.jsonl" ] \
   && pass "…and wrote NOTHING: 0 calls reached the server, so no ORPHAN :Event is left on the timeline by a refused call" \
   || fail "the refused decision STILL called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") tools/call(s)) — a refusal that creates the node it refused to link is a write that reports exit 2"
+# ⛔ THE SAME GATE, EXERCISED THROUGH AN ALIAS — AND IT MUST GIVE the EPISTEMIC reason. The decision
+# gate hardcoded four names while the evidence arm used `_EVIDENCE_PRED_MECHANISM` (which also knows
+# `opposes`, an alias of `mutuallyExclusive`), so `opposes` was caught by the ALLOW-LIST instead and
+# told it "is not a predicate the link door can write" — steering the caller to `related` rather than
+# the real menu, `selectedIn`/`consideredIn`. Two lists of one vocabulary, disagreeing.
+mode ok
+call decision 'DECIDED: 4 measured things' --pred opposes --to pt_opt
+[ "$RC" -eq 2 ] && grep -q 'is an epistemic predicate' <<<"$ERR" \
+  && pass "decision --pred opposes is refused AS AN EPISTEMIC PREDICATE (the alias resolves to the same refusal, not to 'not writable')" \
+  || fail "decision --pred opposes exited $RC with stderr '${ERR}' — want exit 2 and the epistemic refusal: one meaning must not have two different reasons"
+[ ! -s "$TMP/calls.jsonl" ] \
+  && pass "…and wrote NOTHING — the alias is refused before the :Event exists, like the canonical spelling" \
+  || fail "the refused decision --pred opposes STILL called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") tools/call(s)) — a refusal that already wrote is the bypass this gate exists to close"
 
 echo "== the read verbs reach the canonical shapes (#4406)"
 mode ok
@@ -514,6 +534,17 @@ call search
 [ "$RC" -eq 2 ] && [ -n "$ERR" ] \
   && pass "a bare search exits 2 AND prints its usage on stderr" \
   || fail "a bare search exited $RC with stderr '${ERR}' — a refusal with no reason is unactionable"
+# ⛔ A MISTYPED FLAG IS NOT PART OF THE QUERY. `get` refused an unknown flag from the start; `search`
+# FOLDED it into the text, so `search 'x' --typ event` searched `"x --typ event"` at exit 0 — an
+# UNFILTERED answer reported as a filtered one, on the verb the graph mandate tells every lane to run
+# first. Same input, two parsers in the same file, opposite answers (measured, review cycle 5).
+for _bad in --typ --type=event; do
+  mode ok
+  call search 'attestation staleness' "$_bad" event
+  [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \
+    && pass "search with the unknown flag $_bad exits 2 and searches NOTHING (a mistyped filter never becomes part of the query)" \
+    || fail "search 'x' $_bad event exited $RC and called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s)) — the flag was folded into the query, so an unfiltered answer reads as a filtered one"
+done
 
 echo "== R5 as data: no verb calls a tool the surface does not advertise"
 mode ok

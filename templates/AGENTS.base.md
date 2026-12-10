@@ -427,7 +427,7 @@ bash ~/.pi/agent/scripts/tortoise-graph.sh health          # is the graph up
 bash ~/.pi/agent/scripts/tortoise-graph.sh search 'attestation staleness'
 bash ~/.pi/agent/scripts/tortoise-graph.sh get <point-id>
 bash ~/.pi/agent/scripts/tortoise-graph.sh evidence 'MEASURED: …' [--to ID] [--pred supports]
-bash ~/.pi/agent/scripts/tortoise-graph.sh decision 'DECIDED: …' [--to ID]
+bash ~/.pi/agent/scripts/tortoise-graph.sh decision 'DECIDED: …' [--to OPTION_ID]   # --to = the option it CHOSE; a selection CONCLUDES the decision
 # SHORTCUT, only where the `scripts/` pointer resolves to the agent-infra scripts tree
 # (tortoise ships it; a linked worktree does not until you materialise it):
 #   bash scripts/tortoise-graph.sh <same verbs>
