@@ -36,12 +36,28 @@ SSE_DATA = re.compile(r"^data:[ \t]?")
 # ⛔ THE PREDICATES THE LINK DOOR CAN ACTUALLY WRITE FOR A DECISION.
 # `tortoise_link_entities`' plain-edge arm routes to the server's `create_edge`, which validates
 # `relation` against `tortoise/projection/edges.py`'s `_VALID_EDGE_PREDICATES` (measured at HEAD,
-# 2026-12-10, `#4406`; re-measure it if this set ever refuses something the server accepts). Two
+# 2026-12-10, `#4406`; re-measure it if this set ever refuses something the server accepts).
+# THE SET IS A COPY OF THE WRITER'S VOCABULARY, SO IT MUST ALSO HONOUR THE WRITER'S REFUSALS — the
+# vocabulary and the writer are two layers, and this list is only as good as the narrower one. Three
 # members of the ontology's vocabulary are NOT writable through that arm:
 #   * `aboutPoint` — a valid §3.2 rel, but it lives ONLY in `create_about_edge`'s
 #     `_VALID_ABOUT_EDGE_PREDICATES`, so `create_edge` raises `Unknown predicate: aboutPoint`;
 #   * `wasDerivedFrom` — `link_entities` ROUTES IT AWAY to `create_derivation` (which stores the
-#     direction inverted), and the plain arm refuses it by name (`relation_write._ROUTED_AWAY`).
+#     direction inverted), and the plain arm refuses it by name (`relation_write._ROUTED_AWAY`);
+#   * `hasMember` — it IS in `_VALID_EDGE_PREDICATES`, but `sdk._create_edge` refuses it BY NAME and
+#     unconditionally (`#15195`: a bare `hasMember` edge carries no set record, so membership has ONE
+#     writer, `tortoise_choices(operation="add", …)`). Being in the vocabulary is therefore not
+#     enough, which is the trap this list fell into: it accepted `hasMember`, so the pre-write check
+#     passed, the `:Event` was created, and the link was refused AFTERWARDS — the orphan the
+#     allow-list exists to prevent, one predicate over (review cycle 3).
+# ⛔ WHAT THIS CHECK CANNOT PROMISE, STATED RATHER THAN IMPLIED. A re-analyse of the writer's set
+# closes the refusals made on the PREDICATE. A refusal made on the TARGET's KIND cannot be
+# pre-checked here: `create_edge` also raises when an `aboutDocument` target is not a
+# document-bearing `:Source` (`projection/edges.py`, `about_document_target_reason` — D10 B1/#5206),
+# and this client does not know a target's label without a read it cannot afford pre-write. So the
+# guarantee is "a predicate the writer refuses OUTRIGHT is refused before the write", never "no
+# post-create refusal can happen"; the `_link_and_print` guard below is what makes the remaining case
+# LOUD instead of silent.
 # ⛔ WHY THIS IS AN ALLOW-LIST AND NOT A DENY-LIST. Without it, `decision --pred <unwritable>` writes
 # the `:Event` and only THEN discovers the link cannot land: the verb exits 4 with an ORPHAN decision
 # standing on the timeline — a refusal that already wrote, which is the exact failure the pre-write
@@ -50,7 +66,7 @@ SSE_DATA = re.compile(r"^data:[ \t]?")
 # block to re-measure, never a silently orphaned Event. `selectedIn`/`consideredIn` are members.
 _DECISION_LINK_PREDICATES = frozenset({
     "performs", "produces", "uses", "authoredBy", "ownedBy", "managedBy",
-    "hasMember", "holdsRole", "memberOf", "reportsTo",
+    "holdsRole", "memberOf", "reportsTo",
     "participatesIn", "hasPart", "related", "dependsOn", "references",
     "consideredIn", "selectedIn",
     "aboutSubject", "aboutObject", "aboutEvent", "aboutDocument",
@@ -296,7 +312,11 @@ def main(argv):
             # (§3.9). Validating AFTER `tortoise_create_entity` would leave an ORPHAN Event on the
             # timeline for every refused call — a write that could not be linked, reported as exit 2,
             # i.e. a refusal that still mutated the graph. So the check is here, ahead of the write.
-            if pred in ("supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
+            # ⛔ AND ONLY WHEN THERE IS A LINK TO WRITE. `--pred` with no `--to` is inert: there is no
+            # edge for it to describe, so refusing it refuses nothing and blocks a decision that names
+            # no option at all — while the refusal's own remedy ("record the decision alone by omitting
+            # `--to`") is exactly what the caller just did (measured, review cycle 3).
+            if to and pred in ("supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
                 sys.stderr.write(
                     "REFUSED(DECISION-LINK): %r is an epistemic predicate and a decision is not a belief "
                     "(ONTOLOGY §3.9, #15147 §4). Link an OPTION to the decision instead: "
@@ -309,7 +329,7 @@ def main(argv):
             # `create_about_edge`), so validating after the write would leave an ORPHAN decision on the
             # timeline at exit 4. See `_DECISION_LINK_PREDICATES` for the measured set and why it is an
             # allow-list.
-            if pred not in _DECISION_LINK_PREDICATES:
+            if to and pred not in _DECISION_LINK_PREDICATES:
                 sys.stderr.write(
                     "REFUSED(DECISION-LINK): %r is not a predicate the link door can write for a decision "
                     "(ONTOLOGY §3.9/§3.2; `tortoise_link_entities`' plain-edge arm accepts "
@@ -387,12 +407,12 @@ def main(argv):
                 # `unidirectional` this verb used to send recorded a MUTUAL relation as a one-way
                 # flow, a `produces` edge inverted, and a direction on the neutral `related`. Stating
                 # nothing is what makes the meaning authoritative.
-                print(tool("tortoise_link_entities", {
+                _link_and_print(tool("tortoise_link_entities", {
                     "relation": "NAND" if pred in ("refutes", "mutuallyExclusive") else "IMPL",
                     "from_id": src,
                     "target_ids": [to], "operator": True,
                     "semantics": pred,
-                }))
+                }), to)
             elif pred in ("selectedIn", "consideredIn"):
                 # ⛔ THE DECISION PREDICATES POINT AT THE DECISION (§3.9, #15147 §4):
                 # `(option)-[:selectedIn]->(decision)`. The source of the edge is therefore the
@@ -401,19 +421,59 @@ def main(argv):
                 # structural edge: `operator`/`semantics`/`direction` belong to the OPERATOR writer
                 # and would write a carrying Point where ONTOLOGY promises "plain edges with no
                 # properties".
-                print(tool("tortoise_link_entities", {
+                _link_and_print(tool("tortoise_link_entities", {
                     "relation": pred, "from_id": to, "to_id": src,
-                }))
+                }), to)
             else:
                 # `produces` / `about*` / any other structural predicate: source → target, the same
                 # direction every other structural edge in §3.5/§3.2 uses.
-                print(tool("tortoise_link_entities", {
+                _link_and_print(tool("tortoise_link_entities", {
                     "relation": pred, "from_id": src, "to_id": to,
-                }))
+                }), to)
         return 0
 
     sys.stderr.write("unknown verb: %s\n" % verb)
     return 2
+
+
+def _link_and_print(reply, target):
+    """Print a LINK reply and FAIL CLOSED when the door reports the edge was not written.
+
+    Takes the ALREADY-FETCHED reply, never a tool name: `tests/tortoise-graph-client/check-emitted-tools.py`
+    enumerates every `tool("<literal>", …)` the source can emit, so a helper holding the tool name as a
+    PARAMETER makes the emission UNENUMERABLE and reddens that pin (measured, #4406 review cycle 3). The
+    literal therefore stays at the call site and only the reply is handed here.
+
+    ⛔ `created: false` IS NOT A SUCCESS, AND IT IS NOT AN ERROR EITHER — that is what makes it
+    dangerous. An unresolvable endpoint does not raise: the server's plain-edge writer returns "no edge
+    was written" as an ordinary reply (`projection/edges.py`: `if not sources or not targets: return
+    False`), which `sdk.link_entities` relays as `{"edge": …, "created": False, "nudges": […]}`
+    (`sdk.py`, the `result` dict after `proj.create_edge`) with `isError: false`. So `tool()` sees a
+    healthy answer, this verb printed it and exited 0 — the caller was told a finding/decision was
+    LINKED when nothing pointed at anything (review cycle 3). Worse for `decision --pred selectedIn`,
+    where the SDK has already stamped the decision concluded before the edge is attempted: the graph
+    keeps a concluded decision that selected nothing, and the exit code said fine.
+
+    A FAIL-CLOSED CHECK ON THE ABSENCE OF `created` WOULD BE A FALSE BLOCK: the operator arm answers
+    with an operator point instead (`{id, op_type, source_id, …}`, no `created` key), so only an
+    EXPLICIT `created: false` refuses. A reply that is not JSON at all is left to the caller's own
+    contract — every caller prints it verbatim, and inventing a refusal for it would refuse replies
+    this client has not necessarily measured.
+    """
+    print(reply)
+    try:
+        parsed = json.loads(reply)
+    except ValueError:
+        return reply
+    if isinstance(parsed, dict) and parsed.get("created") is False:
+        sys.stderr.write(
+            "GRAPH-LINK-DROPPED(tortoise_link_entities): the server answered, but reported "
+            "`created: false` — the edge to %s was NOT written (an endpoint id it could not resolve). "
+            "The node above WAS created, so this is a half-landed write: link it by its id, or delete "
+            "it. Refusing to report the pair as landed.\n" % target
+        )
+        sys.exit(4)
+    return reply
 
 
 def _text_and_type(rest):

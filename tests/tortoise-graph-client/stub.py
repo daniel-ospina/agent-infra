@@ -17,6 +17,10 @@ call so the suite can assert WHAT was called, not merely that something was:
   - `not_hot`  the record-serve verdict (#13093): `{"residency": "not-hot", "id": …}` — a DICT, so
                the client's `{}` not-found arm walks past it. It is the server saying nobody who
                could see the node was consulted, i.e. NOT an answer about the node.
+  - `link_dropped` the plain-edge writer's SILENT failure: an unresolvable endpoint returns
+               `created: false` as an ordinary reply (`projection/edges.py` `if not sources or not
+               targets: return False`), NOT an error. The create still succeeds, so this mode is the
+               half-landed write a client must refuse to report as landed (#4406 review cycle 3).
 
 usage: stub.py <control-dir> <port>
   reads   <control-dir>/mode   before each reply
@@ -69,6 +73,13 @@ OK_CREATED_EVENT = json.dumps({
 })
 OK_SEARCH = json.dumps([{"id": "pt_abc", "content": "a point", "point_kind": "statement"}])
 OK_LINK = json.dumps({"id": "1a232f92922-0d6c79af6a9e", "relation": "IMPL", "operator": True})
+# The operator arm's reply carries no `created` key at all (an operator point is minted, not an edge
+# count) — the shape the client must NOT refuse on absence.
+OK_LINK_DROPPED = json.dumps({
+    "edge": {"relation": "selectedIn", "from": "pt_nope", "to": "ev_abc"},
+    "created": False,
+    "nudges": [],
+})
 OK_BY_TOOL = {
     "tortoise_get_entity": OK_POINT,
     "tortoise_create_entity": OK_CREATED_POINT,
@@ -128,6 +139,17 @@ def reply_for(body):
         result = {"content": [{"type": "text",
                                "text": json.dumps({"residency": "not-hot", "id": "ev_nope"})}],
                   "isError": False}
+    elif mode == "link_dropped":
+        # The create succeeds and only the EDGE is dropped — `created: false`, `isError: false`.
+        called = (body.get("params") or {}).get("name", "")
+        if called == "tortoise_link_entities":
+            text = OK_LINK_DROPPED
+        elif called == "tortoise_create_entity":
+            args = (body.get("params") or {}).get("arguments") or {}
+            text = OK_CREATED_EVENT if args.get("type") == "event" else OK_CREATED_POINT
+        else:
+            text = OK_BY_TOOL.get(called, OK_POINT)
+        result = {"content": [{"type": "text", "text": text}], "isError": False}
     else:                                                    # "ok"
         called = (body.get("params") or {}).get("name", "")
         args = (body.get("params") or {}).get("arguments") or {}

@@ -368,6 +368,45 @@ grep -q 'REFUSED(DECISION-LINK)' <<<"$ERR" \
 [ ! -s "$TMP/calls.jsonl" ] \
   && pass "…and wrote NOTHING — no orphan :Event for a link that could never land" \
   || fail "the refused decision STILL called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") tools/call(s)) — a write that reports exit 2 must not leave a node behind"
+# ⛔ THE SAME ORPHAN, ONE PREDICATE OVER — AND THE SET WAS WRONG ABOUT IT. `hasMember` IS in
+# `_VALID_EDGE_PREDICATES`, so the allow-list accepted it, but `sdk._create_edge` refuses it BY NAME
+# and unconditionally (#15195: membership has one writer, `tortoise_choices`). The allow-list is a COPY
+# of the writer's vocabulary, and the vocabulary is the wider of the two layers — so the pre-write check
+# passed, the `:Event` was created, and the link was refused afterwards. The empty log is the assertion.
+mode ok
+call decision 'DECIDED: 5 measured things' --pred hasMember --to pt_set
+[ "$RC" -eq 2 ] && pass "decision --pred hasMember is REFUSED with exit 2 before the write (the link door refuses a bare hasMember edge by name — #15195)" \
+  || fail "decision --pred hasMember exited $RC (want 2) — the :Event is then created and the link is refused after it, orphaning a decision on the timeline"
+[ ! -s "$TMP/calls.jsonl" ] \
+  && pass "…and wrote NOTHING — a predicate the writer refuses outright never reaches the server" \
+  || fail "the refused decision STILL called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") tools/call(s)) — the orphan this check exists to prevent, one predicate over"
+# ⛔ `--pred` WITH NO `--to` DESCRIBES NOTHING. It used to be validated anyway, and the refusal's own
+# remedy ("record the decision alone by omitting `--to`") is literally the call being refused — a
+# documented way forward that the same check rejected (measured, review cycle 3).
+mode ok
+call decision 'DECIDED: 2 measured things' --pred aboutPoint
+[ "$RC" -eq 0 ] && pass "decision --pred aboutPoint with NO --to records the decision (an inert predicate must not refuse a decision that links nothing)" \
+  || fail "decision --pred aboutPoint with no --to exited $RC (want 0) — the refusal's own remedy is rejected by the refusal (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" <<'PY' && pass "…and wrote EXACTLY the one :Event, with no link call" \
+  || fail "the inert-predicate decision did not make exactly one create_entity(event) call (log: $(cat "$TMP/calls.jsonl"))"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1])]
+calls = [c for c in calls if c.get("method") == "tools/call"]
+names = [(c.get("params") or {}).get("name") for c in calls]
+args = [(c.get("params") or {}).get("arguments") or {} for c in calls]
+sys.exit(0 if names == ["tortoise_create_entity"] and args[0].get("type") == "event" else 1)
+PY
+# ⛔ `created: false` IS A DROPPED EDGE, NOT AN ANSWER. The plain-edge writer returns it for an
+# endpoint it cannot resolve, with `isError: false` — so a client that prints the reply and exits 0
+# reports a linked finding/decision that points at nothing, and (for `selectedIn`) the SDK has already
+# stamped the decision concluded. Half-landed writes must be loud.
+mode link_dropped
+call decision 'DECIDED: 2 measured things' --to pt_nope
+[ "$RC" -eq 4 ] && pass "a link the door reports as created:false FAILS the verb (exit 4) instead of being printed as one that landed" \
+  || fail "decision --to exited $RC (want 4) — `created: false` was reported as a landed link (stdout: $(printf '%s' "$OUT" | head -c 120))"
+grep -q 'GRAPH-LINK-DROPPED' <<<"$ERR" \
+  && pass "…and NAMES it: GRAPH-LINK-DROPPED, saying the node was created but the edge was not" \
+  || fail "…without naming the dropped edge (stderr: $ERR)"
 
 # ⛔ THE ORPHAN ARM. `#15147` §4: reasons never hang off a decision. The refusal must happen BEFORE
 # `tortoise_create_entity` — validating after it leaves an ORPHAN Event on the timeline for every
