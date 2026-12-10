@@ -243,6 +243,26 @@ _valid_model() {
 _valid_seq() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; return 0; }
 _valid_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; return 0; }
 
+# ── PATH prepend that is IDEMPOTENT and order-preserving ─────────────────────────────────────
+# ⛔ BOTH PROPERTIES ARE REQUIRED HERE. `_clean_env_bootstrap` runs in `launch` AND again in `_run`, and
+# `_run` inherits the PATH `launch` already exported — a naive prepend therefore duplicates three
+# entries per hop (measured: six copies after two hops). And the ORDER is load-bearing: the fleet
+# prepends `gh-limit` first and `gh-rest` SECOND so that `gh-rest` ends up ahead of the restricted shim
+# and wins where it exists (adopt-fix.sh / chain-merge.sh / orch-loop.sh all spell it this way).
+_recv_path_prepend() { # <dir>  (mutates PATH; prints nothing)
+  local d="$1" out="" seg
+  [ -n "$d" ] || return 0
+  while IFS= read -r seg; do
+    [ -n "$seg" ] || continue
+    [ "$seg" = "$d" ] && continue
+    out="${out:+$out:}$seg"
+  done <<EOF
+$(printf '%s' "${PATH:-}" | tr ':' '\n')
+EOF
+  PATH="$d${out:+:$out}"
+  return 0
+}
+
 # ── the dynamic GIT_* scrub ───────────────────────────────────────────────────────────────────
 # An inherited `GIT_DIR`/`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_PARAMETERS`/`GIT_ASKPASS` retargets every git
 # call — including `worktree add` — so the scrub is DYNAMIC (compgen over the environment), not a
@@ -441,12 +461,19 @@ if ! _valid_name "$NAME"; then
   _emit s:outcome "usage" s:detail "name is required and must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$"
   exit 2
 fi
-if ! _ensure_dispatch_dir; then
-  exec 3>&1 1>&2
-  _emit s:outcome "cannot-verify" s:detail "the per-dispatch state dir is not creatable or is a symlink ($(_dstate))"
-  exit 78
+# ⛔ `_run` IS EXEMPT: it is spawned DETACHED (a tmux/systemd session whose environment is the server's,
+# not ours), so `O` arrives in the MANIFEST. Deriving the state dir from the inherited environment here
+# would put the supervisor's records in a directory `launch` and `verify` never look at — the exact
+# split-brain the dispatch id exists to prevent. `_run` calls `_ensure_dispatch_dir` itself, after it has
+# read the manifest.
+if [ "$SUB" != "_run" ]; then
+  if ! _ensure_dispatch_dir; then
+    exec 3>&1 1>&2
+    _emit s:outcome "cannot-verify" s:detail "the per-dispatch state dir is not creatable or is a symlink ($(_dstate))"
+    exit 78
+  fi
+  DSTATE="$(_dstate)"
 fi
-DSTATE="$(_dstate)"
 
 # ══ stage-chunk ═════════════════════════════════════════════════════════════════════════════
 # One base64 gzip chunk of the brief. Bounded in three independent dimensions (count, per-chunk size,
@@ -715,44 +742,12 @@ fi
 # poll briefly for its state) and `_run` is the detached supervisor (clean env, run the launcher,
 # record the real status, hold the process lifetime). They share the clean-env bootstrap below — and it
 # is a TOP-LEVEL snippet in both, never inside a returning function (`lane-env.sh`'s whole argument).
-_clean_env_bootstrap() {
-  # 1. save
-  _S_HOME="${HOME:-}"; _S_CELL="${CELL_HOME:-}"; _S_O="${O:-}"; _S_OW="${O_WORK:-}"
-  _S_OR="${OR:-}"; _S_PROV="${PI_LANE_PROVIDER:-}"; _S_MODEL="${PI_LANE_MODEL:-}"
-  _S_AIP="${AGENT_INFRA_PATH:-}"; _S_REG="${LANE_REGISTRY_REPO:-}"
-  ENV_FILE="${ENV_FILE:-$HOME/keys.env}"
-  # 2. source at TOP LEVEL
-  if [ -f "$ENV_FILE" ] && [ -f "$_RECV_HARNESS/lane-env.sh" ]; then
-    # shellcheck source=/dev/null
-    . "$_RECV_HARNESS/lane-env.sh" || true
-  fi
-  # 3. restore — `:-` EVERYWHERE, because `set -u` turns a bare `$OR` into an exit
-  HOME="$_S_HOME"; CELL_HOME="$_S_CELL"; export HOME CELL_HOME
-  if [ -n "$_S_O" ]; then O="$_S_O"; fi
-  if [ -n "$_S_OW" ]; then O_WORK="$_S_OW"; fi
-  if [ -n "$_S_OR" ]; then OR="$_S_OR"; fi
-  if [ -n "$_S_AIP" ]; then AGENT_INFRA_PATH="$_S_AIP"; fi
-  if [ -n "$_S_REG" ]; then LANE_REGISTRY_REPO="$_S_REG"; fi
-  # The CALLER's (provider, model) outranks the file's: a credentials file may not re-target the lane.
-  if [ -n "$_S_PROV" ]; then PI_LANE_PROVIDER="$_S_PROV"; fi
-  if [ -n "$_S_MODEL" ]; then PI_LANE_MODEL="$_S_MODEL"; fi
-  if [ -n "${AGENT_INFRA_PATH:-}" ] && [ -z "${LANE_REGISTRY_REPO:-}" ]; then
-    LANE_REGISTRY_REPO="$AGENT_INFRA_PATH"
-  fi
-  export O O_WORK HOME CELL_HOME
-  [ -n "${OR:-}" ] && export OR || true
-  [ -n "${AGENT_INFRA_PATH:-}" ] && export AGENT_INFRA_PATH || true
-  [ -n "${LANE_REGISTRY_REPO:-}" ] && export LANE_REGISTRY_REPO || true
-  [ -n "${PI_LANE_PROVIDER:-}" ] && export PI_LANE_PROVIDER || true
-  [ -n "${PI_LANE_MODEL:-}" ] && export PI_LANE_MODEL || true
-  # 4. PATH: `gh-limit` FIRST then `gh-rest` SECOND, so `gh-rest` WINS (the restricted shim must not
-  # shadow the full client) — the order the fleet's gh-limit test pins.
-  PATH="${_RECV_WORK:-$O}/gh-limit:${_RECV_WORK:-$O}/gh-rest:$HOME/.pi/agent/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
-  export PATH
-  # ⛔ `GH_REPO` MUST GO. An inherited `GH_REPO` from the dispatching session retargets every `gh`
-  # call in the lane — the same silent-actuator class as an inherited `GIT_DIR`.
-  unset GH_REPO
-}
+# ⛔ THE CLEAN-ENV BOOTSTRAP IS INLINED AT TOP LEVEL IN BOTH `launch` AND `_run`, AND IT IS NOT A
+# FUNCTION ON PURPOSE. `lane-env.sh` sources a credentials file whose shape is `export -p`'s — i.e.
+# `declare -x NAME=value` — and a `declare` inside a FUNCTION is function-scoped: it evaporates on
+# return, so the snippet "runs" and the values are gone. That is the exact three-round defect
+# `lane-env.sh` records in its own header, and it is why the same block of code appears twice rather
+# than once in a helper. ⛔ Do not "tidy" this into a function; it will silently stop working.
 
 _lock_dir() { printf '%s\n' "$O/state/remote-dispatch/lock-$NAME"; }
 _lock_owner() { # prints the dispatch_id recorded in the lock, if any
@@ -883,9 +878,50 @@ if [ "$SUB" = "launch" ]; then
           s:detail "that name already has a live worker with no terminal record"; exit 5
   fi
 
-  # The clean env bootstrap runs BEFORE the key gate, because the gate needs the credentials the file
-  # carries. It also runs OUTSIDE any subshell so `cd` and the exports survive.
-  _clean_env_bootstrap
+  # ⛔ THE CALLER'S CHOICE IS SEEDED BEFORE THE BOOTSTRAP. `_clean_env_bootstrap` decides what to RESTORE
+  # from what `PI_LANE_PROVIDER`/`PI_LANE_MODEL` held when it started — so a `--provider` that only lived
+  # in a local variable was never the caller's choice at all, and the manifest (and therefore `_run`)
+  # silently carried whatever the ambient environment happened to hold.
+  if [ -n "$PROVIDER" ]; then
+    PI_LANE_PROVIDER="$PROVIDER"; PI_LANE_MODEL="$MODEL"
+    export PI_LANE_PROVIDER PI_LANE_MODEL
+  fi
+  # ── CLEAN-ENV BOOTSTRAP (TOP LEVEL — see the note where the function would have been) ──────
+  # 1. SAVE what the caller owns. `:-` EVERYWHERE: under `set -u` a bare `$OR` is an exit.
+  _S_HOME="${HOME:-}"; _S_CELL="${CELL_HOME:-}"; _S_O="${O:-}"; _S_OW="${O_WORK:-}"
+  _S_OR="${OR:-}"; _S_PROV="${PI_LANE_PROVIDER:-}"; _S_MODEL="${PI_LANE_MODEL:-}"
+  _S_AIP="${AGENT_INFRA_PATH:-}"; _S_REG="${LANE_REGISTRY_REPO:-}"
+  ENV_FILE="${ENV_FILE:-$HOME/keys.env}"
+  # 2. SOURCE AT TOP LEVEL — `declare -x` from the file must survive, which it cannot inside a function.
+  if [ -f "$ENV_FILE" ] && [ -f "${_RECV_HARNESS:-}/lane-env.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$_RECV_HARNESS/lane-env.sh" || true
+  fi
+  # 3. RESTORE. HOME/CELL_HOME/O always; the dispatch-owned and split-root values only when the caller
+  #    actually had one (a `keys.env` that names a different O_WORK/AGENT_INFRA_PATH must not be
+  #    silently overruled BY the restore when the caller never set it).
+  HOME="$_S_HOME"; CELL_HOME="$_S_CELL"; export HOME CELL_HOME
+  if [ -n "$_S_O" ]; then O="$_S_O"; fi
+  if [ -n "$_S_OW" ]; then O_WORK="$_S_OW"; fi
+  if [ -n "$_S_OR" ]; then OR="$_S_OR"; export OR; fi
+  if [ -n "$_S_AIP" ]; then AGENT_INFRA_PATH="$_S_AIP"; export AGENT_INFRA_PATH; fi
+  if [ -n "$_S_REG" ]; then LANE_REGISTRY_REPO="$_S_REG"; export LANE_REGISTRY_REPO; fi
+  #    The CALLER's (provider, model) outrank the file's: a credentials file may not re-target the lane.
+  if [ -n "$_S_PROV" ]; then PI_LANE_PROVIDER="$_S_PROV"; export PI_LANE_PROVIDER; fi
+  if [ -n "$_S_MODEL" ]; then PI_LANE_MODEL="$_S_MODEL"; export PI_LANE_MODEL; fi
+  if [ -n "${AGENT_INFRA_PATH:-}" ] && [ -z "${LANE_REGISTRY_REPO:-}" ]; then
+    LANE_REGISTRY_REPO="$AGENT_INFRA_PATH"; export LANE_REGISTRY_REPO
+  fi
+  export O O_WORK
+  # 4. PATH: `gh-limit` first then `gh-rest` (so `gh-rest` ends ahead of the restricted shim), then the
+  #    agent bin. Each prepend is idempotent, because this block runs again in `_run`.
+  if [ -d "${_RECV_WORK:-$O}/gh-limit" ]; then _recv_path_prepend "${_RECV_WORK:-$O}/gh-limit" >/dev/null; fi
+  if [ -d "${_RECV_WORK:-$O}/gh-rest" ]; then _recv_path_prepend "${_RECV_WORK:-$O}/gh-rest" >/dev/null; fi
+  _recv_path_prepend "$HOME/.pi/agent/bin" >/dev/null
+  export PATH
+  # ⛔ `GH_REPO` MUST GO: an inherited value retargets every `gh` call in the lane.
+  unset GH_REPO
+
   if [ -z "$_RECV_HARNESS" ] || [ ! -f "$_RECV_HARNESS/key-gate.sh" ]; then
     _emit s:outcome "cannot-verify" s:detail "key-gate.sh absent from the harness"; exit 78
   fi
@@ -944,13 +980,15 @@ if [ "$SUB" = "launch" ]; then
     # `3>&-` IS THE FIX for the fd-3 leak: without it the transient unit inherits our stdout and the
     # host never sees EOF (measured live, #4386 C2).
     if systemd-run --user --unit="$_USVC" --collect --no-block --working-directory="$WORKTREE" \
-         -- /usr/bin/env bash "$SELF_ABS" _run --manifest "$MANIFEST_OUT" 3>&- >/dev/null 2>&1; then
+         -- /usr/bin/env bash "$SELF_ABS" _run --dispatch-id "$DISPATCH_ID" --name "$NAME" \
+            --manifest "$MANIFEST_OUT" 3>&- >/dev/null 2>&1; then
       BACKEND="systemd"
     fi
   fi
   if [ -z "$BACKEND" ] && _has_tmux; then
     unset TMUX
-    if tmux new-session -d -s "$_TSESS" -c "$WORKTREE" -- bash "$SELF_ABS" _run --manifest "$MANIFEST_OUT" 3>&- >/dev/null 2>&1; then
+    if tmux new-session -d -s "$_TSESS" -c "$WORKTREE" -- bash "$SELF_ABS" _run \
+         --dispatch-id "$DISPATCH_ID" --name "$NAME" --manifest "$MANIFEST_OUT" 3>&- >/dev/null 2>&1; then
       BACKEND="tmux"
     fi
   fi
@@ -997,7 +1035,8 @@ if [ "$SUB" = "_run" ]; then
 
   # ⛔ THE CRASH SENTINEL. If anything before the state write dies, the record must still say so —
   # otherwise `launch`'s poll spins to its bound and the host reads a live-but-silent dispatch as
-  # AMBIGUOUS for a failure that was perfectly observable.
+  # AMBIGUOUS for a failure that was perfectly observable. It is installed AFTER the manifest is read,
+  # because it writes through `$DSTATE`.
   _run_write_sentinel() {
     local st="$DSTATE/state.json"
     [ -f "$st" ] && return 0
@@ -1007,7 +1046,6 @@ if [ "$SUB" = "_run" ]; then
     chmod 600 "$st" 2>/dev/null || true
     _lock_release
   }
-  trap '_run_write_sentinel' EXIT
 
   # ── parse the manifest through python3, NUL-delimited. ──────────────────────────────────────
   exec 4< <(python3 - "$MANIFEST" <<'PY'
@@ -1046,8 +1084,20 @@ PY
   NAME="$M_NAME"; WORKTREE="$M_WT"; BRIEF_PATH="$M_BRIEF"
   BACKSTOP_S="$M_BACKSTOP"; KIND="${M_KIND:-bg}"; SETTLE_S="${M_SETTLE:-5}"
   PI_LANE_PROVIDER="$M_PROV"; PI_LANE_MODEL="$M_MODEL"
-  [ -n "$M_OW" ] && O_WORK="$M_OW"
-  [ -n "$M_HARNESS" ] && _RECV_HARNESS="$M_HARNESS"
+  # ⛔ THE MANIFEST IS THE AUTHORITY FOR WHERE THIS RUN RECORDS. The detached session's environment is
+  # the tmux/server one — a DIFFERENT lane's if this server is shared — so nothing about the state
+  # location may be inherited.
+  if [ -n "$M_O" ]; then O="$M_O"; fi
+  if [ -n "$M_OW" ]; then O_WORK="$M_OW"; fi
+  if [ -n "$M_HARNESS" ]; then _RECV_HARNESS="$M_HARNESS"; fi
+  export O O_WORK
+  _RECV_WORK="$O_WORK"
+  DSTATE="$(_dstate)"
+  if ! _ensure_dispatch_dir; then
+    _emit s:outcome "cannot-verify" s:detail "the per-dispatch state dir is not creatable under $O"
+    exit 78
+  fi
+  trap '_run_write_sentinel' EXIT
 
   # ⛔ SCRUB THE INHERITED GLOBAL ENVIRONMENT. A tmux server's global environment is shared between
   # every session it hosts, so `ENV_FILE`, `LANE_PREFLIGHT`, `LANE_REGISTRY`, `WIP_RESCUE_DISABLE` and
@@ -1070,7 +1120,41 @@ PY
     _emit s:outcome "cannot-verify" s:detail "the brief is not a regular file"; exit 78
   fi
 
-  _clean_env_bootstrap
+  # ── CLEAN-ENV BOOTSTRAP (TOP LEVEL — see the note where the function would have been) ──────
+  # 1. SAVE what the caller owns. `:-` EVERYWHERE: under `set -u` a bare `$OR` is an exit.
+  _S_HOME="${HOME:-}"; _S_CELL="${CELL_HOME:-}"; _S_O="${O:-}"; _S_OW="${O_WORK:-}"
+  _S_OR="${OR:-}"; _S_PROV="${PI_LANE_PROVIDER:-}"; _S_MODEL="${PI_LANE_MODEL:-}"
+  _S_AIP="${AGENT_INFRA_PATH:-}"; _S_REG="${LANE_REGISTRY_REPO:-}"
+  ENV_FILE="${ENV_FILE:-$HOME/keys.env}"
+  # 2. SOURCE AT TOP LEVEL — `declare -x` from the file must survive, which it cannot inside a function.
+  if [ -f "$ENV_FILE" ] && [ -f "${_RECV_HARNESS:-}/lane-env.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$_RECV_HARNESS/lane-env.sh" || true
+  fi
+  # 3. RESTORE. HOME/CELL_HOME/O always; the dispatch-owned and split-root values only when the caller
+  #    actually had one (a `keys.env` that names a different O_WORK/AGENT_INFRA_PATH must not be
+  #    silently overruled BY the restore when the caller never set it).
+  HOME="$_S_HOME"; CELL_HOME="$_S_CELL"; export HOME CELL_HOME
+  if [ -n "$_S_O" ]; then O="$_S_O"; fi
+  if [ -n "$_S_OW" ]; then O_WORK="$_S_OW"; fi
+  if [ -n "$_S_OR" ]; then OR="$_S_OR"; export OR; fi
+  if [ -n "$_S_AIP" ]; then AGENT_INFRA_PATH="$_S_AIP"; export AGENT_INFRA_PATH; fi
+  if [ -n "$_S_REG" ]; then LANE_REGISTRY_REPO="$_S_REG"; export LANE_REGISTRY_REPO; fi
+  #    The CALLER's (provider, model) outrank the file's: a credentials file may not re-target the lane.
+  if [ -n "$_S_PROV" ]; then PI_LANE_PROVIDER="$_S_PROV"; export PI_LANE_PROVIDER; fi
+  if [ -n "$_S_MODEL" ]; then PI_LANE_MODEL="$_S_MODEL"; export PI_LANE_MODEL; fi
+  if [ -n "${AGENT_INFRA_PATH:-}" ] && [ -z "${LANE_REGISTRY_REPO:-}" ]; then
+    LANE_REGISTRY_REPO="$AGENT_INFRA_PATH"; export LANE_REGISTRY_REPO
+  fi
+  export O O_WORK
+  # 4. PATH: `gh-limit` first then `gh-rest` (so `gh-rest` ends ahead of the restricted shim), then the
+  #    agent bin. Each prepend is idempotent, because this block runs again in `_run`.
+  if [ -d "${_RECV_WORK:-$O}/gh-limit" ]; then _recv_path_prepend "${_RECV_WORK:-$O}/gh-limit" >/dev/null; fi
+  if [ -d "${_RECV_WORK:-$O}/gh-rest" ]; then _recv_path_prepend "${_RECV_WORK:-$O}/gh-rest" >/dev/null; fi
+  _recv_path_prepend "$HOME/.pi/agent/bin" >/dev/null
+  export PATH
+  # ⛔ `GH_REPO` MUST GO: an inherited value retargets every `gh` call in the lane.
+  unset GH_REPO
   cd "$WORKTREE" 2>/dev/null || true
 
   # Hand the process to the launcher with its argv EXACTLY as it documents, capturing the real status.
@@ -1179,7 +1263,14 @@ PY
   IFS= read -r -d '' V_BACKEND <&4 || true
   exec 4<&-
 
-  case "$V_NBRC" in ''|*[!0-9-]*) V_NBRC="78" ;; esac
+  # ⛔ AN UNREADABLE STATUS IS *UNKNOWN*, NOT A NUMBER. Substituting a refusal code here would let this
+  # file DECLARE an exit code it does not own — `spawn-gate.test.sh`'s namespace scan rightly refuses a
+  # 70..89 literal in a foreign file, and the honest answer is cheaper: report null and let the host
+  # classify it as AMBIGUOUS.
+  V_NBRC_UNKNOWN=0
+  case "$V_NBRC" in
+    ''|*[!0-9-]*) V_NBRC_UNKNOWN=1; V_NBRC="" ;;
+  esac
   case "$V_PID" in ''|*[!0-9]*) V_PID="" ;; esac
 
   detach_alive=0
@@ -1217,13 +1308,15 @@ PY
 
   if [ "$detach_alive" = 1 ] || [ "$pid_alive" = 1 ]; then
     _emit s:outcome "run-live" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" s:worktree "$V_WT" \
-          int:nb_rc "$V_NBRC" s:pid "${V_PID:-}" s:log "$log_path" int:log_bytes "$log_bytes" \
+          raw:nb_rc "$([ "$V_NBRC_UNKNOWN" = 1 ] && printf 'null' || printf '%s' "$V_NBRC")" \
+          s:pid "${V_PID:-}" s:log "$log_path" int:log_bytes "$log_bytes" \
           bool:pid_alive "$pid_alive" bool:detach_alive "$detach_alive" \
           bool:agent_started "$agent_started" bool:agent_ran "$agent_ran" \
           s:detach_backend "$V_BACKEND" s:unit_or_session "$V_UNIT" s:started_at "$V_STARTED"
   else
     _emit s:outcome "run-terminal" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" s:worktree "$V_WT" \
-          int:nb_rc "$V_NBRC" s:pid "${V_PID:-}" s:log "$log_path" int:log_bytes "$log_bytes" \
+          raw:nb_rc "$([ "$V_NBRC_UNKNOWN" = 1 ] && printf 'null' || printf '%s' "$V_NBRC")" \
+          s:pid "${V_PID:-}" s:log "$log_path" int:log_bytes "$log_bytes" \
           s:worker_rc "$worker_rc" bool:pid_alive "$pid_alive" bool:detach_alive "$detach_alive" \
           bool:agent_started "$agent_started" bool:agent_ran "$agent_ran" \
           bool:cap_present "$cap_present" bool:end_present "$end_present" \

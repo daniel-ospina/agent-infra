@@ -731,7 +731,7 @@ near-miss slug is not), and an unreadable registry answers `UNMEASURED` rather t
 
 | # | Tool | Existing implementation (file + function) | What it does NOT answer today | Wrapper plan | Class |
 |---|---|---|---|---|---|
-| 7 | `lane_dispatch(box, repo, name, brief, env)` | `scripts/orchestrator-harness/nonblocking-dispatch.sh` (**typed exits: 2 = caller bug, 78 = validator stale/absent, 80 = brief-gate refused**); `lane.sh` (+ teardown trap); `lane-exec.sh` (launch so no wrapper survives — #2163); `spawn-gate.sh::run_agent` (load gate, watchdog, walltime row); `brief-gate.sh` (exit 80); `tools/fleet/dispatch_preflight.py` (refuse a dispatch with nothing to land); `tools/fleet/successor_preflight.py` (prove a predecessor is gone); `branch-claim.sh` / `branch-claim-hook.sh` (`refs/claims/branch-<slug>`, single-owner) | `env` into the agent's **process** environment (`cmux new-workspace --env KEY=VALUE` — an export inside a tool call does not reach the gates); `pid/log/worktree` in one typed reply; the two measured silent-actuator failures as **typed refusals** (`no-pid`, `branch-exists`) instead of stderr the caller must parse. ⛔ **The refusals are a MAPPING onto the EXISTING vocabulary, not a new one.** The order lives in `skills/cmux-cells` **§2** ("brief admission answers first, then the capacity refusals in this order (fork → disk → load)"), with **§5** owning the dispatch shape — not the reverse. The existing codes: **80** brief refusal (`AGENT_BRIEF_REFUSED`, before fork and before any disk/load read), **73** fork, **77** disk headroom, **75** load, **74** land backlog, **76**, **78** cannot-verify, and **72** `REPO_TARGET_REFUSED`. Phase 2 adds only the two that have no code today (`no-pid`, `branch-exists`) and must not collapse 73 ("does NOT clear by waiting") into 75 (load). And **`box-unreachable` is not synthesised from a timeout** (skill §3): the tool returns the channel read that answered, plus the ladder step it reached | subprocess the launcher, map exit 2/78/80 + the two extra codes to typed refusals; read `pid` from the `.pid` file, never from the launcher's own stdout (the `launcher did not report a pid: ''` failure); pre-check `refs/claims/branch-<slug>` and the local branch/remote ref for `branch-exists` | **WRAPPER + PARTIAL** (`env`, typed refusals are the added surface — §7.2) |
+| 7 | `lane_dispatch(box, repo, name, brief, env)` | `scripts/orchestrator-harness/nonblocking-dispatch.sh` (**typed exits: 2 = caller bug, 78 = validator stale/absent, 80 = brief-gate refused**); `lane.sh` (+ teardown trap); `lane-exec.sh` (launch so no wrapper survives — #2163); `spawn-gate.sh::run_agent` (load gate, watchdog, walltime row); `brief-gate.sh` (exit 80); `tools/fleet/dispatch_preflight.py` (refuse a dispatch with nothing to land); `tools/fleet/successor_preflight.py` (prove a predecessor is gone); `branch-claim.sh` / `branch-claim-hook.sh` (`refs/claims/branch-<slug>`, single-owner) | `env` into the agent's **process** environment (`cmux new-workspace --env KEY=VALUE` — an export inside a tool call does not reach the gates); `pid/log/worktree` in one typed reply; the two measured silent-actuator failures as **typed refusals** (`no-pid`, `branch-exists`) instead of stderr the caller must parse. ⛔ **The refusals are a MAPPING onto the EXISTING vocabulary, not a new one.** The order lives in `skills/cmux-cells` **§2** ("brief admission answers first, then the capacity refusals in this order (fork → disk → load)"), with **§5** owning the dispatch shape — not the reverse. The existing codes: **80** brief refusal (`AGENT_BRIEF_REFUSED`, before fork and before any disk/load read), **73** fork, **77** disk headroom, **75** load, **74** land backlog, **76**, **78** cannot-verify, and **72** `REPO_TARGET_REFUSED`. Phase 2 adds only the two that have no code today (`no-pid`, `branch-exists`) and must not collapse 73 ("does NOT clear by waiting") into 75 (load). And **`box-unreachable` is not synthesised from a timeout** (skill §3): the tool returns the channel read that answered, plus the ladder step it reached | subprocess the launcher, map exit 2/78/80 + the two extra codes to typed refusals; read `pid` from the `.pid` file, never from the launcher's own stdout (the `launcher did not report a pid: ''` failure); pre-check `refs/claims/branch-<slug>` and the local branch/remote ref for `branch-exists` | **WRAPPER + PARTIAL** (`env` is still refused; `(provider, model)` and the REMOTE target are the added surface — §7.2). ⛔ **#4386 SHIPPED THE REMOTE BRANCH**: `lane.dispatch(box=…)` now wraps `tools/fleet/remote_dispatch.py` (a `WRAPPED` row, so invariant 5 hashes it) which drives `scripts/orchestrator-harness/cell-dispatch-recv.sh` on the target cell — a forced-command entrypoint with `probe`/`stage-chunk`/`stage`/`launch`/`_run`/`verify`, POSITIONAL argv and **zero `sh -c` carrying caller data**. `box.exec` is **unchanged and still read-only** (§13 Q5): mutation stays scoped to this one typed launcher |
 | 8 | `lane_message(lane, text)` | `tortoise/tools/cmux_dispatch.py` — **exit 0 = consumed, 1 = sent-but-not-consumed / never-became-ready, 2 = usage error, 3 = cmux transport error, 4 = queued (DELIVERED, not consumed)**; its own header states *"A transport failure (exit 3) is NOT a consumption failure (exit 1)"*; `scripts/objective-reminder.sh` (byte budget, `latest_submitted_at` turn-boundary confirmation, backend-aware cmux-vs-tmux) | MCP-typed delivery semantics over a *lane*, the `\n` discipline as a parameter, and — **materially** — the refusal of an unsteerable lane: a lane launched with `pi -p` does not read stdin, so a message to it types text nothing consumes (skill §5, measured `order-seen=0` on 9 lanes; F13). Today nothing stops a caller doing it | wrap `cmux_dispatch.py`, preserving **all five** exits as distinct typed results — collapsing 3 into 1 would report a refused socket as a message that failed to land. ⛔ **FALSIFIED in Phase 1.5 (§5.0 V8):** `scripts/safe-send.sh` (**tracked, 233 lines**) already wraps all five exits as typed ones (`:38` — `0 sent+consumed · 3 REFUSED · 78/80 brief gate`), runs `brief-gate.sh`, and refuses an unreadable pane; `scripts/orch-send.sh` (263) refuses a foreign/unknown pane by POSITIVE match. **And this row's claimed wrap target is in the product repo**, so it carried F7's ship-blocking flaw uncorrected. The one real gap is the `pi -p` precondition (F13), and it belongs in `safe-send.sh` | ⛔ **ALREADY-SERVED → DELETE** |
 | 9 | `box_exec(box, cmd)` | `cmux vm exec --timeout` (the transport `lane-artifacts.sh` already pulls over); `cloud-cell-doctor.sh`; `scripts/orchestrator-harness/box-status.sh` | a typed `{rc, stdout, timed_out, truncated}` — today every caller re-invents truncation and timeout handling; ⛔ **and the distinction skill §3 makes**: `timed_out` is a CHANNEL fact, never a box verdict (a disk-full guest answers `running` while every `exec` times out). The tool must not turn a timeout into `box-unreachable` | thin wrapper over the transport; **truncate explicitly and say so** — the fleet's own doctrine is that a capped read which NAMES its cap is usable evidence while a silent one is a lower bound published as the fleet (`scripts/lane-actions.py::_SAMPLED_NOTE`); never infer a lane count from a process-name pattern | **WRAPPER** (external CLI verb — §7.4) |
 
@@ -1022,10 +1022,15 @@ not answer the tool's own signature, the missing half was written **into that mo
 
 **Declared, not done — with the reason, because a silent omission is the failure this whole issue is about:**
 
-1. **`lane.dispatch`'s `env` argument is NOT implemented.** `nonblocking-dispatch.sh` accepts no `--env`, and
-   §7.2 already says the only path that reaches the agent's gates is the launcher's own environment. The tool
-   returns a **typed `UNSUPPORTED(env + …)`** and does **not** dispatch — a silently dropped `env` would be a
-   lane running without the variable the caller believed it set.
+1. **`lane.dispatch`'s `env` argument is NOT implemented, and #4386 deliberately did not change that.**
+   `nonblocking-dispatch.sh` accepts no `--env`, and §7.2 says the only path that reaches the agent's gates is
+   the launcher's own environment. The tool returns a **typed `UNSUPPORTED(env + …)`** and does **not**
+   dispatch — a silently dropped `env` would be a lane running without the variable the caller believed it
+   set. ⛔ **#4386's `provider`/`model` pair is NOT a back door to this.** They are validated separately
+   (each against its own regex, refusing an unpaired half), they are the two names the launcher already
+   reads (`PI_LANE_PROVIDER`/`PI_LANE_MODEL`), and they are forwarded as a PAIR or not at all — so the
+   surface still cannot set an arbitrary variable, which was the whole objection. The refused-`env` arm
+   stays green, and it is pinned.
 2. **`safe-send.sh`'s `pi -p` refusal and the `4 → DELIVERED-NOT-CONSUMED` carry-forward are NOT in this PR.**
    They are prerequisites in §5.9, in a **different file with its own test suite** (`safe-send`), and F13's
    remedy is a change to the delivery path — not to the MCP surface.
@@ -1163,12 +1168,33 @@ Two surfaces are genuinely absent from every existing launcher:
 1. **`env` into the agent's process environment.** `cmux new-workspace --env KEY=VALUE` is the only
    path that reaches the agent's own gates; an `export` inside a tool call does not (the gates read
    the *agent process*, not the shell). No launcher in `scripts/orchestrator-harness/` takes an env
-   argument; `lane-env.sh` writes files for the lane, which is not the same thing.
+   argument. ⛔ **CORRECTED (this was wrong, and it was wrong in the direction that invents a
+   mechanism):** `lane-env.sh` does **not** "write files for the lane". It is a top-level **snippet**
+   that SOURCES `${CELL_HOME}/keys.env` into the calling shell, and its own header spends thirty lines
+   explaining why it can never be a function (`declare -x` is function-scoped, so a credentials file in
+   `export -p` shape evaporates on return). The distinction matters here: the file is a *credential*
+   path, not a *variable-injection* path, and #4386 relies on it from the cell receiver — sourced at
+   TOP LEVEL in both `launch` and `_run`, which is exactly what its header demands.
 2. **Typed refusals.** `nonblocking-dispatch.sh` already has excellent exit codes (2/78/80), which is
    most of the win. The two measured silent-actuator failures are *not* codes: `launcher did not
    report a pid: ''` and `fatal: a branch named 'p0-10000' already exists` both reached the caller as
    stderr prose. `branch-claim.sh` and `spawn-gate.sh` know how to **detect** both; nothing maps them
    to a machine-readable refusal. The tool adds the mapping, not the detection.
+
+   ⛔ **#4386 EXTENDED THIS TO THE FULL 16-CODE VOCABULARY, and the extension is READ, not invented.**
+   `DISPATCH_REFUSALS` previously carried 9 codes; the launcher's five shell declarers actually declare
+   15 (71–78, 80–86, plus `ADOPT_DEFERRED=79` which is a deferral, not a refusal). The gap meant a code
+   a declarer defined arrived at the caller as `None`, which reads as "no refusal". The table is now
+   pinned by a test that PARSES THE FIVE DECLARERS and asserts exact key equality, so the next declarer
+   cannot widen the vocabulary without the server learning it.
+3. **A REMOTE dispatch target (added by #4386).** Nothing else in this surface could put a lane on a
+   *different* box: `box.exec` is read-only by decision (§13 Q5), and the only alternative was the
+   multi-step `cmux vm exec` shell glue this issue exists to retire. The split that keeps that decision
+   intact: **`box.exec` = inspection, `lane.dispatch(box=…)` = the one mutation**, with the cell side
+   pinned to a single tracked forced-command entrypoint (`cell-dispatch-recv.sh`) whose argv carries
+   only validated slots. Provenance is stated in every payload: the host resolved the box and minted the
+   `dispatch_id`; the cell reported the pid, log and classification. A refusal therefore says which
+   side refused it, and a `CHANNEL-REFUSED` is never reported as the command's own verdict (#2345).
 
 ### 7.3 `verify_independent` (#11) — `PARTIAL`: the procedure exists, the typed surface does not
 
