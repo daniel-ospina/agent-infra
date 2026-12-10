@@ -1636,7 +1636,12 @@ acquire_lock() {
         return 0
     fi
     if [ "${_hv:-1}" = 0 ]; then
-        record_skip "another live pass holds the lock (pid ${owner:-?}${owner_started:+, started $owner_started})"
+        # ⛔ NAME THE LOCK, NOT ONLY THE HOLDER. D1 (#4460) replaced the old `log_line` with
+        # `record_skip` and dropped `$LOCK_DIR` from the message, so a deferred pass said a holder
+        # existed but not WHICH lock it deferred to — the one datum an operator needs when the
+        # configured lock and the canonical tmpfs lock disagree, which is the exact situation D1 and
+        # D3 exist to make legible (T57f4/T57f6 pin it). Keep the D1 vocabulary and add the path back.
+        record_skip "another live pass holds the lock ($LOCK_DIR, pid ${owner:-?}${owner_started:+, started $owner_started})"
     fi
     if [ "$age" -gt "$LOCK_STALE_SECONDS" ]; then
         log_line "disk-reaper: removing STALE lock ($LOCK_DIR, ${age}s old, pid ${owner:-?} gone)"
