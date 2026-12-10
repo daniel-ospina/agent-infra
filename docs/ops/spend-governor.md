@@ -196,7 +196,7 @@ bash scripts/orchestrator-harness/spend-governor.test.sh --mutations  # every ca
 
 The suite prints its own `passing / failing` line and the table prints `N red-as-required`, so those
 are the authority rather than a number copied here (a stale count in prose is how the mode defect
-below went unnoticed). At this writing: **58 assertions across 18 arms**, and **12 mutation rows —
+below went unnoticed). At this writing: **57 assertions across 18 arms**, and **12 mutation rows —
 11 source mutations plus 1 mode mutation — all RED**.
 
 ⛔ **The file must be tracked `100755`.** This suite EXECs `"$G"` (it does not run `bash "$G"`), so a

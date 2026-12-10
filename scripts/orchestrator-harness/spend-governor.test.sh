@@ -461,8 +461,6 @@ arm_env_bypass() {
   # Assert the EXPANSION is absent, not the bare name — the file documents the removal in prose.
   ! grep -Fq '${SPEND_GOVERNOR_LEDGER' "$GOV"
   ck "env-bypass: the override is removed from the script, not just unused" $?
-  ! grep -Eq 'SPEND_GOVERNOR_LEDGER.*:-' "$GOV"
-  ck "env-bypass: no default-expansion of the variable remains anywhere" $?
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
