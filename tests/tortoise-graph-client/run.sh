@@ -321,20 +321,23 @@ for line in open(sys.argv[1]):
         link = p.get("arguments") or {}
 sys.exit(0 if link == {"relation": "consideredIn", "from_id": "pt_opt", "to_id": "ev_abc"} else 1)
 PY
-# ONTOLOGY §8 rules `->` for supports/refutes but `<->` for the two `mutually*` meanings, and the
-# operator arm records the direction token it is handed verbatim — so a hardcoded `unidirectional`
-# stored a MUTUAL relation as a one-way flow, where belief moves one way only.
+# ⛔ THE DIRECTION IS DELIBERATELY ABSENT (#4406). A stated one-way token OUTRANKS the meaning that
+# resolves it (sdk._declares_direction / live.is_default_direction), so the old hardcoded
+# `unidirectional` recorded a MUTUAL relation one-way, inverted `produces` (`<-` in §8) and gave the
+# neutral `related` (`-`) a direction. Absence is what makes ONTOLOGY §8's table authoritative.
 mode ok
 call evidence 'measured 5 things' --pred mutuallyExclusive --to pt_target
-python3 - "$TMP/calls.jsonl" <<'PY' && pass "evidence --pred mutuallyExclusive records direction \"bidirectional\" (ONTOLOGY §8: <->, not a one-way flow)" \
-  || fail "evidence --pred mutuallyExclusive did not record {relation:\"NAND\", direction:\"bidirectional\"}: a mutual exclusion stored one-way prices belief in one direction only (log: $(tail -1 "$TMP/calls.jsonl"))"
+python3 - "$TMP/calls.jsonl" <<'PY' && pass "evidence --pred mutuallyExclusive sends {relation:\"NAND\", semantics:\"mutuallyExclusive\"} and NO direction — ONTOLOGY §8's <-> is the server's to resolve from the meaning" \
+  || fail "evidence --pred mutuallyExclusive sent a direction, or the wrong relation/semantics: a stated one-way token outranks the meaning and stores a MUTUAL relation as a one-way flow (log: $(tail -1 "$TMP/calls.jsonl"))"
 import json, sys
 link = None
 for line in open(sys.argv[1]):
     b = json.loads(line)
     if b.get("method") == "tools/call" and (b.get("params") or {}).get("name") == "tortoise_link_entities":
         link = (b.get("params") or {}).get("arguments") or {}
-sys.exit(0 if (link or {}).get("relation") == "NAND" and (link or {}).get("direction") == "bidirectional" else 1)
+sys.exit(0 if (link or {}).get("relation") == "NAND"
+         and (link or {}).get("semantics") == "mutuallyExclusive"
+         and "direction" not in (link or {}) else 1)
 PY
 # ⛔ A STRUCTURAL PREDICATE GOES SOURCE → TARGET (the decision is what produces / is about the node),
 # the opposite direction from the decision pair. This arm exists because that branch had NO recorded
@@ -467,7 +470,7 @@ call evidence 'measured 42 things' --to pt_target
 # `statement` — and on the server `DECIDE_PART_KINDS` auto-stamped `baseline_source="system-default"`
 # for it, which Postgres refuses on a cut-over graph, so EVERY `evidence`/`decision` write answered
 # `refusal='write_failed'`. The pin above is exact equality, so the old kind cannot come back quietly.
-python3 - "$TMP/calls.jsonl" <<'PY' && pass "the WRITE calls carry the SERVED arguments (create_entity{type,name,props.pointKind:\"statement\"}; link_entities{relation,from_id,operator:true,semantics})" \
+python3 - "$TMP/calls.jsonl" <<'PY' && pass "the WRITE calls carry the SERVED arguments (create_entity{type,name,props.pointKind:\"statement\"}; link_entities{relation,from_id,operator:true,semantics}, NO hand-stated direction)" \
   || fail "a write call's arguments are not the served signature — on tortoise_create_entity/tortoise_link_entities that means the retired {kind,content}/{op_type,source_id} spelling, or a link without operator:true (a BARE edge where a predicate was promised), and the verb still exits 0"
 import json, sys
 seen = {}
@@ -483,7 +486,6 @@ ok_link = link == {
     "from_id": "pt_abc",
     "target_ids": ["pt_target"],
     "operator": True,
-    "direction": "unidirectional",
     "semantics": "supports",
 }
 ok_pt = pt.get("type") == "point" and bool((pt.get("name") or "").strip()) \

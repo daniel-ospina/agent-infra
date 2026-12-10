@@ -58,10 +58,6 @@ _DECISION_LINK_PREDICATES = frozenset({
     "realises", "serves", "access",
 })
 
-# ONTOLOGY §8's `<->` rows among the meanings this client can send as an evidence `--pred`.
-# Every other meaning it sends is `->` (`supports`, `refutes`, `addresses`, `causes`, …).
-_MUTUAL_SEMANTICS = frozenset({"mutuallySupportive", "mutuallyExclusive", "hasPart"})
-
 
 def call(method, params, timeout=30):
     global _id
@@ -382,18 +378,20 @@ def main(argv):
                 # so `--pred refutes` / `mutuallyExclusive` wrote SUPPORT for a contradictory finding —
                 # the polarity was INVERTED and nothing said so. NAND is the operator kind for
                 # contradiction (§3.1); every other predicate is an IMPL carrying its `semantics`.
-                # ⛔ AND THE DIRECTION FOLLOWS THE MEANING (#4406). ONTOLOGY §8 rules `->` for
-                # `supports`/`refutes` but `<->` for `mutuallySupportive`/`mutuallyExclusive` (and
-                # `hasPart`), and the operator arm records the token it is handed verbatim — so the
-                # hardcoded `unidirectional` stored a MUTUAL relation as a one-way flow, where belief
-                # propagates one way only (relation_write.py's `_DIRECTION_STATED` names this exact
-                # regression against the writer's own default).
+                # ⛔ AND THE DIRECTION IS DELIBERATELY **NOT** STATED (#4406). The server resolves it
+                # from `semantics` (ONTOLOGY §8's table: `->` for supports/refutes/addresses/causes,
+                # `<->` for the `mutually*` pair and hasPart, `<-` for produces, `-` for
+                # related/transacts) — but only when the caller has NOT stated one: a one-way token
+                # OUTRANKS the meaning (`sdk._declares_direction` / `live.is_default_direction`, and
+                # `relation_write._DIRECTION_STATED` names this exact hazard). So the hardcoded
+                # `unidirectional` this verb used to send recorded a MUTUAL relation as a one-way
+                # flow, a `produces` edge inverted, and a direction on the neutral `related`. Stating
+                # nothing is what makes the meaning authoritative.
                 print(tool("tortoise_link_entities", {
                     "relation": "NAND" if pred in ("refutes", "mutuallyExclusive") else "IMPL",
                     "from_id": src,
                     "target_ids": [to], "operator": True,
                     "semantics": pred,
-                    "direction": "bidirectional" if pred in _MUTUAL_SEMANTICS else "unidirectional",
                 }))
             elif pred in ("selectedIn", "consideredIn"):
                 # ⛔ THE DECISION PREDICATES POINT AT THE DECISION (§3.9, #15147 §4):
