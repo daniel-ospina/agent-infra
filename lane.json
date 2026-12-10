@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "exit_code": null,
+  "heartbeat_at": 1796877538,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-bgok-1796877538-p412884-c63f2f88",
+  "lease_until": 1796878158,
+  "pid": 412884,
+  "reason": null,
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1796877538,
+  "state": "RUNNING",
+  "tag": "bgok",
+  "worktree": "/tmp/tmp.YTrdLYXZk6/wt"
+}
