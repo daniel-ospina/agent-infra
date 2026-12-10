@@ -1880,6 +1880,16 @@ def classify_pr(pr, cr, att_clean, stalled=(), flight_stalled=()):
     if (pr.get("mergeStateStatus") or "") == "DIRTY" \
             or (pr.get("mergeable") or "") == "CONFLICTING":
         return "resolve-conflict"
+    # OVERRIDES: full-CI-wait before review/merge — owner ruling 2026-12-10: when CI is bloated and
+    # main carries pre-existing reds, opt-in repos (`PR_REVIEW_FIRST=1` / `PR_REVIEW_GATED_MERGE=1`)
+    # run the review+fix loop immediately without waiting on queued CI, and allow review-gated
+    # fast-land once a clean attestation exists at HEAD (provided `surface-guard` is not red).
+    _review_gated = os.environ.get("PR_REVIEW_GATED_MERGE", "0") == "1"
+    _review_first = _review_gated or os.environ.get("PR_REVIEW_FIRST", "0") == "1"
+    if _review_gated and att_clean and "surface-guard" not in red:
+        return "call-rail"
+    if _review_first and not att_clean:
+        return "record-review"
     # 2. call-rail -- every required check EXCEPT `ai-review-gate` is green AND a clean
     #    attestation exists at the CURRENT head AND the RAIL ITSELF would take it. The last
     #    clause was missing: an attested PR the rail refuses is a NAMED defect, not "not ready".

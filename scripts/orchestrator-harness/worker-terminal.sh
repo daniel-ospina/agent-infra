@@ -2264,6 +2264,13 @@ wt_spawn() { # wt_spawn <name> <cwd> <command...>  -> 0 spawned, 1 not spawned (
     set -- "$@" --cwd "$cwd" --no-open -- /bin/bash "$runf"
     out="$(cmux "$@" 2>&1)" || { wt_warn "REFUSED $name: cmux surface new-terminal failed: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)"; rm -f "$envf" "$runf"; return 1; }
     id="$(printf '%s\n' "$out" | grep -oE 'term_[A-Za-z0-9]+|surface:[0-9]+' | head -1)"
+    # Current cmux CLI prints `OK resource=local/terminal/<UUID> terminal=<UUID>` (measured 2026-12-10).
+    if [ -z "$id" ]; then
+      id="$(printf '%s\n' "$out" | sed -nE 's/.*(^|[[:space:]])terminal=([A-Za-z0-9_-]+).*/\2/p' | head -1)"
+    fi
+    if [ -z "$id" ]; then
+      id="$(printf '%s\n' "$out" | sed -nE 's/.*resource=[^[:space:]]*\/terminal\/([A-Za-z0-9_-]+).*/\1/p' | head -1)"
+    fi
     [ -n "$id" ] || { wt_warn "REFUSED $name: cmux surface new-terminal printed no terminal id (nothing to track or reap): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)"; rm -f "$envf" "$runf"; rm -f "$(wt_dir)/.wt-absent-since" 2>/dev/null || true; return 1; }
     ws=""
   else

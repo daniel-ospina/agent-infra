@@ -238,6 +238,19 @@ knob_fits RAIL_MAX_S "$RAIL_MAX_S"
 BATCH_LAND=${BATCH_LAND:-1}
 case "${BATCH_LAND}" in 0|1) ;; *)
   echo "$(date -u +%FT%TZ) REFUSED: BATCH_LAND='${BATCH_LAND}' is neither 0 nor 1 — an unparseable value must not silently mean 'off' (the pre-#4176 path) or 'on' (a path this file cannot name)" >> "$LOG"; exit 3;; esac
+# OVERRIDES: full-CI-wait precondition in auto-rail — owner ruling 2026-12-10: repos opted into
+# REVIEW_GATED_REPOS (space-separated <owner>/<name> slugs) may batch-land reviewed (at-head) PRs
+# and dispatch reviews for unreviewed PRs without waiting on bloated CI shards (still fail-closed
+# on draft, conflict, missing attestation, and surface-guard failure).
+REVIEW_GATED_REPOS="${REVIEW_GATED_REPOS:-}"
+repo_is_review_gated() {
+  local want; want=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')
+  local r
+  for r in $REVIEW_GATED_REPOS; do
+    [ "$(printf '%s' "$r" | tr '[:upper:]' '[:lower:]')" = "$want" ] && return 0
+  done
+  return 1
+}
 # The batch driver's per-PR wall bound. The same number and the same meaning as `RAIL_MAX_S`: an attempt
 # that has not reached a verdict is TERM'd by the driver, which then reports the rail-run state `killed`
 # (never a refusal, never a landing). One knob per surface so a box can tune them independently.
@@ -1023,8 +1036,12 @@ dispatch_batch() {  # $1 = repo, $2 = group file, $3 = group log; rc 0 = started
     rows="${rows}${_row}"$'\n'
   done < "$group"
   : > "$glog" 2>/dev/null || true
+  local _rg_flag="" _rg_list _rg_want
+  _rg_list=" $(printf '%s' "${REVIEW_GATED_REPOS:-}" | tr '[:upper:]' '[:lower:]') "
+  _rg_want="$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')"
+  case "$_rg_list" in *" $_rg_want "*) _rg_flag="--review-gated" ;; esac
   nohup python3 "$BATCH_DRIVER" --repo "$repo" --repo-dir "$BATCH_REPO_DIR" --prs-file "$group" \
-    --rail-max "$BATCH_RAIL_MAX_S" --out-dir "$RAIL_DIR" >> "$glog" 2>&1 < /dev/null &
+    --rail-max "$BATCH_RAIL_MAX_S" --out-dir "$RAIL_DIR" $_rg_flag >> "$glog" 2>&1 < /dev/null &
   pid=$!
   interruptible_sleep "$LAUNCH_VERIFY_S"
   # ⛔ THE IDENTITY IS THE DRIVER'S OWN FILENAME, AND IN PRODUCTION THAT IS ALWAYS `batch-land.py`
@@ -2014,7 +2031,8 @@ log_line "auto-rail started max=$MAX max_total=$MAX_TOTAL repos=$REPOS interval=
 while :; do
   for repo in $REPOS; do
     _cand=/tmp/auto-rail-cand.$$
-    python3 - "$repo" "$RED_CAP" <<'PY' 2>> "$LOG" > "$_cand"
+    _rg_mode=0; if repo_is_review_gated "$repo"; then _rg_mode=1; fi
+    python3 - "$repo" "$RED_CAP" "$_rg_mode" <<'PY' 2>> "$LOG" > "$_cand"
 import json,re,subprocess,sys
 repo=sys.argv[1]
 try:
@@ -2133,21 +2151,23 @@ for p in prs:
         k=c.get("name") or c.get("context")
         if k not in g or (c.get("databaseId") or 0) > (g[k].get("databaseId") or 0): g[k]=c
     redn=inflight=0
+    surface_red=False
     for k,c in g.items():
         st,co=c.get("status"),c.get("conclusion")
         if st and st!="COMPLETED": inflight+=1; continue
         if co in ("SUCCESS","NEUTRAL","SKIPPED","CANCELLED","STALE"): continue
         redn+=1
-    if not g or inflight: continue
-    # ⛔ AND A RED PR IS STILL A CANDIDATE -- OTHERWISE THIS ACTUATOR CAN NEVER CLEAR THE ACTUAL QUEUE.
-    # Measured 2026-10-30: the open queue was 12 PRs with red>0 and 0 with red==0, because `main` is red
-    # on pre-existing broken suites, so EVERY PR inherits a red that is not its own. The rail has an
-    # exemption engine for exactly that (scripts/ci_exemption.py: an id is EXEMPT only when it was
-    # measured on main over several runs), and this filter never let the rail reach it -- the actuator
-    # was strictly stricter than the gate it feeds, which is why 32 PRs sat. Green goes first and
-    # red-handed-over rails are CAPPED (RED_CAP) so a burst cannot burn the API budget; the rail still
-    # refuses anything whose red is unique to the PR.
+        if "surface-guard" in (k or "").lower():
+            surface_red=True
     att = attestation(p.get("body") or "", (p.get("headRefOid") or "").lower(), p["number"], repo)
+    review_gated = (len(sys.argv) > 3 and sys.argv[3] == "1")
+    if review_gated:
+        if surface_red:
+            continue
+        if att in ("at-head", "absent", "stale"):
+            green.append((0, p["number"], att))
+        continue
+    if not g or inflight: continue
     (green if redn==0 else red).append((redn, p["number"], att))
 # ⛔ THE CANDIDATE LINE CARRIES THREE FIELDS — <green|red>\t<PR>\t<att> — and each one has a consumer:
 #   * the KIND is what tells the loop whether a review may be bought at all (a RED head has to change
