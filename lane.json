@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-fix-4390-1796920200-p1943040-3792456d",
+  "_sha": "65fa5f2e902387f3727be7d7c5eaba4c527c53e4",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4390.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4390-pr-doctor-refusal-83-85"
+    },
+    {
+      "kind": "sha",
+      "value": "d9c9bdd73920c49782787fe8010f9dc17cc73ece"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/fix-4390"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 2746,
+  "ended_at": 1796922946,
+  "exit_code": 0,
+  "heartbeat_at": 1796922946,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fix-4390-1796920200-p1943040-3792456d",
+  "lease_until": 1796927146,
+  "pid": 1943040,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796920200,
+  "state": "DONE",
+  "tag": "fix-4390",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fix-4390"
+}
