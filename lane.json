@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-fix-4387-1796920043-p1026354-c0e71c33",
+  "_sha": "2a43143d72c3acf05fc0abfc93231908596d6bd3",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4387.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4387-lane-artifacts-bg-logs"
+    },
+    {
+      "kind": "sha",
+      "value": "0bbb7037fa08542a867b8b4cc986c3c51fa01c3d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/fix-4387"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3696,
+  "ended_at": 1796923739,
+  "exit_code": 143,
+  "heartbeat_at": 1796923739,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fix-4387-1796920043-p1026354-c0e71c33",
+  "lease_until": 1796927939,
+  "pid": 1026354,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796920043,
+  "state": "FAILED",
+  "tag": "fix-4387",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fix-4387"
+}
