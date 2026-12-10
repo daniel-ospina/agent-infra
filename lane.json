@@ -1,0 +1,34 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-bgdelivery4-1796894288-p1531762-c0fec463",
+  "_sha": "c1c2c1515fda868dd2b6e6a509b897c80f4b84ca",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.r4JOLg9GzR/bg-o/bg/bgdelivery4.log"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.r4JOLg9GzR/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "duration_s": 85,
+  "ended_at": 1796894373,
+  "exit_code": 0,
+  "heartbeat_at": 1796894373,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-bgdelivery4-1796894288-p1531762-c0fec463",
+  "lease_until": 1796894993,
+  "pid": 1531762,
+  "reason": null,
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1796894288,
+  "state": "DONE",
+  "tag": "bgdelivery4",
+  "worktree": "/tmp/tmp.r4JOLg9GzR/wt"
+}
