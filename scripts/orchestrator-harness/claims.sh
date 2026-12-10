@@ -499,15 +499,7 @@ _cg() { _git -c user.name="fleet-claim" -c user.email="claims@localhost" "$@"; }
 # child with a PATH that cannot resolve `hostname` (or a sandboxed cell) leaks the probe's stderr into
 # every log line and stamps `:<pid>` — no host at all — which is worse than a sentinel: the sentinel is
 # at least recognisable as "not an identity" (see `claim_former_hosts`, which abstains on it).
-CLAIM_GENERIC_HOST_WARNED="${CLAIM_GENERIC_HOST_WARNED:-0}"
-claim_host() {
-  local h="${CLAIM_OWNER_HOST:-$(hostname -s 2>/dev/null || echo box)}"
-  if [ "$h" = "cmux" ] && [ "${CLAIM_GENERIC_HOST_WARNED:-0}" = "0" ] && [ "$(uname -s 2>/dev/null)" = "Linux" ]; then
-    CLAIM_GENERIC_HOST_WARNED=1
-    printf '[claims] ⚠️ generic hostname "cmux" detected — cloned cloud cells sharing one hostname steal each other'\''s live claims (measured 2026-12-10). Fix: sudo hostnamectl set-hostname pi-cell-<N>\n' >&2
-  fi
-  printf '%s' "$h"
-}
+claim_host() { printf '%s' "${CLAIM_OWNER_HOST:-$(hostname -s 2>/dev/null || echo box)}"; }
 
 # ⛔ THE SEAM IS ANNOUNCED ONCE, AND ITS COST IS SPELT OUT (agent-infra#2094 cycle-3 review). Before
 # this, `CLAIM_OWNER_HOST` was inherited silently by everything a cell started, with two consequences
@@ -523,7 +515,15 @@ claim_host() {
 # `CLAIM_HOST_SEAM_WARNED=1` set by an earlier source in the SAME process, so "once" is once per
 # process and O18's two-acquire case still measures exactly one.
 CLAIM_HOST_SEAM_WARNED="${CLAIM_HOST_SEAM_WARNED:-0}"
+CLAIM_GENERIC_HOST_WARNED="${CLAIM_GENERIC_HOST_WARNED:-0}"
 claim_host_warn_seam() {
+  if [ "${CLAIM_GENERIC_HOST_WARNED:-0}" = "0" ] && [ "$(uname -s 2>/dev/null)" = "Linux" ]; then
+    local _gh; _gh="$(claim_host)"
+    if [ "$_gh" = "cmux" ]; then
+      CLAIM_GENERIC_HOST_WARNED=1
+      printf '[claims] ⚠️ generic hostname "cmux" detected — cloned cloud cells sharing one hostname steal each other'\''s live claims (measured 2026-12-10). Fix: sudo hostnamectl set-hostname pi-cell-<N>\n' >&2
+    fi
+  fi
   [ -n "${CLAIM_OWNER_HOST:-}" ] || return 0
   [ "${CLAIM_HOST_SEAM_WARNED:-0}" = "0" ] || return 0
   # ⛔ THIS PROBE FOLLOWS THE SAME RULE AS EVERY OTHER ONE IN THIS FILE — a failure ABSTAINS, it does not

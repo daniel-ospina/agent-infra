@@ -231,11 +231,13 @@ CI_ONLY_BLOCKS = frozenset({
 })
 
 
-def _surface_guard_failed(row):
-    for item in (row.get("failed") or []):
-        name = item if isinstance(item, str) else (item.get("name") if isinstance(item, dict) else str(item))
-        if "surface-guard" in name.lower():
-            return True
+def _surface_guard_blocked(row):
+    """Fail-closed on surface-guard failed, in-flight, or untested (cancelled/stale)."""
+    for bucket in ("failed", "in_flight", "untested"):
+        for item in (row.get(bucket) or []):
+            name = item if isinstance(item, str) else (item.get("name") if isinstance(item, dict) else str(item))
+            if "surface-guard" in name.lower():
+                return True
     return False
 
 
@@ -244,7 +246,8 @@ def plan_rows(rows, expect, review_gated=False):
 
     OVERRIDES: full-CI-wait precondition in `batch-land.py` — owner ruling 2026-12-10: under
     `--review-gated`, a non-draft, non-conflicting PR with a verified `AT` or `CARRY` review
-    record (and without a failing `surface-guard`) may batch-land without waiting on bloated CI.
+    record (and without a failed, in-flight, or untested `surface-guard`) may batch-land without
+    waiting on bloated CI.
     """
     land, refused, unverifiable, mismatched = [], [], [], []
     for r in rows:
@@ -260,7 +263,7 @@ def plan_rows(rows, expect, review_gated=False):
         binding = r.get("binding") or ""
         if verdict in ("AT", "CARRY"):
             land.append(r)
-        elif review_gated and verdict in CI_ONLY_BLOCKS and binding in ("AT", "CARRY") and not _surface_guard_failed(r):
+        elif review_gated and verdict in CI_ONLY_BLOCKS and binding in ("AT", "CARRY") and not _surface_guard_blocked(r):
             land.append(r)
         else:
             refused.append((pr, verdict))
@@ -382,15 +385,37 @@ def kill_count(path):
         return sum(1 for ln in fh if ln.strip())
 
 
-def run(cmd, env=None):
+def run(cmd, env=None, timeout=None):
     """One subprocess, no shell — the driver composes argv itself, so nothing is word-split twice."""
     import subprocess
 
-    return subprocess.run(cmd, capture_output=True, text=True, env=env)
+    return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=timeout)
+
+
+def _confirm_merged(repo, pr, timeout=60):
+    """Positive API read-back of merged state (#1549) — never infer merged from merge rc alone."""
+    import json
+    try:
+        v = run(["gh", "pr", "view", pr, "--repo", repo, "--json", "state,mergedAt"], timeout=timeout)
+    except Exception:
+        return "UNREADABLE"
+    if v.returncode != 0:
+        return "UNREADABLE"
+    try:
+        d = json.loads(v.stdout or "{}")
+    except Exception:
+        return "UNREADABLE"
+    if d.get("state") == "MERGED" or d.get("mergedAt"):
+        return "true"
+    if d.get("state") in ("OPEN", "CLOSED"):
+        return "false"
+    return "UNREADABLE"
 
 
 def drive_review_gated(land, args, repo):
     """Land verified AT/CARRY PRs sequentially via `--squash --admin --match-head-commit`."""
+    import subprocess
+
     landed, bad = [], []
     for r in land:
         pr = str(r["pr"])
@@ -401,26 +426,34 @@ def drive_review_gated(land, args, repo):
             f"verdict={r.get('verdict')} record_verdict={rv or '-'}",
             flush=True,
         )
-        res = run([
-            "gh", "pr", "merge", pr,
-            "--repo", repo,
-            "--squash", "--admin",
-            "--match-head-commit", head,
-        ])
-        out = (res.stdout or "") + (res.stderr or "")
-        merged_ok = res.returncode == 0
-        state = "landed" if merged_ok else "refused"
-        confirmed = "true" if merged_ok else "false"
+        try:
+            res = run(
+                [
+                    "gh", "pr", "merge", pr,
+                    "--repo", repo,
+                    "--squash", "--admin",
+                    "--match-head-commit", head,
+                ],
+                timeout=args.rail_max,
+            )
+            out = (res.stdout or "") + (res.stderr or "")
+            rc = res.returncode
+        except subprocess.TimeoutExpired as exc:
+            out = f"TIMEOUT after {args.rail_max}s: {exc}"
+            rc = 124
+        confirmed = _confirm_merged(repo, pr)
+        merged_ok = (rc == 0) and (confirmed == "true")
+        state = "landed" if merged_ok else ("killed" if rc == 124 else "refused")
         head_only = "CONFLICTED\n" if (not merged_ok and re.search(r"conflict|not mergeable|DIRTY", out, re.I)) else ""
         tail = f"\n{head_only}" if head_only else ""
         combined = (
-            f"BATCH-RAIL pr={pr} mode=review-gated head={head} state={state} rc={res.returncode} "
+            f"BATCH-RAIL pr={pr} mode=review-gated head={head} state={state} rc={rc} "
             f"confirmed_merged={confirmed}{tail}\n{out}"
         )
         write_out(args, repo, pr, combined)
         print(
             f"BATCH-RESULT pr={pr} head={head[:12]} diff={rdiff[:12] or '-'} state={state} "
-            f"rc={res.returncode} merged={confirmed} verdict={r.get('verdict')}",
+            f"rc={rc} merged={confirmed} verdict={r.get('verdict')}",
             flush=True,
         )
         if merged_ok:

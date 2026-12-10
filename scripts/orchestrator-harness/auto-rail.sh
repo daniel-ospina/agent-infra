@@ -2151,20 +2151,26 @@ for p in prs:
         k=c.get("name") or c.get("context")
         if k not in g or (c.get("databaseId") or 0) > (g[k].get("databaseId") or 0): g[k]=c
     redn=inflight=0
-    surface_red=False
+    surface_blocked=False
     for k,c in g.items():
         st,co=c.get("status"),c.get("conclusion")
-        if st and st!="COMPLETED": inflight+=1; continue
-        if co in ("SUCCESS","NEUTRAL","SKIPPED","CANCELLED","STALE"): continue
+        is_surf="surface-guard" in (k or "").lower()
+        if st and st!="COMPLETED":
+            inflight+=1
+            if is_surf: surface_blocked=True
+            continue
+        if co in ("SUCCESS","NEUTRAL","SKIPPED"): continue
+        if co in ("CANCELLED","STALE"):
+            if is_surf: surface_blocked=True
+            continue
         redn+=1
-        if "surface-guard" in (k or "").lower():
-            surface_red=True
+        if is_surf: surface_blocked=True
     att = attestation(p.get("body") or "", (p.get("headRefOid") or "").lower(), p["number"], repo)
     review_gated = (len(sys.argv) > 3 and sys.argv[3] == "1")
     if review_gated:
-        if surface_red:
+        if surface_blocked:
             continue
-        if att in ("at-head", "absent", "stale"):
+        if att in ("at-head", "absent", "stale", "rejected"):
             green.append((0, p["number"], att))
         continue
     if not g or inflight: continue
