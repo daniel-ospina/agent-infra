@@ -1,0 +1,34 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-bgdelivery-1796918114-p1597737-b6f1c9bf",
+  "_sha": "404539e88607eb12826410e3876b738335bf52da",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.nfO8qNfkZv/bg-o/bg/bgdelivery.log"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.nfO8qNfkZv/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "duration_s": 77,
+  "ended_at": 1796918191,
+  "exit_code": 0,
+  "heartbeat_at": 1796918191,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-bgdelivery-1796918114-p1597737-b6f1c9bf",
+  "lease_until": 1796918811,
+  "pid": 1597737,
+  "reason": null,
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1796918114,
+  "state": "DONE",
+  "tag": "bgdelivery",
+  "worktree": "/tmp/tmp.nfO8qNfkZv/wt"
+}
