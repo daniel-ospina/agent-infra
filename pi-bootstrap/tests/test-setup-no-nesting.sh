@@ -715,11 +715,23 @@ derive_harness_dir_census() { # <repo-root> -> 1 when the directory itself is ab
 # ONE reader of the arrays and ONE of each array's source dir, so this arm cannot disagree with the producer
 # derivation about what "declared" means: `fleet_srcs` reads `scripts/` (so a `orchestrator-harness/x.sh`
 # entry lands at `scripts/orchestrator-harness/x.sh`) and `mcp_harness_srcs` reads the harness dir itself.
+# ⛔ NO PRODUCER IS PIPED INTO A QUIET `grep` (#841/#864, `scripts/check-no-sigpipe-grep.sh`): under
+# `pipefail` the quiet grep exits at its FIRST match while the producer is still writing, the producer
+# takes SIGPIPE, and the pipeline reports FAILURE — so a check can redden over the thing it did not
+# measure. The filter is a shell `case` (an over-string) and the capture is a variable, never a pipe
+# into `grep -q`. Same assertions, different plumbing.
 _harness_dir_declared() { # <repo-root>
-  local root="${1:-$ROOT}" a
+  local root="${1:-$ROOT}" a src entries line
   for a in $FARM_ARRAYS; do
-    farm_array_entries "$a" "$root" | sed "s|^|$(farm_source_dir "$a")/|"
-  done | grep '^scripts/orchestrator-harness/' | sort -u || true
+    src="$(farm_source_dir "$a")"
+    entries="$(farm_array_entries "$a" "$root")"
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      case "$src/$line" in
+        scripts/orchestrator-harness/*) printf '%s\n' "$src/$line" ;;
+      esac
+    done <<<"$entries"
+  done | sort -u
 }
 # _harness_not_farmed_pinned <basename> -> 0 when the decision list carries it (whole-word, #1872's idiom:
 # a plain substring match is satisfied by `lane-bound.sh.old`, i.e. by the rename that undelivers it)
@@ -746,7 +758,7 @@ check_harness_dir_census() { # <repo-root> [<label>]
     [ -n "$entry" ] || continue
     n_census=$((n_census+1))
     base="${entry##*/}"
-    if printf '%s\n' "$declared" | grep -Fxq -- "$entry"; then
+    if grep -Fxq -- "$entry" <<<"$declared"; then
       n_declared=$((n_declared+1))
       # ⛔ ONE DECISION, NOT TWO (#3253/#3374): a name that is farm-declared AND pinned as not-farmed is
       # the same defect those two issues measured one destination over — two answers to "who delivers
@@ -771,7 +783,7 @@ EOF_CENSUS
   # STALE DECISION — the other direction. A pinned name that no longer exists is a record outliving its
   # reason; it must not sit there looking like a decision about a file nobody has.
   for entry in $HARNESS_DIR_NOT_FARMED; do
-    if ! printf '%s\n' "$census" | grep -Fxq -- "scripts/orchestrator-harness/$entry"; then
+    if ! grep -Fxq -- "scripts/orchestrator-harness/$entry" <<<"$census"; then
       fail "$label: HARNESS_DIR_NOT_FARMED lists $entry but scripts/orchestrator-harness/$entry does not exist — a decision about a file that is gone is STALE; delete the entry (#1899)"
       bad=$((bad+1))
     fi
@@ -1858,14 +1870,19 @@ printf 'fleet_srcs=(orchestrator-harness/declared.sh)\n' > "$PROBE_CENSUS/pi-boo
 : > "$PROBE_CENSUS/scripts/orchestrator-harness/undecided.sh"
 : > "$PROBE_CENSUS/scripts/orchestrator-harness/declared.test.sh"
 # (a) UNDECIDED — a tool in the directory that no array declares. This is #4388's own shape.
-if producer_probe_msg check_harness_dir_census "$PROBE_CENSUS" "census-probe-added" | grep -q 'undecided.sh is in scripts/orchestrator-harness/ and in NO farm array'; then
+# ⛔ CAPTURE, THEN TEST THE CAPTURE (#841/#864): the probe's output is a PRODUCER like any other, and a
+# pipe into `grep -q` lets that grep exit at its first match and kill the probe with SIGPIPE under
+# `pipefail` — the arm would then read as "did not redden by name" over a probe that reddened.
+probe_out="$(producer_probe_msg check_harness_dir_census "$PROBE_CENSUS" "census-probe-added")"
+if grep -q 'undecided.sh is in scripts/orchestrator-harness/ and in NO farm array' <<<"$probe_out"; then
   echo "ok: an UNDECLARED harness tool reddens the census arm BY NAME (#4388)"
 else
   fail "the census arm did NOT redden by name over an undeclared harness tool — it cannot see the #4388 gap"
 fi
 # (b) THE TEST FILE IS NOT A MEMBER — the probe tree carries `declared.test.sh`, and (a) above must have
 # complained about `undecided.sh` ONLY. Asserted so the exclusion cannot quietly widen to real tools.
-if producer_probe_msg check_harness_dir_census "$PROBE_CENSUS" "census-probe-tests" | grep -q 'declared.test.sh'; then
+probe_out="$(producer_probe_msg check_harness_dir_census "$PROBE_CENSUS" "census-probe-tests")"
+if grep -q 'declared.test.sh' <<<"$probe_out"; then
   fail "the census arm graded a *.test.sh as a farm decision — tests are not part of the layer, and this arm is a membership test rather than a census"
 else
   echo "ok: the census arm excludes test suites (*.test.sh) from the decision population (#4388)"
@@ -1877,7 +1894,8 @@ else
   fail "a pinned harness tool still FAILED the census arm — the arm reddens over a decision that was made, i.e. a false block"
 fi
 # (d) STALE DECISION — a pinned name that is not in the directory.
-if ( HARNESS_DIR_NOT_FARMED="gone.sh undecided.sh" producer_probe_msg check_harness_dir_census "$PROBE_CENSUS" "census-probe-stale" ) | grep -q 'gone.sh does not exist'; then
+probe_out="$( HARNESS_DIR_NOT_FARMED="gone.sh undecided.sh" producer_probe_msg check_harness_dir_census "$PROBE_CENSUS" "census-probe-stale" )"
+if grep -q 'gone.sh does not exist' <<<"$probe_out"; then
   echo "ok: a STALE census decision reddens by name (#1899)"
 else
   fail "a LISTED name that does not exist did NOT redden the census arm — the decision list can outlive its reason"
