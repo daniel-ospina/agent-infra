@@ -642,8 +642,9 @@ cc_negative() {
   return 1
 }
 # cc_ask — ONE `--check-carry`, keeping BOTH the exit code and the answer. The answer is
-# field 1 of stdout (head|carry|carry-patch|fresh|unreadable|red-surface|surface-unknown|
-# red-base-owned|norecord|nodigest); the exit code is a SECOND, independent statement, and
+# field 1 of stdout (head|carry|carry-patch|carry-code|fresh|unreadable|red-surface|
+# surface-unknown|red-base-owned|norecord|nodigest); the exit code is a SECOND, independent
+# statement, and
 # the two are never collapsed into one (a caller that reads only `rc` gets the pre-#3440
 # bug back). stdout and stderr are captured SEPARATELY because the recorder writes its
 # human-readable remedy to stderr.
@@ -655,7 +656,7 @@ cc_ask() {
   rm -f "$f"
   CC_TOKEN="${CC_OUT%%$'\t'*}"
   case "$CC_TOKEN" in
-    head|carry|carry-patch|fresh|unreadable|red-surface|surface-unknown|red-base-owned|norecord|nodigest) ;;
+    head|carry|carry-patch|carry-code|fresh|unreadable|red-surface|surface-unknown|red-base-owned|norecord|nodigest) ;;
     *) CC_TOKEN="" ;;
   esac
 }
@@ -880,9 +881,19 @@ $CC_ERR"
     log_line "  The head moved for a base-only reason; the merge gate carries this record as-is. The carried record's verdict is clean-family and its SIGNED body marker — carrying diff ${CB_WANT:0:12}…, the artifact check (c) certifies — was read back. Nothing was re-recorded and no reviewer was spawned."
     [ -n "$CC_ERR" ] && printf '%s\n' "$CC_ERR" >&2
     exit 0 ;;
-  carry-patch)
+  carry-patch|carry-code)
     # #1377: the rendered diff moved (hunk context/line numbers), the reviewed PATCH did not.
-    # Re-record at the CURRENT head — the recorder re-proves it — and buy no review.
+    # #4384: or only the COMMENT SURFACE moved — `code_identity_carry` proved the reviewed CODE
+    # byte-identical, so the artifact a reviewer signed is the same artifact.
+    # Either way: re-record at the CURRENT head — the recorder re-proves it — and buy no review.
+    # ⛔ ONE ARM, NOT TWO, because the ACTIONS are identical and a second copy is how the two would
+    # drift. What differs is only the word in the log, which is why it is parameterized below.
+    # ⛔ AND THE VERDICT IS NOT TAKEN ON TRUST HERE EITHER (P0 class, same reason as the `carry` arm):
+    # `--check-carry` answers "is the reviewed ARTIFACT the same", never "was it approved". This arm
+    # re-mints ONLY a record `record_head_verdict()` accepted, and that reader skips any verdict outside
+    # `clean|clean-micro|clean-low` — so a `not-clean` record cannot be re-bound by this path, and the
+    # arm falls through to the full review (which is the honest answer: there are open findings, not a
+    # stale attestation).
     RV_PAIR="$(record_head_verdict || true)"
     RH=""; RV=""
     case "$RV_PAIR" in
@@ -925,7 +936,10 @@ $CC_ERR"
       CR_MARKER_OK=0
       [ "$CR_MARKER" = signed ] && CR_MARKER_OK=1
       if [ "$CR_STORE_OK" = 1 ] && [ "$CR_MARKER_OK" = 1 ]; then
-        log_line "$PROG: NO REVIEW OWED — the reviewed PATCH is byte-identical at ${RH:0:12}… and ${HEAD:0:12}… (check-carry rc=$CC_RC, token=carry-patch)."
+        case "$CC_TOKEN" in
+          carry-code) log_line "$PROG: NO REVIEW OWED — the reviewed CODE is byte-identical at ${RH:0:12}… and ${HEAD:0:12}…; only comment/docstring lines moved (check-carry rc=$CC_RC, token=$CC_TOKEN)." ;;
+          *)          log_line "$PROG: NO REVIEW OWED — the reviewed PATCH is byte-identical at ${RH:0:12}… and ${HEAD:0:12}… (check-carry rc=$CC_RC, token=$CC_TOKEN)." ;;
+        esac
         log_line "  The record was RE-RECORDED at the current head ($RV), which is a mechanical re-binding, not a new verdict. The SIGNED body marker for this head (diff ${CR_WANT:0:12}…) — the artifact check (c) consumes — was read back. The reviewer was not spawned."
         [ -n "$CR_LOG" ] && sed -n '1,40p' "$CR_LOG" | sed 's/^/  /'
         [ -n "$CR_LOG" ] && rm -f "$CR_LOG"
@@ -954,7 +968,7 @@ $CC_ERR"
       esac
       err "$PROG: the carry re-record did NOT produce a clean record at ${HEAD:0:12}… (recorder rc=$CR_RC) — falling through to a full review rather than claiming a carry I cannot show."
     else
-      err "$PROG: check-carry answered carry-patch but no clean-family record for $REPO#$PR is readable on this box — falling through to a full review (a carry re-record needs the reviewed head and verdict)."
+      err "$PROG: check-carry answered $CC_TOKEN but no clean-family record for $REPO#$PR is readable on this box — falling through to a full review (a carry re-record needs the reviewed head and verdict)."
     fi ;;
   unreadable|surface-unknown)
     die "$E_RETRY" "the recorder could NOT READ the artifacts it decides on (check-carry rc=$CC_RC, token=$CC_TOKEN) — that is a failed READ, never a changed artifact, so no review was bought and nothing was recorded.

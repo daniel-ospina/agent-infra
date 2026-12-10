@@ -1508,7 +1508,13 @@ _cc_ask() {
   # SEPARATELY and both are logged, so the diagnosis is not lost by fixing the token.
   local out err errf groups cc_ln
   errf="${TMPDIR:-/tmp}/merge-$PR-cc.$$"
-  out="$("$RECORDER" --check-carry "$PR" "$OR" 2>"$errf")"; CC_RC=$?
+  # ⛔ `RECORD_REVIEW_LOCAL_REPO` — NOT `LOCAL_DIFF_REPO` (agent-infra#4384). The recorder does
+  # `LOCAL_DIFF_REPO="${RECORD_REVIEW_LOCAL_REPO:-.}"` at its own top level, so a caller that exports
+  # `LOCAL_DIFF_REPO` is silently OVERWRITTEN and `code_identity_carry` then inspects whatever cwd this
+  # worker has — which is not necessarily the PR's checkout. Its identity guard refuses a clone that is
+  # not this repo, so the wrong cwd turns a comment-only carry into `fresh`, i.e. a paid re-review, with
+  # no error to notice. Passing it defensively costs one env assignment and removes that class.
+  out="$(RECORD_REVIEW_LOCAL_REPO="$REPO" "$RECORDER" --check-carry "$PR" "$OR" 2>"$errf")"; CC_RC=$?
   err="$(cat "$errf" 2>/dev/null)"; rm -f "$errf" 2>/dev/null || true
   # ⛔ THE RED-GROUP LINES ARE KEPT WHOLE, NOT TRUNCATED (#3440 review, nit 5). Six messages in this
   # file promise the operator that the failing groups are "named in the check-carry stderr above / in
@@ -1585,7 +1591,9 @@ _cc_rerecord() {
   # STORE against `$HEAD`. A push landing mid-call therefore leaves no clean record AT THIS HEAD and
   # the caller falls through to a review — fail-closed, without asking the recorder to do something
   # it refuses by design.
-  "$RECORDER" "$PR" "$rec_head" "$v" "$OR" >> "$L.log" 2>&1
+  # Same env as `_cc_ask`, and here it is load-bearing: this call is the one that actually re-binds a
+  # `carry-code`/`carry-patch` record, and its carry arms run `code_identity_carry` themselves.
+  RECORD_REVIEW_LOCAL_REPO="$REPO" "$RECORDER" "$PR" "$rec_head" "$v" "$OR" >> "$L.log" 2>&1
   CC_RE_RC=$?
   echo "[merge $PR] carry re-mint: record-review.sh $PR ${rec_head:0:12}… $v — rc=$CC_RE_RC (its own words are in the log above; an unchanged-head call is a FRESH mint and a 'clean' one is refused without --evidence, tortoise#7391)" >> "$L.log"
   [ "$CC_RE_RC" -eq 0 ]
@@ -1735,8 +1743,11 @@ case "$CC_RC:$CC_TOKEN" in
       echo "[merge $PR] check-carry=carry (rc=$CC_RC), but the carry re-mint did not produce a clean head-bound record (re-mint rc=${CC_RE_RC:-not attempted}) — a review is owed" >> "$L.log"
     fi ;;
   5:*|6:*)
-    # nodigest (5) / carry-patch (6): both say RE-RECORD AT THE CURRENT HEAD, do NOT run a review
-    # cycle (#1377 — a rebase whose every reviewed line is byte-identical).
+    # nodigest (5) / carry-patch and carry-code (6): all say RE-RECORD AT THE CURRENT HEAD, do NOT run
+    # a review cycle — #1377 for a rebase whose every reviewed line is byte-identical, and #4384 for a
+    # head move whose only delta is the comment surface (`code_identity_carry` proved the code equal).
+    # ⛔ ONE ARM, not one per token: the action is identical and the token is named in the log below,
+    # so a `carry-code` answer cannot silently fall into the catch-all and buy a review.
     if _cc_rerecord && review_clean_at_head; then
       CC_OWED=1
       echo "[merge $PR] check-carry rc=$CC_RC (${CC_TOKEN}) — its own remedy is a re-record, not a review: re-recorded $CC_VERDICT at head=$HEAD, no review ordered, merge proceeds below" >> "$L.log"

@@ -5079,6 +5079,27 @@ grep -q "\"head_sha\":\"$HEAD_FIXTURE\"" "$TMP/home/.pi/agent/reviews/daniel-osp
 ck $? "(2) …and the record now COVERS the live head (what the gate reads)"
 out_has "NO REVIEW OWED"; ck $? "(2) …and says the re-binding is mechanical, not a new verdict"
 
+# (2b) `carry-code` (#4384) — only the COMMENT surface moved; `code_identity_carry` proved the reviewed
+# CODE byte-identical. Same action as `carry-patch` (RE-RECORD at the live head, no review), and it must
+# be the SAME seam rather than a second copy — the assertion that matters is that `carry-code` is in the
+# answer allow-list at all. ⛔ WITHOUT THIS ARM the token was silently dropped by `cc_ask()`'s
+# allow-list, became an empty token and fell to the catch-all: a comment-only push then bought the full
+# 20-40 minute review this issue exists to stop, with no error to notice.
+reset; FIXTURE_CC_TOKEN=carry-code; FIXTURE_CC_RC=6
+FIXTURE_CC_LIVE="$CARRY_LIVE"; FIXTURE_MARKER_DIFF="$CARRY_LIVE"
+FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "(2b) carry-code: exit 0 — re-bound, not re-reviewed (rc=$(rc_of))"
+no_reviewer; ck $? "(2b) carry-code: NO reviewer was spawned for a comment-only delta"
+case "$(cat "$TMP/record-argv.txt" 2>/dev/null)" in
+  "2284 $REC_HEAD_OLD "*) rc=0 ;;
+  *) rc=1 ;;
+esac
+ck $rc "(2b) carry-code: re-recorded with the RECORDED head positionally, never the live one (got: $(cat "$TMP/record-argv.txt" 2>/dev/null))"
+out_has "reviewed CODE is byte-identical"; ck $? "(2b) …and the line names the CODE (not the patch) as the thing that did not move"
+out_has "NO REVIEW OWED"; ck $? "(2b) …and states the re-binding is mechanical, not a new verdict"
+
 # (3) THE FAIL-SAFE DIRECTION: if the carry cannot be SHOWN (the recorder did not land a clean record
 # at the live head), the seam must fall through to a real review. A short-circuit that trusted its own
 # token would leave the PR unreviewed AND unrecorded — a wall, not a saving.
@@ -6445,6 +6466,50 @@ fi
 # the env-dependent part is identical and only the stable surface is pinned. If a runner ever prints
 # less than 1446 outside the loop, that IS the box-dependent assertion §AT's header says does not
 # exist — a finding to record, not a pin to lower.
+# ── §CC — check (c)'s carry polarity, at the function that decides (#4384) ────────────────────────
+# ⛔ CROSS-SCRIPT PIN, and it belongs here because this suite owns the harness's review/carry decision
+# surface while `c_carry_ask` lives in `scripts/check-pipeline-compliance.sh`. That script has NO guarded
+# main, so it cannot be sourced — the two functions are lifted VERBATIM between their own definitions, so
+# this arm exercises the shipped bytes rather than a copy of my reading of them.
+# ⛔ WHAT IT PINS. `c_carry_ask` is the allow-list check (c) passes a stale record through, and its
+# polarity is called out in its own comment as fail-closed-on-purpose: `carry` (and, since #3440,
+# `red-base-owned`) pass, everything else refuses. #4384 adds a producer token — `carry-code` — and the
+# ONE thing that must not happen is that a new token arrives and this gate treats it as a pass: a green
+# required check over a record the merge gate will not carry as-is is exactly the disagreement #3440
+# measured. So: `carry-code` REFUSES, and the refusal names the mechanical remedy.
+PCC="$ROOT/scripts/check-pipeline-compliance.sh"
+CC_FN="$TMP/pcc-carry-ask.sh"
+{
+  printf '#!/bin/bash\n'
+  awk 'index($0,"c_carry_relay_red() {")==1{f=1} f{print} f&&$0=="}"{exit}' "$PCC"
+  awk 'index($0,"c_carry_ask() {")==1{f=1} f{print} f&&$0=="}"{exit}' "$PCC"
+} > "$CC_FN"
+grep -q '^c_carry_ask() {' "$CC_FN"; ck $? "§CC fixture: c_carry_ask was extracted from check-pipeline-compliance.sh (a missing anchor would make every row below vacuous)"
+ccrec() { # <token> <rc> -> writes a stub producer; prints nothing
+  cat > "$TMP/cc-rec.sh" <<STUB
+#!/bin/bash
+printf '%s\\t%s\\t%s\\n' "${1%%	*}" "d" "e"
+exit $2
+STUB
+  chmod +x "$TMP/cc-rec.sh"
+}
+cc_ask_rc() { # <token> <rc> -> the function's exit status
+  ccrec "$1" "$2"
+  bash -c '. "$1" >/dev/null 2>&1; RECORDER="$2"; c_carry_ask 42 owner/repo 1111111111111111111111111111111111111111 dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd >/dev/null 2>&1' \
+    _ "$CC_FN" "$TMP/cc-rec.sh"
+}
+cc_ask_rc "carry" 0; [ "$?" -eq 0 ]; ck $? "§CC(1) a 'carry' answer still PASSES check (c) (the allow-list was not narrowed)"
+cc_ask_rc "carry-code" 6; [ "$?" -ne 0 ]; ck $? "§CC(2) 'carry-code' REFUSES — a token the merge gate will not carry as-is can never be a pass"
+# ⛔ THE REFUSAL MUST BE ACTIONABLE, not merely red: the remedy is a re-record at the RECORDED head, and
+# the reason names the comment surface so an operator can tell this apart from a changed diff.
+bash -c '. "$1" >/dev/null 2>&1; RECORDER="$2"; c_carry_ask 42 owner/repo 1111111111111111111111111111111111111111 dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd >/dev/null 2>&1; printf "%s" "$C_CARRY_WHY"' \
+  _ "$CC_FN" "$TMP/cc-rec.sh" > "$TMP/cc-why.txt" 2>/dev/null
+grep -q 'COMMENT surface' "$TMP/cc-why.txt"; ck $? "§CC(2) …and the reason names the COMMENT surface, so it is not read as a changed diff"
+grep -q 'do NOT run a review cycle' "$TMP/cc-why.txt"; ck $? "§CC(2) …and states the mechanical remedy: re-record, never re-review"
+grep -q 'RE-RECORD naming the head the record carries' "$TMP/cc-why.txt"; ck $? "§CC(2) …naming the RECORDED head (naming the live head is a fresh mint the producer refuses)"
+cc_ask_rc "carry-code" 0; [ "$?" -ne 0 ]; ck $? "§CC(3) a 'carry-code' TOKEN with the wrong exit code still refuses (the pair must agree)"
+cc_ask_rc "surface-unknown" 8; [ "$?" -ne 0 ]; ck $? "§CC(3) an unreadable surface still refuses (the #3440 polarity is intact)"
+
 [ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1446 ]; ck $? "assertion-count pin: >= 1446 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
