@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-fix-4386-1796915320-p2515622-922e1a85",
+  "_sha": "151b4d59459ae6c5691220b2b927d541005ae087",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4386.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4386-remote-cell-dispatch"
+    },
+    {
+      "kind": "sha",
+      "value": "d12f6d4ae92220ad2d50bc174e0bd6ffd1e8796f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/fix-4386"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 7202,
+  "ended_at": 1796922522,
+  "exit_code": 0,
+  "heartbeat_at": 1796922522,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fix-4386-1796915320-p2515622-922e1a85",
+  "lease_until": 1796959122,
+  "pid": 2515622,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796915320,
+  "state": "DONE",
+  "tag": "fix-4386",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fix-4386"
+}
