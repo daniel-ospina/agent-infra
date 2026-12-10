@@ -397,6 +397,142 @@ arm_unattributed() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 14. P1-1 — A FAILED AUDIT APPEND IS A REFUSAL, never `allowed`.
+# The per-PR cap is the structural bound on the ratchet and it counts ROWS. An unwritable ledger is
+# exactly the state a long unattended lane reaches (permissions fault, full disk), so "cannot
+# record" must never be answered with "allowed": the count would re-read 0 forever.
+# ─────────────────────────────────────────────────────────────────────────────
+arm_append_failure() {
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR"
+  # A REGULAR FILE where the audit DIRECTORY must be — the reviewer's reproduction shape, and it is
+  # root-proof (a permission bit would not fail for a root-run CI job). `append_row`'s `mkdir -p`
+  # fails, so the row is never written.
+  : > "$PI_CODING_AGENT_DIR/audit"
+
+  local i allowed=0 first="" r
+  for i in 1 2 3 4 5 6; do
+    r="$(dec --pr 970 --class remediation --est-tokens 1)"
+    [ -n "$first" ] || first="$r"
+    [ "${r%%|*}" -eq 0 ] && allowed=$((allowed+1))
+  done
+  # ⛔ THE BUG, IN ONE NUMBER: six dispatches for ONE PR and not one of them was allowed.
+  [ "$allowed" -eq 0 ]
+  ck "append-failure: six dispatches for one PR yield ZERO allowed (cap cannot count => must not grant)" $? \
+     "allowed=$allowed first=$first"
+  # ...and the refusal is the SPECIFIC fail-closed reason, not an accidental freeze elsewhere.
+  [ "${first%%|*}" -eq 4 ] && [ "$(field_of "$first" reason)" = "append-failed" ]
+  ck "append-failure: exit 4 with reason=append-failed" $? "got $first"
+  # ⛔ NOT EVEN PRODUCT WORK ESCAPES IT — an unrecordable decision is unrecordable for every class.
+  local rp; rp="$(dec --pr 971 --class product)"
+  [ "${rp%%|*}" -eq 4 ] && [ "$(field_of "$rp" reason)" = "append-failed" ]
+  ck "append-failure: product work is ALSO refused when the ledger cannot be written" $? "got $rp"
+
+  # AND ONCE THE LEDGER IS WRITABLE the count DOES advance — proving the refusal is about recording,
+  # not a governor that has simply stopped answering.
+  fresh_dir
+  local a; a="$(dec --pr 972 --class remediation --max-attempts 1)"
+  [ "${a%%|*}" -eq 0 ] || { ck "append-failure: precondition (writable ledger allows)" 1 "got $a"; return; }
+  local b; b="$(dec --pr 972 --class remediation --max-attempts 1)"
+  [ "${b%%|*}" -eq 4 ] && [ "$(field_of "$b" reason)" = "pr-attempt-cap" ] && [ "$(field_of "$b" attempts)" = "1/1" ]
+  ck "append-failure: a WRITABLE ledger still advances the count (1/1 => pr-attempt-cap)" $? "got $b"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 15. P1-2 — NO AMBIENT-ENV BYPASS. `SPEND_GOVERNOR_LEDGER` used to RESET THE METER TO ZERO.
+# It did not disable the gate — it turned a freeze into an allow. Every environment a lane could
+# carry must keep the freeze.
+# ─────────────────────────────────────────────────────────────────────────────
+arm_env_bypass() {
+  fresh_dir
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 1000000 --quiet
+  "$G" settle --dispatch-id r1 --pr 2 --class remediation --outcome failed --tokens 200000 --quiet
+  local base; base="$(dec --pr 980 --class remediation --est-tokens 1)"
+  [ "${base%%|*}" -eq 4 ] && [ "$(field_of "$base" reason)" = "frozen-budget-exhausted" ] \
+    || { ck "env-bypass: precondition (frozen without the override)" 1 "got $base"; return; }
+  # THE BYPASS, verbatim from the review: an empty ledger path made a freeze read as `allowed`.
+  local empty; empty="$(mktemp)"
+  local r; r="$(SPEND_GOVERNOR_LEDGER="$empty" "$G" decide --pr 980 --class remediation --est-tokens 1 2>/dev/null)"
+  case "$r" in
+    allowed*) ck "env-bypass: SPEND_GOVERNOR_LEDGER cannot turn a freeze into an allow" 1 "got $r" ;;
+    *)        ck "env-bypass: SPEND_GOVERNOR_LEDGER cannot turn a freeze into an allow" 0 ;;
+  esac
+  rm -f "$empty"
+  # ...and the variable is GONE, not merely unhounoured-but-present (a future edit could re-wire it).
+  # Assert the EXPANSION is absent, not the bare name — the file documents the removal in prose.
+  ! grep -Fq '${SPEND_GOVERNOR_LEDGER' "$GOV"
+  ck "env-bypass: the override is removed from the script, not just unused" $?
+  ! grep -Eq 'SPEND_GOVERNOR_LEDGER.*:-' "$GOV"
+  ck "env-bypass: no default-expansion of the variable remains anywhere" $?
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 16. P1-3 — A MISSING LEDGER INSIDE AN EXISTING audit/ IS UNREADABLE, not "zero spend".
+# The writer creates the dir and the file together, so a surviving dir is the signature of a delete.
+# ─────────────────────────────────────────────────────────────────────────────
+arm_missing_ledger() {
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"          # dir exists, file does not
+  local r; r="$(dec --pr 990 --class remediation)"
+  [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+  ck "missing-ledger: absent file inside an existing audit/ dir => denied ledger-unreadable" $? "got $r"
+  [ "$(field_of "$r" coverage)" = "ledger-UNREADABLE" ]
+  ck "missing-ledger: coverage reads ledger-UNREADABLE (never ledger-EMPTY)" $? "got $r"
+  # ⛔ AND IT DOES NOT SELF-HEAL: the FIRST denied call must not CREATE the missing ledger, or the
+  # very next call reads a "fine" (empty) ledger with the recorded spend gone — a one-call denial is
+  # not a freeze. NOT EVEN PRODUCT WORK escapes it: a deleted meter cannot justify ANY allowance.
+  local rp; rp="$(dec --pr 990 --class product)"
+  [ "${rp%%|*}" -eq 4 ] && [ "$(field_of "$rp" reason)" = "ledger-unreadable" ]
+  ck "missing-ledger: product work is ALSO denied (no class escapes)" $? "got $rp"
+  [ ! -e "$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl" ]
+  ck "missing-ledger: the denial does NOT recreate the ledger (the freeze outlives the call)" $?
+  # THE OTHER SIDE, so the gate is not inert: a genuinely fresh box (no dir at all) is EMPTY and allowed.
+  fresh_dir
+  local re; re="$(dec --pr 991 --class remediation)"
+  [ "${re%%|*}" -eq 0 ] && [ "$(field_of "$re" reason)" = "no-spend-yet" ]
+  ck "missing-ledger: a FRESH box (no agent audit dir) is still allowed no-spend-yet" $? "got $re"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 17. P1-4 — THE EXEC BIT IS LOAD-BEARING: this suite EXECs "$G", so 100644 reds every arm.
+# The tree object is authoritative — a `chmod` on a working copy cannot change it (#4003).
+# ─────────────────────────────────────────────────────────────────────────────
+arm_exec_bit() {
+  [ -x "$GOV" ]
+  ck "exec-bit: the governor is executable on disk" $? "$GOV not -x"
+  local root
+  if root="$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null)" && [ -n "$root" ]; then
+    local mode
+    mode="$( cd "$root" && git ls-files -s -- scripts/orchestrator-harness/spend-governor.sh | awk '{print $1}' )"
+    [ "$mode" = "100755" ]
+    ck "exec-bit: the TRACKED mode is 100755 (not 100644)" $? "mode='$mode'"
+  fi
+  # And the suite really does exec it: a child process must run the file directly.
+  "$GOV" --help >/dev/null 2>&1
+  ck "exec-bit: the file can be executed directly (not only via 'bash <f>')" $?
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 18. P2-1 — THE ATTEMPT CAP COUNTS REMEDIATION ALLOWANCES, not every allowance.
+# ─────────────────────────────────────────────────────────────────────────────
+arm_attempt_cap_class() {
+  fresh_dir
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 100000000 --quiet
+  local i
+  for i in 1 2 3; do
+    local rp; rp="$(dec --pr 995 --class product)"
+    [ "${rp%%|*}" -eq 0 ] || { ck "attempt-cap-class: product attempt $i allowed" 1 "got $rp"; return; }
+  done
+  # THREE product allowances must NOT consume the remediation budget.
+  local rr; rr="$(dec --pr 995 --class remediation --est-tokens 1)"
+  [ "${rr%%|*}" -eq 0 ] && [ "$(field_of "$rr" attempts)" = "0/3" ]
+  ck "attempt-cap-class: product allowances do NOT consume the remediation attempt budget" $? "got $rr"
+  # ...but remediation allowances still do (the cap is not simply weakened).
+  local a; a="$(dec --pr 996 --class remediation --max-attempts 1)"
+  local b; b="$(dec --pr 996 --class remediation --max-attempts 1)"
+  [ "${a%%|*}" -eq 0 ] && [ "${b%%|*}" -eq 4 ] && [ "$(field_of "$b" reason)" = "pr-attempt-cap" ]
+  ck "attempt-cap-class: remediation allowances still consume it (2nd at --max-attempts 1 denied)" $? "a=$a b=$b"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
 # THE MUTATION TABLE — each cap mutated, and the matching arm MUST go RED.
 #
 # ⛔ WHY THIS IS THE REAL TEST: a governor that allows everything passes every arm above if the
@@ -408,6 +544,10 @@ arm_unattributed() {
 # rows (measured while writing this suite: one multi-line row produced 7 bogus rows, each reported
 # as a mutation failure against text that was never a mutation). A mutation whose source text spans
 # lines needs its own dedicated arm, never a table row.
+# ⛔ AND NO SINGLE QUOTES IN A ROW — the target text sits inside a `'`-quoted assignment, so one `'`
+# closes it and the row silently parses as something else (measured: the `env-bypass` row lost the
+# quotes in its `printf` and reported "MUTATION SOURCE NOT FOUND" against text that was there). Use
+# a `printf`-free anchor and double quotes in a replacement.
 # ─────────────────────────────────────────────────────────────────────────────
 MUTATIONS='
 attempt-cap|max_attempts="${2:-}"|max_attempts=999999|arm_attempt_cap
@@ -417,6 +557,18 @@ breaker-open|if .open then "open" else "closed" end|"closed"|arm_breaker
 fail-closed-unreadable|verdict="denied"; reason="ledger-unreadable"|verdict="allowed"; reason="ledger-unreadable"|arm_unreadable
 no-product-basis|elif [ "$product_tokens" -eq 0 ]; then|elif false; then|arm_ceiling_arithmetic
 unmeasured-held|elif [ "$unmeasured" -gt 0 ]; then|elif false; then|arm_unmeasured
+append-failure|verdict="denied"; reason="append-failed"|verdict="allowed"; reason="append-failed"|arm_append_failure
+env-bypass|ledger_file() { printf|ledger_file() { local o="${SPEND_GOVERNOR_LEDGER:-}"; [ -n "$o" ] && { printf "%s" "$o"; return 0; }; printf|arm_env_bypass
+missing-ledger|LEDGER_STATE="UNREADABLE"; LEDGER_ROWS=""; return 0|LEDGER_STATE="EMPTY"; LEDGER_ROWS=""; return 0|arm_missing_ledger
+attempt-cap-class|select((.class // "") == "remediation")|select(true)|arm_attempt_cap_class
+'
+
+# A MODE mutation cannot be a text replacement, so it gets its own table. The claim it pins is the
+# one that let P1-4 ship: "the bit is not load-bearing". This suite EXECs "$G", so dropping the bit
+# on a copy MUST red an ordinary arm.
+# Each row is: <name>|<chmod>|<the arm that must fail>.
+MODE_MUTATIONS='
+exec-bit|644|arm_attempt_cap
 '
 
 # Run one arm by name in a subshell so its counters do not leak.
@@ -463,6 +615,25 @@ PY
     G="$saved_g"
     rm -f "$mut"
   done <<< "$MUTATIONS"
+
+  # ── MODE MUTATIONS ──────────────────────────────────────────────
+  local mname mmode marm
+  while IFS='|' read -r mname mmode marm; do
+    [ -n "$mname" ] || continue
+    local mmut="$tmp/gov-mode-$mname.sh"
+    cp "$GOV" "$mmut"
+    chmod "$mmode" "$mmut"
+    local saved="$G"; G="$mmut"
+    if run_arm_isolated "$marm"; then
+      echo "  ✗ $mname — mode $mmode but $marm STILL PASSED (the arm does not exercise the exec bit)"
+      md_fail=$((md_fail+1))
+    else
+      echo "  ✓ $mname — $marm went RED as required (mode $mmode)"
+      md_pass=$((md_pass+1))
+    fi
+    G="$saved"
+    rm -f "$mmut"
+  done <<< "$MODE_MUTATIONS"
   echo "---"
   echo "mutations: $md_pass red-as-required, $md_fail not-reproduced"
   rm -rf "$tmp"
@@ -477,7 +648,8 @@ fi
 echo "=== spend-governor.test.sh — the five verdicts, the two caps, and the false-pass class ==="
 for a in arm_allowed arm_held arm_frozen arm_breaker arm_unreadable arm_attempt_cap \
          arm_ceiling_arithmetic arm_report arm_usage arm_ledger arm_reads_transcript_meter \
-         arm_unmeasured arm_unattributed; do
+         arm_unmeasured arm_unattributed arm_append_failure arm_env_bypass arm_missing_ledger \
+         arm_exec_bit arm_attempt_cap_class; do
   "$a"
 done
 

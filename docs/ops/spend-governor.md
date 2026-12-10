@@ -16,7 +16,7 @@ All three of those lines were produced by reading **real transcripts** on this b
 |---|---|---|
 | `allowed` | 0 | dispatch it |
 | `held` | 3 | budget is LOW, or the meter could not be read — do not dispatch, label the blocked PR |
-| `denied` | 4 | FREEZE / breaker open / attempt cap / unreadable ledger — do not dispatch |
+| `denied` | 4 | FREEZE / breaker open / attempt cap / **unreadable ledger** / **ledger that will not accept a row** — do not dispatch |
 | usage error | 2 | a typo, never a verdict (so a bad flag can never look like a denial) |
 
 ⛔ A gate that only prints is advisory. The exit code is the enforcement.
@@ -87,9 +87,10 @@ Tokens are the unit. Wall-clock is never the unit — *"minutes are recoverable,
 
 **(a) Attempts per PR — `--max-attempts`, default 3, per-PR lifetime.**
 `lane-merge.sh` already holds a 3 FIX-round cap for one PR's merge loop. This widens that discipline
-to the whole loop: after 3 allowed remediation dispatches for one PR, the PR is broken and further
+to the whole loop: after 3 allowed **remediation** dispatches for one PR, the PR is broken and further
 dispatches are `denied pr-attempt-cap`. Not windowed — a count that reset every 24 h would be a loop
-that restarts itself daily.
+that restarts itself daily. ⛔ It counts remediation allowances **only**: product allowances are not
+remediation attempts, and counting them starved remediation on any PR that had done ordinary work.
 
 **(b) A rolling 24 h ceiling — `--ceiling-pct`, default 20.**
 Remediation tokens ≤ 20 % of product-work tokens in the same window, so remediation can never
@@ -119,9 +120,18 @@ failure it answers still closes it, because the breaker is read in **file order*
 
 ## Fail-closed, and "unreadable" is not "empty"
 
+⛔ **There is no environment override for the ledger path.** A `SPEND_GOVERNOR_LEDGER` variable was
+shipped and has been **removed**: pointing it at an empty file did not disable a gate, it **reset the
+meter to zero** — `denied frozen-budget-exhausted` became `allowed no-spend-yet`. That is the
+"disable it by ambient env" fail-open class `AGENTS.md` names, and it is worse than an off-switch
+because the governor still reported itself as gating. Tests are hermetic through
+`PI_CODING_AGENT_DIR` (the #783 contract, the same resolution order as the writer), so nothing needed
+it and its removal cost no coverage.
+
 | window state | verdict | why |
 |---|---|---|
-| **unreadable** (corrupt/missing inside an existing agent dir, permission denied) | `denied ledger-unreadable`, **for every class** | a meter that reads 0 when it cannot read is a false PASS |
+| **unreadable** (corrupt/missing inside an existing agent dir, permission denied) | `denied ledger-unreadable`, **for every class** | a meter that reads 0 when it cannot read is a false PASS — ⛔ a missing file inside an EXISTING `audit/` is **not** a fresh box (the writer creates the directory *and* the file together, so a surviving directory is the signature of a rotated or deleted ledger), and the denial writes **no row**, because recreating the file here would make the next read "fine" with the recorded spend gone — a one-call denial instead of a freeze |
+| **unwritable ledger** (the audit append fails: permissions, a full disk, `audit/` not a directory) | `denied append-failed`, **for every class** | ⛔ the per-PR cap counts **rows**. If the row is never written, `attempts_for_pr` re-reads 0 forever and the ratchet is unbounded — six dispatches for one PR, measured. A cap that cannot count an attempt must not grant one; "alert and continue" is the arm the spec forbids |
 | **readable, zero rows** | `allowed no-spend-yet` | genuinely zero spend; denying forever would be an **inert gate** that never fires while appearing to protect |
 | **remediation with no product basis** | `denied no-product-basis` | remediation may never be the whole of the spend |
 | **unmeasured** — a known class with **no resolvable token sum** (a transcript that exists and will not parse, or none recorded) | `held unmeasured-spend`, counted `unmeasured=N` | `#4336 7576841116`: *"a transcript that exists but cannot be parsed is `held`, never `allowed`"*. Spend we could not measure cannot be shown to be affordable |
@@ -180,9 +190,21 @@ the exact failure the governor exists to prevent, and the one no later measureme
 ## Tests
 
 ```bash
-bash scripts/orchestrator-harness/spend-governor.test.sh              # 41 assertions, 13 arms
-bash scripts/orchestrator-harness/spend-governor.test.sh --mutations  # 7 caps mutated, all RED
+bash scripts/orchestrator-harness/spend-governor.test.sh              # every arm; prints its own counts
+bash scripts/orchestrator-harness/spend-governor.test.sh --mutations  # every cap mutated, all must go RED
 ```
+
+The suite prints its own `passing / failing` line and the table prints `N red-as-required`, so those
+are the authority rather than a number copied here (a stale count in prose is how the mode defect
+below went unnoticed). At this writing: **58 assertions across 18 arms**, and **12 mutation rows —
+11 source mutations plus 1 mode mutation — all RED**.
+
+⛔ **The file must be tracked `100755`.** This suite EXECs `"$G"` (it does not run `bash "$G"`), so a
+`100644` tree object makes every arm die `rc=126 Permission denied` — measured: `0 passing / 39
+failing` as committed, `41 passing / 0 failing` on a `chmod 755` **copy**. A copy proves nothing, and
+on a box with `core.fileMode=false` a `chmod` cannot move the tree bit at all; the fix is
+`git update-index --chmod=+x` and the proof is `git ls-tree HEAD` reading `100755`. This is the #4003
+exec-bit class, and the mutation table now pins it: dropping the bit on a **copy** reds `arm_attempt_cap`.
 
 The mutation table applies each cap's mutation to a copy of the script and **requires** the matching
 arm to go red. A governor that allows everything passes every naive arm; the table is what proves the
@@ -191,6 +213,7 @@ arms actually test the caps.
 ## Related, and different
 
 - `state/spendcount-<PR>-<head>` (`orch-loop.sh::spend_book`) is an **attempt** counter per
-  (PR, head). The governor's attempt cap is per **PR** (not per head) and counts governor decisions.
+  (PR, head). The governor's attempt cap is per **PR** (not per head) and counts allowed
+  **remediation** governor decisions.
 - Auto-rail's "budget" is the shared **REST** bucket, not tokens.
 - Neither was a token meter. That is the gap this fills.

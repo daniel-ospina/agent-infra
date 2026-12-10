@@ -84,7 +84,14 @@
 # ============================================================================
 #   * An UNREADABLE window (missing file inside an existing agent dir, a permission error, CRLF or
 #     a parse failure) => DENIED with `reason=ledger-unreadable`. A governor whose meter reads 0
-#     when it cannot read is a FALSE PASS — the class this epic exists to remove.
+#     when it cannot read is a FALSE PASS — the class this epic exists to remove. ⛔ A missing file
+#     inside an EXISTING `audit/` dir is unreadable, not empty: the writer creates the directory and
+#     the file together, so a surviving directory is the signature of a rotated or deleted ledger.
+#   * A DECISION THAT CANNOT BE RECORDED IS REFUSED. If the audit append fails (an unwritable ledger
+#     is exactly the state a long unattended lane reaches) => DENIED `reason=append-failed`, NEVER
+#     `allowed`. A cap that cannot count an attempt must not grant one: otherwise the per-PR bound
+#     on the ratchet re-reads 0 forever and the loop is unbounded. "Alert and continue" is the arm
+#     the spec forbids, and this file no longer has one.
 #   * A READABLE window containing ZERO rows is genuinely zero spend => that is NOT unmeasurable,
 #     and denying it forever would be an INERT gate (a gate that can never fire while it appears to
 #     protect something). Product work with no remediation spend is allowed; remediation with no
@@ -169,11 +176,15 @@ agent_dir() {
 }
 
 # The ledger is the EXISTING one. ⛔ No second sink (#783: a second sink fragments the join).
-ledger_file() {
-  local override="${SPEND_GOVERNOR_LEDGER:-}"
-  [ -n "$override" ] && { printf '%s' "$override"; return 0; }
-  printf '%s/audit/provider-failover.jsonl' "$(agent_dir)"
-}
+#
+# ⛔ THERE IS NO ENV OVERRIDE, ON PURPOSE. A `SPEND_GOVERNOR_LEDGER` variable was shipped here and
+# has been REMOVED. `SPEND_GOVERNOR_LEDGER=/tmp/empty.jsonl decide …` did not disable a gate — it
+# RESET THE METER TO ZERO, turning `denied reason=frozen-budget-exhausted` into `allowed
+# reason=no-spend-yet`. That is exactly the "disable it by ambient env" fail-open class AGENTS.md
+# names, and it is worse than an off-switch because the governor still reports itself as gating.
+# Nothing needed it: the suite is hermetic through `PI_CODING_AGENT_DIR` — the #783 contract, the
+# same resolution order as the writer — so removing it costs zero test coverage.
+ledger_file() { printf '%s/audit/provider-failover.jsonl' "$(agent_dir)"; }
 
 # ---------------------------------------------------------------------------
 # JSON helpers. `jq` is a hard dependency of every harness ledger reader; a box without it cannot
@@ -224,10 +235,17 @@ read_ledger() {
   dir="$(dirname "$f")"
   if [ ! -e "$f" ]; then
     if [ -d "$dir" ]; then
-      # The agent dir exists but the ledger does not: that is a real absence of rows (the writer
-      # creates the file on first append), NOT a read failure.
-      LEDGER_STATE="EMPTY"; LEDGER_ROWS=""; return 0
+      # ⛔ MISSING INSIDE AN EXISTING audit/ DIR IS NOT A FRESH BOX. The writer creates the file and
+      # the directory together on first append, so a surviving directory with an absent file is the
+      # signature of a rotated, moved or hand-deleted ledger — and reading that as "zero rows" is a
+      # claim about spend that may well have happened. A meter that reads 0 when it cannot read is
+      # the FALSE PASS this epic exists to remove, so this is UNREADABLE, never EMPTY.
+      # (This branch and the fresh-box branch below were byte-identical `EMPTY` — the distinction the
+      # comment described was written and then dropped. Both prose promises already said `denied`.)
+      LEDGER_STATE="UNREADABLE"; LEDGER_ROWS=""; return 0
     fi
+    # Neither the file nor its directory exists: a genuinely fresh box. That IS a real absence of
+    # rows, and denying it would make the gate INERT (it could never fire while appearing to protect).
     LEDGER_STATE="EMPTY"; LEDGER_ROWS=""; return 0
   fi
   if [ ! -r "$f" ]; then
@@ -317,11 +335,17 @@ window_unattributed() {
 # ⛔ Counted over ALL time for the PR, not the window: "3 attempts per PR" is a per-PR lifetime
 # bound on the ratchet, and a window that let the count reset every 24 h would be a loop that
 # restarts itself daily — the endless-loop failure this epic exists to remove.
+# ⛔ AND IT COUNTS ANYTHING ELSE EXCEPT A REMEDIATION ALLOWANCE (`.class == "remediation"`). The cap
+# is the remediation budget: without the class filter, three ordinary PRODUCT allowances for a PR
+# consumed it, so a PR that had never had a remediation dispatch read `denied pr-attempt-cap`. That
+# is the fail-closed direction, but it means the documented semantics and the implementation were
+# different things, and it silently starved remediation on busy PRs.
 attempts_for_pr() {
   local pr="$1"
   printf '%s\n' "$LEDGER_ROWS" | jq -rs --arg pr "$pr" '
     [ .[] | select(.event == "spend-governor")
           | select((.pr // "") == $pr)
+          | select((.class // "") == "remediation")
           | select((.verdict // "") == "allowed") ] | length
   ' 2>/dev/null || printf '0'
 }
@@ -439,18 +463,25 @@ cmd_decide() {
     fi
   fi
 
-  # ── THE AUDIT LINE — one per decision, with the reason and the REMAINING budget. ──────────
-  local remaining_str
-  if [ "$remaining" = "unknown" ]; then remaining_str="unknown"; else remaining_str="$remaining"; fi
-  local line
-  line="$(printf '%s pr=%s class=%s reason=%s remaining=%s ceiling=%s remediation=%s product=%s unattributed=%s unmeasured=%s attempts=%s/%s breaker=%s attribution=%s window=%sh coverage=%s' \
-    "$verdict" "$pr" "$cls" "$reason" "$remaining_str" "$ceiling" \
-    "$remedial_tokens" "$product_tokens" "$unattrib" "$unmeasured" "$attempts" "$max_attempts" \
-    "$breaker" "$attribution" "$DEFAULT_WINDOW_HOURS" "$coverage")"
-
-  # Append the decision row. A failed append must NOT flip the verdict to allowed: an unrecorded
-  # decision is an unmeasured attempt on the next read, so it is reported and the verdict stands.
-  append_row "$(jq -cn \
+  # ⛔ THE APPEND IS PART OF THE VERDICT. A decision this governor cannot RECORD is not one it may
+  # HONOUR: if the append fails the row never exists, so `attempts_for_pr` re-reads the SAME count on
+  # the next call and the per-PR cap — the structural bound on the ratchet — never advances. Measured
+  # against the pre-fix code with `<agent>/audit` made a regular file (also the shape of a permissions
+  # fault or a full disk) and a 3-attempt cap: attempts 1..6 for ONE PR all read `allowed …
+  # attempts=0/3`, exit 0 — six dispatches for one PR. `say_err` + fall-through is the "alert and
+  # continue" arm the spec forbids, so a failed append FREEZES (`denied reason=append-failed`) and
+  # `allowed` is returned from NO class. The row is built and validated BEFORE the append so a jq
+  # failure is a freeze too, rather than a blank line that would poison every later read.
+  local row="" append_ok=0 write_row=1
+  # ⛔ AN UNREADABLE WINDOW IS NEVER APPENDED TO. Appending here would CREATE the missing ledger (so
+  # the very next read is "fine" while the spend it recorded is gone) or push one more line into a
+  # corrupt one. Denying a single call and then silently allowing is exactly the fail-open this arm
+  # exists for, so the freeze must OUTLIVE the call: the ledger was deleted, rotated or damaged, and
+  # a human restores it. (Denials are not the cap's currency anyway — `attempts_for_pr` counts
+  # allowed rows — so nothing is lost by not writing here, and the diagnostic stays visible.)
+  [ "$LEDGER_STATE" = "UNREADABLE" ] && write_row=0
+  if [ "$write_row" -eq 1 ]; then
+    row="$(jq -cn \
       --arg ts "$(iso_of "$now")" --argjson epoch "$now" \
       --arg pr "$pr" --arg cls "$cls" --arg verdict "$verdict" --arg reason "$reason" \
       --argjson remaining "$( [ "$remaining" = "unknown" ] && printf 'null' || printf '%s' "$remaining" )" \
@@ -463,7 +494,25 @@ cmd_decide() {
         reason:$reason, remaining:$remaining, ceiling:$ceiling, remediation_tokens:$remediation,
         product_tokens:$product, unattributed:$unattributed, unmeasured:$unmeasured,
         attempts:$attempts, max_attempts:$max_attempts, breaker:$breaker,
-        attribution:$attribution, coverage:$coverage}')" || say_err 'decide: the ledger append FAILED — this decision is UNRECORDED (the cap will not count it)'
+        attribution:$attribution, coverage:$coverage}')" 2>/dev/null && [ -n "$row" ] && append_ok=1
+    if [ "$append_ok" -eq 1 ]; then
+      append_row "$row" || append_ok=0
+    fi
+    if [ "$append_ok" -eq 0 ]; then
+      say_err 'decide: the ledger append FAILED — this decision is UNRECORDED, so it is REFUSED (a cap that cannot count an attempt must not grant one)'
+      verdict="denied"; reason="append-failed"
+    fi
+  fi
+
+  # ── THE AUDIT LINE — one per decision, with the reason and the REMAINING budget. ──────────
+  # Built AFTER the append attempt, so it reports the verdict that is actually returned.
+  local remaining_str
+  if [ "$remaining" = "unknown" ]; then remaining_str="unknown"; else remaining_str="$remaining"; fi
+  local line
+  line="$(printf '%s pr=%s class=%s reason=%s remaining=%s ceiling=%s remediation=%s product=%s unattributed=%s unmeasured=%s attempts=%s/%s breaker=%s attribution=%s window=%sh coverage=%s' \
+    "$verdict" "$pr" "$cls" "$reason" "$remaining_str" "$ceiling" \
+    "$remedial_tokens" "$product_tokens" "$unattrib" "$unmeasured" "$attempts" "$max_attempts" \
+    "$breaker" "$attribution" "$DEFAULT_WINDOW_HOURS" "$coverage")"
 
   [ "$quiet" -eq 1 ] || printf '%s\n' "$line"
 
