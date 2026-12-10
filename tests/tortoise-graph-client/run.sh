@@ -275,6 +275,31 @@ for line in open(sys.argv[1]):
 ok = (link or {}).get("relation") == "NAND" and (link or {}).get("semantics") == "refutes"
 sys.exit(0 if ok else 1)
 PY
+# ⛔ AND THE POLARITY MUST FOLLOW THE MEANING, NOT A SPELLING. `opposes` is a documented alias of
+# `mutuallyExclusive` (`pack_registry`'s TRANSITION table), so a two-word blacklist wrote it as IMPL —
+# SUPPORT for a contradiction — and the server WARNS but proceeds (warn-not-block, #1934), leaving an
+# inverted edge at exit 0. Any meaning the client cannot place is refused before the write instead.
+mode ok
+call evidence 'measured 5 things' --pred opposes --to pt_target
+python3 - "$TMP/calls.jsonl" <<'PY' && pass "evidence --pred opposes (an ALIAS of mutuallyExclusive) rides relation NAND — the mechanism follows the meaning, not the spelling" \
+  || fail "evidence --pred opposes did not write relation NAND (log: $(tail -1 "$TMP/calls.jsonl")): the server stores the mechanism the caller NAMED, warning but proceeding, so a contradiction lands as support"
+import json, sys
+link = None
+for line in open(sys.argv[1]):
+    b = json.loads(line)
+    if b.get("method") == "tools/call" and (b.get("params") or {}).get("name") == "tortoise_link_entities":
+        link = (b.get("params") or {}).get("arguments") or {}
+sys.exit(0 if (link or {}).get("relation") == "NAND" else 1)
+PY
+# ⛔ AN UNPLACEABLE MEANING IS A LOUD REFUSAL, NOT A GUESS: `refute` is a typo, and a client that
+# guesses IMPL writes support for a contradiction. The empty log is the assertion (no node created).
+mode ok
+call evidence 'measured 3 things' --pred refute --to pt_target
+[ "$RC" -eq 2 ] && pass "evidence --pred <a meaning the client cannot place> is REFUSED with exit 2 before anything is written" \
+  || fail "evidence --pred refute exited $RC (want 2) — an unplaceable meaning was guessed into a mechanism (stderr: $ERR)"
+[ ! -s "$TMP/calls.jsonl" ] \
+  && pass "…and wrote NOTHING — an unplaceable polarity never reaches the server" \
+  || fail "the refused evidence STILL called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") tools/call(s))"
 # ⛔ ONE INVOCATION, TWO ASSERTIONS, ONE ARM — create AND link are the same behaviour here (`decision
 # --to` is a decision PLUS its selection), and a suite that asserts them separately lets a half-landed
 # pair pass (the Event written, nothing selecting it). `ev_abc` is what the stub's `:Event` reply calls
@@ -396,6 +421,21 @@ names = [(c.get("params") or {}).get("name") for c in calls]
 args = [(c.get("params") or {}).get("arguments") or {} for c in calls]
 sys.exit(0 if names == ["tortoise_create_entity"] and args[0].get("type") == "event" else 1)
 PY
+# ⛔ THE EPISTEMIC HALF OF THE SAME GATE — `aboutPoint` above is caught by the ALLOW-LIST gate, so on
+# its own it leaves the epistemic gate unpinned: dropping that gate's `to` guard kept this suite green
+# (measured, review cycle 4). `supports` with no `--to` is the refusal's own documented remedy.
+mode ok
+call decision 'DECIDED: 4 measured things' --pred supports
+[ "$RC" -eq 0 ] && pass "decision --pred supports with NO --to records the decision (the epistemic gate is inert without a link too)" \
+  || fail "decision --pred supports with no --to exited $RC (want 0) — the remedy the refusal names is rejected by the refusal (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" <<'PY' && pass "…and made exactly one create_entity(event) call, with ZERO link calls" \
+  || fail "the inert epistemic-predicate decision did not make exactly one create_entity(event) call (log: $(cat "$TMP/calls.jsonl"))"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1])]
+calls = [c for c in calls if c.get("method") == "tools/call"]
+names = [(c.get("params") or {}).get("name") for c in calls]
+sys.exit(0 if names == ["tortoise_create_entity"] else 1)
+PY
 # ⛔ `created: false` IS A DROPPED EDGE, NOT AN ANSWER. The plain-edge writer returns it for an
 # endpoint it cannot resolve, with `isError: false` — so a client that prints the reply and exits 0
 # reports a linked finding/decision that points at nothing, and (for `selectedIn`) the SDK has already
@@ -407,6 +447,15 @@ call decision 'DECIDED: 2 measured things' --to pt_nope
 grep -q 'GRAPH-LINK-DROPPED' <<<"$ERR" \
   && pass "…and NAMES it: GRAPH-LINK-DROPPED, saying the node was created but the edge was not" \
   || fail "…without naming the dropped edge (stderr: $ERR)"
+# ⛔ AND THE DECISION MAY ALREADY BE CONCLUDED. For `selectedIn`, the SDK stamps `endedAt` on the
+# decision BEFORE it attempts the edge and echoes that stamp as `concluded` — so the half-landed write
+# can be a FINISHED decision that selected nothing. The client already holds the datum; a caller who
+# re-links later must not have to discover it from a `status: live` + `endedAt` they were never told.
+mode link_dropped_concluded
+call decision 'DECIDED: 2 measured things' --to pt_nope
+grep -q 'concluded' <<<"$ERR" \
+  && pass "…and says the decision was ALSO stamped concluded, when the reply echoes it" \
+  || fail "the dropped-link refusal is silent about `concluded` (stderr: $ERR) — a finished decision that selected nothing reads as a live one"
 
 # ⛔ THE ORPHAN ARM. `#15147` §4: reasons never hang off a decision. The refusal must happen BEFORE
 # `tortoise_create_entity` — validating after it leaves an ORPHAN Event on the timeline for every

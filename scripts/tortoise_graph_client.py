@@ -119,6 +119,27 @@ def call(method, params, timeout=30):
         sys.exit(4)
 
 
+# ⛔ A FINDING'S `--pred` IS A MEANING, AND THE MECHANISM MUST FOLLOW IT (#9963). The wire carries an
+# explicit `relation` (IMPL/NAND), so the server records the mechanism the CALLER named even when
+# `semantics` names the other one: it WARNS and proceeds (`sdk._create_operator`, warn-not-block per
+# #1934) — and in the server's own words an IMPL wire carrying a NAND meaning "RAISES the target's
+# confidence where the meaning says it must LOWER it". The polarity check was a two-word blacklist,
+# so every OTHER spelling of a contradiction was written as SUPPORT at exit 0: `opposes`, a documented
+# alias of `mutuallyExclusive` (`pack_registry`'s TRANSITION table), or any typo (`refute`,
+# `contradicts`) — each one an inverted edge, silently (review cycle 4). A meaning this map cannot
+# place is therefore REFUSED before the write, the same shape as the decision allow-list: an unknown
+# predicate is a loud false block to re-measure, never an inverted edge on the belief graph.
+# The set is what the wrapper documents for `evidence --pred` (supports|refutes) plus the other two
+# epistemic meanings §3.1/§8 define; `operator=true` means these four are the whole operator vocabulary.
+_EVIDENCE_PRED_MECHANISM = {
+    "supports": "IMPL",
+    "mutuallySupportive": "IMPL",
+    "refutes": "NAND",
+    "mutuallyExclusive": "NAND",
+    "opposes": "NAND",          # `pack_registry` TRANSITION: canonicalised to mutuallyExclusive
+}
+
+
 def tool(name, args=None, allow_empty=True):
     r = call("tools/call", {"name": name, "arguments": args or {}})
     if "error" in r:
@@ -304,6 +325,14 @@ def main(argv):
                 )
                 return 2
             pred = pred or "supports"
+            if pred not in _EVIDENCE_PRED_MECHANISM:
+                sys.stderr.write(
+                    "REFUSED(EVIDENCE-PRED): %r is not an epistemic meaning this verb can place, so the "
+                    "mechanism (IMPL/NAND) it must ride cannot be derived from it (ONTOLOGY §3.1/§8). "
+                    "Nothing was written. Use one of: %s.\n"
+                    % (pred, ", ".join(sorted(_EVIDENCE_PRED_MECHANISM)))
+                )
+                return 2
         else:
             pred = pred or "selectedIn"
             # ⛔ A REASON NEVER HANGS OFF A DECISION (#15147 §4) — REFUSED BEFORE THE WRITE. The
@@ -398,6 +427,8 @@ def main(argv):
                 # so `--pred refutes` / `mutuallyExclusive` wrote SUPPORT for a contradictory finding —
                 # the polarity was INVERTED and nothing said so. NAND is the operator kind for
                 # contradiction (§3.1); every other predicate is an IMPL carrying its `semantics`.
+                # The mechanism is READ FROM THE MEANING (`_EVIDENCE_PRED_MECHANISM`), never re-derived
+                # here, so the two cannot disagree about which meanings contradict.
                 # ⛔ AND THE DIRECTION IS DELIBERATELY **NOT** STATED (#4406). The server resolves it
                 # from `semantics` (ONTOLOGY §8's table: `->` for supports/refutes/addresses/causes,
                 # `<->` for the `mutually*` pair and hasPart, `<-` for produces, `-` for
@@ -408,7 +439,7 @@ def main(argv):
                 # flow, a `produces` edge inverted, and a direction on the neutral `related`. Stating
                 # nothing is what makes the meaning authoritative.
                 _link_and_print(tool("tortoise_link_entities", {
-                    "relation": "NAND" if pred in ("refutes", "mutuallyExclusive") else "IMPL",
+                    "relation": _EVIDENCE_PRED_MECHANISM[pred],
                     "from_id": src,
                     "target_ids": [to], "operator": True,
                     "semantics": pred,
@@ -466,11 +497,23 @@ def _link_and_print(reply, target):
     except ValueError:
         return reply
     if isinstance(parsed, dict) and parsed.get("created") is False:
+        # ⛔ AND THE DECISION MAY ALREADY BE CONCLUDED. For `selectedIn`/`consideredIn` the SDK stamps
+        # the decision's `endedAt` BEFORE it attempts the edge (`sdk._file_decision`'s selection arm)
+        # and echoes that stamp into the reply as `concluded`. So the half-landed write is not always
+        # "a live decision with no edge": it can be a CONCLUDED decision that selected nothing, and
+        # a caller who re-links later and re-reads `status: live` + `endedAt` set is told nothing
+        # about it unless this refusal says so. The datum is already in hand — name it (cycle 4).
+        _concluded = ""
+        if parsed.get("concluded"):
+            _concluded = (
+                " The decision was ALSO stamped concluded (`concluded` in the reply): it now stands "
+                "as a finished decision that selected nothing."
+            )
         sys.stderr.write(
             "GRAPH-LINK-DROPPED(tortoise_link_entities): the server answered, but reported "
             "`created: false` — the edge to %s was NOT written (an endpoint id it could not resolve). "
             "The node above WAS created, so this is a half-landed write: link it by its id, or delete "
-            "it. Refusing to report the pair as landed.\n" % target
+            "it. Refusing to report the pair as landed.%s\n" % (target, _concluded)
         )
         sys.exit(4)
     return reply

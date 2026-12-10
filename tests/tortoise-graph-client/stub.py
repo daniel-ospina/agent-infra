@@ -150,6 +150,23 @@ def reply_for(body):
         else:
             text = OK_BY_TOOL.get(called, OK_POINT)
         result = {"content": [{"type": "text", "text": text}], "isError": False}
+    elif mode == "link_dropped_concluded":
+        # The `selectedIn` half-landed shape: the edge is dropped AND the decision was already stamped
+        # concluded before the edge was attempted (`sdk._file_decision` stamps `endedAt`, echoes
+        # `concluded`) — so this is a FINISHED decision that selected nothing, not a live one.
+        called = (body.get("params") or {}).get("name", "")
+        if called == "tortoise_link_entities":
+            text = json.dumps({
+                "edge": {"relation": "selectedIn", "from": "pt_nope", "to": "ev_abc"},
+                "created": False,
+                "concluded": {"status": "live", "endedAt": "2026-12-10T22:58:00+00:00"},
+                "nudges": [],
+            })
+        elif called == "tortoise_create_entity":
+            text = OK_CREATED_EVENT
+        else:
+            text = OK_BY_TOOL.get(called, OK_POINT)
+        result = {"content": [{"type": "text", "text": text}], "isError": False}
     else:                                                    # "ok"
         called = (body.get("params") or {}).get("name", "")
         args = (body.get("params") or {}).get("arguments") or {}
