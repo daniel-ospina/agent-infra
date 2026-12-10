@@ -329,6 +329,74 @@ JSONL
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 12. UNMEASURED — a meter that cannot be read HOLDS, it never allows (#4336 7576841116).
+# ─────────────────────────────────────────────────────────────────────────────
+arm_unmeasured() {
+  fresh_dir
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 1000000 --quiet
+  # A transcript that EXISTS but carries nothing parseable: the meter was attempted and failed.
+  local t="$PI_CODING_AGENT_DIR/broken.jsonl"
+  printf 'not json at all\n' > "$t"
+  "$G" settle --dispatch-id u1 --pr 2 --class remediation --outcome landed --transcript "$t" --quiet
+  local f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  local got; got="$(jq -r 'select(.dispatchId=="u1") | if .tokens == null then "null" else (.tokens|tostring) end' "$f" 2>/dev/null)"
+  [ "$got" = "null" ]
+  ck "unmeasured: an unparseable transcript records null (unmeasured), never 0" $? "got $got"
+
+  # ⛔ THE RECORDED DECISION, VERBATIM: "a transcript that exists but cannot be parsed is `held`,
+  # never `allowed`". The budget here is ample (remaining 200000, est 1) — so a lazily-written
+  # governor would ALLOW. The held verdict can only come from the unmeasured arm.
+  local r; r="$(dec --pr 700 --class remediation --est-tokens 1)"
+  [ "${r%%|*}" -eq 3 ] && [ "$(verdict_of "$r")" = "held" ] && [ "$(field_of "$r" reason)" = "unmeasured-spend" ]
+  ck "unmeasured: an unmeasured dispatch HOLDS the gate (exit 3, reason=unmeasured-spend)" $? "got $r"
+  [ "$(field_of "$r" unmeasured)" = "1" ]
+  ck "unmeasured: the count is on the audit line (unmeasured=1)" $? "got $r"
+
+  # AND THE OTHER SIDE OF THE DECISION: "a row with no transcript and a no-model-call reason is a
+  # genuine 0". A genuine zero must NOT hold — conflating it with unmeasured would hold the gate
+  # forever on spend that provably never happened (an inert gate).
+  fresh_dir
+  "$G" settle --dispatch-id p9 --pr 1 --class product --outcome landed --tokens 1000000 --quiet
+  "$G" settle --dispatch-id n1 --pr 2 --class remediation --outcome failed --no-model-call --quiet
+  got="$(jq -r 'select(.dispatchId=="n1") | .tokens' "$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl" 2>/dev/null)"
+  [ "$got" = "0" ]
+  ck "unmeasured: --no-model-call records a GENUINE 0, not null" $? "got $got"
+  local rn; rn="$(dec --pr 701 --class remediation --est-tokens 1)"
+  [ "${rn%%|*}" -eq 0 ] && [ "$(field_of "$rn" unmeasured)" = "0" ]
+  ck "unmeasured: a genuine no-model-call zero does NOT hold the gate" $? "got $rn"
+
+  # A no-model-call row cannot also claim a meter — the two are contradictory inputs.
+  local rc; "$G" settle --dispatch-id z --pr 3 --class remediation --outcome failed \
+      --no-model-call --tokens 5 >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 2 ]
+  ck "unmeasured: --no-model-call with --tokens is exit 2 (contradictory inputs)" $? "rc=$rc"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 13. UNATTRIBUTED — no usable class ⇒ EXCLUDED from numerator AND denominator, COUNTED.
+# ─────────────────────────────────────────────────────────────────────────────
+arm_unattributed() {
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  local f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  local now; now="$(date -u +%s)"
+  # A settle row written by a caller that declared no class (the pre-field shape).
+  jq -cn --argjson e "$now" \
+    '{ts:"x",epoch:$e,event:"spend-governor-settle",dispatchId:"x1",class:"",outcome:"landed",tokens:500000}' \
+    >> "$f"
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 1000000 --quiet
+  local r; r="$(dec --pr 800 --class remediation --est-tokens 1)"
+  # EXCLUDED from the numerator: remaining is the FULL 200000 ceiling, not 200000 − 500000.
+  [ "${r%%|*}" -eq 0 ] && [ "$(field_of "$r" remaining)" = "200000" ]
+  ck "unattributed: a class-less row is EXCLUDED from the numerator" $? "got $r"
+  # COUNTED, so the exclusion is visible rather than silent.
+  [ "$(field_of "$r" unattributed)" = "1" ]
+  ck "unattributed: the exclusion is COUNTED on the audit line (unattributed=1)" $? "got $r"
+  # And never folded into product: the ceiling stays 20 % of 1,000,000 = 200,000.
+  [ "$(field_of "$r" ceiling)" = "200000" ] && [ "$(field_of "$r" product)" = "1000000" ]
+  ck "unattributed: a class-less row never widens the ceiling (never folded into product)" $? "got $r"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
 # THE MUTATION TABLE — each cap mutated, and the matching arm MUST go RED.
 #
 # ⛔ WHY THIS IS THE REAL TEST: a governor that allows everything passes every arm above if the
@@ -348,6 +416,7 @@ throttle-held|elif [ "$remaining" -lt "$est" ]; then|elif false; then|arm_held
 breaker-open|if .open then "open" else "closed" end|"closed"|arm_breaker
 fail-closed-unreadable|verdict="denied"; reason="ledger-unreadable"|verdict="allowed"; reason="ledger-unreadable"|arm_unreadable
 no-product-basis|elif [ "$product_tokens" -eq 0 ]; then|elif false; then|arm_ceiling_arithmetic
+unmeasured-held|elif [ "$unmeasured" -gt 0 ]; then|elif false; then|arm_unmeasured
 '
 
 # Run one arm by name in a subshell so its counters do not leak.
@@ -407,7 +476,8 @@ fi
 
 echo "=== spend-governor.test.sh — the five verdicts, the two caps, and the false-pass class ==="
 for a in arm_allowed arm_held arm_frozen arm_breaker arm_unreadable arm_attempt_cap \
-         arm_ceiling_arithmetic arm_report arm_usage arm_ledger arm_reads_transcript_meter; do
+         arm_ceiling_arithmetic arm_report arm_usage arm_ledger arm_reads_transcript_meter \
+         arm_unmeasured arm_unattributed; do
   "$a"
 done
 

@@ -4,13 +4,18 @@
 Given a prospective dispatch it emits one line and its **exit code is the verdict**:
 
 ```
-allowed pr=2001 class=remediation reason=under-budget remaining=1487231 ceiling=2000000 remediation=512769 product=10000000 attempts=1/3 breaker=closed window=24h coverage=ledger-OK
+allowed pr=4350 class=remediation reason=under-budget remaining=2718136 ceiling=2718136 remediation=0 product=13590681 unattributed=0 unmeasured=0 attempts=0/3 breaker=closed attribution=declared window=24h coverage=ledger-OK
+denied  pr=4336 class=remediation reason=frozen-budget-exhausted remaining=-11110784 ceiling=2718136 remediation=13828920 product=13590681 unattributed=0 unmeasured=0 attempts=0/3 breaker=closed attribution=declared window=24h coverage=ledger-OK
+held    pr=4350 class=remediation reason=throttled-low-budget remaining=2718136 ceiling=2718136 remediation=0 product=13590681 unattributed=0 unmeasured=0 attempts=0/3 breaker=closed attribution=declared window=24h coverage=ledger-OK
 ```
+
+All three of those lines were produced by reading **real transcripts** on this box (13,590,681 product
++ 13,828,920 remediation tokens; `settle --transcript <real task-session>`), not fixtures.
 
 | verdict | exit | meaning |
 |---|---|---|
 | `allowed` | 0 | dispatch it |
-| `held` | 3 | budget is LOW for one more dispatch — do not dispatch, label the blocked PR |
+| `held` | 3 | budget is LOW, or the meter could not be read — do not dispatch, label the blocked PR |
 | `denied` | 4 | FREEZE / breaker open / attempt cap / unreadable ledger — do not dispatch |
 | usage error | 2 | a typo, never a verdict (so a bad flag can never look like a denial) |
 
@@ -37,9 +42,14 @@ The tier classifier is a different change.
 | `dispatch-outcome` rows carry tokens | **0** token-bearing fields across 64 rows (21 distinct keys) |
 | `dispatch-usage` rows sit beside them | **0** — gated behind `TASK_USAGE_LEDGER=1`, unset on this box |
 | tokens are recorded somewhere | **yes** — `message.usage.totalTokens` in the child transcript |
-| coverage of dispatches that ran, 24 h | **505 / 505 = 100 %** (1,411,614,400 tokens) |
-| `dispatch-outcome` rows in the same 24 h | **3** (0.6 % of the population — it records abnormal settles only) |
-| a remediation dispatch is attributable | **no** — `dispatchClass` is caller-declared, no lane sets it; 43/64 rows have `branch: null` |
+| coverage of dispatches that ran, 24 h | **541 / 541 = 100 %** (1,554,614,666 tokens), re-measured 2026-12-10 |
+| `dispatch-outcome` rows in the same 24 h | **3 / 541 = 0.6 %** — it records abnormal settles only |
+| a remediation dispatch is attributable | **no** — `dispatchClass` is constant; 43/64 rows have `branch: null` |
+
+> ⚠️ The 0.6 % is a **`ts`-predicate** number. `dispatch-outcome` rows carry an ISO `ts` and **no
+> `epoch` field**, so an epoch-window predicate reads **0** of them and would report coverage as
+> 0.0 %. The governor writes an integer `epoch` on every row it appends for exactly this reason:
+> window arithmetic never parses a timestamp.
 
 So the governor **reads the existing token meter** (the transcript, joined by a row's
 `transcriptPath`) and **appends its rows to the existing ledger** (`provider-failover.jsonl`,
@@ -50,6 +60,26 @@ so it records what the ledger never had. The honest consequence: **it cannot mea
 forward from its own first row — and `report` prints the coverage denominator beside the number with
 a `NOTE` whenever a remediation dispatch has no resolvable token sum, so a thin window cannot read as
 a good one.
+
+### `dispatchClass`: **OUT of this change** — and the ceiling's limit said plainly
+
+`#4336`'s decision (`7576841116`) puts **populating `dispatchClass` at the dispatch site IN SCOPE**.
+**This change does NOT do that.** It was not touched: no lane script, no `spawn-gate.sh`, and no
+dispatch path sets `TASK_DISPATCH_CLASS`, so every `dispatch-outcome` row still reads `"task"`.
+
+What this change does instead is take the class as a **declared argument at decision time**
+(`--class`), and print how it knows (`attribution=declared` on every line). A name/prefix heuristic
+is **not** implemented and must not be added as the primary classifier; if one is ever added it is a
+*logged* fallback for rows predating the field and the line must read `attribution=heuristic(<rule>)`, so
+the number can be discounted.
+
+⛔ **The consequence, stated so no reader infers a working fleet-wide number:** the 20 %-of-product
+ceiling is computed **only over dispatches that call this governor** (`settle --class product`), and
+today that population is whatever a lane explicitly records. **It is not computable over the
+dispatch population until `dispatchClass` is populated at the dispatch site** — a lane that never
+calls the governor is invisible, and its spend does not appear in either the numerator or the
+denominator. Every settle row with no usable class is **excluded from both and counted**
+(`unattributed=N`), and `report` prints a `NOTE` saying so.
 
 ## The two nested caps
 
@@ -94,14 +124,21 @@ failure it answers still closes it, because the breaker is read in **file order*
 | **unreadable** (corrupt/missing inside an existing agent dir, permission denied) | `denied ledger-unreadable`, **for every class** | a meter that reads 0 when it cannot read is a false PASS |
 | **readable, zero rows** | `allowed no-spend-yet` | genuinely zero spend; denying forever would be an **inert gate** that never fires while appearing to protect |
 | **remediation with no product basis** | `denied no-product-basis` | remediation may never be the whole of the spend |
-| unattributable spend (no numeric tokens) | counted toward **remediation** | counting it as product work would let unclassified spend *raise* the ceiling — fail-open |
+| **unmeasured** — a known class with **no resolvable token sum** (a transcript that exists and will not parse, or none recorded) | `held unmeasured-spend`, counted `unmeasured=N` | `#4336 7576841116`: *"a transcript that exists but cannot be parsed is `held`, never `allowed`"*. Spend we could not measure cannot be shown to be affordable |
+| **no model call at all** (`settle --no-model-call`) | `tokens: 0` — a genuine zero | *"a row with no transcript and a no-model-call reason is a genuine 0, not a read failure"* — conflating it with *unmeasured* would hold the gate forever on spend that provably never happened |
+| **class-less settle row** (no usable attribution) | excluded from numerator **and** denominator, counted `unattributed=N` | `#4336 7576841116`: excluded **and counted**, never folded into product (which would let unclassified spend widen the ceiling) |
+
+⛔ **`unmeasured` is a count, never a token amount.** An earlier iteration added the *count* of
+unmeasured rows to the token total — one row charged as exactly one token. That is a units bug, it
+is why the arm now HOLDs instead of guessing, and it is the reason the audit line separates
+`unmeasured=` (rows) from `remediation=` (tokens).
 
 ## The deciding number
 
 ```bash
 bash scripts/orchestrator-harness/spend-governor.sh report
 # remediation-tokens-per-landed-pr=1300000 window=24h remediation_tokens=1300000 landed_prs=1
-#   remediation_dispatches=3 token_measurable=3/3
+#   remediation_dispatches=3 token_measurable=3/3 unattributed=0
 ```
 
 **Tokens on remediation per landed PR.** If it is not falling over two weeks, the answer is to
@@ -123,6 +160,10 @@ fi
 bash scripts/orchestrator-harness/spend-governor.sh settle \
      --dispatch-id "$DISPATCH_ID" --pr "$PR" --class remediation \
      --outcome landed|failed|abandoned --transcript "$TRANSCRIPT" --quiet
+# ...or, when the dispatch never reached a model call (spawn-error / zero-output):
+bash scripts/orchestrator-harness/spend-governor.sh settle \
+     --dispatch-id "$DISPATCH_ID" --pr "$PR" --class remediation \
+     --outcome failed --no-model-call --quiet
 ```
 
 **Not yet wired into `spawn-gate.sh`.** Wiring it there needs the harness to pass `--pr` and
@@ -132,11 +173,15 @@ is not in the child env). Env-gating it off by default would be a bypass — `AG
 harness declares the class at the dispatch site. And auto-rail is **not** re-enabled here: that is the
 owner's line, taken after this exists and after its first measurements.
 
+⛔ **What is lost if this ever fails open:** an unreadable or unmeasured input would read as
+*affordable*, so a remediation loop could spend the whole runway while the gate reported `allowed` —
+the exact failure the governor exists to prevent, and the one no later measurement can undo.
+
 ## Tests
 
 ```bash
-bash scripts/orchestrator-harness/spend-governor.test.sh              # 32 arms
-bash scripts/orchestrator-harness/spend-governor.test.sh --mutations  # 6 caps mutated, all RED
+bash scripts/orchestrator-harness/spend-governor.test.sh              # 41 assertions, 13 arms
+bash scripts/orchestrator-harness/spend-governor.test.sh --mutations  # 7 caps mutated, all RED
 ```
 
 The mutation table applies each cap's mutation to a copy of the script and **requires** the matching

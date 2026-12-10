@@ -90,9 +90,15 @@
 #     protect something). Product work with no remediation spend is allowed; remediation with no
 #     product basis at all is denied (`no-product-basis`) because remediation may never be the
 #     whole of the spend.
-#   * UNATTRIBUTABLE spend counts toward REMEDIATION (the numerator), never toward product work
-#     (the denominator). Counting it as product work would let unclassified spend RAISE the
-#     ceiling — a fail-open.
+#   * A settle row whose CLASS is neither `product` nor `remediation` is EXCLUDED from both the
+#     numerator and the denominator, and COUNTED (`unattributed=N`) on every audit line. It is never
+#     absorbed: folding it into product would let unclassified spend RAISE the ceiling (a fail-open),
+#     and silently dropping it would make remediation look cheap by construction (#4336 7576841116).
+#   * A settle row with a KNOWN class but NO resolvable token sum (a transcript that exists and will
+#     not parse, or no transcript recorded at all) is UNMEASURED: the gate returns `held` with
+#     `reason=unmeasured-spend`, never `allowed` — the recorded decision, verbatim (#4336
+#     7576841116). A dispatch that ran NO MODEL CALL is the one case that is a GENUINE 0: it is
+#     recorded `tokens: 0` via `--no-model-call`, because that is a measurement, not a read gap.
 #
 # ============================================================================
 # VERBS
@@ -104,10 +110,13 @@
 #              → appends a `spend-governor` audit row (the audit line per decision)
 #
 #   settle   --dispatch-id ID --pr N --class <remediation|product>
-#            --outcome <landed|failed|abandoned> --transcript <path> | --tokens N
+#            --outcome <landed|failed|abandoned> --transcript <path> | --tokens N | --no-model-call
 #            [--quiet]
 #              → appends a `spend-governor-settle` row carrying the token sum read from the
 #                EXISTING transcript meter (`message.usage.totalTokens`).
+#              → `--no-model-call` records a GENUINE 0 (the dispatch ran no model call at all);
+#                a transcript that exists but yields no usage records `null` (UNMEASURED), which
+#                HOLDS the gate — the two are never conflated.
 #              → exit 0 recorded · 2 usage error
 #
 #   reset-breaker --by NAME --reason TEXT
@@ -179,16 +188,19 @@ need_jq() {
 
 now_epoch() { date -u +%s; }
 
-# ISO-8601 UTC for a given epoch.
-iso_of() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+# ⛔ THE DATE SHIMS ARE THE REPO'S OWN (`scripts/lib/box.sh`), NOT A HAND-ROLLED `date -d`.
+# `date -d` is GNU-only: on macOS it prints midnight today (or fails), which would turn an
+# unreadable timestamp into a confident answer — and `check-portability-traps.sh` refuses the
+# spelling outright. `box_epoch_to_iso` / `box_iso_to_epoch` probe the platform in the right
+# order; using them keeps ONE implementation of the platform disagreement (#2046's rule).
+BOX_LIB="$(dirname "${BASH_SOURCE[0]}")/../lib/box.sh"
+# shellcheck source=../lib/box.sh
+# The lib is optional for THIS file's verdicts: nothing here gates on a timestamp (rows carry an
+# epoch integer; the ISO stamp is for human readers only). So a missing lib degrades the DISPLAY,
+# never the gate — and `decide` still fails closed on its own ledger read.
+if [ -r "$BOX_LIB" ]; then . "$BOX_LIB"; fi
 
-# Epoch of an ISO-8601 UTC stamp, tolerant of the trailing `Z`.
-epoch_of() {
-  local ts="$1"
-  date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$ts" +%s 2>/dev/null \
-    || date -u -d "$ts" +%s 2>/dev/null \
-    || printf ''
-}
+iso_of() { if command -v box_epoch_to_iso >/dev/null 2>&1; then box_epoch_to_iso "$1" 2>/dev/null || printf ''; else printf ''; fi; }
 
 is_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 
@@ -257,9 +269,11 @@ jnum() { if is_uint "${1:-}"; then printf '%s' "$1"; else printf 'null'; fi; }
 # ---------------------------------------------------------------------------
 # Window arithmetic. Everything is a sum over rows we already write; nothing is a new instrument.
 # ---------------------------------------------------------------------------
-# Tokens attributed to a class inside the rolling window. `settle` rows carry the token sum; a row
-# with no numeric tokens is UNATTRIBUTABLE and counts toward REMEDIATION (never product work) —
-# see the fail-closed note in the header. Prints "<tokens> <rows> <unattributable_rows>".
+# Tokens attributed to a class inside the rolling window. Prints "<tokens> <rows>".
+# ⛔ ONLY numeric token sums are added. An earlier iteration added the COUNT of unmeasured rows to
+# the token total — a units bug (one row "cost" one token), caught by reading the arithmetic rather
+# than the verdict. Unmeasured rows are now their own counted quantity (`window_unmeasured`) and
+# they HOLD the gate; they are never silently charged 0 and never charged a row count.
 window_tokens() {
   local cls="$1" since_epoch="$2"
   printf '%s\n' "$LEDGER_ROWS" | jq -rs --arg cls "$cls" --argjson since "$since_epoch" '
@@ -269,22 +283,33 @@ window_tokens() {
       | select((.epoch // 0) >= $since)
     ] as $rows
     | ($rows | map(select((.tokens|type) == "number") | .tokens) | add // 0) as $num
-    | ($rows | map(select((.tokens|type) != "number")) | length) as $un
-    | "\($num) \($rows|length) \($un)"
-  ' 2>/dev/null || printf '0 0 0'
+    | "\($num) \($rows|length)"
+  ' 2>/dev/null || printf '0 0'
 }
 
-# Unattributable rows are those with no numeric tokens AND no class we can trust. They are counted
-
-# Unattributable rows are those with no numeric token sum. They count toward REMEDIATION (the
-# numerator), never toward product work — counting them as product would let unclassified spend
-# RAISE the ceiling, which is a fail-open.
-window_unattributable() {
+# Settle rows with a KNOWN class but NO numeric token sum — the meter could not be read. These HOLD
+# the gate (`reason=unmeasured-spend`), because a dispatch whose spend is unknown cannot be shown to
+# be affordable. #4336 7576841116: "a transcript that exists but cannot be parsed is `held`, never
+# `allowed`".
+window_unmeasured() {
   local since_epoch="$1"
   printf '%s\n' "$LEDGER_ROWS" | jq -rs --argjson since "$since_epoch" '
     [ .[] | select(.event == "spend-governor-settle")
           | select((.epoch // 0) >= $since)
-          | select((.tokens|type) != "number") ] | length
+          | select((.tokens|type) != "number")
+          | select((.class // "") == "product" or (.class // "") == "remediation") ] | length
+  ' 2>/dev/null || printf '0'
+}
+
+# Settle rows carrying NO usable class attribution. EXCLUDED from the numerator and the denominator,
+# and COUNTED so the exclusion is visible (#4336 7576841116: "excluded from the numerator and COUNTED
+# in the audit line (`unattributed=N`)"). ⛔ Never folded into product.
+window_unattributed() {
+  local since_epoch="$1"
+  printf '%s\n' "$LEDGER_ROWS" | jq -rs --argjson since "$since_epoch" '
+    [ .[] | select(.event == "spend-governor-settle")
+          | select((.epoch // 0) >= $since)
+          | select((.class // "") != "product" and (.class // "") != "remediation") ] | length
   ' 2>/dev/null || printf '0'
 }
 
@@ -356,21 +381,26 @@ cmd_decide() {
 
   read_ledger
 
-  local verdict reason product_tokens remedial_tokens unattrib ceiling remaining coverage attempts breaker
+  local verdict reason product_tokens remedial_tokens unattrib unmeasured ceiling remaining coverage attempts breaker attribution
   coverage="ledger-${LEDGER_STATE}"
+  # The class is DECLARED by the caller, not inferred: a name/prefix heuristic is explicitly not an
+  # acceptable primary classifier (#4336 7576841116), so the line always says how it knows.
+  attribution="declared"
 
   # ── FAIL CLOSED on an unreadable ledger. Never `allowed`, for ANY class. ──────────────────
   if [ "$LEDGER_STATE" = "UNREADABLE" ]; then
     verdict="denied"; reason="ledger-unreadable"; remaining="unknown"
-    product_tokens=0; remedial_tokens=0; unattrib=0; ceiling=0; attempts=0; breaker="unknown"
+    product_tokens=0; remedial_tokens=0; unattrib=0; unmeasured=0; ceiling=0; attempts=0; breaker="unknown"
     coverage="ledger-UNREADABLE"
   else
     local pt rt
     pt="$(window_tokens product "$since")";     product_tokens="${pt%% *}"
     rt="$(window_tokens remediation "$since")"; remedial_tokens="${rt%% *}"
-    # Unattributable spend counts toward REMEDIATION (numerator), never product work (fail-open).
-    unattrib="$(window_unattributable "$since")"
-    remedial_tokens=$(( remedial_tokens + unattrib ))
+    # ⛔ These two are COUNTS, never token amounts. Folding either into the token total is the units
+    # bug an earlier iteration carried (one unmeasured row charged as exactly one token).
+    unmeasured="$(window_unmeasured "$since")"
+    unattrib="$(window_unattributed "$since")"
+    # `remedial_tokens` stays a TOKEN sum. Unmeasured spend is not guessed into it — it HOLDS.
     ceiling=$(( product_tokens * pct / 100 ))
     remaining=$(( ceiling - remedial_tokens ))
     attempts="$(attempts_for_pr "$pr")"
@@ -388,7 +418,7 @@ cmd_decide() {
       fi
     elif [ "$attempts" -ge "$max_attempts" ]; then
       verdict="denied"; reason="pr-attempt-cap"
-    elif [ "$product_tokens" -eq 0 ] && [ "$remedial_tokens" -eq 0 ]; then
+    elif [ "$product_tokens" -eq 0 ] && [ "$remedial_tokens" -eq 0 ] && [ "$unmeasured" -eq 0 ]; then
       # A readable window with no spend at all: nothing to compare, nothing spent. Denying here
       # would make the gate INERT on a fresh box (it could never fire while appearing to protect).
       verdict="allowed"; reason="no-spend-yet"
@@ -397,6 +427,11 @@ cmd_decide() {
       verdict="denied"; reason="no-product-basis"
     elif [ "$remaining" -le 0 ]; then
       verdict="denied"; reason="frozen-budget-exhausted"
+    elif [ "$unmeasured" -gt 0 ]; then
+      # ⛔ THE RECORDED DECISION (#4336 7576841116): "a transcript that exists but cannot be parsed
+      # is `held`, never `allowed`." Spend we could not measure cannot be shown to be affordable, so
+      # the gate throttles rather than allowing on an incomplete meter.
+      verdict="held"; reason="unmeasured-spend"
     elif [ "$remaining" -lt "$est" ]; then
       verdict="held"; reason="throttled-low-budget"
     else
@@ -408,9 +443,10 @@ cmd_decide() {
   local remaining_str
   if [ "$remaining" = "unknown" ]; then remaining_str="unknown"; else remaining_str="$remaining"; fi
   local line
-  line="$(printf '%s pr=%s class=%s reason=%s remaining=%s ceiling=%s remediation=%s product=%s attempts=%s/%s breaker=%s window=%sh coverage=%s' \
+  line="$(printf '%s pr=%s class=%s reason=%s remaining=%s ceiling=%s remediation=%s product=%s unattributed=%s unmeasured=%s attempts=%s/%s breaker=%s attribution=%s window=%sh coverage=%s' \
     "$verdict" "$pr" "$cls" "$reason" "$remaining_str" "$ceiling" \
-    "$remedial_tokens" "$product_tokens" "$attempts" "$max_attempts" "$breaker" "$DEFAULT_WINDOW_HOURS" "$coverage")"
+    "$remedial_tokens" "$product_tokens" "$unattrib" "$unmeasured" "$attempts" "$max_attempts" \
+    "$breaker" "$attribution" "$DEFAULT_WINDOW_HOURS" "$coverage")"
 
   # Append the decision row. A failed append must NOT flip the verdict to allowed: an unrecorded
   # decision is an unmeasured attempt on the next read, so it is reported and the verdict stands.
@@ -419,12 +455,15 @@ cmd_decide() {
       --arg pr "$pr" --arg cls "$cls" --arg verdict "$verdict" --arg reason "$reason" \
       --argjson remaining "$( [ "$remaining" = "unknown" ] && printf 'null' || printf '%s' "$remaining" )" \
       --argjson ceiling "$ceiling" --argjson remediation "$remedial_tokens" \
-      --argjson product "$product_tokens" --argjson attempts "$attempts" \
-      --argjson max_attempts "$max_attempts" --arg breaker "$breaker" --arg coverage "$coverage" \
+      --argjson product "$product_tokens" --argjson unattributed "$unattrib" \
+      --argjson unmeasured "$unmeasured" --argjson attempts "$attempts" \
+      --argjson max_attempts "$max_attempts" --arg breaker "$breaker" \
+      --arg attribution "$attribution" --arg coverage "$coverage" \
       '{ts:$ts, epoch:$epoch, event:"spend-governor", pr:$pr, class:$cls, verdict:$verdict,
         reason:$reason, remaining:$remaining, ceiling:$ceiling, remediation_tokens:$remediation,
-        product_tokens:$product, attempts:$attempts, max_attempts:$max_attempts,
-        breaker:$breaker, coverage:$coverage}')" || say_err 'decide: the ledger append FAILED — this decision is UNRECORDED (the cap will not count it)'
+        product_tokens:$product, unattributed:$unattributed, unmeasured:$unmeasured,
+        attempts:$attempts, max_attempts:$max_attempts, breaker:$breaker,
+        attribution:$attribution, coverage:$coverage}')" || say_err 'decide: the ledger append FAILED — this decision is UNRECORDED (the cap will not count it)'
 
   [ "$quiet" -eq 1 ] || printf '%s\n' "$line"
 
@@ -439,16 +478,17 @@ cmd_decide() {
 # `settle` — record what a finished dispatch SPENT, read from the EXISTING token meter.
 # ---------------------------------------------------------------------------
 cmd_settle() {
-  local did="" pr="" cls="" outcome="" transcript="" tokens="" quiet=0
+  local did="" pr="" cls="" outcome="" transcript="" tokens="" no_model_call=0 quiet=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --dispatch-id) did="${2:-}"; shift 2 ;;
-      --pr)          pr="${2:-}"; shift 2 ;;
-      --class)       cls="${2:-}"; shift 2 ;;
-      --outcome)     outcome="${2:-}"; shift 2 ;;
-      --transcript)  transcript="${2:-}"; shift 2 ;;
-      --tokens)      tokens="${2:-}"; shift 2 ;;
-      --quiet)       quiet=1; shift ;;
+      --dispatch-id)  did="${2:-}"; shift 2 ;;
+      --pr)           pr="${2:-}"; shift 2 ;;
+      --class)        cls="${2:-}"; shift 2 ;;
+      --outcome)      outcome="${2:-}"; shift 2 ;;
+      --transcript)   transcript="${2:-}"; shift 2 ;;
+      --tokens)       tokens="${2:-}"; shift 2 ;;
+      --no-model-call) no_model_call=1; shift ;;
+      --quiet)        quiet=1; shift ;;
       *) die_usage "settle: unknown argument '$1'" ;;
     esac
   done
@@ -457,18 +497,30 @@ cmd_settle() {
   case "$cls" in remediation|product) ;; *) die_usage 'settle: --class must be remediation or product' ;; esac
   [ -n "$outcome" ] || die_usage 'settle: --outcome is required'
   case "$outcome" in landed|failed|abandoned) ;; *) die_usage 'settle: --outcome must be landed|failed|abandoned' ;; esac
+  if [ "$no_model_call" -eq 1 ] && { [ -n "$tokens" ] || [ -n "$transcript" ]; }; then
+    die_usage 'settle: --no-model-call is exclusive of --tokens/--transcript (a no-model-call row has no meter to read)'
+  fi
 
   need_jq
-  # The token sum comes from the transcript meter when a transcript is given. ⛔ A transcript that
-  # exists but yields no usage is recorded as `null` (UNATTRIBUTABLE), NEVER as 0 — a 0 would read
-  # as "this dispatch was free" and would silently under-count the numerator.
-  if [ -z "$tokens" ] && [ -n "$transcript" ]; then
+  # ── THE THREE OUTCOMES OF A SETTLE, and they are NOT interchangeable (#4336 7576841116): ───
+  #   (1) a usable token sum           → `tokens: <n>`
+  #   (2) a KNOWN class, no usable sum → `tokens: null` = UNMEASURED → `decide` returns `held`
+  #       (a transcript that exists and will not parse, or one that yields no usage)
+  #   (3) `--no-model-call`            → `tokens: 0` = a GENUINE zero. "A row with no transcript and
+  #       a no-model-call reason is a genuine 0, not a read failure." Recording it as null instead
+  #       would hold the gate forever on spend that provably did not happen; recording an UNMEASURED
+  #       row as 0 would read as "this dispatch was free" and silently under-count the numerator.
+  if [ "$no_model_call" -eq 1 ]; then
+    tokens="0"
+  elif [ -z "$tokens" ] && [ -n "$transcript" ]; then
     local inner=""
     if [ -f "$transcript" ]; then
       inner="$transcript"
     elif [ -d "$transcript" ]; then
       inner="$(find "$transcript" -name '*.jsonl' -type f 2>/dev/null | head -1)"
     fi
+    # ⛔ A transcript PATH that does not resolve is NOT a genuine 0 — it is an unsuccessful read,
+    # so it stays null (unmeasured). Only `--no-model-call` asserts that no model call ever ran.
     if [ -n "$inner" ] && [ -f "$inner" ]; then
       tokens="$(jq -s '[.[] | select(.type=="message" and .message.usage!=null)
                        | .message.usage.totalTokens] | add // null' "$inner" 2>/dev/null)"
@@ -486,9 +538,10 @@ cmd_settle() {
       --arg ts "$(iso_of "$now")" --argjson epoch "$now" \
       --arg did "$did" --arg pr "$pr" --arg cls "$cls" --arg outcome "$outcome" \
       --argjson tokens "$( [ "$tokens" = "null" ] && printf 'null' || printf '%s' "$tokens" )" \
-      --arg transcript "${transcript:-}" \
+      --arg transcript "${transcript:-}" --argjson no_model_call "$no_model_call" \
       '{ts:$ts, epoch:$epoch, event:"spend-governor-settle", dispatchId:$did, pr:$pr,
-        class:$cls, outcome:$outcome, tokens:$tokens, transcript:$transcript}')" \
+        class:$cls, outcome:$outcome, tokens:$tokens, transcript:$transcript,
+        noModelCall: ($no_model_call == 1)}')" \
     || { say_err "settle: the ledger append failed — this dispatch's spend is UNRECORDED"; exit "$EXIT_USAGE"; }
 
   [ "$quiet" -eq 1 ] || printf 'settled pr=%s class=%s outcome=%s tokens=%s\n' "$pr" "$cls" "$outcome" "$tokens"
@@ -556,18 +609,26 @@ cmd_report() {
     | ($num | length) as $measurable
     | ($landed | map(.pr) | unique | length) as $landed_prs
     | ($rrows - $measurable) as $unmeasured
+    | ([ $s[] | select((.class // "") != "product" and (.class // "") != "remediation") ] | length) as $unattributed
     | ( if $landed_prs > 0 then ($spent / $landed_prs) else null end ) as $per_pr
     # ⛔ THE HONESTY LINE. When a dispatch has no resolvable token sum, the reported figure is a
     # LOWER BOUND, never the whole story — so it says so on the same line rather than letting a
     # reader conclude the number is falling (the exact mis-read this metric exists to prevent).
+    # `unattributed=` is the count of rows whose CLASS could not be established: they are excluded
+    # from this numerator AND from the product denominator, and the exclusion is printed (#4336
+    # 7576841116), so the number is never read as covering spend it never saw.
     | "remediation-tokens-per-landed-pr=\( if $per_pr == null then "n/a (0 landed PRs in window)" else ($per_pr|floor|tostring) end )"
       + " window=\($hours)h"
       + " remediation_tokens=\($spent)"
       + " landed_prs=\($landed_prs)"
       + " remediation_dispatches=\($rrows)"
       + " token_measurable=\($measurable)/\($rrows)"
+      + " unattributed=\($unattributed)"
       + ( if $unmeasured > 0
           then " NOTE=\($unmeasured) remediation dispatches have no resolvable token sum, so the true figure is >= this one; the metric is NOT complete until token_measurable == remediation_dispatches"
+          else "" end )
+      + ( if $unattributed > 0
+          then " NOTE=\($unattributed) settle rows carry no usable class, so they are excluded from BOTH the numerator and the product denominator; until the dispatch site populates dispatchClass the 20%-of-product ceiling is computed only over governor-visible work"
           else "" end )
   ' 2>/dev/null || printf 'remediation-tokens-per-landed-pr=UNMEASURABLE reason=parse-failure\n'
 
