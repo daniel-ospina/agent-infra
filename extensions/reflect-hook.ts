@@ -806,7 +806,7 @@ function handOffRetry(args: {
     REFLECT_RETRY_MAX_ATTEMPTS: String(deps.maxAttempts ?? RETRY_MAX_ATTEMPTS),
     REFLECT_RETRY_ADVERTISED_S: refusal.retryAfterS === null ? "" : String(refusal.retryAfterS),
     REFLECT_RETRY_STATUS: refusal.status === null ? "" : String(refusal.status),
-    REFLECT_RETRY_CODE: refusal.code ?? "",
+    REFLECT_RETRY_CODE: refusal.code,
     REFLECT_RETRY_BASE_DELAY_MS: String(deps.baseDelayMs ?? RETRY_BASE_DELAY_MS),
     REFLECT_RETRY_MAX_WAIT_MS: String(deps.maxWaitMs ?? RETRY_MAX_WAIT_MS),
     REFLECT_RETRY_MIN_WAIT_MS: String(deps.minWaitMs ?? RETRY_MIN_WAIT_MS),

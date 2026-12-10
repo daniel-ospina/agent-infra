@@ -1158,6 +1158,9 @@ async function testCaptureRetry() {
       );
       const log = readFileSync(fixture.log, "utf-8");
       ok(log.includes("STARTED"), `the worker must announce itself before waiting; log:\n${log}`);
+      // GUARD, not a pin: this assertion passes on the PRE-CHANGE source too —
+      // the typed capacity body always carried its code. It exists so the 429
+      // path is not lost while the 409 gets one.
       ok(
         log.includes("code=capture_capacity_saturated"),
         `the capacity path must keep its code (tortoise#14700); log:\n${log}`,
