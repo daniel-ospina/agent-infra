@@ -19,6 +19,13 @@
  *      Homebrew's "request changes is a last resort"). A category ban on prose was
  *      REJECTED by that pass: comment/code inconsistency carries ~1.5× odds of a
  *      bug-introducing commit, so prose *can* block — when it names an outcome.
+ *      ⛔ THAT HALF IS OVERRIDDEN FOR INTERNAL ANNOTATIONS (#4384), and deliberately, not by drift:
+ *      the same pass measured the consequence — six further review cycles spent on comments about
+ *      code once the code was clean (`#4363` rounds 5-7; `tortoise#15681` 10 of 13 commits). So an
+ *      `origin: "annotation"` finding about an INTERNAL code/test comment, docstring, provenance
+ *      line or restated count is a follow-up by category, while the executable/protocol documents
+ *      and contract surfaces named by `EXECUTABLE_DOC_PATHS` keep the full outcome-named blocking
+ *      rule. The route to reopening is evidence on #4384, not a quiet edit here.
  *   2. **SCOPE** — a finding must be attributable to the change under review. A
  *      declared `diff` finding whose cited file is NOT in the change's file set is
  *      reclassified as pre-existing (Google's origin-keyed deferral: *pre-existing*
@@ -69,10 +76,28 @@ const CAP_BY_CLASS: Record<RiskClass, number> = { low: REVIEW_CYCLE_CAPS.skip, "
 export const ADVERSARIAL_CAP = 2;
 
 /**
- * Where a finding says it came from. `diff` is a claim that the finding is about a file
- * the change modifies — checked against `changedFiles`, never taken on trust.
+ * The executable/protocol documents (`#4384`) — text a machine or an operator FOLLOWS, so a wrong
+ * instruction in one of them is a defect with a consequence, not prose. Matched against the
+ * NORMALISED path, so `./AGENTS.md` and `././skills/x.md` are covered.
+ *
+ * ⛔ THE ONE HOME. `skills/code-review/references/fixer-loop.md` carries the same list as the doc
+ * twin, and `review-scale.test.ts` EXECUTES that twin against these fixtures — a second hand-written
+ * list is how the two would drift, which is the defect that made the twin wrong within an hour.
  */
-export type FindingOrigin = "diff" | "process" | "pre-existing" | "unstated";
+export const EXECUTABLE_DOC_PATHS: readonly RegExp[] = [
+  /(^|\/)AGENTS\.md$/,
+  /^(templates|skills|\.github|\.husky|enforcement|docs\/ops)\//,
+  /^(MEMORY|VENDOR)\.md$/,
+  /^config\/(surface-manifest|ci-surfaces)\.yml$/,
+];
+
+/**
+ * Where a finding says it came from. `diff` is a claim that the finding is about a file
+ * the change modifies — checked against `changedFiles`, never taken on trust. `annotation` is the
+ * internal-prose class (`#4384`): a code/test comment, a non-contract docstring, inline review-cycle
+ * provenance or a restated count — non-blocking BY CATEGORY unless the file is an executable doc.
+ */
+export type FindingOrigin = "diff" | "process" | "pre-existing" | "annotation" | "unstated";
 
 /**
  * One finding, as a reviewer reports it. `severity` and `origin` are the reviewer's
@@ -185,6 +210,29 @@ function normalisePath(p: string): string {
   return p.trim().replace(/^(\.\/)+/, "").replace(/^\/+/, "");
 }
 
+/** Is the cited path an executable/protocol document (or a contract surface's file)? */
+export function isExecutableDocPath(rawPath: string): boolean {
+  const p = normalisePath(rawPath ?? "");
+  if (!p) return false;
+  return EXECUTABLE_DOC_PATHS.some((re) => re.test(p));
+}
+
+/**
+ * Traversal hygiene, on the RAW cited path (`#4384`). A path that tries to climb out of the tree, to
+ * be read as a network/UNC-shaped path, to hide behind `~` expansion or to smuggle control characters
+ * is not a file anyone can attribute a finding to — and it must be refused BEFORE the changed-file
+ * check, because that check only asks whether the string is in the set, so `docs/../skills/x.md`
+ * would otherwise be classified by whatever it happens to normalise to.
+ */
+function hasTraversalHygieneFailure(rawPath: string): boolean {
+  const raw = (rawPath ?? "").trim();
+  if (!raw) return false;
+  if (raw.startsWith("~")) return true;
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return true;
+  if (raw.includes("//")) return true;
+  return raw.split("/").includes("..");
+}
+
 /**
  * Decide ONE finding's disposition. First matching rule wins; the order is the rule.
  *
@@ -239,15 +287,44 @@ export function dispositionOf(finding: ReviewFinding, changedFiles: readonly str
       reason: "pre-existing code the change does not touch — file as an owned issue (origin-keyed deferral)",
     };
   }
-  if (origin !== "diff") {
+  if (origin !== "diff" && origin !== "annotation") {
     return {
       finding,
       verdict: "malformed-blocking",
-      reason: `unknown \`origin\` "${finding.origin}" — expected diff|process|pre-existing; treated as blocking`,
+      reason: `unknown \`origin\` "${finding.origin}" — expected diff|process|pre-existing|annotation; treated as blocking`,
     };
   }
 
   const claimed = (finding.file ?? "").trim();
+  // ── `origin: "annotation"` — the internal-prose class (#4384) ──────────────────────────────────
+  // ORDER IS THE RULE, and traversal hygiene is FIRST: it must be decided before any attribution
+  // reasoning, or a climbing path is graded by whatever it normalises to.
+  if (origin === "annotation") {
+    if (hasTraversalHygieneFailure(claimed)) {
+      return {
+        finding,
+        verdict: "malformed-blocking",
+        reason: `cites a path that escapes the tree or cannot be resolved ("${claimed}") — refused BEFORE attribution; treated as blocking`,
+      };
+    }
+    if (!claimed) {
+      return {
+        finding,
+        verdict: "follow_up",
+        reason: "declared as an annotation finding but cites no file — not attributable to the change; file as an issue",
+      };
+    }
+    if (!isExecutableDocPath(claimed)) {
+      return {
+        finding,
+        verdict: "follow_up",
+        reason:
+          "internal annotation (a comment, docstring, provenance line or restated count) — P3 by category; resolve by DELETION, never another round",
+      };
+    }
+    // An EXECUTABLE/PROTOCOL document is contract text: fall through to the ordinary fail-closed
+    // diff attribution + outcome + severity rules. A wrong instruction there runs.
+  }
   if (!claimed) {
     return {
       finding,

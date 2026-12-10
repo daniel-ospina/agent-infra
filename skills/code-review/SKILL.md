@@ -1339,6 +1339,23 @@ file it, and **do not start another round for it**.
 | `diff` | about a file **this PR modifies** (checked against `gh pr diff --name-only`) | blocking **iff** Rule A is met **and** severity is not `P3` (so P0/P1/P2 block, and an **absent or unknown** severity blocks too — fail-closed) |
 | `process` | about the change's own description, commit message, or **prose about this review process** | **follow-up** — resolved by DELETION or a pointer to a checkable artifact, never by another wording round |
 | `pre-existing` | code the change does not touch | **follow-up** — file an owned issue (origin-keyed deferral) |
+| `annotation` | an **internal** code or test comment, a non-contract docstring, inline review-cycle provenance, a restated count | **follow-up** (`P3`) **unless** the cited path is an executable/protocol document — see the rule below |
+
+**`origin: annotation` — the executable boundary (#4384).** An annotation finding is `P3`,
+non-blocking, and it is resolved by **DELETION**, never by a correction essay. The exception is a path
+whose *text* is executable: `AGENTS.md`, `templates/**`, `skills/**`, `.github/**`, `.husky/**`,
+`enforcement/**`, `docs/ops/**`, `MEMORY.md`, `VENDOR.md`, `config/surface-manifest.yml`,
+`config/ci-surfaces.yml` — plus any public API/CLI/MCP contract or operator runbook command. In those,
+an annotation finding is an ordinary `diff` finding and grades normally (a wrong instruction runs). A
+path that cannot be normalised or that tries to escape the tree (`..`, a leading `~`, control
+characters) is **`malformed-blocking`**, decided BEFORE the scope check.
+
+> **OVERRIDES:** `#1537`'s rule that an inaccurate internal code comment may block once it names a
+> wrong outcome — narrowed by the 2026-12-09 owner ruling (*"after two cycles of review, the code
+> itself was good, and then it ended up doing six more cycles reviewing the annotations about the
+> code"*), backed by the measured churn (`#4363` rounds 5-7, `tortoise#15681` 10 of 13 commits,
+> `tortoise#15713` an `ISSUES (2)` in a commit message). Internal annotations are `P3`; executable and
+> contract documents keep full blocking force. Reopening this needs evidence on `#4384`.
 
 ⛔ **The scope check is mechanical, not a judgement call.** A finding that claims `origin: diff` but
 cites a file that is **not** in the PR's changed-file set is **reclassified as pre-existing** and
@@ -1359,11 +1376,19 @@ get shorter by omission. `origin: pre-existing` / `process` findings are reporte
 comment as **follow-ups**, with the issue number once filed.
 
 **What this does NOT do.** It is not a ban on prose, and not a ban on reviewer-requested work. Code
-comments that misdescribe behaviour carry a measured ~1.5× odds of a bug-introducing commit, so a
-comment inside a changed file that names a wrong outcome **still blocks**. A reviewer may still ask
-for anything; what changes is that the ask is **filed as an owned issue** unless it names the outcome
-the merge would ship. Every follow-up must name an issue **number** — never a TODO, never "noted"
-(the deferral queue is a graveyard otherwise: ~46.7% of TODOs are low-quality).
+comments that misdescribe behaviour carry a measured ~1.5× odds of a bug-introducing commit — so a
+comment in an **executable/protocol document or a contract surface** that names a wrong outcome
+**still blocks**, and so does a wrong instruction an operator or a machine follows. What is narrowed is
+the *internal* annotation class (see the `origin: annotation` rule above and the `OVERRIDES:` line it
+carries). A reviewer may still ask for anything; what changes is that the ask is **filed as an owned
+issue** unless it names the outcome the merge would ship. Every follow-up must name an issue
+**number** — never a TODO, never "noted" (the deferral queue is a graveyard otherwise: ~46.7% of TODOs
+are low-quality).
+
+> **OVERRIDES (#4241):** the `ISSUES <n> P3` verdict shape — a P3-only round is a **CLEAN** verdict
+> with the notes under `### Non-blocking notes (P3)`, because `ISSUES` mints no clean record and parks
+> the PR. `ISSUES <n> P3` survives in the harness parsers as the fail-closed fallback (it authorises
+> no push); it is never the shape a reviewer is told to emit.
 
 **Exit conditions — ALL must be true before proceeding to Step 8:**
 

@@ -90,10 +90,25 @@ or one block per in-scope finding, then any out-of-scope notes:
 
 ```
 ISSUE: [P0|P1|P2] <R<n> | <class> — <what is wrong> — <evidence: file:line / command output> — <fix>
+[P3] <file>:<line> — <a non-blocking note: internal comment, docstring, provenance, restated count>
 OUT-OF-SCOPE: <what> — suggested issue: <title>
 ```
 
 - A finding with no `R<n>` and no (a)/(b)/(c) justification **must** be `OUT-OF-SCOPE`.
+- A `[P3]` line is a **non-blocking note**, and a round whose only findings are `[P3]` is a **CLEAN**
+  verdict: report the notes and never rank one `P2` to signal thoroughness. Internal annotation
+  precision — a code or test comment, a non-contract docstring, inline review-cycle provenance, a
+  restated count, commit-message wording, PR-body phrasing — is `[P3]` by default. ⛔ An **executable
+  or protocol document** (`AGENTS.md`, `templates/**`, `skills/**`, `.github/**`, `.husky/**`,
+  `enforcement/**`, `docs/ops/**`, `MEMORY.md`, `VENDOR.md`, `config/*.yml`) and any public contract or
+  runbook command are NOT annotations: a wrong instruction there grades normally, because it runs.
+
+> **OVERRIDES:** `#1537`'s rule that an inaccurate internal code comment may block once it names a
+> wrong outcome — narrowed by the 2026-12-09 owner ruling; internal annotations are `[P3]`, and
+> executable/contract documents keep full blocking force. Reopening this needs evidence on `#4384`.
+
+> **OVERRIDES (#4241):** the `ISSUES <n> P3` verdict shape — a P3-only round is **CLEAN** with the
+> notes listed as `[P3]` lines; `ISSUES <n> P3` survives only as the parsers' fail-closed fallback.
 - Evidence is a command output or a `file:line` — and for a cited line, **open it and quote it**. Never an impression.
 - The reviewer does not propose scope expansion; it may note one after `OUT-OF-SCOPE`.
 - `THREAT SURFACE COVERED` is the clean exit **only** for a declared `Threat classes` block (gate-enforcement), and it must name the classes it checked.
