@@ -39,6 +39,52 @@ resolve_path() {
   fi
 }
 
+# ── 0. THE DIRTY-CHECKOUT PRE-FLIGHT (#4373) ─────────────────────────────────────────────────────
+# ⛔ THIS RUNS FIRST — BEFORE the first `cp`, and therefore long before `farm_check_declared_shrink`.
+# ORDERING IS THE FIX. Measured on `pi-cell-2` (2026-12-09): one 25-day-old STAGED file made
+# `git checkout --detach <pin>` abort, so the harness stayed 147 commits behind its own pin — and the
+# next install reported `scripts/lane-route.py was DECLARED and INSTALLED here … now NEITHER farmed
+# NOR retired`, offering a farm-retirement edit that would have been actively wrong to make. Both of
+# its offered causes were wrong: the checkout was neither "older by intent" nor missing a farm name.
+# It was PINNED IN PLACE BY A DIRTY FILE, and the run still ended on this file's success banner.
+#
+# So the same tree is graded for exactly that condition here, and refused BY NAME when it is blocked —
+# before anything is farmed from bytes that are not the pin's. The pre-flight is deliberately narrow:
+# it passes a clean-but-behind tree (pin identity is `check-farm-drift.sh`'s verdict, not a second
+# opinion here), passes a dirty tree that is ALREADY at the pin (the supported hot-fix path), and
+# passes when there is no pin record at all. It never moves, stashes or removes anything, and it
+# never offers to discard — see lib/pin-preflight.sh's header.
+if [ ! -f "$BOOTSTRAP_DIR/lib/pin-preflight.sh" ]; then
+  echo "ERROR: $BOOTSTRAP_DIR/lib/pin-preflight.sh is missing — the dirty-checkout pre-flight cannot" >&2
+  echo "       run, and a pre-flight nobody can run is not a pass: a checkout pinned in place by a" >&2
+  echo "       dirty file would farm 147-commit-old bytes while this install reported success (#4373)." >&2
+  exit 1
+fi
+# shellcheck source=lib/pin-preflight.sh
+. "$BOOTSTRAP_DIR/lib/pin-preflight.sh"
+# THREE answers, THREE outcomes (see the lib header). rc=2 is "the pin record exists but this
+# pre-flight COULD NOT GRADE it" — unreadable record, or a pin this checkout cannot resolve. It is
+# NOT a pass: the run used to print a note here and still end on `Done!` while `check-farm-drift` was
+# saying `COULD NOT VERIFY (exit 2) — this is NOT a pass`. That is the same false-PASS class (#4336).
+# rc=1 is the dirty-checkout refusal, whose message the lib has already printed by name.
+pin_rc=0
+pin_preflight "$INFRA_ROOT" "$DEST/state/HARNESS-PIN" || pin_rc=$?
+if [ "$pin_rc" -eq 2 ]; then
+  echo "⛔ INSTALL INCOMPLETE — the dirty-checkout pre-flight COULD NOT GRADE this checkout, so it" >&2
+  echo "   cannot report a pass and this install will not report one either. Nothing has been farmed." >&2
+  echo "   The reason is printed above. That is NOT the same as a clean checkout: fix the pin record" >&2
+  echo "   (or make the commit it names resolvable here), then re-run. An absent pin record is fine —" >&2
+  echo "   a present one that cannot be read or resolved is not." >&2
+  exit 1
+fi
+if [ "$pin_rc" -ne 0 ]; then
+  echo "⛔ INSTALL INCOMPLETE — nothing was farmed, and this checkout is NOT at its pin." >&2
+  echo "   The path(s) above are what refuse the move; committing or preserving them is the whole fix." >&2
+  echo "   Preserve them somewhere first (a wip branch) — do NOT discard a change to make this pass:" >&2
+  echo "   it may be the only copy, and this install cannot judge its worth. Then re-run." >&2
+  exit 1
+fi
+
 mkdir -p "$DEST"
 
 echo "==> Copying config into $DEST"
