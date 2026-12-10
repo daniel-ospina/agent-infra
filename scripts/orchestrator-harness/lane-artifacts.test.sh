@@ -94,6 +94,9 @@ if [ "${1:-}" = "vm" ] && [ "${2:-}" = "exec" ]; then
   # (`<account-home>/orchestrator/bg`, written by `nonblocking-dispatch.sh`). Its DEFAULT IS A
   # GUARANTEED-ABSENT PATH, so every pre-#4387 case keeps scanning the legacy root alone and no case
   # can accidentally read a live `~/orchestrator/bg` on the host running the suite.
+  # ⛔ STUB_BG_KEEP: hand the tool's OWN bg-root value to the remote script, unretargeted. The remote's
+  # 3-state grading (absent / unreadable / dangling / locked ancestor / invalid) is by definition about the
+  # value the CALLER passed, so an arm that grades it must see that value, not a fixture path.
   bg=""
   while IFS='=' read -r l p; do [ "$l" = "$label" ] && bg="$p"; done <<< "${STUB_BG_BOXES:-}"
   [ -n "$bg" ] || bg="${STUB_Q:?}/no-bg-$label"
@@ -107,7 +110,7 @@ if [ "${1:-}" = "vm" ] && [ "${2:-}" = "exec" ]; then
     # ⛔ ONLY WHEN THE TOOL ACTUALLY PASSED ONE. With `LANE_ARTIFACT_BG_ROOT` unset the tool passes an
     # EMPTY argv slot (production lets the box resolve the account home), and matching empty would
     # clobber the `--since` slot, which is empty on most invocations.
-    if [ -n "${LANE_ARTIFACT_BG_ROOT:-}" ] && [ "${args[$i]}" = "$LANE_ARTIFACT_BG_ROOT" ]; then args[$i]="$bg"; fi
+    if [ -z "${STUB_BG_KEEP:-}" ] && [ -n "${LANE_ARTIFACT_BG_ROOT:-}" ] && [ "${args[$i]}" = "$LANE_ARTIFACT_BG_ROOT" ]; then args[$i]="$bg"; fi
   done
   # Simulate a TRUNCATED transfer: drop the last 8 base64 chars of the PAYLOAD, keeping the status line.
   # ⛔ The previous version used `$"\n"` (locale quoting) instead of `$'\n'`, so the pattern never
@@ -1202,6 +1205,241 @@ grep -q 'ls takes no --out' "$Q/t52.txt" \
 [ -d "$Q/out52" ] \
   && bad "T52 created the --out directory it refused" "$(ls -A "$Q/out52")" \
   || ok "T52 wrote nothing"
+
+echo "T53 — \`logs\` finds \$O/bg/<name>.log: preview, --out staging + index, and --since on BOTH roots"
+# THE DEFECT (#4387): `nonblocking-dispatch.sh` writes a lane's stdout to `$O/bg/<name>.log`
+# (`O=${O:-$HOME/orchestrator}`, `D=$O/bg`), and `logs` scanned only /tmp — so every headless cell
+# lane answered ABSENT-EVERYWHERE (exit 3) while its log sat on the box.
+b53="$Q/box-53"; rm -rf "$b53"; mkdir -p "$b53"
+g53="$Q/bg53"; rm -rf "$g53"; mkdir -p "$g53"
+printf 'stdout of a headless cell lane\n' > "$g53/nb-lane.log"
+# An OLD pair, one in each root: `--since` must filter BOTH, not just the legacy one.
+printf 'OLD bg body\n' > "$g53/old-lane.log";     touch -t 202001010000 "$g53/old-lane.log"
+printf 'OLD legacy body\n' > "$b53/old-lane.log"; touch -t 202001010000 "$b53/old-lane.log"
+export STUB_BOXES="pi-cell-1=$b53"; export STUB_BG_BOXES="pi-cell-1=$g53"
+out="$Q/out53"; mkdir -p "$out"
+run logs nb-lane --out "$out" --box pi-cell-1 > "$Q/t53.txt" 2>&1
+rc=$?
+eq "T53 exit 0" "$rc" "0"
+grep -q 'stdout of a headless cell lane' "$Q/t53.txt" && ok "T53 the bg log was previewed" \
+  || bad "T53 no preview" "$(head -6 "$Q/t53.txt")"
+[ -f "$out/pi-cell-1-nb-lane.log" ] && ok "T53 pulled into --out" || bad "T53 not pulled" "$(ls -A "$out")"
+grep -q 'nb-lane.log' "$out/.lane-artifacts-index" 2>/dev/null && ok "T53 the index names it" \
+  || bad "T53 index" "$(cat "$out/.lane-artifacts-index" 2>/dev/null)"
+run logs old-lane --since 60 --box pi-cell-1 > "$Q/t53b.txt" 2>&1
+rc=$?
+eq "T53 --since 60 filters the OLD pair on BOTH roots (exit 3)" "$rc" "3"
+# ⛔ NON-VACUOUS: without --since the SAME name is found, and the CANONICAL bg copy is the one pulled —
+# so the exit 3 above is the FILTER working, not a missing fixture.
+out="$Q/out53b"; mkdir -p "$out"
+run logs old-lane --out "$out" --box pi-cell-1 > "$Q/t53c.txt" 2>&1
+rc=$?
+eq "T53 the same old log IS found once --since is dropped" "$rc" "0"
+grep -q 'OLD bg body' "$out/pi-cell-1-old-lane.log" 2>/dev/null \
+  && ok "T53 the bg copy was the one collected" \
+  || bad "T53 wrong copy collected" "$(head -6 "$Q/t53c.txt")"
+export STUB_BOXES="pi-cell-1=$Q/box-a
+pi-cell-3=$Q/box-b
+pi-cell-4=$Q/box-c"
+export STUB_BG_BOXES=""
+
+echo "T54 — dual hit: the bg root WINS, the duplicate is disclosed and NOT pulled, and a symlinked root is deduped"
+b54="$Q/box-54"; rm -rf "$b54"; mkdir -p "$b54"
+g54="$Q/bg54"; rm -rf "$g54"; mkdir -p "$g54"
+printf 'CANONICAL bg body\n' > "$g54/dual-lane.log"
+printf 'legacy /tmp body\n'   > "$b54/dual-lane.log"
+export STUB_BOXES="pi-cell-1=$b54"; export STUB_BG_BOXES="pi-cell-1=$g54"
+out="$Q/out54"; mkdir -p "$out"
+run logs dual-lane --out "$out" --box pi-cell-1 > "$Q/t54.txt" 2>&1
+rc=$?
+eq "T54 exit 0" "$rc" "0"
+grep -q 'CANONICAL bg body' "$out/pi-cell-1-dual-lane.log" 2>/dev/null \
+  && ok "T54 the CANONICAL bg copy won the dual hit" \
+  || bad "T54 the bg copy did not win" "$(head -8 "$Q/t54.txt")"
+grep -q 'legacy /tmp body' "$out/pi-cell-1-dual-lane.log" 2>/dev/null \
+  && bad "T54 --out holds the LEGACY copy" "$(head -8 "$Q/t54.txt")" \
+  || ok "T54 --out does not hold the legacy copy"
+grep -q 'shadowed duplicate' "$Q/t54.txt" \
+  && ok "T54 the shadowed duplicate is disclosed" \
+  || bad "T54 the duplicate was silent" "$(head -8 "$Q/t54.txt")"
+# ⛔ THE 1:1 INVARIANT: both roots share one basename, so a second pull would overwrite the first and
+# `R_PULLED` would claim two files while the directory holds one.
+eq "T54 --out holds exactly ONE file" "$(ls -A "$out" | grep -vc '^\.')" "1"
+eq "T54 the index has exactly one row" "$(wc -l < "$out/.lane-artifacts-index" | tr -d ' ')" "1"
+# (b) A SYMLINKED bg root: followed (`-H`), and PHYSICALLY the legacy root, so the scan must not
+# double-report one file. `pwd -P` on both sides is the only thing that sees through the alias.
+b54b="$Q/box-54b"; rm -rf "$b54b"; mkdir -p "$b54b"
+printf 'one physical file\n' > "$b54b/alias-lane.log"
+rm -f "$Q/alias-54"; ln -s "$b54b" "$Q/alias-54"
+export STUB_BOXES="pi-cell-1=$b54b"; export STUB_BG_BOXES="pi-cell-1=$Q/alias-54"
+out="$Q/out54b"; mkdir -p "$out"
+run logs alias-lane --out "$out" --box pi-cell-1 > "$Q/t54b.txt" 2>&1
+rc=$?
+eq "T54b a symlinked bg root is followed (exit 0)" "$rc" "0"
+grep -q 'one physical file' "$out/pi-cell-1-alias-lane.log" 2>/dev/null \
+  && ok "T54b found the log through the symlinked root" \
+  || bad "T54b not found through the symlink" "$(head -6 "$Q/t54b.txt")"
+grep -q 'shadowed duplicate' "$Q/t54b.txt" \
+  && bad "T54b the physical alias was double-reported (pwd -P guard dead)" "$(head -8 "$Q/t54b.txt")" \
+  || ok "T54b the same physical dir was scanned once"
+eq "T54b --out holds exactly ONE file" "$(ls -A "$out" | grep -vc '^\.')" "1"
+# (c) `-H` follows only the COMMAND-LINE root; a symlink found DURING traversal is not a regular file,
+# so a planted `<root>/<name>.log -> secret` must be refused, not collected.
+printf 'secret body\n' > "$Q/secret-54.txt"
+ln -s "$Q/secret-54.txt" "$b54b/planted-lane.log"
+out="$Q/out54c"; mkdir -p "$out"
+run logs planted-lane --out "$out" --box pi-cell-1 > "$Q/t54c.txt" 2>&1
+rc=$?
+eq "T54c a symlinked log FILE is refused (exit 3)" "$rc" "3"
+ls -A "$out" | grep -q 'planted' && bad "T54c pulled the symlink target" "$(ls -A "$out")" \
+  || ok "T54c nothing pulled"
+export STUB_BOXES="pi-cell-1=$Q/box-a
+pi-cell-3=$Q/box-b
+pi-cell-4=$Q/box-c"
+export STUB_BG_BOXES=""
+
+echo "T55 — the bg root has THREE states, and 'cannot resolve' is never 'not there'"
+b55="$Q/box-55"; rm -rf "$b55"; mkdir -p "$b55"
+g55="$Q/bg55"; rm -rf "$g55"; mkdir -p "$g55"
+printf 'bg-only lane\n' > "$g55/state-lane.log"
+printf 'legacy only\n' > "$b55/legacy-lane.log"
+export STUB_BOXES="pi-cell-1=$b55"; export STUB_BG_BOXES="pi-cell-1=$g55"
+# (1) ABSENT: valid ancestors, nothing written yet -> the legacy root is still searched.
+export LANE_ARTIFACT_BG_ROOT="$Q/absent-bg-55"
+out="$Q/out55"; mkdir -p "$out"
+run logs legacy-lane --out "$out" --box pi-cell-1 > "$Q/t55a.txt" 2>&1
+rc=$?
+eq "T55a an ABSENT bg root still searches the legacy root (exit 0)" "$rc" "0"
+grep -q 'legacy only' "$out/pi-cell-1-legacy-lane.log" 2>/dev/null \
+  && ok "T55a the legacy log was pulled" || bad "T55a legacy not pulled" "$(head -6 "$Q/t55a.txt")"
+# ...and with nothing anywhere the ABSENT line names BOTH roots, because both were searched.
+run logs nothing-here-55 --box pi-cell-1 > "$Q/t55b.txt" 2>&1
+rc=$?
+eq "T55b nothing anywhere ⇒ exit 3" "$rc" "3"
+grep -q "$Q/absent-bg-55" "$Q/t55b.txt" && ok "T55b ABSENT names the bg root" \
+  || bad "T55b ABSENT does not name the bg root" "$(tail -2 "$Q/t55b.txt")"
+grep -q "$Q/never-used" "$Q/t55b.txt" && ok "T55b ABSENT names the legacy root" \
+  || bad "T55b ABSENT does not name the legacy root" "$(tail -2 "$Q/t55b.txt")"
+export STUB_BG_KEEP=1      # grade the value the CALLER passed, not a fixture path
+# (2) UNREADABLE bg root — the legacy log EXISTS, so a silent degradation to /tmp-only would exit 0 and
+# report a confident result about a root it could not read.
+mkdir -p "$Q/locked-bg-55"; chmod 000 "$Q/locked-bg-55"
+export LANE_ARTIFACT_BG_ROOT="$Q/locked-bg-55"
+run logs legacy-lane --box pi-cell-1 > "$Q/t55c.txt" 2>&1
+rc=$?
+chmod 755 "$Q/locked-bg-55"
+eq "T55c an unreadable bg root ⇒ exit 4 UNMEASURED" "$rc" "4"
+grep -q 'unreadable-bg-root' "$Q/t55c.txt" && ok "T55c says which root was unreadable" \
+  || bad "T55c did not name the reason" "$(head -3 "$Q/t55c.txt")"
+grep -q '^ABSENT' "$Q/t55c.txt" && bad "T55c claimed ABSENT" "$(cat "$Q/t55c.txt")" \
+  || ok "T55c never claimed ABSENT"
+# (3) An unsearchable ANCESTOR two levels up, with a trailing slash on the root. The nearest existing
+# ancestor is graded, so a missing `bg` under a locked parent is not a clean empty root.
+mkdir -p "$Q/lock-a-55/lock-b-55/bg"; chmod 000 "$Q/lock-a-55"
+export LANE_ARTIFACT_BG_ROOT="$Q/lock-a-55/lock-b-55/bg/"
+run logs legacy-lane --box pi-cell-1 > "$Q/t55d.txt" 2>&1
+rc=$?
+chmod 755 "$Q/lock-a-55"
+eq "T55d an unsearchable ancestor ⇒ exit 4" "$rc" "4"
+grep -q 'unreadable-bg-root' "$Q/t55d.txt" && ok "T55d abstained on the locked ancestor" \
+  || bad "T55d did not abstain" "$(head -3 "$Q/t55d.txt")"
+# (4) A dangling symlink is a bg root that cannot be read — not "absent".
+rm -f "$Q/dangle-55"; ln -s "$Q/no-such-target-55" "$Q/dangle-55"
+export LANE_ARTIFACT_BG_ROOT="$Q/dangle-55"
+run logs legacy-lane --box pi-cell-1 > "$Q/t55e.txt" 2>&1
+rc=$?
+eq "T55e a dangling-symlink bg root ⇒ exit 4" "$rc" "4"
+grep -q 'unreadable-bg-root' "$Q/t55e.txt" && ok "T55e says unreadable" || bad "T55e silent" "$(head -3 "$Q/t55e.txt")"
+# (5) A regular FILE where the bg root should be.
+: > "$Q/file-bg-55"
+export LANE_ARTIFACT_BG_ROOT="$Q/file-bg-55"
+run logs legacy-lane --box pi-cell-1 > "$Q/t55f.txt" 2>&1
+rc=$?
+eq "T55f a regular-file bg root ⇒ exit 4" "$rc" "4"
+# (6) An INVALID override is a usage-shaped boundary the remote must refuse, never "absent". The three
+# rules are cell-home.sh's: no `..` component, not a spelling of the root, absolute.
+for _bad in "/" "relative/bg" "-L"; do
+  export LANE_ARTIFACT_BG_ROOT="$_bad"
+  run logs legacy-lane --box pi-cell-1 > "$Q/t55g.txt" 2>&1
+  rc=$?
+  eq "T55g invalid bg root '$_bad' ⇒ exit 4" "$rc" "4"
+  grep -q 'invalid-bg-root' "$Q/t55g.txt" && ok "T55g '$_bad' named as invalid" \
+    || bad "T55g '$_bad' not named" "$(head -3 "$Q/t55g.txt")"
+done
+unset STUB_BG_KEEP
+unset LANE_ARTIFACT_BG_ROOT
+export LANE_ARTIFACT_BG_ROOT=""      # EMPTY = ask the BOX for the account home (production)
+# (7) REAL passwd resolution. `cmux vm exec` hands over HOME=/home/ubuntu — a directory that does not
+# exist on the image — so the account home MUST come from the passwd record, not from $HOME.
+_b55qp="$Q/bin-t55"; mkdir -p "$_b55qp"
+cat > "$_b55qp/getent" <<'G55'
+#!/bin/sh
+case "${1:-}" in passwd) printf '%s\n' "${T55_GETENT_LINE:-}" ;; *) exit 1 ;; esac
+G55
+cat > "$_b55qp/id" <<'I55'
+#!/bin/sh
+case "${1:-}" in
+  -un) printf 't55user\n' ;;
+  -u)  printf '99998\n' ;;
+  *)   exit 1 ;;
+ esac
+I55
+chmod +x "$_b55qp/getent" "$_b55qp/id"
+_saved_path55="$PATH"; export PATH="$_b55qp:$PATH"
+_acct55="$Q/acct-home-55"; rm -rf "$_acct55"; mkdir -p "$_acct55/orchestrator/bg"
+printf 'resolved from the passwd record\n' > "$_acct55/orchestrator/bg/pw-lane.log"
+export T55_GETENT_LINE="t55user:x:1000:1000::${_acct55}:/bin/sh"
+_saved_home55="$HOME"; export HOME=/home/ubuntu
+out="$Q/out55h"; mkdir -p "$out"
+run logs pw-lane --out "$out" --box pi-cell-1 > "$Q/t55h.txt" 2>&1
+rc=$?
+export HOME="$_saved_home55"
+eq "T55h a real passwd record resolves the bg root (BOGUS HOME ignored) ⇒ exit 0" "$rc" "0"
+grep -q 'resolved from the passwd record' "$out/pi-cell-1-pw-lane.log" 2>/dev/null \
+  && ok "T55h the account-home log was pulled" || bad "T55h not pulled" "$(head -6 "$Q/t55h.txt")"
+# (7b) a passwd home of `/` — the 3-rule check refuses it rather than building /orchestrator/bg.
+export T55_GETENT_LINE="t55user:x:1000:1000::/:/bin/sh"
+run logs pw-lane --box pi-cell-1 > "$Q/t55i.txt" 2>&1
+rc=$?
+eq "T55i a passwd home of / ⇒ exit 4 (never /orchestrator/bg)" "$rc" "4"
+grep -q 'unresolved-account-home' "$Q/t55i.txt" && ok "T55i named the unresolved account home" \
+  || bad "T55i silent" "$(head -3 "$Q/t55i.txt")"
+# (7c) NO passwd record at all (empty getent, and an id the passwd file does not carry) — a NAMED
+# abstention, never a silent /tmp-only absence about a root that was never resolved.
+export T55_GETENT_LINE=""
+run logs pw-lane --box pi-cell-1 > "$Q/t55j.txt" 2>&1
+rc=$?
+eq "T55j no passwd record ⇒ exit 4 (never exit 3)" "$rc" "4"
+grep -q 'unresolved-account-home' "$Q/t55j.txt" && ok "T55j named the unresolved account home" \
+  || bad "T55j silent" "$(head -3 "$Q/t55j.txt")"
+export PATH="$_saved_path55"
+unset T55_GETENT_LINE
+export LANE_ARTIFACT_BG_ROOT="$Q/never-used-bg"
+export STUB_BOXES="pi-cell-1=$Q/box-a
+pi-cell-3=$Q/box-b
+pi-cell-4=$Q/box-c"
+export STUB_BG_BOXES=""
+
+echo "T56 — scope boundary: \`ls\` and \`collect\` still do NOT scan the bg root"
+# #4387's scope is `logs` ONLY: `collect '*'` over a bg root would need a ROW_CAP/abstention redesign and
+# would sweep the `.rc`/`.pid`/`.started`/`.cap`/`.end` sidecars the dispatcher writes beside each log.
+b56="$Q/box-56"; rm -rf "$b56"; mkdir -p "$b56"
+g56="$Q/bg56"; rm -rf "$g56"; mkdir -p "$g56"
+printf 'bg only artifact\n' > "$g56/bg-only-lane.log"
+printf 'bg only artifact\n' > "$g56/bg-only-artifact.md"
+export STUB_BOXES="pi-cell-1=$b56"; export STUB_BG_BOXES="pi-cell-1=$g56"
+run ls --box pi-cell-1 > "$Q/t56.txt" 2>&1
+rc=$?
+eq "T56 ls still exits 0 on an empty legacy root" "$rc" "0"
+grep -q 'bg-only' "$Q/t56.txt" && bad "T56 ls listed a bg-root file" "$(grep 'bg-only' "$Q/t56.txt")" \
+  || ok "T56 ls did not scan the bg root"
+run collect bg-only --box pi-cell-1 > "$Q/t56b.txt" 2>&1
+rc=$?
+eq "T56 collect does not scan the bg root (exit 3)" "$rc" "3"
+export STUB_BOXES="pi-cell-1=$Q/box-a
+pi-cell-3=$Q/box-b
+pi-cell-4=$Q/box-c"
+export STUB_BG_BOXES=""
 
 echo
 printf 'lane-artifacts.test.sh: %d passed, %d failed\n' "$pass" "$fail"

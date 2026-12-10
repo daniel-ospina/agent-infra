@@ -3087,8 +3087,31 @@ class Server:
             # ⛔ "none written" IS A VALUE (row 3's own rule) — ABSENT-EVERYWHERE is a clean answer. What
             # is NOT a clean answer is an unreadable lane (UNMEASURED), a caller bug (NO-LANE), or a pull
             # that failed: those three must not read as "this lane has no work".
-            bad = words.get("outcome") != "ANSWERED"
-            if isinstance(files, dict) and files.get("outcome") in ("UNMEASURED", "PULL-FAILED"):
+            #
+            # ⛔ BUT `NO-LANE` IS ALSO THE NORMAL ANSWER FOR EVERY HEADLESS CELL LANE, and it was masking a
+            # SUCCESSFUL files read. `lane-wip.py` tracks the interactive lane table, which does not hold a
+            # lane that `nonblocking-dispatch.sh` launched, so `words.outcome == "NO-LANE"` on a lane whose
+            # `lane-artifacts.sh logs` found and PULLED the log — and the tool answered `isError: true` for a
+            # complete result, which is a false FAILURE (the class this registry refuses everywhere else).
+            # The relaxation is EXACTLY ONE CELL of the words×files matrix and it keeps the payload truthful:
+            # `words.outcome` still says NO-LANE, so the caller can see WHY the words axis had nothing.
+            #
+            #   words        files                 isError
+            #   ANSWERED     FOUND / ABSENT-…      false      (a measured answer either way)
+            #   NO-LANE      FOUND                 false      ← the arm this change adds
+            #   NO-LANE      ABSENT-EVERYWHERE     true       (neither axis measured anything)
+            #   NO-LANE      UNMEASURED/PULL-FAIL  true
+            #   NO-LANE      +files not requested true
+            #   UNMEASURED   anything              true
+            #   (no outcome) anything              true
+            words_outcome = words.get("outcome")
+            files_outcome = files.get("outcome") if isinstance(files, dict) else None
+            bad = words_outcome != "ANSWERED"
+            if words_outcome == "NO-LANE" and files_outcome == "FOUND":
+                bad = False
+            # ⛔ THE FILES AXIS CAN STILL VETO, and it must be re-asserted AFTER the relaxation: an
+            # UNMEASURED or PULL-FAILED read is not evidence, whatever the words axis says.
+            if files_outcome in ("UNMEASURED", "PULL-FAILED"):
                 bad = True
             return bool(bad), payload
         if name == "fleet.census":

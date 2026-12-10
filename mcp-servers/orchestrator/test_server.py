@@ -905,6 +905,56 @@ def test_T_lane_artifact_maps_the_words_and_files_axes(tmp_path, monkeypatch):
     is_err, payload = one(mod, "lane.artifact", {"lane": "L1", "name": "x"})
     assert payload["files"]["outcome"] == "ABSENT-EVERYWHERE"
 
+    # ⛔ THE FULL words × files MATRIX, because `isError` is the ONLY thing a caller keys on and one cell of
+    # it was wrong (#4387). `NO-LANE` is the NORMAL words answer for every HEADLESS CELL LANE
+    # (`lane-wip.py` tracks the interactive lane table), so `lane.artifact` reported `isError: true` for a
+    # lane whose log `lane-artifacts.sh logs` had found and PULLED — a complete result rendered as a
+    # failure. The relaxation is exactly ONE cell; every other cell must keep its verdict.
+    #
+    #   words          files               isError
+    #   ANSWERED       FOUND               false
+    #   ANSWERED       ABSENT-EVERYWHERE   false   (a measured "nothing written" is a value)
+    #   NO-LANE        FOUND               false   ← the fix
+    #   NO-LANE        ABSENT-EVERYWHERE   true    (neither axis measured anything)
+    #   NO-LANE        UNMEASURED          true
+    #   NO-LANE        PULL-FAILED         true
+    #   UNMEASURED     FOUND               true    (unreadable words are not an answer)
+    #   (no outcome)   FOUND               true    (a words axis that did not parse)
+    answered = stub_json(tmp_path, "wip_m_answered.py",
+                         {"lane": "L1", "verdict": "WIP-IDLE", "turns": ["wip"], "measured_at": 1})
+    no_lane = stub_json(tmp_path, "wip_m_no_lane.py", {"note": "no lane matches"}, code=2)
+    unmeasured = stub_json(tmp_path, "wip_m_unmeasured.py", {"unmeasured": "UNMEASURED(x + y)"}, code=3)
+    # A payload that does not parse at all leaves `words` as `{"unmeasured": why}` — NO "outcome" key.
+    no_outcome = stub(tmp_path, "wip_m_no_outcome.py", "print('not json at all')", code=3)
+    files_ok = stub(tmp_path, "arts_m_ok.py", "print('found')")
+    files_absent = stub(tmp_path, "arts_m_absent.py", "print('none')", code=3)
+    files_unmeasured = stub(tmp_path, "arts_m_unmeasured.py", "print('boom')", code=4)
+    files_pullfail = stub(tmp_path, "arts_m_pullfail.py", "print('boom')", code=5)
+    matrix = [
+        (answered, files_ok, False),
+        (answered, files_absent, False),
+        (no_lane, files_ok, False),
+        (no_lane, files_absent, True),
+        (no_lane, files_unmeasured, True),
+        (no_lane, files_pullfail, True),
+        (unmeasured, files_ok, True),
+        (no_outcome, files_ok, True),
+    ]
+    for wip_stub, arts_stub, want_err in matrix:
+        monkeypatch.setenv("ORCH_MCP_LANE_WIP", wip_stub)
+        monkeypatch.setenv("ORCH_MCP_LANE_ARTIFACTS", arts_stub)
+        is_err, payload = one(mod, "lane.artifact", {"lane": "L1", "name": "x"})
+        assert is_err is want_err, (payload.get("words"), payload.get("files"))
+    # ⛔ THE RELAXATION MUST NOT REWRITE THE PAYLOAD. A caller that sees `isError: false` still has to be
+    # told WHICH axis answered, or the fix becomes a quiet lie: the words axis says NO-LANE and the files
+    # axis says FOUND, which is exactly the headless-cell-lane shape that used to read as an error.
+    monkeypatch.setenv("ORCH_MCP_LANE_WIP", no_lane)
+    monkeypatch.setenv("ORCH_MCP_LANE_ARTIFACTS", files_ok)
+    is_err, payload = one(mod, "lane.artifact", {"lane": "L1", "name": "x"})
+    assert is_err is False
+    assert payload["words"]["outcome"] == "NO-LANE"
+    assert payload["files"]["outcome"] == "FOUND"
+
     # ⛔ AN UNREADABLE BOARD DIR IS AN ABSTENTION, NOT "none written" — and the two are DIFFERENT
     # SHAPES, which is what this case pins. MUTANT that reddens it: `_lane_done_line` returning
     # `{"value": "none written"}` from its `except OSError` arm — claiming a MEASURED absence from a
