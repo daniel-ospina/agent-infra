@@ -716,7 +716,7 @@ script:record-review.sh script:registry-sync.sh script:repo-slug.sh script:repo-
 script:runner_autoscale.py script:session-postmortem.sh script:tortoise_graph_client.py
 script:turn-classify.py script:turn-end.py script:undelivered-answers.py script:venv-real-cost.py
 script:watch-truncation.sh script:wip-sweep.sh
-lib:beat-pair.sh lib:bounded.sh lib:cell-home.sh lib:cmux-dispatch-path.sh lib:cmux_payload.py
+lib:beat-pair.sh lib:bounded.sh lib:box.sh lib:cell-home.sh lib:cmux-dispatch-path.sh lib:cmux_payload.py
 lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh lib:pid-identity.sh lib:transcript-patterns.sh
 state:lane-confirm.py state:lane-triage.py state:lane-verdict.py
 foreign:nonblocking-dispatch.sh foreign:orch-loop.sh

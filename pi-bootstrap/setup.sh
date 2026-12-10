@@ -1092,7 +1092,16 @@ echo "    scripts fleet farm: $fleet_copied copied (fleet cadence, #373 + runner
 # copy the `21.x` vectors drive stays green. That is a false PASS over a deployment, not a missing
 # nicety. `test-setup-no-nesting.sh` derives the lane-producer population from the CODE and reds
 # `ADDED: lib:code-identity.py` unless `LANE_PRODUCERS_CANONICAL` is re-cut with `--cut` in this change.
-lib_srcs=(pid-identity.sh diff-normalize.py code-identity.py beat-pair.sh bounded.sh transcript-patterns.sh live-paths.sh cmux_payload.py repo-set.sh cmux-dispatch-path.sh cell-home.sh systemd-unit-parse.sh models-api-key.py)
+lib_srcs=(pid-identity.sh diff-normalize.py code-identity.py beat-pair.sh bounded.sh box.sh transcript-patterns.sh live-paths.sh cmux_payload.py repo-set.sh cmux-dispatch-path.sh cell-home.sh systemd-unit-parse.sh models-api-key.py)
+# ⛔ agent-infra#4377 (the `bash-suites (3)` red that blocked that PR) — `box.sh` IS A SIBLING OF
+# `bounded.sh`, AND THE FARMED CONSUMER THAT NEEDS IT RESOLVES IT AS EXACTLY THAT. `disk-reaper.sh`
+# (fleet_srcs) sources `bounded.sh` via its `BOUNDED_LIB` pin and then derives the portability shim
+# from the SAME `lib/` — `$(dirname "$BOUNDED_LIB")/box.sh` first — because `box_uid_owner` is the
+# primitive the cross-uid lock diagnostic needs and a bare `stat -c '%u'` returns NOTHING on macOS
+# (#4460). Farming `bounded.sh` WITHOUT `box.sh` delivers the consumer and not the sibling it calls,
+# so a fresh box falls to the degraded `uid-unreadable` path — the exact #1552 "delivered by
+# nothing" shape — and `test-setup-no-nesting.sh` reds `ADDED: lib:box.sh` until this line and
+# `LANE_PRODUCERS_CANONICAL` (`--cut`) move together.
 # ⛔ agent-infra#3488 — `models-api-key.py` IS A DEPLOYMENT DEPENDENCY OF TWO LAUNCHD JOBS.
 # `provider-latency-tripwire.sh` and `deepseek-balance-watch.sh` (farmed from
 # `scripts/checkout-hygiene/` at their own leg) resolve it as

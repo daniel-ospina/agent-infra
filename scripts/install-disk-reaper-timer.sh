@@ -124,7 +124,36 @@ CACHE_UNIT_NAME="eldato-disk-reaper-cache"
 # The two numbers this unit exists for, rendered into its Environment= so the thresholds a box runs
 # with are readable in the artifact rather than hidden in a script default (the same rule MODE_FLAG
 # follows). ⛔ VALIDATED: they are baked into a persistent unit, so a typo must fail the install.
-CACHE_TRIGGER_FREE_MB="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB:-40960}"
+# ⛔ THE TRIGGER IS DERIVED FROM THIS BOX'S CAPACITY BY DEFAULT (#4460), NOT BAKED AS 40960. A fixed
+# 40960 MB sat 16 GB ABOVE the free space pi-cell-3 actually has (24064 MB on a 257844 MB root), so the
+# trigger could never clear: the 10-minute pass fired for ever, its 1800 s class timeout made it a
+# permanent lock holder, and the hourly pass deferred every hour with "not running (benign)". An
+# operator's explicit MB still wins outright, and 0 keeps its documented "disarmed" meaning.
+# ⛔ AND THE DERIVED VALUE IS CLAMPED BELOW CAPACITY, BECAUSE `max(FLOOR, fraction)` CAN EXCEED IT
+# (#4377 review, P2). The earlier sentence here claimed "a fraction of capacity cannot exceed the space
+# the box can have" — true of the fraction, FALSE of what the two lines below actually produce: on any
+# root at or below `CACHE_TRIGGER_FREE_FLOOR_MB` (a 4 GB overlay, a small VM image) the result WAS the
+# floor, which is `>= total`, so free could never exceed it and the 10-minute pass fired every tick for
+# ever — #4460 relocated to a smaller mount. ⛔ THIS IS THE INSTALLER'S OWN COPY OF THE RULE ON PURPOSE:
+# `disk-reaper.sh`'s `resolve_trigger_mb` clamps the value IT derives, but a number baked here arrives
+# there as an EXPLICIT dial and is returned VERBATIM, so the script's clamp never sees it. Half the
+# capacity is reachable by construction and keeps the reserve relative; a capacity read that answered 0
+# is a FAILED read and is NOT clamped, because turning "unknown" into "never fire" is the fail-open
+# direction.
+CACHE_TRIGGER_FREE_PCT="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_PCT:-8}"
+CACHE_TRIGGER_FREE_FLOOR_MB="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_FLOOR_MB:-4096}"
+CACHE_TRIGGER_FREE_MB="${DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB-}"
+if [ -z "$CACHE_TRIGGER_FREE_MB" ]; then
+    _cap_kb="$(df -Pk / 2>/dev/null | awk 'NR==2 && $2 ~ /^[0-9]+$/ {print $2}')"
+    case "$_cap_kb" in ''|*[!0-9]*) _cap_kb=0 ;; esac
+    _cap_mb=$(( _cap_kb / 1024 ))
+    CACHE_TRIGGER_FREE_MB=$(( _cap_mb * CACHE_TRIGGER_FREE_PCT / 100 ))
+    [ "$CACHE_TRIGGER_FREE_MB" -lt "$CACHE_TRIGGER_FREE_FLOOR_MB" ] && CACHE_TRIGGER_FREE_MB="$CACHE_TRIGGER_FREE_FLOOR_MB"
+    if [ "$_cap_mb" -gt 0 ] && [ "$CACHE_TRIGGER_FREE_MB" -ge "$_cap_mb" ]; then
+        CACHE_TRIGGER_FREE_MB=$(( _cap_mb / 2 ))
+        [ "$CACHE_TRIGGER_FREE_MB" -ge 1 ] || CACHE_TRIGGER_FREE_MB=1
+    fi
+fi
 CACHE_PASS_CAP_MB="${DISK_REAPER_RUNNER_CACHE_PASS_CAP_MB:-20480}"
 
 log_line() { printf '%s\n' "$*"; }

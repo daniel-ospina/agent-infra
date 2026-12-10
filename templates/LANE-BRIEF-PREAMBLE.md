@@ -551,6 +551,11 @@ It failed once tonight because a brief said *"open a PR, unreviewed by design"* 
 
 **The rule:**
 1. **Fix everything you can see locally before pushing** — run the linter, the failing test, and the check you already know is red. A push is not a discovery tool.
+   ⛔ **"The check you already know is red" includes the ones only a DIFF question can answer, and they are the cheapest of all.** The portability detector's per-PR form is seconds, it runs in `bash-suites-gate` step 5 on every PR, and it is the gate a lane is most likely to redden *while writing the test for its own fix* — measured on #4377: a `stat -c` production fix, then a second `stat -c` in the new test file written to validate it, refused `baseline=0 live=1` (a new rule in a new file, so no grandfathering could absorb it). **Run it before every push that touches a `.sh` file:**
+   ```
+   PORTABILITY_BASE_REF=origin/main bash scripts/check-portability-traps-changed.sh
+   ```
+   Green output is a conclusion (`✅ no NEW cross-platform traps`); a `❌` names the line and the portable replacement, and rc 2 is a REFUSAL — never read as clean. If CI is about to tell you something a 3-second local command would have told you first, that is the lane's defect, not CI's.
 2. **Push once, then wait for the run.** If the run comes back red, fix it **offline**, then push again — that is a new attempt, and it is legitimate.
 3. **Never push while a run for that PR is queued or running.** Read it first: a `pending` or `in_progress` required check means the answer is "wait", not "push again".
 4. **Iterating in CI is the most expensive way to debug**: each cycle costs a full matrix and a queue position behind 32–87 other runs. The same fix locally costs seconds.
