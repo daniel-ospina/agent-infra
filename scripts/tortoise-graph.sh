@@ -19,11 +19,23 @@
 #
 # USAGE
 #   tortoise-graph.sh health
-#   tortoise-graph.sh search 'attestation staleness'        # text search (what is already known)
-#   tortoise-graph.sh get <point-id>                        # read one point
-#   tortoise-graph.sh evidence 'MEASURED: …' [--to ID] [--pred supports]
-#   tortoise-graph.sh decision 'DECIDED: …' [--to ID]
+#   tortoise-graph.sh search 'attestation staleness' [--type event]  # text search (what is already known)
+#   tortoise-graph.sh get <point-id> [--type event]                  # read one node (default type: point)
+#   tortoise-graph.sh evidence 'MEASURED: …' [--to ID] [--pred supports|refutes]
+#   tortoise-graph.sh decision 'DECIDED: …' [--to OPTION_ID] [--pred selectedIn|consideredIn]
 #   tortoise-graph.sh stats                                 # kind counts
+#
+# WHAT IT WRITES (tortoise docs/ONTOLOGY.md §5 — the canonical kinds, NOT the verb names):
+#   evidence → a Point with `pointKind: "statement"`, linked `IMPL` for supports / `NAND` for refutes,
+#              direction `unidirectional` (`->`), or `bidirectional` (`<->`) for the `mutually*` pair (§8).
+#   decision → an `:Event {eventKind: "decision", status: "live", startedAt}`, linked
+#              `(option)-[:selectedIn]->(decision)` by default (or `--pred consideredIn` for the menu);
+#              any other STRUCTURAL `--pred` (produces, about*, …) runs `source -> target`.
+#              `--pred` is validated BEFORE anything is written, so a refused call creates NO node:
+#              an EPISTEMIC predicate (supports/refutes/mutuallySupportive/mutuallyExclusive) is
+#              `REFUSED(DECISION-LINK)` — a reason never hangs off a decision (tortoise#15147 §4) — and
+#              so is a predicate the link door cannot write (e.g. `aboutPoint`, which `create_edge`
+#              does not accept), because that link would fail AFTER the Event existed.
 #
 # EXIT CODES: 0 ok · 2 usage · 3 graph unreachable / not configured (NEVER a silent skip) · 4 tool error
 #             (4 also covers a 2xx that carries no result — an empty answer is never read as OK)

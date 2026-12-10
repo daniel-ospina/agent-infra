@@ -12,6 +12,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 EP = os.environ["TORTOISE_GRAPH_EP"]
 KEY = os.environ["TORTOISE_GRAPH_KEY"]
@@ -31,6 +32,35 @@ RETIRED = re.compile(r"(?m)^RETIRED TOOL:.*$")
 # An SSE data line: `data:` at column 0, an optional single space, then the payload.
 # RFC 9110 allows no space after the colon, so `startswith("data: ")` dropped legal frames.
 SSE_DATA = re.compile(r"^data:[ \t]?")
+
+# ⛔ THE PREDICATES THE LINK DOOR CAN ACTUALLY WRITE FOR A DECISION.
+# `tortoise_link_entities`' plain-edge arm routes to the server's `create_edge`, which validates
+# `relation` against `tortoise/projection/edges.py`'s `_VALID_EDGE_PREDICATES` (measured at HEAD,
+# 2026-12-10, `#4406`; re-measure it if this set ever refuses something the server accepts). Two
+# members of the ontology's vocabulary are NOT writable through that arm:
+#   * `aboutPoint` — a valid §3.2 rel, but it lives ONLY in `create_about_edge`'s
+#     `_VALID_ABOUT_EDGE_PREDICATES`, so `create_edge` raises `Unknown predicate: aboutPoint`;
+#   * `wasDerivedFrom` — `link_entities` ROUTES IT AWAY to `create_derivation` (which stores the
+#     direction inverted), and the plain arm refuses it by name (`relation_write._ROUTED_AWAY`).
+# ⛔ WHY THIS IS AN ALLOW-LIST AND NOT A DENY-LIST. Without it, `decision --pred <unwritable>` writes
+# the `:Event` and only THEN discovers the link cannot land: the verb exits 4 with an ORPHAN decision
+# standing on the timeline — a refusal that already wrote, which is the exact failure the pre-write
+# `--pred` check exists to prevent. A predicate this set does not know is REFUSED (exit 2) and the
+# caller is told the two ways forward; a legitimately newer server predicate is then a loud false
+# block to re-measure, never a silently orphaned Event. `selectedIn`/`consideredIn` are members.
+_DECISION_LINK_PREDICATES = frozenset({
+    "performs", "produces", "uses", "authoredBy", "ownedBy", "managedBy",
+    "hasMember", "holdsRole", "memberOf", "reportsTo",
+    "participatesIn", "hasPart", "related", "dependsOn", "references",
+    "consideredIn", "selectedIn",
+    "aboutSubject", "aboutObject", "aboutEvent", "aboutDocument",
+    "aboutSource", "aboutAction",
+    "realises", "serves", "access",
+})
+
+# ONTOLOGY §8's `<->` rows among the meanings this client can send as an evidence `--pred`.
+# Every other meaning it sends is `->` (`supports`, `refutes`, `addresses`, `causes`, …).
+_MUTUAL_SEMANTICS = frozenset({"mutuallySupportive", "mutuallyExclusive", "hasPart"})
 
 
 def call(method, params, timeout=30):
@@ -138,6 +168,16 @@ def tool(name, args=None, allow_empty=True):
                 % (name, text.strip()[:40])
             )
             sys.exit(4)
+        # ⛔ `residency: "not-hot"` IS THE SAME FALSE PASS, ONE FIELD OVER (#13093). With the record
+        # leg armed, the entity door answers a cold cache with this verdict instead of an entity — the
+        # server's OWN statement that nobody who could see the node was consulted. It is a dict, so the
+        # `{}` arm above walked past it, and a mistyped id would print "not-hot" as the node at exit 0.
+        if isinstance(parsed, dict) and parsed.get("residency") == "not-hot":
+            sys.stderr.write(
+                "GRAPH-EMPTY-RESULT(%s): the tool answered residency=\"not-hot\" — the record leg was not "
+                "consulted, so this is not an answer about the node. Never read as OK\n" % name
+            )
+            sys.exit(4)
     return text
 
 
@@ -157,28 +197,49 @@ def main(argv):
         return 0
 
     if verb == "search":
-        q = " ".join(rest)
+        parsed = _text_and_type(rest)
+        if parsed is None:
+            return 2
+        q, etype = parsed
         if not q:
-            sys.stderr.write("usage: tortoise-graph.sh search <text>\n")
+            sys.stderr.write("usage: tortoise-graph.sh search <text> [--type T]\n")
             return 2
         # ⛔ `tortoise_search` is RETIRED (#11609; bridge-table row 88 -> `search_knowledge`). It is
         # the graph mandate's most-used READ verb and it was the one this file never migrated, so
         # every lane following AGENTS.md's "read the graph first" got `GRAPH-RETIRED-TOOL` and
         # silently degraded to "no prior knowledge". `tortoise_search_knowledge` is the advertised
         # single search door; `query` is its parameter name (not `q`, not `text`).
-        print(tool("tortoise_search_knowledge", {"query": q}))
+        # ⛔ `entity_type` IS ONLY SENT WHEN ASKED FOR. The served schema defaults it, and a bare
+        # `search` must stay byte-compatible with every lane that already parses the unfiltered answer.
+        args = {"query": q}
+        if etype:
+            args["entity_type"] = etype
+        print(tool("tortoise_search_knowledge", args))
         return 0
 
     if verb == "get":
         if not rest:
-            sys.stderr.write("usage: tortoise-graph.sh get <point-id>\n")
+            sys.stderr.write("usage: tortoise-graph.sh get <point-id> [--type T]\n")
             return 2
         # ⛔ The ADVERTISED handler is `tortoise_get_entity(id, type)` — `tortoise_get_point` is
         # RETIRED (#3883) and mixes its retirement notice into the payload, so this verb printed a
         # point object followed by a paragraph. `id` is the parameter name on both; `point_id` is not
         # a parameter of any tool on the surface (it fails argument validation), which is why this
         # verb was dead before. A `{}` answer means NOT FOUND, not "here is your point".
-        print(tool("tortoise_get_entity", {"id": rest[0], "type": "point"}, allow_empty=False))
+        # ⛔ `type` DEFAULTS TO `point` AND IS OVERRIDABLE (#4406). It was HARDCODED, so a decision
+        # written as an `:Event {eventKind: "decision"}` — the canonical shape — could not be read back
+        # by the verb that wrote it: every read answered `{}` (not found) for a node standing right
+        # there. A bare `get <id>` keeps the exact {id, type:"point"} payload.
+        parsed = _id_and_type(rest)
+        if parsed is None:
+            # `_id_and_type` already named the malformed part (a flag with no value, an unknown flag,
+            # two ids) — a second generic usage line would bury that specific message.
+            return 2
+        eid, etype = parsed
+        if not eid:
+            sys.stderr.write("usage: tortoise-graph.sh get <point-id> [--type T]\n")
+            return 2
+        print(tool("tortoise_get_entity", {"id": eid, "type": etype}, allow_empty=False))
         return 0
 
     if verb == "stats":
@@ -191,7 +252,7 @@ def main(argv):
         if not rest:
             sys.stderr.write("usage: tortoise-graph.sh %s '<text>' [--to ID] [--pred P]\n" % verb)
             return 2
-        text, to, pred = None, None, "supports"
+        text, to, pred = None, None, None
         i = 0
         while i < len(rest):
             if rest[i] == "--to":
@@ -222,14 +283,46 @@ def main(argv):
         if not text:
             sys.stderr.write("usage: tortoise-graph.sh %s '<text>' [--to ID]\n" % verb)
             return 2
-        # ⛔ A finding needs a NUMBER or a SOURCE. Refuse to write a bare opinion.
-        if verb == "evidence" and not any(ch.isdigit() for ch in text):
-            sys.stderr.write(
-                "REFUSED(NO-NUMBER): a finding needs a NUMBER or a SOURCE "
-                "('tests are slow' is not a finding). Add the measurement or use 'decision'.\n"
-            )
-            return 2
-        kind = "evidence" if verb == "evidence" else "decision"
+        if verb == "evidence":
+            # ⛔ A finding needs a NUMBER or a SOURCE. Refuse to write a bare opinion.
+            if not any(ch.isdigit() for ch in text):
+                sys.stderr.write(
+                    "REFUSED(NO-NUMBER): a finding needs a NUMBER or a SOURCE "
+                    "('tests are slow' is not a finding). Add the measurement or use 'decision'.\n"
+                )
+                return 2
+            pred = pred or "supports"
+        else:
+            pred = pred or "selectedIn"
+            # ⛔ A REASON NEVER HANGS OFF A DECISION (#15147 §4) — REFUSED BEFORE THE WRITE. The
+            # epistemic predicates are the vocabulary of the BELIEF graph (ONTOLOGY §3.1); a decision
+            # is decision evidence on the TIMELINE, whose menu/selection are `consideredIn`/`selectedIn`
+            # (§3.9). Validating AFTER `tortoise_create_entity` would leave an ORPHAN Event on the
+            # timeline for every refused call — a write that could not be linked, reported as exit 2,
+            # i.e. a refusal that still mutated the graph. So the check is here, ahead of the write.
+            if pred in ("supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
+                sys.stderr.write(
+                    "REFUSED(DECISION-LINK): %r is an epistemic predicate and a decision is not a belief "
+                    "(ONTOLOGY §3.9, #15147 §4). Link an OPTION to the decision instead: "
+                    "`--pred selectedIn` (what it chose) or `--pred consideredIn` (what it weighed). "
+                    "Nothing was written.\n" % pred
+                )
+                return 2
+            # ⛔ AND A PREDICATE THE LINK DOOR CANNOT WRITE IS REFUSED HERE TOO — BEFORE THE EVENT EXISTS.
+            # `aboutPoint` is valid §3.2 vocabulary that `create_edge` does not accept (it lives only on
+            # `create_about_edge`), so validating after the write would leave an ORPHAN decision on the
+            # timeline at exit 4. See `_DECISION_LINK_PREDICATES` for the measured set and why it is an
+            # allow-list.
+            if pred not in _DECISION_LINK_PREDICATES:
+                sys.stderr.write(
+                    "REFUSED(DECISION-LINK): %r is not a predicate the link door can write for a decision "
+                    "(ONTOLOGY §3.9/§3.2; `tortoise_link_entities`' plain-edge arm accepts "
+                    "`create_edge`'s set, which excludes e.g. `aboutPoint` and `wasDerivedFrom`). "
+                    "Nothing was written. Use one of: %s — or record the decision alone by omitting "
+                    "`--to`, and link it with `tortoise_link_entities` yourself.\n"
+                    % (pred, ", ".join(sorted(_DECISION_LINK_PREDICATES)))
+                )
+                return 2
         # ⛔ `tortoise_create_point` is RETIRED (#11609; bridge-table row 19 -> `create_entity`). This
         # is a WRITE verb, so the failure that matters is the quiet one: a lane believes it recorded
         # a finding and did not. `tortoise_create_entity`'s `type="point"` arm relays to the same
@@ -237,9 +330,33 @@ def main(argv):
         # `name` is the claim's content and the kind rides `props={"pointKind": …}` — the container
         # has no per-kind parameter. Sending the retired `{kind, content}` shape is refused by
         # `additionalProperties: false`, which is why this is a migration and not a rename.
-        created = tool("tortoise_create_entity", {
-            "type": "point", "name": text, "props": {"pointKind": kind},
-        })
+        #
+        # ⛔ THE KIND IS THE CANONICAL ONTOLOGY KIND, NOT THE VERB NAME (#4406). This wrote
+        # `pointKind: "evidence"` / `"decision"`, and BOTH are wrong per `docs/ONTOLOGY.md` §5:
+        #   * `evidence` is not in §5's Point Kind Vocabulary AT ALL — the sole logic-layer write kind
+        #     is `statement` (state-centric alignment, 2026-08-12);
+        #   * `decision` is a LEGACY write-compat Point kind — a decision is a TIMELINE record, i.e. an
+        #     `:Event {eventKind: "decision"}` (§4.5, §5).
+        # On the server `DECIDE_PART_KINDS = {decision, option, criterion, evidence}` auto-stamps
+        # `baseline_source="system-default"`, which Postgres REFUSES on a cut-over graph
+        # (`chk_point_baseline_author_set`), so 100% of `evidence`/`decision` writes answered
+        # `refusal='write_failed'` — a lane believed it recorded a finding and the finding was dropped.
+        if verb == "evidence":
+            created = tool("tortoise_create_entity", {
+                "type": "point", "name": text, "props": {"pointKind": "statement"},
+            })
+        else:
+            # `status: "live"` with NO `endedAt` is the legal "open" row of §4.5's decision state
+            # table (the write door REFUSES a combination outside that table), and an unset `status`
+            # would read as `live` anyway — it is written explicitly so the intent is on the record.
+            created = tool("tortoise_create_entity", {
+                "type": "event", "name": text,
+                "props": {
+                    "eventKind": "decision",
+                    "status": "live",
+                    "startedAt": datetime.now(timezone.utc).isoformat(),
+                },
+            })
         print(created)
         if to:
             src = _first_id(created)
@@ -260,22 +377,129 @@ def main(argv):
             # `from_id`/`target_ids` are the retired `source_id`/`target_ids` under their served
             # names, and the predicate still rides `semantics` (whose closed vocabulary resolves
             # direction) — there is no `op_type` on this tool, so the retired spelling is refused.
-            print(tool("tortoise_link_entities", {
-                "relation": "IMPL", "from_id": src,
-                "target_ids": [to], "operator": True,
-                "semantics": pred, "direction": "unidirectional",
-            }))
+            if verb == "evidence":
+                # ⛔ THE RELATION MUST FOLLOW THE PREDICATE (#9963). `relation: "IMPL"` was hardcoded,
+                # so `--pred refutes` / `mutuallyExclusive` wrote SUPPORT for a contradictory finding —
+                # the polarity was INVERTED and nothing said so. NAND is the operator kind for
+                # contradiction (§3.1); every other predicate is an IMPL carrying its `semantics`.
+                # ⛔ AND THE DIRECTION FOLLOWS THE MEANING (#4406). ONTOLOGY §8 rules `->` for
+                # `supports`/`refutes` but `<->` for `mutuallySupportive`/`mutuallyExclusive` (and
+                # `hasPart`), and the operator arm records the token it is handed verbatim — so the
+                # hardcoded `unidirectional` stored a MUTUAL relation as a one-way flow, where belief
+                # propagates one way only (relation_write.py's `_DIRECTION_STATED` names this exact
+                # regression against the writer's own default).
+                print(tool("tortoise_link_entities", {
+                    "relation": "NAND" if pred in ("refutes", "mutuallyExclusive") else "IMPL",
+                    "from_id": src,
+                    "target_ids": [to], "operator": True,
+                    "semantics": pred,
+                    "direction": "bidirectional" if pred in _MUTUAL_SEMANTICS else "unidirectional",
+                }))
+            elif pred in ("selectedIn", "consideredIn"):
+                # ⛔ THE DECISION PREDICATES POINT AT THE DECISION (§3.9, #15147 §4):
+                # `(option)-[:selectedIn]->(decision)`. The source of the edge is therefore the
+                # `--to` OPTION and the target is the decision just written — the OPPOSITE direction
+                # from a finding. A scalar `to_id` is what the served schema offers for a plain
+                # structural edge: `operator`/`semantics`/`direction` belong to the OPERATOR writer
+                # and would write a carrying Point where ONTOLOGY promises "plain edges with no
+                # properties".
+                print(tool("tortoise_link_entities", {
+                    "relation": pred, "from_id": to, "to_id": src,
+                }))
+            else:
+                # `produces` / `about*` / any other structural predicate: source → target, the same
+                # direction every other structural edge in §3.5/§3.2 uses.
+                print(tool("tortoise_link_entities", {
+                    "relation": pred, "from_id": src, "to_id": to,
+                }))
         return 0
 
     sys.stderr.write("unknown verb: %s\n" % verb)
     return 2
 
 
+def _text_and_type(rest):
+    """`<text…> [--type T]` → (text, type-or-None); `None` on a malformed flag, already reported.
+
+    `text` may be EMPTY (no positional at all) — the caller owns that usage line, because only it
+    knows the verb. Returning `None` for both cases is what made a bare `search` exit 2 in silence.
+    """
+    text, etype, i = None, None, 0
+    while i < len(rest):
+        if rest[i] == "--type":
+            if i + 1 >= len(rest):
+                sys.stderr.write("usage: --type needs a value\n")
+                return None
+            etype = rest[i + 1]
+            if not etype.strip() or etype.startswith("--"):
+                sys.stderr.write("usage: --type needs a value (got %r)\n" % etype)
+                return None
+            i += 2
+        else:
+            text = (text + " " + rest[i]) if text else rest[i]
+            i += 1
+    return text or "", etype
+
+
+def _id_and_type(rest):
+    """`<id> [--type T]` → (id, type); `type` defaults to `point`, so `get <id>` is unchanged.
+
+    Returns `None` on a malformed part, having already said which one; an EMPTY id comes back as
+    `""` so the caller prints its own usage line.
+    """
+    eid, etype, i = None, "point", 0
+    while i < len(rest):
+        if rest[i] == "--type":
+            if i + 1 >= len(rest):
+                sys.stderr.write("usage: --type needs a value\n")
+                return None
+            etype = rest[i + 1]
+            if not etype.strip() or etype.startswith("--"):
+                sys.stderr.write("usage: --type needs a value (got %r)\n" % etype)
+                return None
+            i += 2
+        elif rest[i].startswith("--"):
+            # An unknown flag must never be folded into the ID — a mistyped flag would then be read
+            # as "an id that does not exist", i.e. a not-found answer for a malformed command.
+            sys.stderr.write("usage: get takes one id and an optional --type (unknown flag %r)\n" % rest[i])
+            return None
+        else:
+            if eid is not None:
+                sys.stderr.write("usage: get takes ONE id (got %r as well as %r)\n" % (eid, rest[i]))
+                return None
+            eid = rest[i]
+            i += 1
+    return eid or "", etype
+
+
 def _first_id(created):
-    """Best-effort id extraction from the tool's text reply; the caller prints the raw JSON too."""
-    import re
-    m = re.search(r'"id"\s*:\s*"([^"]+)"', created) or re.search(r"\b(1a[0-9a-f]{8,}-[0-9a-f]{8,})\b", created)
-    return m.group(1) if m else ""
+    """The id of the node a WRITE just created, read from the tool's text reply.
+
+    ⛔ JSON FIRST, REGEX LAST (#4406). The old body was a bare regex for `"id"`, and an `:Event`
+    reply carries its id as **`eventId`** (ONTOLOGY §4.5) — so a created decision answered "no id",
+    `--to` refused with GRAPH-NO-ID and the edge was never written, even though the write landed. The
+    reply nests the node (`{"node": {...}, "nudges": [...]}`), so the walk looks INSIDE it first;
+    the regex remains only as the fallback for a reply that is not JSON at all.
+    """
+    try:
+        parsed = json.loads(created)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        node = parsed.get("node")
+        for obj in (node, parsed):
+            if not isinstance(obj, dict):
+                continue
+            for key in ("id", "eventId"):
+                value = obj.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value
+    for pattern in (r'"eventId"\s*:\s*"([^"]+)"', r'"id"\s*:\s*"([^"]+)"',
+                    r"\b(1a[0-9a-f]{8,}-[0-9a-f]{8,})\b"):
+        m = re.search(pattern, created)
+        if m:
+            return m.group(1)
+    return ""
 
 
 if __name__ == "__main__":

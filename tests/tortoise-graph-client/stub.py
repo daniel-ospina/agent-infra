@@ -14,6 +14,9 @@ call so the suite can assert WHAT was called, not merely that something was:
   - `budget`   the server's tool-error shape: `isError: true` with a text block. Nothing set this
                mode, so the client's `isError` branch was never driven — a timed-out call could
                print the error text as the answer at exit 0 and no arm noticed.
+  - `not_hot`  the record-serve verdict (#13093): `{"residency": "not-hot", "id": …}` — a DICT, so
+               the client's `{}` not-found arm walks past it. It is the server saying nobody who
+               could see the node was consulted, i.e. NOT an answer about the node.
 
 usage: stub.py <control-dir> <port>
   reads   <control-dir>/mode   before each reply
@@ -48,16 +51,27 @@ RECORDED = _SNAP["recorded"]
 # `_first_id` reads to write the `--to` edge), a link answer is the operator. Returning one shape for
 # every tool is what a stub does when it dispatches on MODE only; it also hides a reply-shape
 # regression, because the verb's own arm then reads a shape its handler never sends.
+#
+# ⛔ A CREATED `:Event` CARRIES `eventId`, NOT `id` (ONTOLOGY §4.5) — and this fixture served a point
+# shape for BOTH create arms, so the client's `_first_id` was never asked the question that broke
+# `decision --to`: an Event's identity property is `eventId`, and a regex for `"id"` answers "no id",
+# so the write landed, the edge did not, and the verb exited 4 (#4406).
 OK_POINT = json.dumps({"id": "pt_abc", "content": "a point", "pointKind": "statement"})
-OK_CREATED = json.dumps({
+OK_EVENT = json.dumps({"eventId": "ev_abc", "eventKind": "decision", "status": "live"})
+OK_CREATED_POINT = json.dumps({
     "node": {"id": "pt_abc", "content": "a point", "pointKind": "statement"},
+    "nudges": [],
+})
+OK_CREATED_EVENT = json.dumps({
+    "node": {"eventId": "ev_abc", "name": "a decision", "eventKind": "decision",
+             "status": "live", "startedAt": "2026-12-10T21:25:00+00:00"},
     "nudges": [],
 })
 OK_SEARCH = json.dumps([{"id": "pt_abc", "content": "a point", "point_kind": "statement"}])
 OK_LINK = json.dumps({"id": "1a232f92922-0d6c79af6a9e", "relation": "IMPL", "operator": True})
 OK_BY_TOOL = {
     "tortoise_get_entity": OK_POINT,
-    "tortoise_create_entity": OK_CREATED,
+    "tortoise_create_entity": OK_CREATED_POINT,
     "tortoise_link_entities": OK_LINK,
     "tortoise_search_knowledge": OK_SEARCH,
 }
@@ -107,9 +121,22 @@ def reply_for(body):
         result = {"content": [{"type": "text",
                                "text": "The server's wait budget for this request was exceeded"}],
                   "isError": True}
+    elif mode == "not_hot":
+        # The record-serve verdict (#13093): a NON-EMPTY dict, so only an explicit residency check
+        # can refuse it. The id is present and fake on purpose — a client that keys off `id` alone
+        # would print "ev_nope" as the node.
+        result = {"content": [{"type": "text",
+                               "text": json.dumps({"residency": "not-hot", "id": "ev_nope"})}],
+                  "isError": False}
     else:                                                    # "ok"
         called = (body.get("params") or {}).get("name", "")
-        text = OK_BY_TOOL.get(called, OK_POINT)
+        args = (body.get("params") or {}).get("arguments") or {}
+        if called == "tortoise_create_entity" and args.get("type") == "event":
+            text = OK_CREATED_EVENT
+        elif called == "tortoise_get_entity" and args.get("type") == "event":
+            text = OK_EVENT
+        else:
+            text = OK_BY_TOOL.get(called, OK_POINT)
         result = {"content": [{"type": "text", "text": text}], "isError": False}
     return {"jsonrpc": "2.0", "id": rid, "result": result}
 
