@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { ok, equal } from "node:assert/strict";
 
 import autoSync, { syncState, aheadCount, behindCount, tryLosslessRecover, unmergedEntries, unmergedBanner, unmergedOp, stalenessBanner, stalenessThreshold, DEFAULT_STALE_COMMITS, shellQuoteSingle, displayPath, stageSetCode, currentBranch, pinMismatchLines } from "./auto-sync.js";
-import { repoKey } from "./shared/branch-ownership.mjs";
+import { repoKey, lockDir } from "./shared/branch-ownership.mjs";
 
 // ⛔ `sync.sh` is resolved from the CHECKOUT, never from the working directory
 // (#1509). A fleet child runs this suite with a cwd inside some other repo's
@@ -55,13 +55,24 @@ function section(name: string) { console.log(`\n${name}:`); }
 
 // ── Temp repo helpers ─────────────────────────────────────────────────────
 const TMP_DIRS: string[] = [];
-process.on("exit", () => { for (const d of TMP_DIRS) rmSync(d, { recursive: true, force: true }); });
+const PREV_AGENT_LOCKS_DIR = process.env.AGENT_LOCKS_DIR;
+process.on("exit", () => {
+  if (PREV_AGENT_LOCKS_DIR === undefined) delete process.env.AGENT_LOCKS_DIR;
+  else process.env.AGENT_LOCKS_DIR = PREV_AGENT_LOCKS_DIR;
+  for (const d of TMP_DIRS) rmSync(d, { recursive: true, force: true });
+});
 
 function tempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   TMP_DIRS.push(dir);
   return dir;
 }
+
+// #4413 (split from #2833 Comment 1a): isolate repo locks into a per-run temp
+// directory BEFORE any runSession() or tryLosslessRecover() call so this test
+// suite never creates, modifies, or deletes live ~/.pi/agent/locks files.
+const TEST_LOCKS_DIR = tempDir("auto-sync-locks-");
+process.env.AGENT_LOCKS_DIR = TEST_LOCKS_DIR;
 function git(repo: string, args: string): string {
   return execSync(`git -C "${repo}" ${args}`, { encoding: "utf-8" });
 }
@@ -469,8 +480,14 @@ async function main() {
 
   // ── #265: repo-lock concurrency (branch-ownership serialization) ──────────
   section("#265 repo-lock concurrency");
-  const lockDir265 = join(homedir(), ".pi", "agent", "locks");
+  const lockDir265 = lockDir();
+  mkdirSync(lockDir265, { recursive: true });
   const lockPathFor = (key: string) => join(lockDir265, `${createHash("sha1").update(key).digest("hex")}.lock`);
+
+  await test("#4413 lock isolation: suite lockDir resolves to per-run temp dir, never live ~/.pi/agent/locks", () => {
+    equal(lockDir265, TEST_LOCKS_DIR, `expected isolated lockDir ${TEST_LOCKS_DIR}, got ${lockDir265}`);
+    ok(lockDir265 !== join(homedir(), ".pi", "agent", "locks"), "must never target live ~/.pi/agent/locks");
+  });
 
   await test("foreign contention → session skips with warn (never force-switches)", async () => {
     const s = makeStranded();
@@ -491,11 +508,16 @@ async function main() {
 
   await test("dead-pid stale lock → stolen, recovery proceeds", async () => {
     const s = makeStranded();
-    writeFileSync(lockPathFor(repoKey(s.repo)), JSON.stringify({ pid: 4194303, startedAt: Date.now() - 60_000 }));
-    const lines = await runSession(s.repo, { mode: "auto" });
-    ok(lines.some(l => l.includes("stranded checkout recovered")),
-      `expected recovery after stale-steal, got: ${lines.join("\n")}`);
-    equal(git(s.repo, "branch --show-current").trim(), "main");
+    const lp = lockPathFor(repoKey(s.repo));
+    try {
+      writeFileSync(lp, JSON.stringify({ pid: 4194303, startedAt: Date.now() - 60_000 }));
+      const lines = await runSession(s.repo, { mode: "auto" });
+      ok(lines.some(l => l.includes("stranded checkout recovered")),
+        `expected recovery after stale-steal, got: ${lines.join("\n")}`);
+      equal(git(s.repo, "branch --show-current").trim(), "main");
+    } finally {
+      rmSync(lp, { force: true });
+    }
   });
 
   await test("same-pid re-entrant: session-held lock never self-skips recovery", async () => {
