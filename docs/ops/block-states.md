@@ -208,6 +208,8 @@ head         0   the record is bound to the CURRENT head
 carry        0   the reviewed DIFF is unchanged → carry it, do NOT re-review
 carry-patch  6   the RENDERED diff moved, the reviewed PATCH is byte-identical (rebase/base-move)
                  → RE-RECORD at the current head and do NOT run a review cycle (#1377)
+carry-code   6   only the COMMENT/DOCSTRING surface moved (.py/.sh); the executable code is
+                 identical → RE-RECORD at the current head, do NOT re-review (#4384)
 fresh        1   the DIFF changed → a fresh review is genuinely owed
 red-surface  7   the judged sha is red and not base-owned → fix/re-run, NOT a re-review
 red-base-owned 0 the reds all reproduce on the base → nothing owed

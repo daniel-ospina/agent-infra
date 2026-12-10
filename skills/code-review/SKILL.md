@@ -1767,6 +1767,9 @@ fi
   ~/.pi/agent/scripts/record-review.sh --check-carry <pr> <owner/repo>
   #   carry        0  the gate carries the record as-is → land it
   #   carry-patch  6  the RENDERED diff moved, the PATCH did not → RE-RECORD, do not review
+  #   carry-code   6  only the COMMENT surface moved (`.py`/`.sh` comments/docstrings; the CODE is
+  #                   identical) → RE-RECORD, do not review. ⛔ comment text is SKIPPED, not
+  #                   compared, so a contract documented in a comment is carried unreviewed (#4384)
   #   fresh        1  the patch changed → a review really is owed
   ```
 

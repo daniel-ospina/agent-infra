@@ -721,7 +721,7 @@ scripts/record-review.sh --check-carry <pr> <owner/repo>   # prints: <verdict> T
 ```
 
 ⚠️ **The verdicts are not three, and THREE of them cost you a review cycle if you misread them** (`carry-patch`,
-`nodigest`, `unreadable`). The columns are **not uniform** — `norecord`/`nodigest` print `-` in column 2, and
+`carry-code`, `nodigest`, `unreadable` — four, and only `unreadable` is a RETRY). The columns are **not uniform** — `norecord`/`nodigest` print `-` in column 2, and
 `unreadable` prints the **fetch status** in column 3 instead of a digest — so **branch on the verdict, never parse the
 columns**. Read all of
 them off the tool's own output/exit code — never off this table alone, and never off "it looks stale":
@@ -731,6 +731,7 @@ them off the tool's own output/exit code — never off this table alone, and nev
 | `head` | bound to the CURRENT head | ✅ land it |
 | `carry` | the reviewed **DIFF is unchanged** — only the base moved | ✅ the gate carries it — land, do not re-review |
 | `carry-patch` | the reviewed **PATCH is byte-identical** but the rendered diff moved (a rebase/base move). The gate will NOT carry it as-is | ⚠️ **re-record at the current head — do NOT run a review cycle** |
+| `carry-code` | (#4384) only the **comment/docstring surface** moved — `code_identity_carry` proved the executable code of every changed `.py`/`.sh` file identical. The gate will NOT carry the record as-is | ⚠️ **re-record at the current head — do NOT run a review cycle** |
 | `nodigest` | the record carries no usable diff digest (legacy, or minted during a degraded read) | ⚠️ re-record at the current head — that is a **CARRY, not a fresh review** |
 | `fresh` | **the DIFF CHANGED** — the record does not cover what would merge | ⛔ run a review, or drop it from the batch |
 | `norecord` | no record in **this box's** store | ⛔ a review — **but take the cheaper paths the tool prints first**: `scripts/registry-sync.sh pull` (it may have run on another box) and `record-review.sh --recover-body <pr> <owner/repo>` (the PR body carries a signed marker). An absence here is **not** evidence no review happened |
@@ -739,8 +740,9 @@ them off the tool's own output/exit code — never off this table alone, and nev
 | `red-base-owned` | the head is RED but **every red group also reproduces on the base** (#3440) — the groups are **named** on stderr | ⚠️ the record **does** cover the artifact, so no review is owed. **On a rail repo** the rail re-measures base reds against its own reproduction and that is the merge decision; **in gate mode nothing else verifies it**, so treat this as a *named residual*, not a green light. Never report the head as green — say which groups |
 | `surface-unknown` | the head's check surface **could not be READ** (#3440) — a refused API read, or no repo resolved to scope the query | ⚠️ **RETRY** — a failed read is its own answer, never a green one |
 
-`carry-patch`, `nodigest` and `unreadable` are the expensive mistakes: each one *looks* like "needs re-review" and
-isn't. `unreadable` in particular is a transient read failure, and a lane that re-reviews on it burns a full review
+`carry-patch`, `carry-code`, `nodigest` and `unreadable` are the expensive mistakes: each one *looks* like "needs re-review" and
+isn't. ⛔ `carry-code` compares the CODE only — comment text is skipped, not compared — so a change to a contract a
+tool documents in a comment is carried unreviewed (#4105's boundary, a named residual on #4384). `unreadable` in particular is a transient read failure, and a lane that re-reviews on it burns a full review
 cycle for nothing. **`red-surface` is the mirror-image mistake**: it *looks* like a reason to re-review, and it is
 not — a red build needs a fix or a re-run, and a review of a red tree tells you nothing about the tree.
 

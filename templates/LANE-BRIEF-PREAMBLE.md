@@ -364,6 +364,9 @@ read its exit code, because it already answers this question with three arms:
   6  carry-patch  the RENDERED diff moved but the reviewed PATCH is the same → RE-RECORD at the current head
   6  carry-code   only code-identity-exempt lines moved (`.py`/`.sh` comments, docstrings, blank lines):
                   the CODE is identical → RE-RECORD at the current head, never re-review
+                  ⛔ comment text is SKIPPED, not compared: a contract a tool documents in a comment
+                  (a `.sh` usage header is the common case) is carried UNREVIEWED — named residual
+                  on `#4384`, not a guarantee this answer makes
   4  norecord     no record for this PR/repo     → there is nothing to carry; a FRESH mint needs a reviewer
 ```
 
