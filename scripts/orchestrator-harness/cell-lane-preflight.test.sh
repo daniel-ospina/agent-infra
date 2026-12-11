@@ -774,5 +774,76 @@ run_gate_cell "$WORK/a32" 20 CELL_PREFLIGHT_REPO="$WORK/a32/repo" CELL_PREFLIGHT
 assert_has "A32 ...reported as unmeasured" "behind=unknown" "$OUT"
 assert_has "A32 ...after exactly ONE attempt (the retry is scoped to the lock race)" "fetch_attempts=1" "$OUT"
 
+# ── A33–A37: #2833 Track 2 unanimous deterministic box-network refusal & degraded WARN ──────────
+mk_net_stub() {
+  local d="$1" body="$2"
+  mkdir -p "$d/bin"
+  cat > "$d/bin/pi" <<EOF
+#!/usr/bin/env bash
+[ "\${1:-}" = "--version" ] && { echo "pi 1.0.0"; exit 0; }
+$body
+EOF
+  chmod +x "$d/bin/pi"
+}
+
+# A33 — unanimous DNS ENOTFOUND across all attempts -> why=box-network net_class=dns net_code=ENOTFOUND
+mk_net_stub "$WORK/a33" '
+echo "[http-pool-hygiene] installed"
+echo "[http-pool-hygiene] transport-error class=dns code=ENOTFOUND host=api.deepseek.com (not retried)"
+echo "[http-pool-hygiene] summary status=installed intercepted=1 rotations=0 dns_errors=1 tls_errors=0 last_net_err=dns:ENOTFOUND recovered=0"
+exit 1'
+make_keys "$WORK/a33"
+run_gate_cell "$WORK/a33" 10 PATH="$WORK/a33/bin:$PATH"
+[ "$RC" -eq 3 ] && ok "A33 unanimous DNS ENOTFOUND refuses with exit 3" || bad "A33 expected exit 3, got $RC: $OUT"
+assert_has "A33 emits why=box-network" "why=box-network" "$OUT"
+assert_has "A33 names net_class=dns" "net_class=dns" "$OUT"
+assert_has "A33 names net_code=ENOTFOUND" "net_code=ENOTFOUND" "$OUT"
+
+# A34 — unanimous TLS failure even when killed at bound (A_KILLED=1 skips exit footer!) -> why=box-network
+mk_net_stub "$WORK/a34" '
+echo "[http-pool-hygiene] transport-error class=tls code=DEPTH_ZERO_SELF_SIGNED_CERT host=api.deepseek.com (not retried)"
+sleep 10'
+make_keys "$WORK/a34"
+run_gate_cell "$WORK/a34" 1 PATH="$WORK/a34/bin:$PATH"
+[ "$RC" -eq 3 ] && ok "A34 unanimous TLS on killed attempt (A_KILLED=1) refuses with exit 3" || bad "A34 expected exit 3, got $RC: $OUT"
+assert_has "A34 emits why=box-network even without exit summary" "why=box-network" "$OUT"
+assert_has "A34 names net_class=tls" "net_class=tls" "$OUT"
+
+# A35 — NON-unanimous (attempt 1 DNS, attempt 2 plain fast exit without DNS) -> stays why=no-answer
+mk_net_stub "$WORK/a35" '
+cntf="'"$WORK/a35"'/cnt"
+n=$(cat "$cntf" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" >"$cntf"
+if [ "$n" -eq 1 ]; then
+  echo "[http-pool-hygiene] transport-error class=dns code=ENOTFOUND host=api.deepseek.com (not retried)"
+fi
+exit 1'
+make_keys "$WORK/a35"
+run_gate_cell "$WORK/a35" 10 PATH="$WORK/a35/bin:$PATH"
+[ "$RC" -eq 3 ] && ok "A35 non-unanimous attempt mix exits 3" || bad "A35 expected exit 3, got $RC: $OUT"
+assert_has "A35 falls through to why=no-answer (never box-network unless unanimous)" "why=no-answer" "$OUT"
+assert_not_has "A35 does NOT emit why=box-network" "why=box-network" "$OUT"
+
+# A36 — transient EAI_AGAIN on attempt 1 + backoff + recovery on attempt 2 -> ok (exit 0)
+mk_net_stub "$WORK/a36" '
+cntf="'"$WORK/a36"'/cnt"
+n=$(cat "$cntf" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" >"$cntf"
+if [ "$n" -eq 1 ]; then
+  echo "[http-pool-hygiene] transport-error class=dns code=EAI_AGAIN host=api.deepseek.com (not retried)"
+  exit 1
+fi
+echo "PF_OK_4f2c"
+exit 0'
+make_keys "$WORK/a36"
+run_gate_cell "$WORK/a36" 10 CELL_PREFLIGHT_EAI_AGAIN_BACKOFF_S=1 PATH="$WORK/a36/bin:$PATH"
+[ "$RC" -eq 0 ] && ok "A36 transient EAI_AGAIN recovers on attempt 2 -> exit 0" || bad "A36 expected exit 0, got $RC: $OUT"
+assert_has "A36 emits LANE_CAPABILITY=ok" "LANE_CAPABILITY=ok" "$OUT"
+
+# A37 — why=no-answer with http-pool-hygiene absent emits degraded WARN on stderr
+mk_net_stub "$WORK/a37" 'echo "silent fail"; exit 1'
+make_keys "$WORK/a37"
+A37_ERR="$(CELL_HOME="$WORK/a37" HOME="$WORK/a37" PATH="$WORK/a37/bin:$PATH" \
+  bash "$SCRIPT" --keys "$WORK/a37/keys.env" --bound 10 --attempts 2 2>&1 >/dev/null || true)"
+assert_has "A37 emits degraded WARN on stderr when hygiene absent" "WARN why=no-answer with http-pool-hygiene=absent" "$A37_ERR"
+
 printf '\ncell-lane-preflight: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
