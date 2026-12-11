@@ -694,9 +694,15 @@ except ET.ParseError as e:
 
 # unit_is_armed — 0 when the INSTALLED artifact carries `--apply`, 1 when it carries none, 2 when it
 # cannot be read. The installment's own mode, not the record's: see check_status_record.
+# unit_path — the installed artifact this target owns (one derivation, so the reader and the refusal
+# message can never name two different files).
+unit_path() {
+    if [ "$TARGET" = "launchd" ]; then printf '%s' "$UNIT_DIR/$LABEL.plist"; else printf '%s' "$UNIT_DIR/$UNIT_NAME.service"; fi
+}
+
 unit_is_armed() {
     local f line
-    if [ "$TARGET" = "launchd" ]; then f="$UNIT_DIR/$LABEL.plist"; else f="$UNIT_DIR/$UNIT_NAME.service"; fi
+    f="$(unit_path)"
     [ -r "$f" ] || return 2
     # ⛔ PARSE THE LINE THAT DECIDES, NOT THE WHOLE FILE (review round 2): both artifacts DOCUMENT
     # `--apply` in their headers, so a substring test over the file certifies a DISARMED unit as armed on
@@ -725,7 +731,7 @@ status_kv() { # <key>
 # green; ANY other value — including one this script has never heard of — is RED.
 STALE_SECONDS=7200
 check_status_record() {
-    local epoch at rc ok mode detail age now
+    local epoch at rc ok mode detail age now armed_rc
     if [ ! -f "$STATUS_FILE" ] || [ ! -s "$STATUS_FILE" ]; then
         log_line "status=never"
         # ⛔ `status=never` IS BENIGN ONLY WHEN THE SCHEDULER SAYS NOTHING IS WRONG. A fresh install has
@@ -772,11 +778,15 @@ check_status_record() {
     # diagnosing one container by hand writes `mode=dry-run` into the record of a perfectly armed box —
     # a record-based verdict then fails `--status` and `cloud-cell-bringup.sh` refuses the cell for up
     # to the staleness bound. The installed artifact answers what the SCHEDULE will do.
-    unit_is_armed
-    case "$?" in
+    unit_is_armed; armed_rc=$?
+    case "$armed_rc" in
         0) : ;;
         1) err "the installed unit is DISARMED (no --apply in it): the schedule will reap NOTHING until it is re-armed — bash $0 --install"; return 1 ;;
-        *) : ;;    # unreadable artifact: the installed=/loaded= checks above already refuse that
+        # ⛔ "PRESENT BUT UNREADABLE" IS NOT "ARMED" (review round 3). The installed=/loaded= checks
+        # above refuse an ABSENT artifact, and on launchd `loaded=yes` comes from `systemctl`/`launchctl`
+        # output that never reads the plist body — so swallowing this arm certified an unreadable unit as
+        # armed, turning the one signal this verb exists to sharpen into a green.
+        *) err "the installed unit exists but cannot be READ ($(unit_path)) — cannot tell whether it is armed, which is not the same as armed; fix its permissions or re-run $0 --install"; return 1 ;;
     esac
     log_line "pass=ok"
     return 0

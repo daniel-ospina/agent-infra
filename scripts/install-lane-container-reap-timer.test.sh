@@ -252,6 +252,18 @@ RUN --status
 assert_eq "$RC" 1 "T2b a DISARMED unit is a failure, not pass=ok"
 assert_contains "$OUT" 'DISARMED' "T2b …and it says the unit is disarmed"
 mv -f "$SVC.armed" "$SVC"
+# ⛔ "PRESENT BUT UNREADABLE" IS NOT "ARMED" (review round 3): an absent artifact is refused by the
+# installed= check, but a unit that exists and cannot be read was certified as armed — a green on the
+# one signal this verb exists to sharpen.
+if [ "$(id -u)" != 0 ]; then
+    write_record "$(date +%s)" 0
+    chmod 000 "$SVC"
+    RUN --status
+    chmod 644 "$SVC"
+    assert_eq "$RC" 1 "T2b an installed unit that cannot be READ is a failure, not 'armed'"
+    assert_contains "$OUT" 'cannot be READ' "T2b …and it says the unit is unreadable"
+    rm -f "$STATUS"
+fi
 rm -f "$STATUS.bak"
 # ⛔ AND THE FIXTURE IS RESTORED: a record left behind would make the LATER blocks' "no pass has
 # completed yet" arms read a record instead of an absent one (measured — T3b red for it).

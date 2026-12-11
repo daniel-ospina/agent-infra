@@ -117,6 +117,13 @@ case " $* " in
             printf 'Error: No such object: %s\n' "$name" >&2; exit 1
         fi
     fi
+    # ⛔ A SUCCESSFUL INSPECT THAT WARNS ON STDERR. Canonical shape: `Error loading config file:
+    # ~/.docker/config.json: permission denied`, printed for every subcommand when the unit's derived
+    # HOME differs from the account that created that file. If stderr is merged into the VALUE the pass
+    # abstains — removing nothing — for ever, on a healthy daemon.
+    if [ "${DOCKER_WARN:-0}" = 1 ]; then
+        printf 'WARNING: Error loading config file: /home/x/.docker/config.json: permission denied\n' >&2
+    fi
     if [ -n "${DOCKER_CREATED_MAP:-}" ] && [ -f "$DOCKER_CREATED_MAP" ]; then
         v="$(awk -F'\t' -v n="$name" '$1 == n { print $2; exit }' "$DOCKER_CREATED_MAP")"
         [ -n "$v" ] && { printf '%s\n' "$v"; exit 0; }
@@ -510,6 +517,18 @@ out="$(DOCKER_GONE=only1002-pg DOCKER_GONE_AFTER=1 DOCKER_CNT_DIR="$T/cnt" run_r
 has "$out" "GONE only1002-pg" "a container that vanished before the re-check is reported GONE"
 eq "$rc" "0" "…and that is not a failure either (rc=$rc)"
 eq "$(cat "$RM_LOG")" "" "nothing was removed (it was already gone)"
+
+# …and the VALUE still comes from stdout only, at BOTH sites, when the inspect merely WARNS.
+write_snap "$NOW" ok
+printf 'warn1005-pg\trunning\n' > "$T/docker.list"
+: > "$T/ps.fixture"
+: > "$RM_LOG"
+# ⛔ THE HOST CHAIN, NOT THE PINNED STUB: the stub `date` answers a number for ANY input, so a
+# multi-line (stderr-merged) value would still "parse" and the arm would pass over the defect.
+out="$(DOCKER_WARN=1 run_reaper_nodate --apply)"; rc=$?
+has "$out" "REMOVED warn1005-pg" "a warning on inspect's stderr does not stop the removal"
+eq "$rc" "0" "…and the pass still exits 0 (rc=$rc)"
+eq "$(cat "$RM_LOG")" "warn1005-pg" "…and the container really was removed"
 
 echo " N3. an UNPARSEABLE age ABSTAINS (loud), beside a parseable sibling that still reaps"
 # ⛔ THE HOST'S OWN CHAIN, NOT THE PINNED STUB: the stub `date` answers a number for ANY input, so it

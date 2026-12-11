@@ -765,9 +765,10 @@ _lock_take_stale() { # <path> -> 0 taken (path is free), 1 not stale / overtaken
     # Overtaken: the bytes we took are a LIVE holder's. Publish them back without clobbering, and keep
     # no copy of our own (a leftover `.reaped.$$` would be a second lock nobody reads).
     # ⛔ ONLY DISCARD OUR COPY ONCE THE PATH IS OCCUPIED AGAIN (review round 2, note): if the `ln` above
-    # ever failed on a FREE path, deleting `$moved` would destroy the live holder's last link. Unreachable
-    # today (`.reclaim` serialises reclaimers) — which is exactly why it costs one test to keep it true
-    # if that lock is ever removed.
+    # ever failed on a FREE path, deleting `$moved` would destroy the live holder's last link. This branch
+    # is UNREACHABLE today — `.reclaim` serialises reclaimers, and the `_lock_stale` verdict above already
+    # rejected a live holder before we ever `mv`'d — so the guard is DEFENSIVE, not pinned by an arm
+    # (review round 3 measured that no arm reaches it; the claim that one did has been removed).
     ln "$moved" "$path" 2>/dev/null
     [ -e "$path" ] && rm -f "$moved" 2>/dev/null
     return 1
@@ -872,6 +873,7 @@ remove_one() {
     # pass would abstain — and remove nothing — on every tick, forever, on a healthy daemon. The stderr
     # file exists solely to tell "GONE" from "unreadable".
     cierr="$(mktemp "${TMPDIR:-/tmp}/lce.XXXXXX")"
+    SCRATCH="$SCRATCH $cierr"
     cinspect="$(tb_timeout "$READ_TIMEOUT" "$DOCKER_BIN" inspect -f '{{.Created}}' "$name" 2>"$cierr")"; irc=$?
     ccreated="$cinspect"
     if [ "$irc" != 0 ] && grep -qiE 'no such (object|container)' "$cierr" 2>/dev/null; then
@@ -1044,7 +1046,10 @@ main() {
     pstable="$(mktemp "${TMPDIR:-/tmp}/lcp.XXXXXX")"
     wtfile="$(mktemp "${TMPDIR:-/tmp}/lcw.XXXXXX")"
     snap="$(mktemp "${TMPDIR:-/tmp}/lcg.XXXXXX")"
-    SCRATCH="$SCRATCH $dlist $raw $self $pstable $wtfile $snap"
+    # ⛔ THE PER-PROBE STDERR FILES ARE REGISTERED TOO (review round 3): a pass killed mid-loop must not
+    # leave `lcd.<rand>.err` behind while the trap removes its siblings — one file per TimeoutStartSec
+    # kill, on an hourly clock.
+    SCRATCH="$SCRATCH $dlist $dlist.err $raw $self $pstable $wtfile $snap"
 
     if ! docker_list "$dlist"; then
         printf '%s: CANNOT-VERIFY — docker ps could not be read; nothing was judged\n' "$SCRIPT_NAME"
