@@ -1865,13 +1865,60 @@ wt_table() {
   # Records. A terminal record is resolved by its TERMINAL ID first (the only handle the surface
   # grammar has), then by the workspace name (the layout grammar, and records predating the id).
   # An unreadable probe is UNKNOWN — never dead: see the polarity rule in the header.
+  # Remote-cell workers (#4066): batch liveness queries per unique VM (O(VMs), not O(workers)),
+  # failing closed to `unknown` whenever crd_remote_alive_table is absent or the VM is unreadable.
+  local _rc_vms="" _rc_table="" _rc_vm _rc_rname _rc_names _rc_out _rc_k _rc_v _rc_f _rc_n _rc_kind
+  for _rc_f in "$dir"/worker-*; do
+    [ -f "$_rc_f" ] || continue
+    _rc_n="${_rc_f##*/worker-}"
+    case "$_rc_n" in ''|*[!A-Za-z0-9-]*) continue ;; esac
+    _rc_kind="$(sed -n 's/^kind=//p' "$_rc_f" 2>/dev/null | head -1)"
+    [ "$_rc_kind" = "remote-cell" ] || continue
+    _rc_vm="$(sed -n 's/^vm=//p' "$_rc_f" 2>/dev/null | head -1)"
+    [ -n "$_rc_vm" ] || continue
+    case " $_rc_vms " in *" $_rc_vm "*) ;; *) _rc_vms="${_rc_vms}${_rc_vms:+ }$_rc_vm" ;; esac
+  done
+  if [ -n "$_rc_vms" ] && declare -f crd_remote_alive_table >/dev/null 2>&1; then
+    for _rc_vm in $_rc_vms; do
+      _rc_names=""
+      for _rc_f in "$dir"/worker-*; do
+        [ -f "$_rc_f" ] || continue
+        _rc_n="${_rc_f##*/worker-}"
+        case "$_rc_n" in ''|*[!A-Za-z0-9-]*) continue ;; esac
+        [ "$(sed -n 's/^kind=//p' "$_rc_f" 2>/dev/null | head -1)" = "remote-cell" ] || continue
+        [ "$(sed -n 's/^vm=//p' "$_rc_f" 2>/dev/null | head -1)" = "$_rc_vm" ] || continue
+        _rc_rname="$(sed -n 's/^remote_name=//p' "$_rc_f" 2>/dev/null | head -1)"
+        [ -n "$_rc_rname" ] || _rc_rname="$_rc_n"
+        _rc_names="${_rc_names}${_rc_names:+ }$_rc_rname"
+      done
+      [ -n "$_rc_names" ] || continue
+      if _rc_out="$(crd_remote_alive_table "$_rc_vm" "$_rc_names" 2>/dev/null)"; then
+        for _rc_f in "$dir"/worker-*; do
+          [ -f "$_rc_f" ] || continue
+          _rc_n="${_rc_f##*/worker-}"
+          case "$_rc_n" in ''|*[!A-Za-z0-9-]*) continue ;; esac
+          [ "$(sed -n 's/^kind=//p' "$_rc_f" 2>/dev/null | head -1)" = "remote-cell" ] || continue
+          [ "$(sed -n 's/^vm=//p' "$_rc_f" 2>/dev/null | head -1)" = "$_rc_vm" ] || continue
+          _rc_rname="$(sed -n 's/^remote_name=//p' "$_rc_f" 2>/dev/null | head -1)"
+          [ -n "$_rc_rname" ] || _rc_rname="$_rc_n"
+          _rc_v="$(awk -F'\t' -v n="$_rc_rname" '$1==n{print $2; exit}' <<<"$_rc_out")"
+          case "$_rc_v" in alive|dead) ;; *) _rc_v=unknown ;; esac
+          _rc_table="${_rc_table}${_rc_n}	${_rc_v}
+"
+        done
+      fi
+    done
+  fi
   for f in "$dir"/worker-*; do
     [ -f "$f" ] || continue
     name="${f##*/worker-}"
     case "$name" in ''|*[!A-Za-z0-9-]*) continue ;; esac
     kind="$(sed -n 's/^kind=//p' "$f" 2>/dev/null | head -1)"
     id="$(sed -n 's/^id=//p' "$f" 2>/dev/null | head -1)"
-    if [ "$kind" = "tmux" ]; then
+    if [ "$kind" = "remote-cell" ]; then
+      st="$(awk -F'\t' -v n="$name" '$1==n{print $2; exit}' <<<"$_rc_table")"
+      case "$st" in alive|dead) : ;; *) st=unknown ;; esac
+    elif [ "$kind" = "tmux" ]; then
       if [ "$nrc" -ne 0 ]; then st=unknown
       # ⛔ HERE-STRING, NOT A PIPE (scripts/check-no-sigpipe-grep.sh): `producer | grep -q` lets grep
       # exit on first match, the producer takes SIGPIPE, and under `pipefail` a MATCH then reads as a
@@ -2082,6 +2129,26 @@ wt_spawn() { # wt_spawn <name> <cwd> <command...>  -> 0 spawned, 1 not spawned (
   name="$1"; cwd="$2"; shift 2; cmd="$*"
   wt_name_ok "$name" || { wt_warn "refusing a worker name with anything but [A-Za-z0-9-]: '$name'"; return 1; }
   dir="$(wt_dir)"
+  # Cloud-cell-first remote dispatch hook (#4066):
+  #   rc 0 -> dispatched remotely; rc 2 -> try local ONLY if WT_LOCAL_FALLBACK_OK_FN returns 0;
+  #   any other rc or unset/failing fallback predicate -> fail-closed rc 1.
+  if [ -n "${WT_REMOTE_DISPATCH_FN:-}" ] && declare -f "$WT_REMOTE_DISPATCH_FN" >/dev/null 2>&1; then
+    local _wt_rrc=0
+    "$WT_REMOTE_DISPATCH_FN" "$name" "$cwd" "$cmd" || _wt_rrc=$?
+    if [ "$_wt_rrc" -eq 0 ]; then
+      return 0
+    elif [ "$_wt_rrc" -eq 2 ]; then
+      if [ -n "${WT_LOCAL_FALLBACK_OK_FN:-}" ] && declare -f "$WT_LOCAL_FALLBACK_OK_FN" >/dev/null 2>&1 && "$WT_LOCAL_FALLBACK_OK_FN"; then
+        :
+      else
+        wt_warn "REFUSED $name: all cloud cells unavailable/failed and local Mac fallback is ineligible (${WT_LOCAL_FALLBACK_OK_FN:-<unset>})"
+        return 1
+      fi
+    else
+      wt_warn "REFUSED $name: remote dispatch hook $WT_REMOTE_DISPATCH_FN refused (rc=$_wt_rrc)"
+      return 1
+    fi
+  fi
   kind="$(wt_launcher)"
   case "$kind" in
     none)
@@ -2578,6 +2645,18 @@ wt_close() {
   # next candidate rebuilt it. It cannot make a read stale in either direction, because an entry written
   # before the close is still dropped before the read that would judge the close.
   case "$kind" in
+    remote-cell)
+      local _rc_vm _rc_rname
+      _rc_vm="$(sed -n 's/^vm=//p' "$f" 2>/dev/null | head -1)"
+      _rc_rname="$(sed -n 's/^remote_name=//p' "$f" 2>/dev/null | head -1)"
+      [ -n "$_rc_rname" ] || _rc_rname="$name"
+      if [ -z "$_rc_vm" ] || ! declare -f crd_remote_close >/dev/null 2>&1; then
+        return 1
+      fi
+      if ! crd_remote_close "$_rc_vm" "$_rc_rname"; then
+        return 1
+      fi
+      ;;
     terminal)
       [ -n "$id" ] && cmux terminal close "$id" >/dev/null 2>&1
       [ -n "$ws" ] && cmux workspace rm "$ws" >/dev/null 2>&1
@@ -2611,6 +2690,6 @@ wt_close() {
   if wt_alive "$name"; then
     return 1
   fi
-  rm -f "$f" "$dir/env-$name.sh" "$dir/run-$name.sh" 2>/dev/null || true
+  rm -f "$f" "$f.manifest" "$dir/env-$name.sh" "$dir/run-$name.sh" 2>/dev/null || true
   return 0
 }
