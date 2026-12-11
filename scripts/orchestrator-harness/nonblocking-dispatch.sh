@@ -422,9 +422,14 @@ cd "$WT" || exit 2
   # second reading here, which could disagree with the `[wip] end` line already in the lane's log.
   # TOLERANT ON PURPOSE: an `$O/spawn-gate.sh` older than #2834 sets none of these, and a missing
   # field must degrade to an absent field, never to a crash in a worker's exit path.
-  printf 'rc=%s\ncap=%s\ntree=%s\nrescue=%s\nref=%s\nunpushed=%s\n' \
-    "$rc" "${AGENT_CAP_HIT:-0}" "${LANE_END_TREE:-}" "${LANE_END_RESCUE:-}" \
-    "${LANE_END_REF:-}" "${LANE_END_UNPUSHED:-0}" > "$ENDF"
+  {
+    printf 'rc=%s\ncap=%s\ntree=%s\nrescue=%s\nref=%s\nunpushed=%s\n' \
+      "$rc" "${AGENT_CAP_HIT:-0}" "${LANE_END_TREE:-}" "${LANE_END_RESCUE:-}" \
+      "${LANE_END_REF:-}" "${LANE_END_UNPUSHED:-0}"
+    if [ "${LANE_TRANSPORT_DEATH:-0}" = "1" ]; then
+      printf 'transport=%s\n' "${LANE_TRANSPORT_REASON:-unknown}"
+    fi
+  } > "$ENDF"
   echo "$rc" > "$RC"
 ) <&- &
 PID=$!
