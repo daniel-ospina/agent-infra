@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1796954147,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-4396-1796954147-p4029035-060c6d02",
+  "lease_until": 1796990747,
+  "pid": 4029035,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796954147,
+  "state": "RUNNING",
+  "tag": "fix-4396",
+  "worktree": "/home/cmux/worktrees/fix-4396"
+}
