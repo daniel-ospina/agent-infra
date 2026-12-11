@@ -1377,7 +1377,15 @@ do_status() {
         esac
     done
     if [ "$n" -le 0 ]; then
-        err "no actions.runner.*.service in $UNIT_DIR — there is no runner unit on this box for the containment to apply to"
+        # ⛔ THIS IS rc=1, NOT A NOTE (#4428 review). The question `--status` answers is "is the
+        # containment IN FORCE on this box", and an empty runner population is not a yes: no drop-in can
+        # exist, no slice can own anything, and a `--unit-dir` that is merely MIS-SET (units migrated to
+        # another directory) reads exactly like a healthy box. `apply_dropins` already refuses the same
+        # population outright; a read-only verb that answers green where the mutating verb refuses is the
+        # false-PASS shape this installer exists to remove. "Nothing to contain" is not "contained".
+        err "no actions.runner.*.service in $UNIT_DIR — there is no runner unit on this box for the containment to apply to, so this is NOT a 'contained' answer"
+        err "  (if runners ARE installed here, $UNIT_DIR is not where their units live — check --unit-dir)"
+        rc=1
     fi
     log_line "--- cgroup v2 capability (an INERT ceiling is named, not assumed) ---"
     ctrls=""

@@ -53,7 +53,7 @@ WHY THE PROTECTED SET IS COMPUTED BEFORE ANY ORPHAN IS SELECTED
       live `RunnerService.js` beneath it, so it looks EXACTLY like a leaked job root. It is not — it
       is the runner's own supervision chain, and the only thing that distinguishes it is that
       something below it is alive;
-    * every readable `MainPID=` from the `actions.runner.*.service` units on this box;
+    * (there is no `MainPID=` arm: it is a runtime property, not a directive — see `protected_pids`);
     * `config.sh` / `svc.sh` / `update.sh` (a registration or self-update in flight) and anything
       under a slot's `_update`;
     * `Runner.PluginHost` ONLY while its own `Runner.Worker` is alive (an ancestor of it is a live
@@ -94,7 +94,7 @@ BLIND SPOTS — a green run is not "the box is clean"
     and no starttime to reason from, so it can neither be reaped nor counted.
   * A unit whose text cannot be read or parsed is SKIPPED, and the skip is counted and printed. The
     protective consequence is nil (every live listener/worker is protected by process identity
-    regardless), but that unit's slot and `MainPID` are unknown, which can only cause SPARING.
+    regardless), but that unit's slot is unknown, which can only cause SPARING.
   * macOS has no `/proc`, so this tool is Linux-only in its live form. The `--signal-log` seam exists
     so the whole decision path can still be exercised (and tested) on a host with no `/proc`.
 
@@ -473,12 +473,14 @@ class Unit:
     """One installed `actions.runner.*.service`, reduced to the two facts this tool needs.
 
     `slot` is None when neither `WorkingDirectory=` nor `ExecStart=` names an absolute path — the unit
-    still protects its `MainPID`, it just cannot map a cgroup segment to a directory.
+    then cannot map a cgroup segment to a directory, which can only cause SPARING (an unmapped slot is
+    never reaped). ⛔ There is deliberately no `main_pid` here: `MainPID` is a systemd RUNTIME property,
+    never a `[Service]` directive, so reading it out of the unit file is a dead arm — see
+    `protected_pids`'s group (b) note.
     """
 
     name: str
     slot: str | None
-    main_pid: int | None
 
 
 def slot_globs(home: str | None) -> list[str]:
@@ -546,8 +548,8 @@ def load_units(ctx: "Context") -> tuple[list[Unit], list[str]]:
     try:
         names = sorted(os.listdir(ctx.unit_dir))
     except OSError as exc:
-        notes.append(f"unit-dir={ctx.unit_dir} unreadable ({exc.strerror or exc}) — no MainPID and "
-                     f"no unit→slot mapping from it this pass")
+        notes.append(f"unit-dir={ctx.unit_dir} unreadable ({exc.strerror or exc}) — no unit→slot "
+                     f"mapping from it this pass")
         return units, notes
     pattern = re.compile("^" + re.escape(UNIT_GLOB).replace(r"\*", ".*") + "$")
     for name in names:
@@ -556,7 +558,7 @@ def load_units(ctx: "Context") -> tuple[list[Unit], list[str]]:
         path = os.path.join(ctx.unit_dir, name)
         text = _read_text(path)
         if text is None:
-            notes.append(f"unit={name} unreadable — skipped (its slot and MainPID are unknown)")
+            notes.append(f"unit={name} unreadable — skipped (its slot is unknown)")
             continue
         workdir, argv0 = parse_unit_text(text)
         slot = None
@@ -565,17 +567,10 @@ def load_units(ctx: "Context") -> tuple[list[Unit], list[str]]:
                 continue
             slot = real(candidate)
             break
-        main_pid = None
-        for line in text.splitlines():
-            if line.strip().startswith("MainPID="):
-                raw = _strip_directive(line.strip()[len("MainPID="):])
-                if raw.isdigit() and int(raw) > 0:
-                    main_pid = int(raw)
-                break
         if slot is None:
             notes.append(f"unit={name} has no usable WorkingDirectory=/ExecStart= — its cgroup is "
                          f"attributable to no slot (tier 1 then means 'some slot')")
-        units.append(Unit(name=name, slot=slot, main_pid=main_pid))
+        units.append(Unit(name=name, slot=slot))
     return units, notes
 
 
@@ -643,14 +638,30 @@ def kind_of_path(path: str | None) -> tuple[str | None, str | None]:
 
 
 def match_slot(path: str | None, slots: set[str]) -> str | None:
-    """Which discovered slot `path` lies in, on whole components. None when it lies in none."""
+    """Which discovered slot `path` lies in, on whole components. None when it lies in none.
+
+    ⛔ THE **MOST SPECIFIC** MATCH WINS, AND THAT IS A SAFETY PROPERTY, NOT TIDINESS (#4428 review).
+    `slots` is a SET, so "the first slot that contains this path" was decided by hash iteration order:
+    `STATIC_SLOT_GLOBS` deliberately discovers both `<root>*` and `<root>/*`, so a nested install
+    (`/opt/actions-runner` plus `/opt/actions-runner/runner-1`) has TWO slots that contain a worker's
+    binary. Which one was returned then depended on `PYTHONHASHSEED` — measured: the identical fake
+    `/proc` and unit map produced `0 root(s) … clean` on seeds 0/1/3 and `1 root(s) … reaped` on seed
+    7, i.e. the same input spared or destroyed the same pids depending on an interpreter detail.
+    The mechanism is that `identify()` keys a worker under the answer, while ownership keys the
+    CANDIDATE by its unit's slot or its exact `_work` root — so a worker filed under the OUTER slot is
+    invisible to `blocks_reap`'s "an older active worker spares this root" test, which then silently
+    does not fire.
+
+    Longest prefix is the only answer that makes the two agree: a worker physically inside `<inner>`
+    is filed under `<inner>`, which is the slot the unit and the `_work` path also name.
+    """
     if not path:
         return None
     rp = real(path)
-    for slot in slots:
-        if under(rp, slot):
-            return slot
-    return None
+    hits = [slot for slot in slots if under(rp, slot)]
+    if not hits:
+        return None
+    return max(hits, key=len)
 
 
 @dataclass(frozen=True)
@@ -712,14 +723,14 @@ def cgroup_segments(text: str) -> list[str]:
 # ═══════════════════════════════════════════════════════════════════════════════════════════════
 # THE PROTECTED SET — computed ONCE, before any orphan is selected
 # ═══════════════════════════════════════════════════════════════════════════════════════════════
-def protected_pids(ctx: "Context", cen: Census, idents: dict[int, Identity],
-                   units: list[Unit]) -> frozenset[int]:
+def protected_pids(ctx: "Context", cen: Census,
+                   idents: dict[int, Identity]) -> frozenset[int]:
     """Every pid this tool must never signal, however orphaned it looks.
 
-    The ORDER of the four groups is the order of their measured cost when wrong: the runner's own
-    supervision chain first (killing it destroys a live job AND the runner), then the units' own
-    MainPIDs, then the admin scripts, then this process's own ancestry (self-preservation, so the
-    tool cannot be the first thing it kills).
+    The ORDER of the groups is the order of their measured cost when wrong: the runner's own
+    supervision chain first (killing it destroys a live job AND the runner), then the admin scripts,
+    then this process's own ancestry (self-preservation, so the tool cannot be the first thing it
+    kills).
 
     ⛔ THE ANCESTOR HALF IS NOT A REFINEMENT. A detached `run.sh` at `PPID == 1` is byte-for-byte the
     shape of a leaked job root — same parent, same age direction, same slot-owned paths. What
@@ -735,11 +746,17 @@ def protected_pids(ctx: "Context", cen: Census, idents: dict[int, Identity],
             protected.add(pid)
             protected.update(ancestors(pid, procs))
 
-    # (b) the units' own MainPIDs — the listener's pid as systemd knows it, which is authoritative
-    # even where the process is invisible to this uid's reads
-    for unit in units:
-        if unit.main_pid:
-            protected.add(unit.main_pid)
+    # (b) the units' own MainPIDs — REMOVED, and the removal is the fix (#4428 review). A `MainPID=`
+    # scan of the unit FILE can never find one: `MainPID` is a systemd RUNTIME property, reported by
+    # `systemctl show`, and is not a valid `[Service]` directive — measured against the four live
+    # `actions.runner.*.service` units on a runner host, whose text carries only Description/After/
+    # ExecStart/User/WorkingDirectory/KillMode/KillSignal/TimeoutStopSec/WantedBy. The arm was therefore
+    # DEAD, while the header and the carrier table advertised it as the fallback for a listener this uid
+    # cannot read — an inert protection claim, which is worse than no claim because a later reader would
+    # widen the ownership rules believing it was covered. ⛔ Do NOT re-add it from the file: if such a
+    # fallback is ever needed, read it with `systemctl show -p MainPID --value <unit>` and abstain on a
+    # failed read. What actually protects a listener is group (a) — its own process identity plus every
+    # ancestor to PID 1.
 
     # (c) a registration / service-install / self-update in flight, and anything staging an update
     for pid, proc in procs.items():
@@ -931,6 +948,9 @@ class Delivered:
         self.changed: list[int] = []
         self.gone: list[int] = []
         self.denied: list[int] = []
+        # True when the post-TERM re-walk could not be taken: see `reap`. It is a field of the DELIVERY
+        # because it is a fact about what this pass did and could not verify, not about the census.
+        self.rewalk_failed = False
 
 
 def send_one(ctx: "Context", pid: int, expect_start: int, sig: int) -> str:
@@ -978,8 +998,7 @@ def still_alive(ctx: "Context", pid: int, expect_start: int) -> bool:
     return state != "Z"
 
 
-def reap(ctx: "Context", cen: Census, plan: Plan,
-         units: list[Unit]) -> tuple[Delivered, list[int]]:
+def reap(ctx: "Context", cen: Census, plan: Plan) -> tuple[Delivered, list[int]]:
     """TERM the plan, RE-WALK what survived, KILL, and verify. Returns (deliveries, survivors)."""
     procs = cen.procs
     delivered = Delivered()
@@ -1012,15 +1031,24 @@ def reap(ctx: "Context", cen: Census, plan: Plan,
     if ctx.term_grace > 0 and wave:
         time.sleep(ctx.term_grace)
     fresh = None
+    rewalk_failed = False
     if wave:
         try:
             fresh = census(ctx)
         except CensusError:
-            fresh = None                  # the verification below still runs on the OLD census
+            # ⛔ THE RE-WALK IS THE ONLY THING THAT CATCHES A CHILD RESPAWNED DURING `--term-grace`, so
+            # "it raised, carry on" is not a benign degradation: the TERM wave has ALREADY been
+            # delivered, a new child may now be running, and `survivors` below only asks about pids we
+            # signalled — the child is neither signalled nor reported. The earlier comment here claimed
+            # "the verification below still runs on the OLD census", which is false: the OLD census
+            # cannot contain a process that did not exist when it was taken. So the pass records the
+            # fact and can no longer certify itself clean (see `rewalk_failed` in `main`).
+            fresh = None
+            rewalk_failed = True
     if fresh is not None and delivered.sent:
         fresh_procs = fresh.procs
         fresh_idents = {pid: identify(p, ctx.slots, ctx.unit_slot) for pid, p in fresh_procs.items()}
-        fresh_protected = protected_pids(ctx, fresh, fresh_idents, units)
+        fresh_protected = protected_pids(ctx, fresh, fresh_idents)
         kids = children_of(fresh_procs)
         seen: set[int] = set()
         for pid, starttime, _sig in list(delivered.sent):
@@ -1320,7 +1348,7 @@ def main() -> int:
               f"be known to be idle, so no orphan can be safely selected.", file=sys.stderr)
         return EXIT_CENSUS
 
-    protected = protected_pids(ctx, cen, idents, units)
+    protected = protected_pids(ctx, cen, idents)
     plan = plan_reap(ctx, cen, idents, protected, ctx.unit_slot)
 
     if ctx.dry_run:
@@ -1332,10 +1360,20 @@ def main() -> int:
         emit(ctx, plan, Delivered(), [], cen.container_excluded, notes, outcome, code)
         return code
 
-    delivered, survivors = reap(ctx, cen, plan, units)
+    delivered, survivors = reap(ctx, cen, plan)
+    if delivered.rewalk_failed:
+        notes.append(
+            "re-walk census FAILED after the TERM wave — a child that respawned during "
+            "--term-grace may be running and is NOT in this report, so this pass cannot certify "
+            "the tree clean")
     if survivors or delivered.denied:
         code = EXIT_SURVIVORS
         outcome = "survivors" if survivors else "permission-denied"
+    elif delivered.rewalk_failed:
+        # A census we could not take is exit 3, not 0: "could not measure" and "clean" are different
+        # answers, and the second is the one that gets a leak left in place for another 5 minutes.
+        code = EXIT_CENSUS
+        outcome = "rewalk-failed"
     else:
         code = EXIT_OK
         outcome = "reaped" if delivered.sent else "clean"

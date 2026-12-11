@@ -373,6 +373,51 @@ run "$T/does-not-exist" "$T/state4c" "$T/p4c.sig" --dry-run
 ck_rc 3 "$RC" "fail-closed: an unreadable --proc-root exits 3"
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════
+# SCENARIO 5 — NESTED SLOTS: the slot a worker is filed under must not depend on hash order
+# ═══════════════════════════════════════════════════════════════════════════════════════════════
+# ⛔ THIS IS THE ARM THAT PINS A SAFETY PROPERTY, NOT AN IMPLEMENTATION DETAIL (#4428 review, P1).
+# `STATIC_SLOT_GLOBS` deliberately discovers both `<root>*` and `<root>/*`, so a nested install
+# (`actions-runner` plus `actions-runner/inner`) yields TWO slots that both CONTAIN a worker's binary.
+# While `match_slot` returned "the first slot that contains this path" out of a SET, that answer came
+# from hash iteration order — so the same fake `/proc` reaped or spared the same pid depending on
+# `PYTHONHASHSEED` (measured: `0 root(s) … clean` on seeds 0/1/3, `1 root(s) … reaped` on seed 7).
+# The mechanism is that a worker filed under the OUTER slot is invisible to `blocks_reap`, which would
+# otherwise spare this root: a live worker that started BEFORE the candidate may be its ANCESTOR (a
+# descendant cannot predate its ancestor), so that candidate must not be reaped.
+# The assertion is on the DECISION and on SEED-INDEPENDENCE, never on how the match is computed.
+printf '\nscenario 5: nested slots — the same tree must decide the same way on any hash seed\n'
+S5="$T/p5"; mkroot "$S5"; init1 "$S5"
+NEST="$T/nest"
+OUTER="$NEST/actions-runner"; INNER="$OUTER/inner"
+mkslot "$OUTER"; mkslot "$INNER"
+mkunit o-r.outer "$OUTER"; mkunit o-r.inner "$INNER"
+# A LIVE worker inside the INNER slot, started 950 s ago — i.e. BEFORE the root below.
+mkpid "$S5" 51011 Runner.Worker R 1 950
+set_ids "$S5" 51011 '0::/system.slice/actions.runner.o-r.inner.service' \
+        "$INNER/_work/o/r" "$INNER/bin/Runner.Worker" "$INNER/bin/Runner.Worker" --job live
+# A reparented process, 900 s old — it started AFTER that worker, so it may be its DESCENDANT: SPARED.
+mkpid "$S5" 51012 bash R 1 900
+set_ids "$S5" 51012 '0::/user.slice/user-1000.slice/session-9.scope' "$INNER/_work/o/r" /bin/bash \
+        /bin/bash ./possible-child.sh
+seed_run() { # seed_run <seed> -> sets RC
+    PYTHONHASHSEED="$1" HOME="$THOME" PYTHONPATH="" "$PY" "$REAPER" --proc-root "$S5" \
+        --unit-dir "$UNITS" --state-dir "$T/state5" --signal-log "$T/p5.sig" \
+        --clock-ticks "$TICKS_PER_S" --dry-run >/dev/null 2>&1
+    RC=$?
+}
+# ⛔ A SEED SWEEP, NOT THREE HAPPY SEEDS. Which slot a set yields first depends on the hash of BOTH
+# strings AND on how many other slots the box contributes (a real runner host adds its own), so three
+# fixed seeds can agree by luck and the arm would pass over the defect. 32 seeds makes the probability
+# of that ~1e-10, and the failure line names every seed that flipped, so a red says what to look at.
+s5_bad=0; s5_flipped=""
+for s5_seed in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31; do
+    seed_run "$s5_seed"
+    [ "$RC" = 0 ] || { s5_bad=$((s5_bad + 1)); s5_flipped="$s5_flipped $s5_seed:$RC"; }
+done
+ck "$([ "$s5_bad" = 0 ] && echo 0 || echo 1)" \
+   "nested slots: the INNER slot's live worker spares the root on all 32 hash seeds${s5_flipped:+ (FLIPPED on:$s5_flipped)}"
+
+# ═══════════════════════════════════════════════════════════════════════════════════════════════
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 # ⛔ NEVER A VACUOUS PASS: a run in which no assertion executed reports success for nothing.
 if [ "$(( PASS + FAIL ))" -eq 0 ]; then
