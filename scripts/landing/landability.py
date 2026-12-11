@@ -115,8 +115,9 @@ def gh_bytes(args, cwd):
     uncaught exception here would exit 1 with a traceback — and would kill a whole
     bulk.py batch, since its per-row handler catches only this type.
     """
+    gh_bin = os.environ.get("AGENT_GH_REAL") or "gh"
     try:
-        return subprocess.run(["gh", *args], capture_output=True, cwd=cwd, input=None)
+        return subprocess.run([gh_bin, *args], capture_output=True, cwd=cwd, input=None)
     except OSError as exc:
         raise Failure(
             f"could not execute gh ({exc}) — is the GitHub CLI installed and on PATH?"

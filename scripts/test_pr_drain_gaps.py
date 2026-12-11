@@ -332,3 +332,93 @@ def test_landability_remote_hmac_record_fallback(monkeypatch, tmp_path):
         raise AssertionError("expected Failure when comment read fails")
     except land.Failure as exc:
         assert "could not read comments" in str(exc)
+
+
+def test_verify_admin_merge_evidence_review_gated_hmac(tmp_path):
+    """Verify verify-admin-merge-evidence.sh honors HMAC-signed review-gated merges ONLY for opted-in repos."""
+    import hashlib
+    import hmac
+    import os
+
+    key = "test-verify-gate-key"
+    repo = "daniel-ospina/tortoise"
+    head = "e" * 40
+    diff_h = "f" * 64
+    line = f"review recorded: reviews/15808.json verdict=clean @ {head} diff={diff_h} ({repo})"
+    sig = hmac.new(key.encode("utf-8"), line.encode("utf-8"), hashlib.sha256).hexdigest()
+    signed_clean = f"{line} sig={sig}"
+    forged_clean = f"{line} sig={'0' * 64}"
+
+    state_file = tmp_path / "stub_state.json"
+    gh_stub = tmp_path / "gh_stub.py"
+    gh_stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "st = json.loads(open(os.environ['STUB_STATE']).read())\n"
+        "args = sys.argv[1:]\n"
+        "if args[:2] == ['pr', 'view']:\n"
+        "    if '--jq' in args:\n"
+        "        q = args[args.index('--jq') + 1]\n"
+        "        if q == '.headRefOid':\n"
+        "            print(st['head']); sys.exit(0)\n"
+        "        print('0'); sys.exit(0)\n"
+        "    print(json.dumps({\n"
+        "        'state': 'OPEN', 'isDraft': False, 'headRefOid': st['head'],\n"
+        "        'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',\n"
+        "        'headRefName': 'feat/test', 'baseRefName': 'main', 'body': st['body'],\n"
+        "    })); sys.exit(0)\n"
+        "if args[:1] == ['api'] and '/pulls/' in args[1]:\n"
+        "    print('diff --git a/x.py b/x.py\\n--- a/x.py\\n+++ b/x.py\\n@@ -1 +1 @@\\n-a\\n+b'); sys.exit(0)\n"
+        "if args[:1] == ['api'] and '/comments' in args[1]:\n"
+        "    sys.exit(0)\n"
+        "if args[:1] == ['api'] and '/check-runs' in args[1]:\n"
+        "    for cr in st['checks']:\n"
+        "        print(json.dumps(cr))\n"
+        "    sys.exit(0)\n"
+        "sys.stderr.write(f'unexpected stub args: {args}\\n'); sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    gh_stub.chmod(0o755)
+    verifier = ROOT / "scripts" / "verify-admin-merge-evidence.sh"
+    base_env = {
+        **os.environ,
+        "AGENT_GH_REAL": str(gh_stub),
+        "STUB_STATE": str(state_file),
+        "AI_REVIEW_GATE_KEY": key,
+    }
+    base_env.pop("REVIEW_GATED_REPOS", None)
+
+    def run_v(body, checks, rg_repos=None, pr_head=head):
+        state_file.write_text(json.dumps({"head": pr_head, "body": body, "checks": checks}), encoding="utf-8")
+        env = dict(base_env)
+        if rg_repos is not None:
+            env["REVIEW_GATED_REPOS"] = rg_repos
+        return subprocess.run(
+            ["bash", str(verifier), "15808", "--repo", repo, "--head", head],
+            capture_output=True, text=True, env=env,
+        )
+
+    ok_checks = [
+        {"id": 1, "name": "surface-guard", "status": "completed", "conclusion": "success"},
+        {"id": 2, "name": "test (a)", "status": "completed", "conclusion": "failure"},
+    ]
+    bad_sg_checks = [
+        {"id": 1, "name": "surface-guard", "status": "completed", "conclusion": "failure"},
+    ]
+
+    # 1. Opt-out default (no REVIEW_GATED_REPOS) -> REFUSED.
+    assert run_v(signed_clean, ok_checks, rg_repos=None).returncode == 1
+    # 2. Different repo opted in -> REFUSED.
+    assert run_v(signed_clean, ok_checks, rg_repos="daniel-ospina/other").returncode == 1
+    # 3. Opted-in repo + valid HMAC clean review + surface-guard=success -> ALLOWED (exit 0).
+    res_ok = run_v(signed_clean, ok_checks, rg_repos="daniel-ospina/tortoise")
+    assert res_ok.returncode == 0, res_ok.stderr + res_ok.stdout
+    # 4. Opted-in repo + failing surface-guard -> REFUSED.
+    res_sg = run_v(signed_clean, bad_sg_checks, rg_repos="daniel-ospina/tortoise")
+    assert res_sg.returncode == 1 and "surface-guard" in res_sg.stderr
+    # 5. Opted-in repo + forged signature -> REFUSED.
+    res_forged = run_v(forged_clean, ok_checks, rg_repos="daniel-ospina/tortoise")
+    assert res_forged.returncode == 1
+    # 6. Opted-in repo + head mismatch -> REFUSED.
+    res_head = run_v(signed_clean, ok_checks, rg_repos="daniel-ospina/tortoise", pr_head="1" * 40)
+    assert res_head.returncode == 1

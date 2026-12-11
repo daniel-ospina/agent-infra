@@ -278,5 +278,83 @@ esac
 if [ "$count" -gt 0 ]; then
   exit 0
 fi
+
+# OVERRIDES: CI-parity certificate requirement for opt-in REVIEW_GATED_REPOS (owner ruling
+# 2026-12-10, agent-infra#4419/#4427). Live mode only (never --body-file): when $REPO is
+# listed in REVIEW_GATED_REPOS, delegate to the ONE cryptographic review-gated gate
+# (landability.check + batch-land.py::plan_rows(review_gated=True)), which requires an
+# HMAC-SHA256 verified AT/CARRY review attestation, measured checks, and a clear surface-guard.
+if [ -z "$BODY_FILE" ] && [ -n "${REVIEW_GATED_REPOS:-}" ]; then
+  rg_repo="$REPO"
+  if [ -z "$rg_repo" ]; then
+    rg_repo="$("$GH" repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)"
+  fi
+  rg_repo_l="$(printf '%s' "$rg_repo" | tr '[:upper:]' '[:lower:]')"
+  rg_list_l="$(printf '%s' "$REVIEW_GATED_REPOS" | tr '[:upper:]' '[:lower:]')"
+  rg_matched=0
+  if [ -n "$rg_repo_l" ]; then
+    for rg_entry in $rg_list_l; do
+      if [ "$rg_entry" = "$rg_repo_l" ]; then
+        rg_matched=1
+        break
+      fi
+    done
+  fi
+  if [ "$rg_matched" -eq 1 ]; then
+    rg_self="${BASH_SOURCE[0]}"
+    while [ -L "$rg_self" ]; do
+      rg_dir="$(cd "$(dirname "$rg_self")" && pwd)"
+      rg_self="$(readlink "$rg_self")"
+      case "$rg_self" in /*) ;; *) rg_self="$rg_dir/$rg_self" ;; esac
+    done
+    rg_scripts_dir="$(cd "$(dirname "$rg_self")" && pwd)"
+    rg_land="$rg_scripts_dir/landing/landability.py"
+    rg_batch="$rg_scripts_dir/landing/batch-land.py"
+    rg_norm="$rg_scripts_dir/lib/diff-normalize.py"
+    if [ -f "$rg_land" ] && [ -f "$rg_batch" ] && [ -f "$rg_norm" ]; then
+      if AGENT_GH_REAL="$GH" python3 - "$rg_scripts_dir/landing" "$rg_norm" "$PR" "$rg_repo" "$HEAD" <<'PY'
+import importlib.util
+import os
+import sys
+
+landing_dir, norm, pr, repo, head = sys.argv[1:6]
+sys.path.insert(0, landing_dir)
+import landability
+
+spec = importlib.util.spec_from_file_location("batch_land", os.path.join(landing_dir, "batch-land.py"))
+bl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bl)
+
+try:
+    row = landability.check(pr, repo, os.getcwd(), norm)
+except Exception as exc:
+    sys.stderr.write(f"verify-admin-merge-evidence: review-gated check failed: {exc}\n")
+    sys.exit(1)
+
+land, refused, unv, mis = bl.plan_rows([row], {str(pr): head.lower()}, review_gated=True)
+if len(land) == 1:
+    sys.exit(0)
+why = (
+    (refused and refused[0][1])
+    or (mis and f"head-mismatch({mis[0][1][:12]}!={mis[0][2][:12]})")
+    or (unv and unv[0][1])
+    or row.get("verdict")
+)
+sys.stderr.write(
+    f"verify-admin-merge-evidence: review-gated refused PR #{pr} at {head[:12]}: {why} "
+    f"(binding={row.get('binding')})\n"
+)
+sys.exit(1)
+PY
+      then
+        exit 0
+      fi
+      exit 1
+    fi
+    printf 'verify-admin-merge-evidence: review-gated verifier modules missing under %s\n' "$rg_scripts_dir" >&2
+    exit 1
+  fi
+fi
+
 printf 'verify-admin-merge-evidence: no certifying evidence comment for head %s\n' "$HEAD" >&2
 exit 1
