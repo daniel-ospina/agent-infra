@@ -666,8 +666,13 @@ def fetch_pr_comments(repo, pr, repo_dir):
     return parse_ndjson(out)
 
 
-def check(pr, repo, repo_dir, normalizer):
-    """Answer for one PR. Returns a dict; raises Failure when it cannot answer."""
+def check(pr, repo, repo_dir, normalizer, require_hmac=False):
+    """Answer for one PR. Returns a dict; raises Failure when it cannot answer.
+
+    When `require_hmac=True`, unsigned local `~/.pi/agent/reviews/*.json` files cannot
+    authorize `AT`/`CARRY` — only cryptographically verified `github-hmac` PR markers are
+    accepted (fail-closed for the `verify-admin-merge-evidence.sh` gate).
+    """
     rc, out, err = gh_text(
         [
             "pr", "view", str(pr), "--repo", repo,
@@ -693,7 +698,10 @@ def check(pr, repo, repo_dir, normalizer):
 
     head = d.get("headRefOid") or ""
     base = d.get("baseRefName") or ""
-    local_rec, local_file = read_record(repo, pr)
+    if require_hmac:
+        local_rec, local_file = None, None
+    else:
+        local_rec, local_file = read_record(repo, pr)
     record, record_file = local_rec, local_file
 
     state = d.get("state")

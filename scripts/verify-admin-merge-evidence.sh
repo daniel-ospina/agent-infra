@@ -281,24 +281,36 @@ fi
 
 # OVERRIDES: CI-parity certificate requirement for opt-in REVIEW_GATED_REPOS (owner ruling
 # 2026-12-10, agent-infra#4419/#4427). Live mode only (never --body-file): when $REPO is
-# listed in REVIEW_GATED_REPOS, delegate to the ONE cryptographic review-gated gate
-# (landability.check + batch-land.py::plan_rows(review_gated=True)), which requires an
-# HMAC-SHA256 verified AT/CARRY review attestation, measured checks, and a clear surface-guard.
+# listed in REVIEW_GATED_REPOS (an operator-set env knob, e.g. com.tortoise.auto-rail.plist),
+# delegate to the ONE cryptographic review-gated gate (landability.check(require_hmac=True) +
+# batch-land.py::plan_rows(review_gated=True)), which requires an HMAC-SHA256 verified AT/CARRY
+# PR marker (unsigned local disk records cannot authorize this gate), head match, measured
+# checks, and no failed/in-flight/untested/not-tested surface-guard.
 if [ -z "$BODY_FILE" ] && [ -n "${REVIEW_GATED_REPOS:-}" ]; then
   rg_repo="$REPO"
   if [ -z "$rg_repo" ]; then
     rg_repo="$("$GH" repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)"
   fi
   rg_repo_l="$(printf '%s' "$rg_repo" | tr '[:upper:]' '[:lower:]')"
+  # Normalize github.com/owner/repo -> owner/repo (matches gh-shim/gh:2194; never strips GHE hosts).
+  case "$rg_repo_l" in
+    github.com/*/*)
+      rg_repo_l="${rg_repo_l#github.com/}"
+      rg_repo="${rg_repo#*/}"
+      ;;
+  esac
   rg_list_l="$(printf '%s' "$REVIEW_GATED_REPOS" | tr '[:upper:]' '[:lower:]')"
   rg_matched=0
   if [ -n "$rg_repo_l" ]; then
-    for rg_entry in $rg_list_l; do
+    while IFS= read -r rg_entry; do
+      [ -n "$rg_entry" ] || continue
       if [ "$rg_entry" = "$rg_repo_l" ]; then
         rg_matched=1
         break
       fi
-    done
+    done <<EOF
+$(printf '%s\n' "$rg_list_l" | tr ' \t\r' '\n')
+EOF
   fi
   if [ "$rg_matched" -eq 1 ]; then
     rg_self="${BASH_SOURCE[0]}"
@@ -307,12 +319,14 @@ if [ -z "$BODY_FILE" ] && [ -n "${REVIEW_GATED_REPOS:-}" ]; then
       rg_self="$(readlink "$rg_self")"
       case "$rg_self" in /*) ;; *) rg_self="$rg_dir/$rg_self" ;; esac
     done
-    rg_scripts_dir="$(cd "$(dirname "$rg_self")" && pwd)"
-    rg_land="$rg_scripts_dir/landing/landability.py"
-    rg_batch="$rg_scripts_dir/landing/batch-land.py"
-    rg_norm="$rg_scripts_dir/lib/diff-normalize.py"
-    if [ -f "$rg_land" ] && [ -f "$rg_batch" ] && [ -f "$rg_norm" ]; then
-      if AGENT_GH_REAL="$GH" python3 - "$rg_scripts_dir/landing" "$rg_norm" "$PR" "$rg_repo" "$HEAD" <<'PY'
+    SELF_DIR="$(cd "$(dirname "$rg_self")" && pwd)"
+    # Name every executed delegate via $SELF_DIR so sanctioned-pin-tree.mjs walks and pins the full closure.
+    rg_land="$SELF_DIR/landing/landability.py"
+    rg_batch="$SELF_DIR/landing/batch-land.py"
+    rg_bulk="$SELF_DIR/landing/bulk.py"
+    rg_norm="$SELF_DIR/lib/diff-normalize.py"
+    if [ -f "$rg_land" ] && [ -f "$rg_batch" ] && [ -f "$rg_bulk" ] && [ -f "$rg_norm" ]; then
+      if python3 -I - "$SELF_DIR/landing" "$rg_norm" "$PR" "$rg_repo" "$HEAD" <<'PY'
 import importlib.util
 import os
 import sys
@@ -326,13 +340,17 @@ bl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bl)
 
 try:
-    row = landability.check(pr, repo, os.getcwd(), norm)
+    row = landability.check(pr, repo, os.getcwd(), norm, require_hmac=True)
 except Exception as exc:
     sys.stderr.write(f"verify-admin-merge-evidence: review-gated check failed: {exc}\n")
     sys.exit(1)
 
 land, refused, unv, mis = bl.plan_rows([row], {str(pr): head.lower()}, review_gated=True)
 if len(land) == 1:
+    sys.stderr.write(
+        f"verify-admin-merge-evidence: review-gated HMAC attestation verified for {repo}#{pr} "
+        f"at {head[:12]} (binding={row.get('binding')} source={row.get('record_file')})\n"
+    )
     sys.exit(0)
 why = (
     (refused and refused[0][1])
@@ -351,7 +369,7 @@ PY
       fi
       exit 1
     fi
-    printf 'verify-admin-merge-evidence: review-gated verifier modules missing under %s\n' "$rg_scripts_dir" >&2
+    printf 'verify-admin-merge-evidence: review-gated verifier modules missing under %s\n' "$SELF_DIR" >&2
     exit 1
   fi
 fi
