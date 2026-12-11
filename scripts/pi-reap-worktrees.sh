@@ -780,6 +780,7 @@ DATE_BIN="${DATE_BIN:-/bin/date}"
 STATE_DIR="${REAP_WT_STATE_DIR:-${HOME:-}/.pi/agent/state}"
 REAP_WT_LOG="${REAP_WT_LOG:-$STATE_DIR/pi-reap-worktrees.log}"
 LOCK_DIR="$STATE_DIR/pi-reap-worktrees.lock"
+LOCK_GATE="$LOCK_DIR.gate"
 REAP_WT_AGED_DAYS="${REAP_WT_AGED_DAYS:-7}"
 # The age floor applied to a MERGED head. 0 = reclaim a merged checkout the same day (see POLICY
 # CONTRACT); set it equal to REAP_WT_AGED_DAYS for the pre-exemption behaviour.
@@ -1599,11 +1600,150 @@ is_scratch_path() {
 
 # ── lock (macOS has no flock) ──────────────────────────────────────────
 LOCK_HELD=0
-lock_release() { [ "$LOCK_HELD" = 1 ] && { rm -rf "$LOCK_DIR"; LOCK_HELD=0; }; return 0; }
+# ⛔ A BARE `mkdir` IS NOT A LOCK ON Ubuntu 26.04. `/usr/bin/mkdir` there is `uutils coreutils 0.10.0`,
+# which hands rc=0 to 2..6 concurrent callers on ONE path (measured 25/200 eight-way trials): this lock
+# let two sweeps run at once. Mutual exclusion is now taken with the kernel's own
+# open(O_WRONLY|O_CREAT|O_EXCL) — bash `set -C` noclobber inside a subshell, so noclobber cannot leak
+# into the pass's own `>` writes — on the sibling file `$LOCK_GATE`. Only that winner then runs
+# `mkdir -p` on `$LOCK_DIR`, which is uncontended by construction. `$LOCK_DIR`, its `owner`/`started` files and
+# every reader of them are UNCHANGED, so an OLD-build pass and a NEW-build pass still exclude each
+# other across a rolling deploy, and a rollback never wedges.
+_gate_try_acquire() { # <lock-dir> <gate-file> <token> — 0 acquired, 1 contended, 2 filesystem error
+    local _ld="$1" _gf="$2" _tok="$3" _t="" _try=0 _sub_rc=0
+    # ⛔ THE FIFO/SYMLINK GUARD RUNS BEFORE THE OPEN. Opening a planted FIFO for write blocks for ever
+    # (these units have no timeout) and `-L` refuses a dangling symlink instead of creating its target.
+    # A pre-existing DIRECTORY at $_ld is contended here too — a pre-seeded fixture, or an OLD-build
+    # holder — without touching $_gf at all, which is the 0-fork fast path on the steady state.
+    if [ -e "$_gf" ] || [ -L "$_gf" ] || [ -d "$_ld" ]; then return 1; fi
+    # ONE retry: `exec 3>` failing with NEITHER object on disk afterwards means the holder finished and
+    # released between our EEXIST and our stat. That is ordinary fast-release contention, never rc=2.
+    while [ "$_try" -lt 2 ]; do
+        _sub_rc=0
+        ( set -C; exec 3>"$_gf" || exit 1; printf '%s\n' "$_tok" >&3 || { rm -f "$_gf"; exit 3; }; exec 3>&- ) 2>/dev/null || _sub_rc=$?
+        if [ "$_sub_rc" -eq 0 ]; then break; fi
+        # exit 3 is a WRITE failure on a gate we DID create (ENOSPC/EIO). Only the unique creator can
+        # own that 0-byte orphan and it has already removed it: that is an operational error, not a race.
+        if [ "$_sub_rc" -eq 3 ]; then return 2; fi
+        if [ -e "$_gf" ] || [ -L "$_gf" ] || [ -d "$_ld" ]; then return 1; fi
+        _try=$((_try + 1))
+    done
+    [ "$_sub_rc" -eq 0 ] || return 2
+    # Won the gate. A directory that appeared while we opened it is somebody else's lock: give the
+    # gate back — but only if it is still the one WE wrote.
+    if [ -d "$_ld" ]; then
+        _t=""
+        [ -f "$_gf" ] && [ ! -L "$_gf" ] && IFS= read -r _t 2>/dev/null < "$_gf" || true
+        [ "$_t" = "$_tok" ] && rm -f "$_gf" 2>/dev/null || true
+        return 1
+    fi
+    # `mkdir -p`, never a bare `mkdir`: the gate is what makes this atomic, and `-p` also keeps the
+    # `bare-mkdir-uutils` portability rule satisfied — a bare `mkdir` here would be an unguarded
+    # instance of the very defect this block removes.
+    if ! mkdir -p "$_ld" 2>/dev/null; then
+        _t=""
+        [ -f "$_gf" ] && [ ! -L "$_gf" ] && IFS= read -r _t 2>/dev/null < "$_gf" || true
+        [ "$_t" = "$_tok" ] && rm -f "$_gf" 2>/dev/null || true
+        return 2
+    fi
+    # The gate can be moved aside and re-won between the open and now. Re-verify ownership AFTER the
+    # directory exists: everything past this line runs as the lock holder.
+    _t=""
+    [ -f "$_gf" ] && [ ! -L "$_gf" ] && IFS= read -r _t 2>/dev/null < "$_gf" || true
+    [ "$_t" = "$_tok" ] || return 1
+    return 0
+}
+
+# _gate_release <lock-dir> <gate-file> <token> — ownership-checked, and in REVERSE ACQUIRE ORDER.
+_gate_release() {
+    local _ld="$1" _gf="$2" _tok="$3" _t=""
+    # `[ -f ] && [ ! -L ]` before any read: a FIFO would block, and a symlink would follow.
+    if [ -f "$_gf" ] && [ ! -L "$_gf" ]; then
+        IFS= read -r _t 2>/dev/null < "$_gf" || true
+    fi
+    [ "$_t" = "$_tok" ] || return 0
+    # ⛔ REVERSE ORDER — `rm -rf "$_ld"` BEFORE `rm -f "$_gf"`. Removing the gate first lets a newcomer
+    # win it and materialise its own lock directory while the OLD one is still on disk.
+    rm -rf "$_ld" 2>/dev/null || true
+    rm -f "$_gf" 2>/dev/null || true
+    return 0
+}
+
+# _gate_reclaim <lock-dir> <gate-file> <expected-token> — the STALE break, in one place.
+# rc 0 = the stale pair is gone and the caller may re-attempt the acquire. rc 3 = somebody else
+# reclaimed first, is still live, or replaced a token we judged: yield, never delete.
+_gate_reclaim() {
+    local _ld="$1" _gf="$2" _exp="$3" _had_dir=0 _had_gate=0 _cur="" _sb=""
+    if [ -e "$_ld" ] || [ -L "$_ld" ]; then _had_dir=1; fi
+    if [ -e "$_gf" ] || [ -L "$_gf" ]; then _had_gate=1; fi
+    # ⛔ $_ld GOES FIRST, AND $_gf STAYS ON DISK WHILE IT MOVES. `rename(2)` admits exactly one
+    # contender, so a loser yields here without ever touching $_gf; and keeping $_gf present is the
+    # newcomer barrier — no third pass can win the gate mid-reclaim. Deleting $_gf first is what lets
+    # a newcomer create a fresh, LIVE lock that this reclaim's own `rm -rf` then deletes.
+    if [ "$_had_dir" = 1 ]; then
+        if mv "$_ld" "$_ld.stale.$$" 2>/dev/null; then
+            # Verify AFTER the move: what we judged stale may have been released and re-taken.
+            _cur="$(sed -n 's/^.*pid=\([0-9][0-9]*\).*/\1/p' "$_ld.stale.$$/owner" 2>/dev/null | head -1)"
+            if num "$_cur" && kill -0 "$_cur" 2>/dev/null; then
+                if [ ! -e "$_ld" ] && [ ! -L "$_ld" ]; then
+                    mv "$_ld.stale.$$" "$_ld" 2>/dev/null || true
+                fi
+                # ⛔ NON-NESTING: `mv` into an existing $_ld would put the stale tree INSIDE a live lock
+                # directory. The restore above is skipped when one reappeared, and then only OUR OWN
+                # child is removed — never the directory a live holder owns.
+                _sb="${_ld##*/}.stale.$$"
+                rm -rf "$_ld/$_sb" "$_ld.stale.$$" 2>/dev/null || true
+                return 3
+            fi
+            rm -rf "$_ld.stale.$$" 2>/dev/null || true
+        fi
+    fi
+    # Step A did not finish the job (the move failed, or a directory is back): yield rather than
+    # delete a gate whose directory we could not verify.
+    if [ -e "$_ld" ] || [ -L "$_ld" ]; then return 3; fi
+    # Step B — the gate, only after $_ld is verified and gone.
+    if [ "$_had_gate" = 1 ]; then
+        # 0-fork pre-check against the token judged at inspection: a different one is a NEW holder.
+        _cur=""
+        [ -f "$_gf" ] && [ ! -L "$_gf" ] && IFS= read -r _cur 2>/dev/null < "$_gf" || true
+        if [ -n "$_exp" ] && [ "$_cur" != "$_exp" ]; then return 3; fi
+        if [ -e "$_gf" ] || [ -L "$_gf" ]; then
+            mv "$_gf" "$_gf.stale.$$" 2>/dev/null || return 3
+        else
+            return 0
+        fi
+        _cur=""
+        [ -f "$_gf.stale.$$" ] && [ ! -L "$_gf.stale.$$" ] && IFS= read -r _cur 2>/dev/null < "$_gf.stale.$$" || true
+        if [ -n "$_exp" ] && [ -n "$_cur" ] && [ "$_cur" != "$_exp" ]; then
+            # The moved content is not what we judged. Put it back WITHOUT clobbering a newer gate.
+            if [ ! -e "$_gf" ] && [ ! -L "$_gf" ] && [ -f "$_gf.stale.$$" ] && [ ! -L "$_gf.stale.$$" ] && ( set -C; cat "$_gf.stale.$$" > "$_gf" ) 2>/dev/null; then
+                touch -c -r "$_gf.stale.$$" "$_gf" 2>/dev/null || true
+            fi
+            rm -f "$_gf.stale.$$" 2>/dev/null || true
+            return 3
+        fi
+        rm -f "$_gf.stale.$$" 2>/dev/null || true
+    elif [ -e "$_gf" ] || [ -L "$_gf" ]; then
+        # We judged "no gate" and one has appeared: a newcomer's fresh gate. NEVER delete it.
+        return 3
+    fi
+    return 0
+}
+
+# Ownership-checked and in REVERSE ACQUIRE ORDER: a pass that broke this lock as stale, took it and is
+# running must not have its own lock deleted by the previous holder's EXIT trap.
+lock_release() { [ "$LOCK_HELD" = 1 ] && { _gate_release "$LOCK_DIR" "$LOCK_GATE" "$$"; LOCK_HELD=0; }; return 0; }
 lock_acquire() {
-    local now owner started age mtime
+    local now owner started age mtime _gm _exp
     mkdir -p "$STATE_DIR" 2>/dev/null || true
-    if [ -d "$LOCK_DIR" ]; then
+    _gate_try_acquire "$LOCK_DIR" "$LOCK_GATE" "$$"; _gm=$?
+    if [ "$_gm" = 0 ]; then
+        printf '%s\n' "$$" >"$LOCK_DIR/owner"
+        printf '%s\n' "$(now_epoch)" >"$LOCK_DIR/started"
+        LOCK_HELD=1
+        return 0
+    fi
+    if [ "$_gm" = 2 ]; then log "LOCK cannot be created ($LOCK_DIR) — abort"; return 1; fi
+    if [ -e "$LOCK_DIR" ] || [ -L "$LOCK_DIR" ]; then
         owner="$(cat "$LOCK_DIR/owner" 2>/dev/null || printf '')"
         started="$(cat "$LOCK_DIR/started" 2>/dev/null || printf '')"
         now="$(now_epoch)"
@@ -1620,6 +1760,15 @@ lock_acquire() {
                 age=$((now - mtime))
             fi
         fi
+        # ⛔ READ THE TWO SIDECARS OFF THE GATE WHEN THE DIRECTORY HAS THEM YET. A winner that has just
+        # opened $LOCK_GATE has not written owner/started: its lock directory exists with no stamp, and
+        # an age read from it would be "unknown" — the fail-closed direction, but for a LIVE holder, so
+        # it is corrected here rather than paid for as a spurious abort.
+        if ! is_pos_int "${owner:-}" && [ -f "$LOCK_GATE" ] && [ ! -L "$LOCK_GATE" ]; then
+            mtime=""
+            IFS= read -r mtime 2>/dev/null < "$LOCK_GATE" || true
+            if is_pos_int "${mtime:-}"; then owner="$mtime"; fi
+        fi
         [ -n "$age" ] || age=0   # unknown age => not stale => honour the lock
         if is_pos_int "$owner" && kill -0 "$owner" 2>/dev/null && [ "$age" -lt "$REAP_WT_LOCK_STALE_SECONDS" ]; then
             log "LOCK held by live pid $owner (age ${age}s) — abort"
@@ -1631,9 +1780,21 @@ lock_acquire() {
             return 1
         fi
         log "LOCK stale (owner=${owner:-?} age=${age}s) — breaking"
-        rm -rf "$LOCK_DIR"
+        # The gate's own token identifies the gate OBJECT; snapshot it so the break decides against
+        # what it judged, then reclaim in STRICT REVERSE ACQUIRE ORDER ($LOCK_DIR first, and the gate
+        # stays on disk as the newcomer barrier until the directory is verified and gone).
+        _exp=""
+        [ -f "$LOCK_GATE" ] && [ ! -L "$LOCK_GATE" ] && IFS= read -r _exp 2>/dev/null < "$LOCK_GATE" || true
+        _gate_reclaim "$LOCK_DIR" "$LOCK_GATE" "$_exp"; _gm=$?
+        if [ "$_gm" != 0 ]; then log "LOCK a concurrent pass reclaimed it first — abort"; return 1; fi
+        _gate_try_acquire "$LOCK_DIR" "$LOCK_GATE" "$$"; _gm=$?
+        if [ "$_gm" != 0 ]; then log "LOCK raced — abort"; return 1; fi
+    else
+        # ⛔ AN ORPHAN GATE IS NOT FREE. $_gf without $_ld is either a winner in its ~500us acquire
+        # window or a crash, and reading it as "free" let a second pass take the lock beside a live one.
+        log "LOCK held by an orphan gate at $LOCK_GATE (owner=${owner:-?}) — abort"
+        return 1
     fi
-    if ! mkdir "$LOCK_DIR" 2>/dev/null; then log "LOCK raced — abort"; return 1; fi
     printf '%s\n' "$$" >"$LOCK_DIR/owner"
     printf '%s\n' "$(now_epoch)" >"$LOCK_DIR/started"
     LOCK_HELD=1
