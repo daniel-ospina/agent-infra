@@ -934,12 +934,23 @@ You are the security reviewer for this PR. Apply the security-review skill disci
    config values, code requiring prior auth (note the auth requirement instead), or
    pre-existing issues not touched by this PR.
 5. Focus areas for this PR: the diff (git show main...HEAD or gh pr diff <N>).
-6. Public-repo confidentiality (public repositories only) — for added/modified markdown or product docs,
-   apply the repo's CONTRIBUTING.md public-audience rule: private company strategy, competitor moats /
-   attack plans, GTM or sales playbooks, internal margins or cost-basis, or customer PII are P1
-   (`check_type: security`) unless the file declares `audience: public` in its YAML frontmatter or
-   carries an explicit `# public-repo-ok: <reason>` override marker accepted by the repo's guard.
-   Do NOT flag ordinary public technical architecture plans, ADRs, RFCs, or technical feature comparisons.
+6. Public-repo confidentiality (public repositories only) — a finding class of its own, admitted
+   despite items 3 and 4. Establish visibility first: `gh repo view --json isPrivate --jq .isPrivate`
+   → `false` is public; if it cannot be established (`gh` missing/unauthenticated, no remote, error),
+   TREAT IT AS PUBLIC — the cost of a wrong check here is a false positive, the cost of skipping it is
+   a permanent publication (git history outlives the deleting commit).
+   Scope: docs whose PURPOSE is private commercial content — company strategy, competitor moats or
+   attack plans, GTM/sales playbooks, internal margins or cost-basis, negotiation positions, customer
+   PII (the classes in the repo's CONTRIBUTING.md "may this be committed to a public repo?" table,
+   where it has one). Such a doc in a public repo is **P1, `check_type: security`**, unless it declares
+   `audience: public` in YAML frontmatter or carries a `# public-repo-ok: <reason>` marker.
+   Do NOT flag: agent-instruction/skill markdown (`skills/**`), ops runbooks (`docs/ops/**`), research
+   findings (`docs/research/**`), plans (`docs/plans/**`), ordinary technical architecture plans, ADRs,
+   RFCs, technical feature comparisons, the published price/limit/allowance a customer pays, or a doc
+   that merely measures the product's own behaviour.
+   **Item 6 OVERRIDES items 3 and 4 for this class**: it is a *disclosure*, not an exploit — no
+   attacker-controlled input is required, and the "documentation strings" exclusion does not apply.
+   Report it as `description: <what private content, and who is exposed by publishing it>`.
 ```
 For each issue return:
 ISSUE:

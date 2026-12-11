@@ -36,10 +36,11 @@ This skill follows the [research-protocol](../reference/research-protocol/SKILL.
 
 Competitor profiles carry commercial moats, GTM attack plans, and pricing math. **They must not land in a public repository by default.**
 
-1. **Decide whether this repo is public.** `gh repo view --json isPrivate --jq .isPrivate` returning `false` means PUBLIC. If `gh` is unavailable or there is no remote, treat the repo as public when its `CONTRIBUTING.md` declares a public-repo boundary, or when the repo is `tortoise`.
-2. **Public repo → route to the private company repo.** Set `COMPETITORS_DIR="${PREMISE_LABS_PATH:-../premise-labs}/product/competition"` (resolve to an absolute path) and run 0a/0b against **that** directory. **Declare the destination to the user** before writing: *"This repo is public — writing the competitor profile to `<resolved path>` (private `premise-labs`)."* — Throughout the rest of this skill, every literal `docs/teams/<team>/product/competitors/` path means the resolved `$COMPETITORS_DIR`; once step 0 has redirected it, never hardcode the team path.
-3. **Never create `product/competition/` or `docs/teams/<team>/product/competitors/` inside a public repo** unless the user **explicitly** asks for a public technical architecture comparison.
-4. **The only public-repo exception:** an explicit public technical comparison. Write it inside the repo, and it MUST carry `audience: public` in its YAML frontmatter (or an inline `# public-repo-ok: <reason>` marker where the repo's guard accepts one) and contain **no** commercial moats, GTM/sales attack plans, or internal pricing/margin math. If those are in scope, split the artifact — technical comparison public, commercial analysis to `premise-labs`.
+1. **Decide whether this repo is public — the test FAILS CLOSED.** `gh repo view --json isPrivate --jq .isPrivate` returning `false` means PUBLIC. If the answer cannot be established (`gh` missing or unauthenticated, no remote, the command errors), **treat the repo as PUBLIC**: the cost of a wrong redirect is one directory move, the cost of a wrong in-repo write is a permanent disclosure, because git history outlives the commit that deletes it.
+2. **Public repo → route to the private company repo.** Destination `${PREMISE_LABS_PATH:-../premise-labs}/product/competition/` (resolved to an absolute path), gated on the private clone **existing**: if `$PREMISE_LABS_PATH/.git` is absent, **abort** and tell the user to export `PREMISE_LABS_PATH` pointing at their `premise-labs` clone — writing anyway produces an unversioned tree that reaches no repository. **Declare the resolved destination to the user** before writing: *"This repo is public — writing the competitor profile to `<resolved path>` (private `premise-labs`)."* Throughout the rest of this skill, every literal `docs/teams/<team>/product/competitors/` path means the resolved `$COMPETITORS_DIR`; once step 0 has redirected it, never hardcode the team path.
+3. **The guard runs IN 0b's shell, not as a prior assignment.** Every bash tool call is a fresh shell, so a `COMPETITORS_DIR=...` exported in an earlier call is gone by the time 0b writes — a `:-` default would then silently reinstate the public path. 0b therefore re-derives the destination in the same block that creates it.
+4. **Never create `product/competition/` or `docs/teams/<team>/product/competitors/` inside a public repo** unless the user **explicitly** asks for a public technical architecture comparison.
+5. **The only public-repo exception:** an explicit public technical comparison. Write it inside the repo, and it MUST carry `audience: public` in its YAML frontmatter (or an inline `# public-repo-ok: <reason>` marker where the repo's guard accepts one) and contain **no** commercial moats, GTM/sales attack plans, or internal pricing/margin math. If those are in scope, split the artifact — technical comparison public, commercial analysis to `premise-labs`.
 
 ### 0a — Detect team
 
@@ -58,8 +59,20 @@ If confidence ≥ 70%, **declare to the user**: "Outputting to `docs/teams/<team
 ### 0b — Bootstrap directory
 
 ```bash
-# Phase 0 step 0 already pointed this at the private premise-labs destination when the repo is public.
-COMPETITORS_DIR="${COMPETITORS_DIR:-docs/teams/$TEAM/product/competitors}"
+# Phase 0 step 0 — public-repo output guard. Fails CLOSED: unknown visibility counts as PUBLIC.
+PL_ROOT="${PREMISE_LABS_PATH:-../premise-labs}"
+IS_PUBLIC=1
+if command -v gh >/dev/null 2>&1; then
+  [ "$(gh repo view --json isPrivate --jq .isPrivate 2>/dev/null)" = "true" ] && IS_PUBLIC=0
+fi
+if [ "$IS_PUBLIC" = "1" ]; then
+  [ -d "$PL_ROOT/.git" ] || { echo "ABORT: no private checkout at $PL_ROOT — export PREMISE_LABS_PATH=<path to the premise-labs clone>"; exit 1; }
+  COMPETITORS_DIR="$(cd "$PL_ROOT" && pwd -P)/product/competition"
+  echo "PUBLIC repo — output goes to $COMPETITORS_DIR (private premise-labs). Reply if that is wrong."
+else
+  TEAM="${TEAM:?Phase 0a must resolve the team slug before 0b}"
+  COMPETITORS_DIR="docs/teams/$TEAM/product/competitors"
+fi
 mkdir -p "$COMPETITORS_DIR"
 
 # Bootstrap template if missing — create full 11-dimension skeleton
@@ -298,7 +311,7 @@ Extract the primary domain from the top result. For competitors with multiple di
 
 ### 1c — Check registry
 
-Read `docs/teams/<team>/product/competitors/_index.md` to determine:
+Read `$COMPETITORS_DIR/_index.md` (the Phase 0b directory — the private `premise-labs` path when the repo is public) to determine:
 - Is the competitor already registered? (check the registry table)
 - What is the current research status? (✅ Complete, ⚠️ Partial, not listed)
 - What slug/filename is expected?
@@ -612,7 +625,7 @@ Two explicit lists:
 After all phases complete and quality gates pass:
 
 1. **Output the summary** (see below)
-2. **Signal readiness:** "Files ready at `docs/teams/<team>/product/competitors/`. Review the profile and analysis, then `git add` + commit if satisfied."
+2. **Signal readiness:** "Files ready at `$COMPETITORS_DIR`. Review the profile and analysis, then `git add` + commit if satisfied." — **when Phase 0b redirected to the private `premise-labs` checkout**, say so and that the commit belongs to **that** repo, not this one (`git add` of an out-of-tree path inside the public repo fails).
 3. **Do NOT auto-commit** — the user reviews the output before it lands in the repo. The skill produces files; committing is a separate decision.
 
 ## Output Summary
@@ -623,7 +636,7 @@ After completion, output a summary:
 ## Competitor Research — [Name]
 
 **Team:** <team-slug>
-**Profile:** docs/teams/<team>/product/competitors/<slug>.md
+**Profile:** <resolved $COMPETITORS_DIR>/<slug>.md
 **Tier:** Tier 1/2/3 — <rationale>
 **Status:** ✅ Complete / ⚠️ Partial — <what's missing>
 **Analysis updated:** _analysis.md §<sections touched>
