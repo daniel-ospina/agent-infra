@@ -24,6 +24,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   DISABLE_ENV,
   createResilientFetch,
+  formatSummaryLine,
   installResilientFetch,
   isWrapperInstalled,
   isConnectionClassMessage,
@@ -67,6 +68,24 @@ export interface HygieneHandle {
 }
 
 let handle: HygieneHandle = { wrapper: null, status: "disabled", undiciPath: null, undiciSource: null, retryHosts: [] };
+let summaryEmitted = false;
+let exitSummaryListener: (() => void) | null = null;
+
+function detachExitSummaryListener(): void {
+  if (exitSummaryListener) {
+    process.off("exit", exitSummaryListener);
+    exitSummaryListener = null;
+  }
+}
+
+/** Emit the single-line transport summary footer at most once per run. */
+export function emitHygieneSummaryOnce(log: (...args: unknown[]) => void = console.log): boolean {
+  if (summaryEmitted) return false;
+  summaryEmitted = true;
+  detachExitSummaryListener();
+  log(formatSummaryLine(handle.status, handle.wrapper?.snapshot?.() ?? null));
+  return true;
+}
 
 /** Test seam — current install state. */
 export function getHygieneHandle(): HygieneHandle {
@@ -75,6 +94,8 @@ export function getHygieneHandle(): HygieneHandle {
 
 /** Test seam — reset module state between runs. */
 export function __resetHygieneForTests(): void {
+  detachExitSummaryListener();
+  summaryEmitted = false;
   handle = { wrapper: null, status: "disabled", undiciPath: null, undiciSource: null, retryHosts: [] };
 }
 
@@ -229,6 +250,9 @@ export function shouldFlushOnMessageEnd(message: AssistantMessageLike | undefine
  */
 export async function runExtension(pi: ExtensionAPI, deps: HygieneDeps = {}): Promise<void> {
   const env = deps.env ?? process.env;
+  const log = deps.log ?? console.log;
+  detachExitSummaryListener();
+  summaryEmitted = false;
   // ONE settings reader for both install and every re-assert. `deps.readSettings`
   // is a test seam; the production path must fall back to the real file, or the
   // first re-assert would pass `settingsJson: null`, silently resetting the
@@ -246,21 +270,39 @@ export async function runExtension(pi: ExtensionAPI, deps: HygieneDeps = {}): Pr
     const warn = deps.warn ?? console.warn;
     warn(`${LOG_PREFIX} install failed (transport left untouched): ${err instanceof Error ? err.message : String(err)}`);
     handle = { wrapper: null, status: "install-failed", undiciPath: null, undiciSource: null, retryHosts: [] };
+    exitSummaryListener = () => {
+      emitHygieneSummaryOnce(log);
+    };
+    process.on("exit", exitSummaryListener);
+    pi.on("session_shutdown", () => {
+      emitHygieneSummaryOnce(log);
+    });
     return;
   }
 
+  exitSummaryListener = () => {
+    emitHygieneSummaryOnce(log);
+  };
+  process.on("exit", exitSummaryListener);
+
   pi.on("session_start", () => {
-    reassertFetchWrapper(handle.wrapper, deps.log ?? console.log, refresh);
+    reassertFetchWrapper(handle.wrapper, log, refresh);
   });
 
   pi.on("turn_start", () => {
-    reassertFetchWrapper(handle.wrapper, deps.log ?? console.log, refresh);
+    reassertFetchWrapper(handle.wrapper, log, refresh);
   });
 
   pi.on("message_end", (event) => {
     const message = (event as { message?: AssistantMessageLike } | undefined)?.message;
+    const lastCls = handle.wrapper?.consumeLastFetchErrorClass?.() ?? null;
+    if (lastCls === "dns" || lastCls === "tls") return;
     if (!shouldFlushOnMessageEnd(message)) return;
     handle.wrapper?.flush(`message_end: ${message?.errorMessage ?? "connection error"}`);
+  });
+
+  pi.on("session_shutdown", () => {
+    emitHygieneSummaryOnce(log);
   });
 }
 

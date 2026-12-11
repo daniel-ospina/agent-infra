@@ -4789,6 +4789,29 @@ MUT2
   GV="$(sed -n '/# \[gatevec:begin\]/,/# \[gatevec:end\]/p' "$ORCH" | sed '1d;$d')"
 fi
 
+# ── #2833 Track 2: prune_orphan_markers glob vs sed -En alternation parity ──────────────────────
+echo
+echo "=== prune_orphan_markers glob vs sed -En parity (#2833 Track 2) ==="
+_pm_glob="$(sed -n '/^prune_orphan_markers()/,/^}/p' "$ORCH" \
+  | grep 'for mf in' | grep -oE '[a-z]+-\*' | sed 's/-\*$//' | sort -u | tr '\n' ' ')"
+_pm_sed="$(sed -n '/^prune_orphan_markers()/,/^}/p' "$ORCH" \
+  | grep 'sed -En' | grep -oE '\([a-z|]+\)' | tr -d '()' | tr '|' '\n' | sort -u | tr '\n' ' ')"
+if [ -n "$_pm_glob" ] && [ "$_pm_glob" = "$_pm_sed" ]; then
+  echo "  ok prune_orphan_markers glob and sed -En alternation match exactly (${_pm_glob% })"
+  PASS=$((PASS+1))
+else
+  echo "  ❌ prune_orphan_markers glob/sed mismatch: glob=[$_pm_glob] sed=[$_pm_sed]"
+  FAIL=$((FAIL+1))
+fi
+case " $_pm_glob " in
+  *" transportrefund "*)
+    echo "  ok transportrefund is registered in BOTH prune_orphan_markers glob and sed -En"
+    PASS=$((PASS+1)) ;;
+  *)
+    echo "  ❌ transportrefund missing from prune_orphan_markers"
+    FAIL=$((FAIL+1)) ;;
+esac
+
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

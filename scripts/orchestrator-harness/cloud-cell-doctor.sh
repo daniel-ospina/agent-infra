@@ -1553,7 +1553,7 @@ for p in d:
       # would leave a verdict on disk for a PR that no longer exists in the queue.
       command -v rail_refusal_clear >/dev/null 2>&1 && rail_refusal_clear "$O" "$pr" 2>/dev/null
       rm -f "$O/state/redfix-$pr" 2>/dev/null || true
-      rm -f "$O/state/fixgate-$pr-"* 2>/dev/null || true
+      rm -f "$O/state/fixgate-$pr-"* "$O/state/transportrefund-$pr-"* 2>/dev/null || true
       log "[merge] #$pr LANDED through the rail at ${head:0:12}"
       result="${result}${result:+; }landed #$pr"
     elif grep -q 'merge_unreadable' "$out" 2>/dev/null; then
