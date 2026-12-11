@@ -617,7 +617,10 @@ brief_verdict() { # <brief>
     return 78
   fi
   BRIEF_GATE_USED="$g"
-  out="$(bounded "$BRIEF_GATE_TIMEOUT" bash "$g" --check "$1" worker 2>&1)"; rc=$?
+  # ⛔ NO TELEMETRY: this runs `--check` on EVERY queued order every 60 seconds, so tagging it would
+  # write ~1,440 event rows a day of pure PROBE noise and drown the dispatch signal #4350 exists to
+  # measure. A probe is not a dispatch.
+  out="$(BRIEF_GATE_NO_TELEMETRY=1 bounded "$BRIEF_GATE_TIMEOUT" bash "$g" --check "$1" worker 2>&1)"; rc=$?
   case "$rc" in
     0)  return 0 ;;
     80) BRIEF_GATE_WHY="$(brief_gate_missing "$out")"

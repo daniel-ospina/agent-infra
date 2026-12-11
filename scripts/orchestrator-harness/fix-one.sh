@@ -1288,7 +1288,7 @@ EOF
 # The fixer's brief is written HERE, so a failure is a harness defect (78, cannot run) and never a
 # brief-authoring refusal (80). Checking it before the spawn means a heredoc regression is caught with
 # the reason, instead of arriving as an empty fixer run that the caller reads as "the fix did not work".
-bash "$brief_gate_sh" --check "$L-fixer.txt" fixer 2>>"$L.log" || {
+BRIEF_GATE_NO_TELEMETRY=1 bash "$brief_gate_sh" --check "$L-fixer.txt" fixer 2>>"$L.log" || {
   echo "[fix $PR] FATAL: the GENERATED fixer brief fails brief-gate.sh — refusing to run a fixer whose brief lost its research contract (a harness defect in the heredoc above) (#2258)" >> "$L.log"
   echo "[fix $PR] FATAL: generated fixer brief refused by brief-gate.sh (harness defect, see $L.log)" >&2
   exit 78
@@ -1322,7 +1322,7 @@ FIX_DELIVERY_HEADING="$(printf '%s\n' "$FIX_DELIVERY_BRIEF" | head -1)"
 # 2400 s): the same censoring as `prfix`, one kind over. The bound that decides wedged-vs-slow is
 # `lane-bound.sh`'s PROGRESS allowance (45 min, the fleet's own); this argument is only the absolute
 # ceiling, so it takes the ONE default (`LANE_BACKSTOP_S`, spawn-gate.sh) instead of a local literal.
-DISK_GATE_PATH="$WT" WIP_PATH="$WT" run_agent "${FIX_TIMEOUT:-$LANE_BACKSTOP_S}" "$L.log" "$L-fixer.txt" "fixer for PR #$PR"
+BRIEF_GATE_CALLER=fix-one DISK_GATE_PATH="$WT" WIP_PATH="$WT" run_agent "${FIX_TIMEOUT:-$LANE_BACKSTOP_S}" "$L.log" "$L-fixer.txt" "fixer for PR #$PR"
 # ⛔ THE GATE'S OWN CODE, captured immediately. It is the ONLY thing that distinguishes the two
 # refusals below, and `$?` read after any later command would be that command's status (§7.4).
 ar=$?

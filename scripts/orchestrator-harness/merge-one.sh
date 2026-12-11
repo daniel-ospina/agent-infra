@@ -533,7 +533,9 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile>
   # reporting it after a load/disk reading would send the operator to fix the wrong thing. This file
   # has no load gate of its own (the installed `pi` shim is its load gate), so this is the one gate
   # it owns — and it is the only gate on the FIRST-REVIEW path for every own-lane PR.
-  bash "$brief_gate_sh" --check "$prompt" reviewer "$REVIEW_ROUND" >> "$log" 2>&1
+  # ⛔ CALLER-TAGGED (#4350): the measurement seam cannot attribute a refusal to the reviewer path
+  # without it, and `merge-one` is the ONLY gate on the FIRST-REVIEW path for every own-lane PR.
+  BRIEF_GATE_CALLER=merge-one bash "$brief_gate_sh" --check "$prompt" reviewer "$REVIEW_ROUND" >> "$log" 2>&1
   bgrc=$?
   if [ "$bgrc" != 0 ]; then
     AGENT_STARTED=0

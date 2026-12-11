@@ -58,6 +58,13 @@ export WIP_PATH=
 # floor's ability to bind; the SHIPPED default and its arithmetic are asserted in spawn-gate.test.sh,
 # which owns them.
 export MEM_MIN_AVAIL_MB=1
+# ⛔ AND THE DISPATCH TELEMETRY IS OFF FOR THE WHOLE SUITE (agent-infra#4350). The gate writes a
+# best-effort event row per `--check` when a CALLER tags it, and this suite drives the shipped
+# dispatchers (§D/§J) hundreds of times: without this line every run would append to the LIVE
+# `$HOME/orchestrator/state/brief-gate-events.tsv` on whatever box runs it. §L clears it explicitly to
+# grade the recorder, and points it at `$TMP` — so the default here is "no writes anywhere", and
+# turning it back on is a deliberate act in one block.
+export BRIEF_GATE_NO_TELEMETRY=1
 ROOT="$(cd "$HERE/../.." && pwd)"
 GATE="$HERE/brief-gate.sh"
 PASS=0; FAIL=0
@@ -90,8 +97,17 @@ bash "$GATE" --check "$TMP/no-rung.txt" lane >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 80 ]; ck $? "(ii-b) research + contradiction but NO RUNG/tool line is REFUSED with 80 (got $rc)"
 bash "$GATE" --check "$TMP/rung-no-tool.txt" lane >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 80 ]; ck $? "(ii-c) a RUNG with no tool named is REFUSED (a digit alone is not a decision) (got $rc)"
-bash "$GATE" --check "$TMP/rung-no-digit.txt" lane >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 80 ]; ck $? "(ii-d) a tool with no rung number is REFUSED (the rung is the cost decision) (got $rc)"
+# ⛔ `(ii-d)` WAS FLIPPED, NOT DELETED (#4350, AX #10183 Rule 1). It used to assert that
+# `RUNG: web_search model="sonar"` is REFUSED for omitting the redundant digit — but `web_search` with
+# the model named IS rung 2, unambiguously, so the refusal was about spelling and cost four measured
+# dispatch round trips (#4350 attempts 1-3). The BEHAVIOUR it was defending — "the rung is a decision,
+# not a decoration" — is still asserted, by `(ii-c)` (a bare digit with no tool is refused) and by the
+# refusal of `exa`-only / `not taken` / bare-digit lines in §L2. What is asserted HERE is that the
+# healed line is ADMITTED and that the healing is ECHOED, never silent: a normalisation the author
+# cannot see is a second way to be surprised.
+out="$(bash "$GATE" --check "$TMP/rung-no-digit.txt" lane 2>&1)"; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(ii-d) a tool-only RUNG line is NORMALISED, not refused — web_search with the model named IS rung 2 (got $rc)"
+grep -q 'brief-gate: normalised RUNG' <<<"$out"; ck $? "(ii-d-b) …and the healing is ECHOED on stderr (AX #10183 §1: supplied meaning is never silent)"
 bash "$GATE" --check "$CANON" lane >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ]; ck $? "(iii) a COMPLETE brief PASSES with 0 (got $rc)"
 for role in lane fixer reviewer worker; do
@@ -1183,43 +1199,46 @@ grep -q 'PREVIOUS-WORK-WIP-CONTRADICTED' <<<"$miss"; rc=$?
 sed 's|^WIP:.*|WIP_:      issue-4242 -> refs/wip/issue-4242-first-attempt @ 111111111111|' "$CANON" > "$TMP/pw-under.txt"
 bash "$GATE" --check "$TMP/pw-under.txt" lane 0 "$HW/work" >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 80 ]; ck $? "(H58c) …so the named form is refused too, and for the same reason (got $rc)"
-# ── A TAB SEPARATOR IS NOT A `wip` LABEL TO EITHER READER (review of #3621 cycle 2, P2). `_label`'s
-# label class is `[A-Za-z][A-Za-z0-9 _-]`, so `WIP<TAB>:` matches NO label — the SHAPE parser refuses
-# the brief for having no `WIP:` line. This gets the same three-way treatment (H58) gives `WIP_:`
-# because the guarantee here is the label CLASS: `_label` folds `[ \t-]+` only AFTER it matches, so
-# teaching it to span `\t` without extending this reader's `[ -]*` would satisfy the shape and leave the
-# reader silent — an ADMITTED absence claim, the #3484 fail-open. The last arm is the CONTROL that makes
-# (H63c) mean something: the SAME brief with a colon is admitted, so a TAB refusal is the label class and
-# not "it named a ref". `tab` is a literal TAB built by printf, because a `\t` in a sed REPLACEMENT is a
-# GNU extension and this suite runs on BSD sed (the cycle-3 portability defect).
+# ── `WIP<TAB>:` IS A NORMALISED DELIMITER NOW, AND THE ARM IS A **PARITY** TEST (#4350 row `H63*`).
+# ⛔ WHAT CHANGED AND WHY, STATED SO THE DELETION IS VISIBLE. The three original arms asserted that a
+# TAB before the colon matched NO label, on the argument that the reader's `[ -]*` could not span a TAB
+# either — so shape and reader agreed by both being BLIND. #4350 accepts `<TAB>:` as one of the seven
+# delimiters (`delim-tab-colon`) precisely because it is a delimiter an author types and the intent is
+# legible. That makes the OLD assertions wrong on purpose, but it does NOT relax the property they
+# existed for: the cross-check must still BITE on the spelling. So the guarantee is preserved in the
+# only form that is still meaningful — the SAME claim, in the newly-accepted spelling, must be
+# MEASURED (absence contradicted against a live ref) and its named form ADMITTED. A reader that went
+# blind while the shape accepted the line would satisfy the shape and skip the check: the #3484
+# fail-open, and that is what these arms now refuse.
 tab="$(printf '\t')"
 sed "s|^WIP:.*|WIP${tab}:      issue-4242 -> none (measured)|" "$CANON" > "$TMP/pw-tab-absence.txt"
 miss="$(bash "$GATE" --missing "$TMP/pw-tab-absence.txt" lane 0 "$HW/work" 2>/dev/null)"
-grep -qx 'PREVIOUS-WORK-WIP' <<<"$miss"; ck $? "(H63) 'WIP<TAB>:' is not a wip label — the brief is refused for having no WIP line"
-grep -q 'PREVIOUS-WORK-WIP-CONTRADICTED' <<<"$miss"; rc=$?
-[ "$rc" -ne 0 ]; ck $? "(H63b) …and the reader did not collect it either — no CONTRADICTED token, so the two readers agree (a reader that spanned TAB would add one)"
+grep -q 'PREVIOUS-WORK-WIP-CONTRADICTED' <<<"$miss"; ck $? "(H63) 'WIP<TAB>:' is a normalised delimiter — and the cross-check BITES on it (the absence claim is contradicted against the live ref, so the two readers still agree)"
+bash "$GATE" --check "$TMP/pw-tab-absence.txt" lane 0 "$HW/work" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(H63b) …and --check refuses that contradiction at 80 (got $rc)"
 sed "s|^WIP:.*|WIP${tab}:      issue-4242 -> refs/wip/issue-4242-first-attempt @ 111111111111|" "$CANON" > "$TMP/pw-tab-named.txt"
 bash "$GATE" --check "$TMP/pw-tab-named.txt" lane 0 "$HW/work" >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 80 ]; ck $? "(H63c) …and the NAMED form is refused for the same reason, not for naming a ref (got $rc)"
+[ "$rc" -eq 0 ]; ck $? "(H63c) …while the NAMED form at the SAME spelling is ADMITTED, so the delimiter is normalised rather than banned (got $rc)"
 sed 's|^WIP:.*|WIP:      issue-4242 -> refs/wip/issue-4242-first-attempt @ 111111111111|' "$CANON" > "$TMP/pw-colon-named.txt"
 bash "$GATE" --check "$TMP/pw-colon-named.txt" lane 0 "$HW/work" >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 0 ]; ck $? "(H63d) CONTROL: the same brief with a COLON label is ADMITTED — so (H63c) is the label class, not the named ref (got $rc)"
+[ "$rc" -eq 0 ]; ck $? "(H63d) CONTROL: the colon spelling of the same named form is ADMITTED too — so (H63c) is about the delimiter, not about the ref (got $rc)"
 
-# ── THE TWO COPIES OF THE QUOTING HELPERS MUST STAY BYTE-IDENTICAL (review of #3621, P3). They are
-# duplicated because the two awk programs are separate single-quoted strings by design (#3442's reason:
-# wrapping two contracts in one END block is how a change to one re-opens the other). That is safe only
-# while the bodies are equal — unequal copies is exactly how the cycle-3 recognizer divergence happened.
-extract_fn() { # <n> <function-name> — the n-th `function <name>(…){…}` block of the gate
-  awk -v want="$1" -v fn="$2" 'BEGIN{n=0;f=0}
-    index($0, "function " fn "(") == 1 {n++; f=(n==want); if (f) print; next}
-    f && /^\}/{print; f=0; next}
-    f {print}' "$GATE"
-}
-for fn in _qskip _fence; do
-  diff <(extract_fn 1 "$fn") <(extract_fn 2 "$fn") >/dev/null 2>&1; ck $? "(H54) the two copies of $fn are IDENTICAL (a divergence is the cycle-3 defect class)"
-  [ "$(extract_fn 1 "$fn" | grep -c '')" -gt 2 ]; ck $? "(H54b) …$fn: the extract is not empty (an empty pair would make 'identical' vacuous)"
-  [ "$(extract_fn 1 "$fn" | grep -c "function $fn")" = "1" ] && [ "$(extract_fn 2 "$fn" | grep -c "function $fn")" = "1" ]; ck $? "(H54c) …$fn: both copies were really found (a missing second copy cannot pass as equal)"
+# ── `(H54/H54b/H54c)` ARE **RETIRED, NOT WEAKENED** (#4350). They byte-compared TWO copies of
+# `_qskip` and `_fence` — one in `BRIEF_GATE_AWK`, one in `BRIEF_GATE_WIP_AWK` — and they passed for
+# years while that duplication WAS the defect: two recognizers for one question produced the `#3484`
+# cycle-3 and `#3621` cycles 2-3 fail-opens, each of the shape "the shape parser saw a `wip` label and
+# the reader did not". #4350 deletes the second copy, so there is nothing left to compare and keeping
+# the arm would demand the duplication back. The property those arms existed for is now STRUCTURAL
+# (one program, one `_qskip`, one `_fence`, one `_flush`, and the shape flag is set in the same branch
+# as the value list), and it is asserted in that form below — a form that cannot pass by finding two
+# equal copies.
+for fn in _qskip _fence _label _extract_keys; do
+  n="$(grep -c "^function $fn(" "$GATE")"
+  [ "$n" = "1" ]; ck $? "(H54) $fn is defined exactly ONCE across the whole validator — one recognizer, so the #3484/#3621 two-copy divergence has no second copy to drift from (found $n)"
 done
+grep -q '^BRIEF_GATE_WIP_AWK=' "$GATE"; rc=$?
+[ "$rc" -ne 0 ]; ck $? "(H54d) …and BRIEF_GATE_WIP_AWK is GONE, so a future author cannot quietly reintroduce the second reader"
+grep -q '_wv\[++_wn\] = v' "$GATE"; ck $? "(H54e) …and the `WIP:` value collector really lives in the one parser (the anchor §H's last-wins mutant targets)"
 # ── `--missing` MUST NOT ANSWER CANNOT-VERIFY WITH STATUS 0 (review of #3621, cycle 2, P3): with an
 # unusable TMPDIR it printed GATE-UNAVAILABLE and returned 0, so a consumer's `if ! --missing` read a
 # cannot-verify as SUCCESS. `--check` already answered 78 for the same condition.
@@ -1246,7 +1265,11 @@ MUT_PW="$TMP/mutant-pw.sh"
 # ⛔ IT WAS RE-POINTED FOR #4152, AND THAT IS THE MECHANISM WORKING: the call site now passes the FOLDED
 # role (`$grade`) instead of `$role`, so the old anchor stopped matching and (H38) reddened ON the change
 # instead of silently grading a mutant that no longer existed. Any future edit here moves this with it.
-sed 's|^  pw="\$(brief_gate_previous_work "\$f" "\$repo" "\$grade")"$|  pw=""  # MUTANT: no cross-check|' "$GATE" > "$MUT_PW"
+# ⛔ RE-POINTED FOR #4350, AND THAT IS THE MECHANISM WORKING AGAIN: the cross-check no longer calls
+# `brief_gate_previous_work` (which re-parsed the brief); it consumes the `W`/`C` records the ONE parser
+# already produced, via `brief_gate_eval_wip`. The old anchor stopped matching, so it is moved to the
+# call site that really performs the check — a stale anchor here would grade a byte-identical "mutant".
+sed 's|^    pw="\$(brief_gate_eval_wip "\$repo" "\$grade" "\$wrecs" "\$crecs")"$|    pw=""  # MUTANT: no cross-check|' "$GATE" > "$MUT_PW"
 diff -q "$GATE" "$MUT_PW" >/dev/null 2>&1; rc=$?
 [ "$rc" -ne 0 ]; ck $? "(H38) the cross-check mutation REALLY changed the file (its anchor still matches)"
 bash -n "$MUT_PW"; ck $? "(H39) …and the mutant still parses"
@@ -1267,14 +1290,18 @@ MUT_PW3="$TMP/mutant-pw-lastwins.sh"
 # a sed PATTERN is where the first attempt went inert (a BRE `\n` is a newline, so the pattern matched
 # nothing and the mutant silently kept the every-value loop). `.` for the escapes, and the replacement
 # writes the two characters back with `\\t`.
-sed -e 's|^    _v\[++_n\] = t$|    val = t|' \
-    -e 's|^END { for (_i = 1.*$|END { if (length(val) > 0) print "V\\t" val }|' \
+# ⛔ BOTH ANCHORS RE-POINTED AT THE ONE PARSER (#4350): the collector is `_wv[++_wn] = cur_val` inside
+# `_flush()`, and the PRINTER is the `all`-mode `_i` loop — NOT the `wip`-mode `_j` loop, which the
+# back-compat wrapper uses. Targeting `_i` is what keeps this mutant a LAST-WINS mutant rather than an
+# inert expression that leaves the every-value loop standing.
+sed -e 's|^    _wv\[++_wn\] = v$|    val = v|' \
+    -e 's|^  for (_i = 1;.*$|  if (length(val) > 0) printf "W\\t\\t%s\\n", val|' \
     "$GATE" > "$MUT_PW3"
-grep -qx '    val = t' "$MUT_PW3"; rc=$?
+grep -qx '    val = v' "$MUT_PW3"; rc=$?
 [ "$rc" -eq 0 ]; ck $? "(H42) the LAST-WINS mutation replaced the COLLECTOR anchor (the file really changed there)"
-grep -q 'if (length(val) > 0) print "V' "$MUT_PW3"; rc=$?
+grep -q 'if (length(val) > 0) printf "W' "$MUT_PW3"; rc=$?
 [ "$rc" -eq 0 ]; ck $? "(H42a) …and the PRINTER anchor too — an inert expression leaves the every-value loop in place and the mutant then proves nothing"
-grep -q '_v\[++_n\] = t' "$MUT_PW3"; rc=$?
+grep -q '_wv\[++_wn\] = v' "$MUT_PW3"; rc=$?
 [ "$rc" -ne 0 ]; ck $? "(H42b) …and the old collector is GONE (a mutant that kept it would not be last-wins either)"
 bash -n "$MUT_PW3"; ck $? "(H43) …and it still parses"
 # ⛔ NOT EVERY CARRIER FLIPS UNDER THIS MUTANT, and asserting one that cannot would be its own
@@ -1338,7 +1365,13 @@ bash "$GATE" --check "$TMP/no-pw.txt" >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 80 ]; ck $? "(J3) …and the DOCUMENTED cheap form — \`--check <file>\`, role omitted — REFUSES it (rc=$rc)"
 J_OUT="$(bash "$GATE" --check "$TMP/no-pw.txt" 2>&1)"
 grep -q 'containing CLAIM:, WIP:, BRANCH:, WORKTREE: and PRIOR:' <<<"$J_OUT"; ck $? "(J4) …and the refusal LIST teaches the block"
-grep -q 'START the value with the key' <<<"$J_OUT"; ck $? "(J5) …AND the key shape, in that SAME list — both fixes are visible in one pass, not one layer per attempt"
+# ⛔ BEHAVIOURAL, NOT A WORDING PIN (#4350). The literal `START the value with the key` was a
+# SPELLING assertion: it pinned one phrasing of the teaching, so the fix that REWORDED the WIP bullet
+# (to describe the embedded/inferred key forms) reddened an arm whose claim — "the key requirement is
+# taught in the SAME refusal as the block" — was still true. What is asserted is now the pair of facts
+# the author needs: the requirement is about the KEY, and the canonical form is shown.
+grep -q 'include the key' <<<"$J_OUT"; ck $? "(J5) …AND the key shape, in that SAME list (the requirement is stated as a requirement on the KEY) — both fixes are visible in one pass, not one layer per attempt"
+grep -q 'issue-<N> -> refs/wip/<ref>' <<<"$J_OUT"; ck $? "(J5b) …and the canonical pasteable form of the WIP line is right there in the same list"
 # ── THE AGREEMENT, axis 1: the ROLE. `worker` is the dispatcher's role; `lane` is what an author's
 # `--check <file>` gets by default. One contract, so one verdict — see `brief_gate_grade_role`.
 agree_lane="$(agree_tokens "$GATE" "$TMP/no-pw.txt" lane)"
@@ -1368,7 +1401,7 @@ J_OUT2="$( env -u O_WORK O="$TMP/agree-o" bash "$NB" agreeno "$TMP/agree-wt" "$A
 printf '%s\n' "$J_OUT2" | agree_body > "$TMP/agree-d.txt"
 bash "$GATE" --check "$AGREE_NOPW" worker 0 "$TMP/agree-wt" > "$TMP/agree-c.txt" 2>&1
 diff -q "$TMP/agree-d.txt" "$TMP/agree-c.txt" >/dev/null; ck $? "(J10) …with BYTE-IDENTICAL output to \`--check <brief> worker 0 <repo>\` — the exit code MEANS the same thing in both places, so a green cheap run is evidence about the dispatch"
-grep -q 'START the value with the key' <<<"$J_OUT2"; ck $? "(J11) …and the DISPATCHER's own list teaches the WIP key shape too (J2 is not a token only the diagnostic verb prints)"
+grep -q 'include the key' <<<"$J_OUT2"; ck $? "(J11) …and the DISPATCHER's own list teaches the WIP key shape too (J2 is not a token only the diagnostic verb prints)"
 bash "$GATE" --missing "$AGREE_NOPW" worker 0 "$TMP/agree-wt" 2>/dev/null | grep -qx 'PREVIOUS-WORK-WIP'; ck $? "(J12) …because the RANKED token list behind that body carries it (the repo argument changes nothing about this refusal, and the arm proves it rather than assuming it)"
 # ── THE ALIAS DID NOT ERASE A REAL ROLE DIFFERENCE. A `pr-<N>` WIP key belongs to a FIXER, and `fixer`
 # is a role the CALLER must name — if the fold had collapsed every role, this pair would agree and a
@@ -2202,6 +2235,352 @@ for _recv_f in cell-dispatch-recv.sh cell-dispatch-recv.test.sh; do
   fi
 done
 
+
+# ── §L (#4350) AX #10183: LEGIBLE FORM IS NORMALISED, BEHAVIOURAL ABSENCE IS STILL REFUSED ────────
+# ⛔ WHY THIS IS ONE COARSE SECTION AND NOT FIFTY MICRO-TESTS. Owner ruling, 2026-12-03: a test asserts
+# an OUTPUT or a FUNCTIONALITY, the code is the design, and "10 overly granular tests are worse than 1
+# bigger test". So each arm below asserts one BEHAVIOUR of the normaliser — admitted-and-silent,
+# admitted-and-echoed, refused, cross-checked, recorded — over a fixture that exercises many spellings
+# at once, rather than one arm per spelling. What is deliberately NOT asserted: which label rule fired
+# for which delimiter (a design detail), or the byte layout of a normalisation record.
+echo
+echo "§L (#4350) the normaliser — legible form is healed, behavioural absence is still refused"
+# ⛔ THE FIXTURE IS HERMETIC: the cross-check reads `refs/wip/*` from `$HW/work`, a REAL LOCAL BARE
+# REPOSITORY built in §H, so no arm here touches the network or a live origin. `env -u REPO -u
+# CLAIM_REPO` stops an ambient variable from re-pointing the measurement at the caller's checkout —
+# a fixture that inherits ambient env cannot make a claim about isolation (§D's own lesson).
+L_REPO="$HW/work"
+l_gate() { env -u REPO -u CLAIM_REPO bash "$GATE" "$@"; }
+
+# ── L1: THE SIX MEASURED #4350 SHAPES ARE ADMITTED ON THE FIRST PASS ────────────────────────────
+# One fixture carries EVERY pure form re-spelling at once: all seven delimiters, bullet and bold and
+# backtick wrapping, wrapped continuations, a column-0 `#2866` continuation in BOTH sections, and the
+# canonical `RUNG: 2 — web_search model="sonar"` form (which names digit AND tool, so it must be
+# admitted with NO echo at all — the double-echo regression).
+L_SILENT="$TMP/L-silent.txt"
+{ printf '## RESEARCH FIRST — before you decide anything\n'
+  printf '**INTERNAL** — the tracker already holds the root, see\n'
+  printf '#2866 and the comment thread that corrects it\n'
+  printf '`EXTERNAL` -> vendor specs; the RFC settles it\n'
+  printf 'COMPARABLES => comparable gates do the same thing\n'
+  printf 'RUNG: 2 — web_search model="sonar"\n'
+  printf 'CONTRADICTION TEST: no recorded decision reaches this work\n'
+  printf '\n## PREVIOUS WORK — did someone start this?\n'
+  printf 'CLAIM — unclaimed\n'
+  printf 'WIP -> issue-99999 -> none (measured: git ls-remote refs/wip/* at 2026-12-11)\n'
+  printf 'BRANCH%s: none\n' "$(printf '\t')"
+  printf 'WORKTREE — /tmp/wt-1 -> clean (a SLOT number, never an issue key)\n'
+  printf 'PRIOR - no previous attempt, see\n'
+  printf '#2866 for the earlier thread\n'; } > "$L_SILENT"
+cp "$L_SILENT" "$TMP/L-silent.orig"
+out="$(l_gate --check "$L_SILENT" lane 0 "$L_REPO" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L1) the SIX measured #4350 shapes are ADMITTED in one pass — every delimiter, bullet/bold/backtick wrapping, wrapped continuations, and a column-0 '#2866' that is NOT a heading (got $rc)"
+[ -z "$out" ]; ck $? "(L1b) …and the run is SILENT: pure form re-spelling supplies no meaning, so AX #10183 §1 says nothing is printed (stderr was: $(printf '%q' "$out"))"
+cmp -s "$L_SILENT" "$TMP/L-silent.orig"; ck $? "(L1c) …and the brief file is BYTE-IDENTICAL afterwards — the healing is in memory, never a rewrite under the author (a brief is never rewritten by its validator)"
+l_gate --check - lane 0 "$L_REPO" < "$L_SILENT" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L1d) …and STDIN gives the SAME verdict, because the pane-order carriers have no file to rewrite (got $rc)"
+
+# THE REVIEWER SHAPE: the same `#2866` continuation inside `## MUTATION ATTRIBUTION`, plus a
+# separator-normalised exemption — the two places the column-0 heading bug also bit.
+L_REV="$TMP/L-reviewer.txt"
+{ bash "$GATE" --section reviewer 7
+  printf '\n## MUTATION ATTRIBUTION\n'
+  printf 'NO NEW ASSERTIONS — docs-only: the diff touches docs/ops and adds no assertion, see\n'
+  printf '#2866 for the same exemption used before\n'; } > "$L_REV"
+l_gate --check "$L_REV" reviewer 7 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L1e) a reviewer brief with a '#2866' continuation inside MUTATION ATTRIBUTION and a '—'-separated exemption is ADMITTED (the refactor bit the same shape in §3442's parser) (got $rc)"
+
+# THE ECHOED HALF: meaning the gate SUPPLIED or INFERRED is reported on stderr, never silent.
+L_ECHO="$TMP/L-echo-rung.txt"
+# ⛔ THE FIXTURE CARRIES NO DIGIT ANYWHERE: `1`, `2` or `3` anywhere in the value is a canonical rung
+# decision and is (correctly) SILENT, so a helper that counted the digit would prove nothing.
+sed 's|^RUNG:.*|RUNG — web_fetch on the vendor RFC|' "$CANON" > "$L_ECHO"
+out="$(l_gate --check "$L_ECHO" lane 0 "$L_REPO" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L1f) a RUNG line naming only a TOOL is ADMITTED (got $rc)"
+grep -q 'brief-gate: normalised RUNG -> rung 3 (web_fetch)' <<<"$out"; ck $? "(L1g) …and the supplied meaning is ECHOED, naming the rung it supplied — the AX #10183 §1 contract, in its own words"
+L_ECHO2="$TMP/L-echo-wip.txt"
+sed 's|^WIP:.*|WIP:       none for issue-99999|' "$CANON" > "$L_ECHO2"
+out="$(l_gate --check "$L_ECHO2" lane 0 "$L_REPO" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L1h) 'WIP: none for issue-99999' — the key is NOT at position 0 — is ADMITTED (#4350 attempt 5) (got $rc)"
+grep -q 'brief-gate: normalised WIP key issue-99999' <<<"$out"; ck $? "(L1i) …and the key it found is echoed, so the author can see WHAT was cross-checked"
+sed 's|^WIP:.*|WIP:       none for #99999|' "$CANON" > "$TMP/L-echo-hash.txt"
+l_gate --check "$TMP/L-echo-hash.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L1j) …and a bare '#N' in the WIP value keys the claim too — the natural spelling, now legible (got $rc)"
+L_CTX="$TMP/L-echo-context.txt"
+sed -e 's|^WIP:.*|WIP:       none for this branch.|' \
+    -e 's|^BRANCH:.*|BRANCH:    fix/99999-test -> none yet, unreviewed|' \
+    -e 's|^WORKTREE:.*|WORKTREE:  /tmp/wt-1 -> clean (a SLOT number)|' "$CANON" > "$L_CTX"
+out="$(l_gate --check "$L_CTX" lane 0 "$L_REPO" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L1k) 'WIP: none for this branch.' with exactly ONE structured key in BRANCH (and a SLOT-shaped worktree path) is ADMITTED — the single-key inference (#4350 attempt 5) (got $rc)"
+grep -q 'brief-gate: normalised WIP key issue-99999 inferred' <<<"$out"; ck $? "(L1l) …and the INFERRED key is echoed as inferred, naming its source, so a guess the gate made is never invisible"
+
+# ── L2: BEHAVIOURAL ABSENCE AND AMBIGUITY STAY FAIL-CLOSED (exit 80) ────────────────────────────
+# Every arm here is the OTHER side of L1: the healing must never turn a missing FACT into a pass.
+l_refuse() { # l_refuse <label> <sed-expr> [extra-line]
+  local label="$1" expr="$2" extra="${3:-}" f="$TMP/L-r-$1.txt"
+  sed "$expr" "$CANON" > "$f"
+  [ -z "$extra" ] || printf '%s\n' "$extra" >> "$f"
+  l_gate --check "$f" lane 0 "$L_REPO" >/dev/null 2>&1; local rc=$?
+  [ "$rc" -eq 80 ]; ck $? "(L2) $label is still REFUSED at 80 (got $rc)"
+}
+l_refuse rung-exa       's|^RUNG:.*|RUNG: 2 — exa (uninstalled)|'
+l_refuse rung-exa-only  's|^RUNG:.*|RUNG: exa|'
+l_refuse rung-bare      's|^RUNG:.*|RUNG: 2|'
+l_refuse rung-sonarwrap 's|^RUNG:.*|RUNG: my-sonar-wrapper|'
+l_refuse rung-nottaken  's|^RUNG:.*|RUNG: not taken|'
+# ⛔ …AND THE NEGATION IS STILL A NEGATION WHEN A TOOL IS NAMED. Measured on the pre-fix head:
+# `RUNG: not taken — web_search would not load` was ADMITTED and ECHOED as
+# `normalised RUNG -> rung 2 (web_search)` — the gate asserting the opposite of what the author wrote.
+l_refuse rung-negated-tool 's|^RUNG:.*|RUNG: not taken — web_search would not load|'
+# ⛔ …BUT A COMPLETE DECLARATION IS NEVER OVERRIDDEN BY AN ASIDE (fresh-context review cycle 2, P2 —
+# measured). The negation guard runs AFTER the digit+tool arm for exactly these three carriers, each of
+# which the pre-fix head REFUSED: this file's own licence to mention `exa` solely to prohibit it, the
+# sentence the canonical block instructs an author to write, and a plain quantifier.
+for l_rung_ok in '2 — web_search model="sonar"; not used: exa' \
+                 '3 — web_fetch (rung 2 not used: web_search would not load)' \
+                 '2 — web_search model="sonar"; none of the sources was authoritative'; do
+  sed "s|^RUNG:.*|RUNG: $l_rung_ok|" "$CANON" > "$TMP/L-rung-ok.txt"
+  l_gate --check "$TMP/L-rung-ok.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 0 ]; ck $? "(L2-ok) a COMPLETE rung line is admitted even with an aside: '$l_rung_ok' (got $rc)"
+done
+# ⛔ AND THE NEGATION REFUSAL SURVIVES ITS OWN DECORATION (fresh-context review cycle 3, P3 — measured).
+# A `^[ \t*_`]*` anchor let `(not taken)`, `— not taken`, `"not taken"`, `[not taken]`, `~~not taken~~`
+# and `not_taken` fall through to the tool-inference arm, which then ECHOED the rung the author had
+# explicitly said they did not take — the defect cycle 1 fixed, one character away.
+for l_neg in 'not taken — web_search would not load' \
+             '(not taken) — web_search would not load' \
+             '— not taken — web_search would not load' \
+             '"not taken" — web_search would not load' \
+             '~~not taken~~ — web_search would not load' \
+             'not_taken — web_search would not load'; do
+  sed "s|^RUNG:.*|RUNG: $l_neg|" "$CANON" > "$TMP/L-neg.txt"
+  out="$(l_gate --check "$TMP/L-neg.txt" lane 0 "$L_REPO" 2>&1)"; rc=$?
+  [ "$rc" -eq 80 ]; ck $? "(L2-neg) a decorated NEGATION is still a negation: '$l_neg' (got $rc)"
+  grep -q 'normalised RUNG' <<<"$out"; rc=$?
+  [ "$rc" -ne 0 ]; ck $? "(L2-neg) …and it is never ECHOED as a rung the author did not take ('$l_neg')"
+done
+l_refuse rung-cont      's|^RUNG:.*|RUNG: 2 — exa|' 'NOTE: web_search unavailable'
+l_refuse wip-nokey      's|^WIP:.*|WIP: none for this branch.|'
+l_refuse wip-two-ctx    's|^CLAIM:.*|CLAIM: refs/claims/issue-4242 -> holder:1, lease_until later|;s|^WIP:.*|WIP: none for this branch.|;s|^BRANCH:.*|BRANCH: fix/99999-x|'
+# ⛔ TWO KEYS *INSIDE* THE VALUE, WITH A VALID CONTEXT KEY PRESENT. The first version of this arm used
+# the canonical `BRANCH: fix/<N> …` slot, which yields NO context key — so it passed at 80 for the
+# WRONG REASON (`nctx=0` instead of `nkeys=2`) and could not see the defect it was named for. Measured
+# on the pre-fix head: this exact fixture was ADMITTED at rc 0 with `inferred issue-99999`, because
+# `nkeys=2` fell into the same branch as `nkeys=0` and the value's own keys were DROPPED.
+{ sed 's|^WIP:.*|WIP:       none for issue-4242 and issue-99999|;s|^BRANCH:.*|BRANCH:    fix/99999-x -> none|' "$CANON"; } > "$TMP/L-r-wip-two-inline.txt"
+l_gate --check "$TMP/L-r-wip-two-inline.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L2) two CONFLICTING keys inside one WIP value are REFUSED even when CLAIM/BRANCH name a single resolvable key — the gate does not prefer its own guess over the key the author wrote (got $rc)"
+# ⛔ AND THE SAME RULE ON THE SPELLING EVERY BRIEF ACTUALLY USES (fresh-context review cycle 2, P2 —
+# measured). The cardinality test used to live only in the zero-key branch, so
+# `issue-99999 -> none, and #4242 too` was ADMITTED while `none for #4242 and #99999` was refused.
+sed 's|^WIP:.*|WIP:       issue-99999 -> none, and #4242 too|' "$CANON" > "$TMP/L-r-wip-two-pos0.txt"
+l_gate --check "$TMP/L-r-wip-two-pos0.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L2) …and the SAME two keys are refused when the value LEADS with one of them — the rule does not depend on where the first key sits (got $rc)"
+# ⛔ THE CANONICAL SLOT MUST NOT SWALLOW A KEY THE VALUE REALLY CARRIES (fresh-context review cycle 2, P1
+# — measured). `issue-<N> -> none for #4242` was admitted at rc 0 with the parser's own extracted key
+# dropped, while the keyless spelling of the same claim was refused.
+sed 's|^WIP:.*|WIP:       issue-<N> -> none for #4242 (measured: git ls-remote refs/wip)|' "$CANON" > "$TMP/L-r-slot-key.txt"
+l_gate --check "$TMP/L-r-slot-key.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L2) a slot-shaped WIP line whose VALUE names an issue is cross-checked, not swallowed as the unfilled slot (got $rc)"
+l_refuse wip-pr-lane    's|^WIP:.*|WIP: none for pr-4242|'
+# ⛔ THE UNIT IS BUILT, NOT SED-ED: `--section reviewer` already shows the exemption as a 4-column code
+# block, so a `s/^NO NEW ASSERTIONS:` over it matches nothing and the arm would be vacuous (measured —
+# the first version of this row was green on the shipped file). A LIVE COLUMN-0 exemption is added and
+# then INDENTED, which is the paste-back the indented-form rule exists to catch.
+# ⛔ THE BASE IS `--section lane`, WHICH CARRIES NO MUTATION BLOCK. Building on `--section reviewer`
+# would inherit its WORKED TABLE, which satisfies the contract on its own and makes both arms measure
+# the table rather than the exemption (measured — the control and the indented row were both 0).
+# ⛔ AND THE ROUND IS 0: the mutation contract is round-independent, while a round-7 grade also demands
+# a `COMPARABLES:` line a lane section does not carry — that refusal would mask the one under test.
+{ bash "$GATE" --section lane; printf '\n## MUTATION ATTRIBUTION\nNO NEW ASSERTIONS: docs-only\n'; } > "$TMP/L-mut-live.txt"
+l_gate --check "$TMP/L-mut-live.txt" reviewer 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L2-ctl) CONTROL: a COLUMN-0 'NO NEW ASSERTIONS: docs-only' exempts the artifact (got $rc)"
+{ bash "$GATE" --section lane; printf '\n## MUTATION ATTRIBUTION\n    NO NEW ASSERTIONS: docs-only\n'; } > "$TMP/L-mut-ind.txt"
+l_gate --check "$TMP/L-mut-ind.txt" reviewer 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L2) an INDENTED 'NO NEW ASSERTIONS' is a QUOTED code block and exempts nothing — it is still REFUSED at 80 (got $rc)"
+# ⛔ A CR-ONLY FIELD IS EMPTY, NOT SATISFIED. `INTERNAL:<CR>` used to read as a non-empty value because
+# the parser stripped only spaces and tabs; the value reader now strips the CR too, so the field is what
+# it always was: absent. (`(H51d)` is the one deliberate carve-out, where the CR IS the carrier.)
+sed 's|^INTERNAL:.*|INTERNAL:\r|' "$CANON" > "$TMP/L-cr-internal.txt"
+l_gate --check "$TMP/L-cr-internal.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L2b) a CR-only INTERNAL field is REFUSED — a carriage return is not content (got $rc)"
+# …and a CRLF BRIEF still closes its fences and still passes: the fence closer tolerates the CR that
+# every line of a Windows-authored brief carries.
+sed 's/$/\r/' "$CANON" > "$TMP/L-crlf.txt"
+l_gate --check "$TMP/L-crlf.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L2c) …while a whole CRLF brief is ADMITTED — a trailing CR is whitespace, not a broken label (got $rc)"
+# A `pr-` key is the FIXER's (and the reviewer's), and that role boundary survives the new key forms.
+l_gate --check "$TMP/L-r-wip-pr-lane.txt" fixer 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L2d) …and the SAME brief is ADMITTED for a FIXER, so the refusal is the role boundary and not a blanket ban (got $rc)"
+
+# ── L3: THE CROSS-CHECK BITES ON EVERY NORMALIZED SPELLING (zero RFC 9413 parser-split) ─────────
+# The defect class #3484/#3621 measured twice: a spelling the SHAPE parser accepts while the READER
+# stays silent, so a claim of absence is admitted unchecked. One loop over every spelling the
+# normaliser now accepts: each must be CONTRADICTED by the live `refs/wip/issue-4242-first-attempt`
+# ref in `$HW/work`, on BOTH verbs (`--missing` prints the token; `--check` refuses at 80).
+L_FORMS=0
+l_form() { # l_form <label> <replacement WIP value>
+  local label="$1" val="$2" f="$TMP/L-form-$$-$L_FORMS.txt"
+  L_FORMS=$((L_FORMS + 1))
+  sed "s|^WIP:.*|WIP:       $val|" "$CANON" > "$f"
+  local m; m="$(l_gate --missing "$f" lane 0 "$L_REPO" 2>/dev/null)"
+  grep -q 'PREVIOUS-WORK-WIP-CONTRADICTED' <<<"$m"
+  local tk=$?
+  l_gate --check "$f" lane 0 "$L_REPO" >/dev/null 2>&1
+  local rc=$?
+  [ "$tk" -eq 0 ] && [ "$rc" -eq 80 ]
+  ck $? "(L3) the '$label' spelling is still MEASURED — contradicted by the live ref (got check rc=$rc, token=$(grep -c 'CONTRADICTED' <<<"$m"))"
+}
+l_form 'plain arrow'        'issue-4242 -> none (measured: git ls-remote refs/wip/* at 2026-12-11)'
+l_form 'em dash'            'issue-4242 — none'
+l_form 'spaced hyphen'      'issue-4242 - none'
+l_form 'bold wrapped'       '**issue-4242 -> none**'
+l_form 'bare hash'          'none for #4242'
+l_form 'issue word'         'none for issue-4242'
+l_form 'bracket key'        'issue-<4242> -> none'
+l_form 'glob is not a ref'  'issue-4242 -> refs/wip/* is empty'
+l_form 'arrow inside note'  'issue-4242 — none (see -> refs/wip/issue-4242-first-attempt)'
+l_form 'bracket with colon' 'issue-<see: 4242> -> none'
+# Wrapped continuation: the `#4242` sits on the SECOND line, which is exactly the #2866 carrier.
+printf 'x\n' >/dev/null
+# ⛔ THE CONTINUATION MUST FOLLOW THE `WIP:` LINE, NOT THE FILE'S END. Appending it to the end of the
+# canonical block makes it a continuation of `PRIOR:` — measured: the key landed in the wrong label and
+# the arm reported "not measured" while proving nothing about wrapping.
+f="$TMP/L-form-wrap.txt"
+sed 's|^WIP:.*|WIP:       none for|' "$CANON" \
+  | awk '{ print } /^WIP:/ { print "#4242 (the issue this brief is about)" }' > "$f"
+m="$(l_gate --missing "$f" lane 0 "$L_REPO" 2>/dev/null)"
+grep -q 'PREVIOUS-WORK-WIP-CONTRADICTED' <<<"$m"; ck $? "(L3b) …and a key on a WRAPPED CONTINUATION line (the '#2866' carrier) is found and measured too"
+l_gate --check "$f" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L3c) …so the wrapped absence claim is refused (got $rc)"
+# …and the MIRROR: the same spellings that NAME the ref must be admitted, or the check is a ban.
+l_admit() { # l_admit <label> <WIP value>
+  local label="$1" val="$2" f="$TMP/L-ok-$$-$L_FORMS.txt"
+  L_FORMS=$((L_FORMS + 1))
+  sed "s|^WIP:.*|WIP:       $val|" "$CANON" > "$f"
+  l_gate --check "$f" lane 0 "$L_REPO" >/dev/null 2>&1; local rc=$?
+  [ "$rc" -eq 0 ]; ck $? "(L3d) the mirror: the '$label' spelling NAMES the ref and is ADMITTED (a check that refused every form would be a ban) (got $rc)"
+}
+l_admit 'plain arrow'   'issue-4242 -> refs/wip/issue-4242-first-attempt @ 111111111111'
+l_admit 'em dash'       'issue-4242 — refs/wip/issue-4242-first-attempt'
+l_admit 'embedded prose' 'continuing refs/wip/issue-4242-first-attempt (no other refs)'
+# ⛔ A WRAPPER THAT CLOSES ON A *CONTINUATION* LINE MUST NOT TURN A NAMED REF INTO A GLOB. The value the
+# cross-check reads is the UNDRESSED one, so `**issue-4242 ->` + `refs/wip/issue-4242-first-attempt**`
+# is a NAMED ref; on the pre-fix head the trailing `**` reached the claim, the token looked like a glob,
+# and an honest brief was refused for contradicting the very snapshot it pasted (a FALSE BLOCK).
+# ⛔ THE CLOSING WRAPPER MUST LAND ON THE `WIP:` CONTINUATION — appending it to the END of the file makes
+# it a `PRIOR:` continuation and the arm then measures nothing (the same mistake the wrapped-key arm
+# made above; measured, and fixed the same way).
+sed 's|^WIP:.*|WIP:       **issue-4242 ->|' "$CANON" \
+  | awk '{ print } /^WIP:/ { print "refs/wip/issue-4242-first-attempt**" }' > "$TMP/L-decor-named.txt"
+l_gate --check "$TMP/L-decor-named.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L3d) …and a wrapper closing on a CONTINUATION line does not turn the named ref into a glob (the cross-check reads the undressed value) (got $rc)"
+{ sed 's|^WIP:.*|WIP:       **issue-4242 -> none**|' "$CANON"; } > "$TMP/L-decor-none.txt"
+l_gate --check "$TMP/L-decor-none.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L3d-b) …while the MIRROR decorated ABSENCE claim is still measured and contradicted (the fix does not open a hole) (got $rc)"
+# ⛔ A WRAPPER AROUND THE REF ITSELF, INSIDE one line (fresh-context review cycle 2, P3 — measured):
+# `issue-4242 -> **refs/wip/<slug>** (read it, superseded)` was REFUSED for contradicting the snapshot it
+# named, because the closing `**` reached the ref token and looked like a glob.
+sed 's|^WIP:.*|WIP:       issue-4242 -> **refs/wip/issue-4242-first-attempt** (read it, superseded)|' "$CANON" > "$TMP/L-decor-inline.txt"
+l_gate --check "$TMP/L-decor-inline.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L3d) …and a wrapper around the REF TOKEN ITSELF does not turn it into a glob (got $rc)"
+# ⛔ AND A NAMED REF THAT BELONGS TO A DIFFERENT ISSUE IS NOT A NAMED REF (cycle 2, P2 — measured): the
+# position-0 arm accepted ANY concrete `refs/wip/<slug>`, while the embedded arm already required the
+# issue to be one of its segments. §H's fixture holds `refs/wip/fix-4243-other-work`, so this arm asks
+# 4242 to be satisfied by a 4243 snapshot.
+sed 's|^WIP:.*|WIP:       issue-4242 -> refs/wip/fix-4243-other-work @ 111111111111|' "$CANON" > "$TMP/L-foreign-ref.txt"
+l_gate --check "$TMP/L-foreign-ref.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L3f) a ref belonging to ANOTHER issue does not switch the check off — one ownership test, both spellings (got $rc)"
+# ⛔ ONE SLUG, ONE ANSWER (fresh-context review cycle 3, P2 — measured). `refs/wip/fix/7777` is owned by
+# NO issue under the published rule (`slug.split("-")`), so the OWNERSHIP TEST and the HANDOVER VERB
+# must agree about it. On the cycle-2 head they disagreed: `--wip-refs 7777` said "no snapshot" while
+# `_krefwip` manufactured `issue-7777` from the same slug (a slash treated as a boundary) — so the shape
+# accepted a key the published rule does not own. The assertion is the AGREEMENT, not either verdict.
+l_slash="$TMP/L-slashrepo"; mkdir -p "$l_slash"
+git init -q --bare "$l_slash/origin.git" 2>/dev/null
+git init -q "$l_slash/w" 2>/dev/null
+git -C "$l_slash/w" remote add origin "$l_slash/origin.git" 2>/dev/null
+l_sha="$(git -C "$l_slash/w" -c user.name=p -c user.email=p@l commit-tree "$PW_EMPTY_TREE" -m "wip: slash fixture" 2>/dev/null)"
+git -C "$l_slash/w" push -q origin "$l_sha:refs/wip/fix/7777" 2>/dev/null
+sed 's|^WIP:.*|WIP:       issue-7777 -> refs/wip/fix/7777|' "$CANON" > "$TMP/L-slash.txt"
+l_verb="$(l_gate --wip-refs 7777 "$l_slash/w" 2>/dev/null)"
+l_key="$(l_gate --missing "$TMP/L-slash.txt" lane 0 "$l_slash/w" 2>/dev/null | grep -c 'CONTRADICTED' || true)"
+if [ -z "$l_verb" ] && [ "${l_key:-0}" = "0" ]; then rc=0; else rc=1; fi
+ck $rc "(L3h) the OWNERSHIP TEST and the HANDOVER VERB agree on a slash slug: neither claims refs/wip/fix/7777 for issue 7777 (verb='${l_verb}' token=$l_key)"
+# ⛔ …and the `pr-` carrier is not exempt from the ambiguity rule either (review cycle 3, P2 — measured):
+# `pr-4242 -> none, and #99999 and #99998` carries TWO issue keys and must refuse, while a fixer's
+# legitimate `pr-<N> -> none, issue-<M>` (ONE issue key — a different KIND, not an ambiguity) is admitted.
+sed 's|^WIP:.*|WIP:       pr-4242 -> none, and #99999 and #99998 too|' "$TMP/section-fixer.txt" > "$TMP/L-pr-two.txt"
+l_gate --check "$TMP/L-pr-two.txt" fixer 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L3i) two distinct ISSUE keys in a fixer's pr-keyed WIP value are REFUSED — the ambiguity rule is not carrier-specific (got $rc)"
+sed 's|^WIP:.*|WIP:       pr-4242 -> none, issue-99999|' "$TMP/section-fixer.txt" > "$TMP/L-pr-one.txt"
+l_gate --check "$TMP/L-pr-one.txt" fixer 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L3j) …while ONE issue key beside the pr key is the legitimate fixer form and is admitted (got $rc)"
+# ⛔ THE GATE MUST NEVER ABORT UNDER `set -u` (fresh-context review cycle 3 — measured). An uninitialised
+# local inside the cross-check made `--missing` die with `unbound variable` and `--check` return 0: the
+# abort happened inside a command substitution, and its EMPTY output read as "no tokens missing".
+l_u=0
+for l_f in "$TMP/L-r-slot-key.txt" "$TMP/L-foreign-ref.txt" "$TMP/L-decor-inline.txt" "$TMP/L-r-wip-two-pos0.txt"; do
+  l_e="$(l_gate --missing "$l_f" lane 0 "$L_REPO" 2>&1 >/dev/null)"
+  case "$l_e" in *'unbound variable'*) l_u=$((l_u + 1)) ;; esac
+  l_gate --check "$l_f" lane 0 "$L_REPO" 2>&1 | grep -q 'unbound variable' && l_u=$((l_u + 1))
+done
+[ "$l_u" -eq 0 ]; ck $? "(L3g) the cross-check never aborts under set -u on any of these carriers — an abort inside a command substitution would read as 'admitted' (unbound-variable hits: $l_u)"
+# A citation that is a bare `#N` in CLAIM (never a WIP key) must not silently become one.
+sed -e 's|^CLAIM:.*|CLAIM: unclaimed (#3484)|' -e 's|^WIP:.*|WIP: none for this branch.|' \
+    -e 's|^BRANCH:.*|BRANCH: none|' -e 's|^WORKTREE:.*|WORKTREE: none|' "$CANON" > "$TMP/L-cite.txt"
+l_gate --check "$TMP/L-cite.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L3e) a bare '#N' CITATION in CLAIM is not a work key — with no other key the WIP is unkeyed and refused, so the gate does not invent a key from prose (got $rc)"
+
+# ── L4: THE MEASUREMENT SEAM — recorded, isolated, and unable to change a verdict ───────────────
+# The seam exists so #4350 item 5 is a query. It is graded here on all four outcomes, on the REASONS a
+# probe must not write, and on the two unsafe targets.
+L_EV="$TMP/L-events.tsv"
+: > "$L_EV"
+l_rec() { BRIEF_GATE_NO_TELEMETRY=0 BRIEF_GATE_TELEMETRY_LOG="$L_EV" BRIEF_GATE_CALLER=safe-send l_gate "$@"; }
+l_rec --check "$CANON" lane 0 "$L_REPO" >/dev/null 2>&1
+l_rec --check "$L_SILENT" lane 0 "$L_REPO" >/dev/null 2>&1
+l_rec --check "$L_ECHO2" lane 0 "$L_REPO" >/dev/null 2>&1
+l_rec --check "$TMP/no-research.txt" lane 0 "$L_REPO" >/dev/null 2>&1
+[ "$(wc -l < "$L_EV" | tr -d ' ')" = "4" ]; ck $? "(L4) one row per --check, and no others (got $(wc -l < "$L_EV" | tr -d ' '))"
+[ "$(awk -F'\t' 'NF != 9 { n++ } END { print n + 0 }' "$L_EV")" = "0" ]; ck $? "(L4b) …every row is a well-formed 9-column TSV (no field smuggled a tab or a newline)"
+for want in admitted normalized_silent normalized_echoed refused; do
+  [ "$(awk -F'\t' -v w="$want" '$5 == w' "$L_EV" | wc -l | tr -d ' ')" -ge 1 ]; ck $? "(L4c) …the ledger records a '$want' outcome"
+done
+[ "$(awk -F'\t' '$5 == "refused" && $6 ~ /no-research/ && $8 ~ /RESEARCH-SECTION/' "$L_EV" | wc -l | tr -d ' ')" -ge 1 ]; ck $? "(L4d) …the REFUSED row carries the offending brief in corr_key AND the tokens that refused, which is what makes a refusal queryable"
+[ "$(awk -F'\t' '$3 == "safe-send"' "$L_EV" | wc -l | tr -d ' ')" = "4" ]; ck $? "(L4e) …and the CALLER is on every row, so refusals are attributable to a dispatch path rather than to the gate"
+
+# ⛔ NON-VACUOUS ISOLATION: a POSITIVE CONTROL first (a writable `$O/state` DOES receive a row), then
+# each off-switch asserting ZERO additional rows. Without the control, "no rows" would pass on a seam
+# that never wrote anything anywhere.
+L_O="$TMP/L-iso-o"; mkdir -p "$L_O/state"
+BRIEF_GATE_NO_TELEMETRY=0 BRIEF_GATE_CALLER=safe-send O="$L_O" PYTEST_CURRENT_TEST= l_gate --check "$CANON" lane 0 "$L_REPO" >/dev/null 2>&1
+[ "$(wc -l < "$L_O/state/brief-gate-events.tsv" 2>/dev/null | tr -d ' ')" = "1" ]; ck $? "(L4f) POSITIVE CONTROL: a tagged dispatch writes ONE row to \$O/state/brief-gate-events.tsv"
+BRIEF_GATE_NO_TELEMETRY=1 BRIEF_GATE_CALLER=safe-send O="$L_O" PYTEST_CURRENT_TEST= l_gate --check "$CANON" lane 0 "$L_REPO" >/dev/null 2>&1
+BRIEF_GATE_NO_TELEMETRY=0 BRIEF_GATE_CALLER=safe-send O="$L_O" PYTEST_CURRENT_TEST=1 l_gate --check "$CANON" lane 0 "$L_REPO" >/dev/null 2>&1
+BRIEF_GATE_NO_TELEMETRY=0 BRIEF_GATE_CALLER= O="$L_O" PYTEST_CURRENT_TEST= l_gate --check "$CANON" lane 0 "$L_REPO" >/dev/null 2>&1
+[ "$(wc -l < "$L_O/state/brief-gate-events.tsv" 2>/dev/null | tr -d ' ')" = "1" ]; ck $? "(L4g) …and the three off-switches (BRIEF_GATE_NO_TELEMETRY=1, pytest, an untagged CLI) each write NOTHING — the probe noise stays out of the dispatch signal"
+# ⛔ A SYMLINK IS REFUSED, NOT FOLLOWED: writing through one clobbers its target, and the gate must not
+# be a vehicle for that. The verdict is unaffected either way — that is the whole property.
+L_TGT="$TMP/L-symlink-target.txt"; : > "$L_TGT"
+ln -sf "$L_TGT" "$TMP/L-symlink.tsv" 2>/dev/null
+out="$(BRIEF_GATE_NO_TELEMETRY=0 BRIEF_GATE_TELEMETRY_LOG="$TMP/L-symlink.tsv" BRIEF_GATE_CALLER=safe-send l_gate --check "$CANON" lane 0 "$L_REPO" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L4h) a SYMLINKED telemetry target does not change the verdict (got $rc)"
+[ ! -s "$L_TGT" ]; ck $? "(L4i) …and nothing was written through the symlink (its target is still empty)"
+out="$(BRIEF_GATE_NO_TELEMETRY=0 BRIEF_GATE_TELEMETRY_LOG=/nonexistent-$$/x.tsv BRIEF_GATE_CALLER=safe-send l_gate --check "$CANON" lane 0 "$L_REPO" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L4j) …and an UNWRITABLE telemetry path does not either — a measurement seam that can refuse a dispatch is a gate wearing a thermometer (got $rc)"
+grep -q 'brief-gate: normalised' <<<"$out"; rc=$?
+[ "$rc" -ne 0 ]; ck $? "(L4k) …and no normalisation echo leaked onto a canonical pass either (stderr was $(printf '%q' "$out"))"
+# ⛔ AND THE NAMES ARE SCRUBBED AT THE `pi` LAUNCH BOUNDARY. A child session that inherited
+# `BRIEF_GATE_CALLER` would tag its OWN nested checks with its parent's identity — the one way this
+# ledger can lie. Two halves, in the same shape the rest of this suite uses: the CONSTRUCT is asserted
+# BEHAVIOURALLY (a child sees neither name, a shell FUNCTION named `pi` is still resolved, and the
+# parent keeps its own values), and the shipped launch is asserted to USE that construct.
+l_scrub="$(BRIEF_GATE_CALLER=parent BRIEF_GATE_SKIP_TELEMETRY=parent bash -c '
+  pi() { printf "%s|%s|FUNC" "${BRIEF_GATE_CALLER-<unset>}" "${BRIEF_GATE_SKIP_TELEMETRY-<unset>}"; }
+  ( unset BRIEF_GATE_CALLER BRIEF_GATE_SKIP_TELEMETRY; pi ); printf "|parent=%s" "${BRIEF_GATE_CALLER-<unset>}"' 2>/dev/null)"
+[ "$l_scrub" = "<unset>|<unset>|FUNC|parent=parent" ]; ck $? "(L4l) the scrub construct does all three things at once — the child sees NEITHER name, a shell FUNCTION named pi is still resolved (env(1) would have bypassed it), and the parent's own environment is untouched (got '$l_scrub')"
+grep -q 'unset BRIEF_GATE_CALLER BRIEF_GATE_SKIP_TELEMETRY' "$HERE/spawn-gate.sh"; ck $? "(L4m) …and the SHIPPED spawn-gate.sh launch uses that construct, so a nested pi session cannot inherit its parent's identity"
 
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"

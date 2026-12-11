@@ -3870,10 +3870,17 @@ def _section_admitted(section: str, validators: list) -> tuple:
     """
     admitted, ungradable = 0, []
     for v in validators:
+        # ⛔ NO TELEMETRY FROM A PROBE (#4350). This is a HEALTH CHECK of the spliced contract, not a
+        # dispatch: `pr-doctor` grades every resolvable gate copy each time it renders a brief, so a
+        # tagged run would write one event per copy per render and drown the dispatch signal the
+        # `brief-gate-events.tsv` ledger exists to measure. The gate already declines to record without
+        # `BRIEF_GATE_CALLER`, and this line makes the intent explicit at the call site rather than
+        # relying on an ambient variable nobody here sets.
+        probe_env = {**os.environ, "BRIEF_GATE_NO_TELEMETRY": "1"}
         try:
             out = subprocess.run(["bash", v, "--check", "-", _BRIEF_GATE_ROLE],
                                  input=section + _SECTION_PROBE,
-                                 capture_output=True, text=True, timeout=60)
+                                 capture_output=True, text=True, timeout=60, env=probe_env)
         except (OSError, subprocess.SubprocessError) as exc:
             ungradable.append("%s: cannot run (%s)" % (v, type(exc).__name__))
             continue                    # ungradable here; a copy that CAN run still gets its say
