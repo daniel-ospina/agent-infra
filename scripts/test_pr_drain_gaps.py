@@ -35,9 +35,19 @@ def test_objective_review_first_and_review_gated_pure(monkeypatch):
     cr_sg_inflight = [{"name": "surface-guard", "status": "IN_PROGRESS", "conclusion": ""}]
     cr_sg_cancelled = [{"name": "surface-guard", "status": "COMPLETED", "conclusion": "CANCELLED"}]
     cr_sg_skipped = [{"name": "surface-guard", "status": "COMPLETED", "conclusion": "SKIPPED"}]
+    cr_sg_neutral = [{"name": "surface-guard", "status": "COMPLETED", "conclusion": "NEUTRAL"}]
     cr_sg_ok = [
         {"name": "surface-guard", "status": "COMPLETED", "conclusion": "SUCCESS"},
         {"name": "test (a)", "status": "IN_PROGRESS", "conclusion": ""},
+    ]
+    # Re-run ordering (F1): newest attempt by `id` must win regardless of list order.
+    cr_sg_rerun_red_newest_first = [
+        {"id": 200, "name": "surface-guard", "status": "COMPLETED", "conclusion": "FAILURE"},
+        {"id": 100, "name": "surface-guard", "status": "COMPLETED", "conclusion": "SUCCESS"},
+    ]
+    cr_sg_rerun_ok_newest_first = [
+        {"id": 200, "name": "surface-guard", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        {"id": 100, "name": "surface-guard", "status": "COMPLETED", "conclusion": "FAILURE"},
     ]
 
     # Pure: ambient env vars do NOT affect classify_pr directly.
@@ -45,16 +55,27 @@ def test_objective_review_first_and_review_gated_pure(monkeypatch):
     monkeypatch.setenv("PR_REVIEW_GATED_MERGE", "1")
     assert objective.classify_pr(pr, cr_running, att_clean=False) == "running"
 
+    # Env->flag policy resolution helper (used by classify_one) honors repo-scoped & global knobs.
+    monkeypatch.delenv("PR_REVIEW_FIRST", raising=False)
+    monkeypatch.delenv("PR_REVIEW_GATED_MERGE", raising=False)
+    monkeypatch.setenv("PR_REVIEW_FIRST_REPOS", "daniel-ospina/tortoise")
+    monkeypatch.setenv("PR_REVIEW_GATED_REPOS", "daniel-ospina/tortoise")
+    assert objective._review_policy_for_repo("daniel-ospina/tortoise") == (True, True)
+    assert objective._review_policy_for_repo("daniel-ospina/other") == (False, False)
+
     # Explicit flags drive review-first and review-gated behavior.
     assert objective.classify_pr(pr, cr_running, att_clean=False, review_first=True) == "record-review"
     assert objective.classify_pr(pr, cr_sg_ok, att_clean=True, review_gated=True) == "call-rail"
 
-    # Fail-closed when checks are unmeasured (empty) or surface-guard is failed/in-flight/cancelled/skipped.
+    # Fail-closed when checks are unmeasured (empty) or newest surface-guard is not SUCCESS.
     assert objective.classify_pr(pr, [], att_clean=True, review_gated=True) != "call-rail"
     assert objective.classify_pr(pr, cr_sg_red, att_clean=True, review_gated=True) != "call-rail"
     assert objective.classify_pr(pr, cr_sg_inflight, att_clean=True, review_gated=True) != "call-rail"
     assert objective.classify_pr(pr, cr_sg_cancelled, att_clean=True, review_gated=True) != "call-rail"
     assert objective.classify_pr(pr, cr_sg_skipped, att_clean=True, review_gated=True) != "call-rail"
+    assert objective.classify_pr(pr, cr_sg_neutral, att_clean=True, review_gated=True) != "call-rail"
+    assert objective.classify_pr(pr, cr_sg_rerun_red_newest_first, att_clean=True, review_gated=True) != "call-rail"
+    assert objective.classify_pr(pr, cr_sg_rerun_ok_newest_first, att_clean=True, review_gated=True) == "call-rail"
 
     dirty_pr = {**pr, "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}
     assert objective.classify_pr(dirty_pr, cr_sg_ok, att_clean=True, review_gated=True) == "resolve-conflict"
@@ -82,28 +103,45 @@ def test_batch_land_review_gated_plan_and_drive(monkeypatch, tmp_path):
     assert [r["pr"] for r in land_rg] == ["10", "11"]
     assert [p for p, _ in ref_rg] == ["12", "13", "14", "15", "16", "17"]
 
-    # Drive review-gated: verifies API read-back confirmation (#1549) and CARRY re-validation after sibling merge.
+    # Drive review-gated: verifies API read-back confirmation (#1549), rc=1 CONFLICTED refusal,
+    # rc=0-but-OPEN refusal, and CARRY re-validation via plan_rows (rejecting base-repointed).
+    drive_rows = [
+        {"pr": "10", "head": "a" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT"},
+        {"pr": "11", "head": "b" * 40, "verdict": "BLOCKED(checks-in-flight)", "binding": "CARRY"},
+        {"pr": "18", "head": "2" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT"},
+        {"pr": "19", "head": "3" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT"},
+    ]
+
     def fake_run(cmd, env=None, timeout=None):
+        pr = cmd[3]
         if cmd[:3] == ["gh", "pr", "merge"]:
+            if pr == "18":
+                return subprocess.CompletedProcess(cmd, 1, "", "Pull request is not mergeable (DIRTY)")
             return subprocess.CompletedProcess(cmd, 0, "merged", "")
         if cmd[:3] == ["gh", "pr", "view"]:
-            return subprocess.CompletedProcess(cmd, 0, json.dumps({"state": "MERGED", "mergedAt": "2026-12-10T22:00:00Z"}), "")
+            if pr == "10":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"state": "MERGED", "mergedAt": "2026-12-10T22:00:00Z"}), "")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"state": "OPEN", "mergedAt": None}), "")
         raise AssertionError(f"unexpected cmd: {cmd}")
 
-    # Simulate sibling #10 landing and making CARRY row #11 stale on re-evaluation.
+    # Simulate sibling #10 landing and repointing base for CARRY row #11 (BLOCKED(base-repointed)).
     def fake_check(pr, repo, repo_dir, normalizer):
-        return {"pr": pr, "binding": "NEEDS-REVIEW(diff-changed)", "verdict": "NEEDS-REVIEW(diff-changed)", "failed": [], "in_flight": [], "untested": [], "not_tested": []}
+        return {"pr": pr, "head": "b" * 40, "binding": "CARRY", "verdict": "BLOCKED(base-repointed)", "failed": [], "in_flight": [], "untested": [], "not_tested": []}
 
     monkeypatch.setattr(bl, "run", fake_run)
     monkeypatch.setattr(bl.landability, "check", fake_check)
     args = types.SimpleNamespace(rail_max=120, out_dir=str(tmp_path), _out={})
-    landed, bad = bl.drive_review_gated(land_rg, args, "daniel-ospina/tortoise", repo_dir=str(tmp_path), normalizer="norm.py")
+    landed, bad = bl.drive_review_gated(drive_rows, args, "daniel-ospina/tortoise", repo_dir=str(tmp_path), normalizer="norm.py")
     assert landed == ["10"]
-    assert bad == ["11"]
+    assert bad == ["11", "18", "19"]
     out10 = (tmp_path / "batch-land-daniel-ospina-tortoise-10.out").read_text()
     out11 = (tmp_path / "batch-land-daniel-ospina-tortoise-11.out").read_text()
+    out18 = (tmp_path / "batch-land-daniel-ospina-tortoise-18.out").read_text()
+    out19 = (tmp_path / "batch-land-daniel-ospina-tortoise-19.out").read_text()
     assert "confirmed_merged=true" in out10
-    assert "CARRY-STALE" in out11
+    assert "CARRY-STALE" in out11 and "BLOCKED(base-repointed)" in out11
+    assert "CONFLICTED" in out18
+    assert "state=refused rc=0 confirmed_merged=false" in out19
 
 
 def test_worker_terminal_shipped_spawn_parses_uuid(tmp_path):
@@ -145,6 +183,14 @@ def test_claims_warns_once_on_generic_cmux_linux(tmp_path):
     res = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
     assert res.returncode == 0
     assert res.stderr.count('generic hostname "cmux"') == 1, res.stderr
+
+    # On non-cmux host, once-flag must still arm unconditionally (zero repeat forks).
+    (bin_dir / "hostname").write_text("#!/usr/bin/env bash\necho pi-cell-1\n", encoding="utf-8")
+    cmd_other = f'export PATH="{bin_dir}:$PATH"; unset CLAIM_OWNER_HOST; . "{claims}"; claim_host_warn_seam; echo "FLAG=${{CLAIM_GENERIC_HOST_WARNED:-0}}"'
+    res_other = subprocess.run(["bash", "-c", cmd_other], capture_output=True, text=True)
+    assert res_other.returncode == 0
+    assert res_other.stderr == ""
+    assert "FLAG=1" in res_other.stdout
 
 
 def test_spawn_gate_stallfix_exemption_requires_verified_state(tmp_path):

@@ -2159,8 +2159,8 @@ for p in prs:
             inflight+=1
             if is_surf: surface_blocked=True
             continue
-        if co in ("SUCCESS","NEUTRAL"): continue
-        if co in ("SKIPPED","CANCELLED","STALE"):
+        if co == "SUCCESS": continue
+        if co in ("NEUTRAL","SKIPPED","CANCELLED","STALE"):
             if is_surf: surface_blocked=True
             continue
         redn+=1
@@ -2172,7 +2172,7 @@ for p in prs:
             print("%s #%s review-gated deferred: checks-unmeasured (0 check-runs reported yet)" % (repo, p["number"]), file=sys.stderr)
             continue
         if surface_blocked:
-            print("%s #%s review-gated deferred: surface-guard not green (failed/in-flight/cancelled/stale/skipped)" % (repo, p["number"]), file=sys.stderr)
+            print("%s #%s review-gated deferred: surface-guard not green (failed/in-flight/cancelled/stale/skipped/neutral)" % (repo, p["number"]), file=sys.stderr)
             continue
         if att == "nohead":
             print("%s #%s review-gated deferred: nohead (headRefOid absent)" % (repo, p["number"]), file=sys.stderr)

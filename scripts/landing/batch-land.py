@@ -234,7 +234,7 @@ CI_ONLY_BLOCKS = frozenset({
 
 
 def _surface_guard_blocked(row):
-    """Fail-closed on surface-guard failed, in-flight, untested (cancelled/stale), or skipped."""
+    """Fail-closed on surface-guard failed, in-flight, untested (cancelled/stale), or not-tested (skipped/neutral)."""
     for bucket in ("failed", "in_flight", "untested", "not_tested"):
         for item in (row.get(bucket) or []):
             name = item if isinstance(item, str) else (item.get("name") if isinstance(item, dict) else str(item))
@@ -248,8 +248,8 @@ def plan_rows(rows, expect, review_gated=False):
 
     OVERRIDES: full-CI-wait precondition in `batch-land.py` — owner ruling 2026-12-10: under
     `--review-gated`, a non-draft, non-conflicting PR with a verified `AT` or `CARRY` review
-    record (and without a failed, in-flight, or untested `surface-guard`) may batch-land without
-    waiting on bloated CI.
+    record (and without a failed, in-flight, untested, or not-tested `surface-guard`) may
+    batch-land without waiting on bloated CI.
     """
     land, refused, unverifiable, mismatched = [], [], [], []
     for r in rows:
@@ -433,7 +433,8 @@ def drive_review_gated(land, args, repo, repo_dir=None, normalizer=None):
                 print(f"BATCH-RESULT pr={pr} head={head[:12]} state=refused reason=carry-revalidate-failed", flush=True)
                 bad.append(pr)
                 continue
-            if fresh.get("binding") not in ("AT", "CARRY") or fresh.get("verdict") == "BLOCKED(merge-conflict)" or _surface_guard_blocked(fresh):
+            re_land, _re_ref, _re_unv, _re_mis = plan_rows([fresh], {pr: head.lower()}, review_gated=True)
+            if not re_land:
                 write_out(args, repo, pr, f"BATCH-RAIL pr={pr} mode=review-gated head={head} state=refused rc=1 confirmed_merged=false\nCARRY-STALE verdict={fresh.get('verdict')} binding={fresh.get('binding')}\n")
                 print(f"BATCH-RESULT pr={pr} head={head[:12]} state=refused reason=carry-stale verdict={fresh.get('verdict')} binding={fresh.get('binding')}", flush=True)
                 bad.append(pr)
