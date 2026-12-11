@@ -729,7 +729,7 @@ def test_T18_filters_are_applied_by_the_shared_read_path(box):
     assert running                       # the filtered-out lane really exists
 
 
-def test_T19_a_beat_holds_the_lease_locally_and_only_renews_the_ref_when_needed(box):
+def test_T19_a_beat_holds_the_lease_locally_and_only_renews_the_ref_when_needed(box, monkeypatch):
     """Publishing every beat is one commit + one ref write per lane per minute for no new information.
 
     The lease is what a reader consults, so the ref only has to be renewed before it lapses (half-way);
@@ -754,6 +754,10 @@ def test_T19_a_beat_holds_the_lease_locally_and_only_renews_the_ref_when_needed(
     local = json.loads((box[2] / "state" / "lanes" / ("%s.json" % lane)).read_text())
     assert int(local["heartbeat_at"]) > int(before_local["heartbeat_at"]), (local, before_local)
     assert int(local["lease_until"]) == int(local["heartbeat_at"]) + 600, local
+    # Advance the clock past `start`'s integer second so fast O(1) runs never mint an identical
+    # same-second blob/commit SHA when asserting `--push` republished the ref.
+    next_ts = int(local["heartbeat_at"]) + 2
+    monkeypatch.setattr(mod, "_now", lambda: next_ts)
     assert run(mod, ["beat", "--lane-id", lane, "--push"] + _remote(origin))[0] == 0
     forced = {ref: sha for sha, ref in
               (line.split() for line in subprocess.run(["git", "ls-remote", origin], capture_output=True,
