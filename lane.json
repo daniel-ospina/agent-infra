@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-2.kprfix-prd-daniel-ospina-tortoise-15840-1796975230-p1312048-9c6db911",
+  "_sha": "0784bb07dddcbfe5dad730bebaa77586a30f2832",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15840.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15745-wall-clock-emission-claim"
+    },
+    {
+      "kind": "sha",
+      "value": "192369fe11a2d7725a8c9b97f8f51b6eab42a1b7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15840"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 8944,
+  "ended_at": 1796984174,
+  "exit_code": 0,
+  "heartbeat_at": 1796984174,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-15840-1796975230-p1312048-9c6db911",
+  "lease_until": 1797020774,
+  "pid": 1312048,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796975230,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15840",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15840"
+}
