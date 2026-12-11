@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15859.log"
+    },
+    {
+      "kind": "branch",
+      "value": "ops/15851-ci-overage"
+    },
+    {
+      "kind": "sha",
+      "value": "e9d29ca2d77207b86118a9b3d81cb9bbc88ba5c0"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15859"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 23650,
+  "ended_at": 1796992819,
+  "exit_code": 0,
+  "heartbeat_at": 1796992819,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-15859-1796969169-p864691-fe26d74c",
+  "lease_until": 1797029419,
+  "pid": 864691,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796969169,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15859",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15859"
+}
