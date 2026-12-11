@@ -134,6 +134,53 @@ const TRANSPORT_ERROR_PATTERN = new RegExp(
   "i",
 );
 
+const DNS_ERROR_PATTERN =
+  /^(ENOTFOUND|EAI_[A-Z0-9_]+|UND_ERR_DNS|ESERVFAIL|EREFUSED)$/i;
+
+const TLS_ERROR_PATTERN =
+  /^(ERR_TLS_[A-Z0-9_]+|CERT_[A-Z0-9_]+|DEPTH_ZERO_[A-Z0-9_]+|SELF_SIGNED_[A-Z0-9_]+|UNABLE_TO_VERIFY_[A-Z0-9_]+|UNABLE_TO_GET_ISSUER_[A-Z0-9_]+|UNABLE_TO_DECRYPT_[A-Z0-9_]+|TLS_[A-Z0-9_]+|HOSTNAME_MISMATCH)$/i;
+
+/**
+ * Collect string error codes (`code`/`errno`) from an error, its `cause` chain,
+ * and `AggregateError` `errors[]` up to a bounded depth (cycle-safe).
+ *
+ * Feeds BOTH positive connection-class matching AND `hasCauseCode()` so a
+ * Node 20+ dual-stack `AggregateError` wrapping DNS/TLS failures can never fall
+ * through to the bare `"fetch failed"` message matcher and widen retry scope.
+ */
+export function collectErrorCodes(err, maxDepth = 5) {
+  const codes = [];
+  const seen = new Set();
+  const visit = (node, depth) => {
+    if (!node || typeof node !== "object" || depth > maxDepth || seen.has(node)) return;
+    seen.add(node);
+    if (typeof node.code === "string" && node.code.length > 0) codes.push(node.code);
+    if (typeof node.errno === "string" && node.errno.length > 0) codes.push(node.errno);
+    if (Array.isArray(node.errors) && node.errors.length > 0) {
+      for (const child of node.errors) visit(child, depth + 1);
+    }
+    if (node.cause && typeof node.cause === "object") {
+      visit(node.cause, depth + 1);
+    }
+  };
+  visit(err, 0);
+  return codes;
+}
+
+/**
+ * Classify a non-connection transport error (DNS or TLS) for observability only.
+ * Returns `{ cls: "dns" | "tls", code: string }` or `null`.
+ */
+export function classifyNonConnectionTransportError(err) {
+  if (!err) return null;
+  const codes = collectErrorCodes(err);
+  for (const code of codes) {
+    if (DNS_ERROR_PATTERN.test(code)) return { cls: "dns", code };
+    if (TLS_ERROR_PATTERN.test(code)) return { cls: "tls", code };
+  }
+  return null;
+}
+
 /**
  * True when a thrown error looks like a dead/severed connection.
  *
@@ -141,26 +188,32 @@ const TRANSPORT_ERROR_PATTERN = new RegExp(
  * alternative is the generic wrapper message Node/undici attach to EVERY fetch
  * network failure — a self-signed TLS failure and a DNS failure both read
  * `TypeError: fetch failed` (with `cause.code` `DEPTH_ZERO_SELF_SIGNED_CERT` /
- * `ENOTFOUND`). Matching that message when a cause code is available would
- * classify TLS/DNS failures as transport kills, rotate the pool, and re-send —
- * widening the retry scope the allowlist exists to narrow. So the message is
- * consulted ONLY when there is no cause code to classify on.
+ * `ENOTFOUND`, or a Node 20+ dual-stack `AggregateError` in `cause.errors[]`).
+ * Matching that message when a cause code is available would classify TLS/DNS
+ * failures as transport kills, rotate the pool, and re-send — widening the
+ * retry scope the allowlist exists to narrow. So the message is consulted ONLY
+ * when there is no cause code to classify on.
  */
 export function isConnectionClassError(err) {
   if (!err) return false;
-  const codes = [err.code, err.errno, err.cause?.code, err.cause?.errno];
+  const codes = collectErrorCodes(err);
   for (const code of codes) {
-    if (typeof code === "string" && TRANSPORT_ERROR_PATTERN.test(code)) return true;
+    if (TRANSPORT_ERROR_PATTERN.test(code)) return true;
   }
   if (hasCauseCode(err)) return false;
   return isConnectionClassMessage(String(err.message ?? err));
 }
 
-/** True when the error carries a `cause` code we could have classified on. */
+/** True when the error carries a `cause` or nested `AggregateError` code we could classify on. */
 function hasCauseCode(err) {
-  const cause = err?.cause;
-  if (!cause || typeof cause !== "object") return false;
-  return typeof cause.code === "string" || typeof cause.errno === "string";
+  if (!err || typeof err !== "object") return false;
+  if (err.cause && typeof err.cause === "object" && collectErrorCodes(err.cause).length > 0) {
+    return true;
+  }
+  if (Array.isArray(err.errors) && err.errors.length > 0) {
+    return err.errors.some((child) => collectErrorCodes(child).length > 0);
+  }
+  return false;
 }
 
 /** True when an error STRING (e.g. pi's `errorMessage`) is transport-class. */
@@ -490,7 +543,18 @@ export function createResilientFetch({
   // call and silently bypass the clamped dispatcher (and the retry) entirely.
   const reentrancy = new AsyncLocalStorage();
   let observability = { firstRequestLogged: false, intercepted: 0, bypassed: 0 };
-  const stats = { transparentRetries: 0, connectionErrors: 0, flushCalls: 0, lastErrorAt: null };
+  let hadNetErr = false;
+  let lastFetchErrorClass = null;
+  const stats = {
+    transparentRetries: 0,
+    connectionErrors: 0,
+    flushCalls: 0,
+    dnsErrors: 0,
+    tlsErrors: 0,
+    lastNetErr: null,
+    recovered: false,
+    lastErrorAt: null,
+  };
 
   const rotate = (reason) => {
     const previous = dispatcher;
@@ -537,17 +601,42 @@ export function createResilientFetch({
     // A caller that supplies its own dispatcher (undici's `init.dispatcher`
     // extension) owns its transport; we still guard the retry.
     const callerDispatcher = init?.dispatcher;
+    const isProviderHost = isRetryableHost(input, retryHostSet);
+    if (isProviderHost) lastFetchErrorClass = null;
     const useDispatcher = callerDispatcher ?? (dirty ? rotate("pre-retry-flush") : dispatcher);
     activeRequests++;
     try {
-      return await baseFetch(input, { ...init, dispatcher: useDispatcher });
+      const response = await baseFetch(input, { ...init, dispatcher: useDispatcher });
+      if (hadNetErr && (isProviderHost || retryHostSet.size === 0)) stats.recovered = true;
+      return response;
     } catch (err) {
-      if (!isConnectionClassError(err)) throw err;
+      if (!isConnectionClassError(err)) {
+        const netCls = classifyNonConnectionTransportError(err);
+        if (netCls) {
+          if (netCls.cls === "dns") stats.dnsErrors++;
+          else stats.tlsErrors++;
+          stats.lastNetErr = `${netCls.cls}:${netCls.code}`;
+          stats.lastErrorAt = now();
+          hadNetErr = true;
+          stats.recovered = false;
+          if (isProviderHost) lastFetchErrorClass = netCls.cls;
+          log(
+            `[http-pool-hygiene] transport-error class=${netCls.cls} code=${netCls.code} ` +
+              `host=${hostOf(input) ?? "unknown"} (not retried)`,
+          );
+        }
+        throw err;
+      }
       stats.connectionErrors++;
       stats.lastErrorAt = now();
+      const connCode = collectErrorCodes(err).find((c) => TRANSPORT_ERROR_PATTERN.test(c)) ?? "socket";
+      stats.lastNetErr = `conn:${connCode}`;
+      hadNetErr = true;
+      stats.recovered = false;
+      if (isProviderHost) lastFetchErrorClass = "connection";
       dirty = true;
       // Only pi's own provider traffic may be re-sent.
-      if (callerDispatcher || !isReplayableRequest(input, init) || !isRetryableHost(input, retryHostSet)) {
+      if (callerDispatcher || !isReplayableRequest(input, init) || !isProviderHost) {
         throw err;
       }
       if (retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs));
@@ -556,6 +645,7 @@ export function createResilientFetch({
       try {
         const response = await baseFetch(input, { ...init, dispatcher: fresh });
         dirty = false;
+        stats.recovered = true;
         return response;
       } catch (err2) {
         // The retry is the LAST attempt. A non-transport failure on the fresh
@@ -563,6 +653,17 @@ export function createResilientFetch({
         // failure means it still is — the next request must not be offered a
         // pool that just failed twice.
         dirty = isConnectionClassError(err2);
+        const netCls2 = !dirty ? classifyNonConnectionTransportError(err2) : null;
+        if (netCls2) {
+          if (netCls2.cls === "dns") stats.dnsErrors++;
+          else stats.tlsErrors++;
+          stats.lastNetErr = `${netCls2.cls}:${netCls2.code}`;
+          if (isProviderHost) lastFetchErrorClass = netCls2.cls;
+          log(
+            `[http-pool-hygiene] transport-error class=${netCls2.cls} code=${netCls2.code} ` +
+              `host=${hostOf(input) ?? "unknown"} (not retried)`,
+          );
+        }
         throw err2;
       }
     } finally {
@@ -605,11 +706,19 @@ export function createResilientFetch({
     return rotate(reason);
   };
 
+  /** Consume and reset the last provider-scoped fetch error class. */
+  const consumeLastFetchErrorClass = () => {
+    const cls = lastFetchErrorClass;
+    lastFetchErrorClass = null;
+    return cls;
+  };
+
   return {
     fetch: resilient,
     flush,
     rebase,
     reconfigure,
+    consumeLastFetchErrorClass,
     snapshot: () => ({
       rotations,
       dirty,
@@ -617,12 +726,31 @@ export function createResilientFetch({
       intercepted: observability.intercepted,
       bypassed: observability.bypassed,
       retryHosts: [...retryHostSet],
+      lastFetchErrorClass,
       ...stats,
       keepAliveMaxTimeout: options.keepAliveMaxTimeout,
       headersTimeout: options.headersTimeout,
       bodyTimeout: options.bodyTimeout,
     }),
   };
+}
+
+/**
+ * Format the single-line session summary footer consumed by `spawn-gate.sh`
+ * and `cell-lane-preflight.sh` (#2833 Track 2).
+ */
+export function formatSummaryLine(status, snap) {
+  const intercepted = snap?.intercepted ?? 0;
+  const rotations = snap?.rotations ?? 0;
+  const dnsErrors = snap?.dnsErrors ?? 0;
+  const tlsErrors = snap?.tlsErrors ?? 0;
+  const lastNetErr = snap?.lastNetErr ?? "none";
+  const recovered = snap?.recovered ? 1 : 0;
+  return (
+    `[http-pool-hygiene] summary status=${status} intercepted=${intercepted} ` +
+    `rotations=${rotations} dns_errors=${dnsErrors} tls_errors=${tlsErrors} ` +
+    `last_net_err=${lastNetErr} recovered=${recovered}`
+  );
 }
 
 /**
