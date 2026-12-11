@@ -196,6 +196,12 @@ set -u
 BRIEF_GATE_REFUSED=80
 BRIEF_GATE_UNAVAILABLE=78
 
+# ⛔ THE FIELD SEPARATOR, HOISTED ONCE (#4350). The parser emits tab-separated records and the reader
+# splits them with `${var%%"$_tab"*}`, NEVER with a multi-variable `IFS=$'\t' read -r a b c` — that
+# truncates a value carrying an embedded TAB (`keyless<TAB>— why`) or a trailing CR, which are exactly
+# the carriers the suite pins.
+_tab="$(printf '\t')"
+
 # The closed vocabulary a `RUNG:` value must name. Rung 1 = the perplexity MCP; rung 2 = the
 # `web_search` tool (model stated explicitly, `sonar`); rung 3 = `web_fetch`. A rung digit
 # alone is not a decision — the tool is what makes the plan executable, so both are required.
@@ -262,40 +268,51 @@ brief_gate_round_norm() { # <value> -> integer (0 = unknown)
 # python at dispatch time — a gate that adds an interpreter to every spawn is a gate that will
 # eventually be "temporarily" worked around on the box that lacks one.
 brief_gate_missing() { # brief_gate_missing <brief-file|-> [role] [round]
-  local f="${1:--}" role="${2:-lane}" rnd toks="" body=""
+  local f="${1:--}" role="${2:-lane}" rnd body=""
   rnd="$(brief_gate_round_norm "${3:-0}")"
   if [ "$f" != "-" ] && { [ ! -e "$f" ] || [ ! -r "$f" ]; }; then
     printf 'NO-FILE\n'
     return 0
   fi
-  if [ "$f" = "-" ]; then
-    # ⛔ STDIN IS READ ONCE, HERE, AND RE-FED TO EVERY PASS. Two awks reading `-` in sequence would
-    # leave the second one at EOF, and a role that needs both contracts would then report the first
-    # as satisfied and the second as absent on the SAME input — a refusal that depends on how many
-    # times the caller happened to pipe the brief. (The trailing newline is restored because command
-    # substitution strips it, and awk drops a final line that carries none.)
-    body="$(cat)"
-    if [ -z "$body" ]; then printf 'EMPTY\n'; return 0; fi
-    toks="$(printf '%s\n' "$body" | awk -v gr_role="$role" -v gr_round="$rnd" -v gr_cmp="$BRIEF_GATE_COMPARABLE_ROUND" "$BRIEF_GATE_AWK")"
-    [ -z "$toks" ] || printf '%s\n' "$toks"
-    if [ "$role" = "reviewer" ]; then printf '%s\n' "$body" | awk "$BRIEF_GATE_MUTATION_AWK"; fi
-  else
-    if [ ! -s "$f" ]; then printf 'EMPTY\n'; return 0; fi
-    toks="$(awk -v gr_role="$role" -v gr_round="$rnd" -v gr_cmp="$BRIEF_GATE_COMPARABLE_ROUND" "$BRIEF_GATE_AWK" "$f")"
-    [ -z "$toks" ] || printf '%s\n' "$toks"
-    if [ "$role" = "reviewer" ]; then awk "$BRIEF_GATE_MUTATION_AWK" "$f"; fi
-  fi
+  # ⛔ THE BODY IS READ ONCE, HERE, AND RE-FED TO EVERY PASS — for stdin AND for a file. Two awks
+  # reading `-` in sequence would leave the second one at EOF, and a role that needs both contracts
+  # would then report the first as satisfied and the second as absent on the SAME input — a refusal
+  # that depends on how many times the caller happened to pipe the brief. (The trailing newline is
+  # restored because command substitution strips it, and awk drops a final line that carries none.)
+  if [ "$f" = "-" ]; then body="$(cat)"; else body="$(cat "$f")"; fi
+  if [ -z "$body" ]; then printf 'EMPTY\n'; return 0; fi
+  printf '%s\n' "$body" | awk -v gr_mode=missing -v gr_role="$role" -v gr_round="$rnd" -v gr_cmp="$BRIEF_GATE_COMPARABLE_ROUND" "$BRIEF_GATE_PARSE_AWK"
+  if [ "$role" = "reviewer" ]; then printf '%s\n' "$body" | awk "$BRIEF_GATE_MUTATION_AWK"; fi
 }
 
-# ── PREVIOUS WORK (#3484): the ONE reader of `refs/wip/*`, and the contradiction check ──────────
-# `BRIEF_GATE_WIP_AWK` prints the VALUE of the `WIP:` line of the PREVIOUS WORK section (and nothing
-# else), so the cross-check and the shape check can never disagree about which line is the claim.
-# Two consumers read this file's ref matcher — this gate, and `--wip-refs` (called by
-# `claim-reaper.sh` and `claims.sh::claim_prune` for the handover line). ⛔ ONE DEFINITION, because two
-# matchers would drift and the drift would be invisible: a ref the gate matched and the reaper did not
-# is a handover that silently stops being reported.
+# ── THE ONE PARSER: the research shape, the PREVIOUS WORK shape, AND the `WIP:` values the ───────
+# ── cross-check reads — in a single pass, because two recognizers are two answers ────────────────
+# ⛔ ONE PROGRAM, NOT TWO (#4350). Until this change the research/shape contract ran in
+# `BRIEF_GATE_AWK` and the `WIP:` reader in `BRIEF_GATE_WIP_AWK`, each carrying its OWN copy of
+# `_qskip`, `_fence`, the heading test and the label matcher. Two recognizers for one question are two
+# answers waiting to differ, and they already had: `#3484` cycle 3 (`WIP-:`) and `#3621` cycles 2-3
+# (`WIP_:`, `WIP<TAB>:`) were all FAIL-OPEN incidents whose entire mechanism was "the shape parser saw a
+# `wip` label and the reader did not". Here the shape flag (`pwwip`) and the value list (`_wv`) are set
+# in the SAME `_flush()` branch, so a parser split is impossible by construction, not by test.
+#
+# ⛔ AND IT NORMALISES INSTEAD OF REFUSING (owner ruling AX `#10183`; measured in `#4350`). Four
+# dispatch attempts, four refusals, every one about the SHAPE of a line and none about the work:
+# `INTERNAL — x` instead of `INTERNAL: x` (1-3), a `RUNG:` line carrying the tool but not the redundant
+# digit (4), `WIP: none for #N` (5), and — the real one (6) — a wrapped continuation line beginning
+# `#2866`, which the old test read as a MARKDOWN HEADING and which therefore silently closed the block.
+# That last one is not an author error: CommonMark §4.2 says a heading is 1-6 `#` followed by a space,
+# a tab or end of line, so `#2866 …` is not a heading at all. The test was simply wrong. Every label
+# delimiter below (`:`, `—`, `–`, `->`, `=>`, `→`, ` - `, ` -- `, `<TAB>:`) is accepted and normalised.
+#
+# Output modes (`-v gr_mode=`):
+#   all     — the missing tokens, `N\t` normalisation records, `W\t<keys>\t<value>` per `WIP:`,
+#             `C\t<key>` per distinct structured key, and the `OK\t1` completion sentinel
+#   missing — the missing tokens only (the cheap diagnostic verb)
+#   wip     — the `W`/`C` records + `OK\t1` (the back-compat reader path)
+# ⛔ THE `OK\t1` SENTINEL IS A FAIL-CLOSED GUARD (all mode). A caller that sees no sentinel and a
+# non-zero exit refuses with 78 — a crashed parser must never read as "zero missing tokens".
 # shellcheck disable=SC2016
-BRIEF_GATE_WIP_AWK='
+BRIEF_GATE_PARSE_AWK='
 # ⛔ QUOTED MATERIAL IS NOT A CLAIM — the rule the NON-VACUITY parser states, applied to BOTH carrier
 # contracts as well (fresh-context review of #3484, P1). Without it a brief could satisfy the WHOLE
 # PREVIOUS WORK block by pasting the canonical block inside a fence, and the cross-check would then read
@@ -316,63 +333,334 @@ function _qskip(s,   col, ln, q, c, tw, ind) {
 }
 # ⛔ A FENCE IS CLOSED ONLY BY ITS OWN CHARACTER, IN A RUN AT LEAST AS LONG, AND WITH NO INFO STRING —
 # the three CommonMark rules the NON-VACUITY parser already had to learn twice. Sets `fence`.
+# ⛔ AND THE CLOSER IS CRLF-SAFE (`rest ~ /^[ \t\r]*$/`): a `<CR>` left on the line on macOS made the
+# closer carry an "info string" and the fence never closed, which swallowed the rest of the brief.
 function _fence(s,   fc, fl, q, rest) {
   fc = substr(s, 3, 1)
   fl = 0
   for (q = 3; substr(s, q, 1) == fc; q++) fl++
   rest = substr(s, q)
   if (!fence) { fence = 1; fencec = fc; fencelen = fl }
-  else if (fc == fencec && fl >= fencelen && rest ~ /^[ \t]*$/) fence = 0
+  else if (fc == fencec && fl >= fencelen && rest ~ /^[ \t\r]*$/) fence = 0
   return 1
 }
-function _strip(s) { sub(/^[ \t]+/, "", s); sub(/^[-*+][ \t]+/, "", s); sub(/^[0-9]+[.)][ \t]+/, "", s);
-  sub(/^(\*\*|__)/, "", s); sub(/^[ \t]+/, "", s); return s }
-BEGIN { ins = 0; depth = 0; val = ""; _n = 0; fence = 0; fencec = ""; fencelen = 0 }
-{
-  line = _qskip($0)
-  if (line == "\001") next
-  if (match(line, /^(```|~~~)/)) { _fence(line); next }
-  if (fence) next
-  lc = tolower(line); nh = 0
-  if (lc ~ /^#+/) { match(lc, /^#+/); nh = RLENGTH }
-  if (ins && nh > 0 && nh <= depth) ins = 0
-  if (!ins && nh > 0 && lc ~ /^#+[ \t]*previous[ -]work/) { ins = 1; depth = nh; next }
-  if (!ins) next
-  t = _strip(line)
-  # ⛔ THE SAME RECOGNIZER AS THE SHAPE PARSER, OR THE TWO DISAGREE AND THE GATE FAILS OPEN
-  # (review cycle 3, P1). `_label` folds `[ \t-]+` into one space and strips it, so `WIP-:`, `WIP --:`,
-  # `WIP- :` are all the `wip` LABEL to the shape check — while this reader required `^wip[ \t]*:` and
-  # therefore collected NOTHING, so the cross-check abstained and the brief was ADMITTED with an
-  # unchecked claim of absence (measured: `WIP-: issue-4242 -> none` → rc 0 against an existing ref).
-  # ⛔ THE CLASS IS EXACTLY THE SEPARATORS `_label` FOLDS — SPACE AND HYPHEN — AND NOTHING ELSE (review of
-  # #3621, cycle 3, P3: the first version also spanned `_`, which `_label` never folds, so `WIP_:` was
-  # collected by this reader while the shape parser saw no `wip` label at all — the "line this reader
-  # collected and that parser ignored" the sentence above calls a new disagreement, two lines below it).
-  # TAB is excluded for a DIFFERENT reason, and it is worth stating precisely (review of #3621, P2 —
-  # the earlier text here claimed `_label` reads `WIP<TAB>:` as `wip`, which it does NOT: the label
-  # class of `_label` is `[A-Za-z][A-Za-z0-9 _-]`, so a TAB before the colon matches NO label at all, and
-  # a TAB-label brief is refused by the SHAPE parser for having no `WIP:` line — measured
-  # `PREVIOUS-WORK-WIP` with NO `CONTRADICTED` token, while the identical colon-label brief is ADMITTED
-  # at rc 0). So the guarantee here is the LABEL CLASS, NOT a fold: `_label` folds `[ \t-]+` only AFTER
-  # it has matched, so teaching that class to span `\t` (a plausible "make the two readers agree" edit)
-  # would let the shape parser see `wip` while the `[ -]*` of this reader still spans no TAB — shape
-  # satisfied, reader silent, absence claim ADMITTED. That is the #3484 fail-open, so the class and this
-  # reader move together or not at all. (H63/H63b/H63c/H63d pin the TAB spellings.)
-  if (tolower(t) ~ /^wip[ -]*:/) {
-    sub(/^[^:]*:/, "", t)
-    sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
-    # …and the value is measured UNDRESSED, for the reason given in the `_label` comment above a
-    # decorated label must not turn an honest `issue-<N> -> none` into an unkeyed value.
-    gsub(/^[*_`]+/, "", t); gsub(/[*_`]+$/, "", t)
-    sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
-    _v[++_n] = t
+# ⛔ COMMONMARK §4.2 ATX HEADING DETECTION, INTERVAL-FREE (BSD awk, gawk AND mawk). `{1,6}` interval
+# expressions are not portable to the oldest mawk this tree still meets (`check-portability-traps.sh`),
+# so the run is matched greedily and its LENGTH is tested. `#2866 …`, `#4350` and `#######` all yield
+# 0 — a column-0 issue reference is a CONTINUATION LINE, never a section boundary.
+function _heading(s,   n, c) {
+  if (!match(s, /^#+/)) return 0
+  n = RLENGTH
+  if (n > 6) return 0
+  c = substr(s, n + 1, 1)
+  if (c == "" || c == " " || c == "\t" || c == "\r") return n
+  return 0
+}
+# ⛔ THE CLOSED LABEL VOCABULARY (#4350). `_label` used to accept `^[A-Za-z][A-Za-z0-9 _-]*:` — ANY
+# capitalised word followed by a colon — which made a wrapped prose line (`See #2866 — fixed earlier`)
+# and every unrecognised ALL-CAPS label look like part of the previous value. Matching ONLY the ten
+# canonical stems is what lets a line be classified instead of guessed at.
+# The wrapping forms are normal markdown: a bullet, an ordered marker, and PAIRED decoration
+# (`**INTERNAL** —`, `` `EXTERNAL` -> ``, `- **WIP:** x`). ⛔ A CLOSING decoration is only undressed
+# when a LEADING one was present, which is what keeps `WIP_:` REFUSED: `_` is not a delimiter and not a
+# wrapper, so that line matches no label at all and the brief is refused for having no `WIP:` line
+# (the `(H58*)` arms). Delimiters are matched in a strict order — COLON FORMS BEFORE the spaced
+# hyphen — so the legacy spellings `WIP-:`, `WIP --:` and `WIP- :` land in the colon arm.
+# Sets: `_lab` (canonical lowercase stem, or ""), `_rest` (the value after the delimiter), `_lnorm`
+# ("" for the canonical colon, else the `delim-*` rule name recorded for telemetry).
+function _label(s,   t, tl, had, r2, pre) {
+  _lab = ""; _rest = ""; _lnorm = ""
+  t = s
+  sub(/^[ \t]+/, "", t)
+  while (1) {
+    if (t ~ /^[-*+][ \t]+/) { sub(/^[-*+][ \t]+/, "", t); sub(/^[ \t]+/, "", t); continue }
+    if (t ~ /^[0-9]+[.)][ \t]+/) { sub(/^[0-9]+[.)][ \t]+/, "", t); sub(/^[ \t]+/, "", t); continue }
+    break
+  }
+  had = 0
+  if (t ~ /^[*_`]/) { had = 1; sub(/^[*_`]+/, "", t); sub(/^[ \t]+/, "", t) }
+  tl = tolower(t)
+  if (!match(tl, /^(internal|external|rung|comparables|contradiction[ \t-]+test|claim|wip|branch|worktree|prior)/)) return ""
+  _lab = tolower(substr(tl, 1, RLENGTH))
+  gsub(/[ \t-]+/, " ", _lab); sub(/[ \t]+$/, "", _lab)
+  r2 = substr(t, RLENGTH + 1)
+  if (had) sub(/^[*_`]*/, "", r2)
+  if (r2 ~ /^[ \t-]*:/) {
+    pre = r2; sub(/:.*$/, "", pre)
+    if (pre ~ /\t/) _lnorm = "delim-tab-colon"
+    sub(/^[ \t-]*:/, "", r2)
+  }
+  else if (r2 ~ /^[ \t]*—/) { _lnorm = "delim-emdash";   sub(/^[ \t]*—/, "", r2) }
+  else if (r2 ~ /^[ \t]*–/) { _lnorm = "delim-endash";   sub(/^[ \t]*–/, "", r2) }
+  else if (r2 ~ /^[ \t]*->/) { _lnorm = "delim-arrow";    sub(/^[ \t]*->/, "", r2) }
+  else if (r2 ~ /^[ \t]*=>/) { _lnorm = "delim-fatarrow"; sub(/^[ \t]*=>/, "", r2) }
+  else if (r2 ~ /^[ \t]*→/) { _lnorm = "delim-uarrow";   sub(/^[ \t]*→/, "", r2) }
+  else if (r2 ~ /^[ \t]+--?([ \t]|$)/) { _lnorm = "delim-dash"; sub(/^[ \t]+--?/, "", r2) }
+  else { _lab = ""; return "" }
+  _rest = r2
+  sub(/^[ \t]+/, "", _rest); sub(/[ \t]+$/, "", _rest)
+  gsub(/^[*_`]+/, "", _rest); gsub(/[*_`]+$/, "", _rest)
+  sub(/^[ \t]+/, "", _rest); sub(/[ \t]+$/, "", _rest)
+  return _lab
+}
+# ── NORMALISATION RECORDS (AX #10183 §1: pure re-spelling is SILENT, supplied/inferred meaning is
+# ECHOED). One record per rule, deduped, printed as it is decided.
+function _note(kind, rule, msg) {
+  if (kind == "silent") { if (!_nsn[rule]++) printf "N\tsilent\t%s\n", rule }
+  else { if (!_nen[rule]++) printf "N\techo\t%s\t%s\n", rule, msg }
+}
+# ── THE RUNG CONTRACT (#2258), with AX #10183 Rule 1 self-healing ────────────────────────────────
+# Rung 3 (`web_fetch`) is always available, so the field is never unsatisfiable, and the closed tool
+# vocabulary stays exactly `BRIEF_GATE_TOOLS` — `exa` is DELIBERATELY absent (owner ruling, 2026-10-31).
+# ⛔ MUTUALLY EXCLUSIVE `if / else if`: a canonical `RUNG: 2 — web_search model="sonar"` already names
+# the digit AND the tool, so it must record nothing at all. An inferred rung is suppliable meaning and
+# is ECHOED; a bare digit, an `exa`-only line, a `not taken` line and a substring spoof
+# (`my-sonar-wrapper`) all stay REFUSED. The `-` inside the negated sonar class is load-bearing: it is
+# what excludes `my-sonar-wrapper`.
+function _rung_eval(v,   vl, hd, ht, hs, msg) {
+  vl = tolower(v)
+  hd = (v ~ /(^|[^0-9])[1-3]([^0-9]|$)/)
+  ht = (vl ~ /perplexity|web_search|web[ _-]?fetch|context7/)
+  hs = (vl ~ /(^|[^a-z0-9_-])sonar([^a-z0-9_-]|$)/)
+  if (hd && ht) { rung = 1; return }
+  if (!hd && ht) {
+    if (vl ~ /perplexity/) msg = "rung 1 (perplexity)"
+    else if (vl ~ /web_search/) msg = "rung 2 (web_search)"
+    else if (vl ~ /web[ _-]?fetch/) msg = "rung 3 (web_fetch)"
+    else msg = "context7 (external docs)"
+    rung = 1
+    _note("echo", "rung-inferred", "brief-gate: normalised RUNG -> " msg)
+    return
+  }
+  if (!ht && hs) {
+    rung = 1
+    _note("echo", "rung-inferred", "brief-gate: normalised RUNG -> rung 2 (web_search model=\"sonar\")")
+    return
+  }
+  # everything else (a bare digit, `exa`, `not taken`, a substring spoof, empty) leaves rung = 0
+}
+# ── ONE KEY EXTRACTOR, SHARED BY EVERY CARRIER (#4350) ───────────────────────────────────────────
+# The old split had the shape parser accept a `WIP:` line that the bash reader then had to re-derive
+# keys for with a DIFFERENT set of regexes — the RFC 9413 parser-split fail-open class. Here every
+# carrierâs keys come from this one function, and bash performs ZERO duplicate scanning.
+#
+# ⛔ PARENTHETICAL CITATIONS ARE STRIPPED FIRST, FOR EVERY KIND. `WIP: none (saw refs/wip/issue-9999,
+# none here)`, `WIP: none (checked per issue #2866 (see comment))` and `CLAIM: unclaimed (stale
+# refs/claims/issue-2866 reaped)` are CITATIONS, not claims — without this they hijack the work key
+# and the cross-check measures an issue the brief is not about. Stripping is iterative so NESTED
+# parentheticals go too; a live, outside-parenthesis `refs/wip/<slug>` is untouched.
+#
+# ⛔ TWO PORTABILITY RULES, BOTH LOAD-BEARING:
+#   1. a match never CONSUMES a right-boundary character into `RLENGTH` (POSIX `match()` erases it
+#      otherwise), so the character AFTER the span is tested explicitly — `fix/4242a`, `#1234abcd` and
+#      `pr-4242x` are rejected while `issue-4242#9999` still keys 4242 (`#` is not `[a-z0-9]`);
+#   2. every matched span is blanked UNCONDITIONALLY, even when the boundary test rejects it, so
+#      `while (match(...))` is mathematically guaranteed to terminate.
+# Bracket expressions put `]` FIRST (`[*?[]`), and the trailing-punctuation strip is a character walk
+# rather than one ERE character class — an octal-escaped apostrophe inside a single-quoted bash string
+# is a portability trap this tree already has a checker for, and a walk says the same thing plainly.
+function _kblank(rs, rl) { _ks = substr(_ks, 1, rs - 1) sprintf("%" rl "s", "") substr(_ks, rs + rl) }
+function _knum(re, prefix,   m, rs, rl, ch, num) {
+  while (match(_ks, re)) {
+    rs = RSTART; rl = RLENGTH
+    m = substr(_ks, rs, rl)
+    ch = substr(_ks, rs + rl, 1)
+    num = m; sub(/^.*[^0-9]/, "", num)
+    _kblank(rs, rl)
+    if (ch == "" || ch !~ /[a-z0-9]/) _kmap[prefix num] = 1
   }
 }
-# ⛔ EVERY `WIP:` VALUE, one per line, prefixed `V<TAB>` — the earlier "last one wins" shape made the
-# cross-check trivially bypassable: append a second `WIP:` line (unfenced, and the canonical block IS
-# such a line) and the checker abstained on it while the shape check was satisfied by the first.
-END { for (_i = 1; _i <= _n; _i++) printf "V\t%s\n", _v[_i] }
+# `refs/wip/<slug>` belongs to issue N iff N is a HYPHEN/SLASH-DELIMITED SEGMENT of <slug> — the same
+# rule `brief_gate_wip_refs` publishes (`fix-3442` -> yes, `fix-4242a` -> no). At most ONE key per
+# slug: `break` after the FIRST purely numeric segment, so `refs/wip/issue-4350-phase-2` and the
+# legacy `refs/wip/fix-4242-attempt-2` do not manufacture a second key from `-2`.
+function _krefwip(   slug, seg, n, i, c) {
+  while (match(_ks, /refs\/wip\/[^ \t\r\n]+/)) {
+    slug = substr(_ks, RSTART + 9, RLENGTH - 9)
+    _kblank(RSTART, RLENGTH)
+    if (slug ~ /[*?[]/) continue            # a GLOB is not a ref
+    while (length(slug) > 0) {
+      c = substr(slug, length(slug), 1)
+      if (c == "." || c == "," || c == ";" || c == ":" || c == ")" || c == "\047" || c == "\"") slug = substr(slug, 1, length(slug) - 1)
+      else break
+    }
+    if (slug == "") continue
+    n = split(slug, seg, /[-/]/)
+    for (i = 1; i <= n; i++) if (seg[i] ~ /^[0-9]+$/) { _kmap["issue-" seg[i]] = 1; break }
+  }
+}
+function _extract_keys(v, kind,   k) {
+  for (k in _kmap) delete _kmap[k]
+  _ks = tolower(v)
+  while (gsub(/\([^()]*\)/, " ", _ks) > 0) { }
+  _knum(/refs\/claims\/pr-[0-9]+/, "pr-")
+  _knum(/refs\/claims\/issue-[0-9]+/, "issue-")
+  _krefwip()
+  _knum(/(^|[^a-z0-9_-])pr[ \t\/_-]*#?[0-9]+/, "pr-")
+  _knum(/(^|[^a-z0-9_-])issue[ \t_-]*#?[0-9]+/, "issue-")
+  # ⛔ STRUCTURED BRANCH PREFIXES, AND NO SLOT PREFIXES (`lane-`, `wt-`, `tm-`). A fleet worktree such
+  # as `/home/cmux/tortoise/.worktrees/lane-3` or `/tmp/wt-1` carries a SLOT NUMBER, not an issue
+  # number; resolving it as a key would make the cross-check measure an unrelated issue and could
+  # refuse an honest brief. The left boundary is a token/path-segment start, so `fix/4242-fix-2` keys
+  # 4242 once and never `fix-2`.
+  if (kind == "branch") _knum(/(^|[ \t\/])(fix|feat|rescue|chore|docs|refactor|ci|test|bug|hotfix|issue)[\/-][0-9]+/, "issue-")
+  # ⛔ A BARE `#<N>` IS A KEY IN A `WIP:` VALUE AND NOWHERE ELSE: `WIP: none for #4350` is the natural
+  # spelling of the fact the contract exists for, while a bare `#<N>` in `CLAIM:`/`BRANCH:` is nearly
+  # always a CITATION. Placeholder `<N>` never matches (`#` is required).
+  if (kind == "wip") _knum(/(^|[^a-z0-9_-])#[0-9]+/, "issue-")
+}
+function _keylist(map,   k, n, i, j, t, out) {
+  n = 0
+  for (k in map) { n++; _kl[n] = k }
+  for (i = 2; i <= n; i++) { t = _kl[i]; j = i - 1; while (j >= 1 && _kl[j] > t) { _kl[j + 1] = _kl[j]; j-- } _kl[j + 1] = t }
+  out = ""
+  for (i = 1; i <= n; i++) out = out (i > 1 ? "," : "") _kl[i]
+  return out
+}
+# ── THE VALUE READER, ONE HOME ──────────────────────────────────────────────────────────────────
+# Outer whitespace, then a trailing CR, then decoration, then whitespace again — the order matters:
+# stripping decoration BEFORE the CR leaves `**value**\r` with a trailing `\r` that is not `[*_`]`,
+# so the closing wrapper survives as the value. ⛔ THE ONE CARVE-OUT IS THE `keyless` CR CARRIER
+# (`(H51d)`): the parity rowâs whole point is that `keyless<CR>` — a separator followed by
+# WHITESPACE ONLY — is still refused, and the CR has to reach the classifier for that to be testable.
+# A CR-only value (`INTERNAL:\r`) therefore normalises to EMPTY and never satisfies a field.
+function _undress(v,   t) {
+  t = v
+  sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
+  if (t !~ /^keyless[\r\v\f]+[ \t]*$/) {
+    sub(/\r+$/, "", t)
+    sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
+    gsub(/^[*_`]+/, "", t); gsub(/[*_`]+$/, "", t)
+  }
+  sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
+  return t
+}
+# ── THE SINGLE FLUSH: shape flag AND value list in the SAME branch (the #3484/#3621 structural fix) ─
+function _flush(   v) {
+  if (cur_lab == "") return
+  v = _undress(cur_val)
+  # CONTRADICTION TEST is the ONE label allowed ANYWHERE (the schema says so, and the canonical block
+  # puts it INSIDE `## RESEARCH FIRST`) — so it is READ BEFORE the section branches, not inside one.
+  if (cur_lab == "contradiction test" && length(v) > 0) ct = 1
+  if (cur_sec == "res") {
+    if (cur_lab == "internal" && length(v) > 0) internal = 1
+    if (cur_lab == "external" && length(v) > 0) external = 1
+    if (cur_lab == "comparables" && length(v) > 0) cmp = 1
+    if (cur_lab == "rung" && length(v) > 0) _rung_eval(v)
+  } else if (cur_sec == "pw") {
+    if (cur_lab == "claim" && length(v) > 0) { pwcla = 1; _extract_keys(v, "ctx"); for (_k in _kmap) ctx[_k] = 1 }
+    if (cur_lab == "branch" && length(v) > 0) { pwbr = 1; _extract_keys(v, "branch"); for (_k in _kmap) ctx[_k] = 1 }
+    if (cur_lab == "worktree" && length(v) > 0) { pwwt = 1; _extract_keys(v, "branch"); for (_k in _kmap) ctx[_k] = 1 }
+    if (cur_lab == "prior" && length(v) > 0) pwpri = 1
+    if (cur_lab == "wip") {
+      # ⛔ PRESENCE ONLY, HERE — and the value is captured even when EMPTY, because the bash reader has
+      # to see the bare `WIP:` label to refuse it (`(H26)`), while the SHAPE flag needs a real value.
+      if (length(v) > 0) pwwip = 1
+    _wv[++_wn] = cur_val
+      _extract_keys(v, "wip")
+      _wkeys[_wn] = _keylist(_kmap)
+    }
+  }
+  cur_lab = ""; cur_val = ""; cur_wrapped = 0
+}
+BEGIN { ins = 0; depth = 0; sec = 0; internal = 0; external = 0; rung = 0; ct = 0; cmp = 0
+        pins = 0; pdepth = 0; pwsec = 0; pwcla = 0; pwwip = 0; pwbr = 0; pwwt = 0; pwpri = 0
+        fence = 0; fencec = ""; fencelen = 0
+        cur_lab = ""; cur_val = ""; cur_sec = ""; cur_wrapped = 0; _wn = 0 }
+{
+  line = _qskip($0)
+  # 4+ columns of indent is an indented CODE BLOCK (CommonMark) — it ends any active value and is never
+  # a label, a heading or a continuation.
+  if (line == "\001") { _flush(); next }
+  if (match(line, /^(```|~~~)/)) { _flush(); _fence(line); next }
+  if (fence) next
+  nh = _heading(line)
+  if (nh > 0) {
+    _flush()
+    lc = tolower(line)
+    # A heading at or above a section’s own depth closes it (subsections stay inside it). The two
+    # sections are closed INDEPENDENTLY so neither can lend the other its labels.
+    if (ins && nh <= depth) ins = 0
+    if (pins && nh <= pdepth) pins = 0
+    if (!ins && lc ~ /^#+[ \t]+research[ \t-]+first/) { ins = 1; depth = nh; sec = 1; next }
+    if (!pins && lc ~ /^#+[ \t]+previous[ \t-]+work/) { pins = 1; pdepth = nh; pwsec = 1; next }
+    next
+  }
+  # ── STRUCTURAL STOPPERS: each one ENDS the current label’s value rather than being appended to it.
+  # A blank line, a thematic break (`---`, `***`, `___`), a table row, a blockquote, and an
+  # unrecognised ALL-CAPS label (`NOTE:`, `STATUS:`, `TODO:`) are all "this is a different thought".
+  if (line ~ /^[ \t\r]*$/) { _flush(); next }
+  if (line ~ /^[ \t]*(-[ \t]*-[ \t]*-[- \t]*|\*[ \t]*\*[ \t]*\*[* \t]*|_[ \t]*_[ \t]*_[_ \t]*)\r?$/) { _flush(); next }
+  if (line ~ /^[ \t]*\|/ || line ~ /^[ \t]*>/) { _flush(); next }
+  _label(line)
+  if (_lab != "") {
+    _flush()
+    cur_lab = _lab; cur_val = _rest; cur_wrapped = 0
+    cur_sec = pins ? "pw" : (ins ? "res" : "top")
+    if (_lnorm != "") _note("silent", _lnorm)
+    next
+  }
+  if (line ~ /^([-*+][ \t]+)?[*_`]*[A-Z][A-Z0-9 _-]+[*_`]*:([ \t]|\r?$)/) { _flush(); next }
+  # ── CONTINUATION: any other line at <4 columns belongs to the ACTIVE label (this is the `#2866` case
+  # and the whole point of the accumulator). A trailing CR is stripped so a CRLF brief does not carry
+  # `\r` into the middle of a joined value; a single-line `keyless` carrier has already been read by
+  # then, and `_undress` preserves its CR.
+  if (cur_lab != "") {
+    cont = line
+    sub(/\r$/, "", cont)
+    if (line ~ /^#/) _note("silent", "non-heading-hash")
+    if (cur_wrapped == 0) { _note("silent", "wrap-cont"); cur_wrapped = 1 }
+    cur_val = cur_val " " cont
+    next
+  }
+}
+END {
+  _flush()
+  if (NR == 0) { print "EMPTY"; if (gr_mode == "all") print "OK\t1"; exit }
+  if (gr_mode == "wip") {
+    for (_j = 1; _j <= _wn; _j++) printf "W\t%s\t%s\n", _wkeys[_j], _wv[_j]
+    for (_k in ctx) printf "C\t%s\n", _k
+    print "OK\t1"
+    exit
+  }
+  if (!sec) print "RESEARCH-SECTION"
+  else {
+    if (!internal) print "INTERNAL"
+    if (!external) print "EXTERNAL"
+    if (!rung)     print "RUNG"
+  }
+  if (!ct) print "CONTRADICTION-TEST"
+  # ⛔ ROUND >= 4 REQUIRES THE COMPARABLE CLAUSE, FOR THE REVIEWER ROLE ONLY (#3441). A lane brief at
+  # round 0 (a caller that passed no round) keeps the round-3 contract — stated as a residual, not
+  # hidden: the mandate is only reachable when the caller supplies the round, which `merge-one.sh`
+  # always does for a review.
+  if (gr_role == "reviewer" && (gr_round + 0) >= (gr_cmp + 0) && !cmp) print "EXTERNAL-COMPARABLES"
+  if (!pwsec) print "PREVIOUS-WORK-SECTION"
+  else {
+    if (!pwcla) print "PREVIOUS-WORK-CLAIM"
+    if (!pwwip) print "PREVIOUS-WORK-WIP"
+    if (!pwbr)  print "PREVIOUS-WORK-BRANCH"
+    if (!pwwt)  print "PREVIOUS-WORK-WORKTREE"
+    if (!pwpri) print "PREVIOUS-WORK-PRIOR"
+  }
+  # ⛔ ONE PASS (#4152): the block and the KEY SHAPE of the `WIP:` line it must contain are discovered in
+  # the SAME edit, so they are reported in the SAME refusal — the author who is told to add the block is
+  # told, in the same breath, that its `WIP:` value must carry the key. It is DELIBERATELY a separate
+  # statement placed AFTER the else-block: the suite’s section-token mutant anchors on that exact line
+  # and on the `else` that follows it, so folding these together would leave that mutation testing a
+  # different program than the one it names.
+  if (!pwsec) print "PREVIOUS-WORK-WIP"
+  if (gr_mode != "all") exit
+  # ⛔ EVERY `WIP:` VALUE, NEVER ONLY THE LAST (`_wv[++_wn]` above). "Last one wins" made the
+  # cross-check trivially bypassable: append a second `WIP:` line and the checker abstained on it while
+  # the shape check was satisfied by the first. The `_i` loop (not `_j`) is what distinguishes the
+  # all-mode emitter from the wip-mode one, and the suite pins both by name.
+  for (_i = 1; _i <= _wn; _i++) printf "W\t%s\t%s\n", _wkeys[_i], _wv[_i]
+  for (_k in ctx) printf "C\t%s\n", _k
+  print "OK\t1"
+}
 '
+
 
 # brief_gate_repo [explicit] — WHICH repository `refs/wip/*` is read from. Resolution, in order:
 #   1. the caller's explicit argument (a dispatch path that knows its repo should pass it);
@@ -493,162 +781,206 @@ brief_gate_wip_refs() { # brief_gate_wip_refs <issue> [repo]
 # anything else (`none`, `unclaimed`, `nothing`, `-`, `refs/wip/* is empty`, a half-finished sentence)
 # ⇒ a claim of absence, which is then CHECKED. No word list to defeat, no measurement note that can
 # switch it off, and a GLOB is not a ref.
-brief_gate_previous_work() { # brief_gate_previous_work <file|-> [repo] [role]
-  local f="${1:--}" repo="${2:-}" role="${3:-lane}" values val vlow tag claim rest issue ref nval inner after tail num head
-  local unkeyed=0 issues="" evidence=""
-  values="$(awk "$BRIEF_GATE_WIP_AWK" "$f" 2>/dev/null)"
-  [ -n "$values" ] || return 0            # no WIP line at all: the SHAPE token already refuses
-  # ── EVERY VALUE IS CHECKED, NOT THE LAST ONE (fresh-context review of #3484, P1) ──────────────
-  # The shapes that defeated the "last one wins" reader, all measured: a pasted canonical block (a live,
-  # unfenced `WIP: issue-<N> -> refs/wip/<ref>` line — i.e. THE TEXT THIS GATE HANDS THE AUTHOR), a
-  # trailing `WIP: none`, a bare `WIP:` label, and a second keyed line for a different issue. Each one
-  # made the checker abstain on the wrong line while the shape check stayed satisfied.
-  while IFS=$'\t' read -r tag val; do
-    [ "${tag:-}" = "V" ] || continue
-    if [ -z "${val:-}" ]; then unkeyed=1; continue; fi
-    # ⛔ THE KEY IS FOLDED TOO (review of #3621, nit). The LABEL was already case-insensitive
-    # (`_label` lowercases), so `WIP: Issue-4242 -> none` was refused while `WIP:` was accepted — an
-    # asymmetry no author can be expected to guess. `vlow` is what every key and claim test reads.
-    vlow="$(printf '%s' "$val" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
-    # ── ONE NORMALISATION, THEN ONE CLASSIFICATION, THEN ONE CLAIM READ (review of #3621, cycles 2-4)
-    # Three rounds found the same shape of bug in three spellings: an arm per key form meant that every
-    # form the arms did not name fell through to the unfilled-slot branch and was keyed-but-UNCHECKED
-    # (`issue-<4242>`, then `issue-<#4242>`, then a bracket with no `>` at all). So the bracket forms are
-    # canonicalised FIRST, into the plain `issue-<digits> -> <claim>` shape, and only then classified.
-    # ⛔ AND THE NUMBER IS THE FIRST DIGIT RUN, NOT EVERY DIGIT (review of #3621, cycle 4, P1): deleting
-    # all non-digits CONCATENATED them, so `issue-<#4242 (prev attempt #1234)> -> none` was measured as
-    # `42421234` — a key that does not exist, which ADMITTED the very claim it should refuse.
-    # ⛔ THE KEY PART IS CUT AT THE ARROW BEFORE THE BRACKET IS LOOKED FOR (review of #3621, cycle 5). The
-    # bracket search must not see the `-` AND `>` of the arrow: with the whole value in hand, the canonical
-    # `issue-<N> -> refs/wip/<ref>` was read as a CLOSED bracket whose content is `n` — i.e. malformed —
-    # and the gate refused its own canonical block. Everything before the first arrow is the key.
+# brief_gate_wip_named_ref <value-lowercased> <issue> — does this `WIP:` value NAME a concrete
+# `refs/wip/<slug>` ref that belongs to <issue>? 0 = yes (the claim is a named ref, nothing to check),
+# 1 = no (the claim is a claim of ABSENCE, and it must be measured against `refs/wip/*`).
+# ⛔ FAIL-CLOSED IN THREE DIRECTIONS, each one measured against a real over-admission:
+#   1. a GLOB (`refs/wip/*`) is not a ref — `refs/wip/* is empty` begins with `refs/wip/` and used to
+#      switch the check OFF, so the most honest possible way to say "I looked and there is nothing"
+#      read as a named ref;
+#   2. an ABSENCE CUE BEFORE the ref token (`none`, `unclaimed`, `nothing`, `empty`, a standalone `no`)
+#      wins — `WIP: none for issue-4242 (checked refs/wip/*)` must still contradict — while a cue
+#      AFTER it (`… refs/wip/issue-4242-first-attempt (no other refs)`) must not;
+#   3. the ref must NAME the issue as a `-`/`/`-delimited SEGMENT, not as a substring (`fix-4242a` is
+#      not issue 4242).
+brief_gate_wip_named_ref() { # <value> <issue>
+  local v="${1:-}" n="${2:-}" before rest ref
+  case "$v" in *refs/wip/*) : ;; *) return 1 ;; esac
+  before="${v%%refs/wip/*}"
+  case "$before" in
+    *none*|*unclaimed*|*nothing*|*empty*|*'no '*) return 1 ;;
+  esac
+  rest="${v#*refs/wip/}"
+  ref="${rest%%[[:space:]]*}"
+  case "$ref" in ''|*'*'*|*'?'*|*'['*) return 1 ;; esac
+  # trailing punctuation is not part of the ref (`refs/wip/fix-1,` / `… @ <sha>,`)
+  while [ -n "$ref" ]; do
+    case "$ref" in
+      *[.,:\)\'\"]|*';') ref="${ref%?}" ;;
+      *) break ;;
+    esac
+  done
+  [ -n "$ref" ] || return 1
+  case "/${ref//-//}/" in *"/$n/"*) return 0 ;; esac
+  return 1
+}
+
+# brief_gate_eval_wip <repo> <role> <wip-records> <ctx-records> — the CROSS-CHECK, over the records the
+# ONE parser already produced. Prints `E<TAB><rule><TAB><message>` for each normalisation it applied,
+# and the canonical tokens (`PREVIOUS-WORK-WIP`, `PREVIOUS-WORK-WIP-CONTRADICTED<TAB>refs…`).
+#
+# ⛔ ZERO SECOND PARSE (#4350). The values, and the keys embedded in each value, come from
+# `BRIEF_GATE_PARSE_AWK` — the same pass that decided the shape flag. The old design re-derived keys
+# here with its own regexes, which is precisely the RFC 9413 parser-split fail-open class (#3484 cycle
+# 3, #3621 cycles 2-3): shape satisfied by one recognizer, cross-check silent under the other.
+#
+# ⛔ THE ABSENCE CLAIM IS THE PART *AFTER* THE KEY, NOT THE WHOLE LINE. Reading the whole value for a
+# `refs/wip/` substring made the MOST natural honest line (`issue-4242 -> none (measured: git ls-remote
+# refs/wip/* at …)`) look like a named ref, so the check silently skipped exactly the briefs that did
+# the measurement properly. The value is `issue-<N> -> <claim>`, and the claim is what decides.
+#
+# ⛔ FOUR-STEP CLASSIFICATION, and steps 3 and 4 exist because AX #10183 Rule 1 cuts BOTH ways: a value
+# that carries a resolvable key ANYWHERE (`WIP: none for #4350`) or a PREVIOUS WORK block that names
+# exactly ONE key (`BRANCH: fix/4350-x` + `WIP: none for this branch`) is legible intent, and refusing
+# it was refusals 4-6 in #4350. Cardinality is the whole safety property: ZERO or TWO distinct keys
+# refuse, because a guess would be the gate inventing meaning.
+brief_gate_eval_wip() { # brief_gate_eval_wip <repo> <role> <wip-records> <ctx-records>
+  local repo="${1:-}" role="${2:-lane}" wrecs="${3:-}" crecs="${4:-}"
+  local line body keys val vlow nval head issue rest claim ref num nkeys onlykey onlyctx nctx ck
+  local unkeyed=0 issues="" evidence="" ctxkeys=""
+  [ -n "$wrecs" ] || return 0            # no WIP line at all: the SHAPE token already refuses
+  # the structured context keys (CLAIM / BRANCH / WORKTREE), already deduped by the parser
+  if [ -n "$crecs" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      ctxkeys="${ctxkeys}${ctxkeys:+ }${line#C"$_tab"}"
+    done <<< "$crecs"
+  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    body="${line#W"$_tab"}"
+    keys="${body%%"$_tab"*}"
+    val="${body#*"$_tab"}"
+    if [ -z "$val" ]; then unkeyed=1; continue; fi
+    # ⛔ THE KEY IS FOLDED TOO (review of #3621, nit). The LABEL was always case-insensitive, so
+    # `WIP: Issue-4242 -> none` was refused while `WIP:` was accepted — an asymmetry no author can be
+    # expected to guess.
+    vlow="$(printf '%s' "$val" | LC_ALL=C tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
+    # ── ONE NORMALISATION, THEN ONE CLASSIFICATION, THEN ONE CLAIM READ (review of #3621, cycles 2-4).
+    # An arm per key form meant every form the arms did not name fell through to the unfilled-slot
+    # branch and was keyed-but-UNCHECKED (`issue-<4242>`, then `issue-<#4242>`, then a bracket with no
+    # `>` at all). So the bracket forms are canonicalised FIRST, into `issue-<digits> -> <claim>`.
+    # ⛔ THE KEY PART IS CUT AT THE ARROW BEFORE THE BRACKET IS LOOKED FOR, and ONLY at an ARROW: the
+    # bracket search must not see the `-` and `>` of `->` (the canonical `issue-<N> -> refs/wip/<ref>`
+    # was read as a CLOSED bracket whose content is `n`, i.e. malformed, and the gate refused its own
+    # canonical block) — while cutting at `:` or `—` would split `issue-<see: 4242> -> none` into
+    # `issue-slot`, the unchecked arm, which is the hole this whole file exists to close.
     nval="$vlow"
     head="${nval%%->*}"
     head="${head%%→*}"
     case "$head" in
       issue-"<"*">"*|pr-"<"*">"*)
         # ⛔ THE TAIL IS WHAT FOLLOWS THE BRACKET CLOSE, NOT WHAT FOLLOWS THE ARROW (review of #3621,
-        # cycle 8, P2). ⛔ THE MECHANISM BELOW WAS STATED BACKWARDS UNTIL CYCLE 12 AND IS NOW MEASURED:
-        # the ARROWED spelling is the one that breaks, NOT the arrow-less one. `head` stops at the arrow,
-        # so deriving the tail from it truncates the claim on `issue-<4242> -> refs/wip/<ref>` to a bare
-        # space, leaving `claim` empty and REFUSING an honest brief with "read the ref you already
-        # named" (measured: shipped rc 0 → 80 under `${head#*>}`, reddening H55d and all four H57c
-        # spellings). The ARROW-LESS spelling is INERT under that same mutant — with no arrow `head` IS
-        # the whole value, so H62 stays green and must NOT be cited as its proof (cycle 12 review).
-        # Cutting at the bracket handles both spellings; an UNTERMINATED bracket leaves no trustworthy
-        # claim text and is treated as an absence claim, which is the fail-closed direction.
+        # cycle 8, P2; the mechanism corrected in cycle 12). `head` stops at the arrow, so deriving the
+        # tail from it truncates the claim on `issue-<4242> -> refs/wip/<ref>` to a bare space, leaving
+        # `claim` empty and REFUSING an honest brief with "read the ref you already named".
         after="${nval#*-<}"
         inner="${after%%>*}"
-        # `after` always contains a `>` here — the arm was entered on `head`, which already held one, and
-        # `head` is a prefix of `nval` — so this needs no fallback branch (review of #3621, cycle 9: the
-        # `*) tail=""` arm was unreachable, and saying so is cheaper than a reader re-deriving it).
         tail="${after#*>}"
         num="$(printf '%s' "$inner" | sed -E 's/^[^0-9]*//; s/[^0-9].*$//')"
         case "$head" in
-          # ── WHAT THIS ARM DECIDES, ONCE (review of #3621, cycle 6: an earlier draft of this comment said
-          # the opposite two lines apart and repeated its rationale).
-          # 1. A bracket carrying a NUMBER anywhere inside it is KEYED BY THAT NUMBER — the first digit run,
-          #    never the concatenation of every run (a key that does not exist measured nothing, cycle 4).
+          # 1. A bracket carrying a NUMBER anywhere inside it is KEYED BY THAT NUMBER — the first digit
+          #    run, never the concatenation of every run (a key that does not exist measured nothing).
           # 2. A bracket carrying NO DIGITS is the UNFILLED SLOT (`issue-<N>` — a CLOSED bracket — is
-          #    exactly what the canonical block ships, so this case must be admitted: the gate cannot
-          #    refuse its own advice). The coverage limit is therefore "no digit inside the key's first
-          #    bracket", not "no number anywhere in the value" — a number OUTSIDE the bracket (`issue-<x>
-          #    4242`) leaves the key unparsable and the value is treated as the slot.
-          # 3. The number is joined to the tail WITH A SEPARATOR, and it IS load-bearing — on ONE carrier
-          #    shape, which has to be NAMED or the attribution reads as false (cycle 12 review tried the
-          #    revert on `issue-<4242> -> none`, whose tail already BEGINS with the arrow's space, found it
-          #    inert, and reported the citation as non-reproducing — that is simply not the carrier).
-          #    The carrier is a number glued DIRECTLY after the closing bracket, i.e. H61's own
-          #    `issue-<4242>4242> -> none`: there `tail` is `4242> -> none (…)`, so without the separator
-          #    the key is the CONCATENATION `42424242` — a key that does not exist — and the contradicted
-          #    claim is ADMITTED (measured: base 80 → separator-revert 0, reddening
-          #    H61['issue-<4242>4242>'] and nothing else in the suite). The two lines are a PAIR: the
-          #    revert of `tail` alone is INERT here (`${nval#*>}` ≡ `${after#*>}`, since `after` always
-          #    holds the bracket close). What `tail`'s derivation decides is the ARROWED spelling — the
-          #    `tail` paragraph above, H55d/H57c — not the arrow-less one.
+          #    exactly what the canonical block ships, so the gate cannot refuse its own advice).
+          # 3. The number is joined to the tail WITH A SEPARATOR, and it IS load-bearing on ONE carrier:
+          #    `issue-<4242>4242> -> none`, where `tail` is `4242> -> none` and without the separator the
+          #    key is the CONCATENATION `42424242` — a key that does not exist — so the contradicted
+          #    claim is ADMITTED (measured: separator-revert 0, reddening H61 and nothing else).
           issue-*) if [ -n "$num" ]; then nval="issue-$num $tail"; else nval="issue-slot"; fi ;;
           *)       if [ -n "$num" ]; then nval="pr-$num $tail";    else nval="pr-slot";    fi ;;
         esac ;;
       issue-"<"*|pr-"<"*)
-        # an UNTERMINATED bracket still carries a number: key it, and treat the rest as an ABSENCE claim
-        # (we cannot parse a named ref out of it reliably, and refusing is the fail-closed direction).
+        # an UNTERMINATED bracket still carries a number: key it, and treat the rest as an ABSENCE
+        # claim (a named ref cannot be parsed out of it reliably, and refusing is the fail-closed end).
         num="$(printf '%s' "${head#*-<}" | sed -E 's/^[^0-9]*//; s/[^0-9].*$//')"
         case "$head" in
           issue-*) if [ -n "$num" ]; then nval="issue-$num ->"; else nval="issue-slot"; fi ;;
           *)       if [ -n "$num" ]; then nval="pr-$num ->";    else nval="pr-slot";    fi ;;
         esac ;;
     esac
-    issue=""
     case "$nval" in
-      issue-[0-9]*) issue="${nval#issue-}"; issue="${issue%%[!0-9]*}" ;;
-      # ⛔ THE SLOT SENTINEL IS MATCHED EXACTLY, NOT AS A PREFIX (review of #3621, cycle 5, P3). `issue-slot*`
-      # also matched `issue-slot4242` — an author-spellable route to the unchecked arm WITH a number in it,
-      # i.e. the hole this whole file exists to close, two lines after a comment promising it cannot be
-      # reached. Only the bare sentinel, which no `issue-<digits>`/bracket form can normalise to, is a slot.
-      issue-slot)  : ;;
-      pr-slot)     case "$role" in fixer|reviewer) : ;; *) unkeyed=1 ;; esac ;;
-      pr-[0-9]*)   case "$role" in fixer|reviewer) : ;; *) unkeyed=1 ;; esac ;;
-      # ⛔ ANY WHITESPACE SEPARATES `keyless` FROM ITS REASON — NOT JUST A SPACE (cycle 12 review, P2;
-      # carrier corrected in cycle 13, after the first version of this comment cited a predicate that no
-      # longer exists at this head). WHAT THE BASE DID: on `origin/main` the ONLY key test was the SHAPE
-      # parser's `_rest ~ /^keyless[ \t]+[^ \t]/` — whitespace-general — so `keyless<TAB>— why` was
-      # ADMITTED (rc 0). `1519642ff` deleted that test and made THIS classifier the sole authority, and
-      # the arm it introduced required a literal space, so the move NARROWED a spelling the base
-      # accepted: measured on byte-identical briefs, `origin/main` rc 0 versus the cycle-11 head rc 80 —
-      # UNKEYED, with a diagnostic about the key, for a brief whose key is the documented third form.
-      # The predicate below is that base test, carried into the only reader there is — separator, then
-      # real text after it — so `keyless` and `keylessfoo` stay REFUSED, the direction that matters.
-      # ⛔ IT IS DELIBERATELY STRICTER THAN THE BASE ON ONE EXOTIC CARRIER: main's `[^ \t]` treated a lone
-      # VT/FF as a "reason", this arm does not (measured `keyless  <VT>` → main 0, here 80). That is the
-      # fail-CLOSED direction — whitespace is not a reason — and it is recorded here so a later reader
-      # does not "restore parity" by widening it back.
-      # H51c is the ADMIT row. H51d is the parity row: a separator followed by WHITESPACE ONLY must still
-      # be refused — and its carrier has to be a byte the value reader's trailing trim KEEPS. That trim is
-      # `[ \t]+` (the WIP awk above), so a space/tab-only value collapses to bare `keyless` and asserts
-      # nothing new — which is exactly why the FIRST version of H51d was vacuous. ⛔ THAT PROVENANCE IS
-      # TWO STEPS, NOT ONE (checked against this PR's own review record): the row was ADDED by the
-      # cycle-12 fix round, whose finding 3 was the `keyless<TAB>` false block; it was then found VACUOUS
-      # by the cycle-13 review's finding 2, which deleted it — and the cycle-14 delta review's finding 1
-      # restored it with a carrier the trim keeps. An earlier wording cited "cycle 12 finding 2" for the
-      # vacuity, and that finding is the SEPARATOR citation, a different finding in a different cycle.
-      # CR survives the trim and really does arrive here as whitespace-only, so H51d uses CR: with it, the
-      # plausible-simplification mutant `[[:space:]]*[![:space:]]*` → `[[:space:]]*` is KILLED
-      # (`keyless<CR>` 80 → 0) while the bare-`keyless` row alone cannot kill it (80 → 80, measured).
+      # ── STEP 2: the position-0 canonical / bracket / `keyless` fast path (silent, unchanged).
+      issue-[0-9]*)
+        issue="${nval#issue-}"; issue="${issue%%[!0-9]*}"
+        # ⛔ DROP `rest="${rest#*>}"` (#4350). Cutting the claim at the first `>` was wrong twice: it
+        # turned `WIP: issue-4242 — none (see -> refs/wip/...)` into a NAMED ref (fail-open) by cutting
+        # inside the arrow, and it was unnecessary after the bracket normalisation above, which already
+        # consumed the `>`. The claim is what follows the KEY, minus one leading claim separator.
+        rest="${nval#issue-"$issue"}"
+        claim="$(printf '%s' "$rest" | sed -E 's/^[[:space:]]*(->|→|:|—|–|--?)?[[:space:]]*//')"
+        claim="$(printf '%s' "$claim" | sed -E 's/[[:space:]].*$//')"
+        case "$claim" in
+          refs/wip/*)
+            ref="${claim#refs/wip/}"
+            case "$ref" in
+              ''|*'*'*|*'?'*|*'['*) issues="${issues:+$issues }$issue" ;;
+            esac ;;
+          *) issues="${issues:+$issues }$issue" ;;
+        esac
+        ;;
+      issue-slot) : ;;
+      pr-slot|pr-[0-9]*) case "$role" in fixer|reviewer) : ;; *) unkeyed=1 ;; esac ;;
+      # ⛔ ANY WHITESPACE SEPARATES `keyless` FROM ITS REASON — NOT JUST A SPACE (cycle 12 review, P2).
+      # The predicate is "separator, then real text after it", so `keyless` and `keylessfoo` stay
+      # REFUSED. ⛔ IT IS DELIBERATELY STRICTER THAN `origin/main` ON ONE EXOTIC CARRIER: main's
+      # `[^ \t]` treated a lone VT/FF as a "reason", this arm does not — the fail-CLOSED direction,
+      # recorded so a later reader does not "restore parity" by widening it back. `(H51c)` is the ADMIT
+      # row and `(H51d)` the parity row: a separator followed by WHITESPACE ONLY must still be refused,
+      # and its carrier is a byte the value reader's trim KEEPS — that trim is `[ \t]+`, so a
+      # space/tab-only value collapses to bare `keyless` and asserts nothing new. CR survives, and with
+      # it the plausible simplification `[[:space:]]*[![:space:]]*` → `[[:space:]]*` is KILLED
+      # (`keyless<CR>` 80 → 0) while the bare-`keyless` row alone cannot kill it.
       keyless*)
         rest="${nval#keyless}"
         case "$rest" in [[:space:]]*[![:space:]]*) : ;; *) unkeyed=1 ;; esac ;;
-      *) unkeyed=1 ;;
+      *)
+        # ⛔ A MALFORMED EXPLICIT KEY IS NEVER SILENTLY OVERRIDDEN: `issue-slot4242` (an author-spellable
+        # route to the unchecked arm WITH a number in it) and `pr-<N>x` stay REFUSED.
+        case "$nval" in issue-*|pr-*) unkeyed=1; continue ;; esac
+        nkeys=0; onlykey=""
+        if [ -n "$keys" ]; then
+          case "$keys" in *,*) nkeys=2 ;; *) nkeys=1; onlykey="$keys" ;; esac
+        fi
+        if [ "$nkeys" -eq 1 ]; then
+          # ── STEP 3: a single resolvable key EMBEDDED in the `WIP:` value (`WIP: none for #4350`).
+          case "$onlykey" in
+            issue-[0-9]*)
+              num="${onlykey#issue-}"
+              printf 'E\twip-key-embedded\tbrief-gate: normalised WIP key issue-%s from the WIP value\n' "$num"
+              brief_gate_wip_named_ref "$vlow" "$num" || issues="${issues:+$issues }$num" ;;
+            pr-[0-9]*)
+              case "$role" in
+                fixer|reviewer) printf 'E\twip-key-embedded\tbrief-gate: normalised WIP key %s from the WIP value\n' "$onlykey" ;;
+                *) unkeyed=1 ;;
+              esac ;;
+            *) unkeyed=1 ;;
+          esac
+        else
+          # ── STEP 4: ZERO keys of its own — infer from PREVIOUS WORK, but ONLY when it names exactly
+          # ONE distinct structured key. Two keys is an ambiguity the gate must not resolve by guessing.
+          nctx=0; onlyctx=""
+          for ck in $ctxkeys; do nctx=$((nctx + 1)); onlyctx="$ck"; done
+          if [ "$nctx" -eq 1 ]; then
+            case "$onlyctx" in
+              issue-[0-9]*)
+                num="${onlyctx#issue-}"
+                printf 'E\twip-key-inferred\tbrief-gate: normalised WIP key issue-%s inferred from PREVIOUS WORK (CLAIM/BRANCH/WORKTREE)\n' "$num"
+                brief_gate_wip_named_ref "$vlow" "$num" || issues="${issues:+$issues }$num" ;;
+              pr-[0-9]*)
+                case "$role" in
+                  fixer|reviewer) printf 'E\twip-key-inferred\tbrief-gate: normalised WIP key %s inferred from PREVIOUS WORK\n' "$onlyctx" ;;
+                  *) unkeyed=1 ;;
+                esac ;;
+              *) unkeyed=1 ;;
+            esac
+          else
+            unkeyed=1
+          fi
+        fi
+        ;;
     esac
-    [ -n "$issue" ] || continue
-    # the claim is what FOLLOWS the key, so a measurement note that mentions `refs/wip/*` is still a
-    # claim of absence (an earlier draft read the whole value and switched itself off)
-    rest="${nval#issue-}"
-    rest="${rest#*>}"
-    rest="${rest#"$issue"}"
-    # ⛔ ERE, NOT GNU's `\|` (review cycle 3, P2). BSD sed — macOS, where install.sh and launchd run —
-    # does not implement `\|` in a BRE, so this substitution was INERT there: the arrow stayed in
-    # `claim`, the claim no longer began `refs/wip/`, and an HONEST brief that named its ref was
-    # falsely REFUSED on the exact platforms the fleet runs on while Linux stayed green.
-    # ⛔ THE ARROW IS OPTIONAL, AND THE `?` IS LOAD-BEARING ON THE **PLAIN** PATH (measured, review of
-    # #3621 cycles 3-4 — both earlier wordings of this comment had it inverted). After the key strip the
-    # PLAIN form `issue-4242 -> refs/wip/x` has already had its `->` consumed by the `#*>` step and keeps
-    # a LEADING SPACE, which a required-arrow sed does not remove — `refs/wip/<ref>` then fails the
-    # `case` below and an HONEST named ref is read as a CLAIM OF ABSENCE (mutant: delete the `?` and
-    # H16/H35/H50/H53b all redden, measured). The bracket forms are normalised above, so they arrive here
-    # in the plain shape.
-    claim="$(printf '%s' "$rest" | sed -E 's/^[[:space:]]*(->|→|:)?[[:space:]]*//')"
-    # ⛔ A GLOB IS NOT A REF (review of #3621, P2). `refs/wip/* is empty` begins with `refs/wip/` and
-    # was therefore read as "a ref is named", so the most honest possible way to say "I looked and there
-    # is nothing" switched the check OFF — measured rc 0 with a matching ref on origin, on the merged
-    # baseline too. A named ref must be a CONCRETE token: the word after `refs/wip/` non-empty and free
-    # of glob characters, or the value is a claim of absence.
-    case "$claim" in
-      refs/wip/*)
-        ref="$(printf '%s' "${claim#refs/wip/}" | sed -E 's/[[:space:]].*$//')"
-        case "$ref" in ''|*'*'*|*'?'*|*'['*) issues="${issues:+$issues }$issue" ;; esac ;;
-      *) issues="${issues:+$issues }$issue" ;;
-    esac
-  done <<< "$values"
+  done <<< "$wrecs"
   [ "$unkeyed" -eq 0 ] || printf 'PREVIOUS-WORK-WIP\n'
   [ -n "${issues// /}" ] || return 0
   repo="$(brief_gate_repo "$repo")"
@@ -666,6 +998,32 @@ brief_gate_previous_work() { # brief_gate_previous_work <file|-> [repo] [role]
     [ -n "$rest" ] && evidence="${evidence}${evidence:+, }${rest}"
   done
   [ -n "$evidence" ] && printf 'PREVIOUS-WORK-WIP-CONTRADICTED\t%s\n' "$evidence"
+  return 0
+}
+
+# brief_gate_previous_work <brief-file|-> [repo] [role] — the BACK-COMPAT wrapper. It runs the one
+# parser in `wip` mode, delegates to `brief_gate_eval_wip`, and STRIPS the `E<TAB>` echo records so a
+# caller that only wants canonical missing tokens (any caller written before #4350) keeps getting
+# exactly what it got before. New callers use `brief_gate_eval_wip` directly, off the shared pass.
+brief_gate_previous_work() { # brief_gate_previous_work <file|-> [repo] [role]
+  local f="${1:--}" repo="${2:-}" role="${3:-lane}" tmpf="" out="" line wrecs="" crecs=""
+  if [ "$f" = "-" ]; then
+    tmpf="$(mktemp "${TMPDIR:-/tmp}/brief-gate.XXXXXX" 2>/dev/null)" || return 0
+    cat > "$tmpf"
+    f="$tmpf"
+  fi
+  out="$(awk -v gr_mode=wip -v gr_role="$role" -v gr_round=0 -v gr_cmp="$BRIEF_GATE_COMPARABLE_ROUND" "$BRIEF_GATE_PARSE_AWK" "$f" 2>/dev/null)"
+  if [ -n "$out" ]; then
+    while IFS= read -r line; do
+      case "$line" in
+        W"$_tab"*) wrecs="${wrecs}${wrecs:+$'\n'}$line" ;;
+        C"$_tab"*) crecs="${crecs}${crecs:+$'\n'}$line" ;;
+      esac
+    done <<< "$out"
+  fi
+  [ -n "$tmpf" ] && rm -f "$tmpf"
+  [ -n "$wrecs" ] || return 0
+  brief_gate_eval_wip "$repo" "$role" "$wrecs" "$crecs" | awk -v t="$_tab" 'index($0, "E" t) != 1'
   return 0
 }
 
@@ -687,167 +1045,6 @@ brief_gate_mutation_missing() { # brief_gate_mutation_missing <file|->
   fi
 }
 
-# The awk program, kept in a variable so the CLI and the sourced path cannot drift. Globals set by
-# `_label`: `_lab` (lowercased label) and `_rest` (the value after the colon).
-# shellcheck disable=SC2016
-BRIEF_GATE_AWK='
-# ⛔ QUOTED MATERIAL IS NOT A CLAIM — the rule the NON-VACUITY parser states, applied to BOTH carrier
-# contracts as well (fresh-context review of #3484, P1). Without it a brief could satisfy the WHOLE
-# PREVIOUS WORK block by pasting the canonical block inside a fence, and the cross-check would then read
-# the QUOTED `issue-<N> -> refs/wip/<ref>` as the author’s own claim and switch itself off — a
-# fail-open in the one machine check this change adds. Indentation is measured in COLUMNS (a TAB is the
-# next 4-column stop), because four columns is an indented CODE BLOCK to every renderer.
-# Returns the content of `s` after its leading whitespace, or a sentinel for an indented code block.
-function _qskip(s,   col, ln, q, c, tw, ind) {
-  col = 0; ind = 0; ln = length(s)
-  for (q = 1; q <= ln; q++) {
-    c = substr(s, q, 1)
-    if (c == " ") { col++; ind++; continue }
-    if (c == "\t") { tw = 4 - (col % 4); col += tw; ind += tw; continue }
-    break
-  }
-  if (ind >= 4) return "\001"
-  return substr(s, q)
-}
-# ⛔ A FENCE IS CLOSED ONLY BY ITS OWN CHARACTER, IN A RUN AT LEAST AS LONG, AND WITH NO INFO STRING —
-# the three CommonMark rules the NON-VACUITY parser already had to learn twice. Sets `fence`.
-function _fence(s,   fc, fl, q, rest) {
-  fc = substr(s, 3, 1)
-  fl = 0
-  for (q = 3; substr(s, q, 1) == fc; q++) fl++
-  rest = substr(s, q)
-  if (!fence) { fence = 1; fencec = fc; fencelen = fl }
-  else if (fc == fencec && fl >= fencelen && rest ~ /^[ \t]*$/) fence = 0
-  return 1
-}
-function _label(s,   t) {
-  t = s
-  sub(/^[ \t]+/, "", t)
-  sub(/^[-*+][ \t]+/, "", t)          # "- INTERNAL: …"
-  sub(/^[0-9]+[.)][ \t]+/, "", t)    # "1. INTERNAL: …"
-  sub(/^(\*\*|__)/, "", t)           # "**INTERNAL:** …"
-  sub(/^[ \t]+/, "", t)
-  if (match(t, /^[A-Za-z][A-Za-z0-9 _-]*:/)) {
-    _lab = tolower(substr(t, 1, RLENGTH - 1))
-    gsub(/[ \t-]+/, " ", _lab)
-    sub(/[ \t]+$/, "", _lab)
-    _rest = substr(t, RLENGTH + 1)
-    sub(/^[ \t]+/, "", _rest)
-    sub(/[ \t]+$/, "", _rest)
-    # ⛔ THE VALUE IS MEASURED UNDRESSED (#3484). A DECORATED label (`**WIP:** issue-3484 -> none`,
-    # `` `CLAIM:` … ``) is normal markdown, and a value test that reads the decoration instead of the
-    # value refuses an honest brief — the same one-sided-strip defect the mutation parser (§3442) had.
-    # Ornament around a genuinely empty value then reads as empty, which is the direction that refuses.
-    gsub(/^[*_`]+/, "", _rest)
-    gsub(/[*_`]+$/, "", _rest)
-    sub(/^[ \t]+/, "", _rest)
-    sub(/[ \t]+$/, "", _rest)
-    return _lab
-  }
-  _lab = ""; _rest = ""
-  return ""
-}
-BEGIN { ins = 0; depth = 0; sec = 0; internal = 0; external = 0; rung = 0; ct = 0; cmp = 0
-        pins = 0; pdepth = 0; pwsec = 0; pwcla = 0; pwwip = 0; pwbr = 0; pwwt = 0; pwpri = 0
-        fence = 0; fencec = ""; fencelen = 0 }
-{
-  line = _qskip($0)
-  if (line == "\001") next
-  if (match(line, /^(```|~~~)/)) { _fence(line); next }
-  if (fence) next
-  lc = tolower(line)
-  nh = 0
-  if (lc ~ /^#+/) { match(lc, /^#+/); nh = RLENGTH }
-
-  # A heading at or above the research heading closes the section (subsections stay inside it).
-  if (ins && nh > 0 && nh <= depth) { ins = 0 }
-  # …and the same rule closes the PREVIOUS WORK section (#3484), independently: the two sections
-  # must not be able to lend each other their labels, or a brief could satisfy one contract with the
-  # text of the other.
-  if (pins && nh > 0 && nh <= pdepth) { pins = 0 }
-
-  if (!ins && nh > 0 && lc ~ /^#+[ \t]*research[ -]first/) {
-    ins = 1; depth = nh; sec = 1
-    next
-  }
-  if (!pins && nh > 0 && lc ~ /^#+[ \t]*previous[ -]work/) {
-    pins = 1; pdepth = nh; pwsec = 1
-    next
-  }
-
-  _label(line)
-  if (ins) {
-    if (_lab == "internal" && length(_rest) > 0) internal = 1
-    if (_lab == "external" && length(_rest) > 0) external = 1
-    if (_lab == "rung" && length(_rest) > 0 &&
-        _rest ~ /(^|[^0-9])[1-3]([^0-9]|$)/ &&
-        tolower(_rest) ~ /perplexity|web_search|web[ _-]?fetch|context7/) rung = 1
-    # ⛔ SCOPED LIKE ITS SIBLINGS (round 2 review, P2): a `COMPARABLES:` line under some OTHER heading
-    # must not satisfy the round>=4 clause — the same rule §A pins for EXTERNAL ("scoping is
-    # enforced"). The canonical round>=4 block emits the label INSIDE the research section, so the
-    # gate still cannot refuse its own advice.
-    if (_lab == "comparables" && length(_rest) > 0) cmp = 1
-  }
-  # CONTRADICTION TEST is the one label allowed ANYWHERE (it may sit outside the section, and the
-  # schema says so). The COMPARABLES label is scoped to the section, above.
-  # ── PREVIOUS WORK (#3484). Five labelled facts about the work that already exists for this key.
-  # `WIP` is measured by SHAPE here — it must be keyed to an issue (or, for a fixer, a PR) so the
-  # contradiction check below can tell WHICH issue the claim of absence is about. Requiring the key
-  # is what makes `unclaimed` (the wording the issue itself uses) checkable instead of unfalsifiable: the shape
-  # the issue proposed had no slot for the issue number at all.
-  if (pins) {
-    if (_lab == "claim" && length(_rest) > 0) pwcla = 1
-    # ⛔ THREE ACCEPTED KEYS, AND `keyless` IS THE THIRD ON PURPOSE (#3484). `issue-<N>` is the normal
-    # case and the only one the cross-check can resolve; `pr-<N>` is a fixer working one PR; and a
-    # DIAGNOSIS lane (stall-fix, the drainer) genuinely has no key, so refusing it would force a FALSE
-    # one — the choice is between an honest `keyless — <why>` and an invented issue number. An author
-    # who means to evade can invent a number more easily than they can justify `keyless`, so nothing is
-    # gained by withholding the honest form.
-    # ⛔ PRESENCE ONLY, HERE. Whether the key is valid is decided in ONE place — `brief_gate_previous_work`,
-    # which reads EVERY `WIP:` value (fresh-context review of #3484, P1: two readers that disagreed about
-    # WHICH line is the claim let a trailing `WIP: none` / a pasted canonical block / a bare label satisfy
-    # the shape while the cross-check abstained on the last line it saw).
-    if (_lab == "wip" && length(_rest) > 0) pwwip = 1
-    if (_lab == "branch" && length(_rest) > 0) pwbr = 1
-    if (_lab == "worktree" && length(_rest) > 0) pwwt = 1
-    if (_lab == "prior" && length(_rest) > 0) pwpri = 1
-  }
-  if (_lab == "contradiction test" && length(_rest) > 0) ct = 1
-}
-END {
-  if (NR == 0) { print "EMPTY"; exit }
-  if (!sec) print "RESEARCH-SECTION"
-  else {
-    if (!internal) print "INTERNAL"
-    if (!external) print "EXTERNAL"
-    if (!rung)     print "RUNG"
-  }
-  if (!ct) print "CONTRADICTION-TEST"
-  # ⛔ ROUND ≥ 4 REQUIRES THE COMPARABLE CLAUSE, FOR THE REVIEWER ROLE ONLY (#3441). A lane brief at
-  # round 0 (a caller that passed no round) keeps the round-3 contract — stated as a residual, not
-  # hidden: the mandate is only reachable when the caller supplies the round, which `merge-one.sh`
-  # always does for a review (it derives it from `state/reviewround-<PR>`).
-  if (gr_role == "reviewer" && (gr_round + 0) >= (gr_cmp + 0) && !cmp) print "EXTERNAL-COMPARABLES"
-  if (!pwsec) print "PREVIOUS-WORK-SECTION"
-  else {
-    if (!pwcla) print "PREVIOUS-WORK-CLAIM"
-    if (!pwwip) print "PREVIOUS-WORK-WIP"
-    if (!pwbr)  print "PREVIOUS-WORK-BRANCH"
-    if (!pwwt)  print "PREVIOUS-WORK-WORKTREE"
-    if (!pwpri) print "PREVIOUS-WORK-PRIOR"
-  }
-  # ⛔ ONE PASS (#4152): the block and the KEY SHAPE of the `WIP:` line it must contain are discovered in
-  # the SAME edit, so they are reported in the SAME refusal — the author who is told to add the block is
-  # told, in the same breath, that its `WIP:` value must START with the key. Both are genuinely missing
-  # (`!pwsec` means there is no `WIP:` line in a section for the cross-check to read, which is why that
-  # reader abstains), so this is a true report of two requirements, not a duplicate of the block bullet.
-  # It is DELIBERATELY a separate statement placed AFTER the else-block, not an arm folded into the
-  # section token: the suite section-token mutant (H45–H47) anchors on that exact line and on the
-  # `else` that follows it, so folding these together would leave that mutation testing a different
-  # program than the one it names.
-  if (!pwsec) print "PREVIOUS-WORK-WIP"
-}
-'
 
 # ── THE NON-VACUITY PARSER (#3442) ────────────────────────────────────────────
 # Deliberately a SEPARATE program from the one above, for two reasons that are both load-bearing:
@@ -956,7 +1153,11 @@ END {
       # header must name assertion, mutant and reddened" — a cause to look for and NOT FIND. Remember
       # it, so the refusal can name what happened. `indx` is SECTION-scoped and fence-aware, so an
       # appendix or a quoted line cannot lend its diagnosis to the mutation section.
-      if (ins && !fence && tolower(lrest) ~ /^no new assertions:/) indx = 1
+      # ⛔ SEPARATOR-NORMALISED (#4350), so the INDENTED diagnostic does not become a false block for
+      # an author who wrote `**NO NEW ASSERTIONS** — docs-only` (bold wrap, em dash) at 4 columns: the
+      # refusal must name the INDENT, which is the real cause, not a missing column. All seven
+      # delimiters the brief schema accepts are accepted here too.
+      if (ins && !fence && tolower(lrest) ~ /^[*_`]*no new assertions[*_`]*[ \t]*(:|—|–|->|=>|→|[ \t]+--?([ \t]|$))/) indx = 1
       continue
     }
     # ⛔ A FENCED BLOCK IS QUOTED MATERIAL, NEVER THE CLAIM ITSELF (#3442 review, P2). The reviewer is
@@ -985,7 +1186,13 @@ END {
     # A MARKDOWN HEADING MAY BE INDENTED BY UP TO THREE COLUMNS. Refusing an indented `## MUTATION
     # ATTRIBUTION` deadlocks an honest verdict until it is reflowed, which is a false block. Four or
     # more columns is a CODE BLOCK and was already skipped above, so no `sind` test is needed here.
-    if (match(lrest, /^#+/)) { nh = RLENGTH; htxt = tolower(substr(lrest, RLENGTH + 1)) }
+    # ⛔ COMMONMARK §4.2 (#4350), INTERVAL-FREE: a heading is 1-6 `#` followed by a space, a tab or end
+    # of line. Without it a wrapped reference at COLUMN 0 (`#2866 …`) inside `## MUTATION ATTRIBUTION`
+    # was read as a heading, closed the section, and refused a reviewer whose block was right there.
+    if (match(lrest, /^#+/) && RLENGTH <= 6) {
+      _ah = substr(lrest, RLENGTH + 1, 1)
+      if (_ah == "" || _ah == " " || _ah == "\t" || _ah == "\r") { nh = RLENGTH; htxt = tolower(substr(lrest, RLENGTH + 1)) }
+    }
     # A heading at or above the section closes it (subsections stay inside it).
     if (ins && nh > 0 && nh <= depth) ins = 0
     if (!ins && nh > 0 && htxt ~ /^[ \t]*mutation[ -]attribution/) { ins = 1; depth = nh; sec = 1; indx = 0; slot = 0; continue }
@@ -1005,8 +1212,14 @@ END {
     # function for the two directions a one-sided strip gets wrong. The `[^:]` split keeps a URL later
     # in the line from being read as the label.
     nn = _undress(l)
-    if (tolower(nn) ~ /^no new assertions:/) {
-      r = nn; sub(/^[^:]*:/, "", r); r = _undress(r)
+    # ⛔ SEPARATOR-NORMALISED, WITH AN OPTIONAL CLOSING ORNAMENT BEFORE THE DELIMITER (#4350), so
+    # `**NO NEW ASSERTIONS** — docs-only` matches exactly as `NO NEW ASSERTIONS: docs-only` does. The
+    # `r` derivation below is otherwise byte-identical: `nn = _undress(l)` and `r = _undress(r)` stay,
+    # because the section-4 mutant script pins them.
+    if (tolower(nn) ~ /^no new assertions[*_`]*[ \t]*(:|—|–|->|=>|→|[ \t]+--?([ \t]|$))/) {
+      r = nn
+      if (match(tolower(r), /^no new assertions[*_`]*[ \t]*(:|—|–|->|=>|→|[ \t]+--?)/)) r = substr(r, RLENGTH + 1)
+      r = _undress(r)
       # ⛔ A PLACEHOLDER IS NOT A REASON (review cycles 5-6, P2). Every carrier that TELLS a reviewer
       # about this exemption spells it `NO NEW ASSERTIONS: <why>` — the generated merge-one prompt,
       # skills/code-review/SKILL.md, and the refusal text in record-review.sh — so the literal slot is
@@ -1116,15 +1329,91 @@ brief_gate_selfid() {
   printf '%s @ %s' "$(basename "$f")" "${h:-unresolved}"
 }
 
+# brief_gate_record_event <outcome> <role> <brief-ref> <corr-key> <norm-flags> <missing-tokens> —
+# APPEND-ONLY, BEST-EFFORT dispatch telemetry (#4350 item 5).
+#
+# WHY. `#4350` item 5 asks for a MEASUREMENT — refusals per 100 dispatches, and median time from the
+# first refusal to the first admission — and without a durable record those are opinions. This is the
+# seam that makes them a query. It records NOTHING about the brief's content: a timestamp, who called,
+# the outcome, the key, the normalisation rules that fired and the tokens that refused.
+#
+# ⛔ IT CAN NEVER CHANGE A VERDICT. Every write is inside a subshell whose stderr and status are
+# discarded, so a full disk, a permission error or a missing tool produces NO output and NO exit-code
+# change. A measurement seam that can refuse a dispatch would be a new gate wearing a thermometer.
+#
+# ⛔ IT IS OFF BY DEFAULT OUTSIDE A REAL DISPATCH, and each off-switch exists because of a measured
+# polluter, not for tidiness:
+#   · `BRIEF_GATE_NO_TELEMETRY=1` — the suite's own envelope, and `worker-supply.sh` (which runs
+#     `--check` on every queued order every 60 seconds: ~1,440 records/day of pure probe noise) and
+#     `pr-doctor.py` (whose probe is a health check, not a dispatch);
+#   · `PYTEST_CURRENT_TEST` set — any pytest suite, so a python test can never write to a live `$HOME`;
+#   · no `BRIEF_GATE_CALLER` — an untagged ad-hoc CLI run (`--check` by hand) is not a dispatch;
+#   · `$O/state` must ALREADY exist — the gate never creates an orchestrator state tree inside a
+#     synthetic `$HOME`, which is how a hermetic test would otherwise start writing to the real one.
+# ⛔ AND THE PATH IS CHECKED, NOT TRUSTED: a SYMLINK is refused (writing through one clobbers its
+# target) and a non-regular file (a FIFO, a directory) is refused (a FIFO open can hang the dispatch).
+# A SYMLINKED PARENT is fine when it is a directory — on macOS `/tmp` is a symlink to `private/tmp`,
+# and refusing `BRIEF_GATE_TELEMETRY_LOG=/tmp/…` would make the documented override unusable.
+# Every field is sanitised through `LC_ALL=C tr`, which is byte-safe on both BSD and GNU, and truncated
+# so one record stays small.
+brief_gate_record_event() { # brief_gate_record_event <outcome> <role> <brief-ref> <corr-key> <norm-flags> <missing>
+  [ "${BRIEF_GATE_NO_TELEMETRY:-0}" = "1" ] && return 0
+  [ -n "${PYTEST_CURRENT_TEST:-}" ] && return 0
+  local outcome="${1:--}" role="${2:--}" bref="${3:--}" ckey="${4:--}" flags="${5:--}" mtok="${6:--}"
+  local target="" base="" parent
+  if [ -n "${BRIEF_GATE_TELEMETRY_LOG:-}" ]; then
+    target="$BRIEF_GATE_TELEMETRY_LOG"
+  elif [ -n "${BRIEF_GATE_CALLER:-}" ]; then
+    base="${O:-${HOME:-}/orchestrator}"
+    [ -d "$base/state" ] || return 0
+    target="$base/state/brief-gate-events.tsv"
+  else
+    return 0
+  fi
+  parent="$(dirname "$target" 2>/dev/null)" || return 0
+  [ -n "$parent" ] || return 0
+  (
+    [ -L "$target" ] && exit 0
+    if [ -e "$target" ] && [ ! -f "$target" ]; then exit 0; fi
+    if [ ! -d "$parent" ]; then
+      [ -L "$parent" ] && exit 0
+      mkdir -p "$parent" 2>/dev/null || exit 0
+    fi
+    _san() { printf '%s' "${1:--}" | LC_ALL=C tr '\011\015\012' '   ' | LC_ALL=C tr -d '\000-\010\013\014\016-\037' | cut -c1-240; }
+    _f_o="$(_san "$outcome")"; _f_r="$(_san "$role")"; _f_b="$(_san "$bref")"
+    _f_k="$(_san "$ckey")"; _f_n="$(_san "$flags")"; _f_m="$(_san "$mtok")"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo -)" \
+      "$(date -u +%s 2>/dev/null || echo 0)" \
+      "$_f_b" "$_f_r" "$_f_o" "$_f_k" "$_f_n" "$_f_m" "$(brief_gate_selfid)" >> "$target"
+  ) 2>/dev/null || :
+  return 0
+}
+
+# brief_gate_parse_all <file> <role> <round> — the ONE shared parse for every verb that needs the shapes
+# AND the cross-check (#4350). Prints the `all`-mode record stream (`N`/`W`/`C`/`OK`/tokens). Returns the
+# parser's own status, so a crash is never mistaken for a clean parse.
+brief_gate_parse_all() { # brief_gate_parse_all <brief-file> <role> <round>
+  local f="$1" role="$2" rnd="$3" parsed="" rc=0
+  parsed="$(awk -v gr_mode=all -v gr_role="$role" -v gr_round="$rnd" -v gr_cmp="$BRIEF_GATE_COMPARABLE_ROUND" "$BRIEF_GATE_PARSE_AWK" "$f")" || rc=$?
+  [ -z "$parsed" ] || printf '%s\n' "$parsed"
+  if [ "$role" = "reviewer" ]; then
+    awk "$BRIEF_GATE_MUTATION_AWK" "$f" || rc=$?
+  fi
+  return "$rc"
+}
+
 # brief_gate_missing_all <file|-> [role] [round] [repo] — every missing token for a dispatch: the SHAPE
 # tokens plus the PREVIOUS WORK cross-check. `--missing` is the verb an author iterates with, so it must
 # see the same body `--check` sees.
-# ⛔ STDIN IS MATERIALISED ONCE HERE TOO (fresh-context review of #3484, P2). `brief_gate_missing` and
-# `brief_gate_previous_work` are two readers; with `-` the first drains the pipe and the second sits at
-# EOF, so `--missing -` reported "complete, rc=0" for a brief that `--check -` refuses — the diagnostic
-# verb disagreeing with the gate is how an author is told their brief is fine when it is not.
+# ⛔ STDIN IS MATERIALISED ONCE HERE TOO (fresh-context review of #3484, P2). Two readers over one pipe
+# would leave the second at EOF, so `--missing -` reported "complete, rc=0" for a brief that `--check -`
+# refuses — the diagnostic verb disagreeing with the gate is how an author is told their brief is fine
+# when it is not. With ONE parser pass (#4350) the materialisation is belt-and-braces, kept because the
+# cross-check still reads `refs/wip/*` from a repository and a tmpfile keeps the two readings identical.
 brief_gate_missing_all() { # brief_gate_missing_all <file|-> [role] [round] [repo]
-  local f="${1:--}" role="${2:-lane}" rnd repo="${4:-}" tmpf="" grade=""
+  local f="${1:--}" role="${2:-lane}" rnd repo="${4:-}" tmpf="" grade="" parsed="" miss="" pw=""
+  local line body rule msg wrecs="" crecs=""
   rnd="$(brief_gate_round_norm "${3:-0}")"
   if [ "$f" = "-" ]; then
     tmpf="$(mktemp "${TMPDIR:-/tmp}/brief-gate.XXXXXX" 2>/dev/null)" || {
@@ -1136,23 +1425,55 @@ brief_gate_missing_all() { # brief_gate_missing_all <file|-> [role] [round] [rep
     cat > "$tmpf"
     f="$tmpf"
   fi
-  # ⛔ BOTH ARGUMENTS: #3441's review ROUND (on the base) and #3484's ROLE (the WIP key rule is
-  # role-scoped). Resolving this by keeping one side drops the other feature silently — which is what a
-  # rebase resolution did to this file on the shared branch before this replay.
-  # ⛔ AND THE ALIAS IS APPLIED HERE TOO (#4152): the diagnostic verb an author iterates with must grade
-  # with the same role the gate does, or `--missing` and `--check` disagree about one brief — the exact
-  # class this change exists to close, one verb over.
+  if [ ! -e "$f" ] || [ ! -r "$f" ]; then
+    printf 'NO-FILE\n'; [ -n "$tmpf" ] && rm -f "$tmpf"; return 0
+  fi
+  if [ ! -s "$f" ]; then
+    printf 'EMPTY\n'; [ -n "$tmpf" ] && rm -f "$tmpf"; return 0
+  fi
+  # ⛔ BOTH ARGUMENTS: #3441's review ROUND and #3484's ROLE (the WIP key rule is role-scoped), and the
+  # alias is applied HERE too (#4152): the diagnostic verb an author iterates with must grade with the
+  # same role the gate does, or `--missing` and `--check` disagree about one brief.
   grade="$(brief_gate_grade_role "$role")"
-  brief_gate_missing "$f" "$grade" "$rnd"
-  brief_gate_previous_work "$f" "$repo" "$grade"
+  parsed="$(brief_gate_parse_all "$f" "$grade" "$rnd")"
+  if [ -n "$parsed" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      case "$line" in
+        OK"$_tab"*) : ;;
+        N"$_tab"*) : ;;
+        W"$_tab"*) wrecs="${wrecs}${wrecs:+$'\n'}$line" ;;
+        C"$_tab"*) crecs="${crecs}${crecs:+$'\n'}$line" ;;
+        *) miss="${miss:+$miss$'\n'}$line" ;;
+      esac
+    done <<< "$parsed"
+  fi
+  [ -z "$miss" ] || printf '%s\n' "$miss"
+  if [ -n "$wrecs" ]; then
+    pw="$(brief_gate_eval_wip "$repo" "$grade" "$wrecs" "$crecs")"
+    if [ -n "$pw" ]; then
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        case "$line" in
+          E"$_tab"*)
+            body="${line#E"$_tab"}"; msg="${body#*"$_tab"}"
+            [ -z "$msg" ] || printf '%s\n' "$msg" >&2 ;;
+          *) printf '%s\n' "$line" ;;
+        esac
+      done <<< "$pw"
+    fi
+  fi
   [ -n "$tmpf" ] && rm -f "$tmpf"
   return 0
 }
 
 # brief_gate_verify <brief-file|-> [role] [round] [repo] — 0 = allowed, REFUSED with the teaching message, or
-# UNAVAILABLE. Prints NOTHING on success (a silent pass is a pass; the callers already log).
+# UNAVAILABLE. Prints NOTHING on stdout on success (a silent pass is a pass; the callers already log),
+# and the ONE thing it may print on stderr is an AX `#10183` normalisation echo — see below.
 brief_gate_verify() { # brief_gate_verify <brief-file|-> [role] [round] [repo]
-  local f="${1:--}" role="${2:-lane}" rnd miss="" repo="${4:-}" tmpf="" pw="" grade=""
+  local f="${1:--}" role="${2:-lane}" rnd miss="" repo="${4:-}" tmpf="" pw="" grade="" origf=""
+  local parsed="" line body rule msg wrecs="" crecs="" saw_ok=0 rc=0 flags="" outcome="" ckey=""
+  local echoed=0 silent=0
   case "$role" in
     lane|fixer|reviewer|worker) : ;;
     *)
@@ -1161,12 +1482,9 @@ brief_gate_verify() { # brief_gate_verify <brief-file|-> [role] [round] [repo]
       printf '[brief-gate]   a cannot-verify is NEVER a pass — refusing the dispatch.\n' >&2
       return "$BRIEF_GATE_UNAVAILABLE" ;;
   esac
-  # stdin is INHERITED through the command substitution, so `-` reads the caller's pipe.
   rnd="$(brief_gate_round_norm "${3:-0}")"
-  # ⛔ STDIN IS MATERIALISED ONCE, HERE (#3484). TWO passes read the brief — the research/shape parse
-  # and the PREVIOUS WORK cross-check — and a second `-` reader would sit at EOF, silently reporting
-  # "no WIP line" for a brief that has one, i.e. the cross-check would be INERT on exactly the carrier
-  # (a pane order piped inline) it most needs to cover. A temp file makes both passes read one body.
+  origf="$f"
+  # stdin is INHERITED through the command substitution, so `-` reads the caller's pipe.
   if [ "$f" = "-" ]; then
     tmpf="$(mktemp "${TMPDIR:-/tmp}/brief-gate.XXXXXX" 2>/dev/null)" || {
       printf '[brief-gate] CANNOT VERIFY: no temp file for the stdin brief — refusing (a cannot-verify is never a pass).\n' >&2
@@ -1174,20 +1492,86 @@ brief_gate_verify() { # brief_gate_verify <brief-file|-> [role] [round] [repo]
     cat > "$tmpf"
     f="$tmpf"
   fi
-  # ⛔ THE RULES ARE EVALUATED ON THE ALIAS FORM (#4152) — `brief_gate_grade_role` above. `role` stays as
-  # the caller NAMED it for everything this function PRINTS (`brief: … role: worker`, and the canonical
-  # block from `--section worker`), because the message must describe the dispatch the caller is making.
-  # Only the verdict is computed on `grade`, where `worker` and `lane` are one contract.
+  # ⛔ THE RULES ARE EVALUATED ON THE ALIAS FORM (#4152) — `brief_gate_grade_role`. `role` stays as the
+  # caller NAMED it for everything this function PRINTS, because the message must describe the dispatch
+  # the caller is making. Only the verdict is computed on `grade`, where `worker` and `lane` are one
+  # contract.
   grade="$(brief_gate_grade_role "$role")"
-  miss="$(brief_gate_missing "$f" "$grade" "$rnd")"
-  pw="$(brief_gate_previous_work "$f" "$repo" "$grade")"
-  [ -n "$pw" ] && miss="${miss:+$miss$'\n'}${pw}"
+  # ⛔ NO-FILE / EMPTY ARE PRE-CHECKS, not parser output, and they SYNTHESISE the completion sentinel:
+  # a missing or empty brief is a definite verdict (80), never a cannot-verify (78) — `(H56)`'s sibling
+  # arms and `brief-gate.test.sh` §A both pin the difference between "the brief is deficient" and "the
+  # gate could not run".
+  if [ ! -e "$f" ] || [ ! -r "$f" ]; then
+    parsed='NO-FILE'; saw_ok=1
+  elif [ ! -s "$f" ]; then
+    parsed='EMPTY'; saw_ok=1
+  else
+    parsed="$(brief_gate_parse_all "$f" "$grade" "$rnd")"; rc=$?
+  fi
+  if [ -n "$parsed" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      case "$line" in
+        OK"$_tab"*) saw_ok=1 ;;
+        N"$_tab"*)
+          body="${line#N"$_tab"}"
+          case "$body" in
+            *"$_tab"*)
+              rule="${body%%"$_tab"*}"; msg="${body#*"$_tab"}"
+              flags="${flags}${flags:+,}$rule"; echoed=1
+              [ -z "$msg" ] || printf '%s\n' "$msg" >&2 ;;
+            *) flags="${flags}${flags:+,}$body"; silent=1 ;;
+          esac ;;
+        W"$_tab"*)
+          wrecs="${wrecs}${wrecs:+$'\n'}$line"
+          body="${line#W"$_tab"}"; [ -n "$ckey" ] || ckey="${body%%"$_tab"*}"
+          ckey="${ckey%%,*}" ;;
+        C"$_tab"*)
+          crecs="${crecs}${crecs:+$'\n'}$line"
+          [ -n "$ckey" ] || ckey="${line#C"$_tab"}" ;;
+        *) miss="${miss:+$miss$'\n'}$line" ;;
+      esac
+    done <<< "$parsed"
+  fi
+  # ⛔ FAIL-CLOSED ON A PARSER THAT DID NOT FINISH. A non-zero awk status or a missing `OK\t1` sentinel is
+  # a CANNOT-VERIFY (78), never "zero missing tokens". `saw_ok` is separate from `rc` on purpose: an awk
+  # that exits 0 having printed nothing at all is the silent-loss shape, and the sentinel is what makes
+  # it visible.
+  if [ "$rc" -ne 0 ] || [ "$saw_ok" -ne 1 ]; then
+    printf '[brief-gate] CANNOT VERIFY: the parser exited rc=%s without the completion sentinel — refusing.\n' "$rc" >&2
+    brief_gate_record_event unavailable "$role" "$origf" "$ckey" "$flags" "-"
+    [ -n "$tmpf" ] && rm -f "$tmpf"
+    return "$BRIEF_GATE_UNAVAILABLE"
+  fi
+  if [ -n "$wrecs" ]; then
+    pw="$(brief_gate_eval_wip "$repo" "$grade" "$wrecs" "$crecs")"
+    if [ -n "$pw" ]; then
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        case "$line" in
+          # ⛔ `E<TAB>` RECORDS ARE PARTITIONED OUT OF `miss` (#4350). They are NORMALISATION, not a
+          # deficiency: putting one in `miss` would refuse a brief the gate had just healed, which is
+          # the exact defect AX #10183 Rule 1 names.
+          E"$_tab"*)
+            body="${line#E"$_tab"}"; rule="${body%%"$_tab"*}"; msg="${body#*"$_tab"}"
+            flags="${flags}${flags:+,}$rule"; echoed=1
+            [ -z "$msg" ] || printf '%s\n' "$msg" >&2 ;;
+          *) miss="${miss:+$miss$'\n'}$line" ;;
+        esac
+      done <<< "$pw"
+    fi
+  fi
   if [ -z "$miss" ]; then
+    if [ -n "$flags" ]; then
+      if [ "$echoed" -eq 1 ]; then outcome=normalized_echoed; else outcome=normalized_silent; fi
+    else
+      outcome=admitted
+    fi
+    brief_gate_record_event "$outcome" "$role" "$origf" "$ckey" "$flags" "-"
     [ -n "$tmpf" ] && rm -f "$tmpf"
     return 0
   fi
-
-
+  brief_gate_record_event refused "$role" "$origf" "$ckey" "$flags" "$(printf '%s' "$miss" | tr '\n' ',')"
   # ── THE REFUSAL MUST TEACH (delivery D) ───────────────────────────────────────────────────────
   # One line per item that is actually missing, in the order the author has to add them, then the
   # canonical block to paste. A refusal that only says "no research section" is a wall: the next
@@ -1216,7 +1600,7 @@ brief_gate_verify() { # brief_gate_verify <brief-file|-> [role] [round] [repo]
       PREVIOUS-WORK-CLAIM)
                  lines="${lines}  • \`CLAIM:\` — the claim that owns this key right now (\`refs/claims/issue-<N> -> <holder>:<pid>, lease_until <ts>\`) or \`unclaimed\`${nl}" ;;
       PREVIOUS-WORK-WIP)
-                 lines="${lines}  • \`WIP:\` — START the value with the key: \`issue-<N> -> refs/wip/<ref> @ <sha12>\`, or \`issue-<N> -> none (measured: <cmd> at <ts>)\`, or \`keyless — <why>\` for a dispatch with no issue/PR key. The key is what makes your absence claim CHECKABLE — this gate refuses it when \`refs/wip/*\` holds a matching ref${nl}" ;;
+                 lines="${lines}  • \`WIP:\` — include the key (\`issue-<N>\`, or \`pr-<N>\` for a fixer/reviewer) in the value: \`issue-<N> -> refs/wip/<ref> @ <sha12>\`, or \`issue-<N> -> none (measured: <cmd> at <ts>)\`, or \`keyless — <why>\` for a dispatch with no issue/PR key. If \`CLAIM:\`/\`BRANCH:\`/\`WORKTREE:\` name exactly ONE unambiguous key the gate infers it, and a bare \`#<N>\` in the value counts too — zero or conflicting keys are refused. The key is what makes your absence claim CHECKABLE — this gate refuses it when \`refs/wip/*\` holds a matching ref${nl}" ;;
       PREVIOUS-WORK-WIP-CONTRADICTED)
                  lines="${lines}  • …and it CONTRADICTS \`refs/wip/*\`, which holds a rescued snapshot for the issue your WIP line is keyed to: ${pwev}${nl}  •   read it (fetch that ref locally and inspect the files it carries) and either CONTINUE that work or say why it is superseded — do not re-derive it${nl}" ;;
       PREVIOUS-WORK-BRANCH)
@@ -1257,7 +1641,6 @@ brief_gate_verify() { # brief_gate_verify <brief-file|-> [role] [round] [repo]
     printf '[brief-gate] why: two lanes in one day acted on a false premise because their brief never forced the pass — one re-derived a root the tracker already held, one opened a duplicate PR. Both were brief defects, not lane defects (agent-infra#2258).\n'
     printf '[brief-gate] the pass is checked for PRESENCE and SHAPE only — a green run is not evidence the research was good; you still review the substance.\n'
   } >&2
-  [ -n "$tmpf" ] && rm -f "$tmpf"
   return "$BRIEF_GATE_REFUSED"
 }
 
