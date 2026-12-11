@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-1.kbg-gtm-6-1797028598-p1046043-42075f00",
+  "_sha": "2e498c06548fcab50d921c6b99dfdd4016444e96",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-6.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/gtm-6-social-handle-backfill"
+    },
+    {
+      "kind": "sha",
+      "value": "aa8f84c391a5990836344a2ed4e46bb34183b565"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/gtm-6"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 574,
+  "ended_at": 1797029172,
+  "exit_code": 0,
+  "heartbeat_at": 1797029172,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-gtm-6-1797028598-p1046043-42075f00",
+  "lease_until": 1797065772,
+  "pid": 1046043,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797028598,
+  "state": "DONE",
+  "tag": "gtm-6",
+  "worktree": "/home/cmux/worktrees/gtm-6"
+}
