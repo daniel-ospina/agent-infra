@@ -37,7 +37,7 @@ This skill follows the [research-protocol](../reference/research-protocol/SKILL.
 Competitor profiles carry commercial moats, GTM attack plans, and pricing math. **They must not land in a public repository by default.**
 
 1. **Decide whether this repo is public — the test FAILS CLOSED.** `gh repo view --json isPrivate --jq .isPrivate` returning `false` means PUBLIC. If the answer cannot be established (`gh` missing or unauthenticated, no remote, the command errors), **treat the repo as PUBLIC**: the cost of a wrong redirect is one directory move, the cost of a wrong in-repo write is a permanent disclosure, because git history outlives the commit that deletes it.
-2. **Public repo → route to the private company repo.** Destination `${PREMISE_LABS_PATH:-../premise-labs}/product/competition/` (resolved to an absolute path), gated on the private clone **existing**: if `$PREMISE_LABS_PATH/.git` is absent, **abort** and tell the user to export `PREMISE_LABS_PATH` pointing at their `premise-labs` clone — writing anyway produces an unversioned tree that reaches no repository. **Declare the resolved destination to the user** before writing: *"This repo is public — writing the competitor profile to `<resolved path>` (private `premise-labs`)."* Throughout the rest of this skill, every literal `docs/teams/<team>/product/competitors/` path means the resolved `$COMPETITORS_DIR`; once step 0 has redirected it, never hardcode the team path.
+2. **Public repo → route to the private company repo.** Name the root once — `PL_ROOT="${PREMISE_LABS_PATH:-../premise-labs}"` — then test **that** resolution, never the bare variable (with `PREMISE_LABS_PATH` unset, `$PREMISE_LABS_PATH/.git` expands to `/.git` and the guard would abort on the very default it offers). Gate on the private clone existing: `[ -e "$PL_ROOT/.git" ]` — `-e`, not `-d`, because a linked worktree's `.git` is a file — and if absent **abort**, telling the user to export `PREMISE_LABS_PATH` pointing at their `premise-labs` clone; writing anyway produces an unversioned tree that reaches no repository. Destination: `$PL_ROOT/product/competition/`, resolved to an absolute path. **Declare the resolved destination to the user** before writing: *"This repo is public — writing the competitor profile to `<resolved path>` (private `premise-labs`)."* Throughout the rest of this skill, every literal `docs/teams/<team>/product/competitors/` path means the resolved `$COMPETITORS_DIR`; once step 0 has redirected it, never hardcode the team path.
 3. **The guard runs IN 0b's shell, not as a prior assignment.** Every bash tool call is a fresh shell, so a `COMPETITORS_DIR=...` exported in an earlier call is gone by the time 0b writes — a `:-` default would then silently reinstate the public path. 0b therefore re-derives the destination in the same block that creates it.
 4. **Never create `product/competition/` or `docs/teams/<team>/product/competitors/` inside a public repo** unless the user **explicitly** asks for a public technical architecture comparison.
 5. **The only public-repo exception:** an explicit public technical comparison. Write it inside the repo, and it MUST carry `audience: public` in its YAML frontmatter (or an inline `# public-repo-ok: <reason>` marker where the repo's guard accepts one) and contain **no** commercial moats, GTM/sales attack plans, or internal pricing/margin math. If those are in scope, split the artifact — technical comparison public, commercial analysis to `premise-labs`.
@@ -371,7 +371,7 @@ When a competitor's pages return 404, require login, or are behind a paywall:
 
 ## Phase 3 — Draft Profile
 
-Write the profile to `docs/teams/<team>/product/competitors/<slug>.md` following `_template.md`.
+Write the profile to `$COMPETITORS_DIR/<slug>.md` following `_template.md`.
 
 ### Create vs. Update branching
 
@@ -406,7 +406,7 @@ Claims from Perplexity without a specific URL anchor:
 
 ### Profile format
 
-Follow the structure bootstrapped in Phase 0b (`docs/teams/<team>/product/competitors/_template.md`) exactly — do not restate it here. If you edit the template, update the Phase 0b heredoc too; the two must not diverge.
+Follow the structure bootstrapped in Phase 0b (`$COMPETITORS_DIR/_template.md`) exactly — do not restate it here. If you edit the template, update the Phase 0b heredoc too; the two must not diverge.
 
 The 11 dimensions, in order: **1. Overview · 2. Product Type · 3. Positioning & Messaging · 4. Target Audience · 5. Business Model & Pricing · 6. Product & Features · 7. Go-to-Market & Acquisition · 8. Traction & Scale · 9. Online Presence & Content · 10. Community & Ecosystem · 11. Customer Sentiment**, closing with **Notes & Sources**.
 
@@ -443,7 +443,7 @@ Per-dimension interpretation lives in the competitor's section of `_analysis.md`
 
 ### 4c — Update _analysis.md
 
-Append or update the relevant sections in `docs/teams/<team>/product/competitors/_analysis.md`. If the team's `_analysis.md` lacks a `## <Competitor> — Analysis` subsection, bootstrap one — this is the home for the 4b per-dimension analysis. The analysis file structure adapts to the team's domain — use whatever sections the team's bootstrapped `_analysis.md` provides. Minimum update:
+Append or update the relevant sections in `$COMPETITORS_DIR/_analysis.md`. If the team's `_analysis.md` lacks a `## <Competitor> — Analysis` subsection, bootstrap one — this is the home for the 4b per-dimension analysis. The analysis file structure adapts to the team's domain — use whatever sections the team's bootstrapped `_analysis.md` provides. Minimum update:
 
 1. **Threat Map (§1):** Add/update the competitor's row in the appropriate tier table. Include: competitor name, why that tier, what specific relevance they have to this team, and what to watch for.
 2. **Strategic Implications (§2):** Add 2-5 implications derived from the analysis layer. What does this competitor's approach mean for the team's decisions?
@@ -453,7 +453,7 @@ Append or update the relevant sections in `docs/teams/<team>/product/competitors
 
 ### 4d — Update _index.md
 
-Update `docs/teams/<team>/product/competitors/_index.md`:
+Update `$COMPETITORS_DIR/_index.md`:
 1. Add/update the registry row: `| Competitor | File | Product Type | Research Status |`
 2. Update status: `✅ Complete` (all 11 dimensions filled with source URLs) or `⚠️ Partial` (dimensions missing or unverifiable)
 
@@ -499,7 +499,7 @@ Before considering the profile complete, verify all 5 gates pass:
 
 Skip Phase 6 entirely when any of (a)-(c) fails.
 
-**Output:** Appends to `docs/teams/<team>/product/competitors/_analysis.md` as a new section. Does NOT modify the profile — the profile stays factual; the deep-dive lives in analysis.
+**Output:** Appends to `$COMPETITORS_DIR/_analysis.md` as a new section. Does NOT modify the profile — the profile stays factual; the deep-dive lives in analysis.
 
 ### 6a — Process/Component Map
 
@@ -625,7 +625,7 @@ Two explicit lists:
 After all phases complete and quality gates pass:
 
 1. **Output the summary** (see below)
-2. **Signal readiness:** "Files ready at `$COMPETITORS_DIR`. Review the profile and analysis, then `git add` + commit if satisfied." — **when Phase 0b redirected to the private `premise-labs` checkout**, say so and that the commit belongs to **that** repo, not this one (`git add` of an out-of-tree path inside the public repo fails).
+2. **Signal readiness:** "Files ready at `<resolved $COMPETITORS_DIR>`. Review the profile and analysis, then `git add` + commit if satisfied." — **when Phase 0b redirected to the private `premise-labs` checkout**, say so and that the commit belongs to **that** repo, not this one (`git add` of an out-of-tree path inside the public repo fails).
 3. **Do NOT auto-commit** — the user reviews the output before it lands in the repo. The skill produces files; committing is a separate decision.
 
 ## Output Summary
@@ -676,6 +676,6 @@ After completion, output a summary:
 - **Called by:** Direct user invocation (primary), team-specific strategy skills, research pipelines
 - **Pairs with:** `research` skill (engine), `content-staleness-scanner` (future — detect stale profiles needing refresh)
 - **Output consumed by:** `_analysis.md` (synthesis), team strategy documents, architecture decisions, competitive positioning briefs
-- **Team-adaptive:** This skill works for any team by routing output to `docs/teams/<team>/product/competitors/` and adapting dimensions to the competitor's domain
+- **Team-adaptive:** This skill works for any team by routing output to `$COMPETITORS_DIR` (the team path, or the private `premise-labs` destination when the repo is public) and adapting dimensions to the competitor's domain
 ---
 > Continue following the workflow as mandated by this skill. Do not skip steps.

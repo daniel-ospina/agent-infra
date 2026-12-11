@@ -935,22 +935,33 @@ You are the security reviewer for this PR. Apply the security-review skill disci
    pre-existing issues not touched by this PR.
 5. Focus areas for this PR: the diff (git show main...HEAD or gh pr diff <N>).
 6. Public-repo confidentiality (public repositories only) — a finding class of its own, admitted
-   despite items 3 and 4. Establish visibility first: `gh repo view --json isPrivate --jq .isPrivate`
-   → `false` is public; if it cannot be established (`gh` missing/unauthenticated, no remote, error),
-   TREAT IT AS PUBLIC — the cost of a wrong check here is a false positive, the cost of skipping it is
-   a permanent publication (git history outlives the deleting commit).
-   Scope: docs whose PURPOSE is private commercial content — company strategy, competitor moats or
-   attack plans, GTM/sales playbooks, internal margins or cost-basis, negotiation positions, customer
-   PII (the classes in the repo's CONTRIBUTING.md "may this be committed to a public repo?" table,
-   where it has one). Such a doc in a public repo is **P1, `check_type: security`**, unless it declares
-   `audience: public` in YAML frontmatter or carries a `# public-repo-ok: <reason>` marker.
-   Do NOT flag: agent-instruction/skill markdown (`skills/**`), ops runbooks (`docs/ops/**`), research
-   findings (`docs/research/**`), plans (`docs/plans/**`), ordinary technical architecture plans, ADRs,
-   RFCs, technical feature comparisons, the published price/limit/allowance a customer pays, or a doc
-   that merely measures the product's own behaviour.
-   **Item 6 OVERRIDES items 3 and 4 for this class**: it is a *disclosure*, not an exploit — no
-   attacker-controlled input is required, and the "documentation strings" exclusion does not apply.
-   Report it as `description: <what private content, and who is exposed by publishing it>`.
+   despite items 3 and 4. Visibility: `gh repo view --json isPrivate --jq .isPrivate` → `false` is
+   public; if it cannot be established (`gh` missing/unauthenticated, no remote, error), TREAT IT AS
+   PUBLIC — the cost of a wrong check here is a false positive, the cost of skipping it is a permanent
+   publication (git history outlives the deleting commit).
+   **The operative test is the document's PURPOSE, not its path.** Flag a doc whose purpose is private
+   commercial content: company strategy; competitor moats or attack plans; GTM/sales playbooks; internal
+   margins or cost-basis; negotiation positions; **third-party or commercial terms** (a contract, an NDA
+   or a draft of one, an equity grant, licence terms, a revenue-share split, the governing-law forum) and
+   **counterparty identity** (who we are negotiating with, what stage, the diligence list); **customer
+   PII**; or a document parked under a private-only path (`docs/legal/**`, `docs/strategy/**`,
+   `docs/gtm/**`, `docs/sales/**`, `docs/finance/**`, `docs/investors/**`, `*cost-basis*`,
+   `*unit-economics*`). — In a repo that has a `CONTRIBUTING.md` "may this be committed to a public
+   repo?" table, that table is the fuller statement of these classes.
+   Such a doc in a public repo is **P1, `check_type: security`**, unless it declares `audience: public`
+   in YAML frontmatter or carries a `# public-repo-ok: <reason>` marker **and is not also marked
+   `audience: private` or `confidential: true`** (an explicit private marker defeats a conflicting
+   public one, matching the deterministic guard).
+   Paths that are technical BY DEFAULT, and are not flagged on the path alone: `skills/**`, `docs/ops/**`,
+   `docs/research/**`, `docs/plans/**`, ordinary technical architecture plans, ADRs, RFCs, technical
+   feature comparisons, the published price/limit/allowance a customer pays, and a doc that merely
+   measures the product's own behaviour. **These are defaults, not exclusions** — a strategy, GTM,
+   moat, margin/cost-basis, contractual or customer-PII document under any of them IS flagged, because a
+   GTM playbook is a plan and a moat analysis is a research finding.
+   **Item 6 OVERRIDES, for this class only: items 3 and 4 of this prompt, and `security-review`'s
+   HIGH/LOW confidence rows (a disclosure is not an exploit — no attacker-controlled input is
+   required) and its "documentation strings" exclusion.** Report it as
+   `description: <what private content, and who is exposed by publishing it>`.
 ```
 For each issue return:
 ISSUE:

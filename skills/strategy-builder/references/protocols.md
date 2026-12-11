@@ -39,10 +39,10 @@ Every Perplexity query result is appended to the research dump file:
 ---
 ```
 
-Create the dump file at the start of each run:
-- Full build: `docs/09_strategy/research/YYYY-MM-DD-full-build.md`
-- Incremental: `docs/09_strategy/research/YYYY-MM-DD-incremental.md`
-- Review: `docs/09_strategy/research/YYYY-MM-DD-review.md`
+Create the dump file at the start of each run, under the `$RESEARCH_DIR` the public-repo guard resolved in `workflow/01-mode-and-setup.md` (the private `premise-labs` path when the repo is public):
+- Full build: `$RESEARCH_DIR/YYYY-MM-DD-full-build.md`
+- Incremental: `$RESEARCH_DIR/YYYY-MM-DD-incremental.md`
+- Review: `$RESEARCH_DIR/YYYY-MM-DD-review.md`
 
 ### Research Round Pattern
 
@@ -58,7 +58,7 @@ Each phase follows this pattern:
 Before any research round, read:
 - Current state of `strategy.md` (relevant sections)
 - Existing product/market docs that feed this section
-- Previous research dumps in `docs/09_strategy/research/`
+- Previous research dumps in `$RESEARCH_DIR/`
 
 Do not duplicate research already done. Build on it.
 

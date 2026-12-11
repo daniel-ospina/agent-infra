@@ -45,17 +45,36 @@ If mixed (some sections populated, others empty), ask:
 
 All output is written to disk at phase boundaries. Conversation history is secondary to files. *(Artifact paths below use the eldato repo layout — `docs/teams/eldato-app-team/domains (S1)/...`. Fetch existing docs: `gh api repos/daniel-ospina/eldato/contents/<path> --jq .content | base64 -d`.)*
 
+⛔ **Public-repo output guard — resolve `STRATEGY_DIR` BEFORE the first `mkdir -p`** (the skill's Public-Repo Output Guard). Visibility: `gh repo view --json isPrivate --jq .isPrivate` → `false` is PUBLIC; if it cannot be established (`gh` missing or unauthenticated, no remote, error) **treat the repo as PUBLIC**. Note the root is named once and *that* is tested — testing the bare variable would expand to `/.git` whenever `PREMISE_LABS_PATH` is unset, i.e. exactly the default it offers.
+
+```bash
+PL_ROOT="${PREMISE_LABS_PATH:-../premise-labs}"
+IS_PUBLIC=1
+if command -v gh >/dev/null 2>&1; then
+  [ "$(gh repo view --json isPrivate --jq .isPrivate 2>/dev/null)" = "true" ] && IS_PUBLIC=0
+fi
+TEAM="${TEAM:?set the team slug}"; DOMAIN="${DOMAIN:?set the S1 domain directory}"
+if [ "$IS_PUBLIC" = "1" ]; then
+  [ -e "$PL_ROOT/.git" ] || { echo "ABORT: no private checkout at $PL_ROOT — export PREMISE_LABS_PATH=<path to the premise-labs clone>"; exit 1; }
+  STRATEGY_DIR="$(cd "$PL_ROOT" && pwd -P)/product/strategy/$TEAM/$DOMAIN"
+  RESEARCH_DIR="$STRATEGY_DIR/research"
+  echo "PUBLIC repo — strategy artifacts go to $STRATEGY_DIR (private premise-labs). Reply if that is wrong."
+else
+  STRATEGY_DIR="docs/teams/$TEAM/domains (S1)/$DOMAIN/product"
+  RESEARCH_DIR="docs/09_strategy/research"   # unchanged for an in-repo run
+fi
+mkdir -p "$STRATEGY_DIR" "$RESEARCH_DIR"
+```
+
+A doc that is intentionally public MUST carry `audience: public` YAML frontmatter (or an inline `# public-repo-ok: <reason>` marker where the repo's guard accepts one).
+
 | Artifact | Path | Purpose |
 |---|---|---|
-| Philosophy | `docs/teams/eldato-app-team/domains (S1)/product/philosophy.md` | Identity/ethos (VSM System 5) |
-| Strategy | `docs/teams/eldato-app-team/domains (S1)/product/strategy.md` | Comprehensive GTM strategy (VSM System 4) |
-| Experiments | `docs/teams/eldato-app-team/domains (S1)/product/experiments.md` | Experiment tracker |
-| Earned Secrets | `docs/teams/eldato-app-team/domains (S1)/product/earned_secrets.md` | Field insights + field notes |
-| Research Dump | `docs/09_strategy/research/YYYY-MM-DD-<mode>.md` | Raw research preservation |
-
-Ensure `docs/09_strategy/research/` exists at start: `mkdir -p docs/09_strategy/research`
-
-⛔ **Public-repo check before the first `mkdir -p`** (see the skill's Public-Repo Output Guard): if this repo is public (`gh repo view --json isPrivate --jq .isPrivate` → `false`; absent a remote, `CONTRIBUTING.md` declares a public-repo boundary or the repo is `tortoise`), write the artifacts above under `${PREMISE_LABS_PATH:-../premise-labs}/product/strategy/<team>/<domain>/` instead (resolve it absolutely; if `$PREMISE_LABS_PATH/.git` is absent, abort and ask the user to export `PREMISE_LABS_PATH` rather than writing an unversioned tree) and declare that path to the user. A doc that is intentionally public MUST carry `audience: public` YAML frontmatter (or an inline `# public-repo-ok: <reason>` marker where the repo's guard accepts one).
+| Philosophy | `$STRATEGY_DIR/philosophy.md` | Identity/ethos (VSM System 5) |
+| Strategy | `$STRATEGY_DIR/strategy.md` | Comprehensive GTM strategy (VSM System 4) |
+| Experiments | `$STRATEGY_DIR/experiments.md` | Experiment tracker |
+| Earned Secrets | `$STRATEGY_DIR/earned_secrets.md` | Field insights + field notes |
+| Research Dump | `$RESEARCH_DIR/YYYY-MM-DD-<mode>.md` | Raw research preservation |
 
 ---
 

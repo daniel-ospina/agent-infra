@@ -6,7 +6,9 @@
 
 ## Progressive Commit Protocol
 
-After each phase boundary: `git add docs/09_strategy/ && git commit -m "docs(strategy): Phase N complete — [brief description]"`
+After each phase boundary: `git add "$STRATEGY_DIR" && git commit -m "docs(strategy): Phase N complete — [brief description]"`
+
+⛔ **When the guard redirected `$STRATEGY_DIR` into the private `premise-labs` checkout, the commit belongs to THAT repo** — run `git -C "$PL_ROOT" add ... && git -C "$PL_ROOT" commit ...`. Never stage an out-of-tree `premise-labs` path from inside a public repo: it either fails, or commits the research dump into the wrong tree.
 
 This is documentation, exempt from `commit-workflow`. Direct commits are appropriate.
 
@@ -37,11 +39,11 @@ When ending a session:
 ```
 Continue strategy-builder in [mode] mode.
 Read ALL artifacts (strategy/product docs live in the eldato repo — fetch: `gh api repos/daniel-ospina/eldato/contents/<path> --jq .content | base64 -d`):
-- docs/teams/eldato-app-team/domains (S1)/product/strategy.md
-- docs/teams/eldato-app-team/domains (S1)/product/philosophy.md
-- docs/teams/eldato-app-team/domains (S1)/product/experiments.md
-- docs/teams/eldato-app-team/domains (S1)/product/earned_secrets.md
-- docs/09_strategy/research/YYYY-MM-DD-full-build.md (latest research dump)
+- $STRATEGY_DIR/strategy.md
+- $STRATEGY_DIR/philosophy.md
+- $STRATEGY_DIR/experiments.md
+- $STRATEGY_DIR/earned_secrets.md
+- $RESEARCH_DIR/YYYY-MM-DD-full-build.md (latest research dump)
 Resume from Phase [N]. Previous session completed through Phase [N-1].
 [Any specific context]
 ```
