@@ -2459,10 +2459,16 @@ out="$(BRIEF_GATE_NO_TELEMETRY=0 BRIEF_GATE_TELEMETRY_LOG=/nonexistent-$$/x.tsv 
 [ "$rc" -eq 0 ]; ck $? "(L4j) …and an UNWRITABLE telemetry path does not either — a measurement seam that can refuse a dispatch is a gate wearing a thermometer (got $rc)"
 grep -q 'brief-gate: normalised' <<<"$out"; rc=$?
 [ "$rc" -ne 0 ]; ck $? "(L4k) …and no normalisation echo leaked onto a canonical pass either (stderr was $(printf '%q' "$out"))"
-# ⛔ AND THE NAMES ARE SCRUBBED AT THE `pi` EXEC BOUNDARY. A child session that inherited
+# ⛔ AND THE NAMES ARE SCRUBBED AT THE `pi` LAUNCH BOUNDARY. A child session that inherited
 # `BRIEF_GATE_CALLER` would tag its OWN nested checks with its parent's identity — the one way this
-# ledger can lie. Asserted on the shipped launch line, because that line IS the boundary.
-grep -q 'env -u BRIEF_GATE_CALLER -u BRIEF_GATE_SKIP_TELEMETRY' "$HERE/spawn-gate.sh"; ck $? "(L4l) …and spawn-gate.sh scrubs both names at the pi exec, so a nested session cannot inherit its parent's identity"
+# ledger can lie. Two halves, in the same shape the rest of this suite uses: the CONSTRUCT is asserted
+# BEHAVIOURALLY (a child sees neither name, a shell FUNCTION named `pi` is still resolved, and the
+# parent keeps its own values), and the shipped launch is asserted to USE that construct.
+l_scrub="$(BRIEF_GATE_CALLER=parent BRIEF_GATE_SKIP_TELEMETRY=parent bash -c '
+  pi() { printf "%s|%s|FUNC" "${BRIEF_GATE_CALLER-<unset>}" "${BRIEF_GATE_SKIP_TELEMETRY-<unset>}"; }
+  ( unset BRIEF_GATE_CALLER BRIEF_GATE_SKIP_TELEMETRY; pi ); printf "|parent=%s" "${BRIEF_GATE_CALLER-<unset>}"' 2>/dev/null)"
+[ "$l_scrub" = "<unset>|<unset>|FUNC|parent=parent" ]; ck $? "(L4l) the scrub construct does all three things at once — the child sees NEITHER name, a shell FUNCTION named pi is still resolved (env(1) would have bypassed it), and the parent's own environment is untouched (got '$l_scrub')"
+grep -q 'unset BRIEF_GATE_CALLER BRIEF_GATE_SKIP_TELEMETRY' "$HERE/spawn-gate.sh"; ck $? "(L4m) …and the SHIPPED spawn-gate.sh launch uses that construct, so a nested pi session cannot inherit its parent's identity"
 
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
