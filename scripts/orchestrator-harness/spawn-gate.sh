@@ -4994,14 +4994,22 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # `_agent_started`) otherwise counted a 71/83 refusal — whose probe takes 5-25 s by design — as a
   # dispatch, which is the false PASS #4047 exists to remove, in the one gate that is slow on purpose.
   echo "[agent] provider=$lane_provider model=$lane_model label=$label" >> "$log"
-  # ⛔ THE BRIEF-GATE NAMES ARE SCRUBBED AT THE EXEC BOUNDARY (#4350). `BRIEF_GATE_CALLER` and
-  # `BRIEF_GATE_SKIP_TELEMETRY` describe THIS dispatch; a child `pi` session that inherits them would
-  # tag its own nested `--check` runs — and its own nested dispatches — with the parent's identity,
-  # corrupting the very ledger that exists to measure dispatches. `env -u` is the boundary: the calling
-  # shell keeps its own values (so an outer `BRIEF_GATE_NO_TELEMETRY=1` is untouched), and the child
-  # sees neither name.
-  env -u BRIEF_GATE_CALLER -u BRIEF_GATE_SKIP_TELEMETRY \
-    pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")" >> "$log" 2>&1 < /dev/null &
+  # ⛔ THE BRIEF-GATE NAMES ARE SCRUBBED IN A SUBSHELL AROUND THE LAUNCH (#4350). `BRIEF_GATE_CALLER`
+  # and `BRIEF_GATE_SKIP_TELEMETRY` describe THIS dispatch; a child `pi` session that inherits them
+  # would tag its own nested `--check` runs — and its own nested dispatches — with the parent's
+  # identity, corrupting the very ledger that exists to measure dispatches.
+  # ⛔ WHY A SUBSHELL AND NOT `env -u ... pi`: `env` is an EXTERNAL command, so it resolves `pi` through
+  # PATH and BYPASSES A SHELL FUNCTION named `pi` — which is this tree's stub idiom, not a detail:
+  # `spawn-gate.test.sh`, `brief-gate.test.sh` and `merge-one`'s arms all stub the launcher as a
+  # function. Measured: prefixing the launch with `env -u` reddened 5 spawn-gate arms whose only claim
+  # is "the stub pi really ran" — the REAL pi ran instead, slowly, and wrote no marker. The subshell
+  # preserves function resolution, `unset` inside it cannot clobber the CALLER's environment (the
+  # hazard that rules out unsetting in this shell, where `run_agent` is a SOURCED function), and the
+  # child sees neither name.
+  (
+    unset BRIEF_GATE_CALLER BRIEF_GATE_SKIP_TELEMETRY
+    pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")"
+  ) >> "$log" 2>&1 < /dev/null &
   pid=$!
   RUN_AGENT_PID="$pid"
   # …and the lease starts renewing as soon as there is a pid to watch. The beat loop exits on its own
