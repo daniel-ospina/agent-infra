@@ -53,20 +53,24 @@ IS_PUBLIC=1
 if command -v gh >/dev/null 2>&1; then
   [ "$(gh repo view --json isPrivate --jq .isPrivate 2>/dev/null)" = "true" ] && IS_PUBLIC=0
 fi
-TEAM="${TEAM:?set the team slug}"; DOMAIN="${DOMAIN:?set the S1 domain directory}"
+# Defaults keep the in-repo (safe) path working with NO environment set up front;
+# the public branch additionally segments by team/domain inside premise-labs.
+TEAM="${TEAM:-eldato-app-team}"; DOMAIN="${DOMAIN:-product}"
 if [ "$IS_PUBLIC" = "1" ]; then
   [ -e "$PL_ROOT/.git" ] || { echo "ABORT: no private checkout at $PL_ROOT — export PREMISE_LABS_PATH=<path to the premise-labs clone>"; exit 1; }
   STRATEGY_DIR="$(cd "$PL_ROOT" && pwd -P)/product/strategy/$TEAM/$DOMAIN"
   RESEARCH_DIR="$STRATEGY_DIR/research"
   echo "PUBLIC repo — strategy artifacts go to $STRATEGY_DIR (private premise-labs). Reply if that is wrong."
 else
-  STRATEGY_DIR="docs/teams/$TEAM/domains (S1)/$DOMAIN/product"
-  RESEARCH_DIR="docs/09_strategy/research"   # unchanged for an in-repo run
+  # Byte-for-byte the pre-existing in-repo layout: <domain> IS the trailing `product` segment.
+  STRATEGY_DIR="docs/teams/$TEAM/domains (S1)/product"
+  RESEARCH_DIR="docs/09_strategy/research"
 fi
+echo "STRATEGY_DIR=$STRATEGY_DIR  RESEARCH_DIR=$RESEARCH_DIR"
 mkdir -p "$STRATEGY_DIR" "$RESEARCH_DIR"
 ```
 
-A doc that is intentionally public MUST carry `audience: public` YAML frontmatter (or an inline `# public-repo-ok: <reason>` marker where the repo's guard accepts one).
+A doc that is intentionally public MUST carry `audience: public` YAML frontmatter (or an inline `# public-repo-ok: <reason>` marker where the repo's guard accepts one) — and a doc also marked `audience: private` or `confidential: true` is never overridden the other way.
 
 | Artifact | Path | Purpose |
 |---|---|---|

@@ -960,8 +960,9 @@ You are the security reviewer for this PR. Apply the security-review skill disci
    GTM playbook is a plan and a moat analysis is a research finding.
    **Item 6 OVERRIDES, for this class only: items 3 and 4 of this prompt, and `security-review`'s
    HIGH/LOW confidence rows (a disclosure is not an exploit — no attacker-controlled input is
-   required) and its "documentation strings" exclusion.** Report it as
-   `description: <what private content, and who is exposed by publishing it>`.
+   required) and its "documentation strings" exclusion — and, for this class, the `description:` line of
+   this prompt's output template below, which otherwise demands an attacker-controlled input path.**
+   Report it as `description: <what private content, and who is exposed by publishing it>`.
 ```
 For each issue return:
 ISSUE:
