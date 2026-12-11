@@ -203,9 +203,9 @@ _hpid=""
 _hstate=""
 _nudge_holder_state() {   # sets _hpid and _hstate ∈ absent|dead|unknown|present
   # ⛔ STDERR CLOSED BEFORE THE FILE IS OPENED (#4381). Bash applies redirections LEFT TO RIGHT, so this
-  # order is what suppresses the "No such file" report when `$LOCKPID` is unlinked between the judge and
-  # this read -- the old order sent `tr`'s stderr to the terminal on bash 3.2.57, and every other read in
-  # the lock path is flipped to match.
+  # order is what suppresses the shell's own "No such file" report when `$LOCKPID` is unlinked between the
+  # judge and this read; the OLD order (`< "$LOCKPID" 2>/dev/null`) leaks it on bash 5.2.21 as well as on
+  # 3.2.57 -- measured both. Every other read in the lock path is flipped to match.
   _hpid=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
   _hstate="unknown"
   [ -n "$_hpid" ] || { _hstate="absent"; return 0; }
@@ -453,6 +453,19 @@ fi
 # broken-box floor. The subshell keeps `noclobber` from leaking into this script's own later `>` writes
 # (the receipt, for one). `$LOCK` is then MATERIALIZED by `mkdir` so the on-disk contract every existing
 # tool, test and rolling deploy reads (`-d "$LOCK"`, `$LOCK/pid`, `rmdir "$LOCK"`) is unchanged.
+# ⛔ THE RECORD GETS EXACTLY ONE WRITE PER ACQUISITION, AND IT IS THE ATOMIC ONE (#4381, cycles 1-5).
+# This was briefly split into `( set -C; : > "$LOCKPID" )` followed by a plain `printf > "$LOCKPID"` so that
+# a failed FILL could clean up its own 0-byte record. It is not split, deliberately: the second write is not
+# exclusive, so a contender that straddles a stale reclaim (renames this record aside, restores what it
+# moved) can land a DIFFERENT record at `$LOCKPID` between the two steps, and the plain `printf` would then
+# truncate it -- the read-then-touch class cycles 1-2 were spent removing, and a clobbered live holder's
+# record is a stranded lock plus a possible duplicate send. One atomic create-and-write has no such window.
+# THE RESIDUAL, stated rather than implied: if `open(O_CREAT|O_EXCL)` SUCCEEDS and the write then fails
+# (`ENOSPC`/`EDQUOT` return non-zero; `EFBIG` raises SIGXFSZ and kills this shell at rc 153 -- both measured),
+# a 0-byte record is left that this pass owns, the next tick reads it as "no holder is named", and the floor
+# holds to the 20-minute ceiling and retries then. On such a box the log says so each time; the floor is
+# QUIET, not wedged, and it does not send without a record (the safe direction -- `origin/main` sent in that
+# state because it recorded nothing at all). A cleanup was rejected rather than forgotten: see above.
 if ( set -C; printf '%s\n' "$$" > "$LOCKPID" ) 2>/dev/null; then
   if mkdir "$LOCK" 2>/dev/null; then
     # ⛔ OWNERSHIP IS DECIDED BY THE GATE, NOT BY A SECOND READ OF THE RECORD (#4381, review cycles 1+2).
@@ -493,15 +506,15 @@ if ( set -C; printf '%s\n' "$$" > "$LOCKPID" ) 2>/dev/null; then
 fi
 if [ "$_lock_taken" != "1" ]; then
   _winner=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
-  # ⛔ THE CAUSE IS RECORDED WHERE IT IS KNOWN, AND THE WOULD-BE HOLDER IS NAMED (#4381, cycles 3+4).
+  # ⛔ THE CAUSE IS RECORDED WHERE IT IS KNOWN, AND THE WOULD-BE HOLDER IS NAMED (#4381, cycles 3-5).
   # The old line attributed EVERY failure-to-create to "after the reclaim" -- but the measured CI logs
   # carried `holder=none — the lock could not be created after the reclaim` with ZERO `lock-reclaimed`
-  # lines, so the diagnostic described an event that never happened and cost the next reader hours. FOUR
-  # different causes reach this exit and only one of them is a lost race, so each gets its own sentence:
-  # a directory that was already there, a `mkdir` that failed with nothing at the path (out of space, I/O
-  # error, permissions), a record an actual contender wrote, and a record that could not be created AT ALL
-  # -- unwritable `$STATE`, which used to read as a phantom contender and left a silently-dead floor with
-  # nothing pointing at the cause.
+  # lines, so the diagnostic described an event that never happened and cost the next reader hours. FIVE
+  # different causes reach this exit and only ONE of them is a lost race, so each gets its own sentence: a
+  # directory that was already there, a `mkdir` that failed with NOTHING at the path (out of space, I/O
+  # error, permissions), a record an actual contender wrote, a record a contender has claimed but not yet
+  # filled, and a record that could not be created AT ALL -- unwritable `$STATE`, which used to read as a
+  # phantom contender and left a silently-dead floor with nothing pointing at the cause.
   if [ "$_acquire_block" = "dir" ]; then
     printf '%s CADENCE-NUDGE lock-skip holder=%s — a directory is already at the lock path although no record this pass could keep claims it; this pass made no attempt\n' \
       "$(date '+%m-%d %H:%M:%S')" "${_winner:-none}" >> "$LOG"
@@ -514,8 +527,17 @@ if [ "$_lock_taken" != "1" ]; then
   elif [ -n "$_winner" ]; then
     printf '%s CADENCE-NUDGE lock-skip holder=%s — another contender won the lock race; this pass made no attempt\n' \
       "$(date '+%m-%d %H:%M:%S')" "$_winner" >> "$LOG"
+  elif [ -e "$LOCKPID" ] || [ -L "$LOCKPID" ]; then
+    # The gate was refused by a record that holds no digits yet: a contender has won `open(O_EXCL)` and has
+    # not flushed its pid. It IS a holder -- and the file's own notes name that window -- so the line must
+    # not claim "no contender holds one".
+    printf '%s CADENCE-NUDGE lock-skip holder=none — a contender has claimed the lock record but has not written its pid yet; this pass made no attempt\n' \
+      "$(date '+%m-%d %H:%M:%S')" >> "$LOG"
   else
-    printf '%s CADENCE-NUDGE lock-skip holder=none — the lock record could not be created and no contender holds one (is %s writable?); this pass made no attempt\n' \
+    # No record at all: nothing can be holding the gateway, so the gate itself failed to create one. The old
+    # sentence managed to be false in the sibling arm -- it read "no contender holds one" while a contender's
+    # 0-byte record was on disk -- which is why that arm now exists.
+    printf '%s CADENCE-NUDGE lock-skip holder=none — the lock record could not be created and none is at the lock path (check that %s accepts a new file and has space); this pass made no attempt\n' \
       "$(date '+%m-%d %H:%M:%S')" "$STATE" >> "$LOG"
   fi
   exit 0

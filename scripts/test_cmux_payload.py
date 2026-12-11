@@ -2106,18 +2106,22 @@ def test_cadence_nudge_lock_survives_a_non_atomic_mkdir_burst(tmp_path):
 
 
 def test_cadence_nudge_lock_skip_names_what_blocked_it(tmp_path):
-    """⛔ THREE CAUSES REACH THE ACQUIRE-FAILURE EXIT AND ONLY ONE IS A LOST RACE (#4381, cycle 3).
+    """⛔ EVERY CAUSE REACHING THE ACQUIRE-FAILURE EXIT GETS ITS OWN SENTENCE (#4381, cycles 3-5).
 
     A `lock-skip` line is the floor's only trace on a tick that sent nothing, so a wrong one sends the
     next reader after an event that never happened — which is exactly what `"after the reclaim"` did on a
     clean start in #4381's own CI logs, where it was printed with ZERO `lock-reclaimed` lines.
 
-    This drives the arm no burst can reach reliably (almost every clean-start loser is refused at `set -C`
-    or stopped earlier at inspection, so asserting on a burst measures startup jitter): a `mkdir` stand-in
-    that materialises `$LOCK` and returns 1 — the shape of a legacy peer's directory, and of the reclaim
-    restore's "directory back with no record yet". The pass wins the gate, finds a directory in the way,
-    and must say SO, must not claim a contender beat it, must not claim a reclaim happened, and must leave
-    a directory it did not create alone.
+    These drive the arms no burst can reach reliably (almost every clean-start loser is refused at the
+    gate or stopped earlier at inspection, so asserting on a burst measures startup jitter):
+
+    **(a)** a `mkdir` stand-in that materialises `$LOCK` and returns 1 — a legacy peer's directory, or the
+    reclaim restore's "directory back with no record yet". The pass wins the gate, finds a directory in
+    the way, and must say SO, must not claim a contender beat it, must not claim a reclaim happened, and
+    must leave a directory it did not create alone.
+
+    **(b)** a `mkdir` stand-in that fails and creates NOTHING — `ENOSPC`/`EACCES`/`EIO`. The exit code is
+    not evidence of a directory, so this arm must not blame one.
     """
     seed = _seeded_log(600)
     home, bindir, screen, state = _cadence_home(
@@ -2147,6 +2151,28 @@ def test_cadence_nudge_lock_skip_names_what_blocked_it(tmp_path):
     assert lock.is_dir(), (
         "the pass deleted a lock directory it did not judge — nobody could then reason about who held "
         "it:\n" + appended)
+    assert not (state / "cadence-nudge.lock.pid").exists(), (
+        "the record this pass wrote was not released:\n" + appended)
+
+    # ── (b) a `mkdir` that failed with NOTHING at the lock path must not blame a directory ─────────────
+    # The exit code is not evidence of a directory: `ENOSPC`/`EACCES`/`EIO` reach the same arm, and
+    # reporting those as "a directory is already at the lock path" sends the next reader hunting for a
+    # legacy peer that was never created. Measured: replacing the `[ -e ]`/`[ -L ]` test with a hard
+    # `_acquire_block="dir"` left every other test green, so this arm needs its own fixture.
+    seed = _seeded_log(600)
+    home, bindir, screen, state = _cadence_home(
+        tmp_path / "b", "the pane shows nothing relevant\n", seed)
+    lock_b = state / "cadence-nudge.lock"
+    _write_shim(bindir, "mkdir", "exit 1", real_mkdir)
+    r = _run_cadence_nudge(home, bindir, screen, session=tmp_path / "SENT_B")
+    assert r.returncode == 0, r.stdout + r.stderr
+    nudges, appended = _new_nudge_lines(state, seed)
+    assert not nudges, ("a failed `mkdir` was read as ownership of the lock:\n" + appended)
+    assert "nothing is at the lock path" in appended, (
+        "the line does not name what actually happened (nothing was created):\n" + appended)
+    assert "directory is already at the lock path" not in appended, (
+        "the line invents a directory the `mkdir` never created:\n" + appended)
+    assert not lock_b.exists(), "this pass created a lock path it should not have"
     assert not (state / "cadence-nudge.lock.pid").exists(), (
         "the record this pass wrote was not released:\n" + appended)
 
