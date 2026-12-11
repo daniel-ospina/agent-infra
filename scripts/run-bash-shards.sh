@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# ⛔ THE BRIEF-GATE DISPATCH TELEMETRY IS OFF FOR EVERY SHARD (agent-infra#4350). Several suites drive
+# the SHIPPED dispatchers (`orch-send.sh`, `safe-send.sh`, `spawn-gate.sh`, `nonblocking-dispatch.sh`)
+# with real caller tags, so without this a CI run would append hundreds of event rows to whatever
+# `$HOME/orchestrator/state/brief-gate-events.tsv` the runner has — and a developer's local run would
+# pollute their own live ledger. One export here, inherited by every shard, is the whole fix: the gate
+# treats it as "this process is not a dispatch", and a suite that wants to GRADE the recorder clears it
+# explicitly and points `BRIEF_GATE_TELEMETRY_LOG` at its own temp file (`brief-gate.test.sh` §L).
+export BRIEF_GATE_NO_TELEMETRY=1
 # run-bash-shards.sh — #1369: THE single list of bash shards. Both lanes call this script.
 #
 # WHY THIS FILE EXISTS (the design, not just the code)

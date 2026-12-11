@@ -35,6 +35,26 @@
 #        CLAIM: WIP: BRANCH: WORKTREE: PRIOR:   — each with a non-empty value, and WIP's value
 #        BEGINNING `issue-<N>` (`pr-<N>` for a fixer's PR key). See the fourth contract below.
 #
+# ── WHAT IS NORMALISED, AND WHAT IS STILL REFUSED (#4350, AX #10183) ────────────────────────────
+# The gate knows the shape it wants, so it APPLIES it instead of refusing a legible brief that spells it
+# differently. Measured: four dispatch attempts, four refusals, every one about the shape of a line.
+#
+#   NORMALISED (silent — pure re-spelling supplies no meaning): a label delimiter of `:`, `—`, `–`,
+#   `->`, `=>`, `→`, ` - `, ` -- ` or `<TAB>:`; a bullet or ordered-list marker; paired `**`/`*`/`_`/
+#   backtick wrapping around the label; wrapped continuation lines under a label (a continuation that
+#   begins `#2866` is NOT a heading — CommonMark §4.2 needs 1-6 `#` then a space, tab or end of line);
+#   and a label written anywhere in the brief that a section scope allows.
+#   NORMALISED (ECHOED — the gate supplied or INFERRED meaning, and says so on stderr, non-blocking): a
+#   `RUNG:` line that names the TOOL without the redundant digit (`web_search` with the model named IS
+#   rung 2); a `WIP:` key found ANYWHERE in the value (`#4350`, `issue-4350`, `pr-4350`); a `WIP:` key
+#   INFERRED from a PREVIOUS WORK block that names exactly ONE structured key.
+#   REFUSED (behaviour, unchanged): a missing `RESEARCH FIRST` / `PREVIOUS WORK` block; no
+#   `CONTRADICTION TEST`; a `RUNG:` naming no allowed tool (so `exa`-only stays refused, owner ruling
+#   2026-10-31) or naming only a bare digit or `not taken`; a `WIP:` with ZERO or with TWO OR MORE
+#   distinct keys (a guess would be the gate inventing meaning); a `WIP:` that claims ABSENCE for an
+#   issue that `refs/wip/*` holds a snapshot for; a `pr-` key outside the fixer/reviewer roles; and the
+#   `#3442` non-vacuity block for a reviewer.
+#
 # ⛔ ONE PASS, NOT ONE LAYER PER ATTEMPT (#4152). A brief with NO `PREVIOUS WORK` section is missing the
 # block AND the key shape of the `WIP:` line that block must contain, and it is refused for BOTH in the
 # same response (`PREVIOUS-WORK-SECTION` + `PREVIOUS-WORK-WIP`). Why that is not redundant: the four
@@ -460,6 +480,12 @@ function _rung_eval(v,   vl, hd, ht, hs, msg) {
 # rather than one ERE character class — an octal-escaped apostrophe inside a single-quoted bash string
 # is a portability trap this tree already has a checker for, and a walk says the same thing plainly.
 function _kblank(rs, rl) { _ks = substr(_ks, 1, rs - 1) sprintf("%" rl "s", "") substr(_ks, rs + rl) }
+# ⛔ THE PATTERN IS A STRING, NOT A REGEX LITERAL, AND THAT IS A PORTABILITY REQUIREMENT, NOT A STYLE
+# CHOICE. In POSIX awk a `/re/` used as a FUNCTION ARGUMENT is not a first-class value — it evaluates to
+# the result of matching `$0` against it, i.e. 0 or 1 — so `_knum(/re/, "issue-")` silently matched
+# NOTHING on mawk 1.3.4 while a literal-in-place `match()` worked. Measured on the target box: every
+# `WIP:` key extraction returned an empty key list, which turned every embedded/inferred key into
+# "unkeyed" and refused `WIP: none for #4350`. Dynamic regexes are the portable form.
 function _knum(re, prefix,   m, rs, rl, ch, num) {
   while (match(_ks, re)) {
     rs = RSTART; rl = RLENGTH
@@ -493,21 +519,21 @@ function _extract_keys(v, kind,   k) {
   for (k in _kmap) delete _kmap[k]
   _ks = tolower(v)
   while (gsub(/\([^()]*\)/, " ", _ks) > 0) { }
-  _knum(/refs\/claims\/pr-[0-9]+/, "pr-")
-  _knum(/refs\/claims\/issue-[0-9]+/, "issue-")
+  _knum("refs/claims/pr-[0-9]+", "pr-")
+  _knum("refs/claims/issue-[0-9]+", "issue-")
   _krefwip()
-  _knum(/(^|[^a-z0-9_-])pr[ \t\/_-]*#?[0-9]+/, "pr-")
-  _knum(/(^|[^a-z0-9_-])issue[ \t_-]*#?[0-9]+/, "issue-")
+  _knum("(^|[^a-z0-9_-])pr[ \t/_-]*#?[0-9]+", "pr-")
+  _knum("(^|[^a-z0-9_-])issue[ \t_-]*#?[0-9]+", "issue-")
   # ⛔ STRUCTURED BRANCH PREFIXES, AND NO SLOT PREFIXES (`lane-`, `wt-`, `tm-`). A fleet worktree such
   # as `/home/cmux/tortoise/.worktrees/lane-3` or `/tmp/wt-1` carries a SLOT NUMBER, not an issue
   # number; resolving it as a key would make the cross-check measure an unrelated issue and could
   # refuse an honest brief. The left boundary is a token/path-segment start, so `fix/4242-fix-2` keys
   # 4242 once and never `fix-2`.
-  if (kind == "branch") _knum(/(^|[ \t\/])(fix|feat|rescue|chore|docs|refactor|ci|test|bug|hotfix|issue)[\/-][0-9]+/, "issue-")
+  if (kind == "branch") _knum("(^|[ \t/])(fix|feat|rescue|chore|docs|refactor|ci|test|bug|hotfix|issue)[/-][0-9]+", "issue-")
   # ⛔ A BARE `#<N>` IS A KEY IN A `WIP:` VALUE AND NOWHERE ELSE: `WIP: none for #4350` is the natural
   # spelling of the fact the contract exists for, while a bare `#<N>` in `CLAIM:`/`BRANCH:` is nearly
   # always a CITATION. Placeholder `<N>` never matches (`#` is required).
-  if (kind == "wip") _knum(/(^|[^a-z0-9_-])#[0-9]+/, "issue-")
+  if (kind == "wip") _knum("(^|[^a-z0-9_-])#[0-9]+", "issue-")
 }
 function _keylist(map,   k, n, i, j, t, out) {
   n = 0
@@ -1380,12 +1406,20 @@ brief_gate_record_event() { # brief_gate_record_event <outcome> <role> <brief-re
       mkdir -p "$parent" 2>/dev/null || exit 0
     fi
     _san() { printf '%s' "${1:--}" | LC_ALL=C tr '\011\015\012' '   ' | LC_ALL=C tr -d '\000-\010\013\014\016-\037' | cut -c1-240; }
-    _f_o="$(_san "$outcome")"; _f_r="$(_san "$role")"; _f_b="$(_san "$bref")"
+    _f_o="$(_san "$outcome")"; _f_r="$(_san "$role")"; _f_c="$(_san "${BRIEF_GATE_CALLER:--}")"
     _f_k="$(_san "$ckey")"; _f_n="$(_san "$flags")"; _f_m="$(_san "$mtok")"
+    # ⛔ THE CORRELATION KEY CARRIES THE INPUT IDENTITY *AND* THE ISSUE KEY, on ADMITTED *and* REFUSED
+    # rows alike — that is what makes "median seconds from a refusal to the admission of the same work"
+    # a query rather than an opinion (#4350 item 5). A brief with no resolvable key still correlates by
+    # its own basename.
+    case "$bref" in
+      -|'') _f_k="stdin:${_f_k}" ;;
+      *)    _f_k="file:$(basename "$bref" 2>/dev/null || printf -- '-')|${_f_k}" ;;
+    esac
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo -)" \
       "$(date -u +%s 2>/dev/null || echo 0)" \
-      "$_f_b" "$_f_r" "$_f_o" "$_f_k" "$_f_n" "$_f_m" "$(brief_gate_selfid)" >> "$target"
+      "$_f_c" "$_f_r" "$_f_o" "$_f_k" "$_f_n" "$_f_m" "$(brief_gate_selfid)" >> "$target"
   ) 2>/dev/null || :
   return 0
 }
@@ -1472,7 +1506,7 @@ brief_gate_missing_all() { # brief_gate_missing_all <file|-> [role] [round] [rep
 # and the ONE thing it may print on stderr is an AX `#10183` normalisation echo — see below.
 brief_gate_verify() { # brief_gate_verify <brief-file|-> [role] [round] [repo]
   local f="${1:--}" role="${2:-lane}" rnd miss="" repo="${4:-}" tmpf="" pw="" grade="" origf=""
-  local parsed="" line body rule msg wrecs="" crecs="" saw_ok=0 rc=0 flags="" outcome="" ckey=""
+  local parsed="" line body kind rest rule msg wrecs="" crecs="" saw_ok=0 rc=0 flags="" outcome="" ckey=""
   local echoed=0 silent=0
   case "$role" in
     lane|fixer|reviewer|worker) : ;;
@@ -1513,14 +1547,21 @@ brief_gate_verify() { # brief_gate_verify <brief-file|-> [role] [round] [repo]
       [ -n "$line" ] || continue
       case "$line" in
         OK"$_tab"*) saw_ok=1 ;;
+        # ⛔ THE RECORD IS `N<TAB><silent|echo><TAB>…`, SO THE SECOND FIELD — NOT THE PRESENCE OF A TAB —
+        # is what decides the channel. Testing tab-COUNT here read `silent<TAB>delim-emdash` as an ECHO
+        # and printed every pure form re-spelling to stderr: a silent normalisation that shouts, which is
+        # the exact opposite of the AX #10183 §1 contract (caught by §L1b).
         N"$_tab"*)
           body="${line#N"$_tab"}"
-          case "$body" in
-            *"$_tab"*)
-              rule="${body%%"$_tab"*}"; msg="${body#*"$_tab"}"
+          kind="${body%%"$_tab"*}"
+          rest="${body#*"$_tab"}"
+          case "$kind" in
+            echo)
+              rule="${rest%%"$_tab"*}"; msg="${rest#*"$_tab"}"
               flags="${flags}${flags:+,}$rule"; echoed=1
               [ -z "$msg" ] || printf '%s\n' "$msg" >&2 ;;
-            *) flags="${flags}${flags:+,}$body"; silent=1 ;;
+            *)
+              flags="${flags}${flags:+,}$rest"; silent=1 ;;
           esac ;;
         W"$_tab"*)
           wrecs="${wrecs}${wrecs:+$'\n'}$line"
@@ -1875,6 +1916,23 @@ brief_gate_line() { # brief_gate_line [role]
 
 # ── CLI: for callers, for tests, and for a human who wants the exact text ────────────────────────
 #   bash brief-gate.sh --check <file|-> [role] [round] [repo]  → 0 pass · 80 refused (message on stderr) · 78 cannot verify
+#
+# ⛔ TELEMETRY (best-effort, never a gate) — #4350 item 5 asks for a MEASUREMENT, and a measurement
+# needs a record. `--check` appends ONE tab-separated row to `$O/state/brief-gate-events.tsv` when, and
+# only when, a CALLER tagged the invocation; nothing else on this path can create the file.
+#     BRIEF_GATE_CALLER=<name>        who dispatched (prints as `caller`; the tag is what enables a row)
+#     BRIEF_GATE_NO_TELEMETRY=1       disable entirely (probes, suites, `worker-supply.sh`)
+#     BRIEF_GATE_SKIP_TELEMETRY=1     per-invocation dedupe, honoured by `spawn-gate.sh::brief_gate_run`
+#                                     (a caller that already recorded the dispatch); mapped to the
+#                                     _NO_ form at one point and SCRUBBED at the `pi` exec boundary
+#     BRIEF_GATE_TELEMETRY_LOG=<path> write somewhere else (tests, ops)
+#   Schema (9 columns): `ts_iso  epoch_s  caller  role  outcome  corr_key  norm_flags  missing_tokens
+#   validator_id`, where `outcome` ∈ {admitted, normalized_silent, normalized_echoed, refused,
+#   unavailable} and `corr_key` is `file:<basename>|<issue-key|->` or `stdin:<issue-key|->` — carried on
+#   REFUSED rows too, so "time from the first refusal to the first admission of the same work" is a
+#   query and not an opinion. A symlinked or non-regular target is REFUSED (never written through), and
+#   every field is `LC_ALL=C tr`-sanitised. The write is inside a subshell whose status is discarded: a
+#   full disk cannot change a verdict.
 #   bash brief-gate.sh --missing <file|-> [role] [round] [repo] → the missing tokens, one per line
 #
 # ⛔ THE CHEAP CHECK AND THE DISPATCH PATH ARE ONE VERDICT (#4152) — with two things the caller must
