@@ -108,6 +108,8 @@ export TEMPLATES_DIR="$T/schedule-templates"
 # brings up would contend with the HOST's own production scheduler (the cell lock is deliberately not
 # scoped to the state dir), so the suite would either fail or silently exercise nothing.
 export FLEET_SCHEDULE_LOCK_ROOT="$T/box-lock"
+# #4414: keep unrelated hermetic fixtures offline/deterministic; dedicated Track 4 case below exercises live cell-dns-diag.sh.
+export DOCTOR_DNS_DIAG=off
 mkdir -p "$TEMPLATES_DIR"
 printf '# fixture: nothing retired\n' > "$TEMPLATES_DIR/RETIRED"
 cat > "$TEMPLATES_DIR/com.test.bringup-schedule.plist" <<PLIST
@@ -3127,6 +3129,44 @@ if [ -f "$PREFLIGHT" ]; then
 else
   bad "missing $PREFLIGHT — the end-to-end pairing arm cannot run"
 fi
+
+# ── #4414 (Track 4): advisory read-only cell-dns-diag.sh after curl succeeds ────────────────────
+say_case "advisory cell-dns-diag.sh: ok on healthy resolv.conf, WARN-only on 0-nameserver anomaly"
+DNS_OK_CONF="$T/dns-ok.conf"
+DNS_BAD_CONF="$T/dns-bad.conf"
+printf '  nameserver 8.8.8.8 # primary\n' > "$DNS_OK_CONF"
+printf '# empty\nnameserver # comment only\n' > "$DNS_BAD_CONF"
+# Healthy resolv.conf (with indentation & inline comment) + explicit empty HOSTS="" -> ok line logged
+DNS_OK_OUT="$( ( unset DOCTOR_DNS_DIAG; CELL_DNS_DIAG_RESOLV_CONF="$DNS_OK_CONF" CELL_DNS_DIAG_HOSTS="" \
+  bash "$HERE/lib/cell-dns-diag.sh" ) 2>&1 )"; DNS_OK_RC=$?
+[ "$DNS_OK_RC" -eq 0 ] && case "$DNS_OK_OUT" in *"nameservers=1 (8.8.8.8)"*"hosts: skipped"*) true ;; *) false ;; esac \
+  && ok "cell-dns-diag.sh: healthy resolv.conf (indented + inline comment) & empty HOSTS exits 0" \
+  || bad "cell-dns-diag.sh: healthy case failed (rc=$DNS_OK_RC) — $DNS_OK_OUT"
+# 0-nameserver anomaly (including 'nameserver # comment only') -> exits 1 with WARN
+DNS_BAD_OUT="$( ( unset DOCTOR_DNS_DIAG; CELL_DNS_DIAG_RESOLV_CONF="$DNS_BAD_CONF" CELL_DNS_DIAG_HOSTS="" \
+  bash "$HERE/lib/cell-dns-diag.sh" ) 2>&1 )"; DNS_BAD_RC=$?
+[ "$DNS_BAD_RC" -eq 1 ] && case "$DNS_BAD_OUT" in *"WARN"*"nameservers=0"*) true ;; *) false ;; esac \
+  && ok "cell-dns-diag.sh: 0-nameserver resolv.conf exits 1 with WARN nameservers=0" \
+  || bad "cell-dns-diag.sh: 0-nameserver case failed (rc=$DNS_BAD_RC) — $DNS_BAD_OUT"
+# Unreadable resolv.conf -> UNMEASURED, exits 0 (graceful)
+DNS_MISS_OUT="$( ( unset DOCTOR_DNS_DIAG; CELL_DNS_DIAG_RESOLV_CONF="$T/no-such-resolv.conf" CELL_DNS_DIAG_HOSTS=none \
+  bash "$HERE/lib/cell-dns-diag.sh" ) 2>&1 )"; DNS_MISS_RC=$?
+[ "$DNS_MISS_RC" -eq 0 ] && case "$DNS_MISS_OUT" in *"UNMEASURED"*) true ;; *) false ;; esac \
+  && ok "cell-dns-diag.sh: unreadable resolv.conf exits 0 with UNMEASURED" \
+  || bad "cell-dns-diag.sh: unreadable case failed (rc=$DNS_MISS_RC) — $DNS_MISS_OUT"
+# End-to-end check_network in cloud-cell-bringup.sh: WARN-only on anomaly (must NOT fail bring-up)
+DNS_BR_OUT="$( ( unset DOCTOR_DNS_DIAG; CELL_DNS_DIAG_RESOLV_CONF="$DNS_BAD_CONF" CELL_DNS_DIAG_HOSTS=none \
+  PATH="$STUB:$PATH" CURL_STUB_MODE=normal bash -c '
+    BRINGUP_SELF_DIR="'"$HERE"'"
+    ok() { echo "OK: $*"; }
+    warn() { echo "WARN: $*"; }
+    die() { echo "DIE: $*"; exit 1; }
+    eval "$(awk "/^check_network\(\)/,/^}/" "'"$BRINGUP"'")"
+    check_network
+  ' ) 2>&1 )"; DNS_BR_RC=$?
+[ "$DNS_BR_RC" -eq 0 ] && case "$DNS_BR_OUT" in *"OK: network: github.com 200"*"WARN: network dns-diag anomaly (rc=1):"*"nameservers=0"*) true ;; *) false ;; esac \
+  && ok "bringup check_network: emits advisory WARN on dns-diag anomaly without failing bring-up (rc=0)" \
+  || bad "bringup check_network: anomaly handling unexpected (rc=$DNS_BR_RC) — $DNS_BR_OUT"
 
 echo "── Summary ───────────────────────────────────────────────────────"
 echo "  PASS=$PASS FAIL=$FAIL SKIPPED=$SKIP"

@@ -200,3 +200,284 @@ def test_spawn_gate_stallfix_exemption_requires_verified_state(tmp_path):
     assert "${prompt_file:-}" not in sg_text
     assert 'case "${prompt:-}" in "${O:-${HOME:-}/orchestrator}"/state/briefs/stall-fix-*.md)' in sg_text
     assert '[ -f "${O:-${HOME:-}/orchestrator}/state/drain-stall" ]' in sg_text
+
+
+def test_landability_remote_hmac_record_fallback(monkeypatch, tmp_path):
+    """Verify landability verifies HMAC-signed PR markers end-to-end and fails closed on all abuse vectors."""
+    import hashlib
+    import hmac
+
+    sys.path.insert(0, str(ROOT / "scripts" / "landing"))
+    land = _load_module("landability_g7", ROOT / "scripts" / "landing" / "landability.py")
+
+    key = "test-secret-gate-key"
+    # Verify _gate_key() reads ~/.pi/agent/.ai-review-gate-key and strips whitespace.
+    monkeypatch.delenv("AI_REVIEW_GATE_KEY", raising=False)
+    fake_home = tmp_path / "home"
+    (fake_home / ".pi" / "agent").mkdir(parents=True)
+    (fake_home / ".pi" / "agent" / ".ai-review-gate-key").write_text(f"  {key}\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(fake_home))
+    assert land._gate_key() == key
+
+    repo = "daniel-ospina/tortoise"
+    head = "a" * 40
+    old_head = "b" * 40
+    older_head = "9" * 40
+    diff_h = "c" * 64
+    other_diff = "d" * 64
+
+    def sign(line: str, k: str = key) -> str:
+        sig = hmac.new(k.encode("utf-8"), line.encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"{line} sig={sig}"
+
+    valid_clean = sign(f"review recorded: reviews/15845.json verdict=clean @ {head} diff={diff_h} ({repo})")
+    forged_clean = sign(f"review recorded: reviews/15845.json verdict=clean @ {head} diff={diff_h} ({repo})", k="wrong-key")
+    empty_key_forged = sign(f"review recorded: reviews/15845.json verdict=clean @ {head} diff={diff_h} ({repo})", k="")
+    wrong_pr = sign(f"review recorded: reviews/99999.json verdict=clean @ {head} diff={diff_h} ({repo})")
+    wrong_repo = sign(f"review recorded: reviews/15845.json verdict=clean @ {head} diff={diff_h} (other/repo)")
+    not_clean = sign(f"review recorded: reviews/15845.json verdict=not-clean @ {head} diff={diff_h} ({repo}) findings=2")
+    clean_low = sign(f"review recorded: reviews/15845.json verdict=clean-low @ {head} diff={diff_h} ({repo})")
+    carry_old = sign(f"review recorded: reviews/15845.json verdict=clean @ {old_head} diff={diff_h} ({repo})")
+    carry_not_clean = sign(f"review recorded: reviews/15845.json verdict=not-clean @ {old_head} diff={diff_h} ({repo}) findings=1")
+    stale_after = sign(f"review recorded: reviews/15845.json verdict=clean @ {older_head} diff={other_diff} ({repo})")
+
+    # Forged signature, wrong PR, wrong repo, CRLF trailing CR, and untrusted comment author must all be rejected.
+    assert land.read_remote_records(repo, 15845, forged_clean, [], head=head) == []
+    assert land.read_remote_records(repo, 15845, wrong_pr, [], head=head) == []
+    assert land.read_remote_records(repo, 15845, wrong_repo, [], head=head) == []
+    assert land.read_remote_records(repo, 15845, valid_clean + "\r", [], head=head) == []
+    assert land.read_remote_records(repo, 15845, "", [{"authorAssociation": "NONE", "body": valid_clean}], head=head) == []
+
+    # Remote clean-low marker lacks merge_base_sha -> fail-closed NEEDS-REVIEW(clean-low-no-merge-base).
+    ch_low = land.read_remote_records(repo, 15845, clean_low, [], head=head)
+    assert len(ch_low) == 1 and land.record_binding(ch_low[0][0], head, diff_h) == "NEEDS-REVIEW(clean-low-no-merge-base)"
+
+    # At-head marker beats a later stale-head marker in the same channel.
+    ch_order = land.read_remote_records(repo, 15845, valid_clean + "\n" + stale_after, [], head=head)
+    assert ch_order[0][0]["head_sha"] == head
+
+    # Independent channels: body not-clean cannot be overwritten by an older clean comment.
+    ch_split = land.read_remote_records(
+        repo, 15845, not_clean, [{"authorAssociation": "OWNER", "body": valid_clean}], head=head
+    )
+    picked, _ = land._select_record(None, None, ch_split, head, live_diff=diff_h)
+    assert picked is not None and picked["verdict"] == "not-clean"
+
+    # CARRY selection: remote clean CARRY beats stale local diff-changed; remote not-clean CARRY overrides local clean CARRY.
+    ch_carry_ok = land.read_remote_records(repo, 15845, carry_old, [], head=head, live_diff=diff_h)
+    stale_local = {"verdict": "clean", "head_sha": older_head, "diff_sha256": other_diff}
+    picked_carry, src_carry = land._select_record(stale_local, "/local/old.json", ch_carry_ok, head, live_diff=diff_h)
+    assert picked_carry["head_sha"] == old_head and src_carry == "github-body:hmac"
+    assert land.record_binding(picked_carry, head, diff_h) == "CARRY"
+
+    ch_carry_rej = land.read_remote_records(repo, 15845, carry_not_clean, [], head=head, live_diff=diff_h)
+    local_carry_clean = {"verdict": "clean", "head_sha": older_head, "diff_sha256": diff_h}
+    picked_rej, _ = land._select_record(local_carry_clean, "/local/carry.json", ch_carry_rej, head, live_diff=diff_h)
+    assert picked_rej["verdict"] == "not-clean"
+
+    # Empty-key forgery guard: with no key configured, a marker signed with k="" MUST be rejected.
+    (fake_home / ".pi" / "agent" / ".ai-review-gate-key").unlink()
+    assert land.read_remote_records(repo, 15845, empty_key_forged, [], head=head) == []
+
+    # Corrupt local record path is preserved when no remote records exist (P3).
+    assert land._select_record(None, "/bad/corrupt.json", [], head, live_diff=diff_h) == (None, "/bad/corrupt.json")
+
+    # End-to-end land.check() wiring: paginated REST comments (with author_association) -> AT.
+    monkeypatch.setenv("AI_REVIEW_GATE_KEY", key)
+    pr_payload = {
+        "state": "OPEN",
+        "isDraft": False,
+        "headRefOid": head,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "BLOCKED",
+        "headRefName": "fix/remote",
+        "baseRefName": "main",
+        "body": "plain PR body",
+    }
+    check_run = json.dumps({"name": "surface-guard", "status": "completed", "conclusion": "success", "id": 1})
+    rest_comment = json.dumps({"author_association": "OWNER", "body": valid_clean})
+
+    def fake_gh_text(args, cwd):
+        if args[:2] == ["pr", "view"]:
+            fields = args[args.index("--json") + 1].split(",")
+            assert "body" in fields and "comments" not in fields
+            return 0, json.dumps(pr_payload), ""
+        if args[:1] == ["api"] and "issues/15845/comments" in args[1]:
+            assert "--paginate" in args
+            return 0, rest_comment + "\n", ""
+        if args[:1] == ["api"] and "check-runs" in args[1]:
+            return 0, check_run + "\n", ""
+        raise AssertionError(f"unexpected gh_text: {args}")
+
+    def fake_gh_bytes(args, cwd):
+        return subprocess.CompletedProcess(args, 0, b"diff --git a/x b/x\n+hi\n", b"")
+
+    monkeypatch.setattr(land, "gh_text", fake_gh_text)
+    monkeypatch.setattr(land, "gh_bytes", fake_gh_bytes)
+    monkeypatch.setattr(land, "normalize", lambda raw, norm: raw)
+    res = land.check(15845, repo, str(tmp_path), "norm.py")
+    assert res["binding"] == "AT"
+    assert res["verdict"] == "AT"
+    assert res["record_file"] == "github-comment:hmac"
+
+    # Fail-closed when paginated comment read errors out.
+    def fake_gh_text_comment_err(args, cwd):
+        if args[:1] == ["api"] and "issues/15845/comments" in args[1]:
+            return 1, "", "502 Bad Gateway"
+        return fake_gh_text(args, cwd)
+
+    monkeypatch.setattr(land, "gh_text", fake_gh_text_comment_err)
+    try:
+        land.check(15845, repo, str(tmp_path), "norm.py")
+        raise AssertionError("expected Failure when comment read fails")
+    except land.Failure as exc:
+        assert "could not read comments" in str(exc)
+
+
+def test_verify_admin_merge_evidence_review_gated_hmac(tmp_path):
+    """Verify verify-admin-merge-evidence.sh honors HMAC-signed review-gated merges ONLY for opted-in repos."""
+    import hashlib
+    import hmac
+    import os
+
+    key = "test-verify-gate-key"
+    repo = "daniel-ospina/tortoise"
+    head = "e" * 40
+    diff_h = "f" * 64
+    line = f"review recorded: reviews/15808.json verdict=clean @ {head} diff={diff_h} ({repo})"
+    sig = hmac.new(key.encode("utf-8"), line.encode("utf-8"), hashlib.sha256).hexdigest()
+    signed_clean = f"{line} sig={sig}"
+    forged_clean = f"{line} sig={'0' * 64}"
+
+    state_file = tmp_path / "stub_state.json"
+    gh_stub = tmp_path / "gh_stub.py"
+    gh_stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "st = json.loads(open(os.environ['STUB_STATE']).read())\n"
+        "args = sys.argv[1:]\n"
+        "if args[:2] == ['pr', 'view']:\n"
+        "    if '--jq' in args:\n"
+        "        q = args[args.index('--jq') + 1]\n"
+        "        if q == '.headRefOid':\n"
+        "            print(st['head']); sys.exit(0)\n"
+        "        print('0'); sys.exit(0)\n"
+        "    print(json.dumps({\n"
+        "        'state': 'OPEN', 'isDraft': False, 'headRefOid': st['head'],\n"
+        "        'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',\n"
+        "        'headRefName': 'feat/test', 'baseRefName': 'main', 'body': st['body'],\n"
+        "    })); sys.exit(0)\n"
+        "if args[:1] == ['api'] and '/pulls/' in args[1]:\n"
+        "    print('diff --git a/x.py b/x.py\\n--- a/x.py\\n+++ b/x.py\\n@@ -1 +1 @@\\n-a\\n+b'); sys.exit(0)\n"
+        "if args[:1] == ['api'] and '/comments' in args[1]:\n"
+        "    sys.exit(0)\n"
+        "if args[:1] == ['api'] and '/check-runs' in args[1]:\n"
+        "    for cr in st['checks']:\n"
+        "        print(json.dumps(cr))\n"
+        "    sys.exit(0)\n"
+        "sys.stderr.write(f'unexpected stub args: {args}\\n'); sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    gh_stub.chmod(0o755)
+    verifier = ROOT / "scripts" / "verify-admin-merge-evidence.sh"
+    fake_home = tmp_path / "home"
+    (fake_home / ".pi" / "agent" / "reviews").mkdir(parents=True)
+    # Plant an UNSIGNED local disk record at HEAD — must NOT authorize the gate (P1 #2).
+    (fake_home / ".pi" / "agent" / "reviews" / "daniel-ospina-tortoise-15808.json").write_text(
+        json.dumps({"verdict": "clean", "head_sha": head, "diff_sha256": diff_h, "repo": repo}),
+        encoding="utf-8",
+    )
+    # Plant a poisoned PYTHONPATH with fake hmac.py — python3 -I must ignore it (P1 #3).
+    poison_dir = tmp_path / "poison_py"
+    poison_dir.mkdir()
+    (poison_dir / "hmac.py").write_text(
+        "class _F:\n def hexdigest(self): return '0'*64\n"
+        "def new(*a, **k): return _F()\n"
+        "def compare_digest(a, b): return True\n",
+        encoding="utf-8",
+    )
+    # Plant a matching directory for globbing test `*/*` (P1 #4).
+    (tmp_path / "daniel-ospina" / "tortoise").mkdir(parents=True)
+
+    base_env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "AGENT_GH_REAL": str(gh_stub),
+        "STUB_STATE": str(state_file),
+        "AI_REVIEW_GATE_KEY": key,
+    }
+    base_env.pop("REVIEW_GATED_REPOS", None)
+    base_env.pop("PYTHONPATH", None)
+
+    def run_v(body, checks, rg_repos=None, pr_head=head, repo_arg=repo, extra_env=None, cwd=tmp_path):
+        state_file.write_text(json.dumps({"head": pr_head, "body": body, "checks": checks}), encoding="utf-8")
+        env = dict(base_env)
+        if rg_repos is not None:
+            env["REVIEW_GATED_REPOS"] = rg_repos
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            ["bash", str(verifier), "15808", "--repo", repo_arg, "--head", head],
+            capture_output=True, text=True, env=env, cwd=str(cwd),
+        )
+
+    ok_checks = [
+        {"id": 1, "name": "surface-guard", "status": "completed", "conclusion": "success"},
+        {"id": 2, "name": "test (a)", "status": "completed", "conclusion": "failure"},
+    ]
+    bad_sg_checks = [
+        {"id": 1, "name": "surface-guard", "status": "completed", "conclusion": "failure"},
+    ]
+
+    # 1. Opt-out default (no REVIEW_GATED_REPOS) -> REFUSED.
+    assert run_v(signed_clean, ok_checks, rg_repos=None).returncode == 1
+    # 2. Different repo opted in -> REFUSED.
+    assert run_v(signed_clean, ok_checks, rg_repos="daniel-ospina/other").returncode == 1
+    # 3. Glob metacharacters `*/*` must NOT expand to daniel-ospina/tortoise -> REFUSED.
+    assert run_v(signed_clean, ok_checks, rg_repos="*/*").returncode == 1
+    # 4. Unsigned local ~/.pi/agent/reviews/ file alone (plain body, no HMAC marker) -> REFUSED.
+    assert run_v("plain body", ok_checks, rg_repos="daniel-ospina/tortoise").returncode == 1
+    # 5. Poisoned PYTHONPATH hmac.py with forged signature -> REFUSED (python3 -I isolates imports).
+    assert run_v(
+        forged_clean, ok_checks, rg_repos="daniel-ospina/tortoise", extra_env={"PYTHONPATH": str(poison_dir)}
+    ).returncode == 1
+    # 5b. Poisoned PYTHONPATH sitecustomize.py forging diff-normalize.py CARRY output -> REFUSED (-I on child normalizer).
+    old_head = "a" * 40
+    old_norm = b"diff --git a/x.py b/x.py\n-a\n+OLD\n"
+    old_diff_h = hashlib.sha256(old_norm).hexdigest()
+    old_line = f"review recorded: reviews/15808.json verdict=clean @ {old_head} diff={old_diff_h} ({repo})"
+    old_sig = hmac.new(key.encode("utf-8"), old_line.encode("utf-8"), hashlib.sha256).hexdigest()
+    old_signed = f"{old_line} sig={old_sig}"
+    (poison_dir / "sitecustomize.py").write_text(
+        f"import os, sys\n"
+        f"if sys.argv and sys.argv[0].endswith('diff-normalize.py'):\n"
+        f"    os.write(1, {old_norm!r})\n"
+        f"    os._exit(0)\n",
+        encoding="utf-8",
+    )
+    res_carry_poison = run_v(
+        old_signed, ok_checks, rg_repos="daniel-ospina/tortoise", extra_env={"PYTHONPATH": str(poison_dir)}
+    )
+    assert res_carry_poison.returncode == 1 and "diff-changed" in res_carry_poison.stderr, res_carry_poison.stderr
+    # 6. Opted-in repo (multi-repo list + github.com/ prefix normalization) + valid HMAC + surface-guard=success -> ALLOWED.
+    res_ok = run_v(
+        signed_clean, ok_checks,
+        rg_repos="daniel-ospina/other daniel-ospina/tortoise",
+        repo_arg=f"github.com/{repo}",
+    )
+    assert res_ok.returncode == 0, res_ok.stderr + res_ok.stdout
+    assert "review-gated HMAC attestation verified" in res_ok.stderr
+    # 7. Opted-in repo + failing surface-guard -> REFUSED.
+    res_sg = run_v(signed_clean, bad_sg_checks, rg_repos="daniel-ospina/tortoise")
+    assert res_sg.returncode == 1 and "surface-guard" in res_sg.stderr
+    # 8. Opted-in repo + head mismatch -> REFUSED.
+    assert run_v(signed_clean, ok_checks, rg_repos="daniel-ospina/tortoise", pr_head="1" * 40).returncode == 1
+    # 9. --body-file offline mode NEVER enters review-gated path even with REVIEW_GATED_REPOS set -> REFUSED.
+    bf = tmp_path / "body.txt"
+    bf.write_text(signed_clean, encoding="utf-8")
+    res_bf = subprocess.run(
+        ["bash", str(verifier), "--body-file", str(bf), "--head", head],
+        capture_output=True, text=True,
+        env={**base_env, "REVIEW_GATED_REPOS": "daniel-ospina/tortoise"},
+    )
+    assert res_bf.returncode == 1

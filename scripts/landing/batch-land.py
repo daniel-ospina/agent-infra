@@ -86,7 +86,9 @@ import os
 import re
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_LANDING_DIR = os.path.dirname(os.path.abspath(__file__))
+if _LANDING_DIR not in sys.path:
+    sys.path.append(_LANDING_DIR)
 
 import bulk  # noqa: E402  (sibling import by absolute path above)
 import landability  # noqa: E402

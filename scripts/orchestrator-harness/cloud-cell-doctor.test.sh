@@ -291,6 +291,7 @@ export MERGE_RETRY_S=3600 CONTROLLER_STALE_S=60
 # The cases that DO exercise the registry set it back to a fixture script and a fixture store.
 export DOCTOR_REGISTRY_SYNC=off
 export DOCTOR_LANE_REGISTRY_RECONCILE=off
+export DOCTOR_DNS_DIAG=off
 # The SAME hermetic-by-default rule for the repo-identity walk (agent-infra#3521): its shipped roots are
 # the cell's one home, `/tmp/cell-ai` and `/tmp/cell-home`, and a suite that let those stand would grade
 # THE MACHINE THAT RUNS IT (on a cell, `/tmp/cell-ai` really is a checkout — and a mislabelled one would
@@ -1471,9 +1472,12 @@ say_case "hygiene step 7b: lane-registry reconcile pushes LOCAL_ONLY records and
 LR_ORIGIN="$T/lr-origin.git"
 LR_STATE="$T/lr-state"
 mkdir -p "$LR_STATE"
-# Create a LOCAL_ONLY record against a not-yet-existing origin
-( LANE_REGISTRY_STATE="$LR_STATE" python3 "$HERE/lane_registry.py" start --kind lane --tag 7b \
-    --lane-id "doc.k7b-1" --remote "$LR_ORIGIN" >/dev/null 2>&1 || true )
+# Create a LOCAL_ONLY record against a not-yet-existing origin (auto-minted id, the live start path)
+LR_ID="$(LANE_REGISTRY_STATE="$LR_STATE" python3 "$HERE/lane_registry.py" start --kind lane --tag 7b \
+    --remote "$LR_ORIGIN" 2>/dev/null || true)"
+[ -n "$LR_ID" ] && [ -f "$LR_STATE/lanes-pending/$LR_ID" ] \
+  && ok "lane-registry 7b: offline start queued LOCAL_ONLY pending marker ($LR_ID)" \
+  || bad "lane-registry 7b: offline start did not queue pending marker (LR_ID='$LR_ID')"
 git init -q --bare "$LR_ORIGIN"
 # --dry-run must NOT push the pending record
 OUT="$( ( unset DOCTOR_LANE_REGISTRY_RECONCILE; LANE_REGISTRY_STATE="$LR_STATE" \
@@ -1494,7 +1498,7 @@ OUT="$( ( unset DOCTOR_LANE_REGISTRY_RECONCILE; LANE_REGISTRY_STATE="$LR_STATE" 
 [ "$RC" -eq 0 ] && result_has "lane-registry reconcile: pending=1 pushed=1" \
   && ok "lane-registry 7b: live hygiene pass reconciled pending LOCAL_ONLY record (pushed=1)" \
   || bad "lane-registry 7b: live pass did not reconcile (rc=$RC) — $OUT"
-git -C "$LR_ORIGIN" show-ref --verify --quiet "refs/lanes/doc.k7b-1" \
+git -C "$LR_ORIGIN" show-ref --verify --quiet "refs/lanes/$LR_ID" \
   && ok "lane-registry 7b: reconciled ref exists on origin" \
   || bad "lane-registry 7b: ref missing on origin after reconcile"
 # DOCTOR_LANE_REGISTRY_RECONCILE=off skips cleanly
@@ -1504,6 +1508,39 @@ OUT="$(DOCTOR_LANE_REGISTRY_RECONCILE=off DOCTOR_SUPERVISOR="$T/bin/sup" DOCTOR_
 [ "$RC" -eq 0 ] && result_has "lane-registry reconcile skipped (by request)" \
   && ok "lane-registry 7b: DOCTOR_LANE_REGISTRY_RECONCILE=off skips cleanly" \
   || bad "lane-registry 7b: off switch silent (rc=$RC) — $OUT"
+
+# ── 7c) read-only cell DNS diagnostic (#4414, Track 4 of #2833) ──────────────────────────────
+say_case "hygiene step 7c: cell-dns-diag reports healthy, emits WARN trip on anomaly, and honors off/--dry-run"
+DNS_OK_RESOLV="$T/resolv-ok.conf"
+printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$DNS_OK_RESOLV"
+DNS_BAD_RESOLV="$T/resolv-bad.conf"
+printf '# empty resolv.conf\n' > "$DNS_BAD_RESOLV"
+OUT="$( ( unset DOCTOR_DNS_DIAG; CELL_DNS_DIAG_RESOLV_CONF="$DNS_OK_RESOLV" CELL_DNS_DIAG_HOSTS=none \
+          DOCTOR_SUPERVISOR="$T/bin/sup" DOCTOR_TEST_SUP="$T/sup" \
+          DOCTOR_WORKTREE_REAPER="$T/bin/wt-reaper.sh" DOCTOR_TEST_WT="$T/wt" \
+          MIN_FREE_MB=0 bash "$DOCTOR" hygiene ) 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && result_has "dns-diag ok" \
+  && ok "dns-diag 7c: healthy resolv.conf reports dns-diag ok (rc=0)" \
+  || bad "dns-diag 7c: healthy check unexpected (rc=$RC) — $OUT"
+OUT="$( ( unset DOCTOR_DNS_DIAG; CELL_DNS_DIAG_RESOLV_CONF="$DNS_BAD_RESOLV" CELL_DNS_DIAG_HOSTS=none \
+          DOCTOR_SUPERVISOR="$T/bin/sup" DOCTOR_TEST_SUP="$T/sup" \
+          DOCTOR_WORKTREE_REAPER="$T/bin/wt-reaper.sh" DOCTOR_TEST_WT="$T/wt" \
+          MIN_FREE_MB=0 bash "$DOCTOR" hygiene ) 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && result_has "dns-diag WARN anomaly rc=1 (not fatal)" \
+  && ok "dns-diag 7c: 0-nameserver anomaly trips WARN without failing hygiene h_rc (rc=0)" \
+  || bad "dns-diag 7c: anomaly trip missing or fatal (rc=$RC) — $OUT"
+OUT="$(DOCTOR_DNS_DIAG=off DOCTOR_SUPERVISOR="$T/bin/sup" DOCTOR_TEST_SUP="$T/sup" \
+        DOCTOR_WORKTREE_REAPER="$T/bin/wt-reaper.sh" DOCTOR_TEST_WT="$T/wt" \
+        MIN_FREE_MB=0 bash "$DOCTOR" hygiene 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && result_has "dns-diag skipped (by request)" \
+  && ok "dns-diag 7c: DOCTOR_DNS_DIAG=off skips with zero network calls" \
+  || bad "dns-diag 7c: off switch silent (rc=$RC) — $OUT"
+OUT="$( ( unset DOCTOR_DNS_DIAG; DOCTOR_SUPERVISOR="$T/bin/sup" DOCTOR_TEST_SUP="$T/sup" \
+          DOCTOR_WORKTREE_REAPER="$T/bin/wt-reaper.sh" DOCTOR_TEST_WT="$T/wt" \
+          MIN_FREE_MB=0 bash "$DOCTOR" hygiene --dry-run ) 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && result_has "would run dns-diag" \
+  && ok "dns-diag 7c: --dry-run reports would run dns-diag without running helper" \
+  || bad "dns-diag 7c: --dry-run unexpected (rc=$RC) — $OUT"
 
 say_case "doctor: a failed or impossible restart is NOT a clean pass"
 reset_state; : > "$T/o/state/roles/.desired"; reset_tmux
@@ -1589,7 +1626,7 @@ kill "$SL_PID" 2>/dev/null || true
 [ "$RC" -eq 0 ] && ! result_has "STALE" \
   && ok "status: passes 300s old are not stale under a bound that covers the longest rail call" \
   || bad "status: reported a healthy cell stale (rc=$RC) — $OUT"
-[ "$(grep -cF 'WORST_PASS_S=$(( MERGE_BUDGET_S + RAIL_TIMEOUT + HYGIENE_TIMEOUT + REGISTRY_STEP_TIMEOUT + REGISTRY_STEP_TIMEOUT + LANE_REGISTRY_RECONCILE_TIMEOUT ))' "$DOCTOR")" -ge 1 ] \
+[ "$(grep -cF 'WORST_PASS_S=$(( MERGE_BUDGET_S + RAIL_TIMEOUT + HYGIENE_TIMEOUT + REGISTRY_STEP_TIMEOUT + REGISTRY_STEP_TIMEOUT + LANE_REGISTRY_RECONCILE_TIMEOUT + DNS_DIAG_TIMEOUT ))' "$DOCTOR")" -ge 1 ] \
   && ok "status: the default doctor bound is DERIVED from the worst PASS (merge budget + one overrun + the hygiene pass's own bounded registry sub-step, #2577), not one call" \
   || bad "the default stale bound is not derived from the worst pass"
 

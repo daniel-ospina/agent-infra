@@ -1,5 +1,5 @@
 {
-  "_why": "sha256 of the audited bytes of every SANCTIONED_SCRIPT_RELPATHS entry (index.ts). The exemption is granted on IDENTITY, not on a path string: a script is the sanctioned one when it sits at a sanctioned relpath inside a framework checkout AND its bytes hash to the value below. Re-cut with `node extensions/main-worktree-guard/test-sanctioned-identity.mjs --cut` in the SAME commit that changes any listed script; test-sanctioned-identity.mjs reds when this file is stale, so a stale pin cannot reach main silently. Why a pin and not a path: a path is purchasable (`git init` + two fingerprint files), and `committed` is purchasable (the #1485 A5 rejection) \u2014 but the AUDITED BYTES are not, so the pin is the only reference an agent cannot forge with allowed operations.",
+  "_why": "sha256 of the audited bytes of every SANCTIONED_SCRIPT_RELPATHS entry (index.ts). The exemption is granted on IDENTITY, not on a path string: a script is the sanctioned one when it sits at a sanctioned relpath inside a framework checkout AND its bytes hash to the value below. Re-cut with `node extensions/main-worktree-guard/test-sanctioned-identity.mjs --cut` in the SAME commit that changes any listed script; test-sanctioned-identity.mjs reds when this file is stale, so a stale pin cannot reach main silently. Why a pin and not a path: a path is purchasable (`git init` + two fingerprint files), and `committed` is purchasable (the #1485 A5 rejection) — but the AUDITED BYTES are not, so the pin is the only reference an agent cannot forge with allowed operations.",
   "version": 2,
   "sha256": {
     "scripts/check-pipeline-compliance.sh": "a95d557c8ab1941bb1b5d4234367efdd83cff13eb474a841d987a5ee3164fd62",
@@ -20,11 +20,14 @@
     "scripts/ci-workflow-pr-evaluable.sh": "9db2703be4442e2cd11ccb983d5312cb62934e9cbfd51d20e7fd6fb5c0430bb3",
     "scripts/ci_exemption.py": "af412eb3d97ce3b2cb02f0a06e87c294c73dc086c5ecaf749357aff84f0f5c44",
     "scripts/gh-shim/gh": "e1505380fd89eed4340ea393898ef5bf7b94d4bf1eba34bd3e323b3684d775e9",
+    "scripts/landing/batch-land.py": "982bcb5fd35dca15048fe051d5a2ddeccebc575cc1580f349a0acdab80c4e212",
+    "scripts/landing/bulk.py": "6319878003e7e39a3a3dc8dfec8a5a341158468ec9476082f2b5b6a04079b5da",
+    "scripts/landing/landability.py": "c87148a116fcd90b0ca1c1d78d2f5012e87e0b3b5c197c0671f7932d75391330",
     "scripts/lib/cell-home.sh": "0ae48cb20083bf9bfce9c1279b17ac1c26ebab10730226c79790d81eae50db5a",
     "scripts/lib/code-identity.py": "53d072e353ec1579e63cf2a4dbad96ce5bece3a16b166005f459a2fb561d2a1a",
     "scripts/lib/diff-normalize.py": "3174fd1155b2ec2a31656457da1e3a5657da6949476768030c540887c630261c",
     "scripts/record-review.sh": "d0b8923ac59c4a5c37aec282066c527599d0056a7649a116939fe79d704a118b",
     "scripts/scratch-worktree.sh": "45c8672e2ea2c84a288f89e211577c515cbfeb11c7eb018e875aa0ca97f19db5",
-    "scripts/verify-admin-merge-evidence.sh": "cc32da5d99e2a02939d2c4fdf73c1c96c8dd1cc59d447bff13e75ad31d0f5f53"
+    "scripts/verify-admin-merge-evidence.sh": "2cccd4e4436e34c1933ed763a919b58ed5a89564df42746bfe0bf7c6618a2662"
   }
 }
