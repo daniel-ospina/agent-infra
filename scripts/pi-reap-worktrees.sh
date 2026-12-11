@@ -2685,6 +2685,52 @@ $(preserve_roots)
 EOF
 }
 
+# ── PR-STATE PASS SCOPE (#4371) ──────────────────────────────────────────────────────────────────
+# Whether the pass's PR-state read could be evaluated at all. `GH_OK` is the gate's own answer and
+# `GH_STATE` its vocabulary (`ok` / `per-head` / `na` / `auth` / `missing` / `unavailable` /
+# `degraded`), mapped to the footer by `pr_merged_state_from_gh`.
+GH_OK=0
+PR_APPLICABLE=0
+# PR_OPEN_COMPLETE — was the `--state open` snapshot COMPLETE (so an absence in it is real evidence of
+# "not open"), or was it TRUNCATED and discarded (`0`)? Only `1` lets the fast open-PR veto in
+# `classify_one` answer from the cache; otherwise EVERY clean candidate is verified per head, because a
+# per-head read cannot be truncated by repository size. A truncated list read as absence is the
+# delete-unlanded-work mutation (G14-M1).
+PR_OPEN_COMPLETE=0
+PR_SLUG=""
+PR_LAST_ERROR=""
+# The seven unconditional pass-scoped PR scratch paths plus the row store, declared HERE so the EXIT
+# trap can name every one of them under `set -u` even when the pass exits before `pr_state_load` minted
+# anything. `PR_ROWS_FILE_OWNED` says whether THIS pass minted the row store or a caller supplied it
+# (`REAP_WT_PR_ROWS_FILE`), because the trap must never delete an input it was handed.
+PR_ROWS_FILE=""
+PR_ROWS_FILE_OWNED=0
+PR_SEEN_FILE=""
+PR_CALLS_FILE=""
+PR_ERR_FILE=""
+PR_DEAD_FILE=""
+PR_OPEN_OUT=""
+PR_HEAD_OUT=""
+PR_HEAD_ERR=""
+# ⛔ WHY THE OPEN-PR GATE COULD NOT BE EVALUATED, AS A TOKEN RATHER THAN A GUESS, and the sentence
+# that says what to DO about it. The abort used to say "gh unavailable or the origin-remote probe
+# failed" — naming two causes it could not distinguish, while the one that actually happens on a cell
+# (an INSTALLED and WORKING `gh` that is NOT AUTHENTICATED for this pass's HOME, so `gh` exits 4) was
+# not named at all. Measured 2026-10-23 on a cell at 95% used: `/usr/bin/gh` v2.102.0 present,
+# `gh pr list` exit 4, HOME with no `~/.config/gh` -> the worktree class aborted for BOTH repos and
+# freed 0 MB, reported as "gh unavailable" (#2443). A caller now reads the token: disk-reaper.sh turns
+# it into `skipped=<repo> reason=<why>` and keeps reclaiming the repos it CAN verify.
+PR_SKIP_REASON=""
+PR_SKIP_REMEDY=""
+github_slug() {
+    local url="$1"
+    case "$url" in
+        *github.com[:/]*)
+            printf '%s\n' "$url" | sed -E 's#^[^/]*//##; s#^git@##; s#github\.com[:/]##; s#\.git$##' ;;
+        *) printf '' ;;
+    esac
+}
+
 # pr_scratch_cleanup — remove every pass-scoped PR scratch file (#4371 R3). ONE definition, called
 # from the EXIT trap, from the normal end of pass, and from the failure arm that mints a partial set —
 # so a fail-closed `exit 3` on a box with 0 bytes free cannot leave seven `pi-reap-pr*` files behind on
@@ -3211,7 +3257,13 @@ pr_lookup_for_head() {
         # the same useless fallback (#4380 review, P2).
         [ -n "${PR_ERR_FILE:-}" ] && why="$(tail -1 "$PR_ERR_FILE" 2>/dev/null)"
     fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    # ⛔ THE SEPARATOR IS `0x1f`, NOT A TAB. `read` treats TAB as IFS *whitespace*, so a RUN of tabs
+    # collapses into one delimiter and every field after the FIRST EMPTY one shifts left — and an empty
+    # field is the normal case here (`pr_other` is empty unless a reused branch name matched other
+    # work). Measured: the note field landed in `pr_why` and every row lost its `(#N)` and its
+    # `pr-merged-other-head` marker. A unit separator is NOT IFS-whitespace, and git forbids control
+    # characters in ref names, so no field value can contain it.
+    printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
         "$pr_state" "$pr_num" "$pr_oid" "$pr_key" "$pr_other" "$prnum_note" "$why"
 }
 
@@ -5140,7 +5192,7 @@ classify_one() {
     # alone, and the veto it would bypass is exactly the one the truncated read could not answer.
     if [ "$PR_APPLICABLE" = 1 ] && [ "$PR_OPEN_COMPLETE" != 1 ]; then
         pr_lookup="$(pr_lookup_for_head "$branch" "$sha")"
-        IFS=$'\t' read -r pr_state pr_num pr_oid pr_key pr_other prnum_note pr_why <<<"$pr_lookup"
+        IFS=$'\x1f' read -r pr_state pr_num pr_oid pr_key pr_other prnum_note pr_why <<<"$pr_lookup"
         case "$pr_state" in
             "$PR_UNVERIFIED")
                 # ⛔ UNVERIFIABLE IS NOT ABSENCE. A head the gate could not answer is PRESERVED with the
@@ -5312,7 +5364,7 @@ classify_one() {
     # answers and failures), so the pass costs $O(open + non-ancestor) rather than $O(total PRs).
     if [ "$refs" != "merged" ] && [ "$PR_APPLICABLE" = 1 ] && [ "$PR_OPEN_COMPLETE" = 1 ]; then
         pr_lookup="$(pr_lookup_for_head "$branch" "$sha")"
-        IFS=$'\t' read -r pr_state pr_num pr_oid pr_key pr_other prnum_note pr_why <<<"$pr_lookup"
+        IFS=$'\x1f' read -r pr_state pr_num pr_oid pr_key pr_other prnum_note pr_why <<<"$pr_lookup"
         case "$pr_state" in
             "$PR_UNVERIFIED")
                 printf 'preserve\tpr-unverifiable\t\trule=6 proof=gh:per-head-unverifiable %s\n' \
