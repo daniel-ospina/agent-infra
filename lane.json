@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-2.kbg-fix-4381-1796953733-p3475182-8ae92e2c",
+  "_sha": "c9868b6e1dcbdd08a5dc4b88ceddb5be9f50a5fc",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4381.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4381-cadence-nudge-atomic-lock"
+    },
+    {
+      "kind": "sha",
+      "value": "4705450996c3adc912ae2d7a3618bab09205a66d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/fix-4381"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 9799,
+  "ended_at": 1796963532,
+  "exit_code": 1,
+  "heartbeat_at": 1796963532,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-fix-4381-1796953733-p3475182-8ae92e2c",
+  "lease_until": 1797000132,
+  "pid": 3475182,
+  "reason": "exit:1",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796953733,
+  "state": "FAILED",
+  "tag": "fix-4381",
+  "worktree": "/home/cmux/worktrees/fix-4381"
+}
