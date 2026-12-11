@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-2.kprfix-prd-daniel-ospina-tortoise-15838-1796976215-p2814224-92b40a94",
+  "_sha": "3d5470543abf6667fb6aae9ef7ecc34e88cbb6c2",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15838.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15822-live-meter-eviction-wiring"
+    },
+    {
+      "kind": "sha",
+      "value": "292077b4419a1629d3c9025aa91b4f277080d50c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15838"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 15511,
+  "ended_at": 1796991726,
+  "exit_code": 0,
+  "heartbeat_at": 1796991726,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-15838-1796976215-p2814224-92b40a94",
+  "lease_until": 1797028326,
+  "pid": 2814224,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796976215,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15838",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15838"
+}
