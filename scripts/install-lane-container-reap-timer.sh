@@ -746,6 +746,16 @@ check_status_record() {
         0|6) : ;;
         *) err "the last pass exited ${rc:-unknown} (${detail:-no detail}) — a human must look; see $STATE_DIR/lane-container-reap.log"; return 1 ;;
     esac
+    # ⛔ A DISARMED INSTALLED PASS IS NOT `pass=ok` (review P2). `--report-only`/`--disarm` re-render the
+    # unit with --dry-run, and from then on every pass writes a self-consistent `rc=0 ok=1 mode=dry-run`
+    # record while deleting nothing — indistinguishable from an armed box at every machine-readable
+    # surface. The mode is IN the record, so the verb that owns the artifact is the right place to say it.
+    case "${mode:-}" in
+        # `apply` is the reaper's own spelling (`write_status`); `--apply` is accepted so a record
+        # written by a differently-worded producer is still read as armed rather than as disarmed.
+        ''|apply|--apply) : ;;
+        *) err "the installed pass is DISARMED (mode=${mode}): every pass will report ok and reap NOTHING until it is re-armed — bash $0 --install"; return 1 ;;
+    esac
     log_line "pass=ok"
     return 0
 }

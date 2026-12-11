@@ -138,6 +138,15 @@ LOCK_FILE="${LANE_CONTAINER_LOCK_FILE:-$STATE_DIR/lane-container-reap.lock}"
 # uppercase `_AGE`/`_AGE_MS`/... bound the harness ships, so a new one would be an UNREGISTERED bound
 # (its reverse scan reddens). "Stale" is the right word for a lock anyway.
 LOCK_STALE_LIMIT="${LANE_CONTAINER_LOCK_STALE:-1800}"
+# ⛔ THE CLAIM SNAPSHOT'S FRESHNESS BOUND IS THE SIBLING'S, BY NAME (#2466, review P1). `claims.sh`
+# declares it and `extensions/shared/heartbeat-progress-edges.ts` registers it; a SECOND bound for the
+# same question is how two readers come to disagree about whether the same file is evidence. 900 s ≈
+# 3.75 cycles at the shipped CYC=240.
+CLAIM_SNAPSHOT_MAX_AGE="${CLAIM_SNAPSHOT_MAX_AGE:-900}"
+case "${CLAIM_SNAPSHOT_MAX_AGE:-}" in
+  ''|*[!0123456789]*|0*) CLAIM_SNAPSHOT_MAX_AGE=900 ;;
+  *) [ "${#CLAIM_SNAPSHOT_MAX_AGE}" -le 9 ] || CLAIM_SNAPSHOT_MAX_AGE=900 ;;
+esac
 LOG_MAX_LINES="${LANE_CONTAINER_LOG_MAX_LINES:-2000}"
 LOCK_HELD=0
 RECLAIM_LOCK_HELD=0
@@ -454,7 +463,7 @@ claim_snapshot_read() {
 
 # claim_snapshot_state <snapfile> <read-state> — ok | missing | failed.
 claim_snapshot_state() {
-    local snap="$1" st="$2" first f3
+    local snap="$1" st="$2" first f2 f3 now age
     case "$st" in
         failed) printf 'failed'; return 0 ;;
         missing) printf 'missing'; return 0 ;;
@@ -463,12 +472,30 @@ claim_snapshot_state() {
     first="$(head -n 1 "$snap" 2>/dev/null)"
     case "$first" in
         '#claim-snapshot'*)
+            f2="$(printf '%s\n' "$first" | awk -F'\t' '{print $2}')"
             f3="$(printf '%s\n' "$first" | awk -F'\t' '{print $3}')"
-            if [ "$f3" = "ok" ]; then printf 'ok'; else printf 'failed'; fi
-            return 0 ;;
+            [ "$f3" = "ok" ] || { printf 'failed'; return 0; }
+            # ⛔ `ok` IS NOT ENOUGH — IT MUST BE AN `ok` READ RECENTLY (review P1, agent-infra#2466).
+            # Without this the pass deleted on an `ok` header of ANY age. That is the same fail-open as
+            # the failed-fetch case one step later: a claim ACQUIRED SINCE that read is simply not in the
+            # file, so its absence reads as freedom, and for the `pr` population the snapshot is the ONLY
+            # ownership evidence (nothing in the process table names a `docker run --name x-pg`, so the
+            # process proof does not save it). `claims.sh` already refuses a snapshot older than this
+            # bound and calls it `claim-unreadable`; this reader now answers the same way.
+            is_num "${f2:-}" || { printf 'failed'; return 0; }
+            now="$(now_epoch)"
+            age=$(( now - 10#$f2 ))
+            # A read instant in the FUTURE is a clock jump, not freshness — believing it would freeze
+            # the last-good answer for as long as the skew lasts.
+            [ "$age" -ge 0 ] || { printf 'failed'; return 0; }
+            [ "$age" -le "$CLAIM_SNAPSHOT_MAX_AGE" ] || { printf 'failed'; return 0; }
+            printf 'ok'; return 0 ;;
     esac
-    # A headerless snapshot is the PRE-#2466 shape (and the fixtures' shape): its rows ARE the refs.
-    printf 'ok'
+    # ⛔ HEADERLESS IS NOT EVIDENCE (review P1). A pre-#2466 snapshot carries NO read instant, so its
+    # freshness cannot be judged — and "cannot judge" is a FAILED proof, not a pass. The `claims.sh`
+    # writer has stamped that header since #2466, so a headerless file on a modern box is a stale or
+    # hand-made copy; the fixtures carry a real header for exactly this reason.
+    printf 'failed'
     return 0
 }
 
@@ -607,7 +634,12 @@ classify() {
     token="${kind#*$'\t'}"; kind="${kind%%$'\t'*}"
 
     if ! is_num "$created"; then
-        printf 'keep\tunreadable-age\t%s\n' "$name"; return 0
+        # ⛔ ABSTAIN, NOT KEEP (review P2). `keep` here made the pass exit 0 with `ok=1` while NO
+        # container could be judged — the precise pre-#3372 macOS shape the issue is about, still
+        # reachable for every class when no parser works. The verdict is safe either way (nothing is
+        # removed); abstaining is what makes it LOUD: rc 3, `detail=`, and the unit's
+        # `SuccessExitStatus=0 6` marks it failed instead of green.
+        printf 'abstain\tunreadable-age\t%s\n' "$name"; return 0
     fi
     age=$(( now - created ))
     if ! proof_age "$created" "$now"; then
@@ -699,6 +731,30 @@ _lock_stale() {
     return 1
 }
 
+# _lock_take_stale <path> — remove a provably stale lock ATOMICALLY, or put it back and say no.
+# ⛔ WHY NOT `rm -f` (review P2): `_lock_stale` is a VERDICT about a path and `rm` is an action on that
+# path, so a pass that publishes a fresh lock between them has its LIVE lock deleted — after which two
+# passes each believe they hold it, which is the one thing the lock exists to prevent. `mv` is atomic:
+# whatever inode was at the path at rename time is what we get, so the re-judgement below is about the
+# BYTES WE ACTUALLY TOOK. If they are a live holder's, they go back with `ln` (atomic, refuses to
+# clobber a newer publication) and we defer. A missed verdict therefore costs one deferred tick, never
+# a stolen lock.
+_lock_take_stale() { # <path> -> 0 taken (path is free), 1 not stale / overtaken (lock restored)
+    local path="$1" moved="$1.reaped.$$"
+    [ -e "$path" ] || return 1
+    _lock_stale "$path" || return 1
+    mv -f "$path" "$moved" 2>/dev/null || return 1
+    if _lock_stale "$moved"; then
+        rm -f "$moved" 2>/dev/null
+        return 0
+    fi
+    # Overtaken: the bytes we took are a LIVE holder's. Publish them back without clobbering, and keep
+    # no copy of our own (a leftover `.reaped.$$` would be a second lock nobody reads).
+    ln "$moved" "$path" 2>/dev/null
+    rm -f "$moved" 2>/dev/null
+    return 1
+}
+
 # _reclaim_acquire <tmpfile> — serialize stale-lock reclamation behind $LOCK_FILE.reclaim.
 _reclaim_acquire() {
     local tmp="$1" rtmp="$LOCK_FILE.reclaim.tmp.$$"
@@ -706,8 +762,9 @@ _reclaim_acquire() {
     if _lock_publish "$rtmp" "$LOCK_FILE.reclaim"; then
         RECLAIM_LOCK_HELD=1; rm -f "$rtmp" 2>/dev/null || true; return 0
     fi
-    # A reclaim lock left by a killed pass is itself reclaimed, once, on the same dead-pid+age rule.
-    if _lock_stale "$LOCK_FILE.reclaim" && rm -f "$LOCK_FILE.reclaim" 2>/dev/null; then
+    # A reclaim lock left by a killed pass is itself reclaimed, once, on the same dead-pid+age rule —
+    # atomically, so a `.reclaim` published in between is restored rather than deleted.
+    if _lock_take_stale "$LOCK_FILE.reclaim"; then
         if _lock_publish "$rtmp" "$LOCK_FILE.reclaim"; then
             RECLAIM_LOCK_HELD=1; rm -f "$rtmp" 2>/dev/null || true; return 0
         fi
@@ -743,10 +800,16 @@ acquire_lock() {
             return 0
         fi
     fi
-    if _lock_stale "$LOCK_FILE"; then
-        if rm -f "$LOCK_FILE" 2>/dev/null && _lock_publish "$tmp" "$LOCK_FILE"; then
-            LOCK_HELD=1; rm -f "$tmp" 2>/dev/null || true; rm -f "$LOCK_FILE.reclaim" 2>/dev/null; RECLAIM_LOCK_HELD=0
-            return 0
+    if _lock_take_stale "$LOCK_FILE"; then
+        if _lock_publish "$tmp" "$LOCK_FILE"; then
+            # ⛔ AND THE LOCK WE NOW HOLD MUST NAME US (review P2). `link(2)` guarantees it, but the
+            # check is what makes the guarantee LOCAL to this function instead of an assumption a future
+            # edit to the publish path can break silently — the cost is one `sed`, and the failure it
+            # prevents is two passes reaping at once.
+            if [ "$(sed -n 's/^pid=//p' "$LOCK_FILE" 2>/dev/null | head -n 1)" = "$$" ]; then
+                LOCK_HELD=1; rm -f "$tmp" 2>/dev/null || true; rm -f "$LOCK_FILE.reclaim" 2>/dev/null; RECLAIM_LOCK_HELD=0
+                return 0
+            fi
         fi
     fi
     LOCK_HOLDER="$(sed -n 's/^pid=//p' "$LOCK_FILE" 2>/dev/null | head -n 1)"
@@ -781,8 +844,17 @@ cleanup_and_exit() {
 
 # ── removal (re-reads every proof immediately before `docker rm -f`) ────────────────────────────
 remove_one() {
-    local name="$1" created raw self pstable wtfile snap row kind token wt_ok=0 cstate ccreated verdict rest reason cname
-    ccreated="$(tb_timeout "$READ_TIMEOUT" "$DOCKER_BIN" inspect -f '{{.Created}}' "$name" 2>/dev/null)"
+    local name="$1" created raw self pstable wtfile snap row kind token wt_ok=0 cstate ccreated cinspect irc verdict rest reason cname
+    # ⛔ STDERR IS CAPTURED BECAUSE "GONE" AND "UNREADABLE" ARE OPPOSITE FACTS (review P2). The lane's own
+    # `reap_orphans()` can remove the container inside this window, and the old shape recorded that as a
+    # fail-closed abstention: rc 3 and a fleet-health alarm reading "nothing reaped" over the pass
+    # SUCCEEDING. An alarm that fires on success is how the next real one gets ignored.
+    cinspect="$(tb_timeout "$READ_TIMEOUT" "$DOCKER_BIN" inspect -f '{{.Created}}' "$name" 2>&1)"; irc=$?
+    ccreated="$cinspect"
+    if [ "$irc" != 0 ] && printf '%s' "$cinspect" | grep -qiE 'no such (object|container)'; then
+        emit_line "GONE $name — no longer exists (removed by its lane between the list and the re-check); nothing to remove"
+        return 0
+    fi
     created="$(parse_iso_epoch "${ccreated:-}")"
     is_num "${created:-}" || { emit_line "KEEP $name — unreadable age at removal; NOT removed"; ABSTAINED=$((ABSTAINED + 1)); return 0; }
     kind="$(population "$name")"; token="${kind#*$'\t'}"; kind="${kind%%$'\t'*}"

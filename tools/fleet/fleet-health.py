@@ -1168,6 +1168,15 @@ def lane_container_reap_record(probe=None):
     # scheduler sees. Reported as the alarm it is rather than smoothed over by the `0` row.
     if code == 0 and ok not in ("", "1"):
         return (f"{summary} — the record declares ok={ok} while exiting 0 (it contradicts itself)", True, kv)
+    # ⛔ A DISARMED INSTALLED PASS ALARMS (review P2). `--report-only`/`--disarm` re-render the SAME
+    # artifact with `--dry-run`, so a box someone disarmed (or "cleaned up" with the preview verb) writes
+    # a perfectly self-consistent `rc=0 ok=1 mode=dry-run` record every hour while deleting nothing — the
+    # exact "every signal read healthy" shape #3372 is about. `mode=` was printed and never used for the
+    # verdict, which made it decoration rather than a check.
+    mode = kv.get("mode", "")
+    if mode and mode != "apply" and _lane_container_reap_is_scheduled():
+        return (f"{summary} — the INSTALLED pass is DISARMED (mode={mode}): it will reap nothing until "
+                f"it is re-armed (scripts/install-lane-container-reap-timer.sh --install)", True, kv)
     return (f"{summary} — {meaning}", bool(is_alarm), kv)
 
 
@@ -1319,10 +1328,23 @@ def overage_fdb_lane_containers(min_age=FDB_LANE_MIN_AGE_SECONDS, status_kv=None
     repo = _lane_container_repo(status_kv)
     live = set()
     if repo is None:
-        # Disclosed, not assumed away: with no checkout there is no way to prove ownership, and the
-        # honest reading is that every remaining container's owner cannot be checked.
-        res["lines"].append("worktrees not checked (no tortoise checkout discoverable) — "
-                            "containers whose owning worktree cannot be resolved count as orphaned")
+        # ⛔ AN UNCHECKED OWNER IS NOT AN ORPHAN (review P2). Counting them as orphaned asserted a fact
+        # the probe does not know, and did it as an ALARM — so a healthy box whose tortoise checkout sits
+        # somewhere this reader does not look (`~/code/tortoise`, a volume) got a red it could not clear,
+        # which is the "broken instrument people learn to ignore" this module's own docstring forbids. The
+        # sibling arm one branch down already does the honest thing (disclose + abstain, never count), and
+        # this now does the same: `count` stays None (unmeasured) and nothing is aged.
+        res["lines"].append("worktrees not checked (no tortoise checkout discoverable) — the over-age "
+                            "count is UNMEASURED, not zero and not 'all of them'")
+        # …and the abstention only speaks when there IS something whose owner it could not check. A box
+        # with docker and no lane containers has nothing to be unsure about, and alarming there would be
+        # the unclear-able red the paragraph above refuses.
+        if lane_containers:
+            res["alarms"].append(
+                f"no tortoise checkout could be resolved while {len(lane_containers)} "
+                f"{FDB_LANE_PREFIX}* container(s) exist — their owners are UNCHECKED, so the over-age "
+                f"symptom cannot be measured (set LANE_CONTAINER_REPO=<checkout>)")
+        return res
     else:
         live = _live_worktree_slugs(repo)
         if live is None:

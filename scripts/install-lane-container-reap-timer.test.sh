@@ -170,7 +170,7 @@ write_record() { # <epoch> <rc>
         printf 'at=2026-12-11T00:00:00Z\n'
         printf 'rc=%s\n' "$2"
         if [ "$2" = 0 ]; then printf 'ok=1\n'; else printf 'ok=0\n'; fi
-        printf 'mode=--apply\n'
+        printf 'mode=apply\n'
         printf 'repo=%s\n' "$FX/checkout"
         printf 'candidates=2\nremoved=1\nkept=1\nabstained=0\nfailed=0\nwatchdog=external\ndetail=ok\n'
     } >"$STATUS"
@@ -234,6 +234,19 @@ assert_eq "$RC" 1 "T2b a fail-closed pass (exit 3) is a FAILURE — the reaper c
 write_record "$(( $(date +%s) - 7300 ))" 0
 RUN --status
 assert_eq "$RC" 1 "T2b a record older than the staleness bound is a FAILURE — the schedule stopped"
+rm -f "$STATUS"
+
+# ⛔ A DISARMED INSTALLED PASS IS NOT GREEN (review P2): --report-only/--disarm re-render the same unit
+# with --dry-run, and every later record then says ok=1 / mode=dry-run. The verb that owns the artifact
+# must not certify that as an armed box.
+write_record "$(date +%s)" 0
+sed -i.bak 's/^mode=apply$/mode=dry-run/' "$STATUS" 2>/dev/null || { mv "$STATUS" "$STATUS.bak"; sed 's/^mode=apply$/mode=dry-run/' "$STATUS.bak" > "$STATUS"; rm -f "$STATUS.bak"; }
+RUN --status
+assert_eq "$RC" 1 "T2b a record from a DISARMED unit is a failure, not pass=ok"
+assert_contains "$OUT" 'DISARMED' "T2b …and it says the pass is disarmed"
+rm -f "$STATUS.bak"
+# ⛔ AND THE FIXTURE IS RESTORED: a record left behind would make the LATER blocks' "no pass has
+# completed yet" arms read a disarmed record instead of an absent one (measured — T3b red for it).
 rm -f "$STATUS"
 
 echo "== T2c: the disarm re-renders the artifact, and --install puts the arming back =="

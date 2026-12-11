@@ -210,9 +210,18 @@ SLUG_OLD="$(slug_for "$REPO/.worktrees/fix-8888")"
 SLUG_LIVE="$(slug_for "$REPO/.worktrees/fix-7777")"
 SLUG_PROC="$(slug_for "$REPO/.worktrees/fix-6666")"
 
-: > "$SNAP"
-printf 'refs/claims/9665-abc123def456\tbox1:123\t%s\n' "$(( NOW + 3600 ))" > "$SNAP"
-printf 'refs/claims/pr-9666\tbox1:123\t%s\n' "$(( NOW + 3600 ))" >> "$SNAP"
+# ⛔ THE SNAPSHOT CARRIES THE #2466 HEADER, AND THE FIXTURE IS THE POINT (review P1). A headerless file
+# is no longer evidence (its read instant is unknowable), so a fixture without one would test the
+# refusal rather than the claim logic — and would have hidden the stale-`ok` fail-open this header's
+# field 2 now closes.
+write_snap() { # <read_at> <ok|failed> [extra rows…]
+    printf '#claim-snapshot\t%s\t%s\t0\n' "$1" "$2" > "$SNAP"
+    shift 2
+    while [ $# -gt 0 ]; do printf '%s\n' "$1" >> "$SNAP"; shift; done
+}
+write_snap "$NOW" ok \
+    "refs/claims/9665-abc123def456	box1:123	$(( NOW + 3600 ))" \
+    "refs/claims/pr-9666	box1:123	$(( NOW + 3600 ))"
 : > "$RM_LOG"
 
 # DOCKER_LIST: name  state (2 columns; Created comes from `docker inspect`, not here)
@@ -420,18 +429,35 @@ echo " O. claims snapshot: '#2466 failed' and an unreadable/untruncated file ABS
 printf 'cap9664-pg\trunning\n' > "$T/docker.list"
 : > "$T/ps.fixture"
 : > "$RM_LOG"
-printf '#claim-snapshot\t1790000000\tfailed\t0\n' > "$SNAP"
+write_snap "$NOW" failed
 out="$(run_reaper --apply)"; rc=$?
 eq "$rc" "3" "a FAILED claim fetch exits 3 (rc=$rc)"
 has "$out" "claim-snapshot-failed" "the abstention is named"
 eq "$(cat "$RM_LOG")" "" "nothing was removed on a failed claim fetch"
-printf '#claim-snapshot\t1790000000\tfailed\t0\n' > "$SNAP"
+# ⛔ STALE-BUT-OK IS THE FAIL-OPEN THE REVIEW FOUND (#2466's own bound): a claim published since that
+# read is simply not in the file, and its absence reads as freedom — so an old `ok` must ABSTAIN.
+write_snap "$(( NOW - 100000 ))" ok
+out="$(run_reaper --apply)"; rc=$?
+eq "$rc" "3" "an `ok` header older than CLAIM_SNAPSHOT_MAX_AGE exits 3 (rc=$rc)"
+has "$out" "claim-snapshot-failed" "the stale snapshot is refused, not believed"
+eq "$(cat "$RM_LOG")" "" "nothing was removed on a stale snapshot"
+# A read instant in the FUTURE is a clock jump, not freshness.
+write_snap "$(( NOW + 100000 ))" ok
+out="$(run_reaper --apply)"; rc=$?
+eq "$rc" "3" "a FUTURE-dated header exits 3 (rc=$rc)"
+eq "$(cat "$RM_LOG")" "" "nothing was removed on a future-dated snapshot"
+# A headerless file carries no read instant at all: not evidence.
+printf 'refs/claims/9665-abc123def456\tbox1:123\t%s\n' "$(( NOW + 3600 ))" > "$SNAP"
+out="$(run_reaper --apply)"; rc=$?
+eq "$rc" "3" "a HEADERLESS snapshot exits 3 (its freshness cannot be judged)"
+eq "$(cat "$RM_LOG")" "" "nothing was removed on a headerless snapshot"
+write_snap "$NOW" failed
 chmod 000 "$SNAP"
 out="$(run_reaper --apply 2>&1)"; rc=$?
 chmod 644 "$SNAP"
 eq "$rc" "3" "an UNREADABLE snapshot exits 3 (rc=$rc)"
 eq "$(cat "$RM_LOG")" "" "nothing was removed on an unreadable snapshot"
-printf '#claim-snapshot\t1790000000\tok\t0\n' > "$SNAP"
+write_snap "$NOW" ok
 out="$(run_reaper --apply)"; rc=$?
 eq "$rc" "0" "an OK snapshot with no matching ref reaps the orphan (rc=$rc)"
 eq "$(cat "$RM_LOG")" "cap9664-pg" "the orphaned PR container was removed"
@@ -444,8 +470,9 @@ eq "$rc" "0" "a missing snapshot is not an abort (rc=$rc)"
 has "$out" "KEEP cap9664-pg — claim-snapshot-missing" "the PR container is KEPT when there is no snapshot"
 eq "$(cat "$RM_LOG")" "fdb-lane-$SLUG_OLD" "…and fdb-lane-* still reaps"
 # restore the shared snapshot for anything after this
-printf 'refs/claims/9665-abc123def456\tbox1:123\t%s\n' "$(( NOW + 3600 ))" > "$SNAP"
-printf 'refs/claims/pr-9666\tbox1:123\t%s\n' "$(( NOW + 3600 ))" >> "$SNAP"
+write_snap "$NOW" ok \
+    "refs/claims/9665-abc123def456	box1:123	$(( NOW + 3600 ))" \
+    "refs/claims/pr-9666	box1:123	$(( NOW + 3600 ))"
 
 echo " P. durable per-container audit log, atomic status record, and the overlap lock"
 PSTATE="$T/pstate"

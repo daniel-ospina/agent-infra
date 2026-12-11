@@ -1366,6 +1366,23 @@ def leg_lane_container_reap(mod):
         text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([])))
         check(not alarms,
               "CONTAINER-REAP: no record, no schedule and nothing over age is NOT an alarm — %r" % (alarms,))
+
+        # ── (f) a DISARMED installed pass ALARMS (review P2) ─────────────────────────────────────
+        # `--report-only`/`--disarm` re-render the same unit disarmed, and the pass then writes a
+        # perfectly self-consistent `rc=0 ok=1 mode=dry-run` record every hour while deleting nothing.
+        # Reading `mode=` into the verdict is the only thing that separates that box from an armed one.
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
+        write_record(mode="dry-run", repo=live_wt)
+        text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
+                                                launch_table=launchctl_table([("0", LC_LABEL)])))
+        check(any("DISARMED" in a for a in alarms),
+              "CONTAINER-REAP: an installed pass whose record says mode=dry-run ALARMS — %r" % (alarms,))
+        write_record(repo=live_wt)
+        text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
+                                                launch_table=launchctl_table([("0", LC_LABEL)])))
+        check(not alarms,
+              "CONTAINER-REAP: …and the same record ARMED (mode=apply) raises none — %r" % (alarms,))
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "0"
     finally:
         for k, v in saved.items():
             if v is None:

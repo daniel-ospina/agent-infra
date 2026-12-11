@@ -903,7 +903,8 @@ export const STALL_TERM_REGISTRY: readonly StallTerm[] = [
   // introduction rather than after the first incident.
   {
     name: "CLAIM_SNAPSHOT_MAX_AGE",
-    owners: ["scripts/orchestrator-harness/claims.sh"],
+    owners: ["scripts/orchestrator-harness/claims.sh",
+             "scripts/orchestrator-harness/lane-container-reap.sh"],
     value: '"${CLAIM_SNAPSHOT_MAX_AGE:-900}"',
     axis: "hygiene",
     guardedBy:
