@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "exit_code": null,
+  "heartbeat_at": 1796961722,
+  "host": "Mac",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "Mac.kprfix-stallfix-20261211T040044Z-1796961722-p22333-405c1d37",
+  "lease_until": 1796964122,
+  "pid": 22333,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796961722,
+  "state": "RUNNING",
+  "tag": "stallfix-20261211T040044Z",
+  "worktree": "/Users/danielospina/orchestrator/state/wt-stallfix"
+}
