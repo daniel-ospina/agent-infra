@@ -686,7 +686,7 @@ chain-merge.sh check-class.py check-deployed-drift.sh check-port-drift.sh check-
 claim-reaper.sh claims.sh controller-state.sh cycle-record.sh deploy-harness.sh disk-floor.sh dispatch-merge.sh
 fix-one.sh fix-push.sh fixture-hermetic.sh gate-policy.sh gh-auth.sh gh-cred.py gh-limit.py
 harness-provenance.sh harness-refresh.sh harness-roles.sh install-drainer-timer.sh install.sh key-gate.sh lander.sh
-lane-artifacts.sh lane-container-reap.sh lane-env.sh lane-exec.sh lane-launch.sh lane-loop.sh lane-merge.sh
+lane-artifacts.sh lane-env.sh lane-exec.sh lane-launch.sh lane-loop.sh lane-merge.sh
 lane-reap.sh lane-report-gate.sh lane.sh launchd-controller.sh launchd-cycle.sh live-ownership.sh mandate-preflight.sh
 media-holders.sh merge-one.sh merge-rate.sh merge-reminder.py merged-not-closed.sh multi-repo-controller.sh nochk-guard.sh
 nochk-resolve.py nonblocking-dispatch.sh orch-loop.sh orch-pin-exec.sh orphaned-harness.sh park-human.sh pi-done-not-exited.py
@@ -851,15 +851,15 @@ script:cloud-cell-supervisor.sh script:cmux_dispatch.py script:conflict-rebase-t
 script:conflict-rebase.py script:disk-reaper-run.sh script:disk-reaper.sh script:fleet-cost-report.sh
 script:fleet-schedule.py script:goal-state.py script:harness-apply-pass.sh script:heartbeat-loop.sh
 script:install-ci-runner-x64.sh script:install-controller-service.sh script:landing/batch-land.py
-script:lane-actions.py script:lane-bound.sh script:lane-guard.py script:lane-relaunch.py script:lane-route.py
-script:lane-scan-fallback.sh script:lane-status.py script:lane-watchdog.py script:lane_registry.py
-script:merge-queue.py script:objective.py script:orchestrator-heartbeat.sh script:pi-cache-reap.sh
-script:pi-reap-worktrees-launchd.py script:pi-reap-worktrees.sh script:pr-doctor-trigger.py
-script:pr-doctor.py script:pr-repair-loop.sh script:publish-live-workspaces.py script:reap-lane-venvs.sh
-script:record-review.sh script:registry-sync.sh script:repo-slug.sh script:repo-target.sh
-script:runner_autoscale.py script:session-postmortem.sh script:tortoise_graph_client.py
-script:turn-classify.py script:turn-end.py script:undelivered-answers.py script:venv-real-cost.py
-script:watch-truncation.sh script:wip-sweep.sh
+script:lane-actions.py script:lane-bound.sh script:lane-container-reap.sh script:lane-guard.py
+script:lane-relaunch.py script:lane-route.py script:lane-scan-fallback.sh script:lane-status.py
+script:lane-watchdog.py script:lane_registry.py script:merge-queue.py script:objective.py
+script:orchestrator-heartbeat.sh script:pi-cache-reap.sh script:pi-reap-worktrees-launchd.py
+script:pi-reap-worktrees.sh script:pr-doctor-trigger.py script:pr-doctor.py script:pr-repair-loop.sh
+script:publish-live-workspaces.py script:reap-lane-venvs.sh script:record-review.sh script:registry-sync.sh
+script:repo-slug.sh script:repo-target.sh script:runner_autoscale.py script:session-postmortem.sh
+script:tortoise_graph_client.py script:turn-classify.py script:turn-end.py script:undelivered-answers.py
+script:venv-real-cost.py script:watch-truncation.sh script:wip-sweep.sh
 lib:beat-pair.sh lib:bounded.sh lib:box.sh lib:cell-home.sh lib:cmux-dispatch-path.sh lib:cmux_payload.py
 lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh lib:pid-identity.sh lib:transcript-patterns.sh
 state:lane-confirm.py state:lane-triage.py state:lane-verdict.py
@@ -868,6 +868,10 @@ other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh other:orche
 other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-slug.sh
 "
 
+# RE-CUT 2026-12-11 (#3372, computed by `--cut` from the CODE, never hand-typed): ONE pin line added,
+# `script:lane-container-reap.sh`, nothing removed. It is the reaper the new hourly unit runs; before the
+# farm entry existed the REAPER was a producer the scanned population could not see, so the unit could
+# have pointed anywhere and this pin would still have read green.
 # RE-CUT 2026-12-08 (#4308, computed by `--cut` from the CODE, never hand-typed): THREE pin lines added
 # (`script:landing/batch-land.py`, `script:lane-bound.sh`, `other:landing/batch-land.py`), nothing
 # removed. They are all exec sites of `orchestrator-harness/auto-rail.sh`, which this change is what
