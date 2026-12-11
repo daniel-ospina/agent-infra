@@ -488,8 +488,13 @@ def test_vocabulary_and_link_contract_agree_with_server_py():
 
 # ── 11. the four defects the fresh-context review found (each gets a falsifier) ───────────────
 
-def test_verify_recv_path_is_validated_like_the_env_seam(tmp_path):
-    """`--recv-path` must not be an unvalidated executed path (review finding 3)."""
+def test_verify_recv_path_is_validated_like_the_env_seam(tmp_path, monkeypatch):
+    """`--recv-path` must not be an unvalidated executed path (review finding 3).
+
+    Validated BEFORE looking up `cmux` so bad CLI usage fails fast even on hosts
+    without `cmux` on PATH (e.g. CI runners).
+    """
+    monkeypatch.setattr(rd, "_cmux", lambda: None)
     for bad in ("relative/cell-dispatch-recv.sh", "/tmp/../etc/cell-dispatch-recv.sh",
                 "/tmp/anything.sh"):
         with pytest.raises(rd.Refusal) as exc:
