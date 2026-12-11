@@ -541,6 +541,20 @@ grep -q 'REFUSED(DECISION-LINK)' <<<"$ERR" \
 grep -q 'create_about_edge' <<<"$ERR" && grep -q 'props' <<<"$ERR" && grep -q 'aboutPoint' <<<"$ERR" \
   && pass "…naming the REAL mechanism (only the about-edge writer accepts it) and the REAL remedy (a prop on the event, which this verb does not pass through)" \
   || fail "the aboutPoint refusal does not name its real mechanism and remedy (stderr: $ERR) — 'link it yourself' does not work for a predicate create_edge refuses"
+# ⛔ AND A REFUSAL MUST ALSO REFUSE FOR THE RIGHT REASON WHEN THE PREDICATE IS *WRITABLE* (review
+# cycle 12). `references` is in `_VALID_EDGE_PREDICATES`, so nothing about the writer refuses it — but
+# §3.4 rules it `Source → Event` (`ONTOLOGY.md` :198), and this verb builds every edge FROM the
+# operand, so `decision --pred references --to <source>` stored `(decision)-[:references]->(source)`:
+# an Event→Source direction §3.4 never declares, at exit 0. The direction is not the fix — an Object
+# operand is equally undeclared — so it is refused by name, and the empty log is the assertion.
+mode ok
+call decision 'DECIDED: 7 measured things' --pred references --to src_doc_1
+[ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \
+  && pass "decision --pred references is REFUSED with exit 2 and no call — §3.4 runs Source → Event, so a decision can only be its TARGET" \
+  || fail "decision --pred references exited $RC and called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s)) — an Event→Source references edge was stored at exit 0, a direction §3.4 never declares"
+grep -q 'Source' <<<"$ERR" && grep -q 'from_id' <<<"$ERR" \
+  && pass "…and gives the remedy that keeps the direction: the same call from the SOURCE side" \
+  || fail "the references refusal does not name the direction or the from-the-source-side remedy (stderr: $ERR)"
 mode ok
 call decision 'DECIDED: 3 measured things' --pred wasDerivedFrom --to pt_out
 [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \

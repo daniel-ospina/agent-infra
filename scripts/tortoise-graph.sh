@@ -50,7 +50,10 @@
 #              an EPISTEMIC predicate (supports/refutes/mutuallySupportive/mutuallyExclusive/opposes) is
 #              `REFUSED(DECISION-LINK)` — a reason never hangs off a decision (tortoise#15147 §4) — and
 #              so is a predicate the link door cannot write (e.g. `aboutPoint`, which only the
-#              about-edge writer accepts), because that link would fail AFTER the Event existed.
+#              about-edge writer accepts), because that link would fail AFTER the Event existed — and
+#              so is `references`, whose §3.4 direction is `Source -> Event`: only a SOURCE references,
+#              so this verb (which builds every edge FROM the operand) would store it inverted.
+#              Write that one from the source side: `from_id=<source>, to_id=<decision-event-id>`.
 #
 # EXIT CODES: 0 ok · 2 usage · 3 graph unreachable / not configured (NEVER a silent skip) · 4 tool error
 #             (4 also covers a 2xx that carries no result — an empty answer is never read as OK)

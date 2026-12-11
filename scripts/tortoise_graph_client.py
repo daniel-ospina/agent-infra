@@ -76,10 +76,14 @@ SSE_DATA = re.compile(r"^data:[ \t]?")
 # `--pred` check exists to prevent. A predicate this set does not know is REFUSED (exit 2) and the
 # caller is told the two ways forward; a legitimately newer server predicate is then a loud false
 # block to re-measure, never a silently orphaned Event. `selectedIn`/`consideredIn` are members.
+# ⛔ AND `references` IS DELIBERATELY NOT A MEMBER (review cycle 12). §3.4 rules it `Source → Event`,
+# so for a decision the SOURCE is the operand and the decision is the target — the opposite of what
+# this verb writes (it always builds the edge from the operand). It is refused by name, with the
+# from-the-source-side call as the remedy, rather than inverted.
 _DECISION_LINK_PREDICATES = frozenset({
     "performs", "produces", "uses", "authoredBy", "ownedBy", "managedBy",
     "holdsRole", "memberOf", "reportsTo",
-    "participatesIn", "hasPart", "related", "dependsOn", "references",
+    "participatesIn", "hasPart", "related", "dependsOn",
     "consideredIn", "selectedIn",
     "aboutSubject", "aboutObject", "aboutEvent", "aboutDocument",
     "aboutSource", "aboutAction",
@@ -107,8 +111,8 @@ _DECISION_AS_TARGET = frozenset({
 def _unwritable_predicate_reason(pred):
     """WHY this predicate cannot be written by `link_entities` for a decision — accurately.
 
-    Measured at tortoise HEAD (2026-12-10, #4406 review cycle 7). The two members a caller is most
-    likely to reach for fail for DIFFERENT reasons, and one sentence covering both was wrong about
+    Measured at tortoise HEAD (2026-12-10, #4406 review cycle 7). The members a caller is most
+    likely to reach for fail for DIFFERENT reasons, and one sentence covering them was wrong about
     both: it said the plain-edge set "excludes e.g. `aboutPoint` and `wasDerivedFrom`".
       * `aboutPoint` — §3.2 vocabulary, but it lives ONLY on the about-edge writer
         (`create_about_edge`'s `_VALID_ABOUT_EDGE_PREDICATES`), so `create_edge` answers `Unknown
@@ -118,6 +122,8 @@ def _unwritable_predicate_reason(pred):
         passthrough, so the remedy is the create door itself, not `tortoise_link_entities`.
       * `wasDerivedFrom` — the opposite mistake: it IS in `_VALID_EDGE_PREDICATES`. `link_entities`
         routes it to `create_derivation`, which stores the pair INVERTED.
+      * `references` — a DIRECTION refusal, not a vocabulary one: §3.4 rules it `Source → Event`, so
+        a decision can only be its TARGET, and this verb builds every edge from the operand.
     An unknown predicate gets "" — the caller is told to pick from the list, which is the truth for it.
     """
     if pred == "aboutPoint":
@@ -135,6 +141,17 @@ def _unwritable_predicate_reason(pred):
             "derivation writer (`create_derivation`), which stores the pair INVERTED — so it is "
             "excluded here to keep the direction the caller stated, and `tortoise_link_entities` is "
             "where to write it if that inversion is what you want."
+        )
+    if pred == "references":
+        return (
+            " `references` is §3.4 provenance and runs **Source → Event** (`ONTOLOGY.md` :198 "
+            "`references | Source → Event/Object/Source`): only a SOURCE references, and a decision IS "
+            "an `:Event` (§4.5) — so this verb, which writes the OPERAND as the edge's source, would "
+            "store `(decision)-[:references]->(operand)`, a shape §3.4 never declares (review cycle 12). "
+            "The direction is not the fix: an `Object` operand is just as undeclared, and the "
+            "provenance writer also anchors the edge on the Source's `contentHash`/`sourceVersion`, "
+            "which a plain edge does not. Write it from the SOURCE side instead: "
+            "`tortoise_link_entities(relation=\"references\", from_id=<source-id>, to_id=<decision-event-id>)`."
         )
     return ""
 
