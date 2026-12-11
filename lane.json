@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/mandate-preflight.ALSfyn/seam3b.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4350-brief-gate-normalizer"
+    },
+    {
+      "kind": "sha",
+      "value": "6b17b93f91ea28eb5c0f2054146648739a9fffe4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/fix-4350"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 4,
+  "ended_at": 1796976550,
+  "exit_code": 0,
+  "heartbeat_at": 1796976550,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "reviewer",
+  "lane_id": "pi-cell-2.kreviewer-fix-4350-1796976546-p3391799-0546b988",
+  "lease_until": 1796977155,
+  "pid": 3391799,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796976546,
+  "state": "DONE",
+  "tag": "fix-4350",
+  "worktree": "/home/cmux/worktrees/fix-4350"
+}
