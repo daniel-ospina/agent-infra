@@ -2244,24 +2244,26 @@ def test_cadence_nudge_reclaim_restore_never_nests_lock_or_clobbers_live_pid(tmp
 
 
 def test_cadence_nudge_lock_survives_its_record_being_displaced_mid_acquire(tmp_path):
-    """⛔ AN EMPTY RECORD READ IS NOT A LOST RACE (#4381 review, P1 — MEASURED).
+    """⛔ OWNERSHIP IS THE GATE'S VERDICT, NOT A SECOND READ OF A RECORD ANYONE CAN MOVE (#4381).
 
-    The ownership check after a successful `set -C` + `mkdir` used to demote ANY read that did not name
-    `$$`, empty included. But a contender that straddled a STALE lock renames this record aside
-    (`mv "$LOCKPID" "$LOCKPID.doomed.$$"`) and restores it a few instructions later, so a cascade of
-    those leaves `$LOCKPID` absent for microseconds — and a winner whose read landed in that window
-    concluded it never held the lock. MEASURED (`#4429` review, an `mv` shim delaying the record rename
-    by 50 ms, 8 contenders over one stale lock): `0 NUDGE lines` and BOTH halves of the lock left on
-    disk — i.e. one contention burst became a missed heartbeat AND a stalled floor, because the next
-    tick then waits out the 10-minute dead bound on the record, or the ceiling if the record is gone.
-    Worse, the `EXIT` trap is registered AFTER this decision, so nothing released what the pass had
-    already created.
+    The acquire won the kernel `set -C` (`open(O_CREAT|O_EXCL)`) and created `$LOCK`. A block that then
+    re-read `$LOCKPID` to "prove" ownership was measured to break the floor in BOTH shapes it can take,
+    because any contender that straddles a STALE reclaim renames that same record aside and restores it a
+    few instructions later:
 
-    DISCRIMINATOR: a `mkdir` stand-in that displaces `$LOCKPID` for the duration of the acquire — the
-    shape of a straddling contender whose restore never arrives. Pre-fix (the `#4381` plan's own verify)
-    that is ZERO heartbeats with the lock directory stranded; post-fix the empty read RE-ASSERTS the
-    claim with `set -C`, so the pass that won the kernel gate keeps it, sends once, and its trap releases
-    both halves.
+      * a read landing in the absence window demoted the legitimate winner, which exited 0 BEFORE the
+        `EXIT` trap existed — MEASURED on `#4429` cycle 1 (an `mv` shim delaying the record rename by
+        50 ms, 8 contenders over one stale lock): `0 NUDGE lines` and BOTH lock halves left on disk, so the
+        next tick stalled on the 10-minute dead bound (`origin/main` was 12/12 exactly-one on the same
+        harness — a regression the verify introduced);
+      * re-asserting with `set -C` on an empty read only moved the window: the pending restore could land
+        BETWEEN the read and the re-assert, `EEXIST` against a record that was the winner's own, and the
+        same 0-heartbeat-plus-stranded-lock state followed (MEASURED on cycle 2).
+
+    So the gate is the authority and there is no read to race. DISCRIMINATOR: a `mkdir` stand-in that
+    displaces `$LOCKPID` for the duration of the acquire, never restoring it — the shape of a straddling
+    contender whose restore is late. Any re-introduced demoting read sees an empty record here, and the
+    assertion pair below (exactly one heartbeat AND nothing stranded) is what it fails on.
     """
     seed = _seeded_log(600)
     home, bindir, screen, state = _cadence_home(

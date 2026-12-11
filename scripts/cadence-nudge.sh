@@ -98,7 +98,7 @@ GRACE=0
 # script by the short grace, and an unidentifiable lock by the ceiling. See the rules there.
 LOCK="$STATE/cadence-nudge.lock"
 # ⛔ THE HOLDER'S RECORD LIVES BESIDE THE LOCK, NOT INSIDE IT, AND IT IS THE EXCLUSION GATE ITSELF
-# (#3795 review cycle 6, P1; #4381). Four load-bearing roles, in the order they happen:
+# (#3795 review cycle 6, P1; #4381). Five load-bearing facts, in the order they happen:
 #   * a pid file INSIDE the directory makes the previous version's bare `rmdir` reclaim FAIL
 #     permanently (it would `rmdir`-fail, then `mkdir`-fail, then exit 0 for ever);
 #   * an EMPTY directory is what lets `rm -rf "$LOCK"` clear a lock left by the intermediate version;
@@ -108,9 +108,10 @@ LOCK="$STATE/cadence-nudge.lock"
 #     `/usr/bin/mkdir` and it is NOT atomic — `mkdir "$LOCK"` returned rc=0 to 2-6 concurrent callers in
 #     **25 of 200** measured trials in the #4381 root-cause run, and **88 of 200** in a 6-caller
 #     re-measurement on the same image, i.e. two heartbeats for one due window (bash `set -C`: 0/200 both
-#     times). The directory is
-#     then MATERIALIZED by `mkdir "$LOCK"` and the record is re-read to prove it still names us, so the
-#     on-disk contract every existing tool, test and rolling deploy reads is unchanged;
+#     times). The directory is then MATERIALIZED by `mkdir "$LOCK"`, so the
+#     on-disk contract every existing tool, test and rolling deploy reads is unchanged. The record is NOT
+#     re-read to re-prove ownership after that -- see the block at the acquire for why that read is
+#     unsound rather than merely redundant;
 #   * the reclaim is won by `rename(2)` of THIS FILE (rule 7 below): the object we move is exactly the
 #     object we judged, so judging and acting cannot straddle two different locks;
 #   * the `EXIT` trap is ownership-checked against THIS FILE and releases in REVERSE acquire order
@@ -450,28 +451,27 @@ fi
 # tool, test and rolling deploy reads (`-d "$LOCK"`, `$LOCK/pid`, `rmdir "$LOCK"`) is unchanged.
 if ( set -C; printf '%s\n' "$$" > "$LOCKPID" ) 2>/dev/null; then
   if mkdir "$LOCK" 2>/dev/null; then
-    # ⛔ VERIFY THE RECORD STILL NAMES US BEFORE ENTERING THE SECTION (#4381). Two races are narrowed
-    # here, and the residual is stated rather than implied:
-    #   * a LEGACY pre-fix instance that won `mkdir` first does not know this record exists and overwrites
-    #     it unconditionally — it is caught when its `printf` lands BEFORE this read. A legacy write that
-    #     lands after it is NOT caught (the pre-fix acquire is `mkdir` then `printf`), so this is a
-    #     narrow, not a closed, mixed-version window: it exists only during the seconds of a farm swap;
-    #   * a `uutils`-style `mkdir` that answers rc=0 to two callers lets a second contender past the line
-    #     above; the record is then the only thing that can tell the two apart.
-    # ⛔ AND AN EMPTY READ IS NOT A LOST RACE (#4381 review, P1 — MEASURED). A contender that straddled a
-    # stale lock renames THIS record aside and restores it a few instructions later; a cascade of those
-    # leaves `$LOCKPID` absent for microseconds. Demoting on that read made the legitimate winner — one
-    # that had won the kernel `set -C` AND created `$LOCK` — conclude it never held the lock and exit 0
-    # before the trap was registered, i.e. ZERO heartbeats plus a directory nobody would release (the next
-    # tick then waits out the 10-minute dead bound). An empty read therefore RE-ASSERTS the claim instead:
-    # `set -C` succeeds only while the record is still absent, so a real holder's record still demotes us
-    # and a transient absence does not.
-    _t=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
-    if [ "$_t" = "$$" ]; then
-      _lock_taken=1
-    elif [ -z "$_t" ] && ( set -C; printf '%s\n' "$$" > "$LOCKPID" ) 2>/dev/null; then
-      _lock_taken=1
-    fi
+    # ⛔ OWNERSHIP IS DECIDED BY THE GATE, NOT BY A SECOND READ OF THE RECORD (#4381, review cycles 1+2).
+    # The gate above is the kernel `open(O_WRONLY|O_CREAT|O_EXCL)`, so it admits exactly one peer running
+    # THIS version; `mkdir` then materializes the directory. Nothing further is consulted, and that is a
+    # deliberate removal rather than an omission -- this block used to re-read `$LOCKPID` and demote if it
+    # did not name `$$`, and BOTH shapes of that read were measured to break the floor:
+    #   * the winner's read landing in the microseconds a straddling contender leaves `$LOCKPID` absent
+    #     (it renames the record aside and restores it a few instructions later) made the legitimate winner
+    #     think it had lost, and it exited 0 BEFORE the trap existed: 0 heartbeats plus a directory nobody
+    #     released, so the next tick stalled on the 10-minute dead bound;
+    #   * re-asserting with `set -C` on an empty read only moves that window: a pending restore can land
+    #     between the read and the re-assert, `EEXIST` against a record that is our own or a dead one, and
+    #     the same 0-heartbeat-plus-stranded-lock state follows. A third read would inherit a fourth
+    #     window -- `$LOCKPID` is not a stable predicate while any contender may move and restore it.
+    # WHAT THAT READ WAS FOR, and what the residual is (stated, not implied): a LEGACY pre-fix instance that
+    # wins `mkdir` first writes its record unconditionally afterwards, and this pass would then send too.
+    # That needs `mkdir` to report SUCCESS over an existing directory -- on an honest `mkdir` this pass
+    # lands in the `else` arm below and yields -- so it is reachable only on a box whose `mkdir` lies, where
+    # the pre-fix instance is itself sending duplicates, and only for the seconds of a farm swap. A window
+    # that trades a duplicate HEARTBEAT on a broken box against a stalled floor on every box is not a trade
+    # this file makes: the gate is the authority, and it is the only thing that cannot be moved aside.
+    _lock_taken=1
   else
     # `$LOCK` already exists. Two sources, not one: a LEGACY pre-fix instance's directory, and — among
     # peers of THIS version — a reclaim restore (`mv "$LOCK.doomed.$$" "$LOCK"`) that put a directory
