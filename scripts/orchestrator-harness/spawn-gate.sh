@@ -4494,6 +4494,10 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
       # ⛔ NOT `return 0`: this function GOES ON TO START THE AGENT. An early return here would exempt
       # the worker by never spawning it — the suite caught it (`rc=0` with an empty pi log) on the first
       # run of the evidence arm, which is why that arm asserts the spawn and not only the code.
+    elif [ "${KIND:-}" = "prfix" ] && case "${TAG:-}" in stallfix-*) true ;; *) false ;; esac \
+         && [ -f "${O:-${HOME:-}/orchestrator}/state/drain-stall" ] \
+         && case "${prompt:-}" in "${O:-${HOME:-}/orchestrator}"/state/briefs/stall-fix-*.md) true ;; *) false ;; esac; then
+      echo "[land-backlog] EXEMPT $label: KIND=prfix verified drain-stall diagnosis (${TAG}, drain-stall active) exists to unblock LAND-BACKLOG — exempt" >> "$log"
     elif [ "${KIND:-}" = "prfix" ]; then
       # ⛔ AN UNPROVABLE CLAIM IS MEASURED, NOT HELD (review cycle 5, P2-2). It used to refuse outright,
       # which meant that on a repo UNDER its ceiling — where the identical `bg` spawn runs — a gh hiccup
