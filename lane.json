@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-2.kbg-agent-infra-4455-1797031689-p1658233-04348d63",
+  "_sha": "7f6b22005a07385bb94fe1e54de4fbd88e6c90f8",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/agent-infra-4455.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/4455-public-repo-skill-routing"
+    },
+    {
+      "kind": "sha",
+      "value": "8c299385f05dd5806c01772f67265faf547e855b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/wt-agent-infra-4455"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 978,
+  "ended_at": 1797032667,
+  "exit_code": 0,
+  "heartbeat_at": 1797032667,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-agent-infra-4455-1797031689-p1658233-04348d63",
+  "lease_until": 1797069267,
+  "pid": 1658233,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797031689,
+  "state": "DONE",
+  "tag": "agent-infra-4455",
+  "worktree": "/home/cmux/wt-agent-infra-4455"
+}
