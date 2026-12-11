@@ -56,11 +56,14 @@ if [ "$NAME" = "--status" ]; then
   ENDNOTE=""
   if [ -f "$D/$NAME.end" ]; then
     ENDNOTE="$(awk -F= '
-      /^tree=/{t=$2} /^rescue=/{r=$2} /^ref=/{f=$2} /^unpushed=/{u=$2}
-      END{ if (t=="" && r=="") exit
-           s = " end: tree=" t " rescue=" r
+      /^tree=/{t=$2} /^rescue=/{r=$2} /^ref=/{f=$2} /^unpushed=/{u=$2} /^signal=/{sig=$2} /^transport=/{tr=$2}
+      END{ if (t=="" && r=="" && sig=="" && tr=="") exit
+           s = " end:"
+           if (t != "" || r != "") s = s " tree=" t " rescue=" r
            if (f != "") s = s " (" f ")"
            if (u != "" && u != "0") s = s " unpushed=" u
+           if (sig != "") s = s " signal=" sig
+           if (tr != "") s = s " transport=" tr
            print s }' "$D/$NAME.end" 2>/dev/null)"
   fi
   # ⛔ LIVENESS IS NOT %CPU. `%CPU == 0` means WAITING, not finished — a lane blocked in a long tool
@@ -125,6 +128,11 @@ else
 fi
 command -v run_agent >/dev/null 2>&1 \
   || { echo "nonblocking-dispatch.sh: spawn-gate.sh is stale (no run_agent) — refusing to start an ungated worker" >&2; exit 78; }
+# #4368: propagate harness checkout to lane_registry.py (never $WT/$PWD).
+if [ -z "${LANE_REGISTRY_REPO:-}" ]; then
+  _lrr="${HARNESS_REPO:-${AGENT_INFRA_PATH:-}}"
+  [ -n "$_lrr" ] && export LANE_REGISTRY_REPO="$_lrr"
+fi
 
 # ⛔ THE BACKSTOP DEFAULT IS RESOLVED HERE BECAUSE IT LIVES IN spawn-gate.sh, WHICH IS SOURCED ABOVE
 # (agent-infra#2888). An OMITTED timeout takes the one default; an EXPLICIT non-numeric one is still a
@@ -354,6 +362,30 @@ cd "$WT" || exit 2
 # the caller believes it returned. run_agent writes everything it has to say to "$LOG", so
 # nothing is lost by closing these.
 ( trap '' HUP
+  _NB_OWNER_BASHPID="${BASHPID:-}"
+  _NB_OWNER_SUBSHELL="${BASH_SUBSHELL:-0}"
+  _nb_is_owner_shell() {
+    if [ -n "${_NB_OWNER_BASHPID:-}" ] && [ -n "${BASHPID:-}" ]; then
+      [ "$BASHPID" = "$_NB_OWNER_BASHPID" ]
+      return $?
+    fi
+    [ "${BASH_SUBSHELL:-0}" -eq "${_NB_OWNER_SUBSHELL:-0}" ]
+  }
+  _nb_term() {
+    local _rc="${1:-143}" _sig="${2:-TERM}"
+    _nb_is_owner_shell || { trap - TERM INT; exit "$_rc"; }
+    trap - TERM INT
+    if declare -F run_agent_terminate >/dev/null 2>&1; then
+      run_agent_terminate "$_rc" "signal:$_sig"
+    fi
+    printf 'rc=%s\ncap=%s\ntree=%s\nrescue=%s\nref=%s\nunpushed=%s\nsignal=%s\n' \
+      "$_rc" "${AGENT_CAP_HIT:-0}" "${LANE_END_TREE:-}" "${LANE_END_RESCUE:-}" \
+      "${LANE_END_REF:-}" "${LANE_END_UNPUSHED:-0}" "$_sig" > "$ENDF"
+    echo "$_rc" > "$RC"
+    exit "$_rc"
+  }
+  trap '_nb_term 143 TERM' TERM
+  trap '_nb_term 130 INT' INT
   # ⛔ RESOLVED BY UNION (#2045 rebase): main's `exec` redirection (see the block above) is kept
   # here, inside the PR's cap-marker block. Every write below is explicitly redirected to a
   # file, so closing these fds loses nothing.

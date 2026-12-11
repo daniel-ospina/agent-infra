@@ -72,6 +72,12 @@ esac
 # shell variable it cannot see makes its refusal say "untagged" about the very item it just refused.
 # An operator reading "[pi-gate] REFUSED … item NOT started: <x>" must be able to name the lane.
 KIND=lane; TAG="$N"; export KIND TAG
+# #4368: propagate the harness checkout to lane_registry.py so lanes launched inside target repos
+# never fall through to cwd(UNSHARED). Never fall back to $REPO or $PWD.
+if [ -z "${LANE_REGISTRY_REPO:-}" ]; then
+  _lrr="${HARNESS_REPO:-${AGENT_INFRA_PATH:-}}"
+  [ -n "$_lrr" ] && export LANE_REGISTRY_REPO="$_lrr"
+fi
 # `$O/state` joins `$O/logs`: the capacity-transfer ledger (agent-infra#1909) lives there.
 O="${O:-$HOME/orchestrator}"; mkdir -p "$O/logs" "$O/state"
 export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
@@ -423,6 +429,7 @@ lane_exit_cleanup() {
 # nothing else will write the terminal line: `died reason=signal:<SIG>` is the lane's record that it did
 # not end, it was ended — which is the fact a log that simply stops cannot carry.
 lane_terminate() { # <exit-status> <signal>
+  lane_trap_is_owner_shell || { trap - EXIT INT TERM HUP; exit "${1:-1}"; }
   trap - EXIT INT TERM HUP
   # ⛔ THE STATUS IS RECORDED BEFORE THE LINE IS WRITTEN, and the order is the point (review P1): the
   # EXIT trap — the only other writer of `LANE_LAST_STATUS` — was just CLEARED, so a line written from
@@ -431,6 +438,9 @@ lane_terminate() { # <exit-status> <signal>
   # killed lane from a clean one disagreed with the exit status, on the fleet's most common death path.
   LANE_LAST_STATUS="${1:-1}"
   lane_outcome died "signal:${2:-?}"
+  if declare -F run_agent_terminate >/dev/null 2>&1; then
+    run_agent_terminate "${1:-1}" "signal:${2:-?}"
+  fi
   if [ "${LANE_CLEANUP_DISABLED:-0}" != "1" ] && command -v lane_exit_cleanup >/dev/null 2>&1; then
     lane_exit_cleanup
   fi

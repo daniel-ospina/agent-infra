@@ -2593,6 +2593,10 @@ seed_and_stamp() {
     chmod +x "$_tmp"     || { rm -f "$_tmp"; die "cannot chmod $(basename "$_dst")"; }
     mv -f "$_tmp" "$_dst" || { rm -f "$_tmp"; die "cannot install $_dst into $O"; }
   }
+  # ── the lane-state registry helper (#2833 Track 1 / #4368) ────────────────────────────────────
+  if [ -f "$HARNESS/lane_registry.py" ]; then
+    seed_one "$HARNESS/lane_registry.py" "$O/lane_registry.py"
+  fi
   # ── the gh-limit layer (#1988) ────────────────────────────────────────────────────────────────
   # Four boxes act as ONE GitHub account, so an unserialised, un-backoff'd box spends everyone's
   # quota. The layer is a `gh` shim on the controller's PATH plus the ONE python helper the Mac
@@ -3870,6 +3874,9 @@ cmd_start() {
     [ -n "${!v}" ] || continue
     safe_argv "${!v}" || die "\$$v must not contain a quote or shell metacharacter: ${!v}"
   done
+  if [ -n "${LANE_REGISTRY_REPO:-}" ]; then
+    safe_argv "$LANE_REGISTRY_REPO" || die "\$LANE_REGISTRY_REPO must not contain a quote or shell metacharacter: $LANE_REGISTRY_REPO"
+  fi
   # ── the QUEUE's repo is the CHECKOUT's remote (agent-infra#1901) ─────────────────────────────
   # A cell whose queue and checkout name different repos must not start at all, and the `has-session`
   # branch below is NOT a licence to bless it: on the measured cell a controller was ALREADY RUNNING,
@@ -4336,6 +4343,9 @@ cmd_start() {
     mkdir -p "$ROLES_DIR" 2>/dev/null && : > "$ROLES_DIR/.desired" 2>/dev/null || log_line "warn: could not record the desired running state at $ROLES_DIR/.desired"
     export HOME="$CELL_HOME" CELL_HOME O REPO OR SCOPE ENV_FILE SESSION
     export HARNESS_REPO HARNESS_REF HARNESS_PIN_DIR HARNESS_PIN_FILE HARNESS_MATERIALISER="${SUP_SELF:-}"
+    if [ -z "${LANE_REGISTRY_REPO:-}" ] && [ -n "${HARNESS_REPO:-}" ]; then
+      export LANE_REGISTRY_REPO="$HARNESS_REPO"
+    fi
     # ⛔ AND THE GLOBAL REPO IS DROPPED ON THIS PATH TOO (review P1 round 18, #2402). The tmux path below
     # unsets it inside its command string, and the doctor's string unsets its own copy — this branch had
     # neither, so a `keys.env` carrying `GH_REPO=` (which `set -a; . "$ENV_FILE"` exports into THIS process)
@@ -4386,7 +4396,7 @@ cmd_start() {
   # ⛔ THE SESSION IS SERVED THE TMUX SERVER'S ENV, NOT THIS SHELL'S — so the `unset` cannot be done
   # here and must be part of the string, exactly like every other value below.
   tmux new-session -d -s "$SESSION" -c "$HARNESS" \
-    "set -a; [ ! -f '$ENV_FILE' ] || . '$ENV_FILE'; set +a; unset GH_REPO; PATH='$O/gh-rest':'$O/gh-limit':\"\$PATH\" HOME='$CELL_HOME' CELL_HOME='$CELL_HOME' REPO='$REPO' O='$O' OR='$OR' SCOPE='$SCOPE' HARNESS_REPO='$HARNESS_REPO' HARNESS_REF='$HARNESS_REF' HARNESS_PIN_DIR='$HARNESS_PIN_DIR' HARNESS_PIN_FILE='$HARNESS_PIN_FILE' HARNESS_MATERIALISER='${SUP_SELF:-}' bash '$HARNESS/orch-loop.sh' 2>&1 | tee -a '$O/logs/controller.log'"
+    "set -a; [ ! -f '$ENV_FILE' ] || . '$ENV_FILE'; set +a; unset GH_REPO; PATH='$O/gh-rest':'$O/gh-limit':\"\$PATH\" HOME='$CELL_HOME' CELL_HOME='$CELL_HOME' REPO='$REPO' O='$O' OR='$OR' SCOPE='$SCOPE' HARNESS_REPO='$HARNESS_REPO' LANE_REGISTRY_REPO='${LANE_REGISTRY_REPO:-$HARNESS_REPO}' HARNESS_REF='$HARNESS_REF' HARNESS_PIN_DIR='$HARNESS_PIN_DIR' HARNESS_PIN_FILE='$HARNESS_PIN_FILE' HARNESS_MATERIALISER='${SUP_SELF:-}' bash '$HARNESS/orch-loop.sh' 2>&1 | tee -a '$O/logs/controller.log'"
   sleep 3
   if tmux has-session -t "$SESSION" 2>/dev/null; then
     log_line "controller started (tmux '$SESSION'), state=$O"

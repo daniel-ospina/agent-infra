@@ -1097,6 +1097,14 @@ wt_launcher_env() {
   else
     printf '; unset O_WORK'
   fi
+  # #4368: propagate LANE_REGISTRY_REPO (both directions on tmux, matching O_WORK) so workers
+  # launched inside target repos always push refs/lanes/* to the shared harness registry.
+  local _lrr="${LANE_REGISTRY_REPO:-${HARNESS_REPO:-${AGENT_INFRA_PATH:-}}}"
+  if [ -n "$_lrr" ]; then
+    printf '; export LANE_REGISTRY_REPO=%s' "$(wt_q "$_lrr")"
+  else
+    printf '; unset LANE_REGISTRY_REPO'
+  fi
   # ⛔ A BLANK VALUE IS NOT A CREDENTIAL, AND THE CLEAR MUST SEE WHAT THE SOURCE WROTE (P1 review
   # finding, 2026-10-23, MEASURED): the pre-source clear could not, so a `keys.env` re-introducing
   # `GH_TOKEN='   '` survived on every arm whose post-source check did not fire. Both names, because gh
@@ -2027,11 +2035,16 @@ wt_uv_env_lines() {
 }
 
 wt_env_snapshot() { # <name> -> prints the path
-  local dir f
+  local dir f _lrr
   dir="$(wt_dir)"; mkdir -p "$dir" 2>/dev/null || return 1
   f="$dir/env-$1.sh"
+  _lrr="${LANE_REGISTRY_REPO:-${HARNESS_REPO:-${AGENT_INFRA_PATH:-}}}"
   ( umask 077
-    { export -p; printf 'export O=%s\n' "$(wt_q "${O:-}")"; wt_uv_env_lines; } > "$f" ) 2>/dev/null || return 1
+    { export -p
+      printf 'export O=%s\n' "$(wt_q "${O:-}")"
+      [ -n "$_lrr" ] && printf 'export LANE_REGISTRY_REPO=%s\n' "$(wt_q "$_lrr")"
+      wt_uv_env_lines
+    } > "$f" ) 2>/dev/null || return 1
   chmod 600 "$f" 2>/dev/null || true
   printf '%s\n' "$f"
 }

@@ -36,6 +36,11 @@ is_limit() { is_num "${1:-}" && [ "${#1}" -le 9 ]; }
 # ⛔ EXPORTED for the same reason as lane.sh: the SPAWN POINT is a child process (#1884), and a
 # refusal that cannot name its item is a log line an operator has to reverse-engineer.
 KIND=fixer; TAG="$PR"; export KIND TAG
+# #4368: propagate harness checkout to lane_registry.py (never $REPO or $PWD).
+if [ -z "${LANE_REGISTRY_REPO:-}" ]; then
+  _lrr="${HARNESS_REPO:-${AGENT_INFRA_PATH:-}}"
+  [ -n "$_lrr" ] && export LANE_REGISTRY_REPO="$_lrr"
+fi
 O="${O:-$HOME/orchestrator}"; mkdir -p "$O/logs" "$O/state"
 # ⛔ THE WORK ROOT, DEFINED BEFORE THE FIRST SCRIPT PATH (#2095, fresh-context review of #3846, P1).
 # The controller exports `O` = its STATE dir and `O_WORK` = the harness root, and the two differ whenever
@@ -835,9 +840,30 @@ release_branch_claim() { # same 20s bound as release_fix_claim, for the same rea
   [ "$rc" -eq 0 ] && [ -n "${BRANCH_TOKEN:-}" ] && claim_branch_forget "$BRANCH_TOKEN"
   return "$rc"
 }
+_FIX_OWNER_BASHPID="${BASHPID:-}"
+_FIX_OWNER_SUBSHELL="${BASH_SUBSHELL:-0}"
+fix_trap_is_owner_shell() {
+  if [ -n "${_FIX_OWNER_BASHPID:-}" ] && [ -n "${BASHPID:-}" ]; then
+    [ "$BASHPID" = "$_FIX_OWNER_BASHPID" ]
+    return $?
+  fi
+  [ "${BASH_SUBSHELL:-0}" -eq "${_FIX_OWNER_SUBSHELL:-0}" ]
+}
+fix_terminate() { # <rc> <signal>
+  fix_trap_is_owner_shell || { trap - EXIT INT TERM HUP; exit "${1:-1}"; }
+  trap - EXIT INT TERM HUP
+  if declare -F run_agent_terminate >/dev/null 2>&1; then
+    run_agent_terminate "${1:-1}" "signal:${2:-?}"
+  fi
+  release_prlock
+  release_fix_claim
+  release_branch_claim
+  exit "${1:-1}"
+}
 trap 'release_prlock; release_fix_claim; release_branch_claim' EXIT
-trap 'exit 143' TERM
-trap 'exit 130' INT
+trap 'fix_terminate 143 TERM' TERM
+trap 'fix_terminate 130 INT' INT
+trap 'fix_terminate 129 HUP' HUP
 # ⛔ `_FIX_MOD_DIR` (the work root) is resolved at the TOP of this file, before the gh shims — see
 # there. `$O` would be the STATE dir on an `ORC_STATE_DIR` instance, where claims.sh does not exist.
 if [ -n "${HEAD:-}" ] && [ -f "${_FIX_MOD_DIR:-$O}/claims.sh" ]; then

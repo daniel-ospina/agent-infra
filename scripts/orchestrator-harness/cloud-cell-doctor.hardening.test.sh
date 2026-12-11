@@ -364,6 +364,7 @@ export MERGE_RETRY_S=3600 CONTROLLER_STALE_S=60
 # stated skip. The registry's OWN behaviour is covered in cloud-cell-doctor.test.sh against a real
 # local store, which is where a network-shaped assertion belongs.
 export DOCTOR_REGISTRY_SYNC=off
+export DOCTOR_LANE_REGISTRY_RECONCILE=off
 mkdir -p "$T/gh" "$T/rail" "$T/sup" "$T/wt" "$T/uv" "$T/stat" "$T/lane-reap"
 
 doc() { # <role> [extra env assignments via env]

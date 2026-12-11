@@ -537,6 +537,7 @@ def test_T13_the_five_questions(box):
     assert payload["oldest_unfinished"]["age_s"] >= 0
     assert payload["measured_at"] > 0
     assert payload["registry_repo_source"] in ("env:LANE_REGISTRY_REPO", "env:AGENT_INFRA_PATH",
+                                               "script:checkout", "env:LANE_REGISTRY_URL",
                                                "cwd(UNSHARED)")
     del now  # the payload's own clock is the measurement; comparing it to a probe clock proved nothing
 
@@ -728,7 +729,7 @@ def test_T18_filters_are_applied_by_the_shared_read_path(box):
     assert running                       # the filtered-out lane really exists
 
 
-def test_T19_a_beat_holds_the_lease_locally_and_only_renews_the_ref_when_needed(box):
+def test_T19_a_beat_holds_the_lease_locally_and_only_renews_the_ref_when_needed(box, monkeypatch):
     """Publishing every beat is one commit + one ref write per lane per minute for no new information.
 
     The lease is what a reader consults, so the ref only has to be renewed before it lapses (half-way);
@@ -753,6 +754,10 @@ def test_T19_a_beat_holds_the_lease_locally_and_only_renews_the_ref_when_needed(
     local = json.loads((box[2] / "state" / "lanes" / ("%s.json" % lane)).read_text())
     assert int(local["heartbeat_at"]) > int(before_local["heartbeat_at"]), (local, before_local)
     assert int(local["lease_until"]) == int(local["heartbeat_at"]) + 600, local
+    # Advance the clock past `start`'s integer second so fast O(1) runs never mint an identical
+    # same-second blob/commit SHA when asserting `--push` republished the ref.
+    next_ts = int(local["heartbeat_at"]) + 2
+    monkeypatch.setattr(mod, "_now", lambda: next_ts)
     assert run(mod, ["beat", "--lane-id", lane, "--push"] + _remote(origin))[0] == 0
     forced = {ref: sha for sha, ref in
               (line.split() for line in subprocess.run(["git", "ls-remote", origin], capture_output=True,
@@ -998,3 +1003,240 @@ def test_T27_the_CLI_normalises_state_exactly_as_the_shared_reader_does(box):
     assert [r["lane_id"] for r in payload["lanes"]] == [lane]
     args = mod.build_parser().parse_args(["list", "--state", " RUNNING "])
     assert args.state == "RUNNING"
+
+
+def test_T28_script_checkout_guard_and_flat_copy(box, tmp_path, monkeypatch):
+    """#4368: `registry_repo()` resolves `script:checkout` inside a real checkout, while a flat
+    deployed copy (e.g. `~/.pi/agent/scripts/lane_registry.py`) NEVER resolves `$HOME/.pi` or `/tmp`."""
+    mod, _origin, _ = box
+    monkeypatch.delenv("LANE_REGISTRY_REPO", raising=False)
+    monkeypatch.delenv("AGENT_INFRA_PATH", raising=False)
+    monkeypatch.delenv("LANE_REGISTRY_URL", raising=False)
+    assert mod.registry_repo_source() == "script:checkout"
+    assert os.path.isdir(os.path.join(mod.registry_repo(), ".git")) or os.path.isfile(
+        os.path.join(mod.registry_repo(), ".git"))
+
+    # Flat deployed copy outside scripts/orchestrator-harness/ must NOT match script:checkout
+    flat_dir = tmp_path / "fake-home" / ".pi" / "agent" / "scripts"
+    flat_dir.mkdir(parents=True)
+    # Even if a fake .git sits two levels up, the 3-part guard requires scripts/orchestrator-harness/lane_registry.py
+    (tmp_path / "fake-home" / ".pi" / ".git").mkdir()
+    flat_script = flat_dir / "lane_registry.py"
+    flat_script.write_text("# stub\n")
+    monkeypatch.setattr(mod, "__file__", str(flat_script))
+    assert mod._script_checkout_root() is None
+    assert mod.registry_repo_source() == "cwd(UNSHARED)"
+
+
+def test_T29_deleted_cwd_survival(box, tmp_path):
+    """#2833 Comment 4: deleting the caller's cwd must NEVER crash `lane_registry.py` or report
+    `127: git not found` — `start`, `beat`, and `done` must all succeed cleanly."""
+    mod, origin, _ = box
+    doomed = tmp_path / "doomed-worktree"
+    doomed.mkdir()
+    saved = os.getcwd()
+    try:
+        os.chdir(doomed)
+        shutil.rmtree(doomed)
+        rc, out, err = run(mod, ["start", "--kind", "lane", "--tag", "cwd"] + _remote(origin))
+        assert rc == 0, (rc, out, err)
+        lane = out.strip()
+        assert lane
+        rc, out, err = run(mod, ["beat", "--lane-id", lane, "--push"] + _remote(origin))
+        assert rc == 0, (rc, out, err)
+        rc, out, err = run(mod, ["done", "--lane-id", lane, "--pr", "99"] + _remote(origin))
+        assert rc == 0, (rc, out, err)
+        assert "git not found" not in err
+        assert "Traceback" not in err
+    finally:
+        os.chdir(saved)
+    assert "refs/lanes/%s" % lane in records_on_refs(origin)
+    rec = json.loads(run(mod, ["show", "--lane-id", lane] + _remote(origin) + ["--json"])[1])
+    assert rec["state"] == "DONE"
+    assert rec["worktree"] is None
+
+
+def test_T30_dual_write_failure_returns_PERSIST_FAILED_7(box, tmp_path, monkeypatch):
+    """When BOTH local witness write AND remote push fail, `_commit` returns `PERSIST_FAILED (7)`
+    (not `LOCAL_ONLY (6)`), `cmd_start` prints EMPTY stdout, and `cmd_beat` local-only returns 7."""
+    mod, origin, _ = box
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("file blocking mkdir")
+    monkeypatch.setenv("LANE_REGISTRY_LOCAL", str(blocker))
+    dead_remote = str(tmp_path / "no-such-remote.git")
+    rc, out, err = run(mod, ["start", "--kind", "lane", "--tag", "fail7", "--remote", dead_remote])
+    assert rc == mod.PERSIST_FAILED, (rc, out, err)
+    assert out.strip() == "", "start must NOT print a handle when nothing was persisted: %r" % out
+
+    # Also verify cmd_beat local-only branch returns PERSIST_FAILED (7) when _write_local fails
+    monkeypatch.setenv("LANE_REGISTRY_LOCAL", str(tmp_path / "state" / "lanes"))
+    lane = start(mod, origin, tag="beat7")
+    monkeypatch.setenv("LANE_REGISTRY_LOCAL", str(blocker))
+    rc, out, err = run(mod, ["beat", "--lane-id", lane] + _remote(origin))
+    assert rc == mod.PERSIST_FAILED, (rc, out, err)
+
+
+def test_T31_unwritable_work_git_temp_bare_fallback(box, tmp_path, monkeypatch):
+    """When `work_git()` is unwritable (not a `.git` working tree), `_push` falls back to a
+    temp bare repo, pushes the shared ref cleanly (rc=0), and removes the temp bare in `finally`."""
+    mod, origin, _ = box
+    blocker = tmp_path / "work-git-blocker"
+    blocker.write_text("not a dir")
+    monkeypatch.setenv("LANE_REGISTRY_GIT", str(blocker))
+    created_temps = []
+    orig_mkdtemp = tempfile.mkdtemp
+
+    def track_mkdtemp(*a, **kw):
+        p = orig_mkdtemp(*a, **kw)
+        if kw.get("prefix") == "lane-registry-work-":
+            created_temps.append(p)
+        return p
+
+    monkeypatch.setattr(tempfile, "mkdtemp", track_mkdtemp)
+    rc, out, err = run(mod, ["start", "--kind", "lane", "--tag", "tmpbare"] + _remote(origin))
+    assert rc == 0, (rc, out, err)
+    assert created_temps, "expected temp bare repo fallback"
+    for p in created_temps:
+        assert not os.path.exists(p), "temp bare repo leaked: %s" % p
+
+
+def test_T32_O1_measure_existing_corrupt_sibling_and_remote_corrupt(box, tmp_path):
+    """O(1) `measure_existing`: immune to corrupt sibling `.json` when remote is unreachable,
+    while still failing closed (`UNMEASURED`) when THIS lane's remote ref is corrupt."""
+    mod, origin, _ = box
+    lane = start(mod, origin, tag="o1")
+    # Poison a sibling local record
+    (tmp_path / "state" / "lanes" / "poisoned-sibling.json").write_text("{not valid json")
+    # Make remote unreachable: measure_existing still reads own_local in O(1)
+    dead = str(tmp_path / "unreachable.git")
+    ok, rec = mod.measure_existing(lane, dead, 5.0)
+    assert ok is True and rec is not None and rec["lane_id"] == lane, (ok, rec)
+    # Poison the lane's OWN remote ref -> fail-closed UNMEASURED (never masked by local)
+    bad_repo = tmp_path / "bad-push.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bad_repo)], check=True)
+    blob = subprocess.check_output(["git", "-C", str(bad_repo), "hash-object", "-w", "--stdin"],
+                                   input=b"NOT-JSON\n").decode().strip()
+    tree = subprocess.check_output(["git", "-C", str(bad_repo), "mktree"],
+                                   input=("100644 blob %s\t%s\n" % (blob, mod.PAYLOAD_PATH)).encode()).decode().strip()
+    env = mod._git_env()
+    commit = subprocess.check_output(["git", "-C", str(bad_repo), "commit-tree", tree],
+                                     input=b"corrupt\n", env=env).decode().strip()
+    subprocess.run(["git", "-C", str(bad_repo), "push", "-q", "--force", origin,
+                    "%s:refs/lanes/%s" % (commit, lane)], check=True, env=env)
+    ok2, rec2 = mod.measure_existing(lane, origin, 5.0)
+    assert ok2 is False and rec2 is None, (ok2, rec2)
+
+
+def test_T33_reconcile_zero_network_cas_dominance_and_idempotency(box, tmp_path):
+    """`reconcile`: zero-network short-circuit on empty `lanes-pending/` (preserving T19),
+    pushes LOCAL_ONLY records with CAS, never overwrites remote terminal with local RUNNING,
+    refuses conflicting terminal records, and is idempotent."""
+    mod, origin, _ = box
+    # 1) Local-only beat does NOT enqueue lanes-pending/, so reconcile short-circuits with 0 network
+    lane = start(mod, origin, tag="rec1")
+    assert run(mod, ["beat", "--lane-id", lane] + _remote(origin))[0] == 0
+    dead = str(tmp_path / "dead-remote.git")
+    rc, out, err = run(mod, ["reconcile", "--remote", dead])
+    assert rc == 0 and "pending=0" in out, (rc, out, err)
+
+    # 2) LOCAL_ONLY start + done during outage -> reconcile pushes DONE and clears pending
+    shutil.rmtree(origin)
+    rc, out, err = run(mod, ["start", "--kind", "lane", "--tag", "rec2"] + _remote(origin))
+    assert rc == mod.LOCAL_ONLY, (rc, out, err)
+    offline_lane = out.strip()
+    assert (tmp_path / "state" / "lanes-pending" / offline_lane).is_file()
+    rc, out, err = run(mod, ["done", "--lane-id", offline_lane, "--pr", "77"] + _remote(origin))
+    assert rc == mod.LOCAL_ONLY, (rc, out, err)
+    subprocess.run(["git", "init", "-q", "--bare", origin], check=True)
+    rc, out, err = run(mod, ["reconcile"] + _remote(origin))
+    assert rc == 0 and "pushed=1" in out, (rc, out, err)
+    assert not (tmp_path / "state" / "lanes-pending" / offline_lane).exists()
+    assert "refs/lanes/%s" % offline_lane in records_on_refs(origin)
+    rec = json.loads(run(mod, ["show", "--lane-id", offline_lane] + _remote(origin) + ["--json"])[1])
+    assert rec["state"] == "DONE", rec
+    # Idempotent repeat run -> pending=0
+    rc, out, err = run(mod, ["reconcile"] + _remote(origin))
+    assert rc == 0 and "pending=0" in out, (rc, out, err)
+
+    # 3) Dominance: stale local RUNNING in lanes-pending NEVER resurrects remote DONE
+    local_file = tmp_path / "state" / "lanes" / ("%s.json" % offline_lane)
+    stale = json.loads(local_file.read_text())
+    stale["state"] = "RUNNING"
+    stale["artifacts"] = []
+    local_file.write_text(json.dumps(stale))
+    (tmp_path / "state" / "lanes-pending" / offline_lane).write_text("1\n")
+    rc, out, err = run(mod, ["reconcile"] + _remote(origin))
+    assert rc == 0 and "skipped_terminal=1" in out and "pushed=0" in out, (rc, out, err)
+    rec2 = json.loads(run(mod, ["show", "--lane-id", offline_lane] + _remote(origin) + ["--json"])[1])
+    assert rec2["state"] == "DONE", rec2
+
+    # 4) Conflicting terminal record (remote DONE vs local FAILED) -> REFUSED (5), never overwritten
+    stale["state"] = "FAILED"
+    stale["reason"] = "conflict-test"
+    local_file.write_text(json.dumps(stale))
+    (tmp_path / "state" / "lanes-pending" / offline_lane).write_text("1\n")
+    rc, out, err = run(mod, ["reconcile"] + _remote(origin))
+    assert rc == mod.REFUSED and "conflict=1" in out, (rc, out, err)
+    rec3 = json.loads(run(mod, ["show", "--lane-id", offline_lane] + _remote(origin) + ["--json"])[1])
+    assert rec3["state"] == "DONE", rec3
+
+
+def test_T34_remote_url_precedence_and_display_redaction(box, monkeypatch):
+    """Explicit `--remote` beats `LANE_REGISTRY_URL`; empty `--remote ""` falls through;
+    `list_payload()` redacts credentials in `LANE_REGISTRY_URL`."""
+    mod, origin, _ = box
+    monkeypatch.setenv("LANE_REGISTRY_URL", "https://tok:secret@example.com/org/repo.git")
+    assert mod._remote_url(origin, 5.0) == origin
+    assert mod._remote_url("", 5.0) == "https://tok:secret@example.com/org/repo.git"
+    assert mod._remote_url(None, 5.0) == "https://tok:secret@example.com/org/repo.git"
+    payload = mod.list_payload("test", [], {}, {"source": "ref"})
+    assert payload["registry_repo"] == "https://example.com/org/repo.git"
+    assert payload["registry_repo_source"] == "env:LANE_REGISTRY_URL"
+    assert "secret" not in json.dumps(payload)
+    # P2 #8: GitError and push errors also redact credentials in LANE_REGISTRY_URL
+    err = mod.GitError(["ls-remote", "https://tok:secret@example.com/org/repo.git"], 128,
+                       "fatal: https://tok:secret@example.com/org/repo.git failed")
+    assert "secret" not in str(err)
+    assert "https://example.com/org/repo.git" in str(err)
+
+
+def test_T35_cas_loser_never_regresses_local_or_poisons_pending(box, tmp_path):
+    """P1 #2/#3: a CAS-rejected beat/start never overwrites local terminal witness or enqueues
+    `lanes-pending/`, and `cmd_start` returns REFUSED (5) with empty stdout on create-only CAS loss."""
+    mod, origin, _ = box
+    lane = start(mod, origin, tag="casrace")
+    # Capture initial remote SHA before finishing
+    ok, rec_before = mod.measure_existing(lane, origin, 5.0)
+    assert ok and rec_before is not None and rec_before.get("_sha")
+    # Now close the lane on remote + local
+    assert run(mod, ["done", "--lane-id", lane, "--pr", "12"] + _remote(origin))[0] == 0
+    # Simulate a stale _commit(RUNNING) using the old expected_sha (CAS loser)
+    stale_running = dict(rec_before)
+    stale_running["state"] = "RUNNING"
+    rc, _detail = mod._commit(stale_running, origin, 5.0, quiet=True, expected_sha=rec_before["_sha"])
+    assert rc == mod.REFUSED, rc
+    # Local witness must STILL be DONE (not regressed to RUNNING) and lanes-pending must be empty
+    local_rec = json.loads((tmp_path / "state" / "lanes" / ("%s.json" % lane)).read_text())
+    assert local_rec["state"] == "DONE", local_rec
+    assert not (tmp_path / "state" / "lanes-pending" / lane).exists()
+    # Create-only CAS loss on _commit(expected_sha="") returns REFUSED and leaves pending empty
+    rc2, _d2 = mod._commit(stale_running, origin, 5.0, quiet=True, expected_sha="")
+    assert rc2 == mod.REFUSED, rc2
+    assert not (tmp_path / "state" / "lanes-pending" / lane).exists()
+
+
+def test_T36_readonly_initialized_work_git_falls_back_to_temp_bare(box, tmp_path):
+    """P2 #5: an ALREADY-initialized `work_git()` whose `objects/` becomes read-only must fall back
+    to a temp bare repo (instead of returning PERSIST_FAILED) and clean it up in `finally`."""
+    mod, origin, _ = box
+    # Initialize work_git first via a normal start
+    lane = start(mod, origin, tag="ro1")
+    obj_dir = os.path.join(mod.work_git(), "objects")
+    os.chmod(obj_dir, 0o555)
+    try:
+        rc, out, err = run(mod, ["done", "--lane-id", lane, "--pr", "88"] + _remote(origin))
+        assert rc == 0, (rc, out, err)
+        rec = json.loads(run(mod, ["show", "--lane-id", lane] + _remote(origin) + ["--json"])[1])
+        assert rec["state"] == "DONE"
+    finally:
+        os.chmod(obj_dir, 0o755)

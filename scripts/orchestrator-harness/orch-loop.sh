@@ -59,6 +59,11 @@ fi
 orc_state_pick "${_HERE_RS:-}" "$_ORC_ENV_O"
 O="$ORC_STATE_RESOLVED"
 ORC_INSTANCE="$(orc_instance_id "$O" "${_HERE_RS:-unknown}")"
+# #4368: propagate harness checkout to lane_registry.py (never $REPO or $PWD).
+if [ -z "${LANE_REGISTRY_REPO:-}" ]; then
+  _lrr="${HARNESS_REPO:-${AGENT_INFRA_PATH:-}}"
+  [ -n "$_lrr" ] && export LANE_REGISTRY_REPO="$_lrr"
+fi
 # ── WHICH TREE THE WORKER SCRIPTS COME FROM (agent-infra#2095, fresh-context review P1) ──────────
 # ⛔ `O` IS NOW THE STATE DIR *AND* IT WAS ALREADY THE HARNESS ROOT, AND THAT WAS COINCIDENTAL. Every
 # module this loop SOURCES has a beside-the-loop fallback (repo-slug.sh, worker-terminal.sh,
