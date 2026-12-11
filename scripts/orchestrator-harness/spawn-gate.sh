@@ -3829,6 +3829,18 @@ AGENT_BRIEF_REFUSED=80
 # did nothing, silently (#1720). Deliberately NOT 78: that is the cannot-verify pair, whose remedy is a
 # verified redeploy, while this one is a re-dispatch with a real PR number (or a route to the issue).
 AGENT_NOT_A_PR_REFUSED=86
+# Box-local deterministic network refusal (#2833 Track 2): preflight confirmed unanimous DNS or TLS
+# failure across all attempts (`why=box-network`). Distinct from 71 (capability hang/extension) so
+# operators see `[network-gate] REFUSED` + `check-network` and peers can cleanly pick up the work.
+AGENT_NETWORK_REFUSED=87
+# In-process preflight reason (`box-network:dns|tls` when 87 fires; empty otherwise).
+AGENT_PREFLIGHT_WHY=""
+# Unified run-scoped transport attribution outputs (#2833 Track 2), computed once after `wait` in
+# `run_agent()` from the bytes written during THIS run only (pre-spawn log offset).
+LANE_TRANSPORT_DEATH=0
+LANE_TRANSPORT_REASON=""
+LANE_TRANSPORT_ROTATIONS=0
+LANE_HYGIENE_STATE=""
 # The CANNOT-VERIFY code (agent-infra#2258), shared with brief-gate.sh's own exit codes and declared
 # here because this file must be able to answer when the helper is MISSING — that is exactly the case
 # where nothing else can supply the constant.
@@ -4162,6 +4174,11 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # The BOUND's verdict is per-invocation for the same reason (see the read-back below): a lane that
   # reads `stalled` because ANOTHER lane's bound fired is worse than reading nothing at all.
   AGENT_BOUND_VERDICT=""
+  AGENT_PREFLIGHT_WHY=""
+  LANE_TRANSPORT_DEATH=0
+  LANE_TRANSPORT_REASON=""
+  LANE_TRANSPORT_ROTATIONS=0
+  LANE_HYGIENE_STATE=""
   # ── THE BRIEF GATE (agent-infra#2258). FIRST, BEFORE the load and disk readings, and the order is
   # the mirror of the disk-before-load ruling below: a brief refusal is DETERMINISTIC. It cannot clear
   # by waiting and it follows the item to any other box, so reporting a load refusal first would send
@@ -4703,26 +4720,27 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
               # pair is identical on that peer. The remedy below is the only correct one, and the code
               # is what makes the readers publish it instead of "repair the box / dispatch elsewhere".
               _pf_remedy="This does NOT clear by waiting and it is NOT a property of this box: the probe REJECTED its own arguments (the usage-error in the line above), which is a helper/consumer VERSION SKEW — the same pair refuses identically on every other box, so do NOT dispatch the item elsewhere. Sync the helper pair with a VERIFIED redeploy: bash scripts/orchestrator-harness/deploy-harness.sh --repo . --o \$O" ;;
+            box-network)
+              _pf_remedy="This does NOT clear by waiting: preflight proved unanimous deterministic DNS/TLS failure on this box. Run 'bash scripts/lib/cell-dns-diag.sh' on this box or yield work to a healthy peer." ;;
             *)  _pf_remedy="This does NOT clear by waiting: the reading above names the refusal." ;;
           esac
           if [ "$_pf_reason" = "no-answer" ]; then
             echo "[capability-gate] WARN $label: the probe RETURNED without an answer (rc=$_pf_rc) — PROCEEDING, because a transient cannot arm a refusal and this is the only shape a transient takes. If lanes on this box stall, the line above is the reading to start from." >> "$log"
           else
             AGENT_STARTED=0
-            # ⛔ THE CODE FOLLOWS THE REMEDY (follow-up review of #2991, P2). `usage` is the one reason
-            # in this block whose cause is the helper pair rather than the box, so it leaves under its
-            # own code and every caller can publish the sync remedy instead of a capacity one.
-            # ⛔ AND A STALE CHECKOUT IS THE SECOND SUCH REASON (this change's review, P1-2). Leaving it
-            # on 71 left the two surfaces publishing CONTRADICTORY instructions for one refusal:
-            # this line said "do NOT assume a peer is current" while `lane.sh` minted a
-            # `capacity-refused-<N>` record whose text is "dispatch the issue to another box" and whose
-            # consumer (`orch-loop.sh::capacity_yield_live`) stood this box down SO A PEER COULD TAKE
-            # IT. In the measured fleet shape — every cell hundreds of commits behind — that is the
-            # circulation this PR exists to stop. Its own code is what makes the readers publish the
-            # checkout remedy instead, exactly as 83 does for a skewed helper pair.
+            AGENT_PREFLIGHT_WHY=""
             case "$_pf_reason" in
               usage)      _pf_code="$AGENT_HARNESS_SKEW_REFUSED" ;;
               stale-code) _pf_code="$AGENT_STALE_CODE_REFUSED" ;;
+              box-network)
+                _pf_code="$AGENT_NETWORK_REFUSED"
+                _pf_net_cls="$(printf '%s\n' "$_pf_line" | sed -n 's/.*net_class=\([a-z0-9_-]*\).*/\1/p')"
+                _pf_net_code="$(printf '%s\n' "$_pf_line" | sed -n 's/.*net_code=\([A-Za-z0-9_:-]*\).*/\1/p')"
+                AGENT_PREFLIGHT_WHY="box-network:${_pf_net_cls:-unknown}"
+                echo "[network-gate] REFUSED $label: LANE_CAPABILITY (why=box-network class=${_pf_net_cls:-unknown} code=${_pf_net_code:-unknown}, exit $_pf_rc, refusal $_pf_code) — no agent was started, so nothing was consumed. $_pf_remedy Override with LANE_PREFLIGHT=0 once an operator has measured it by hand." >> "$log"
+                [ "$was_m" = "1" ] || { [ "$jobctl" = "1" ] && set +m 2>/dev/null; }
+                return "$_pf_code"
+                ;;
               *)          _pf_code="$AGENT_CAPABILITY_REFUSED" ;;
             esac
             echo "[capability-gate] REFUSED $label: LANE_CAPABILITY (exit $_pf_rc, refusal $_pf_code) — no agent was started, so nothing was consumed and no 3300s slot is spent on a box that cannot complete one call and return. $_pf_remedy Override with LANE_PREFLIGHT=0 once an operator has measured it by hand." >> "$log"
@@ -4978,6 +4996,17 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # `_agent_started`) otherwise counted a 71/83 refusal — whose probe takes 5-25 s by design — as a
   # dispatch, which is the false PASS #4047 exists to remove, in the one gate that is slow on purpose.
   echo "[agent] provider=$lane_provider model=$lane_model label=$label" >> "$log"
+  # Capture pre-spawn log byte offset (#2833 Track 2) so transport attribution slices ONLY bytes
+  # written during THIS agent run (zero cross-run contamination on shared/appended logs).
+  LANE_TRANSPORT_DEATH=0
+  LANE_TRANSPORT_REASON=""
+  LANE_TRANSPORT_ROTATIONS=0
+  LANE_HYGIENE_STATE=""
+  local _ra_log_offset=0
+  if [ -f "$log" ]; then
+    _ra_log_offset="$(wc -c < "$log" 2>/dev/null | tr -d ' ')"
+    case "$_ra_log_offset" in ''|*[!0-9]*) _ra_log_offset=0 ;; esac
+  fi
   pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")" >> "$log" 2>&1 < /dev/null &
   pid=$!
   RUN_AGENT_PID="$pid"
@@ -5201,6 +5230,14 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # ⛔ AFTER the cap snapshot and AFTER the walltime row, so a rescue can never delay the kill, and
   # never changes `rc`: a lane's exit status and the fate of its worktree are different facts, and a
   # caller that conflated them would re-run a lane because a PUSH failed.
+  # ── UNIFIED RUN-SCOPED TRANSPORT ATTRIBUTION (#2833 Track 2) ────────────────────────────────
+  # Computed ONCE here from the post-offset log slice (preferring `[http-pool-hygiene] summary`,
+  # falling back to run-scoped counts on SIGKILL/old extension) so lane.sh, fix-one.sh,
+  # nonblocking-dispatch.sh, and lane_registry_end share a single verdict.
+  classify_run_transport "$log" "${_ra_log_offset:-0}" "$rc" "${AGENT_BOUND_VERDICT:-}"
+  if [ "$LANE_TRANSPORT_DEATH" = "1" ]; then
+    echo "[transport] attributed death for $label: reason=$LANE_TRANSPORT_REASON rotations=$LANE_TRANSPORT_ROTATIONS hygiene=$LANE_HYGIENE_STATE rc=$rc" >> "$log"
+  fi
   terminal_wip_rescue "$label" "$rc" "$AGENT_CAP_HIT" "$log"
   # ── THE TERMINAL RECORD (#3382) ───────────────────────────────────────────────────────────────
   # ⛔ LAST, AND DELIBERATELY AFTER EVERY DIAGNOSTIC ABOVE — `AGENT_BOUND_VERDICT` and `AGENT_CAP_HIT` are
@@ -5214,6 +5251,74 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   [ "$_ra_installed_term" = "1" ] && trap - TERM
   [ "$_ra_installed_int" = "1" ] && trap - INT
   return "$rc"
+}
+
+# ── unified run-scoped transport attribution (#2833 Track 2) ────────────────────────────────────
+# classify_run_transport <log> <byte-offset> <rc> [bound-verdict]
+# Sets: LANE_TRANSPORT_DEATH (0|1), LANE_TRANSPORT_REASON, LANE_TRANSPORT_ROTATIONS, LANE_HYGIENE_STATE
+classify_run_transport() {
+  local log="$1" offset="${2:-0}" rc="${3:-0}" bound="${4:-}" min_rot="${LANE_TRANSPORT_MIN_ROTATIONS:-3}" parsed
+  LANE_TRANSPORT_DEATH=0
+  LANE_TRANSPORT_REASON=""
+  LANE_TRANSPORT_ROTATIONS=0
+  LANE_HYGIENE_STATE="absent"
+  [ -r "$log" ] || return 0
+  case "$offset" in ''|*[!0-9]*) offset=0 ;; esac
+  case "$min_rot" in ''|*[!0-9]*|0) min_rot=3 ;; esac
+  parsed="$(tail -c "+$(( offset + 1 ))" "$log" 2>/dev/null | awk -v min_rot="$min_rot" '
+    /\[http-pool-hygiene\] rotated connection pool/ { rot_lines++ }
+    /\[http-pool-hygiene\] transport-error / {
+      c=""; k=""
+      if (match($0, /class=(dns|tls)/)) { c = substr($0, RSTART+6, RLENGTH-6) }
+      if (match($0, /code=[A-Za-z0-9_]+/)) { k = substr($0, RSTART+5, RLENGTH-5) }
+      if (c == "dns") { dns_lines++; last_cls = "dns"; last_code = k; hyg = "active" }
+      else if (c == "tls") { tls_lines++; last_cls = "tls"; last_code = k; hyg = "active" }
+    }
+    /\[http-pool-hygiene\] summary / {
+      has_sum = 1
+      if (match($0, /status=[A-Za-z0-9_-]+/)) { s_stat = substr($0, RSTART+7, RLENGTH-7) }
+      if (match($0, /rotations=[0-9]+/)) { s_rot = substr($0, RSTART+10, RLENGTH-10) + 0 }
+      if (match($0, /dns_errors=[0-9]+/)) { s_dns = substr($0, RSTART+11, RLENGTH-11) + 0 }
+      if (match($0, /tls_errors=[0-9]+/)) { s_tls = substr($0, RSTART+11, RLENGTH-11) + 0 }
+      if (match($0, /last_net_err=[A-Za-z0-9_:-]+/)) { s_err = substr($0, RSTART+13, RLENGTH-13) }
+      if (match($0, /recovered=[01]/)) { s_rec = substr($0, RSTART+10, RLENGTH-10) + 0 }
+    }
+    /\[http-pool-hygiene\] (installed|already-installed|first request intercepted)/ { if (hyg == "") hyg = "active" }
+    /\[http-pool-hygiene\] .*connection-pool hygiene disabled/ { hyg = "disabled" }
+    /\[http-pool-hygiene\] .*undici could not be resolved/ { hyg = "unresolved" }
+    /custom-provider-qwen/ { if (hyg == "") hyg = "bypassed" }
+    END {
+      death = 0; reason = ""
+      if (has_sum) {
+        rot = s_rot + 0; dns = s_dns + 0; tls = s_tls + 0
+        if (s_stat != "") hyg = s_stat
+        combined = rot + dns + tls
+        if (s_rec != 1) {
+          if (dns > 0 && s_err ~ /^dns:/) { death = 1; reason = s_err }
+          else if (tls > 0 && s_err ~ /^tls:/) { death = 1; reason = s_err }
+          else if (dns > 0 && last_cls == "dns") { death = 1; reason = "dns:" (last_code != "" ? last_code : "unknown") }
+          else if (tls > 0 && last_cls == "tls") { death = 1; reason = "tls:" (last_code != "" ? last_code : "unknown") }
+          else if (combined >= min_rot) {
+            death = 1
+            reason = (s_err != "" && s_err != "none") ? s_err : ("pool-churn:" rot)
+          }
+        }
+      } else {
+        rot = rot_lines + 0; dns = dns_lines + 0; tls = tls_lines + 0
+        combined = rot + dns + tls
+        if (dns > 0 && last_cls == "dns") { death = 1; reason = "dns:" (last_code != "" ? last_code : "unknown") }
+        else if (tls > 0 && last_cls == "tls") { death = 1; reason = "tls:" (last_code != "" ? last_code : "unknown") }
+        else if (combined >= min_rot) { death = 1; reason = "pool-churn:" rot }
+      }
+      if (hyg == "") hyg = "absent"
+      printf "%d|%s|%d|%s\n", death, reason, rot, hyg
+    }
+  ' 2>/dev/null)"
+  IFS='|' read -r LANE_TRANSPORT_DEATH LANE_TRANSPORT_REASON LANE_TRANSPORT_ROTATIONS LANE_HYGIENE_STATE <<<"$parsed"
+  case "${LANE_TRANSPORT_DEATH:-0}" in 0|1) ;; *) LANE_TRANSPORT_DEATH=0 ;; esac
+  case "${LANE_TRANSPORT_ROTATIONS:-0}" in ''|*[!0-9]*) LANE_TRANSPORT_ROTATIONS=0 ;; esac
+  [ -n "${LANE_HYGIENE_STATE:-}" ] || LANE_HYGIENE_STATE="absent"
+  return 0
 }
 
 # ── active-run signal teardown (#2833 Track 1) ────────────────────────────────────────────────────
@@ -5413,6 +5518,8 @@ lane_registry_end() {
     why="$reason_override"
   elif [ "${AGENT_STARTED:-0}" != "1" ]; then
     why="agent-never-started:rc=$rc"
+  elif [ "${LANE_TRANSPORT_DEATH:-0}" = "1" ]; then
+    why="transport:${LANE_TRANSPORT_REASON:-unknown}"
   elif [ -n "${AGENT_BOUND_VERDICT:-}" ]; then
     why="bound:$AGENT_BOUND_VERDICT"
   elif [ "${AGENT_CAP_HIT:-0}" = "1" ]; then
