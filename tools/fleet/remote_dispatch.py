@@ -67,6 +67,7 @@ DISPATCH_REFUSALS = {
     84: "pi-gate-memory-refused",
     85: "stale-checkout",
     86: "not-a-pr",
+    87: "network-refused",
 }
 
 # ── the link-refusal transport contract ─────────────────────────────────────────────────────────

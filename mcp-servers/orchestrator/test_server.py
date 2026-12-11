@@ -2388,7 +2388,8 @@ def test_T_lane_dispatch_remote_delegates_with_a_minted_id_and_the_declared_budg
     # the declared wall budget is the one the plan fixes, and it is inside the channel clamp
     assert argv[argv.index("--deadline-s") + 1] == "360"
     assert payload["refusal_vocabulary"]["86"] == "not-a-pr"
-    assert len(payload["refusal_vocabulary"]) == 16
+    assert payload["refusal_vocabulary"]["87"] == "network-refused"
+    assert len(payload["refusal_vocabulary"]) == 17
 
 
 def test_T_lane_dispatch_remote_wrapper_owns_the_ambiguity(tmp_path, monkeypatch):
