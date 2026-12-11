@@ -279,7 +279,10 @@ def test_landability_remote_hmac_record_fallback(monkeypatch, tmp_path):
     (fake_home / ".pi" / "agent" / ".ai-review-gate-key").unlink()
     assert land.read_remote_records(repo, 15845, empty_key_forged, [], head=head) == []
 
-    # End-to-end land.check() wiring: no local record, trusted comment carries signed clean marker -> AT.
+    # Corrupt local record path is preserved when no remote records exist (P3).
+    assert land._select_record(None, "/bad/corrupt.json", [], head, live_diff=diff_h) == (None, "/bad/corrupt.json")
+
+    # End-to-end land.check() wiring: paginated REST comments (with author_association) -> AT.
     monkeypatch.setenv("AI_REVIEW_GATE_KEY", key)
     pr_payload = {
         "state": "OPEN",
@@ -290,14 +293,18 @@ def test_landability_remote_hmac_record_fallback(monkeypatch, tmp_path):
         "headRefName": "fix/remote",
         "baseRefName": "main",
         "body": "plain PR body",
-        "comments": [{"authorAssociation": "OWNER", "body": valid_clean}],
     }
     check_run = json.dumps({"name": "surface-guard", "status": "completed", "conclusion": "success", "id": 1})
+    rest_comment = json.dumps({"author_association": "OWNER", "body": valid_clean})
 
     def fake_gh_text(args, cwd):
         if args[:2] == ["pr", "view"]:
-            assert "body" in args[args.index("--json") + 1] and "comments" in args[args.index("--json") + 1]
+            fields = args[args.index("--json") + 1].split(",")
+            assert "body" in fields and "comments" not in fields
             return 0, json.dumps(pr_payload), ""
+        if args[:1] == ["api"] and "issues/15845/comments" in args[1]:
+            assert "--paginate" in args
+            return 0, rest_comment + "\n", ""
         if args[:1] == ["api"] and "check-runs" in args[1]:
             return 0, check_run + "\n", ""
         raise AssertionError(f"unexpected gh_text: {args}")
@@ -312,3 +319,16 @@ def test_landability_remote_hmac_record_fallback(monkeypatch, tmp_path):
     assert res["binding"] == "AT"
     assert res["verdict"] == "AT"
     assert res["record_file"] == "github-comment:hmac"
+
+    # Fail-closed when paginated comment read errors out.
+    def fake_gh_text_comment_err(args, cwd):
+        if args[:1] == ["api"] and "issues/15845/comments" in args[1]:
+            return 1, "", "502 Bad Gateway"
+        return fake_gh_text(args, cwd)
+
+    monkeypatch.setattr(land, "gh_text", fake_gh_text_comment_err)
+    try:
+        land.check(15845, repo, str(tmp_path), "norm.py")
+        raise AssertionError("expected Failure when comment read fails")
+    except land.Failure as exc:
+        assert "could not read comments" in str(exc)

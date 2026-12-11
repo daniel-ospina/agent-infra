@@ -325,7 +325,8 @@ def read_remote_records(repo, pr, body, comments=None, head="", live_diff=""):
         for c in comments:
             if not isinstance(c, dict):
                 continue
-            if str(c.get("authorAssociation") or "").upper() not in _TRUSTED_ASSOCIATIONS:
+            assoc = str(c.get("authorAssociation") or c.get("author_association") or "").upper()
+            if assoc not in _TRUSTED_ASSOCIATIONS:
                 continue
             comment_recs.extend(_parse_signed_markers(c.get("body") or "", repo, pr, key_b))
     if comment_recs:
@@ -353,7 +354,7 @@ def _select_record(local_rec, local_file, remote_channels, head, live_diff=""):
         if rec is not None:
             all_entries.append((rec, src, False))
     if not all_entries:
-        return None, None
+        return None, local_file
 
     def _pick_tier(tier):
         if not tier:
@@ -644,12 +645,32 @@ def check_state(runs):
     return groups, in_flight, failed, untested, not_tested
 
 
+def fetch_pr_comments(repo, pr, repo_dir):
+    """Paginated REST read of PR issue comments with author_association (never truncates at 100)."""
+    rc, out, err = gh_text(
+        [
+            "api",
+            f"repos/{repo}/issues/{pr}/comments?per_page=100",
+            "--paginate",
+            "--jq",
+            ".[] | {author_association, body}",
+        ],
+        repo_dir,
+    )
+    if rc != 0:
+        raise Failure(
+            f"could not read comments of {repo}#{pr}: "
+            f"{err.strip()[:200] or out.strip()[:200] or 'no stderr'}"
+        )
+    return parse_ndjson(out)
+
+
 def check(pr, repo, repo_dir, normalizer):
     """Answer for one PR. Returns a dict; raises Failure when it cannot answer."""
     rc, out, err = gh_text(
         [
             "pr", "view", str(pr), "--repo", repo,
-            "--json", "state,isDraft,headRefOid,mergeable,mergeStateStatus,headRefName,baseRefName,body,comments",
+            "--json", "state,isDraft,headRefOid,mergeable,mergeStateStatus,headRefName,baseRefName,body",
         ],
         repo_dir,
     )
@@ -708,8 +729,9 @@ def check(pr, repo, repo_dir, normalizer):
             )
         normalized = normalize(raw, normalizer)
         live_diff = hashlib.sha256(normalized).hexdigest() if normalized else ""
+        comments = fetch_pr_comments(repo, pr, repo_dir) if _gate_key() else []
         remote_channels = read_remote_records(
-            repo, pr, d.get("body") or "", d.get("comments") or [], head=head, live_diff=live_diff
+            repo, pr, d.get("body") or "", comments, head=head, live_diff=live_diff
         )
         record, record_file = _select_record(local_rec, local_file, remote_channels, head, live_diff=live_diff)
         # `filter=all` is required: the default is not all, and it has returned
@@ -757,8 +779,9 @@ def check(pr, repo, repo_dir, normalizer):
             base_repointed = live_mb != rec_mb
 
     else:
+        comments = fetch_pr_comments(repo, pr, repo_dir) if _gate_key() else []
         remote_channels = read_remote_records(
-            repo, pr, d.get("body") or "", d.get("comments") or [], head=head, live_diff=""
+            repo, pr, d.get("body") or "", comments, head=head, live_diff=""
         )
         record, record_file = _select_record(local_rec, local_file, remote_channels, head, live_diff="")
 
