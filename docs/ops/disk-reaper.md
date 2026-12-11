@@ -1771,6 +1771,43 @@ when the last run has never happened, and when the pass record's own `rc` is one
 
 ## Tests
 
+### ⛔ BEFORE YOU PUSH — run the portability gate. It is seconds, and it is the gate this file family reddens.
+
+The reaper is cross-platform by contract (macOS launchd unit + Linux systemd unit ship from the same
+script), so the tree's portability detector scans it on every PR. **That gate is not CI-only: it has a
+per-diff form a lane runs in seconds.**
+
+```bash
+PORTABILITY_BASE_REF=origin/main bash scripts/check-portability-traps-changed.sh
+```
+
+Green prints `✅ no NEW cross-platform traps`; a finding names the file, line and portable replacement;
+**rc 2 is a REFUSAL, never a clean run** (an uncomputed diff must not read as "nothing changed").
+
+**Why this is stated here, measured twice on #4377 (and the reason it is not a fourth patch):**
+
+1. `disk-reaper.sh` read the lock owner with a bare `stat -c '%u'` — GNU-only, so on macOS the uid came
+   back empty and the whole `sudo -n` cross-uid escalation was silently Linux-only. Fixed via
+   `box_uid_owner` in `scripts/lib/box.sh`.
+2. That fix's **own new test** (`scripts/disk-reaper-4460.test.sh`) then re-introduced `stat -c` in the
+   negative control asserting the BSD shim rejects it — refused as `stat-c-gnu: baseline=0 live=1`,
+   a **new rule in a new file**, so no grandfathering could absorb it.
+
+`baseline=0` is the tell: a finding in a file this change *created* has no baseline row, so the gate can
+ever be made green by it. **A fresh file is the most likely place for a new trap, because it is where the
+author is writing platform-shaped probes and fixtures.**
+
+The standing rule for this family: **a test for a portability fix must not be written in the GNU spelling
+of the thing it proves.** The #4377 round-3 shape is the model — the BSD-shim control proves (i) `stat`
+on the fake PATH resolves to the shim and (ii) the shim itself rejects `-c`, using no GNU-only option at
+all, which entails the original assertion and is strictly stronger than it.
+
+⛔ And a fixture that needs an OLD timestamp uses arithmetic, not `date -d '<expr>'`:
+`$(( $(date +%s) - 259200 ))` is portable on both userlands, whereas `date -d '3 days ago'` is GNU-only
+and its `|| echo 1` fallback silently asserts "stale" about a 1970 record — a row that passes for the
+wrong reason is not coverage. (`box_epoch_to_iso` is the wrong tool there: it converts epoch -> ISO, and
+the record's `epoch=` field is read as a NUMBER.)
+
 `scripts/disk-reaper-classes.test.sh` covers the two #2542 classes and is **mutation-checked**: each
 case runs twice, once against the real owner (must pass) and once against a mutant of the same file
 with that case's arm neutered (must fail), so a case that has stopped checking anything says so.

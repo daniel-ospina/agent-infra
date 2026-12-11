@@ -653,6 +653,157 @@ farm_dest_kind() { # <array-name> -> flat | lib | fleet | unknown
     *)           printf 'unknown' ;;
   esac
 }
+# ── THE HARNESS-DIRECTORY CENSUS (agent-infra#4388) ───────────────────────────────────────────────
+# ⛔ THE GAP THIS CLOSES, MEASURED. #4388 merged `scripts/orchestrator-harness/spend-governor.sh` and
+# `docs/ops/spend-governor.md`, and NO farm array declared the tool: `grep -c spend-governor
+# pi-bootstrap/setup.sh` was 0, so no farm ever delivered it and `~/.pi/agent/scripts/orchestrator-harness/`
+# held three files. EVERY gate in this repo was green over that:
+#   * `check-farm-drift.sh` grades the files the farm DECLARES against the deployed tree. A name in no
+#     array is not graded at all, so an unshipped tool reads as "nothing to compare" — the
+#     absence-is-not-evidence class, one level up from the one that file documents;
+#   * the exec-site derivation below only reaches a producer some FARMED consumer EXECS, and this tool
+#     had no callers anywhere (measured: 0 references outside its own three files), so no scan saw it.
+# ⛔ A DIRECTORY-WIDE RULE IS WRONG HERE, and this arm does not implement one. `scripts/orchestrator-harness/`
+# is delivered WHOLESALE to `$O` — by `deploy-mac-orchestrator.sh`'s archive of the directory,
+# `scripts/orchestrator-harness/deploy-harness.sh`, and `pi-bootstrap/cell-install.sh`'s own layout — which
+# is why 81 of its 90 non-test executables are legitimately in NO farm array (`farm_source_dir`'s neighbour
+# prose records the same `$O` surface for `brief-gate.sh`/`capacity.sh`). The farm writes a DIFFERENT
+# destination (`$DEST/scripts/`, the stable path an operator, launchd job or systemd unit types), and only
+# the tools something resolves THERE belong in it. So the population is not derivable from the directory;
+# it is a DECISION per tool. This arm PINS the decision instead of guessing it: every non-test executable
+# is either farm-declared or named below, and both directions are checked, so
+#   * a NEW tool reddens BY NAME until someone decides — the decision #4388 never forced, and
+#   * a name that has since been farmed or deleted reddens as a STALE decision, so the record cannot
+#     outlive its reason (#1899's stale-disclosure rule).
+# ⛔ IT ADDS NO SECOND OPINION ABOUT THE FARM: it reads the SAME arrays through `farm_array_entries`
+# (#1872's one reader) and `farm_source_dir`, and it deploys, copies and grades no bytes — the bytes stay
+# `check-farm-drift.sh`'s question. The one thing it must not be is SILENT, so every FAIL names the file.
+# Format: bare file names in `scripts/orchestrator-harness/`, sorted. Tests are absent by the same rule
+# that keeps them out of every farm array (see `derive_harness_dir_census`).
+# `cell-remote-dispatch.sh` (#4424) is DELIVERED BY the supervisor's harness manifest, not a pi-bootstrap
+# farm: `cloud-cell-supervisor.sh`'s worker list names it (with parallel registrations in
+# `orchestrator-harness/install.sh` and `check-single-source.sh`), and it is SOURCED by `orch-loop.sh`
+# from the same directory (`Sourcing contract: no top-level side effects when sourced`), so it needs no
+# `../lib/` sibling and no `$DEST/scripts/` placement. Same family as `orch-loop.sh`/`worker-terminal.sh`,
+# already pinned below — it landed without a census decision, and #3259 is that class.
+HARNESS_DIR_NOT_FARMED="
+adopt-fix.sh ai-drainer.sh box-status.sh branch-claim-hook.sh branch-claim.sh capacity.sh cell-lane-preflight.sh
+cell-remote-dispatch.sh
+chain-merge.sh check-class.py check-deployed-drift.sh check-port-drift.sh check-single-source.sh ci-queue.sh claim-reaper-pass.sh
+claim-reaper.sh claims.sh controller-state.sh cycle-record.sh deploy-harness.sh disk-floor.sh dispatch-merge.sh
+fix-one.sh fix-push.sh fixture-hermetic.sh gate-policy.sh gh-auth.sh gh-cred.py gh-limit.py
+harness-provenance.sh harness-refresh.sh harness-roles.sh install-drainer-timer.sh install.sh key-gate.sh lander.sh
+lane-artifacts.sh lane-container-reap.sh lane-env.sh lane-exec.sh lane-launch.sh lane-loop.sh lane-merge.sh
+lane-reap.sh lane-report-gate.sh lane.sh launchd-controller.sh launchd-cycle.sh live-ownership.sh mandate-preflight.sh
+media-holders.sh merge-one.sh merge-rate.sh merge-reminder.py merged-not-closed.sh multi-repo-controller.sh nochk-guard.sh
+nochk-resolve.py nonblocking-dispatch.sh orch-loop.sh orch-pin-exec.sh orphaned-harness.sh park-human.sh pi-done-not-exited.py
+pr-owner-liveness.sh pr-sickness.sh pr-state.sh provision-lane-registry.py rail-refusal.sh refresh-candidates.sh repo-authority.sh
+repo-target.sh report.sh reviewer-preflight.sh runner_autoscale.py selftest.sh spawn-gate.sh stall-fix.sh
+uv-env.sh verify-landing-chain.sh worker-terminal.sh wt-lifecycle.sh
+"
+# derive_harness_dir_census <repo-root> -> `scripts/orchestrator-harness/<n>`, one per line, sorted.
+# TESTS ARE NOT MEMBERS: the farm never ships them (`landability.test.sh`/`rail-bg.test.sh` are excluded the
+# same way), so they are not part of this decision either. The exclusion covers the SUITE spellings this
+# directory uses — `*.test.sh`, `test-*.sh` (test-cascade/test-claims/test-crossbox/test-gates),
+# `test_*.py`, `*.test.py` — and nothing else, so a tool that merely mentions "test" must still be decided.
+# BOUNDED on purpose: one directory glob, never a recursive walk (AGENTS.md's Search rule).
+derive_harness_dir_census() { # <repo-root> -> 1 when the directory itself is absent
+  local root="${1:-$ROOT}" d f
+  d="$root/scripts/orchestrator-harness"
+  [ -d "$d" ] || return 1
+  for f in "$d"/*.sh "$d"/*.py; do
+    [ -f "$f" ] || continue
+    case "${f##*/}" in *.test.sh|test-*.sh|test_*.py|*.test.py) continue ;; esac
+    printf 'scripts/orchestrator-harness/%s\n' "${f##*/}"
+  done | sort
+  return 0
+}
+# _harness_dir_declared <repo-root> -> `scripts/orchestrator-harness/<n>` ANY farm array delivers, sorted.
+# ONE reader of the arrays and ONE of each array's source dir, so this arm cannot disagree with the producer
+# derivation about what "declared" means: `fleet_srcs` reads `scripts/` (so a `orchestrator-harness/x.sh`
+# entry lands at `scripts/orchestrator-harness/x.sh`) and `mcp_harness_srcs` reads the harness dir itself.
+# ⛔ NO PRODUCER IS PIPED INTO A QUIET `grep` (#841/#864, `scripts/check-no-sigpipe-grep.sh`): under
+# `pipefail` the quiet grep exits at its FIRST match while the producer is still writing, the producer
+# takes SIGPIPE, and the pipeline reports FAILURE — so a check can redden over the thing it did not
+# measure. The filter is a shell `case` (an over-string) and the capture is a variable, never a pipe
+# into `grep -q`. Same assertions, different plumbing.
+_harness_dir_declared() { # <repo-root>
+  local root="${1:-$ROOT}" a src entries line
+  for a in $FARM_ARRAYS; do
+    src="$(farm_source_dir "$a")"
+    entries="$(farm_array_entries "$a" "$root")"
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      case "$src/$line" in
+        scripts/orchestrator-harness/*) printf '%s\n' "$src/$line" ;;
+      esac
+    done <<<"$entries"
+  done | sort -u
+}
+# _harness_not_farmed_pinned <basename> -> 0 when the decision list carries it (whole-word, #1872's idiom:
+# a plain substring match is satisfied by `lane-bound.sh.old`, i.e. by the rename that undelivers it)
+_harness_not_farmed_pinned() { # <basename>
+  local e
+  for e in $HARNESS_DIR_NOT_FARMED; do [ "$e" = "$1" ] && return 0; done
+  return 1
+}
+# check_harness_dir_census <repo-root> [<label>] — both directions, every FAIL naming the file.
+# Always returns 0: the verdict is the FAILURES counter (the suite's idiom), so a probe can run it.
+check_harness_dir_census() { # <repo-root> [<label>]
+  local root="${1:-$ROOT}" label="${2:-run1}"
+  local census declared entry base n_census=0 n_declared=0 n_pinned=0 bad=0
+  if ! census="$(derive_harness_dir_census "$root")"; then
+    fail "$label: there is no scripts/orchestrator-harness/ under $root — a census that cannot be built has verified nothing (#4388)"
+    return 0
+  fi
+  if [ -z "$census" ]; then
+    fail "$label: the harness-dir census came out EMPTY — an empty population is not a clean one (0/0 never reads as clean, #4388)"
+    return 0
+  fi
+  declared="$(_harness_dir_declared "$root")"
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    n_census=$((n_census+1))
+    base="${entry##*/}"
+    if grep -Fxq -- "$entry" <<<"$declared"; then
+      n_declared=$((n_declared+1))
+      # ⛔ ONE DECISION, NOT TWO (#3253/#3374): a name that is farm-declared AND pinned as not-farmed is
+      # the same defect those two issues measured one destination over — two answers to "who delivers
+      # this file". It cannot happen by accident here, so it is checked rather than assumed.
+      if _harness_not_farmed_pinned "$base"; then
+        fail "$label: $base is FARM-DECLARED and also in HARNESS_DIR_NOT_FARMED — delete the pin entry, one decision not two (#3253/#3374)"
+        bad=$((bad+1))
+      fi
+      continue
+    fi
+    if _harness_not_farmed_pinned "$base"; then n_pinned=$((n_pinned+1)); continue; fi
+    # ⛔ NO BACKTICKS IN THIS MESSAGE. A double-quoted string is still a shell string: the first cut of
+    # this line wrapped the two destination names in backticks and the SUITE's own run executed them,
+    # printing a FAIL whose remedy read "(nested for a  sibling,  for a  sibling)" — the shell ate both
+    # commands and the operator got a message with the answer missing (the AGENTS.md commit-message rule,
+    # in a string instead of a heredoc).
+    fail "$label: $base is in scripts/orchestrator-harness/ and in NO farm array — no farm ships it, so a box that resolves it under \$DEST/scripts gets NO SUCH FILE (#4388). Decide: add it to the array whose DESTINATION it needs — fleet_srcs (NESTED) when it resolves a ../lib/ sibling, mcp_harness_srcs (FLAT) when it resolves a sibling in \$DEST/scripts/ — or pin it in HARNESS_DIR_NOT_FARMED saying where it IS delivered"
+    bad=$((bad+1))
+  done <<EOF_CENSUS
+$census
+EOF_CENSUS
+  # STALE DECISION — the other direction. A pinned name that no longer exists is a record outliving its
+  # reason; it must not sit there looking like a decision about a file nobody has.
+  for entry in $HARNESS_DIR_NOT_FARMED; do
+    if ! grep -Fxq -- "scripts/orchestrator-harness/$entry" <<<"$census"; then
+      fail "$label: HARNESS_DIR_NOT_FARMED lists $entry but scripts/orchestrator-harness/$entry does not exist — a decision about a file that is gone is STALE; delete the entry (#1899)"
+      bad=$((bad+1))
+    fi
+  done
+  # ⛔ THE ok: LINE IS GATED ON `bad`, NOT ON THE COUNTS. The first cut of this arm printed
+  # "90 executable(s) = 9 farm-declared + 81 decided-not-farmed, 0 undecided" WHILE the run had just
+  # FAILED over an undecided file — a green summary line over a red verdict, which is the same false-PASS
+  # shape this whole arm exists to remove, reproduced inside it (measured on the bite probe).
+  if [ "$bad" -eq 0 ] && [ "$n_census" -gt 0 ] && [ "$n_declared" -gt 0 ] && [ "$n_pinned" -gt 0 ]; then
+    echo "ok: $label harness-dir census: $n_census executable(s) = $n_declared farm-declared + $n_pinned decided-not-farmed, 0 undecided (#4388)"
+  fi
+  return 0
+}
 # THE DEST-KIND FLOOR: every member of `FARM_ARRAYS` must have a KNOWN destination kind. `delivered_flat`
 # refusing an `unknown` kind keeps it from being a false PASS, but on its own it would make an unmapped
 # array read as `DELIVERED BY NOTHING` — a false BLOCK over a file setup.sh really writes. So the
@@ -708,16 +859,17 @@ script:conflict-rebase.py script:disk-reaper-run.sh script:disk-reaper.sh script
 script:fleet-schedule.py script:goal-state.py script:harness-apply-pass.sh script:heartbeat-loop.sh
 script:install-ci-runner-x64.sh script:install-controller-service.sh script:landing/batch-land.py
 script:lane-actions.py script:lane-bound.sh script:lane-guard.py script:lane-relaunch.py script:lane-route.py
-script:lane-scan-fallback.sh script:lane-status.py script:lane-watchdog.py script:merge-queue.py
-script:objective.py script:orchestrator-heartbeat.sh script:pi-cache-reap.sh
+script:lane-scan-fallback.sh script:lane-status.py script:lane-watchdog.py script:lane_registry.py
+script:merge-queue.py script:objective.py script:orchestrator-heartbeat.sh script:pi-cache-reap.sh
 script:pi-reap-worktrees-launchd.py script:pi-reap-worktrees.sh script:pr-doctor-trigger.py
 script:pr-doctor.py script:pr-repair-loop.sh script:publish-live-workspaces.py script:reap-lane-venvs.sh
 script:record-review.sh script:registry-sync.sh script:repo-slug.sh script:repo-target.sh
 script:runner_autoscale.py script:session-postmortem.sh script:tortoise_graph_client.py
 script:turn-classify.py script:turn-end.py script:undelivered-answers.py script:venv-real-cost.py
 script:watch-truncation.sh script:wip-sweep.sh
-lib:beat-pair.sh lib:bounded.sh lib:cell-home.sh lib:cmux-dispatch-path.sh lib:cmux_payload.py
-lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh lib:pid-identity.sh lib:transcript-patterns.sh
+lib:beat-pair.sh lib:bounded.sh lib:box.sh lib:cell-dns-diag.sh lib:cell-home.sh lib:cmux-dispatch-path.sh
+lib:cmux_payload.py lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh lib:pid-identity.sh
+lib:transcript-patterns.sh
 state:lane-confirm.py state:lane-triage.py state:lane-verdict.py
 foreign:nonblocking-dispatch.sh foreign:orch-loop.sh
 other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh other:orchestrator-harness/capacity.sh
@@ -1712,6 +1864,50 @@ fi
 # "its invocation is unproven" sends the reader to the wrong file.
 check_farm_arrays "$ROOT" "run1"
 check_farm_dest_kinds "run1"
+# #4388 — the harness-directory census: every non-test executable in `scripts/orchestrator-harness/` is
+# farm-declared or pinned as decided-not-farmed, so a merged tool the farm never ships stops being
+# invisible. Repo-side only (arrays + the directory), so it runs once, here.
+check_harness_dir_census "$ROOT" "run1"
+# NON-VACUITY PROBES for that arm, on a SYNTHETIC tree, so the arm is proven able to fail rather than
+# merely present (#3442 rule 3, the inert-assertion class). The FAIL must NAME the file: an arm that
+# reddens without naming what to decide sends the reader to the wrong place.
+PROBE_CENSUS="$TMP/census-probe"
+mkdir -p "$PROBE_CENSUS/scripts/orchestrator-harness" "$PROBE_CENSUS/pi-bootstrap"
+printf 'fleet_srcs=(orchestrator-harness/declared.sh)\n' > "$PROBE_CENSUS/pi-bootstrap/setup.sh"
+: > "$PROBE_CENSUS/scripts/orchestrator-harness/declared.sh"
+: > "$PROBE_CENSUS/scripts/orchestrator-harness/undecided.sh"
+: > "$PROBE_CENSUS/scripts/orchestrator-harness/declared.test.sh"
+# (a) UNDECIDED — a tool in the directory that no array declares. This is #4388's own shape.
+# ⛔ CAPTURE, THEN TEST THE CAPTURE (#841/#864): the probe's output is a PRODUCER like any other, and a
+# pipe into `grep -q` lets that grep exit at its first match and kill the probe with SIGPIPE under
+# `pipefail` — the arm would then read as "did not redden by name" over a probe that reddened.
+probe_out="$(producer_probe_msg check_harness_dir_census "$PROBE_CENSUS" "census-probe-added")"
+if grep -q 'undecided.sh is in scripts/orchestrator-harness/ and in NO farm array' <<<"$probe_out"; then
+  echo "ok: an UNDECLARED harness tool reddens the census arm BY NAME (#4388)"
+else
+  fail "the census arm did NOT redden by name over an undeclared harness tool — it cannot see the #4388 gap"
+fi
+# (b) THE TEST FILE IS NOT A MEMBER — the probe tree carries `declared.test.sh`, and (a) above must have
+# complained about `undecided.sh` ONLY. Asserted so the exclusion cannot quietly widen to real tools.
+probe_out="$(producer_probe_msg check_harness_dir_census "$PROBE_CENSUS" "census-probe-tests")"
+if grep -q 'declared.test.sh' <<<"$probe_out"; then
+  fail "the census arm graded a *.test.sh as a farm decision — tests are not part of the layer, and this arm is a membership test rather than a census"
+else
+  echo "ok: the census arm excludes test suites (*.test.sh) from the decision population (#4388)"
+fi
+# (c) DECIDED-NOT-FARMED MUST BE SILENT — the positive control: pin the undeclared file and require 0.
+if [ "$( HARNESS_DIR_NOT_FARMED="undecided.sh" producer_probe check_harness_dir_census "$PROBE_CENSUS" "census-probe-clean" )" = "0" ]; then
+  echo "ok: a PINNED harness tool passes the census arm (the decision is the remedy, not a red every run)"
+else
+  fail "a pinned harness tool still FAILED the census arm — the arm reddens over a decision that was made, i.e. a false block"
+fi
+# (d) STALE DECISION — a pinned name that is not in the directory.
+probe_out="$( HARNESS_DIR_NOT_FARMED="gone.sh undecided.sh" producer_probe_msg check_harness_dir_census "$PROBE_CENSUS" "census-probe-stale" )"
+if grep -q 'gone.sh does not exist' <<<"$probe_out"; then
+  echo "ok: a STALE census decision reddens by name (#1899)"
+else
+  fail "a LISTED name that does not exist did NOT redden the census arm — the decision list can outlive its reason"
+fi
 LANE_PRODUCERS_DERIVED=""
 _ENTRY_ARGS=""
 for _e in $LAUNCHD_ENTRY_PRODUCERS; do _ENTRY_ARGS="$_ENTRY_ARGS scripts/$_e"; done

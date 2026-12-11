@@ -108,6 +108,8 @@ export TEMPLATES_DIR="$T/schedule-templates"
 # brings up would contend with the HOST's own production scheduler (the cell lock is deliberately not
 # scoped to the state dir), so the suite would either fail or silently exercise nothing.
 export FLEET_SCHEDULE_LOCK_ROOT="$T/box-lock"
+# #4414: keep unrelated hermetic fixtures offline/deterministic; dedicated Track 4 case below exercises live cell-dns-diag.sh.
+export DOCTOR_DNS_DIAG=off
 mkdir -p "$TEMPLATES_DIR"
 printf '# fixture: nothing retired\n' > "$TEMPLATES_DIR/RETIRED"
 cat > "$TEMPLATES_DIR/com.test.bringup-schedule.plist" <<PLIST
@@ -406,6 +408,30 @@ git -C "$INFRA" branch -M main
 git -C "$INFRA" remote add origin "$INFRA_ORIGIN"
 git -C "$INFRA" push -q origin main
 export HARNESS_REPO="$INFRA" GIT_STUB_REAL=1
+
+# repin_from_layer_checkout — give the cell home the pin record a PROVISIONED cell really carries.
+#
+# ⛔ WHY THIS EXISTS (#4373). `cell-install.sh --install` now runs the dirty-checkout pre-flight FIRST,
+# and it grades the cell's `state/HARNESS-PIN` against THE CHECKOUT IT INSTALLS FROM: an unresolvable
+# pin is rc=2, which the installer turns into `INSTALL INCOMPLETE` (an unreachable pin is not a clean
+# checkout — that is the false-PASS class #4373 exists to close).
+#
+# This suite's pin is materialised from `$INFRA`, a throwaway repo that stands in for the harness
+# checkout, while the operational layer is installed from the runner's own agent-infra checkout — so
+# the record `check_harness_pin` leaves names a commit NO real checkout can resolve. That pairing
+# cannot occur on a cell: bring-up resolves the pin from `HARNESS_REPO`, defaulting to the very
+# `LAYER_ROOT` it installs the layer from (cloud-cell-bringup.sh, `check_harness_pin`), so a cell's pin
+# is a commit of the checkout that grades it. Where the two DO diverge (another clone of agent-infra,
+# ahead of the layer checkout) the refusal is correct and actionable — the layer would farm
+# behind-pin bytes, which is #4373 itself.
+#
+# So an arm that hands the REAL installer an already-provisioned cell home uses THIS instead of
+# inheriting the fixture repo's sha.
+repin_from_layer_checkout() {
+  mkdir -p "$T/home/.pi/agent/state"
+  printf '%s\n%s\n' "$(git -C "$HERE/.." rev-parse HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    > "$T/home/.pi/agent/state/HARNESS-PIN"
+}
 
 # br <gh-mode> <curl-mode> [extra args…] — run the REAL script with the stub toolchain. Capture rc
 # in BR_RC and combined output in BR_OUT, exactly as cloud-cell-supervisor.test.sh does.
@@ -1272,6 +1298,9 @@ CAPTURE_LINE='capture extension present on a cell: it blocks session_start and c
 mkdir -p "$T/home/.pi/agent/extensions/tortoise-capture"
 echo '// hand-pushed by the test' > "$T/home/.pi/agent/extensions/tortoise-capture/index.ts"
 printf '%s\n' "$TOK_BODY" > "$TOK"
+# This is a REPAIR of an already-provisioned cell, and the repair runs the real installer — so the home
+# carries the pin such a cell carries (see repin_from_layer_checkout).
+repin_from_layer_checkout
 br ok normal --check
 case "$BR_OUT" in
   *"$CAPTURE_LINE"*) ok "--check surfaces the (b) failure verbatim: $CAPTURE_LINE" ;;
@@ -3079,6 +3108,44 @@ if [ -f "$PREFLIGHT" ]; then
 else
   bad "missing $PREFLIGHT — the end-to-end pairing arm cannot run"
 fi
+
+# ── #4414 (Track 4): advisory read-only cell-dns-diag.sh after curl succeeds ────────────────────
+say_case "advisory cell-dns-diag.sh: ok on healthy resolv.conf, WARN-only on 0-nameserver anomaly"
+DNS_OK_CONF="$T/dns-ok.conf"
+DNS_BAD_CONF="$T/dns-bad.conf"
+printf '  nameserver 8.8.8.8 # primary\n' > "$DNS_OK_CONF"
+printf '# empty\nnameserver # comment only\n' > "$DNS_BAD_CONF"
+# Healthy resolv.conf (with indentation & inline comment) + explicit empty HOSTS="" -> ok line logged
+DNS_OK_OUT="$( ( unset DOCTOR_DNS_DIAG; CELL_DNS_DIAG_RESOLV_CONF="$DNS_OK_CONF" CELL_DNS_DIAG_HOSTS="" \
+  bash "$HERE/lib/cell-dns-diag.sh" ) 2>&1 )"; DNS_OK_RC=$?
+[ "$DNS_OK_RC" -eq 0 ] && case "$DNS_OK_OUT" in *"nameservers=1 (8.8.8.8)"*"hosts: skipped"*) true ;; *) false ;; esac \
+  && ok "cell-dns-diag.sh: healthy resolv.conf (indented + inline comment) & empty HOSTS exits 0" \
+  || bad "cell-dns-diag.sh: healthy case failed (rc=$DNS_OK_RC) — $DNS_OK_OUT"
+# 0-nameserver anomaly (including 'nameserver # comment only') -> exits 1 with WARN
+DNS_BAD_OUT="$( ( unset DOCTOR_DNS_DIAG; CELL_DNS_DIAG_RESOLV_CONF="$DNS_BAD_CONF" CELL_DNS_DIAG_HOSTS="" \
+  bash "$HERE/lib/cell-dns-diag.sh" ) 2>&1 )"; DNS_BAD_RC=$?
+[ "$DNS_BAD_RC" -eq 1 ] && case "$DNS_BAD_OUT" in *"WARN"*"nameservers=0"*) true ;; *) false ;; esac \
+  && ok "cell-dns-diag.sh: 0-nameserver resolv.conf exits 1 with WARN nameservers=0" \
+  || bad "cell-dns-diag.sh: 0-nameserver case failed (rc=$DNS_BAD_RC) — $DNS_BAD_OUT"
+# Unreadable resolv.conf -> UNMEASURED, exits 0 (graceful)
+DNS_MISS_OUT="$( ( unset DOCTOR_DNS_DIAG; CELL_DNS_DIAG_RESOLV_CONF="$T/no-such-resolv.conf" CELL_DNS_DIAG_HOSTS=none \
+  bash "$HERE/lib/cell-dns-diag.sh" ) 2>&1 )"; DNS_MISS_RC=$?
+[ "$DNS_MISS_RC" -eq 0 ] && case "$DNS_MISS_OUT" in *"UNMEASURED"*) true ;; *) false ;; esac \
+  && ok "cell-dns-diag.sh: unreadable resolv.conf exits 0 with UNMEASURED" \
+  || bad "cell-dns-diag.sh: unreadable case failed (rc=$DNS_MISS_RC) — $DNS_MISS_OUT"
+# End-to-end check_network in cloud-cell-bringup.sh: WARN-only on anomaly (must NOT fail bring-up)
+DNS_BR_OUT="$( ( unset DOCTOR_DNS_DIAG; CELL_DNS_DIAG_RESOLV_CONF="$DNS_BAD_CONF" CELL_DNS_DIAG_HOSTS=none \
+  PATH="$STUB:$PATH" CURL_STUB_MODE=normal bash -c '
+    BRINGUP_SELF_DIR="'"$HERE"'"
+    ok() { echo "OK: $*"; }
+    warn() { echo "WARN: $*"; }
+    die() { echo "DIE: $*"; exit 1; }
+    eval "$(awk "/^check_network\(\)/,/^}/" "'"$BRINGUP"'")"
+    check_network
+  ' ) 2>&1 )"; DNS_BR_RC=$?
+[ "$DNS_BR_RC" -eq 0 ] && case "$DNS_BR_OUT" in *"OK: network: github.com 200"*"WARN: network dns-diag anomaly (rc=1):"*"nameservers=0"*) true ;; *) false ;; esac \
+  && ok "bringup check_network: emits advisory WARN on dns-diag anomaly without failing bring-up (rc=0)" \
+  || bad "bringup check_network: anomaly handling unexpected (rc=$DNS_BR_RC) — $DNS_BR_OUT"
 
 echo "── Summary ───────────────────────────────────────────────────────"
 echo "  PASS=$PASS FAIL=$FAIL SKIPPED=$SKIP"

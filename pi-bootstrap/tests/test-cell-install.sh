@@ -3889,6 +3889,12 @@ mkdir -p "$FAKE/pi-bootstrap/lib" "$FAKE/scripts/checkout-hygiene" "$FAKE/extens
 # resolver correctly declines $FAKE and falls back to this repo — so the case would install
 # the REAL farm and prove nothing about the floor.
 cp "$ROOT/pi-bootstrap/lib/farm-retire.sh" "$FAKE/pi-bootstrap/lib/farm-retire.sh"
+# …and the dirty-checkout pre-flight (#4373), for the same reason one step earlier: `--install` runs
+# it FIRST, before `install_farms`, so a fake checkout that lacks the lib dies on the pre-flight's
+# FATAL and never reaches the floor this case asserts. The lib is demanded, therefore it is part of
+# the minimal set. It grades `git` state only, and $FAKE is not a checkout (`rev-parse --git-dir`
+# fails), so it reports "nothing to grade" and the floor below is still what decides this case.
+cp "$ROOT/pi-bootstrap/lib/pin-preflight.sh" "$FAKE/pi-bootstrap/lib/pin-preflight.sh"
 printf '# no retirements\n' > "$FAKE/pi-bootstrap/farm-retired.txt"
 cp "$ROOT/scripts/record-review.sh" "$FAKE/scripts/record-review.sh"
 echo "# stub" > "$FAKE/scripts/checkout-hygiene/hub-state-check.sh"

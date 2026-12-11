@@ -36,6 +36,11 @@ is_limit() { is_num "${1:-}" && [ "${#1}" -le 9 ]; }
 # ⛔ EXPORTED for the same reason as lane.sh: the SPAWN POINT is a child process (#1884), and a
 # refusal that cannot name its item is a log line an operator has to reverse-engineer.
 KIND=fixer; TAG="$PR"; export KIND TAG
+# #4368: propagate harness checkout to lane_registry.py (never $REPO or $PWD).
+if [ -z "${LANE_REGISTRY_REPO:-}" ]; then
+  _lrr="${HARNESS_REPO:-${AGENT_INFRA_PATH:-}}"
+  [ -n "$_lrr" ] && export LANE_REGISTRY_REPO="$_lrr"
+fi
 O="${O:-$HOME/orchestrator}"; mkdir -p "$O/logs" "$O/state"
 # ⛔ THE WORK ROOT, DEFINED BEFORE THE FIRST SCRIPT PATH (#2095, fresh-context review of #3846, P1).
 # The controller exports `O` = its STATE dir and `O_WORK` = the harness root, and the two differ whenever
@@ -835,9 +840,30 @@ release_branch_claim() { # same 20s bound as release_fix_claim, for the same rea
   [ "$rc" -eq 0 ] && [ -n "${BRANCH_TOKEN:-}" ] && claim_branch_forget "$BRANCH_TOKEN"
   return "$rc"
 }
+_FIX_OWNER_BASHPID="${BASHPID:-}"
+_FIX_OWNER_SUBSHELL="${BASH_SUBSHELL:-0}"
+fix_trap_is_owner_shell() {
+  if [ -n "${_FIX_OWNER_BASHPID:-}" ] && [ -n "${BASHPID:-}" ]; then
+    [ "$BASHPID" = "$_FIX_OWNER_BASHPID" ]
+    return $?
+  fi
+  [ "${BASH_SUBSHELL:-0}" -eq "${_FIX_OWNER_SUBSHELL:-0}" ]
+}
+fix_terminate() { # <rc> <signal>
+  fix_trap_is_owner_shell || { trap - EXIT INT TERM HUP; exit "${1:-1}"; }
+  trap - EXIT INT TERM HUP
+  if declare -F run_agent_terminate >/dev/null 2>&1; then
+    run_agent_terminate "${1:-1}" "signal:${2:-?}"
+  fi
+  release_prlock
+  release_fix_claim
+  release_branch_claim
+  exit "${1:-1}"
+}
 trap 'release_prlock; release_fix_claim; release_branch_claim' EXIT
-trap 'exit 143' TERM
-trap 'exit 130' INT
+trap 'fix_terminate 143 TERM' TERM
+trap 'fix_terminate 130 INT' INT
+trap 'fix_terminate 129 HUP' HUP
 # ⛔ `_FIX_MOD_DIR` (the work root) is resolved at the TOP of this file, before the gh shims — see
 # there. `$O` would be the STATE dir on an `ORC_STATE_DIR` instance, where claims.sh does not exist.
 if [ -n "${HEAD:-}" ] && [ -f "${_FIX_MOD_DIR:-$O}/claims.sh" ]; then
@@ -1296,6 +1322,7 @@ FIX_DELIVERY_HEADING="$(printf '%s\n' "$FIX_DELIVERY_BRIEF" | head -1)"
 # 2400 s): the same censoring as `prfix`, one kind over. The bound that decides wedged-vs-slow is
 # `lane-bound.sh`'s PROGRESS allowance (45 min, the fleet's own); this argument is only the absolute
 # ceiling, so it takes the ONE default (`LANE_BACKSTOP_S`, spawn-gate.sh) instead of a local literal.
+HEAD_BEFORE="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
 DISK_GATE_PATH="$WT" WIP_PATH="$WT" run_agent "${FIX_TIMEOUT:-$LANE_BACKSTOP_S}" "$L.log" "$L-fixer.txt" "fixer for PR #$PR"
 # ⛔ THE GATE'S OWN CODE, captured immediately. It is the ONLY thing that distinguishes the two
 # refusals below, and `$?` read after any later command would be that command's status (§7.4).
@@ -1367,6 +1394,8 @@ if [ "$AGENT_STARTED" = "0" ]; then
     # Tolerant default for the same $O-skew reason as the codes below: a helper predating the code can
     # never return it, so the arm is inert there and the code falls through as before.
     why="CAPABILITY gate: this box could not complete one model call and RETURN (#2935) — read the [capability-gate] REFUSED line in the log for WHICH reading refused; waiting cannot clear it, so repair the box (installed pi/extension set, provider credential) or dispatch the PR elsewhere. Nothing was consumed"
+  elif [ "$ar" = "${AGENT_NETWORK_REFUSED:-87}" ]; then
+    why="NETWORK gate: preflight proved unanimous deterministic DNS/TLS failure on this box (#2833) — check the [network-gate] REFUSED line in the log and run 'bash scripts/lib/cell-dns-diag.sh', or dispatch the PR to a healthy peer. Nothing was consumed"
   elif [ "$ar" = "${AGENT_FORK_REFUSED:-73}" ]; then
     why="fork gate: this box is out of PROCESSES (agent-infra#2293) — restart or drain the BOX from outside; waiting for load to fall cannot clear it and the box cannot start the retry"
   elif [ "$ar" = "${AGENT_DISK_REFUSED:-77}" ]; then
@@ -1395,6 +1424,60 @@ if [ "$AGENT_STARTED" = "0" ]; then
   # Exit with the gate's OWN code, not a normalised 75: the caller (adopt-fix.sh, an operator) reads
   # it to choose the remedy, and 77 is the only thing that says "this one will not clear by waiting".
   exit "$ar"
+fi
+# ── TRANSPORT-DEATH REFUND & SHORT-CIRCUIT (#2833 Track 2) ─────────────────────────────────────
+# When run_agent attributes a transport death AND the fixer made zero commits (valid 40-hex
+# HEAD_BEFORE == HEAD_AFTER), re-running merge-one.sh would buy a fresh review on an unchanged
+# head. On CTRL=1 with a valid 40-hex HEAD, emit `fixbail-$PR-$HEAD` ONLY (never `fixgate`,
+# preserving [fixgate-refund:begin/end] and routing through `refund_bailed_fixer`), gated by a
+# fail-closed bounded `$O/state/transportrefund-$PR-$HEAD` cap (default 2). On both CTRL=1 and
+# CTRL=0, reap the venv, skip merge-one.sh, and exit guaranteed non-zero (coercing ar=0 -> 1).
+_is_sha40() {
+  case "${1:-}" in
+    [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+if [ "${LANE_TRANSPORT_DEATH:-0}" = "1" ]; then
+  HEAD_AFTER="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
+  if _is_sha40 "${HEAD_BEFORE:-}" && _is_sha40 "${HEAD_AFTER:-}" && [ "$HEAD_BEFORE" = "$HEAD_AFTER" ]; then
+    if [ "${CTRL:-0}" = "1" ] && _is_sha40 "${HEAD:-}"; then
+      _tr_cap="${MAX_TRANSPORT_REFUNDS:-2}"
+      is_limit "$_tr_cap" || _tr_cap=2
+      _tr_file="$O/state/transportrefund-$PR-$HEAD"
+      _tr_bad=0
+      _tr_n=0
+      if [ -e "$_tr_file" ]; then
+        _tr_raw="$(cat "$_tr_file" 2>/dev/null)" || _tr_bad=1
+        if [ "$_tr_bad" = "0" ] && is_limit "$_tr_raw"; then
+          _tr_n="$_tr_raw"
+        else
+          _tr_bad=1
+        fi
+      fi
+      if [ "$_tr_bad" = "1" ]; then
+        echo "[fix $PR] transport-death refund counter $_tr_file unreadable/corrupt — FAIL-CLOSED, NOT refunding at head=${HEAD:0:12}" >> "$L.log"
+      elif [ "$_tr_n" -lt "$_tr_cap" ]; then
+        if printf '%s\n' "$(( _tr_n + 1 ))" > "$_tr_file" 2>/dev/null; then
+          : > "$O/state/fixbail-$PR-$HEAD" 2>/dev/null || true
+          echo "[fix $PR] transport-death (${LANE_TRANSPORT_REASON:-unknown}) at unchanged head=${HEAD:0:12} — recorded fixbail-$PR-$HEAD (transport refund $(( _tr_n + 1 ))/$_tr_cap)" >> "$L.log"
+        else
+          echo "[fix $PR] WARN could not write $_tr_file — FAIL-CLOSED, NOT emitting fixbail" >> "$L.log"
+        fi
+      else
+        echo "[fix $PR] transport-death refund cap reached ($_tr_n/$_tr_cap) at head=${HEAD:0:12} — NOT refunding" >> "$L.log"
+      fi
+    fi
+    echo "[fix $PR] fixer died on transport (${LANE_TRANSPORT_REASON:-unknown}) with no commit (HEAD=$HEAD_BEFORE) — skipping merge chain" >> "$L.log"
+    if [ -n "${CROSS_OWN:-}" ]; then
+      if release_fix_claim >/dev/null 2>&1; then CROSS_OWN=""; fi
+    fi
+    release_prlock
+    reap_lane_venv "$WT" "fix $PR" >> "$L.log" 2>&1
+    _td_rc="${ar:-1}"
+    case "$_td_rc" in ''|0|*[!0-9]*) _td_rc=1 ;; esac
+    exit "$_td_rc"
+  fi
 fi
 echo "[fix $PR] fixer done $(date) — re-running merge chain" >> "$L.log"
 # Release BEFORE the merge chain. If the fixer pushed, merge-one.sh claims the NEW head. If it did

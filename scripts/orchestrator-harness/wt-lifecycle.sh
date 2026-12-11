@@ -4,7 +4,12 @@
 #
 # SOURCED (never executed) by every harness entry point that materialises a lane checkout:
 # `dispatch-merge.sh` (the lane creation site), `lane.sh` (the lane's own exit), `fix-one.sh` and
-# `adopt-fix.sh` (the foreign-branch fixer path).
+# `adopt-fix.sh` (the foreign-branch fixer path), and — since agent-infra#4386 — the cloud-cell receiver
+# `cell-dispatch-recv.sh`, which reuses `wt_disk_admit` (BEFORE `git worktree add`) and `wt_rollback`
+# (after a failed add) so a cell materialises worktrees at the fleet-canonical `<primary>/.worktrees/<name>`
+# under the same disk predicate as every local caller. ⛔ That driver calls these two functions directly
+# rather than `wt_provision`, so the `disk-admission.test.sh` caller census (which walks `wt_provision`
+# sites) is deliberately unaffected.
 #
 # THE DEFECT THIS EXISTS FOR (measured 2026-10-18 on the laptop)
 # --------------------------------------------------------------

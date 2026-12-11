@@ -1252,7 +1252,13 @@ printf 'pid=%s started=%s\n' "$$" "$(date +%s)" >"$T/t28/state/disk-reaper.lock/
 touch -t 202001010000 "$T/t28/state/disk-reaper.lock"
 OUT="$(DISK_REAPER_LOCK_STALE_SECONDS=60 run_reaper --dry-run --repo "$REPO" --only venv 2>&1)"; RC=$?
 assert_eq "$RC" "6" "T28 a LIVE lock holder blocks the pass (exit 6: deferred, the holder is working) even when the lock is ancient"
-assert_contains "$OUT" "another pass holds the lock" "T28 ... and the pass says a live holder is why"
+# ⛔ THE ASSERTED SENTENCE MOVED WITH D1 (#4460), AND THE ROW FOLLOWS THE MESSAGE — not the other way
+# round. The old line said "not running (benign: the other pass is doing this hour's work)"; D1 replaced
+# it because `benign` is the word that stopped anyone noticing five consecutive ticks that never ran,
+# and because "a live pass holds it" is a PROVEN state while "not running" was not. The row's intent —
+# a live holder is the reason, said out loud — is unchanged; only its wording was stale, and a stale
+# string assertion here would have read as "the pass stopped explaining itself".
+assert_contains "$OUT" "another live pass holds the lock" "T28 ... and the pass says a live holder is why"
 assert_file "$T/t28/state/disk-reaper.lock/token" "T28 ... and it did NOT break the live owner's lock"
 assert_absent "$OUT" "removing STALE lock" "T28 ... and never reports a stale reclaim for a live pid"
 # The other half: a DEAD pid past the bound IS reclaimed (the age bound still does its job).
@@ -1529,7 +1535,16 @@ for case39 in "3:1" "4:1" "5:0" "6:0"; do
     OUT="$(STATE39="$T/t39/state" env39 active 2>&1)"; RC=$?
     assert_eq "$RC" "$want" "T39 a record rc=$rrc gives --status rc $want (3/4 fail readiness, 5/6 do not)"
 done
-printf 'epoch=%s\nok=0\nrc=6\nfreed_mb=0\n' "$(date +%s -d '3 days ago' 2>/dev/null || echo 1)" >"$T/t39/state/disk-reaper.status"
+# ⛔ THE STALE-RECORD FIXTURE IS BUILT WITH ARITHMETIC, NOT `date -d` (agent-infra#4377 round 3).
+# `date +%s -d '3 days ago'` is GNU-only: BSD/macOS rejects `-d`, the `|| echo 1` arm then supplied
+# epoch 1, and the row passed for the WRONG REASON — it asserted "stale" about a record dated 1970
+# rather than one dated three days ago, so the 7-day/3-day boundary it names was never actually crossed.
+# ⛔ AND IT IS NOT `box_epoch_to_iso`: that shim converts epoch→ISO, and this record field is consumed
+# as a NUMBER (`int(kv["epoch"])` in tools/fleet/fleet-health.py, `status_field epoch` here), so an ISO
+# string would make the record unreadable instead of stale. `date +%s` is portable on both userlands —
+# the trap is the `-d` EXPRESSION parser, not the epoch read — so the subtraction belongs in the shell.
+# 259200 = 3 * 24 * 60 * 60: three days, which is inside the 7-day staleness bound below.
+printf 'epoch=%s\nok=0\nrc=6\nfreed_mb=0\n' "$(( $(date +%s) - 259200 ))" >"$T/t39/state/disk-reaper.status"
 OUT="$(STATE39="$T/t39/state" env39 active 2>&1)"; RC=$?
 assert_eq "$RC" "1" "T39 a STALE record fails readiness even with a benign rc"
 

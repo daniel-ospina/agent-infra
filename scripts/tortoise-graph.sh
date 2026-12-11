@@ -19,11 +19,50 @@
 #
 # USAGE
 #   tortoise-graph.sh health
-#   tortoise-graph.sh search 'attestation staleness'        # text search (what is already known)
-#   tortoise-graph.sh get <point-id>                        # read one point
-#   tortoise-graph.sh evidence 'MEASURED: …' [--to ID] [--pred supports]
-#   tortoise-graph.sh decision 'DECIDED: …' [--to ID]
+#   tortoise-graph.sh search 'attestation staleness' [--type event]  # text search (what is already known)
+#   tortoise-graph.sh get <point-id> [--type event]                  # read one node (default type: point)
+#   tortoise-graph.sh evidence 'MEASURED: …' [--to ID] [--pred <meaning>]
+#   tortoise-graph.sh decision 'DECIDED: …' [--to OPTION_ID] [--pred selectedIn|consideredIn]
 #   tortoise-graph.sh stats                                 # kind counts
+#
+# FLAGS: `--` ends the flags — everything after it is TEXT, dashes included. A dash-led token that is
+#        not an exact flag is refused (exit 2), never folded into the claim or the query: `-to`,
+#        `---to` and `--prd` used to join the TEXT while the edge was never written, at exit 0.
+#
+# WHAT IT WRITES (tortoise docs/ONTOLOGY.md §5 — the canonical kinds, NOT the verb names):
+#   evidence → a Point with `pointKind: "statement"`, linked with the PREDICATE AS THE RELATION
+#              (any meaning the door folds — supports/refutes/mutually*, addresses/causes/dependsOn/
+#              hasPart/produces — plus the retired `opposes`), `operator=true`, no `semantics` and no
+#              `direction`: the link door derives the mechanism (IMPL/NAND) and the direction from the
+#              meaning itself (§8), so the client has no opinion to get wrong. A meaning §8 gives NO
+#              mechanism (`related`/`transacts`/`ownedBy`/`managedBy`/`realises`/`serves`/`access`) is
+#              refused, not guessed — a structural edge is not a finding. Two of the seven are NOT
+#              writable by the plain-edge door the other five get: `access` carries a QUALIFIER no
+#              generic door can supply, and `transacts` is absent from the writer's own predicate set
+#              (`_VALID_EDGE_PREDICATES`), so both land on a relation RECORD, never on this verb.
+#              `--pred` only
+#              describes the EDGE, so it is inert without `--to` (the point is written unlinked).
+#   decision → an `:Event {eventKind: "decision", status: "live", startedAt}`, linked
+#              `(option)-[:selectedIn]->(decision)` by default (or `--pred consideredIn` for the menu);
+#              ⛔ a `selectedIn` link CONCLUDES the decision: the server stamps `endedAt` as it records
+#              the selection, so omit `--to` to record a decision that has selected nothing yet.
+#              any other STRUCTURAL `--pred` (produces, about*, …) runs `source -> target` — EXCEPT
+#              `performs`/`participatesIn`, which ONTOLOGY §3.5/§3.6 rule `Subject -> Event`; a decision IS an
+#              `:Event`, so those run `--to operand -> decision`, the same direction as the pair.
+#              `--pred` is validated BEFORE anything is written, so a refused call creates NO node:
+#              an EPISTEMIC predicate (supports/refutes/mutuallySupportive/mutuallyExclusive/opposes) is
+#              `REFUSED(DECISION-LINK)` — a reason never hangs off a decision (tortoise#15147 §4) — and
+#              so is a predicate the link door cannot write (e.g. `aboutPoint`, which only the
+#              about-edge writer accepts), because that link would fail AFTER the Event existed — and
+#              so is `references`, whose §3.4 direction is `Source -> Event`: only a SOURCE references,
+#              so this verb (which builds every edge FROM the operand) would store it inverted.
+#              Write that one from the source side: `from_id=<source>, to_id=<decision-event-id>`.
+#              ⛔ AND THIS VERB DOES NOT CHECK ENDPOINT *KINDS*. Direction IS policed (the exceptions
+#              above); kind is not — `decision --pred memberOf --to <subject>` writes
+#              `(decision)-[:memberOf]->(subject)`, a pair no ONTOLOGY §3 row declares, because §3.2
+#              concedes aboutAction's "endpoints are whatever the resolver finds" and §3.6 records the
+#              same boundary for `ownedBy` as an ACCEPTED RESIDUAL ("no code validates endpoint kinds
+#              by semantics … reported, not enforced"). Read §3 for the pair, not this usage text.
 #
 # EXIT CODES: 0 ok · 2 usage · 3 graph unreachable / not configured (NEVER a silent skip) · 4 tool error
 #             (4 also covers a 2xx that carries no result — an empty answer is never read as OK)
