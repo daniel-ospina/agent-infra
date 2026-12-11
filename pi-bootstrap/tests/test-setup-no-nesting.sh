@@ -680,8 +680,15 @@ farm_dest_kind() { # <array-name> -> flat | lib | fleet | unknown
 # `check-farm-drift.sh`'s question. The one thing it must not be is SILENT, so every FAIL names the file.
 # Format: bare file names in `scripts/orchestrator-harness/`, sorted. Tests are absent by the same rule
 # that keeps them out of every farm array (see `derive_harness_dir_census`).
+# `cell-remote-dispatch.sh` (#4424) is DELIVERED BY the supervisor's harness manifest, not a pi-bootstrap
+# farm: `cloud-cell-supervisor.sh`'s worker list names it (with parallel registrations in
+# `orchestrator-harness/install.sh` and `check-single-source.sh`), and it is SOURCED by `orch-loop.sh`
+# from the same directory (`Sourcing contract: no top-level side effects when sourced`), so it needs no
+# `../lib/` sibling and no `$DEST/scripts/` placement. Same family as `orch-loop.sh`/`worker-terminal.sh`,
+# already pinned below — it landed without a census decision, and #3259 is that class.
 HARNESS_DIR_NOT_FARMED="
 adopt-fix.sh ai-drainer.sh box-status.sh branch-claim-hook.sh branch-claim.sh capacity.sh cell-lane-preflight.sh
+cell-remote-dispatch.sh
 chain-merge.sh check-class.py check-deployed-drift.sh check-port-drift.sh check-single-source.sh ci-queue.sh claim-reaper-pass.sh
 claim-reaper.sh claims.sh controller-state.sh cycle-record.sh deploy-harness.sh disk-floor.sh dispatch-merge.sh
 fix-one.sh fix-push.sh fixture-hermetic.sh gate-policy.sh gh-auth.sh gh-cred.py gh-limit.py
