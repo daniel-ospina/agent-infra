@@ -416,6 +416,31 @@ call get -t
 [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \
   && pass "get with a dash-led token is refused (exit 2, no call) instead of reading -t as an ID" \
   || fail "get -t exited $RC and called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s)) — the flag became the ID, so a mistyped flag reads as 'no such node' and exit 0"
+# ⛔ AND THE `--` TERMINATOR MUST WORK ON `get` TOO (review cycle 10). The header tells callers to
+# write `--` to end the flags, and the refusals above tell them the same — but `_id_and_type` had no
+# `--` branch, so `get -- <id>` exited 2 `unknown flag '--'`: the contract the verb publishes was
+# rejected by the verb. A dash-led ID after the terminator is an ID.
+mode ok
+call get -- pt_abc
+[ "$RC" -eq 0 ] && pass "get -- <id> reaches the node — the documented terminator ends the flags on the read verb too" \
+  || fail "get -- pt_abc exited $RC (want 0) with $(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s) — the verb refuses the terminator its own refusals prescribe (stderr: $ERR)"
+[ "$(last_call | cut -f2)" = '{"id": "pt_abc", "type": "point"}' ] \
+  && pass "…and the id after the terminator is the ID — not folded into an unknown flag or dropped" \
+  || fail "get -- pt_abc passed $(last_call | cut -f2) — the terminator consumed or corrupted the id"
+# ⛔ THE TERMINATOR IS TWO DIFFERENT THINGS AND ONLY ONE IS A REFUSAL (review cycle 11). `get <id> --`
+# is a redundant-but-legal spelling (`search x --` is accepted), so refusing it blamed a VALID id for
+# a legal form. `get A -- B` is the dangerous one: the server answers about B while the caller named A
+# — a WRONG ANSWER at exit 0, the false-PASS class. Deleting the branch's guards reddened NOTHING
+# before these two arms (measured: 0 reds of 134, and `get pt_a -- pt_b` read pt_b at exit 0).
+mode ok
+call get pt_abc --
+[ "$RC" -eq 0 ] && pass "a bare TRAILING terminator is a no-op on get — it must not blame a valid id for a legal spelling" \
+  || fail "get pt_abc -- exited $RC (want 0) — a trailing '--' was read as a second id, so the caller is told their correct id is malformed (stderr: $ERR)"
+mode ok
+call get pt_a -- pt_b
+[ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \
+  && pass "a SECOND id after the terminator is refused with no call — the server must never answer about pt_b when the caller named pt_a" \
+  || fail "get pt_a -- pt_b exited $RC and called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s)) — the second id silently replaced the first, i.e. an answer about a node the caller did not ask for"
 
 # ⛔ AN UNPLACEABLE MEANING IS A LOUD REFUSAL, NOT A GUESS: `refute` is a typo, and a client that
 # guesses IMPL writes support for a contradiction. The empty log is the assertion (no node created).
@@ -483,6 +508,17 @@ call decision 'DECIDED: 3 measured things' --pred produces --to pt_out
 wire --relation produces --from-id ev_abc --to-id pt_out --plain
 [ "$WIRE_RC" -eq 0 ] && pass "decision --pred produces links (the decision)-[:produces]->(pt_out) — a structural predicate runs src -> to" \
   || fail "decision --pred produces did not write the src -> to structural edge ($WIRE_WHY) (log: $(tail -1 "$TMP/calls.jsonl"))"
+# ⛔ `performs`/`participatesIn` ARE `Subject -> Event` (§3.5/§3.6), and a decision IS an `:Event` — so
+# they run `--to operand -> decision`, the SAME direction as the decision pair, NOT src -> to. Left in
+# the generic branch they stored the pair INVERTED at exit 0 (`(decision)-[:performs]->(subject)`),
+# and a plain pair edge carries no property, so the pair order IS the fact (review cycle 10).
+for _pred in performs participatesIn; do
+  mode ok
+  call decision "DECIDED: 4 measured things" --pred "$_pred" --to subj_daniel
+  wire --relation "$_pred" --from-id subj_daniel --to-id ev_abc --plain
+  [ "$WIRE_RC" -eq 0 ] && pass "decision --pred $_pred links (subj_daniel)-[:$_pred]->(the decision) — §3.5/§3.6 rule Subject -> Event, and a decision is an Event" \
+    || fail "decision --pred $_pred did not write (subject)-[:$_pred]->(decision) ($WIRE_WHY) — the inverted pair records a decision performing its own actor, at exit 0"
+done
 # ⛔ A PREDICATE THE LINK DOOR CANNOT WRITE MUST BE REFUSED BEFORE THE EVENT EXISTS. `aboutPoint` is
 # valid ONTOLOGY §3.2 vocabulary, but `link_entities`' plain-edge arm validates against `create_edge`'s
 # set, which excludes it — so validating after the write created the decision and THEN failed the

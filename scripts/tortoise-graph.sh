@@ -43,7 +43,9 @@
 #              `(option)-[:selectedIn]->(decision)` by default (or `--pred consideredIn` for the menu);
 #              ⛔ a `selectedIn` link CONCLUDES the decision: the server stamps `endedAt` as it records
 #              the selection, so omit `--to` to record a decision that has selected nothing yet.
-#              any other STRUCTURAL `--pred` (produces, about*, …) runs `source -> target`.
+#              any other STRUCTURAL `--pred` (produces, about*, …) runs `source -> target` — EXCEPT
+#              `performs`/`participatesIn`, which ONTOLOGY §3.5/§3.6 rule `Subject -> Event`; a decision IS an
+#              `:Event`, so those run `--to operand -> decision`, the same direction as the pair.
 #              `--pred` is validated BEFORE anything is written, so a refused call creates NO node:
 #              an EPISTEMIC predicate (supports/refutes/mutuallySupportive/mutuallyExclusive/opposes) is
 #              `REFUSED(DECISION-LINK)` — a reason never hangs off a decision (tortoise#15147 §4) — and

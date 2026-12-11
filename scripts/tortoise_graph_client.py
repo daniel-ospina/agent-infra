@@ -86,6 +86,23 @@ _DECISION_LINK_PREDICATES = frozenset({
     "realises", "serves",
 })
 
+# ⛔ PREDICATES WHOSE TARGET IS THE DECISION EVENT — written `(--to operand) -> (decision)`.
+# Two different families land here for two different reasons, and the generic source→target branch
+# below would write BOTH of them backwards:
+#   * `selectedIn`/`consideredIn` — §3.9's decision pair, plain edges with no properties:
+#     `(option)-[:selectedIn]->(decision)`. The `--to` operand is the OPTION it chose (or weighed),
+#     so the OPERAND is the source and the decision just written is the target.
+#   * `performs`/`participatesIn` — §3.5/§3.6 rule `Subject -> Event` (`ONTOLOGY.md` :208 `performs`,
+#     :221 `participatesIn`, and :120's worked example `(:Subject)-[performs]->(:Event)`). A decision
+#     IS an `:Event` (§4.5), so the rule applies unchanged: `decision --pred performs --to <subject>`
+#     means `(subject)-[:performs]->(decision)`. Left in the generic branch it wrote
+#     `(decision)-[:performs]->(subject)` at exit 0 — the pair INVERTED, and since the plain mint
+#     carries no property, pair order IS the fact (review cycle 10).
+_DECISION_AS_TARGET = frozenset({
+    "selectedIn", "consideredIn",   # §3.9 — the decision pair: option → decision
+    "performs", "participatesIn",   # §3.5/§3.6 — Subject → Event, and a decision is an Event
+})
+
 
 def _unwritable_predicate_reason(pred):
     """WHY this predicate cannot be written by `link_entities` for a decision — accurately.
@@ -612,14 +629,17 @@ def main(argv):
                     "from_id": src,
                     "target_ids": [to], "operator": True,
                 }), to)
-            elif pred in ("selectedIn", "consideredIn"):
-                # ⛔ THE DECISION PREDICATES POINT AT THE DECISION (§3.9, #15147 §4):
-                # `(option)-[:selectedIn]->(decision)`. The source of the edge is therefore the
-                # `--to` OPTION and the target is the decision just written — the OPPOSITE direction
-                # from a finding. A scalar `to_id` is what the served schema offers for a plain
-                # structural edge: `operator`/`semantics`/`direction` belong to the OPERATOR writer
-                # and would write a carrying Point where ONTOLOGY promises "plain edges with no
-                # properties".
+            elif pred in _DECISION_AS_TARGET:
+                # ⛔ THESE PREDICATES POINT AT THE DECISION, whichever family they come from — the
+                # `--to` operand is the SOURCE and the decision just written is the TARGET, the
+                # OPPOSITE direction from a finding. `selectedIn`/`consideredIn` by §3.9 (the
+                # operand is the option it chose / weighed), `performs`/`participatesIn` by
+                # §3.5/§3.6's `Subject -> Event` rule (the operand is the subject, and a decision
+                # is an `:Event`). Both would otherwise be stored INVERTED at exit 0 — see
+                # `_DECISION_AS_TARGET`. A scalar `to_id` is what the served schema offers for a
+                # plain structural edge: `operator`/`semantics`/`direction` belong to the OPERATOR
+                # writer and would write a carrying Point where ONTOLOGY promises "plain edges with
+                # no properties".
                 _link_and_print(tool("tortoise_link_entities", {
                     "relation": pred, "from_id": to, "to_id": src,
                 }), to)
@@ -747,6 +767,27 @@ def _id_and_type(rest):
                 return None
             explicit = True
             i += 2
+        elif rest[i] == "--":
+            # The same terminator `_text_and_type` and the write verbs honour. Without this branch
+            # `get -- <id>` exited 2 `unknown flag '--'` — on the verb whose own refusals tell
+            # callers to write `--` (review cycle 10: the header states the contract, so the parser
+            # must keep it). After the terminator a dash-led token is the ID, not a flag.
+            tail = rest[i + 1:]
+            # ⛔ REFUSE ONLY A SECOND ID, never a bare trailing terminator. `get <id> --` is a NO-OP
+            # here and in `_text_and_type` (`search x --` is fine), so refusing it as "got 'pt_a'"
+            # blamed a VALID id for a legal spelling (measured, review cycle 11) — a false block.
+            # What MUST be refused is `get A -- B`: the server would answer about B while the caller
+            # named A, i.e. a WRONG ANSWER at exit 0. The two ids are kept distinct because only the
+            # second is a false PASS; the trailing form is merely redundant syntax.
+            if len(tail) > 1 or (tail and eid is not None):
+                sys.stderr.write(
+                    "usage: get takes ONE id (got %r)\n"
+                    % " ".join([t for t in [eid] + tail if t is not None])
+                )
+                return None
+            if tail:
+                eid = tail[0]
+            break
         elif rest[i].startswith("-"):
             # An unknown flag must never be folded into the ID — a mistyped flag would then be read
             # as "an id that does not exist", i.e. a not-found answer for a malformed command. The
