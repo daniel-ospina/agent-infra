@@ -22,7 +22,8 @@ classifier shells out to. An **unresolvable read ABSTAINS** (`PID ? (...)`) inst
 reporting a death it cannot witness — and an abstention never SUPPRESSES the quiet/CPU
 suspect ladder, so an unreadable identity can never turn a stale lane into "no suspects".
 """
-import json, os, shutil, subprocess, sys, time, glob
+import json, os, shutil, subprocess, sys, time, glob, hashlib, re
+from datetime import datetime, timezone
 
 # ── the fleet's ONE process-identity rule (#1178) ────────────────────────
 # This module does NOT decide liveness. A Python file cannot source a Bash library, so the
@@ -510,6 +511,17 @@ REAPER_CODES = {
     # script has no `exit 2` path — so no `2` row exists here: an arm that can never be indexed is the
     # "dead arm nobody re-reads" class). 1 is a NAMED failure, so it is not reported as UNRECOGNISED.
     "other":    {0: ("ok", False), 1: ("a pass FAILED (or a usage error — this script has no exit 2)", True)},
+    # lane-container-reap.sh's contract (#3372). ⛔ ITS `6` IS A DEFERRAL, NOT A FAILURE — another pass
+    # holds the overlap lock, so nothing was examined and nothing was removed; alarming on it would red
+    # every busy box once an hour. ⛔ AND IT IS NEVER WRITTEN TO THE STATUS RECORD (see
+    # `lane_container_reap_record`): a deferred tick must not refresh `epoch`, or a WEDGED holder would
+    # look freshly alive for ever while the deferrals piled up. So a `6` seen in the record is an older
+    # pass's last verdict, and it is reported without an alarm.
+    "container": {0: ("ok", False),
+                  2: ("usage error", True),
+                  3: ("fail-closed (docker/ps/worktree/claim-snapshot/bounded-lib unreadable — nothing reaped)", True),
+                  4: ("a container removal FAILED", True),
+                  6: ("deferred (another pass holds the lock)", False)},
 }
 
 
@@ -1007,6 +1019,431 @@ def harness_apply_section():
     return [f"harness apply: {detail}"] if alarm else []
 
 
+# ── the per-lane test-DB container reaper (#3372) ────────────────────────────────────────────────
+# `scripts/orchestrator-harness/lane-container-reap.sh` removes a lane's private test-DB container
+# (`fdb-lane-*`, `*-pg`, `*-fdb`) only when THREE proofs agree, and it writes ONE status record per
+# pass. Measured on the Mac: 51 `fdb-lane-*` containers leaked over 7 days while NOTHING reported
+# either the job's schedule or the accumulating symptom — the script was unscheduled, and on macOS
+# it was silently inert even when run (`date -d` is GNU-only, and launchd's `bash`/`git` is denied
+# under `~/Documents` by TCC). So this section carries TWO INDEPENDENT signals:
+#
+#   1. the PASS RECORD (+ the launchd exit status on a Mac) — did the scheduled pass run, and what
+#      did it decide? A record is what the job says about itself.
+#   2. a LIVE probe for orphaned over-age `fdb-lane-*` containers — what the box actually holds.
+#
+# ⛔ SIGNAL 2 IS NOT REDUNDANT WITH SIGNAL 1, AND THAT IS MEASURED, NOT ASSUMED: a launchd plist can
+# sit unloaded on disk while looking "installed", and the pre-fix reaper exited 0 over 51 containers
+# it had classified `keep` for the wrong reason. A pass record of `ok=1` beside eleven over-age
+# containers is exactly the shape this section exists to render as ONE screen — the job's own claim,
+# and the counts that contradict it.
+LANE_CONTAINER_LABEL = "com.eldato.lane-container-reap"
+FDB_LANE_PREFIX = "fdb-lane-"
+# The pass runs hourly; two missed ticks is a wedge, and a future-dated epoch is as unprovable as an
+# ancient one (the same predicate `disk-reaper.sh --print-status` and `_reaper_is_scheduled` use).
+LANE_CONTAINER_STALE_SECONDS = 7200
+# ⛔ THE SAME AGE FLOOR THE REAPER ITSELF USES (`MIN_AGE`, 4h = the issue-claim TTL ceiling). A probe
+# with a LOOSER bound would alarm on containers the reaper is right to keep; a tighter one would call
+# a healthy box clean. The bound is not re-derived here — it is the reaper's own policy, restated.
+FDB_LANE_MIN_AGE_SECONDS = 14400
+
+
+def _lane_container_reap_status_path():
+    """The pass record's path, through the same seam the scheduled job renders into its environment.
+
+    ⛔ `LANE_CONTAINER_STATUS` IS HONOURED FIRST because the unit/plist pins it absolutely; reading
+    `~/.pi/agent/state` regardless made one record produce two verdicts on a box whose state dir is
+    elsewhere — the defect `_disk_reaper_status_path` already fixed one reader over.
+    """
+    pinned = os.environ.get("LANE_CONTAINER_STATUS")
+    if pinned:
+        return pinned
+    base = os.environ.get("LANE_CONTAINER_STATE_DIR") or os.path.join(
+        os.path.expanduser("~"), ".pi", "agent", "state")
+    return os.path.join(base, "lane-container-reap.status")
+
+
+def _lane_container_schedule_artifacts():
+    """Paths whose EXISTENCE means a scheduler was configured for this job on this box."""
+    home = os.path.expanduser("~")
+    return ("/etc/systemd/system/eldato-lane-container-reap.timer",
+            os.path.join(home, ".config", "systemd", "user", "eldato-lane-container-reap.timer"),
+            os.path.join(home, "Library", "LaunchAgents", LANE_CONTAINER_LABEL + ".plist"))
+
+
+def _lane_container_reap_is_scheduled():
+    """Is a lane-container-reap job installed on this box, or a state dir pinned by env?
+
+    `LANE_CONTAINER_SCHEDULE_ASSERT` is a TEST SEAM (nothing in production sets it) for the same
+    reason as `DISK_REAPER_SCHEDULE_ASSERT`: without it a suite's expectation would depend on whether
+    the runner happens to carry the unit, so the assertion would pass on a dev box and fail on CI.
+    """
+    override = os.environ.get("LANE_CONTAINER_SCHEDULE_ASSERT")
+    if override in ("0", "1"):
+        return override == "1"
+    # A PINNED STATE DIR (or an absolute record path) is itself a statement that this box runs the
+    # job, so the absent-record arm can see it without the caller also pinning the assert seam.
+    if os.environ.get("LANE_CONTAINER_STATE_DIR") or os.environ.get("LANE_CONTAINER_STATUS"):
+        return True
+    return any(os.path.exists(p) for p in _lane_container_schedule_artifacts())
+
+
+def _lane_container_status_kv():
+    """(kv, error) — the pass record as a dict. `kv` is `{}` when nothing could be read."""
+    try:
+        with open(_lane_container_reap_status_path(), encoding="utf-8", errors="replace") as fh:
+            return dict(ln.split("=", 1) for ln in (x.strip() for x in fh) if "=" in ln), None
+    except OSError as exc:                                      # noqa: BLE001
+        return {}, exc
+
+
+def lane_container_reap_record(probe=None):
+    """Return (detail, alarm, kv) for the lane-container-reap pass record.
+
+    The record is `key=value` per line (`epoch`, `at`, `rc`, `ok`, `mode`, `repo`, `candidates`,
+    `removed`, `kept`, `abstained`, `failed`, `watchdog`, `detail`) — the same shape as
+    `disk-reaper.status` and `harness-apply.status`, so an operator reads one vocabulary everywhere.
+
+    ⛔ `rc` 2/3/4 ALARM AND NOTHING ELSE DOES. Those are the three codes that mean the pass did not do
+    its work (a usage error, a fail-closed read, a FAILED removal). `rc=6` is a DEFERRAL — another
+    pass held the lock — and it is NEVER WRITTEN to this record, deliberately: a deferral that
+    refreshed `epoch` would hide a wedged holder's staleness for ever, so the record always describes
+    the last pass that actually ran. Seeing a `6` here means a pre-#3372 record; it is reported, not
+    alarmed (the same call as `disk_reaper_record`'s busy-cell arm).
+
+    ⛔ AN ABSENT RECORD IS AN ALARM ONLY WHERE ONE IS EXPECTED — `docker` installed AND (a schedule
+    artifact exists OR the independent probe found orphaned over-age containers). A box with no
+    docker has no lane containers to reap, and alarming there would be an alarm that can never be
+    cleared by any action.
+
+    `probe` is `overage_fdb_lane_containers()`'s result when the caller already ran it (`None` means
+    "not run"): its `overage` count is what decides the absent-record arm, so the reader does not
+    have to shell out to docker a second time.
+    """
+    path = _lane_container_reap_status_path()
+    kv, err = _lane_container_status_kv()
+    if err is not None:
+        import errno as _errno
+        if err.errno == _errno.ENOENT:
+            # ⛔ THREE DIFFERENT ABSENCES, THREE DIFFERENT VERDICTS. "no docker" is not applicable,
+            # "no schedule and nothing over age" is an unconfigured box, and "a schedule that is not
+            # writing its record" is the silent-failure this section exists to catch.
+            if not shutil.which("docker"):
+                return ("no pass record, and no docker on this box (no lane containers — not applicable)",
+                        False, {})
+            overage = int((probe or {}).get("overage") or 0)
+            if not _lane_container_reap_is_scheduled() and overage == 0:
+                return ("no pass record yet, and no lane-container-reap schedule on this box", False, {})
+            why = []
+            if _lane_container_reap_is_scheduled():
+                why.append("a lane-container-reap schedule IS installed")
+            if overage:
+                why.append(f"{overage} orphaned over-age {FDB_LANE_PREFIX}* container(s) exist")
+            return (f"no pass record at {path} although {' and '.join(why)} — the job is not writing its record",
+                    True, {})
+        return (f"pass record UNREADABLE at {path} ({err}) — this is NOT 'there was nothing to reap'",
+                True, {})
+    # ⛔ THE BOUND IS A CONSTANT, NOT AN UNREADABLE ENV SEAM (the sibling readers carry
+    # `*_STALE_SECONDS` because they had one to get wrong; this one does not). The epoch is the only
+    # field that can be malformed, and it is handled below rather than raising out of `main()`.
+    try:
+        epoch = int(kv.get("epoch", ""))
+        age = int(time.time()) - epoch
+    except (TypeError, ValueError):
+        return (f"record has no readable epoch (rc={kv.get('rc', '?')}) — cannot tell whether "
+                f"lane containers are still being reaped", True, kv)
+    if age < 0 or age > LANE_CONTAINER_STALE_SECONDS:
+        return (f"record is STALE: last pass {age}s ago (bound {LANE_CONTAINER_STALE_SECONDS}s) — "
+                f"the job is scheduled but is not running", True, kv)
+    rc = kv.get("rc", "?")
+    ok = kv.get("ok", "")
+    summary = (f"record ok={ok or '?'} rc={rc} mode={kv.get('mode', '?')} "
+               f"candidates={kv.get('candidates', '?')} removed={kv.get('removed', '?')} "
+               f"kept={kv.get('kept', '?')} abstained={kv.get('abstained', '?')} "
+               f"failed={kv.get('failed', '?')} watchdog={kv.get('watchdog', '?')} "
+               f"detail={kv.get('detail', '?')} age={age}s")
+    code = int(rc) if rc.isdigit() else None
+    meaning, is_alarm = REAPER_CODES["container"].get(
+        code, (f"UNRECOGNISED exit {rc} — treated as broken", True))
+    # ⛔ `rc=0` BESIDE `ok=0` IS A RECORD THAT CONTRADICTS ITSELF, and the exit code is the half a
+    # scheduler sees. Reported as the alarm it is rather than smoothed over by the `0` row.
+    if code == 0 and ok not in ("", "1"):
+        return (f"{summary} — the record declares ok={ok} while exiting 0 (it contradicts itself)", True, kv)
+    return (f"{summary} — {meaning}", bool(is_alarm), kv)
+
+
+def _bounded_run(argv, timeout=15):
+    """(rc, stdout) for one bounded external read; `rc` is None when the probe could not be made.
+
+    ⛔ `None` IS NOT `0`: a timeout, a missing binary or a refused exec is an UNREADABLE READ, and
+    every caller here treats it fail-closed. A macOS cell with no GNU `timeout` was the measured way
+    this class of probe hung instead of answering, so the bound is not optional.
+    """
+    try:
+        cp = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, ""
+    except Exception:                                           # noqa: BLE001
+        return None, ""
+    return cp.returncode, cp.stdout
+
+
+def _parse_docker_created(ts):
+    """A Docker `{{.Created}}` timestamp as epoch seconds, or None when unparseable.
+
+    ⛔ THE FRACTION IS STRIPPED ENTIRELY, AND THAT IS A PYTHON-VERSION BUG, NOT A STYLE CHOICE. Go
+    writes `RFC3339Nano`, whose fractional part has 1–9 digits (`.5Z`, `.12Z`, `.12345Z`,
+    `.123456789Z`). CPython BEFORE 3.11 raises `ValueError` on anything other than exactly 6 digits —
+    and the stock macOS python3 is 3.9, the box this section chiefly serves. `datetime.fromisoformat`
+    then sees a clean `YYYY-MM-DDTHH:MM:SS+00:00` on 3.9 through 3.13 alike. Sub-second precision is
+    worthless against a 4-hour age bound, so nothing is lost by removing it here.
+    """
+    if not ts:
+        return None
+    s = re.sub(r"\.\d+", "", str(ts).strip())
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    # ⛔ A NAIVE TIMESTAMP IS UTC, NOT LOCAL (Docker always reports UTC, and an unset tzinfo makes
+    # `.timestamp()` shift by the host's offset — a 1-hour box would age every container wrongly).
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _lane_container_repo(status_kv=None):
+    """The tortoise checkout whose worktrees own the `fdb-lane-*` containers, or None.
+
+    ⛔ THE FULL ORDER, IN ONE PLACE, because a resolver that MISSES a candidate turns a live lane's
+    container into a permanent false alarm on a healthy box — and one that ACCEPTS a stray directory
+    turns the probe into an alarm that fires every run. The order is `LANE_CONTAINER_REPO` (what the
+    unit/plist pins) → the record's own `repo` → `TORTOISE_REPO`/`TORTOISE_HOME` → `REPO` → the same
+    three installer candidates `_tortoise_repo_resolved()` uses → the Linux cell's `CELL_HOME/tortoise`.
+    """
+    kv = status_kv or {}
+    cands = []
+    env = (os.environ.get("LANE_CONTAINER_REPO") or "").strip()
+    if env:
+        cands.append((env, False))
+    rec_repo = (kv.get("repo") or "").strip()
+    # ⛔ ABSOLUTE + `.git` IN THE RECORD, exactly as the job writes it: a bare `owner/repo` slug is a
+    # different thing entirely (`REPO` is spelled both ways across this fleet), and `git -C` on it
+    # would silently address whatever directory the CWD happens to be.
+    if rec_repo.startswith("/"):
+        cands.append((rec_repo, True))
+    for name in ("TORTOISE_REPO", "TORTOISE_HOME"):
+        v = (os.environ.get(name) or "").strip()
+        if v:
+            cands.append((v, False))
+    repo_env = (os.environ.get("REPO") or "").strip()
+    if repo_env.startswith("/"):
+        cands.append((repo_env, True))
+    home = os.path.expanduser("~")
+    infra = os.environ.get("AGENT_INFRA_PATH") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "..")
+    cands.append((os.path.join(home, "Documents", "GitHub", "tortoise"), True))
+    cands.append((os.path.abspath(os.path.join(infra, "..", "tortoise")), True))
+    cands.append((os.path.join(home, "tortoise"), True))
+    cell = (os.environ.get("CELL_HOME") or "").strip()
+    if cell:
+        cands.append((os.path.join(cell, "tortoise"), True))
+    for path, need_git in cands:
+        if not os.path.isdir(path):
+            continue
+        if need_git and not os.path.exists(os.path.join(path, ".git")):
+            continue
+        return path
+    return None
+
+
+def _live_worktree_slugs(repo):
+    """The `sha1(path)[:10]` slug of every worktree of `repo`, or None when the read failed.
+
+    ⛔ THE SLUG IS THE REAPER'S OWN IDENTITY (`lane-container-reap.sh` hashes the same path the same
+    way), so a container minted by a LIVE lane is excluded by the same key the reaper would use to
+    decide it is owned — one convention, not two.
+
+    ⛔ AN EMPTY LIST IS A FAILED READ, NOT "NO WORKTREES": `git worktree list` always prints the main
+    worktree, so an empty set means the output shape changed (or git printed nothing) and treating it
+    as an answer would count every live lane's container as orphaned — a permanent false alarm.
+    """
+    rc, out = _bounded_run(["git", "-C", repo, "worktree", "list", "--porcelain"])
+    if rc != 0:
+        return None
+    slugs = set()
+    for line in out.splitlines():
+        if not line.startswith("worktree "):
+            continue
+        path = line[len("worktree "):].strip()
+        if path:
+            slugs.add(hashlib.sha1(path.encode("utf-8", "replace")).hexdigest()[:10])
+    return slugs or None
+
+
+def overage_fdb_lane_containers(min_age=FDB_LANE_MIN_AGE_SECONDS, status_kv=None):
+    """The INDEPENDENT live symptom probe: how many orphaned over-age `fdb-lane-*` containers exist.
+
+    Returns a dict: `count` (int, or None when it could not be measured — never 0 for an unreadable
+    read), `overage` (the same number as an int, 0 when unmeasured), `any_lane` (any `fdb-lane-*`
+    container at all, which the launchd "not loaded" arm needs), `lines` (human lines to print) and
+    `alarms`.
+
+    ⛔ CONTAINERS OF LIVE WORKTREES ARE EXCLUDED. `tools/test_lane.py` deliberately KEEPS its DB
+    container across runs inside a live lane, so counting those would alarm on every healthy box for
+    ever — the un-clearable false alarm this fleet treats as a broken instrument. Ownership is read
+    from `git worktree list`, the same proof the reaper uses.
+
+    ⛔ EVERY UNREADABLE READ IS AN ALARM, NEVER A ZERO: docker unreadable, `git worktree list`
+    unreadable where a checkout exists, a container whose creation time cannot be parsed. "Cannot
+    verify" and "nothing there" are the two states this whole section exists to keep apart.
+    """
+    res = {"count": None, "overage": 0, "any_lane": False, "lines": [], "alarms": []}
+    docker = shutil.which("docker")
+    if not docker:
+        # A cross-platform scanner reports an inapplicable probe as inapplicable, never as a failure.
+        res["lines"].append("docker: not installed (not applicable)")
+        return res
+    rc, out = _bounded_run([docker, "ps", "-a", "--format", "{{.Names}}\t{{.State}}"])
+    if rc != 0:
+        res["lines"].append("docker: UNREADABLE — cannot list containers")
+        res["alarms"].append("docker unreadable — cannot verify over-age fdb-lane-* containers")
+        return res
+    lane_containers = []
+    for line in out.splitlines():
+        name = line.split("\t", 1)[0].strip()
+        if name.startswith(FDB_LANE_PREFIX):
+            lane_containers.append(name)
+    res["any_lane"] = bool(lane_containers)
+    repo = _lane_container_repo(status_kv)
+    live = set()
+    if repo is None:
+        # Disclosed, not assumed away: with no checkout there is no way to prove ownership, and the
+        # honest reading is that every remaining container's owner cannot be checked.
+        res["lines"].append("worktrees not checked (no tortoise checkout discoverable) — "
+                            "containers whose owning worktree cannot be resolved count as orphaned")
+    else:
+        live = _live_worktree_slugs(repo)
+        if live is None:
+            res["lines"].append(f"worktree list UNREADABLE in {repo} — cannot tell a live lane's "
+                                f"container from an orphaned one")
+            res["alarms"].append(f"git worktree list unreadable in {repo} — cannot verify over-age "
+                                 f"{FDB_LANE_PREFIX}* containers")
+            return res
+    orphaned = [n for n in lane_containers
+                if not any(n[len(FDB_LANE_PREFIX):] == s or n[len(FDB_LANE_PREFIX):].startswith(s)
+                           for s in live)]
+    created = {}
+    if orphaned:
+        rc, out = _bounded_run([docker, "inspect", "--format", "{{.Name}}\t{{.Created}}"] + orphaned)
+        if rc != 0:
+            res["lines"].append("docker inspect UNREADABLE — cannot age the orphaned containers")
+            res["alarms"].append(f"docker inspect unreadable — cannot verify over-age {FDB_LANE_PREFIX}* containers")
+            return res
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2:
+                # `{{.Name}}` is printed beside `{{.Created}}` so each timestamp keeps its own
+                # container's identity: `docker inspect` prints in ARGUMENT order, and a container
+                # that vanished between `ps` and `inspect` would otherwise shift every later
+                # timestamp onto the wrong name — an age read off the wrong container.
+                created[parts[0].lstrip("/").strip()] = parts[1].strip()
+    now = time.time()
+    overage = 0
+    unreadable = 0
+    for name in orphaned:
+        epoch = _parse_docker_created(created.get(name))
+        if epoch is None:
+            unreadable += 1
+        elif now - epoch >= min_age:
+            overage += 1
+    if unreadable:
+        res["lines"].append(f"{unreadable} orphaned {FDB_LANE_PREFIX}* container(s) have an UNREADABLE creation time")
+        res["alarms"].append(f"{unreadable} {FDB_LANE_PREFIX}* container(s) could not be aged — "
+                             "cannot verify they are under the bound (abstention, not a clean bill)")
+    res["count"] = overage
+    res["overage"] = overage
+    return res
+
+
+def lane_container_reap_section():
+    """Report the per-lane container reaper: its PASS RECORD, its launchd status, and the SYMPTOM."""
+    print("\nlane container reaper (scheduled pass + live over-age symptom)")
+    alarms = []
+    kv, _err = _lane_container_status_kv()
+    probe = overage_fdb_lane_containers(status_kv=kv)
+    detail, rec_alarm, _ = lane_container_reap_record(probe=probe)
+    print(f"  {detail}")
+    if rec_alarm:
+        alarms.append(f"lane container reaper: {detail}")
+    for line in probe["lines"]:
+        print(f"  {line}")
+    if probe["count"] is not None:
+        print(f"  orphaned over-age {FDB_LANE_PREFIX}* containers (>={FDB_LANE_MIN_AGE_SECONDS}s): {probe['count']}")
+    # ⛔ THE SYMPTOM IS ITS OWN ALARM, SEPARATE FROM THE RECORD'S. A record of `ok=1` beside over-age
+    # orphaned containers is not a contradiction the record reader can see — it is the box telling a
+    # different story than the job, and both must reach the exit status.
+    alarms.extend(probe["alarms"])
+    if probe["overage"]:
+        alarms.append(f"lane container reaper: {probe['overage']} orphaned over-age {FDB_LANE_PREFIX}* "
+                      f"container(s) (>={FDB_LANE_MIN_AGE_SECONDS}s) — the scheduled pass is not doing its work")
+
+    # ── Signal 1b: the launchd exit status (macOS only) ──────────────────────────────────────────
+    # ⛔ PROBE FOR THE TOOL, NOT THE PLATFORM: a `launchctl` that EXISTS but cannot answer is an
+    # ABSTENTION, and a platform gate would skip it silently (the same rule `reaper_section` states).
+    if not shutil.which("launchctl"):
+        print("lane container reaper (launchd, last exit): not applicable on this host "
+              "(no launchd — Linux cells are scheduled by systemd)")
+        return alarms
+    try:
+        cp = subprocess.run(["launchctl", "list"], capture_output=True, text=True, timeout=20)
+    except Exception as exc:                                    # noqa: BLE001
+        print(f"lane container reaper: CANNOT READ launchctl ({exc}) — this is NOT 'no reaper'")
+        return alarms + ["lane container reaper: launchctl unreadable (abstention, not absence)"]
+    if cp.returncode != 0 or not cp.stdout.startswith("PID"):
+        print(f"lane container reaper: CANNOT READ launchctl (rc={cp.returncode}) — this is NOT 'no reaper'")
+        return alarms + [f"lane container reaper: launchctl unreadable (rc={cp.returncode}, abstention not absence)"]
+    rows = {}
+    for line in cp.stdout.splitlines()[1:]:
+        f = line.split("\t")
+        if len(f) >= 3:
+            rows[f[2].strip()] = f[1].strip()
+    print("\nlane container reaper (launchd, last exit)")
+    raw = rows.get(LANE_CONTAINER_LABEL)
+    if raw is None:
+        # ⛔ "NOT LOADED" IS ONLY AN ALARM WHERE THE JOB WOULD DO SOMETHING. A Docker-installed Mac
+        # with no tortoise checkout, no plist and no `fdb-lane-*` container has nothing to reap, so
+        # its missing job is a legitimate provisioning outcome — the same split `REQUIRED_LABELS`
+        # makes one section over. With any of the three present, an absent or unloaded job is a
+        # missing clock.
+        has_artifacts = any(os.path.exists(p) for p in _lane_container_schedule_artifacts())
+        if not shutil.which("docker"):
+            print(f"  {LANE_CONTAINER_LABEL:<32} not applicable (no docker on this box)")
+        elif _lane_container_repo(kv) is not None or has_artifacts or probe["any_lane"]:
+            print(f"  {LANE_CONTAINER_LABEL:<32} NOT LOADED")
+            alarms.append(f"{LANE_CONTAINER_LABEL}: NOT LOADED although this box has docker and "
+                          f"(a tortoise checkout, a schedule artifact, or {FDB_LANE_PREFIX}* containers)")
+        else:
+            print(f"  {LANE_CONTAINER_LABEL:<32} not applicable (docker installed, but no tortoise "
+                  f"checkout, no schedule artifact and no {FDB_LANE_PREFIX}* container here)")
+        return alarms
+    # ⛔ `-` IS "NO EXIT SINCE LOAD", NOT AN ERROR — a job loaded this login.
+    if raw == "-":
+        print(f"  {LANE_CONTAINER_LABEL:<32} exit=-  (no exit since load — no verdict yet)")
+        return alarms
+    code = int(raw) if raw.lstrip("-").isdigit() else None
+    if code is None:
+        print(f"  {LANE_CONTAINER_LABEL:<32} exit={raw}  (not a status — run it in the foreground)")
+        return alarms + [f"{LANE_CONTAINER_LABEL}: unreadable exit status {raw!r}"]
+    meaning, is_alarm = REAPER_CODES["container"].get(
+        code, (f"UNRECOGNISED exit {code} — treated as broken", True))
+    print(f"  {LANE_CONTAINER_LABEL:<32} exit={code}  {meaning}")
+    if is_alarm:
+        alarms.append(f"{LANE_CONTAINER_LABEL}: {meaning}")
+    return alarms
+
+
 def main():
     now = time.time()
     prev = {}
@@ -1127,6 +1564,9 @@ def main():
     # instrument that printed a drift warning while exiting 0 would be unreadable to a scheduler —
     # which is exactly how the Mac sat 91 commits behind with every signal reading "auto".
     sched_alarms += harness_apply_section()
+    # ... and so does the per-lane container reaper (#3372), for the same reason: an over-age
+    # `fdb-lane-*` container that never becomes a non-zero exit is invisible to every scheduler.
+    sched_alarms += lane_container_reap_section()
     if sched_alarms:
         print(f"\n⚠️  {len(sched_alarms)} SCHEDULED-MAINTAINER alarm(s) — a job this box relies on is not doing its work:")
         for a in sched_alarms:
