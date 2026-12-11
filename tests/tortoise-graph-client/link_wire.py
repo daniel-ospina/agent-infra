@@ -68,6 +68,14 @@ def problem(link, want_relation, from_id=None, to_id=None, target_id=None, opera
         # OPERATOR arm's meaning argument"), so an arm asserting the plain shape certified a call the
         # door rejects — and on the decision path the `:Event` is created BEFORE the link, so the
         # rejected call leaves the orphan this suite exists to catch (review cycle 19).
+        # ⛔ CYCLE 20's WIDENING WAS REVERTED (cycle 21 review, F1/F2): keying this on the door's
+        # `operator_arm` predicate certifies a call the door still REJECTS (`operator: false` with a
+        # list target is refused outright on that arm) and still refuses calls it lands, and no arm
+        # can reach the widened branch (every `semantics` fixture passes under BOTH predicates), so
+        # the widening was an unprotected false PASS rather than a fix. The residual FALSE BLOCK —
+        # a list-target call with no `operator` flag is tolerated by the door and refused here — is
+        # disclosed on PR #4408, not silently patched: the client never emits that shape, so the
+        # checker is stricter than the door on an unreachable arm, which fails closed.
         if operator is not True:
             return ("semantics is %r — the door REFUSES `semantics` outright on the relation-decided "
                     "(single-target) arm: it is the OPERATOR arm's argument, and there the RELATION "
