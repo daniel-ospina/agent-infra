@@ -106,7 +106,9 @@ LOCK="$STATE/cadence-nudge.lock"
 #     kernel `open(O_WRONLY|O_CREAT|O_EXCL)`, run inside this shell: one winner, no external binary on
 #     the acquire path. That matters because Ubuntu 26.04 ships `uutils coreutils 0.10.0` as
 #     `/usr/bin/mkdir` and it is NOT atomic — `mkdir "$LOCK"` returned rc=0 to 2-6 concurrent callers in
-#     **25 of 200** measured trials (~12.5%), i.e. two heartbeats for one due window. The directory is
+#     **25 of 200** measured trials in the #4381 root-cause run, and **88 of 200** in a 6-caller
+#     re-measurement on the same image, i.e. two heartbeats for one due window (bash `set -C`: 0/200 both
+#     times). The directory is
 #     then MATERIALIZED by `mkdir "$LOCK"` and the record is re-read to prove it still names us, so the
 #     on-disk contract every existing tool, test and rolling deploy reads is unchanged;
 #   * the reclaim is won by `rename(2)` of THIS FILE (rule 7 below): the object we move is exactly the
@@ -448,17 +450,33 @@ fi
 # tool, test and rolling deploy reads (`-d "$LOCK"`, `$LOCK/pid`, `rmdir "$LOCK"`) is unchanged.
 if ( set -C; printf '%s\n' "$$" > "$LOCKPID" ) 2>/dev/null; then
   if mkdir "$LOCK" 2>/dev/null; then
-    # ⛔ VERIFY THE RECORD STILL NAMES US BEFORE ENTERING THE SECTION (#4381). Two races are closed here:
-    # a LEGACY pre-fix instance that won `mkdir` first does not know this record exists and overwrites it
-    # unconditionally, and a `uutils`-style `mkdir` that answers rc=0 to two callers lets a second
-    # contender past the line above. In both, the record is the authority: if it no longer names `$$`,
-    # this pass never held the lock and must not send.
+    # ⛔ VERIFY THE RECORD STILL NAMES US BEFORE ENTERING THE SECTION (#4381). Two races are narrowed
+    # here, and the residual is stated rather than implied:
+    #   * a LEGACY pre-fix instance that won `mkdir` first does not know this record exists and overwrites
+    #     it unconditionally — it is caught when its `printf` lands BEFORE this read. A legacy write that
+    #     lands after it is NOT caught (the pre-fix acquire is `mkdir` then `printf`), so this is a
+    #     narrow, not a closed, mixed-version window: it exists only during the seconds of a farm swap;
+    #   * a `uutils`-style `mkdir` that answers rc=0 to two callers lets a second contender past the line
+    #     above; the record is then the only thing that can tell the two apart.
+    # ⛔ AND AN EMPTY READ IS NOT A LOST RACE (#4381 review, P1 — MEASURED). A contender that straddled a
+    # stale lock renames THIS record aside and restores it a few instructions later; a cascade of those
+    # leaves `$LOCKPID` absent for microseconds. Demoting on that read made the legitimate winner — one
+    # that had won the kernel `set -C` AND created `$LOCK` — conclude it never held the lock and exit 0
+    # before the trap was registered, i.e. ZERO heartbeats plus a directory nobody would release (the next
+    # tick then waits out the 10-minute dead bound). An empty read therefore RE-ASSERTS the claim instead:
+    # `set -C` succeeds only while the record is still absent, so a real holder's record still demotes us
+    # and a transient absence does not.
     _t=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
-    [ "$_t" = "$$" ] && _lock_taken=1
+    if [ "$_t" = "$$" ]; then
+      _lock_taken=1
+    elif [ -z "$_t" ] && ( set -C; printf '%s\n' "$$" > "$LOCKPID" ) 2>/dev/null; then
+      _lock_taken=1
+    fi
   else
-    # `$LOCK` already exists (only reachable against an older instance's directory, since our own
-    # `set -C` claim excludes every peer running THIS version). Release the record we just wrote -- but
-    # ONLY if it still names us, so a legacy holder's record is never deleted.
+    # `$LOCK` already exists. Two sources, not one: a LEGACY pre-fix instance's directory, and — among
+    # peers of THIS version — a reclaim restore (`mv "$LOCK.doomed.$$" "$LOCK"`) that put a directory
+    # back with no record beside it yet. Release the record we just wrote, but ONLY if it still names us,
+    # so a holder's record is never deleted.
     _t=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
     [ "$_t" = "$$" ] && rm -f "$LOCKPID" 2>/dev/null || true
   fi
@@ -487,7 +505,12 @@ fi
 # exists, every `set -C` contender fails EEXIST. Removing the record first would leave `$LOCK` on disk with
 # no record -- a window in which a newcomer loses the acquire, sees a record-less directory, and can only
 # wait out a stale bound. Reverse order means the directory is gone before the gate opens.
-trap '_t=$(tr -cd "0-9" 2>/dev/null < "$LOCKPID"); if [ "$_t" = "$$" ]; then rmdir "$LOCK" 2>/dev/null || true; rm -f "$LOCKPID" 2>/dev/null || true; fi' EXIT
+# ⛔ AND A VANISHED RECORD RELEASES THE DIRECTORY TOO (#4381 review, P1). This pass reached here by
+# winning `set -C` AND materializing `$LOCK`, so the directory is demonstrably its own; if the record is
+# GONE (a straddling contender renamed it aside and its restore is late) the ownership check above cannot
+# fire, and refusing to `rmdir` would strand the lock until the ceiling. An EMPTY-but-present record is a
+# different thing and is left alone: that is another pass's fresh claim, and it must keep its rejection.
+trap '_t=$(tr -cd "0-9" 2>/dev/null < "$LOCKPID"); if [ "$_t" = "$$" ]; then rmdir "$LOCK" 2>/dev/null || true; rm -f "$LOCKPID" 2>/dev/null || true; elif [ ! -e "$LOCKPID" ] && [ ! -L "$LOCKPID" ]; then rmdir "$LOCK" 2>/dev/null || true; fi' EXIT
 
 now=$(date +%s)
 # ⛔ `now` IS THE TICK START, AND `NUDGE at=` ON THE RECEIPT IS THIS EXACT NUMBER (#3795 review

@@ -2239,9 +2239,56 @@ def test_cadence_nudge_reclaim_restore_never_nests_lock_or_clobbers_live_pid(tmp
     age = time.time() - lockpid_c.stat().st_mtime
     assert 118 <= age <= 122, (
         f"the restored record lost its original mtime (age {age:.1f}s, expected ~120s): the next "
-        "contender reads a brand-new record and holds the floor for the full ceiling instead of "
-        "reclaiming at the bound that was judged\n" + appended)
+        "contender reads it as brand-new and waits out a bound it had already earned\n" + appended)
     assert not list(state.glob("*doomed*")), "a `.doomed.*` scratch object leaked"
+
+
+def test_cadence_nudge_lock_survives_its_record_being_displaced_mid_acquire(tmp_path):
+    """⛔ AN EMPTY RECORD READ IS NOT A LOST RACE (#4381 review, P1 — MEASURED).
+
+    The ownership check after a successful `set -C` + `mkdir` used to demote ANY read that did not name
+    `$$`, empty included. But a contender that straddled a STALE lock renames this record aside
+    (`mv "$LOCKPID" "$LOCKPID.doomed.$$"`) and restores it a few instructions later, so a cascade of
+    those leaves `$LOCKPID` absent for microseconds — and a winner whose read landed in that window
+    concluded it never held the lock. MEASURED (`#4429` review, an `mv` shim delaying the record rename
+    by 50 ms, 8 contenders over one stale lock): `0 NUDGE lines` and BOTH halves of the lock left on
+    disk — i.e. one contention burst became a missed heartbeat AND a stalled floor, because the next
+    tick then waits out the 10-minute dead bound on the record, or the ceiling if the record is gone.
+    Worse, the `EXIT` trap is registered AFTER this decision, so nothing released what the pass had
+    already created.
+
+    DISCRIMINATOR: a `mkdir` stand-in that displaces `$LOCKPID` for the duration of the acquire — the
+    shape of a straddling contender whose restore never arrives. Pre-fix (the `#4381` plan's own verify)
+    that is ZERO heartbeats with the lock directory stranded; post-fix the empty read RE-ASSERTS the
+    claim with `set -C`, so the pass that won the kernel gate keeps it, sends once, and its trap releases
+    both halves.
+    """
+    seed = _seeded_log(600)
+    home, bindir, screen, state = _cadence_home(
+        tmp_path, "the pane shows nothing relevant\n", seed)
+    real_mkdir = shutil.which("mkdir") or "/bin/mkdir"
+    # One-shot: only the acquire's own `mkdir` is intercepted, and only ever the first time.
+    _write_shim(
+        bindir, "mkdir",
+        'if [ ! -e "$DISPLACED_FIRED" ]; then\n'
+        '  : > "$DISPLACED_FIRED"\n'
+        '  mv "$CADENCE_LOCKPID" "$CADENCE_LOCKPID.away" 2>/dev/null\n'
+        'fi',
+        real_mkdir)
+    sent = tmp_path / "SENT"
+    r = _run_cadence_nudge(home, bindir, screen, session=sent, extra_env={
+        "DISPLACED_FIRED": tmp_path / "displaced",
+        "CADENCE_LOCKPID": state / "cadence-nudge.lock.pid"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    nudges, appended = _new_nudge_lines(state, seed)
+    assert len(nudges) == 1, (
+        f"{len(nudges)} heartbeats: a transiently absent record must not demote the pass that won the "
+        f"kernel gate:\n{appended}")
+    assert not (state / "cadence-nudge.lock").exists(), (
+        "the pass that created the lock directory never released it — the next tick is stalled on a "
+        "lock nobody owns")
+    assert not (state / "cadence-nudge.lock.pid").exists(), (
+        "the winner left its record behind")
 
 
 def test_cadence_nudge_does_not_report_a_prefix_as_delivered(tmp_path):
