@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-1.kbg-gtm-3-1797028599-p1026034-1cdbf0d4",
+  "_sha": "d58ff64988f06ea80a39c1302c0d560ee83a354e",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-3.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/gtm-3-attio-competitor-sot"
+    },
+    {
+      "kind": "sha",
+      "value": "10ef9fb2c0a167dbfaecab2546368ab616bcc37f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/gtm-3"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1330,
+  "ended_at": 1797029929,
+  "exit_code": 0,
+  "heartbeat_at": 1797029929,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-gtm-3-1797028599-p1026034-1cdbf0d4",
+  "lease_until": 1797066529,
+  "pid": 1026034,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797028599,
+  "state": "DONE",
+  "tag": "gtm-3",
+  "worktree": "/home/cmux/worktrees/gtm-3"
+}
