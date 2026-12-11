@@ -1373,6 +1373,13 @@ _GATE_REFUSAL_SPECS: dict[int, _GateRefusalSpec] = {
         "then the same with `--apply`; for a PR-BRANCH worktree integrate main INTO the branch — "
         "`git merge origin/main` — and NEVER re-cut a PR worktree from origin/main (that discards the "
         "PR's commits). A bare `git pull --ff-only` is NOT the remedy, and waiting does NOT clear it"),
+    87: _GateRefusalSpec(
+        "network", "fix-network",
+        # Box-local deterministic DNS/TLS refusal (#2833 Track 2). Token is 11 chars (<= 12 ceiling
+        # so `--all-repos` beat truncation never cuts mid-word).
+        "check this box's DNS/TLS resolver (bash scripts/lib/cell-dns-diag.sh) or let a healthy "
+        "peer take the PR -- preflight proved unanimous deterministic DNS/TLS failure on this box "
+        "and waiting does NOT clear a broken resolver"),
 }
 # The public tables are DERIVED, never written twice: every reader in this file (and every test, and
 # every caller that monkeypatches one) reads these four module globals, so the consolidation is
@@ -1439,7 +1446,8 @@ VERDICT_NEXT_TOKEN = {"UNDELIVERED": "repair-chain", "REFUSED": "fix-worktree",
 # exactly what `test_the_refusal_markers_are_the_gates_own_lines` forbids, and it would make the
 # predicate demand evidence no emitter produces.
 REFUSAL_MARKERS = ("[load-gate] REFUSED", "[disk-gate] REFUSED", "[land-backlog] REFUSED",
-                   "[fork-gate] REFUSED", "[mem-gate] REFUSED", "[capability-gate] REFUSED")
+                   "[fork-gate] REFUSED", "[mem-gate] REFUSED", "[capability-gate] REFUSED",
+                   "[network-gate] REFUSED")
 # `run_agent` appends this line only AFTER `pi` has been waited on (spawn-gate.sh starts `pi >> $LOG`
 # and writes this line after `wait`), so its presence in a log PROVES an agent ran -- and a gate
 # refusal is written strictly BEFORE any agent starts. That makes it a one-way discriminator: agent
