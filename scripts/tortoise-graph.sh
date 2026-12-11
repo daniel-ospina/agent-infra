@@ -37,7 +37,8 @@
 #              meaning itself (§8), so the client has no opinion to get wrong. A meaning §8 gives NO
 #              mechanism (`related`/`transacts`/`ownedBy`/`managedBy`/`realises`/`serves`/`access`) is
 #              refused, not guessed — a structural edge is not a finding; write it with
-#              `tortoise_link_entities`.
+#              `tortoise_link_entities` (`access` is the exception: it carries a QUALIFIER no generic
+#              door can supply, so it lands on a relation RECORD, never on this verb).
 #   decision → an `:Event {eventKind: "decision", status: "live", startedAt}`, linked
 #              `(option)-[:selectedIn]->(decision)` by default (or `--pred consideredIn` for the menu);
 #              ⛔ a `selectedIn` link CONCLUDES the decision: the server stamps `endedAt` as it records

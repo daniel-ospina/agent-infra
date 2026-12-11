@@ -54,6 +54,14 @@ SSE_DATA = re.compile(r"^data:[ \t]?")
 #     enough, which is the trap this list fell into: it accepted `hasMember`, so the pre-write check
 #     passed, the `:Event` was created, and the link was refused AFTERWARDS — the orphan the
 #     allow-list exists to prevent, one predicate over (review cycle 3).
+#   * `access` — the FOURTH, found the same way one round later (review cycle 9), same orphan. It IS in
+#     `_VALID_EDGE_PREDICATES`, but `pack_registry.bare_edge_refusal` refuses it for every door with no
+#     qualifier parameter ("'access' carries a QUALIFIER and this door has no qualifier parameter, so
+#     it must not write it bare") and `sdk.link_entities` raises that refusal before any writer runs.
+#     A qualified `access` lands on the RELATION RECORD (the extraction/narrative channel), which
+#     validates the qualifier and writes through the private `_create_edge` — never through this verb.
+#     `realises`/`serves` are FINE here: they name their relation completely and take no qualifier
+#     (`RELATION_QUALIFIER_REQUIRED` is `{"access"}` alone, so do not drop them too).
 # ⛔ WHAT THIS CHECK CANNOT PROMISE, STATED RATHER THAN IMPLIED. A re-analyse of the writer's set
 # closes the refusals made on the PREDICATE. A refusal made on the TARGET's KIND cannot be
 # pre-checked here: `create_edge` also raises when an `aboutDocument` target is not a
@@ -75,7 +83,7 @@ _DECISION_LINK_PREDICATES = frozenset({
     "consideredIn", "selectedIn",
     "aboutSubject", "aboutObject", "aboutEvent", "aboutDocument",
     "aboutSource", "aboutAction",
-    "realises", "serves", "access",
+    "realises", "serves",
 })
 
 

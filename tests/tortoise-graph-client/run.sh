@@ -282,6 +282,32 @@ call evidence 'measured 7 things' --pred refutes --to pt_target
 wire --relation refutes --from-id pt_abc --target-id pt_target --operator
 [ "$WIRE_RC" -eq 0 ] && pass "evidence --pred refutes links the finding with the MEANING as relation (operator arm, no conflicting 'semantics', no stated direction) — so a refutation cannot be recorded as support" \
   || fail "evidence --pred refutes did not produce the operator-arm property ($WIRE_WHY): naming a client-derived IMPL/NAND is a second copy of the server's table, and a STATED direction outranks the meaning — either way drift there is a silently inverted edge (log: $(tail -1 "$TMP/calls.jsonl"))"
+# ⛔ THE CHECKER ITSELF NEEDS CONTROLS, OR IT IS THE SAME DEFECT ONE LEVEL DOWN (review cycle 9).
+# `link_wire.py` is where EVERY link verdict in this file comes from, and its two guards were added in
+# cycle 8 with no mutant: deleting either left the suite at `OK` with 0 reds. This suite already
+# applies that rule to `check-emitted-tools.py` and to the argument checker; the checker the arms now
+# depend on is no different.
+# ⚠️ And the mutant must isolate the guard it names: an earlier version of this control ALSO failed the
+# endpoint VALUE check, so deleting the complement guard stayed green — a control that passes for the
+# wrong reason pins nothing. The file below carries the CORRECT target_ids plus a stray to_id, so the
+# complement is the only thing that can refuse it.
+printf '%s\n' '{"method":"tools/call","params":{"name":"tortoise_link_entities","arguments":{"relation":"supports","from_id":"pt_abc","to_id":"pt_elsewhere","target_ids":["pt_target"],"operator":true}}}' > "$TMP/wire-both.jsonl"
+python3 "$LINKWIRE" "$TMP/wire-both.jsonl" --relation supports --target-id pt_target --operator >/dev/null 2>&1
+_wire_rc=$?
+[ "$_wire_rc" -eq 1 ] \
+  && pass "…and the checker CATCHES a call carrying BOTH endpoint keys — the door prefers target_ids and silently drops to_id, so the edge lands where the arm did not assert" \
+  || fail "link_wire accepted a call carrying to_id AND target_ids (rc=$_wire_rc, want 1) — a link to the LIST's endpoint would be certified as the one the arm asked about"
+printf '%s\n' '{"method":"tools/call","params":{"name":"tortoise_link_entities","arguments":{"relation":"selectedIn","from_id":"pt_opt","to_id":"ev_abc","target_ids":["ev_abc"]}}}' > "$TMP/wire-both-plain.jsonl"
+python3 "$LINKWIRE" "$TMP/wire-both-plain.jsonl" --relation selectedIn --from-id pt_opt --to-id ev_abc --plain >/dev/null 2>&1
+_wire_rc=$?
+[ "$_wire_rc" -eq 1 ] \
+  && pass "…from the PLAIN side too — a stray target_ids beside a to_id would let the door write the list's endpoint" \
+  || fail "link_wire accepted a plain call carrying to_id AND target_ids (rc=$_wire_rc, want 1)"
+python3 "$LINKWIRE" "$TMP/wire-both.jsonl" --relation supports --targt-id pt_target >/dev/null 2>&1
+_wire_rc=$?
+[ "$_wire_rc" -eq 2 ] \
+  && pass "…and an unknown option is exit 2 — a typo'd arm flag drops that assertion, and a dropped assertion must never read as green" \
+  || fail "link_wire accepted an unknown option (rc=$_wire_rc, want 2) — an arm would silently check less than it says"
 # ⛔ AND THE WHOLE VOCABULARY IS DRIVEN, because both refusals are CLOSED lists and a spelling missing
 # from them is a hard error for a real caller. The polarity used to be a two-word blacklist, so `opposes`
 # (a documented alias of `mutuallyExclusive` in `pack_registry`'s TRANSITION table) was written IMPL —
@@ -487,6 +513,24 @@ call decision 'DECIDED: 3 measured things' --pred wasDerivedFrom --to pt_out
 grep -q 'create_derivation' <<<"$ERR" \
   && pass "…naming the route that actually excludes it (create_derivation, which inverts the pair) instead of claiming the vocabulary excludes it" \
   || fail "the wasDerivedFrom refusal does not name create_derivation (stderr: $ERR)"
+# ⛔ AND THE FOURTH WRITER REFUSAL, WHICH THE ALLOW-LIST MISSED ONE ROUND AFTER `hasMember` (review
+# cycle 9). `access` is in the vocabulary and ALWAYS in the operator's hand, but
+# `pack_registry.bare_edge_refusal` refuses it on every door with no qualifier parameter and
+# `sdk.link_entities` raises before any writer runs — so accepting it here created the `:Event` and
+# refused the link afterwards. The empty LOG is again the assertion.
+mode ok
+call decision 'DECIDED: 3 measured things' --pred access --to pt_thing
+[ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \
+  && pass "decision --pred access is REFUSED before the write (a bare access is refused by bare_edge_refusal on every generic door — it needs a qualifier only a relation RECORD can carry)" \
+  || fail "decision --pred access exited $RC with $(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s) — want exit 2 and an empty log: accepting it created the :Event and refused the link afterwards, the orphan one predicate over"
+# …and `realises`/`serves` must STAY accepted: they take no qualifier, so dropping them with `access`
+# would be a false block (the narrowed-vocabulary class, cycle 7).
+mode ok
+call decision 'DECIDED: 3 measured things' --pred serves --to pt_thing
+wire --relation serves --from-id ev_abc --to-id pt_thing --plain
+[ "$RC" -eq 0 ] && [ "$WIRE_RC" -eq 0 ] \
+  && pass "…while decision --pred serves still writes its edge (a structural verb a generic door CAN write)" \
+  || fail "decision --pred serves exited $RC / wire rc $WIRE_RC ($WIRE_WHY) — the access removal must not take the qualifier-free #15642 verbs with it"
 # ⛔ THE SAME ORPHAN, ONE PREDICATE OVER — AND THE SET WAS WRONG ABOUT IT. `hasMember` IS in
 # `_VALID_EDGE_PREDICATES`, so the allow-list accepted it, but `sdk._create_edge` refuses it BY NAME
 # and unconditionally (#15195: membership has one writer, `tortoise_choices`). The allow-list is a COPY
