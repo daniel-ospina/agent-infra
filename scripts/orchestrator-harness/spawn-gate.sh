@@ -4086,16 +4086,29 @@ mandate_preflight_lib() {
 
 # brief_gate_role — the validator role for THIS dispatch, from the harness's own `KIND` vocabulary.
 #
-# ⛔ THIS IS A MAPPING, NOT A GUESS. The validator's roles are lane|fixer|reviewer|worker (its `--section`
-# text differs per role; its RULES do not), while `KIND` carries the harness's dispatch labels. `bg` and
-# `worker` are the same role, and an UNRECOGNISED KIND maps to `lane` — the strictest text — rather than
-# being passed through: a validator that answered "unknown role" would turn a cosmetic label into a
-# cannot-verify refusal for every worker on the box (measured, this file's own first cut: KIND=bg made
-# every `nonblocking-dispatch.sh` launch exit 78). `BRIEF_ROLE` is the explicit override.
+# ⛔ THIS IS A MAPPING, NOT A GUESS, AND IT IS LOAD-BEARING. The validator's roles are
+# lane|fixer|reviewer|worker, and their `--check` RULES **do** differ per role: `fixer` and `reviewer`
+# ADMIT a `WIP: pr-<N>` key (a fixer's PR key) while `lane` and `worker` REFUSE one as unkeyed. So the
+# role decides the verdict, not just the wording — a `KIND` that falls through to `lane` is a brief the
+# validator rejects, not a cosmetic label.
+#   • `bg` and `worker` are the same role (`brief-gate.sh`'s own grade forms).
+#   • `prfix` is the `pr-doctor` fixer label: it dispatches a PR fixer, so it maps to `fixer` exactly as
+#     `fixer`/`fix-ci` do. Leaving it on the `*` fallback refused every `KIND=prfix` brief as unkeyed
+#     (agent-infra#4396).
+#   • An UNRECOGNISED KIND still maps to `lane` — the strictest text — rather than being passed through:
+#     a validator that answered "unknown role" would turn a cosmetic label into a cannot-verify refusal
+#     for every worker on the box (measured, this file's own first cut: KIND=bg made every
+#     `nonblocking-dispatch.sh` launch exit 78).
+#   • `BRIEF_ROLE` is the explicit override, and it is tested FIRST.
+# ⛔ THE FOREGROUND CALLER STILL DISAGREES WITH THIS FUNCTION for `KIND=prfix`: `nonblocking-dispatch.sh`
+# calls `brief-gate.sh --check` itself with a hardcoded `worker` role, so a `prfix` brief it authors is
+# refused there before this mapping is ever consulted. That is tracked separately in agent-infra#4403
+# (with `pr-doctor.py`'s `_BRIEF_GATE_ROLE` and `brief-gate.test.sh` §J) — this function is the launcher
+# seam, and it is the one every `run_agent` path goes through.
 brief_gate_role() {
   if [ -n "${BRIEF_ROLE:-}" ]; then printf '%s' "$BRIEF_ROLE"; return 0; fi
   case "${KIND:-lane}" in
-    fixer|fix-ci) printf 'fixer' ;;
+    fixer|fix-ci|prfix) printf 'fixer' ;;
     reviewer)     printf 'reviewer' ;;
     bg|worker)    printf 'worker' ;;
     *)            printf 'lane' ;;
@@ -4154,7 +4167,7 @@ brief_gate_run() { # brief_gate_run <brief-file> <role>
   bash "$lib" --check "$f" "$role"
 }
 run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
-  local t="$1" log="$2" prompt="$3" label="${4:-agent}" pid w rc l start elapsed was_m jobctl _lb_sh _lb_wall _lb_res _lb_why
+  local t="$1" log="$2" prompt="$3" label="${4:-agent}" pid w rc l start elapsed was_m jobctl _lb_sh _lb_wall _lb_res _lb_why _shim_ret _shim_msg
   AGENT_STARTED=0
   # The cap signal is per-invocation state, like AGENT_STARTED: a caller that reads it after a
   # refusal or a clean run must see 0, never a previous lane's answer.
@@ -5082,6 +5095,13 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
       kill -KILL -- "-$pid" 2>/dev/null || true
     fi
   fi
+  # ── the lease heartbeater stops HERE, once, for EVERY post-spawn return (#4396) ──────────────
+  # ⛔ THE TEARDOWN IS HOISTED, NOT COPIED. It used to live inside each exit arm, so the only thing
+  # stopping the beat loop was four copies of the same two lines — and an arm added later would have
+  # silently left a subshell renewing the lease of a lane that had already ended. One call in front of
+  # every return below is the shape that cannot drift. `lane_registry_beat_stop` is idempotent, so no
+  # later return can double-signal a pid that has been recycled in the meantime.
+  lane_registry_beat_stop
   # ⛔ A REFUSAL AT THE SPAWN POINT IS THIS GATE'S OWN REFUSAL (agent-infra#1884). Without this arm
   # the installed `pi`'s 76 is read by every caller as "the agent ran and failed" — and the two
   # consequences are both real: fix-one.sh re-runs the merge chain for a fixer that never ran, and
@@ -5093,64 +5113,60 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # between them is milliseconds, and closing it by trusting an env marker from the caller would
   # hand the bypass back. So the SECOND refusal is translated into the FIRST: no agent ran
   # (AGENT_STARTED=0), the caller sees AGENT_LOAD_REFUSED, and no walltime row is written.
-  if [ "$rc" = "$PI_GATE_REFUSED" ]; then
+  #
+  # ⛔ ONE CASE, ONE EXIT BLOCK (#4396). The four arms differ ONLY in the code they translate to and
+  # the sentence they log; everything else — no agent ran, no walltime row, the terminal registry
+  # record, the trap teardown — is identical, and it used to be copied four times. That copy IS how 84
+  # and 83 came to omit the terminal record while 76 and 78 had it: the drift is in the duplication.
+  #
+  # ⛔ THE MEMORY (84) AND SYNC (83) CODES STAY SEPARATE (#2387, #2293): the codes say two different
+  # things, and collapsing them would report a LOAD refusal for a box whose load is fine — sending the
+  # operator to watch a number that will never move while lanes keep dying. Neither message asserts WHY
+  # the shim refused (it cannot know that a `pi` exiting 84 for its own reason did not do so); both
+  # point at the [pi-gate] line, which carries the reading and the arithmetic.
+  _shim_ret=""
+  _shim_msg=""
+  case "$rc" in
+    "$PI_GATE_REFUSED")
+      _shim_ret="$AGENT_LOAD_REFUSED"
+      _shim_msg="[load-gate] REFUSED $label: the pi spawn point refused the launch (load >= max_load=$MAX_LOAD) — no agent started, nothing consumed; the [pi-gate] line above carries the reading and the caller, and the controller re-dispatches when load falls" ;;
+    "$PI_GATE_MEM_REFUSED")
+      _shim_ret="$AGENT_MEM_REFUSED"
+      _shim_msg="[mem-gate] REFUSED $label: the pi spawn point refused the launch for MEMORY — no agent started, nothing consumed. The [pi-gate] line above carries the reading, the floor and the arithmetic; re-dispatch when resident lanes finish (this will NOT clear by waiting for load to fall). If the [pi-gate] line says UNREADABLE, the probe itself is broken and every spawn on this box is refusing until it is fixed" ;;
+    # …and the spawn point's FORK refusal (agent-infra#2293): the band between this gate and the
+    # shim's is milliseconds, and closing it by trusting an env marker would hand the bypass back.
+    # Translated into the FIRST code so callers never learn a second one.
+    "$PI_FORK_REFUSED")
+      _shim_ret="$AGENT_FORK_REFUSED"
+      _shim_msg="[fork-gate] REFUSED $label: the pi spawn point refused the launch (this box could not fork) — no agent started, nothing consumed; the [pi-gate] line above carries the reading, and this box needs an external restart or a drain" ;;
+    # …and the spawn point's SYNC refusal: its copy of this gate could not find `capacity.sh` at all
+    # (see the `nodeploy` arm in pi_shim_main). Passed through UNCHANGED — 83 is already this file's
+    # helper-skew code and its remedy is the one that applies, so folding it into 73 would send the
+    # operator to restart a box that can fork perfectly well.
+    #
+    # ⛔ NO BACKTICKS IN THIS MESSAGE: it is expanded in a DOUBLE-QUOTED assignment and echoed, so a
+    # backticked span is a COMMAND SUBSTITUTION — `mod=…` is a valid variable ASSIGNMENT, which succeeds
+    # silently and deletes the words from the log (round-11 review of #3645, P2 — measured: the line
+    # logged "it can name the file it read (, possibly INCOMPLETE or non-numeric)" and "if it says .").
+    # The sibling `[pi-gate]` message below is a SINGLE-quoted printf and is safe; this one is not, so
+    # the tokens are plain. Anything added here that needs markup has to be escaped or the message loses
+    # exactly the reading it exists to hand over.
+    "$AGENT_HARNESS_SKEW_REFUSED")
+      _shim_ret="$AGENT_HARNESS_SKEW_REFUSED"
+      _shim_msg="[fork-gate] REFUSED $label: the pi spawn point could not read the fork instrument — no agent started, nothing consumed. The [pi-gate] line above is the authority on WHICH: it can name the file it read (mod=…, possibly INCOMPLETE or non-numeric), the dirs it searched, or both — so follow it, not a guess: redeploy over the named file, or into one of the listed dirs, or re-source the pair if it says mod=preloaded. Sync the helper pair with a VERIFIED redeploy where reviewers run (bash scripts/orchestrator-harness/deploy-harness.sh --repo . --o \$O); where that launcher exports no O, use a listed dir instead. Do NOT re-dispatch the item elsewhere, every box with these files refuses identically" ;;
+  esac
+  # ⛔ THE TERMINAL RECORD IS PUBLISHED ON EVERY SHIM REFUSAL (#3382, #4396): `lane_registry_begin` opened
+  # a RUNNING record before the spawn, and a lane that never started must publish its factual end rather
+  # than lapse into EXPIRED two hours later. `$rc` here is the SHIM's code, so the recorded reason names
+  # the refusal that actually happened; the caller sees the TRANSLATED code from `_shim_ret`.
+  if [ -n "$_shim_ret" ]; then
     AGENT_STARTED=0
-    echo "[load-gate] REFUSED $label: the pi spawn point refused the launch (load >= max_load=$MAX_LOAD) — no agent started, nothing consumed; the [pi-gate] line above carries the reading and the caller, and the controller re-dispatches when load falls" >> "$log"
-    _run_agent_reap_beat
+    echo "$_shim_msg" >> "$log"
     lane_registry_end "$LANE_ID" "$rc" "$label" "$log"
     LANE_ID=""; _RA_TERMINATED=1
     [ "$_ra_installed_term" = "1" ] && trap - TERM
     [ "$_ra_installed_int" = "1" ] && trap - INT
-    return "$AGENT_LOAD_REFUSED"
-  fi
-  # ⛔ THE SAME TRANSLATION FOR THE SPAWN POINT'S MEMORY REFUSAL (#2387), and it must be a SEPARATE
-  # arm: the two shim codes say two different things, and collapsing them would report a load
-  # refusal for a box whose load is fine — sending the operator to watch a number that will never
-  # move while lanes keep dying. The message does NOT assert why the shim refused (it cannot know
-  # that a `pi` exiting 84 for its own reason did not do so); it points at the [pi-gate] line, which
-  # carries the reading and the arithmetic, and it names the remedy the code selects.
-  if [ "$rc" = "$PI_GATE_MEM_REFUSED" ]; then
-    AGENT_STARTED=0
-    echo "[mem-gate] REFUSED $label: the pi spawn point refused the launch for MEMORY — no agent started, nothing consumed. The [pi-gate] line above carries the reading, the floor and the arithmetic; re-dispatch when resident lanes finish (this will NOT clear by waiting for load to fall). If the [pi-gate] line says UNREADABLE, the probe itself is broken and every spawn on this box is refusing until it is fixed" >> "$log"
-    _run_agent_reap_beat
-    lane_registry_end "$LANE_ID" "$rc" "$label" "$log"
-    LANE_ID=""; _RA_TERMINATED=1
-    [ "$_ra_installed_term" = "1" ] && trap - TERM
-    [ "$_ra_installed_int" = "1" ] && trap - INT
-    return "$AGENT_MEM_REFUSED"
-  fi
-  # …and the same for the spawn point's FORK refusal (agent-infra#2293): the band between this gate
-  # and the shim's is milliseconds, and closing it by trusting an env marker would hand the bypass
-  # back. Translated into the FIRST code so callers never learn a second one.
-  if [ "$rc" = "$PI_FORK_REFUSED" ]; then
-    AGENT_STARTED=0
-    echo "[fork-gate] REFUSED $label: the pi spawn point refused the launch (this box could not fork) — no agent started, nothing consumed; the [pi-gate] line above carries the reading, and this box needs an external restart or a drain" >> "$log"
-    _run_agent_reap_beat
-    lane_registry_end "$LANE_ID" "$rc" "$label" "$log"
-    LANE_ID=""; _RA_TERMINATED=1
-    [ "$_ra_installed_term" = "1" ] && trap - TERM
-    [ "$_ra_installed_int" = "1" ] && trap - INT
-    return "$AGENT_FORK_REFUSED"
-  fi
-  # …and the spawn point's SYNC refusal: its copy of this gate could not find `capacity.sh` at all
-  # (see the `nodeploy` arm in pi_shim_main). Passed through UNCHANGED — 83 is already this file's
-  # helper-skew code and its remedy is the one that applies, so folding it into 73 would send the
-  # operator to restart a box that can fork perfectly well.
-  if [ "$rc" = "$AGENT_HARNESS_SKEW_REFUSED" ]; then
-    AGENT_STARTED=0
-    # ⛔ NO BACKTICKS IN THIS MESSAGE: it is a DOUBLE-QUOTED `echo`, so a backticked span is a COMMAND
-    # SUBSTITUTION — `mod=…` is a valid variable ASSIGNMENT, which succeeds silently and deletes the words
-    # from the log (round-11 review of #3645, P2 — measured: the line logged "it can name the file it read
-    # (, possibly INCOMPLETE or non-numeric)" and "if it says ."). The sibling `[pi-gate]` message below is a
-    # SINGLE-quoted printf and is safe; this one is not, so the tokens are plain. Anything added here that
-    # needs markup has to be escaped or the message loses exactly the reading it exists to hand over.
-    echo "[fork-gate] REFUSED $label: the pi spawn point could not read the fork instrument — no agent started, nothing consumed. The [pi-gate] line above is the authority on WHICH: it can name the file it read (mod=…, possibly INCOMPLETE or non-numeric), the dirs it searched, or both — so follow it, not a guess: redeploy over the named file, or into one of the listed dirs, or re-source the pair if it says mod=preloaded. Sync the helper pair with a VERIFIED redeploy where reviewers run (bash scripts/orchestrator-harness/deploy-harness.sh --repo . --o \$O); where that launcher exports no O, use a listed dir instead. Do NOT re-dispatch the item elsewhere, every box with these files refuses identically" >> "$log"
-    _run_agent_reap_beat
-    lane_registry_end "$LANE_ID" "$rc" "$label" "$log"
-    LANE_ID=""; _RA_TERMINATED=1
-    [ "$_ra_installed_term" = "1" ] && trap - TERM
-    [ "$_ra_installed_int" = "1" ] && trap - INT
-    return "$AGENT_HARNESS_SKEW_REFUSED"
+    return "$_shim_ret"
   fi
   # agent-infra#1709 item 3: wall_limit is the CAP, not the cost. elapsed is the measured
   # reviewer/fixer/lane wall-time — the load-bearing number for fleet capacity (it was unmeasured).
@@ -5208,7 +5224,10 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # registry hiccup can never sit in front of saving a dying lane's work, and it can never change `rc`:
   # a lane's exit status and its recorded verdict are two facts, and a caller that conflated them would
   # re-run a lane because the registry was unreachable.
-  _run_agent_reap_beat
+  # ⛔ AND THE BEAT WAS ALREADY STOPPED ON THE FAR SIDE OF `wait` (#4396). It is reaped ONCE per spawn, in
+  # front of the shim refusal arms, so every return below §the hoisted stop reaches it already stopped —
+  # reaping it here as well would be the fifth copy of the same two lines, which is the drift that made
+  # 84 and 83 diverge.
   lane_registry_end "$LANE_ID" "$rc" "$label" "$log"
   LANE_ID=""; _RA_TERMINATED=1
   [ "$_ra_installed_term" = "1" ] && trap - TERM
@@ -5225,13 +5244,30 @@ _RA_OWNER_BASHPID=""
 _RA_OWNER_SUBSHELL=""
 _RA_TERMINATED=0
 
-_run_agent_reap_beat() {
-  if [ -n "${LANE_BEAT_PID:-}" ]; then
-    kill "$LANE_BEAT_PID" 2>/dev/null || true
+# lane_registry_beat_stop — reap the lease heartbeater. IDEMPOTENT, and the ONLY stop path (#4396).
+# ⛔ TWO GUARDS, BOTH LOAD-BEARING.
+#   • ALL DIGITS AND `-gt 1`: `kill -TERM -- "-$LANE_BEAT_PID"` addresses a PROCESS GROUP, and the group
+#     operands `0` and `1` mean "the caller's own group" and "everything the caller may signal". A bogus
+#     or half-written pid must never reach that arm.
+#   • `LANE_BEAT_PGID=1`: `kill -- -$pid` is a GROUP kill only when the subshell was spawned with job
+#     control ON, i.e. when `$!` really is a group leader. With `set -m` off it names whatever process
+#     group now holds that (recyclable) pid — the recycled-PGID signal `lane_registry_begin` warns about.
+#     The pid arm still runs either way, so the beat is always stopped; only the group sweep is gated.
+# It is safe to call from `run_agent` (where it is hoisted in front of every refusal arm), from the
+# normal return, and from `run_agent_terminate`'s signal path: the second call sees an empty pid.
+lane_registry_beat_stop() {
+  if [ -z "${LANE_BEAT_PID:-}" ]; then return 0; fi
+  case "$LANE_BEAT_PID" in
+    *[!0-9]*) LANE_BEAT_PID=""; LANE_BEAT_PGID=0; return 0 ;;
+  esac
+  if [ "$LANE_BEAT_PID" -le 1 ]; then LANE_BEAT_PID=""; LANE_BEAT_PGID=0; return 0; fi
+  if [ "${LANE_BEAT_PGID:-0}" = "1" ]; then
     kill -TERM -- "-$LANE_BEAT_PID" 2>/dev/null || true
-    wait "$LANE_BEAT_PID" 2>/dev/null || true
-    LANE_BEAT_PID=""
   fi
+  kill "$LANE_BEAT_PID" 2>/dev/null || true
+  wait "$LANE_BEAT_PID" 2>/dev/null || true
+  LANE_BEAT_PID=""
+  LANE_BEAT_PGID=0
   return 0
 }
 
@@ -5268,7 +5304,7 @@ run_agent_terminate() {
     wait "$p" 2>/dev/null || true
     RUN_AGENT_PID=""
   fi
-  _run_agent_reap_beat
+  lane_registry_beat_stop
   if [ -n "${LANE_ID:-}" ]; then
     lane_registry_end "$LANE_ID" "$rc" "${RUN_AGENT_LABEL:-lane}" "${RUN_AGENT_LOG:-/dev/null}" "$reason" "5"
     LANE_ID=""
@@ -5327,6 +5363,11 @@ lane_registry_py() {
 # has a record, which is the case the fleet could not see at all.
 LANE_ID=""
 LANE_BEAT_PID=""
+# ⛔ THE PGID FLAG IS PART OF THE BEAT'S STATE, NOT AN IMPLEMENTATION DETAIL (#4396). `lane_registry_beat`
+# spawns the loop under job control when `set -m` is available, which is what makes `$!` a group leader;
+# only then is `kill -- -<pid>` a group kill. Recorded at spawn and cleared with the pid, so the stop path
+# never has to guess from the CALLER's shell state whether the group arm is safe.
+LANE_BEAT_PGID=0
 lane_registry_begin() {
   local label="$1" kind="${2:-lane}" log="${3:-/dev/null}" wall="${4:-}"
   local sh py id tag issue repo _url _slug_repo _start_rc budget
@@ -5334,8 +5375,11 @@ lane_registry_begin() {
   # ⛔ RESET, NOT LEFT FROM THE PREVIOUS LANE. The early returns below (`registry off`, no helper, no
   # python, a `start` that produced no usable id) do not touch it, so a lane whose record could not be
   # opened inherited the PREVIOUS lane's beat process group — and `run_agent`'s reap would then
-  # `kill -TERM -- -<that pgid>`: a signal aimed at whatever now holds a recycled pid.
+  # `kill -TERM -- -<that pgid>`: a signal aimed at whatever now holds a recycled pid. The PGID flag is
+  # reset with the pid for the same reason: a stale `1` would authorise the group arm on a live pid it
+  # does not own.
   LANE_BEAT_PID=""
+  LANE_BEAT_PGID=0
   sh="$(lane_registry_path)" || { echo "[lane-registry] WARN $label: lane_registry.py not found (looked in \$O, this helper's dir, \$AGENT_INFRA_PATH/scripts/orchestrator-harness, ~/.pi/agent/scripts) — this lane is INVISIBLE to lane.list. Redeploy the harness." >> "${3:-/dev/null}"; return 0; }
   py="$(lane_registry_py)" || { echo "[lane-registry] WARN $label: no python3/python on PATH — this lane is INVISIBLE to lane.list" >> "${3:-/dev/null}"; return 0; }
   tag="${TAG:-0}"; issue=""
@@ -5484,12 +5528,28 @@ lane_registry_beat() {
   sh="$(lane_registry_path)" || return 0
   py="$(lane_registry_py)" || return 0
   case "$every" in ''|*[!0-9]*|0*) every=60 ;; esac
-  ( trap 'kill "$s" 2>/dev/null; exit 0' TERM INT
+  # ⛔ `s` IS INITIALIZED AND RE-CLEARED, and that is not tidiness (#4396). The TERM trap kills `$s` — a
+  # pid that only exists WHILE a `sleep` is in flight. Without the `s=""` after the `wait`, a TERM that
+  # arrived while `beat` was running would kill a pid the kernel had already handed to another process;
+  # without the initialization the trap itself is an unbound-variable error under `set -u`, i.e. the
+  # teardown dies instead of the loop. The trap `wait`s because killing the `sleep` without reaping it
+  # leaves the subshell's own child behind — the orphan-holding-the-worktree shape #2033 removed.
+  ( s=""
+    trap '[ -n "${s:-}" ] && { kill "$s" 2>/dev/null || true; wait "$s" 2>/dev/null || true; }; exit 0' TERM INT
     while kill -0 "$pid" 2>/dev/null; do
-      sleep "$every" & s=$!; wait "$s" 2>/dev/null
+      sleep "$every" & s=$!
+      wait "$s" 2>/dev/null || true
+      s=""
+      # ⛔ RE-CHECK AFTER THE SLEEP, BEFORE THE BEAT (#4396). The loop condition was read up to a
+      # minute of wall clock ago, so without this the beat that follows renews the lease of a lane that
+      # ended during the sleep — the one window in which a dead lane still looks alive.
+      kill -0 "$pid" 2>/dev/null || break
       "$py" "$sh" beat --lane-id "$id" ${LANE_REGISTRY_REMOTE:+--remote "$LANE_REGISTRY_REMOTE"} >/dev/null 2>>"$log" || true
-    done ) >/dev/null 2>&1 &
+    done ) < /dev/null >/dev/null 2>&1 &
   LANE_BEAT_PID=$!
+  # ⛔ `set -m` IS WHAT MAKES `$!` A GROUP LEADER, so it is read at spawn (see `LANE_BEAT_PGID` above).
+  LANE_BEAT_PGID=0
+  case $- in *m*) LANE_BEAT_PGID=1 ;; esac
   return 0
 }
 

@@ -230,9 +230,19 @@ return `PERSIST_FAILED` (exit 7) rather than `LOCAL_ONLY`. A per-caller hook wou
 removed: a launcher added tomorrow would silently not satisfy the contract.
 
 * `lane_registry_begin` immediately **before** the spawn, so a refusal **at the spawn point** — the `pi`
-  run refused by the loader, or the `pi` **shim's own** fork refusal (`PI_FORK_REFUSED`) — gets its own
+  run refused by the loader, or any of the `pi` **shim's own** refusals — gets its own
   `FAILED agent-never-started` record rather than a `RUNNING` record that lapses into `EXPIRED` two hours
-  later. **The gates ABOVE it do not**, and the list is specific: brief, disk, load, land-backlog,
+  later. All four shim codes close the record, and each publishes the **shim's own** code in the reason
+  (`agent-never-started:rc=<shim_rc>`) while the caller receives the translated code:
+
+  | shim refusal | code | caller sees |
+  |---|---|---|
+  | `PI_GATE_REFUSED` (load) | 76 | `AGENT_LOAD_REFUSED` (75) |
+  | `PI_GATE_MEM_REFUSED` (memory) | 84 | `AGENT_MEM_REFUSED` (81) |
+  | `PI_FORK_REFUSED` (fork) | 78 | `AGENT_FORK_REFUSED` (73) |
+  | `AGENT_HARNESS_SKEW_REFUSED` (helper sync) | 83 | passed through unchanged (83) |
+
+  **The gates ABOVE it do not**, and the list is specific: brief, disk, load, land-backlog,
   capability **and the pre-spawn fork gate** (`AGENT_FORK_REFUSED`) all refuse before a record exists, so
   such a refusal reads `NOT-FOUND` — the honest answer, because the lane never started.
 * `lane_registry_begin` costs **one** bounded `ls-remote` of the exact ref (`ref_exists`), not a full
@@ -240,8 +250,14 @@ removed: a launcher added tomorrow would silently not satisfy the contract.
   registry's read cost on the launch path — 40 s+ on a blackholed remote, and growing with the fleet. It
   also derives `--budget` from the lane's own wall bound (plus a margin), so a long lane cannot read
   `EXPIRED` before its own terminal record exists.
-* `lane_registry_beat` starts a beat loop watching the agent pid; it exits when the agent does and is
-  reaped explicitly on the far side of `wait`.
+* `lane_registry_beat` starts a beat loop watching the agent pid; it exits when the agent does, and it
+  re-checks the pid **after** each `sleep` so a lane that ended mid-interval is never renewed.
+  `lane_registry_beat_stop` is the ONE reap path and it is idempotent: `run_agent` calls it on the far
+  side of `wait`, **before** any refusal arm, so every post-spawn return — each of the four shim refusals
+  and the normal exit — reaches its terminal record with the heartbeater already stopped. It reaps the
+  pid always, and sweeps the process group only when the beat was spawned under job control
+  (`LANE_BEAT_PGID=1`); without that flag a group kill would name whatever process group inherited the
+  recycled pid.
 * `lane_registry_end` **last**, after every diagnostic, so `AGENT_BOUND_VERDICT` and `AGENT_CAP_HIT` are
   final:
 
