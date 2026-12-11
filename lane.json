@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1797013094,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-lane-4451-git-pack-reaper-1797013094-p3314283-9bb8f47d",
+  "lease_until": 1797049694,
+  "pid": 3314283,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797013094,
+  "state": "RUNNING",
+  "tag": "lane-4451-git-pack-reaper",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/lane-4451-git-pack-reaper"
+}
