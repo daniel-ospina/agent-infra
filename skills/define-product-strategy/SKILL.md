@@ -16,7 +16,7 @@ Produces the Product Strategy artifact and Roadmap. Takes the S4 product vision 
 
 ## Public-Repo Output Guard
 
-Company strategy, positioning/moat trade-offs, GTM playbooks, and unit-economics/pricing models are **private**. Before writing any artifact, check repo visibility (`gh repo view --json isPrivate --jq .isPrivate` → `false` means PUBLIC; absent a remote, treat the repo as public when its `CONTRIBUTING.md` declares a public-repo boundary or the repo is `tortoise`). In a public repo, write to the private company repo (`${PREMISE_LABS_PATH:-../premise-labs}/`) and **declare that destination to the user** — never commit these artifacts to a public repo unless the doc is explicitly intended to be public, in which case it MUST carry `audience: public` YAML frontmatter and contain no moats, GTM attack plans, or internal margins.
+Company strategy, positioning/moat trade-offs, GTM playbooks, and unit-economics/pricing models are **private**. Before writing any artifact, check repo visibility (`gh repo view --json isPrivate --jq .isPrivate` → `false` means PUBLIC; absent a remote, treat the repo as public when its `CONTRIBUTING.md` declares a public-repo boundary or the repo is `tortoise`). In a public repo, write under `${PREMISE_LABS_PATH:-../premise-labs}/product/strategy/` and **declare that destination to the user** — never commit these artifacts to a public repo unless the doc is explicitly intended to be public, in which case it MUST carry `audience: public` YAML frontmatter (or an inline `# public-repo-ok: <reason>` marker where the repo's guard accepts one) and contain no moats, GTM attack plans, or internal margins.
 
 ## Philosophy
 

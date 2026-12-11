@@ -937,7 +937,8 @@ You are the security reviewer for this PR. Apply the security-review skill disci
 6. Public-repo confidentiality (public repositories only) — for added/modified markdown or product docs,
    apply the repo's CONTRIBUTING.md public-audience rule: private company strategy, competitor moats /
    attack plans, GTM or sales playbooks, internal margins or cost-basis, or customer PII are P1
-   (`check_type: security`) unless the file declares `audience: public` in its YAML frontmatter.
+   (`check_type: security`) unless the file declares `audience: public` in its YAML frontmatter or
+   carries an explicit `# public-repo-ok: <reason>` override marker accepted by the repo's guard.
    Do NOT flag ordinary public technical architecture plans, ADRs, RFCs, or technical feature comparisons.
 ```
 For each issue return:

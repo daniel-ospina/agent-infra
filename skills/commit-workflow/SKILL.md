@@ -118,7 +118,7 @@ Blocks `git commit` unless every file the commit records has been verified by a 
 
 ### Public-Repo Hygiene (`tools/public_repo_hygiene.py`, when the repo ships one)
 
-If a public repository ships `tools/public_repo_hygiene.py` (or its pre-push hook), **honor its refusal**: move the private strategy/competitor/GTM doc to the private company repo (`${PREMISE_LABS_PATH:-../premise-labs}/`), or add `audience: public` YAML frontmatter only when the doc is intentionally public. Never bypass the hook with `--no-verify`.
+If a public repository ships `tools/public_repo_hygiene.py` (or its git hook), **honor its refusal**: move the private strategy/competitor/GTM doc to the private company repo (`${PREMISE_LABS_PATH:-../premise-labs}/`), or take the override it prints — `audience: public` YAML frontmatter, or an inline `# public-repo-ok: <reason>` — only when the doc is intentionally public. Never bypass the hook with `--no-verify`.
 
 ## What you are missing
 
