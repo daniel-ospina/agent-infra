@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "exit_code": null,
+  "heartbeat_at": 1796972924,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-bgdelivery-1796972924-p2413979-950f2839",
+  "lease_until": 1796973544,
+  "pid": 2413979,
+  "reason": null,
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1796972924,
+  "state": "RUNNING",
+  "tag": "bgdelivery",
+  "worktree": "/tmp/tmp.xa0Ld0PHKi/wt"
+}
