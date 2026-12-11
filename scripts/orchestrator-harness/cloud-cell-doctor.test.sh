@@ -1471,9 +1471,12 @@ say_case "hygiene step 7b: lane-registry reconcile pushes LOCAL_ONLY records and
 LR_ORIGIN="$T/lr-origin.git"
 LR_STATE="$T/lr-state"
 mkdir -p "$LR_STATE"
-# Create a LOCAL_ONLY record against a not-yet-existing origin
-( LANE_REGISTRY_STATE="$LR_STATE" python3 "$HERE/lane_registry.py" start --kind lane --tag 7b \
-    --lane-id "doc.k7b-1" --remote "$LR_ORIGIN" >/dev/null 2>&1 || true )
+# Create a LOCAL_ONLY record against a not-yet-existing origin (auto-minted id, the live start path)
+LR_ID="$(LANE_REGISTRY_STATE="$LR_STATE" python3 "$HERE/lane_registry.py" start --kind lane --tag 7b \
+    --remote "$LR_ORIGIN" 2>/dev/null || true)"
+[ -n "$LR_ID" ] && [ -f "$LR_STATE/lanes-pending/$LR_ID" ] \
+  && ok "lane-registry 7b: offline start queued LOCAL_ONLY pending marker ($LR_ID)" \
+  || bad "lane-registry 7b: offline start did not queue pending marker (LR_ID='$LR_ID')"
 git init -q --bare "$LR_ORIGIN"
 # --dry-run must NOT push the pending record
 OUT="$( ( unset DOCTOR_LANE_REGISTRY_RECONCILE; LANE_REGISTRY_STATE="$LR_STATE" \
@@ -1494,7 +1497,7 @@ OUT="$( ( unset DOCTOR_LANE_REGISTRY_RECONCILE; LANE_REGISTRY_STATE="$LR_STATE" 
 [ "$RC" -eq 0 ] && result_has "lane-registry reconcile: pending=1 pushed=1" \
   && ok "lane-registry 7b: live hygiene pass reconciled pending LOCAL_ONLY record (pushed=1)" \
   || bad "lane-registry 7b: live pass did not reconcile (rc=$RC) — $OUT"
-git -C "$LR_ORIGIN" show-ref --verify --quiet "refs/lanes/doc.k7b-1" \
+git -C "$LR_ORIGIN" show-ref --verify --quiet "refs/lanes/$LR_ID" \
   && ok "lane-registry 7b: reconciled ref exists on origin" \
   || bad "lane-registry 7b: ref missing on origin after reconcile"
 # DOCTOR_LANE_REGISTRY_RECONCILE=off skips cleanly
