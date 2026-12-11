@@ -1,0 +1,34 @@
+{
+  "_ref": "refs/lanes/pi-cell-2.kbg-bgok-1796966096-p1632209-4c0a6409",
+  "_sha": "d61e2d82d6ed90e9706b71fcb6f55204bc215311",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.x73jEibpos/bg-o/bg/bgok.log"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.x73jEibpos/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "duration_s": 102,
+  "ended_at": 1796966198,
+  "exit_code": 143,
+  "heartbeat_at": 1796966198,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-bgok-1796966096-p1632209-4c0a6409",
+  "lease_until": 1796966818,
+  "pid": 1632209,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1796966096,
+  "state": "FAILED",
+  "tag": "bgok",
+  "worktree": "/tmp/tmp.x73jEibpos/wt"
+}
