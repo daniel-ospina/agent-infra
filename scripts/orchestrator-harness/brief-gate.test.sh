@@ -1238,7 +1238,7 @@ for fn in _qskip _fence _label _extract_keys; do
 done
 grep -q '^BRIEF_GATE_WIP_AWK=' "$GATE"; rc=$?
 [ "$rc" -ne 0 ]; ck $? "(H54d) …and BRIEF_GATE_WIP_AWK is GONE, so a future author cannot quietly reintroduce the second reader"
-grep -q '_wv\[++_wn\] = cur_val' "$GATE"; ck $? "(H54e) …and the `WIP:` value collector really lives in the one parser (the anchor §H's last-wins mutant targets)"
+grep -q '_wv\[++_wn\] = v' "$GATE"; ck $? "(H54e) …and the `WIP:` value collector really lives in the one parser (the anchor §H's last-wins mutant targets)"
 # ── `--missing` MUST NOT ANSWER CANNOT-VERIFY WITH STATUS 0 (review of #3621, cycle 2, P3): with an
 # unusable TMPDIR it printed GATE-UNAVAILABLE and returned 0, so a consumer's `if ! --missing` read a
 # cannot-verify as SUCCESS. `--check` already answered 78 for the same condition.
@@ -1294,14 +1294,14 @@ MUT_PW3="$TMP/mutant-pw-lastwins.sh"
 # `_flush()`, and the PRINTER is the `all`-mode `_i` loop — NOT the `wip`-mode `_j` loop, which the
 # back-compat wrapper uses. Targeting `_i` is what keeps this mutant a LAST-WINS mutant rather than an
 # inert expression that leaves the every-value loop standing.
-sed -e 's|^    _wv\[++_wn\] = cur_val$|    val = cur_val|' \
+sed -e 's|^    _wv\[++_wn\] = v$|    val = v|' \
     -e 's|^  for (_i = 1;.*$|  if (length(val) > 0) printf "W\\t\\t%s\\n", val|' \
     "$GATE" > "$MUT_PW3"
-grep -qx '    val = cur_val' "$MUT_PW3"; rc=$?
+grep -qx '    val = v' "$MUT_PW3"; rc=$?
 [ "$rc" -eq 0 ]; ck $? "(H42) the LAST-WINS mutation replaced the COLLECTOR anchor (the file really changed there)"
 grep -q 'if (length(val) > 0) printf "W' "$MUT_PW3"; rc=$?
 [ "$rc" -eq 0 ]; ck $? "(H42a) …and the PRINTER anchor too — an inert expression leaves the every-value loop in place and the mutant then proves nothing"
-grep -q '_wv\[++_wn\] = cur_val' "$MUT_PW3"; rc=$?
+grep -q '_wv\[++_wn\] = v' "$MUT_PW3"; rc=$?
 [ "$rc" -ne 0 ]; ck $? "(H42b) …and the old collector is GONE (a mutant that kept it would not be last-wins either)"
 bash -n "$MUT_PW3"; ck $? "(H43) …and it still parses"
 # ⛔ NOT EVERY CARRIER FLIPS UNDER THIS MUTANT, and asserting one that cannot would be its own
@@ -2328,10 +2328,21 @@ l_refuse rung-exa-only  's|^RUNG:.*|RUNG: exa|'
 l_refuse rung-bare      's|^RUNG:.*|RUNG: 2|'
 l_refuse rung-sonarwrap 's|^RUNG:.*|RUNG: my-sonar-wrapper|'
 l_refuse rung-nottaken  's|^RUNG:.*|RUNG: not taken|'
+# ⛔ …AND THE NEGATION IS STILL A NEGATION WHEN A TOOL IS NAMED. Measured on the pre-fix head:
+# `RUNG: not taken — web_search would not load` was ADMITTED and ECHOED as
+# `normalised RUNG -> rung 2 (web_search)` — the gate asserting the opposite of what the author wrote.
+l_refuse rung-negated-tool 's|^RUNG:.*|RUNG: not taken — web_search would not load|'
 l_refuse rung-cont      's|^RUNG:.*|RUNG: 2 — exa|' 'NOTE: web_search unavailable'
 l_refuse wip-nokey      's|^WIP:.*|WIP: none for this branch.|'
 l_refuse wip-two-ctx    's|^CLAIM:.*|CLAIM: refs/claims/issue-4242 -> holder:1, lease_until later|;s|^WIP:.*|WIP: none for this branch.|;s|^BRANCH:.*|BRANCH: fix/99999-x|'
-l_refuse wip-two-inline 's|^WIP:.*|WIP: none for issue-4242 and issue-99999|'
+# ⛔ TWO KEYS *INSIDE* THE VALUE, WITH A VALID CONTEXT KEY PRESENT. The first version of this arm used
+# the canonical `BRANCH: fix/<N> …` slot, which yields NO context key — so it passed at 80 for the
+# WRONG REASON (`nctx=0` instead of `nkeys=2`) and could not see the defect it was named for. Measured
+# on the pre-fix head: this exact fixture was ADMITTED at rc 0 with `inferred issue-99999`, because
+# `nkeys=2` fell into the same branch as `nkeys=0` and the value's own keys were DROPPED.
+{ sed 's|^WIP:.*|WIP:       none for issue-4242 and issue-99999|;s|^BRANCH:.*|BRANCH:    fix/99999-x -> none|' "$CANON"; } > "$TMP/L-r-wip-two-inline.txt"
+l_gate --check "$TMP/L-r-wip-two-inline.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L2) two CONFLICTING keys inside one WIP value are REFUSED even when CLAIM/BRANCH name a single resolvable key — the gate does not prefer its own guess over the key the author wrote (got $rc)"
 l_refuse wip-pr-lane    's|^WIP:.*|WIP: none for pr-4242|'
 # ⛔ THE UNIT IS BUILT, NOT SED-ED: `--section reviewer` already shows the exemption as a 4-column code
 # block, so a `s/^NO NEW ASSERTIONS:` over it matches nothing and the arm would be vacuous (measured —
@@ -2414,6 +2425,20 @@ l_admit() { # l_admit <label> <WIP value>
 l_admit 'plain arrow'   'issue-4242 -> refs/wip/issue-4242-first-attempt @ 111111111111'
 l_admit 'em dash'       'issue-4242 — refs/wip/issue-4242-first-attempt'
 l_admit 'embedded prose' 'continuing refs/wip/issue-4242-first-attempt (no other refs)'
+# ⛔ A WRAPPER THAT CLOSES ON A *CONTINUATION* LINE MUST NOT TURN A NAMED REF INTO A GLOB. The value the
+# cross-check reads is the UNDRESSED one, so `**issue-4242 ->` + `refs/wip/issue-4242-first-attempt**`
+# is a NAMED ref; on the pre-fix head the trailing `**` reached the claim, the token looked like a glob,
+# and an honest brief was refused for contradicting the very snapshot it pasted (a FALSE BLOCK).
+# ⛔ THE CLOSING WRAPPER MUST LAND ON THE `WIP:` CONTINUATION — appending it to the END of the file makes
+# it a `PRIOR:` continuation and the arm then measures nothing (the same mistake the wrapped-key arm
+# made above; measured, and fixed the same way).
+sed 's|^WIP:.*|WIP:       **issue-4242 ->|' "$CANON" \
+  | awk '{ print } /^WIP:/ { print "refs/wip/issue-4242-first-attempt**" }' > "$TMP/L-decor-named.txt"
+l_gate --check "$TMP/L-decor-named.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L3d) …and a wrapper closing on a CONTINUATION line does not turn the named ref into a glob (the cross-check reads the undressed value) (got $rc)"
+{ sed 's|^WIP:.*|WIP:       **issue-4242 -> none**|' "$CANON"; } > "$TMP/L-decor-none.txt"
+l_gate --check "$TMP/L-decor-none.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L3d-b) …while the MIRROR decorated ABSENCE claim is still measured and contradicted (the fix does not open a hole) (got $rc)"
 # A citation that is a bare `#N` in CLAIM (never a WIP key) must not silently become one.
 sed -e 's|^CLAIM:.*|CLAIM: unclaimed (#3484)|' -e 's|^WIP:.*|WIP: none for this branch.|' \
     -e 's|^BRANCH:.*|BRANCH: none|' -e 's|^WORKTREE:.*|WORKTREE: none|' "$CANON" > "$TMP/L-cite.txt"

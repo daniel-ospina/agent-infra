@@ -439,6 +439,13 @@ function _note(kind, rule, msg) {
 # what excludes `my-sonar-wrapper`.
 function _rung_eval(v,   vl, hd, ht, hs, msg) {
   vl = tolower(v)
+  # ⛔ AN EXPLICIT NEGATION IS NEVER A RUNG, EVEN WHEN IT NAMES A TOOL (fresh-context review of this PR,
+  # P2 — measured). `RUNG: not taken — web_search would not load` was admitted AND echoed as
+  # `normalised RUNG -> rung 2 (web_search)`: the gate asserted a decision the author had explicitly
+  # denied, which is worse than either admitting or refusing it silently. The `exa is uninstalled`
+  # spelling must NOT be caught here (it states a different fact about a DIFFERENT tool), so the
+  # vocabulary is the three negation forms and nothing broader.
+  if (vl ~ /(^|[^a-z0-9_-])(not[ \t-]+taken|not[ \t-]+used|none|n\/a)([^a-z0-9_-]|$)/) return
   hd = (v ~ /(^|[^0-9])[1-3]([^0-9]|$)/)
   ht = (vl ~ /perplexity|web_search|web[ _-]?fetch|context7/)
   hs = (vl ~ /(^|[^a-z0-9_-])sonar([^a-z0-9_-]|$)/)
@@ -457,7 +464,16 @@ function _rung_eval(v,   vl, hd, ht, hs, msg) {
     _note("echo", "rung-inferred", "brief-gate: normalised RUNG -> rung 2 (web_search model=\"sonar\")")
     return
   }
-  # everything else (a bare digit, `exa`, `not taken`, a substring spoof, empty) leaves rung = 0
+  # everything else (a bare digit, `exa`, a negation, a substring spoof, empty) leaves rung = 0
+  #
+  # ⚠️ STATED RESIDUAL — A DIGIT OUTSIDE 1-3 ALONGSIDE A VALID TOOL IS ADMITTED, AND THE ECHO NAMES WHAT
+  # THE GATE USED. `RUNG: 4 — web_search model="sonar"` resolves to rung 2 with the echo
+  # `normalised RUNG -> rung 2 (web_search)`. It is a residual rather than a rule because the value is
+  # PROSE: `RUNG: 3 — web_fetch, see RFC 9110 section 4.2` contains the standalone tokens `4` and `2`,
+  # so refusing every out-of-range digit would FALSE-BLOCK the most careful possible line. The author is
+  # told which rung the gate took, which is the AX #10183 §1 requirement for supplied meaning; what this
+  # cannot do is tell a declared rung from a numeral in a citation. Named so a later reader does not
+  # read it as a protection.
 }
 # ── ONE KEY EXTRACTOR, SHARED BY EVERY CARRIER (#4350) ───────────────────────────────────────────
 # The old split had the shape parser accept a `WIP:` line that the bash reader then had to re-derive
@@ -582,7 +598,16 @@ function _flush(   v) {
       # ⛔ PRESENCE ONLY, HERE — and the value is captured even when EMPTY, because the bash reader has
       # to see the bare `WIP:` label to refuse it (`(H26)`), while the SHAPE flag needs a real value.
       if (length(v) > 0) pwwip = 1
-    _wv[++_wn] = cur_val
+    # ⛔ THE CROSS-CHECK MUST SEE THE *UNDRESSED* VALUE, NOT THE RAW LINE (fresh-context review of this
+    # PR, P2 — measured). The keys below are extracted from `v`, but the first version emitted
+    # `cur_val`, so a wrapper closing on a CONTINUATION line survived into the claim:
+    #   `WIP: **issue-4242 ->` + `refs/wip/issue-4242-phase-2**`
+    # made the claim token `refs/wip/issue-4242-phase-2**`, which is a GLOB to the ref matcher — so an
+    # honest brief that NAMED its snapshot was refused for contradicting that very snapshot (a false
+    # block, and the direction that costs an author a round trip). `v` is the same string the keys came
+    # from, so shape and cross-check now read one value; the `keyless<CR>` carrier survives because
+    # `_undress` preserves it (`(H51d)`).
+    _wv[++_wn] = v
       _extract_keys(v, "wip")
       _wkeys[_wn] = _keylist(_kmap)
     }
@@ -982,6 +1007,17 @@ brief_gate_eval_wip() { # brief_gate_eval_wip <repo> <role> <wip-records> <ctx-r
               esac ;;
             *) unkeyed=1 ;;
           esac
+        elif [ "$nkeys" -ge 2 ]; then
+          # ⛔ TWO OR MORE DISTINCT KEYS INSIDE ONE `WIP:` VALUE IS AN AMBIGUITY, AND STEP 4 IS NOT AN
+          # EXCUSE FOR IT (fresh-context review of this PR, P1 — measured). The first version sent
+          # `nkeys=2` down the SAME `else` as `nkeys=0`, so the value's own keys were silently DROPPED
+          # and the gate guessed from `CLAIM:`/`BRANCH:`/`WORKTREE:` instead: a `WIP:` naming both
+          # `issue-4242` (which HAS a rescued snapshot) and `issue-99999` was ADMITTED at rc 0 with a
+          # cheerful "inferred issue-99999", and `refs/wip/*` was never measured for 4242 — the
+          # shape-satisfied-checker-silent fail-open (#3484/#3621) this whole change exists to make
+          # structurally impossible. Cardinality is the safety property and it is symmetric: the gate
+          # does not get to prefer the context key over the one the author wrote first.
+          unkeyed=1
         else
           # ── STEP 4: ZERO keys of its own — infer from PREVIOUS WORK, but ONLY when it names exactly
           # ONE distinct structured key. Two keys is an ambiguity the gate must not resolve by guessing.
