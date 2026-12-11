@@ -74,8 +74,8 @@ run_audit() { # run_audit <root> -> sets OUT / RC
 printf '── the SHIPPED tree ──\n'
 run_audit "$ROOT"
 ck_rc 0 "$RC" "the real tree passes the audit (templates/systemd + templates/launchd)"
-ck "$(has "$OUT" '12 unit(s) + 19 plist(s) audited' && echo 0 || echo 1)" \
-   "…and it states the population it read (12 units, 19 plists)"
+ck "$(has "$OUT" '13 unit(s) + 19 plist(s) audited' && echo 0 || echo 1)" \
+   "…and it states the population it read (13 units, 19 plists)"
 ck "$(has "$OUT" 'macOS is already correct' && echo 0 || echo 1)" \
    "…and it says macOS is correct rather than silently skipping it"
 # `--verbose` must name each justified unit AND both markers, so an operator can read the recorded
