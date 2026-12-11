@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4371.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4371-worktree-reaper-open-first"
+    },
+    {
+      "kind": "sha",
+      "value": "57b7d197d6608fe17bed5eca8d159858240ded52"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/fix-4371"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 36013,
+  "ended_at": 1796989481,
+  "exit_code": 143,
+  "heartbeat_at": 1796989481,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-4371-1796953468-p2442759-7bfaaae3",
+  "lease_until": 1797026081,
+  "pid": 2442759,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796953468,
+  "state": "FAILED",
+  "tag": "fix-4371",
+  "worktree": "/home/cmux/worktrees/fix-4371"
+}
