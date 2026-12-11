@@ -308,10 +308,15 @@ if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then _had_lock_dir=1; fi
 if [ -e "$LOCKPID" ] || [ -L "$LOCKPID" ]; then _had_lock_pid=1; fi
 if [ "$_had_lock_dir" = "1" ] || [ "$_had_lock_pid" = "1" ]; then
   _nudge_holder_state
-  # A record that NAMES a pid IS a record even when the read could not produce a number: promoting it
-  # here keeps the Step 1 `mv` mandatory for this contender instead of letting it slide to the `elif`
-  # arm below, which would read a freshly materialized record as "a new holder appeared".
-  [ -n "$_hpid" ] && _had_lock_pid=1
+  # ⛔ AND NOTHING IS PROMOTED FROM THE READ (#4381, review cycle 6). A line here used to do
+  # `[ -n "$_hpid" ] && _had_lock_pid=1`, on the theory that a record naming a pid "is a record" — but
+  # `[ -e ]`/`[ -L ]` above already cover every record that EXISTED at inspection, including a 0-byte one
+  # and a dangling symlink. All the promotion could ever add was a record that did NOT exist at the snapshot
+  # and was created since: promoting it made Step 1 `mv` a NEWCOMER's live record aside, and because
+  # `_moved` is byte-identical to `_hpid` (same fresh record) the "record changed" guard did not fire, so the
+  # record was deleted and this pass took a lock a live holder had just claimed — MEASURED, with a log line
+  # that read "a nudge is still running (pid N); taking the lock". The snapshot is the doctrine three lines
+  # up, and this is the line that broke it; without it the arm below yields, which is the whole point.
   if [ "$_hstate" = "dead" ]; then
     # The pid is known and it is not a process: its run was killed. Reclaimed well above the
     # verification window and well below the ceiling (rule 5).
@@ -448,9 +453,10 @@ fi
 # Ubuntu 26.04 ships `uutils coreutils 0.10.0` as `/usr/bin/mkdir`, whose `EEXIST` is not atomic: two to
 # six concurrent `mkdir "$LOCK"` callers were answered rc=0 in 25 of 200 measured trials, so two passes
 # admitted themselves into the critical section and two heartbeats left the box for ONE due window. Bash's
-# `noclobber` IS the kernel `open(O_WRONLY|O_CREAT|O_EXCL)`, executed inside this shell -- zero external
-# binary on the acquire path, identical on bash 3.2.57 and bash 5.x, and no `/usr/bin/python3` on the
-# broken-box floor. The subshell keeps `noclobber` from leaking into this script's own later `>` writes
+# `noclobber` IS the kernel `open(O_WRONLY|O_CREAT|O_EXCL)`, executed inside this shell, identical on bash
+# 3.2.57 and bash 5.x, and no `/usr/bin/python3` on the broken-box floor. ⛔ NO EXTERNAL BINARY DECIDES
+# EXCLUSION -- say it that way, because `mkdir` IS on this path (the next statement) and simply is not the
+# gate; it only materializes the directory. The subshell keeps `noclobber` from leaking into this script's own later `>` writes
 # (the receipt, for one). `$LOCK` is then MATERIALIZED by `mkdir` so the on-disk contract every existing
 # tool, test and rolling deploy reads (`-d "$LOCK"`, `$LOCK/pid`, `rmdir "$LOCK"`) is unchanged.
 # ⛔ THE RECORD GETS EXACTLY ONE WRITE PER ACQUISITION, AND IT IS THE ATOMIC ONE (#4381, cycles 1-5).
@@ -464,10 +470,20 @@ fi
 # (`ENOSPC`/`EDQUOT` return non-zero; `EFBIG` raises SIGXFSZ and kills this shell at rc 153 -- both measured),
 # a 0-byte record is left that this pass owns, the next tick reads it as "no holder is named", and the floor
 # holds to the 20-minute ceiling and retries then. On such a box the log says so each time; the floor is
-# QUIET, not wedged, and it does not send without a record (the safe direction -- `origin/main` sent in that
-# state because it recorded nothing at all). A cleanup was rejected rather than forgotten: see above.
+# SILENT (not merely quiet: `$LOG` lives in the SAME directory, so the diagnostic append fails too) rather
+# than wedged, and it does not send without a record -- the safe direction, where `origin/main` sent because
+# it recorded nothing at all. A cleanup was rejected rather than forgotten: see above. A `printf` to a temp
+# name followed by `ln` would avoid the 0-byte residual entirely (link(2) is exclusive and never truncates a
+# fully-written file) at the cost of one more external binary on the gate; it is not taken here because the
+# failure it targets needs `$STATE` to accept a create and refuse the data, and `ln`'s own portability
+# (FUSE/SSHFS have no hardlinks) is exactly what this lock was rewritten to stop depending on.
 if ( set -C; printf '%s\n' "$$" > "$LOCKPID" ) 2>/dev/null; then
-  if mkdir "$LOCK" 2>/dev/null; then
+  # ⛔ `mkdir` IS ALSO CHECKED FOR HAVING DONE IT (#4381, review cycle 6). Its exit code alone is not
+  # evidence either: on a box where `mkdir` answers 0 without creating anything, `_lock_taken=1` would send
+  # with no `$LOCK` on disk, silently dishonouring the contract every peer and every reader of `-d "$LOCK"`
+  # relies on. A confirmation read of the DIRECTORY cannot demote on a race (it can only confirm), so it
+  # costs nothing the record reads above cost.
+  if mkdir "$LOCK" 2>/dev/null && [ -d "$LOCK" ]; then
     # ⛔ OWNERSHIP IS DECIDED BY THE GATE, NOT BY A SECOND READ OF THE RECORD (#4381, review cycles 1+2).
     # The gate above is the kernel `open(O_WRONLY|O_CREAT|O_EXCL)`, so it admits exactly one peer running
     # THIS version; `mkdir` then materializes the directory. Nothing further is consulted, and that is a
@@ -528,10 +544,10 @@ if [ "$_lock_taken" != "1" ]; then
     printf '%s CADENCE-NUDGE lock-skip holder=%s — another contender won the lock race; this pass made no attempt\n' \
       "$(date '+%m-%d %H:%M:%S')" "$_winner" >> "$LOG"
   elif [ -e "$LOCKPID" ] || [ -L "$LOCKPID" ]; then
-    # The gate was refused by a record that holds no digits yet: a contender has won `open(O_EXCL)` and has
-    # not flushed its pid. It IS a holder -- and the file's own notes name that window -- so the line must
-    # not claim "no contender holds one".
-    printf '%s CADENCE-NUDGE lock-skip holder=none — a contender has claimed the lock record but has not written its pid yet; this pass made no attempt\n' \
+    # The gate was refused by a record that holds no digits yet. TWO sources, and they cannot be told apart
+    # from here: a contender that won `open(O_EXCL)` and has not flushed its pid (the window this file's
+    # notes name), or THIS pass's own record from a fill that failed -- so the line names neither as fact.
+    printf '%s CADENCE-NUDGE lock-skip holder=none — a record exists at the lock path but holds no pid yet (either a contender has not flushed it, or a write failed); this pass made no attempt\n' \
       "$(date '+%m-%d %H:%M:%S')" >> "$LOG"
   else
     # No record at all: nothing can be holding the gateway, so the gate itself failed to create one. The old
