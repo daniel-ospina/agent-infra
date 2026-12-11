@@ -6395,8 +6395,9 @@ exit 3
 PF87
 chmod +x "$_t2dir/pfO/cell-lane-preflight.sh"
 _t2_pflog="$_t2dir/pf87.log"; : > "$_t2_pflog"
-_t2_pfo="$(O="$_t2dir/pfO" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
-  LANE_PREFLIGHT=1 LANE_REGISTRY=0 \
+_t2_pfo="$(PATH="$TMP/bin:$PATH" O="$_t2dir/pfO" KIND=fixer \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  LANE_PREFLIGHT=1 LANE_REGISTRY=0 CELL_PREFLIGHT_SH="$_t2dir/pfO/cell-lane-preflight.sh" \
   bash -c '. "$1"; load1() { printf 0; }; MAX_LOAD=10; run_agent 60 "$2" "$3" "t2-net"; rc=$?; printf "rc=%s started=%s why=%s" "$rc" "$AGENT_STARTED" "$AGENT_PREFLIGHT_WHY"' \
   _ "$GATE" "$_t2_pflog" "$PROMPT" 2>/dev/null)"
 ck "T2-4 why=box-network returns AGENT_NETWORK_REFUSED=87 with AGENT_STARTED=0 and AGENT_PREFLIGHT_WHY=box-network:dns (got: $_t2_pfo)" \
@@ -6418,8 +6419,9 @@ exit 3
 PF87T
 chmod +x "$_t2dir/pfO/cell-lane-preflight.sh"
 _t2_pflog2="$_t2dir/pf87t.log"; : > "$_t2_pflog2"
-_t2_pfo2="$(O="$_t2dir/pfO" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
-  LANE_PREFLIGHT=1 LANE_REGISTRY=0 \
+_t2_pfo2="$(PATH="$TMP/bin:$PATH" O="$_t2dir/pfO" KIND=fixer \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  LANE_PREFLIGHT=1 LANE_REGISTRY=0 CELL_PREFLIGHT_SH="$_t2dir/pfO/cell-lane-preflight.sh" \
   bash -c '. "$1"; load1() { printf 0; }; MAX_LOAD=10; run_agent 60 "$2" "$3" "t2-net-tail"; rc=$?; printf "rc=%s why=%s" "$rc" "$AGENT_PREFLIGHT_WHY"' \
   _ "$GATE" "$_t2_pflog2" "$PROMPT" 2>/dev/null)"
 ck "T2-6 tail= cannot spoof net_class/net_code in AGENT_PREFLIGHT_WHY (got: $_t2_pfo2)" \
