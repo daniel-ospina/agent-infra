@@ -455,7 +455,14 @@ function _rung_eval(v,   vl, hd, ht, hs, msg) {
   # sources was authoritative` is an ordinary quantifier, and a negation in the middle of a sentence is
   # prose, not a declaration. The `exa is uninstalled` spelling is not in this vocabulary at all (it
   # states a different fact about a DIFFERENT tool, and it is a legal aside — see the licence above).
-  if (vl ~ /^[ \t*_`]*(not[ \t-]+taken|not[ \t-]+used|none|n\/a)([^a-z0-9_-]|$)/) return
+  # ⛔ ANY LEADING DECORATION, NOT JUST MARKDOWN WRAPPERS (review cycle 3, P3 — measured): `(not taken)`,
+  # `— not taken`, `"not taken"`, `[not taken]`, `~~not taken~~` and `not_taken` all slipped past a
+  # `^[ \t*_`]*` anchor and fell through to the tool-inference arm — which then ECHOED the rung the
+  # author had explicitly said they did not take. The anchor is "the value LEADS with a negation", so it
+  # is expressed as: only non-alphanumerics first, then the negation. That keeps a mid-sentence
+  # quantifier out (`2 — web_search …; none of the sources` is decided by the complete arm above) while
+  # making the decoration irrelevant. `_` and `-` are separators, so `not_taken` is caught too.
+  if (vl ~ /^[^a-z0-9]*(not[ \t_-]+taken|not[ \t_-]+used|not[ \t_-]+consulted|none|n\/a)([^a-z0-9_-]|$)/) return
   if (!hd && ht) {
     if (vl ~ /perplexity/) msg = "rung 1 (perplexity)"
     else if (vl ~ /web_search/) msg = "rung 2 (web_search)"
@@ -538,7 +545,14 @@ function _krefwip(   slug, seg, n, i, c) {
       else break
     }
     if (slug == "") continue
-    n = split(slug, seg, /[-/]/)
+    # ⛔ HYPHEN ONLY — the published rule, verbatim (`brief_gate_wip_refs` below and `match_rule` in
+    # `mcp-servers/orchestrator/server.py`: `slug.split("-")`). ⛔ THIS LINE SHIPPED AS `/[-/]/` ONCE
+    # WHILE THE COMMENT ABOVE IT CLAIMED THE ALIGNMENT — measured by review cycle 3 on a repo holding
+    # only `refs/wip/fix/7777`: `--wip-refs 7777` said "no snapshot", while this function manufactured
+    # `issue-7777` from the same slug, so the shape accepted a key the published rule does not own and
+    # the cross-check was switched off by a ref that belongs to NO issue. One file may not give one
+    # slug two answers.
+    n = split(slug, seg, "-")
     for (i = 1; i <= n; i++) if (seg[i] ~ /^[0-9]+$/) { _kmap["issue-" seg[i]] = 1; break }
   }
 }
@@ -856,7 +870,7 @@ brief_gate_wip_refs() { # brief_gate_wip_refs <issue> [repo]
 #   3. the ref must NAME the issue as a `-`/`/`-delimited SEGMENT, not as a substring (`fix-4242a` is
 #      not issue 4242).
 brief_gate_wip_named_ref() { # <value> <issue>
-  local v="${1:-}" n="${2:-}" before rest ref
+  local v="${1:-}" n="${2:-}" before rest ref _own=1 _r="" _s=""
   case "$v" in *refs/wip/*) : ;; *) return 1 ;; esac
   before="${v%%refs/wip/*}"
   case "$before" in
@@ -880,7 +894,25 @@ brief_gate_wip_named_ref() { # <value> <issue>
     esac
   done
   [ -n "$ref" ] || return 1
-  case "/${ref//-//}/" in *"/$n/"*) return 0 ;; esac
+  # ⛔ HYPHEN SEGMENTS, THE SAME RULE (review cycle 3, P2). `${ref//-//}` rewrites ONLY hyphens, so a
+  # slash-separated slug stays one segment — which is the published rule — but the test below must not
+  # read `/` as a boundary either: `/fix/7777` becomes `/fix/7777/`, whose segment is `fix/7777`, not
+  # `7777`. Splitting on hyphens and comparing whole segments says that unambiguously.
+  # ⛔ A SUBSTRING TEST IS NOT A SEGMENT TEST, AND `/` IS NOT A SEPARATOR (review cycle 3, P2). The
+  # obvious `case "-${ref}-" in *"-${n}-"*)` matched `-7777-` INSIDE `-fix/7777-`, so a slash slug the
+  # published rule assigns to NO issue was read as that issue's own ref and switched the check off.
+  # This walks the HYPHEN-SPLIT segments, which is exactly `brief_gate_wip_refs`'s `split(slug, seg, "-")`
+  # plus `seg[i] == n`.
+  _own=1
+  _r="$ref"
+  while [ -n "$_r" ]; do
+    case "$_r" in
+      *-*) _s="${_r%%-*}"; _r="${_r#*-}" ;;
+      *)   _s="$_r"; _r="" ;;
+    esac
+    if [ "$_s" = "$n" ]; then _own=0; break; fi
+  done
+  [ "$_own" -eq 0 ] && return 0
   return 1
 }
 
@@ -1038,7 +1070,30 @@ brief_gate_eval_wip() { # brief_gate_eval_wip <repo> <role> <wip-records> <ctx-r
           esac
         fi
         ;;
-      pr-slot|pr-[0-9]*) case "$role" in fixer|reviewer) : ;; *) unkeyed=1 ;; esac ;;
+      pr-slot|pr-[0-9]*)
+        # ⛔ THE `pr-` ARM IS NOT EXEMPT FROM THE TWO RULES THE `issue-` ARMS ENFORCE (review cycle 3, P2
+        # — measured). It used to be a ROLE TEST and nothing else, so `pr-4242 -> none, and #99999 too`
+        # was ADMITTED for a fixer while the byte-equivalent `issue-` ambiguity was refused — and
+        # `pr-<N> -> none for #4242` DROPPED the issue key the value really carries.
+        # ⚠️ THE CARDINALITY IS COUNTED OVER *ISSUE* KEYS ONLY, and that is not a loophole: a fixer
+        # legitimately writes `pr-<N> -> none, issue-<M>` (the PR and the issue it closes are DIFFERENT
+        # kinds and not an ambiguity), while two DISTINCT issue keys are. `pr-` keys stay unmeasured
+        # against `refs/wip/*` — the documented residual (a), unchanged.
+        if [ "$role" != "fixer" ] && [ "$role" != "reviewer" ]; then unkeyed=1; continue; fi
+        case ",$keys," in
+          *,issue-*)
+            num="$(printf '%s' "$keys" | tr ',' '
+' | grep -c '^issue-[0-9]' 2>/dev/null || true)"
+            [ -n "$num" ] || num=0
+            if [ "$num" -ge 2 ]; then unkeyed=1
+            elif [ "$num" -eq 1 ]; then
+              num="$(printf '%s' "$keys" | tr ',' '
+' | sed -n 's/^issue-//p' | head -1)"
+              [ -n "$num" ] || unkeyed=1
+              [ -z "$num" ] || { brief_gate_wip_named_ref "$vlow" "$num" || issues="${issues:+$issues }$num"; }
+            fi ;;
+        esac
+        ;;
       # ⛔ ANY WHITESPACE SEPARATES `keyless` FROM ITS REASON — NOT JUST A SPACE (cycle 12 review, P2).
       # The predicate is "separator, then real text after it", so `keyless` and `keylessfoo` stay
       # REFUSED. ⛔ IT IS DELIBERATELY STRICTER THAN `origin/main` ON ONE EXOTIC CARRIER: main's

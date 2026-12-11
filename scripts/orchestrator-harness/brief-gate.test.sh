@@ -2343,6 +2343,22 @@ for l_rung_ok in '2 — web_search model="sonar"; not used: exa' \
   l_gate --check "$TMP/L-rung-ok.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
   [ "$rc" -eq 0 ]; ck $? "(L2-ok) a COMPLETE rung line is admitted even with an aside: '$l_rung_ok' (got $rc)"
 done
+# ⛔ AND THE NEGATION REFUSAL SURVIVES ITS OWN DECORATION (fresh-context review cycle 3, P3 — measured).
+# A `^[ \t*_`]*` anchor let `(not taken)`, `— not taken`, `"not taken"`, `[not taken]`, `~~not taken~~`
+# and `not_taken` fall through to the tool-inference arm, which then ECHOED the rung the author had
+# explicitly said they did not take — the defect cycle 1 fixed, one character away.
+for l_neg in 'not taken — web_search would not load' \
+             '(not taken) — web_search would not load' \
+             '— not taken — web_search would not load' \
+             '"not taken" — web_search would not load' \
+             '~~not taken~~ — web_search would not load' \
+             'not_taken — web_search would not load'; do
+  sed "s|^RUNG:.*|RUNG: $l_neg|" "$CANON" > "$TMP/L-neg.txt"
+  out="$(l_gate --check "$TMP/L-neg.txt" lane 0 "$L_REPO" 2>&1)"; rc=$?
+  [ "$rc" -eq 80 ]; ck $? "(L2-neg) a decorated NEGATION is still a negation: '$l_neg' (got $rc)"
+  grep -q 'normalised RUNG' <<<"$out"; rc=$?
+  [ "$rc" -ne 0 ]; ck $? "(L2-neg) …and it is never ECHOED as a rung the author did not take ('$l_neg')"
+done
 l_refuse rung-cont      's|^RUNG:.*|RUNG: 2 — exa|' 'NOTE: web_search unavailable'
 l_refuse wip-nokey      's|^WIP:.*|WIP: none for this branch.|'
 l_refuse wip-two-ctx    's|^CLAIM:.*|CLAIM: refs/claims/issue-4242 -> holder:1, lease_until later|;s|^WIP:.*|WIP: none for this branch.|;s|^BRANCH:.*|BRANCH: fix/99999-x|'
@@ -2475,6 +2491,31 @@ l_gate --check "$TMP/L-decor-inline.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
 sed 's|^WIP:.*|WIP:       issue-4242 -> refs/wip/fix-4243-other-work @ 111111111111|' "$CANON" > "$TMP/L-foreign-ref.txt"
 l_gate --check "$TMP/L-foreign-ref.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 80 ]; ck $? "(L3f) a ref belonging to ANOTHER issue does not switch the check off — one ownership test, both spellings (got $rc)"
+# ⛔ ONE SLUG, ONE ANSWER (fresh-context review cycle 3, P2 — measured). `refs/wip/fix/7777` is owned by
+# NO issue under the published rule (`slug.split("-")`), so the OWNERSHIP TEST and the HANDOVER VERB
+# must agree about it. On the cycle-2 head they disagreed: `--wip-refs 7777` said "no snapshot" while
+# `_krefwip` manufactured `issue-7777` from the same slug (a slash treated as a boundary) — so the shape
+# accepted a key the published rule does not own. The assertion is the AGREEMENT, not either verdict.
+l_slash="$TMP/L-slashrepo"; mkdir -p "$l_slash"
+git init -q --bare "$l_slash/origin.git" 2>/dev/null
+git init -q "$l_slash/w" 2>/dev/null
+git -C "$l_slash/w" remote add origin "$l_slash/origin.git" 2>/dev/null
+l_sha="$(git -C "$l_slash/w" -c user.name=p -c user.email=p@l commit-tree "$PW_EMPTY_TREE" -m "wip: slash fixture" 2>/dev/null)"
+git -C "$l_slash/w" push -q origin "$l_sha:refs/wip/fix/7777" 2>/dev/null
+sed 's|^WIP:.*|WIP:       issue-7777 -> refs/wip/fix/7777|' "$CANON" > "$TMP/L-slash.txt"
+l_verb="$(l_gate --wip-refs 7777 "$l_slash/w" 2>/dev/null)"
+l_key="$(l_gate --missing "$TMP/L-slash.txt" lane 0 "$l_slash/w" 2>/dev/null | grep -c 'CONTRADICTED' || true)"
+if [ -z "$l_verb" ] && [ "${l_key:-0}" = "0" ]; then rc=0; else rc=1; fi
+ck $rc "(L3h) the OWNERSHIP TEST and the HANDOVER VERB agree on a slash slug: neither claims refs/wip/fix/7777 for issue 7777 (verb='${l_verb}' token=$l_key)"
+# ⛔ …and the `pr-` carrier is not exempt from the ambiguity rule either (review cycle 3, P2 — measured):
+# `pr-4242 -> none, and #99999 and #99998` carries TWO issue keys and must refuse, while a fixer's
+# legitimate `pr-<N> -> none, issue-<M>` (ONE issue key — a different KIND, not an ambiguity) is admitted.
+sed 's|^WIP:.*|WIP:       pr-4242 -> none, and #99999 and #99998 too|' "$TMP/section-fixer.txt" > "$TMP/L-pr-two.txt"
+l_gate --check "$TMP/L-pr-two.txt" fixer 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L3i) two distinct ISSUE keys in a fixer's pr-keyed WIP value are REFUSED — the ambiguity rule is not carrier-specific (got $rc)"
+sed 's|^WIP:.*|WIP:       pr-4242 -> none, issue-99999|' "$TMP/section-fixer.txt" > "$TMP/L-pr-one.txt"
+l_gate --check "$TMP/L-pr-one.txt" fixer 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L3j) …while ONE issue key beside the pr key is the legitimate fixer form and is admitted (got $rc)"
 # ⛔ THE GATE MUST NEVER ABORT UNDER `set -u` (fresh-context review cycle 3 — measured). An uninitialised
 # local inside the cross-check made `--missing` die with `unbound variable` and `--check` return 0: the
 # abort happened inside a command substitution, and its EMPTY output read as "no tokens missing".
