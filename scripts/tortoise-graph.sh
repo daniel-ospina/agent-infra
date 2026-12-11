@@ -38,7 +38,8 @@
 #              mechanism (`related`/`transacts`/`ownedBy`/`managedBy`/`realises`/`serves`/`access`) is
 #              refused, not guessed — a structural edge is not a finding; write it with
 #              `tortoise_link_entities` (`access` is the exception: it carries a QUALIFIER no generic
-#              door can supply, so it lands on a relation RECORD, never on this verb).
+#              door can supply, so it lands on a relation RECORD, never on this verb). `--pred` only
+#              describes the EDGE, so it is inert without `--to` (the point is written unlinked).
 #   decision → an `:Event {eventKind: "decision", status: "live", startedAt}`, linked
 #              `(option)-[:selectedIn]->(decision)` by default (or `--pred consideredIn` for the menu);
 #              ⛔ a `selectedIn` link CONCLUDES the decision: the server stamps `endedAt` as it records
@@ -54,6 +55,12 @@
 #              so is `references`, whose §3.4 direction is `Source -> Event`: only a SOURCE references,
 #              so this verb (which builds every edge FROM the operand) would store it inverted.
 #              Write that one from the source side: `from_id=<source>, to_id=<decision-event-id>`.
+#              ⛔ AND THIS VERB DOES NOT CHECK ENDPOINT *KINDS*. Direction IS policed (the exceptions
+#              above); kind is not — `decision --pred memberOf --to <subject>` writes
+#              `(decision)-[:memberOf]->(subject)`, a pair no ONTOLOGY §3 row declares, because §3.2
+#              concedes aboutAction's "endpoints are whatever the resolver finds" and §3.6 records the
+#              same boundary for `ownedBy` as an ACCEPTED RESIDUAL ("no code validates endpoint kinds
+#              by semantics … reported, not enforced"). Read §3 for the pair, not this usage text.
 #
 # EXIT CODES: 0 ok · 2 usage · 3 graph unreachable / not configured (NEVER a silent skip) · 4 tool error
 #             (4 also covers a 2xx that carries no result — an empty answer is never read as OK)

@@ -70,6 +70,21 @@ SSE_DATA = re.compile(r"^data:[ \t]?")
 # guarantee is "a predicate the writer refuses OUTRIGHT is refused before the write", never "no
 # post-create refusal can happen"; the `_link_and_print` guard below is what makes the remaining case
 # LOUD instead of silent.
+# ⛔ AND IT MAKES NO CLAIM ABOUT ENDPOINT **KINDS** — STATING THAT BOUNDARY IS THE FIX, NOT ONE MORE
+# NAME IN THE SET (review cycle 17). This set answers two questions and only two: can `link_entities`
+# write this predicate AT ALL, and which way round does the ontology DECLARE it (the `To = Event`
+# family below, and the `references` refusal). It is not a claim that the pair written is a §3 pair
+# for the decision's KIND. A decision is an `:Event` (§4.5), so a member whose declared `From` is a
+# Point/Subject/Object — `aboutAction` (`ONTOLOGY.md` :179 `Point → Point (legacy)`), `memberOf`
+# (`:222` `Subject → Subject`), `hasPart` (`Object → Object`), `holdsRole`/`reportsTo` — writes a pair
+# no §3 row declares, at exit 0. That is a residual of the GRAPH, not a policy this argv verb should
+# invent: the same §3.2 row concedes aboutAction's "endpoints are whatever the resolver finds", and
+# §3.6 records the identical boundary for `ownedBy` as an ACCEPTED RESIDUAL — "no code validates
+# endpoint kinds by semantics … carried per declaration and REPORTED, not enforced" (and
+# `pack_registry.effective_direction` is that reporting channel). So: a caller that needs kind
+# conformance reads §3; a caller that needs the DECLARED direction honoured does not get it inverted
+# here. Do not close this by refusing the kind-mismatch members one per cycle — that is a false block
+# on a question the ontology deliberately leaves to the resolver.
 # ⛔ WHY THIS IS AN ALLOW-LIST AND NOT A DENY-LIST. Without it, `decision --pred <unwritable>` writes
 # the `:Event` and only THEN discovers the link cannot land: the verb exits 4 with an ORPHAN decision
 # standing on the timeline — a refusal that already wrote, which is the exact failure the pre-write
@@ -548,11 +563,19 @@ def main(argv):
                     "('tests are slow' is not a finding). Add the measurement or use 'decision'.\n"
                 )
                 return 2
+            # ⛔ AND VALIDATED ONLY WHEN THERE IS A LINK TO WRITE — the rule the decision arm states
+            # one branch down, applied to the verb that did not have it (review cycle 17). `--pred`
+            # with no `--to` describes no edge: no operator is attempted and nothing is refused
+            # "AFTER the point existed", so that refusal was false about the shape it fired on AND
+            # it blocked `evidence 'MEASURED: …' --pred related`, a spelling this wrapper's own usage
+            # header advertises. Two verbs answering one question differently is the defect this
+            # parser has had to re-earn twice; keep the two arms mirrored.
             pred = pred or "supports"
-            meaning, refusal = _evidence_meaning(pred)
-            if refusal:
-                sys.stderr.write(refusal)
-                return 2
+            if to:
+                meaning, refusal = _evidence_meaning(pred)
+                if refusal:
+                    sys.stderr.write(refusal)
+                    return 2
         else:
             pred = pred or "selectedIn"
             # ⛔ A REASON NEVER HANGS OFF A DECISION (#15147 §4) — REFUSED BEFORE THE WRITE. The

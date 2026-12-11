@@ -668,6 +668,25 @@ calls = [c for c in calls if c.get("method") == "tools/call"]
 names = [(c.get("params") or {}).get("name") for c in calls]
 sys.exit(0 if names == ["tortoise_create_entity"] else 1)
 PY
+# ⛔ THE SAME RULE ON THE EVIDENCE VERB, WHICH DID NOT HAVE IT (review cycle 17). `--pred` describes the
+# EDGE, so with no `--to` there is no operator to place and nothing can be refused "AFTER the point
+# existed" — yet the evidence arm validated unconditionally, refusing a claim-only write for a reason
+# that was false about that shape, and the wrapper's usage header advertises the two flags as
+# independent (`evidence 'MEASURED: …' [--to ID] [--pred <meaning>]`). Structural meaning, deliberately:
+# it is the branch the old check refused.
+mode ok
+call evidence 'MEASURED: 7 measured things' --pred related
+[ "$RC" -eq 0 ] && pass "evidence --pred related with NO --to writes the claim (an inert predicate cannot refuse a write that links nothing)" \
+  || fail "evidence --pred related with no --to exited $RC (want 0) — a flag describing no edge refused the write (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" <<'PY' && pass "…and made EXACTLY one create_entity(point) call, with ZERO link calls" \
+  || fail "the inert-predicate evidence call did not make exactly one create_entity(point) call (log: $(cat "$TMP/calls.jsonl"))"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1])]
+calls = [c for c in calls if c.get("method") == "tools/call"]
+names = [(c.get("params") or {}).get("name") for c in calls]
+args = [(c.get("params") or {}).get("arguments") or {} for c in calls]
+sys.exit(0 if names == ["tortoise_create_entity"] and args[0].get("type") == "point" else 1)
+PY
 # ⛔ `created: false` IS A DROPPED EDGE, NOT AN ANSWER. The plain-edge writer returns it for an
 # endpoint it cannot resolve, with `isError: false` — so a client that prints the reply and exits 0
 # reports a linked finding/decision that points at nothing, and (for `selectedIn`) the SDK has already
