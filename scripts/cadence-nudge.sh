@@ -97,13 +97,22 @@ GRACE=0
 # bare age bound: a holder is reclaimed only by the absolute ceiling, a pid that is provably not this
 # script by the short grace, and an unidentifiable lock by the ceiling. See the rules there.
 LOCK="$STATE/cadence-nudge.lock"
-# ⛔ THE HOLDER'S RECORD LIVES BESIDE THE LOCK, NOT INSIDE IT, AND THE RECLAIM TOKEN IS THAT RECORD
-# (#3795 review cycle 6, P1). Three load-bearing reasons:
+# ⛔ THE HOLDER'S RECORD LIVES BESIDE THE LOCK, NOT INSIDE IT, AND IT IS THE EXCLUSION GATE ITSELF
+# (#3795 review cycle 6, P1; #4381). Four load-bearing roles, in the order they happen:
 #   * a pid file INSIDE the directory makes the previous version's bare `rmdir` reclaim FAIL
 #     permanently (it would `rmdir`-fail, then `mkdir`-fail, then exit 0 for ever);
 #   * an EMPTY directory is what lets `rm -rf "$LOCK"` clear a lock left by the intermediate version;
+#   * ACQUISITION IS `set -C > "$LOCKPID"` (#4381), not `mkdir "$LOCK"`. Bash's `noclobber` is the
+#     kernel `open(O_WRONLY|O_CREAT|O_EXCL)`, run inside this shell: one winner, no external binary on
+#     the acquire path. That matters because Ubuntu 26.04 ships `uutils coreutils 0.10.0` as
+#     `/usr/bin/mkdir` and it is NOT atomic — `mkdir "$LOCK"` returned rc=0 to 2-6 concurrent callers in
+#     **25 of 200** measured trials (~12.5%), i.e. two heartbeats for one due window. The directory is
+#     then MATERIALIZED by `mkdir "$LOCK"` and the record is re-read to prove it still names us, so the
+#     on-disk contract every existing tool, test and rolling deploy reads is unchanged;
 #   * the reclaim is won by `rename(2)` of THIS FILE (rule 7 below): the object we move is exactly the
-#     object we judged, so judging and acting cannot straddle two different locks.
+#     object we judged, so judging and acting cannot straddle two different locks;
+#   * the `EXIT` trap is ownership-checked against THIS FILE and releases in REVERSE acquire order
+#     (`rmdir "$LOCK"` while the record still blocks every `set -C` contender, THEN `rm -f "$LOCKPID"`).
 LOCKPID="$LOCK.pid"
 # ⛔ THE TAKEOVER MUST NEVER RACE A LIVE NUDGE, AND MUST NEVER WEDGE FOREVER (#3795 review P1+P1).
 # Both halves were measured failures, in opposite directions:
@@ -190,7 +199,11 @@ NUDGE_LOCK_GRACE_MIN=6         # alive but NOT this script: provably not the hol
 _hpid=""
 _hstate=""
 _nudge_holder_state() {   # sets _hpid and _hstate ∈ absent|dead|unknown|present
-  _hpid=$(tr -cd '0-9' < "$LOCKPID" 2>/dev/null)
+  # ⛔ STDERR CLOSED BEFORE THE FILE IS OPENED (#4381). Bash applies redirections LEFT TO RIGHT, so this
+  # order is what suppresses the "No such file" report when `$LOCKPID` is unlinked between the judge and
+  # this read -- the old order sent `tr`'s stderr to the terminal on bash 3.2.57, and every other read in
+  # the lock path is flipped to match.
+  _hpid=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
   _hstate="unknown"
   [ -n "$_hpid" ] || { _hstate="absent"; return 0; }
   local _rc
@@ -273,8 +286,25 @@ _nudge_holder_is_ours() {  # rc 0 = _hpid is a live process that IS this script 
   return 0
 }
 _lock_taken=0
-if [ -d "$LOCK" ]; then
+_lock_reclaimed=0
+# ⛔ BOTH RECORDS ARE SNAPSHOTED AT INSPECTION, NEVER RE-TESTED LATER (#4381). The reclaim token is a
+# `rename(2)` of an object that was JUDGED, so a contender has to know WHICH objects it saw:
+# `_had_lock_dir` (the directory) and `_had_lock_pid` (the sibling record). Without that pair a legacy
+# `$LOCK`-only contender reaches the reclaim step with `$LOCKPID` absent and can `mv` a NEWCOMER's live
+# record aside; with them every arm either wins its own `mv` or yields without a second
+# `lock-reclaimed`. Inspection now also ENTERS on an orphan `$LOCKPID` alone (a crash between
+# `set -C > "$LOCKPID"` and `mkdir "$LOCK"` leaves exactly that, and the old `[ -d "$LOCK" ]` gate
+# walked straight past it to an acquire that could not tell it from a live holder).
+_had_lock_dir=0
+_had_lock_pid=0
+if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then _had_lock_dir=1; fi
+if [ -e "$LOCKPID" ] || [ -L "$LOCKPID" ]; then _had_lock_pid=1; fi
+if [ "$_had_lock_dir" = "1" ] || [ "$_had_lock_pid" = "1" ]; then
   _nudge_holder_state
+  # A record that NAMES a pid IS a record even when the read could not produce a number: promoting it
+  # here keeps the Step 1 `mv` mandatory for this contender instead of letting it slide to the `elif`
+  # arm below, which would read a freshly materialized record as "a new holder appeared".
+  [ -n "$_hpid" ] && _had_lock_pid=1
   if [ "$_hstate" = "dead" ]; then
     # The pid is known and it is not a process: its run was killed. Reclaimed well above the
     # verification window and well below the ceiling (rule 5).
@@ -300,7 +330,13 @@ if [ -d "$LOCK" ]; then
     _why="pid $_hpid is alive but is not this script (recycled or foreign)"
     _holder="$_hpid"
   fi
-  if [ -z "$(find "$LOCK" -maxdepth 0 -mmin +"$_bound" 2>/dev/null)" ]; then
+  # ⛔ THE AGE IS READ FROM THE OBJECT THE ON-DISK CONTRACT NAMES, NOT FROM WHATEVER EXISTS (#4381).
+  # `$LOCK` is the lock (and `$LOCK/pid` is the legacy record inside it); `$LOCKPID` is only the age
+  # source for the crash-orphan shape where the directory was never created. Reading `$LOCK` alone made
+  # a `$LOCKPID`-only record undateable, which the `find` then reported as "young" only by accident.
+  _age_target="$LOCK"
+  [ -e "$_age_target" ] || [ -L "$_age_target" ] || _age_target="$LOCKPID"
+  if [ -z "$(find "$_age_target" -maxdepth 0 -mmin +"$_bound" 2>/dev/null)" ]; then
     # Held. Say so on EVERY arm -- a silent skip is how the floor died with a clean log.
     printf '%s CADENCE-NUDGE lock-skip holder=%s bound=%sm — %s, so this pass made no attempt; the next tick retries (#1187).\n' \
       "$(date '+%m-%d %H:%M:%S')" "$_holder" "$_bound" "$_why" >> "$LOG"
@@ -308,7 +344,10 @@ if [ -d "$LOCK" ]; then
   fi
   # STALE. Claim the reclaim by RENAMING THE RECORD WE WOKE UP FOR (rule 7). `rename(2)` succeeds for
   # exactly one contender; a loser gets ENOENT and makes no attempt.
-  if [ -n "$_hpid" ]; then
+  # ⛔ GATED ON THE INSPECTION SNAPSHOT, NOT ON WHAT THE READ RETURNED (#4381). `_had_lock_pid=1` covers
+  # the 0-byte record and the dangling symlink too: every contender that SAW a record must win this `mv`
+  # or fail ENOENT, which is what makes `lock-reclaimed` once-winnable even for an orphan `$LOCKPID`.
+  if [ "$_had_lock_pid" = "1" ]; then
     if ! mv "$LOCKPID" "$LOCKPID.doomed.$$" 2>/dev/null; then
       printf '%s CADENCE-NUDGE lock-skip holder=none — another pass reclaimed this lock first; this one made no attempt\n' \
         "$(date '+%m-%d %H:%M:%S')" >> "$LOG"
@@ -318,14 +357,34 @@ if [ -d "$LOCK" ]; then
     # rename another contender reclaimed L1 and wrote a LIVE record L2. The rename then wins L2. If
     # what we moved does not name the pid we judged, give it BACK and leave -- reclaiming here is how
     # a live holder's lock is stolen, and two senders leave the box.
-    _moved=$(tr -cd '0-9' < "$LOCKPID.doomed.$$" 2>/dev/null)
-    if [ "$_moved" != "$_hpid" ]; then
-      mv "$LOCKPID.doomed.$$" "$LOCKPID" 2>/dev/null
+    # ⛔ AND AN EMPTY RECORD NEEDS THE CLOCK ARGUMENT TOO (#4381). `_hpid=""` matches ANY empty record,
+    # including the one a winner is about to fill inside the ~2 µs between its `set -C` open and its
+    # `printf` flush -- so an empty judgement also demands that what we moved is OLDER than the bound we
+    # judged it by. A brand-new 0-byte `$LOCKPID` is a live holder's, and it is put back.
+    _moved=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID.doomed.$$")
+    if [ "$_moved" != "$_hpid" ] || { [ -z "$_hpid" ] && [ -z "$(find "$LOCKPID.doomed.$$" -maxdepth 0 -mmin +"$_bound" 2>/dev/null)" ]; }; then
+      # ⛔ NON-CLOBBERING RESTORE (#4381). A bare `mv` here unconditionally OVERWRITES a third
+      # contender's live `$LOCKPID` if one arrived after our rename -- the reverse of the defect this
+      # branch exists to fix, and silent. `set -C` (`O_CREAT|O_EXCL`) lets the restore succeed only
+      # while `$LOCKPID` is still absent, and POSIX `touch -c -r` carries the ORIGINAL mtime over so the
+      # restored record is still judged by the age the next contender would have read. `-c` matters:
+      # without it, a live holder that exits in the microsecond window has its record RESURRECTED as a
+      # 0-byte orphan. Our `.doomed.$$` copy is always removed, on both paths.
+      if [ -f "$LOCKPID.doomed.$$" ] && [ ! -L "$LOCKPID.doomed.$$" ] && ( set -C; cat "$LOCKPID.doomed.$$" > "$LOCKPID" ) 2>/dev/null; then
+        touch -c -r "$LOCKPID.doomed.$$" "$LOCKPID" 2>/dev/null || true
+      fi
+      rm -f "$LOCKPID.doomed.$$" 2>/dev/null || true
       printf '%s CADENCE-NUDGE lock-skip holder=%s — the record changed between judging it and claiming it; this pass made no attempt\n' \
         "$(date '+%m-%d %H:%M:%S')" "${_moved:-unknown}" >> "$LOG"
       exit 0
     fi
-    rm -f "$LOCKPID.doomed.$$" 2>/dev/null
+    rm -f "$LOCKPID.doomed.$$" 2>/dev/null || true
+  elif [ -e "$LOCKPID" ] || [ -L "$LOCKPID" ]; then
+    # A record this contender did NOT judge appeared since inspection: the newcomer that wrote it owns
+    # the lock, and `mv`-ing it aside would be stealing a live holder's record.
+    printf '%s CADENCE-NUDGE lock-skip holder=none — a new holder appeared between judging and claiming the lock; this pass made no attempt\n' \
+      "$(date '+%m-%d %H:%M:%S')" >> "$LOG"
+    exit 0
   fi
   # ⛔ THE DIRECTORY IS CLAIMED BY RENAME IN BOTH ARMS, AND THE LIVE NAME IS NEVER `rm -rf`'d (#3795
   # review cycle 9, P2). The record arm used to fall through to an unconditional `rm -rf "$LOCK"`, and
@@ -341,36 +400,94 @@ if [ -d "$LOCK" ]; then
   # between our `mv` and this verify, where the restore can replace a fresh directory instead of the
   # one we moved -- two senders in that corner, bounded, and the consequence is a duplicate HEARTBEAT,
   # which this file already declares not the dangerous duplicate a duplicate lane ORDER is.
-  if ! mv "$LOCK" "$LOCK.doomed.$$" 2>/dev/null; then
-    printf '%s CADENCE-NUDGE lock-skip holder=none — another pass reclaimed this lock first; this one made no attempt\n' \
-      "$(date '+%m-%d %H:%M:%S')" >> "$LOG"
-    exit 0
-  fi
-  if [ -z "$(find "$LOCK.doomed.$$" -maxdepth 0 -mmin +"$_bound" 2>/dev/null)" ]; then
-    mv "$LOCK.doomed.$$" "$LOCK" 2>/dev/null
+  # ⛔ AND THE DIRECTORY IS GATED ON THE SAME SNAPSHOT (#4381). When `_had_lock_dir=0` the ONLY object
+  # judged was the orphan record, and Step 1's `mv` was the whole reclaim token -- if a newcomer has
+  # materialized `$LOCK` since, the `elif` arm yields instead of renaming a fresh directory aside.
+  if [ "$_had_lock_dir" = "1" ]; then
+    if ! mv "$LOCK" "$LOCK.doomed.$$" 2>/dev/null; then
+      printf '%s CADENCE-NUDGE lock-skip holder=none — another pass reclaimed this lock first; this one made no attempt\n' \
+        "$(date '+%m-%d %H:%M:%S')" >> "$LOG"
+      exit 0
+    fi
+    if [ -z "$(find "$LOCK.doomed.$$" -maxdepth 0 -mmin +"$_bound" 2>/dev/null)" ]; then
+      # ⛔ NON-NESTING RESTORE (#4381). Neither macOS BSD `mv` (no `-T`) nor POSIX `mv` refuses to move
+      # a directory INSIDE an existing target directory: a bare `mv "$LOCK.doomed.$$" "$LOCK"` nests
+      # `$LOCK/cadence-nudge.lock.doomed.<pid>` when a third contender re-created `$LOCK` first, and the
+      # live holder's `rmdir "$LOCK"` then fails ENOTEMPTY until the 20-minute ceiling -- a wedge, on
+      # the release path of the process this whole block exists to protect.
+      if [ ! -e "$LOCK" ] && [ ! -L "$LOCK" ]; then
+        mv "$LOCK.doomed.$$" "$LOCK" 2>/dev/null || true
+      fi
+      # If `$LOCK` appeared in the narrow window between `[ ! -e ]` and `mv`, remove ONLY our own
+      # PID-unique nested child (whether dir, file or symlink) plus any leftover `$LOCK.doomed.$$`, so
+      # `$LOCK` is left as empty as the holder created it.
+      _doomed_base="${LOCK##*/}.doomed.$$"
+      rm -rf "$LOCK/$_doomed_base" "$LOCK.doomed.$$" 2>/dev/null || true
+      printf '%s CADENCE-NUDGE lock-skip holder=none — the lock was re-created between judging it and claiming it; this pass made no attempt\n' \
+        "$(date '+%m-%d %H:%M:%S')" >> "$LOG"
+      exit 0
+    fi
+    rm -rf "$LOCK.doomed.$$" 2>/dev/null
+  elif [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
     printf '%s CADENCE-NUDGE lock-skip holder=none — the lock was re-created between judging it and claiming it; this pass made no attempt\n' \
       "$(date '+%m-%d %H:%M:%S')" >> "$LOG"
     exit 0
   fi
-  rm -rf "$LOCK.doomed.$$" 2>/dev/null
+  _lock_reclaimed=1
   printf '%s CADENCE-NUDGE lock-reclaimed bound=%sm — %s; taking the lock (#1187).\n' \
     "$(date '+%m-%d %H:%M:%S')" "$_bound" "$_why" >> "$LOG"
 fi
-if mkdir "$LOCK" 2>/dev/null; then
-  printf '%s\n' "$$" > "$LOCKPID" 2>/dev/null || true
-  _lock_taken=1
-else
-  # Someone took the lock between our reclaim and this `mkdir`, or the filesystem refused. Say so
-  # rather than skipping silently.
-  printf '%s CADENCE-NUDGE lock-skip holder=none — the lock could not be created after the reclaim; this pass made no attempt\n' \
-    "$(date '+%m-%d %H:%M:%S')" >> "$LOG"
+# ⛔ THE ACQUISITION IS `set -C` ON THE RECORD, NOT `mkdir` ON THE DIRECTORY (#4381).
+# Ubuntu 26.04 ships `uutils coreutils 0.10.0` as `/usr/bin/mkdir`, whose `EEXIST` is not atomic: two to
+# six concurrent `mkdir "$LOCK"` callers were answered rc=0 in 25 of 200 measured trials, so two passes
+# admitted themselves into the critical section and two heartbeats left the box for ONE due window. Bash's
+# `noclobber` IS the kernel `open(O_WRONLY|O_CREAT|O_EXCL)`, executed inside this shell -- zero external
+# binary on the acquire path, identical on bash 3.2.57 and bash 5.x, and no `/usr/bin/python3` on the
+# broken-box floor. The subshell keeps `noclobber` from leaking into this script's own later `>` writes
+# (the receipt, for one). `$LOCK` is then MATERIALIZED by `mkdir` so the on-disk contract every existing
+# tool, test and rolling deploy reads (`-d "$LOCK"`, `$LOCK/pid`, `rmdir "$LOCK"`) is unchanged.
+if ( set -C; printf '%s\n' "$$" > "$LOCKPID" ) 2>/dev/null; then
+  if mkdir "$LOCK" 2>/dev/null; then
+    # ⛔ VERIFY THE RECORD STILL NAMES US BEFORE ENTERING THE SECTION (#4381). Two races are closed here:
+    # a LEGACY pre-fix instance that won `mkdir` first does not know this record exists and overwrites it
+    # unconditionally, and a `uutils`-style `mkdir` that answers rc=0 to two callers lets a second
+    # contender past the line above. In both, the record is the authority: if it no longer names `$$`,
+    # this pass never held the lock and must not send.
+    _t=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
+    [ "$_t" = "$$" ] && _lock_taken=1
+  else
+    # `$LOCK` already exists (only reachable against an older instance's directory, since our own
+    # `set -C` claim excludes every peer running THIS version). Release the record we just wrote -- but
+    # ONLY if it still names us, so a legacy holder's record is never deleted.
+    _t=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
+    [ "$_t" = "$$" ] && rm -f "$LOCKPID" 2>/dev/null || true
+  fi
 fi
-[ "$_lock_taken" = "1" ] || exit 0
-# ⛔ AN OWNERSHIP-CHECKED TRAP (#3795 review P2). An unconditional `rm -f "$LOCKPID"` deletes whatever
-# pid is there -- if this run's own pid write failed and a later tick reclaimed the lock, this run's EXIT
-# would remove the NEW holder's pid and then `rmdir` SUCCEED on an empty dir, dropping a live nudge's
-# lock and re-opening the duplicate-send race. Guard both steps on the pid still being ours.
-trap '_t=$(cat "$LOCKPID" 2>/dev/null | tr -cd "0-9"); if [ "$_t" = "$$" ]; then rm -f "$LOCKPID" 2>/dev/null; rmdir "$LOCK" 2>/dev/null; fi' EXIT
+if [ "$_lock_taken" != "1" ]; then
+  _winner=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
+  # ⛔ THE WOULD-BE HOLDER IS NAMED, AND CLEAN-START CONTENTION IS NOT CALLED A RECLAIM FAILURE (#4381).
+  # The old line attributed EVERY failure-to-create to "after the reclaim" -- but the measured CI logs
+  # carried `holder=none — the lock could not be created after the reclaim` with ZERO `lock-reclaimed`
+  # lines, so the diagnostic described an event that never happened and cost the next reader hours.
+  if [ "$_lock_reclaimed" = "1" ]; then
+    printf '%s CADENCE-NUDGE lock-skip holder=%s — the lock could not be created after the reclaim; this pass made no attempt\n' \
+      "$(date '+%m-%d %H:%M:%S')" "${_winner:-none}" >> "$LOG"
+  else
+    printf '%s CADENCE-NUDGE lock-skip holder=%s — another contender won the lock race; this pass made no attempt\n' \
+      "$(date '+%m-%d %H:%M:%S')" "${_winner:-none}" >> "$LOG"
+  fi
+  exit 0
+fi
+# ⛔ AN OWNERSHIP-CHECKED TRAP, RELEASING IN REVERSE ACQUIRE ORDER (#3795 review P2, #4381). An
+# unconditional `rm -f "$LOCKPID"` deletes whatever pid is there -- if this run's own record write failed
+# and a later tick reclaimed the lock, this run's EXIT would remove the NEW holder's pid and then `rmdir`
+# SUCCEED on an empty dir, dropping a live nudge's lock and re-opening the duplicate-send race. Guard both
+# steps on the record still being ours.
+# ⛔ AND `rmdir "$LOCK"` GOES FIRST, because the record IS the exclusion gate now: while `$LOCKPID`
+# exists, every `set -C` contender fails EEXIST. Removing the record first would leave `$LOCK` on disk with
+# no record -- a window in which a newcomer loses the acquire, sees a record-less directory, and can only
+# wait out a stale bound. Reverse order means the directory is gone before the gate opens.
+trap '_t=$(tr -cd "0-9" 2>/dev/null < "$LOCKPID"); if [ "$_t" = "$$" ]; then rmdir "$LOCK" 2>/dev/null || true; rm -f "$LOCKPID" 2>/dev/null || true; fi' EXIT
 
 now=$(date +%s)
 # ⛔ `now` IS THE TICK START, AND `NUDGE at=` ON THE RECEIPT IS THIS EXACT NUMBER (#3795 review
@@ -714,8 +831,9 @@ fi
 # evidence, after a pre-send baseline) and is recorded in `delivered=` beside every `NUDGE at=`. Leaving
 # the old sentence in place let the next editor of this tail cite the file's own doctrine to restore
 # `delivered=yes`-by-`$rc`, and made the new block below false about this file. On failure we log and
-# exit; the next pass retries, and the lock THIS FILE takes at its top (`$STATE/cadence-nudge.lock`, the
-# `mkdir` near the head of this file) is what prevents a pile-up. (It was previously attributed to
+# exit; the next pass retries, and the lock THIS FILE takes at its top (`$STATE/cadence-nudge.lock`, which
+# is claimed by `set -C` on `$STATE/cadence-nudge.lock.pid` near the head of this file and only then
+# materialized as a directory -- #4381) is what prevents a pile-up. (It was previously attributed to
 # `heartbeat-loop.sh`, which takes no such lock — grep it: the only locks it mentions are its detached
 # helpers'. Corrected while this paragraph was already being rewritten, because a file arguing that a
 # claim must name its evidence may not keep one that names the wrong file. The first version of THIS
