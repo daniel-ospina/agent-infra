@@ -2640,6 +2640,88 @@ check_reaping_armed() {
   esac
 }
 
+# check_lane_container_reap — put the PER-LANE TEST-DB reaper on the clock (#3372).
+# WHY THIS IS A CHECK AND NOT A NOTE. `lane-container-reap.sh` had three deletion proofs, a mutation
+# suite and a README row, and NOTHING INVOKED IT: 51 `fdb-lane-*` containers accumulated on the Mac over
+# 7 days, each holding a published port and disk, while every signal read healthy. A scheduled pass that
+# is installed-but-never-verified is the same inert enforcer one layer up, so this installs AND reads it
+# back, and refuses the cell rather than warning — an unarmed reaper is not a smaller version of an
+# armed one, it is the leak.
+# ⛔ DOCKER IS THE PRECONDITION, NOT AN ERROR. A box with no container runtime cannot mint a lane test
+# DB, so the capability is NOT APPLICABLE there — said out loud (SKIPPED), never silently passed over.
+check_lane_container_reap() {
+  local installer="" reaper="" repo="" ai_repo="" cand out rc
+
+  if ! command -v docker >/dev/null 2>&1; then
+    warn "lane container reaper: SKIPPED — docker is not installed on this box, so no per-lane test-DB container can exist and there is nothing to reap"
+    return 0
+  fi
+
+  for cand in "${LANE_CONTAINER_REAP_INSTALLER:-}" \
+              "${HOME:-}/.pi/agent/scripts/install-lane-container-reap-timer.sh" \
+              "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/install-lane-container-reap-timer.sh"; do
+    [ -n "$cand" ] && [ -f "$cand" ] && { installer="$cand"; break; }
+  done
+  [ -n "$installer" ] || die "CANNOT VERIFY [lane container reaper]: install-lane-container-reap-timer.sh not found (looked at \$LANE_CONTAINER_REAP_INSTALLER, \$HOME/.pi/agent/scripts, and beside this script) — without it nothing on this box ever removes a leaked per-lane test database (agent-infra#3372 measured 51 of them over 7 days). FIX: re-run the operational-layer step (it farms the installer), then re-run this check"
+
+  # ⛔ THE AGENT-INFRA CHECKOUT, NOT THE CELL'S WORKDIR AND NOT AN AMBIENT TEMPLATES_DIR. The templates
+  # and the TCC launcher come from the tree that ships this script; grading a checkout the cell does not
+  # own is the adoption `check_disk_reaper` refuses for its own scan list, one variable over.
+  for cand in "${LAYER_ROOT:-}" "${INFRA_ROOT:-}" "${AGENT_INFRA_PATH:-}" \
+              "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)"; do
+    [ -n "$cand" ] && [ -d "$cand" ] || continue
+    [ -f "$cand/templates/systemd/eldato-lane-container-reap.timer" ] || continue
+    ai_repo="$cand"; break
+  done
+  [ -n "$ai_repo" ] || die "CANNOT VERIFY [lane container reaper]: no agent-infra checkout carrying templates/systemd/eldato-lane-container-reap.timer was found (looked at \$LAYER_ROOT, \$INFRA_ROOT, \$AGENT_INFRA_PATH, and this script's parent) — the unit would be rendered from a tree that does not have it. FIX: re-run the operational-layer step so the checkout is present, then re-run this check"
+
+  # The FARMed copy first: `check_one_home units` refuses a rendered unit whose ExecStart points at a
+  # checkout, because a checkout is a directory the reapers may reclaim (#2697).
+  for cand in "${LANE_CONTAINER_REAPER:-}" \
+              "${HOME:-}/.pi/agent/scripts/lane-container-reap.sh" \
+              "$ai_repo/scripts/orchestrator-harness/lane-container-reap.sh"; do
+    [ -n "$cand" ] && [ -f "$cand" ] && { reaper="$cand"; break; }
+  done
+  [ -n "$reaper" ] || die "CANNOT VERIFY [lane container reaper]: lane-container-reap.sh not found (looked at \$LANE_CONTAINER_REAPER, \$HOME/.pi/agent/scripts, and the checkout's scripts/orchestrator-harness) — the timer would have nothing to run. FIX: re-run the operational-layer step (it farms the reaper), then re-run this check"
+
+  # The ownership proof IS the worktree list, so the repo must be this cell's checkout and a real
+  # repository — a bad one makes every pass fail closed, which reads as "nothing to reap" on a box that
+  # is silently leaking. Same test `check_disk_reaper` applies to its scan list.
+  repo="${LANE_CONTAINER_REPO:-${WORKDIR:-}}"
+  case "$repo" in
+    /*) git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || repo="" ;;
+    *) repo="" ;;
+  esac
+  [ -n "$repo" ] || die "CHECK FAILED [lane container reaper]: the repo it proves ownership against (\$LANE_CONTAINER_REPO, else the cell checkout \$WORKDIR = '${WORKDIR:-<unset>}') is not a usable git repository — the reaper's worktree proof would fail closed on every pass, so the schedule would run and reap nothing. FIX: fix the checkout at that path, or set LANE_CONTAINER_REPO explicitly"
+
+  # ⛔ ELDATO_PLATFORM IS PINNED TO THE CELL'S PLATFORM, NOT THE HOST'S. A cell IS Linux; letting the
+  # installer infer Darwin from `uname` would send this step down the launchd path when the suite runs on
+  # a Mac, which is a different artifact and not what is being verified here.
+  rc=0
+  out="$(ELDATO_PLATFORM="${ELDATO_PLATFORM:-Linux}" \
+         LANE_CONTAINER_REAPER="$reaper" LANE_CONTAINER_REPO="$repo" \
+         TEMPLATES_DIR="$ai_repo/templates/systemd" \
+         LAUNCHD_TEMPLATES_DIR="$ai_repo/templates/launchd/container-reap" \
+         bash "$installer" --install 2>&1)" || rc=$?
+  printf '%s\n' "$out" | sed 's/^/    /'
+  [ "$rc" -eq 0 ] || die "the lane container reaper timer could not be installed (rc=$rc) — fix the reason above (a passwordless-sudo system unit, or a working systemd user manager) before this cell is used; an unscheduled reaper is the #3372 leak"
+
+  rc=0
+  out="$(ELDATO_PLATFORM="${ELDATO_PLATFORM:-Linux}" \
+         LANE_CONTAINER_REAPER="$reaper" LANE_CONTAINER_REPO="$repo" \
+         TEMPLATES_DIR="$ai_repo/templates/systemd" \
+         LAUNCHD_TEMPLATES_DIR="$ai_repo/templates/launchd/container-reap" \
+         bash "$installer" --status 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || die "the lane container reaper timer is not healthy after install (rc=$rc): $(printf '%s' "$out" | tr '\n' ' ')"
+  # ⛔ `installed=yes` IS READ, NOT ASSUMED FROM rc. A verb that returned 0 while reporting a unit that
+  # is not there is the false PASS this check exists to refuse.
+  case "$out" in
+    *"installed=yes"*) : ;;
+    *) die "the lane container reaper timer reported success but NOT 'installed=yes' — a fresh pass record and a loaded job are different facts: $(printf '%s' "$out" | tr '\n' ' ')" ;;
+  esac
+  ok "lane container reaper scheduled: $(printf '%s' "$out" | sed -n 's/^ *pass=//p' | head -1 | sed 's/^$/pass record pending (first tick)/') — hourly, armed (--apply), proof-gated"
+}
+
 # check_harness_apply — put ACTIVATION on the clock too (#2416), through the SAME one-install-verb
 # split as the disk reaper above. The pass calls the box's existing verbs (`cloud-cell-supervisor.sh
 # apply`, or the checkout's `./sync.sh`) and owns only the safety predicates; this function owns WHERE
@@ -3005,6 +3087,9 @@ main() {
       # FROM that layer (the harness-apply one from #2416, the controller one from #2402), so measuring
       # either earlier would probe a directory that has not been populated yet.
       check_harness_apply
+      # ⛔ BEFORE `check_one_home units`, which scans what the installers above RENDERED: run later, this
+      # row's unit would be rendered after the scan and would be certified by nothing.
+      check_lane_container_reap
       check_controller_service
       # AFTER the controller service: the two periodic passes (objective reminder, controller watchdog)
       # are systemd timers on the SAME manager this box just proved it has. Without this check they are

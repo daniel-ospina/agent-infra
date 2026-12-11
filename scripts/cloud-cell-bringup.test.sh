@@ -471,7 +471,7 @@ br() {
   # for anything the PR under test did). That is the identical "host dependency wearing a test's clothes"
   # class the two paragraphs above record, one seam over; the arms that need a pin ask for one by name
   # through `BR_EXTRA_ENV`, which is applied AFTER these clears.
-  BR_OUT="$(env -u AGENT_INFRA_PATH -u INFRA_ROOT -u TORTOISE_REPO -u DISK_REAPER_REPOS -u GH_REPO \
+  BR_OUT="$(env -u AGENT_INFRA_PATH -u INFRA_ROOT -u TORTOISE_REPO -u DISK_REAPER_REPOS -u LANE_CONTAINER_REPO -u GH_REPO \
             -u DEEPSEEK_API_KEY -u ANTHROPIC_API_KEY \
             -u TYPESAFE_API_KEY -u JEV_API_KEY \
             -u HARNESS_PIN_DIR -u HARNESS_PIN_FILE \
@@ -579,6 +579,27 @@ esac
 case "$BR_OUT" in
   *"harness activation scheduled"*) ok "bring-up INSTALLS and reports the harness-apply timer (#2416)" ;;
   *) bad "bring-up does not schedule harness activation — the cell will run stale code: $BR_OUT" ;;
+esac
+# #3372 — the per-lane test-DB reaper is SCHEDULED, and the bring-up REFUSES rather than skipping. The
+# measured defect is the one this whole class is about: the reaper was built, tested, documented and
+# never invoked, so 51 `fdb-lane-*` containers accumulated over 7 days while everything read healthy.
+case "$BR_OUT" in
+  *"lane container reaper scheduled"*) ok "bring-up INSTALLS and reports the lane-container-reap timer (#3372)" ;;
+  *) bad "bring-up does not schedule the lane container reaper — leaked per-lane test DBs accumulate again: $BR_OUT" ;;
+esac
+if [ -f "$T/systemd-units/eldato-lane-container-reap.timer" ]; then
+  ok "the lane-container-reap timer unit was rendered and installed"
+else
+  bad "no lane-container-reap timer unit was installed under $T/systemd-units"
+fi
+if grep -q -- '--apply' "$T/systemd-units/eldato-lane-container-reap.service" 2>/dev/null; then
+  ok "the installed lane-container-reap pass is ARMED (--apply), as #3372 instructs"
+else
+  bad "the lane-container-reap unit is not armed — a dry-run schedule reaps nothing"
+fi
+case "$(sed -n 's|^ExecStart=/bin/bash \(.*\) --apply$|\1|p' "$T/systemd-units/eldato-lane-container-reap.service" 2>/dev/null | head -1)" in
+  "$T"/home/*) ok "and it runs the FARMED reaper under the one home, not a checkout a reaper may reclaim (#2697)" ;;
+  *) bad "the lane-container-reap ExecStart is not the farmed copy under the one home: $(grep -h '^ExecStart' "$T/systemd-units/eldato-lane-container-reap.service" 2>/dev/null || echo 'no unit at all')" ;;
 esac
 if [ -f "$T/systemd-units/eldato-harness-apply.timer" ]; then
   ok "the harness-apply timer unit was rendered and installed"
