@@ -115,8 +115,9 @@ def gh_bytes(args, cwd):
     uncaught exception here would exit 1 with a traceback — and would kill a whole
     bulk.py batch, since its per-row handler catches only this type.
     """
+    gh_bin = os.environ.get("AGENT_GH_REAL") or "gh"
     try:
-        return subprocess.run(["gh", *args], capture_output=True, cwd=cwd, input=None)
+        return subprocess.run([gh_bin, *args], capture_output=True, cwd=cwd, input=None)
     except OSError as exc:
         raise Failure(
             f"could not execute gh ({exc}) — is the GitHub CLI installed and on PATH?"
@@ -163,7 +164,7 @@ def resolve_normalizer(repo_dir):
 def normalize(raw, normalizer):
     try:
         r = subprocess.run(
-            [sys.executable, normalizer], input=raw, capture_output=True
+            [sys.executable, "-I", normalizer], input=raw, capture_output=True
         )
     except OSError as exc:
         raise Failure(f"could not execute {sys.executable} on {normalizer}: {exc}")
@@ -665,8 +666,13 @@ def fetch_pr_comments(repo, pr, repo_dir):
     return parse_ndjson(out)
 
 
-def check(pr, repo, repo_dir, normalizer):
-    """Answer for one PR. Returns a dict; raises Failure when it cannot answer."""
+def check(pr, repo, repo_dir, normalizer, require_hmac=False):
+    """Answer for one PR. Returns a dict; raises Failure when it cannot answer.
+
+    When `require_hmac=True`, unsigned local `~/.pi/agent/reviews/*.json` files cannot
+    authorize `AT`/`CARRY` — only cryptographically verified `github-hmac` PR markers are
+    accepted (fail-closed for the `verify-admin-merge-evidence.sh` gate).
+    """
     rc, out, err = gh_text(
         [
             "pr", "view", str(pr), "--repo", repo,
@@ -692,7 +698,10 @@ def check(pr, repo, repo_dir, normalizer):
 
     head = d.get("headRefOid") or ""
     base = d.get("baseRefName") or ""
-    local_rec, local_file = read_record(repo, pr)
+    if require_hmac:
+        local_rec, local_file = None, None
+    else:
+        local_rec, local_file = read_record(repo, pr)
     record, record_file = local_rec, local_file
 
     state = d.get("state")
