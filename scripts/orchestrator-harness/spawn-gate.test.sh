@@ -6296,27 +6296,87 @@ ck "R4 non-vacuity: a witness WITH a record answers readable=true and NAMES the 
 rm -rf "$RREG/decoy-state"
 git -C "$RREG/work" remote set-url origin "$RREG/origin.git"
 
-# R6 — shim 84 (PI_GATE_MEM_REFUSED) & 83 (AGENT_HARNESS_SKEW_REFUSED) close the lane record and reap beat (#2833 / #4396)
-for _shim_rc in 84 83; do
-  rm -rf "$RREG/shim-$_shim_rc"; mkdir -p "$RREG/shim-$_shim_rc/state"
+# R6 — EVERY pi-shim refusal closes its lane record as FAILED agent-never-started and stops the
+# heartbeater, with the code the shim actually used (#3382, #4396). Driven through the REAL `run_agent`
+# for all four codes.
+# ⛔ WHY THE BEAT IS SPYED THROUGH `declare -f` AND NOT STUBBED. "`LANE_BEAT_PID` is empty after the
+# return" is trivially true on a tree that never started a heartbeater — the assertion would pass over
+# the exact defect this arm exists to catch. So the witness CALLS THE REAL `lane_registry_beat` (renamed
+# via `declare -f`, so the real spawn, the real `LANE_BEAT_PGID` recording and the real teardown are all
+# exercised) and writes down the pid+pgid it produced. The arm then requires that the beat really was
+# started (`bpid > 1`), that the launch made it a group leader (`pgid = 1` — `run_agent` spawns it under
+# `set -m`), and that BOTH the beat and its process group are DEAD after the return. The pi stub exits
+# immediately, so the beat is still inside its first `sleep` at the moment the refusal arm runs — that is
+# what makes the liveness assertion non-vacuous.
+# ⛔ AND A REFUSED SPAWN WRITES NO WALLTIME ROW: one per code in its own O, so "0 rows" is a fact about
+# this refusal and not about a sibling arm.
+for _shim in 76:75 84:81 78:73 83:83; do
+  _shim_rc="${_shim%%:*}"
+  _shim_want="${_shim##*:}"
+  _shim_o="$TMP/O-shim-$_shim_rc"
+  rm -rf "$RREG/shim-$_shim_rc" "$_shim_o"
+  mkdir -p "$RREG/shim-$_shim_rc/state" "$_shim_o"
   git init -q --bare "$RREG/shim-$_shim_rc/origin.git"
   cat > "$TMP/bin/pi" <<PI
 #!/bin/sh
 exit $_shim_rc
 PI
   chmod +x "$TMP/bin/pi"
-  _sres="$(env PATH="$TMP/bin:$PATH" O="$TMP/O" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 \
-      DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 LANE_REGISTRY=1 \
+  # ⛔ THE LOG IS TRUNCATED PER CODE, so the per-code needle below is evidence about THIS refusal and
+  # not a match left behind by an earlier arm (`$LOG` is shared by the whole suite).
+  : > "$LOG"
+  _sres="$(env PATH="$TMP/bin:$PATH" O="$_shim_o" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 \
+      DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 LANE_REGISTRY=1 LANE_BEAT_S=60 \
       LANE_REGISTRY_STATE="$RREG/shim-$_shim_rc/state" \
       LANE_REGISTRY_LOCAL="$RREG/shim-$_shim_rc/state/lanes" \
       LANE_REGISTRY_GIT="$RREG/shim-$_shim_rc/state/work.git" \
       LANE_REGISTRY_REMOTE="$RREG/shim-$_shim_rc/origin.git" \
-      bash -c '. "$1"; cd "$2" || exit 2; load1() { printf 0; }; MAX_LOAD=10; run_agent 60 "$3" "$4" "shim-$5" >/dev/null 2>&1; printf "rc=%s beat=%s" "$?" "${LANE_BEAT_PID:-}"' \
-      _ "$GATE" "$FIXREPO" "$LOG" "$PROMPT" "$_shim_rc")"
+      env -u KIND -u BRIEF_ROLE -u BRIEF_GATE_SH \
+      bash -c 'set -m 2>/dev/null
+        . "$1"; cd "$2" || exit 2
+        load1() { printf 0; }; MAX_LOAD=10
+        eval "$(declare -f lane_registry_beat | sed "1s/lane_registry_beat/_bgr_real_beat/")"
+        lane_registry_beat() { _bgr_real_beat "$@"; printf "%s %s" "${LANE_BEAT_PID:-}" "${LANE_BEAT_PGID:-0}" > "$6"; }
+        run_agent 60 "$3" "$4" "shim-$5" >/dev/null 2>&1
+        _rc=$?
+        _b="$(cat "$6" 2>/dev/null)"
+        printf "rc=%s started=%s beat=[%s] bpid=%s pgid=%s" \
+          "$_rc" "${AGENT_STARTED:-?}" "${LANE_BEAT_PID:-}" "${_b%% *}" "${_b##* }"' \
+      _ "$GATE" "$FIXREPO" "$LOG" "$PROMPT" "$_shim_rc" "$_shim_o/beat.witness" 2>/dev/null)"
   _sjson="$(python3 "$HERE/lane_registry.py" list --remote "$RREG/shim-$_shim_rc/origin.git" --json 2>/dev/null)"
   _sstate="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["lanes"][0]["state"] + ":" + str(d["lanes"][0].get("reason",""))) if d.get("lanes") else print("EMPTY")' "$_sjson" 2>/dev/null)"
-  ck "R6 shim rc=$_shim_rc closes lane record as FAILED agent-never-started:rc=$_shim_rc and clears beat (got state=$_sstate res=$_sres)" \
-     $([ "$_sstate" = "FAILED:agent-never-started:rc=$_shim_rc" ] && grep -q 'beat=$' <<<"$_sres" && echo 0 || echo 1)
+  _srcnum="$(sed -n 's/.*rc=\([0-9-]*\).*/\1/p' <<<"$_sres")"
+  _sstarted="$(sed -n 's/.*started=\([^ ]*\).*/\1/p' <<<"$_sres")"
+  _sbeat="$(sed -n 's/.*beat=\[\([^]]*\)\].*/\1/p' <<<"$_sres")"
+  _sbpid="$(sed -n 's/.*bpid=\([0-9-]*\).*/\1/p' <<<"$_sres")"
+  _spgid="$(sed -n 's/.*pgid=\([0-9]*\).*/\1/p' <<<"$_sres")"
+  # The beat and its group are checked AFTER the driver has exited, and the check is a bounded poll:
+  # the TERM lands synchronously but the kernel takes a moment to reap the last member of the group.
+  _sdead=0
+  _sgalive=0
+  _i=0
+  while [ "$_i" -lt 20 ]; do
+    _sgalive=0
+    kill -0 "${_sbpid:-1}" 2>/dev/null && _sgalive=1
+    kill -0 -- "-${_sbpid:-1}" 2>/dev/null && _sgalive=1
+    [ "$_sgalive" -eq 0 ] && break
+    sleep 0.1
+    _i=$((_i + 1))
+  done
+  [ "$_sgalive" -eq 0 ] && _sdead=1
+  # FAIL-SAFE: a RED must not leave a 60s sleeper behind on the box.
+  kill -KILL "${_sbpid:-1}" 2>/dev/null || true
+  kill -KILL -- "-${_sbpid:-1}" 2>/dev/null || true
+  _sneedle="[fork-gate] REFUSED"
+  [ "$_shim_rc" = "76" ] && _sneedle="[load-gate] REFUSED"
+  [ "$_shim_rc" = "84" ] && _sneedle="[mem-gate] REFUSED"
+  [ "$_shim_rc" = "83" ] && _sneedle="mod="
+  ck "R6 shim rc=$_shim_rc -> caller sees $_shim_want, record is $_sstate, beat started and reaped, no walltime row [$_sres]" \
+     $([ "${_srcnum:-x}" = "$_shim_want" ] && [ "${_sstarted:-x}" = "0" ] \
+        && [ "$_sstate" = "FAILED:agent-never-started:rc=$_shim_rc" ] \
+        && [ -z "${_sbeat:-x}" ] && [ "${_sbpid:-0}" -gt 1 ] && [ "${_spgid:-x}" = "1" ] \
+        && [ "$_sdead" = "1" ] && [ ! -s "$_shim_o/state/walltime.tsv" ] \
+        && grep -qF "$_sneedle" "$LOG" && echo 0 || echo 1)
 done
 
 # R7 — PERSIST_FAILED (7) from start does NOT adopt LANE_ID
@@ -6356,6 +6416,54 @@ _tjson="$(python3 "$HERE/lane_registry.py" list --remote "$RREG/term/origin.git"
 _tstate="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["lanes"][0]["state"] + ":" + str(d["lanes"][0].get("reason",""))) if d.get("lanes") else print("EMPTY")' "$_tjson" 2>/dev/null)"
 ck "R8 run_agent_terminate writes FAILED signal:TERM cleanly and exits 143 (rc=$_trc state=$_tstate)" \
    $([ "$_trc" = "143" ] && [ "$_tstate" = "FAILED:signal:TERM" ] && echo 0 || echo 1)
+
+# R9 — `brief_gate_role` maps the harness's KIND labels onto the validator's roles (#4396).
+# ⛔ THE ROLE DECIDES A VERDICT, NOT JUST THE WORDING: `fixer` and `reviewer` ADMIT a `WIP: pr-<N>` key
+# while `lane` and `worker` REFUSE one as unkeyed. So a KIND falling through to `lane` refuses a brief the
+# validator would have admitted — which is exactly what happened to every `KIND=prfix` dispatch, because
+# `prfix` (the `pr-doctor` fixer label) was not in the mapping and landed on the `*` fallback.
+# ⛔ ONE SUBSHELL FOR THE WHOLE MATRIX, a sentinel (`OK:<n>`) and the subshell's own status, because a
+# `ck` that runs INSIDE `$(…)` cannot fail: without the pair, a row that never executed reads as a pass
+# (this suite's own recorded defect class), and a sourcing failure would read as an empty-but-clean run.
+_bgr_rows="fixer|-|fixer fix-ci|-|fixer prfix|-|fixer reviewer|-|reviewer bg|-|worker worker|-|worker lane|-|lane nosuchkind|-|lane prfix|reviewer|reviewer --|fixer|fixer"
+_bgr_sub="$(env -u KIND -u BRIEF_ROLE -u BRIEF_GATE_SH bash -c '
+  . "$1" || { echo "SOURCE-FAILED"; exit 2; }
+  shift
+  n=0; bad=""
+  for row in "$@"; do
+    k="${row%%|*}"; rest="${row#*|}"; b="${rest%%|*}"; want="${rest#*|}"
+    [ "$k" = "--" ] && unset KIND || KIND="$k"
+    [ "$b" = "-" ] && unset BRIEF_ROLE || BRIEF_ROLE="$b"
+    got="$(brief_gate_role)"
+    n=$((n + 1))
+    [ "$got" = "$want" ] || bad="$bad [KIND=${k} BRIEF_ROLE=${b} -> ${got}, want ${want}]"
+    unset KIND BRIEF_ROLE
+  done
+  printf "OK:%s%s" "$n" "$bad"
+' _ "$GATE" $_bgr_rows 2>/dev/null)"
+_bgr_sub_rc=$?
+ck "R9 KIND/BRIEF_ROLE -> validator role, all 10 rows in one subshell ($_bgr_sub; subshell rc=$_bgr_sub_rc)" \
+   $([ "$_bgr_sub_rc" = "0" ] && [ "$_bgr_sub" = "OK:10" ] && echo 0 || echo 1)
+
+# ⛔ AND THE MAPPING MUST CHANGE A VERDICT, NOT ONLY A STRING — end-to-end through `brief_gate_run`, with
+# the harness's own canonical fixer contract plus the `WIP: pr-<N>` key a `pr-doctor` fixer carries. The
+# same brief, same binary, same env, one variable changed: KIND. `prfix` must be ADMITTED (0) and `lane`
+# must be REFUSED (80). Without this pair the matrix above could be true of a function nothing calls.
+_bgr_brief="$TMP/bgr-brief.md"
+{ bash "$HERE/brief-gate.sh" --section fixer 2>/dev/null
+  printf '\n## PREVIOUS WORK\nCLAIM:     unclaimed\nWIP:       pr-123 -> none (measured: git ls-remote at fixture)\nBRANCH:    none\nWORKTREE:  none\nPRIOR:     no previous attempt\n'
+} > "$_bgr_brief"
+_bgr_run() { # _bgr_run <kind> -> the brief_gate_run status for that KIND's role
+  env -u BRIEF_ROLE -u BRIEF_GATE_SH O="$TMP/O" KIND="$1" bash -c '
+    . "$1"
+    brief_gate_run "$2" "$(brief_gate_role)" >> "$3" 2>&1
+    printf "%s" "$?"
+  ' _ "$GATE" "$_bgr_brief" "$TMP/bgr-run.log" 2>/dev/null
+}
+_bgr_fix="$(_bgr_run prfix)"
+_bgr_lane="$(_bgr_run lane)"
+ck "R9 a WIP: pr-<N> brief is ADMITTED for KIND=prfix ($_bgr_fix) and REFUSED for KIND=lane ($_bgr_lane)" \
+   $([ "$_bgr_fix" = "0" ] && [ "$_bgr_lane" = "80" ] && echo 0 || echo 1)
 
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
