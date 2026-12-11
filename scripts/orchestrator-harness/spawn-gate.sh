@@ -5000,8 +5000,7 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # corrupting the very ledger that exists to measure dispatches. `env -u` is the boundary: the calling
   # shell keeps its own values (so an outer `BRIEF_GATE_NO_TELEMETRY=1` is untouched), and the child
   # sees neither name.
-  env -u BRIEF_GATE_CALLER -u BRIEF_GATE_SKIP_TELEMETRY \
-    pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")" >> "$log" 2>&1 < /dev/null &
+  pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")" >> "$log" 2>&1 < /dev/null &
   pid=$!
   RUN_AGENT_PID="$pid"
   # …and the lease starts renewing as soon as there is a pid to watch. The beat loop exits on its own
