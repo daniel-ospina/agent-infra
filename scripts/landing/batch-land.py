@@ -263,9 +263,11 @@ def plan_rows(rows, expect, review_gated=False):
             continue
         verdict = r.get("verdict") or "UNKNOWN"
         binding = r.get("binding") or ""
-        if verdict in ("AT", "CARRY"):
+        if review_gated and _surface_guard_blocked(r):
+            refused.append((pr, "BLOCKED(surface-guard)"))
+        elif verdict in ("AT", "CARRY"):
             land.append(r)
-        elif review_gated and verdict in CI_ONLY_BLOCKS and binding in ("AT", "CARRY") and not _surface_guard_blocked(r):
+        elif review_gated and verdict in CI_ONLY_BLOCKS and binding in ("AT", "CARRY"):
             land.append(r)
         else:
             refused.append((pr, verdict))

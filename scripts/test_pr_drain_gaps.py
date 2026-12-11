@@ -94,14 +94,15 @@ def test_batch_land_review_gated_plan_and_drive(monkeypatch, tmp_path):
         {"pr": "15", "head": "f" * 40, "verdict": "BLOCKED(checks-unmeasured)", "binding": "AT", "failed": [], "in_flight": [], "untested": [], "not_tested": []},
         {"pr": "16", "head": "0" * 40, "verdict": "BLOCKED(merge-conflict)", "binding": "AT", "failed": [], "in_flight": [], "untested": [], "not_tested": []},
         {"pr": "17", "head": "1" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "NEEDS-REVIEW", "failed": ["test (a)"], "in_flight": [], "untested": [], "not_tested": []},
+        {"pr": "20", "head": "4" * 40, "verdict": "CARRY", "binding": "CARRY", "failed": [], "in_flight": [], "untested": [], "not_tested": ["surface-guard"]},
     ]
     land_strict, ref_strict, _, _ = bl.plan_rows(rows, {}, review_gated=False)
-    assert land_strict == []
+    assert [r["pr"] for r in land_strict] == ["20"]
     assert len(ref_strict) == 8
 
     land_rg, ref_rg, _, _ = bl.plan_rows(rows, {}, review_gated=True)
     assert [r["pr"] for r in land_rg] == ["10", "11"]
-    assert [p for p, _ in ref_rg] == ["12", "13", "14", "15", "16", "17"]
+    assert [p for p, _ in ref_rg] == ["12", "13", "14", "15", "16", "17", "20"]
 
     # Drive review-gated: verifies API read-back confirmation (#1549), rc=1 CONFLICTED refusal,
     # rc=0-but-OPEN refusal, and CARRY re-validation via plan_rows (rejecting base-repointed).
