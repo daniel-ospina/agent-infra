@@ -40,7 +40,7 @@ _crd_py() {
 # NEVER pushed Mac->cell, NEVER pulled cell->Mac by Rule A or Rule B).
 _crd_is_box_local() {
   case "${1:-}" in
-    worker-*|argv-*|run-*|env-*|wreap-*|mergeclaim-*|.mergeclaim-*|fixcount-*|conflictcount-*|spendcount-*|fixspend-*)
+    worker-*|.worker-*|.crd-tmp-*|.crd-pull-*|argv-*|run-*|env-*|wreap-*|mergeclaim-*|.mergeclaim-*|fixcount-*|conflictcount-*|spendcount-*|fixspend-*)
       return 0 ;;
     *)
       return 1 ;;
@@ -225,7 +225,8 @@ import base64, hashlib, json, os, sys
 local_dir, pr, role, rev_paid, manifest_file = sys.argv[1:6]
 
 BOX_LOCAL_PREFIXES = (
-    "worker-", "argv-", "run-", "env-", "wreap-",
+    "worker-", ".worker-", ".crd-tmp-", ".crd-pull-",
+    "argv-", "run-", "env-", "wreap-",
     "mergeclaim-", ".mergeclaim-",
     "fixcount-", "conflictcount-", "spendcount-", "fixspend-",
 )
@@ -361,7 +362,8 @@ import base64, json, os, sys
 
 state_dir, pr_num, push_b64, argv_b64 = sys.argv[1:5]
 BOX_LOCAL_PREFIXES = (
-    "worker-", "argv-", "run-", "env-", "wreap-",
+    "worker-", ".worker-", ".crd-tmp-", ".crd-pull-",
+    "argv-", "run-", "env-", "wreap-",
     "mergeclaim-", ".mergeclaim-",
     "fixcount-", "conflictcount-", "spendcount-", "fixspend-",
 )
@@ -561,7 +563,8 @@ import base64, json, os, sys, time
 local_dir, manifest_file, pr, role, rev_paid, pull_b64 = sys.argv[1:7]
 
 BOX_LOCAL_PREFIXES = (
-    "worker-", "argv-", "run-", "env-", "wreap-",
+    "worker-", ".worker-", ".crd-tmp-", ".crd-pull-",
+    "argv-", "run-", "env-", "wreap-",
     "mergeclaim-", ".mergeclaim-",
     "fixcount-", "conflictcount-", "spendcount-", "fixspend-",
 )
@@ -713,7 +716,8 @@ import base64, hashlib, json, os, sys
 
 state_dir, pr_num = sys.argv[1:3]
 BOX_LOCAL_PREFIXES = (
-    "worker-", "argv-", "run-", "env-", "wreap-",
+    "worker-", ".worker-", ".crd-tmp-", ".crd-pull-",
+    "argv-", "run-", "env-", "wreap-",
     "mergeclaim-", ".mergeclaim-",
     "fixcount-", "conflictcount-", "spendcount-", "fixspend-",
 )

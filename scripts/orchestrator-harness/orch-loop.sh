@@ -1135,9 +1135,9 @@ done
 # found` on the controller's stderr, and a line that over-reports ineligibility rather than certifying
 # a fleet. What this gate exists to stop is the SILENT false pass, and that is what the names below
 # cover.
-if declare -f cap_probe_local cap_place cap_read_fleet cap_publish cap_publish_logged cap_pub_why cap_host cap_kv cap_bound_hit cap_fork_bound cap_fork_probe cap_h_for_vars cap_procs_pair_vars cap_fleet_line_from cap_chan_of cap_expected_src cap_expected_boxes cap_fleet_inventory cap_cmux_bin cap_parse_inventory cap_is_cell_host cap_is_cell_record cap_eligible_cells cap_fleet_inventory_vms cap_probe_missing_cells >/dev/null 2>&1; then CAPACITY=1; else
+if declare -f cap_probe_local cap_place cap_read_fleet cap_publish cap_publish_logged cap_pub_why cap_host cap_kv cap_bound_hit cap_now cap_fork_bound cap_fork_probe cap_h_for_vars cap_procs_pair_vars cap_fleet_line_from cap_chan_of cap_expected_src cap_expected_boxes cap_fleet_inventory cap_cmux_bin cap_parse_inventory cap_is_cell_host cap_is_cell_record cap_eligible_cells cap_fleet_inventory_vms cap_probe_missing_cells >/dev/null 2>&1; then CAPACITY=1; else
   CAPACITY=0
-  [ -n "$_cap_mod" ] && printf '[capacity] capacity.sh is present but INCOMPLETE (needs cap_probe_local/cap_place/cap_read_fleet/cap_publish/cap_publish_logged/cap_pub_why/cap_host/cap_kv/cap_bound_hit/cap_fork_bound/cap_fork_probe/cap_h_for_vars/cap_procs_pair_vars/cap_fleet_line_from/cap_chan_of/cap_expected_src/cap_expected_boxes/cap_fleet_inventory/cap_cmux_bin/cap_parse_inventory/cap_is_cell_host/cap_is_cell_record/cap_eligible_cells/cap_fleet_inventory_vms/cap_probe_missing_cells) — placement falls back to the LOCAL gates only; work is NOT moved off a saturated box, this box publishes NOTHING to peers, and nothing reconciles EXPECTED against PUBLISHED (the #3446 fleet line is not emitted, so a dead box reads the same as a full one)\n' >> "$LOG" 2>/dev/null || true
+  [ -n "$_cap_mod" ] && printf '[capacity] capacity.sh is present but INCOMPLETE (needs cap_probe_local/cap_place/cap_read_fleet/cap_publish/cap_publish_logged/cap_pub_why/cap_host/cap_kv/cap_bound_hit/cap_now/cap_fork_bound/cap_fork_probe/cap_h_for_vars/cap_procs_pair_vars/cap_fleet_line_from/cap_chan_of/cap_expected_src/cap_expected_boxes/cap_fleet_inventory/cap_cmux_bin/cap_parse_inventory/cap_is_cell_host/cap_is_cell_record/cap_eligible_cells/cap_fleet_inventory_vms/cap_probe_missing_cells) — placement falls back to the LOCAL gates only; work is NOT moved off a saturated box, this box publishes NOTHING to peers, and nothing reconciles EXPECTED against PUBLISHED (the #3446 fleet line is not emitted, so a dead box reads the same as a full one)\n' >> "$LOG" 2>/dev/null || true
 fi
 [ -n "$_cr_mod" ] && . "$_cr_mod"
 if declare -f cycle_record_write cycle_verdict >/dev/null 2>&1; then CYCREC=1; else CYCREC=0; fi
@@ -8718,7 +8718,7 @@ PY
           CRD_ACTIVE=0
         fi
         CAP_LOCAL_ELIGIBLE=0
-        [ -z "$(cap_bound_hit "$CAP_REC" 2>/dev/null)" ] && CAP_LOCAL_ELIGIBLE=1
+        [ -z "$(cap_bound_hit "$CAP_REC" "$(cap_now)" 2>/dev/null)" ] && CAP_LOCAL_ELIGIBLE=1
       fi
       # THIS box's own record is appended even when its publish failed: it is MEASURED, not inferred.
       CAP_VERDICT="$(printf '%s\n' "${CAP_FLEET:-}" "$CAP_REC" | cap_place "$(cap_host)")" || true

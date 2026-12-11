@@ -242,6 +242,29 @@ _r2_gv="$(
 ck "(R2.5) orch-loop.sh parses 'refuse bound=load_per_cpu ...' into CAP_STATE=refuse and GATE_WHY=capacity-placement(bound=load_per_cpu ...)" \
    "$(qF 'STATE=refuse' "$_r2_gv" && qF 'BOUND=load_per_cpu' "$_r2_gv" && qF 'WHY=capacity-placement(bound=load_per_cpu no-eligible-box)' "$_r2_gv" && echo 0 || echo 1)"
 
+# (R2.6) orch-loop.sh CAP_LOCAL_ELIGIBLE passes $(cap_now) to cap_bound_hit so an eligible idle Mac
+# allows can_spawn_local_issue() while an over-ceiling Mac refuses it (fresh-review Finding #1).
+_r2_loc="$(
+  _now=1700000000
+  CAP_NOW="$_now"
+  CAP_REC="host=macbook ncpu=10 load1=50 lpc=5 lanes=0 disk_free_mb=80000 mem_free_mb=12000 at=$_now procs=300 procs_max=5000 fork=1 boxid=mac-local boot=1700000001"
+  L=5; MAX_LOAD=40; MEM_UNKNOWN=0; MEMAVAIL_MB=8000; MIN_MEM_FREE_MB=500; LANES_UNKNOWN=0; LANES=0; MAX_LANES=4
+  eval "$(grep -m1 '^mem_spawn_ok() {' "$LOOP")"
+  eval "$(grep -m1 '^can_spawn_local() {' "$LOOP")"
+  eval "$(grep -m1 '^can_spawn_local_issue() {' "$LOOP")"
+  _cap_loc_line="$(grep -F 'cap_bound_hit "$CAP_REC"' "$LOOP" | head -1)"
+  CAP_LOCAL_ELIGIBLE=0
+  eval "$_cap_loc_line"
+  _ok_rc=0; can_spawn_local_issue || _ok_rc=$?
+  CAP_REC="host=macbook ncpu=10 load1=9500 lpc=950 lanes=0 disk_free_mb=80000 mem_free_mb=12000 at=$_now procs=300 procs_max=5000 fork=1 boxid=mac-local boot=1700000001"
+  CAP_LOCAL_ELIGIBLE=0
+  eval "$_cap_loc_line"
+  _bad_rc=0; can_spawn_local_issue || _bad_rc=$?
+  printf 'OK_RC=%s BAD_RC=%s\n' "$_ok_rc" "$_bad_rc"
+)"
+ck "(R2.6) orch-loop.sh CAP_LOCAL_ELIGIBLE passes cap_now -> idle Mac allows can_spawn_local_issue, over-ceiling Mac refuses ($_r2_loc)" \
+   "$(qF 'OK_RC=0' "$_r2_loc" && qF 'BAD_RC=1' "$_r2_loc" && echo 0 || echo 1)"
+
 # ── §2 R3: Metacharacter branch safety, cell repo path & box-local exclusions ──────────────────
 echo
 echo "── §2 R3: metacharacter safety, cell repo translation & box-local exclusions ──"
@@ -286,8 +309,12 @@ for bl in mergeclaim-77.lock .mergeclaim-77 run-fix-77.sh env-fix-77.sh wreap-fi
   [ "$(cat "$TMP/cells/vm-cell-2/orchestrator/state/$bl")" = "cell-$bl" ] || _bl_ok=1
   ! grep -q "^$bl " "$O2/state/worker-fix-77.manifest" 2>/dev/null || _bl_ok=1
 done
-ck "(R3.2) box-local files are neither pre-cleared nor pushed nor put in manifest; stale remote fixgate/parked ARE pre-cleared" \
+# Neither remote state nor manifest may contain .worker-* / .crd-tmp-* / .crd-pull-* temp dotfiles (fresh-review Finding #2).
+_dot_leak="$(find "$TMP/cells/vm-cell-2/orchestrator/state" -maxdepth 1 \( -name '.worker-*' -o -name '.crd-tmp-*' -o -name '.crd-pull-*' \) 2>/dev/null)"
+_man_dot="$(grep -E '^\.(worker|crd-tmp|crd-pull)-' "$O2/state/worker-fix-77.manifest" 2>/dev/null || true)"
+ck "(R3.2) box-local files & .worker-/.crd-* temp dotfiles are neither pre-cleared nor pushed nor put in manifest; stale remote fixgate/parked ARE pre-cleared" \
    "$([ "$_bl_ok" -eq 0 ] \
+      && [ -z "$_dot_leak" ] && [ -z "$_man_dot" ] \
       && [ ! -f "$TMP/cells/vm-cell-2/orchestrator/state/fixgate-77-OLD" ] \
       && [ ! -f "$TMP/cells/vm-cell-2/orchestrator/state/parked-77" ] \
       && [ "$(cat "$TMP/cells/vm-cell-2/orchestrator/state/railcount-77")" = "mac-rail" ] && echo 0 || echo 1)"
