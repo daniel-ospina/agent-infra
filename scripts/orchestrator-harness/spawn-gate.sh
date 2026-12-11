@@ -12,18 +12,19 @@
 # claiming a guard that does not exist reads exactly like one that does. The SPAWN-POINT mode at the
 # end of this file closes #1884's hole for every caller that resolves `pi` through PATH; these are
 # the residues it does NOT reach, each named where it is decided. On the current tree:
-#   * `merge-one.sh` still carries its OWN copy of `run_agent()` with NO gate of its own. That is the
-#     `chain-<N>` first-review path for every own-lane PR — and the one path the controller
-#     deliberately stands down for, because the chain holds the claim — plus fix-one.sh's
-#     re-review. The LOAD gate now reaches it anyway, at the spawn point (that is what #1884 bought);
-#     what it lacks is the DISK gate, so a reviewer can still be started onto a full worktree volume. #1769 MERGED on 2026-10-16 without closing it; it is held by the still-open
-#     #1730 / #1812, so it is BLOCKED, not declined — and it is UNGATED today, which means the disk
-#     gate below does NOT reach it.
+#   * `merge-one.sh` NO LONGER carries its own `run_agent()` — it SOURCES this file (agent-infra#4416,
+#     the last of #1769/#1730/#1812 to close). Its reviewer spawn is therefore gated by every gate
+#     below — brief, fork, disk, memory, load, land-backlog, capability — and it is entered as
+#     `KIND=reviewer`, which is what earns it the read-only admissions documented at `_ra_is_readonly`
+#     and nowhere else. `scripts/review-pr.sh` remains a SEPARATE standalone CLI with its own `pi`
+#     spawn (#3494) and is NOT a ported caller — named here so a reader does not assume the port is
+#     total. `lane-exec.sh` `exec`s `pi` directly and carries its own uv pin.
 #   * `orch-loop.sh` does NOT source this file: it defines its own `is_num`/`is_limit`/`can_spawn`
 #     and gates its four DECISION sites with them. Folding those into this file is a separate
 #     change with its own review.
 #   * `install.sh` renders MAX_LOAD into the plist; it does not source this file.
-#   ⇒ in THIS DIRECTORY the shipped `pi -p` invokers are exactly {merge-one.sh, spawn-gate.sh}, and
+#   ⇒ in THIS DIRECTORY the shipped `pi -p` invokers are exactly {spawn-gate.sh} — `merge-one.sh` was
+#     the second until #4416 routed it through `run_agent` — and
 #     while `scripts/` as a whole also contains {cloud-cell-bringup.sh, retired/refix.sh,
 #     retired/watch-one.sh}. spawn-gate.test.sh asserts BOTH sets as EQUALITIES — a fourth launch
 #     path added tomorrow fails that suite loudly instead of drifting in ungated — because a
@@ -33,7 +34,7 @@
 #   * ⛔ THE BRIEF GATE (#2258) REACHES EVERY PATH THAT RUNS AN AGENT, AND NOT THE ONES THAT DO NOT.
 #     `run_agent` below refuses a brief with no research contract (AGENT_BRIEF_REFUSED, 80) for
 #     `lane.sh`, `fix-one.sh`, `nonblocking-dispatch.sh` and any future caller; `merge-one.sh` gates
-#     its OWN `run_agent`; the AUTHORED-brief paths (`nonblocking-dispatch.sh` in the foreground,
+#     through THIS file's helper since #4416 (it used to gate its OWN copy); the AUTHORED-brief paths (`nonblocking-dispatch.sh` in the foreground,
 #     `orch-send.sh`, `safe-send.sh`) gate before they send. Two things are deliberately OUT, and
 #     both are stated rather than glossed: (a) THE `pi` SHIM DOES NOT GATE BRIEFS — its argv cannot
 #     distinguish a work order from a one-line provider probe (`scripts/cloud-cell-bringup.sh:342`
@@ -116,6 +117,85 @@ _NCPU="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || getconf _NPROCESS
 # through it, where 0 is legal, and `MAX_LOAD=0` deliberately means "spawn nothing" (`[ 0 -lt 0 ]`
 # is false).
 is_limit() { is_num "${1:-}" && [ "${#1}" -le 9 ]; }
+
+# ── SHARED PRIMITIVES (agent-infra#4416) ─────────────────────────────────────────────────────────
+# Three tiny predicates that used to be COPIED into each caller (`fix-one.sh` carried its own
+# `_is_sha40` and its own transport-refund counter arithmetic; `lane.sh`/`fix-one.sh`/`merge-one.sh`
+# each spelled the subshell-trap guard by hand). A duplicated predicate is a predicate that can
+# disagree with itself: the reviewer's retry budget and the fixer's were the same bound written twice,
+# and only one of them was fail-closed on a symlinked counter. ONE definition, shelled out of this
+# file — the callers already source it (`lane.sh`, `fix-one.sh`; `merge-one.sh` since #4416).
+#
+# ⛔ BASH 3.2 SAFE ON PURPOSE. macOS launchd runs `/bin/bash 3.2.57`: no `declare -A`, no `${v,,}`,
+# no `mapfile`, no `|&`. Everything below is `case`/`local`/`[ ]`, which that shell has had for ever.
+#
+# _is_sha40 <sha> — TRUE only for exactly 40 hex characters. The shape every head-bound record key
+# (`revbail-$PR-$HEAD`, `revtransportrefund-$PR-$HEAD`, and the claim keys) requires, and the guard
+# that stops a marker being minted against an EMPTY or a partial head: an empty `$HEAD` in a filename
+# collapses two distinct heads into one key, which is how a refund for head A refunds head B.
+_is_sha40() {
+  case "${1:-}" in
+    [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# trap_is_owner_shell <owner_bashpid> <owner_subshell> — TRUE when the CURRENT shell is the one that
+# installed the teardown trap. A signal delivered to a SUBSHELL runs that subshell's copy of the trap;
+# teardown that acts on the parent's children (`kill -- -$pid`) must not run twice, and must not run
+# from a `$( )` that the work of the trap is unrelated to. An EMPTY owner value is "no guard" (a
+# caller that never armed one keeps the pre-#2833 behaviour) — the same tolerance `run_agent_terminate`
+# already relies on, now stated once instead of re-derived per caller.
+trap_is_owner_shell() { # trap_is_owner_shell <owner_bashpid> <owner_subshell>
+  local _to_bp="${1:-}" _to_ss="${2:-}"
+  if [ -n "$_to_bp" ] && [ "${BASHPID:-$$}" != "$_to_bp" ]; then return 1; fi
+  if [ -n "$_to_ss" ] && [ "${BASH_SUBSHELL:-0}" != "$_to_ss" ]; then return 1; fi
+  return 0
+}
+
+# transport_refund_try <counter_file> <cap> — admit at most <cap> transport-death refunds, ONE
+# increment per admission, and FAIL CLOSED on anything that is not a plain readable counter file.
+# Sets TRANSPORT_REFUND_COUNT (the count BEFORE this admission) and TRANSPORT_REFUND_WHY
+# (ok|cap|corrupt|unwritable). Returns 0 iff a refund is admitted (and the counter was advanced).
+#
+# ⛔ `[ -L "$f" ]` IS TESTED FIRST, OUTSIDE `[ -e "$f" ]`, AND THAT ORDER IS THE WHOLE GUARD. A
+# DANGLING symlink is FALSE to `-e`, so a gate that only asked `-e` would read it as "no counter yet",
+# write "1" through the link to a path the writer does not own, and never see the attack again — an
+# unbounded refund budget dressed as a bounded one. Broken symlinks are exactly what a hostile or
+# half-deleted `state/` produces, and they are the one shape `-e` cannot report.
+# ⛔ A FIFO, a DIRECTORY or a device is `corrupt`, never `0`: a FIFO would BLOCK the opener (the
+# measured hang class `merge-one.sh`'s `_rr_read_book` records for `reviewround-<PR>`), and a
+# directory is the corruption this tree's own remedies name.
+# ⛔ THE WRITE IS A SIBLING THEN A RENAME, with `-L`/`-d` re-tested at the destination AFTER the
+# write and BEFORE the `mv`. A plain `> "$f"` truncates before it writes, so a reader landing in the
+# window sees an EMPTY counter — and every reader here coerces an empty counter to "no refunds left",
+# which would silently close the refund path for a head that never spent one.
+transport_refund_try() { # transport_refund_try <counter_file> <cap>
+  local f="${1:-}" cap="${2:-}" _tr_n=0 _tr_raw="" _tr_tmp=""
+  TRANSPORT_REFUND_COUNT=""
+  TRANSPORT_REFUND_WHY=""
+  case "${cap:-}" in ''|*[!0-9]*) cap=2 ;; esac
+  is_limit "$cap" || cap=2
+  [ -n "$f" ] || { TRANSPORT_REFUND_WHY="corrupt"; return 1; }
+  if [ -L "$f" ]; then TRANSPORT_REFUND_WHY="corrupt"; return 1; fi
+  if [ -e "$f" ]; then
+    [ -f "$f" ] || { TRANSPORT_REFUND_WHY="corrupt"; return 1; }
+    _tr_raw="$(cat "$f" 2>/dev/null)" || { TRANSPORT_REFUND_WHY="corrupt"; return 1; }
+    is_limit "$_tr_raw" || { TRANSPORT_REFUND_WHY="corrupt"; return 1; }
+    _tr_n="$_tr_raw"
+  fi
+  TRANSPORT_REFUND_COUNT="$_tr_n"
+  if [ "$_tr_n" -ge "$cap" ]; then TRANSPORT_REFUND_WHY="cap"; return 1; fi
+  _tr_tmp="$f.new.$$"
+  if { printf '%s\n' "$(( _tr_n + 1 ))" > "$_tr_tmp" && [ ! -L "$f" ] && [ ! -d "$f" ] && mv "$_tr_tmp" "$f"; } 2>/dev/null; then
+    TRANSPORT_REFUND_COUNT=$(( _tr_n + 1 ))
+    TRANSPORT_REFUND_WHY="ok"
+    return 0
+  fi
+  rm -f "$_tr_tmp" 2>/dev/null || true
+  TRANSPORT_REFUND_WHY="unwritable"
+  return 1
+}
 # ⛔ `_NCPU` IS GUARDED BY `is_limit`, NOT `is_num`, AND THE REASON IS A WRAP — not a bad comparison
 # (P1, review round 2026-10-15). A 19-digit-but-below-2^63 probe does NOT error anywhere: it reaches
 # `$(( 10#$_NCPU * 10 ))`, WRAPS, and yields a small, plausible ceiling that every later guard then
@@ -1458,18 +1538,20 @@ land_backlog_refuse() { # <label> <verdict-line> <exempt-why>
 # secret is deliberately out of it, so a dirty-looking tree whose only changes are ignored reads
 # COMPLETE (and correctly so under that contract). (b) A lane killed BELOW its cap (a `pi` crash, the
 # stale-worker reaper) leaves no snapshot: this leg hangs off the cap, which is the loss the issue
-# measured. (c) Orphaned descendants may still be writing during the capture (see below). (d)
-# `merge-one.sh` carries its own `run_agent()` copy — see the note at the end of this block.
+# measured. (c) Orphaned descendants may still be writing during the capture (see below). (d) RESOLVED
+# BY #4416: `merge-one.sh` used to carry its own `run_agent()` copy and therefore its own cap path
+# without this snapshot; it now sources this file, so that gap is closed by the port rather than by a
+# second copy.
 #
 # ⛔ AND IT IS LOUD WHEN THERE IS NOTHING TO SAVE. `the worktree was CLEAN` and `the work was
 # preserved` are DIFFERENT FACTS, and their being indistinguishable IS the defect: both used to
 # read as `commits=0`. Both get a `[cap]` line; only the first is quiet about artifacts.
 #
-# DECLARED RESIDUAL: `merge-one.sh` still carries its own `run_agent()` copy and therefore its own
-# cap path without this snapshot. That is deliberate, not an oversight — its agent is a REVIEWER,
-# which lands its result as a comment + a signed record and never leaves uncommitted worktree work,
-# so the loss class here does not apply to it. Uniting the two copies is a separate refactor; do not
-# read this as coverage of it.
+# ⛔ AND THIS SNAPSHOT IS FOR WRITING SPAWNS ONLY (agent-infra#4416). A `KIND=reviewer` run creates no
+# worktree and commits nothing, so there is nothing of its own to capture — and the tree it would be
+# pointed at is the SHARED `$REPO`, i.e. some other lane's in-flight work, which a snapshot here would
+# attribute to the reviewer. `run_agent` therefore skips this call for a read-only spawn while still
+# setting `AGENT_CAP_HIT` and logging the bound, so no caller's "the cap was hit" signal is weakened.
 WIP_SNAPSHOT_KEEP=10   # newest N snapshot directories kept. Bounded ON PURPOSE: a cell's disk is
                        # the first thing that stops dispatch, and nothing else reaps this tree.
 WIP_SNAPSHOT_DIR=""    # set by cap_wip_snapshot(); the caller (a launcher) publishes it
@@ -1825,14 +1907,12 @@ cap_wip_snapshot() {
 #
 # ⛔ WHY HERE, AT THE END OF `run_agent`, AND NOT IN EACH LAUNCHER. `lane.sh`, `fix-one.sh` and
 # `nonblocking-dispatch.sh` are three entry points with three exit paths and three report formats;
-# `merge-one.sh` has a fourth `run_agent` of its own. At the END of this `run_agent` "the agent has
-# stopped" is KNOWN (the hard kill, if any, has already landed), so every CALLER OF THIS FUNCTION
-# gets the guarantee by construction — the same argument #1932 used to put the venv teardown beside
-# the spawn. A launcher that adds its own copy would be the `fourth launch path` this file's census
-# exists to refuse. ⛔ It does NOT reach `merge-one.sh`'s copy, whose agent is a reviewer that lands a
-# comment and a signed record rather than worktree work: that residual is named in
-# `docs/ops/lane-signal-forensics.md` and is unchanged here — the guarantee is per-function, not a
-# claim about every `run_agent`-shaped loop in the tree.
+# `merge-one.sh` HAS NO `run_agent` OF ITS OWN ANY MORE (agent-infra#4416) — it sources this file, so
+# its reviewer spawn reaches this function and inherits every guarantee below by construction. Before
+# that port it was the "fourth launch path" this census exists to refuse; a launcher that adds its own
+# copy tomorrow is again. ⛔ `scripts/review-pr.sh` is still a SEPARATE standalone CLI with its own
+# `pi` spawn (#3494) and is NOT covered — a named residual, not an oversight — and the guarantee here
+# is per-function, not a claim about every `run_agent`-shaped loop in the tree.
 #
 # ⛔ THE ROOT IS `WIP_PATH`, THEN `$PWD` — NEVER A GUESS. `fix-one.sh` `cd`s into the MAIN checkout and
 # only NAMES the fixer's worktree in the agent's prompt, so `$PWD` there is NOT the tree the work is in;
@@ -4153,20 +4233,41 @@ lane_wall_bound() { # lane_wall_bound <caller_seconds>
   return 0
 }
 
-# brief_gate_run <brief-file> <role> — 0 admitted · 80 REFUSED · 78 CANNOT-VERIFY. The refusal text
-# goes where the CALLER sends it (run_agent appends it to the agent log, which is what an operator
+# brief_gate_run <brief-file> <role> [round] — 0 admitted · 80 REFUSED · 78 CANNOT-VERIFY. The refusal
+# text goes where the CALLER sends it (run_agent appends it to the agent log, which is what an operator
 # greps); nothing here writes to stdout, because lane.sh's stdout is the lane's own report surface.
-brief_gate_run() { # brief_gate_run <brief-file> <role>
-  local f="$1" role="${2:-lane}" lib
+# ⛔ THE THIRD ARGUMENT IS THE REVIEW ROUND, AND DROPPING IT SILENTLY DISABLED A GATE
+# (agent-infra#3441, ported here by #4416). `brief-gate.sh --check` takes `[round]` and refuses a brief
+# that OMITS the round-4+ `COMPARABLES:` mandate when the round is >= 4 — so a helper that never
+# forwarded it briefed a round-7 review exactly like a round-1 one and the mandate could not be
+# expressed, let alone enforced. An EMPTY third argument is `0` to the validator (`${3:-0}`), i.e. the
+# documented "round unknown" value, so a caller with no round keeps its old, pre-mandate behaviour
+# rather than being refused.
+brief_gate_run() { # brief_gate_run <brief-file> <role> [round]
+  local f="$1" role="${2:-lane}" round="${3:-}" lib
   lib="$(brief_gate_lib)" || {
     printf '[brief-gate] CANNOT VERIFY: brief-gate.sh not found (looked in \$O, %s, \$AGENT_INFRA_PATH/scripts/orchestrator-harness and ~/.pi/agent/scripts) — refusing to dispatch a brief nothing validated.\n' \
       "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" >&2
     return "$BRIEF_GATE_UNAVAILABLE"
   }
-  bash "$lib" --check "$f" "$role"
+  bash "$lib" --check "$f" "$role" "$round"
 }
 run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
-  local t="$1" log="$2" prompt="$3" label="${4:-agent}" pid w rc l start elapsed was_m jobctl _lb_sh _lb_wall _lb_res _lb_why
+  local t="$1" log="$2" prompt="$3" label="${4:-agent}" pid w rc l start elapsed was_m jobctl _lb_sh _lb_wall _lb_res _lb_why _ra_is_readonly=0
+  # ── IS THIS SPAWN A READ-ONLY REVIEWER? (agent-infra#4416) ─────────────────────────────────────
+  # ONE rule, and it reads the harness's own dispatch label: `KIND=reviewer` is the ONLY reader, so
+  # the read-only admissions below cannot be reached by an operator's ambient environment variable.
+  # ⛔ WHY THAT MATTERS MORE THAN IT LOOKS. Every exemption below (disk headroom, uv pin, WIP hooks,
+  # stale-code preflight) is a relaxation of a writer-lane gate; an env-var spelling (`AGENT_READONLY`,
+  # say) would be a BYPASS available to any caller that exported it, and it would be exported by the
+  # first person who wanted one more lane on a full disk. `KIND` is set by the LAUNCHER (`lane.sh`
+  # lane, `fix-one.sh` fixer, `merge-one.sh` reviewer) and is the same label the brief gate, the
+  # registry and `walltime.tsv` already key on, so the policy is attached to the thing that decides
+  # what the spawn IS rather than to what its environment happens to say.
+  # Unset/unknown KIND stays 0 = a WRITING lane: fail-closed, because the cost of charging a reviewer
+  # a worktree it will not create is a refusal the operator can see, while the cost of admitting a
+  # WRITER on the reviewer's small bound is a full disk that breaks the cell.
+  case "${KIND:-}" in reviewer) _ra_is_readonly=1 ;; esac
   AGENT_STARTED=0
   # The cap signal is per-invocation state, like AGENT_STARTED: a caller that reads it after a
   # refusal or a clean run must see 0, never a previous lane's answer.
@@ -4192,7 +4293,7 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # (`nonblocking-dispatch.sh`, `orch-send.sh`, `safe-send.sh`) gate in their own foreground so the
   # refusal is visible to the author rather than swallowed by `exec >/dev/null`.
   local bgrc
-  brief_gate_run "$prompt" "$(brief_gate_role)" >> "$log" 2>&1
+  brief_gate_run "$prompt" "$(brief_gate_role)" "${BRIEF_ROUND:-}" >> "$log" 2>&1
   bgrc=$?
   if [ "$bgrc" != 0 ]; then
     AGENT_STARTED=0
@@ -4287,6 +4388,25 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # not be a checkout at all — an over-block, traded for instrumentation instead of policy. (Rarely
   # reached: a cwd that is not a checkout is refused further down by the LAND-BACKLOG gate, which cannot
   # read PRs there. So this branch reports a broken caller; it does not decide which lanes run.)
+  if [ "$_ra_is_readonly" = "1" ]; then
+    # ── A READ-ONLY REVIEWER CREATES NOTHING (agent-infra#4416) ─────────────────────────────────
+    # The reviewer runs in the shared `$REPO` checkout and writes NO worktree, NO `.venv` and no
+    # dependency tree: its brief tells it to reason from the source and never `uv sync`. Charging it
+    # the python lane's measured 8,144MB refused every review on a cell with several GB free, i.e.
+    # an over-block bought by a bound about a different population — and the operator reads it as
+    # "the box is full" because that is what the line says.
+    # ⛔ WHAT IS *NOT* RELAXED, AND MUST NOT BE: the `disk_ok` floor below (refusal 77), the
+    # `disk_low` warning band, and the `disk.tsv` ledger row. A reviewer still writes its log, its
+    # brief and its review comment, so a genuinely full filesystem must still refuse it — the floor
+    # IS the reviewer's bound here (`need == reserve == DISK_MIN_FREE_MB`, worst case 0), which is
+    # why the headroom predicate below still has something real to test and cannot be short-circuited
+    # by `need == 0`.
+    _lane_tree=0
+    _lane_self=0
+    _lane_reserve="$DISK_MIN_FREE_MB"
+    _lane_need="$DISK_MIN_FREE_MB"
+    _lane_worst=0
+  else
   _lane_target="$dpath"
   [ -e "$_lane_target/.git" ] || _lane_target="$PWD"
   if [ ! -e "$_lane_target/.git" ]; then
@@ -4306,6 +4426,7 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # a log line. `_lane_worst` is the same `max` the predicate takes, and it is always one of the two
   # printed figures, so the total can be checked from the message alone.
   if [ "${_lane_tree:-0}" -gt "${_lane_self:-0}" ]; then _lane_worst="$_lane_tree"; else _lane_worst="$_lane_self"; fi
+  fi
   # ONE message for BOTH arms that can refuse on headroom (the band branch below and the plain one):
   # two copies of a 4-line verdict is how the numbers in a log start disagreeing with the numbers in
   # the gate. It is rendered here, where the terms are, and printed where the decision is made.
@@ -4421,7 +4542,7 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # and `nonblocking-dispatch.sh`. ⛔ IT IS NOT THE ONLY SPELLING IN THE TREE, AND SAYING SO WOULD BE THE
   # SAME OVERREACH THE SENTENCE BELOW FIXES: the shipped suites source this file and drive the SAME
   # function (`spawn-gate.test.sh`, `brief-gate.test.sh` via `drive_run_agent`, `wip-rescue-exit.test.sh`,
-  # `lane-bound.test.sh`), and `merge-one.sh` has its own (disclosed below). The claim above is about the
+  # `lane-bound.test.sh`), and `merge-one.sh` reaches this function since #4416. The claim above is about the
   # DISPATCH paths a lane is spawned from, and NOT about the string: a census that greps for it must
   # anchor on the INVOCATION shape, because a bare `run_agent "` also matches those suites, one COMMENT
   # and two `grep` search strings inside other suites, and this paragraph's own quotation of it — an
@@ -4448,16 +4569,14 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # comment claiming a guard it does not have reads exactly like one that has it — `gh-auth.test.sh`'s
   # B9e-B9h pin this boundary against BOTH the text and the tree.
   # ⛔ THE SENTENCE THAT STOOD HERE CLAIMED THIS `run_agent` WAS THE ONE INVOCATION EVERY WORKER GOES
-  # THROUGH, AND THE TREE FALSIFIES IT (review round 9, P3): `merge-one.sh` carries its OWN `run_agent()`
+  # THROUGH, AND THE TREE FALSIFIED IT (review round 9, P3): `merge-one.sh` carried its OWN `run_agent()`
   # — the declared #2208 residual — and its chain-reviewer spawn, the one whose record the merge gate
-  # reads, resolves NO gh credential: `grep -c gh_auth merge-one.sh` is 0 and that file
-  # does not even source this one. The same cause, at a site this resolution does NOT reach — not this
-  # diff's scope, and not covered by the sentence above. Whether that reviewer's `gh` is ACTUALLY
-  # unauthenticated depends on the environment it is spawned in, which nobody has measured (UNVERIFIED),
-  # so it is named as UN-FIXED rather than as broken. ⛔ A prior review round concluded "no claim here
-  # overreaches it"; that conclusion was wrong and is corrected here, because a comment claiming a guard
-  # it does not have reads exactly like one that has it — which is why this boundary is stated, not
-  # implied, on the block a lane reads to learn WHY the resolution is here.
+  # reads, resolved NO gh credential. ⛔ THAT GAP IS CLOSED BY #4416, and by the PORT rather than by a
+  # second copy: `merge-one.sh` now SOURCES this file, so its reviewer spawn goes through THIS function
+  # and inherits the credential resolution above. The note is kept — rather than deleted with the
+  # defect — because it records WHY the resolution lives on this seam: the site that mints the record
+  # the merge gate reads is precisely the site that needs the credential, and a caller that grows its
+  # own spawn path again loses it again.
   # ⛔ A MISSING MODULE (a `$O` that predates it) is reported and changes NOTHING else: this gate must
   # never be the reason a lane cannot start.
   if command -v gh_auth_log >/dev/null 2>&1; then
@@ -4547,8 +4666,17 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
     fi
     ;;
   esac
-  AGENT_STARTED=1
   start="$(date +%s)"
+  # ⛔ THE AGENT-START MARKER IS DELIBERATELY *NOT* SET HERE (agent-infra#4416).
+  # It used to be `AGENT_STARTED=1` on this line, i.e. BEFORE the capability preflight below — and that
+  # probe takes 5-25 s by design. A TERM/INT/HUP arriving inside that window therefore found
+  # `AGENT_STARTED=1` and every caller's "did a reviewer run?" test answered YES for a reviewer that
+  # was never started: `merge-one.sh`'s exit recorder spent one of `MAX_REVIEW_TRIES` (and, before
+  # #2132, authorised a FIXER) on a review that did not happen, and `review_round_spend_at_exit` banked
+  # a round — the #1716/#1720 park-for-a-diagnosis-nobody-made class, re-entered through a signal
+  # instead of a code. The flag is now written IMMEDIATELY BEFORE the `pi` launch, below, which is the
+  # ONE point after which no gate in this function can still refuse. `AGENT_STARTED=0` stays at entry
+  # (and is not re-cleared on each refusal arm: with no write above, it is already 0 there).
   # ⛔ THE RESOLVED MODEL IS NAMED IN THE LOG (agent-infra#2208, review). Before the override this was
   # a literal — knowable from the tree — so a lane's log answered "which model ran?". An ambient
   # `PI_LANE_MODEL`/`PI_LANE_PROVIDER` (shell, `keys.env` sourced with `set -a`, the tmux server) now
@@ -4726,8 +4854,25 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
           esac
           if [ "$_pf_reason" = "no-answer" ]; then
             echo "[capability-gate] WARN $label: the probe RETURNED without an answer (rc=$_pf_rc) — PROCEEDING, because a transient cannot arm a refusal and this is the only shape a transient takes. If lanes on this box stall, the line above is the reading to start from." >> "$log"
+          elif [ "$_ra_is_readonly" = "1" ] && [ "$_pf_reason" = "stale-code" ]; then
+            # ── A READ-ONLY REVIEWER IS EXEMPT FROM THE STALE-CHECKOUT REFUSAL (agent-infra#4416) ───
+            # The probe measures the checkout it was pointed at as `role=base` — for a reviewer that is
+            # the SHARED `$REPO`, which this spawn does NOT build from. A reviewer reads its diff with
+            # `git show origin/$BR:<path>` (the brief's own instruction, #3009), i.e. from the REMOTE
+            # TRACKING ref it fetches for itself, so a local `main` that is 200 commits behind changes
+            # nothing it reads. Refusing it parked the review path on a stale checkout while the
+            # checkout was not the artifact under review — an over-block whose remedy (advance the
+            # checkout) was already someone else's job.
+            # ⛔ ADMITTED LOUDLY, NEVER SILENTLY. The whole objection to a silent exemption is that a
+            # readiness field fires and nobody sees it: the NOTE carries how far behind the checkout
+            # is, so an operator reading the log can still see the box is stale.
+            # ⛔ AND ONLY THIS ONE REASON. `box-network` (DNS/TLS dead on the box) refuses the
+            # reviewer exactly as it refuses a lane — the reviewer's provider call travels the same
+            # network — and `usage`/`exit-hang`/`call-failed`/`keys-unreadable`/`pi-missing` are
+            # properties of the BOX's harness or credentials, not of what the spawn reads. Loosening
+            # any of them would turn a real outage into a paid review that fails 25 s later.
+            echo "[capability-gate] NOTE $label: ADMITTED, and the staleness reading is on the line above (\`why=stale-code\`): this spawn is a READ-ONLY reviewer (KIND=reviewer), so the checkout the probe measured is NOT the artifact it reads — the reviewer reads origin/$BR through a ref it fetches itself (#3009) and creates no worktree, no .venv and no dependency tree. A stale BASE checkout would have refused a WRITING lane here (85). This is NOT a pass on the checkout: the remedy for the reading above is still 'bash scripts/checkout-hygiene/cell-checkout-converge.sh --repo <repo>' on this box, and a stale checkout still refuses every lane it dispatches." >> "$log"
           else
-            AGENT_STARTED=0
             AGENT_PREFLIGHT_WHY=""
             case "$_pf_reason" in
               usage)      _pf_code="$AGENT_HARNESS_SKEW_REFUSED" ;;
@@ -4796,7 +4941,6 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
           # pair, not the box, so they REFUSE under 83 and say so. `rc=1` (no helper, could not start)
           # still warns: that is the absence of a probe, not a reading from one.
           if [ "${_pf_rc:-0}" -eq 2 ]; then
-            AGENT_STARTED=0
             echo "[capability-gate] REFUSED $label: LANE_CAPABILITY rc=2 with NO verdict line — the probe RAN and reported CANNOT MEASURE, which its own EXIT table says every caller must refuse too. This is a helper/consumer VERSION SKEW (a caller passing a flag the deployed copy predates) or a corrupt/truncated copy ($_pf_sh), NOT a reading about this box: every box running the same pair refuses identically, so do NOT dispatch the item elsewhere. Sync it with a VERIFIED redeploy: bash scripts/orchestrator-harness/deploy-harness.sh --repo . --o \$O — then re-run. Override with LANE_PREFLIGHT=0 once an operator has measured it by hand." >> "$log"
             [ "$was_m" = "1" ] || { [ "$jobctl" = "1" ] && set +m 2>/dev/null; }
             return "$AGENT_HARNESS_SKEW_REFUSED"
@@ -4821,17 +4965,30 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # ambiguous reading that document exists to prevent — cell-1's cache is 12 GB and its recorded
   # normal is "venvs hardlink -> ~FREE", so that venv may well be in the free class. What is NOT
   # ambiguous is that the pin was absent; that is the defect, and it is what this fixes.
-  # SCOPE, STATED: the launchers that reach this function are `lane.sh`, `fix-one.sh` and
-  # `nonblocking-dispatch.sh`. It is NOT every launcher — `lane-exec.sh` `exec`s `pi` directly and
-  # carries its own copy of this block; `merge-one.sh` has its own `run_agent()` and `review-pr.sh`
-  # spawns `pi` itself (both reviewer paths, whose briefs do not `uv sync`, so neither materialises a
-  # lane venv — a named residual, not an oversight).
+  # SCOPE, STATED: the launchers that reach this function are `lane.sh`, `fix-one.sh`,
+  # `nonblocking-dispatch.sh` and — since #4416 — `merge-one.sh` (which now sources this file rather
+  # than carrying its own spawn helper). `lane-exec.sh` `exec`s `pi` directly and carries its own copy
+  # of this block, and `scripts/review-pr.sh` spawns `pi` itself (#3494): both are named residuals, not
+  # oversights. A reviewer reaches the block but skips it by `_ra_is_readonly` — its brief does not
+  # `uv sync` and it materialises no lane venv, which is why the skip is a statement about that
+  # population and not a hole in the pin.
   # ⛔ AN OPERATOR'S PIN ALWAYS WINS: `uv_env_apply` fills only what is UNSET (its own tested contract),
   # so a box that chose `copy` or another cache keeps it and `UV_ENV_DEFAULTED=none` says so.
   # ⛔ AND IT MUST NOT BE ABLE TO REFUSE A SPAWN — a box with an odd install must not stop starting
   # lanes; that is worse than the disk it saves. Every step degrades, and an unusable helper is LOUD
   # (the neighbours warn rather than dropping it silently: `worker-terminal.sh` "the pin itself is not
   # optional", and the capability gate above logs a WARN when ITS helper is missing).
+  # ⛔ AND A READ-ONLY REVIEWER SKIPS IT ENTIRELY (agent-infra#4416). `uv-env.sh`'s pin exists for the
+  # ONE thing that creates a lane venv: `uv sync`. A reviewer runs in the shared `$REPO` checkout, is
+  # told by its brief never to `uv sync` and never to create a virtualenv, and therefore materialises
+  # no venv for the pin to protect. Applying it anyway is not merely redundant — it SOURCES a helper
+  # and writes a log line carrying a DEVICE COMPARISON done against `DISK_GATE_PATH`, a reading that
+  # describes the reviewer's filesystem rather than the venv it does not create, in the one log an
+  # operator reads to decide whether a review failed for a capacity reason. The guard is on `KIND`
+  # (`_ra_is_readonly`, set above from the harness's own dispatch label) and the `:-0` default means
+  # an extracted or hand-driven copy of this block keeps the pre-change behaviour: the pin still
+  # applies wherever nothing says the spawn is a reviewer.
+  if [ "${_ra_is_readonly:-0}" != "1" ]; then
   {
     local _uvdir _uvbase _uvsame
     _uvdir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || _uvdir=""
@@ -4892,6 +5049,7 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
       fi
     fi
   }
+  fi
 
   # ── THE MANDATE FILES, NAMED WHERE THE LANE WILL ACTUALLY READ THEM (#3377) ─────────────────────
   # A brief may open with "READ §0 and §0b of LANE-BRIEF-PREAMBLE.md FIRST", and a consumer repo's
@@ -4905,9 +5063,9 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # ⛔ THE LOG IS NOT ENOUGH — THE BRIEF IS (#2981's append precedent). The lane's context is the file
   # `pi` reads (`"$(cat "$prompt")"`, the line below), not this log, which only an operator greps. So
   # `mandate_preflight_emit` APPENDS the block to the brief, marker-guarded so a re-dispatch cannot
-  # stack copies. ⛔ The ACTION lives in the helper, not here: `merge-one.sh` carries its own `run_agent`
-  # (a declared residual in this file's own header), and a second copy of this logic is the drift this
-  # seam exists to avoid — both copies call the one implementation.
+  # stack copies. ⛔ The ACTION lives in the helper, not here: `merge-one.sh` carried its own `run_agent`
+  # until #4416 and it now shares this one, so there is exactly ONE implementation of this seam and it
+  # is this call.
   # ⛔ It is a DISCLOSURE, never a gate: every branch PROCEEDS. The absence is box state that no brief
   # author can fix from the brief (the fix is a provisioning path — #1193 owns the content), so refusing
   # here would be an over-block that halts the fleet instead of a warning that reaches it.
@@ -5008,6 +5166,12 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
     _ra_log_offset="$(wc -c < "$log" 2>/dev/null | tr -d ' ')"
     case "$_ra_log_offset" in ''|*[!0-9]*) _ra_log_offset=0 ;; esac
   fi
+  # ⛔ THE AGENT-START MARKER, WRITTEN HERE AND ONLY HERE (agent-infra#4416). Every gate that can
+  # refuse — brief, fork, disk, memory, load, land-backlog, capability/harness-skew — has already
+  # returned, and this is the last statement before the spawn. A signal delivered above this line
+  # therefore reports NO AGENT RAN (correct: it did not), and a `rc=0` from a `pi` that never resolved
+  # to a real binary is caught by the post-`wait` 127 arm below rather than being read as a review.
+  AGENT_STARTED=1
   pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")" >> "$log" 2>&1 < /dev/null &
   pid=$!
   RUN_AGENT_PID="$pid"
@@ -5111,6 +5275,31 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
       sleep 1
       kill -KILL -- "-$pid" 2>/dev/null || true
     fi
+  fi
+  # ⛔ `rc=127` IS NOT A REVIEW EITHER, AND UNTIL agent-infra#4416 IT FELL THROUGH AS ONE. The spawn is
+  # an exec of the installed `pi` shim on PATH; when no shim and no real binary resolve, the shell's own
+  # exec fails with 127, `wait` returns it, and every arm below declined it — so the function went on to
+  # write a 0-second `walltime.tsv` row (a fabricated sample in the series #1709 reads), record
+  # `exit:127` as an agent outcome, and return a code its caller read as "the agent ran and failed".
+  # `merge-one.sh` then classified an empty verdict and spent one of `MAX_REVIEW_TRIES` per occurrence,
+  # exactly the park-for-a-diagnosis-nobody-made class the 76/78/83/84 arms above exist to close, one
+  # code over. On a cell whose PATH lost the farm this is not exotic: it is the first thing a broken
+  # bootstrap does, to every lane and every reviewer at once.
+  # ⛔ THE LITERAL `127`, NEVER A NAMED CONSTANT. `refusal-codes.awk` scans this file's `70..89` band for
+  # declared refusal codes and asserts each has a reader; 127 is the SHELL's status, not a harness
+  # refusal, and giving it a `*_REFUSED` name would drag a shell fact into that registry (and red the
+  # suite). It is also why the caller parity arms in `fix-one.sh`/`lane.sh`/`adopt-fix.sh` use the
+  # literal too.
+  if [ "$rc" = "127" ]; then
+    AGENT_STARTED=0
+    echo "[pi-gate] REFUSED $label (rc 127): no identifiable pi on PATH — the exec itself failed, so NO agent started and nothing was consumed. This is a CONFIG break, not capacity: waiting will not clear it and re-dispatching elsewhere on this box fails identically. Fix PATH (or re-run the farm/install.sh) rather than waiting." >> "$log"
+    _run_agent_reap_beat
+    lane_registry_end "$LANE_ID" "$rc" "$label" "$log"
+    LANE_ID=""; _RA_TERMINATED=1
+    [ "$_ra_installed_term" = "1" ] && trap - TERM
+    [ "$_ra_installed_int" = "1" ] && trap - INT
+    # NO walltime row: no agent ran, and a 0-second sample would be a fabricated measurement.
+    return 127
   fi
   # ⛔ A REFUSAL AT THE SPAWN POINT IS THIS GATE'S OWN REFUSAL (agent-infra#1884). Without this arm
   # the installed `pi`'s 76 is read by every caller as "the agent ran and failed" — and the two
@@ -5218,7 +5407,19 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   fi
   if [ -n "$AGENT_BOUND_VERDICT" ] || { [ "$_lb_wall" -ge 1 ] && [ "$elapsed" -ge "$_lb_wall" ]; }; then
     AGENT_CAP_HIT=1
-    cap_wip_snapshot "$label" "$_cap_bound" "$elapsed" "$rc" "$log" || true
+    # ⛔ A READ-ONLY REVIEWER HAS NO WORKTREE TO SNAPSHOT (agent-infra#4416). `cap_wip_snapshot` runs
+    # `git status`/`git stash`-shaped rescue against the tree this spawn was measured on — for a
+    # reviewer that is the SHARED `$REPO`, which it never writes. Running it there is not a no-op: it
+    # snapshots ANOTHER lane's in-flight worktree state under this reviewer's label, so the rescue
+    # record names the wrong owner, and on a box where the operator is mid-edit it can capture and
+    # report a dirty tree the reviewer never touched. `AGENT_CAP_HIT` is STILL SET and the reason is
+    # STILL LOGGED — the cap was hit, and a caller reading that signal must keep seeing it; what is
+    # withheld is the rescue, because there is nothing of this spawn's to rescue.
+    if [ "$_ra_is_readonly" = "1" ]; then
+      echo "[cap] $label ended by the bound (verdict=${AGENT_BOUND_VERDICT:-wall} at ${elapsed}s, wall_bound=${_lb_wall}s) — READ-ONLY reviewer (KIND=reviewer): NO worktree snapshot taken, because this spawn creates and commits nothing; the tree it ran against belongs to a lane (#4416)" >> "$log"
+    else
+      cap_wip_snapshot "$label" "$_cap_bound" "$elapsed" "$rc" "$log" || true
+    fi
   fi
   # ── THE EXIT PATH (#2834) — the COMMONER termination, and until now the uncovered one ──────
   # `cap_wip_snapshot` above fires only when `elapsed >= t`; a lane that finishes its turn, stops at
@@ -5239,7 +5440,15 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   if [ "$LANE_TRANSPORT_DEATH" = "1" ]; then
     echo "[transport] attributed death for $label: reason=$LANE_TRANSPORT_REASON rotations=$LANE_TRANSPORT_ROTATIONS hygiene=$LANE_HYGIENE_STATE rc=$rc" >> "$log"
   fi
-  terminal_wip_rescue "$label" "$rc" "$AGENT_CAP_HIT" "$log"
+  if [ "$_ra_is_readonly" = "1" ]; then
+    # ⛔ AND THE EXIT-PATH RESCUE IS SKIPPED FOR THE SAME REASON (agent-infra#4416), with the same
+    # discipline as the cap arm above: `classify_run_transport` has ALREADY RUN (its verdict is the
+    # reviewer's transport attribution and every caller reads it), and only the WIP rescue — which acts
+    # on the shared checkout this spawn does not own — is withheld, loudly.
+    echo "[wip-rescue] SKIP $label: READ-ONLY reviewer (KIND=reviewer) — no uncommitted work of this spawn's can exist, and the tree it ran against belongs to a lane. Transport attribution above still applies (#4416)" >> "$log"
+  else
+    terminal_wip_rescue "$label" "$rc" "$AGENT_CAP_HIT" "$log"
+  fi
   # ── THE TERMINAL RECORD (#3382) ───────────────────────────────────────────────────────────────
   # ⛔ LAST, AND DELIBERATELY AFTER EVERY DIAGNOSTIC ABOVE — `AGENT_BOUND_VERDICT` and `AGENT_CAP_HIT` are
   # only final here, and the DONE-vs-FAILED decision reads both. It is also after the WIP rescue, so a
@@ -5445,7 +5654,17 @@ lane_registry_begin() {
   sh="$(lane_registry_path)" || { echo "[lane-registry] WARN $label: lane_registry.py not found (looked in \$O, this helper's dir, \$AGENT_INFRA_PATH/scripts/orchestrator-harness, ~/.pi/agent/scripts) — this lane is INVISIBLE to lane.list. Redeploy the harness." >> "${3:-/dev/null}"; return 0; }
   py="$(lane_registry_py)" || { echo "[lane-registry] WARN $label: no python3/python on PATH — this lane is INVISIBLE to lane.list" >> "${3:-/dev/null}"; return 0; }
   tag="${TAG:-0}"; issue=""
-  case "$tag" in ''|*[!0-9]*) : ;; *) issue="$tag" ;; esac
+  # ⛔ `--issue <N>` IS A LANE-ONLY FIELD, AND A REVIEWER'S TAG IS A PR NUMBER (agent-infra#4416).
+  # `TAG` carries the ISSUE for `lane.sh` (KIND=lane) and the PR NUMBER for the reviewer/fixer kinds,
+  # so the unconditional `TAG -> --issue` promotion published every review of PR 4416 as work on
+  # ISSUE 4416 — a plausible, wrong attribution in the one registry the fleet reads to answer "who is
+  # working on what". Nothing is lost by dropping it: `--tag "$tag"` is passed for EVERY kind (above),
+  # so the PR number still travels with the record; what changes is that a review's PR is no longer
+  # ALSO published as an issue somebody is building.
+  case "$kind" in
+    reviewer|fixer|fix-ci) : ;;
+    *) case "$tag" in ''|*[!0-9]*) : ;; *) issue="$tag" ;; esac ;;
+  esac
   # ── the REPO, for cross-repo visibility (§3.2: ONE registry, and the record says which repo it was
   # about). ⛔ THIS USED TO BE A DEAD PLACEHOLDER (`repo=""` assigned twice, the git call's result
   # thrown away), so every record was published with no `repo` at all and `lane.list --repo o/n` could
@@ -5691,7 +5910,8 @@ reap_lane_venv() {
 # the SHIM ON PATH. Installed as $HOME/.pi/agent/bin/pi, a directory that is FIRST on PATH on both
 # surfaces (measured: on the laptop and on a cmux cell, and install-launchd.sh keeps it in the
 # runner-gate plist PATH so the daemon and the tmux children it starts inherit it), every process
-# that runs `pi` resolves THIS file: lane.sh, fix-one.sh, merge-one.sh's ungated copy, orch-loop's
+# that runs `pi` resolves THIS file: lane.sh, fix-one.sh, merge-one.sh (through this file since
+# #4416 — it used to spawn `pi` from its own ungated copy), orch-loop's
 # runners, a hand-written tmux runner, an interactive session, and a future caller nobody has
 # thought of. A caller cannot opt out by omission because it is not asked.
 #
@@ -5710,9 +5930,11 @@ reap_lane_venv() {
 # ceiling, REFUSE with a LOUD line naming the reading, the ceiling and what was not started; either
 # way a row lands in a DURABLE ledger with a running refusal count; otherwise exec the real pi. A
 # refusal consumes nothing: no model call, no session, no lease. ⛔ The MEMORY arm is what makes this
-# layer answer for the population it exists for: merge-one.sh's unported `run_agent`, a hand-written
+# layer answer for the population it exists for: a hand-written
 # tmux runner and an interactive session carry no gate of their own, and memory is the resource that
-# OOM-kills a lane rather than merely slowing it.
+# OOM-kills a lane rather than merely slowing it. (Until #4416 that population also included
+# `merge-one.sh`'s unported `run_agent`; it now sources this file, so the spawn point is its SECOND
+# gate rather than its only one.)
 #
 # ⛔ STATED LIMITS — what this layer does not cover, each one a DELIBERATE act rather than an
 # omission. A reader who takes the paragraph above as "the gate is now total" will be wrong, and
@@ -5925,9 +6147,10 @@ pi_shim_main() {
   # ── MEMORY, BEFORE LOAD (#2387), for run_agent's ordering reason: both refusals clear by waiting,
   # but the memory one is the reading whose consequence is a dead lane and a lost batch rather than a
   # slow one. This arm is not redundant with run_agent's: it is the ONLY memory gate that reaches the
-  # population this mode exists for — merge-one.sh's own unported `run_agent` (the `chain-<N>` first
-  # review of every own-lane PR, and fix-one.sh's re-review), a hand-written `tmux new-session … pi`
-  # runner, and an interactive session. The load reading is already taken twice on purpose (here and
+  # population this mode exists for — a hand-written `tmux new-session … pi`
+  # runner, and an interactive session (`merge-one.sh`'s reviewer was in this set until #4416 routed it
+  # through `run_agent`; it is now gated twice, like every other ported caller). The load reading is
+  # already taken twice on purpose (here and
   # in run_agent); memory is taken twice for the same reason and with the same seam.
   if mav="$(mem_avail_mb)"; then :; else mav=""; fi
   mem_line="$(mem_gate_verdict "$mav")"; mem_rc=$?
