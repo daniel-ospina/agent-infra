@@ -289,12 +289,25 @@ def _evidence_meaning(pred):
         return meaning, ""
     spelled = (" (a retired spelling of %r)" % meaning) if meaning != pred else ""
     if meaning in _NO_MECHANISM_MEANINGS:
+        # ⛔ `access` IS NOT WRITABLE BY THE REMEDY THE OTHER SIX GET (review cycle 16). Every generic
+        # edge door refuses a bare `access` — `pack_registry.bare_edge_refusal` states it carries a
+        # QUALIFIER and these doors have no qualifier parameter — so `tortoise_link_entities`, the
+        # remedy this branch prescribes for a structural meaning, cannot perform it. Its only write
+        # path is the RELATION RECORD, which validates the qualifier. Prescribing the generic door for
+        # it would be the unperformable-remedy class the SDK's own refusals warn against, and this
+        # file's ALLOW-LIST header already states the same fact one section up.
+        remedy = (
+            "It carries a QUALIFIER, which no generic edge door accepts (`bare_edge_refusal`), so "
+            "`tortoise_link_entities` cannot write it bare either: it belongs on the RELATION RECORD "
+            "(the extraction/narrative channel that validates the qualifier)."
+            if meaning == "access" else
+            "A structural edge is not a finding: write it with `tortoise_link_entities` (a plain edge)."
+        )
         return None, (
             "REFUSED(EVIDENCE-PRED): %r%s is STRUCTURAL — ONTOLOGY §8 gives it NO mechanism (`-`), so "
             "no IMPL/NAND operator can carry it and this verb cannot place it. Nothing was written. "
-            "A structural edge is not a finding: write it with `tortoise_link_entities` (a plain "
-            "edge), or use one of: %s.\n"
-            % (pred, spelled, ", ".join(sorted(_FOLDABLE_MEANINGS)))
+            "%s Or use one of: %s.\n"
+            % (pred, spelled, remedy, ", ".join(sorted(_FOLDABLE_MEANINGS)))
         )
     return None, (
         "REFUSED(EVIDENCE-PRED): %r is not a meaning the link door can fold, so the mechanism "
@@ -484,8 +497,19 @@ def main(argv):
                     sys.stderr.write("usage: %s needs a value (got %r)\n" % (tok, value))
                     return 2
                 if tok == "--to":
+                    # ⛔ A REPEATED FLAG IS A REFUSAL, NOT A LAST-ONE-WINS (review cycle 16). The
+                    # overwrite wrote the SECOND operand at exit 0 and silently dropped the edge the
+                    # caller asked for first — the same silent-discard class this loop refuses for
+                    # every other spelling (`-to`, `---to`, `--to=`), and the sibling parser already
+                    # refuses a second POSITIONAL rather than picking one.
+                    if to is not None:
+                        sys.stderr.write("usage: %s given twice (got %r and %r)\n" % (tok, to, value))
+                        return 2
                     to = value
                 else:
+                    if pred is not None:
+                        sys.stderr.write("usage: %s given twice (got %r and %r)\n" % (tok, pred, value))
+                        return 2
                     pred = value
                 i += 2
                 continue

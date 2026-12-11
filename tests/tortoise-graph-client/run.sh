@@ -341,6 +341,29 @@ for _structural in related transacts ownedBy managedBy holds funds realises serv
     && pass "evidence --pred $_structural is REFUSED with the true reason (§8 gives it no mechanism) and writes NOTHING" \
     || fail "evidence --pred $_structural exited $RC with '${ERR}' and $(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s) — want exit 2, the NO-mechanism reason, and an empty log (a structural relation is not a finding, and a guessed polarity is an inverted edge)"
 done
+# ⛔ `access` IS THE ONE STRUCTURAL MEANING WHOSE GENERIC-DOOR REMEDY DOES NOT EXIST (review cycle 16).
+# Every generic edge door refuses a bare `access` (`pack_registry.bare_edge_refusal`: it carries a
+# QUALIFIER and those doors have no qualifier parameter), so the sentence the other six get — "write it
+# with the plain-edge call" — names a call that cannot perform it, contradicting this file's own
+# allow-list header one section up ("it must not write it bare … lands on the RELATION RECORD").
+mode ok
+call evidence 'measured 5 things' --pred access --to pt_target
+[ "$RC" -eq 2 ] && grep -q 'QUALIFIER' <<<"$ERR" && grep -q 'RELATION RECORD' <<<"$ERR" && ! grep -q 'write it with .tortoise_link_entities' <<<"$ERR" \
+  && pass "evidence --pred access refuses with the PERFORMABLE remedy (a QUALIFIER only a relation record carries), not the plain-edge call the door itself refuses" \
+  || fail "evidence --pred access exited $RC with '${ERR}' — want exit 2 naming the qualifier / relation-record path and NOT prescribing the generic door it cannot use"
+# ⛔ A REPEATED FLAG IS A REFUSAL, NOT LAST-ONE-WINS (review cycle 16). The second `--to` overwrote the
+# first and a second `--pred` overwrote the stated meaning, both at exit 0 — an edge the caller asked
+# for, or a stated polarity, dropped silently. That is the class this loop refuses for every other
+# spelling, and the sibling parser already refuses a second positional rather than picking one.
+for _dup in "--to pt_one --to pt_two" "--pred refutes --pred supports"; do
+  for _verb in evidence decision; do
+    mode ok
+    call "$_verb" 'MEASURED: 42 things' $_dup
+    [ "$RC" -eq 2 ] && grep -q 'given twice' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+      && pass "$_verb with a repeated flag exits 2 and writes NOTHING (a second value never silently discards the first)" \
+      || fail "$_verb '…' $_dup exited $RC with '${ERR}' and $(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s) — want exit 2, a 'given twice' reason, and an empty log: last-one-wins dropped a requested edge at exit 0"
+  done
+done
 # ⛔ AND AN UNKNOWN FLAG IS REFUSED ON THE WRITE VERBS TOO (review cycle 6, P1). This loop used to fold
 # every unrecognised token into the CLAIM, so `--prd refutes` wrote the text "… --prd refutes" and linked
 # it with the DEFAULT `supports`: a contradiction recorded as SUPPORT at exit 0 — the exact class
