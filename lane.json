@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1796969188,
+  "host": "pi-cell-3",
+  "issue": 14718,
+  "kind": "lane",
+  "lane_id": "pi-cell-3.klane-14718-1796969188-p878946-2b70bf5b",
+  "lease_until": 1797005788,
+  "pid": 878946,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796969188,
+  "state": "RUNNING",
+  "tag": "14718",
+  "worktree": "/home/cmux/tortoise/.worktrees/tm-14718"
+}
