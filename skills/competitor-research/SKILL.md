@@ -16,7 +16,7 @@ Produces structured competitor profiles and updates the competitive analysis syn
 
 **Use this skill when:** asked to research a competitor, analyze a competitor's product/strategy, profile a company, or update the competitive landscape.
 
-**Output:** A competitor profile at `docs/teams/<team>/product/competitors/<slug>.md` following the 11-dimension template, plus updates to `_analysis.md` (synthesis) and `_index.md` (registry) in the same directory.
+**Output:** A competitor profile at `docs/teams/<team>/product/competitors/<slug>.md` following the 11-dimension template, plus updates to `_analysis.md` (synthesis) and `_index.md` (registry) in the same directory — **or**, when the current repository is public, at `${PREMISE_LABS_PATH:-../premise-labs}/product/competition/` (see Phase 0 step 0).
 
 **Team routing:** Output goes to the session's active team (detected from `AGENT_SESSION_TEAM` env var — `ELDATO_SESSION_TEAM` legacy alias — current working directory, or issue labels). The team is **declared to the user** at the start of each invocation so they can override if wrong (moving a folder is trivial). If team detection confidence <70%, the skill **asks** before proceeding. Directory is auto-bootstrapped if missing.
 
@@ -32,6 +32,15 @@ This skill follows the [research-protocol](../reference/research-protocol/SKILL.
 
 ## Phase 0 — Team Detection & Output Routing
 
+### 0 — Public-repo output guard (MANDATORY — runs before 0a)
+
+Competitor profiles carry commercial moats, GTM attack plans, and pricing math. **They must not land in a public repository by default.**
+
+1. **Decide whether this repo is public.** `gh repo view --json isPrivate --jq .isPrivate` returning `false` means PUBLIC. If `gh` is unavailable or there is no remote, treat the repo as public when its `CONTRIBUTING.md` declares a public-repo boundary, or when the repo is `tortoise`.
+2. **Public repo → route to the private company repo.** Set `COMPETITORS_DIR="${PREMISE_LABS_PATH:-../premise-labs}/product/competition"` (resolve to an absolute path) and run 0a/0b against **that** directory. **Declare the destination to the user** before writing: *"This repo is public — writing the competitor profile to `<resolved path>` (private `premise-labs`)."* — Throughout the rest of this skill, every literal `docs/teams/<team>/product/competitors/` path means the resolved `$COMPETITORS_DIR`; once step 0 has redirected it, never hardcode the team path.
+3. **Never create `product/competition/` or `docs/teams/<team>/product/competitors/` inside a public repo** unless the user **explicitly** asks for a public technical architecture comparison.
+4. **The only public-repo exception:** an explicit public technical comparison. Write it inside the repo, and it MUST carry `audience: public` in its YAML frontmatter and contain **no** commercial moats, GTM/sales attack plans, or internal pricing/margin math. If those are in scope, split the artifact — technical comparison public, commercial analysis to `premise-labs`.
+
 ### 0a — Detect team
 
 Resolve the team for output routing. Priority order:
@@ -44,12 +53,13 @@ Resolve the team for output routing. Priority order:
 
 If confidence < 70%, **ask the user**: "Which team does this competitor research belong to?" with a list of known team slugs.
 
-If confidence ≥ 70%, **declare to the user**: "Outputting to `docs/teams/<team>/product/competitors/`. Reply with a different team if that's wrong — trivial to move."
+If confidence ≥ 70%, **declare to the user**: "Outputting to `docs/teams/<team>/product/competitors/`. Reply with a different team if that's wrong — trivial to move." — **unless step 0 routed this to the private `premise-labs` destination**, in which case declare that path instead (team routing then only affects ownership/labels, not the output directory).
 
 ### 0b — Bootstrap directory
 
 ```bash
-COMPETITORS_DIR="docs/teams/$TEAM/product/competitors"
+# Phase 0 step 0 already pointed this at the private premise-labs destination when the repo is public.
+COMPETITORS_DIR="${COMPETITORS_DIR:-docs/teams/$TEAM/product/competitors}"
 mkdir -p "$COMPETITORS_DIR"
 
 # Bootstrap template if missing — create full 11-dimension skeleton
@@ -267,7 +277,7 @@ fi
 Extract from user input:
 - **Competitor name** — primary identifier
 - **Optional URL** — user may provide the competitor's website
-- **Output directory** — resolved in Phase 0: `docs/teams/<team>/product/competitors/`
+- **Output directory** — resolved in Phase 0: `docs/teams/<team>/product/competitors/`, or `${PREMISE_LABS_PATH:-../premise-labs}/product/competition/` when the repo is public (Phase 0 step 0 — the private destination wins over team routing)
 
 If the user provides partial or ambiguous naming, resolve via `web_search`:
 ```

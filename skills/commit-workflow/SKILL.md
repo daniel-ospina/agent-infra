@@ -116,6 +116,10 @@ Blocks `git commit` unless every file the commit records has been verified by a 
 - **Gotcha:** Prompt must say `verify files:` (plural), not `verify file:` (singular) — the regex won't match singular.
 - **Bypass:** `ELDATO_SKIP_VGATE=1` at session start (disables the gate entirely). `AGENT_ALLOW_MAIN_EDITS=1` no longer disables VGATE — it is the worktree-guard bypass only (#7470). Scope subtraction (`ELDATO_VGATE_NO_SUBTRACT=1`, #755) is a separate, always-on-narrowing opt-out documented in `workflow/01-preflight.md` — it makes the gate stricter, not weaker.
 
+### Public-Repo Hygiene (`tools/public_repo_hygiene.py`, when the repo ships one)
+
+If a public repository ships `tools/public_repo_hygiene.py` (or its pre-push hook), **honor its refusal**: move the private strategy/competitor/GTM doc to the private company repo (`${PREMISE_LABS_PATH:-../premise-labs}/`), or add `audience: public` YAML frontmatter only when the doc is intentionally public. Never bypass the hook with `--no-verify`.
+
 ## What you are missing
 
 - [ ] `workflow/01-preflight.md` — git lock check, integration tests, typecheck, build, pgTAP, issue/branch/tier detection

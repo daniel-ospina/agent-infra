@@ -934,6 +934,11 @@ You are the security reviewer for this PR. Apply the security-review skill disci
    config values, code requiring prior auth (note the auth requirement instead), or
    pre-existing issues not touched by this PR.
 5. Focus areas for this PR: the diff (git show main...HEAD or gh pr diff <N>).
+6. Public-repo confidentiality (public repositories only) — for added/modified markdown or product docs,
+   apply the repo's CONTRIBUTING.md public-audience rule: private company strategy, competitor moats /
+   attack plans, GTM or sales playbooks, internal margins or cost-basis, or customer PII are P1
+   (`check_type: security`) unless the file declares `audience: public` in its YAML frontmatter.
+   Do NOT flag ordinary public technical architecture plans, ADRs, RFCs, or technical feature comparisons.
 ```
 For each issue return:
 ISSUE:
@@ -1907,7 +1912,7 @@ Runs 2 reviewers. Used when full review is disproportionate.
 
 **Step 1-3:** Same as full review (eligibility, CLAUDE.md paths, summary).
 
-**Step 4:** Launch only **A** (Guidance & History) and **B** (Correctness & Security). B runs **pass 1 only** — the blind diff scan — and keeps its security section; skip B's deep pass 2. Add neither C, D nor E.
+**Step 4:** Launch only **A** (Guidance & History) and **B** (Correctness & Security). B runs **pass 1 only** — the blind diff scan — and keeps its security section, **including Part 2's public-repo confidentiality check**; skip B's deep pass 2. Add neither C, D nor E.
 
 **Step 5 onward:** Same as full review (scoring, filter, fixer, re-check, comment, logging), then record the verdict (Step 10). Append `(standard-tier review: guidance + history + bug scan + security)` to comment header.
 

@@ -34,6 +34,10 @@ This skill follows the [research-protocol](../reference/research-protocol/SKILL.
 > ⚠️ **This file is an index.** It contains ZERO workflow instructions.
 > You have NOT loaded this skill yet. The actual workflow is in the files below.
 
+## Public-Repo Output Guard
+
+Everything this skill produces — GTM strategy, positioning/moat trade-offs, pricing and unit economics, pitch components, earned secrets — is **private**. Check repo visibility before the first write (`gh repo view --json isPrivate --jq .isPrivate` → `false` means PUBLIC; absent a remote, treat the repo as public when its `CONTRIBUTING.md` declares a public-repo boundary or the repo is `tortoise`). In a public repo, retarget the Artifacts table in `workflow/01-mode-and-setup.md` at the private company repo (`${PREMISE_LABS_PATH:-../premise-labs}/`) and **declare that destination to the user** — unless the doc is explicitly intended to be public, in which case it MUST carry `audience: public` YAML frontmatter and contain no moats, GTM attack plans, or internal margins.
+
 ## What you are missing
 
 - [ ] `workflow/01-mode-and-setup.md` — mode selection (full build vs incremental), setup

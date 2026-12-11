@@ -55,6 +55,8 @@ All output is written to disk at phase boundaries. Conversation history is secon
 
 Ensure `docs/09_strategy/research/` exists at start: `mkdir -p docs/09_strategy/research`
 
+⛔ **Public-repo check before the first `mkdir -p`** (see the skill's Public-Repo Output Guard): if this repo is public (`gh repo view --json isPrivate --jq .isPrivate` → `false`; absent a remote, `CONTRIBUTING.md` declares a public-repo boundary or the repo is `tortoise`), write the artifacts above under `${PREMISE_LABS_PATH:-../premise-labs}/` instead and declare that path to the user. A doc that is intentionally public MUST carry `audience: public` YAML frontmatter.
+
 ---
 
 ## Strategy Document Structure

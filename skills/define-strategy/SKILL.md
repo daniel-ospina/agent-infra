@@ -15,6 +15,10 @@ version: 1.0.0
 
 Produces the Strategy artifact and Roadmap. Takes the S4 vision as input. Executed by the Team Strategist role.
 
+## Public-Repo Output Guard
+
+Company strategy, positioning/moat trade-offs, GTM playbooks, and unit-economics/pricing models are **private**. Before writing any artifact, check repo visibility (`gh repo view --json isPrivate --jq .isPrivate` → `false` means PUBLIC; absent a remote, treat the repo as public when its `CONTRIBUTING.md` declares a public-repo boundary or the repo is `tortoise`). In a public repo, write to the private company repo (`${PREMISE_LABS_PATH:-../premise-labs}/`) and **declare that destination to the user** — never commit these artifacts to a public repo unless the doc is explicitly intended to be public, in which case it MUST carry `audience: public` YAML frontmatter and contain no moats, GTM attack plans, or internal margins.
+
 ## Philosophy
 
 **Good strategy eliminates options.** It forces hard trade-offs that drive specialization. If the output doesn't make you uncomfortable about what you're NOT doing, it's not a strategy — it's a wishlist.
