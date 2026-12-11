@@ -519,6 +519,15 @@ for _pred in performs participatesIn; do
   [ "$WIRE_RC" -eq 0 ] && pass "decision --pred $_pred links (subj_daniel)-[:$_pred]->(the decision) — §3.5/§3.6 rule Subject -> Event, and a decision is an Event" \
     || fail "decision --pred $_pred did not write (subject)-[:$_pred]->(decision) ($WIRE_WHY) — the inverted pair records a decision performing its own actor, at exit 0"
 done
+# ⛔ AND `aboutEvent` IS THE SAME DIRECTION DEFECT ONE MEMBER OVER (review cycle 13). §3.2 rules
+# `aboutEvent` `Point -> Event` and says so in words: "Event is a target only — Events don't
+# describe other Events". A decision IS an `:Event`, so the operand POINT describes the decision and
+# the generic source→target branch stored it inverted at exit 0.
+mode ok
+call decision 'DECIDED: 5 measured things' --pred aboutEvent --to pt_described
+wire --relation aboutEvent --from-id pt_described --to-id ev_abc --plain
+[ "$WIRE_RC" -eq 0 ] && pass "decision --pred aboutEvent links (the point)-[:aboutEvent]->(the decision) — §3.2 rules Point -> Event and an Event is a target ONLY" \
+  || fail "decision --pred aboutEvent did not write (point)-[:aboutEvent]->(decision) ($WIRE_WHY) — 'Events don't describe other Events', yet the decision was stored as the describer at exit 0"
 # ⛔ A PREDICATE THE LINK DOOR CANNOT WRITE MUST BE REFUSED BEFORE THE EVENT EXISTS. `aboutPoint` is
 # valid ONTOLOGY §3.2 vocabulary, but `link_entities`' plain-edge arm validates against `create_edge`'s
 # set, which excludes it — so validating after the write created the decision and THEN failed the
@@ -555,6 +564,13 @@ call decision 'DECIDED: 7 measured things' --pred references --to src_doc_1
 grep -q 'Source' <<<"$ERR" && grep -q 'from_id' <<<"$ERR" \
   && pass "…and gives the remedy that keeps the direction: the same call from the SOURCE side" \
   || fail "the references refusal does not name the direction or the from-the-source-side remedy (stderr: $ERR)"
+# …and the remedy must be the ANCHORED arm (review cycle 13): the message says the provenance writer
+# anchors the edge and then, in its first version, recommended the BARE call — the one `sdk.link_entities`
+# documents as minting "no sourceVersion anchor and nothing will add one later". An edge nothing can
+# re-read is never stale, so the staleness baseline for that lineage is silently lost.
+grep -q 'entity_label=' <<<"$ERR" \
+  && pass "…and names the ANCHORED arm (entity_label), not the bare call its own sentence says loses the anchor" \
+  || fail "the references remedy omits entity_label, so it recommends the un-anchored writer whose sourceVersion is never added (stderr: $ERR)"
 mode ok
 call decision 'DECIDED: 3 measured things' --pred wasDerivedFrom --to pt_out
 [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \

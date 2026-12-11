@@ -105,6 +105,8 @@ _DECISION_LINK_PREDICATES = frozenset({
 _DECISION_AS_TARGET = frozenset({
     "selectedIn", "consideredIn",   # §3.9 — the decision pair: option → decision
     "performs", "participatesIn",   # §3.5/§3.6 — Subject → Event, and a decision is an Event
+    "aboutEvent",                   # §3.2 — `Point → Event`, and "Event is a target only", so the
+                                    #            operand (a Point) describes the decision
 })
 
 
@@ -150,8 +152,11 @@ def _unwritable_predicate_reason(pred):
             "store `(decision)-[:references]->(operand)`, a shape §3.4 never declares (review cycle 12). "
             "The direction is not the fix: an `Object` operand is just as undeclared, and the "
             "provenance writer also anchors the edge on the Source's `contentHash`/`sourceVersion`, "
-            "which a plain edge does not. Write it from the SOURCE side instead: "
-            "`tortoise_link_entities(relation=\"references\", from_id=<source-id>, to_id=<decision-event-id>)`."
+            "which a plain edge does not. Write it from the SOURCE side, on the ANCHORED arm — "
+            "`tortoise_link_entities(relation=\"references\", from_id=<source-url>, "
+            "to_id=<decision-event-id>, entity_label=\"Event\")`, the only arm that mints the "
+            "`sourceVersion` anchor; the bare call without `entity_label` writes the edge `with no "
+            "sourceVersion anchor and nothing will add one later` (sdk.link_entities)."
         )
     return ""
 
@@ -652,7 +657,9 @@ def main(argv):
                 # OPPOSITE direction from a finding. `selectedIn`/`consideredIn` by §3.9 (the
                 # operand is the option it chose / weighed), `performs`/`participatesIn` by
                 # §3.5/§3.6's `Subject -> Event` rule (the operand is the subject, and a decision
-                # is an `:Event`). Both would otherwise be stored INVERTED at exit 0 — see
+                # is an `:Event`), and `aboutEvent` by §3.2's `Point → Event` ("Event is a TARGET
+                # only — Events don't describe other Events", so the operand POINT describes the
+                # decision). All of them would otherwise be stored INVERTED at exit 0 — see
                 # `_DECISION_AS_TARGET`. A scalar `to_id` is what the served schema offers for a
                 # plain structural edge: `operator`/`semantics`/`direction` belong to the OPERATOR
                 # writer and would write a carrying Point where ONTOLOGY promises "plain edges with
