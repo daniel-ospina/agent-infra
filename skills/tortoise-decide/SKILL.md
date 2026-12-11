@@ -70,7 +70,7 @@ Use the Tortoise MCP tools (no local FalkorDB needed for hosted tenants; self-ho
    content). ⛔ `statement` is the ONLY canonical logic-layer Point kind (`docs/ONTOLOGY.md` §5) — **never write
    `pointKind: option`, `criterion` or `evidence`**: none of the three is in §5's vocabulary at all, and on a cut-over
    hosted graph they are refused (`refusal='write_failed'`), so a lane believes it recorded its options and nothing landed.
-   A decision's options and criteria are **ORDINARY entities, never a kind** (§4.5: "an option is whatever entity plays
+   A decision's options and criteria are **ORDINARY entities, never a kind** (§5, Event Kind Vocabulary: "an option is whatever entity plays
    that role"); a finding is an asserted belief, i.e. a `statement`. Keep ids stable (`opt:a`, `crit:1`, `finding:1`) —
    the ROLE each entity played is held by the `selectedIn`/`consideredIn` edges, not by a kind.
 2. **Wire the edges** — `tortoise_link_entities(relation="IMPL"|"NAND", from_id=…, target_ids=[…], operator=True)` for each edge;
