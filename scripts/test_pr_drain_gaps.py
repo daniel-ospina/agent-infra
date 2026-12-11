@@ -200,3 +200,56 @@ def test_spawn_gate_stallfix_exemption_requires_verified_state(tmp_path):
     assert "${prompt_file:-}" not in sg_text
     assert 'case "${prompt:-}" in "${O:-${HOME:-}/orchestrator}"/state/briefs/stall-fix-*.md)' in sg_text
     assert '[ -f "${O:-${HOME:-}/orchestrator}/state/drain-stall" ]' in sg_text
+
+
+def test_landability_remote_hmac_record_fallback(monkeypatch):
+    """Verify landability verifies HMAC-signed PR markers from remote cells and fails closed on bad sigs."""
+    import hashlib
+    import hmac
+
+    sys.path.insert(0, str(ROOT / "scripts" / "landing"))
+    land = _load_module("landability_g7", ROOT / "scripts" / "landing" / "landability.py")
+
+    key = "test-secret-gate-key"
+    monkeypatch.setenv("AI_REVIEW_GATE_KEY", key)
+    repo = "daniel-ospina/tortoise"
+    head = "a" * 40
+    old_head = "b" * 40
+    diff_h = "c" * 64
+
+    def sign(line: str, k: str = key) -> str:
+        sig = hmac.new(k.encode("utf-8"), line.encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"{line} sig={sig}"
+
+    valid_clean = sign(f"review recorded: reviews/15845.json verdict=clean @ {head} diff={diff_h} ({repo})")
+    forged_clean = sign(f"review recorded: reviews/15845.json verdict=clean @ {head} diff={diff_h} ({repo})", k="wrong-key")
+    wrong_pr = sign(f"review recorded: reviews/99999.json verdict=clean @ {head} diff={diff_h} ({repo})")
+    wrong_repo = sign(f"review recorded: reviews/15845.json verdict=clean @ {head} diff={diff_h} (other/repo)")
+    not_clean = sign(f"review recorded: reviews/15845.json verdict=not-clean @ {head} diff={diff_h} ({repo}) findings=2")
+    carry_old = sign(f"review recorded: reviews/15845.json verdict=clean @ {old_head} diff={diff_h} ({repo})")
+
+    # Forged signature, wrong PR, wrong repo, or CRLF trailing CR must all be rejected (None).
+    assert land.read_remote_record(repo, 15845, forged_clean, [], head=head) is None
+    assert land.read_remote_record(repo, 15845, wrong_pr, [], head=head) is None
+    assert land.read_remote_record(repo, 15845, wrong_repo, [], head=head) is None
+    assert land.read_remote_record(repo, 15845, valid_clean + "\r", [], head=head) is None
+
+    # Valid signed marker in PR comment is accepted when body has none -> AT binding.
+    rec = land.read_remote_record(repo, 15845, "plain body", [{"body": valid_clean}], head=head)
+    assert rec is not None and rec["verdict"] == "clean" and rec["head_sha"] == head and rec["diff_sha256"] == diff_h
+    assert land.record_binding(rec, head, diff_h) == "AT"
+
+    # Older head marker with matching diff_sha256 yields CARRY.
+    rec_carry = land.read_remote_record(repo, 15845, carry_old, [], head=head)
+    assert land.record_binding(rec_carry, head, diff_h) == "CARRY"
+
+    # Newer verified not-clean comment at same head overrides earlier clean marker and local clean file.
+    rec_rej = land.read_remote_record(repo, 15845, valid_clean, [{"body": not_clean}], head=head)
+    assert rec_rej is not None and rec_rej["verdict"] == "not-clean"
+    picked, src = land._select_record({"verdict": "clean", "head_sha": head}, "/local/15845.json", rec_rej, head)
+    assert picked["verdict"] == "not-clean" and src == "github:hmac"
+
+    # Without gate key, fails closed (returns None).
+    monkeypatch.delenv("AI_REVIEW_GATE_KEY", raising=False)
+    monkeypatch.setattr(land, "_gate_key", lambda: "")
+    assert land.read_remote_record(repo, 15845, valid_clean, [], head=head) is None

@@ -77,8 +77,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -241,6 +243,89 @@ def read_record(repo, pr):
     if not isinstance(parsed, dict):
         return None, candidate
     return parsed, candidate
+
+
+_SIGNED_MARKER_RE = re.compile(
+    r"^(review recorded: reviews/(\d+)\.json verdict=([A-Za-z0-9_-]+) @ "
+    r"([0-9a-f]{40})(?: diff=([0-9a-f]{64}))? \(([^)]+)\)[^\r\n]*) sig=([0-9a-f]{64})$"
+)
+
+
+def _gate_key():
+    """HMAC signing key for PR review markers — mirrors atomic-land.sh:866-870."""
+    raw = os.environ.get("AI_REVIEW_GATE_KEY") or ""
+    if not raw:
+        key_path = os.path.expanduser("~/.pi/agent/.ai-review-gate-key")
+        try:
+            with open(key_path, "r", encoding="utf-8") as fh:
+                raw = fh.read()
+        except OSError:
+            raw = ""
+    return "".join(raw.split())
+
+
+def read_remote_record(repo, pr, body, comments=None, head=""):
+    """Read the latest HMAC-SHA256 verified review marker from PR body/comments.
+
+    Cloud-cell reviewers write local records on the remote cell and publish HMAC-signed
+    `review recorded:` markers on the GitHub PR. Without this fallback, a controller on
+    another host sees `NEEDS-REVIEW(no-record)` for every cloud-cell-reviewed PR.
+    Fail-closed: returns None if no gate key is configured or no signature verifies.
+    """
+    key = _gate_key()
+    if not key:
+        return None
+    texts = [body or ""]
+    for c in comments or []:
+        if isinstance(c, dict) and isinstance(c.get("body"), str):
+            texts.append(c["body"])
+    head_l = (head or "").lower()
+    pr_s = str(pr)
+    repo_l = (repo or "").lower()
+    key_b = key.encode("utf-8")
+    latest = None
+    at_head = None
+    for text in texts:
+        for line in text.split("\n"):
+            m = _SIGNED_MARKER_RE.match(line)
+            if not m:
+                continue
+            if m.group(2) != pr_s or m.group(6).lower() != repo_l:
+                continue
+            expect = hmac.new(key_b, m.group(1).encode("utf-8"), hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(m.group(7).lower(), expect):
+                continue
+            rec = {
+                "verdict": m.group(3),
+                "head_sha": m.group(4).lower(),
+                "diff_sha256": (m.group(5) or "").lower(),
+                "repo": repo,
+                "source": "github-hmac",
+            }
+            latest = rec
+            if head_l and rec["head_sha"] == head_l:
+                at_head = rec
+    return at_head or latest
+
+
+def _select_record(local_rec, local_file, remote_rec, head):
+    """Choose between local disk record and HMAC-verified GitHub record.
+
+    Remote wins when local is absent, when remote binds `head` while local is stale,
+    or (fail-closed) when both bind `head` and remote carries a non-accepted verdict.
+    """
+    if remote_rec is None:
+        return local_rec, local_file
+    if local_rec is None:
+        return remote_rec, "github:hmac"
+    local_at = head_matches(local_rec.get("head_sha"), head)
+    remote_at = head_matches(remote_rec.get("head_sha"), head)
+    if remote_at and not local_at:
+        return remote_rec, "github:hmac"
+    if remote_at and local_at:
+        if local_rec.get("verdict") in ACCEPTED_VERDICTS and remote_rec.get("verdict") not in ACCEPTED_VERDICTS:
+            return remote_rec, "github:hmac"
+    return local_rec, local_file
 
 
 def head_matches(record_sha, head):
@@ -509,7 +594,7 @@ def check(pr, repo, repo_dir, normalizer):
     rc, out, err = gh_text(
         [
             "pr", "view", str(pr), "--repo", repo,
-            "--json", "state,isDraft,headRefOid,mergeable,mergeStateStatus,headRefName,baseRefName",
+            "--json", "state,isDraft,headRefOid,mergeable,mergeStateStatus,headRefName,baseRefName,body,comments",
         ],
         repo_dir,
     )
@@ -531,7 +616,9 @@ def check(pr, repo, repo_dir, normalizer):
 
     head = d.get("headRefOid") or ""
     base = d.get("baseRefName") or ""
-    record, record_file = read_record(repo, pr)
+    local_rec, local_file = read_record(repo, pr)
+    remote_rec = read_remote_record(repo, pr, d.get("body") or "", d.get("comments") or [], head=head)
+    record, record_file = _select_record(local_rec, local_file, remote_rec, head)
 
     state = d.get("state")
     draft = bool(d.get("isDraft"))
