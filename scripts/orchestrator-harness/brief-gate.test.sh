@@ -2332,6 +2332,17 @@ l_refuse rung-nottaken  's|^RUNG:.*|RUNG: not taken|'
 # `RUNG: not taken — web_search would not load` was ADMITTED and ECHOED as
 # `normalised RUNG -> rung 2 (web_search)` — the gate asserting the opposite of what the author wrote.
 l_refuse rung-negated-tool 's|^RUNG:.*|RUNG: not taken — web_search would not load|'
+# ⛔ …BUT A COMPLETE DECLARATION IS NEVER OVERRIDDEN BY AN ASIDE (fresh-context review cycle 2, P2 —
+# measured). The negation guard runs AFTER the digit+tool arm for exactly these three carriers, each of
+# which the pre-fix head REFUSED: this file's own licence to mention `exa` solely to prohibit it, the
+# sentence the canonical block instructs an author to write, and a plain quantifier.
+for l_rung_ok in '2 — web_search model="sonar"; not used: exa' \
+                 '3 — web_fetch (rung 2 not used: web_search would not load)' \
+                 '2 — web_search model="sonar"; none of the sources was authoritative'; do
+  sed "s|^RUNG:.*|RUNG: $l_rung_ok|" "$CANON" > "$TMP/L-rung-ok.txt"
+  l_gate --check "$TMP/L-rung-ok.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 0 ]; ck $? "(L2-ok) a COMPLETE rung line is admitted even with an aside: '$l_rung_ok' (got $rc)"
+done
 l_refuse rung-cont      's|^RUNG:.*|RUNG: 2 — exa|' 'NOTE: web_search unavailable'
 l_refuse wip-nokey      's|^WIP:.*|WIP: none for this branch.|'
 l_refuse wip-two-ctx    's|^CLAIM:.*|CLAIM: refs/claims/issue-4242 -> holder:1, lease_until later|;s|^WIP:.*|WIP: none for this branch.|;s|^BRANCH:.*|BRANCH: fix/99999-x|'
@@ -2343,6 +2354,18 @@ l_refuse wip-two-ctx    's|^CLAIM:.*|CLAIM: refs/claims/issue-4242 -> holder:1, 
 { sed 's|^WIP:.*|WIP:       none for issue-4242 and issue-99999|;s|^BRANCH:.*|BRANCH:    fix/99999-x -> none|' "$CANON"; } > "$TMP/L-r-wip-two-inline.txt"
 l_gate --check "$TMP/L-r-wip-two-inline.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 80 ]; ck $? "(L2) two CONFLICTING keys inside one WIP value are REFUSED even when CLAIM/BRANCH name a single resolvable key — the gate does not prefer its own guess over the key the author wrote (got $rc)"
+# ⛔ AND THE SAME RULE ON THE SPELLING EVERY BRIEF ACTUALLY USES (fresh-context review cycle 2, P2 —
+# measured). The cardinality test used to live only in the zero-key branch, so
+# `issue-99999 -> none, and #4242 too` was ADMITTED while `none for #4242 and #99999` was refused.
+sed 's|^WIP:.*|WIP:       issue-99999 -> none, and #4242 too|' "$CANON" > "$TMP/L-r-wip-two-pos0.txt"
+l_gate --check "$TMP/L-r-wip-two-pos0.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L2) …and the SAME two keys are refused when the value LEADS with one of them — the rule does not depend on where the first key sits (got $rc)"
+# ⛔ THE CANONICAL SLOT MUST NOT SWALLOW A KEY THE VALUE REALLY CARRIES (fresh-context review cycle 2, P1
+# — measured). `issue-<N> -> none for #4242` was admitted at rc 0 with the parser's own extracted key
+# dropped, while the keyless spelling of the same claim was refused.
+sed 's|^WIP:.*|WIP:       issue-<N> -> none for #4242 (measured: git ls-remote refs/wip)|' "$CANON" > "$TMP/L-r-slot-key.txt"
+l_gate --check "$TMP/L-r-slot-key.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L2) a slot-shaped WIP line whose VALUE names an issue is cross-checked, not swallowed as the unfilled slot (got $rc)"
 l_refuse wip-pr-lane    's|^WIP:.*|WIP: none for pr-4242|'
 # ⛔ THE UNIT IS BUILT, NOT SED-ED: `--section reviewer` already shows the exemption as a 4-column code
 # block, so a `s/^NO NEW ASSERTIONS:` over it matches nothing and the arm would be vacuous (measured —
@@ -2439,6 +2462,29 @@ l_gate --check "$TMP/L-decor-named.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
 { sed 's|^WIP:.*|WIP:       **issue-4242 -> none**|' "$CANON"; } > "$TMP/L-decor-none.txt"
 l_gate --check "$TMP/L-decor-none.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 80 ]; ck $? "(L3d-b) …while the MIRROR decorated ABSENCE claim is still measured and contradicted (the fix does not open a hole) (got $rc)"
+# ⛔ A WRAPPER AROUND THE REF ITSELF, INSIDE one line (fresh-context review cycle 2, P3 — measured):
+# `issue-4242 -> **refs/wip/<slug>** (read it, superseded)` was REFUSED for contradicting the snapshot it
+# named, because the closing `**` reached the ref token and looked like a glob.
+sed 's|^WIP:.*|WIP:       issue-4242 -> **refs/wip/issue-4242-first-attempt** (read it, superseded)|' "$CANON" > "$TMP/L-decor-inline.txt"
+l_gate --check "$TMP/L-decor-inline.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ]; ck $? "(L3d) …and a wrapper around the REF TOKEN ITSELF does not turn it into a glob (got $rc)"
+# ⛔ AND A NAMED REF THAT BELONGS TO A DIFFERENT ISSUE IS NOT A NAMED REF (cycle 2, P2 — measured): the
+# position-0 arm accepted ANY concrete `refs/wip/<slug>`, while the embedded arm already required the
+# issue to be one of its segments. §H's fixture holds `refs/wip/fix-4243-other-work`, so this arm asks
+# 4242 to be satisfied by a 4243 snapshot.
+sed 's|^WIP:.*|WIP:       issue-4242 -> refs/wip/fix-4243-other-work @ 111111111111|' "$CANON" > "$TMP/L-foreign-ref.txt"
+l_gate --check "$TMP/L-foreign-ref.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L3f) a ref belonging to ANOTHER issue does not switch the check off — one ownership test, both spellings (got $rc)"
+# ⛔ THE GATE MUST NEVER ABORT UNDER `set -u` (fresh-context review cycle 3 — measured). An uninitialised
+# local inside the cross-check made `--missing` die with `unbound variable` and `--check` return 0: the
+# abort happened inside a command substitution, and its EMPTY output read as "no tokens missing".
+l_u=0
+for l_f in "$TMP/L-r-slot-key.txt" "$TMP/L-foreign-ref.txt" "$TMP/L-decor-inline.txt" "$TMP/L-r-wip-two-pos0.txt"; do
+  l_e="$(l_gate --missing "$l_f" lane 0 "$L_REPO" 2>&1 >/dev/null)"
+  case "$l_e" in *'unbound variable'*) l_u=$((l_u + 1)) ;; esac
+  l_gate --check "$l_f" lane 0 "$L_REPO" 2>&1 | grep -q 'unbound variable' && l_u=$((l_u + 1))
+done
+[ "$l_u" -eq 0 ]; ck $? "(L3g) the cross-check never aborts under set -u on any of these carriers — an abort inside a command substitution would read as 'admitted' (unbound-variable hits: $l_u)"
 # A citation that is a bare `#N` in CLAIM (never a WIP key) must not silently become one.
 sed -e 's|^CLAIM:.*|CLAIM: unclaimed (#3484)|' -e 's|^WIP:.*|WIP: none for this branch.|' \
     -e 's|^BRANCH:.*|BRANCH: none|' -e 's|^WORKTREE:.*|WORKTREE: none|' "$CANON" > "$TMP/L-cite.txt"

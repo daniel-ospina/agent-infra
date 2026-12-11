@@ -439,17 +439,23 @@ function _note(kind, rule, msg) {
 # what excludes `my-sonar-wrapper`.
 function _rung_eval(v,   vl, hd, ht, hs, msg) {
   vl = tolower(v)
-  # ⛔ AN EXPLICIT NEGATION IS NEVER A RUNG, EVEN WHEN IT NAMES A TOOL (fresh-context review of this PR,
-  # P2 — measured). `RUNG: not taken — web_search would not load` was admitted AND echoed as
-  # `normalised RUNG -> rung 2 (web_search)`: the gate asserted a decision the author had explicitly
-  # denied, which is worse than either admitting or refusing it silently. The `exa is uninstalled`
-  # spelling must NOT be caught here (it states a different fact about a DIFFERENT tool), so the
-  # vocabulary is the three negation forms and nothing broader.
-  if (vl ~ /(^|[^a-z0-9_-])(not[ \t-]+taken|not[ \t-]+used|none|n\/a)([^a-z0-9_-]|$)/) return
   hd = (v ~ /(^|[^0-9])[1-3]([^0-9]|$)/)
   ht = (vl ~ /perplexity|web_search|web[ _-]?fetch|context7/)
   hs = (vl ~ /(^|[^a-z0-9_-])sonar([^a-z0-9_-]|$)/)
+  # ⛔ A COMPLETE DECLARATION WINS, AND IS SILENT — this arm runs FIRST so the negation guard below can
+  # never refuse it (fresh-context review CYCLE 2, P2 — measured twice). `RUNG: 2 — web_search
+  # model="sonar"; not used: exa` was REFUSED, contradicting this file’s own licence that a brief may
+  # mention `exa` solely to PROHIBIT it; and `RUNG: 3 — web_fetch (rung 2 not used: web_search would not
+  # load)` was refused too — that is the sentence the canonical block itself instructs an author to
+  # write. Digit + allowed tool is a decision the author already made; nothing later may take it away.
   if (hd && ht) { rung = 1; return }
+  # ⛔ AN EXPLICIT NEGATION IS NEVER A RUNG (review cycle 1, P3). `RUNG: not taken — web_search would not
+  # load` was ADMITTED and ECHOED as `normalised RUNG -> rung 2 (web_search)` — the gate asserting the
+  # opposite of the author’s statement. ⛔ IT MUST LEAD THE VALUE, not merely appear in it: `none of the
+  # sources was authoritative` is an ordinary quantifier, and a negation in the middle of a sentence is
+  # prose, not a declaration. The `exa is uninstalled` spelling is not in this vocabulary at all (it
+  # states a different fact about a DIFFERENT tool, and it is a legal aside — see the licence above).
+  if (vl ~ /^[ \t*_`]*(not[ \t-]+taken|not[ \t-]+used|none|n\/a)([^a-z0-9_-]|$)/) return
   if (!hd && ht) {
     if (vl ~ /perplexity/) msg = "rung 1 (perplexity)"
     else if (vl ~ /web_search/) msg = "rung 2 (web_search)"
@@ -478,7 +484,7 @@ function _rung_eval(v,   vl, hd, ht, hs, msg) {
 # ── ONE KEY EXTRACTOR, SHARED BY EVERY CARRIER (#4350) ───────────────────────────────────────────
 # The old split had the shape parser accept a `WIP:` line that the bash reader then had to re-derive
 # keys for with a DIFFERENT set of regexes — the RFC 9413 parser-split fail-open class. Here every
-# carrierâs keys come from this one function, and bash performs ZERO duplicate scanning.
+# carrier’s keys come from this one function, and bash performs ZERO duplicate scanning.
 #
 # ⛔ PARENTHETICAL CITATIONS ARE STRIPPED FIRST, FOR EVERY KIND. `WIP: none (saw refs/wip/issue-9999,
 # none here)`, `WIP: none (checked per issue #2866 (see comment))` and `CLAIM: unclaimed (stale
@@ -512,8 +518,13 @@ function _knum(re, prefix,   m, rs, rl, ch, num) {
     if (ch == "" || ch !~ /[a-z0-9]/) _kmap[prefix num] = 1
   }
 }
-# `refs/wip/<slug>` belongs to issue N iff N is a HYPHEN/SLASH-DELIMITED SEGMENT of <slug> — the same
-# rule `brief_gate_wip_refs` publishes (`fix-3442` -> yes, `fix-4242a` -> no). At most ONE key per
+# `refs/wip/<slug>` belongs to issue N iff N is a HYPHEN-DELIMITED SEGMENT of <slug> — VERBATIM the rule
+# `brief_gate_wip_refs` publishes and the `match_rule` in `mcp-servers/orchestrator/server.py` implements
+# (`fix-3442` -> yes, `fix-4242a` -> no, `fix/4242` -> no). ⛔ A SLASH IS NOT A SEPARATOR HERE: this
+# function used `/[-/]/` while the bash matcher used `-` alone, which is the two-recognizers-two-answers
+# drift this whole change removes — measured: a repo whose only snapshot was `refs/wip/fix/4242` had the
+# key extracted here and no ref found there, so the handover check silently measured nothing. Aligned to
+# the PUBLISHED rule, which is the one the reaper and `claims.sh` consume. At most ONE key per
 # slug: `break` after the FIRST purely numeric segment, so `refs/wip/issue-4350-phase-2` and the
 # legacy `refs/wip/fix-4242-attempt-2` do not manufacture a second key from `-2`.
 function _krefwip(   slug, seg, n, i, c) {
@@ -563,7 +574,7 @@ function _keylist(map,   k, n, i, j, t, out) {
 # Outer whitespace, then a trailing CR, then decoration, then whitespace again — the order matters:
 # stripping decoration BEFORE the CR leaves `**value**\r` with a trailing `\r` that is not `[*_`]`,
 # so the closing wrapper survives as the value. ⛔ THE ONE CARVE-OUT IS THE `keyless` CR CARRIER
-# (`(H51d)`): the parity rowâs whole point is that `keyless<CR>` — a separator followed by
+# (`(H51d)`): the parity row’s whole point is that `keyless<CR>` — a separator followed by
 # WHITESPACE ONLY — is still refused, and the CR has to reach the classifier for that to be testable.
 # A CR-only value (`INTERNAL:\r`) therefore normalises to EMPTY and never satisfies a field.
 function _undress(v,   t) {
@@ -853,6 +864,13 @@ brief_gate_wip_named_ref() { # <value> <issue>
   esac
   rest="${v#*refs/wip/}"
   ref="${rest%%[[:space:]]*}"
+  # ⛔ DECORATION AROUND THE REF IS NOT A GLOB (fresh-context review cycle 2, P3 — measured). The callers
+  # strip wrappers at the ENDS of the whole value, but a wrapper AROUND the token —
+  # `issue-4242 -> **refs/wip/<slug>** (read it, superseded)` — survived into `ref` as `…<slug>**`, and
+  # the glob test below then treated a NAMED ref as a claim of absence: the author was refused for
+  # contradicting the snapshot they had just named. Stripping `*`, `_` and backtick from the token's
+  # ENDS keeps a REAL glob a glob (`refs/wip/*` strips to an empty token → still a claim of absence).
+  ref="$(printf '%s' "$ref" | sed -E 's/^[*_`]+//; s/[*_`]+$//')"
   case "$ref" in ''|*'*'*|*'?'*|*'['*) return 1 ;; esac
   # trailing punctuation is not part of the ref (`refs/wip/fix-1,` / `… @ <sha>,`)
   while [ -n "$ref" ]; do
@@ -887,7 +905,14 @@ brief_gate_wip_named_ref() { # <value> <issue>
 # refuse, because a guess would be the gate inventing meaning.
 brief_gate_eval_wip() { # brief_gate_eval_wip <repo> <role> <wip-records> <ctx-records>
   local repo="${1:-}" role="${2:-lane}" wrecs="${3:-}" crecs="${4:-}"
-  local line body keys val vlow nval head issue rest claim ref num nkeys onlykey onlyctx nctx ck
+  # ⛔ EVERY NAME IS INITIALISED, AND THAT IS A CORRECTNESS REQUIREMENT, NOT TIDINESS. `local nkeys`
+  # leaves the name UNSET in bash, so the first `"$nkeys"` aborts the function under `set -u` — and
+  # because the caller runs this inside a command substitution, the abort produced an EMPTY token
+  # list, which `brief_gate_verify` read as "nothing missing" ⇒ rc 0 on a brief it never finished
+  # checking. Measured by fresh-context review cycle 3: `nkeys: unbound variable` on stderr,
+  # `--check` rc 0. Initialising them is what makes the fail-closed contract hold in practice.
+  local line="" body="" keys="" val="" vlow="" nval="" head="" issue="" rest="" claim=""
+  local ref="" num="" nkeys=0 onlykey="" onlyctx="" nctx=0 ck=""
   local unkeyed=0 issues="" evidence="" ctxkeys=""
   [ -n "$wrecs" ] || return 0            # no WIP line at all: the SHAPE token already refuses
   # the structured context keys (CLAIM / BRANCH / WORKTREE), already deduped by the parser
@@ -950,9 +975,22 @@ brief_gate_eval_wip() { # brief_gate_eval_wip <repo> <role> <wip-records> <ctx-r
           *)       if [ -n "$num" ]; then nval="pr-$num ->";    else nval="pr-slot";    fi ;;
         esac ;;
     esac
+    # ⛔ THE VALUE'S OWN KEY CARDINALITY, COMPUTED ONCE, BEFORE ANY ARM (fresh-context review cycle 2,
+    # P2 — measured). It used to be computed inside the `*)` arm only, so the OTHER arms saw `nkeys=0`
+    # and a two-key value was refused in one spelling (`none for #4242 and #99999`) and ADMITTED in the
+    # canonical one (`issue-99999 -> none, and #4242 too`). One number, one answer.
+    nkeys=0; onlykey=""
+    if [ -n "$keys" ]; then
+      case "$keys" in *,*) nkeys=2 ;; *) nkeys=1; onlykey="$keys" ;; esac
+    fi
     case "$nval" in
       # ── STEP 2: the position-0 canonical / bracket / `keyless` fast path (silent, unchanged).
       issue-[0-9]*)
+        # ⛔ TWO OR MORE DISTINCT KEYS ARE AN AMBIGUITY ON THIS SPELLING TOO (fresh-context review
+        # cycle 2, P2 — measured). `WIP: issue-99999 -> none, and #4242 too` was ADMITTED at rc 0 while
+        # the identical pair without the leading key (`WIP: none for #4242 and #99999`) was refused:
+        # the cardinality rule holds on the spelling every brief actually uses, or it does not hold.
+        if [ "$nkeys" -ge 2 ]; then unkeyed=1; continue; fi
         issue="${nval#issue-}"; issue="${issue%%[!0-9]*}"
         # ⛔ DROP `rest="${rest#*>}"` (#4350). Cutting the claim at the first `>` was wrong twice: it
         # turned `WIP: issue-4242 — none (see -> refs/wip/...)` into a NAMED ref (fail-open) by cutting
@@ -961,16 +999,45 @@ brief_gate_eval_wip() { # brief_gate_eval_wip <repo> <role> <wip-records> <ctx-r
         rest="${nval#issue-"$issue"}"
         claim="$(printf '%s' "$rest" | sed -E 's/^[[:space:]]*(->|→|:|—|–|--?)?[[:space:]]*//')"
         claim="$(printf '%s' "$claim" | sed -E 's/[[:space:]].*$//')"
-        case "$claim" in
-          refs/wip/*)
-            ref="${claim#refs/wip/}"
-            case "$ref" in
-              ''|*'*'*|*'?'*|*'['*) issues="${issues:+$issues }$issue" ;;
-            esac ;;
-          *) issues="${issues:+$issues }$issue" ;;
-        esac
+        # ⛔ A DECORATED CLAIM IS STILL A CLAIM (fresh-context review cycle 2, P3 — measured). `_undress`
+        # only strips wrappers at the ENDS of the whole value, so a wrapper AROUND the ref —
+        # `issue-4242 -> **refs/wip/<ref>** (read it, superseded)` — left `**refs/wip/…` as the claim,
+        # which is not `refs/wip/*`, so a brief that NAMED its ref was refused for contradicting it. The
+        # strip is decoration-only, so `**none**` stays an absence claim (`none`) and the direction that
+        # refuses is preserved.
+        claim="$(printf '%s' "$claim" | sed -E 's/^[*_`]+//; s/[*_`]+$//')"
+        # ⛔ A NAMED REF MUST BELONG TO *THIS* ISSUE, HERE TOO (fresh-context review cycle 2, P2 —
+        # measured). This arm accepted ANY concrete `refs/wip/<slug>`, so `issue-4242 ->
+        # refs/wip/fix-4243-other-work` switched the check off while the IDENTICAL claim written the
+        # embedded way (`none for #4242 (I believe refs/wip/fix-4243-other-work …)`) was measured and
+        # refused. One question, one answer: `brief_gate_wip_named_ref` is the ownership test, and a ref
+        # that does not name this issue is treated as a claim of ABSENCE — which then runs the
+        # cross-check and refuses only if a snapshot for THIS issue really exists.
+        if brief_gate_wip_named_ref "$vlow" "$issue"; then :; else issues="${issues:+$issues }$issue"; fi
         ;;
-      issue-slot) : ;;
+      issue-slot)
+        # ⛔ THE SLOT MEANS "NO KEY OF ITS OWN" — NOT "NO KEY ANYWHERE" (fresh-context review cycle 2, P1
+        # — measured). The canonical block ships `WIP: issue-<N> -> …` so the gate cannot refuse its own
+        # advice, and THAT value carries no digits, so admitting it costs nothing. But a slot-shaped line
+        # whose value also names an issue was ADMITTED with the parser's extracted key THROWN AWAY —
+        # measured rc 0 with `W<TAB>issue-4242<TAB>issue-<N> -> none for #4242` in the very record that
+        # proves the key was found, while the same claim without the slot prefix was refused. So an
+        # EMPTY key list is the unfilled slot and is admitted; a non-empty one is a real key and is
+        # cross-checked like any other.
+        # ⚠️ STATED RESIDUAL, unchanged and now NARROWER: a pasted, unfilled slot with NO key in the value
+        # is still admitted even when `CLAIM:`/`BRANCH:` name a resolvable issue. Inferring there would
+        # refuse the template this file hands the author whenever a snapshot exists for that branch's
+        # issue — a false block on the gate's own canonical advice — so the slot wins. The residual is
+        # named in the file header; it is not a protection.
+        if [ "$nkeys" -ge 2 ]; then unkeyed=1
+        elif [ "$nkeys" -eq 1 ]; then
+          case "$onlykey" in
+            issue-[0-9]*) num="${onlykey#issue-}"
+                          brief_gate_wip_named_ref "$vlow" "$num" || issues="${issues:+$issues }$num" ;;
+            *) unkeyed=1 ;;
+          esac
+        fi
+        ;;
       pr-slot|pr-[0-9]*) case "$role" in fixer|reviewer) : ;; *) unkeyed=1 ;; esac ;;
       # ⛔ ANY WHITESPACE SEPARATES `keyless` FROM ITS REASON — NOT JUST A SPACE (cycle 12 review, P2).
       # The predicate is "separator, then real text after it", so `keyless` and `keylessfoo` stay
@@ -989,10 +1056,6 @@ brief_gate_eval_wip() { # brief_gate_eval_wip <repo> <role> <wip-records> <ctx-r
         # ⛔ A MALFORMED EXPLICIT KEY IS NEVER SILENTLY OVERRIDDEN: `issue-slot4242` (an author-spellable
         # route to the unchecked arm WITH a number in it) and `pr-<N>x` stay REFUSED.
         case "$nval" in issue-*|pr-*) unkeyed=1; continue ;; esac
-        nkeys=0; onlykey=""
-        if [ -n "$keys" ]; then
-          case "$keys" in *,*) nkeys=2 ;; *) nkeys=1; onlykey="$keys" ;; esac
-        fi
         if [ "$nkeys" -eq 1 ]; then
           # ── STEP 3: a single resolvable key EMBEDDED in the `WIP:` value (`WIP: none for #4350`).
           case "$onlykey" in
