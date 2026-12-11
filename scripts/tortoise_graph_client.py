@@ -42,8 +42,12 @@ SSE_DATA = re.compile(r"^data:[ \t]?")
 # members of the ontology's vocabulary are NOT writable through that arm:
 #   * `aboutPoint` — a valid §3.2 rel, but it lives ONLY in `create_about_edge`'s
 #     `_VALID_ABOUT_EDGE_PREDICATES`, so `create_edge` raises `Unknown predicate: aboutPoint`;
-#   * `wasDerivedFrom` — `link_entities` ROUTES IT AWAY to `create_derivation` (which stores the
-#     direction inverted), and the plain arm refuses it by name (`relation_write._ROUTED_AWAY`);
+#   * `wasDerivedFrom` — it IS in `_VALID_EDGE_PREDICATES`, so `create_edge` would ACCEPT it; but
+#     `sdk.link_entities` ROUTES IT AWAY one level up to `create_derivation`, which stores the pair
+#     INVERTED (`(dst)-[:wasDerivedFrom]->(src)`). Letting it through records the opposite of what the
+#     caller stated, so it is excluded here — and `relation_write._ROUTED_AWAY` excludes it from the
+#     narrative planner for the same reason. (The refusal message used to say the plain-edge SET
+#     excluded it, which is false; review cycle 7. The reason, not the vocabulary, is the exclusion.)
 #   * `hasMember` — it IS in `_VALID_EDGE_PREDICATES`, but `sdk._create_edge` refuses it BY NAME and
 #     unconditionally (`#15195`: a bare `hasMember` edge carries no set record, so membership has ONE
 #     writer, `tortoise_choices(operation="add", …)`). Being in the vocabulary is therefore not
@@ -73,6 +77,41 @@ _DECISION_LINK_PREDICATES = frozenset({
     "aboutSource", "aboutAction",
     "realises", "serves", "access",
 })
+
+
+def _unwritable_predicate_reason(pred):
+    """WHY this predicate cannot be written by `link_entities` for a decision — accurately.
+
+    Measured at tortoise HEAD (2026-12-10, #4406 review cycle 7). The two members a caller is most
+    likely to reach for fail for DIFFERENT reasons, and one sentence covering both was wrong about
+    both: it said the plain-edge set "excludes e.g. `aboutPoint` and `wasDerivedFrom`".
+      * `aboutPoint` — §3.2 vocabulary, but it lives ONLY on the about-edge writer
+        (`create_about_edge`'s `_VALID_ABOUT_EDGE_PREDICATES`), so `create_edge` answers `Unknown
+        predicate: aboutPoint`. THE REAL REMEDY is the EVENT's OWN PROP: the event write path wires
+        `about*` edges from `props` ("Event entities wire about* edges from aboutSubject/aboutObject/
+        aboutPoint/aboutDocument props" — `mcp_server.tortoise_create_entity`). This verb has no prop
+        passthrough, so the remedy is the create door itself, not `tortoise_link_entities`.
+      * `wasDerivedFrom` — the opposite mistake: it IS in `_VALID_EDGE_PREDICATES`. `link_entities`
+        routes it to `create_derivation`, which stores the pair INVERTED.
+    An unknown predicate gets "" — the caller is told to pick from the list, which is the truth for it.
+    """
+    if pred == "aboutPoint":
+        return (
+            " `aboutPoint` is §3.2 vocabulary that only the ABOUT-edge writer accepts "
+            "(`create_about_edge`; `create_edge` answers `Unknown predicate`), and its real remedy "
+            "is the event's own prop: "
+            "`tortoise_create_entity(type=\"event\", props={\"eventKind\": \"decision\", "
+            "\"aboutPoint\": <point-id>})` — the event write path wires the about* edge from that "
+            "prop, which this verb does not pass through."
+        )
+    if pred == "wasDerivedFrom":
+        return (
+            " `wasDerivedFrom` IS in the plain-edge vocabulary, but `link_entities` ROUTES it to the "
+            "derivation writer (`create_derivation`), which stores the pair INVERTED — so it is "
+            "excluded here to keep the direction the caller stated, and `tortoise_link_entities` is "
+            "where to write it if that inversion is what you want."
+        )
+    return ""
 
 
 def call(method, params, timeout=30):
@@ -133,14 +172,89 @@ def call(method, params, timeout=30):
 # as an `op_type` and be refused AFTER this client had already created the node. An unplaceable
 # meaning is a loud refusal before the write, never a guess (#9963's original defect was a two-word
 # blacklist that wrote `opposes` — a documented alias — as SUPPORT at exit 0).
-# `operator=true` means these spellings are the whole operator vocabulary §3.1/§8 define.
-_EVIDENCE_PRED_MEANING = {
-    "supports": "supports",
-    "mutuallySupportive": "mutuallySupportive",
-    "refutes": "refutes",
-    "mutuallyExclusive": "mutuallyExclusive",
-    "opposes": "mutuallyExclusive",   # `pack_registry` TRANSITION: canonicalised to mutuallyExclusive
+# ⛔ WHAT THE CLIENT MUST STILL OWN: THE CLOSED VOCABULARY — AND IT MUST BE THE WHOLE TABLE
+# (review cycle 7, P1). A spelling the door cannot fold reaches `_create_operator` as an `op_type`
+# and is refused AFTER this client had already created the node — the orphan the pre-write check
+# exists to prevent — so the spellings must be enumerated here. That enumeration is a COPY of the
+# door's own foldable set, re-measured at tortoise HEAD 2026-12-10 (#4406):
+#
+#   pack_registry.SEMANTICS_MECHANISMS (9 rows)
+#     addresses causes dependsOn hasPart produces supports mutuallySupportive refutes mutuallyExclusive
+#
+# It held only the five epistemic spellings, so `--pred causes` / `hasPart` / `dependsOn` /
+# `addresses` / `produces` — every one of which the door folds, and every one of which THIS SCRIPT
+# LANDED on main (as `relation:"IMPL"` + `semantics:<pred>`) — were REFUSED at exit 2 with the false
+# reason "the mechanism cannot be derived from it". A narrowed vocabulary is a regression, not a
+# tightening: the copy must be the table, or it silently re-refuses capability the verb had.
+#
+# ⛔ AND THE REFUSAL IS ONLY FOR THE MEANINGS §8 GIVES **NO** MECHANISM. Four `SEMANTICS_VALUES` are
+# STRUCTURAL — §8 gives them `-` (no confidence transfer), so `SEMANTICS_MECHANISMS` has no row and no
+# IMPL/NAND operator can carry them. A structural edge is not a finding, and the verb says so instead
+# of guessing a polarity: `tortoise_link_entities` writes it as a plain edge.
+_FOLDABLE_MEANINGS = frozenset({
+    "addresses", "causes", "dependsOn", "hasPart", "produces",
+    "supports", "mutuallySupportive", "refutes", "mutuallyExclusive",
+})
+# ⛔ THE BELIEF SET IS A SECOND, SMALLER VOCABULARY, AND THAT IS NOT THE DRIFT IT LOOKS LIKE.
+# `_FOLDABLE_MEANINGS` answers "can the door fold this meaning?" — the pre-write guard for the
+# OPERATOR write. This answers a different question: "is this a belief-polarity predicate, i.e. one a
+# REASON may never hang off a decision?" (ONTOLOGY §3.1/§3.9, tortoise#15147 §4). They are not the
+# same set and must not be collapsed: `produces`/`hasPart`/`dependsOn` fold fine (they are §8 meanings
+# with a mechanism row AND legitimate decision predicates — `decision --pred produces` writes
+# decision -> output), so folding the two questions into one tuple would REFUSE a legal structural
+# edge (measured: it did, review cycle 7). What is forbidden is the four §3.1 confidence operators.
+_BELIEF_PREDICATES = frozenset({"supports", "refutes", "mutuallySupportive", "mutuallyExclusive"})
+# ⛔ AND THE REFUSAL IS ONLY FOR THE MEANINGS §8 GIVES **NO** MECHANISM — ALL SEVEN OF THEM (review
+# cycle 8). This listed four, and `SEMANTICS_VALUES - SEMANTICS_MECHANISMS` is seven: `realises`,
+# `serves` and `access` (#15642, the provisioning/use half) are STRUCTURAL for the same reason and are
+# absent from the mechanism map for the same reason ("All three are STRUCTURAL — they say what the
+# connection IS, not which way belief moves — so none appears in `SEMANTICS_MECHANISMS`"), and the
+# plain-edge writer is their ONLY write path (`projection/edges.py`: "All three are STRUCTURAL and
+# mechanism-free … so the plain-edge writer is their ONLY write path"). Listed in four, they fell to
+# the GENERIC refusal and were told they were not a meaning the door can fold — a structural relation
+# mis-classified, and steered onto a belief edge instead of the plain one.
+# The list is MEASURED, not remembered: it is `SEMANTICS_VALUES - SEMANTICS_MECHANISMS` at HEAD.
+_NO_MECHANISM_MEANINGS = frozenset({
+    "related", "transacts", "ownedBy", "managedBy",
+    "realises", "serves", "access",
+})
+# ⛔ `opposes` MUST BE CANONICALISED HERE. `SEMANTICS_TRANSITION` maps it to `mutuallyExclusive`, but
+# the door folds only `SEMANTICS_MECHANISMS`' own keys — so `opposes` sent verbatim passes through as
+# an `op_type` and is refused after the write. The alias is the one spelling the client must translate;
+# `holds`/`funds` are here for the same reason but their canonical meanings are structural, so they
+# end in the accurate refusal rather than in a write.
+_MEANING_ALIASES = {
+    "opposes": "mutuallyExclusive",   # `SEMANTICS_TRANSITION`
+    "holds": "ownedBy",               # `SEMANTICS_TRANSITION`
+    "funds": "transacts",             # `SEMANTICS_TRANSITION`
 }
+
+
+def _evidence_meaning(pred):
+    """`--pred` → (meaning to send as `relation`, "") or (None, a LOUD pre-write refusal).
+
+    Never guesses: an unplaceable spelling would otherwise be created-then-refused, and a guessed
+    IMPL for a contradiction writes SUPPORT where the meaning says the target's confidence must LOWER
+    (`sdk._create_operator` states that consequence verbatim, warn-not-block, #1934).
+    """
+    meaning = _MEANING_ALIASES.get(pred, pred)
+    if meaning in _FOLDABLE_MEANINGS:
+        return meaning, ""
+    spelled = (" (a retired spelling of %r)" % meaning) if meaning != pred else ""
+    if meaning in _NO_MECHANISM_MEANINGS:
+        return None, (
+            "REFUSED(EVIDENCE-PRED): %r%s is STRUCTURAL — ONTOLOGY §8 gives it NO mechanism (`-`), so "
+            "no IMPL/NAND operator can carry it and this verb cannot place it. Nothing was written. "
+            "A structural edge is not a finding: write it with `tortoise_link_entities` (a plain "
+            "edge), or use one of: %s.\n"
+            % (pred, spelled, ", ".join(sorted(_FOLDABLE_MEANINGS)))
+        )
+    return None, (
+        "REFUSED(EVIDENCE-PRED): %r is not a meaning the link door can fold, so the mechanism "
+        "(IMPL/NAND) it would ride cannot be derived from it (ONTOLOGY §3.1/§8) and the door would "
+        "refuse it AFTER the point existed. Nothing was written. Use one of: %s.\n"
+        % (pred, ", ".join(sorted(_FOLDABLE_MEANINGS | {"opposes"})))
+    )
 
 
 def tool(name, args=None, allow_empty=True, empty_hint=""):
@@ -297,50 +411,61 @@ def main(argv):
         if not rest:
             sys.stderr.write("usage: tortoise-graph.sh %s '<text>' [--to ID] [--pred P]\n" % verb)
             return 2
-        text, to, pred = None, None, None
+        text, to, pred, meaning = None, None, None, None
         i = 0
         while i < len(rest):
-            if rest[i] == "--to":
+            tok = rest[i]
+            if tok == "--":
+                # ⛔ `--` ENDS THE FLAGS (POSIX). It used to be folded into the claim TEXT, so a
+                # caller writing it as prose punctuation got an extra " --" inside a graph record —
+                # and a caller who wrote it to mean "no more flags" got a claim, not a terminator.
+                # Everything after it is prose, verbatim, dashes included.
+                tail = " ".join(rest[i + 1:])
+                if tail:
+                    text = (text + " " + tail) if text else tail
+                break
+            if tok in ("--to", "--pred"):
                 # A flag with no value must never be folded into the point's CONTENT:
                 # that writes a wrong artifact and reports exit 0. An EMPTY value is the
                 # same defect from the other side: `--to "$POINT"` with POINT unset is
                 # `--to ''`, and truthiness would then silently write NO edge at exit 0.
                 if i + 1 >= len(rest):
-                    sys.stderr.write("usage: --to needs a point id\n")
+                    sys.stderr.write("usage: %s needs a value\n" % tok)
                     return 2
-                to = rest[i + 1]
-                if not to.strip() or to.startswith("--"):
-                    sys.stderr.write("usage: --to needs a point id (got %r)\n" % to)
+                value = rest[i + 1]
+                if not value.strip() or value.startswith("-"):
+                    sys.stderr.write("usage: %s needs a value (got %r)\n" % (tok, value))
                     return 2
+                if tok == "--to":
+                    to = value
+                else:
+                    pred = value
                 i += 2
-            elif rest[i] == "--pred":
-                if i + 1 >= len(rest):
-                    sys.stderr.write("usage: --pred needs a predicate\n")
-                    return 2
-                pred = rest[i + 1]
-                if not pred.strip() or pred.startswith("--"):
-                    sys.stderr.write("usage: --pred needs a predicate (got %r)\n" % pred)
-                    return 2
-                i += 2
-            elif rest[i].startswith("--") and len(rest[i]) > 2 and rest[i][2].isalnum():
-                # ⛔ AN UNKNOWN FLAG IS NOT PART OF THE CLAIM — AND IT MUST NOT BE (review cycle 6).
-                # This loop used to fold every unrecognised token into the TEXT, so
-                # `evidence 'MEASURED: 5 things' --prd refutes --to pt_target` wrote the claim
-                # "MEASURED: 5 things --prd refutes" AND, because `--pred` never matched, linked it
-                # with the DEFAULT `supports`: a contradiction recorded as SUPPORT at exit 0, plus a
-                # corrupted claim. `--to=pt_target` was worse still — the id joined the text and NO
-                # edge was written at all. `get`/`search` already refused exactly this input; these
-                # two write verbs were the ones that would silently record it.
-                # A bare `--` is NOT a flag (it is prose punctuation), which is why the test is
-                # `--` + an ALNUM, not the bare prefix.
-                sys.stderr.write(
-                    "usage: %s takes '<text>' and the flags --to ID / --pred P (unknown flag %r)\n"
-                    % (verb, rest[i])
-                )
+                continue
+            if tok.startswith("-"):
+                # ⛔ EVERY DASH-LED TOKEN THAT IS NOT AN EXACT FLAG IS A REFUSAL (review cycle 7).
+                # The old guard required `--` + an ALNUM, which let three spellings through SILENTLY:
+                # `-to` / `---to` were folded into the claim while their edge was never written (exit
+                # 0 — a finding reporting itself as linked), and a bare `--` went in as text. That is
+                # the cycle-6 defect one character class over, so the rule is now on the DASH, not on
+                # the prefix: no spelling of a known flag can become prose by losing or gaining one.
+                # `lstrip("-")` also catches `--pred=refutes` (a `=` spelling), which used to be an
+                # "unknown flag" and would otherwise be re-folded here.
+                name = tok.lstrip("-").split("=", 1)[0]
+                if name in ("to", "pred"):
+                    sys.stderr.write(
+                        "usage: %s: %r is not how --%s is spelled — a doubled or missing dash would "
+                        "be folded into the CLAIM while its edge is never written. Write `--%s VALUE`, "
+                        "or `--` to end the flags.\n" % (verb, tok, name, name)
+                    )
+                else:
+                    sys.stderr.write(
+                        "usage: %s takes '<text>' and the flags --to ID / --pred P (unknown flag %r; "
+                        "write `--` to end the flags if it is part of the text)\n" % (verb, tok)
+                    )
                 return 2
-            else:
-                text = (text + " " + rest[i]) if text else rest[i]
-                i += 1
+            text = (text + " " + tok) if text else tok
+            i += 1
         if not text:
             sys.stderr.write("usage: tortoise-graph.sh %s '<text>' [--to ID]\n" % verb)
             return 2
@@ -353,13 +478,9 @@ def main(argv):
                 )
                 return 2
             pred = pred or "supports"
-            if pred not in _EVIDENCE_PRED_MEANING:
-                sys.stderr.write(
-                    "REFUSED(EVIDENCE-PRED): %r is not an epistemic meaning this verb can place, so the "
-                    "mechanism (IMPL/NAND) it must ride cannot be derived from it (ONTOLOGY §3.1/§8). "
-                    "Nothing was written. Use one of: %s.\n"
-                    % (pred, ", ".join(sorted(_EVIDENCE_PRED_MEANING)))
-                )
+            meaning, refusal = _evidence_meaning(pred)
+            if refusal:
+                sys.stderr.write(refusal)
                 return 2
         else:
             pred = pred or "selectedIn"
@@ -373,13 +494,14 @@ def main(argv):
             # edge for it to describe, so refusing it refuses nothing and blocks a decision that names
             # no option at all — while the refusal's own remedy ("record the decision alone by omitting
             # `--to`") is exactly what the caller just did (measured, review cycle 3).
-            # ⛔ ONE EPISTEMIC VOCABULARY, NOT TWO. This was a hardcoded four-name tuple while the
-            # evidence arm was centralised on the SAME meaning table, which also knows `opposes` —
+            # ⛔ ONE BELIEF VOCABULARY, NOT TWO. This was a hardcoded four-name tuple while the
+            # evidence arm was centralised on its OWN meaning table, which also knows `opposes` —
             # so `opposes` fell through to the ALLOW-LIST refusal instead and was told it "is not a
             # predicate the link door can write", steering the caller to `related` when the real menu
-            # was `selectedIn`/`consideredIn` all along (measured, review cycle 5). Membership is the
-            # meaning table itself: a second list of the same words can only drift from the first.
-            if to and pred in _EVIDENCE_PRED_MEANING:
+            # was `selectedIn`/`consideredIn` all along (measured, review cycle 5). Membership is now
+            # `_BELIEF_PREDICATES`, the one list that answers THIS question — not the foldable-meanings
+            # table, which answers a different one and would have refused `produces` (review cycle 7).
+            if to and _MEANING_ALIASES.get(pred, pred) in _BELIEF_PREDICATES:
                 sys.stderr.write(
                     "REFUSED(DECISION-LINK): %r is an epistemic predicate and a decision is not a belief "
                     "(ONTOLOGY §3.9, #15147 §4). Link an OPTION to the decision instead: "
@@ -394,12 +516,11 @@ def main(argv):
             # allow-list.
             if to and pred not in _DECISION_LINK_PREDICATES:
                 sys.stderr.write(
-                    "REFUSED(DECISION-LINK): %r is not a predicate the link door can write for a decision "
-                    "(ONTOLOGY §3.9/§3.2; `tortoise_link_entities`' plain-edge arm accepts "
-                    "`create_edge`'s set, which excludes e.g. `aboutPoint` and `wasDerivedFrom`). "
-                    "Nothing was written. Use one of: %s — or record the decision alone by omitting "
-                    "`--to`, and link it with `tortoise_link_entities` yourself.\n"
-                    % (pred, ", ".join(sorted(_DECISION_LINK_PREDICATES)))
+                    "REFUSED(DECISION-LINK): %r is not a predicate this verb can write for a decision, "
+                    "so nothing was written.%s Use one of: %s — or record the decision alone by "
+                    "omitting `--to`.\n"
+                    % (pred, _unwritable_predicate_reason(pred),
+                       ", ".join(sorted(_DECISION_LINK_PREDICATES)))
                 )
                 return 2
         # ⛔ `tortoise_create_point` is RETIRED (#11609; bridge-table row 19 -> `create_entity`). This
@@ -479,7 +600,7 @@ def main(argv):
                 # flow, a `produces` edge inverted, and a direction on the neutral `related`. Stating
                 # nothing is what makes the meaning authoritative.
                 _link_and_print(tool("tortoise_link_entities", {
-                    "relation": _EVIDENCE_PRED_MEANING[pred],
+                    "relation": meaning,
                     "from_id": src,
                     "target_ids": [to], "operator": True,
                 }), to)
@@ -571,18 +692,27 @@ def _text_and_type(rest):
                 sys.stderr.write("usage: --type needs a value\n")
                 return None
             etype = rest[i + 1]
-            if not etype.strip() or etype.startswith("--"):
+            if not etype.strip() or etype.startswith("-"):
                 sys.stderr.write("usage: --type needs a value (got %r)\n" % etype)
                 return None
             i += 2
-        elif rest[i].startswith("--"):
+        elif rest[i] == "--":
+            # Same terminator as the write verbs: after it, dashes are prose.
+            tail = " ".join(rest[i + 1:])
+            if tail:
+                text = (text + " " + tail) if text else tail
+            break
+        elif rest[i].startswith("-"):
             # ⛔ THE SAME RULE `get` ALREADY APPLIED, for the same reason: an unknown flag must never
             # be folded into the QUERY. `search 'x' --typ event` (and `--type=event`) exited 0 having
             # searched `"x --typ event"` — an UNFILTERED answer reported as a filtered one, which is
             # the "silently degraded to no prior knowledge" class on the graph mandate's most-used
-            # read verb (measured, review cycle 5).
+            # read verb (measured, review cycle 5). The prefix test was `--`, so the SAME false pass
+            # survived one character class over with `search 'x' -t event` (review cycle 7): the rule
+            # is on the DASH.
             sys.stderr.write(
-                "usage: search takes the text and an optional --type (unknown flag %r)\n" % rest[i]
+                "usage: search takes the text and an optional --type (unknown flag %r; write `--` to "
+                "end the flags if it is part of the query)\n" % rest[i]
             )
             return None
         else:
@@ -604,14 +734,15 @@ def _id_and_type(rest):
                 sys.stderr.write("usage: --type needs a value\n")
                 return None
             etype = rest[i + 1]
-            if not etype.strip() or etype.startswith("--"):
+            if not etype.strip() or etype.startswith("-"):
                 sys.stderr.write("usage: --type needs a value (got %r)\n" % etype)
                 return None
             explicit = True
             i += 2
-        elif rest[i].startswith("--"):
+        elif rest[i].startswith("-"):
             # An unknown flag must never be folded into the ID — a mistyped flag would then be read
-            # as "an id that does not exist", i.e. a not-found answer for a malformed command.
+            # as "an id that does not exist", i.e. a not-found answer for a malformed command. The
+            # DASH is the test, not the `--` prefix: `get -t event` became the id `-t`.
             sys.stderr.write("usage: get takes one id and an optional --type (unknown flag %r)\n" % rest[i])
             return None
         else:

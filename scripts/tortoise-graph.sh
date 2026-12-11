@@ -21,15 +21,23 @@
 #   tortoise-graph.sh health
 #   tortoise-graph.sh search 'attestation staleness' [--type event]  # text search (what is already known)
 #   tortoise-graph.sh get <point-id> [--type event]                  # read one node (default type: point)
-#   tortoise-graph.sh evidence 'MEASURED: …' [--to ID] [--pred supports|refutes]
+#   tortoise-graph.sh evidence 'MEASURED: …' [--to ID] [--pred <meaning>]
 #   tortoise-graph.sh decision 'DECIDED: …' [--to OPTION_ID] [--pred selectedIn|consideredIn]
 #   tortoise-graph.sh stats                                 # kind counts
 #
+# FLAGS: `--` ends the flags — everything after it is TEXT, dashes included. A dash-led token that is
+#        not an exact flag is refused (exit 2), never folded into the claim or the query: `-to`,
+#        `---to` and `--prd` used to join the TEXT while the edge was never written, at exit 0.
+#
 # WHAT IT WRITES (tortoise docs/ONTOLOGY.md §5 — the canonical kinds, NOT the verb names):
 #   evidence → a Point with `pointKind: "statement"`, linked with the PREDICATE AS THE RELATION
-#              (`supports`/`refutes`/`mutually*`, `operator=true`, no `semantics` and no `direction`):
-#              the link door derives the mechanism (IMPL/NAND) and the direction from the meaning itself
-#              (§8), so the client has no opinion to get wrong.
+#              (any meaning the door folds — supports/refutes/mutually*, addresses/causes/dependsOn/
+#              hasPart/produces — plus the retired `opposes`), `operator=true`, no `semantics` and no
+#              `direction`: the link door derives the mechanism (IMPL/NAND) and the direction from the
+#              meaning itself (§8), so the client has no opinion to get wrong. A meaning §8 gives NO
+#              mechanism (`related`/`transacts`/`ownedBy`/`managedBy`/`realises`/`serves`/`access`) is
+#              refused, not guessed — a structural edge is not a finding; write it with
+#              `tortoise_link_entities`.
 #   decision → an `:Event {eventKind: "decision", status: "live", startedAt}`, linked
 #              `(option)-[:selectedIn]->(decision)` by default (or `--pred consideredIn` for the menu);
 #              ⛔ a `selectedIn` link CONCLUDES the decision: the server stamps `endedAt` as it records
@@ -38,8 +46,8 @@
 #              `--pred` is validated BEFORE anything is written, so a refused call creates NO node:
 #              an EPISTEMIC predicate (supports/refutes/mutuallySupportive/mutuallyExclusive/opposes) is
 #              `REFUSED(DECISION-LINK)` — a reason never hangs off a decision (tortoise#15147 §4) — and
-#              so is a predicate the link door cannot write (e.g. `aboutPoint`, which `create_edge`
-#              does not accept), because that link would fail AFTER the Event existed.
+#              so is a predicate the link door cannot write (e.g. `aboutPoint`, which only the
+#              about-edge writer accepts), because that link would fail AFTER the Event existed.
 #
 # EXIT CODES: 0 ok · 2 usage · 3 graph unreachable / not configured (NEVER a silent skip) · 4 tool error
 #             (4 also covers a 2xx that carries no result — an empty answer is never read as OK)

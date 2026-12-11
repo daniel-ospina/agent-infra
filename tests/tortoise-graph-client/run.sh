@@ -41,6 +41,10 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WRAPPER="$ROOT/scripts/tortoise-graph.sh"
 STUB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/stub.py"
+# The link-wire PROPERTY assertion (relation / semantics / direction / operator / endpoints). Arms use
+# it instead of comparing the argument dict with equality: an equal `semantics` is inert at the door
+# and must not redden a suite (measured, #4406 review cycle 7).
+LINKWIRE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/link_wire.py"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/graph-client-suite.XXXXXX")"
 SRV_PID=""
 cleanup() {
@@ -86,6 +90,17 @@ call() {   # call <desc-out-var-prefix> <args…>; sets OUT/ERR/RC
          bash "$WRAPPER" "$@" 2>"$TMP/err")"
   RC=$?
   ERR="$(cat "$TMP/err")"
+}
+# ⛔ A CHECKER THAT COULD NOT RUN IS NOT A PASS (review cycle 8, P1). The arms used to read
+# `_why="$(python3 "$LINKWIRE" …)"; [ -z "$_why" ]` — which discards the EXIT STATUS, so a checker that
+# exits 2 with its reason on STDERR (bad usage, an unreadable log) has an EMPTY stdout and read as
+# "property holds". Measured: with `operator:true` dropped from the link call (normally 14 reds) AND
+# the checker's reason moved to stderr, the suite printed `OK`. So the verdict is taken from the
+# STATUS, and the reason (either stream) is carried into the message.
+WIRE_RC=0; WIRE_WHY=""
+wire() {   # wire <args…> → sets WIRE_RC/WIRE_WHY; never loses the checker's status
+  WIRE_WHY="$(python3 "$LINKWIRE" "$TMP/calls.jsonl" "$@" 2>&1)"
+  WIRE_RC=$?
 }
 # The name+arguments of the LAST tools/call the server received ("-" when there was none). This is
 # what pins the CALL SITE — an assertion on stdout alone cannot tell a migrated client from one that
@@ -264,39 +279,41 @@ echo "== the canonical ONTOLOGY §5 write kinds (#4406)"
 # NAND polarity, and `selectedIn` pointing AT the decision.
 mode ok
 call evidence 'measured 7 things' --pred refutes --to pt_target
-python3 - "$TMP/calls.jsonl" <<'PY' && pass "evidence --pred refutes sends the MEANING as relation and no 'semantics' — the door derives NAND from it, so a refutation cannot be recorded as support at all" \
-  || fail "evidence --pred refutes did not send {relation:\"refutes\", from_id, target_ids, operator:true} with NO semantics: naming a client-derived IMPL/NAND is a second copy of the server's table, and the door stores the mechanism the caller NAMES (warn-not-block, #1934) — so drift there is a silently inverted edge (log: $(tail -1 "$TMP/calls.jsonl"))"
-import json, sys
-link = None
-for line in open(sys.argv[1]):
-    b = json.loads(line)
-    if b.get("method") == "tools/call" and (b.get("params") or {}).get("name") == "tortoise_link_entities":
-        link = (b.get("params") or {}).get("arguments") or {}
-ok = (link or {}).get("relation") == "refutes" and "semantics" not in (link or {})
-sys.exit(0 if ok else 1)
-PY
-# ⛔ AND THE WHOLE VOCABULARY IS DRIVEN, because the refusal is a CLOSED list and a spelling missing
-# from it is a hard error for a real caller. The polarity used to be a two-word blacklist, so `opposes`
+wire --relation refutes --from-id pt_abc --target-id pt_target --operator
+[ "$WIRE_RC" -eq 0 ] && pass "evidence --pred refutes links the finding with the MEANING as relation (operator arm, no conflicting 'semantics', no stated direction) — so a refutation cannot be recorded as support" \
+  || fail "evidence --pred refutes did not produce the operator-arm property ($WIRE_WHY): naming a client-derived IMPL/NAND is a second copy of the server's table, and a STATED direction outranks the meaning — either way drift there is a silently inverted edge (log: $(tail -1 "$TMP/calls.jsonl"))"
+# ⛔ AND THE WHOLE VOCABULARY IS DRIVEN, because both refusals are CLOSED lists and a spelling missing
+# from them is a hard error for a real caller. The polarity used to be a two-word blacklist, so `opposes`
 # (a documented alias of `mutuallyExclusive` in `pack_registry`'s TRANSITION table) was written IMPL —
 # SUPPORT for a contradiction — and `mutuallySupportive` had no arm at all, so mutating it kept this
-# suite green (measured, reviews 4 and 5). ONE arm drives the table; `opposes` must be CANONICALISED,
-# because the door folds only the canonical meaning and would refuse the alias as an op_type.
-for pair in supports:supports mutuallySupportive:mutuallySupportive refutes:refutes mutuallyExclusive:mutuallyExclusive opposes:mutuallyExclusive; do
+# suite green (measured, reviews 4 and 5).
+# ⛔ AND THE TABLE IS THE DOOR'S OWN FOLD SET, NOT JUST THE POLARITY OWN (review cycle 7, P1):
+# `pack_registry.SEMANTICS_MECHANISMS` has NINE rows, and this arm drove five. The other four
+# (`addresses`, `causes`, `dependsOn`, `hasPart`, `produces`) fold at the door and every one of them
+# LANDED on main, so a narrower client vocabulary REFUSED capability the verb had — at exit 2, with
+# the false reason "the mechanism cannot be derived from it". One arm drives the whole table.
+# `opposes` must be CANONICALISED, because the door folds only the canonical meaning and would refuse
+# the alias as an op_type after the node existed.
+for pair in supports:supports mutuallySupportive:mutuallySupportive refutes:refutes \
+            mutuallyExclusive:mutuallyExclusive opposes:mutuallyExclusive \
+            addresses:addresses causes:causes dependsOn:dependsOn hasPart:hasPart produces:produces; do
   _spelling="${pair%%:*}"; _want="${pair##*:}"
   mode ok
   call evidence 'measured 5 things' --pred "$_spelling" --to pt_target
-  python3 - "$TMP/calls.jsonl" "$_spelling" "$_want" <<'PY' && pass "evidence --pred $_spelling sends the canonical meaning '$_want' as relation — the client names the meaning, the server owns the mechanism" \
-    || fail "evidence --pred $_spelling did not send relation='$_want' (log: $(tail -1 "$TMP/calls.jsonl")): an alias the door cannot fold reaches _create_operator as an op_type and is refused AFTER the node was created"
-import json, sys
-spelling, want = sys.argv[2], sys.argv[3]
-links = []
-for line in open(sys.argv[1]):
-    b = json.loads(line)
-    if b.get("method") == "tools/call" and (b.get("params") or {}).get("name") == "tortoise_link_entities":
-        links.append((b.get("params") or {}).get("arguments") or {})
-link = links[0] if len(links) == 1 else {}
-sys.exit(0 if link.get("relation") == want and "semantics" not in link else 1)
-PY
+  wire --relation "$_want" --from-id pt_abc --target-id pt_target --operator
+  [ "$WIRE_RC" -eq 0 ] && pass "evidence --pred $_spelling sends the canonical meaning '$_want' as relation — the client names the meaning, the server owns the mechanism" \
+    || fail "evidence --pred $_spelling did not send relation='$_want' ($WIRE_WHY): a meaning the door folds must never be refused, and an alias the door cannot fold reaches _create_operator as an op_type and is refused AFTER the node was created"
+done
+# ⛔ AND THE MEANINGS §8 GIVES **NO** MECHANISM ARE REFUSED WITH THE TRUE REASON (review cycle 7).
+# `related`/`transacts`/`ownedBy`/`managedBy` are STRUCTURAL — §8 gives them `-`, so no IMPL/NAND
+# operator can carry them — and `holds`/`funds` are RETIRED spellings whose canonical meanings are two
+# of those. Refused before the write, with the canonical word named, never guessed into a polarity.
+for _structural in related transacts ownedBy managedBy holds funds realises serves access; do
+  mode ok
+  call evidence 'measured 5 things' --pred "$_structural" --to pt_target
+  [ "$RC" -eq 2 ] && grep -q 'NO mechanism' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+    && pass "evidence --pred $_structural is REFUSED with the true reason (§8 gives it no mechanism) and writes NOTHING" \
+    || fail "evidence --pred $_structural exited $RC with '${ERR}' and $(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s) — want exit 2, the NO-mechanism reason, and an empty log (a structural relation is not a finding, and a guessed polarity is an inverted edge)"
 done
 # ⛔ AND AN UNKNOWN FLAG IS REFUSED ON THE WRITE VERBS TOO (review cycle 6, P1). This loop used to fold
 # every unrecognised token into the CLAIM, so `--prd refutes` wrote the text "… --prd refutes" and linked
@@ -311,6 +328,69 @@ for _bad in --prd --pred=refutes --to=pt_target; do
       || fail "$_verb '…' $_bad … exited $RC and called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s)) — the flag was folded into the TEXT and the default predicate was used"
   done
 done
+# ⛔ AND THE WHOLE DASH CLASS, NOT JUST THE `--` PREFIX (review cycle 7). The guard tested `--` + an
+# ALNUM, so three more spellings went through SILENTLY: `-to` / `---to` were folded into the CLAIM
+# while their edge was never written (exit 0 — a finding reporting itself as linked), and a bare `--`
+# went in as text. The rule is now on the DASH, so no spelling of a known flag can become prose.
+for _bad in -to -pred ---to ---pred -to=pt_target; do
+  for _verb in evidence decision; do
+    mode ok
+    call "$_verb" 'MEASURED: 5 things' "$_bad" pt_target
+    [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \
+      && pass "$_verb with the misspelled flag $_bad exits 2 and writes NOTHING" \
+      || fail "$_verb '…' $_bad … exited $RC and called the server — the token was folded into the CLAIM while its edge was never written (a finding that reports itself as linked)"
+  done
+done
+# ⛔ A BARE `--` ENDS THE FLAGS (POSIX), so a caller can write prose that starts with a dash. It used
+# to be folded into the claim, which made the terminator itself text.
+mode ok
+call evidence 'MEASURED: 7 things' --to pt_target -- 'a -5 delta matters'
+[ "$RC" -eq 0 ] \
+  && pass "a bare -- ends the flags: the prose after it is recorded, dashes and all" \
+  || fail "evidence with '--' before prose exited $RC (want 0) — the terminator is not honoured (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" <<'PY' && pass "…and the claim is the VERBATIM tail (no flag-shaped token stripped, no ' --' injected)" \
+  || fail "the claim written after '--' is not the verbatim tail (log: $(head -1 "$TMP/calls.jsonl"))"
+import json, sys
+name = ""
+for line in open(sys.argv[1]):
+    b = json.loads(line)
+    p = b.get("params") or {}
+    if b.get("method") == "tools/call" and p.get("name") == "tortoise_create_entity":
+        name = (p.get("arguments") or {}).get("name") or ""
+sys.exit(0 if name.endswith("a -5 delta matters") and "--" not in name else 1)
+PY
+wire --relation supports --from-id pt_abc --target-id pt_target --operator
+[ "$WIRE_RC" -eq 0 ] && pass "…and the edge is still written, so ending the flags never drops the link" \
+  || fail "the '--' invocation lost its edge ($WIRE_WHY)"
+# ⛔ AND THE `--type` VALUE, WHICH IS THE SAME DEFECT ONE FIELD OVER (review cycle 8): the token guard
+# refused a dash-led FLAG, but the flag's own VALUE was only checked against `--`, so
+# `search 'x' --type -t event` exited 0 having sent `{entity_type: "-t", query: "x event"}` — a mistyped
+# flag became a FILTER and its leftover joined the QUERY. `get` takes the same flag.
+for _verb in search get; do
+  for _bad in -t --nope; do
+    mode ok
+    # `search`/`get` both take `--type VALUE` as the LAST argument here: a trailing positional would
+    # refuse on the OLD guard too ("get takes ONE id"), so the arm would not discriminate the fix.
+    call "$_verb" x --type "$_bad"
+    [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \
+      && pass "$_verb with a dash-led --type VALUE ($_bad) is refused with exit 2 and calls NOTHING" \
+      || fail "$_verb --type $_bad exited $RC and called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s)) — the value was used as a filter"
+  done
+done
+# …and the leftover token, which is the second half of the same defect: it joined the QUERY.
+mode ok
+call search 'attestation staleness' --type -t event
+[ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \
+  && pass "…and the token after a dash-led --type value does not become part of the query either" \
+  || fail "search --type -t event exited $RC with $(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s) — a mistyped flag became a FILTER and its tail joined the QUERY (an unfiltered answer reported as a filtered one)"
+# ⛔ AND `get`'s HALF OF THE DASH RULE (review cycle 8): reverting that guard reddened NOTHING, because
+# only `search` had arms. `get -t event` made `-t` the ID — a not-found answer for a malformed command.
+mode ok
+call get -t
+[ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \
+  && pass "get with a dash-led token is refused (exit 2, no call) instead of reading -t as an ID" \
+  || fail "get -t exited $RC and called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s)) — the flag became the ID, so a mistyped flag reads as 'no such node' and exit 0"
+
 # ⛔ AN UNPLACEABLE MEANING IS A LOUD REFUSAL, NOT A GUESS: `refute` is a typo, and a client that
 # guesses IMPL writes support for a contradiction. The empty log is the assertion (no node created).
 mode ok
@@ -327,10 +407,10 @@ call evidence 'measured 3 things' --pred refute --to pt_target
 # the edge would never be written (#4406).
 mode ok
 call decision 'DECIDED: 9 measured things' --to pt_opt
-python3 - "$TMP/calls.jsonl" <<'PY' && pass "decision writes an :Event {eventKind:decision, status:live, startedAt} and links (pt_opt)-[:selectedIn]->(the decision) by its eventId" \
-  || fail "decision did not write the canonical pair: an :Event {eventKind:\"decision\", status:\"live\", startedAt} plus {relation:\"selectedIn\", from_id:<--to>, to_id:<eventId>}. A legacy pointKind=decision point fails every hosted write, and a missing/!eventId read drops the selection edge silently (log: $(tail -2 "$TMP/calls.jsonl"))"
+python3 - "$TMP/calls.jsonl" <<'PY' && pass "decision writes an :Event {eventKind:decision, status:live, startedAt} with the eventId on stdout (the edge is asserted by the next arm, so a half-landed pair cannot pass as one arm)" \
+  || fail "decision did not write the canonical :Event: an :Event {eventKind:\"decision\", status:\"live\", startedAt} with its eventId readable. A legacy pointKind=decision point fails every hosted write, and a missing/!eventId read drops the selection edge silently (log: $(tail -2 "$TMP/calls.jsonl"))"
 import json, sys
-created = link = None
+created = None
 for line in open(sys.argv[1]):
     b = json.loads(line)
     p = b.get("params") or {}
@@ -338,16 +418,16 @@ for line in open(sys.argv[1]):
         continue
     if p.get("name") == "tortoise_create_entity":
         created = p.get("arguments") or {}
-    if p.get("name") == "tortoise_link_entities":
-        link = p.get("arguments") or {}
 props = (created or {}).get("props") or {}
 ok_created = ((created or {}).get("type") == "event"
               and props.get("eventKind") == "decision"
               and props.get("status") == "live"
               and bool((props.get("startedAt") or "").strip()))
-ok_link = link == {"relation": "selectedIn", "from_id": "pt_opt", "to_id": "ev_abc"}
-sys.exit(0 if ok_created and ok_link else 1)
+sys.exit(0 if ok_created else 1)
 PY
+wire --relation selectedIn --from-id pt_opt --to-id ev_abc --plain
+[ "$WIRE_RC" -eq 0 ] && pass "…and links (pt_opt)-[:selectedIn]->(the decision) by its eventId — a PLAIN pair edge, no carrying operator" \
+  || fail "decision's selection edge is not the plain pair edge ONTOLOGY §3.9 promises ($WIRE_WHY) — the pair points AT the decision, and 'operator'/'semantics' belong to the operator writer"
 # The FIRST reply on stdout is the created node (the `--to` link reply follows it), so the arm reads
 # line 1 rather than pretending the verb prints one document for a two-call write.
 printf '%s\n' "$OUT" | head -1 | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if (d.get("node") or {}).get("eventId")=="ev_abc" else 1)' 2>/dev/null \
@@ -355,17 +435,9 @@ printf '%s\n' "$OUT" | head -1 | python3 -c 'import json,sys; d=json.load(sys.st
   || fail "decision's first stdout reply is not the created :Event (got: $(printf '%s' "$OUT" | head -c 120)) — a lane then reports a decision whose id it cannot read"
 mode ok
 call decision 'DECIDED: 3 options weighed' --pred consideredIn --to pt_opt
-python3 - "$TMP/calls.jsonl" <<'PY' && pass "decision --pred consideredIn writes (pt_opt)-[:consideredIn]->(the decision) — the menu edge, same direction as selectedIn" \
-  || fail "decision --pred consideredIn did not write {relation:\"consideredIn\", from_id:<--to>, to_id:<eventId>} — ONTOLOGY §3.9 makes the pair point AT the decision, so the direction is part of the contract (log: $(tail -1 "$TMP/calls.jsonl"))"
-import json, sys
-link = None
-for line in open(sys.argv[1]):
-    b = json.loads(line)
-    p = b.get("params") or {}
-    if b.get("method") == "tools/call" and p.get("name") == "tortoise_link_entities":
-        link = p.get("arguments") or {}
-sys.exit(0 if link == {"relation": "consideredIn", "from_id": "pt_opt", "to_id": "ev_abc"} else 1)
-PY
+wire --relation consideredIn --from-id pt_opt --to-id ev_abc --plain
+[ "$WIRE_RC" -eq 0 ] && pass "decision --pred consideredIn writes (pt_opt)-[:consideredIn]->(the decision) — the MENU edge, a plain pair edge pointing AT the decision" \
+  || fail "decision --pred consideredIn did not write the menu edge ($WIRE_WHY) — ONTOLOGY §3.9 makes the pair point AT the decision, so the direction is part of the contract"
 # ⛔ THE DIRECTION IS DELIBERATELY ABSENT (#4406). A stated one-way token OUTRANKS the meaning that
 # resolves it (sdk._declares_direction / live.is_default_direction), so the old hardcoded
 # `unidirectional` recorded a MUTUAL relation one-way, inverted `produces` (`<-` in §8) and gave the
@@ -374,33 +446,17 @@ PY
 # direction, so the client states neither.
 mode ok
 call evidence 'measured 5 things' --pred mutuallyExclusive --to pt_target
-python3 - "$TMP/calls.jsonl" <<'PY' && pass "evidence --pred mutuallyExclusive sends relation=\"mutuallyExclusive\" alone — NO semantics and NO direction, so §8's <-> is entirely the server's to resolve" \
-  || fail "evidence --pred mutuallyExclusive stated a mechanism, a semantics or a direction of its own: a stated one-way token outranks the meaning and stores a MUTUAL relation as a one-way flow, and a 'semantics' beside a meaning-valued 'relation' is refused by the door (log: $(tail -1 "$TMP/calls.jsonl"))"
-import json, sys
-link = None
-for line in open(sys.argv[1]):
-    b = json.loads(line)
-    if b.get("method") == "tools/call" and (b.get("params") or {}).get("name") == "tortoise_link_entities":
-        link = (b.get("params") or {}).get("arguments") or {}
-sys.exit(0 if (link or {}).get("relation") == "mutuallyExclusive"
-         and "semantics" not in (link or {})
-         and "direction" not in (link or {}) else 1)
-PY
+wire --relation mutuallyExclusive --from-id pt_abc --target-id pt_target --operator
+[ "$WIRE_RC" -eq 0 ] && pass "evidence --pred mutuallyExclusive sends relation=\"mutuallyExclusive\" with NO stated direction, so §8's <-> is entirely the server's to resolve" \
+  || fail "evidence --pred mutuallyExclusive got the operator arm wrong ($WIRE_WHY): a stated one-way token outranks the meaning and stores a MUTUAL relation as a one-way flow, and a conflicting 'semantics' is refused by the door (log: $(tail -1 "$TMP/calls.jsonl"))"
 # ⛔ A STRUCTURAL PREDICATE GOES SOURCE → TARGET (the decision is what produces / is about the node),
 # the opposite direction from the decision pair. This arm exists because that branch had NO recorded
 # tools/call at all, so its arguments were proven only by reading the code.
 mode ok
 call decision 'DECIDED: 3 measured things' --pred produces --to pt_out
-python3 - "$TMP/calls.jsonl" <<'PY' && pass "decision --pred produces links (the decision)-[:produces]->(pt_out) — a structural predicate runs src -> to" \
-  || fail "decision --pred produces did not write {relation:\"produces\", from_id:\"ev_abc\", to_id:\"pt_out\"} (log: $(tail -1 "$TMP/calls.jsonl"))"
-import json, sys
-link = None
-for line in open(sys.argv[1]):
-    b = json.loads(line)
-    if b.get("method") == "tools/call" and (b.get("params") or {}).get("name") == "tortoise_link_entities":
-        link = (b.get("params") or {}).get("arguments") or {}
-sys.exit(0 if link == {"relation": "produces", "from_id": "ev_abc", "to_id": "pt_out"} else 1)
-PY
+wire --relation produces --from-id ev_abc --to-id pt_out --plain
+[ "$WIRE_RC" -eq 0 ] && pass "decision --pred produces links (the decision)-[:produces]->(pt_out) — a structural predicate runs src -> to" \
+  || fail "decision --pred produces did not write the src -> to structural edge ($WIRE_WHY) (log: $(tail -1 "$TMP/calls.jsonl"))"
 # ⛔ A PREDICATE THE LINK DOOR CANNOT WRITE MUST BE REFUSED BEFORE THE EVENT EXISTS. `aboutPoint` is
 # valid ONTOLOGY §3.2 vocabulary, but `link_entities`' plain-edge arm validates against `create_edge`'s
 # set, which excludes it — so validating after the write created the decision and THEN failed the
@@ -415,6 +471,22 @@ grep -q 'REFUSED(DECISION-LINK)' <<<"$ERR" \
 [ ! -s "$TMP/calls.jsonl" ] \
   && pass "…and wrote NOTHING — no orphan :Event for a link that could never land" \
   || fail "the refused decision STILL called the server ($(grep -c '"tools/call"' "$TMP/calls.jsonl") tools/call(s)) — a write that reports exit 2 must not leave a node behind"
+# ⛔ AND A REFUSAL MUST NOT STATE A FALSEHOOD (review cycle 7). The message said the plain-edge set
+# "excludes e.g. `aboutPoint` and `wasDerivedFrom`". `aboutPoint` yes; `wasDerivedFrom` NO — it IS in
+# `_VALID_EDGE_PREDICATES`, and what excludes it is `sdk.link_entities` ROUTING it to the derivation
+# writer, which stores the pair INVERTED. A refusal that misnames the mechanism sends the caller to a
+# remedy that does not exist, so each one is now named for what it actually is.
+grep -q 'create_about_edge' <<<"$ERR" && grep -q 'props' <<<"$ERR" && grep -q 'aboutPoint' <<<"$ERR" \
+  && pass "…naming the REAL mechanism (only the about-edge writer accepts it) and the REAL remedy (a prop on the event, which this verb does not pass through)" \
+  || fail "the aboutPoint refusal does not name its real mechanism and remedy (stderr: $ERR) — 'link it yourself' does not work for a predicate create_edge refuses"
+mode ok
+call decision 'DECIDED: 3 measured things' --pred wasDerivedFrom --to pt_out
+[ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \
+  && pass "decision --pred wasDerivedFrom is refused before the write (it would be ROUTED to the derivation writer and stored inverted)" \
+  || fail "decision --pred wasDerivedFrom exited $RC with $(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s) — want exit 2 and an empty log"
+grep -q 'create_derivation' <<<"$ERR" \
+  && pass "…naming the route that actually excludes it (create_derivation, which inverts the pair) instead of claiming the vocabulary excludes it" \
+  || fail "the wasDerivedFrom refusal does not name create_derivation (stderr: $ERR)"
 # ⛔ THE SAME ORPHAN, ONE PREDICATE OVER — AND THE SET WAS WRONG ABOUT IT. `hasMember` IS in
 # `_VALID_EDGE_PREDICATES`, so the allow-list accepted it, but `sdk._create_edge` refuses it BY NAME
 # and unconditionally (#15195: membership has one writer, `tortoise_choices`). The allow-list is a COPY
@@ -571,7 +643,9 @@ call search
 # FOLDED it into the text, so `search 'x' --typ event` searched `"x --typ event"` at exit 0 — an
 # UNFILTERED answer reported as a filtered one, on the verb the graph mandate tells every lane to run
 # first. Same input, two parsers in the same file, opposite answers (measured, review cycle 5).
-for _bad in --typ --type=event; do
+# ⛔ AND THE CLASS IS THE DASH, NOT THE `--` PREFIX (review cycle 7): `search 'x' -t event` was the
+# same false pass one character class over, so `-t` is in this list.
+for _bad in --typ --type=event -t -type; do
   mode ok
   call search 'attestation staleness' "$_bad" event
   [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \
@@ -616,7 +690,10 @@ call evidence 'measured 42 things' --to pt_target
 # plus `operator: true` (WITHOUT it, an `IMPL` relation writes a BARE EDGE and the carrying operator
 # the verb's contract promises is silently downgraded — the same class of quiet half-write the
 # `label`/`semantics` defect was). A rename-only migration would therefore pass a name check and
-# still write the wrong shape, which is why the dicts below are exact equality, not membership.
+# still write the wrong shape, which is why the argument KEYS below are exact, not membership —
+# while the parts that are behaviourally inert are checked as PROPERTIES (see `link_wire.py`: an equal
+# `semantics` or an absent `direction` are not regressions, and pinning the dict reddened eight arms
+# for exactly those, measured in review cycle 7).
 # ⛔ THE POINT KIND IS THE CANONICAL §5 KIND, NOT THE VERB NAME (#4406). `evidence` is not in
 # `docs/ONTOLOGY.md` §5's Point Kind Vocabulary at all — the sole logic-layer write kind is
 # `statement` — and on the server `DECIDE_PART_KINDS` auto-stamped `baseline_source="system-default"`
@@ -631,18 +708,14 @@ for line in open(sys.argv[1]):
     if b.get("method") == "tools/call":
         p = b.get("params") or {}
         seen[p.get("name", "-")] = p.get("arguments") or {}
-link = seen.get("tortoise_link_entities") or {}
 pt = seen.get("tortoise_create_entity") or {}
-ok_link = link == {
-    "relation": "supports",
-    "from_id": "pt_abc",
-    "target_ids": ["pt_target"],
-    "operator": True,
-}
 ok_pt = pt.get("type") == "point" and bool((pt.get("name") or "").strip()) \
     and (pt.get("props") or {}).get("pointKind") == "statement"
-sys.exit(0 if ok_link and ok_pt else 1)
+sys.exit(0 if ok_pt else 1)
 PY
+wire --relation supports --from-id pt_abc --target-id pt_target --operator
+[ "$WIRE_RC" -eq 0 ] && pass "…and the LINK carries the served signature (relation=<meaning>, from_id, target_ids, operator:true) and NOTHING the server would have to ignore" \
+  || fail "the write path's link is not the served signature ($WIRE_WHY) — the retired {op_type, source_id} spelling, or a link without operator:true (a BARE edge where a predicate was promised), and the verb still exits 0"
 # ⛔ THE PIN ABOVE IS AGAINST A HAND-WRITTEN EXPECTATION, NOT AGAINST THE SERVED SCHEMA (#3374
 # review, round 10 P2). It asserts `semantics` and not `label` because someone wrote that dict — so
 # the suite proves the client agrees with ITS AUTHOR, which is a different question from whether it
