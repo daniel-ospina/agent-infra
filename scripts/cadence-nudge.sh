@@ -290,6 +290,10 @@ _nudge_holder_is_ours() {  # rc 0 = _hpid is a live process that IS this script 
 }
 _lock_taken=0
 _lock_reclaimed=0
+# Which object stopped the acquire, when one did: "gate" = the `set -C` claim was refused, "dir" = the
+# claim succeeded but `$LOCK` was already there. Recorded where it is KNOWN so the skip line can name the
+# real cause; the two are otherwise indistinguishable at the exit below (`$LOCKPID` is already released).
+_acquire_block="gate"
 # ⛔ BOTH RECORDS ARE SNAPSHOTED AT INSPECTION, NEVER RE-TESTED LATER (#4381). The reclaim token is a
 # `rename(2)` of an object that was JUDGED, so a contender has to know WHICH objects it saw:
 # `_had_lock_dir` (the directory) and `_had_lock_pid` (the sibling record). Without that pair a legacy
@@ -477,22 +481,33 @@ if ( set -C; printf '%s\n' "$$" > "$LOCKPID" ) 2>/dev/null; then
     # peers of THIS version — a reclaim restore (`mv "$LOCK.doomed.$$" "$LOCK"`) that put a directory
     # back with no record beside it yet. Release the record we just wrote, but ONLY if it still names us,
     # so a holder's record is never deleted.
+    _acquire_block="dir"
     _t=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
     [ "$_t" = "$$" ] && rm -f "$LOCKPID" 2>/dev/null || true
   fi
 fi
 if [ "$_lock_taken" != "1" ]; then
   _winner=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
-  # ⛔ THE WOULD-BE HOLDER IS NAMED, AND CLEAN-START CONTENTION IS NOT CALLED A RECLAIM FAILURE (#4381).
+  # ⛔ THE CAUSE IS RECORDED WHERE IT IS KNOWN, AND THE WOULD-BE HOLDER IS NAMED (#4381, review cycle 3).
   # The old line attributed EVERY failure-to-create to "after the reclaim" -- but the measured CI logs
   # carried `holder=none — the lock could not be created after the reclaim` with ZERO `lock-reclaimed`
-  # lines, so the diagnostic described an event that never happened and cost the next reader hours.
-  if [ "$_lock_reclaimed" = "1" ]; then
+  # lines, so the diagnostic described an event that never happened and cost the next reader hours. Three
+  # DIFFERENT causes reach this exit and only one of them is a lost race, so each gets its own sentence:
+  # a directory that was already there (`_acquire_block=dir`), a record an actual contender wrote, and a
+  # record that could not be created AT ALL -- unwritable `$STATE`, which used to read as a phantom
+  # contender and left a silently-dead floor with nothing pointing at the cause.
+  if [ "$_acquire_block" = "dir" ]; then
+    printf '%s CADENCE-NUDGE lock-skip holder=%s — a directory is already at the lock path although no record this pass could keep claims it; this pass made no attempt\n' \
+      "$(date '+%m-%d %H:%M:%S')" "${_winner:-none}" >> "$LOG"
+  elif [ "$_lock_reclaimed" = "1" ]; then
     printf '%s CADENCE-NUDGE lock-skip holder=%s — the lock could not be created after the reclaim; this pass made no attempt\n' \
       "$(date '+%m-%d %H:%M:%S')" "${_winner:-none}" >> "$LOG"
-  else
+  elif [ -n "$_winner" ]; then
     printf '%s CADENCE-NUDGE lock-skip holder=%s — another contender won the lock race; this pass made no attempt\n' \
-      "$(date '+%m-%d %H:%M:%S')" "${_winner:-none}" >> "$LOG"
+      "$(date '+%m-%d %H:%M:%S')" "$_winner" >> "$LOG"
+  else
+    printf '%s CADENCE-NUDGE lock-skip holder=none — the lock record could not be created and no contender holds one (is %s writable?); this pass made no attempt\n' \
+      "$(date '+%m-%d %H:%M:%S')" "$STATE" >> "$LOG"
   fi
   exit 0
 fi

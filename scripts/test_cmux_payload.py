@@ -2010,8 +2010,10 @@ def test_cadence_nudge_lock_survives_a_concurrent_burst(tmp_path):
     reclaim is won by `rename(2)` of the record that was judged (`cadence-nudge.sh`, the lock block),
     so a burst cannot produce two senders. The acquire itself is `( set -C; printf '%s\n' "$$" >
     "$LOCKPID" )` — bash's `noclobber`, i.e. the kernel `open(O_WRONLY|O_CREAT|O_EXCL)` run inside the
-    shell — followed by `mkdir` materializing `$LOCK` and a re-read proving the record still names us
-    (#4381). Four earlier mechanisms are gone: delete-then-create (two contenders both sent, measured
+    shell — followed by `mkdir` materializing `$LOCK`, and nothing further: the gate's verdict IS the
+    ownership verdict, because a re-read of the record there was measured to demote the very pass that
+    won it (see the acquire block, and `test_cadence_nudge_lock_survives_its_record_being_displaced_mid_acquire`).
+    Four earlier mechanisms are gone: delete-then-create (two contenders both sent, measured
     19 ms apart), rename-plus-INODE-check (does not work — a re-created directory gets the freed inode
     straight back, measured 6/6), a fixed-name `mkdir` reclaim mutex (unsound — `mv` freed its name and
     it deleted a fresh mutex a live holder owned, measured in 5 of 27 trials), and bare `mkdir "$LOCK"`
@@ -2069,8 +2071,10 @@ def test_cadence_nudge_lock_survives_a_non_atomic_mkdir_burst(tmp_path):
     exists, and sleeps 50 ms first so the overlap is a scheduling fact rather than luck. With
     `mkdir` as the exclusion gate that is eight senders; with `set -C` on the record it is one — the
     losers never reach `mkdir` at all, because the kernel refused them at `open(O_CREAT|O_EXCL)`.
-    The second half is the honest diagnostic: a clean-start loser must not claim it failed "after the
-    reclaim", which is the sentence that sent #4381's investigation at the wrong arm.
+    The honest-diagnostic arm (a loser must not claim it failed "after the reclaim") is pinned
+    DETERMINISTICALLY by `test_cadence_nudge_lock_skip_names_what_blocked_it`, not here: at this gate
+    almost every loser is refused at `set -C` or stopped earlier at inspection, so asserting it in a
+    burst measures startup jitter rather than the code.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -2095,13 +2099,56 @@ def test_cadence_nudge_lock_survives_a_non_atomic_mkdir_burst(tmp_path):
     assert len(nudges) == 1, (
         f"{len(nudges)} heartbeats left the box for one due window while `mkdir` admitted every "
         f"caller — the exclusion gate is an external binary that does not exclude:\n{appended}")
-    assert "after the reclaim" not in appended, (
-        "a clean-start loser claimed it lost a race it never ran (no `lock-reclaimed` precedes it):\n"
-        + appended)
     # ...and the winner released BOTH halves of the lock, in the reverse of the order it took them.
     assert not (state / "cadence-nudge.lock").exists(), "the winner never released the lock directory"
     assert not (state / "cadence-nudge.lock.pid").exists(), "the winner left its record behind"
     assert not list(state.glob("*doomed*")), "a reclaim scratch object leaked"
+
+
+def test_cadence_nudge_lock_skip_names_what_blocked_it(tmp_path):
+    """⛔ THREE CAUSES REACH THE ACQUIRE-FAILURE EXIT AND ONLY ONE IS A LOST RACE (#4381, cycle 3).
+
+    A `lock-skip` line is the floor's only trace on a tick that sent nothing, so a wrong one sends the
+    next reader after an event that never happened — which is exactly what `"after the reclaim"` did on a
+    clean start in #4381's own CI logs, where it was printed with ZERO `lock-reclaimed` lines.
+
+    This drives the arm no burst can reach reliably (almost every clean-start loser is refused at `set -C`
+    or stopped earlier at inspection, so asserting on a burst measures startup jitter): a `mkdir` stand-in
+    that materialises `$LOCK` and returns 1 — the shape of a legacy peer's directory, and of the reclaim
+    restore's "directory back with no record yet". The pass wins the gate, finds a directory in the way,
+    and must say SO, must not claim a contender beat it, must not claim a reclaim happened, and must leave
+    a directory it did not create alone.
+    """
+    seed = _seeded_log(600)
+    home, bindir, screen, state = _cadence_home(
+        tmp_path, "the pane shows nothing relevant\n", seed)
+    lock = state / "cadence-nudge.lock"
+    real_mkdir = shutil.which("mkdir") or "/bin/mkdir"
+    _write_shim(bindir, "mkdir",
+                '"$FAKE_REAL_MKDIR" -p "$CADENCE_LOCK"\nexit 1', real_mkdir)
+    sent = tmp_path / "SENT"
+    r = _run_cadence_nudge(home, bindir, screen, session=sent, extra_env={
+        "FAKE_REAL_MKDIR": real_mkdir, "CADENCE_LOCK": lock})
+    assert r.returncode == 0, r.stdout + r.stderr
+    nudges, appended = _new_nudge_lines(state, seed)
+    assert not nudges, (
+        "a directory in the way was read as ownership of the lock:\n" + appended)
+    assert "lock-skip" in appended, (
+        "the tick declined silently — an invisible skip is how the floor dies with a clean log:\n"
+        + appended)
+    assert "another contender won the lock race" not in appended, (
+        "the line blames a contender that never existed: this pass WON the gate and was stopped by a "
+        "directory:\n" + appended)
+    assert "after the reclaim" not in appended, (
+        "no reclaim happened, so a line claiming one describes an event that did not occur:\n"
+        + appended)
+    assert "directory is already at the lock path" in appended, (
+        "the line does not name the object that actually blocked it:\n" + appended)
+    assert lock.is_dir(), (
+        "the pass deleted a lock directory it did not judge — nobody could then reason about who held "
+        "it:\n" + appended)
+    assert not (state / "cadence-nudge.lock.pid").exists(), (
+        "the record this pass wrote was not released:\n" + appended)
 
 
 def _reclaim_straddle_home(tmp_path, after_record_mv):
