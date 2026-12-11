@@ -4496,7 +4496,7 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
       # run of the evidence arm, which is why that arm asserts the spawn and not only the code.
     elif [ "${KIND:-}" = "prfix" ] && case "${TAG:-}" in stallfix-*) true ;; *) false ;; esac \
          && [ -f "${O:-${HOME:-}/orchestrator}/state/drain-stall" ] \
-         && case "${prompt_file:-}" in "${O:-${HOME:-}/orchestrator}"/state/briefs/stall-fix-*.md) true ;; *) false ;; esac; then
+         && case "${prompt:-}" in "${O:-${HOME:-}/orchestrator}"/state/briefs/stall-fix-*.md) true ;; *) false ;; esac; then
       echo "[land-backlog] EXEMPT $label: KIND=prfix verified drain-stall diagnosis (${TAG}, drain-stall active) exists to unblock LAND-BACKLOG — exempt" >> "$log"
     elif [ "${KIND:-}" = "prfix" ]; then
       # ⛔ AN UNPROVABLE CLAIM IS MEASURED, NOT HELD (review cycle 5, P2-2). It used to refuse outright,

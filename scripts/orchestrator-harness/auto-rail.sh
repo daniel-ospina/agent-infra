@@ -2159,8 +2159,8 @@ for p in prs:
             inflight+=1
             if is_surf: surface_blocked=True
             continue
-        if co in ("SUCCESS","NEUTRAL","SKIPPED"): continue
-        if co in ("CANCELLED","STALE"):
+        if co in ("SUCCESS","NEUTRAL"): continue
+        if co in ("SKIPPED","CANCELLED","STALE"):
             if is_surf: surface_blocked=True
             continue
         redn+=1
@@ -2168,12 +2168,27 @@ for p in prs:
     att = attestation(p.get("body") or "", (p.get("headRefOid") or "").lower(), p["number"], repo)
     review_gated = (len(sys.argv) > 3 and sys.argv[3] == "1")
     if review_gated:
+        if not g:
+            print("%s #%s review-gated deferred: checks-unmeasured (0 check-runs reported yet)" % (repo, p["number"]), file=sys.stderr)
+            continue
         if surface_blocked:
+            print("%s #%s review-gated deferred: surface-guard not green (failed/in-flight/cancelled/stale/skipped)" % (repo, p["number"]), file=sys.stderr)
+            continue
+        if att == "nohead":
+            print("%s #%s review-gated deferred: nohead (headRefOid absent)" % (repo, p["number"]), file=sys.stderr)
             continue
         if att in ("at-head", "absent", "stale", "rejected"):
             green.append((0, p["number"], att))
         continue
     if not g or inflight: continue
+    # ⛔ AND A RED PR IS STILL A CANDIDATE -- OTHERWISE THIS ACTUATOR CAN NEVER CLEAR THE ACTUAL QUEUE.
+    # Measured 2026-10-30: the open queue was 12 PRs with red>0 and 0 with red==0, because `main` is red
+    # on pre-existing broken suites, so EVERY PR inherits a red that is not its own. The rail has an
+    # exemption engine for exactly that (scripts/ci_exemption.py: an id is EXEMPT only when it was
+    # measured on main over several runs), and this filter never let the rail reach it -- the actuator
+    # was strictly stricter than the gate it feeds, which is why 32 PRs sat. Green goes first and
+    # red-handed-over rails are CAPPED (RED_CAP) so a burst cannot burn the API budget; the rail still
+    # refuses anything whose red is unique to the PR.
     (green if redn==0 else red).append((redn, p["number"], att))
 # ⛔ THE CANDIDATE LINE CARRIES THREE FIELDS — <green|red>\t<PR>\t<att> — and each one has a consumer:
 #   * the KIND is what tells the loop whether a review may be bought at all (a RED head has to change

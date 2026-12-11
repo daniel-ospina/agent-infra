@@ -1763,7 +1763,8 @@ def touches_surface(p):
     return False
 
 
-def classify_pr(pr, cr, att_clean, stalled=(), flight_stalled=()):
+def classify_pr(pr, cr, att_clean, stalled=(), flight_stalled=(), *,
+                review_first=False, review_gated=False):
     """The ONE action class for a non-draft PR, FIRST MATCH in a stated order, or None if unread.
 
     The order below is CLASS_ORDER with ONE refinement: `resolve-conflict` is checked ahead of
@@ -1881,19 +1882,27 @@ def classify_pr(pr, cr, att_clean, stalled=(), flight_stalled=()):
             or (pr.get("mergeable") or "") == "CONFLICTING":
         return "resolve-conflict"
     # OVERRIDES: full-CI-wait before review/merge — owner ruling 2026-12-10: when CI is bloated and
-    # main carries pre-existing reds, opt-in repos (`PR_REVIEW_FIRST=1` / `PR_REVIEW_GATED_MERGE=1`,
-    # optionally scoped via `PR_REVIEW_GATED_REPOS` / `PR_REVIEW_FIRST_REPOS`) run the review+fix
+    # main carries pre-existing reds, opt-in repos (`review_first=True` / `review_gated=True`,
+    # resolved in `classify_one` from `PR_REVIEW_FIRST*` / `PR_REVIEW_GATED*`) run the review+fix
     # loop immediately without waiting on queued CI, and allow review-gated fast-land once a clean
-    # attestation exists at HEAD (provided `surface-guard` is neither red nor still in flight).
-    _repo_l = (REPO or "").lower()
-    _rg_repos = [r.lower() for r in os.environ.get("PR_REVIEW_GATED_REPOS", "").split() if r]
-    _rf_repos = [r.lower() for r in os.environ.get("PR_REVIEW_FIRST_REPOS", "").split() if r]
-    _review_gated = (os.environ.get("PR_REVIEW_GATED_MERGE", "0") == "1") or (_repo_l in _rg_repos)
-    _review_first = _review_gated or (os.environ.get("PR_REVIEW_FIRST", "0") == "1") or (_repo_l in _rf_repos)
-    _surface_blocked = any("surface-guard" in k.lower() for k in (set(red) | set(flight)))
-    if _review_gated and att_clean and not _surface_blocked:
-        return "call-rail"
-    if _review_first and not att_clean:
+    # attestation exists at HEAD AND checks have started with `surface-guard` neither failed,
+    # in-flight, cancelled/stale, nor skipped. `classify_pr` stays pure (no os.environ reads).
+    if review_gated and att_clean and cr:
+        _sg_latest = {}
+        for _c in cr:
+            _nm = (_c.get("name") or "")
+            if "surface-guard" in _nm.lower():
+                _sg_latest[_nm] = _c
+        _sg_blocked = False
+        for _c in _sg_latest.values():
+            _st = (_c.get("status") or "").lower()
+            _co = (_c.get("conclusion") or "").lower()
+            if _st != "completed" or _co not in ("success", "neutral"):
+                _sg_blocked = True
+                break
+        if not _sg_blocked:
+            return "call-rail"
+    if (review_first or review_gated) and not att_clean:
         return "record-review"
     # 2. call-rail -- every required check EXCEPT `ai-review-gate` is green AND a clean
     #    attestation exists at the CURRENT head AND the RAIL ITSELF would take it. The last
@@ -2050,7 +2059,13 @@ def classify_one(p):
             # fresh job sharing its name with a stalled one still counts as "can complete".
             flight_stalled = stalled_flight(cr, now=now, run_clock=clock, restrict=None,
                                             collapse=False)
-    k = classify_pr(p, cr, attestation_clean(p.get("number"), head), stalled, flight_stalled)
+    _repo_l = (REPO or "").lower()
+    _rg_repos = [r.lower() for r in os.environ.get("PR_REVIEW_GATED_REPOS", "").split() if r]
+    _rf_repos = [r.lower() for r in os.environ.get("PR_REVIEW_FIRST_REPOS", "").split() if r]
+    _rg = (os.environ.get("PR_REVIEW_GATED_MERGE", "0") == "1") or (_repo_l in _rg_repos)
+    _rf = _rg or (os.environ.get("PR_REVIEW_FIRST", "0") == "1") or (_repo_l in _rf_repos)
+    k = classify_pr(p, cr, attestation_clean(p.get("number"), head), stalled, flight_stalled,
+                    review_first=_rf, review_gated=_rg)
     why = None
     if cr and k == "rerun-checks":
         # The REASON is the object of the action: WHICH check, in which state, for how long. Both
