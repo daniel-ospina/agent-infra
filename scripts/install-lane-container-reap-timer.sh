@@ -692,6 +692,25 @@ except ET.ParseError as e:
     return 0
 }
 
+# unit_is_armed — 0 when the INSTALLED artifact carries `--apply`, 1 when it carries none, 2 when it
+# cannot be read. The installment's own mode, not the record's: see check_status_record.
+unit_is_armed() {
+    local f line
+    if [ "$TARGET" = "launchd" ]; then f="$UNIT_DIR/$LABEL.plist"; else f="$UNIT_DIR/$UNIT_NAME.service"; fi
+    [ -r "$f" ] || return 2
+    # ⛔ PARSE THE LINE THAT DECIDES, NOT THE WHOLE FILE (review round 2): both artifacts DOCUMENT
+    # `--apply` in their headers, so a substring test over the file certifies a DISARMED unit as armed on
+    # the strength of its own prose. systemd: the `ExecStart=` line. launchd: a `<string>` ARGUMENT (an
+    # XML comment may say anything).
+    if [ "$TARGET" = "launchd" ]; then
+        grep -q -E '<string>[[:space:]]*--apply[[:space:]]*</string>' "$f" 2>/dev/null && return 0
+        return 1
+    fi
+    line="$(grep -m1 '^ExecStart=' "$f" 2>/dev/null)"
+    case "$line" in *--apply*) return 0 ;; esac
+    return 1
+}
+
 # One `key=value` per line, the shape every reader of this family parses (the reaper writes it, this verb
 # reads it). `substr` rather than a `-F=` split because `detail=` values may contain `=`.
 status_kv() { # <key>
@@ -746,15 +765,18 @@ check_status_record() {
         0|6) : ;;
         *) err "the last pass exited ${rc:-unknown} (${detail:-no detail}) — a human must look; see $STATE_DIR/lane-container-reap.log"; return 1 ;;
     esac
-    # ⛔ A DISARMED INSTALLED PASS IS NOT `pass=ok` (review P2). `--report-only`/`--disarm` re-render the
-    # unit with --dry-run, and from then on every pass writes a self-consistent `rc=0 ok=1 mode=dry-run`
-    # record while deleting nothing — indistinguishable from an armed box at every machine-readable
-    # surface. The mode is IN the record, so the verb that owns the artifact is the right place to say it.
-    case "${mode:-}" in
-        # `apply` is the reaper's own spelling (`write_status`); `--apply` is accepted so a record
-        # written by a differently-worded producer is still read as armed rather than as disarmed.
-        ''|apply|--apply) : ;;
-        *) err "the installed pass is DISARMED (mode=${mode}): every pass will report ok and reap NOTHING until it is re-armed — bash $0 --install"; return 1 ;;
+    # ⛔ A DISARMED INSTALLED UNIT IS NOT `pass=ok` — AND THE UNIT IS WHAT DECIDES (review rounds 1+2).
+    # `--report-only`/`--disarm` re-render the same artifact with --dry-run, and every later pass then
+    # writes a self-consistent `rc=0 ok=1` record while deleting nothing. ⛔ BUT THE RECORD'S `mode=` IS
+    # NOT THAT SIGNAL: `lane-container-reap.sh` with NO flags is a dry run by design, so an operator
+    # diagnosing one container by hand writes `mode=dry-run` into the record of a perfectly armed box —
+    # a record-based verdict then fails `--status` and `cloud-cell-bringup.sh` refuses the cell for up
+    # to the staleness bound. The installed artifact answers what the SCHEDULE will do.
+    unit_is_armed
+    case "$?" in
+        0) : ;;
+        1) err "the installed unit is DISARMED (no --apply in it): the schedule will reap NOTHING until it is re-armed — bash $0 --install"; return 1 ;;
+        *) : ;;    # unreadable artifact: the installed=/loaded= checks above already refuse that
     esac
     log_line "pass=ok"
     return 0

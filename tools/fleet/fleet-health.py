@@ -1087,6 +1087,42 @@ def _lane_container_reap_is_scheduled():
     return any(os.path.exists(p) for p in _lane_container_schedule_artifacts())
 
 
+def _lane_container_artifact_armed():
+    """True/False when a READABLE schedule artifact states its own mode, None when it cannot be read.
+
+    ⛔ THE ARTIFACT DECIDES, NOT THE RECORD (review round 2, P2). `mode=` in the pass record is written
+    from the INVOCATION, and `lane-container-reap.sh` with no flags is a DRY RUN by design — so an
+    operator diagnosing one container by hand writes `mode=dry-run` into the record of a perfectly
+    armed box, and a record-based verdict would then report "the INSTALLED pass is DISARMED" for up to
+    the staleness bound (and make the installer's `--status` fail, which `cloud-cell-bringup.sh` turns
+    into a cell refusal). The installed unit says what the SCHEDULE will do; that is the question.
+    """
+    home = os.path.expanduser("~")
+    units = ("/etc/systemd/system/eldato-lane-container-reap.service",
+             os.path.join(home, ".config", "systemd", "user", "eldato-lane-container-reap.service"),
+             os.path.join(home, "Library", "LaunchAgents", LANE_CONTAINER_LABEL + ".plist"))
+    seen = False
+    for path in units:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                body = fh.read()
+        except OSError:
+            continue
+        seen = True
+        # ⛔ PARSE THE LINE THAT DECIDES, NOT THE WHOLE FILE (review round 2): both artifacts DOCUMENT
+        # `--apply` in their comments, so a substring test certifies a disarmed unit as armed on the
+        # strength of its own prose. The systemd answer is the `ExecStart=` line; the launchd answer is
+        # a `<string>` ARGUMENT (an XML comment can carry any text).
+        if path.endswith(".plist"):
+            if re.search(r"<string>\s*--apply\s*</string>", body):
+                return True
+        else:
+            for line in body.splitlines():
+                if line.startswith("ExecStart=") and "--apply" in line:
+                    return True
+    return False if seen else None
+
+
 def _lane_container_status_kv():
     """(kv, error) — the pass record as a dict. `kv` is `{}` when nothing could be read."""
     try:
@@ -1173,10 +1209,11 @@ def lane_container_reap_record(probe=None):
     # a perfectly self-consistent `rc=0 ok=1 mode=dry-run` record every hour while deleting nothing — the
     # exact "every signal read healthy" shape #3372 is about. `mode=` was printed and never used for the
     # verdict, which made it decoration rather than a check.
-    mode = kv.get("mode", "")
-    if mode and mode != "apply" and _lane_container_reap_is_scheduled():
-        return (f"{summary} — the INSTALLED pass is DISARMED (mode={mode}): it will reap nothing until "
-                f"it is re-armed (scripts/install-lane-container-reap-timer.sh --install)", True, kv)
+    armed = _lane_container_artifact_armed()
+    if armed is False:
+        return (f"{summary} — the INSTALLED unit is DISARMED (no --apply in it): the schedule will reap "
+                f"nothing until it is re-armed (scripts/install-lane-container-reap-timer.sh --install)",
+                True, kv)
     return (f"{summary} — {meaning}", bool(is_alarm), kv)
 
 

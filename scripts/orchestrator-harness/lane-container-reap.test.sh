@@ -105,6 +105,18 @@ case " $* " in
   *" inspect "*)
     name=""
     for a in "$@"; do case "$a" in -*) ;; *) name="$a" ;; esac; done
+    # DOCKER_GONE models a container that disappears mid-pass (the lane's own `reap_orphans()` does
+    # exactly that). DOCKER_GONE_AFTER=1 makes it vanish only AFTER one successful inspect, which is the
+    # removal re-check window.
+    if [ -n "${DOCKER_GONE:-}" ] && [ "$name" = "$DOCKER_GONE" ]; then
+        if [ "${DOCKER_GONE_AFTER:-0}" = 1 ] && [ -n "${DOCKER_CNT_DIR:-}" ]; then
+            n="$(cat "$DOCKER_CNT_DIR/$name" 2>/dev/null || echo 0)"
+            if [ "$n" -gt 0 ]; then printf 'Error: No such object: %s\n' "$name" >&2; exit 1; fi
+            printf '%s\n' "$((n + 1))" > "$DOCKER_CNT_DIR/$name"
+        else
+            printf 'Error: No such object: %s\n' "$name" >&2; exit 1
+        fi
+    fi
     if [ -n "${DOCKER_CREATED_MAP:-}" ] && [ -f "$DOCKER_CREATED_MAP" ]; then
         v="$(awk -F'\t' -v n="$name" '$1 == n { print $2; exit }' "$DOCKER_CREATED_MAP")"
         [ -n "$v" ] && { printf '%s\n' "$v"; exit 0; }
@@ -474,6 +486,48 @@ write_snap "$NOW" ok \
     "refs/claims/9665-abc123def456	box1:123	$(( NOW + 3600 ))" \
     "refs/claims/pr-9666	box1:123	$(( NOW + 3600 ))"
 
+echo " N2. a container that VANISHES mid-pass is a no-op, not a red pass (both windows)"
+# ⛔ AN ALARM THAT FIRES ON SUCCESS IS HOW THE NEXT REAL ONE GETS IGNORED. A lane's own `reap_orphans()`
+# removes its container while this pass is walking; the old shape recorded that as a fail-closed
+# abstention (rc 3, "nothing reaped") over a pass that SUCCEEDED.
+write_snap "$NOW" ok
+printf 'gone1001-pg\trunning\nonly1002-pg\trunning\n' > "$T/docker.list"
+: > "$T/ps.fixture"
+: > "$RM_LOG"
+mkdir -p "$T/cnt"; : > "$T/cnt/gone1001-pg"; : > "$T/cnt/only1002-pg"
+# (a) it vanished between `docker ps` and its age read
+out="$(DOCKER_GONE=gone1001-pg DOCKER_CNT_DIR="$T/cnt" run_reaper --apply)"; rc=$?
+has "$out" "GONE gone1001-pg" "a container that vanished before its age read is reported GONE"
+hasnt "$out" "unreadable-age" "…and is NOT counted as an unreadable age"
+eq "$rc" "0" "…so the pass still exits 0 (a vanished container is not a failure) (rc=$rc)"
+# (b) it vanished between the list and the REMOVAL re-check — on a ONE-container list, so a removal
+# here could only be this container (an earlier draft listed a second reap-able one and the assertion
+# then measured that one instead: the arm was measuring its own fixture).
+: > "$T/cnt/only1002-pg"
+printf 'only1002-pg\trunning\n' > "$T/docker.list"
+: > "$RM_LOG"
+out="$(DOCKER_GONE=only1002-pg DOCKER_GONE_AFTER=1 DOCKER_CNT_DIR="$T/cnt" run_reaper --apply 2>&1)"; rc=$?
+has "$out" "GONE only1002-pg" "a container that vanished before the re-check is reported GONE"
+eq "$rc" "0" "…and that is not a failure either (rc=$rc)"
+eq "$(cat "$RM_LOG")" "" "nothing was removed (it was already gone)"
+
+echo " N3. an UNPARSEABLE age ABSTAINS (loud), beside a parseable sibling that still reaps"
+# ⛔ THE HOST'S OWN CHAIN, NOT THE PINNED STUB: the stub `date` answers a number for ANY input, so it
+# cannot express "no parser can read this" — the leg would then be measuring the stub.
+# ⛔ `keep` here made the pass exit 0 with ok=1 while NO container could be judged — the pre-#3372 macOS
+# shape, still reachable when no parser works. Safe either way; abstaining is what makes it VISIBLE.
+cat > "$T/created.map" <<'EOF'
+bad1003-pg	not-a-timestamp
+good1004-pg	2026-09-01T10:00:00Z
+EOF
+printf 'bad1003-pg\trunning\ngood1004-pg\trunning\n' > "$T/docker.list"
+: > "$T/ps.fixture"
+: > "$RM_LOG"
+out="$(DOCKER_CREATED_MAP="$T/created.map" run_reaper_nodate --apply 2>&1)"; rc=$?
+has "$out" "unreadable-age (abstained: never reap on uncertainty)" "the unreadable-age container ABSTAINS"
+has "$out" "REMOVED good1004-pg" "…and the parseable sibling is still reaped"
+eq "$rc" "3" "…and the pass reports rc 3 so the unit cannot read green (rc=$rc)"
+
 echo " P. durable per-container audit log, atomic status record, and the overlap lock"
 PSTATE="$T/pstate"
 rm -rf "$PSTATE"; mkdir -p "$PSTATE"
@@ -507,6 +561,18 @@ printf 'pid=999999\nepoch=%s\n' "$(( NOW - 4000 ))" > "$PLOCK"
 out="$(REAPER_LOG="$PLOG" REAPER_STATUS="$PSTATUS" REAPER_LOCK="$PLOCK" run_reaper --apply)"; rc=$?
 eq "$rc" "0" "a dead holder's stale lock is reclaimed (rc=$rc)"
 eq "$(cat "$RM_LOG")" "cap9664-pg" "…and the pass then does its work"
+# ⛔ A LIVE HOLDER'S LOCK IS NEVER TAKEN, HOWEVER OLD ITS EPOCH LOOKS. This is the invariant the atomic
+# reclaim exists to protect: `_stale` requires a dead pid AND age, and the file must SURVIVE with its
+# original owner. (The interleaving the atomic `mv` + re-judge closes is not hermetically reproducible
+# — two passes must race inside a few instructions — so the arm pins the RULE and the mechanism is
+# reviewed rather than faked.)
+: > "$RM_LOG"
+printf 'pid=%s\nepoch=%s\n' "$$" "$(( NOW - 9000 ))" > "$PLOCK"
+out="$(REAPER_LOG="$PLOG" REAPER_STATUS="$PSTATUS" REAPER_LOCK="$PLOCK" run_reaper --apply)"; rc=$?
+eq "$rc" "6" "a STALE-epoch lock whose holder is ALIVE defers (rc=$rc)"
+eq "$(cat "$RM_LOG")" "" "…and removes nothing"
+has "$(cat "$PLOCK" 2>/dev/null)" "pid=$$" "…and the live holder's lock file is left intact"
+rm -f "$PLOCK"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ] || exit 1

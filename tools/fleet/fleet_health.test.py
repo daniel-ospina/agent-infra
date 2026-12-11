@@ -1367,21 +1367,39 @@ def leg_lane_container_reap(mod):
         check(not alarms,
               "CONTAINER-REAP: no record, no schedule and nothing over age is NOT an alarm — %r" % (alarms,))
 
-        # ── (f) a DISARMED installed pass ALARMS (review P2) ─────────────────────────────────────
-        # `--report-only`/`--disarm` re-render the same unit disarmed, and the pass then writes a
-        # perfectly self-consistent `rc=0 ok=1 mode=dry-run` record every hour while deleting nothing.
-        # Reading `mode=` into the verdict is the only thing that separates that box from an armed one.
+        # ── (f) the ARTIFACT decides the disarm verdict, not the record (review round 2, P2) ─────
+        # `--report-only`/`--disarm` re-render the SAME unit with --dry-run, and the pass then writes a
+        # self-consistent `rc=0 ok=1` record every hour while deleting nothing — so the installed
+        # artifact's own mode is what separates that box from an armed one. ⛔ AND THE RECORD'S `mode=`
+        # IS NOT THAT SIGNAL: `lane-container-reap.sh` with NO FLAGS is a dry run by design, so an
+        # operator diagnosing one container by hand writes `mode=dry-run` into the record of a
+        # perfectly armed box. Both directions are pinned here, on a real plist the reader opens.
         os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
+        agents_dir = os.path.join(os.environ["HOME"], "Library", "LaunchAgents")
+        os.makedirs(agents_dir, exist_ok=True)
+        plist = os.path.join(agents_dir, mod.LANE_CONTAINER_LABEL + ".plist")
+        with open(plist, "w", encoding="utf-8") as fh:
+            fh.write("<array><string>--apply</string></array>")
         write_record(mode="dry-run", repo=live_wt)
         text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
                                                 launch_table=launchctl_table([("0", LC_LABEL)])))
+        check(not alarms,
+              "CONTAINER-REAP: a hand-run dry-run record beside an ARMED unit is NOT an alarm — %r"
+              % (alarms,))
+        with open(plist, "w", encoding="utf-8") as fh:
+            fh.write("<array><string>--dry-run</string></array>")
+        write_record(mode="apply", repo=live_wt)
+        text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
+                                                launch_table=launchctl_table([("0", LC_LABEL)])))
         check(any("DISARMED" in a for a in alarms),
-              "CONTAINER-REAP: an installed pass whose record says mode=dry-run ALARMS — %r" % (alarms,))
+              "CONTAINER-REAP: a DISARMED unit ALARMS even when the record says mode=apply — %r"
+              % (alarms,))
+        os.remove(plist)
         write_record(repo=live_wt)
         text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
                                                 launch_table=launchctl_table([("0", LC_LABEL)])))
         check(not alarms,
-              "CONTAINER-REAP: …and the same record ARMED (mode=apply) raises none — %r" % (alarms,))
+              "CONTAINER-REAP: …and with no artifact to read the record alone raises none — %r" % (alarms,))
         os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "0"
     finally:
         for k, v in saved.items():

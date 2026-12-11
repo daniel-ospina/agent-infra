@@ -506,14 +506,27 @@ claim_snapshot_state() {
 # reaper exists to produce was itself a permanent red alarm, and the alarm is what people learn to ignore.
 # A non-zero rc from `docker ps` is still `CANNOT-VERIFY`: that one genuinely could not read.
 docker_list() {
-    local out="$1" list rc name state created epoch prc
+    local out="$1" list rc name state created epoch prc errf
     list="$(tb_timeout "$READ_TIMEOUT" "$DOCKER_BIN" ps -a --format '{{.Names}}\t{{.State}}' 2>/dev/null)"; rc=$?
     [ "$rc" = 0 ] || return 1
     : > "$out" 2>/dev/null || return 1
     [ -n "$list" ] || return 0
+    errf="$out.err"
     while IFS=$'\t' read -r name state; do
         [ -n "$name" ] || continue
-        created="$(tb_timeout "$READ_TIMEOUT" "$DOCKER_BIN" inspect -f '{{.Created}}' "$name" 2>/dev/null)"; prc=$?
+        # ⛔ STDERR GOES TO ITS OWN FILE, NEVER INTO THE VALUE (review round 2, P2). Two separate reasons:
+        # (a) a container that VANISHED between `ps` and `inspect` (the lane's own `reap_orphans()` does
+        #     exactly that) is a SKIP, not an unreadable age — writing it as an empty epoch now abstains
+        #     and reds an entirely healthy box, the same "alarm that fires on success" this family exists
+        #     to avoid; and (b) a SUCCESSFUL inspect can carry a docker warning on stderr (`Error loading
+        #     config file: ~/.docker/config.json: permission denied` — a real shape when the unit's
+        #     derived HOME differs from the account that created that file), and merging stderr into the
+        #     value makes every tick unparseable → the pass would abstain forever on a healthy daemon.
+        created="$(tb_timeout "$READ_TIMEOUT" "$DOCKER_BIN" inspect -f '{{.Created}}' "$name" 2>"$errf")"; prc=$?
+        if [ "$prc" != 0 ] && grep -qiE 'no such (object|container)' "$errf" 2>/dev/null; then
+            emit_line "GONE $name — no longer exists (removed between the list and its age read)"
+            continue
+        fi
         epoch=""
         if [ "$prc" = 0 ] && [ -n "$created" ]; then
             epoch="$(parse_iso_epoch "$created")"
@@ -521,6 +534,7 @@ docker_list() {
         fi
         printf '%s\t%s\t%s\n' "$name" "$state" "$epoch" >> "$out"
     done <<< "$list"
+    rm -f "$errf" 2>/dev/null
     return 0
 }
 
@@ -750,8 +764,12 @@ _lock_take_stale() { # <path> -> 0 taken (path is free), 1 not stale / overtaken
     fi
     # Overtaken: the bytes we took are a LIVE holder's. Publish them back without clobbering, and keep
     # no copy of our own (a leftover `.reaped.$$` would be a second lock nobody reads).
+    # ⛔ ONLY DISCARD OUR COPY ONCE THE PATH IS OCCUPIED AGAIN (review round 2, note): if the `ln` above
+    # ever failed on a FREE path, deleting `$moved` would destroy the live holder's last link. Unreachable
+    # today (`.reclaim` serialises reclaimers) — which is exactly why it costs one test to keep it true
+    # if that lock is ever removed.
     ln "$moved" "$path" 2>/dev/null
-    rm -f "$moved" 2>/dev/null
+    [ -e "$path" ] && rm -f "$moved" 2>/dev/null
     return 1
 }
 
@@ -844,17 +862,24 @@ cleanup_and_exit() {
 
 # ── removal (re-reads every proof immediately before `docker rm -f`) ────────────────────────────
 remove_one() {
-    local name="$1" created raw self pstable wtfile snap row kind token wt_ok=0 cstate ccreated cinspect irc verdict rest reason cname
+    local name="$1" created raw self pstable wtfile snap row kind token wt_ok=0 cstate ccreated cinspect irc cierr verdict rest reason cname
     # ⛔ STDERR IS CAPTURED BECAUSE "GONE" AND "UNREADABLE" ARE OPPOSITE FACTS (review P2). The lane's own
     # `reap_orphans()` can remove the container inside this window, and the old shape recorded that as a
     # fail-closed abstention: rc 3 and a fleet-health alarm reading "nothing reaped" over the pass
     # SUCCEEDING. An alarm that fires on success is how the next real one gets ignored.
-    cinspect="$(tb_timeout "$READ_TIMEOUT" "$DOCKER_BIN" inspect -f '{{.Created}}' "$name" 2>&1)"; irc=$?
+    # ⛔ THE VALUE IS STDOUT ONLY (review round 2, P2). Merging stderr in made a SUCCESSFUL inspect that
+    # warned (`Error loading config file: ~/.docker/config.json: permission denied`) unparseable, so the
+    # pass would abstain — and remove nothing — on every tick, forever, on a healthy daemon. The stderr
+    # file exists solely to tell "GONE" from "unreadable".
+    cierr="$(mktemp "${TMPDIR:-/tmp}/lce.XXXXXX")"
+    cinspect="$(tb_timeout "$READ_TIMEOUT" "$DOCKER_BIN" inspect -f '{{.Created}}' "$name" 2>"$cierr")"; irc=$?
     ccreated="$cinspect"
-    if [ "$irc" != 0 ] && printf '%s' "$cinspect" | grep -qiE 'no such (object|container)'; then
+    if [ "$irc" != 0 ] && grep -qiE 'no such (object|container)' "$cierr" 2>/dev/null; then
+        rm -f "$cierr" 2>/dev/null
         emit_line "GONE $name — no longer exists (removed by its lane between the list and the re-check); nothing to remove"
         return 0
     fi
+    rm -f "$cierr" 2>/dev/null
     created="$(parse_iso_epoch "${ccreated:-}")"
     is_num "${created:-}" || { emit_line "KEEP $name — unreadable age at removal; NOT removed"; ABSTAINED=$((ABSTAINED + 1)); return 0; }
     kind="$(population "$name")"; token="${kind#*$'\t'}"; kind="${kind%%$'\t'*}"

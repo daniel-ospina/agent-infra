@@ -236,17 +236,25 @@ RUN --status
 assert_eq "$RC" 1 "T2b a record older than the staleness bound is a FAILURE — the schedule stopped"
 rm -f "$STATUS"
 
-# ⛔ A DISARMED INSTALLED PASS IS NOT GREEN (review P2): --report-only/--disarm re-render the same unit
-# with --dry-run, and every later record then says ok=1 / mode=dry-run. The verb that owns the artifact
-# must not certify that as an armed box.
+# ⛔ A DISARMED INSTALLED UNIT IS NOT GREEN (review rounds 1+2): --report-only/--disarm re-render the
+# same artifact with --dry-run, and every later record then says ok=1 / mode=apply. The UNIT is what
+# answers "what will the schedule do" — ⛔ and the RECORD's mode= is not that signal: a hand-run
+# `lane-container-reap.sh` with no flags is a dry run by design, so it writes mode=dry-run into the
+# record of a perfectly armed box. Both directions are pinned, on the installed artifact.
 write_record "$(date +%s)" 0
 sed -i.bak 's/^mode=apply$/mode=dry-run/' "$STATUS" 2>/dev/null || { mv "$STATUS" "$STATUS.bak"; sed 's/^mode=apply$/mode=dry-run/' "$STATUS.bak" > "$STATUS"; rm -f "$STATUS.bak"; }
 RUN --status
-assert_eq "$RC" 1 "T2b a record from a DISARMED unit is a failure, not pass=ok"
-assert_contains "$OUT" 'DISARMED' "T2b …and it says the pass is disarmed"
+assert_eq "$RC" 0 "T2b a hand-run dry-run RECORD beside an ARMED unit is still green"
+cp "$SVC" "$SVC.armed"
+sed 's/ --apply$/ --dry-run/' "$SVC.armed" > "$SVC"
+write_record "$(date +%s)" 0
+RUN --status
+assert_eq "$RC" 1 "T2b a DISARMED unit is a failure, not pass=ok"
+assert_contains "$OUT" 'DISARMED' "T2b …and it says the unit is disarmed"
+mv -f "$SVC.armed" "$SVC"
 rm -f "$STATUS.bak"
 # ⛔ AND THE FIXTURE IS RESTORED: a record left behind would make the LATER blocks' "no pass has
-# completed yet" arms read a disarmed record instead of an absent one (measured — T3b red for it).
+# completed yet" arms read a record instead of an absent one (measured — T3b red for it).
 rm -f "$STATUS"
 
 echo "== T2c: the disarm re-renders the artifact, and --install puts the arming back =="
