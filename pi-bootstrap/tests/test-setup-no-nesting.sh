@@ -686,12 +686,18 @@ farm_dest_kind() { # <array-name> -> flat | lib | fleet | unknown
 # from the same directory (`Sourcing contract: no top-level side effects when sourced`), so it needs no
 # `../lib/` sibling and no `$DEST/scripts/` placement. Same family as `orch-loop.sh`/`worker-terminal.sh`,
 # already pinned below — it landed without a census decision, and #3259 is that class.
+# ⛔ `gate-policy.sh` LEFT THIS LIST WITH agent-infra#4428, and the reason is the list's own rule —
+# "one decision, not two". It was pinned as deliberately-NOT-farmed; then
+# `install-runner-orphan-reaper.sh` became a FARMED consumer that runs it with `--unit-veto` before it
+# will install anything, which made the pin a claim the farm contradicts: a farm-only box would have
+# had the installer without the judge it promises to consult (#1552/#1899). So it is DELIVERED now
+# (`setup.sh`'s `fleet_srcs`, nested) and the pin entry is deleted rather than left to disagree.
 HARNESS_DIR_NOT_FARMED="
 adopt-fix.sh ai-drainer.sh box-status.sh branch-claim-hook.sh branch-claim.sh capacity.sh cell-lane-preflight.sh
 cell-remote-dispatch.sh
 chain-merge.sh check-class.py check-deployed-drift.sh check-port-drift.sh check-single-source.sh ci-queue.sh claim-reaper-pass.sh
 claim-reaper.sh claims.sh controller-state.sh cycle-record.sh deploy-harness.sh disk-floor.sh dispatch-merge.sh
-fix-one.sh fix-push.sh fixture-hermetic.sh gate-policy.sh gh-auth.sh gh-cred.py gh-limit.py
+fix-one.sh fix-push.sh fixture-hermetic.sh gh-auth.sh gh-cred.py gh-limit.py
 harness-provenance.sh harness-refresh.sh harness-roles.sh install-drainer-timer.sh install.sh key-gate.sh lander.sh
 lane-artifacts.sh lane-container-reap.sh lane-env.sh lane-exec.sh lane-launch.sh lane-loop.sh lane-merge.sh
 lane-reap.sh lane-report-gate.sh lane.sh launchd-controller.sh launchd-cycle.sh live-ownership.sh mandate-preflight.sh
@@ -860,20 +866,31 @@ script:fleet-schedule.py script:goal-state.py script:harness-apply-pass.sh scrip
 script:install-ci-runner-x64.sh script:install-controller-service.sh script:landing/batch-land.py
 script:lane-actions.py script:lane-bound.sh script:lane-guard.py script:lane-relaunch.py script:lane-route.py
 script:lane-scan-fallback.sh script:lane-status.py script:lane-watchdog.py script:lane_registry.py
-script:merge-queue.py script:objective.py script:orchestrator-heartbeat.sh script:pi-cache-reap.sh
-script:pi-reap-worktrees-launchd.py script:pi-reap-worktrees.sh script:pr-doctor-trigger.py
-script:pr-doctor.py script:pr-repair-loop.sh script:publish-live-workspaces.py script:reap-lane-venvs.sh
+script:merge-queue.py script:objective.py script:orchestrator-harness/gate-policy.sh
+script:orchestrator-heartbeat.sh script:pi-cache-reap.sh script:pi-reap-worktrees-launchd.py
+script:pi-reap-worktrees.sh script:pr-doctor-trigger.py script:pr-doctor.py script:pr-repair-loop.sh
+script:publish-live-workspaces.py script:reap-lane-venvs.sh script:reap-runner-orphans.py
 script:record-review.sh script:registry-sync.sh script:repo-slug.sh script:repo-target.sh
 script:runner_autoscale.py script:session-postmortem.sh script:tortoise_graph_client.py
 script:turn-classify.py script:turn-end.py script:undelivered-answers.py script:venv-real-cost.py
 script:watch-truncation.sh script:wip-sweep.sh
 lib:beat-pair.sh lib:bounded.sh lib:box.sh lib:cell-home.sh lib:cmux-dispatch-path.sh lib:cmux_payload.py
-lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh lib:pid-identity.sh lib:transcript-patterns.sh
+lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh lib:pid-identity.sh lib:systemd-unit-parse.sh
+lib:transcript-patterns.sh
 state:lane-confirm.py state:lane-triage.py state:lane-verdict.py
 foreign:nonblocking-dispatch.sh foreign:orch-loop.sh
 other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh other:orchestrator-harness/capacity.sh
 other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-slug.sh
 "
+
+# RE-CUT 2026-12-11 (#4428, computed by `--cut` from the CODE, never hand-typed): TWO pin lines added,
+# nothing removed — `script:reap-runner-orphans.py` (exec'd by `install-runner-orphan-reaper.sh`, which
+# this change also farms) and `lib:systemd-unit-parse.sh` (sourced by that installer, which is the
+# second adopter of the shared unit parser). ⛔ `install-runner-orphan-reaper.sh` itself is NOT in this
+# pin, and that is correct rather than an omission: this population is the set of PRODUCERS a farmed
+# consumer executes, and nothing executes the installer — it is the operator entry point. It is
+# delivered by `fleet_srcs` (which is what makes it reachable on a farm-only box) and that delivery is
+# a different control.
 
 # RE-CUT 2026-12-08 (#4308, computed by `--cut` from the CODE, never hand-typed): THREE pin lines added
 # (`script:landing/batch-land.py`, `script:lane-bound.sh`, `other:landing/batch-land.py`), nothing

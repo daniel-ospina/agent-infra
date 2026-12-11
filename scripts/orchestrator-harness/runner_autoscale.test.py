@@ -5211,8 +5211,15 @@ def t72_runner_containment():
                     f"{label}: the unit must NOT be enabled over a containment that did not land: {order}",
                 )
                 if label == "installer-missing":
+                    # ⛔ THE REASON MUST NAME WHAT WAS LOOKED FOR — the seam (an EXCLUSIVE one) or the
+                    # file name — because "no installer resolved" alone sends an operator hunting a
+                    # file when the seam they set is the thing that is wrong.
                     check(
-                        any("no " + ra.ORPHAN_REAPER_INSTALLER_NAME in f for f in failures),
+                        any(
+                            ra.ORPHAN_REAPER_INSTALLER_NAME in f
+                            or "RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER" in f
+                            for f in failures
+                        ),
                         f"{label}: the reason names the installer it looked for: {failures}",
                     )
                 if label == "reload-fails":

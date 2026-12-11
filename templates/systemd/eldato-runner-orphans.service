@@ -1,0 +1,86 @@
+[Unit]
+# eldato runner orphan reaper — collect the job descendants `actions/runner` leaves behind
+# (agent-infra#4428).
+#
+# ── THE DEFECT THIS EXISTS FOR ────────────────────────────────────────────────────────────────
+# `actions/runner`'s own `svc.sh` writes its systemd unit with `KillMode=process` (so a
+# `systemctl stop` does not murder a draining listener) and `TimeoutStopSec=5min`. `process` means
+# systemd signals the MAIN process and leaves every DESCENDANT in the unit's cgroup ALIVE when the
+# unit stops or the cgroup is OOM-killed. The runner's own sweep of its job processes is keyed on
+# `RUNNER_TRACKING_ID` and runs at listener exit — and that sweep is BYPASSED on the one path that
+# matters: on a cancellation timeout `Runner.Listener` SIGKILLs `Runner.Worker` (recorded as
+# `exit 137`), the worker cannot run its own cleanup, and the job's children re-parent to PID 1.
+# MEASURED: orphans from that path survived unit stop/OOM for 7–16 days, burning CPU on a box whose
+# `systemctl --failed` was clean and whose timer list looked healthy. Nothing owned them, no session
+# held them, and their cwd was a job checkout that no longer belonged to anything.
+#
+# ── WHAT THIS UNIT IS, AND WHAT IT IS NOT ────────────────────────────────────────────────────
+# This is the PERIODIC REAPER half: a Linux `/proc` census of processes whose ancestry is gone and
+# whose command line is a runner job. It reaps what has ALREADY leaked. It is NOT the containment
+# half, and it cannot be one — a reaper on a 5-minute clock leaves up to 5 minutes of a leaked child
+# holding a core. The containment is a DROP-IN on the runner units themselves
+# (`20-orphan-containment.conf`: `Slice=pi-runners.slice`, `KillMode=mixed`, `TimeoutStopSec=90s`),
+# written by the same installer, and it is what makes the NEXT stop COLLECT them instead of leaking
+# them. The two artifacts are one design; this unit alone would be a mop under a running tap.
+#
+# ── THE ARMING DECISION ─────────────────────────────────────────────────────────────────────
+# Deletion tools in this repo ship DISARMED and arming is a separate, dated, reversible owner step
+# (#1678 ruling). This one is rendered ARMED by the installer because it was owner-authorized on
+# #4428 — and the arming is VISIBLE IN THE ARTIFACT rather than hidden in an environment default.
+# The mode flag is a rendered placeholder, not a literal, so `--report-only` re-installs the SAME
+# unit rendering `--dry-run`, and `cat` of the installed unit answers "is this box reaping?" without
+# reading code. There is no environment variable that can arm it.
+#
+# ── THE RENDERED SuccessExitStatus IS MODE-DEPENDENT, ON PURPOSE ─────────────────────────────
+# The reaper's exit vocabulary is:
+#   0  clean — nothing to do, or the orphans it found were applied
+#   5  DRY RUN ONLY: it found orphans and would have reaped them
+#   3  it could not CENSUS the box (fail-closed; it did nothing)
+#   4  SURVIVORS — it tried and processes remain
+#  78  the interpreter is older than 3.12
+# 3, 4 and 78 are the states a human must look at, so they are RED in BOTH modes: greening 3 would
+# hide a reaper that could not measure, and greening 4 would hide the exact leak this exists to
+# stop. 5 is green ONLY on a `--report-only` render, where "here is the work I would do" IS the
+# pass's whole job — reddening the unit hourly for it would teach the operator to ignore
+# `systemctl --failed`, which is how a real red gets missed. On the ARMED render 5 is deliberately
+# NOT listed: an armed pass does not exit 5, and whitelisting a code that cannot occur is where a
+# silent failure gets a place to hide (the #2156 false-PASS shape). That is why the accepted set is
+# a rendered value and not a hard-coded list.
+Description=eldato runner orphan reaper — reap job descendants actions/runner left behind
+Documentation=https://github.com/daniel-ospina/agent-infra/issues/4428
+
+[Service]
+Type=oneshot
+# The reaper can only signal processes of ONE uid, so the installer REFUSES to install this when a
+# live runner runs as a different account: it would answer EPERM every five minutes on a unit that
+# installs, enables and reports green.
+User={{USER}}
+Environment=HOME={{HOME}}
+Environment=PATH={{PATH}}
+# The census record and the bounded log live here. The installer creates this directory and
+# preflights that {{USER}} can write it, because a reaper that cannot write its record is a reaper
+# whose silence cannot be told apart from "nothing found".
+Environment=REAP_RO_STATE_DIR={{STATE_DIR}}
+# ⛔ NO `WorkingDirectory=` — AND THAT IS A MEASURED FIX, NOT AN OMISSION. `%h` means the home of the
+# account running the SERVICE MANAGER, which for a system unit is /root even with `User=` set
+# (systemd.unit(5)); measured on pi-cell-1, an installer that rendered `WorkingDirectory=%h` produced
+# `status=200/CHDIR` on every start — the unit was installed, enabled, scheduled, and started
+# NOTHING. This pass needs no cwd at all: every path it uses is absolute and pinned below, so the
+# honest artifact states none and inherits systemd's default `/`.
+# A background sweep, never a deadline: it must not compete with the job it is measuring for CPU.
+Nice=10
+IOSchedulingClass=idle
+# ⛔ QUOTED, ABSOLUTE AND MEASURED. systemd splits ExecStart on whitespace, so an unquoted path
+# containing a space yields a unit that fails 203/EXEC on every tick — a silent break of the very
+# schedule being installed. A bare `python3` is not a PATH lookup in ExecStart either: it fails on a
+# box whose only 3.12+ interpreter is named `python3.12`. The installer resolves the interpreter
+# (refusing anything older than 3.12, which the reaper itself rejects with 78), pins the reaper's
+# ABSOLUTE path, and then READS BOTH BACK from the installed artifact — a unit whose ExecStart names
+# a different copy is the measured "installed but 127s every tick" shape.
+ExecStart="{{PYTHON}}" "{{REAPER}}" --state-dir "{{STATE_DIR}}" {{MODE_FLAG}}
+# 120 s: the census is a `/proc` walk plus a bounded sweep of what it found. The containment collects
+# live descendants, so a wedge here is a bug and not a long job — and 120 s is well below the
+# 5-minute cadence, so two passes can never overlap (systemd also refuses a second instance of an
+# active oneshot).
+TimeoutStartSec=120
+SuccessExitStatus={{MODE_SUCCESS_EXIT}}
