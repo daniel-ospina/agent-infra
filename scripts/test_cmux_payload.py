@@ -2006,16 +2006,21 @@ def test_cadence_nudge_cannot_be_made_to_write_a_forged_receipt_from_the_env(tmp
 def test_cadence_nudge_lock_survives_a_concurrent_burst(tmp_path):
     """⛔ ONE HEARTBEAT FOR A WHOLE BURST (#3795 review cycle 3, P1).
 
-    The only creator and the only remover of `$LOCK` is the process that wins `mkdir "$LOCK"`, and a
+    The only creator and the only remover of `$LOCK` is the process that wins the acquire, and a
     reclaim is won by `rename(2)` of the record that was judged (`cadence-nudge.sh`, the lock block),
-    so a burst cannot produce two senders. Three earlier mechanisms are gone: delete-then-create (two
-    contenders both sent, measured 19 ms apart), rename-plus-INODE-check (does not work — a re-created
-    directory gets the freed inode straight back, measured 6/6), and a fixed-name `mkdir` reclaim
-    mutex (unsound — `mv` freed its name and it deleted a fresh mutex a live holder owned, measured in
-    5 of 27 trials).
+    so a burst cannot produce two senders. The acquire itself is `( set -C; printf '%s\n' "$$" >
+    "$LOCKPID" )` — bash's `noclobber`, i.e. the kernel `open(O_WRONLY|O_CREAT|O_EXCL)` run inside the
+    shell — followed by `mkdir` materializing `$LOCK` and a re-read proving the record still names us
+    (#4381). Four earlier mechanisms are gone: delete-then-create (two contenders both sent, measured
+    19 ms apart), rename-plus-INODE-check (does not work — a re-created directory gets the freed inode
+    straight back, measured 6/6), a fixed-name `mkdir` reclaim mutex (unsound — `mv` freed its name and
+    it deleted a fresh mutex a live holder owned, measured in 5 of 27 trials), and bare `mkdir "$LOCK"`
+    as the EXCLUSION GATE, which is non-atomic under Ubuntu 26.04's `uutils coreutils 0.10.0` (two to six
+    concurrent callers were answered rc=0 in 25 of 200 measured trials) — pinned deterministically by
+    `test_cadence_nudge_lock_survives_a_non_atomic_mkdir_burst` below.
 
     LIMIT, stated rather than implied: this pins the burst invariant on a CLEAN start (N concurrent
-    runs -> exactly one heartbeat). The reclaim arm is pinned separately by
+    runs -> exactly one heartbeat) with the host's own `mkdir`. The reclaim arm is pinned separately by
     `test_cadence_nudge_reclaim_is_one_winner_over_a_stale_lock`, which is the configuration in which
     the reclaim token actually decides anything — a clean-start burst never enters it.
     """
@@ -2048,6 +2053,195 @@ def test_cadence_nudge_lock_survives_a_concurrent_burst(tmp_path):
         "a burst over one lock certified a delivery it cannot have verified:\n" + nudges[0])
     assert "verdict=" in nudges[0], (
         "the receipt does not name the verdict it carries:\n" + nudges[0])
+
+
+def test_cadence_nudge_lock_survives_a_non_atomic_mkdir_burst(tmp_path):
+    """⛔ ONE HEARTBEAT EVEN WHEN `mkdir` DID NOT EXCLUDE ANYBODY (#4381).
+
+    Ubuntu 26.04 ships `uutils coreutils 0.10.0` as `/usr/bin/mkdir` and its `EEXIST` is not atomic:
+    in 25 of 200 measured trials two to six concurrent `mkdir "$LOCK"` callers were ALL answered
+    rc=0, so both passes entered the critical section and two heartbeats left the box for one due
+    window (the CI failure in #4381: `2 heartbeats left the box for one due window`, with
+    `lock-skip holder=none — the lock could not be created after the reclaim` and ZERO
+    `lock-reclaimed` lines, which is what proved the reclaim arm was not the culprit).
+
+    DISCRIMINATOR: `mkdir` on PATH succeeds for EVERY caller, including for a directory that already
+    exists, and sleeps 50 ms first so the overlap is a scheduling fact rather than luck. With
+    `mkdir` as the exclusion gate that is eight senders; with `set -C` on the record it is one — the
+    losers never reach `mkdir` at all, because the kernel refused them at `open(O_CREAT|O_EXCL)`.
+    The second half is the honest diagnostic: a clean-start loser must not claim it failed "after the
+    reclaim", which is the sentence that sent #4381's investigation at the wrong arm.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    seed = _seeded_log(600)
+    home, bindir, screen, state = _cadence_home(
+        tmp_path, "the pane shows nothing relevant\n", seed)
+    # A `mkdir` that excludes nobody and returns rc=0 with empty stderr, exactly as the measured
+    # `uutils` double-admission did. `-p` is load-bearing: without it the SECOND sequential caller
+    # fails EEXIST even on a broken build, and the shim would model a working mkdir.
+    real_mkdir = shutil.which("mkdir") or "/bin/mkdir"
+    _write_shim(bindir, "mkdir", "sleep 0.05", real_mkdir + ' -p')
+    sent = tmp_path / "SENT"
+
+    def once(_i):
+        return _run_cadence_nudge(home, bindir, screen, session=sent)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(once, range(8)))
+    for r in results:
+        assert r.returncode == 0, r.stdout + r.stderr
+    nudges, appended = _new_nudge_lines(state, seed)
+    assert len(nudges) == 1, (
+        f"{len(nudges)} heartbeats left the box for one due window while `mkdir` admitted every "
+        f"caller — the exclusion gate is an external binary that does not exclude:\n{appended}")
+    assert "after the reclaim" not in appended, (
+        "a clean-start loser claimed it lost a race it never ran (no `lock-reclaimed` precedes it):\n"
+        + appended)
+    # ...and the winner released BOTH halves of the lock, in the reverse of the order it took them.
+    assert not (state / "cadence-nudge.lock").exists(), "the winner never released the lock directory"
+    assert not (state / "cadence-nudge.lock.pid").exists(), "the winner left its record behind"
+    assert not list(state.glob("*doomed*")), "a reclaim scratch object leaked"
+
+
+def _reclaim_straddle_home(tmp_path, after_record_mv):
+    """A stale lock plus an `mv` stand-in that models a judgement straddling the record reclaim (#4381).
+
+    ⛔ THE WINDOW IS INJECTED, NOT MODIFIED INTO THE SCRIPT. On the ONE `mv` whose destination is the
+    PID-unique `.doomed.$$` record name, the shim swaps the record to `999998` (mtime 120 s old)
+    immediately BEFORE delegating, so what gets moved is not the `999999` the run judged — the straddle
+    the restore has to survive — and then runs `after_record_mv` AFTER the real move, which is where a
+    third contender's record appears (or fails to). `_write_shim` appends `exec <real> "$@"`, so the
+    matched branch must call the real binary itself and `exit $rc`; otherwise the delegated call would
+    run twice.
+    """
+    seed = _seeded_log(3600)
+    home, bindir, screen, state = _cadence_home(
+        tmp_path, "the pane shows nothing relevant\n", seed)
+    real_mv = shutil.which("mv") or "/bin/mv"
+    body = (
+        'case "$2" in\n'
+        '  *lock.pid.doomed.*)\n'
+        '    if [ ! -e "$STRADDLE_FIRED" ]; then\n'
+        '      : > "$STRADDLE_FIRED"\n'
+        '      "$STRADDLE_PYTHON" -c \'import os,sys,time; '
+        'p=sys.argv[1]; open(p,"w").write("999998"); '
+        't=time.time()-120; os.utime(p,(t,t))\' "$STRADDLE_LOCKPID"\n'
+        '      "$STRADDLE_REAL_MV" "$@"; _rc=$?\n'
+        + after_record_mv +
+        '      exit $_rc\n'
+        '    fi ;;\n'
+        'esac'
+    )
+    _write_shim(bindir, "mv", body, real_mv)
+    _lock(state, pid=999999, age_s=3600)   # stale, and its record names a DEAD pid
+    return seed, home, bindir, screen, state, real_mv
+
+
+def _straddle_env(tmp_path, real_mv, lockpid):
+    return {
+        "STRADDLE_FIRED": tmp_path / "straddle-fired",
+        "STRADDLE_PYTHON": sys.executable,
+        "STRADDLE_REAL_MV": real_mv,
+        "STRADDLE_LOCKPID": lockpid,
+    }
+
+
+def test_cadence_nudge_reclaim_restore_never_nests_lock_or_clobbers_live_pid(tmp_path):
+    """⛔ BOTH RECLAIM RESTORES USED TO BE UNCONDITIONAL, AND BOTH FAILURES ARE SILENT (#4381).
+
+    (a) THE DIRECTORY RESTORE NESTED. Neither macOS BSD `mv` (no `-T`) nor POSIX `mv` refuses to move a
+        directory INSIDE an existing one, so `mv "$LOCK.doomed.$$" "$LOCK"` after a third contender
+        re-created `$LOCK` left `$LOCK/cadence-nudge.lock.doomed.<pid>`, and the live holder's
+        `rmdir "$LOCK"` then failed ENOTEMPTY until the 20-minute ceiling — a wedge on the RELEASE path
+        of the process the lock exists to protect. Injected at the age `find` that sits between the
+        `mv` and the restore, which is the only window in which `$LOCK` can reappear there.
+
+    (b) THE RECORD RESTORE CLOBBERED. A bare `mv "$LOCKPID.doomed.$$" "$LOCKPID"` overwrites whatever
+        record is there — including one a THIRD contender wrote after our rename, i.e. a live holder's
+        pid deleted by a pass that never held the lock, which re-opens the duplicate-send race this
+        whole block exists to close.
+
+    (c) AND WHEN NOTHING IS IN THE WAY IT MUST STILL RESTORE. `set -C` + `touch -c -r` has to put the
+        stolen record BACK with its ORIGINAL mtime, or the next contender reads a brand-new record and
+        holds the floor for the full ceiling. `-c` is load-bearing: without it a holder that exits in
+        the microsecond window has a 0-byte orphan resurrected for it.
+    """
+    # ── (a) a re-created `$LOCK` must be put back EMPTY, never nested inside ───────────────────────
+    seed = _seeded_log(3600)
+    home, bindir, screen, state = _cadence_home(
+        tmp_path / "a", "the pane shows nothing relevant\n", seed)
+    lock = state / "cadence-nudge.lock"
+    lockpid = state / "cadence-nudge.lock.pid"
+    real_mv = shutil.which("mv") or "/bin/mv"
+    # ⛔ ONE HOOK, BOTH HALVES OF THE STRADDLE. On the DIRECTORY rename of a stale reclaim (the record
+    # rename's destination ends `.pid.doomed.…` and is skipped), a third contender does the two things
+    # that make the restore dangerous: it touches the directory being reclaimed so what moves IS young
+    # (that is what sends the run into the restore branch at all), and it re-creates the live name right
+    # after the move, so the restore has a target. Pre-fix `mv doomed LOCK` then moves a directory INTO
+    # that target; post-fix the guard sees it and removes only its own scratch object.
+    _write_shim(
+        bindir, "mv",
+        'case "$2" in\n'
+        '  *.pid.doomed.*) ;;\n'
+        '  *lock.doomed.*)\n'
+        '    touch "$1"\n'
+        '    "$FAKE_REAL_MV" "$@"; _rc=$?\n'
+        '    rm -rf "$FAKE_LOCK"\n'
+        '    mkdir -p "$FAKE_LOCK"\n'
+        '    printf "999996\\n" > "$FAKE_LOCKPID"\n'
+        '    exit $_rc ;;\n'
+        'esac',
+        real_mv)
+    _lock(state, pid=999999, age_s=3600)   # stale, and its record names a DEAD pid
+    r = _run_cadence_nudge(home, bindir, screen, extra_env={
+        "FAKE_REAL_MV": real_mv, "FAKE_LOCK": lock, "FAKE_LOCKPID": lockpid})
+    assert r.returncode == 0, r.stdout + r.stderr
+    nudges, appended = _new_nudge_lines(state, seed)
+    assert not nudges, (
+        "the reclaim restore nested a directory and a second heartbeat followed:\n" + appended)
+    assert "re-created between judging it and claiming it" in appended, (
+        "the run never reached the restore branch this arm is about:\n" + appended)
+    assert lock.is_dir(), "the lock a contender re-created was destroyed by the restore"
+    assert list(lock.iterdir()) == [], (
+        "the restore moved a directory INSIDE the re-created `$LOCK` — its holder's `rmdir` now fails "
+        f"ENOTEMPTY until the 20-minute ceiling: {[p.name for p in lock.iterdir()]}\n" + appended)
+    assert not list(state.glob("*doomed*")), "a `.doomed.*` scratch object leaked"
+
+    # ── (b) a record that appeared during the straddle must NOT be overwritten ────────────────────
+    seed, home, bindir, screen, state, real_mv = _reclaim_straddle_home(
+        tmp_path / "b", '      printf "999995\\n" > "$STRADDLE_LOCKPID"\n')
+    r = _run_cadence_nudge(home, bindir, screen, extra_env=_straddle_env(
+        tmp_path / "b", real_mv, state / "cadence-nudge.lock.pid"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    nudges, appended = _new_nudge_lines(state, seed)
+    assert not nudges, appended
+    assert "the record changed between judging it and claiming it" in appended, (
+        "a reclaim whose judgement straddled a newer record did not notice:\n" + appended)
+    record = (state / "cadence-nudge.lock.pid").read_text(encoding="utf-8").strip()
+    assert record == "999995", (
+        f"the restore CLOBBERED a third contender's record: expected 999995, found {record!r} — "
+        "that contender owns the lock and its pid was just deleted\n" + appended)
+    assert not list(state.glob("*doomed*")), "a `.doomed.*` scratch object leaked"
+
+    # ── (c) with nothing in the way, the record comes back WITH its original mtime ────────────────
+    seed, home, bindir, screen, state, real_mv = _reclaim_straddle_home(
+        tmp_path / "c", '      rm -f "$STRADDLE_LOCKPID"\n')
+    r = _run_cadence_nudge(home, bindir, screen, extra_env=_straddle_env(
+        tmp_path / "c", real_mv, state / "cadence-nudge.lock.pid"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    nudges, appended = _new_nudge_lines(state, seed)
+    assert not nudges, appended
+    lockpid_c = state / "cadence-nudge.lock.pid"
+    record = lockpid_c.read_text(encoding="utf-8").strip()
+    assert record == "999998", (
+        f"the stolen record was not put back: expected 999998, found {record!r}\n" + appended)
+    age = time.time() - lockpid_c.stat().st_mtime
+    assert 118 <= age <= 122, (
+        f"the restored record lost its original mtime (age {age:.1f}s, expected ~120s): the next "
+        "contender reads a brand-new record and holds the floor for the full ceiling instead of "
+        "reclaiming at the bound that was judged\n" + appended)
+    assert not list(state.glob("*doomed*")), "a `.doomed.*` scratch object leaked"
 
 
 def test_cadence_nudge_does_not_report_a_prefix_as_delivered(tmp_path):
