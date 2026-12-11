@@ -568,9 +568,14 @@ grep -q 'Source' <<<"$ERR" && grep -q 'from_id' <<<"$ERR" \
 # anchors the edge and then, in its first version, recommended the BARE call — the one `sdk.link_entities`
 # documents as minting "no sourceVersion anchor and nothing will add one later". An edge nothing can
 # re-read is never stale, so the staleness baseline for that lineage is silently lost.
-grep -q 'entity_label=' <<<"$ERR" \
-  && pass "…and names the ANCHORED arm (entity_label), not the bare call its own sentence says loses the anchor" \
-  || fail "the references remedy omits entity_label, so it recommends the un-anchored writer whose sourceVersion is never added (stderr: $ERR)"
+# ⛔ AND THE SLOT MUST BE A URL (review cycle 14). `from_id` is passed through verbatim as the
+# `:Source {url:$url}` MERGE KEY, so a NODE ID in that slot makes the writer AUTO-CREATE
+# `(:Source {url: "<node id>", contentHash: ""})` and anchor `sourceVersion` to NULL — exit 0, no
+# error, on a fabricated Source with no anchor. That is the exact outcome this sentence exists to
+# prevent, and reverting `<source-url>` to `<source-id>` left the suite green until this pin.
+grep -q 'entity_label=' <<<"$ERR" && grep -q '<source-url>' <<<"$ERR" \
+  && pass "…and names the ANCHORED arm (entity_label) with a URL in the Source slot, not the bare call its own sentence says loses the anchor" \
+  || fail "the references remedy omits entity_label or puts a node id in the URL slot, so it recommends a writer that auto-creates a Source with a blank contentHash and anchors sourceVersion to NULL (stderr: $ERR)"
 mode ok
 call decision 'DECIDED: 3 measured things' --pred wasDerivedFrom --to pt_out
 [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.jsonl" ] \
