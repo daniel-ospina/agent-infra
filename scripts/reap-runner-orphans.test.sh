@@ -372,6 +372,28 @@ ck_rc 4 "$RC" "fail-closed: a survivor after SIGKILL exits 4"
 run "$T/does-not-exist" "$T/state4c" "$T/p4c.sig" --dry-run
 ck_rc 3 "$RC" "fail-closed: an unreadable --proc-root exits 3"
 
+# ⛔ A RE-WALK THAT CANNOT BE TAKEN MUST NOT REPORT SUCCESS (review cycle 3, P1). The TERM wave has
+# already been delivered by then, so a child respawned during `--term-grace` is running, was never
+# signalled, and is not a "survivor" (that list only holds pids we delivered to). The pass therefore
+# cannot certify anything: exit 3, `outcome=rewalk-failed`, and the note says so. This arm exists because
+# the flag was first set on a LOCAL, which made the whole exit path inert while every other arm stayed
+# green — an exit code nothing can execute is an exit code that rots.
+printf '\nscenario 2b: a failed post-TERM re-walk is exit 3, never "reaped"\n'
+S2B="$T/p2b"; mkroot "$S2B"; init1 "$S2B"
+S2BSLOT="$THOME/actions-runner/slot2b"; mkslot "$S2BSLOT"; mkunit o-r.slot2b "$S2BSLOT"
+mkpid "$S2B" 46031 bash R 1 900
+set_ids "$S2B" 46031 '0::/system.slice/actions.runner.o-r.slot2b.service' "$S2BSLOT/_work/o/r" \
+        /bin/bash /bin/bash ./leaky.sh
+mkdir -p "$T/state2b"
+run "$S2B" "$T/state2b" "$T/p2b.sig" --apply --term-grace 0 --simulate-rewalk-failure
+ck_rc 3 "$RC" "re-walk: an uncountable post-TERM census exits 3 (not 0, and not 4)"
+ck "$(case "$OUT" in *rewalk-failed*) echo 0 ;; *) echo 1 ;; esac)" \
+   "re-walk: … and the outcome NAMES the arm, so the state line and --json carry it too"
+ck "$(case "$OUT" in *"cannot certify the tree clean"*) echo 0 ;; *) echo 1 ;; esac)" \
+   "re-walk: … and the note says what it could not certify"
+ck "$([ "$(line_count "$T/state2b/runner-orphans-reap.log")" -ge 1 ] && echo 0 || echo 1)" \
+   "re-walk: … while the state log still records the pass (a refusal is not a silence)"
+
 # ═══════════════════════════════════════════════════════════════════════════════════════════════
 # SCENARIO 5 — NESTED SLOTS: the slot a worker is filed under must not depend on hash order
 # ═══════════════════════════════════════════════════════════════════════════════════════════════

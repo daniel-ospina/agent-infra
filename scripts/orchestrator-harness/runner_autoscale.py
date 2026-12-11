@@ -2364,6 +2364,13 @@ def resolve_orphan_reaper_installer() -> tuple[str | None, str]:
         if stat_result is None:
             misses.append(f"{candidate} does not exist")
             continue
+        # ⛔ A DIRECTORY PASSES `os.access(R_OK)`, so readability alone is not the question: the
+        # installer is handed to `bash`, and bash answers "is a directory" as a plain non-zero exit —
+        # a named refusal here is the difference between "your seam points at a folder" and "the
+        # containment installer failed". `_inspect_path` already returned the stat for this.
+        if not stat.S_ISREG(stat_result.st_mode):
+            misses.append(f"{candidate} is not a regular file")
+            continue
         if not os.access(candidate, os.R_OK):
             misses.append(f"{candidate} is not readable")
             continue

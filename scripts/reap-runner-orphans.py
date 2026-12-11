@@ -128,8 +128,10 @@ EXIT CODES (the family's vocabulary, so a caller can map it without parsing pros
   0   clean, or `--apply` completed with every signalled pid verified dead
   2   usage
   3   COULD NOT CENSUS — fail closed: the proc root or its `uptime` is unreadable, a live
-      `Runner.Worker` cannot be attributed to a slot, or `--apply` was asked for on a platform
-      without `pidfd`. A census that cannot see cannot decide, so it refuses instead of reporting 0.
+      `Runner.Worker` cannot be attributed to a slot, `--apply` was asked for on a platform without
+      `pidfd`, or the POST-TERM re-walk census could not be taken (`outcome=rewalk-failed`, which also
+      means a child respawned during `--term-grace` may still be running and is not in the report).
+      A census that cannot see cannot decide, so it refuses instead of reporting 0.
   4   survivors after SIGKILL, or EPERM on a PROVEN orphan (a UID mismatch to fix, not a wider reaper)
   5   `--dry-run` found at least one orphan root
   78  this interpreter is older than Python 3.12
@@ -1031,9 +1033,10 @@ def reap(ctx: "Context", cen: Census, plan: Plan) -> tuple[Delivered, list[int]]
     if ctx.term_grace > 0 and wave:
         time.sleep(ctx.term_grace)
     fresh = None
-    rewalk_failed = False
     if wave:
         try:
+            if ctx.simulate_rewalk_failure:
+                raise CensusError("simulated re-walk census failure (--simulate-rewalk-failure)")
             fresh = census(ctx)
         except CensusError:
             # ⛔ THE RE-WALK IS THE ONLY THING THAT CATCHES A CHILD RESPAWNED DURING `--term-grace`, so
@@ -1044,7 +1047,11 @@ def reap(ctx: "Context", cen: Census, plan: Plan) -> tuple[Delivered, list[int]]
             # cannot contain a process that did not exist when it was taken. So the pass records the
             # fact and can no longer certify itself clean (see `rewalk_failed` in `main`).
             fresh = None
-            rewalk_failed = True
+            # ⛔ ON `delivered`, NOT ON A LOCAL (`main` reads only this field). A first cut set a local
+            # here, so the whole exit-3 arm below was INERT and a pass whose re-walk raised still
+            # printed `outcome=reaped` and exited 0 — the same false PASS the arm exists to remove,
+            # reintroduced by the fix for it (caught by review cycle 3).
+            delivered.rewalk_failed = True
     if fresh is not None and delivered.sent:
         fresh_procs = fresh.procs
         fresh_idents = {pid: identify(p, ctx.slots, ctx.unit_slot) for pid, p in fresh_procs.items()}
@@ -1095,6 +1102,8 @@ class Context:
     as_json: bool = False
     signal_log: str | None = None
     simulate_survivors: tuple[int, ...] = ()
+    # Hermetic seam: exercise the exit-3 re-walk arm (see `--simulate-rewalk-failure`).
+    simulate_rewalk_failure: bool = False
     state_dir: str = ""
     slots: set[str] = field(default_factory=set)
     unit_slot: dict[str, str | None] = field(default_factory=dict)
@@ -1270,6 +1279,12 @@ def main() -> int:
                     help="append `pid<TAB>signal<TAB>starttime` and deliver NOTHING (hermetic seam)")
     ap.add_argument("--simulate-survivors", default="",
                     help="comma-separated pids to report as survivors (exercises the exit-4 arm)")
+    # Same precedent as `--simulate-survivors`: the arm it exercises has no fixture that can reach it
+    # (a census that succeeds and then fails needs a hook between the two calls), and an exit path
+    # nothing can execute is an exit path that rots — this one DID rot: the first version set its flag
+    # on a local, and no test could notice.
+    ap.add_argument("--simulate-rewalk-failure", action="store_true",
+                    help="pretend the post-TERM re-walk census failed (exercises the exit-3 arm)")
     ap.add_argument("--state-dir", default=None,
                     help="state log directory (also REAP_RO_STATE_DIR; "
                          "default $HOME/.pi/agent/state)")
@@ -1301,7 +1316,7 @@ def main() -> int:
     ctx = Context(proc_root=args.proc_root, unit_dir=args.unit_dir, min_age=args.min_age,
                   term_grace=args.term_grace, apply=args.apply, as_json=args.json,
                   signal_log=args.signal_log, simulate_survivors=simulated, state_dir=state_dir,
-                  clock_ticks=clock)
+                  clock_ticks=clock, simulate_rewalk_failure=args.simulate_rewalk_failure)
 
     # ── gate 1: the platform can deliver at all ────────────────────────────────────────────────
     # ⛔ REFUSE, DO NOT FALL BACK TO `kill`. Without pidfd the delivery cannot be pinned to the

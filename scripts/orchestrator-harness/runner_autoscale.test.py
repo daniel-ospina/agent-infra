@@ -5253,7 +5253,20 @@ def t73_real_installer_argv_contract():
             Path(box.system_units, CONTAINMENT_UNIT).write_text(
                 "[Service]\nExecStart=/bin/true\n", encoding="utf-8"
             )
-            os.environ["RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER"] = installer
+            # ⛔ THE COPY IS THE POINT (review cycle 3, P2). This repository sets
+            # `core.fileMode=false`, so the installer is `100644` in the index — but a box where a lane
+            # chmod'd it is `0755`, and pointing the seam at the CHECKOUT makes this case test whichever
+            # shape that checkout happens to carry. CI was red on exactly the shape this box could not
+            # reproduce. A 0644 COPY pins the fresh-clone shape on every box, deterministically.
+            install_copy = os.path.join(box.dir, "install-0644.sh")
+            with open(installer, "rb") as src_fh, open(install_copy, "wb") as dst_fh:
+                dst_fh.write(src_fh.read())
+            os.chmod(install_copy, 0o644)
+            check(
+                not os.access(install_copy, os.X_OK),
+                "the fixture must really be non-executable, or this case proves nothing about a clone",
+            )
+            os.environ["RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER"] = install_copy
             os.environ["PYTHON"] = sys.executable
             os.environ["REAPER"] = reaper
             os.environ["ELDATO_PLATFORM"] = "Linux"
