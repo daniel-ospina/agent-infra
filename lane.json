@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/wt-lifecycle-test.dta45v/L7/o/logs/lane-16.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16-tm"
+    },
+    {
+      "kind": "sha",
+      "value": "205efcd203acce8278bfae59872594da1b4724bb"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/wt-lifecycle-test.dta45v/L7/repo/.worktrees/tm-16"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 9,
+  "ended_at": 1796979581,
+  "exit_code": 0,
+  "heartbeat_at": 1796979581,
+  "host": "pi-cell-2",
+  "issue": 16,
+  "kind": "lane",
+  "lane_id": "pi-cell-2.klane-16-1796979572-p4025959-459e8078",
+  "lease_until": 1797016181,
+  "pid": 4025959,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796979572,
+  "state": "DONE",
+  "tag": "16",
+  "worktree": "/tmp/wt-lifecycle-test.dta45v/L7/repo/.worktrees/tm-16"
+}
