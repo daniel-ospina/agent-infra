@@ -275,7 +275,10 @@ probe_systemd_timer() { # <base> <class> <max_age_s> <note> [beacon] [brake]
             # MISSING, with the summary then announcing "…are ARMED on this box and NOT in an OK state"
             # over a row that is not armed (review cycle-2 P1.4). The class had no way to say its own
             # healthy state. UNARMED is that state, and it is not a failure.
-            emit "$base" "$class" UNARMED "$timer is not installed here — this row is armed only by a dated decision (#2403), so not-armed is its expected state${note:+ — $note}"
+            # ⛔ AND THE DECISION IT CITES IS ITS OWN (`row_meta`'s third field), not a constant: two
+            # optional rows citing one issue is a wrong record, and the message is the only place an
+            # operator reads why this row is not armed.
+            emit "$base" "$class" UNARMED "$timer is not installed here — this row is armed only by a dated decision${note:+ ($note)}, so not-armed is its expected state"
         else
             emit "$base" "$class" MISSING "$timer is not installed in either systemd manager${note:+ — $note}"
         fi
@@ -845,6 +848,13 @@ installer_for() { # <base> -> "<installer path>\t<args>"
         eldato-disk-reaper|eldato-disk-reaper-cache)
                                   printf '%s|--install' "$ROOT/scripts/install-disk-reaper-timer.sh" ;;
         eldato-runner-autoscale)  printf '%s|--install' "$ROOT/scripts/install-runner-autoscale-timer.sh" ;;
+        # ⛔ THE RUNNER-ORPHAN REAPER IS AN `optional` ROW AND ITS INSTALLER IS MAPPED ANYWAY
+        # (agent-infra#4428). Without this arm the derivation below turns
+        # `templates/systemd/eldato-runner-orphans.timer` into a row, the lookup misses, and the grid
+        # answers `DECLARATION ERROR … must UNKNOWN` — exit 2 on a HEALTHY box. That is exactly the
+        # #4250 shape one capability later. `optional` decides whether the launcher ARMS it (#4428 is a
+        # dated owner decision, see `row_meta`), not whether the row is graded at all.
+        eldato-runner-orphans)    printf '%s|--install' "$ROOT/scripts/install-runner-orphan-reaper.sh" ;;
         eldato-conflict-rebase)   printf '%s|--install' "$ROOT/scripts/install-conflict-rebase-timer.sh" ;;
         eldato-controller-watchdog|eldato-objective-reminder)
                                   printf '%s|--install' "$ROOT/scripts/install-cell-timers.sh" ;;
@@ -857,9 +867,15 @@ installer_for() { # <base> -> "<installer path>\t<args>"
     esac
 }
 
-# Per-row class and cadence. Declared, not inferred: the cadence a row must keep is a decision, and
-# `list-timers` prints a NEXT time for a timer that has never fired, so it cannot answer this.
-row_meta() { # <base> -> "<class>|<max_age_s>"
+# Per-row class, cadence and (for `optional`/`unarmed` rows) the ISSUE that records the decision.
+# Declared, not inferred: the cadence a row must keep is a decision, and `list-timers` prints a NEXT
+# time for a timer that has never fired, so it cannot answer this.
+# ⛔ THE THIRD FIELD EXISTS SO THE ROW CAN NAME ITS OWN DECISION (agent-infra#4428). The UNARMED message
+# in `probe_systemd_timer` used to hardcode `(#2403)` — the runner-autoscale row's issue — so a SECOND
+# optional row would have cited a decision that is not its own, which is a wrong record in the only
+# place an operator reads why the row is not armed. `row_meta` now carries the ref and the probe renders
+# it; a row with no third field renders no parenthetical at all.
+row_meta() { # <base> -> "<class>|<max_age_s>[|<issue-ref>]"
     case "$1" in
         eldato-harness-apply)     printf 'must|1200' ;;    # 10 min + RandomizedDelaySec=60 + slack
         eldato-disk-reaper)       printf 'must|5400' ;;    # hourly + pass runtime
@@ -879,7 +895,14 @@ row_meta() { # <base> -> "<class>|<max_age_s>"
         # not read LATE for its own duration (the row is judged on the BEACON, so the bound covers the
         # gap between two COMPLETED passes, not one tick).
         eldato-conflict-rebase)     printf 'must|7200' ;;
-        eldato-runner-autoscale|com.eldato.runner-autoscale) printf 'optional|1800' ;;
+        eldato-runner-autoscale|com.eldato.runner-autoscale) printf 'optional|1800|#2403' ;;
+        # ⛔ 5-MINUTE CADENCE, AND THE BOUND IS DERIVED FROM THE UNIT (#4428). `OnUnitActiveSec=5min`
+        # plus `OnBootSec=2min`, so a completed pass every ~300 s; 1200 s is 4 x the period — enough that
+        # a legitimately slow pass (a 120 s `TimeoutStartSec`, a busy box) is not its own red, and tight
+        # enough that a STOPPED reaper is named within 20 minutes rather than being discovered when the
+        # host is already saturated. `optional` because arming it is the owner's dated decision on #4428,
+        # and the third field is what the UNARMED row cites so it does not borrow #2403's authority.
+        eldato-runner-orphans)      printf 'optional|1200|#4428' ;;
         # ⛔ THE MAC ROWS ARE KEYED BY THEIR LAUNCHD LABEL, which is NOT the systemd base name. Without
         # these four the mac sub-directory rows all fell through to the `must` default below, which made
         # `com.eldato.runner-autoscale` a REQUIRED row the launcher is forbidden to arm (#2403) — so a
@@ -947,7 +970,7 @@ guarded_templates() { # <template-path> <argv-item-as-xml>
 
 # ── the grid ────────────────────────────────────────────────────────────────────────────────
 build_grid() {
-    local base meta meta_recon class maxage tpl line inst args cr_state cr_period cr_note row_before
+    local base meta meta_recon class maxage tpl line inst args cr_state cr_period cr_note row_before rest rownote
     ROWS=""
     ROW_N=0
     if [ "$TSV" = 0 ]; then
@@ -1011,7 +1034,15 @@ build_grid() {
                 [ -f "$tpl" ] || continue
                 base="$(basename "$tpl" .timer)"
                 meta="$(row_meta "$base")"
-                class="${meta%%|*}"; maxage="${meta#*|}"
+                class="${meta%%|*}"
+                # ⛔ SPLIT ALL THREE FIELDS, NOT TWO (agent-infra#4428). `maxage="${meta#*|}"` left the
+                # third field glued onto the cadence (`1200|#4428`), so the bound rendered as
+                # `cadence allows 1200|#4428s` — a row that cannot be compared to a number, i.e. a LATE
+                # that can never fire. The ref is peeled off the tail and passed as the row's note.
+                rest="${meta#*|}"
+                maxage="${rest%%|*}"
+                rownote=""
+                case "$rest" in *'|'*) rownote="${rest#*|}" ;; esac
                 # `exclusive` rows are reported as a PAIR (probe_pin_actuators), never alone.
                 [ "$class" = "exclusive" ] && continue
                 if ! inst="$(installer_for "$base")"; then
@@ -1067,7 +1098,7 @@ build_grid() {
                         [ "$cr_period" -ge 1 ] || { cr_period=1800; cr_note=" (cadence UNREADABLE from the unit — assumed 1800 s)"; }
                         probe_systemd_timer "$base" "$class" "$(( 10#$cr_period * 2 + 4800 ))" "$cr_note" \
                             "$cr_state/timer.beat" "$cr_state/PAUSED" || true ;;
-                    *)  probe_systemd_timer "$base" "$class" "$maxage" "" ;;
+                    *)  probe_systemd_timer "$base" "$class" "$maxage" "$rownote" ;;
                 esac
                 # ⛔ THE RECONCILIATION (cycle-4 F3). A leading-zero interval (`08`) made the arithmetic
                 # abort, so probe_systemd_timer was never called: the row VANISHED, `timer_rows` had
@@ -1172,7 +1203,7 @@ build_grid() {
 # box; an `unarmed` row (the reapers) is a recorded owner ruling. A launcher that armed either would be
 # the bypass #1678 exists to prevent — and it would do it on every box at once, silently.
 do_install() {
-    local base meta class maxage inst args rc failed=0 ran=0 tmpl
+    local base meta class maxage inst args rc failed=0 ran=0 tmpl rest rownote
     if [ -z "$ROOT" ]; then
         warn "activate-harness: no checkout resolved — nothing to install from"
         return 1

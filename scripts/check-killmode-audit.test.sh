@@ -74,8 +74,13 @@ run_audit() { # run_audit <root> -> sets OUT / RC
 printf '── the SHIPPED tree ──\n'
 run_audit "$ROOT"
 ck_rc 0 "$RC" "the real tree passes the audit (templates/systemd + templates/launchd)"
-ck "$(has "$OUT" '12 unit(s) + 19 plist(s) audited' && echo 0 || echo 1)" \
-   "…and it states the population it read (12 units, 19 plists)"
+# ⛔ THE POPULATION GROWS WITH EVERY SHIPPED UNIT, AND THAT IS THE POINT OF THE COUNT (agent-infra#4428):
+# `templates/systemd/eldato-runner-orphans.service` landed (the periodic runner-orphan reaper), so 12
+# units became 13. A stale constant here reddens on a HEALTHY tree, and the temptation when that happens
+# is to "fix" it by deleting the assertion — which would remove the only reading that catches a unit
+# that is shipped and never audited. Bump the number, never the assertion.
+ck "$(has "$OUT" '13 unit(s) + 19 plist(s) audited' && echo 0 || echo 1)" \
+   "…and it states the population it read (13 units, 19 plists)"
 ck "$(has "$OUT" 'macOS is already correct' && echo 0 || echo 1)" \
    "…and it says macOS is correct rather than silently skipping it"
 # `--verbose` must name each justified unit AND both markers, so an operator can read the recorded

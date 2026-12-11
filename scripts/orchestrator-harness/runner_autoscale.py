@@ -189,6 +189,17 @@ USAGE  (the interpreter is NAMED, so a box whose `python3` is older than 3.12 is
                                    population; unset, the audit reads the five standard directories
                                    (~/.config/systemd/user, /etc/systemd/user, /usr/lib/systemd/user,
                                    /etc/systemd/system, /usr/lib/systemd/system). Also a TEST seam
+    RUNNER_AUTOSCALE_SYSTEM_UNIT_DIR  the SYSTEM unit dir `enable_unit()` looks in for
+                                   `pi-runners.slice` and hands to the containment installer (default
+                                   /etc/systemd/system). ⛔ A DEDICATED SEAM, NEVER `UNIT_DIR`: that one
+                                   is the USER unit dir, and pointing it at a system dir to reuse it
+                                   would make `--install-unit` and the audit write to and read from a
+                                   directory neither of them owns (agent-infra#4428)
+    RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER  install-runner-orphan-reaper.sh (default: resolved from
+                                   this file's parent, the checkout's scripts/, $AGENT_INFRA_PATH, then
+                                   ${CELL_HOME:-$HOME}/.pi/agent/scripts). EXCLUSIVE: when set, only
+                                   that path is tried — the same contract as RUNNER_AUTOSCALE_PROVISIONER,
+                                   so a box can pin the copy it was installed with
     RUNNER_AUTOSCALE_STARVATION_CONFIRM_S  seconds between the two samples the starvation alarm takes
                                    before it pages (30). A value that is not a finite number in
                                    (0, 300] is REFUSED with a note rather than disabling the guard
@@ -2238,6 +2249,25 @@ def enable_unit(directory: Path, name: str, repo: str) -> list[str]:
     A registered runner without an enabled unit dies with the shell that started it, which is the
     "runner disappears silently" mode; a caller that ignores this returns `converged` over a
     runner that will never start, so every step's status is checked and reported.
+
+    ⛔ THE CONTAINMENT DROP-IN GOES IN **BETWEEN** `svc.sh install` AND `enable --now`
+    (agent-infra#4428), and the ORDER is the whole fix:
+
+      * `svc.sh install` is what WRITES the unit — so before it runs there is no
+        `actions.runner.*.service` for a drop-in to attach to, and `/etc/systemd/system/<unit>.d/`
+        created earlier would simply never be read;
+      * `systemctl enable --now` is what STARTS it — and a runner started before its drop-in exists
+        runs `svc.sh`'s `KillMode=process` for as long as it lives, which is the measured leak: a
+        `Runner.Listener` that SIGKILLs its `Runner.Worker` (exit 137) bypasses the runner's own
+        `RUNNER_TRACKING_ID` sweep, the job descendants reparent to PID 1, and `KillMode=process`
+        means systemd never collects the cgroup. Measured on `pi-annotation-runner`: 49
+        `actions/cache` `save-only` processes spinning CPU inside dead cgroups for up to 16 days.
+
+    ⛔ AND A FAILED CONTAINMENT RETURNS **BEFORE** `enable --now`. A runner enabled over a drop-in that
+    could not be installed is worse than a runner that never started: the pass would report the
+    register/enable step as complete while the leak defence is absent, and the next pass has nothing to
+    repair. The alternative — enable it anyway and try again next tick — is an inert enforcer, which is
+    the failure class this whole file exists to remove.
     """
     unit = f"actions.runner.{repo.replace('/', '-')}.{name}.service"
     failures: list[str] = []
@@ -2248,10 +2278,133 @@ def enable_unit(directory: Path, name: str, repo: str) -> list[str]:
         )
         if rc != 0:
             failures.append(f"svc.sh install rc={rc} {out[-200:]}")
+    # The slice is the marker: it only exists on a box where this tool's own installer ran (or where
+    # the containment was installed by hand), so its absence is "this box has not adopted the
+    # containment", not "the containment failed". Never invent the drop-in against a slice that is
+    # not there — the drop-in names `Slice=pi-runners.slice`, and systemd REFUSES to start a unit whose
+    # slice does not exist (`Failed to load ... Unit pi-runners.slice not found`), turning a working
+    # runner into a dead one.
+    if _system_unit_dir().joinpath(RUNNER_SLICE_NAME).exists():
+        containment = _apply_orphan_containment(unit)
+        if containment:
+            return failures + containment
     rc, out = _run(_systemctl(["enable", "--now", unit]), timeout=180)
     if rc != 0:
         failures.append(f"systemctl enable --now {unit} rc={rc} {out[-200:]}")
     return failures
+
+
+# ── the runner containment drop-in (agent-infra#4428) ────────────────────────────────────────
+# `actions/runner`'s `svc.sh` ships `KillMode=process` + `TimeoutStopSec=5min`, and BOTH of the
+# cancelled-job cleanup paths (`RUNNER_TRACKING_ID`'s sweep, `ACTIONS_RUNNER_HOOK_JOB_COMPLETED`) run
+# INSIDE `Runner.Worker` — so `Runner.Listener`'s cancellation-timeout SIGKILL (`exit code 137`) skips
+# them entirely and every descendant is reparented to PID 1. `20-orphan-containment.conf` adds
+# `Slice=` + `KillMode=mixed` + `TimeoutStopSec=90s`, which is the layer that makes systemd collect
+# what the runner leaks; the periodic `reap-runner-orphans.py` timer catches what even that cannot
+# (a process reparented while the unit is still running).
+RUNNER_SLICE_NAME = "pi-runners.slice"
+ORPHAN_REAPER_INSTALLER_NAME = "install-runner-orphan-reaper.sh"
+
+
+def _system_unit_dir() -> Path:
+    """The SYSTEM unit dir. Separate from `RUNNER_AUTOSCALE_UNIT_DIR` on purpose (see the header)."""
+    raw = os.environ.get("RUNNER_AUTOSCALE_SYSTEM_UNIT_DIR")
+    return Path(raw) if raw else Path("/etc/systemd/system")
+
+
+def resolve_orphan_reaper_installer() -> tuple[str | None, str]:
+    """`(installer path, why)` — the containment installer, or the reason none resolved.
+
+    Same contract as `resolve_provisioner()`: `RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER` is EXCLUSIVE
+    (when set, only that path is tried, so a box can pin the copy it was installed with), and every
+    candidate is probed with `_inspect_path` rather than `Path.exists()` so an uninspectable path is
+    reported as "cannot be inspected" instead of "does not exist".
+
+    ⛔ A PATH IS NOT ENOUGH — IT MUST BE EXECUTABLE. The installer is spawned directly, so a file that
+    exists with the wrong mode answers EACCES at spawn time, which `_run` reports as rc=127 and this
+    function would have called "resolved". Checking here is what makes the failure name the PATH.
+    """
+    raw = os.environ.get("RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER")
+    here = Path(__file__).resolve().parent
+    candidates = (
+        [raw]
+        if raw
+        else [
+            str(here / ORPHAN_REAPER_INSTALLER_NAME),
+            str(here.parent / ORPHAN_REAPER_INSTALLER_NAME),
+            *(
+                [str(Path(os.environ["AGENT_INFRA_PATH"]) / "scripts" / ORPHAN_REAPER_INSTALLER_NAME)]
+                if os.environ.get("AGENT_INFRA_PATH")
+                else []
+            ),
+            str(
+                Path(os.environ.get("CELL_HOME") or Path.home())
+                / ".pi"
+                / "agent"
+                / "scripts"
+                / ORPHAN_REAPER_INSTALLER_NAME
+            ),
+        ]
+    )
+    misses: list[str] = []
+    for candidate in candidates:
+        stat_result, uninspectable = _inspect_path(Path(candidate))
+        if uninspectable:
+            misses.append(f"{candidate} {uninspectable}")
+            continue
+        if stat_result is None:
+            misses.append(f"{candidate} does not exist")
+            continue
+        if not os.access(candidate, os.X_OK):
+            misses.append(f"{candidate} is not executable")
+            continue
+        return candidate, "resolved"
+    if raw:
+        return None, f"RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER={raw!r} — " + "; ".join(misses)
+    return None, (
+        f"no {ORPHAN_REAPER_INSTALLER_NAME} found at any candidate — " + "; ".join(misses)
+    )
+
+
+def _apply_orphan_containment(unit: str) -> list[str]:
+    """Install `20-orphan-containment.conf` for `unit` and reload. Returns the FAILURES.
+
+    The ELEVATION DECISION IS MADE HERE, ONCE, and forwarded as `SUDO=""`: this process already knows
+    whether it may elevate (`_sudo_prefix()`), and an installer that re-probes on its own would answer a
+    second, possibly different question — the profile that made a deletion tool install as one identity
+    and enable as another. An empty-but-SET `SUDO` is how this repo's installers spell "no further
+    sudo" (`${SUDO+x}`), so it is forwarded rather than the raw sudo configuration.
+    """
+    installer, why = resolve_orphan_reaper_installer()
+    if not installer:
+        return [
+            f"orphan containment: {why} — refusing to `enable --now` {unit} with svc.sh's "
+            "KillMode=process (agent-infra#4428: every job descendant reparented by an exit-137 "
+            "worker kill leaks for ever, inside a cgroup nothing collects)"
+        ]
+    env = dict(os.environ)
+    env["SUDO"] = ""
+    unit_dir = os.environ.get("RUNNER_AUTOSCALE_SYSTEM_UNIT_DIR")
+    if unit_dir:
+        # ⛔ FORWARDED ONLY WHEN THE SEAM IS EXPLICITLY SET. In production the installer resolves the
+        # same `/etc/systemd/system` this module defaults to; forwarding a default would rewrite an
+        # operator's `SYSTEMD_UNIT_DIR` with a value this process invented.
+        env["SYSTEMD_UNIT_DIR"] = unit_dir
+    if os.environ.get("RUNNER_AUTOSCALE_SYSTEMCTL"):
+        env["SYSTEMCTL"] = os.environ["RUNNER_AUTOSCALE_SYSTEMCTL"]
+    rc, out = _run(
+        [*_sudo_prefix(), installer, "--apply-dropins", "--no-reload", "--unit", unit],
+        timeout=180,
+        env=env,
+    )
+    if rc != 0:
+        return [f"orphan-containment installer rc={rc} {out[-200:]}"]
+    rc, out = _run(_systemctl(["daemon-reload"]), timeout=180)
+    if rc != 0:
+        # A drop-in written but not loaded is an INERT enforcer: every `is-enabled`/`cat` check passes
+        # while the running unit still carries the old (uncontained) settings. Refuse instead.
+        return [f"systemctl daemon-reload rc={rc} {out[-200:]}"]
+    return []
 
 
 # ── THE CONVERGER'S OWN UNIT (fix 5) ─────────────────────────────────────────────────────────────

@@ -64,6 +64,7 @@ cp "$REPO/templates/launchd/"*.plist "$FROOT/templates/launchd/" 2>/dev/null
 # over a log that arm could not write: an assertion that could not fail under any mutation of the code
 # it claimed to pin. With the stub present the arm runs, and T12's assertions are about the ARTIFACT.
 for f in install-harness-apply-timer.sh install-disk-reaper-timer.sh install-runner-autoscale-timer.sh \
+         install-runner-orphan-reaper.sh \
          install-conflict-rebase-timer.sh install-cell-timers.sh cell-self-pin.sh install-launchd.sh; do
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s $*" >>"$FX_INSTALL_LOG"\nexit 0\n' "$f" >"$FROOT/scripts/$f"
 done
@@ -600,6 +601,15 @@ assert_eq "$(row_field "$OUT" 'eldato-disk-reaper-cache' 3)" 'OK' \
     "T1 the cache row is graded on its own timer, not skipped"
 assert_contains "$(row_field "$OUT" 'eldato-disk-reaper-cache' 4)" 'cadence allows 2400s' \
     "T1 and it is graded on ITS OWN 2400s cadence (row_meta), never the 3600s default fallback (#4250)"
+# ⛔ THE RUNNER-ORPHAN REAPER SHIPPED AS AN `optional` ROW (#4428), and the two things that can go wrong
+# with a THIRD `row_meta` field are both observable on the row itself: (a) the class, because `optional`
+# is what stops the launcher arming it, and (b) the CADENCE, because the ref is the third pipe-separated
+# field and a two-field split leaves `1200|#4428` glued to the bound — a LATE that can never fire. Both
+# are read by FIELD (the TSV contract), so reverting either declaration reddens here.
+assert_eq "$(row_field "$OUT" 'eldato-runner-orphans' 2)" 'optional' \
+    "T1 the runner-orphan reaper is an OPTIONAL row (arming it is the dated decision on #4428)"
+assert_contains "$(row_field "$OUT" 'eldato-runner-orphans' 4)" 'cadence allows 1200s' \
+    "T1 and its 5-minute cadence bound survives the third row_meta field (the ref is split OFF, not glued to)"
 
 # ── T2: NON-VACUITY — remove one unit and --check must name it and exit non-zero ──────────────
 rm -f "$FX/units/system/eldato-harness-apply.timer" "$FX/units/system/eldato-harness-apply.service"
@@ -648,6 +658,7 @@ assert_contains "$INSTALLS" 'install-conflict-rebase-timer.sh' "T5 the conflict-
 assert_contains "$INSTALLS" 'install-cell-timers.sh' "T5 the cell-timers installer ran (watchdog + reminder)"
 assert_contains "$INSTALLS" 'install-drainer-timer.sh' "T5 the ai-drainer installer ran"
 assert_absent   "$INSTALLS" 'install-runner-autoscale-timer.sh' "T5 an OPTIONAL row is NEVER armed by the launcher (#2403 is a dated owner step)"
+assert_absent   "$INSTALLS" 'install-runner-orphan-reaper.sh' "T5 the second optional row is NEVER armed by the launcher either (#4428 is a dated owner step)"
 assert_absent   "$INSTALLS" 'cell-self-pin.sh' "T5 the exclusive pin-actor row is never installed by the launcher"
 
 # ── T6: --install VERIFIES after arming and still exits non-zero when a row did not come up ──
