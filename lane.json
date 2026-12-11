@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-2.kbg-fix-4428-1796982730-p1034091-ebb17023",
+  "_sha": "290e334f810ed787e8b75d239b2f9b54cbc034dc",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4428.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4428-runner-orphan-reaper"
+    },
+    {
+      "kind": "sha",
+      "value": "6efa0d5719445aed138c4680fa416f662b52d569"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/fix-4428"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 6206,
+  "ended_at": 1796988936,
+  "exit_code": 0,
+  "heartbeat_at": 1796988936,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-fix-4428-1796982730-p1034091-ebb17023",
+  "lease_until": 1797025536,
+  "pid": 1034091,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796982730,
+  "state": "DONE",
+  "tag": "fix-4428",
+  "worktree": "/home/cmux/worktrees/fix-4428"
+}
