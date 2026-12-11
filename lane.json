@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-1.kbg-ai-4416-1797012996-p2155971-a61815b8",
+  "_sha": "580b820558685c75e1fab522c87ba656413ab681",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/ai-4416.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4416-merge-one-spawn-gate"
+    },
+    {
+      "kind": "sha",
+      "value": "e32840510f84d1776ee557e3f39d8814270250e0"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/ai-4416"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3700,
+  "ended_at": 1797016696,
+  "exit_code": 143,
+  "heartbeat_at": 1797016696,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-ai-4416-1797012996-p2155971-a61815b8",
+  "lease_until": 1797020896,
+  "pid": 2155971,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797012996,
+  "state": "FAILED",
+  "tag": "ai-4416",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/ai-4416"
+}
