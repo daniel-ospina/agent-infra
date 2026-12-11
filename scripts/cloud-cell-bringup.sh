@@ -588,9 +588,29 @@ check_tools() {
 
 # ── network ─────────────────────────────────────────────────────────────────────
 check_network() {
-  local code
+  local code diag_sh diag_out diag_rc _c _line
   code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 https://github.com 2>/dev/null)"
   [ "$code" = "200" ] && ok "network: github.com 200" || die "cannot reach github.com (http=$code)"
+  # Advisory read-only DNS/resolver diagnostic (#4414, Track 4 of #2833) — runs AFTER curl
+  # succeeds and is strictly WARN-only so bring-up never breaks on macOS/stubbed environments.
+  if [ "${DOCTOR_DNS_DIAG:-on}" != "off" ]; then
+    diag_sh=""
+    for _c in "${BRINGUP_SELF_DIR:+$BRINGUP_SELF_DIR/lib/cell-dns-diag.sh}" \
+              "${AGENT_INFRA_PATH:+$AGENT_INFRA_PATH/scripts/lib/cell-dns-diag.sh}" \
+              "${CELL_HOME:-${HOME:-}}/.pi/agent/scripts/lib/cell-dns-diag.sh"; do
+      [ -n "$_c" ] && [ -r "$_c" ] && { diag_sh="$_c"; break; }
+    done
+    if [ -n "$diag_sh" ]; then
+      diag_out="$(bash "$diag_sh" 2>&1)"; diag_rc=$?
+      if [ "$diag_rc" -eq 0 ]; then
+        _line="$(awk 'NR==1{print; exit}' <<<"$diag_out")"
+        ok "network dns-diag: ${_line:-ok}"
+      else
+        _line="$(awk '/WARN/{print; exit}' <<<"$diag_out")"
+        warn "network dns-diag anomaly (rc=$diag_rc): ${_line:-see cell-dns-diag.sh}"
+      fi
+    fi
+  fi
 }
 
 # ── (2) provider key, verified by a REAL call ───────────────────────────────────
