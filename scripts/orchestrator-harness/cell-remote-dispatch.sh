@@ -1,0 +1,1004 @@
+#!/usr/bin/env bash
+# cell-remote-dispatch.sh — Cloud-cell-first remote worker & issue dispatch over `cmux vm exec` (#4066).
+#
+# Owner Ruling (2026-12-10, agent-infra#4066): check and dispatch to cmux cloud cells FIRST across
+# ALL worker roles (issue lanes, PR reviewers/mergers, PR fixers, sick-PR fixers). The local Mac is
+# strictly a last-resort fallback when every cloud cell is full/unavailable, and when both all cloud
+# cells and the local Mac are full/unavailable, dispatch refuses fail-closed.
+#
+# Sourcing contract: bash-3.2 compatible; no top-level side effects when sourced.
+# Requires `python3` stdlib (`json`, `base64`, `hashlib`, `os`, `sys`) on both Mac and target cells.
+
+CRD_CELL_REPO_ROOT="${CRD_CELL_REPO_ROOT:-${CAP_CELL_REPO_ROOT:-/home/cmux}}"
+CRD_EXEC_TIMEOUT="${CRD_EXEC_TIMEOUT:-30}"
+CRD_ALIVE_TIMEOUT="${CRD_ALIVE_TIMEOUT:-15}"
+CRD_REAP_TIMEOUT="${CRD_REAP_TIMEOUT:-20}"
+
+_crd_warn() {
+  printf '[cell-remote-dispatch] %s\n' "$*" >&2
+  [ -n "${LOG:-}" ] && printf '[cell-remote-dispatch] %s\n' "$*" >> "$LOG" 2>/dev/null || true
+}
+
+_crd_now() {
+  if declare -f cap_now >/dev/null 2>&1; then
+    cap_now
+    return $?
+  fi
+  date +%s 2>/dev/null || true
+}
+
+_crd_py() {
+  local pybin="${CAP_PYTHON_BIN:-}"
+  if [ -n "$pybin" ]; then
+    [ -x "$pybin" ] || return 1
+    printf '%s' "$pybin"; return 0
+  fi
+  command -v python3 2>/dev/null
+}
+
+# _crd_is_box_local <basename> -> rc 0 iff filename is strictly box-local (NEVER pre-cleared on remote,
+# NEVER pushed Mac->cell, NEVER pulled cell->Mac by Rule A or Rule B).
+_crd_is_box_local() {
+  case "${1:-}" in
+    worker-*|argv-*|run-*|env-*|wreap-*|mergeclaim-*|.mergeclaim-*|fixcount-*|conflictcount-*|spendcount-*|fixspend-*)
+      return 0 ;;
+    *)
+      return 1 ;;
+  esac
+}
+
+# _crd_pr_from_tag <worker-name> -> PR number (rc 0) or rc 1 if not a PR worker tag.
+_crd_pr_from_tag() {
+  local tag="${1:-}" pr=""
+  case "$tag" in
+    fix-*)    pr="${tag#fix-}" ;;
+    merge-*)  pr="${tag#merge-}" ;;
+    review-*) pr="${tag#review-}" ;;
+    *)        return 1 ;;
+  esac
+  case "$pr" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s' "$pr"
+  return 0
+}
+
+_crd_role_from_tag() {
+  case "${1:-}" in
+    fix-*)    printf 'fix' ;;
+    merge-*)  printf 'merge' ;;
+    review-*) printf 'review' ;;
+    *)        printf 'other' ;;
+  esac
+}
+
+# crd_cell_repo <slug> [local_repo] -> /home/cmux/<repo_name> (rc 1 if unresolvable/unsafe).
+crd_cell_repo() {
+  local slug="${1:-}" local_repo="${2:-}" rname="" root
+  root="${CRD_CELL_REPO_ROOT:-${CAP_CELL_REPO_ROOT:-/home/cmux}}"
+  rname="${slug##*/}"
+  case "$rname" in ''|.|..|*[!A-Za-z0-9._-]*) rname="" ;; esac
+  if [ -z "$rname" ] && [ -n "$local_repo" ]; then
+    rname="$(basename "$local_repo" 2>/dev/null || true)"
+    case "$rname" in ''|.|..|*[!A-Za-z0-9._-]*) rname="" ;; esac
+  fi
+  [ -n "$rname" ] || return 1
+  printf '%s/%s' "$root" "$rname"
+  return 0
+}
+
+# crd_vm_for_boxid <boxid> [vm_map] -> <vm_id> (rc 0) or rc 1 if absent/unmapped.
+crd_vm_for_boxid() {
+  local want="${1:-}" vm_map="${2:-${CAP_VM_MAP:-}}" lbl ip vid
+  [ -n "$want" ] && [ -n "$vm_map" ] || return 1
+  while read -r lbl ip vid; do
+    [ -n "${ip:-}" ] && [ -n "${vid:-}" ] && [ "$vid" != "-" ] || continue
+    if [ "$ip" = "$want" ]; then
+      printf '%s' "$vid"
+      return 0
+    fi
+  done <<EOF_VM
+$vm_map
+EOF_VM
+  return 1
+}
+
+# crd_label_for_boxid <boxid> [vm_map] -> <label> (rc 0) or fallback to boxid.
+crd_label_for_boxid() {
+  local want="${1:-}" vm_map="${2:-${CAP_VM_MAP:-}}" lbl ip vid
+  [ -n "$want" ] || return 1
+  while read -r lbl ip vid; do
+    [ -n "${ip:-}" ] || continue
+    if [ "$ip" = "$want" ]; then
+      printf '%s' "${lbl:-$want}"
+      return 0
+    fi
+  done <<EOF_LBL
+$vm_map
+EOF_LBL
+  printf '%s' "$want"
+  return 0
+}
+
+# crd_has_eligible_cell -> rc 0 iff cloud-cell-first is active AND at least one ranked eligible cell
+# resolves to a runnable vm_id in CAP_VM_MAP.
+crd_has_eligible_cell() {
+  [ "${CAP_CELL_FIRST:-1}" = "1" ] || return 1
+  [ "${CRD_ACTIVE:-0}" = "1" ] || return 1
+  [ -n "${CAP_ELIGIBLE_CELLS:-}" ] || return 1
+  local bid lpc disk host
+  while read -r bid lpc disk host; do
+    [ -n "${bid:-}" ] || continue
+    if crd_vm_for_boxid "$bid" >/dev/null 2>&1; then
+      return 0
+    fi
+  done <<EOF_EL
+$CAP_ELIGIBLE_CELLS
+EOF_EL
+  return 1
+}
+
+# _crd_exec_b64 <timeout_s> <vm_id> <script_text> -> stdout of remote bash, rc of bounded exec.
+# Encodes the script in base64 so no metacharacter in branch names, paths, or state payloads can ever
+# be interpreted by an intermediate shell, and runs with </dev/null so stdin-less RPC execs never hang.
+_crd_exec_b64() {
+  local to="${1:-30}" vid="${2:-}" script="${3:-}" pybin b64 exec_spec bin rc
+  [ -n "$vid" ] || return 1
+  pybin="$(_crd_py)" || return 1
+  b64="$(printf '%s' "$script" | "$pybin" -c 'import base64,sys; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode("ascii"))')" || return 1
+  local rdec="python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.argv[1]))' '$b64' | bash"
+  exec_spec="${CRD_CMUX_EXEC:-${CAP_CMUX_EXEC:-}}"
+  if [ -n "$exec_spec" ]; then
+    if declare -f cap_bounded >/dev/null 2>&1; then
+      # shellcheck disable=SC2086
+      cap_bounded "$to" $exec_spec "$vid" -- bash -c "$rdec" </dev/null
+      return $?
+    else
+      # shellcheck disable=SC2086
+      $exec_spec "$vid" -- bash -c "$rdec" </dev/null
+      return $?
+    fi
+  fi
+  if declare -f cap_cmux_bin >/dev/null 2>&1; then
+    bin="$(cap_cmux_bin 2>/dev/null)" || return 1
+  else
+    bin="$(command -v cmux 2>/dev/null)" || bin="/Applications/cmux.app/Contents/Resources/bin/cmux"
+    [ -x "$bin" ] || return 1
+  fi
+  if declare -f cap_bounded >/dev/null 2>&1; then
+    cap_bounded "$to" "$bin" vm exec "$vid" -- bash -c "$rdec" </dev/null
+    return $?
+  fi
+  "$bin" vm exec "$vid" -- bash -c "$rdec" </dev/null
+  return $?
+}
+
+# _crd_translate_cmd <raw_cmd> <local_o> <local_o_work> <local_cwd> <cell_o> <cell_repo> <pr>
+# Rewrites Mac harness script & argv paths to the target cell's paths without touching env values.
+_crd_translate_cmd() {
+  local pybin; pybin="$(_crd_py)" || return 1
+  "$pybin" - "$1" "$2" "$3" "$4" "$5" "$6" "$7" <<'PYEOF'
+import re, sys
+
+cmd, local_o, local_o_work, local_cwd, cell_o, cell_repo, pr = sys.argv[1:8]
+out = cmd
+
+# Rewrite --argv '<any>/argv-<pr>' to cell's argv path when pr is known.
+if pr:
+    out = re.sub(
+        r"--argv\s+(['\"]?)[^\s'\"]*/argv-" + re.escape(pr) + r"\1",
+        f"--argv '{cell_o}/state/argv-{pr}'",
+        out,
+    )
+
+# Rewrite known harness script paths (local_o_work, local_o, or any */fix-one.sh / */merge-one.sh).
+for base in [local_o_work, local_o]:
+    if base:
+        out = out.replace(base.rstrip("/") + "/", cell_o.rstrip("/") + "/")
+
+out = re.sub(
+    r"(['\"]?)[^\s'\"]*/(fix-one\.sh|merge-one\.sh)\1",
+    lambda m: f"'{cell_o.rstrip('/')}/{m.group(2)}'",
+    out,
+)
+
+if local_cwd:
+    out = out.replace(local_cwd.rstrip("/") + "/", cell_repo.rstrip("/") + "/")
+
+sys.stdout.write(out)
+PYEOF
+}
+
+# _crd_pack_pr_push <local_dir> <pr> <role> <rev_paid> <manifest_file> -> base64-encoded JSON map
+# Implements the push side of the 3-rule PR-scoped manifest-diff sync:
+#  - Matches *-$pr, *-$pr-*, *-$pr.* in <local_dir>.
+#  - Strictly excludes box-local files (worker-*, argv-*, run-*, env-*, wreap-*, mergeclaim-*,
+#    .mergeclaim-*, fixcount-*, conflictcount-*, spendcount-*, fixspend-*).
+#  - On role=fix, also excludes needsfix-$pr-*, fixgate-$pr-*, fixbail-$pr-* (so Mac's post-spawn
+#    consumption of needsfix and this-run refusal markers stay clean).
+#  - On 1st-attempt REV_PAID=1 review-$pr with no local reviewdisp-$pr, seeds remote reviewdisp-$pr
+#    with sentinel `_crd_paid 0\n` and records it in the manifest.
+_crd_pack_pr_push() {
+  local local_dir="$1" pr="$2" role="$3" rev_paid="$4" manifest_file="$5" pybin
+  pybin="$(_crd_py)" || return 1
+  "$pybin" - "$local_dir" "$pr" "$role" "$rev_paid" "$manifest_file" <<'PYEOF'
+import base64, hashlib, json, os, sys
+
+local_dir, pr, role, rev_paid, manifest_file = sys.argv[1:6]
+
+BOX_LOCAL_PREFIXES = (
+    "worker-", "argv-", "run-", "env-", "wreap-",
+    "mergeclaim-", ".mergeclaim-",
+    "fixcount-", "conflictcount-", "spendcount-", "fixspend-",
+)
+
+def is_box_local(name):
+    return name.startswith(BOX_LOCAL_PREFIXES)
+
+def matches_pr(name, pr_num):
+    if not name or "/" in name or name in (".", ".."):
+        return False
+    return (
+        name.endswith(f"-{pr_num}")
+        or f"-{pr_num}-" in name
+        or f"-{pr_num}." in name
+    )
+
+payload = {}
+manifest_lines = []
+
+if pr and os.path.isdir(local_dir):
+    for name in sorted(os.listdir(local_dir)):
+        if not matches_pr(name, pr):
+            continue
+        if is_box_local(name):
+            continue
+        if role == "fix" and (
+            name.startswith(f"needsfix-{pr}-")
+            or name.startswith(f"fixgate-{pr}-")
+            or name.startswith(f"fixbail-{pr}-")
+        ):
+            continue
+        full = os.path.join(local_dir, name)
+        if not os.path.isfile(full) or os.path.islink(full):
+            continue
+        with open(full, "rb") as fh:
+            data = fh.read()
+        sha = hashlib.sha256(data).hexdigest()
+        payload[name] = base64.b64encode(data).decode("ascii")
+        manifest_lines.append(f"{name} {sha}")
+
+if pr and role == "review" and rev_paid == "1":
+    rd_name = f"reviewdisp-{pr}"
+    if rd_name not in payload:
+        sentinel = b"_crd_paid 0\n"
+        sha = hashlib.sha256(sentinel).hexdigest()
+        payload[rd_name] = base64.b64encode(sentinel).decode("ascii")
+        manifest_lines.append(f"{rd_name} {sha}")
+        manifest_lines.sort()
+
+with open(manifest_file, "w", encoding="utf-8") as mf:
+    if manifest_lines:
+        mf.write("\n".join(manifest_lines) + "\n")
+
+encoded = base64.b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8")).decode("ascii")
+sys.stdout.write(encoded)
+PYEOF
+}
+
+# crd_wt_spawn <name> <cwd> <command...>
+# Contract with worker-terminal.sh (`WT_REMOTE_DISPATCH_FN`):
+#   rc 0 -> worker spawned on an eligible cloud cell (record + manifest written locally).
+#   rc 2 -> no eligible cloud cell or all eligible cells failed (caller must check WT_LOCAL_FALLBACK_OK_FN).
+#   rc 1 -> invalid call / hard refusal (do NOT fall back locally).
+crd_wt_spawn() {
+  local name="${1:-}" cwd="${2:-}" cmd dir pr role rev_paid=0
+  local local_o local_o_work cell_root cell_o local_repo="" or_slug="" pr_line="" br_line="" cell_repo=""
+  local argv_b64="" push_b64="" rcmd="" rcmd_b64="" tmp_manifest pybin now
+  local bid lpc disk host vid label rscript out rc
+  [ "$#" -ge 3 ] || return 1
+  shift 2; cmd="$*"
+  case "$name" in ''|*[!A-Za-z0-9-]*) return 1 ;; esac
+  crd_has_eligible_cell || return 2
+  pybin="$(_crd_py)" || return 2
+
+  dir="${WT_DIR:-${O:-$HOME/orchestrator}/state}"
+  mkdir -p "$dir" 2>/dev/null || return 1
+  local_o="${O:-$HOME/orchestrator}"
+  local_o_work="${O_WORK:-$local_o}"
+  cell_root="${CRD_CELL_REPO_ROOT:-${CAP_CELL_REPO_ROOT:-/home/cmux}}"
+  cell_o="${CRD_CELL_O:-$cell_root/orchestrator}"
+
+  pr="$(_crd_pr_from_tag "$name" 2>/dev/null)" || pr=""
+  role="$(_crd_role_from_tag "$name")"
+  case "$cmd" in *REV_PAID=1*) rev_paid=1 ;; esac
+
+  # Resolve cell repo path & prepare translated argv-$pr (if present).
+  if [ -n "$pr" ] && [ -f "$dir/argv-$pr" ]; then
+    {
+      IFS= read -r local_repo || true
+      IFS= read -r or_slug || true
+      IFS= read -r pr_line || true
+      IFS= read -r br_line || true
+    } < "$dir/argv-$pr"
+    cell_repo="$(crd_cell_repo "${or_slug:-${OR:-}}" "${local_repo:-$cwd}")" || return 2
+    argv_b64="$(printf '%s\n%s\n%s\n%s\n' "$cell_repo" "$or_slug" "$pr_line" "$br_line" | "$pybin" -c 'import base64,sys; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode("ascii"))')" || return 2
+  else
+    cell_repo="$(crd_cell_repo "${OR:-}" "$cwd")" || return 2
+  fi
+
+  rcmd="$(_crd_translate_cmd "$cmd" "$local_o" "$local_o_work" "$cwd" "$cell_o" "$cell_repo" "$pr")" || return 2
+  rcmd_b64="$(printf '%s' "$rcmd" | "$pybin" -c 'import base64,sys; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode("ascii"))')" || return 2
+
+  tmp_manifest="$dir/.worker-$name.manifest.tmp.$$"
+  : > "$tmp_manifest" 2>/dev/null || return 1
+  if [ -n "$pr" ]; then
+    push_b64="$(_crd_pack_pr_push "$dir" "$pr" "$role" "$rev_paid" "$tmp_manifest")" || { rm -f "$tmp_manifest" 2>/dev/null; return 2; }
+  else
+    push_b64="e30=" # "{}"
+  fi
+
+  while read -r bid lpc disk host; do
+    [ -n "${bid:-}" ] || continue
+    vid="$(crd_vm_for_boxid "$bid" 2>/dev/null)" || continue
+    label="$(crd_label_for_boxid "$bid" 2>/dev/null)" || label="$bid"
+
+    IFS='' read -r -d '' rscript <<EOF_RS || true
+set -u
+CELL_ROOT='$cell_root'
+CELL_O='$cell_o'
+CELL_REPO='$cell_repo'
+WNAME='$name'
+PR_NUM='$pr'
+ARGV_B64='$argv_b64'
+PUSH_B64='$push_b64'
+RCMD_B64='$rcmd_b64'
+
+[ -d "\$CELL_REPO" ] || { echo 'CRD_ERR=no-cell-repo'; exit 91; }
+[ -f "\$CELL_O/worker-terminal.sh" ] || { echo 'CRD_ERR=no-worker-terminal'; exit 92; }
+mkdir -p "\$CELL_O/state" "\$CELL_O/logs" 2>/dev/null || { echo 'CRD_ERR=no-state-dir'; exit 93; }
+
+python3 - "\$CELL_O/state" "\$PR_NUM" "\$PUSH_B64" "\$ARGV_B64" <<'PYPUSH' || { echo 'CRD_ERR=state-sync'; exit 94; }
+import base64, json, os, sys
+
+state_dir, pr_num, push_b64, argv_b64 = sys.argv[1:5]
+BOX_LOCAL_PREFIXES = (
+    "worker-", "argv-", "run-", "env-", "wreap-",
+    "mergeclaim-", ".mergeclaim-",
+    "fixcount-", "conflictcount-", "spendcount-", "fixspend-",
+)
+
+def is_box_local(n):
+    return n.startswith(BOX_LOCAL_PREFIXES)
+
+def matches_pr(n, p):
+    if not n or "/" in n or n in (".", ".."):
+        return False
+    return n.endswith(f"-{p}") or f"-{p}-" in n or f"-{p}." in n
+
+if pr_num:
+    for fn in list(os.listdir(state_dir)):
+        if matches_pr(fn, pr_num) and not is_box_local(fn):
+            fp = os.path.join(state_dir, fn)
+            if os.path.isfile(fp) or os.path.islink(fp):
+                try:
+                    os.unlink(fp)
+                except OSError:
+                    pass
+    data = json.loads(base64.b64decode(push_b64).decode("utf-8"))
+    for fn, b64val in data.items():
+        if not matches_pr(fn, pr_num) or is_box_local(fn):
+            continue
+        tmp = os.path.join(state_dir, f".crd-tmp-{os.getpid()}-{fn}")
+        dst = os.path.join(state_dir, fn)
+        with open(tmp, "wb") as fh:
+            fh.write(base64.b64decode(b64val))
+        os.replace(tmp, dst)
+    if argv_b64:
+        tmp = os.path.join(state_dir, f".crd-tmp-{os.getpid()}-argv-{pr_num}")
+        dst = os.path.join(state_dir, f"argv-{pr_num}")
+        with open(tmp, "wb") as fh:
+            fh.write(base64.b64decode(argv_b64))
+        os.replace(tmp, dst)
+PYPUSH
+
+RCMD="\$(python3 -c 'import base64,sys; sys.stdout.write(base64.b64decode(sys.argv[1]).decode("utf-8"))' "\$RCMD_B64")"
+export HOME="\$CELL_ROOT"
+export O="\$CELL_O"
+export O_WORK="\$CELL_O"
+export WT_DIR="\$CELL_O/state"
+export WT_FORCE_TMUX=1
+export WT_REMOTE_DISPATCH_FN=""
+export WT_LOCAL_FALLBACK_OK_FN=""
+# shellcheck source=/dev/null
+. "\$CELL_O/worker-terminal.sh" || { echo 'CRD_ERR=source-wt'; exit 95; }
+if wt_spawn "\$WNAME" "\$CELL_REPO" "\$RCMD"; then
+  echo 'CRD_SPAWN_OK=1'
+  exit 0
+fi
+echo 'CRD_ERR=wt-spawn-failed'
+exit 1
+EOF_RS
+    out="$(_crd_exec_b64 "${CRD_EXEC_TIMEOUT:-30}" "$vid" "$rscript" 2>&1)"; rc=$?
+    if [ "$rc" -eq 0 ] && grep -qx 'CRD_SPAWN_OK=1' <<<"$out"; then
+      now="$(_crd_now)"
+      case "$now" in ''|*[!0-9]*) now=0 ;; esac
+      {
+        printf 'kind=remote-cell\n'
+        printf 'vm=%s\n' "$vid"
+        printf 'boxid=%s\n' "$bid"
+        printf 'label=%s\n' "$label"
+        printf 'remote_name=%s\n' "$name"
+        printf 'remote_o=%s\n' "$cell_o"
+        printf 'pr=%s\n' "$pr"
+        printf 'role=%s\n' "$role"
+        printf 'rev_paid=%s\n' "$rev_paid"
+        printf 'created=%s\n' "$now"
+      } > "$dir/worker-$name.tmp.$$" && mv "$dir/worker-$name.tmp.$$" "$dir/worker-$name"
+      if [ -n "$pr" ]; then
+        mv "$tmp_manifest" "$dir/worker-$name.manifest" 2>/dev/null || rm -f "$tmp_manifest" 2>/dev/null || true
+      else
+        rm -f "$tmp_manifest" 2>/dev/null || true
+      fi
+      declare -f wt_forget >/dev/null 2>&1 && wt_forget
+      _crd_warn "SPAWNED $name remotely on $label ($vid, boxid=$bid, repo=$cell_repo)"
+      return 0
+    fi
+    _crd_warn "remote spawn of $name on $label ($vid) failed (rc=$rc); trying next eligible cell"
+  done <<EOF_CELLS
+$CAP_ELIGIBLE_CELLS
+EOF_CELLS
+
+  rm -f "$tmp_manifest" 2>/dev/null || true
+  return 2
+}
+
+# crd_remote_alive_table <vm_id> <worker_names_space_separated>
+# Executes ONE bounded remote tmux query for <vm_id> and prints `<name>\talive` or `<name>\tdead`
+# for each worker name. Returns non-zero if the VM or tmux server is unreadable (caller MUST treat
+# all workers on that VM as `unknown`, fail-closed).
+crd_remote_alive_table() {
+  local vid="${1:-}" names_str="${2:-}" cell_root rscript out rc live_list="" ln w
+  [ -n "$vid" ] || return 1
+  cell_root="${CRD_CELL_REPO_ROOT:-${CAP_CELL_REPO_ROOT:-/home/cmux}}"
+  IFS='' read -r -d '' rscript <<EOF_AL || true
+export HOME='$cell_root'
+if ! command -v tmux >/dev/null 2>&1; then
+  echo 'CRD_TMUX_ERR=no-tmux'
+  exit 2
+fi
+_out="\$(tmux list-sessions -F '#{session_name}' 2>&1)"; _rc=\$?
+if [ "\$_rc" -eq 0 ]; then
+  echo 'CRD_TMUX_OK=1'
+  printf '%s\n' "\$_out"
+  echo 'CRD_TMUX_END=1'
+  exit 0
+fi
+case "\$_out" in
+  *'no server running'*|*'no current client'*|*'find session'*)
+    echo 'CRD_TMUX_OK=1'
+    echo 'CRD_TMUX_END=1'
+    exit 0 ;;
+  *)
+    echo "CRD_TMUX_ERR=\$_out"
+    exit 3 ;;
+esac
+EOF_AL
+  out="$(_crd_exec_b64 "${CRD_ALIVE_TIMEOUT:-15}" "$vid" "$rscript" 2>/dev/null)"; rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  grep -qx 'CRD_TMUX_OK=1' <<<"$out" || return 1
+  grep -qx 'CRD_TMUX_END=1' <<<"$out" || return 1
+  while IFS= read -r ln; do
+    case "$ln" in
+      CRD_TMUX_OK=1|CRD_TMUX_END=1|'') continue ;;
+      *) live_list="${live_list}${ln}
+" ;;
+    esac
+  done <<EOF_OUT
+$out
+EOF_OUT
+  for w in $names_str; do
+    [ -n "$w" ] || continue
+    if grep -qx -- "$w" <<<"$live_list"; then
+      printf '%s\talive\n' "$w"
+    else
+      printf '%s\tdead\n' "$w"
+    fi
+  done
+  return 0
+}
+
+# crd_remote_close <vm_id> <remote_name> -> rc 0 ONLY when remote tmux session is proven dead.
+crd_remote_close() {
+  local vid="${1:-}" rname="${2:-}" cell_root rscript out rc
+  [ -n "$vid" ] && [ -n "$rname" ] || return 1
+  case "$rname" in *[!A-Za-z0-9-]*) return 1 ;; esac
+  cell_root="${CRD_CELL_REPO_ROOT:-${CAP_CELL_REPO_ROOT:-/home/cmux}}"
+  IFS='' read -r -d '' rscript <<EOF_CL || true
+export HOME='$cell_root'
+command -v tmux >/dev/null 2>&1 || exit 2
+_pid="\$(tmux list-panes -t '=$rname' -F '#{pane_pid}' 2>/dev/null | head -1)"
+tmux kill-session -t '=$rname' 2>/dev/null || true
+if [ -n "\$_pid" ]; then
+  kill -TERM "\$_pid" 2>/dev/null || true
+  sleep 1
+  kill -KILL "\$_pid" 2>/dev/null || true
+fi
+_chk="\$(tmux has-session -t '=$rname' 2>&1)"; _crc=\$?
+if [ "\$_crc" -eq 0 ]; then
+  echo 'CRD_CLOSED=0'
+  exit 1
+fi
+case "\$_chk" in
+  *'find session'*|*'no server running'*|*'no current client'*|*'session not found'*)
+    echo 'CRD_CLOSED=1'
+    exit 0 ;;
+  *)
+    echo "CRD_CLOSE_UNKNOWN=\$_chk"
+    exit 3 ;;
+esac
+EOF_CL
+  out="$(_crd_exec_b64 "${CRD_EXEC_TIMEOUT:-30}" "$vid" "$rscript" 2>/dev/null)"; rc=$?
+  [ "$rc" -eq 0 ] && grep -qx 'CRD_CLOSED=1' <<<"$out"
+}
+
+# _crd_apply_reap_diff <local_dir> <manifest_file> <pr> <role> <rev_paid> <pull_b64>
+# Implements the 3-rule manifest diff on Mac after a remote-cell PR worker finishes:
+#   Rule A (created or modified on remote, non-box-local):
+#     - fixgate-$PR-$HEAD on fix-*: ONE local refund via Mac spendcount-$PR-$HEAD (preserving
+#       conflictcount vs fixcount attribution, mirroring fix-one.sh:159-176) + copy to Mac.
+#     - merged-$PR.done: copy to Mac + touch local mtime (mp_recent_land()).
+#     - reviewdisp-$PR on REV_PAID=1 review-*: preserve Mac post-spawn count (do not overwrite).
+#     - all other non-box-local files: copy to Mac atomically.
+#   Rule B (present in manifest, now absent on remote, non-box-local):
+#     - delete on Mac EXCEPT additive parked-$PR / parkreason-$PR / parkorigin-$PR.
+#   Rule C (present in manifest with identical sha256):
+#     - do nothing on Mac.
+_crd_apply_reap_diff() {
+  local local_dir="$1" manifest_file="$2" pr="$3" role="$4" rev_paid="$5" pull_b64="$6" pybin
+  pybin="$(_crd_py)" || return 1
+  "$pybin" - "$local_dir" "$manifest_file" "$pr" "$role" "$rev_paid" "$pull_b64" <<'PYEOF'
+import base64, json, os, sys, time
+
+local_dir, manifest_file, pr, role, rev_paid, pull_b64 = sys.argv[1:7]
+
+BOX_LOCAL_PREFIXES = (
+    "worker-", "argv-", "run-", "env-", "wreap-",
+    "mergeclaim-", ".mergeclaim-",
+    "fixcount-", "conflictcount-", "spendcount-", "fixspend-",
+)
+ADDITIVE_PARK_NAMES = {f"parked-{pr}", f"parkreason-{pr}", f"parkorigin-{pr}"}
+
+def is_box_local(n):
+    return n.startswith(BOX_LOCAL_PREFIXES)
+
+def matches_pr(n, p):
+    if not n or "/" in n or n in (".", ".."):
+        return False
+    return n.endswith(f"-{p}") or f"-{p}-" in n or f"-{p}." in n
+
+manifest = {}
+if manifest_file and os.path.isfile(manifest_file):
+    with open(manifest_file, "r", encoding="utf-8") as mf:
+        for line in mf:
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split(None, 1)
+            if len(parts) == 2:
+                manifest[parts[0]] = parts[1]
+
+remote = json.loads(base64.b64decode(pull_b64).decode("utf-8"))
+
+# Rule A & C: iterate remote files
+for fn, info in sorted(remote.items()):
+    if not matches_pr(fn, pr) or is_box_local(fn):
+        continue
+    r_sha = info.get("sha", "")
+    r_b64 = info.get("b64", "")
+    # Rule C: unchanged relative to manifest -> do nothing
+    if fn in manifest and manifest[fn] == r_sha:
+        continue
+    # Rule A: created or modified on remote
+    if role == "review" and rev_paid == "1" and fn == f"reviewdisp-{pr}":
+        # Mac is single-writer for REV_PAID=1 post-spawn count; preserve Mac's counter.
+        continue
+    raw_bytes = base64.b64decode(r_b64)
+    dst = os.path.join(local_dir, fn)
+    tmp = os.path.join(local_dir, f".crd-pull-{os.getpid()}-{fn}")
+    with open(tmp, "wb") as fh:
+        fh.write(raw_bytes)
+    os.replace(tmp, dst)
+    if fn == f"merged-{pr}.done":
+        now = time.time()
+        os.utime(dst, (now, now))
+    if role == "fix" and fn.startswith(f"fixgate-{pr}-"):
+        head = fn[len(f"fixgate-{pr}-"):]
+        budget = "fixcount"
+        sc_path = os.path.join(local_dir, f"spendcount-{pr}-{head}") if head else ""
+        if sc_path and os.path.isfile(sc_path):
+            try:
+                with open(sc_path, "r", encoding="utf-8") as sf:
+                    val = sf.readline().strip()
+                if val in ("fixcount", "conflictcount"):
+                    budget = val
+            except OSError:
+                pass
+            try:
+                os.unlink(sc_path)
+            except OSError:
+                pass
+        cf_path = os.path.join(local_dir, f"{budget}-{pr}")
+        if os.path.isfile(cf_path):
+            try:
+                with open(cf_path, "r", encoding="utf-8") as cf:
+                    cur = cf.read().strip()
+                if cur.isdigit() and int(cur) > 0:
+                    with open(cf_path, "w", encoding="utf-8") as cf:
+                        cf.write(f"{int(cur) - 1}\n")
+            except OSError:
+                pass
+
+# Rule B: present in manifest, now deleted on remote -> delete on Mac (except additive park files)
+for fn in sorted(manifest.keys()):
+    if fn in remote:
+        continue
+    if not matches_pr(fn, pr) or is_box_local(fn):
+        continue
+    if fn in ADDITIVE_PARK_NAMES:
+        continue
+    dst = os.path.join(local_dir, fn)
+    if os.path.isfile(dst) or os.path.islink(dst):
+        try:
+            os.unlink(dst)
+        except OSError:
+            pass
+PYEOF
+}
+
+# crd_reap_finished_workers — invoked explicitly BEFORE reap_stale_workers in orch-loop.sh.
+# Finds confirmed-dead `kind=remote-cell` workers (using one batched query per unique VM via wt_table
+# or crd_remote_alive_table), pulls & applies the 3-rule manifest diff for PR workers, and removes
+# the dead record + manifest. Requires NO local $O/logs/ files. Fail-closed on unreachable VMs.
+crd_reap_finished_workers() {
+  local dir f name kind vm rname remote_o pr role rev_paid tbl st rscript out rc pull_b64 cell_root
+  dir="${WT_DIR:-${O:-$HOME/orchestrator}/state}"
+  [ -d "$dir" ] || return 0
+
+  # Fast check: any remote-cell worker records at all?
+  local has_rc=0
+  for f in "$dir"/worker-*; do
+    [ -f "$f" ] || continue
+    case "${f##*/worker-}" in *[!A-Za-z0-9-]*) continue ;; esac
+    if grep -qx 'kind=remote-cell' "$f" 2>/dev/null; then has_rc=1; break; fi
+  done
+  [ "$has_rc" -eq 1 ] || return 0
+
+  if declare -f wt_table >/dev/null 2>&1; then
+    declare -f wt_forget >/dev/null 2>&1 && wt_forget
+    tbl="$(wt_table 2>/dev/null)" || tbl=""
+  else
+    tbl=""
+  fi
+  cell_root="${CRD_CELL_REPO_ROOT:-${CAP_CELL_REPO_ROOT:-/home/cmux}}"
+
+  for f in "$dir"/worker-*; do
+    [ -f "$f" ] || continue
+    name="${f##*/worker-}"
+    case "$name" in ''|*[!A-Za-z0-9-]*) continue ;; esac
+    kind="$(sed -n 's/^kind=//p' "$f" 2>/dev/null | head -1)"
+    [ "$kind" = "remote-cell" ] || continue
+    vm="$(sed -n 's/^vm=//p' "$f" 2>/dev/null | head -1)"
+    rname="$(sed -n 's/^remote_name=//p' "$f" 2>/dev/null | head -1)"
+    [ -n "$rname" ] || rname="$name"
+    remote_o="$(sed -n 's/^remote_o=//p' "$f" 2>/dev/null | head -1)"
+    [ -n "$remote_o" ] || remote_o="${CRD_CELL_O:-$cell_root/orchestrator}"
+    pr="$(sed -n 's/^pr=//p' "$f" 2>/dev/null | head -1)"
+    role="$(sed -n 's/^role=//p' "$f" 2>/dev/null | head -1)"
+    rev_paid="$(sed -n 's/^rev_paid=//p' "$f" 2>/dev/null | head -1)"
+
+    st=""
+    if [ -n "$tbl" ]; then
+      st="$(awk -F'\t' -v n="$name" '$1==n{print $2; exit}' <<<"$tbl")"
+    elif [ -n "$vm" ]; then
+      st="$(crd_remote_alive_table "$vm" "$rname" 2>/dev/null | awk -F'\t' -v n="$rname" '$1==n{print $2; exit}')" || st="unknown"
+    fi
+    # Only reap when CONFIRMED dead. `alive`, `unknown`, or empty stay untouched (fail-closed).
+    [ "$st" = "dead" ] || continue
+
+    if [ -n "$pr" ]; then
+      [ -n "$vm" ] || continue
+      IFS='' read -r -d '' rscript <<EOF_PL || true
+export HOME='$cell_root'
+python3 - '$remote_o/state' '$pr' <<'PYPULL'
+import base64, hashlib, json, os, sys
+
+state_dir, pr_num = sys.argv[1:3]
+BOX_LOCAL_PREFIXES = (
+    "worker-", "argv-", "run-", "env-", "wreap-",
+    "mergeclaim-", ".mergeclaim-",
+    "fixcount-", "conflictcount-", "spendcount-", "fixspend-",
+)
+
+def is_box_local(n):
+    return n.startswith(BOX_LOCAL_PREFIXES)
+
+def matches_pr(n, p):
+    if not n or "/" in n or n in (".", ".."):
+        return False
+    return n.endswith(f"-{p}") or f"-{p}-" in n or f"-{p}." in n
+
+out = {}
+if os.path.isdir(state_dir):
+    for fn in sorted(os.listdir(state_dir)):
+        if not matches_pr(fn, pr_num) or is_box_local(fn):
+            continue
+        fp = os.path.join(state_dir, fn)
+        if not os.path.isfile(fp) or os.path.islink(fp):
+            continue
+        with open(fp, "rb") as fh:
+            data = fh.read()
+        out[fn] = {
+            "sha": hashlib.sha256(data).hexdigest(),
+            "b64": base64.b64encode(data).decode("ascii"),
+        }
+
+enc = base64.b64encode(json.dumps(out, separators=(",", ":")).encode("utf-8")).decode("ascii")
+print("CRD_PULL_JSON=" + enc)
+PYPULL
+EOF_PL
+      out="$(_crd_exec_b64 "${CRD_REAP_TIMEOUT:-20}" "$vm" "$rscript" 2>/dev/null)"; rc=$?
+      pull_b64=""
+      if [ "$rc" -eq 0 ]; then
+        pull_b64="$(sed -n 's/^CRD_PULL_JSON=//p' <<<"$out" | head -1)"
+      fi
+      if [ -z "$pull_b64" ]; then
+        _crd_warn "reap deferred for $name on $vm: could not pull remote PR state (rc=$rc); keeping record"
+        continue
+      fi
+      if ! _crd_apply_reap_diff "$dir" "$dir/worker-$name.manifest" "$pr" "$role" "${rev_paid:-0}" "$pull_b64"; then
+        _crd_warn "reap deferred for $name on $vm: failed applying PR state diff; keeping record"
+        continue
+      fi
+    fi
+
+    rm -f "$f" "$dir/worker-$name.manifest" "$dir/env-$name.sh" "$dir/run-$name.sh" 2>/dev/null || true
+    declare -f wt_forget >/dev/null 2>&1 && wt_forget
+    _crd_warn "reaped finished remote worker $name (vm=$vm${pr:+, pr=#$pr})"
+  done
+  return 0
+}
+
+# _crd_drop_local_dispatched_rows <local_o> <issue_ids...>
+_crd_drop_local_dispatched_rows() {
+  local local_o="${1:-}" df tmp; shift 2>/dev/null || true
+  [ -n "$local_o" ] && [ "$#" -gt 0 ] || return 0
+  df="$local_o/dispatched.txt"
+  [ -f "$df" ] || return 0
+  tmp="$df.crd.$$"
+  local pybin; pybin="$(_crd_py)" || return 1
+  "$pybin" - "$df" "$tmp" "$@" <<'PYEOF' && mv "$tmp" "$df" || rm -f "$tmp" 2>/dev/null
+import sys
+df, tmp = sys.argv[1], sys.argv[2]
+drop = set(sys.argv[3:])
+with open(df, "r", encoding="utf-8") as fh:
+    lines = fh.readlines()
+kept = []
+for ln in lines:
+    tok = ln.strip().split()[0] if ln.strip() else ""
+    if tok in drop:
+        continue
+    kept.append(ln)
+with open(tmp, "w", encoding="utf-8") as out:
+    out.writelines(kept)
+PYEOF
+}
+
+# _crd_release_local_claims <local_o> <local_repo> <issue_ids...>
+_crd_release_local_claims() {
+  local local_o="${1:-}" local_repo="${2:-}" iss; shift 2 2>/dev/null || true
+  for iss in "$@"; do
+    case "${iss:-}" in ''|*[!0-9]*) continue ;; esac
+    if declare -f claim_issue_release_record >/dev/null 2>&1; then
+      claim_issue_release_record "$local_o" "$local_repo" "$iss" >/dev/null 2>&1 || true
+    fi
+    rm -f "$local_o/state/issueclaim-$iss" 2>/dev/null || true
+  done
+}
+
+# crd_dispatch_issues <local_repo> <slug> <issue_ids...>
+# Dispatches an issue batch to the highest-ranked eligible cloud cell via `dispatch-merge.sh`.
+# Enforces the 4-outcome sentinel contract (`CRD_DM_RAN=1`, `CRD_DM_EXIT=<rc>`):
+#   1. `CRD_DM_RAN` absent (pre-exec / transport failure before dispatch-merge.sh started):
+#      fail over to next eligible cell; if all fail, fall back to local dispatch-merge.sh ONLY when
+#      the local fallback predicate returns 0, else release claims + drop Mac dispatched.txt rows + rc 1.
+#   2. `CRD_DM_RAN=1` and `CRD_DM_EXIT` in {3, 72, 78}:
+#      STOP (no failover/fallback), run idempotent fenced claim_issue_release_record on Mac for every
+#      batch ID, drop batch IDs from Mac dispatched.txt, return exact 3/72/78.
+#   3. `CRD_DM_RAN=1` and `CRD_DM_EXIT` in {0, 1}:
+#      STOP (no failover/fallback), sync .dispatched-ids, mirror ONLY batch IDs remote actually
+#      dropped from remote dispatched.txt onto Mac dispatched.txt + clean their Mac issueclaim-$ISS,
+#      return exact 0/1.
+#   4. `CRD_DM_RAN=1` and `CRD_DM_EXIT` absent (timeout 124 / transport drop 255 / signal 137/143):
+#      STOP (no failover/fallback) AND KEEP all claims and Mac dispatched.txt rows (fail-safe: never
+#      duplicate a potentially live remote lane).
+crd_dispatch_issues() {
+  local local_repo="${1:-}" slug="${2:-}"; shift 2 2>/dev/null || return 1
+  [ "$#" -gt 0 ] || return 0
+  local local_o="${O:-$HOME/orchestrator}"
+  local cell_root="${CRD_CELL_REPO_ROOT:-${CAP_CELL_REPO_ROOT:-/home/cmux}}"
+  local cell_o="${CRD_CELL_O:-$cell_root/orchestrator}"
+  local cell_repo pybin claims_b64 to_s ids_str="" iss
+  local bid lpc disk host vid label rscript out exec_rc dm_ran dm_exit ids_present ids_b64 dropped_ids
+  local fb_fn="${CRD_ISSUE_LOCAL_FALLBACK_OK_FN:-${WT_LOCAL_FALLBACK_OK_FN:-}}"
+
+  for iss in "$@"; do
+    case "$iss" in ''|*[!0-9]*) continue ;; esac
+    ids_str="${ids_str}${ids_str:+ }$iss"
+  done
+  [ -n "$ids_str" ] || return 0
+
+  pybin="$(_crd_py)" || return 1
+  cell_repo="$(crd_cell_repo "$slug" "$local_repo")" || cell_repo=""
+  to_s="${CRD_DISPATCH_TIMEOUT:-$(( 60 * $# + 60 ))}"
+
+  # Pack Mac issueclaim-<ISS> files (forwarding CLAIM_COMMIT) for the batch.
+  claims_b64="$("$pybin" - "$local_o/state" "$@" <<'PYCL'
+import base64, json, os, sys
+sdir = sys.argv[1]
+out = {}
+for iss in sys.argv[2:]:
+    p = os.path.join(sdir, f"issueclaim-{iss}")
+    if os.path.isfile(p):
+        with open(p, "rb") as fh:
+            out[iss] = base64.b64encode(fh.read()).decode("ascii")
+sys.stdout.write(base64.b64encode(json.dumps(out, separators=(",", ":")).encode("utf-8")).decode("ascii"))
+PYCL
+)" || claims_b64="e30="
+
+  if [ -n "$cell_repo" ] && crd_has_eligible_cell; then
+    while read -r bid lpc disk host; do
+      [ -n "${bid:-}" ] || continue
+      vid="$(crd_vm_for_boxid "$bid" 2>/dev/null)" || continue
+      label="$(crd_label_for_boxid "$bid" 2>/dev/null)" || label="$bid"
+
+      IFS='' read -r -d '' rscript <<EOF_DM || true
+CELL_ROOT='$cell_root'
+CELL_O='$cell_o'
+CELL_REPO='$cell_repo'
+SLUG='$slug'
+CLAIMS_B64='$claims_b64'
+IDS='$ids_str'
+
+[ -d "\$CELL_REPO" ] || { echo 'CRD_PREEXEC_ERR=no-cell-repo'; exit 97; }
+[ -f "\$CELL_O/dispatch-merge.sh" ] || { echo 'CRD_PREEXEC_ERR=no-dispatch-merge'; exit 97; }
+mkdir -p "\$CELL_O/state" "\$CELL_O/logs" 2>/dev/null || { echo 'CRD_PREEXEC_ERR=no-state-dir'; exit 97; }
+
+python3 - "\$CELL_O" "\$CLAIMS_B64" \$IDS <<'PYSEED' || { echo 'CRD_PREEXEC_ERR=seed-failed'; exit 97; }
+import base64, json, os, sys
+cell_o, claims_b64 = sys.argv[1], sys.argv[2]
+ids = sys.argv[3:]
+sdir = os.path.join(cell_o, "state")
+claims = json.loads(base64.b64decode(claims_b64).decode("utf-8"))
+for iss, b64val in claims.items():
+    p = os.path.join(sdir, f"issueclaim-{iss}")
+    with open(p, "wb") as fh:
+        fh.write(base64.b64decode(b64val))
+df = os.path.join(cell_o, "dispatched.txt")
+existing = set()
+if os.path.isfile(df):
+    with open(df, "r", encoding="utf-8") as fh:
+        for ln in fh:
+            tok = ln.strip().split()[0] if ln.strip() else ""
+            if tok:
+                existing.add(tok)
+with open(df, "a", encoding="utf-8") as fh:
+    for iss in ids:
+        if iss not in existing:
+            fh.write(f"{iss}\n")
+PYSEED
+
+rm -f "\$CELL_O/.dispatched-ids" 2>/dev/null || true
+export HOME="\$CELL_ROOT"
+export O="\$CELL_O"
+export O_WORK="\$CELL_O"
+export WT_DIR="\$CELL_O/state"
+export WT_FORCE_TMUX=1
+export WT_REMOTE_DISPATCH_FN=""
+export WT_LOCAL_FALLBACK_OK_FN=""
+
+echo 'CRD_DM_RAN=1'
+_dm_rc=0
+# shellcheck disable=SC2086
+bash "\$CELL_O/dispatch-merge.sh" "\$CELL_REPO" "\$SLUG" \$IDS 2>&1 || _dm_rc=\$?
+echo "CRD_DM_EXIT=\$_dm_rc"
+
+if [ -f "\$CELL_O/.dispatched-ids" ]; then
+  echo 'CRD_DM_IDS_PRESENT=1'
+  _ib64="\$(python3 -c 'import base64,sys; sys.stdout.write(base64.b64encode(open(sys.argv[1],"rb").read()).decode("ascii"))' "\$CELL_O/.dispatched-ids" 2>/dev/null || true)"
+  echo "CRD_DM_IDS_B64=\$_ib64"
+fi
+
+_dropped="\$(python3 - "\$CELL_O/dispatched.txt" \$IDS <<'PYDR'
+import os, sys
+df = sys.argv[1]
+ids = sys.argv[2:]
+present = set()
+if os.path.isfile(df):
+    with open(df, "r", encoding="utf-8") as fh:
+        for ln in fh:
+            tok = ln.strip().split()[0] if ln.strip() else ""
+            if tok:
+                present.add(tok)
+print(" ".join(i for i in ids if i not in present))
+PYDR
+)"
+echo "CRD_DM_DROPPED=\$_dropped"
+exit 0
+EOF_DM
+      out="$(_crd_exec_b64 "$to_s" "$vid" "$rscript" 2>&1)"; exec_rc=$?
+      # Relay non-sentinel diagnostic lines for the controller log.
+      printf '%s\n' "$out" | grep -vE '^(CRD_DM_RAN=|CRD_DM_EXIT=|CRD_DM_IDS_PRESENT=|CRD_DM_IDS_B64=|CRD_DM_DROPPED=)' || true
+
+      dm_ran=0
+      grep -qx 'CRD_DM_RAN=1' <<<"$out" && dm_ran=1
+      dm_exit="$(sed -n 's/^CRD_DM_EXIT=//p' <<<"$out" | tail -1)"
+
+      # Outcome 1: CRD_DM_RAN absent -> remote dispatch-merge.sh never started; try next eligible cell.
+      if [ "$dm_ran" -ne 1 ]; then
+        _crd_warn "remote issue dispatch pre-exec/transport failed on $label ($vid, rc=$exec_rc) before dispatch-merge.sh started; trying next eligible cell"
+        continue
+      fi
+
+      # Outcome 2: CRD_DM_RAN=1 with strictly pre-loop CRD_DM_EXIT in {3, 72, 78} -> terminal stop + release claims + drop rows.
+      case "$dm_exit" in
+        3|72|78)
+          _crd_release_local_claims "$local_o" "$local_repo" "$@"
+          _crd_drop_local_dispatched_rows "$local_o" "$@"
+          rm -f "$local_o/.dispatched-ids" 2>/dev/null || true
+          return "$dm_exit" ;;
+      esac
+
+      # Outcome 3: CRD_DM_RAN=1 with CRD_DM_EXIT in {0, 1} -> mirror ONLY remote-dropped IDs + sync .dispatched-ids.
+      case "$dm_exit" in
+        0|1)
+          ids_present=0
+          grep -qx 'CRD_DM_IDS_PRESENT=1' <<<"$out" && ids_present=1
+          if [ "$ids_present" -eq 1 ]; then
+            ids_b64="$(sed -n 's/^CRD_DM_IDS_B64=//p' <<<"$out" | tail -1)"
+            printf '%s' "$ids_b64" | "$pybin" -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' > "$local_o/.dispatched-ids" 2>/dev/null || true
+          fi
+          dropped_ids="$(sed -n 's/^CRD_DM_DROPPED=//p' <<<"$out" | tail -1)"
+          if [ -n "$dropped_ids" ]; then
+            # shellcheck disable=SC2086
+            _crd_drop_local_dispatched_rows "$local_o" $dropped_ids
+            for iss in $dropped_ids; do
+              rm -f "$local_o/state/issueclaim-$iss" 2>/dev/null || true
+            done
+          fi
+          return "$dm_exit" ;;
+      esac
+
+      # Outcome 4: CRD_DM_RAN=1 with CRD_DM_EXIT absent (timeout 124, transport drop 255, signal 137/143)
+      # or unknown exit -> STOP with NO failover/fallback AND KEEP all claims and Mac dispatched.txt rows.
+      _crd_warn "remote issue dispatch on $label ($vid) lost contact after dispatch-merge.sh started (exec_rc=$exec_rc, dm_exit=${dm_exit:-ABSENT}) — keeping claims and dispatched.txt rows to prevent duplicate lanes"
+      [ "$exec_rc" -ne 0 ] && return "$exec_rc"
+      return 1
+    done <<EOF_DMCELLS
+$CAP_ELIGIBLE_CELLS
+EOF_DMCELLS
+  fi
+
+  # Every eligible cell failed BEFORE starting dispatch-merge.sh (Outcome 1 exhausted).
+  # Allow local fallback ONLY when the explicit local fallback predicate succeeds.
+  if [ -n "$fb_fn" ] && declare -f "$fb_fn" >/dev/null 2>&1 && "$fb_fn"; then
+    _crd_warn "all cloud cells unavailable before issue dispatch; falling back to local dispatch-merge.sh"
+    bash "${O_WORK:-$local_o}/dispatch-merge.sh" "$local_repo" "$slug" "$@"
+    return $?
+  fi
+
+  # Fail-closed: both all cloud cells and local Mac are unavailable — release claims & drop Mac rows.
+  _crd_warn "REFUSED issue batch ($ids_str): all cloud cells failed pre-exec and local Mac fallback is ineligible — releasing claims and dropping dispatched rows"
+  _crd_release_local_claims "$local_o" "$local_repo" "$@"
+  _crd_drop_local_dispatched_rows "$local_o" "$@"
+  rm -f "$local_o/.dispatched-ids" 2>/dev/null || true
+  return 1
+}
