@@ -112,6 +112,11 @@ OR="${OR:-}"
 SESSION="${SESSION:-orch}"
 SUPERVISOR="${DOCTOR_SUPERVISOR:-}"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+# #4368: propagate harness checkout to lane_registry.py (never $REPO or $PWD).
+if [ -z "${LANE_REGISTRY_REPO:-}" ]; then
+  _lrr="${HARNESS_REPO:-${AGENT_INFRA_PATH:-}}"
+  [ -n "$_lrr" ] && export LANE_REGISTRY_REPO="$_lrr"
+fi
 
 # ── the rail-refusal RECORD (agent-infra#2223) ──────────────────────────────────────────────────
 # The doctor's `merge` role EXECUTES the same `scripts/admin-merge.sh` the controller does, so its
@@ -337,6 +342,8 @@ REGISTRY_SYNC_SCRIPT="${DOCTOR_REGISTRY_SYNC:-}"
 REGISTRY_STEP_TIMEOUT="${DOCTOR_REGISTRY_STEP_TIMEOUT:-300}"
 REGISTRY_SYNC_NET_TIMEOUT="${DOCTOR_REGISTRY_NET_TIMEOUT:-30}"
 REGISTRY_SYNC_STORE="${DOCTOR_REGISTRY_STORE:-}"
+LANE_REGISTRY_RECONCILE="${DOCTOR_LANE_REGISTRY_RECONCILE:-}"
+LANE_REGISTRY_RECONCILE_TIMEOUT="${DOCTOR_LANE_REGISTRY_RECONCILE_TIMEOUT:-60}"
 # A role that has not passed inside this window is STALE in `status`. The roles run IN SEQUENCE in
 # one loop, so the bound must cover the WORST PASS IN FRONT OF IT — not two intervals, and not one
 # call: a merge pass is bounded by MERGE_BUDGET_S (checked between candidates, so the last candidate
@@ -353,7 +360,8 @@ for _v in DOCTOR_INTERVAL MERGE_INTERVAL HYGIENE_INTERVAL LOOP_TICK REAP_MIN_S R
           CONTROLLER_STALE_S CONTROLLER_START_TIMEOUT RAIL_TIMEOUT MERGE_MAX_PRS MERGE_RETRY_S \
           HYGIENE_TIMEOUT STALE_WORKTREE_DAYS MIN_FREE_MB DOCTOR_GRACE_S REAP_TIMEOUT \
           READ_CALL_TIMEOUT MERGE_BUDGET_S MERGE_READ_TIMEOUT HYGIENE_TMP_MIN_AGE_S \
-          REGISTRY_STEP_TIMEOUT REGISTRY_SYNC_NET_TIMEOUT RAIL_DEADLINE_MARGIN; do
+          REGISTRY_STEP_TIMEOUT REGISTRY_SYNC_NET_TIMEOUT RAIL_DEADLINE_MARGIN \
+          LANE_REGISTRY_RECONCILE_TIMEOUT; do
   num_ok "${!_v}" || { printf 'FATAL: %s must be a whole number 0..999999999 (got "%s")\n' "$_v" "${!_v}" >&2; exit 2; }
 done
 case "$HYGIENE_WORKTREES" in auto|dry-run|apply) ;; *) printf 'FATAL: HYGIENE_WORKTREES must be auto|dry-run|apply (got "%s")\n' "$HYGIENE_WORKTREES" >&2; exit 2 ;; esac
@@ -379,7 +387,7 @@ case "$HYGIENE_WORKTREES" in auto|dry-run|apply) ;; *) printf 'FATAL: HYGIENE_WO
 #     whole-number predicate), which is exactly why the margin needs THIS loop too.
 for _v in READ_CALL_TIMEOUT REAP_TIMEOUT RAIL_TIMEOUT HYGIENE_TIMEOUT CONTROLLER_START_TIMEOUT MERGE_READ_TIMEOUT \
           REAP_SAMPLE_S REAP_MIN_S HYGIENE_TMP_MIN_AGE_S REGISTRY_STEP_TIMEOUT REGISTRY_SYNC_NET_TIMEOUT \
-          RAIL_DEADLINE_MARGIN; do
+          RAIL_DEADLINE_MARGIN LANE_REGISTRY_RECONCILE_TIMEOUT; do
   [ "${!_v}" -gt 0 ] || { printf 'FATAL: %s must be > 0 (0 makes the bound vacuous: `timeout 0` runs with no timeout at all, a zero REAP_SAMPLE_S makes the two CPU observations simultaneous, a zero REAP_MIN_S removes the age floor, a zero HYGIENE_TMP_MIN_AGE_S leaves a recycled pid as the ONLY proof a temp dir is idle, a zero registry bound would kill every sync mid-record, and a zero RAIL_DEADLINE_MARGIN hands the rail a deadline EQUAL to the outer KILL so the rail races it instead of answering first) — got "%s"\n' "$_v" "${!_v}" >&2; exit 2; }
 done
 # ⛔ THE RAIL DEADLINE IS DERIVED HERE, AFTER BOTH OF ITS OPERANDS ARE VALIDATED (agent-infra#4200).
@@ -403,7 +411,7 @@ if [ "$RAIL_INNER_DEADLINE" -le 0 ]; then RAIL_INNER_DEADLINE=""; fi
 # legitimately lasts HYGIENE_TIMEOUT + 2 * REGISTRY_STEP_TIMEOUT. Leaving it out
 # reintroduced exactly the defect this line's comment describes — a busy-but-healthy cell reading
 # STALE — one sub-step over.
-WORST_PASS_S=$(( MERGE_BUDGET_S + RAIL_TIMEOUT + HYGIENE_TIMEOUT + REGISTRY_STEP_TIMEOUT + REGISTRY_STEP_TIMEOUT ))
+WORST_PASS_S=$(( MERGE_BUDGET_S + RAIL_TIMEOUT + HYGIENE_TIMEOUT + REGISTRY_STEP_TIMEOUT + REGISTRY_STEP_TIMEOUT + LANE_REGISTRY_RECONCILE_TIMEOUT ))
 DOCTOR_PASS_S=$(( REAP_TIMEOUT + CONTROLLER_START_TIMEOUT ))
 ALL_PASSES_S=$(( WORST_PASS_S + DOCTOR_PASS_S ))
 [ -n "$DOCTOR_STALE_S" ] || DOCTOR_STALE_S=$(( ALL_PASSES_S + DOCTOR_INTERVAL * 2 ))
@@ -2384,6 +2392,81 @@ sync_registry() {
   return 0
 }
 
+lane_registry_reconcile_path() {
+  local c
+  if [ -n "${LANE_REGISTRY_RECONCILE:-}" ]; then
+    case "$LANE_REGISTRY_RECONCILE" in
+      off|none|0) return 1 ;;
+      *) [ -f "$LANE_REGISTRY_RECONCILE" ] && { printf '%s\n' "$LANE_REGISTRY_RECONCILE"; return 0; }; return 1 ;;
+    esac
+  fi
+  for c in "$O/lane_registry.py" "$SELF_DIR/lane_registry.py" \
+           "${HARNESS_REPO:+$HARNESS_REPO/scripts/orchestrator-harness/lane_registry.py}" \
+           "${AGENT_INFRA_PATH:+$AGENT_INFRA_PATH/scripts/orchestrator-harness/lane_registry.py}" \
+           "$CELL_HOME/.pi/agent/scripts/lane_registry.py"; do
+    [ -n "$c" ] && [ -f "$c" ] && { printf '%s\n' "$c"; return 0; }
+  done
+  return 1
+}
+
+LANE_REGISTRY_RECONCILE_RESULT=""
+reconcile_lane_registry() {
+  local lr py c cap rc out summary why host
+  LANE_REGISTRY_RECONCILE_RESULT=""
+  host="$(hostname 2>/dev/null || uname -n 2>/dev/null || printf 'this box')"
+  case "${LANE_REGISTRY:-1}" in
+    0|off|no|false)
+      log "[hygiene] lane-registry: reconcile SKIPPED (LANE_REGISTRY=${LANE_REGISTRY})"
+      LANE_REGISTRY_RECONCILE_RESULT="lane-registry reconcile skipped (LANE_REGISTRY=${LANE_REGISTRY})"
+      return 0 ;;
+  esac
+  case "${LANE_REGISTRY_RECONCILE:-}" in
+    off|none|0)
+      log "[hygiene] lane-registry: reconcile SKIPPED by request (DOCTOR_LANE_REGISTRY_RECONCILE=$LANE_REGISTRY_RECONCILE)"
+      LANE_REGISTRY_RECONCILE_RESULT="lane-registry reconcile skipped (by request)"
+      return 0 ;;
+  esac
+  if ! lr="$(lane_registry_reconcile_path)"; then
+    log "[hygiene] lane-registry: lane_registry.py NOT FOUND — pending LOCAL_ONLY lane records not reconciled on $host"
+    LANE_REGISTRY_RECONCILE_RESULT="lane-registry reconcile SKIPPED (lane_registry.py not found)"
+    return 0
+  fi
+  py=""
+  for c in python3 python; do
+    command -v "$c" >/dev/null 2>&1 && { py="$c"; break; }
+  done
+  if [ -z "$py" ]; then
+    log "[hygiene] lane-registry: no python3/python on PATH — reconcile SKIPPED on $host"
+    LANE_REGISTRY_RECONCILE_RESULT="lane-registry reconcile SKIPPED (no python)"
+    return 0
+  fi
+  # $O skew guard: older deployed lane_registry.py has no `reconcile` subcommand.
+  if ! "$py" "$lr" reconcile --help >/dev/null 2>&1; then
+    log "[hygiene] lane-registry: $lr predates reconcile subcommand — SKIPPED on $host (redeploy harness)"
+    LANE_REGISTRY_RECONCILE_RESULT="lane-registry reconcile SKIPPED (stale lane_registry.py)"
+    return 0
+  fi
+  mkdir -p "$WORKER_LOG_DIR" 2>/dev/null || true
+  cap="$WORKER_LOG_DIR/lane-registry-reconcile.log"
+  : > "$cap" 2>/dev/null || true
+  run_bounded "$LANE_REGISTRY_RECONCILE_TIMEOUT" "$py" "$lr" reconcile \
+    ${LANE_REGISTRY_REMOTE:+--remote "$LANE_REGISTRY_REMOTE"} \
+    >"$cap" 2>&1
+  rc=$?
+  out="$(cat "$cap" 2>/dev/null)"
+  summary="$(printf '%s\n' "$out" | grep -E '^reconcile:' | tail -1)"
+  case "$rc" in
+    0)
+      log "[hygiene] lane-registry: ${summary:-reconcile ok}"
+      LANE_REGISTRY_RECONCILE_RESULT="lane-registry ${summary:-reconciled}" ;;
+    *)
+      why="$(printf '%s\n' "$out" | grep -vE '^reconcile:' | grep -v '^$' | head -1)"
+      log "[hygiene] lane-registry: reconcile WARN rc=$rc${summary:+ ($summary)} — ${why:-no output}; not fatal"
+      LANE_REGISTRY_RECONCILE_RESULT="lane-registry reconcile WARN rc=$rc (not fatal)" ;;
+  esac
+  return 0
+}
+
 run_hygiene() {
   begin_pass
   # ${1:-}: NO mode means a LIVE pass (an empty string never equals `--dry-run`). An ABSENT or
@@ -2594,6 +2677,27 @@ run_hygiene() {
   else
     sync_registry
     result="${result}${result:+; }${REGISTRY_RESULT}"
+  fi
+  # 7b) the LANE-STATE REGISTRY PENDING-QUEUE RECONCILER (#2833 Track 1). Best-effort, never touches h_rc.
+  if cell_stopped_midpass; then
+    result="${result}${result:+; }STOP arrived mid-pass — lane-registry reconcile skipped"
+  elif [ "$dry" = "--dry-run" ]; then
+    case "${LANE_REGISTRY:-1}:${LANE_REGISTRY_RECONCILE:-}" in
+      0:*|off:*|no:*|false:*|*:off|*:none|*:0)
+        log "[hygiene] lane-registry: reconcile SKIPPED (disabled)"
+        result="${result}${result:+; }lane-registry reconcile skipped" ;;
+      *)
+        if lane_registry_reconcile_path >/dev/null 2>&1; then
+          log "[hygiene] WOULD run: lane_registry.py reconcile"
+          result="${result}${result:+; }would reconcile lane-registry"
+        else
+          log "[hygiene] lane-registry: reconcile SKIPPED (lane_registry.py not found)"
+          result="${result}${result:+; }lane-registry reconcile SKIPPED (lane_registry.py not found)"
+        fi ;;
+    esac
+  else
+    reconcile_lane_registry
+    result="${result}${result:+; }${LANE_REGISTRY_RECONCILE_RESULT}"
   fi
   # 8) THE `df` DELTA — before → after, signed, on the filesystem this pass reclaims from.
   df_after="$(hyg_df_mb "$CELL_HOME")"

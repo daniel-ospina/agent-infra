@@ -6296,6 +6296,67 @@ ck "R4 non-vacuity: a witness WITH a record answers readable=true and NAMES the 
 rm -rf "$RREG/decoy-state"
 git -C "$RREG/work" remote set-url origin "$RREG/origin.git"
 
+# R6 — shim 84 (PI_GATE_MEM_REFUSED) & 83 (AGENT_HARNESS_SKEW_REFUSED) close the lane record and reap beat (#2833 / #4396)
+for _shim_rc in 84 83; do
+  rm -rf "$RREG/shim-$_shim_rc"; mkdir -p "$RREG/shim-$_shim_rc/state"
+  git init -q --bare "$RREG/shim-$_shim_rc/origin.git"
+  cat > "$TMP/bin/pi" <<PI
+#!/bin/sh
+exit $_shim_rc
+PI
+  chmod +x "$TMP/bin/pi"
+  _sres="$(env PATH="$TMP/bin:$PATH" O="$TMP/O" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 \
+      DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 LANE_REGISTRY=1 \
+      LANE_REGISTRY_STATE="$RREG/shim-$_shim_rc/state" \
+      LANE_REGISTRY_LOCAL="$RREG/shim-$_shim_rc/state/lanes" \
+      LANE_REGISTRY_GIT="$RREG/shim-$_shim_rc/state/work.git" \
+      LANE_REGISTRY_REMOTE="$RREG/shim-$_shim_rc/origin.git" \
+      bash -c '. "$1"; cd "$2" || exit 2; load1() { printf 0; }; MAX_LOAD=10; run_agent 60 "$3" "$4" "shim-$5" >/dev/null 2>&1; printf "rc=%s beat=%s" "$?" "${LANE_BEAT_PID:-}"' \
+      _ "$GATE" "$FIXREPO" "$LOG" "$PROMPT" "$_shim_rc")"
+  _sjson="$(python3 "$HERE/lane_registry.py" list --remote "$RREG/shim-$_shim_rc/origin.git" --json 2>/dev/null)"
+  _sstate="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["lanes"][0]["state"] + ":" + str(d["lanes"][0].get("reason",""))) if d.get("lanes") else print("EMPTY")' "$_sjson" 2>/dev/null)"
+  ck "R6 shim rc=$_shim_rc closes lane record as FAILED agent-never-started:rc=$_shim_rc and clears beat (got state=$_sstate res=$_sres)" \
+     $([ "$_sstate" = "FAILED:agent-never-started:rc=$_shim_rc" ] && grep -q 'beat=$' <<<"$_sres" && echo 0 || echo 1)
+done
+
+# R7 — PERSIST_FAILED (7) from start does NOT adopt LANE_ID
+_p7res="$(env O="$TMP/O" LANE_REGISTRY=1 \
+    LANE_REGISTRY_LOCAL="$TMP/not-a-dir-file" \
+    LANE_REGISTRY_REMOTE="$RREG/missing.git" \
+    bash -c 'printf x > "$LANE_REGISTRY_LOCAL"; . "$1"; lane_registry_begin "p7" "lane" "$2" 60; printf "id=%s" "${LANE_ID:-}"' \
+    _ "$GATE" "$LOG")"
+ck "R7 PERSIST_FAILED (7) leaves LANE_ID empty instead of adopting an unpersisted id (got '$_p7res')" \
+   $([ "$_p7res" = "id=" ] && echo 0 || echo 1)
+
+# R8 — run_agent_terminate kills active agent, reaps beat, writes FAILED signal:TERM record, and is idempotent
+rm -rf "$RREG/term"; mkdir -p "$RREG/term/state"
+git init -q --bare "$RREG/term/origin.git"
+cat > "$TMP/bin/pi" <<'PI'
+#!/bin/sh
+sleep 30
+PI
+chmod +x "$TMP/bin/pi"
+_tlog="$RREG/term/lane.log"; : > "$_tlog"
+env PATH="$TMP/bin:$PATH" O="$TMP/O" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 \
+    DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 LANE_REGISTRY=1 \
+    LANE_REGISTRY_STATE="$RREG/term/state" \
+    LANE_REGISTRY_LOCAL="$RREG/term/state/lanes" \
+    LANE_REGISTRY_GIT="$RREG/term/state/work.git" \
+    LANE_REGISTRY_REMOTE="$RREG/term/origin.git" \
+    bash -c '. "$1"; cd "$2" || exit 2; load1() { printf 0; }; MAX_LOAD=10; trap '\''run_agent_terminate 143 "signal:TERM"; run_agent_terminate 143 "signal:TERM"; exit 143'\'' TERM; run_agent 60 "$3" "$4" "term-lane"' \
+    _ "$GATE" "$FIXREPO" "$_tlog" "$PROMPT" >/dev/null 2>&1 &
+_tpid=$!
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+  grep -q '\[agent\] provider=' "$_tlog" 2>/dev/null && break
+  sleep 0.2
+done
+kill -TERM "$_tpid" 2>/dev/null || true
+wait "$_tpid" 2>/dev/null; _trc=$?
+_tjson="$(python3 "$HERE/lane_registry.py" list --remote "$RREG/term/origin.git" --json 2>/dev/null)"
+_tstate="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["lanes"][0]["state"] + ":" + str(d["lanes"][0].get("reason",""))) if d.get("lanes") else print("EMPTY")' "$_tjson" 2>/dev/null)"
+ck "R8 run_agent_terminate writes FAILED signal:TERM cleanly and exits 143 (rc=$_trc state=$_tstate)" \
+   $([ "$_trc" = "143" ] && [ "$_tstate" = "FAILED:signal:TERM" ] && echo 0 || echo 1)
+
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

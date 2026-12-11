@@ -118,6 +118,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from typing import NamedTuple
 # ⛔ THE LAYER MUST NOT SLEEP INSIDE THIS PROCESS (#1988). This script runs either synchronously
 # under `run_bounded` or DETACHED (`nohup … &`, reaped by its own lock), but every gh call it makes is
 # bounded at 180 s while the layer's first documented backoff is 60 s — an in-call wait would outlive
@@ -1216,7 +1217,8 @@ SPAWN_TIMEOUT_S = _positive_int_env(SPAWN_BACKSTOP_ENV, DEFAULT_SPAWN_BACKSTOP_S
 # on the worker.
 SPAWN_CALL_TIMEOUT_S = 120
 # A gate refusal (AGENT_DISK_REFUSED=77 / AGENT_LOAD_REFUSED=75 / AGENT_LAND_BACKLOG=74 /
-# AGENT_MEM_REFUSED=81) consumed nothing, so it must not
+# AGENT_MEM_REFUSED=81 / AGENT_HARNESS_SKEW_REFUSED=83 / AGENT_STALE_CODE_REFUSED=85) consumed
+# nothing, so it must not
 # be recorded. `nonblocking-dispatch.sh` backgrounds `run_agent()` and returns 0 the moment the
 # worker is launched, so the refusal code only ever lands in `$O/bg/<name>.rc`; this is the bound
 # dispatch() gives it to appear before concluding that the worker launched.
@@ -1273,37 +1275,116 @@ _RC_RE = re.compile(r"([0-9]{1,3})\n\Z")
 # "launched" row and burns a cooldown and a budget slot per pass — and on a box at its memory floor
 # that is EVERY spawn, which is exactly the population this file accounts for. Its axis is its own
 # (81 -> "memory") because the remedy differs from load's: it clears when resident lanes FINISH.
-GATE_REFUSAL_BOUND = {71: "capability", 73: "fork", 74: "land-backlog", 75: "load", 77: "disk",
-                      81: "memory"}
-GATE_REFUSALS = tuple(sorted(GATE_REFUSAL_BOUND))
+class _GateRefusalSpec(NamedTuple):
+    """ONE refusal code's three published facts, kept together so they cannot drift apart.
+
+    ⛔ THE THREE PARALLEL DICTS WERE THE DEFECT (#4390's Duplication & Architecture review, #688).
+    `GATE_REFUSAL_BOUND`, `GATE_NEXT_ACTION` and `GATE_NEXT_TOKEN` each carried a row per axis, and
+    every arrival since #2291 had to be written THREE times: `memory` shipped with no token at all
+    (so `GATE_NEXT_TOKEN.get(ax, "wait")` answered the one remedy that is provably wrong for it) and
+    its comment was pasted twice. That is a 1-of-3 / 2-of-3 update seam, and it is invisible: the
+    code runs, the report renders, and only a reader notices the wrong sentence. One record per code
+    makes the partial update impossible by construction.
+    """
+    axis: str
+    token: str
+    action: str
+
+
+# ⛔ ONE CODE PER REMEDY, AND THE REMEDY IS THE AXIS (#2291). `spawn-gate.sh` already declares a code
+# per refusal because a caller that reads a disk refusal as a load refusal waits for an event that
+# cannot arrive ("reclaim the disk" vs "wait"); the same table is the ONLY thing that lets pr-doctor
+# report WHICH bound the box hit instead of a bare "nobody took it". Keep this the single copy: the
+# keys are the gate's own exported constants, pinned against that file by
+# `test_the_capacity_seams_are_the_gates_own_numbers`.
+# ⛔ THE CAPABILITY GATE IS THE FIFTH AND IT WAS MISSING (#3161 round-6 fresh-context review, P2 —
+# measured). `run_agent` returns `AGENT_CAPABILITY_REFUSED=71` and writes `[capability-gate] REFUSED …
+# no agent was started, so nothing was consumed` to the worker log — a gate refusal, with its own
+# remedy, that this table did not own. Measured: with `.rc=71` and the gate's marker in the log,
+# `gate_refused` answered False, `gate_refusal_axis` answered "", and the pass fell through to
+# `undeliverable += 1` → `EXIT 3 / UNDELIVERED / next=repair-chain`, i.e. "a human must repair the
+# dispatch chain" for a box whose capability probe proved it cannot complete a call at all. That is
+# the same omission [#2291] recorded for `[fork-gate]` ("the FIFTH and it was missing") — the count
+# was wrong there too, at four. Five, and every one of them is a constant this table must re-read.
+# ⛔ AND THE MEMORY GATE IS THE SIXTH (#2387), mapped to the SAME table rather than a second one: a
+# memory refusal is a spawn that consumed nothing, so an unmapped 81 books a "launched" row and burns
+# a cooldown and a budget slot per pass — and on a box at its memory floor that is EVERY spawn, which
+# is exactly the population this file accounts for. Its axis is its own (81 -> "memory") because the
+# remedy differs from load's: it clears when resident lanes FINISH.
+# ⛔ AND 83/85 ARE THE SEVENTH AND EIGHTH — THE TWO THIS TABLE STILL MISSED (#4390). `run_agent`
+# returns `AGENT_HARNESS_SKEW_REFUSED=83` (the helper pair is skewed, so a VERIFIED redeploy is the
+# remedy and every box with the same pair refuses identically) and `AGENT_STALE_CODE_REFUSED=85`
+# (this box's checkout is hundreds of commits behind, so ADVANCING the checkout is the remedy and
+# re-dispatching to a peer is wrong because a peer is likely behind too). Unmapped, both were
+# reported as `UNDELIVERED / next=repair-chain` — a healthy chain, for a box whose own reading named
+# the actual remedy. Both re-use an EXISTING marker (`[fork-gate] REFUSED` / `[capability-gate]
+# REFUSED`): `REFUSAL_MARKERS` is the gate's own words and is not widened for a code whose emitter
+# already writes one of them.
+_GATE_REFUSAL_SPECS: dict[int, _GateRefusalSpec] = {
+    71: _GateRefusalSpec(
+        "capability", "fix-box",
+        # The capability remedy is MAIN's wording, kept verbatim by the forward merge (#2591 × #3161) —
+        # main refined it to "measure by hand, then restart/reprovision … LANE_PREFLIGHT=0 only once an
+        # operator has measured it", which this branch's older "repair this box" phrasing did not carry.
+        "measure the box by hand, then restart/reprovision it -- its capability probe "
+        "could not complete a call and return, so a re-dispatch here refuses again and "
+        "waiting does NOT clear it (LANE_PREFLIGHT=0 only once an operator has measured it)"),
+    73: _GateRefusalSpec(
+        "fork", "restart-box",
+        "restart this box from outside, or let its lanes drain -- it is out of PROCESSES and "
+        "cannot be cleaned up from inside, and waiting does NOT clear it"),
+    74: _GateRefusalSpec(
+        "land-backlog", "land-prs",
+        "land/fix the open PRs -- this box is healthy; waiting does NOT clear it"),
+    75: _GateRefusalSpec(
+        "load", "wait",
+        "wait -- load clears by itself and the controller re-dispatches"),
+    77: _GateRefusalSpec(
+        "disk", "prune-disk",
+        "prune the volume (cloud-cell-supervisor.sh prune) -- waiting does NOT clear a full disk"),
+    81: _GateRefusalSpec(
+        "memory", "finish-lanes",
+        # ⛔ THE MEMORY REMEDY IS NOT THE LOAD ONE (#2387): it clears when resident lanes FINISH, which
+        # is a wait for the lanes and not for the load average. Telling an operator to watch a 1-min
+        # load figure on a box the OOM killer is taking lanes from is the wrong-cause class this table
+        # exists to remove, so the axis has its own sentence and its own token.
+        "let resident lanes finish (or stop one deliberately) -- it clears when they release "
+        "their working set, and waiting for LOAD does not clear it"),
+    83: _GateRefusalSpec(
+        "harness-skew", "sync-harness",
+        # ⛔ WAITING IS USELESS AND SO IS MOVING THE ITEM: the skew is a property of the HELPER PAIR, so
+        # every box running the same pair refuses identically (`spawn-gate.sh` says so verbatim on the
+        # 83 lines). The token is 12 chars on purpose: the beat cuts `reason` at 110 chars
+        # (`objective.py::pr_doctor_last_run`), and `--all-repos` prepends a 91-char repo prefix, so a
+        # longer token would be truncated mid-word and the remedy would vanish from the one screen it
+        # is written for. Measured: 91 + len("next=sync-harness") = 108 <= 110, complete.
+        "sync the helper pair with a VERIFIED redeploy: bash "
+        "scripts/orchestrator-harness/deploy-harness.sh --repo . --o $O -- the skewed copy lives on "
+        "EVERY box that runs the same pair, so waiting does NOT clear it and re-dispatching the item "
+        "elsewhere refuses identically"),
+    85: _GateRefusalSpec(
+        "stale-checkout", "advance-repo",
+        # ⛔ THE REMEDY IS A VERB, AND IT DEPENDS ON WHAT THE CHECKOUT IS (#3932, #4390). A bare
+        # `git pull --ff-only` is NOT the general remedy: it has no branch to advance on a detached base
+        # checkout and refuses on a dirty one — and the measured fleet had BOTH shapes. A PR worktree is
+        # never re-cut from origin/main, because that discards the PR's own commits.
+        "advance the checkout the reading NAMED, by what it IS: for a BASE checkout run the sanction "
+        "verb `bash scripts/checkout-hygiene/cell-checkout-converge.sh --repo <repo>` (report-only) "
+        "then the same with `--apply`; for a PR-BRANCH worktree integrate main INTO the branch — "
+        "`git merge origin/main` — and NEVER re-cut a PR worktree from origin/main (that discards the "
+        "PR's commits). A bare `git pull --ff-only` is NOT the remedy, and waiting does NOT clear it"),
+}
+# The public tables are DERIVED, never written twice: every reader in this file (and every test, and
+# every caller that monkeypatches one) reads these four module globals, so the consolidation is
+# invisible to them at import time and at call time alike.
+GATE_REFUSAL_BOUND: dict[int, str] = {code: spec.axis for code, spec in _GATE_REFUSAL_SPECS.items()}
+GATE_REFUSALS: tuple[int, ...] = tuple(sorted(GATE_REFUSAL_BOUND))
 # The NEXT ACTION per axis -- a verdict without one is a diagnosis the reader has to re-derive (#2710).
 # The remedies genuinely differ, which is why `spawn-gate.sh` gives them one code each: only the
 # load refusal clears by waiting, and telling an operator to wait for any other one wastes the one
 # resource the report exists to save.
-GATE_NEXT_ACTION = {
-    "load": "wait -- load clears by itself and the controller re-dispatches",
-    "disk": "prune the volume (cloud-cell-supervisor.sh prune) -- waiting does NOT clear a full disk",
-    "land-backlog": "land/fix the open PRs -- this box is healthy; waiting does NOT clear it",
-    "fork": "restart this box from outside, or let its lanes drain -- it is out of PROCESSES and "
-            "cannot be cleaned up from inside, and waiting does NOT clear it",
-    # ⛔ THE LATE ARRIVALS (#2387, #2935), each with the remedy its own gate names, because the two
-    # are NOT interchangeable: memory clears when resident lanes FINISH (a wait, but for the lanes and
-    # not for the load average), while a capability refusal is a broken box that no amount of waiting
-    # repairs -- it needs an operator or a different box.
-    "memory": "let resident lanes finish (or stop one deliberately) -- it clears when they release "
-              "their working set, and waiting for LOAD does not clear it",
-    # The capability remedy is MAIN's wording, kept verbatim by the forward merge (#2591 × #3161):
-    # main refined it to "measure by hand, then restart/reprovision … LANE_PREFLIGHT=0 only once an
-    # operator has measured it", which this branch's older "repair this box" phrasing did not carry.
-    # Neither side supersedes the other here, so the newer decision stands and the memory row is added.
-    "capability": "measure the box by hand, then restart/reprovision it -- its capability probe "
-                  "could not complete a call and return, so a re-dispatch here refuses again and "
-                  "waiting does NOT clear it (LANE_PREFLIGHT=0 only once an operator has measured it)",
-    # ⛔ THE MEMORY REMEDY IS NOT THE LOAD ONE (#2387): it clears when resident lanes FINISH, which is
-    # a wait for the lanes and not for the load average. Telling an operator to watch a 1-min load
-    # figure on a box the OOM killer is taking lanes from is the wrong-cause class this table exists
-    # to remove, so the axis has its own sentence and its own token.
-}
+GATE_NEXT_ACTION: dict[str, str] = {spec.axis: spec.action
+                                   for spec in _GATE_REFUSAL_SPECS.values()}
 # ⛔ THE TOKEN COMES FIRST, THE SENTENCE AFTER IT (review P1, #2291). `record_exit()`'s own contract
 # is that the reason is a PREFIX because both readers cut the tail -- the tightest at 110 chars
 # (`objective.py::pr_doctor_last_run`; `heartbeat-loop.sh` cuts at 180). Measured with a REAL
@@ -1313,16 +1394,7 @@ GATE_NEXT_ACTION = {
 # verbatim *"This is NOT a load refusal: waiting does not clear it"*. So the machine-readable token
 # is emitted FIRST and the prose after it: the remedy survives every cut, and the sentence is what a
 # human reads when the line is not truncated.
-GATE_NEXT_TOKEN = {"load": "wait", "disk": "prune-disk",
-                   "land-backlog": "land-prs", "fork": "restart-box",
-                   "memory": "finish-lanes",
-                   # ⛔ NOT "wait": a capability refusal is the one class where waiting is provably
-                   # useless -- the probe already failed on this box. `GATE_NEXT_TOKEN.get(ax, "wait")`
-                   # at the verdict line would have defaulted it to exactly the wrong remedy.
-                   # MAIN's token, kept by the forward merge: this branch's older draft said
-                   # "repair-box" for the axis main had already landed as "fix-box". No test pins
-                   # either literal, but a token is a contract with the beat's reader, so main wins.
-                   "capability": "fix-box"}
+GATE_NEXT_TOKEN: dict[str, str] = {spec.axis: spec.token for spec in _GATE_REFUSAL_SPECS.values()}
 # The OTHER verdicts' next actions, short enough to survive the same cut. A verdict without one is a
 # diagnosis the reader has to re-derive (#2710).
 VERDICT_NEXT_TOKEN = {"UNDELIVERED": "repair-chain", "REFUSED": "fix-worktree",
@@ -1359,6 +1431,13 @@ VERDICT_NEXT_TOKEN = {"UNDELIVERED": "repair-chain", "REFUSED": "fix-worktree",
 # ⛔ THE MARKER SET AND THE CODE TABLE ARE ONE LIST IN TWO HALVES (#2291): every axis in
 # `GATE_REFUSAL_BOUND` needs its marker here, and `test_a_FORK_and_a_CAPABILITY_refusal_VOID_the_row_too`
 # loops over the pairs so a seventh code cannot arrive half-wired either.
+# ⛔ AND 83/85 ADD NO MARKER OF THEIR OWN, ON PURPOSE (#4390). `AGENT_HARNESS_SKEW_REFUSED` is emitted
+# by TWO sites in `spawn-gate.sh` (`[fork-gate] REFUSED` on the fork-instrument nodeploy arm, and
+# `[capability-gate] REFUSED` on the probe usage-error / rc=2 arms), and `AGENT_STALE_CODE_REFUSED`
+# by one (`[capability-gate] REFUSED`, the stale-code reason). Both are the gate's OWN lines, so a
+# synthetic `[skew-gate]`-style marker here would be a marker the gate never writes -- which is
+# exactly what `test_the_refusal_markers_are_the_gates_own_lines` forbids, and it would make the
+# predicate demand evidence no emitter produces.
 REFUSAL_MARKERS = ("[load-gate] REFUSED", "[disk-gate] REFUSED", "[land-backlog] REFUSED",
                    "[fork-gate] REFUSED", "[mem-gate] REFUSED", "[capability-gate] REFUSED")
 # `run_agent` appends this line only AFTER `pi` has been waited on (spawn-gate.sh starts `pi >> $LOG`
@@ -4234,12 +4313,14 @@ def gate_refusal_code(detail: str) -> int:
 
 def gate_refusal_axis(detail: str) -> str:
     """The BOUND the box hit -- `load` | `disk` | `land-backlog` | `fork` | `memory` | `capability`
-    -- or "".
+    | `harness-skew` | `stale-checkout` -- or "".
 
-    Empty means "not a capacity refusal": the transport refused, and the next action is to repair
-    the chain rather than to wait (#2291). The two late axes (#2387's memory gate, #2935's capability
-    gate) are here because their remedies also differ from load's: memory clears when resident lanes
-    finish, and a capability refusal clears only when the BOX is repaired.
+    Empty means "not a gate refusal": the transport refused, and the next action is to repair
+    the chain rather than to wait (#2291). The four late axes are here because their remedies also
+    differ from load's: memory clears when resident lanes finish, a capability refusal clears only
+    when the BOX is repaired, a harness skew clears only when the HELPER PAIR is redeployed (every
+    box running the same pair refuses identically), and a stale checkout clears only when THAT
+    checkout is advanced (#4390).
     """
     return GATE_REFUSAL_BOUND.get(gate_refusal_code(detail), "")
 
@@ -4903,9 +4984,11 @@ def dispatch(pr: dict, action: str, text: str, dry: bool,
     `record` says whether the ATTEMPT belongs in the state file even though nothing was launched.
     Two of the three refusal classes differ in exactly that:
 
-      * a GATE refusal (capability 71 / fork 73 / land-backlog 74 / load 75 / disk 77 / memory 81) consumed nothing and CLEARS
+      * a GATE refusal (capability 71 / fork 73 / land-backlog 74 / load 75 / disk 77 / memory
+        81 / harness-skew 83 / stale-checkout 85) consumed nothing and CLEARS
         BY ITSELF -> not recorded; a row would burn a 45-min cooldown and a 90-min budget slot for
-        work that never ran;
+        work that never ran; only the load refusal clears by WAITING, and each axis' own remedy is
+        the `next=` token on the verdict line;
       * a WORKTREE refusal that is a verdict about the tree (uncommitted work, commits the PR
         head does not have, a file the next checkout would overwrite, a path we may not delete)
         does NOT clear by waiting -> recorded, so the PR reaches a cooldown instead of logging the
@@ -5101,8 +5184,8 @@ def dispatch(pr: dict, action: str, text: str, dry: bool,
         # agent-infra#2258: the fix is in `brief()`/`brief-gate.sh`, not in the box), rc=2 (no
         # worktree / no brief) and rc=127 (dispatcher missing) are permanent, fleet-wide causes, and
         # the message is the only thing that names which one it is. 80 is deliberately NOT in
-        # GATE_REFUSALS: that tuple is the 75/77 LOAD/DISK class written by run_agent into a
-        # backgrounded worker's `.rc`, whereas 80 comes back on the FOREGROUND call and no worker
+        # GATE_REFUSALS: that tuple is the class `run_agent` writes into a backgrounded worker's
+        # `.rc` (71/73/74/75/77/81/83/85), whereas 80 comes back on the FOREGROUND call and no worker
         # ever exists to have an `.rc`. A dispatcher 75 that the DURABLE EVIDENCE above does not
         # certify as a gate refusal is the third class below -- a real chain defect, reported loudly,
         # not waited out.
@@ -6512,8 +6595,9 @@ def run_pass(args, rubric_note: str = "") -> int:
         from "I read, I placed, nobody took it" (3).
 
         ⛔ AND "THE BOX HAS NO ROOM" IS A THIRD AXIS (#2291). `no_room` counts the PRs a spawn gate
-        refused (load 75 / disk 77 / land-backlog 74 / fork 73): nothing was consumed, no agent ran,
-        and -- for load -- it clears by itself. Emitting 3 for it merged "wait" with "repair this"
+        refused (load 75 / disk 77 / land-backlog 74 / fork 73 / capability 71 / memory 81 /
+        harness-skew 83 / stale-checkout 85): nothing was consumed, no agent ran, and -- for load
+        alone -- it clears by waiting. Emitting 3 for it merged "wait" with "repair this"
         into one code the fleet could not read apart. It gets its OWN exit code (6), its own verdict
         token (NO-CAPACITY), the AXIS the gate named, and the box's own measurement (`box_room()`).
 
@@ -6784,8 +6868,9 @@ def run_pass(args, rubric_note: str = "") -> int:
         #                    useless and repairing the chain cannot help (#4009)
         #   REFUSED      (3) the ORDER was refused on durable grounds (a worktree refusal that was
         #                    recorded for a cooldown)          -> fix the worktree; waiting is useless
-        #   NO-CAPACITY  (6) THE BOX has no room                -> wait (load) / prune (disk) /
-        #                    land (backlog) / restart (fork); NOTHING was consumed
+        #   NO-CAPACITY  (6) a gate refused the spawn          -> the AXIS' own `next=` token
+        #                    (wait / prune-disk / land-prs / restart-box / fix-box / finish-lanes /
+        #                    sync-harness / advance-repo); NOTHING was consumed
         #   SLOTS-FULL   (0) capacity is present, the slots are in flight -> the queue is being served
         #   OK / IDLE    (0) it dispatched / there was genuinely nothing to do
         #

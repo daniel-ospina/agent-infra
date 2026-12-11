@@ -59,6 +59,11 @@ fi
 orc_state_pick "${_HERE_RS:-}" "$_ORC_ENV_O"
 O="$ORC_STATE_RESOLVED"
 ORC_INSTANCE="$(orc_instance_id "$O" "${_HERE_RS:-unknown}")"
+# #4368: propagate harness checkout to lane_registry.py (never $REPO or $PWD).
+if [ -z "${LANE_REGISTRY_REPO:-}" ]; then
+  _lrr="${HARNESS_REPO:-${AGENT_INFRA_PATH:-}}"
+  [ -n "$_lrr" ] && export LANE_REGISTRY_REPO="$_lrr"
+fi
 # ── WHICH TREE THE WORKER SCRIPTS COME FROM (agent-infra#2095, fresh-context review P1) ──────────
 # ⛔ `O` IS NOW THE STATE DIR *AND* IT WAS ALREADY THE HARNESS ROOT, AND THAT WAS COINCIDENTAL. Every
 # module this loop SOURCES has a beside-the-loop fallback (repo-slug.sh, worker-terminal.sh,
@@ -1114,10 +1119,11 @@ fi
 # a DEGRADE, never a crash, and it is named on every cycle it applies to: the local gate chain is
 # what dispatches when placement cannot answer, and a box that cannot record is one whose heartbeat
 # claim nobody can check (so the status verb reads ABSENT, not HEALTHY).
-_cap_mod=""; _cr_mod=""
+_cap_mod=""; _cr_mod=""; _crd_mod=""
 for _dir in "$O" "$(dirname "$0")"; do
   [ -f "$_cap_mod" ] || [ ! -f "$_dir/capacity.sh" ]    || _cap_mod="$_dir/capacity.sh"
   [ -f "$_cr_mod" ]  || [ ! -f "$_dir/cycle-record.sh" ] || _cr_mod="$_dir/cycle-record.sh"
+  [ -f "$_crd_mod" ] || [ ! -f "$_dir/cell-remote-dispatch.sh" ] || _crd_mod="$_dir/cell-remote-dispatch.sh"
 done
 [ -n "$_cap_mod" ] && . "$_cap_mod"
 # ⛔ THE INTERFACE GATE MUST COVER EVERY MODULE FUNCTION THE CYCLE CALLS, INCLUDING THE ONES THIS
@@ -1134,12 +1140,51 @@ done
 # found` on the controller's stderr, and a line that over-reports ineligibility rather than certifying
 # a fleet. What this gate exists to stop is the SILENT false pass, and that is what the names below
 # cover.
-if declare -f cap_probe_local cap_place cap_read_fleet cap_publish cap_publish_logged cap_pub_why cap_host cap_kv cap_bound_hit cap_fork_bound cap_fork_probe cap_h_for_vars cap_procs_pair_vars cap_fleet_line_from cap_chan_of cap_expected_src cap_expected_boxes cap_fleet_inventory cap_cmux_bin cap_parse_inventory >/dev/null 2>&1; then CAPACITY=1; else
+if declare -f cap_probe_local cap_place cap_read_fleet cap_publish cap_publish_logged cap_pub_why cap_host cap_kv cap_bound_hit cap_now cap_fork_bound cap_fork_probe cap_h_for_vars cap_procs_pair_vars cap_fleet_line_from cap_chan_of cap_expected_src cap_expected_boxes cap_fleet_inventory cap_cmux_bin cap_parse_inventory cap_is_cell_host cap_is_cell_record cap_eligible_cells cap_fleet_inventory_vms cap_probe_missing_cells >/dev/null 2>&1; then CAPACITY=1; else
   CAPACITY=0
-  [ -n "$_cap_mod" ] && printf '[capacity] capacity.sh is present but INCOMPLETE (needs cap_probe_local/cap_place/cap_read_fleet/cap_publish/cap_publish_logged/cap_pub_why/cap_host/cap_kv/cap_bound_hit/cap_fork_bound/cap_fork_probe/cap_h_for_vars/cap_procs_pair_vars/cap_fleet_line_from/cap_chan_of/cap_expected_src/cap_expected_boxes/cap_fleet_inventory/cap_cmux_bin/cap_parse_inventory) — placement falls back to the LOCAL gates only; work is NOT moved off a saturated box, this box publishes NOTHING to peers, and nothing reconciles EXPECTED against PUBLISHED (the #3446 fleet line is not emitted, so a dead box reads the same as a full one)\n' >> "$LOG" 2>/dev/null || true
+  [ -n "$_cap_mod" ] && printf '[capacity] capacity.sh is present but INCOMPLETE (needs cap_probe_local/cap_place/cap_read_fleet/cap_publish/cap_publish_logged/cap_pub_why/cap_host/cap_kv/cap_bound_hit/cap_now/cap_fork_bound/cap_fork_probe/cap_h_for_vars/cap_procs_pair_vars/cap_fleet_line_from/cap_chan_of/cap_expected_src/cap_expected_boxes/cap_fleet_inventory/cap_cmux_bin/cap_parse_inventory/cap_is_cell_host/cap_is_cell_record/cap_eligible_cells/cap_fleet_inventory_vms/cap_probe_missing_cells) — placement falls back to the LOCAL gates only; work is NOT moved off a saturated box, this box publishes NOTHING to peers, and nothing reconciles EXPECTED against PUBLISHED (the #3446 fleet line is not emitted, so a dead box reads the same as a full one)\n' >> "$LOG" 2>/dev/null || true
 fi
 [ -n "$_cr_mod" ] && . "$_cr_mod"
 if declare -f cycle_record_write cycle_verdict >/dev/null 2>&1; then CYCREC=1; else CYCREC=0; fi
+[ -n "$_crd_mod" ] && . "$_crd_mod"
+if declare -f crd_wt_spawn crd_dispatch_issues crd_has_eligible_cell crd_reap_finished_workers crd_vm_for_boxid >/dev/null 2>&1; then CRD_MOD_OK=1; else CRD_MOD_OK=0; fi
+
+# cap_prepare_cell_first — pre-sweep cloud-cell-first discovery & remote-hook arming (#4066).
+# Evaluates running cloud cells BEFORE the PR sweep so all 7 PR spawn paths and issue dispatch
+# route to eligible cloud cells first even when the local Mac is over MAX_LOAD / MAX_LANES=0.
+cap_prepare_cell_first() {
+  CAP_VM_MAP=""; CAP_CELL_BOXIDS=""; CAP_PROBED_CELLS=""; CAP_ELIGIBLE_CELLS=""
+  CRD_ACTIVE=0; CAP_LOCAL_ELIGIBLE=0
+  WT_REMOTE_DISPATCH_FN=""; WT_LOCAL_FALLBACK_OK_FN=""; CRD_ISSUE_LOCAL_FALLBACK_OK_FN=""
+  [ "${CAPACITY:-0}" = "1" ] && [ "${CRD_MOD_OK:-0}" = "1" ] || return 0
+  [ "${CAP_CELL_FIRST:-1}" = "1" ] || return 0
+  cap_is_cell_host "$(cap_host)" && return 0
+  CAP_VM_MAP="$(cap_fleet_inventory_vms 2>/dev/null)" || CAP_VM_MAP=""
+  if [ -n "$CAP_VM_MAP" ]; then
+    local _lbl _ip _vid
+    while read -r _lbl _ip _vid; do
+      case "${_ip:-}" in ''|'-') continue ;; esac
+      CAP_CELL_BOXIDS="${CAP_CELL_BOXIDS}${CAP_CELL_BOXIDS:+ }$_ip"
+    done <<EOF_CB
+$CAP_VM_MAP
+EOF_CB
+  fi
+  local _pre_fleet _merged
+  _pre_fleet="$(cap_read_fleet "$REPO" 2>/dev/null)" || _pre_fleet=""
+  if [ -n "$CAP_VM_MAP" ]; then
+    CAP_PROBED_CELLS="$(cap_probe_missing_cells "$REPO" "$OR" "${_pre_fleet:-}" "$CAP_VM_MAP" 2>/dev/null)" || CAP_PROBED_CELLS=""
+  fi
+  _merged="$(printf '%s\n%s\n' "${_pre_fleet:-}" "${CAP_PROBED_CELLS:-}" | sed '/^$/d')"
+  CAP_ELIGIBLE_CELLS="$(printf '%s\n' "${_merged:-}" | CAP_CELL_BOXIDS="$CAP_CELL_BOXIDS" cap_eligible_cells 2>/dev/null)" || CAP_ELIGIBLE_CELLS=""
+  if [ -n "$CAP_ELIGIBLE_CELLS" ]; then
+    CRD_ACTIVE=1
+    crd_has_eligible_cell || CRD_ACTIVE=0
+  fi
+  WT_REMOTE_DISPATCH_FN="crd_wt_spawn"
+  WT_LOCAL_FALLBACK_OK_FN="can_spawn_local"
+  CRD_ISSUE_LOCAL_FALLBACK_OK_FN="can_spawn_local_issue"
+  return 0
+}
 
 # ══ THE STAGE CLOCK: ATTRIBUTE A CYCLE'S WALL TIME TO THE STAGE THAT SPENT IT ═══════════════════
 # [stageclock:begin] (extracted and DRIVEN by cycle-stages.test.sh — keep the markers)
@@ -2957,6 +3002,9 @@ reap_stale_workers() {
     # A hung reviewer therefore held its PR owned (via the census) AND held a lane slot, for ever: the
     # exact corpse `lane-bound.sh` measured (a `pi` parked in `ep_poll` at 0 bytes / 0 CPU for 3h32m).
     case "$s" in merge-*|lane-*|fix-*|review-*) : ;; *) continue ;; esac
+    # Remote-cell workers (#4066) run and log on the cell; pre-existing local $O/logs/ files must not
+    # trigger local staleness reaping or strip their .manifest before crd_reap_finished_workers syncs.
+    [ "$(sed -n 's/^kind=//p' "${WT_DIR:-$O/state}/worker-$s" 2>/dev/null | head -1)" = "remote-cell" ] && continue
     # ⛔ THE FALLBACK IS STRUCTURAL, NOT DECORATION (review P3, 2026-11-06). This call has now been
     # missing from a rig's prelude TWICE, and its failure mode is silent inaction: `$( … )` on an
     # undefined helper yields an EMPTY string, `f` becomes "$O/logs/" — a DIRECTORY — and
@@ -4282,7 +4330,9 @@ sess() { wt_alive "${1:-}"; }
 # refused by those is a different population's decision and is not this gate's to make — so the
 # shared boundary is the plain `<= MIN_MEM_FREE_MB` arm, and nothing more.
 mem_spawn_ok() { [ "${MEM_UNKNOWN:-0}" != "1" ] && [ "${MEMAVAIL_MB:-0}" -gt "$MIN_MEM_FREE_MB" ]; }
-can_spawn() { [ "${L:-0}" -lt "$MAX_LOAD" ] && mem_spawn_ok && [ "${LANES_UNKNOWN:-0}" != "1" ]; }
+can_spawn() { { declare -f crd_has_eligible_cell >/dev/null 2>&1 && crd_has_eligible_cell; } || { [ "${L:-0}" -lt "$MAX_LOAD" ] && mem_spawn_ok && [ "${LANES_UNKNOWN:-0}" != "1" ]; }; }
+can_spawn_local() { [ "${L:-0}" -lt "$MAX_LOAD" ] && mem_spawn_ok && [ "${LANES_UNKNOWN:-0}" != "1" ]; }
+can_spawn_local_issue() { can_spawn_local && [ "${LANES:-0}" -lt "${MAX_LANES:-0}" ] && [ "${CAP_LOCAL_ELIGIBLE:-0}" = "1" ]; }
 # ⛔ THE PR PATH IS CAPACITY-GATED ON THE SAME CENSUS AS THE ISSUE BATCH (#2163 review r8, P2).
 # `can_spawn` read LOAD (and, after #1732, memory) only, so a box whose lane census was `?/?` still
 # had merge-/fix-/review lanes added on the PR side while the cycle logged `[dispatch] skipped
@@ -5368,15 +5418,19 @@ MOEOF
   while IFS="$(printf '\t')" read -r n st; do
     [ -n "$n" ] || continue
     case "$st" in dead) continue ;; esac
+    local _mo_is_rc=0
+    [ "$(sed -n 's/^kind=//p' "${WT_DIR:-$O/state}/worker-$n" 2>/dev/null | head -1)" = "remote-cell" ] && _mo_is_rc=1
     case "$n" in
       review-*|fix-*|merge-*)
         num="${n#*-}"
         case "$num" in ''|*[!0-9]*) continue ;; esac
+        if [ "$_mo_is_rc" -eq 1 ]; then WORKING_PR_SET="$WORKING_PR_SET$num "; continue; fi
         pr_in_set "$wed" "$(worker_log_name "$n")" && { WEDGED_SET="$WEDGED_SET$n "; continue; }
         WORKING_PR_SET="$WORKING_PR_SET$num " ;;
       lane-*|chain-*)
         num="${n#*-}"
         case "$num" in ''|*[!0-9]*) continue ;; esac
+        if [ "$_mo_is_rc" -eq 1 ]; then INFLIGHT_ISSUE_SET="$INFLIGHT_ISSUE_SET$num "; continue; fi
         pr_in_set "$wed" "$(worker_log_name "$n")" && { WEDGED_SET="$WEDGED_SET$n "; continue; }
         INFLIGHT_ISSUE_SET="$INFLIGHT_ISSUE_SET$num " ;;
     esac
@@ -5911,6 +5965,7 @@ while true; do
     continue
   fi
   stg_mark disk       # the disk-floor gate AND its reclaim pass (the held arm `continue`s above)
+  declare -f crd_reap_finished_workers >/dev/null 2>&1 && crd_reap_finished_workers
   reap_stale_workers
   stg_mark reap       # the stale-worker census — on the cycle path because the 161-min cycle ran it
   # ⛔ THE LATCH IS RELEASED HERE, ONCE PER ITERATION — NOT AT LOAD. `_HR_DONE` starts at 0 and the
@@ -5937,6 +5992,7 @@ while true; do
   # Read the gh-limit record ONCE per cycle; the token is age-bounded inside (see gh_limit_token).
   GHL="$(gh_limit_token)"
   echo "=== $(date) load=$L lanes=$(wt_count lane-) backlog=$(wc -l < "$O/candidates.txt" | tr -d ' ') queue=$(queue_state_token)${GHL:+ $GHL}${HARNESS_TOKEN:+ harness=$HARNESS_TOKEN}$(drain_stall_token) ===" >> "$LOG"
+  cap_prepare_cell_first
 
   # ---- 1) merge sweep (this box's open PRs) -------------------------------
   # scope: when the repo has >10 open PRs, help drain EVERYONE's (broad); otherwise just this box's.
@@ -8333,7 +8389,8 @@ while true; do
     # so the worktree is paid for either way. The pass still RECONCILES and REPORTS (that is how the
     # deferral survives), it just spawns nothing, and says why.
     _ps_L="$(load1)"
-    if ! { is_num "${_ps_L:-}" && [ "${_ps_L:-0}" -lt "${MAX_LOAD:-40}" ]; }; then
+    if ! { declare -f crd_has_eligible_cell >/dev/null 2>&1 && crd_has_eligible_cell; } \
+       && ! { is_num "${_ps_L:-}" && [ "${_ps_L:-0}" -lt "${MAX_LOAD:-40}" ]; }; then
       PS_MAXSPAWN=0
       echo "[prsick] load gate closed (L=${_ps_L:-?} >= MAX_LOAD=${MAX_LOAD:-?}) — the pass reconciles and reports, spawning nothing; deferred items keep their place" >>"$LOG"
     fi
@@ -8654,12 +8711,26 @@ PY
       # quiet fleet of one. (The fork-exhausted cycle above does not take it — builtins only, see there.)
       CAP_CHAN_V="$(cap_chan_of "$REPO")"
       echo "[capacity] $(CAP_CHAN="$CAP_CHAN_V" cap_fleet_line_from "${CAP_FLEET:-}" "$CAP_FLEET_RC")" >> "$LOG"
+      # Merge actively probed cells (#4066) AFTER the #3446 channel-honest fleet line and BEFORE cap_place.
+      if [ "${CAP_CELL_FIRST:-1}" = "1" ] && ! cap_is_cell_host "$(cap_host)"; then
+        [ -n "${CAP_PROBED_CELLS:-}" ] && CAP_FLEET="${CAP_FLEET}${CAP_FLEET:+
+}${CAP_PROBED_CELLS}"
+        CAP_ELIGIBLE_CELLS="$(printf '%s\n' "${CAP_FLEET:-}" | cap_eligible_cells 2>/dev/null)" || CAP_ELIGIBLE_CELLS=""
+        if [ "${CRD_MOD_OK:-0}" = "1" ] && [ -n "$CAP_ELIGIBLE_CELLS" ]; then
+          CRD_ACTIVE=1
+          crd_has_eligible_cell || CRD_ACTIVE=0
+        else
+          CRD_ACTIVE=0
+        fi
+        CAP_LOCAL_ELIGIBLE=0
+        [ -z "$(cap_bound_hit "$CAP_REC" "$(cap_now)" 2>/dev/null)" ] && CAP_LOCAL_ELIGIBLE=1
+      fi
       # THIS box's own record is appended even when its publish failed: it is MEASURED, not inferred.
       CAP_VERDICT="$(printf '%s\n' "${CAP_FLEET:-}" "$CAP_REC" | cap_place "$(cap_host)")" || true
       case "${CAP_VERDICT:-}" in
         place=*)  CAP_STATE=place
                   CAP_PLACE="${CAP_VERDICT#place=}"; CAP_PLACE="${CAP_PLACE%% *}" ;;
-        refuse=*) CAP_STATE=refuse
+        refuse\ *|refuse=*) CAP_STATE=refuse
                   CAP_BOUND="$(printf '%s\n' "$CAP_VERDICT" | sed -n 's/.*bound=*\([A-Za-z_]*\).*/\1/p')"
                   CAP_WHY="$CAP_VERDICT" ;;
         *)        CAP_STATE=unreadable ;;
@@ -8819,7 +8890,15 @@ PY
   CASCADE_QUEUE_DEPTH="$(wc -l < "$O/candidates.txt" 2>/dev/null | tr -d ' ')"
   is_num "${CASCADE_QUEUE_DEPTH:-}" || CASCADE_QUEUE_DEPTH=0
   CASCADE_CAN=0; can_spawn && CASCADE_CAN=1
-  CASCADE_ISSUE_SLOTS="$(cascade_issue_slots "${MAX_LANES:-}" "${LANES:-}" "$CASCADE_QUEUE_DEPTH" "$CASCADE_CAN")"
+  _eff_max_lanes="${MAX_LANES:-}"
+  if [ "${CRD_ACTIVE:-0}" = "1" ]; then
+    _crd_cl="${CRD_MAX_CELL_LANES:-${BATCH:-4}}"
+    is_num "${_crd_cl:-}" && [ "$_crd_cl" -ge 1 ] || _crd_cl=4
+    if ! is_num "${_eff_max_lanes:-}" || [ "${_eff_max_lanes:-0}" -le "${LANES:-0}" ]; then
+      _eff_max_lanes=$(( ${LANES:-0} + _crd_cl ))
+    fi
+  fi
+  CASCADE_ISSUE_SLOTS="$(cascade_issue_slots "${_eff_max_lanes:-}" "${LANES:-}" "$CASCADE_QUEUE_DEPTH" "$CASCADE_CAN")"
   is_num "${CASCADE_ISSUE_SLOTS:-}" || CASCADE_ISSUE_SLOTS=0
   # ⛔ POLARITY INHERITED FROM THE BARRIER, AND NOT DROPPED WITH IT. `merge-priority` used to carry
   # two independent things in one string: the ORDERING (PRs before issues — kept) and the BARRIER
@@ -8887,7 +8966,7 @@ PY
   # ⛔ AND IT IS THE SAME ARITHMETIC THE ALLOCATOR USES (`max_lanes - lanes`), never a second
   # derivation: two answers to "is there room" is how the total and its parts came to disagree here.
   CASCADE_ROOM=0
-  if is_num "${MAX_LANES:-}" && is_num "${LANES:-}"; then CASCADE_ROOM=$(( MAX_LANES - LANES )); fi
+  if is_num "${_eff_max_lanes:-}" && is_num "${LANES:-}"; then CASCADE_ROOM=$(( _eff_max_lanes - LANES )); fi
   # ⛔ PLAIN `&&` ON ONE LOGICAL LINE, NO BACKSLASH CONTINUATION AND NO BRACE GROUP: this file is
   # parsed by bash 3.2 in CI, and a continued `&& { … };` condition is the one shape this change kept
   # producing syntax errors in. Two booleans cost two lines and cannot be mis-parsed.
@@ -9120,11 +9199,15 @@ PY
     GATE_VEC="$GATE_VEC fork_bound=REFUSE(procs=${FORK_PROCS:-?}/${FORK_MAX:-?} by ${CAP_FORK_BOUND_SELF#fork_})"
   else GATE_VEC="$GATE_VEC fork_bound=ok(procs=${FORK_PROCS:-?}/${FORK_MAX:-?})"; fi
   if [ "${LANES_UNKNOWN:-0}" = "1" ]; then
-    GATE_WHY="${GATE_WHY:-lanes_unknown (the lane census could not be read -> do not add work)}"
+    if [ "${CRD_ACTIVE:-0}" != "1" ]; then
+      GATE_WHY="${GATE_WHY:-lanes_unknown (the lane census could not be read -> do not add work)}"
+    fi
     GATE_VEC="$GATE_VEC lanes=UNKNOWN(the census could not be read)"
   else GATE_VEC="$GATE_VEC lanes=$LANES/${MAX_LANES:-?}"; fi
   if [ "$L" -ge "$MAX_LOAD" ]; then
-    GATE_WHY="${GATE_WHY:-load=$L>=max_load=$MAX_LOAD}"
+    if [ "${CRD_ACTIVE:-0}" != "1" ]; then
+      GATE_WHY="${GATE_WHY:-load=$L>=max_load=$MAX_LOAD}"
+    fi
     GATE_VEC="$GATE_VEC load=REFUSE($L>=${MAX_LOAD:-?})"
   else GATE_VEC="$GATE_VEC load=ok($L<${MAX_LOAD:-?})"; fi
   # ⛔ NO ELIGIBLE BOX ANYWHERE => NO NEW LANE ANYWHERE (measured placement, 2026-10-21). This arm is
@@ -9159,7 +9242,9 @@ PY
   else GATE_VEC="$GATE_VEC ci-queue=UNMEASURED(the module is not available this cycle -> this arm is INERT)"; fi
   # [ciq-arm:end]
   if [ "$LANES" -ge "$MAX_LANES" ]; then
-    GATE_WHY="${GATE_WHY:-lanes=$LANES>=max_lanes=$MAX_LANES}"
+    if [ "${CRD_ACTIVE:-0}" != "1" ]; then
+      GATE_WHY="${GATE_WHY:-lanes=$LANES>=max_lanes=$MAX_LANES}"
+    fi
     GATE_VEC="$GATE_VEC lanes_full=$LANES>=${MAX_LANES:-?}(0 slots free)"
   else
     # ⛔ AN UNREADABLE CENSUS IS NOT "20 SLOTS FREE": the lanes token above already says UNKNOWN, and a
@@ -9177,7 +9262,9 @@ PY
   # keeps the veto (fail closed) — never let a probe failure open the gate.
   if [ "$SWTOTAL" -ne 0 ] && [ "$SWFREE" -le "${MIN_SWAP_FREE:-600}" ] \
        && { [ "${MEM_UNKNOWN:-0}" = "1" ] || [ "${MEMAVAIL_MB:-0}" -le "$(( MIN_MEM_FREE_MB * 2 ))" ]; }; then
-    GATE_WHY="${GATE_WHY:-swap_free=${SWFREE}M<=min_swap_free=${MIN_SWAP_FREE:-600}M AND mem_avail=${MEMAVAIL_MB}M<=$(( MIN_MEM_FREE_MB * 2 ))M (both tight)}"
+    if [ "${CRD_ACTIVE:-0}" != "1" ]; then
+      GATE_WHY="${GATE_WHY:-swap_free=${SWFREE}M<=min_swap_free=${MIN_SWAP_FREE:-600}M AND mem_avail=${MEMAVAIL_MB}M<=$(( MIN_MEM_FREE_MB * 2 ))M (both tight)}"
+    fi
     GATE_VEC="$GATE_VEC swap=REFUSE(swap_free=${SWFREE}M<=${MIN_SWAP_FREE:-600}M AND mem tight)"
   else GATE_VEC="$GATE_VEC swap=ok(free=${SWFREE}M, min=${MIN_SWAP_FREE:-600}M)"; fi
   # "A failed probe is UNKNOWN, not ample" is only true if MEM_UNKNOWN can be SET, and it is set
@@ -9185,11 +9272,15 @@ PY
   # string: awk's END block always ran, so `printf "%d"` yielded 0 for unset fields and a test for
   # an empty MEMAVAIL_MB could never be true. The helper is therefore tested on its own, above.
   if [ "${MEM_UNKNOWN:-0}" = "1" ]; then
-    GATE_WHY="${GATE_WHY:-mem_probe_failed (capacity unknown -> do not add work)}"
+    if [ "${CRD_ACTIVE:-0}" != "1" ]; then
+      GATE_WHY="${GATE_WHY:-mem_probe_failed (capacity unknown -> do not add work)}"
+    fi
     GATE_VEC="$GATE_VEC mem=UNKNOWN(the probe failed -> capacity unknown, do not add work)"
   else
     if [ "$MEMAVAIL_MB" -le "$MIN_MEM_FREE_MB" ]; then
-      GATE_WHY="${GATE_WHY:-mem_avail=${MEMAVAIL_MB}M<=min_mem_free_mb=${MIN_MEM_FREE_MB}M}"
+      if [ "${CRD_ACTIVE:-0}" != "1" ]; then
+        GATE_WHY="${GATE_WHY:-mem_avail=${MEMAVAIL_MB}M<=min_mem_free_mb=${MIN_MEM_FREE_MB}M}"
+      fi
       GATE_VEC="$GATE_VEC mem=REFUSE(avail=${MEMAVAIL_MB}M<=min=${MIN_MEM_FREE_MB}M)"
     else GATE_VEC="$GATE_VEC mem=ok(avail=${MEMAVAIL_MB}M>min=${MIN_MEM_FREE_MB}M)"; fi
   fi
@@ -9842,7 +9933,7 @@ PY
       # candidate to whichever peer happens to be a little idler is a THRASH machine: the fleet stands
       # down while all of it is healthy and the work waits for a box that may never pick it up. Below
       # CAP_YIELD_AT_LPC this box TAKES the work; at or above it, it hands it to the less-loaded box.
-      if [ "${CAP_STATE:-unavailable}" = "place" ] && [ -n "${CAP_PLACE:-}" ] && [ "$CAP_PLACE" != "$(cap_host)" ] \
+      if [ "${CAP_STATE:-unavailable}" = "place" ] && [ "${CRD_ACTIVE:-0}" != "1" ] && [ -n "${CAP_PLACE:-}" ] && [ "$CAP_PLACE" != "$(cap_host)" ] \
          && is_num "${CAP_LPC_SELF:-}" && [ "${CAP_LPC_SELF:-0}" -ge "${CAP_YIELD_AT_LPC:-400}" ]; then
         Y=$((Y+1))
         echo "[dispatch] #$ISS placed-on ${CAP_PLACE} — least-loaded eligible box (this box lpc=${CAP_LPC_SELF:-?} >= prefer-elsewhere ${CAP_YIELD_AT_LPC:-400}); left unclaimed and un-consumed so ${CAP_PLACE} can take it" >> "$LOG"
@@ -10120,7 +10211,11 @@ PY
       _dmrc=0
       # The recount below reads a file THIS call writes, so a stale one must not be mistaken for it.
       rm -f "$O/.dispatched-ids" 2>/dev/null || true
-      bash "${O_WORK:-$O}/dispatch-merge.sh" "$REPO" "$OR" $(tr '\n' ' ' < "$O/.batch") >> "$LOG" 2>&1 || _dmrc=$?
+      if [ "${CRD_ACTIVE:-0}" = "1" ] && declare -f crd_dispatch_issues >/dev/null 2>&1; then
+        crd_dispatch_issues "$REPO" "$OR" $(tr '\n' ' ' < "$O/.batch") >> "$LOG" 2>&1 || _dmrc=$?
+      else
+        bash "${O_WORK:-$O}/dispatch-merge.sh" "$REPO" "$OR" $(tr '\n' ' ' < "$O/.batch") >> "$LOG" 2>&1 || _dmrc=$?
+      fi
       if [ "$_dmrc" = "3" ]; then
         echo "[dispatch] ci-queue gate DEFERRED the whole batch ($K issue(s)) — nothing was dispatched; claims released, rows dropped, re-decided next cycle" >> "$LOG"
         K=0; : > "$O/.batch"

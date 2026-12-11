@@ -45,6 +45,18 @@ BOXES_DEFAULT="${LANE_ARTIFACT_BOXES:-pi-cell-1 pi-cell-3 pi-cell-4}"
 # The directory scanned on each box. `/tmp` in production; overridable ONLY so the test can build a
 # fixture tree instead of asserting against whatever happens to be on a live box.
 ATIF_ROOT="${LANE_ARTIFACT_ROOT:-/tmp}"
+# ⛔ THE CANONICAL LANE-LOG ROOT IS NOT /tmp ANY MORE. `nonblocking-dispatch.sh` writes
+# `$O/bg/<name>.log` (`O="${O:-$HOME/orchestrator}"`), which on a converged cell is
+# `/home/cmux/orchestrator/bg/`, so `logs <name>` answered ABSENT-EVERYWHERE (exit 3) for EVERY lane
+# dispatched that way while its log sat on the box (#4387).
+#
+# EMPTY HERE MEANS "ASK THE BOX", NOT "/tmp": the root is `<account-home>/orchestrator/bg`, and the
+# account home must come from the box's own passwd record, not from `$HOME` — `cmux vm exec` hands over
+# `HOME=/home/ubuntu`, a directory that does not exist on the image (`scripts/lib/cell-home.sh`). The
+# resolution therefore happens REMOTELY, inside the same exec as the scan (one round trip per box).
+# `LANE_ARTIFACT_BG_ROOT` overrides it, and exists ONLY so the test can point it at a fixture tree;
+# a non-empty value is validated on the box against the same three rules the durable-home resolver uses.
+BG_ROOT="${LANE_ARTIFACT_BG_ROOT:-}"
 ROW_CAP=200
 
 usage() {
@@ -62,9 +74,15 @@ usage: lane-artifacts.sh <verb> [args]
         <pattern> is a glob fragment, so `collect ci-cause` finds /tmp/ci-cause.md.
         `collect '*'` sweeps all of /tmp.
 
-  logs <name> [--out DIR] [--lines N] [--box LABEL]
-        The deterministic per-lane stdout: /tmp/<name>.log, written by the dispatcher's launcher
-        (`nohup pi -p < brief > /tmp/<name>.log`). This IS a cell lane's stdout.
+  logs <name> [--out DIR] [--lines N] [--box LABEL] [--since MINUTES]
+        The deterministic per-lane stdout. Searched in this order on each box:
+          1. <account-home>/orchestrator/bg/<name>.log — written by `nonblocking-dispatch.sh`
+             (`O=${O:-$HOME/orchestrator}`, `D=$O/bg`). Canonical: this is where CURRENT lanes write.
+          2. /tmp/<name>.log — written by the legacy launcher
+             (`nohup pi -p < brief > /tmp/<name>.log`).
+        The first is the WINNER when both exist; the duplicate is disclosed (path, size, mtime) and
+        is NOT pulled, so `--out` keeps its one-file-per-lane invariant. A box whose account home or
+        bg root cannot be resolved/read is UNMEASURED (exit 4), never a silent /tmp-only absence.
 
   ls [--box LABEL] [--since MINUTES]
         Inventory of /tmp/*.md and /tmp/*.log per box. More than 200 matches on a box is a row-capped
@@ -217,10 +235,21 @@ scan() {
   "$CM" vm exec --timeout 60 "$vm" -- sh -c '
     R="$3"
     [ -d "$R" ] && [ -r "$R" ] || { echo "__NOK__ unreadable-root"; exit 0; }
-    # `logs` promises EXACTLY /tmp/<name>.log, so backslash-ESCAPE glob metacharacters. The previous
+    # `logs` promises EXACTLY <root>/<name>.log, so backslash-ESCAPE glob metacharacters. The previous
     # bracket-escape form was a silent NO-OP (one escaping layer too many: BRE saw a literal `\(`),
-    # so `logs 'x[1]'` glob-matched, found nothing and returned a confident ABSENT-EVERYWHERE
+    # so `logs x[1]` glob-matched, found nothing and returned a confident ABSENT-EVERYWHERE
     # about a file that EXISTED. The comment claimed a protection the code lacked.
+    # ⛔ THE EXAMPLE IS WRITTEN WITHOUT QUOTES ON PURPOSE. This block is ONE single-quoted argument to the
+    # LOCAL shell, so quoting here CLOSES and REOPENS it: the characters never reach the remote shell and a
+    # comment would silently mean something else.
+    # ⛔ THE INVARIANT IS NOT "ZERO QUOTES" — IT IS "NOT ONE UNPAIRED QUOTE". There is exactly ONE
+    # intentional pair in this block, on the `head -n` line below, and it is LOAD-BEARING: it closes the
+    # string so the LOCAL shell evaluates `ROW_CAP + 1` (ROW_CAP is not exported to the box), then reopens
+    # it. Adding an unbalanced quote anywhere — a prose apostrophe in a comment is the easy way — ends the
+    # block early and shifts every remote positional; rewriting the block to be literally quote-free would
+    # make the remote evaluate the cap with ROW_CAP unset, i.e. `head -n 1`, silently dropping every match
+    # after the first at exit 0 with a sentinel count that agrees with itself. Prefer double quotes, and
+    # count the quotes if you touch this block.
     case "$4" in
       1) NAME="$(printf "%s" "$1" | sed "s/[][*?\\\\]/\\\\&/g")" ;;
       *) NAME="*$1*" ;;
@@ -237,8 +266,106 @@ scan() {
     # single-quoted argument to the LOCAL shell, so an unmatched quote here CLOSES it early and the rest
     # is re-split locally — which silently shifts remote `$3` (the root) and makes every box read
     # `unreadable-root`. Double quotes are safe; prefer them.
-    T=$(mktemp "${TMPDIR:-/tmp}/.lane-artifacts.t.XXXXXX" 2>/dev/null) || T="/tmp/.lane-artifacts.t.$$"
-    if find "$R" -maxdepth 1 -type f -printf "" 2>/dev/null; then
+    # ⛔ THE BG ROOT IS A THIRD STATE, NOT A FALLBACK. `logs` searches `<account-home>/orchestrator/bg`
+    # FIRST (where `nonblocking-dispatch.sh` writes: `O=${O:-$HOME/orchestrator}`, `D=$O/bg`) and the
+    # legacy root SECOND, and it distinguishes three states: ABSENT (valid ancestors, nothing written yet
+    # — scan the legacy root only), UNREADABLE (a locked, non-dir, or dangling path — UNMEASURED), and
+    # PRESENT. Collapsing "cannot resolve the account home" into "not there" would be the exact false
+    # ABSENT this tool exists to refuse, so an unresolvable/invalid root is `__NOK__`, never a skip.
+    # ⛔ NO SINGLE QUOTES IN THIS BLOCK EITHER — see the note above.
+    SCAN_BG=0
+    BG=""
+    if [ "$4" = "1" ]; then
+      if [ -n "$5" ]; then
+        BG="$5"
+        case "$BG" in */../*|*/..) echo "__NOK__ invalid-bg-root"; exit 0 ;; esac
+        case "$BG" in
+          *[!/.]*) ;;
+          *) echo "__NOK__ invalid-bg-root"; exit 0 ;;
+        esac
+        case "$BG" in
+          /?*) ;;
+          *) echo "__NOK__ invalid-bg-root"; exit 0 ;;
+        esac
+      else
+        # The account home comes from the box PASSWD RECORD, never from $HOME: `cmux vm exec` hands over
+        # `HOME=/home/ubuntu`, a directory that does not exist on the image (scripts/lib/cell-home.sh).
+        # getent is Linux; the /etc/passwd read is the pure-POSIX fallback (a mac, a stripped image).
+        _u="$(id -un 2>/dev/null)"
+        [ -n "$_u" ] || _u="${USER:-}"
+        _uid="$(id -u 2>/dev/null)"
+        _acct=""
+        if [ -n "$_u" ] && command -v getent >/dev/null 2>&1; then
+          _acct="$(getent passwd "$_u" 2>/dev/null | head -n 1 | cut -d: -s -f6)"
+        fi
+        if [ -z "$_acct" ] && [ -r /etc/passwd ]; then
+          # ⛔ THE READ LOOP MUST NOT SPIN AT EOF. `_pn` is RESET at the end of every iteration so the
+          # continuation test can only be true for a line the READ ITSELF populated — testing a
+          # variable that keeps its previous value (`|| [ -n "$_pu" ]`) loops FOREVER on a normal,
+          # newline-terminated passwd file, because the final failed read leaves the last value in place.
+          _byuid=""
+          _pn=""
+          while IFS=: read -r _pn _ppw _puid _pgid _pgec _phome _pshell || [ -n "$_pn" ]; do
+            if [ -n "$_u" ] && [ "$_pn" = "$_u" ]; then _acct="$_phome"; break; fi
+            if [ -z "$_byuid" ] && [ -n "$_uid" ] && [ "$_puid" = "$_uid" ]; then _byuid="$_phome"; fi
+            _pn=""
+          done < /etc/passwd
+          [ -n "$_acct" ] || _acct="$_byuid"
+        fi
+        # The same THREE rules cell-home.sh applies to a derived home: no `..` component, not a spelling
+        # of the root (`/`, `//`, `/.`, `/..`), and absolute. A stubbed passwd record answering any of
+        # them would otherwise build the root walk (`/orchestrator`, `//orchestrator`).
+        case "$_acct" in */../*|*/..) _acct="" ;; esac
+        case "$_acct" in
+          *[!/.]*) ;;
+          *) _acct="" ;;
+        esac
+        case "$_acct" in
+          /?*) ;;
+          *) _acct="" ;;
+        esac
+        [ -n "$_acct" ] || { echo "__NOK__ unresolved-account-home"; exit 0; }
+        while [ "${_acct%/}" != "$_acct" ]; do _acct="${_acct%/}"; done
+        BG="$_acct/orchestrator/bg"
+      fi
+      while [ "${BG%/}" != "$BG" ]; do BG="${BG%/}"; done
+      [ -n "$BG" ] || { echo "__NOK__ invalid-bg-root"; exit 0; }
+      if [ ! -e "$BG" ] && [ ! -L "$BG" ]; then
+        # ABSENT — but an absent path under a LOCKED or NON-DIRECTORY ancestor is not "nothing written
+        # yet": walk to the NEAREST EXISTING ANCESTOR and grade THAT, else a `chmod 000` two levels up
+        # would read as a clean, empty bg root.
+        _p="$BG"
+        while [ "$_p" != "/" ]; do
+          _p="${_p%/*}"
+          [ -n "$_p" ] || _p="/"
+          if [ -e "$_p" ] || [ -L "$_p" ]; then
+            if [ ! -d "$_p" ] || [ ! -x "$_p" ]; then echo "__NOK__ unreadable-bg-root"; exit 0; fi
+            break
+          fi
+        done
+        SCAN_BG=0
+      elif [ ! -d "$BG" ] || [ ! -r "$BG" ] || [ ! -x "$BG" ]; then
+        echo "__NOK__ unreadable-bg-root"
+        exit 0
+      else
+        # PRESENT. Suppress a duplicate scan when the bg root IS the legacy root physically (a box whose
+        # account home lives under /tmp) — compared by PHYSICAL path, so a symlinked alias is seen
+        # through, and an unreadable side leaves SCAN_BG=1 (scan twice, never miss a file).
+        _breal="$(CDPATH= cd -- "$BG" 2>/dev/null && pwd -P)"
+        _rreal="$(CDPATH= cd -- "$R" 2>/dev/null && pwd -P)"
+        if [ -n "$_breal" ] && [ "$_breal" = "$_rreal" ]; then SCAN_BG=0; else SCAN_BG=1; fi
+      fi
+    fi
+    # ⛔ ONE SCAN BODY FOR BOTH ROOTS, so the two roots cannot be framed differently: same exclusion,
+    # same `--since` filter, same row ORDER (size, mtime, path — path last, which is what makes the
+    # caller-side numeric-size guard sound). `-H` follows a SYMLINKED ROOT directory (a bg dir linked
+    # onto another filesystem) while `-type f` still refuses symlink FILES, so a planted
+    # `<legacy>/<name>.log` pointing at /etc/shadow is not collected.
+    scan_dir() {
+      D="$1"
+      S="$2"
+      T=$(mktemp "${TMPDIR:-/tmp}/.lane-artifacts.t.XXXXXX" 2>/dev/null) || T="/tmp/.lane-artifacts.t.$$"
+      if find -H "$D" -maxdepth 1 -type f -printf "" 2>/dev/null; then
       # ⛔ THE PATH IS THE LAST FIELD, AND THAT ORDER IS LOAD-BEARING. The first version put `%p` FIRST,
       # so a filename containing a TAB split the row and pushed the real size into the mtime column. The
       # guard against that ("a non-numeric size column means a corrupt row") was INSUFFICIENT: for a name
@@ -258,7 +385,7 @@ scan() {
       # sentinel count that disagrees with the rows the caller could parse is the signature of a record
       # that split — and the caller ABSTAINS instead of grading a partial map.
       # DOUBLE QUOTES around the exclusion, never single quotes (see the note above the scratch).
-      find "$R" -maxdepth 1 -type f ! -name ".lane-artifacts.*" -name "$NAME" ${2:+-mmin -$2} \
+      find -H "$D" -maxdepth 1 -type f ! -name ".lane-artifacts.*" -name "$NAME" ${S:+-mmin -$S} \
         -printf "%s\t%TY-%Tm-%TdT%TH:%TM:%TS\t%p\n" > "$T" 2>/dev/null
       rc=$?
     else
@@ -270,7 +397,7 @@ scan() {
       # --file-system and would SUCCEED while printing filesystem status, so the BSD arm would never
       # fall through and the mtime column would be garbage for every row.
       L=$(mktemp "${TMPDIR:-/tmp}/.lane-artifacts.l.XXXXXX" 2>/dev/null) || L="/tmp/.lane-artifacts.l.$$"
-      find "$R" -maxdepth 1 -type f ! -name ".lane-artifacts.*" -name "$NAME" ${2:+-mmin -$2} > "$L" 2>/dev/null
+      find -H "$D" -maxdepth 1 -type f ! -name ".lane-artifacts.*" -name "$NAME" ${S:+-mmin -$S} > "$L" 2>/dev/null
       rc=$?
       : > "$T"
       while IFS= read -r f; do
@@ -278,28 +405,39 @@ scan() {
           "$(stat -c "%y" "$f" 2>/dev/null || stat -f "%Sm" -t "%FT%T" "$f" 2>/dev/null || echo -)" "$f" >> "$T"
       done < "$L"
       rm -f "$L"
+      fi
+      if [ "$rc" -ne 0 ]; then rm -f "$T"; return "$rc"; fi
+      cat "$T" >> "$ROWS"
+      rm -f "$T"
+      return 0
+    }
+    ROWS=$(mktemp "${TMPDIR:-/tmp}/.lane-artifacts.all.XXXXXX" 2>/dev/null) || ROWS="/tmp/.lane-artifacts.all.$$"
+    : > "$ROWS" 2>/dev/null || { echo "__NOK__ scratch-failed"; exit 0; }
+    # BG FIRST: that ordering IS the precedence rule. The caller reads row 1 as the winner, so scanning
+    # the canonical root first makes `<account-home>/orchestrator/bg` win deterministically — immune to
+    # a NEWER file planted in the world-writable legacy root, to clock skew, and to DST.
+    if [ "$SCAN_BG" = "1" ]; then
+      scan_dir "$BG" "$2" || { echo "__NOK__ find-failed(rc=$?)"; rm -f "$ROWS"; exit 0; }
     fi
-    if [ "$rc" -ne 0 ]; then
-      rm -f "$T"; echo "__NOK__ find-failed(rc=$rc)"; exit 0
-    fi
+    scan_dir "$R" "$2" || { echo "__NOK__ find-failed(rc=$?)"; rm -f "$ROWS"; exit 0; }
     # Ask for one MORE row than the cap so "exactly ROW_CAP matches" is not mistaken for truncation.
     # ⛔ THE CAPPED READ IS BUFFERED AND ITS STATUS CHECKED BEFORE THE SENTINEL IS EMITTED. Emitting
     # `__OK__` and then letting `head` fail produced `__OK__` + zero rows + exit 0, which the caller reads
     # as "searched, matched nothing" -> ABSENT-EVERYWHERE. `find` was converted to `__NOK__`; the reader
     # was not, and that asymmetry is exactly what this file forbids. The list is already capped, so
     # buffering costs nothing.
-    if ! head -n '"$((ROW_CAP + 1))"' "$T" > "$T.rows" 2>/dev/null; then
-      rm -f "$T" "$T.rows"; echo "__NOK__ read-failed"; exit 0
+    if ! head -n '"$((ROW_CAP + 1))"' "$ROWS" > "$ROWS.rows" 2>/dev/null; then
+      rm -f "$ROWS" "$ROWS.rows"; echo "__NOK__ read-failed"; exit 0
     fi
     # ⛔ THE ROW COUNT TRAVELS WITH THE SENTINEL — it is a CROSS-CHECK the caller cannot derive for
     # itself, and it is the only thing that catches a filename ending in a newline (see the long note on
     # the `-printf` above). `wc -l` counts newline-SPLIT lines, i.e. exactly what the caller would see if
     # nothing were lost; a record whose path contains a newline contributes MORE lines than the caller
     # can recover rows from, and the caller abstains on the disagreement.
-    echo "__OK__ $(wc -l < "$T.rows" | tr -d " ")"
-    cat "$T.rows"
-    rm -f "$T" "$T.rows"
-  ' lane-artifacts "$pat" "$since_min" "$ATIF_ROOT" "$exact" </dev/null 2>/dev/null
+    echo "__OK__ $(wc -l < "$ROWS.rows" | tr -d " ")"
+    cat "$ROWS.rows"
+    rm -f "$ROWS" "$ROWS.rows"
+  ' lane-artifacts "$pat" "$since_min" "$ATIF_ROOT" "$exact" "$BG_ROOT" </dev/null 2>/dev/null
 }
 
 # pull <vm> <remote path> <remote size> <dest>
@@ -382,7 +520,10 @@ UNRESOLVED_LABELS="$(MAP_RAW=$MAP_RAW awk 'BEGIN{ n=split(ENVIRON["MAP_RAW"],a,"
 # emit_box <label> <vm> … — `collect`-shaped output for one box. Sets R_REACHED=1 when it answered.
 emit_box() {
   local label="$1" vm="$2" pat="$3" exact="$4" outdir="$5" lines="$6" since="$7"
-  local raw first res rows p sz mt dest prev row _r
+  local raw first res rows p sz mt row _r _n _shadow _tab _nl
+  # Hoisted once: `$(printf …)` forks, and Phase A splits every row of the listing.
+  _tab="$(printf '\t')"
+  _nl="$(printf '\nx')"; _nl="${_nl%x}"
   raw="$(scan "$vm" "$pat" "$since" "$exact")"; local _src=$?
   # ⛔ THE EXEC'S OWN STATUS IS CHECKED, not just the sentinel. `__OK__` is printed by the remote shell
   # BEFORE it streams the rows, so a channel that dies mid-scan (the 60 s timeout firing, a dropped
@@ -425,14 +566,21 @@ emit_box() {
     R_TRUNC=$((R_TRUNC + 1))
     res="$(printf '%s\n' "$res" | head -n "$ROW_CAP")"
   fi
+  # ── PHASE A: CERTIFY EVERY ROW BEFORE ANY ROW IS PRINTED OR PULLED.
+  # ⛔ `logs` NOW SCANS TWO ROOTS, so MORE THAN ONE ROW IS NORMAL — and every one of them must be
+  # graded before the first byte is shown or staged: a corrupt row discovered after the winner was
+  # pulled has already produced a verdict about a listing the tool could not certify. For `logs`
+  # (`exact=1`) row 1 is the SOLE winner (the remote scan put the canonical `<account-home>/orchestrator/bg`
+  # root first) and every later row is a disclosed, NOT-pulled duplicate; `collect` emits them all.
+  _n=0; _shadow=""
   while IFS= read -r row; do
     # ⛔ SPLIT BY PATTERN, NOT BY `read`. `IFS=<tab> read -r sz mt p` treats TAB as IFS *whitespace*, so it
     # strips TABs at the END of the last field: a file named `x<TAB>` was read back as `/tmp/x` — a
     # DIFFERENT file — which was then pulled and written as the artifact at exit 0 while the matched
     # artifact was never collected (T28's class, relocated from an interior TAB to a trailing one).
     # `${…%%…}` / `${…#…}` remove exactly ONE field and preserve the remainder byte for byte.
-    sz="${row%%$(printf '\t')*}"; _r="${row#*$(printf '\t')}"
-    mt="${_r%%$(printf '\t')*}"; p="${_r#*$(printf '\t')}"
+    sz="${row%%$_tab*}"; _r="${row#*$_tab}"
+    mt="${_r%%$_tab*}"; p="${_r#*$_tab}"
     # ⛔ A NON-NUMERIC SIZE COLUMN MEANS THE ROW IS CORRUPT — a newline in a filename splits the record and
     # the leading field then holds a fragment of the path. The old code carried that through to a pull and
     # produced a WRONG VERDICT (a bogus path, then PULL-FAILED) rather than an abstention. Abstain instead:
@@ -448,49 +596,89 @@ emit_box() {
       R_REACHED=0; R_UNPARSE=$((R_UNPARSE + 1)); return 1
     fi
     [ -n "${p:-}" ] || continue
-    R_HITS=$((R_HITS + 1))
-    echo
-    echo "── $label  $p  (${sz:-?} bytes, ${mt:-?})"
-    # The count and path go as argv, and stderr is kept OUT of the body: a remote "cannot open" — or a
-    # `--lines` that `head` rejected — must never be rendered as though it were the artifact's content.
-    # ⛔ A SCRATCH FILE IN $TMPDIR, NOT A FIXED /tmp PATH. The preview used `/tmp/.la-prev.$$`: it ignored
-    # TMPDIR (so a host with a small or full /tmp fails the preview, and two shards sharing a host share
-    # one path space), and a run killed mid-preview left the file behind where nothing reaps it. There is
-    # deliberately NO `/tmp/...` fallback: if no scratch file can be made, the preview says so instead of
-    # writing to a path it was never given.
-    prev="$(mktemp "${TMPDIR:-/tmp}/la-prev.XXXXXX" 2>/dev/null)" || prev=""
-    if [ -z "$prev" ]; then
-      echo "   ⚠ preview unavailable (no scratch file under ${TMPDIR:-/tmp}) — the file is ${sz:-?} bytes on the box; content not shown"
-    else
-      "$CM" vm exec --timeout 60 "$vm" -- sh -c 'head -n "$1" -- "$2" 2>/dev/null; exit $?' \
-        lane-artifacts "$lines" "$p" </dev/null 2>/dev/null > "$prev" 2>/dev/null
-      if [ $? -ne 0 ]; then
-        # A failed preview used to render as an EMPTY artifact at exit 0 — content-absence silently
-        # standing in for a failed read, the one thing this tool refuses to do everywhere else.
-        echo "   ⚠ preview failed (exec did not answer) — the file is ${sz:-?} bytes on the box; content not shown"
-      else
-        sed 's/^/   /' "$prev"
-      fi
-      rm -f "$prev"
-    fi
-    if [ -n "$outdir" ]; then
-      # ⛔ STAGED, NOT THE DESTINATION. `dest` used to be `$outdir/<label>-<name>` directly, and `pull`
-      # unlinks `$dest` on every failure path (rc!=0, missing in-band length, truncation, decode). So a
-      # failed RE-PULL deleted the only good copy from an earlier run while `finish` printed "still holds
-      # the PREVIOUS collection" — the round-7 claim, false for exactly the case that matters. Writing to
-      # a per-run staging directory keeps the previous collection byte-identical until a run is known
-      # complete, which is what `promote_stage`/`discard_stage` in `finish` enforce.
-      dest="$OUT_STAGE/${label}-$(basename "$p")"
-      if pull "$vm" "$p" "$sz" "$dest"; then
-        R_PULLED=$((R_PULLED + 1))
-        # label<TAB>SIZE<TAB>path — path LAST, so a TAB inside a filename cannot split the record (#3).
-        printf '%s\t%s\t%s\n' "$label" "${PULL_BYTES:-${sz:-?}}" "$p" >> "$IDX_NEW"
-      else
-        R_PULLFAIL=$((R_PULLFAIL + 1))
-      fi
+    _n=$((_n + 1))
+    if [ "$exact" = "1" ] && [ "$_n" -gt 1 ]; then
+      # ⛔ THE DUPLICATE IS DISCLOSED, NEVER PULLED. Pulling both would write one destination name twice
+      # (`--out` is `<label>-<basename>`, and both roots share the basename) and `commit_index` would
+      # record whichever arrived last while `R_PULLED` counted two — a 1:1 invariant broken silently.
+      _shadow="$_shadow$_nl   ⚠ shadowed duplicate on $label: also present at $p (${sz:-?} bytes, ${mt:-?}) — not pulled"
     fi
   done <<< "$res"
+  [ "$_n" -eq 0 ] && return 0
+  # ⛔ `R_HITS` IS COUNTED PER EMITTED ROW, IN `_emit_row`, NOT HERE. It feeds the summary (`== N file(s)
+  # collected`) and `FOUND-TRUNCATED`'s figure, both of which count FILES: incrementing once per BOX made
+  # `collect '*'` over three files print "== 1 file(s) collected … ; 3 pulled" — a self-contradictory
+  # report — and `FOUND-TRUNCATED(1 file(s) shown …)` about a 200-row cap, while `logs` (one emitted row per
+  # box, even on a dual hit) stayed correct by accident.
+  # ── PHASE B: emit (and pull) the WINNER — every row for `collect`, row 1 only for `logs`.
+  _n=0
+  while IFS= read -r row; do
+    sz="${row%%$_tab*}"; _r="${row#*$_tab}"
+    p="${_r#*$_tab}"
+    [ -n "${p:-}" ] || continue
+    _n=$((_n + 1))
+    [ "$exact" = "1" ] && [ "$_n" -gt 1 ] && break
+    _emit_row "$label" "$vm" "$row" "$outdir" "$lines" "$_shadow"
+    _shadow=""            # the disclosure belongs under the ONE winner, never repeated
+  done <<< "$res"
   return 0
+}
+
+# _emit_row <label> <vm> <row> <outdir> <lines> <shadow_notes> — print ONE certified row and, with
+# `--out`, pull it into the run's staging directory. Split out of `emit_box` so the two DIFFERENT
+# policies over one row list (`collect` emits every row, `logs` emits only the single winner) share ONE
+# implementation: a second copy of the preview/staging/pull path is a second place for the `--out`
+# 1:1 invariant to drift.
+_emit_row() {
+  local label="$1" vm="$2" row="$3" outdir="$4" lines="$5" shadow="$6"
+  local _r sz mt p dest prev _tab
+  _tab="$(printf '\t')"
+  sz="${row%%$_tab*}"; _r="${row#*$_tab}"
+  mt="${_r%%$_tab*}"; p="${_r#*$_tab}"
+  echo
+  echo "── $label  $p  (${sz:-?} bytes, ${mt:-?})"
+  [ -n "$shadow" ] && printf '%s\n' "$shadow"
+  # ⛔ ONE HIT PER EMITTED ROW — the file count the summary and FOUND-TRUNCATED report. Unconditional
+  # (not inside the `--out` arm) so a preview-only run still counts its hits instead of ending at ABSENT.
+  R_HITS=$((R_HITS + 1))
+  # The count and path go as argv, and stderr is kept OUT of the body: a remote "cannot open" — or a
+  # `--lines` that `head` rejected — must never be rendered as though it were the artifact's content.
+  # ⛔ A SCRATCH FILE IN $TMPDIR, NOT A FIXED /tmp PATH. The preview used `/tmp/.la-prev.$$`: it ignored
+  # TMPDIR (so a host with a small or full /tmp fails the preview, and two shards sharing a host share
+  # one path space), and a run killed mid-preview left the file behind where nothing reaps it. There is
+  # deliberately NO `/tmp/...` fallback: if no scratch file can be made, the preview says so instead of
+  # writing to a path it was never given.
+  prev="$(mktemp "${TMPDIR:-/tmp}/la-prev.XXXXXX" 2>/dev/null)" || prev=""
+  if [ -z "$prev" ]; then
+    echo "   ⚠ preview unavailable (no scratch file under ${TMPDIR:-/tmp}) — the file is ${sz:-?} bytes on the box; content not shown"
+  else
+    "$CM" vm exec --timeout 60 "$vm" -- sh -c 'head -n "$1" -- "$2" 2>/dev/null; exit $?' \
+      lane-artifacts "$lines" "$p" </dev/null 2>/dev/null > "$prev" 2>/dev/null
+    if [ $? -ne 0 ]; then
+      # A failed preview used to render as an EMPTY artifact at exit 0 — content-absence silently
+      # standing in for a failed read, the one thing this tool refuses to do everywhere else.
+      echo "   ⚠ preview failed (exec did not answer) — the file is ${sz:-?} bytes on the box; content not shown"
+    else
+      sed 's/^/   /' "$prev"
+    fi
+    rm -f "$prev"
+  fi
+  if [ -n "$outdir" ]; then
+    # ⛔ STAGED, NOT THE DESTINATION. `dest` used to be `$outdir/<label>-<name>` directly, and `pull`
+    # unlinks `$dest` on every failure path (rc!=0, missing in-band length, truncation, decode). So a
+    # failed RE-PULL deleted the only good copy from an earlier run while `finish` printed "still holds
+    # the PREVIOUS collection" — the round-7 claim, false for exactly the case that matters. Writing to
+    # a per-run staging directory keeps the previous collection byte-identical until a run is known
+    # complete, which is what `promote_stage`/`discard_stage` in `finish` enforce.
+    dest="$OUT_STAGE/${label}-$(basename "$p")"
+    if pull "$vm" "$p" "$sz" "$dest"; then
+      R_PULLED=$((R_PULLED + 1))
+      # label<TAB>SIZE<TAB>path — path LAST, so a TAB inside a filename cannot split the record (#3).
+      printf '%s\t%s\t%s\n' "$label" "${PULL_BYTES:-${sz:-?}}" "$p" >> "$IDX_NEW"
+    else
+      R_PULLFAIL=$((R_PULLFAIL + 1))
+    fi
+  fi
 }
 
 # commit_index — promote the side index this run wrote, and only NOW delete what the previous index
@@ -712,8 +900,17 @@ case "$verb" in
           "$REACHED" "$REACHED_LABELS" "$MISSING" "${UNRESOLVED_LABELS:-exec failed}"
         finish 4
       fi
-      printf 'ABSENT-EVERYWHERE(find %s -maxdepth 1 %s-name "%s" matched nothing%s on all %s box(es):%s)\n' \
-        "$ATIF_ROOT" "${since:+-mmin -$since }" "$pat" "${since:+ in the last $since minutes}" "$REACHED" "$REACHED_LABELS"
+      # ⛔ `logs` NO LONGER SEARCHES /tmp ALONE. Naming only `$ATIF_ROOT` here would be a false statement
+      # about what was actually searched (two roots), and the operator reads this line to decide whether
+      # the lane never wrote a log or the tool looked in the wrong place. `collect` is unchanged, byte for
+      # byte: it still scans one root and says so.
+      if [ "$verb" = "logs" ]; then
+        printf 'ABSENT-EVERYWHERE(logs searched %s and %s -maxdepth 1 %s-name "%s" matched nothing%s on all %s box(es):%s)\n' \
+          "${BG_ROOT:-<account-home>/orchestrator/bg}" "$ATIF_ROOT" "${since:+-mmin -$since }" "$pat" "${since:+ in the last $since minutes}" "$REACHED" "$REACHED_LABELS"
+      else
+        printf 'ABSENT-EVERYWHERE(find %s -maxdepth 1 %s-name "%s" matched nothing%s on all %s box(es):%s)\n' \
+          "$ATIF_ROOT" "${since:+-mmin -$since }" "$pat" "${since:+ in the last $since minutes}" "$REACHED" "$REACHED_LABELS"
+      fi
       finish 3
     fi
     [ "$R_TRUNC" -gt 0 ] && echo "⚠ TRUNCATED at the $ROW_CAP-row cap on $R_TRUNC box(es)"

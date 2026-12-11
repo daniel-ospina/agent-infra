@@ -885,7 +885,21 @@ fi
 # would deliver the bytes where nothing looks. Both copy loops create the parent directory.
 # ⛔ `bulk.py`/`landability.py` are read-only operator/beat tools AND `batch-land.py`'s dependencies;
 # `landability.test.sh`/`rail-bg.test.sh` are NOT farmed (tests are not part of the layer).
-fleet_srcs=(atomic-land.sh rail-run.sh orchestrator-harness/auto-rail.sh landing/bulk.py landing/landability.py landing/rail-bg.sh landing/batch-land.py fleet-cost-weekly.sh fleet-cost-report.sh fleet-schedule.py conflict-rebase.py conflict-rebase-timer.sh install-conflict-rebase-timer.sh watch-truncation.sh session-postmortem.sh pi-reap-idle.sh pi-task-session-prune.sh pi-cache-reap.sh pi-reap-orphans.sh pi-reap-worktrees.sh reap-lane-venvs.sh venv-real-cost.py reap-abandoned-worktrees.sh reap-landed-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh reap-runner-cache.sh disk-reaper.sh disk-reaper-run.sh disk-reaper-deployed-check.sh install-disk-reaper-timer.sh harness-apply-pass.sh install-harness-apply-timer.sh install-runner-autoscale-timer.sh pi-reap-worktrees-launchd.py worktree-disk-probe.sh cleanup-stale-branches.sh ci_runner_gate.sh ask-owner.py beta-progress.py cadence-nudge.sh cadence-timer.sh child-check.py cloud-cell-quiesce.sh install-controller-service.sh cloud-cell-supervisor.sh deploy-crossbox.sh deploy-mac-orchestrator.sh goal-state.py lane-actions.py lane-arm.sh install-lane-arm-timer.sh lane-guard.py lane-read.py lane-scan-fallback.sh lane-watchdog.py lane-wip.py live-workspaces-publisher.py merge-queue.py orch-send.sh orchestrator-heartbeat.sh orphan-reap.py pr-doctor-machine.sh pr-doctor.py objective.py probe-one.py publish-live-workspaces.py safe-send.sh seed-goal-map.py tree-cpu.py _bounce_state.py turn-classify.py turn-end.py lane-route.py unblock-lane.sh undelivered-answers.py worktree-hygiene-sweep.sh registry-sync.sh pr-repair-loop.sh install-repair-service.sh pr-doctor-trigger.py bg-rescue-wip.sh wip-sweep.sh objective-reminder.sh orchestrator-harness/worker-supply.sh orchestrator-harness/watchdog-loop.sh)
+# ⛔ `orchestrator-harness/spend-governor.sh` (#4388) IS FARMED, and it is NESTED for a reason the
+# destination has to satisfy: it resolves its one dependency as `$(dirname "${BASH_SOURCE[0]}")/../lib/box.sh`
+# (`BOX_LIB`), so the NESTED `$DEST/scripts/orchestrator-harness/spend-governor.sh` looks for
+# `$DEST/scripts/lib/box.sh` — which `lib_srcs` writes — while a FLAT `$DEST/scripts/spend-governor.sh`
+# would look for `$DEST/lib/box.sh`, a directory nothing writes. Nested is the shape that keeps the
+# sibling contract TRUE; `mcp_harness_srcs` (src one down, dest FLAT) is the array for tools that
+# resolve beside themselves in `$DEST/scripts/`, and this is not one of them.
+# The consequence of NOT declaring it is not a refusal — the file is `set -u`-clean and nothing execs
+# it yet, so every lane and timer that reaches for `~/.pi/agent/scripts/orchestrator-harness/
+# spend-governor.sh` on a farm-only box simply gets *no such file*. That silence is the whole reason
+# the census arm in `pi-bootstrap/tests/test-setup-no-nesting.sh` now exists: before it, a tool merged
+# into `scripts/orchestrator-harness/` and declared in NO array was invisible to every gate in this
+# repo (`check-farm-drift.sh` grades the files that ARE declared, and the exec-site derivation only
+# sees a producer some farmed consumer execs — this one has no callers at all).
+fleet_srcs=(atomic-land.sh rail-run.sh orchestrator-harness/auto-rail.sh landing/bulk.py landing/landability.py landing/rail-bg.sh landing/batch-land.py fleet-cost-weekly.sh fleet-cost-report.sh fleet-schedule.py conflict-rebase.py conflict-rebase-timer.sh install-conflict-rebase-timer.sh watch-truncation.sh session-postmortem.sh pi-reap-idle.sh pi-task-session-prune.sh pi-cache-reap.sh pi-reap-orphans.sh pi-reap-worktrees.sh reap-lane-venvs.sh venv-real-cost.py reap-abandoned-worktrees.sh reap-landed-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh reap-runner-cache.sh disk-reaper.sh disk-reaper-run.sh disk-reaper-deployed-check.sh install-disk-reaper-timer.sh harness-apply-pass.sh install-harness-apply-timer.sh install-runner-autoscale-timer.sh pi-reap-worktrees-launchd.py worktree-disk-probe.sh cleanup-stale-branches.sh ci_runner_gate.sh ask-owner.py beta-progress.py cadence-nudge.sh cadence-timer.sh child-check.py cloud-cell-quiesce.sh install-controller-service.sh cloud-cell-supervisor.sh deploy-crossbox.sh deploy-mac-orchestrator.sh goal-state.py lane-actions.py lane-arm.sh install-lane-arm-timer.sh lane-guard.py lane-read.py lane-scan-fallback.sh lane-watchdog.py lane-wip.py live-workspaces-publisher.py merge-queue.py orch-send.sh orchestrator-heartbeat.sh orphan-reap.py pr-doctor-machine.sh pr-doctor.py objective.py probe-one.py publish-live-workspaces.py safe-send.sh seed-goal-map.py tree-cpu.py _bounce_state.py turn-classify.py turn-end.py lane-route.py unblock-lane.sh undelivered-answers.py worktree-hygiene-sweep.sh registry-sync.sh pr-repair-loop.sh install-repair-service.sh pr-doctor-trigger.py bg-rescue-wip.sh wip-sweep.sh objective-reminder.sh orchestrator-harness/worker-supply.sh orchestrator-harness/watchdog-loop.sh orchestrator-harness/spend-governor.sh)
 mkdir -p "$DEST/scripts"
 fleet_copied=0
 for base in "${fleet_srcs[@]}"; do
@@ -1007,7 +1021,7 @@ done
 # entry landed); the refusal is what that gap MEANS on a box that reaches the check.
 # Same src-one-down/dest-flat shape as `repo-slug.sh` and `brief-gate.sh` above, and the same destination:
 # `scripts/orchestrator-harness/lane-bound.sh` -> `$DEST/scripts/lane-bound.sh`.
-mcp_harness_srcs=(lane_registry.py cloud-cell-doctor.sh repo-slug.sh brief-gate.sh lane-bound.sh)
+mcp_harness_srcs=(lane_registry.py cloud-cell-doctor.sh repo-slug.sh brief-gate.sh lane-bound.sh cell-dispatch-recv.sh)
 for base in "${mcp_harness_srcs[@]}"; do
   farm_declared_rel+="scripts/$base"$'\n'
   f="$INFRA_ROOT/scripts/orchestrator-harness/$base"
@@ -1217,7 +1231,7 @@ fi
 # the farm's whole disposition check reports "could not read the fleet_tools array" — measured on the
 # first version of this very entry, which wrapped after `pr_state.py \`. The comment at the top of this
 # block says the same thing; this is the second time it has bitten, which is why it is repeated here.
-fleet_tools=(liveness.py lane_liveness.py claim_lanes.py fleet-health.py map-sessions.py pr_state.py triage.py triage_arms.py branch_watch.py)
+fleet_tools=(liveness.py lane_liveness.py claim_lanes.py fleet-health.py map-sessions.py pr_state.py triage.py triage_arms.py branch_watch.py remote_dispatch.py)
 mkdir -p "$DEST/scripts/fleet"
 tools_copied=0
 for base in "${fleet_tools[@]}"; do
@@ -1239,7 +1253,7 @@ for base in "${fleet_tools[@]}"; do
     farm_missing+="scripts/fleet/$base (install failed)"$'\n'
   fi
 done
-echo "    scripts/fleet farm: $tools_copied copied (lane-liveness + claim-lanes + fleet-health + map-sessions + pr-state + triage/triage-arms + branch-watch, #1178/#1777/#2866/#4046/#4340)"
+echo "    scripts/fleet farm: $tools_copied copied (lane-liveness + claim-lanes + fleet-health + map-sessions + pr-state + triage/triage-arms + branch-watch + remote-dispatch, #1178/#1777/#2866/#4046/#4340/#4386)"
 
 # Migration off the deprecated location (#1277). The farm used to write
 # $DEST/tools/fleet/, one of the very paths pi's startup scan rejects — so a

@@ -63,6 +63,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -904,6 +905,56 @@ def test_T_lane_artifact_maps_the_words_and_files_axes(tmp_path, monkeypatch):
     monkeypatch.setenv("ORCH_MCP_LANE_ARTIFACTS", stub(tmp_path, "arts3.py", "print('none')", code=3))
     is_err, payload = one(mod, "lane.artifact", {"lane": "L1", "name": "x"})
     assert payload["files"]["outcome"] == "ABSENT-EVERYWHERE"
+
+    # ⛔ THE FULL words × files MATRIX, because `isError` is the ONLY thing a caller keys on and one cell of
+    # it was wrong (#4387). `NO-LANE` is the NORMAL words answer for every HEADLESS CELL LANE
+    # (`lane-wip.py` tracks the interactive lane table), so `lane.artifact` reported `isError: true` for a
+    # lane whose log `lane-artifacts.sh logs` had found and PULLED — a complete result rendered as a
+    # failure. The relaxation is exactly ONE cell; every other cell must keep its verdict.
+    #
+    #   words          files               isError
+    #   ANSWERED       FOUND               false
+    #   ANSWERED       ABSENT-EVERYWHERE   false   (a measured "nothing written" is a value)
+    #   NO-LANE        FOUND               false   ← the fix
+    #   NO-LANE        ABSENT-EVERYWHERE   true    (neither axis measured anything)
+    #   NO-LANE        UNMEASURED          true
+    #   NO-LANE        PULL-FAILED         true
+    #   UNMEASURED     FOUND               true    (unreadable words are not an answer)
+    #   (no outcome)   FOUND               true    (a words axis that did not parse)
+    answered = stub_json(tmp_path, "wip_m_answered.py",
+                         {"lane": "L1", "verdict": "WIP-IDLE", "turns": ["wip"], "measured_at": 1})
+    no_lane = stub_json(tmp_path, "wip_m_no_lane.py", {"note": "no lane matches"}, code=2)
+    unmeasured = stub_json(tmp_path, "wip_m_unmeasured.py", {"unmeasured": "UNMEASURED(x + y)"}, code=3)
+    # A payload that does not parse at all leaves `words` as `{"unmeasured": why}` — NO "outcome" key.
+    no_outcome = stub(tmp_path, "wip_m_no_outcome.py", "print('not json at all')", code=3)
+    files_ok = stub(tmp_path, "arts_m_ok.py", "print('found')")
+    files_absent = stub(tmp_path, "arts_m_absent.py", "print('none')", code=3)
+    files_unmeasured = stub(tmp_path, "arts_m_unmeasured.py", "print('boom')", code=4)
+    files_pullfail = stub(tmp_path, "arts_m_pullfail.py", "print('boom')", code=5)
+    matrix = [
+        (answered, files_ok, False),
+        (answered, files_absent, False),
+        (no_lane, files_ok, False),
+        (no_lane, files_absent, True),
+        (no_lane, files_unmeasured, True),
+        (no_lane, files_pullfail, True),
+        (unmeasured, files_ok, True),
+        (no_outcome, files_ok, True),
+    ]
+    for wip_stub, arts_stub, want_err in matrix:
+        monkeypatch.setenv("ORCH_MCP_LANE_WIP", wip_stub)
+        monkeypatch.setenv("ORCH_MCP_LANE_ARTIFACTS", arts_stub)
+        is_err, payload = one(mod, "lane.artifact", {"lane": "L1", "name": "x"})
+        assert is_err is want_err, (payload.get("words"), payload.get("files"))
+    # ⛔ THE RELAXATION MUST NOT REWRITE THE PAYLOAD. A caller that sees `isError: false` still has to be
+    # told WHICH axis answered, or the fix becomes a quiet lie: the words axis says NO-LANE and the files
+    # axis says FOUND, which is exactly the headless-cell-lane shape that used to read as an error.
+    monkeypatch.setenv("ORCH_MCP_LANE_WIP", no_lane)
+    monkeypatch.setenv("ORCH_MCP_LANE_ARTIFACTS", files_ok)
+    is_err, payload = one(mod, "lane.artifact", {"lane": "L1", "name": "x"})
+    assert is_err is False
+    assert payload["words"]["outcome"] == "NO-LANE"
+    assert payload["files"]["outcome"] == "FOUND"
 
     # ⛔ AN UNREADABLE BOARD DIR IS AN ABSTENTION, NOT "none written" — and the two are DIFFERENT
     # SHAPES, which is what this case pins. MUTANT that reddens it: `_lane_done_line` returning
@@ -2288,3 +2339,262 @@ def test_S18_the_pi_pool_is_never_omitted_from_the_payload(env):
     assert payload["pool"].startswith("UNMEASURED(pool + not requested:"), payload["pool"]
     # and the argument the caller must pass is named in the message a client can read
     assert "pool:true" in payload["pool"]
+
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════
+# #4386 — REMOTE cloud-cell dispatch
+#
+# The behaviours, at the coarsest grain that still fails when the behaviour is wrong:
+#   1. a remote dispatch DELEGATES to the wrapped CLI with a minted dispatch id and the declared budget;
+#   2. the WRAPPER owns the ambiguity when the CLI's answer is unusable;
+#   3. a CLI-reported refusal arrives typed, not as prose;
+#   4. `--read-only` refuses BEFORE the box is resolved (nothing on the wire);
+#   5. validation happens before delegation (a refused request never reaches the CLI);
+#   6. the local path is hardened the same way, and exit 75 is disambiguated from the worker's record;
+#   7. the refusal vocabulary agrees with the five shell DECLARERS.
+# ════════════════════════════════════════════════════════════════════════════════════════════════
+
+
+def _git_worktree(tmp_path):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    subprocess.run(["git", "-C", str(wt), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(wt), "commit", "-q", "--allow-empty", "-m", "x"], check=True,
+                   env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
+    return wt
+
+
+def test_T_lane_dispatch_remote_delegates_with_a_minted_id_and_the_declared_budget(tmp_path,
+                                                                                  monkeypatch):
+    mod = server_mod(monkeypatch)
+    brief = tmp_path / "brief.md"
+    brief.write_text("# brief\n")
+    monkeypatch.setenv("ORCH_MCP_REMOTE_DISPATCH", stub_json(
+        tmp_path, "rd_ok.py",
+        {"outcome": "LAUNCHED", "dispatch_id": "abcdef0123456789", "pid": 4242,
+         "log": "/cell/orchestrator/bg/L1.log", "worktree": "/cell/repo/.worktrees/L1",
+         "vm_id": "pi-cell-1", "log_artifact_note": "see agent-infra#4387"}))
+
+    is_err, payload = one(mod, "lane.dispatch",
+                          {"name": "L1", "brief": str(brief), "box": "pi-cell-1",
+                           "repo": "daniel-ospina/agent-infra", "branch": "feat/x"})
+    assert is_err is False, payload
+    assert payload["outcome"] == "LAUNCHED" and payload["pid"] == 4242
+    # a dispatch id was MINTED (16 hex) and travelled to the CLI
+    assert re.match(r"^[a-f0-9]{8,32}$", payload["dispatch_id"]), payload["dispatch_id"]
+    argv = payload["argv"]
+    assert "--dispatch-id" in argv and argv[argv.index("--dispatch-id") + 1] == payload["dispatch_id"]
+    # the declared wall budget is the one the plan fixes, and it is inside the channel clamp
+    assert argv[argv.index("--deadline-s") + 1] == "360"
+    assert payload["refusal_vocabulary"]["86"] == "not-a-pr"
+    assert len(payload["refusal_vocabulary"]) == 16
+
+
+def test_T_lane_dispatch_remote_wrapper_owns_the_ambiguity(tmp_path, monkeypatch):
+    """An unusable CLI answer is AMBIGUOUS — never "nothing started", and never a retry."""
+    mod = server_mod(monkeypatch)
+    brief = tmp_path / "brief.md"
+    brief.write_text("# brief\n")
+    monkeypatch.setenv("ORCH_MCP_REMOTE_DISPATCH",
+                       stub(tmp_path, "rd_noise.py", "print('<<transport noise>>')"))
+    is_err, payload = one(mod, "lane.dispatch",
+                          {"name": "L2", "brief": str(brief), "box": "pi-cell-1",
+                           "worktree": "/cell/repo/.worktrees/L2"})
+    assert is_err is True
+    assert payload["outcome"] == "AMBIGUOUS"
+    assert payload["started"] == "unknown" and payload["retry_safe"] is False
+    assert payload["dispatch_id"] in payload["next_action"]
+    assert "verify" in payload["next_action"]
+
+
+def test_T_lane_dispatch_remote_refusal_arrives_typed(tmp_path, monkeypatch):
+    mod = server_mod(monkeypatch)
+    brief = tmp_path / "brief.md"
+    brief.write_text("# brief\n")
+    monkeypatch.setenv("ORCH_MCP_REMOTE_DISPATCH", stub_json(
+        tmp_path, "rd_ref.py",
+        {"outcome": "box-not-found", "refused": "box-not-found",
+         "detail": "no box has that NAME or LABEL", "retry_safe": True}))
+    is_err, payload = one(mod, "lane.dispatch",
+                          {"name": "L3", "brief": str(brief), "box": "nope",
+                           "worktree": "/cell/repo/.worktrees/L3"})
+    assert is_err is True and payload["refused"] == "box-not-found"
+
+
+def test_T_lane_dispatch_remote_never_reaches_the_wire_under_read_only(tmp_path, monkeypatch):
+    marker = tmp_path / "invoked"
+    fake = stub(tmp_path, "rd_marker.py",
+                "import pathlib\npathlib.Path(%r).write_text('yes')\nprint('{}')" % str(marker))
+    monkeypatch.setenv("ORCH_MCP_REMOTE_DISPATCH", fake)
+    monkeypatch.setenv("ORCH_MCP_READ_ONLY", "1")
+    brief = tmp_path / "brief.md"
+    brief.write_text("# brief\n")
+    mod = server_mod(monkeypatch)
+    is_err, payload = one(mod, "lane.dispatch",
+                          {"name": "L4", "brief": str(brief), "box": "pi-cell-1",
+                           "worktree": "/cell/repo/.worktrees/L4"})
+    assert is_err is True and payload["refused"] == "read-only"
+    assert not marker.exists(), "read-only must refuse before anything is executed"
+
+
+def test_T_lane_dispatch_validates_before_delegating(tmp_path, monkeypatch):
+    """Every one of these is refused LOCALLY, so the CLI is never invoked (the marker proves it)."""
+    marker = tmp_path / "invoked2"
+    monkeypatch.setenv("ORCH_MCP_REMOTE_DISPATCH",
+                       stub(tmp_path, "rd_marker2.py",
+                            "import pathlib\npathlib.Path(%r).write_text('yes')\nprint('{}')"
+                            % str(marker)))
+    mod = server_mod(monkeypatch)
+    brief = tmp_path / "brief.md"
+    brief.write_text("# brief\n")
+    cases = [
+        ({"name": "../../etc/passwd", "brief": str(brief), "worktree": "/tmp"}, "usage"),
+        ({"name": "L", "brief": str(brief), "box": "pi-cell-1", "provider": "deepseek"}, "usage"),
+        ({"name": "L", "brief": str(brief), "worktree": "/tmp", "backstop_s": 0}, "usage"),
+        ({"name": "L", "brief": str(brief), "worktree": "/tmp", "backstop_s": True}, "usage"),
+        ({"name": "L", "brief": str(brief), "worktree": "/tmp", "settle_s": 1}, "usage"),
+        ({"name": "L", "brief": str(brief), "worktree": "/tmp", "reuse_worktree": True},
+         "remote-only-param"),
+        ({"name": "L", "brief": str(brief), "box": "-carrier", "worktree": "/tmp"}, "usage"),
+    ]
+    for args, expected in cases:
+        is_err, payload = one(mod, "lane.dispatch", args)
+        assert is_err is True, (args, payload)
+        assert payload["refused"] == expected, (args, payload)
+    assert not marker.exists(), "a refused request must never reach the wrapped CLI"
+
+
+def test_T_run_pops_a_None_env_value_and_run_module_forwards_env(tmp_path, monkeypatch):
+    """Removing an inherited variable is the ONLY defence available against `GIT_*` retargeting."""
+    mod = server_mod(monkeypatch)
+    show = stub(tmp_path, "show_env.py",
+                "import os\nprint(os.environ.get('GIT_CONFIG_GLOBAL', 'unset'))")
+    ran = mod.run([sys.executable, show], timeout=20.0,
+                  env={"GIT_CONFIG_GLOBAL": None})
+    assert ran.rc == 0 and ran.stdout.strip() == "unset", ran.stdout
+
+    # …and through run_module, which had no `env` parameter at all before #4386
+    monkeypatch.setenv("ORCH_MCP_LANE_WIP", show)
+    ran = mod.run_module(mod.Modules(), "lane_wip", [], timeout=20.0,
+                         env={"GIT_CONFIG_GLOBAL": "/tmp/planted", "PI_LANE_MODEL": "m"})
+    assert ran.rc == 0 and ran.stdout.strip() == "/tmp/planted"
+
+
+def test_T_lane_dispatch_local_hardens_and_disambiguates_exit_75(tmp_path, monkeypatch):
+    mod = server_mod(monkeypatch)
+    wt = _git_worktree(tmp_path)
+    brief = tmp_path / "brief.md"
+    brief.write_text("# brief\n")
+    o = tmp_path / "o"
+    (o / "bg").mkdir(parents=True)
+    monkeypatch.setenv("O", str(o))
+    # a planted GIT_CONFIG_GLOBAL must not survive into the launcher's environment
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/tmp/planted-gitconfig")
+    monkeypatch.setenv("ORCH_MCP_DISPATCH", stub(
+        tmp_path, "d_local.py",
+        "import os, sys\nprint('GIT=', os.environ.get('GIT_CONFIG_GLOBAL','unset'))\n"
+        "print('ARGV=', sys.argv[1:])",
+        code=75))
+    # (a) exit 75 with a load-ceiling worker record and no agent turn → the WORKER's code wins
+    (o / "bg" / "L75.rc").write_text("76\n")
+    (o / "bg" / "L75.log").write_text("[agent] provider=deepseek model=deepseek-flash\n")
+    is_err, payload = one(mod, "lane.dispatch", {"name": "L75", "worktree": str(wt),
+                                                 "brief": str(brief), "kind": "prfix"})
+    assert is_err is True and payload["refused"] == "capacity-refused", payload
+    assert payload["dispatcher_exit_code"] == 75 and payload["worker_exit_code"] == 76
+    assert payload["agent_ran"] is False
+    # the 4th positional is OCCUPIED when `kind` is given without a backstop
+    assert "ARGV= ['L75', '%s', '%s', '', 'prfix']" % (str(wt), str(brief)) in payload["stdout"]
+    assert "GIT= unset" in payload["stdout"], payload["stdout"]
+
+    # (b) a REAL agent turn ran and exited 75 → failed-early, not a load ceiling
+    (o / "bg" / "L76.rc").write_text("75\n")
+    (o / "bg" / "L76.log").write_text("[agent] provider=deepseek\n[timeout] agent pid=999\n")
+    is_err, payload = one(mod, "lane.dispatch", {"name": "L76", "worktree": str(wt),
+                                                 "brief": str(brief)})
+    assert payload["refused"] == "failed-early" and payload["agent_ran"] is True
+
+
+DECLARER_FILES = ("spawn-gate.sh", "repo-target.sh", "brief-gate.sh", "key-gate.sh", "adopt-fix.sh")
+DECLARER_RE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=(7[0-9]|8[0-9])\s*$")
+
+
+def test_T_the_refusal_vocabulary_matches_the_five_shell_declarers():
+    """The AUTHORITATIVE parity: every declared 70..89 code reaches the caller with a NAME.
+
+    A code that a declarer defines and this table omits arrives as `None`, which reads as "no refusal" —
+    the silent-actuator shape. `ADOPT_DEFERRED` (79) is subtracted because it is a deferral, not a
+    refusal; `2` ("usage") is subtracted because it is the CLI's own, declared in no shell file.
+    """
+    mod = _load(_SERVER, "orchestrator_server_parity")
+    here = os.path.dirname(os.path.abspath(__file__))
+    harness = os.path.abspath(os.path.join(here, "..", "..", "scripts", "orchestrator-harness"))
+    declared, seen_files = set(), 0
+    for name in DECLARER_FILES:
+        path = os.path.join(harness, name)
+        assert os.path.isfile(path), "the declarer %s is absent — the parity scan cannot run" % name
+        seen_files += 1
+        with open(path, errors="replace") as fh:
+            for line in fh:
+                match = DECLARER_RE.match(line)
+                if match:
+                    declared.add(int(match.group(2)))
+    assert seen_files == 5
+    assert declared, "the declarer scan produced nothing — an empty scan verifies nothing"
+    assert (set(mod.DISPATCH_REFUSALS) - {2}) == (declared - {79}), (
+        "the refusal table drifted from the declarers: table=%r declared=%r"
+        % (sorted(set(mod.DISPATCH_REFUSALS)), sorted(declared)))
+
+
+def test_T_a_poisoned_GIT_DIR_does_not_defeat_the_local_branch_guard(tmp_path, monkeypatch):
+    """`GIT_DIR` OUTRANKS `-C`, so a scrubbed probe and an unscrubbed one measure DIFFERENT repos.
+
+    Measured with git: `GIT_DIR=<foreign>/.git git -C <wt> rev-parse --verify refs/heads/X` answers about
+    the FOREIGN repo. The remote probe was scrubbed and the local one was not, so a branch that exists in
+    the worktree read ABSENT locally while the (scrubbed) remote probe also read absent — neither refusal
+    arm fired and the dispatch proceeded, which is the guard failing open exactly where it exists to
+    refuse. Both probes now carry the same scrubbed env.
+    """
+    mod = server_mod(monkeypatch)
+    wt = _git_worktree(tmp_path)
+    # the branch exists ONLY in this worktree
+    subprocess.run(["git", "-C", str(wt), "branch", "feat/local"], check=True)
+    (tmp_path / "foreign").mkdir(exist_ok=True)
+    foreign = _git_worktree(tmp_path / "foreign")
+    brief = tmp_path / "brief.md"
+    brief.write_text("# brief\n")
+    o = tmp_path / "o"
+    (o / "bg").mkdir(parents=True)
+    monkeypatch.setenv("O", str(o))
+    monkeypatch.setenv("ORCH_MCP_DISPATCH", stub(tmp_path, "d_ok.py", "print('')"))
+    # a poisoned GIT_DIR pointing at the FOREIGN repo, which does NOT have the branch
+    monkeypatch.setenv("GIT_DIR", str(foreign / ".git"))
+    is_err, payload = one(mod, "lane.dispatch",
+                          {"name": "LG", "worktree": str(wt), "brief": str(brief),
+                           "branch": "feat/local"})
+    assert is_err is True, payload
+    assert payload["refused"] == "branch-exists", payload
+
+
+def test_T_a_bad_kind_is_a_typed_usage_refusal_not_an_ambiguity(tmp_path, monkeypatch):
+    """`kind="bogus"` used to reach argparse, exit 2 with an EMPTY stdout, and be reported as
+    `AMBIGUOUS / retry_safe: false` — a false claim about the world for a request that never touched the
+    wire. The LOCAL path answers the same input with a typed `usage`; the remote path now agrees, and it
+    refuses BEFORE delegating (the marker proves nothing ran).
+    """
+    marker = tmp_path / "invoked_kind"
+    monkeypatch.setenv("ORCH_MCP_REMOTE_DISPATCH",
+                       stub(tmp_path, "rd_kind.py",
+                            "import pathlib\npathlib.Path(%r).write_text('yes')\nprint('{}')"
+                            % str(marker)))
+    mod = server_mod(monkeypatch)
+    brief = tmp_path / "brief.md"
+    brief.write_text("# brief\n")
+    is_err, payload = one(mod, "lane.dispatch",
+                          {"name": "LK", "brief": str(brief), "box": "pi-cell-1",
+                           "worktree": "/cell/repo/.worktrees/LK", "kind": "bogus"})
+    assert is_err is True, payload
+    assert payload["refused"] == "usage", payload
+    assert "ambigu" not in str(payload.get("outcome", "")).lower()
+    assert not marker.exists(), "a usage error must be caught before anything is executed"

@@ -14,13 +14,16 @@ implementation `bulk.py` prints), which PRs the rail can take right now; then it
 those, in order, ONE rail at a time, through `rail-bg.sh` — which drives `scripts/atomic-land.sh`,
 the FULL landing unit (base update → CI wait → record carry-forward → admin-merge).
 
-⛔ THIS IS A THROUGHPUT CHANGE, NEVER A GATE CHANGE. Nothing here bypasses CI, the review gate or
-the attestation: every rail run inside is `atomic-land.sh`, which re-reads the lane terminal, the
-base comparison, the evaluated tree and the evidence exactly as it does when a human runs it. What
-batching removes is the *repeated work*: one landability read instead of one per PR, and an ORDER
-so a sibling's landing does not race the next PR's base integration. The rail's own carry-forward
-arm is what keeps a record alive across a base move; this driver never mints, edits or invents a
-verdict, and it never calls the recorder.
+⛔ DEFAULT MODE IS A THROUGHPUT CHANGE, NEVER A GATE CHANGE. Without `--review-gated`, nothing here
+bypasses CI, the review gate or the attestation: every rail run inside is `atomic-land.sh`, which
+re-reads the lane terminal, the base comparison, the evaluated tree and the evidence exactly as it
+does when a human runs it. What batching removes is the *repeated work*: one landability read instead
+of one per PR, and an ORDER so a sibling's landing does not race the next PR's base integration.
+Under explicit `--review-gated` (OVERRIDES: full-CI-wait precondition, owner ruling 2026-12-10),
+opted-in repos may land verified `AT`/`CARRY` non-conflicting PRs via `gh pr merge --squash --admin
+--match-head-commit` (with API merged read-back and per-row `CARRY` re-validation after sibling
+merges) while remaining fail-closed on draft, conflict, missing attestation, head mismatch,
+unmeasured checks, and any failed/in-flight/cancelled/stale/skipped `surface-guard`.
 
 FAIL CLOSED, AND "REFUSE THE BATCH" MEANS REFUSE ALL OF IT
 ----------------------------------------------------------
@@ -49,8 +52,8 @@ EXIT CODES
 USAGE
 -----
   batch-land.py [--repo owner/name] [--repo-dir PATH] [--land-dir PATH] [--out-dir PATH]
-                [--jobs N] [--rail-max S] [--max-kills N] [--dry-run] [--expect-head PR=sha,...]
-                [--prs-file FILE] [pr...]
+                [--jobs N] [--rail-max S] [--max-kills N] [--review-gated] [--dry-run]
+                [--expect-head PR=sha,...] [--prs-file FILE] [pr...]
 
   --repo        the PR's repo (default: `gh repo view` in --repo-dir)
   --repo-dir    the checkout carrying scripts/lib/diff-normalize.py — the ONE implementation of the
@@ -223,8 +226,31 @@ def row_record(rec):
     )
 
 
-def plan_rows(rows, expect):
-    """Split the bulk read into LAND / REFUSED / UNVERIFIABLE, and re-check the expected heads."""
+CI_ONLY_BLOCKS = frozenset({
+    "BLOCKED(checks-failed)",
+    "BLOCKED(checks-in-flight)",
+    "BLOCKED(checks-untested)",
+})
+
+
+def _surface_guard_blocked(row):
+    """Fail-closed on surface-guard failed, in-flight, untested (cancelled/stale), or not-tested (skipped/neutral)."""
+    for bucket in ("failed", "in_flight", "untested", "not_tested"):
+        for item in (row.get(bucket) or []):
+            name = item if isinstance(item, str) else (item.get("name") if isinstance(item, dict) else str(item))
+            if "surface-guard" in name.lower():
+                return True
+    return False
+
+
+def plan_rows(rows, expect, review_gated=False):
+    """Split the bulk read into LAND / REFUSED / UNVERIFIABLE, and re-check the expected heads.
+
+    OVERRIDES: full-CI-wait precondition in `batch-land.py` — owner ruling 2026-12-10: under
+    `--review-gated`, a non-draft, non-conflicting PR with a verified `AT` or `CARRY` review
+    record (and without a failed, in-flight, untested, or not-tested `surface-guard`) may
+    batch-land without waiting on bloated CI.
+    """
     land, refused, unverifiable, mismatched = [], [], [], []
     for r in rows:
         pr = str(r["pr"])
@@ -236,7 +262,12 @@ def plan_rows(rows, expect):
             mismatched.append((pr, expect[pr], live))
             continue
         verdict = r.get("verdict") or "UNKNOWN"
-        if verdict in ("AT", "CARRY"):
+        binding = r.get("binding") or ""
+        if review_gated and _surface_guard_blocked(r):
+            refused.append((pr, "BLOCKED(surface-guard)"))
+        elif verdict in ("AT", "CARRY"):
+            land.append(r)
+        elif review_gated and verdict in CI_ONLY_BLOCKS and binding in ("AT", "CARRY"):
             land.append(r)
         else:
             refused.append((pr, verdict))
@@ -358,11 +389,98 @@ def kill_count(path):
         return sum(1 for ln in fh if ln.strip())
 
 
-def run(cmd, env=None):
+def run(cmd, env=None, timeout=None):
     """One subprocess, no shell — the driver composes argv itself, so nothing is word-split twice."""
     import subprocess
 
-    return subprocess.run(cmd, capture_output=True, text=True, env=env)
+    return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=timeout)
+
+
+def _confirm_merged(repo, pr, timeout=60):
+    """Positive API read-back of merged state (#1549) — never infer merged from merge rc alone."""
+    import json
+    try:
+        v = run(["gh", "pr", "view", pr, "--repo", repo, "--json", "state,mergedAt"], timeout=timeout)
+    except Exception:
+        return "UNREADABLE"
+    if v.returncode != 0:
+        return "UNREADABLE"
+    try:
+        d = json.loads(v.stdout or "{}")
+    except Exception:
+        return "UNREADABLE"
+    if d.get("state") == "MERGED" or d.get("mergedAt"):
+        return "true"
+    if d.get("state") in ("OPEN", "CLOSED"):
+        return "false"
+    return "UNREADABLE"
+
+
+def drive_review_gated(land, args, repo, repo_dir=None, normalizer=None):
+    """Land verified AT/CARRY PRs sequentially via `--squash --admin --match-head-commit`."""
+    import subprocess
+
+    landed, bad = [], []
+    for r in land:
+        pr = str(r["pr"])
+        head = str(r.get("head") or "")
+        rv, _rh, rdiff, _rfind = row_record(r.get("record"))
+        # Re-validate CARRY rows after a prior sibling merged, because main moved and the diff may
+        # no longer match the certified diff_sha256.
+        if landed and r.get("binding") == "CARRY" and repo_dir and normalizer:
+            try:
+                fresh = landability.check(pr, repo, repo_dir, normalizer)
+            except Exception as exc:
+                write_out(args, repo, pr, f"BATCH-RAIL pr={pr} mode=review-gated head={head} state=refused rc=2 confirmed_merged=false\nCARRY-REVALIDATE-FAILED: {exc}\n")
+                print(f"BATCH-RESULT pr={pr} head={head[:12]} state=refused reason=carry-revalidate-failed", flush=True)
+                bad.append(pr)
+                continue
+            re_land, _re_ref, _re_unv, _re_mis = plan_rows([fresh], {pr: head.lower()}, review_gated=True)
+            if not re_land:
+                write_out(args, repo, pr, f"BATCH-RAIL pr={pr} mode=review-gated head={head} state=refused rc=1 confirmed_merged=false\nCARRY-STALE verdict={fresh.get('verdict')} binding={fresh.get('binding')}\n")
+                print(f"BATCH-RESULT pr={pr} head={head[:12]} state=refused reason=carry-stale verdict={fresh.get('verdict')} binding={fresh.get('binding')}", flush=True)
+                bad.append(pr)
+                continue
+        print(
+            f"BATCH-DISPATCH pr={pr} mode=review-gated head={head[:12]} binding={r.get('binding')} "
+            f"verdict={r.get('verdict')} record_verdict={rv or '-'}",
+            flush=True,
+        )
+        try:
+            res = run(
+                [
+                    "gh", "pr", "merge", pr,
+                    "--repo", repo,
+                    "--squash", "--admin",
+                    "--match-head-commit", head,
+                ],
+                timeout=args.rail_max,
+            )
+            out = (res.stdout or "") + (res.stderr or "")
+            rc = res.returncode
+        except subprocess.TimeoutExpired as exc:
+            out = f"TIMEOUT after {args.rail_max}s: {exc}"
+            rc = 124
+        confirmed = _confirm_merged(repo, pr)
+        merged_ok = (rc == 0) and (confirmed == "true")
+        state = "landed" if merged_ok else ("killed" if rc == 124 else "refused")
+        head_only = "CONFLICTED\n" if (not merged_ok and re.search(r"conflict|not mergeable|DIRTY", out, re.I)) else ""
+        tail = f"\n{head_only}" if head_only else ""
+        combined = (
+            f"BATCH-RAIL pr={pr} mode=review-gated head={head} state={state} rc={rc} "
+            f"confirmed_merged={confirmed}{tail}\n{out}"
+        )
+        write_out(args, repo, pr, combined)
+        print(
+            f"BATCH-RESULT pr={pr} head={head[:12]} diff={rdiff[:12] or '-'} state={state} "
+            f"rc={rc} merged={confirmed} verdict={r.get('verdict')}",
+            flush=True,
+        )
+        if merged_ok:
+            landed.append(pr)
+        else:
+            bad.append(pr)
+    return landed, bad
 
 
 def drive(land, args, repo, land_dir, rail_bg, out_dir):
@@ -548,6 +666,7 @@ def build_parser():
     p.add_argument("--rail-max", default="3600", help="per-PR wall bound in seconds (default 3600)")
     p.add_argument("--max-kills", default="2", help="bound kills at one head before it is skipped (default 2)")
     p.add_argument("--expect-head", default=None, help="PR=sha,... the heads the group was planned against")
+    p.add_argument("--review-gated", action="store_true", help="land AT/CARRY non-conflicting PRs via --admin without waiting on bloated CI")
     p.add_argument("--dry-run", action="store_true", help="print the plan, dispatch nothing")
     return p
 
@@ -593,7 +712,7 @@ def main(argv=None):
         return die(str(exc))
 
     rows = bulk.plan([pr for pr, _h, _o in targets], repo_dir, repo, normalizer, args.jobs)
-    land, refused, unverifiable, mismatched = plan_rows(rows, expect)
+    land, refused, unverifiable, mismatched = plan_rows(rows, expect, review_gated=args.review_gated)
 
     # ── the plan, always printed: the group is the decision this driver exists to make ─────────
     print(
@@ -632,17 +751,19 @@ def main(argv=None):
         print("BATCH-DONE landed=0 — no row was landable; the reasons above are the answer")
         return 1
 
-    rail_bg = rail_bg_path()
-    if not rail_bg:
-        return die("no rail-bg.sh beside this script — the batch driver cannot drive the rail")
-    land_dir = find_land_dir(args.land_dir)
-    if not land_dir:
-        return die(
-            "cannot find atomic-land.sh (the FULL landing unit) in --land-dir or above this script — "
-            "refusing to drive the rail through anything else"
-        )
-
-    landed, bad = drive(land, args, repo, land_dir, rail_bg, args.out_dir)
+    if args.review_gated:
+        landed, bad = drive_review_gated(land, args, repo, repo_dir=repo_dir, normalizer=normalizer)
+    else:
+        rail_bg = rail_bg_path()
+        if not rail_bg:
+            return die("no rail-bg.sh beside this script — the batch driver cannot drive the rail")
+        land_dir = find_land_dir(args.land_dir)
+        if not land_dir:
+            return die(
+                "cannot find atomic-land.sh (the FULL landing unit) in --land-dir or above this script — "
+                "refusing to drive the rail through anything else"
+            )
+        landed, bad = drive(land, args, repo, land_dir, rail_bg, args.out_dir)
     not_run = [str(r["pr"]) for r in land if str(r["pr"]) not in landed and str(r["pr"]) not in bad]
     print(
         f"BATCH-SUMMARY landed={len(landed)} not-landed={len(bad) + len(not_run)} "
