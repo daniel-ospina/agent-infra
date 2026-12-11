@@ -5197,6 +5197,19 @@ def t72_runner_containment():
                 os.path.join(b.dir, "no-such-orphan-reaper.sh"),
             ),
         ),
+        # ⛔ A DIRECTORY AT THE SEAM (review cycle 4, P2). `os.access(R_OK)` accepts one, so without the
+        # `stat.S_ISREG` test this arm resolved "ok" and the failure surfaced later as bash's plain
+        # "is a directory" rc — a misleading reason, and a refusal branch that NOTHING executed (the same
+        # "an exit path nothing can reach rots" class as the re-walk flag two commits ago).
+        (
+            "installer-is-directory",
+            # Replace the Box's own stub with a DIRECTORY at the same path, so the seam still points at
+            # it. (A lambda holds no statements: the two calls are sequenced in one tuple.)
+            lambda b: (
+                os.unlink(os.path.join(b.dir, "orphan-reaper.sh")),
+                os.makedirs(os.path.join(b.dir, "orphan-reaper.sh")),
+            ),
+        ),
         ("reload-fails", lambda b: Path(b.dir, "systemctl.rc").write_text("1")),
     ):
         with Env():
@@ -5210,6 +5223,11 @@ def t72_runner_containment():
                     not any("enable --now" in c for c in order),
                     f"{label}: the unit must NOT be enabled over a containment that did not land: {order}",
                 )
+                if label == "installer-is-directory":
+                    check(
+                        any("is not a regular file" in f for f in failures),
+                        f"{label}: a DIRECTORY at the seam is refused by name, not left to bash: {failures}",
+                    )
                 if label == "installer-missing":
                     # ⛔ THE REASON MUST NAME WHAT WAS LOOKED FOR — the seam (an EXCLUSIVE one) or the
                     # file name — because "no installer resolved" alone sends an operator hunting a

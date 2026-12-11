@@ -116,6 +116,7 @@ USAGE
   --clock-ticks N       override `os.sysconf('SC_CLK_TCK')` for `starttime` (hermetic seam)
   --signal-log PATH     append `pid<TAB>signal<TAB>starttime` and DELIVER NOTHING (hermetic seam)
   --simulate-survivors  comma-separated pids to report as survivors (exercises the exit-4 arm)
+  --simulate-rewalk-failure  pretend the post-TERM re-walk census failed (exercises the exit-3 arm)
   --unit-dir DIR        where `actions.runner.*.service` lives (default `/etc/systemd/system`)
   --state-dir DIR       also `REAP_RO_STATE_DIR` (default `$HOME/.pi/agent/state`)
   --json                machine-readable object on stdout instead of prose
