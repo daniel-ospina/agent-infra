@@ -1,0 +1,34 @@
+{
+  "_ref": "refs/lanes/pi-cell-2.kbg-bgdelivery-1796967311-p3127519-537b490a",
+  "_sha": "7e12ea2cb608b91a9a0ea5eec198297bb1dca53a",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.FDyancNgcx/bg-o/bg/bgdelivery.log"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.FDyancNgcx/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "duration_s": 98,
+  "ended_at": 1796967409,
+  "exit_code": 143,
+  "heartbeat_at": 1796967409,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-bgdelivery-1796967311-p3127519-537b490a",
+  "lease_until": 1796968029,
+  "pid": 3127519,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1796967311,
+  "state": "FAILED",
+  "tag": "bgdelivery",
+  "worktree": "/tmp/tmp.FDyancNgcx/wt"
+}
