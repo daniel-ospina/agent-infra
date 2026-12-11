@@ -594,14 +594,38 @@ out="$(run_pass --max-spawn 1)"
 eq "$(spawns)" "1" "an allowance of 1 spawns exactly one fixer, however many PRs are red"
 has "$out" "no spawn slot this pass (dispatched=1 allowance=1)" "and the second one is deferred, not dropped"
 
-echo "══ (s) a deferred fixbail marker is READ but never deleted (it belongs to the arm that booked it)"
+echo "══ (s1) dual-booked fixbail (spendcount present): refunded ONCE, stamped psick-refunded, survives for refund_bailed_fixer"
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+printf '2\n' > "$STATE/psick-77-$sha12b"
+printf 'fixcount\n' > "$STATE/spendcount-77-$sha_red"
+: > "$STATE/fixbail-77-$sha_red"
+out="$(run_pass)"
+has "$out" "fixbail-77-$sha_red at head=$sha12b was not an attempt" "(s1) the bail is refunded for THIS role"
+[ -f "$STATE/fixbail-77-$sha_red" ] && ok "(s1) and the marker SURVIVES for refund_bailed_fixer (which restores the reviewer's findings)" \
+  || bad "(s1) the fixbail marker was DELETED — the reviewer's findings and fixcount refund are now unrecoverable"
+eq "$(cat "$STATE/fixbail-77-$sha_red" 2>/dev/null)" "psick-refunded" "(s1) marker carries idempotent psick-refunded stamp"
+# Second pass with the same stamped marker must NOT double-decrement psick budget (budget is back at cap=2)
+out2="$(run_pass)"
+no "$out2" "was not an attempt" "(s1) second pass with psick-refunded stamp does NOT double-decrement"
+eq "$(spawns)" "1" "(s1) second pass spawns nothing (cap=2 holds)"
+# A later bail truncates via ': >' and re-arms cleanly
+: > "$STATE/fixbail-77-$sha_red"
+out3="$(run_pass)"
+has "$out3" "fixbail-77-$sha_red at head=$sha12b was not an attempt" "(s1) later truncated ': >' fixbail re-arms refund cleanly"
+eq "$(spawns)" "2" "(s1) re-armed bail refunds 2 -> 1 and dispatches"
+
+echo "══ (s2) psick-only fixbail (no spendcount/fixspend): refunded ONCE and unlinked so pass 2 never double-decrements"
 reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
 printf '2\n' > "$STATE/psick-77-$sha12b"
 : > "$STATE/fixbail-77-$sha_red"
 out="$(run_pass)"
-has "$out" "fixbail-77-$sha_red at head=$sha12b was not an attempt" "the bail is refunded for THIS role"
-[ -f "$STATE/fixbail-77-$sha_red" ] && ok "and the marker SURVIVES for refund_bailed_fixer (which restores the reviewer's findings)" \
-  || bad "the fixbail marker was DELETED — the reviewer's findings and fixcount refund are now unrecoverable"
+has "$out" "fixbail-77-$sha_red at head=$sha12b was not an attempt" "(s2) psick-only bail is refunded"
+[ ! -f "$STATE/fixbail-77-$sha_red" ] && ok "(s2) and unlinked when no spendcount/fixspend sibling exists" \
+  || bad "(s2) psick-only fixbail marker leaked on disk"
+eq "$(spawns)" "1" "(s2) refunded 2 -> 1 and dispatched once"
+out2="$(run_pass)"
+no "$out2" "was not an attempt" "(s2) second pass does not double-decrement"
+eq "$(spawns)" "1" "(s2) second pass hits cap=2 with zero extra spawns"
 # control: with nothing booked by this role, a bail marker is neither consumed nor refunded
 reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
 : > "$STATE/fixbail-77-$sha_red"
