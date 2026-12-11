@@ -1106,7 +1106,7 @@ echo "    scripts fleet farm: $fleet_copied copied (fleet cadence, #373 + runner
 # copy the `21.x` vectors drive stays green. That is a false PASS over a deployment, not a missing
 # nicety. `test-setup-no-nesting.sh` derives the lane-producer population from the CODE and reds
 # `ADDED: lib:code-identity.py` unless `LANE_PRODUCERS_CANONICAL` is re-cut with `--cut` in this change.
-lib_srcs=(pid-identity.sh diff-normalize.py code-identity.py beat-pair.sh bounded.sh box.sh transcript-patterns.sh live-paths.sh cmux_payload.py repo-set.sh cmux-dispatch-path.sh cell-home.sh systemd-unit-parse.sh models-api-key.py)
+lib_srcs=(pid-identity.sh diff-normalize.py code-identity.py beat-pair.sh bounded.sh box.sh transcript-patterns.sh live-paths.sh cmux_payload.py repo-set.sh cmux-dispatch-path.sh cell-home.sh systemd-unit-parse.sh models-api-key.py cell-dns-diag.sh)
 # ⛔ agent-infra#4377 (the `bash-suites (3)` red that blocked that PR) — `box.sh` IS A SIBLING OF
 # `bounded.sh`, AND THE FARMED CONSUMER THAT NEEDS IT RESOLVES IT AS EXACTLY THAT. `disk-reaper.sh`
 # (fleet_srcs) sources `bounded.sh` via its `BOUNDED_LIB` pin and then derives the portability shim

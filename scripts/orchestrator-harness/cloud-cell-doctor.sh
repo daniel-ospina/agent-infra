@@ -344,6 +344,8 @@ REGISTRY_SYNC_NET_TIMEOUT="${DOCTOR_REGISTRY_NET_TIMEOUT:-30}"
 REGISTRY_SYNC_STORE="${DOCTOR_REGISTRY_STORE:-}"
 LANE_REGISTRY_RECONCILE="${DOCTOR_LANE_REGISTRY_RECONCILE:-}"
 LANE_REGISTRY_RECONCILE_TIMEOUT="${DOCTOR_LANE_REGISTRY_RECONCILE_TIMEOUT:-60}"
+DNS_DIAG_MODE="${DOCTOR_DNS_DIAG:-}"
+DNS_DIAG_TIMEOUT="${DOCTOR_DNS_DIAG_TIMEOUT:-15}"
 # A role that has not passed inside this window is STALE in `status`. The roles run IN SEQUENCE in
 # one loop, so the bound must cover the WORST PASS IN FRONT OF IT — not two intervals, and not one
 # call: a merge pass is bounded by MERGE_BUDGET_S (checked between candidates, so the last candidate
@@ -361,7 +363,7 @@ for _v in DOCTOR_INTERVAL MERGE_INTERVAL HYGIENE_INTERVAL LOOP_TICK REAP_MIN_S R
           HYGIENE_TIMEOUT STALE_WORKTREE_DAYS MIN_FREE_MB DOCTOR_GRACE_S REAP_TIMEOUT \
           READ_CALL_TIMEOUT MERGE_BUDGET_S MERGE_READ_TIMEOUT HYGIENE_TMP_MIN_AGE_S \
           REGISTRY_STEP_TIMEOUT REGISTRY_SYNC_NET_TIMEOUT RAIL_DEADLINE_MARGIN \
-          LANE_REGISTRY_RECONCILE_TIMEOUT; do
+          LANE_REGISTRY_RECONCILE_TIMEOUT DNS_DIAG_TIMEOUT; do
   num_ok "${!_v}" || { printf 'FATAL: %s must be a whole number 0..999999999 (got "%s")\n' "$_v" "${!_v}" >&2; exit 2; }
 done
 case "$HYGIENE_WORKTREES" in auto|dry-run|apply) ;; *) printf 'FATAL: HYGIENE_WORKTREES must be auto|dry-run|apply (got "%s")\n' "$HYGIENE_WORKTREES" >&2; exit 2 ;; esac
@@ -387,7 +389,7 @@ case "$HYGIENE_WORKTREES" in auto|dry-run|apply) ;; *) printf 'FATAL: HYGIENE_WO
 #     whole-number predicate), which is exactly why the margin needs THIS loop too.
 for _v in READ_CALL_TIMEOUT REAP_TIMEOUT RAIL_TIMEOUT HYGIENE_TIMEOUT CONTROLLER_START_TIMEOUT MERGE_READ_TIMEOUT \
           REAP_SAMPLE_S REAP_MIN_S HYGIENE_TMP_MIN_AGE_S REGISTRY_STEP_TIMEOUT REGISTRY_SYNC_NET_TIMEOUT \
-          RAIL_DEADLINE_MARGIN LANE_REGISTRY_RECONCILE_TIMEOUT; do
+          RAIL_DEADLINE_MARGIN LANE_REGISTRY_RECONCILE_TIMEOUT DNS_DIAG_TIMEOUT; do
   [ "${!_v}" -gt 0 ] || { printf 'FATAL: %s must be > 0 (0 makes the bound vacuous: `timeout 0` runs with no timeout at all, a zero REAP_SAMPLE_S makes the two CPU observations simultaneous, a zero REAP_MIN_S removes the age floor, a zero HYGIENE_TMP_MIN_AGE_S leaves a recycled pid as the ONLY proof a temp dir is idle, a zero registry bound would kill every sync mid-record, and a zero RAIL_DEADLINE_MARGIN hands the rail a deadline EQUAL to the outer KILL so the rail races it instead of answering first) — got "%s"\n' "$_v" "${!_v}" >&2; exit 2; }
 done
 # ⛔ THE RAIL DEADLINE IS DERIVED HERE, AFTER BOTH OF ITS OPERANDS ARE VALIDATED (agent-infra#4200).
@@ -411,7 +413,7 @@ if [ "$RAIL_INNER_DEADLINE" -le 0 ]; then RAIL_INNER_DEADLINE=""; fi
 # legitimately lasts HYGIENE_TIMEOUT + 2 * REGISTRY_STEP_TIMEOUT. Leaving it out
 # reintroduced exactly the defect this line's comment describes — a busy-but-healthy cell reading
 # STALE — one sub-step over.
-WORST_PASS_S=$(( MERGE_BUDGET_S + RAIL_TIMEOUT + HYGIENE_TIMEOUT + REGISTRY_STEP_TIMEOUT + REGISTRY_STEP_TIMEOUT + LANE_REGISTRY_RECONCILE_TIMEOUT ))
+WORST_PASS_S=$(( MERGE_BUDGET_S + RAIL_TIMEOUT + HYGIENE_TIMEOUT + REGISTRY_STEP_TIMEOUT + REGISTRY_STEP_TIMEOUT + LANE_REGISTRY_RECONCILE_TIMEOUT + DNS_DIAG_TIMEOUT ))
 DOCTOR_PASS_S=$(( REAP_TIMEOUT + CONTROLLER_START_TIMEOUT ))
 ALL_PASSES_S=$(( WORST_PASS_S + DOCTOR_PASS_S ))
 [ -n "$DOCTOR_STALE_S" ] || DOCTOR_STALE_S=$(( ALL_PASSES_S + DOCTOR_INTERVAL * 2 ))
@@ -2467,6 +2469,57 @@ reconcile_lane_registry() {
   return 0
 }
 
+dns_diag_path() {
+  local c
+  if [ -n "${DNS_DIAG_MODE:-}" ]; then
+    case "$DNS_DIAG_MODE" in
+      off|none|0) return 1 ;;
+      /*) [ -r "$DNS_DIAG_MODE" ] && { printf '%s\n' "$DNS_DIAG_MODE"; return 0; }; return 1 ;;
+    esac
+  fi
+  for c in "$SELF_DIR/../lib/cell-dns-diag.sh" \
+           "${HARNESS_REPO:+$HARNESS_REPO/scripts/lib/cell-dns-diag.sh}" \
+           "${AGENT_INFRA_PATH:+$AGENT_INFRA_PATH/scripts/lib/cell-dns-diag.sh}" \
+           "${CELL_HOME:-${HOME:-}}/.pi/agent/scripts/lib/cell-dns-diag.sh"; do
+    [ -n "$c" ] && [ -r "$c" ] && { printf '%s\n' "$c"; return 0; }
+  done
+  return 1
+}
+
+DNS_DIAG_RESULT=""
+run_dns_diag() {
+  local sh cap rc out first_warn first_line host
+  DNS_DIAG_RESULT=""
+  host="$(hostname 2>/dev/null || uname -n 2>/dev/null || printf 'this box')"
+  case "${DNS_DIAG_MODE:-}" in
+    off|none|0)
+      log "[hygiene] dns-diag: SKIPPED by request (DOCTOR_DNS_DIAG=$DNS_DIAG_MODE)"
+      DNS_DIAG_RESULT="dns-diag skipped (by request)"
+      return 0 ;;
+  esac
+  if ! sh="$(dns_diag_path)"; then
+    log "[hygiene] dns-diag: cell-dns-diag.sh NOT FOUND — skipping DNS diagnostic on $host"
+    DNS_DIAG_RESULT="dns-diag SKIPPED (cell-dns-diag.sh not found)"
+    return 0
+  fi
+  mkdir -p "$WORKER_LOG_DIR" 2>/dev/null || true
+  cap="$WORKER_LOG_DIR/dns-diag.log"
+  : > "$cap" 2>/dev/null || true
+  run_bounded "$DNS_DIAG_TIMEOUT" bash "$sh" >"$cap" 2>&1
+  rc=$?
+  out="$(cat "$cap" 2>/dev/null)"
+  first_warn="$(awk '/WARN/{print; exit}' <<<"$out")"
+  first_line="$(awk 'NR==1{print; exit}' <<<"$out")"
+  if [ "$rc" -eq 0 ] && [ -z "$first_warn" ]; then
+    log "[hygiene] dns-diag: ok on $host — ${first_line:-clean}"
+    DNS_DIAG_RESULT="dns-diag ok"
+  else
+    log "[hygiene] dns-diag: WARN ANOMALY TRIP on $host rc=$rc — ${first_warn:-${first_line:-no output}} (see #4417 follow-up; not fatal)"
+    DNS_DIAG_RESULT="dns-diag WARN anomaly rc=$rc (not fatal)"
+  fi
+  return 0
+}
+
 run_hygiene() {
   begin_pass
   # ${1:-}: NO mode means a LIVE pass (an empty string never equals `--dry-run`). An ABSENT or
@@ -2698,6 +2751,27 @@ run_hygiene() {
   else
     reconcile_lane_registry
     result="${result}${result:+; }${LANE_REGISTRY_RECONCILE_RESULT}"
+  fi
+  # 7c) READ-ONLY CELL DNS DIAGNOSTIC (#4414, Track 4 of #2833). Non-fatal; emits WARN trip on anomaly.
+  if cell_stopped_midpass; then
+    result="${result}${result:+; }STOP arrived mid-pass — dns-diag skipped"
+  elif [ "$dry" = "--dry-run" ]; then
+    case "${DNS_DIAG_MODE:-}" in
+      off|none|0)
+        log "[hygiene] dns-diag: SKIPPED (disabled)"
+        result="${result}${result:+; }dns-diag skipped" ;;
+      *)
+        if dns_diag_path >/dev/null 2>&1; then
+          log "[hygiene] WOULD run: cell-dns-diag.sh"
+          result="${result}${result:+; }would run dns-diag"
+        else
+          log "[hygiene] dns-diag: SKIPPED (cell-dns-diag.sh not found)"
+          result="${result}${result:+; }dns-diag SKIPPED (cell-dns-diag.sh not found)"
+        fi ;;
+    esac
+  else
+    run_dns_diag
+    result="${result}${result:+; }${DNS_DIAG_RESULT}"
   fi
   # 8) THE `df` DELTA — before → after, signed, on the filesystem this pass reclaims from.
   df_after="$(hyg_df_mb "$CELL_HOME")"
