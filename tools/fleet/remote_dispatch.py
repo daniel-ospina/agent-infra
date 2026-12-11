@@ -975,22 +975,20 @@ def verify(args):
                       "dispatch-id is required: an unbound verify cannot tell one run from the last")
     if not _valid_dispatch_id(args.dispatch_id):
         raise Refusal(EXIT_USAGE, "usage", "dispatch-id must be 8..32 lowercase hex")
+    # ⛔ THE FLAG GOES THROUGH THE SAME DOOR AS THE ENV SEAM. `--recv-path` became an executed path with
+    # NO validation, which defeats the uid/ancestor-ownership chain that is this file's whole trust
+    # anchor: any caller could point `verify` at an arbitrary file on the cell. Validate BEFORE looking
+    # up `cmux` or resolving the box so bad usage fails fast even when `cmux` is absent.
+    if args.recv_path and (not _HOST_PATH_OK.match(args.recv_path) or ".." in args.recv_path):
+        raise Refusal(EXIT_USAGE, "usage",
+                      "--recv-path must be an absolute path ending in %s with no '..'"
+                      % RECV_BASENAME)
     cmux = _cmux()
     if not cmux:
         raise Refusal(EXIT_PRE_LAUNCH, "cmux-absent", "no `cmux` on PATH")
     resolved = _resolve_box(cmux, args.box)
     vm_id = resolved["vm_id"]
-    # ⛔ THE FLAG GOES THROUGH THE SAME DOOR AS THE ENV SEAM. `--recv-path` became an executed path with
-    # NO validation, which defeats the uid/ancestor-ownership chain that is this file's whole trust
-    # anchor: any caller could point `verify` at an arbitrary file on the cell.
-    if args.recv_path:
-        if not _HOST_PATH_OK.match(args.recv_path) or ".." in args.recv_path:
-            raise Refusal(EXIT_USAGE, "usage",
-                          "--recv-path must be an absolute path ending in %s with no '..'"
-                          % RECV_BASENAME)
-        recv = args.recv_path
-    else:
-        recv = _locate_receiver(cmux, vm_id)
+    recv = args.recv_path if args.recv_path else _locate_receiver(cmux, vm_id)
     extra = ["--o", args.o] if args.o else []
     ran = _vm_exec(cmux, vm_id,
                    ["bash", recv, "verify", "--dispatch-id", args.dispatch_id,
