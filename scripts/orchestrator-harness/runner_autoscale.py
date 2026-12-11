@@ -2306,6 +2306,11 @@ RUNNER_SLICE_NAME = "pi-runners.slice"
 ORPHAN_REAPER_INSTALLER_NAME = "install-runner-orphan-reaper.sh"
 
 
+def _bash_bin() -> str:
+    """The shell the containment installer is run with (it is not exec'd directly — see above)."""
+    return shutil.which("bash") or "/bin/bash"
+
+
 def _system_unit_dir() -> Path:
     """The SYSTEM unit dir. Separate from `RUNNER_AUTOSCALE_UNIT_DIR` on purpose (see the header)."""
     raw = os.environ.get("RUNNER_AUTOSCALE_SYSTEM_UNIT_DIR")
@@ -2320,9 +2325,13 @@ def resolve_orphan_reaper_installer() -> tuple[str | None, str]:
     candidate is probed with `_inspect_path` rather than `Path.exists()` so an uninspectable path is
     reported as "cannot be inspected" instead of "does not exist".
 
-    ⛔ A PATH IS NOT ENOUGH — IT MUST BE EXECUTABLE. The installer is spawned directly, so a file that
-    exists with the wrong mode answers EACCES at spawn time, which `_run` reports as rc=127 and this
-    function would have called "resolved". Checking here is what makes the failure name the PATH.
+    ⛔ THE EXECUTABLE BIT IS **NOT** REQUIRED, AND REQUIRING IT WAS A FALSE FAILURE (measured). This
+    repository sets `core.fileMode=false`, so NO shipped script carries a mode bit in the index — every
+    one of them is `100644` there, and the farm/launchers invoke them as `bash <path>`. A check for
+    `os.access(X_OK)` therefore passed on a developer box where the file happened to have been chmod'd
+    and FAILED on a fresh CI clone (`T73`: "… is not executable"), i.e. it graded the checkout's umask
+    rather than the artifact. So the question asked here is the one that matters — is there a READABLE
+    regular file to hand to bash — and `_apply_orphan_containment` spawns it through `bash` accordingly.
     """
     raw = os.environ.get("RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER")
     here = Path(__file__).resolve().parent
@@ -2355,8 +2364,8 @@ def resolve_orphan_reaper_installer() -> tuple[str | None, str]:
         if stat_result is None:
             misses.append(f"{candidate} does not exist")
             continue
-        if not os.access(candidate, os.X_OK):
-            misses.append(f"{candidate} is not executable")
+        if not os.access(candidate, os.R_OK):
+            misses.append(f"{candidate} is not readable")
             continue
         return candidate, "resolved"
     if raw:
@@ -2392,8 +2401,11 @@ def _apply_orphan_containment(unit: str) -> list[str]:
         env["SYSTEMD_UNIT_DIR"] = unit_dir
     if os.environ.get("RUNNER_AUTOSCALE_SYSTEMCTL"):
         env["SYSTEMCTL"] = os.environ["RUNNER_AUTOSCALE_SYSTEMCTL"]
+    # ⛔ SPAWNED THROUGH `bash`, NEVER AS A BARE PATH. No shipped script carries a mode bit in this
+    # repo's index (`core.fileMode=false`, every entry `100644`), so a direct exec answers EACCES on any
+    # fresh clone. `bash <script>` is also the convention every launcher here already uses.
     rc, out = _run(
-        [*_sudo_prefix(), installer, "--apply-dropins", "--no-reload", "--unit", unit],
+        [*_sudo_prefix(), _bash_bin(), installer, "--apply-dropins", "--no-reload", "--unit", unit],
         timeout=180,
         env=env,
     )
