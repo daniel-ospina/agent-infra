@@ -506,6 +506,7 @@ for rel in \
   scripts/reap-abandoned-worktrees.sh \
   scripts/install-controller-service.sh \
   scripts/install-harness-apply-timer.sh \
+  scripts/install-lane-container-reap-timer.sh \
   scripts/install-cell-timers.sh \
   scripts/install-worker-supply.sh; do
   f="$REPO_ROOT/$rel"
@@ -526,14 +527,16 @@ else
 fi
 
 printf '\n── (d3) THE RENDERERS BAKE A DERIVED HOME, NOT THIS SHELL (review F1) ──────────────\n'
-# ⛔ THESE FOUR FILES PRODUCE THE TWO READINGS THE PASS'S SPLIT GUARD COMPARES, so each is a consumer in
+# ⛔ THESE FILES PRODUCE THE TWO READINGS THE PASS'S SPLIT GUARD COMPARES, so each is a consumer in
 # the only sense that matters here: it ANSWERS "what is this box's home?" by writing it into a unit. They
 # were outside this pin, which is why a renderer answering that question from `$HOME` sat in the tree while
 # the guard refused its output forever — and the printed remedy (`cell-home-migrate.sh`) grades only the
-# LEGACY literal, so it reported such a box converged. A no-op loop.
+# LEGACY literal, so it reported such a box converged. A no-op loop. EVERY installer that renders a
+# unit's `Environment=HOME=` belongs here, including the lane-container-reap timer (#3372).
 for rel in \
   scripts/install-controller-service.sh \
   scripts/install-harness-apply-timer.sh \
+  scripts/install-lane-container-reap-timer.sh \
   scripts/install-cell-timers.sh \
   scripts/install-worker-supply.sh; do
   f="$REPO_ROOT/$rel"

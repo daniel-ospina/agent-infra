@@ -892,7 +892,7 @@ main() {
     acquire_lock || lrc=$?
     case "$lrc" in
         0) ;;
-        6) log "deferred lock-held pid=${LOCK_HOLDER:-unknown}"; return 6 ;;
+        6) emit_line "deferred lock-held pid=${LOCK_HOLDER:-unknown}"; return 6 ;;
         *) log "cannot-verify lock-unwritable ($LOCK_FILE)"
            printf '%s: CANNOT-VERIFY — the overlap lock %s could not be created; nothing was judged\n' "$SCRIPT_NAME" "$LOCK_FILE"
            return 3 ;;
