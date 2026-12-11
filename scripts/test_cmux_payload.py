@@ -2151,6 +2151,79 @@ def test_cadence_nudge_lock_skip_names_what_blocked_it(tmp_path):
         "the record this pass wrote was not released:\n" + appended)
 
 
+def test_cadence_nudge_recovers_a_record_whose_directory_never_existed(tmp_path):
+    """⛔ A RECORD WITH NO DIRECTORY IS A SHAPE THIS VERSION NOW CREATES, AND IT MUST NOT WEDGE.
+
+    `#4429` review cycle 4 pointed out that the acquire writes the RECORD first and materialises `$LOCK`
+    second, and the `EXIT` trap removes the directory before the record — so a `SIGKILL` inside either
+    window leaves `$LOCKPID` with no `$LOCK` beside it. Pre-fix the order was the opposite, so the orphan
+    was the other way round and the old `[ -d "$LOCK" ]` gate never saw this one at all. Two lines carry
+    that recovery and BOTH were mutation-invisible (every existing fixture calls `_lock()`, which creates
+    the directory): entering inspection on `$LOCKPID` alone, and falling the age target back to it.
+
+      * with either line reverted, a stale orphan record is never reclaimed: the run logs
+        `lock-skip … another contender won the lock race` (or retries for ever off an undateable target)
+        and the floor is PERMANENTLY dead with a clean log — the failure mode this file exists to prevent.
+
+    An OLD EMPTY record is the third arm: it exercises the inspection-time `_had_lock_pid` snapshot. Gating
+    that snapshot on the pid it read (the pre-fix `-n "$_hpid"`) turns an hour-old empty record into
+    `a new holder appeared between judging and claiming the lock` — a false statement about a record that
+    is an hour old — plus a lock nobody releases at the 20-minute ceiling.
+    """
+    # (a) orphan record, dead pid, past the dead bound -> reclaimed, and the floor beats again.
+    seed = _seeded_log(600)
+    home, bindir, screen, state = _cadence_home(
+        tmp_path / "a", "the pane shows nothing relevant\n", seed)
+    record = state / "cadence-nudge.lock.pid"
+    record.write_text("999999\n", encoding="utf-8")
+    t = time.time() - 660
+    os.utime(record, (t, t))
+    r = _run_cadence_nudge(home, bindir, screen, session=tmp_path / "SENT_A")
+    assert r.returncode == 0, r.stdout + r.stderr
+    nudges, appended = _new_nudge_lines(state, seed)
+    assert len(nudges) == 1, (
+        "an orphan record with no directory wedged the floor — nothing reclaims it and nothing dates "
+        "it:\n" + appended)
+    assert "lock-reclaimed" in appended, (
+        "the orphan was not reclaimed as a reclaim (so nothing but this tick recovered it):\n" + appended)
+
+    # (b) same shape, INSIDE the dead bound -> held, and the line says which bound.
+    seed = _seeded_log(600)
+    home, bindir, screen, state = _cadence_home(
+        tmp_path / "b", "the pane shows nothing relevant\n", seed)
+    record = state / "cadence-nudge.lock.pid"
+    record.write_text("999999\n", encoding="utf-8")
+    t = time.time() - 60
+    os.utime(record, (t, t))
+    r = _run_cadence_nudge(home, bindir, screen, session=tmp_path / "SENT_B")
+    assert r.returncode == 0, r.stdout + r.stderr
+    nudges, appended = _new_nudge_lines(state, seed)
+    assert not nudges, "a young orphan record was reclaimed as if it were stale:\n" + appended
+    assert "bound=10m" in appended, (
+        "the orphan record was not dated at all (its own mtime is the only age there is):\n" + appended)
+
+    # (c) stale directory + an hour-old EMPTY record -> reclaimed (the `_had_lock_pid` snapshot arm).
+    seed = _seeded_log(600)
+    home, bindir, screen, state = _cadence_home(
+        tmp_path / "c", "the pane shows nothing relevant\n", seed)
+    lock = state / "cadence-nudge.lock"
+    lock.mkdir()
+    record = state / "cadence-nudge.lock.pid"
+    record.write_text("", encoding="utf-8")
+    t = time.time() - 3600
+    os.utime(lock, (t, t))
+    os.utime(record, (t, t))
+    r = _run_cadence_nudge(home, bindir, screen, session=tmp_path / "SENT_C")
+    assert r.returncode == 0, r.stdout + r.stderr
+    nudges, appended = _new_nudge_lines(state, seed)
+    assert len(nudges) == 1, (
+        "an hour-old EMPTY record beside a stale directory was not reclaimed — an empty record is a "
+        "record, and the reclaim token is its rename:\n" + appended)
+    assert "lock-reclaimed" in appended, appended
+    assert "new holder appeared" not in appended, (
+        "the run described a record it never re-read as a newcomer's:\n" + appended)
+
+
 def _reclaim_straddle_home(tmp_path, after_record_mv):
     """A stale lock plus an `mv` stand-in that models a judgement straddling the record reclaim (#4381).
 
@@ -2226,7 +2299,12 @@ def test_cadence_nudge_reclaim_restore_never_nests_lock_or_clobbers_live_pid(tmp
     # that make the restore dangerous: it touches the directory being reclaimed so what moves IS young
     # (that is what sends the run into the restore branch at all), and it re-creates the live name right
     # after the move, so the restore has a target. Pre-fix `mv doomed LOCK` then moves a directory INTO
-    # that target; post-fix the guard sees it and removes only its own scratch object.
+    # that target; post-fix the guard sees it and never calls `mv`.
+    # ⛔ AND THE NESTING IS RECORDED AT THE MOMENT IT HAPPENS (#4381, review cycle 4). Asserting only
+    # `list(lock.iterdir()) == []` at the END does not discriminate the guard: this block's very next line
+    # (`rm -rf "$LOCK/$_doomed_base"`) removes exactly the nested name, so a build with the guard DELETED
+    # passed that assertion (measured). So the RESTORE itself (`doomed → $LOCK`) is intercepted too and the
+    # target's contents are recorded before the script's cleanup can hide them.
     _write_shim(
         bindir, "mv",
         'case "$2" in\n'
@@ -2238,11 +2316,19 @@ def test_cadence_nudge_reclaim_restore_never_nests_lock_or_clobbers_live_pid(tmp
         '    mkdir -p "$FAKE_LOCK"\n'
         '    printf "999996\\n" > "$FAKE_LOCKPID"\n'
         '    exit $_rc ;;\n'
+        'esac\n'
+        'case "$1" in\n'
+        '  *lock.doomed.*)\n'
+        '    "$FAKE_REAL_MV" "$@"; _rc=$?\n'
+        '    ls -A "$FAKE_LOCK" > "$FAKE_EVIDENCE" 2>/dev/null\n'
+        '    exit $_rc ;;\n'
         'esac',
         real_mv)
     _lock(state, pid=999999, age_s=3600)   # stale, and its record names a DEAD pid
+    evidence = tmp_path / "a" / "restore-target.txt"
     r = _run_cadence_nudge(home, bindir, screen, extra_env={
-        "FAKE_REAL_MV": real_mv, "FAKE_LOCK": lock, "FAKE_LOCKPID": lockpid})
+        "FAKE_REAL_MV": real_mv, "FAKE_LOCK": lock, "FAKE_LOCKPID": lockpid,
+        "FAKE_EVIDENCE": evidence})
     assert r.returncode == 0, r.stdout + r.stderr
     nudges, appended = _new_nudge_lines(state, seed)
     assert not nudges, (
@@ -2250,9 +2336,13 @@ def test_cadence_nudge_reclaim_restore_never_nests_lock_or_clobbers_live_pid(tmp
     assert "re-created between judging it and claiming it" in appended, (
         "the run never reached the restore branch this arm is about:\n" + appended)
     assert lock.is_dir(), "the lock a contender re-created was destroyed by the restore"
+    assert not evidence.exists() or evidence.read_text(encoding="utf-8").strip() == "", (
+        "the restore moved a directory INSIDE `$LOCK` — its holder's `rmdir` now fails ENOTEMPTY until "
+        f"the 20-minute ceiling (target held: {evidence.read_text(encoding='utf-8').split()!r})\n"
+        + appended)
     assert list(lock.iterdir()) == [], (
-        "the restore moved a directory INSIDE the re-created `$LOCK` — its holder's `rmdir` now fails "
-        f"ENOTEMPTY until the 20-minute ceiling: {[p.name for p in lock.iterdir()]}\n" + appended)
+        f"a scratch object was left inside the re-created `$LOCK`: {[p.name for p in lock.iterdir()]}\n"
+        + appended)
     assert not list(state.glob("*doomed*")), "a `.doomed.*` scratch object leaked"
 
     # ── (b) a record that appeared during the straddle must NOT be overwritten ────────────────────

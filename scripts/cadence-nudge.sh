@@ -481,24 +481,33 @@ if ( set -C; printf '%s\n' "$$" > "$LOCKPID" ) 2>/dev/null; then
     # peers of THIS version — a reclaim restore (`mv "$LOCK.doomed.$$" "$LOCK"`) that put a directory
     # back with no record beside it yet. Release the record we just wrote, but ONLY if it still names us,
     # so a holder's record is never deleted.
-    _acquire_block="dir"
+    # ⛔ THE FLAG RECORDS THE OBSERVED FACT, NOT THE EXIT CODE (#4381, review cycle 4). `mkdir` answering
+    # non-zero does NOT mean a directory is there: `ENOSPC`, `EIO` and `EACCES` are all reachable — the
+    # gate proved `$STATE` writable, not that the directory could be materialised — and reporting those as
+    # "a directory is already at the lock path" sends the next reader hunting for a legacy peer that was
+    # never created. Exactly the defect this block was rewritten to remove, one arm over.
+    if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then _acquire_block="dir"; else _acquire_block="mkdir"; fi
     _t=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
     [ "$_t" = "$$" ] && rm -f "$LOCKPID" 2>/dev/null || true
   fi
 fi
 if [ "$_lock_taken" != "1" ]; then
   _winner=$(tr -cd '0-9' 2>/dev/null < "$LOCKPID")
-  # ⛔ THE CAUSE IS RECORDED WHERE IT IS KNOWN, AND THE WOULD-BE HOLDER IS NAMED (#4381, review cycle 3).
+  # ⛔ THE CAUSE IS RECORDED WHERE IT IS KNOWN, AND THE WOULD-BE HOLDER IS NAMED (#4381, cycles 3+4).
   # The old line attributed EVERY failure-to-create to "after the reclaim" -- but the measured CI logs
   # carried `holder=none — the lock could not be created after the reclaim` with ZERO `lock-reclaimed`
-  # lines, so the diagnostic described an event that never happened and cost the next reader hours. Three
-  # DIFFERENT causes reach this exit and only one of them is a lost race, so each gets its own sentence:
-  # a directory that was already there (`_acquire_block=dir`), a record an actual contender wrote, and a
-  # record that could not be created AT ALL -- unwritable `$STATE`, which used to read as a phantom
-  # contender and left a silently-dead floor with nothing pointing at the cause.
+  # lines, so the diagnostic described an event that never happened and cost the next reader hours. FOUR
+  # different causes reach this exit and only one of them is a lost race, so each gets its own sentence:
+  # a directory that was already there, a `mkdir` that failed with nothing at the path (out of space, I/O
+  # error, permissions), a record an actual contender wrote, and a record that could not be created AT ALL
+  # -- unwritable `$STATE`, which used to read as a phantom contender and left a silently-dead floor with
+  # nothing pointing at the cause.
   if [ "$_acquire_block" = "dir" ]; then
     printf '%s CADENCE-NUDGE lock-skip holder=%s — a directory is already at the lock path although no record this pass could keep claims it; this pass made no attempt\n' \
       "$(date '+%m-%d %H:%M:%S')" "${_winner:-none}" >> "$LOG"
+  elif [ "$_acquire_block" = "mkdir" ]; then
+    printf '%s CADENCE-NUDGE lock-skip holder=none — the lock record was claimed but the lock directory could not be created and nothing is at the lock path (check free space and that %s is writable); this pass made no attempt\n' \
+      "$(date '+%m-%d %H:%M:%S')" "$STATE" >> "$LOG"
   elif [ "$_lock_reclaimed" = "1" ]; then
     printf '%s CADENCE-NUDGE lock-skip holder=%s — the lock could not be created after the reclaim; this pass made no attempt\n' \
       "$(date '+%m-%d %H:%M:%S')" "${_winner:-none}" >> "$LOG"
