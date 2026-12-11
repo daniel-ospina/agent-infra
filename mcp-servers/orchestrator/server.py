@@ -74,6 +74,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -115,6 +116,10 @@ WRAPPED: Tuple[Tuple[str, str, str, str], ...] = (
     ("cycle_record", "ORCH_MCP_CYCLE_RECORD", "scripts/orchestrator-harness/cycle-record.sh", "bash"),
     ("report", "ORCH_MCP_REPORT", "scripts/orchestrator-harness/report.sh", "bash"),
     ("branch_watch", "ORCH_MCP_BRANCH_WATCH", "tools/fleet/branch_watch.py", "python"),
+    # #4386: the HOST side of remote cloud-cell dispatch. It is a WRAPPED module for the same reason as
+    # every other row — the tool must not carry an implementation the start gate cannot hash — and it is
+    # the ONE mutating path that reaches a cell (`box.exec` stays strictly read-only).
+    ("remote_dispatch", "ORCH_MCP_REMOTE_DISPATCH", "tools/fleet/remote_dispatch.py", "python"),
 )
 
 # External CLI verbs. Reported, never gated (see the module docstring).
@@ -306,8 +311,30 @@ TOOLS: List[Dict[str, Any]] = [
                            "description": "if given, refuse BEFORE launching when it already exists"},
                 "env": {"type": "object", "additionalProperties": {"type": "string"},
                         "description": "environment for the agent process"},
+                # ── #4386: the optional REMOTE target. Every one is optional, so an existing local
+                # caller is unaffected; `box` is the discriminator and the rest are remote-only.
+                "box": {"type": "string",
+                        "description": "dispatch onto this cmux cloud cell (NAME or LABEL) instead of "
+                                       "this host — requires repo+branch, or worktree"},
+                "repo": {"type": "string",
+                         "description": "remote-only: <owner>/<name> whose checkout on the cell hosts "
+                                        "the lane (a worktree is materialised at <primary>/.worktrees/"
+                                        "<name>)"},
+                "base": {"type": "string",
+                         "description": "remote-only: base branch to materialise from (default main)"},
+                "create_worktree": {"type": "boolean",
+                                    "description": "remote-only: materialise the worktree explicitly"},
+                "reuse_worktree": {"type": "boolean",
+                                   "description": "remote-only: reuse an existing linked worktree on "
+                                                  "the branch (never a primary checkout)"},
+                "provider": {"type": "string",
+                             "description": "lane model provider; MUST be paired with model"},
+                "model": {"type": "string",
+                          "description": "lane model; MUST be paired with provider"},
+                "settle_s": {"type": "integer",
+                             "description": "how long the launcher settles before reporting (2..30)"},
             },
-            "required": ["name", "worktree", "brief"],
+            "required": ["name", "brief"],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
@@ -494,11 +521,31 @@ APPROVED_SURFACE = (
 )
 
 # Exit codes the WATCHDOG/inventory already use, mapped to typed refusal names. Never re-derived.
+# ⛔ SIXTEEN CODES, AND A PARITY TEST PINS THEM AGAINST THE FIVE SHELL DECLARERS (`spawn-gate.sh`,
+# `repo-target.sh`, `brief-gate.sh`, `key-gate.sh`, `adopt-fix.sh`). A code that exists in a declarer
+# and not here reaches the caller as `None`, which reads as "no refusal" — the silent-actuator shape.
 DISPATCH_REFUSALS = {
-    2: "usage", 72: "repo-target-refused", 73: "fork-refused", 74: "land-backlog",
-    75: "load-ceiling", 76: "capacity-refused", 77: "disk-headroom", 78: "cannot-verify",
-    80: "brief-refused",
+    2: "usage", 71: "capability-refused", 72: "repo-target-refused", 73: "fork-refused",
+    74: "land-backlog", 75: "load-ceiling", 76: "capacity-refused", 77: "disk-headroom",
+    78: "cannot-verify", 80: "brief-refused", 81: "memory-refused", 82: "key-refused",
+    83: "harness-skew", 84: "pi-gate-memory-refused", 85: "stale-checkout", 86: "not-a-pr",
 }
+
+# ── the dispatch validation rules, shared by BOTH paths ────────────────────────────────────────────
+# ⛔ THE NAME IS VALIDATED AT THE TOP OF `_dispatch`, FOR THE LOCAL PATH TOO. It is interpolated into a
+# filesystem path (`$O/bg/<name>.pid`) by the launcher, so `../../…` was a path-traversal write that the
+# local path performed without ever leaving the box.
+DISPATCH_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+DISPATCH_BOX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+DISPATCH_PROVIDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+DISPATCH_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+DISPATCH_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+# The remote-only parameters, refused on the local path rather than ignored: a caller that passed
+# `repo=` to a local dispatch believed a worktree would be created, and silently dropping it is the
+# class where a request succeeds while doing something other than what was asked.
+DISPATCH_REMOTE_ONLY = ("box", "repo", "base", "create_worktree", "reuse_worktree")
+# The union of the host client's phases, so a wrapper-level channel failure says WHICH phase died.
+DISPATCH_REMOTE_TIMEOUT_S = 400.0
 
 # The 6 classes the issue names are a VIEW over pr_state's 15 actions (inventory §13 Q4).
 PR_CLASS_VIEW = {
@@ -828,7 +875,16 @@ def run(argv: List[str], timeout: float = 60.0, cap: int = 200_000,
         cap = MAX_CAP
     started = time.time()
     environ = dict(os.environ)
-    environ.update(env or {})
+    # ⛔ A `None` VALUE **POPS** THE KEY. This is how a caller REMOVES an inherited variable from the
+    # child's environment, and the dispatch path needs it: `GIT_DIR`, `GIT_CONFIG_GLOBAL`,
+    # `GIT_CONFIG_PARAMETERS` and every other `GIT_*` name retarget the child's git calls, and `dict.update`
+    # could only ever ADD. Without the pop there is no way to express "this variable must not reach the
+    # worker" — only "this variable has some value", which is the opposite.
+    for _k, _v in (env or {}).items():
+        if _v is None:
+            environ.pop(_k, None)
+        else:
+            environ[_k] = _v
     try:
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env=environ)
@@ -872,7 +928,8 @@ def run(argv: List[str], timeout: float = 60.0, cap: int = 200_000,
 
 
 def run_module(mods: Modules, key: str, args: List[str], timeout: float = 60.0,
-               cap: int = 200_000) -> Ran:
+               cap: int = 200_000,
+               env: Optional[Dict[str, Optional[str]]] = None) -> Ran:
     """Run a wrapped module through its OWN runner (python3 / bash) and its OWN path."""
     path = mods.path(key)
     if not path:
@@ -880,7 +937,7 @@ def run_module(mods: Modules, key: str, args: List[str], timeout: float = 60.0,
                    % (key, mods.errors.get(key, "unknown")))
     head = [path] if os.access(path, os.X_OK) else (
         ["bash", path] if mods.runner(key) == "bash" else [sys.executable, path])
-    return run(head + args, timeout=timeout, cap=cap)
+    return run(head + args, timeout=timeout, cap=cap, env=env)
 
 
 def _now() -> int:
@@ -1908,12 +1965,98 @@ def _branch_slug(branch: str) -> str:
     return "".join(out)[:BRANCH_SLUG_KEEP]
 
 
+def _bg_dir() -> str:
+    """The launcher's flat state directory — the SAME derivation `nonblocking-dispatch.sh` uses."""
+    return os.path.join(os.environ.get("O") or os.path.join(
+        os.environ.get("CELL_HOME") or os.environ.get("HOME") or os.path.expanduser("~"),
+        "orchestrator"), "bg")
+
+
+def _agent_ran(log_path: str) -> bool:
+    """Did a REAL agent turn run? `[timeout] agent pid=` is the watchdog's line for a live agent.
+
+    ⛔ THIS IS NOT `agent_started` (`[agent] provider=`). spawn-gate prints the provider line BEFORE a
+    shim refuses, so a refused launch can carry it; only the watchdog line proves a turn happened.
+    """
+    try:
+        with open(log_path, "r", errors="replace") as fh:
+            return "[timeout] agent pid=" in fh.read(2_000_000)
+    except OSError:
+        return False
+
+
+def _git_scrub_env() -> Dict[str, Optional[str]]:
+    """`env=` that REMOVES every inherited `GIT_*` name from the launcher's environment.
+
+    Derived from the live environ rather than a hand-list, because a hand-list goes stale the next time
+    git adds a variable — and `GIT_CONFIG_GLOBAL` is the one that lets a planted config inject a filter.
+    """
+    return {key: None for key in os.environ if key.startswith("GIT_")}
+
+
+def _strict_ref(value: str) -> Tuple[bool, str]:
+    """Branch/base: the regex, then the ONE authority — `git check-ref-format refs/heads/<ref>`."""
+    if not DISPATCH_REF_RE.match(value or ""):
+        return False, "must match ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
+    if ".." in value or "//" in value or value.endswith("/") or value.endswith(".lock") or "@{" in value:
+        return False, "must not contain '..', '//', a trailing '/', '.lock', or '@{'"
+    ran = run(["git", "check-ref-format", "refs/heads/%s" % value], timeout=20.0)
+    if ran.rc != 0:
+        return False, "is not a valid ref name (git check-ref-format refs/heads/%s refused it)" % value
+    return True, ""
+
+
 def _dispatch(mods: Modules, args: Dict[str, Any], read_only: bool) -> Tuple[bool, Dict[str, Any]]:
     if read_only:
+        # ⛔ `lane.dispatch(box=...)` IS STILL A MUTATION. A remote dispatch under `--read-only` would be
+        # the boundary escape this surface exists to keep closed, so the refusal is checked before the
+        # box is even resolved — no `cmux vm ls`, no probe, nothing on the wire.
         return True, {"refused": "read-only",
-                      "note": "the server is in --read-only mode; lane.dispatch is mutating"}
+                      "note": "the server is in --read-only mode; lane.dispatch (local or remote) is "
+                              "mutating"}
     payload: Dict[str, Any] = {"measured_at": _now()}
-    worktree = str(args["worktree"])
+
+    # ── the rules BOTH paths obey, applied before anything is spawned or resolved ──────────────────
+    name = str(args.get("name") or "")
+    if not DISPATCH_NAME_RE.match(name):
+        payload["refused"] = "usage"
+        payload["name"] = name
+        payload["note"] = ("name must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$ — it becomes a filename "
+                           "under $O/bg/, so a traversal here writes outside the lane's own state")
+        return True, payload
+    provider = args.get("provider")
+    model = args.get("model")
+    if (provider is None) != (model is None):
+        payload["refused"] = "usage"
+        payload["note"] = "provider and model must be given together (a model is never inferred from a " \
+                          "provider prefix)"
+        return True, payload
+    if provider is not None and not DISPATCH_PROVIDER_RE.match(str(provider)):
+        payload["refused"] = "usage"
+        payload["provider"] = provider
+        return True, payload
+    if model is not None and not DISPATCH_MODEL_RE.match(str(model)):
+        payload["refused"] = "usage"
+        payload["model"] = model
+        return True, payload
+    backstop = args.get("backstop_s")
+    if backstop is not None:
+        # ⛔ `0` IS NOT "FALSY", IT IS OUT OF RANGE. The old code did `if args.get("backstop_s")`, so a
+        # caller-supplied 0 was silently treated as absent; a `bool` is refused by TYPE because `True`
+        # is an `int` in Python and `--backstop-s True` is not a number the launcher can use.
+        if isinstance(backstop, bool) or not isinstance(backstop, int) or backstop < 1:
+            payload["refused"] = "usage"
+            payload["backstop_s"] = backstop
+            payload["note"] = "backstop_s must be an integer >= 1 (0, negatives and booleans are refused)"
+            return True, payload
+    settle = args.get("settle_s")
+    if settle is not None:
+        if isinstance(settle, bool) or not isinstance(settle, int) or not (2 <= settle <= 30):
+            payload["refused"] = "usage"
+            payload["settle_s"] = settle
+            payload["note"] = "settle_s must be an integer in 2..30"
+            return True, payload
+
     if args.get("env"):
         # ⛔ NEVER SILENTLY DROPPED. `nonblocking-dispatch.sh` takes no `--env`, and an `export` inside a
         # tool call cannot reach the agent's own gates (they read the AGENT process) — inventory §7.2.
@@ -1921,32 +2064,196 @@ def _dispatch(mods: Modules, args: Dict[str, Any], read_only: bool) -> Tuple[boo
                           "reaches the agent's gates is the launcher's own environment; nothing was "
                           "exported and the dispatch was NOT made)")
         return True, payload
+
+    box = args.get("box")
+    if box is not None and str(box) != "":
+        return _dispatch_remote(mods, args, name, str(box), provider, model, backstop, settle)
+    return _dispatch_local(mods, args, name, provider, model, backstop, settle)
+
+
+def _dispatch_remote(mods: Modules, args: Dict[str, Any], name: str, box: str,
+                     provider: Any, model: Any, backstop: Any,
+                     settle: Any) -> Tuple[bool, Dict[str, Any]]:
+    """The REMOTE path: one wrapped CLI invocation, and a wrapper-level AMBIGUOUS on uncertainty.
+
+    ⛔ THE WRAPPER OWNS THE AMBIGUITY, NOT THE CLI. `remote_dispatch.py` already refuses to retry a
+    non-idempotent launch, but `run_module` can ALSO time out or return unparseable output — and at that
+    moment the state is unknown for exactly the same reason. A wrapper that reported "nothing started"
+    there would be inviting the duplicate the CLI's own discipline exists to prevent.
+    """
+    payload: Dict[str, Any] = {"measured_at": _now(), "box": box}
+    if not DISPATCH_BOX_RE.match(box):
+        payload["refused"] = "usage"
+        payload["note"] = "box must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ and may not begin with '-'"
+        return True, payload
+    # ⛔ `kind` IS VALIDATED HERE, NOT LEFT TO argparse. A `kind="bogus"` reached argparse, which exits 2
+    # with an EMPTY stdout — and an empty stdout is indistinguishable from a transport that answered
+    # nothing, so the wrapper reported `AMBIGUOUS / retry_safe: false` for a request that never touched
+    # the wire, then sent the caller to a `verify` that could only answer "never reached launch". The
+    # LOCAL path already answers this input with a typed `usage`; the remote path now agrees.
+    if args.get("kind") not in (None, "", "bg", "prfix"):
+        payload["refused"] = "usage"
+        payload["kind"] = args.get("kind")
+        payload["note"] = "kind must be 'bg' or 'prfix' (nothing was dispatched)"
+        return True, payload
+    brief = str(args["brief"])
+    dispatch_id = secrets.token_hex(8)
+    argv = ["dispatch", "--box", box, "--name", name, "--brief", brief,
+            "--dispatch-id", dispatch_id, "--deadline-s", "360"]
+    worktree = args.get("worktree")
+    if worktree:
+        argv += ["--worktree", str(worktree)]
+    if args.get("repo"):
+        argv += ["--repo", str(args["repo"])]
+    if args.get("branch"):
+        ok, why = _strict_ref(str(args["branch"]))
+        if not ok:
+            payload["refused"] = "usage"
+            payload["branch"] = str(args["branch"])
+            payload["note"] = "branch %s" % why
+            return True, payload
+        argv += ["--branch", str(args["branch"])]
+    if args.get("base"):
+        ok, why = _strict_ref(str(args["base"]))
+        if not ok:
+            payload["refused"] = "usage"
+            payload["base"] = str(args["base"])
+            payload["note"] = "base %s" % why
+            return True, payload
+        argv += ["--base", str(args["base"])]
+    if args.get("create_worktree"):
+        argv += ["--create-worktree"]
+    if args.get("reuse_worktree"):
+        argv += ["--reuse-worktree"]
+    if backstop is not None:
+        argv += ["--backstop-s", str(backstop)]
+    if args.get("kind"):
+        argv += ["--kind", str(args["kind"])]
+    if provider is not None:
+        argv += ["--provider", str(provider), "--model", str(model)]
+    if settle is not None:
+        argv += ["--settle-s", str(settle)]
+    argv += ["--json"]
+
+    ran = run_module(mods, "remote_dispatch", argv, timeout=DISPATCH_REMOTE_TIMEOUT_S, cap=100_000)
+    payload.update({"dispatch_id": dispatch_id, "argv": ran.argv, "exit_code": ran.rc,
+                    "stdout": ran.stdout, "stderr": ran.stderr,
+                    "refusal_vocabulary": {str(k): v for k, v in DISPATCH_REFUSALS.items()}})
+    parsed = None
+    text = (ran.stdout or "").strip()
+    if text and not ran.timed_out:
+        start = text.find("{")
+        if start >= 0:
+            try:
+                candidate = json.loads(text[start:])
+            except ValueError:
+                candidate = None
+            if isinstance(candidate, dict):
+                parsed = candidate
+    if parsed is None and ran.rc == 2 and not ran.timed_out:
+        # ⛔ ARGPARSE'S EXIT 2 IS A USAGE ERROR, NOT AN UNKNOWN OUTCOME. It exits before any I/O, so
+        # `started: false` is a MEASURED fact here, and reporting AMBIGUOUS would both lie about the
+        # world and tell the caller not to retry a request that was simply malformed.
+        payload.update({
+            "refused": "usage",
+            "started": False,
+            "retry_safe": True,
+            "outcome": "usage",
+            "detail": ("remote_dispatch.py rejected the request before doing anything: %s"
+                       % ((ran.stderr or "").strip()[:400] or "no stderr")),
+        })
+        return True, payload
+    if parsed is None:
+        # ⛔ AMBIGUOUS, WITH THE DISPATCH ID AND THE EXACT NEXT ACTION. `retry_safe: false` is the whole
+        # point: the launch may have started, and a blind retry is how one request becomes two lanes.
+        payload.update({
+            "outcome": "AMBIGUOUS",
+            "started": "unknown",
+            "retry_safe": False,
+            "refused": "ambiguous",
+            "detail": ("remote_dispatch returned no usable answer (%s); the launch may or may not have "
+                       "started, so it is NOT retried" %
+                       ("transport timeout" if ran.timed_out
+                        else ("runner error: %s" % ran.error) if ran.error
+                        else "unparseable/empty output")),
+            "next_action": ("remote_dispatch.py verify --box %s --name %s --dispatch-id %s --json"
+                            % (box, name, dispatch_id)),
+        })
+        return True, payload
+    payload["outcome"] = parsed.get("outcome")
+    for key in ("refused", "detail", "pid", "log", "worktree", "retry_safe", "next_action",
+                "agent_started", "agent_ran", "capability_gate_note", "log_artifact_note",
+                "detach_backend", "unit_or_session", "log_bytes", "worker_exit_code",
+                "dispatcher_exit_code"):
+        if key in parsed:
+            payload[key] = parsed[key]
+    if parsed.get("vm_id"):
+        payload["resolution"] = {"given": box, "name": parsed["vm_id"],
+                                 "source": "remote_dispatch.py (cmux vm ls)"}
+    # The refusal vocabulary answer is the CLI's typed outcome; only a genuinely successful launch is a
+    # non-error. Everything else — a typed refusal, an early failure, an ambiguity — IS an error.
+    bad = bool(parsed.get("refused")) or parsed.get("outcome") in (
+        "AMBIGUOUS", "failed-early", "not-started", "no-pid", "reaped-on-exec-close")
+    return bad, payload
+
+
+def _dispatch_local(mods: Modules, args: Dict[str, Any], name: str,
+                    provider: Any, model: Any, backstop: Any,
+                    settle: Any) -> Tuple[bool, Dict[str, Any]]:
+    """The LOCAL path — unchanged in contract, hardened in validation."""
+    payload: Dict[str, Any] = {"measured_at": _now()}
+    # ⛔ REMOTE-ONLY PARAMETERS ARE REFUSED, NOT IGNORED. A caller that passed `repo=` to a local
+    # dispatch believed a worktree would be created on the target; silently dropping it is a request
+    # that "succeeded" while doing something else.
+    stray = [key for key in DISPATCH_REMOTE_ONLY
+             if key != "box" and args.get(key) not in (None, False, "")]
+    if stray:
+        payload["refused"] = "remote-only-param"
+        payload["parameters"] = stray
+        payload["note"] = ("those parameters only apply to a remote (box) dispatch — pass box=… or drop "
+                           "them; nothing was started")
+        return True, payload
+    if not args.get("worktree"):
+        payload["refused"] = "worktree-required"
+        payload["note"] = ("a local dispatch needs worktree= (only a remote dispatch can materialise one "
+                           "from repo+branch)")
+        return True, payload
+    worktree = str(args["worktree"])
+    env: Dict[str, Optional[str]] = _git_scrub_env()
+    if provider is not None:
+        env["PI_LANE_PROVIDER"] = str(provider)
+        env["PI_LANE_MODEL"] = str(model)
+    if settle is not None:
+        env["NB_START_SETTLE"] = str(settle)
     if args.get("branch"):
         branch = str(args["branch"])
+        ok, why = _strict_ref(branch)
+        if not ok:
+            payload["refused"] = "usage"
+            payload["branch"] = branch
+            payload["note"] = "branch %s" % why
+            return True, payload
+        # ⛔ `--` BEFORE THE REF, AND THE FULL REF. A bare `<branch>` argument is read by `ls-remote` as a
+        # PATTERN, so `foo` also matches `feat/foo` and the guard refuses a dispatch that was free; and
+        # without `--`, a branch named `--upload-pack=…` is an OPTION, not a ref.
+        # ⛔ BOTH PROBES CARRY THE SCRUBBED ENV. `GIT_DIR` OUTRANKS `-C` (measured: with
+        # `GIT_DIR=<foreign>/.git`, `git -C <worktree> rev-parse --verify refs/heads/X` answers about the
+        # FOREIGN repo — a branch that IS here reads absent and one that is NOT here reads present). The
+        # scrub was applied to `claimed` only, so the two probes could measure two different repositories
+        # and the guard then failed OPEN: `local_measured=True, local_has=False` plus a scrubbed
+        # `remote_exists=False` satisfies neither refusal arm, so the dispatch proceeded.
         exists = run(["git", "-C", worktree, "rev-parse", "--verify", "--quiet",
-                      "refs/heads/%s" % branch], timeout=30.0)
-        claimed = run(["git", "-C", worktree, "ls-remote", "--heads", "origin", branch], timeout=60.0)
+                      "refs/heads/%s" % branch], timeout=30.0, env=env)
+        claimed = run(["git", "-C", worktree, "ls-remote", "--heads", "origin", "--",
+                       "refs/heads/%s" % branch], timeout=60.0, env=env)
         remote_exists = bool(claimed.stdout.strip()) if claimed.ok() else None
-        # ⛔ THREE-VALUED, NOT TWO (review P2). `remote_exists is None` means THE PROBE FAILED, and the
-        # old code fell through to dispatch — the guard disappearing exactly when it could not be
-        # evaluated, which is when a collision is most likely.
-        # ⛔ ORDER MATTERS: a branch the LOCAL probe FOUND is `branch-exists` whatever the remote says;
-        # only an ABSENT local answer makes an unreadable remote a refusal. (My first version got this
-        # order wrong and the existing branch-exists test caught it.)
-        # ⛔ "MEASURED" IS NOT "rc == 0" (review cycle 2, P1). `git rev-parse --verify --quiet
-        # refs/heads/<branch>` answers **rc=1 for a MEASURED ABSENCE** — that is how it says "no such
-        # branch", not a failure. Treating `not exists.ok()` as unreadable inverted this guard: it
-        # refused every brand-new branch (the normal dispatch) and, worse, reported a branch that the
-        # remote probe could SEE (`remote: true` in the same payload) as "unmeasured".
+        # ⛔ THREE-VALUED, NOT TWO. `remote_exists is None` means THE PROBE FAILED, and falling through
+        # to dispatch removed the guard exactly when it could not be evaluated.
         local_measured = (not exists.error) and (not exists.timed_out) and exists.rc in (0, 1)
         local_has = local_measured and exists.rc == 0 and bool(exists.stdout.strip())
         if not local_has and (remote_exists is None or not local_measured):
             payload["refused"] = "branch-existence-unmeasured"
             payload["branch"] = branch
-            # ⛔ `exists.ok()` IS NOT "MEASURED" (review cycle 3, P2): rc=1 is a MEASURED ABSENCE, so
-            # labelling by `ok()` sent the reader to debug a local probe that had answered correctly,
-            # while the arm that actually needed fixing was the remote. The decision was right and the
-            # field lied about why.
             payload["local"] = exists.unmeasured() if not local_measured else False
             payload["remote"] = (claimed.unmeasured() if remote_exists is None
                                  else bool(claimed.stdout.strip()))
@@ -1954,12 +2261,10 @@ def _dispatch(mods: Modules, args: Dict[str, Any], read_only: bool) -> Tuple[boo
                                "asserted — a dispatch here could collide with a branch that already "
                                "exists, which is the silent-actuator failure this refusal types")
             return True, payload
-        if (exists.ok() and exists.stdout.strip()) or remote_exists:
-            # ⛔ A TYPED REFUSAL FOR A MEASURED SILENT-ACTUATOR FAILURE: `fatal: a branch named
-            # 'p0-10000' already exists` used to reach the caller as stderr prose.
+        if local_has or remote_exists:
             payload["refused"] = "branch-exists"
             payload["branch"] = branch
-            payload["local"] = bool(exists.ok() and exists.stdout.strip())
+            payload["local"] = local_has
             payload["remote"] = remote_exists if remote_exists is not None else claimed.unmeasured()
             return True, payload
     brief = str(args["brief"])
@@ -1967,18 +2272,48 @@ def _dispatch(mods: Modules, args: Dict[str, Any], read_only: bool) -> Tuple[boo
         payload["refused"] = "brief-not-a-file"
         payload["brief"] = brief
         return True, payload
-    argv = [str(args["name"]), worktree, brief]
-    if args.get("backstop_s"):
-        argv.append(str(int(args["backstop_s"])))
+    argv = [name, worktree, brief]
+    # ⛔ THE 4TH POSITIONAL MUST BE OCCUPIED WHEN `kind` IS GIVEN. The launcher's argv is positional, so
+    # omitting the backstop slot would put `prfix` where the backstop belongs.
+    if backstop is not None:
+        argv.append(str(int(backstop)))
+    elif args.get("kind"):
+        argv.append("")
     if args.get("kind"):
         argv.append(str(args["kind"]))
-    ran = run_module(mods, "nonblocking_dispatch", argv, timeout=180.0)
+    ran = run_module(mods, "nonblocking_dispatch", argv, timeout=180.0, env=env)
     payload.update({"argv": ran.argv, "exit_code": ran.rc, "stdout": ran.stdout,
                     "stderr": ran.stderr,
-                    # ⛔ STRING KEYS, because the wire form is JSON and JSON object keys are strings —
-                    # an int-keyed map answers `refusal_vocabulary[80]` in-process and
-                    # `["80"]` to a real client, i.e. two shapes for one answer.
                     "refusal_vocabulary": {str(k): v for k, v in DISPATCH_REFUSALS.items()}})
+    bg = _bg_dir()
+    log_path = os.path.join(bg, "%s.log" % name)
+    if ran.rc == 75:
+        # ⛔ THE DISAMBIGUATION. 75 is the launcher's multiplexed failure and `#3161` pins it, so the
+        # refusal vocabulary is READ from the worker's own fresh `.rc` rather than inferred from 75.
+        # Only a 75 reads the `.rc`: on 2/72/78/80/82 the file belongs to whoever ran last.
+        worker_rc = None
+        try:
+            with open(os.path.join(bg, "%s.rc" % name)) as fh:
+                raw = fh.read().strip()
+            worker_rc = int(raw) if raw.isdigit() else None
+        except (OSError, ValueError):
+            worker_rc = None
+        agent_ran = _agent_ran(log_path)
+        payload.update({"dispatcher_exit_code": 75, "worker_exit_code": worker_rc,
+                        "agent_ran": agent_ran})
+        if agent_ran:
+            payload["refused"] = "failed-early"
+            payload["note"] = ("a real agent turn ran ([timeout] agent pid= present) and exited 75 — "
+                              "this is a lane failure, NOT a load ceiling")
+            return True, payload
+        if worker_rc in DISPATCH_REFUSALS:
+            payload["refused"] = DISPATCH_REFUSALS[worker_rc]
+            return True, payload
+        if worker_rc:
+            payload["refused"] = "failed-early"
+            return True, payload
+        payload["refused"] = "not-started"
+        return True, payload
     if ran.rc in DISPATCH_REFUSALS:
         payload["refused"] = DISPATCH_REFUSALS[ran.rc]
         return True, payload
@@ -1987,10 +2322,7 @@ def _dispatch(mods: Modules, args: Dict[str, Any], read_only: bool) -> Tuple[boo
         return True, payload
     # ⛔ THE PID COMES FROM THE `.pid` FILE, NEVER FROM THE LAUNCHER'S STDOUT. The measured failure was
     # `launcher did not report a pid: ''` — a launcher that exits 0 having written nothing.
-    o = os.environ.get("O") or os.path.join(
-        os.environ.get("CELL_HOME") or os.environ.get("HOME") or os.path.expanduser("~"),
-        "orchestrator")
-    pid_file = os.path.join(o, "bg", "%s.pid" % args["name"])
+    pid_file = os.path.join(bg, "%s.pid" % name)
     try:
         with open(pid_file) as fh:
             pid = fh.read().strip()
@@ -2005,7 +2337,7 @@ def _dispatch(mods: Modules, args: Dict[str, Any], read_only: bool) -> Tuple[boo
         payload["pid_file_error"] = "contents are not a pid: %r" % pid[:40]
         return True, payload
     payload["pid"] = int(pid)
-    payload["log"] = os.path.join(o, "bg", "%s.log" % args["name"])
+    payload["log"] = log_path
     payload["worktree"] = worktree
     return False, payload
 
