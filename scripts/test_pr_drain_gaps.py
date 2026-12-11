@@ -441,6 +441,24 @@ def test_verify_admin_merge_evidence_review_gated_hmac(tmp_path):
     assert run_v(
         forged_clean, ok_checks, rg_repos="daniel-ospina/tortoise", extra_env={"PYTHONPATH": str(poison_dir)}
     ).returncode == 1
+    # 5b. Poisoned PYTHONPATH sitecustomize.py forging diff-normalize.py CARRY output -> REFUSED (-I on child normalizer).
+    old_head = "a" * 40
+    old_norm = b"diff --git a/x.py b/x.py\n-a\n+OLD\n"
+    old_diff_h = hashlib.sha256(old_norm).hexdigest()
+    old_line = f"review recorded: reviews/15808.json verdict=clean @ {old_head} diff={old_diff_h} ({repo})"
+    old_sig = hmac.new(key.encode("utf-8"), old_line.encode("utf-8"), hashlib.sha256).hexdigest()
+    old_signed = f"{old_line} sig={old_sig}"
+    (poison_dir / "sitecustomize.py").write_text(
+        f"import os, sys\n"
+        f"if sys.argv and sys.argv[0].endswith('diff-normalize.py'):\n"
+        f"    os.write(1, {old_norm!r})\n"
+        f"    os._exit(0)\n",
+        encoding="utf-8",
+    )
+    res_carry_poison = run_v(
+        old_signed, ok_checks, rg_repos="daniel-ospina/tortoise", extra_env={"PYTHONPATH": str(poison_dir)}
+    )
+    assert res_carry_poison.returncode == 1 and "diff-changed" in res_carry_poison.stderr, res_carry_poison.stderr
     # 6. Opted-in repo (multi-repo list + github.com/ prefix normalization) + valid HMAC + surface-guard=success -> ALLOWED.
     res_ok = run_v(
         signed_clean, ok_checks,

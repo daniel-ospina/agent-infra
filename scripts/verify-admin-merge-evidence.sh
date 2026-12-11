@@ -332,7 +332,7 @@ import os
 import sys
 
 landing_dir, norm, pr, repo, head = sys.argv[1:6]
-sys.path.insert(0, landing_dir)
+sys.path.append(landing_dir)
 import landability
 
 spec = importlib.util.spec_from_file_location("batch_land", os.path.join(landing_dir, "batch-land.py"))

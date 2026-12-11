@@ -164,7 +164,7 @@ def resolve_normalizer(repo_dir):
 def normalize(raw, normalizer):
     try:
         r = subprocess.run(
-            [sys.executable, normalizer], input=raw, capture_output=True
+            [sys.executable, "-I", normalizer], input=raw, capture_output=True
         )
     except OSError as exc:
         raise Failure(f"could not execute {sys.executable} on {normalizer}: {exc}")

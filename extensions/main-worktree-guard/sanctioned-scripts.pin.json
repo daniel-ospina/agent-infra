@@ -20,14 +20,14 @@
     "scripts/ci-workflow-pr-evaluable.sh": "9db2703be4442e2cd11ccb983d5312cb62934e9cbfd51d20e7fd6fb5c0430bb3",
     "scripts/ci_exemption.py": "af412eb3d97ce3b2cb02f0a06e87c294c73dc086c5ecaf749357aff84f0f5c44",
     "scripts/gh-shim/gh": "e1505380fd89eed4340ea393898ef5bf7b94d4bf1eba34bd3e323b3684d775e9",
-    "scripts/landing/batch-land.py": "d99c2e0317feaadec8d43938aa724f50e64143226051d2ed017207495b3808eb",
-    "scripts/landing/bulk.py": "56fda4771b6f11bc03dc557e580ccfa38cbfe04420bc760c9e163d72574885e6",
-    "scripts/landing/landability.py": "6bfb844cced8d976c45ff6b0c80441aae9b1d78a5fc89ccf80f9c920f22e1ddb",
+    "scripts/landing/batch-land.py": "982bcb5fd35dca15048fe051d5a2ddeccebc575cc1580f349a0acdab80c4e212",
+    "scripts/landing/bulk.py": "6319878003e7e39a3a3dc8dfec8a5a341158468ec9476082f2b5b6a04079b5da",
+    "scripts/landing/landability.py": "c87148a116fcd90b0ca1c1d78d2f5012e87e0b3b5c197c0671f7932d75391330",
     "scripts/lib/cell-home.sh": "0ae48cb20083bf9bfce9c1279b17ac1c26ebab10730226c79790d81eae50db5a",
     "scripts/lib/code-identity.py": "53d072e353ec1579e63cf2a4dbad96ce5bece3a16b166005f459a2fb561d2a1a",
     "scripts/lib/diff-normalize.py": "3174fd1155b2ec2a31656457da1e3a5657da6949476768030c540887c630261c",
     "scripts/record-review.sh": "d0b8923ac59c4a5c37aec282066c527599d0056a7649a116939fe79d704a118b",
     "scripts/scratch-worktree.sh": "45c8672e2ea2c84a288f89e211577c515cbfeb11c7eb018e875aa0ca97f19db5",
-    "scripts/verify-admin-merge-evidence.sh": "aed9c5e808830bdd3a98a46e4e600190987c546d0498c8cc4c38c6203a8dcd86"
+    "scripts/verify-admin-merge-evidence.sh": "2cccd4e4436e34c1933ed763a919b58ed5a89564df42746bfe0bf7c6618a2662"
   }
 }
