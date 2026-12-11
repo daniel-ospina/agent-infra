@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/Users/danielospina/orchestrator/logs/fix-15854.log"
+    },
+    {
+      "kind": "branch",
+      "value": "main"
+    },
+    {
+      "kind": "sha",
+      "value": "32e88853cb9acf9b032207693438a9b84673f427"
+    },
+    {
+      "kind": "worktree",
+      "value": "/Users/danielospina/Documents/GitHub/tortoise"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 8463,
+  "ended_at": 1796978913,
+  "exit_code": 0,
+  "heartbeat_at": 1796978913,
+  "host": "Mac",
+  "issue": 15854,
+  "kind": "fixer",
+  "lane_id": "Mac.kfixer-15854-1796970450-p15517-727da0d6",
+  "lease_until": 1797015513,
+  "pid": 15517,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796970450,
+  "state": "DONE",
+  "tag": "15854",
+  "worktree": "/Users/danielospina/Documents/GitHub/tortoise"
+}
