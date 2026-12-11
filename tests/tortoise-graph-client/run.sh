@@ -308,6 +308,24 @@ _wire_rc=$?
 [ "$_wire_rc" -eq 2 ] \
   && pass "…and an unknown option is exit 2 — a typo'd arm flag drops that assertion, and a dropped assertion must never read as green" \
   || fail "link_wire accepted an unknown option (rc=$_wire_rc, want 2) — an arm would silently check less than it says"
+# ⛔ THE `semantics` TOLERANCE IS THE OPERATOR ARM'S ALONE (review cycle 19, P2). The checker used to
+# accept an EQUAL `semantics` on BOTH arms, so a plain call carrying the field was certified while
+# `mcp_server.tortoise_link_entities` answers it with "`semantics` is the OPERATOR arm's meaning
+# argument … On the relation-decided arm the RELATION itself is the meaning" — a guard's FALSE PASS,
+# and on the decision path the `:Event` is created BEFORE the link, so that call leaves the orphan.
+# Both halves are pinned: the plain arm REFUSES the field, the operator arm still tolerates an equal one.
+printf '%s\n' '{"method":"tools/call","params":{"name":"tortoise_link_entities","arguments":{"relation":"selectedIn","from_id":"pt_opt","to_id":"ev_abc","semantics":"selectedIn"}}}' > "$TMP/wire-sem-plain.jsonl"
+python3 "$LINKWIRE" "$TMP/wire-sem-plain.jsonl" --relation selectedIn --from-id pt_opt --to-id ev_abc --plain >/dev/null 2>&1
+_wire_rc=$?
+[ "$_wire_rc" -eq 1 ] \
+  && pass "…and a PLAIN call carrying \`semantics\` is a violation even when it equals the relation — the door refuses the field outright on that arm, so the checker must not certify the call" \
+  || fail "link_wire accepted a plain call carrying semantics (rc=$_wire_rc, want 1) — that call does not land, and on the decision path the :Event is already created"
+printf '%s\n' '{"method":"tools/call","params":{"name":"tortoise_link_entities","arguments":{"relation":"supports","from_id":"pt_abc","target_ids":["pt_target"],"operator":true,"semantics":"supports"}}}' > "$TMP/wire-sem-op.jsonl"
+python3 "$LINKWIRE" "$TMP/wire-sem-op.jsonl" --relation supports --target-id pt_target --operator >/dev/null 2>&1
+_wire_rc=$?
+[ "$_wire_rc" -eq 0 ] \
+  && pass "…while the OPERATOR arm still tolerates an EQUAL \`semantics\` — the door refuses only a CONFLICTING one there, so an inert equivalent must not redden 8 arms" \
+  || fail "link_wire refused an operator call whose semantics EQUALS the relation (rc=$_wire_rc, want 0) — the relaxation that stopped an inert equivalent reddening the suite is gone"
 # ⛔ AND THE WHOLE VOCABULARY IS DRIVEN, because both refusals are CLOSED lists and a spelling missing
 # from them is a hard error for a real caller. The polarity used to be a two-word blacklist, so `opposes`
 # (a documented alias of `mutuallyExclusive` in `pack_registry`'s TRANSITION table) was written IMPL —
@@ -788,6 +806,18 @@ call get ev_abc --type event
 [ "$RC" -eq 4 ] && ! grep -q 'type event`' <<<"$ERR" \
   && pass "…and an explicit --type gets NO hint — the caller already named the type, so its absence is a real not-found" \
   || fail "get --type event answered empty and still printed the implicit-default hint (stderr: $ERR) — a hint about a choice the caller made is noise in a refusal"
+# ⛔ A REPEATED `--type` IS A REFUSAL ON BOTH READ VERBS (review cycle 19, P2). The write verbs have
+# refused a repeated `--to`/`--pred` since cycle 16; the two read parsers silently kept the LAST value,
+# so `search foo --type point --type event` returned an answer filtered by a value the caller never
+# asked for and discarded the one they did, at exit 0 with no diagnostic — two parsers, one command
+# line, opposite answers, which is the class this PR exists to close.
+for _verb in 'search foo' 'get pt_abc'; do
+  mode ok
+  call $_verb --type point --type event
+  [ "$RC" -eq 2 ] && grep -q 'given twice' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+    && pass "a repeated \`--type\` on '${_verb%% *}' is refused with a 'given twice' reason and NO server call — not last-one-wins at exit 0" \
+    || fail "'${_verb%% *}' with --type twice exited $RC with '${ERR}' and $(grep -c '"tools/call"' "$TMP/calls.jsonl") call(s) — want exit 2, a 'given twice' reason, and an empty log: the caller's first filter was silently discarded"
+done
 
 # A REFUSAL THAT SAYS NOTHING IS A DIFFERENT DEFECT FROM A WRONG ANSWER (#4406). A bare `search`
 # answered exit 2 with an EMPTY stderr once the flag parsing moved into a helper, so a lane saw a bare

@@ -12,7 +12,13 @@ THE PROPERTY, in the door's own terms (measured at tortoise HEAD 2026-12-10):
 
   * `relation` is the meaning the caller stated. This is the ONE thing the client must get right: the
     door folds it through `pack_registry.SEMANTICS_MECHANISMS` into `op_type` + `semantics`;
-  * `semantics`, if present, EQUALS the relation (a conflict is refused; an equal value is inert);
+  * `semantics` is the OPERATOR ARM'S argument only. On the operator arm an EQUAL value is inert
+    (the door refuses only a CONFLICTING one); on the relation-decided (single-target) arm the door
+    refuses `semantics` OUTRIGHT — `mcp_server.tortoise_link_entities` answers "`semantics` is the
+    OPERATOR arm's meaning argument … On the relation-decided arm the RELATION itself is the meaning"
+    (measured at tortoise HEAD `32e88853`, `mcp_server.py:8112-8120`). The two arms differ, so the
+    tolerance is scoped to `operator is True` — a plain call carrying the field is a call that does
+    not land, and the checker that said otherwise certified an unwritable write (#4406 review cycle 19);
   * `direction`, if present, is EMPTY/None — a STATED token OUTRANKS the meaning
     (`sdk._declares_direction` / `live.is_default_direction`), which is the defect this client
     removed, so a stated token is a real regression and absence/None is not;
@@ -56,9 +62,19 @@ def problem(link, want_relation, from_id=None, to_id=None, target_id=None, opera
     if link.get("relation") != want_relation:
         return "relation is %r, want %r" % (link.get("relation"), want_relation)
     semantics = link.get("semantics")
-    if semantics is not None and semantics != want_relation:
-        return ("semantics is %r, which CONFLICTS with relation %r — the door refuses a conflicting "
-                "one, so this call would not land" % (semantics, want_relation))
+    if semantics is not None:
+        # ⛔ THE TOLERANCE IS THE OPERATOR ARM'S ALONE. Scoping it to both arms was a false PASS: the
+        # plain arm refuses `semantics` unconditionally (`mcp_server.py:8112`, "`semantics` is the
+        # OPERATOR arm's meaning argument"), so an arm asserting the plain shape certified a call the
+        # door rejects — and on the decision path the `:Event` is created BEFORE the link, so the
+        # rejected call leaves the orphan this suite exists to catch (review cycle 19).
+        if operator is not True:
+            return ("semantics is %r — the door REFUSES `semantics` outright on the relation-decided "
+                    "(single-target) arm: it is the OPERATOR arm's argument, and there the RELATION "
+                    "is the meaning. This call would not land" % (semantics,))
+        if semantics != want_relation:
+            return ("semantics is %r, which CONFLICTS with relation %r — the door refuses a "
+                    "conflicting one, so this call would not land" % (semantics, want_relation))
     direction = link.get("direction")
     if direction is not None and direction != "":
         return ("direction is %r — a STATED direction OUTRANKS the meaning (§8), which is the defect "

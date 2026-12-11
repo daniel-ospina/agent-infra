@@ -790,10 +790,18 @@ def _text_and_type(rest):
             if i + 1 >= len(rest):
                 sys.stderr.write("usage: --type needs a value\n")
                 return None
-            etype = rest[i + 1]
-            if not etype.strip() or etype.startswith("-"):
-                sys.stderr.write("usage: --type needs a value (got %r)\n" % etype)
+            value = rest[i + 1]
+            if not value.strip() or value.startswith("-"):
+                sys.stderr.write("usage: --type needs a value (got %r)\n" % value)
                 return None
+            # ⛔ THE SAME REPEAT RULE THE WRITE VERBS ADOPTED (review cycle 19, cycle 16's finding one
+            # parser over): a second `--type` overwrote the first at exit 0, handing back a read
+            # filtered by a value the caller never asked for and discarding the one they DID ask for,
+            # with no diagnostic. One parser, one answer — the whole point of this file.
+            if etype is not None:
+                sys.stderr.write("usage: --type given twice (got %r and %r)\n" % (etype, value))
+                return None
+            etype = value
             i += 2
         elif rest[i] == "--":
             # Same terminator as the write verbs: after it, dashes are prose.
@@ -832,10 +840,17 @@ def _id_and_type(rest):
             if i + 1 >= len(rest):
                 sys.stderr.write("usage: --type needs a value\n")
                 return None
-            etype = rest[i + 1]
-            if not etype.strip() or etype.startswith("-"):
-                sys.stderr.write("usage: --type needs a value (got %r)\n" % etype)
+            value = rest[i + 1]
+            if not value.strip() or value.startswith("-"):
+                sys.stderr.write("usage: --type needs a value (got %r)\n" % value)
                 return None
+            # A repeated `--type` is a REFUSAL here too (review cycle 19). `get <id> --type a
+            # --type b` exited 0 and read `b`, so the caller's first filter vanished — the same
+            # silent discard the write verbs refuse, one parser over.
+            if explicit:
+                sys.stderr.write("usage: --type given twice (got %r and %r)\n" % (etype, value))
+                return None
+            etype = value
             explicit = True
             i += 2
         elif rest[i] == "--":
