@@ -30,15 +30,12 @@ base repointed, checks unmeasured (no check-run at all), checks failed, checks i
 flight, checks untested, then the record binding.
 
 WHAT `CARRY` DOES NOT PROVE — the producer's carry-forward needs TWO conditions,
-and this tool can only see one of them.
-    This tool compares the LOCAL record file's `diff_sha256` against the live
-    normalized diff: that is the content-unchanged condition. `record-review.sh`'s
-    carry-forward additionally requires VERIFIABLE SIGNED EVIDENCE in the PR BODY
-    (an HMAC-signed `review recorded: … diff=<hash> … sig=<hash>` marker whose
-    digest matches), and it refuses when the marker is absent, edited away, or
-    signed with a different key. Those two conditions can disagree in both
-    directions: a record whose `diff_sha256` still matches but whose body marker
-    is gone reads `CARRY` here and is REFUSED by the producer; and a pre-#1362
+and this tool can only verify the HMAC-signed PR marker when a gate key is present.
+    This tool compares the local record file (or an HMAC-verified GitHub PR
+    body/comment marker from a remote cell) against the live normalized diff:
+    that is the content-unchanged condition. `record-review.sh`'s carry-forward
+    additionally requires verifiable signed evidence in the PR body and refuses
+    a remote `clean-low` marker that carries no `merge_base_sha`. A pre-#1362
     marker carrying the legacy raw digest is ACCEPTED by the producer (its
     `PRIOR_DIFF_ALT` alternation) but reads `NEEDS-REVIEW(no-diff-identity)` here.
     `CARRY` therefore means "the reviewed content is unchanged", NOT "the rail's
@@ -249,6 +246,7 @@ _SIGNED_MARKER_RE = re.compile(
     r"^(review recorded: reviews/(\d+)\.json verdict=([A-Za-z0-9_-]+) @ "
     r"([0-9a-f]{40})(?: diff=([0-9a-f]{64}))? \(([^)]+)\)[^\r\n]*) sig=([0-9a-f]{64})$"
 )
+_TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 
 
 def _gate_key():
@@ -259,73 +257,127 @@ def _gate_key():
         try:
             with open(key_path, "r", encoding="utf-8") as fh:
                 raw = fh.read()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             raw = ""
     return "".join(raw.split())
 
 
-def read_remote_record(repo, pr, body, comments=None, head=""):
-    """Read the latest HMAC-SHA256 verified review marker from PR body/comments.
+def _parse_signed_markers(text, repo, pr, key_b):
+    """Return all HMAC-SHA256 verified review records in `text` (in order)."""
+    if not isinstance(text, str) or not text:
+        return []
+    pr_s = str(pr)
+    repo_l = (repo or "").lower()
+    out = []
+    for line in text.split("\n"):
+        m = _SIGNED_MARKER_RE.match(line)
+        if not m:
+            continue
+        if m.group(2) != pr_s or m.group(6).lower() != repo_l:
+            continue
+        expect = hmac.new(key_b, m.group(1).encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(m.group(7).lower(), expect):
+            continue
+        out.append({
+            "verdict": m.group(3),
+            "head_sha": m.group(4).lower(),
+            "diff_sha256": (m.group(5) or "").lower(),
+            "repo": repo,
+            "source": "github-hmac",
+        })
+    return out
 
-    Cloud-cell reviewers write local records on the remote cell and publish HMAC-signed
-    `review recorded:` markers on the GitHub PR. Without this fallback, a controller on
-    another host sees `NEEDS-REVIEW(no-record)` for every cloud-cell-reviewed PR.
-    Fail-closed: returns None if no gate key is configured or no signature verifies.
+
+def _channel_pick(records, head, live_diff):
+    """From one ordered channel (PR body OR trusted comments), pick its active record for (head, live_diff)."""
+    at_head = None
+    at_diff = None
+    latest = None
+    for rec in records:
+        latest = rec
+        if head and head_matches(rec.get("head_sha"), head):
+            at_head = rec
+        if live_diff and rec.get("diff_sha256") and rec.get("diff_sha256") == live_diff:
+            at_diff = rec
+    return at_head or at_diff or latest
+
+
+def read_remote_records(repo, pr, body, comments=None, head="", live_diff=""):
+    """Read HMAC-SHA256 verified review records from PR body and trusted comments independently.
+
+    Evaluates `body` and `comments` (restricted to OWNER/MEMBER/COLLABORATOR) as separate
+    channels so an older comment cannot overwrite a newer body `not-clean` marker and an
+    untrusted user on a public repo cannot replay a signed `clean` line.
+    Fail-closed: returns [] if no gate key is configured or no signature verifies.
     """
     key = _gate_key()
     if not key:
-        return None
-    texts = [body or ""]
-    for c in comments or []:
-        if isinstance(c, dict) and isinstance(c.get("body"), str):
-            texts.append(c["body"])
-    head_l = (head or "").lower()
-    pr_s = str(pr)
-    repo_l = (repo or "").lower()
+        return []
     key_b = key.encode("utf-8")
-    latest = None
-    at_head = None
-    for text in texts:
-        for line in text.split("\n"):
-            m = _SIGNED_MARKER_RE.match(line)
-            if not m:
+    channels = []
+    body_recs = _parse_signed_markers(body or "", repo, pr, key_b)
+    if body_recs:
+        picked = _channel_pick(body_recs, head, live_diff)
+        if picked is not None:
+            channels.append((picked, "github-body:hmac"))
+    comment_recs = []
+    if isinstance(comments, list):
+        for c in comments:
+            if not isinstance(c, dict):
                 continue
-            if m.group(2) != pr_s or m.group(6).lower() != repo_l:
+            if str(c.get("authorAssociation") or "").upper() not in _TRUSTED_ASSOCIATIONS:
                 continue
-            expect = hmac.new(key_b, m.group(1).encode("utf-8"), hashlib.sha256).hexdigest()
-            if not hmac.compare_digest(m.group(7).lower(), expect):
-                continue
-            rec = {
-                "verdict": m.group(3),
-                "head_sha": m.group(4).lower(),
-                "diff_sha256": (m.group(5) or "").lower(),
-                "repo": repo,
-                "source": "github-hmac",
-            }
-            latest = rec
-            if head_l and rec["head_sha"] == head_l:
-                at_head = rec
-    return at_head or latest
+            comment_recs.extend(_parse_signed_markers(c.get("body") or "", repo, pr, key_b))
+    if comment_recs:
+        picked = _channel_pick(comment_recs, head, live_diff)
+        if picked is not None:
+            channels.append((picked, "github-comment:hmac"))
+    return channels
 
 
-def _select_record(local_rec, local_file, remote_rec, head):
-    """Choose between local disk record and HMAC-verified GitHub record.
+def _select_record(local_rec, local_file, remote_channels, head, live_diff=""):
+    """Choose the authoritative record across local disk + HMAC-verified GitHub channels.
 
-    Remote wins when local is absent, when remote binds `head` while local is stale,
-    or (fail-closed) when both bind `head` and remote carries a non-accepted verdict.
+    Precedence:
+    1. Head-bound records: if ANY channel binds `head` with a non-accepted verdict, fail closed
+       and return that rejection; otherwise prefer local (preserves merge_base_sha/findings),
+       else remote.
+    2. Diff-bound (CARRY) records (when `live_diff` is measured): same fail-closed rule across
+       channels whose `diff_sha256 == live_diff`.
+    3. Fallback: local if present, else first remote channel, else (None, None).
     """
-    if remote_rec is None:
-        return local_rec, local_file
-    if local_rec is None:
-        return remote_rec, "github:hmac"
-    local_at = head_matches(local_rec.get("head_sha"), head)
-    remote_at = head_matches(remote_rec.get("head_sha"), head)
-    if remote_at and not local_at:
-        return remote_rec, "github:hmac"
-    if remote_at and local_at:
-        if local_rec.get("verdict") in ACCEPTED_VERDICTS and remote_rec.get("verdict") not in ACCEPTED_VERDICTS:
-            return remote_rec, "github:hmac"
-    return local_rec, local_file
+    all_entries = []
+    if local_rec is not None:
+        all_entries.append((local_rec, local_file, True))
+    for rec, src in remote_channels or []:
+        if rec is not None:
+            all_entries.append((rec, src, False))
+    if not all_entries:
+        return None, None
+
+    def _pick_tier(tier):
+        if not tier:
+            return None
+        for rec, src, _is_local in tier:
+            if rec.get("verdict") not in ACCEPTED_VERDICTS:
+                return rec, src
+        for rec, src, is_local in tier:
+            if is_local:
+                return rec, src
+        return tier[0][0], tier[0][1]
+
+    head_tier = [e for e in all_entries if head and head_matches(e[0].get("head_sha"), head)]
+    picked = _pick_tier(head_tier)
+    if picked is not None:
+        return picked
+
+    if live_diff:
+        diff_tier = [e for e in all_entries if e[0].get("diff_sha256") == live_diff]
+        picked = _pick_tier(diff_tier)
+        if picked is not None:
+            return picked
+
+    return all_entries[0][0], all_entries[0][1]
 
 
 def head_matches(record_sha, head):
@@ -351,14 +403,17 @@ def head_matches(record_sha, head):
 
 
 def record_binding(record, head, live_diff):
-    """The record's binding to the head. Reads the LOCAL record file only —
-    see "WHAT `CARRY` DOES NOT PROVE" in the module docstring for what that means
-    and what the rail checks on top of it."""
+    """The record's binding to the head (local file or HMAC-verified remote PR marker).
+    See "WHAT `CARRY` DOES NOT PROVE" in the module docstring for what the rail checks on top."""
     if record is None:
         return "NEEDS-REVIEW(no-record)"
     verdict = record.get("verdict")
     if verdict not in ACCEPTED_VERDICTS:
         return f"NEEDS-REVIEW(verdict={verdict or 'none'})"
+    # Fail closed on remote `clean-low` markers: PR markers do not carry `merge_base_sha`,
+    # so base-repointing cannot be verified (mirrors record-review.sh --recover-body #2872).
+    if verdict == "clean-low" and record.get("source") == "github-hmac" and not record.get("merge_base_sha"):
+        return "NEEDS-REVIEW(clean-low-no-merge-base)"
     if head_matches(record.get("head_sha"), head):
         return "AT"
     diff = record.get("diff_sha256")
@@ -617,8 +672,7 @@ def check(pr, repo, repo_dir, normalizer):
     head = d.get("headRefOid") or ""
     base = d.get("baseRefName") or ""
     local_rec, local_file = read_record(repo, pr)
-    remote_rec = read_remote_record(repo, pr, d.get("body") or "", d.get("comments") or [], head=head)
-    record, record_file = _select_record(local_rec, local_file, remote_rec, head)
+    record, record_file = local_rec, local_file
 
     state = d.get("state")
     draft = bool(d.get("isDraft"))
@@ -654,6 +708,10 @@ def check(pr, repo, repo_dir, normalizer):
             )
         normalized = normalize(raw, normalizer)
         live_diff = hashlib.sha256(normalized).hexdigest() if normalized else ""
+        remote_channels = read_remote_records(
+            repo, pr, d.get("body") or "", d.get("comments") or [], head=head, live_diff=live_diff
+        )
+        record, record_file = _select_record(local_rec, local_file, remote_channels, head, live_diff=live_diff)
         # `filter=all` is required: the default is not all, and it has returned
         # 26 of 40 on a real commit. `--paginate` merges every page (gh applies
         # --jq per page, so this is NDJSON); a truncated page reads as absent
@@ -697,6 +755,12 @@ def check(pr, repo, repo_dir, normalizer):
             # MEASURED sha here and only a real difference is a repoint.
             live_mb = merge_base_of(repo, base, head, repo_dir)
             base_repointed = live_mb != rec_mb
+
+    else:
+        remote_channels = read_remote_records(
+            repo, pr, d.get("body") or "", d.get("comments") or [], head=head, live_diff=""
+        )
+        record, record_file = _select_record(local_rec, local_file, remote_channels, head, live_diff="")
 
     binding = record_binding(record, head, live_diff)
     if state != "OPEN":
