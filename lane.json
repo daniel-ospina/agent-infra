@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-3.kbg-fix-3372-1796954030-p2931973-ccc10ab7",
+  "_sha": "1eb8da4208457299e1234dd22a1892884c7580d7",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-3372.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/3372-lane-container-reap-schedule"
+    },
+    {
+      "kind": "sha",
+      "value": "ad81eae04aa3c01a702bcf8d07e81fde69e6590e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/fix-3372"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 11864,
+  "ended_at": 1796965894,
+  "exit_code": 0,
+  "heartbeat_at": 1796965894,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-3372-1796954030-p2931973-ccc10ab7",
+  "lease_until": 1797002494,
+  "pid": 2931973,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1796954030,
+  "state": "DONE",
+  "tag": "fix-3372",
+  "worktree": "/home/cmux/worktrees/fix-3372"
+}
