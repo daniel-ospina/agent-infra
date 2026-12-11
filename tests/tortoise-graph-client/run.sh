@@ -369,6 +369,17 @@ call evidence 'measured 5 things' --pred access --to pt_target
 [ "$RC" -eq 2 ] && grep -q 'QUALIFIER' <<<"$ERR" && grep -q 'RELATION RECORD' <<<"$ERR" && ! grep -q 'write it with .tortoise_link_entities' <<<"$ERR" \
   && pass "evidence --pred access refuses with the PERFORMABLE remedy (a QUALIFIER only a relation record carries), not the plain-edge call the door itself refuses" \
   || fail "evidence --pred access exited $RC with '${ERR}' — want exit 2 naming the qualifier / relation-record path and NOT prescribing the generic door it cannot use"
+# ⛔ AND `transacts` IS THE SECOND MEMBER THAT REMEDY CANNOT PERFORM (review cycle 20, P1). It is
+# absent from the writer's own `_VALID_EDGE_PREDICATES`, so `create_edge` answers `Unknown predicate`.
+# Prescribing the plain-edge door sent the caller into a second refusal with nowhere to go. Pinned as
+# the ABSENCE of that prescription plus the accurate path — the property, not the prose.
+for _t in transacts funds; do
+  mode ok
+  call evidence 'measured 5 things' --pred "$_t" --to pt_target
+  [ "$RC" -eq 2 ] && grep -q 'RELATION RECORD' <<<"$ERR" && ! grep -q 'write it with .tortoise_link_entities' <<<"$ERR" \
+    && pass "evidence --pred $_t refuses without prescribing the plain-edge door that answers 'Unknown predicate' for it — the remedy names the channel that can write it" \
+    || fail "evidence --pred $_t exited $RC with '${ERR}' — want exit 2, no plain-edge prescription, and the relation-record path: a remedy the door refuses sends the caller into a second refusal"
+done
 # ⛔ A REPEATED FLAG IS A REFUSAL, NOT LAST-ONE-WINS (review cycle 16). The second `--to` overwrote the
 # first and a second `--pred` overwrote the stated meaning, both at exit 0 — an edge the caller asked
 # for, or a stated polarity, dropped silently. That is the class this loop refuses for every other

@@ -311,11 +311,23 @@ def _evidence_meaning(pred):
         # path is the RELATION RECORD, which validates the qualifier. Prescribing the generic door for
         # it would be the unperformable-remedy class the SDK's own refusals warn against, and this
         # file's ALLOW-LIST header already states the same fact one section up.
+        # ⛔ AND `transacts` IS NOT WRITABLE BY THAT REMEDY EITHER (review cycle 20, P1). The sentence
+        # the other six members get prescribes the plain-edge door — but `transacts` is not in
+        # `_VALID_EDGE_PREDICATES` at all (`projection/edges.py:730-758`), so `create_edge` answers
+        # `Unknown predicate: transacts` and `sdk.link_entities` reaches that writer as its terminal
+        # arm. It is a §8 MEANING with direction `-` and no §3 predicate row, so NO generic door writes
+        # it. Prescribing one sends the caller into a second refusal with nowhere to go — the same
+        # unperformable-remedy class `access` was fixed for, one member over.
         remedy = (
             "It carries a QUALIFIER, which no generic edge door accepts (`bare_edge_refusal`), so "
             "`tortoise_link_entities` cannot write it bare either: it belongs on the RELATION RECORD "
             "(the extraction/narrative channel that validates the qualifier)."
             if meaning == "access" else
+            "No generic edge door writes it at all: `transacts` is absent from the writer's own "
+            "predicate set (`projection/edges.py` `_VALID_EDGE_PREDICATES`), so "
+            "`tortoise_link_entities` answers `Unknown predicate` — record the transaction on the "
+            "RELATION RECORD channel (the qualifier-bearing writer), not as a finding edge."
+            if meaning == "transacts" else
             "A structural edge is not a finding: write it with `tortoise_link_entities` (a plain edge)."
         )
         return None, (

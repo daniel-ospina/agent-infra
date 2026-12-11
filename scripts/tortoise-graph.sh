@@ -36,9 +36,11 @@
 #              `direction`: the link door derives the mechanism (IMPL/NAND) and the direction from the
 #              meaning itself (§8), so the client has no opinion to get wrong. A meaning §8 gives NO
 #              mechanism (`related`/`transacts`/`ownedBy`/`managedBy`/`realises`/`serves`/`access`) is
-#              refused, not guessed — a structural edge is not a finding; write it with
-#              `tortoise_link_entities` (`access` is the exception: it carries a QUALIFIER no generic
-#              door can supply, so it lands on a relation RECORD, never on this verb). `--pred` only
+#              refused, not guessed — a structural edge is not a finding. Two of the seven are NOT
+#              writable by the plain-edge door the other five get: `access` carries a QUALIFIER no
+#              generic door can supply, and `transacts` is absent from the writer's own predicate set
+#              (`_VALID_EDGE_PREDICATES`), so both land on a relation RECORD, never on this verb.
+#              `--pred` only
 #              describes the EDGE, so it is inert without `--to` (the point is written unlinked).
 #   decision → an `:Event {eventKind: "decision", status: "live", startedAt}`, linked
 #              `(option)-[:selectedIn]->(decision)` by default (or `--pred consideredIn` for the menu);
