@@ -1104,5 +1104,58 @@ else
 fi
 
 echo
+echo "  -- #2833 Track 2: fix-one.sh transport-death fixbail-only, fail-closed cap, and ar=0 -> 1 coercion --"
+_td_block="$(sed -n '/^_is_sha40()/,/^echo "\[fix \$PR\] fixer done/p' "$HERE/fix-one.sh" | sed '$d')"
+_td_run() {
+  local td_dir="$1" ctrl="$2" ar_in="$3" head_b="$4" head_a="$5" head_arg="$6" cap="${7:-2}"
+  mkdir -p "$td_dir/O/state" "$td_dir/wt"
+  (
+    O="$td_dir/O"; PR=77; CTRL="$ctrl"; HEAD="$head_arg"; HEAD_BEFORE="$head_b"
+    LANE_TRANSPORT_DEATH=1; LANE_TRANSPORT_REASON="dns:ENOTFOUND"
+    MAX_TRANSPORT_REFUNDS="$cap"; WT="$td_dir/wt"; L="$td_dir/fix"; ar="$ar_in"
+    CROSS_OWN=""
+    is_num() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+    git() { printf '%s\n' "$head_a"; }
+    release_prlock() { :; }
+    reap_lane_venv() { printf 'REAPED %s\n' "$2"; }
+    eval "$_td_block"
+    printf 'FELL_THROUGH\n'
+    exit 0
+  ) > "$td_dir/out.txt" 2>&1
+}
+_sha_ok="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+_sha_new="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+# 1) CTRL=1, unchanged 40-hex HEAD, ar=0 -> emits fixbail ONLY (never fixgate), increments transportrefund to 1, reaps venv, exits 1 (not 0!)
+_td1="$TMP/td1"
+_td_run "$_td1" 1 0 "$_sha_ok" "$_sha_ok" "$_sha_ok" 2; _rc1=$?
+[ "$_rc1" -eq 1 ] && ok "TD1 ar=0 coerced to non-zero exit 1 on transport death (rc=$_rc1)" || bad "TD1 expected rc=1, got $_rc1"
+[ -f "$_td1/O/state/fixbail-77-$_sha_ok" ] && [ ! -f "$_td1/O/state/fixgate-77-$_sha_ok" ] \
+  && ok "TD1 wrote fixbail-77-<head> ONLY (never fixgate)" || bad "TD1 wrong marker state"
+[ "$(cat "$_td1/O/state/transportrefund-77-$_sha_ok" 2>/dev/null)" = "1" ] \
+  && ok "TD1 incremented transportrefund counter to 1" || bad "TD1 transportrefund != 1"
+grep -q 'REAPED fix 77' "$_td1/fix.log" && ! grep -q 'FELL_THROUGH' "$_td1/out.txt" \
+  && ok "TD1 reaped venv and skipped merge-one.sh" || bad "TD1 did not reap or fell through"
+# 2) At cap=2 (counter already 2) -> does NOT emit fixbail, still skips merge-one and exits non-zero
+rm -f "$_td1/O/state/fixbail-77-$_sha_ok"; printf '2\n' > "$_td1/O/state/transportrefund-77-$_sha_ok"
+_td_run "$_td1" 1 1 "$_sha_ok" "$_sha_ok" "$_sha_ok" 2; _rc2=$?
+[ "$_rc2" -eq 1 ] && [ ! -f "$_td1/O/state/fixbail-77-$_sha_ok" ] \
+  && ok "TD2 cap=2 reached -> no fixbail written, still exits non-zero (rc=$_rc2)" || bad "TD2 cap check failed (rc=$_rc2)"
+# 3) Corrupt/non-numeric transportrefund counter -> FAIL-CLOSED, does NOT emit fixbail
+printf 'corrupt\n' > "$_td1/O/state/transportrefund-77-$_sha_ok"
+_td_run "$_td1" 1 1 "$_sha_ok" "$_sha_ok" "$_sha_ok" 2; _rc3=$?
+[ "$_rc3" -eq 1 ] && [ ! -f "$_td1/O/state/fixbail-77-$_sha_ok" ] \
+  && ok "TD3 corrupt transportrefund counter fails CLOSED (no fixbail)" || bad "TD3 corrupt counter refunded!"
+# 4) Empty/unreadable HEAD_BEFORE or HEAD_AFTER -> NEVER false-skips merge-one.sh (falls through)
+_td4="$TMP/td4"
+_td_run "$_td4" 1 1 "" "" "$_sha_ok" 2; _rc4=$?
+grep -q 'FELL_THROUGH' "$_td4/out.txt" && [ ! -f "$_td4/O/state/fixbail-77-$_sha_ok" ] \
+  && ok "TD4 empty HEAD_BEFORE/HEAD_AFTER never false-skips merge-one.sh" || bad "TD4 empty HEAD short-circuited!"
+# 5) Commit pushed (HEAD_BEFORE != HEAD_AFTER) -> falls through to merge-one.sh
+_td5="$TMP/td5"
+_td_run "$_td5" 1 0 "$_sha_ok" "$_sha_new" "$_sha_ok" 2; _rc5=$?
+grep -q 'FELL_THROUGH' "$_td5/out.txt" \
+  && ok "TD5 new commit (HEAD moved) falls through to merge-one.sh" || bad "TD5 skipped merge-one after commit!"
+
+echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" = "0" ]
