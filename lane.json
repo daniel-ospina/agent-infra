@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1797074532,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-4454-1797074532-p769585-f39a44be",
+  "lease_until": 1797111132,
+  "pid": 769585,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797074532,
+  "state": "RUNNING",
+  "tag": "fix-4454",
+  "worktree": "/home/cmux/worktrees/fix-4454"
+}
