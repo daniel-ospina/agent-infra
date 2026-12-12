@@ -223,6 +223,21 @@ os.environ["RUNNER_AUTOSCALE_HOME"] = os.environ.get(
     "RUNNER_AUTOSCALE_TEST_HOME"
 ) or durable_home()
 
+# ⛔ AND THE CONTAINMENT INSTALLER IS PINNED AT IMPORT, TO A PATH THAT CANNOT EXIST (agent-infra#4428).
+# `RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER` is EXCLUSIVE — when it is set, only that path is tried — so
+# a case that builds no Box (T22/T23 drive the audit directly) would otherwise let `enable_unit()`
+# resolve the REAL `scripts/install-runner-orphan-reaper.sh` and write to this machine's
+# `/etc/systemd/system`. Pinning it to a name nothing can create makes a forgotten fixture fail CLOSED
+# and visibly (the caller reports "no installer resolved") instead of performing a privileged write on
+# whatever box happens to run the suite. Every `Box` overrides it with its own stub.
+os.environ["RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER"] = os.path.join(
+    tempfile.gettempdir(), "runnerauto-no-such-orphan-reaper.sh"
+)
+# The SYSTEM unit dir is pinned for the same reason: the real one is `/etc/systemd/system`.
+os.environ.setdefault(
+    "RUNNER_AUTOSCALE_SYSTEM_UNIT_DIR", os.path.join(tempfile.gettempdir(), "runnerauto-no-system-units")
+)
+
 # ── tiny test runner (a script, not a pytest module: the repo's zero-dep suites look like this) ──
 TESTS = []
 
@@ -443,6 +458,36 @@ printf 'RUNNER_AUTOSCALE_REPO=%s\nRUNNER_AUTOSCALE_RUNNER_ROOT=%s\nRUNNER_POOL_R
 exit "$rc"
 """
 
+ORPHAN_REAPER_STUB = r"""#!/usr/bin/env bash
+# `install-runner-orphan-reaper.sh --apply-dropins`'s contract (agent-infra#4428), recorded so the
+# ORDER of the three steps `enable_unit()` must take is checkable rather than asserted.
+#
+# ⛔ `${VAR-<unset>}` AND NOT `${VAR:-<unset>}`: the caller forwards "no further sudo" as an EMPTY BUT
+# SET `SUDO`, which is how this repo's installers spell it (`${SUDO+x}`). A `:-` default would report
+# that as "unset" and the assertion would be blind to the one value that matters — an installer that
+# re-probes sudo answers a second, possibly different question about identity.
+FIX="__FIX__"
+printf 'orphan-dropin %s\n' "$*" >> "$FIX/order.log"
+printf '%s\n' "$*" >> "$FIX/orphan-reaper-calls.log"
+printf 'SUDO=%s\nSYSTEMD_UNIT_DIR=%s\nSYSTEMCTL=%s\n' \
+  "${SUDO-<unset>}" "${SYSTEMD_UNIT_DIR-<unset>}" "${SYSTEMCTL-<unset>}" \
+  >> "$FIX/orphan-reaper-env.log"
+[ -f "$FIX/orphan-reaper.rc" ] && rc="$(cat "$FIX/orphan-reaper.rc")" || rc=0
+[ -f "$FIX/orphan-reaper.out" ] && cat "$FIX/orphan-reaper.out" >&2
+exit "$rc"
+"""
+
+# ⛔ A `svc.sh` THAT RECORDS ITS OWN STEP. The unit's own installer is the FIRST of the three steps
+# `enable_unit()` takes, and without a fixture for it the ordering assertion could only compare two of
+# them — i.e. it could not tell "the drop-in went in before the unit was enabled" from "the drop-in went
+# in before the unit was even written".
+SVC_STUB = r"""#!/usr/bin/env bash
+FIX="__FIX__"
+printf 'svc-install %s\n' "$*" >> "$FIX/order.log"
+[ -f "$FIX/svc.rc" ] && exit "$(cat "$FIX/svc.rc")"
+exit 0
+"""
+
 
 class Box:
     """One fixture box. Seams are set on the PROCESS env because that is how the tool reads them."""
@@ -467,6 +512,18 @@ class Box:
             PROVISIONER_STUB.replace("__FIX__", self.dir),
             0o755,
         )
+        # ── the runner-containment seams (agent-infra#4428) ──
+        # ⛔ THE SYSTEM UNIT DIR IS A FIXTURE, like every other path this suite reads: the real one is
+        # `/etc/systemd/system`, and a case that read it would report the developer's laptop — or worse,
+        # a `--apply-dropins` run would WRITE there.
+        self.system_units = os.path.join(self.dir, "system-units")
+        os.makedirs(self.system_units, exist_ok=True)
+        self._write(
+            os.path.join(self.dir, "orphan-reaper.sh"),
+            ORPHAN_REAPER_STUB.replace("__FIX__", self.dir),
+            0o755,
+        )
+        self._write(os.path.join(self.dir, "svc.sh"), SVC_STUB.replace("__FIX__", self.dir), 0o755)
         self.meminfo(7_500_000)
         self.alive([])
         self.busy([])
@@ -482,6 +539,11 @@ class Box:
             "RUNNER_AUTOSCALE_GH": os.path.join(self.dir, "gh"),
             "RUNNER_AUTOSCALE_SYSTEMCTL": os.path.join(self.dir, "systemctl"),
             "RUNNER_AUTOSCALE_PROVISIONER": os.path.join(self.dir, "provisioner.sh"),
+            # ⛔ THE CONTAINMENT INSTALLER IS AN *EXCLUSIVE* SEAM (one path, no fallback list), so
+            # pinning it to the fixture is what stops a case spawning the REAL
+            # `scripts/install-runner-orphan-reaper.sh` — which writes to `/etc/systemd/system`.
+            "RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER": os.path.join(self.dir, "orphan-reaper.sh"),
+            "RUNNER_AUTOSCALE_SYSTEM_UNIT_DIR": self.system_units,
             "RUNNER_AUTOSCALE_NO_SUDO": "1",
             # ⛔ the unit audit reads a FIXTURE directory, never the host's ~/.config or /etc: a suite
             # that reads the machine it runs on reports this box's units as if they were the case's.
@@ -5041,7 +5103,240 @@ def t57_empty_runner_config_does_not_abort_the_pass():
             box.destroy()
 
 
+# ── the runner containment: `enable_unit()`'s three-step ORDER (agent-infra#4428) ──────────────
+# ⛔ ONE ORDERED LOG, because the assertion IS about order and three separate files cannot answer it.
+# The three actors are the unit's own installer (`svc.sh`), the containment installer, and `systemctl`;
+# a case that read them from three logs could prove each RAN but never that they ran in this SEQUENCE —
+# and the sequence is the whole fix (a runner started before its drop-in exists runs `KillMode=process`
+# for its whole life).
+def _containment_box(name: str, slice_present: bool) -> Box:
+    box = Box(name)
+    # A case-local systemctl: same fixture behaviour, but it appends to the SHARED ordered log and can
+    # be made to fail (the `daemon-reload` arm) without touching the box's other arms.
+    box._write(
+        os.path.join(box.dir, "systemctl"),
+        "#!/usr/bin/env bash\n"
+        f"printf 'systemctl %s\\n' \"$*\" >> \"{box.dir}/order.log\"\n"
+        f"[ -f \"{box.dir}/systemctl.rc\" ] && exit \"$(cat \"{box.dir}/systemctl.rc\")\"\n"
+        "exit 0\n",
+        0o755,
+    )
+    if slice_present:
+        Path(box.system_units, ra.RUNNER_SLICE_NAME).write_text(
+            "[Slice]\nCPUQuota=600%\n", encoding="utf-8"
+        )
+    box.apply()
+    return box
+
+
+CONTAINMENT_UNIT = "actions.runner.daniel-ospina-tortoise.pi-runner.service"
+
+
+@test("T72 runner containment: installed BETWEEN svc.sh and enable --now, and a failed containment never enables")
+def t72_runner_containment():
+    with Env():
+        box = _containment_box("containment-absent", slice_present=False)
+        try:
+            failures = ra.enable_unit(Path(box.dir), "pi-runner", "daniel-ospina/tortoise")
+            check(failures == [], f"a box with no slice must still enable the unit, got {failures}")
+            order = box.calls("order.log")
+            check(
+                order == ["svc-install install " + (os.environ.get("USER") or "root"),
+                          f"systemctl enable --now {CONTAINMENT_UNIT}"],
+                f"no slice ⇒ the two steps that existed before, unchanged: {order}",
+            )
+            check(
+                not any(c.startswith("orphan-dropin") for c in order),
+                "⛔ a drop-in naming a `Slice=` that does not exist makes systemd REFUSE the unit — "
+                f"never invent one: {order}",
+            )
+        finally:
+            box.destroy()
+
+    with Env():
+        box = _containment_box("containment-present", slice_present=True)
+        try:
+            failures = ra.enable_unit(Path(box.dir), "pi-runner", "daniel-ospina/tortoise")
+            check(failures == [], f"a containment that installs must still enable the unit, got {failures}")
+            order = box.calls("order.log")
+            check(
+                order == [
+                    "svc-install install " + (os.environ.get("USER") or "root"),
+                    f"orphan-dropin --apply-dropins --no-reload --unit {CONTAINMENT_UNIT}",
+                    "systemctl daemon-reload",
+                    f"systemctl enable --now {CONTAINMENT_UNIT}",
+                ],
+                f"the drop-in must land AFTER svc.sh writes the unit and BEFORE it is started: {order}",
+            )
+            envlog = box.calls("orphan-reaper-env.log")
+            check(
+                "SUDO=" in envlog,
+                "the elevation decision is made ONCE and forwarded as an EMPTY-BUT-SET SUDO — an "
+                f"installer that re-probes answers a second, possibly different question: {envlog}",
+            )
+            check(
+                f"SYSTEMD_UNIT_DIR={box.system_units}" in envlog,
+                f"an EXPLICITLY SET system unit dir is forwarded: {envlog}",
+            )
+            check(
+                any(c.startswith("SYSTEMCTL=") and c != "SYSTEMCTL=" for c in envlog),
+                f"a pinned systemctl reaches the installer too (a shim silently ignored is its own defect): {envlog}",
+            )
+        finally:
+            box.destroy()
+
+    # ⛔ EVERY WAY THE CONTAINMENT CAN FAIL MUST LEAVE THE RUNNER **STOPPED**. Enabling it over a
+    # drop-in that is not there reports the register/enable step complete while the leak defence is
+    # absent — an inert enforcer, and the next pass has nothing to repair.
+    for label, arm in (
+        ("installer-refuses", lambda b: Path(b.dir, "orphan-reaper.rc").write_text("1")),
+        (
+            "installer-missing",
+            lambda b: os.environ.__setitem__(
+                "RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER",
+                os.path.join(b.dir, "no-such-orphan-reaper.sh"),
+            ),
+        ),
+        # ⛔ A DIRECTORY AT THE SEAM (review cycle 4, P2). `os.access(R_OK)` accepts one, so without the
+        # `stat.S_ISREG` test this arm resolved "ok" and the failure surfaced later as bash's plain
+        # "is a directory" rc — a misleading reason, and a refusal branch that NOTHING executed (the same
+        # "an exit path nothing can reach rots" class as the re-walk flag two commits ago).
+        (
+            "installer-is-directory",
+            # Replace the Box's own stub with a DIRECTORY at the same path, so the seam still points at
+            # it. (A lambda holds no statements: the two calls are sequenced in one tuple.)
+            lambda b: (
+                os.unlink(os.path.join(b.dir, "orphan-reaper.sh")),
+                os.makedirs(os.path.join(b.dir, "orphan-reaper.sh")),
+            ),
+        ),
+        ("reload-fails", lambda b: Path(b.dir, "systemctl.rc").write_text("1")),
+    ):
+        with Env():
+            box = _containment_box(f"containment-{label}", slice_present=True)
+            try:
+                arm(box)
+                failures = ra.enable_unit(Path(box.dir), "pi-runner", "daniel-ospina/tortoise")
+                check(bool(failures), f"{label}: the failure must be REPORTED, got none")
+                order = box.calls("order.log")
+                check(
+                    not any("enable --now" in c for c in order),
+                    f"{label}: the unit must NOT be enabled over a containment that did not land: {order}",
+                )
+                if label == "installer-is-directory":
+                    check(
+                        any("is not a regular file" in f for f in failures),
+                        f"{label}: a DIRECTORY at the seam is refused by name, not left to bash: {failures}",
+                    )
+                if label == "installer-missing":
+                    # ⛔ THE REASON MUST NAME WHAT WAS LOOKED FOR — the seam (an EXCLUSIVE one) or the
+                    # file name — because "no installer resolved" alone sends an operator hunting a
+                    # file when the seam they set is the thing that is wrong.
+                    check(
+                        any(
+                            ra.ORPHAN_REAPER_INSTALLER_NAME in f
+                            or "RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER" in f
+                            for f in failures
+                        ),
+                        f"{label}: the reason names the installer it looked for: {failures}",
+                    )
+                if label == "reload-fails":
+                    check(
+                        any("daemon-reload" in f for f in failures),
+                        f"{label}: a written-but-unloaded drop-in is an INERT enforcer and must be named: {failures}",
+                    )
+            finally:
+                box.destroy()
+
+
+@test("T73 the REAL containment installer honours enable_unit's argv contract (HERE-anchored)")
+def t73_real_installer_argv_contract():
+    """Tests 72 uses a STUB, which can only prove the caller sends what the stub accepts.
+
+    This case drives the SHIPPED `scripts/install-runner-orphan-reaper.sh` through the same call, so a
+    change to either side's argv (a renamed verb, a dropped `--no-reload`) reds here and not on a
+    cell at 03:00. It is anchored to `HERE` — the checkout this suite lives in — so it never resolves a
+    farmed copy from `$HOME`, which is what would make it pass on one box and fail on another.
+    """
+    installer = os.path.normpath(os.path.join(HERE, "..", ra.ORPHAN_REAPER_INSTALLER_NAME))
+    reaper = os.path.normpath(os.path.join(HERE, "..", "reap-runner-orphans.py"))
+    if not os.path.isfile(installer) or not os.path.isfile(reaper):
+        raise Failure(f"the shipped containment installer/reaper is missing ({installer}, {reaper})")
+    with Env():
+        box = _containment_box("containment-real", slice_present=True)
+        try:
+            # The unit `svc.sh` would have written. `--apply-dropins` FAILS CLOSED on a unit whose file
+            # does not exist (a drop-in for a unit that never loads it is the defect it exists to catch),
+            # so the fixture must stage it.
+            Path(box.system_units, CONTAINMENT_UNIT).write_text(
+                "[Service]\nExecStart=/bin/true\n", encoding="utf-8"
+            )
+            # ⛔ THE COPY IS THE POINT (review cycle 3, P2). This repository sets
+            # `core.fileMode=false`, so the installer is `100644` in the index — but a box where a lane
+            # chmod'd it is `0755`, and pointing the seam at the CHECKOUT makes this case test whichever
+            # shape that checkout happens to carry. CI was red on exactly the shape this box could not
+            # reproduce. A 0644 COPY pins the fresh-clone shape on every box, deterministically.
+            install_copy = os.path.join(box.dir, "install-0644.sh")
+            with open(installer, "rb") as src_fh, open(install_copy, "wb") as dst_fh:
+                dst_fh.write(src_fh.read())
+            os.chmod(install_copy, 0o644)
+            check(
+                not os.access(install_copy, os.X_OK),
+                "the fixture must really be non-executable, or this case proves nothing about a clone",
+            )
+            os.environ["RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER"] = install_copy
+            os.environ["PYTHON"] = sys.executable
+            os.environ["REAPER"] = reaper
+            os.environ["ELDATO_PLATFORM"] = "Linux"
+            failures = ra.enable_unit(Path(box.dir), "pi-runner", "daniel-ospina/tortoise")
+            check(failures == [], f"the shipped installer must accept enable_unit's argv: {failures}")
+            dropin = Path(box.system_units, f"{CONTAINMENT_UNIT}.d", "20-orphan-containment.conf")
+            check(dropin.is_file(), f"the drop-in must land at {dropin}")
+            # ⛔ THE THREE KEYS ARE THE CONTRACT, not a rendering detail: the file is a DISJOINT-KEY
+            # companion to `10-restart-and-memory.conf`, so an extra key here silently overrides a
+            # decision another file owns. Assert the directive set, in order, comments excluded.
+            body = [
+                ln.strip()
+                for ln in dropin.read_text(encoding="utf-8").splitlines()
+                if ln.strip() and not ln.strip().startswith(("#", ";"))
+            ]
+            check(
+                body == ["[Service]", "Slice=pi-runners.slice", "KillMode=mixed", "TimeoutStopSec=90s"],
+                f"the containment must declare exactly its own three keys: {body}",
+            )
+        finally:
+            box.destroy()
+
+
 MUTATIONS = [
+    # ── the runner containment ORDER (agent-infra#4428) ──────────────────────────────────────────
+    # Both mutants express the SAME real defect in the two shapes it takes: move the drop-in after the
+    # start (the runner then lives its whole life on `svc.sh`'s `KillMode=process`), and drop the early
+    # return (the unit is enabled over a containment that never landed — an inert enforcer).
+    Mutation(
+        "T72",
+        """    if _system_unit_dir().joinpath(RUNNER_SLICE_NAME).exists():
+        containment = _apply_orphan_containment(unit)
+        if containment:
+            return failures + containment
+    rc, out = _run(_systemctl(["enable", "--now", unit]), timeout=180)""",
+        """    rc, out = _run(_systemctl(["enable", "--now", unit]), timeout=180)
+    if _system_unit_dir().joinpath(RUNNER_SLICE_NAME).exists():
+        containment = _apply_orphan_containment(unit)
+        if containment:
+            return failures + containment""",
+        "the containment lands AFTER `enable --now`, so the runner starts on svc.sh's "
+        "`KillMode=process` and every exit-137 leak survives for the life of the unit (agent-infra#4428)",
+    ),
+    Mutation(
+        "T72",
+        """        if containment:
+            return failures + containment""",
+        """        if containment:
+            failures.extend(containment)  # MUTATION: the runner is enabled anyway""",
+        "a FAILED containment still enables the runner, so the pass reports the register/enable step "
+        "complete while the leak defence is absent (the inert-enforcer shape)",
+    ),
     # ── review round 3 (this push): the both-facts leg, and the two families of the label strip ──
     Mutation(
         "T55",

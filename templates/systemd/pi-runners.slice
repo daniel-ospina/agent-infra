@@ -1,0 +1,46 @@
+[Unit]
+# pi-runners.slice — ONE CPU and memory ceiling for every CI runner unit on this box
+# (agent-infra#4428).
+#
+# ── WHY A DEDICATED SLICE, AND NOT PER-UNIT LIMITS ───────────────────────────────────────────
+# Two reasons; the first is the one that was actually measured.
+#
+# 1. A RUNNER'S LOAD IS NOT ITS OWN. A job can start anything — a rustdesk/electron test storm, a
+#    compiler with `-j$(nproc)`, a Docker-in-Docker daemon — and with limits on the runner UNIT only
+#    the runner's own processes are accounted. A SLICE accounts everything that lands in its cgroup,
+#    including the descendants that leak (which is the whole point of the drop-in this ships with:
+#    the runner units join this slice, so a leaked job child is measured and capped by the same
+#    ceiling as a live one instead of escaping into the root cgroup's budget, where nothing counts
+#    it and nothing throttles it).
+# 2. THE HOST AND THE PEER `pi` LANES ARE WHAT MUST NOT STARVE. Without a ceiling, one runner
+#    deciding to run `nproc` compile workers takes every core: the controller's next tick slips, the
+#    orchestrator's own `git`/`gh` calls queue behind it, and a box that objectively HAS capacity
+#    stops landing work. That failure presents as a GitHub or network problem and is neither. A
+#    hard cap on the slice makes the ceiling a property of the BOX rather than a hope about the job.
+#
+# So: `CPUAccounting=`/`MemoryAccounting=`/`TasksAccounting=` on, one quota, one high-water mark and
+# one wall for the whole pool. Per-slice accounting is also what makes `systemctl status
+# pi-runners.slice` answer "what are the runners costing right now" in one command, which no
+# per-unit number can answer.
+#
+# ── THE VALUES ARE RENDERED, NOT LITERAL — AND THEY RESERVE HEADROOM ON PURPOSE ──────────────
+# `CPUQuota=600%` is SIX CORES, not 600 percent of one (systemd.resource-control(5): "a value of
+# 500% means 5 CPUs"), so the installer computes the quota from `nproc`. It deliberately does NOT
+# hand the runners the whole box: above 4 cores it takes 75% of the cores, and on a 4-core box it
+# takes `nproc*100 - 50` — that is, it keeps HALF A CORE back, because a 4-core box is where the
+# supervisor, the controller tick and the peer lanes have the least to share and the reservation
+# matters most. `MemoryHigh=` is the throttle (65% of `MemTotal:`), `MemoryMax=` the wall (80%), and
+# `MemorySwapMax=2G` bounds the swap the wall would otherwise push the box into — an unbounded
+# swap-in storm is how an OOM becomes a box that is technically alive and completely unusable.
+# Rendered here rather than baked, so the numbers a box actually runs with are readable in the
+# installed artifact instead of hidden in an installer default.
+Description=eldato CI runner slice — one CPU/memory ceiling for every actions.runner unit on this box
+
+[Slice]
+CPUAccounting=true
+MemoryAccounting=true
+TasksAccounting=true
+CPUQuota={{CPU_QUOTA}}
+MemoryHigh={{MEMORY_HIGH}}
+MemoryMax={{MEMORY_MAX}}
+MemorySwapMax={{MEMORY_SWAP_MAX}}

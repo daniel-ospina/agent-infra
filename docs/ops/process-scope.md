@@ -77,6 +77,46 @@ the pass, and wrapping it in a scope that tears down at the end of the invocatio
 #2716's `KillMode=process` exists to prevent. The first real adoption has to be an invocation whose
 descendants are meant to die with it.
 
+## The runner host: a third-party leaker, so prevention AND detection are both needed (#4428)
+
+Everything above is about orphans **our** invocations create. `actions/runner` creates its own, and it
+does it in a way that is worse than a plain orphan, because **both of its cleanup paths run inside the
+process it kills**.
+
+- `Runner.Listener` hits its cancellation timeout and `SIGKILL`s `Runner.Worker` (`exit code 137`).
+  The `RUNNER_TRACKING_ID` orphan sweep AND `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` both execute **inside**
+  `Runner.Worker` at clean exit, so an `exit 137` skips both: the job's descendants (`actions/cache`'s
+  `save-only` node process, `_work/_temp/*.sh`, a test server) are reparented to PID 1 and keep running.
+- `svc.sh` ships **`KillMode=process`**, so even when the unit stops or is OOM-killed, systemd collects
+  nothing and the processes keep running **inside the dead unit's cgroup**. Measured: dozens of
+  CPU-spinning `save-only` processes, up to **16 days**, on a runner host whose peers then starved.
+
+So this class needs three layers, and they answer three different questions:
+
+| layer | artifact | what it answers | why the others cannot |
+|---|---|---|---|
+| **cgroup containment** | a drop-in (`Slice=`, `KillMode=mixed`, `TimeoutStopSec=90s`) installed on each `actions.runner.*.service` | "when the unit stops, does the kernel collect what it leaked?" | `KillMode=control-group` would `SIGTERM` an in-flight job and a self-update; `mixed` signals `MainPID` first and `SIGKILL`s the remaining cgroup on exit/timeout |
+| **periodic reaper** | `scripts/reap-runner-orphans.py` on a 5-minute timer | "what was reparented while the unit was still RUNNING?" | containment is a teardown, and a leak that never stops the unit is never torn down |
+| **workflow fix** | the workflow's own `if:` on cache-save steps (`tortoise#15856`) | "why is a cancelled job saving a cache at all?" | it removes the trigger, not the class |
+
+⛔ **The reaper is NOT an ancestry walk, and reading it as one will get a supervisor killed.** A
+reparented runner descendant has no ancestry left — `ppid==1` is the *normal* state of the runner's own
+supervisor chain (`runsvc.sh` → `run-helper.sh` → `safe_sleep.sh` → `node RunnerService.js`). So the
+load-bearing gate is a **job-descendant proof** (the slot's cgroup segment, a path under `<slot>/_work`
+or `_tmp`, or `RUNNER_TRACKING_ID=` plus a workspace under that slot), and every runner supervisor is
+protected **together with all of its ancestors up to PID 1**, computed **before** any candidate is
+chosen. Root selection then additionally requires `PPID == 1`, a monotonic age floor, and either no
+active `Runner.Worker` in that slot or a `starttime` older than the active worker's — so a job that is
+merely quiet is never mistaken for a leak.
+
+**Ownership boundaries, stated because two reapers on one population is how a kill becomes a
+mystery.** Docker **CI containers** (`falkordb-6673-*`) are `lane-container-reap.sh`'s (#3372, #4435);
+this reaper carries **zero** container-reaping code and applies the `CONTAINER_CGROUP` pattern as an
+**exclusion**, byte-for-byte the same predicate `orphan-reap.py` uses as its Gate 2/6. The drop-in is
+`20-orphan-containment.conf` and declares only its own three keys, so it cannot silently override
+`10-restart-and-memory.conf` (owned by `tortoise/tools/install-ci-runner-x64.sh`, #15861) or a box's
+`10-tmpdir.conf`.
+
 ## `KillMode=process` — audited, not banned
 
 `KillMode=process` is systemd's documented anti-pattern (`control-group` is the default *because* it
