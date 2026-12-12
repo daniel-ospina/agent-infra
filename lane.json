@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-5.kprfix-prfix-632-1797088071-p3911124-576b834f",
+  "_sha": "0e52daa5a82a33c0413987d57ab5dee2fdf22fdb",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-premise-labs/bg/prfix-632.log"
+    },
+    {
+      "kind": "branch",
+      "value": "research/pl-619-tortoise-vs-static-docs"
+    },
+    {
+      "kind": "sha",
+      "value": "046831730e5cabfc22f97ef3c4ad04dc71d1cad6"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/prfix-632"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "duration_s": 5194,
+  "ended_at": 1797093265,
+  "exit_code": 0,
+  "heartbeat_at": 1797093265,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-632-1797088071-p3911124-576b834f",
+  "lease_until": 1797101065,
+  "pid": 3911124,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1797088071,
+  "state": "DONE",
+  "tag": "prfix-632",
+  "worktree": "/home/cmux/worktrees/prfix-632"
+}
