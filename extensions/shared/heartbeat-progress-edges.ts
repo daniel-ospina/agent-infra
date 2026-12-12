@@ -792,6 +792,20 @@ export const STALL_TERM_REGISTRY: readonly StallTerm[] = [
     guardedBy: NONE,
     note: "the pass wall-clock budget: classification stops and DEFERS the remainder rather than holding the host it exists to unload",
   },
+  // — reap axis: the LANE test-DB container reaper (scripts/orchestrator-harness/lane-container-reap.sh,
+  //   #4435). Its `ci` population is proved gone by monotonic `Runner.Worker` causality — a container
+  //   created before EVERY live worker started cannot be in use by one — and the margin below is the
+  //   clock slack that comparison allows. It is a real liveness bound (it decides whether a 2 GB
+  //   container is deleted), so a second, silent copy of it would be a second deletion policy.
+  {
+    name: "REAP_CI_CLOCK_MARGIN_S",
+    owners: ["scripts/orchestrator-harness/lane-container-reap.sh"],
+    value: "${REAP_CI_CLOCK_MARGIN_S:-60}",
+    axis: "reap",
+    guardedBy:
+      "scripts/orchestrator-harness/lane-container-reap.test.sh — CI worker clock-margin boundary assertions (created == oldest_worker_start - margin still KEEPS; one second earlier reaps), plus the octal-looking `08` arm that proves the arithmetic is decimal",
+    note: "#4435 — seconds of slack between a `Runner.Worker` START (derived from `ps etime=`) and a CI container's `{{.Created}}` when deciding the container has no owner. One declaration, no overrides: the margin is used through `$(( oldest - 10#$REAP_CI_CLOCK_MARGIN_S ))` and validated as an integer at startup, because a non-numeric value would error in bash arithmetic and an errored `[ -lt ]` is FALSE — i.e. it would fail OPEN and delete a container a live worker owns. Both reads are separated by a docker call and a ps call, which is why an exact comparison is not available.",
+  },
   {
     name: "REAP_ORPHAN_LOCK_STALE_SECONDS",
     owners: ["scripts/pi-reap-orphans.sh"],
