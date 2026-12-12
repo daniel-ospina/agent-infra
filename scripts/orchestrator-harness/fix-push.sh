@@ -118,7 +118,13 @@ fi
 # `merge-one.sh`'s `_cc_ask` documents: a warning printed before the token made `3:unreadable` parse
 # as an arm no case matched, and every such answer then bought the review this exists to prevent.
 errf="${TMPDIR:-/tmp}/fix-push-$PR-cc.$$"
-out="$("$RECORDER" --check-carry "$PR" "$REPO" 2>"$errf")"; cc_rc=$?
+# ⛔ `RECORD_REVIEW_LOCAL_REPO`, NOT `LOCAL_DIFF_REPO` (agent-infra#4384). `record-review.sh:5746` does
+# `LOCAL_DIFF_REPO="${RECORD_REVIEW_LOCAL_REPO:-.}"`, so a caller that sets `LOCAL_DIFF_REPO` is silently
+# OVERWRITTEN — the predicate then inspects whatever cwd this script happens to have, which is the
+# harness checkout, not the PR's worktree. `code_identity_carry` (the `#4105`/`#4384` arm) refuses when
+# the clone it reads is not this PR's repo, so the wrong cwd turns every comment-only carry into
+# `fresh` — a silent no-op whose symptom is a paid re-review.
+out="$(RECORD_REVIEW_LOCAL_REPO="$WT" "$RECORDER" --check-carry "$PR" "$REPO" 2>"$errf")"; cc_rc=$?
 err="$(cat "$errf" 2>/dev/null)"; rm -f "$errf" 2>/dev/null || true
 token="${out%%$'\n'*}"; token="${token%%$'\t'*}"
 printf 'FIX-PUSH: pushed head %s…; check-carry rc=%s answer=[%s]\n' "${head:0:12}" "$cc_rc" "${token:-<none>}"
@@ -128,7 +134,11 @@ case "$token" in
   head)
     printf 'FIX-PUSH: the record already covers head %s… — nothing to re-bind\n' "${head:0:12}"
     exit 0;;
-  carry|carry-patch|nodigest) ;;
+  # `carry-code` (#4384) joins this list: the reviewed CODE is identical and only the comment surface
+  # moved, so the record must be re-bound at the current head exactly as a `carry-patch` is. Leaving it
+  # in the catch-all would print "not a carry this script may act on" for the one case this arm exists
+  # to serve, and the caller would fall back to a full re-review.
+  carry|carry-patch|carry-code|nodigest) ;;
   fresh|stale)
     printf 'FIX-PUSH: the reviewed CONTENT changed — this head (%s…) needs a FRESH REVIEW and the record was NOT touched. Say so in your final message; do not try to make the old record pass.\n' "${head:0:12}"
     exit 0;;
@@ -174,7 +184,9 @@ esac
 # The positional head is the REVIEWED one and there is NO `--expect-head`: the recorder enters its
 # carry arms only when the live head differs from that pin, and `--expect-head` refuses in exactly the
 # case a carry is (recorded decision #1362 D1 — the same reason `atomic-land.sh` must not pin here).
-"$RECORDER" "$PR" "$rec_head" "$verdict" "$REPO"
+# Same env, same reason as the check above: the re-mint's own carry arms run `code_identity_carry`, and
+# a harness-cwd checkout would make them refuse the very delta the check has just proved.
+RECORD_REVIEW_LOCAL_REPO="$WT" "$RECORDER" "$PR" "$rec_head" "$verdict" "$REPO"
 rr=$?
 if [ "$rr" -eq 0 ]; then
   # ⛔ THE STORE, NOT THE VERB. `_cc_rerecord` re-checks with `review_clean_at_head` after the same

@@ -4521,6 +4521,99 @@ run_pcarry_check "$PCHK"
 assert_eq "${CC_OUT%%"$PTAB"*}" "fresh" "12i2 a changed patch still reports 'fresh'"
 assert_eq "$CC_RC" "1" "12i2 …exit 1 (a review really is owed)"
 
+# ── 12j #4384 — `--check-carry` answers `carry-code` for a comment-only head move ──
+# THE MEASURED PATHOLOGY. The author rewrites a comment after review; the diff digest and the rendered
+# patch both move, so #1377's arms answer `fresh` and the lane buys a 20-40 minute review OF A COMMENT
+# (`#4363` rounds 5-7, `tortoise#15681` 10/13 commits). `#4105`'s `code_identity_carry` already proves
+# the CODE equal — it was wired only into the mint path, so `--check-carry` could not see it.
+# ⛔ IT IS NOT EXIT 0. The merge gate will not carry this record as-is, so the answer is
+# `carry-code`/6: RE-RECORD, do not review. And the SURFACE is read on the LIVE head: any red refuses
+# (7), an unreadable surface is `surface-unknown` (8) — a re-record must never attest a red tree.
+CC_REPO_DIR="$T/ccode-repo"
+rm -rf "$CC_REPO_DIR"; mkdir -p "$CC_REPO_DIR"
+(
+  cd "$CC_REPO_DIR" || exit 1
+  git init -q .
+  git remote add origin "https://github.com/daniel-ospina/agent-infra.git"
+  # A REAL local checkout of THIS repo, because `code_identity_carry` re-derives both sides with git
+  # and refuses a clone whose origin is not the PR's repo.
+  printf '#!/bin/bash\necho hi\n# a long review-history comment\nfoo\n' > a.sh
+  git add a.sh; git -c user.email=t@t -c user.name=t commit -qm one
+  printf '#!/bin/bash\necho hi\n# short\nfoo\n' > a.sh
+  git -c user.email=t@t -c user.name=t commit -qam "comment only"
+) >/dev/null 2>&1
+CC_CODE_A="$(git -C "$CC_REPO_DIR" rev-parse HEAD~1)"
+CC_CODE_B="$(git -C "$CC_REPO_DIR" rev-parse HEAD)"
+# A REAL code change on a third commit — the other direction (must answer `fresh`).
+(
+  cd "$CC_REPO_DIR" || exit 1
+  printf '#!/bin/bash\necho changed\n# short\nfoo\n' > a.sh
+  git -c user.email=t@t -c user.name=t commit -qam "code change"
+) >/dev/null 2>&1
+CC_CODE_C="$(git -C "$CC_REPO_DIR" rev-parse HEAD)"
+# ⛔ A DIFF-SHAPED PAYLOAD, not prose: the recorder REFUSES to hash a body with no `diff --git` entry
+# boundary (a body that is not a diff must never become the reviewed diff), so a plain string here
+# would test that refusal instead of the carry. The two bodies differ, so the digests differ — which is
+# what makes `fresh` the pre-#4384 answer.
+cat > "$T/ccode-diff-a" <<'DIFFA'
+diff --git a/a.sh b/a.sh
+index 1111111..2222222 100644
+--- a/a.sh
++++ b/a.sh
+@@ -1,3 +1,3 @@
+ #!/bin/bash
+ echo hi
+-# a long review-history comment
++# short
+DIFFA
+cat > "$T/ccode-diff-b" <<'DIFFB'
+diff --git a/a.sh b/a.sh
+index 1111111..3333333 100644
+--- a/a.sh
++++ b/a.sh
+@@ -1,3 +1,3 @@
+ #!/bin/bash
+ echo changed
+-# a long review-history comment
++# short
+DIFFB
+CC_CODE_DIG_A="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T/ccode-diff-a")"
+ccode() { # <pr> <recorded-head> <live-head> [extra env…]
+    local pr="$1" rh="$2" lh="$3"; shift 3
+    printf '{"pr":%s,"head_sha":"%s","diff_sha256":"%s","verdict":"clean","mint":"fresh","evidence":"comment:1","repo":"daniel-ospina/agent-infra"}\n' \
+        "$pr" "$rh" "$CC_CODE_DIG_A" > "$F_HOME/.pi/agent/reviews/daniel-ospina-agent-infra-$pr.json"
+    CC_OUT=""; CC_RC=0
+    CC_OUT="$(env "$@" HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG" GH_REPO="" \
+        STUB_DIFF_FILE="$T/ccode-diff-b" STUB_DIFF_FAIL=0 STUB_HEAD_SHA="$lh" \
+        STUB_BASE_SHA="$CC_CODE_A" STUB_LOCAL_BASE="" STUB_LOCAL_HEAD="" \
+        RECORD_REVIEW_LOCAL_REPO="$CC_REPO_DIR" \
+        bash "$RECORD" --check-carry "$pr" "daniel-ospina/agent-infra" 2>"$T/ccode-err")" || CC_RC=$?
+}
+ccode 424770 "$CC_CODE_A" "$CC_CODE_B"
+assert_eq "${CC_OUT%%"$PTAB"*}" "carry-code" "12j1 a comment-only head move reports 'carry-code' (not 'fresh')"
+assert_eq "$CC_RC" "6" "12j1 …exit 6, because the merge gate does NOT carry this record as-is"
+assert_contains "$(cat "$T/ccode-err" 2>/dev/null)" "do NOT run a review cycle" "12j1 …and the answer says re-record instead of reviewing"
+assert_contains "$(cat "$T/ccode-err" 2>/dev/null)" "COMMENT SURFACE" "12j1 …naming the comment surface as what moved, so the operator can verify the claim"
+ccode 424771 "$CC_CODE_B" "$CC_CODE_C"
+assert_eq "${CC_OUT%%"$PTAB"*}" "fresh" "12j2 a REAL code change is still 'fresh' — the arm is not a blanket carry"
+assert_eq "$CC_RC" "1" "12j2 …exit 1 (a review really is owed)"
+# ⛔ RED SURFACE REFUSES, and NOT via `cc_surface_gate`: that helper answers `red-base-owned` with exit 0
+# for a licence-reading answer. This one is a refusal-plus-remedy, so ANY red is 7.
+ccode 424772 "$CC_CODE_A" "$CC_CODE_B" STUB_CHECKS_ROWS='ci|bash|1|completed|failure'
+assert_eq "${CC_OUT%%"$PTAB"*}" "red-surface" "12j3 a red live surface refuses the carry as 'red-surface'"
+assert_eq "$CC_RC" "7" "12j3 …exit 7 — a re-record must never attest a tree nobody showed healthy"
+# ⛔ A clean verdict carried from ANOTHER BOX carries no `evidence` (mint-time refuses CARRY_ARM=code
+# over one), so it is not mechanically re-bindable here: `fresh` is the honest answer.
+printf '{"pr":424773,"head_sha":"%s","diff_sha256":"%s","verdict":"clean","mint":"recovered-body","repo":"daniel-ospina/agent-infra"}\n' \
+    "$CC_CODE_A" "$CC_CODE_DIG_A" > "$F_HOME/.pi/agent/reviews/daniel-ospina-agent-infra-424773.json"
+CC_OUT="$(HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG" GH_REPO="" \
+    STUB_DIFF_FILE="$T/ccode-diff-b" STUB_DIFF_FAIL=0 STUB_HEAD_SHA="$CC_CODE_B" \
+    STUB_BASE_SHA="$CC_CODE_A" STUB_LOCAL_BASE="" STUB_LOCAL_HEAD="" \
+    RECORD_REVIEW_LOCAL_REPO="$CC_REPO_DIR" \
+    bash "$RECORD" --check-carry 424773 "daniel-ospina/agent-infra" 2>"$T/ccode-err")" || CC_RC=$?
+assert_eq "${CC_OUT%%"$PTAB"*}" "fresh" "12j4 a clean record with NO local evidence is not carry-code (the artifact is not on this box)"
+CC_RC=0
+
 echo "── 13. tortoise#7391: fresh clean requires VERIFIED review evidence ─────"
 
 # 13a — the mandated NEGATIVE half: no --evidence at the current head →
@@ -7570,6 +7663,55 @@ rm -f "$T/brief-gate.sh"; mv "$T/brief-gate.real" "$T/brief-gate.sh" 2>/dev/null
 # leaks into the negative path. Named here so the polarity skip is a DECISION with an assertion, not
 # an accident a later reader has to infer from the code's statement order.
 
+# ── 13w — agent-infra#4384: the CLEAN+P3 SHAPE the harness prompts now ask for IS ADMISSIBLE ─────
+# ⛔ THIS IS A SHAPE PIN ON `verify_review_evidence`, NOT A NEW GATE, and it exists because the two
+# prompts were changed: `merge-one.sh`'s reviewer (and the lane preamble) now tell a reviewer that a
+# P3-only round posts `Outcome: CLEAN (0 blocking findings)` with the notes under
+# `### Non-blocking notes (P3)` and a `## MUTATION ATTRIBUTION` block. If that shape were NOT
+# admissible, the prompts would be instructing reviewers to produce an artifact the recorder refuses —
+# i.e. a P3-only PR would park at `BLOCKED_ATTESTATION` for following the instructions, which is the
+# split state machine #4384 exists to remove. So: the shape MINTS, and every veto phrase the old
+# advisories carried still REFUSES. (No mutant here: the recorder's behaviour is unchanged. What is
+# being pinned is the PROMPT's output contract against the parser it feeds — the drift nobody sees
+# until a lane is parked.)
+CLEANP3=424790
+rm -f "$(Q2 $CLEANP3)"
+EV_REF="comment:${CLEANP3}01" run_record_ev "$CLEANP3" STUB_EVIDENCE_BODY="Outcome: CLEAN (0 blocking findings)
+
+### Code review — agent-infra#4384
+
+The gate, its carry arms and the tests all hold. Two prose notes, neither blocking:
+
+### Non-blocking notes (P3)
+
+- scripts/x.sh:40 — the comment restates a count that the code already derives.
+- scripts/x.sh:88 — a review-cycle marker is still in the source; delete over patch.
+
+$VACUITY_BLOCK"
+assert_eq "$RECORD_RC" "0" "13w1 the CLEAN+P3 shape MINTS clean (rc 0) — the prompts' instruction is an admissible artifact"
+assert_contains "$(cat "$(Q2 $CLEANP3)" 2>/dev/null)" '"verdict":"clean"' "13w1 …and the record really says clean"
+# ⛔ THE VETO HALF, and it is what makes 13w1 safe to add: a `CLEAN` header does not launder the
+# phrases that mean "there are open findings". Each is the SAME clean-shaped body with one phrase
+# swapped in, so the arm reddens if the veto vocabulary is widened away.
+_cp3=0
+for _cp3_phrase in \
+    '3 issues remain' \
+    'converged with issues unresolved — requires human review' \
+    'Requires Human Input — the plan did not converge'; do
+    _cp3=$((_cp3 + 1)); _cp3_pr=$((424790 + _cp3))
+    rm -f "$(Q2 $_cp3_pr)"
+    EV_REF="comment:${_cp3_pr}01" run_record_ev "$_cp3_pr" STUB_EVIDENCE_BODY="Outcome: CLEAN (0 blocking findings)
+
+### Non-blocking notes (P3)
+
+- scripts/x.sh:40 — a note.
+
+⚠️ ${_cp3_phrase}
+
+$VACUITY_BLOCK"
+    assert_eq "$RECORD_RC" "3" "13w2 a CLEAN header does not launder '${_cp3_phrase}': refused (rc 3)"
+done
+
 # 13n — T15: the evidence value must NOT be smuggled in through the ENVIRONMENT.
 # The gate reads it from argv only; a caller that exports EVIDENCE and passes no
 # flag must be refused, or "you must name the artifact" would be satisfiable
@@ -7739,13 +7881,13 @@ fi
 #     → :2482 :4186 :6501 :6613, plus a comment mention at :2356) and the
 #     same four PREDICATE sites are at head
 #     (`grep -n 'grep -qxF' scripts/record-review.sh` prints all four PREDICATE lines at head —
-#     CITE-CHECK: :5007 :6876 :9342 :9516, plus a comment mention at :4876; `14.1c-CITE` below
+#     CITE-CHECK: :5007 :6876 :9397 :9571, plus a comment mention at :4876; `14.1c-CITE` below
 #     re-derives these numbers, so they cannot rot silently): in #3168's diff the only
 #     hunk at `post_marker()` (:4972) ADDS A COMMENT — this PR does not touch
 #     `post_marker()` at all — and the
 #     predicate line beside it (CITE-CHECK: :5007) is CONTEXT, not a change.
 #     WHAT THE VECTOR BELOW ACTUALLY PINS: the BODY-APPEND site
-#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9342). It is a
+#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9397). It is a
 #     MAIN-REGRESSION pin — reverting this PR leaves 14.1c GREEN, and 14.10f is a
 #     main-regression pin for the same reason. Keeping them is right (main's
 #     anchoring should not silently regress); calling them evidence about this diff
@@ -7771,7 +7913,7 @@ fi
 #     `:6625` / `:6770` at `dc7e3ae99`, `:6634` / `:6779` at `921109de2` and `:6639` / `:6796` at
 #     `17551325e` as comment blocks were added above them, while the CITES beside them still read
 #     `:6625` / `:6770` at all three — that divergence IS the rot this paragraph describes — and at
-#     this head the predicates are `:9342` / `:9516` — CITE-CHECK: :9342 :9516 — re-derived by the
+#     this head the predicates are `:9397` / `:9571` — CITE-CHECK: :9397 :9571 — re-derived by the
 #     guard below, like every other head cite of a predicate). One
 #     lane's response was to delete the numbers — which removes the rot but also removes the
 #     reader's target. Both intents are kept here: the number stays, and it is CHECKED.
@@ -8680,7 +8822,7 @@ assert_eq "$REC_BEFORE_14B" "$(cat "$F_HOME/.pi/agent/reviews/daniel-ospina-agen
 #       next reader does not mistake it for evidence about this diff. The predicate must
 #       match the gate's line-anchored `^…$` admission, exactly like the three other
 #       sites already anchored on main (bd1b205d :4186 :6501 :6613) — the same four that the grep
-#       above prints at head, CITE-CHECK: :6876 :9342 :9516 (`14.1c-CITE` re-derives the triple).
+#       above prints at head, CITE-CHECK: :6876 :9397 :9571 (`14.1c-CITE` re-derives the triple).
 #       ⛔ ASSERTS THE TRANSPORT (a PATCH was issued), not the exit code: the destructive
 #       mutant also exited 0.
 if [ -n "${QB_LINE:-}" ]; then

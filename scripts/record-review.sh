@@ -7043,6 +7043,61 @@ if [ "$CHECK_CARRY" -eq 1 ]; then
     echo "record-review.sh --check-carry: the reviewed PATCH is unchanged (the rendered diff moved, so the merge gate will NOT carry this record as-is — but every reviewed line is byte-identical at ${CC_HEAD:0:12}… and ${CC_LIVE_HEAD:0:12}…). This is a rebase/base-move, NOT a changed artifact: re-record at the current head — record-review.sh $PR $CC_LIVE_HEAD <same verdict> ${REPO:-<owner/repo>} — do NOT run a review cycle." >&2
     exit 6
   fi
+  # ── #4384 — `carry-code`: the CODE is identical, only the comment surface moved ────
+  # THE MEASURED PATHOLOGY. A PR passes review, the author then rewrites a comment (or deletes a
+  # review-history essay), and the head moves. The diff digest and the rendered patch both change, so
+  # #1377's arms answer `fresh` and the lane buys a 20-40 minute review OF A COMMENT — measured across
+  # `#4363` rounds 5-7, `tortoise#15681` (10 of 13 commits) and `tortoise#15965` (3 extra cycles for a
+  # test comment). `#4105` already built the predicate — `code_identity_carry`, `.py`/`.sh` only, via
+  # `lib/code-identity.py`, fail-closed on anything it cannot normalise confidently — and the mint path
+  # has used it since; this arm is what makes `--check-carry` SEE it.
+  #
+  # ⛔ IT IS NEVER EXIT 0. The merge gate will not carry this record as-is (the diff digest moved), so
+  # the answer is `carry-code`/6 alongside `carry-patch`/6: RE-RECORD at the current head, do not
+  # review. check (c) refuses 6 too until the re-record lands, so a green required check can never be
+  # bought by a comment edit.
+  #
+  # ⛔ AND THE SURFACE IS READ HERE, NOT VIA `cc_surface_gate`. That helper's base-attribution arm
+  # exits 0 on `red-base-owned`, and its contract is written for the two answers that read as a
+  # LICENCE. This answer is a refusal-plus-remedy, so it mirrors mint-time clause E instead
+  # (`check_surface_scan` directly): ANY red — PR-owned or base-owned — is `7:red-surface`, because a
+  # re-record over a broken tree would attest a head nobody has shown to be healthy.
+  CC_CODE_HEX_OK=1
+  case "$CC_HEAD$CC_LIVE_HEAD" in *[!0-9a-f]*) CC_CODE_HEX_OK=0 ;; esac
+  if [ "$CC_CODE_HEX_OK" -eq 1 ] && [ "${#CC_HEAD}" -eq 40 ] && [ "${#CC_LIVE_HEAD}" -eq 40 ]; then
+    # ⛔ A CROSS-BOX `recovered-body` RECORD CARRIES NO `evidence`, and mint-time `:8825-8842` refuses
+    # to mint `CARRY_ARM="code"` over one for exactly that reason: the artifact the verdict rests on is
+    # not on this box, so nothing here can be shown unchanged. A clean verdict without local evidence
+    # therefore falls through to `fresh` instead of being mechanically re-bound.
+    CC_EV_C="$(cc_field "$CC_REC" evidence)"
+    if [ "${CC_VERDICT:-}" = "clean" ] && [ -z "$CC_EV_C" ]; then
+      :   # no local evidence → not carryable here; the `fresh` answer below is the honest one
+    elif code_identity_carry "$CC_HEAD" "$CC_LIVE_HEAD"; then
+      CC_SURF=""; CC_SURF_RC=2
+      if [ -n "$REPO" ] && command -v gh >/dev/null 2>&1; then
+        CC_SURF="$(check_surface_scan "$CC_LIVE_HEAD" 2>/dev/null)"; CC_SURF_RC=$?
+      fi
+      CC_SURF_WORD="${CC_SURF%%$'\n'*}"
+      case "$CC_SURF_RC:$CC_SURF_WORD" in
+        0:green|0:in_flight|0:empty)
+          printf 'carry-code\t%s\t%s\n' "$CC_DIFF" "$DIFF_HASH"
+          echo "record-review.sh --check-carry: only the COMMENT SURFACE moved — \`code_identity_carry\` proved the reviewed CODE byte-identical across ${CC_HEAD:0:12}… → ${CC_LIVE_HEAD:0:12}… (${CODE_IDENTITY_FILES:-0} comment-only file(s) changed), and the live head's checks are ${CC_SURF_WORD}. This is NOT a changed artifact: re-record at the current head — record-review.sh $PR $CC_HEAD <same verdict> ${REPO:-<owner/repo>} — do NOT run a review cycle." >&2
+          exit 6 ;;
+        0:red)
+          printf 'red-surface\t%s\t%s\n' "$CC_DIFF" "$DIFF_HASH"
+          echo "record-review.sh --check-carry: ⛔ the reviewed CODE is unchanged across ${CC_HEAD:0:12}… → ${CC_LIVE_HEAD:0:12}… (comment-only delta), but the live head's CHECK SURFACE IS RED — a re-record here would attest a head nobody has shown to be healthy, and a re-review is not the remedy for a broken build." >&2
+          echo "   Red group(s): $(printf '%s\n' "$CC_SURF" | command sed -n '2,$p' | command tr '\n' ' ')." >&2
+          echo "   Fix or re-run the failing checks, then re-record at the current head (this is still a CARRY, not a review)." >&2
+          exit 7 ;;
+        *)
+          # unreadable / an unnamed verdict / no repo to ask: a refused read is its own answer and is
+          # never laundered into a carry (#2342).
+          printf 'surface-unknown\t%s\t%s\n' "$CC_DIFF" "$DIFF_HASH"
+          echo "record-review.sh --check-carry: the reviewed CODE is unchanged across ${CC_HEAD:0:12}… → ${CC_LIVE_HEAD:0:12}… (comment-only delta), but the live head's check surface could not be READ (word='${CC_SURF_WORD:-<none>}', rc=${CC_SURF_RC}). A failed read is not a green one and nothing is certified here: RETRY, then re-record at the current head." >&2
+          exit 8 ;;
+      esac
+    fi
+  fi
   printf 'fresh\t%s\t%s\n' "$CC_DIFF" "$DIFF_HASH"
   echo "record-review.sh --check-carry: the DIFF CHANGED (recorded ${CC_DIFF:0:12}… vs live ${DIFF_HASH:0:12}…) — the record genuinely does not cover what would merge. Run the code-review skill, post its verdict as a PR comment, then record clean with --evidence comment:<id>." >&2
   exit 1

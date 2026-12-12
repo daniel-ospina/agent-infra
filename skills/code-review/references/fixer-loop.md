@@ -74,6 +74,20 @@ allow = json.loads(sys.argv[2] or '[]')
 # mangles a leading-dot path ('.github/workflows/ci.yml' -> 'github/...') and disagrees with
 # the module, which the twin-equivalence pin catches.
 changed = {re.sub(r'^(\./)+', '', p.strip()).lstrip('/') for p in allow if p.strip()}
+# Executable/protocol documents (#4384) MUST match review-scale.ts::EXECUTABLE_DOC_PATHS verbatim.
+EXEC = (r'(^|/)AGENTS\.md$', r'^(templates|skills|\.github|\.husky|enforcement|docs/ops)/',
+        r'^(MEMORY|VENDOR)\.md$', r'^config/(surface-manifest|ci-surfaces)\.yml$')
+def is_executable_doc(raw):
+    n = re.sub(r'^(\./)+', '', str(raw or '').strip()).lstrip('/')
+    return bool(n) and any(re.search(rx, n) for rx in EXEC)
+def traversal(raw):
+    # Refused BEFORE attribution: a climbing path would otherwise be graded by what it normalises to.
+    t = str(raw or '').strip()
+    if not t:
+        return False
+    if t.startswith('~') or re.search(r'[\x00-\x1f\x7f]', t) or '//' in t:
+        return True
+    return '..' in t.split('/')
 blocking, follow_ups = [], []
 for f in issues:
     if not isinstance(f, dict):
@@ -91,8 +105,31 @@ for f in issues:
         verdict, reason = 'follow_up', 'about the change own process prose - resolve by DELETION'
     elif origin == 'pre-existing':
         verdict, reason = 'follow_up', 'pre-existing code the change does not touch - file an issue'
-    elif origin != 'diff':
+    elif origin not in ('diff', 'annotation'):
         verdict, reason = 'blocking', 'unknown origin (malformed - treated as blocking)'
+    elif origin == 'annotation':
+        rawfile = str(f.get('file') or '').strip()
+        if traversal(rawfile):
+            verdict, reason = 'blocking', 'cites a path that escapes the tree - refused before attribution (malformed - treated as blocking)'
+        elif not rawfile:
+            verdict, reason = 'follow_up', 'annotation finding cites no file - not attributable; file an issue'
+        elif not is_executable_doc(rawfile):
+            verdict, reason = 'follow_up', 'internal annotation - P3 by category; resolve by DELETION'
+        else:
+            # An executable/protocol document is contract text: ordinary fail-closed rules apply.
+            cited = rawfile
+            if not changed:
+                verdict, reason = 'blocking', 'the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)'
+            elif re.sub(r'^(\./)+', '', cited).lstrip('/') not in changed:
+                verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
+            elif outcome is None or str(outcome).strip() == '':
+                verdict, reason = 'blocking', 'no outcome declared (malformed - treated as blocking)'
+            elif str(outcome).strip().lower() == 'none':
+                verdict, reason = 'follow_up', 'outcome: none - a suggestion, recorded'
+            elif str(f.get('severity') or '').strip().upper() == 'P3':
+                verdict, reason = 'follow_up', 'P3 - recorded, never blocking'
+            else:
+                reason = 'about this change and names a wrong outcome: ' + str(outcome).strip()
     else:
         cited = str(f.get('file') or '').strip()
         if not changed:

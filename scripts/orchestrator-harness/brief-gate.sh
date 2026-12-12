@@ -1355,13 +1355,22 @@ BRIEF
   # produce rather than a `<slot>` it can leave as written. `fixtures/mutation-attribution/` carries
   # the same shape for the two suite classes the issue measured (a bash suite and a python mutation
   # harness) so the copyable form exists where a suite's own author will look for it.
-  if [ "$role" = "reviewer" ]; then brief_gate_mutation_section; fi
+  # ⛔ THE SEVERITY RUBRIC COMES BEFORE THE NON-VACUITY BLOCK (#4384). `## MUTATION ATTRIBUTION` must
+  # stay the LAST section of the reviewer render (`brief-gate.test.sh` truncates from its heading to
+  # prove a brief complete in every other respect), so the rubric is spliced immediately before it.
+  if [ "$role" = "reviewer" ]; then
+    brief_gate_review_rubric_section
+    brief_gate_mutation_section
+  fi
   # ⛔ THE TEST-SCOPE COUNTERWEIGHT IS FOR THE FIXER ROLE ONLY (#4309), and for the same reason the
   # mutation block is reviewer-only: this block authorises CORRECTING OR DELETING a test, which is a
   # licence a lane opening new work and a reviewer grading a diff must not be handed ("delete the test"
   # would become the default answer to any red — the opposite defect). A FIXER is the one actor whose
   # brief otherwise says only "make it green", which is the asymmetry this closes.
-  if [ "$role" = "fixer" ]; then brief_gate_test_scope_section; fi
+  if [ "$role" = "fixer" ]; then
+    brief_gate_test_scope_section
+    brief_gate_annotation_fix_section
+  fi
 }
 
 # brief_gate_test_scope_section — the canonical TEST SCOPE block (#4309). ONE home: `--section fixer`
@@ -1430,6 +1439,84 @@ proliferated. You may still correct an incidental shape around such an anchor; y
 anchor it defends. Where the repo has neither document, there is no exception to invoke: say which doc
 you looked for.
 TSBRIEF
+}
+
+# brief_gate_review_rubric_section — the canonical SEVERITY RUBRIC (#4384). ONE home: `--section
+# reviewer` prints it and `scripts/review-pr.sh` splices the same render, so the reviewer's brief and
+# the paid reviewer's prompt cannot disagree about what blocks a merge.
+#
+# WHY IT EXISTS. `P0/P1/P2` blocking and `P3` non-blocking were declared in both prompts but defined
+# nowhere, so a reviewer graded an internal code comment `P2` to signal diligence and the loop
+# re-reviewed prose for six more cycles (`#4363` rounds 5-7; `tortoise#15681` 10 of 13 commits;
+# `tortoise#15713` an `ISSUES (2)` whose findings were both in a commit MESSAGE). The rule below is
+# the boundary the owner ruling of 2026-12-09 draws, and the `OVERRIDES:` it carries answers `#1537`.
+brief_gate_review_rubric_section() {
+  cat <<'RUBBRIEF'
+
+## SEVERITY RUBRIC — code/contract vs internal annotation (agent-infra#4384)
+
+Grade every finding by whether it BLOCKS the merge, and use this table for the grade. It is the
+boundary, so a finding's rank is not a matter of taste and "P2 to be safe" is a defect: a P3 reported
+as P2 buys a fixer round and a fresh review, which is the cost this exists to remove.
+
+**Blocking — `P0` / `P1` / `P2`:**
+- an executable bug, a fail-open path, a security hole, or a data-loss path;
+- a VACUOUS test (it would pass on the pre-fix code — prove it), or a test that silently stops
+  defending the behaviour it names;
+- a broken public API/CLI contract, a broken MCP/SDK surface, or a broken gate;
+- an UNDELIVERED functional deliverable — the change claims behaviour the diff does not implement;
+- a WRONG INSTRUCTION in an executable or protocol document: `AGENTS.md`, `templates/**`,
+  `skills/**`, `.github/**`, `.husky/**`, `enforcement/**`, `docs/ops/**`, `MEMORY.md`, `VENDOR.md`,
+  `config/surface-manifest.yml`, `config/ci-surfaces.yml` — or in an operator runbook command.
+
+**Non-blocking — `P3`, and NEVER upgraded to make a verdict look thorough:**
+- an internal code or test COMMENT whose prose is imprecise, stale, verbose, or restates a count;
+- a non-contract docstring, and inline review-cycle provenance left in a source file;
+- a commit-MESSAGE wording nit, and PR-body phrasing or count wording.
+
+With ZERO `P0`-`P2` findings the verdict is `CLEAN`, and the `P3` items are reported under
+`### Non-blocking notes (P3)` — not as `ISSUES`, and not as a reason to ask for another commit. A
+`P0`-`P2` finding is NEVER downgraded to ride in under `CLEAN`. **Delete over patch:** when an internal
+annotation is wrong, the remedy is to DELETE the wrong sentence, never to append a correction — a
+correction essay manufactures the surface the next round reviews.
+
+> **OVERRIDES:** `#1537`'s rule that an inaccurate code comment may block once it names a wrong
+> outcome — narrowed by the 2026-12-09 owner ruling (*"after two cycles of review, the code itself was
+> good, and then it ended up doing six more cycles reviewing the annotations about the code"*):
+> internal annotation precision is `P3` by default, while executable/protocol documents and public
+> contracts keep their full blocking force.
+RUBBRIEF
+}
+
+# brief_gate_annotation_fix_section — the fixer-side ANNOTATION FINDINGS block (#4384). ONE home:
+# `--section fixer` prints it after the TEST SCOPE block, so the fixer brief cannot tell a fixer to
+# action a prose nit the reviewer already graded `P3`.
+#
+# ⛔ IT MAKES NO POSITIONAL CLAIM. Two earlier spellings of the TEST SCOPE block were false in one of
+# the two shapes this text ships in (spliced near the top of a generated brief vs rendered standalone),
+# and `brief-gate.test.sh` pins the absence of both. So this block states facts about the ROLE, never a
+# pointer into the surrounding document.
+brief_gate_annotation_fix_section() {
+  cat <<'ANNBRIEF'
+
+## ANNOTATION FINDINGS — fix blockers; delete stale prose instead of growing it (agent-infra#4384)
+
+A fixer acts on BLOCKING findings (`P0`-`P2`) and on nothing else. A `P3` note is RECORDED in the
+final message and left alone: pushing a commit only for a `P3` annotation nit advances the head,
+invalidates the attestation, and hands the next round a fresh diff to review — which is how one
+imprecise comment became six review cycles (`#4363` rounds 5-7).
+
+When a BLOCKING finding traces to an internal comment, docstring or review-history annotation, the fix
+is DELETION: remove the inaccurate sentence or block. Do not append a correction essay, do not restate
+a count, and do not add a `round N` / `P3` provenance line to the source — each of those is new prose
+the next reviewer has to fact-check, and a long comment that goes stale is worse than a short one
+because it still reads as authority.
+
+A comment is not a contract. An instruction that a machine or an operator FOLLOWS is, and a wrong one
+in `AGENTS.md`, `templates/**`, `skills/**`, `.github/**`, `.husky/**`, `enforcement/**`, `docs/ops/**`,
+`MEMORY.md`, `VENDOR.md`, `config/surface-manifest.yml`, `config/ci-surfaces.yml`, or in a runbook
+command remains a BLOCKING finding — executable words are not prose.
+ANNBRIEF
 }
 
 # brief_gate_mutation_section — the canonical NON-VACUITY block (#3442). ONE home: the reviewer's
@@ -1520,6 +1607,8 @@ brief_gate_line() { # brief_gate_line [role]
 #                                                   (the ONE ref matcher: claim-reaper.sh and claims.sh
 #                                                   call this for the handover line, #3484)
 #   bash brief-gate.sh --section [role] [round]  → the canonical brief block
+#   bash brief-gate.sh --review-rubric-section   → the canonical SEVERITY RUBRIC block alone (#4384)
+#   bash brief-gate.sh --annotation-fix-section  → the canonical ANNOTATION FINDINGS block alone (#4384)
 #   bash brief-gate.sh --mutation-section        → the canonical NON-VACUITY block alone
 #   bash brief-gate.sh --line [role]             → the one-line disclosure
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
@@ -1529,6 +1618,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     --wip-refs) shift; brief_gate_wip_refs "${1:-}" "${2:-}" ;;
     --mutation-missing) shift; brief_gate_mutation_missing "${1:--}" ;;
     --section) shift; brief_gate_section "${1:-lane}" "${2:-0}" ;;
+    --review-rubric-section) brief_gate_review_rubric_section ;;
+    --annotation-fix-section) brief_gate_annotation_fix_section ;;
     --mutation-section) brief_gate_mutation_section ;;
     --line)    shift; brief_gate_line "${1:-lane}" ;;
     *)
@@ -1539,7 +1630,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       printf '       block names as `validator: brief-gate.sh @ <digest12>`)\n' >&2
       printf '       %s --missing <brief-file|-> [role] [round] [repo] | --mutation-missing <file|->\n' "$0" >&2
       printf '       %s --wip-refs <issue> [repo]\n' "$0" >&2
-      printf '       %s --section [role] [round] | --mutation-section | --line [role]\n' "$0" >&2
+      printf '       %s --section [role] [round] | --mutation-section | --review-rubric-section\n' "$0" >&2
+      printf '       %s --annotation-fix-section | --line [role]\n' "$0" >&2
       exit "$BRIEF_GATE_UNAVAILABLE" ;;
   esac
 fi
