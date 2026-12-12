@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1729.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1729-ig-location-audience"
+    },
+    {
+      "kind": "sha",
+      "value": "c01c78f8aa07d63c069953ba9d31b7991f93770e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/feat-1729"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5211,
+  "ended_at": 1797091677,
+  "exit_code": 0,
+  "heartbeat_at": 1797091677,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1729-1797086466-p614512-58a246b6",
+  "lease_until": 1797128277,
+  "pid": 614512,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797086466,
+  "state": "DONE",
+  "tag": "dmeer-1729",
+  "worktree": "/home/cmux/DMeer/.worktrees/feat-1729"
+}
