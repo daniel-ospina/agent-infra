@@ -1231,6 +1231,18 @@ ck "§SC …and the chain does NOT hand the item to a peer either, so all three 
 rm -f "$O/state/capacity-refused-120"
 
 echo
+echo "=== §4416 chain-merge.sh narrates all reviewer spawn-gate refusal codes ==="
+_cm_case="$(awk '/case "\$mrc" in/{f=1} f{print} f && /esac/{exit}' "$CHAIN")"
+_cm_ok=1
+for _cm_code in 71 73 75 77 78 80 81 83 85 87 127; do
+  if ! grep -qE "(^|[[:space:]|])${_cm_code}([[:space:]|)]|$)" <<<"$_cm_case"; then
+    _cm_ok=0
+    echo "      missing chain-merge.sh narration for reviewer exit code $_cm_code"
+  fi
+done
+ck "§4416 chain-merge.sh narrates reviewer refusal codes 71/73/75/77/78/80/81/83/85/87/127" $([ "$_cm_ok" = "1" ] && echo 0 || echo 1)
+
+echo
 echo "───────────────────────────────────────"
 echo "  passed: $PASS   failed: $FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
