@@ -1258,6 +1258,24 @@ than overflowing the arithmetic into a silently deleted floor.
 > must never be gated on free space being low. If you are looking for "containers are accumulating",
 > the verb is `install-lane-container-reap-timer.sh --status` (and `tools/fleet/fleet-health.py` prints
 > both its pass record and a live over-age count).
+>
+> **Cross-reference (agent-infra#4435): CI RUNNER VMs ARE A THIRD OWNER, and they share this reaper.**
+> tortoise's CI provisioners mint test databases of their own — `falkordb-6673-pw-*` /
+> `falkordb-6673-legacy-*` labelled `tortoise-ci-falkordb`, and `tortoise-ci-postgres` from
+> `postgres-provision` — on standalone runner hosts such as `pi-runner` and the cloud cells. Those names
+> carry the PROVISIONER's issue number (`6673`), not a PR, so reading them through the claim snapshot
+> made them permanently `keep claim-snapshot-missing` on a host that has no snapshot at all (measured: 4
+> containers leaked 8-9 days on `pi-runner`, 28 running on `pi-cell-5`). They are now the `ci`
+> POPULATION of the same reaper: classified by label or by provisioner-name prefix, and proved ownerless
+> by `Runner.Worker` CAUSALITY rather than a claim — a container created before every live worker started
+> (minus `REAP_CI_CLOCK_MARGIN_S`) cannot be in use by one, and an unreadable process age ABSTAINS
+> (`rc 3`) instead of certifying the host. The mode a runner VM installs is
+> `install-lane-container-reap-timer.sh --ci-only`, which resolves and renders NO checkout and NO
+> resolver (a runner VM has neither) and keeps every non-`ci` container untouched. `fleet-health.py`
+> measures the same population independently (`overage_ci_containers()`), so "the record says ok" and
+> "the box holds over-age CI databases" can no longer both be true in silence. ⛔ `#4428`'s
+> `reap-runner-orphans.py` is the PROCESS reaper for those hosts and `reap-runner-cache.sh` is the CACHE
+> reaper; neither owns containers, and no second container reaper exists by design.
 
 **Cadence, derived from the measured growth rate rather than chosen.** On cell-3 (2026-11-03) the
 estate created **80 worktree directories in 24 h** (≈3.3/h, bursty: 16 in one hour, 14 in another) at
