@@ -1836,7 +1836,8 @@ ck "the SKIP arm hands skip_order_why the STATE it recorded (no second re-mappin
 # 12a) NON-VACUITY by MUTATION: make `product_queue_follow` a no-op (`return 0` as its first statement)
 #      and the stale-case assertion must RED — the product file stays a pass behind.
 MUT_NOFOLLOW="$TMP/fns-nofollow.sh"
-sed '/^product_queue_follow() {$/a\  return 0' "$FNS" > "$MUT_NOFOLLOW"
+sed '/^product_queue_follow() {$/a\
+  return 0' "$FNS" > "$MUT_NOFOLLOW"
 if awk '/^product_queue_follow\(\) \{/{getline; if ($0 ~ /return 0/) found=1} END{exit !found}' "$MUT_NOFOLLOW"; then rc=0
 else rc=1; echo "      the no-op mutation did not apply — sed anchor drifted"; fi
 ck "the no-op mutation applied to the extracted product_queue_follow (a \`return 0\` as its first statement)" $rc
