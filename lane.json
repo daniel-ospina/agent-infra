@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-1734.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1734-unfollow-prewindow"
+    },
+    {
+      "kind": "sha",
+      "value": "42cba31195273736e6aee678e2c9c6ce21739ce3"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/fix-1734-unfollow-prewindow"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 6416,
+  "ended_at": 1797083822,
+  "exit_code": 143,
+  "heartbeat_at": 1797083822,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-1734-1797077406-p1708156-880c3edb",
+  "lease_until": 1797120422,
+  "pid": 1708156,
+  "reason": "signal:TERM",
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797077406,
+  "state": "FAILED",
+  "tag": "fix-1734",
+  "worktree": "/home/cmux/DMeer/.worktrees/fix-1734-unfollow-prewindow"
+}
