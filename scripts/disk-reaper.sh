@@ -3827,7 +3827,7 @@ gp_df_targets() {
 reap_git_pack() {
     local out rc line rec="" tgt before after d freed=0 raw=0 MEASURED=1
     local _gp_line="" _gp_cand="" _gp_tmp="" _gp_repacked="" _gp_kept="" _gp_deferred="" _gp_failed=""
-    local _gp_census=""
+    local _gp_census="" _gp_repos=""
     if [ -z "$GIT_PACK_REAPER_PATH" ]; then
         log_line "disk-reaper: ⛔ class=git-pack FAIL-CLOSED — reap-git-packs.sh not found (looked at \$GIT_PACK_REAPER, \$HOME/.pi/agent/scripts, and beside this script)"
         NOTE_GP="reap-git-packs.sh not found"; RC_GP=3
@@ -3882,22 +3882,36 @@ reap_git_pack() {
     # ── the owner's own ledger, lifted (never re-derived) ───────────────────────────────────────
     _gp_line="$(grep -F 'SUMMARY class=git-pack' <<<"$out" | tail -1)"
     _gp_census="$(kv_field "$_gp_line" census)"
+    _gp_repos="$(kv_field "$_gp_line" repos)"
     _gp_cand="$(kv_field "$_gp_line" candidates)"
     _gp_tmp="$(kv_field "$_gp_line" tmp_removed)"
     _gp_repacked="$(kv_field "$_gp_line" repacked)"
     _gp_kept="$(kv_field "$_gp_line" kept)"
     _gp_deferred="$(kv_field "$_gp_line" deferred)"
     _gp_failed="$(kv_field "$_gp_line" failed)"
-    # ⛔ THE COUNT IS A MEASUREMENT ONLY WHEN THE OWNER ACTUALLY ENUMERATED THE STORES. `census=ok` is the
-    # owner's statement that it reached a process table and a repo; anything else (`unread`, `unreadable`,
-    # `library-missing`, `dial-invalid`, `no-repos`, `watchdog-invalid`) means it looked at NOTHING, and
-    # publishing the initialised 0 there is the invented zero this pass has removed on every other class.
-    if [ "$_gp_census" = ok ]; then
-        case "${_gp_cand:-}" in
-            ''|*[!0-9]*) : ;;
-            *) HAVE_GP_CAND=1; CAND_GP="$_gp_cand" ;;
-        esac
-    fi
+    # ⛔ THE COUNT IS A MEASUREMENT ONLY WHEN THE OWNER ACTUALLY ENUMERATED A STORE, and the two
+    # halves of that are SEPARATE facts — collapsing them into `census = ok` under-reported every
+    # healthy cell as `candidates_git_pack=?`. `census=unread` is not a failure: the owner returns at
+    # `KEEP reason=under-threshold` WITHOUT consulting the census, precisely so a busy box does not
+    # switch the class off — so on the common healthy repo `unread` is the normal, measured spelling.
+    # What licenses the count is `repos >= 1` (the owner increments it only after a repo's object store
+    # resolved, so a skipped/ambiguous repo counts nothing) TOGETHER with a census state in the
+    # measured allow-list. ⛔ AN ALLOW-LIST, NOT A DENY-LIST: `unreadable`/`library-missing`/
+    # `watchdog-invalid`/`dial-invalid`/`no-repos` — and any state a future owner adds — fall through
+    # to `?`, which under-reports rather than publishing the invented zero this pass has removed on
+    # every other class.
+    case "${_gp_census:-}" in
+        ok|unread)
+            # …and `repos` must be a whole number of at least one, `candidates` a whole number.
+            case "${_gp_repos:-}" in
+                ''|*[!0-9]*) : ;;
+                0*) : ;;
+                *) case "${_gp_cand:-}" in
+                       ''|*[!0-9]*) : ;;
+                       *) HAVE_GP_CAND=1; CAND_GP="$_gp_cand" ;;
+                   esac ;;
+            esac ;;
+    esac
     case "${_gp_tmp:-}" in ''|*[!0-9]*) : ;; *) HAVE_GP_TMP=1; TMP_REMOVED_GP="$_gp_tmp" ;; esac
     case "${_gp_repacked:-}" in ''|*[!0-9]*) : ;; *) HAVE_GP_REPACKED=1; REPACKED_GP="$_gp_repacked" ;; esac
     case "${_gp_kept:-}" in ''|*[!0-9]*) : ;; *) GP_KEPT="$_gp_kept" ;; esac
