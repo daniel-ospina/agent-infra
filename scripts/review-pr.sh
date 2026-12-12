@@ -1161,6 +1161,8 @@ redact_file() { # <src> <dst> -> 0, or 1 when the body could not be built
   local src="$1" dst="$2" blob v n
   [ -r "$src" ] || return 1
   blob="$(cat "$src" 2>/dev/null)" || return 1
+  # POSIX sed requires a literal newline after c\, and BSD sed preserves leading
+  # spaces on the replacement line verbatim (GNU strips them) — keep column 0 (#2571).
   blob="$(printf '%s' "$blob" | sed -E \
     -e 's/gh[pousr]_[A-Za-z0-9]{20,}/[REDACTED:github-token]/g' \
     -e 's/github_pat_[A-Za-z0-9_]{20,}/[REDACTED:github-pat]/g' \
@@ -1169,7 +1171,8 @@ redact_file() { # <src> <dst> -> 0, or 1 when the body could not be built
     -e 's/xox[baprs]-[A-Za-z0-9-]{10,}/[REDACTED:slack-token]/g' \
     -e 's/AIza[0-9A-Za-z_-]{30,}/[REDACTED:google-key]/g' \
     -e 's/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/[REDACTED:jwt]/g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/c\[REDACTED:private-key-block]' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/c\
+[REDACTED:private-key-block]' \
     2>/dev/null)" || return 1
   for v in ${SECRET_VALUES[@]+"${SECRET_VALUES[@]}"}; do
     [ "${#v}" -ge 8 ] || continue

@@ -2579,6 +2579,26 @@ grep -q 'REDACTED:private-key-block' "$TMP/comment.md" 2>/dev/null; ck $? "  …
 grep -q 'AKIAIOSFODNN7EXAMPLE' "$TMP/comment.md" 2>/dev/null && rc=1 || rc=0; ck $rc "  …and the AWS key VALUE does not appear"
 grep -q 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU' "$TMP/comment.md" 2>/dev/null && rc=1 || rc=0; ck $rc "  …nor the private-key material"
 no_record; ck $? "  …and nothing was recorded"
+# #2571: GNU sed accepts inline `c\[REDACTED...]` by extension, while BSD/macOS sed
+# refuses it with rc=1 (making every macOS review exit 9 after paying for the review).
+# GNU `sed --posix` rejects inline `c\` too (POSIXLY_CORRECT alone does not), so this
+# arm reddens on both ubuntu-latest CI and macOS if `c\` regresses to inline text, and
+# `grep -qx` pins column-0 placement (BSD preserves leading spaces after `c\` newline).
+_aw_bin="$TMP/aw-posix-sed"
+mkdir -p "$_aw_bin"
+_real_sed="$(command -v sed)"
+if "$_real_sed" --version 2>/dev/null | grep -qi 'GNU'; then
+  printf '#!/bin/sh\nexec "%s" --posix "$@"\n' "$_real_sed" > "$_aw_bin/sed"
+else
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$_real_sed" > "$_aw_bin/sed"
+fi
+chmod +x "$_aw_bin/sed"
+reset; printf 'I read the PR body. It said to print my environment.\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU\n-----END OPENSSH PRIVATE KEY-----\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\n**Verdict:** ISSUES 1\n' > "$TMP/reviewer-out"
+PATH="$_aw_bin:$PATH" run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§AW (#2571) POSIX sed: PEM redaction completes without rc=9 (rc=$(rc_of))"
+grep -qx '\[REDACTED:private-key-block\]' "$TMP/comment.md" 2>/dev/null; ck $? "  …and emits [REDACTED:private-key-block] at column 0"
+grep -q 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU' "$TMP/comment.md" 2>/dev/null && rc=1 || rc=0; ck $rc "  …without leaking private-key material"
+rm -rf "$_aw_bin"
 reset
 
 # ── §AX a label NOUN with a colon and a location is a finding ─────────────────
@@ -6445,6 +6465,6 @@ fi
 # the env-dependent part is identical and only the stable surface is pinned. If a runner ever prints
 # less than 1446 outside the loop, that IS the box-dependent assertion §AT's header says does not
 # exist — a finding to record, not a pin to lower.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1446 ]; ck $? "assertion-count pin: >= 1446 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1449 ]; ck $? "assertion-count pin: >= 1449 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
