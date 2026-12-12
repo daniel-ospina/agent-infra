@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-5.kbg-pl-619-1797084121-p3918236-cca920fb",
+  "_sha": "cbbc670dc8cebefb305deafff2deac633c020fca",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/pl-619.log"
+    },
+    {
+      "kind": "branch",
+      "value": "research/pl-619-tortoise-vs-static-docs"
+    },
+    {
+      "kind": "sha",
+      "value": "0f6dcec79eb676526d29e6916356fa88a7a529a0"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/pl-619"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1228,
+  "ended_at": 1797085349,
+  "exit_code": 0,
+  "heartbeat_at": 1797085349,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-pl-619-1797084121-p3918236-cca920fb",
+  "lease_until": 1797121949,
+  "pid": 3918236,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1797084121,
+  "state": "DONE",
+  "tag": "pl-619",
+  "worktree": "/home/cmux/worktrees/pl-619"
+}
