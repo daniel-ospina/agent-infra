@@ -225,6 +225,7 @@ emit() {
 # `git` itself rather than at a wrapper shell, so the bound's kill reaches the process it bounds.
 MAX_BEHIND="${CELL_PREFLIGHT_MAX_BEHIND:-50}"
 FETCH_BOUND="${CELL_PREFLIGHT_FETCH_BOUND:-12}"
+EAI_AGAIN_BACKOFF_S="${CELL_PREFLIGHT_EAI_AGAIN_BACKOFF_S:-3}"
 REPO_ARG=""
 
 # ⛔ WHICH CHECKOUT IS MEASURED IS THE CALLER'S TO NAME, NOT A GUESS (this change's review, P1-1).
@@ -398,6 +399,7 @@ case "$ATTEMPTS" in ''|*[!0-9]*) die_usage "--attempts must be a positive intege
 # failure #3932 exists to catch. Same doctrine as `--bound`/`--attempts`, and the same readable verdict.
 case "$MAX_BEHIND" in ''|*[!0-9]*) die_usage "CELL_PREFLIGHT_MAX_BEHIND must be a non-negative integer (read '$MAX_BEHIND')" ;; esac
 case "$FETCH_BOUND" in ''|*[!0-9]*) die_usage "CELL_PREFLIGHT_FETCH_BOUND must be a non-negative integer (read '$FETCH_BOUND')" ;; esac
+case "$EAI_AGAIN_BACKOFF_S" in ''|*[!0-9]*) die_usage "CELL_PREFLIGHT_EAI_AGAIN_BACKOFF_S must be a non-negative integer (read '$EAI_AGAIN_BACKOFF_S')" ;; esac
 
 HOST="${HOST:-$(hostname 2>/dev/null || echo '?')}"
 PI_VER="$(pi --version 2>/dev/null | tail -1)"
@@ -528,8 +530,58 @@ attempt() {
 #   * `no-answer` — the process RETURNED and did not answer — is the transient arm. It is sampled
 #     `--attempts` times and then WARNS; it never refuses, and it is the ONLY reason that does not.
 # The refusal is taken from the LAST attempt only: a fast failure after a hang is not a confirmation.
+# inspect_attempt_transport <out-file> -> sets A_NET_CLASS A_NET_CODE A_HYGIENE_STATE
+# Reads per-error `[http-pool-hygiene] transport-error class=dns|tls code=...` lines (emitted at
+# throw time, so visible on BOTH A_KILLED=0 and A_KILLED=1 when kill -9 skips exit footers) AND
+# the optional `[http-pool-hygiene] summary ...` footer. Never treats a recovered=1 summary as a
+# transport failure.
+inspect_attempt_transport() {
+  local f="$1" parsed
+  A_NET_CLASS=""; A_NET_CODE=""; A_HYGIENE_STATE="absent"
+  [ -r "$f" ] || return 0
+  parsed="$(awk '
+    /\[http-pool-hygiene\] transport-error / {
+      c=""; k=""
+      if (match($0, /class=(dns|tls)/)) { c = substr($0, RSTART+6, RLENGTH-6) }
+      if (match($0, /code=[A-Za-z0-9_]+/)) { k = substr($0, RSTART+5, RLENGTH-5) }
+      if (c != "") { err_cls = c; err_code = k; hyg = "active" }
+    }
+    /\[http-pool-hygiene\] summary / {
+      if (match($0, /status=[A-Za-z0-9_-]+/)) { s_stat = substr($0, RSTART+7, RLENGTH-7) }
+      if (match($0, /last_net_err=[A-Za-z0-9_:-]+/)) { s_err = substr($0, RSTART+13, RLENGTH-13) }
+      if (match($0, /recovered=[01]/)) { s_rec = substr($0, RSTART+10, RLENGTH-10) }
+      if (s_stat == "installed" || s_stat == "already-installed") hyg = "active"
+      else if (s_stat == "disabled") hyg = "disabled"
+      else if (s_stat == "undici-unresolved" || s_stat == "install-failed") hyg = "unresolved"
+    }
+    /\[http-pool-hygiene\] (installed|already-installed|first request intercepted)/ { if (hyg == "") hyg = "active" }
+    /\[http-pool-hygiene\] .*connection-pool hygiene disabled/ { hyg = "disabled" }
+    /\[http-pool-hygiene\] .*undici could not be resolved/ { hyg = "unresolved" }
+    /custom-provider-qwen/ { if (hyg == "" || hyg == "absent") hyg = "bypassed" }
+    END {
+      if (hyg == "") hyg = "absent"
+      out_cls = ""; out_code = ""
+      if (s_rec != "1") {
+        if (err_cls != "") { out_cls = err_cls; out_code = err_code }
+        else if (s_err ~ /^(dns|tls):/) {
+          split(s_err, parts, ":")
+          out_cls = parts[1]; out_code = parts[2]
+        }
+      }
+      printf "%s|%s|%s\n", out_cls, out_code, hyg
+    }
+  ' "$f" 2>/dev/null)"
+  IFS='|' read -r A_NET_CLASS A_NET_CODE A_HYGIENE_STATE <<<"$parsed"
+  [ -n "${A_HYGIENE_STATE:-}" ] || A_HYGIENE_STATE="absent"
+}
+
 attempts_used=0
 last=""
+net_fail_count=0
+last_net_class=""
+last_net_code=""
+any_hygiene_degraded=0
+degraded_hygiene_state=""
 # Set when a BRANCH checkout is over the threshold: the reading rides the `ok` line as `stale_base=1`
 # instead of being refused (the ROLE paragraph in the header).
 STALE_BRANCH=""
@@ -580,11 +632,35 @@ while [ "$n" -le "$ATTEMPTS" ]; do
     # second sample would spend the bound again for the same verdict.
     [ "$last" = "call-failed" ] && break
   else
-    # nothing answered: a hang at the bound is the deterministic shape, an exit is the transient one
+    # nothing answered: inspect transport lines on BOTH A_KILLED=0 and A_KILLED=1 (#2833 Track 2)
+    inspect_attempt_transport "$TMPD/out.$n"
+    if [ -n "$A_NET_CLASS" ]; then
+      net_fail_count=$(( net_fail_count + 1 ))
+      last_net_class="$A_NET_CLASS"
+      last_net_code="${A_NET_CODE:-unknown}"
+      if [ "$A_NET_CODE" = "EAI_AGAIN" ] && [ "$n" -lt "$ATTEMPTS" ] && [ "$EAI_AGAIN_BACKOFF_S" -gt 0 ]; then
+        sleep "$EAI_AGAIN_BACKOFF_S"
+      fi
+    elif [ "$A_HYGIENE_STATE" != "active" ]; then
+      any_hygiene_degraded=1
+      degraded_hygiene_state="$A_HYGIENE_STATE"
+    fi
     if [ "$A_KILLED" -eq 1 ]; then last=no-return; else last=no-answer; fi
   fi
   n=$(( n + 1 ))
 done
+
+# ⛔ UNANIMOUS DETERMINISTIC DNS/TLS FAILURE ACROSS ALL ATTEMPTS (#2833 Track 2):
+# A transient blip or mixed run (A3/A11) stays in the non-network arms below; ONLY when EVERY
+# attempt observed an unrecovered DNS or TLS transport-error does preflight refuse with
+# `why=box-network` (mapped to AGENT_NETWORK_REFUSED=87 by spawn-gate.sh).
+if [ "$attempts_used" -gt 0 ] && [ "$net_fail_count" -eq "$attempts_used" ] && [ "$last" != "call-failed" ] && [ "$last" != "exit-hang" ]; then
+  emit "refused why=box-network" \
+    "net_class=$last_net_class net_code=$last_net_code returned_ms=$A_WALL_MS rc=${A_RC:-?} attempts=$attempts_used bound=${BOUND}s bytes=$A_BYTES tail=$A_TAIL"
+  [ "$QUIET" = "1" ] || printf '%s\n' \
+    "[$PROG] unanimous deterministic box-network failure across all ${attempts_used} attempt(s) (class=$last_net_class code=$last_net_code) — refusing spawn (exit 3) so lanes do not burn slots on a box whose DNS/TLS cannot reach the provider. Run 'bash scripts/lib/cell-dns-diag.sh' on this box or yield work to a healthy peer." >&2
+  exit 3
+fi
 
 # Name the reading rather than the guess — and, for a hang, the TWO owners it does not separate.
 case "$last" in
@@ -607,5 +683,9 @@ case "$last" in
   *)
     emit "refused why=no-answer" \
       "returned_ms=$A_WALL_MS rc=${A_RC:-?} attempts=$attempts_used bound=${BOUND}s bytes=$A_BYTES tail=$A_TAIL"
+    if [ "$any_hygiene_degraded" = "1" ] && [ "$QUIET" != "1" ]; then
+      printf '%s\n' \
+        "[$PROG] WARN why=no-answer with http-pool-hygiene=${degraded_hygiene_state:-absent} — transport-error diagnostics were unavailable on this probe run; verify extensions/http-pool-hygiene is installed and enabled." >&2
+    fi
     exit 3 ;;
 esac
