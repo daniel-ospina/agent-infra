@@ -4803,14 +4803,35 @@ else
   echo "  ❌ prune_orphan_markers glob/sed mismatch: glob=[$_pm_glob] sed=[$_pm_sed]"
   FAIL=$((FAIL+1))
 fi
-case " $_pm_glob " in
-  *" transportrefund "*)
-    echo "  ok transportrefund is registered in BOTH prune_orphan_markers glob and sed -En"
-    PASS=$((PASS+1)) ;;
-  *)
-    echo "  ❌ transportrefund missing from prune_orphan_markers"
-    FAIL=$((FAIL+1)) ;;
-esac
+for _pm_key in transportrefund revbail revtransportrefund; do
+  case " $_pm_glob " in
+    *" $_pm_key "*)
+      echo "  ok $_pm_key is registered in BOTH prune_orphan_markers glob and sed -En"
+      PASS=$((PASS+1)) ;;
+    *)
+      echo "  ❌ $_pm_key missing from prune_orphan_markers"
+      FAIL=$((FAIL+1)) ;;
+  esac
+done
+
+# ── #4416: cross-site sweep parity for revbail & revtransportrefund ──────────────────────────────
+echo
+echo "=== cross-site sweep parity for revbail & revtransportrefund (#4416) ==="
+for _sw_pair in \
+  "orch-loop.sh:$ORCH" \
+  "merge-one.sh:$(dirname "$ORCH")/merge-one.sh" \
+  "cloud-cell-doctor.sh:$(dirname "$ORCH")/cloud-cell-doctor.sh"; do
+  _sw_name="${_sw_pair%%:*}"; _sw_path="${_sw_pair#*:}"
+  for _sw_key in revbail revtransportrefund; do
+    if grep -qE "rm -f.*${_sw_key}-" "$_sw_path"; then
+      echo "  ok $_sw_name sweeps ${_sw_key}-*"
+      PASS=$((PASS+1))
+    else
+      echo "  ❌ $_sw_name missing sweep for ${_sw_key}-*"
+      FAIL=$((FAIL+1))
+    fi
+  done
+done
 
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
