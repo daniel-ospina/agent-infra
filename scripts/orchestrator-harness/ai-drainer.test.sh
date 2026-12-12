@@ -2323,6 +2323,19 @@ check "(u1) a MALFORMED header ('[Service] trailing-garbage') opens NO section �
   "user=$(_gu "$(printf '[Service] trailing-garbage\nUser=cmux\n')") kill=$(_gk "$(printf '[Service]junk\nKillMode=process\n')")"
 check "(u1) …while trailing WHITESPACE after a header is legal systemd, so that section IS entered" \
   '[ "$(_gu "$(printf "[Service]   \nUser=cmux\n")")" = "ok:cmux" ]'
+# ⛔ …AND INDENTATION IS NOT AN EXEMPTION, which is the same defect one spelling over (round-2 review,
+# MEASURED with `systemd-analyze verify`: two spaces or a TAB before a malformed header is still
+# "Invalid section header" and the unit still fails to load, while two spaces before a WELL-FORMED header
+# is accepted). systemd strips each physical line before it looks at the bracket, and the library's own
+# normaliser strips indentation too — so a header test on the RAW line let the indented case through and
+# the strip then made it look like a valid `[Service]`, restoring the rc 0 "clean" over a dead unit.
+check "(u1) an INDENTED malformed header opens NO section either (systemd strips the line first, so indentation is not an exemption)" \
+  '[ "$(_gu "$(printf "  [Service] trailing-garbage\\nUser=cmux\\n")")" = "unset" ] && [ "$(_gk "$(printf "\\t[Service]junk\\nKillMode=process\\n")")" = "unset" ]' \
+  "spaces=$(_gu "$(printf '  [Service] trailing-garbage\nUser=cmux\n')") tab=$(_gk "$(printf '\t[Service]junk\nKillMode=process\n')")"
+check "(u1) …while an INDENTED well-formed header still enters its section (indentation alone is legal — this arm catches an over-correction)" \
+  '[ "$(_gu "$(printf "  [Service]\\nUser=cmux\\n")")" = "ok:cmux" ]'
+check "(u1) …and an INLINE COMMENT after a header is not one systemd accepts, so it opens nothing (systemd.syntax(7): a comment is a line of its own)" \
+  '[ "$(_gk "$(printf "  [Service]  # x\\nKillMode=process\\n")")" = "unset" ]'
 check "(u1) a quoted value is opaque too" \
   '[ "$(_gu "$(printf "[Service]\nUser=\"cmux\"\n")")" = "opaque:\"cmux\"" ]'
 # ⛔ AND THE ROOT TOKENS all have to survive to the caller, because deciding whether an `ok:` value IS

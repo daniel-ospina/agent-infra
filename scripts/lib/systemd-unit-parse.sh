@@ -117,11 +117,19 @@ normalize_unit_lines() {
                 held = 0
             }
             if ($0 ~ /\\$/) { pending = substr($0, 1, length($0) - 1); held = 1; next }
-            # a `[`-line that is not exactly `[<name>]` (trailing whitespace ignored) opens NO section:
-            # systemd rejects the whole unit, so no reader may honour a directive under it. See the
-            # MALFORMED HEADER block above this function.
-            if ($0 ~ /^\[/) {
+            # a `[`-line that is not exactly `[<name>]` opens NO section: systemd rejects the whole unit,
+            # so no reader may honour a directive under it. See the MALFORMED HEADER block above.
+            # ⛔ LEADING WHITESPACE IS STRIPPED HERE, NOT LATER. systemd strstrips each physical line
+            # BEFORE its bracket test (measured: two leading spaces plus a malformed header is still
+            # "Invalid section header", while two spaces plus a well-formed one is accepted), and the sed
+            # below this awk strips indentation too — so testing the RAW line let an INDENTED malformed
+            # header escape the rewrite and then be absorbed into a valid-looking [Service] by that same
+            # sed. That was the round-1 defect one spelling over: --status still answered rc 0 "clean"
+            # over a unit systemd-analyze rejects, and indenting headers for readability (legal when the
+            # header is well formed) is enough to reach it.
+            if ($0 ~ /^[ \t]*\[/) {
                 hdr = $0
+                sub(/^[ \t]+/, "", hdr)
                 sub(/[ \t]+$/, "", hdr)
                 if (hdr !~ /^\[[^]]*\]$/) { print "[]"; next }
             }
