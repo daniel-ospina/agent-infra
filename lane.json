@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1797076655,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-331-1797076655-p3705228-dfe1588d",
+  "lease_until": 1797113255,
+  "pid": 3705228,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1797076655,
+  "state": "RUNNING",
+  "tag": "prfix-331",
+  "worktree": "/home/cmux/worktrees/prfix-331"
+}
