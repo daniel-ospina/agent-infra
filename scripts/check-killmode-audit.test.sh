@@ -74,8 +74,13 @@ run_audit() { # run_audit <root> -> sets OUT / RC
 printf '── the SHIPPED tree ──\n'
 run_audit "$ROOT"
 ck_rc 0 "$RC" "the real tree passes the audit (templates/systemd + templates/launchd)"
-ck "$(has "$OUT" '12 unit(s) + 19 plist(s) audited' && echo 0 || echo 1)" \
-   "…and it states the population it read (12 units, 19 plists)"
+# ⛔ THE POPULATION GROWS WITH EVERY SHIPPED UNIT, AND THAT IS THE POINT OF THE COUNT (agent-infra#4428):
+# `templates/systemd/eldato-runner-orphans.service` landed (the periodic runner-orphan reaper) on top
+# of #3372's 13 units, so 13 units became 14. A stale constant here reddens on a HEALTHY tree, and the
+# temptation when that happens is to "fix" it by deleting the assertion — which would remove the only
+# reading that catches a unit that is shipped and never audited. Bump the number, never the assertion.
+ck "$(has "$OUT" '14 unit(s) + 19 plist(s) audited' && echo 0 || echo 1)" \
+   "…and it states the population it read (14 units, 19 plists)"
 ck "$(has "$OUT" 'macOS is already correct' && echo 0 || echo 1)" \
    "…and it says macOS is correct rather than silently skipping it"
 # `--verbose` must name each justified unit AND both markers, so an operator can read the recorded
@@ -87,6 +92,17 @@ ck "$(has "$OUT" 'eldato-orchestrator.service: KillMode=process JUSTIFIED + CONT
    "…--verbose names each justified unit"
 ck "$(has "$OUT" 'KILLMODE-PROCESS-JUSTIFIED(#2402)' && echo 0 || echo 1)" \
    "…and prints the marker lines, so the recorded reason is readable without opening the template"
+# ⛔ THE #4454 UNIT IS THE ONE THIS AUDIT COULD NOT SEE, so its presence is asserted BY NAME rather than
+# trusted to a population count. `eldato-ai-drainer.service` is `Type=oneshot` and backgrounds detached
+# lanes: without `KillMode=process` systemd collects them the moment the tick exits, and every lane died
+# at exit 143 after 1-3 turns, 24/7. A count-based assertion (`13 units`) would have stayed green through
+# exactly this defect — the unit existed and passed the audit because it carried NO directive at all.
+ck "$(has "$OUT" 'eldato-ai-drainer.service: KillMode=process JUSTIFIED + CONTAINED' && echo 0 || echo 1)" \
+   "…and the #4454 drainer tick is audited BY NAME (a population count would not have caught it)"
+# …and the INSTALLER that renders the unit is in the renderer arm, for the same reason one layer over:
+# the template is only half of the contract, and the refusal path that guards it must carry the markers.
+ck "$(has "$OUT" 'install-drainer-timer.sh: renders KillMode=process — JUSTIFIED + CONTAINED' && echo 0 || echo 1)" \
+   "…and the installer that renders that unit is audited as a renderer (its refusal carries both markers)"
 
 printf '\n── arm 1: a unit with no KillMode= (the DEFAULT, control-group) ──\n'
 R="$T/a1"; mkroot "$R"; unit "$R" a.service "Restart=always"
