@@ -792,6 +792,20 @@ export const STALL_TERM_REGISTRY: readonly StallTerm[] = [
     guardedBy: NONE,
     note: "the pass wall-clock budget: classification stops and DEFERS the remainder rather than holding the host it exists to unload",
   },
+  // — reap axis: the LANE test-DB container reaper (scripts/orchestrator-harness/lane-container-reap.sh,
+  //   #4435). Its `ci` population is proved gone by monotonic `Runner.Worker` causality — a container
+  //   created before EVERY live worker started cannot be in use by one — and the margin below is the
+  //   clock slack that comparison allows. It is a real liveness bound (it decides whether a 2 GB
+  //   container is deleted), so a second, silent copy of it would be a second deletion policy.
+  {
+    name: "REAP_CI_CLOCK_MARGIN_S",
+    owners: ["scripts/orchestrator-harness/lane-container-reap.sh"],
+    value: "${REAP_CI_CLOCK_MARGIN_S:-60}",
+    axis: "reap",
+    guardedBy:
+      "scripts/orchestrator-harness/lane-container-reap.test.sh — CI worker clock-margin boundary assertions (created == oldest_worker_start - margin still KEEPS; one second earlier reaps), plus the octal-looking `08` arm that proves the arithmetic is decimal",
+    note: "#4435 — seconds of slack between a `Runner.Worker` START (derived from `ps etime=`) and a CI container's `{{.Created}}` when deciding the container has no owner. One declaration, no overrides: the margin is used through `$(( oldest - 10#$REAP_CI_CLOCK_MARGIN_S ))` and validated as an integer at startup, because a non-numeric value would error in bash arithmetic and an errored `[ -lt ]` is FALSE — i.e. it would fail OPEN and delete a container a live worker owns. Both reads are separated by a docker call and a ps call, which is why an exact comparison is not available.",
+  },
   {
     name: "REAP_ORPHAN_LOCK_STALE_SECONDS",
     owners: ["scripts/pi-reap-orphans.sh"],
@@ -903,7 +917,8 @@ export const STALL_TERM_REGISTRY: readonly StallTerm[] = [
   // introduction rather than after the first incident.
   {
     name: "CLAIM_SNAPSHOT_MAX_AGE",
-    owners: ["scripts/orchestrator-harness/claims.sh"],
+    owners: ["scripts/orchestrator-harness/claims.sh",
+             "scripts/orchestrator-harness/lane-container-reap.sh"],
     value: '"${CLAIM_SNAPSHOT_MAX_AGE:-900}"',
     axis: "hygiene",
     guardedBy:
@@ -1691,6 +1706,23 @@ export const STALL_TERM_REGISTRY: readonly StallTerm[] = [
     guardedBy:
       "scripts/orchestrator-harness/orphaned-harness.test.sh — OH1/OH2 (a dead harness lane PAST the floor is named with its PR; a live one is not), OH8 (a just-spawned session with no `pi` descendant YET is NOT named — the too-young direction, which NOTHING drove before: `NEW` was computed and documented 'must NOT be named' from the day the suite landed, so a floor lowered to 0 stayed GREEN), and OH9 (a session armed at `NOW - 300` is NOT named, so any floor lowered to five minutes or less is caught — because the comparison is `-ge`, a 300 s floor names it and OH9 reds; the report reads its own clock at read time, so what it sees is `300 + elapsed` and a 301 s floor reds OH9 as soon as one second has elapsed rather than leaving it reliably green). What the three cases do NOT pin is the exact `600`: OH8 and OH1 bracket it by a factor of 200 and OH9 pins only its magnitude, so the exact value is pinned by `value` above, in the `MIN_AGE` row's precedent, and NOT by a boundary case — the report reads the wall clock, so a fixture 599 s old is 600 s old one second later and cannot pin an integer boundary without making the suite flaky. The two MUTANTS: M1 deletes the `dead && age >= floor` clause and turns OH1 RED; M3 replaces the floor OPERAND with a literal past every fixture and turns OH1 RED with the clause intact — i.e. M3 pins the COMPARISON, not the default's value, and is not a `Constant Replacement` mutant.",
     note: "the orphan REPORT's AGE FLOOR: a harness session whose panes hold NO live `pi` descendant is 'dead', and naming requires BOTH that AND age >= the floor. A worker that has just been spawned holds no `pi` YET, so without this floor a lane would be reported as an orphan during its LAUNCH window — from spawn until the agent exists, which is short but is not the floor's business — and the report would be unreadable exactly when an operator is hunting the real ones. The 600 s is a GRACE, not the length of that exposure: a lane that HOLDS a live `pi` is never named at any age (OH2's 1000 s-old live session is not named), so the coverage the floor actually adds past the launch window is a session whose agent has already exited — genuinely dead, merely between incarnations. It decides REPORTABILITY only, and the script is READ-ONLY (`orphaned-harness.sh` stops nothing, kills nothing, deletes nothing). ⚠️ NO ACTUATOR CONSUMES THIS FLOOR TODAY, stated so the row does not read as remediated: `scripts/orphan-reap.py` reaps a different class (ppid-1 test/tooling orphans) and its gate 2 lists `tmux` among the KEEP-HUMAN ancestors, so it refuses a dead `merge-*` session outright and never touches the unit surface at all, and nothing else reads this report's output. A 0 here therefore names a freshly-spawned lane during its launch window; it does not cause any reaping. Caught by the reverse scan by SHAPE (`_AGE_S`) — the name carries no family token. The age is the session's own `session_created` delta, so an UNREADABLE age is 'cannot tell' and is never named — the absence of a reading is not a verdict.",
+  },
+  // — kill axis: the remote-dispatch receiver's operator-supplied backstop (#4391). The
+  //   reverse scan caught it the day the receiver landed on main (agent-infra CI `verify`:
+  //   `cell-dispatch-recv.sh: BACKSTOP_S … not in the registry and is not exempt`).
+  //   REGISTERED rather than exempted: it IS a liveness bound — the receiver kills a dispatch
+  //   whose worker has not finished inside it — so exempting it would be the silent escape the
+  //   registry exists to prevent. It is the same SHAPE as `IDLE_S` / `CR_MIN_AGE` above: an
+  //   empty initialiser plus a CLI seam, which is why the initialiser is `value` and the seam is
+  //   an `override`.
+  {
+    name: "BACKSTOP_S",
+    owners: ["scripts/orchestrator-harness/cell-dispatch-recv.sh"],
+    value: 'BACKSTOP_S=""',
+    overrides: ['BACKSTOP_S="${2:-}"', 'BACKSTOP_S="$M_BACKSTOP"'],
+    axis: "kill",
+    guardedBy: NONE,
+    note: "the receiver's backstop in SECONDS: `--backstop-s` sets it (the second declaration). ⛔ AN UNSET VALUE IS NOT UNBOUNDED (corrected in review cycle 21): the receiver then emits `s:backstop_s` with an empty value and supplies no backstop of its OWN, but the LAUNCHER applies `LANE_BACKSTOP_S` — `nonblocking-dispatch.sh` resolves `T=\"${LANE_BACKSTOP_S:-}\"` when no timeout was given and refuses (78) if the box cannot resolve it — and that symbol is registered in this file as `${LANE_BACKSTOP_S:-36000}`. So an unset `--backstop-s` silently substitutes the 10-hour lane backstop, which is why this row must not be read as 'no bound'. Recorded with the initialiser as `value` for the same reason `IDLE_S` is: `-n` has to distinguish unset-by-any-seam from explicitly-empty. The bound itself is enforced where it is USED (a non-integer or < 1 is refused at load, exit 2 — `_valid_uint`), so `guardedBy: NONE` is not a gap: no suite pins the exact integer, because there is no shipped default to pin. Owner: agent-infra#4391; registered here by agent-infra#4408 (which could not land while this reverse violation reddened `verify` on every PR).",
   },
 ];
 
