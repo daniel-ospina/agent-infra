@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4454.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4454-drainer-killmode-and-ownership"
+    },
+    {
+      "kind": "sha",
+      "value": "003161d0fa7781e720a65fc6999ef7d8d94189cc"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/fix-4454"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 9012,
+  "ended_at": 1797083544,
+  "exit_code": 0,
+  "heartbeat_at": 1797083544,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-4454-1797074532-p769585-f39a44be",
+  "lease_until": 1797120144,
+  "pid": 769585,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797074532,
+  "state": "DONE",
+  "tag": "fix-4454",
+  "worktree": "/home/cmux/worktrees/fix-4454"
+}
