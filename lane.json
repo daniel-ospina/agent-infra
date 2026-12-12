@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "exit_code": null,
+  "heartbeat_at": 1797081374,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-feat-15910-base-1797081374-p1736595-f95f6f2d",
+  "lease_until": 1797089174,
+  "pid": 1736595,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797081374,
+  "state": "RUNNING",
+  "tag": "feat-15910-base",
+  "worktree": "/home/cmux/tortoise/.worktrees/feat-15910-base"
+}
