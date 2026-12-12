@@ -64,7 +64,9 @@ cp "$REPO/templates/launchd/"*.plist "$FROOT/templates/launchd/" 2>/dev/null
 # over a log that arm could not write: an assertion that could not fail under any mutation of the code
 # it claimed to pin. With the stub present the arm runs, and T12's assertions are about the ARTIFACT.
 for f in install-harness-apply-timer.sh install-disk-reaper-timer.sh install-runner-autoscale-timer.sh \
-         install-conflict-rebase-timer.sh install-cell-timers.sh cell-self-pin.sh install-launchd.sh; do
+         install-runner-orphan-reaper.sh \
+         install-conflict-rebase-timer.sh install-cell-timers.sh cell-self-pin.sh install-launchd.sh \
+         install-lane-container-reap-timer.sh; do
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s $*" >>"$FX_INSTALL_LOG"\nexit 0\n' "$f" >"$FROOT/scripts/$f"
 done
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "install-drainer-timer.sh $*" >>"$FX_INSTALL_LOG"\nexit 0\n' \
@@ -94,6 +96,10 @@ f="$FIXTURE_UNITS/$scope/$unit"
 sed -n "s/^$prop=//p" "$f" | head -1
 FAKE
 chmod +x "$BIN/systemctl"
+# The container runtime the lane-container-reap row gates on (#3372). A stub, because the grid only
+# asks whether the binary EXISTS; nothing runs it.
+printf '#!/usr/bin/env bash\nexit 0\n' >"$BIN/docker"; chmod +x "$BIN/docker"
+
 cat >"$BIN/launchctl" <<'FAKE'
 #!/usr/bin/env bash
 # `print` must answer the RUN COUNTER, not just "loaded": the grid reads `runs = N` to decide
@@ -208,7 +214,7 @@ arm_mac() {
     # carry one — in the state dir the INSTALLED plist declares, which retarget_log cannot know.
     mkdir -p "$FX/mac-cr-state"
     date +%s >"$FX/mac-cr-state/timer.beat"
-    for sub in harness-apply reaper runner-autoscale conflict-rebase; do
+    for sub in harness-apply reaper runner-autoscale conflict-rebase container-reap; do
         for f in "$REPO/templates/launchd/$sub"/*.plist; do
             [ -f "$f" ] || continue
             base="$(basename "$f" .plist)"
@@ -275,7 +281,7 @@ printf 'import sys\nprint("SCHEDULE VERIFIED - 1 job(s) live on this machine")\n
     >"$FHOME/.pi/agent/scripts/fleet-schedule.py"
 
 RUN() { # run the launcher with the fixture environment
-    OUT="$(env -u O -u INFRA_ROOT \
+    OUT="$(env -u O -u INFRA_ROOT -u DOCKER_BIN \
         HOME="$FHOME" \
         CELL_HOME="$FHOME" \
         INFRA_ROOT="$FROOT" \
@@ -287,6 +293,7 @@ RUN() { # run the launcher with the fixture environment
         ACTIVATE_LAUNCHD_TEMPLATES_DIR="$FROOT/templates/launchd" \
         ${PLATFORM_SEAM:+ELDATO_PLATFORM="$PLATFORM_SEAM"} \
         ${SKIP_SEAM:+ACTIVATE_SKIP_INSTALL=1} \
+        DOCKER_BIN="$BIN/docker" \
         ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"} \
         bash "$ACT" "$@" 2>&1)"
     RC=$?
@@ -600,6 +607,15 @@ assert_eq "$(row_field "$OUT" 'eldato-disk-reaper-cache' 3)" 'OK' \
     "T1 the cache row is graded on its own timer, not skipped"
 assert_contains "$(row_field "$OUT" 'eldato-disk-reaper-cache' 4)" 'cadence allows 2400s' \
     "T1 and it is graded on ITS OWN 2400s cadence (row_meta), never the 3600s default fallback (#4250)"
+# ⛔ THE RUNNER-ORPHAN REAPER SHIPPED AS AN `optional` ROW (#4428), and the two things that can go wrong
+# with a THIRD `row_meta` field are both observable on the row itself: (a) the class, because `optional`
+# is what stops the launcher arming it, and (b) the CADENCE, because the ref is the third pipe-separated
+# field and a two-field split leaves `1200|#4428` glued to the bound — a LATE that can never fire. Both
+# are read by FIELD (the TSV contract), so reverting either declaration reddens here.
+assert_eq "$(row_field "$OUT" 'eldato-runner-orphans' 2)" 'optional' \
+    "T1 the runner-orphan reaper is an OPTIONAL row (arming it is the dated decision on #4428)"
+assert_contains "$(row_field "$OUT" 'eldato-runner-orphans' 4)" 'cadence allows 1200s' \
+    "T1 and its 5-minute cadence bound survives the third row_meta field (the ref is split OFF, not glued to)"
 
 # ── T2: NON-VACUITY — remove one unit and --check must name it and exit non-zero ──────────────
 rm -f "$FX/units/system/eldato-harness-apply.timer" "$FX/units/system/eldato-harness-apply.service"
@@ -648,6 +664,8 @@ assert_contains "$INSTALLS" 'install-conflict-rebase-timer.sh' "T5 the conflict-
 assert_contains "$INSTALLS" 'install-cell-timers.sh' "T5 the cell-timers installer ran (watchdog + reminder)"
 assert_contains "$INSTALLS" 'install-drainer-timer.sh' "T5 the ai-drainer installer ran"
 assert_absent   "$INSTALLS" 'install-runner-autoscale-timer.sh' "T5 an OPTIONAL row is NEVER armed by the launcher (#2403 is a dated owner step)"
+assert_absent   "$INSTALLS" 'install-runner-orphan-reaper.sh' "T5 the second optional row is NEVER armed by the launcher either (#4428 is a dated owner step)"
+assert_contains "$INSTALLS" 'install-lane-container-reap-timer.sh' "T5 the lane-container-reap installer ran (the capability #3372 found unscheduled)"
 assert_absent   "$INSTALLS" 'cell-self-pin.sh' "T5 the exclusive pin-actor row is never installed by the launcher"
 
 # ── T6: --install VERIFIES after arming and still exits non-zero when a row did not come up ──
@@ -1282,6 +1300,32 @@ assert_contains "$OUT" 'declares no O=' "T34 and so is the fallback state direct
 arm_all
 RUN --check
 assert_eq "$RC" 0 "T34 and the fixture is restored healthy for anything after this case"
+
+# ── T35: the lane-container-reap row is ARMED on a Docker box and SKIPPED (not red) without it ──
+# #3372's whole point is that this capability was written, tested and never scheduled. Two halves must
+# hold, and each is a different defect if it breaks:
+#   (a) with a runtime present the row is a `must` row the launcher really arms — a MISSING/UNKNOWN
+#       here is the unscheduled-enforcer bug returning, and a DECLARATION ERROR is what an unmapped
+#       timer prints (the #4250 shape);
+#   (b) with NO runtime the row must be SKIPPED and the run must stay rc 0 — a `must` row that can
+#       never be satisfied on such a box turns every Mac without Docker red, which is how a real
+#       finding gets ignored.
+PLATFORM_SEAM="" SKIP_SEAM=""; EXTRA_ENV=()
+arm_all
+RUN --check --tsv
+assert_eq "$(row_field "$OUT" 'eldato-lane-container-reap' 3)" 'OK' "T35 with docker present the lane-container-reap row is OK, not UNKNOWN/MISSING"
+EXTRA_ENV=(DOCKER_BIN=/nonexistent/docker)
+: >"$FX/install.log"
+RUN --check --tsv
+assert_eq "$RC" 0 "T35 --check on a box WITHOUT docker still exits 0 (a non-applicable capability is not a failure)"
+assert_eq "$(row_field "$OUT" 'eldato-lane-container-reap' 3)" 'SKIPPED' "T35 …and the row says SKIPPED, which is why"
+assert_absent "$(cat "$FX/install.log" 2>/dev/null || true)" 'install-lane-container-reap-timer.sh' "T35 the grid never arms it as a side effect"
+RUN --install
+assert_absent "$(cat "$FX/install.log" 2>/dev/null || true)" 'install-lane-container-reap-timer.sh' "T35 --install does not arm a unit that can only fail on this box"
+EXTRA_ENV=()
+arm_all
+RUN --check
+assert_eq "$RC" 0 "T35 the fixture is restored healthy for anything after this case"
 
 echo "activate-harness.test.sh — passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

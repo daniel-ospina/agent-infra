@@ -32,7 +32,10 @@ import {
   KEEPALIVE_MAX_ENV,
   createHygienicDispatcher,
   createResilientFetch,
+  collectErrorCodes,
+  classifyNonConnectionTransportError,
   findPiPackageRoot,
+  formatSummaryLine,
   installResilientFetch,
   isConnectionClassError,
   isConnectionClassMessage,
@@ -864,6 +867,171 @@ console.log("\n── Part 5: undici resolver ──");
     }
   } else {
     skipped("P5.4/P5.5/P5.6 real pi resolution", "no pi install on this machine");
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+console.log("\n── Part 6: #2833 Track 2 transport observability, AggregateError & summary ──");
+{
+  // P6.1-P6.5: Node 20+ dual-stack AggregateError in cause.errors[]
+  const dnsAgg = Object.assign(new TypeError("fetch failed"), {
+    cause: new AggregateError(
+      [
+        Object.assign(new Error("getaddrinfo ENOTFOUND api.deepseek.com"), { code: "ENOTFOUND" }),
+        Object.assign(new Error("getaddrinfo EAI_AGAIN api.deepseek.com"), { code: "EAI_AGAIN" }),
+      ],
+      "dual-stack DNS failed",
+    ),
+  });
+  eq("P6.1 collectErrorCodes extracts codes from cause.errors[]", collectErrorCodes(dnsAgg).join(","), "ENOTFOUND,EAI_AGAIN");
+  eq("P6.2 AggregateError DNS failure is NOT connection-class (closes P1.34 leak)", isConnectionClassError(dnsAgg), false);
+  const dnsCls = classifyNonConnectionTransportError(dnsAgg);
+  eq("P6.3 AggregateError DNS classified as dns:ENOTFOUND", `${dnsCls?.cls}:${dnsCls?.code}`, "dns:ENOTFOUND");
+
+  const tlsAgg = Object.assign(new TypeError("fetch failed"), {
+    cause: new AggregateError(
+      [Object.assign(new Error("self signed"), { code: "DEPTH_ZERO_SELF_SIGNED_CERT" })],
+      "TLS failed",
+    ),
+  });
+  eq("P6.4 AggregateError TLS failure is NOT connection-class", isConnectionClassError(tlsAgg), false);
+  const tlsCls = classifyNonConnectionTransportError(tlsAgg);
+  eq("P6.5 AggregateError TLS classified as tls:DEPTH_ZERO_SELF_SIGNED_CERT", `${tlsCls?.cls}:${tlsCls?.code}`, "tls:DEPTH_ZERO_SELF_SIGNED_CERT");
+
+  const connAgg = Object.assign(new TypeError("fetch failed"), {
+    cause: new AggregateError(
+      [Object.assign(new Error("reset"), { code: "ECONNRESET" })],
+      "socket reset",
+    ),
+  });
+  eq("P6.6 AggregateError ECONNRESET IS still connection-class", isConnectionClassError(connAgg), true);
+
+  // Cycle safety
+  const cyclic = { code: "EAI_AGAIN" };
+  cyclic.cause = cyclic;
+  eq("P6.7 collectErrorCodes is cycle-safe", collectErrorCodes(cyclic).join(","), "EAI_AGAIN");
+
+  // P6.8-P6.13: Observability-only DNS/TLS logging with ZERO retry and ZERO pool rotation
+  const logs = [];
+  let calls = 0;
+  const fakeUndici = {
+    EnvHttpProxyAgent: FakeAgent,
+    Agent: FakeAgent,
+    Pool: FakePool,
+    Client: FakeClient,
+    fetch: async () => {
+      calls++;
+      throw dnsAgg;
+    },
+  };
+  const w = createResilientFetch({
+    fetchImpl: fakeUndici.fetch,
+    undici: fakeUndici,
+    options: { keepAliveMaxTimeout: 30_000 },
+    retryHosts: new Set(["api.deepseek.com"]),
+    log: (m) => logs.push(String(m)),
+  });
+  let threw = false;
+  try {
+    await w.fetch("https://api.deepseek.com/v1/chat/completions", { method: "POST", body: "{}" });
+  } catch {
+    threw = true;
+  }
+  eq("P6.8 DNS error propagates", threw, true);
+  eq("P6.9 DNS error performs ZERO fetch retry", calls, 1);
+  eq("P6.10 DNS error performs ZERO pool rotation", w.snapshot().rotations, 0);
+  eq("P6.11 DNS error increments dnsErrors & sets lastNetErr", `${w.snapshot().dnsErrors}/${w.snapshot().lastNetErr}/${w.snapshot().recovered}`, "1/dns:ENOTFOUND/false");
+  check("P6.12 DNS observability line emitted with class=dns code=ENOTFOUND host=api.deepseek.com (not retried)",
+    logs.some((l) => l.includes("[http-pool-hygiene] transport-error class=dns code=ENOTFOUND host=api.deepseek.com (not retried)")),
+    logs.join(" | "));
+  eq("P6.13 formatSummaryLine matches Bash parser contract",
+    formatSummaryLine("installed", w.snapshot()),
+    "[http-pool-hygiene] summary status=installed intercepted=1 rotations=0 dns_errors=1 tls_errors=0 last_net_err=dns:ENOTFOUND recovered=0");
+
+  // P6.13b: Non-provider sidecar DNS error must NOT poison provider dnsErrors/lastNetErr/logs
+  const sidecarLogs = [];
+  const fakeSidecarUndici = {
+    EnvHttpProxyAgent: FakeAgent,
+    Agent: FakeAgent,
+    Pool: FakePool,
+    Client: FakeClient,
+    fetch: async () => { throw dnsAgg; },
+  };
+  const wSidecar = createResilientFetch({
+    fetchImpl: fakeSidecarUndici.fetch,
+    undici: fakeSidecarUndici,
+    options: { keepAliveMaxTimeout: 30_000 },
+    retryHosts: new Set(["api.deepseek.com"]),
+    log: (m) => sidecarLogs.push(String(m)),
+  });
+  try { await wSidecar.fetch("http://sidecar.invalid/capture", { method: "POST", body: "{}" }); } catch {}
+  eq("P6.13b non-provider sidecar DNS error does NOT poison provider dnsErrors/lastNetErr",
+    `${wSidecar.snapshot().dnsErrors}/${wSidecar.snapshot().lastNetErr}`, "0/null");
+  eq("P6.13c non-provider sidecar DNS error emits zero [http-pool-hygiene] transport-error lines",
+    sidecarLogs.filter((l) => l.includes("transport-error")).length, 0);
+
+  // P6.14-P6.18: Provider-scoped lastFetchErrorClass suppresses DNS/TLS message_end flush,
+  // preserves mid-stream flush (P1.3), prevents non-provider fetch clobbering, and emits once-latched summary
+  if (typeof stripTypeScriptTypes === "function") {
+    const extMod = await import(`./index.ts?t6=${Date.now()}`);
+    const prevFetch6 = globalThis.fetch;
+    const prevExitListeners = process.listenerCount("exit");
+    try {
+      extMod.__resetHygieneForTests();
+      const handlers = {};
+      const piStub = { on: (ev, fn) => { handlers[ev] = fn; } };
+      const extLogs = [];
+      let mode = "dns";
+      const fakeUndici6 = {
+        EnvHttpProxyAgent: FakeAgent,
+        Agent: FakeAgent,
+        Pool: FakePool,
+        Client: FakeClient,
+        fetch: async (url) => {
+          if (String(url).includes("localhost")) return { ok: true, status: 200 };
+          if (mode === "dns") throw dnsAgg;
+          return { ok: true, status: 200 };
+        },
+      };
+      await extMod.runExtension(piStub, {
+        resolveUndici: () => ({ undici: fakeUndici6, path: "fake", source: "test" }),
+        readSettings: () => null,
+        readModels: () => ({ providers: { deepseek: { baseUrl: "https://api.deepseek.com/v1" } } }),
+        log: (m) => extLogs.push(String(m)),
+        warn: (m) => extLogs.push(String(m)),
+        env: {},
+      });
+      eq("P6.14 process exit listener attached while session active", process.listenerCount("exit"), prevExitListeners + 1);
+      // 1) Provider DNS error + concurrent non-provider fetch (tortoise-capture) must NOT clobber lastFetchErrorClass
+      try { await globalThis.fetch("https://api.deepseek.com/v1/chat", { method: "POST", body: "{}" }); } catch {}
+      await globalThis.fetch("http://localhost:9999/capture", { method: "POST", body: "{}" });
+      const rotBeforeDnsMsg = extMod.getHygieneHandle().wrapper.snapshot().rotations;
+      handlers.message_end?.({ message: { role: "assistant", stopReason: "error", errorMessage: "Connection error." } });
+      eq("P6.15 message_end suppresses redundant pool flush after provider DNS error (even with non-provider fetch in between)",
+        extMod.getHygieneHandle().wrapper.snapshot().rotations, rotBeforeDnsMsg);
+      // 2) Provider fetch succeeds, then mid-stream 'terminated' -> MUST still flush (P1.3 preserved)
+      mode = "ok";
+      await globalThis.fetch("https://api.deepseek.com/v1/chat", { method: "POST", body: "{}" });
+      handlers.message_end?.({ message: { role: "assistant", stopReason: "error", errorMessage: "terminated" } });
+      eq("P6.16 mid-stream terminated after successful fetch still flushes pool",
+        extMod.getHygieneHandle().wrapper.snapshot().rotations, rotBeforeDnsMsg + 1);
+      eq("P6.16b mid-stream flush marks recovered=false until next provider call succeeds",
+        extMod.getHygieneHandle().wrapper.snapshot().recovered, false);
+      await globalThis.fetch("https://api.deepseek.com/v1/chat", { method: "POST", body: "{}" });
+      // 3) session_shutdown emits summary ONCE and detaches process exit listener
+      handlers.session_shutdown?.();
+      handlers.session_shutdown?.();
+      const summaryLines = extLogs.filter((l) => l.startsWith("[http-pool-hygiene] summary "));
+      eq("P6.17 session_shutdown emits summary exactly once (idempotent latch)", summaryLines.length, 1);
+      check("P6.18 summary reflects recovered=1 after subsequent provider success",
+        summaryLines[0]?.includes("status=installed") && summaryLines[0]?.includes("dns_errors=1") && summaryLines[0]?.includes("recovered=1"),
+        summaryLines[0] ?? "");
+      eq("P6.19 session_shutdown detaches process exit listener", process.listenerCount("exit"), prevExitListeners);
+    } finally {
+      globalThis.fetch = prevFetch6;
+      extMod.__resetHygieneForTests();
+    }
+    eq("P6.20 __resetHygieneForTests leaves zero leaked exit listeners", process.listenerCount("exit"), prevExitListeners);
   }
 }
 
