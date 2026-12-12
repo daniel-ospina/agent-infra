@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16000.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/3412-nan-and-count-guards"
+    },
+    {
+      "kind": "sha",
+      "value": "74f2d60977c0cbe4e071fe65ca90b29a9c427fb5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16000"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4611,
+  "ended_at": 1797095685,
+  "exit_code": 1,
+  "heartbeat_at": 1797095685,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16000-1797091074-p1062530-f7fd3c47",
+  "lease_until": 1797132285,
+  "pid": 1062530,
+  "reason": "exit:1",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797091074,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-16000",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16000"
+}
