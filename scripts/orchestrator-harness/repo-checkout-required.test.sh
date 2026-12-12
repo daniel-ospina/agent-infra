@@ -69,7 +69,11 @@ run_bare() { # <cwd> <script> [args…]
   # a GitHub runner does not; the suite was therefore 23/0 here and 21/2 on CI, and the two reds were a
   # REAL defect (a `set -u` abort inside the doctor's refusal) that the leak hid. A scrub list is only
   # hermetic when it is the whole class, so CELL_HOME/ENV_FILE/O/OR/HOME are all removed here.
+  # ⛔ `LANE_CONTAINER_CI_ONLY` / `REAP_CI_CLOCK_MARGIN_S` JOIN THE LIST FOR THE SAME REASON (agent-infra#4435):
+  # the ci-only mode is a legitimate ambient setting on a standalone runner, and a bare invocation under it
+  # deliberately skips the checkout precondition — an arm grading #1974 must not inherit the mode.
   ( cd "$cwd" && env -u REPO -u OR -u TORTOISE_REPO -u TORTOISE -u LANE_CONTAINER_REPO \
+      -u LANE_CONTAINER_CI_ONLY -u REAP_CI_CLOCK_MARGIN_S \
       -u ENV_FILE -u CELL_HOME -u O \
       AGENT_INFRA_PATH= HOME="${TMPDIR:-/tmp}" bash "$scr" "$@" 2>&1 )
 }
