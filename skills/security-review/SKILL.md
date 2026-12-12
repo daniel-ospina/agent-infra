@@ -46,7 +46,7 @@ Before flagging any issue, you MUST research the codebase to understand:
 
 ### General Rules
 - Test files (unless explicitly reviewing test security)
-- Dead code, commented code, documentation strings
+- Dead code, commented code, code docstrings (public-repo document confidentiality is reviewed separately in `code-review` Part 2b)
 - Patterns using **constants** or **server-controlled configuration**
 - Code paths that require prior authentication to reach (note the auth requirement instead)
 
