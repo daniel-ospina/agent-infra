@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-1.kbg-fix-15934-r3-1797077304-p4147103-4841aa28",
+  "_sha": "825bbee1f4d8663951f050d28cf6c906d06576d7",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-15934-r3.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15700-unified-dedup-service"
+    },
+    {
+      "kind": "sha",
+      "value": "318da3c0bd9f176306028d2d4ae55e79cbd1ce5b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/wave4-15700"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "duration_s": 2259,
+  "ended_at": 1797079563,
+  "exit_code": 0,
+  "heartbeat_at": 1797079563,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-15934-r3-1797077304-p4147103-4841aa28",
+  "lease_until": 1797087363,
+  "pid": 4147103,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797077304,
+  "state": "DONE",
+  "tag": "fix-15934-r3",
+  "worktree": "/home/cmux/tortoise/.worktrees/wave4-15700"
+}
