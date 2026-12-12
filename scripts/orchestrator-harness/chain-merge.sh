@@ -672,6 +672,21 @@ echo "[chain $N] merge-one rc=$rc $(date)" >> "$LOG"
 case "$rc" in
   75) echo "[chain $N] reviewer NOT started (load gate) — re-run this chain (or let the controller re-dispatch it) when 1-min load is below MAX_LOAD" >> "$LOG" ;;
   81) echo "[chain $N] reviewer NOT started (MEMORY gate) — nothing was consumed. Re-run this chain when resident lanes have finished and released their working set (this will NOT clear by waiting for load); the reading, the floor and its derivation are on the [mem-gate] REFUSED line in merge-$PR.log" >> "$LOG" ;;
+  # ── THE REST OF merge-one.sh's REFUSAL CODES (agent-infra#4416) ─────────────────────────────────
+  # Until the reviewer went through `spawn-gate.sh::run_agent`, only 75 and 81 could arrive here: the
+  # file had no disk/memory/fork/capability/stale/network/skew/brief/127 arms to exit with (it called
+  # `pi` directly and decoded the shim's own 76/78/84). Now the whole harness refusal set reaches this
+  # case, and each one's remedy is DIFFERENT from the others' — folding them into one sentence is how an
+  # operator is told to wait for load on a full filesystem (the #2387 class this case already fixes for
+  # 81). Each arm is a line in the log the operator reads, and the exit code below still carries `$rc`.
+  73) echo "[chain $N] reviewer NOT started (FORK floor) — this box is out of PROCESSES (agent-infra#2293); waiting for load cannot clear it and the box cannot start the retry, so restart or drain it from OUTSIDE. Nothing was consumed" >> "$LOG" ;;
+  77) echo "[chain $N] reviewer NOT started (DISK gate) — the [disk-gate] REFUSED line in merge-$PR.log names the volume and both terms (below DISK_MIN_FREE_MB, or no headroom for one lane's tree). Reclaim space (cloud-cell-supervisor.sh prune --caches, and --scratch for /tmp) — this will NOT clear by waiting" >> "$LOG" ;;
+  71) echo "[chain $N] reviewer NOT started (CAPABILITY gate) — this box could not complete one model call and RETURN (#2935); the [capability-gate] REFUSED line in merge-$PR.log names which reading refused. Waiting will NOT clear it: repair the box (installed pi/extension set, provider credential) or dispatch the PR elsewhere" >> "$LOG" ;;
+  85) echo "[chain $N] reviewer NOT started (STALE-CODE gate) — the checkout the probe measured is more than CELL_PREFLIGHT_MAX_BEHIND commits behind origin/main (#3932); advance it with 'bash scripts/checkout-hygiene/cell-checkout-converge.sh --repo <repo>' on THIS box. Do NOT dispatch the PR elsewhere — the measured fleet state was every cell behind" >> "$LOG" ;;
+  87) echo "[chain $N] reviewer NOT started (NETWORK gate) — preflight proved unanimous deterministic DNS/TLS failure on this box (#2833); run 'bash scripts/lib/cell-dns-diag.sh' or yield the PR to a healthy peer" >> "$LOG" ;;
+  80|78) echo "[chain $N] reviewer NOT started (BRIEF gate, rc=$rc) — the generated reviewer brief failed brief-gate.sh, or brief-gate.sh itself could not be verified (78). That is a HARNESS defect, not a finding about the PR and not a capacity refusal: fix the brief's build / redeploy the helper pair, then re-run" >> "$LOG" ;;
+  83) echo "[chain $N] reviewer NOT started (HELPER/SYNC gate) — the spawn gate could not resolve capacity.sh, or the caller and the deployed helper disagree. Nothing was consumed and every box with these files refuses identically: sync the pair with a VERIFIED redeploy (bash scripts/orchestrator-harness/deploy-harness.sh --repo . --o \$O) and re-run. Do NOT dispatch the PR elsewhere" >> "$LOG" ;;
+  127) echo "[chain $N] reviewer NOT started (NO pi ON PATH, rc 127) — the exec itself failed, so no agent ran and nothing was consumed. This is a CONFIG break, not capacity: fix PATH (or re-run the farm/install.sh) rather than waiting" >> "$LOG" ;;
 esac
 # ── DID THE MERGE THIS CHAIN JUST RAN END THE ISSUE'S WORK? (agent-infra#4230) ───────────────
 # The EXIT trap is what releases `refs/claims/issue-<N>` on this path, so it has to learn whether a
@@ -698,11 +713,12 @@ echo "[chain $N] done $(date)" >> "$LOG"
 # ⛔ EXIT WITH merge-one.sh's STATUS (#1720 review). This script used to end on the `echo …done…`
 # above, so `$?` was the STATUS OF `echo` — always 0 — and a caller doing `chain-merge.sh … && next`
 # took the success branch whatever happened.
-# ⚠️ WHAT THIS DOES NOT YET FIX (review round 2026-10-15): `merge-one.sh` ITSELF still ends on a
-# reporting `echo` and contains no `exit 75` / `AGENT_STARTED` (0 hits), so on the paths that reach
-# its end — a reviewer that FAILED, and a clean pass — it returns 0, and the refusal branch BELOW is
-# FORWARD-LOOKING. Its early guards do exit 1/2/3/4, and those propagate now; the 75 will propagate
-# once the blocked `#8521` half lands in merge-one.sh (PR #1769/#1730 hold that file). Until then the
-# reporting lines stay truthful about a refusal while the EXIT CODE cannot distinguish a refused
-# reviewer from a successful one. Recorded in port-provenance.txt as a residual, not claimed as done.
+# ⚠️ WHAT THIS DOES NOT YET FIX (review round 2026-10-15; ⛔ PARTLY CLOSED BY #4416): `merge-one.sh`
+# ITSELF still ends on a reporting `echo` on its successful paths, so a reviewer that FAILED and a clean
+# pass can both return 0 and the refusal arms above remain FORWARD-LOOKING for those. What #4416 DID
+# close is the other half: `merge-one.sh` now REFUSES with the harness's own codes (75/73/77/81/71/85/
+# 87/80/78/83/127) and exits them, so a refused reviewer is distinguishable from a successful one on
+# every path that reaches a gate — which is the population that used to be silently `0`. Its early
+# guards still exit 1/2/3/4 and those propagate. Recorded in port-provenance.txt as a residual, not
+# claimed as done.
 exit "$rc"
