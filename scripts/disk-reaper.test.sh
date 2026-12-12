@@ -2099,7 +2099,12 @@ assert_contains "$ST" "verdict_git_pack=removal-failed" "T53 and the class verdi
 #       is never consulted for a repo with no work, which is what keeps the class running on a busy box.
 #       ⚠ This arm uses the REAL `ps` and the REAL `du`, deliberately: the no-work path must not depend
 #       on either answering, and a concurrent `git fetch` on the host must not turn it into a deferral.
-OUT="$(run_reaper --apply --repo "$T/t53/repo-a" --only git-pack 2>&1)"; RC=$?
+#       ⛔ AND THE OWNER IS PINNED TO THE HEAD UNDER TEST. `find_delegate` prefers
+#       `$HOME/.pi/agent/scripts/<name>` over the copy beside the script; `run_reaper` redirects HOME so
+#       the farm cannot resolve here today, but an explicit pin is what makes the arm mean "the file in
+#       this checkout" rather than "whichever copy this host happens to have" (the rule every other arm
+#       in this suite already applies to its delegate).
+OUT="$(GIT_PACK_REAPER="$HERE/reap-git-packs.sh" run_reaper --apply --repo "$T/t53/repo-a" --only git-pack 2>&1)"; RC=$?
 ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
 assert_eq "$RC" "0" "T53 the real reap-git-packs.sh runs end to end through --only git-pack"
 assert_contains "$OUT" "SUMMARY class=git-pack" "T53 …and its SUMMARY is what the entry point reads"
@@ -2108,7 +2113,7 @@ assert_contains "$ST" "kept_git_pack=1" "T53 …with the owner's KEEP tally lift
 assert_contains "$ST" "candidates_git_pack=0" "T53 …and a measured candidates=0 (census was ok)"
 assert_absent "$ST" "would_free_mb_git_pack=0" "T53 the dry-run MB figure is n/a, never an invented 0"
 # …and a class that looked at NOTHING is never a measured zero: no usable --repo is fail-closed.
-OUT="$(run_reaper --apply --repo "$T/t53/not-a-repo" --only git-pack 2>&1)"; RC=$?
+OUT="$(GIT_PACK_REAPER="$HERE/reap-git-packs.sh" run_reaper --apply --repo "$T/t53/not-a-repo" --only git-pack 2>&1)"; RC=$?
 ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
 assert_eq "$RC" "3" "T53 git-pack with no repo to scan is FAIL-CLOSED, never candidates=0"
 assert_contains "$ST" "note_git_pack=no repo to scan" "T53 …and the record names why"

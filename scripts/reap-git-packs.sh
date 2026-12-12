@@ -76,8 +76,11 @@
 #    an object store (a checkout and its linked worktrees) canonicalise to ONE key, so they cannot
 #    be scanned or repacked twice, and the lock is mutually exclusive across simultaneous passes.
 #    `flock` is absent on macOS and GNU `stat -c` is not portable, so the token is plain text
-#    (`pid=`, `started=`) inside the acquired directory — the same model every owner in this family
-#    ships, and the reason a tokenless-but-young lock is honoured rather than broken.
+#    (`pid=`, `started=`) inside the acquired directory. A tokenless lock — a pass SIGKILLed between
+#    `mkdir` and the token write, or a state dir that could not take the two lines — is honoured while
+#    YOUNG and reclaimed past `REAP_GP_LOCK_STALE_SECONDS` using the lock DIR's own age (`find -mmin`,
+#    no `stat`), so no lock can outlive its owner unreclaimable; and a token that cannot be written at
+#    all removes the dir it cannot attribute rather than leaving the trap behind.
 # 5. `find`, NEVER A SHELL GLOB. A 22k-pack directory expanded with `*.pack` is an ARG_MAX failure,
 #    not a listing — the pass would die with `argument list too long` on exactly the boxes it exists
 #    for. Every enumeration here is `find … -maxdepth …`.
@@ -110,10 +113,16 @@
 #
 # Env seams:
 #   REAP_GP_TMP_MIN_AGE_MINUTES   how old orphaned `tmp_*` scratch must be (default 120)
-#   REAP_GP_REPACK_TIMEOUT_SECONDS  wall-clock bound on ONE `git repack` (default 600; kept strictly
-#                                 below `disk-reaper.sh`'s DISK_REAPER_CLASS_TIMEOUT=1800 so the
-#                                 class can always report WHY it failed instead of being killed)
-#   REAP_GP_LOCK_STALE_SECONDS    age past which another pass's lock may be reclaimed (default 1800)
+#   REAP_GP_REPACK_TIMEOUT_SECONDS  wall-clock bound on ONE `git repack` (default 600). It is below
+#                                 `disk-reaper.sh`'s DISK_REAPER_CLASS_TIMEOUT=1800 so a SINGLE slow
+#                                 repack is reported by this owner rather than killed by the entry
+#                                 point's watchdog — ⛔ the bound is PER REPO, not per pass: a cell
+#                                 with several object stores over threshold can still reach the class
+#                                 watchdog, which is why the pass also traps TERM and prints its
+#                                 SUMMARY before exiting 3 (fail-closed) instead of vanishing.
+#   REAP_GP_LOCK_STALE_SECONDS    age past which another pass's lock may be reclaimed (default 1800).
+#                                 A LIVE holder's pid always wins regardless of age; an unattributable
+#                                 lock is aged from the lock directory itself (minute granularity).
 #   REAP_GP_MAX_PACKS             pack-count threshold; below this AND MAX_PACK_MB the repo is KEPT
 #   REAP_GP_MAX_PACK_MB           pack-directory size threshold in MiB
 #   REAP_GP_MIN_FREE_MB           free-space floor required BEFORE a repack is attempted
@@ -143,11 +152,16 @@ if [ -n "${BASH_SOURCE[0]:-}" ]; then
 fi
 
 # ── the dials. ONE declaration site per name: `extensions/shared/heartbeat-progress-edges.ts`
-# registers the three time/age bounds and its forward check requires exactly one declaration line
-# per owner file, so the normalised values live in differently-named (lower-case) variables below.
+# registers the four time/age bounds and its forward check requires exactly one declaration line per
+# owner file, so the normalised values live in differently-named (lower-case) variables below.
 REAP_GP_TMP_MIN_AGE_MINUTES="${REAP_GP_TMP_MIN_AGE_MINUTES:-120}"
 REAP_GP_REPACK_TIMEOUT_SECONDS="${REAP_GP_REPACK_TIMEOUT_SECONDS:-600}"
 REAP_GP_LOCK_STALE_SECONDS="${REAP_GP_LOCK_STALE_SECONDS:-1800}"
+# ⛔ DECLARED, NOT MERELY READ. `PROBE_TIMEOUT="${REAP_GP_TIMEOUT_SECONDS:-120}"` is not a declaration of
+# the symbol — the LHS names something else — so the registry's forward/reverse scans could not see a
+# bound that a hung `ps`/`df`/`find` spends against a dead mount. A review finding, and the reason this
+# one gets the same shape as its three siblings.
+REAP_GP_TIMEOUT_SECONDS="${REAP_GP_TIMEOUT_SECONDS:-120}"
 REAP_GP_MAX_PACKS="${REAP_GP_MAX_PACKS:-50}"
 REAP_GP_MAX_PACK_MB="${REAP_GP_MAX_PACK_MB:-4096}"
 REAP_GP_MIN_FREE_MB="${REAP_GP_MIN_FREE_MB:-4096}"
@@ -156,7 +170,7 @@ REAP_GP_STATE_DIR="${REAP_GP_STATE_DIR:-${HOME:-/tmp}/.pi/agent/state}"
 REAP_GP_LOG="${REAP_GP_LOG:-$REAP_GP_STATE_DIR/reap-git-packs.log}"
 REAP_GP_PS_BIN="${REAP_GP_PS_BIN:-ps}"
 REAP_GP_DF_BIN="${REAP_GP_DF_BIN:-df}"
-PROBE_TIMEOUT="${REAP_GP_TIMEOUT_SECONDS:-120}"
+PROBE_TIMEOUT="$REAP_GP_TIMEOUT_SECONDS"
 DRY_RUN="${REAP_GP_DRY_RUN:-1}"
 
 # ── what the pass accumulates ────────────────────────────────────────────────────────────────────
@@ -312,6 +326,44 @@ gp_cleanup() {
 }
 trap gp_cleanup EXIT
 
+# ⛔ THE CLASS WATCHDOG MUST NOT EAT THE LEDGER. `disk-reaper.sh` runs this owner under
+# `DISK_REAPER_CLASS_TIMEOUT` (1800 s) and `REAP_GP_REPACK_TIMEOUT_SECONDS` bounds ONE repack — so a
+# cell with several object stores over threshold can reach the class bound. Without this trap the end
+# point killed the pass between two repos and the entry point read no SUMMARY at all
+# (`census=?`, every tally `?`), the opaque rc 124 the class's own bound exists to prevent. A TERM now
+# NAMES the interruption, prints the SUMMARY for the repos that WERE handled, and still exits 3
+# (fail-closed): the repos not yet visited are untouched, and the pass claims nothing about them.
+trap 'log_line "disk-reaper: ⛔ class=git-pack INTERRUPTED by the class watchdog mid-pass — the repos NOT yet visited are untouched; this is fail-closed (rc 3), not a completed pass"; log "INTERRUPTED by the class watchdog"; finish 3' TERM INT
+
+# lock_dir_aged — 0 when the lock DIRECTORY itself is older than the bound. ⛔ `find -maxdepth 0
+# -mmin` is the portable age primitive here (`-mmin` is in BSD and GNU find; `stat -c` is not, and
+# `-newermt` is GNU-only). Minute granularity is the SAFE direction for a bound in seconds: 1800 s
+# becomes "older than 30 min", never younger, so a reclaim can only be LATER than the dial asks. A
+# `find` that cannot answer is NOT aged — the reclaim then never happens and the pass keeps
+# deferring, which is the fail-closed direction for a lock dir this pass does not own.
+lock_dir_aged() { # <secs>
+    local mins out
+    mins=$(( ($1 + 59) / 60 ))
+    out="$(tb_timeout "$PROBE_TIMEOUT" find "$LOCK_DIR" -maxdepth 0 -mmin "+$mins" 2>/dev/null)"
+    [ -n "$out" ]
+}
+
+# write_lock_token — 1 when the token could not be recorded, having removed the dir it could not own.
+# ⛔ A LOCK DIR NO ONE CAN ATTRIBUTE IS A LOCK NO ONE MAY RELEASE, so it is never left behind: without
+# this, a full state dir (ENOSPC) made the `mkdir` succeed and the token write fail, and every later
+# pass then deferred forever — GREEN, because this owner's 7 maps to 6 DEFERRED.
+write_lock_token() {
+    if printf 'pid=%s\nstarted=%s\n' "$$" "$(now)" >"$LOCK_DIR/token" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$LOCK_DIR/token" 2>/dev/null
+    rmdir "$LOCK_DIR" 2>/dev/null
+    LOCK_HELD=0
+    log_line "SKIP reason=lock-uncreatable path=$LOCK_DIR (the lock dir was created but its token could not be written, so it was removed rather than left to block every later pass)"
+    log "SKIP reason=lock-token-unwritable path=$LOCK_DIR"
+    return 1
+}
+
 # acquire_lock <canonical-common-dir> — 0 acquired, 1 held by a live pass (deferral).
 acquire_lock() {
     local key owner started stamp age
@@ -319,8 +371,8 @@ acquire_lock() {
     case "$key" in ''|*[!0-9]*) key="0" ;; esac
     LOCK_DIR="$REAP_GP_STATE_DIR/reap-git-packs-$key.lock"
     if mkdir "$LOCK_DIR" 2>/dev/null; then
-        printf 'pid=%s\nstarted=%s\n' "$$" "$(now)" >"$LOCK_DIR/token" 2>/dev/null || true
         LOCK_HELD=1
+        write_lock_token || return 1
         return 0
     fi
     owner="$(sed -n 's/^.*pid=\([0-9][0-9]*\).*/\1/p' "$LOCK_DIR/token" 2>/dev/null | head -1)"
@@ -330,29 +382,36 @@ acquire_lock() {
         log "SKIP reason=lock-held repo=$1 pid=$owner"
         return 1
     fi
-    # An UNATTRIBUTABLE or dead-owner lock is honoured while it is YOUNG and reclaimed past the
-    # bound — the same rule every owner in this family ships. The age comes from the token's own
-    # `started=` (POSIX arithmetic, no `stat`), falling back to "young" when it cannot be read, so a
-    # failed token write can only ever make this pass WAIT, never break a live lock.
+    # ⛔ A LIVE PID WINS AT ANY AGE (above); everything else is decided by AGE, and the age is the
+    # lock's OWN — the token's `started=` when it can be read, the DIRECTORY's mtime otherwise. A
+    # tokenless lock (killed between `mkdir` and the token write) or a half-written one (pid line
+    # present, `started=` not) is therefore honoured while young and RECLAIMED past the bound, exactly
+    # as the registry note and this file's header claim. Before this, the tokenless arm returned 1
+    # unconditionally: MEASURED with an empty lock dir and REAP_GP_LOCK_STALE_SECONDS=0, the pass exited
+    # 7 (`deferred=1`) and left the dir in place, i.e. that object store was never reclaimed again and
+    # every pass still read GREEN.
     stamp=""
     if num "$started"; then stamp="$started"; fi
     if [ -n "$stamp" ]; then
         age=$(( $(now) - stamp ))
+        if [ "$age" -lt 0 ]; then age=0; fi
         if [ "$age" -lt "$lock_stale" ]; then
             log_line "SKIP reason=lock-held repo=$1 pid=${owner:-?} age=${age}s (< ${lock_stale}s) — not proven live, not broken"
             log "SKIP reason=lock-held repo=$1 pid=${owner:-?} age=${age}s"
             return 1
         fi
-    else
-        log_line "SKIP reason=lock-held repo=$1 token-unreadable — honoured (cannot prove it stale)"
+    elif ! lock_dir_aged "$lock_stale"; then
+        log_line "SKIP reason=lock-held repo=$1 token-unreadable age<${lock_stale}s — honoured (young, unattributable, not broken)"
         log "SKIP reason=lock-held repo=$1 token-unreadable"
         return 1
+    else
+        log_line "note: reclaiming a STALE lock ($LOCK_DIR — token unreadable, the lock dir itself is older than ${lock_stale}s, so its owner cannot be alive)"
     fi
     log_line "note: reclaiming a STALE lock ($LOCK_DIR, pid ${owner:-?} started ${started:-?} is gone)"
     rm -rf "$LOCK_DIR" 2>/dev/null
     mkdir "$LOCK_DIR" 2>/dev/null || { log_line "SKIP reason=lock-uncreatable path=$LOCK_DIR"; return 1; }
-    printf 'pid=%s\nstarted=%s\n' "$$" "$(now)" >"$LOCK_DIR/token" 2>/dev/null || true
     LOCK_HELD=1
+    write_lock_token || return 1
     return 0
 }
 
