@@ -521,7 +521,7 @@ APPROVED_SURFACE = (
 )
 
 # Exit codes the WATCHDOG/inventory already use, mapped to typed refusal names. Never re-derived.
-# ⛔ SIXTEEN CODES, AND A PARITY TEST PINS THEM AGAINST THE FIVE SHELL DECLARERS (`spawn-gate.sh`,
+# ⛔ SEVENTEEN CODES, AND A PARITY TEST PINS THEM AGAINST THE FIVE SHELL DECLARERS (`spawn-gate.sh`,
 # `repo-target.sh`, `brief-gate.sh`, `key-gate.sh`, `adopt-fix.sh`). A code that exists in a declarer
 # and not here reaches the caller as `None`, which reads as "no refusal" — the silent-actuator shape.
 DISPATCH_REFUSALS = {
@@ -529,6 +529,7 @@ DISPATCH_REFUSALS = {
     74: "land-backlog", 75: "load-ceiling", 76: "capacity-refused", 77: "disk-headroom",
     78: "cannot-verify", 80: "brief-refused", 81: "memory-refused", 82: "key-refused",
     83: "harness-skew", 84: "pi-gate-memory-refused", 85: "stale-checkout", 86: "not-a-pr",
+    87: "network-refused",
 }
 
 # ── the dispatch validation rules, shared by BOTH paths ────────────────────────────────────────────
