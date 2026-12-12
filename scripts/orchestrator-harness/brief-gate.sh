@@ -440,7 +440,7 @@ function _note(kind, rule, msg) {
 function _rung_eval(v,   vl, hd, ht, hs, msg) {
   vl = tolower(v)
   hd = (v ~ /(^|[^0-9])[1-3]([^0-9]|$)/)
-  ht = (vl ~ /perplexity|web_search|web[ _-]?fetch|context7/)
+  ht = (vl ~ /(^|[^a-z0-9_-])(perplexity|web_search|web[ _-]?fetch|context7)([^a-z0-9_-]|$)/)
   hs = (vl ~ /(^|[^a-z0-9_-])sonar([^a-z0-9_-]|$)/)
   # ⛔ A COMPLETE DECLARATION WINS, AND IS SILENT — this arm runs FIRST so the negation guard below can
   # never refuse it (fresh-context review CYCLE 2, P2 — measured twice). `RUNG: 2 — web_search
@@ -464,9 +464,39 @@ function _rung_eval(v,   vl, hd, ht, hs, msg) {
   # making the decoration irrelevant. `_` and `-` are separators, so `not_taken` is caught too.
   if (vl ~ /^[^a-z0-9]*(not[ \t_-]+taken|not[ \t_-]+used|not[ \t_-]+consulted|none|n\/a)([^a-z0-9_-]|$)/) return
   if (!hd && ht) {
-    if (vl ~ /perplexity/) msg = "rung 1 (perplexity)"
-    else if (vl ~ /web_search/) msg = "rung 2 (web_search)"
-    else if (vl ~ /web[ _-]?fetch/) msg = "rung 3 (web_fetch)"
+    # ⛔ THE EARLIEST NON-NEGATED MENTION, NOT A FIXED TOOL ORDER (fresh-context review, P2). The
+    # previous perplexity→web_search→web_fetch ladder echoed `rung 2 (web_search)` for BOTH
+    # `web_fetch (web_search would not load)` and `web_search unavailable, used web_fetch` — the gate
+    # asserting the rung the author had just said they did NOT take, which is the same class of
+    # falsehood the leading-negation guard above exists to stop, one clause over. A mention counts as
+    # negated when a negation cue sits within ~16 characters EITHER SIDE of it (`… would not load` is
+    # a post-cue, `not taken — web_search` a pre-cue), and the winner is the leftmost surviving one.
+    # If every mention is negated nothing is inferred: rung stays 0, because a guess here would be the
+    # gate inventing meaning — the same reason a zero/2+-key `WIP:` is refused rather than guessed.
+    _best = 0; _seli = 0
+    _n = split("perplexity|web_search|web[ _-]?fetch|context7", _tools, "|")
+    for (_i = 1; _i <= _n; _i++) {
+      _re = "(^|[^a-z0-9_-])" _tools[_i] "([^a-z0-9_-]|$)"
+      _rest = vl; _off = 0
+      while (match(_rest, _re)) {
+        _abs = _off + RSTART
+        _pre = substr(_rest, 1, RSTART - 1); _pre = tolower(substr(_pre, length(_pre) - 15))
+        _post = tolower(substr(_rest, RSTART + RLENGTH, 16))
+        if (_pre !~ /(not|no|unavailable|without|refus|fail|instead|nor)([^a-z]|$)/ \
+            && _post !~ /(^|[^a-z])(not|no|unavailable|without|refus|fail|instead|nor)([^a-z]|$)/) {
+          if (_best == 0 || _abs < _best) { _best = _abs; _seli = _i }
+          break
+        }
+        _adv = RSTART + RLENGTH; _off += _adv - 1; _rest = substr(_rest, _adv)
+      }
+    }
+    # ⛔ SWITCH ON THE INDEX, NEVER ON `_tools[_i]` ITSELF — that entry is a REGEX SOURCE
+    # (`web[ _-]?fetch`), so matching it against a tool-name regex silently fails and the value falls
+    # through to context7. Measured while fixing this: `RUNG: web_fetch` echoed `context7`.
+    if (_best == 0) return
+    if (_seli == 1) msg = "rung 1 (perplexity)"
+    else if (_seli == 2) msg = "rung 2 (web_search)"
+    else if (_seli == 3) msg = "rung 3 (web_fetch)"
     else msg = "context7 (external docs)"
     rung = 1
     _note("echo", "rung-inferred", "brief-gate: normalised RUNG -> " msg)
@@ -1836,6 +1866,7 @@ brief_gate_verify() { # brief_gate_verify <brief-file|-> [role] [round] [repo]
     printf '[brief-gate] why: two lanes in one day acted on a false premise because their brief never forced the pass — one re-derived a root the tracker already held, one opened a duplicate PR. Both were brief defects, not lane defects (agent-infra#2258).\n'
     printf '[brief-gate] the pass is checked for PRESENCE and SHAPE only — a green run is not evidence the research was good; you still review the substance.\n'
   } >&2
+  [ -n "$tmpf" ] && rm -f "$tmpf"
   return "$BRIEF_GATE_REFUSED"
 }
 
