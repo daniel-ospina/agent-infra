@@ -15,6 +15,10 @@ version: 1.0.0
 
 Produces the Strategy artifact and Roadmap. Takes the S4 vision as input. Executed by the Team Strategist role.
 
+## Public-Repo Output Guard
+
+Company strategy, positioning/moat trade-offs, GTM playbooks, and unit-economics/pricing models are **private**. Before writing any artifact, check repo visibility: `gh repo view --json isPrivate --jq .isPrivate` → `false` means PUBLIC, and if it cannot be established (`gh` missing or unauthenticated, no remote, the command errors) **treat the repo as PUBLIC** — unknown visibility is not permission. In a public repo, name the root once — `PL_ROOT="${PREMISE_LABS_PATH:-../premise-labs}"` — and write under `$PL_ROOT/product/strategy/<team>/<domain>/`, where `<team>` is the session's team slug and `<domain>` its S1 domain directory (the same two tokens the artifact paths already use). Resolve it absolutely, and test **that** resolution, never the bare variable: `[ -e "$PL_ROOT/.git" ]` (`-e`, not `-d` — a linked worktree's `.git` is a file); if it is absent, abort and ask the user to export `PREMISE_LABS_PATH` rather than letting a stray unversioned tree stand in for the private repo. Then **declare the resolved destination to the user** — never commit these artifacts to a public repo unless the doc is explicitly intended to be public, in which case it MUST carry `audience: public` YAML frontmatter (or an inline `# public-repo-ok: <reason>` marker where the repo's guard accepts one) and contain no moats, GTM attack plans, or internal margins — and a document also marked `audience: private` or `confidential: true` is never overridden the other way.
+
 ## Philosophy
 
 **Good strategy eliminates options.** It forces hard trade-offs that drive specialization. If the output doesn't make you uncomfortable about what you're NOT doing, it's not a strategy — it's a wishlist.
