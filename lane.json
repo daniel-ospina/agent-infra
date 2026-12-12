@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "exit_code": null,
+  "heartbeat_at": 1797081391,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-feat-11935-prereg-1797081391-p3199309-eb07fd9c",
+  "lease_until": 1797089191,
+  "pid": 3199309,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797081391,
+  "state": "RUNNING",
+  "tag": "feat-11935-prereg",
+  "worktree": "/home/cmux/tortoise/.worktrees/feat-11935-prereg"
+}
