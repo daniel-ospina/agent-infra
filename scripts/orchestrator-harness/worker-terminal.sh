@@ -2087,11 +2087,7 @@ wt_env_snapshot() { # <name> -> prints the path
   f="$dir/env-$1.sh"
   _lrr="${LANE_REGISTRY_REPO:-${HARNESS_REPO:-${AGENT_INFRA_PATH:-}}}"
   ( umask 077
-    { export -p
-      printf 'export O=%s\n' "$(wt_q "${O:-}")"
-      [ -n "$_lrr" ] && printf 'export LANE_REGISTRY_REPO=%s\n' "$(wt_q "$_lrr")"
-      wt_uv_env_lines
-    } > "$f" ) 2>/dev/null || return 1
+    { export -p; printf 'export O=%s\n' "$(wt_q "${O:-}")"; if [ -n "$_lrr" ]; then printf 'export LANE_REGISTRY_REPO=%s\n' "$(wt_q "$_lrr")"; fi; wt_uv_env_lines; } > "$f" ) 2>/dev/null || return 1
   chmod 600 "$f" 2>/dev/null || true
   printf '%s\n' "$f"
 }

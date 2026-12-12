@@ -4719,6 +4719,7 @@ def test_the_capacity_seams_are_the_gates_own_numbers():
         "AGENT_MEM_REFUSED": (81, "memory", "finish-lanes"),
         "AGENT_HARNESS_SKEW_REFUSED": (83, "harness-skew", "sync-harness"),
         "AGENT_STALE_CODE_REFUSED": (85, "stale-checkout", "advance-repo"),
+        "AGENT_NETWORK_REFUSED": (87, "network", "fix-network"),
     }
     # The SIX family-named constants that are NOT table rows, each with the reason it is not one.
     # A stated exclusion, never a silent omission: `GATE_REFUSALS` is the set of codes a GATE writes
@@ -4770,7 +4771,7 @@ def test_the_capacity_seams_are_the_gates_own_numbers():
     axes = set(pr.GATE_REFUSAL_BOUND.values())
     assert axes == set(pr.GATE_NEXT_ACTION) == set(pr.GATE_NEXT_TOKEN), (
         sorted(axes), sorted(pr.GATE_NEXT_ACTION), sorted(pr.GATE_NEXT_TOKEN))
-    assert len(axes) == len(set(want.values())) == 8, sorted(axes)
+    assert len(axes) == len(set(want.values())) == 9, sorted(axes)
     for table, name in ((pr.GATE_NEXT_ACTION, "GATE_NEXT_ACTION"),
                         (pr.GATE_NEXT_TOKEN, "GATE_NEXT_TOKEN")):
         assert len(set(table.values())) == len(table), (
@@ -4789,6 +4790,27 @@ def test_the_capacity_seams_are_the_gates_own_numbers():
     over = {ax: t for ax, t in pr.GATE_NEXT_TOKEN.items() if len(t) > 12}
     assert not over, ("--all-repos truncates these tokens mid-word (91 + 7 + len <= 110): %r"
                       % over)
+
+
+def test_a_network_refusal_is_the_gates_own_class_and_never_waits(tmp_path, monkeypatch):
+    """Exit 87 (AGENT_NETWORK_REFUSED, #2833 Track 2) is its own axis with [network-gate] REFUSED."""
+    assert 87 in pr.GATE_REFUSALS
+    assert pr.GATE_REFUSAL_BOUND[87] == "network"
+    assert pr.GATE_NEXT_TOKEN["network"] == "fix-network"
+    assert "[network-gate] REFUSED" in pr.REFUSAL_MARKERS
+    d = tmp_path / "orch"
+    (d / "bg").mkdir(parents=True)
+    (d / "bg" / "prd-87.rc").write_text("87\n")
+    (d / "bg" / "prd-87.log").write_text(
+        "[network-gate] REFUSED prd-87: LANE_CAPABILITY (why=box-network class=dns code=ENOTFOUND, "
+        "exit 3, refusal 87) — no agent was started, so nothing was consumed.\n")
+    monkeypatch.setattr(pr, "ORCH_DIR", str(d))
+    assert pr.gate_refused("prd-87", 87) is True
+    assert pr.refusal_axis(87) == "network"
+    # Agent that ran and exited 87 itself is NOT a gate refusal (AGENT_RAN_MARKER wins)
+    (d / "bg" / "prd-87.log").write_text(
+        "[network-gate] REFUSED quoted by agent\n[timeout] agent pid=123 wall_limit=60s elapsed=5s rc=87\n")
+    assert pr.gate_refused("prd-87", 87) is False
 
 
 def test_box_room_reports_capacity_sh_verbatim_and_decides_nothing(tmp_path, monkeypatch):
