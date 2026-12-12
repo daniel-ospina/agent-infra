@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-5.kprfix-prfix-309-1797079860-p546446-03b99409",
+  "_sha": "f25e3b0011c444f44b58339d089e8114f1ebb529",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-309.log"
+    },
+    {
+      "kind": "branch",
+      "value": "research/2026-09-memory-substrate"
+    },
+    {
+      "kind": "sha",
+      "value": "3f2b5557f48ee2c5b3cdcd1a13736c57c384d6b0"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/prfix-309"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4745,
+  "ended_at": 1797084605,
+  "exit_code": 0,
+  "heartbeat_at": 1797084605,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-309-1797079860-p546446-03b99409",
+  "lease_until": 1797121205,
+  "pid": 546446,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1797079860,
+  "state": "DONE",
+  "tag": "prfix-309",
+  "worktree": "/home/cmux/worktrees/prfix-309"
+}
