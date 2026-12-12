@@ -104,7 +104,7 @@ So the verdict now carries the chain **resolved**, and only when the chain is ac
 | `CLAIM-UNREADABLE` (rc 3) | the cross-box **claim registry** could not answer (`agent-infra#2557`), so no head's freedom could be proven and **no order was placed**; `pr_claim_gate()` refuses before the brief, the worktree and the chain, so the chain was never reached either | `repair-claim-registry` — check `git ls-remote`/`push` to the claims remote, and that `$O/claims.sh` is deployed |
 | `UNDELIVERED` (rc 3) | an order was **placed** and the transport would not take it | `repair-chain`, with `chain=<resolved path>` on the same line — `(MISSING)` when deploying is the repair |
 | `REFUSED` (rc 3) | the order was refused on durable grounds (a dirty worktree, commits the head does not have) | `fix-worktree` |
-| `NO-CAPACITY` (rc 6) | the box's own spawn gate refused; nothing was consumed | `wait` / `prune-disk` / `land-prs` / `restart-box` / `fix-box` / `finish-lanes` / `sync-harness` / `advance-repo`, per the axis |
+| `NO-CAPACITY` (rc 6) | the box's own spawn gate refused; nothing was consumed | `wait` / `prune-disk` / `land-prs` / `restart-box` / `fix-box` / `finish-lanes` / `sync-harness` / `advance-repo` / `fix-network`, per the axis |
 
 ⛔ **`RUBRIC` IS STILL A REFUSAL (rc 3), never `0`.** `#3105`'s ruling stands: a pass that delivers
 nothing may not read as a quiet queue. Only the **attribution** changed.
