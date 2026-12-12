@@ -765,6 +765,19 @@ destroying an unrelated checkout whose files are still on disk. `-C <repo>` scop
 how the gate-guarded `scripts/pi-reap-worktrees.sh` uses it; the measurement behind the ban is recorded at
 `scripts/stale-worktrees.sh:145-150`, and `#1141`'s tracker entry does not carry it.
 
+## ⛔ Private Strategy, Competitor & GTM Outputs — Route to `premise-labs`
+
+`competitor-research`, the strategy authoring skills (`define-product-strategy`, `define-strategy`,
+`define-team-strategy`, `strategy-builder`) and `code-review`'s Reviewer B all test repo visibility
+first: `gh repo view --json isPrivate --jq .isPrivate` → `false` is public, and a visibility that
+cannot be established is treated as **PUBLIC**. In a public repo those artifacts go to the private
+company repo, resolved once as `${PREMISE_LABS_PATH:-../premise-labs}` — **export
+`PREMISE_LABS_PATH` to the absolute path of the `premise-labs` clone**, because the relative default
+only resolves from a repo root, not from a `.worktrees/<type>/<name>` lane. The override for a document
+that is genuinely public is `audience: public` in YAML frontmatter (or an inline
+`# public-repo-ok: <reason>`); a document also marked `audience: private` or `confidential: true` is
+never overridden the other way.
+
 ## Search
 
 A recursive search is the fleet's most expensive habit. An ignore-blind walk started at a repo root
