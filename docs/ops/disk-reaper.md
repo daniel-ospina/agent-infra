@@ -1047,7 +1047,10 @@ behaviour (the suite proves it with origin moved away and `git fsck --strict` cl
 false-defers on `gcc`, `gcloud`, `uv cache prune` and `pi-task-session-prune.sh`, which would make the
 class inert on every box that builds anything — and it would say `deferred` while doing it.
 ⛔ **The deferral is conditional on there being work**: a repo under both thresholds exits 0 even while
-an unrelated `git fetch` runs, so a busy fleet does not switch the class off.
+an unrelated `git fetch` runs, so a busy fleet does not switch the class off. On that path the census is
+never consulted, so the owner's SUMMARY says `census=unread` — that is the **healthy** spelling, not a
+failure, and `candidates_git_pack` is still a real measurement there (the entry point requires
+`repos>=1` **and** a measured census state, and publishes `?` only when the owner looked at nothing).
 
 ⛔ **The lock is a portable `mkdir`**, keyed by the canonical `<git-common-dir>` under
 `$REAP_GP_STATE_DIR` (`reap-git-packs-<cksum>.lock`, with `pid=`/`started=` in `<lock>/token` — no

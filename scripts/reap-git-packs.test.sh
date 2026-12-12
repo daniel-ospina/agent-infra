@@ -239,6 +239,11 @@ OUT
 # write_git_shim <dir> <logfile> <help-text-file> — a `git` that records every invocation and answers
 # `repack -h` with a pinned SHORT help text. Used to pin the two spellings the probe must accept and to
 # prove `--help` (the MAN PAGER) is never invoked. Everything else is delegated to the real git.
+# ⛔ THE SHIM EXITS 129 AND PRINTS TO STDERR, WHICH IS WHAT REAL GIT DOES (measured: git 2.43.0,
+# `git repack -h` → usage on stderr, rc=129, because `-h` is an UNRECOGNISED option to `repack`). A
+# shim that answered `exit 0` hid a real defect: the probe required `rc = 0`, so it never matched on
+# any shipped git and every repo silently took the pre-2.37 `-A --unpack-unreachable` path (loose
+# objects instead of cruft packs). The stub is faithful or the case proves nothing.
 write_git_shim() {
     local d="$1" logf="$2" helpf="$3" real
     real="$(command -v git)"
@@ -247,7 +252,7 @@ write_git_shim() {
 #!/bin/sh
 printf '%s\n' "\$*" >>'$logf'
 case "\$*" in
-    *" repack -h") cat '$helpf'; exit 0 ;;
+    *" repack -h") cat '$helpf' >&2; exit 129 ;;
 esac
 exec '$real' "\$@"
 OUT
@@ -478,7 +483,9 @@ case_f() { # <script>
     OUT="$(PATH="$shim:$PATH" REAP_GP_MAX_PACKS=2 REAP_GP_MAX_PACK_MB=999999 \
            REAP_GP_STATE_DIR="$st" REAP_GP_LOG="$st/log" \
            bash "$script" --repo "$d" --apply 2>/dev/null)" || ERC=$?
-    case_check "$([ "$ERC" = 0 ] && echo 0 || echo 1)" "the modern spellings (--[no-]cruft / --[no-]cruft-expiration) are accepted (rc=$ERC)"
+    # ⛔ rc=0 HERE IS THE PASS COMPLETING, and the shim's `repack -h` exits 129 exactly as real git
+    # does — so this arm also proves the probe does NOT depend on the usage exit status.
+    case_check "$([ "$ERC" = 0 ] && echo 0 || echo 1)" "the modern spellings (--[no-]cruft / --[no-]cruft-expiration) are accepted, against a probe that exits 129 like real git (rc=$ERC)"
     case_check "$(grep -q -- 'repack -d --cruft' "$log" && echo 0 || echo 1)" "…and the CRUFT path is the one taken"
     case_check "$(grep -q -- '--cruft-expiration=2.weeks.ago' "$log" && echo 0 || echo 1)" "…with the cruft expiration passed"
 
@@ -495,6 +502,10 @@ case_f() { # <script>
            REAP_GP_STATE_DIR="$st" REAP_GP_LOG="$st/log" \
            bash "$script" --repo "$T/f2" --apply 2>/dev/null)" || ERC=$?
     case_check "$([ "$ERC" = 0 ] && echo 0 || echo 1)" "the legacy spellings (--cruft / --cruft-expiration) are accepted (rc=$ERC)"
+    # ⛔ AND THE SHIM REALLY DID ANSWER 129 — otherwise the two arms above are testing a stub that
+    # behaves nothing like the git this class runs against.
+    case_check "$(PATH="$shim:$PATH" git repack -h >/dev/null 2>&1; [ $? = 129 ] && echo 0 || echo 1)" \
+        "the git stub exits 129 for 'repack -h', which is what real git does (measured 2.43.0)"
     case_check "$(grep -q -- 'repack -d --cruft' "$log" && echo 0 || echo 1)" "…and the CRUFT path is taken on an ungroupped help text too"
 
     # A git whose help advertises NEITHER must take the legacy `-A -d --unpack-unreachable` path.

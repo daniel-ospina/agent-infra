@@ -434,10 +434,17 @@ enumerate_aged_scratch() {
 # (`--cruft`, `--cruft-expiration`). A probe that required the modern spelling would silently take
 # the legacy path on every Ubuntu 22.04 cell, and one that required the literal would never take the
 # cruft path at all.
+# ⛔ THE EXIT STATUS IS NOT THE EVIDENCE — THE HELP TEXT IS. `-h` is an UNRECOGNISED option to
+# `repack`, so git prints its usage and exits 129 on EVERY version this fleet runs (measured: git
+# 2.43.0 → rc=129). Requiring `rc = 0` meant the probe NEVER matched, so every repo on every cell
+# silently took the pre-2.37 `-A --unpack-unreachable` path — which turns recent unreachable objects
+# LOOSE rather than packing them as cruft, an inode explosion on exactly the 22,147-pack stores this
+# class exists for. Only a TIMEOUT (124) makes the probe uninformative; any other status still carries
+# git's own usage text, and the two regexes below are what decide.
 cruft_capable() {
     local help rc=0
     help="$(tb_timeout "$PROBE_TIMEOUT" git -C "$1" repack -h 2>&1)" || rc=$?
-    [ "$rc" = 0 ] || return 1
+    [ "$rc" = 124 ] && return 1
     [ -n "$help" ] || return 1
     grep -E -q -- '--(\[no-\])?cruft([[:space:]]|$)' <<<"$help" || return 1
     grep -E -q -- '--(\[no-\])?cruft-expiration' <<<"$help" || return 1
@@ -476,7 +483,7 @@ repack_repo() {
 # unless a fail-closed condition was reached (which sets FAIL_CLOSED and returns 3-like).
 process_repo() {
     local repo="$1" common canon aged pack_count pack_mb over=0
-    local n_aged=0 line before_kb after_kb tries=0
+    local n_aged=0 line before_kb after_kb tries=0 packs_raw
 
     common="$(tb_timeout "$PROBE_TIMEOUT" git -C "$repo" rev-parse --git-common-dir 2>/dev/null)" || common=""
     if [ -z "$common" ]; then
@@ -502,9 +509,14 @@ process_repo() {
     # ── measure first, so the census's deferral can be CONDITIONAL on there being work ──────────
     pack_count=0
     if [ -d "$canon/objects/pack" ]; then
-        line="$(tb_timeout "$PROBE_TIMEOUT" find "$canon/objects/pack" -maxdepth 1 -type f -name '*.pack' 2>/dev/null | wc -l)"
-        line="${line##*[[:space:]]}"
-        case "$line" in ''|*[!0-9]*) pack_count=0 ;; *) pack_count="$line" ;; esac
+        # ⛔ `packs_raw`, NOT `line`: `line` is the `while IFS= read -r` cursor below, and reusing ONE
+        # name for "a count captured from a listing" and "the current candidate path" also made this
+        # file read as the #2096 pre-existing-as-evidence shape (the dry-run `WOULD-REMOVE-TMP` row
+        # expands `$line`, which a listing-count capture had registered). Different things, different
+        # names — the shadowing was the defect, not the verdict line.
+        packs_raw="$(tb_timeout "$PROBE_TIMEOUT" find "$canon/objects/pack" -maxdepth 1 -type f -name '*.pack' 2>/dev/null | wc -l)"
+        packs_raw="${packs_raw##*[[:space:]]}"
+        case "$packs_raw" in ''|*[!0-9]*) pack_count=0 ;; *) pack_count="$packs_raw" ;; esac
     fi
     pack_mb="$(pack_dir_mb "$canon/objects/pack")"
     case "${pack_mb:-}" in ''|*[!0-9]*) pack_mb=0 ;; esac
