@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.MF5J5JN3i2/O/logs/capfail.log"
+    },
+    {
+      "kind": "branch",
+      "value": "work"
+    },
+    {
+      "kind": "sha",
+      "value": "17c90c107d04fdd1ddfa449225cdf870be3b1f70"
+    },
+    {
+      "kind": "worktree",
+      "value": "/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.MF5J5JN3i2/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 601,
+  "duration_s": 12,
+  "ended_at": 1797118139,
+  "exit_code": 143,
+  "heartbeat_at": 1797118139,
+  "host": "Daniels-MacBook-Air-new",
+  "issue": 2834,
+  "kind": "lane",
+  "lane_id": "Daniels-MacBook-Air-new.klane-2834-1797118127-p8216-128abfca",
+  "lease_until": 1797118740,
+  "pid": 8216,
+  "reason": "bound:exceeded-wallclock",
+  "repo": null,
+  "schema": 1,
+  "started_at": 1797118127,
+  "state": "FAILED",
+  "tag": "2834",
+  "worktree": "/private/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.MF5J5JN3i2/wt"
+}
