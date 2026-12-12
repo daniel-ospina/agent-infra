@@ -949,59 +949,24 @@ else
   ok "…and the log does NOT claim a missing mandate on a healthy box"
 fi
 # ── E5: source DRIFT pins (not the behavioural proof above) ──────────────────────────────────────
-# ⛔ STATED LIMIT, so nobody over-trusts these: E1-E4 drive the SHARED implementation through
-# `spawn-gate.sh`'s real `run_agent`. `merge-one.sh`'s call is a DELEGATE to that same implementation,
-# and a mutation that wrapped ITS call in a dead branch is NOT CAUGHT BY ANYTHING IN THIS SUITE — the
-# greps below still match the call text inside the dead branch (measured: all three stay green on a
-# wrapped copy). Driving merge-one's own `run_agent` needs a PR, a chain context and a merge queue — a
-# different subject, and a fixture heavy enough that it would be the thing under test. So the greps are
-# a presence check on the delegate, never a claim that the delegate's behaviour is exercised here; that
-# dead-branch wrap is the disclosed residual of this suite.
+# ⛔ #4416 COLLAPSED THE SECOND COPY: `merge-one.sh` no longer carries a private `run_agent()` or a
+# private `mandate_sh` resolver — it sources `spawn-gate.sh` and runs its reviewer through the ONE
+# `run_agent()` implementation driven behaviourally in E1-E4 (and under KIND=reviewer at E5 below).
+# Pin that `merge-one.sh` delegates to `spawn-gate.sh` with no private copy left behind, and keep
+# every `spawn-gate.sh` & `$HELPER` pin intact.
 grep -qF 'mandate_preflight_lib' "$SPAWN";  ck $? "spawn-gate.sh still defines its resolver"
-grep -qF 'mandate_sh="$_ms"; break;' "$MERGE"; ck $? "merge-one.sh still resolves the helper (its own run_agent copy)"
+grep -qF '. "$SELF/spawn-gate.sh"' "$MERGE"; ck $? "merge-one.sh sources spawn-gate.sh (#4416 — single mandate-preflight seam)"
+grep -qE '^run_agent\(\)' "$MERGE" && rc=1 || rc=0; ck $rc "merge-one.sh no longer defines a private run_agent() copy"
+grep -qF 'mandate_sh=' "$MERGE" && rc=1 || rc=0; ck $rc "merge-one.sh no longer carries a duplicate mandate_sh resolver"
 grep -qF 'mandate_preflight_emit "$log" "$prompt" "$label"' "$SPAWN";           ck $? "spawn-gate.sh calls the shared emit"
-grep -qF 'mandate_preflight_emit "$log" "$prompt" "reviewer PR #$PR"' "$MERGE"; ck $? "merge-one.sh calls the SAME shared emit"
-# ⛔ A GREP FOR A NAME IS SATISFIED BY THAT NAME'S OWN DEFINITION OR INITIALISATION (this change's review,
-# P2, MEASURED): `grep -qF 'mandate_preflight_lib' "$SPAWN"` stayed GREEN with the resolver CALL deleted at
-# `spawn-gate.sh`'s `_mp_sh="$(mandate_preflight_lib)"`, because the function's own declaration contains the
-# string; and `grep -qF 'mandate_sh' "$MERGE"` stayed GREEN on an empty-string initialisation. Each arm is
-# therefore pinned to the CALL/ASSIGNMENT SHAPE, never to the bare name.
 grep -qF '_mp_sh="$(mandate_preflight_lib)"' "$SPAWN"; ck $? "spawn-gate.sh CALLS its resolver into _mp_sh (a name-grep was satisfied by the declaration)"
 grep -qF 'declare -F mandate_preflight_emit' "$SPAWN"; ck $? "spawn-gate.sh checks the helper is USABLE, not merely sourceable"
-grep -qF 'declare -F mandate_preflight_emit' "$MERGE"; ck $? "merge-one.sh checks the helper is USABLE too"
 # ── E5b: THE TWO HALVES OF THE "helper is UNUSABLE" DIAGNOSTIC (#3379 review cycle 21, P3, MEASURED) ──
-# Both seams carry a reason string and a redirect on the sourcing line, and all four were unpinned: deleting
-# `2>>"$log"` from EITHER `. "$helper"` call left 193/0 (bash's own `.: <path>: line N:` would go to the
-# CALLER's stderr untagged — the "untagged bash error escaping run_agent's log contract" these same lines
-# were written to fix), and collapsing `at $<path> is unusable` to a constant "not found" left 193/0 while
-# the log then prescribes the WRONG REMEDY: "not found" says sync a missing file, "at <path> is unusable" says
-# the file is present and the copy is bad. Both are source pins for §E5's stated reason.
 grep -qF '. "$_mp_sh" 2>>"$log"' "$SPAWN"; ck $? "spawn-gate.sh sends the helper's own sourcing errors to the LOG (untagged bash errors escaping to the caller was the defect)"
-grep -qF '. "$mandate_sh" 2>>"$log"' "$MERGE"; ck $? "…and merge-one.sh does the same on the reviewer seam"
 grep -qF '_mp_why="at $_mp_sh is unusable"' "$SPAWN"; ck $? "spawn-gate.sh names WHICH helper is unusable (a constant 'not found' prescribes the wrong remedy: sync vs replace)"
-grep -qF '_mt_why="at $mandate_sh is unusable"' "$MERGE"; ck $? "…and merge-one.sh does too"
 
 # ── E5c: THE REMAINING DIAGNOSTIC HALVES AND THE ONE INSTRUCTION THE LANE READS (#3379 review cycle 22) ─
-# Six more measured-green reverts, all on lines an operator or the LANE actually reads:
-#   * merge-one's `_md_last="$(tail -n 1 "$prompt")"` — the DATUM the idempotence guard compares. Replacing it
-#     with `cat`/`head -n 1` left 197/0 while the arms that claim to cover it pin the COMPARISON, not the
-#     datum: the guard then never matches, so the reviewer seam re-appends its notice on every dispatch and
-#     the brief grows without bound — the "five dispatches, five notices" defect, free on the one seam that
-#     cannot be driven here.
-#   * the NOT-FOUND arm of the reason ternary, on BOTH seams (cycle 21 pinned only its `at … unusable`
-#     sibling). On the un-provisioned box — the population #3377 measured — this is the arm taken, and its
-#     only actionable content is the four search locations.
-#   * the closing line the LANE reads. Inverting "There is NO provisioning path" → "a provisioning path"
-#     left 197/0: the sentence that tells the lane what to do with the absence is the surface this PR exists
-#     to deliver, and nothing could see it flip.
-#   * `mandate_why`'s `${spec#*|}` → `${spec#|}`, which leaks the NAME into the reason field
-#     (`— LANE-BRIEF-PREAMBLE.md|a dispatch brief may open …`) while cycle 18's arms still matched, because
-#     they grep the reason as a SUBSTRING of a string that still contains it.
-#   * the executable branch's `set -u`, which the file's header states as a requirement.
-# Source pins for §E5's stated reason; the last two are source pins because nothing can drive them.
-grep -qF '_md_last="$(tail -n 1 "$prompt" 2>/dev/null)"' "$MERGE"; ck $? "merge-one.sh's idempotence guard compares the brief's LAST LINE (the DATUM was free; pinning the comparison is not pinning it)"
 grep -qF '_mp_why="not found (looked in \$O, this helper'"'"'s dir, \$AGENT_INFRA_PATH/scripts/orchestrator-harness, ~/.pi/agent/scripts)"' "$SPAWN"; ck $? "spawn-gate.sh's NOT-FOUND reason names the FOUR PLACES it looked (the only actionable content on an un-provisioned box)"
-grep -qF '_mt_why="not found (looked in $O,' "$MERGE"; ck $? "…and merge-one.sh's not-found reason keeps its search locations"
 grep -qF 'There is NO provisioning path for these files today' "$HELPER"; ck $? "the block's CLOSING INSTRUCTION still tells the lane there is NO provisioning path (inverting it is a silent wrong instruction on the surface this PR exists to deliver)"
 WHY_FIELD="$(CELL_HOME="$TMP/home" bash -c '. "$1"; mandate_why LANE-BRIEF-PREAMBLE.md' _ "$HELPER" 2>/dev/null)"
 case "$WHY_FIELD" in
@@ -1029,18 +994,10 @@ _mp_rank() { # <file> <for-regex> <earlier-marker> <later-marker> → 0 when ear
   awk -v r="$2" -v a="$3" -v b="$4" '$0 ~ r {buf=$0; while (buf !~ /do[[:space:]]*$/ && (getline nx) > 0) buf=buf" "nx; i=index(buf,a); j=index(buf,b); if (i == 0 || j == 0) {print "MISS"; exit} print (i < j ? "OK" : "REVERSED"); exit}' "$1"
 }
 SP_RANK="$(_mp_rank "$SPAWN" '^[[:space:]]*for c in .*mandate-preflight\.sh' '${O:-}/' '.pi/agent/scripts')"
-M1_RANK="$(_mp_rank "$MERGE" '^[[:space:]]*for _ms in .*mandate-preflight\.sh' '$O/' '.pi/agent/scripts')"
 [ "$SP_RANK" = "OK" ]; ck $? "spawn-gate.sh ranks the box's \$O copy AHEAD of the legacy ~/.pi/agent/scripts one (measured $SP_RANK; a reordering that puts the stale farmed copy first used to pass)"
-[ "$M1_RANK" = "OK" ]; ck $? "…and merge-one.sh ranks them the same way (measured $M1_RANK — the two seams must agree on ORDER, not just membership)"
 
 # ── E5e: REASON SELECTION, AND THE LANE-FACING REMEDIES (#3379 review cycle 24, P2, MEASURED) ──────────
-# Cycle 21/22 pinned the two reason SENTENCES with source greps and left the branch that CHOOSES between them
-# free: inverting `[ -z "$_mp_sh" ]` → `[ -n "$_mp_sh" ]` left 209/0 on BOTH seams, and both sentences are
-# still in the file so both greps still pass. On the population #3377 measured the operator is then told
-# "at  is unusable" (replace a file that does not exist) while a present-but-unusable helper reports "not
-# found (looked in $O …)" (sync a file that is right there) — the sync-vs-replace defect those cycles closed.
 grep -qF '[ -z "$_mp_sh" ]' "$SPAWN"; ck $? "spawn-gate.sh CHOOSES the not-found reason when the helper was not found (the two sentences were pinned; the branch between them was not)"
-grep -qF '[ -z "${mandate_sh:-}" ]' "$MERGE"; ck $? "…and merge-one.sh makes the same choice the same way"
 # The LANE-FACING remedies, read from the rendered block rather than grepped in the source.
 mkstate; rm -f "$TMP/home/.pi/agent/state/LANE-BRIEF-PREAMBLE.md" "$TMP/home/.pi/agent/state/TORTOISE-GRAPH-BRIEF.md"
 L24="$(CELL_HOME="$TMP/home" bash -c '. "$1"; _mandate_cli --line 2>/dev/null' _ "$HELPER")"
@@ -1077,26 +1034,10 @@ for _coll24 in mandate_unreadable mandate_irregular; do
   if grep -qF 'BOTH mandated files are now PRESENT' "$_b24"; then bad "an empty render on a $_coll24-non-empty box was answered with a PRESENT claim — that leg of the healthy gate is load-bearing and unpinned"; else ok "…and the healthy gate refuses on a non-empty $_coll24 ALONE, every other leg clean (leg pinned, as the comment claimed)"; fi
 done
 
-# ── E5f: THE GATE THAT REACHES THE REVIEWER SEAM'S EMIT (#3379 review cycle 25, P1, MEASURED) ───────────
-# §E5 pinned the PARTS of merge-one's seam — the resolver assignment, the sourcing redirect, the `declare -F`
-# probe, the emit call text, and the reason-selection branch — and left the CONDITION that gates them free.
-# Inverting `[ -n "${mandate_sh:-}" ]` → `[ -z … ]` (or replacing it with `false`) left 221/0 GREEN: on every
-# provisioned box the reviewer session's real disclosure never ran, and the DEGRADED branch instead told the
-# reviewer to "treat every mandated file as unread" and logged CANNOT VERIFY — a false box-state claim on the
-# highest-volume model call in the harness, with nothing red. The identical condition on spawn-gate reddens
-# (E3d's flip-back arms drive the real run_agent), so this pins the text on the seam that cannot be driven.
-grep -qF 'if [ -n "${mandate_sh:-}" ] && . "$mandate_sh" 2>>"$log" && declare -F mandate_preflight_emit' "$MERGE"; ck $? "merge-one.sh's emit is gated on the helper being PRESENT and USABLE — the whole condition, not its parts (inverting it sent every provisioned reviewer to the degraded branch with nothing red)"
-
-# ── E5h: THE EMIT MUST PRECEDE THE LAUNCH THAT READS THE BRIEF (#3379 review cycle 27, P2, MEASURED) ──
-# Every pin above is a STRING in the file, and none is POSITIONAL: cutting the whole mandate block out of
-# `run_agent` and re-inserting it AFTER `pid=$!` — i.e. after `pi -p … "$(cat "$prompt")"` has already
-# captured the brief into argv — left this suite at 233 passed, 0 failed. The reviewer is then never told
-# anything the emit wrote, which is the #3377 defect restored on the highest-volume model call in the
-# harness. The lane seam reddens for the same relocation because E3 drives its launched argv; this seam
-# cannot be driven (§E5's limit), so its ORDER is pinned instead of its text.
-_MOE="$(grep -nF 'mandate_preflight_emit "$log" "$prompt" "reviewer PR #$PR"' "$MERGE" | head -1 | cut -d: -f1)"
-_MOL="$(grep -nF 'pi -p --provider "$lane_provider"' "$MERGE" | head -1 | cut -d: -f1)"
-{ [ -n "$_MOE" ] && [ -n "$_MOL" ] && [ "$_MOE" -lt "$_MOL" ]; }; ck $? "merge-one.sh's emit runs BEFORE the launch that captures the brief into argv (measured emit line=$_MOE, launch line=$_MOL; relocating the block below the launch left the reviewer untold at 233/0)"
+# ── E5f/E5h: SPAWN-GATE ORDERING PIN (#4416 collapsed merge-one.sh onto spawn-gate.sh) ──────────────────
+_SPE="$(grep -nF 'mandate_preflight_emit "$log" "$prompt" "$label"' "$SPAWN" | head -1 | cut -d: -f1)"
+_SPL="$(grep -nF 'pi -p --provider "$lane_provider"' "$SPAWN" | head -1 | cut -d: -f1)"
+{ [ -n "$_SPE" ] && [ -n "$_SPL" ] && [ "$_SPE" -lt "$_SPL" ]; }; ck $? "spawn-gate.sh's emit runs BEFORE the launch that captures the brief into argv (emit line=$_SPE, launch line=$_SPL)"
 
 # ── E5g: THE REMAINING SENTENCES AND COLLECTOR RULES (#3379 review cycle 25, P3, MEASURED) ─────────────
 # Twelve more reverts stayed green. None changes a VERDICT, so they are pinned as the code text they are —
@@ -1135,110 +1076,22 @@ if [ "$STALE" = "$TMP/does-not-exist/mandate-preflight.sh" ]; then
 else
   [ -f "$STALE" ]; ck $? "…and a STALE override is SKIPPED, falling through to a real candidate ($STALE)"
 fi
-# merge-one.sh: its `run_agent` copy lives in a file whose top-level body cannot be sourced, so this is a
-# SOURCE pin on the resolver line — and it pins CODE, not the comment above it (cycle 2's finding).
-grep -qF 'for _ms in "${MANDATE_PREFLIGHT_SH:-}"' "$MERGE"; ck $? "merge-one.sh's resolver STARTS its candidate list with MANDATE_PREFLIGHT_SH (the copy had diverged — an override that worked for every lane but the reviewer)"
-grep -qF '[ -n "$_ms" ] && [ -f "$_ms" ]' "$MERGE"; ck $? "…and merge-one.sh tests each candidate is a FILE (the stale-override degradation is not re-introduced on the reviewer seam)"
-# ⛔ PINNING THE LOOP'S FIRST CANDIDATE DOES NOT PIN THE LIST (this change's review, P2, MEASURED): dropping
-# the `$_M1_HERE/mandate-preflight.sh` entry from `merge-one.sh`'s list left the suite at 102 passed, 0
-# failed, while the two resolvers now disagreed about where the helper is — E6's exact subject, in the
-# green. And dropping the ASSIGNMENT (`mandate_sh="$_ms"; break;` → `break;`) left the same 102/0 while
-# the reviewer seam became PERMANENTLY LOG-ONLY: the loop ran, found nothing, `mandate_preflight_emit` was
-# never called, and every reviewer `pi` session got no block — #3377 restored on that seam with a green
-# suite.
-# ⛔ AND PINNING ONE FILE'S LIST PINS NOTHING ABOUT THE OTHER (this change's review cycle 2, P1, MEASURED):
-# the first fix ran this loop against `merge-one.sh` ONLY. Deleting `"${O:-}/mandate-preflight.sh"` from
-# `spawn-gate.sh`'s list left the suite at 110 passed, 0 failed — and `$O` is the entry the resolver's own
-# comment calls THE BOX'S HOME, the only candidate that resolves on a cell, so the disclosure would go
-# log-only on every lane, fixer and worker with a green suite. So BOTH files are pinned, EACH candidate by
-# its own token, and their candidate COUNTS are required to agree — a removal reddens a token pin, an
-# addition (a one-sided divergence) reddens the count.
+# ⛔ #4416: ONE resolver exists now (in spawn-gate.sh), shared by lane.sh, fix-one.sh,
+# nonblocking-dispatch.sh, and merge-one.sh. Pin all 5 candidates in spawn-gate.sh and pin that
+# merge-one.sh invokes `run_agent` rather than maintaining a second resolver.
 _mp_cand_count() { # _mp_cand_count <file> <for-line regex> → `mandate-preflight.sh` tokens in the resolver's for-STATEMENT
-  # ⛔ PROSE IS NOT A CANDIDATE (measured): the resolver's explanatory comment names `$O/mandate-preflight.sh`, so
-  # a whole-region count read 5 for spawn-gate against 4 for merge-one and the arm reddened on a healthy tree.
-  # ⛔ AND A COUNT THAT CAN SILENTLY BE EMPTY IS 0==0 (this change's review cycle 3, P1, MEASURED): the previous
-  # version printed only from its END-marker branch, so a renamed start marker yielded `""` for BOTH files and
-  # `[ "" = "" ]` PASSED — the arm said "the resolvers agree" having counted nothing. It also made the two end
-  # markers behave differently: an INDENTED `done` (a purely cosmetic reindent) returned `""` and reddened the
-  # suite on healthy code, while an indented `}` was simply dead. Counting the `for` STATEMENT removes the end
-  # markers altogether: it terminates on its own `do`, and `print n+0` can never emit an empty string.
   awk -v r="$2" '$0 ~ r {buf=$0; while (buf !~ /do[[:space:]]*$/ && (getline nx) > 0) buf=buf" "nx; n=gsub(/mandate-preflight\.sh/,"&",buf); print n+0; exit}' "$1"
 }
 SP_NCA="$(_mp_cand_count "$SPAWN" '^[[:space:]]*for c in .*mandate-preflight\.sh')"
-M1_NCA="$(_mp_cand_count "$MERGE" '^[[:space:]]*for _ms in .*mandate-preflight\.sh')"
-{ [ -n "$SP_NCA" ] && [ -n "$M1_NCA" ] && [ "$SP_NCA" = "$M1_NCA" ]; }; ck $? "the two resolvers carry the SAME number of candidates (spawn-gate=${SP_NCA:-NOT-FOUND}, merge-one=${M1_NCA:-NOT-FOUND}) — a one-sided addition is a disagreement, and an unmatched list is not agreement"
-for _mf_cand in '${MANDATE_PREFLIGHT_SH:-}' '$O/mandate-preflight.sh' '$_M1_HERE/mandate-preflight.sh' \
-                '${AGENT_INFRA_PATH:-}/scripts/orchestrator-harness/mandate-preflight.sh' \
-                '${HOME:-}/.pi/agent/scripts/mandate-preflight.sh'; do
-  grep -qF -- "$_mf_cand" "$MERGE"; ck $? "merge-one.sh's candidate list still contains $_mf_cand (a dropped entry is a resolver disagreement, not a tidying)"
-done
+[ "${SP_NCA:-0}" = "5" ]; ck $? "spawn-gate.sh's single resolver carries all 5 candidates (measured ${SP_NCA:-NOT-FOUND})"
 for _mf_cand in '${MANDATE_PREFLIGHT_SH:-}' '${O:-}/mandate-preflight.sh' '$here/mandate-preflight.sh' \
                 '${AGENT_INFRA_PATH:-}/scripts/orchestrator-harness/mandate-preflight.sh' \
                 '${HOME:-}/.pi/agent/scripts/mandate-preflight.sh'; do
   grep -qF -- "$_mf_cand" "$SPAWN"; ck $? "spawn-gate.sh's candidate list still contains $_mf_cand (dropping \$O made the disclosure log-only on every cell)"
 done
-# ⛔ THE DEGRADED BRANCH IS THE ONE EVERY ALREADY-DEPLOYED BOX TAKES (this change's review cycle 2, P1,
-# MEASURED): replacing EITHER `else` body below with `:` left the suite at 110 passed, 0 failed, while
-# nothing at all was written — the silence #3377 exists to end.
-# ⛔ A GREP FOR THE SENTENCE IS NOT A TEST THAT ANYTHING WAS WRITTEN (review cycle 11, P1, MEASURED, and
-# this is the arm's own history repeating): `: "[mandate-preflight] CANNOT VERIFY …" >> "$log"` keeps every
-# word of the notice and writes NOTHING — 158 passed, 0 failed. The arms below therefore assert the WRITE,
-# not the prose: spawn-gate's is DRIVEN (the real `run_agent` with the resolver forced to fail, so the
-# operator log is read back), and merge-one's is pinned to the `echo` that performs the write (§E5's limit
-# means it cannot be driven). A cycle-8 finding said exactly this and was wrongly recorded as falsified: the
-# counter-mutant had deleted the sentence as well, which reddens a text grep for the wrong reason.
 grep -qF 'echo "[mandate-preflight] CANNOT VERIFY $label:' "$SPAWN"; ck $? "spawn-gate.sh performs the degraded-branch LOG WRITE with its notice (a bare grep for the sentence passed on a mutant that wrote nothing)"
-# ⛔ A PIN THAT STOPS AT THE COMMAND LEAVES THE DESTINATION FREE (#3379 review cycle 12, P1, MEASURED): the
-# previous version matched whatever line 204 redirected to — `>> "$log"` → `>> /dev/null` (sentence and
-# `echo` intact) stayed at 162 passed, 0 failed, and `>>` → `>` truncating the log likewise. Since §E5 rules
-# out driving merge-one's `run_agent`, this grep is the ONLY coverage of that operator record, so it must pin
-# the redirect too, not just the words in front of it.
-# ⛔ AND THE COMMAND IS PINNED SEPARATELY, BECAUSE THE DESTINATION ANCHOR ALONE IS SATISFIED BY `:`
-# (#3379 review cycle 13, P1, MEASURED — a REGRESSION this very commit introduced): `: "[mandate-preflight]
-# CANNOT VERIFY reviewer PR #$PR: …is not a reading about the box." >> "$log"` keeps the message, the redirect
-# AND the destination, drops the write, and passed at 165/0 — while the same mutant reddened at the parent.
-# Cycle 12 REPLACED the cycle-11 `echo` anchor instead of adding to it. BOTH are now asserted, because they
-# pin two different halves of one line and either alone leaves the other half free.
-grep -qF 'echo "[mandate-preflight] CANNOT VERIFY reviewer PR #$PR:' "$MERGE"; ck $? "merge-one.sh's degraded notice is WRITTEN (the echo that performs it - a colon keeps the message and drops the write)"
-grep -qF 'is not a reading about the box." >> "$log"' "$MERGE"; ck $? "…AND to the OPERATOR LOG (destination pinned; a redirect to /dev/null used to pass)"
 grep -qF '[mandate-preflight] CANNOT VERIFY' "$SPAWN"; ck $? "spawn-gate.sh still carries the notice text on the degraded branch"
 grep -qF 'Sync it: cp scripts/orchestrator-harness/mandate-preflight.sh' "$SPAWN"; ck $? "…with its remedy (a bare grep for the notice was satisfied by the BRIEF append 16 lines below)"
-grep -qF '[mandate-preflight] CANNOT VERIFY' "$MERGE"; ck $? "merge-one.sh still carries the notice text on the degraded branch"
-grep -qF 'orders a reviewer to read exist (#3377). Proceeding: a helper that cannot run is not a reading about the box' "$MERGE"; ck $? "…with the reason (its parenthetical claim that 'no other notice' exists on that path was inverted — the brief append satisfied the bare grep)"
-# merge-one's BRIEF APPEND and its IDEMPOTENCE GUARD are both SOURCE pins for §E5's stated reason (its
-# `run_agent` needs a PR, a chain context and a merge queue, so its behaviour cannot be driven here). Each
-# is pinned to text ONLY that line carries, because a bare grep for the notice was satisfied by the OTHER
-# line in the same branch — measured green with the line deleted either way.
-# ⛔ THE GUARD IS THE WHOLE POINT (this change's review cycle 3, P1, MEASURED): without it the seam appends
-# one notice PER DISPATCH (measured 2 on two dispatches against 1 on the real tree), i.e. the unbounded
-# brief growth the emit's own guard exists to prevent, re-opened on the branch every un-provisioned box
-# takes. Deleting it left 121 passed, 0 failed.
-# ⛔ THREE PARTS, THREE PINS: the message, the COMMAND, and the destination (#3379 review cycle 14, P2,
-# MEASURED): `printf '%s\n' "…is not available to this spawn…" >> "$prompt"` → `: "…" >> "$prompt"` keeps every
-# word AND the redirect, drops the write, and left 169 passed, 0 failed. The message-only pin could not see it,
-# and §E5's limit means no behavioural arm can. The `printf` that performs the write is pinned here.
-grep -qF 'is not available to this spawn' "$MERGE"; ck $? "merge-one.sh APPENDS the notice to the brief, not only to the log (source pin, §E5's limit)"
-# (the `printf` now prepends the sentinel, so the pin follows the CODE — the command AND the message it
-# writes — rather than a shape that changed under it: the cycle-14 lesson that a pin must track the line
-# it guards, applied to a sibling commit that legitimately respelled that line.)
-grep -qF "if { printf '%s\\n%s\\n' '<!-- mandate-preflight #3377 -->' \"[mandate-preflight] CANNOT VERIFY reviewer PR #\$PR:" "$MERGE"; ck $? "…and the printf that PERFORMS that write is pinned (a colon keeps the prose and the redirect and writes nothing)"
-# ⛔ AND THE GUARD IS END-ANCHORED NOW (#3379 review, P2): a whole-file grep matched an OLD copy of the notice
-# earlier in the brief, so on a flip-back the seam appended nothing and left a stale "BOTH mandated files are
-# now PRESENT" as the last claim. Pin the CODE, not the prose (the cycle-2 lesson).
-grep -qF '_md_prefix="[mandate-preflight] CANNOT VERIFY reviewer PR #$PR:"' "$MERGE"; ck $? "…and that append is IDEMPOTENT, end-anchored on the notice the brief actually ENDS with (a whole-file grep matched a stale copy earlier in the brief)"
-grep -qF 'if [ "${_md_last#"$_md_prefix"}" = "$_md_last" ]; then' "$MERGE"; ck $? "…and merge-one.sh tests the brief's LAST LINE, not 'the phrase occurs somewhere' (the flip-back hole)"
-grep -qF '<!-- mandate-preflight #3377 -->' "$MERGE"; ck $? "…and merge-one.sh's degraded notice CARRIES the sentinel (without it a provisioned box can never retire it)"
-# ⛔ THE OUTER GUARD LINE SURVIVES EVERY REVERT OF THE FIX'S SUBSTANCE (#3379 review cycle 5, P2, MEASURED):
-# restoring merge-one's ungrouped `printf … >> "$prompt"` INSIDE the kept `if ! grep …; then`, or deleting
-# its WARN `else`, both left this suite at 133 passed / 0 failed. merge-one cannot be driven behaviourally
-# (§E5's stated limit), so its two halves are pinned as the code text they are — the grouped redirect, and
-# the WARN that records a failed append — because a pin on the surrounding guard alone guards the guard.
-grep -qF '>> "$prompt"; } 2>/dev/null; then' "$MERGE"; ck $? "…and merge-one.sh GROUPS the redirect with the command (an ungrouped >> leaks its failure to the caller and no trailing 2>/dev/null can retract it)"
-# ⛔ SAME DESTINATION HOLE ON THE WARN (#3379 review cycle 12, P2, MEASURED): the arm said "RECORDS a failed
-# append in the operator log" while pinning only the sentence — `>> "$log"` → `>> /dev/null` stayed 162/0. The
-# WARN exists to tell an operator the LANE went untold; a WARN written nowhere tells nobody.
-grep -qF 'echo "[mandate-preflight] WARN reviewer PR #$PR: could not append' "$MERGE"; ck $? "…and the failed-append WARN is WRITTEN (the echo: a colon keeps the prose and writes nothing)"
-grep -qF 'Proceeding (a disclosure, not a gate)." >> "$log"' "$MERGE"; ck $? "…AND RECORDS it IN THE OPERATOR LOG (destination pinned separately; a second ck on one line is vacuous)"
 grep -qF '_md_prefix="[mandate-preflight] CANNOT VERIFY $label:"' "$SPAWN"; ck $? "spawn-gate.sh's brief append is IDEMPOTENT too, end-anchored on the notice the brief ENDS with"
 grep -qF 'if [ "${_md_last#"$_md_prefix"}" = "$_md_last" ]; then' "$SPAWN"; ck $? "…and it tests the LAST LINE, not 'the phrase occurs somewhere' (the whole-file grep was the flip-back hole)"
 # ⛔ THE LOG IS NOT THE LANE, AND THAT WAS THE ACTUAL HOLE (this change's review cycle 2, P1, MEASURED):
