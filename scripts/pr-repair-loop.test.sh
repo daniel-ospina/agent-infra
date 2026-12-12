@@ -314,10 +314,16 @@ grep -q '{{' "$TMP/render.out" \
 # ⛔ HARNESS-WIDE: any shipped unit whose ExecStart reaches the non-blocking dispatcher (or the doctor
 # that calls it) MUST carry KillMode=process. This is #2716's own suggested hardening, so the next
 # author inherits it instead of rediscovering it by watching 0-byte worker logs on a live cell.
+# ⛔ AND THE MATCHER ITSELF MISSED ONE (agent-infra#4454). It keyed on the DISPATCHER (`nonblocking-dispatch.sh`)
+# or on the two doctor scripts, so `eldato-ai-drainer.service` — a `Type=oneshot` tick whose ExecStart is
+# `ai-drainer.sh`, which backgrounds lanes through that very dispatcher — matched NOTHING and was never
+# checked. Lanes died at exit 143 after 1-3 turns, 24/7, with this guard green. `ai-drainer\.sh`,
+# `\{\{DRAINER\}\}` (the token the drainer template renders into ExecStart) and `worker-supply\.sh`
+# are the spellings that reach the same dispatcher, so the population is now all of them.
 wide_rc=0
 for u in "$ROOT"/templates/systemd/*.service; do
     [ -f "$u" ] || continue
-    if grep -qE 'nonblocking-dispatch\.sh|pr-doctor|pr-repair-loop\.sh' "$u"; then
+    if grep -qE 'nonblocking-dispatch\.sh|pr-doctor|pr-repair-loop\.sh|ai-drainer\.sh|\{\{DRAINER\}\}|worker-supply\.sh' "$u"; then
         if grep -qx 'KillMode=process' "$u"; then
             ok "$(basename "$u") dispatches detached work and sets KillMode=process"
         else

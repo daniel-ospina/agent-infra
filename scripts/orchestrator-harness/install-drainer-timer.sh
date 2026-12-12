@@ -929,10 +929,11 @@ fi
 
 # The state dir must exist and be writable by THIS user: the unit runs as this user and every pass
 # would fail closed on an unwritable log dir.
-mkdir -p "$DRAINER_STATE/logs" 2>/dev/null || { rm -rf "$tmpd"; err "cannot create $DRAINER_STATE/logs"; exit 1; }[ -w "$DRAINER_STATE" ] || { rm -rf "$tmpd"; err "state dir $DRAINER_STATE is not writable by $(id -un)"; exit 1; }
+mkdir -p "$DRAINER_STATE/logs" 2>/dev/null || { rm -rf "$tmpd"; err "cannot create $DRAINER_STATE/logs"; exit 1; }
+[ -w "$DRAINER_STATE" ] || { rm -rf "$tmpd"; err "state dir $DRAINER_STATE is not writable by $(id -un)"; exit 1; }
 # ⛔ EVERY PRIVILEGED MUTATION GOES THROUGH `_as_unit_owner` (agent-infra#4450). These three calls used
 # to run unescalated, so on a real cell `mkdir -p /etc/systemd/system` FAILED with `Permission denied` and
-the documented remedy became `sudo bash install-drainer-timer.sh` — which rendered `User=root`. And
+# the documented remedy became `sudo bash install-drainer-timer.sh` — which rendered `User=root`. And
 # `cp` is replaced by `install -m 0644`: a plain `cp` inherits the umask and preserves a group from the
 # temp file, so a unit could land not-readable by systemd, while `install` states the mode outright.
 # ⛔ A USER UNIT WITH A `User=` LINE IS REJECTED BY systemd, and a user unit whose manager STOPS when
@@ -947,7 +948,8 @@ for u in "$UNIT_SRC_SERVICE" "$UNIT_SRC_TIMER"; do
         _as_unit_owner install -m 0644 "$tmpd/$u" "$UNIT_DIR/$u" || { rm -rf "$tmpd"; err "cannot write $UNIT_DIR/$u"; exit 1; }
         printf '  %s: written\n' "$u"
     fi
-donerm -rf "$tmpd"
+done
+rm -rf "$tmpd"
 $SYSTEMCTL daemon-reload >/dev/null 2>&1 || { err "systemctl daemon-reload failed — the units on disk are not the units systemd knows"; exit 1; }
 $SYSTEMCTL enable --now "$UNIT_SRC_TIMER" >/dev/null 2>&1 || { err "systemctl enable --now $UNIT_SRC_TIMER failed — an installed timer that is not enabled never fires"; exit 1; }
 

@@ -391,6 +391,14 @@ would render now, and its **exit code is the contract** an automated check reads
 | 3 | **STALE** — the installed pin (or the no-pin unit's own `ExecStart` script) disagrees with the seam |
 | 4 | **NOT ARMED** — the service and/or the timer is MISSING, so the box dispatches nothing at any cap |
 | 5 | **UNKNOWN** — installed, but the cap cannot be determined: no pin *and* an unreadable `ExecStart`, a pin whose value is not a number of seconds, a pin line systemd would REJECT, a directive/construct that moves the environment **behind** `Environment=` (see below), or a **system** unit the manager could not report (`systemctl cat`) |
+| 6 | **UNSAFE USER** — the effective `User=` would run every lane as ROOT (agent-infra#4450): an explicit `root`/`0`/`00`, a value the parser cannot resolve, or — on a `system`/`override` target — **no usable `User=` at all**, which `systemd.exec(5)` also resolves to root. See below. |
+| 7 | **UNSAFE KILLMODE** — the effective `KillMode=` is not `process` (agent-infra#4454). This unit is a `Type=oneshot` tick that backgrounds detached lanes and returns, so the `control-group` default SIGTERMs every lane it dispatched the moment the tick exits. See below. |
+
+⛔ **PRECEDENCE IS PART OF THE CONTRACT: `6` > `7` > `3`/`5`/`0`**, and `4`/`5`-before-grading are
+decided first and win outright. Every applicable warning is printed **before** the function returns, so
+one `--status` run tells an operator everything that is wrong — before this, each grading arm ended the
+verb with its own `return`, so a unit with a stale cap *and* `User=root` printed one line and the second
+problem only appeared after the first was fixed.
 
 ⛔ **rc 0 MEANS A CAP WAS ACTUALLY READ AND AGREES WITH THE SEAM — never that a pin was found in some
 spelling** (round-2 re-review, P3: this sentence used to say "rc 0 MEANS THE PIN WAS ACTUALLY READ, IN
@@ -492,6 +500,62 @@ swap-bound box is a skip, and a beat written only after a dispatch would read `L
 `StandardOutPath`: the inventory prefers a plist's capture path over the row's own file, and this
 script writes nothing to stdout on any normal path, so declaring one would date an untouched file and
 mark a healthy drainer `LATE` for ever.
+
+## The unit contract: `KillMode=process`, and who owns a non-root install
+
+Two properties of `eldato-ai-drainer.service` are load-bearing, and both were missing until
+agent-infra#4454 / #4450 — in the sense that nothing **graded** them, so a unit could be installed and
+look healthy while doing the opposite of what it exists for.
+
+**`KillMode=process`, with both markers (#4454).** The timer's job is a `Type=oneshot` tick that
+backgrounds detached lanes (`nonblocking-dispatch.sh`) and RETURNS. systemd's default `KillMode=` is
+`control-group`, so the instant the oneshot exits systemd tears down the whole cgroup and SIGTERMs every
+lane it had just started: measured live on all five cells as lanes vanishing with `exit 143` and no
+`.rc` after 1–3 model turns, 24 hours a day. `process` is the only mode that leaves them alone, and it is
+defensible only because something *does* collect them — hence the two markers the audit requires in the
+unit's own file:
+
+```
+# KILLMODE-PROCESS-JUSTIFIED(#4454): <why control-group is fatal here>
+# KILLMODE-CONTAINMENT(#1142): <what actually collects what this unit detaches>
+```
+
+Three things now grade it, so a regression cannot arrive silently: the template carries both markers and
+the directive, `install-drainer-timer.sh` **refuses to render** a service whose effective `KillMode=` is
+not `process`, and `--status` exits **7** on one. `pr-repair-loop.test.sh`'s harness-wide guard was also
+widened: it keyed on the dispatcher's filename, so the tick that *calls* the dispatcher matched nothing.
+
+**A root install is refused, and so is a root tick (#4450).** The measured failure: an operator hit
+`Permission denied` on `/etc/systemd/system` and ran `sudo bash install-drainer-timer.sh`, which rendered
+`User=root` from `$(id -un)`. Every tick after that created root-owned `wt-drainer-*` checkouts inside
+`/home/cmux/orchestrator-ai` that the non-root drainer could neither read (`git status` → *dubious
+ownership*) nor delete — ~95 GB across the cells. So:
+
+- every privileged mutation (`mkdir -p`, the unit write, `rm -f`) goes through one helper that prefixes
+  `$SUDO` on the system target, and the unit is written with `install -m 0644` rather than `cp`;
+- an install as uid 0 is refused **unless** the state dir, seed repo, `$O` and the nearest existing
+  state-dir ancestor are *already* root-owned **and** `DRAINER_ALLOW_ROOT=1` is set — the environment
+  variable can never paper over an ownership mismatch, because the mismatch is the defect;
+- the drainer itself refuses, on stderr and before its first `mkdir -p`, to run as uid 0 against a state
+  dir its own user does not own;
+- `--status` exits **6** for a `User=` that would run as root — including the *absent* `User=` that
+  `systemd.exec(5)` also resolves to root. `--status` and `--uninstall` are never gated by any of this:
+  a read must always report, and removal must always work.
+
+**A lane that never became a lane leaves nothing behind (#4450).** The dispatch loop writes its sidecars
+only after `$DISPATCH` returns, so any failure in that window — a refused `git worktree add`, a dispatcher
+that exits non-zero, a dispatcher that returns without a pid — used to leave a sidecarless checkout, which
+is `UNKNOWN` by design and therefore reaped never (`#2800` arm (i)), plus an orphan
+`drainer-brief-ai-drain-*.md`. The tick that made them now rolls them back through the same `_release_wt`
+gate as every other removal, with one exception that is the whole point of the mode: a **partial**
+`worktree add` (git created the directory and its `.git` link and then failed) had no lane in it, so the
+cleanliness question is skipped there — both live-holder probes still run — while a PRE-EXISTING tree with
+work in it keeps the full gate and is quarantined. Settled lanes drop their own brief, and
+`_reap_leftovers` prunes orphan briefs and dangling `.lane-pid`/`.lane-held` sidecars under a distinct
+`PRUNED:` token (never `REAPED:` — no worktree was removed), skipping anything whose lane record or live
+dispatcher pid still exists. `_wt_clean`'s `git status` stderr is no longer discarded: a hold now reads
+`its state could not be read (git status rc=128: fatal: detected dubious ownership …)`, which is the
+difference between an operator re-seeding a repo and an operator hunting a holder that does not exist.
 
 ## Known remaining gap (owned elsewhere)
 

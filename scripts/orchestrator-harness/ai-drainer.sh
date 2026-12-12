@@ -264,6 +264,80 @@ BRIEF="$AI/state/drainer-brief.md"
 CURSOR="$AI/state/drainer-slice"
 LANES_DIR="$AI/state/lanes"
 
+# ── STARTUP UID GUARD: a ROOT tick must not adopt a non-root state dir (agent-infra#4450) ─────────
+# ⛔ WHAT WENT WRONG WITHOUT IT. An operator installing the unit as root (see
+# install-drainer-timer.sh's own refusal) ran `ai-drainer.sh` as root with `AI=/home/cmux/orchestrator-ai`.
+# The `mkdir -p` below then created ROOT-owned `wt-drainer-*` checkouts inside a directory owned by
+# `cmux`, and every later non-root tick could neither read them (`git status` fails with `dubious
+# ownership`) nor delete them — the ~95 GB of root-owned worktrees found on the cells. The mismatch is the
+# defect, and it is detectable BEFORE anything is created, which is why this guard sits strictly ABOVE
+# `mkdir -p`: a refusal that has already made a directory is a refusal that has already done damage.
+#
+# ⛔ IT ONLY RUNS WHEN THIS PROCESS IS uid 0. A non-root tick cannot create a root-owned tree, so on the
+# fleet's normal path this block costs one `id -u` comparison and nothing else — which is also why the
+# suite can drive the whole file without root.
+#
+# ⛔ AND IT IS FAIL-CLOSED IN BOTH DIRECTIONS: a state dir whose owner cannot be READ is refused exactly
+# like one owned by somebody else. An unverifiable install is not a permitted one; that is the same rule
+# the worktree gate applies when a `git status` cannot be read (CANNOT-VERIFY is never clean).
+DRAINER_UID="${DRAINER_UID:-$(id -u)}"
+if [ "$DRAINER_UID" = "0" ]; then
+  # A PINNED `DRAINER_BOX_LIB` is honoured verbatim; the fallback chain runs only when it is empty, so a
+  # fixture that pins a stub measures the stub and not this checkout's copy.
+  if [ -z "${DRAINER_BOX_LIB:-}" ]; then
+    for _c in "$SELF_DIR/../lib/box.sh" \
+              "$SELF_DIR/lib/box.sh" \
+              "${AGENT_INFRA_PATH:-}/scripts/lib/box.sh" \
+              "${HOME:-}/.pi/agent/scripts/lib/box.sh"; do
+      [ -f "$_c" ] && { DRAINER_BOX_LIB="$_c"; break; }
+    done
+  fi
+  if [ -f "${DRAINER_BOX_LIB:-}" ]; then
+    # shellcheck source=scripts/lib/box.sh
+    . "$DRAINER_BOX_LIB"
+  fi
+  # ⛔ STDERR ONLY, AND NO `>>"$LOG"`. `$LOG` lives INSIDE the state dir this guard is about to refuse —
+  # appending to it would (a) create `$AI/logs` as root and (b) put the refusal somewhere the non-root
+  # operator who has to act on it will never look.
+  if ! command -v box_uid_owner >/dev/null 2>&1; then
+    printf 'ai-drainer: REFUSING — running as uid 0 but no box_uid_owner is available (DRAINER_BOX_LIB=%s), so the ownership of AI=%s cannot be read. An unverifiable root tick is not a permitted one: it would create root-owned worktrees in a non-root state dir that no later non-root tick can read or reap (agent-infra#4450).\n' "${DRAINER_BOX_LIB:-<none resolved>}" "$AI" >&2
+    exit 1
+  fi
+  _uid_bad=""
+  for _p in "$AI" "$SEED_REPO" "$O"; do
+    [ -e "$_p" ] || continue
+    _u="$(box_uid_owner "$_p" 2>/dev/null)" || _u=""
+    case "${_u:-}" in
+      '' | *[!0-9]*) _uid_bad="$_uid_bad $_p(unreadable)" ;;
+      0) ;;
+      *) _uid_bad="$_uid_bad $_p(uid $_u)" ;;
+    esac
+  done
+  # The state dir is normally MISSING on a first run, so its own absence would grade nothing. The nearest
+  # EXISTING ANCESTOR is the directory a root `mkdir -p` would create the tree inside, so that is the
+  # owner that decides whether anybody else can ever write into — or delete from — the result.
+  if [ ! -e "$AI" ]; then
+    _anc="$AI"; _prev=""
+    while [ -n "$_anc" ] && [ ! -e "$_anc" ] && [ "$_anc" != "$_prev" ]; do
+      _prev="$_anc"; _anc="$(dirname "$_anc")"
+    done
+    if [ -z "$_anc" ] || [ ! -e "$_anc" ]; then
+      printf 'ai-drainer: REFUSING — running as uid 0 and no existing ancestor of AI=%s could be found, so the ownership of the tree this tick would create cannot be read (agent-infra#4450).\n' "$AI" >&2
+      exit 1
+    fi
+    _u="$(box_uid_owner "$_anc" 2>/dev/null)" || _u=""
+    case "${_u:-}" in
+      '' | *[!0-9]*) _uid_bad="$_uid_bad $_anc(unreadable)" ;;
+      0) ;;
+      *) _uid_bad="$_uid_bad $_anc(uid $_u)" ;;
+    esac
+  fi
+  if [ -n "$_uid_bad" ]; then
+    printf 'ai-drainer: REFUSING — running as uid 0, but these paths are not root-owned:%s. A root tick would create root-owned lane worktrees inside a state dir its own user can neither read nor delete, which is the ~95 GB leak on the cells (agent-infra#4450). Run the drainer as the user that owns %s.\n' "$_uid_bad" "$AI" >&2
+    exit 1
+  fi
+fi
+
 mkdir -p "$AI/state" "$AI/logs" "$LANES_DIR" 2>/dev/null || {
   # ⛔ LOUD, not silent: a drainer that cannot write its own state can never take the lock, so every
   # tick would be a no-op that exits 0 — the "installed but inert" state this repo keeps removing.
@@ -1257,9 +1331,34 @@ _wt_clean() { # <canonical-checkout> — 0 = nothing exists only on disk · 1 = 
   if [ ! -e "$canon/.git" ]; then
     return 0
   fi
-  out="$(git --no-optional-locks -C "$canon" status --porcelain 2>/dev/null)"; rc=$?
+  # ⛔ `git status`'s STDERR IS THE DIAGNOSIS, AND IT USED TO BE `/dev/null` (agent-infra#4450). The one
+  # thing an operator needs when this probe refuses is WHY, and the commonest why is not in git's exit
+  # code: `fatal: detected dubious ownership in repository at …` (a root-owned tree under a non-root user)
+  # and `error: cannot open …` are both rc 128 with completely different remedies. Discarding the text
+  # left `its state could not be read (git status rc=128)` — a hold nobody can act on, which is how those
+  # root-owned trees survived while the log said only "unreadable".
+  #
+  # ⛔ AND THE CAPTURE ITSELF MUST BE ENOSPC-SAFE. This function runs on boxes that are out of disk BY
+  # DEFINITION (that is what it is reaping for), so a `mktemp` that fails must not abort the tick or turn
+  # into an empty path: `|| true` leaves `errf` empty, and the `-n` test below then gives up on the
+  # diagnosis rather than writing to `/dev/null` by accident or to `""` by mistake.
+  local errf="" err_summary=""
+  errf="$(mktemp "${TMPDIR:-/tmp}/ai-drainer-wt-err.XXXXXX" 2>/dev/null || true)"
+  if [ -n "$errf" ]; then
+    out="$(git --no-optional-locks -C "$canon" status --porcelain 2>"$errf")"; rc=$?
+    if [ "$rc" -ne 0 ] && [ -s "$errf" ]; then
+      # Flatten CR/LF/TAB to spaces (this log is TAB-DELIMITED, so a raw multi-line tail would break every
+      # reader of it), trim the ends, and bound the length: a `dubious ownership` line is ~120 chars, and a
+      # runaway is not worth forty lines of one log entry.
+      err_summary="$(tr '\r\n\t' '   ' <"$errf" 2>/dev/null | cut -c1-200)"
+      err_summary="$(printf '%s' "$err_summary" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    fi
+    rm -f "$errf" 2>/dev/null || true
+  else
+    out="$(git --no-optional-locks -C "$canon" status --porcelain 2>/dev/null)"; rc=$?
+  fi
   if [ "$rc" -ne 0 ]; then
-    WT_HOLD_WHY="its state could not be read (git status rc=$rc) — an unreadable checkout is CANNOT-VERIFY, never clean"
+    WT_HOLD_WHY="its state could not be read (git status rc=$rc${err_summary:+: $err_summary}) — an unreadable checkout is CANNOT-VERIFY, never clean"
     WT_HOLD_CAUSE="unreadable"
     return 1
   fi
@@ -1284,9 +1383,17 @@ WT_HOLD_WHY=""
 WT_HOLD_CAUSE=""
 WT_WITNESS=""            # ok = the cwd probe answered · none = it could not (cleanliness alone decided)
 _wt_removable() {
-  local wt="$1" canon rc pre_held="${2:-0}"
+  local wt="$1" canon rc pre_held="${2:-0}" mode="${3:-}"
   WT_HOLD_WHY=""; WT_HOLD_CAUSE=""
   canon="$( cd "$wt" 2>/dev/null && pwd -P )" || canon="$wt"
+  # ⛔ `mode=partial-add` IS THE PRE-SIDECAR ROLLBACK (agent-infra#4450), and it skips ONE question: the
+  # cleanliness probe. A `git worktree add` that ABORTED leaves a half-built checkout (a `.git` file and a
+  # partial tree) that was never handed to `$DISPATCH` — no lane ever ran in it, so "it holds uncommitted
+  # work" is both false and unfixable, and the full gate quarantined it PERMANENTLY as `HELD: UNCOMMITTED
+  # WORK`. Both LIVE-HOLDER probes still run in full: a real process standing in that directory is a real
+  # reason not to delete it, whatever created it. Callers only pass this mode when they MEASURED that the
+  # tree did not exist before the failed `add` (see `wt_pre`), so a PRE-EXISTING dirty tree keeps the
+  # whole gate.
   # ⛔ A QUARANTINED TREE IS A CANDIDATE ON EVERY TICK (`_reap_leftovers` re-evaluates it, and only the
   # removable path clears its `.lane-pid`), so the STEADY STATE the design deliberately creates must not
   # cost a process-table probe per held tree for ever (#2800 review round 2). A tree that is still dirty —
@@ -1294,7 +1401,7 @@ _wt_removable() {
   # that refused on the transition, so the CHEAP reading decides it here and the probe is skipped. A tree
   # that reads CLEAN still takes the probe below: that is the only way a departed holder can be seen, i.e.
   # the only way a quarantine can ever end.
-  if [ "$pre_held" = "1" ] && ! _wt_clean "$canon"; then
+  if [ "$pre_held" = "1" ] && [ "$mode" != "partial-add" ] && ! _wt_clean "$canon"; then
     return 1
   fi
   # ⛔ TWO WITNESS FAMILIES, BOTH EVALUATED — this function is the ONE gate, and this is where
@@ -1350,17 +1457,22 @@ _wt_removable() {
   # every worktree for ever (the #1095 accumulation). Cleanliness is then the only safety property, and
   # it is still a non-destructive one. `_release_wt` logs that degradation on the FIRST removal it makes
   # under it, so a box without the witness cannot look like a box that checked everything.
+  # ⛔ `partial-add` STOPS HERE: both live-holder families above still ran and both cleared, and the
+  # cleanliness question is the one this mode exists to skip (see the note at the top of this function).
+  if [ "$mode" = "partial-add" ]; then
+    return 0
+  fi
   _wt_clean "$canon" && return 0
   return 1
 }
-_release_wt() { # <checkout> <label> — the ONLY destructive entry point for a lane worktree
+_release_wt() { # <checkout> <label> [mode] — the ONLY destructive entry point for a lane worktree
   # ⛔ THREE OUTCOMES, THREE RETURN CODES — because two outcomes and two codes made the third a LIE.
   #   0 = REMOVED (the tree is gone) · 1 = HELD (a reading refused: a live holder, or work only on disk)
   #   2 = the removal itself FAILED (git refused AND `rm -rf` refused — a busy mount, EPERM on a parent,
   #       a read-only fs). Nothing was MEASURED to hold a 2: folding it into 1 made the tick's own
   #       summary state the opposite cause on the one path this gate's failure handling exists for
   #       (#2800 review round 7).
-  local wt="$1" label="$2" held="$1.lane-held" was_held=0 lane
+  local wt="$1" label="$2" held="$1.lane-held" was_held=0 lane mode="${3:-}"
   # ⛔ THE TABLE IS RE-TAKEN PER REMOVAL, NOT PER SITE (#2800 review P2). The declared residual is "a
   # holder that starts between the probe and the `rm` is not seen — the window is one probe wide", and a
   # site-level memo made that a LIE by up to `RC_GRACE_S` (30 s) per stalled lane: `_settle_lanes` can
@@ -1372,7 +1484,7 @@ _release_wt() { # <checkout> <label> — the ONLY destructive entry point for a 
   # tick for ever — see the block there.
   _cwd_rows_reset
   [ -f "$held" ] && was_held=1
-  if _wt_removable "$wt" "$was_held"; then
+  if _wt_removable "$wt" "$was_held" "$mode"; then
     # ⛔ THE DEGRADATION IS ON THE REMOVAL, not only in a header comment: on a box with neither `/proc`
     # nor `lsof` the cwd witness cannot answer, and "clean tree, so it went" must not read as "nothing
     # was still running in it". Once per tick, so a many-lane reap does not repeat it per lane.
@@ -1422,8 +1534,7 @@ _release_wt() { # <checkout> <label> — the ONLY destructive entry point for a 
   fi
   return 1
 }
-_rm_wt() { # <worktree path> — the MECHANICAL removal, called only from `_release_wt`, never directly
-  # ⛔ THE `|| rm -rf` FALLBACK IS NOT REDUNDANT: a leftover directory is not always a REGISTERED git
+_rm_wt() { # <worktree path> — the MECHANICAL removal, called only from `_release_wt`, never directly  # ⛔ THE `|| rm -rf` FALLBACK IS NOT REDUNDANT: a leftover directory is not always a REGISTERED git
   # worktree (a wiped $SEED_REPO, a hand-made copy, a half-created tree), and `git worktree remove`
   # refuses those — so a reaper that only called git would leave them for ever and log "could not
   # remove" every tick (the shape that made 407 worktrees / 179 GB accumulate, #1095).
@@ -1435,6 +1546,31 @@ _rm_wt() { # <worktree path> — the MECHANICAL removal, called only from `_rele
   # WARN is honest; the RELEASED it enabled was false. `return 1` is the whole fix.
   log_line "WARN: could not remove the worktree at $1 — a later tick reaps it; it is named, not silent"
   return 1
+}
+# _rollback_failed_dispatch <checkout> <per-lane-brief> <label> [mode] — UNDO a lane that never became one.
+# ⛔ THE PRE-SIDECAR WINDOW WAS A LEAK (agent-infra#4450). The dispatch loop creates a worktree, hands it
+# to `$DISPATCH`, and only THEN writes the two sidecars (`<wt>.lane-pid`, `$LANES_DIR/<name>.pid`) that
+# `_settle_lanes` and `_reap_leftovers` key on. A failure in that window therefore left a checkout with NO
+# sidecar — and a sidecarless tree is UNKNOWN by design (#2800 ARM (i)): the reaper leaves it for an
+# operator, so every refused dispatch donated a permanent ~200 MB worktree plus an orphan
+# `drainer-brief-ai-drain-*.md`. Nothing about that tree is ambiguous — this tick created it, no lane ever
+# ran in it — so the tick that made it is the one that cleans it up.
+#
+# ⛔ THE BRIEF IS DELETED ONLY WHEN THE TREE IS GONE (`rc 0`). A HELD tree keeps its brief: that brief says
+# which PR window the salvage session should work, and an operator who releases the tree by hand needs it.
+# ⛔ `_release_wt` IS THE ONLY REMOVAL PATH HERE TOO — the same gate as every other destructive site, so
+# the live-holder probes and (except in `partial-add`) the cleanliness question still decide.
+_rollback_failed_dispatch() {
+  local wt="$1" brief_lane="$2" label="$3" mode="${4:-}" rc=0
+  if [ -d "$wt" ]; then
+    _release_wt "$wt" "$label" "$mode"; rc=$?
+  else
+    rc=0
+  fi
+  if [ -n "$brief_lane" ] && [ "$rc" -eq 0 ]; then
+    rm -f "$brief_lane" 2>/dev/null || true
+  fi
+  return "$rc"
 }
 _settle_lanes() {
   local f name pid rc rc_file g w wrc
@@ -1495,6 +1631,13 @@ _settle_lanes() {
       log_line "DONE: lane $name (pid $pid) finished rc=0"
     fi
     rm -f "$f" "$LANES_DIR/$name.slice" 2>/dev/null
+    # ⛔ AND THE LANE'S OWN BRIEF GOES WITH IT (agent-infra#4450). The per-lane brief is written for one
+    # lane's one slice window; once that lane has SETTLED it can never be re-read by anything, so it
+    # accumulated one file per lane per tick for ever. `$BRIEF` (`drainer-brief.md`) is NOT touched: that
+    # is the LATEST brief, named by docs/ops/ai-drainer.md as the artifact an operator reads.
+    # ⛔ NOT ON THE HELD PATH: the `wrc=1` arm above `continue`s before reaching here, so a quarantined
+    # tree keeps its brief — which is exactly the case an operator needs it for.
+    rm -f "$AI/state/drainer-brief-$name.md" 2>/dev/null
     # ⛔ THE TREE WAS ALREADY ANSWERED FOR ABOVE, AND THE RECORD IS NOT ITS ANSWER (#2787 × #2800).
     # `_settle_lanes` probes the checkout FIRST and `continue`s when it is still held — that lane has not
     # ended, so its verdict is deferred to the tick it truly ends, its slice window stays held and the
@@ -1531,6 +1674,49 @@ _reap_leftovers() {
     _wt_cause_tally "$rc"
   done
   git -C "$SEED_REPO" worktree prune >/dev/null 2>&1 || true
+  # ⛔ ARTIFACTS WHOSE LANE TREE IS ALREADY GONE ARE PURE LITTER (agent-infra#4450). Two populations the
+  # worktree loop above can never reach, because the loop is keyed on the TREE:
+  #   * `$AI/state/drainer-brief-ai-drain-*.md` — an orphan brief (the lane never got a tree, or its tree
+  #     was removed by an operator/fleet reaper before this tick saw it);
+  #   * `wt-drainer-*.lane-pid` / `wt-drainer-*.lane-held` — sidecars whose respective paths have no tree.
+  # ⛔ A SIDECAR IS NOT PRUNABLE WHEN ITS LANE MIGHT STILL BE ALIVE, so all three of these must hold first:
+  # no tree at `$AI/wt-drainer-<name>`, no record at `$LANES_DIR/<name>.pid` (the settle's population), and
+  # no LIVE `$O/bg/<name>.pid`. The last one is why the check is `kill -0` and not "the file exists": the
+  # dispatcher's record outlives the lane's death until the next settle, and pruning on mere presence would
+  # delete the sidecar of a lane this very tick had dispatched.
+  # ⛔ AND IT COUNTS ONLY WHAT IT ACTUALLY REMOVED (`rm -f` then `[ ! -e ]`): a permission refusal must not
+  # be reported as a prune, which is the "reaping everything, nothing reaped" shape this file refuses.
+  local p=0 bf sf nm2 _lp
+  for bf in "$AI"/state/drainer-brief-ai-drain-*.md; do
+    [ -f "$bf" ] || continue
+    [ "$bf" = "$BRIEF" ] && continue
+    nm2="${bf##*/}"; nm2="${nm2#drainer-brief-}"; nm2="${nm2%.md}"
+    [ ! -e "$AI/wt-drainer-$nm2" ] || continue
+    [ ! -f "$LANES_DIR/$nm2.pid" ] || continue
+    if [ -f "$O/bg/$nm2.pid" ]; then
+      _lp="$(tr -dc '0-9' 2>/dev/null <"$O/bg/$nm2.pid")"
+      [ -n "$_lp" ] && kill -0 "$_lp" 2>/dev/null && continue
+    fi
+    rm -f "$bf" 2>/dev/null && [ ! -e "$bf" ] && p=$((p + 1))
+  done
+  for sf in "$AI"/wt-drainer-*.lane-pid "$AI"/wt-drainer-*.lane-held; do
+    [ -f "$sf" ] || continue
+    nm2="${sf##*/wt-drainer-}"
+    case "$nm2" in *.lane-pid) nm2="${nm2%.lane-pid}" ;; *.lane-held) nm2="${nm2%.lane-held}" ;; esac
+    [ ! -e "$AI/wt-drainer-$nm2" ] || continue
+    [ ! -f "$LANES_DIR/$nm2.pid" ] || continue
+    if [ -f "$O/bg/$nm2.pid" ]; then
+      _lp="$(tr -dc '0-9' 2>/dev/null <"$O/bg/$nm2.pid")"
+      [ -n "$_lp" ] && kill -0 "$_lp" 2>/dev/null && continue
+    fi
+    rm -f "$sf" 2>/dev/null && [ ! -e "$sf" ] && p=$((p + 1))
+  done
+  # ⛔ `PRUNED:` IS ITS OWN TOKEN, NEVER `REAPED:`. A sidecar has no work in it — nothing was held, nothing
+  # was measured, nothing could be lost — so folding it into the worktree tally would make `REAPED: N`
+  # claim trees were removed when only metadata was (#2800 round 8's rule: each line names only its own
+  # cause, and `(t15)` pins the counters that make that true).
+  [ "$p" -eq 0 ] \
+    || log_line "PRUNED: $p orphaned lane artifact(s) — per-lane briefs and .lane-pid/.lane-held sidecars whose worktree is gone and whose lane record is gone, with no live dispatcher pid"
   # ⛔ FOUR OUTCOMES, FOUR LINES, AND EACH LINE NAMES ONLY ITS OWN CAUSE (agent-infra#2800 review round 8).
   # Folded together they made the summary state a cause the tick had measured NOT to exist — the defect
   # round 7 fixed for `STUCK:` and this round fixes for the third refusal. `HELD:` is now reachable only
@@ -2160,11 +2346,12 @@ while [ "$i" -lt "$n" ]; do
   # and its exit status is lost.
   NAME="ai-drain-$(date +%H%M%S)-$$-$((i + 1))"
   brief_lane="$AI/state/drainer-brief-$NAME.md"
-  _write_brief "$start" "$brief_lane" "$NAME" "$n"
-  # `drainer-brief.md` stays the LATEST brief, because `docs/ops/ai-drainer.md` names it as the artifact
-  # an operator reads.
-  cp "$brief_lane" "$BRIEF" 2>/dev/null || true
   wt="$AI/wt-drainer-$NAME"
+  # ⛔ THE BRIEF IS WRITTEN **AFTER** THE CHECKOUT EXISTS (agent-infra#4450). It used to be the first
+  # thing this loop did, so every failure BEFORE a lane became a lane — a disk-floor stop, a refused
+  # `git worktree add` — left an orphan `drainer-brief-ai-drain-*.md` behind that nothing would ever read,
+  # and a lane that never started looked like a lane with a brief. Write it in the same window in which
+  # the sidecars get written: after the checkout, before the dispatch.
   # ⛔ ASK THE DISK AGAIN, IMMEDIATELY BEFORE CREATING ANYTHING. The target was computed ONCE at tick
   # start, and free space SHRINKS as this very loop creates its own worktrees — so by lane 2 the
   # planned number is stale in exactly the direction that fails. The spawn gate's own doctrine is to
@@ -2186,12 +2373,27 @@ while [ "$i" -lt "$n" ]; do
       finish 0
     fi
   fi
+  # ⛔ WAS THERE ALREADY SOMETHING AT THIS PATH? `_rollback_failed_dispatch` passes `partial-add` ONLY when
+  # there was not, because the mode's safety argument is "this tick created it and no lane ever ran in it".
+  # A pre-existing directory at the same name is the opposite case: it may hold a previous lane's work, so
+  # it keeps the full cleanliness gate.
+  wt_pre=0; [ -e "$wt" ] && wt_pre=1
   if ! git -C "$SEED_REPO" worktree add -f "$wt" "$SEED_REF" >/dev/null 2>&1; then
     log_line "FAIL: cannot create a worktree at $wt from $SEED_REPO ($SEED_REF) — dispatched ${i} of ${n} before this, their records stand"
+    # A half-built checkout from an aborted `add` has no sidecar, so no later tick would ever reap it; and
+    # the brief does not exist yet (it is written below), so there is nothing to delete with it.
+    _rollback_failed_dispatch "$wt" "" "lane $NAME" "$([ "$wt_pre" -eq 0 ] && printf 'partial-add')" || true
     exit 1
   fi
+  _write_brief "$start" "$brief_lane" "$NAME" "$n"
+  # `drainer-brief.md` stays the LATEST brief, because `docs/ops/ai-drainer.md` names it as the artifact
+  # an operator reads.
+  cp "$brief_lane" "$BRIEF" 2>/dev/null || true
   if ! bash "$DISPATCH" "$NAME" "$wt" "$brief_lane" "$LANE_TIMEOUT" >>"$LOG" 2>&1; then
     log_line "FAIL: dispatcher refused ($DISPATCH) on $NAME — dispatched ${i} of ${n} before this, their records stand"
+    # FULL gate (no `partial-add`): the dispatcher ran, so something may already be working in there. The
+    # brief is deleted only when the gate actually removed the tree.
+    _rollback_failed_dispatch "$wt" "$brief_lane" "lane $NAME" || true
     exit 1
   fi
   lane_pid="$(tr -dc '0-9' 2>/dev/null <"$O/bg/$NAME.pid")"
@@ -2200,13 +2402,15 @@ while [ "$i" -lt "$n" ]; do
   # its status never settled — the "dispatched and forgotten" shape.
   if [ -z "$lane_pid" ]; then
     log_line "FAIL: dispatcher returned but $O/bg/$NAME.pid is missing or unreadable — this lane cannot be counted or settled, so this tick reports failure instead of a false clean"
+    _rollback_failed_dispatch "$wt" "$brief_lane" "lane $NAME" || true
     exit 1
   fi
   # ⛔ THE SIDECAR AND THE WINDOW COME FIRST. The reaper keys on `<wt>.lane-pid` and the held-window
   # skip keys on `<name>.slice`: written after the checked record, a tick killed in between leaves a
   # LIVE lane whose tree is UNKNOWN (never reaped — the #1095 accumulation shape) or whose window
   # nothing claims (re-issued to a second lane — the double-dispatch this change exists to prevent).
-  printf '%s' "$lane_pid" >"$wt.lane-pid" 2>/dev/null   # the reaper's evidence (see _reap_leftovers)
+  printf '%s' "$lane_pid" >"$wt.lane-pid" 2>/dev/null \
+    || log_line "WARN: cannot write the worktree sidecar $wt.lane-pid — the reaper loses this lane's own evidence (the lane still runs, and it is still counted and settled through $LANES_DIR/$NAME.pid)"
   printf '%s' "$start" >"$LANES_DIR/$NAME.slice" 2>/dev/null \
     || log_line "WARN: cannot write $LANES_DIR/$NAME.slice — a later tick cannot see that this window is held"
   # ⛔ EVERY RECORD WRITE IS CHECKED. An unchecked failure here is the "dispatched and forgotten"
