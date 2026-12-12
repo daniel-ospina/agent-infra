@@ -3156,9 +3156,13 @@ sleep 0 & DEAD_SE=$!; wait "$DEAD_SE" 2>/dev/null
 printf '%s' "$DEAD_SE" >"$wt_se.lane-pid"
 RUN_TARGET=0
 run_drainer_fg se
+# Compare against THIS host's git stderr rather than one version's phrasing: Git <2.56 emits
+# `fatal: not a git repository: …`, while Git 2.56+ emits `fatal: gitfile does not point to a valid repository: …`.
+git_err_se="$(git --no-optional-locks -C "$wt_se" status --porcelain 2>&1 >/dev/null || true)"
+git_err_se="$(printf '%s' "$git_err_se" | tr '\r\n\t' '   ' | cut -c1-120 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
 check "(o4) the HELD line carries git's OWN words, so the operator knows which remedy applies" \
-  'grep -q "HELD:" "$LAST_AI/logs/ai-drainer.log" && grep -q "not a git repository" "$LAST_AI/logs/ai-drainer.log"' \
-  "$(grep -oE 'its state could not be read \([^)]*\)' "$LAST_AI/logs/ai-drainer.log" 2>/dev/null | head -1)"
+  '[ -n "$git_err_se" ] && grep -q "HELD:" "$LAST_AI/logs/ai-drainer.log" && grep -qF "git status rc=128: $git_err_se" "$LAST_AI/logs/ai-drainer.log"' \
+  "want=[$git_err_se] got=$(grep -oE 'its state could not be read \([^)]*\)' "$LAST_AI/logs/ai-drainer.log" 2>/dev/null | head -1)"
 check "(o4) …and the summary stays ONE log line (CR/LF/TAB are flattened, so a TAB-delimited log stays parseable)" \
   '[ "$(grep -c "HELD:" "$LAST_AI/logs/ai-drainer.log")" -eq 1 ] && [ "$(awk -F"\t" "NF>2" "$LAST_AI/logs/ai-drainer.log" | wc -l)" -eq 0 ]' \
   "extra-field lines=$(awk -F'\t' 'NF>2' "$LAST_AI/logs/ai-drainer.log" 2>/dev/null | wc -l | tr -d ' ')"
