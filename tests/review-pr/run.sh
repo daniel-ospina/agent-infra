@@ -6472,25 +6472,27 @@ fi
 # rows. The three `fail "…the mutation did not apply"` arms and the projection block's `ck 1`
 # else-arm are NOT counted, because neither is reachable on a healthy tree — counting them would pin
 # this tree four assertions above itself and red the pin on every green run.
-# ⛔ NOT MEASURED BY RUNNING ON THE MERGING BOX: `bash tests/review-pr/run.sh` exceeds this lane's
-# wall-clock budget on a four-dialect box (it was still running at the cap), so 1415 + 31 = 1446 is
-# DERIVED from main's own measured 1415 and a counted row delta. That figure is now HISTORICAL: it was
-# the pin before the second merge below. The dialect totals that followed it (1476 / 1466) were written
-# for the 1446 derivation and are NOT recomputed for 1457 here. If a green run answers MORE, raise the
-# pin — this is a lower bound on a measured surface, not a floor to leave slack in.
+# ⛔ NOT MEASURED BY RUNNING ON THE MERGING BOX at the time it was WRITTEN: `bash tests/review-pr/run.sh`
+# exceeded that lane's wall-clock budget on a four-dialect box, so 1415 + 31 = 1446 was DERIVED from
+# main's own measured 1415 and a counted row delta. That figure is HISTORICAL and superseded twice over
+# (by #4461, and by this branch's §CC rows) — the dialect totals that followed it (1476 / 1466) were
+# written for the 1446 derivation. THE CURRENT PIN IS MEASURED; see the note below.
 #
-# ⛔ THE SECOND MERGE — #4461 (commit 3874fc9f) raised main's own floor 1446 → 1449 (+3 rows) before
-# this branch landed, so the pin is NEITHER side's value AGAIN: main's 1449 plus this branch's §CC rows
-# — 8 executed `ck $?` sites (the fixture-extraction guard and the seven polarity/remedy rows below).
-# 1449 + 8 = 1457. The same caveat applies: DERIVED from main's measured floor plus a counted delta,
-# so treat it as unverified until a run prints `PASS − _AT_ENV_ASSERTIONS` = 1457.
+# ⛔ MEASURED, NOT DERIVED — the second merge, re-measured at `a5b85402`+1 on a 3-dialect box
+# (mawk, nawk, awk→mawk). #4461 (commit 3874fc9f) had raised main's floor 1446 → 1449, and this branch
+# adds the §CC carry-polarity rows (8 executed `ck $?` sites), so a derived value was 1457 — FIVE below
+# the tree, which is exactly the slack this pin exists not to leave. The run printed
+# `1482 passed, 0 failed` with `_at_loop_delta` = 18, so pin = 1482 − 18 − 2 = 1462 (the −2 is
+# `_AT_ENV_ASSERTIONS`'s `+1` for the loop-size assertion plus the pin's own `ck`), the same convention
+# every re-measurement above uses. If a green run answers MORE, raise the pin — this is a lower bound on
+# a measured surface, not a floor to leave slack in.
 #
 # ⛔ WHY THE PIN IS ALWAYS THE MEASURED VALUE RATHER THAN A PASSING FLOOR: a floor below the tree is
 # assertions of SECTION LOSS this tripwire cannot see, which is the one thing it exists to catch. The
 # subtraction is what makes that safe across boxes, and the box this was measured on reports the SAME
 # dialect count CI's ubuntu runner does (3: gawk, mawk, awk→gawk there; mawk, nawk, awk→mawk here), so
 # the env-dependent part is identical and only the stable surface is pinned. If a runner ever prints
-# less than 1457 outside the loop, that IS the box-dependent assertion §AT's header says does not
+# less than 1462 outside the loop, that IS the box-dependent assertion §AT's header says does not
 # exist — a finding to record, not a pin to lower.
 # ── §CC — check (c)'s carry polarity, at the function that decides (#4384) ────────────────────────
 # ⛔ CROSS-SCRIPT PIN, and it belongs here because this suite owns the harness's review/carry decision
@@ -6536,6 +6538,6 @@ grep -q 'RE-RECORD naming the head the record carries' "$TMP/cc-why.txt"; ck $? 
 cc_ask_rc "carry-code" 0; [ "$?" -ne 0 ]; ck $? "§CC(3) a 'carry-code' TOKEN with the wrong exit code still refuses (the pair must agree)"
 cc_ask_rc "surface-unknown" 8; [ "$?" -ne 0 ]; ck $? "§CC(3) an unreadable surface still refuses (the #3440 polarity is intact)"
 
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1457 ]; ck $? "assertion-count pin: >= 1457 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1462 ]; ck $? "assertion-count pin: >= 1462 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
