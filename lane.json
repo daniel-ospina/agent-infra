@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4435.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4435-ci-container-reap"
+    },
+    {
+      "kind": "sha",
+      "value": "b68120371cff5aff51222a435760672d7861c218"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/fix-4435"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 13803,
+  "ended_at": 1797053436,
+  "exit_code": 0,
+  "heartbeat_at": 1797053436,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-4435-1797039633-p1874156-9c7c7456",
+  "lease_until": 1797090036,
+  "pid": 1874156,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797039633,
+  "state": "DONE",
+  "tag": "fix-4435",
+  "worktree": "/home/cmux/worktrees/fix-4435"
+}
