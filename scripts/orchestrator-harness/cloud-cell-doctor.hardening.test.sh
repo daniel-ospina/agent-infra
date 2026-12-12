@@ -365,6 +365,7 @@ export MERGE_RETRY_S=3600 CONTROLLER_STALE_S=60
 # local store, which is where a network-shaped assertion belongs.
 export DOCTOR_REGISTRY_SYNC=off
 export DOCTOR_LANE_REGISTRY_RECONCILE=off
+export DOCTOR_DNS_DIAG=off
 mkdir -p "$T/gh" "$T/rail" "$T/sup" "$T/wt" "$T/uv" "$T/stat" "$T/lane-reap"
 
 doc() { # <role> [extra env assignments via env]
