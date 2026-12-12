@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/lane-4451-git-pack-reaper-r2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4451-git-pack-reaper"
+    },
+    {
+      "kind": "sha",
+      "value": "1a763675db8504feff683026e4525049023b4076"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/lane-4451-git-pack-reaper"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 9858,
+  "ended_at": 1797096634,
+  "exit_code": 1,
+  "heartbeat_at": 1797096634,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-lane-4451-git-pack-reaper-r2-1797086776-p2318695-c196244a",
+  "lease_until": 1797133234,
+  "pid": 2318695,
+  "reason": "exit:1",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797086776,
+  "state": "FAILED",
+  "tag": "lane-4451-git-pack-reaper-r2",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/lane-4451-git-pack-reaper"
+}
