@@ -1,0 +1,23 @@
+{
+  "_ref": "refs/lanes/pi-cell-1.kbg-fix-15934-r2-1797069164-p843452-e3151e89",
+  "_sha": "ce78a95bbc208feb61210baf14cae0957cd4a7c0",
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 11400,
+  "exit_code": null,
+  "heartbeat_at": 1797074978,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-15934-r2-1797069164-p843452-e3151e89",
+  "lease_until": 1797086378,
+  "pid": 843452,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797069164,
+  "state": "RUNNING",
+  "tag": "fix-15934-r2",
+  "worktree": "/home/cmux/tortoise/.worktrees/wave4-15700"
+}
