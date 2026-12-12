@@ -1,0 +1,20 @@
+[Unit]
+# eldato lane container reaper hourly pass (agent-infra#3372) — see the service unit beside this file.
+# HOURLY, because the failure this schedule exists for is an ACCUMULATION (one container per lane, per
+# test run) rather than a single unbounded file: an hourly tick holds the population near zero, and the
+# reaper's own `MIN_AGE` floor of 14400 s guarantees a tick can never race a container that a live lane
+# just created.
+Description=eldato lane container reaper hourly pass
+
+[Timer]
+OnCalendar=hourly
+# Spread the fleet's ticks so several boxes do not reach their Docker daemon at the same second, and so a
+# tick cannot align with another hourly job on the same box.
+RandomizedDelaySec=300
+# A box that was suspended or off across a tick runs the missed pass when it comes back. The pass is
+# idempotent and lock-deferred, so a catch-up tick costs one `docker ps` and nothing else.
+Persistent=true
+Unit=eldato-lane-container-reap.service
+
+[Install]
+WantedBy=timers.target
