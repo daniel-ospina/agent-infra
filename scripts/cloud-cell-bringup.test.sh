@@ -473,7 +473,11 @@ br() {
   # for anything the PR under test did). That is the identical "host dependency wearing a test's clothes"
   # class the two paragraphs above record, one seam over; the arms that need a pin ask for one by name
   # through `BR_EXTRA_ENV`, which is applied AFTER these clears.
+  # `LANE_CONTAINER_CI_ONLY` / `REAP_CI_CLOCK_MARGIN_S` are cleared for the SAME class of reason
+  # (agent-infra#4435): they are legitimate ambient settings on a runner host, and the bring-up installs the
+  # container schedule, so an arm must grade the fixture and not this box.
   BR_OUT="$(env -u AGENT_INFRA_PATH -u INFRA_ROOT -u TORTOISE_REPO -u DISK_REAPER_REPOS -u LANE_CONTAINER_REPO -u GH_REPO \
+            -u LANE_CONTAINER_CI_ONLY -u REAP_CI_CLOCK_MARGIN_S \
             -u DEEPSEEK_API_KEY -u ANTHROPIC_API_KEY \
             -u TYPESAFE_API_KEY -u JEV_API_KEY \
             -u HARNESS_PIN_DIR -u HARNESS_PIN_FILE \

@@ -42,7 +42,14 @@
 #
 # Usage:
 #   install-lane-container-reap-timer.sh [--install] [--dry-run] [--report-only|--disarm]
-#                                       [--status] [--uninstall] [--help]
+#                                       [--status] [--uninstall] [--ci-only] [--help]
+#
+#   --ci-only     install the STANDALONE CI RUNNER schedule: the unit runs the pass with `--ci-only`, so
+#                 it judges only the `ci` container population (labelled `tortoise-ci-falkordb` /
+#                 `tortoise-ci-postgres`, or named `falkordb-6673-pw-*` / `falkordb-6673-legacy-*` /
+#                 `tortoise-ci-*`) and never reads a checkout or a claim snapshot. Neither a repo nor the
+#                 repo-slug resolver is resolved or rendered, so this works on a host that has neither
+#                 (agent-infra#4435).
 #
 # Env seams (tests and unusual boxes):
 #   CELL_HOME                the box's ONE home (default: DERIVED, scripts/lib/cell-home.sh). It is
@@ -131,6 +138,10 @@ LABEL="com.eldato.${UNIT_NAME#eldato-}"
 STATUS_FILE="${LANE_CONTAINER_STATUS:-$STATE_DIR/lane-container-reap.status}"
 # The arming decision, in ONE place, rendered into whichever artifact this platform uses.
 MODE_FLAG="--apply"
+# ⛔ `--ci-only` IS ITS OWN MODE, NOT A VARIANT OF THE REPO ONE (agent-infra#4435). A standalone CI runner
+# VM (such as the local `pi-runner`) has no orchestrator checkout and no claims snapshot, so the scheduled
+# pass there must judge only the `ci` container population. Strictly explicit: nothing derives it.
+CI_ONLY=0
 
 err() { printf '%s: %s\n' "${0##*/}" "$*" >&2; }
 log_line() { printf '%s\n' "$*"; }
@@ -200,10 +211,18 @@ else
     done
 fi
 REPO_SLUG_LIB_PATH=""
-if [ -n "${LANE_CONTAINER_REPO_SLUG_LIB:-}" ]; then
-    REPO_SLUG_LIB_PATH="$(normalize_path "$LANE_CONTAINER_REPO_SLUG_LIB")" || REPO_SLUG_LIB_PATH=""
-    [ -n "$REPO_SLUG_LIB_PATH" ] || { err "REFUSING: \$LANE_CONTAINER_REPO_SLUG_LIB is '$LANE_CONTAINER_REPO_SLUG_LIB' but that is not a readable file — the pass would fail closed on every tick"; exit 2; }
-else
+# ⛔ RESOLVED LAZILY, NOT AT TOP LEVEL (agent-infra#4435). A standalone runner host has no orchestrator
+# checkout and no resolver, and `--ci-only` never sources one — so resolving it at load time made the mode
+# unusable on exactly the host it exists for. The refusal (a pin that is set but unreadable) is unchanged
+# for every path that actually uses the resolver.
+resolve_repo_slug_lib() {
+    local cand
+    REPO_SLUG_LIB_PATH=""
+    if [ -n "${LANE_CONTAINER_REPO_SLUG_LIB:-}" ]; then
+        REPO_SLUG_LIB_PATH="$(normalize_path "$LANE_CONTAINER_REPO_SLUG_LIB")" || REPO_SLUG_LIB_PATH=""
+        [ -n "$REPO_SLUG_LIB_PATH" ] || { err "REFUSING: \$LANE_CONTAINER_REPO_SLUG_LIB is '$LANE_CONTAINER_REPO_SLUG_LIB' but that is not a readable file — the pass would fail closed on every tick"; exit 2; }
+        return 0
+    fi
     for cand in "${REAPER:+${REAPER%/*}/repo-slug.sh}" \
                 "$CELL_HOME/.pi/agent/scripts/repo-slug.sh" \
                 "$INFRA_ROOT/scripts/orchestrator-harness/repo-slug.sh"; do
@@ -211,7 +230,8 @@ else
         REPO_SLUG_LIB_PATH="$(normalize_path "$cand")" || REPO_SLUG_LIB_PATH=""
         [ -n "$REPO_SLUG_LIB_PATH" ] && break
     done
-fi
+    return 0
+}
 
 # ── resolve the checkout the pass reads live worktrees from ─────────────────────────────────────────
 # ⛔ IT IS RESOLVED, NEVER DEFAULTED (agent-infra#1974). A per-script default points every other box at a
@@ -292,7 +312,15 @@ is_real_systemd_dir() {
 
 refuse_transient_target() {
     local t="${TARGET:-scheduled}" bad="" v p skip=0
-    resolve_target_repo || return 1
+    # ⛔ UNDER `--ci-only` NEITHER THE CHECKOUT NOR THE RESOLVER IS NEEDED (agent-infra#4435): the mode
+    # judges only the `ci` population, proved against `Runner.Worker` liveness, so a unit that names
+    # neither is complete rather than degraded.
+    if [ "$CI_ONLY" = "1" ]; then
+        :
+    else
+        resolve_target_repo || return 1
+        resolve_repo_slug_lib
+    fi
     # The pass is the artifact; without it nothing runs at all, so this REFUSES (and names the remedy)
     # BEFORE the value checks below — a missing pass reported as "PASS '' is not an absolute path" sends
     # an operator hunting a path bug.
@@ -302,6 +330,8 @@ refuse_transient_target() {
     fi
     for v in "REAPER=$REAPER" "CELL_HOME=$CELL_HOME" "STATE_DIR=$STATE_DIR" "O=$O_DIR" "REPO=$TARGET_REPO"; do
         p="${v#*=}"
+        # An EMPTY value is only permitted where the mode says the value is not used at all.
+        [ "$CI_ONLY" = "1" ] && [ "${v%%=*}" = "REPO" ] && continue
         is_absolute_path "$p" || {
             err "REFUSING: ${v%%=*} '$p' is not an absolute path — systemd resolves ExecStart against the unit's working directory, so the pass would exit 127 every tick"
             return 1
@@ -330,6 +360,7 @@ refuse_transient_target() {
     # post-render guard, and the unit pointed at a path that does not exist.
     for v in "HOME=$CELL_HOME" "PATH=$PATH" "STATE_DIR=$STATE_DIR" "O=$O_DIR" "REAPER=$REAPER" \
              "REPO=$TARGET_REPO" "BOUNDED_LIB=$BOUNDED_LIB_PATH" "REPO_SLUG_LIB=$REPO_SLUG_LIB_PATH"; do
+        case "${v%%=*}" in REPO|REPO_SLUG_LIB) [ "$CI_ONLY" = "1" ] && continue ;; esac
         case "${v#*=}" in
             *\\*) err "REFUSING: ${v%%=*} contains a backslash — the artifact is rendered with sed, where a backslash is an escape, so the rendered path would silently differ from the real one"; return 1 ;;
         esac
@@ -355,6 +386,7 @@ refuse_systemd_unsafe_values() {
     [ "${TARGET:-}" = "launchd" ] && return 0
     for v in "HOME=$CELL_HOME" "PATH=$PATH" "STATE_DIR=$STATE_DIR" "O=$O_DIR" "REAPER=$REAPER" \
              "REPO=$TARGET_REPO" "BOUNDED_LIB=$BOUNDED_LIB_PATH" "REPO_SLUG_LIB=$REPO_SLUG_LIB_PATH"; do
+        case "${v%%=*}" in REPO|REPO_SLUG_LIB) [ "$CI_ONLY" = "1" ] && continue ;; esac
         case "${v#*=}" in
             *[[:space:]]*) err "REFUSING: ${v%%=*} contains whitespace — systemd splits the rendered unit on it, so it would never run"; return 1 ;;
         esac
@@ -376,20 +408,31 @@ render() { # render <template> <dest> [unit-home]
     # exported the invoking shell's home is the split the box's one-home rule forbids. `$HOME` survives
     # only as the fallback for a caller that forgets the argument.
     local tpl="$1" dest="$2" _unit_home="${3:-$HOME}"
-    sed -e "s|{{USER}}|$(xml_sed_repl "$(id -un)")|g" \
+    # ⛔ `{{REPO}}` / `{{REPO_SLUG_LIB}}` ARE SUBSTITUTED ONLY WHEN THE MODE HAS A VALUE FOR THEM
+    # (agent-infra#4435). The `--ci-only` path drops those lines from the template BEFORE rendering, so
+    # leaving the substitutions in would silently paper over a placeholder the transform missed — whereas
+    # omitting them makes the post-render `grep -q '{{'` refuse it, which is the fail-closed direction.
+    set -- \
+        -e "s|{{USER}}|$(xml_sed_repl "$(id -un)")|g" \
         -e "s|{{HOME}}|$(xml_sed_repl "$_unit_home")|g" \
         -e "s|{{PATH}}|$(xml_sed_repl "$PATH")|g" \
         -e "s|{{O}}|$(xml_sed_repl "$O_DIR")|g" \
         -e "s|{{STATE_DIR}}|$(xml_sed_repl "$STATE_DIR")|g" \
         -e "s|{{REAPER}}|$(xml_sed_repl "$REAPER")|g" \
-        -e "s|{{REPO}}|$(xml_sed_repl "$TARGET_REPO")|g" \
         -e "s|{{BOUNDED_LIB}}|$(xml_sed_repl "$BOUNDED_LIB_PATH")|g" \
-        -e "s|{{REPO_SLUG_LIB}}|$(xml_sed_repl "$REPO_SLUG_LIB_PATH")|g" \
         -e "s|{{MODE_FLAG}}|$(xml_sed_repl "$MODE_FLAG")|g" \
+        -e "s|{{EXEC_FLAGS}}|$(xml_sed_repl "${EXEC_FLAGS:-$MODE_FLAG}")|g" \
         -e "s|{{LABEL}}|$LABEL|g" \
         -e "s|{{PY_BIN}}|$(xml_sed_repl "${PY_BIN:-}")|g" \
-        -e "s|{{LAUNCHER}}|$(xml_sed_repl "${LAUNCHER:-}")|g" \
-        "$tpl" >"$dest" || return 1
+        -e "s|{{LAUNCHER}}|$(xml_sed_repl "${LAUNCHER:-}")|g"
+    if [ "$CI_ONLY" = "1" ]; then
+        :
+    else
+        set -- "$@" \
+            -e "s|{{REPO}}|$(xml_sed_repl "$TARGET_REPO")|g" \
+            -e "s|{{REPO_SLUG_LIB}}|$(xml_sed_repl "$REPO_SLUG_LIB_PATH")|g"
+    fi
+    sed "$@" "$tpl" >"$dest" || return 1
     grep -q '{{' "$dest" && { err "unresolved placeholder in $tpl"; grep -n '{{' "$dest" >&2; return 1; }
     return 0
 }
@@ -432,7 +475,7 @@ resolve_launcher() {
     local cand
     PY_BIN="${ELDATO_LAUNCHER_PY:-}"
     if [ -z "$PY_BIN" ]; then
-        for cand in "${TARGET_REPO:-}/.venv/bin/python" "${AGENT_INFRA_PATH:-}/.venv/bin/python" \
+        for cand in "${TARGET_REPO:+$TARGET_REPO/.venv/bin/python}" "${AGENT_INFRA_PATH:-}/.venv/bin/python" \
                     "${CELL_HOME:-}/.pi/agent/.venv/bin/python" "${HOME:-}/.pi/agent/.venv/bin/python"; do
             [ -n "$cand" ] && [ -x "$cand" ] && { PY_BIN="$cand"; break; }
         done
@@ -446,7 +489,7 @@ resolve_launcher() {
     LAUNCHER="${ELDATO_LAUNCHER:-}"
     if [ -z "$LAUNCHER" ]; then
         for cand in "${CELL_HOME:-}/.pi/agent/scripts/pi-reap-worktrees-launchd.py" \
-                    "${TARGET_REPO:-}/.venv/bin/pi-reap-worktrees-launchd.py" \
+                    "${TARGET_REPO:+$TARGET_REPO/.venv/bin/pi-reap-worktrees-launchd.py}" \
                     "$INFRA_ROOT/scripts/pi-reap-worktrees-launchd.py"; do
             [ -n "$cand" ] && [ -f "$cand" ] && { LAUNCHER="$cand"; break; }
         done
@@ -550,7 +593,17 @@ do_install_systemd() {
     refuse_systemd_unsafe_values || return 1
 
     tmpd="$(mktemp -d "${TMPDIR:-/tmp}/lane-container-reap-unit.XXXXXX")" || { err "cannot create a temp dir"; return 1; }
-    render "$src_svc" "$tmpd/$UNIT_NAME.service" "$CELL_HOME" || { rm -rf "$tmpd"; return 1; }
+    # ⛔ THE `--ci-only` TRANSFORM HAPPENS ON A COPY, BEFORE `render()` (agent-infra#4435). Dropping the
+    # `LANE_CONTAINER_REPO*` lines here — rather than substituting them with empty values — is what makes
+    # `render`'s post-render `grep -q '{{'` a real check: a template line the transform missed still
+    # carries its placeholder and is refused.
+    local src_svc_use="$src_svc"
+    if [ "$CI_ONLY" = "1" ]; then
+        src_svc_use="$tmpd/$UNIT_NAME.service.tpl"
+        awk '!/^Environment=LANE_CONTAINER_REPO=/ && !/^Environment=LANE_CONTAINER_REPO_SLUG_LIB=/' "$src_svc" > "$src_svc_use" \
+            || { rm -rf "$tmpd"; return 1; }
+    fi
+    render "$src_svc_use" "$tmpd/$UNIT_NAME.service" "$CELL_HOME" || { rm -rf "$tmpd"; return 1; }
     render "$src_tim" "$tmpd/$UNIT_NAME.timer" || { rm -rf "$tmpd"; return 1; }
     # A USER unit may not carry User= (systemd rejects it).
     if [ "$TARGET" = "user" ]; then
@@ -608,7 +661,11 @@ do_install_systemd() {
 
     log_line "installed: target=$TARGET dir=$UNIT_DIR changed=$changed mode=$MODE_FLAG"
     log_line "  pass:   $REAPER"
-    log_line "  repo:   $TARGET_REPO"
+    if [ "$CI_ONLY" = "1" ]; then
+        log_line "  scope:  ci-only (no repo)"
+    else
+        log_line "  repo:   $TARGET_REPO"
+    fi
     log_line "  home:   $CELL_HOME"
     log_line "  every:  hourly"
     log_line "  record: $STATUS_FILE"
@@ -638,7 +695,30 @@ do_install_launchd() {
     resolve_launcher || return 1
 
     tmpd="$(mktemp -d "${TMPDIR:-/tmp}/lane-container-reap-plist.XXXXXX")" || { err "cannot create a temp dir"; return 1; }
-    render "$src_plist" "$tmpd/$LABEL.plist" "$CELL_HOME" || { rm -rf "$tmpd"; return 1; }
+    # ⛔ THE `--ci-only` TRANSFORM IS A PAIRED-LINE REWRITE ON A TEMP COPY, BEFORE `render()`
+    # (agent-infra#4435). The plist keeps `<string>{{MODE_FLAG}}</string>` as its OWN element so
+    # `unit_is_armed()` and fleet-health can read the arming decision off a `<string>` argument; adding
+    # `--ci-only` therefore has to replace the `--repo`/`{{REPO}}` PAIR with one `--ci-only` element (a
+    # plist is an argument VECTOR — an extra `<string>` would become an extra argv word), and drop the two
+    # `LANE_CONTAINER_REPO*` key/value pairs the mode has no value for.
+    local src_plist_use="$src_plist"
+    if [ "$CI_ONLY" = "1" ]; then
+        src_plist_use="$tmpd/$LABEL.plist.tpl"
+        awk '
+            {
+                if ($0 ~ /<string>--repo<\/string>[ \t]*$/) {
+                    if ((getline nxt) > 0) { printf "        <string>--ci-only</string>\n" }
+                    next
+                }
+                if ($0 ~ /<key>LANE_CONTAINER_REPO<\/key>[ \t]*$/ || $0 ~ /<key>LANE_CONTAINER_REPO_SLUG_LIB<\/key>[ \t]*$/) {
+                    if ((getline nxt) > 0) { }
+                    next
+                }
+                print
+            }
+        ' "$src_plist" > "$src_plist_use" || { rm -rf "$tmpd"; return 1; }
+    fi
+    render "$src_plist_use" "$tmpd/$LABEL.plist" "$CELL_HOME" || { rm -rf "$tmpd"; return 1; }
     # ⛔ A PLIST THAT DOES NOT PARSE IS NOT INSTALLED. A placeholder inside an XML comment renders a
     # doubled dash into it, which is forbidden there — the disk-reaper installer measured exactly this,
     # and the box silently had no job while the installer said OK.
@@ -680,7 +760,11 @@ except ET.ParseError as e:
 
     log_line "installed: target=$TARGET dir=$UNIT_DIR changed=$changed mode=$MODE_FLAG"
     log_line "  launch: $PY_BIN $LAUNCHER --script $REAPER"
-    log_line "  repo:   $TARGET_REPO"
+    if [ "$CI_ONLY" = "1" ]; then
+        log_line "  scope:  ci-only (no repo)"
+    else
+        log_line "  repo:   $TARGET_REPO"
+    fi
     log_line "  home:   $CELL_HOME"
     log_line "  every:  hourly"
     log_line "  record: $STATUS_FILE"
@@ -912,11 +996,16 @@ while [ $# -gt 0 ]; do
         --report-only|--disarm) MODE=--install; MODE_FLAG="--dry-run" ;;
         --status)       MODE=--status ;;
         --uninstall)    MODE=--uninstall ;;
+        --ci-only)      CI_ONLY=1 ;;
         --help|-h)      help_text; exit $? ;;
         *)              usage ;;
     esac
     shift
 done
+# ⛔ COMPUTED AFTER THE LOOP, SO `--ci-only --disarm` AND `--disarm --ci-only` AGREE (agent-infra#4435).
+# Computing it at each flag site would make the flag order decide the rendered mode.
+EXEC_FLAGS="$MODE_FLAG"
+[ "$CI_ONLY" = "1" ] && EXEC_FLAGS="--ci-only $MODE_FLAG"
 
 case "$MODE" in
     --install)   do_install ;;
