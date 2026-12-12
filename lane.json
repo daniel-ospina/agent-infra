@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1797077353,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-1732-1797077353-p1700275-ce6a8e02",
+  "lease_until": 1797113953,
+  "pid": 1700275,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797077353,
+  "state": "RUNNING",
+  "tag": "fix-1732",
+  "worktree": "/home/cmux/DMeer/.worktrees/fix-1732-linkedin-profile"
+}
