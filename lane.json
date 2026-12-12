@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-5.kprfix-prfix-571-1797076590-p3649846-bd584477",
+  "_sha": "3933ac42aad96fc8a1ab33596068c63993781853",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-571.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/atif-brief-v0.4"
+    },
+    {
+      "kind": "sha",
+      "value": "38e7339bd13b4e5c78130ec37915c2973e1132db"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/prfix-571"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1533,
+  "ended_at": 1797078123,
+  "exit_code": 0,
+  "heartbeat_at": 1797078123,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-571-1797076590-p3649846-bd584477",
+  "lease_until": 1797114723,
+  "pid": 3649846,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1797076590,
+  "state": "DONE",
+  "tag": "prfix-571",
+  "worktree": "/home/cmux/worktrees/prfix-571"
+}
