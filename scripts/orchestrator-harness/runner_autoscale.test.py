@@ -5284,6 +5284,10 @@ def t73_real_installer_argv_contract():
                 not os.access(install_copy, os.X_OK),
                 "the fixture must really be non-executable, or this case proves nothing about a clone",
             )
+            repo_root = os.path.normpath(os.path.join(HERE, "..", ".."))
+            os.environ["AGENT_INFRA_PATH"] = repo_root
+            os.environ.pop("TEMPLATES_DIR", None)
+            os.environ.pop("GP_GUARD", None)
             os.environ["RUNNER_AUTOSCALE_ORPHAN_REAPER_INSTALLER"] = install_copy
             os.environ["PYTHON"] = sys.executable
             os.environ["REAPER"] = reaper
