@@ -49,6 +49,17 @@
 #                    and do NOT run a review cycle (#1377). Distinct from
 #                    `carry` because the record must be re-minted, and distinct
 #                    from exit 0 because no merge may be assumed.
+#     carry-code  6  (#4384) only the COMMENT/DOCSTRING surface moved: `code_identity_carry`
+#                    proved the executable code of every changed `.py`/`.sh` file normalises
+#                    identically, so the artifact a reviewer signed is the same artifact —
+#                    but the rendered diff moved, so the gate will NOT carry the record
+#                    as-is. RE-RECORD at the current head and do NOT run a review cycle.
+#                    Distinct from `carry` for the same reason `carry-patch` is, and never
+#                    exit 0. ⛔ NAMED RESIDUAL: comments are not COMPARED, only skipped, so a
+#                    change to a contract that a tool documents in a comment (a `.sh` usage
+#                    header is the common case) is carried unreviewed — that is #4105's
+#                    deliberate boundary (heuristic comment parsing is refused), not a claim
+#                    this arm can make good on.
 #     fresh       1  the DIFF changed; a fresh review is genuinely owed
 #     unreadable  3  the live diff could not be READ — RETRY, do NOT re-review
 #     red-surface 7  (#3440) the JUDGED sha's check surface is RED and the red is NOT shown
@@ -7081,7 +7092,7 @@ if [ "$CHECK_CARRY" -eq 1 ]; then
       case "$CC_SURF_RC:$CC_SURF_WORD" in
         0:green|0:in_flight|0:empty)
           printf 'carry-code\t%s\t%s\n' "$CC_DIFF" "$DIFF_HASH"
-          echo "record-review.sh --check-carry: only the COMMENT SURFACE moved — \`code_identity_carry\` proved the reviewed CODE byte-identical across ${CC_HEAD:0:12}… → ${CC_LIVE_HEAD:0:12}… (${CODE_IDENTITY_FILES:-0} comment-only file(s) changed), and the live head's checks are ${CC_SURF_WORD}. This is NOT a changed artifact: re-record at the current head — record-review.sh $PR $CC_HEAD <same verdict> ${REPO:-<owner/repo>} — do NOT run a review cycle." >&2
+          echo "record-review.sh --check-carry: only the COMMENT SURFACE moved — \`code_identity_carry\` proved the EXECUTABLE CODE of every changed .py/.sh file normalises identically across ${CC_HEAD:0:12}… → ${CC_LIVE_HEAD:0:12}… (${CODE_IDENTITY_FILES:-0} file(s), comment/docstring lines only), and the live head's checks are ${CC_SURF_WORD}. Re-record at the current head — record-review.sh $PR $CC_HEAD <same verdict> ${REPO:-<owner/repo>} — do NOT run a review cycle. ⛔ WHAT THIS DOES NOT SAY: comment text is SKIPPED, not compared. A contract a tool documents in a comment (a .sh usage header is the common case) is therefore carried unreviewed — that is #4105's deliberate boundary and a NAMED RESIDUAL (#4384), which is why this answer names the CODE and not \"the artifact\"." >&2
           exit 6 ;;
         0:red)
           printf 'red-surface\t%s\t%s\n' "$CC_DIFF" "$DIFF_HASH"

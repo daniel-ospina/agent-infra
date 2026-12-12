@@ -4594,6 +4594,17 @@ assert_eq "${CC_OUT%%"$PTAB"*}" "carry-code" "12j1 a comment-only head move repo
 assert_eq "$CC_RC" "6" "12j1 …exit 6, because the merge gate does NOT carry this record as-is"
 assert_contains "$(cat "$T/ccode-err" 2>/dev/null)" "do NOT run a review cycle" "12j1 …and the answer says re-record instead of reviewing"
 assert_contains "$(cat "$T/ccode-err" 2>/dev/null)" "COMMENT SURFACE" "12j1 …naming the comment surface as what moved, so the operator can verify the claim"
+# ⛔ THE ARM MUST NOT CLAIM MORE THAN IT PROVED (fresh review of PR #4389, P2). `code-identity.py` SKIPS
+# comment text — it does not compare it — so a change to a contract a tool documents in a comment (a
+# `.sh` usage header is the common case, and several harness tools are exactly that) is carried
+# UNREVIEWED. The answer therefore names the CODE, and the residual is stated by name. Both halves are
+# pinned: the precise claim, and the absence of the old blanket assertion.
+assert_contains "$(cat "$T/ccode-err" 2>/dev/null)" "EXECUTABLE CODE" "12j1 …claiming only what it proved: the EXECUTABLE CODE normalises identically"
+assert_contains "$(cat "$T/ccode-err" 2>/dev/null)" "NAMED RESIDUAL" "12j1 …and naming the residual (comment text is skipped, not compared) instead of pretending it was reviewed"
+case "$(cat "$T/ccode-err" 2>/dev/null)" in
+    *"This is NOT a changed artifact"*) bad "12j1 …the blanket 'NOT a changed artifact' claim is back (false for a comment-documented contract)" ;;
+    *) ok "12j1 …and the false blanket claim is GONE" ;;
+esac
 ccode 424771 "$CC_CODE_B" "$CC_CODE_C"
 assert_eq "${CC_OUT%%"$PTAB"*}" "fresh" "12j2 a REAL code change is still 'fresh' — the arm is not a blanket carry"
 assert_eq "$CC_RC" "1" "12j2 …exit 1 (a review really is owed)"
@@ -7881,13 +7892,13 @@ fi
 #     → :2482 :4186 :6501 :6613, plus a comment mention at :2356) and the
 #     same four PREDICATE sites are at head
 #     (`grep -n 'grep -qxF' scripts/record-review.sh` prints all four PREDICATE lines at head —
-#     CITE-CHECK: :5007 :6876 :9397 :9571, plus a comment mention at :4876; `14.1c-CITE` below
+#     CITE-CHECK: :5018 :6887 :9408 :9582, plus a comment mention at :4876; `14.1c-CITE` below
 #     re-derives these numbers, so they cannot rot silently): in #3168's diff the only
 #     hunk at `post_marker()` (:4972) ADDS A COMMENT — this PR does not touch
 #     `post_marker()` at all — and the
-#     predicate line beside it (CITE-CHECK: :5007) is CONTEXT, not a change.
+#     predicate line beside it (CITE-CHECK: :5018) is CONTEXT, not a change.
 #     WHAT THE VECTOR BELOW ACTUALLY PINS: the BODY-APPEND site
-#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9397). It is a
+#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9408). It is a
 #     MAIN-REGRESSION pin — reverting this PR leaves 14.1c GREEN, and 14.10f is a
 #     main-regression pin for the same reason. Keeping them is right (main's
 #     anchoring should not silently regress); calling them evidence about this diff
@@ -7913,7 +7924,7 @@ fi
 #     `:6625` / `:6770` at `dc7e3ae99`, `:6634` / `:6779` at `921109de2` and `:6639` / `:6796` at
 #     `17551325e` as comment blocks were added above them, while the CITES beside them still read
 #     `:6625` / `:6770` at all three — that divergence IS the rot this paragraph describes — and at
-#     this head the predicates are `:9397` / `:9571` — CITE-CHECK: :9397 :9571 — re-derived by the
+#     this head the predicates are `:9408` / `:9582` — CITE-CHECK: :9408 :9582 — re-derived by the
 #     guard below, like every other head cite of a predicate). One
 #     lane's response was to delete the numbers — which removes the rot but also removes the
 #     reader's target. Both intents are kept here: the number stays, and it is CHECKED.
@@ -8817,12 +8828,12 @@ assert_eq "$REC_BEFORE_14B" "$(cat "$F_HOME/.pi/agent/reviews/daniel-ospina-agen
 #       because `origin/main` moves and a bare "main :NNNN" rots the moment it does → :2482),
 #       and in #3168's diff the only hunk at `post_marker()` (head :4972) ADDS A COMMENT above
 #       it (this PR does not touch `post_marker()` at all) — the
-#       predicate line (head :5007) is CONTEXT. Reverting #3168 leaves this vector GREEN; it is kept
+#       predicate line (head :5018) is CONTEXT. Reverting #3168 leaves this vector GREEN; it is kept
 #       because main's anchoring should not silently regress, and it is labelled so the
 #       next reader does not mistake it for evidence about this diff. The predicate must
 #       match the gate's line-anchored `^…$` admission, exactly like the three other
 #       sites already anchored on main (bd1b205d :4186 :6501 :6613) — the same four that the grep
-#       above prints at head, CITE-CHECK: :6876 :9397 :9571 (`14.1c-CITE` re-derives the triple).
+#       above prints at head, CITE-CHECK: :6887 :9408 :9582 (`14.1c-CITE` re-derives the triple).
 #       ⛔ ASSERTS THE TRANSPORT (a PATCH was issued), not the exit code: the destructive
 #       mutant also exited 0.
 if [ -n "${QB_LINE:-}" ]; then
