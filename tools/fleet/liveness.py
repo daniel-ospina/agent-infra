@@ -414,7 +414,7 @@ BOUND_VERDICTS = ("finished", "stalled", "exceeded-wallclock")
 # status evidence it has — see ``gather_log_lane``). Neither path can put a completion
 # fact in `rc=na`. So `rc=na` carries no completion fact at all: reading it as OK made the
 # `rc` conjunct INERT for the axis's entire production population, and a crashed /
-# OOM-killed / watchdog-killed lane published `finished` — the exact false PASS the
+# OOM-killed / externally-killed lane published `finished` — the exact false PASS the
 # conjunct exists to remove.
 # `na` is therefore NOT in `BOUND_OK_RC`; it must be CORROBORATED by the launcher's own
 # `[timeout] agent pid=<pid> … rc=<n>` line (`parse_runner_line`), and only a
@@ -1313,12 +1313,14 @@ def claim_verdict(cr: ClaimRead) -> Verdict:
 #      indistinguishable from a crash. `test-gates.sh` already uses the word
 #      `NO-VERDICT` for exactly this shape in review verdicts; this axis adopts
 #      the same name rather than inventing a parallel one.
-#   3. real death: the completion watchdog's
+#   3. real death: a mid-work crash, OOM-kill, provider stall, or true hang —
+#      and `lane-bound.sh`'s own `verdict=stalled` / `verdict=exceeded-wallclock`
+#      lines ARE that death, reported. (Note: the sub-agent completion watchdog's
 #      `[task] sub-agent (pid N) completed but did not exit within 15s — killing
-#      (completion watchdog)` (`extensions/builtin-tools/index.ts`, the default
-#      `logFn` prefix), a provider
-#      stall, or a true hang — and `lane-bound.sh`'s own `verdict=stalled` /
-#      `verdict=exceeded-wallclock` lines ARE that death, reported.
+#      (completion watchdog — session_end already emitted; reaping post-completion
+#      cleanup hang)` line in `extensions/builtin-tools/index.ts` fires ONLY after
+#      `session_end` to reap a post-completion cleanup hang — it is NOT a mid-work
+#      real death; #4415.)
 #
 # ⛔ ONE VERDICT FUNCTION. This is an AXIS of ``evaluate`` (a new evidence field,
 # like ``claim_read``), not a second classifier: ``log_lane_verdict`` is reached
@@ -1492,7 +1494,7 @@ def parse_runner_line(text: str):
     ``run_agent`` uses for EVERY lane/fixer/worker. ``run`` mode — the only
     one that puts the child's real status on the bound line — is never used by the
     fleet. So the bound line's ``rc`` can NEVER witness completion in production, and a
-    crashed / OOM-killed / watchdog-killed lane wrote exactly the same
+    crashed / OOM-killed / externally-killed lane wrote exactly the same
     ``verdict=finished rc=na``.
 
     The real status IS written to the same log, one line later, by the caller:
@@ -1534,11 +1536,13 @@ def parse_runner_line(text: str):
     #
     # ⛔ AND THE COMPLETION WATCHDOG'S PROSE NEVER REACHES HERE AT ALL. Its real line is
     # `[task] sub-agent (pid N) completed but did not exit within 15s — killing
-    # (completion watchdog)` (`extensions/builtin-tools/index.ts`, whose default `logFn`
-    # prefixes `[task] `), so it carries no `[timeout] agent` marker to match — it is
-    # ABSENT to this parser, not present-but-unusable. An earlier revision of this
-    # comment claimed the watchdog shared the marker and was skipped for its missing
-    # `pid=`: that was wrong (it never matched), and doc §13.4 states the correct guard.
+    # (completion watchdog — session_end already emitted; reaping post-completion cleanup
+    # hang)` (`extensions/builtin-tools/index.ts`, whose default `logFn` prefixes `[task] `,
+    # a post-`session_end` sub-agent cleanup reap — not a mid-work crash), so it carries no
+    # `[timeout] agent` marker to match — it is ABSENT to this parser, not
+    # present-but-unusable. An earlier revision of this comment claimed the watchdog shared
+    # the marker and was skipped for its missing `pid=`: that was wrong (it never matched),
+    # and doc §13.4 states the correct guard.
     last = None
     for m in _RUNNER_MARKER_RE.finditer(text):
         line_end = text.find("\n", m.start())
@@ -1889,9 +1893,9 @@ def log_lane_verdict(lr: Optional[LogRead], *, freeze_ms: int = LOG_FREEZE_MS,
                     # (`lane-bound.sh`'s `V_RC=na`) and `watch` is what `spawn-gate.sh`'s
                     # `run_agent` uses for EVERY lane/fixer/worker, so in the fleet's actual
                     # population `finished` + `rc=na` is written by a lane that
-                    # COMPLETED and by a lane that CRASHED, was OOM-killed, or was
-                    # killed by the completion watchdog's 15 s TERM->KILL —
-                    # identically. Accepting `na` on its own made the `rc` conjunct
+                    # COMPLETED and by a lane that CRASHED, was OOM-killed, or died
+                    # to an external signal — identically. Accepting `na` on its own
+                    # made the `rc` conjunct
                     # INERT for that whole population and published `finished` for a
                     # crashed lane: the false PASS over lost work this conjunct exists
                     # to remove.

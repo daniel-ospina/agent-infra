@@ -221,10 +221,13 @@ five measured proxies above are all in that family.
 
 ## 5. Wiring: the ONE launcher
 
-State is written by `scripts/orchestrator-harness/spawn-gate.sh::run_agent` — the single agent invocation
-every worker goes through (`lane.sh`, `fix-one.sh`, `nonblocking-dispatch.sh`; `spawn-gate.test.sh` asserts
-that launch-path set as an equality). A per-caller hook would be the drift #1720 removed: a launcher added
-tomorrow would silently not satisfy the contract.
+State is written under one contract by `scripts/orchestrator-harness/spawn-gate.sh::run_agent` — the
+single agent invocation every worker goes through (`lane.sh`, `fix-one.sh`, `nonblocking-dispatch.sh`;
+`spawn-gate.test.sh` asserts that launch-path set as an equality) — plus `lane_registry.py reconcile`
+as the CAS (`--force-with-lease`) dominance-lattice push-recovery sibling for `LOCAL_ONLY` (exit 6)
+records queued in `lanes-pending/`. When both the local witness write and remote push fail, writers
+return `PERSIST_FAILED` (exit 7) rather than `LOCAL_ONLY`. A per-caller hook would be the drift #1720
+removed: a launcher added tomorrow would silently not satisfy the contract.
 
 * `lane_registry_begin` immediately **before** the spawn, so a refusal **at the spawn point** — the `pi`
   run refused by the loader, or the `pi` **shim's own** fork refusal (`PI_FORK_REFUSED`) — gets its own

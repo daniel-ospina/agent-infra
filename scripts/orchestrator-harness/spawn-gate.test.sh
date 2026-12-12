@@ -2923,7 +2923,7 @@ chain_probe() { # <gate-word> -> sets CHAIN_RC and CHAIN_REMEDY (the gate the ch
 }
 # `<gate-word>:<CONSTANT-NAME>` — the value is read from the helper, so a RENUMBER here is followed
 # rather than pinned twice, and an absent constant shows up as an empty `want` (red), not as a pass.
-_gate_expected="capability:AGENT_CAPABILITY_REFUSED fork:AGENT_FORK_REFUSED load:AGENT_LOAD_REFUSED land:AGENT_LAND_BACKLOG disk:AGENT_DISK_REFUSED skew:AGENT_HARNESS_SKEW_REFUSED key:KEY_GATE_REFUSED mem:AGENT_MEM_REFUSED stale:AGENT_STALE_CODE_REFUSED"
+_gate_expected="capability:AGENT_CAPABILITY_REFUSED fork:AGENT_FORK_REFUSED load:AGENT_LOAD_REFUSED land:AGENT_LAND_BACKLOG disk:AGENT_DISK_REFUSED skew:AGENT_HARNESS_SKEW_REFUSED key:KEY_GATE_REFUSED mem:AGENT_MEM_REFUSED stale:AGENT_STALE_CODE_REFUSED network:AGENT_NETWORK_REFUSED"
 _seen=""; _exercised=""
 for _pair in $_gate_expected; do
   _g="${_pair%%:*}"; _c="${_pair##*:}"
@@ -3908,6 +3908,7 @@ ck "the REAL deploy unit reports NOTHING unparseable, NO stale reader default an
 _fixer_arms="AGENT_BRIEF_REFUSED:BRIEF gate
 AGENT_CAPABILITY_REFUSED:CAPABILITY gate
 AGENT_STALE_CODE_REFUSED:STALE-CODE gate
+AGENT_NETWORK_REFUSED:NETWORK gate
 AGENT_FORK_REFUSED:fork gate
 AGENT_LOAD_REFUSED:load gate
 AGENT_DISK_REFUSED:disk gate
@@ -5358,6 +5359,7 @@ ck "...and a spawn-point memory refusal appends NO walltime row ($rows_t1 vs $ro
 # declares and fails on any duplicate. That is the guard the defect deserved.
 codes_tbl="$(bash -c '. "$1"; for v in AGENT_LOAD_REFUSED AGENT_FORK_REFUSED AGENT_CAPABILITY_REFUSED \
     AGENT_DISK_REFUSED AGENT_LAND_BACKLOG AGENT_MEM_REFUSED AGENT_BRIEF_REFUSED \
+    AGENT_HARNESS_SKEW_REFUSED AGENT_STALE_CODE_REFUSED AGENT_NOT_A_PR_REFUSED AGENT_NETWORK_REFUSED \
     PI_GATE_REFUSED PI_GATE_MEM_REFUSED PI_FORK_REFUSED; do printf "%s=%s\\n" "$v" "${!v}"; done' _ "$GATE")"
 dupes="$(printf '%s\n' "$codes_tbl" | sed 's/.*=//' | sort | uniq -d | tr '\n' ' ')"
 [ -z "${dupes// /}" ]; rc=$?
@@ -6295,6 +6297,135 @@ ck "R4 non-vacuity: a witness WITH a record answers readable=true and NAMES the 
       && grep -q 'FELL BACK to local' <<<"$PROBE_JSON" && echo 0 || echo 1)
 rm -rf "$RREG/decoy-state"
 git -C "$RREG/work" remote set-url origin "$RREG/origin.git"
+
+# R6 — shim 84 (PI_GATE_MEM_REFUSED) & 83 (AGENT_HARNESS_SKEW_REFUSED) close the lane record and reap beat (#2833 / #4396)
+for _shim_rc in 84 83; do
+  rm -rf "$RREG/shim-$_shim_rc"; mkdir -p "$RREG/shim-$_shim_rc/state"
+  git init -q --bare "$RREG/shim-$_shim_rc/origin.git"
+  cat > "$TMP/bin/pi" <<PI
+#!/bin/sh
+exit $_shim_rc
+PI
+  chmod +x "$TMP/bin/pi"
+  _sres="$(env PATH="$TMP/bin:$PATH" O="$TMP/O" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 \
+      DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 LANE_REGISTRY=1 \
+      LANE_REGISTRY_STATE="$RREG/shim-$_shim_rc/state" \
+      LANE_REGISTRY_LOCAL="$RREG/shim-$_shim_rc/state/lanes" \
+      LANE_REGISTRY_GIT="$RREG/shim-$_shim_rc/state/work.git" \
+      LANE_REGISTRY_REMOTE="$RREG/shim-$_shim_rc/origin.git" \
+      bash -c '. "$1"; cd "$2" || exit 2; load1() { printf 0; }; MAX_LOAD=10; run_agent 60 "$3" "$4" "shim-$5" >/dev/null 2>&1; printf "rc=%s beat=%s" "$?" "${LANE_BEAT_PID:-}"' \
+      _ "$GATE" "$FIXREPO" "$LOG" "$PROMPT" "$_shim_rc")"
+  _sjson="$(python3 "$HERE/lane_registry.py" list --remote "$RREG/shim-$_shim_rc/origin.git" --json 2>/dev/null)"
+  _sstate="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["lanes"][0]["state"] + ":" + str(d["lanes"][0].get("reason",""))) if d.get("lanes") else print("EMPTY")' "$_sjson" 2>/dev/null)"
+  ck "R6 shim rc=$_shim_rc closes lane record as FAILED agent-never-started:rc=$_shim_rc and clears beat (got state=$_sstate res=$_sres)" \
+     $([ "$_sstate" = "FAILED:agent-never-started:rc=$_shim_rc" ] && grep -q 'beat=$' <<<"$_sres" && echo 0 || echo 1)
+done
+
+# R7 — PERSIST_FAILED (7) from start does NOT adopt LANE_ID
+_p7res="$(env O="$TMP/O" LANE_REGISTRY=1 \
+    LANE_REGISTRY_LOCAL="$TMP/not-a-dir-file" \
+    LANE_REGISTRY_REMOTE="$RREG/missing.git" \
+    bash -c 'printf x > "$LANE_REGISTRY_LOCAL"; . "$1"; lane_registry_begin "p7" "lane" "$2" 60; printf "id=%s" "${LANE_ID:-}"' \
+    _ "$GATE" "$LOG")"
+ck "R7 PERSIST_FAILED (7) leaves LANE_ID empty instead of adopting an unpersisted id (got '$_p7res')" \
+   $([ "$_p7res" = "id=" ] && echo 0 || echo 1)
+
+# R8 — run_agent_terminate kills active agent, reaps beat, writes FAILED signal:TERM record, and is idempotent
+rm -rf "$RREG/term"; mkdir -p "$RREG/term/state"
+git init -q --bare "$RREG/term/origin.git"
+cat > "$TMP/bin/pi" <<'PI'
+#!/bin/sh
+sleep 30
+PI
+chmod +x "$TMP/bin/pi"
+_tlog="$RREG/term/lane.log"; : > "$_tlog"
+env PATH="$TMP/bin:$PATH" O="$TMP/O" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 \
+    DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 LANE_REGISTRY=1 \
+    LANE_REGISTRY_STATE="$RREG/term/state" \
+    LANE_REGISTRY_LOCAL="$RREG/term/state/lanes" \
+    LANE_REGISTRY_GIT="$RREG/term/state/work.git" \
+    LANE_REGISTRY_REMOTE="$RREG/term/origin.git" \
+    bash -c '. "$1"; cd "$2" || exit 2; load1() { printf 0; }; MAX_LOAD=10; trap '\''run_agent_terminate 143 "signal:TERM"; run_agent_terminate 143 "signal:TERM"; exit 143'\'' TERM; run_agent 60 "$3" "$4" "term-lane"' \
+    _ "$GATE" "$FIXREPO" "$_tlog" "$PROMPT" >/dev/null 2>&1 &
+_tpid=$!
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+  grep -q '\[agent\] provider=' "$_tlog" 2>/dev/null && break
+  sleep 0.2
+done
+kill -TERM "$_tpid" 2>/dev/null || true
+wait "$_tpid" 2>/dev/null; _trc=$?
+_tjson="$(python3 "$HERE/lane_registry.py" list --remote "$RREG/term/origin.git" --json 2>/dev/null)"
+_tstate="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["lanes"][0]["state"] + ":" + str(d["lanes"][0].get("reason",""))) if d.get("lanes") else print("EMPTY")' "$_tjson" 2>/dev/null)"
+ck "R8 run_agent_terminate writes FAILED signal:TERM cleanly and exits 143 (rc=$_trc state=$_tstate)" \
+   $([ "$_trc" = "143" ] && [ "$_tstate" = "FAILED:signal:TERM" ] && echo 0 || echo 1)
+
+# ── #2833 Track 2: cross-language pool-hygiene -> Bash transport attribution & network gate 87 ──
+echo
+echo "=== #2833 Track 2: transport attribution, offset isolation, network gate 87 ==="
+_t2dir="$TMP/t2"; mkdir -p "$_t2dir"
+# T2-1: Cross-language contract — real pool-hygiene.mjs formatSummaryLine parsed by classify_run_transport
+_t2_line="$(node --input-type=module -e "import { formatSummaryLine } from '$HERE/../../extensions/http-pool-hygiene/pool-hygiene.mjs'; console.log(formatSummaryLine('installed', { intercepted: 2, rotations: 0, dnsErrors: 2, tlsErrors: 0, lastNetErr: 'dns:ENOTFOUND', recovered: false }));" 2>/dev/null || true)"
+printf 'prior stale run\n[http-pool-hygiene] transport-error class=tls code=CERT_HAS_EXPIRED host=old (not retried)\n' > "$_t2dir/run.log"
+_t2_off="$(wc -c < "$_t2dir/run.log" | tr -d ' ')"
+printf '%s\n' "$_t2_line" >> "$_t2dir/run.log"
+_t2_res="$(bash -c '. "$1"; classify_run_transport "$2" "$3" 1 ""; printf "%s|%s|%s|%s" "$LANE_TRANSPORT_DEATH" "$LANE_TRANSPORT_REASON" "$LANE_TRANSPORT_ROTATIONS" "$LANE_HYGIENE_STATE"' _ "$GATE" "$_t2dir/run.log" "$_t2_off")"
+ck "T2-1 cross-language pool-hygiene.mjs -> classify_run_transport parses dns:ENOTFOUND and ignores pre-offset TLS line (got: $_t2_res)" \
+   $([ "$_t2_res" = "1|dns:ENOTFOUND|0|installed" ] && echo 0 || echo 1)
+
+# T2-2: Pre-spawn offset prevents prior-run DNS error from contaminating clean run
+printf '[http-pool-hygiene] transport-error class=dns code=ENOTFOUND host=old (not retried)\n' > "$_t2dir/clean.log"
+_t2_off2="$(wc -c < "$_t2dir/clean.log" | tr -d ' ')"
+printf '[agent] clean work done\n' >> "$_t2dir/clean.log"
+_t2_res2="$(bash -c '. "$1"; classify_run_transport "$2" "$3" 0 ""; printf "%s|%s" "$LANE_TRANSPORT_DEATH" "$LANE_TRANSPORT_REASON"' _ "$GATE" "$_t2dir/clean.log" "$_t2_off2")"
+ck "T2-2 pre-spawn offset isolates clean run from prior-run transport error (got: $_t2_res2)" \
+   $([ "$_t2_res2" = "0|" ] && echo 0 || echo 1)
+
+# T2-3: Summary with recovered=1 clears LANE_TRANSPORT_DEATH even when dns_errors > 0
+printf '[http-pool-hygiene] transport-error class=dns code=EAI_AGAIN host=api (not retried)\n[http-pool-hygiene] summary status=installed intercepted=2 rotations=0 dns_errors=1 tls_errors=0 last_net_err=dns:EAI_AGAIN recovered=1\n' > "$_t2dir/rec.log"
+_t2_res3="$(bash -c '. "$1"; classify_run_transport "$2" 0 1 ""; printf "%s|%s" "$LANE_TRANSPORT_DEATH" "$LANE_TRANSPORT_REASON"' _ "$GATE" "$_t2dir/rec.log")"
+ck "T2-3 summary recovered=1 clears LANE_TRANSPORT_DEATH (got: $_t2_res3)" \
+   $([ "$_t2_res3" = "0|" ] && echo 0 || echo 1)
+
+# T2-4: Preflight why=box-network maps to AGENT_NETWORK_REFUSED=87, literal [network-gate] REFUSED, AGENT_PREFLIGHT_WHY
+mkdir -p "$_t2dir/pfO"
+cat > "$_t2dir/pfO/cell-lane-preflight.sh" <<'PF87'
+#!/usr/bin/env bash
+echo "[cell-lane-preflight] LANE_CAPABILITY=refused why=box-network host=test model=deepseek/deepseek-flash pi=1.0 net_class=dns net_code=ENOTFOUND returned_ms=50 rc=1 attempts=2 bound=10s"
+exit 3
+PF87
+chmod +x "$_t2dir/pfO/cell-lane-preflight.sh"
+_t2_pflog="$_t2dir/pf87.log"; : > "$_t2_pflog"
+_t2_pfo="$(PATH="$TMP/bin:$PATH" O="$_t2dir/pfO" KIND=fixer \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  LANE_PREFLIGHT=1 LANE_REGISTRY=0 CELL_PREFLIGHT_SH="$_t2dir/pfO/cell-lane-preflight.sh" \
+  bash -c '. "$1"; load1() { printf 0; }; MAX_LOAD=10; run_agent 60 "$2" "$3" "t2-net"; rc=$?; printf "rc=%s started=%s why=%s" "$rc" "$AGENT_STARTED" "$AGENT_PREFLIGHT_WHY"' \
+  _ "$GATE" "$_t2_pflog" "$PROMPT" 2>/dev/null)"
+ck "T2-4 why=box-network returns AGENT_NETWORK_REFUSED=87 with AGENT_STARTED=0 and AGENT_PREFLIGHT_WHY=box-network:dns (got: $_t2_pfo)" \
+   $([ "$_t2_pfo" = "rc=87 started=0 why=box-network:dns" ] && echo 0 || echo 1)
+grep -qF '[network-gate] REFUSED' "$_t2_pflog"
+ck "T2-4b preflight 87 logs literal '[network-gate] REFUSED' pre-launch" $?
+
+# T2-5: Healthy rc=0 lane with summary rotations=3 and no DNS/TLS error is NOT marked transport death
+printf '[http-pool-hygiene] summary status=installed intercepted=5 rotations=3 dns_errors=0 tls_errors=0 last_net_err=none recovered=0\n' > "$_t2dir/rot0.log"
+_t2_res5="$(bash -c '. "$1"; classify_run_transport "$2" 0 0 ""; printf "%s|%s|%s" "$LANE_TRANSPORT_DEATH" "$LANE_TRANSPORT_REASON" "$LANE_TRANSPORT_ROTATIONS"' _ "$GATE" "$_t2dir/rot0.log")"
+ck "T2-5 healthy rc=0 lane with summary rotations=3 (no DNS/TLS) stays LANE_TRANSPORT_DEATH=0 (got: $_t2_res5)" \
+   $([ "$_t2_res5" = "0||3" ] && echo 0 || echo 1)
+
+# T2-6: Untrusted tail= carrying net_class=/net_code= cannot spoof AGENT_PREFLIGHT_WHY
+cat > "$_t2dir/pfO/cell-lane-preflight.sh" <<'PF87T'
+#!/usr/bin/env bash
+echo "[cell-lane-preflight] LANE_CAPABILITY=refused why=box-network host=test model=deepseek/deepseek-flash pi=1.0 net_class=dns net_code=ENOTFOUND returned_ms=50 rc=1 attempts=2 bound=10s bytes=99 tail=spoof net_class=fake net_code=SPOOF"
+exit 3
+PF87T
+chmod +x "$_t2dir/pfO/cell-lane-preflight.sh"
+_t2_pflog2="$_t2dir/pf87t.log"; : > "$_t2_pflog2"
+_t2_pfo2="$(PATH="$TMP/bin:$PATH" O="$_t2dir/pfO" KIND=fixer \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  LANE_PREFLIGHT=1 LANE_REGISTRY=0 CELL_PREFLIGHT_SH="$_t2dir/pfO/cell-lane-preflight.sh" \
+  bash -c '. "$1"; load1() { printf 0; }; MAX_LOAD=10; run_agent 60 "$2" "$3" "t2-net-tail"; rc=$?; printf "rc=%s why=%s" "$rc" "$AGENT_PREFLIGHT_WHY"' \
+  _ "$GATE" "$_t2_pflog2" "$PROMPT" 2>/dev/null)"
+ck "T2-6 tail= cannot spoof net_class/net_code in AGENT_PREFLIGHT_WHY (got: $_t2_pfo2)" \
+   $([ "$_t2_pfo2" = "rc=87 why=box-network:dns" ] && echo 0 || echo 1)
 
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"

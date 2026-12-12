@@ -720,6 +720,10 @@ testAsync("fires after grace once armed — SIGTERM + killed latch", async () =>
   equal(kills[0], "SIGTERM");
   ok(wd.killed, "killed flag latched");
   ok(logs.some((l) => l.includes("completed but did not exit")), "log explains the completion-watchdog kill");
+  ok(
+    logs.some((l) => l.includes("session_end already emitted; reaping post-completion cleanup hang")),
+    "log clarifies post-session_end cleanup reap vs mid-work death (#4415)",
+  );
   wd.disarm();
 });
 

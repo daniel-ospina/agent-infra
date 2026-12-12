@@ -515,7 +515,14 @@ claim_host() { printf '%s' "${CLAIM_OWNER_HOST:-$(hostname -s 2>/dev/null || ech
 # `CLAIM_HOST_SEAM_WARNED=1` set by an earlier source in the SAME process, so "once" is once per
 # process and O18's two-acquire case still measures exactly one.
 CLAIM_HOST_SEAM_WARNED="${CLAIM_HOST_SEAM_WARNED:-0}"
+CLAIM_GENERIC_HOST_WARNED="${CLAIM_GENERIC_HOST_WARNED:-0}"
 claim_host_warn_seam() {
+  if [ "${CLAIM_GENERIC_HOST_WARNED:-0}" = "0" ]; then
+    CLAIM_GENERIC_HOST_WARNED=1
+    if [ "$(uname -s 2>/dev/null)" = "Linux" ] && [ "$(claim_host)" = "cmux" ]; then
+      printf '[claims] ⚠️ generic hostname "cmux" detected — cloned cloud cells sharing one hostname steal each other'\''s live claims (measured 2026-12-10). Fix: sudo hostnamectl set-hostname pi-cell-<N>\n' >&2
+    fi
+  fi
   [ -n "${CLAIM_OWNER_HOST:-}" ] || return 0
   [ "${CLAIM_HOST_SEAM_WARNED:-0}" = "0" ] || return 0
   # ⛔ THIS PROBE FOLLOWS THE SAME RULE AS EVERY OTHER ONE IN THIS FILE — a failure ABSTAINS, it does not

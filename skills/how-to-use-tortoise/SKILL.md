@@ -46,6 +46,8 @@ The write operations appear once in this skill (by operation name). Invoke them 
 | _(reads, and the `evidence`/`decision` writes)_ | `~/.pi/agent/scripts/tortoise-graph.sh <verb>` — preferred ON A FLEET BOX, reads the key at call time. Verbs it implements: `health`, `search`, `get`, `stats`, `evidence`, `decision`; any other verb exits 2 `unknown verb`, so the mutations below have NO CLI verb (use the MCP tool or the SDK) | n/a |
 | Create point | `tortoise_create_entity(type="point", name=…, props={"pointKind": …})` | `sdk.create_point(kind, content)` |
 | Create operator (IMPL/NAND edge) | `tortoise_link_entities(relation=…, from_id=…, target_ids=[…], operator=True)` | `sdk.create_operator(op_type, src, [targets])` |
+| Record a choice set (alternatives / collaborators / arena) | `tortoise_choices(operation=…, source=…, word=…, members=[…])` | `sdk._choice_set_write(…)` (private — use the MCP tool) |
+| Read choice sets | `tortoise_graph_overview(section="choices", read=…)` | `sdk._choice_set_read(…)` (private — use the MCP tool) |
 | Mitigate operator | `tortoise_adjust_relationship(strength=…)` | `sdk.mitigate_operator(id, reason, strength)` |
 | Annotate operator | `tortoise_adjust_relationship(bias=…, precision=…, consistency=…, directness=…)` | `sdk.annotate_operator(id, bias, precision, …)` |
 | Supersede point | `tortoise_supersede_knowledge` | `sdk.supersede_point(old, new)` |
@@ -80,7 +82,7 @@ The write operations appear once in this skill (by operation name). Invoke them 
 
 ## Hard Gate
 
-**Any graph write** **MUST** go through this skill — on the CURRENT surface that means `tortoise_create_entity` (nodes), `tortoise_link_entities` (edges), `tortoise_adjust_relationship` (mitigate/annotate), `tortoise_supersede_knowledge`, `tortoise_delete_knowledge`, `tortoise_update_knowledge`, and the operator-taking generic update/delete. ⛔ The pre-#11609 spellings (`create_point`, `create_operator`, `mitigate_operator`, `supersede_point`, `delete_point`, `annotate_point`, `invalidate_point`) are RETIRED — their shims still answer and are still gated, but they are not the doors to reach for (agent-infra#4303). Bypassing it risks:
+**Any graph write** **MUST** go through this skill — on the CURRENT surface that means `tortoise_create_entity` (nodes), `tortoise_link_entities` (edges), `tortoise_adjust_relationship` (mitigate/annotate), `tortoise_supersede_knowledge`, `tortoise_delete_knowledge`, `tortoise_update_knowledge`, `tortoise_choices` (every choice-set membership), and the operator-taking generic update/delete. ⛔ The pre-#11609 spellings (`create_point`, `create_operator`, `mitigate_operator`, `supersede_point`, `delete_point`, `annotate_point`, `invalidate_point`) are RETIRED — their shims still answer and are still gated, but they are not the doors to reach for (agent-infra#4303). Bypassing it risks:
 - EP weights nuked by batch-connected mitigations
 - Orphaned NAND edges with no cleanup
 - Superseded operators with active edges still propagating
@@ -381,7 +383,9 @@ Before creating a new evidence point, search whether it already exists:
 These run against a local FalkorDB via the SDK — the self-hosted path. Hosted tenants run the identical pattern with the MCP tools (`tortoise_create_entity(type="point", …)` → `tortoise_link_entities(…)` → `tortoise_check_confidence`); the scripts are reference implementations of the flow, not a hosted requirement.
 
 ### `graph-scripts/file_pricing_decision.py`
-Compares Pro ($29/$49/$79) and Team ($99 flat / $199 flat / $99+$20-per-seat) pricing options using criteria (competitor positioning, conversion rate, ARPU, and others) and findings (devtool sweetspot, OSS conversion rates, and others). Wires IMPL to chosen options, NAND to rejected ones. EP computes per-option confidence. **⚠️ Superseded prices — this is a worked example of the flow, not our price list.** The decided tiers are **free $0 · solo $9 · pro $25 · team $149** in `daniel-ospina/tortoise`'s `product/pricing.json` (`"status": "current"`, `"owner_confirmed": "2026-08-07"`).
+Compares Pro ($29/$49/$79) and Team ($99 flat / $199 flat / $99+$20-per-seat) pricing options using criteria (competitor positioning, conversion rate, ARPU, and others) and findings (devtool sweetspot, OSS conversion rates, and others). Wires IMPL from evidence and NAND to the options it rejects — this script predates the `selectedIn` edge,
+which is how a decision records its choice today, so a new decision needs no rejection edge at all.
+EP computes per-option confidence. **⚠️ Superseded prices — this is a worked example of the flow, not our price list.** The decided tiers are **free $0 · solo $9 · pro $25 · team $149** in `daniel-ospina/tortoise`'s `product/pricing.json` (`"status": "current"`, `"owner_confirmed": "2026-08-07"`).
 
 ### `graph-scripts/decide_licensing.py`
 Compares 3 license options (AGPLv3-dual, BSL+AGPL, SSPL) using 7 criteria and 20+ findings. Full pattern: criteria → options → findings → edges → compute_confidence → ranked output. Run as:
@@ -497,7 +501,25 @@ When connecting Points with operators, use the `label` parameter to add domain c
 |--------------|-----------|-------------------|-------------|
 | **hasPart** | IMPL | bidirectional (parts↔whole) | Composition — "Epic hasPart Issue", "Product hasPart Feature" |
 | **addresses** | IMPL | unidirectional (A→B) | "Feature addresses Need", "Task implements Feature" |
-| **opposes** | NAND | unidirectional (A→B) | "Feature competesWith Competitor", "Issue blocks Issue" |
+
+### Choice sets — when several things stand in the SAME relationship
+
+**A single thing** gets a predicate (`hasPart`, `addresses`). **Several things standing in the same relationship** get a SET — one source entity plus its members — and the word you pass derives the set's charge:
+
+| a choice set | charge | what it says |
+|---|---|---|
+| competitors | `NAND` | These are alternatives for the same choice. Record the set, not a pair. |
+| collaborators | `none` | These are used together. A partner set carries no charge — collaboration is not evidence, and a charged partner set would collide with a competitor set over the same pair. |
+| `mutuallyExclusive` between two entities | — not a set | A pair is a claim, not a market fact, and takes no charge. To say two companies compete, put them in a set — that set IS charged `NAND`. |
+| `mutuallyExclusive` — claims only | `NAND` | "A and B can't both hold": "Issue blocks Issue" and "finding opposes option" stay CLAIM pairs and keep the pair form. Never two entities. The retired spelling `opposes` resolves here and warns. |
+
+**Three words, one per belief:** `mutuallyExclusive` (`NAND`) · `hasPart` (`IMPL`) · `hasMember` (`none`).
+
+- **Write with `tortoise_choices`** — `operation: "add" | "retire" | "merge"`. On the SDK the same write is the underscore-private `_choice_set_write` (not a public door yet), so use the MCP tool rather than a private method. ⛔ A bare `hasMember` EDGE is refused: a membership needs its set record, so the fold that computes membership would never see a bare edge.
+- **Read with `tortoise_graph_overview(section="choices", read=…)`** — `browse` (the default: every set, with the id you pass as `set`), `competitors`, `participants` (candidates in an arena — NOT competitors), `decision` (a decision's options and what it settled).
+- **Older spellings are synonyms, not errors** — `competesWith` / `options` → `mutuallyExclusive`, `participants` / `partner` → `hasMember`. The reply echoes both (`word_echo: {asked, stored}`) so you can confirm what was actually stored.
+- **`chosen` is not a word, it is a redirect** — recording a choice is an `selectedIn` edge from the option to the decision.
+- **Belief cost is per set, and grows quadratically** — a `NAND` set of n live members has `n + C(n,2)` couplings; `IMPL` has `n`; `hasMember` has `0`. A `draft` member counts in `N members` but prices no pairs until promoted.
 
 **Direction is explicit, not label-derived.** `create_operator(..., direction="bidirectional"|"unidirectional")` (hosted: `tortoise_link_entities(relation=…, direction=…)`; self-hosted: `sdk.create_operator`) controls EP back-propagation: `bidirectional` (default) propagates both ways; `unidirectional` is source→target only. The `label` carries domain semantics only — EP reads `direction`, never the label. NAND defaults to bidirectional but also supports unidirectional.
 

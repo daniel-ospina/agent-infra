@@ -1763,7 +1763,8 @@ def touches_surface(p):
     return False
 
 
-def classify_pr(pr, cr, att_clean, stalled=(), flight_stalled=()):
+def classify_pr(pr, cr, att_clean, stalled=(), flight_stalled=(), *,
+                review_first=False, review_gated=False):
     """The ONE action class for a non-draft PR, FIRST MATCH in a stated order, or None if unread.
 
     The order below is CLASS_ORDER with ONE refinement: `resolve-conflict` is checked ahead of
@@ -1880,6 +1881,26 @@ def classify_pr(pr, cr, att_clean, stalled=(), flight_stalled=()):
     if (pr.get("mergeStateStatus") or "") == "DIRTY" \
             or (pr.get("mergeable") or "") == "CONFLICTING":
         return "resolve-conflict"
+    # OVERRIDES: full-CI-wait before review/merge — owner ruling 2026-12-10: when CI is bloated and
+    # main carries pre-existing reds, opt-in repos (`review_first=True` / `review_gated=True`,
+    # resolved in `classify_one` from `PR_REVIEW_FIRST*` / `PR_REVIEW_GATED*`) run the review+fix
+    # loop immediately without waiting on queued CI, and allow review-gated fast-land once a clean
+    # attestation exists at HEAD AND checks have started with every newest `surface-guard` attempt
+    # completed with conclusion `success` (blocking failed, in-flight, cancelled/stale, skipped,
+    # and neutral — matching `auto-rail.sh` and `batch-land.py`). `classify_pr` stays pure.
+    if review_gated and att_clean and cr:
+        _sg_blocked = False
+        for _nm, _c in newest_attempts(cr):
+            if "surface-guard" in (_nm or "").lower():
+                _st = (_c.get("status") or "").lower()
+                _co = (_c.get("conclusion") or "").lower()
+                if _st != "completed" or _co != "success":
+                    _sg_blocked = True
+                    break
+        if not _sg_blocked:
+            return "call-rail"
+    if (review_first or review_gated) and not att_clean:
+        return "record-review"
     # 2. call-rail -- every required check EXCEPT `ai-review-gate` is green AND a clean
     #    attestation exists at the CURRENT head AND the RAIL ITSELF would take it. The last
     #    clause was missing: an attested PR the rail refuses is a NAMED defect, not "not ready".
@@ -1986,6 +2007,16 @@ def fix_ci_reasons(cr):
                   and n not in NOT_REQUIRED_CHECKS)
 
 
+def _review_policy_for_repo(repo):
+    """Resolve (review_first, review_gated) flags for `repo` from environment policy knobs."""
+    repo_l = (repo or "").lower()
+    rg_repos = [r.lower() for r in os.environ.get("PR_REVIEW_GATED_REPOS", "").split() if r]
+    rf_repos = [r.lower() for r in os.environ.get("PR_REVIEW_FIRST_REPOS", "").split() if r]
+    rg = (os.environ.get("PR_REVIEW_GATED_MERGE", "0") == "1") or (repo_l in rg_repos)
+    rf = rg or (os.environ.get("PR_REVIEW_FIRST", "0") == "1") or (repo_l in rf_repos)
+    return rf, rg
+
+
 def classify_one(p):
     """(class, why, cr) for ONE non-draft PR -- THE SINGLE CLASSIFIER, one read of the evidence.
 
@@ -2035,7 +2066,9 @@ def classify_one(p):
             # fresh job sharing its name with a stalled one still counts as "can complete".
             flight_stalled = stalled_flight(cr, now=now, run_clock=clock, restrict=None,
                                             collapse=False)
-    k = classify_pr(p, cr, attestation_clean(p.get("number"), head), stalled, flight_stalled)
+    _rf, _rg = _review_policy_for_repo(REPO)
+    k = classify_pr(p, cr, attestation_clean(p.get("number"), head), stalled, flight_stalled,
+                    review_first=_rf, review_gated=_rg)
     why = None
     if cr and k == "rerun-checks":
         # The REASON is the object of the action: WHICH check, in which state, for how long. Both

@@ -331,6 +331,16 @@ CAP_BOXID="${CAP_BOXID:-}"                     # per-box identity seam (default:
 CAP_STATE_DIR="${CAP_STATE_DIR:-${TMPDIR:-/tmp}/pi-capacity}" # per-box authorship ledger root (see cap_publish)
 CAP_LEDGER_KEEP="${CAP_LEDGER_KEEP:-32}"       # refs remembered per repo; older lines are trimmed
 CAP_NOW="${CAP_NOW:-}"                         # clock seam (default: date +%s)
+# ── Cloud-cell-first placement policy (Owner Ruling 2026-12-10, agent-infra#4066) ──────────────
+# OVERRIDES the local-first default: on an orchestrator Mac, eligible cloud cells strictly outrank
+# the local box regardless of load-per-CPU; the local box is a last-resort fallback when every cloud
+# cell is full or unavailable; if both all cells and local are over capacity, placement refuses.
+CAP_CELL_FIRST="${CAP_CELL_FIRST:-1}"          # 1 = prefer cloud cells ahead of non-cell self
+CAP_CELL_BOXIDS="${CAP_CELL_BOXIDS:-}"         # space-separated IPv4 boxids of running cloud cells
+CAP_SELF_IS_CELL="${CAP_SELF_IS_CELL:-}"       # optional override: 1 = this box is a cell, 0 = orchestrator
+CAP_CELL_PROBE_TIMEOUT="${CAP_CELL_PROBE_TIMEOUT:-8}" # seconds per active remote cell probe
+CAP_CELL_REPO_ROOT="${CAP_CELL_REPO_ROOT:-/home/cmux}" # cell checkout parent dir (<root>/<repo>)
+CAP_CMUX_EXEC="${CAP_CMUX_EXEC:-}"             # test seam overriding `<cmux> vm exec`
 
 cap_now() {
   if [ -n "${CAP_NOW:-}" ]; then printf '%s' "$CAP_NOW"; else date +%s; fi
@@ -1004,19 +1014,53 @@ cap_bound_hit() {
   return 0
 }
 
+# cap_is_cell_host <host> -> 0 iff this host is a cloud cell (not an orchestrator Mac).
+cap_is_cell_host() {
+  case "${CAP_SELF_IS_CELL:-}" in
+    1) return 0 ;;
+    0) return 1 ;;
+  esac
+  [ "${1:-}" = "cmux" ] && return 0
+  return 1
+}
+
+# cap_is_cell_record <record> -> 0 iff <record> belongs to a cloud cell (`host=cmux` or its
+# `boxid` is in `CAP_CELL_BOXIDS` from the cmux VM inventory).
+cap_is_cell_record() {
+  local r="${1:-}" h bid
+  h="$(cap_kv "$r" host)"
+  [ "$h" = "cmux" ] && return 0
+  bid="$(cap_kv "$r" boxid)"
+  if [ -n "$bid" ] && [ -n "${CAP_CELL_BOXIDS:-}" ]; then
+    case " ${CAP_CELL_BOXIDS} " in
+      *" $bid "*) return 0 ;;
+    esac
+  fi
+  return 1
+}
+
 # ── the placement rule ────────────────────────────────────────────────────────
 # cap_place <self-host> [records...]   (with no record args, they arrive on stdin, one per line)
-#   0  -> `place=<host> lpc=<x100> evaluated=<n> eligible=<n> why=none`
+#   0  -> `place=<host> lpc=<x100> evaluated=<n> eligible=<n> why=none[ ineligible=[...]] boxid=<id>[ tier=cell|local_fallback]`
 #   1  -> `refuse bound=<bound> detail=<host>:<bound>@<reading>,… evaluated=<n> eligible=0`
 #   2  -> usage error (no self host, unreadable clock)
-# The LEAST-LOADED ELIGIBLE box wins; ties break on more free disk, then on host name so the answer
-# is deterministic (two boxes at the same lpc must not flip the decision every cycle).
+# When CAP_CELL_FIRST=1 and <self-host> is NOT a cloud cell (Owner Ruling 2026-12-10, #4066):
+#   Tier 1: least-loaded ELIGIBLE cloud cell wins, regardless of <self-host>'s lpc.
+#   Tier 2: only when ZERO cloud cells are eligible does <self-host> take work (`tier=local_fallback`).
+#   Refuse: when BOTH all cloud cells and <self-host> are ineligible (fail-closed).
+# Otherwise (peer cell-vs-cell, or CAP_CELL_FIRST=0): least-loaded ELIGIBLE box wins; ties break
+# on more free disk, then host name, then boxid so the answer is deterministic.
 cap_place() {
   local self="${1:-}"; shift 2>/dev/null || true
   [ -n "$self" ] || { printf 'refuse bound=usage detail=no-self-host\n'; return 2; }
   local now; now="$(cap_now)"
   case "$now" in ''|*[!0-9]*) printf 'refuse bound=usage detail=clock-unreadable\n'; return 2 ;; esac
-  local rec n=0 elig=0 bound hits="" hit lpc disk host bid detail="" winner_lpc="" winner_disk="" winner="" winner_boxid="" best_hits=""
+  local rec n=0 elig=0 bound hits="" hit lpc disk host bid detail=""
+  local winner_lpc="" winner_disk="" winner="" winner_boxid=""
+  local c_lpc="" c_disk="" c_winner="" c_boxid="" seen_cells=0 cell_first=0
+  if [ "${CAP_CELL_FIRST:-1}" = "1" ] && ! cap_is_cell_host "$self"; then
+    cell_first=1
+  fi
   # Records arrive either as arguments or, when there are none, on stdin (one record per line).
   # stdin is the CONTROLLER's shape: a record contains spaces, so `cap_place h $fleet` would word-split
   # every record into fragments — a bug that reads as "no eligible box" instead of "bad call".
@@ -1048,6 +1092,8 @@ EOF
   while IFS= read -r rec; do
     [ -n "${rec:-}" ] || continue
     n=$((n + 1))
+    local is_cell=0
+    if cap_is_cell_record "$rec"; then is_cell=1; seen_cells=$((seen_cells + 1)); fi
     hit="$(cap_bound_hit "$rec" "$now")"
     host="$(cap_kv "$rec" host)"
     [ -n "$host" ] || host="?"
@@ -1058,6 +1104,15 @@ EOF
     fi
     elig=$((elig + 1))
     lpc="$(cap_kv "$rec" lpc)"; disk="$(cap_kv "$rec" disk_free_mb)"; bid="$(cap_kv "$rec" boxid)"
+    if [ "$is_cell" -eq 1 ]; then
+      if [ -z "$c_winner" ] \
+         || [ "$lpc" -lt "$c_lpc" ] \
+         || { [ "$lpc" -eq "$c_lpc" ] && [ "$disk" -gt "$c_disk" ]; } \
+         || { [ "$lpc" -eq "$c_lpc" ] && [ "$disk" -eq "$c_disk" ] && [ "$host" \< "$c_winner" ]; } \
+         || { [ "$lpc" -eq "$c_lpc" ] && [ "$disk" -eq "$c_disk" ] && [ "$host" = "$c_winner" ] && [ "$bid" \< "$c_boxid" ]; }; then
+        c_winner="$host"; c_lpc="$lpc"; c_disk="$disk"; c_boxid="$bid"
+      fi
+    fi
     if [ -z "$winner" ]; then winner="$host"; winner_lpc="$lpc"; winner_disk="$disk"; winner_boxid="$bid"; continue; fi
     # shellcheck disable=SC2055
     # ⛔ THE LAST TIEBREAK IS THE BOXID, NOT THE HOSTNAME (#2707): two cells that share a hostname and
@@ -1072,6 +1127,15 @@ EOF
   done <<EOF
 $src
 EOF
+  local tier=""
+  if [ "$cell_first" -eq 1 ]; then
+    if [ -n "$c_winner" ]; then
+      winner="$c_winner"; winner_lpc="$c_lpc"; winner_disk="$c_disk"; winner_boxid="$c_boxid"
+      tier="cell"
+    elif [ -n "$winner" ] && { [ "$seen_cells" -gt 0 ] || [ -n "${CAP_CELL_BOXIDS:-}" ]; }; then
+      tier="local_fallback"
+    fi
+  fi
   if [ -z "$winner" ]; then
     # ⛔ NAME THE BOUND, MEASURED. The DOMINANT bound is the one that excluded the most boxes; with
     # no boxes at all the honest answer is `no_probe` (nothing to measure), never "no capacity".
@@ -1086,8 +1150,39 @@ EOF
   fi
   # `boxid=` is APPENDED: `place=<host>` stays the human name every existing reader keys on, and the
   # identity that made the choice unambiguous is beside it (three boxes can share a hostname).
-  printf 'place=%s lpc=%s evaluated=%s eligible=%s why=none%s boxid=%s\n' \
-    "$winner" "$winner_lpc" "$n" "$elig" "${detail:+ ineligible=[$detail]}" "$winner_boxid"
+  printf 'place=%s lpc=%s evaluated=%s eligible=%s why=none%s boxid=%s%s\n' \
+    "$winner" "$winner_lpc" "$n" "$elig" "${detail:+ ineligible=[$detail]}" "$winner_boxid" "${tier:+ tier=$tier}"
+  return 0
+}
+
+# cap_eligible_cells [records...] — reads fleet records (args or stdin), enforces the exact same
+# collision guard + `cap_bound_hit` predicate as `cap_place`, and outputs eligible cloud-cell records
+# ranked deterministically by (lpc ASC, disk DESC, host ASC, boxid ASC) as `<boxid> <lpc> <disk> <host>`.
+# rc 0 if >=1 eligible cloud cell, 1 if 0 eligible cloud cells or collision, 2 on unreadable clock.
+cap_eligible_cells() {
+  local now; now="$(cap_now)"
+  case "$now" in ''|*[!0-9]*) return 2 ;; esac
+  local src rec hit lpc disk host bid rows="" _line
+  if [ "$#" -gt 0 ]; then src="$(printf '%s\n' "$@" | grep -v '^$')"; else src="$(cat)"; fi
+  while IFS= read -r _line; do
+    case "$_line" in *collide=1*) return 1 ;; esac
+  done <<EOF
+$src
+EOF
+  while IFS= read -r rec; do
+    [ -n "${rec:-}" ] || continue
+    cap_is_cell_record "$rec" || continue
+    hit="$(cap_bound_hit "$rec" "$now")"
+    [ -z "$hit" ] || continue
+    host="$(cap_kv "$rec" host)"; lpc="$(cap_kv "$rec" lpc)"
+    disk="$(cap_kv "$rec" disk_free_mb)"; bid="$(cap_kv "$rec" boxid)"
+    [ -n "$bid" ] || continue
+    rows="${rows}${lpc} ${disk} ${host} ${bid}"$'\n'
+  done <<EOF
+$src
+EOF
+  [ -n "$rows" ] || return 1
+  printf '%s' "$rows" | sort -k1,1n -k2,2nr -k3,3 -k4,4 | awk '{print $4 " " $1 " " $2 " " $3}'
   return 0
 }
 
@@ -1401,110 +1496,113 @@ cap_bounded() {
 # this line exists to kill; only a `status` that WAS READ as something other than `running` is parked.
 # ⛔ `status` IS PART OF THE TEST: a STOPPED machine is not expected to publish, so counting it would
 # manufacture an INELIGIBLE out of a box the operator deliberately parked.
-cap_parse_inventory() {
-  awk '
-    function jget(s, key,   pat, rest, q) {
-      pat = "\"" key "\"[ \t]*:[ \t]*\""
-      if (!match(s, pat)) return ""
-      rest = substr(s, RSTART + RLENGTH)
-      q = index(rest, "\"")
-      if (q == 0) return ""
-      return substr(rest, 1, q - 1)
-    }
-    # ⛔ ONE TOKEN PER FIELD IS THE OUTPUT CONTRACT OF THIS FUNCTION (fresh review round 12, P2). The
-    # consumer splits each line on whitespace, so a provider NAME carrying a space — `pi cell 1` — was
-    # read as `label=pi`, `bid=cell 1 10.0.0.1`: a PHANTOM box named `pi`, the real box reported
-    # INELIGIBLE beside a published one, and rc 0.
-    # MEASURED `expected=1 published=1 INELIGIBLE=1 (pi)` — the line DID break its own
-    # `published − extra = expected − INELIGIBLE` invariant, and named a live box as missing, from a
-    # DISPLAY-ONLY label. The label is normalised to the token charset (the same one `cap_ref_token`
-    # applies on the roster path); the JOIN key is the address, so nothing a reader compares is lost.
-    function labeltok(s) { gsub(/[^A-Za-z0-9._-]+/, "_", s); return s }
-    { buf = buf $0 }
-    END {
-      if (buf == "") exit 1
-      # ⛔ NORMALISE BEFORE SPLITTING, AND REFUSE A SPLIT THAT DID NOT HAPPEN (fresh review, P2).
-      # The split is on `},{` with spaces/tabs allowed between; ANY other byte at the boundary (`\r`
-      # from a CRLF listing, a stray separator) left the WHOLE listing as ONE fragment, which yields
-      # only the FIRST machine — `got=1`, rc 0, no `why=`. MEASURED: two running machines, CRLF
-      # separated -> `expected=1 published=1 INELIGIBLE=0`, a whole-fleet-healthy line with a live box
-      # invisible. So `\r` is dropped, and a listing that still hides objects in one fragment is
-      # caught structurally: the number of `"status"` keys must equal the number of machine objects.
-      gsub(/\r/, "", buf)
-      # ⛔ A TRUNCATED LISTING IS NOT A SHORTER FLEET (fresh review round 5, P1). The `\r` fix above
-      # caught one class of unsplit body; a body CUT SHORT passed every check, because the cut runs off
-      # the end rather than hiding objects in one fragment: a 5-machine body cut inside the 3rd object
-      # left fragments 1 and 2 classifiable, `nstatus == objs`, and the line read `expected=2
-      # published=2 INELIGIBLE=0` rc 0 — the whole-fleet-healthy shape, from a listing that named two
-      # of five machines. A JSON body is balanced, so completeness is checked structurally: every `{`
-      # has its `}` and every `[` its `]`. (The live CLI emits `{"machines":[…]}` — `]}` — so neither
-      # shape is assumed; only BALANCE is.)
-      _cb = buf; nb = gsub(/\{/, "", _cb); _cb = buf; nbc = gsub(/\}/, "", _cb)
-      _cb = buf; nk = gsub(/\[/, "", _cb); _cb = buf; nkc = gsub(/\]/, "", _cb)
-      if (nb != nbc || nk != nkc) { print "UNCLASSIFIED 1"; exit 1 }
-      _cp = buf; nstatus = gsub(/"status"[ \t]*:/, "", _cp)
-      n = split(buf, m, /}[ \t]*,[ \t]*\{/)
-      got = 0; bad = 0; objs = 0; acc = ""
-      for (i = 1; i <= n; i++) {
-        # A fragment carrying neither machine field is not a machine object (the wrapper head, or an
-        # empty array) — that is not an unclassifiable OBJECT.
-        if (m[i] !~ /"name"[ \t]*:/ && m[i] !~ /"status"[ \t]*:/) continue
-        objs++
-        st = jget(m[i], "status")
-        nm = jget(m[i], "name")
-        if (st == "" || nm == "") { bad++; continue }
-        # ⛔ ONLY A STATUS THAT WAS **READ** AS `stopped` IS PARKED. Anything else that is not
-        # literally `running` (a case variant, a status this extractor has never seen, a `starting`)
-        # is UNCLASSIFIABLE, not parked: dropping it shrinks `expected`, and a smaller denominator
-        # reads as a whole fleet — the exact false PASS this line exists to kill.
-        if (st == "stopped") continue
-        if (st != "running") { bad++; continue }
-        ip = jget(m[i], "ipv4")
-        # ⛔ AN ADDRESS IS THE KEY AND MAY NOT CARRY WHITESPACE (fresh review round 12, P2). Unlike the
-        # label this is not a display nicety: `network.ipv4` IS the identity `cap_boxid` publishes
-        # under, so a value that cannot be one token cannot match any published record — the object is
-        # UNCLASSIFIABLE (which refuses the listing) rather than a key that silently never joins.
-        if (ip != "" && ip ~ /[ \t]/) { bad++; continue }
-        # ⛔ THE COLLISION COMPARE RUNS ON THE **RAW** NAME, THE OUTPUT ON THE TOKEN ONE (fresh review
-        # round 13, P2). Normalising `nm` BEFORE the `ipseen[ip] != nm` test below defeated that gate:
-        # `pi cell 2` and `pi_cell_2` normalise to the SAME token, so two distinct machines behind one
-        # address compared equal and collapsed into one expected entry — MEASURED both `pi_cell_2
-        # 10.8.0.9` rc 0 where the pre-fix build refused `DUPLICATEKEY 10.8.0.9` rc 1. A key that two
-        # live boxes answer to is the false PASS the gate exists to stop, so the comparison keeps the
-        # name the provider actually sent and only the emitted label is normalised.
-        raw = nm
-        nm = labeltok(raw)
-        # ⛔ TWO MACHINES BEHIND ONE IPv4 IS A COLLISION, NOT A TYPO (fresh review round 6, P1). The
-        # expected-side dedupe ("the same box named twice is one box") is right for a roster row and
-        # WRONG for the provider inventory, where the key is `network.ipv4`: it silently dropped the
-        # second machine from `expected` AND from the name list — measured, 5 running machines with
-        # pi-cell-2 reusing the address of pi-cell-1 read `expected=4 published=1 INELIGIBLE=3` rc 0, so a
-        # live machine became invisible to the instrument built to stop exactly that (round 5 graded the
-        # same smaller-denominator shape P1). Refuse the listing instead of picking a winner.
-        if (ip != "") {
-          if ((ip in ipseen) && ipseen[ip] != raw) dup = ip
-          else ipseen[ip] = raw
-        }
-        acc = acc nm " " (ip == "" ? "-" : ip) "\n"
-        got = 1
-      }
-      # The structural check: more `status` keys than objects means the splitter did not split.
-      if (nstatus > objs) bad += (nstatus - objs)
-      # A repeated address under two names: the listing cannot say which machine publishes for it.
-      if (dup != "") { print "DUPLICATEKEY " dup; exit 1 }
-      # ⛔ A REFUSED LISTING PRINTS NO PARTIAL LIST: the whole answer is UNKNOWN, so a caller can never
-      # read the objects it happened to classify as the fleet that exists. (The count rides on the one
-      # line the caller parses.)
-      if (bad > 0) { print "UNCLASSIFIED " bad; exit 1 }
-      if (!got) exit 1
-      printf "%s", acc
-    }'
+# _cap_parse_inventory_impl <with_id:0|1> — PURE JSON parser for provider machine listings.
+# Supports BOTH live `cmux vm list --json` (`{"limits":{...},"vms":[{"id":"vm-...","displayName":"pi-cell-5",
+# "status":"running","address":{"ipv4":"10.238.144.7"},"createdBy":{"displayName":"..."},...}]}`) AND
+# legacy `{"machines":[{"id":"vm-1","name":"pi-cell-1","status":"running","network":{"ipv4":"10.0.0.1"}}]}`.
+# Preserves every fail-closed invariant: malformed/truncated JSON -> UNCLASSIFIED 1; unknown status or
+# missing name -> UNCLASSIFIED <bad>; whitespace-bearing ipv4 -> UNCLASSIFIED <bad>; two distinct raw
+# names behind one ipv4 -> DUPLICATEKEY <ip>; stopped machines excluded; zero running -> exit 1;
+# missing or failing python3 -> UNCLASSIFIED 1 (fail-closed, never rc 0).
+_cap_parse_inventory_impl() {
+  local with_id="${1:-0}" pybin="${CAP_PYTHON_BIN:-}"
+  if [ -n "$pybin" ]; then
+    [ -x "$pybin" ] || { printf 'UNCLASSIFIED 1\n'; return 1; }
+  else
+    pybin="$(command -v python3 2>/dev/null)" || { printf 'UNCLASSIFIED 1\n'; return 1; }
+  fi
+  local py_script=""
+  IFS='' read -r -d '' py_script <<'PYEOF' || true
+import json, re, sys
+
+with_id = (len(sys.argv) > 1 and sys.argv[1] == "1")
+raw_text = sys.stdin.read()
+if not raw_text or not raw_text.strip():
+    sys.exit(1)
+
+def labeltok(s):
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", s)
+
+try:
+    data = json.loads(raw_text)
+except Exception: print("UNCLASSIFIED 1"); sys.exit(1)
+
+if isinstance(data, dict):
+    if "vms" in data and isinstance(data["vms"], list):
+        items = data["vms"]
+    elif "machines" in data and isinstance(data["machines"], list):
+        items = data["machines"]
+    else:
+        print("UNCLASSIFIED 1")
+        sys.exit(1)
+elif isinstance(data, list):
+    items = data
+else:
+    print("UNCLASSIFIED 1")
+    sys.exit(1)
+
+bad = 0
+dup = ""
+ipseen = {}
+acc = []
+
+for obj in items:
+    if not isinstance(obj, dict):
+        bad += 1
+        continue
+    st = obj.get("status")
+    nm = obj.get("displayName") if isinstance(obj.get("displayName"), str) and obj.get("displayName") else obj.get("name")
+    if not isinstance(st, str) or not st or not isinstance(nm, str) or not nm:
+        bad += 1
+        continue
+    if st == "stopped":
+        continue
+    if st != "running": bad += 1; continue
+    ip = ""
+    addr = obj.get("address")
+    net = obj.get("network")
+    if isinstance(addr, dict) and isinstance(addr.get("ipv4"), str):
+        ip = addr["ipv4"]
+    elif isinstance(net, dict) and isinstance(net.get("ipv4"), str):
+        ip = net["ipv4"]
+    if ip and re.search(r"[ \t]", ip): bad += 1; continue
+    raw = nm
+    nm = labeltok(raw)
+    if ip:
+        if ip in ipseen and ipseen[ip] != raw:
+            dup = ip
+        else:
+            ipseen[ip] = raw
+    if with_id:
+        vid = obj.get("id")
+        if not isinstance(vid, str) or not vid or re.search(r"[ \t\r\n]", vid):
+            vid = "-"
+        acc.append(f"{nm} {ip if ip else '-'} {vid}")
+    else:
+        acc.append(f"{nm} {ip if ip else '-'}")
+
+if dup: print("DUPLICATEKEY " + dup); sys.exit(1)
+if bad > 0:
+    print(f"UNCLASSIFIED {bad}")
+    sys.exit(1)
+if not acc:
+    sys.exit(1)
+sys.stdout.write("\n".join(acc) + "\n")
+PYEOF
+  "$pybin" -c "$py_script" "$with_id"
 }
 
-# cap_fleet_inventory -> the provider's running boxes (`<name> <ipv4|->` lines, rc 0), or ONE line
-# `UNKNOWN <reason>` (rc 1). The reason is a TOKEN an operator can grep, plus a parenthesised detail.
-cap_fleet_inventory() {
-  local out rc bin cmd prc detail
+cap_parse_inventory() {
+  _cap_parse_inventory_impl 0
+}
+
+cap_parse_inventory_vms() {
+  _cap_parse_inventory_impl 1
+}
+
+# _cap_fleet_inventory_impl <with_id:0|1> -> shared bounded provider fetch for 2-col and 3-col callers.
+_cap_fleet_inventory_impl() {
+  local with_id="${1:-0}" out rc bin cmd prc detail
   if [ -n "${CAP_CMUX_LIST:-}" ]; then
     # An operator-pinned command LINE (its own wrapper, possibly bounded). Word-split on purpose.
     # shellcheck disable=SC2086
@@ -1520,7 +1618,7 @@ cap_fleet_inventory() {
   # "the provider refused".
   [ "$rc" -ne 124 ] || { printf 'UNKNOWN provider-inventory-unreadable(%s timed out after %ss — CAP_INVENTORY_TIMEOUT)\n' "$cmd" "$(cap_bound_secs "$CAP_INVENTORY_TIMEOUT")"; return 1; }
   [ "$rc" -eq 0 ] || { printf 'UNKNOWN provider-inventory-unreadable(%s exited %s)\n' "$cmd" "$rc"; return 1; }
-  out="$(printf '%s' "$out" | cap_parse_inventory)"; prc=$?
+  out="$(printf '%s' "$out" | _cap_parse_inventory_impl "$with_id")"; prc=$?
   if [ "$prc" -ne 0 ]; then
     # The parser names HOW MANY objects it could not classify; carry that onto the line rather than
     # reporting the strictly weaker "nothing could be read" (which is also what a parked fleet says).
@@ -1535,6 +1633,82 @@ cap_fleet_inventory() {
     '') printf 'UNKNOWN provider-inventory-unparseable(%s answered, but no running machine could be read from it)\n' "$cmd"; return 1 ;;
   esac
   printf '%s\n' "$out"
+  return 0
+}
+
+cap_fleet_inventory() {
+  _cap_fleet_inventory_impl 0
+}
+
+cap_fleet_inventory_vms() {
+  _cap_fleet_inventory_impl 1
+}
+
+# cap_probe_missing_cells <repo> <or> <fleet> [vm_map] -> fresh capacity records (one per line)
+# probed via bounded `cmux vm exec` for every running cloud cell whose `ipv4` has NO fresh valid
+# record in `<fleet>`. Fail-closed: unreachable, timed-out, or unparseable cells emit nothing and
+# remain ineligible to placement. Output is meant to be appended to `CAP_FLEET` AFTER
+# `cap_fleet_line_from` (so #3446's `published=` count stays strictly channel-honest) and BEFORE
+# `cap_place` / `cap_eligible_cells`.
+cap_probe_missing_cells() {
+  local repo="${1:-.}" slug="${2:-}" fleet="${3:-}" vm_map="${4:-}"
+  local now ttl fresh=" " rec bid at age bin repo_name cell_repo label ip vid probed rcmd
+  now="$(cap_now)"
+  case "$now" in ''|*[!0-9]*) return 0 ;; esac
+  ttl="$(cap_ttl_secs "${CAP_PROBE_TTL:-900}")"
+  [ -n "$ttl" ] || return 0
+  if [ -z "$vm_map" ]; then
+    vm_map="$(cap_fleet_inventory_vms 2>/dev/null)" || return 0
+  fi
+  [ -n "$vm_map" ] || return 0
+  while IFS= read -r rec; do
+    [ -n "${rec:-}" ] || continue
+    cap_valid_record "$rec" || continue
+    bid="$(cap_kv "$rec" boxid)"
+    at="$(cap_kv "$rec" at)"
+    age=$(( 10#$now - 10#$at ))
+    if [ "$age" -lt 0 ] && [ $(( 0 - age )) -gt "$ttl" ]; then
+      continue
+    fi
+    [ "$age" -lt 0 ] && age=0
+    [ "$age" -le "$ttl" ] && fresh="$fresh$bid "
+  done <<EOF
+$fleet
+EOF
+  if [ -z "${CAP_CMUX_EXEC:-}" ]; then
+    bin="$(cap_cmux_bin 2>/dev/null)" || return 0
+  fi
+  repo_name="${slug##*/}"
+  case "$repo_name" in ''|*[!A-Za-z0-9._-]*) repo_name="$(basename "$repo")" ;; esac
+  case "$repo_name" in ''|*[!A-Za-z0-9._-]*) repo_name="tortoise" ;; esac
+  cell_repo="${CAP_CELL_REPO_ROOT:-/home/cmux}/${repo_name}"
+  rcmd="export HOME='${CAP_CELL_REPO_ROOT:-/home/cmux}' CAP_HOST=cmux; _p=''; for _c in '${CAP_CELL_REPO_ROOT:-/home/cmux}/orchestrator/capacity.sh' '${CAP_CELL_REPO_ROOT:-/home/cmux}/agent-infra/scripts/orchestrator-harness/capacity.sh'; do [ -f \"\$_c\" ] && { _p=\"\$_c\"; break; }; done; [ -n \"\$_p\" ] && [ -d '${cell_repo}' ] && bash \"\$_p\" probe '${cell_repo}' 0"
+  while read -r label ip vid; do
+    [ -n "${vid:-}" ] && [ "$vid" != "-" ] || continue
+    case "$ip" in ''|'-') continue ;; esac
+    case "$fresh" in *" $ip "*) continue ;; esac
+    local _raw="" _ln=""
+    probed=""
+    if [ -n "${CAP_CMUX_EXEC:-}" ]; then
+      # shellcheck disable=SC2086
+      _raw="$(cap_bounded "${CAP_CELL_PROBE_TIMEOUT:-8}" $CAP_CMUX_EXEC "$vid" -- bash -lc "$rcmd" </dev/null 2>/dev/null)" || _raw=""
+    else
+      _raw="$(cap_bounded "${CAP_CELL_PROBE_TIMEOUT:-8}" "$bin" vm exec "$vid" -- bash -lc "$rcmd" </dev/null 2>/dev/null)" || _raw=""
+    fi
+    while IFS= read -r _ln; do
+      case "$_ln" in host=*) probed="$_ln"; break ;; esac
+    done <<EOF_P
+$_raw
+EOF_P
+    [ -n "$probed" ] || continue
+    cap_valid_record "$probed" || continue
+    # Verify boxid matches the VM's own address when valid, never attributing one box's reading to another.
+    [ "$(cap_kv "$probed" boxid)" = "$ip" ] || continue
+    printf '%s\n' "$probed"
+    fresh="$fresh$ip "
+  done <<EOF2
+$vm_map
+EOF2
   return 0
 }
 

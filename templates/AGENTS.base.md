@@ -427,7 +427,7 @@ bash ~/.pi/agent/scripts/tortoise-graph.sh health          # is the graph up
 bash ~/.pi/agent/scripts/tortoise-graph.sh search 'attestation staleness'
 bash ~/.pi/agent/scripts/tortoise-graph.sh get <point-id>
 bash ~/.pi/agent/scripts/tortoise-graph.sh evidence 'MEASURED: …' [--to ID] [--pred supports]
-bash ~/.pi/agent/scripts/tortoise-graph.sh decision 'DECIDED: …' [--to ID]
+bash ~/.pi/agent/scripts/tortoise-graph.sh decision 'DECIDED: …' [--to OPTION_ID]   # --to = the option it CHOSE; a selection CONCLUDES the decision
 # SHORTCUT, only where the `scripts/` pointer resolves to the agent-infra scripts tree
 # (tortoise ships it; a linked worktree does not until you materialise it):
 #   bash scripts/tortoise-graph.sh <same verbs>
@@ -795,6 +795,19 @@ deregisters EVERY record whose directory is momentarily unstat-able (an unmounte
 destroying an unrelated checkout whose files are still on disk. `-C <repo>` scopes it to one *repo*, which is
 how the gate-guarded `scripts/pi-reap-worktrees.sh` uses it; the measurement behind the ban is recorded at
 `scripts/stale-worktrees.sh:145-150`, and `#1141`'s tracker entry does not carry it.
+
+## ⛔ Private Strategy, Competitor & GTM Outputs — Route to `premise-labs`
+
+`competitor-research`, the strategy authoring skills (`define-product-strategy`, `define-strategy`,
+`define-team-strategy`, `strategy-builder`) and `code-review`'s Reviewer B all test repo visibility
+first: `gh repo view --json isPrivate --jq .isPrivate` → `false` is public, and a visibility that
+cannot be established is treated as **PUBLIC**. In a public repo those artifacts go to the private
+company repo, resolved once as `${PREMISE_LABS_PATH:-../premise-labs}` — **export
+`PREMISE_LABS_PATH` to the absolute path of the `premise-labs` clone**, because the relative default
+only resolves from a repo root, not from a `.worktrees/<type>/<name>` lane. The override for a document
+that is genuinely public is `audience: public` in YAML frontmatter (or an inline
+`# public-repo-ok: <reason>`); a document also marked `audience: private` or `confidential: true` is
+never overridden the other way.
 
 ## Search
 

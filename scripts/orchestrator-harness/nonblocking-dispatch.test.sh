@@ -112,6 +112,30 @@ echo "T5 — the successful path still records its dispatch"
 rows2="$(wc -l < "$O2/bg/dispatch-log.tsv" 2>/dev/null | tr -d ' ' || echo 0)"
 if [ "${rows2:-0}" -ge 1 ]; then ok "dispatch-log row written for the live launch"; else bad "no dispatch-log row for a live launch"; fi
 
+echo "T8 — TERM teardown records .end (signal=TERM) before .rc while HUP stays ignored (#2833 Track 1)"
+O8="$TMP/o8"; mkO "$O8" 'echo "[stub] lane up" >> "$2"; sleep 60 & sp=$!; wait "$sp"'
+out8="$(O="$O8" NB_START_SETTLE=4 bash "$DISPATCH" t8 "$WT" "$BRIEF" 30 2>&1)"; rc8=$?
+pid8="$(cat "$O8/bg/t8.pid" 2>/dev/null || echo)"
+[ -n "$pid8" ] && PIDS+=("$pid8")
+if [ "$rc8" = 0 ] && [ -n "$pid8" ]; then
+  kill -HUP "$pid8" 2>/dev/null || true
+  sleep 0.3
+  if kill -0 "$pid8" 2>/dev/null; then ok "HUP ignored: worker survives SIGHUP (trap '' HUP preserved)"; else bad "worker died on SIGHUP"; fi
+  kill -TERM "$pid8" 2>/dev/null || true
+  for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    [ -s "$O8/bg/t8.rc" ] && break
+    sleep 0.1
+  done
+  rc8_val="$(cat "$O8/bg/t8.rc" 2>/dev/null || echo)"
+  end8="$(cat "$O8/bg/t8.end" 2>/dev/null || echo)"
+  st8="$(O="$O8" bash "$DISPATCH" --status t8 2>&1)"
+  if [ "$rc8_val" = "143" ]; then ok "TERM recorded .rc=143"; else bad "expected .rc=143, got '$rc8_val'"; fi
+  case "$end8" in *"signal=TERM"*) ok "TERM recorded signal=TERM in .end";; *) bad ".end missing signal=TERM: $end8";; esac
+  case "$st8" in *"end: signal=TERM"*) ok "--status surfaces end: signal=TERM even when tree/rescue empty";; *) bad "--status missing signal=TERM: $st8";; esac
+else
+  bad "T8 worker failed to start (rc=$rc8 pid=$pid8): $out8"
+fi
+
 echo
 echo "── $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

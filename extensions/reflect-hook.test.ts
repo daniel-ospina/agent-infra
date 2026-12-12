@@ -712,10 +712,28 @@ function retryFixture(label: string): { dir: string; log: string } {
   return { dir, log: join(dir, "retry.log") };
 }
 
+/**
+ * Refusal lines in a worker log that carry NO real `code=` (tortoise#14700).
+ *
+ * ⛔ The token is pinned to the closed vocabulary this leg can print, because a
+ * loose `/ code=\S+/` matches `code=null` — the exact string a totality bug
+ * produces — and would therefore certify a broken line as labelled (found in
+ * review: the worker's no-response arm was writing `code=null`).
+ */
+function unlabelledRefusalLines(log: string): string[] {
+  const CODE = / code=(?:capture_[a-z_]+|quota_exceeded)(?![a-z_])/;
+  return log
+    .split("\n")
+    .filter((line) => /HTTP \d{3}|NO RESPONSE|no response/.test(line))
+    .filter((line) => !line.includes("LANDED"))
+    .filter((line) => !CODE.test(line));
+}
+
 async function testCaptureRetry() {
   console.log("\n# capture refusal classification + retry policy (#4108)");
   const {
     classifyCaptureRefusal,
+    captureRefusalCode,
     parseCaptureRefusal,
     retryAfterSecondsFromHeader,
     retryDelayMs,
@@ -808,8 +826,74 @@ async function testCaptureRetry() {
       detail: "a capture for this session_id is already in flight — retry shortly",
     });
     equal(refusal.outcome, "retryable");
-    equal(refusal.code, null, "a prose detail must not be parsed into a code");
+    equal(refusal.typedCode, null, "a prose detail must not be parsed into a code");
+    equal(
+      refusal.code,
+      "capture_state_conflict",
+      "the STATUS names the class, so the line is labelled (tortoise#14700)",
+    );
     equal(refusal.retryAfterS, 30);
+  });
+
+  await test("label: an UNTYPED 409 gets its own code — never the capacity refusal", () => {
+    // ⭐ THE PIN for tortoise#14700: on the pre-change code both of these refused
+    // values are `null`, so this row cannot pass without the status table. The
+    // defect it closes: the 409's line carried `retry_after` but NO `code`,
+    // while its 429 sibling carried one — a state conflict unreadable as
+    // anything but a capacity refusal.
+    const untyped = parseCaptureRefusal(409, new Headers({ "retry-after": "30" }), {
+      detail: "a capture for this session_id is already in flight — retry shortly",
+    });
+    equal(untyped.code, "capture_state_conflict");
+    ok(
+      untyped.code !== "capture_capacity_saturated",
+      "a 409 must never be labelled as the capacity refusal",
+    );
+    // …and the 429 path is unchanged: the capacity code survives.
+    const capacity = parseCaptureRefusal(429, new Headers({ "retry-after": "30" }), {
+      detail: { code: "capture_capacity_saturated", retry_after: 30 },
+    });
+    equal(capacity.code, "capture_capacity_saturated");
+  });
+
+  await test("label: prose is never a code source, even when it quotes one", () => {
+    // ⭐ PIN: a status with no table entry must fall to its CLASS default, never
+    // to a string lifted out of the body (pre-change value: `null`).
+    const refusal = parseCaptureRefusal(418, new Headers(), {
+      detail: "capture_capacity_saturated — retry shortly",
+    });
+    equal(refusal.typedCode, null);
+    equal(refusal.code, "capture_client_error", "prose text must never become the label");
+  });
+
+  await test("label: the server's typed code WINS over the status table", () => {
+    // Note for the reader: a GUARD, not a pin — precedence (typed wins) is the
+    // pre-change behaviour too, and must simply not be lost. Its second half
+    // pins `typedCode`'s normalisation: whitespace is not a name, so `typedCode`
+    // and `code` cannot disagree about "the server typed none" (review finding).
+    const refusal = parseCaptureRefusal(409, new Headers(), {
+      detail: { code: "capture_session_in_flight", retry_after: 5 },
+    });
+    equal(refusal.code, "capture_session_in_flight", "the most specific name anyone has wins");
+    equal(refusal.typedCode, "capture_session_in_flight");
+    equal(refusal.retryAfterS, 5);
+    const blank = parseCaptureRefusal(409, new Headers(), { detail: { code: "   " } });
+    equal(blank.typedCode, null, "whitespace is not a code the server typed");
+    equal(blank.code, "capture_state_conflict", "…so the status names it");
+  });
+
+  await test("label: captureRefusalCode is TOTAL — every input names a class", () => {
+    equal(captureRefusalCode(null), "capture_no_response");
+    equal(captureRefusalCode(undefined), "capture_no_response");
+    equal(captureRefusalCode(Number.NaN), "capture_no_response");
+    equal(captureRefusalCode(1e12), "capture_no_response", "not a status any server sends");
+    equal(captureRefusalCode(200), "capture_landed");
+    equal(captureRefusalCode(302), "capture_redirect");
+    equal(captureRefusalCode(503), "capture_server_error");
+    equal(captureRefusalCode(429), "capture_capacity_saturated");
+    equal(captureRefusalCode(409), "capture_state_conflict");
+    equal(captureRefusalCode(499), "capture_client_error", "unknown 4xx falls to the class");
+    equal(captureRefusalCode(401, "  "), "capture_unauthorized", "an empty typed code is no code");
   });
 
   await test("Retry-After: delta-seconds and the HTTP-date form both parse", () => {
@@ -833,6 +917,87 @@ async function testCaptureRetry() {
   });
 
   // ── The retry actually happens, in a REAL detached worker ──────────────
+  await test("worker: an UNTYPED 409 is labelled on EVERY line, and never as capacity", async () => {
+    // #14700's own evidence line, end to end: 409 + prose-only detail + Retry-After.
+    // Before the fix every one of these lines printed a bare `HTTP 409`, which is
+    // how a state conflict came to be unreadable as anything but a 429.
+    const srv = await startLoopback((_n, _req, res) => {
+      res.writeHead(409, { "content-type": "application/json", "retry-after": "0" });
+      res.end(
+        JSON.stringify({
+          detail: "a capture for this session_id is already in flight — retry shortly",
+        }),
+      );
+    });
+    const fixture = retryFixture("reflect-retry-409-label");
+    try {
+      await captureToHosted(srv.url, "tt_test", payloadFor("sess-409-label"), join(fixture.dir, "s.jsonl"), {
+        retryDir: fixture.dir,
+        retryLogPath: fixture.log,
+      });
+      await waitFor(
+        () => existsSync(fixture.log) && readFileSync(fixture.log, "utf-8").includes("EXHAUSTED"),
+        20_000,
+        "the detached worker to exhaust its bounded attempts",
+      );
+      const log = readFileSync(fixture.log, "utf-8");
+      const lines = log.split("\n").filter((l) => l.includes("HTTP 409"));
+      ok(lines.length >= 3, `STARTED/REFUSED/EXHAUSTED must all be inspected; log:\n${log}`);
+      for (const line of lines) {
+        ok(line.includes("code=capture_state_conflict"), `409 line carries no/!wrong code: ${line}`);
+        ok(
+          !line.includes("code=capture_capacity_saturated"),
+          `409 must never be labelled the capacity refusal: ${line}`,
+        );
+      }
+      // The property itself, asserted as a property: NO refusal line names a
+      // status bare — and a `code=null` would NOT count as labelled.
+      const unlabelled = unlabelledRefusalLines(log);
+      equal(unlabelled.length, 0, `unlabelled retry line(s):\n${unlabelled.join("\n")}`);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  await test("worker: a NO RESPONSE attempt is labelled too — never `code=null`", async () => {
+    // A transport failure has no status to map, so the CLASS default must name it.
+    // This was the review finding that made the property real: the worker's
+    // catch arm assigned `null` and the now-unconditional label printed the
+    // literal string `code=null`, while its own attempt line carried no code.
+    const fixture = retryFixture("reflect-retry-noresp");
+    try {
+      const logs = await captureConsole(async () => {
+        await captureToHosted(
+          "http://127.0.0.1:1",
+          "tt_test",
+          payloadFor("sess-noresp"),
+          join(fixture.dir, "s.jsonl"),
+          { retryDir: fixture.dir, retryLogPath: fixture.log, maxAttempts: 2, baseDelayMs: 10, minWaitMs: 10, maxWaitMs: 10 },
+        );
+      });
+      // The PARENT's own line is labelled as well — it is the first thing a human reads.
+      const said = logs.warn.join("\n");
+      ok(said.includes("code=capture_no_response"), `parent line carries no code; got:\n${said}`);
+      await waitFor(
+        () => existsSync(fixture.log) && readFileSync(fixture.log, "utf-8").includes("EXHAUSTED"),
+        15_000,
+        "the detached worker to exhaust its attempts against a dead port",
+      );
+      const log = readFileSync(fixture.log, "utf-8");
+      ok(log.includes("NO RESPONSE"), `the worker must report the transport failure; log:\n${log}`);
+      ok(
+        log.includes("code=capture_no_response"),
+        `a no-response line must be named by the class default; log:\n${log}`,
+      );
+      ok(!log.includes("code=null"), `no line may print the literal code=null; log:\n${log}`);
+      ok(!log.includes("code=undefined"), `no line may print code=undefined; log:\n${log}`);
+      const unlabelled = unlabelledRefusalLines(log);
+      equal(unlabelled.length, 0, `unlabelled retry line(s):\n${unlabelled.join("\n")}`);
+    } finally {
+      /* the worker is bounded (maxAttempts 2, 10ms waits) and exits on its own */
+    }
+  });
+
   await test("a 429 advertising Retry-After: 2 is retried after the delay and lands", async () => {
     const srv = await startLoopback((n, _req, res) => {
       if (n === 1) return capacityRefusal(res, 2);
@@ -993,6 +1158,13 @@ async function testCaptureRetry() {
       );
       const log = readFileSync(fixture.log, "utf-8");
       ok(log.includes("STARTED"), `the worker must announce itself before waiting; log:\n${log}`);
+      // GUARD, not a pin: this assertion passes on the PRE-CHANGE source too —
+      // the typed capacity body always carried its code. It exists so the 429
+      // path is not lost while the 409 gets one.
+      ok(
+        log.includes("code=capture_capacity_saturated"),
+        `the capacity path must keep its code (tortoise#14700); log:\n${log}`,
+      );
       ok(
         log.includes("waiting 1s before attempt 3/4"),
         `the worker's own parse of a header-only 0 must floor to 1s, not the 30s backoff; log:\n${log}`,

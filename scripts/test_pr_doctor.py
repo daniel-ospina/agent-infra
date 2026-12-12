@@ -4658,68 +4658,159 @@ def test_a_refused_rows_own_cooldown_is_not_reported_as_the_queue_being_served(m
 
 
 def test_the_capacity_seams_are_the_gates_own_numbers():
-    """`GATE_REFUSAL_BOUND` may not invent a code or a name: it is the gate's table, re-read.
+    """⛔ THE GATE'S TABLE IS RE-READ, NOT REMEMBERED — and re-read IN FULL, not as a chosen subset.
 
-    A wrong key here would classify a refusal as a different bound -- sending an operator to a
-    remedy that cannot work, with full confidence. Pinned against `spawn-gate.sh`'s own exports.
+    `GATE_REFUSAL_BOUND` may not invent a code or a name, and it may not silently OMIT one either.
+    The subset version of this test is exactly what let `71` (#3161), and then `83`/`85` (#4390),
+    ship missing: it named six constants and asserted only those six, so a seventh and an eighth
+    gate could arrive in `spawn-gate.sh` with every assertion here still green while `pr-doctor`
+    reported the refusal as `UNDELIVERED / next=repair-chain` — a healthy chain, for a box whose own
+    reading named the remedy. So the population is DERIVED from the gate's file, using the same
+    four-suffix namespace `spawn-gate.test.sh` derives with (`*_REFUSED|*_BACKLOG|*_UNAVAILABLE|
+    *_DEFERRED`), and then partitioned EXHAUSTIVELY: eight are `run_agent`'s background refusals
+    (the table's rows) and six are the spawn-point / foreground codes that translate into one of
+    the eight, or never produce a worker `.rc` at all. A new declaration lands in NEITHER set, so
+    this reddens until someone decides which class it is.
+
+    ⛔ THE EXTRACTOR IS FAIL-CLOSED, AND THAT IS THE POINT (review of #4390, P1). A regex that
+    silently skips a declaration it cannot parse is a coverage claim that shrinks as the file
+    changes — the same shape as the six-constant subset. So every LHS in the namespace is collected
+    by a LOOSER pattern and `assigned == seen` must hold: an `export FOO_REFUSED=${BAR:-83}`-style
+    line the value regex cannot read REDS this test instead of passing over it.
+
+    ⛔ AND EVERY ASSERTION IS ON THE FOUR PUBLIC CONTAINERS ONLY (`GATE_REFUSAL_BOUND`,
+    `GATE_REFUSALS`, `GATE_NEXT_ACTION`, `GATE_NEXT_TOKEN`) — never on the private
+    `_GATE_REFUSAL_SPECS`, whose shape is the implementation's business. What is pinned is the
+    OUTPUT: the code→axis bijection, one token and one remedy per axis, exactly one `wait` (load's),
+    and a token short enough to survive the cut the beat applies.
+
+    ⛔ NAMING THE MUTANTS. Swapping two rows (`83` <-> `85`) reds the bijection; deleting
+    `"memory": "finish-lanes"` reds the axis/token equality; dropping `85` from the table reds the
+    exact-code-set assertion; and adding `AGENT_NEW_REFUSED=87` to a copy of the gate reds the
+    partition (it is in neither `want` nor `EXCLUDED`).
     """
-    gate = (_HARNESS / "spawn-gate.sh").read_text()
-    exported = dict(re.findall(r"^(AGENT_[A-Z_]+)=(\d+)$", gate, re.M))
-    for const, code in (("AGENT_FORK_REFUSED", 73), ("AGENT_LAND_BACKLOG", 74),
-                        ("AGENT_LOAD_REFUSED", 75), ("AGENT_DISK_REFUSED", 77),
-                        ("AGENT_CAPABILITY_REFUSED", 71), ("AGENT_MEM_REFUSED", 81)):
-        assert exported.get(const) == str(code), (
+    gate_text = (_HARNESS / "spawn-gate.sh").read_text()
+    # WHOLE-LINE COMMENTS ONLY: this file's prose QUOTES declarations (`AGENT_STALE_CODE_REFUSED=85`
+    # appears in the rationale several times), and reading a comment as a declaration is the mirror
+    # of the fail-open this test exists to close.
+    live = "\n".join(ln for ln in gate_text.splitlines() if not ln.lstrip().startswith("#"))
+    ns = r"[A-Za-z_][A-Za-z0-9_]*(?:_REFUSED|_BACKLOG|_UNAVAILABLE|_DEFERRED)"
+    decl_prefix = (r"(?m)^[ \t]*(?:(?:export|readonly|local|declare|typeset)[ \t]+)*"
+                   r"(?P<name>%s)[ \t]*=" % ns)
+    seen = set(m.group("name") for m in re.finditer(decl_prefix + r"[^\n]*", live))
+    assigned = {}
+    value_re = (r"[ \t]*(?:\"(\d+)\"|'(\d+)'|(\d+)|"
+                r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::-|:=)(\d+)\})")
+    for m in re.finditer(decl_prefix + value_re, live):
+        assigned[m.group("name")] = int(next(g for g in m.groups()[1:] if g))
+    assert set(assigned) == seen, (
+        "the declaration scanner could not read every `*_REFUSED|*_BACKLOG|*_UNAVAILABLE|*_DEFERRED` "
+        "assignment in spawn-gate.sh, so its coverage claim is NOT the file's (unparsed: %s)"
+        % sorted(seen - set(assigned)))
+
+    # The EIGHT codes `run_agent` writes into a backgrounded worker's `.rc` (constant, code, axis,
+    # token). The last two are #4390's: the refusal codes this table did not own until now.
+    want = {
+        "AGENT_CAPABILITY_REFUSED": (71, "capability", "fix-box"),
+        "AGENT_FORK_REFUSED": (73, "fork", "restart-box"),
+        "AGENT_LAND_BACKLOG": (74, "land-backlog", "land-prs"),
+        "AGENT_LOAD_REFUSED": (75, "load", "wait"),
+        "AGENT_DISK_REFUSED": (77, "disk", "prune-disk"),
+        "AGENT_MEM_REFUSED": (81, "memory", "finish-lanes"),
+        "AGENT_HARNESS_SKEW_REFUSED": (83, "harness-skew", "sync-harness"),
+        "AGENT_STALE_CODE_REFUSED": (85, "stale-checkout", "advance-repo"),
+        "AGENT_NETWORK_REFUSED": (87, "network", "fix-network"),
+    }
+    # The SIX family-named constants that are NOT table rows, each with the reason it is not one.
+    # A stated exclusion, never a silent omission: `GATE_REFUSALS` is the set of codes a GATE writes
+    # into a worker's `.rc` before any agent starts, and none of these is that.
+    EXCLUDED = {
+        "PI_GATE_REFUSED": (76, "the SPAWN POINT's own code: run_agent translates it into "
+                                "AGENT_LOAD_REFUSED, so no caller learns a second code"),
+        "PI_FORK_REFUSED": (78, "the spawn point's fork signal, translated into "
+                                "AGENT_FORK_REFUSED inside run_agent"),
+        "BRIEF_GATE_UNAVAILABLE": (78, "brief-gate.sh's own cannot-verify code (shared with the "
+                                       "fork pair); declared here so the fork gate can answer when "
+                                       "the helper is missing"),
+        "AGENT_BRIEF_REFUSED": (80, "the brief gate refuses on the FOREGROUND call, before any "
+                                    "worker exists to have an `.rc`"),
+        "PI_GATE_MEM_REFUSED": (84, "the spawn point's memory signal, translated into "
+                                    "AGENT_MEM_REFUSED inside run_agent"),
+        "AGENT_NOT_A_PR_REFUSED": (86, "a DISPATCH defect (the number is an ISSUE, not a PR), "
+                                       "raised by adopt-fix.sh before run_agent is reached"),
+    }
+    assert set(want).isdisjoint(EXCLUDED), "one constant cannot be both a table row and an exclusion"
+    assert set(want) | set(EXCLUDED) == set(assigned), (
+        "spawn-gate.sh declares refusal constants this partition does not classify -- unclassified: "
+        "%s; named here but not declared there: %s"
+        % (sorted(set(assigned) - set(want) - set(EXCLUDED)),
+           sorted((set(want) | set(EXCLUDED)) - set(assigned))))
+    for const, (code, axis, token) in sorted(want.items()):
+        assert assigned[const] == code, (
             "spawn-gate.sh no longer exports %s=%d -- GATE_REFUSAL_BOUND is stale" % (const, code))
-        assert pr.GATE_REFUSAL_BOUND[code], "the gate declares %d and this file does not" % code
-    assert pr.GATE_REFUSALS == tuple(sorted(pr.GATE_REFUSAL_BOUND))
-    # ⛔ THE NAME↔CODE RELATION, NOT MERELY THE KEYS (review P3, #2291). Everything above checks
-    # that each constant still carries its number and that `GATE_REFUSAL_BOUND[code]` is TRUTHY —
-    # so SWAPPING two names (73: "fork" <-> 73: "land-backlog") left every one of those assertions
-    # green: same keys, both values truthy, same value SET. The consequence is the one this
-    # docstring names, at its worst: a fork refusal (the box is out of PROCESSES) would tell the
-    # operator to "land/fix the open PRs -- this box is healthy", and a land-backlog hold would
-    # tell them to restart a healthy box. Derived from the gate's own CONSTANT NAMES, so a
-    # renumbering or a rename on either side reddens here.
-    # ⛔ THE LATE ARRIVALS ARE IN THE TABLE TOO (review of #2591, P2). `71: capability` and
-    # `81: memory` are new rows this change adds, and leaving them out reintroduced the very defect
-    # this block was written for on the new rows: a swap of `71 <-> 81` kept every assertion above
-    # green (same keys, both values truthy, same value SET) while an operator with a box at its
-    # MEMORY floor would be told to repair the box and one with a broken box to wait for lanes.
-    want = {"AGENT_FORK_REFUSED": "fork", "AGENT_LAND_BACKLOG": "land-backlog",
-            "AGENT_LOAD_REFUSED": "load", "AGENT_DISK_REFUSED": "disk",
-            "AGENT_CAPABILITY_REFUSED": "capability", "AGENT_MEM_REFUSED": "memory"}
-    for const, axis in want.items():
-        code = int(exported[const])
-        assert pr.GATE_REFUSAL_BOUND[code] == axis, (
+        assert pr.GATE_REFUSAL_BOUND.get(code) == axis, (
             "spawn-gate.sh exports %s=%d, but GATE_REFUSAL_BOUND[%d] is %r, not %r -- the refusal "
             "would be reported on the wrong axis, with the wrong remedy"
-            % (const, code, code, pr.GATE_REFUSAL_BOUND[code], axis))
-    assert len(set(want.values())) == len(want), "the expectation table itself must be 1:1"
-    # ⛔ 73 (fork) IS THE ONE THAT WAS MISSING: a fork refusal was read as a DISPATCH, so the state
-    # "this box cannot start a process at all" (measured on cell-4 at load 0.32x, #2293) wrote a
-    # spawn row and burnt a 90-min budget slot for an agent that never existed.
-    assert 73 in pr.GATE_REFUSALS
-    # Every axis must also have a next action -- a named bound with no remedy is a diagnosis the
-    # reader has to re-derive, which is the property #2710 exists to enforce.
-    assert set(pr.GATE_REFUSAL_BOUND.values()) == set(pr.GATE_NEXT_ACTION), (
-        pr.GATE_REFUSAL_BOUND, sorted(pr.GATE_NEXT_ACTION))
-    # ⛔ EVERY AXIS NEEDS ITS OWN TOKEN, and until this loop nothing pinned that (fresh review of the
-    # forward merge, P2 — measured). The two 71 arms are redundant with each other, so the invariant
-    # that actually protects the verdict line was unguarded: deleting `"memory": "finish-lanes"`
-    # redded ZERO tests, and the memory axis then fell to `GATE_NEXT_TOKEN.get(ax, "wait")` — the one
-    # remedy this file says is provably wrong for it, since waiting for LOAD does not clear a memory
-    # floor. Derived from the table rather than listed, so a seventh code cannot arrive untokened.
-    # ⛔ `wait` is LOAD's token and load's alone: every other axis refuses for a cause waiting cannot
-    # clear, which is the whole reason each one carries a code. Presence is the pinned property —
-    # an axis absent from the dict gets `"wait"` from the `.get(ax, "wait")` default at the verdict
-    # line, so absence IS the bug, and asserting `!= "wait"` for load would red a correct table.
-    for axis in sorted(set(pr.GATE_REFUSAL_BOUND.values())):
-        assert axis in pr.GATE_NEXT_TOKEN, (
-            "refusal axis %r has no GATE_NEXT_TOKEN entry -- the verdict line would fall back to "
-            "next=wait, which clears only the load refusal" % (axis,))
+            % (const, code, code, pr.GATE_REFUSAL_BOUND.get(code), axis))
+        assert pr.GATE_NEXT_TOKEN.get(axis) == token, (
+            "axis %r must answer next=%r (the token the beat prints and `--all-repos` shows), got %r"
+            % (axis, token, pr.GATE_NEXT_TOKEN.get(axis)))
+    for const, (code, why) in sorted(EXCLUDED.items()):
+        assert assigned[const] == code, (
+            "spawn-gate.sh no longer exports %s=%d -- the exclusion note is stale" % (const, code))
+        assert code not in pr.GATE_REFUSALS, (
+            "%s=%d is a documented NON-table code, but GATE_REFUSALS claims it -- %s"
+            % (const, code, why))
+    assert pr.GATE_REFUSALS == tuple(sorted(pr.GATE_REFUSAL_BOUND)), pr.GATE_REFUSALS
+    assert pr.GATE_REFUSALS == tuple(sorted(c for c, _a, _t in want.values())), (
+        "the table and the gate's own %d background refusal codes disagree: %r vs %r"
+        % (len(want), pr.GATE_REFUSALS, tuple(sorted(c for c, _a, _t in want.values()))))
+    # ONE TOKEN AND ONE REMEDY PER AXIS, and no axis may be missing either: the verdict line reads
+    # `GATE_NEXT_TOKEN.get(ax, "wait")` / `GATE_NEXT_ACTION.get(ax, "wait")`, so an absent entry is
+    # not a crash -- it is LOAD's remedy printed for a box waiting cannot fix.
+    axes = set(pr.GATE_REFUSAL_BOUND.values())
+    assert axes == set(pr.GATE_NEXT_ACTION) == set(pr.GATE_NEXT_TOKEN), (
+        sorted(axes), sorted(pr.GATE_NEXT_ACTION), sorted(pr.GATE_NEXT_TOKEN))
+    assert len(axes) == len(set(want.values())) == 9, sorted(axes)
+    for table, name in ((pr.GATE_NEXT_ACTION, "GATE_NEXT_ACTION"),
+                        (pr.GATE_NEXT_TOKEN, "GATE_NEXT_TOKEN")):
+        assert len(set(table.values())) == len(table), (
+            "%s has two axes sharing one value, so the reader cannot tell them apart: %r"
+            % (name, table))
+        assert all(isinstance(v, str) and v.strip() for v in table.values()), (name, table)
+    # ⛔ `wait` IS LOAD'S AND LOAD'S ALONE (#2291): every other axis refuses for a cause waiting
+    # cannot clear, which is the entire reason each one carries its own code.
+    for axis in sorted(axes):
         assert (pr.GATE_NEXT_TOKEN[axis] == "wait") == (axis == "load"), (
             "only the load refusal may be answered with 'wait'; %r answers %r"
             % (axis, pr.GATE_NEXT_TOKEN[axis]))
+    # ⛔ THE TOKEN IS PRINTED THROUGH A 110-CHAR CUT (`objective.py::pr_doctor_last_run`), and
+    # `--all-repos` prepends 91 chars, so a longer token is truncated mid-word -- the remedy reaches
+    # the operator as `next=sync-harn` and names nothing. 12 is the measured ceiling: 91 + 7 + 12.
+    over = {ax: t for ax, t in pr.GATE_NEXT_TOKEN.items() if len(t) > 12}
+    assert not over, ("--all-repos truncates these tokens mid-word (91 + 7 + len <= 110): %r"
+                      % over)
+
+
+def test_a_network_refusal_is_the_gates_own_class_and_never_waits(tmp_path, monkeypatch):
+    """Exit 87 (AGENT_NETWORK_REFUSED, #2833 Track 2) is its own axis with [network-gate] REFUSED."""
+    assert 87 in pr.GATE_REFUSALS
+    assert pr.GATE_REFUSAL_BOUND[87] == "network"
+    assert pr.GATE_NEXT_TOKEN["network"] == "fix-network"
+    assert "[network-gate] REFUSED" in pr.REFUSAL_MARKERS
+    d = tmp_path / "orch"
+    (d / "bg").mkdir(parents=True)
+    (d / "bg" / "prd-87.rc").write_text("87\n")
+    (d / "bg" / "prd-87.log").write_text(
+        "[network-gate] REFUSED prd-87: LANE_CAPABILITY (why=box-network class=dns code=ENOTFOUND, "
+        "exit 3, refusal 87) — no agent was started, so nothing was consumed.\n")
+    monkeypatch.setattr(pr, "ORCH_DIR", str(d))
+    assert pr.gate_refused("prd-87", 87) is True
+    assert pr.refusal_axis(87) == "network"
+    # Agent that ran and exited 87 itself is NOT a gate refusal (AGENT_RAN_MARKER wins)
+    (d / "bg" / "prd-87.log").write_text(
+        "[network-gate] REFUSED quoted by agent\n[timeout] agent pid=123 wall_limit=60s elapsed=5s rc=87\n")
+    assert pr.gate_refused("prd-87", 87) is False
 
 
 def test_box_room_reports_capacity_sh_verbatim_and_decides_nothing(tmp_path, monkeypatch):
@@ -4835,7 +4926,8 @@ def test_a_STALE_rc_cannot_relabel_a_permanent_refusal_as_a_gate_refusal(monkeyp
     assert detail.startswith("rc=80:"), detail
 
 
-def _through_the_real_transport(monkeypatch, tmp_path, run_agent_body, dispatcher=None):
+def _through_the_real_transport(monkeypatch, tmp_path, run_agent_body, dispatcher=None,
+                                written=None):
     """One real pass: real `nonblocking-dispatch.sh`, stub gate, everything else stubbed.
 
     `dispatcher` overrides the transport path AFTER the wiring, because `_wire_dispatch` points it at
@@ -4849,7 +4941,12 @@ def _through_the_real_transport(monkeypatch, tmp_path, run_agent_body, dispatche
     logs = []
     monkeypatch.setattr(pr, "log", logs.append)
     monkeypatch.setattr(pr, "load_state", lambda: {})
-    monkeypatch.setattr(pr, "save_state", lambda st: None)
+    if written is None:
+        monkeypatch.setattr(pr, "save_state", lambda st: None)
+    else:
+        # A COPY per call (the real writer mutates `st` with `_updated`): the same contract
+        # `_refused_pass` documents, so "nothing was consumed" can be proved rather than assumed.
+        monkeypatch.setattr(pr, "save_state", lambda st: written.append(dict(st)))
     monkeypatch.setattr(pr, "open_prs", lambda: [_pr(11)])
     monkeypatch.setattr(pr, "classify", lambda p: ("fix-ci", "why", []))
     monkeypatch.setattr(pr, "brief", lambda p, a, w=None, cr=None: _OK_BRIEF)
@@ -4859,6 +4956,211 @@ def _through_the_real_transport(monkeypatch, tmp_path, run_agent_body, dispatche
     monkeypatch.setenv("MAX_REVIEW", "12")
     rc = pr.main()
     return rc, "\n".join(logs), json.loads(pathlib.Path(pr.STATUS).read_text())
+
+
+def test_a_SKEW_or_STALE_CHECKOUT_refusal_is_NO_CAPACITY_with_its_OWN_remedy(monkeypatch,
+                                                                             tmp_path):
+    """⛔ #4390's TWO CODES, END TO END THROUGH THE REAL TRANSPORT AND THE GATE'S OWN SHAPE.
+
+    `run_agent` returns `AGENT_HARNESS_SKEW_REFUSED=83` when the HELPER PAIR is skewed and
+    `AGENT_STALE_CODE_REFUSED=85` when this box's CHECKOUT is stale. Neither was in
+    `GATE_REFUSAL_BOUND`, so `gate_refused()` answered False for both: `_confirm()` booked a launch,
+    and the pass reached `UNDELIVERED / next=repair-chain` — "a human must repair the dispatch
+    chain" — for a box whose own gate line already named the remedy (sync the pair / advance the
+    checkout).
+
+    Driven through `main()` and the SHIPPED `nonblocking-dispatch.sh` against a stub `run_agent`
+    that refuses exactly as the gate does (writes the gate's own marker line, returns the code), so
+    this pins the WIRING and not a stub of the answer. `83` is covered under BOTH markers it can
+    arrive under, because two different gates emit it.
+
+    ⛔ NAMING THE MUTANTS. Delete `83` from `_GATE_REFUSAL_SPECS` and the `83` cases red with
+    `VERDICT=UNDELIVERED`/rc 3 (the measured pre-fix verdict); delete `85` and the stale-checkout
+    case does; swap their tokens and `next=` reds while the codes still pass.
+    """
+    room = ("host=fixture ncpu=16 load1=3 lpc=42 lanes=2 disk_free_mb=51200 "
+            "mem_free_mb=12000 at=1 procs=2 procs_max=160 fork=1 src=cgroup")
+    monkeypatch.setattr(pr, "box_room", lambda repo_dir="": room)
+    cases = (
+        ("83-fork", 83, "[fork-gate] REFUSED", "harness-skew", "sync-harness", "deploy-harness.sh"),
+        ("83-capability", 83, "[capability-gate] REFUSED", "harness-skew", "sync-harness",
+         "deploy-harness.sh"),
+        ("85", 85, "[capability-gate] REFUSED", "stale-checkout", "advance-repo",
+         "cell-checkout-converge.sh"),
+    )
+    for case, code, marker, axis, token, remedy in cases:
+        written = []
+        rc, joined, side = _through_the_real_transport(
+            monkeypatch, tmp_path / case,
+            'run_agent() { echo "%s $1: no agent was started, nothing was consumed" >> "$2"; '
+            "return %d; }\n" % (marker, code),
+            written=written)
+        assert rc == 6, (case, joined)
+        assert side["verdict"] == "NO-CAPACITY" and side["rc"] == 6, (case, side)
+        # The machine fields must land INSIDE the beat's 110-char cut, which is the whole reason
+        # the token is 12 chars: past the cut, the operator sees a verdict and no remedy.
+        head = side["reason"][:110]
+        assert "VERDICT=NO-CAPACITY" in head, (case, head)
+        assert "next=%s" % token in head, (case, head)
+        assert "bound=%s=1" % axis in head, (case, head)
+        assert "lpc=42" in head, (case, head)
+        # …and it is THIS axis' remedy. `next=wait` would be the load remedy printed for a box whose
+        # load is fine — the one direction #2291 says every reader may never be wrong in.
+        assert "next=wait" not in side["reason"], (case, side["reason"])
+        assert remedy in side["reason"], (case, side["reason"])
+        # Nothing was consumed, so no cooldown row and no class slot may be written.
+        assert written, (case, "the pass never wrote its sidecar")
+        assert all(set(st) <= {"_updated"} for st in written), (case, written)
+    # The remedies are the SAFE ones, spelled out, because a stale checkout is the case where the
+    # wrong verb destroys work: a PR worktree re-cut from origin/main discards the PR's commits.
+    stale = [c for c in cases if c[3] == "stale-checkout"][0]
+    _, _, side = _through_the_real_transport(
+        monkeypatch, tmp_path / "85-remedy",
+        'run_agent() { echo "%s $1: no agent was started" >> "$2"; return %d; }\n'
+        % (stale[2], stale[1]))
+    assert "git merge origin/main" in side["reason"], side["reason"]
+    assert "never re-cut" in side["reason"].lower(), side["reason"]
+
+
+def test_a_SKEW_or_STALE_refusal_never_keeps_the_cross_box_claim(monkeypatch, tmp_path):
+    """⛔ BOTH LATE TIMING BANDS, THE CLAIM, THE DURABLE BACKSTOP AND THE SPOOF GUARD.
+
+    `83`/`85` land SECONDS after spawn (the capability probe alone is 5-25 s on a healthy box), so
+    they arrive in the two bands the fast foreground path cannot see:
+
+      * MID-WINDOW — the `.rc` appears inside `CONFIRM_WINDOW_S`. Unmapped, `_confirm()` answers
+        `launched, worker exited rc=83`: a FALSE LAUNCH that records a row, burns a 45-min cooldown
+        and a 90-min budget slot, and HOLDS THE CROSS-BOX CLAIM for a worker that never existed.
+      * LATE-POLL — the `.rc` appears after the window and after `[agent] provider=`. Unmapped,
+        the post-marker re-read does not recognise the code, `_confirm()` returns PENDING and the
+        claim is held until its lease expires.
+
+    Both must answer `refused` AND give the claim back (`_give_back()`): a head held by a box that is
+    not working it is a stuck PR, and every peer refuses it for the whole lease — the abandoned-claim
+    class #2557 closed, arrived at from the other end.
+
+    The durable backstop and the spoof guard are the same behaviour from the other direction, so they
+    are pinned here rather than in a fourth test: a row written by a caller that could not yet see the
+    verdict is dropped next pass, and an agent that RAN and quoted the marker keeps its cooldown.
+    """
+    real_sh_err = pr.sh_err                 # ⛔ captured ONCE, before the loop
+    for n, (code, marker, axis) in enumerate((
+            (83, "[fork-gate] REFUSED", "harness-skew"),
+            (83, "[capability-gate] REFUSED", "harness-skew"),
+            (85, "[capability-gate] REFUSED", "stale-checkout"))):
+        fleet = tmp_path / ("fleet-%d-%d" % (code, n))
+        fleet.mkdir(parents=True)
+        origin, head, boxa, _boxb = _claim_fleet(fleet)
+        pr_ = _pr(4390, head=head)
+        ref = "refs/claims/4390-%s" % head[:12]
+        _as_box(monkeypatch, boxa, fleet, "boxA")
+        monkeypatch.setattr(pr, "pr_claim_gate", _REAL_CLAIM_GATE)      # undo the autouse stub
+        monkeypatch.setattr(pr, "pr_claim_release", _REAL_CLAIM_RELEASE)
+        monkeypatch.setattr(pr, "materialise_worktree", lambda p, dry=False: (str(boxa), ""))
+        monkeypatch.setattr(pr, "spawn_argv", lambda *a: ["/bin/true"])
+        monkeypatch.setattr(pr, "log", lambda m: None)
+        name = pr.worker_name(4390)
+
+        def _write_verdict(orch):
+            """The gate's two durable artifacts, exactly as `run_agent` leaves them."""
+            bg = pathlib.Path(orch) / "bg"
+            (bg / (name + ".rc")).write_text("%d\n" % code)
+            (bg / (name + ".log")).write_text(
+                "%s prd: no agent was started, nothing was consumed\n" % marker)
+
+        # ── (1) MID-WINDOW: the refusal lands INSIDE the confirm poll.
+        mid = tmp_path / ("mid-%d-%d" % (code, n))
+        (mid / "bg").mkdir(parents=True)
+        monkeypatch.setattr(pr, "ORCH_DIR", str(mid))
+        monkeypatch.setattr(pr, "STATE_DIR", str(tmp_path / ("state-mid-%d-%d" % (code, n))))
+        monkeypatch.setattr(pr, "CONFIRM_WINDOW_S", 0.2)
+        monkeypatch.setattr(pr, "worker_status", lambda nm: "lost")
+
+        def _spawn_refuses_in_window(argv, timeout=180, cwd=None, env=None, capture=True):
+            if str(argv[0]).endswith("/true"):          # the SPAWN; everything else is real
+                held = _claimed_refs(origin)
+                assert held == [ref], ("the spawn ran WITHOUT the cross-box claim: %r" % (held,))
+                _write_verdict(mid)
+                return "", "", 0
+            return real_sh_err(argv, timeout=timeout, cwd=cwd, env=env, capture=capture)
+
+        monkeypatch.setattr(pr, "sh_err", _spawn_refuses_in_window)
+        ok, detail, record = pr.dispatch(pr_, "fix-ci", _OK_BRIEF, dry=False)
+        assert ok is False and record is False, (code, ok, detail, record)
+        assert detail == "gate REFUSED rc=%d (%s)" % (code, axis), detail
+        refs = _claimed_refs(origin)
+        assert refs == [], ("the refusal KEPT the cross-box claim %r -- every peer is now refused "
+                            "that head for the whole lease" % (refs,))
+
+        # ── (2) LATE-POLL: the marker has appeared, THEN the gate refuses.
+        late = tmp_path / ("late-%d-%d" % (code, n))
+        (late / "bg").mkdir(parents=True)
+        monkeypatch.setattr(pr, "ORCH_DIR", str(late))
+        monkeypatch.setattr(pr, "STATE_DIR", str(tmp_path / ("state-late-%d-%d" % (code, n))))
+        monkeypatch.setattr(pr, "CONFIRM_WINDOW_S", 0.0)
+        spawned = {"done": False}
+        # Before the spawn the worker is `lost`; once it has spawned, `--status` answers `running`
+        # (which is what sends `_confirm()` to the post-marker arm). Keyed on the SPAWN, not on a
+        # call count, so the probe's shape can change without reddening this.
+        monkeypatch.setattr(pr, "worker_status",
+                            lambda nm: "running" if spawned["done"] else "lost")
+        started = []
+
+        def _no_marker_then_refuse(nm):
+            """No launch marker, then the `.rc` is there: the gate refused BEFORE `pi` was spawned.
+
+            It writes its verdict first and `[agent] provider=` only immediately before the `pi`
+            spawn, so this is the late-poll band: `_confirm()`'s re-read AFTER `_agent_started()` is
+            where the refusal is caught, and unmapped it would be `unconfirmed`/PENDING with the
+            claim still held.
+            """
+            started.append(nm)
+            _write_verdict(late)
+            return False
+
+        monkeypatch.setattr(pr, "_agent_started", _no_marker_then_refuse)
+
+        def _spawn_launches(argv, timeout=180, cwd=None, env=None, capture=True):
+            if str(argv[0]).endswith("/true"):
+                assert _claimed_refs(origin) == [ref], "the spawn ran without the claim"
+                spawned["done"] = True
+                return "", "", 0
+            return real_sh_err(argv, timeout=timeout, cwd=cwd, env=env, capture=capture)
+
+        monkeypatch.setattr(pr, "sh_err", _spawn_launches)
+        ok, detail, record = pr.dispatch(pr_, "fix-ci", _OK_BRIEF, dry=False)
+        assert started, "the late-poll arm was never reached -- this test proves nothing"
+        assert ok is False and record is False, (code, ok, detail, record)
+        assert detail == "gate REFUSED rc=%d (%s)" % (code, axis), detail
+        refs = _claimed_refs(origin)
+        assert refs == [], ("the late refusal KEPT the claim %r (PENDING instead of the gate's "
+                            "own answer)" % (refs,))
+
+    # ── (3) THE DURABLE BACKSTOP: a row the caller could not yet void is dropped next pass.
+    d = tmp_path / "void"
+    (d / "bg").mkdir(parents=True)
+    monkeypatch.setattr(pr, "ORCH_DIR", str(d))
+    row_factory = lambda: {"9": {"action": "fix-ci", "worker": "prd-9", "kind": "spawn",
+                                 "head": "a" * 40, "at": "2026-01-01T00:00:00Z", "at_epoch": 0}}
+    for code, marker in ((83, "[fork-gate] REFUSED"), (83, "[capability-gate] REFUSED"),
+                         (85, "[capability-gate] REFUSED")):
+        assert code in pr.GATE_REFUSALS and marker in pr.REFUSAL_MARKERS, (code, marker)
+        (d / "bg" / "prd-9.rc").write_text("%d\n" % code)
+        (d / "bg" / "prd-9.log").write_text("%s bg prd-9: no agent was started\n" % marker)
+        # A FRESH row per iteration: `void_refused_rows` DELETES the key it voids.
+        assert pr.void_refused_rows(row_factory()) == ["9"], (code, marker)
+
+    # ── (4) THE SPOOF GUARD: the agent RAN and quoted the marker → the cooldown stays.
+    (d / "bg" / "prd-9.rc").write_text("85\n")
+    (d / "bg" / "prd-9.log").write_text(
+        "%s bg prd-9: (quoted by the agent, which is reading this repo)\n"
+        "[timeout] agent pid=9 wall_limit=2400s elapsed=9s rc=85\n"
+        % "[capability-gate] REFUSED")
+    assert pr.gate_refused("prd-9", 85) is False, (
+        "an agent that RAN and quoted the marker was read as a gate refusal -- this releases a "
+        "cooldown and a class slot for work that was actually consumed")
+    row = row_factory()
+    assert pr.void_refused_rows(row) == [] and "9" in row, row
 
 
 def test_a_no_capacity_record_reads_WAITING_in_the_beat_and_never_RED_or_ok(monkeypatch,

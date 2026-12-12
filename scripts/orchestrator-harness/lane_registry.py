@@ -85,9 +85,11 @@ It is how CI systems already represent completion, and the comparables are unani
 
 REUSING, NOT RE-DERIVING
 ------------------------
-#1759 (one source, one version stamp) → one writer (`run_agent`), one store (the ref), one schema.
+#1759 (one source, one version stamp) → one writer contract (`run_agent` + `reconcile`), one store
+(the ref), one schema.
 #1761 (one owner per controller) → `lane_id` embeds host + start instant, so two boxes can never mint
-the same id and a force-update can never clobber a peer's record.
+the same id; explicit `--force-with-lease` CAS + dominance lattice guarantees `reconcile` and retries
+can never clobber a peer's or terminal record.
 #943 (a stalled turn is indistinguishable from progress) → this module never claims a lane is *working*;
 it reports only whether a RECORD exists and whether its lease is open. Quiet is not a verdict here either.
 #3016 (deployed drift) → every read names its `source`, and `--json` carries `readable` + `detail`, so a
@@ -106,6 +108,7 @@ EXIT CODES
                   terminal transition, or a write against an unparsable existing record
     6  LOCAL-ONLY — the record was written locally and the ref push failed. The lane is recorded on
                   THIS box and is invisible to peers; the caller must not read this as success.
+    7  PERSIST-FAILED — BOTH the local witness write AND the ref push failed. Nothing was persisted.
 
 PORTABILITY (mac / Linux cell / CELL_HOME cell)
 -----------------------------------------------
@@ -127,6 +130,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 SCHEMA = 1
@@ -167,6 +171,7 @@ UNMEASURED = 3
 NOT_FOUND = 4
 REFUSED = 5
 LOCAL_ONLY = 6
+PERSIST_FAILED = 7
 
 
 # ── paths ────────────────────────────────────────────────────────────────────────────────────────
@@ -183,6 +188,11 @@ def state_root() -> str:
 def local_dir() -> str:
     """Per-box write-through copy. The REF is the shared authority; this is the box's own witness."""
     return os.environ.get("LANE_REGISTRY_LOCAL") or os.path.join(state_root(), "lanes")
+
+
+def pending_dir() -> str:
+    """Per-box pending-push queue — contains one marker per lane_id whose push returned LOCAL_ONLY (6)."""
+    return os.environ.get("LANE_REGISTRY_PENDING") or os.path.join(state_root(), "lanes-pending")
 
 
 def work_git() -> str:
@@ -205,11 +215,19 @@ def short_host() -> str:
 
 # ── git plumbing ────────────────────────────────────────────────────────────────────────────────
 
+_URL_CRED_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@")
+
+
+def _redact_text(text: str) -> str:
+    """Strip embedded credentials (`scheme://user:pass@host`) from any log, error, or argv string."""
+    return _URL_CRED_RE.sub(r"\1", text or "")
+
+
 class GitError(RuntimeError):
     def __init__(self, argv: Sequence[str], rc: int, err: str):
-        self.argv = list(argv)
+        self.argv = [_redact_text(str(a)) for a in argv]
         self.rc = rc
-        self.err = (err or "").strip()
+        self.err = _redact_text((err or "").strip())
         super().__init__("git %s -> rc=%d%s" % (" ".join(self.argv), rc,
                                                 "" if not self.err else ": " + self.err))
 
@@ -232,10 +250,35 @@ def _git_env() -> dict:
     return env
 
 
+def _safe_cwd() -> str:
+    """Return a valid cwd for subprocess calls even when the caller's cwd was deleted (#2833 Comment 4).
+
+    Without this, `subprocess.run(["git", ...])` from a reaped worktree raises `FileNotFoundError`
+    on POSIX, which `_git()` misreported as `127: git not found` and aborted terminal writes.
+    """
+    try:
+        return os.getcwd()
+    except OSError:
+        try:
+            d = tempfile.gettempdir()
+            if os.path.isdir(d):
+                return d
+        except OSError:
+            pass
+        return "/"
+
+
+def _safe_cwd_or_none() -> Optional[str]:
+    try:
+        return os.getcwd()
+    except OSError:
+        return None
+
+
 def _run_piped(argv: Sequence[str], stdin_text: str, timeout: float) -> subprocess.CompletedProcess:
     """A git call that carries its payload on STDIN, with `_git`'s bounds and env."""
     return subprocess.run(["git"] + list(argv), input=stdin_text, capture_output=True, text=True,
-                          timeout=timeout, env=_git_env())
+                          timeout=timeout, env=_git_env(), cwd=_safe_cwd())
 
 
 def _git(argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT_S, *,
@@ -245,7 +288,7 @@ def _git(argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT_S, *,
     argv = ["git"] + list(argv)
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env,
-                              stdin=subprocess.DEVNULL)
+                              stdin=subprocess.DEVNULL, cwd=_safe_cwd())
     except FileNotFoundError as exc:
         raise GitError(argv, 127, "git not found: %s" % exc)
     except subprocess.TimeoutExpired:
@@ -255,61 +298,97 @@ def _git(argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT_S, *,
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _ensure_work_git() -> str:
-    """The shared bare object store. Refuses to "initialise" a path that is somebody's WORKING TREE.
+def _ensure_work_git() -> Tuple[str, bool]:
+    """The shared bare object store. Returns `(path, is_temp)`.
 
-    ⛔ THE GUARD IS NOT PARANOIA. The obvious test — "does `<path>/objects` exist?" — is FALSE for a
-    normal checkout (its objects live in `<path>/.git/objects`), so a `LANE_REGISTRY_GIT` pointed at a
-    checkout made this run `git init --bare` INSIDE it: `core.bare=true`, and the working tree stops
-    being a working tree. The marker file below is written only by this module, so a directory this
-    module did not create is never silently re-initialised.
+    Refuses to "initialise" a path that is somebody's WORKING TREE. When `work_git()` under
+    `state_root()` is unwritable (read-only HOME, EACCES, ENOSPC on state mount), falls back to a
+    per-call temp bare repo (`is_temp=True`) so the shared ref push can still land, and `_push()`
+    cleans it up in `finally:`.
     """
     path = work_git()
     marker = os.path.join(path, "lane-registry-store")
-    if os.path.exists(marker) and os.path.isdir(os.path.join(path, "objects")):
-        return path
+    obj_dir = os.path.join(path, "objects")
+    if os.path.exists(marker) and os.path.isdir(obj_dir) and os.access(obj_dir, os.W_OK):
+        return path, False
     if os.path.exists(os.path.join(path, ".git")):
         raise GitError(["check", path], 1,
                        "%s is a WORKING TREE (it has .git/) — refusing to `git init --bare` inside it; "
                        "point LANE_REGISTRY_GIT at a dedicated bare path" % path)
-    os.makedirs(path, exist_ok=True)
-    rc, _out, err = _git(["init", "-q", "--bare", path], check=False)
-    if rc != 0:
-        raise GitError(["init", "--bare", path], rc, err)
     try:
-        with open(marker, "w", encoding="utf-8") as fh:
-            fh.write("%s\n" % path)
+        if os.path.exists(marker) and os.path.isdir(obj_dir):
+            raise PermissionError("work_git objects dir %s is not writable" % obj_dir)
+        os.makedirs(path, exist_ok=True)
+        rc, _out, err = _git(["init", "-q", "--bare", path], check=False)
+        if rc != 0:
+            raise GitError(["init", "--bare", path], rc, err)
+        try:
+            with open(marker, "w", encoding="utf-8") as fh:
+                fh.write("%s\n" % path)
+        except OSError:
+            pass
+        return path, False
+    except (OSError, GitError) as primary_exc:
+        try:
+            tmp = tempfile.mkdtemp(prefix="lane-registry-work-")
+        except OSError as tmp_exc:
+            raise GitError(["init", "--bare", path], 1,
+                           "work_git %s failed (%s) and temp fallback failed (%s)"
+                           % (path, primary_exc, tmp_exc))
+        try:
+            rc, _out, err = _git(["init", "-q", "--bare", tmp], check=False)
+            if rc != 0:
+                raise GitError(["init", "--bare", tmp], rc,
+                               "work_git %s failed (%s) and temp init failed: %s"
+                               % (path, primary_exc, err))
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+        return tmp, True
+
+
+def _script_checkout_root() -> Optional[str]:
+    """Resolve the harness checkout from this script's location ONLY when inside a real checkout.
+
+    Gated on all three checks so flat-deployed copies (`~/.pi/agent/scripts/lane_registry.py` or
+    `$O/lane_registry.py`) NEVER resolve `$HOME/.pi` or `/tmp`.
+    """
+    try:
+        p = Path(__file__).resolve()
     except OSError:
-        pass
-    return path
+        return None
+    if len(p.parents) < 3:
+        return None
+    root = p.parents[2]
+    if (root / ".git").exists() and (root / "scripts" / "orchestrator-harness" / "lane_registry.py").is_file():
+        return str(root)
+    return None
 
 
 def registry_repo() -> str:
-    """The ONE repo the registry lives in — the HARNESS repo, not the repo a lane is working on.
+    """The ONE filesystem checkout the registry lives in — the HARNESS repo, not a worker's repo.
 
-    ⛔ THIS IS THE DECISION THAT MAKES `lane.list` A SINGLE QUERY. A lane dispatched against `tortoise`
-    would otherwise push its record to `tortoise`'s refs, and a reader on the hub would have to know
-    which of N repos to poll — a discovery problem on top of a state problem, and the fleet has 26 lanes
-    across several repos. So the registry is ONE store in the repo every box already has
-    (`$AGENT_INFRA_PATH`), and **cross-repo visibility comes from the RECORD'S CONTENT** (`repo:
-    owner/name`), never from which repo holds the ref. `lane.list --repo owner/name` filters in memory.
-
-    Resolution: `LANE_REGISTRY_REPO` (explicit path) → `$AGENT_INFRA_PATH` → the current checkout.
-    ⛔ THE LAST RUNG IS THE DANGEROUS ONE and it is never silent: a launcher whose `AGENT_INFRA_PATH`
-    is unset (a cell that runs the workers from `$O`, which is NOT a checkout) would otherwise push
-    `refs/lanes/*` into whatever repo it happens to sit in — a registry SPLIT ACROSS REPOS, which every
-    reader then sees as "no such lane". `registry_repo_source()` names the rung in use, the payload
-    carries it, and the cwd rung WARNs.
+    Resolution (path-only): `LANE_REGISTRY_REPO` → `AGENT_INFRA_PATH` → script-ancestor checkout
+    (3-part guarded) → guarded `os.getcwd()` (`cwd(UNSHARED)`). Never returns a remote URL.
     """
     if os.environ.get("LANE_REGISTRY_REPO"):
         return os.environ["LANE_REGISTRY_REPO"]
     if os.environ.get("AGENT_INFRA_PATH"):
         return os.environ["AGENT_INFRA_PATH"]
+    ancestor = _script_checkout_root()
+    if ancestor:
+        return ancestor
+    try:
+        cwd = os.getcwd()
+    except OSError as exc:
+        raise GitError(["getcwd"], 1,
+                       "working directory is unavailable (%s) and neither LANE_REGISTRY_REPO, "
+                       "AGENT_INFRA_PATH, nor a harness checkout ancestor is set" % exc)
     sys.stderr.write("[lane-registry] WARN no LANE_REGISTRY_REPO and no AGENT_INFRA_PATH — using the "
                      "CURRENT CHECKOUT (%s) as the registry. If another box resolves a different "
                      "checkout, its lanes and yours are in two registries and neither reader can see "
-                     "the other. Set LANE_REGISTRY_REPO to the shared harness repo.\n" % os.getcwd())
-    return os.getcwd()
+                     "the other. Set LANE_REGISTRY_REPO to the shared harness repo.\n" % cwd)
+    return cwd
 
 
 def registry_repo_source() -> str:
@@ -318,16 +397,35 @@ def registry_repo_source() -> str:
         return "env:LANE_REGISTRY_REPO"
     if os.environ.get("AGENT_INFRA_PATH"):
         return "env:AGENT_INFRA_PATH"
+    if _script_checkout_root():
+        return "script:checkout"
     return "cwd(UNSHARED)"
 
 
+def _display_registry_target() -> Tuple[str, str]:
+    """Display-layer `(registry_repo, registry_repo_source)` for `list_payload()` — never leaks creds."""
+    env_url = (os.environ.get("LANE_REGISTRY_URL") or "").strip()
+    if env_url:
+        return _redact(env_url), "env:LANE_REGISTRY_URL"
+    try:
+        return registry_repo(), registry_repo_source()
+    except (GitError, OSError):
+        return "<unresolvable>", "cwd(UNSHARED)"
+
+
 def _remote_url(remote: Optional[str], timeout: float) -> str:
-    """The remote to push to / read from: an explicit URL, else the REGISTRY repo's `origin`."""
-    if remote and ("://" in remote or remote.startswith("git@") or remote.startswith("/")
-                   or os.path.isdir(remote)):
-        return remote
-    name = remote or "origin"
-    repo = registry_repo() if remote is None else os.getcwd()
+    """The remote to push to / read from: explicit `--remote` URL/path → `LANE_REGISTRY_URL` →
+    named remote in `registry_repo()` (never `os.getcwd()` directly)."""
+    rem = (remote or "").strip() or None
+    if rem and ("://" in rem or rem.startswith("git@") or rem.startswith("/")
+                or os.path.isdir(rem)):
+        return rem
+    if rem is None:
+        env_url = (os.environ.get("LANE_REGISTRY_URL") or "").strip()
+        if env_url:
+            return env_url
+    name = rem or "origin"
+    repo = registry_repo()
     rc, out, err = _git(["-C", repo, "remote", "get-url", name], timeout, check=False)
     if rc != 0 or not out.strip():
         raise GitError(["-C", repo, "remote", "get-url", name], rc or 1,
@@ -451,11 +549,49 @@ def _record_problem(rec: Any) -> Optional[str]:
     return None
 
 
+def _clean_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a shallow copy stripped of internal `_`-prefixed reader keys (`_ref`, `_sha`, `_expected_sha`)."""
+    return {k: v for k, v in record.items() if not str(k).startswith("_")}
+
+
+def _mark_pending(lane_id: str) -> None:
+    """Record a lane_id whose push returned LOCAL_ONLY (6) so `reconcile` can retry it in O(K)."""
+    if not LANE_ID_RE.match(lane_id):
+        return
+    try:
+        d = pending_dir()
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, lane_id)
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".%s." % lane_id, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("%d\n" % _now())
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+
+
+def _clear_pending(lane_id: str) -> None:
+    if not LANE_ID_RE.match(lane_id):
+        return
+    try:
+        os.unlink(os.path.join(pending_dir(), lane_id))
+    except OSError:
+        pass
+
+
 def _write_local(record: Dict[str, Any]) -> str:
     """Write this box's own copy. `mkstemp`, not a predictable name:
     `<lane>.json.tmp.<pid>` is guessable, and a pre-planted symlink there is followed — measured
     overwriting an unrelated file when `LANE_REGISTRY_LOCAL` is shared."""
-    lane_id = str(record.get("lane_id") or "")
+    clean = _clean_record(record)
+    lane_id = str(clean.get("lane_id") or "")
     if not LANE_ID_RE.match(lane_id):
         raise ValueError("refusing to write a record whose lane_id %r is not a safe filename" % (lane_id,))
     d = local_dir()
@@ -464,7 +600,7 @@ def _write_local(record: Dict[str, Any]) -> str:
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".%s." % lane_id, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(record, fh, indent=2, sort_keys=True)
+            json.dump(clean, fh, indent=2, sort_keys=True)
             fh.write("\n")
         os.replace(tmp, path)      # atomic: a reader never sees a half-written record
     except BaseException:
@@ -502,23 +638,31 @@ def _read_local() -> Tuple[bool, str, Dict[str, Dict[str, Any]]]:
     return True, "local %s (%d record(s))" % (d, len(out)), out
 
 
-def _push(record: Dict[str, Any], remote: Optional[str], timeout: float) -> Tuple[bool, str]:
-    """Publish the record as `refs/lanes/<lane-id>`. `(pushed, detail)` — never raises."""
+def _is_cas_rejection(detail: str) -> bool:
+    low = (detail or "").lower()
+    return ("stale info" in low) or ("fetch first" in low) or ("non-fast-forward" in low) or ("failed to lock" in low)
+
+
+def _push(record: Dict[str, Any], remote: Optional[str], timeout: float,
+          expected_sha: Optional[str] = None) -> Tuple[bool, str]:
+    """Publish the record as `refs/lanes/<lane-id>`. `(pushed, detail)` — never raises.
+
+    3-arg compatible (`_push(record, remote, timeout)`). When `expected_sha` is supplied (`""` for
+    create-only, or the 40-hex SHA read before writing), pushes with explicit
+    `--force-with-lease=refs/lanes/<id>:<expected_sha>` so concurrent `reconcile` or retries can
+    never silently overwrite a newer or terminal record.
+    """
+    repo = ""
+    is_temp = False
     try:
-        lane_id = str(record.get("lane_id") or "")
-        # ⛔ THE DESTINATION IS THE *RECORD'S OWN* ID, AND THE RECORD'S ID MUST BE A SAFE ONE. Both halves
-        # are load-bearing: `_push` used to take the ref name from the payload alone, so a peer-published
-        # ref whose payload named ANOTHER lane made `beat`/`done` overwrite THAT lane's record (measured:
-        # a terminal DONE flipped back to RUNNING). The read path now rejects an id/ref mismatch, and this
-        # guard means no future caller can reintroduce it.
+        clean = _clean_record(record)
+        lane_id = str(clean.get("lane_id") or "")
+        # ⛔ THE DESTINATION IS THE *RECORD'S OWN* ID, AND THE RECORD'S ID MUST BE A SAFE ONE.
         if not LANE_ID_RE.match(lane_id):
             return False, "refusing to push lane_id %r — not a safe ref component" % (lane_id,)
-        repo = _ensure_work_git()
+        repo, is_temp = _ensure_work_git()
         url = _remote_url(remote, timeout)
-        body = json.dumps(record, indent=2, sort_keys=True) + "\n"
-        # `hash-object` and `mktree` both read their payload on STDIN, which `_git` deliberately
-        # closes (`stdin=DEVNULL`) so that no git call can block on a prompt. So these two are piped
-        # directly with the same bounds, instead of going through the helper.
+        body = json.dumps(clean, indent=2, sort_keys=True) + "\n"
         proc = _run_piped(["-C", repo, "hash-object", "-w", "--stdin"], body, timeout)
         if proc.returncode != 0:
             return False, "hash-object rc=%d: %s" % (proc.returncode, proc.stderr.strip())
@@ -530,27 +674,30 @@ def _push(record: Dict[str, Any], remote: Optional[str], timeout: float) -> Tupl
         if proc.returncode != 0:
             return False, "mktree rc=%d: %s" % (proc.returncode, proc.stderr.strip())
         tree = proc.stdout.strip()
-        msg = "lane %s state=%s host=%s ts=%d" % (record["lane_id"], record["state"],
-                                                   record.get("host", "?"), int(time.time()))
+        msg = "lane %s state=%s host=%s ts=%d" % (clean["lane_id"], clean["state"],
+                                                   clean.get("host", "?"), int(time.time()))
         proc = _run_piped(["-C", repo, "commit-tree", tree], msg + "\n", timeout)
         if proc.returncode != 0:
             return False, "commit-tree rc=%d: %s" % (proc.returncode, proc.stderr.strip())
         commit = proc.stdout.strip()
         ref = "%s/%s" % (NS, lane_id)
-        # ⛔ FORCE, and it is safe by CONSTRUCTION rather than by convention: the ref name embeds the
-        # host, the start instant and the pid, so the only writer that can ever target this ref is the
-        # process that minted it. A lease-guarded force would be pure ceremony here — and ceremony that
-        # can refuse would let a registry hiccup block a lane's terminal record, which is worse than the
-        # clobber it prevents (there is nobody to clobber).
-        rc, _out, err = _git(["-C", repo, "push", "--quiet", "--force", url,
-                              "%s:%s" % (commit, ref)], timeout, check=False)
+        if expected_sha is not None:
+            lease_arg = "--force-with-lease=%s:%s" % (ref, expected_sha)
+            push_argv = ["-C", repo, "push", "--quiet", lease_arg, url, "%s:%s" % (commit, ref)]
+        else:
+            push_argv = ["-C", repo, "push", "--quiet", "--force", url, "%s:%s" % (commit, ref)]
+        rc, _out, err = _git(push_argv, timeout, check=False)
         if rc != 0:
-            return False, "push %s: %s" % (ref, err.strip() or ("rc=%d" % rc))
+            return False, "push %s: %s" % (ref, _redact_text(err.strip()) or ("rc=%d" % rc))
+        _clear_pending(lane_id)
         return True, "pushed %s" % ref
     except GitError as exc:
-        return False, str(exc)
+        return False, _redact_text(str(exc))
     except Exception as exc:                             # noqa: BLE001 - push must never raise
-        return False, "%s: %s" % (type(exc).__name__, exc)
+        return False, "%s: %s" % (type(exc).__name__, _redact_text(str(exc)))
+    finally:
+        if is_temp and repo:
+            shutil.rmtree(repo, ignore_errors=True)
 
 
 def _read_remote(remote: Optional[str], timeout: float) -> Tuple[bool, str, Dict[str, Dict[str, Any]], bool]:
@@ -567,16 +714,11 @@ def _read_remote(remote: Optional[str], timeout: float) -> Tuple[bool, str, Dict
     """
     try:
         url = _remote_url(remote, timeout)
-    except GitError as exc:
+    except (GitError, OSError) as exc:
         return False, "cannot resolve remote: %s" % exc, {}, False
     try:
         return _read_remote_from(url, timeout)
-    except GitError as exc:
-        # ⛔ A TIMEOUT IS A `GitError`, AND IT USED TO ESCAPE THIS FUNCTION ENTIRELY. `check=False`
-        # suppresses a RETURN CODE, not the exception `subprocess.run` raises on its own bound — so a
-        # blackholed remote made `list`/`show`/`beat`/`done` die with a traceback and exit 1, outside the
-        # documented 0/2/3/4/5/6 table, and never reached the local fallback (measured: a reachable local
-        # witness, `rc=1`, empty stdout). An unbounded error is not an abstention; it is an outage.
+    except (GitError, OSError) as exc:
         return False, "%s" % exc, {}, False
 
 
@@ -706,60 +848,128 @@ def _die(code: int, msg: str) -> int:
     return code
 
 
+def _read_own_local(lane_id: str) -> Optional[Dict[str, Any]]:
+    """O(1) read of ONLY this lane's local witness (immune to corrupt sibling `.json` files)."""
+    if not LANE_ID_RE.match(lane_id):
+        return None
+    try:
+        with open(os.path.join(local_dir(), "%s.json" % lane_id), "r", encoding="utf-8") as fh:
+            local = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if isinstance(local, dict) and local.get("lane_id") == lane_id and not _record_problem(local):
+        return local
+    return None
+
+
+def _read_single_remote(lane_id: str, remote: Optional[str],
+                        timeout: float) -> Tuple[bool, Optional[Dict[str, Any]], bool, str]:
+    """O(1) single-ref remote read for `measure_existing`: `(reachable, rec_or_none, corrupt, detail)`.
+
+    Replaces the O(N) full `read_registry()` fetch (measured 69s at 16,317+ refs) on the write path
+    (`beat`/`done`/`fail`), while preserving corrupt-ref fail-closed (`corrupt=True`) and unreachable
+    abstention (`reachable=False`).
+    """
+    if not LANE_ID_RE.match(lane_id):
+        return True, None, False, "invalid lane_id"
+    try:
+        url = _remote_url(remote, timeout)
+    except (GitError, OSError) as exc:
+        return False, None, False, "cannot resolve remote: %s" % exc
+    ref = "%s/%s" % (NS, lane_id)
+    try:
+        rc, out, err = _git(["ls-remote", url, ref], timeout, check=False)
+    except (GitError, OSError) as exc:
+        return False, None, False, "ls-remote %s: %s" % (ref, exc)
+    if rc != 0:
+        return False, None, False, "ls-remote %s rc=%d%s" % (
+            ref, rc, "" if not err.strip() else ": " + _redact_text(err.strip()))
+    sha = ""
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].strip() == ref:
+            sha = parts[0].strip()
+            break
+    if not sha:
+        return True, None, False, "ls-remote %s: absent" % ref
+    tmp = tempfile.mkdtemp(prefix="lane-registry-one-")
+    try:
+        rc, _o, ierr = _git(["-C", tmp, "init", "-q", "--bare"], timeout, check=False)
+        if rc != 0:
+            return False, None, False, "temp init rc=%d %s" % (rc, _redact_text(ierr.strip()))
+        rc, _o, ferr = _git(["-C", tmp, "fetch", "-q", "--no-tags", "--depth=1", url,
+                             "+%s:refs/lane-read/one" % ref], timeout, check=False)
+        if rc != 0:
+            return False, None, False, "fetch %s rc=%d %s" % (ref, rc, _redact_text(ferr.strip()))
+        # Resolve the ACTUALLY FETCHED tip SHA so a concurrent ref advance between ls-remote and
+        # --depth=1 fetch never turns into a false cat-file corrupt=True (P2 #4).
+        rc, tip_out, _terr = _git(["-C", tmp, "rev-parse", "--verify", "refs/lane-read/one"],
+                                  timeout, check=False)
+        if rc == 0 and tip_out.strip():
+            sha = tip_out.strip()
+        rc, body, cerr = _git(["-C", tmp, "cat-file", "-p", "%s:%s" % (sha, PAYLOAD_PATH)],
+                              timeout, check=False)
+        if rc != 0:
+            return False, None, True, "%s unreadable: %s" % (ref, _redact_text(cerr.strip()))
+        try:
+            rec = json.loads(body)
+        except ValueError as exc:
+            return False, None, True, "%s is not JSON: %s" % (ref, exc)
+        problem = _record_problem(rec)
+        if problem:
+            return False, None, True, "%s: %s" % (ref, problem)
+        if rec["lane_id"] != lane_id:
+            return False, None, True, "%s payload names lane_id %r" % (ref, rec["lane_id"])
+        rec["_ref"] = ref
+        rec["_sha"] = sha
+        return True, rec, False, "fetched %s" % ref
+    except (GitError, OSError) as exc:
+        return False, None, False, "%s" % _redact_text(str(exc))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def measure_existing(lane_id: str, remote: Optional[str],
                      timeout: float) -> Tuple[bool, Optional[Dict[str, Any]]]:
-    """Read one record, remote-first. `(readable, record_or_None)` — a TRI-STATE, on purpose.
+    """Read ONE record in O(1), remote-first. `(readable, record_or_None)` — a TRI-STATE, on purpose.
 
-    ⛔ `None` IS NOT "ABSENT" UNTIL `readable` IS TRUE. This used to discard the read's `ok` flag, which
-    collapsed UNMEASURED into NOT-FOUND: `done`/`fail` answered “no record, start it first” and never
-    published the terminal record, and `start` skipped its own CAS guard and force-pushed a fresh RUNNING
-    over an existing terminal DONE (both measured). "I could not read" must never become "it is not
-    there" on the WRITE side — that is how a finished lane is silently resurrected.
+    1. Remote reachable + ref present + valid -> `(True, rec)` (with `rec["_sha"]`).
+    2. Remote ref corrupt -> `(False, None)` (`UNMEASURED`, never masked by local copy).
+    3. Remote reachable + ref absent -> check `own_local` (valid -> `(True, own_local)` with
+       `_expected_sha=""`; absent or corrupt `own_local` -> `(True, None)` `NOT_FOUND`).
+    4. Remote unreachable -> check `own_local` in O(1) (immune to corrupt sibling `.json`;
+       valid -> `(True, own_local)` with `_expected_sha=""` so writes never downgrade to blind
+       `--force` if remote recovers mid-write; absent/corrupt -> `(False, None)` `UNMEASURED`).
     """
-    ok, _detail, records, _source = read_registry(remote, timeout)
-    if not ok:
+    reachable, rec, corrupt, _detail = _read_single_remote(lane_id, remote, timeout)
+    if corrupt:
         return False, None
-    rec = records.get(lane_id)
-    if rec is None:
-        # ⛔ THE SHARED STORE ANSWERING WITHOUT THIS LANE IS NOT PROOF THE LANE DOES NOT EXIST — a record
-        # opened during an outage (exit 6, LOCAL_ONLY) lives only here, and the shared read now succeeds
-        # without it. Ignoring the local copy made every such lane UNCLOSABLE: `done`/`fail` answered
-        # NOT-FOUND (measured, rc=4), the terminal record was lost to the fleet, and the WARN in
-        # `run_agent` told the operator to run a command that could never work. The local copy is
-        # consulted for THIS id only, and only on the write path — `start` does not use this function, so
-        # the "do not resurrect a finished lane" guard is untouched.
-        try:
-            with open(os.path.join(local_dir(), "%s.json" % lane_id), "r") as fh:
-                local = json.load(fh)
-        except (OSError, ValueError):
-            return True, None
-        if isinstance(local, dict) and local.get("lane_id") == lane_id and not _record_problem(local):
-            return True, local
-    return True, rec
+    if reachable:
+        if rec is not None:
+            return True, rec
+        own = _read_own_local(lane_id)
+        if own is not None:
+            own["_expected_sha"] = ""
+            return True, own
+        return True, None
+    own = _read_own_local(lane_id)
+    if own is not None:
+        own["_expected_sha"] = ""
+        return True, own
+    return False, None
 
 
 def ref_exists(lane_id: str, remote: Optional[str],
                timeout: float) -> Tuple[bool, bool, str]:
-    """`(readable, exists, detail)` for ONE lane, in ONE round trip — the WRITE side's existence probe.
-
-    ⛔ `start` DOES NOT NEED THE WHOLE REGISTRY, AND READING IT COST THE SPAWN ITSELF. It used a full
-    `read_registry` (an `ls-remote` plus a `fetch` plus a `cat-file` per existing lane, each bounded at
-    20 s) BEFORE the agent was spawned — so on a blackholed remote the launch path grew by ≥40 s and by
-    the number of lanes, which is exactly the "must not delay a spawn" property the wiring claims. This
-    asks the authority the one question it actually has: does this exact ref exist? One bounded
-    `ls-remote`, no fetch, no per-lane cost.
-
-    `ls-remote` distinguishes absence (`rc=0`, empty output) from failure (`rc!=0`) — the whole reason a
-    failed read must never be read as "not there": at rc!=0 `readable` is False and the caller abstains.
-    """
+    """`(readable, exists, detail)` for ONE lane, in ONE round trip — the WRITE side's existence probe."""
     try:
         url = _remote_url(remote, timeout)
-    except GitError as exc:
+    except (GitError, OSError) as exc:
         return False, False, "cannot resolve remote: %s" % exc
     ref = "%s/%s" % (NS, lane_id)
     try:
         rc, out, err = _git(["ls-remote", url, ref], timeout, check=False)
-    except GitError as exc:
+    except (GitError, OSError) as exc:
         return False, False, "ls-remote %s: %s" % (ref, exc)
     if rc != 0:
         return False, False, "ls-remote %s rc=%d%s" % (ref, rc,
@@ -768,24 +978,61 @@ def ref_exists(lane_id: str, remote: Optional[str],
     return True, present, "ls-remote %s: %s" % (ref, "present" if present else "absent")
 
 
-def _commit(record: Dict[str, Any], remote: Optional[str], timeout: float, *, quiet: bool) -> int:
-    """Persist (local copy + ref push) and return the VERB's exit code.
+def _commit(record: Dict[str, Any], remote: Optional[str], timeout: float, *, quiet: bool,
+            expected_sha: Optional[str] = None) -> Tuple[int, str]:
+    """Persist (ref push + local copy) and return `(exit_code, push_detail)`.
 
-    ⛔ THE LOCAL WRITE IS BEST-EFFORT AND THE PUSH IS THE AUTHORITY. `_write_local` used to run unguarded,
-    so an unwritable state dir (a read-only HOME, a full disk, `HOME` unset) aborted the verb BEFORE the
-    shared record was ever pushed — the terminal record was lost to a cache failure, and docs §7 says the
-    local copy is never the authority. The exit code is derived from the push alone.
+    - On a CAS-guarded push (`expected_sha is not None`), push FIRST:
+      - If pushed -> write local witness (best-effort) and return `OK (0)`.
+      - If CAS-rejected (`stale info` / non-fast-forward) -> NEVER regress local witness and NEVER
+        enqueue `lanes-pending/`; return `REFUSED (5)` so the caller can re-read or refuse cleanly.
+      - If push failed for a non-CAS transport/remote error -> write local witness; if `local_ok`
+        enqueue `lanes-pending/` and return `LOCAL_ONLY (6)`, else return `PERSIST_FAILED (7)`.
+    - When `expected_sha is None` (direct non-CAS callers), write local best-effort then push.
     """
+    lane_id = str(record.get("lane_id") or "")
+    if expected_sha is not None:
+        pushed, detail = _push(record, remote, timeout, expected_sha=expected_sha)
+        if not quiet:
+            sys.stderr.write("[lane-registry] %s %s: %s\n"
+                             % (lane_id, record.get("state"), detail))
+        if pushed:
+            try:
+                _write_local(record)
+            except (OSError, ValueError) as exc:
+                sys.stderr.write("[lane-registry] WARN could not write the local copy of %s: %s "
+                                 "(the ref is the authority; continuing)\n" % (lane_id, exc))
+            return OK, detail
+        if _is_cas_rejection(detail):
+            return REFUSED, detail
+        local_ok = False
+        try:
+            _write_local(record)
+            local_ok = True
+        except (OSError, ValueError) as exc:
+            sys.stderr.write("[lane-registry] WARN could not write the local copy of %s: %s "
+                             "(push also failed)\n" % (lane_id, exc))
+        if local_ok:
+            _mark_pending(lane_id)
+            return LOCAL_ONLY, detail
+        return PERSIST_FAILED, detail
+    local_ok = False
     try:
-        _write_local(record)                   # the box's own witness — always attempted
+        _write_local(record)
+        local_ok = True
     except (OSError, ValueError) as exc:
         sys.stderr.write("[lane-registry] WARN could not write the local copy of %s: %s "
-                         "(the ref is the authority; continuing)\n" % (record.get("lane_id"), exc))
-    pushed, detail = _push(record, remote, timeout)
+                         "(the ref is the authority; continuing)\n" % (lane_id, exc))
+    pushed, detail = _push(record, remote, timeout, expected_sha=None)
     if not quiet:
         sys.stderr.write("[lane-registry] %s %s: %s\n"
-                         % (record.get("lane_id"), record.get("state"), detail))
-    return OK if pushed else LOCAL_ONLY
+                         % (lane_id, record.get("state"), detail))
+    if pushed:
+        return OK, detail
+    if local_ok:
+        _mark_pending(lane_id)
+        return LOCAL_ONLY, detail
+    return PERSIST_FAILED, detail
 
 
 def cmd_start(args: argparse.Namespace) -> int:
@@ -803,7 +1050,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         "tag": str(args.tag),
         "repo": args.repo,
         "branch": args.branch,
-        "worktree": args.worktree or os.getcwd(),
+        "worktree": args.worktree or _safe_cwd_or_none(),
         "issue": args.issue,
         "attempt": args.attempt,
         "started_at": now,
@@ -814,38 +1061,15 @@ def cmd_start(args: argparse.Namespace) -> int:
         "reason": None,
         "exit_code": None,
     }
-    # ⛔ AN UNSAFE ID IS REFUSED *BEFORE* ANY I/O. Previously `start --lane-id ../escape` reached the
-    # writer, which warned, wrote nothing, and still exited 6 ("written on this box, the push failed") and
-    # PRINTED the handle — handing the caller an id for a lane that does not exist. The id is a ref
-    # component and a file name, so it is validated where it is minted.
     if not LANE_ID_RE.match(lane_id):
         return _die(USAGE, "start: lane id %r is not a safe ref component (want %s) — refused before "
                            "anything was written" % (lane_id, LANE_ID_RE.pattern))
-    # ⛔ THE LOCAL WITNESS IS CHECKED FIRST, AND IT COSTS NO NETWORK. `ref_exists` alone asks only the
-    # shared ref, so a record that exists ONLY here — left by a `start` that hit LOCAL_ONLY (exit 6) —
-    # read as "absent" and a second `start` for the same id silently REPLACED it, exit 0, while the code
-    # below and docs §3.3 both claim an existing id is refused. The local copy is the one axis this box
-    # can always answer.
-    # ⛔ THE PROBE IS THIS LANE'S OWN FILE, NOT THE DIRECTORY MAP. `_read_local` fails the WHOLE directory
-    # as soon as ONE record is corrupt, so a guard written as `if lok and lane_id in lrecords` is vacuous
-    # in exactly the state the reader treats as first-class: with a single poisoned sibling present,
-    # `start --lane-id X` over an existing local X returned 0 and replaced it (measured), while the same
-    # call without the poison returned 5. Presence of the file is the fact that matters, and an
-    # existing-but-corrupt record must block a start too — one `exists()`, O(1), immune to siblings.
     own_local = os.path.join(local_dir(), "%s.json" % lane_id)
     if os.path.exists(own_local):
         return _die(REFUSED, "start REFUSED: %s already exists in this box's own witness (%s) — pick "
                              "another id, or use `beat` if this IS that lane" % (lane_id, own_local))
-    # ⛔ ONE ROUND TRIP, NOT A FULL REGISTRY READ: see `ref_exists`. The id is a freshly generated handle,
-    # so the only question worth asking the authority is whether this exact ref is already taken.
     readable, exists, rdetail = ref_exists(lane_id, args.remote, args.timeout)
     if not readable and args.lane_id:
-        # ⛔ A CALLER-SUPPLIED id, WITH AN UNREADABLE REGISTRY, IS THE RESURRECTION CASE: this exact id may
-        # already be a finished lane we simply cannot see, and overwriting it would resurrect it. Refuse.
-        # (A GENERATED id cannot collide — it carries a random suffix — so that case falls through below
-        # and still opens a record, which is what keeps a lane dispatched during an outage VISIBLE on this
-        # box instead of invisible for its whole life: the pre-fix behaviour refused, wrote nothing, and
-        # every lane launched in the outage then answered NOT-FOUND forever. Measured.)
         return _die(UNMEASURED, "start REFUSED: the registry could not be read, so the id %r you supplied "
                                 "cannot be checked for an existing record — NOT a missing record, and "
                                 "not a reason to overwrite one (%s)" % (lane_id, rdetail))
@@ -854,58 +1078,51 @@ def cmd_start(args: argparse.Namespace) -> int:
                          "LOCAL-ONLY record for the generated id %s — this lane is visible on this box "
                          "only until its record can be pushed\n" % (rdetail, lane_id))
     if exists:
-        # ⛔ A `start` MUST NOT OVERWRITE A LANE. The random suffix makes this unreachable in practice; it
-        # is enforced anyway because the failure mode (one lane's record silently replacing another's) is
-        # invisible after the fact — the fleet would read a finished lane's SLOT as a fresh RUNNING one.
         return _die(REFUSED, "start REFUSED: %s already exists — pick another id, or use `beat` if this "
                              "IS that lane (%s)" % (lane_id, rdetail))
-    rc = _commit(rec, args.remote, args.timeout, quiet=args.quiet)
-    if not args.quiet:
-        sys.stdout.write("%s\n" % lane_id)     # the handle, and the only thing a caller needs
+    # Always create-only CAS (`expected_sha=""`): never downgrade to blind `--force` if the remote
+    # recovers between `ref_exists` and `_push` (P1 #2).
+    rc, _detail = _commit(rec, args.remote, args.timeout, quiet=args.quiet, expected_sha="")
+    if not args.quiet and rc in (OK, LOCAL_ONLY):
+        sys.stdout.write("%s\n" % lane_id)     # only emit handle when something was actually persisted
     return rc
 
 
 def cmd_beat(args: argparse.Namespace) -> int:
-    ok, rec = measure_existing(args.lane_id, args.remote, args.timeout)
-    if not ok:
-        return _die(UNMEASURED, "beat: the registry could not be read, so %r cannot be shown to exist "
-                                "(this is NOT 'not found')" % args.lane_id)
-    if rec is None:
-        return _die(NOT_FOUND, "beat: no record for %r — NOT a state; start it first" % args.lane_id)
-    state, why = _derived(rec, _now())
-    if state in TERMINAL:
-        # ⛔ A TERMINAL RECORD IS FINAL (Kubernetes Job conditions are). A beat that resurrected one would
-        # let a stray process overwrite the answer the fleet is waiting for.
-        return _die(REFUSED, "beat REFUSED: %s is %s (%s) — a terminal record is final"
-                    % (args.lane_id, state, why))
-    now = _now()
-    budget = int(rec["budget_s"])
-    # ⛔ THE OLD LEASE MUST BE READ BEFORE IT IS OVERWRITTEN. It used to be assigned on the next line and
-    # then COMPARED TO ITSELF (`now >= rec["lease_until"] - budget//2` == `now >= now + budget//2`), which
-    # is False for every budget ≥ 1 — so the half-way renewal was dead code and a live lane's ref was
-    # never extended past `started_at + budget_s`. `read_registry` is remote-first, so the fresh local
-    # heartbeat was never consulted while the shared store was reachable: any lane outliving its budget
-    # read EXPIRED to every peer while it was working (measured with budget=100: bound crossed, `beat`
-    # returned 0, ref NOT republished). This is the false-death direction the whole module exists to end.
-    old_lease = int(rec["lease_until"])
-    rec["heartbeat_at"] = now
-    rec["lease_until"] = now + budget       # I1, the same derivation `_record_problem` verifies
-    rec["state"] = "RUNNING"
-    # ⛔ A BEAT IS LOCAL UNLESS THE LEASE ACTUALLY NEEDS RENEWING. Publishing every beat would mint one
-    # commit + one ref write per lane per minute (~1.4k unreachable objects/day at 25 lanes, and the same
-    # number of pushes at the remote) to say the same thing. The lease is what a reader consults, so the
-    # ref only has to be renewed before it lapses: renew once HALF of it is spent. `--push` forces it.
-    if args.push or now >= old_lease - budget // 2:
-        return _commit(rec, args.remote, args.timeout, quiet=args.quiet)
-    try:
-        _write_local(rec)
-    except (OSError, ValueError) as exc:
-        sys.stderr.write("[lane-registry] WARN could not write the local copy of %s: %s\n"
-                         % (rec["lane_id"], exc))
-    if not args.quiet:
-        sys.stderr.write("[lane-registry] %s RUNNING: lease held locally (renews the ref at the "
-                         "half-way point)\n" % rec["lane_id"])
-    return OK
+    for attempt in range(2):
+        ok, rec = measure_existing(args.lane_id, args.remote, args.timeout)
+        if not ok:
+            return _die(UNMEASURED, "beat: the registry could not be read, so %r cannot be shown to exist "
+                                    "(this is NOT 'not found')" % args.lane_id)
+        if rec is None:
+            return _die(NOT_FOUND, "beat: no record for %r — NOT a state; start it first" % args.lane_id)
+        state, why = _derived(rec, _now())
+        if state in TERMINAL:
+            return _die(REFUSED, "beat REFUSED: %s is %s (%s) — a terminal record is final"
+                        % (args.lane_id, state, why))
+        expected_sha = rec.get("_sha") if "_sha" in rec else rec.get("_expected_sha")
+        now = _now()
+        budget = int(rec["budget_s"])
+        old_lease = int(rec["lease_until"])
+        rec["heartbeat_at"] = now
+        rec["lease_until"] = now + budget
+        rec["state"] = "RUNNING"
+        if args.push or now >= old_lease - budget // 2:
+            rc, detail = _commit(rec, args.remote, args.timeout, quiet=args.quiet, expected_sha=expected_sha)
+            if rc != OK and expected_sha is not None and _is_cas_rejection(detail) and attempt == 0:
+                continue
+            return rc
+        try:
+            _write_local(rec)
+        except (OSError, ValueError) as exc:
+            sys.stderr.write("[lane-registry] WARN could not write the local copy of %s: %s\n"
+                             % (rec["lane_id"], exc))
+            return PERSIST_FAILED
+        if not args.quiet:
+            sys.stderr.write("[lane-registry] %s RUNNING: lease held locally (renews the ref at the "
+                             "half-way point)\n" % rec["lane_id"])
+        return OK
+    return LOCAL_ONLY
 
 
 def _artifacts(args: argparse.Namespace) -> List[Dict[str, str]]:
@@ -947,36 +1164,206 @@ def terminal_refusal(state: str, arts: Sequence[Dict[str, str]], reason: Optiona
 
 def _terminal(args: argparse.Namespace, state: str, reason: Optional[str],
               exit_code: Optional[int]) -> int:
-    ok, rec = measure_existing(args.lane_id, args.remote, args.timeout)
-    if not ok:
-        # ⛔ THE TERMINAL RECORD IS THE MOST IMPORTANT WRITE IN THE MODULE. Reporting NOT-FOUND here
-        # because the registry was UNREADABLE loses it, and the lane then reads EXPIRED to every peer —
-        # the exact answer the fleet cannot afford to get wrong.
-        return _die(UNMEASURED, "%s: the registry could not be read, so %r cannot be shown to exist "
-                                "(this is NOT 'not found')" % (state.lower(), args.lane_id))
-    if rec is None:
-        return _die(NOT_FOUND, "%s: no record for %r" % (state.lower(), args.lane_id))
-    cur, why = _derived(rec, _now())
-    if cur in TERMINAL:
-        return _die(REFUSED, "%s REFUSED: %s is already %s (%s) — a terminal record is final"
-                    % (state.lower(), args.lane_id, cur, why))
     arts = _artifacts(args)
     refusal = terminal_refusal(state, arts, reason)
-    if refusal:
-        return _die(REFUSED, refusal)
-    now = _now()
-    rec["state"] = state
-    rec["heartbeat_at"] = now
-    # A terminal record is not "running", so its lease is widened by exactly the remaining budget in a
-    # way that keeps I1 true — `_record_problem` VERIFIES `lease_until == heartbeat_at + budget_s` on
-    # every read, so a terminal record that skipped this would be rejected as self-inconsistent.
-    rec["lease_until"] = now + int(rec["budget_s"])
-    rec["artifacts"] = arts or rec.get("artifacts") or []
-    rec["reason"] = (reason or "").strip() or None
-    rec["exit_code"] = exit_code
-    rec["ended_at"] = now
-    rec["duration_s"] = now - int(rec["started_at"])
-    return _commit(rec, args.remote, args.timeout, quiet=args.quiet)
+    for attempt in range(2):
+        ok, rec = measure_existing(args.lane_id, args.remote, args.timeout)
+        if not ok:
+            return _die(UNMEASURED, "%s: the registry could not be read, so %r cannot be shown to exist "
+                                    "(this is NOT 'not found')" % (state.lower(), args.lane_id))
+        if rec is None:
+            return _die(NOT_FOUND, "%s: no record for %r" % (state.lower(), args.lane_id))
+        cur, why = _derived(rec, _now())
+        if cur in TERMINAL:
+            return _die(REFUSED, "%s REFUSED: %s is already %s (%s) — a terminal record is final"
+                        % (state.lower(), args.lane_id, cur, why))
+        if refusal:
+            return _die(REFUSED, refusal)
+        expected_sha = rec.get("_sha") if "_sha" in rec else rec.get("_expected_sha")
+        now = _now()
+        rec["state"] = state
+        rec["heartbeat_at"] = now
+        rec["lease_until"] = now + int(rec["budget_s"])
+        rec["artifacts"] = arts or rec.get("artifacts") or []
+        rec["reason"] = (reason or "").strip() or None
+        rec["exit_code"] = exit_code
+        rec["ended_at"] = now
+        rec["duration_s"] = now - int(rec["started_at"])
+        rc, detail = _commit(rec, args.remote, args.timeout, quiet=args.quiet, expected_sha=expected_sha)
+        if rc != OK and expected_sha is not None and _is_cas_rejection(detail) and attempt == 0:
+            continue
+        return rc
+    return LOCAL_ONLY
+
+
+def _same_terminal(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    return (a.get("state") == b.get("state")
+            and a.get("exit_code") == b.get("exit_code")
+            and (a.get("reason") or None) == (b.get("reason") or None)
+            and (a.get("artifacts") or []) == (b.get("artifacts") or []))
+
+
+def cmd_reconcile(args: argparse.Namespace) -> int:
+    """Reconcile LOCAL_ONLY records in `lanes-pending/` (or all local records with `--all`) against remote.
+
+    - Zero-network short-circuit when `lanes-pending/` is empty (preserving `cmd_beat`'s local-only
+      beat economy, T19).
+    - O(K) batched `ls-remote` + batched single-pass `fetch` only for K pending IDs.
+    - Strict dominance lattice + `--force-with-lease` CAS: never push `RUNNING` over remote
+      `DONE`/`FAILED`, never overwrite conflicting terminal records, idempotent on repeat runs.
+    """
+    ids_set = set()
+    pdir = pending_dir()
+    if os.path.isdir(pdir):
+        try:
+            for name in os.listdir(pdir):
+                if LANE_ID_RE.match(name) and os.path.isfile(os.path.join(pdir, name)):
+                    ids_set.add(name)
+        except OSError as exc:
+            return _die(UNMEASURED, "reconcile: cannot list %s: %s" % (pdir, exc))
+    if getattr(args, "all", False):
+        ldir = local_dir()
+        if os.path.isdir(ldir):
+            try:
+                for name in os.listdir(ldir):
+                    if name.endswith(".json"):
+                        stem = name[:-5]
+                        if LANE_ID_RE.match(stem):
+                            ids_set.add(stem)
+            except OSError as exc:
+                return _die(UNMEASURED, "reconcile: cannot list %s: %s" % (ldir, exc))
+    pending_ids = sorted(ids_set)
+    if not pending_ids:
+        if not args.quiet:
+            sys.stdout.write("reconcile: pending=0 pushed=0 already_current=0 skipped_terminal=0 conflict=0 failed=0\n")
+        return OK
+
+    try:
+        url = _remote_url(args.remote, args.timeout)
+    except (GitError, OSError) as exc:
+        return _die(UNMEASURED, "reconcile: cannot resolve remote: %s" % exc)
+
+    ref_args = ["%s/%s" % (NS, lid) for lid in pending_ids]
+    try:
+        rc, out, err = _git(["ls-remote", url] + ref_args, args.timeout, check=False)
+    except (GitError, OSError) as exc:
+        return _die(UNMEASURED, "reconcile: ls-remote failed: %s" % exc)
+    if rc != 0:
+        return _die(UNMEASURED, "reconcile: ls-remote rc=%d%s" % (
+            rc, "" if not err.strip() else ": " + _redact_text(err.strip())))
+
+    remote_shas: Dict[str, str] = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].startswith(NS + "/"):
+            lid = parts[1][len(NS) + 1:]
+            remote_shas[lid] = parts[0].strip()
+
+    remote_recs: Dict[str, Optional[Dict[str, Any]]] = {}
+    remote_corrupt: set = set()
+    present_ids = [lid for lid in pending_ids if lid in remote_shas]
+    if present_ids:
+        tmp = tempfile.mkdtemp(prefix="lane-registry-rec-")
+        try:
+            rc, _o, ierr = _git(["-C", tmp, "init", "-q", "--bare"], args.timeout, check=False)
+            if rc != 0:
+                return _die(UNMEASURED, "reconcile: temp init rc=%d %s" % (rc, _redact_text(ierr.strip())))
+            fetch_specs = ["+%s/%s:refs/lane-read/%s" % (NS, lid, lid) for lid in present_ids]
+            rc, _o, ferr = _git(["-C", tmp, "fetch", "-q", "--no-tags", "--depth=1", url] + fetch_specs,
+                                args.timeout, check=False)
+            if rc != 0:
+                return _die(UNMEASURED, "reconcile: fetch rc=%d %s" % (rc, _redact_text(ferr.strip())))
+            for lid in present_ids:
+                rc, tip_out, _terr = _git(["-C", tmp, "rev-parse", "--verify", "refs/lane-read/%s" % lid],
+                                          args.timeout, check=False)
+                if rc == 0 and tip_out.strip():
+                    remote_shas[lid] = tip_out.strip()
+                sha = remote_shas[lid]
+                rc, body, _cerr = _git(["-C", tmp, "cat-file", "-p", "%s:%s" % (sha, PAYLOAD_PATH)],
+                                       args.timeout, check=False)
+                if rc != 0:
+                    remote_corrupt.add(lid)
+                    continue
+                try:
+                    rrec = json.loads(body)
+                except ValueError:
+                    remote_corrupt.add(lid)
+                    continue
+                if _record_problem(rrec) or rrec.get("lane_id") != lid:
+                    remote_corrupt.add(lid)
+                    continue
+                remote_recs[lid] = rrec
+        except (GitError, OSError) as exc:
+            return _die(UNMEASURED, "reconcile: remote read failed: %s" % exc)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    pushed = 0
+    already_current = 0
+    skipped_terminal = 0
+    conflict = 0
+    failed = 0
+    for lid in pending_ids:
+        own = _read_own_local(lid)
+        if own is None:
+            own_path = os.path.join(local_dir(), "%s.json" % lid)
+            if not os.path.exists(own_path):
+                _clear_pending(lid)
+                already_current += 1
+            else:
+                sys.stderr.write("[lane-registry] WARN reconcile: corrupt local record %s — skipping\n" % own_path)
+                failed += 1
+            continue
+        if lid in remote_corrupt:
+            sys.stderr.write("[lane-registry] WARN reconcile: remote ref %s/%s is corrupt — refusing to overwrite\n"
+                             % (NS, lid))
+            conflict += 1
+            continue
+        rsha = remote_shas.get(lid)
+        if not rsha:
+            ok_push, detail = _push(own, args.remote, args.timeout, expected_sha="")
+            if ok_push:
+                pushed += 1
+            else:
+                sys.stderr.write("[lane-registry] WARN reconcile: push %s failed: %s\n" % (lid, detail))
+                failed += 1
+            continue
+        rrec = remote_recs.get(lid)
+        assert rrec is not None
+        rstate = rrec.get("state")
+        lstate = own.get("state")
+        if rstate in TERMINAL:
+            if lstate not in TERMINAL:
+                _clear_pending(lid)
+                skipped_terminal += 1
+            elif _same_terminal(own, rrec):
+                _clear_pending(lid)
+                already_current += 1
+            else:
+                sys.stderr.write("[lane-registry] WARN reconcile: conflicting terminal record for %s "
+                                 "(remote=%s vs local=%s) — refusing to overwrite\n" % (lid, rstate, lstate))
+                conflict += 1
+            continue
+        # Remote is RUNNING
+        if lstate in TERMINAL or int(own["heartbeat_at"]) > int(rrec["heartbeat_at"]):
+            ok_push, detail = _push(own, args.remote, args.timeout, expected_sha=rsha)
+            if ok_push:
+                pushed += 1
+            else:
+                sys.stderr.write("[lane-registry] WARN reconcile: CAS push %s failed: %s\n" % (lid, detail))
+                failed += 1
+        else:
+            _clear_pending(lid)
+            already_current += 1
+
+    if not args.quiet:
+        sys.stdout.write("reconcile: pending=%d pushed=%d already_current=%d skipped_terminal=%d conflict=%d failed=%d\n"
+                         % (len(pending_ids), pushed, already_current, skipped_terminal, conflict, failed))
+    if failed > 0:
+        return LOCAL_ONLY
+    if conflict > 0:
+        return REFUSED
+    return OK
 
 
 def cmd_done(args: argparse.Namespace) -> int:
@@ -1067,13 +1454,14 @@ def list_payload(detail: str, rows: List[Dict[str, Any]], applied: Dict[str, Any
     unfinished = [r for r in rows if r["state"] == "RUNNING"]
     expired = [r for r in rows if r["state"] == "EXPIRED"]
     extra = extra or {}
+    reg_repo, reg_source = _display_registry_target()
     return {
         "measured_at": _now(),
         "source": detail,
         "readable": True,
         "coverage": coverage(str(extra.get("source") or "none")),
-        "registry_repo": registry_repo(),
-        "registry_repo_source": registry_repo_source(),
+        "registry_repo": reg_repo,
+        "registry_repo_source": reg_source,
         "schema": SCHEMA,
         "states": list(STATES),
         # ⛔ A FILTERED ANSWER IS LABELLED. `list --repo X` reporting `RUNNING=0` was indistinguishable
@@ -1264,6 +1652,12 @@ def build_parser() -> argparse.ArgumentParser:
     sh.add_argument("--lane-id", required=True)
     sh.add_argument("--json", action="store_true")
     sh.set_defaults(func=cmd_show)
+
+    rcp = sub.add_parser("reconcile", help="push pending LOCAL_ONLY lane records using CAS dominance")
+    common(rcp)
+    rcp.add_argument("--all", action="store_true",
+                     help="sweep all local witness records (default: only lanes-pending/)")
+    rcp.set_defaults(func=cmd_reconcile)
     return p
 
 

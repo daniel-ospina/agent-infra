@@ -1688,8 +1688,8 @@ def t37():
     # is the mode `spawn-gate.sh`'s `run_agent` uses for EVERY lane/fixer/worker.
     # `run` mode — the only one that puts the child's real status on the
     # bound line — is never used by the fleet. So `rc=na` carries NO completion fact:
-    # a lane that COMPLETED and a lane that CRASHED / was OOM-killed / was killed by
-    # the completion watchdog write the identical `verdict=finished rc=na`. Accepting
+    # a lane that COMPLETED and a lane that CRASHED / was OOM-killed / died to an
+    # external signal write the identical `verdict=finished rc=na`. Accepting
     # `na` on its own made the rc conjunct INERT for the whole production population.
     # It must be CORROBORATED by the launcher's own `[timeout] agent … rc=` line.
     v = liv.log_lane_verdict(LR(alive=False, verdict="finished", rc="na"))
@@ -2763,13 +2763,16 @@ def t51():
               % (v.detail,))
         # ⛔ THE COMPLETION-WATCHDOG LINE IS NOT A LAUNCHER REPORT — and the REAL shape is
         # `[task] sub-agent (pid N) completed but did not exit within 15s — killing
-        # (completion watchdog)` (`extensions/builtin-tools/index.ts`, the default `logFn`
-        # prefix). An earlier revision of this fixture quoted a `[timeout] agent completed
+        # (completion watchdog — session_end already emitted; reaping post-completion
+        # cleanup hang)` (`extensions/builtin-tools/index.ts`, the default `logFn`
+        # prefix; fires post-`session_end` for a cleanup hang, not a mid-work crash). An
+        # earlier revision of this fixture quoted a `[timeout] agent completed
         # but did not exit …` line that NO producer writes. The real line is skipped because
         # it carries no `[timeout] agent` marker at all — NOT because it lacks a `pid=` — and
         # getting that backwards would mis-describe which guard is doing the work.
         wd = ("[task] sub-agent (pid %d) completed but did not exit within 15s \u2014 "
-              "killing (completion watchdog)" % dead)
+              "killing (completion watchdog \u2014 session_end already emitted; reaping "
+              "post-completion cleanup hang)" % dead)
         check(liv.parse_runner_line(wd) == ("", None),
               "the REAL completion-watchdog line is not a launcher report; got %r"
               % (liv.parse_runner_line(wd),))
@@ -4611,7 +4614,7 @@ MUTATIONS = [
         '                    if runner_rc != "0":',
         '                    if False:',
         "the launcher's NON-ZERO rc is ignored, so a crashed / OOM-killed / "
-        "watchdog-killed lane publishes `finished` — the false PASS over lost work the "
+        "externally-killed lane publishes `finished` — the false PASS over lost work the "
         "whole rc conjunct exists to remove",
     ),
     Mutation(

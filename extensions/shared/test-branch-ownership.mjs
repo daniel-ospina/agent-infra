@@ -5,8 +5,8 @@
 // Run: node extensions/shared/test-branch-ownership.mjs  (from any checkout)
 import { execSync, spawnSync } from "node:child_process";
 import { resolve, join } from "node:path";
-import { mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { tmpdir, homedir } from "node:os";
 import { createHash } from "node:crypto";
 import {
   repoKey, readBranchState, localBranchExists, tokenize, extractGitInvocation, resolveEffectiveRepo,
@@ -24,6 +24,17 @@ function ok(name, cond, extra = "") {
 
 // ── Scratch repos (main + worktree) ────────────────────────────────────────
 const ROOT = mkdtempSync(resolve(tmpdir(), "bo-265-"));
+// #4413 (split from #2833 Comment 1a): isolate repo locks inside ROOT so this
+// test suite (and its spawned child process) never touches or removes live
+// ~/.pi/agent/locks.
+const PREV_AGENT_LOCKS_DIR = process.env.AGENT_LOCKS_DIR;
+const TEST_LOCKS_DIR = join(ROOT, "locks");
+mkdirSync(TEST_LOCKS_DIR, { recursive: true });
+process.env.AGENT_LOCKS_DIR = TEST_LOCKS_DIR;
+process.on("exit", () => {
+  if (PREV_AGENT_LOCKS_DIR === undefined) delete process.env.AGENT_LOCKS_DIR;
+  else process.env.AGENT_LOCKS_DIR = PREV_AGENT_LOCKS_DIR;
+});
 const MAIN = join(ROOT, "main");
 function git(repo, args, opts = {}) {
   return execSync(`git ${args}`, { encoding: "utf-8", cwd: repo, ...opts }).trim();
@@ -1228,6 +1239,9 @@ ok("#1144: non-object effect → REFUSED",
   ownershipAllowed({ opKind: "pull", currentBranch: "main", baselineBranch: "main", effect: "yes" }) === false);
 
 // ── Lock lifecycle ─────────────────────────────────────────────────────────
+ok("#4413 lock isolation: lockDir resolves to per-run temp dir, never live ~/.pi/agent/locks",
+  lockDir() === TEST_LOCKS_DIR && lockDir() !== join(homedir(), ".pi", "agent", "locks"),
+  `lockDir=${lockDir()}`);
 const lockKey = repoKey(MAIN);
 const PID = process.pid; // a REAL live pid — the fake-pid stale-steal must not interfere
 const L = acquireRepoLock(lockKey, PID, { timeoutMs: 500, retryMs: 50 });
@@ -1375,9 +1389,9 @@ releaseRepoLock(lockKey, PID);
     ownershipAllowed({ opKind: "push", currentBranch: "main", baselineBranch: null, targets: ["main"], effect: fEff({}) }) === false);
 }
 
-// cleanup
+// cleanup — ROOT owns TEST_LOCKS_DIR (join(ROOT, "locks")), so removing ROOT
+// cleans all test locks without ever touching live ~/.pi/agent/locks (#4413).
 rmSync(ROOT, { recursive: true, force: true });
-rmSync(lockDir(), { recursive: true, force: true });
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);

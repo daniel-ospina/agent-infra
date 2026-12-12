@@ -1564,7 +1564,7 @@ ck "  …and the reason NAMES how many objects it could not classify (rc=$IRC: $
    "$([ "$IRC" -eq 1 ] && qF '1 machine object(s) could not be classified' "$I19" && echo 0 || echo 1)"
 # (s-mutant) NON-VACUITY: revert the classification guard in a COPY (the pre-fix `!= running => skip`)
 # and the same listing must read `expected=1` — i.e. (s)'s own predicate no longer holds.
-sed 's/if (st != "running") { bad++; continue }/if (st != "running") continue/' "$CAP" > "$TMP/cap-skip-unclassified.sh"
+sed 's/if st != "running": bad += 1; continue/if st != "running": continue/' "$CAP" > "$TMP/cap-skip-unclassified.sh"
 L19M="$(CAP_EXPECTED_BOXES="" CAP_EXPECTED="" CAP_CMUX_LIST="cat $INVU" bash -c '. "$1"; cap_fleet_line_from "" 0' _ "$TMP/cap-skip-unclassified.sh" 2>&1)"
 ck "  …mutation control: skip what cannot be classified and the SAME listing reads expected=1 ($L19M)" \
    "$(qF 'expected=1' "$L19M" && ! qF 'expected=UNKNOWN' "$L19M" && echo 0 || echo 1)"
@@ -1601,7 +1601,7 @@ ck "(v) a CRLF-separated listing is read in full — never a shrunken expected (
    "$([ "$RC" -eq 0 ] && qF 'expected=2' "$L21" && qF 'published=0' "$L21" && ! qF 'expected=1' "$L21" && echo 0 || echo 1)"
 # (v-mutant) NON-VACUITY, with BOTH defences reverted (the pre-fix splitter): the same bytes then read
 # `expected=1` — the shrunken-denominator shape — so (v) is grading the fix and not the fixture.
-sed -e 's|gsub(/\\r/, "", buf)|{ }|' -e 's|if (nstatus > objs) bad += (nstatus - objs)|{ }|' "$CAP" > "$TMP/cap-presplit.sh"
+sed 's|data = json.loads(raw_text)|data = json.loads(raw_text.splitlines()[0].rstrip(",") + "]}")   # MUTANT: crlf-trunc|' "$CAP" > "$TMP/cap-presplit.sh"
 L21M="$(CAP_EXPECTED_BOXES="" CAP_EXPECTED="" CAP_CMUX_LIST="cat $INVCR" bash -c '. "$1"; cap_fleet_line_from "" 0' _ "$TMP/cap-presplit.sh" 2>&1)"
 ck "  …mutation control: the pre-fix splitter reads the same bytes as expected=1 ($L21M)" \
    "$(qF 'expected=1' "$L21M" && echo 0 || echo 1)"
@@ -1762,7 +1762,7 @@ L27C="$(printf '%s' "$_FULL" | cap_parse_inventory 2>&1)"
 ck "  …while the COMPLETE body of the same shape reads all 5 machines (so (c5) is not a blanket refusal)" \
    "$([ "$(printf '%s' "$L27C" | grep -cE '^pi-c[0-9] 10\.9\.9\.')" -eq 5 ] && echo 0 || echo 1)"
 # (c5-mutant) NON-VACUITY: drop the balance check and the cut listing yields exactly 2 machines.
-sed 's|^      if (nb != nbc \|\| nk != nkc) { print "UNCLASSIFIED 1"; exit 1 }$|      if (0) { }   # MUTANT: no balance check|' "$CAP" > "$TMP/cap-nobalance.sh"
+sed 's|^except Exception: print("UNCLASSIFIED 1"); sys.exit(1)$|except Exception: data = json.loads(raw_text + "]}")   # MUTANT: no balance check|' "$CAP" > "$TMP/cap-nobalance.sh"
 ck "  …the mutant really lost the balance check" "$([ "$(grep -c 'MUTANT: no balance check' "$TMP/cap-nobalance.sh")" -eq 1 ] && echo 0 || echo 1)"
 L27M="$(printf '%s' "$_CUT" | bash -c '. "$1"; cap_parse_inventory' _ "$TMP/cap-nobalance.sh" 2>&1)"
 ck "  …mutation control: without the balance check the same cut reads 2 of 5 machines ($L27M)" \
@@ -2100,7 +2100,7 @@ L29C="$(printf '%s' "$_DIS" | cap_parse_inventory 2>&1)"
 ck "  …while distinct addresses read both machines (so (c7) is not a blanket refusal)" \
    "$([ "$(printf '%s' "$L29C" | grep -cE '^pi-c[0-9] 10\.10\.0\.')" -eq 2 ] && echo 0 || echo 1)"
 # (c7-mutant) NON-VACUITY: without the duplicate gate the same listing silently drops a machine.
-sed 's|if (dup != "") { print "DUPLICATEKEY " dup; exit 1 }|if (0) { }   # MUTANT: no dup gate|' "$CAP" > "$TMP/cap-nodup.sh"
+sed 's|^if dup: print("DUPLICATEKEY " + dup); sys.exit(1)$|if False: pass   # MUTANT: no dup gate|' "$CAP" > "$TMP/cap-nodup.sh"
 ck "  …the mutant really lost the duplicate gate" "$([ "$(grep -c 'MUTANT: no dup gate' "$TMP/cap-nodup.sh")" -eq 1 ] && echo 0 || echo 1)"
 L29M="$(printf '%s' "$_DUP" | bash -c '. "$1"; cap_parse_inventory' _ "$TMP/cap-nodup.sh" 2>&1)"
 ck "  …mutation control: without the gate the same listing reads 2 machines under one key ($L29M)" \
@@ -2148,7 +2148,7 @@ ck "  …and the line reconciles: expected=1 published=1 INELIGIBLE=0 with no ph
 # reddened the control for the wrong reason (the listing refused as unparseable instead of splitting).
 # ⛔ The target is the ASSIGNMENT (`nm = labeltok(raw)`), not the helper: a mutant that rewrote
 # `labeltok` itself would also change the collision compare's input and could pass for the wrong reason.
-sed 's@        nm = labeltok(raw)@        nm = raw   # MUTANT: no label normalise@' "$CAP" > "$TMP/cap-rawlabel.sh"
+sed 's@    nm = labeltok(raw)@    nm = raw   # MUTANT: no label normalise@' "$CAP" > "$TMP/cap-rawlabel.sh"
 ck "  …the mutant really lost the label normalisation" "$([ "$(grep -c 'MUTANT: no label normalise' "$TMP/cap-rawlabel.sh")" -eq 1 ] && echo 0 || echo 1)"
 L47M="$(CAP_EXPECTED_BOXES="" CAP_EXPECTED="" CAP_CMUX_LIST="cat $_INVSP" bash -c '. "$1"; cap_fleet_line_from "$2" 0' _ "$TMP/cap-rawlabel.sh" "$(recb 10.8.0.1 "$NOW")" 2>/dev/null)"
 ck "  …mutation control: without it the same listing reads INELIGIBLE=1 naming 'pi' ($L47M)" \
@@ -2175,7 +2175,7 @@ L48="$(printf '%s' '{"machines":[{"name":"pi-1","status":"running","network":{"i
 ck "(c25) a whitespace-bearing ADDRESS refuses the listing, never a key that cannot join ($L48)" \
    "$([ "$RC" -ne 0 ] && qF 'UNCLASSIFIED' "$L48" && ! grep -qE '^pi-1 ' <<<"$L48" && echo 0 || echo 1)"
 # (c25-mutant) NON-VACUITY: drop the address guard and the unjoinable key is emitted as if it were one.
-sed 's|^        if (ip != "" && ip ~ .*{ bad++; continue }$|        if (0) { }   # MUTANT: no address guard|' "$CAP" > "$TMP/cap-rawaddr.sh"
+sed 's|^    if ip and re\.search(r"\[ \\t\]", ip): bad += 1; continue$|    if False: pass   # MUTANT: no address guard|' "$CAP" > "$TMP/cap-rawaddr.sh"
 ck "  …the mutant really lost the address guard" "$([ "$(grep -c 'MUTANT: no address guard' "$TMP/cap-rawaddr.sh")" -eq 1 ] && echo 0 || echo 1)"
 L48M="$(printf '%s' '{"machines":[{"name":"pi-1","status":"running","network":{"ipv4":"10.8.0.1 10.8.0.2"}}]}' | bash -c '. "$1"; cap_parse_inventory' _ "$TMP/cap-rawaddr.sh" 2>&1)"
 ck "  …mutation control: without it the same listing emits the split key ($L48M)" \
@@ -2191,7 +2191,7 @@ L49="$(printf '%s' "$_INVDUP2" | cap_parse_inventory 2>&1)"; RC=$?
 ck "(c26) names that are token-EQUAL but distinct still collide on one address ($L49)" \
    "$([ "$RC" -ne 0 ] && qF 'DUPLICATEKEY 10.8.0.9' "$L49" && ! qF 'pi_cell_2 10.8.0.9' "$L49" && echo 0 || echo 1)"
 # (c26-mutant) NON-VACUITY: compare the NORMALISED name and the same listing passes as one box.
-sed 's|^        raw = nm$|        raw = labeltok(nm)   # MUTANT: compare normalised|' "$CAP" > "$TMP/cap-dupnorm.sh"
+sed 's|^    raw = nm$|    raw = labeltok(nm)   # MUTANT: compare normalised|' "$CAP" > "$TMP/cap-dupnorm.sh"
 ck "  …the mutant really compares the normalised name" "$([ "$(grep -c 'MUTANT: compare normalised' "$TMP/cap-dupnorm.sh")" -eq 1 ] && echo 0 || echo 1)"
 L49M="$(printf '%s' "$_INVDUP2" | bash -c '. "$1"; cap_parse_inventory' _ "$TMP/cap-dupnorm.sh" 2>&1)"; RCM=$?
 ck "  …mutation control: comparing the token lets two boxes share one key ($L49M rc=$RCM)" \
@@ -2261,6 +2261,148 @@ CAP_BOUND_IMPL=watchdog CAP_INVENTORY_TIMEOUT=1 CAP_CMUX_LIST="$HOLD" PATH="$BAD
 _w1c="$(date +%s)"; _dwc=$(( _w1c - _w0c ))
 ck "  …mutation control: the mktemp-or-inherit fallback takes ${_dwc}s (so (w2) is load-bearing)" \
    "$([ "$_dwc" -ge 7 ] && echo 0 || echo 1)"
+
+echo
+echo "── §16 #4066: live cmux vms[] schema, active cell probing, and cloud-cell-first placement ──"
+
+# (16a) Live `cmux vm list --json` schema: nested `createdBy.displayName` precedes VM `displayName`,
+# IPv4 lives under `address.ipv4`, top-level key is `vms`, stopped VMs are excluded.
+_LIVE_VMS="$TMP/cmux-live-vms.json"
+cat > "$_LIVE_VMS" <<'JSON'
+{
+  "limits": {"maxVms": 10},
+  "vms": [
+    {
+      "id": "vm-4444",
+      "createdBy": {"id": "u-1", "displayName": "Daniel Ospina"},
+      "displayName": "pi-cell-4",
+      "status": "running",
+      "address": {"ipv4": "10.238.144.3"}
+    },
+    {
+      "id": "vm-5555",
+      "createdBy": {"id": "u-1", "displayName": "Daniel Ospina"},
+      "displayName": "pi-cell-5",
+      "status": "running",
+      "address": {"ipv4": "10.238.144.7"}
+    },
+    {
+      "id": "vm-9999",
+      "createdBy": {"id": "u-1", "displayName": "Daniel Ospina"},
+      "displayName": "pi-cell-stopped",
+      "status": "stopped",
+      "address": {"ipv4": "10.238.144.99"}
+    }
+  ]
+}
+JSON
+_P16_2COL="$(cap_parse_inventory < "$_LIVE_VMS" 2>&1)"; _R16_2COL=$?
+ck "(16a) live cmux vms[] parses to 2-column <displayName> <ipv4>, ignoring createdBy.displayName and stopped VMs" \
+   "$([ "$_R16_2COL" -eq 0 ] \
+      && [ "$(printf '%s\n' "$_P16_2COL" | grep -c '^pi-cell-4 10\.238\.144\.3$')" -eq 1 ] \
+      && [ "$(printf '%s\n' "$_P16_2COL" | grep -c '^pi-cell-5 10\.238\.144\.7$')" -eq 1 ] \
+      && ! qF 'Daniel' "$_P16_2COL" \
+      && ! qF 'stopped' "$_P16_2COL" && echo 0 || echo 1)"
+_P16_3COL="$(CAP_CMUX_LIST="cat $_LIVE_VMS" cap_fleet_inventory_vms 2>&1)"; _R16_3COL=$?
+ck "(16b) cap_fleet_inventory_vms emits 3-column <label> <ipv4> <vm_id> for running VMs" \
+   "$([ "$_R16_3COL" -eq 0 ] \
+      && [ "$(printf '%s\n' "$_P16_3COL" | grep -c '^pi-cell-4 10\.238\.144\.3 vm-4444$')" -eq 1 ] \
+      && [ "$(printf '%s\n' "$_P16_3COL" | grep -c '^pi-cell-5 10\.238\.144\.7 vm-5555$')" -eq 1 ] && echo 0 || echo 1)"
+_P16_FL="$(CAP_EXPECTED_BOXES="" CAP_EXPECTED="" CAP_CMUX_LIST="cat $_LIVE_VMS" cap_fleet_line_from "$(recb 10.238.144.3 "$NOW")" 0)"
+ck "(16c) cap_fleet_line_from reconciles live vms[] inventory (expected=2 published=1 INELIGIBLE=1 (pi-cell-5))" \
+   "$(qF 'expected=2' "$_P16_FL" && qF 'published=1' "$_P16_FL" && qF 'INELIGIBLE=1 (pi-cell-5)' "$_P16_FL" && echo 0 || echo 1)"
+
+# (16d) Missing or non-executable python3 fails closed (never silent empty/rc 0).
+_P16_NOPY="$(CAP_PYTHON_BIN="$TMP/no-such-python3" cap_parse_inventory < "$_LIVE_VMS" 2>&1)"; _R16_NOPY=$?
+_P16_NOPY_FL="$(CAP_PYTHON_BIN="$TMP/no-such-python3" CAP_EXPECTED_BOXES="" CAP_EXPECTED="" CAP_CMUX_LIST="cat $_LIVE_VMS" cap_fleet_line_from "" 0)"
+ck "(16d) missing python3 fails closed with UNCLASSIFIED 1 (rc=$_R16_NOPY) and expected=UNKNOWN" \
+   "$([ "$_R16_NOPY" -ne 0 ] && qF 'UNCLASSIFIED 1' "$_P16_NOPY" && qF 'expected=UNKNOWN' "$_P16_NOPY_FL" && echo 0 || echo 1)"
+
+# (16e) Active bounded cell probing (`cap_probe_missing_cells`): probes ONLY running cells missing a
+# fresh record in $fleet, drops unreachable/wrong-boxid cells, and does not re-probe fresh cells.
+_PROBE_LOG="$TMP/cmux-probe-calls.log"; : > "$_PROBE_LOG"
+_FAKE_EXEC="$TMP/fake-cmux-exec.sh"
+cat > "$_FAKE_EXEC" <<EOF_FE
+#!/usr/bin/env bash
+vid="\$1"
+printf '%s\n' "\$vid" >> "$_PROBE_LOG"
+case "\$vid" in
+  vm-4444)
+    printf 'host=cmux ncpu=8 load1=400 lpc=50 lanes=0 disk_free_mb=6500 mem_free_mb=10000 at=%s procs=120 procs_max=15000 fork=1 boxid=10.238.144.3 boot=1700000000\n' "$NOW"
+    ;;
+  vm-5555)
+    # Unreachable / failed exec -> must be dropped
+    exit 1
+    ;;
+  vm-spoof)
+    # Wrong boxid returned -> must be rejected (never attributed to another VM)
+    printf 'host=cmux ncpu=8 load1=100 lpc=12 lanes=0 disk_free_mb=6500 mem_free_mb=10000 at=%s procs=120 procs_max=15000 fork=1 boxid=10.238.144.99 boot=1700000000\n' "$NOW"
+    ;;
+esac
+EOF_FE
+chmod +x "$_FAKE_EXEC"
+_VM_MAP_16="$(printf 'pi-cell-1 10.238.144.1 vm-1111\npi-cell-4 10.238.144.3 vm-4444\npi-cell-5 10.238.144.7 vm-5555\npi-cell-spoof 10.238.144.8 vm-spoof\n')"
+_FRESH_FLEET_16="$(recb 10.238.144.1 "$NOW")"
+_PROBED_16="$(CAP_NOW="$NOW" CAP_CMUX_EXEC="$_FAKE_EXEC" cap_probe_missing_cells "$TMP" "org/tortoise" "$_FRESH_FLEET_16" "$_VM_MAP_16")"
+ck "(16e) cap_probe_missing_cells probes only missing VMs, keeps valid matching boxid, drops unreachable & spoofed boxid" \
+   "$([ "$(printf '%s\n' "$_PROBED_16" | grep -c 'boxid=10\.238\.144\.3')" -eq 1 ] \
+      && ! qF 'boxid=10.238.144.7' "$_PROBED_16" \
+      && ! qF 'boxid=10.238.144.99' "$_PROBED_16" \
+      && ! grep -qx 'vm-1111' "$_PROBE_LOG" \
+      && grep -qx 'vm-4444' "$_PROBE_LOG" \
+      && grep -qx 'vm-5555' "$_PROBE_LOG" && echo 0 || echo 1)"
+
+# (16f) Cloud-cell-first placement policy (2026-12-10 Owner Ruling):
+# Idle local Mac (lpc=5) MUST lose to a loaded-but-eligible cloud cell (lpc=250).
+_MAC_IDLE="host=macbook ncpu=10 load1=50 lpc=5 lanes=0 disk_free_mb=80000 mem_free_mb=12000 at=$NOW procs=300 procs_max=5000 fork=1 boxid=mac-local boot=1700000001"
+_MAC_OVER="host=macbook ncpu=10 load1=9500 lpc=950 lanes=0 disk_free_mb=80000 mem_free_mb=12000 at=$NOW procs=300 procs_max=5000 fork=1 boxid=mac-local boot=1700000001"
+_CELL_BUSY="host=cmux ncpu=8 load1=2000 lpc=250 lanes=1 disk_free_mb=6500 mem_free_mb=9000 at=$NOW procs=120 procs_max=15000 fork=1 boxid=10.238.144.3 boot=1700000002"
+_CELL_IDLE="host=cmux ncpu=8 load1=400 lpc=50 lanes=0 disk_free_mb=9000 mem_free_mb=12000 at=$NOW procs=100 procs_max=15000 fork=1 boxid=10.238.144.7 boot=1700000003"
+_CELL_FULL="host=cmux ncpu=8 load1=200 lpc=25 lanes=0 disk_free_mb=100 mem_free_mb=12000 at=$NOW procs=100 procs_max=15000 fork=1 boxid=10.238.144.9 boot=1700000004"
+_CELL_CUSTOM="host=worker-node-4 ncpu=8 load1=1600 lpc=200 lanes=0 disk_free_mb=6500 mem_free_mb=9000 at=$NOW procs=120 procs_max=15000 fork=1 boxid=10.238.144.3 boot=1700000005"
+
+_PL_CF="$(printf '%s\n%s\n' "$_MAC_IDLE" "$_CELL_BUSY" | CAP_NOW="$NOW" CAP_CELL_FIRST=1 cap_place macbook)"
+ck "(16f) cloud-cell-first: eligible cell (lpc=250) beats idle Mac (lpc=5) with tier=cell ($_PL_CF)" \
+   "$(q '^place=cmux ' "$_PL_CF" && qF 'boxid=10.238.144.3' "$_PL_CF" && qF 'tier=cell' "$_PL_CF" && echo 0 || echo 1)"
+
+# Mutation control: disarming cell_first=1 makes the exact same fixture place on the idle Mac.
+sed 's|    cell_first=1|    cell_first=0   # MUTANT: no cell-first|' "$CAP" > "$TMP/cap-nocellfirst.sh"
+ck "  …the mutant really disarmed cell_first" "$([ "$(grep -c 'MUTANT: no cell-first' "$TMP/cap-nocellfirst.sh")" -eq 1 ] && echo 0 || echo 1)"
+_PL_CF_M="$(printf '%s\n%s\n' "$_MAC_IDLE" "$_CELL_BUSY" | CAP_NOW="$NOW" CAP_CELL_FIRST=1 bash -c '. "$1"; cap_place macbook' _ "$TMP/cap-nocellfirst.sh")"
+ck "  …mutation control: without cell-first the SAME fixture places on idle Mac ($_PL_CF_M)" \
+   "$(q '^place=macbook ' "$_PL_CF_M" && ! qF 'tier=cell' "$_PL_CF_M" && echo 0 || echo 1)"
+
+# (16g) Non-`cmux`-named cell matched via CAP_CELL_BOXIDS still wins with tier=cell.
+_PL_BID="$(printf '%s\n%s\n' "$_MAC_IDLE" "$_CELL_CUSTOM" | CAP_NOW="$NOW" CAP_CELL_FIRST=1 CAP_CELL_BOXIDS="10.238.144.3" cap_place macbook)"
+ck "(16g) CAP_CELL_BOXIDS identifies non-'cmux' cell hosts as tier=cell ($_PL_BID)" \
+   "$(q '^place=worker-node-4 ' "$_PL_BID" && qF 'tier=cell' "$_PL_BID" && echo 0 || echo 1)"
+
+# (16h) All cloud cells ineligible + Mac idle -> last-resort fallback to Mac with tier=local_fallback.
+_PL_FB="$(printf '%s\n%s\n' "$_MAC_IDLE" "$_CELL_FULL" | CAP_NOW="$NOW" CAP_CELL_FIRST=1 cap_place macbook)"
+ck "(16h) all cells ineligible + idle Mac falls back to Mac with tier=local_fallback ($_PL_FB)" \
+   "$(q '^place=macbook ' "$_PL_FB" && qF 'tier=local_fallback' "$_PL_FB" && echo 0 || echo 1)"
+
+# (16i) Both all cloud cells AND local Mac over capacity -> fail-closed refuse (rc 1).
+_PL_REF="$(printf '%s\n%s\n' "$_MAC_OVER" "$_CELL_FULL" | CAP_NOW="$NOW" CAP_CELL_FIRST=1 cap_place macbook)"; _R16_REF=$?
+ck "(16i) both all cells and local Mac ineligible -> fail-closed refuse (rc=$_R16_REF: $_PL_REF)" \
+   "$([ "$_R16_REF" -eq 1 ] && q '^refuse bound=' "$_PL_REF" && ! q '^place=' "$_PL_REF" && echo 0 || echo 1)"
+
+# (16j) Peer cell-vs-cell placement unchanged when self is a cell (least-loaded cell wins, no tier tag).
+_PL_PEER="$(printf '%s\n%s\n' "$_CELL_BUSY" "$_CELL_IDLE" | CAP_NOW="$NOW" CAP_CELL_FIRST=1 cap_place cmux)"
+ck "(16j) peer cell-vs-cell picks least-loaded cell unchanged ($_PL_PEER)" \
+   "$(q '^place=cmux ' "$_PL_PEER" && qF 'boxid=10.238.144.7' "$_PL_PEER" && ! qF 'tier=' "$_PL_PEER" && echo 0 || echo 1)"
+
+# (16k) cap_eligible_cells ranks eligible cloud cells deterministically and excludes Mac & ineligible cells.
+_ELIG_16="$(printf '%s\n%s\n%s\n%s\n' "$_MAC_IDLE" "$_CELL_BUSY" "$_CELL_FULL" "$_CELL_IDLE" | CAP_NOW="$NOW" cap_eligible_cells)"; _R16_EL=$?
+_ELIG_FIRST="$(printf '%s\n' "$_ELIG_16" | head -1)"
+_ELIG_SECOND="$(printf '%s\n' "$_ELIG_16" | sed -n '2p')"
+ck "(16k) cap_eligible_cells ranks eligible cloud cells by lpc ASC and excludes Mac and ineligible cells" \
+   "$([ "$_R16_EL" -eq 0 ] \
+      && [ "$(printf '%s\n' "$_ELIG_16" | wc -l | tr -d ' ')" -eq 2 ] \
+      && q '^10\.238\.144\.7 50 ' "$_ELIG_FIRST" \
+      && q '^10\.238\.144\.3 250 ' "$_ELIG_SECOND" && echo 0 || echo 1)"
+_ELIG_COLL="$(printf '%s\n%s collide=1\n' "$_CELL_IDLE" "$_CELL_BUSY" | CAP_NOW="$NOW" cap_eligible_cells)"; _R16_EC=$?
+ck "  …and refuses (rc 1) on collide=1" "$([ "$_R16_EC" -eq 1 ] && [ -z "$_ELIG_COLL" ] && echo 0 || echo 1)"
 
 
 echo

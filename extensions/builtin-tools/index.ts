@@ -478,7 +478,7 @@ export interface CompletionWatchdog {
 
 /**
  * Tier-4 completion watchdog (#191): armed when the child emits the
- * session_end marker (session completed, output captured) but the process
+ * session_end marker (session_end emitted during shutdown) but the process
  * has not exited within `graceMs` — the #153 hang class AFTER completion
  * (MCP disconnect cleanup never drains; stdio never EOFs, so the Tier-3 EOF
  * watchdog can't fire). SIGTERM via treeKill (reaps orphaned MCP servers),
@@ -511,7 +511,7 @@ export function armCompletionWatchdog(opts: {
   timer = setTimeout(() => {
     if (disarmed) return;
     wd.killed = true;
-    logFn(`sub-agent (pid ${opts.pid}) completed but did not exit within ${opts.graceMs / 1000}s — killing (completion watchdog)`);
+    logFn(`sub-agent (pid ${opts.pid}) completed but did not exit within ${opts.graceMs / 1000}s — killing (completion watchdog — session_end already emitted; reaping post-completion cleanup hang)`);
     killFn("SIGTERM");
     sigkillTimer = setTimeout(() => killFn("SIGKILL"), 5000);
   }, opts.graceMs);

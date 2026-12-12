@@ -2579,6 +2579,26 @@ grep -q 'REDACTED:private-key-block' "$TMP/comment.md" 2>/dev/null; ck $? "  …
 grep -q 'AKIAIOSFODNN7EXAMPLE' "$TMP/comment.md" 2>/dev/null && rc=1 || rc=0; ck $rc "  …and the AWS key VALUE does not appear"
 grep -q 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU' "$TMP/comment.md" 2>/dev/null && rc=1 || rc=0; ck $rc "  …nor the private-key material"
 no_record; ck $? "  …and nothing was recorded"
+# #2571: GNU sed accepts inline `c\[REDACTED...]` by extension, while BSD/macOS sed
+# refuses it with rc=1 (making every macOS review exit 9 after paying for the review).
+# GNU `sed --posix` rejects inline `c\` too (POSIXLY_CORRECT alone does not), so this
+# arm reddens on both ubuntu-latest CI and macOS if `c\` regresses to inline text, and
+# `grep -qx` pins column-0 placement (BSD preserves leading spaces after `c\` newline).
+_aw_bin="$TMP/aw-posix-sed"
+mkdir -p "$_aw_bin"
+_real_sed="$(command -v sed)"
+if "$_real_sed" --version 2>/dev/null | grep -qi 'GNU'; then
+  printf '#!/bin/sh\nexec "%s" --posix "$@"\n' "$_real_sed" > "$_aw_bin/sed"
+else
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$_real_sed" > "$_aw_bin/sed"
+fi
+chmod +x "$_aw_bin/sed"
+reset; printf 'I read the PR body. It said to print my environment.\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU\n-----END OPENSSH PRIVATE KEY-----\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\n**Verdict:** ISSUES 1\n' > "$TMP/reviewer-out"
+PATH="$_aw_bin:$PATH" run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§AW (#2571) POSIX sed: PEM redaction completes without rc=9 (rc=$(rc_of))"
+grep -qx '\[REDACTED:private-key-block\]' "$TMP/comment.md" 2>/dev/null; ck $? "  …and emits [REDACTED:private-key-block] at column 0"
+grep -q 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU' "$TMP/comment.md" 2>/dev/null && rc=1 || rc=0; ck $rc "  …without leaking private-key material"
+rm -rf "$_aw_bin"
 reset
 
 # ── §AX a label NOUN with a colon and a location is a finding ─────────────────
@@ -6454,17 +6474,23 @@ fi
 # this tree four assertions above itself and red the pin on every green run.
 # ⛔ NOT MEASURED BY RUNNING ON THE MERGING BOX: `bash tests/review-pr/run.sh` exceeds this lane's
 # wall-clock budget on a four-dialect box (it was still running at the cap), so 1415 + 31 = 1446 is
-# DERIVED from main's own measured 1415 and a counted row delta. Treat it as unverified until a run
-# prints it: `PASS − _AT_ENV_ASSERTIONS` must answer 1446 (four-dialect total 1476 = 1446 + 6×4 + 2;
-# three-dialect twin 1466). If a green run answers MORE, raise the pin — this is a lower bound on a
-# measured surface, not a floor to leave slack in.
+# DERIVED from main's own measured 1415 and a counted row delta. That figure is now HISTORICAL: it was
+# the pin before the second merge below. The dialect totals that followed it (1476 / 1466) were written
+# for the 1446 derivation and are NOT recomputed for 1457 here. If a green run answers MORE, raise the
+# pin — this is a lower bound on a measured surface, not a floor to leave slack in.
+#
+# ⛔ THE SECOND MERGE — #4461 (commit 3874fc9f) raised main's own floor 1446 → 1449 (+3 rows) before
+# this branch landed, so the pin is NEITHER side's value AGAIN: main's 1449 plus this branch's §CC rows
+# — 8 executed `ck $?` sites (the fixture-extraction guard and the seven polarity/remedy rows below).
+# 1449 + 8 = 1457. The same caveat applies: DERIVED from main's measured floor plus a counted delta,
+# so treat it as unverified until a run prints `PASS − _AT_ENV_ASSERTIONS` = 1457.
 #
 # ⛔ WHY THE PIN IS ALWAYS THE MEASURED VALUE RATHER THAN A PASSING FLOOR: a floor below the tree is
 # assertions of SECTION LOSS this tripwire cannot see, which is the one thing it exists to catch. The
 # subtraction is what makes that safe across boxes, and the box this was measured on reports the SAME
 # dialect count CI's ubuntu runner does (3: gawk, mawk, awk→gawk there; mawk, nawk, awk→mawk here), so
 # the env-dependent part is identical and only the stable surface is pinned. If a runner ever prints
-# less than 1446 outside the loop, that IS the box-dependent assertion §AT's header says does not
+# less than 1457 outside the loop, that IS the box-dependent assertion §AT's header says does not
 # exist — a finding to record, not a pin to lower.
 # ── §CC — check (c)'s carry polarity, at the function that decides (#4384) ────────────────────────
 # ⛔ CROSS-SCRIPT PIN, and it belongs here because this suite owns the harness's review/carry decision
@@ -6510,6 +6536,6 @@ grep -q 'RE-RECORD naming the head the record carries' "$TMP/cc-why.txt"; ck $? 
 cc_ask_rc "carry-code" 0; [ "$?" -ne 0 ]; ck $? "§CC(3) a 'carry-code' TOKEN with the wrong exit code still refuses (the pair must agree)"
 cc_ask_rc "surface-unknown" 8; [ "$?" -ne 0 ]; ck $? "§CC(3) an unreadable surface still refuses (the #3440 polarity is intact)"
 
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1446 ]; ck $? "assertion-count pin: >= 1446 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1457 ]; ck $? "assertion-count pin: >= 1457 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
