@@ -2336,6 +2336,27 @@ check "(u1) …while an INDENTED well-formed header still enters its section (in
   '[ "$(_gu "$(printf "  [Service]\\nUser=cmux\\n")")" = "ok:cmux" ]'
 check "(u1) …and an INLINE COMMENT after a header is not one systemd accepts, so it opens nothing (systemd.syntax(7): a comment is a line of its own)" \
   '[ "$(_gk "$(printf "  [Service]  # x\\nKillMode=process\\n")")" = "unset" ]'
+# ⛔ AND THE FAULT IS REPORTED, NOT ONLY SWALLOWED (round-3 review, MEASURED). A malformed header makes
+# the WHOLE unit unloadable, so a reader that only resets the section still certifies every directive
+# ABOVE the bad line: a valid `[Service]` block followed by `[Service] trailing-garbage` verifies as
+# "Invalid section header" (unit fails to load) while `User:`/`KillMode:` graded clean, rc 0. The
+# normaliser therefore emits `!unloadable:<line>` (the same contract shape as `!unparseable:`), and the
+# shipped verb turns any such line into UNKNOWN.
+check "(u1) a malformed header ALSO emits '!unloadable:' from the ONE normaliser, so callers can refuse instead of grading what is above it" \
+  '[ -n "$(printf "[Service]\nUser=cmux\n[Service] junk\n" | ( . "$UNITPARSE"; normalize_unit_lines ) | sed -n "s/^!unloadable://p")" ]'
+# ⛔ ONE WHITESPACE CLASS, OR THE TWO SIDES DISAGREE (round-3 review, MEASURED). `[[:space:]]` in the
+# normaliser's sed also stripped `\v`, `\f` and locale/multibyte spaces, which systemd does NOT strip —
+# so `User<VT>=cmux` was normalised into `User=cmux` here while systemd logged "Unknown key name 'User '
+# in section 'Service', ignoring" and ran as ROOT (#4450's exact defect, on a unit that LOADS, rc 0).
+check "(u1) a key separated by a VERTICAL TAB is NOT a User= directive — systemd does not strip that, so it is an unknown key and the owner stays root" \
+  '[ "$(_gu "$(printf "[Service]\nUser\v=cmux\n")")" = "unset" ]' \
+  "read=$(_gu "$(printf '[Service]\nUser\v=cmux\n')")"
+check "(u1) …and a FORM FEED before a header does not make it a header either" \
+  '[ "$(_gu "$(printf "[Unit]\n\f[Service]\nUser=cmux\n")")" = "unset" ]'
+# …while the whitespace systemd DOES strip still works, so the two arms above are not satisfied by
+# "strips nothing": spaces and tabs around the key and the `=` are legal (systemd.syntax(7)).
+check "(u1) …and spaces/tabs around the key and the '=' are still normalised" \
+  '[ "$(_gu "$(printf "[Service]\n  User \t = \t cmux  \n")")" = "ok:cmux" ]'
 check "(u1) a quoted value is opaque too" \
   '[ "$(_gu "$(printf "[Service]\nUser=\"cmux\"\n")")" = "opaque:\"cmux\"" ]'
 # ⛔ AND THE ROOT TOKENS all have to survive to the caller, because deciding whether an `ok:` value IS
@@ -2813,6 +2834,13 @@ SC_EOF
   dry "$TI/nouser"
   check "(i1) …and REFUSES a template with NO User= at all — systemd.exec(5) resolves an absent owner to ROOT" \
     '[ "$RC" -ne 0 ] && grep -qi "NO usable User=" <<<"$OUTI"' "rc=$RC · $(printf '%s' "$OUTI" | tail -1)"
+  # ⛔ A TEMPLATE WHOSE HEADER SYSTEMD REJECTS IS REFUSED AT RENDER TIME (round-3 review): the whole unit
+  # fails to load, so there is no such thing as "mostly installable".
+  badtpl "$TI/badhdr" 's/^\[Service\]$/[Service] trailing-garbage/'
+  dry "$TI/badhdr"
+  check "(i1) render REFUSES a template whose [Service] header systemd rejects (the whole unit would fail to load)" \
+    '[ "$RC" -ne 0 ] && grep -q "UNLOADABLE\|Invalid section header" <<<"$OUTI"' \
+    "rc=$RC · $(printf '%s' "$OUTI" | tail -1)"
   # ⛔ AND THE POSITIVE CONTROL, so the four arms above cannot be satisfied by "this verb always refuses":
   # the SHIPPED template still installs.
   dry "$TPL"
@@ -2955,17 +2983,21 @@ SL_EOF
   check "(i4) …and 7 outranks the cap's 3, so KillMode is graded ahead of a stale pin" \
     '[ "$RC" -eq 7 ] && grep -q "UNSAFE KILLMODE" <<<"$OUTI" && grep -q "STALE PIN" <<<"$OUTI"' \
     "rc=$RC · $(grep -oE 'UNSAFE KILLMODE|STALE PIN' <<<"$OUTI" | tr '\n' ' ')"
-  # ⛔ END TO END: a unit whose `[Service]` header systemd REJECTS must never read as clean. The parser
-  # drops the directives under a malformed header (see (u1)), so the effective KillMode is unset here.
-  printf '[Service] trailing-garbage\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\n' \
+
+  # ⛔ …AND THE POSITION DOES NOT MATTER (round-3 review, MEASURED): a malformed header at the END leaves
+  # every directive ABOVE it readable, so grading only what it can still see reported rc 0 "clean" over a
+  # unit `systemd-analyze verify` says "failed to load properly". The `!unloadable:` signal is what makes
+  # the position irrelevant.
+  mkdir -p "$TIP/units"
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=14400\n[Service] trailing-garbage\n' \
       "$T4/drainer-fresh.sh" >"$TIP/units/eldato-ai-drainer.service"
+  printf '[Timer]\nOnUnitActiveSec=20min\n' >"$TIP/units/eldato-ai-drainer.timer"
   OUTI="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; env PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$TIP/units" DRAINER="$DRAINER" \
       DRAINER_STATE="$TIP/state" DRAINER_O="$TIP" bash "$INSTALLER" --status 2>&1)"; RC=$?
-  check "(i4) …and a unit whose [Service] HEADER systemd rejects is never rc 0 — --status reads through it, not past it" \
-    '[ "$RC" -ne 0 ] && grep -q "UNSAFE KILLMODE" <<<"$OUTI"' \
-    "rc=$RC · $(grep -E 'UNSAFE KILLMODE' <<<"$OUTI" | head -1)"
+  check "(i4) …nor is a unit whose malformed header sits at the END ever rc 0 — the directives above it being readable is not the question" \
+    '[ "$RC" -eq 5 ] && grep -q "UNLOADABLE UNIT" <<<"$OUTI"' \
+    "rc=$RC · $(grep -E 'UNLOADABLE' <<<"$OUTI" | head -1)"
   rm -rf "$TIP/units"
-
   cp "$T4/svc.bak" "$T4/units/eldato-ai-drainer.service"
 else
   bad "installer missing at $INSTALLER"

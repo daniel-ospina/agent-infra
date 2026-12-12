@@ -131,12 +131,12 @@ normalize_unit_lines() {
                 hdr = $0
                 sub(/^[ \t]+/, "", hdr)
                 sub(/[ \t]+$/, "", hdr)
-                if (hdr !~ /^\[[^]]*\]$/) { print "[]"; next }
+                if (hdr !~ /^\[[^]]*\]$/) { print "[]"; print "!unloadable:" $0; next }
             }
             print
         }
         END { if (held) print pending "\\" }
-    ' | sed -E 's/^[[:space:]]+//; s/^([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*/\1=/'
+    ' | sed -E 's/^[[:blank:]]+//; s/^([A-Za-z_][A-Za-z0-9_]*)[[:blank:]]*=[[:blank:]]*/\1=/'
 }
 
 # unit_text_from_files <path>... — the text of every file that EXISTS, in the order given, each one

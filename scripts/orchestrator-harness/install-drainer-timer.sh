@@ -457,6 +457,20 @@ render() { # <template> <dest>
     # the box is what hands the hatch to every lane. Vetoed = the install REFUSES; there is no "installed
     # but warned" state, because the flag is already live in a running unit by then.
     vet_unit "$tmp" "$1" || { rm -f "$tmp"; return 1; }
+    # ⛔ A RENDERED UNIT THAT systemd WOULD REFUSE TO LOAD MUST NEVER BE INSTALLED (round-3 review,
+    # MEASURED: `[Service] trailing-garbage` makes `systemd-analyze verify` say "Invalid section header"
+    # and the unit "failed to load properly" — while a reader that only grades the directives BELOW it
+    # reports the rest as fine). `normalize_unit_lines` reports that fault as an `!unloadable:` line for
+    # exactly this purpose, and it is a REFUSAL here rather than a warning: an installed unit systemd
+    # cannot load is the "installed but inert" state this installer exists to refuse.
+    local _unload="" _utext=""
+    _utext="$(unit_text_from_files "$tmp")"
+    _unload="$(printf '%s\n' "$_utext" | normalize_unit_lines | sed -n 's/^!unloadable://p')"
+    if [ -n "$_unload" ]; then
+        rm -f "$tmp"
+        err "the rendered $(basename "$1") carries a section header systemd REJECTS, so systemd would refuse to load the whole unit ('Invalid section header', measured against systemd-analyze): $(printf '%s' "$_unload" | head -1) — refusing to install a unit that can never start."
+        return 1
+    fi
     case "$1" in
         *.service)
             # ⛔ THE RENDERED UNIT IS GRADED FOR THE TWO DIRECTIVES THAT DECIDE WHETHER THIS DISPATCHER
@@ -632,6 +646,23 @@ say_status() {
             printf '      drop-ins are merged from every directory in systemd search path, so the copy under %s is\n' "$UNIT_DIR"
             printf '      not the whole unit and an unreadable answer cannot be told from "no drop-in". The cap this box\n'
             printf '      dispatches at is UNKNOWN, not healthy: re-run `%s cat %s` and fix the failure.\n' "$SYSTEMCTL" "$svc"
+            return 5
+        fi
+        # ⛔ A UNIT systemd REFUSES TO LOAD IS NOT "CLEAN" (round-3 review, MEASURED). A malformed section
+        # header anywhere in the unit makes `systemd-analyze verify` report "Invalid section header" and
+        # "Unit … failed to load properly", i.e. NOTHING runs — while grading only the directives BELOW
+        # the bad line finds the rest perfectly fine and this verb answered rc 0 "installed and healthy"
+        # over a box that dispatches nothing at any cap. That is the same false PASS as the MISSING arm
+        # four rows up, so it takes the same honest answer: the cap cannot be certified, hence UNKNOWN.
+        # The signal comes from the ONE normaliser (`!unloadable:`, see systemd-unit-parse.sh) rather than
+        # a second header parser here.
+        _unload="$(printf '%s\n' "$unit_text" | normalize_unit_lines | sed -n 's/^!unloadable://p')"
+        if [ -n "$_unload" ]; then
+            printf '  ⚠️  UNLOADABLE UNIT: systemd REJECTS a section header in this unit, so the whole unit\n'
+            printf '      fails to load and this box dispatches NOTHING at any cap — not even the cap graded below:\n'
+            printf '%s\n' "$_unload" | sed -n 's/^/        /p'
+            printf '      The cap this box dispatches at is UNKNOWN, not healthy: re-render the unit with this\n'
+            printf '      installer (no arguments) on this cell.\n'
             return 5
         fi
         # ⛔ A DIRECTIVE THAT MOVES THE ENVIRONMENT BEHIND `Environment=` MAKES THE CAP UNCERTIFIABLE, AND

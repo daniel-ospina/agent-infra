@@ -390,7 +390,7 @@ would render now, and its **exit code is the contract** an automated check reads
 | 0 | armed, and the cap it dispatches at provably agrees with the seam |
 | 3 | **STALE** — the installed pin (or the no-pin unit's own `ExecStart` script) disagrees with the seam |
 | 4 | **NOT ARMED** — the service and/or the timer is MISSING, so the box dispatches nothing at any cap |
-| 5 | **UNKNOWN** — installed, but the cap cannot be determined: no pin *and* an unreadable `ExecStart`, a pin whose value is not a number of seconds, a pin line systemd would REJECT, a directive/construct that moves the environment **behind** `Environment=` (see below), or a **system** unit the manager could not report (`systemctl cat`) |
+| 5 | **UNKNOWN** — installed, but the cap cannot be determined: no pin *and* an unreadable `ExecStart`, a pin whose value is not a number of seconds, a pin line systemd would REJECT, a directive/construct that moves the environment **behind** `Environment=` (see below), a section header **systemd rejects** (the whole unit fails to load: `UNLOADABLE UNIT`, which makes the POSITION of the bad header irrelevant — the directives above it being readable is not the question), or a **system** unit the manager could not report (`systemctl cat`) |
 | 6 | **UNSAFE USER** — the effective `User=` would run every lane as ROOT (agent-infra#4450): an explicit `root`/`0`/`00`, a value the parser cannot resolve, or — on a `system`/`override` target — **no usable `User=` at all**, which `systemd.exec(5)` also resolves to root. See below. |
 | 7 | **UNSAFE KILLMODE** — the effective `KillMode=` is not `process` (agent-infra#4454). This unit is a `Type=oneshot` tick that backgrounds detached lanes and returns, so the `control-group` default SIGTERMs every lane it dispatched the moment the tick exits. See below. |
 
@@ -541,6 +541,16 @@ ownership*) nor delete — ~95 GB across the cells. So:
 - `--status` exits **6** for a `User=` that would run as root — including the *absent* `User=` that
   `systemd.exec(5)` also resolves to root. `--status` and `--uninstall` are never gated by any of this:
   a read must always report, and removal must always work.
+
+**A section header systemd rejects is never certified (#4454/#4450).** `systemd-analyze verify` is
+unambiguous: `[Service] trailing-garbage` is `Invalid section header` and the unit `failed to load
+properly` — an indented one is no different (systemd strips each line first), and a `\v` between a key
+and its `=` is not stripped either, so `User<VT>=cmux` is an *unknown key* to systemd (an absent `User=`,
+i.e. root). Both were certified clean by the readers here. So the normaliser emits `!unloadable:<line>`
+for a rejected header (the same contract shape as `!unparseable:`), `--status` turns it into **5**
+(`UNLOADABLE UNIT`) regardless of where in the unit it sits, and `render()` refuses. The whitespace class
+is `[[:blank:]]` (space + tab) — NOT `[[:space:]]`, which also matches `\v`/`\f`/locale spaces that
+systemd does not strip, so the two sides could disagree about the same line.
 
 **A lane that never became a lane leaves nothing behind (#4450).** The dispatch loop writes its sidecars
 only after `$DISPATCH` returns, so any failure in that window — a refused `git worktree add`, a dispatcher
