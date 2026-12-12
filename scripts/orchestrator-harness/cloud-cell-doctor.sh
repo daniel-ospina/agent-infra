@@ -302,6 +302,15 @@ HYGIENE_TMP_DIR="${HYGIENE_TMP_DIR:-${TMPDIR:-/tmp}}"
 # independent gate is required: nothing may have been written into the directory for this long. A name
 # that carries no number at all has no liveness proof, so it is REPORTED and never reaped.
 HYGIENE_TMP_MIN_AGE_S="${HYGIENE_TMP_MIN_AGE_S:-3600}"
+# ⛔ THE IMAGE PRUNE'S AGE GRACE (agent-infra#4165). This role prunes images hourly and unattended, so
+# a bare `image prune -af` is a race with live CI: a job's just-pulled image becomes eligible the moment
+# its container exits, and an image a job deliberately pins is wiped regardless. 48 h is the SAME window
+# `scripts/reap-docker.sh` (arm 4, `REAP_DOCKER_IMAGE_MIN_AGE_HOURS`) uses — one policy, two executors,
+# so the hourly doctor cannot undo what the reaper's grace period protects. `label!=ci.persist=true` is
+# the matching opt-out. Validated in `hygiene_docker_sweep` (a garbage value SKIPS the verb rather than
+# running it with no window) AND in the `> 0` loader loop below, because `0` here would silently mean
+# "no age window at all" — the exact defect the dial exists to remove.
+HYGIENE_DOCKER_IMAGE_HOURS="${HYGIENE_DOCKER_IMAGE_HOURS:-48}"
 # The docker CLI, overridable like every other tool seam here (so the suite can drive the DECISIONS
 # without a daemon). See `hygiene_docker_sweep` for the two verbs this role is allowed to run and the
 # one it is not.
@@ -362,6 +371,7 @@ for _v in DOCTOR_INTERVAL MERGE_INTERVAL HYGIENE_INTERVAL LOOP_TICK REAP_MIN_S R
           CONTROLLER_STALE_S CONTROLLER_START_TIMEOUT RAIL_TIMEOUT MERGE_MAX_PRS MERGE_RETRY_S \
           HYGIENE_TIMEOUT STALE_WORKTREE_DAYS MIN_FREE_MB DOCTOR_GRACE_S REAP_TIMEOUT \
           READ_CALL_TIMEOUT MERGE_BUDGET_S MERGE_READ_TIMEOUT HYGIENE_TMP_MIN_AGE_S \
+          HYGIENE_DOCKER_IMAGE_HOURS \
           REGISTRY_STEP_TIMEOUT REGISTRY_SYNC_NET_TIMEOUT RAIL_DEADLINE_MARGIN \
           LANE_REGISTRY_RECONCILE_TIMEOUT DNS_DIAG_TIMEOUT; do
   num_ok "${!_v}" || { printf 'FATAL: %s must be a whole number 0..999999999 (got "%s")\n' "$_v" "${!_v}" >&2; exit 2; }
@@ -389,8 +399,9 @@ case "$HYGIENE_WORKTREES" in auto|dry-run|apply) ;; *) printf 'FATAL: HYGIENE_WO
 #     whole-number predicate), which is exactly why the margin needs THIS loop too.
 for _v in READ_CALL_TIMEOUT REAP_TIMEOUT RAIL_TIMEOUT HYGIENE_TIMEOUT CONTROLLER_START_TIMEOUT MERGE_READ_TIMEOUT \
           REAP_SAMPLE_S REAP_MIN_S HYGIENE_TMP_MIN_AGE_S REGISTRY_STEP_TIMEOUT REGISTRY_SYNC_NET_TIMEOUT \
+          HYGIENE_DOCKER_IMAGE_HOURS \
           RAIL_DEADLINE_MARGIN LANE_REGISTRY_RECONCILE_TIMEOUT DNS_DIAG_TIMEOUT; do
-  [ "${!_v}" -gt 0 ] || { printf 'FATAL: %s must be > 0 (0 makes the bound vacuous: `timeout 0` runs with no timeout at all, a zero REAP_SAMPLE_S makes the two CPU observations simultaneous, a zero REAP_MIN_S removes the age floor, a zero HYGIENE_TMP_MIN_AGE_S leaves a recycled pid as the ONLY proof a temp dir is idle, a zero registry bound would kill every sync mid-record, and a zero RAIL_DEADLINE_MARGIN hands the rail a deadline EQUAL to the outer KILL so the rail races it instead of answering first) — got "%s"\n' "$_v" "${!_v}" >&2; exit 2; }
+  [ "${!_v}" -gt 0 ] || { printf 'FATAL: %s must be > 0 (0 makes the bound vacuous: `timeout 0` runs with no timeout at all, a zero REAP_SAMPLE_S makes the two CPU observations simultaneous, a zero REAP_MIN_S removes the age floor, a zero HYGIENE_TMP_MIN_AGE_S leaves a recycled pid as the ONLY proof a temp dir is idle, a zero HYGIENE_DOCKER_IMAGE_HOURS would prune images with NO age window (racing live CI), a zero registry bound would kill every sync mid-record, and a zero RAIL_DEADLINE_MARGIN hands the rail a deadline EQUAL to the outer KILL so the rail races it instead of answering first) — got "%s"\n' "$_v" "${!_v}" >&2; exit 2; }
 done
 # ⛔ THE RAIL DEADLINE IS DERIVED HERE, AFTER BOTH OF ITS OPERANDS ARE VALIDATED (agent-infra#4200).
 # `RAIL_TIMEOUT` passes the `> 0` loop and `RAIL_DEADLINE_MARGIN` passes `num_ok` AND that same `> 0`
@@ -1845,8 +1856,27 @@ hygiene_tmp_sweep() { # <dry>; fragment in HYG_FRAG, verdict in HYG_SUB_RC
 # blast radius, and no disk emergency justifies widening to it silently.
 # A box with NO DAEMON holds zero bytes, which is a true "nothing to reclaim"; every other failure to
 # answer (permission, a broken socket) is cannot-verify, because a clean row would say we had pruned.
+#
+# ⛔ THE IMAGE VERB CARRIES AN AGE GRACE AND A PERSISTENCE OPT-OUT (agent-infra#4165). It used to be a
+# BARE `docker image prune -af` on an HOURLY, UNATTENDED pass: no `until=` window, so a concurrent CI
+# job's just-pulled image was eligible the moment its container exited, and no `label!=` filter, so an
+# image a job deliberately pins (`ci.persist=true`) was wiped regardless. That is a race with live CI on
+# the one population this role exists to reclaim, measured as conflicting with `class=docker`'s own
+# policy in `scripts/reap-docker.sh` (arm 4), which has always used both filters. The two owners must
+# agree on the SAME rule or the hourly doctor undoes what the reaper's grace period protects.
+# ⛔ NOT A DELEGATION. `scripts/reap-docker.sh` is the policy owner for the AGED/ORPHANED Docker
+# population with its own ledger, and calling it from here would (a) breach this role's argv allowlist
+# (the hygiene suite pins every docker verb this function is permitted to run, and a second owner's
+# verbs are not on it) and (b) race `disk-reaper.sh` for the same removals. So the POLICY is shared —
+# the same `until=` + `label!=` filters — and the EXECUTION stays here with the two verbs.
 hygiene_docker_sweep() { # <dry>; fragment in HYG_FRAG, verdict in HYG_SUB_RC
   local dry="${1:-}" derr root df_before df_after img_rc=0 vol_rc=0 last srv srv_major vol_note
+  # ⛔ THE AGE DIAL IS VALIDATED AT LOAD, NOT HERE. `HYGIENE_DOCKER_IMAGE_HOURS` is in the `num_ok`
+  # sweep AND in the `> 0` loop above, so `0`, an empty value and a non-number are a FATAL startup
+  # refusal on EVERY invocation — which is strictly better than a per-pass `CANNOT-VERIFY`: a unit that
+  # renders `=0`, or a `--filter "until=<garbage>h"` that docker rejects, must be loud once at start
+  # rather than silently not reclaiming, hourly, forever. (`0` is the dangerous one: it means "no age
+  # window at all", i.e. exactly the live-CI race this dial exists to remove.)
   HYG_SUB_RC=0
   HYG_FRAG=""
   if ! command -v "$DOCKER_BIN" >/dev/null 2>&1; then HYG_FRAG='docker absent'; return 0; fi
@@ -1883,8 +1913,8 @@ hygiene_docker_sweep() { # <dry>; fragment in HYG_FRAG, verdict in HYG_SUB_RC
     esac
   fi
   if [ "$dry" = "--dry-run" ]; then
-    log "[hygiene] WOULD run: docker image prune -af; docker volume prune -f"
-    HYG_FRAG='would prune idle docker images/volumes'
+    log "[hygiene] WOULD run: docker image prune -af --filter until=${HYGIENE_DOCKER_IMAGE_HOURS:-48}h --filter label!=ci.persist=true; docker volume prune -f"
+    HYG_FRAG="would prune idle docker images/volumes (images only when older than ${HYGIENE_DOCKER_IMAGE_HOURS:-48}h; ci.persist=true is exempt)"
     return 0
   fi
   if cell_stopped_midpass; then HYG_FRAG='STOP arrived mid-pass — docker prune skipped'; return 0; fi
@@ -1897,7 +1927,9 @@ hygiene_docker_sweep() { # <dry>; fragment in HYG_FRAG, verdict in HYG_SUB_RC
   root="$("$DOCKER_BIN" info --format '{{.DockerRootDir}}' 2>/dev/null | head -1)"
   [ -n "$root" ] && [ -d "$root" ] || root="$CELL_HOME"
   df_before="$(hyg_df_mb "$root")"
-  run_bounded "$HYGIENE_TIMEOUT" "$DOCKER_BIN" image prune -af >"$O/logs/docker-prune.log" 2>&1; img_rc=$?
+  run_bounded "$HYGIENE_TIMEOUT" "$DOCKER_BIN" image prune -af \
+    --filter "until=${HYGIENE_DOCKER_IMAGE_HOURS:-48}h" --filter 'label!=ci.persist=true' \
+    >"$O/logs/docker-prune.log" 2>&1; img_rc=$?
   # ⛔ THE VOLUME VERB'S BLAST RADIUS IS DAEMON-VERSION DEPENDENT (review round 7, P2 — and it is the
   # data-loss-shaped one). `docker volume prune` has removed ANONYMOUS unused volumes only since 23.0;
   # `-a/--all` exists precisely because the default set CHANGED there. On an older daemon the same

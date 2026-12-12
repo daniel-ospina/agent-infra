@@ -517,7 +517,7 @@ MUT_I_SCOPE="$MUT_DIR/i-scope.sh"
 MUT_J_SEAM="$MUT_DIR/j-seam.sh"
 
 mut_ok=1
-apply_mutation "$OWNER" "$MUT_A_AGE" 's/^        if \[ "\$age" -lt "\$BUILDX_MIN_AGE" \]; then$/        if false; then/' \
+apply_mutation "$OWNER" "$MUT_A_AGE" 's/^        if \[ "\$age" -lt "\$REAP_DOCKER_BUILDX_MIN_AGE_SECONDS" \]; then$/        if false; then/' \
     || { printf '  ❌ mutation A(age) could not be applied (the age comparison moved)\n'; mut_ok=0; }
 # The prefix predicate is a one-line case arm; the mutation makes EVERY name a candidate.
 apply_mutation "$OWNER" "$MUT_A_PREFIX" 's/^    case "\${1:-}" in buildx_buildkit_builder-\*) return 0 ;; esac$/    case "${1:-}" in *) return 0 ;; esac/' \

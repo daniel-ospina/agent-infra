@@ -61,6 +61,13 @@ Environment=RUNNER_WORK_REAPER={{REAPER_DIR}}/reap-runner-work.sh
 # consulted. Every delegate `disk-reaper.sh` resolves is pinned in BOTH scheduled artifacts; T67
 # asserts that set equality so a new class cannot land pinned in only one of them.
 Environment=RUNNER_CACHE_REAPER={{REAPER_DIR}}/reap-runner-cache.sh
+# The DOCKER class (#4165): orphaned BuildKit builders, their `_state` volumes, aged images and build
+# cache. Pinned for the same reason as every other owner above — a delegate that resolves through
+# `find_delegate`'s `$HOME` fallback runs an OLDER delete policy while
+# `disk-reaper-deployed-check.sh` certifies the installed copy. ⛔ Its volume arms are OPT-IN and OFF
+# by default: arming them is `Environment=REAP_DOCKER_VOLUMES=1` plus the dated decision #1678
+# requires for a deletion tool, NOT a hand edit of an installed unit.
+Environment=DOCKER_REAPER={{REAPER_DIR}}/reap-docker.sh
 # The THIRD arm of `class=worktree` (#4194/#4205): a repo's OWN `.worktrees` trees whose HEAD is
 # already on main. It ran through `find_delegate`'s `$HOME` farm fallback because nobody pinned it —
 # the same one-artifact-short shape the two blocks above record, one arm later, and a deletion tool

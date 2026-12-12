@@ -591,9 +591,15 @@ def _class_note(kv):
     VERDICT loop stays over both classes — both verdict fields are written — and the tally is gated on
     the classes that actually publish it.
     """
-    tally_classes = ("runner_work",)
+    tally_classes = ("runner_work", "docker")
     out = ""
-    for cls in ("runner_work", "duplicate_install"):
+    # ⛔ AND `docker` (#4165), WHICH HAD NO FIELD AT ALL. `disk-reaper.sh` writes `verdict_docker=` and
+    # `unmeasurable_docker=` every pass; before them a cell could hold 27.4 GB of orphaned BuildKit
+    # state volumes with nothing on this surface saying docker was unmeasured rather than healthy. The
+    # vocabulary is the same as the siblings: `abstained` (a stopped daemon whose data root is absent —
+    # a real "nothing here") and `partial` (a census it could not complete) are PRINTED, never silent,
+    # and are not alarms for the recorded reason above.
+    for cls in ("runner_work", "duplicate_install", "docker"):
         verdict = kv.get(f"verdict_{cls}", "")
         if verdict in ("", "ok", "not-run", "?"):
             continue
