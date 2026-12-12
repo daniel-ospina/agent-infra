@@ -90,6 +90,10 @@ MAX_LOAD=999999; export MAX_LOAD
 # floor every arm below would be decided by the memory gate instead — the same false red, one gate over.
 # `exec env` passes the exported value through to the fix-one.sh children this suite drives.
 MEM_MIN_AVAIL_MB=1; export MEM_MIN_AVAIL_MB
+# ⛔ AND PREFLIGHT/REGISTRY (#4416): merge-one.sh now runs through spawn-gate.sh::run_agent(), so
+# capability preflight (which checks real pi/keys/network) and git-ref lane registry publication are
+# confounders in cross-box claim tests. Neutralise both explicitly.
+LANE_PREFLIGHT=0; LANE_REGISTRY=0; export LANE_PREFLIGHT LANE_REGISTRY
 REF="$CLAIM_NS/777777-${SHA:0:12}"
 PRREF="$CLAIM_NS/pr-777777"          # the LANDING key (agent-infra#1952): one ref per PR, any head
 REF2="$CLAIM_NS/888888-${SHA:0:12}"
