@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-5.kprfix-prfix-329-1797079898-p604553-9d4582ad",
+  "_sha": "6ff2091d8e232ff22c950ff3d562499e27945498",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-329.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/323-attribution-guard"
+    },
+    {
+      "kind": "sha",
+      "value": "c88719775b8e63bcbbbc1307058f330a6b515c32"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/prfix-329"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3411,
+  "ended_at": 1797083309,
+  "exit_code": 0,
+  "heartbeat_at": 1797083309,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-329-1797079898-p604553-9d4582ad",
+  "lease_until": 1797119909,
+  "pid": 604553,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1797079898,
+  "state": "DONE",
+  "tag": "prfix-329",
+  "worktree": "/home/cmux/worktrees/prfix-329"
+}
