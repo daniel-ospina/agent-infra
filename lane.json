@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1797077406,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-1734-1797077406-p1708156-880c3edb",
+  "lease_until": 1797114006,
+  "pid": 1708156,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797077406,
+  "state": "RUNNING",
+  "tag": "fix-1734",
+  "worktree": "/home/cmux/DMeer/.worktrees/fix-1734-unfollow-prewindow"
+}
