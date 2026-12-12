@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16003.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15835-replacement-direction-gate"
+    },
+    {
+      "kind": "sha",
+      "value": "0cf412af0efe457c29a2abdf59b645c5b1ca1851"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-15835"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4137,
+  "ended_at": 1797095561,
+  "exit_code": 1,
+  "heartbeat_at": 1797095561,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-16003-1797091424-p1999096-e0f234e3",
+  "lease_until": 1797132161,
+  "pid": 1999096,
+  "reason": "exit:1",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797091424,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-16003",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-15835"
+}
