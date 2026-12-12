@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-5.kfixer-331-1797081181-p3308895-13cb9885",
+  "_sha": "d1368eec84175235d6018376e8afc950bbbb18d5",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-premise-labs/logs/fix-331.log"
+    },
+    {
+      "kind": "branch",
+      "value": "main"
+    },
+    {
+      "kind": "sha",
+      "value": "71f6a827de4a8d56e42eaf10262611af20034b8c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/premise-labs"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "duration_s": 616,
+  "ended_at": 1797081797,
+  "exit_code": 0,
+  "heartbeat_at": 1797081797,
+  "host": "pi-cell-5",
+  "issue": 331,
+  "kind": "fixer",
+  "lane_id": "pi-cell-5.kfixer-331-1797081181-p3308895-13cb9885",
+  "lease_until": 1797089597,
+  "pid": 3308895,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1797081181,
+  "state": "DONE",
+  "tag": "331",
+  "worktree": "/home/cmux/premise-labs"
+}
