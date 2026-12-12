@@ -180,7 +180,9 @@ _drainer_env() { # <tag> → echoes the env assignments, one per line (callers u
     "FAKE_LANE_SECS=${FAKE_LANE_SECS:-0}" "FAKE_RC=${FAKE_RC:-0}" "FAKE_NO_PIDFILE=${FAKE_NO_PIDFILE:-0}" \
     "FLEET_REPO=${_fleet_v}" "CAPACITY_MOD=${RUN_CAPACITY_MOD:-}" "CAP_EXPECTED_BOXES=${RUN_EXPECTED:-}" \
     "FAKE_DISPATCH_SLEEP=${FAKE_DISPATCH_SLEEP:-0}" \
-    "RC_GRACE_S=${RUN_RC_GRACE:-2}"
+    "RC_GRACE_S=${RUN_RC_GRACE:-2}" \
+    "DRAINER_UID=${RUN_DRAINER_UID:-}" "DRAINER_BOX_LIB=${RUN_DRAINER_BOX_LIB:-}" \
+    "DISPATCH=${RUN_DISPATCH:-$DISPATCH}"
   return 0
 }
 run_drainer_bg() { # <tag>
@@ -229,6 +231,7 @@ reset_run() {
   RUN_DISK_FREE_MB=; RUN_DISK_LANE_NEED_MB=; RUN_DISK_MIN_FREE_MB=; RUN_SPAWN_GATE_MOD=
   RUN_DISK_TREE_MB=; RUN_DISK_SELF_MB=; RUN_DISK_RESERVE_MB=; RUN_DISK_TERMS_UNSET=0; RUN_NO_SPAWN_GATE_MOD=0
   FAKE_LANE_SECS=0; FAKE_RC=0; FAKE_NO_PIDFILE=0; FAKE_DISPATCH_SLEEP=0
+  RUN_DRAINER_UID=; RUN_DRAINER_BOX_LIB=; RUN_DISPATCH=
 }
 # A lane-shaped live process in $O/bg, so the CENSUS sees it. A pidfile alone is not enough (the
 # census checks the command line, and it is right to).
@@ -1869,9 +1872,9 @@ reset_run
 # The same shape `dispatch-teardown.test.sh` T6 pins for `wt_reap_if_empty`, for the same reason: a
 # second caller of the mechanical removal is a SECOND teardown, and it would bypass the holder and
 # cleanliness questions while every behaviour arm above stayed green (they all reach `_release_wt`).
-check "(t6) the three removal paths call _release_wt, and NOTHING but it calls _rm_wt" \
-  '[ "$(grep -cE "^[^#]*_rm_wt[ (]" "$DRAINER")" -eq 2 ] && [ "$(grep -cE "^[^#]*_release_wt \"" "$DRAINER")" -eq 3 ]' \
-  "_rm_wt lines=$(grep -cE '^[^#]*_rm_wt[ (]' "$DRAINER") (want 2 = 1 def + the 1 call inside _release_wt) · _release_wt call sites=$(grep -cE '^[^#]*_release_wt "' "$DRAINER") (want 3: settle, reap, exit)"
+check "(t6) the four removal paths call _release_wt, and NOTHING but it calls _rm_wt" \
+  '[ "$(grep -cE "^[^#]*_rm_wt[ (]" "$DRAINER")" -eq 2 ] && [ "$(grep -cE "^[^#]*_release_wt \"" "$DRAINER")" -eq 4 ]' \
+  "_rm_wt lines=$(grep -cE '^[^#]*_rm_wt[ (]' "$DRAINER") (want 2 = 1 def + the 1 call inside _release_wt) · _release_wt call sites=$(grep -cE '^[^#]*_release_wt "' "$DRAINER") (want 4: settle, reap, exit, pre-sidecar rollback)"
 # ⛔ AND THE NAME-COUNT IS NOT THE CLAIM ABOVE IT (#2800 review P2, and round 2 showed the first fix was
 # still defeatable). A text exclusion is not a location: a function whose body is `_rm_wt`'s two lines
 # VERBATIM is filtered out wherever it lives, and the shapes an inline teardown really takes (`rm -rf
@@ -2267,6 +2270,68 @@ check "non-vacuity: without the lock TWO ticks start lanes (so arm (l) can fail)
 FAKE_DISPATCH_SLEEP=0
 
 # ── the TIMER INSTALLER's refusals (a false PASS here installs an inert job) ─────────────────
+# ── (u1) THE `[Service]` SCALAR GRAMMAR: what systemd will ACTUALLY do with User= / KillMode= ────
+# ⛔ THIS IS THE FOUNDATION BOTH ISSUES STAND ON (agent-infra#4454 + #4450). A reader that grades a
+# directive by SPELLING (one anchored `grep`, one line shape) certifies values systemd never compiles:
+# a `User=` under `[Unit]`, a headerless drop-in, a `Key = value` with whitespace — every one of those
+# is a directive the manager IGNORES or a form it accepts, and the two are indistinguishable to a text
+# match. So the arms below drive the SHIPPED parser with the texts systemd itself distinguishes
+# (systemd.exec(5), systemd.unit(5), systemd.syntax(7)) rather than re-stating its rules here.
+echo "== systemd [Service] scalar directives (#4454/#4450) =="
+UNITPARSE="$HERE/../lib/systemd-unit-parse.sh"
+_gu() { ( . "$UNITPARSE"; effective_user "$1" ); }
+_gk() { ( . "$UNITPARSE"; effective_killmode "$1" ); }
+check "(u1) a plain [Service] directive reads as ok:cmux" \
+  '[ "$(_gu "$(printf "[Service]\nUser=cmux\n")")" = "ok:cmux" ]' \
+  "read=$(_gu "$(printf '[Service]\nUser=cmux\n')")"
+check "(u1) …and KillMode=process reads as ok:process" '[ "$(_gk "$(printf "[Service]\nKillMode=process\n")")" = "ok:process" ]'
+# ⛔ SECTION SCOPING, BOTH WAYS. A directive under a header systemd does not honour for it is a silent
+# skip, so grading it certifies a value the unit never has.
+check "(u1) the same directive under [Unit] is NOT read (systemd ignores it there) — the answer is 'unset'" \
+  '[ "$(_gu "$(printf "[Unit]\nUser=root\n[Service]\nExecStart=/bin/true\n")")" = "unset" ]'
+check "(u1) …and a stale User= under [Install] after a [Service] one does not override it" \
+  '[ "$(_gu "$(printf "[Service]\nUser=cmux\n[Install]\nUser=root\n")")" = "ok:cmux" ]'
+# ⛔ LAST ONE WINS ACROSS FILES (systemd.unit(5): drop-ins are parsed AFTER the unit). `[]` is the
+# per-FILE boundary `unit_text_from_files` emits, so a drop-in can override — and a HEADERLESS drop-in
+# cannot, because its line belongs to no section and systemd drops it.
+check "(u1) a drop-in's directive overrides the unit's (last wins across files)" \
+  '[ "$(_gu "$(printf "[]\n[Service]\nUser=cmux\n[]\n[Service]\nUser=ops\n")")" = "ok:ops" ]'
+check "(u1) …but a HEADERLESS drop-in is DROPPED — its User= cannot override the unit's" \
+  '[ "$(_gu "$(printf "[]\n[Service]\nUser=cmux\n[]\nUser=root\n")")" = "ok:cmux" ]'
+# ⛔ THE SPELLINGS systemd ACCEPTS, each of which a line-shape match misses:
+check "(u1) whitespace around the '=' is legal systemd ('KillMode = process')" \
+  '[ "$(_gk "$(printf "[Service]\nKillMode = process\n")")" = "ok:process" ]'
+check "(u1) TRAILING whitespace is not part of the value ('User=cmux   ' is still a username)" \
+  '[ "$(_gu "$(printf "[Service]\nUser=cmux   \n")")" = "ok:cmux" ]'
+check "(u1) an EMPTY assignment is its own token ('empty'), not 'unset' and not a value" \
+  '[ "$(_gu "$(printf "[Service]\nUser=\n")")" = "empty" ]'
+check "(u1) a backslash CONTINUATION joins the lines first, so the directive systemd reads is the one graded" \
+  '[ "$(_gk "$(printf "[Service]\nEnvironment=HOME=/x \\\\\nKillMode=process\n")")" = "unset" ]' \
+  "read=$(_gk "$(printf '[Service]\nEnvironment=HOME=/x \\\nKillMode=process\n')") (the join makes it ONE Environment= line, which is not a KillMode directive)"
+# ⛔ ANYTHING THIS READER CANNOT RESOLVE IS `opaque:` — a `%`-specifier, a quote, a path. It is never
+# silently accepted, and the installer refuses it rather than claiming the unit runs as someone.
+check "(u1) a '%-specifier value is opaque, never a username" \
+  '[ "$(_gu "$(printf "[Service]\nUser=%%h\n")")" = "opaque:%h" ]'
+# ⛔ A MALFORMED HEADER MAKES THE UNIT UNLOADABLE, SO NOTHING UNDER IT MAY BE CERTIFIED (measured with
+# `systemd-analyze verify` v255: `[Service] trailing-garbage` → "Invalid section header" and the unit
+# "failed to load properly", rc 1 — while `[Service]` followed only by whitespace is accepted). Before
+# this rule the header expression discarded the trailing text and entered `Service` anyway, so
+# `--status` graded `User=`/`KillMode=` as fine over a unit systemd will never start: an rc 0 "clean"
+# over a dead dispatcher, in the very verb whose exit code is the contract.
+check "(u1) a MALFORMED header ('[Service] trailing-garbage') opens NO section — the directives under it are dropped" \
+  '[ "$(_gu "$(printf "[Service] trailing-garbage\nUser=cmux\n")")" = "unset" ] && [ "$(_gk "$(printf "[Service]junk\nKillMode=process\n")")" = "unset" ]' \
+  "user=$(_gu "$(printf '[Service] trailing-garbage\nUser=cmux\n')") kill=$(_gk "$(printf '[Service]junk\nKillMode=process\n')")"
+check "(u1) …while trailing WHITESPACE after a header is legal systemd, so that section IS entered" \
+  '[ "$(_gu "$(printf "[Service]   \nUser=cmux\n")")" = "ok:cmux" ]'
+check "(u1) a quoted value is opaque too" \
+  '[ "$(_gu "$(printf "[Service]\nUser=\"cmux\"\n")")" = "opaque:\"cmux\"" ]'
+# ⛔ AND THE ROOT TOKENS all have to survive to the caller, because deciding whether an `ok:` value IS
+# root is the caller's job: `root` is a name, `0`/`00` are uid 0, and `12` is neither.
+for _tok in root 0 00 12 cmux; do
+  check "(u1) User=$_tok survives the parser as ok:$_tok (the parser resolves the VALUE, the caller decides root)" \
+    '[ "$(_gu "$(printf "[Service]\nUser=%s\n" "$_tok")")" = "ok:$_tok" ]'
+done
+
 echo "== install-drainer-timer refusals =="
 INSTALLER="$HERE/install-drainer-timer.sh"
 if [ -f "$INSTALLER" ]; then
@@ -2453,7 +2518,7 @@ SC_EOF
   check "installer: --status NAMES a non-numeric pin and exits 5 (a cap that cannot be compared is UNKNOWN, not STALE and not clean)" \
     '[ "$rc" -eq 5 ] && grep -q "UNREADABLE PIN" <<<"$out" && grep -q "abc" <<<"$out" && ! grep -q STALE <<<"$out"' \
     "rc=$rc · $(grep -i 'pin:' <<<"$out" | head -1)"
-  printf '[Service]\nExecStart=/bin/true\n' >"$T4/units/eldato-ai-drainer.service"
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/true\n' >"$T4/units/eldato-ai-drainer.service"
   out="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$T4/units" DRAINER="$DRAINER" \
         DRAINER_STATE="$T4/state" DRAINER_O="$T4" bash "$INSTALLER" --status 2>&1)"; rc=$?
   # ⛔ AND "UNKNOWN" IS NOT "CLEAN" EITHER (agent-infra#4034 review, P3). Once the exit code is the
@@ -2473,7 +2538,7 @@ SC_EOF
   # One ExecStart and no pin: the shape a real no-pin unit has. (Appending to `svc.bak` would leave TWO
   # ExecStart lines, which systemd rejects for a Type=simple unit — a fixture should look like the
   # artifact it stands for, not like something the installer could never have written.)
-  printf '[Service]\nExecStart=/bin/bash %s\n' "$T4/drainer-fresh.sh" >"$T4/units/eldato-ai-drainer.service"
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\n' "$T4/drainer-fresh.sh" >"$T4/units/eldato-ai-drainer.service"
   out="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$T4/units" DRAINER="$DRAINER" \
         DRAINER_STATE="$T4/state" DRAINER_O="$T4" bash "$INSTALLER" --status 2>&1)"; rc=$?
   check "installer: --status grades an ABSENT pin against the unit's OWN ExecStart script, and is clean when they agree" \
@@ -2482,7 +2547,7 @@ SC_EOF
   # A one-line stand-in for the `$O` copy a pre-#4034 box still has: the reader below parses exactly this
   # line, so the fixture carries the shape and not a paraphrase of it.
   printf 'LANE_TIMEOUT="${LANE_TIMEOUT:-${LANE_BACKSTOP_S:-7200}}"\n' >"$T4/drainer-stale.sh"
-  printf '[Service]\nExecStart=/bin/bash %s\n' "$T4/drainer-stale.sh" >"$T4/units/eldato-ai-drainer.service"
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\n' "$T4/drainer-stale.sh" >"$T4/units/eldato-ai-drainer.service"
   out="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$T4/units" DRAINER="$DRAINER" \
         DRAINER_STATE="$T4/state" DRAINER_O="$T4" bash "$INSTALLER" --status 2>&1)"; rc=$?
   check "installer: --status WARNS and exits 3 when a NO-PIN unit's ExecStart script still carries the OLD compiled default" \
@@ -2495,7 +2560,7 @@ SC_EOF
   # `ExecStart=` a RESET — so a drop-in that masks the command is what systemd RUNS. The arm graded the
   # base file's script instead, printed "agrees with the … s this checkout would render" and returned 0.
   # MEASURED pre-fix on the fixture below: **rc 0** (the false clean this block removes); post-fix rc 3.
-  printf '[Service]\nExecStart=/bin/bash %s\n' "$T4/drainer-fresh.sh" >"$T4/units/eldato-ai-drainer.service"
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\n' "$T4/drainer-fresh.sh" >"$T4/units/eldato-ai-drainer.service"
   mkdir -p "$T4/units/eldato-ai-drainer.service.d"
   printf '[Service]\nExecStart=\nExecStart=/bin/bash %s\n' "$T4/drainer-stale.sh" \
     >"$T4/units/eldato-ai-drainer.service.d/mask.conf"
@@ -2506,7 +2571,7 @@ SC_EOF
     "rc=$rc · $(grep 'pin:' <<<"$out" | head -1)"
   # ...and in the OTHER direction, so the arm is not simply 'a drop-in always reds': a drop-in that
   # overrides a stale base back to the seam is what systemd runs, and that box IS at the seam.
-  printf '[Service]\nExecStart=/bin/bash %s\n' "$T4/drainer-stale.sh" >"$T4/units/eldato-ai-drainer.service"
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\n' "$T4/drainer-stale.sh" >"$T4/units/eldato-ai-drainer.service"
   printf '[Service]\nExecStart=\nExecStart=/bin/bash %s\n' "$T4/drainer-fresh.sh" \
     >"$T4/units/eldato-ai-drainer.service.d/mask.conf"
   out="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$T4/units" DRAINER="$DRAINER" \
@@ -2519,7 +2584,7 @@ SC_EOF
   # syntax), so `ExecStart = /bin/bash <script>` is the SAME directive. The old reader matched only the
   # literal `^ExecStart=/bin/bash `, so this legal unit read as "names no readable script" — UNKNOWN (5)
   # — instead of being graded at all (measured pre-fix: rc 5, post-fix rc 3).
-  printf '[Service]\nExecStart = /bin/bash %s\n' "$T4/drainer-stale.sh" >"$T4/units/eldato-ai-drainer.service"
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart = /bin/bash %s\n' "$T4/drainer-stale.sh" >"$T4/units/eldato-ai-drainer.service"
   out="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$T4/units" DRAINER="$DRAINER" \
         DRAINER_STATE="$T4/state" DRAINER_O="$T4" bash "$INSTALLER" --status 2>&1)"; rc=$?
   check "installer: --status READS 'ExecStart = /bin/bash <script>' (whitespace around the '=' is legal systemd) and grades it" \
@@ -2550,7 +2615,7 @@ SC_EOF
   # ...and the SAME directive under a header systemd IGNORES is NOT a reason to refuse: an `[Install]`
   # `EnvironmentFile=` does nothing, and refusing on it would be the section-blindness F2 is about, in
   # the other direction (a false block on a unit that is exactly right).
-  printf '[Service]\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=%s\n[Install]\nEnvironmentFile=%s\nWantedBy=timers.target\n' \
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=%s\n[Install]\nEnvironmentFile=%s\nWantedBy=timers.target\n' \
     "$T4/drainer-fresh.sh" "${SEAM_T:?}" "$T4/lane.env" >"$T4/units/eldato-ai-drainer.service"
   rm -rf "$T4/units/eldato-ai-drainer.service.d"
   out="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$T4/units" DRAINER="$DRAINER" \
@@ -2562,7 +2627,7 @@ SC_EOF
   # `[Service]` only (systemd.exec(5), quoted at the fixture header above), so this unit dispatches at
   # the 7200 compiled into its `[Service]` script while the section-blind reader certified the `[Install]`
   # pin at 36000 and exited 0. The section-aware reader grades the SCRIPT and exits 3.
-  printf '[Service]\nExecStart=/bin/bash %s\n[Install]\nEnvironment=LANE_TIMEOUT=%s\nWantedBy=timers.target\n' \
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\n[Install]\nEnvironment=LANE_TIMEOUT=%s\nWantedBy=timers.target\n' \
     "$T4/drainer-stale.sh" "${SEAM_T:?}" >"$T4/units/eldato-ai-drainer.service"
   out="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$T4/units" DRAINER="$DRAINER" \
         DRAINER_STATE="$T4/state" DRAINER_O="$T4" bash "$INSTALLER" --status 2>&1)"; rc=$?
@@ -2572,7 +2637,7 @@ SC_EOF
   # ...and the mirror, which red in the OTHER direction: a stale `Environment=` left in `[Unit]` behind a
   # correct `[Service]` pin is a directive systemd does not read, so the box IS at the seam. The
   # section-blind reader called it STALE (rc 3) and would have sent an operator to re-render a right unit.
-  printf '[Service]\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=%s\n[Unit]\nEnvironment=LANE_TIMEOUT=7200\n' \
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=%s\n[Unit]\nEnvironment=LANE_TIMEOUT=7200\n' \
     "$T4/drainer-fresh.sh" "${SEAM_T:?}" >"$T4/units/eldato-ai-drainer.service"
   out="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$T4/units" DRAINER="$DRAINER" \
         DRAINER_STATE="$T4/state" DRAINER_O="$T4" bash "$INSTALLER" --status 2>&1)"; rc=$?
@@ -2585,7 +2650,7 @@ SC_EOF
   # assignment on the joined directive wins and systemd hands the process 7200 — while a physical-line
   # reader saw `HOME=/x` alone and reported "carries no pin … agrees" (rc 0). Read through the join, the
   # pin is 7200 and the box is named STALE (3).
-  printf '[Service]\nExecStart=/bin/bash %s\nEnvironment=HOME=/x \\\nLANE_TIMEOUT=7200\n' \
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\nEnvironment=HOME=/x \\\nLANE_TIMEOUT=7200\n' \
     "$T4/drainer-fresh.sh" >"$T4/units/eldato-ai-drainer.service"
   out="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$T4/units" DRAINER="$DRAINER" \
         DRAINER_STATE="$T4/state" DRAINER_O="$T4" bash "$INSTALLER" --status 2>&1)"; rc=$?
@@ -2596,7 +2661,7 @@ SC_EOF
   # systemd.syntax(7) Table 1: `\x4C` is `L` and `\x4E` is `N`, so `Environment=\x4CA\x4EE_TIMEOUT=7200` is
   # a 7200 pin to the manager and an unknown variable to every reader here. A name this text cannot spell
   # is not "no pin": it is UNKNOWN (5), naming the line.
-  printf '[Service]\nExecStart=/bin/bash %s\nEnvironment=\\x4CA\\x4EE_TIMEOUT=7200\nEnvironment=LANE_TIMEOUT=%s\n' \
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\nEnvironment=\\x4CA\\x4EE_TIMEOUT=7200\nEnvironment=LANE_TIMEOUT=%s\n' \
     "$T4/drainer-fresh.sh" "${SEAM_T:?}" >"$T4/units/eldato-ai-drainer.service"
   out="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$T4/units" DRAINER="$DRAINER" \
         DRAINER_STATE="$T4/state" DRAINER_O="$T4" bash "$INSTALLER" --status 2>&1)"; rc=$?
@@ -2606,7 +2671,7 @@ SC_EOF
   # ...and a `%`-SPECIFIER is the same class: systemd expands `%h` to the manager user's home in
   # `Environment=` values and in the `ExecStart=` command line, so the value this reader sees is not the
   # value the service gets. (% is doubled here only because printf reads it as a format character.)
-  printf '[Service]\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=%s\nEnvironment=HOME=%%h\n' \
+  printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=%s\nEnvironment=HOME=%%h\n' \
     "$T4/drainer-fresh.sh" "${SEAM_T:?}" >"$T4/units/eldato-ai-drainer.service"
   out="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$T4/units" DRAINER="$DRAINER" \
         DRAINER_STATE="$T4/state" DRAINER_O="$T4" bash "$INSTALLER" --status 2>&1)"; rc=$?
@@ -2647,7 +2712,7 @@ SC_EOF
   # merged view carries a 7200 drop-in from `/run/systemd/system/…d`, which no file read can see.
   TM="$ROOT/instmgr"; mkdir -p "$TM/home/.config/systemd/user" "$TM/bin"
   printf '#!/bin/bash\nLANE_TIMEOUT="${LANE_TIMEOUT:-${LANE_BACKSTOP_S:-36000}}"\n' >"$TM/fresh.sh"
-  printf '[Service]\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=%s\n' \
+  printf '[Service]\nKillMode=process\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=%s\n' \
     "$TM/fresh.sh" "${SEAM_T:?}" >"$TM/home/.config/systemd/user/eldato-ai-drainer.service"
   printf '[Timer]\nOnUnitActiveSec=20min\n' >"$TM/home/.config/systemd/user/eldato-ai-drainer.timer"
   printf '#!/bin/sh\ncase "$*" in\n  *show-environment*) echo HOME=/x ;;\n  *"cat eldato-ai-drainer.service"*) [ -f "%s/cat.txt" ] && cat "%s/cat.txt" ;;\n  *is-active*) echo active ;;\nesac\nexit 0\n' \
@@ -2658,7 +2723,7 @@ SC_EOF
       DRAINER_O="$TM" bash "$INSTALLER" --status 2>&1 ); }
   # The manager's answer: the installed pin, then a drop-in from the SYSTEM priority dir that systemd
   # merges and this checkout cannot open. `# /path` separators mark each file, as `systemctl cat` emits.
-  printf '# /etc/systemd/system/eldato-ai-drainer.service\n[Service]\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=%s\n# /run/systemd/system/eldato-ai-drainer.service.d/50-cap.conf\n[Service]\nEnvironment=LANE_TIMEOUT=7200\n' \
+  printf '# /etc/systemd/system/eldato-ai-drainer.service\n[Service]\nKillMode=process\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=%s\n# /run/systemd/system/eldato-ai-drainer.service.d/50-cap.conf\n[Service]\nEnvironment=LANE_TIMEOUT=7200\n' \
     "$TM/fresh.sh" "${SEAM_T:?}" >"$TM/cat.txt"
   out="$(status_mgr)"; rc=$?
   check "installer: --status grades the unit the MANAGER reports, so a drop-in in /run/systemd/system (invisible to a \$UNIT_DIR read) cannot be certified away — rc 3 (pre-fix: rc 0 'clean')" \
@@ -2668,9 +2733,9 @@ SC_EOF
   # seam, so grading the file instead would send an operator to re-render a right unit (the false-block
   # direction of the same blindness).
   printf 'LANE_TIMEOUT="${LANE_TIMEOUT:-${LANE_BACKSTOP_S:-7200}}"\n' >"$TM/stale.sh"
-  printf '[Service]\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=7200\n' "$TM/stale.sh" \
+  printf '[Service]\nKillMode=process\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=7200\n' "$TM/stale.sh" \
     >"$TM/home/.config/systemd/user/eldato-ai-drainer.service"
-  printf '# /etc/systemd/system/eldato-ai-drainer.service\n[Service]\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=7200\n# /run/systemd/system/eldato-ai-drainer.service.d/50-cap.conf\n[Service]\nEnvironment=LANE_TIMEOUT=%s\n' \
+  printf '# /etc/systemd/system/eldato-ai-drainer.service\n[Service]\nKillMode=process\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=7200\n# /run/systemd/system/eldato-ai-drainer.service.d/50-cap.conf\n[Service]\nEnvironment=LANE_TIMEOUT=%s\n' \
     "$TM/stale.sh" "${SEAM_T:?}" >"$TM/cat.txt"
   out="$(status_mgr)"; rc=$?
   check "installer: …and the manager's merge wins in the OTHER direction too — a fresh override over a stale install reads CLEAN (pre-fix: false STALE, rc 3)" \
@@ -2680,7 +2745,7 @@ SC_EOF
   # dir IS the dir it failed to list, so the file read is still truthful there (fail-closed stays for the
   # SYSTEM target, where an unreadable merge is indistinguishable from an empty one — the lib arm below).
   : >"$TM/cat.txt"
-  printf '[Service]\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=%s\n' \
+  printf '[Service]\nKillMode=process\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=%s\n' \
     "$TM/fresh.sh" "${SEAM_T:?}" >"$TM/home/.config/systemd/user/eldato-ai-drainer.service"
   out="$(status_mgr)"; rc=$?
   check "installer: a manager with no answer for a USER unit falls back to the installed file and stays CLEAN (no false block)" \
@@ -2696,10 +2761,363 @@ SC_EOF
   libout="$( . "$HERE/../lib/systemd-unit-parse.sh"; unit_text_effective /bin/false override "$T4/units" eldato-ai-drainer.service 2>/dev/null )"
   check "installer: …while the documented override target still resolves from the files (positive control, so the refusal above is not simply 'always rc 1')" \
     'grep -q "^ExecStart=" <<<"$libout"' "units text: $(printf '%s' "$libout" | head -2 | tr '\n' ' ')"
+  # ── (i1) THE RENDER IS GRADED FOR THE TWO DIRECTIVES THAT DECIDE WHETHER THE DISPATCHER IS SAFE ──
+  # ⛔ agent-infra#4454 + #4450. The installer used to write whatever the template rendered: a unit with
+  # no `KillMode=` (systemd tears down every lane the oneshot backgrounded) or with `User=root` (every
+  # lane leaves a root-owned worktree in a non-root state dir) installed and printed "scheduled". The
+  # arms below drive the SHIPPED `render()` through `--dry-run`, so what is graded is the artifact the
+  # install would have written.
+  TPL="$HERE/../../templates/systemd"
+  badtpl() { # badtpl <dir> <sed-expr-on-the-service-template>
+    mkdir -p "$1"
+    cp "$TPL/eldato-ai-drainer.timer" "$1/"
+    sed "$2" "$TPL/eldato-ai-drainer.service" >"$1/eldato-ai-drainer.service"
+  }
+  TI="$ROOT/inst-gate"; mkdir -p "$TI/o"
+  dry() { # dry <templates-dir> [extra env...] → sets RC / OUTI
+    OUTI="$(env PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$TI/units" TEMPLATES_DIR="$1" DRAINER="$DRAINER" \
+        DRAINER_STATE="$TI/state" DRAINER_O="$TI/o" bash "$INSTALLER" --dry-run 2>&1)"; RC=$?
+  }
+  badtpl "$TI/nokill" '/^KillMode=/d'
+  dry "$TI/nokill"
+  check "(i1) render REFUSES a service with no KillMode=process (the #4454 tick would have every lane SIGTERMed)" \
+    '[ "$RC" -ne 0 ] && grep -q "KillMode=process" <<<"$OUTI" && [ ! -s "$TI/units/eldato-ai-drainer.service" ]' \
+    "rc=$RC · $(printf '%s' "$OUTI" | tail -1)"
+  badtpl "$TI/wrongkill" 's/^KillMode=process$/KillMode=control-group/'
+  dry "$TI/wrongkill"
+  check "(i1) …and refuses any OTHER KillMode, not just the absent one" \
+    '[ "$RC" -ne 0 ] && grep -q "control-group" <<<"$OUTI"' "rc=$RC · $(printf '%s' "$OUTI" | tail -1)"
+  # `User=0` is uid 0 in systemd's own grammar (systemd.exec(5) accepts a name OR a uid), so a template
+  # that spells root as a digit must be refused exactly like `User=root`.
+  for _u in root 0 00; do
+    badtpl "$TI/root$_u" "s/^User={{USER}}$/User=$_u/"
+    dry "$TI/root$_u"
+    check "(i1) render REFUSES User=$_u on a non-user target (every lane would leave a root-owned worktree, #4450)" \
+      '[ "$RC" -ne 0 ] && grep -qi "USER" <<<"$OUTI" && grep -q "REFUSING\|refusing" <<<"$OUTI"' \
+      "rc=$RC · $(printf '%s' "$OUTI" | tail -1)"
+  done
+  badtpl "$TI/nouser" '/^User=/d'
+  dry "$TI/nouser"
+  check "(i1) …and REFUSES a template with NO User= at all — systemd.exec(5) resolves an absent owner to ROOT" \
+    '[ "$RC" -ne 0 ] && grep -qi "NO usable User=" <<<"$OUTI"' "rc=$RC · $(printf '%s' "$OUTI" | tail -1)"
+  # ⛔ AND THE POSITIVE CONTROL, so the four arms above cannot be satisfied by "this verb always refuses":
+  # the SHIPPED template still installs.
+  dry "$TPL"
+  check "(i1) …while the shipped template still renders cleanly (the refusals above are not 'always refuses')" \
+    '[ "$RC" -eq 0 ] && grep -q "KillMode=process" <<<"$OUTI"' "rc=$RC · $(printf '%s' "$OUTI" | tail -1)"
+
+  # ── (i2) `TARGET=system` ROUTES EVERY PRIVILEGED MUTATION THROUGH `$SUDO` ─────────────────────────
+  # ⛔ agent-infra#4450: `mkdir -p`, `cp` and `rm -f` ran unescalated, so a cell's real install died with
+  # `Permission denied` and the documented workaround became `sudo bash install-drainer-timer.sh` — which
+  # is how the root-owned units got written in the first place. `$SUDO` is therefore a seam here: a
+  # logger that records every command it is asked to escalate, and then runs it.
+  TSYS="$TI/sysunits"; TSB="$TI/sysbin"; mkdir -p "$TSYS" "$TSB"
+  cat >"$TSB/systemctl" <<SC_EOF
+#!/bin/sh
+case "\$*" in
+  *show-environment*) echo HOME=/root ;;
+  *"cat eldato-ai-drainer.service"*) [ -f "$TSYS/eldato-ai-drainer.service" ] && cat "$TSYS/eldato-ai-drainer.service" ;;
+  *is-active*) echo active ;;
+esac
+exit 0
+SC_EOF
+  chmod +x "$TSB/systemctl"
+  cat >"$TI/sudolog" <<'SL_EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$SUDO_LOG"
+exec "$@"
+SL_EOF
+  chmod +x "$TI/sudolog"
+  : >"$TI/sudo.log"
+  sysrun() { # sysrun <installer args...> → sets RC / OUTI
+    OUTI="$(unset SYSTEMD_UNIT_DIR; env PATH="$TSB:$PATH" SUDO="$TI/sudolog" SUDO_LOG="$TI/sudo.log" \
+        SYSTEM_UNIT_DIR="$TSYS" TEMPLATES_DIR="$TPL" DRAINER="$DRAINER" DRAINER_STATE="$TI/state-sys" \
+        DRAINER_O="$TI/o" bash "$INSTALLER" "$@" 2>&1)"; RC=$?
+  }
+  [ -d "$TI/state-sys" ] || mkdir -p "$TI/state-sys"
+  sysrun
+  check "(i2) a TARGET=system install writes the units and escalates BOTH the mkdir and the write" \
+    '[ "$RC" -eq 0 ] && [ -s "$TSYS/eldato-ai-drainer.service" ] && grep -qE "mkdir -p .*$TSYS" "$TI/sudo.log" && grep -q "install -m 0644" "$TI/sudo.log"' \
+    "rc=$RC · sudo=$(tr '\n' '|' <"$TI/sudo.log")"
+  check "(i2) …and it does NOT escalate a plain cp (the privileged write states its own mode)" \
+    '! grep -qE "^cp " "$TI/sudo.log"' "sudo=$(tr '\n' '|' <"$TI/sudo.log")"
+  sysrun --uninstall
+  check "(i2) --uninstall escalates its rm and verifies BOTH the timer AND the service are gone" \
+    '[ "$RC" -eq 0 ] && [ ! -f "$TSYS/eldato-ai-drainer.timer" ] && [ ! -f "$TSYS/eldato-ai-drainer.service" ] && grep -q "rm -f .*eldato-ai-drainer.timer.*eldato-ai-drainer.service" "$TI/sudo.log"' \
+    "rc=$RC · left=$(ls "$TSYS" 2>/dev/null | tr '\n' ' ') · sudo=$(tr '\n' '|' <"$TI/sudo.log")"
+
+  # ── (i3) THE ROOT REFUSAL (agent-infra#4450) ─────────────────────────────────────────────────────
+  # ⛔ THE DEFECT THIS CLOSES: `sudo bash install-drainer-timer.sh` rendered `User=root` into a unit whose
+  # `$AI` belonged to `cmux`, and every tick after that created root-owned `wt-drainer-*` checkouts the
+  # non-root drainer could neither read nor delete. `INSTALLER_EUID` is the seam that makes the guard
+  # exercisable without being root.
+  TIROOT="$ROOT/inst-root"; mkdir -p "$TIROOT/o"
+  runguard() { # runguard <extra env...> → sets RC / OUTI
+    OUTI="$(env PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$TIROOT/units" TEMPLATES_DIR="$TPL" DRAINER="$DRAINER" \
+        DRAINER_STATE="$TIROOT/deep/state" DRAINER_O="$TIROOT/o" INSTALLER_EUID=0 "$@" \
+        bash "$INSTALLER" --dry-run 2>&1)"; RC=$?
+  }
+  runguard
+  check "(i3) an install as root over a NON-root-owned tree is REFUSED (the ownership mismatch is the defect)" \
+    '[ "$RC" -ne 0 ] && grep -q "REFUSING" <<<"$OUTI" && grep -qi "not root-owned" <<<"$OUTI"' \
+    "rc=$RC · $(printf '%s' "$OUTI" | grep REFUSING | head -1)"
+  runguard DRAINER_ALLOW_ROOT=1
+  check "(i3) …and DRAINER_ALLOW_ROOT=1 CANNOT override the mismatch (it only ever permits a root-owned host)" \
+    '[ "$RC" -ne 0 ] && grep -q "cannot override an OWNERSHIP MISMATCH" <<<"$OUTI"' \
+    "rc=$RC · $(printf '%s' "$OUTI" | grep REFUSING | head -1)"
+  runguard BOX_LIB=/nonexistent
+  check "(i3) an unresolvable box.sh FAILS CLOSED — an ownership question that cannot be asked is not answered" \
+    '[ "$RC" -ne 0 ] && grep -q "BOX_LIB=/nonexistent" <<<"$OUTI"' "rc=$RC · $(printf '%s' "$OUTI" | tail -1)"
+  printf 'box_uid_owner() { printf "0\\n"; }\n' >"$TIROOT/rootbox.sh"
+  runguard BOX_LIB="$TIROOT/rootbox.sh"
+  check "(i3) a PROVEN root-owned tree is still refused by default (a root dispatcher leaks worktrees nobody else can reap)" \
+    '[ "$RC" -ne 0 ] && grep -q "DRAINER_ALLOW_ROOT=1" <<<"$OUTI"' "rc=$RC · $(printf '%s' "$OUTI" | tail -1)"
+  runguard BOX_LIB="$TIROOT/rootbox.sh" DRAINER_ALLOW_ROOT=1
+  check "(i3) …and passes once the operator accepts a genuinely root-owned host (both conditions, in order)" \
+    '[ "$RC" -eq 0 ]' "rc=$RC · $(printf '%s' "$OUTI" | tail -1)"
+  # ⛔ `--status` AND `--uninstall` MUST NEVER BE GATED. Refusing to REPORT a broken box is how the box
+  # stays broken, and removal is the one path that must always work (#4002's own rule).
+  mkdir -p "$TIROOT/units"
+  cp "$TPL/eldato-ai-drainer.service" "$TPL/eldato-ai-drainer.timer" "$TIROOT/units/"
+  OUTI="$(env PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$TIROOT/units" TEMPLATES_DIR="$TPL" DRAINER="$DRAINER" \
+      DRAINER_STATE="$TIROOT/deep/state" DRAINER_O="$TIROOT/o" INSTALLER_EUID=0 BOX_LIB=/nonexistent \
+      bash "$INSTALLER" --status 2>&1)"; RC=$?
+  check "(i3) --status is NOT gated as root (a read must always report, even with an unusable BOX_LIB)" \
+    '! grep -q "REFUSING" <<<"$OUTI"' "rc=$RC · $(printf '%s' "$OUTI" | head -1)"
+  OUTI="$(env PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$TIROOT/units" TEMPLATES_DIR="$TPL" DRAINER="$DRAINER" \
+      DRAINER_STATE="$TIROOT/deep/state" DRAINER_O="$TIROOT/o" INSTALLER_EUID=0 BOX_LIB=/nonexistent \
+      bash "$INSTALLER" --uninstall 2>&1)"; RC=$?
+  check "(i3) …and neither is --uninstall (removal must work even when the guard's own inputs do not)" \
+    '[ "$RC" -eq 0 ] && [ ! -f "$TIROOT/units/eldato-ai-drainer.timer" ] && [ ! -f "$TIROOT/units/eldato-ai-drainer.service" ] && ! grep -q "REFUSING" <<<"$OUTI"' \
+    "rc=$RC · $(printf '%s' "$OUTI" | tail -1)"
+
+  # ── (i4) `--status` GRADES User= AND KillMode=, AND PUBLISHES ITS PRECEDENCE ─────────────────────
+  # ⛔ A verb whose exit code is the contract cannot report only the FIRST thing it noticed. Before this
+  # change each arm `return`ed, so a unit with a stale cap AND `User=root` printed one line and an
+  # operator who fixed it re-ran the verb to discover the second. Precedence is `6 > 7 > 3/5/0`.
+  TIP="$ROOT/inst-grade"; mkdir -p "$TIP/units"
+  grade() { # grade <printf-%b body appended to a clean [Service]> → sets RC / OUTI
+    # `%b`, not `%s`: the arm passes the body as one argument with its newlines escaped, so it is the
+    # printf that turns them into lines (a `%s` here would write the literal two characters, and every
+    # "the directive is absent" arm below would then be measuring a unit with no directive by accident).
+    { printf '[Service]\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\n' "$T4/drainer-fresh.sh"
+      printf '%b' "$1"; } >"$TIP/units/eldato-ai-drainer.service"
+    printf '[Timer]\nOnUnitActiveSec=20min\n' >"$TIP/units/eldato-ai-drainer.timer"
+    OUTI="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; env PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$TIP/units" DRAINER="$DRAINER" \
+        DRAINER_STATE="$TIP/state" DRAINER_O="$TIP" bash "$INSTALLER" --status 2>&1)"; RC=$?
+  }
+  grade ''
+  check "(i4) a clean override unit grades rc 0 and PRINTS the owner it will run as" \
+    '[ "$RC" -eq 0 ] && grep -q "User: cmux" <<<"$OUTI" && grep -q "KillMode: process" <<<"$OUTI"' \
+    "rc=$RC · $(grep -E 'User:|KillMode:' <<<"$OUTI" | tr '\n' ' ')"
+  grade 'KillMode=control-group\n'
+  check "(i4) a unit whose LAST KillMode= is control-group exits 7 and NAMES it (last-wins, like systemd)" \
+    '[ "$RC" -eq 7 ] && grep -q "UNSAFE KILLMODE" <<<"$OUTI" && grep -q "control-group" <<<"$OUTI"' \
+    "rc=$RC · $(grep -E 'KILLMODE' <<<"$OUTI" | head -1)"
+  printf '[Service]\nUser=root\nKillMode=process\nExecStart=/bin/bash %s\n' "$T4/drainer-fresh.sh" >"$TIP/units/eldato-ai-drainer.service"
+  OUTI="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; env PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$TIP/units" DRAINER="$DRAINER" \
+      DRAINER_STATE="$TIP/state" DRAINER_O="$TIP" bash "$INSTALLER" --status 2>&1)"; RC=$?
+  check "(i4) …a unit that runs as root exits 6 and NAMES the leak it would cause" \
+    '[ "$RC" -eq 6 ] && grep -q "UNSAFE USER" <<<"$OUTI" && grep -q "root-owned" <<<"$OUTI"' \
+    "rc=$RC · $(grep -E 'UNSAFE USER' <<<"$OUTI" | head -1)"
+  printf '[Service]\nKillMode=process\nExecStart=/bin/bash %s\n' "$T4/drainer-fresh.sh" >"$TIP/units/eldato-ai-drainer.service"
+  OUTI="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; env PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$TIP/units" DRAINER="$DRAINER" \
+      DRAINER_STATE="$TIP/state" DRAINER_O="$TIP" bash "$INSTALLER" --status 2>&1)"; RC=$?
+  check "(i4) …a unit with NO User= exits 6 too, because systemd.exec(5) resolves the absence to ROOT" \
+    '[ "$RC" -eq 6 ] && grep -q "NO usable User=" <<<"$OUTI"' \
+    "rc=$RC · $(grep -E 'UNSAFE USER' <<<"$OUTI" | head -1)"
+  # BOTH defects at once: the precedence and the "print every applicable warning" contract.
+  printf '[Service]\nUser=0\nKillMode=control-group\nExecStart=/bin/bash %s\n' "$T4/drainer-fresh.sh" >"$TIP/units/eldato-ai-drainer.service"
+  printf 'Environment=LANE_TIMEOUT=7200\n' >>"$TIP/units/eldato-ai-drainer.service"
+  OUTI="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; env PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$TIP/units" DRAINER="$DRAINER" \
+      DRAINER_STATE="$TIP/state" DRAINER_O="$TIP" bash "$INSTALLER" --status 2>&1)"; RC=$?
+  check "(i4) with BOTH defects the exit code is 6 (user) and the run prints the USER, KILLMODE and CAP warnings together" \
+    '[ "$RC" -eq 6 ] && grep -q "UNSAFE USER" <<<"$OUTI" && grep -q "UNSAFE KILLMODE" <<<"$OUTI" && grep -q "STALE PIN" <<<"$OUTI"' \
+    "rc=$RC · warnings=$(grep -oE 'UNSAFE USER|UNSAFE KILLMODE|STALE PIN' <<<"$OUTI" | tr '\n' ' ')"
+  # …and with the user defect removed the SAME unit yields 7, so `7` is reachable on its own.
+  printf '[Service]\nUser=cmux\nKillMode=control-group\nExecStart=/bin/bash %s\nEnvironment=LANE_TIMEOUT=7200\n' \
+      "$T4/drainer-fresh.sh" >"$TIP/units/eldato-ai-drainer.service"
+  OUTI="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; env PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$TIP/units" DRAINER="$DRAINER" \
+      DRAINER_STATE="$TIP/state" DRAINER_O="$TIP" bash "$INSTALLER" --status 2>&1)"; RC=$?
+  check "(i4) …and 7 outranks the cap's 3, so KillMode is graded ahead of a stale pin" \
+    '[ "$RC" -eq 7 ] && grep -q "UNSAFE KILLMODE" <<<"$OUTI" && grep -q "STALE PIN" <<<"$OUTI"' \
+    "rc=$RC · $(grep -oE 'UNSAFE KILLMODE|STALE PIN' <<<"$OUTI" | tr '\n' ' ')"
+  # ⛔ END TO END: a unit whose `[Service]` header systemd REJECTS must never read as clean. The parser
+  # drops the directives under a malformed header (see (u1)), so the effective KillMode is unset here.
+  printf '[Service] trailing-garbage\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\n' \
+      "$T4/drainer-fresh.sh" >"$TIP/units/eldato-ai-drainer.service"
+  OUTI="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; env PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$TIP/units" DRAINER="$DRAINER" \
+      DRAINER_STATE="$TIP/state" DRAINER_O="$TIP" bash "$INSTALLER" --status 2>&1)"; RC=$?
+  check "(i4) …and a unit whose [Service] HEADER systemd rejects is never rc 0 — --status reads through it, not past it" \
+    '[ "$RC" -ne 0 ] && grep -q "UNSAFE KILLMODE" <<<"$OUTI"' \
+    "rc=$RC · $(grep -E 'UNSAFE KILLMODE' <<<"$OUTI" | head -1)"
+  rm -rf "$TIP/units"
+
   cp "$T4/svc.bak" "$T4/units/eldato-ai-drainer.service"
 else
   bad "installer missing at $INSTALLER"
 fi
+
+# ── (o1) A ROOT TICK MUST NOT ADOPT A NON-ROOT STATE DIR (agent-infra#4450) ──────────────────────
+# ⛔ THE MEASURED LEAK. `sudo bash install-drainer-timer.sh` rendered `User=root`, so every tick ran as
+# root with `AI=/home/cmux/orchestrator-ai`, and `mkdir -p "$AI/state"` created ROOT-owned
+# `wt-drainer-*` checkouts inside a directory owned by `cmux` — which the non-root drainer could then
+# neither read (`git status` → `dubious ownership`) nor delete. ~95 GB across the cells. The mismatch is
+# detectable BEFORE anything is created, which is the whole point of the guard sitting above `mkdir -p`:
+# a refusal that has already made a directory is a refusal that has already done the damage.
+echo "== root tick vs a non-root state dir (#4450) =="
+o_rg="$ROOT/o-rootg"; ai_rg="$ROOT/ai-rootg"
+mkdir -p "$o_rg/bg"
+OUTI="$(env O="$o_rg" AI="$ai_rg/deep/state" SEED_REPO="$SEED" SEED_REF="$SEED_REF" DRAINER_UID=0 \
+    DISPATCH="$DISPATCH" TARGET_LANES=1 bash "$DRAINER" 2>&1)"; RC=$?
+check "(o1) a uid-0 tick over a state dir its own user does not own is REFUSED (rc 1) and says so" \
+  '[ "$RC" -eq 1 ] && grep -q "REFUSING" <<<"$OUTI" && grep -q "not root-owned" <<<"$OUTI"' \
+  "rc=$RC · $(printf '%s' "$OUTI" | head -1)"
+check "(o1) …and it creates NOTHING: the refusal is above mkdir -p, so no root-owned tree exists to clean up" \
+  '[ ! -e "$ai_rg" ]' "state dir=$( [ -e "$ai_rg" ] && echo CREATED || echo absent )"
+check "(o1) …and the refusal goes to STDERR, never into the log inside the state dir it is refusing" \
+  '[ ! -e "$ai_rg/logs/ai-drainer.log" ]' "log=$( [ -e "$ai_rg/logs/ai-drainer.log" ] && echo present || echo absent )"
+OUTI="$(env O="$o_rg" AI="$ai_rg/state" SEED_REPO="$SEED" SEED_REF="$SEED_REF" DRAINER_UID=0 \
+    DRAINER_BOX_LIB=/nonexistent DISPATCH="$DISPATCH" TARGET_LANES=1 bash "$DRAINER" 2>&1)"; RC=$?
+check "(o1) an unreadable ownership question FAILS CLOSED (a missing box.sh is not a licence to install as root)" \
+  '[ "$RC" -eq 1 ] && grep -q "REFUSING" <<<"$OUTI" && grep -q "box_uid_owner" <<<"$OUTI"' \
+  "rc=$RC · $(printf '%s' "$OUTI" | head -1)"
+# ⛔ AND THE POSITIVE CONTROL: a NON-root tick is untouched by the guard. Without this, "the guard
+# refuses" and "the guard refuses everything" are indistinguishable.
+reset_run
+RUN_TARGET=1
+run_drainer_fg rgok
+check "(o1) …while the normal NON-root tick is unaffected (one lane still dispatched)" \
+  '[ "$LAST_RC" -eq 0 ] && [ "$(dispatched "$LAST_AI/logs/ai-drainer.log")" = 1 ]' \
+  "rc=$LAST_RC dispatched=$(dispatched "$LAST_AI/logs/ai-drainer.log")"
+reset_run
+
+# ── (o2) A FAILED DISPATCH LEAVES NO WORKTREE AND NO BRIEF BEHIND (agent-infra#4450) ─────────────
+# ⛔ THE PRE-SIDECAR WINDOW. The dispatch loop creates a worktree, hands it to `$DISPATCH`, and only THEN
+# writes the two sidecars. A failure in that window left a checkout with no sidecar — and a sidecarless
+# tree is UNKNOWN by design (#2800 ARM (i)), so the reaper leaves it for an operator: every refused
+# dispatch donated a permanent ~200 MB worktree plus an orphan brief. Nothing about it is ambiguous: this
+# tick made it, no lane ever ran in it.
+echo "== pre-sidecar rollback (#4450) =="
+printf '#!/usr/bin/env bash\nexit 1\n' >"$ROOT/refuse-dispatch.sh"
+chmod +x "$ROOT/refuse-dispatch.sh"
+reset_run
+RUN_TARGET=1 RUN_DISPATCH="$ROOT/refuse-dispatch.sh"
+run_drainer_fg rb
+check "(o2) a REFUSED dispatch removes the worktree it had already created" \
+  '[ "$LAST_RC" -ne 0 ] && [ -z "$(ls -d "$LAST_AI"/wt-drainer-* 2>/dev/null)" ]' \
+  "rc=$LAST_RC left=$(ls -d "$LAST_AI"/wt-drainer-* 2>/dev/null | tr '\n' ' ')"
+check "(o2) …and the per-lane brief written for it, so no orphan brief outlives the lane that never ran" \
+  '[ -z "$(ls "$LAST_AI"/state/drainer-brief-ai-drain-*.md 2>/dev/null)" ]' \
+  "briefs=$(ls "$LAST_AI"/state/drainer-brief-ai-drain-*.md 2>/dev/null | tr '\n' ' ')"
+check "(o2) …and it is NOT quarantined: a tree this tick made for a dispatch that never ran is not a hold" \
+  '! grep -q "HELD:" "$LAST_AI/logs/ai-drainer.log"' \
+  "$(grep -E 'HELD:|FAIL: dispatcher' "$LAST_AI/logs/ai-drainer.log" 2>/dev/null | tail -2 | tr '\n' ' ')"
+reset_run
+RUN_TARGET=1 FAKE_NO_PIDFILE=1
+run_drainer_fg rb2
+check "(o2) a dispatcher that returns 0 but records NO pid loses its worktree and brief too (the lane is untrackable)" \
+  '[ "$LAST_RC" -ne 0 ] && [ -z "$(ls -d "$LAST_AI"/wt-drainer-* 2>/dev/null)" ] && [ -z "$(ls "$LAST_AI"/state/drainer-brief-ai-drain-*.md 2>/dev/null)" ] && grep -q "cannot be counted or settled" "$LAST_AI/logs/ai-drainer.log"' \
+  "rc=$LAST_RC left=$(ls -d "$LAST_AI"/wt-drainer-* 2>/dev/null | tr '\n' ' ')"
+reset_run
+# ⛔ A REALISTIC PARTIAL `git worktree add`: a failing post-checkout hook makes git create the directory
+# and its `.git` link and THEN fail (measured: rc 1, `.git` present). That is the exact shape the old
+# gate quarantined for ever as `HELD: UNCOMMITTED WORK` — a tree with a `.git` that `git status` cannot
+# report on, produced by an `add` that never completed.
+PSEED="$ROOT/seed-partial"; mkdir -p "$PSEED"
+git -C "$PSEED" init -q >/dev/null 2>&1
+git -C "$PSEED" -c user.email=t@t -c user.name=t commit -q --allow-empty -m s >/dev/null 2>&1
+PREF="$(git -C "$PSEED" rev-parse HEAD)"
+printf '#!/bin/sh\nexit 1\n' >"$PSEED/.git/hooks/post-checkout"
+chmod +x "$PSEED/.git/hooks/post-checkout"
+reset_run
+RUN_TARGET=1 RUN_SEED_REPO="$PSEED" RUN_SEED_REF="$PREF"
+run_drainer_fg pa
+check "(o2) a PARTIAL worktree add (dir + .git, then a failed hook) is ROLLED BACK — not left as a permanent hold" \
+  '[ "$LAST_RC" -ne 0 ] && [ -z "$(ls -d "$LAST_AI"/wt-drainer-* 2>/dev/null)" ] && grep -q "cannot create a worktree" "$LAST_AI/logs/ai-drainer.log"' \
+  "rc=$LAST_RC left=$(ls -d "$LAST_AI"/wt-drainer-* 2>/dev/null | tr '\n' ' ')"
+check "(o2) …and it is NOT reported as HELD: UNCOMMITTED WORK (nothing ever ran in it, so nothing was measured)" \
+  '! grep -q "HELD:" "$LAST_AI/logs/ai-drainer.log"' \
+  "$(grep -E 'HELD:|cannot create a worktree' "$LAST_AI/logs/ai-drainer.log" 2>/dev/null | tail -2 | tr '\n' ' ')"
+# ⛔ …AND THE OTHER HALF OF THAT MODE, which is the dangerous direction. `partial-add` drops the
+# cleanliness question ONLY because the tree did not exist before the tick. The moment something DID run
+# in it — the dispatch-failure path — the FULL gate applies, and a tree with work in it is quarantined
+# rather than deleted, brief included (that brief says which slice window the salvage session should
+# work). A dispatcher that soils the checkout and then refuses is exactly that case, and it is
+# deterministic: the lane name carries the pid and the clock, so nothing here has to predict it.
+echo
+printf '#!/usr/bin/env bash\nprintf "half-done\\n" >"$2/WIP.md"\nexit 1\n' >"$ROOT/soiling-dispatch.sh"
+chmod +x "$ROOT/soiling-dispatch.sh"
+reset_run
+RUN_TARGET=1 RUN_DISPATCH="$ROOT/soiling-dispatch.sh"
+run_drainer_fg rb3
+check "(o2) a dispatch that FAILED after work appeared in the checkout is QUARANTINED, not deleted" \
+  '[ "$LAST_RC" -ne 0 ] && [ -n "$(ls -d "$LAST_AI"/wt-drainer-* 2>/dev/null)" ] && grep -q "HELD:" "$LAST_AI/logs/ai-drainer.log"' \
+  "rc=$LAST_RC tree=$(ls -d "$LAST_AI"/wt-drainer-* 2>/dev/null | tr '\n' ' ')"
+check "(o2) …and its per-lane BRIEF survives the rollback, because a HELD tree is one an operator must salvage" \
+  '[ -n "$(ls "$LAST_AI"/state/drainer-brief-ai-drain-*.md 2>/dev/null)" ]' \
+  "briefs=$(ls "$LAST_AI"/state/drainer-brief-ai-drain-*.md 2>/dev/null | tr '\n' ' ')"
+rm -rf "$LAST_AI"/wt-drainer-* "$LAST_AI"/state/drainer-brief-ai-drain-*.md 2>/dev/null
+reset_run
+
+# ── (o3) ORPHAN BRIEFS AND DANGLING SIDECARS ARE PRUNED; LIVE ONES ARE NOT (agent-infra#4450) ─────
+# ⛔ TWO POPULATIONS THE WORKTREE LOOP CAN NEVER REACH, because it is keyed on the TREE: a per-lane brief
+# whose lane is gone, and a `.lane-pid`/`.lane-held` whose tree is gone. Both accumulated one file per
+# lane per tick. The guard that must NOT be lost: a sidecar for a lane that might still be alive is not
+# litter, so `$O/bg/<name>.pid` alive (or a lane record) keeps it.
+echo "== orphan brief / dangling sidecar pruning (#4450) =="
+reset_run
+o_pr="$ROOT/o-pr"; ai_pr="$ROOT/ai-pr"; mkdir -p "$o_pr/bg" "$ai_pr/state/lanes"
+printf 'x\n' >"$ai_pr/state/drainer-brief-ai-drain-777777-01-1.md"
+printf '99999999' >"$ai_pr/wt-drainer-ai-drain-777777-01-1.lane-pid"
+printf 'gone\n' >"$ai_pr/wt-drainer-ai-drain-777777-01-2.lane-held"
+printf 'latest brief\n' >"$ai_pr/state/drainer-brief.md"
+bash "$ROOT/nonblocking-dispatch.sh" 60 0 /dev/null & LP_PID=$!
+echo "$LP_PID" >>"$ROOT/pids"
+printf '%s' "$LP_PID" >"$o_pr/bg/ai-drain-777777-01-3.pid"
+printf '%s' "$LP_PID" >"$ai_pr/wt-drainer-ai-drain-777777-01-3.lane-pid"
+printf 'x\n' >"$ai_pr/state/drainer-brief-ai-drain-777777-01-3.md"
+RUN_TARGET=0
+run_drainer_fg pr
+check "(o3) an ORPHAN per-lane brief (no tree, no record, no live pid) is pruned" \
+  '[ ! -e "$ai_pr/state/drainer-brief-ai-drain-777777-01-1.md" ]' \
+  "orphan=$( [ -e "$ai_pr/state/drainer-brief-ai-drain-777777-01-1.md" ] && echo present || echo gone )"
+check "(o3) …and so are the DANGLING sidecars, in both spellings" \
+  '[ ! -e "$ai_pr/wt-drainer-ai-drain-777777-01-1.lane-pid" ] && [ ! -e "$ai_pr/wt-drainer-ai-drain-777777-01-2.lane-held" ]' \
+  "pid=$( [ -e "$ai_pr/wt-drainer-ai-drain-777777-01-1.lane-pid" ] && echo present || echo gone ) held=$( [ -e "$ai_pr/wt-drainer-ai-drain-777777-01-2.lane-held" ] && echo present || echo gone )"
+check "(o3) …but a LIVE lane's sidecar AND brief both survive (a sidecar is not litter when its lane may still run)" \
+  '[ -f "$ai_pr/wt-drainer-ai-drain-777777-01-3.lane-pid" ] && [ -f "$ai_pr/state/drainer-brief-ai-drain-777777-01-3.md" ]' \
+  "sidecar=$( [ -f "$ai_pr/wt-drainer-ai-drain-777777-01-3.lane-pid" ] && echo kept || echo PRUNED ) brief=$( [ -f "$ai_pr/state/drainer-brief-ai-drain-777777-01-3.md" ] && echo kept || echo PRUNED )"
+check "(o3) …and \`drainer-brief.md\` — the LATEST brief an operator reads — is never touched" \
+  '[ -f "$ai_pr/state/drainer-brief.md" ]' "latest=$( [ -f "$ai_pr/state/drainer-brief.md" ] && echo kept || echo GONE )"
+check "(o3) …and the tick COUNTS what it removed under its own token, never as REAPED (no worktree was removed here)" \
+  'grep -q "PRUNED: 3 orphaned lane artifact" "$ai_pr/logs/ai-drainer.log" && ! grep -q "REAPED: " "$ai_pr/logs/ai-drainer.log"' \
+  "$(grep -oE 'PRUNED: [0-9]+|REAPED: [0-9]+' "$ai_pr/logs/ai-drainer.log" 2>/dev/null | tr '\n' ' ')"
+reset_run
+
+# ── (o4) AN UNREADABLE CHECKOUT SAYS *WHY* (agent-infra#4450) ───────────────────────────────────
+# ⛔ `git status`'s stderr was `/dev/null`, and the commonest why is NOT in the exit code: a root-owned
+# tree under a non-root user produces `fatal: detected dubious ownership in repository at …`, and a
+# vanished gitdir produces `fatal: not a git repository: …`. Both are rc 128 with entirely different
+# remedies, so `its state could not be read (git status rc=128)` was a hold nobody could act on — which
+# is how those root-owned trees survived while the log said only "unreadable".
+echo "== the unreadable-checkout diagnostic (#4450) =="
+reset_run
+o_se="$ROOT/o-se"; ai_se="$ROOT/ai-se"; mkdir -p "$o_se/bg" "$ai_se/state/lanes"
+wt_se="$ai_se/wt-drainer-ai-drain-666666-01-1"
+mkdir -p "$wt_se"
+printf 'gitdir: %s/does-not-exist\n' "$ai_se" >"$wt_se/.git"
+sleep 0 & DEAD_SE=$!; wait "$DEAD_SE" 2>/dev/null
+printf '%s' "$DEAD_SE" >"$wt_se.lane-pid"
+RUN_TARGET=0
+run_drainer_fg se
+check "(o4) the HELD line carries git's OWN words, so the operator knows which remedy applies" \
+  'grep -q "HELD:" "$LAST_AI/logs/ai-drainer.log" && grep -q "not a git repository" "$LAST_AI/logs/ai-drainer.log"' \
+  "$(grep -oE 'its state could not be read \([^)]*\)' "$LAST_AI/logs/ai-drainer.log" 2>/dev/null | head -1)"
+check "(o4) …and the summary stays ONE log line (CR/LF/TAB are flattened, so a TAB-delimited log stays parseable)" \
+  '[ "$(grep -c "HELD:" "$LAST_AI/logs/ai-drainer.log")" -eq 1 ] && [ "$(awk -F"\t" "NF>2" "$LAST_AI/logs/ai-drainer.log" | wc -l)" -eq 0 ]' \
+  "extra-field lines=$(awk -F'\t' 'NF>2' "$LAST_AI/logs/ai-drainer.log" 2>/dev/null | wc -l | tr -d ' ')"
+reset_run
 
 # ── the LAUNCHER's refusals (the silent-sharing failures, by name) ───────────────────────────
 echo "== multi-repo-controller refusals =="

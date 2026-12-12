@@ -56,8 +56,25 @@
 #                      it: vetting is irrelevant to a read and to a REMOVAL, the one path that must
 #                      always work.
 #   SYSTEMD_UNIT_DIR   install dir OVERRIDE (tests: a temp dir with SYSTEMCTL a fake)
+#   SYSTEM_UNIT_DIR    the SYSTEM target's unit dir  default: /etc/systemd/system
+#                      ⛔ SEPARATE FROM `SYSTEMD_UNIT_DIR` ON PURPOSE. `SYSTEMD_UNIT_DIR` is the OVERRIDE
+#                      seam: setting it forces `TARGET=override` and skips the sudo/manager path
+#                      entirely. `SYSTEM_UNIT_DIR` moves only the DIRECTORY the `TARGET=system` arm
+#                      writes into, so the privileged path stays exercised (agent-infra#4450).
 #   SYSTEMCTL          `systemctl` to call  default: user manager if it answers, else `sudo -n systemctl`
-#   SUDO               sudo probe           default: `sudo -n`
+#   SUDO               sudo probe           default: `sudo -n`; an EXPLICIT empty value (`SUDO=""`) means
+#                      "never escalate", which is what every hermetic test needs and what `${SUDO:-}`
+#                      could not express.
+#   BOX_LIB            `scripts/lib/box.sh` to source for `box_uid_owner`  default: resolved from the
+#                      checkout, then this script's directory, then the farmed copy. A PINNED value is
+#                      honoured verbatim and never replaced by another copy.
+#   INSTALLER_EUID     the uid this installer is considered to run as  default: `id -u` (a seam, so the
+#                      root-refusal path is exercisable without being root)
+#   DRAINER_ALLOW_ROOT set to `1` to permit a ROOT install (agent-infra#4450). It only ever permits an
+#                      install whose state dir, seed repo, `$O` and nearest existing state-dir ancestor
+#                      are ALL already owned by uid 0 — it can never turn a non-root-owned tree into an
+#                      acceptable one, because that is exactly the mismatch that created root-owned
+#                      worktrees a non-root tick could neither read nor delete.
 #
 # Exit codes: 0 ok · 1 failure (named) · 2 usage · 3 --status: installed unit carries a STALE
 #             `Environment=LANE_TIMEOUT` pin (re-run the installer on this cell to re-render it) ·
@@ -70,6 +87,19 @@
 #             BEHIND `Environment=`, or a SYSTEM unit the manager could not report (`systemctl cat` — the
 #             only source that merges every drop-in directory) — named as unknown rather than
 #             silently graded clean.
+#             6 --status: the unit's effective `User=` is UNSAFE for its target — `root`, an all-zero
+#             uid, an unresolvable value, or (on a system/override target) no usable `User=` at all,
+#             which systemd.exec(5) resolves to ROOT. The unit would run every lane as root and leak
+#             root-owned worktrees into a non-root state dir (agent-infra#4450).
+#             7 --status: the unit's effective `KillMode=` is not `process`. This unit is a `Type=oneshot`
+#             tick that backgrounds detached lanes and returns, so systemd's `control-group` default
+#             SIGTERMs every lane it dispatched the moment the tick exits (agent-infra#4454: lanes dying
+#             at exit 143 after 1–3 turns, 24/7).
+#   ⛔ PRECEDENCE, and it is published because an exit code only one eye can read is not a contract:
+#   `4` (not armed) / `5` (unreadable unit) are decided BEFORE grading and win outright; once the unit
+#   text is readable the order is **`6` (unsafe User=) > `7` (unsafe KillMode=) > `3`/`5`/`0` (cap)**, and
+#   ALL applicable warnings are printed before the function returns, so one run tells the operator every
+#   thing that is wrong rather than only the first.
 set -uo pipefail
 
 INFRA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -128,11 +158,50 @@ command -v unit_text_from_files >/dev/null 2>&1 \
 # read: the fallback is exactly the false clean this guard exists to remove.
 command -v unit_text_effective >/dev/null 2>&1 \
     || { printf 'install-drainer-timer: ERROR — %s did not define unit_text_effective\n' "$SYSTEMD_UNIT_PARSE_LIB" >&2; exit 1; }
+# ⛔ AND THE SCALAR READERS ARE FATAL (agent-infra#4450 + #4454). `effective_user`/`effective_killmode`
+# answer "what owner will this unit run as" and "will systemd kill every lane it spawned" — the two
+# questions this installer now REFUSES on. A farmed lib without them would make `render()` compare
+# against an empty string, which is not `ok:process`, so it would refuse every install for the wrong
+# reason; worse, a degraded `--status` that treated a missing reader as "nothing to grade" would report
+# a root-owned, control-group unit as clean — the false PASS both findings are made of.
+command -v effective_user >/dev/null 2>&1 \
+    || { printf 'install-drainer-timer: ERROR — %s did not define effective_user\n' "$SYSTEMD_UNIT_PARSE_LIB" >&2; exit 1; }
+command -v effective_killmode >/dev/null 2>&1 \
+    || { printf 'install-drainer-timer: ERROR — %s did not define effective_killmode\n' "$SYSTEMD_UNIT_PARSE_LIB" >&2; exit 1; }
 UNIT_SRC_SERVICE="eldato-ai-drainer.service"
 UNIT_SRC_TIMER="eldato-ai-drainer.timer"
 
 usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 err() { printf 'install-drainer-timer: ERROR — %s\n' "$*" >&2; return 1; }
+
+# _is_root_user_token <token> — 0 when this token NAMES ROOT, and only then.
+#   `root`        systemd accepts the user NAME as well as the uid (systemd.exec(5) `User=`)
+#   ``            an empty value resolves to root everywhere
+#   `0`, `00`, …  every all-zero digit string is uid 0; `12` is NOT, so the test is "no character other
+#                 than 0", never "is a number" — the obvious `case *[!0-9]*) return 1` would call
+#                 `User=0` safe and install a root unit, which is the exact defect (agent-infra#4450).
+_is_root_user_token() {
+    case "${1:-}" in
+        root | '') return 0 ;;
+        *[!0]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+# _as_unit_owner <cmd> [args…] — run the command as whoever may write the unit dir for THIS target.
+# ⛔ The installer used to call `mkdir -p`, `cp` and `rm -f` DIRECTLY on `$UNIT_DIR`, so on a real cell
+# (a system unit dir, a sudo-capable but non-root operator) the write failed with `Permission denied`
+# and the operator's remedy was `sudo bash install-drainer-timer.sh` — which then rendered
+# `User=root` (agent-infra#4450). Routing every privileged mutation through ONE helper is what makes the
+# "which commands escalate" question answerable in one place, and it is why `--install`/`--uninstall`
+# no longer disagree about it.
+_as_unit_owner() {
+    if [ "$TARGET" = "system" ] && [ -n "${SUDO:-}" ]; then
+        $SUDO "$@"
+    else
+        "$@"
+    fi
+}
 
 MODE=--install
 case "${1:-}" in
@@ -158,7 +227,15 @@ DRAINER_SEED_REPO="${DRAINER_SEED_REPO:-$HOME_DIR/agent-infra-main}"
 # named, not silent. Override `DRAINER_FLEET_REPO` when the seed checkout is not the fleet's channel.
 DRAINER_FLEET_REPO="${DRAINER_FLEET_REPO:-$DRAINER_SEED_REPO}"
 SYSTEMCTL="${SYSTEMCTL:-}"
-SUDO="${SUDO:-sudo -n}"
+# ⛔ `${SUDO+x}`, NOT `${SUDO:-}`. The `:-` form rewrites an EXPLICIT empty value to `sudo -n`, so a
+# hermetic test that says `SUDO=""` ("never escalate") silently gets a real sudo probe and the
+# `TARGET=system` branch runs commands the test never meant to run. `${SUDO+x}` distinguishes "unset"
+# (default it) from "set to the empty string" (honour it).
+if [ -z "${SUDO+x}" ]; then SUDO="sudo -n"; fi
+# ⛔ THE INSTALLER'S OWN IDENTITY IS A SEAM (agent-infra#4450). The root-refusal guard and `render()`'s
+# `User=` check both grade against it, so a test must be able to say "as if root" without being root —
+# and, more importantly, the two must read the SAME value or one can permit what the other refuses.
+INSTALLER_EUID="${INSTALLER_EUID:-$(id -u)}"
 
 # The script the unit execs. The repo copy is authoritative when it exists (this installer is run
 # from a checkout); a cell usually has only the farmed copy, which is what pi-bootstrap ships.
@@ -203,6 +280,84 @@ case "$MODE" in
             || { err "gate-policy.sh not found (looked in this checkout at $INFRA_ROOT/scripts/orchestrator-harness and under $HOME_DIR/.pi/agent/scripts) — cannot vet the unit's environment for a gate bypass, so it will not be installed unvetted. Point GP_GUARD at a gate-policy.sh copy."; exit 1; } ;;
 esac
 
+# ── root refusal (agent-infra#4450) ───────────────────────────────────────────────────────────────
+# ⛔ WHY A GUARD AND NOT A DOCUMENTATION NOTE. MEASURED: an operator hitting `Permission denied` on
+# `$UNIT_DIR` runs `sudo bash install-drainer-timer.sh`; the installer then rendered `User=root` from
+# `$(id -un)` straight into `/etc/systemd/system/eldato-ai-drainer.service`, and every tick after that
+# created ROOT-owned `wt-drainer-*` checkouts inside `/home/cmux/orchestrator-ai` that the non-root
+# drainer could neither `git status` (`dubious ownership`) nor delete — the ~95 GB leak on the cells.
+# So an install as root is refused unless the tree it will write into is ALREADY root-owned (a
+# genuinely root-owned host), and it is refused UNCONDITIONALLY when it is not — `DRAINER_ALLOW_ROOT=1`
+# cannot paper over an ownership mismatch, because the mismatch IS the defect.
+#
+# ⛔ PLACEMENT IS THE RULE, not a detail. It runs inside the render modes ONLY (`--install`,
+# `--dry-run`), strictly BEFORE `resolve_target` and before the `DRAINER_O` existence check:
+#   * `--status` must never be gated — refusing to REPORT a broken box is how the box stays broken;
+#   * `--uninstall` must never be gated — removal is the one path that must always work (#4002's rule).
+case "$MODE" in
+    --install | --dry-run)
+        # Resolve the shared box shim. A PINNED `BOX_LIB` is honoured verbatim (the seam), and the
+        # fallback loop runs only when it is empty — otherwise a pin to a fixture would be silently
+        # replaced by the checkout's copy and the arm would measure nothing it meant to.
+        if [ -z "${BOX_LIB:-}" ]; then
+            for _c in "$INFRA_ROOT/scripts/lib/box.sh" \
+                      "$(dirname "${BASH_SOURCE[0]}")/lib/box.sh" \
+                      "$HOME_DIR/.pi/agent/scripts/lib/box.sh"; do
+                [ -f "$_c" ] && { BOX_LIB="$_c"; break; }
+            done
+        fi
+        # ⛔ FAIL CLOSED. An ownership question that cannot be asked is not answered "probably root" —
+        # it is the same CANNOT-VERIFY class the drainer's worktree gate quarantines on.
+        if [ -z "${BOX_LIB:-}" ] || [ ! -f "$BOX_LIB" ]; then
+            err "BOX_LIB=$BOX_LIB does not exist (looked in this checkout, this script's directory and \$HOME/.pi/agent/scripts) — this installer cannot read a path's owner, so it cannot tell a legitimate root install from the ownership mismatch that leaks root-owned worktrees (agent-infra#4450). Point BOX_LIB at a box.sh copy."
+            exit 1
+        fi
+        # shellcheck source=scripts/lib/box.sh
+        . "$BOX_LIB"
+        if ! command -v box_uid_owner >/dev/null 2>&1; then
+            err "$BOX_LIB did not define box_uid_owner — without it this installer cannot grade ownership and will not install blind (agent-infra#4450). Point BOX_LIB at a current box.sh."
+            exit 1
+        fi
+        if [ "$INSTALLER_EUID" = "0" ]; then
+            _own_mismatch=""
+            # ⛔ THE STATE DIR ITSELF IS USUALLY MISSING ON A FIRST INSTALL, so "it does not exist" would
+            # grade nothing. The nearest EXISTING ANCESTOR is what a root `mkdir -p` would create the
+            # tree inside, so that is the directory whose owner decides whether the tree can ever be
+            # written — or deleted — by the non-root user the unit will run as.
+            _own_check() { # <path> — appends to _own_mismatch when it is not root-owned
+                local _p="$1" _u
+                _u="$(box_uid_owner "$_p" 2>/dev/null)" || _u=""
+                case "${_u:-}" in
+                    '' | *[!0-9]*) _own_mismatch="$_own_mismatch $_p(unreadable)" ;;
+                    0) ;;
+                    *) _own_mismatch="$_own_mismatch $_p(uid $_u)" ;;
+                esac
+            }
+            [ -e "$DRAINER_STATE" ] && _own_check "$DRAINER_STATE"
+            [ -e "$DRAINER_SEED_REPO" ] && _own_check "$DRAINER_SEED_REPO"
+            [ -e "$DRAINER_O" ] && _own_check "$DRAINER_O"
+            if [ ! -e "$DRAINER_STATE" ]; then
+                _anc="$DRAINER_STATE"; _prev=""
+                while [ -n "$_anc" ] && [ ! -e "$_anc" ] && [ "$_anc" != "$_prev" ]; do
+                    _prev="$_anc"; _anc="$(dirname "$_anc")"
+                done
+                if [ -z "$_anc" ] || [ ! -e "$_anc" ]; then
+                    err "REFUSING: no existing ancestor of DRAINER_STATE=$DRAINER_STATE could be found, so the ownership of the tree this unit would write into cannot be read — an unverifiable install as root is not a permitted one (agent-infra#4450)."
+                    exit 1
+                fi
+                _own_check "$_anc"
+            fi
+            if [ -n "$_own_mismatch" ]; then
+                err "REFUSING: this installer is running as uid 0 (INSTALLER_EUID=0) but these paths are NOT root-owned:$_own_mismatch. Installing as root would render User=root and hand every lane a root-owned worktree inside a non-root state dir that the non-root tick can neither read nor delete — the ~95 GB leak on the cells (agent-infra#4450). DRAINER_ALLOW_ROOT cannot override an OWNERSHIP MISMATCH: run this installer as the cell's own (non-root) user instead, e.g. without sudo."
+                exit 1
+            fi
+            if [ "${DRAINER_ALLOW_ROOT:-0}" != "1" ]; then
+                err "REFUSING: this installer is running as uid 0 and every path it would write into IS root-owned, so this looks like a genuinely root-owned host. That is still not the default: a root-owned dispatcher leaks root-owned lane worktrees that no other user can reap. Re-run as the non-root user the drainer should run as, or set DRAINER_ALLOW_ROOT=1 to accept a root-owned host deliberately (agent-infra#4450)."
+                exit 1
+            fi
+        fi ;;
+esac
+
 # ── which systemctl, and therefore which unit dir ─────────────────────────────────────────────
 # System unit first (the cell's normal shape), user unit when systemd's user manager answers but
 # there is no passwordless sudo. Anything else is a LOUD failure: a timer that was "installed" and
@@ -210,8 +365,12 @@ esac
 resolve_target() {
     if [ -n "${SYSTEMD_UNIT_DIR:-}" ]; then TARGET=override; UNIT_DIR="$SYSTEMD_UNIT_DIR"; SYSTEMCTL="${SYSTEMCTL:-systemctl}"; return 0; fi
     if command -v systemctl >/dev/null 2>&1; then
-        if $SUDO systemctl show-environment >/dev/null 2>&1; then
-            TARGET=system; UNIT_DIR=/etc/systemd/system; SYSTEMCTL="${SYSTEMCTL:-$SUDO systemctl}"; return 0
+        if ${SUDO:+$SUDO }systemctl show-environment >/dev/null 2>&1; then
+            # ⛔ `${SUDO:+\$SUDO }cmd` — never `"$SUDO cmd"`. An explicit `SUDO=""` (the seam that means
+            # "never escalate") must produce `systemctl …`, not `" systemctl …"` with a leading space,
+            # which is not a command and fails as "no usable scheduler" on exactly the hermetic path.
+            SYSTEM_UNIT_DIR="${SYSTEM_UNIT_DIR:-/etc/systemd/system}"
+            TARGET=system; UNIT_DIR="$SYSTEM_UNIT_DIR"; SYSTEMCTL="${SYSTEMCTL:-${SUDO:+$SUDO }systemctl}"; return 0
         fi
         if [ -n "$(systemctl --user show-environment 2>/dev/null)" ]; then
             TARGET=user; UNIT_DIR="$HOME_DIR/.config/systemd/user"; SYSTEMCTL="${SYSTEMCTL:-systemctl --user}"; return 0
@@ -223,7 +382,7 @@ resolve_target || {
     err "no usable scheduler: neither a passwordless-sudo system systemd nor a working user manager answered. The drainer will NOT run unattended — fix systemd (or grant passwordless sudo for systemctl) and re-run."
     exit 1
 }
-[ -n "${SYSTEMCTL:-}" ] || SYSTEMCTL="$([ "$TARGET" = system ] && printf 'sudo -n systemctl' || printf 'systemctl --user')"
+[ -n "${SYSTEMCTL:-}" ] || SYSTEMCTL="$([ "$TARGET" = system ] && printf '%s' "${SUDO:+$SUDO }systemctl" || printf 'systemctl --user')"
 
 # ⛔ THE LANE'S BOUND IS RENDERED FROM THE SEAM, NOT FROM A LOCAL LITERAL (agent-infra#2888 review,
 # P2 — verified). This used to render `${LANE_TIMEOUT:-3000}` at INSTALL time into an `Environment=` PIN,
@@ -299,8 +458,62 @@ render() { # <template> <dest>
     # but warned" state, because the flag is already live in a running unit by then.
     vet_unit "$tmp" "$1" || { rm -f "$tmp"; return 1; }
     case "$1" in
-        *.service) grep -q '^ExecStart=' "$tmp" \
-            || { rm -f "$tmp"; err "rendered service has no ExecStart — it would enable and do nothing"; return 1; } ;;
+        *.service)
+            # ⛔ THE RENDERED UNIT IS GRADED FOR THE TWO DIRECTIVES THAT DECIDE WHETHER THIS DISPATCHER
+            # IS SAFE AT ALL, ON THE BYTES THAT WOULD BE INSTALLED (agent-infra#4454 + #4450). Both are
+            # read from the SAME parser `--status` uses, so the verb that WRITES a unit and the verb that
+            # REPORTS one can never disagree about it (#1872's shape).
+            #
+            # KillMode=process — without it systemd's control-group default collects every lane the
+            # `Type=oneshot` tick backgrounded and SIGTERMs each one the instant the tick exits (exit 143,
+            # no `.rc`, 1–3 turns in, 24/7). The refusal text repeats the literal directive and both
+            # markers so `scripts/check-killmode-audit.sh`'s renderer arm audits THIS file.
+            # KILLMODE-PROCESS-JUSTIFIED(#4454): Type=oneshot tick backgrounds detached lanes via nonblocking-dispatch.sh and returns immediately; under control-group systemd SIGTERMs every spawned lane (exit 143) when the oneshot exits.
+            # KILLMODE-CONTAINMENT(#1142): detached lanes are owned by nonblocking-dispatch.sh (.rc/.end + LANE_TIMEOUT backstop), ai-drainer.sh (_settle_lanes/_reap_leftovers), and scripts/orphan-reap.py --pool pi.
+            local _svc_text="" _km="" _usr=""
+            _svc_text="$(unit_text_from_files "$tmp")"
+            _km="$(effective_killmode "$_svc_text")"
+            if [ "$_km" != "ok:process" ]; then
+                rm -f "$tmp"
+                err "the rendered service does not pin KillMode=process (read: '$_km') — refusing to install a unit that would have systemd SIGTERM every lane it dispatches. This is a Type=oneshot tick: it backgrounds detached lanes and returns, so under systemd's control-group default the whole cgroup is torn down when the tick exits and each lane dies at exit 143 after 1-3 turns (agent-infra#4454). The template must carry 'KILLMODE-PROCESS-JUSTIFIED(#4454): …', 'KILLMODE-CONTAINMENT(#1142): …' and the literal 'KillMode=process' line."
+                return 1
+            fi
+            if [ "$TARGET" != "user" ]; then
+                _usr="$(effective_user "$_svc_text")"
+                # An OPAQUE `User=` is refused on EVERY non-user target, including a deliberately
+                # root-owned host: this installer cannot name the owner it is installing, so it cannot
+                # claim the unit runs as anyone in particular (agent-infra#4450).
+                case "$_usr" in
+                    opaque:*)
+                        rm -f "$tmp"
+                        err "the rendered service's User= is '${_usr#opaque:}', a value this installer cannot resolve to an account — refusing to install a unit whose owner it cannot name (agent-infra#4450)."
+                        return 1 ;;
+                esac
+                # ⛔ AND UNLESS THIS IS A PROVEN ROOT-OWNED HOST, the owner must be a NAMED NON-ROOT
+                # account. The guard above already established that a root install is only reachable
+                # when every path is root-owned AND DRAINER_ALLOW_ROOT=1; anything else — including a
+                # non-root caller who sets DRAINER_ALLOW_ROOT=1 hoping to bypass the check — must still
+                # get a real, non-root `User=` line, because `User=root` or a MISSING `User=` (which
+                # systemd.exec(5) resolves to root) is the defect this whole issue is about.
+                if ! { [ "$INSTALLER_EUID" = "0" ] && [ "${DRAINER_ALLOW_ROOT:-0}" = "1" ]; }; then
+                    case "$_usr" in
+                        ok:*)
+                            if _is_root_user_token "${_usr#ok:}"; then
+                                rm -f "$tmp"
+                                err "the rendered service would run as ROOT (User=${_usr#ok:}) — refusing: every lane it dispatches would leave a root-owned worktree inside $DRAINER_STATE that the non-root tick can neither read nor delete (agent-infra#4450). Run this installer as the cell's own user so the template renders User=$(id -un)."
+                                return 1
+                            fi ;;
+                        *)
+                            # `unset` / `empty`: systemd.exec(5) — `User=` "Defaults to root". A unit with
+                            # no owner written into it is a root unit, whatever the operator intended.
+                            rm -f "$tmp"
+                            err "the rendered service carries NO usable User= (read: '$_usr'), and systemd.exec(5) resolves an absent owner to ROOT — refusing: relying on that default is how a non-root operator ends up with a root-owned dispatcher and root-owned lane worktrees (agent-infra#4450)."
+                            return 1 ;;
+                    esac
+                fi
+            fi
+            grep -q '^ExecStart=' "$tmp" \
+                || { rm -f "$tmp"; err "rendered service has no ExecStart — it would enable and do nothing"; return 1; } ;;
         *.timer)   grep -q '^\[Timer\]' "$tmp" \
             || { rm -f "$tmp"; err "rendered timer has no [Timer] section"; return 1; } ;;
     esac
@@ -379,6 +592,13 @@ say_status() {
         # guessing at its value. The unit is fed in first and its drop-ins after it, in systemd's own
         # order, so a drop-in's override is what this verb grades.
         local unit_text envmap unparsed installed want pin_unreadable=0 hazards
+        # ⛔ THREE GRADES, THREE CODES, ONE RETURN (agent-infra#4450 + #4454). Before this change each
+        # grading arm ended the function with its own `return`, so only the FIRST problem a unit had was
+        # ever reported and the exit code depended on the order the arms happened to be written in. A box
+        # with a stale cap AND `User=root` printed one line, and an operator who fixed the cap re-ran the
+        # verb to discover the second. Now every applicable warning is printed on one run and the code is
+        # decided by the published precedence `6 > 7 > 3/5/0`.
+        local cap_rc=0 user_rc=0 kill_rc=0
         # ⛔ ONE FILE AT A TIME, WITH A BOUNDARY BETWEEN THEM (round-3 verification, F5 — MEASURED rc 0).
         # This used to be a bare `cat` of the unit and then its drop-ins, which is not the text systemd
         # reads: the manager parses each file SEPARATELY and DROPS an assignment that appears before that
@@ -446,8 +666,8 @@ say_status() {
             printf '%s\n' "$hazards" | sed -n 's/^/        /p'
             printf '      A cap that cannot be certified is UNKNOWN, not healthy: re-render the pin in the unit with\n'
             printf '      this installer (no arguments), or move the variable it sets out of the environment.\n'
-            return 5
-        fi
+            cap_rc=5
+        else
         envmap="$(effective_env "$unit_text")"
         unparsed="$(printf '%s\n' "$envmap" | sed -n 's/^!unparseable://p')"
         case "$unparsed" in *LANE_TIMEOUT*) pin_unreadable=1 ;; esac
@@ -469,8 +689,8 @@ say_status() {
                 printf '      dispatches at is UNKNOWN, not healthy:\n'
                 printf '%s\n' "$unparsed" | sed -n 's/.*LANE_TIMEOUT.*/        Environment=\0/p'
                 printf '      Re-run this installer (no arguments) on this cell to re-render the pin.\n'
-                return 5
-            fi
+                cap_rc=5
+            else
             # ⛔ "NO PIN" IS NOT "CLEAN" (agent-infra#4034 review, P3). With no pin the unit dispatches at
             # the default COMPILED INTO THE SCRIPT ITS OWN `ExecStart=` NAMES — so a box whose `$O` tree
             # predates the seam keeps the OLD cap while the checkout, the docs and the suite all say the
@@ -522,19 +742,20 @@ say_status() {
                 printf '  ⚠️  STALE CAP: this no-pin unit runs a script whose own default is %s s, but the seam now says %s s —\n' "${stale%% *}" "$want"
                 printf '      the box keeps the old cap until this unit is re-rendered: re-run this installer\n'
                 printf '      (no arguments) on this cell.\n'
-                return 3
+                cap_rc=3
             elif [ -z "$execs" ]; then
                 printf '  LANE_TIMEOUT pin: (none — the unit carries no pin, and its ExecStart names no readable script, so the cap\n'
                 printf '      this box actually dispatches at is UNKNOWN; re-run this installer to pin it)\n'
-                return 5
+                cap_rc=5
             elif [ -n "$unknown" ]; then
                 printf '  LANE_TIMEOUT pin: (none — the unit carries no pin, and %s names no script this verb can read (an\n' "$unknown"
                 printf '      ExecStart that is not `bash <script>`, or one whose script is missing), so the cap this box\n'
                 printf '      dispatches at is UNKNOWN; re-run this installer to pin it)\n'
-                return 5
+                cap_rc=5
             else
                 printf '  LANE_TIMEOUT pin: (none — the unit carries no pin, and the %s s compiled into %s\n' "$fresh" "${exe}"
                 printf '      agrees with the %s s this checkout would render)\n' "$want"
+            fi
             fi ;;
         *[!0-9]*)
             # ⛔ THE SAME RULE FOR A VALUE THAT IS NOT A NUMBER OF SECONDS (re-review of #4065, finding 1).
@@ -543,18 +764,86 @@ say_status() {
             printf '  ⚠️  UNREADABLE PIN: this unit sets LANE_TIMEOUT to `%s`, which is not a number of seconds. The seam\n' "$installed"
             printf '      cannot compare against it, so the cap this box dispatches at is UNKNOWN, not healthy: re-run this\n'
             printf '      installer (no arguments) on this cell to re-render the pin.\n'
-            return 5 ;;
+            cap_rc=5 ;;
         *)
             printf '  LANE_TIMEOUT pin: %s s installed · %s s would be rendered now\n' "$installed" "$want"
             if [ "$installed" != "$want" ]; then
                 printf '  ⚠️  STALE PIN: this unit dispatches lanes at %s s, but the seam now says %s s — a rendered pin beats the\n' "$installed" "$want"
                 printf '      default, so this box keeps the old cap until the unit is re-rendered: re-run this installer\n'
                 printf '      (no arguments) on this cell.\n'
-                return 3
+                cap_rc=3
             fi ;;
         esac
+        fi
+        # ⛔ `User=` AND `KillMode=` ARE GRADED ON EVERY TARGET, ALWAYS — after the cap, so their warnings
+        # are printed in the same run (agent-infra#4450 + #4454). `--verbose`-free, unconditional: a verb
+        # whose exit code is a published contract must not have "the box ran every lane as root" behind a
+        # flag. Both are read from the SAME parser `render()` uses, so the write path and the read path
+        # cannot disagree about one unit.
+        local user_tok kill_tok
+        user_tok="$(effective_user "$unit_text")"
+        case "$TARGET" in
+            user)
+                # systemd REJECTS `User=` in a user unit, so its ABSENCE is the correct state here — this
+                # is the ONE target where `unset`/`empty` are not an owned-by-root finding.
+                case "$user_tok" in
+                    unset) printf '  User: (unset)\n' ;;
+                    empty) printf '  User: (empty)\n' ;;
+                    ok:*)
+                        if _is_root_user_token "${user_tok#ok:}"; then
+                            printf '  ⚠️  UNSAFE USER: this is a USER unit and it names User=%s — systemd rejects an owner on a user\n' "${user_tok#ok:}"
+                            printf '      unit, so the installed unit is not the unit systemd will load, and every lane still runs as\n'
+                            printf '      whoever owns the user manager (agent-infra#4450). Re-run this installer (no arguments).\n'
+                            user_rc=6
+                        else
+                            printf '  User: %s\n' "${user_tok#ok:}"
+                        fi ;;
+                    opaque:*)
+                        printf '  ⚠️  UNSAFE USER: the User= on this unit is `%s`, which this verb cannot resolve to an account — the\n' "${user_tok#opaque:}"
+                        printf '      owner every lane will run as is therefore UNKNOWN, not verified (agent-infra#4450).\n'
+                        user_rc=6 ;;
+                esac ;;
+            *)
+                # `system` AND `override`: an EXPLICIT, non-root owner is the only safe state. `unset` and
+                # `empty` are NOT "no opinion" — systemd.exec(5): "Defaults to root".
+                case "$user_tok" in
+                    ok:*)
+                        if _is_root_user_token "${user_tok#ok:}"; then
+                            printf '  ⚠️  UNSAFE USER: this unit runs as User=%s — every lane it dispatches leaves a root-owned\n' "${user_tok#ok:}"
+                            printf '      worktree inside %s that the owner of the state dir can neither read nor delete (the ~95 GB\n' "$DRAINER_STATE"
+                            printf '      leak on the cells, agent-infra#4450). Re-run this installer as the user of the cell.\n'
+                            user_rc=6
+                        else
+                            printf '  User: %s\n' "${user_tok#ok:}"
+                        fi ;;
+                    unset|empty)
+                        printf '  ⚠️  UNSAFE USER: this unit carries NO usable User= (read: %s), and systemd.exec(5) resolves an\n' "$user_tok"
+                        printf '      absent owner to ROOT on a system unit — so this box runs every lane as root and leaks\n'
+                        printf '      root-owned worktrees into %s (agent-infra#4450). Re-run this installer (no arguments).\n' "$DRAINER_STATE"
+                        user_rc=6 ;;
+                    opaque:*)
+                        printf '  ⚠️  UNSAFE USER: the User= on this unit is `%s`, which this verb cannot resolve to an account — the\n' "${user_tok#opaque:}"
+                        printf '      owner every lane will run as is therefore UNKNOWN, not verified (agent-infra#4450).\n'
+                        user_rc=6 ;;
+                esac ;;
+        esac
+        kill_tok="$(effective_killmode "$unit_text")"
+        case "$kill_tok" in
+            ok:process) printf '  KillMode: process\n' ;;
+            *)
+                printf '  ⚠️  UNSAFE KILLMODE: the effective KillMode= on this unit is `%s`, not process — it is a Type=oneshot tick\n' "$kill_tok"
+                printf '      that backgrounds detached lanes and returns, so the control-group default tears the whole\n'
+                printf '      cgroup down when the tick exits and SIGTERMs every lane it dispatched: lanes die at exit 143 after\n'
+                printf '      1-3 turns, 24/7 (agent-infra#4454). Re-run this installer (no arguments) on this cell.\n'
+                kill_rc=7 ;;
+        esac
     fi
-    return 0
+    # ⛔ THE PUBLISHED PRECEDENCE: `6` (unsafe User=) > `7` (unsafe KillMode=) > `3`/`5`/`0` (cap).
+    # Ownership first because it is the one defect that is not fixable by re-rendering a pin — a
+    # root-owned dispatcher keeps producing worktrees nobody else can reap.
+    if [ "$user_rc" -ne 0 ]; then return "$user_rc"; fi
+    if [ "$kill_rc" -ne 0 ]; then return "$kill_rc"; fi
+    return "$cap_rc"
 }
 
 case "$MODE" in
@@ -565,11 +854,20 @@ case "$MODE" in
         $SYSTEMCTL disable --now "$UNIT_SRC_TIMER" >/dev/null 2>&1 || true
         # ⛔ A REMOVAL THAT DID NOT HAPPEN IS NOT AN UNINSTALL. `rm -f` returning non-zero printed the
         # error and then announced "nothing dispatches from this cell any more", exit 0 — so an
-        # operator could believe a still-armed 20-minute dispatcher was gone.
-        rm -f "$UNIT_DIR/$UNIT_SRC_TIMER" "$UNIT_DIR/$UNIT_SRC_SERVICE" \
+        # operator could believe a still-armed 20-minute dispatcher was gone. It is routed through
+        # `_as_unit_owner` for the mirror reason of the install path: removal from a system unit dir
+        # needs the same escalation the write did, and the ONE helper is what keeps the two answers
+        # identical (agent-infra#4450).
+        _as_unit_owner rm -f "$UNIT_DIR/$UNIT_SRC_TIMER" "$UNIT_DIR/$UNIT_SRC_SERVICE" \
             || { err "cannot remove the units from $UNIT_DIR — the timer is STILL ARMED"; exit 1; }
+        # ⛔ BOTH FILES, NOT JUST THE TIMER. The `--status` contract proves the SERVICE is what dispatches
+        # (the timer only fires it), so a removal that left the service on disk left the dispatcher
+        # ARMABLE — `systemctl start eldato-ai-drainer.service` would still run it — while this verb
+        # reported the cell clean.
         [ ! -f "$UNIT_DIR/$UNIT_SRC_TIMER" ] \
             || { err "$UNIT_DIR/$UNIT_SRC_TIMER still exists after removal — it is STILL ARMED"; exit 1; }
+        [ ! -f "$UNIT_DIR/$UNIT_SRC_SERVICE" ] \
+            || { err "$UNIT_DIR/$UNIT_SRC_SERVICE still exists after removal — it is STILL ARMED"; exit 1; }
         $SYSTEMCTL daemon-reload >/dev/null 2>&1 || true
         printf 'drainer timer removed — nothing dispatches from this cell any more\n'
         exit 0 ;;
@@ -633,16 +931,21 @@ fi
 # would fail closed on an unwritable log dir.
 mkdir -p "$DRAINER_STATE/logs" 2>/dev/null || { rm -rf "$tmpd"; err "cannot create $DRAINER_STATE/logs"; exit 1; }
 [ -w "$DRAINER_STATE" ] || { rm -rf "$tmpd"; err "state dir $DRAINER_STATE is not writable by $(id -un)"; exit 1; }
+# ⛔ EVERY PRIVILEGED MUTATION GOES THROUGH `_as_unit_owner` (agent-infra#4450). These three calls used
+# to run unescalated, so on a real cell `mkdir -p /etc/systemd/system` FAILED with `Permission denied` and
+# the documented remedy became `sudo bash install-drainer-timer.sh` — which rendered `User=root`. And
+# `cp` is replaced by `install -m 0644`: a plain `cp` inherits the umask and preserves a group from the
+# temp file, so a unit could land not-readable by systemd, while `install` states the mode outright.
 # ⛔ A USER UNIT WITH A `User=` LINE IS REJECTED BY systemd, and a user unit whose manager STOPS when
 # the last session ends fires only while an ssh session is open — an installed timer that schedules
 # nothing, the false PASS this installer refuses for the system target. The sibling installer carries
 # the same guard for the same reason; both must refuse rather than report green.
-mkdir -p "$UNIT_DIR" 2>/dev/null || { rm -rf "$tmpd"; err "cannot create $UNIT_DIR (a system target needs sudo; a user target needs a home dir)"; exit 1; }
+_as_unit_owner mkdir -p "$UNIT_DIR" 2>/dev/null || { rm -rf "$tmpd"; err "cannot create $UNIT_DIR (a system target needs sudo; a user target needs a home dir)"; exit 1; }
 for u in "$UNIT_SRC_SERVICE" "$UNIT_SRC_TIMER"; do
     if [ -f "$UNIT_DIR/$u" ] && cmp -s "$UNIT_DIR/$u" "$tmpd/$u"; then
         printf '  %s: unchanged\n' "$u"
     else
-        cp "$tmpd/$u" "$UNIT_DIR/$u" || { rm -rf "$tmpd"; err "cannot write $UNIT_DIR/$u"; exit 1; }
+        _as_unit_owner install -m 0644 "$tmpd/$u" "$UNIT_DIR/$u" || { rm -rf "$tmpd"; err "cannot write $UNIT_DIR/$u"; exit 1; }
         printf '  %s: written\n' "$u"
     fi
 done

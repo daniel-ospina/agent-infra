@@ -80,11 +80,22 @@ descendants are meant to die with it.
 ## `KillMode=process` — audited, not banned
 
 `KillMode=process` is systemd's documented anti-pattern (`control-group` is the default *because* it
-collects the whole cgroup, and cgroup membership survives `setsid`). Three shipped units nevertheless
+collects the whole cgroup, and cgroup membership survives `setsid`). Four shipped units nevertheless
 set it, and each does so for a **recorded** reason (#2402: the unit's cgroup holds the *shared* tmux
 server, so a cgroup teardown would kill every lane on the box; #2716: the unit backgrounds workers and
-returns, so a cgroup teardown would kill the work it just dispatched). Reversing either is a **reopen**
-on its issue, never a tidy-up.
+returns, so a cgroup teardown would kill the work it just dispatched; #4454: `eldato-ai-drainer.service`
+is a `Type=oneshot` tick whose `ai-drainer.sh` backgrounds detached lanes through
+`nonblocking-dispatch.sh` and RETURNS, so `control-group` SIGTERMed every lane it had just dispatched —
+measured live as lanes vanishing with `exit 143` and no `.rc` after 1–3 model turns, 24 hours a day, on
+all five cells). Reversing any of them is a **reopen** on its issue, never a tidy-up.
+
+⛔ `#4454` ALSO SHOWED THE AUDIT'S OWN BLIND SPOT, WHICH IS WHY THE INSTALLER IS NOW IN IT. The unit
+existed and passed because it carried **no** `KillMode=` at all — "absence is the correct state" is
+true for a `Type=simple` unit and false for a oneshot that backgrounds its work — and
+`pr-repair-loop.test.sh`'s harness-wide guard missed it too, because that guard keyed on the
+DISPATCHER's filename (`nonblocking-dispatch.sh`) rather than on the tick that calls it. So:
+`install-drainer-timer.sh` now REFUSES to render a unit whose effective `KillMode=` is not `process`,
+and it is audited by this script as a renderer in its own right.
 
 What was missing on all three is the other half: `process` leaves the unit's cgroup accumulating every
 worker it ever detached, and nothing in systemd will ever collect them. So every `process` unit must now

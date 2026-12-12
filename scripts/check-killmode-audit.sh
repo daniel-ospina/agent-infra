@@ -16,8 +16,10 @@
 # belonged to anything.
 #
 # ── WHAT THIS SCRIPT DECIDES, AND WHAT IT DELIBERATELY DOES NOT ─────────────────────────────────
-# It does NOT say "every `process` is wrong". THREE shipped units use it deliberately and their
-# reasons are recorded decisions (#2402, #2716): a supervisor that backgrounds detached workers, or
+# It does NOT say "every `process` is wrong". FOUR shipped units use it deliberately and their
+# reasons are recorded decisions (#2402, #2716, and #4454 — `eldato-ai-drainer.service`, a `Type=oneshot`
+# tick that backgrounds detached lanes and returns, so the `control-group` default SIGTERMs every lane it
+# dispatched the instant the tick exits): a supervisor that backgrounds detached workers, or
 # that owns the SHARED tmux server, would have its own work SIGKILLed by a cgroup teardown. Reversing
 # those is a REOPEN, argued on their issues — never a tidy-up here.
 #
@@ -182,7 +184,13 @@ done
 # the same two-marker rule; the marker is read from the SAME heuristic (near the directive) because
 # the renderer is one file, not one unit.
 printf '\n── renderers that emit a unit ──\n'
-for r in "$ROOT/scripts/install-controller-service.sh" "$ROOT/scripts/install-repair-service.sh"; do
+# ⛔ A RENDERER IS AUDITED BY THE SAME RULE, and the population is explicit rather than globbed: these
+# are the scripts that either emit a unit or REFUSE on one. `install-drainer-timer.sh` is here because
+# #4454 is the case the template audit alone could not have prevented — the template is only half of a
+# `Type=oneshot` dispatcher's contract, and the installer that WRITES it now refuses a unit whose
+# effective `KillMode=` is not `process`, so its own refusal text has to carry the markers too.
+for r in "$ROOT/scripts/install-controller-service.sh" "$ROOT/scripts/install-repair-service.sh" \
+         "$ROOT/scripts/orchestrator-harness/install-drainer-timer.sh"; do
     [ -f "$r" ] || continue
     rn="$(basename "$r")"
     if grep -qE 'KillMode[[:space:]]*=[[:space:]]*process' "$r" 2>/dev/null; then

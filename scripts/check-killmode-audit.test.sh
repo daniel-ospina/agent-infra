@@ -87,6 +87,17 @@ ck "$(has "$OUT" 'eldato-orchestrator.service: KillMode=process JUSTIFIED + CONT
    "…--verbose names each justified unit"
 ck "$(has "$OUT" 'KILLMODE-PROCESS-JUSTIFIED(#2402)' && echo 0 || echo 1)" \
    "…and prints the marker lines, so the recorded reason is readable without opening the template"
+# ⛔ THE #4454 UNIT IS THE ONE THIS AUDIT COULD NOT SEE, so its presence is asserted BY NAME rather than
+# trusted to a population count. `eldato-ai-drainer.service` is `Type=oneshot` and backgrounds detached
+# lanes: without `KillMode=process` systemd collects them the moment the tick exits, and every lane died
+# at exit 143 after 1-3 turns, 24/7. A count-based assertion (`13 units`) would have stayed green through
+# exactly this defect — the unit existed and passed the audit because it carried NO directive at all.
+ck "$(has "$OUT" 'eldato-ai-drainer.service: KillMode=process JUSTIFIED + CONTAINED' && echo 0 || echo 1)" \
+   "…and the #4454 drainer tick is audited BY NAME (a population count would not have caught it)"
+# …and the INSTALLER that renders the unit is in the renderer arm, for the same reason one layer over:
+# the template is only half of the contract, and the refusal path that guards it must carry the markers.
+ck "$(has "$OUT" 'install-drainer-timer.sh: renders KillMode=process — JUSTIFIED + CONTAINED' && echo 0 || echo 1)" \
+   "…and the installer that renders that unit is audited as a renderer (its refusal carries both markers)"
 
 printf '\n── arm 1: a unit with no KillMode= (the DEFAULT, control-group) ──\n'
 R="$T/a1"; mkroot "$R"; unit "$R" a.service "Restart=always"
