@@ -208,6 +208,27 @@ mk live/s10-sedcai-dq-esc-cmdsub.sh '#!/usr/bin/env bash' \
   'sed "1c\\$(echo hi)" f.txt' \
   'sed $'\''1a\\\nok\n2c\\bad'\'' f.txt' \
   'sed '\''\%^/usr/local%c\foo'\'' f.txt'
+mk live/s11-sedcai-expansions.sh '#!/usr/bin/env bash' \
+  'sed -i.${BAK} -e '\''/^BEGIN/,/^END/c\[REDACTED]'\'' f.txt' \
+  'sed ${SED_FLAGS} -e '\''/x/c\foo'\'' f.txt' \
+  'sed ${SED_FLAGS} \' \
+  '  -e '\''/x/c\foo'\'' f.txt' \
+  'sed $(printf '\''%s'\'' -E) -e '\''/x/c\foo'\'' f.txt' \
+  'LC_ALL=${LOC} sed '\''/x/c\foo'\'' f.txt'
+mk live/s12-sedcai-concat.sh '#!/usr/bin/env bash' \
+  'sed '\''1c\'\''"$var" f.txt' \
+  'sed '\''1c\'\''foo f.txt' \
+  'sed -e'\''1c\foo'\'' f.txt' \
+  'sed -E \' \
+  '  -e '\''1c'\'''\''\foo'\'' f.txt'
+mk live/s13-sedcai-wrappers.sh '#!/usr/bin/env bash' \
+  'env -i sed '\''/x/c\foo'\'' f.txt' \
+  'sudo -u root sed '\''/x/c\foo'\'' f.txt' \
+  'nice -n 5 sed '\''/x/c\foo'\'' f.txt' \
+  'command -- sed '\''/x/c\foo'\'' f.txt' \
+  'find . -exec sed '\''/x/c\foo'\'' {} +' \
+  'eval sed '\''/x/c\foo'\'' f.txt' \
+  'xargs -n1 sed '\''/x/c\foo'\'''
 # a heredoc whose marker never appears again: the file ends INSIDE the body, which must be REPORTED
 # (the reader that swallowed the rest of a file silently was cycle-1 P1; this asserts the rule fires)
 mk live/r-heredoc.sh    '#!/usr/bin/env bash' "cat <<'DOC' > notes.txt" 'echo hi'
@@ -248,7 +269,10 @@ for triple in \
   "live/s7-sedcai-nested-sub.sh 3" \
   "live/s8-sedcai-cc-bs.sh 2" \
   "live/s9-sedcai-ml-quote.sh 3" \
-  "live/s10-sedcai-dq-esc-cmdsub.sh 5"
+  "live/s10-sedcai-dq-esc-cmdsub.sh 5" \
+  "live/s11-sedcai-expansions.sh 5" \
+  "live/s12-sedcai-concat.sh 4" \
+  "live/s13-sedcai-wrappers.sh 7"
 do
   set -- $triple
   flags_count "sed-cai-inline" "$1" "$2" "$A" \
@@ -283,6 +307,12 @@ mk2 guarded/11-sedcai-dq-custom-cmt.sh '#!/usr/bin/env bash' \
   'sed $'\''1a\\\nline1\\\n2c\\notacmd\n3d'\'' f.txt' \
   'sed '\''\%foo;c\bar%d'\'' f.txt' \
   'sed -e '\''# note; c\foo'\'' -e '\''s/a/b/'\'' f.txt'
+mk2 guarded/12-sedcai-exp-concat-safe.sh '#!/usr/bin/env bash' \
+  'echo ${prefix} sed '\''/x/c\foo'\''' \
+  'echo $(date +%s) sed '\''/x/c\foo'\''' \
+  'sed '\''1c\'\''$'\''\n'\''"$var" f.txt' \
+  'sed '\''s/a/b/'\'' dir/a\ file.txt' \
+  'echo env sed '\''/x/c\foo'\'''
 
 for pair in \
   "cpu-count-single-mechanism guarded/1-chain.sh" \
@@ -295,7 +325,8 @@ for pair in \
   "sed-cai-inline guarded/8-sedcai-after-sep.sh" \
   "sed-cai-inline guarded/9-sedcai-in-sub.sh" \
   "sed-cai-inline guarded/10-sedcai-ansic-posix.sh" \
-  "sed-cai-inline guarded/11-sedcai-dq-custom-cmt.sh"
+  "sed-cai-inline guarded/11-sedcai-dq-custom-cmt.sh" \
+  "sed-cai-inline guarded/12-sedcai-exp-concat-safe.sh"
 do
   set -- $pair
   not_flags "$1" "$G" && ok "B: guarded use NOT flagged — $1 in $2" || bad "B: FALSE POSITIVE — $1 flagged on the guarded form in $2"

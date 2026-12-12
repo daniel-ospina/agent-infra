@@ -1420,7 +1420,7 @@ heredoc == "" && HDU == 0 && ST == "" && /^# *portability:/ {
   # stopped guarding and portable code reded (measured; pinned by arm B8 in the suite). The window IS
   # `hist`, so the write position decides it — and because the fast path and `--no-trigger-prefilter`
   # both carried the same shift, the F10 equivalence comparison could never see it.
-  if (pfast + 0 != 0 && raw !~ TRIG) {
+  if (pfast + 0 != 0 && _sed_hits == 0 && raw !~ TRIG) {
     p = (FNR - 1) % 8
     hist[p] = code
     next
@@ -1720,8 +1720,14 @@ function raw_ends_bs(raw,   i, nbs) {
   while (i >= 1 && substr(raw, i, 1) == "\\") { nbs++; i-- }
   return (nbs % 2 == 1)
 }
-function is_sed_prefix(tok) {
-  return (tok == "env" || tok == "command" || tok == "time" || tok == "nice" || tok == "sudo" || tok == "nohup" || tok == "exec" || tok == "if" || tok == "then" || tok == "elif" || tok == "else" || tok == "do" || tok == "while" || tok == "until" || tok == "!" || tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/)
+function is_sed_ctl(tok) {
+  return (tok == "if" || tok == "then" || tok == "elif" || tok == "else" || tok == "do" || tok == "while" || tok == "until" || tok == "!" || tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/)
+}
+function is_sed_wrapper(tok) {
+  return (tok == "env" || tok == "sudo" || tok == "command" || tok == "nohup" || tok == "xargs" || tok == "time" || tok == "exec" || tok == "eval" || tok == "nice" || tok == "ionice" || tok == "flock" || tok == "doas" || tok == "chronic" || tok == "stdbuf" || tok == "busybox")
+}
+function is_find_exec(tok) {
+  return (tok == "-exec" || tok == "-execdir" || tok == "-ok" || tok == "-okdir")
 }
 function is_sed_cmd(tok) {
   return (tok == "sed" || tok ~ /\/sed$/)
@@ -1911,12 +1917,79 @@ function sed_extract_cmdsub(line, i, n,   depth, sub_s, sc, inner) {
   SED_NEXT_I = i
   return sub_s
 }
-function sed_cai_scan(line, start_in_sed, start_st, start_ac,   n, i, ch, in_sed, at_cmd, word_is_asg, tok, hits, span, sc, nxt, sub_s, saved_eol) {
+function sed_skip_param(line, i, n,   depth, sc, hits, sub_s, saved_eol) {
+  # i points right after dollar-open-brace; skips balanced expansion, scans nested $(...),
+  # sets SED_NEXT_I past matching close-brace, and returns hits found inside nested $(...).
+  depth = 1; hits = 0
+  while (i <= n && depth > 0) {
+    sc = substr(line, i, 1)
+    if (sc == "\\" && i < n) { i += 2; continue }
+    if (sc == "$" && i < n && substr(line, i + 1, 1) == SQ) {
+      i += 2
+      while (i <= n) {
+        sc = substr(line, i, 1)
+        if (sc == "\\" && i < n) { i += 2; continue }
+        i++
+        if (sc == SQ) break
+      }
+      continue
+    }
+    if (sc == SQ) {
+      i++
+      while (i <= n) {
+        sc = substr(line, i, 1)
+        if (sc == "$" && i < n && substr(line, i + 1, 1) == "(") {
+          sub_s = sed_extract_cmdsub(line, i + 2, n)
+          i = SED_NEXT_I
+          saved_eol = SED_ENDS_AT_EOL
+          hits += sed_cai_scan(sub_s, 0, "", 0)
+          SED_ENDS_AT_EOL = saved_eol
+          continue
+        }
+        i++
+        if (sc == SQ) break
+      }
+      continue
+    }
+    if (sc == "\"") {
+      i++
+      while (i <= n) {
+        sc = substr(line, i, 1)
+        if (sc == "\\" && i < n) { i += 2; continue }
+        if (sc == "$" && i < n && substr(line, i + 1, 1) == "(") {
+          sub_s = sed_extract_cmdsub(line, i + 2, n)
+          i = SED_NEXT_I
+          saved_eol = SED_ENDS_AT_EOL
+          hits += sed_cai_scan(sub_s, 0, "", 0)
+          SED_ENDS_AT_EOL = saved_eol
+          continue
+        }
+        i++
+        if (sc == "\"") break
+      }
+      continue
+    }
+    if (sc == "$" && i < n && substr(line, i + 1, 1) == "(") {
+      sub_s = sed_extract_cmdsub(line, i + 2, n)
+      i = SED_NEXT_I
+      saved_eol = SED_ENDS_AT_EOL
+      hits += sed_cai_scan(sub_s, 0, "", 0)
+      SED_ENDS_AT_EOL = saved_eol
+      continue
+    }
+    if (sc == "{") depth++
+    else if (sc == "}") { depth--; if (depth == 0) { i++; break } }
+    i++
+  }
+  SED_NEXT_I = i
+  return hits
+}
+function sed_cai_scan(line, start_in_sed, start_st, start_ac,   n, i, ch, in_sed, at_cmd, in_wrap, word_is_asg, tok, sed_arg, sed_arg_has_q, hits, span, sc, nxt, sub_s, saved_eol) {
   n = length(line); i = 1
   in_sed = start_in_sed ? 1 : 0
   at_cmd = start_in_sed ? 0 : 1
-  word_is_asg = 0
-  tok = ""; hits = 0
+  in_wrap = 0; word_is_asg = 0
+  tok = ""; sed_arg = ""; sed_arg_has_q = 0; hits = 0
   # If a multi-line quote opened on a previous line, consume its closing tail first so
   # its closing delimiter does not invert quote parity for commands later on this line.
   if (start_st == "S") {
@@ -1946,19 +2019,72 @@ function sed_cai_scan(line, start_in_sed, start_st, start_ac,   n, i, ch, in_sed
   }
   while (i <= n) {
     ch = substr(line, i, 1)
-    if (ch ~ /[|&;(){}`]/) {
+    # Handle unquoted $(...) and ${...} BEFORE separator check so their parens/braces do not
+    # reset in_sed or fabricate command-position after an expansion.
+    if (ch == "$" && i < n && substr(line, i + 1, 1) == "(") {
       if (tok != "") {
-        if (at_cmd && !word_is_asg && is_sed_cmd(tok)) in_sed = 1
+        if (at_cmd && !word_is_asg) {
+          if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { word_is_asg = 1 }
+          else if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0; in_wrap = 0 }
+          else if (is_sed_wrapper(tok)) { in_wrap = 1; at_cmd = 0 }
+          else if (!is_sed_ctl(tok)) { at_cmd = 0 }
+        }
         tok = ""
       }
-      in_sed = 0; at_cmd = 1; word_is_asg = 0; i++
+      if (in_sed && !sed_arg_has_q && (sed_arg == "-e" || sed_arg == "--expression=")) sed_arg = ""
+      sub_s = sed_extract_cmdsub(line, i + 2, n)
+      i = SED_NEXT_I
+      saved_eol = SED_ENDS_AT_EOL
+      hits += sed_cai_scan(sub_s, 0, "", 0)
+      SED_ENDS_AT_EOL = saved_eol
+      if (in_sed) { sed_arg = sed_arg "\001"; sed_arg_has_q = 1 }
+      if (!word_is_asg) at_cmd = 0
+      continue
+    }
+    if (ch == "$" && i < n && substr(line, i + 1, 1) == "{") {
+      if (tok != "") {
+        if (at_cmd && !word_is_asg) {
+          if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { word_is_asg = 1 }
+          else if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0; in_wrap = 0 }
+          else if (is_sed_wrapper(tok)) { in_wrap = 1; at_cmd = 0 }
+          else if (!is_sed_ctl(tok)) { at_cmd = 0 }
+        }
+        tok = ""
+      }
+      if (in_sed && !sed_arg_has_q && (sed_arg == "-e" || sed_arg == "--expression=")) sed_arg = ""
+      saved_eol = SED_ENDS_AT_EOL
+      hits += sed_skip_param(line, i + 2, n)
+      i = SED_NEXT_I
+      SED_ENDS_AT_EOL = saved_eol
+      if (in_sed) { sed_arg = sed_arg "\001"; sed_arg_has_q = 1 }
+      if (!word_is_asg) at_cmd = 0
+      continue
+    }
+    if (ch ~ /[|&;(){}`]/) {
+      if (in_sed && sed_arg != "" && sed_span_has_inline_cai(sed_arg)) hits++
+      sed_arg = ""; sed_arg_has_q = 0
+      if (tok != "") {
+        if ((at_cmd || in_wrap) && !word_is_asg && is_sed_cmd(tok)) in_sed = 1
+        tok = ""
+      }
+      in_sed = 0; at_cmd = 1; in_wrap = 0; word_is_asg = 0; i++
       continue
     }
     if (ch ~ /[ \t]/) {
+      if (in_sed && sed_arg != "") {
+        if (sed_span_has_inline_cai(sed_arg)) hits++
+        sed_arg = ""; sed_arg_has_q = 0
+      }
       if (tok != "" || word_is_asg) {
-        if (at_cmd && !word_is_asg) {
-          if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0 }
-          else if (!is_sed_prefix(tok)) { at_cmd = 0 }
+        if (!in_sed) {
+          if (is_find_exec(tok)) { in_wrap = 1; at_cmd = 0 }
+          else if (in_wrap) {
+            if (is_sed_cmd(tok)) { in_sed = 1; in_wrap = 0; at_cmd = 0 }
+          } else if (at_cmd && !word_is_asg) {
+            if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0 }
+            else if (is_sed_wrapper(tok)) { in_wrap = 1; at_cmd = 0 }
+            else if (!is_sed_ctl(tok)) { at_cmd = 0 }
+          }
         }
         tok = ""; word_is_asg = 0
       }
@@ -1968,14 +2094,16 @@ function sed_cai_scan(line, start_in_sed, start_st, start_ac,   n, i, ch, in_sed
       if (tok != "") {
         if (at_cmd && !word_is_asg) {
           if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { word_is_asg = 1 }
-          else if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0 }
-          else if (!is_sed_prefix(tok)) { at_cmd = 0 }
+          else if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0; in_wrap = 0 }
+          else if (is_sed_wrapper(tok)) { in_wrap = 1; at_cmd = 0 }
+          else if (!is_sed_ctl(tok)) { at_cmd = 0 }
         }
         tok = ""
       }
+      if (in_sed && !sed_arg_has_q && (sed_arg == "-e" || sed_arg == "--expression=")) sed_arg = ""
       span = sed_decode_ansic(line, i + 2, n)
       i = SED_NEXT_I
-      if (in_sed && sed_span_has_inline_cai(span)) hits++
+      if (in_sed) { sed_arg = sed_arg span; sed_arg_has_q = 1 }
       if (!word_is_asg) at_cmd = 0
       continue
     }
@@ -1983,15 +2111,17 @@ function sed_cai_scan(line, start_in_sed, start_st, start_ac,   n, i, ch, in_sed
       if (tok != "") {
         if (at_cmd && !word_is_asg) {
           if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { word_is_asg = 1 }
-          else if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0 }
-          else if (!is_sed_prefix(tok)) { at_cmd = 0 }
+          else if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0; in_wrap = 0 }
+          else if (is_sed_wrapper(tok)) { in_wrap = 1; at_cmd = 0 }
+          else if (!is_sed_ctl(tok)) { at_cmd = 0 }
         }
         tok = ""
       }
+      if (in_sed && !sed_arg_has_q && (sed_arg == "-e" || sed_arg == "--expression=")) sed_arg = ""
       i++; span = ""
       while (i <= n && substr(line, i, 1) != SQ) { span = span substr(line, i, 1); i++ }
       if (i <= n) i++
-      if (in_sed && sed_span_has_inline_cai(span)) hits++
+      if (in_sed) { sed_arg = sed_arg span; sed_arg_has_q = 1 }
       if (!word_is_asg) at_cmd = 0
       continue
     }
@@ -1999,11 +2129,13 @@ function sed_cai_scan(line, start_in_sed, start_st, start_ac,   n, i, ch, in_sed
       if (tok != "") {
         if (at_cmd && !word_is_asg) {
           if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { word_is_asg = 1 }
-          else if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0 }
-          else if (!is_sed_prefix(tok)) { at_cmd = 0 }
+          else if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0; in_wrap = 0 }
+          else if (is_sed_wrapper(tok)) { in_wrap = 1; at_cmd = 0 }
+          else if (!is_sed_ctl(tok)) { at_cmd = 0 }
         }
         tok = ""
       }
+      if (in_sed && !sed_arg_has_q && (sed_arg == "-e" || sed_arg == "--expression=")) sed_arg = ""
       i++; span = ""
       while (i <= n) {
         sc = substr(line, i, 1)
@@ -2025,17 +2157,26 @@ function sed_cai_scan(line, start_in_sed, start_st, start_ac,   n, i, ch, in_sed
         if (sc == "\"") { i++; break }
         span = span sc; i++
       }
-      if (in_sed && sed_span_has_inline_cai(span)) hits++
+      if (in_sed) { sed_arg = sed_arg span; sed_arg_has_q = 1 }
       if (!word_is_asg) at_cmd = 0
       continue
     }
-    if (ch == "\\" && i < n) {
-      tok = tok ch substr(line, i + 1, 1)
-      i += 2; continue
+    if (ch == "\\") {
+      if (i < n) {
+        nxt = substr(line, i + 1, 1)
+        tok = tok ch nxt
+        if (in_sed) sed_arg = sed_arg nxt
+        i += 2; continue
+      }
+      # Trailing line-continuation backslash at EOL: deleted by shell, not part of word.
+      i++; continue
     }
-    tok = tok ch; i++
+    tok = tok ch
+    if (in_sed) sed_arg = sed_arg ch
+    i++
   }
-  if (tok != "" && at_cmd && !word_is_asg && is_sed_cmd(tok)) in_sed = 1
+  if (in_sed && sed_arg != "" && sed_span_has_inline_cai(sed_arg)) hits++
+  if (!in_sed && tok != "" && (at_cmd || in_wrap) && !word_is_asg && is_sed_cmd(tok)) in_sed = 1
   SED_ENDS_AT_EOL = in_sed
   return hits
 }
