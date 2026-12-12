@@ -37,7 +37,9 @@ Environment=O={{O}}
 Environment=PATH={{PATH}}
 # ⛔ THE REPO IS PINNED IN THE ARTIFACT, never resolved from the service's own environment. The reaper
 # needs a checkout to read live worktree slugs; a unit that guessed would scan a different tree than the
-# operator means, and say so nowhere.
+# operator means, and say so nowhere. ⛔ A `--ci-only` install drops this line (and the resolver pin
+# below): that mode has no repo, and substituting an empty value would render a `Environment=` a systemd
+# release might accept — a lie the post-render placeholder check could not catch.
 Environment=LANE_CONTAINER_REPO={{REPO}}
 # ONE record, one path: the scheduled pass writes here and `install-lane-container-reap-timer.sh --status`
 # (and `tools/fleet/fleet-health.py`) reads the same files. Exported so the two can never disagree about
@@ -64,7 +66,12 @@ TimeoutStartSec=600
 # instruction, matching the #2032 disk-reaper precedent) and `--dry-run` for `--report-only`/`--disarm`,
 # so the arming decision is readable in the installed unit and reachable without hand-editing it. It is
 # never hidden in a script default.
-ExecStart=/bin/bash {{REAPER}} {{MODE_FLAG}}
+#
+# ⛔ `{{EXEC_FLAGS}}` IS THE WHOLE FLAG SET, AND IT IS ONE PLACE (agent-infra#4435): the plain install
+# renders `--apply`, a disarm renders `--dry-run`, and a standalone CI runner install renders
+# `--ci-only --apply`. Splitting the mode flag across two lines would let the two disagree, and the
+# arming reader (`unit_is_armed()`, `tools/fleet/fleet-health.py`) parses THIS line.
+ExecStart=/bin/bash {{REAPER}} {{EXEC_FLAGS}}
 # ⛔ WHICH CODES ARE GREEN IS THE PASS'S OWN VOCABULARY:
 #   0  ok        a pass completed (including the honest steady state: zero candidates)
 #   6  deferred  another pass holds the reaper's lock — the documented state of a busy box

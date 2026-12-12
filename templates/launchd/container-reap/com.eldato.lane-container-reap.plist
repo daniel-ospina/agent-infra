@@ -45,6 +45,14 @@
         <string>--script</string>
         <string>{{REAPER}}</string>
         <string>--</string>
+        <!-- ⛔ The MODE FLAG STAYS ITS OWN string ELEMENT (agent-infra#4435): the arming readers
+             (`unit_is_armed()` here and the one in fleet-health) look for a separate string element
+             carrying the apply flag, so folding the flags into one element would silently certify a
+             DISARMED job as armed. A ci-only install is rendered by the installer REWRITING the repo
+             pair (the repo flag element plus its value element) into a single ci-only element on a temp
+             copy, so this template needs no second placeholder and no argument the mode cannot supply.
+             No doubled dash appears above, and no placeholder: both are forbidden inside an XML
+             comment. -->
         <string>{{MODE_FLAG}}</string>
         <string>--repo</string>
         <string>{{REPO}}</string>
