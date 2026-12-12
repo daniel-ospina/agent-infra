@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-5.kprfix-prfix-528-1797088083-p3924804-9fcfd315",
+  "_sha": "1637914ae8bb59f94d4a41ade8beecdec256ecc6",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-premise-labs/bg/prfix-528.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/467-withheld-visibility"
+    },
+    {
+      "kind": "sha",
+      "value": "0472cd579e7d9d52cab166c5de90c3527dc08022"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/prfix-528"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "duration_s": 3563,
+  "ended_at": 1797091646,
+  "exit_code": 0,
+  "heartbeat_at": 1797091646,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-528-1797088083-p3924804-9fcfd315",
+  "lease_until": 1797099446,
+  "pid": 3924804,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1797088083,
+  "state": "DONE",
+  "tag": "prfix-528",
+  "worktree": "/home/cmux/worktrees/prfix-528"
+}
