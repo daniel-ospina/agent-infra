@@ -1,0 +1,48 @@
+{
+  "artifacts": [
+    {
+      "kind": "review",
+      "value": "reviews/daniel-ospina-tortoise-15787.json clean@319e0251e0ab evidence=comment:7652249489"
+    },
+    {
+      "kind": "merge",
+      "value": "PR#15787 merged 2026-12-12T13:13:02Z by Mergify queue"
+    },
+    {
+      "kind": "followup",
+      "value": "issue#15980"
+    },
+    {
+      "kind": "report",
+      "value": "WORKTREE-REPORT.md VALID"
+    },
+    {
+      "kind": "pr",
+      "value": "15787"
+    },
+    {
+      "kind": "sha",
+      "value": "25668aaa6ad833e637bbab6b09a85d3dc8174ba6"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 541,
+  "ended_at": 1797081454,
+  "exit_code": 0,
+  "heartbeat_at": 1797081454,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-15787-1797080913-p4008544-86c3c3fc",
+  "lease_until": 1797118054,
+  "pid": 4008544,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797080913,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15787",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15787"
+}
