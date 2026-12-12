@@ -61,6 +61,12 @@ Environment=RUNNER_WORK_REAPER={{REAPER_DIR}}/reap-runner-work.sh
 # consulted. Every delegate `disk-reaper.sh` resolves is pinned in BOTH scheduled artifacts; T67
 # asserts that set equality so a new class cannot land pinned in only one of them.
 Environment=RUNNER_CACHE_REAPER={{REAPER_DIR}}/reap-runner-cache.sh
+# The checkouts' `.git/objects/pack` owner (#4451) — 34-58 GB on three of five cells, because those
+# checkouts carry `gc.auto=0` and nothing scheduled ever consolidates the object store. Pinned for the
+# same reason as every delegate above: `find_delegate` prefers `$HOME/.pi/agent/scripts`, so an
+# unpinned class on a box whose HOME holds an older farmed copy runs THAT policy — and this one can
+# execute a multi-minute `git repack`. T67 holds both artifacts to the pass's own pin set.
+Environment=GIT_PACK_REAPER={{REAPER_DIR}}/reap-git-packs.sh
 # The THIRD arm of `class=worktree` (#4194/#4205): a repo's OWN `.worktrees` trees whose HEAD is
 # already on main. It ran through `find_delegate`'s `$HOME` farm fallback because nobody pinned it —
 # the same one-artifact-short shape the two blocks above record, one arm later, and a deletion tool
