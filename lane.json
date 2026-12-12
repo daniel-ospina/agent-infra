@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-5.kprfix-prfix-311-1797079922-p633893-e5770e65",
+  "_sha": "e5a25ae0091d7c420534309edb82679f9cd6c4b2",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-311.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/306-attio-note-dedup"
+    },
+    {
+      "kind": "sha",
+      "value": "8010feec7ab4eb8eeeb18abce66b2679a861a004"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/prfix-311"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 7888,
+  "ended_at": 1797087810,
+  "exit_code": 0,
+  "heartbeat_at": 1797087810,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-311-1797079922-p633893-e5770e65",
+  "lease_until": 1797124410,
+  "pid": 633893,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1797079922,
+  "state": "DONE",
+  "tag": "prfix-311",
+  "worktree": "/home/cmux/worktrees/prfix-311"
+}
