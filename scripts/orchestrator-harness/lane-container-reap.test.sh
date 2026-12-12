@@ -18,6 +18,18 @@
 #   OUTSIDE      a name outside the managed patterns is not a row at all.
 #   FAIL-CLOSED  an unreadable ps / docker aborts the WHOLE pass (exit 3), never "kept".
 #
+# #3372 added the cases the SCHEDULED pass needs, each of which is red on the pre-#3372 script (measured:
+# 23 assertions, including a fail-OPEN where a FAILED claims fetch reaped a container):
+#   L/L2  REAL date parsing of Go RFC3339Nano fractions — with the host's date, and with the host's date
+#         unable to parse at all (stock macOS), where the pass used to report every container as
+#         `unreadable-age` and exit 0.
+#   M     `HARNESS_SCRIPT_PATH` under a piped `bash -s` (the macOS TCC launcher's shape), and an
+#         unreadable `git worktree list` ABSTAINING instead of reading as "owner gone".
+#   N     zero containers is a CLEAN pass; an unreadable `docker ps` is still fail-closed.
+#   O     the `#2466` claims-snapshot header: `failed`/unreadable ABSTAIN, genuinely absent only KEEPs.
+#   P     the durable per-container log, the atomic status record, and the overlap lock (defer on a live
+#         holder without touching the record; reclaim a dead holder's stale lock).
+#
 # Hermetic by construction: stub `docker`/`ps`/`git`/`date`/`timeout` shims on a fake PATH, a fake
 # claim snapshot and worktree list, a pinned clock. No real container is ever removed.
 #
@@ -79,15 +91,43 @@ esac
 SH
 
 # `docker` answers: ps -a (2 columns: name state), inspect (one Created per name), rm -f (recorded).
+# DOCKER_CREATED_MAP (name<TAB>created) overrides inspect, so a case can hand the reaper EXACTLY the
+# timestamp shape it is about (Go RFC3339Nano, whole seconds, garbage). DOCKER_PS_FAIL/DOCKER_EMPTY model
+# an unreadable daemon and a reachable-but-empty one.
 cat > "$T/bin/docker" <<'SH'
 #!/bin/sh
 case " $* " in
   *" ps -a "*)
+    [ "${DOCKER_PS_FAIL:-0}" = 1 ] && exit 1
+    [ "${DOCKER_EMPTY:-0}" = 1 ] && exit 0
     awk -F'\t' '{print $1 "\t" $2}' "$DOCKER_LIST"
     ;;
   *" inspect "*)
     name=""
     for a in "$@"; do case "$a" in -*) ;; *) name="$a" ;; esac; done
+    # DOCKER_GONE models a container that disappears mid-pass (the lane's own `reap_orphans()` does
+    # exactly that). DOCKER_GONE_AFTER=1 makes it vanish only AFTER one successful inspect, which is the
+    # removal re-check window.
+    if [ -n "${DOCKER_GONE:-}" ] && [ "$name" = "$DOCKER_GONE" ]; then
+        if [ "${DOCKER_GONE_AFTER:-0}" = 1 ] && [ -n "${DOCKER_CNT_DIR:-}" ]; then
+            n="$(cat "$DOCKER_CNT_DIR/$name" 2>/dev/null || echo 0)"
+            if [ "$n" -gt 0 ]; then printf 'Error: No such object: %s\n' "$name" >&2; exit 1; fi
+            printf '%s\n' "$((n + 1))" > "$DOCKER_CNT_DIR/$name"
+        else
+            printf 'Error: No such object: %s\n' "$name" >&2; exit 1
+        fi
+    fi
+    # ⛔ A SUCCESSFUL INSPECT THAT WARNS ON STDERR. Canonical shape: `Error loading config file:
+    # ~/.docker/config.json: permission denied`, printed for every subcommand when the unit's derived
+    # HOME differs from the account that created that file. If stderr is merged into the VALUE the pass
+    # abstains — removing nothing — for ever, on a healthy daemon.
+    if [ "${DOCKER_WARN:-0}" = 1 ]; then
+        printf 'WARNING: Error loading config file: /home/x/.docker/config.json: permission denied\n' >&2
+    fi
+    if [ -n "${DOCKER_CREATED_MAP:-}" ] && [ -f "$DOCKER_CREATED_MAP" ]; then
+        v="$(awk -F'\t' -v n="$name" '$1 == n { print $2; exit }' "$DOCKER_CREATED_MAP")"
+        [ -n "$v" ] && { printf '%s\n' "$v"; exit 0; }
+    fi
     if [ -n "${NEW_NAMES:-}" ] && grep -Fxq "$name" "$NEW_NAMES" 2>/dev/null; then
         printf '%s\n' "$RFC_NEW"
     else
@@ -122,12 +162,18 @@ case " $* " in
     if [ "${STUB_IS_CHECKOUT:-1}" = 1 ]; then printf '%s\n' "$REPO"; exit 0; fi
     exit 1 ;;
   *" worktree list "*)
+    [ "${STUB_WT_FAIL:-0}" = 1 ] && exit 1
     cat "$WORKTREE_LIST"
     ;;
 esac
 exit 0
 SH
 chmod +x "$T/bin"/*
+
+# $T/nodate-bin — the same stubs WITHOUT a `date`, for the legs that must exercise the HOST's own date
+# chain. A date shim ahead of /bin/date would turn those legs into tests of the shim.
+mkdir -p "$T/nodate-bin"
+for _s in docker ps git timeout; do ln -sf "$T/bin/$_s" "$T/nodate-bin/$_s"; done
 
 # ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 slug_for() { printf '%s' "$1" | "$REAL_SHA1" | cut -c1-10; }
@@ -146,7 +192,35 @@ run_reaper() {
         export LANE_CONTAINER_CLAIM_SNAPSHOT="$SNAP"
         export LANE_CONTAINER_MIN_AGE="$MIN_AGE"
         export LANE_CONTAINER_NOW="$NOW"
+        export LANE_CONTAINER_LOG="${REAPER_LOG-}"
+        export LANE_CONTAINER_STATE_DIR="$T/state"
+        [ -n "${REAPER_STATUS:-}" ] && export LANE_CONTAINER_STATUS="$REAPER_STATUS"
+        [ -n "${REAPER_LOCK:-}" ] && export LANE_CONTAINER_LOCK_FILE="$REAPER_LOCK"
+        bash "$REAPER" "$@"
+    )
+}
+
+# run_reaper_nodate <env…> — the same pass with NO date pin, i.e. the HOST's own chain. That is the
+# shape that was silently inert on macOS, so the suite has to run it rather than stub around it.
+# ⛔ THE STUB BIN DIR IS *NOT* ON PATH HERE, DELIBERATELY: a `date` shim ahead of the host's would make
+# this leg a test of the shim. Every other tool the pass needs is an explicit LANE_CONTAINER_*_BIN, so
+# PATH only has to supply `date` (and python3) — the host's real ones. REAPER_PATH_PREPEND is how the
+# fallback leg hides the host's date.
+run_reaper_nodate() {
+    (
+        PATH="${REAPER_PATH_PREPEND:+$REAPER_PATH_PREPEND:}$T/nodate-bin:$PATH"
+        unset LANE_CONTAINER_DATE_BIN
+        export LANE_CONTAINER_DOCKER_BIN="$T/bin/docker"
+        export LANE_CONTAINER_PS_BIN="$T/bin/ps"
+        export LANE_CONTAINER_GIT_BIN="$T/bin/git"
+        export LANE_CONTAINER_SHA1_BIN="$REAL_SHA1"
+        export LANE_CONTAINER_TIMEOUT_BIN="$T/bin/timeout"
+        export LANE_CONTAINER_REPO="$REPO"
+        export LANE_CONTAINER_CLAIM_SNAPSHOT="$SNAP"
+        export LANE_CONTAINER_MIN_AGE="$MIN_AGE"
+        export LANE_CONTAINER_NOW="$NOW"
         export LANE_CONTAINER_LOG=""
+        export LANE_CONTAINER_STATE_DIR="$T/state"
         bash "$REAPER" "$@"
     )
 }
@@ -155,9 +229,18 @@ SLUG_OLD="$(slug_for "$REPO/.worktrees/fix-8888")"
 SLUG_LIVE="$(slug_for "$REPO/.worktrees/fix-7777")"
 SLUG_PROC="$(slug_for "$REPO/.worktrees/fix-6666")"
 
-: > "$SNAP"
-printf 'refs/claims/9665-abc123def456\tbox1:123\t%s\n' "$(( NOW + 3600 ))" > "$SNAP"
-printf 'refs/claims/pr-9666\tbox1:123\t%s\n' "$(( NOW + 3600 ))" >> "$SNAP"
+# ⛔ THE SNAPSHOT CARRIES THE #2466 HEADER, AND THE FIXTURE IS THE POINT (review P1). A headerless file
+# is no longer evidence (its read instant is unknowable), so a fixture without one would test the
+# refusal rather than the claim logic — and would have hidden the stale-`ok` fail-open this header's
+# field 2 now closes.
+write_snap() { # <read_at> <ok|failed> [extra rows…]
+    printf '#claim-snapshot\t%s\t%s\t0\n' "$1" "$2" > "$SNAP"
+    shift 2
+    while [ $# -gt 0 ]; do printf '%s\n' "$1" >> "$SNAP"; shift; done
+}
+write_snap "$NOW" ok \
+    "refs/claims/9665-abc123def456	box1:123	$(( NOW + 3600 ))" \
+    "refs/claims/pr-9666	box1:123	$(( NOW + 3600 ))"
 : > "$RM_LOG"
 
 # DOCKER_LIST: name  state (2 columns; Created comes from `docker inspect`, not here)
@@ -285,6 +368,230 @@ eq "$rc" "2" "a REPO that cannot prove it is a checkout exits 2 (rc=$rc)"
 has "$out" "is not a git checkout" "the refusal names the value, not a missing library"
 eq "$(cat "$RM_LOG")" "" "nothing was removed from a directory that is not a checkout"
 hasnt "$out" "REMOVED" "no removal is claimed on the refusal"
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────────
+# L–P: the #3372 behavioural cases. Each one fails on the PRE-fix script, and they assert BEHAVIOUR
+# (what was reaped / kept / recorded), not the shape of the implementation underneath it.
+# ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+echo " L. REAL date parsing: Go RFC3339Nano fractions are read without a date pin (macOS was inert here)"
+# 2026-09-01 is ~13 days before the pinned NOW; 2026-09-14T10:00:00Z is ~800 s before it, i.e. INSIDE
+# MIN_AGE. The values are chosen so the REAL epoch agrees with the intent — a fixture that fakes the
+# epoch through a stub proves nothing about a parser.
+cat > "$T/created.map" <<'EOF'
+frac1001-pg	2026-09-01T10:00:00.12Z
+frac1002-pg	2026-09-01T11:00:00.12345Z
+frac1003-pg	2026-09-01T12:00:00.123456789Z
+frac1004-pg	2026-09-21T14:12:20.123456789Z
+EOF
+cat > "$T/docker.list" <<'EOF'
+frac1001-pg	running
+frac1002-pg	running
+frac1003-pg	running
+frac1004-pg	running
+EOF
+: > "$T/ps.fixture"
+out="$(DOCKER_CREATED_MAP="$T/created.map" run_reaper_nodate --dry-run)"; rc=$?
+eq "$rc" "0" "a real-date pass completes (rc=$rc)"
+has "$out" "WOULD-REMOVE frac1001-pg" "2-digit fraction (…:00.12Z) is parsed and reaped"
+has "$out" "WOULD-REMOVE frac1002-pg" "5-digit fraction (…:00.12345Z) is parsed and reaped"
+has "$out" "WOULD-REMOVE frac1003-pg" "9-digit fraction (…:00.123456789Z) is parsed and reaped"
+has "$out" "KEEP frac1004-pg — too-recent" "a 9-digit fractional timestamp inside the age floor is KEPT (not 7 days old)"
+hasnt "$out" "unreadable-age" "no container was misread as an unparseable age"
+
+echo " L2. …and when the host's date(1) cannot parse at all, the python3 fallback still reaps"
+# This is the stock-macOS shape: `date -u -d` is GNU-only, so the WHOLE chain before python fails.
+# The failing date is hidden in its OWN dir and prepended, so the rest of the host PATH is untouched.
+mkdir -p "$T/failbin"
+cat > "$T/failbin/date" <<'SH'
+#!/bin/sh
+exit 1
+SH
+chmod +x "$T/failbin/date"
+out="$(REAPER_PATH_PREPEND="$T/failbin" DOCKER_CREATED_MAP="$T/created.map" run_reaper_nodate --dry-run)"; rc=$?
+eq "$rc" "0" "the python fallback keeps the pass off the fail-closed path (rc=$rc)"
+has "$out" "WOULD-REMOVE frac1002-pg" "a 5-digit fraction is parsed by the fallback (CPython <3.11 rejects it)"
+has "$out" "WOULD-REMOVE frac1003-pg" "a 9-digit fraction is parsed by the fallback"
+has "$out" "KEEP frac1004-pg — too-recent" "the fallback does not shift the age verdict"
+
+echo " M. HARNESS_SCRIPT_PATH under a PIPED bash -s, and an unreadable worktree list ABSTAINS"
+printf 'fdb-lane-%s\trunning\n' "$SLUG_OLD" > "$T/docker.list"
+: > "$T/ps.fixture"
+: > "$RM_LOG"
+# `bash -s` is the shape the macOS TCC launcher uses: $0 is `bash` and BASH_SOURCE is empty, so the
+# only way to find repo-slug.sh/lib/bounded.sh is the exported HARNESS_SCRIPT_PATH.
+out="$( cd /tmp && PATH="$T/bin:$PATH" HARNESS_SCRIPT_PATH="$REAPER" \
+      LANE_CONTAINER_DOCKER_BIN="$T/bin/docker" LANE_CONTAINER_PS_BIN="$T/bin/ps" \
+      LANE_CONTAINER_GIT_BIN="$T/bin/git" LANE_CONTAINER_SHA1_BIN="$REAL_SHA1" \
+      LANE_CONTAINER_DATE_BIN="$T/bin/date" LANE_CONTAINER_TIMEOUT_BIN="$T/bin/timeout" \
+      LANE_CONTAINER_REPO="$REPO" LANE_CONTAINER_CLAIM_SNAPSHOT="$SNAP" \
+      LANE_CONTAINER_MIN_AGE="$MIN_AGE" LANE_CONTAINER_NOW="$NOW" \
+      LANE_CONTAINER_LOG="" LANE_CONTAINER_STATE_DIR="$T/state" \
+      bash -s -- --dry-run < "$REAPER" 2>&1 )"; rc=$?
+eq "$rc" "0" "a piped run resolves its siblings from HARNESS_SCRIPT_PATH (rc=$rc)"
+has "$out" "WOULD-REMOVE fdb-lane-$SLUG_OLD" "…and the pass actually judged the container"
+# Now the TCC-EPERM shape: `git worktree list` fails. 'worktree-live' would be a silent lie.
+out="$(STUB_WT_FAIL=1 run_reaper --dry-run)"; rc=$?
+eq "$rc" "3" "an unreadable worktree list ABSTAINS rather than reading as 'owner gone' (rc=$rc)"
+has "$out" "worktree-list-unreadable" "the abstention is named"
+hasnt "$out" "WOULD-REMOVE" "nothing is reaped on an unreadable ownership record"
+
+echo " N. ZERO containers is a CLEAN pass; an unreadable docker is still fail-closed"
+out="$(DOCKER_EMPTY=1 run_reaper --apply)"; rc=$?
+eq "$rc" "0" "a reachable daemon with no containers exits 0 (rc=$rc)"
+has "$out" "candidates=0" "…with nothing judged"
+out="$(DOCKER_PS_FAIL=1 run_reaper --apply)"; rc=$?
+eq "$rc" "3" "an unreadable 'docker ps' still aborts (rc=$rc)"
+has "$out" "CANNOT-VERIFY" "…and says so"
+
+echo " O. claims snapshot: '#2466 failed' and an unreadable/untruncated file ABSTAIN; a missing one only KEEPS"
+printf 'cap9664-pg\trunning\n' > "$T/docker.list"
+: > "$T/ps.fixture"
+: > "$RM_LOG"
+write_snap "$NOW" failed
+out="$(run_reaper --apply)"; rc=$?
+eq "$rc" "3" "a FAILED claim fetch exits 3 (rc=$rc)"
+has "$out" "claim-snapshot-failed" "the abstention is named"
+eq "$(cat "$RM_LOG")" "" "nothing was removed on a failed claim fetch"
+# ⛔ STALE-BUT-OK IS THE FAIL-OPEN THE REVIEW FOUND (#2466's own bound): a claim published since that
+# read is simply not in the file, and its absence reads as freedom — so an old `ok` must ABSTAIN.
+write_snap "$(( NOW - 100000 ))" ok
+out="$(run_reaper --apply)"; rc=$?
+eq "$rc" "3" "an `ok` header older than CLAIM_SNAPSHOT_MAX_AGE exits 3 (rc=$rc)"
+has "$out" "claim-snapshot-failed" "the stale snapshot is refused, not believed"
+eq "$(cat "$RM_LOG")" "" "nothing was removed on a stale snapshot"
+# A read instant in the FUTURE is a clock jump, not freshness.
+write_snap "$(( NOW + 100000 ))" ok
+out="$(run_reaper --apply)"; rc=$?
+eq "$rc" "3" "a FUTURE-dated header exits 3 (rc=$rc)"
+eq "$(cat "$RM_LOG")" "" "nothing was removed on a future-dated snapshot"
+# A headerless file carries no read instant at all: not evidence.
+printf 'refs/claims/9665-abc123def456\tbox1:123\t%s\n' "$(( NOW + 3600 ))" > "$SNAP"
+out="$(run_reaper --apply)"; rc=$?
+eq "$rc" "3" "a HEADERLESS snapshot exits 3 (its freshness cannot be judged)"
+eq "$(cat "$RM_LOG")" "" "nothing was removed on a headerless snapshot"
+write_snap "$NOW" failed
+chmod 000 "$SNAP"
+out="$(run_reaper --apply 2>&1)"; rc=$?
+chmod 644 "$SNAP"
+eq "$rc" "3" "an UNREADABLE snapshot exits 3 (rc=$rc)"
+eq "$(cat "$RM_LOG")" "" "nothing was removed on an unreadable snapshot"
+write_snap "$NOW" ok
+out="$(run_reaper --apply)"; rc=$?
+eq "$rc" "0" "an OK snapshot with no matching ref reaps the orphan (rc=$rc)"
+eq "$(cat "$RM_LOG")" "cap9664-pg" "the orphaned PR container was removed"
+# A genuinely absent snapshot is not a controller host: KEEP the PR container, still reap fdb-lane-*.
+rm -f "$SNAP"
+printf 'cap9664-pg\trunning\nfdb-lane-%s\trunning\n' "$SLUG_OLD" > "$T/docker.list"
+: > "$RM_LOG"
+out="$(run_reaper --apply)"; rc=$?
+eq "$rc" "0" "a missing snapshot is not an abort (rc=$rc)"
+has "$out" "KEEP cap9664-pg — claim-snapshot-missing" "the PR container is KEPT when there is no snapshot"
+eq "$(cat "$RM_LOG")" "fdb-lane-$SLUG_OLD" "…and fdb-lane-* still reaps"
+# restore the shared snapshot for anything after this
+write_snap "$NOW" ok \
+    "refs/claims/9665-abc123def456	box1:123	$(( NOW + 3600 ))" \
+    "refs/claims/pr-9666	box1:123	$(( NOW + 3600 ))"
+
+echo " N2. a container that VANISHES mid-pass is a no-op, not a red pass (both windows)"
+# ⛔ AN ALARM THAT FIRES ON SUCCESS IS HOW THE NEXT REAL ONE GETS IGNORED. A lane's own `reap_orphans()`
+# removes its container while this pass is walking; the old shape recorded that as a fail-closed
+# abstention (rc 3, "nothing reaped") over a pass that SUCCEEDED.
+write_snap "$NOW" ok
+printf 'gone1001-pg\trunning\nonly1002-pg\trunning\n' > "$T/docker.list"
+: > "$T/ps.fixture"
+: > "$RM_LOG"
+mkdir -p "$T/cnt"; : > "$T/cnt/gone1001-pg"; : > "$T/cnt/only1002-pg"
+# (a) it vanished between `docker ps` and its age read
+out="$(DOCKER_GONE=gone1001-pg DOCKER_CNT_DIR="$T/cnt" run_reaper --apply)"; rc=$?
+has "$out" "GONE gone1001-pg" "a container that vanished before its age read is reported GONE"
+hasnt "$out" "unreadable-age" "…and is NOT counted as an unreadable age"
+eq "$rc" "0" "…so the pass still exits 0 (a vanished container is not a failure) (rc=$rc)"
+# (b) it vanished between the list and the REMOVAL re-check — on a ONE-container list, so a removal
+# here could only be this container (an earlier draft listed a second reap-able one and the assertion
+# then measured that one instead: the arm was measuring its own fixture).
+: > "$T/cnt/only1002-pg"
+printf 'only1002-pg\trunning\n' > "$T/docker.list"
+: > "$RM_LOG"
+out="$(DOCKER_GONE=only1002-pg DOCKER_GONE_AFTER=1 DOCKER_CNT_DIR="$T/cnt" run_reaper --apply 2>&1)"; rc=$?
+has "$out" "GONE only1002-pg" "a container that vanished before the re-check is reported GONE"
+eq "$rc" "0" "…and that is not a failure either (rc=$rc)"
+eq "$(cat "$RM_LOG")" "" "nothing was removed (it was already gone)"
+
+# …and the VALUE still comes from stdout only, at BOTH sites, when the inspect merely WARNS.
+write_snap "$NOW" ok
+printf 'warn1005-pg\trunning\n' > "$T/docker.list"
+: > "$T/ps.fixture"
+: > "$RM_LOG"
+# ⛔ THE HOST CHAIN, NOT THE PINNED STUB: the stub `date` answers a number for ANY input, so a
+# multi-line (stderr-merged) value would still "parse" and the arm would pass over the defect.
+out="$(DOCKER_WARN=1 run_reaper_nodate --apply)"; rc=$?
+has "$out" "REMOVED warn1005-pg" "a warning on inspect's stderr does not stop the removal"
+eq "$rc" "0" "…and the pass still exits 0 (rc=$rc)"
+eq "$(cat "$RM_LOG")" "warn1005-pg" "…and the container really was removed"
+
+echo " N3. an UNPARSEABLE age ABSTAINS (loud), beside a parseable sibling that still reaps"
+# ⛔ THE HOST'S OWN CHAIN, NOT THE PINNED STUB: the stub `date` answers a number for ANY input, so it
+# cannot express "no parser can read this" — the leg would then be measuring the stub.
+# ⛔ `keep` here made the pass exit 0 with ok=1 while NO container could be judged — the pre-#3372 macOS
+# shape, still reachable when no parser works. Safe either way; abstaining is what makes it VISIBLE.
+cat > "$T/created.map" <<'EOF'
+bad1003-pg	not-a-timestamp
+good1004-pg	2026-09-01T10:00:00Z
+EOF
+printf 'bad1003-pg\trunning\ngood1004-pg\trunning\n' > "$T/docker.list"
+: > "$T/ps.fixture"
+: > "$RM_LOG"
+out="$(DOCKER_CREATED_MAP="$T/created.map" run_reaper_nodate --apply 2>&1)"; rc=$?
+has "$out" "unreadable-age (abstained: never reap on uncertainty)" "the unreadable-age container ABSTAINS"
+has "$out" "REMOVED good1004-pg" "…and the parseable sibling is still reaped"
+eq "$rc" "3" "…and the pass reports rc 3 so the unit cannot read green (rc=$rc)"
+
+echo " P. durable per-container audit log, atomic status record, and the overlap lock"
+PSTATE="$T/pstate"
+rm -rf "$PSTATE"; mkdir -p "$PSTATE"
+PLOG="$PSTATE/lane-container-reap.log"; PSTATUS="$PSTATE/lane-container-reap.status"
+PLOCK="$PSTATE/lane-container-reap.lock"
+printf 'cap9664-pg\trunning\n' > "$T/docker.list"
+: > "$T/ps.fixture"
+: > "$RM_LOG"
+out="$(REAPER_LOG="$PLOG" REAPER_STATUS="$PSTATUS" REAPER_LOCK="$PLOCK" run_reaper --apply)"; rc=$?
+eq "$rc" "0" "an armed pass with a log + record exits 0 (rc=$rc)"
+has "$(cat "$PLOG" 2>/dev/null)" "REMOVED cap9664-pg" "the per-container verdict is in the DURABLE log, not only stdout"
+has "$(cat "$PSTATUS" 2>/dev/null)" "rc=0" "the status record carries the verdict"
+has "$(cat "$PSTATUS" 2>/dev/null)" "ok=1" "…and the ok flag"
+has "$(cat "$PSTATUS" 2>/dev/null)" "removed=1" "…and the removal count"
+has "$(cat "$PSTATUS" 2>/dev/null)" "detail=ok" "…and a detail"
+[ -e "$PLOCK" ] && bad "the lock is released after the pass" || ok "the lock is released after the pass"
+# A second pass while a LIVE holder owns the lock must defer, and must NOT touch the record.
+cp "$PSTATUS" "$PSTATE/status.before"
+printf 'pid=%s\nepoch=%s\n' "$$" "$NOW" > "$PLOCK"
+printf 'cap9664-pg\trunning\n' > "$T/docker.list"
+: > "$RM_LOG"
+out="$(REAPER_LOG="$PLOG" REAPER_STATUS="$PSTATUS" REAPER_LOCK="$PLOCK" run_reaper --apply)"; rc=$?
+eq "$rc" "6" "a live holder defers the pass (rc=$rc)"
+has "$out" "deferred lock-held" "the deferral is named"
+eq "$(cat "$RM_LOG")" "" "a deferred pass removes nothing"
+if cmp -s "$PSTATE/status.before" "$PSTATUS"; then ok "a deferred pass does not overwrite the holder's record"; else bad "a deferred pass overwrote the holder's record"; fi
+# A lock whose holder is DEAD and whose age is past the limit is reclaimed, not deferred forever.
+rm -f "$PLOCK"
+printf 'pid=999999\nepoch=%s\n' "$(( NOW - 4000 ))" > "$PLOCK"
+: > "$RM_LOG"
+out="$(REAPER_LOG="$PLOG" REAPER_STATUS="$PSTATUS" REAPER_LOCK="$PLOCK" run_reaper --apply)"; rc=$?
+eq "$rc" "0" "a dead holder's stale lock is reclaimed (rc=$rc)"
+eq "$(cat "$RM_LOG")" "cap9664-pg" "…and the pass then does its work"
+# ⛔ A LIVE HOLDER'S LOCK IS NEVER TAKEN, HOWEVER OLD ITS EPOCH LOOKS. This is the invariant the atomic
+# reclaim exists to protect: `_stale` requires a dead pid AND age, and the file must SURVIVE with its
+# original owner. (The interleaving the atomic `mv` + re-judge closes is not hermetically reproducible
+# — two passes must race inside a few instructions — so the arm pins the RULE and the mechanism is
+# reviewed rather than faked.)
+: > "$RM_LOG"
+printf 'pid=%s\nepoch=%s\n' "$$" "$(( NOW - 9000 ))" > "$PLOCK"
+out="$(REAPER_LOG="$PLOG" REAPER_STATUS="$PSTATUS" REAPER_LOCK="$PLOCK" run_reaper --apply)"; rc=$?
+eq "$rc" "6" "a STALE-epoch lock whose holder is ALIVE defers (rc=$rc)"
+eq "$(cat "$RM_LOG")" "" "…and removes nothing"
+has "$(cat "$PLOCK" 2>/dev/null)" "pid=$$" "…and the live holder's lock file is left intact"
+rm -f "$PLOCK"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ] || exit 1

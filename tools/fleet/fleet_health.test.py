@@ -46,6 +46,18 @@ pre-fix state of the lane census, so that leg is proved non-vacuous against it:
   * drop the label from REQUIRED_LABELS         -> REQUIRED red + ABSENT red
   * flatten orphan exit 4 to benign ("ok")      -> DRIFT red + MEANING-IV red
 
+#3372 added a leg of its own (`leg_lane_container_reap`), so the control carries its two mutations:
+
+  * count a LIVE worktree's container as orphaned -> 2 CONTAINER-REAP reds (the exclusion that keeps a
+                                                 healthy box quiet)
+  * report the over-age symptom but never alarm   -> 1 CONTAINER-REAP red (the symptom must reach the
+                                                 exit status, or no scheduler can see it)
+
+The container leg is driven by fake `docker`/`launchctl`/`git` probes (`_FakeContainerProbes`), never
+by the host's daemon: a leg that shelled out would assert about the RUNNER — a CI box has no Docker
+daemon, a dev Mac has one — and that ambient input is also why `_drive` stubs
+`lane_container_reap_section`, so the census arms in `main()` never reach it.
+
 ⛔ A paired check counts as RED only when it printed the `❌` MARKER. `check()` prints the same
 message text for pass and fail, so "the message appears in the mutant's output" is satisfied by a
 GREEN leg as well — a text-presence control reports REDs that never happened (measured: the
@@ -98,6 +110,7 @@ have hidden all of this.
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import io
 import json
 import os
@@ -866,7 +879,8 @@ def leg_lane_census(mod):
         """
         _MISSING = object()
         keys = ("HOOK", "STATE", "TASK", "SESS", "pi_process_count",
-                "reaper_section", "harness_apply_section", "_observed")
+                "reaper_section", "harness_apply_section", "lane_container_reap_section",
+                "_observed")
         saved = {k: getattr(mod, k, _MISSING) for k in keys}
         tmp = tempfile.mkdtemp(prefix="fleet-health-census-")
         old = sys.stdout
@@ -902,6 +916,13 @@ def leg_lane_census(mod):
             mod.pi_process_count = pi_stub
             mod.reaper_section = lambda: []           # keep the leg off the scheduler panels
             mod.harness_apply_section = lambda: []
+            # ⛔ AND OFF THE LIVE DOCKER DAEMON (#3372). `lane_container_reap_section()` runs
+            # `docker ps -a` / `git worktree list` against THIS host, so leaving it unwired made every
+            # census arm's exit code depend on whether the runner happened to hold over-age
+            # `fdb-lane-*` containers — the same ambient-input defect `run_section` names for
+            # `_tortoise_repo_resolved`. Stubbed here, it is exercised hermetically by
+            # `leg_lane_container_reap`.
+            mod.lane_container_reap_section = lambda: []
             # ⛔ A FULLY-LIVE ROSTER NEEDS A HOLDER THE REAL PROBE CAN PRODUCE, and on a test box
             # it cannot: the roster's session ids do not belong to this kernel. Stubbing the ONE
             # identity function (never the census) is what makes the healthy-box arm drivable
@@ -1095,11 +1116,306 @@ def leg_lane_census(mod):
           "CENSUS: a fully-live roster is silent even when the process table cannot be read")
 
 
+# ── #3372: the per-lane test-DB container reaper ──────────────────────────────────────────────
+# The section carries TWO signals, and this leg drives BOTH: the pass record + launchd row (what the
+# job says about itself) and an independent live over-age `fdb-lane-*` probe (what the box actually
+# holds). Neither alone is the instrument: a plist can sit unloaded on disk while looking installed,
+# and the pre-fix reaper exited 0 over 51 leaked containers.
+LC_LABEL = "com.eldato.lane-container-reap"
+
+
+class _FakeContainerProbes:
+    """Stand-in for the module's `subprocess` name: docker / launchctl / git, nothing real.
+
+    ⛔ A LEG THAT SHELLED OUT WOULD BE ASSERTING ABOUT THE RUNNER, NOT THE READER. A CI box has no
+    Docker daemon (every arm would take the not-applicable path); a dev Mac has one (the arms would
+    read whatever containers that laptop happens to hold). Every arm below drives the module's own
+    dispatch instead.
+    """
+
+    TimeoutExpired = subprocess.TimeoutExpired
+    CompletedProcess = subprocess.CompletedProcess
+
+    def __init__(self, ps_rc=0, containers=(), created=None, inspect_rc=0,
+                 worktree_paths=("/fake/tortoise",), worktrees_rc=0, launch_table="", launch_rc=0):
+        self.ps_rc = ps_rc
+        self.containers = list(containers)
+        self.created = dict(created or {})
+        self.inspect_rc = inspect_rc
+        # ⛔ A BLANK `git worktree list` IS A FAILED READ in the module (the real command always
+        # prints at least the main worktree), so the fixture's default carries one — the shape a real
+        # repo answers with — and the fail-closed arm asks for `worktrees_rc=1` explicitly.
+        self.worktree_paths = list(worktree_paths)
+        self.worktrees_rc = worktrees_rc
+        self.launch_table = launch_table
+        self.launch_rc = launch_rc
+        self.calls = []
+
+    def run(self, argv, capture_output=True, text=True, timeout=None):
+        self.calls.append([str(a) for a in argv])
+        prog = os.path.basename(str(argv[0]))
+        if prog == "launchctl":
+            return self.CompletedProcess(argv, self.launch_rc, stdout=self.launch_table, stderr="")
+        if prog == "git":
+            if self.worktrees_rc != 0:
+                return self.CompletedProcess(argv, self.worktrees_rc, stdout="", stderr="fatal")
+            out = "".join("worktree %s\nHEAD %s\n\n" % (p, "0" * 40) for p in self.worktree_paths)
+            return self.CompletedProcess(argv, 0, stdout=out, stderr="")
+        if len(argv) > 1 and argv[1] == "ps":
+            out = "".join("%s\texited\n" % c for c in self.containers)
+            return self.CompletedProcess(argv, self.ps_rc, stdout=out if self.ps_rc == 0 else "", stderr="")
+        if len(argv) > 1 and argv[1] == "inspect":
+            names = [a for a in argv[2:] if "{{" not in a]
+            out = "".join("/%s\t%s\n" % (n, self.created.get(n, "")) for n in names)
+            return self.CompletedProcess(argv, self.inspect_rc,
+                                         stdout=out if self.inspect_rc == 0 else "", stderr="")
+        return self.CompletedProcess(argv, 127, stdout="", stderr="unexpected probe")
+
+
+def leg_lane_container_reap(mod):
+    """#3372 — the two signals, and the fail-closed arms between them.
+
+    (a) healthy pass record + 0 orphaned over-age containers — including an OVER-AGE container that
+        belongs to a LIVE worktree (excluded through the reaper's own `sha1(path)[:10]` slug) and
+        containers carrying 2/5/9-digit Go `RFC3339Nano` fractions (`.12Z`/`.12345Z`/`.123456789Z`),
+        which raise `ValueError` on CPython < 3.11 — the stock macOS python3 — unless the fraction is
+        stripped before `fromisoformat`;
+    (b) an orphaned over-age container ALARMS even when the record looks perfectly ok;
+    (c) unreadable docker / unreadable git worktree list → fail-closed alarm, never a 0;
+    (d) no docker → `not applicable`, no alarm;
+    (e) stale / rc=3 / rc=4 records alarm; launchd rc=6 and `-` do not; and a Docker-installed Mac
+        with no checkout, no plist and no containers stays silent.
+    """
+    import time as _time
+    from contextlib import redirect_stdout
+
+    tmp = tempfile.mkdtemp(prefix="lc-reap-")
+    repo = os.path.join(tmp, "tortoise")
+    os.makedirs(os.path.join(repo, ".git"))
+    live_wt = os.path.join(repo, ".worktrees", "project", "lane-live")
+    os.makedirs(live_wt)
+    # The REAPER's identity for a worktree, computed the same way it does (`sha1(path)[:10]`), so the
+    # exclusion is proved against the convention that ships rather than a second one invented here.
+    live_slug = hashlib.sha1(live_wt.encode("utf-8")).hexdigest()[:10]
+    dead_slug = "0badc0de11"
+    empty_home = os.path.join(tmp, "empty-home")
+    os.makedirs(empty_home)
+    # ⛔ NOT a sibling of the fake checkout: the resolver's `<infra>/../tortoise` candidate must MISS
+    # on this box, or the "no checkout discoverable" arm would resolve one by accident.
+    infra = os.path.join(tmp, "infra", "agent-infra")
+    os.makedirs(infra)
+    status = os.path.join(tmp, "lane-container-reap.status")
+    now = int(_time.time())
+
+    def _ts(epoch, frac=""):
+        return _time.strftime("%Y-%m-%dT%H:%M:%S", _time.gmtime(epoch)) + frac + "Z"
+
+    def write_record(**kv):
+        base = dict(epoch=now, at="2026-11-01T00:00:00Z", rc=0, ok=1, mode="apply", repo=repo,
+                    candidates=3, removed=0, kept=3, abstained=0, failed=0,
+                    watchdog="timeout", detail="ok")
+        base.update(kv)
+        with open(status, "w", encoding="utf-8") as fh:
+            fh.write("".join("%s=%s\n" % (k, v) for k, v in base.items()))
+
+    keys = ("LANE_CONTAINER_STATUS", "LANE_CONTAINER_STATE_DIR", "LANE_CONTAINER_REPO",
+            "LANE_CONTAINER_SCHEDULE_ASSERT", "TORTOISE_REPO", "TORTOISE_HOME", "REPO",
+            "CELL_HOME", "HOME", "AGENT_INFRA_PATH")
+    saved = {k: os.environ.get(k) for k in keys}
+    real_subprocess, real_which = mod.subprocess, mod.shutil.which
+
+    def run(fake, docker=True, launchctl=True):
+        mod.subprocess = fake
+        mod.shutil.which = lambda name: ("/usr/bin/%s" % name
+                                         if (name == "docker" and docker)
+                                         or (name == "launchctl" and launchctl) else None)
+        buf = io.StringIO()
+        try:
+            with redirect_stdout(buf):
+                alarms = mod.lane_container_reap_section()
+        finally:
+            mod.subprocess, mod.shutil.which = real_subprocess, real_which
+        return buf.getvalue(), alarms
+
+    def base_env():
+        # ⛔ EVERY AMBIENT INPUT THE RESOLVER READS IS PINNED, or the leg would assert about this
+        # host: a dev Mac resolves a real tortoise checkout and takes the live-worktree path, CI does
+        # not. `HOME`/`AGENT_INFRA_PATH` point at empty temp dirs so the installer candidates miss.
+        os.environ["HOME"] = empty_home
+        os.environ["AGENT_INFRA_PATH"] = infra
+        os.environ["LANE_CONTAINER_STATUS"] = status
+        os.environ["LANE_CONTAINER_REPO"] = repo
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
+        for k in ("LANE_CONTAINER_STATE_DIR", "TORTOISE_REPO", "TORTOISE_HOME", "REPO", "CELL_HOME"):
+            os.environ.pop(k, None)
+
+    try:
+        # ── the timestamp parse, pinned independently of the reported age ────────────────────────
+        # ⛔ CPYTHON BEFORE 3.11 RAISES `ValueError` ON ANYTHING BUT EXACTLY 6 FRACTIONAL DIGITS, and
+        # the stock macOS python3 is 3.9 — the box this section chiefly serves. Go writes
+        # `RFC3339Nano` with 1/2/4/5/9 digits. The fraction is stripped ENTIRELY, so `…00.12Z` must
+        # resolve to the SAME epoch as `…00Z`; asserted directly because on a 3.11+ runner an
+        # unstripped fraction would still parse (0.12s later) and every other arm would stay green
+        # while macOS reported an abstention for every container it holds.
+        _base_ts = _ts(now - 60)
+        check(mod._parse_docker_created(_base_ts[:-1] + ".12Z") == mod._parse_docker_created(_base_ts),
+              "CONTAINER-REAP: a 2-digit Go fraction is STRIPPED before `fromisoformat` (the "
+              "CPython<3.11 ValueError shape)")
+
+        # ── (a) healthy: a live lane's over-age container is excluded, fractions parse ─────────────
+        base_env()
+        write_record()
+        live_name = "fdb-lane-" + live_slug
+        fake = _FakeContainerProbes(
+            containers=[live_name, "fdb-lane-orphan00a1", "fdb-lane-orphan00b2", "falkordb"],
+            created={live_name: _ts(now - 5 * 3600, ".12"),
+                     "fdb-lane-orphan00a1": _ts(now - 60, ".12345"),
+                     "fdb-lane-orphan00b2": _ts(now - 120, ".123456789")},
+            worktree_paths=[live_wt, repo], launch_table=launchctl_table([("0", LC_LABEL)]))
+        text, alarms = run(fake)
+        check(not alarms,
+              "CONTAINER-REAP: a healthy pass record, a live worktree's over-age container EXCLUDED "
+              "and 2/5/9-digit fractions parsed is 0 alarms — got %r" % (alarms,))
+        check("orphaned over-age fdb-lane-* containers (>=14400s): 0" in text,
+              "CONTAINER-REAP: the live count is PRINTED (the symptom signal, not just the record)")
+        check("STALE" not in text and "UNRECOGNISED" not in text,
+              "CONTAINER-REAP: a fresh rc=0 record is not reported as stale or unrecognised")
+
+        # ── (b) the symptom alarms even over an ok-looking record ────────────────────────────────
+        orphan = "fdb-lane-" + dead_slug
+        fake = _FakeContainerProbes(
+            containers=[orphan], created={orphan: _ts(now - 5 * 3600, ".12")},
+            worktree_paths=[live_wt, repo], launch_table=launchctl_table([("0", LC_LABEL)]))
+        text, alarms = run(fake)
+        check(any("over-age" in a and "fdb-lane-" in a and "1" in a for a in alarms),
+              "CONTAINER-REAP: an orphaned over-age container ALARMS even when the record reads ok — %r"
+              % (alarms,))
+        check("orphaned over-age fdb-lane-* containers (>=14400s): 1" in text,
+              "CONTAINER-REAP: ... and the count it reports is the MEASURED one")
+
+        # ── (c) unreadable reads fail CLOSED, never to 0 ─────────────────────────────────────────
+        fake = _FakeContainerProbes(ps_rc=1, launch_table=launchctl_table([("0", LC_LABEL)]))
+        text, alarms = run(fake)
+        check(any("cannot verify" in a and "fdb-lane-" in a for a in alarms),
+              "CONTAINER-REAP: an unreadable docker is a FAIL-CLOSED alarm — %r" % (alarms,))
+        check("orphaned over-age" not in text,
+              "CONTAINER-REAP: ... and an unreadable docker is never rendered as a 0 count")
+        fake = _FakeContainerProbes(containers=[orphan], worktrees_rc=1,
+                                    launch_table=launchctl_table([("0", LC_LABEL)]))
+        text, alarms = run(fake)
+        check(any("worktree list unreadable" in a for a in alarms),
+              "CONTAINER-REAP: a checkout that cannot be listed fails closed (a live lane must never "
+              "be read as an orphan) — %r" % (alarms,))
+
+        # ── (d) no docker is INAPPLICABLE, not a failure ────────────────────────────────────────
+        fake = _FakeContainerProbes(launch_table=launchctl_table([("0", LC_LABEL)]))
+        text, alarms = run(fake, docker=False)
+        check("not installed (not applicable)" in text and not alarms,
+              "CONTAINER-REAP: no docker → `not installed (not applicable)` and no alarm — %r" % (alarms,))
+        check(not [c for c in fake.calls if os.path.basename(c[0]) == "docker"],
+              "CONTAINER-REAP: ... and no docker probe is attempted at all")
+
+        # ── (e) the RECORD's own verdicts ───────────────────────────────────────────────────────
+        write_record(epoch=now - 3 * 3600)
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([("0", LC_LABEL)])))
+        check(any("STALE" in a for a in alarms),
+              "CONTAINER-REAP: a record older than the bound ALARMS (the job stopped running)")
+        write_record(rc=3, ok=0, detail="docker-unreadable")
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([("0", LC_LABEL)])))
+        check(any("fail-closed" in a for a in alarms),
+              "CONTAINER-REAP: rc=3 (fail-closed: nothing reaped) ALARMS — %r" % (alarms,))
+        write_record(rc=4, ok=0, failed=1, detail="removal-failed")
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([("0", LC_LABEL)])))
+        check(any("removal FAILED" in a for a in alarms),
+              "CONTAINER-REAP: rc=4 (a removal FAILED) ALARMS — %r" % (alarms,))
+        # ... while the two launchd non-verdicts stay benign: a deferral is a busy box, and `-` is a
+        # job loaded this login that has not exited yet.
+        write_record()
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([("6", LC_LABEL)])))
+        check(not alarms and "deferred" in text,
+              "CONTAINER-REAP: launchd rc=6 (another pass holds the lock) raises NO alarm — %r" % (alarms,))
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([("-", LC_LABEL)])))
+        check(not alarms and "no exit since load" in text,
+              "CONTAINER-REAP: launchd `-` (no exit since load) raises NO alarm — %r" % (alarms,))
+
+        # ── (e2) the "only alarm where the job would do something" rule ─────────────────────────
+        # A Docker-installed Mac with no tortoise checkout, no schedule artifact and no `fdb-lane-*`
+        # container has nothing to reap: its unloaded job is a provisioning outcome, not a missing
+        # clock (the same split REQUIRED_LABELS makes in the reaper table).
+        for k in ("LANE_CONTAINER_REPO", "TORTOISE_REPO", "TORTOISE_HOME", "REPO", "CELL_HOME"):
+            os.environ.pop(k, None)
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "0"
+        write_record(repo="")
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([])))
+        check(not alarms,
+              "CONTAINER-REAP: docker + no checkout + no plist + no containers is SILENT — %r" % (alarms,))
+        # ... and the moment ONE of the three is present, the missing job is a missing clock.
+        fake = _FakeContainerProbes(containers=[live_name], created={live_name: _ts(now - 60)},
+                                    worktree_paths=[live_wt], launch_table=launchctl_table([]))
+        text, alarms = run(fake)
+        check(any("NOT LOADED" in a for a in alarms),
+              "CONTAINER-REAP: an unloaded job beside a live fdb-lane-* container ALARMS — %r" % (alarms,))
+        # ... and a schedule artifact with NO pass record is the silent-failure arm.
+        os.remove(status)
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([])))
+        check(any("no pass record" in a for a in alarms),
+              "CONTAINER-REAP: a scheduled box with NO record alarms (the job is not writing it) — %r"
+              % (alarms,))
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "0"
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([])))
+        check(not alarms,
+              "CONTAINER-REAP: no record, no schedule and nothing over age is NOT an alarm — %r" % (alarms,))
+
+        # ── (f) the ARTIFACT decides the disarm verdict, not the record (review round 2, P2) ─────
+        # `--report-only`/`--disarm` re-render the SAME unit with --dry-run, and the pass then writes a
+        # self-consistent `rc=0 ok=1` record every hour while deleting nothing — so the installed
+        # artifact's own mode is what separates that box from an armed one. ⛔ AND THE RECORD'S `mode=`
+        # IS NOT THAT SIGNAL: `lane-container-reap.sh` with NO FLAGS is a dry run by design, so an
+        # operator diagnosing one container by hand writes `mode=dry-run` into the record of a
+        # perfectly armed box. Both directions are pinned here, on a real plist the reader opens.
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
+        agents_dir = os.path.join(os.environ["HOME"], "Library", "LaunchAgents")
+        os.makedirs(agents_dir, exist_ok=True)
+        plist = os.path.join(agents_dir, mod.LANE_CONTAINER_LABEL + ".plist")
+        with open(plist, "w", encoding="utf-8") as fh:
+            fh.write("<array><string>--apply</string></array>")
+        write_record(mode="dry-run", repo=live_wt)
+        text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
+                                                launch_table=launchctl_table([("0", LC_LABEL)])))
+        check(not alarms,
+              "CONTAINER-REAP: a hand-run dry-run record beside an ARMED unit is NOT an alarm — %r"
+              % (alarms,))
+        with open(plist, "w", encoding="utf-8") as fh:
+            fh.write("<array><string>--dry-run</string></array>")
+        write_record(mode="apply", repo=live_wt)
+        text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
+                                                launch_table=launchctl_table([("0", LC_LABEL)])))
+        check(any("DISARMED" in a for a in alarms),
+              "CONTAINER-REAP: a DISARMED unit ALARMS even when the record says mode=apply — %r"
+              % (alarms,))
+        os.remove(plist)
+        write_record(repo=live_wt)
+        text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
+                                                launch_table=launchctl_table([("0", LC_LABEL)])))
+        check(not alarms,
+              "CONTAINER-REAP: …and with no artifact to read the record alone raises none — %r" % (alarms,))
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "0"
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run_legs(mod):
     leg_registered(mod)
     leg_lane_census(mod)
     leg_launchctl_abstention(mod)
     leg_harness_apply(mod)
+    leg_lane_container_reap(mod)
     # 0 ok — the shipped dry-run stance, and a pass that never had a candidate.
     leg_meaning(mod, 0, "ok", expect_alarm=False, tag="OK")
     # 3 fail-closed: ps/lsof/identity/launchctl unusable, or the lock held — NOTHING signalled.
@@ -1128,6 +1444,19 @@ def _flatten_exit4(src):
     if not m:
         return src, False
     return src[:m.start(1)] + "ok" + src[m.end(1):], True
+
+
+def _drop_live_worktree_exclusion(src):
+    """Count a LIVE lane's container as orphaned — the permanent-false-alarm defect (#3372).
+
+    `tools/test_lane.py` deliberately keeps its DB container across runs inside a live worktree, so a
+    probe that does not exclude live slugs alarms on every healthy box for ever. Located by SHAPE
+    (`orphaned = [n for n in lane_containers … for s in live)]`), not by a prose anchor.
+    """
+    new, n = re.subn(r"    orphaned = \[n for n in lane_containers\s*\n.*?for s in live\)\]\n",
+                     "    orphaned = list(lane_containers)  # MUTANT: ownership never checked\n",
+                     src, count=1, flags=re.S)
+    return new, n == 1
 
 
 MUTATIONS = [
@@ -1195,6 +1524,18 @@ MUTATIONS = [
     ("flatten orphan exit 4 to a benign ok",
      _flatten_exit4,
      ["MEANING KILLFAILED: exit 4 says", "DRIFT: exit 4's meaning names BOTH"]),
+    # ⛔ #3372: the two halves of the container-reaper section that are NOT the record reader.
+    # Without these the new leg's green could be satisfied by a section that reports the symptom and
+    # never fails, or by one that counts a LIVE lane's container — the two ways this instrument
+    # becomes either blind or permanently red, and the reason the section carries two signals.
+    ("count a LIVE worktree's container as orphaned (#3372)",
+     _drop_live_worktree_exclusion,
+     ["CONTAINER-REAP: a healthy pass record, a live worktree's over-age container EXCLUDED",
+      "CONTAINER-REAP: the live count is PRINTED"]),
+    ("report the over-age symptom but never alarm on it (#3372)",
+     _sub('    if probe["overage"]:\n',
+          '    if False:  # MUTANT: the symptom never reaches the exit status\n'),
+     ["CONTAINER-REAP: an orphaned over-age container ALARMS even when the record reads ok"]),
 ]
 
 

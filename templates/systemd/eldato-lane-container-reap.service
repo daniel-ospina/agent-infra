@@ -1,0 +1,78 @@
+[Unit]
+# eldato lane container reaper — reap provably-orphaned per-lane test-DB containers (agent-infra#3372).
+#
+# WHY THIS IS SCHEDULED AND NOT A LINE IN THE BRING-UP. `scripts/orchestrator-harness/lane-container-reap.sh`
+# owns the three-proof deletion policy for per-lane test-DB containers (`fdb-lane-*`, `*-pg`, `*-fdb`,
+# `falkordb-<N>-*`, `tortoise-ci-*`). NOTHING SCHEDULED IT: zero callers, zero units, zero plists in the
+# census, so the containers accumulated indefinitely — MEASURED 2026-12: 51 `fdb-lane-*` containers left on
+# one Mac over 7 days. This unit is the clock; the reaper is what it runs, and the reaper's proofs
+# (`MIN_AGE=14400`, no process naming the container, owner worktree gone and no live claim) are untouched
+# here. Scheduling and deleting stay in their own files.
+Description=eldato lane container reaper — reap provably-orphaned per-lane test-DB containers
+# It talks to the Docker daemon and to git checkouts on disk. This ordering only avoids a guaranteed
+# first-tick failure on a box that is still coming up: a tick that cannot reach Docker exits 3
+# (fail-closed, RED) rather than pretending a clean pass, so a disconnected boot heals on the next tick.
+After=local-fs.target docker.service
+# The plan places this unit outside the normal dependency chain on purpose: it must not be pulled in by
+# anything else, and it must not hold up (or be held up by) a boot target. Its only trigger is the timer.
+DefaultDependencies=no
+
+[Service]
+# ONE SHOT: the pass runs to completion and exits. There is no daemon to keep alive, and a `simple`
+# service whose main process exits would be restarted into a rate-limit by systemd.
+Type=oneshot
+# The pass writes the state dir and reads the operator's Docker socket and checkouts, so it runs as the
+# user that owns them. The installer STRIPS this line for a USER unit, where systemd rejects `User=`.
+User={{USER}}
+# ⛔ THE DERIVED HOME, NOT THE INVOKING SHELL'S. `scripts/lib/cell-home.sh` is the one derivation of a
+# cell's home, and the installer renders this value from it (agent-infra#3453). A unit that exported the
+# `cmux vm exec` shell's `HOME=/home/ubuntu` — a directory the image does not create — would make the
+# reaper resolve its state dir, its Docker credential and its checkouts under a home nothing else on the
+# box uses, and every tick would write its record where no reader looks.
+Environment=HOME={{HOME}}
+# The orchestrator state root, so the reaper's `claims-snapshot` proof resolves on a controller cell.
+Environment=O={{O}}
+# A timer-started pass inherits NO login shell, so the PATH is rendered rather than assumed: `docker`,
+# `git` and `python3` all have to be reachable or every tick fails closed with a command-not-found.
+Environment=PATH={{PATH}}
+# ⛔ THE REPO IS PINNED IN THE ARTIFACT, never resolved from the service's own environment. The reaper
+# needs a checkout to read live worktree slugs; a unit that guessed would scan a different tree than the
+# operator means, and say so nowhere.
+Environment=LANE_CONTAINER_REPO={{REPO}}
+# ONE record, one path: the scheduled pass writes here and `install-lane-container-reap-timer.sh --status`
+# (and `tools/fleet/fleet-health.py`) reads the same files. Exported so the two can never disagree about
+# where the truth lives.
+Environment=LANE_CONTAINER_STATE_DIR={{STATE_DIR}}
+Environment=LANE_CONTAINER_LOG={{STATE_DIR}}/lane-container-reap.log
+Environment=LANE_CONTAINER_STATUS={{STATE_DIR}}/lane-container-reap.status
+# The bounded-execution helper is PINNED, like the repo-slug resolver below. Under the launchd path the
+# reaper is piped into `bash -s` (no BASH_SOURCE), and a farmed copy has no sibling `lib/` either way: an
+# unpinned bound is the "bounded-execution library is missing" startup refusal on every tick.
+Environment=BOUNDED_LIB={{BOUNDED_LIB}}
+Environment=LANE_CONTAINER_REPO_SLUG_LIB={{REPO_SLUG_LIB}}
+# A background sweep, never a deadline: it must not compete with a lane for CPU or I/O.
+Nice=10
+IOSchedulingClass=idle
+# A `docker ps`, a `git worktree list` and a bounded set of removals. Ten minutes is ample; the bound
+# exists so a wedged Docker daemon cannot leave the oneshot "activating" for ever with the next hourly
+# tick queued behind it.
+TimeoutStartSec=600
+# ⛔ NO `-` PREFIX ON ExecStart: a pass that cannot run must go RED, not be swallowed. The unit's colour
+# is the only surface that reaches an operator who is not tailing a log.
+#
+# ⛔ ARMING IS VISIBLE IN THE ARTIFACT. The installer renders `--apply` by default (the explicit #3372
+# instruction, matching the #2032 disk-reaper precedent) and `--dry-run` for `--report-only`/`--disarm`,
+# so the arming decision is readable in the installed unit and reachable without hand-editing it. It is
+# never hidden in a script default.
+ExecStart=/bin/bash {{REAPER}} {{MODE_FLAG}}
+# ⛔ WHICH CODES ARE GREEN IS THE PASS'S OWN VOCABULARY:
+#   0  ok        a pass completed (including the honest steady state: zero candidates)
+#   6  deferred  another pass holds the reaper's lock — the documented state of a busy box
+# and EVERYTHING ELSE IS RED, deliberately:
+#   2  usage / bad repo   the unit is misconfigured, not busy
+#   3  fail-closed        Docker, `ps`, the worktree list or the claim snapshot could not be read, so
+#                         NOTHING was reaped. This is the one condition the whole change exists to
+#                         surface: a reaper that cannot see is not a reaper that is up to date.
+#   4  a removal FAILED   containers are accumulating AND the machinery is failing
+# Greening 3 or 4 would hide exactly the inert-enforcer shape this schedule is meant to end.
+SuccessExitStatus=0 6
