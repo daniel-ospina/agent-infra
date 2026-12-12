@@ -1747,14 +1747,14 @@ function sed_skip_cc(s, i, n,   ch, c2) {
   }
   return i
 }
-function sed_skip_regex(s, i, n,   ch) {
-  # i points at the opening `/` of a sed address regex; returns index after closing `/`.
+function sed_skip_regex(s, i, n, delim,   ch) {
+  # i points at the opening delimiter of a sed address regex; returns index after closing delim.
   i++
   while (i <= n) {
     ch = substr(s, i, 1)
     if (ch == "\\" && i < n) { i += 2; continue }
+    if (ch == delim) { return i + 1 }
     if (ch == "[") { i = sed_skip_cc(s, i, n); continue }
-    if (ch == "/") { return i + 1 }
     i++
   }
   return i
@@ -1777,14 +1777,15 @@ function sed_skip_sub(s, i, n, is_y,   d, part, ch) {
   }
   return i
 }
-function sed_span_has_inline_cai(s,   n, i, ch, cmd) {
+function sed_span_has_inline_cai(s,   n, i, ch, cmd, bs) {
   n = length(s); i = 1
   while (i <= n) {
     while (i <= n && substr(s, i, 1) ~ /[ \t;{}\r\n]/) i++
     if (i > n) break
-    # Optional address 1 (regex /.../, digits, or $)
+    # Optional address 1 (regex /.../ or \c...c, digits, or $)
     ch = substr(s, i, 1)
-    if (ch == "/") { i = sed_skip_regex(s, i, n) }
+    if (ch == "/") { i = sed_skip_regex(s, i, n, "/") }
+    else if (ch == "\\" && i < n) { i = sed_skip_regex(s, i + 1, n, substr(s, i + 1, 1)) }
     else if (ch ~ /[0-9]/) { while (i <= n && substr(s, i, 1) ~ /[0-9]/) i++ }
     else if (ch == "$") { i++ }
     while (i <= n && substr(s, i, 1) ~ /[ \t]/) i++
@@ -1794,7 +1795,8 @@ function sed_span_has_inline_cai(s,   n, i, ch, cmd) {
       while (i <= n && substr(s, i, 1) ~ /[ \t]/) i++
       if (i <= n) {
         ch = substr(s, i, 1)
-        if (ch == "/") { i = sed_skip_regex(s, i, n) }
+        if (ch == "/") { i = sed_skip_regex(s, i, n, "/") }
+        else if (ch == "\\" && i < n) { i = sed_skip_regex(s, i + 1, n, substr(s, i + 1, 1)) }
         else if (ch ~ /[0-9]/) { while (i <= n && substr(s, i, 1) ~ /[0-9]/) i++ }
         else if (ch == "$") { i++ }
       }
@@ -1803,15 +1805,34 @@ function sed_span_has_inline_cai(s,   n, i, ch, cmd) {
     if (i > n) break
     cmd = substr(s, i, 1); i++
     if (cmd == "{" || cmd == "}" || cmd == ";") continue
+    if (cmd == "#") {
+      while (i <= n && substr(s, i, 1) !~ /[\r\n]/) i++
+      continue
+    }
     if (cmd == "s" || cmd == "y") {
       i = sed_skip_sub(s, i, n, (cmd == "y") ? 1 : 0)
       continue
     }
     if ((cmd == "c" || cmd == "a" || cmd == "i") && i <= n && substr(s, i, 1) == "\\") {
-      while (i <= n && substr(s, i, 1) == "\\") i++
+      i++
       while (i <= n && substr(s, i, 1) ~ /[ \t]/) i++
       if (i <= n && substr(s, i, 1) !~ /[\r\n]/) return 1
-      return 0
+      if (i > n) return 0
+      # Valid POSIX newline after c\/a\/i\: skip its text lines (honoring trailing \) and continue.
+      if (i <= n && substr(s, i, 1) == "\r") i++
+      if (i <= n && substr(s, i, 1) == "\n") i++
+      while (i <= n) {
+        bs = 0
+        while (i <= n && substr(s, i, 1) !~ /[\r\n]/) {
+          if (substr(s, i, 1) == "\\") bs++
+          else bs = 0
+          i++
+        }
+        if (i <= n && substr(s, i, 1) == "\r") i++
+        if (i <= n && substr(s, i, 1) == "\n") i++
+        if (bs % 2 == 0) break
+      }
+      continue
     }
     # Any other command: advance to next command separator `;`, `{`, `}`, or newline.
     while (i <= n && substr(s, i, 1) !~ /[;{}\r\n]/) {
@@ -1890,7 +1911,7 @@ function sed_extract_cmdsub(line, i, n,   depth, sub_s, sc, inner) {
   SED_NEXT_I = i
   return sub_s
 }
-function sed_cai_scan(line, start_in_sed, start_st, start_ac,   n, i, ch, in_sed, at_cmd, word_is_asg, tok, hits, span, sc, sub_s, saved_eol) {
+function sed_cai_scan(line, start_in_sed, start_st, start_ac,   n, i, ch, in_sed, at_cmd, word_is_asg, tok, hits, span, sc, nxt, sub_s, saved_eol) {
   n = length(line); i = 1
   in_sed = start_in_sed ? 1 : 0
   at_cmd = start_in_sed ? 0 : 1
@@ -1987,7 +2008,9 @@ function sed_cai_scan(line, start_in_sed, start_st, start_ac,   n, i, ch, in_sed
       while (i <= n) {
         sc = substr(line, i, 1)
         if (sc == "\\" && i < n) {
-          span = span sc substr(line, i + 1, 1)
+          nxt = substr(line, i + 1, 1)
+          if (nxt == "\\" || nxt == "\"" || nxt == "$" || nxt == "`") span = span nxt
+          else span = span sc nxt
           i += 2; continue
         }
         if (sc == "$" && i < n && substr(line, i + 1, 1) == "(") {
@@ -1996,6 +2019,7 @@ function sed_cai_scan(line, start_in_sed, start_st, start_ac,   n, i, ch, in_sed
           saved_eol = SED_ENDS_AT_EOL
           hits += sed_cai_scan(sub_s, 0, "", 0)
           SED_ENDS_AT_EOL = saved_eol
+          span = span "\001"
           continue
         }
         if (sc == "\"") { i++; break }
