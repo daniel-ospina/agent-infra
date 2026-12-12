@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-1733.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1733-dm-new-abort"
+    },
+    {
+      "kind": "sha",
+      "value": "9295065c374315019d7d7d0f4ae567a97f78526d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/fix-1733-dm-new-abort"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3314,
+  "ended_at": 1797080673,
+  "exit_code": 0,
+  "heartbeat_at": 1797080673,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-1733-1797077359-p1704021-710575e3",
+  "lease_until": 1797117273,
+  "pid": 1704021,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797077359,
+  "state": "DONE",
+  "tag": "fix-1733",
+  "worktree": "/home/cmux/DMeer/.worktrees/fix-1733-dm-new-abort"
+}
