@@ -70,11 +70,14 @@ copies it guards, not layered on top of them.
 
 **And the population is larger than "three" — measured in round 2 (finding 1).**
 `git grep 'RESEARCH FIRST — before you decide anything'` finds FIVE carriers: the render, the two this
-suite pins, and `scripts/orchestrator-harness/ai-drainer.sh:1889` and
+suite pins, and `scripts/orchestrator-harness/ai-drainer.sh` (`_gate_block`) and
 `scripts/orchestrator-harness/stall-fix.sh:287`, which carry a SHORTER, differently-worded block in their
 own generated-brief heredocs. They are **declared and deliberately not pinned**: they are dispatch-brief
-generators whose briefs are validated by `brief-gate.sh --check` on every dispatch (measured: both pass,
-rc 0), so forcing them to this wording would be a shape pin on a legitimate variant. This is also the
+generators, and what is measured about them is only that both blocks pass `brief-gate.sh --check` (rc 0
+each) when it is run — **not** that they are validated on every dispatch. `ai-drainer.sh`'s `_gate_block`
+emits its heredoc only when NO gate script resolves on the box, so on that path nothing validates it
+(declared here, not fixed here — the suite header states the same, one object over). Forcing them to this
+wording would be a shape pin on a legitimate variant. This is also the
 research block's own `FALSIFIER:` firing — a second consumer with a different wording — and the answer is
 the narrow claim, not a wider equality.
 

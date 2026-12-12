@@ -5,13 +5,14 @@
 # ⛔ "THIS WORDING", NOT "EVERY COPY IN THE TREE" — a fresh-context round measured the difference and the
 # narrower claim is the true one. `git grep -n 'RESEARCH FIRST — before you decide anything'` finds FIVE
 # carriers: the render (`brief-gate.sh`), the two this suite pins (`templates/LANE-BRIEF.md`,
-# `skills/issue-creation/SKILL.md`), and two more — `scripts/orchestrator-harness/ai-drainer.sh:1889` and
-# `scripts/orchestrator-harness/stall-fix.sh:287` — which carry a SHORTER, differently-worded block in
-# their own generated-brief heredocs. Those two are NOT copies of this text and are NOT pinned here, on
-# purpose: forcing a generator's variant wording into this equality would be a shape pin on a legitimate
-# variant. What IS measured: both blocks pass `brief-gate.sh --check` (rc 0 each). What is NOT: that they
-# are validated on every dispatch — `ai-drainer.sh:1887` says its heredoc is emitted only when NO gate
-# script resolves on the box, so on that path nothing validates it (declared here, not fixed here).
+# `skills/issue-creation/SKILL.md`), and two more — `scripts/orchestrator-harness/ai-drainer.sh`
+# (`_gate_block`) and `scripts/orchestrator-harness/stall-fix.sh:287` — which carry a SHORTER,
+# differently-worded block in their own generated-brief heredocs. Those two are NOT copies of this text and
+# are NOT pinned here, on purpose: forcing a generator's variant wording into this equality would be a
+# shape pin on a legitimate variant. What IS measured: both blocks pass `brief-gate.sh --check` (rc 0
+# each). What is NOT: that they are validated on every dispatch — `ai-drainer.sh`'s `_gate_block` emits its
+# heredoc only when NO gate script resolves on the box, so on that path nothing validates it (declared
+# here, not fixed here).
 # Stated rather than silently excluded — the next author should know the population.
 #
 # WHY THIS SUITE EXISTS. #2258 gated the research contract on DISPATCHED briefs: a brief without
