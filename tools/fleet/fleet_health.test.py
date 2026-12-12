@@ -1137,11 +1137,20 @@ class _FakeContainerProbes:
     CompletedProcess = subprocess.CompletedProcess
 
     def __init__(self, ps_rc=0, containers=(), created=None, inspect_rc=0,
-                 worktree_paths=("/fake/tortoise",), worktrees_rc=0, launch_table="", launch_rc=0):
+                 worktree_paths=("/fake/tortoise",), worktrees_rc=0, launch_table="", launch_rc=0,
+                 proc_ps_rows=None, proc_ps_rc=0, labels=None):
         self.ps_rc = ps_rc
         self.containers = list(containers)
         self.created = dict(created or {})
         self.inspect_rc = inspect_rc
+        # ⛔ `proc_ps_rows` IS THE **PROCESS** TABLE, AND `ps_rc` IS THE **DOCKER** ONE — two different
+        # reads that the same leg drives. Conflating them (one `ps_rc` for both) would make the `ci`
+        # causality arms assert about the wrong probe: the docker listing and the process census fail
+        # independently, and each has its own abstention.
+        self.proc_ps_rows = proc_ps_rows
+        self.proc_ps_rc = proc_ps_rc
+        # `labels` maps a container name to the CI label it carries (None = unlabelled).
+        self.labels = dict(labels or {})
         # ⛔ A BLANK `git worktree list` IS A FAILED READ in the module (the real command always
         # prints at least the main worktree), so the fixture's default carries one — the shape a real
         # repo answers with — and the fail-closed arm asks for `worktrees_rc=1` explicitly.
@@ -1156,13 +1165,26 @@ class _FakeContainerProbes:
         prog = os.path.basename(str(argv[0]))
         if prog == "launchctl":
             return self.CompletedProcess(argv, self.launch_rc, stdout=self.launch_table, stderr="")
+        # ⛔ THE PROCESS `ps` DISPATCH COMES FIRST: `docker ps` is argv[1] == "ps" on the DOCKER
+        # binary, while the process census runs `ps -axo ...` as argv[0]. Checking the docker shape
+        # first would answer the process read with a container table.
+        if prog == "ps":
+            if self.proc_ps_rc != 0:
+                return self.CompletedProcess(argv, self.proc_ps_rc, stdout="", stderr="denied")
+            return self.CompletedProcess(argv, 0, stdout=self.proc_ps_rows or "", stderr="")
         if prog == "git":
             if self.worktrees_rc != 0:
                 return self.CompletedProcess(argv, self.worktrees_rc, stdout="", stderr="fatal")
             out = "".join("worktree %s\nHEAD %s\n\n" % (p, "0" * 40) for p in self.worktree_paths)
             return self.CompletedProcess(argv, 0, stdout=out, stderr="")
         if len(argv) > 1 and argv[1] == "ps":
-            out = "".join("%s\texited\n" % c for c in self.containers)
+            # The four-column shape the module asks for, so a label-carrying container is expressible
+            # and an UNLABELLED one still answers two empty columns (a real `{{.Label}}` does).
+            out = "".join("%s\texited\t%s\t%s\n" % (
+                c,
+                "tortoise-ci-falkordb" if self.labels.get(c) == "falkordb" else "",
+                "tortoise-ci-postgres" if self.labels.get(c) == "postgres" else "",
+            ) for c in self.containers)
             return self.CompletedProcess(argv, self.ps_rc, stdout=out if self.ps_rc == 0 else "", stderr="")
         if len(argv) > 1 and argv[1] == "inspect":
             names = [a for a in argv[2:] if "{{" not in a]
@@ -1410,12 +1432,279 @@ def leg_lane_container_reap(mod):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+
+# ── the `ci` population, and the cross-driver parity gate (#4435) ──────────────────────────────────
+_BASH_REAPER = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "..", "..", "scripts", "orchestrator-harness", "lane-container-reap.sh")
+
+
+def _bash_ci_verdicts(containers, created, labels, ps_rows, now, margin, tmp):
+    """The REAL `lane-container-reap.sh --ci-only --dry-run` verdicts for one fixture matrix.
+
+    ⛔ THE POINT OF RUNNING THE SHIPPED SCRIPT IS PARITY: the reader and the deleter must agree about
+    which containers a live CI worker owns. Two independent implementations of the same proof is how a
+    box gets a green report over a leak (or a red one over a healthy host), so the fixture is driven
+    through BOTH and their verdicts are compared.
+    """
+    import shutil as _shutil
+    bindir = os.path.join(tmp, "bin")
+    os.makedirs(bindir, exist_ok=True)
+    docker_list = os.path.join(tmp, "docker.list")
+    ps_fixture = os.path.join(tmp, "ps.fixture")
+    with open(docker_list, "w", encoding="utf-8") as fh:
+        for name in containers:
+            lab = labels.get(name)
+            fh.write("%s\texited\t%s\n" % (name, "ci" if lab else ""))
+    with open(ps_fixture, "w", encoding="utf-8") as fh:
+        fh.write(ps_rows)
+    stub = """#!/bin/sh
+case " $* " in
+  *" ps -a "*)
+    awk -F'\\t' '{ printf "%s\\t%s\\t%s\\t\\n", $1, $2, ($3 == "ci" ? "tortoise-ci-falkordb" : "") }' "$DOCKER_LIST"
+    ;;
+  *" inspect "*)
+    name=""
+    for a in "$@"; do case "$a" in -*) ;; *) name="$a" ;; esac; done
+    v="$(awk -F'\\t' -v n="$name" '$1 == n { print $2; exit }' "$CREATED_MAP")"
+    printf '%s\\n' "$v"
+    ;;
+  *" rm -f "*) exit 0 ;;
+esac
+exit 0
+"""
+    created_map = os.path.join(tmp, "created.map")
+    with open(created_map, "w", encoding="utf-8") as fh:
+        for name, stamp in created.items():
+            fh.write("%s\t%s\n" % (name, stamp))
+    for tool in ("docker",):
+        path = os.path.join(bindir, tool)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(stub)
+        os.chmod(path, 0o755)
+    with open(os.path.join(bindir, "timeout"), "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\nshift\nexec \"$@\"\n")
+    os.chmod(os.path.join(bindir, "timeout"), 0o755)
+    # ⛔ THE PROCESS TABLE IS A FIXTURE, NOT THIS HOST'S. Left real, the reaper would census the machine
+    # running the suite (no `Runner.Worker` anywhere), answer "no worker", and agree with a Python probe
+    # that had one — an agreement of two readings of the same wrong input. Both drivers get the SAME rows.
+    with open(os.path.join(bindir, "ps"), "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\ncat \"$PS_FIXTURE\"\n")
+    os.chmod(os.path.join(bindir, "ps"), 0o755)
+    env = dict(os.environ)
+    env.update({
+        "PATH": bindir + os.pathsep + env.get("PATH", ""),
+        "DOCKER_LIST": docker_list,
+        "CREATED_MAP": created_map,
+        "PS_FIXTURE": ps_fixture,
+        "LANE_CONTAINER_DOCKER_BIN": os.path.join(bindir, "docker"),
+        "LANE_CONTAINER_TIMEOUT_BIN": os.path.join(bindir, "timeout"),
+        "LANE_CONTAINER_NOW": str(now),
+        "LANE_CONTAINER_MIN_AGE": "14400",
+        "LANE_CONTAINER_LOG": "",
+        "LANE_CONTAINER_STATE_DIR": os.path.join(tmp, "state"),
+        "LANE_CONTAINER_LOCK_FILE": os.path.join(tmp, "state", "lock"),
+        "REAP_CI_CLOCK_MARGIN_S": str(margin),
+    })
+    env.pop("LANE_CONTAINER_REPO", None)
+    env.pop("REPO", None)
+    env.pop("LANE_CONTAINER_DATE_BIN", None)
+    out = subprocess.run(["bash", _BASH_REAPER, "--ci-only", "--dry-run"],
+                         capture_output=True, text=True, timeout=180, env=env)
+    removed = set()
+    for line in out.stdout.splitlines():
+        if line.startswith("WOULD-REMOVE "):
+            removed.add(line.split()[1])
+    return removed, out.returncode, out.stdout + out.stderr
+
+
+def leg_ci_containers(mod):
+    """#4435 — the `ci` population: its own ownership proof, and parity with the shipped deleter."""
+    import time as _time
+
+    tmp = tempfile.mkdtemp(prefix="ci-reap-")
+    now = int(_time.time())
+    keys = ("LANE_CONTAINER_STATUS", "LANE_CONTAINER_STATE_DIR", "LANE_CONTAINER_REPO",
+            "LANE_CONTAINER_SCHEDULE_ASSERT", "TORTOISE_REPO", "TORTOISE_HOME", "REPO",
+            "CELL_HOME", "HOME", "AGENT_INFRA_PATH", "REAP_CI_CLOCK_MARGIN_S")
+    saved = {k: os.environ.get(k) for k in keys}
+    real_subprocess, real_which = mod.subprocess, mod.shutil.which
+
+    def _ts(epoch):
+        return _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(int(epoch)))
+
+    def probe(fake, docker=True):
+        mod.subprocess = fake
+        mod.shutil.which = lambda name: ("/usr/bin/%s" % name if (name == "docker" and docker) else None)
+        try:
+            return mod.overage_ci_containers(now=now)
+        finally:
+            mod.subprocess, mod.shutil.which = real_subprocess, real_which
+
+    worker_10h = "70001 1 10:00:00 /opt/gh-runner/bin/Runner.Worker spawnclient 1 2\n"
+    try:
+        os.environ.pop("REAP_CI_CLOCK_MARGIN_S", None)
+        old_ci = "falkordb-6673-pw-2007164-1-1-999-42"
+        young_ci = "falkordb-6673-legacy-2007164"
+        # ── (a) over age and NO live worker: it is counted (the leak the #3372 reader could not see) ──
+        p = probe(_FakeContainerProbes(containers=[old_ci], created={old_ci: _ts(now - 90000)},
+                                       proc_ps_rows="   PID  PPID ELAPSED COMMAND\n"))
+        check(p["count"] is None and any("process age UNREADABLE" in ln for ln in p["lines"]),
+              "CI-REAP: a header-only process table is UNMEASURED (count None), never 0 — %r" % (p,))
+        p = probe(_FakeContainerProbes(containers=[old_ci], created={old_ci: _ts(now - 90000)},
+                                       proc_ps_rows="1 0 09-08:09:08 /sbin/init\n"))
+        check(p["count"] == 1 and p["overage"] == 1,
+              "CI-REAP: an over-age ci container with NO live worker is counted — %r" % (p,))
+        # ── (b) a LIVE worker that started AFTER the container cannot own it ─────────────────────────
+        p = probe(_FakeContainerProbes(containers=[old_ci], created={old_ci: _ts(now - 90000)},
+                                       proc_ps_rows="70001 1 00:30 /opt/gh-runner/bin/Runner.Worker x\n"))
+        check(p["count"] == 1 and not p["alarms"],
+              "CI-REAP: …and still counted when the only worker started AFTER it (it predates every worker) — %r" % (p,))
+        # ── (c) a worker that started BEFORE the container KEEPS it (both spellings) ─────────────────
+        for rows, tag in (("70001 1 10:00:00 /opt/gh-runner/bin/Runner.Worker x\n", "Runner.Worker"),
+                          ("70002 1 10:00:00 /usr/bin/dotnet /opt/gh-runner/bin/Runner.Worker.dll\n",
+                           "dotnet Runner.Worker.dll")):
+            p = probe(_FakeContainerProbes(containers=[old_ci], created={old_ci: _ts(now - 20000)},
+                                           proc_ps_rows=rows))
+            check(p["count"] == 0 and not p["alarms"],
+                  "CI-REAP: a %s that started after the container means it is NOT counted — %%r" % tag % (p,))
+        p = probe(_FakeContainerProbes(containers=[old_ci], created={old_ci: _ts(now - 20000)},
+                                       proc_ps_rows="70003 1 10:00:00 /usr/bin/dotnet /opt/gh-runner/bin/Runner.Listener.dll\n"))
+        check(p["count"] == 1,
+              "CI-REAP: a Runner.Listener is NOT a worker witness (it runs no job) — %r" % (p,))
+        # ── (d) an unreadable age on a MATCHED worker abstains ──────────────────────────────────────
+        p = probe(_FakeContainerProbes(containers=[old_ci], created={old_ci: _ts(now - 90000)},
+                                       proc_ps_rows="70001 1 1:2 /opt/gh-runner/bin/Runner.Worker x\n"))
+        check(p["count"] is None and any("ps/etime unreadable" in a for a in p["alarms"]),
+              "CI-REAP: an unparseable etime on a matched worker is UNMEASURED, never a count — %r" % (p,))
+        p = probe(_FakeContainerProbes(containers=[old_ci], created={old_ci: _ts(now - 90000)},
+                                       proc_ps_rows=worker_10h, proc_ps_rc=1))
+        check(p["count"] is None and any("ps/etime unreadable" in a for a in p["alarms"]),
+              "CI-REAP: an unreadable `ps` is UNMEASURED, never a count — %r" % (p,))
+        # ── (e) the label classifies a container whose NAME says nothing; PROTECTED is excluded ──────
+        labelled = "mystery-7788-pg"
+        p = probe(_FakeContainerProbes(containers=[labelled, "falkordb"], labels={labelled: "postgres"},
+                                       created={labelled: _ts(now - 90000)},
+                                       proc_ps_rows="1 0 09-08:09:08 /sbin/init\n"))
+        check(p["count"] == 1 and p["any_ci"] is True,
+              "CI-REAP: a tortoise-ci-postgres LABEL classifies a name with no recognisable prefix — %r" % (p,))
+        # ── (f) the age floor and the "no over-age" short circuit ───────────────────────────────────
+        p = probe(_FakeContainerProbes(containers=[young_ci], created={young_ci: _ts(now - 60)},
+                                       proc_ps_rows=worker_10h))
+        check(p["count"] == 0 and p["any_ci"] is True,
+              "CI-REAP: a young ci container inside the floor is never counted — %r" % (p,))
+        fake = _FakeContainerProbes(containers=[young_ci], created={young_ci: _ts(now - 60)},
+                                    proc_ps_rows=worker_10h)
+        probe(fake)
+        check(not [c for c in fake.calls if os.path.basename(c[0]) == "ps"],
+              "CI-REAP: the process table is NOT read when nothing is over age (the expensive read)")
+        # ── (g) no docker at all: inapplicable, and ZERO subprocesses ───────────────────────────────
+        fake = _FakeContainerProbes(containers=[old_ci])
+        p = probe(fake, docker=False)
+        check(p["count"] is None and not fake.calls,
+              "CI-REAP: no docker → no probe at all (0 subprocesses), never a count — %r" % (p,))
+
+        # ── (h) CROSS-DRIVER PARITY: the shipped deleter and this reader must agree ─────────────────
+        # A matrix that exercises every branch both sides implement: an old orphan, a young one, a
+        # container inside a live worker's window, an in-flight unlabelled PR container, plus two
+        # etime spellings (`08:09` mm:ss, `09-08:09:08` dd-hh:mm:ss) and a ±1s margin boundary.
+        margin = 60
+        worker_start = now - 36000          # a RUNNING worker that started 10 h ago
+        stamp = lambda e: _ts(e)
+        matrix = {
+            # 25 h old: predates every worker => ownerless.
+            "falkordb-6673-pw-parity-old": stamp(now - 90000),
+            # inside the age floor: never a candidate on either driver.
+            "falkordb-6673-legacy-parity-young": stamp(now - 60),
+            # over age but created AFTER the worker started => that worker may own it.
+            "falkordb-6673-pw-parity-inwindow": stamp(worker_start + 500),
+            # the ±1s boundary: exactly AT the margin is still the worker's; one second earlier is not.
+            "falkordb-6673-pw-parity-at-margin": stamp(worker_start - margin),
+            "falkordb-6673-pw-parity-past-margin": stamp(worker_start - margin - 1),
+        }
+        # BOTH spellings in one table: `08:09` (mm:ss) and `10:00:00` (hh:mm:ss) for the dotnet form.
+        rows = ("70001 1 08:09 /opt/gh-runner/bin/Runner.Worker spawnclient\n"
+                "70002 1 10:00:00 /usr/bin/dotnet /opt/gh-runner/bin/Runner.Worker.dll\n")
+        p = probe(_FakeContainerProbes(containers=list(matrix), created=matrix, proc_ps_rows=rows))
+        bash_removed, bash_rc, bash_out = _bash_ci_verdicts(
+            list(matrix), matrix, {}, rows, now, margin, os.path.join(tmp, "parity"))
+        check(p["count"] is not None,
+              "CI-PARITY: the Python probe produced a measured count — %r" % (p,))
+        check(bash_rc == 0, "CI-PARITY: the shipped reaper completed the same matrix (rc=%r) — %s"
+              % (bash_rc, bash_out.strip().splitlines()[-1:] or ""))
+        # ownerless = old AND one second past the margin; `at-margin` is still the worker's (strict <),
+        # `inwindow` postdates the worker, and `young` never clears the age floor.
+        expected = {"falkordb-6673-pw-parity-old", "falkordb-6673-pw-parity-past-margin"}
+        check(bash_removed == expected,
+              "CI-PARITY: the SHIPPED deleter reaps exactly the ownerless set — got %r, want %r"
+              % (sorted(bash_removed), sorted(expected)))
+        check(p["count"] == len(bash_removed),
+              "CI-PARITY: Bash and Python agree on the SAME fixture (%d vs %d)"
+              % (p["count"], len(bash_removed)))
+        # …and the dd-hh:mm:ss spelling, which is the only one a multi-day worker uses.
+        rows3 = "70001 1 09-08:09:08 /opt/gh-runner/bin/Runner.Worker spawnclient\n"
+        m3 = {"falkordb-6673-pw-parity-days-old": stamp(now - 10 * 86400),
+              "falkordb-6673-pw-parity-days-new": stamp(now - 5 * 86400)}
+        p = probe(_FakeContainerProbes(containers=list(m3), created=m3, proc_ps_rows=rows3))
+        bash_removed3, _rc3, _out3 = _bash_ci_verdicts(
+            list(m3), m3, {}, rows3, now, margin, os.path.join(tmp, "parity3"))
+        check(p["count"] == len(bash_removed3) == 1
+              and bash_removed3 == {"falkordb-6673-pw-parity-days-old"},
+              "CI-PARITY: a 9-day `dd-hh:mm:ss` worker is parsed identically by both drivers (%r vs %r)"
+              % (p["count"], sorted(bash_removed3)))
+
+        # ── (i) the RECORD/anchor wiring: an absent record alarms on ci overage alone ────────────────
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
+        os.environ["LANE_CONTAINER_STATUS"] = os.path.join(tmp, "absent.status")
+        detail, alarm, _ = mod.lane_container_reap_record(
+            probe={"overage": 0, "count": 0, "any_lane": False},
+            ci_probe={"overage": 2, "count": 2, "any_ci": True})
+        check(alarm and "no pass record" in detail and "ci test-DB" in detail,
+              "CI-REAP: an ABSENT record alarms on ci overage alone — %r" % (detail,))
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "0"
+        detail, alarm, _ = mod.lane_container_reap_record(
+            probe={"overage": 0, "count": 0, "any_lane": False},
+            ci_probe={"overage": 0, "count": 0, "any_ci": False})
+        check(not alarm, "CI-REAP: …and stays silent when neither population has anything — %r" % (detail,))
+        # ── (j) a `--ci-only` host is not nagged about the checkout it does not have ─────────────────
+        p = mod.overage_fdb_lane_containers(status_kv={"scope": "ci-only"}, now=now, ) \
+            if False else None
+        os.environ["HOME"] = os.path.join(tmp, "empty-home")
+        os.makedirs(os.environ["HOME"], exist_ok=True)
+        os.environ["AGENT_INFRA_PATH"] = os.path.join(tmp, "infra", "agent-infra")
+        os.makedirs(os.environ["AGENT_INFRA_PATH"], exist_ok=True)
+        for k in ("LANE_CONTAINER_REPO", "TORTOISE_REPO", "TORTOISE_HOME", "REPO", "CELL_HOME"):
+            os.environ.pop(k, None)
+        mod.subprocess = mod.subprocess
+        fake = _FakeContainerProbes(containers=[])
+        saved_sub, saved_which = mod.subprocess, mod.shutil.which
+        mod.subprocess = fake
+        mod.shutil.which = lambda name: "/usr/bin/%s" % name if name == "docker" else None
+        try:
+            p_all = mod.overage_fdb_lane_containers(status_kv={"scope": "all"})
+            p_ci = mod.overage_fdb_lane_containers(status_kv={"scope": "ci-only"})
+        finally:
+            mod.subprocess, mod.shutil.which = saved_sub, saved_which
+        check(any("worktrees not checked" in ln for ln in p_all["lines"]),
+              "CI-REAP: a scope=all host WITHOUT a checkout still discloses that it could not check owners")
+        check(not any("worktrees not checked" in ln for ln in p_ci["lines"]) and p_ci["count"] == 0,
+              "CI-REAP: a scope=ci-only host with 0 fdb-lane-* containers is NOT nagged about a checkout "
+              "it does not have — %r" % (p_ci,))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run_legs(mod):
     leg_registered(mod)
     leg_lane_census(mod)
     leg_launchctl_abstention(mod)
     leg_harness_apply(mod)
     leg_lane_container_reap(mod)
+    leg_ci_containers(mod)
     # 0 ok — the shipped dry-run stance, and a pass that never had a candidate.
     leg_meaning(mod, 0, "ok", expect_alarm=False, tag="OK")
     # 3 fail-closed: ps/lsof/identity/launchctl unusable, or the lock held — NOTHING signalled.
@@ -1532,6 +1821,13 @@ MUTATIONS = [
      _drop_live_worktree_exclusion,
      ["CONTAINER-REAP: a healthy pass record, a live worktree's over-age container EXCLUDED",
       "CONTAINER-REAP: the live count is PRINTED"]),
+    # ⛔ #4435: the causality arm is what makes the `ci` population safe to delete. A mutant that drops
+    # it counts every over-age CI container — including one a worker STARTED AFTER is using — so the
+    # delete it licenses is the data loss this feature exists to prevent, not a cosmetic miscount.
+    ("let the ci probe count a container a LIVE worker can own (#4435)",
+     _sub("        if oldest is None or epoch < oldest - margin:\n",
+          "        if True:  # MUTANT: causality never checked\n"),
+     ["CI-REAP: a Runner.Worker that started after the container means it is NOT counted"]),
     ("report the over-age symptom but never alarm on it (#3372)",
      _sub('    if probe["overage"]:\n',
           '    if False:  # MUTANT: the symptom never reaches the exit status\n'),

@@ -24,7 +24,20 @@
 #                                   is gone). Same ownership proof as tortoise's reap_orphans (#8180).
 #        * a name carrying a PR N  → no claim ref for that PR in the claims snapshot
 #                                   (`refs/claims/N-*` or `refs/claims/pr-N`).
+#        * a `ci` container        → no `Runner.Worker` can own it: every live worker's START is later
+#                                   than the container's creation, by at least REAP_CI_CLOCK_MARGIN_S.
 #        * any other name          → ownership is UNKNOWN; reported, never reaped.
+#
+# THE `ci` POPULATION (agent-infra#4435). CI provisioners mint their own test databases, and their names
+# carry the PROVISIONER's issue number, not a PR: `tortoise/.github/actions/falkordb-provision/
+# provision.sh` names them `falkordb-6673-pw-*` / `falkordb-6673-legacy-*` and labels them
+# `tortoise-ci-falkordb`, and `postgres-provision/provision.sh` labels `tortoise-ci-postgres`. Reading
+# `6673` as a PR claim key made the whole family `keep claim-snapshot-missing` on a standalone runner
+# (`pi-runner`), which has no orchestrator snapshot at all — 4 containers leaked for 8-9 days there and
+# 28 ran on `pi-cell-5`. So the label OR the name prefix classifies them `ci`, and their ownership proof
+# is the CI runner's own: a container older than EVERY live `Runner.Worker` cannot be in use by one.
+# `--ci-only` is the mode a standalone runner host needs: it never resolves a repo, never reads the
+# worktree list or the claim snapshot, and keeps every non-`ci` container untouched.
 #
 # WHAT IS NOT A CANDIDATE AT ALL
 #   * the shared long-lived instances (`falkordb`, `falkordb-16379`, `fdb-6599`, `w6213-fdb`) are
@@ -52,7 +65,7 @@
 # and fleet-health read.
 #
 # Usage:
-#   lane-container-reap.sh [--dry-run|--apply] [--repo PATH] [--min-age S] [--json]
+#   lane-container-reap.sh [--dry-run|--apply] [--repo PATH] [--min-age S] [--json] [--ci-only]
 #
 # Env seams (tests use them; operators rarely should):
 #   LANE_CONTAINER_DOCKER_BIN   docker  (default: docker)
@@ -65,6 +78,11 @@
 #   LANE_CONTAINER_REPO_SLUG_LIB  explicit path to repo-slug.sh (default: resolved beside/farmed)
 #   LANE_CONTAINER_CLAIM_SNAPSHOT   path to the claims snapshot TSV (default: $O/state/claims-snapshot)
 #   LANE_CONTAINER_MIN_AGE      age floor, seconds (default 14400)
+#   LANE_CONTAINER_CI_ONLY      1 = standalone CI runner mode: only `ci` containers are judged, and no
+#                               repo/worktree/claim read is attempted (default 0; mutually exclusive
+#                               with --repo)
+#   REAP_CI_CLOCK_MARGIN_S      seconds of clock slack allowed between a `Runner.Worker` start and a
+#                               CI container's creation when deciding ownership (default 60)
 #   LANE_CONTAINER_DRY_RUN      1 = report only (default), 0 = armed
 #   LANE_CONTAINER_NOW          epoch seconds (tests pin the clock)
 #   LANE_CONTAINER_STATE_DIR    state dir (default $HOME/.pi/agent/state)
@@ -100,6 +118,10 @@ TIMEOUT_BIN="${LANE_CONTAINER_TIMEOUT_BIN:-timeout}"
 TIMEOUT_BIN_SET="${LANE_CONTAINER_TIMEOUT_BIN:+1}"
 READ_TIMEOUT="${LANE_CONTAINER_READ_TIMEOUT:-60}"
 MIN_AGE="${LANE_CONTAINER_MIN_AGE:-14400}"
+# ⛔ `--ci-only` IS STRICTLY EXPLICIT AND MUTUALLY EXCLUSIVE WITH `--repo` (agent-infra#4435). The bare
+# invocation keeps #1974's refusal intact: a mode that silently picked itself would be the "derived value
+# replaced a declared one" shape that gate exists to refuse.
+CI_ONLY="${LANE_CONTAINER_CI_ONLY:-0}"
 DRY="${LANE_CONTAINER_DRY_RUN:-1}"
 NOW="${LANE_CONTAINER_NOW:-}"
 REPO="${LANE_CONTAINER_REPO:-${REPO:-}}"
@@ -138,6 +160,12 @@ LOCK_FILE="${LANE_CONTAINER_LOCK_FILE:-$STATE_DIR/lane-container-reap.lock}"
 # uppercase `_AGE`/`_AGE_MS`/... bound the harness ships, so a new one would be an UNREGISTERED bound
 # (its reverse scan reddens). "Stale" is the right word for a lock anyway.
 LOCK_STALE_LIMIT="${LANE_CONTAINER_LOCK_STALE:-1800}"
+# ⛔ THE CLOCK SLACK BETWEEN A `Runner.Worker` START AND A CONTAINER'S CREATION (agent-infra#4435), in
+# seconds, and ONE declaration of it (the registry's forward scan requires exactly that). It exists
+# because `{{.Created}}` and `ps etime=` are read on either side of a boundary: a worker that started in
+# the same second a container was created may well own it, so the proof needs a margin rather than an
+# exact comparison. Registered in `extensions/shared/heartbeat-progress-edges.ts` (axis `reap`).
+REAP_CI_CLOCK_MARGIN_S="${REAP_CI_CLOCK_MARGIN_S:-60}"
 # ⛔ THE CLAIM SNAPSHOT'S FRESHNESS BOUND IS THE SIBLING'S, BY NAME (#2466, review P1). `claims.sh`
 # declares it and `extensions/shared/heartbeat-progress-edges.ts` registers it; a SECOND bound for the
 # same question is how two readers come to disagree about whether the same file is evidence. 900 s ≈
@@ -158,6 +186,7 @@ PROTECTED="falkordb falkordb-16379 fdb-6599 w6213-fdb"
 DRY_RUN=1
 APPLY=0
 JSON=0
+REPO_FLAG_GIVEN=0
 REMOVED=0
 KEPT=0
 ABSTAINED=0
@@ -236,6 +265,10 @@ write_status() {
         printf 'rc=%s\n' "$rc"
         printf 'ok=%s\n' "$ok"
         printf 'mode=%s\n' "$([ "$APPLY" = "1" ] && echo apply || echo dry-run)"
+        # ⛔ `scope` ANSWERS A QUESTION `repo=` CANNOT (agent-infra#4435): under `--ci-only` the record's
+        # `repo=` is empty BY DESIGN, and a reader that took an empty repo as "the pass could not find
+        # one" would alarm on every standalone runner host. "ci-only" says the emptiness is the mode.
+        printf 'scope=%s\n' "$([ "$CI_ONLY" = "1" ] && echo ci-only || echo all)"
         printf 'repo=%s\n' "$REPO"
         printf 'candidates=%s\n' "$cand"
         printf 'removed=%s\n' "$REMOVED"
@@ -262,13 +295,18 @@ Usage:
   --repo PATH   repo whose worktrees own fdb-lane-* containers (no default; a proven checkout of the
                 box's REPO, else the invoking cwd when THAT is a checkout)
   --min-age S   age floor in seconds (default 14400)
+  --ci-only     standalone CI runner mode: judge ONLY the `ci` population (containers labelled
+                tortoise-ci-falkordb/tortoise-ci-postgres, or named falkordb-6673-pw-* /
+                falkordb-6673-legacy-* / tortoise-ci-*) against `Runner.Worker` liveness and age. Never
+                resolves a repo, never reads the worktree list or the claim snapshot, and keeps every
+                other container untouched. Mutually exclusive with --repo.
 
 A container is removed ONLY when ALL three proofs hold: it is older than the age floor; no process's
 command line names it (or its owning token), after excluding the reaper's own process tree; and its
-owner is gone — the fdb-lane-* slug is absent from git worktree list, or the PR its name carries has
-no claim in the claims snapshot. Fail-closed: an unreadable ps / git / snapshot removes NOTHING
-(exit 3). A protected shared instance is never a candidate. A name outside the managed patterns is
-never touched.
+owner is gone — the fdb-lane-* slug is absent from git worktree list, the PR its name carries has no
+claim in the claims snapshot, or (for the `ci` population) no live `Runner.Worker` started after it.
+Fail-closed: an unreadable ps / git / snapshot / process age removes NOTHING (exit 3). A protected
+shared instance is never a candidate. A name outside the managed patterns is never touched.
 EOF
 }
 
@@ -374,16 +412,27 @@ pr_from_name() {
     printf '%s\n' "$1" | sed -nE 's/^[^0-9]*([0-9]{3,}).*/\1/p' | head -1
 }
 
-# population <name> — "worktree<TAB>slug" | "pr<TAB>pr" | "" (outside). Never returns "protected":
-# the caller checks is_protected first.
+# population <name> [ci_flag] — "ci<TAB>" | "worktree<TAB>slug" | "pr<TAB>pr" | "" (outside).
+# Never returns "protected": the caller checks is_protected first.
+# ⛔ THE TRAILING TAB ON THE `ci` ROW IS LOAD-BEARING: `token="${kind#*$'\t'}"` yields "" only when the
+# separator is present, and without it the TOKEN would read back as the literal word `ci` — every process
+# whose argv contains "ci" would then be a witness.
+# ⛔ THE `ci` ORDER IS THE FIX (agent-infra#4435): `falkordb-6673-*` also matches `falkordb-[0-9]*`, so the
+# provisioner families must be checked BEFORE the PR arm or the provisioner's issue number (6673) is read
+# as a PR claim. A real PR container (`falkordb-<PR>-*`) is unlabelled and unnamed by those prefixes, so it
+# still falls through to `pr`.
 population() {
-    local n="$1" tok
+    local n="$1" ci_flag="${2:-0}" tok
+    case "$ci_flag" in
+        1) printf 'ci\t\n'; return 0 ;;
+    esac
     case "$n" in
+        falkordb-6673-pw-*|falkordb-6673-legacy-*|tortoise-ci-*) printf 'ci\t\n' ;;
         fdb-lane-*) printf 'worktree\t%s\n' "${n#fdb-lane-}" ;;
         *-pg|*-fdb|*-postgres|*-falkordb|*pg|*fdb)
             tok="$(pr_from_name "$n")"
             [ -n "$tok" ] && printf 'pr\t%s\n' "$tok" ;;
-        falkordb-[0-9]*|tortoise-ci-*)
+        falkordb-[0-9]*)
             tok="$(pr_from_name "$n")"
             [ -n "$tok" ] && printf 'pr\t%s\n' "$tok" ;;
     esac
@@ -402,14 +451,22 @@ proof_age() {
 # ⛔ The table passed here is ALREADY cleaned of the reaper's own tree, and the caller has already
 # proven `ps` readable (main aborts the whole pass otherwise). An EMPTY cleaned table therefore
 # means "no foreign process" — the proof PASSES — and must not read as a failed read.
+# ⛔ ONE PROCESS, NO PIPELINE (agent-infra#4435). The old shape was two `grep -F` calls per container, and
+# the harness refuses a `| grep -q` shape for a reason of its own; a single POSIX awk that strips the
+# three leading tab fields (`pid`, `ppid`, `etime`) and uses `index()` is both cheaper and impossible to
+# read as SIGPIPE-prone. For the `ci` population the token is empty and only the exact full name counts.
 proof_no_process() {
     local name="$1" token="$2" table="$3"
-    if [ -n "$token" ]; then
-        grep -F -e "$name" -e "$token" "$table" >/dev/null 2>&1 && return 1
-    else
-        grep -F -e "$name" "$table" >/dev/null 2>&1 && return 1
-    fi
-    return 0
+    [ -s "$table" ] || return 0
+    awk -F'\t' -v n="$name" -v t="$token" '
+        {
+            cmd = $0
+            sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", cmd)
+            if (index(cmd, n) > 0) { found = 1; exit }
+            if (t != "" && index(cmd, t) > 0) { found = 1; exit }
+        }
+        END { exit(found ? 1 : 0) }
+    ' "$table"
 }
 
 # proof_owner_gone_worktree <slug> <worktree-file> — 0 when no worktree lists this slug.
@@ -432,6 +489,92 @@ proof_no_claim() {
         $1 !~ /^#/ && $1 ~ ("refs/claims/" p "-") { found = 1 }
         $1 !~ /^#/ && $1 == ("refs/claims/pr-" p) { found = 1 }
         END { exit !found }' "$snap" >/dev/null 2>&1 && return 1
+    return 0
+}
+
+# ── the `ci` population's ownership proof: `Runner.Worker` causality (agent-infra#4435) ───────
+# ⛔ WHY A CENSUS AND NOT A CLAIM. A CI provisioner writes no claim ref: its containers belong to whatever
+# `Runner.Worker` run is executing on the host. The monotonic fact available is the START TIME of every
+# live worker (`now - etime`): a container CREATED BEFORE every live worker started cannot be in use by
+# one, because a worker can only create containers after it exists. A worker that started after the
+# container is a lower bound on "somebody else's data", so the margin
+# (`REAP_CI_CLOCK_MARGIN_S`) absorbs the sub-second boundary between the two reads.
+#
+# ci_worker_census <raw-pstable> <now> — "none<TAB>0" | "live<TAB><oldest-worker-start>" |
+# "unreadable<TAB>0".
+# ⛔ IT READS THE **RAW** TABLE, NOT THE CLEANED ONE. `self_pids` excludes the reaper's own ancestors and
+# descendants, and inside a CI job the reaper's ancestor IS a `Runner.Worker` — excluding it would make the
+# census answer "none" and certify every container on the host as ownerless. The raw table is the honest
+# witness; the exact-name proof still runs on the cleaned one.
+# ⛔ MAWK-SAFE REGEXES, NO `{m,n}` INTERVALS (measured: Ubuntu ships `/usr/bin/awk` = mawk 1.3.4, which
+# refuses ERE intervals and would make every row unparseable — a silent "unreadable" forever). The three
+# POSIX `etime=` shapes are matched literally, and the arithmetic strips leading zeros by string→number
+# conversion (awk's own, which is decimal).
+# ⛔ `-` ROWS (kernel threads, zombies) ARE NOT `Runner.Worker` ROWS, so they are never parsed: the parse
+# happens ONLY after a row matched, and a non-matching row's shape is irrelevant.
+ci_worker_census() {
+    local raw="$1" now="$2"
+    [ -s "$raw" ] || { printf 'unreadable\t0'; return 0; }
+    awk -F'\t' -v now="$now" '
+        {
+            pid = $1; ppid = $2; et = $3
+            if (pid !~ /^[0-9]+$/ || ppid !~ /^[0-9]+$/) next
+            cmd = $0
+            sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", cmd)
+            sub(/^[ \t]+/, "", cmd)
+            nb = split(cmd, argv, /[ \t]+/)
+            if (nb < 1) next
+            a0 = argv[1]; sub(/^.*\//, "", a0)
+            a1 = (nb > 1 ? argv[2] : ""); sub(/^.*\//, "", a1)
+            if (!(a0 == "Runner.Worker" || (a0 == "dotnet" && a1 == "Runner.Worker.dll"))) next
+            saw = 1
+            secs = -1
+            if (et ~ /^[0-9]+:[0-9][0-9]$/) {
+                split(et, p, ":"); m = p[1] + 0; s = p[2] + 0
+                if (m < 60 && s < 60) secs = m * 60 + s
+            } else if (et ~ /^[0-9]+:[0-9][0-9]:[0-9][0-9]$/) {
+                split(et, p, ":"); h = p[1] + 0; m = p[2] + 0; s = p[3] + 0
+                if (h < 24 && m < 60 && s < 60) secs = h * 3600 + m * 60 + s
+            } else if (et ~ /^[0-9]+-[0-9]+:[0-9][0-9]:[0-9][0-9]$/) {
+                split(et, p, "-"); d = p[1] + 0; split(p[2], q, ":")
+                h = q[1] + 0; m = q[2] + 0; s = q[3] + 0
+                if (h < 24 && m < 60 && s < 60) secs = d * 86400 + h * 3600 + m * 60 + s
+            }
+            if (secs < 0 || secs > now) { bad = 1; next }
+            start = now - secs
+            # ⛔ `have` IS NOT OPTIONAL: an uninitialised awk variable compares as 0, so `start < oldest`
+            # would keep the FIRST row at 0 — and `oldest - margin` then reads as a negative bound, making
+            # every container "live" and the reaper permanently inert on the one host it exists for.
+            # (Measured by the causality arm of this script own suite before the flag existed.)
+            if (!have || start < oldest) { oldest = start; have = 1 }
+        }
+        END {
+            if (bad) { printf "unreadable\t0"; exit 0 }
+            if (!saw) { printf "none\t0"; exit 0 }
+            printf "live\t%d", oldest
+        }
+    ' "$raw"
+}
+
+# proof_ci_owner_gone <created-epoch> <census> — prints `pass` | `live` | `unreadable`.
+# `pass` requires a readable census AND (no live worker, or this container predates every live worker by
+# at least the margin). `unreadable` is the caller's cue to ABSTAIN, never to reap.
+proof_ci_owner_gone() {
+    local created="$1" census="${2:-}" state oldest margin
+    state="${census%%$'\t'*}"
+    oldest="${census#*$'\t'}"
+    case "$state" in
+        none) printf 'pass'; return 0 ;;
+        live)
+            margin="$(( 10#${REAP_CI_CLOCK_MARGIN_S:-60} ))"
+            if is_num "${oldest:-}" && [ "$(( 10#$created ))" -lt "$(( 10#$oldest - margin ))" ]; then
+                printf 'pass'
+            else
+                printf 'live'
+            fi
+            return 0 ;;
+    esac
+    printf 'unreadable'
     return 0
 }
 
@@ -500,20 +643,41 @@ claim_snapshot_state() {
 }
 
 # ── readers (each writes a scratch FILE; rc 1 = the read FAILED) ───────────────────────────────
-# docker_list <outfile> — "name<TAB>state<TAB>created_epoch" per container.
+# docker_list <outfile> — "name<TAB>state<TAB>ci_flag<TAB>created_epoch" per container.
+# ⛔ `epoch` IS LAST, DELIBERATELY (agent-infra#4435): `IFS=$'\t' read -r name state ci_flag created`
+# collapses an EMPTY middle field, so an empty epoch in position 3 would shift into `ci_flag`. Putting the
+# only field that is routinely empty at the END makes the read unambiguous.
+# ⛔ ONE `docker ps` CALL, WITH THE LABELS, FED TO ONE AWK. The `ci` classification must see the label
+# (`tortoise-ci-falkordb`, `tortoise-ci-postgres`) at the moment of listing, because that is what covers a
+# future provisioner whose NAME carries no recognisable prefix; a second `docker ps` for labels would be a
+# second reader that can disagree with the first. `state` is normalised to `unknown` when empty (so a tab
+# read never collapses on a blank state), `ci_flag` is `1` when EITHER label column is non-empty, and a
+# 2-column line (the test stubs, and older formatters) is a valid row with `ci_flag=0`.
+# ⛔ UNDER `--ci-only` THE PER-CONTAINER `docker inspect` IS SKIPPED FOR NON-`ci` NAMES: a standalone runner
+# host must not pay one docker call per container it will not judge, and the empty epoch it writes is never
+# reached (the pass short-circuits those rows before the age test).
 # ⛔ AN EMPTY `docker ps -a` IS A CLEAN PASS, NOT A BLIND ONE (#3372). The old `[ -n "$list" ] || return 1`
 # read a REACHABLE daemon holding ZERO containers as `CANNOT-VERIFY` exit 3 — so the steady state this
 # reaper exists to produce was itself a permanent red alarm, and the alarm is what people learn to ignore.
 # A non-zero rc from `docker ps` is still `CANNOT-VERIFY`: that one genuinely could not read.
 docker_list() {
-    local out="$1" list rc name state created epoch prc errf
-    list="$(tb_timeout "$READ_TIMEOUT" "$DOCKER_BIN" ps -a --format '{{.Names}}\t{{.State}}' 2>/dev/null)"; rc=$?
+    local out="$1" list rc name state ci_flag created epoch prc errf rows pop
+    list="$(tb_timeout "$READ_TIMEOUT" "$DOCKER_BIN" ps -a --format '{{.Names}}\t{{.State}}\t{{.Label "tortoise-ci-falkordb"}}\t{{.Label "tortoise-ci-postgres"}}' 2>/dev/null)"; rc=$?
     [ "$rc" = 0 ] || return 1
     : > "$out" 2>/dev/null || return 1
     [ -n "$list" ] || return 0
+    rows="$(printf '%s\n' "$list" | awk -F'\t' 'NF { st = ($2 == "" ? "unknown" : $2); c = (($3 != "") || ($4 != "")) ? 1 : 0; printf "%s\t%s\t%s\n", $1, st, c }')"
+    [ -n "$rows" ] || return 0
     errf="$out.err"
-    while IFS=$'\t' read -r name state; do
+    while IFS=$'\t' read -r name state ci_flag; do
         [ -n "$name" ] || continue
+        if [ "$CI_ONLY" = "1" ]; then
+            pop="$(population "$name" "$ci_flag")"
+            case "${pop%%$'\t'*}" in
+                ci) : ;;
+                *) printf '%s\t%s\t%s\t\n' "$name" "$state" "$ci_flag" >> "$out"; continue ;;
+            esac
+        fi
         # ⛔ STDERR GOES TO ITS OWN FILE, NEVER INTO THE VALUE (review round 2, P2). Two separate reasons:
         # (a) a container that VANISHED between `ps` and `inspect` (the lane's own `reap_orphans()` does
         #     exactly that) is a SKIP, not an unreadable age — writing it as an empty epoch now abstains
@@ -532,16 +696,22 @@ docker_list() {
             epoch="$(parse_iso_epoch "$created")"
             is_num "${epoch:-}" || epoch=""
         fi
-        printf '%s\t%s\t%s\n' "$name" "$state" "$epoch" >> "$out"
-    done <<< "$list"
+        printf '%s\t%s\t%s\t%s\n' "$name" "$state" "$ci_flag" "$epoch" >> "$out"
+    done <<< "$rows"
     rm -f "$errf" 2>/dev/null
     return 0
 }
 
-# ps_table <outfile> — "pid<TAB>ppid<TAB>args" per process, NORMALISED to tabs. rc 1 when the read failed.
-# ⛔ `ps -o pid=,ppid=,args=` is SPACE-separated, and args itself contains spaces, so the table must be
-# normalised the same way lane-reap.sh's read_table does — peel the first two fields by regex — or a
-# tab-splitting reader (`self_pids`, `clean_table`) sees one field and never matches a pid.
+# ps_table <outfile> — "pid<TAB>ppid<TAB>etime<TAB>args" per process, NORMALISED to tabs. rc 1 when the
+# read failed.
+# ⛔ `ps -o pid=,ppid=,etime=,args=` is SPACE-separated, and args itself contains spaces, so the table must
+# be normalised the same way lane-reap.sh's read_table does — peel the first three fields by regex — or a
+# tab-splitting reader (`self_pids`, `clean_table`, `proof_no_process`) sees one field and never matches a
+# pid. `etime=` rides along because the `ci` census needs a process AGE, and `etimes` (plain seconds) does
+# not exist on macOS — `etime` is the portable spelling on both.
+# ⛔ A HEADER-ONLY `ps` (a shim, or a host whose `-o name=` suppression is ignored) leaves `$out` EMPTY and
+# that is rc 1: a table with no rows is a FAILED READ, never "no processes", and the caller aborts the
+# whole pass on it.
 # ⛔ THE PS CALL RUNS AS A DIRECT CHILD (redirection to a temp file, NO pipe, NO command substitution)
 # so that the reader's own process is the ps child's parent: `self_pids` walks `$$`'s ancestry through
 # this very table, and a command-substitution/piped ps would report the SUBSHELL as the reader's
@@ -550,10 +720,16 @@ docker_list() {
 ps_table() {
     local out="$1" raw
     raw="$out.raw"
-    tb_timeout "$READ_TIMEOUT" "$PS_BIN" -axo pid=,ppid=,args= > "$raw" 2>/dev/null || { rm -f "$raw"; return 1; }
+    tb_timeout "$READ_TIMEOUT" "$PS_BIN" -axo pid=,ppid=,etime=,args= > "$raw" 2>/dev/null || { rm -f "$raw"; return 1; }
     [ -s "$raw" ] || { rm -f "$raw"; return 1; }
     awk '
-        { pid = $1; ppid = $2; cmd = $0; sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]*/, "", cmd); printf "%s\t%s\t%s\n", pid, ppid, cmd }
+        {
+            pid = $1; ppid = $2
+            if (pid !~ /^[0-9]+$/ || ppid !~ /^[0-9]+$/) next
+            cmd = $0
+            sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]*/, "", cmd)
+            printf "%s\t%s\t%s\t%s\n", pid, ppid, $3, cmd
+        }
     ' "$raw" > "$out"
     rm -f "$raw"
     [ -s "$out" ] || return 1
@@ -636,16 +812,27 @@ clean_table() {
 
 # ── classify ────────────────────────────────────────────────────────────────────────────────────
 # Emits "<verdict>\t<reason>\t<name>" (verdict: reap | keep | abstain); empty for a non-candidate.
+# `ci_flag`/`ci_census` are positional (8/9) rather than a second call: the label-based `ci` classification
+# and the `Runner.Worker` census are both already known to the caller at the moment the row is judged.
 classify() {
     local name="$1" created="$2" pstable="$3" wtfile="$4" snap="$5" wt_ok="${6:-0}" cstate="${7:-missing}"
-    local now kind token age
+    local ci_flag="${8:-0}" ci_census="${9:-}"
+    local now kind token age verdict
     now="$(now_epoch)"
     if is_protected "$name"; then
         printf 'keep\tprotected-shared\t%s\n' "$name"; return 0
     fi
-    kind="$(population "$name")"
+    kind="$(population "$name" "$ci_flag")"
     [ -n "$kind" ] || return 0
     token="${kind#*$'\t'}"; kind="${kind%%$'\t'*}"
+
+    # ⛔ `--ci-only` JUDGES THE `ci` POPULATION AND NOTHING ELSE (agent-infra#4435). A standalone runner host
+    # has no orchestrator snapshot and no checkout, so every other population would read as an abstention
+    # ("cannot verify") — a permanent red on a healthy box. The keep is NAMED so an operator reading the
+    # record can tell "not my business in this mode" from "the proof failed".
+    if [ "$CI_ONLY" = "1" ] && [ "$kind" != "ci" ]; then
+        printf 'keep\tci-only-mode\t%s\n' "$name"; return 0
+    fi
 
     if ! is_num "$created"; then
         # ⛔ ABSTAIN, NOT KEEP (review P2). `keep` here made the pass exit 0 with `ok=1` while NO
@@ -668,6 +855,18 @@ classify() {
             if ! proof_owner_gone_worktree "$token" "$wtfile"; then
                 printf 'keep\tworktree-live\t%s\n' "$name"; return 0
             fi
+            ;;
+        ci)
+            verdict="$(proof_ci_owner_gone "$created" "$ci_census")"
+            case "$verdict" in
+                pass) : ;;
+                live)
+                    printf 'keep\tci-worker-live\t%s\n' "$name"; return 0 ;;
+                *)
+                    # ⛔ ABSTAIN, NOT KEEP: an unreadable process age means the census could not answer, and
+                    # "kept silently" is how a blind instrument licenses the leak it cannot see.
+                    printf 'abstain\tci-worker-unreadable\t%s\n' "$name"; return 0 ;;
+            esac
             ;;
         pr)
             case "$cstate" in
@@ -863,7 +1062,7 @@ cleanup_and_exit() {
 
 # ── removal (re-reads every proof immediately before `docker rm -f`) ────────────────────────────
 remove_one() {
-    local name="$1" created raw self pstable wtfile snap row kind token wt_ok=0 cstate ccreated cinspect irc cierr verdict rest reason cname
+    local name="$1" created raw self pstable wtfile snap row kind token wt_ok=0 cstate ccreated cinspect irc cierr cci ci_census verdict rest reason cname
     # ⛔ STDERR IS CAPTURED BECAUSE "GONE" AND "UNREADABLE" ARE OPPOSITE FACTS (review P2). The lane's own
     # `reap_orphans()` can remove the container inside this window, and the old shape recorded that as a
     # fail-closed abstention: rc 3 and a fleet-health alarm reading "nothing reaped" over the pass
@@ -872,19 +1071,33 @@ remove_one() {
     # warned (`Error loading config file: ~/.docker/config.json: permission denied`) unparseable, so the
     # pass would abstain — and remove nothing — on every tick, forever, on a healthy daemon. The stderr
     # file exists solely to tell "GONE" from "unreadable".
+    # ⛔ ONE INSPECT ANSWERS BOTH QUESTIONS, AND IT MUST BE NIL-SAFE (agent-infra#4435): the re-check needs
+    # the container's age AND whether it carries a `ci` label, and two separate `docker inspect` calls would
+    # let the container be re-created between them. `{{if .Config}}` chains guard a container whose config is
+    # absent, and the `|` delimiter (never a TAB — the value is read back through a tab-split table
+    # elsewhere) keeps the two fields separable by `awk -F'|'`.
     cierr="$(mktemp "${TMPDIR:-/tmp}/lce.XXXXXX")"
     SCRATCH="$SCRATCH $cierr"
-    cinspect="$(tb_timeout "$READ_TIMEOUT" "$DOCKER_BIN" inspect -f '{{.Created}}' "$name" 2>"$cierr")"; irc=$?
-    ccreated="$cinspect"
-    if [ "$irc" != 0 ] && grep -qiE 'no such (object|container)' "$cierr" 2>/dev/null; then
+    cinspect="$(tb_timeout "$READ_TIMEOUT" "$DOCKER_BIN" inspect -f '{{.Created}}|{{if .Config}}{{if .Config.Labels}}{{if index .Config.Labels "tortoise-ci-falkordb"}}1{{else if index .Config.Labels "tortoise-ci-postgres"}}1{{else}}0{{end}}{{else}}0{{end}}{{else}}0{{end}}' "$name" 2>"$cierr")"; irc=$?
+    if [ "$irc" != 0 ]; then
+        if grep -qiE 'no such (object|container)' "$cierr" 2>/dev/null; then
+            rm -f "$cierr" 2>/dev/null
+            emit_line "GONE $name — no longer exists (removed by its lane between the list and the re-check); nothing to remove"
+            return 0
+        fi
+        # ⛔ ANY OTHER FAILURE IS NOT A PERMISSION TO DELETE. The old shape fell through with `ci_flag=0`
+        # and judged the container on a read that never happened; abstaining is what makes it loud.
         rm -f "$cierr" 2>/dev/null
-        emit_line "GONE $name — no longer exists (removed by its lane between the list and the re-check); nothing to remove"
+        emit_line "KEEP $name — unreadable inspect at removal; NOT removed"
+        ABSTAINED=$((ABSTAINED + 1))
         return 0
     fi
     rm -f "$cierr" 2>/dev/null
+    ccreated="$(printf '%s' "$cinspect" | awk -F'|' '{ if (NF < 2) { print $0 } else { print $1 } }')"
+    cci="$(printf '%s' "$cinspect" | awk -F'|' '{ if (NF < 2) { print "0" } else { print $2 } }')"
     created="$(parse_iso_epoch "${ccreated:-}")"
     is_num "${created:-}" || { emit_line "KEEP $name — unreadable age at removal; NOT removed"; ABSTAINED=$((ABSTAINED + 1)); return 0; }
-    kind="$(population "$name")"; token="${kind#*$'\t'}"; kind="${kind%%$'\t'*}"
+    kind="$(population "$name" "$cci")"; token="${kind#*$'\t'}"; kind="${kind%%$'\t'*}"
     [ -n "$kind" ] || { emit_line "KEEP $name — no longer a managed name at removal; NOT removed"; ABSTAINED=$((ABSTAINED + 1)); return 0; }
     raw="$(mktemp "${TMPDIR:-/tmp}/lcr.XXXXXX")"
     self="$(mktemp "${TMPDIR:-/tmp}/lcs.XXXXXX")"
@@ -901,12 +1114,19 @@ remove_one() {
         ABSTAINED=$((ABSTAINED + 1))
         return 0
     fi
+    # ⛔ THE CENSUS RUNS ON THE **RAW** TABLE (agent-infra#4435): inside a CI job the reaper's own ancestor
+    # IS a `Runner.Worker`, and the cleaned table would have excluded it.
+    ci_census="$(ci_worker_census "$raw" "$(now_epoch)")"
     self_pids "$raw" "$self"
     clean_table "$raw" "$self" "$pstable"
-    if worktree_slugs "$wtfile" 2>/dev/null && [ -s "$wtfile" ]; then wt_ok=1; else wt_ok=0; : > "$wtfile"; fi
-    cstate="$(claim_snapshot_read "$snap")"
-    cstate="$(claim_snapshot_state "$snap" "$cstate")"
-    row="$(classify "$name" "$created" "$pstable" "$wtfile" "$snap" "$wt_ok" "$cstate")"
+    if [ "$CI_ONLY" = "1" ]; then
+        wt_ok=0; cstate="missing"; : > "$wtfile"
+    else
+        if worktree_slugs "$wtfile" 2>/dev/null && [ -s "$wtfile" ]; then wt_ok=1; else wt_ok=0; : > "$wtfile"; fi
+        cstate="$(claim_snapshot_read "$snap")"
+        cstate="$(claim_snapshot_state "$snap" "$cstate")"
+    fi
+    row="$(classify "$name" "$created" "$pstable" "$wtfile" "$snap" "$wt_ok" "$cstate" "$cci" "$ci_census")"
     rm -f "$raw" "$self" "$pstable" "$wtfile" "$snap"
     case "$row" in
         reap*)
@@ -941,8 +1161,9 @@ main() {
         case "$1" in
             --apply) DRY_RUN=0; APPLY=1 ;;
             --dry-run) DRY_RUN=1; APPLY=0 ;;
-            --repo) REPO="${2:-}"; REPO_CANDIDATES=""; shift ;;
+            --repo) REPO="${2:-}"; REPO_CANDIDATES=""; REPO_FLAG_GIVEN=1; shift ;;
             --min-age) MIN_AGE="${2:-$MIN_AGE}"; shift ;;
+            --ci-only) CI_ONLY=1 ;;
             --json) JSON=1 ;;
             -h|--help) usage; return 0 ;;
             *) printf '%s: unknown argument %s\n' "$SCRIPT_NAME" "$1" >&2; return 2 ;;
@@ -950,6 +1171,23 @@ main() {
         shift
     done
     is_num "$MIN_AGE" || { printf '%s: --min-age must be a positive integer\n' "$SCRIPT_NAME" >&2; return 2; }
+    case "$CI_ONLY" in
+        0|1) : ;;
+        *) printf '%s: LANE_CONTAINER_CI_ONLY must be 0 or 1 (got %s)\n' "$SCRIPT_NAME" "$CI_ONLY" >&2; return 2 ;;
+    esac
+    # ⛔ `--ci-only` AND `--repo` ARE MUTUALLY EXCLUSIVE (agent-infra#4435). The mode exists precisely for a
+    # host with NO checkout; accepting a repo in it would be an invocation whose declared intent and its
+    # mode disagree, and whichever won silently would be the wrong answer. Refused, not reconciled.
+    if [ "$CI_ONLY" = "1" ] && [ "$REPO_FLAG_GIVEN" = "1" ]; then
+        printf '%s: --ci-only and --repo are mutually exclusive — --ci-only judges only the CI container population and never reads a checkout\n' "$SCRIPT_NAME" >&2
+        return 2
+    fi
+    # ⛔ AND AN AMBIENT `LANE_CONTAINER_REPO`/`$REPO` MUST NOT TRIP THAT REFUSAL: a standalone runner's
+    # keys.env may carry either, and neither is a DECLARED repo for this invocation.
+    [ "$CI_ONLY" = "1" ] && { REPO=""; REPO_CANDIDATES=""; }
+    # ⛔ ONE DECLARATION, VALIDATED HERE rather than defaulted silently: an unusable margin would make the
+    # causality comparison arithmetic on garbage, and bash errors there are FALSE tests (fail OPEN).
+    is_num "$REAP_CI_CLOCK_MARGIN_S" || { printf '%s: REAP_CI_CLOCK_MARGIN_S must be a non-negative integer (got %s)\n' "$SCRIPT_NAME" "$REAP_CI_CLOCK_MARGIN_S" >&2; return 2; }
     [ "$DRY" = "0" ] && { DRY_RUN=0; APPLY=1; }
 
     # ── REPO: the box's value, through the ONE resolver (`repo-slug.sh`) ──────────────────────────
@@ -961,7 +1199,13 @@ main() {
     # pinned path that silently resolves elsewhere is how "the operator pinned it" and "the pass used it"
     # come apart.
     _rsl_pin="${LANE_CONTAINER_REPO_SLUG_LIB:-}"
-    if [ -n "$_rsl_pin" ]; then
+    if [ "$CI_ONLY" = "1" ]; then
+        # ⛔ NO RESOLVER, NO REPO, NO CANDIDATES (agent-infra#4435). A standalone runner host has no
+        # orchestrator checkout, and sourcing the resolver only to refuse its output is the #1974 shape one
+        # layer over. The mode is strictly explicit, so this branch can only be reached by an invocation
+        # that said `--ci-only` — the bare invocation still runs the resolver and still refuses.
+        :
+    elif [ -n "$_rsl_pin" ]; then
         if [ ! -r "$_rsl_pin" ]; then
             printf '%s: LANE_CONTAINER_REPO_SLUG_LIB=%s is not readable — refusing rather than resolving the repo with a different copy\n' "$SCRIPT_NAME" "$_rsl_pin" >&2
             return 3
@@ -979,7 +1223,9 @@ main() {
             unset -f resolve_repo 2>/dev/null || true
         done
     fi
-    if command -v resolve_repo >/dev/null 2>&1; then
+    if [ "$CI_ONLY" = "1" ]; then
+        :
+    elif command -v resolve_repo >/dev/null 2>&1; then
         REPO="$(resolve_repo)" || return $?
     elif [ -z "$REPO" ]; then
         printf '%s: REPO is unset and repo-slug.sh (the ONE resolver) was not found beside this script (%s) or in $AGENT_INFRA_PATH — pass --repo <checkout>\n' "$SCRIPT_NAME" "$SELF_DIR" >&2
@@ -1068,16 +1314,27 @@ main() {
         release_lock
         return 3
     fi
+    # ⛔ THE CENSUS IS COMPUTED ONCE PER PASS FROM THE **RAW** TABLE (agent-infra#4435): `self_pids` drops
+    # the reaper's own ancestors, and inside a CI job the ancestor IS a `Runner.Worker` — the cleaned table
+    # would answer "no worker" and certify every container on the host.
+    local ci_census
+    ci_census="$(ci_worker_census "$raw" "$(now_epoch)")"
     self_pids "$raw" "$self"
     clean_table "$raw" "$self" "$pstable"
-    if worktree_slugs "$wtfile" 2>/dev/null && [ -s "$wtfile" ]; then wt_ok=1; else wt_ok=0; : > "$wtfile"; fi
-    cstate="$(claim_snapshot_read "$snap")"
-    cstate="$(claim_snapshot_state "$snap" "$cstate")"
+    if [ "$CI_ONLY" = "1" ]; then
+        # No checkout and no claim snapshot to consult: the `ci` population is proved against worker
+        # liveness + age alone, and every other population is kept by name before any age test.
+        wt_ok=0; cstate="missing"; : > "$wtfile"
+    else
+        if worktree_slugs "$wtfile" 2>/dev/null && [ -s "$wtfile" ]; then wt_ok=1; else wt_ok=0; : > "$wtfile"; fi
+        cstate="$(claim_snapshot_read "$snap")"
+        cstate="$(claim_snapshot_state "$snap" "$cstate")"
+    fi
 
-    local name state created row candidates=0 verdict rest reason cname abstain_detail=""
-    while IFS=$'\t' read -r name state created; do
+    local name state ci_flag created row candidates=0 verdict rest reason cname abstain_detail=""
+    while IFS=$'\t' read -r name state ci_flag created; do
         [ -n "$name" ] || continue
-        row="$(classify "$name" "$created" "$pstable" "$wtfile" "$snap" "$wt_ok" "$cstate")"
+        row="$(classify "$name" "$created" "$pstable" "$wtfile" "$snap" "$wt_ok" "$cstate" "$ci_flag" "$ci_census")"
         [ -n "$row" ] || continue
         candidates=$((candidates + 1))
         verdict="${row%%$'\t'*}"; rest="${row#*$'\t'}"; reason="${rest%%$'\t'*}"; cname="${rest#*$'\t'}"

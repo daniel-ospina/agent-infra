@@ -1132,7 +1132,7 @@ def _lane_container_status_kv():
         return {}, exc
 
 
-def lane_container_reap_record(probe=None):
+def lane_container_reap_record(probe=None, ci_probe=None):
     """Return (detail, alarm, kv) for the lane-container-reap pass record.
 
     The record is `key=value` per line (`epoch`, `at`, `rc`, `ok`, `mode`, `repo`, `candidates`,
@@ -1154,6 +1154,10 @@ def lane_container_reap_record(probe=None):
     `probe` is `overage_fdb_lane_containers()`'s result when the caller already ran it (`None` means
     "not run"): its `overage` count is what decides the absent-record arm, so the reader does not
     have to shell out to docker a second time.
+
+    `ci_probe` is the SECOND population's result (`overage_ci_containers()`, agent-infra#4435) — a
+    standalone CI runner host has no `fdb-lane-*` containers at all, so with only the first probe an
+    absent record there read as "not applicable" while leaked CI test databases sat on the box.
     """
     path = _lane_container_reap_status_path()
     kv, err = _lane_container_status_kv()
@@ -1167,13 +1171,16 @@ def lane_container_reap_record(probe=None):
                 return ("no pass record, and no docker on this box (no lane containers — not applicable)",
                         False, {})
             overage = int((probe or {}).get("overage") or 0)
-            if not _lane_container_reap_is_scheduled() and overage == 0:
+            ci_overage = int((ci_probe or {}).get("overage") or 0)
+            if not _lane_container_reap_is_scheduled() and overage == 0 and ci_overage == 0:
                 return ("no pass record yet, and no lane-container-reap schedule on this box", False, {})
             why = []
             if _lane_container_reap_is_scheduled():
                 why.append("a lane-container-reap schedule IS installed")
             if overage:
                 why.append(f"{overage} orphaned over-age {FDB_LANE_PREFIX}* container(s) exist")
+            if ci_overage:
+                why.append(f"{ci_overage} orphaned over-age ci test-DB container(s) exist")
             return (f"no pass record at {path} although {' and '.join(why)} — the job is not writing its record",
                     True, {})
         return (f"pass record UNREADABLE at {path} ({err}) — this is NOT 'there was nothing to reap'",
@@ -1364,6 +1371,14 @@ def overage_fdb_lane_containers(min_age=FDB_LANE_MIN_AGE_SECONDS, status_kv=None
     res["any_lane"] = bool(lane_containers)
     repo = _lane_container_repo(status_kv)
     live = set()
+    if (status_kv or {}).get("scope") == "ci-only" and not lane_containers:
+        # ⛔ A STANDALONE CI RUNNER HOST HAS NO CHECKOUT BY DESIGN (agent-infra#4435). Its own population
+        # is measured by `overage_ci_containers()`, so `worktrees not checked` here would be noise on
+        # every run of a host that is configured exactly as intended. The disclosure is KEPT when any
+        # `fdb-lane-*` container IS present: then an uncheckable owner is a real gap.
+        res["count"] = 0
+        res["overage"] = 0
+        return res
     if repo is None:
         # ⛔ AN UNCHECKED OWNER IS NOT AN ORPHAN (review P2). Counting them as orphaned asserted a fact
         # the probe does not know, and did it as an ALARM — so a healthy box whose tortoise checkout sits
@@ -1426,13 +1441,198 @@ def overage_fdb_lane_containers(min_age=FDB_LANE_MIN_AGE_SECONDS, status_kv=None
     return res
 
 
+# ── the `ci` population (agent-infra#4435) ───────────────────────────────────────────────────────
+# tortoise's CI provisioners mint their own test databases: `falkordb-provision/provision.sh` names them
+# `falkordb-6673-pw-*` / `falkordb-6673-legacy-*` and labels them `tortoise-ci-falkordb`, and
+# `postgres-provision/provision.sh` labels `tortoise-ci-postgres`. `6673` is the PROVISIONER's issue
+# number, not a PR, so a reader that ages them through the PR/lane conventions measures nothing.
+CI_FALKORDB_LABEL = "tortoise-ci-falkordb"
+CI_POSTGRES_LABEL = "tortoise-ci-postgres"
+CI_NAME_PREFIXES = ("falkordb-6673-pw-", "falkordb-6673-legacy-", "tortoise-ci-")
+# The shared long-lived instances, never a candidate (the reaper's own PROTECTED list, restated for the
+# same reason the age floor is: two readers of one policy must not disagree about what is protected).
+CONTAINER_PROTECTED = frozenset(("falkordb", "falkordb-16379", "fdb-6599", "w6213-fdb"))
+# ⛔ THE REAPER'S CLOCK MARGIN (`REAP_CI_CLOCK_MARGIN_S`), mirrored so this probe cannot disagree with the
+# thing that DELETES. The reaper validates its own seam at startup; this reader falls back to the shipped
+# default on anything unparseable, because an instrument must never raise out of `main()`.
+CI_CLOCK_MARGIN_S = 60
+
+
+def _ci_clock_margin():
+    raw = (os.environ.get("REAP_CI_CLOCK_MARGIN_S") or "").strip()
+    if raw.isdigit():
+        return int(raw)
+    return CI_CLOCK_MARGIN_S
+
+
+def _is_ci_container(name):
+    return name.startswith(CI_NAME_PREFIXES)
+
+
+def _parse_etime_seconds(value):
+    """A POSIX `ps etime` as seconds, or None when it is not one of the three shapes.
+
+    ⛔ THE SHAPES ARE MATCHED EXPLICITLY, NOT WITH A LOOSE REGEX: `etime` is `[[dd-]hh:]mm:ss`, so
+    `1:2` is NOT a valid age (two digits are required after the colon) and reading it as 1 h 2 m would
+    age a worker backwards — the direction that makes a live worker invisible and its container reapable.
+    """
+    s = (value or "").strip()
+    m = re.match(r"^(\d+)-(\d+):(\d\d):(\d\d)$", s)
+    if m:
+        d, h, mi, se = (int(x) for x in m.groups())
+        return d * 86400 + h * 3600 + mi * 60 + se if (h < 24 and mi < 60 and se < 60) else None
+    m = re.match(r"^(\d+):(\d\d):(\d\d)$", s)
+    if m:
+        h, mi, se = (int(x) for x in m.groups())
+        return h * 3600 + mi * 60 + se if (h < 24 and mi < 60 and se < 60) else None
+    m = re.match(r"^(\d+):(\d\d)$", s)
+    if m:
+        mi, se = (int(x) for x in m.groups())
+        return mi * 60 + se if (mi < 60 and se < 60) else None
+    return None
+
+
+def _ci_worker_oldest_start(ps_out, now):
+    """(readable, oldest-worker-start) from `ps -axo pid=,ppid=,etime=,args=` output.
+
+    `readable` is False when the READ could not answer — a header-only/empty table, or a matched
+    `Runner.Worker` row whose `etime` is not a POSIX duration. That is an abstention, never "no worker".
+
+    ⛔ THE SAME TWO SPELLINGS THE REAPER MATCHES: `Runner.Worker` as argv[0], or `dotnet` with
+    `Runner.Worker.dll` as argv[1]. A `Runner.Listener` runs no job and is not a witness.
+    """
+    rows = 0
+    oldest = None
+    for line in ps_out.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        pid, ppid, et, cmd = parts
+        if not (pid.isdigit() and ppid.isdigit()):
+            continue
+        rows += 1
+        argv = cmd.split()
+        if not argv:
+            continue
+        a0 = os.path.basename(argv[0])
+        a1 = os.path.basename(argv[1]) if len(argv) > 1 else ""
+        if not (a0 == "Runner.Worker" or (a0 == "dotnet" and a1 == "Runner.Worker.dll")):
+            continue
+        secs = _parse_etime_seconds(et)
+        if secs is None or secs > now:
+            return False, None
+        start = now - secs
+        if oldest is None or start < oldest:
+            oldest = start
+    if rows == 0:
+        return False, None
+    return True, oldest
+
+
+def overage_ci_containers(min_age=FDB_LANE_MIN_AGE_SECONDS, now=None):
+    """The INDEPENDENT live symptom probe for the `ci` population: over-age containers no worker owns.
+
+    Returns the same dict shape as `overage_fdb_lane_containers()`: `count` (int, or None when it could
+    not be measured), `overage` (int), `any_ci` (any ci container at all), `lines`, `alarms`.
+
+    ⛔ THE PROOF IS CAUSALITY, NOT A CLAIM: a container created before EVERY live `Runner.Worker`
+    started (minus the reaper's clock margin) cannot be in use by one. This is the reader for the
+    population whose absence the #3372 section could not see at all — measured 4 containers leaked 8-9
+    days on `pi-runner` while every `fdb-lane-*` signal read healthy.
+
+    ⛔ `shutil.which("docker")` IS CHECKED FIRST, AND THE `ps` PROBE IS NOT GATED ON `shutil.which`:
+    the first keeps a docker-less box from shelling out at all (0 subprocesses, the same contract as its
+    sibling), while the second must not be gated on a PATH lookup — `ps` is a shell builtin-adjacent
+    binary on every platform this fleet runs, and a failed lookup there would read as "no workers",
+    which is the fail-OPEN direction.
+    """
+    res = {"count": None, "overage": 0, "any_ci": False, "lines": [], "alarms": []}
+    docker = shutil.which("docker")
+    if not docker:
+        return res
+    rc, out = _bounded_run([docker, "ps", "-a", "--format",
+                            '{{.Names}}\t{{.State}}\t{{.Label "' + CI_FALKORDB_LABEL + '"}}'
+                            '\t{{.Label "' + CI_POSTGRES_LABEL + '"}}'])
+    if rc != 0:
+        res["lines"].append("docker: UNREADABLE — cannot list containers")
+        res["alarms"].append("docker unreadable — cannot verify over-age ci test-DB containers")
+        return res
+    ci_containers = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        name = parts[0].strip()
+        if not name or name in CONTAINER_PROTECTED:
+            continue
+        labeled = any(p.strip() for p in parts[2:4])
+        if labeled or _is_ci_container(name):
+            ci_containers.append(name)
+    res["any_ci"] = bool(ci_containers)
+    if not ci_containers:
+        # A measurable ZERO: the daemon answered and holds nothing in this population.
+        res["count"] = 0
+        res["overage"] = 0
+        return res
+    rc, out = _bounded_run([docker, "inspect", "--format", "{{.Name}}\t{{.Created}}"] + ci_containers)
+    if rc != 0:
+        res["lines"].append("docker inspect UNREADABLE — cannot age the ci containers")
+        res["alarms"].append("docker inspect unreadable — cannot verify over-age ci test-DB containers")
+        return res
+    created = {}
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            created[parts[0].lstrip("/").strip()] = parts[1].strip()
+    now_i = int(now if now is not None else time.time())
+    overage_candidates = []
+    unreadable_age = 0
+    for name in ci_containers:
+        epoch = _parse_docker_created(created.get(name))
+        if epoch is None:
+            unreadable_age += 1
+        elif now_i - int(epoch) >= min_age:
+            overage_candidates.append(name)
+    if unreadable_age:
+        res["lines"].append(f"{unreadable_age} ci test-DB container(s) have an UNREADABLE creation time")
+        res["alarms"].append(f"{unreadable_age} ci container(s) could not be aged — cannot verify they "
+                             "are under the bound (abstention, not a clean bill)")
+    if not overage_candidates:
+        res["count"] = 0
+        res["overage"] = 0
+        return res
+    # ⛔ THE PROCESS TABLE IS READ ONLY WHEN SOMETHING IS OVER AGE. It is the expensive read, and an
+    # hourly `fleet-health` on a busy box must not pay for it to answer "nothing to look at".
+    rc, out = _bounded_run(["ps", "-axo", "pid=,ppid=,etime=,args="])
+    readable, oldest = (False, None) if rc != 0 else _ci_worker_oldest_start(out, now_i)
+    if not readable:
+        # ⛔ AN UNREADABLE PROCESS AGE IS UNMEASURED, NOT A COUNT. Printing a number here would either
+        # alarm on healthy containers (every worker read as absent) or certify a leak the probe could
+        # not see — and "0" is the shape a reader remembers.
+        res["lines"].append("process age UNREADABLE — cannot tell a live CI worker's container from an orphaned one")
+        res["alarms"].append("ps/etime unreadable — cannot verify over-age ci test-DB containers "
+                             "(abstention, not a clean bill)")
+        return res
+    margin = _ci_clock_margin()
+    overage = 0
+    for name in overage_candidates:
+        epoch = int(_parse_docker_created(created.get(name)) or 0)
+        if oldest is None or epoch < oldest - margin:
+            overage += 1
+    res["count"] = overage
+    res["overage"] = overage
+    return res
+
+
 def lane_container_reap_section():
     """Report the per-lane container reaper: its PASS RECORD, its launchd status, and the SYMPTOM."""
     print("\nlane container reaper (scheduled pass + live over-age symptom)")
     alarms = []
     kv, _err = _lane_container_status_kv()
     probe = overage_fdb_lane_containers(status_kv=kv)
-    detail, rec_alarm, _ = lane_container_reap_record(probe=probe)
+    # ⛔ THE SECOND POPULATION IS ITS OWN PROBE, NOT A ROW IN THE FIRST (agent-infra#4435). The two have
+    # different ownership proofs (worktree slug vs `Runner.Worker` causality) and different hosts (a
+    # controller cell vs a standalone runner VM), so folding them would make one alarm answer for both.
+    ci_probe = overage_ci_containers()
+    detail, rec_alarm, _ = lane_container_reap_record(probe=probe, ci_probe=ci_probe)
     print(f"  {detail}")
     if rec_alarm:
         alarms.append(f"lane container reaper: {detail}")
@@ -1440,12 +1640,22 @@ def lane_container_reap_section():
         print(f"  {line}")
     if probe["count"] is not None:
         print(f"  orphaned over-age {FDB_LANE_PREFIX}* containers (>={FDB_LANE_MIN_AGE_SECONDS}s): {probe['count']}")
+    for line in ci_probe["lines"]:
+        print(f"  {line}")
+    # ⛔ PRINTED ONLY WHEN IT WAS MEASURED. `count is None` means the process age could not be read, and
+    # printing a number there is how a blind instrument reports a clean box.
+    if ci_probe["count"] is not None:
+        print(f"  orphaned over-age ci test-DB containers (>={FDB_LANE_MIN_AGE_SECONDS}s): {ci_probe['count']}")
     # ⛔ THE SYMPTOM IS ITS OWN ALARM, SEPARATE FROM THE RECORD'S. A record of `ok=1` beside over-age
     # orphaned containers is not a contradiction the record reader can see — it is the box telling a
     # different story than the job, and both must reach the exit status.
     alarms.extend(probe["alarms"])
+    alarms.extend(ci_probe["alarms"])
     if probe["overage"]:
         alarms.append(f"lane container reaper: {probe['overage']} orphaned over-age {FDB_LANE_PREFIX}* "
+                      f"container(s) (>={FDB_LANE_MIN_AGE_SECONDS}s) — the scheduled pass is not doing its work")
+    if ci_probe["overage"]:
+        alarms.append(f"lane container reaper: {ci_probe['overage']} orphaned over-age ci test-DB "
                       f"container(s) (>={FDB_LANE_MIN_AGE_SECONDS}s) — the scheduled pass is not doing its work")
 
     # ── Signal 1b: the launchd exit status (macOS only) ──────────────────────────────────────────
@@ -1479,7 +1689,7 @@ def lane_container_reap_section():
         has_artifacts = any(os.path.exists(p) for p in _lane_container_schedule_artifacts())
         if not shutil.which("docker"):
             print(f"  {LANE_CONTAINER_LABEL:<32} not applicable (no docker on this box)")
-        elif _lane_container_repo(kv) is not None or has_artifacts or probe["any_lane"]:
+        elif _lane_container_repo(kv) is not None or has_artifacts or probe["any_lane"] or ci_probe["any_ci"]:
             print(f"  {LANE_CONTAINER_LABEL:<32} NOT LOADED")
             alarms.append(f"{LANE_CONTAINER_LABEL}: NOT LOADED although this box has docker and "
                           f"(a tortoise checkout, a schedule artifact, or {FDB_LANE_PREFIX}* containers)")

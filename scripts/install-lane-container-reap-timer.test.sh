@@ -114,20 +114,27 @@ chmod +x "$BIN/systemctl" "$BIN/launchctl"
 # `ICELL=…` passed through `env` would reach the installer as an unrelated variable named ICELL, and the
 # arm would silently grade the default home instead of the one it meant to test.
 IHOME=""; ICELL=""; IREPO=""; IREAPER=""; IAGENTS=""; ILAUNCHCTL=""
+# ⛔ `IOMIT_REPO=1` IS HOW A STANDALONE RUNNER HOST IS EXPRESSED (agent-infra#4435): the mode must work
+# with NO checkout named at all, so the arm has to be able to leave `LANE_CONTAINER_REPO` out instead of
+# pointing it at a fixture checkout that would hide the very branch under test.
+IOMIT_REPO=0
 unset IUNITS
 EXTRA_ENV=()
-reset_overrides() { IHOME=""; ICELL=""; IREPO=""; IREAPER=""; IAGENTS=""; ILAUNCHCTL=""; unset IUNITS; EXTRA_ENV=(); }
+reset_overrides() { IHOME=""; ICELL=""; IREPO=""; IREAPER=""; IAGENTS=""; ILAUNCHCTL=""; IOMIT_REPO=0; unset IUNITS; EXTRA_ENV=(); }
 
 OUT=""; RC=0
 RUN() { # <installer args...>
     : >"$FX/shim.log"
+    local repo_arg="LANE_CONTAINER_REPO=${IREPO:-$FX/checkout}"
+    [ "$IOMIT_REPO" = 1 ] && repo_arg="LANE_CONTAINER_REPO="
     OUT="$(env -u ELDATO_PLATFORM -u ELDATO_ALLOW_TEST_HOME -u LANE_CONTAINER_REPO -u LANE_CONTAINER_REAPER \
         -u SYSTEMD_UNIT_DIR -u LANE_CONTAINER_STATE_DIR -u LANE_CONTAINER_STATUS -u BOUNDED_LIB \
         -u TORTOISE_REPO -u TORTOISE_HOME -u WORKDIR -u REPO -u ELDATO_LAUNCHER -u ELDATO_LAUNCHER_PY \
+        -u LANE_CONTAINER_REPO_SLUG_LIB -u LANE_CONTAINER_CI_ONLY -u REAP_CI_CLOCK_MARGIN_S \
         HOME="${IHOME:-$FX/home}" \
         CELL_HOME="${ICELL:-$FX/cell-home}" \
         LANE_CONTAINER_REAPER="${IREAPER:-$FX/scripts/lane-container-reap.sh}" \
-        LANE_CONTAINER_REPO="${IREPO:-$FX/checkout}" \
+        "$repo_arg" \
         TEMPLATES_DIR="$REPO/templates/systemd" \
         LAUNCHD_TEMPLATES_DIR="$REPO/templates/launchd/container-reap" \
         SYSTEMD_UNIT_DIR="${IUNITS-$FX/units}" \
@@ -380,6 +387,46 @@ reset_overrides; EXTRA_ENV=("BOUNDED_LIB=$FX/no-such-bounded.sh")
 RUN --install
 assert_eq "$RC" 2 "T4e a pinned BOUNDED_LIB that is not a file is refused (rc 2: a configuration fault, not a runtime one)"
 assert_contains "$OUT" "BOUNDED_LIB" "T4e …and the refusal names it"
+
+echo "== T5: --ci-only — a STANDALONE RUNNER HOST with no checkout at all (agent-infra#4435) =="
+# The defect: `falkordb-6673-*` containers are minted by tortoise CI provisioners on hosts that have no
+# orchestrator checkout and no claims snapshot, so the pass could never reap them there (measured: 4 leaked
+# 8-9 days on pi-runner). The mode must render a unit that neither names nor resolves a repo, and the
+# arming reader must still see --apply in it.
+reset_overrides; IOMIT_REPO=1; RUN --ci-only --install
+assert_eq "$RC" 0 "T5 --ci-only --install succeeds with NO repo named (rc=$RC)"
+assert_contains "$(cat "$SVC" 2>/dev/null)" "ExecStart=/bin/bash $FX/scripts/lane-container-reap.sh --ci-only --apply" \
+    "T5 the rendered ExecStart carries BOTH flags, in the one line the arming reader parses"
+assert_absent "$(cat "$SVC" 2>/dev/null)" "Environment=LANE_CONTAINER_REPO=" \
+    "T5 …and the unit names NO repo (a mode with no repo must not export an empty one)"
+assert_absent "$(cat "$SVC" 2>/dev/null)" "LANE_CONTAINER_REPO_SLUG_LIB" \
+    "T5 …and does not pin the resolver it never sources"
+assert_absent "$(cat "$SVC" 2>/dev/null)" "{{" "T5 …and no placeholder survived the template transform"
+assert_contains "$OUT" "scope:  ci-only (no repo)" "T5 the summary says which scope was installed"
+RUN --status
+assert_eq "$RC" 0 "T5 --status reads the ci-only unit as armed and scheduled (rc=$RC)"
+# FLAG ORDER MUST NOT DECIDE THE MODE: --disarm --ci-only and --ci-only --disarm render the same.
+reset_overrides; IOMIT_REPO=1; RUN --disarm --ci-only
+assert_eq "$RC" 0 "T5 --disarm --ci-only exits 0"
+assert_contains "$(cat "$SVC" 2>/dev/null)" "ExecStart=/bin/bash $FX/scripts/lane-container-reap.sh --ci-only --dry-run" \
+    "T5 the disarm keeps --ci-only and flips only the mode flag (order-independent)"
+RUN --ci-only --install
+assert_contains "$(cat "$SVC" 2>/dev/null)" "--ci-only --apply" "T5 …and re-installing restores the arming"
+
+# the Darwin artifact: a plist is an ARGUMENT VECTOR, so --ci-only must be one <string> element
+reset_overrides; IOMIT_REPO=1; EXTRA_ENV=("${DARWIN_ENV[@]}"); RUN --ci-only --install
+assert_eq "$RC" 0 "T5 a Darwin --ci-only --install exits 0 with no repo (rc=$RC)"
+assert_file "$PLIST" "T5 …and the LaunchAgent plist was installed"
+CI_ARGV="$(plist_get "$PLIST" ProgramArguments top)"
+assert_contains "$CI_ARGV" "-- --apply --ci-only" "T5 the plist hands the pass both flags (mode first, then --ci-only)"
+assert_absent "$CI_ARGV" "--repo" "T5 …and no --repo element is left behind"
+assert_eq "$(plist_get "$PLIST" LANE_CONTAINER_REPO env)" "" "T5 …and no LANE_CONTAINER_REPO environment variable"
+assert_eq "$(plist_get "$PLIST" LANE_CONTAINER_REPO_SLUG_LIB env)" "" "T5 …and no resolver pin either"
+assert_eq "$(plist_get "$PLIST" BOUNDED_LIB env)" "$FX/scripts/lib/bounded.sh" "T5 …while the bounded helper stays pinned"
+assert_contains "$OUT" "scope:  ci-only (no repo)" "T5 the Darwin summary says which scope was installed"
+RUN --status
+assert_eq "$RC" 0 "T5 --status reads the ci-only plist as armed (unit_is_armed sees the --apply element)"
+RUN --uninstall >/dev/null 2>&1 || true
 
 echo
 echo "install-lane-container-reap-timer.test.sh — passed=$PASS failed=$FAIL"
