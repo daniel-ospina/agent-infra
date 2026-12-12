@@ -52,4 +52,19 @@ IOSchedulingClass=best-effort
 # must surface as a failed unit: an installed-but-inert dispatcher is the false PASS this repo keeps
 # removing. No `-` prefix, no quiet stdout: the pass's own log is
 # $AI/logs/ai-drainer.log and systemd keeps the exit status beside it.
+#
+# ⛔ KILLMODE=process IS NOT OPTIONAL ON THIS UNIT (agent-infra#4454). This is a `Type=oneshot` tick
+# that BACKGROUNDS detached lanes and RETURNS — `nonblocking-dispatch.sh` starts each lane in its own
+# session — so systemd's default `KillMode=control-group` collects every one of them the instant the
+# oneshot exits and SIGTERMs it mid-turn. MEASURED on pi-cell-1..5: lanes vanishing with `exit 143`, no
+# `.rc` file, after 1–3 model turns, 24 hours a day — a dispatcher that pays for its tokens and destroys
+# the work. `process` is the mode that leaves them alone, and it is defensible ONLY because something
+# else provably owns them (the CONTAINMENT line below); without that, `process` IS the anti-pattern
+# #1142 measured leaking sixteen days. Both markers are required by `scripts/check-killmode-audit.sh`.
+# KILLMODE-PROCESS-JUSTIFIED(#4454): Type=oneshot tick backgrounds detached lanes via nonblocking-dispatch.sh and returns immediately; under control-group systemd SIGTERMs every spawned lane (exit 143) when the oneshot exits.
+# KILLMODE-CONTAINMENT(#1142): detached lanes are owned by nonblocking-dispatch.sh (.rc/.end + LANE_TIMEOUT backstop), ai-drainer.sh (_settle_lanes/_reap_leftovers), and scripts/orphan-reap.py --pool pi.
+KillMode=process
+# A stop must not hang on a lane that ignores SIGTERM. This bounds SYSTEMD's patience, not the lane's:
+# with `KillMode=process` the tick's own process is the only thing being stopped.
+TimeoutStopSec=30
 ExecStart=/bin/bash {{DRAINER}}

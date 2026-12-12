@@ -346,3 +346,70 @@ env_compile_hazards() {
             }
         }'
 }
+
+# ── SCALAR DIRECTIVES: `User=` / `KillMode=` (agent-infra#4454 + #4450) ─────────────────────────
+# `_effective_service_scalar <DirectiveName> <unit text>` — the value systemd will ACTUALLY use for a
+# single-valued `[Service]` directive, as a TOKEN rather than as a substring of the file:
+#
+#   unset        the directive never appeared in `[Service]` (so systemd's own default applies)
+#   empty        the LAST `[Service]` occurrence had an empty / whitespace-only value
+#   ok:<v>       `v` is a plain scalar (`[A-Za-z0-9_][A-Za-z0-9_.-]*`) — a username, a signal mode
+#   opaque:<v>   anything else (`%`-specifier, backslash, quote, `:`, internal whitespace, leading
+#                `-`/`.`) — a value this reader will not pretend to have resolved
+#
+# ⛔ WHY A TOKEN AND NOT THE VALUE. Both callers need to REFUSE, not to compare: a `User=` this reader
+# cannot resolve is not "no User=" (which on a system unit means ROOT — systemd.exec(5): "Defaults to
+# root"), and a `KillMode=` this reader cannot resolve is not "process". Reporting them as values would
+# make the unsafe case indistinguishable from the safe one, which is the false PASS class these two
+# findings are made of. `unset` and `empty` are separated for the same reason: on a system unit BOTH
+# mean root, but on a USER unit `User=` is rejected outright by systemd, so a caller must be able to
+# say which of the two it saw.
+#
+# ⛔ THE SEMANTICS, EACH ONE A SPEC LINE RATHER THAN A GUESS:
+#   * `[Service]` ONLY. systemd.exec(5)/systemd.service(5): these are execution/section directives, so
+#     one left under `[Unit]`/`[Install]` is a silent skip. Grading it would certify a value the
+#     manager never compiles — the same section-blindness `effective_env` was fixed for.
+#   * A `[Section]` HEADER resets the scope, and `[]` (the per-FILE boundary `unit_text_from_files`
+#     emits) resets it too. A headerless drop-in therefore belongs to NO section and its directives are
+#     dropped, exactly as systemd does (`conf-parser.c`: "Assignment outside of section. Ignoring.").
+#     A REPEATED `[Service]` header CONTINUES the section — it does not restart it.
+#   * LAST DIRECTIVE WINS across the unit and every drop-in (systemd.unit(5): drop-ins are "parsed after
+#     the main unit file itself has been parsed"; systemd.syntax(7): "the last assignment wins").
+#   * TRAILING WHITESPACE IS NOT PART OF THE VALUE (systemd.syntax(7): a line is split into a key and a
+#     value at the FIRST `=`, and trailing whitespace is ignored). Without the strip, `User=cmux ` read
+#     as `opaque:` and a perfectly correct unit would be refused — a false block with an untrue reason.
+#   * CONTINUATIONS ARE JOINED BEFORE ANY OF THIS, by `normalize_unit_lines` (systemd.syntax(7): "Lines
+#     ending in a backslash are concatenated with the following line … the backslash is replaced by a
+#     space character"). A reader that saw physical lines would grade the first half of a directive.
+#
+# ⛔ IT TAKES THE TEXT, NOT A PATH, so a caller can feed it the manager's merged view
+# (`unit_text_effective`) or a scratch fixture, and so a test can drive it with no unit on disk.
+_effective_service_scalar() { # <DirectiveName> <unit text>
+    local key="$1" text="$2"
+    printf '%s\n' "$text" | normalize_unit_lines | awk -v key="$key" '
+        function emit(v) {
+            sub(/[ \t]+$/, "", v)
+            if (v == "")                      { print "empty"; return }
+            if (v ~ /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/) printf "ok:%s\n", v
+            else                              printf "opaque:%s\n", v
+        }
+        # A header resets the section (and `[]` — the per-file boundary — resets it to nothing).
+        /^\[/ { s = substr($0, 2); sub(/\].*$/, "", s); sec = s; next }
+        sec != "Service" { next }
+        # `== 1` is an ANCHORED match: normalize_unit_lines has already stripped indentation and the
+        # whitespace around the `=`, so a line that reaches here with the key at offset 1 IS the
+        # directive and nothing else can be (a `X-User=` or `UnsetEnvironment=User=…` does not match).
+        index($0, key "=") == 1 { found = 1; val = substr($0, length(key) + 2); next }
+        END {
+            if (!found) { print "unset"; exit }
+            emit(val)
+        }'
+}
+
+# effective_user <unit text>     — `unset` | `empty` | `ok:<v>` | `opaque:<v>` for `User=`
+# effective_killmode <unit text> — the same tokens for `KillMode=`
+#
+# ⛔ THIN WRAPPERS, NOT TWO COPIES: the grammar lives in one place so the installer's render-time check
+# and its `--status` grade cannot disagree about the same unit (`#1872`'s shape).
+effective_user() { _effective_service_scalar User "${1:-}"; }
+effective_killmode() { _effective_service_scalar KillMode "${1:-}"; }
