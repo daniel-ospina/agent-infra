@@ -2312,6 +2312,17 @@ check "(u1) a backslash CONTINUATION joins the lines first, so the directive sys
 # silently accepted, and the installer refuses it rather than claiming the unit runs as someone.
 check "(u1) a '%-specifier value is opaque, never a username" \
   '[ "$(_gu "$(printf "[Service]\nUser=%%h\n")")" = "opaque:%h" ]'
+# ⛔ A MALFORMED HEADER MAKES THE UNIT UNLOADABLE, SO NOTHING UNDER IT MAY BE CERTIFIED (measured with
+# `systemd-analyze verify` v255: `[Service] trailing-garbage` → "Invalid section header" and the unit
+# "failed to load properly", rc 1 — while `[Service]` followed only by whitespace is accepted). Before
+# this rule the header expression discarded the trailing text and entered `Service` anyway, so
+# `--status` graded `User=`/`KillMode=` as fine over a unit systemd will never start: an rc 0 "clean"
+# over a dead dispatcher, in the very verb whose exit code is the contract.
+check "(u1) a MALFORMED header ('[Service] trailing-garbage') opens NO section — the directives under it are dropped" \
+  '[ "$(_gu "$(printf "[Service] trailing-garbage\nUser=cmux\n")")" = "unset" ] && [ "$(_gk "$(printf "[Service]junk\nKillMode=process\n")")" = "unset" ]' \
+  "user=$(_gu "$(printf '[Service] trailing-garbage\nUser=cmux\n')") kill=$(_gk "$(printf '[Service]junk\nKillMode=process\n')")"
+check "(u1) …while trailing WHITESPACE after a header is legal systemd, so that section IS entered" \
+  '[ "$(_gu "$(printf "[Service]   \nUser=cmux\n")")" = "ok:cmux" ]'
 check "(u1) a quoted value is opaque too" \
   '[ "$(_gu "$(printf "[Service]\nUser=\"cmux\"\n")")" = "opaque:\"cmux\"" ]'
 # ⛔ AND THE ROOT TOKENS all have to survive to the caller, because deciding whether an `ok:` value IS
@@ -2931,6 +2942,15 @@ SL_EOF
   check "(i4) …and 7 outranks the cap's 3, so KillMode is graded ahead of a stale pin" \
     '[ "$RC" -eq 7 ] && grep -q "UNSAFE KILLMODE" <<<"$OUTI" && grep -q "STALE PIN" <<<"$OUTI"' \
     "rc=$RC · $(grep -oE 'UNSAFE KILLMODE|STALE PIN' <<<"$OUTI" | tr '\n' ' ')"
+  # ⛔ END TO END: a unit whose `[Service]` header systemd REJECTS must never read as clean. The parser
+  # drops the directives under a malformed header (see (u1)), so the effective KillMode is unset here.
+  printf '[Service] trailing-garbage\nUser=cmux\nKillMode=process\nExecStart=/bin/bash %s\n' \
+      "$T4/drainer-fresh.sh" >"$TIP/units/eldato-ai-drainer.service"
+  OUTI="$(unset LANE_TIMEOUT LANE_BACKSTOP_S; env PATH="$T/bin:$PATH" SYSTEMD_UNIT_DIR="$TIP/units" DRAINER="$DRAINER" \
+      DRAINER_STATE="$TIP/state" DRAINER_O="$TIP" bash "$INSTALLER" --status 2>&1)"; RC=$?
+  check "(i4) …and a unit whose [Service] HEADER systemd rejects is never rc 0 — --status reads through it, not past it" \
+    '[ "$RC" -ne 0 ] && grep -q "UNSAFE KILLMODE" <<<"$OUTI"' \
+    "rc=$RC · $(grep -E 'UNSAFE KILLMODE' <<<"$OUTI" | head -1)"
   rm -rf "$TIP/units"
 
   cp "$T4/svc.bak" "$T4/units/eldato-ai-drainer.service"

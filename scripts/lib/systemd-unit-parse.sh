@@ -83,6 +83,27 @@
 # hazard (the renamed `\` is what tells `env_compile_hazards` this text cannot be certified), so the
 # pending line keeps its backslash and the boundary is re-emitted after it: an EOF-dangling continuation
 # is unknowable, and unknowable must stay visible.
+# ── A MALFORMED `[Section]` HEADER MAKES THE UNIT UNLOADABLE — so it opens NO section ─────────────
+# ⛔ A READER THAT SALVAGES A SECTION NAME OUT OF A BAD HEADER CERTIFIES A UNIT systemd REFUSES TO LOAD.
+# MEASURED (systemd v255, `systemd-analyze verify`):
+#
+#     [Service] trailing-garbage   →  "Invalid section header '[Service] trailing-garbage'"
+#                                     "Unit … failed to load properly … Bad message"   (rc 1, nothing runs)
+#     [Service]junk                →  the same, rc 1
+#     [Service]   (trailing space) →  accepted (systemd.syntax(7): trailing whitespace is ignored)
+#
+# Before this rule the header expression was `sub(/\].*$/, "", s)`, which DISCARDS the trailing text and
+# enters `Service` anyway — so `--status` graded `User=`/`KillMode=` as fine over a unit that can never
+# start, i.e. an rc 0 "clean" over a dead dispatcher (the false PASS class this file exists to remove),
+# and `effective_env`/`effective_execstarts` read pins out of a unit systemd would not load either.
+#
+# ⛔ IT IS NOT `conf-parser.c`'s "Assignment outside of section. Ignoring." PATH. That is what happens to
+# a directive BEFORE the first header and it is a recoverable, per-line state; a malformed header is fatal
+# to the whole unit. So the fix is applied ONCE, in `normalize_unit_lines`, by rewriting every `[`-line
+# that is not exactly `[<name>]` (after trailing-whitespace removal) into the `[]` per-FILE boundary — a
+# header for a section that does not exist, which NO reader honours. Every reader then drops the
+# directives under it, which is the fail-closed direction: a unit whose header systemd rejects can never
+# be certified clean. `[]` itself still matches (empty name) and keeps its documented meaning.
 normalize_unit_lines() {
     awk '
         { sub(/\r$/, "") }
@@ -96,6 +117,14 @@ normalize_unit_lines() {
                 held = 0
             }
             if ($0 ~ /\\$/) { pending = substr($0, 1, length($0) - 1); held = 1; next }
+            # a `[`-line that is not exactly `[<name>]` (trailing whitespace ignored) opens NO section:
+            # systemd rejects the whole unit, so no reader may honour a directive under it. See the
+            # MALFORMED HEADER block above this function.
+            if ($0 ~ /^\[/) {
+                hdr = $0
+                sub(/[ \t]+$/, "", hdr)
+                if (hdr !~ /^\[[^]]*\]$/) { print "[]"; next }
+            }
             print
         }
         END { if (held) print pending "\\" }
