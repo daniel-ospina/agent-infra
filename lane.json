@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-5.kprfix-prfix-317-1797079890-p575507-6c4ae192",
+  "_sha": "657c8567aa37cc0ab425fd414fe8bc8209f0b3c4",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-317.log"
+    },
+    {
+      "kind": "branch",
+      "value": "research/308-typegraph-adoption"
+    },
+    {
+      "kind": "sha",
+      "value": "9440e3e103c9250850e5567135fc347bd67c466c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/prfix-317"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4505,
+  "ended_at": 1797084395,
+  "exit_code": 0,
+  "heartbeat_at": 1797084395,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-317-1797079890-p575507-6c4ae192",
+  "lease_until": 1797120995,
+  "pid": 575507,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1797079890,
+  "state": "DONE",
+  "tag": "prfix-317",
+  "worktree": "/home/cmux/worktrees/prfix-317"
+}
