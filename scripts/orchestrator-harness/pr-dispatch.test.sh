@@ -1529,47 +1529,53 @@ arm_refuses() { # <anchor-line> <close-line> -> 0 when the block's LAST code lin
          exit 1
        }' "$MW" 2>/dev/null
 }
-A76="$(grep -nE '^if \[ "\$AGENT_RC" = "\$\{PI_GATE_REFUSED:-76\}" \]; then' "$MW" | cut -d: -f1 | head -1)"
-A78="$(grep -nE '^if \[ "\$\{AGENT_STARTED:-0\}" = "1" \] && \{' "$MW" | cut -d: -f1 | head -1)"
-A80="$(grep -nE '^if \[ "\$AGENT_RC" = "\$\{AGENT_BRIEF_REFUSED:-80\}" \]; then' "$MW" | cut -d: -f1 | head -1)"
-# ⛔ THE SYNC/SKEW ARM (83) IS THE FOURTH REFUSAL ARM, AND THIS PIN NEVER LEARNED IT (measured on the
-# merged tree, #3645). #3645 added it to `merge-one.sh`, and it is a refusal of exactly this class: no
-# reviewer ran, both round flags are cleared, so nothing may be spent. Because the three original
-# anchors did not know it, the window scan below read its `exit "${…:-83}"` as an UNEXPLAINED exit
-# between the last known arm and the ingress call, and reported `place-ok=0` on correct code — a
-# FALSE BLOCK whose only two readings are "delete this pin" and "move the arm". Naming the arm makes
-# the invariant stronger instead: four arms are now each required to exist, to END by exiting, and to
-# clear the flags.
-A83="$(grep -nE '^if \[ "\$AGENT_RC" = "\$\{AGENT_HARNESS_SKEW_REFUSED:-83\}" \]; then' "$MW" | cut -d: -f1 | head -1)"
-A78_OK=0
-if [ -n "$A78" ] && sed -n "${A78}p" "$MW" 2>/dev/null | grep -q 'PI_FORK_REFUSED:-78'; then A78_OK=1; fi
-C76="$(arm_close "${A76:-}")"; C78="$(arm_close "${A78:-}")"; C80="$(arm_close "${A80:-}")"
-C83="$(arm_close "${A83:-}")"
-LAST_CLOSE=0
-for _c in "${C76:-0}" "${C78:-0}" "${C80:-0}" "${C83:-0}"; do if [ "${_c:-0}" -gt "$LAST_CLOSE" ]; then LAST_CLOSE="${_c:-0}"; fi; done
+# ⛔ #4416 COLLAPSED THE FOUR SEPARATE RAW-SHIM REFUSAL ARMS INTO ONE UNIFIED `AGENT_STARTED=0`
+# BLOCK (lines 2150..2201: 75/73/77/81/71/85/87/80/78/83/127/*), followed by verdict extraction and
+# the bounded zero-verdict transport-death refund block (lines 2253..2273), followed by the guarded
+# ingress `review_round_spend` call. Pin BOTH blocks:
+#  1) the unified `AGENT_STARTED=0` refusal block exists, handles every translated refusal code
+#     (75/73/77/81/71/85/87/80/78/83/127), clears BOTH `REV_STARTED=0` and `AGENT_STARTED=0`, emits
+#     `_m1_write_revbail`, and ends every branch by exiting;
+#  2) the bounded zero-verdict transport-death refund block sits BELOW `AREF..CREF` and ABOVE
+#     `CALL_LINE`, clears BOTH `REV_STARTED=0` and `AGENT_STARTED=0` on admission, and is the ONLY
+#     other block permitted to exit between `CREF` and `CALL_LINE`.
+AREF="$(grep -nE '^if \[ "\$\{AGENT_STARTED:-0\}" = "0" \]; then$' "$MW" | cut -d: -f1 | head -1)"
+CREF="$(arm_close "${AREF:-}")"
+ATD="$(grep -nE '^if \[ "\$\{AGENT_STARTED:-0\}" = "1" \] && \[ "\$\{LANE_TRANSPORT_DEATH:-0\}" = "1" \]' "$MW" | cut -d: -f1 | head -1)"
+CTD="$(arm_close "${ATD:-}")"
+LAST_CLOSE="${CREF:-0}"
 ARMS_EXIT=0
-arm_refuses "${A76:-}" "${C76:-}" && arm_refuses "${A78:-}" "${C78:-}" && arm_refuses "${A80:-}" "${C80:-}" \
-  && arm_refuses "${A83:-}" "${C83:-}" && ARMS_EXIT=1
-# ⛔ EVERY REFUSAL ARM MUST CLEAR THE ROUND FLAGS, AND *THAT* WAS PINNED BY NOTHING (round-16 review,
-# P3). The `(c4g)` scan above pins that the spend CALL is below these arms, but not what they DO:
-# measured, deleting BOTH `REV_STARTED=0` and `AGENT_STARTED=0` from the load arm, and both from the
-# fork/127 arm, EACH left the suite GREEN at 191/0. With both flags left at 1 the EXIT hook
-# (`review_round_spend_at_exit`, which requires `REV_STARTED=1` AND `AGENT_STARTED=1`) spends a round
-# for a reviewer that never ran — ten load refusals burn MAX_REVIEW=10 with ZERO reviews and park the PR
-# with `REVIEW-CEILING … rounds=10/10`, the false diagnosis this whole change exists to close.
-# ⛔ THE ARMS THAT FIRE **AFTER** `pi` WAS LAUNCHED (76, 78/127) NEED BOTH FLAGS, because `run_agent`
-# sets `AGENT_STARTED=1` before the spawn; the brief arm (80) returns before that, so `REV_STARTED=0`
-# alone is the documented one-rule invariant there (`merge-one.sh` says so at the arm).
+if [ -n "$AREF" ] && [ -n "$CREF" ]; then
+  _ref_body="$(sed -n "${AREF},${CREF}p" "$MW" | awk '!/^[ \t]*#/' | c4mc)"
+  _ref_codes_ok=1
+  for _rc_tok in '"75"' '"73"' '"77"' '"81"' '"71"' '"85"' '"87"' 'AGENT_BRIEF_REFUSED:-80' '"78"' 'AGENT_HARNESS_SKEW_REFUSED:-83' '"127"'; do
+    case "$_ref_body" in *"$_rc_tok"*) : ;; *) _ref_codes_ok=0 ;; esac
+  done
+  # Every branch (if/elif/else) inside the unified refusal block must end with an `exit` statement.
+  _ref_branches_ok="$(awk -v a="$AREF" -v b="$CREF" '
+    NR>a && NR<b && !/^[[:space:]]*#/ && NF {
+      if ($0 ~ /^[[:space:]]*(elif |else$)/) {
+        if (in_b && last !~ /^[[:space:]]*exit[[:space:]]+/) { bad=1 }
+        in_b=1; last=""
+      } else if ($0 ~ /^[[:space:]]*if \[ "\$AGENT_RC"/) {
+        in_b=1; last=""
+      } else if ($0 ~ /^[[:space:]]*fi$/) {
+        if (in_b && last !~ /^[[:space:]]*exit[[:space:]]+/) { bad=1 }
+        in_b=0
+      } else if (in_b) {
+        last=$0
+      }
+    }
+    END { print (bad ? 0 : 1) }' "$MW" 2>/dev/null)"
+  [ "$_ref_codes_ok" = "1" ] && [ "$_ref_branches_ok" = "1" ] && ARMS_EXIT=1
+fi
+A78_OK=0
+if [ -n "$ATD" ] && [ -n "$CTD" ] && [ "$ATD" -gt "${CREF:-0}" ] && [ "$CTD" -lt "${CALL_LINE:-0}" ]; then
+  A78_OK=1
+fi
 flags_cleared() { # <start> <close> <needs-agent-flag> <label>
   local body rc=1 need="the"
   [ -n "${1:-}" ] && [ -n "${2:-}" ] || { bad "$4: the arm could not be located, so its flags are unverified"; return 0; }
-  # ⛔ WHOLE-LINE COMMENTS ARE FILTERED BEFORE THE STRIP, EXACTLY LIKE THE `(c4m)` SCANS (round-17
-  # review, P3). `c4mc` only removes an INLINE `#` (it requires whitespace before it), so a column-0
-  # comment survived it — measured: deleting BOTH real clears from the load arm and leaving the text in
-  # a `# REV_STARTED=0` / `# AGENT_STARTED=0` comment left this suite GREEN at 195/0 while the arm
-  # genuinely spent a round per refusal. That is the same decoy class round 17 closed next door, left
-  # open here; the two scans must share BOTH halves of the strip or they can drift in the load-bearing
-  # direction.
   body="$(sed -n "${1},${2}p" "$MW" | awk '!/^[ \t]*#/' | c4mc)"
   [ "${3:-0}" = "1" ] && need="both the"
   case "$body" in *'REV_STARTED=0'*) : ;; *) rc=0 ;; esac
@@ -1577,14 +1583,8 @@ flags_cleared() { # <start> <close> <needs-agent-flag> <label>
   [ "$rc" -eq 1 ] && ok "$4 clears the round flag(s) it must, so a refusal cannot spend a round through the EXIT hook" \
     || bad "$4 does NOT clear $need round flag(s) — a refusal at this arm leaves REV_STARTED/AGENT_STARTED at 1, the EXIT hook then SPENDS a round for a reviewer that never ran, and MAX_REVIEW load/fork refusals burn the whole budget and park the PR with a false REVIEW-CEILING diagnosis"
 }
-flags_cleared "${A76:-}" "${C76:-}" 1 "(c4n) the LOAD refusal arm (rc 76 -> exit 75)"
-flags_cleared "${A78:-}" "${C78:-}" 1 "(c4n) the FORK/127 refusal arm (rc 78/127)"
-flags_cleared "${A80:-}" "${C80:-}" 0 "(c4n) the BRIEF refusal arm (rc 80)"
-# ⛔ THE 83 ARM CLEARS BOTH, AND IS PINNED TO THE STRICTER FORM. The sync floor is decided by the
-# SPAWN POINT before any agent runs, and the arm clears `REV_STARTED` AND `AGENT_STARTED` for it; an
-# arm that cleared only `REV_STARTED` here would spend a round on a helper-deploy fault — the #3441
-# defect, one code over.
-flags_cleared "${A83:-}" "${C83:-}" 1 "(c4n) the HELPER/SYNC refusal arm (rc 83)"
+flags_cleared "${AREF:-}" "${CREF:-}" 1 "(c4n) the unified AGENT_STARTED=0 refusal block (75/73/77/81/71/85/87/80/78/83/127/*)"
+flags_cleared "${ATD:-}" "${CTD:-}" 1 "(c4n) the bounded zero-verdict transport-death refund block"
 # ── (c4o) A REPORT-ONLY BOX MUST NOT BANK A ROUND (fresh review of #3441, P2) ───────────────────────
 # `MAX_REVIEW=0` means "this box buys no reviewer rounds". The controller's dispatch arm honours that by
 # dispatching nothing and spending nothing; THIS ingress cannot dispatch-nothing (a direct caller —
@@ -1717,7 +1717,7 @@ if [ -n "$CALL_LINE" ] && [ -n "$LAST_CLOSE" ] && [ "$LAST_CLOSE" -gt 0 ] \
    && [ "${SPEND_COUNT:-0}" = "3" ] \
    && [ -n "$W_LINE" ] && [ -n "$HELPER_LINE" ] && [ -n "$HELPER_END" ] \
    && [ "$W_LINE" -gt "$HELPER_LINE" ] && [ "$W_LINE" -lt "$HELPER_END" ] \
-   && ! awk -v a="$LAST_CLOSE" -v b="$CALL_LINE" 'NR>a && NR<b && !/^[[:space:]]*#/ && /(^|[^[:alnum:]_])(exit|exec|return|die)[[:space:](]/ {print; found=1} END{exit !found}' "$MW" >/dev/null; then
+   && ! awk -v a="$LAST_CLOSE" -v b="$CALL_LINE" -v ta="${ATD:-0}" -v tb="${CTD:-0}" 'NR>a && NR<b && !(NR>=ta && NR<=tb) && !/^[[:space:]]*#/ && /(^|[^[:alnum:]_])(exit|exec|return|die)[[:space:](]/ {print; found=1} END{exit !found}' "$MW" >/dev/null; then
   PLACE_OK=1
 fi
 # THE TRAP PATH: the hook is defined BEFORE `run_agent` (a helper defined after the call it must guard
@@ -1746,9 +1746,9 @@ if [ -n "$HOOK_LINE" ] && [ -n "$HELPER_LINE" ] && [ -n "$R_LINE" ] && [ -n "$TR
   GUARD_OK=1
 fi
 if [ "$PLACE_OK" = "1" ] && [ "$GUARD_OK" = "1" ] && [ "${W_COUNT:-0}" = "1" ]; then
-  ok "(c4g) merge-one.sh is the ONLY round writer; the guarded ingress call sits BELOW all four refusal arms (each of which really exits); the round-spend helper is defined ABOVE run_agent so the EXIT trap can reach it; and the trap hook is registered BEFORE the recorder whose real definition is far below"
+  ok "(c4g) merge-one.sh is the ONLY round writer; the guarded ingress call sits BELOW the unified refusal block and bounded transport-death refund; the round-spend helper is defined ABOVE run_agent so the EXIT trap can reach it; and the trap hook is registered BEFORE the recorder whose real definition is far below"
 else
-  bad "(c4g) round-writes=$W_COUNT write=${W_LINE:-<none>} helper=${HELPER_LINE:-<none>} hook=${HOOK_LINE:-<none>} trap=${TRAP_LINE:-<none>} ingress-call=${CALL_LINE:-<none>} reviewer-start=${R_LINE:-<none>} load-arm=${A76:-<none>} fork-arm=${A78:-<none>} fork-arm-ok=$A78_OK brief-arm=${A80:-<none>} last-arm-close=${LAST_CLOSE:-<none>} arms-exit=$ARMS_EXIT spend-sites=$SPEND_COUNT superseding-traps=${SUPERSEDING_TRAPS:-?} guard-ok=$GUARD_OK place-ok=$PLACE_OK — the round writer is duplicated (expected exactly 1), the guarded ingress call is missing or sits ABOVE a refusal arm (a refusal would then spend a round for a reviewer that never ran), the helper/hook is defined after run_agent (the EXIT trap cannot reach it), or the trap hook is not registered first: $(awk -v a="${LAST_CLOSE:-0}" -v b="${CALL_LINE:-0}" 'NR>a && NR<b && !/^[[:space:]]*#/ && /(^|[^[:alnum:]_])(exit|exec|return|die)[[:space:](]/ {printf "%s:%s ", NR, $0}' "$MW")"
+  bad "(c4g) round-writes=$W_COUNT write=${W_LINE:-<none>} helper=${HELPER_LINE:-<none>} hook=${HOOK_LINE:-<none>} trap=${TRAP_LINE:-<none>} ingress-call=${CALL_LINE:-<none>} reviewer-start=${R_LINE:-<none>} ref-block=${AREF:-<none>}..${CREF:-<none>} td-block=${ATD:-<none>}..${CTD:-<none>} td-ok=$A78_OK arms-exit=$ARMS_EXIT spend-sites=$SPEND_COUNT superseding-traps=${SUPERSEDING_TRAPS:-?} guard-ok=$GUARD_OK place-ok=$PLACE_OK"
 fi
 # …and the CONTROLLER must not write it at ALL, and must not carry a dormant second writer either
 # (round-3 review P1 for the call site; fresh review of #3441 P2 for the dead function). A call site in
@@ -3513,6 +3513,73 @@ OWN_LIVE=0 drive 'FAILED:pipeline-compliance' rail 0 1
 [ "$(spawns)" = "1" ] \
   && ok "CONTRAST: with the owner NOT live the same arm spawns the fixer (so the guard above is not an inert arm)" \
   || bad "CONTRAST half failed: the arm spawned nothing even with no owner (spawns=$(spawns)) — the ownership assertion above would be vacuous"
+
+echo
+echo "=== T10 (#4416): orch-loop.sh::refund_bailed_reviewer() head match, mismatch no-overwrite, floor 0, symlink refusal, human park preserved ==="
+_rbr_blk="$TMP/rbr-block.sh"
+sed -n '/# \[reviewdisp:begin\]/,/# \[reviewdisp:end\]/p' "$ORCH" | sed '1d;$d' > "$_rbr_blk"
+grep -qF 'refund_bailed_reviewer()' "$_rbr_blk" \
+  && ok "T10a refund_bailed_reviewer() lives inside [reviewdisp:begin..end]" \
+  || bad "T10a refund_bailed_reviewer() missing from [reviewdisp:begin..end]"
+grep -qF 'psick_refund_head' "$_rbr_blk" \
+  && bad "T10b refund_bailed_reviewer() must NOT call psick_refund_head (pr-sickness tracks fixers only)" \
+  || ok "T10b refund_bailed_reviewer() does NOT call psick_refund_head"
+
+_rbr_dir="$TMP/rbr-run"; mkdir -p "$_rbr_dir/state"
+_rbr_h1="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+_rbr_h2="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+# Case 1: head match decrements 2 -> 1, consumes marker, preserves human park
+printf '%s 2\n' "$_rbr_h1" > "$_rbr_dir/state/reviewdisp-55"
+: > "$_rbr_dir/state/revbail-55-$_rbr_h1"
+: > "$_rbr_dir/state/revbail-55-$_rbr_h2"
+printf '%s\n' "$_rbr_h1" > "$_rbr_dir/state/parked-55"
+printf '%s human\n' "$_rbr_h1" > "$_rbr_dir/state/parkorigin-55"
+( O="$_rbr_dir"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 55 "$_rbr_h1" )
+_got1="$(cat "$_rbr_dir/state/reviewdisp-55" 2>/dev/null)"
+[ "$_got1" = "$_rbr_h1 1" ] && [ ! -e "$_rbr_dir/state/revbail-55-$_rbr_h1" ] && [ ! -e "$_rbr_dir/state/revbail-55-$_rbr_h2" ] \
+  && [ -f "$_rbr_dir/state/parked-55" ] && [ -f "$_rbr_dir/state/parkorigin-55" ] \
+  && ok "T10c head-matched revbail decrements 2->1, prunes stale-head revbail, and preserves parked-55/parkorigin-55" \
+  || bad "T10c failed (got='$_got1' m1=$([ -e "$_rbr_dir/state/revbail-55-$_rbr_h1" ] && echo y || echo n) m2=$([ -e "$_rbr_dir/state/revbail-55-$_rbr_h2" ] && echo y || echo n) pk=$([ -f "$_rbr_dir/state/parked-55" ] && echo y || echo n))"
+
+# Case 2: head mismatch does NOT overwrite reviewdisp-55 (keeps old head untouched)
+printf '%s 2\n' "$_rbr_h2" > "$_rbr_dir/state/reviewdisp-56"
+: > "$_rbr_dir/state/revbail-56-$_rbr_h1"
+( O="$_rbr_dir"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 56 "$_rbr_h1" )
+_got2="$(cat "$_rbr_dir/state/reviewdisp-56" 2>/dev/null)"
+[ "$_got2" = "$_rbr_h2 2" ] && [ ! -e "$_rbr_dir/state/revbail-56-$_rbr_h1" ] \
+  && ok "T10d head mismatch consumes revbail without overwriting reviewdisp-56 ('$_got2')" \
+  || bad "T10d head mismatch overwrote reviewdisp-56 (got='$_got2', want='$_rbr_h2 2')"
+
+# Case 3: floor 0 never goes negative
+printf '%s 0\n' "$_rbr_h1" > "$_rbr_dir/state/reviewdisp-57"
+: > "$_rbr_dir/state/revbail-57-$_rbr_h1"
+( O="$_rbr_dir"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 57 "$_rbr_h1" )
+_got3="$(cat "$_rbr_dir/state/reviewdisp-57" 2>/dev/null)"
+[ "$_got3" = "$_rbr_h1 0" ] \
+  && ok "T10e floor 0 stays at 0 (never negative)" \
+  || bad "T10e floor 0 corrupted (got='$_got3')"
+
+# Case 4: symlinked revbail refused (no decrement)
+printf '%s 2\n' "$_rbr_h1" > "$_rbr_dir/state/reviewdisp-58"
+: > "$_rbr_dir/state/real-target"
+ln -s "$_rbr_dir/state/real-target" "$_rbr_dir/state/revbail-58-$_rbr_h1"
+( O="$_rbr_dir"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 58 "$_rbr_h1" )
+_got4="$(cat "$_rbr_dir/state/reviewdisp-58" 2>/dev/null)"
+[ "$_got4" = "$_rbr_h1 2" ] && [ -L "$_rbr_dir/state/revbail-58-$_rbr_h1" ] \
+  && ok "T10f symlinked revbail is refused (no decrement, symlink untouched)" \
+  || bad "T10f symlinked revbail was consumed/decremented (got='$_got4')"
+
+# Case 5: wiring order in orch-loop.sh (below [parked-guard:begin], after refund_bailed_fixer, before review_disp_decide)
+_l_pg="$(grep -n '# \[parked-guard:begin\]' "$ORCH" | head -1 | cut -d: -f1)"
+_l_rbf="$(grep -n 'refund_bailed_fixer ' "$ORCH" | head -1 | cut -d: -f1)"
+_l_rbr="$(grep -n 'refund_bailed_reviewer ' "$ORCH" | head -1 | cut -d: -f1)"
+_l_rdd="$(grep -n 'review_disp_decide ' "$ORCH" | awk -v a="${_l_rbr:-0}" -F: '$1>a {print $1; exit}')"
+if [ -n "$_l_pg" ] && [ -n "$_l_rbf" ] && [ -n "$_l_rbr" ] && [ -n "$_l_rdd" ] \
+   && [ "$_l_pg" -lt "$_l_rbr" ] && [ "$_l_rbf" -lt "$_l_rbr" ] && [ "$_l_rbr" -lt "$_l_rdd" ]; then
+  ok "T10g orch-loop.sh calls refund_bailed_reviewer below parked-guard, after refund_bailed_fixer, before review_disp_decide ($_l_pg < $_l_rbf < $_l_rbr < $_l_rdd)"
+else
+  bad "T10g wiring order wrong: parked-guard=$_l_pg fixer=$_l_rbf reviewer=$_l_rbr decide=$_l_rdd"
+fi
 
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
