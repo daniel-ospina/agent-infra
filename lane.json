@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.2GTaZvvmaI/O/logs/lane-9.log"
+    },
+    {
+      "kind": "sha",
+      "value": "3e171ef25a19b9aa527e98d694a5aac2dde92190"
+    },
+    {
+      "kind": "worktree",
+      "value": "/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.2GTaZvvmaI/lbwt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 8,
+  "ended_at": 1797119942,
+  "exit_code": 0,
+  "heartbeat_at": 1797119942,
+  "host": "Daniels-MacBook-Air-new",
+  "issue": 9,
+  "kind": "lane",
+  "lane_id": "Daniels-MacBook-Air-new.klane-9-1797119934-p38710-d3af3d5e",
+  "lease_until": 1797120547,
+  "pid": 38710,
+  "reason": "cap-hit:rc=0",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797119934,
+  "state": "FAILED",
+  "tag": "9",
+  "worktree": "/private/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.2GTaZvvmaI/lbwt"
+}
