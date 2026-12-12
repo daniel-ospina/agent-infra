@@ -96,8 +96,9 @@ run from a worktree reads a nonexistent path **silently** instead of erroring. R
 explicitly rather than assuming it is unique:
 
 ```bash
-PREMISE="$(dirname "$(git -C /Users/danielospina/Documents/GitHub/premise-labs rev-parse --path-format=absolute --git-common-dir)")"
-ls "$PREMISE/growth/seo/keyword-universe.csv"   # fail loudly if the root is wrong
+COMMON_DIR="$(git -C "${PREMISE_LABS_PATH:-../premise-labs}" rev-parse --path-format=absolute --git-common-dir)" && \
+  PREMISE="$(dirname "$COMMON_DIR")" && \
+  ls "$PREMISE/growth/seo/keyword-universe.csv"   # fail loudly if the root is wrong
 ```
 
 ---

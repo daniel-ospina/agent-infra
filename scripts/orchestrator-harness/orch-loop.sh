@@ -1900,6 +1900,9 @@ refund_bailed_fixer() {
   [ -n "${head:-}" ] || return 0
   b="$O/state/fixbail-$pr-$head"
   [ -f "$b" ] || return 0
+  # Refund pr-sickness head budget BEFORE removing the bail marker (idempotent via psick-refunded stamp;
+  # covers all 4 sweep arms uniformly — #2833 Track 2).
+  declare -f psick_refund_head >/dev/null 2>&1 && psick_refund_head "$O/state" "$pr" "$head" fixbail >>"$LOG" 2>&1 || true
   rm -f "$b"
   # ⛔ WHICH BUDGET THE ATTEMPT CAME FROM IS A FACT ON DISK, NOT AN ARGUMENT (fresh-context review, P2,
   # agent-infra#4120). This function is called by THREE arms and they no longer share one counter: the
@@ -2325,7 +2328,7 @@ prune_orphan_markers() {
   # the three families (say `needsfix-note.txt`) yielded itself as `mp` and was DELETED as an orphan,
   # the opposite of this function's fail-closed posture. `-En` makes a non-conforming name yield
   # nothing, which the `[ -n "$mp" ]` guard then spares.
-  for mf in "$O"/state/needsreview-* "$O"/state/needsfix-* "$O"/state/advisory-* "$O"/state/fixspend-* "$O"/state/spendcount-* "$O"/state/reviewcount-* "$O"/state/conflictcount-* "$O"/state/reviewdisp-* "$O"/state/reviewathead-* "$O"/state/reviewround-*; do
+  for mf in "$O"/state/needsreview-* "$O"/state/needsfix-* "$O"/state/advisory-* "$O"/state/fixspend-* "$O"/state/spendcount-* "$O"/state/transportrefund-* "$O"/state/reviewcount-* "$O"/state/conflictcount-* "$O"/state/reviewdisp-* "$O"/state/reviewathead-* "$O"/state/reviewround-*; do
     [ -e "$mf" ] || continue
     # ⛔ NEVER JUDGE A MARKER THE LISTING COULD NOT HAVE SEEN (review round 6, P3). `last-open-prs` is
     # written when the listing is read; this runs hundreds of lines later, so a marker written in
@@ -2336,7 +2339,7 @@ prune_orphan_markers() {
     # platform install.sh/launchd target) does not implement `\|`, so `mp` would always be empty and
     # this prune would be an INERT ENFORCER on macOS with no diagnostic, while the Linux suite stayed
     # green. `-E` is portable to both.
-    mp="$(basename "$mf" | sed -En 's/^(needsreview|needsfix|advisory|fixspend|spendcount)-([0-9][0-9]*)-.*/\2/p; s/^(reviewcount|conflictcount|reviewdisp|reviewathead|reviewround)-([0-9][0-9]*)$/\2/p' | head -1)"
+    mp="$(basename "$mf" | sed -En 's/^(needsreview|needsfix|advisory|fixspend|spendcount|transportrefund)-([0-9][0-9]*)-.*/\2/p; s/^(reviewcount|conflictcount|reviewdisp|reviewathead|reviewround)-([0-9][0-9]*)$/\2/p' | head -1)"
     [ -n "$mp" ] || continue
     printf '%s\n' "$rows" | tr ' ' '\n' | grep -q "^$mp:" && continue
     # ⛔ THE ROUND BOOK IS REMOVED THROUGH ITS OWNER, NOT WITH `rm -f` (fresh review of #3441, P2).
@@ -6857,7 +6860,7 @@ while true; do
       # `parked-<PR>`/`parkreason-<PR>` pair it accompanies: the sweep's contract for that pair is
       # unchanged by this round, and widening it is a separate change with its own readers.
       rm -f "$O/state/parkorigin-$PR" 2>/dev/null || true
-      rm -f "$O/state/needsreview-$PR-"* "$O/state/needsfix-$PR-"* "$O/state/advisory-$PR-"* "$O/state/fixspend-$PR-"* "$O/state/spendcount-$PR-"* "$O/state/reviewcount-$PR" "$O/state/conflictcount-$PR" "$O/state/reviewdisp-$PR" "$O/state/reviewathead-$PR" 2>/dev/null || true
+      rm -f "$O/state/needsreview-$PR-"* "$O/state/needsfix-$PR-"* "$O/state/advisory-$PR-"* "$O/state/fixspend-$PR-"* "$O/state/spendcount-$PR-"* "$O/state/transportrefund-$PR-"* "$O/state/reviewcount-$PR" "$O/state/conflictcount-$PR" "$O/state/reviewdisp-$PR" "$O/state/reviewathead-$PR" 2>/dev/null || true
       # ⛔ THE ROUND BUDGET GOES THROUGH ITS OWN HELPER (#3441, fresh review P2): the counter's
       # lifecycle is stated in one place, so a reader cannot find the definition unused and "tidy" one
       # of the hand-rolled `rm -f` lines that also clear it (`merge-one.sh`'s CLEAN path).
@@ -7153,7 +7156,7 @@ while true; do
           # that role's refund INERT for exactly the PRs both roles target (a rail-refused red tree),
           # so two load refusals still parked the PR "needs a human" with no agent ever run. The
           # refund is one call, and the module owns it (absent module = nothing to refund).
-          declare -f psick_refund_head >/dev/null 2>&1 && psick_refund_head "$O/state" "$PR" "$HEAD_N" >>"$LOG" 2>&1
+          [ "$RF_HAD_GATE" = "1" ] && declare -f psick_refund_head >/dev/null 2>&1 && psick_refund_head "$O/state" "$PR" "$HEAD_N" fixgate >>"$LOG" 2>&1 || true
           rm -f "$O/state/fixgate-$PR-"* 2>/dev/null || true
           if [ "$RF_HAD_GATE" = "1" ]; then
             if [ "$RF_N" -gt 0 ]; then
@@ -7658,7 +7661,7 @@ while true; do
         # ⛔ AND THE CONFLICT ARM'S OWN SPEND RECORD, for the same reason (it is only written on the
         # conflict path, so a rebased PR that now reads GREEN would otherwise carry one stale
         # `spendcount-<PR>-<oldhead>` per pushed head until the PR terminates).
-        rm -f "$O/state/fixspend-$PR-"* "$O/state/spendcount-$PR-"* 2>/dev/null || true
+        rm -f "$O/state/fixspend-$PR-"* "$O/state/spendcount-$PR-"* "$O/state/transportrefund-$PR-"* 2>/dev/null || true
         [ "$MERGE_AUTHORITY" = "gate" ] && rm -f "$O/state/needsreview-$PR-"* 2>/dev/null || true
         if [ "$MERGE_AUTHORITY" = "rail" ]; then
           # RAIL MODE (agent-infra#1764). The repo does NOT require the review gate, so the merge
