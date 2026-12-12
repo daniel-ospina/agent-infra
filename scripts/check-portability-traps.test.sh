@@ -160,6 +160,7 @@ mk live/n-procfs.sh     '#!/usr/bin/env bash' 'ls /proc/self/cwd'   # portabilit
 mk live/o-appendamp.sh  '#!/usr/bin/env bash' 'echo hi &>> log.txt'
 mk live/p-waitn.sh      '#!/usr/bin/env bash' 'wait -n'
 mk live/q-sedbsd.sh     '#!/usr/bin/env bash' "sed -i '' -e 's/a/b/' f.txt"
+mk live/s-sedcai.sh     '#!/usr/bin/env bash' "sed -E -e '/^BEGIN/,/^END/c\\[REDACTED]' f.txt"
 # a heredoc whose marker never appears again: the file ends INSIDE the body, which must be REPORTED
 # (the reader that swallowed the rest of a file silently was cycle-1 P1; this asserts the rule fires)
 mk live/r-heredoc.sh    '#!/usr/bin/env bash' "cat <<'DOC' > notes.txt" 'echo hi'
@@ -182,6 +183,7 @@ for pair in \
   "bash4-append-amp live/o-appendamp.sh" \
   "bash4-wait-n live/p-waitn.sh" \
   "sed-in-place-bsd live/q-sedbsd.sh" \
+  "sed-cai-inline live/s-sedcai.sh" \
   "heredoc-unterminated live/r-heredoc.sh"
 do
   set -- $pair
@@ -204,6 +206,7 @@ mk2 guarded/4-timeout.sh \
   'if command -v timeout >/dev/null 2>&1; then timeout 5 true; fi'
 mk2 guarded/5-sedbak.sh '#!/usr/bin/env bash' "sed -i.bak 's/a/b/' f.txt" 'rm -f f.txt.bak'
 mk2 guarded/6-sedshim.sh '#!/usr/bin/env bash' "box_sed_i 's/a/b/' f.txt"
+mk2 guarded/7-sedcai-posix.sh '#!/usr/bin/env bash' "sed -E \\" "  -e '/^BEGIN/,/^END/c\\" "[REDACTED]' f.txt"
 
 for pair in \
   "cpu-count-single-mechanism guarded/1-chain.sh" \
@@ -211,7 +214,8 @@ for pair in \
   "cpu-count-single-mechanism guarded/3-probe.sh" \
   "timeout-absent-on-macos guarded/4-timeout.sh" \
   "sed-in-place-gnu guarded/5-sedbak.sh" \
-  "sed-in-place-gnu guarded/6-sedshim.sh"
+  "sed-in-place-gnu guarded/6-sedshim.sh" \
+  "sed-cai-inline guarded/7-sedcai-posix.sh"
 do
   set -- $pair
   not_flags "$1" "$G" && ok "B: guarded use NOT flagged — $1 in $2" || bad "B: FALSE POSITIVE — $1 flagged on the guarded form in $2"

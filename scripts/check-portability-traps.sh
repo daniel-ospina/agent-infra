@@ -221,6 +221,7 @@ setsid-absent-on-macos	`setsid` to detach a child	macOS has no `setsid` binary �
 ps-etimes-macos-absent	`ps … etimes` (elapsed-seconds column)	BSD `ps` has `etime` (a formatted string), not `etimes` — parse `etime`, or use `ps -o etime=`
 sed-in-place-gnu	`sed -i` with NO suffix attached (GNU-only: BSD consumes the script as a BACKUP SUFFIX and edits nothing)	`sed -i.bak -e … && rm -f f.bak` (portable to BOTH), or `box_sed_i` (scripts/lib/box.sh)
 sed-in-place-bsd	`sed -i ''` (BSD-only: GNU treats `''` as the script and the real script as a filename)	same: `sed -i.bak … && rm`, or `box_sed_i`
+sed-cai-inline	GNU-only inline `sed` `c\`/`a\`/`i\` with replacement text on the same line (BSD/POSIX `sed` requires a literal newline after `c\`/`a\`/`i\`)	put a literal newline immediately after `c\`/`a\`/`i\` with replacement text at column 0
 readlink-f-bsd-absent	`readlink -f`	`cd "$(dirname f)" && pwd -P` (or a box.sh helper added for it)
 grep-P-bsd-absent	`grep -P` (PCRE)	`grep -E`; BSD grep has no `-P`
 date-d-gnu	`date -d @<epoch>` / `date -d '<expr>'`	BSD: `date -r <epoch>`; portable: `box_epoch_to_iso` (scripts/lib/box.sh)
@@ -846,7 +847,7 @@ function atoms() {
 # raw-view rule would fire on. `/proc/` is the literal that arm reads.
 function trig_atoms() {
   TRIG = "nproc|sysctl|hw[.]ncpu|NPROCESSORS_ONLN|getconf|timeout|setsid|ps|sed|readlink|grep|"
-  TRIG = TRIG "date|stat|free|declare|local|typeset|mapfile|readarray|wait|/proc/|&>>|[$][{]"
+  TRIG = TRIG "date|stat|free|declare|local|typeset|mapfile|readarray|wait|/proc/|&>>|[$][{]|[cai]\\\\"
 }
 
 # conditioned(tool, code) — 1 when EVERY read of `tool` on this line is CONDITIONED on a presence
@@ -1304,6 +1305,7 @@ BEGIN {
   HIT_PATH = ""; HIT_LINE = 0
   # carried quote state — see the note in strip_code for why this is not per-line
   ST = ""; split("", SN); split("", PD); split("", AR); split("", AC)
+  SED_CONT = 0
   # the separator class for command position: separators, the two quote characters (a quote ENDS a
   # word, so the token after it starts a new one) and the backtick. Built with sprintf because a
   # literal quote cannot be spelled portably inside this program (it is a single-quoted shell string).
@@ -1322,6 +1324,7 @@ FNR == 1 {
   HDU = 0      # an opener whose marker could not be resolved — see heredoc_open
   HIT_PATH = ""; HIT_LINE = 0
   ST = ""; split("", SN); split("", PD); split("", AR); split("", AC)
+  SED_CONT = 0
 }
 
 # ── DECLARED SCOPE: `# portability: linux-only <reason>` / `# portability: off <reason>`, any line
@@ -1369,8 +1372,19 @@ heredoc == "" && HDU == 0 && ST == "" && /^# *portability:/ {
   if (hm == "") { hm = HD_AT; hs = HD_AT_STRIP }
   if (hm != "") { heredoc = hm; hd_strip = hs; hd_line = FNR }
 
-  if (code ~ /^[ \t]*$/) next
-  if (mode != "") next            # declared out of scope for the whole file
+  if (code ~ /^[ \t]*$/) { SED_CONT = 0; next }
+  if (mode != "") { SED_CONT = 0; next }            # declared out of scope for the whole file
+
+  # Track backslash-continued `sed` invocations BEFORE the pfast prefilter so
+  # `pfast=1` and `pfast=0` evaluate identically (arm F10).
+  in_sed_line = (cp(code, "sed") || SED_CONT) ? 1 : 0
+  if (heredoc != "") {
+    SED_CONT = 0
+  } else if (in_sed_line && raw_continues(raw, CMT_AT)) {
+    SED_CONT = 1
+  } else {
+    SED_CONT = 0
+  }
 
   # per-line escape hatch: `# portability-ok: <reason>`, reason required.
   # ⛔ IT MUST BE A REAL COMMENT AT WORD START (review cycle-8 P1), AND NOW IT MUST ALSO BE A COMMENT
@@ -1412,6 +1426,7 @@ heredoc == "" && HDU == 0 && ST == "" && /^# *portability:/ {
   # not a ps format. Counted per segment, so two `ps … etimes` on one line are two findings.
   hit("ps-etimes-macos-absent", seg_tool_count(code, "ps", "etimes"), "parse ps -o etime=")
   sed_rule(code)
+  hit("sed-cai-inline", sed_cai_rule(in_sed_line, code, raw, CMT_AT), "put a literal newline immediately after c\\/a\\/i\\ with replacement text at column 0")
   # ⛔ THE OPTION MAY BE CLUSTERED (review finding 6): `readlink -nf` and `grep -qP` are the same trap
   # as `-f` / `-P` and the first version missed them — including a live `grep -qP` in this change own
   # suite. Match the cluster, not the standalone word.
@@ -1684,6 +1699,62 @@ function sed_rule(code,   t, segs, n, k, seg, i, j, n2, cl, rest, q1, q2, toolat
     }
   }
   return 0
+}
+
+# ── sed c\/a\/i\ inline text (#2571/#4459): BSD/POSIX sed requires a literal newline
+# immediately after `c\`, `a\`, or `i\`; putting replacement text on the same line is
+# a GNU extension that exits 1 on macOS.
+function raw_continues(raw, cmt_at,   line, i, nbs) {
+  line = (cmt_at > 0) ? substr(raw, 1, cmt_at - 1) : raw
+  sub(/[ \t]+$/, "", line)
+  i = length(line)
+  nbs = 0
+  while (i >= 1 && substr(line, i, 1) == "\\") { nbs++; i-- }
+  return (nbs % 2 == 1)
+}
+function sed_span_has_inline_cai(s,   re_addr, re_cmd) {
+  re_addr = "([0-9]+|[$]|/([^/\\\\]|\\\\.)*/)"
+  re_cmd = "(^|[;{])[ \t]*(" re_addr "([ \t]*,[ \t]*" re_addr ")?[ \t]*!?[ \t]*)?[cai]\\\\+[^ \t\r\n]"
+  return (s ~ re_cmd)
+}
+function sed_cai_rule(in_sed, code, raw, cmt_at,   line, start, n, i, ch, q, span, hits, sc) {
+  if (!in_sed) return 0
+  line = (cmt_at > 0) ? substr(raw, 1, cmt_at - 1) : raw
+  start = 1
+  if (cp(code, "sed")) {
+    # Skip any earlier command before `sed` on the same line (e.g. `echo "c\x" | sed ...`).
+    if (match(line, "(^|[ \t|&;(){}`])" pfx "sed([ \t|&;(){}`]|$)")) {
+      start = RSTART + RLENGTH - 1
+    }
+  }
+  n = length(line)
+  i = start
+  hits = 0
+  while (i <= n) {
+    ch = substr(line, i, 1)
+    if (ch == SQ || ch == "\"") {
+      q = ch
+      i++
+      span = ""
+      while (i <= n) {
+        sc = substr(line, i, 1)
+        if (q == "\"" && sc == "\\" && i < n) {
+          span = span sc substr(line, i + 1, 1)
+          i += 2
+          continue
+        }
+        if (sc == q) { i++; break }
+        span = span sc
+        i++
+      }
+      if (sed_span_has_inline_cai(span)) hits++
+    } else if (ch == "\\" && i < n) {
+      i += 2
+    } else {
+      i++
+    }
+  }
+  return hits
 }
 
 # ⛔ AN UNTERMINATED HEREDOC IS A REPORTED FINDING, NOT A SILENT SKIP AND NOT A HARD REFUSAL.
