@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1797035018,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-15924-1797035018-p3992314-528e5777",
+  "lease_until": 1797071618,
+  "pid": 3992314,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797035018,
+  "state": "RUNNING",
+  "tag": "prd-daniel-ospina-tortoise-15924",
+  "worktree": "/home/cmux/.worktrees/fix-15913-anchors"
+}
