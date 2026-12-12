@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-5.kprfix-prfix-615-1797076705-p3768550-8c1e790c",
+  "_sha": "8f2f75b7cc0041038ff6a77ebb8b5b3917ef2edb",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-615.log"
+    },
+    {
+      "kind": "branch",
+      "value": "chore/15605-relocate-window-derivation"
+    },
+    {
+      "kind": "sha",
+      "value": "f563508630647cd7b1b40a3ecb6ab7c46d2f3f9f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/prfix-615"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 6225,
+  "ended_at": 1797082930,
+  "exit_code": 0,
+  "heartbeat_at": 1797082930,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-615-1797076705-p3768550-8c1e790c",
+  "lease_until": 1797119530,
+  "pid": 3768550,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1797076705,
+  "state": "DONE",
+  "tag": "prfix-615",
+  "worktree": "/home/cmux/worktrees/prfix-615"
+}
