@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-15835.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15835-replacement-direction-gate"
+    },
+    {
+      "kind": "sha",
+      "value": "d6cc01d4914d9662bd5177eaea31d447f15144fa"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-15835"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3232,
+  "ended_at": 1797091659,
+  "exit_code": 143,
+  "heartbeat_at": 1797091659,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-15835-1797088427-p1347385-4cb7e793",
+  "lease_until": 1797128259,
+  "pid": 1347385,
+  "reason": "exit:143",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797088427,
+  "state": "FAILED",
+  "tag": "fix-15835",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-15835"
+}
