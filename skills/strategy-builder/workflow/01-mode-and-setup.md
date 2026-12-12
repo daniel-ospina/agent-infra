@@ -62,8 +62,8 @@ if [ "$IS_PUBLIC" = "1" ]; then
   RESEARCH_DIR="$STRATEGY_DIR/research"
   echo "PUBLIC repo — strategy artifacts go to $STRATEGY_DIR (private premise-labs). Reply if that is wrong."
 else
-  # Byte-for-byte the pre-existing in-repo layout: <domain> IS the trailing `product` segment.
-  STRATEGY_DIR="docs/teams/$TEAM/domains (S1)/product"
+  # Byte-for-byte the pre-existing in-repo layout by default (DOMAIN=product), while honoring an explicit DOMAIN override.
+  STRATEGY_DIR="docs/teams/$TEAM/domains (S1)/$DOMAIN"
   RESEARCH_DIR="docs/09_strategy/research"
 fi
 echo "STRATEGY_DIR=$STRATEGY_DIR  RESEARCH_DIR=$RESEARCH_DIR"
