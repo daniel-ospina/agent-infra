@@ -502,17 +502,30 @@ ps_defer_drop() { # <repo> <pr> <sha>
 }
 
 # ── 7. ONE PR'S DECISION, AND THE DISPATCH ────────────────────────────────────────────────────
-# psick_refund_head <state-dir> <pr> <head> -> refund the head-keyed attempt when a marker says NO
-# AGENT RAN. Prints one line per refund. Exposed (not inlined) for THREE callers: ps_decide below, the
-# red-fixer role in orch-loop.sh — which consumes `fixgate-<PR>-*` for its OWN counter and deleted the
-# marker before this role could see it (so the refund was inert for exactly the PRs both roles target)
-# — and a future role that books a head-keyed attempt. ONE marker must refund EVERY role that booked.
+# psick_refund_head <state-dir> <pr> <head> [kind: fixgate|fixbail] -> refund the head-keyed attempt
+# when a marker says NO AGENT RAN (or transport death bailed before any commit). Prints one line per
+# refund. Exposed (not inlined) for THREE callers: ps_decide below, the red-fixer role in
+# orch-loop.sh (passing `fixgate`), and `refund_bailed_fixer` in orch-loop.sh (passing `fixbail`
+# before unlinking the bail marker). When `kind` is omitted, inspects both markers.
+# For `fixbail`: idempotent via `psick-refunded` content stamp when sibling `spendcount`/`fixspend`
+# still exist for `refund_bailed_fixer`, and unlinks `fixbail` directly once no sibling consumer
+# exists (psick-only dispatch); all fixbail writers truncate (`: >`) so a later bail re-arms cleanly.
 psick_refund_head() {
-  local dir="${1:-}" pr="${2:-}" head="${3:-}" bcnt budget f any=0
+  local dir="${1:-}" pr="${2:-}" head="${3:-}" kind="${4:-}" bcnt budget f any=0 bn
   [ -n "$dir" ] && [ -n "$pr" ] && [ -n "$head" ] || return 0
   budget="$dir/psick-$pr-$(printf '%s' "$head" | cut -c1-12)"
-  for f in "$dir/fixgate-$pr-$head" "$dir/fixbail-$pr-$head"; do
+  local -a targets=()
+  case "$kind" in
+    fixgate) targets=("$dir/fixgate-$pr-$head") ;;
+    fixbail) targets=("$dir/fixbail-$pr-$head") ;;
+    *)       targets=("$dir/fixgate-$pr-$head" "$dir/fixbail-$pr-$head") ;;
+  esac
+  for f in "${targets[@]}"; do
     [ -f "$f" ] || continue
+    bn="$(basename "$f")"
+    if [ "$bn" = "fixbail-$pr-$head" ] && [ "$(cat "$f" 2>/dev/null)" = "psick-refunded" ]; then
+      continue
+    fi
     if [ ! -f "$budget" ]; then
       # ⛔ NOTHING BOOKED BY THIS ROLE ⇒ NOTHING TO REFUND, AND NOTHING TO DELETE. A `fixgate`/`fixbail`
       # marker is evidence for whichever arm BOOKED the attempt; this role may only consume it when it
@@ -524,13 +537,16 @@ psick_refund_head() {
     any=1
     printf '%s\n' "$((bcnt - 1))" > "$budget" 2>/dev/null || true
     printf '[prsick] #%s %s at head=%s was not an attempt — budget refunded %s -> %s\n' \
-      "$pr" "$(basename "$f")" "$(printf '%s' "$head" | cut -c1-12)" "$bcnt" "$((bcnt - 1))"
-    # ⛔ ONLY `fixgate` IS DELETED HERE. `fixbail` is ARM-UNTAGGED: a reviewer-findings fixer's bail is
-    # that arm's own evidence, and `refund_bailed_fixer` (restore=1) is the only consumer that refunds
-    # `fixcount` AND restores `needsfix-<PR>-<head>`. Consuming it from this role silently loses the
-    # reviewer's findings and buys a second full-context review — the class orch-loop.sh's own comment
-    # forbids. Read it as evidence; leave it for its owner.
-    [ "$(basename "$f")" = "fixgate-$pr-$head" ] && rm -f "$f" 2>/dev/null || true
+      "$pr" "$bn" "$(printf '%s' "$head" | cut -c1-12)" "$bcnt" "$((bcnt - 1))"
+    if [ "$bn" = "fixgate-$pr-$head" ]; then
+      rm -f "$f" 2>/dev/null || true
+    elif [ "$bn" = "fixbail-$pr-$head" ]; then
+      if [ ! -f "$dir/spendcount-$pr-$head" ] && [ ! -f "$dir/fixspend-$pr-$head" ]; then
+        rm -f "$f" 2>/dev/null || true
+      else
+        printf 'psick-refunded\n' > "$f" 2>/dev/null || true
+      fi
+    fi
   done
   [ "$any" = "1" ] && return 0
   return 1
