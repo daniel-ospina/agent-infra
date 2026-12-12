@@ -1190,7 +1190,7 @@ rail_attempt() {
     # A refusal for an older head must not outlive the merge that superseded it.
     rail_refusal_clear "$O" "$PR" 2>/dev/null || true
     rm -f "$O/state/redfix-$PR" 2>/dev/null || true
-    rm -f "$O/state/fixgate-$PR-"* 2>/dev/null || true
+    rm -f "$O/state/fixgate-$PR-"* "$O/state/transportrefund-$PR-"* 2>/dev/null || true
   else
     echo "[merge $PR] rail refused (attempt $RC_N/$RAIL_TRIES) at head=${HEAD:-?} — the sweep retries this head until the cap, then PARK" >> "$L.log"
     # ⛔ NO `/dev/null` FALLBACK (review P2, 2026-10-21). The first draft fell back to feeding the
@@ -2674,7 +2674,7 @@ review_state_clear() {
   # ⛔ AND THE ADVISORY RECORD GOES WITH IT (agent-infra#4241). A verified CLEAN is the LATEST verdict
   # at this head, so a P3-only advisory left by an earlier review here is superseded — keeping it
   # would leave a state file asserting findings that the signed record contradicts.
-  rm -f "$O/state/needsreview-$PR-"* "$O/state/needsfix-$PR-$HEAD" "$O/state/advisory-$PR-$HEAD" "$O/state/fixspend-$PR-$HEAD" "$O/state/reviewcount-$PR" "$O/state/reviewdisp-$PR" 2>/dev/null || true
+  rm -f "$O/state/needsreview-$PR-"* "$O/state/needsfix-$PR-$HEAD" "$O/state/advisory-$PR-$HEAD" "$O/state/fixspend-$PR-$HEAD" "$O/state/transportrefund-$PR-"* "$O/state/reviewcount-$PR" "$O/state/reviewdisp-$PR" 2>/dev/null || true
   # ⛔ THE BOOK IS REMOVED WITH `rm -rf`, NOT `rm -f` (fresh review of #3441, P2). Both readers treat a
   # NON-REGULAR book as corruption (`-e`, coerced to 999999999), and a stray DIRECTORY at this path is
   # the corruption this tree's own remedies name — so the CLEAN-verdict clear is the last automatic exit

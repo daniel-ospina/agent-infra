@@ -730,9 +730,9 @@ bash "$brief_gate_sh" --check "$O/logs/prompt-$N.txt" lane 2>>"$O/logs/lane-$N.l
 #     `orch-loop.sh`'s `capacity_yield_live()`.
 #
 # FORMAT — one line, three tab-separated fields, and the field ORDER is the contract with both
-# readers: `<refused_epoch>\t<yield_until>\t<gate>`, where `gate` is one of the NINE refusal gates
+# readers: `<refused_epoch>\t<yield_until>\t<gate>`, where `gate` is one of the TEN refusal gates
 # `cap_refusal_gate` below classifies: `load`, `disk`, `land`, `fork`, `capability`, `skew`, `key`, `mem`,
-# `stale`.
+# `stale`, `network`.
 # ⛔ THIS SENTENCE USED TO SAY "`load`, `disk` or `land`" AND THAT WAS A TRAP (review P2): the writer has
 # emitted SIX since the fork/capability/skew/key gates were added — and it said SEVEN here because that
 # stale count is exactly how this comment drifted the first time (review cycle 1, P2: it read "SIX"
@@ -1180,8 +1180,8 @@ if grep -qE 'github\.com/[^ ]+/pull/[0-9]+|(^|[^A-Z_])PR_OPENED([^A-Z_]|$)' "$O/
 fi
 # A gate refusal reports AGENT_FORK_REFUSED (73), AGENT_LOAD_REFUSED (75), AGENT_LAND_BACKLOG (74),
 # AGENT_BRIEF_REFUSED (80), AGENT_CAPABILITY_REFUSED (71), AGENT_HARNESS_SKEW_REFUSED (83),
-# AGENT_MEM_REFUSED (81), AGENT_DISK_REFUSED (77)
-# or AGENT_STALE_CODE_REFUSED (85);
+# AGENT_MEM_REFUSED (81), AGENT_DISK_REFUSED (77), AGENT_STALE_CODE_REFUSED (85),
+# or AGENT_NETWORK_REFUSED (87);
 # AGENT_STARTED is authoritative rather than the exit code, because `pi` shares the 0–255 status
 # namespace and could exit 75 itself (#1720).
 # ── THE OUTCOME, RECORDED ONCE, IN THE SAME BREATH AS THE STATUS IT IS DERIVED FROM (#3331) ──────
@@ -1210,6 +1210,7 @@ if [ "$AGENT_STARTED" = "0" ]; then
     # repair the box's pi/credential or move the item, and neither is right here.
     "${AGENT_STALE_CODE_REFUSED:-85}")   lane_outcome refused "stale-code" ;;
     "${AGENT_CAPABILITY_REFUSED:-71}")   lane_outcome refused "capability-gate" ;;
+    "${AGENT_NETWORK_REFUSED:-87}")      lane_outcome refused "network-gate" ;;
     # ⛔ NO `pi-gate` ARM: THE CODE CANNOT REACH HERE (review, P2, measured). `run_agent` translates the
     # spawn point's `PI_GATE_REFUSED` (76) into `AGENT_LOAD_REFUSED` (75) before returning
     # (`spawn-gate.sh:2460-2463`), precisely so no caller has to learn a second code — so an arm here for
@@ -1230,8 +1231,13 @@ elif [ "$rc" = "0" ]; then
     delivered)
       lane_outcome done "agent-exit-0" ;;
     nochange)
-      lane_outcome done "agent-exit-0-nochange"
-      echo "[lane $N] DELIVERY: the agent exited 0 and produced NO CHANGE — no commit beyond origin/main, clean tree. If this lane was dispatched to CHANGE something it delivered nothing; if it was dispatched to CHECK something, the check itself is the product and this line is its record. (agent-infra#4047)" >> "$O/logs/lane-$N.log" ;;
+      if [ "${LANE_TRANSPORT_DEATH:-0}" = "1" ]; then
+        lane_outcome died "transport-unreachable:rc0:${LANE_TRANSPORT_REASON:-unknown}:rotations=${LANE_TRANSPORT_ROTATIONS:-0}"
+        echo "[lane $N] ATTRIBUTED: the agent exited 0 with NO CHANGE after transport failure (${LANE_TRANSPORT_REASON:-unknown}, rotations=${LANE_TRANSPORT_ROTATIONS:-0}, hygiene=${LANE_HYGIENE_STATE:-unknown}) — TRANSPORT death, NOT a work failure. Retryable. (agent-infra#2833)" >> "$O/logs/lane-$N.log"
+      else
+        lane_outcome done "agent-exit-0-nochange"
+        echo "[lane $N] DELIVERY: the agent exited 0 and produced NO CHANGE — no commit beyond origin/main, clean tree. If this lane was dispatched to CHANGE something it delivered nothing; if it was dispatched to CHECK something, the check itself is the product and this line is its record. (agent-infra#4047)" >> "$O/logs/lane-$N.log"
+      fi ;;
     unpushed-*|uncommitted-*)
       lane_outcome done "agent-exit-0-undelivered:$LANE_DELIVERY"
       # ⛔ TWO STATES, TWO SENTENCES — ONE SENTENCE FOR BOTH WAS A LIE (review P2, MEASURED).
@@ -1288,16 +1294,26 @@ else
   # any of the first two into the third and the census reports a work failure for a lane that never
   # got to work — which is the reading this issue was filed over.
   LANE_KILLER="$(lane_bound_killer)"
-  LANE_ROTATIONS="$(lane_transport_rotations)"
+  if [ "${LANE_TRANSPORT_DEATH:-0}" = "1" ]; then
+    LANE_ROTATIONS="${LANE_TRANSPORT_ROTATIONS:-0}"
+  else
+    LANE_ROTATIONS="$(lane_transport_rotations)"
+  fi
   if [ -n "${LANE_KILLER:-}" ]; then
     # `exceeded-wallclock` / `stalled` — lane-bound.sh ended it and the verdict names the bound, the
     # silence, the CPU delta and the signal (item 4 of #2833: "the kill reason must name the killer").
     lane_outcome died "${LANE_KILLER}"
     echo "[lane $N] ATTRIBUTED: the agent exited $rc because a BOUND ENDED THIS LANE (verdict=${LANE_KILLER}) — this is NOT a work failure, and the bound's own line above carries the elapsed/silence/CPU readings that decided it. Do not re-dispatch the same item to the same box unchanged: the bound fires again." >> "$O/logs/lane-$N.log"
+  elif [ "${LANE_TRANSPORT_DEATH:-0}" = "1" ]; then
+    case "${LANE_TRANSPORT_REASON:-}" in
+      dns:*|tls:*)
+        lane_outcome died "transport-unreachable:rc$rc:${LANE_TRANSPORT_REASON}:rotations=$LANE_ROTATIONS" ;;
+      *)
+        lane_outcome died "transport-unreachable:rc$rc:rotations=$LANE_ROTATIONS" ;;
+    esac
+    echo "[lane $N] ATTRIBUTED: the agent exited $rc after $LANE_ROTATIONS connection-pool rotation(s) in THIS run (reason=${LANE_TRANSPORT_REASON:-pool-churn}, hygiene=${LANE_HYGIENE_STATE:-unknown}) — this is a TRANSPORT death, NOT a work failure. Retryable: nothing about the item is implicated. (agent-infra#2833)" >> "$O/logs/lane-$N.log"
   elif [ "${LANE_ROTATIONS:-0}" -ge "${LANE_TRANSPORT_MIN_ROTATIONS:-3}" ] 2>/dev/null; then
-    # The model/provider was unreachable for this run: the agent's own transcript carries N pool
-    # rotations, i.e. N successful recoveries that were followed by another dead connection and
-    # finally by an exit that is not about the work. RETRYABLE — the reason token says so.
+    # Tolerant fallback for an older $O/spawn-gate.sh that did not set LANE_TRANSPORT_DEATH.
     lane_outcome died "transport-unreachable:rc$rc:rotations=$LANE_ROTATIONS"
     echo "[lane $N] ATTRIBUTED: the agent exited $rc after $LANE_ROTATIONS connection-pool rotation(s) in THIS run — the model/provider was unreachable, so this is a TRANSPORT death, NOT a work failure. Retryable: nothing about the item is implicated. Re-dispatch it (the pool rotation count is on the terminal line) rather than treating it as a failed attempt at the work. (agent-infra#2833)" >> "$O/logs/lane-$N.log"
   else
@@ -1310,8 +1326,8 @@ if [ "$AGENT_STARTED" = "0" ]; then
   # to the pool.
   #
   # ⛔ AND THE REFUSAL IS RECORDED, so "returns to the pool" is not merely claimed here — see the
-  # CAPACITY TRANSFER block above for the format and its two readers. There are NINE values the gate can
-  # refuse on — `disk`, `land`, `fork`, `capability`, `skew`, `key`, `mem`, `stale`, and the `load` FOLD
+  # CAPACITY TRANSFER block above for the format and its two readers. There are TEN values the gate can
+  # refuse on — `disk`, `land`, `fork`, `capability`, `skew`, `key`, `mem`, `stale`, `network`, and the `load` FOLD
   # that absorbs anything unrecognised (see `cap_refusal_gate`; this line said "seven" and listed seven
   # while the writer emitted nine — review P3, agent-infra#3932) — and each is chosen by the
   # code its own caller already distinguishes, so the record can never disagree with the exit status.
@@ -1371,6 +1387,7 @@ if [ "$AGENT_STARTED" = "0" ]; then
     # the checkout remedy instead of "dispatch the issue to another box".
     elif [ "$rc" = "${AGENT_STALE_CODE_REFUSED:-85}" ]; then _cap_gate=stale
     elif [ "$rc" = "${AGENT_CAPABILITY_REFUSED:-71}" ]; then _cap_gate=capability
+    elif [ "$rc" = "${AGENT_NETWORK_REFUSED:-87}" ]; then _cap_gate=network
     else _cap_gate=load; fi
     # ⛔ THE YIELD IS GATE-INDEPENDENT, AND THAT IS A RECORDED DECISION — NOT AN OVERSIGHT TO TIDY.
     # README §7.2 says it in as many words ("**The yield is gate-independent, deliberately**"), and
@@ -1473,6 +1490,8 @@ if [ "$AGENT_STARTED" = "0" ]; then
     # key, no pi, an empty model pair) and therefore which repair applies; this line's job is to stop
     # the reader concluding that the queue will fix it.
     echo "[lane $N] NOT started: CAPABILITY gate refused — this box could not complete one model call and RETURN (agent-infra#2935). Waiting will NOT clear it and load has nothing to do with it: the [capability-gate] line above carries the reading it refused on, so repair THAT on this box (its installed pi/extension set, its provider credential) or dispatch the issue to another box. Nothing was consumed; the issue does not need re-authoring." >> "$O/logs/lane-$N.log"
+  elif [ "$rc" = "${AGENT_NETWORK_REFUSED:-87}" ]; then
+    echo "[lane $N] NOT started: NETWORK gate refused — preflight proved unanimous deterministic DNS/TLS failure on this box (agent-infra#2833). Waiting will NOT clear a broken resolver: run 'bash scripts/lib/cell-dns-diag.sh' on this box; the item yields to healthy peers. Nothing was consumed." >> "$O/logs/lane-$N.log"
   else
     echo "[lane $N] NOT started: load gate refused (see the line above) — issue returns to the queue" >> "$O/logs/lane-$N.log"
   fi
