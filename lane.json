@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-1732.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1732-linkedin-profile"
+    },
+    {
+      "kind": "sha",
+      "value": "0abd98f86a84d4ee1b155f217b4a38bb9997c239"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/fix-1732-linkedin-profile"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5607,
+  "ended_at": 1797082960,
+  "exit_code": 143,
+  "heartbeat_at": 1797082960,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-1732-1797077353-p1700275-ce6a8e02",
+  "lease_until": 1797119560,
+  "pid": 1700275,
+  "reason": "signal:TERM",
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797077353,
+  "state": "FAILED",
+  "tag": "fix-1732",
+  "worktree": "/home/cmux/DMeer/.worktrees/fix-1732-linkedin-profile"
+}
