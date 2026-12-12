@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16015.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15781-skos-foundation"
+    },
+    {
+      "kind": "sha",
+      "value": "80e3a7ae69acafd62886ce6a3d16a1be286c1a0c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16015"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 18,
+  "ended_at": 1797106883,
+  "exit_code": 1,
+  "heartbeat_at": 1797106883,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16015-1797106865-p2719393-f5bc8e69",
+  "lease_until": 1797143483,
+  "pid": 2719393,
+  "reason": "exit:1",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797106865,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-16015",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16015"
+}
