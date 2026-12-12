@@ -1,0 +1,31 @@
+[Unit]
+# Every 5 minutes, and the cadence follows the FAILURE MODE rather than a house style.
+#
+# The disk reaper is hourly because its failure is a THRESHOLD (used bytes). The runner autoscale
+# pass is ~9 minutes because its failure costs a whole shard's throughput per minute it is down.
+# This one's failure is a PROCESS holding a core for DAYS: the cost of a tick is one `/proc` walk
+# plus a bounded sweep, and the cost of a MISSED tick is another five minutes of a hot core on a box
+# whose capacity the peer `pi` lanes are sharing. Five minutes is the compromise between those two —
+# frequent enough that a leaked child is not a long-term tenant, cheap enough that the walk itself
+# never becomes the load it is measuring.
+#
+# ⛔ `OnBootSec=2min` IS LOAD-BEARING, NOT DECORATION. `OnUnitActiveSec` is defined as "relative to
+# when the unit the timer is activating was LAST ACTIVATED" (systemd.timer(5)), so a timer carrying
+# only that directive has nothing to measure its FIRST elapse FROM: `next_elapse=infinity`, the
+# service never starts, and `systemctl list-timers` still reports the timer `active (elapsed)`.
+# MEASURED on this fleet (2026-11-17): two shipped templates sat in exactly that state 18 h after
+# being enabled, with `NextElapseUSecMonotonic=infinity` and `LastTriggerUSec=` empty. The boot
+# anchor is what makes the first pass happen at all.
+#
+# ⛔ AND NO `Persistent=`. It applies only to `OnCalendar=` and would advertise a catch-up semantic
+# this unit does not have: every tick re-censuses the box from scratch, so a missed tick costs
+# nothing but a later sweep. Writing it here would suggest state this pass does not keep.
+Description=eldato runner orphan reaper every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=eldato-runner-orphans.service
+
+[Install]
+WantedBy=timers.target
