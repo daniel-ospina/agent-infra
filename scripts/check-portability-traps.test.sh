@@ -161,6 +161,9 @@ mk live/o-appendamp.sh  '#!/usr/bin/env bash' 'echo hi &>> log.txt'
 mk live/p-waitn.sh      '#!/usr/bin/env bash' 'wait -n'
 mk live/q-sedbsd.sh     '#!/usr/bin/env bash' "sed -i '' -e 's/a/b/' f.txt"
 mk live/s-sedcai.sh     '#!/usr/bin/env bash' "sed -E -e '/^BEGIN/,/^END/c\\[REDACTED]' f.txt"
+mk live/s2-sedcai-sp.sh '#!/usr/bin/env bash' "sed -E \\" "  -e '/^BEGIN/,/^END/c\\ [REDACTED]' f.txt"
+mk live/s3-sedcai-q.sh  '#!/usr/bin/env bash' 'echo "use sed here" | sed '\''/x/c\foo'\'' f.txt'
+mk live/s4-sedcai-dq.sh '#!/usr/bin/env bash' 'x="$(sed '\''s/a/b/'\'' f.txt)"; sed '\''1a\ bar'\'' g.txt'
 # a heredoc whose marker never appears again: the file ends INSIDE the body, which must be REPORTED
 # (the reader that swallowed the rest of a file silently was cycle-1 P1; this asserts the rule fires)
 mk live/r-heredoc.sh    '#!/usr/bin/env bash' "cat <<'DOC' > notes.txt" 'echo hi'
@@ -184,6 +187,9 @@ for pair in \
   "bash4-wait-n live/p-waitn.sh" \
   "sed-in-place-bsd live/q-sedbsd.sh" \
   "sed-cai-inline live/s-sedcai.sh" \
+  "sed-cai-inline live/s2-sedcai-sp.sh" \
+  "sed-cai-inline live/s3-sedcai-q.sh" \
+  "sed-cai-inline live/s4-sedcai-dq.sh" \
   "heredoc-unterminated live/r-heredoc.sh"
 do
   set -- $pair
@@ -207,6 +213,8 @@ mk2 guarded/4-timeout.sh \
 mk2 guarded/5-sedbak.sh '#!/usr/bin/env bash' "sed -i.bak 's/a/b/' f.txt" 'rm -f f.txt.bak'
 mk2 guarded/6-sedshim.sh '#!/usr/bin/env bash' "box_sed_i 's/a/b/' f.txt"
 mk2 guarded/7-sedcai-posix.sh '#!/usr/bin/env bash' "sed -E \\" "  -e '/^BEGIN/,/^END/c\\" "[REDACTED]' f.txt"
+mk2 guarded/8-sedcai-after-sep.sh '#!/usr/bin/env bash' "sed 's/a/b/' f.txt && printf 'a\\n'" "sed 's/a/b/' f.txt | grep -E 'a\\b'" "sed 's/a/b/' f.txt && \\" "  printf 'a\\n'"
+mk2 guarded/9-sedcai-in-sub.sh '#!/usr/bin/env bash' "sed 's/;c\\.foo/bar/' f.txt" "sed 's/{a\\/b}/x/' f.txt" "sed 's/\\(x\\)/;c\\1/' f.txt"
 
 for pair in \
   "cpu-count-single-mechanism guarded/1-chain.sh" \
@@ -215,7 +223,9 @@ for pair in \
   "timeout-absent-on-macos guarded/4-timeout.sh" \
   "sed-in-place-gnu guarded/5-sedbak.sh" \
   "sed-in-place-gnu guarded/6-sedshim.sh" \
-  "sed-cai-inline guarded/7-sedcai-posix.sh"
+  "sed-cai-inline guarded/7-sedcai-posix.sh" \
+  "sed-cai-inline guarded/8-sedcai-after-sep.sh" \
+  "sed-cai-inline guarded/9-sedcai-in-sub.sh"
 do
   set -- $pair
   not_flags "$1" "$G" && ok "B: guarded use NOT flagged — $1 in $2" || bad "B: FALSE POSITIVE — $1 flagged on the guarded form in $2"
@@ -1373,6 +1383,7 @@ mutants() {
     'bash4-append-amp|live/o-appendamp.sh|bash4-append-amp' \
     'bash4-wait-n|live/p-waitn.sh|bash4-wait-n' \
     'sed-in-place-bsd|live/q-sedbsd.sh|sed-in-place-bsd' \
+    'sed-cai-inline|live/s-sedcai.sh|sed-cai-inline' \
     'heredoc-unterminated|live/r-heredoc.sh|heredoc-unterminated'
 }
 
@@ -1402,6 +1413,7 @@ dispatch_line() {
     bash4-append-amp)           printf '%s\n' 'hit("bash4-append-amp"' ;;
     bash4-wait-n)               printf '%s\n' 'hit("bash4-wait-n"' ;;
     sed-in-place-bsd)           printf '%s\n' 'hit("sed-in-place-bsd"' ;;
+    sed-cai-inline)             printf '%s\n' 'hit("sed-cai-inline"' ;;
     heredoc-unterminated)       printf '%s\n' 'hit("heredoc-unterminated"' ;;
   esac
 }
@@ -1459,8 +1471,8 @@ invalid="$(grep -c '^MUTANT-INVALID' "$TMP/mutants.log")"
 # instead. The old line said "15/15 … each rule is load-bearing", which claimed coverage the table
 # did not have — four rules (`bash4-wait-n`, `sed-in-place-bsd`, `heredoc-unterminated`, and the
 # `context-unbalanced` control) had no positive arm at all.
-[ "$killed" -ge 18 ] && ok "D: $killed/18 mutant dispatch(es) MUTANT-KILLED — each of those rules is load-bearing" \
-  || bad "D: only $killed/18 mutants killed — a rule is not load-bearing"
+[ "$killed" -ge 19 ] && ok "D: $killed/19 mutant dispatch(es) MUTANT-KILLED — each of those rules is load-bearing" \
+  || bad "D: only $killed/19 mutants killed — a rule is not load-bearing"
 [ "$survived" = 0 ] && ok "D: no MUTANT-SURVIVED" || bad "D: $survived MUTANT-SURVIVED (see --verbose)"
 [ "$notapplied" = 0 ] && ok "D: every mutant applied" || bad "D: $notapplied MUTANT-NOT-APPLIED (dispatch table drifted from the source)"
 [ "$invalid" = 0 ] && ok "D: no MUTANT-INVALID (every mutant ran and reported findings, not a crash)" || bad "D: $invalid MUTANT-INVALID (a crash masqueraded as a kill)"

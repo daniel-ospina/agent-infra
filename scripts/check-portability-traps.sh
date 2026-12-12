@@ -1376,12 +1376,19 @@ heredoc == "" && HDU == 0 && ST == "" && /^# *portability:/ {
   if (mode != "") { SED_CONT = 0; next }            # declared out of scope for the whole file
 
   # Track backslash-continued `sed` invocations BEFORE the pfast prefilter so
-  # `pfast=1` and `pfast=0` evaluate identically (arm F10).
-  in_sed_line = (cp(code, "sed") || SED_CONT) ? 1 : 0
-  if (heredoc != "") {
-    SED_CONT = 0
-  } else if (in_sed_line && raw_continues(raw, CMT_AT)) {
-    SED_CONT = 1
+  # `pfast=1` and `pfast=0` evaluate identically (arm F10). Only lines that are
+  # genuinely inside a `sed` command segment and end with an unquoted trailing `\`
+  # (not inside an open quote `ST != ""` and not carrying a comment) carry `SED_CONT`.
+  _prev_sed = SED_CONT
+  _sed_hits = 0
+  if (cp(code, "sed") || _prev_sed) {
+    _sed_line = (CMT_AT > 0) ? substr(raw, 1, CMT_AT - 1) : raw
+    _sed_hits = sed_cai_scan(_sed_line, _prev_sed)
+    if (heredoc == "" && CMT_AT == 0 && ST == "" && SED_ENDS_AT_EOL && raw_ends_bs(raw)) {
+      SED_CONT = 1
+    } else {
+      SED_CONT = 0
+    }
   } else {
     SED_CONT = 0
   }
@@ -1426,7 +1433,7 @@ heredoc == "" && HDU == 0 && ST == "" && /^# *portability:/ {
   # not a ps format. Counted per segment, so two `ps … etimes` on one line are two findings.
   hit("ps-etimes-macos-absent", seg_tool_count(code, "ps", "etimes"), "parse ps -o etime=")
   sed_rule(code)
-  hit("sed-cai-inline", sed_cai_rule(in_sed_line, code, raw, CMT_AT), "put a literal newline immediately after c\\/a\\/i\\ with replacement text at column 0")
+  hit("sed-cai-inline", _sed_hits, "a literal newline immediately after c\\/a\\/i\\ with replacement text at column 0")
   # ⛔ THE OPTION MAY BE CLUSTERED (review finding 6): `readlink -nf` and `grep -qP` are the same trap
   # as `-f` / `-P` and the first version missed them — including a live `grep -qP` in this change own
   # suite. Match the cluster, not the standalone word.
@@ -1702,58 +1709,184 @@ function sed_rule(code,   t, segs, n, k, seg, i, j, n2, cl, rest, q1, q2, toolat
 }
 
 # ── sed c\/a\/i\ inline text (#2571/#4459): BSD/POSIX sed requires a literal newline
-# immediately after `c\`, `a\`, or `i\`; putting replacement text on the same line is
-# a GNU extension that exits 1 on macOS.
-function raw_continues(raw, cmt_at,   line, i, nbs) {
-  line = (cmt_at > 0) ? substr(raw, 1, cmt_at - 1) : raw
-  sub(/[ \t]+$/, "", line)
-  i = length(line)
+# immediately after `c\`, `a\`, or `i\`; putting replacement text on the same line
+# (with or without spaces after `\`) is a GNU extension that exits 1 on macOS.
+function raw_ends_bs(raw,   i, nbs) {
+  i = length(raw)
   nbs = 0
-  while (i >= 1 && substr(line, i, 1) == "\\") { nbs++; i-- }
+  while (i >= 1 && substr(raw, i, 1) == "\\") { nbs++; i-- }
   return (nbs % 2 == 1)
 }
-function sed_span_has_inline_cai(s,   re_addr, re_cmd) {
-  re_addr = "([0-9]+|[$]|/([^/\\\\]|\\\\.)*/)"
-  re_cmd = "(^|[;{])[ \t]*(" re_addr "([ \t]*,[ \t]*" re_addr ")?[ \t]*!?[ \t]*)?[cai]\\\\+[^ \t\r\n]"
-  return (s ~ re_cmd)
+function is_sed_prefix(tok) {
+  return (tok == "env" || tok == "command" || tok == "time" || tok == "nice" || tok == "sudo" || tok == "nohup" || tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/)
 }
-function sed_cai_rule(in_sed, code, raw, cmt_at,   line, start, n, i, ch, q, span, hits, sc) {
-  if (!in_sed) return 0
-  line = (cmt_at > 0) ? substr(raw, 1, cmt_at - 1) : raw
-  start = 1
-  if (cp(code, "sed")) {
-    # Skip any earlier command before `sed` on the same line (e.g. `echo "c\x" | sed ...`).
-    if (match(line, "(^|[ \t|&;(){}`])" pfx "sed([ \t|&;(){}`]|$)")) {
-      start = RSTART + RLENGTH - 1
+function is_sed_cmd(tok) {
+  return (tok == "sed" || tok ~ /\/sed$/)
+}
+function sed_skip_regex(s, i, n,   in_cc, ch) {
+  # i points at the opening `/` of a sed address regex; returns index after closing `/`.
+  i++; in_cc = 0
+  while (i <= n) {
+    ch = substr(s, i, 1)
+    if (ch == "\\" && i < n) { i += 2; continue }
+    if (!in_cc && ch == "[") { in_cc = 1; i++; continue }
+    if (in_cc && ch == "]") { in_cc = 0; i++; continue }
+    if (!in_cc && ch == "/") { return i + 1 }
+    i++
+  }
+  return i
+}
+function sed_skip_sub(s, i, n,   d, part, in_cc, ch) {
+  # i points at the delimiter right after `s` or `y`; skips two delimited fields + flags.
+  if (i > n) return i
+  d = substr(s, i, 1); i++
+  for (part = 1; part <= 2; part++) {
+    in_cc = 0
+    while (i <= n) {
+      ch = substr(s, i, 1)
+      if (ch == "\\" && i < n) { i += 2; continue }
+      if (part == 1 && !in_cc && ch == "[") { in_cc = 1; i++; continue }
+      if (part == 1 && in_cc && ch == "]") { in_cc = 0; i++; continue }
+      if (!in_cc && ch == d) { i++; break }
+      i++
     }
   }
-  n = length(line)
-  i = start
-  hits = 0
+  while (i <= n && substr(s, i, 1) ~ /[A-Za-z0-9]/) i++
+  return i
+}
+function sed_span_has_inline_cai(s,   n, i, ch, cmd) {
+  n = length(s); i = 1
+  while (i <= n) {
+    while (i <= n && substr(s, i, 1) ~ /[ \t;{}\r\n]/) i++
+    if (i > n) break
+    # Optional address 1 (regex /.../, digits, or $)
+    ch = substr(s, i, 1)
+    if (ch == "/") { i = sed_skip_regex(s, i, n) }
+    else if (ch ~ /[0-9]/) { while (i <= n && substr(s, i, 1) ~ /[0-9]/) i++ }
+    else if (ch == "$") { i++ }
+    while (i <= n && substr(s, i, 1) ~ /[ \t]/) i++
+    # Optional , address 2
+    if (i <= n && substr(s, i, 1) == ",") {
+      i++
+      while (i <= n && substr(s, i, 1) ~ /[ \t]/) i++
+      if (i <= n) {
+        ch = substr(s, i, 1)
+        if (ch == "/") { i = sed_skip_regex(s, i, n) }
+        else if (ch ~ /[0-9]/) { while (i <= n && substr(s, i, 1) ~ /[0-9]/) i++ }
+        else if (ch == "$") { i++ }
+      }
+    }
+    while (i <= n && substr(s, i, 1) ~ /[ \t!]/) i++
+    if (i > n) break
+    cmd = substr(s, i, 1); i++
+    if (cmd == "{" || cmd == "}" || cmd == ";") continue
+    if (cmd == "s" || cmd == "y") {
+      i = sed_skip_sub(s, i, n)
+      continue
+    }
+    if ((cmd == "c" || cmd == "a" || cmd == "i") && i <= n && substr(s, i, 1) == "\\") {
+      while (i <= n && substr(s, i, 1) == "\\") i++
+      while (i <= n && substr(s, i, 1) ~ /[ \t]/) i++
+      if (i <= n && substr(s, i, 1) !~ /[\r\n]/) return 1
+      return 0
+    }
+    # Any other command: advance to next command separator `;`, `{`, `}`, or newline.
+    while (i <= n && substr(s, i, 1) !~ /[;{}\r\n]/) {
+      if (substr(s, i, 1) == "\\" && i < n) i += 2
+      else i++
+    }
+  }
+  return 0
+}
+function sed_cai_scan(line, start_in_sed,   n, i, ch, in_sed, at_cmd, tok, hits, span, sc, depth, sub_s, saved_eol) {
+  n = length(line); i = 1
+  in_sed = start_in_sed ? 1 : 0
+  at_cmd = start_in_sed ? 0 : 1
+  tok = ""; hits = 0
   while (i <= n) {
     ch = substr(line, i, 1)
-    if (ch == SQ || ch == "\"") {
-      q = ch
-      i++
-      span = ""
+    if (ch ~ /[|&;(){}`]/) {
+      if (tok != "") {
+        if (at_cmd && is_sed_cmd(tok)) in_sed = 1
+        tok = ""
+      }
+      in_sed = 0; at_cmd = 1; i++
+      continue
+    }
+    if (ch ~ /[ \t]/) {
+      if (tok != "") {
+        if (at_cmd) {
+          if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0 }
+          else if (!is_sed_prefix(tok)) { at_cmd = 0 }
+        }
+        tok = ""
+      }
+      i++; continue
+    }
+    if (ch == SQ) {
+      if (tok != "") {
+        if (at_cmd) {
+          if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0 }
+          else if (!is_sed_prefix(tok)) { at_cmd = 0 }
+        }
+        tok = ""
+      }
+      i++; span = ""
+      while (i <= n && substr(line, i, 1) != SQ) { span = span substr(line, i, 1); i++ }
+      if (i <= n) i++
+      if (in_sed && sed_span_has_inline_cai(span)) hits++
+      at_cmd = 0
+      continue
+    }
+    if (ch == "\"") {
+      if (tok != "") {
+        if (at_cmd) {
+          if (is_sed_cmd(tok)) { in_sed = 1; at_cmd = 0 }
+          else if (!is_sed_prefix(tok)) { at_cmd = 0 }
+        }
+        tok = ""
+      }
+      i++; span = ""
       while (i <= n) {
         sc = substr(line, i, 1)
-        if (q == "\"" && sc == "\\" && i < n) {
+        if (sc == "\\" && i < n) {
           span = span sc substr(line, i + 1, 1)
-          i += 2
+          i += 2; continue
+        }
+        if (sc == "$" && i < n && substr(line, i + 1, 1) == "(") {
+          i += 2; depth = 1; sub_s = ""
+          while (i <= n && depth > 0) {
+            sc = substr(line, i, 1)
+            if (sc == SQ) {
+              sub_s = sub_s sc; i++
+              while (i <= n && substr(line, i, 1) != SQ) { sub_s = sub_s substr(line, i, 1); i++ }
+              if (i <= n) { sub_s = sub_s SQ; i++ }
+              continue
+            }
+            if (sc == "(") depth++
+            else if (sc == ")") { depth--; if (depth == 0) { i++; break } }
+            sub_s = sub_s sc; i++
+          }
+          saved_eol = SED_ENDS_AT_EOL
+          hits += sed_cai_scan(sub_s, 0)
+          SED_ENDS_AT_EOL = saved_eol
           continue
         }
-        if (sc == q) { i++; break }
-        span = span sc
-        i++
+        if (sc == "\"") { i++; break }
+        span = span sc; i++
       }
-      if (sed_span_has_inline_cai(span)) hits++
-    } else if (ch == "\\" && i < n) {
-      i += 2
-    } else {
-      i++
+      if (in_sed && sed_span_has_inline_cai(span)) hits++
+      at_cmd = 0
+      continue
     }
+    if (ch == "\\" && i < n) {
+      tok = tok ch substr(line, i + 1, 1)
+      i += 2; continue
+    }
+    tok = tok ch; i++
   }
+  if (tok != "" && at_cmd && is_sed_cmd(tok)) in_sed = 1
+  SED_ENDS_AT_EOL = in_sed
   return hits
 }
 
