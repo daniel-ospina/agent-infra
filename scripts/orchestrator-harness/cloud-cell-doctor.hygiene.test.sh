@@ -191,6 +191,7 @@ export PATH="$T/bin:$PATH"
 # 300 s back on the shard's budget.
 export DOCTOR_REGISTRY_SYNC=off
 export DOCTOR_LANE_REGISTRY_RECONCILE=off
+export DOCTOR_DNS_DIAG=off
 export CELL_HOME="$T/home" O="$T/o" REPO="$T/repo" OR="" SESSION="hygiene-test-$$"
 export DOCTOR_TMUX_BIN="$T/bin/tmux" DOCTOR_TEST_TMUX="$T/tmux"
 export DOCTOR_DOCKER_BIN="$T/bin/docker" DOCTOR_TEST_DOCKER="$T/docker"

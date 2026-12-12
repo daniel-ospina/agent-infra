@@ -521,7 +521,7 @@ case "$SUB" in
   fi
   case ",$JSON_F," in
     *,comments,*)
-      cs="$(read_json '[.[][] | {body:.body, author:{login:(.user.login)}, createdAt:.created_at}]' \
+      cs="$(read_json '[.[][] | {body:.body, author:{login:(.user.login)}, authorAssociation:.author_association, createdAt:.created_at}]' \
                       api --paginate "repos/$REPO/issues/$NUM/comments?per_page=100")" \
         || die "the PR comment read failed (the refusal is on stderr)"
       # ⛔ THE COMMENTS PAYLOAD IS ARGV-SIZED TOO (see stage_payload): a long thread on a busy PR is
