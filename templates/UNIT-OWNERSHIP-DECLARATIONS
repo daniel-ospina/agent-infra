@@ -156,6 +156,7 @@ OWNER|scripts/install-lane-container-reap-timer.sh
 OWNER|scripts/install-launchd.sh
 OWNER|scripts/install-repair-service.sh
 OWNER|scripts/install-runner-autoscale-timer.sh
+OWNER|scripts/install-runner-orphan-reaper.sh
 OWNER|scripts/install-worker-supply.sh
 # One directory down from `scripts/install-*` — the glob #4217's audit used could not reach it, which
 # is why `eldato-ai-drainer` read as unowned. It owns the pair: `UNIT_SRC_SERVICE`/`UNIT_SRC_TIMER`.

@@ -3733,6 +3733,7 @@ into an unrelated function.
 | `lane-watchdog.py` (`human_above()`, `:467`) | `heartbeat-loop.sh:365-368` (armed) | walk only | no | no | two-gate carrier; ARMED |
 | `pi-reap-idle.sh` (`:55`, `:381-429`) | hourly job, ships armed | additive third gate, can only REFUSE | no | no | REFUSE-only |
 | `pi-reap-orphans.sh` (this restore, #1862) | `com.eldato.pi-reap-orphans.plist`, hourly, ships **DISARMED** (`REAP_ORPHAN_DRY_RUN=1`) | candidate's OWN command must not be an anchor — a `ppid==1` candidate has no observable ancestor above launchd, so a reparented **descendant** of a human session is NOT detectable here | yes (`launchd_pids_load`; unreadable/unshaped probe aborts the pass, a host without `launchctl` logs the gate INERT) | argv + pidfile arms only — the socket-holder arm is deliberately NOT carried (it needs a second fleet-wide `lsof` pass on a host this tool exists to unload) | listed in the script header |
+| **`reap-runner-orphans.py`** (agent-infra#4428, Linux runner hosts) | `templates/systemd/eldato-runner-orphans.timer` (`OnBootSec=2min`, `OnUnitActiveSec=5min`), installed by `scripts/install-runner-orphan-reaper.sh --install`; an `optional` row in the activation grid, so `activate-harness.sh` never arms it | **NOT an ancestry walk, and it must not be read as one**: a runner descendant reparented by an `exit 137` worker kill has no ancestry left, so the load-bearing gate is a **3-tier job-descendant proof** — slot cgroup segment `^actions\.runner\..+\.service$` / `_work`\|`_tmp` boundary / `RUNNER_TRACKING_ID=` + a workspace under `<slot>/_work` — plus a **protected set computed BEFORE any candidate is selected** | n/a (no launchd on a Linux runner) | the **supervisor closure**: every live `Runner.Listener`, `Runner.Worker`, `RunnerService.js` **and ALL their ancestors to PID 1** (this is what protects a detached `runsvc.sh` / `run-helper.sh` / `safe_sleep.sh`), plus `config.sh`/`svc.sh`/`update.sh` and `<slot>/_update/*`. ⛔ There is NO `MainPID=` arm: `MainPID` is a systemd RUNTIME property, never a `[Service]` directive, so a scan of the unit file can never find one (verified against the live units) — an early draft shipped that arm, it never fired, and the claim was withdrawn rather than left to be trusted | `docker[-/]\|docker\.service\|containerd\|kubepods\|lxc[./]\|libpod\|crio[-/]\|garden[-/]` is an **EXCLUSION** applied before the census AND before selection (byte-for-byte parity with `orphan-reap.py` Gate 6). **Zero Docker container code**: `falkordb-6673-*` CI containers belong to `lane-container-reap.sh` (#3372, #4435), and a runner reaper that also collected containers would be a second, disagreeing owner |
 
 `orphan-reap.py` walks to the top (`ancestry()`) **and** adds the two gates `ppid 1` cannot
 express: launchd registration (gate 4 — a managed daemon has an owner) and designed-daemon (gate 5 —
@@ -3755,6 +3756,25 @@ the pre-reparent chain, so for that carrier an ancestor ABOVE launchd is not obs
 ancestry gate reduces to "the candidate must not BE a terminal / login shell / multiplexer". That is
 stated in the script header, in the plist's arming note, and pinned by a suite leg — do not read the
 narrower guarantee as the wider one when deciding whether to arm a job.
+
+### 6.5.3b The runner host: two orders that are the fix, not details (#4428)
+
+`reap-runner-orphans.py` is the first carrier whose target population is **created by a third party's
+own code**, so both of its safety properties are ORDERINGS rather than filters:
+
+1. **The protected set is computed BEFORE any orphan root is selected.** Selecting first and then
+   subtracting protections is how a reaper signals a `RunnerService.js` it has already decided is a
+   candidate; because the runner's supervisor chain (`runsvc.sh` → `run.sh` → `run-helper.sh` →
+   `safe_sleep.sh` → `node RunnerService.js`) is **detached at `PPID == 1` by design**, a
+   protection list that named only the `Runner.*` binaries would leave the whole supervisor exposed.
+   So the carriers are protected **with every ancestor up to PID 1**, and the roots are computed after.
+2. **The container exclusion comes before the worker census.** An un-attributable live `Runner.Worker`
+   is a fail-closed `exit 3`, and a container-named cgroup is exactly such an un-attributable worker.
+   Excluding containers *after* the census would turn every `falkordb` CI job into a refusal.
+
+Arming it is a **dated owner decision on #4428**, which is why the row is `optional` in the grid: the
+launcher installs `must` rows only, and this section's carrier table is the record of what is
+installed versus what is armed.
 
 ### 6.5.4 Reaping releases what the lane held
 
