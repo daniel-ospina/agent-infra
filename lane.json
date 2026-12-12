@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-5.kprfix-prfix-370-1797076619-p3668491-91e4f295",
+  "_sha": "ba06b4d80b0128bc6853f17345fa136666dc4418",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-370.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/363-config-clobber-guard"
+    },
+    {
+      "kind": "sha",
+      "value": "356a149a6bacb0ccf6d05dca26209ac2e9b3d470"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/worktrees/prfix-370"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 6126,
+  "ended_at": 1797082745,
+  "exit_code": 0,
+  "heartbeat_at": 1797082745,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-370-1797076619-p3668491-91e4f295",
+  "lease_until": 1797119345,
+  "pid": 3668491,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1797076619,
+  "state": "DONE",
+  "tag": "prfix-370",
+  "worktree": "/home/cmux/worktrees/prfix-370"
+}
