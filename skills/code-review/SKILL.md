@@ -922,7 +922,9 @@ ISSUE:
   suggestion: <what to fix>
 ```
 
-**Part 2 — Security review (keeps its own output section; always-on — absorbed into B, not demoted):**
+**Part 2 — Security & confidentiality review (keeps its own output section; always-on — absorbed into B, not demoted):**
+
+*Part 2a — Code security (code and config changes):*
 ```
 You are the security reviewer for this PR. Apply the security-review skill discipline:
 1. Read the security-review skill IN FULL first (resolve via $AGENT_INFRA_PATH/skills/security-review/SKILL.md or skills/security-review/SKILL.md relative to the agent-infra checkout).
@@ -930,19 +932,41 @@ You are the security reviewer for this PR. Apply the security-review skill disci
    validation/sanitization elsewhere, check config/middleware, note framework protections.
 3. Report ONLY HIGH-CONFIDENCE findings: a clear vulnerable pattern WITH attacker-controlled
    input. MEDIUM confidence → "Needs verification" note. LOW/theoretical → do not report.
-4. Do NOT flag: test files, dead/commented code, documentation strings, server-controlled
+4. Do NOT flag: test files, dead/commented code, code docstrings, server-controlled
    config values, code requiring prior auth (note the auth requirement instead), or
    pre-existing issues not touched by this PR.
 5. Focus areas for this PR: the diff (git show main...HEAD or gh pr diff <N>).
 ```
-For each issue return:
+For each code-security issue return:
 ISSUE:
   check_type: security
   severity: P0|P1|P2
   location: <file path>:<line>
   description: <vulnerability, why exploitable, attacker-controlled input path>
   suggestion: <fix>
-If no high-confidence findings: NO ISSUES FOUND
+If no high-confidence code-security findings: NO ISSUES FOUND
+
+*Part 2b — Public-repo confidentiality (public repos only; skip if the diff adds/modifies no docs, markdown, or product files):*
+```
+Check repo visibility via `gh repo view --json isPrivate --jq .isPrivate` (`false` or unreadable ⇒ treat as public).
+Review each added/modified doc by its PURPOSE, not just its path (and consult the repo's `CONTRIBUTING.md` public-audience table when present):
+1. Flag as P1 (`check_type: security`) private company strategy, competitor moats or attack plans,
+   GTM/sales playbooks, internal margins or cost-basis, third-party/commercial terms (contracts,
+   NDAs, equity grants, counterparty identity/negotiations), or customer PII — UNLESS the file
+   declares `audience: public` in YAML frontmatter or `# public-repo-ok: <reason>` in its first
+   20 lines AND is NOT also marked `audience: private` or `confidential: true` (explicit private
+   always wins).
+2. Do NOT flag ordinary public technical architecture plans, ADRs, RFCs, neutral technical
+   comparisons, product measurements, or published customer pricing/limits.
+```
+For each confidentiality finding return:
+ISSUE:
+  check_type: security
+  severity: P1
+  location: <file path>:<line>
+  description: <what private content would be published and who/what it exposes>
+  suggestion: Move to the private premise-labs repo (or, if intentionally public, remove any private marker and add `audience: public` frontmatter).
+If no confidentiality findings: NO ISSUES FOUND
 
 At `RISK_CLASS=low` this is the whole review: **one reviewer round, and BOTH bug-scan passes above run in it, in order** — the skipped thing is the re-review loop (`proportional-gates` §Review Cycles — the Low row's skip sentinel), never pass 2. Return this reviewer's findings and stop.
 
@@ -1907,7 +1931,7 @@ Runs 2 reviewers. Used when full review is disproportionate.
 
 **Step 1-3:** Same as full review (eligibility, CLAUDE.md paths, summary).
 
-**Step 4:** Launch only **A** (Guidance & History) and **B** (Correctness & Security). B runs **pass 1 only** — the blind diff scan — and keeps its security section; skip B's deep pass 2. Add neither C, D nor E.
+**Step 4:** Launch only **A** (Guidance & History) and **B** (Correctness & Security). B runs **pass 1 only** — the blind diff scan — and keeps its security section (**Part 2a + Part 2b**); skip B's deep pass 2. Add neither C, D nor E.
 
 **Step 5 onward:** Same as full review (scoring, filter, fixer, re-check, comment, logging), then record the verdict (Step 10). Append `(standard-tier review: guidance + history + bug scan + security)` to comment header.
 

@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- agent-infra-plist-version: 0.1.0 -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- eldato lane container reaper, the SAME pass the Linux cells run on a systemd timer
+         (agent-infra#3372). Scheduled here by scripts/install-lane-container-reap-timer.sh, which
+         renders this file and bootstraps it. ONE install verb, the platform's own scheduler.
+
+         ⛔ WHY THIS FILE IS NOT IN templates/launchd/. scripts/install-launchd.sh installs EVERY
+         `templates/launchd/*.plist` with NO arguments and its own placeholder set, and
+         pi-bootstrap/setup.sh runs exactly that on every Darwin box. The placeholders below are not in
+         that installer's substitution set, so a copy beside the flat templates would render with them
+         unresolved and be SKIPPED with a warning on every run: a scheduled job that silently never
+         installs, which is the inert-enforcer shape this feature exists to remove. The subdirectory
+         keeps it out of that glob (and out of templates/launchd/RETIRED, which ERRORS on a label that
+         has both a RETIRED entry and a template), while install-launchd.sh still DISCOVERS the label
+         recursively and reports it as DELEGATED rather than unmanaged.
+
+         ⛔ NO PLACEHOLDER MAY APPEAR INSIDE AN XML COMMENT, AND NO DOUBLED DASH MAY EITHER. This
+         comment is XML text: a doubled dash is forbidden in it, and a placeholder whose value is an
+         option flag would render one, so the installed plist would not parse, launchd would refuse it,
+         and the box would silently have no reaper. That is why the prose below names the mode flag
+         without writing it, and why do_install_launchd refuses a rendered plist that does not parse.
+
+         ⛔ WHY THE ENTRY POINT IS THE CHECKOUT'S OWN PYTHON, NOT bash. macOS TCC is per-binary: a
+         launchd-spawned bash cannot read a script under ~/Documents, and a launchd-spawned git cannot
+         read a repo there. The reaper both reads its own script and runs `git worktree list` against
+         exactly those checkouts, so a bash entry point fails closed every hour while the job reads
+         healthy. The interpreter that holds the access reads the script and hands it to bash on stdin
+         (pi-reap-worktrees-launchd.py, the launcher the disk reaper already runs end to end), and it
+         exports HARNESS_SCRIPT_PATH so a piped consumer can still resolve its own directory. No usable
+         interpreter or no launcher is a REFUSAL at install time.
+
+         HOURLY, matching the systemd timer: the failure is an accumulation, not a threshold.
+         No StandardOutPath/StandardErrorPath: the pass writes its own bounded audit log and its pass
+         record under LANE_CONTAINER_STATE_DIR, and an unbounded launchd-captured log is the
+         symlink-truncation surface the reapers already guard. -->
+    <key>Label</key>
+    <string>{{LABEL}}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{{PY_BIN}}</string>
+        <string>{{LAUNCHER}}</string>
+        <string>--script</string>
+        <string>{{REAPER}}</string>
+        <string>--</string>
+        <string>{{MODE_FLAG}}</string>
+        <string>--repo</string>
+        <string>{{REPO}}</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- The DERIVED home (scripts/lib/cell-home.sh), never the installing shell's: it is the home
+             the state dir and the checkouts resolve under, and every other unit on the box exports the
+             same one. -->
+        <key>HOME</key>
+        <string>{{HOME}}</string>
+        <!-- The orchestrator state root, so the claim snapshot proof resolves on a controller box. -->
+        <key>O</key>
+        <string>{{O}}</string>
+        <key>PATH</key>
+        <string>{{PATH}}</string>
+        <!-- The repo is PINNED here, never resolved from the job's environment: a launchd job inherits
+             none of a login shell's rc files, and the reaper needs a checkout to read live worktree
+             slugs. A guessed value would scan a different tree and say so nowhere. -->
+        <key>LANE_CONTAINER_REPO</key>
+        <string>{{REPO}}</string>
+        <!-- ONE record, one path: the scheduled pass writes here and the installer's status verb (and
+             fleet-health) read the same files. -->
+        <key>LANE_CONTAINER_STATE_DIR</key>
+        <string>{{STATE_DIR}}</string>
+        <key>LANE_CONTAINER_LOG</key>
+        <string>{{STATE_DIR}}/lane-container-reap.log</string>
+        <key>LANE_CONTAINER_STATUS</key>
+        <string>{{STATE_DIR}}/lane-container-reap.status</string>
+        <!-- The bounded-execution helper and the repo-slug resolver are PINNED, for the reason the
+             entry point above states: this job is launched as `bash -s`, so BASH_SOURCE is unset and
+             the beside-script search arm is empty. An unpinned helper is a startup refusal every
+             hour. -->
+        <key>BOUNDED_LIB</key>
+        <string>{{BOUNDED_LIB}}</string>
+        <key>LANE_CONTAINER_REPO_SLUG_LIB</key>
+        <string>{{REPO_SLUG_LIB}}</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>3600</integer>
+    <!-- A pass AT LOAD as well as on the interval, so a freshly installed agent has a record within a
+         minute instead of after the first hour. The reaper is lock-deferred, so this cannot race a
+         manual run into a double deletion. -->
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- A background sweep, never a deadline: it must not compete with a lane for CPU or I/O. -->
+    <key>Nice</key>
+    <integer>10</integer>
+    <key>LowPriorityIO</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>

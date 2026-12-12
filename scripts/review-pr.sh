@@ -314,6 +314,8 @@ REFUSAL_CODES="4 75 12 13 14 81 83"
 log_line() { printf '%s\n' "$*"; }
 err() { printf '%s\n' "$*" >&2; }
 die() { local rc="$1"; shift; err "$PROG: $*"; exit "$rc"; }
+# O(1) non-whitespace check: Bash `${var//[[:space:]]/}` is superlinear on ~450 KB diffs (#3579).
+has_nonspace() { [[ "$1" =~ [^[:space:]] ]]; }
 usage() {
   cat <<'EOF'
 usage: review-pr.sh <PR> [--repo owner/name] [--timeout <seconds>]
@@ -430,7 +432,7 @@ unset _bg_d _bg_self
 [ -n "$BRIEF_GATE" ] \
   || die "$E_RECORD" "brief-gate.sh not found (looked beside this script, in ./orchestrator-harness, in \$AGENT_INFRA_PATH/scripts/orchestrator-harness and in \$HOME/.pi/agent/scripts) — it is the ONE definition of the MUTATION ATTRIBUTION block that record-review.sh demands of a clean artifact (agent-infra#3442/#3987), so without it this command can only buy a review it cannot record. Nothing was paid for. Provision the harness (bash scripts/orchestrator-harness/install.sh), then re-run."
 MUTATION_SECTION="$(bash "$BRIEF_GATE" --mutation-section 2>/dev/null)"; _ms_rc=$?
-if [ "$_ms_rc" -ne 0 ] || [ -z "${MUTATION_SECTION//[[:space:]]/}" ]; then
+if [ "$_ms_rc" -ne 0 ] || ! has_nonspace "$MUTATION_SECTION"; then
   die "$E_RECORD" "the non-vacuity validator '$BRIEF_GATE' could not render the canonical MUTATION ATTRIBUTION block (--mutation-section rc=$_ms_rc, a copy that predates agent-infra#3442 answers 78 for it) — the reviewer could not be told the shape, so the artifact could not be recorded. This is HARNESS SKEW, not a review defect: refresh that copy (bash scripts/orchestrator-harness/install.sh, or \$AGENT_INFRA_PATH), then re-run. Nothing was paid for."
 fi
 # ⛔ NO SECOND PROBE HERE FOR `--mutation-missing`, AND THAT IS DELIBERATE (found by running §Q's
@@ -967,7 +969,7 @@ DIFF_RC=$?          # ⛔ IMMEDIATELY: any assignment in between resets `$?` (it
 DIFF_FULL="$DIFF"
 [ "$DIFF_RC" -eq 0 ] \
   || die "$E_EVIDENCE" "could not READ the diff of $REPO#$PR at ${HEAD:0:12}… (gh rc=$DIFF_RC) — refusing to review a partial diff: a failed read is not 'nothing to review'"
-[ -n "${DIFF//[[:space:]]/}" ] \
+has_nonspace "$DIFF" \
   || die "$E_EVIDENCE" "gh pr diff returned NOTHING for $REPO#$PR at ${HEAD:0:12}… — an empty diff is a failed read, never 'nothing to review' (the reviewer would certify nothing)"
 # ⛔ THE PROMPT IS ONE ARGV, AND LINUX CAPS A SINGLE ARGUMENT AT 131,071 BYTES
 # (P2, fresh review of PR #2288: on the cell image `execv` fails above it — `getconf
@@ -1159,6 +1161,8 @@ redact_file() { # <src> <dst> -> 0, or 1 when the body could not be built
   local src="$1" dst="$2" blob v n
   [ -r "$src" ] || return 1
   blob="$(cat "$src" 2>/dev/null)" || return 1
+  # POSIX sed requires a literal newline after c\, and BSD sed preserves leading
+  # spaces on the replacement line verbatim (GNU strips them) — keep column 0 (#2571).
   blob="$(printf '%s' "$blob" | sed -E \
     -e 's/gh[pousr]_[A-Za-z0-9]{20,}/[REDACTED:github-token]/g' \
     -e 's/github_pat_[A-Za-z0-9_]{20,}/[REDACTED:github-pat]/g' \
@@ -1167,7 +1171,8 @@ redact_file() { # <src> <dst> -> 0, or 1 when the body could not be built
     -e 's/xox[baprs]-[A-Za-z0-9-]{10,}/[REDACTED:slack-token]/g' \
     -e 's/AIza[0-9A-Za-z_-]{30,}/[REDACTED:google-key]/g' \
     -e 's/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/[REDACTED:jwt]/g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/c\[REDACTED:private-key-block]' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/c\
+[REDACTED:private-key-block]' \
     2>/dev/null)" || return 1
   for v in ${SECRET_VALUES[@]+"${SECRET_VALUES[@]}"}; do
     [ "${#v}" -ge 8 ] || continue
@@ -1333,7 +1338,9 @@ notes are welcome under CLEAN and are listed above the verdict line.
 
 Print nothing after the structured verdict block. Do not write, commit, push, merge, or
 comment on GitHub: the caller posts your findings.
-$(if [ -n "$t" ]; then cat <<TAIL
+EOF
+  if [ -n "$t" ]; then
+    cat <<TAIL
 
 ## TRUNCATED DIFF — PROOF OF THE FETCH (required, the caller PARSES it)
 The diff inlined above is NOT the whole change. Fetch the remainder yourself, then print ONE
@@ -1351,8 +1358,7 @@ review never covered the rest of the change, so it is DISCARDED — no comment, 
 recorded against a diff nobody read. (The expected DIGEST is NOT given to you anywhere in this prompt:
 the nonce above is useless without the full diff's final line, which is only in the fetched remainder.)
 TAIL
-fi)
-EOF
+  fi
 }
 # ⛔ THE PROMPT CARRIES A FLAG, NEVER THE EXPECTED VALUE (P0, sixth fresh review): passing the digest
 # here is what let a reviewer satisfy the proof by echoing its own instructions.
@@ -4354,7 +4360,7 @@ if [ "$VERDICT" = clean ]; then
   # preempted.
   _mv_canary=""; _mv_canary_rc=0
   _mv_canary="$(printf 'x\n' | bash "$BRIEF_GATE" --mutation-missing - 2>/dev/null)" || _mv_canary_rc=$?
-  if [ "$_mv_canary_rc" -ne 0 ] || [ -z "${_mv_canary//[[:space:]]/}" ]; then
+  if [ "$_mv_canary_rc" -ne 0 ] || ! has_nonspace "$_mv_canary"; then
     err "$PROG: the non-vacuity validator '$BRIEF_GATE' answered NOTHING for a body it MUST refuse (--mutation-missing on a block-less body: rc=$_mv_canary_rc, output '${_mv_canary:-<empty>}') — so its empty answer on the artifact proves nothing, and the pre-post gate would wave through any comment at all."
     err "  This is HARNESS SKEW, not a review defect and not a reviewer error: refresh that copy (bash scripts/orchestrator-harness/install.sh), then re-run."
     err "  NOTHING was posted as a review artifact and NO record was written (transcript: $TRANSCRIPT)."
@@ -4545,7 +4551,7 @@ err "review-pr: review comment posted: comment:$CID"
 # verdict can become a record, and only `clean` gets past it.
 if [ "$VERDICT" != "clean" ]; then
   err "$PROG: the reviewer found ${ISSUE_N:-some} blocking issue(s) at ${HEAD:0:12}… — NOT recording a verdict. Fix them, push, and re-run this command at the new head."
-  if [ -z "${BLOCKING_FINDINGS//[[:space:]]/}" ]; then
+  if ! has_nonspace "$BLOCKING_FINDINGS"; then
     err "  NOTE: the verdict said ISSUES but NO P0/P1/P2 line was printed — the findings all parse as non-blocking (P3). That is a reviewer-protocol slip, not a code defect: per the code-review skill clean = zero blocking findings, so a re-run of this command usually returns CLEAN. Nothing was recorded either way."
   fi
   [ -n "$FINDINGS" ] && printf '%s\n' "$FINDINGS"
@@ -4687,7 +4693,7 @@ esac
 # when the group is present, one read when it is not.
 MARKER_DIFFS="$(marker_diff_for "$BODY_AFTER")"
 MARKER_DIFF="$(printf '%s' "$MARKER_DIFFS" | grep -oE '[0-9a-f]{64}' | head -1)"
-if [ -n "${MARKER_DIFFS//[[:space:]]/}" ]; then
+if has_nonspace "$MARKER_DIFFS"; then
   # ⛔ THE DIGEST MUST BE THE ONE THE RECORDER MINTS, NOT A PLAUSIBLE-LOOKING SHA (P1, fourth fresh
   # review of #2288 — MEASURED: `sha256(raw capture)` is NOT what `record-review.sh` signs, so EVERY
   # clean run on a healthy box exited 8 AFTER posting the comment and writing the record, and the

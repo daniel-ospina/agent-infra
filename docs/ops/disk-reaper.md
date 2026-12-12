@@ -1247,6 +1247,18 @@ than overflowing the arithmetic into a silently deleted floor.
 
 ## Scheduling — installed by the bring-up, armed by owner instruction
 
+> **Cross-reference (agent-infra#3372): per-lane TEST-DB CONTAINERS are NOT one of these classes.**
+> `fdb-lane-*`, `*-pg`, `*-fdb`, `falkordb-<N>-*` and `tortoise-ci-*` have their own owner
+> (`scripts/orchestrator-harness/lane-container-reap.sh`), their own three deletion proofs
+> (age + no live process + ownership gone, re-read at the moment of removal), and their own hourly
+> timer installed by `scripts/install-lane-container-reap-timer.sh` (`eldato-lane-container-reap.timer`
+> on Linux, `com.eldato.lane-container-reap` on macOS). They deliberately do **not** ride this pass or
+> its lock: this document's classes reclaim BYTES on a disk floor, while a container is reclaimed
+> because the LANE THAT OWNS IT IS GONE — different question, different clock, and a container reap
+> must never be gated on free space being low. If you are looking for "containers are accumulating",
+> the verb is `install-lane-container-reap-timer.sh --status` (and `tools/fleet/fleet-health.py` prints
+> both its pass record and a live over-age count).
+
 **Cadence, derived from the measured growth rate rather than chosen.** On cell-3 (2026-11-03) the
 estate created **80 worktree directories in 24 h** (≈3.3/h, bursty: 16 in one hour, 14 in another) at
 ~250 MB each — **≈20 GB/day** inflow — and the pass reclaimed **one** checkout per run. An hourly

@@ -152,6 +152,7 @@ OWNER|scripts/install-conflict-rebase-timer.sh
 OWNER|scripts/install-controller-service.sh
 OWNER|scripts/install-disk-reaper-timer.sh
 OWNER|scripts/install-harness-apply-timer.sh
+OWNER|scripts/install-lane-container-reap-timer.sh
 OWNER|scripts/install-launchd.sh
 OWNER|scripts/install-repair-service.sh
 OWNER|scripts/install-runner-autoscale-timer.sh
@@ -209,6 +210,9 @@ SCOPE|scripts/install-disk-reaper-timer.sh|templates/launchd/reaper/com.eldato.d
 SCOPE|scripts/install-runner-autoscale-timer.sh|templates/launchd/runner-autoscale/com.eldato.runner-autoscale.plist|UNIT_NAME="eldato-runner-autoscale"
 SCOPE|scripts/install-runner-autoscale-timer.sh|templates/launchd/runner-autoscale/com.eldato.runner-autoscale.plist|LABEL="com.eldato.${UNIT_NAME#eldato-}"
 SCOPE|scripts/install-runner-autoscale-timer.sh|templates/launchd/runner-autoscale/com.eldato.runner-autoscale.plist|local src_plist="$LAUNCHD_TEMPLATES_DIR/$LABEL.plist"
+SCOPE|scripts/install-lane-container-reap-timer.sh|templates/launchd/container-reap/com.eldato.lane-container-reap.plist|UNIT_NAME="eldato-lane-container-reap"
+SCOPE|scripts/install-lane-container-reap-timer.sh|templates/launchd/container-reap/com.eldato.lane-container-reap.plist|LABEL="com.eldato.${UNIT_NAME#eldato-}"
+SCOPE|scripts/install-lane-container-reap-timer.sh|templates/launchd/container-reap/com.eldato.lane-container-reap.plist|local src_plist="$LAUNCHD_TEMPLATES_DIR/$LABEL.plist"
 
 # ── GATED: owned, but SKIPPED whenever a no-default placeholder is unset ────────────────────────
 #

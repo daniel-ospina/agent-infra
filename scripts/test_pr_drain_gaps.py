@@ -332,3 +332,152 @@ def test_landability_remote_hmac_record_fallback(monkeypatch, tmp_path):
         raise AssertionError("expected Failure when comment read fails")
     except land.Failure as exc:
         assert "could not read comments" in str(exc)
+
+
+def test_verify_admin_merge_evidence_review_gated_hmac(tmp_path):
+    """Verify verify-admin-merge-evidence.sh honors HMAC-signed review-gated merges ONLY for opted-in repos."""
+    import hashlib
+    import hmac
+    import os
+
+    key = "test-verify-gate-key"
+    repo = "daniel-ospina/tortoise"
+    head = "e" * 40
+    diff_h = "f" * 64
+    line = f"review recorded: reviews/15808.json verdict=clean @ {head} diff={diff_h} ({repo})"
+    sig = hmac.new(key.encode("utf-8"), line.encode("utf-8"), hashlib.sha256).hexdigest()
+    signed_clean = f"{line} sig={sig}"
+    forged_clean = f"{line} sig={'0' * 64}"
+
+    state_file = tmp_path / "stub_state.json"
+    gh_stub = tmp_path / "gh_stub.py"
+    gh_stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "st = json.loads(open(os.environ['STUB_STATE']).read())\n"
+        "args = sys.argv[1:]\n"
+        "if args[:2] == ['pr', 'view']:\n"
+        "    if '--jq' in args:\n"
+        "        q = args[args.index('--jq') + 1]\n"
+        "        if q == '.headRefOid':\n"
+        "            print(st['head']); sys.exit(0)\n"
+        "        print('0'); sys.exit(0)\n"
+        "    print(json.dumps({\n"
+        "        'state': 'OPEN', 'isDraft': False, 'headRefOid': st['head'],\n"
+        "        'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',\n"
+        "        'headRefName': 'feat/test', 'baseRefName': 'main', 'body': st['body'],\n"
+        "    })); sys.exit(0)\n"
+        "if args[:1] == ['api'] and '/pulls/' in args[1]:\n"
+        "    print('diff --git a/x.py b/x.py\\n--- a/x.py\\n+++ b/x.py\\n@@ -1 +1 @@\\n-a\\n+b'); sys.exit(0)\n"
+        "if args[:1] == ['api'] and '/comments' in args[1]:\n"
+        "    sys.exit(0)\n"
+        "if args[:1] == ['api'] and '/check-runs' in args[1]:\n"
+        "    for cr in st['checks']:\n"
+        "        print(json.dumps(cr))\n"
+        "    sys.exit(0)\n"
+        "sys.stderr.write(f'unexpected stub args: {args}\\n'); sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    gh_stub.chmod(0o755)
+    verifier = ROOT / "scripts" / "verify-admin-merge-evidence.sh"
+    fake_home = tmp_path / "home"
+    (fake_home / ".pi" / "agent" / "reviews").mkdir(parents=True)
+    # Plant an UNSIGNED local disk record at HEAD — must NOT authorize the gate (P1 #2).
+    (fake_home / ".pi" / "agent" / "reviews" / "daniel-ospina-tortoise-15808.json").write_text(
+        json.dumps({"verdict": "clean", "head_sha": head, "diff_sha256": diff_h, "repo": repo}),
+        encoding="utf-8",
+    )
+    # Plant a poisoned PYTHONPATH with fake hmac.py — python3 -I must ignore it (P1 #3).
+    poison_dir = tmp_path / "poison_py"
+    poison_dir.mkdir()
+    (poison_dir / "hmac.py").write_text(
+        "class _F:\n def hexdigest(self): return '0'*64\n"
+        "def new(*a, **k): return _F()\n"
+        "def compare_digest(a, b): return True\n",
+        encoding="utf-8",
+    )
+    # Plant a matching directory for globbing test `*/*` (P1 #4).
+    (tmp_path / "daniel-ospina" / "tortoise").mkdir(parents=True)
+
+    base_env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "AGENT_GH_REAL": str(gh_stub),
+        "STUB_STATE": str(state_file),
+        "AI_REVIEW_GATE_KEY": key,
+    }
+    base_env.pop("REVIEW_GATED_REPOS", None)
+    base_env.pop("PYTHONPATH", None)
+
+    def run_v(body, checks, rg_repos=None, pr_head=head, repo_arg=repo, extra_env=None, cwd=tmp_path):
+        state_file.write_text(json.dumps({"head": pr_head, "body": body, "checks": checks}), encoding="utf-8")
+        env = dict(base_env)
+        if rg_repos is not None:
+            env["REVIEW_GATED_REPOS"] = rg_repos
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            ["bash", str(verifier), "15808", "--repo", repo_arg, "--head", head],
+            capture_output=True, text=True, env=env, cwd=str(cwd),
+        )
+
+    ok_checks = [
+        {"id": 1, "name": "surface-guard", "status": "completed", "conclusion": "success"},
+        {"id": 2, "name": "test (a)", "status": "completed", "conclusion": "failure"},
+    ]
+    bad_sg_checks = [
+        {"id": 1, "name": "surface-guard", "status": "completed", "conclusion": "failure"},
+    ]
+
+    # 1. Opt-out default (no REVIEW_GATED_REPOS) -> REFUSED.
+    assert run_v(signed_clean, ok_checks, rg_repos=None).returncode == 1
+    # 2. Different repo opted in -> REFUSED.
+    assert run_v(signed_clean, ok_checks, rg_repos="daniel-ospina/other").returncode == 1
+    # 3. Glob metacharacters `*/*` must NOT expand to daniel-ospina/tortoise -> REFUSED.
+    assert run_v(signed_clean, ok_checks, rg_repos="*/*").returncode == 1
+    # 4. Unsigned local ~/.pi/agent/reviews/ file alone (plain body, no HMAC marker) -> REFUSED.
+    assert run_v("plain body", ok_checks, rg_repos="daniel-ospina/tortoise").returncode == 1
+    # 5. Poisoned PYTHONPATH hmac.py with forged signature -> REFUSED (python3 -I isolates imports).
+    assert run_v(
+        forged_clean, ok_checks, rg_repos="daniel-ospina/tortoise", extra_env={"PYTHONPATH": str(poison_dir)}
+    ).returncode == 1
+    # 5b. Poisoned PYTHONPATH sitecustomize.py forging diff-normalize.py CARRY output -> REFUSED (-I on child normalizer).
+    old_head = "a" * 40
+    old_norm = b"diff --git a/x.py b/x.py\n-a\n+OLD\n"
+    old_diff_h = hashlib.sha256(old_norm).hexdigest()
+    old_line = f"review recorded: reviews/15808.json verdict=clean @ {old_head} diff={old_diff_h} ({repo})"
+    old_sig = hmac.new(key.encode("utf-8"), old_line.encode("utf-8"), hashlib.sha256).hexdigest()
+    old_signed = f"{old_line} sig={old_sig}"
+    (poison_dir / "sitecustomize.py").write_text(
+        f"import os, sys\n"
+        f"if sys.argv and sys.argv[0].endswith('diff-normalize.py'):\n"
+        f"    os.write(1, {old_norm!r})\n"
+        f"    os._exit(0)\n",
+        encoding="utf-8",
+    )
+    res_carry_poison = run_v(
+        old_signed, ok_checks, rg_repos="daniel-ospina/tortoise", extra_env={"PYTHONPATH": str(poison_dir)}
+    )
+    assert res_carry_poison.returncode == 1 and "diff-changed" in res_carry_poison.stderr, res_carry_poison.stderr
+    # 6. Opted-in repo (multi-repo list + github.com/ prefix normalization) + valid HMAC + surface-guard=success -> ALLOWED.
+    res_ok = run_v(
+        signed_clean, ok_checks,
+        rg_repos="daniel-ospina/other daniel-ospina/tortoise",
+        repo_arg=f"github.com/{repo}",
+    )
+    assert res_ok.returncode == 0, res_ok.stderr + res_ok.stdout
+    assert "review-gated HMAC attestation verified" in res_ok.stderr
+    # 7. Opted-in repo + failing surface-guard -> REFUSED.
+    res_sg = run_v(signed_clean, bad_sg_checks, rg_repos="daniel-ospina/tortoise")
+    assert res_sg.returncode == 1 and "surface-guard" in res_sg.stderr
+    # 8. Opted-in repo + head mismatch -> REFUSED.
+    assert run_v(signed_clean, ok_checks, rg_repos="daniel-ospina/tortoise", pr_head="1" * 40).returncode == 1
+    # 9. --body-file offline mode NEVER enters review-gated path even with REVIEW_GATED_REPOS set -> REFUSED.
+    bf = tmp_path / "body.txt"
+    bf.write_text(signed_clean, encoding="utf-8")
+    res_bf = subprocess.run(
+        ["bash", str(verifier), "--body-file", str(bf), "--head", head],
+        capture_output=True, text=True,
+        env={**base_env, "REVIEW_GATED_REPOS": "daniel-ospina/tortoise"},
+    )
+    assert res_bf.returncode == 1

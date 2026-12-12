@@ -34,6 +34,10 @@ This skill follows the [research-protocol](../reference/research-protocol/SKILL.
 > ⚠️ **This file is an index.** It contains ZERO workflow instructions.
 > You have NOT loaded this skill yet. The actual workflow is in the files below.
 
+## Public-Repo Output Guard
+
+Everything this skill produces — GTM strategy, positioning/moat trade-offs, pricing and unit economics, pitch components, earned secrets — is **private**. Check repo visibility before the first write: `gh repo view --json isPrivate --jq .isPrivate` → `false` means PUBLIC, and if it cannot be established (`gh` missing or unauthenticated, no remote, error) **treat the repo as PUBLIC**. In a public repo, `workflow/01-mode-and-setup.md` resolves `STRATEGY_DIR` to `${PREMISE_LABS_PATH:-../premise-labs}/product/strategy/<team>/<domain>/` (named once as `PL_ROOT` and tested with `[ -e "$PL_ROOT/.git" ]` — `-e`, not `-d` — aborting if the private clone is absent), preserving the per-team/domain subpath so five artifacts do not land loose at the repository root, and **declares that destination to the user** — unless the doc is explicitly intended to be public, in which case it MUST carry `audience: public` YAML frontmatter (or an inline `# public-repo-ok: <reason>` marker where the repo's guard accepts one) and contain no moats, GTM attack plans, or internal margins — and a document also marked `audience: private` or `confidential: true` is never overridden the other way.
+
 ## What you are missing
 
 - [ ] `workflow/01-mode-and-setup.md` — mode selection (full build vs incremental), setup

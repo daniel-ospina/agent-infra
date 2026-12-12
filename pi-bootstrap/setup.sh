@@ -907,7 +907,7 @@ fi
 # above and for the same reason — the installer resolves it as `<self dir>/orchestrator-harness/
 # gate-policy.sh`, which is where a nested destination puts it. It is a script with no sibling
 # dependency (the only `$BASH_SOURCE` use is its own directory).
-fleet_srcs=(atomic-land.sh rail-run.sh orchestrator-harness/auto-rail.sh landing/bulk.py landing/landability.py landing/rail-bg.sh landing/batch-land.py fleet-cost-weekly.sh fleet-cost-report.sh fleet-schedule.py conflict-rebase.py conflict-rebase-timer.sh install-conflict-rebase-timer.sh watch-truncation.sh session-postmortem.sh pi-reap-idle.sh pi-task-session-prune.sh pi-cache-reap.sh pi-reap-orphans.sh pi-reap-worktrees.sh reap-lane-venvs.sh venv-real-cost.py reap-abandoned-worktrees.sh reap-landed-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh reap-runner-cache.sh disk-reaper.sh disk-reaper-run.sh disk-reaper-deployed-check.sh install-disk-reaper-timer.sh harness-apply-pass.sh install-harness-apply-timer.sh install-runner-autoscale-timer.sh pi-reap-worktrees-launchd.py worktree-disk-probe.sh cleanup-stale-branches.sh ci_runner_gate.sh ask-owner.py beta-progress.py cadence-nudge.sh cadence-timer.sh child-check.py cloud-cell-quiesce.sh install-controller-service.sh cloud-cell-supervisor.sh deploy-crossbox.sh deploy-mac-orchestrator.sh goal-state.py lane-actions.py lane-arm.sh install-lane-arm-timer.sh lane-guard.py lane-read.py lane-scan-fallback.sh lane-watchdog.py lane-wip.py live-workspaces-publisher.py merge-queue.py orch-send.sh orchestrator-heartbeat.sh orphan-reap.py pr-doctor-machine.sh pr-doctor.py objective.py probe-one.py publish-live-workspaces.py safe-send.sh seed-goal-map.py tree-cpu.py _bounce_state.py turn-classify.py turn-end.py lane-route.py unblock-lane.sh undelivered-answers.py worktree-hygiene-sweep.sh registry-sync.sh pr-repair-loop.sh install-repair-service.sh pr-doctor-trigger.py bg-rescue-wip.sh wip-sweep.sh objective-reminder.sh orchestrator-harness/worker-supply.sh orchestrator-harness/watchdog-loop.sh orchestrator-harness/spend-governor.sh reap-runner-orphans.py install-runner-orphan-reaper.sh orchestrator-harness/gate-policy.sh)
+fleet_srcs=(atomic-land.sh rail-run.sh orchestrator-harness/auto-rail.sh landing/bulk.py landing/landability.py landing/rail-bg.sh landing/batch-land.py fleet-cost-weekly.sh fleet-cost-report.sh fleet-schedule.py conflict-rebase.py conflict-rebase-timer.sh install-conflict-rebase-timer.sh watch-truncation.sh session-postmortem.sh pi-reap-idle.sh pi-task-session-prune.sh pi-cache-reap.sh pi-reap-orphans.sh pi-reap-worktrees.sh reap-lane-venvs.sh venv-real-cost.py reap-abandoned-worktrees.sh reap-landed-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh reap-runner-cache.sh disk-reaper.sh disk-reaper-run.sh disk-reaper-deployed-check.sh install-disk-reaper-timer.sh harness-apply-pass.sh install-harness-apply-timer.sh install-lane-container-reap-timer.sh install-runner-autoscale-timer.sh pi-reap-worktrees-launchd.py worktree-disk-probe.sh cleanup-stale-branches.sh ci_runner_gate.sh ask-owner.py beta-progress.py cadence-nudge.sh cadence-timer.sh child-check.py cloud-cell-quiesce.sh install-controller-service.sh cloud-cell-supervisor.sh deploy-crossbox.sh deploy-mac-orchestrator.sh goal-state.py lane-actions.py lane-arm.sh install-lane-arm-timer.sh lane-guard.py lane-read.py lane-scan-fallback.sh lane-watchdog.py lane-wip.py live-workspaces-publisher.py merge-queue.py orch-send.sh orchestrator-heartbeat.sh orphan-reap.py pr-doctor-machine.sh pr-doctor.py objective.py probe-one.py publish-live-workspaces.py safe-send.sh seed-goal-map.py tree-cpu.py _bounce_state.py turn-classify.py turn-end.py lane-route.py unblock-lane.sh undelivered-answers.py worktree-hygiene-sweep.sh registry-sync.sh pr-repair-loop.sh install-repair-service.sh pr-doctor-trigger.py bg-rescue-wip.sh wip-sweep.sh objective-reminder.sh orchestrator-harness/worker-supply.sh orchestrator-harness/watchdog-loop.sh orchestrator-harness/spend-governor.sh reap-runner-orphans.py install-runner-orphan-reaper.sh orchestrator-harness/gate-policy.sh)
 mkdir -p "$DEST/scripts"
 fleet_copied=0
 for base in "${fleet_srcs[@]}"; do
@@ -1029,7 +1029,14 @@ done
 # entry landed); the refusal is what that gap MEANS on a box that reaches the check.
 # Same src-one-down/dest-flat shape as `repo-slug.sh` and `brief-gate.sh` above, and the same destination:
 # `scripts/orchestrator-harness/lane-bound.sh` -> `$DEST/scripts/lane-bound.sh`.
-mcp_harness_srcs=(lane_registry.py cloud-cell-doctor.sh repo-slug.sh brief-gate.sh lane-bound.sh cell-dispatch-recv.sh)
+# ⛔ `lane-container-reap.sh` (#3372) IS FARMED FLAT FOR THE SAME REASON, ONE STEP FURTHER: the unit
+# `install-lane-container-reap-timer.sh` renders names the REAPER, and a unit pointed at a CHECKOUT
+# (`/tmp/cell-ai/...`) is a unit pointed at a directory the reaper itself is allowed to reclaim — the
+# #2697 erased-entry-point defect. `cloud-cell-bringup.sh`'s `check_one_home units` rejects such a path
+# outright, so the farmed copy beside `repo-slug.sh` and `lib/bounded.sh` is the only layout that is both
+# durable and resolvable: `$DEST/scripts/lane-container-reap.sh`, with `repo-slug.sh` beside it and
+# `lib/bounded.sh` one rung away.
+mcp_harness_srcs=(lane_registry.py cloud-cell-doctor.sh repo-slug.sh brief-gate.sh lane-bound.sh lane-container-reap.sh cell-dispatch-recv.sh)
 for base in "${mcp_harness_srcs[@]}"; do
   farm_declared_rel+="scripts/$base"$'\n'
   f="$INFRA_ROOT/scripts/orchestrator-harness/$base"
@@ -1114,7 +1121,7 @@ echo "    scripts fleet farm: $fleet_copied copied (fleet cadence, #373 + runner
 # copy the `21.x` vectors drive stays green. That is a false PASS over a deployment, not a missing
 # nicety. `test-setup-no-nesting.sh` derives the lane-producer population from the CODE and reds
 # `ADDED: lib:code-identity.py` unless `LANE_PRODUCERS_CANONICAL` is re-cut with `--cut` in this change.
-lib_srcs=(pid-identity.sh diff-normalize.py code-identity.py beat-pair.sh bounded.sh box.sh transcript-patterns.sh live-paths.sh cmux_payload.py repo-set.sh cmux-dispatch-path.sh cell-home.sh systemd-unit-parse.sh models-api-key.py)
+lib_srcs=(pid-identity.sh diff-normalize.py code-identity.py beat-pair.sh bounded.sh box.sh transcript-patterns.sh live-paths.sh cmux_payload.py repo-set.sh cmux-dispatch-path.sh cell-home.sh systemd-unit-parse.sh models-api-key.py cell-dns-diag.sh)
 # ⛔ agent-infra#4377 (the `bash-suites (3)` red that blocked that PR) — `box.sh` IS A SIBLING OF
 # `bounded.sh`, AND THE FARMED CONSUMER THAT NEEDS IT RESOLVES IT AS EXACTLY THAT. `disk-reaper.sh`
 # (fleet_srcs) sources `bounded.sh` via its `BOUNDED_LIB` pin and then derives the portability shim
@@ -1713,6 +1720,40 @@ if [[ "$(uname)" == "Darwin" ]] && [ -x "$INFRA_ROOT/scripts/install-launchd.sh"
   else
     echo "    WARNING: launchd install reported failures (see above) — run:"
     echo "      $INFRA_ROOT/scripts/install-launchd.sh --status"
+  fi
+fi
+
+# ── 7a-bis. THE LANE CONTAINER REAPER'S OWN JOB (agent-infra#3372) ────────────────────────────
+# ⛔ THE DEFECT THIS CLOSES IS "BUILT, TESTED, DOCUMENTED, AND NEVER INVOKED". `lane-container-reap.sh`
+# carried three deletion proofs, a mutation suite and a README row — and a registry declaration was the
+# ONLY reference to it, so 51 `fdb-lane-*` containers accumulated on this box over 7 days. A scheduler is
+# not a nicety here; the tool's termination condition can never fire without one.
+#
+# It is NOT folded into `install-launchd.sh`'s flat loop: that would schedule it on EVERY box, including
+# ones with no Docker and no tortoise checkout, and the reaper's unit renders paths (the checkout, the
+# TCC launcher, the farmed copy) that only exist there. So it installs from its own renderer, guarded on
+# BOTH preconditions. Any warning is NOT fatal: setup must not fail because a box has no Docker.
+if [[ "$(uname)" == "Darwin" ]] && [ -x "$INFRA_ROOT/scripts/install-lane-container-reap-timer.sh" ]; then
+  echo ""
+  echo "==> Lane container reaper (hourly, armed)"
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "    skipped: docker is not installed on this box (the reaper has nothing to reap)"
+  else
+    _lcr_repo=""
+    for _cand in "${TORTOISE_REPO:-}" "${TORTOISE_HOME:-}" \
+                 "$HOME/Documents/GitHub/tortoise" "$INFRA_ROOT/../tortoise" "$HOME/tortoise"; do
+      [ -n "$_cand" ] && [ -d "$_cand" ] || continue
+      if git -C "$_cand" rev-parse --git-dir >/dev/null 2>&1; then _lcr_repo="$(cd "$_cand" && pwd -P)"; break; fi
+    done
+    if [ -z "$_lcr_repo" ]; then
+      echo "    skipped: no git-verified tortoise checkout found (the reaper's ownership proof is its worktree list)"
+    elif LANE_CONTAINER_REPO="$_lcr_repo" bash "$INFRA_ROOT/scripts/install-lane-container-reap-timer.sh" --install; then
+      echo "    lane-container-reap: installed (see --status for the last pass)"
+    else
+      echo "    WARNING: lane-container-reap timer install reported failures (see above) — run:"
+      echo "      $INFRA_ROOT/scripts/install-lane-container-reap-timer.sh --status"
+    fi
+    unset _lcr_repo _cand
   fi
 fi
 

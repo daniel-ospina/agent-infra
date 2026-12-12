@@ -6,7 +6,24 @@
 
 ## Progressive Commit Protocol
 
-After each phase boundary: `git add docs/09_strategy/ && git commit -m "docs(strategy): Phase N complete — [brief description]"`
+After each phase boundary, commit both the strategy outputs and the research dump (re-deriving paths in the SAME bash tool call, since shell variables from setup do not persist across calls):
+
+- **Private repo (in-repo layout):**
+```bash
+TEAM="${TEAM:-eldato-app-team}"; DOMAIN="${DOMAIN:-product}"
+git add "docs/teams/$TEAM/domains (S1)/$DOMAIN" "docs/09_strategy/research" && \
+  git commit -m "docs(strategy): Phase N complete — [brief description]"
+```
+
+- **Public repo (redirected to private `premise-labs`):** ⛔ **The commit belongs to the `premise-labs` repo** — test `[ -e "$PL_ROOT/.git" ]` and resolve `STRATEGY_DIR` in the same call (`git -C ""` silently targets the current repo):
+```bash
+PL_ROOT="${PREMISE_LABS_PATH:-../premise-labs}"
+[ -e "$PL_ROOT/.git" ] || { echo "ABORT: no private checkout at $PL_ROOT — export PREMISE_LABS_PATH=<path to the premise-labs clone>"; exit 1; }
+STRATEGY_DIR="$(cd "$PL_ROOT" && pwd -P)/product/strategy/<team>/<domain>"
+git -C "$PL_ROOT" add "$STRATEGY_DIR" && git -C "$PL_ROOT" commit -m "docs(strategy): Phase N complete — [brief description]"
+```
+
+Never stage an out-of-tree `premise-labs` path from inside a public repo: it either fails, or commits the research dump into the wrong tree.
 
 This is documentation, exempt from `commit-workflow`. Direct commits are appropriate.
 
@@ -36,12 +53,12 @@ When ending a session:
 
 ```
 Continue strategy-builder in [mode] mode.
-Read ALL artifacts (strategy/product docs live in the eldato repo — fetch: `gh api repos/daniel-ospina/eldato/contents/<path> --jq .content | base64 -d`):
-- docs/teams/eldato-app-team/domains (S1)/product/strategy.md
-- docs/teams/eldato-app-team/domains (S1)/product/philosophy.md
-- docs/teams/eldato-app-team/domains (S1)/product/experiments.md
-- docs/teams/eldato-app-team/domains (S1)/product/earned_secrets.md
-- docs/09_strategy/research/YYYY-MM-DD-full-build.md (latest research dump)
+Read ALL artifacts (in-repo for private repos, or from the redirected private `premise-labs` checkout when started from a public repo):
+- <resolved $STRATEGY_DIR>/strategy.md
+- <resolved $STRATEGY_DIR>/philosophy.md
+- <resolved $STRATEGY_DIR>/experiments.md
+- <resolved $STRATEGY_DIR>/earned_secrets.md
+- <resolved $RESEARCH_DIR>/YYYY-MM-DD-full-build.md (latest research dump)
 Resume from Phase [N]. Previous session completed through Phase [N-1].
 [Any specific context]
 ```

@@ -78,7 +78,7 @@ esac
 # same issue must never end a LIVE lane's chain: that would release the claim while the lane is
 # still working, and a peer would then open a second lane for the same issue. `refused_epoch >=
 # CHAIN_START` (same clock, same box) admits only a refusal from this very dispatch.
-cap_refusal_gate() { # -> prints `fork|load|mem|disk|land|capability|skew|key|stale` and returns 0 iff THIS dispatch was refused by a gate
+cap_refusal_gate() { # -> prints `fork|load|mem|disk|land|capability|skew|key|stale|network` and returns 0 iff THIS dispatch was refused by a gate
   local f="$O/state/capacity-refused-${N:-}" ep until gate grace win
   [ -n "${N:-}" ] || return 1
   case "${N:-}" in *[!0-9]*) return 1 ;; esac
@@ -112,7 +112,7 @@ cap_refusal_gate() { # -> prints `fork|load|mem|disk|land|capability|skew|key|st
   if [ "$win" -gt 0 ] && [ "$grace" -ge "$win" ]; then grace=$(( win - 1 )); fi
   [ "$ep" -ge "$(( CHAIN_START - grace ))" ] || return 1
   # Field 3 is the REMEDY this chain reports to whoever reads the exit code (71 capability /
-  # 73 fork / 74 land-backlog / 75 load / 77 disk / 81 memory / 82 key / 83 harness-skew / 85 stale-code), not a gate: an
+  # 73 fork / 74 land-backlog / 75 load / 77 disk / 81 memory / 82 key / 83 harness-skew / 85 stale-code / 87 network), not a gate: an
   # unrecognised value is reported as
   # `load` because the refusal
   # itself is already proven by fields 1-2, and refusing to end the wait over one corrupt byte is the
@@ -161,6 +161,7 @@ cap_refusal_gate() { # -> prints `fork|load|mem|disk|land|capability|skew|key|st
     # dispatches on, so folding it into `*` would report a LOAD reading for a box whose model call
     # succeeded and whose checkout is behind — and the operator would wait for load to fall.
     stale) printf 'stale' ;;
+    network) printf 'network' ;;
     *) printf 'load' ;;
   esac
   return 0
@@ -446,6 +447,7 @@ for i in $(seq 1 "$CHAIN_POLLS"); do
       # The chain must still STOP here (no PR can appear until the checkout is advanced) and the EXIT
       # trap still releases refs/claims/issue-$N, because the item is fine and must not stay stranded.
       stale) _cap_rc="${AGENT_STALE_CODE_REFUSED:-85}" ;;
+      network) _cap_rc="${AGENT_NETWORK_REFUSED:-87}" ;;
       # 82 is key-gate.sh's KEY_GATE_REFUSED (#3331): the lane REFUSED before spawning the agent because
       # its environment holds no model credential for the provider. Named rather than folded, for the
       # same reason as every other arm: an operator told 75 waits for load to fall on a box whose

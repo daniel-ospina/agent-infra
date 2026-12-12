@@ -85,6 +85,7 @@
 #   INFRA_ROOT / AGENT_INFRA_PATH   the checkout the templates and installers come from
 #   ELDATO_PLATFORM                 override `uname -s` (tests drive the Darwin grid on Linux)
 #   SYSTEMCTL / LAUNCHCTL           the scheduler CLIs (tests: fakes)
+#   DOCKER_BIN                      the container runtime the reaper needs (tests: a stub or /nonexistent)
 #   ACTIVATE_SYSTEMD_TEMPLATES_DIR  systemd template dir (default <root>/templates/systemd)
 #   ACTIVATE_LAUNCHD_TEMPLATES_DIR  launchd template dir (default <root>/templates/launchd)
 #   ACTIVATE_SKIP_INSTALL=1         `--install` verifies only (used by the tests to drive the failure path)
@@ -153,6 +154,11 @@ box_mtime_now() { # <path> -> epoch seconds on stdout, '' when unreadable
 }
 SYSTEMCTL_BIN="${SYSTEMCTL:-systemctl}"
 LAUNCHCTL_BIN="${LAUNCHCTL:-launchctl}"
+# ⛔ THE DOCKER SEAM (#3372). The lane-container reaper is the only capability here that is INERT on a
+# box with no container runtime — there is nothing to reap and its unit would be a permanent alarm. So
+# its row is `SKIPPED` (a non-failure state, unlike UNKNOWN) when this binary is absent, and that
+# decision has to be testable, which is what the seam is for.
+DOCKER_BIN="${DOCKER_BIN:-docker}"
 CELL_HOME_RES="${CELL_HOME:-$HOME}"
 O_RES="${O:-$CELL_HOME_RES/orchestrator}"
 SKIP_INSTALL="${ACTIVATE_SKIP_INSTALL:-0}"
@@ -863,6 +869,9 @@ installer_for() { # <base> -> "<installer path>\t<args>"
         # launcher might install it. Choosing a pin actuator is an operator migration
         # (`cell-self-pin.sh --install --takeover`), never a convergence step.
         eldato-ai-drainer)        printf '%s|--install' "$ROOT/scripts/orchestrator-harness/install-drainer-timer.sh" ;;
+        # #3372: the hourly lane-test-DB reaper. Armed (`--apply`) by construction — the issue says so
+        # explicitly and `--report-only`/`--disarm` reverse it without hand-editing an installed unit.
+        eldato-lane-container-reap) printf '%s|--install' "$ROOT/scripts/install-lane-container-reap-timer.sh" ;;
         *) return 1 ;;
     esac
 }
@@ -895,6 +904,10 @@ row_meta() { # <base> -> "<class>|<max_age_s>[|<issue-ref>]"
         # not read LATE for its own duration (the row is judged on the BEACON, so the bound covers the
         # gap between two COMPLETED passes, not one tick).
         eldato-conflict-rebase)     printf 'must|7200' ;;
+        # Hourly (`OnCalendar=hourly` + RandomizedDelaySec=300) plus a 600 s TimeoutStartSec for the
+        # pass itself, so the bound leaves room for one legitimate slow pass rather than reddening a
+        # healthy box for its own runtime.
+        eldato-lane-container-reap|com.eldato.lane-container-reap) printf 'must|5400' ;;
         eldato-runner-autoscale|com.eldato.runner-autoscale) printf 'optional|1800|#2403' ;;
         # ⛔ 5-MINUTE CADENCE, AND THE BOUND IS DERIVED FROM THE UNIT (#4428). `OnUnitActiveSec=5min`
         # plus `OnBootSec=2min`, so a completed pass every ~300 s; 1200 s is 4 x the period — enough that
@@ -1052,6 +1065,17 @@ build_grid() {
                 timer_rows=$((timer_rows + 1))
                 row_before="$ROW_N"
                 case "$base" in
+                    # #3372: nothing to reap without a container runtime, and a `must` row that can
+                    # never be satisfied on such a box is a permanent red for a capability it does not
+                    # need. SKIPPED is the state that says "not applicable here", and it counts as
+                    # neither a pass nor a failure (see summarise).
+                    eldato-lane-container-reap)
+                        if ! command -v "$DOCKER_BIN" >/dev/null 2>&1; then
+                            emit "$base" "$class" SKIPPED "docker is not installed on this box — no lane test-DB containers can exist, so the reaper is not applicable"
+                        else
+                            probe_systemd_timer "$base" "$class" "$maxage" "" || true
+                        fi ;;
+
                     # The one shipped timer whose tick can legitimately do nothing (its brake makes
                     # `start --once` exit 0 before any pass), so it is judged on its own BEACON.
                     eldato-conflict-rebase)
@@ -1177,9 +1201,15 @@ build_grid() {
             # arms it (#2403 is a dated owner decision), so on a Mac `--install` could NEVER reach
             # ACTIVATION COMPLETE, and the only way to green it was to hand-run the arming step the
             # class system exists to withhold. `optional` now means optional on both platforms.
-            for base in com.eldato.harness-apply com.eldato.disk-reaper com.eldato.runner-autoscale com.eldato.conflict-rebase; do
+            for base in com.eldato.harness-apply com.eldato.disk-reaper com.eldato.runner-autoscale com.eldato.conflict-rebase com.eldato.lane-container-reap; do
                 meta="$(row_meta "$base")"
                 class="${meta%%|*}"
+                # #3372: same Docker gate as the cell arm, same reason — a `must` row for a capability
+                # this box has no runtime for is a false red, not a warning.
+                if [ "$base" = "com.eldato.lane-container-reap" ] && ! command -v "$DOCKER_BIN" >/dev/null 2>&1; then
+                    emit "$base" "$class" SKIPPED "docker is not installed on this box — no lane test-DB containers can exist, so the reaper is not applicable"
+                    continue
+                fi
                 probe_launchd "$base" "$class" "auto" "-" ""
             done
         else
@@ -1250,6 +1280,15 @@ do_install() {
                 eldato-ai-drainer)
                     act_say "arming $base via scripts/orchestrator-harness/install-drainer-timer.sh"
                     bash "$ROOT/scripts/orchestrator-harness/install-drainer-timer.sh" --install || { warn "activate-harness: $base installer FAILED"; failed=1; } ;;
+                eldato-lane-container-reap)
+                    # Same gate as the grid: arming a unit on a box with no runtime would install a
+                    # job that can only fail, so it is skipped rather than "attempted and tolerated".
+                    if ! command -v "$DOCKER_BIN" >/dev/null 2>&1; then
+                        act_say "skipping $base — docker is not installed on this box"
+                        continue
+                    fi
+                    act_say "arming $base via scripts/install-lane-container-reap-timer.sh"
+                    bash "$ROOT/scripts/install-lane-container-reap-timer.sh" --install || { warn "activate-harness: $base installer FAILED"; failed=1; } ;;
                 *)
                     warn "activate-harness: $base is a MUST row with no runnable installer in this launcher — refusing to call this box armed"
                     failed=1; continue ;;
@@ -1269,7 +1308,7 @@ do_install() {
         fi
         # The plists in SUBDIRECTORIES are out of install-launchd.sh's glob on purpose; their own
         # installers own them. runner-autoscale is NOT here: it is an `optional` row (#2403).
-        for base in harness-apply disk-reaper conflict-rebase; do
+        for base in harness-apply disk-reaper conflict-rebase container-reap; do
             case "$base" in
                 harness-apply)
                     act_say "arming com.eldato.harness-apply via scripts/install-harness-apply-timer.sh"
@@ -1280,6 +1319,13 @@ do_install() {
                 conflict-rebase)
                     act_say "arming com.eldato.conflict-rebase via scripts/install-conflict-rebase-timer.sh"
                     bash "$ROOT/scripts/install-conflict-rebase-timer.sh" --install || { warn "activate-harness: conflict-rebase installer FAILED"; failed=1; } ;;
+                container-reap)
+                    if ! command -v "$DOCKER_BIN" >/dev/null 2>&1; then
+                        act_say "skipping com.eldato.lane-container-reap — docker is not installed on this box"
+                        continue
+                    fi
+                    act_say "arming com.eldato.lane-container-reap via scripts/install-lane-container-reap-timer.sh"
+                    bash "$ROOT/scripts/install-lane-container-reap-timer.sh" --install || { warn "activate-harness: lane-container-reap installer FAILED"; failed=1; } ;;
             esac
             ran=$((ran + 1))
         done
