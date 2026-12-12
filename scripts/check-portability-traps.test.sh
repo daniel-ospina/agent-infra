@@ -127,6 +127,20 @@ flags() {
   [ "$rc" = 1 ] || return 1
   awk -v r="$rule" '{ n = split($0, a, ": "); if (n >= 2) { split(a[2], b, " "); if (b[1] == r) found = 1 } } END { exit(found ? 0 : 1) }' "$OUT"
 }
+flags_count() {
+  local rule="$1" file="$2" want="$3" list="$4" rc got
+  run_check "$list" --no-baseline; rc=$?
+  [ "$rc" = 1 ] || return 1
+  got="$(awk -v r="$rule" -v f="$file" '{
+    n = split($0, a, ": ")
+    if (n >= 2) {
+      sub(/:[0-9]+$/, "", a[1])
+      split(a[2], b, " ")
+      if (a[1] == f && b[1] == r) count++
+    }
+  } END { print count + 0 }' "$OUT")"
+  [ "$got" = "$want" ]
+}
 # not_flags <rule> <list> — the guarded/false-positive direction: the rule must NOT appear.
 not_flags() {
   local rule="$1" list="$2" rc
@@ -160,6 +174,61 @@ mk live/n-procfs.sh     '#!/usr/bin/env bash' 'ls /proc/self/cwd'   # portabilit
 mk live/o-appendamp.sh  '#!/usr/bin/env bash' 'echo hi &>> log.txt'
 mk live/p-waitn.sh      '#!/usr/bin/env bash' 'wait -n'
 mk live/q-sedbsd.sh     '#!/usr/bin/env bash' "sed -i '' -e 's/a/b/' f.txt"
+mk live/s-sedcai.sh     '#!/usr/bin/env bash' "sed -E -e '/^BEGIN/,/^END/c\\[REDACTED]' f.txt"
+mk live/s2-sedcai-sp.sh '#!/usr/bin/env bash' "sed -E \\" "  -e '/^BEGIN/,/^END/c\\ [REDACTED]' f.txt"
+mk live/s3-sedcai-q.sh  '#!/usr/bin/env bash' 'echo "use sed here" | sed '\''/x/c\foo'\'' f.txt'
+mk live/s4-sedcai-dq.sh '#!/usr/bin/env bash' 'x="$(sed '\''s/a/b/'\'' f.txt)"; sed '\''1a\ bar'\'' g.txt'
+mk live/s5-sedcai-ansic.sh '#!/usr/bin/env bash' \
+  'echo $'\''it\'\''s'\'' && sed '\''/x/c\foo'\'' f.txt' \
+  'sed $'\''1a\\foo'\'' f.txt'
+mk live/s6-sedcai-prefix.sh '#!/usr/bin/env bash' \
+  'if true; then sed -e '\''/x/c\foo'\'' f.txt; fi' \
+  'for f in a; do sed '\''/x/c\foo'\'' "$f"; done' \
+  '! sed '\''/x/c\foo'\'' f.txt' \
+  'LC_ALL="C" sed '\''/x/c\foo'\'' f.txt' \
+  'FOO='\''bar'\'' sed '\''/x/c\foo'\'' f.txt' \
+  'FOO=$'\''bar'\'' sed '\''/x/c\foo'\'' f.txt'
+mk live/s7-sedcai-nested-sub.sh '#!/usr/bin/env bash' \
+  'x="$(sed "s/)/x/" f.txt)"; sed '\''1a\ bar'\'' g.txt' \
+  'x="$(echo "a)" && sed '\''1c\foo'\'' f.txt)"' \
+  'x="$(echo \) && sed '\''1c\foo'\'' f.txt)"'
+mk live/s8-sedcai-cc-bs.sh '#!/usr/bin/env bash' \
+  'sed '\''s/[\]/x/; 1c\bar'\'' f.txt' \
+  'sed '\''/[\]/c\foo'\'' f.txt'
+mk live/s9-sedcai-ml-quote.sh '#!/usr/bin/env bash' \
+  'msg='\''hello' \
+  'world'\''; sed '\''/x/c\foo'\'' f.txt' \
+  'msg="hello' \
+  'world"; sed '\''/x/c\foo'\'' f.txt' \
+  'msg="hello' \
+  '$(sed '\''/x/c\foo'\'' f.txt)"'
+mk live/s10-sedcai-dq-esc-cmdsub.sh '#!/usr/bin/env bash' \
+  'sed "s/\\//x/; 1c\\foo" f.txt' \
+  'sed '\''1a\\'\'' f.txt' \
+  'sed "1c\\$(echo hi)" f.txt' \
+  'sed $'\''1a\\\nok\n2c\\bad'\'' f.txt' \
+  'sed '\''\%^/usr/local%c\foo'\'' f.txt'
+mk live/s11-sedcai-expansions.sh '#!/usr/bin/env bash' \
+  'sed -i.${BAK} -e '\''/^BEGIN/,/^END/c\[REDACTED]'\'' f.txt' \
+  'sed ${SED_FLAGS} -e '\''/x/c\foo'\'' f.txt' \
+  'sed ${SED_FLAGS} \' \
+  '  -e '\''/x/c\foo'\'' f.txt' \
+  'sed $(printf '\''%s'\'' -E) -e '\''/x/c\foo'\'' f.txt' \
+  'LC_ALL=${LOC} sed '\''/x/c\foo'\'' f.txt'
+mk live/s12-sedcai-concat.sh '#!/usr/bin/env bash' \
+  'sed '\''1c\'\''"$var" f.txt' \
+  'sed '\''1c\'\''foo f.txt' \
+  'sed -e'\''1c\foo'\'' f.txt' \
+  'sed -E \' \
+  '  -e '\''1c'\'''\''\foo'\'' f.txt'
+mk live/s13-sedcai-wrappers.sh '#!/usr/bin/env bash' \
+  'env -i sed '\''/x/c\foo'\'' f.txt' \
+  'sudo -u root sed '\''/x/c\foo'\'' f.txt' \
+  'nice -n 5 sed '\''/x/c\foo'\'' f.txt' \
+  'command -- sed '\''/x/c\foo'\'' f.txt' \
+  'find . -exec sed '\''/x/c\foo'\'' {} +' \
+  'eval sed '\''/x/c\foo'\'' f.txt' \
+  'xargs -n1 sed '\''/x/c\foo'\'''
 # a heredoc whose marker never appears again: the file ends INSIDE the body, which must be REPORTED
 # (the reader that swallowed the rest of a file silently was cycle-1 P1; this asserts the rule fires)
 mk live/r-heredoc.sh    '#!/usr/bin/env bash' "cat <<'DOC' > notes.txt" 'echo hi'
@@ -182,10 +251,33 @@ for pair in \
   "bash4-append-amp live/o-appendamp.sh" \
   "bash4-wait-n live/p-waitn.sh" \
   "sed-in-place-bsd live/q-sedbsd.sh" \
+  "sed-cai-inline live/s-sedcai.sh" \
   "heredoc-unterminated live/r-heredoc.sh"
 do
   set -- $pair
   flags "$1" "$A" && ok "A: caught $1" || bad "A: MISSED $1 (fixture $(sed -n '2p' "$TMP/tree/$2" 2>/dev/null))"
+done
+
+# Non-vacuous per-fixture, exact-count assertions for sed-cai-inline edge shapes (#4459).
+# Each row asserts its OWN file path and exact count so live/s-sedcai.sh cannot mask a regression.
+for triple in \
+  "live/s2-sedcai-sp.sh 1" \
+  "live/s3-sedcai-q.sh 1" \
+  "live/s4-sedcai-dq.sh 1" \
+  "live/s5-sedcai-ansic.sh 2" \
+  "live/s6-sedcai-prefix.sh 6" \
+  "live/s7-sedcai-nested-sub.sh 3" \
+  "live/s8-sedcai-cc-bs.sh 2" \
+  "live/s9-sedcai-ml-quote.sh 3" \
+  "live/s10-sedcai-dq-esc-cmdsub.sh 5" \
+  "live/s11-sedcai-expansions.sh 5" \
+  "live/s12-sedcai-concat.sh 4" \
+  "live/s13-sedcai-wrappers.sh 7"
+do
+  set -- $triple
+  flags_count "sed-cai-inline" "$1" "$2" "$A" \
+    && ok "A: caught sed-cai-inline ($2x) in $1" \
+    || bad "A: MISSED expected sed-cai-inline ($2x) in $1"
 done
 
 # ── B. GUARDED USE IS **NOT** FLAGGED — the false-positive control the brief requires ───────────
@@ -204,6 +296,23 @@ mk2 guarded/4-timeout.sh \
   'if command -v timeout >/dev/null 2>&1; then timeout 5 true; fi'
 mk2 guarded/5-sedbak.sh '#!/usr/bin/env bash' "sed -i.bak 's/a/b/' f.txt" 'rm -f f.txt.bak'
 mk2 guarded/6-sedshim.sh '#!/usr/bin/env bash' "box_sed_i 's/a/b/' f.txt"
+mk2 guarded/7-sedcai-posix.sh '#!/usr/bin/env bash' "sed -E \\" "  -e '/^BEGIN/,/^END/c\\" "[REDACTED]' f.txt"
+mk2 guarded/8-sedcai-after-sep.sh '#!/usr/bin/env bash' "sed 's/a/b/' f.txt && printf 'a\\n'" "sed 's/a/b/' f.txt | grep -E 'a\\b'" "sed 's/a/b/' f.txt && \\" "  printf 'a\\n'"
+mk2 guarded/9-sedcai-in-sub.sh '#!/usr/bin/env bash' "sed 's/;c\\.foo/bar/' f.txt" "sed 's/{a\\/b}/x/' f.txt" "sed 's/\\(x\\)/;c\\1/' f.txt"
+mk2 guarded/10-sedcai-ansic-posix.sh '#!/usr/bin/env bash' 'sed $'\''1a\\\n  return 0'\'' f.txt'
+mk2 guarded/11-sedcai-dq-custom-cmt.sh '#!/usr/bin/env bash' \
+  'sed "s/\\(\\/\\)/;c\\1/" f.txt' \
+  'sed -E \' \
+  '  -e "1c$(true)\foo" f.txt' \
+  'sed $'\''1a\\\nline1\\\n2c\\notacmd\n3d'\'' f.txt' \
+  'sed '\''\%foo;c\bar%d'\'' f.txt' \
+  'sed -e '\''# note; c\foo'\'' -e '\''s/a/b/'\'' f.txt'
+mk2 guarded/12-sedcai-exp-concat-safe.sh '#!/usr/bin/env bash' \
+  'echo ${prefix} sed '\''/x/c\foo'\''' \
+  'echo $(date +%s) sed '\''/x/c\foo'\''' \
+  'sed '\''1c\'\''$'\''\n'\''"$var" f.txt' \
+  'sed '\''s/a/b/'\'' dir/a\ file.txt' \
+  'echo env sed '\''/x/c\foo'\'''
 
 for pair in \
   "cpu-count-single-mechanism guarded/1-chain.sh" \
@@ -211,7 +320,13 @@ for pair in \
   "cpu-count-single-mechanism guarded/3-probe.sh" \
   "timeout-absent-on-macos guarded/4-timeout.sh" \
   "sed-in-place-gnu guarded/5-sedbak.sh" \
-  "sed-in-place-gnu guarded/6-sedshim.sh"
+  "sed-in-place-gnu guarded/6-sedshim.sh" \
+  "sed-cai-inline guarded/7-sedcai-posix.sh" \
+  "sed-cai-inline guarded/8-sedcai-after-sep.sh" \
+  "sed-cai-inline guarded/9-sedcai-in-sub.sh" \
+  "sed-cai-inline guarded/10-sedcai-ansic-posix.sh" \
+  "sed-cai-inline guarded/11-sedcai-dq-custom-cmt.sh" \
+  "sed-cai-inline guarded/12-sedcai-exp-concat-safe.sh"
 do
   set -- $pair
   not_flags "$1" "$G" && ok "B: guarded use NOT flagged — $1 in $2" || bad "B: FALSE POSITIVE — $1 flagged on the guarded form in $2"
@@ -1369,6 +1484,7 @@ mutants() {
     'bash4-append-amp|live/o-appendamp.sh|bash4-append-amp' \
     'bash4-wait-n|live/p-waitn.sh|bash4-wait-n' \
     'sed-in-place-bsd|live/q-sedbsd.sh|sed-in-place-bsd' \
+    'sed-cai-inline|live/s-sedcai.sh|sed-cai-inline' \
     'heredoc-unterminated|live/r-heredoc.sh|heredoc-unterminated'
 }
 
@@ -1398,6 +1514,7 @@ dispatch_line() {
     bash4-append-amp)           printf '%s\n' 'hit("bash4-append-amp"' ;;
     bash4-wait-n)               printf '%s\n' 'hit("bash4-wait-n"' ;;
     sed-in-place-bsd)           printf '%s\n' 'hit("sed-in-place-bsd"' ;;
+    sed-cai-inline)             printf '%s\n' 'hit("sed-cai-inline"' ;;
     heredoc-unterminated)       printf '%s\n' 'hit("heredoc-unterminated"' ;;
   esac
 }
@@ -1450,13 +1567,13 @@ notapplied="$(grep -c '^MUTANT-NOT-APPLIED' "$TMP/mutants.log")"
 invalid="$(grep -c '^MUTANT-INVALID' "$TMP/mutants.log")"
 [ "$VERBOSE" = 1 ] && cat "$TMP/mutants.log"
 # ⛔ THE DENOMINATOR IS THE NUMBER OF MUTANTS, NOT THE NUMBER OF RULES (review cycle-2 P2): the rule
-# table has 19 rules and this table now carries 18 mutants. The one rule without a mutant is
+# table has 20 rules and this table now carries 19 mutants. The one rule without a mutant is
 # `context-unbalanced`, whose dispatch is emitted from the END block and is covered by the C9 arm
 # instead. The old line said "15/15 … each rule is load-bearing", which claimed coverage the table
 # did not have — four rules (`bash4-wait-n`, `sed-in-place-bsd`, `heredoc-unterminated`, and the
 # `context-unbalanced` control) had no positive arm at all.
-[ "$killed" -ge 18 ] && ok "D: $killed/18 mutant dispatch(es) MUTANT-KILLED — each of those rules is load-bearing" \
-  || bad "D: only $killed/18 mutants killed — a rule is not load-bearing"
+[ "$killed" -ge 19 ] && ok "D: $killed/19 mutant dispatch(es) MUTANT-KILLED — each of those rules is load-bearing" \
+  || bad "D: only $killed/19 mutants killed — a rule is not load-bearing"
 [ "$survived" = 0 ] && ok "D: no MUTANT-SURVIVED" || bad "D: $survived MUTANT-SURVIVED (see --verbose)"
 [ "$notapplied" = 0 ] && ok "D: every mutant applied" || bad "D: $notapplied MUTANT-NOT-APPLIED (dispatch table drifted from the source)"
 [ "$invalid" = 0 ] && ok "D: no MUTANT-INVALID (every mutant ran and reported findings, not a crash)" || bad "D: $invalid MUTANT-INVALID (a crash masqueraded as a kill)"
