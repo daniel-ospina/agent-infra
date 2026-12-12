@@ -167,7 +167,9 @@ setup_fake_cell "vm-cell-1" "tortoise"
   export CAP_VM_MAP="pi-cell-1 10.238.144.3 vm-cell-1"
   export CAP_ELIGIBLE_CELLS="10.238.144.3 42 6500 cmux"
   export WT_REMOTE_DISPATCH_FN="crd_wt_spawn"
-  local_fb_deny() { return 1; }
+  local_fb_deny() {
+    return 1
+  }
   export WT_LOCAL_FALLBACK_OK_FN="local_fb_deny"
   printf '%s\n%s\n%s\n%s\n' "/Users/daniel/GitHub/tortoise" "premise-labs/tortoise" "42" "feat/safe-branch" > "$O1/state/argv-42"
 
@@ -184,26 +186,40 @@ ck "(R2.1) wt_spawn routes to eligible cloud cell when Mac fallback is denied (k
 
 # Remote fails (rc=2) + overloaded Mac (WT_LOCAL_FALLBACK_OK_FN returns 1) -> REFUSED rc 1, zero local spawn!
 LOCAL_HIT="$TMP/local-hit.flag"; rm -f "$LOCAL_HIT"
-_r2_over="$(
+(
   export O="$O1" WT_DIR="$O1/state" LOG="$O1/orch.log"
-  fake_rem_fail() { return 2; }
-  fake_local_overloaded() { return 1; }
-  wt_launcher() { printf 'hit\n' > "$LOCAL_HIT"; printf 'none'; }
+  fake_rem_fail() {
+    return 2
+  }
+  fake_local_overloaded() {
+    return 1
+  }
+  wt_launcher() {
+    printf 'hit\n' > "$LOCAL_HIT"
+    printf 'none'
+  }
   WT_REMOTE_DISPATCH_FN="fake_rem_fail" WT_LOCAL_FALLBACK_OK_FN="fake_local_overloaded" \
-    wt_spawn "fix-43" "/tmp" "echo hi" 2>&1
-)"; _r2_rc=$?
+    wt_spawn "fix-43" "/tmp" "echo hi"
+) > "$TMP/r2_over.out" 2>&1; _r2_rc=$?
+_r2_over="$(cat "$TMP/r2_over.out")"
 ck "(R2.2) wt_spawn REFUSES (rc=1) when remote returns 2 and Mac fallback is overloaded (never reaches local launcher)" \
    "$([ "$_r2_rc" -eq 1 ] && [ ! -f "$LOCAL_HIT" ] && qF 'REFUSED fix-43' "$_r2_over" && echo 0 || echo 1)"
 
 # Remote fails (rc=2) + WT_LOCAL_FALLBACK_OK_FN UNSET -> REFUSED rc 1 (fail-closed!)
 rm -f "$LOCAL_HIT"
-_r2_unset="$(
+(
   export O="$O1" WT_DIR="$O1/state" LOG="$O1/orch.log"
-  fake_rem_fail() { return 2; }
-  wt_launcher() { printf 'hit\n' > "$LOCAL_HIT"; printf 'none'; }
+  fake_rem_fail() {
+    return 2
+  }
+  wt_launcher() {
+    printf 'hit\n' > "$LOCAL_HIT"
+    printf 'none'
+  }
   WT_REMOTE_DISPATCH_FN="fake_rem_fail" WT_LOCAL_FALLBACK_OK_FN="" \
-    wt_spawn "fix-44" "/tmp" "echo hi" 2>&1
-)"; _r2_urc=$?
+    wt_spawn "fix-44" "/tmp" "echo hi"
+) > "$TMP/r2_unset.out" 2>&1; _r2_urc=$?
+_r2_unset="$(cat "$TMP/r2_unset.out")"
 ck "(R2.3) wt_spawn REFUSES (rc=1) when remote returns 2 and WT_LOCAL_FALLBACK_OK_FN is unset (fail-closed)" \
    "$([ "$_r2_urc" -eq 1 ] && [ ! -f "$LOCAL_HIT" ] && echo 0 || echo 1)"
 
@@ -219,9 +235,16 @@ ck "  …mutation control: without WT_LOCAL_FALLBACK_OK_FN guard, overloaded Mac
 rm -f "$LOCAL_HIT"
 (
   export O="$O1" WT_DIR="$O1/state" LOG="$O1/orch.log"
-  fake_rem_fail() { return 2; }
-  fake_local_idle() { return 0; }
-  wt_launcher() { printf 'hit\n' > "$LOCAL_HIT"; printf 'none'; }
+  fake_rem_fail() {
+    return 2
+  }
+  fake_local_idle() {
+    return 0
+  }
+  wt_launcher() {
+    printf 'hit\n' > "$LOCAL_HIT"
+    printf 'none'
+  }
   WT_REMOTE_DISPATCH_FN="fake_rem_fail" WT_LOCAL_FALLBACK_OK_FN="fake_local_idle" \
     wt_spawn "fix-45" "/tmp" "echo hi" >/dev/null 2>&1 || true
 )
@@ -535,8 +558,9 @@ DM_LOG="$TMP/dm-exec.log"; : > "$DM_LOG"
   export CRD_CMUX_EXEC="$FAKE_EXEC_DM" EXEC_LOG="$DM_LOG"
   export CRD_CELL_REPO_ROOT="$VIRT_ROOT" CRD_CELL_O="$VIRT_ROOT/orchestrator"
   export CAP_CELL_FIRST=1 CRD_ACTIVE=1
-  export CAP_VM_MAP="$(printf 'c-bad 10.0.0.1 vm-dm-bad\nc-ok 10.0.0.2 vm-dm-ok\n')"
-  export CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
+  CAP_VM_MAP="$(printf 'c-bad 10.0.0.1 vm-dm-bad\nc-ok 10.0.0.2 vm-dm-ok\n')"
+  CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
+  export CAP_VM_MAP CAP_ELIGIBLE_CELLS
   crd_dispatch_issues "/Users/d/tortoise" "org/tortoise" 101 102 103
 )
 rc_dm1=$?
@@ -567,9 +591,13 @@ EOF_DMR
     export CRD_CMUX_EXEC="$FAKE_EXEC_DM" EXEC_LOG="$DM_LOG2"
     export CRD_CELL_REPO_ROOT="$VIRT_ROOT" CRD_CELL_O="$VIRT_ROOT/orchestrator"
     export CAP_CELL_FIRST=1 CRD_ACTIVE=1
-    export CAP_VM_MAP="$(printf 'c1 10.0.0.1 vm-dm-rc%s\nc2 10.0.0.2 vm-dm-ok\n' "$_code")"
-    export CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
-    claim_issue_release_record() { printf '%s\n' "$3" >> "$REL_LOG"; return 0; }
+    CAP_VM_MAP="$(printf 'c1 10.0.0.1 vm-dm-rc%s\nc2 10.0.0.2 vm-dm-ok\n' "$_code")"
+    CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
+    export CAP_VM_MAP CAP_ELIGIBLE_CELLS
+    claim_issue_release_record() {
+      printf '%s\n' "$3" >> "$REL_LOG"
+      return 0
+    }
     crd_dispatch_issues "/Users/d/tortoise" "org/tortoise" 201 202
   )
   _got_rc=$?
@@ -595,9 +623,13 @@ for _mode in drop-mid-exec timeout-mid-exec; do
     export CRD_CMUX_EXEC="$FAKE_EXEC_DM" EXEC_LOG="$DM_LOG4"
     export CRD_CELL_REPO_ROOT="$VIRT_ROOT" CRD_CELL_O="$VIRT_ROOT/orchestrator"
     export CAP_CELL_FIRST=1 CRD_ACTIVE=1
-    export CAP_VM_MAP="$(printf 'c1 10.0.0.1 vm-dm-%s\nc2 10.0.0.2 vm-dm-ok\n' "$_mode")"
-    export CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
-    claim_issue_release_record() { printf '%s\n' "$3" >> "$REL_LOG"; return 0; }
+    CAP_VM_MAP="$(printf 'c1 10.0.0.1 vm-dm-%s\nc2 10.0.0.2 vm-dm-ok\n' "$_mode")"
+    CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
+    export CAP_VM_MAP CAP_ELIGIBLE_CELLS
+    claim_issue_release_record() {
+      printf '%s\n' "$3" >> "$REL_LOG"
+      return 0
+    }
     crd_dispatch_issues "/Users/d/tortoise" "org/tortoise" 301 302
   )
   _got_rc4=$?
@@ -620,9 +652,14 @@ REL_LOG="$TMP/rel-exhaust.log"; : > "$REL_LOG"
   export CAP_CELL_FIRST=1 CRD_ACTIVE=1
   export CAP_VM_MAP="c-bad 10.0.0.1 vm-dm-bad"
   export CAP_ELIGIBLE_CELLS="10.0.0.1 10 9000 cmux"
-  deny_fb() { return 1; }
+  deny_fb() {
+    return 1
+  }
   export CRD_ISSUE_LOCAL_FALLBACK_OK_FN="deny_fb"
-  claim_issue_release_record() { printf '%s\n' "$3" >> "$REL_LOG"; return 0; }
+  claim_issue_release_record() {
+    printf '%s\n' "$3" >> "$REL_LOG"
+    return 0
+  }
   crd_dispatch_issues "/Users/d/tortoise" "org/tortoise" 401
 )
 _rc_exh=$?
@@ -692,17 +729,26 @@ O5B="$TMP/mac5b"; mkdir -p "$O5B/state" "$O5B/logs"
 printf 'kind=remote-cell\nvm=vm-bat-a\nremote_name=fix-99\npr=99\nrole=fix\ncreated=1700000000\n' > "$O5B/state/worker-fix-99"
 printf 'old local log\n' > "$O5B/logs/fix-99.log"
 touch -t 202001010000 "$O5B/logs/fix-99.log"
-_mo_res="$(
+(
   O="$O5B" WT_DIR="$O5B/state" CYCLE_T0=1700000000 STALE_MIN=40
-  wt_table() { printf 'fix-99\talive\n'; }
-  worker_log_name() { printf '%s.log\n' "$1"; }
-  pr_in_set() { case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
-  is_limit() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+  wt_table() {
+    printf 'fix-99\talive\n'
+  }
+  worker_log_name() {
+    printf '%s.log\n' "$1"
+  }
+  pr_in_set() {
+    case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac
+  }
+  is_limit() {
+    case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac
+  }
   eval "$(awk '/^measure_ownership_sets\(\)/{f=1} f{print} f && /^}$/{exit}' "$LOOP")"
   eval "$(awk '/^_wedge_min\(\)/{f=1} f{print} f && /^}$/{exit}' "$LOOP")"
   measure_ownership_sets
   printf 'WORK=[%s] WED=[%s]\n' "$WORKING_PR_SET" "$WEDGED_SET"
-)"
+) > "$TMP/mo_res.out"
+_mo_res="$(cat "$TMP/mo_res.out")"
 ck "(R4.6) pre-existing stale local fix-99.log does NOT mark live remote-cell fix-99 WEDGED_SET (keeps 99 in WORKING_PR_SET)" \
    "$(qF 'WORK=[ 99 ]' "$_mo_res" && qF 'WED=[ ]' "$_mo_res" && echo 0 || echo 1)"
 
@@ -717,20 +763,30 @@ echo
 echo "── §6 R5: orch-loop.sh integration gates & #3446 ordering ──"
 
 _cs_line="$(grep -m1 '^can_spawn() {' "$LOOP")"
-_cs_over="$(
+(
   eval "$_cs_line"
-  mem_spawn_ok() { return 1; }
-  crd_has_eligible_cell() { return 0; }
+  mem_spawn_ok() {
+    return 1
+  }
+  crd_has_eligible_cell() {
+    return 0
+  }
   L=999; MAX_LOAD=40; LANES_UNKNOWN=1
   can_spawn && echo YES || echo NO
-)"
-_cs_none="$(
+) > "$TMP/cs_over.out"
+_cs_over="$(cat "$TMP/cs_over.out")"
+(
   eval "$_cs_line"
-  mem_spawn_ok() { return 1; }
-  crd_has_eligible_cell() { return 1; }
+  mem_spawn_ok() {
+    return 1
+  }
+  crd_has_eligible_cell() {
+    return 1
+  }
   L=999; MAX_LOAD=40; LANES_UNKNOWN=1
   can_spawn && echo YES || echo NO
-)"
+) > "$TMP/cs_none.out"
+_cs_none="$(cat "$TMP/cs_none.out")"
 ck "(R5.1) single-line can_spawn() admits when Mac overloaded + crd_has_eligible_cell=0, refuses when no eligible cell" \
    "$([ "$_cs_over" = "YES" ] && [ "$_cs_none" = "NO" ] && echo 0 || echo 1)"
 
@@ -757,18 +813,31 @@ ck "(R5.2) [gatevec] with CRD_ACTIVE=1 clears local load/lanes/swap/mem from GAT
    "$([ "$_gv_crd" = "WHY=[]" ] && qF 'fork_starved' "$_gv_fork" && echo 0 || echo 1)"
 
 # [cascade]: with CRD_ACTIVE=1 and local MAX_LANES=0, CASCADE_ROOM > 0 and CASCADE_ISSUE_SLOTS > 0!
-_cas_crd="$(
+(
   O="$TMP/cas-o"; mkdir -p "$O/state"; printf '101\n102\n' > "$O/candidates.txt"; : > "$O/state/last-open-prs"
   MAX_LANES=0; LANES=0; WORKERS=0; UPN=0; UPN_WORK=0; OPEN_N=0; SEL_TOTAL=0; BATCH=4; CRD_ACTIVE=1
-  mp_reason() { :; }
-  can_spawn() { return 0; }
-  is_num() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
-  is_limit() { is_num "${1:-}"; }
-  cascade_issue_slots() { echo $(( $1 - $2 )); }
-  cascade_level() { CASCADE_LEVEL=5; CASCADE_LEVEL_NAME=issues; }
+  mp_reason() {
+    :
+  }
+  can_spawn() {
+    return 0
+  }
+  is_num() {
+    case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac
+  }
+  is_limit() {
+    is_num "${1:-}"
+  }
+  cascade_issue_slots() {
+    echo $(( $1 - $2 ))
+  }
+  cascade_level() {
+    CASCADE_LEVEL=5; CASCADE_LEVEL_NAME=issues
+  }
   eval "$(awk '/# \[cascade:begin\]/{f=1; next} /# \[cascade:end\]/{exit} f{print}' "$LOOP")"
   printf 'SLOTS=%s ROOM=%s WAIT=%s\n' "$CASCADE_ISSUE_SLOTS" "$CASCADE_ROOM" "$CASCADE_WAIT"
-)"
+) > "$TMP/cas_crd.out"
+_cas_crd="$(cat "$TMP/cas_crd.out")"
 ck "(R5.3) [cascade] with CRD_ACTIVE=1 and local MAX_LANES=0 yields CASCADE_ROOM>0, CASCADE_ISSUE_SLOTS>0, CASCADE_WAIT=0 ($_cas_crd)" \
    "$(qF 'SLOTS=4' "$_cas_crd" && qF 'ROOM=4' "$_cas_crd" && qF 'WAIT=0' "$_cas_crd" && echo 0 || echo 1)"
 

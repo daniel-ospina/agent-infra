@@ -15,6 +15,10 @@ allowed-tools: read write edit bash grep find todo_write task
 
 Produces the Team Strategy artifact. Answers: how do we get there and sustain ourselves? Output is consumed by `define-product-strategy` — product strategy operates within team-level constraints. Also extracts a Team Roadmap from the strategy — a context-efficient summary of phases for the Coordinator. Strategy = epistemic (logic, reasoning). Roadmap = coordination document (just the phases, no arguments).
 
+## Public-Repo Output Guard
+
+Team strategy carries sustainability/runway math, phase sequencing, and resource trade-offs — that is **private**. Before writing any artifact, check repo visibility: `gh repo view --json isPrivate --jq .isPrivate` → `false` means PUBLIC, and if it cannot be established (`gh` missing or unauthenticated, no remote, the command errors) **treat the repo as PUBLIC** — unknown visibility is not permission. In a public repo, name the root once — `PL_ROOT="${PREMISE_LABS_PATH:-../premise-labs}"` — and write under `$PL_ROOT/product/strategy/<team>/<domain>/`, where `<team>` is the session's team slug and `<domain>` its S1 domain directory (the same two tokens the artifact paths already use). Resolve it absolutely, and test **that** resolution, never the bare variable: `[ -e "$PL_ROOT/.git" ]` (`-e`, not `-d` — a linked worktree's `.git` is a file); if it is absent, abort and ask the user to export `PREMISE_LABS_PATH` rather than letting a stray unversioned tree stand in for the private repo. Then **declare the resolved destination to the user** — never commit these artifacts to a public repo unless the doc is explicitly intended to be public, in which case it MUST carry `audience: public` YAML frontmatter (or an inline `# public-repo-ok: <reason>` marker where the repo's guard accepts one) and contain no moats, GTM attack plans, or internal margins — and a document also marked `audience: private` or `confidential: true` is never overridden the other way.
+
 ## Process
 
 ### 1. Read Team Vision
