@@ -371,7 +371,7 @@ LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
 #     owner-rule 20 (`keys.env:13`) — RAISING the ceiling, the exact inverse of this PR's title.
 # A ceiling can only be TIGHTENED by a caller. That satisfies both pinned arms (caller 0 + file 20 -> 0;
 # unstated + file 0 -> 0) AND the third, previously unpinned, direction (caller 40 + file 20 -> 20).
-# It also keeps every recorded precedence intact: `keys.env:11-13`'s owner rule still bounds the maximum,
+# It also keeps every recorded precedence intact: `keys.env:9-13`'s owner rule still bounds the maximum,
 # `lane-env.sh:39-40`'s "the file wins … an override belongs in the file" still decides HOW HIGH, and
 # `MAX_LOAD` stays OUT of the dispatch-owned set above for the same reason it always was — it is a box
 # policy, not a dispatch decision. `MAX_LOAD=0` keeps its documented meaning (`spawn-gate.sh:117`).
