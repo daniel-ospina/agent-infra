@@ -2452,6 +2452,87 @@ ck "the fork instrument is re-seeded HEALTHY after the fork-refusal rig (else th
 ck "lane.sh on a refused load exits 75, writes the prompt, and NEVER spawns (rc=$lrc)" $rc
 grep -q 'load gate refused' "$RO/logs/lane-9999.log"; rc=$?
 ck "lane.sh NAMES the load gate on a load refusal" $rc
+# ── THE CEILING'S PRECEDENCE BETWEEN THE CALLER AND THE BOX FILE (agent-infra#4505) ─────────────
+# ⛔ FOUR ARMS, AND THEY ARE THE ONLY PIN ON WHERE `MAX_LOAD` IS READ FROM. `lane.sh` dots the box's
+# credentials file, whose documented job is CREDENTIALS — and this box's real `keys.env` carries
+# `export MAX_LOAD=20`, so that file was silently deciding a CAPACITY gate. Measured on `b22cda4eb`:
+# `MAX_LOAD=0 … lane.sh …` reached `outcome=done rc=0` — a lane STARTED on a box whose caller had said
+# "spawn nothing". ⛔ A FIXTURE FILE, not the host's, and the seam is why that works: this suite pins
+# `ENV_FILE=/dev/null` at `:53-54`, so the arms ABOVE source nothing at all — they are neither
+# host-decided nor vacuous, and the `#3672` history for that is recorded at `:40-52`. These arms opt back
+# into the credentials path with their own fixture through the SAME seam, which `lane-env.sh:72`
+# (`${ENV_FILE:-${HOME}/keys.env}`) resolves first — so each arm's file is the only one read.
+# ⛔ FOUR DIRECTIONS, because the repair has to hold every way and each arm fails for its OWN defect:
+#   (a) the file may NOT raise a ceiling the caller STATED — file 20, caller 0 -> refuse 75;
+#   (b) an UNSTATED ceiling still comes FROM THE FILE — file 0, caller nothing -> refuse 75.
+#   (c) a caller value may TIGHTEN but never RAISE the file's ceiling — file 0, caller 40 -> refuse 75.
+#   (d) an UNREADABLE ceiling in the file ADMITS NOTHING — file `abc`, caller 999999999 -> refuse 75.
+# ⛔ (c) IS THE ARM THAT PINS "NEVER RAISE", and it is the direction the FIRST shape of this repair missed
+# entirely: `if [ -n "$LANE_LOAD_ARG" ]` treated a DERIVED/INHERITED value as a stated one, so a lane
+# spawned by `multi-repo-controller.sh` (which derives `MAX_LOAD:-40` at `:60` and exports it at `:145`)
+# wrote 40 over the box file's owner ceiling. The arm asserts the REFUSAL *and* the ceiling the gate
+# NAMED, so it discriminates at ANY host load: under `[ -n "$LANE_LOAD_ARG" ]` the resolved ceiling is 40,
+# so the lane either STARTS (load < 40 — no 75 at all) or refuses while REPORTING `max_load=40`
+# (load >= 40). Only the never-raise shape reports `max_load=0` in both cases.
+# ⛔ (d) IS THE ARM FOR THE FAIL-OPEN DIRECTION A REVIEW FOUND AT `ef46c9cf5` (measured, and the previous
+# shape of the restore failed it): with the restore written as `if ! is_limit "$MAX_LOAD" || caller <
+# file`, an unreadable file value handed the ceiling to the CALLER UNCLAMPED — `can_spawn` admitted and
+# `lane.sh` reached rc=74, where `main` refuses (`[ <load> -lt abc ]` is `integer expression expected`,
+# rc=2). The caller figure is 9 digits, the widest `is_limit` accepts, so the arm cannot be decided by a
+# parse bound; it asserts the REFUSAL *and* that the gate NAMED `max_load=0`, which is the only ceiling
+# a corrupt policy file can justify. Under the previous shape the lane STARTED (rc=74) and wrote NO
+# refusal line at all, so this arm discriminates on `rc` (plus the cause line below) — measured.
+# ⛔ (b) PINS THAT "UNSTATED" IS STILL ANSWERED BY THE FILE. ⛔ AND IT DOES **NOT** DISCRIMINATE A LATE
+# CAPTURE under the MINIMUM restore, which a review of `ef46c9cf5` measured and this comment states
+# rather than implies: a capture taken after `spawn-gate.sh:222` resolves `MAX_LOAD="${MAX_LOAD:-10 x
+# _NCPU}"` reads the DERIVED default (160 on the 16-core box this was written on) as though the caller
+# had stated it, and `min(160, 0)` is still 0 — so the arm is green either way, as it was on `main` and
+# on the previous head. The capture's POSITION is therefore kept for the MEANING it preserves ("did the
+# caller state one" is answered by the caller's environment, `orch-loop.sh:338`'s `_ORC_ENV_MAX_LOAD`
+# precedent), NOT because an arm here would redden if it moved — no arm can observe that difference, and
+# claiming one does would be the false-discrimination this suite refuses elsewhere. `0` is used rather
+# than a load figure so the predicate is false for ANY host load and no arm is decided by runner load.
+printf 'export MAX_LOAD=20\n' > "$RIG/keys-env-file-20"
+printf 'export MAX_LOAD=0\n'  > "$RIG/keys-env-file-0"
+: > "$PI_LOG"; : > "$RO/logs/lane-9998.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-20" MAX_LOAD=0 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    bash "$HERE/lane.sh" --key-gate-off 9998 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcf=$?
+grep -q 'max_load=0' "$RO/logs/lane-9998.log"; rcfn=$?
+{ [ "$lrcf" -eq 75 ] && [ ! -s "$PI_LOG" ] && [ "$rcfn" -eq 0 ]; }; rc=$?
+ck "the box file may NOT raise a ceiling the caller STATED (file MAX_LOAD=20, caller 0, rc=$lrcf, ceiling-named=$rcfn) — asserted on the NAMED ceiling too, so a host at load >= 20 cannot make this arm pass on the wrong shape" $rc
+: > "$PI_LOG"; : > "$RO/logs/lane-9997.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-0" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    env -u MAX_LOAD bash "$HERE/lane.sh" --key-gate-off 9997 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcu=$?
+{ [ "$lrcu" -eq 75 ] && [ ! -s "$PI_LOG" ]; }; rc=$?
+ck "an UNSTATED ceiling still comes FROM the box file (file MAX_LOAD=0, caller none, rc=$lrcu)" $rc
+: > "$PI_LOG"; : > "$RO/logs/lane-9996.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-0" MAX_LOAD=40 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    bash "$HERE/lane.sh" --key-gate-off 9996 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcr=$?
+grep -q 'max_load=0' "$RO/logs/lane-9996.log"; rcrl=$?
+{ [ "$lrcr" -eq 75 ] && [ ! -s "$PI_LOG" ] && [ "$rcrl" -eq 0 ]; }; rc=$?
+ck "a caller may TIGHTEN but never RAISE the box file's ceiling (file MAX_LOAD=0, caller 40, rc=$lrcr, ceiling-named=$rcrl) — an INHERITED/derived value is not a stated one" $rc
+printf 'export MAX_LOAD=abc\n' > "$RIG/keys-env-file-abc"
+: > "$PI_LOG"; : > "$RO/logs/lane-9995.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-abc" MAX_LOAD=999999999 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    bash "$HERE/lane.sh" --key-gate-off 9995 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrca=$?
+grep -q 'max_load=0' "$RO/logs/lane-9995.log"; rcra=$?
+grep -q 'admits nothing' "$RO/logs/lane-9995.log"; rcdn=$?
+{ [ "$lrca" -eq 75 ] && [ ! -s "$PI_LOG" ] && [ "$rcra" -eq 0 ] && [ "$rcdn" -eq 0 ]; }; rc=$?
+ck "an UNREADABLE ceiling in the box file ADMITS NOTHING (file MAX_LOAD=abc, caller 999999999, rc=$lrca, ceiling-named=$rcra, cause-named=$rcdn) — a corrupt policy file may not hand the gate to the caller, and the refusal says so rather than advising a wait that cannot clear it" $rc
+: > "$PI_LOG"; : > "$RO/logs/lane-9994.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-abc" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    env -u MAX_LOAD bash "$HERE/lane.sh" --key-gate-off 9994 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcn=$?
+grep -q 'max_load=0' "$RO/logs/lane-9994.log"; rcnl=$?
+grep -q 'admits nothing' "$RO/logs/lane-9994.log"; rcnd=$?
+{ [ "$lrcn" -eq 75 ] && [ ! -s "$PI_LOG" ] && [ "$rcnl" -eq 0 ] && [ "$rcnd" -eq 0 ]; }; rc=$?
+ck "  …and it is NOT TIED TO THE CALLER: file MAX_LOAD=abc with NO stated ceiling is still refused with the cause named (rc=$lrcn, ceiling-named=$rcnl, cause-named=$rcnd) — the rule is evaluated once, not only for a caller that stated a limit" $rc
+printf 'export MAX_LOAD=20\nreadonly MAX_LOAD\n' > "$RIG/keys-env-file-ro"
+: > "$PI_LOG"; : > "$RO/logs/lane-9993.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-ro" MAX_LOAD=0 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    bash "$HERE/lane.sh" --key-gate-off 9993 work daniel-ospina/agent-infra ) >"$RIG/ro-out" 2>&1; lrcro=$?
+grep -q 'readonly' "$RIG/ro-out"; rcrro=$?
+{ [ "$lrcro" -eq 78 ] && [ ! -s "$PI_LOG" ] && [ "$rcrro" -eq 0 ]; }; rc=$?
+ck "a READONLY ceiling cannot be tightened, and is REFUSED rather than silently keeping the box's value (file MAX_LOAD=20 readonly, caller 0, rc=$lrcro, names-readonly=$rcrro) — measured: in a SCRIPT FILE the assignment is a silent no-op, so this armed path is the only thing between that input and #4505" $rc
 # The DISK arm: 77 propagates out of lane.sh, and the refusal line NAMES the disk gate. lane.sh is
 # what opens a PR, so a lane refused here consumed nothing — but an operator told "load gate" would
 # re-dispatch into the same full filesystem for ever.
