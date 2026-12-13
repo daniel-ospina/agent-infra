@@ -190,6 +190,14 @@ elif [ "$rc" = "${AGENT_NOT_A_PR_REFUSED:-86}" ]; then
   echo "[adopt-fix $PR] fixer NOT started (NOT-A-PR) — $OR has no pull request numbered $PR: the PR read produced no resource for it AND the number's issue projection is an ISSUE (…/issues/$PR), not a pull request. This is a DISPATCH defect — an ISSUE number routed to the PR fixer, not a repair and not a property of this box, so nothing was consumed and no fixer ran. Re-dispatch with a real PR number (gh pr list --repo $OR --search ...), or route the number to the ISSUE path; see $O/logs/fix-$PR.log. A pure typo is deliberately NOT refused (an unreadable read is not an absence), so this arm never fires for one." >> "$O/logs/adopt-$PR.log"
 elif [ "$rc" = "${AGENT_NETWORK_REFUSED:-87}" ]; then
   echo "[adopt-fix $PR] fixer NOT started (NETWORK gate) — preflight proved unanimous deterministic DNS/TLS failure on this box (agent-infra#2833). Waiting will NOT clear a broken resolver: run 'bash scripts/lib/cell-dns-diag.sh' on this box, or dispatch the PR to a healthy peer. Nothing was consumed; see $O/logs/fix-$PR.log." >> "$O/logs/adopt-$PR.log"
+# ⛔ NO `pi` ON PATH (127) — THE SAME SILENCE, ONE MORE CODE (agent-infra#4416). `fix-one.sh` now names
+# this refusal, and without an arm here a manual `adopt-fix <PR>` would print NO line into the log this
+# script exists to fill (#1720) for a run that did nothing. It is a LITERAL, not a `*_REFUSED`
+# constant: 127 is the SHELL's exec status rather than a harness refusal, which is also why the census
+# that requires every `${AGENT_*_REFUSED:-…}` the fixer classifies to have a row here does not see it.
+# The remedy is neither a box repair nor a redeploy of the helper pair — it is the PATH.
+elif [ "$rc" = "127" ]; then
+  echo "[adopt-fix $PR] fixer NOT started (NO pi ON PATH, rc 127) — the exec itself failed, so no agent ran and nothing was pushed. This is a CONFIG break, not capacity and not a finding about this PR: fix PATH (or re-run the farm/install.sh) rather than waiting, then re-run. Nothing was consumed; see $O/logs/fix-$PR.log." >> "$O/logs/adopt-$PR.log"
 # ⛔ THE 79 DEFERRALS ARE NAMED IN THE LOG THE OPERATOR READS (#2333 cycle 6 review, P2).
 # `fix-one.sh` exits 0 for each of them ON PURPOSE — a deferral is not an error the controller should
 # retry, and the controller books the refund through the bail marker — so `adopt-fix <PR>` would return

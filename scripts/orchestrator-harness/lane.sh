@@ -1159,7 +1159,14 @@ lane_bound_killer() {
 # already-pushed branch read `delivered`. A read that cannot answer is left EMPTY, and the delivery read
 # treats an empty start as "cannot prove this run contributed nothing" rather than as a match.
 LANE_START_HEAD="$(git -C "${LANE_WT:-$PWD}" rev-parse HEAD 2>/dev/null || true)"
-BRIEF_GATE_CALLER=lane run_agent "${LANE_TIMEOUT:-$LANE_BACKSTOP_S}" "$O/logs/lane-$N.log" "$O/logs/prompt-$N.txt" "lane $N"
+# ⛔ ON ITS OWN LINE, NOT AN ENV PREFIX (#4350). `spawn-gate.test.sh` R10c resolves the launch as
+# `^run_agent ` and then reads the rc=127 arm and the `capacity_record` arm AFTER it; a
+# `VAR=x run_agent ...` prefix hides the launch from that pin, which reddened R10c on the merge even
+# though the tag itself is correct. `brief_gate_run` reads it as a shell variable
+# (`${BRIEF_GATE_CALLER:-spawn-gate}`) and hands it to the gate as a per-invocation assignment, so it
+# need not be exported — and must not be, since a child `pi` would inherit it.
+BRIEF_GATE_CALLER=lane
+run_agent "${LANE_TIMEOUT:-$LANE_BACKSTOP_S}" "$O/logs/lane-$N.log" "$O/logs/prompt-$N.txt" "lane $N"
 # Capture the status BEFORE anything else runs: `echo "… $?"` after another command reports that
 # command's status, not the agent's (the defect §7.4 records for retired/do-merge.sh).
 rc=$?
@@ -1348,6 +1355,18 @@ if [ "$AGENT_STARTED" = "0" ]; then
     echo "[lane $N] NOT started: THE BRIEF WAS REFUSED (brief gate, exit $rc) — no agent ran, nothing was consumed, and this is NOT a capacity refusal, so the issue is NOT yielded to a peer: re-author the brief (the [brief-gate] block above names every missing element and prints the canonical section), then re-dispatch." >> "$O/logs/lane-$N.log"
     echo "[lane $N] brief refused — see $O/logs/lane-$N.log; re-author and re-dispatch (not a capacity refusal)" >&2
     exit "$rc"
+  fi
+  # ⛔ NO `pi` ON PATH IS A CONFIG BREAK, NOT A CAPACITY REFUSAL (agent-infra#4416), and it is decided
+  # in the SAME position as the brief arm above and for the same reason: the `capacity_record` block
+  # below would fold it into `load` and publish "re-dispatch when 1-min load falls" for a box whose
+  # PATH has no `pi` at all — a remedy that cannot arrive, and one that yields the item to a peer that
+  # is identically broken if the break is fleet-wide (a half-run farm). It exits 127 (the shell's own
+  # exec status, deliberately a LITERAL — it is not a harness refusal and must not join the declared
+  # 70..89 registry) and calls NO `lane_standdown_write`: nothing about this box's capacity is known.
+  if [ "$rc" = "127" ]; then
+    echo "[lane $N] NOT started: NO pi ON PATH (rc 127) — the exec itself failed, so no agent ran and nothing was consumed. This is a CONFIG break, not capacity: no capacity record is written and the issue is NOT yielded to a peer, because a box that lost its PATH refuses identically. Fix PATH (or re-run the farm/install.sh) rather than waiting." >> "$O/logs/lane-$N.log"
+    echo "[lane $N] NOT started: no pi on PATH (rc 127) — config break, not capacity; see $O/logs/lane-$N.log" >&2
+    exit 127
   fi
   if [ -n "${capacity_record:-}" ]; then
     # ⛔ FORK IS CONSUMED, NOT BUCKETED AS LOAD (review P1, agent-infra#2293). `run_agent` returns

@@ -1689,27 +1689,38 @@ res="$( cd "$FIXREPO" && env -u AGENT_INFRA_PATH PATH="$TMP/bin:$PATH" O="$TMP/o
 [ "$rc" -ne 0 ]; ck $? "…and no agent ran on cannot-verify either"
 grep -q 'CANNOT VERIFY' "$TMP/nolib.log"; ck $? "…and the log says the gate could not find its own rules (not 'the brief is bad')"
 
-# ── merge-one.sh's OWN run_agent (the FIRST-REVIEW path for every own-lane PR). Extracted from the
-# shipped file exactly as selftest.sh extracts it, so the function under test is the shipped one.
-sed -n '/^run_agent() {/,/^}/p' "$HERE/merge-one.sh" > "$TMP/m1-runagent.sh"
-[ -s "$TMP/m1-runagent.sh" ]; ck $? "merge-one.sh's run_agent() was extracted from the shipped file"
-drive_m1() { # drive_m1 <brief-file>
+# ── merge-one.sh's reviewer path (#4416): merge-one.sh no longer carries a private `run_agent()` —
+# it sources `spawn-gate.sh` and runs its reviewer through the single gated `run_agent()` with
+# `KIND=reviewer` and `BRIEF_ROUND="$REVIEW_ROUND"`. Pin the port, then drive `spawn-gate.sh::run_agent()`
+# under `KIND=reviewer` including round-4+ `COMPARABLES:` forwarding via `BRIEF_ROUND`.
+grep -qE '^run_agent\(\)' "$HERE/merge-one.sh" && rc=1 || rc=0
+ck $? "merge-one.sh no longer defines a private run_agent() (#4416)"
+grep -qF '. "$SELF/spawn-gate.sh"' "$HERE/merge-one.sh"; ck $? "merge-one.sh sources spawn-gate.sh"
+grep -qF 'BRIEF_ROUND="$REVIEW_ROUND"' "$HERE/merge-one.sh"; ck $? "merge-one.sh exports/sets BRIEF_ROUND from REVIEW_ROUND before run_agent"
+drive_m1() { # drive_m1 <brief-file> [round]
   : > "$PI_LOG"
-  ( cd "$FIXREPO" && PATH="$TMP/bin:$PATH" PI_LOG="$PI_LOG" brief_gate_sh="$GATE" log="$TMP/m1.log" L="$TMP/m1" O="$TMP/o" \
-    bash -c '. "$1"; run_agent 1 "$2" "$3" >/dev/null 2>&1; printf "rc=%s started=%s" "$?" "$AGENT_STARTED"' \
-      _ "$TMP/m1-runagent.sh" "$TMP/m1.log" "$1" )
+  ( cd "$FIXREPO" && PATH="$TMP/bin:$PATH" O="$TMP/o" HOME="$TMP/fakehome" PI_LOG="$PI_LOG" \
+    KIND=reviewer BRIEF_ROUND="${2:-1}" LANE_PREFLIGHT=0 LANE_REGISTRY=0 \
+    MAX_LOAD=1000 MEM_MIN_AVAIL_MB=1 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+    bash -c '. "$1"; load1() { printf "1"; }; run_agent 1 "$2" "$3" "reviewer PR #1" >/dev/null 2>&1; printf "rc=%s started=%s" "$?" "$AGENT_STARTED"' \
+      _ "$HERE/spawn-gate.sh" "$TMP/m1.log" "$1" )
 }
-res="$(drive_m1 "$TMP/no-contradiction.txt")"
-[ "$res" = "rc=80 started=0" ]; ck $? "merge-one.sh's run_agent REFUSES an invalid reviewer brief: 80, started=0 ($res)"
+res="$(drive_m1 "$TMP/no-contradiction.txt" 1)"
+[ "$res" = "rc=80 started=0" ]; ck $? "spawn-gate.sh::run_agent (KIND=reviewer) REFUSES an invalid reviewer brief: 80, started=0 ($res)"
 [ -s "$PI_LOG" ]; rc=$?
 [ "$rc" -ne 0 ]; ck $? "…and the reviewer model was NOT invoked"
-# ⛔ THE POSITIVE CONTROL USES THE REVIEWER BRIEF, NOT `$CANON` (agent-infra#3442): merge-one.sh's
-# `run_agent` gates role `reviewer`, and since #3442 a reviewer brief must carry the mutation block.
-# Driving the LANE canonical brief here stopped being a control the moment the contract landed — it
-# now proves the gate fires, which the arm ABOVE already covers.
-res="$(drive_m1 "$REV_CANON")"
-[ "$res" = "rc=0 started=1" ]; ck $? "POSITIVE CONTROL: merge-one.sh's run_agent runs the reviewer for a valid brief ($res)"
+# ⛔ THE POSITIVE CONTROL USES THE REVIEWER BRIEF, NOT `$CANON` (agent-infra#3442): role `reviewer`
+# requires the mutation block. And round-4+ requires `COMPARABLES:` forwarded through `BRIEF_ROUND`.
+res="$(drive_m1 "$REV_CANON" 1)"
+[ "$res" = "rc=0 started=1" ]; ck $? "POSITIVE CONTROL: spawn-gate.sh::run_agent (KIND=reviewer, BRIEF_ROUND=1) runs for a valid brief ($res)"
 grep -q 'PI_RAN' "$PI_LOG"; ck $? "…and the stub pi really ran there too"
+res="$(drive_m1 "$TMP/rev-vendor.txt" 4)"
+[ "$res" = "rc=80 started=0" ]; ck $? "spawn-gate.sh::run_agent forwards BRIEF_ROUND=4 to brief-gate.sh and REFUSES a brief missing COMPARABLES: ($res)"
+[ -s "$PI_LOG" ]; rc=$?
+[ "$rc" -ne 0 ]; ck $? "…and no reviewer ran when BRIEF_ROUND=4 refused the brief"
+res="$(drive_m1 "$TMP/rev-cmp.txt" 4)"
+[ "$res" = "rc=0 started=1" ]; ck $? "POSITIVE CONTROL: BRIEF_ROUND=4 ADMITS a reviewer brief carrying COMPARABLES: ($res)"
+grep -q 'PI_RAN' "$PI_LOG"; ck $? "…and the stub pi ran for the valid round-4 brief"
 
 # ── nonblocking-dispatch.sh: the AUTHORED-brief path (pr-doctor + a human). The refusal must be in
 # the FOREGROUND — the worker is backgrounded with `exec >/dev/null 2>&1`, so a refusal raised inside
