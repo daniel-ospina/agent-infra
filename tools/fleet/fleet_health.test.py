@@ -21,9 +21,11 @@ Restored by #1862 and pinned by this suite:
     python3 tools/fleet/fleet_health.test.py
     python3 tools/fleet/fleet_health.test.py --red-control
 
-RED CONTROL — eight mutations of the shipped module, each written to a TEMP copy and re-imported
-(a mutation the suite does not catch is reported as a suite FAILURE). The first one is the
-pre-fix state of the lane census, so that leg is proved non-vacuous against it:
+RED CONTROL — the entries in `MUTATIONS` below, each written to a TEMP copy and re-imported (a mutation
+the suite does not catch is reported as a suite FAILURE). ⛔ THE LIST IS THE SOURCE, NOT THIS MAP: the
+count here had already drifted (it said "eight" plus "its two" while the ledger held 13), so nothing
+below carries a number any more. The first entry is the pre-fix state of the lane census, so that leg is
+proved non-vacuous against it:
 
   * neuter the lane-census reconciliation      -> 5 paired CENSUS reds (the fifth is the
                                                  exit-code check), plus collateral reds in the
@@ -46,7 +48,7 @@ pre-fix state of the lane census, so that leg is proved non-vacuous against it:
   * drop the label from REQUIRED_LABELS         -> REQUIRED red + ABSENT red
   * flatten orphan exit 4 to benign ("ok")      -> DRIFT red + MEANING-IV red
 
-#3372 added a leg of its own (`leg_lane_container_reap`), so the control carries its two mutations:
+#3372 added a leg of its own (`leg_lane_container_reap`), so the control carries its mutations:
 
   * count a LIVE worktree's container as orphaned -> 2 CONTAINER-REAP reds (the exclusion that keeps a
                                                  healthy box quiet)
@@ -1424,6 +1426,23 @@ def leg_lane_container_reap(mod):
                                                 launch_table=launchctl_table([("0", LC_LABEL)])))
         check(not alarms,
               "CONTAINER-REAP: a hand-run dry-run record beside an ARMED unit is NOT an alarm — %r"
+              % (alarms,))
+        # ⛔ AND THE LAUNCHD ARMED BRANCH KEEPS ITS OWN ROW (fresh-review F1, P2). Moving the armed fixture
+        # to a `.service` left `_lane_container_artifact_armed()`'s `<string>--apply</string>` reader with
+        # NO row that can fail — so an edit that stopped matching the plist would go green here, in the
+        # red control and in CI, and every ARMED macOS box would then alarm "the INSTALLED unit is
+        # DISARMED … the schedule will reap nothing" once per hour while it is reaping, which
+        # `install-lane-container-reap-timer.sh --status` turns into a cell refusal. Same shape as the
+        # systemd row above, on the other reader; the fixture is under `tmp`, so it stays host-independent.
+        armed_plist = os.path.join(tmp, "armed-unit.plist")
+        with open(armed_plist, "w", encoding="utf-8") as fh:
+            fh.write("<array><string>--apply</string></array>")
+        os.environ["LANE_CONTAINER_UNITS"] = armed_plist
+        write_record(mode="dry-run", repo=live_wt)
+        text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
+                                                launch_table=launchctl_table([("0", LC_LABEL)])))
+        check(not alarms,
+              "CONTAINER-REAP: an ARMED launchd plist beside a dry-run record is NOT an alarm — %r"
               % (alarms,))
         # ... and the launchd half, on a DISARMED artifact
         os.environ["LANE_CONTAINER_UNITS"] = disarmed_unit
