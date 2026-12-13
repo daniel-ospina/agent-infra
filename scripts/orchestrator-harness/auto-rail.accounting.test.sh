@@ -319,10 +319,25 @@ batch_guard_call=$(sed -n 's/^[[:space:]]*rail_already_running \(.*\); _brail_rc
 # still asserted EXACTLY, in either of the two orders bash evaluates identically (both spellings send stdout to
 # `$_cand` and stderr to `$LOG`; left-to-right redirection order is not what this arm protects). A future
 # argument does not red the fleet; a future unredirected heredoc still does.
+# ⛔ AN EMPTY CAPTURE HAS TWO CAUSES AND THIS ARM MUST SAY WHICH ONE IT SEES (review F2, measured). With a
+# tolerant matcher, `''` means EITHER the invocation moved (arguably, one that no longer carries
+# `"$repo" "$RED_CAP"`, or that no longer opens a `<<'PY'` heredoc) OR the invocation is exactly where it was
+# and its REDIRECTIONS were deleted — and the second is the defect this arm exists for. Reporting the first
+# for the second sends the next maintainer to re-point a matcher for a fault that lives in `auto-rail.sh`,
+# which is the same wrong-fact mis-report #4494 was opened about. So the presence of the invocation is
+# measured SEPARATELY and the message branches on it: `search_call_n > 0` with an empty capture is a
+# redirection defect, never a matcher defect. ⛔ AND NO MESSAGE HERE TELLS A READER TO EDIT THIS TEST — the
+# one sentence capable of talking someone into weakening the pin is the one that must not exist.
+search_call_n=$(grep -c 'python3 - "\$repo" "\$RED_CAP"' "$SUT" 2>/dev/null || true)
 search_redirect=$(sed -n 's/^[[:space:]]*python3 - "\$repo" "\$RED_CAP".*<<.PY. \(.*\)$/\1/p' "$SUT")
 case "$search_redirect" in
   '2>> "$LOG" > "$_cand"' | '> "$_cand" 2>> "$LOG"') ;;
-  '') bad "the candidate search's invocation is not findable at all in $SUT — this arm greps for 'python3 - \"\$repo\" \"\$RED_CAP\"' followed by a heredoc opener; the INVOCATION moved (got ''), so the redirection cannot be checked. Update this matcher, do not delete the arm: an unredirected candidate search lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect" ;;
+  '')
+    if [ "${search_call_n:-0}" -gt 0 ]; then
+      bad "the candidate search's invocation IS present in $SUT ($search_call_n line(s) carry 'python3 - \"\$repo\" \"\$RED_CAP\"') but its REDIRECTIONS are not on it — this is the defect this arm exists for, not a matcher problem: unredirected, the search's stderr lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect"
+    else
+      bad "the candidate search's invocation is not findable at all in $SUT — no line carries 'python3 - \"\$repo\" \"\$RED_CAP\"', so the redirection cannot be checked. The INVOCATION moved; re-point this matcher. ⛔ Do NOT delete the arm to make it green: the invariant it protects is real, and a deleted arm cannot tell you when it breaks again"
+    fi ;;
   *) bad "the candidate search's stderr must go to \$LOG, not to the script's inherited stderr (got '$search_redirect') — unredirected it lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect" ;;
 esac
 # ⛔ THE STARTUP LINE MUST NAME THE POPULATION IT RESOLVED (P2, text — and declared as text, for the same
