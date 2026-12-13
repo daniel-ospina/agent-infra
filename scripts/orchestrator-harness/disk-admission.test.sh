@@ -1320,7 +1320,7 @@ provision_drives_seam() { # <file> -> 0 when a NON-COMMENT command references th
   # (`WTL=` / `_WTLIB=`) and the invocation is either sourced or shell-prefixed. The same applies to an
   # invocation whose shell is itself behind an option this walk does not read (`sudo -E bash "$X"`).
   awk '
-    function d1code(line,   i, n, ch, qc, keep, out, tok, prev, q1, q2, shellw, keyw, spawnw, cmd, cmdset, wlast, redirt, opens_assign, j) {
+    function d1code(line, lineno,   i, n, ch, qc, keep, out, tok, prev, q1, q2, shellw, keyw, spawnw, cmd, cmdset, wlast, redirt, opens_assign, j) {
       q1 = sprintf("%c", 39); q2 = "\""
       # a word that EXECUTES another command — its quoted argument is CODE
       shellw = "^(bash|sh|source|dash|zsh|ksh|\\.)$"
@@ -1347,7 +1347,7 @@ provision_drives_seam() { # <file> -> 0 when a NON-COMMENT command references th
         # a fixture extracted from this very predicate), which is the fail-open this file refuses. So a
         # substitution marker exits the data span and the line is scanned normally — scanning more, never
         # less. Order does not matter: the marker is checked on entry (below) and on every continuation.
-        if (line ~ /\$\(|`/) { dataq = "" }
+        if (line ~ /\$\(|`/) { dataq = ""; span_at = 0 }
         else {
         # inside a data span carried from a previous line: drop up to its closing quote, then resume.
         j = 0
@@ -1356,8 +1356,17 @@ provision_drives_seam() { # <file> -> 0 when a NON-COMMENT command references th
           if (dataq == q2 && ch == "\\" && i < n) { i++; continue }
           if (ch == dataq) { j = i; break }
         }
-        if (j == 0) return ""
-        dataq = ""; i = j + 1
+        # ⛔ A SPAN THAT CLOSES IS FINE; ONE THAT DOES NOT MUST NOT BLIND ANYTHING (#4476 review round 2,
+        # P1 — MEASURED). `if (j == 0) return ""` dropped the line and KEPT `dataq`, so from an unclosed
+        # assignment quote onward the whole file read as data and D1 (and D2) went blind. Two measured
+        # shapes: the closing quote lands on a `#`-leading line (the caller skipped it, so the span never
+        # cleared — `OUT="first` / `#closes here"` / `wt_provision …`), and the span never closes at all
+        # (a fragment written through a heredoc). Both are rc=1 on that head and rc=0 on origin/main.
+        # The polarity is the same one the heredoc rule of this file uses: an opener whose delimiter is never found skips
+        # NOTHING. Pass 1 recorded whether each span closes; pass 2 only enters a span that does.
+        if (j == 0) { return "" }
+        if (span_at) span_ok[span_at] = 1
+        dataq = ""; span_at = 0; i = j + 1
         }
       }
       for (; i <= n; i++) {
@@ -1395,13 +1404,32 @@ provision_drives_seam() { # <file> -> 0 when a NON-COMMENT command references th
         out = out ch
       }
       # an assignment RHS still open at end-of-line starts a DATA span for the following lines — unless
-      # the span already opened a command substitution on this line, whose interior is executed CODE.
-      if (qc != "" && opens_assign && out !~ /\$\(|`/) dataq = qc
+      # the span already opened a command substitution on this line, whose interior is executed CODE, or
+      # the line ends in a `\` continuation, which can COMPLETE that marker on the next line
+      # (`OUT="$\` + newline + `(wt_provision …)`: bash removes the backslash-newline BEFORE it recognises
+      # the substitution, so a line-local marker test cannot see it — measured rc=1 vs origin/main rc=0).
+      # In pass 2 the span ALSO has to be one pass 1 proved closes (span_ok).
+      if (qc != "" && opens_assign && out !~ /\$\(|`/ && out !~ /\\[ \t]*$/ && (pass == 1 || span_ok[lineno] == 1)) { dataq = qc; span_at = lineno }
       return out
     }
-    /^[ \t]*#/ { next }
-    { code = code d1code($0) "\n" }
-    END { exit(code ~ /(^|[^A-Za-z0-9._-])(wt-lifecycle\.sh|wt_provision)/ ? 0 : 1) }' "$1"
+    # ⛔ EVERY LINE IS BUFFERED, INCLUDING `#`-LEADING ONES (#4476 review round 2, P1 — MEASURED).
+    # A `#` line INSIDE an open data span is not a comment: it is string content that may carry the
+    # span CLOSING quote (`OUT="first` / `#closes here"` / `wt_provision …`). Skipping it here made the
+    # span close on the NEXT real line instead, which ate that line prefix and hid a real driver.
+    # The per-pass loops below still skip comments, but only when no span is open.
+    { buf[NR] = $0 }
+    # ⛔ TWO PASSES (#4476 review round 2, P1 — MEASURED). Pass 1 discovers which assignment-RHS spans
+    # actually CLOSE; pass 2 scans, entering only those. Without the bound, one unclosed quote silences
+    # the rest of the file — the fail-open this predicate exists to prevent. Cost is a buffered file and
+    # one extra lexical walk: this population is 238 files, all read anyway by D2.
+    END {
+      n = NR
+      pass = 1; dataq = ""; span_at = 0
+      for (i = 1; i <= n; i++) { if (buf[i] ~ /^[ \t]*#/ && dataq == "") continue; d1code(buf[i], i) }
+      pass = 2; dataq = ""; span_at = 0
+      for (i = 1; i <= n; i++) { if (buf[i] ~ /^[ \t]*#/ && dataq == "") continue; code = code d1code(buf[i], i) "\n" }
+      exit(code ~ /(^|[^A-Za-z0-9._-])(wt-lifecycle\.sh|wt_provision)/ ? 0 : 1)
+    }' "$1"
 }
 provision_invokes_caller() { # <file> -> 0 when a NON-COMMENT command runs a shipped caller (D2)
   [ -f "$1" ] || return 1
@@ -1643,11 +1671,15 @@ esac
 # caught by D2 (`provision_invokes_caller`'s same-line shell scan), so the row was measuring that
 # independent predicate rather than this boundary — a real defect in the row, reported as P2 by a
 # fresh reviewer. The fix is to give the row a driver D2 CANNOT see: a CODE span carried across lines
-# (`bash "arg \\` … `wt-lifecycle.sh"`). Measured on this fixture:
-#   mutant `dataq = ""; i = j + 1` -> `i = j + 1`   => 128 passed, 1 failed  (this row reds)
-#   real code                                      => 129 passed, 0 failed
+# (`bash "arg \\` … `wt-lifecycle.sh"`). Measured on this fixture, mutant vs shipped:
+#   mutant `dataq = ""; i = j + 1` -> `i = j + 1`   => 128 passed, 1 failed, and the ONE red is THIS
+#     row (`data-assign-real`, message "the data-span skip swallowed the rest of the file …")
+#   shipped                                        => 129 passed, 0 failed
 # So the boundary is reachable rather than dead weight (agent-infra#3442 rule 3: "make it reachable or
 # delete it"), and the DATA row below still catches the machinery being removed.
+# ⚠️ The code-span row (`code-span-multiline`) is NOT the one that reds under that mutant — it never sets
+# `opens_assign`, so `dataq` is never set and the mutant cannot reach it; a reviewer checking #3442 by
+# that command would see the wrong row red (round-2 P2).
 printf 'LIST="\nuv-env.sh wt-lifecycle.sh\n"\necho "$/LIST"\n' > "$T/drv/data-assign.test.sh"
 printf 'LIST="\nuv-env.sh wt-lifecycle.sh\n"\nbash "arg \\\nwt-lifecycle.sh"\n' > "$T/drv/data-assign-real.test.sh"
 printf 'bash "arg \\\nwt-lifecycle.sh"\n' > "$T/drv/code-span-multiline.test.sh"
@@ -1656,6 +1688,14 @@ printf 'bash "arg \\\nwt-lifecycle.sh"\n' > "$T/drv/code-span-multiline.test.sh"
 # 0 on this exact fixture).
 printf 'OUT="$(\n  wt_provision "$HERE/../repo" --plan\n)"\n' > "$T/drv/data-assign-cmdsub.test.sh"
 printf 'OUT="`\nwt_provision "$HERE/../repo"\n`"\n' > "$T/drv/data-assign-backtick.test.sh"
+# ⛔ THE OTHER TWO OVER-CONSUMPTION SHAPES ROUND 2 MEASURED (#4476 review, P1 — each rc=1 here,
+# rc=0 on origin/main before the fix): the span CLOSES on a `#`-leading line (skipped by the cycle that
+# was only walking code lines), the span NEVER closes, and `$` + backslash-newline + `(` completes a
+# substitution the line-local marker test cannot see. A rule that blinds the walk is a fail-open, so
+# each must stay a driver.
+printf 'OUT="first\n#closes here"\nwt_provision "$HERE/../repo" --plan\n' > "$T/drv/data-assign-comment-close.test.sh"
+printf 'OUT="never closes\nX\nwt_provision $HERE/repo --plan\n' > "$T/drv/data-assign-never-closes.test.sh"
+printf 'OUT="$\\\n(wt_provision "$HERE/../repo" --plan)"\n' > "$T/drv/data-assign-continued.test.sh"
 if [ -z "$(provision_neutralisation_offenders "$T/drv/data-assign.test.sh")" ]; then
   ok "J) …a NAME LIST in a multi-line quoted ASSIGNMENT is DATA, not an executed seam (#4476: test-setup-no-nesting.sh:708)"
 else
@@ -1669,10 +1709,10 @@ case "$(provision_neutralisation_offenders "$T/drv/code-span-multiline.test.sh")
   ?*) ok "J) POSITIVE CONTROL: an unterminated CODE span (bash \"arg …) is NOT treated as data — a seam on its continuation line is still flagged" ;;
   *) bad "J) POSITIVE CONTROL FAILED: a code span open at end-of-line was treated as data and hid a real driver — the data-span rule must enter ONLY on an assignment RHS" ;;
 esac
-for _fx in data-assign-cmdsub data-assign-backtick; do
+for _fx in data-assign-cmdsub data-assign-backtick data-assign-comment-close data-assign-never-closes data-assign-continued; do
   case "$(provision_neutralisation_offenders "$T/drv/$_fx.test.sh")" in
-    ?*) ok "J) POSITIVE CONTROL: a COMMAND SUBSTITUTION inside a multi-line assignment ('$_fx') IS a driver — its interior runs at assignment time" ;;
-    *) bad "J) POSITIVE CONTROL FAILED: a command substitution inside an assignment was swallowed as data ('$_fx') — the data-span rule made BOTH predicates blind to a real driver (fail-open)" ;;
+    ?*) ok "J) POSITIVE CONTROL: '$_fx' still drives the seam — an over-consuming data span must not swallow a real driver" ;;
+    *) bad "J) POSITIVE CONTROL FAILED: '$_fx' was swallowed as data — the data-span rule made BOTH predicates blind to a real driver (fail-open)" ;;
   esac
 done
 # ── #3955 review Findings 2-3: the SEAM-REFERENCE shapes that were INVISIBLE. An unseen driver is
