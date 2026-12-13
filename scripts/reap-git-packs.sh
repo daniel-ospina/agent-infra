@@ -131,6 +131,9 @@
 #   REAP_GP_DRY_RUN               0 supplies the default mode only (an explicit flag always wins)
 #   REAP_GP_PS_BIN                the process-census binary (default `ps`) — a test seam
 #   REAP_GP_DF_BIN                the free-space binary (default `df`) — a test seam
+#   REAP_GP_DU_BIN                the pack-size binary (default `du`) — a test seam; the arm it
+#                                 exists for is "a `du` that exits non-zero must NOT publish
+#                                 pack_mb=0 and read as under-threshold"
 #   REAP_GP_TIMEOUT_SECONDS       bound on the probe subprocesses (`ps`, `df`, `du`, `find`)
 #                                 (default 120)
 #   BOUNDED_LIB                   the bounded-execution helper (default: lib/bounded.sh beside this
@@ -170,6 +173,7 @@ REAP_GP_STATE_DIR="${REAP_GP_STATE_DIR:-${HOME:-/tmp}/.pi/agent/state}"
 REAP_GP_LOG="${REAP_GP_LOG:-$REAP_GP_STATE_DIR/reap-git-packs.log}"
 REAP_GP_PS_BIN="${REAP_GP_PS_BIN:-ps}"
 REAP_GP_DF_BIN="${REAP_GP_DF_BIN:-df}"
+REAP_GP_DU_BIN="${REAP_GP_DU_BIN:-du}"
 PROBE_TIMEOUT="$REAP_GP_TIMEOUT_SECONDS"
 DRY_RUN="${REAP_GP_DRY_RUN:-1}"
 
@@ -474,9 +478,11 @@ census_read() {
 free_kb() { # <path> — filesystem free KiB, or empty when df cannot answer (never read as "enough")
     tb_timeout "$PROBE_TIMEOUT" "$REAP_GP_DF_BIN" -Pk "$1" 2>/dev/null | awk 'NR==2 && $4 ~ /^[0-9]+$/ {print $4}'
 }
-pack_dir_mb() { # <path> — MiB, or empty when du cannot answer
+pack_dir_mb() { # <path> — MiB, or EMPTY when du cannot answer
+    # ⛔ EMPTY IS NOT ZERO, and the caller is what makes that true: `''` here means the probe
+    # could not answer, so `pack_repo` must fail closed on it rather than coerce it to `0`.
     local kb
-    kb="$(tb_timeout "$PROBE_TIMEOUT" du -sk "$1" 2>/dev/null)" || return 0
+    kb="$(tb_timeout "$PROBE_TIMEOUT" "$REAP_GP_DU_BIN" -sk "$1" 2>/dev/null)" || return 0
     kb="${kb%%[[:space:]]*}"
     case "$kb" in ''|*[!0-9]*) return 0 ;; esac
     printf '%s' "$(( kb / 1024 ))"
@@ -580,19 +586,50 @@ process_repo() {
     log_line "REPO $repo common=$canon mode=$(mode_text)"
 
     # ── measure first, so the census's deferral can be CONDITIONAL on there being work ──────────
+    # ⛔ A PROBE THAT COULD NOT ANSWER IS NOT A ZERO (#4471 review, P2). `find`/`du` producing
+    # nothing is not the measurement "this pack dir is small" — it is the ABSENCE of one. Published
+    # as `packs=0 pack_mb=0` it printed `KEEP reason=under-threshold`, exited 0, and every reader of
+    # the SUMMARY (the record, the supervisor, fleet-health's `verdict_git_pack`) read `ok` — for a
+    # pack dir over the threshold that this class exists to reclaim. That is a false PASS inside the
+    # class that exists to remove false passes, and it contradicts this file's own neighbours, which
+    # already refuse on an unreadable probe (`free_kb` is "never read as enough" and its caller
+    # refuses; `census_read` refuses `reason=census-unreadable`).
+    # ⛔ A pack dir that does NOT EXIST is still a REAL zero — a repo that never packed. The `-d`
+    # guard is what separates "no packs" from "could not look", so such a repo cannot red the class.
+    probe_unreadable=""
     pack_count=0
+    pack_mb=0
     if [ -d "$canon/objects/pack" ]; then
         # ⛔ `packs_raw`, NOT `line`: `line` is the `while IFS= read -r` cursor below, and reusing ONE
         # name for "a count captured from a listing" and "the current candidate path" also made this
         # file read as the #2096 pre-existing-as-evidence shape (the dry-run `WOULD-REMOVE-TMP` row
         # expands `$line`, which a listing-count capture had registered). Different things, different
         # names — the shadowing was the defect, not the verdict line.
-        packs_raw="$(tb_timeout "$PROBE_TIMEOUT" find "$canon/objects/pack" -maxdepth 1 -type f -name '*.pack' 2>/dev/null | wc -l)"
-        packs_raw="${packs_raw##*[[:space:]]}"
-        case "$packs_raw" in ''|*[!0-9]*) pack_count=0 ;; *) pack_count="$packs_raw" ;; esac
+        # ⛔ THE LISTING IS CAPTURED WITHOUT A PIPE so its exit status is readable: `find … | wc -l`
+        # reported a KILLED or failed `find` as the confident count `0` (a `wc` always answers).
+        packs_rc=0
+        packs_raw="$(tb_timeout "$PROBE_TIMEOUT" find "$canon/objects/pack" -maxdepth 1 -type f -name '*.pack' 2>/dev/null)" || packs_rc=$?
+        if [ "$packs_rc" -ne 0 ]; then
+            probe_unreadable="$probe_unreadable pack-count"
+        else
+            case "$packs_raw" in
+                '') pack_count=0 ;;
+                *)  pack_count="$(printf '%s\n' "$packs_raw" | awk 'END { print NR }')" ;;
+            esac
+            case "$pack_count" in ''|*[!0-9]*) pack_count=0; probe_unreadable="$probe_unreadable pack-count" ;; esac
+        fi
+        pack_mb="$(pack_dir_mb "$canon/objects/pack")"
+        case "${pack_mb:-}" in ''|*[!0-9]*) pack_mb=0; probe_unreadable="$probe_unreadable pack-size" ;; esac
     fi
-    pack_mb="$(pack_dir_mb "$canon/objects/pack")"
-    case "${pack_mb:-}" in ''|*[!0-9]*) pack_mb=0 ;; esac
+    # ⛔ NOTHING IS REMOVED OR REPACKED ON AN UNKNOWN MEASUREMENT, and the KEEP line never prints an
+    # unmeasured number as if it were one. Fail-closed BEFORE the under-threshold early return, which
+    # is the line the false PASS came from.
+    if [ -n "$probe_unreadable" ]; then
+        log_line "disk-reaper: ⛔ class=git-pack FAIL-CLOSED — the pack measurement for $repo could not be read (probe(s):$probe_unreadable), so its pack size and count are UNKNOWN rather than small; nothing was removed or repacked, and this pass claims nothing about it"
+        log "FAIL-CLOSED reason=probe-unreadable repo=$repo probes=${probe_unreadable# }"
+        FAIL_CLOSED=1
+        return 1
+    fi
     if [ "$pack_count" -ge "$max_packs" ] || [ "$pack_mb" -ge "$max_pack_mb" ]; then over=1; fi
 
     # Aged scratch: enumerated into a variable, and the COUNT is what licenses any deletion.

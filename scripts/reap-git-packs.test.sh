@@ -573,7 +573,7 @@ case_f() { # <script>
 # CASE G — the headroom gate (and its unmeasurable arm).
 # ═════════════════════════════════════════════════════════════════════════════════════════════════
 case_g() { # <script>
-    local script="$1" d="$T/g" st="$T/g-state" df tamper
+    local script="$1" d="$T/g" st="$T/g-state" df tamper du_broken
     mk_repo "$d" 4 || { case_check 1 "fixture: repo could not be created"; return 1; }
     df="$T/df-low"; write_df "$df" 1024          # 1 MiB free, below the 4096 MiB floor
     local before
@@ -596,6 +596,20 @@ case_g() { # <script>
            bash "$script" --repo "$T/g2" --apply 2>/dev/null)" || ERC=$?
     case_check "$([ "$ERC" = 3 ] && echo 0 || echo 1)" "an UNREADABLE df also refuses the repack (exit 3, got rc=$ERC)"
     case_check "$([ "$(pack_count "$T/g2")" = 4 ] && echo 0 || echo 1)" "…and nothing was rewritten"
+
+    # ⛔ AN UNREADABLE `du` MUST NOT PUBLISH `pack_mb=0` (#4471 review P2). A pack dir that could not be
+    # measured used to print `KEEP reason=under-threshold packs=0 pack_mb=0`, exit 0, and read as
+    # `verdict_git_pack=ok` in the record, the supervisor and fleet-health — the exact false PASS this
+    # class exists to remove. The measurement is now UNKNOWN, so the repo is refused and named.
+    mk_repo "$T/g3" 4
+    du_broken="$T/du-broken"; printf '#!/bin/sh\nexit 1\n' >"$du_broken"; chmod +x "$du_broken"
+    ERC=0
+    OUT="$(REAP_GP_MAX_PACKS=2 REAP_GP_MAX_PACK_MB=999999 REAP_GP_DU_BIN="$du_broken" \
+           REAP_GP_STATE_DIR="$st" REAP_GP_LOG="$st/log" \
+           bash "$script" --repo "$T/g3" --dry-run 2>/dev/null)" || ERC=$?
+    case_check "$([ "$ERC" = 3 ] && echo 0 || echo 1)" "an UNREADABLE du FAILS CLOSED rather than publishing pack_mb=0 (exit 3, got rc=$ERC)"
+    case_check "$(echo_has 'FAIL-CLOSED' && echo_has 'UNKNOWN rather than small' && echo 0 || echo 1)" "…and the refusal is NAMED on stdout (FAIL-CLOSED … UNKNOWN rather than small)"
+    case_check "$(echo_has 'reason=under-threshold' && echo 1 || echo 0)" "…and NO under-threshold KEEP line is printed for a repo that was never measured"
     return "$CASE_FAIL"
 }
 
@@ -766,6 +780,7 @@ MUT_M="$T/mut-m.sh"      # no-repos guard removed
 MUT_N="$T/mut-n.sh"      # cruft-expiration probe pattern neutered
 MUT_O="$T/mut-o.sh"      # the lock-dir age probe can never report "aged"
 MUT_P="$T/mut-p.sh"      # lock-uncreatable branch disabled (falls through to defer rc 7)
+MUT_Q="$T/mut-q.sh"      # the probe-unreadable fail-closed arm disabled (pack_mb=0 reads as healthy)
 
 apply_mutation "$OWNER" "$MUT_A" 's/^    if \[ "\$pack_count" -ge "\$max_packs" \] || \[ "\$pack_mb" -ge "\$max_pack_mb" \]; then over=1; fi$/    over=0/' \
     && ok "mutation A applied (threshold predicate neutered)" || bad "mutation A could not be applied — the suite is no longer checking that arm"
@@ -787,6 +802,11 @@ apply_mutation "$OWNER" "$MUT_F" 's@^GP_WRITER_RE1=.*$@GP_WRITER_RE1="(gc)"@; s@
 
 apply_mutation "$OWNER" "$MUT_G" 's@^            if \[ "\$(( before_kb / 1024 ))" -lt "\$min_free_mb" \]; then$@            if false; then@' \
     && ok "mutation G applied (the headroom refusal removed)" || bad "mutation G could not be applied"
+
+require_single_anchor "$OWNER" '    if [ -n "$probe_unreadable" ]; then' 'mutation Q' \
+    || bad "mutation Q anchor is not unique"
+apply_mutation "$OWNER" "$MUT_Q" 's/^    if \[ -n "\$probe_unreadable" \]; then$/    if false; then/' \
+    && ok "mutation Q applied (an unmeasured pack dir falls through to under-threshold KEEP)" || bad "mutation Q could not be applied"
 
 apply_mutation "$OWNER" "$MUT_H" 's/^    if \[ "\$n_aged" -eq 0 \] && \[ "\$over" = 0 \]; then$/    if false; then/' \
     && ok "mutation H applied (the deferral stops being conditional on there being work)" || bad "mutation H could not be applied"
@@ -849,6 +869,7 @@ expect_fail "E  survives an empty census read as idle"                         c
 expect_fail "E  survives un-anchored writer regexes"                           case_e "$MUT_F"
 expect_fail "F  survives a cruft-expiration probe that can never match"        case_f "$MUT_N"
 expect_fail "G  survives a removed headroom refusal"                           case_g "$MUT_G"
+expect_fail "G  survives an unmeasured pack dir read as under-threshold"        case_g "$MUT_Q"
 expect_fail "H  survives an unconditional census deferral"                     case_h "$MUT_H"
 expect_fail "I  survives a lock that is never taken"                           case_i "$MUT_I"
 expect_fail "I  survives a dedupe that never matches"                          case_i "$MUT_J"
