@@ -395,15 +395,14 @@ LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
 # previous shape put the unreadable-value handling INSIDE `if is_limit "$LANE_LOAD_ARG"`, so a dispatch
 # that stated NO ceiling on a box whose file is unreadable skipped it: `can_spawn` then published
 # `load=3 >= max_load=abc` and "issue returns to the queue" — the same false remedy, by the other route.
-# ⛔ AND `readonly MAX_LOAD` IN THE FILE IS ALREADY FAIL-CLOSED — MEASURED, and a fresh review's P2 said
-# the opposite. In bash an assignment to a readonly variable is FATAL for a non-interactive shell, not a
-# silent no-op: `bash -c 'MAX_LOAD=20; readonly MAX_LOAD; MAX_LOAD=0'` prints `MAX_LOAD: readonly
-# variable` and exits 1 (same value or not, bash 5.2.21). So the lane DIES at the assignment below with
-# rc=1 BEFORE `can_spawn` and before any agent starts, where `main` would have run with the file's value
-# — fail-closed, and better than the bug this PR fixes. The reviewer's prediction (the assignment fails
-# silently, the box's value stands, #4505 returns) does NOT reproduce. ⛔ NO post-condition check is
-# added for it: that path is unreachable, and an inert enforcer is worse than a stated fact. The only
-# cost is the exit CODE (1, not 75/78) — the log names the variable, because bash names it.
+# ⛔ AND `readonly MAX_LOAD` IN THE FILE IS A REAL FAIL-OPEN — MEASURED, and MY OWN FIRST READING OF IT WAS
+# WRONG, which is why the measurement is written here. In a SCRIPT FILE bash prints `MAX_LOAD: readonly
+# variable` and CONTINUES with rc=0 (bash 5.2.21: `/tmp/ro-test.sh` → `CONTINUED after readonly
+# assignment, MAX_LOAD=20`); only `bash -c` exits 1, so a probe run that way says the opposite. `lane.sh`
+# IS a script file, so an assignment here is a SILENT NO-OP: the caller's `0` is discarded, the box's 20
+# stands, and the gate admits — #4505 returning through a door this PR would otherwise have closed.
+# `readonly MAX_LOAD` is therefore DETECTED (`declare -p`'s flag word) and a required change that cannot
+# be applied is a REFUSAL (78), not a hope.
 # ⛔ STATED LIMITATION, and it is an OVER-BLOCK on purpose: a value the SHARED predicate cannot read
 # (`is_limit`, `spawn-gate.sh:119`) but bash arithmetic could — `" 20"`, `"20 "`, `"+20"`, `"0010"` — is
 # treated as UNREADABLE and refuses, where `main` admitted it (`[ 5 -lt '20 ' ]`). Base-10 spellings are
@@ -423,26 +422,43 @@ if ! command -v is_limit >/dev/null 2>&1; then
   exit 78
 fi
 _lane_load_file="${MAX_LOAD:-}"
+_lane_load_want="$_lane_load_file"
+_lane_load_why=""
 if ! is_limit "$_lane_load_file"; then
-  {
-    # ⛔ AN UNREADABLE CEILING IS NOT A SILENT ONE (fresh review of 5cbf1e56e, P2, measured). Writing
-    # `MAX_LOAD=0` by itself makes the gate publish `load=6 >= max_load=0` followed by "issue returns to
-    # the queue" — a remedy that CAN NEVER ARRIVE, because `[ <load> -lt 0 ]` is false for every reading
-    # this box will ever produce, and no other line in the log names the file or the value (`main` at
-    # least printed `load=6 >= max_load=abc`). The operator reads "wait for the box to quieten" on a box
-    # that is already idle. So the CAUSE and the ONE remedy that clears it are published here, in the
-    # lane's own log, ABOVE the refusal the gate will write.
-    if [ -d "$O/logs" ]; then
-      echo "[lane $N] [load-gate] the credentials file set MAX_LOAD to an unreadable value, and a ceiling that cannot be READ admits nothing, so this lane refuses 75 — a low load will NEVER clear it. Fix MAX_LOAD in ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} (it is a CAPACITY ceiling there, not a credential) or remove that line, then re-dispatch; nothing was consumed. Value the file left in place: '${_lane_load_file}'" >> "$O/logs/lane-$N.log"
-    fi
-  } 2>/dev/null
-  _lane_load_file=0
-elif is_limit "$LANE_LOAD_ARG" && [ "$LANE_LOAD_ARG" -lt "$_lane_load_file" ]; then
-  _lane_load_file="$LANE_LOAD_ARG"
+  _lane_load_want=0
+  _lane_load_why="the credentials file set MAX_LOAD to a value the shared predicate cannot read ('${_lane_load_file}'), and a ceiling that cannot be READ admits nothing"
+elif is_limit "$LANE_LOAD_ARG" && [ "$LANE_LOAD_ARG" -lt "$_lane_load_want" ]; then
+  _lane_load_want="$LANE_LOAD_ARG"
+  if [ "$_lane_load_want" -eq 0 ]; then
+    _lane_load_why="MAX_LOAD resolved to 0 — spawn nothing — because the caller stated 0 and/or ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} sets it"
+  fi
 fi
-MAX_LOAD="$_lane_load_file"
-export MAX_LOAD
-unset _lane_load_file
+# ⛔ READONLY IS DETECTED, NOT ASSUMED (T2, measured). Only a REQUIRED change is refused: a readonly
+# ceiling that already equals the value this lane must run at needs no assignment, and assigning anyway
+# would print a `readonly variable` error into the log for no reason.
+_lane_load_flags="$(declare -p MAX_LOAD 2>/dev/null | sed -n 's/^declare -\([a-zA-Z]*\) .*/\1/p')"
+case "$_lane_load_flags" in
+  *r*)
+    if [ "$_lane_load_want" != "$_lane_load_file" ]; then
+      echo "[lane $N] FATAL: MAX_LOAD is readonly ('$_lane_load_file', declared by ${ENV_FILE:-${HOME:-/nonexistent}/keys.env}), so the ceiling this lane must run at ('$_lane_load_want') cannot be applied — refusing rather than admitting on a ceiling this lane cannot govern" >&2
+      exit 78
+    fi
+    ;;
+  *)
+    MAX_LOAD="$_lane_load_want"
+    export MAX_LOAD
+    ;;
+esac
+# ⛔ ONE LOG SITE, DELIBERATELY (#4505 review of c0ed74e8b, P2). Every earlier shape of this block logged
+# its cause inside the branch that decided it, so each new branch forgot it and the gate then published
+# `load=6 >= max_load=0` followed by "issue returns to the queue" — a remedy that CAN NEVER ARRIVE, since
+# `[ <load> -lt 0 ]` is false for every reading this box will produce. The cause is now a STRING set by
+# whichever branch applies and written here ONCE, so a future branch cannot forget it. It lands in the
+# lane's own log ABOVE the gate's refusal line.
+if [ -n "$_lane_load_why" ] && [ -d "$O/logs" ]; then
+  echo "[lane $N] [load-gate] $_lane_load_why, so this lane refuses and a low load will NEVER clear it. Change the ceiling that produced it (the MAX_LOAD line in ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} — a CAPACITY ceiling, not a credential — or the caller's value, or the readonly declaration on it), then re-dispatch; nothing was consumed." >> "$O/logs/lane-$N.log"
+fi
+unset _lane_load_file _lane_load_want _lane_load_why _lane_load_flags
 # ⛔ `LANE_KEY_GATE` IS **NOT** IN THIS SET, AND ITS ABSENCE IS THE POINT (review, P1). It was a sixth
 # member in the previous commit and the save/restore could not work: the value reaches this process as
 # INHERITED environment from the controller (which sources `keys.env` under `set -a`), so "the value the
