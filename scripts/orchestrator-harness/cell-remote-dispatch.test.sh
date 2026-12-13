@@ -507,6 +507,38 @@ ck "(R3.7) additive parked-* survives remote delete; railcount persists (2); fix
       && [ -f "$O3/state/fixbail-92-HEAD92" ] \
       && [ -f "$O3/state/spendcount-92-HEAD92" ] && [ -f "$O3/state/fixspend-92-HEAD92" ] && echo 0 || echo 1)"
 
+# (R3.8) #4416 role=review: revbail-* excluded on push, revtransportrefund-* synced both ways, Mac reviewdisp-* Rule A preserved
+_h93="cccccccccccccccccccccccccccccccccccccccc"
+printf '%s\n%s\n%s\n%s\n' "/Users/d/tortoise" "org/tortoise" "93" "feat/pr93" > "$O3/state/argv-93"
+printf '%s 1\n' "$_h93" > "$O3/state/reviewdisp-93"
+: > "$O3/state/revbail-93-$_h93"
+printf '1\n' > "$O3/state/revtransportrefund-93-$_h93"
+(
+  export O="$O3" O_WORK="$O3" WT_DIR="$O3/state" LOG="$O3/orch.log"
+  export CRD_CELL_REPO_ROOT="$TMP/cells/vm-cell-3" CRD_CELL_O="$TMP/cells/vm-cell-3/orchestrator"
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  export CAP_VM_MAP="pi-cell-3 10.238.144.5 vm-cell-3" CAP_ELIGIBLE_CELLS="10.238.144.5 20 6500 cmux"
+  crd_wt_spawn "review-93" "/Users/d/tortoise" "REV_PAID=1 bash '$O3/merge-one.sh' --argv '$O3/state/argv-93'"
+)
+_r38_push_ok=0
+if [ ! -e "$TMP/cells/vm-cell-3/orchestrator/state/revbail-93-$_h93" ] \
+   && [ "$(cat "$TMP/cells/vm-cell-3/orchestrator/state/revtransportrefund-93-$_h93" 2>/dev/null)" = "1" ]; then
+  _r38_push_ok=1
+fi
+ck "(R3.8a) role=review push excludes Mac revbail-* while carrying revtransportrefund-* (1) to remote cell" \
+   "$([ "$_r38_push_ok" -eq 1 ] && echo 0 || echo 1)"
+# Clear Mac stale revbail so reap proves the remote one synced back; remote writes revbail, bumps refund->2, tampers reviewdisp->99
+rm -f "$O3/state/revbail-93-$_h93"
+: > "$TMP/cells/vm-cell-3/orchestrator/state/revbail-93-$_h93"
+printf '2\n' > "$TMP/cells/vm-cell-3/orchestrator/state/revtransportrefund-93-$_h93"
+printf '%s 99\n' "$_h93" > "$TMP/cells/vm-cell-3/orchestrator/state/reviewdisp-93"
+rm -f "$TMP/cells/vm-cell-3/tmux-sessions/review-93.alive"
+( export O="$O3" WT_DIR="$O3/state" LOG="$O3/orch.log" CRD_CELL_REPO_ROOT="$TMP/cells/vm-cell-3"; crd_reap_finished_workers; )
+ck "(R3.8b) role=review reap syncs remote revbail-* & revtransportrefund-* (2) back while preserving Mac reviewdisp-* Rule A (1)" \
+   "$([ -f "$O3/state/revbail-93-$_h93" ] \
+      && [ "$(cat "$O3/state/revtransportrefund-93-$_h93" 2>/dev/null)" = "2" ] \
+      && [ "$(cat "$O3/state/reviewdisp-93" 2>/dev/null)" = "$_h93 1" ] && echo 0 || echo 1)"
+
 # ── §4 R3: crd_dispatch_issues 4-outcome sentinel contract ───────────────────────────────────
 echo
 echo "── §4 R3: crd_dispatch_issues 4-outcome sentinel contract (pre-exec, 3/72/78, 0/1, absent) ──"
