@@ -439,7 +439,7 @@ fi
 # longer knowable — but both INPUTS still are, so state both and claim nothing about which one won. The
 # remedy is then one edit in either place, which the sentence appended at the log site already lists.
 if [ -z "$_lane_load_why" ] && [ "$_lane_load_want" -eq 0 ]; then
-  _lane_load_why="MAX_LOAD resolved to 0 — spawn nothing — so nothing can raise it: this lane inherited '${LANE_LOAD_ARG:-<unset>}' from its caller/controller, and '${_lane_load_file}' was in effect after ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} was sourced"
+  _lane_load_why="MAX_LOAD resolved to 0 — so nothing can raise it: this lane inherited '${LANE_LOAD_ARG:-<unset>}' from its caller/controller, and '${_lane_load_file}' was in effect after ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} was sourced"
 fi
 # ⛔ READONLY IS DETECTED, NOT ASSUMED (T2, measured). Only a REQUIRED change is refused: a readonly
 # ceiling that already equals the value this lane must run at needs no assignment, and assigning anyway
