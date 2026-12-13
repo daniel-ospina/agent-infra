@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/build-16060-allowance.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16060-backup-key-alerts"
+    },
+    {
+      "kind": "sha",
+      "value": "4370d46f38dbdfc70e4eeb9980b930ef385fb95e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/build-16060-allowance"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 6000,
+  "duration_s": 4913,
+  "ended_at": 1797190704,
+  "exit_code": 0,
+  "heartbeat_at": 1797190704,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-build-16060-allowance-1797185791-p3402371-e592cb1f",
+  "lease_until": 1797196704,
+  "pid": 3402371,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797185791,
+  "state": "DONE",
+  "tag": "build-16060-allowance",
+  "worktree": "/home/cmux/tortoise/.worktrees/build-16060-allowance"
+}
