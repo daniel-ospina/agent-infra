@@ -4267,7 +4267,7 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # Unset/unknown KIND stays 0 = a WRITING lane: fail-closed, because the cost of charging a reviewer
   # a worktree it will not create is a refusal the operator can see, while the cost of admitting a
   # WRITER on the reviewer's small bound is a full disk that breaks the cell.
-  case "${KIND:-}" in reviewer) _ra_is_readonly=1 ;; esac
+  case "${KIND:-}" in reviewerXX) _ra_is_readonly=1 ;; esac
   AGENT_STARTED=0
   # The cap signal is per-invocation state, like AGENT_STARTED: a caller that reads it after a
   # refusal or a clean run must see 0, never a previous lane's answer.
