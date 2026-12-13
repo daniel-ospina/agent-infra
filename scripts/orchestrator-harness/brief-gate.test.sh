@@ -2655,6 +2655,32 @@ for _v in 'web_fetch only — no other tool available' \
           'web_fetch (no API key for web_search)'; do
   [ "$(l_rung_echo "$_v")" = 'normalised RUNG -> rung 3 (web_fetch)' ]; ck $? "(L5f) a negation in a NEIGHBOURING clause does not suppress the declared rung — admitted: '$_v' (got '$(l_rung_echo "$_v")')"
 done
+# ⛔ THE POST-GAP WINDOW MUST STAY FAIL-CLOSED, AND NOTHING PINNED IT (drainer review cycle 4, P1 —
+# measured). Cycle 2 moved this window one character earlier so a NEIGHBOURING clause's negation could
+# not leak in; but the mention regex's trailing `([^a-z0-9_-]|$)` may CONSUME the separator, so
+# `split()` then yields `""` and every post cue after `; , . | — – )` went invisible — a genuinely
+# negated tool was ADMITTED (`RUNG: sonar; not available` rc 0 where main and the parent refuse at 80).
+# Fail-open, category A. Cycle 3 restored the window and accepted the over-block below as category B.
+# ⛔ MEASURED: re-applying the fail-open window left this suite at 643 passed, 0 failed — neither
+# direction was pinned. These three rows are the pin: a post cue that follows a separator AND belongs to
+# the named tool must REFUSE. Under the mutant all four red (observed 643 passed, 4 failed).
+for _v in 'sonar; not available' \
+          'sonar, not available' \
+          'web_fetch, unavailable'; do
+  sed "s|^RUNG:.*|RUNG: $_v|" "$CANON" > "$TMP/L-rung-postgap.txt"
+  l_gate --check "$TMP/L-rung-postgap.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 80 ]; ck $? "(L5g2) a post cue after a clause separator that BELONGS to the named tool is REFUSED, not admitted: '$_v' (got $rc)"
+done
+# ⛔ AND THE ACCEPTED OVER-BLOCK IS PINNED TOO, so it is a DECISION rather than an accident. No purely
+# lexical rule can tell "this cue belongs to the NEIGHBOURING tool" (`sonar; I did not use exa`) from
+# "this cue belongs to THIS tool" (`sonar; not available`) — the discriminator has to know whether the
+# next clause NAMES another tool, which is a separate change. Until it lands the window OVER-BLOCKS this
+# spelling: fail-closed, category B, cheaper than admitting a negated tool. A future fix that admits it
+# must update THIS row deliberately; it cannot happen silently.
+_v='sonar; I did not use exa'
+sed "s|^RUNG:.*|RUNG: $_v|" "$CANON" > "$TMP/L-rung-overblock.txt"
+l_gate --check "$TMP/L-rung-overblock.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L5g3) the stated RESIDUAL is fail-closed, not fail-open: the neighbouring-tool spelling over-blocks and is REFUSED: '$_v' (got $rc); admitting it is the fix to make deliberately, not a regression to slip in"
 l_gate --check <(sed 's|^RUNG:.*|RUNG: my_web_search_wrapper|' "$L_SILENT") >/dev/null 2>&1; l_rc=$?; [ "$l_rc" -eq 80 ]; ck $? "(L5d) a tool-name SUBSTRING spoof is refused, not inferred (rc=$l_rc)"
 l_gate --check <(sed 's|^RUNG:.*|RUNG: not taken — web_search would not load|' "$L_SILENT") >/dev/null 2>&1; l_rc=$?; [ "$l_rc" -eq 80 ]; ck $? "(L5e) …and an all-negated value infers NOTHING rather than guessing (rc=$l_rc)"
 # ⛔ L5e USED TO BE UNDISCRIMINATING (cycle-2 review, P2): its value led with a negation, so the
