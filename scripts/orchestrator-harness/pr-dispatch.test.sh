@@ -1491,7 +1491,20 @@ W_COUNT="$(grep -cE '(>>?\||>>?|tee)[[:space:]]*(-[A-Za-z]+[[:space:]]+)*"?[^"[:
 # helper, below every refusal arm) are unchanged.
 W_LINE="$(grep -nE '^  (\{ )?printf .%s.n. *"\$REVIEW_ROUND" > "\$_rr_(f|new)"' "$MW" | cut -d: -f1 | head -1)"
 [ -n "$W_LINE" ] || W_LINE="$(grep -n '> "\$_rr_f" 2>/dev/null' "$MW" | cut -d: -f1 | head -1)"
-R_LINE="$(grep -n '^run_agent "${REVIEW_TIMEOUT' "$MW" | cut -d: -f1 | head -1)"
+# ⛔ MATCH THE INVOCATION, NOT JUST ITS FIRST TOKEN (#4442 regression, measured 2026-12-13).
+# This anchor read `^run_agent "${REVIEW_TIMEOUT`, and #4442 prefixed the reviewer call with
+# `BRIEF_GATE_CALLER=merge-one` (merge-one.sh:2132) so the prefix became the line's first token. The
+# grep then matched NOTHING, `R_LINE` was EMPTY, and BOTH halves that consume it went inert on every
+# tree — main included (`b22cda4e`: `304 passed, 1 failed`, this arm alone,
+# `reviewer-start=<none> guard-ok=0`): `PLACE_OK` is still earned by the other anchors, but the
+# TRAP-PATH half (`GUARD_OK`) cannot be, so the arm reddens every PR's bash-suites shard 4 while the
+# property it exists for — the exit hook registered BEFORE the reviewer starts — stops being checked.
+# Same root, same shape as #4295's test-gates anchor (fixed in #4511), different file: leading
+# `VAR=value` assignments are part of the invocation's ENVIRONMENT, not a different call, so they are
+# allowed for here. Everything else is unchanged — moving the hook below the launch still reddens it.
+# `[$][{]` keeps the `${REVIEW_TIMEOUT` discriminator in ERE under single quotes, so the anchor still
+# names THIS launch (the reviewer's timeout argument) rather than any `run_agent` call.
+R_LINE="$(grep -nE '^([A-Za-z_][A-Za-z0-9_]*=[^ ]* +)*run_agent "[$][{]REVIEW_TIMEOUT' "$MW" | cut -d: -f1 | head -1)"
 # the guarded ingress CALL — the exact line, so an appended `&& false` / `|| true` cannot satisfy it
 CALL_LINE="$(grep -nxF 'if [ "${AGENT_STARTED:-0}" = "1" ]; then review_round_spend; fi' "$MW" | cut -d: -f1 | head -1)"
 # the exit hook: defined before `run_agent`, and registered FIRST on the trap
