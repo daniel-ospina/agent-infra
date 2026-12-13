@@ -103,6 +103,11 @@ scripts/sync-ci-workflows.sh`.
   symlink markers, stale pins and mixed versions in the CLI.
 - R3 Other callers break. Exercise the existing default fixture and the
   unchanged default manifest pins.
+- R4 Preserve agent-infra's required-check reservation. Only the seven
+  shared jobs may use the exact selector, with the original default.
+  Reject local overrides, additional labels and unapproved jobs or files
+  in `tests/required-check-reservation/`. Verify the existing suite and
+  its discriminating self-test alongside new negative cases.
 
 **Acceptance:** Every risk has passing evidence. Exclude unrelated baseline
 failures and editorial preferences.

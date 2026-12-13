@@ -124,6 +124,33 @@ echo "== required-check reservation (#2752) =="
 # ── 0. LIVE ────────────────────────────────────────────────────────────────────────────────────
 run_expect 0 "0 LIVE — the real tree pins the reservation" "$WF" "$DOC"
 
+# #4671: a consumer's selector must never change this repo's runner pool.
+# Require a clean control in the same directory and a targeted T2 failure.
+routes="$TMP/workflows"
+mkdir -p "$routes"
+cp "$ROOT"/.github/workflows/*.yml "$routes/"
+RC_WORKFLOWS_DIR="$routes" run_expect 0 "selector fixture control" "$WF" "$DOC"
+reject_route() {
+  local file="$1" old="$2" new="$3" reason="$4"
+  if ! mutate "$ROOT/.github/workflows/$file" "$routes/$file" "$old" "$new"; then
+    fail "$file selector mutation did not apply"
+    return
+  fi
+  RC_WORKFLOWS_DIR="$routes" run_expect 1 "reject $file $reason" "$WF" "$DOC"
+  if ! grep -Fq "T2 $file" <<<"$LAST_OUT"; then
+    fail "$file mutation did not trigger its own T2 finding"
+  fi
+  cp "$ROOT/.github/workflows/$file" "$routes/$file"
+}
+selector='${{ fromJSON(inputs.runner-labels) }}'
+reject_route docs-ci.yml "default: $fallback" "default: '$reservation'" "reserved default"
+reject_route python-ci.yml "$selector" '${{ fromJSON(inputs.other) }}' "unknown selector"
+reject_route drift-check.yml "$selector" "['$selector', required-check]" "extra label"
+reject_route ci-main.yml "      python-version: '3.12'" "      python-version: '3.12'
+      runner-labels: '$reservation'" "internal override"
+reject_route node-ci.yml 'runs-on: ubuntu-latest' "runs-on: $selector" "unapproved workflow"
+reject_route docs-ci.yml '  markdownlint:' '  unapproved:' "unapproved job"
+
 # ── 1. the reservation value stops naming required-check ──────────────────────────────────────
 if mutate "$WF" "$TMP/wf-no-label.yml" "$reservation" '["self-hosted","Linux","X64"]'; then
   run_expect 1 "1 MUTANT reservation without 'required-check' is REFUSED" "$TMP/wf-no-label.yml" "$DOC"
@@ -658,6 +685,10 @@ echo
 # recurring: it re-injects the round-6 regression into a COPY of the checker and requires the MUTANT
 # to grade arm 37's own fixture CLEAN (rc 0) — because that is what arm 37 exists to refuse. A fixture
 # re-vacuumized by a second `jobs:` makes the mutant exit 2 for that reason, and this arm fails.
+# Preserve the checker's relative import of the repository YAML reader.
+mkdir -p "$TMP/tests/reservation"
+ln -s "$ROOT/scripts" "$TMP/scripts"
+mutant="$TMP/tests/reservation/check-vacuous.mjs"
 if node -e '
   const fs = require("fs");
   const [src, dst] = process.argv.slice(1);
@@ -665,13 +696,13 @@ if node -e '
   const from = "if (nestable && /^ {5,}\\S/.test(line)) continue;";
   if (!s.includes(from)) process.exit(3);
   fs.writeFileSync(dst, s.replace(from, "if (/^ {5,}\\S/.test(line)) continue;"));
-' "$CHECK" "$TMP/check-vacuous.mjs"; then
+' "$CHECK" "$mutant"; then
   # ⛔ RC_WORKFLOWS_DIR MUST be overridden: the mutant copy lives in $TMP, so check.mjs derives its
-  # DEFAULT_ROOT as `/` and would exit 2 on an unreadable `/.github/workflows` — a non-zero rc that
+  # DEFAULT_ROOT as $TMP and would exit 2 on an unreadable workflows dir — a non-zero rc that
   # this arm would read as success. That is exactly the no-op-gate defect this arm exists to prevent
   # (the first version of this arm passed unconditionally for that reason; review round 9).
   RC_WORKFLOW_FILE="$TMP/wf-usesstray.yml" RC_WORKFLOWS_DIR="$ROOT/.github/workflows" \
-    RC_DOC_FILE="$DOC" node "$TMP/check-vacuous.mjs" >/dev/null 2>&1
+    RC_DOC_FILE="$DOC" node "$mutant" >/dev/null 2>&1
   rc=$?
   # The assertion is EQUALITY, not "non-zero": the regression must make the mutant grade arm 37's
   # fixture CLEAN (rc 0). If the fixture were re-vacuumized (a second `jobs:` prepended), the mutant

@@ -22,6 +22,7 @@ name: agent-infra drift check
 #                    surfaces exempted per-repo via manifest.check.exemptions
 #                    (unlinked consumers, self-contained CI per #555, ...).
 #
+# The #387 guard keeps check.ci.ref in sync with the default ci.ref.
 # Consumers wire one job into their ci.yml:
 #
 #   drift-check:
