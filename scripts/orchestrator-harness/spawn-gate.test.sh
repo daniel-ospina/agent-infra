@@ -6621,7 +6621,8 @@ cp "$_r44/bin/gh" "$_r44/nopi-bin/gh"
 # validator where the DEPLOY unit actually carries it (`deploy-harness.sh` copies the harness FLAT into
 # `$O`) and is the same fix the sibling rigs above already apply for the same measured reason. It
 # restores what the arm claims to test — the pi gate — instead of measuring whether the box has a farm.
-cp "$HERE/brief-gate.sh" "$_r44/nopi-o/brief-gate.sh"
+# MUTANT-B(4513-review): seeder removed
+:
 # ⛔ AND THE FORK INSTRUMENT MUST BE IN THAT `O` TOO — the same rig gap, one gate later (#4505).
 # Seeding the validator alone turned this arm's reading from `78` into `83`: with the brief admitted,
 # the next gate to run is the SPAWN-POINT FORK GATE, whose `spawn_fork_state` cannot find its
@@ -6631,7 +6632,8 @@ cp "$HERE/brief-gate.sh" "$_r44/nopi-o/brief-gate.sh"
 # the farm hidden (`HOME=<empty>`), i.e. the runner's shape: `R8a … (got: rc=83 started=0)`. Seeded,
 # the arm reaches the pi gate and reads the `127` it is named for. One seeder, used twice, so the two
 # rigs cannot drift apart the way they just did.
-seed_capacity_instrument "$_r44/nopi-o"
+# MUTANT-B(4513-review): capacity seeder removed
+:
 _r8_log="$_r44/O/logs/r8-127.log"; : > "$_r8_log"
 _r8_res="$(cd "$_r44/repo" && PATH="$_r44/nopi-bin" O="$_r44/nopi-o" KIND=reviewer \
   LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
