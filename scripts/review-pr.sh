@@ -271,6 +271,12 @@
 #   REVIEW_PR_PI        the `pi` binary to spawn          (default: pi)
 #   REVIEW_PR_RECORD_SH the recorder to call              (default: sibling
 #                       record-review.sh, else $HOME/.pi/agent/scripts/record-review.sh)
+#   REVIEW_PR_LOCAL_REPO  the checkout the recorder's carry predicate reads, when this script's own
+#                       tree is not the PR's repo (default: this script's own root, VERIFIED to be a
+#                       clone of the PR's repo by `recorder_repo_root`). Without a verified clone the
+#                       variable is left UNSET and `--check-carry` answers `fresh` as it always did —
+#                       the recorder fails CLOSED, so an absent or wrong tree costs a review, never a
+#                       false clean. `tests/review-pr/run.sh` §BX drives both directions.
 #   REVIEW_PR_MIN_TIMEOUT the `--timeout` floor in seconds (default: 60). A seam because the
 #                       wall-clock cap and its kill escalation cannot otherwise be driven
 #                       without a 75 s test; production never sets it, and the floor is what
@@ -397,9 +403,14 @@ fi
 LANE_PROVIDER="${PI_LANE_PROVIDER:-deepseek}"
 LANE_MODEL="${PI_LANE_MODEL:-deepseek-flash}"
 
+# ⛔ SELF_DIR IS UNCONDITIONAL (P2, fresh review at `86d7a43f`). It used to be assigned only on the
+# fallback path, so a caller that names the recorder itself (
+# `REVIEW_PR_RECORD_SH=` — the suite, and any lander that pins a copy) left it EMPTY, and the checkout
+# resolution below would then have looked in `/..`. It names THIS script's own tree, which is what
+# `recorder_repo_root` needs regardless of where the recorder came from.
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 RECORDER="${REVIEW_PR_RECORD_SH:-}"
 if [ -z "$RECORDER" ]; then
-  SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
   if [ -x "$SELF_DIR/record-review.sh" ]; then RECORDER="$SELF_DIR/record-review.sh"
   elif [ -x "$HOME/.pi/agent/scripts/record-review.sh" ]; then RECORDER="$HOME/.pi/agent/scripts/record-review.sh"
   fi
@@ -409,6 +420,7 @@ if [ -z "$RECORDER" ]; then
 fi
 [ -f "$RECORDER" ] && [ -x "$RECORDER" ] \
   || die "$E_RECORD" "recorder '$RECORDER' is not a regular executable file — refusing to pay for a review whose record step cannot run"
+
 
 # ── THE NON-VACUITY VALIDATOR — resolved and PROVED before a review is paid for (agent-infra#3987)
 # A CLEAN record cannot be minted unless the artifact carries a MUTATION ATTRIBUTION block, and
@@ -554,6 +566,46 @@ if [ -n "$REPO_IN" ]; then
   # it is what the fixture can drive. Do NOT read its green as protection against an
   # inherited GH_REPO: that protection is the `env -u GH_REPO` on every lookup above.
 fi
+
+# ── THE CHECKOUT THE RECORDER'S CARRY PREDICATE READS (P2, fresh review of #4389 at `86d7a43f`) ──
+# THE WALL. `record-review.sh` runs its code-identity and local-diff arms from
+# `LOCAL_DIFF_REPO="${RECORD_REVIEW_LOCAL_REPO:-.}"` — the CALLER'S cwd. Its `code_identity_carry`
+# then needs that directory to be a clone of $REPO holding both commits, and REFUSES otherwise. Every
+# other caller this PR taught to pass the variable (`merge-one.sh:1517`, `:1596`, `fix-push.sh:127`,
+# `:189`) runs from a checkout of the PR's repo, and so does this seam — it lives in one. It just never
+# said so, so `--check-carry` answered `fresh` for the ONE delta that needs no review (a comment-only
+# change, #4384's `carry-code`) and the 20–40 minute review this seam exists to avoid was bought anyway.
+# ⛔ THE REMEDY IS A CHECKOUT, NOT A WIDENED PREDICATE. This only ever POINTS the recorder at a tree;
+# the recorder re-proves identity itself (toplevel, `origin` == $REPO, `cat-file -e` both commits) and
+# fails CLOSED on any mismatch, so a wrong or absent tree costs a review, never a false clean.
+# `git rev-parse --show-toplevel` errors outside a work tree (git-rev-parse(1)), which is exactly the
+# "no checkout" case: the variable stays UNSET and every arm behaves as it did before.
+REVIEW_PR_LOCAL_REPO="${REVIEW_PR_LOCAL_REPO:-}"
+recorder_repo_root() { # -> prints a verified clone root of $REPO, or returns 1
+  local cand="" dir="" root="" url="" norm=""
+  for cand in "${REVIEW_PR_LOCAL_REPO:-}" "${SELF_DIR:-}/.."; do
+    [ -n "$cand" ] || continue
+    dir="$(cd "$cand" 2>/dev/null && pwd)" || continue
+    root="$(command git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || continue
+    url="$(command git -C "$root" config --get remote.origin.url 2>/dev/null)" || continue
+    norm="$(printf '%s' "$url" \
+      | command sed -e 's#^git@github\.com:##' -e 's#^ssh://git@github\.com/##' \
+            -e 's#^https\{0,1\}://github\.com/##' -e 's#\.git$##')"
+    [ "$norm" = "$REPO" ] || continue
+    printf '%s\n' "$root"; return 0
+  done
+  return 1
+}
+RECORDER_REPO="$(recorder_repo_root || true)"
+# EXPORTED, and only when a verified clone was found. The recorder's own default is `.` (its CALLER'S
+# cwd), so an empty value would be indistinguishable from unset while looking like a decision — and
+# exporting covers every recorder call this file makes, so no future arm has to remember a prefix.
+# Forgetting that prefix is precisely what this finding was filed over.
+if [ -n "$RECORDER_REPO" ]; then export RECORD_REVIEW_LOCAL_REPO="$RECORDER_REPO"; fi
+# §2b's carry arms are silent about WHICH tree they proved the code-identity answer from, and that
+# silence is what let the missing variable go unnoticed: an operator reading `fresh` cannot tell "the
+# code moved" from "no checkout was available". One line, only when it matters.
+[ -n "$RECORDER_REPO" ] && log_line "$PROG: the recorder's carry predicate reads $RECORDER_REPO (verified clone of $REPO)"
 [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]] \
   || die "$E_EVIDENCE" "head sha '$HEAD' from gh is not a full 40-char hex sha — refusing to bind a record to it"
 [ "$STATE" = "OPEN" ] \
@@ -887,7 +939,11 @@ $CC_ERR"
     # #1377: the rendered diff moved (hunk context/line numbers), the reviewed PATCH did not.
     # #4384: or only the COMMENT SURFACE moved — `code_identity_carry` proved the reviewed CODE
     # byte-identical, so the artifact a reviewer signed is the same artifact.
-    # Either way: re-record at the CURRENT head — the recorder re-proves it — and buy no review.
+    # Either way: re-record at the CURRENT head — the recorder re-proves it from the checkout this
+    # seam exports as RECORD_REVIEW_LOCAL_REPO whenever it can resolve one (see `recorder_repo_root`)
+    # — and buy no review. ⛔ WHEN NO SUCH CHECKOUT EXISTS this arm buys the review it always did,
+    # rather than claiming a carry it cannot deliver (P2, fresh review at `86d7a43f`: the sentence
+    # used to assert the re-record unconditionally, which on a checkout-less box was simply false).
     # ⛔ ONE ARM, NOT TWO, because the ACTIONS are identical and a second copy is how the two would
     # drift. What differs is only the word in the log, which is why it is parameterized below.
     # ⛔ AND THE VERDICT IS NOT TAKEN ON TRUST HERE EITHER (P0 class, same reason as the `carry` arm):
