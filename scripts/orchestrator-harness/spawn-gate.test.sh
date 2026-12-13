@@ -998,7 +998,7 @@ ck "spawn-gate.sh exists and parses" $rc
 # A `run_agent` that a caller never received is worse than none: an unset function is a 127 at the
 # SPAWN SITE, not a load-time error, so a caller must FAIL LOUD when the helper is absent rather
 # than carry on ungated. Assert the guard, not merely the source line.
-for f in lane.sh fix-one.sh; do
+for f in lane.sh fix-one.sh merge-one.sh; do
   grep -q '\. "\$SELF/spawn-gate.sh" ||' "$HERE/$f"; rc=$?
   ck "$f refuses to run when spawn-gate.sh is missing (fail loud, not 127 at the spawn)" $rc
 done
@@ -1011,7 +1011,7 @@ NX="$TMP/nogate"; mkdir -p "$NX/O/logs"
 # ⛔ gate-policy.sh IS COPIED DELIBERATELY (agent-infra#2319): fix-one.sh now sources it, and this rig
 # exists to prove a MISSING spawn-gate.sh refuses — not to prove a missing policy refuses. Without it
 # here the rig would pass for the wrong reason (rc=78 from the policy, with the right-looking message).
-cp "$HERE/lane.sh" "$HERE/fix-one.sh" "$HERE/gate-policy.sh" "$NX/"
+cp "$HERE/lane.sh" "$HERE/fix-one.sh" "$HERE/merge-one.sh" "$HERE/gate-policy.sh" "$NX/"
 out="$( ( cd "$NX" && O="$NX/O" bash "$NX/lane.sh" 9999 work daniel-ospina/agent-infra ) 2>&1 )"; nrc=$?
 # A here-string, NOT `printf | grep -q`: `grep -q` exits on first match, `printf` takes SIGPIPE, and
 # under `pipefail` the pipeline returns 141 — so the idiom reads as "no match" ON A MATCH, which is
@@ -1023,11 +1023,15 @@ ck "lane.sh truly REFUSES (exit 78 + FATAL) with no helper beside it — driven,
 out="$( ( cd "$NX" && O="$NX/O" bash "$NX/fix-one.sh" "$NX" daniel-ospina/agent-infra 7 work ) 2>&1 )"; nrc=$?
 { [ "$nrc" -eq 78 ] && grep -q 'FATAL' <<<"$out"; }; rc=$?
 ck "fix-one.sh truly REFUSES (exit 78 + FATAL) with no helper beside it — driven, not grepped (rc=$nrc)" $rc
+# merge-one.sh takes FOUR positional args (PR numeric) and sources spawn-gate.sh fail-loud (#4416).
+out="$( ( cd "$NX" && O="$NX/O" bash "$NX/merge-one.sh" "$NX" daniel-ospina/agent-infra 7 work ) 2>&1 )"; nrc=$?
+{ [ "$nrc" -eq 78 ] && grep -q 'FATAL' <<<"$out"; }; rc=$?
+ck "merge-one.sh truly REFUSES (exit 78 + FATAL) with no helper beside it — driven, not grepped (rc=$nrc)" $rc
 
 # ⛔ SOURCED AFTER `export PATH`. spawn-gate.sh resolves `_NCPU` at SOURCE time through
 # sysctl/nproc/getconf, so a caller that sources it above its PATH export pins _NCPU=4 and
 # MAX_LOAD=40 on every cell — the #1702 failure the portable probe exists to prevent.
-for f in lane.sh fix-one.sh; do
+for f in lane.sh fix-one.sh merge-one.sh; do
   src="$(grep -n 'spawn-gate.sh"' "$HERE/$f" | head -1 | cut -d: -f1)"
   pexp="$(grep -n '^export PATH=' "$HERE/$f" | head -1 | cut -d: -f1)"
   if [ -n "$src" ] && [ -n "$pexp" ] && [ "$src" -gt "$pexp" ]; then rc=0; else rc=1; fi
@@ -1130,11 +1134,10 @@ scan_pi() { # scan_pi <pathspec...>  → space-separated repo-relative paths
 # "Search"), and if it fails the set comes back empty and the EQUALITY below goes RED — fail-closed,
 # which is the right direction for a guard whose job is "no ungated launch path exists".
 ROOT="$(cd "$HERE/../.." && pwd)"
-# merge-one.sh is NOT ported here: it is owned by a concurrent lane (PR #1769/#1730). lane-exec.sh is
-# the #2163 launcher, which carries no wrapper BY DESIGN (see its own assertion below). The assertion
-# is deliberately an EQUALITY, so each residual is asserted rather than left silent, and a NEW
-# pi-invoker — or a regression in these — fails it.
-EXPECTED_PI="cell-lane-preflight.sh lane-exec.sh merge-one.sh spawn-gate.sh"
+# #4416 ported merge-one.sh onto spawn-gate.sh, removing the last duplicate `pi -p` invoker in this
+# directory. lane-exec.sh is the #2163 launcher (no wrapper BY DESIGN). The assertion is an EQUALITY,
+# so a NEW pi-invoker — or a regression restoring a private copy in merge-one.sh — fails it.
+EXPECTED_PI="cell-lane-preflight.sh lane-exec.sh spawn-gate.sh"
 got_pi="$(scan_pi 'scripts/orchestrator-harness/*' | sed "s#scripts/orchestrator-harness/##g")"
 [ "$got_pi" = "$EXPECTED_PI" ]; rc=$?
 [ "$rc" -eq 0 ] || echo "      pi-invokers found: [${got_pi:-<none>}]"
@@ -1151,7 +1154,7 @@ ck "the pi-invokers in scripts/orchestrator-harness are exactly [$EXPECTED_PI]" 
 # load gate at the spawn point, and its rc=76 refusal is handled explicitly (exit 75, nothing
 # consumed) — but no load gate of its OWN, so it belongs in this list by name, not silently.
 # `scripts/orchestrator-harness/lane-exec.sh` (#2163) is the launcher that `exec`s pi (declared below).
-EXPECTED_PI_TREE="scripts/cloud-cell-bringup.sh scripts/orchestrator-harness/cell-lane-preflight.sh scripts/orchestrator-harness/lane-exec.sh scripts/orchestrator-harness/merge-one.sh scripts/orchestrator-harness/spawn-gate.sh scripts/review-pr.sh"
+EXPECTED_PI_TREE="scripts/cloud-cell-bringup.sh scripts/orchestrator-harness/cell-lane-preflight.sh scripts/orchestrator-harness/lane-exec.sh scripts/orchestrator-harness/spawn-gate.sh scripts/review-pr.sh"
 got_tree="$(scan_pi 'scripts/*')"
 [ "$got_tree" = "$EXPECTED_PI_TREE" ]; rc=$?
 [ "$rc" -eq 0 ] || echo "      tree-wide pi-invokers found: [${got_tree:-<none>}]"
@@ -1251,7 +1254,7 @@ if grep -qE 'subprocess[.](run|call|Popen|check_output)' <<<"$_tn_code"; then rc
 ck "the excluded turn-end.py DOES carry a spawn primitive, so this arm pins the quoted-'pi' token ONLY (narrower than its neighbours — stated, not implied)" $rc
 
 # ... and the ported callers must have no spawn logic of their own left behind.
-for f in lane.sh fix-one.sh; do
+for f in lane.sh fix-one.sh merge-one.sh; do
   if grep -qE '^run_agent\(\)' "$HERE/$f"; then rc=1; else rc=0; fi
   ck "$f no longer defines its own run_agent() (one copy, in the helper)" $rc
 done
@@ -6426,6 +6429,203 @@ _t2_pfo2="$(PATH="$TMP/bin:$PATH" O="$_t2dir/pfO" KIND=fixer \
   _ "$GATE" "$_t2_pflog2" "$PROMPT" 2>/dev/null)"
 ck "T2-6 tail= cannot spoof net_class/net_code in AGENT_PREFLIGHT_WHY (got: $_t2_pfo2)" \
    $([ "$_t2_pfo2" = "rc=87 why=box-network:dns" ] && echo 0 || echo 1)
+
+# ── #4416: KIND=reviewer policy, shared primitives, AGENT_STARTED timing, rc=127, registry --issue ──
+echo
+echo "=== #4416: KIND=reviewer policy, shared primitives, preflight AGENT_STARTED, rc=127 ==="
+_r44="$TMP/r4416"; mkdir -p "$_r44/O/state" "$_r44/O/logs" "$_r44/bin" "$_r44/repo"
+git init -q "$_r44/repo" && git -C "$_r44/repo" remote add origin https://github.com/owner/repo.git
+git -C "$_r44/repo" -c user.name=t -c user.email=t@t commit --allow-empty -q -m init
+printf '#!/bin/sh\necho "PI_RAN_4416" >> "$PI_LOG"\nexit 0\n' > "$_r44/bin/pi"; chmod +x "$_r44/bin/pi"
+printf '#!/bin/sh\ncase "$*" in *state=open*) echo 0 ;; *state=closed*) : ;; *) exit 1 ;; esac\n' > "$_r44/bin/gh"; chmod +x "$_r44/bin/gh"
+_r44_rev="$_r44/rev-brief.txt"
+bash "$HERE/brief-gate.sh" --section reviewer > "$_r44_rev"
+
+# R1: _is_sha40
+_sha_ok="$(bash -c '. "$1"; _is_sha40 0123456789abcdef0123456789abcdef01234567 && echo OK || echo BAD' _ "$GATE")"
+_sha_short="$(bash -c '. "$1"; _is_sha40 0123456789abcdef && echo OK || echo BAD' _ "$GATE")"
+_sha_bad="$(bash -c '. "$1"; _is_sha40 0123456789abcdef0123456789abcdef0123456g && echo OK || echo BAD' _ "$GATE")"
+_sha_empty="$(bash -c '. "$1"; _is_sha40 "" && echo OK || echo BAD' _ "$GATE")"
+ck "R1 _is_sha40 accepts valid 40-hex and rejects short/non-hex/empty ($_sha_ok/$_sha_short/$_sha_bad/$_sha_empty)" \
+   $([ "$_sha_ok" = "OK" ] && [ "$_sha_short" = "BAD" ] && [ "$_sha_bad" = "BAD" ] && [ "$_sha_empty" = "BAD" ] && echo 0 || echo 1)
+
+# R2: trap_is_owner_shell
+_ts_res="$(bash -c '. "$1"
+  bp="${BASHPID:-$$}"; ss="${BASH_SUBSHELL:-0}"
+  a=0; trap_is_owner_shell "$bp" "$ss" && a=1
+  b="$(trap_is_owner_shell "$bp" "$ss" && echo 1 || echo 0)"
+  c=0; trap_is_owner_shell "" "" && c=1
+  printf "%s|%s|%s" "$a" "$b" "$c"' _ "$GATE")"
+ck "R2 trap_is_owner_shell accepts owner shell & empty guard, rejects subshell (got: $_ts_res)" \
+   $([ "$_ts_res" = "1|0|1" ] && echo 0 || echo 1)
+
+# R3: transport_refund_try — normal cap + broken symlink [ -L ] before [ -e ] + dir + corrupt + unwritable
+_tr_dir="$_r44/tr"; mkdir -p "$_tr_dir/asdir" "$_tr_dir/ro"
+ln -s "$_tr_dir/does-not-exist-target" "$_tr_dir/dangling.link"
+printf 'notanumber\n' > "$_tr_dir/bad.cnt"
+printf '1000000000\n' > "$_tr_dir/big.cnt"
+chmod 555 "$_tr_dir/ro"
+_tr_out="$(bash -c '. "$1"
+  f="$2/cnt"
+  transport_refund_try "$f" 2; r1=$?; c1="$TRANSPORT_REFUND_COUNT"; w1="$TRANSPORT_REFUND_WHY"
+  transport_refund_try "$f" 2; r2=$?; c2="$TRANSPORT_REFUND_COUNT"; w2="$TRANSPORT_REFUND_WHY"
+  transport_refund_try "$f" 2; r3=$?; c3="$TRANSPORT_REFUND_COUNT"; w3="$TRANSPORT_REFUND_WHY"
+  transport_refund_try "$2/dangling.link" 2; rl=$?; wl="$TRANSPORT_REFUND_WHY"
+  transport_refund_try "$2/asdir" 2; rd=$?; wd="$TRANSPORT_REFUND_WHY"
+  transport_refund_try "$2/bad.cnt" 2; rb=$?; wb="$TRANSPORT_REFUND_WHY"
+  transport_refund_try "$2/big.cnt" 2; rg=$?; wg="$TRANSPORT_REFUND_WHY"
+  transport_refund_try "$2/ro/cnt" 2; rw=$?; ww="$TRANSPORT_REFUND_WHY"
+  printf "%s:%s:%s|%s:%s:%s|%s:%s:%s|%s:%s|%s:%s|%s:%s|%s:%s|%s:%s" \
+    "$r1" "$c1" "$w1" "$r2" "$c2" "$w2" "$r3" "$c3" "$w3" \
+    "$rl" "$wl" "$rd" "$wd" "$rb" "$wb" "$rg" "$wg" "$rw" "$ww"' _ "$GATE" "$_tr_dir")"
+chmod 755 "$_tr_dir/ro"
+_tr_want="0:1:ok|0:2:ok|1:2:cap|1:corrupt|1:corrupt|1:corrupt|1:corrupt|1:unwritable"
+ck "R3 transport_refund_try enforces cap=2 and fails closed on dangling symlink/dir/garbage/overflow/unwritable (got: $_tr_out)" \
+   $([ "$_tr_out" = "$_tr_want" ] && echo 0 || echo 1)
+[ ! -e "$_tr_dir/does-not-exist-target" ]; ck "R3b broken symlink target was NOT created through dangling symlink" $?
+
+# R4: KIND=reviewer disk admission — floor-only (admits when free >= floor even with huge DISK_LANE_TREE_MB; refuses 77 when free < floor; KIND=lane refuses 77 on headroom)
+_r4_log_ok="$_r44/O/logs/r4-ok.log"; _r4_log_fl="$_r44/O/logs/r4-floor.log"; _r4_log_ln="$_r44/O/logs/r4-lane.log"
+_r4_pi="$_r44/pi-r4.log"; : > "$_r4_pi"
+_r4_ok="$(cd "$_r44/repo" && PATH="$_r44/bin:$PATH" O="$_r44/O" KIND=reviewer PI_LOG="$_r4_pi" \
+  LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=100 DISK_LANE_TREE_MB=9000 DISK_LANE_SELF_MB=9000 DISK_LANE_RESERVE_MB=500 \
+  bash -c '. "$1"; load1() { printf 0; }; disk_free_mb() { printf 500; }; run_agent 30 "$2" "$3" "rev-disk-ok"; printf "rc=%s started=%s" "$?" "$AGENT_STARTED"' \
+  _ "$GATE" "$_r4_log_ok" "$_r44_rev" 2>/dev/null)"
+ck "R4a KIND=reviewer ADMITS when free=500 >= floor=100 despite 9000MB writer headroom (got: $_r4_ok)" \
+   $([ "$_r4_ok" = "rc=0 started=1" ] && echo 0 || echo 1)
+_r4_fl="$(cd "$_r44/repo" && PATH="$_r44/bin:$PATH" O="$_r44/O" KIND=reviewer PI_LOG="$_r4_pi" \
+  LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=100 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; disk_free_mb() { printf 50; }; run_agent 30 "$2" "$3" "rev-disk-floor"; printf "rc=%s started=%s" "$?" "$AGENT_STARTED"' \
+  _ "$GATE" "$_r4_log_fl" "$_r44_rev" 2>/dev/null)"
+ck "R4b KIND=reviewer REFUSES with 77 when free=50 < floor=100 (floor stays enforced; got: $_r4_fl)" \
+   $([ "$_r4_fl" = "rc=77 started=0" ] && echo 0 || echo 1)
+_r4_ln="$(cd "$_r44/repo" && PATH="$_r44/bin:$PATH" O="$_r44/O" KIND=lane PI_LOG="$_r4_pi" \
+  LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=100 DISK_LANE_TREE_MB=9000 DISK_LANE_SELF_MB=9000 DISK_LANE_RESERVE_MB=500 \
+  bash -c '. "$1"; load1() { printf 0; }; disk_free_mb() { printf 500; }; run_agent 30 "$2" "$3" "lane-disk-ref"; printf "rc=%s started=%s" "$?" "$AGENT_STARTED"' \
+  _ "$GATE" "$_r4_log_ln" "$PROMPT" 2>/dev/null)"
+ck "R4c CONTRAST: KIND=lane REFUSES with 77 under the same 9000MB headroom (got: $_r4_ln)" \
+   $([ "$_r4_ln" = "rc=77 started=0" ] && echo 0 || echo 1)
+
+# R5: KIND=reviewer capability preflight — stale-code admitted loudly; box-network 87 & call-failed 71 still refuse; KIND=lane refuses stale-code 85
+cat > "$_r44/pf-stale.sh" <<'PFSTALE'
+#!/usr/bin/env bash
+echo "[cell-lane-preflight] LANE_CAPABILITY=refused why=stale-code host=test behind=42 role=base"
+exit 3
+PFSTALE
+cat > "$_r44/pf-net.sh" <<'PFNET'
+#!/usr/bin/env bash
+echo "[cell-lane-preflight] LANE_CAPABILITY=refused why=box-network host=test net_class=dns net_code=ENOTFOUND"
+exit 3
+PFNET
+cat > "$_r44/pf-call.sh" <<'PFCALL'
+#!/usr/bin/env bash
+echo "[cell-lane-preflight] LANE_CAPABILITY=refused why=call-failed host=test"
+exit 3
+PFCALL
+chmod +x "$_r44/pf-stale.sh" "$_r44/pf-net.sh" "$_r44/pf-call.sh"
+_r5_log="$_r44/O/logs/r5-stale.log"; : > "$_r5_log"
+_r5_rev="$(cd "$_r44/repo" && PATH="$_r44/bin:$PATH" O="$_r44/O" KIND=reviewer PI_LOG="$_r4_pi" \
+  LANE_PREFLIGHT=1 LANE_REGISTRY=0 CELL_PREFLIGHT_SH="$_r44/pf-stale.sh" \
+  MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "rev-stale"; printf "rc=%s started=%s" "$?" "$AGENT_STARTED"' \
+  _ "$GATE" "$_r5_log" "$_r44_rev" 2>/dev/null)"
+ck "R5a KIND=reviewer ADMITS why=stale-code (got: $_r5_rev)" $([ "$_r5_rev" = "rc=0 started=1" ] && echo 0 || echo 1)
+grep -qF '[capability-gate] NOTE' "$_r5_log"; ck "R5b …and logs loud '[capability-gate] NOTE' for stale-code admission" $?
+_r5_lane="$(cd "$_r44/repo" && PATH="$_r44/bin:$PATH" O="$_r44/O" KIND=lane PI_LOG="$_r4_pi" \
+  LANE_PREFLIGHT=1 LANE_REGISTRY=0 CELL_PREFLIGHT_SH="$_r44/pf-stale.sh" \
+  MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "lane-stale"; printf "rc=%s started=%s" "$?" "$AGENT_STARTED"' \
+  _ "$GATE" "$_r44/O/logs/r5-lane.log" "$PROMPT" 2>/dev/null)"
+ck "R5c CONTRAST: KIND=lane REFUSES why=stale-code with 85 (got: $_r5_lane)" $([ "$_r5_lane" = "rc=85 started=0" ] && echo 0 || echo 1)
+_r5_net="$(cd "$_r44/repo" && PATH="$_r44/bin:$PATH" O="$_r44/O" KIND=reviewer PI_LOG="$_r4_pi" \
+  LANE_PREFLIGHT=1 LANE_REGISTRY=0 CELL_PREFLIGHT_SH="$_r44/pf-net.sh" \
+  MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "rev-net"; printf "rc=%s started=%s" "$?" "$AGENT_STARTED"' \
+  _ "$GATE" "$_r44/O/logs/r5-net.log" "$_r44_rev" 2>/dev/null)"
+ck "R5d KIND=reviewer STILL REFUSES why=box-network with 87 (got: $_r5_net)" $([ "$_r5_net" = "rc=87 started=0" ] && echo 0 || echo 1)
+_r5_call="$(cd "$_r44/repo" && PATH="$_r44/bin:$PATH" O="$_r44/O" KIND=reviewer PI_LOG="$_r4_pi" \
+  LANE_PREFLIGHT=1 LANE_REGISTRY=0 CELL_PREFLIGHT_SH="$_r44/pf-call.sh" \
+  MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "rev-call"; printf "rc=%s started=%s" "$?" "$AGENT_STARTED"' \
+  _ "$GATE" "$_r44/O/logs/r5-call.log" "$_r44_rev" 2>/dev/null)"
+ck "R5e KIND=reviewer STILL REFUSES why=call-failed with 71 (got: $_r5_call)" $([ "$_r5_call" = "rc=71 started=0" ] && echo 0 || echo 1)
+
+# R6: KIND=reviewer skips uv-env.sh, cap_wip_snapshot, and terminal_wip_rescue (while logging SKIP)
+grep -qF '[uv-env]' "$_r5_log" && rc=1 || rc=0
+ck "R6a KIND=reviewer skips uv-env.sh hook (no [uv-env] line in reviewer log)" $rc
+grep -qF '[wip-rescue] SKIP' "$_r5_log"
+ck "R6b KIND=reviewer skips terminal_wip_rescue loudly ('[wip-rescue] SKIP')" $?
+
+# R7: AGENT_STARTED remains 0 DURING capability preflight (signal inside preflight sees AGENT_STARTED=0)
+cat > "$_r44/pf-slow.sh" <<'PFSLOW'
+#!/usr/bin/env bash
+kill -TERM "$R7_PID" 2>/dev/null || true
+exit 3
+PFSLOW
+chmod +x "$_r44/pf-slow.sh"
+_r7_obs="$_r44/r7-obs.txt"; rm -f "$_r7_obs"
+( cd "$_r44/repo" && PATH="$_r44/bin:$PATH" O="$_r44/O" KIND=reviewer \
+  LANE_PREFLIGHT=1 LANE_REGISTRY=0 CELL_PREFLIGHT_SH="$_r44/pf-slow.sh" \
+  MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c 'export R7_PID="$$"; trap '\''printf "started=%s\n" "${AGENT_STARTED:-unset}" > "'"$_r7_obs"'"; exit 143'\'' TERM
+    . "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "rev-pf-term"' \
+  _ "$GATE" "$_r44/O/logs/r7.log" "$_r44_rev" >/dev/null 2>&1 )
+_r7_val="$(cat "$_r7_obs" 2>/dev/null || true)"
+ck "R7 TERM during capability preflight observes AGENT_STARTED=0 (got: ${_r7_val:-<empty>})" \
+   $([ "$_r7_val" = "started=0" ] && echo 0 || echo 1)
+
+# R8: Post-wait rc=127 translation — no pi on PATH -> rc=127, AGENT_STARTED=0, [pi-gate] REFUSED (rc 127), NO walltime.tsv row
+mkdir -p "$_r44/nopi-o/state" "$_r44/nopi-bin"
+for _cb in sh bash env cat date tr wc rm mv cp mkdir sed awk grep head tail cut ps sleep kill uname sysctl df vm_stat git; do
+  _cp="$(command -v "$_cb" 2>/dev/null || true)"
+  [ -n "$_cp" ] && [ -x "$_cp" ] && ln -sf "$_cp" "$_r44/nopi-bin/$_cb"
+done
+cp "$_r44/bin/gh" "$_r44/nopi-bin/gh"
+_r8_log="$_r44/O/logs/r8-127.log"; : > "$_r8_log"
+_r8_res="$(cd "$_r44/repo" && PATH="$_r44/nopi-bin" O="$_r44/nopi-o" KIND=reviewer \
+  LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "rev-127"; printf "rc=%s started=%s" "$?" "$AGENT_STARTED"' \
+  _ "$GATE" "$_r8_log" "$_r44_rev" 2>/dev/null)"
+ck "R8a missing pi returns rc=127 and AGENT_STARTED=0 (got: $_r8_res)" $([ "$_r8_res" = "rc=127 started=0" ] && echo 0 || echo 1)
+grep -qF '[pi-gate] REFUSED' "$_r8_log" && grep -qF '(rc 127)' "$_r8_log"
+ck "R8b …logs '[pi-gate] REFUSED ... (rc 127)'" $?
+[ ! -s "$_r44/nopi-o/state/walltime.tsv" ]
+ck "R8c …writes NO walltime.tsv row on rc=127" $?
+
+# R9: lane_registry_begin omits --issue for reviewer/fixer/fix-ci, keeps --issue for lane
+_r9_spy="$_r44/reg-spy.txt"; : > "$_r9_spy"
+cat > "$_r44/fake-reg.py" <<'FREG'
+import sys, os
+with open(os.environ["REG_SPY"], "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+print("lane-id-test")
+FREG
+for _rk in reviewer fixer fix-ci lane; do
+  REG_SPY="$_r9_spy" KIND="$_rk" TAG=4416 LANE_REGISTRY=1 LANE_REGISTRY_SH="$_r44/fake-reg.py" \
+    bash -c '. "$1"; lane_registry_path() { printf "%s" "$LANE_REGISTRY_SH"; }; lane_registry_begin "lbl" "$2" "/dev/null" 60 >/dev/null 2>&1' _ "$GATE" "$_rk"
+done
+_r9_rev="$(grep ' --kind reviewer ' "$_r9_spy" | head -1)"
+_r9_fix="$(grep ' --kind fixer ' "$_r9_spy" | head -1)"
+_r9_fci="$(grep ' --kind fix-ci ' "$_r9_spy" | head -1)"
+_r9_ln="$(grep ' --kind lane ' "$_r9_spy" | head -1)"
+{ ! grep -qF -- '--issue' <<<"$_r9_rev" && ! grep -qF -- '--issue' <<<"$_r9_fix" && ! grep -qF -- '--issue' <<<"$_r9_fci" && grep -qF -- '--issue 4416' <<<"$_r9_ln"; }
+ck "R9 lane_registry_begin omits --issue for reviewer|fixer|fix-ci and keeps --issue 4416 for lane" $?
+
+# R10: rc=127 caller parity across fix-one.sh, lane.sh, adopt-fix.sh, merge-one.sh (literal 127, no *_REFUSED=127)
+grep -qE '_REFUSED=127' "$GATE" && rc=1 || rc=0
+ck "R10a spawn-gate.sh does NOT declare *_REFUSED=127 (keeps refusal-codes.awk 70..89 clean)" $rc
+grep -qF 'elif [ "$ar" = "127" ]' "$HERE/fix-one.sh"; ck "R10b fix-one.sh handles literal rc=127 on pre-launch refusal path" $?
+_lra="$(grep -nE '^run_agent ' "$HERE/lane.sh" | head -1 | cut -d: -f1)"
+_l127="$(awk -v a="${_lra:-0}" 'NR>a && /\[ "\$rc" = "127" \]/ {print NR; exit}' "$HERE/lane.sh")"
+_lcap="$(awk -v a="${_lra:-0}" 'NR>a && /capacity_record / {print NR; exit}' "$HERE/lane.sh")"
+{ [ -n "$_l127" ] && [ -n "$_lcap" ] && [ "$_l127" -lt "$_lcap" ]; }
+ck "R10c lane.sh handles literal rc=127 BEFORE capacity_record (line $_l127 < $_lcap)" $?
+grep -qF 'elif [ "$rc" = "127" ]' "$HERE/adopt-fix.sh"; ck "R10d adopt-fix.sh handles literal rc=127" $?
+grep -qF 'elif [ "$AGENT_RC" = "127" ]' "$HERE/merge-one.sh"; ck "R10e merge-one.sh handles literal rc=127" $?
 
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"

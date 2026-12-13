@@ -258,6 +258,15 @@ if pr and os.path.isdir(local_dir):
             or name.startswith(f"fixbail-{pr}-")
         ):
             continue
+        # ⛔ A REVIEWER'S BAIL MARKER IS NOT THE CELL'S TO PUSH (agent-infra#4416).
+        # `revbail-{pr}-{head}` exists so MAC (the single writer of `reviewdisp-{pr}` on a paid
+        # dispatch) refunds the attempt the reviewer never used. Pushing it from a cell would write a
+        # second, uncoordinated half of a two-party decision: the cell's copy says "refund me" while
+        # Mac's counter moves on its own schedule, and a pull can then resurrect a marker Mac already
+        # consumed — a refund for an attempt at a head nobody was reviewing, which is the retry-storm
+        # direction. Mac reads the marker where it is written and nowhere else.
+        if role == "review" and name.startswith(f"revbail-{pr}-"):
+            continue
         full = os.path.join(local_dir, name)
         if not os.path.isfile(full) or os.path.islink(full):
             continue
