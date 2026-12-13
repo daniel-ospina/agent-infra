@@ -286,14 +286,15 @@ trap 'lane_exit_trap' EXIT
 # failure the portable probe exists to prevent.
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # ⛔ MAX_LOAD IS A CEILING, NOT A CREDENTIAL, AND A CREDENTIALS FILE MAY NOT RAISE IT (#4505).
-# ⛔ AND THE CAPTURE'S POSITION IS THE FIX, NOT AN IMPLEMENTATION DETAIL (review P0, measured). It must
-# happen BEFORE the next line sources `spawn-gate.sh`, which resolves `MAX_LOAD="${MAX_LOAD:-10 x _NCPU}"`
-# at SOURCE time (`spawn-gate.sh:222`) — so a capture placed after that sourcing can never see "the
-# caller stated nothing": it sees the DERIVED default (measured on this 16-core box: `MAX_LOAD=160`
-# immediately after the source) and would then restore 160 over the box file's owner ceiling, i.e. RAISE
-# the ceiling to 10 x cores — the exact pre-2026-11-03 incident `keys.env:11-12` records. The same rule,
-# and the same fix, as `orch-loop.sh:338` (`_ORC_ENV_MAX_LOAD="${MAX_LOAD:-}"`, "captured before the
-# default"). Empty means "the caller stated no ceiling" and nothing is restored below.
+# ⛔ THE CAPTURE STAYS ABOVE THE `spawn-gate.sh` SOURCING, SO "THE CALLER STATED NOTHING" IS DECIDED BY
+# THE CALLER'S ENVIRONMENT (review P0, measured). `spawn-gate.sh:222` resolves
+# `MAX_LOAD="${MAX_LOAD:-10 x _NCPU}"` at SOURCE time, so a capture placed after that line reads a value
+# THIS FILE derived (measured on this 16-core box: `MAX_LOAD=160` immediately after the source) as though
+# the caller had stated it. Same rule, same shape, as `orch-loop.sh:338`
+# (`_ORC_ENV_MAX_LOAD="${MAX_LOAD:-}"`, "captured before the default"). Empty means "the caller stated no
+# ceiling". ⛔ Since the restore below is a MINIMUM, a late capture can no longer RAISE the ceiling either
+# way — the early one is kept so the question "did the caller state one" is answered by the caller and not
+# by us, which is what keeps arm (b) honest.
 LANE_LOAD_ARG="${MAX_LOAD:-}"
 . "$SELF/spawn-gate.sh" || { echo "[lane $N] FATAL: $SELF/spawn-gate.sh missing — refusing to start an ungated agent" >&2; exit 78; }
 # ⛔ THE REPO-IDENTITY GATE (agent-infra#2724/#2694). Required, not optional: a lane that cannot
@@ -359,13 +360,23 @@ LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
 # (`[ <load> -lt 20 ]`) and the load refusal (75) could not fire.
 # `fix-one.sh` was never affected because it does not source `lane-env.sh` at all, which is why the
 # same arm passes through that caller and reds only through this one.
-# ⛔ CONDITIONAL ON PURPOSE, AND THE CONDITION IS THE WHOLE FIX: the file's value is load-bearing (it
-# IS this box's ceiling), so restoring it unconditionally would be the LANE_KEY_GATE mistake read
-# backwards — a caller that states a ceiling KEEPS it, and a caller that states none still takes the
-# file's value, so the owner rule above is not weakened. The same reasoning as the dispatch-owned set
-# above: credentials stay the file's; what the DISPATCH decided stays the dispatch's. `MAX_LOAD=0` is
-# documented as "spawn nothing" (`spawn-gate.sh:117`), so the state this repairs is the one an operator
-# sets deliberately and previously could not reach.
+# ⛔ THE RESTORE IS A MINIMUM, NEVER A REPLACEMENT, AND THAT IS THE WHOLE FIX (review P2, measured). Two
+# shapes were wrong and each failed in the opposite direction:
+#   · `main` — the file wins unconditionally, so a caller that stated `0` had it replaced by 20 and the
+#     refusal could not fire (the defect #4505 reported);
+#   · "the caller wins whenever it is NON-EMPTY" — the first shape of this repair — which is
+#     INDISTINGUISHABLE from an INHERITED ceiling. `multi-repo-controller.sh:60` derives
+#     `MAX_LOAD="${MAX_LOAD:-40}"` and `:145` exports it, so every lane it spawns arrives with a
+#     non-empty 40 that is not a stated ceiling at all, and the restore then wrote 40 OVER this box's
+#     owner-rule 20 (`keys.env:13`) — RAISING the ceiling, the exact inverse of this PR's title.
+# A ceiling can only be TIGHTENED by a caller. That satisfies both pinned arms (caller 0 + file 20 -> 0;
+# unstated + file 0 -> 0) AND the third, previously unpinned, direction (caller 40 + file 20 -> 20).
+# It also keeps every recorded precedence intact: `keys.env:11-13`'s owner rule still bounds the maximum,
+# `lane-env.sh:39-40`'s "the file wins … an override belongs in the file" still decides HOW HIGH, and
+# `MAX_LOAD` stays OUT of the dispatch-owned set above for the same reason it always was — it is a box
+# policy, not a dispatch decision. `MAX_LOAD=0` keeps its documented meaning (`spawn-gate.sh:117`).
+# Non-numeric input is refused by `is_limit` (spawn-gate.sh:119) rather than fed to arithmetic, so a
+# garbage caller value can never decide the gate.
 if [ -n "$LANE_LOAD_ARG" ]; then MAX_LOAD="$LANE_LOAD_ARG"; export MAX_LOAD; fi
 # ⛔ `LANE_KEY_GATE` IS **NOT** IN THIS SET, AND ITS ABSENCE IS THE POINT (review, P1). It was a sixth
 # member in the previous commit and the save/restore could not work: the value reaches this process as
