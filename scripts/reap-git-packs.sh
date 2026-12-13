@@ -359,12 +359,12 @@ write_lock_token() {
     rm -f "$LOCK_DIR/token" 2>/dev/null
     rmdir "$LOCK_DIR" 2>/dev/null
     LOCK_HELD=0
-    log_line "SKIP reason=lock-uncreatable path=$LOCK_DIR (the lock dir was created but its token could not be written, so it was removed rather than left to block every later pass)"
-    log "SKIP reason=lock-token-unwritable path=$LOCK_DIR"
+    log_line "disk-reaper: ⛔ class=git-pack FAIL-CLOSED — lock-uncreatable at $LOCK_DIR (the lock dir was created but its token could not be written, so it was removed rather than left to block every later pass)"
+    log "FAIL-CLOSED reason=lock-token-unwritable path=$LOCK_DIR"
     return 1
 }
 
-# acquire_lock <canonical-common-dir> — 0 acquired, 1 held by a live pass (deferral).
+# acquire_lock <canonical-common-dir> — 0 acquired, 1 held by a live/young pass (deferral), 2 lock-uncreatable (fail-closed rc 3).
 acquire_lock() {
     local key owner started stamp age
     key="$(printf '%s' "$1" | cksum 2>/dev/null | awk '{print $1}')"
@@ -372,8 +372,13 @@ acquire_lock() {
     LOCK_DIR="$REAP_GP_STATE_DIR/reap-git-packs-$key.lock"
     if mkdir "$LOCK_DIR" 2>/dev/null; then
         LOCK_HELD=1
-        write_lock_token || return 1
+        write_lock_token || return 2
         return 0
+    fi
+    if [ ! -d "$LOCK_DIR" ]; then
+        log_line "disk-reaper: ⛔ class=git-pack FAIL-CLOSED — lock-uncreatable at $LOCK_DIR (state dir missing or unwritable)"
+        log "FAIL-CLOSED reason=lock-uncreatable path=$LOCK_DIR"
+        return 2
     fi
     owner="$(sed -n 's/^.*pid=\([0-9][0-9]*\).*/\1/p' "$LOCK_DIR/token" 2>/dev/null | head -1)"
     started="$(sed -n 's/.*started=\([0-9][0-9]*\).*/\1/p' "$LOCK_DIR/token" 2>/dev/null | head -1)"
@@ -409,9 +414,18 @@ acquire_lock() {
     fi
     log_line "note: reclaiming a STALE lock ($LOCK_DIR, pid ${owner:-?} started ${started:-?} is gone)"
     rm -rf "$LOCK_DIR" 2>/dev/null
-    mkdir "$LOCK_DIR" 2>/dev/null || { log_line "SKIP reason=lock-uncreatable path=$LOCK_DIR"; return 1; }
+    if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+        if [ -d "$LOCK_DIR" ]; then
+            log_line "SKIP reason=lock-held repo=$1 path=$LOCK_DIR (lost reclaim race)"
+            log "SKIP reason=lock-held repo=$1"
+            return 1
+        fi
+        log_line "disk-reaper: ⛔ class=git-pack FAIL-CLOSED — lock-uncreatable at $LOCK_DIR (post-reclaim mkdir failed)"
+        log "FAIL-CLOSED reason=lock-uncreatable path=$LOCK_DIR"
+        return 2
+    fi
     LOCK_HELD=1
-    write_lock_token || return 1
+    write_lock_token || return 2
     return 0
 }
 
@@ -616,7 +630,12 @@ process_repo() {
     fi
 
     # ── the lock, taken only for a repo that HAS work ──────────────────────────────────────────
-    if ! acquire_lock "$canon"; then
+    local _lrc=0
+    acquire_lock "$canon" || _lrc=$?
+    if [ "$_lrc" -eq 2 ]; then
+        FAIL_CLOSED=1
+        return 1
+    elif [ "$_lrc" -ne 0 ]; then
         DEFERRED=$((DEFERRED + 1))
         return 0
     fi
@@ -675,6 +694,23 @@ process_repo() {
         if is_dry; then
             log_line "WOULD-REPACK repo=$repo packs=$pack_count pack_mb=$pack_mb (thresholds: $max_packs packs / $max_pack_mb MB) — a dry run does not invoke git repack"
         else
+            if [ "$n_aged" -gt 0 ]; then
+                # Re-ask the census if Phase A ran so a writer that started during Phase A defers Phase B.
+                if ! census_read; then
+                    log_line "disk-reaper: ⛔ class=git-pack FAIL-CLOSED — the process census could not be read before repack; nothing was repacked"
+                    log "FAIL-CLOSED reason=census-unreadable-before-repack repo=$repo"
+                    FAIL_CLOSED=1
+                    release_lock
+                    return 1
+                fi
+                if [ -n "$CENSUS_HITS" ]; then
+                    DEFERRED=$((DEFERRED + 1))
+                    log_line "DEFER repo=$repo reason=live-git-writer-before-repack pids=$CENSUS_HITS"
+                    log "DEFER repo=$repo reason=live-git-writer-before-repack pids=$CENSUS_HITS"
+                    release_lock
+                    return 0
+                fi
+            fi
             before_kb="$(free_kb "$canon/objects/pack")"
             case "${before_kb:-}" in
                 ''|*[!0-9]*)

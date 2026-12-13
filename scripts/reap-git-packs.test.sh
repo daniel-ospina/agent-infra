@@ -639,6 +639,15 @@ case_i() { # <script>
     case_check "$([ "$(pack_count "$d")" = 4 ] && echo 0 || echo 1)" "…and repacked nothing"
     rm -rf "$st/reap-git-packs-$key.lock"
 
+    # (1c) an uncreatable lock (missing/unwritable state dir) FAILS CLOSED (exit 3), never deferred (exit 7)
+    : >"$T/not-a-state-dir"
+    ERC=0
+    OUT="$(REAP_GP_MAX_PACKS=2 REAP_GP_MAX_PACK_MB=999999 REAP_GP_STATE_DIR="$T/not-a-state-dir" REAP_GP_LOG="$st/log" \
+           bash "$script" --repo "$d" --apply 2>/dev/null)" || ERC=$?
+    case_check "$([ "$ERC" = 3 ] && echo 0 || echo 1)" "an uncreatable lock fails closed (exit 3, got rc=$ERC) instead of falsely deferring (7)"
+    case_check "$(echo_has 'lock-uncreatable' && echo 0 || echo 1)" "…naming lock-uncreatable in the ledger"
+    case_check "$([ "$(pack_count "$d")" = 4 ] && echo 0 || echo 1)" "…and repacked nothing"
+
     # (1b) A TOKENLESS LOCK IS HONOURED WHILE YOUNG AND RECLAIMED PAST THE BOUND (review finding, P1).
     # Without the second half, ONE SIGKILL between `mkdir` and the token write (or a state dir that
     # could not take those two lines) blocked that object store FOREVER — and because this owner's 7

@@ -3952,7 +3952,7 @@ reap_git_pack() {
         FREED_GP=0; RAW_GP=0
     fi
     if is_dry; then
-        log_line "disk-reaper: class=git-pack rc=$RC_GP verdict=$VERDICT_GP mode=dry-run candidates=$(_tally_num "$HAVE_GP_CAND" "$CAND_GP") would_free_du=n/a (a pack directory is not du'd per pass: that IS the load this class removes) freed_df=0MB kept=${GP_KEPT} deferred=${GP_DEFERRED} failed=${GP_FAILED} census=${_gp_census:-?}"
+        log_line "disk-reaper: class=git-pack rc=$RC_GP verdict=$VERDICT_GP mode=dry-run candidates=$(_tally_num "$HAVE_GP_CAND" "$CAND_GP") would_free_du=n/a (reclaimable delta is unknown until git repack consolidates packs) freed_df=0MB kept=${GP_KEPT} deferred=${GP_DEFERRED} failed=${GP_FAILED} census=${_gp_census:-?}"
     elif [ "$DF_GP_OK" = 1 ]; then
         log_line "disk-reaper: class=git-pack rc=$RC_GP verdict=$VERDICT_GP mode=apply freed_df=${FREED_GP}MB df_raw=${RAW_GP}MB (df delta, credited only when the class acted) candidates=$(_tally_num "$HAVE_GP_CAND" "$CAND_GP") tmp_removed=$(_tally_num "$HAVE_GP_TMP" "$TMP_REMOVED_GP") repacked=$(_tally_num "$HAVE_GP_REPACKED" "$REPACKED_GP") kept=${GP_KEPT} deferred=${GP_DEFERRED} failed=${GP_FAILED} census=${_gp_census:-?}"
     else

@@ -1073,17 +1073,17 @@ ARG_MAX failure, not a listing — every enumeration is `find -maxdepth`.
 **Record keys** (all under `disk-reaper.status`, printed by `--print-status`):
 `freed_mb_git_pack`, `candidates_git_pack`, `tmp_removed_git_pack`, `repacked_git_pack`,
 `kept_git_pack`, `deferred_git_pack`, `failed_git_pack`, `verdict_git_pack`, `note_git_pack`, and
-`would_free_mb_git_pack` which is **`n/a` in both modes on purpose**: a `du -sk` of a 58 GB pack
-directory per pass IS the load problem the class exists to remove, so the dry-run figure is the
+`would_free_mb_git_pack` which is **`n/a` in both modes on purpose**: how many bytes
+consolidation will save is only known after `git repack` finishes, so the dry-run figure is the
 CANDIDATE COUNT and a `0` there would read as "it would free nothing".
 ⛔ `freed_mb_git_pack` is credited **only when the class acted** (`tmp_removed + repacked > 0`): its
 no-work arms exit 0 having done nothing, and a `df` delta attributed to a class that removed nothing is
 another process's reclaim reported as this one's.
 
-**Exit mapping.** The owner's `7` (a live writer, another pass's lock, or a lock dir the owner could not
-attribute and therefore removed) maps to the pass's `6` DEFERRED through `delegate_rc`; `3` (unreadable
-census, refused headroom, missing library/bad dial), `4` (a scratch removal or a repack failed) and `5`
-(a dry run with candidates) pass through unchanged.
+**Exit mapping.** The owner's `7` (a live writer, another pass's lock, or a young unattributable lock)
+maps to the pass's `6` DEFERRED through `delegate_rc`; `3` (unreadable census, `lock-uncreatable` /
+unwritable token, refused headroom, missing library/bad dial), `4` (a scratch removal or a repack failed)
+and `5` (a dry run with candidates) pass through unchanged.
 
 ⛔ **The repack bound is PER REPO, and the class bound is the backstop.** `REAP_GP_REPACK_TIMEOUT_SECONDS`
 (600) bounds ONE `git repack`, and the owner is invoked once with every `--repo` — so a cell with several
