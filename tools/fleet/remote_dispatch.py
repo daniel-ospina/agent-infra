@@ -185,7 +185,7 @@ CONST_LOCATE = (
     "    except Exception: pass\n"
     "seen=set()\n"
     "for home in homes:\n"
-    "    if not home or not os.path.isabs(home) or home in seen: continue\n"
+    "    if not home or not os.path.isabs(home) or home=='/' or home in seen: continue\n"
     "    seen.add(home)\n"
     "    # NORMALISE before use (#4480 review, P1): chain_ok compares its walked ancestors against\n"
     "    # `home` as STRINGS while os.path.join() collapses a redundant trailing separator, so a\n"
