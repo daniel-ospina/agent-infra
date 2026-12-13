@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer1745recheck.log"
+    },
+    {
+      "kind": "branch",
+      "value": "main"
+    },
+    {
+      "kind": "sha",
+      "value": "23de5a3ed6becc53a624f62970a37274c2fa7536"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/dmeer1745.iBLLoX/source"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 2598,
+  "ended_at": 1797191166,
+  "exit_code": 143,
+  "heartbeat_at": 1797191166,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-dmeer1745recheck-1797188568-p4070878-928f4aed",
+  "lease_until": 1797195366,
+  "pid": 4070878,
+  "reason": "exit:143",
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797188568,
+  "state": "FAILED",
+  "tag": "dmeer1745recheck",
+  "worktree": "/home/cmux/dmeer1745.iBLLoX/source"
+}
