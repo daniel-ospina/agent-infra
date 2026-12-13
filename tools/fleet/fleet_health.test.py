@@ -21,9 +21,11 @@ Restored by #1862 and pinned by this suite:
     python3 tools/fleet/fleet_health.test.py
     python3 tools/fleet/fleet_health.test.py --red-control
 
-RED CONTROL — eight mutations of the shipped module, each written to a TEMP copy and re-imported
-(a mutation the suite does not catch is reported as a suite FAILURE). The first one is the
-pre-fix state of the lane census, so that leg is proved non-vacuous against it:
+RED CONTROL — the entries in `MUTATIONS` below, each written to a TEMP copy and re-imported (a mutation
+the suite does not catch is reported as a suite FAILURE). ⛔ THE LIST IS THE SOURCE, NOT THIS MAP: the
+count here had already drifted (it said "eight" plus "its two" while the ledger held more than the map
+said), so nothing below carries a number any more. The first entry is the pre-fix state of the lane census, so that leg is
+proved non-vacuous against it:
 
   * neuter the lane-census reconciliation      -> 5 paired CENSUS reds (the fifth is the
                                                  exit-code check), plus collateral reds in the
@@ -46,7 +48,7 @@ pre-fix state of the lane census, so that leg is proved non-vacuous against it:
   * drop the label from REQUIRED_LABELS         -> REQUIRED red + ABSENT red
   * flatten orphan exit 4 to benign ("ok")      -> DRIFT red + MEANING-IV red
 
-#3372 added a leg of its own (`leg_lane_container_reap`), so the control carries its two mutations:
+#3372 added a leg of its own (`leg_lane_container_reap`), so the control carries its mutations:
 
   * count a LIVE worktree's container as orphaned -> 2 CONTAINER-REAP reds (the exclusion that keeps a
                                                  healthy box quiet)
@@ -1241,8 +1243,8 @@ def leg_lane_container_reap(mod):
             fh.write("".join("%s=%s\n" % (k, v) for k, v in base.items()))
 
     keys = ("LANE_CONTAINER_STATUS", "LANE_CONTAINER_STATE_DIR", "LANE_CONTAINER_REPO",
-            "LANE_CONTAINER_SCHEDULE_ASSERT", "TORTOISE_REPO", "TORTOISE_HOME", "REPO",
-            "CELL_HOME", "HOME", "AGENT_INFRA_PATH")
+            "LANE_CONTAINER_SCHEDULE_ASSERT", "LANE_CONTAINER_UNITS", "TORTOISE_REPO", "TORTOISE_HOME",
+            "REPO", "CELL_HOME", "HOME", "AGENT_INFRA_PATH")
     saved = {k: os.environ.get(k) for k in keys}
     real_subprocess, real_which = mod.subprocess, mod.shutil.which
     real_artifact_paths = mod._lane_container_artifact_paths
@@ -1290,6 +1292,14 @@ def leg_lane_container_reap(mod):
         os.environ["LANE_CONTAINER_STATUS"] = status
         os.environ["LANE_CONTAINER_REPO"] = repo
         os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
+        # ⛔ AND THE UNIT PATHS, TOO (fresh-review F1, P2). `_lane_container_artifact_armed()` runs for
+        # EVERY arm that has a readable record, and its default tuple contains the absolute
+        # `/etc/systemd/system/eldato-lane-container-reap.service`. On a host where that unit is
+        # installed DISARMED — a state `install-lane-container-reap-timer.sh --report-only` produces —
+        # five arms that assert "no alarms" (:1300, :1335, :1357, :1360, :1372) each gained a DISARMED
+        # alarm with nothing about the diff. Pointing the seam at a path that cannot exist makes the
+        # whole leg state which artifacts exist; arm (f) overrides it with its own fixtures.
+        os.environ["LANE_CONTAINER_UNITS"] = os.path.join(tmp, "no-unit-installed.service")
         for k in ("LANE_CONTAINER_STATE_DIR", "TORTOISE_REPO", "TORTOISE_HOME", "REPO", "CELL_HOME"):
             os.environ.pop(k, None)
 
@@ -1429,6 +1439,16 @@ def leg_lane_container_reap(mod):
         # launchd has no row for the label, so nothing will run the next pass. `LANE_CONTAINER_REPO` is
         # dropped for this row only, because a resolvable checkout is itself one of the other three terms
         # and would satisfy the verdict without this one.
+        # ⛔ RESTORE WHAT THIS ARM FOUND, NOT A GUESS (#1862 x #4507 MERGE). This row must run with
+        # `LANE_CONTAINER_REPO` UNSET (a resolvable checkout is itself one of the other three terms), so
+        # it drops the variable — and its first spelling then PUT IT BACK as `= repo`, silently setting a
+        # variable every later arm had left unset. #1862's SCHEDULE-ASSERT arm further down asserts
+        # SILENCE on a box with no resolvable checkout; the leaked `repo` handed it one and it alarmed
+        # `NOT LOADED` (measured on this merge: 181 passed, 1 failed). Neither change is wrong alone —
+        # #1862's head is 181/0, and this row on top of it is 181/0 too — so the leak was only observable
+        # in the COMBINATION, which is exactly what a merge is obliged to check.
+        _prev_repo = os.environ.get("LANE_CONTAINER_REPO")
+        _prev_assert = os.environ.get("LANE_CONTAINER_SCHEDULE_ASSERT")
         os.environ.pop("LANE_CONTAINER_REPO", None)
         os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
         sched_dir = os.path.join(os.environ["HOME"], "Library", "LaunchAgents")
@@ -1444,8 +1464,14 @@ def leg_lane_container_reap(mod):
               "CONTAINER-REAP: a scheduled box with a HEALTHY record beside no loaded job alarms NOT "
               "LOADED — the missing clock, and the only term that can say it here — %r" % (alarms,))
         os.remove(sched_artifact)
-        os.environ["LANE_CONTAINER_REPO"] = repo
-        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "0"
+        if _prev_repo is None:
+            os.environ.pop("LANE_CONTAINER_REPO", None)
+        else:
+            os.environ["LANE_CONTAINER_REPO"] = _prev_repo
+        if _prev_assert is None:
+            os.environ.pop("LANE_CONTAINER_SCHEDULE_ASSERT", None)
+        else:
+            os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = _prev_assert
 
         # ── (f) the ARTIFACT decides the disarm verdict, not the record (review round 2, P2) ─────
         # `--report-only`/`--disarm` re-render the SAME unit with --dry-run, and the pass then writes a
@@ -1455,18 +1481,46 @@ def leg_lane_container_reap(mod):
         # operator diagnosing one container by hand writes `mode=dry-run` into the record of a
         # perfectly armed box. Both directions are pinned here, on a real plist the reader opens.
         os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
-        agents_dir = os.path.join(os.environ["HOME"], "Library", "LaunchAgents")
-        os.makedirs(agents_dir, exist_ok=True)
-        plist = os.path.join(agents_dir, mod.LANE_CONTAINER_LABEL + ".plist")
-        with open(plist, "w", encoding="utf-8") as fh:
-            fh.write("<array><string>--apply</string></array>")
+        # ⛔ THIS ARM STATES WHICH ARTIFACTS EXIST, IT DOES NOT DISCOVER THEM — AND ITS FIXTURES LIVE
+        # OUTSIDE EVERY DEFAULT PATH (fresh-review F2, P2). Two reasons, both measured: the real
+        # `/etc/systemd/system/eldato-lane-container-reap.service` is ARMED on a Linux cell, so a
+        # fixture placed beside it was masked by the host's unit and the DISARMED row red; and while the
+        # fixture sat at `$HOME/Library/LaunchAgents/<label>.plist` — itself one of the three DEFAULT
+        # paths — deleting the seam's `if override:` branch changed nothing on macOS, so the seam was
+        # unpinned on the boxes that run this suite. Under a reverted seam these files are unreadable
+        # and `armed` is None, i.e. the DISARMED row reds on every host.
+        armed_unit = os.path.join(tmp, "armed-unit.service")
+        disarmed_unit = os.path.join(tmp, "disarmed-unit.plist")
+        os.environ["LANE_CONTAINER_UNITS"] = armed_unit
+        with open(armed_unit, "w", encoding="utf-8") as fh:
+            # the systemd half of the reader: the `ExecStart=` line is what decides
+            fh.write("ExecStart=/usr/local/bin/lane-container-reap.sh --apply\n")
         write_record(mode="dry-run", repo=live_wt)
         text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
                                                 launch_table=launchctl_table([("0", LC_LABEL)])))
         check(not alarms,
               "CONTAINER-REAP: a hand-run dry-run record beside an ARMED unit is NOT an alarm — %r"
               % (alarms,))
-        with open(plist, "w", encoding="utf-8") as fh:
+        # ⛔ AND THE LAUNCHD ARMED BRANCH KEEPS ITS OWN ROW (fresh-review F1, P2). Moving the armed fixture
+        # to a `.service` left `_lane_container_artifact_armed()`'s `<string>--apply</string>` reader with
+        # NO row that can fail — so an edit that stopped matching the plist would go green here, in the
+        # red control and in CI, and every ARMED macOS box would then alarm "the INSTALLED unit is
+        # DISARMED … the schedule will reap nothing" once per hour while it is reaping, which
+        # `install-lane-container-reap-timer.sh --status` turns into a cell refusal. Same shape as the
+        # systemd row above, on the other reader; the fixture is under `tmp`, so it stays host-independent.
+        armed_plist = os.path.join(tmp, "armed-unit.plist")
+        with open(armed_plist, "w", encoding="utf-8") as fh:
+            fh.write("<array><string>--apply</string></array>")
+        os.environ["LANE_CONTAINER_UNITS"] = armed_plist
+        write_record(mode="dry-run", repo=live_wt)
+        text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
+                                                launch_table=launchctl_table([("0", LC_LABEL)])))
+        check(not alarms,
+              "CONTAINER-REAP: an ARMED launchd plist beside a dry-run record is NOT an alarm — %r"
+              % (alarms,))
+        # ... and the launchd half, on a DISARMED artifact
+        os.environ["LANE_CONTAINER_UNITS"] = disarmed_unit
+        with open(disarmed_unit, "w", encoding="utf-8") as fh:
             fh.write("<array><string>--dry-run</string></array>")
         write_record(mode="apply", repo=live_wt)
         text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
@@ -1474,13 +1528,36 @@ def leg_lane_container_reap(mod):
         check(any("DISARMED" in a for a in alarms),
               "CONTAINER-REAP: a DISARMED unit ALARMS even when the record says mode=apply — %r"
               % (alarms,))
-        os.remove(plist)
+        os.remove(disarmed_unit)
+        os.environ["LANE_CONTAINER_UNITS"] = os.path.join(tmp, "no-such-unit.service")
         write_record(repo=live_wt)
         text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
                                                 launch_table=launchctl_table([("0", LC_LABEL)])))
         check(not alarms,
               "CONTAINER-REAP: …and with no artifact to read the record alone raises none — %r" % (alarms,))
-        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "0"
+        # ⛔ AND THE SEAM IS PINNED IN THE OTHER DIRECTION TOO (fresh-review F2.1, P2): with the assert
+        # held at "0" while a REAL schedule artifact exists at a path the raw scan reads, the seam must
+        # win and the box must be SILENT. Reverting `has_artifacts` to the raw `os.path.exists` scan
+        # returns True here and reds — on macOS as well as on Linux, which is the point: the mutant was
+        # previously observable only on a host carrying the `/etc` timer.
+        os.remove(status)
+        agents_dir = os.path.join(os.environ["HOME"], "Library", "LaunchAgents")
+        os.makedirs(agents_dir, exist_ok=True)
+        silent_artifact = os.path.join(agents_dir, mod.LANE_CONTAINER_LABEL + ".plist")
+        with open(silent_artifact, "w", encoding="utf-8") as fh:
+            fh.write("<array><string>--dry-run</string></array>")
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "0"   # the seam says: not scheduled here
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([])))
+        check(not alarms and "not applicable" in text,
+              "CONTAINER-REAP: the SCHEDULE-ASSERT seam beats a schedule artifact that exists on disk — "
+              "and the box is SILENT — %r" % (alarms,))
+        os.remove(silent_artifact)
+        # ⛔ THE `True`-POLARITY ROW IS NOT REPEATED HERE (#1862 x #4507 MERGE). This branch carried its
+        # own copy of the #4507 arm; `main` now carries that arm upstream (the block above, which is the
+        # one that runs). Keeping both would assert the same sentence twice and — measurably — double the
+        # env mutation that the upstream copy was already leaking; one row that can fail is the whole
+        # point of the pin, and a second identical row adds no discriminating power. The text is
+        # unchanged, so MUTATIONS' `must_red` entry for it still resolves to the surviving row.
     finally:
         for k, v in saved.items():
             if v is None:
@@ -1890,15 +1967,57 @@ MUTATIONS = [
      _sub('    if probe["overage"]:\n',
           '    if False:  # MUTANT: the symptom never reaches the exit status\n'),
      ["CONTAINER-REAP: an orphaned over-age container ALARMS even when the record reads ok"]),
-    # ⛔ THE `False` POLARITY OF THE ABSENT-JOB TERM (agent-infra#4507). `has_artifacts = True` was
-    # paired by the mutation above; a one-token `= False` was not, and it SILENCES the panel's missing
-    # clock on every scheduled box while the suite stays green (measured on main 94e3d346: 178 passed, 0
-    # failed). Registered so `--red-control` re-proves both directions on every PR.
-    ("silence `has_artifacts` — the missing clock never fires on a scheduled box (#4507)",
-     _sub("        has_artifacts = any(os.path.exists(p) for p in _lane_container_schedule_artifacts())",
+    # ⛔ #4507's `False`-POLARITY PIN ARRIVES HERE, RE-EXPRESSED AGAINST THE NEW SEAM — and it is not
+    # optional that it moved. #4507 registered this mutant with `_sub` on
+    # `has_artifacts = any(os.path.exists(p) for p in _lane_container_schedule_artifacts())`, and THIS
+    # change REPLACES that line with `has_artifacts = _lane_container_reap_is_scheduled()`. `_sub`
+    # reports `old in src`, and `red_control()` grades a mutation whose anchor is gone as `bad(… "the
+    # mutation is inert")` — so carrying #4507's entry verbatim would have turned `--red-control` RED
+    # with a pin that protects nothing, which is the exact failure the entry was added to prevent.
+    # Keeping BOTH is therefore not the safe merge: the assertion below is #4507's own text, unchanged,
+    # paired with the mutant re-anchored on the line this tree actually ships.
+    # ⛔ THE TWO SEAMS THIS CHANGE ADDS, REGISTERED SO `--red-control` RE-PROVES THEM ON EVERY RUN
+    # (fresh-review F2, P3). The plain suite already reds on either reversion, but only where the host
+    # happens to carry the artifact — which is the same host-dependence this change removes. These two
+    # mutants are the host-INDEPENDENT half, and the pairing is what turns a PR-body measurement into a
+    # check that runs on every PR (`.github/workflows/ci.yml`'s `--red-control` step).
+    ("ask the raw schedule-artifact paths instead of the SCHEDULE-ASSERT seam (#1862)",
+     _sub("        has_artifacts = _lane_container_reap_is_scheduled()",
+          "        has_artifacts = any(os.path.exists(p) for p in "
+          "_lane_container_schedule_artifacts())  # MUTANT: the seam is bypassed\n"),
+     ["CONTAINER-REAP: the SCHEDULE-ASSERT seam beats a schedule artifact that exists on disk — "
+      "and the box is SILENT"]),
+    # ⛔ THE SECOND ONE ALSO BLANKS THE DEFAULT UNIT TUPLE. Deleting the override branch alone is
+    # invisible on a host whose own artifact happens to answer for the fixture; blanking the defaults
+    # as well models "a box with no unit installed at all", so the pair holds on a Mac and on a Linux
+    # cell alike (the same reason the fixtures moved out of every default path).
+    ("ignore LANE_CONTAINER_UNITS and read the module's own unit tuple (#1862)",
+     lambda src: (src.replace(
+         '    override = (os.environ.get("LANE_CONTAINER_UNITS") or "").strip()\n'
+         '    if override:\n'
+         '        return tuple(p for p in override.split(os.pathsep) if p)\n',
+         '    # MUTANT: the seam is ignored\n', 1).replace(
+         '    return ("/etc/systemd/system/eldato-lane-container-reap.service",',
+         '    return ("/nonexistent/eldato-lane-container-reap.service",', 1),
+      'if override:' in src),
+     ["CONTAINER-REAP: a DISARMED unit ALARMS even when the record says mode=apply"]),
+    # ⛔ THE OTHER POLARITY OF THE SAME TERM (fresh-review F1, P2 at 79649da8). `has_artifacts = True` was
+    # already paired; a one-token `= False` was not, and it survived the whole leg — a fail-open that
+    # silences the panel's missing clock on every scheduled box. Registered so both directions are
+    # re-proved on every run, not just the alarming one.
+    ("silence `has_artifacts` — the missing clock never fires on a scheduled box (#1862)",
+     _sub("        has_artifacts = _lane_container_reap_is_scheduled()",
           "        has_artifacts = False  # MUTANT: the schedule is never seen\n"),
      ["CONTAINER-REAP: a scheduled box with a HEALTHY record beside no loaded job alarms NOT "
       "LOADED — the missing clock, and the only term that can say it here"]),
+    # ⛔ AND THE macOS READER ITSELF (fresh-review P3-4 at 1ba1ed46): the launchd ARMED pin was proved by
+    # the plain suite and a body measurement only, so an edit that stopped matching `<string>--apply
+    # </string>` would survive the red control. Registered here, a future "simplify this to one parser"
+    # reds on every PR instead of silently turning every ARMED macOS box into a per-hour false alarm.
+    ("stop matching the launchd ARMED argument (the plist reader goes blind)",
+     _sub('            if re.search(r"<string>\\s*--apply\\s*</string>", body):',
+          '            if re.search(r"<string>\\s*--force\\s*</string>", body):  # MUTANT'),
+     ["CONTAINER-REAP: an ARMED launchd plist beside a dry-run record is NOT an alarm"]),
 ]
 
 

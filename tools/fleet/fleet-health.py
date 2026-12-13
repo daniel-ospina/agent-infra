@@ -1086,12 +1086,13 @@ def _lane_container_artifact_paths():
     the fixture — is what the test redirects. See `fleet_health.test.py`'s container-reap
     harness, which pins this the same way `#1863` pinned `_tortoise_repo_resolved`.
     """
-    home = os.path.expanduser("~")
-    return ("/etc/systemd/system/eldato-lane-container-reap.service",
-            os.path.join(home, ".config", "systemd", "user", "eldato-lane-container-reap.service"),
-            os.path.join(home, "Library", "LaunchAgents", LANE_CONTAINER_LABEL + ".plist"))
-
-
+    # ⛔ ONE COPY OF THE TUPLE, BOTH READERS, AND THE SEAM INSIDE IT (this is the #1862/#2741 merge
+    # point). `main` moved the literal here so the `.timer` check and the armed check cannot drift;
+    # #1862 added `LANE_CONTAINER_UNITS` because the paths are otherwise unoverridable and a hermetic
+    # fixture's DISARMED arm gets masked by whatever unit the host carries. Delegating keeps BOTH: the
+    # list is defined once, in `_lane_container_unit_paths()`, and every reader inherits the override.
+    # Unset (production: nothing sets it) this is byte-identical to `main`'s literal.
+    return _lane_container_unit_paths()
 def _lane_container_schedule_artifacts():
     """Paths whose EXISTENCE means a scheduler was configured for this job on this box.
 
@@ -1119,6 +1120,28 @@ def _lane_container_reap_is_scheduled():
     return any(os.path.exists(p) for p in _lane_container_schedule_artifacts())
 
 
+def _lane_container_unit_paths():
+    """The installed-unit paths `_lane_container_artifact_armed()` reads.
+
+    ⛔ `LANE_CONTAINER_UNITS` is a TEST SEAM (nothing in production sets it), the same seam shape as
+    `LANE_CONTAINER_SCHEDULE_ASSERT`. Before #1862 the three default paths below — one absolute Linux
+    systemd path, two under `$HOME` (one of them macOS launchd) — were **hard-coded and unoverridable**,
+    so the suite's DISARMED arm could not run on a box that carries the real unit, which is every box
+    where reading it matters. Measured 2026-12-13: with the unit installed at
+    `/etc/systemd/system/eldato-lane-container-reap.service` (an ARMED one), the arm's own disarmed
+    fixture was masked by it and `fleet_health.test.py` redded on that host (and on CI) — a false red no
+    PR causes, i.e. the #2741 class. The seam lets an arm state which artifacts exist; with it unset
+    production reads exactly these three paths.
+    """
+    override = (os.environ.get("LANE_CONTAINER_UNITS") or "").strip()
+    if override:
+        return tuple(p for p in override.split(os.pathsep) if p)
+    home = os.path.expanduser("~")
+    return ("/etc/systemd/system/eldato-lane-container-reap.service",
+            os.path.join(home, ".config", "systemd", "user", "eldato-lane-container-reap.service"),
+            os.path.join(home, "Library", "LaunchAgents", LANE_CONTAINER_LABEL + ".plist"))
+
+
 def _lane_container_artifact_armed():
     """True/False when a READABLE schedule artifact states its own mode, None when it cannot be read.
 
@@ -1129,8 +1152,9 @@ def _lane_container_artifact_armed():
     the staleness bound (and make the installer's `--status` fail, which `cloud-cell-bringup.sh` turns
     into a cell refusal). The installed unit says what the SCHEDULE will do; that is the question.
     """
+    units = _lane_container_unit_paths()
     seen = False
-    for path in _lane_container_artifact_paths():
+    for path in units:
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
                 body = fh.read()
@@ -1714,13 +1738,25 @@ def lane_container_reap_section():
         # its missing job is a legitimate provisioning outcome — the same split `REQUIRED_LABELS`
         # makes one section over. With any of the three present, an absent or unloaded job is a
         # missing clock.
-        has_artifacts = any(os.path.exists(p) for p in _lane_container_schedule_artifacts())
+        # ⛔ THE SEAM, NOT THE RAW PATHS: `_lane_container_reap_is_scheduled()` is what honours
+        # `LANE_CONTAINER_SCHEDULE_ASSERT`, and the seam exists for exactly this question — a raw
+        # `os.path.exists` here made the ANSWER depend on the host, so `fleet_health.test.py`'s
+        # "docker + no checkout + no plist + no containers is SILENT" arm reds on any box that has the
+        # unit installed (measured: `/etc/systemd/system/eldato-lane-container-reap.timer` present on a
+        # Linux cell) and on the CI runner, i.e. a false red that no PR causes — the class #2741 names.
+        has_artifacts = _lane_container_reap_is_scheduled()
         if not shutil.which("docker"):
             print(f"  {LANE_CONTAINER_LABEL:<32} not applicable (no docker on this box)")
         elif _lane_container_repo(kv) is not None or has_artifacts or probe["any_lane"] or ci_probe["any_ci"]:
             print(f"  {LANE_CONTAINER_LABEL:<32} NOT LOADED")
+            # ⛔ THE TEXT NAMES EVERY CAUSE THE VERDICT ABOVE CONSIDERS (fresh-review F3, P3): the
+            # branch now asks `_lane_container_reap_is_scheduled()`, which also answers True when a
+            # container STATE DIR / STATUS path is pinned (`:1085`) — and the unit templates export
+            # exactly those in production. A message that named only "a schedule artifact" would tell an
+            # operator to look for a unit file that is not there.
             alarms.append(f"{LANE_CONTAINER_LABEL}: NOT LOADED although this box has docker and "
-                          f"(a tortoise checkout, a schedule artifact, or {FDB_LANE_PREFIX}* containers)")
+                          f"(a tortoise checkout, a schedule artifact or pinned state dir, or "
+                          f"{FDB_LANE_PREFIX}* containers)")
         else:
             print(f"  {LANE_CONTAINER_LABEL:<32} not applicable (docker installed, but no tortoise "
                   f"checkout, no schedule artifact and no {FDB_LANE_PREFIX}* container here)")
