@@ -50,8 +50,7 @@ unset MIN_FREE_MB
 # `keys.env`, reads this arm `(rc=75)` green in the same runs (jobs 150914860606, 150917303188).
 # `/dev/null` sources to nothing, so this pins "no ambient POLICY" without closing the credentials path:
 # an arm that needs a fixture keys file passes its own `ENV_FILE` / `LANE_PREFLIGHT_KEYS`.
-ENV_FILE=/dev/null
-export ENV_FILE
+# mutant: ambient keys.env not neutralised
 PASS=0; FAIL=0
 ck() { # ck <name> <0|1>
   if [ "$2" -eq 0 ]; then printf '  ✅ %s\n' "$1"; PASS=$((PASS+1));
