@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16098.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16054-home-refusal"
+    },
+    {
+      "kind": "sha",
+      "value": "5e06640bda212428725d20ac61abc4bf9a9b5646"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16054-agents-root"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1563,
+  "ended_at": 1797127871,
+  "exit_code": 0,
+  "heartbeat_at": 1797127871,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16098-1797126308-p1838661-c81dfef0",
+  "lease_until": 1797164471,
+  "pid": 1838661,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797126308,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16098",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16054-agents-root"
+}
