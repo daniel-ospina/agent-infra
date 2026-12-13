@@ -6630,7 +6630,13 @@ ck "R9 lane_registry_begin omits --issue for reviewer|fixer|fix-ci and keeps --i
 grep -qE '_REFUSED=127' "$GATE" && rc=1 || rc=0
 ck "R10a spawn-gate.sh does NOT declare *_REFUSED=127 (keeps refusal-codes.awk 70..89 clean)" $rc
 grep -qF 'elif [ "$ar" = "127" ]' "$HERE/fix-one.sh"; ck "R10b fix-one.sh handles literal rc=127 on pre-launch refusal path" $?
-_lra="$(grep -nE '^run_agent ' "$HERE/lane.sh" | head -1 | cut -d: -f1)"
+# ⛔ THE ANCHOR TOLERATES A LEADING ENV-ASSIGNMENT PREFIX (agent-infra#4350). The call site is now
+# `BRIEF_GATE_CALLER=lane run_agent …` — the caller tag that makes the brief-gate telemetry attributable
+# per dispatch — so a bare `^run_agent ` anchor matched NOTHING, `_lra` fell to 0, and the two searches
+# below started at line 1: R10c then compared an arm ABOVE the call site with one BELOW it and reddened
+# a correct file. The anchor still names the same invocation; it just stops caring whether an env prefix
+# precedes it (the same prefixed shape `fix-one.sh` has always used).
+_lra="$(grep -nE '^([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*run_agent ' "$HERE/lane.sh" | head -1 | cut -d: -f1)"
 _l127="$(awk -v a="${_lra:-0}" 'NR>a && /\[ "\$rc" = "127" \]/ {print NR; exit}' "$HERE/lane.sh")"
 _lcap="$(awk -v a="${_lra:-0}" 'NR>a && /capacity_record / {print NR; exit}' "$HERE/lane.sh")"
 { [ -n "$_l127" ] && [ -n "$_lcap" ] && [ "$_l127" -lt "$_lcap" ]; }
