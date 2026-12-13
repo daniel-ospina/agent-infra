@@ -1090,14 +1090,15 @@ def _lane_container_reap_is_scheduled():
 def _lane_container_unit_paths():
     """The installed-unit paths `_lane_container_artifact_armed()` reads.
 
-    ⛔ `LANE_CONTAINER_UNITS` is a TEST SEAM (nothing in production sets it), and it is the same seam
-    shape as `LANE_CONTAINER_SCHEDULE_ASSERT`: the two absolute Linux paths below are **hard-coded and
-    unoverridable**, so the suite's DISARMED arm could not be run on any box that carries the real unit
-    — which is every box where reading it matters. Measured 2026-12-13: with the unit installed at
+    ⛔ `LANE_CONTAINER_UNITS` is a TEST SEAM (nothing in production sets it), the same seam shape as
+    `LANE_CONTAINER_SCHEDULE_ASSERT`. Before #1862 the three default paths below — one absolute Linux
+    systemd path, two under `$HOME` (one of them macOS launchd) — were **hard-coded and unoverridable**,
+    so the suite's DISARMED arm could not run on a box that carries the real unit, which is every box
+    where reading it matters. Measured 2026-12-13: with the unit installed at
     `/etc/systemd/system/eldato-lane-container-reap.service` (an ARMED one), the arm's own disarmed
-    fixture was masked by it and `fleet_health.test.py` reds on that host (and on CI) — a false red no
-    PR causes, i.e. the #2741 class. The seam lets an arm state which artifacts exist; production keeps
-    reading exactly these paths.
+    fixture was masked by it and `fleet_health.test.py` redded on that host (and on CI) — a false red no
+    PR causes, i.e. the #2741 class. The seam lets an arm state which artifacts exist; with it unset
+    production reads exactly these three paths.
     """
     override = (os.environ.get("LANE_CONTAINER_UNITS") or "").strip()
     if override:

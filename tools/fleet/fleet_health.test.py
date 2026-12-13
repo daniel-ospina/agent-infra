@@ -23,8 +23,8 @@ Restored by #1862 and pinned by this suite:
 
 RED CONTROL — the entries in `MUTATIONS` below, each written to a TEMP copy and re-imported (a mutation
 the suite does not catch is reported as a suite FAILURE). ⛔ THE LIST IS THE SOURCE, NOT THIS MAP: the
-count here had already drifted (it said "eight" plus "its two" while the ledger held 13), so nothing
-below carries a number any more. The first entry is the pre-fix state of the lane census, so that leg is
+count here had already drifted (it said "eight" plus "its two" while the ledger held more than the map
+said), so nothing below carries a number any more. The first entry is the pre-fix state of the lane census, so that leg is
 proved non-vacuous against it:
 
   * neuter the lane-census reconciliation      -> 5 paired CENSUS reds (the fifth is the
@@ -1936,6 +1936,14 @@ MUTATIONS = [
           "        has_artifacts = False  # MUTANT: the schedule is never seen\n"),
      ["CONTAINER-REAP: a scheduled box with a HEALTHY record beside no loaded job alarms NOT "
       "LOADED — the missing clock, and the only term that can say it here"]),
+    # ⛔ AND THE macOS READER ITSELF (fresh-review P3-4 at 1ba1ed46): the launchd ARMED pin was proved by
+    # the plain suite and a body measurement only, so an edit that stopped matching `<string>--apply
+    # </string>` would survive the red control. Registered here, a future "simplify this to one parser"
+    # reds on every PR instead of silently turning every ARMED macOS box into a per-hour false alarm.
+    ("stop matching the launchd ARMED argument (the plist reader goes blind)",
+     _sub('            if re.search(r"<string>\\s*--apply\\s*</string>", body):',
+          '            if re.search(r"<string>\\s*--force\\s*</string>", body):  # MUTANT'),
+     ["CONTAINER-REAP: an ARMED launchd plist beside a dry-run record is NOT an alarm"]),
 ]
 
 
