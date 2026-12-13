@@ -944,7 +944,17 @@ if [ -s "$TMP/worker-guard.sh" ] && bash -n "$TMP/worker-guard.sh" 2>/dev/null; 
   # ⚠️ review round 3: §j sourced the fragment standalone, so the guard's POSITION was unpinned
   # — moved after run_agent it would refuse only AFTER the reviewer ran and was paid for.
   _wg_ln="$(grep -n 'REFUSED: the merge contract is UNKNOWN' "$MERGE" | head -1 | cut -d: -f1)"
-  _ra_ln="$(grep -n '^run_agent "' "$MERGE" | head -1 | cut -d: -f1)"
+  # ⛔ MATCH THE INVOCATION, NOT JUST ITS FIRST TOKEN (#4442 regression, measured 2026-12-13).
+  # This pin used to read `^run_agent "`, and #4442 prefixed the reviewer call with
+  # `BRIEF_GATE_CALLER=merge-one` (merge-one.sh:2132) so the prefix became the line's first token.
+  # The grep then matched NOTHING, `_ra_ln` was EMPTY, and the arm failed on every tree — main
+  # included (`94e3d3463`: `614 passed, 1 failed`, this arm alone, `refusal@1003 run_agent@none`).
+  # An ordering pin that can never pass is an INERT enforcer, not a strict one: it stopped
+  # protecting the invariant it exists for and started reddening every PR's bash-suites shard 2.
+  # Leading `VAR=value` assignments are part of the invocation's ENVIRONMENT, not a different call,
+  # so they are allowed for here. Everything else is unchanged — the refusal must still sit BEFORE
+  # the reviewer is spawned, and moving it below line 2132 still reddens this arm.
+  _ra_ln="$(grep -nE '^([A-Za-z_][A-Za-z0-9_]*=[^ ]* +)*run_agent "' "$MERGE" | head -1 | cut -d: -f1)"
   [ -n "$_wg_ln" ] && [ -n "$_ra_ln" ] && [ "$_wg_ln" -lt "$_ra_ln" ] \
     && { echo "  ✅ the refusal sits BEFORE the reviewer (line $_wg_ln < run_agent @ $_ra_ln)"; PASS=$((PASS+1)); } \
     || { echo "  ❌ the refusal moved after the reviewer (refusal@${_wg_ln:-none} run_agent@${_ra_ln:-none}) — it must fire before any reviewer is paid"; FAIL=$((FAIL+1)); }
