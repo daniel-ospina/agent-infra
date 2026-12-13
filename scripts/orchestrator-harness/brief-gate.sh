@@ -450,7 +450,13 @@ function _open_mention(vl, re,   _rest, _off, _abs, _pre, _post, _np, _nq, _pp, 
     if (_np > 1) _pre = _pp[_np]
     _pre = substr(_pre, length(_pre) - 15)
     # post-gap: the text after it, keeping only what precedes the next clause separator
-    _post = tolower(substr(_rest, RSTART + RLENGTH, 16))
+    # ⛔ INCLUDE THE MATCH CONSUMING THE SEPARATOR (drainer review cycle 2, P1 — measured). The mention
+    # regex ends with `([^a-z0-9_-]|$)`, so that trailing character IS the separator and starting this
+    # window AFTER it hid the boundary from the clip below: `RUNG: sonar; I did not use exa` put the
+    # NEXT clause inside sonar window, so the sonar mention read as negated and a legitimate brief was
+    # REFUSED (`sonar ; I did not use exa`, one space later, was admitted — the verdict turned on a
+    # space). The pre-gap never had this bug because the same character stays inside its substring.
+    _post = tolower(substr(_rest, RSTART + RLENGTH - 1, 17))
     _nq = split(_post, _qq, /[][();,.|—–-]/)
     _post = _qq[1]
     # ⛔ "instead" IS A PRE-CUE ONLY. In "web_fetch instead of web_search" the word negates the tool
@@ -757,24 +763,26 @@ BEGIN { ins = 0; depth = 0; sec = 0; internal = 0; external = 0; rung = 0; ct = 
   if (_lab != "") {
     _flush()
     cur_lab = _lab; cur_val = _rest; cur_wrapped = 0
+    cur_blank = (length(_undress(_rest)) == 0 ? 1 : 0)
     cur_sec = pins ? "pw" : (ins ? "res" : "top")
     if (_lnorm != "") _note("silent", _lnorm)
     next
   }
   if (line ~ /^([-*+][ \t]+)?[*_`]*[A-Z][A-Z0-9 _-]+[*_`]*:([ \t]|\r?$)/) { _flush(); next }
-  # ⛔ A LABEL-SHAPED LINE ENDS AN **EMPTY** VALUE (drainer review, 2026-12-13 — measured). The ALL-CAPS
-  # stopper above does not cover a mixed-case label, so `EXTERNAL:` left blank on its own line followed
-  # by `ToDo: I will look this up later` absorbed that label as a CONTINUATION and harvested it as the
-  # field value: admitted 0, where main refuses 80 — and the byte-identical brief with `TODO:` is
-  # refused here too, so the verdict turned on the CAPITALISATION of an unrelated word. A blank field
-  # must not swallow the next line: at column 0, `Word:` is a different thought, whatever its case. Only
-  # when the value is EMPTY, so a wrapped value is untouched.
-  if (cur_lab != "" && cur_val == "" && line ~ /^[A-Za-z][A-Za-z0-9 _-]*:([ \t]|\r?$)/) { _flush(); next }
   # ── CONTINUATION: any other line at <4 columns belongs to the ACTIVE label (this is the `#2866` case
-  # and the whole point of the accumulator). A trailing CR is stripped so a CRLF brief does not carry
-  # `\r` into the middle of a joined value; a single-line `keyless` carrier has already been read by
-  # then, and `_undress` preserves its CR.
+  # and the whole point of the accumulator) — UNLESS the label carried NO value of its own, because the
+  # presence contract is that a required field BEGINS ON ITS LABEL LINE (drainer review, 2026-12-13 —
+  # measured). Without the `cur_blank` guard a blank label swallowed the next line whatever it was, so
+  # `EXTERNAL:` left empty followed by `ToDo: I will look this up later` harvested that line as the
+  # value and was ADMITTED (0) where main refuses 80; the byte-identical brief with `TODO:` was refused
+  # here too, so the verdict turned on the CAPITALISATION of an unrelated word, and a decorated
+  # `- ToDo:` spelling split the same case a third way. Guarding the VALUE (not the shape of the next
+  # line) makes all three spellings one rule, keeps a wrapped value untouched, and stops an indented
+  # continuation from being silently dropped by a label-shaped first line.
+  # A trailing CR is stripped so a CRLF brief does not carry `\r` into the middle of a joined value; a
+  # single-line `keyless` carrier has already been read by then, and `_undress` preserves its CR.
   if (cur_lab != "") {
+    if (cur_blank) next
     cont = line
     sub(/\r$/, "", cont)
     if (line ~ /^#/) _note("silent", "non-heading-hash")
