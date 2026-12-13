@@ -3928,6 +3928,7 @@ reap_git_pack() {
     esac
     case "${_gp_census:-}" in
         unreadable) NOTE_GP="${NOTE_GP}${NOTE_GP:+; }the process census could not be read, so no git writer could be ruled out and NOTHING was removed or repacked (fail-closed)" ;;
+        probe-unreadable|lock-uncreatable|interrupted) NOTE_GP="${NOTE_GP}${NOTE_GP:+; }the pack/lock probe could not complete (census=${_gp_census}), so candidates are UNMEASURED — nothing was removed or repacked" ;;
         library-missing|watchdog-invalid|dial-invalid|no-repos) NOTE_GP="${NOTE_GP}${NOTE_GP:+; }the owner refused at startup (census=${_gp_census}) — see its log" ;;
     esac
     case "${_gp_failed:-}" in

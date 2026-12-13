@@ -93,8 +93,9 @@ trap cleanup EXIT
 # ⛔ THE BOX'S OWN HARNESS ENV MUST NOT LEAK IN: a present-but-wrong `REAP_GP_*` would make a case fail
 # for the box's reason rather than the code's. `HOME` is redirected so the state dir is hermetic.
 unset REAP_GP_TMP_MIN_AGE_MINUTES REAP_GP_REPACK_TIMEOUT_SECONDS REAP_GP_LOCK_STALE_SECONDS \
-      REAP_GP_MAX_PACKS REAP_GP_MAX_PACK_MB REAP_GP_MIN_FREE_MB REAP_GP_STATE_DIR REAP_GP_LOG \
-      REAP_GP_PS_BIN REAP_GP_DF_BIN REAP_GP_DRY_RUN GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR \
+      REAP_GP_TIMEOUT_SECONDS REAP_GP_MAX_PACKS REAP_GP_MAX_PACK_MB REAP_GP_MIN_FREE_MB \
+      REAP_GP_STATE_DIR REAP_GP_LOG REAP_GP_PS_BIN REAP_GP_DF_BIN REAP_GP_DU_BIN \
+      REAP_GP_DRY_RUN GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR \
       GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES 2>/dev/null || true
 export HOME="$T/home"; mkdir -p "$HOME"
 STATE="$T/state"; mkdir -p "$STATE"
@@ -604,11 +605,12 @@ case_g() { # <script>
     mk_repo "$T/g3" 4
     du_broken="$T/du-broken"; printf '#!/bin/sh\nexit 1\n' >"$du_broken"; chmod +x "$du_broken"
     ERC=0
-    OUT="$(REAP_GP_MAX_PACKS=2 REAP_GP_MAX_PACK_MB=999999 REAP_GP_DU_BIN="$du_broken" \
+    OUT="$(REAP_GP_MAX_PACKS=999999 REAP_GP_MAX_PACK_MB=1 REAP_GP_DU_BIN="$du_broken" \
            REAP_GP_STATE_DIR="$st" REAP_GP_LOG="$st/log" \
            bash "$script" --repo "$T/g3" --dry-run 2>/dev/null)" || ERC=$?
     case_check "$([ "$ERC" = 3 ] && echo 0 || echo 1)" "an UNREADABLE du FAILS CLOSED rather than publishing pack_mb=0 (exit 3, got rc=$ERC)"
     case_check "$(echo_has 'FAIL-CLOSED' && echo_has 'UNKNOWN rather than small' && echo 0 || echo 1)" "…and the refusal is NAMED on stdout (FAIL-CLOSED … UNKNOWN rather than small)"
+    case_check "$(echo_has 'census=probe-unreadable' && echo 0 || echo 1)" "…and marks census=probe-unreadable so callers publish candidates=?"
     case_check "$(echo_has 'reason=under-threshold' && echo 1 || echo 0)" "…and NO under-threshold KEEP line is printed for a repo that was never measured"
     return "$CASE_FAIL"
 }

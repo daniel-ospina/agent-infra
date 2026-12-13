@@ -337,7 +337,7 @@ trap gp_cleanup EXIT
 # (`census=?`, every tally `?`), the opaque rc 124 the class's own bound exists to prevent. A TERM now
 # NAMES the interruption, prints the SUMMARY for the repos that WERE handled, and still exits 3
 # (fail-closed): the repos not yet visited are untouched, and the pass claims nothing about them.
-trap 'log_line "disk-reaper: ⛔ class=git-pack INTERRUPTED by the class watchdog mid-pass — the repos NOT yet visited are untouched; this is fail-closed (rc 3), not a completed pass"; log "INTERRUPTED by the class watchdog"; finish 3' TERM INT
+trap 'CENSUS_STATUS=interrupted; log_line "disk-reaper: ⛔ class=git-pack INTERRUPTED by the class watchdog mid-pass — the repos NOT yet visited are untouched; this is fail-closed (rc 3), not a completed pass"; log "INTERRUPTED by the class watchdog"; finish 3' TERM INT
 
 # lock_dir_aged — 0 when the lock DIRECTORY itself is older than the bound. ⛔ `find -maxdepth 0
 # -mmin` is the portable age primitive here (`-mmin` is in BSD and GNU find; `stat -c` is not, and
@@ -628,6 +628,7 @@ process_repo() {
         log_line "disk-reaper: ⛔ class=git-pack FAIL-CLOSED — the pack measurement for $repo could not be read (probe(s):$probe_unreadable), so its pack size and count are UNKNOWN rather than small; nothing was removed or repacked, and this pass claims nothing about it"
         log "FAIL-CLOSED reason=probe-unreadable repo=$repo probes=${probe_unreadable# }"
         FAIL_CLOSED=1
+        CENSUS_STATUS="probe-unreadable"
         return 1
     fi
     if [ "$pack_count" -ge "$max_packs" ] || [ "$pack_mb" -ge "$max_pack_mb" ]; then over=1; fi
@@ -671,6 +672,7 @@ process_repo() {
     acquire_lock "$canon" || _lrc=$?
     if [ "$_lrc" -eq 2 ]; then
         FAIL_CLOSED=1
+        CENSUS_STATUS="lock-uncreatable"
         return 1
     elif [ "$_lrc" -ne 0 ]; then
         DEFERRED=$((DEFERRED + 1))
