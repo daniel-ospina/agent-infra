@@ -74,8 +74,7 @@ fi
 # the code and make this a dead branch).
 if ! OUTPUT="$(bash "$MATERIALIZER" --check "$STAGE_DIR" 2>&1)"; then
   echo ""
-  echo "⛔ [agent-infra] AGENTS.md is a STUB — universal rules never reach the model."
-  echo "   The file references AGENTS.base.md by URL, but pi only reads LOCAL files."
+  echo "⛔ [agent-infra] The staged AGENTS.md is missing required instructions."
   # Surface the materializer's own output: it carries the `MISSING:` heading list
   # and a MARKER-AWARE remediation. Discarding it (as an earlier revision did)
   # left a marker-less file being told to run `--new`, which the materializer's

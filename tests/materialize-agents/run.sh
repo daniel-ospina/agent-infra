@@ -52,14 +52,24 @@ run_check() {
 
 echo "== materialize-agents suite (#1027) =="
 
-# ── T1a: a required heading (`#### Hard Cap`) absent → exit 1 ───────────────
+# Review limits are content, not a required heading. Older consumers omit it.
 d="$(new_fixture t1a)"
 grep -v '^#### Hard Cap$' "$BASE" > "$d/AGENTS.md"
 out="$(run_check "$d")"; rc=$?
-if [ "$rc" -eq 1 ] && grep -q 'MISSING: #### Hard Cap' <<<"$out"; then
-  pass "T1a missing '#### Hard Cap' → exit 1"
+if [ "$rc" -eq 0 ] && grep -q 'BASE-OWNED CONTENT DRIFTED' <<<"$out"; then
+  pass "T1a missing Hard Cap heading reports drift without blocking"
 else
-  fail "T1a expected exit 1 + MISSING line (rc=$rc)"; sed -n '1,6p' <<<"$out"
+  fail "T1a expected nonblocking drift (rc=$rc)"; sed -n '1,6p' <<<"$out"
+fi
+
+# Cross-references to the protocol must not substitute for the heading.
+d="$(new_fixture t1protocol)"
+grep -v '^## ⛔ USER QUESTIONS PROTOCOL:' "$BASE" > "$d/AGENTS.md"
+out="$(run_check "$d")"; rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'MISSING: ## ⛔ USER QUESTIONS PROTOCOL' <<<"$out"; then
+  pass "missing User Questions Protocol heading blocks even with references"
+else
+  fail "missing protocol heading expected exit 1 (rc=$rc)"; sed -n '1,6p' <<<"$out"
 fi
 
 # ── T1b: another required heading absent → exit 1 ───────────────────────────
@@ -194,10 +204,10 @@ if [ "$GITOK" -eq 1 ]; then
   cp "$BASE" "$h/templates/AGENTS.base.md"
   cp "$HOOK" "$h/scripts/check-agents-materialized.sh"
   cp "$MAT" "$h/scripts/materialize-agents.sh"
-  grep -v '^#### Hard Cap$' "$BASE" > "$h/AGENTS.md"
+  grep -v '^## ⛔ USER QUESTIONS PROTOCOL:' "$BASE" > "$h/AGENTS.md"
   hout="$( cd "$h" && git add AGENTS.md >/dev/null 2>&1; env AGENT_INFRA_PATH="$h" bash scripts/check-agents-materialized.sh 2>&1 )"; hrc=$?
-  if [ "$hrc" -eq 1 ] && grep -q 'STUB' <<<"$hout"; then
-    pass "hook: missing required heading → STUB block (exit 1)"
+  if [ "$hrc" -eq 1 ] && grep -q 'MISSING: ## ⛔ USER QUESTIONS PROTOCOL' <<<"$hout"; then
+    pass "hook: missing User Questions Protocol → block (exit 1)"
   else
     fail "hook STUB expected (rc=$hrc)"; sed -n '1,8p' <<<"$hout"
   fi
