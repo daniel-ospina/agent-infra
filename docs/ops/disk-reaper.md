@@ -6,7 +6,7 @@ doc_status: live
 subjects.team: organisation-design-team
 created: 2026-10-18
 aboutSubjects: organisation-design-team
-aboutObjects: agent-infra, issue-2032, issue-4168, issue-4216, disk-reclaim, uv-cache, runner-cache, lane-venvs, worktrees, systemd
+aboutObjects: agent-infra, issue-2032, issue-4168, issue-4216, issue-4451, disk-reclaim, uv-cache, runner-cache, git-object-store, lane-venvs, worktrees, systemd
 ---
 
 # Disk reaper (#2032)
@@ -31,6 +31,8 @@ only code that deletes:
 | `runner-work` | `scripts/reap-runner-work.sh` (2026-10-28, #3043 is the sibling sink) | the CI runners' `_work` checkout dirs — **19 G** measured in six dirs on a box at 98%: an entry is removed only when **nothing in it (its own top dir included) has been written for longer than the mtime floor** (default 7200 s — the only empirically validated value;
 the shipped 3600 s was half of it — see the class note below), and the vendor's whole under-`_work` namespace is deliberately retained — `_temp`, `_actions`, `_tool`, `_update`, plus **any `_`-prefixed name the table has not seen** — from ONE declared table (`WORK_LAYOUT`), never a second literal list |
 | `runner-cache` | `scripts/reap-runner-cache.sh` (#4168) | the CI runners' per-install **package cache** (`/opt/gh-runner-*/.cache` — **50.1 GB** in one install, ≈**445 GB** across five boxes) plus aged `_work/_temp` and `_diag/*.log`. ⛔ The **cache** is bounded by SIZE, not by liveness: a live install's `.cache` is pruned to `REAP_RC_LIVE_CACHE_CAP_MB` (default = the per-pass cap), oldest entries first, so a busy box (every install with a big cache has a running job) still reclaims — measured 71 GB skipped at 417 MB free before #4216. Every **work** sink (`_work/_temp`, `_diag`) is still skipped whole under a live holder (⛔ though `skipped_live=` does NOT count that install when its `.cache` was pruned — see the record paragraph); an unreadable process census removes nothing and fails closed. Size-bounded (`REAP_RC_MIN_CACHE_MB`, default 256 MB), pressure-gated on its OWN filesystem (`REAP_RC_INSTALL_TRIGGER_FREE_MB`, default 40 GB), age-bounded (`REAP_RC_SCRATCH_DAYS`/`REAP_RC_LOG_DAYS`, default 7 d), and the shared per-box root (`$RUNNER_ROOT/_cache`, reached from the LAYOUT — a discovered install's parent — as well as from `REAP_RC_SHARED_GLOBS`) is pressure-gated by the same dial (`REAP_RC_SHARED_TRIGGER_FREE_MB`, default 40 GB) |
+| `git-pack` | `scripts/reap-git-packs.sh` (#4451) | the checkouts' **`.git/objects/pack`** — **58 GB / 22,147 packs** on pi-cell-5 (22,145 of them `.promisor`), 37 GB on pi-cell-3, 34 GB on pi-cell-1, against 1.7–1.8 GB on the two healthy cells, because those checkouts carry `gc.auto=0` and nothing scheduled ever consolidates the object store. Two phases: **aged orphaned scratch** (`tmp_pack_*` / `tmp_idx_*` / `tmp_rev_*` under `objects/pack`, `tmp_obj_*` under `objects`, older than `REAP_GP_TMP_MIN_AGE_MINUTES`, default 120 — a FRESH one is a live writer's file) and **a cruft-safe repack** (`git repack -d --cruft --cruft-expiration=2.weeks.ago`) gated on `REAP_GP_MAX_PACKS`/`REAP_GP_MAX_PACK_MB` **and** on `REAP_GP_MIN_FREE_MB` free space. ⛔ It NEVER runs `git gc`, `git worktree prune` or `git reflog expire` (measured: `git gc` fails `rc=128` on pi-cell-3 on a stale 0-byte `refs/heads/p1-10360b.lock`, and it prunes worktrees itself), it NEVER un-partializes a `blob:none` clone (`.promisor` packs are consolidated locally, no network), and an unreadable process census removes nothing and fails closed |
+
 
 ## Why one entry point
 
@@ -1002,6 +1004,97 @@ The trigger pass writes its **own** record (`$STATE_DIR/disk-reaper-cache.status
 overwrite the hourly pass's; `--print-status` still answers for the full pass. Both passes take the
 same canonical lock, so the second one defers (rc 6, green) rather than deleting concurrently.
 
+### `class=git-pack` — the checkouts' `.git/objects/pack` (#4451)
+
+**Measured (2026-11-25, five cells).** A partial clone carries `remote.origin.promisor=true`,
+`remote.origin.partialclonefilter=blob:none` and — on every cell here — `gc.auto=0`, so nothing
+ever consolidates its object store:
+
+| cell | `.git/objects/pack` | packs | `.promisor` packs |
+|---|---|---|---|
+| pi-cell-5 | **58 GB** | 22,147 | 22,145 |
+| pi-cell-3 | 37 GB | — | — |
+| pi-cell-1 | 34 GB | — | — |
+| pi-cell-2 / -4 | 1.7–1.8 GB | — | — |
+
+plus hundreds of crashed `tmp_pack_*` / `tmp_obj_*` scratch files from killed fetches. `git gc` on
+pi-cell-3 fails outright (`rc=128`) on a stale 0-byte `refs/heads/p1-10360b.lock`.
+
+**Why it was invisible.** `.git/objects/pack` matched **none** of the six classes that existed: not a
+package cache (`uv`), not a lane env (`venv`), not a tracked checkout (`worktree`), not a surplus
+install (`duplicate-install`), not a runner `_work` (`runner-work`), not a runner package cache
+(`runner-cache`). So 34–58 GB sat in no traffic class while the hourly pass reported healthy — a
+sink with no class is a sink nothing measures.
+
+**Two phases, one lock, one census** (`scripts/reap-git-packs.sh`):
+
+| phase | acts on | gate |
+|---|---|---|
+| A — aged orphaned scratch | `tmp_pack_*` / `tmp_idx_*` / `tmp_rev_*` under `<git-common-dir>/objects/pack`, `tmp_obj_*` up to two levels under `objects` | older than `REAP_GP_TMP_MIN_AGE_MINUTES` (default **120**). ⛔ A **fresh** one is a LIVE writer's file and is never a candidate |
+| B — cruft-safe repack | the whole pack directory | above `REAP_GP_MAX_PACKS` (**50**) **or** `REAP_GP_MAX_PACK_MB` (**4096**), **and** at least `REAP_GP_MIN_FREE_MB` (**4096**) free on that filesystem |
+
+⛔ **Phase A runs BEFORE the headroom gate**, on purpose: reclaiming scratch is what creates the
+headroom the repack needs. When the headroom gate refuses (`REFUSED-HEADROOM`, rc 3) the aged scratch
+has still gone. An **unreadable `df` refuses the repack too** — unknown headroom is not a satisfied one.
+**Never** `git gc`, `git worktree prune` or `git reflog expire` (`AGENTS.md`), and **never** a network
+fetch: `.promisor` packs are consolidated locally, so a `blob:none` clone keeps its `blob:none`
+behaviour (the suite proves it with origin moved away and `git fsck --strict` clean).
+
+⛔ **The process census is fail-closed and ANCHORED to git invocations.** A `ps` that cannot answer is
+"I do not know", not "no git is running" — the pass exits 3 having removed nothing. And the match is
+`(^|space|/)git-(index-pack|pack-objects|repack|gc|receive-pack|fetch-pack|prune|prune-packed|maintenance|multi-pack-index)`
+(or the `git <opts> <builtin>` form), **never a substring on `gc`/`prune`**: a bare substring test
+false-defers on `gcc`, `gcloud`, `uv cache prune` and `pi-task-session-prune.sh`, which would make the
+class inert on every box that builds anything — and it would say `deferred` while doing it.
+⛔ **The deferral is conditional on there being work**: a repo under both thresholds exits 0 even while
+an unrelated `git fetch` runs, so a busy fleet does not switch the class off. On that path the census is
+never consulted, so the owner's SUMMARY says `census=unread` — that is the **healthy** spelling, not a
+failure, and `candidates_git_pack` is still a real measurement there (the entry point requires
+`repos>=1` **and** a measured census state, and publishes `?` only when the owner looked at nothing).
+
+⛔ **The lock is a portable `mkdir`**, keyed by the canonical `<git-common-dir>` under
+`$REAP_GP_STATE_DIR` (`reap-git-packs-<cksum>.lock`, with `pid=`/`started=` in `<lock>/token` — no
+`flock`, no GNU `stat -c`, because this class runs on macOS too), so a checkout and each of its linked
+worktrees cannot be scanned or repacked twice. A LIVE holder's pid wins at any age; a lock whose token
+cannot be read at all (a pass SIGKILLed between `mkdir` and the token write, or a state dir that could
+not take those two lines) is honoured while YOUNG and **reclaimed past `REAP_GP_LOCK_STALE_SECONDS`
+using the lock directory's own age** (`find -maxdepth 0 -mmin` — BSD and GNU; `stat -c` is not portable
+and `-newermt` is GNU-only, and the minute granularity can only make a reclaim LATER than the dial
+asks). A token that cannot be written removes the directory it cannot attribute, so this pass never
+leaves that trap behind. ⛔ **Without that reclaim one SIGKILL blocks an object store forever** — and
+because the owner's `7` maps to `6` DEFERRED, every later pass would read GREEN while never touching
+it. Inherited `GIT_DIR` / `GIT_WORK_TREE` /
+`GIT_COMMON_DIR` / `GIT_INDEX_FILE` / `GIT_OBJECT_DIRECTORY` / `GIT_ALTERNATE_OBJECT_DIRECTORIES` are
+scrubbed at startup, so the pass can never measure one object store and repack another.
+
+⛔ **Nothing is enumerated with a shell glob.** A 22,147-entry `objects/pack` expanded by `*.pack` is an
+ARG_MAX failure, not a listing — every enumeration is `find -maxdepth`.
+
+**Record keys** (all under `disk-reaper.status`, printed by `--print-status`):
+`freed_mb_git_pack`, `candidates_git_pack`, `tmp_removed_git_pack`, `repacked_git_pack`,
+`kept_git_pack`, `deferred_git_pack`, `failed_git_pack`, `verdict_git_pack`, `note_git_pack`, and
+`would_free_mb_git_pack` which is **`n/a` in both modes on purpose**: how many bytes
+consolidation will save is only known after `git repack` finishes, so the dry-run figure is the
+CANDIDATE COUNT and a `0` there would read as "it would free nothing".
+⛔ `freed_mb_git_pack` is credited **only when the class acted** (`tmp_removed + repacked > 0`): its
+no-work arms exit 0 having done nothing, and a `df` delta attributed to a class that removed nothing is
+another process's reclaim reported as this one's.
+
+**Exit mapping.** The owner's `7` (a live writer, another pass's lock, or a young unattributable lock)
+maps to the pass's `6` DEFERRED through `delegate_rc`; `3` (unreadable census, `lock-uncreatable` /
+unwritable token, refused headroom, missing library/bad dial), `4` (a scratch removal or a repack failed)
+and `5` (a dry run with candidates) pass through unchanged.
+
+⛔ **The repack bound is PER REPO, and the class bound is the backstop.** `REAP_GP_REPACK_TIMEOUT_SECONDS`
+(600) bounds ONE `git repack`, and the owner is invoked once with every `--repo` — so a cell with several
+object stores over threshold can still reach `DISK_REAPER_CLASS_TIMEOUT` (1800). The owner therefore
+traps `TERM`/`INT`: on a class-watchdog kill it NAMES the interruption, prints its `SUMMARY` for the
+repos it did handle, and exits `3` (fail-closed) — so the kill arrives as a red, attributable pass
+instead of an opaque `rc=124` with no ledger, and the repos not yet visited are claimed by nobody.
+
+**Run it by hand:** `scripts/reap-git-packs.sh --repo /path/to/checkout --dry-run`, then `--apply`.
+`scripts/reap-git-packs.test.sh` is the class's suite — 11 cases and 15 mutants, each case run twice.
+
 ## Bounded execution — the pass cannot assume GNU `timeout` (#2046)
 
 Every subprocess that reads the filesystem runs under a wall-clock bound, because a
@@ -1735,6 +1828,12 @@ example: in `pi-cache-reap.sh` it means *did not run, another pass holds the loc
 | `7` | 6 (deferred) | 3 (red) | 3 (red) |
 | anything else | 3 (red) | 3 (red) | 3 (red) |
 
+`reap-runner-cache.sh` and `reap-git-packs.sh` are the two owners whose `7` is ALSO a benign deferral —
+a live tool holding the cache, and a live **git writer** (or another pass's per-object-store lock),
+respectively — so `git-pack` maps `7 → 6` exactly as `uv` does. Its `3` stays red for the same reason
+every other owner's does: an unreadable process census or a refused headroom gate means the class could
+not do the work, and greening it would make a 58 GB object store read as a succeeding hourly job.
+
 **Why 3 and 6 are different codes — and why that split had to be made in the OWNER.** Only a code that
 means *"ran, declined, claimed nothing"* may be green. That includes the busy-cell deferral #2036 is
 about, so `pi-cache-reap.sh` gained `7` for it rather than the reaper reinterpreting its `3`: treating
@@ -1858,6 +1957,31 @@ with that case's arm neutered (must fail), so a case that has stopped checking a
 | L | a live process that names the tree through a **symlinked** spelling still protects it — sub-path, alias-to-tree, and `--flag=<abs>` (argv tokens are canonicalised) | `_lp_rel "$_cand" "$path"` → `_lp_rel "" "$path"` |
 | M | an **EMPTY census** on the `lsof`/`ps` arm is a refusal, never "nothing is live" (the `ps` block's early `return` used to skip the empty-table gate) | `if command -v "$_lp_ps_probe" …; then` → `… || return 0; if true; then` |
 | N | **re-probe before removal**: a lane that enters an old, clean worktree DURING the pass preserves it (`reason=toctou`) | `if ! toctou_preserve "$canon"; then` → `if false; then` |
+
+`class=git-pack` has its own mutation-checked suite, `scripts/reap-git-packs.test.sh`
+(**11 case runs + 15 mutants = 26 outcomes, 39 assertions**). Two fixtures are worth naming because they
+are the class's whole premise: a **partial clone** (`--filter=blob:none --no-local`, `gc.auto=0`, one
+`.promisor` pack per fetch) which the armed pass must consolidate to ONE pack with **origin moved away**
+and `git fsck --strict` clean — that is the "no network, nothing un-partialized" property, measured
+rather than asserted — and a **fresh unreachable blob**, which must SURVIVE `--apply` (a prune would
+have destroyed a lane's staged work). ⛔ The partial clone is partial **by measurement, not by intent**:
+the origin sets `uploadpack.allowFilter` (without it `--filter` is IGNORED and the "partial" clone is a
+full one), the fixture fetches rather than checking out (a `reset --hard` pulls every missing blob), and
+case A asserts the missing-object count is `> 0` BEFORE the pass and **unchanged** after it.
+
+| case | proves | mutant that must turn it red |
+|---|---|---|
+| A | a **partial clone**: dry run reports the work and exits 5; `--apply` consolidates N `.promisor` packs to 1, keeps the `.promisor` marker, and `git fsck --strict` is clean with **origin unreachable** | the threshold predicate → `over=0` |
+| B | a **fresh unreachable object survives** `--apply` (`--cruft` packs it with an mtime; the row also asserts `repacked=1` so its survival is not vacuous) | the threshold predicate → `over=0` |
+| C | **registered worktrees and a stale 0-byte `refs/heads/*.lock` survive** — the exact file that makes `git gc` fail `rc=128` on pi-cell-3 — while the repack does run | the threshold predicate → `over=0` |
+| D | the **age gate in BOTH directions** (aged `tmp_pack_*` + aged `tmp_obj_*` removed, FRESH `tmp_pack_*` kept) AND **Phase A runs before the headroom gate**: with `df` at 10 KiB free the repack is refused (rc 3) and the aged scratch has still gone | `-mmin "+N"` → `-mmin "-N"` (the gate inverted) |
+| E | the **census**: a live `git index-pack` defers (rc 7); `git repack` / `git-receive-pack` / `git --git-dir=… gc` are recognised in BOTH spellings; `gcc` / `gcloud` / `uv cache prune` / `pi-task-session-prune.sh` do **not** defer; a `ps` that fails and one that answers nothing both exit 3 having removed nothing; and the pre-delete **re-probe is a fresh process table** (a writer appearing after classification defers and the scratch survives) | the empty-output guard → `if false`; and the writer regexes → `(gc)` |
+| F | the `--cruft` probe accepts **both short-help spellings** (`--[no-]cruft`/`--[no-]cruft-expiration` on git ≥ 2.44, `--cruft`/`--cruft-expiration` on 2.37–2.43), takes the legacy `-A --unpack-unreachable` path when neither is advertised, and **never** calls `git repack --help` (the MAN PAGER) | the `--cruft-expiration` probe → a pattern no help text contains |
+| G | the **headroom gate**: below `REAP_GP_MIN_FREE_MB` the repack is refused (rc 3, named `REFUSED-HEADROOM`, no new `tmp_pack_*`), and an **unreadable `df`** refuses it too | the headroom comparison → `if false` |
+| H | a **healthy repo exits 0 and never invokes `git repack`**, even while another `git fetch` runs — and reports `census=unread` (not consulted) | the under-threshold early return → `if false` |
+| I | the **lock** (a live holder defers, and the losing pass does not remove it; a tokenless lock is honoured while YOUNG and **reclaimed past the bound** so the class self-heals), the **dedupe** (main + linked worktree → `repos=1`, named) and the **`GIT_*` scrub** (an inherited `GIT_DIR` naming another repo does not redirect the pass) | `mkdir` → `true`; the dedupe key → an unreachable string; the `unset GIT_*` line → `:`; and the lock-dir age probe → `-mmin "+999999"` (a tokenless lock can never age out) |
+| J | the **dials are bounded**, not merely digit-only: non-numeric / `1.5` / `-1` / ` 120` / a 20-digit value are refused at startup with `census=dial-invalid`, a leading-zero `0120` is NORMALISED, and an EMPTIED dial takes the shipped default rather than becoming unbounded | the magnitude bound → `:` |
+| K | a pass with **no repo** is a refusal (`census=no-repos`), naming the actual problem; an unusable `--repo` is named and refuses too | the no-`--repo` guard → `if false` |
 
 `class=runner-cache` has its own mutation-checked suite, `scripts/reap-runner-cache.test.sh`
 (**41 case runs + 48 mutants + 1 scope case — 90 outcomes**), covering every arm #4168 and #4216 name. The table

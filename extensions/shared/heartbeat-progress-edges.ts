@@ -1272,6 +1272,53 @@ export const STALL_TERM_REGISTRY: readonly StallTerm[] = [
     overrides: ['RUNNER_WORK_MIN_AGE="$2"; shift 2 ;;', 'RUNNER_WORK_MIN_AGE="$_rw_floor_norm"'],
     note: "ai#3057 — the owner's own mtime FLOOR for the runner `_work` class: an entry is a candidate only when nothing under it — including its own top directory — has been written for longer than this. ⛔ NAMED `RUNNER_WORK_MIN_AGE`, NOT the bare `MIN_AGE`, and that was a REVIEW FINDING, not a style choice: the bare name is already a REGISTERED term owned by `scripts/orchestrator-harness/lane-container-reap.sh` (4 h), so declaring it here made ONE name hold TWO unrelated floors and the reverse scan refused it — correctly, because co-owner registration would demand both files carry the SAME value and they must not. The `X_MIN_AGE` form is the recorded convention for exactly this collision (`CR_MIN_AGE`/`VENV_MIN_AGE`). ⚠️ The shipped default is 7200 s — the ONLY empirically validated value (the measured 120-minute hand reap that took a cell 98 % → 90 % with no job disturbed) — at BOTH layers. It shipped as 3600 s until a review of this class (P1, commit `6b197040`) measured that 3600 was HALF of that, in a class that is in the default `DISK_REAPER_ONLY` and whose timer carries `--apply`: 3600 s armed a delete at twice the measured aggressiveness on every box. A box whose jobs write outside the checkout should still raise it.",
   },
+  // ── #4451: the git-pack reclaim class's time/age bounds, ONE OWNER ───────────────────────────
+  // ⛔ ONE FILE DECLARES THEM AND `disk-reaper.sh` DELIBERATELY DOES NOT. Every other class's bounds are
+  // a matched pair (the entry point's pass-through + the owner's default) because the entry point tunes
+  // the owner; this class has NO pass-through at all, on purpose — the three bounds below are declared
+  // once, in the owner, and forwarded nowhere, so they cannot drift between two layers that never had to
+  // agree. The reverse scan still found them the moment the file landed, which is the point of that
+  // direction: a bound only the scheduled unit knows about is invisible to the audit.
+  // ⛔ ONLY THE TIME/AGE DIALS ARE REGISTERED. `REAP_GP_MAX_PACKS`, `REAP_GP_MAX_PACK_MB` and
+  // `REAP_GP_MIN_FREE_MB` are SIZE/SPACE bounds, carry no in-family suffix (`_MB`/`_PACKS` are not bound
+  // shapes), and the reverse scan cannot see them — adding them here would put a space floor in a
+  // vocabulary of liveness bounds, which is the axis confusion `REAP_VENV_FREE_FLOOR_MB` had to be
+  // argued out of.
+  {
+    name: "REAP_GP_TMP_MIN_AGE_MINUTES",
+    owners: ["scripts/reap-git-packs.sh"],
+    value: "${REAP_GP_TMP_MIN_AGE_MINUTES:-120}",
+    axis: "reap",
+    guardedBy:
+      "scripts/reap-git-packs.test.sh case (d) plus mutants (D) and (J) — (d) asserts BOTH directions on ONE tree: an aged `tmp_pack_*` and an aged `tmp_obj_*` are removed while a FRESH `tmp_pack_*` is KEPT, in a dry run AND an armed pass, and the aged pair is still removed when the headroom gate then refuses the repack; mutant `D` inverts the predicate (`-mmin +N` -> `-mmin -N`) and reddens it, mutant `J` disables the magnitude bound on the same family and reddens the refusal arm",
+    note: "#4451 — how old an orphaned `tmp_pack_*` / `tmp_idx_*` / `tmp_rev_*` (under `objects/pack`) or `tmp_obj_*` (under `objects/`) must be before the git-pack class may remove it. These are the staged-then-abandoned outputs of `git index-pack` / `git fetch`, which git itself removes on success — so a file that outlived this bound belongs to a writer that was KILLED. ⛔ A FRESH one is a LIVE writer's file and is never a candidate: that distinction is the whole reason the class has an age bound instead of matching the name. Minutes, not seconds, because the measured population was hundreds of files whose ages are hours-to-weeks and the dial is an operator's, not a scheduler's.",
+  },
+  {
+    name: "REAP_GP_REPACK_TIMEOUT_SECONDS",
+    owners: ["scripts/reap-git-packs.sh"],
+    value: "${REAP_GP_REPACK_TIMEOUT_SECONDS:-600}",
+    axis: "reap",
+    guardedBy:
+      "scripts/reap-git-packs.test.sh case (f) — every repack in the suite runs under this bound and through the SAME `tb_timeout` site the shipped default feeds, and the three `--cruft`/legacy paths are each driven end to end; a repack that never returned would starve the suite's own wall clock rather than passing silently",
+    note: "#4451 — the wall-clock bound on ONE `git repack`, resolved through `scripts/lib/bounded.sh` (`timeout` -> `gtimeout` -> the internal watchdog, 124 == timeout). ⛔ IT IS DELIBERATELY BELOW `disk-reaper.sh`'s `DISK_REAPER_CLASS_TIMEOUT` (1800 s): if the class bound were the longer one, a slow object store would be killed by the ENTRY POINT's watchdog and the class would never get to say WHY it stopped — the failure would arrive as an opaque rc 124 from a process that never printed its own ledger. At 600 s the class always reports the timeout itself and maps it to its own `action failed` code (4).",
+  },
+  {
+    name: "REAP_GP_LOCK_STALE_SECONDS",
+    owners: ["scripts/reap-git-packs.sh"],
+    value: "${REAP_GP_LOCK_STALE_SECONDS:-1800}",
+    axis: "reap",
+    guardedBy:
+      "scripts/reap-git-packs.test.sh case (i) — THREE arms now measure this bound, because the first draft had none and the gap was a review finding: a lock held by a LIVE pid defers (rc 7) regardless of age (mutant `I` makes `mkdir` always succeed and reddens it); a YOUNG tokenless lock defers (rc 7) and is left in place; and a tokenless lock whose DIRECTORY is older than the bound is RECLAIMED and the work it blocked then runs (rc 0, `repacked=1`), which mutant `O` reddens by disabling the age probe (`-mmin \"+$mins\"` -> `-mmin \"+999999\"`)",
+    note: "#4451 — the age past which ANOTHER pass's per-repo lock may be reclaimed. The lock is a portable `mkdir` under `$REAP_GP_STATE_DIR`, keyed by the canonical `<git-common-dir>`, with `pid=`/`started=` in `<lock>/token` (no `flock`, no GNU `stat -c` — this class runs on macOS too). ⛔ A LIVE pid always wins regardless of age. An UNATTRIBUTABLE lock (a pass SIGKILLed between `mkdir` and the token write, or a state dir that could not take those two lines) is honoured while YOUNG and RECLAIMED past this bound — the age is then the lock directory's OWN, measured with `find -maxdepth 0 -mmin` (BSD and GNU; `stat -c` is not portable and `-newermt` is GNU-only), and minute granularity is the safe direction because it can only make a reclaim LATER than the dial asks. ⛔ WITHOUT THAT ARM ONE SIGKILL BLOCKED THAT OBJECT STORE FOREVER — and because this owner's 7 maps to 6 DEFERRED, every later pass read GREEN while never touching it (a review P1; the fix: the token write is now CHECKED, and a token that cannot be written removes the dir it cannot attribute rather than leaving the trap behind).",
+  },
+  {
+    name: "REAP_GP_TIMEOUT_SECONDS",
+    owners: ["scripts/reap-git-packs.sh"],
+    value: "${REAP_GP_TIMEOUT_SECONDS:-120}",
+    axis: "reap",
+    guardedBy: NONE,
+    note: "#4451 — the wall-clock bound on every PROBE subprocess this class spawns (`ps` census, `df`, `du`, `find` enumerations, the lock-dir age probe), resolved through `scripts/lib/bounded.sh` like every other bound in the family. ⛔ REGISTERED AS A REVIEW FINDING, WITH `guardedBy: NONE` RATHER THAN A FALSE CITATION: its three siblings above are cited to the case that varies them, and no case varies this one — the suite's `REAP_GP_PS_BIN` / `REAP_GP_DF_BIN` stubs and its `find` probes all run THROUGH this bound at the shipped 120 s, so a change to the default is exercised but not discriminated, and claiming otherwise would be the misattribution rule `#3442` forbids. It is registered anyway because it is a `_SECONDS` reap bound a hung probe would otherwise spend invisibly: a probe that hangs on a dead mount is exactly the failure the bound exists for. The name is only ever READ (`PROBE_TIMEOUT=\"${REAP_GP_TIMEOUT_SECONDS:-120}\"`), the same shape the `REAP_RC_*` rows above record for an owner-side default.",
+  },
   {
     name: "STALL_FIX_BRIEF_MAX_AGE_MIN",
     owners: ["scripts/orchestrator-harness/stall-fix.sh"],
