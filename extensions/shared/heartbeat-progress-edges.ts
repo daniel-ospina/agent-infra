@@ -871,8 +871,8 @@ export const STALL_TERM_REGISTRY: readonly StallTerm[] = [
     value: "${REAP_DOCKER_VOLUME_MIN_AGE_SECONDS:-14400}",
     axis: "reap",
     guardedBy:
-      "scripts/reap-docker.test.sh — case D (the volume arms are OPT-IN and version-gated) and case I (a dangling NAMED volume that is not BuildKit state is never touched, with its mutation)",
-    note: "#4165 — the same 4 h floor for a dangling `buildx_buildkit_*_state` VOLUME. It gates a DATA-LOSS direction (a volume is not content-addressed like a cache), so it is armed by `REAP_DOCKER_VOLUMES=1` and by nothing else: the shipped default removes no volume at all, and a `0` here is refused for the same reason as the container floor.",
+      "scripts/reap-docker.test.sh — case D (default-armed BuildKit volume cleanup, --no-volumes disarm, and >=23.0 version gate) and case I (a dangling NAMED volume that is not BuildKit state is never touched, with its mutation)",
+    note: "#4165 — the same 4 h floor for a dangling `buildx_buildkit_*_state` VOLUME. Volume cleanup defaults ON (`REAP_DOCKER_VOLUMES=1`; disarm via `--no-volumes` or `REAP_DOCKER_VOLUMES=0`) and strictly targets BuildKit state + ≥23.0 anonymous prune (`is_protected_name` and prefix match keep service volumes intact); a `0` here is refused for the same reason as the container floor.",
   },
   {
     name: "REAP_DOCKER_IMAGE_MIN_AGE_HOURS",

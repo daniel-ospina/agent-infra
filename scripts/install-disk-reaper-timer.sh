@@ -1012,8 +1012,8 @@ exec_target_missing_reason() {
                     i=$((i + 1))
                     case "$tok" in
                         --) break ;;
-                        -*c*) return 1 ;;   # inline `-c` / `-lc` command string, never a script path
-                        -*) continue ;;
+                        --*) continue ;;    # long options like --norc must not match -*c*
+                        -*) case "$tok" in *c*) return 1 ;; esac ;;   # inline `-c` / `-lc` command string
                     esac
                     [ -e "$tok" ] || { printf 'missing script %s\n' "$tok"; return 0; }
                     return 1

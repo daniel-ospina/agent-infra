@@ -24,7 +24,7 @@
 #       lane-container-reap population are still KEPT and named `reason=protected`; an ordinary
 #       container in the same run IS reaped (so the widened prefix is demonstrably in force).
 #       Mutant: the prefix widened AND the protected list neutered — then they are removed.
-#   D   THE VOLUME ARMS ARE OPT-IN AND THE VERSION GATE IS THE DATA-LOSS GATE. Docker < 23 gets NO
+#   D   THE VOLUME ARMS ARE DEFAULT-ARMED (DISARMABLE WITH `--no-volumes`) AND VERSION-GATED. Docker < 23 gets NO
 #       `volume prune` (pre-23 removes NAMED volumes too); an unreadable server version gets none
 #       either and the census reads `partial`; a >= 23 daemon gets it; a DISARMED pass still COUNTS
 #       the opportunity. And a `--dry-run` invokes ZERO `docker * prune` commands.
@@ -324,7 +324,7 @@ case_c() { # <owner-script>
     return $((CASE_FAIL > 0))
 }
 
-# ── D: the volume arms are opt-in, version-gated, and dry-run-safe ───────────────────────────
+# ── D: the volume arms are default-armed, version-gated, and dry-run-safe ────────────────────
 case_d() { # <owner-script>
     local owner="$1" base out rc
     # (1) pre-23 daemon: the volume verb must NOT be attempted, and the skip increments unmeasurable.
@@ -574,7 +574,7 @@ expect_fail "B mutant: the pre-2000 bound removed (0001-01-01 becomes maximally 
 expect_pass "C  protected / lane-container-reap names survive a WIDENED prefix"           case_c "$MUT_C_WIDE"
 expect_fail "C mutant: prefix widened AND the protected list neutered (DB removed)"      case_c "$MUT_C_NOPROT"
 
-expect_pass "D  the volume arms: opt-in, version-gated, and a dry run runs ZERO prunes"   case_d "$OWNER"
+expect_pass "D  the volume arms: default-armed (--no-volumes disarms), version-gated, dry-run safe" case_d "$OWNER"
 expect_fail "D mutant: the volume arming gate removed (a disarmed pass deletes a volume)" case_d "$MUT_D_ARM"
 expect_fail "D mutant: the pre-23 version gate removed (named volumes at risk)"           case_d "$MUT_D_VER"
 expect_fail "D mutant: the arm-3 dry-run guard removed (a dry run prunes)"                case_d "$MUT_D_DRY3"
@@ -584,6 +584,7 @@ expect_pass "E  reclaimed_any is PARSED from docker's own figures (both spelling
 expect_fail "E mutant: the BuildKit 'Total:' arm removed (a real reclaim reads as 0B)"    case_e "$MUT_E_TOTAL"
 
 expect_pass "F  the four daemon states, only one of them benign"                          case_f "$OWNER"
+expect_fail "F mutant: the data-root test neutered (stopped daemon with data on disk reads rc=0)" case_f "$MUT_F_STOPPED"
 
 expect_pass "G  an unreadable process census removes NOTHING"                             case_g "$OWNER"
 expect_fail "G mutant: the initial census gate removed (it reaps blind)"                  case_g "$MUT_G_CENSUS"

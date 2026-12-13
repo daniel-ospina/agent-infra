@@ -38,7 +38,7 @@
 # including open-PR claim verification. This file is strictly DISJOINT from it: it owns ONLY
 #   · containers named `buildx_buildkit_builder-*`
 #   · dangling volumes named `buildx_buildkit_*_state`
-#   · (opt-in) the daemon's own ANONYMOUS volume prune on a ≥ 23.0 server
+#   · (default-armed) the daemon's own ANONYMOUS volume prune on a ≥ 23.0 server (`--no-volumes` disarms)
 #   · (opt-in by being over the size bound) aged unused images and aged BuildKit build cache
 # Duplicating the DB population here would be a SECOND delete rule for a container the other owner
 # proves — the one thing a reaper family must never have.
@@ -430,8 +430,8 @@ ps_holds_any() {
 # `0B`, `0.0B`, `0 B` and `0` are ZERO — a pass that reclaimed nothing must not claim a `df` delta.
 _size_nonzero() { # <token like 1.45GB | 0B | 512kB | 12.3MB> -> 0 (zero) | 1 (non-zero)
     local s="${1:-}"
-    # trim
-    s="$(printf '%s' "$s" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    # strip whitespace (Docker prints `0B`, `0 B`, `Total:\t0B`)
+    s="$(printf '%s' "$s" | tr -d '[:space:]')"
     [ -n "$s" ] || { printf '0\n'; return 0; }
     case "$s" in
         *[!0-9.BkKMGTPi]*) printf '1\n'; return 0 ;;   # an unrecognised figure is NOT a zero
@@ -628,7 +628,6 @@ arm1_containers() {
             # took.
             continue
         fi
-        CANDIDATES=$((CANDIDATES + 1))
         ts="$(dk inspect --format '{{.Created}}' "$id" 2>/dev/null | head -1)"
         epoch="$(created_epoch "$ts")" || epoch=""
         if [ -z "$epoch" ]; then
@@ -648,12 +647,13 @@ arm1_containers() {
             log_line "reap-docker: KEPT   ${name} reason=live-process (a process table entry names this builder — a build is using it)"
             continue
         fi
+        CANDIDATES=$((CANDIDATES + 1))
         reap_one_container "$id" "$name"
     done <<<"$listing"
     return 0
 }
 
-# ── ARM 2: `LINKS=0` named `buildx_buildkit_*_state` VOLUMES (OPT-IN) ───────────────────────────
+# ── ARM 2: `LINKS=0` named `buildx_buildkit_*_state` VOLUMES (default ON, `--no-volumes` disarms) ─
 # ⛔ THE MEASURED 27.4 GB. These are NAMED volumes, so Docker 23+'s anonymous-only `volume prune -f`
 # reclaims 0 B of them (measured: `Total reclaimed space: 0B` on exactly this population). They are
 # removed INDIVIDUALLY by name — never by a global `--all` — and only when dangling (`LINKS=0`
@@ -681,12 +681,6 @@ arm2_volumes() {
             log_line "reap-docker: OUT-OF-SCOPE volume:${name} reason=not-buildx-state (a dangling NAMED volume is a stopped service's data — this class never removes one)"
             continue
         fi
-        CANDIDATES=$((CANDIDATES + 1))
-        if [ "$VOLUMES" != 1 ]; then
-            KEPT=$((KEPT + 1))
-            log_line "reap-docker: KEPT   volume:${name} reason=volumes-disarmed (REAP_DOCKER_VOLUMES=0 / --no-volumes; a volume removal is explicitly disarmed)"
-            continue
-        fi
         ts="$(dk volume inspect --format '{{.CreatedAt}}' "$name" 2>/dev/null | head -1)"
         epoch="$(created_epoch "$ts")" || epoch=""
         if [ -z "$epoch" ]; then
@@ -699,6 +693,12 @@ arm2_volumes() {
         if [ "$age" -lt "$REAP_DOCKER_VOLUME_MIN_AGE_SECONDS" ]; then
             KEPT=$((KEPT + 1))
             log_line "reap-docker: KEPT   volume:${name} reason=too-young age=${age}s floor=${REAP_DOCKER_VOLUME_MIN_AGE_SECONDS}s"
+            continue
+        fi
+        CANDIDATES=$((CANDIDATES + 1))
+        if [ "$VOLUMES" != 1 ]; then
+            KEPT=$((KEPT + 1))
+            log_line "reap-docker: KEPT   volume:${name} reason=volumes-disarmed (REAP_DOCKER_VOLUMES=0 / --no-volumes; a volume removal is explicitly disarmed)"
             continue
         fi
         if is_dry; then
@@ -716,7 +716,7 @@ arm2_volumes() {
     return 0
 }
 
-# ── ARM 3: the daemon's own ANONYMOUS-ONLY `volume prune` (Docker >= 23.0, OPT-IN) ─────────────
+# ── ARM 3: the daemon's own ANONYMOUS-ONLY `volume prune` (Docker >= 23.0) ────────────────────
 # ⛔ THE VERSION GATE IS THE DATA-LOSS GATE. `docker volume prune` has removed ANONYMOUS unused
 # volumes ONLY since 23.0 — `--all` exists precisely because the default set changed there. On an
 # older daemon the same command takes every UNUSED volume, NAMED ones included: the durable volume
@@ -816,7 +816,7 @@ arm4_report_dry() {
     return 0
 }
 
-# ── ARM 4: aged unused IMAGES + aged BuildKit BUILD CACHE (OPT-IN by being over the age bound) ─
+# ── ARM 4: aged unused IMAGES + aged BuildKit BUILD CACHE (aged past the until= bound) ─────────
 # ⛔ THE `until=` FILTER IS THE WHOLE POINT. The hourly `cloud-cell-doctor.sh` sweep ran
 # `docker image prune -af` with NO grace period and NO `label!=ci.persist=true`, i.e. it raced live CI
 # image pulls and wiped images a job was about to use. `until=<h>h` gives a concurrent pull a window,
