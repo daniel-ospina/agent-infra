@@ -1491,7 +1491,16 @@ W_COUNT="$(grep -cE '(>>?\||>>?|tee)[[:space:]]*(-[A-Za-z]+[[:space:]]+)*"?[^"[:
 # helper, below every refusal arm) are unchanged.
 W_LINE="$(grep -nE '^  (\{ )?printf .%s.n. *"\$REVIEW_ROUND" > "\$_rr_(f|new)"' "$MW" | cut -d: -f1 | head -1)"
 [ -n "$W_LINE" ] || W_LINE="$(grep -n '> "\$_rr_f" 2>/dev/null' "$MW" | cut -d: -f1 | head -1)"
-R_LINE="$(grep -n '^run_agent "${REVIEW_TIMEOUT' "$MW" | cut -d: -f1 | head -1)"
+# ⛔ THE LAUNCH ANCHOR FOLLOWS THE LAUNCH SEAM, NOT ONE SPELLING OF IT (#2741, measured 2026-12-13).
+# This read `^run_agent "${REVIEW_TIMEOUT` — a BARE unindented call. #4479 ported merge-one.sh's reviewer
+# launcher onto `spawn-gate.sh::run_agent`, so the call is now
+# `BRIEF_GATE_CALLER=merge-one run_agent "${REVIEW_TIMEOUT:-1800}" …` — an ENV-ASSIGNMENT PREFIX on the
+# line. The `^` anchor therefore matched NOTHING, `R_LINE` came back empty, and (c4g) reddened `main` on
+# every PR with `reviewer-start=<none>` for a property that was never violated. The same rot is fixed in
+# `test-gates.sh` §(j) by PR #4510 and in `auto-rail.accounting.test.sh` by #4497/#4498; this is the same
+# root, one suite over — anchor on the CALLEE and its first argument, so an env prefix, a re-indent or a
+# changed argv tail cannot rot the pin again.
+R_LINE="$(grep -nE '(^|[[:space:]])run_agent[[:space:]]+"\$\{REVIEW_TIMEOUT' "$MW" | cut -d: -f1 | head -1)"
 # the guarded ingress CALL — the exact line, so an appended `&& false` / `|| true` cannot satisfy it
 CALL_LINE="$(grep -nxF 'if [ "${AGENT_STARTED:-0}" = "1" ]; then review_round_spend; fi' "$MW" | cut -d: -f1 | head -1)"
 # the exit hook: defined before `run_agent`, and registered FIRST on the trap
