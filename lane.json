@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/ai-drain-232440-530851-2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4476-disk-admission-armj-quoted-data"
+    },
+    {
+      "kind": "sha",
+      "value": "4f7d7c30f089cebcb0b021164602ce86e72be708"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/orchestrator-ai/wt-drainer-ai-drain-232440-530851-2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 9408,
+  "ended_at": 1797127302,
+  "exit_code": 0,
+  "heartbeat_at": 1797127302,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-ai-drain-232440-530851-2-1797117894-p662101-b029a2da",
+  "lease_until": 1797163902,
+  "pid": 662101,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797117894,
+  "state": "DONE",
+  "tag": "ai-drain-232440-530851-2",
+  "worktree": "/home/cmux/orchestrator-ai/wt-drainer-ai-drain-232440-530851-2"
+}
