@@ -177,7 +177,6 @@ transport_refund_try() { # transport_refund_try <counter_file> <cap>
   case "${cap:-}" in ''|*[!0-9]*) cap=2 ;; esac
   is_limit "$cap" || cap=2
   [ -n "$f" ] || { TRANSPORT_REFUND_WHY="corrupt"; return 1; }
-  if [ -L "$f" ]; then TRANSPORT_REFUND_WHY="corrupt"; return 1; fi
   if [ -e "$f" ]; then
     [ -f "$f" ] || { TRANSPORT_REFUND_WHY="corrupt"; return 1; }
     _tr_raw="$(cat "$f" 2>/dev/null)" || { TRANSPORT_REFUND_WHY="corrupt"; return 1; }
