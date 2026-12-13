@@ -305,7 +305,12 @@ skip_args=$(printf '%s\n' "$skip_sites" | grep . | LC_ALL=C sort | tr '\n' ' ')
 batch_guard_call=$(sed -n 's/^[[:space:]]*rail_already_running \(.*\); _brail_rc=\$?$/\1/p' "$SUT")
 [ "$batch_guard_call" = '"$repo" "$pr"' ] \
   || bad "the group planner must ASK rail_already_running about THIS REPO's #pr (got '$batch_guard_call') — the same defect as the loop's, one arm earlier: a batch planned on a guard asked about the number alone re-rails another repo's #pr"
-search_redirect=$(sed -n 's/^[[:space:]]*python3 - "\$repo" "\$RED_CAP" <<.PY. \(.*\)$/\1/p' "$SUT")
+# ⛔ THE PIN'S SUBJECT IS THE REDIRECTS, NOT THE ARGV. Writing the argv into this `sed` is what turned a
+# correct tree red: #4419 added `"$_rg_mode"` as a third argument and touched only `auto-rail.sh`, so the
+# pattern stopped matching, `search_redirect` came back EMPTY, and this arm failed while `2>> "$LOG" >
+# "$_cand"` sat on the line exactly as required. `bash-suites` was red on main for that reason alone. The
+# argv is the implementation's to change; where stderr and stdout go is the fact.
+search_redirect=$(sed -n 's/^[[:space:]]*python3 - .* <<.PY. \(.*\)$/\1/p' "$SUT")
 case "$search_redirect" in
   '2>> "$LOG" > "$_cand"') ;;
   *) bad "the candidate search's stderr must go to \$LOG, not to the script's inherited stderr (got '$search_redirect') — unredirected it lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect" ;;
