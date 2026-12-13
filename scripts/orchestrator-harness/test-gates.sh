@@ -943,8 +943,16 @@ if [ -s "$TMP/worker-guard.sh" ] && bash -n "$TMP/worker-guard.sh" 2>/dev/null; 
   done
   # ⚠️ review round 3: §j sourced the fragment standalone, so the guard's POSITION was unpinned
   # — moved after run_agent it would refuse only AFTER the reviewer ran and was paid for.
+  # ⛔ AND THE LAUNCH ANCHOR MUST FOLLOW THE LAUNCH SEAM, NOT ONE SPELLING OF IT (agent-infra#4505,
+  # measured 2026-12-13). This read `^run_agent "` — a BARE unindented call. #4479 ported merge-one.sh's
+  # reviewer launcher onto `spawn-gate.sh::run_agent` (merge-one.sh:162 sources it) and the call became
+  # `BRIEF_GATE_CALLER=merge-one run_agent …`, so the anchor matched NOTHING (`run_agent@none`) and the
+  # arm reddened `bash-suites (2)` on every PR for a property that was never violated: the refusal is at
+  # merge-one.sh:1003 and the reviewer is launched at :2132. The property under test is ORDER, so the
+  # anchor accepts an optional environment-assignment prefix — the shape a `run_agent` call takes once
+  # its caller must identify itself — instead of pinning one spelling of the call (#4416).
   _wg_ln="$(grep -n 'REFUSED: the merge contract is UNKNOWN' "$MERGE" | head -1 | cut -d: -f1)"
-  _ra_ln="$(grep -n '^run_agent "' "$MERGE" | head -1 | cut -d: -f1)"
+  _ra_ln="$(grep -nE '^([A-Za-z_][A-Za-z0-9_]*=[^ ]* +)*run_agent "' "$MERGE" | head -1 | cut -d: -f1)"
   [ -n "$_wg_ln" ] && [ -n "$_ra_ln" ] && [ "$_wg_ln" -lt "$_ra_ln" ] \
     && { echo "  ✅ the refusal sits BEFORE the reviewer (line $_wg_ln < run_agent @ $_ra_ln)"; PASS=$((PASS+1)); } \
     || { echo "  ❌ the refusal moved after the reviewer (refusal@${_wg_ln:-none} run_agent@${_ra_ln:-none}) — it must fire before any reviewer is paid"; FAIL=$((FAIL+1)); }
