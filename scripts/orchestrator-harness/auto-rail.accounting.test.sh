@@ -319,20 +319,28 @@ case "$search_redirect" in
   '2>> "$LOG" > "$_cand"') ;;
   *) bad "the candidate search's stderr must go to \$LOG, not to the script's inherited stderr (got '$search_redirect') — unredirected it lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect" ;;
 esac
-# ⛔ AND THE FIRST TWO POSITIONALS ARE PINNED HERE, BECAUSE THE ARMS BELOW DO NOT PIN THEM (measured: the
-# reorder below left the whole suite GREEN at the head this arm was added at). The redirect arm above is
+# ⛔ AND THE POSITIONALS ARE PINNED HERE, BECAUSE THE ARMS BELOW DO NOT PIN THEM (measured: the reorder
+# below left the whole suite GREEN at the head this arm was added at). The redirect arm above is
 # deliberately argument-blind, and the driven heredoc arms further down invoke the EXTRACTED heredoc with
 # their own argument list — so they pin what the heredoc DOES with argv, never how the shipped CALL passes
 # it. A swap is not cosmetic: the heredoc reads `repo=sys.argv[1]`, so `python3 - "$RED_CAP" "$repo"` makes
 # it search a repo literally named `12`, `gh` refuses, the heredoc exits 2, and `report_search` refuses the
 # pass for EVERY repo — a dead actuator.
 # WHAT THIS PIN MUST NOT DO: redden when a positional is ADDED. That is #4419's shape, and it is the false
-# red this change exists to remove — so only the first TWO are compared and anything after them is allowed.
-# WHAT IT DOES NOT SEE (declared): a reorder between the third positional and one of these two.
+# red this change exists to remove — so a FOURTH positional and anything after the three known ones is
+# allowed.
+# ⛔ WHAT IT DOES SEE THAT NOTHING ELSE DOES: the THIRD positional being DROPPED. `review_gated = (len(sys.argv)
+# > 3 and sys.argv[3] == "1")` (auto-rail.sh:2169) TOLERATES its absence, so dropping `"$_rg_mode"` does
+# not crash the heredoc — it silently turns review-gated mode OFF for every review-gated repo: the arm that
+# DEFERS a head to the review path is skipped, no review is ever bought, the head is never attested, and the
+# rail refuses it for ever while the pass line reads like an idle queue. That is this file's own
+# no-silent-stall class (preamble :1-40), and without this row the mutant is GREEN.
+# WHAT IT DOES NOT SEE (declared): a spurious argument AFTER the three known ones, and the VALUES of the
+# three variables — `REPOS`/`RED_CAP`/the mode's own startup guards bound those, not this row.
 search_args=$(sed -n 's/^[[:space:]]*python3 - \(.*\) <<.PY. .*$/\1/p' "$SUT")
 case "$search_args" in
-  '"$repo" "$RED_CAP"'|'"$repo" "$RED_CAP" '*) ;;
-  *) bad "the candidate search's first two positionals must be \"\$repo\" then \"\$RED_CAP\" (got '$search_args') — the heredoc reads them by sys.argv index, so a reorder makes it search a repo named by the cap value, gh refuses, and the pass is refused for every repo (measured: swapping them left this suite GREEN before this arm existed). ADDING a positional after these two is allowed and is what #4419 did" ;;
+  '"$repo" "$RED_CAP" "$_rg_mode"'|'"$repo" "$RED_CAP" "$_rg_mode" '*) ;;
+  *) bad "the candidate search must pass \"\$repo\", \"\$RED_CAP\" then \"\$_rg_mode\" in that order (got '$search_args') — the heredoc reads them by sys.argv index, and it TOLERATES a missing third (auto-rail.sh:2169, 'len(sys.argv) > 3'), so dropping \"\$_rg_mode\" silently turns review-gated mode off for every repo: no review is bought, the head is never attested, and the rail refuses it for ever. A FOURTH positional after these three is allowed and is the #4419 shape this arm must not redden on" ;;
 esac
 # ⛔ THE STARTUP LINE MUST NAME THE POPULATION IT RESOLVED (P2, text — and declared as text, for the same
 # reason as the two lines above: reaching this line means running the actuator into its `while :` pass
