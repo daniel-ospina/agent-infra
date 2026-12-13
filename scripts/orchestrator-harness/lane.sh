@@ -702,7 +702,7 @@ EOF
 # drops the research block refuses at BUILD time instead of being discovered by the gate inside
 # `run_agent` minutes later. When this fires the author is not at fault — the brief is GENERATED
 # here — so it is 78 (cannot run), never 80 (brief refused).
-bash "$brief_gate_sh" --check "$O/logs/prompt-$N.txt" lane 2>>"$O/logs/lane-$N.log" || {
+BRIEF_GATE_NO_TELEMETRY=1 bash "$brief_gate_sh" --check "$O/logs/prompt-$N.txt" lane 2>>"$O/logs/lane-$N.log" || {
   echo "[lane $N] FATAL: the GENERATED brief fails brief-gate.sh — refusing to start a lane whose brief lost its research contract (a harness defect in the heredoc above, NOT a brief-authoring error) (#2258)" >&2
   exit 78
 }
@@ -1159,7 +1159,7 @@ lane_bound_killer() {
 # already-pushed branch read `delivered`. A read that cannot answer is left EMPTY, and the delivery read
 # treats an empty start as "cannot prove this run contributed nothing" rather than as a match.
 LANE_START_HEAD="$(git -C "${LANE_WT:-$PWD}" rev-parse HEAD 2>/dev/null || true)"
-run_agent "${LANE_TIMEOUT:-$LANE_BACKSTOP_S}" "$O/logs/lane-$N.log" "$O/logs/prompt-$N.txt" "lane $N"
+BRIEF_GATE_CALLER=lane run_agent "${LANE_TIMEOUT:-$LANE_BACKSTOP_S}" "$O/logs/lane-$N.log" "$O/logs/prompt-$N.txt" "lane $N"
 # Capture the status BEFORE anything else runs: `echo "… $?"` after another command reports that
 # command's status, not the agent's (the defect §7.4 records for retired/do-merge.sh).
 rc=$?

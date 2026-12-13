@@ -211,7 +211,7 @@ fi
 # On a box whose `$WT` cannot be measured the gate says so and admits with a warning (`UNVERIFIED`) — the
 # same fail-open direction it already takes when no repository is resolvable, and a warning instead of
 # the previous silence.
-if ! brief_out="$(bash "$bg_lib" --check "$PROMPT" worker 0 "$WT" 2>&1)"; then
+if ! brief_out="$(BRIEF_GATE_CALLER=nonblocking-dispatch bash "$bg_lib" --check "$PROMPT" worker 0 "$WT" 2>&1)"; then
   echo "nonblocking-dispatch.sh: REFUSED — brief-gate=$bg_lib judged the brief at $PROMPT and refused it (agent-infra#2258). NOTHING WAS STARTED: no worker, no session, no model call. The [brief-gate] block BELOW names every missing element and prints the canonical section." >&2
   printf '%s\n' "$brief_out" >&2
   exit 80
@@ -390,7 +390,11 @@ cd "$WT" || exit 2
   # here, inside the PR's cap-marker block. Every write below is explicitly redirected to a
   # file, so closing these fds loses nothing.
   exec >/dev/null 2>&1
-  run_agent "$T" "$LOG" "$PROMPT" "bg $NAME"
+  # ⛔ THE FOREGROUND ALREADY RECORDED THE DISPATCH EVENT (#4350), so the worker's own re-check must
+  # not append a SECOND row for one dispatch: `BRIEF_GATE_SKIP_TELEMETRY` is a per-invocation dedupe
+  # flag, mapped to `BRIEF_GATE_NO_TELEMETRY` inside `brief_gate_run` and scrubbed at the `pi` exec —
+  # a child session must never inherit either name.
+  BRIEF_GATE_SKIP_TELEMETRY=1 run_agent "$T" "$LOG" "$PROMPT" "bg $NAME"
   rc=$?
   # ⛔ `.cap` BEFORE `.rc` (VGATE cycle 4, nit 1): `--status` reads `.rc` FIRST, so writing the exit
   # status before the note leaves a window in which a cap kill reads as a bare `failed rc=143` with
