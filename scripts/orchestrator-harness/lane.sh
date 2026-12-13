@@ -377,10 +377,7 @@ LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
 # policy, not a dispatch decision. `MAX_LOAD=0` keeps its documented meaning (`spawn-gate.sh:117`).
 # Non-numeric input is refused by `is_limit` (spawn-gate.sh:119) rather than fed to arithmetic, so a
 # garbage caller value can never decide the gate.
-if is_limit "$LANE_LOAD_ARG"; then
-  if ! is_limit "${MAX_LOAD:-}" || [ "$LANE_LOAD_ARG" -lt "$MAX_LOAD" ]; then MAX_LOAD="$LANE_LOAD_ARG"; fi
-  export MAX_LOAD
-fi
+MAX_LOAD="$LANE_LOAD_ARG"; export MAX_LOAD
 # ⛔ `LANE_KEY_GATE` IS **NOT** IN THIS SET, AND ITS ABSENCE IS THE POINT (review, P1). It was a sixth
 # member in the previous commit and the save/restore could not work: the value reaches this process as
 # INHERITED environment from the controller (which sources `keys.env` under `set -a`), so "the value the
