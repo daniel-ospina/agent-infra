@@ -2596,8 +2596,10 @@ ck "the box file may NOT raise a ceiling the caller STATED (file MAX_LOAD=20, ca
 : > "$PI_LOG"; : > "$RO/logs/lane-9997.log"
 ( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-0" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
     env -u MAX_LOAD bash "$HERE/lane.sh" --key-gate-off 9997 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcu=$?
-{ [ "$lrcu" -eq 75 ] && [ ! -s "$PI_LOG" ]; }; rc=$?
-ck "an UNSTATED ceiling still comes FROM the box file (file MAX_LOAD=0, caller none, rc=$lrcu)" $rc
+grep -q 'NEVER clear it' "$RO/logs/lane-9997.log"; rccu=$?
+grep -q 'spawn nothing' "$RO/logs/lane-9997.log"; rccs=$?
+{ [ "$lrcu" -eq 75 ] && [ ! -s "$PI_LOG" ] && [ "$rccu" -eq 0 ] && [ "$rccs" -eq 0 ]; }; rc=$?
+ck "an UNSTATED ceiling still comes FROM the box file (file MAX_LOAD=0, caller none, rc=$lrcu, cause-named=$rccu, cause-says-spawn-nothing=$rccs) — the cause must be PRESENT and state the ceiling's meaning; this arm pins exactly that, NOT a provenance claim (the cause deliberately names no input)" $rc
 : > "$PI_LOG"; : > "$RO/logs/lane-9996.log"
 ( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-0" MAX_LOAD=40 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
     bash "$HERE/lane.sh" --key-gate-off 9996 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcr=$?
