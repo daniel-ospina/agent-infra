@@ -783,7 +783,6 @@ function scan_unit(s, ln, fl,   f, rest, name, pre, tail, raw, v, _nm, _p, _fr, 
         # next review's finding). `_p ~ /=/` keeps the one false red off the tree: without it the
         # shipped scan gained a row on a log-message line naming `$PR` (98 rows); with it the scan is
         # byte-identical to `main` (97 rows) at 842 ms against `main`'s 94,667 ms.
-        if (_p ~ /=/ && iscode(codeval(_fr))) print "unparseable", _nm, s, f, LN
         continue
       }
       _vv = codeval(_fr)
