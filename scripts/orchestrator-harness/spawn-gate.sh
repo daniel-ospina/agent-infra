@@ -5403,7 +5403,11 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   _cap_bound="$_lb_wall"
   if [ -n "$AGENT_BOUND_VERDICT" ] && { [ "$_lb_wall" -lt 1 ] || [ "$elapsed" -lt "$_lb_wall" ]; }; then
     _cap_bound="$elapsed"
-    echo "[cap] $label was ended by the bound, not the clock (verdict=$AGENT_BOUND_VERDICT at ${elapsed}s, wall_bound=${_lb_wall}s) — snapshotting the worktree on THAT bound, so a progress kill cannot discard an unsaved tree" >> "$log"
+    if [ "$_ra_is_readonly" = "1" ]; then
+      echo "[cap] $label was ended by the bound, not the clock (verdict=$AGENT_BOUND_VERDICT at ${elapsed}s, wall_bound=${_lb_wall}s) — READ-ONLY reviewer (KIND=reviewer), so no worktree snapshot is needed" >> "$log"
+    else
+      echo "[cap] $label was ended by the bound, not the clock (verdict=$AGENT_BOUND_VERDICT at ${elapsed}s, wall_bound=${_lb_wall}s) — snapshotting the worktree on THAT bound, so a progress kill cannot discard an unsaved tree" >> "$log"
+    fi
   fi
   if [ -n "$AGENT_BOUND_VERDICT" ] || { [ "$_lb_wall" -ge 1 ] && [ "$elapsed" -ge "$_lb_wall" ]; }; then
     AGENT_CAP_HIT=1

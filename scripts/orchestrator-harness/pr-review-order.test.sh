@@ -323,6 +323,20 @@ _run_td 1 1 ""; _rc4=$?
 [ "$_rc4" -eq 0 ] && [ "$(cat "$_d3_dir/td-ft" 2>/dev/null)" = "FALLTHROUGH started=1" ] && [ ! -e "$_d3_dir/state/revbail-90-$_d3_h" ] && [ ! -e "$_d3_dir/state/nonexistent-target" ] \
   && ok "D3c(4) dangling symlink counter fails CLOSED (falls through to spend, target not created)" \
   || bad "D3c(4) dangling symlink counter did not fail closed"
+# Malformed HEAD fails closed AND logs REFUSED (bad-head
+rm -f "$_d3_dir/logs/m90.log" "$_d3_dir/td-ft"
+( . "$_sg_sh"; . "$_d3_dir/revbail.sh"; . "$_d3_dir/vc.sh"
+  O="$_d3_dir"; PR=90; HEAD="not-a-sha"; L="$_d3_dir/logs/m90"; MAX_TRANSPORT_REFUNDS=2
+  REV_PAID=1; REV_STARTED=1; AGENT_STARTED=1; REV_RECORDED=0; LANE_TRANSPORT_DEATH=1
+  LANE_TRANSPORT_REASON="dns:ENOTFOUND"; LANE_TRANSPORT_ROTATIONS=3; AGENT_RC=1; LAST=""
+  . "$_d3_dir/td.sh"
+  printf 'FALLTHROUGH started=%s' "$AGENT_STARTED" > "$_d3_dir/td-ft"
+  exit 0 ) >/dev/null 2>&1
+_rc5=$?
+[ "$_rc5" -eq 0 ] && [ "$(cat "$_d3_dir/td-ft" 2>/dev/null)" = "FALLTHROUGH started=1" ] \
+  && grep -qF 'REFUSED (bad-head,' "$_d3_dir/logs/m90.log" \
+  && ok "D3c(5) malformed HEAD fails CLOSED and logs 'REFUSED (bad-head,'" \
+  || bad "D3c(5) malformed HEAD did not fail closed or omitted REFUSED log (rc=$_rc5)"
 
 # D3d: Valid CLEAN / ISSUES verdict on noisy transport bypasses refund completely (never drops a real verdict)
 rm -f "$_d3_dir/state/revtransportrefund-90-$_d3_h" "$_d3_dir/state/revbail-90-$_d3_h" "$_d3_dir/td-ft"

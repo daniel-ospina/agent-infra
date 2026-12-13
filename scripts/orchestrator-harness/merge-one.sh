@@ -566,10 +566,15 @@ HEAD="$(gh pr view "$PR" --repo "$OR" --json headRefOid --jq .headRefOid 2>/dev/
 # ⛔ WRITING IS BEST-EFFORT ON THE FILE AND LOUD IN THE LOG, on purpose: a refusal path must not be
 # turned into a crash by an unwritable `state/`, but a silent no-write is how a refund disappears.
 _m1_write_revbail() { # _m1_write_revbail <why>
+  local _rb_why="${1:-unknown}" _rb_f
   [ "${REV_PAID:-0}" = "1" ] || return 0
   _is_sha40 "${HEAD:-}" || return 0
-  : > "$O/state/revbail-$PR-$HEAD" 2>/dev/null || true
-  echo "[merge $PR] revbail: no reviewer work was done ($1) at head=$HEAD — wrote state/revbail-$PR-$HEAD so the controller refunds the review-dispatch attempt it pre-booked (REV_PAID=1); the marker is consumed by orch-loop.sh::refund_bailed_reviewer, before review_disp_decide and below the parked guard" >> "$L.log" 2>/dev/null || true
+  _rb_f="$O/state/revbail-$PR-$HEAD"
+  if [ ! -L "$_rb_f" ] && [ ! -d "$_rb_f" ] && : > "$_rb_f" 2>/dev/null; then
+    echo "[merge $PR] revbail: no reviewer work was done ($_rb_why) at head=$HEAD — wrote state/revbail-$PR-$HEAD so the controller refunds the review-dispatch attempt it pre-booked (REV_PAID=1); the marker is consumed by orch-loop.sh::refund_bailed_reviewer, before review_disp_decide and below the parked guard" >> "$L.log" 2>/dev/null || true
+  else
+    echo "[merge $PR] WARN revbail: no reviewer work was done ($_rb_why) at head=$HEAD, but state/revbail-$PR-$HEAD COULD NOT BE WRITTEN (symlink, directory, or unwritable state/) — the pre-booked attempt cannot be refunded until the path is repaired" >> "$L.log" 2>/dev/null || true
+  fi
   return 0
 }
 
@@ -2138,13 +2143,14 @@ AGENT_RC=$?
 # refusals this file never had a code for at all: disk (77), capability (71), stale checkout (85),
 # network (87), harness skew (83), brief (80) and "no pi on PATH" (127).
 # ⛔ THE CODES KEEP THEIR READERS. `75` is what `lane-merge.sh:1538-1539` greps the merge log for
-# (`reviewer NOT started|load gate`) and what `chain-merge.sh` narrates as re-dispatchable, so the load
-# AND fork arms both exit 75 — a capacity refusal that clears by waiting. 77/81/71/85/87/83 are named
-# per-code because their remedies are DIFFERENT and unreconcilable (reclaim disk / let lanes finish /
-# repair the box / advance the checkout / fix DNS / redeploy / fix DNS), and telling an operator to
-# "wait for load" for any of them is the instrument-false-positive class this harness keeps removing.
+# (`reviewer NOT started|load gate`) and what `chain-merge.sh` narrates as re-dispatchable on load
+# — so the load arm exits 75, while fork exits `${AGENT_FORK_REFUSED:-73}` (waiting for load cannot
+# clear a box out of processes). 73/77/81/71/85/87/83 are named per-code because their remedies are
+# DIFFERENT and unreconcilable (drain/restart / reclaim disk / let lanes finish / repair the box /
+# advance the checkout / fix DNS / redeploy), and telling an operator to "wait for load" for any of
+# them is the instrument-false-positive class this harness keeps removing.
 # ⛔ 78 IS NOT PRODUCER-EXCLUSIVE, AND THE ARM SAYS SO. `AGENT_BRIEF_REFUSED` is 80, but
-# `brief-gate.sh`'s own `BRIEF_GATE_UNAVAILABLE` is 78 and `run_agent` returns a validatior failure
+# `brief-gate.sh`'s own `BRIEF_GATE_UNAVAILABLE` is 78 and `run_agent` returns a validator failure
 # VERBATIM — so a 78 here means "the brief gate could not verify", never "this box is out of
 # processes" (a fork refusal is translated to 73 before it can reach this file).
 if [ "${AGENT_STARTED:-0}" = "0" ]; then
@@ -2254,10 +2260,7 @@ if [ "${AGENT_STARTED:-0}" = "1" ] && [ "${LANE_TRANSPORT_DEATH:-0}" = "1" ] \
    && [ "$(verdict_class "${LAST:-}")" = "NO-VERDICT" ]; then
   _rtr_cap="${MAX_TRANSPORT_REFUNDS:-2}"
   is_limit "$_rtr_cap" || _rtr_cap=2
-  if ! _is_sha40 "${HEAD:-}"; then
-    TRANSPORT_REFUND_WHY="bad-head"; TRANSPORT_REFUND_COUNT="?"
-    false
-  elif transport_refund_try "$O/state/revtransportrefund-$PR-$HEAD" "$_rtr_cap"; then
+  if _is_sha40 "${HEAD:-}" && transport_refund_try "$O/state/revtransportrefund-$PR-$HEAD" "$_rtr_cap"; then
     REV_STARTED=0
     AGENT_STARTED=0
     REV_RECORDED=1
@@ -2268,10 +2271,11 @@ if [ "${AGENT_STARTED:-0}" = "1" ] && [ "${LANE_TRANSPORT_DEATH:-0}" = "1" ] \
     [ "${AGENT_RC:-0}" = "0" ] && AGENT_RC=1
     exit "$AGENT_RC"
   else
+    _is_sha40 "${HEAD:-}" || { TRANSPORT_REFUND_WHY="bad-head"; TRANSPORT_REFUND_COUNT="?"; }
     # FAIL CLOSED: no refund, so the run is charged exactly like any other verdict-less run, and the
     # reason it was not refunded is NAMED — an unrefunded transport death that logs nothing is how a
     # broken counter silently becomes an outage.
-    echo "[merge $PR] TRANSPORT DEATH at head=$HEAD with NO VERDICT (reason=${LANE_TRANSPORT_REASON:-unknown} rc=$AGENT_RC) but the transport refund was REFUSED ($TRANSPORT_REFUND_WHY, count=${TRANSPORT_REFUND_COUNT:-?}/$_rtr_cap) — failing CLOSED: the round IS banked below and the NO-VERDICT state is recorded, exactly as for a run that never refunds. 'cap' is the intended bound; 'corrupt'/'unwritable' means $O/state/revtransportrefund-$PR-$HEAD is not a plain readable counter and needs repair" >> "$L.log"
+    echo "[merge $PR] TRANSPORT DEATH at head=${HEAD:-<empty>} with NO VERDICT (reason=${LANE_TRANSPORT_REASON:-unknown} rc=$AGENT_RC) but the transport refund was REFUSED ($TRANSPORT_REFUND_WHY, count=${TRANSPORT_REFUND_COUNT:-?}/$_rtr_cap) — failing CLOSED: the round IS banked below and the NO-VERDICT state is recorded, exactly as for a run that never refunds. 'cap' is the intended bound; 'corrupt'/'unwritable'/'bad-head' means $O/state/revtransportrefund-$PR-${HEAD:-<empty>} is not a plain readable counter for a 40-hex head and needs repair" >> "$L.log"
   fi
 fi
 # ⛔ THE ROUND IS SPENT **HERE**, AND THIS FILE IS ITS ONLY WRITER (#3441). It sits BELOW every

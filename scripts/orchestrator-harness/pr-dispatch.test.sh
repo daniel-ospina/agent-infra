@@ -3534,7 +3534,7 @@ printf '%s 2\n' "$_rbr_h1" > "$_rbr_dir/state/reviewdisp-55"
 : > "$_rbr_dir/state/revbail-55-$_rbr_h2"
 printf '%s\n' "$_rbr_h1" > "$_rbr_dir/state/parked-55"
 printf '%s human\n' "$_rbr_h1" > "$_rbr_dir/state/parkorigin-55"
-( O="$_rbr_dir"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 55 "$_rbr_h1" )
+( O="$_rbr_dir"; LOG="$_rbr_dir/orch.log"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 55 "$_rbr_h1" )
 _got1="$(cat "$_rbr_dir/state/reviewdisp-55" 2>/dev/null)"
 [ "$_got1" = "$_rbr_h1 1" ] && [ ! -e "$_rbr_dir/state/revbail-55-$_rbr_h1" ] && [ ! -e "$_rbr_dir/state/revbail-55-$_rbr_h2" ] \
   && [ -f "$_rbr_dir/state/parked-55" ] && [ -f "$_rbr_dir/state/parkorigin-55" ] \
@@ -3544,7 +3544,7 @@ _got1="$(cat "$_rbr_dir/state/reviewdisp-55" 2>/dev/null)"
 # Case 2: head mismatch does NOT overwrite reviewdisp-55 (keeps old head untouched)
 printf '%s 2\n' "$_rbr_h2" > "$_rbr_dir/state/reviewdisp-56"
 : > "$_rbr_dir/state/revbail-56-$_rbr_h1"
-( O="$_rbr_dir"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 56 "$_rbr_h1" )
+( O="$_rbr_dir"; LOG="$_rbr_dir/orch.log"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 56 "$_rbr_h1" )
 _got2="$(cat "$_rbr_dir/state/reviewdisp-56" 2>/dev/null)"
 [ "$_got2" = "$_rbr_h2 2" ] && [ ! -e "$_rbr_dir/state/revbail-56-$_rbr_h1" ] \
   && ok "T10d head mismatch consumes revbail without overwriting reviewdisp-56 ('$_got2')" \
@@ -3553,7 +3553,7 @@ _got2="$(cat "$_rbr_dir/state/reviewdisp-56" 2>/dev/null)"
 # Case 3: floor 0 never goes negative
 printf '%s 0\n' "$_rbr_h1" > "$_rbr_dir/state/reviewdisp-57"
 : > "$_rbr_dir/state/revbail-57-$_rbr_h1"
-( O="$_rbr_dir"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 57 "$_rbr_h1" )
+( O="$_rbr_dir"; LOG="$_rbr_dir/orch.log"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 57 "$_rbr_h1" )
 _got3="$(cat "$_rbr_dir/state/reviewdisp-57" 2>/dev/null)"
 [ "$_got3" = "$_rbr_h1 0" ] \
   && ok "T10e floor 0 stays at 0 (never negative)" \
@@ -3563,11 +3563,23 @@ _got3="$(cat "$_rbr_dir/state/reviewdisp-57" 2>/dev/null)"
 printf '%s 2\n' "$_rbr_h1" > "$_rbr_dir/state/reviewdisp-58"
 : > "$_rbr_dir/state/real-target"
 ln -s "$_rbr_dir/state/real-target" "$_rbr_dir/state/revbail-58-$_rbr_h1"
-( O="$_rbr_dir"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 58 "$_rbr_h1" )
+( O="$_rbr_dir"; LOG="$_rbr_dir/orch.log"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 58 "$_rbr_h1" )
 _got4="$(cat "$_rbr_dir/state/reviewdisp-58" 2>/dev/null)"
 [ "$_got4" = "$_rbr_h1 2" ] && [ -L "$_rbr_dir/state/revbail-58-$_rbr_h1" ] \
   && ok "T10f symlinked revbail is refused (no decrement, symlink untouched)" \
   || bad "T10f symlinked revbail was consumed/decremented (got='$_got4')"
+
+# Case 4b: unremovable revbail (read-only state/ dir) fails CLOSED — no repeated decrement
+_rbr_ro="$TMP/rbr-ro"; mkdir -p "$_rbr_ro/state"
+printf '%s 2\n' "$_rbr_h1" > "$_rbr_ro/state/reviewdisp-59"
+: > "$_rbr_ro/state/revbail-59-$_rbr_h1"
+chmod 555 "$_rbr_ro/state"
+( O="$_rbr_ro"; LOG="$_rbr_ro/orch.log"; log() { :; }; . "$TMP/isnum.sh"; . "$TMP/islimit.sh"; . "$_rbr_blk"; refund_bailed_reviewer 59 "$_rbr_h1" )
+chmod 755 "$_rbr_ro/state"
+_got5="$(cat "$_rbr_ro/state/reviewdisp-59" 2>/dev/null)"
+[ "$_got5" = "$_rbr_h1 2" ] && grep -qF 'CANNOT BE REMOVED' "$_rbr_ro/orch.log" \
+  && ok "T10h unremovable revbail fails CLOSED (no decrement on read-only state/ dir)" \
+  || bad "T10h unremovable revbail decremented reviewdisp-59 (got='$_got5')"
 
 # Case 5: wiring order in orch-loop.sh (below [parked-guard:begin], after refund_bailed_fixer, before review_disp_decide)
 _l_pg="$(grep -n '# \[parked-guard:begin\]' "$ORCH" | head -1 | cut -d: -f1)"

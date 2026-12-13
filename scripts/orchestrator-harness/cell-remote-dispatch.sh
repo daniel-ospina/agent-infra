@@ -258,13 +258,13 @@ if pr and os.path.isdir(local_dir):
             or name.startswith(f"fixbail-{pr}-")
         ):
             continue
-        # ⛔ A REVIEWER'S BAIL MARKER IS NOT THE CELL'S TO PUSH (agent-infra#4416).
-        # `revbail-{pr}-{head}` exists so MAC (the single writer of `reviewdisp-{pr}` on a paid
-        # dispatch) refunds the attempt the reviewer never used. Pushing it from a cell would write a
-        # second, uncoordinated half of a two-party decision: the cell's copy says "refund me" while
-        # Mac's counter moves on its own schedule, and a pull can then resurrect a marker Mac already
-        # consumed — a refund for an attempt at a head nobody was reviewing, which is the retry-storm
-        # direction. Mac reads the marker where it is written and nowhere else.
+        # ⛔ DO NOT PUSH MAC'S LOCAL `revbail-{pr}-*` TO A CELL ON `role == "review"` (agent-infra#4416).
+        # `revbail-{pr}-{head}` is a one-shot refund signal produced by a bailed reviewer and consumed
+        # by Mac's `orch-loop.sh::refund_bailed_reviewer` (Mac is the single writer of `reviewdisp-{pr}`,
+        # Rule A). Pushing a pre-existing Mac `revbail` TO a remote cell would copy it onto the cell so
+        # the subsequent reap pull could resurrect a marker Mac already consumed — a phantom double
+        # refund. Conversely, a `revbail-{pr}-*` written BY the remote cell IS pulled back to Mac on
+        # reap (`crd_reap_finished_workers` Rule A) so Mac refunds the paid attempt once.
         if role == "review" and name.startswith(f"revbail-{pr}-"):
             continue
         full = os.path.join(local_dir, name)

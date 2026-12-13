@@ -6558,6 +6558,17 @@ grep -qF '[uv-env]' "$_r5_log" && rc=1 || rc=0
 ck "R6a KIND=reviewer skips uv-env.sh hook (no [uv-env] line in reviewer log)" $rc
 grep -qF '[wip-rescue] SKIP' "$_r5_log"
 ck "R6b KIND=reviewer skips terminal_wip_rescue loudly ('[wip-rescue] SKIP')" $?
+mkdir -p "$_r44/cap-bin"
+printf '#!/bin/sh\nsleep 20\n' > "$_r44/cap-bin/pi"; chmod +x "$_r44/cap-bin/pi"
+cp "$_r44/bin/gh" "$_r44/cap-bin/gh"
+_r6c_log="$_r44/O/logs/r6c-cap.log"; _r6c_spy="$_r44/r6c-cap.spy"; rm -f "$_r6c_log" "$_r6c_spy"
+_r6c_out="$(cd "$_r44/repo" && PATH="$_r44/cap-bin:$PATH" O="$_r44/O" KIND=reviewer \
+  LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; cap_wip_snapshot() { echo CALLED > "'"$_r6c_spy"'"; }; run_agent 1 "$2" "$3" "rev-cap"; printf "cap=%s" "$AGENT_CAP_HIT"' \
+  _ "$GATE" "$_r6c_log" "$_r44_rev" 2>/dev/null)"
+{ [ "$_r6c_out" = "cap=1" ] && [ ! -e "$_r6c_spy" ] && grep -qF 'NO worktree snapshot taken' "$_r6c_log"; }
+ck "R6c KIND=reviewer hitting wall bound sets AGENT_CAP_HIT=1, skips cap_wip_snapshot, and logs 'NO worktree snapshot taken' ($_r6c_out)" $?
 
 # R7: AGENT_STARTED remains 0 DURING capability preflight (signal inside preflight sees AGENT_STARTED=0)
 cat > "$_r44/pf-slow.sh" <<'PFSLOW'

@@ -2110,7 +2110,10 @@ refund_bailed_reviewer() {
     rm -f "$_rb_f" 2>/dev/null || true
   done
   [ -f "$b" ] && [ ! -L "$b" ] || return 0
-  rm -f "$b" 2>/dev/null || true
+  if ! rm -f "$b" 2>/dev/null || [ -e "$b" ]; then
+    echo "#$pr reviewer bailed but $b CANNOT BE REMOVED — refusing to refund reviewdisp-$pr (fail-closed: an unremovable bail marker would refund on every cycle)" >>"${LOG:-/dev/null}"
+    return 0
+  fi
   rec="$(review_disp_read "$pr")"; n="${rec##* }"; h="${rec% *}"
   is_limit "${n:-}" || n=0
   # Only decrement when the counter belongs to THIS head and is > 0; never overwrite another head's
@@ -2125,9 +2128,9 @@ refund_bailed_reviewer() {
   # silent `|| true`. It does not park: the refund is an accounting correction, and the per-head budget
   # still binds.
   if review_disp_record "$pr" "$head" "$n"; then
-    echo "#$pr reviewer bailed (no reviewer work was done) — review-dispatch attempt refunded to $n [state/reviewdisp-$pr]" >>"$LOG"
+    echo "#$pr reviewer bailed (no reviewer work was done) — review-dispatch attempt refunded to $n [state/reviewdisp-$pr]" >>"${LOG:-/dev/null}"
   else
-    echo "#$pr reviewer bailed and the review-dispatch attempt SHOULD be refunded to $n, but state/reviewdisp-$pr CANNOT BE WRITTEN — the per-head review budget still binds; repair the path (rm -rf a stray DIRECTORY named reviewdisp-$pr)" >>"$LOG"
+    echo "#$pr reviewer bailed and the review-dispatch attempt SHOULD be refunded to $n, but state/reviewdisp-$pr CANNOT BE WRITTEN — the per-head review budget still binds; repair the path (rm -rf a stray DIRECTORY named reviewdisp-$pr)" >>"${LOG:-/dev/null}"
   fi
   return 0
 }
