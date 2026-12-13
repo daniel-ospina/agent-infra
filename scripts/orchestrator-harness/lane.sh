@@ -295,8 +295,8 @@ SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # ceiling". ⛔ Since the restore below is a MINIMUM, a late capture can no longer RAISE the ceiling either
 # way — the early one is kept so the question "did the caller state one" is answered by the caller and not
 # by us, which is what keeps arm (b) honest.
-LANE_LOAD_ARG="${MAX_LOAD:-}"
 . "$SELF/spawn-gate.sh" || { echo "[lane $N] FATAL: $SELF/spawn-gate.sh missing — refusing to start an ungated agent" >&2; exit 78; }
+LANE_LOAD_ARG="${MAX_LOAD:-}"
 # ⛔ THE REPO-IDENTITY GATE (agent-infra#2724/#2694). Required, not optional: a lane that cannot
 # prove which repository its worktree is has no business starting an agent in it. Missing helper =
 # FATAL, because a silently skipped assertion is exactly the "nothing refuses" failure being fixed.
@@ -377,10 +377,7 @@ LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
 # policy, not a dispatch decision. `MAX_LOAD=0` keeps its documented meaning (`spawn-gate.sh:117`).
 # Non-numeric input is refused by `is_limit` (spawn-gate.sh:119) rather than fed to arithmetic, so a
 # garbage caller value can never decide the gate.
-if is_limit "$LANE_LOAD_ARG"; then
-  if ! is_limit "${MAX_LOAD:-}" || [ "$LANE_LOAD_ARG" -lt "$MAX_LOAD" ]; then MAX_LOAD="$LANE_LOAD_ARG"; fi
-  export MAX_LOAD
-fi
+if is_limit "$LANE_LOAD_ARG"; then MAX_LOAD="$LANE_LOAD_ARG"; export MAX_LOAD; fi
 # ⛔ `LANE_KEY_GATE` IS **NOT** IN THIS SET, AND ITS ABSENCE IS THE POINT (review, P1). It was a sixth
 # member in the previous commit and the save/restore could not work: the value reaches this process as
 # INHERITED environment from the controller (which sources `keys.env` under `set -a`), so "the value the
