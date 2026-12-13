@@ -842,13 +842,12 @@ release_branch_claim() { # same 20s bound as release_fix_claim, for the same rea
 }
 _FIX_OWNER_BASHPID="${BASHPID:-}"
 _FIX_OWNER_SUBSHELL="${BASH_SUBSHELL:-0}"
-fix_trap_is_owner_shell() {
-  if [ -n "${_FIX_OWNER_BASHPID:-}" ] && [ -n "${BASHPID:-}" ]; then
-    [ "$BASHPID" = "$_FIX_OWNER_BASHPID" ]
-    return $?
-  fi
-  [ "${BASH_SUBSHELL:-0}" -eq "${_FIX_OWNER_SUBSHELL:-0}" ]
-}
+# ⛔ THE SHARED PREDICATE, NOT A SECOND COPY (agent-infra#4416). `spawn-gate.sh::trap_is_owner_shell`
+# answers the same question this local copy did, and it is the copy `merge-one.sh` and every future
+# caller uses — one definition, so the three launchers cannot drift apart about whether a signal handler
+# is running in the shell that owns the teardown. Both owner values are still captured AT START (not
+# compared against a literal 0), so a caller that sources this file inside a subshell keeps its line.
+fix_trap_is_owner_shell() { trap_is_owner_shell "${_FIX_OWNER_BASHPID:-}" "${_FIX_OWNER_SUBSHELL:-0}"; }
 fix_terminate() { # <rc> <signal>
   fix_trap_is_owner_shell || { trap - EXIT INT TERM HUP; exit "${1:-1}"; }
   trap - EXIT INT TERM HUP
@@ -1416,6 +1415,18 @@ if [ "$AGENT_STARTED" = "0" ]; then
     # holds. An operator who set the floor directly read a false arithmetic in the one log they have;
     # the gate's own `[mem-gate] REFUSED` line, three lines up, states which case applies.
     why="memory gate: available memory is below MEM_MIN_AVAIL_MB — this clears when resident lanes finish, NOT by waiting for load (the [mem-gate] line in this log carries the reading, the floor and how the floor was derived)"
+  elif [ "$ar" = "127" ]; then
+    # ⛔ NO `pi` ON PATH IS A CONFIG BREAK, NOT A CAPACITY REFUSAL (agent-infra#4416). Until the shared
+    # `run_agent` translated it, this code fell into the `else` arm below and published "load gate:
+    # re-dispatched when 1-min load falls below MAX_LOAD" for a box whose PATH simply has no `pi` — a
+    # remedy that cannot arrive, on every fixer and every lane, until somebody reinstalls. ⛔ IT IS A
+    # LITERAL: 127 is the SHELL's exec status, not a harness refusal, so it has no `*_REFUSED` name and
+    # must not acquire one (the refusal-code registry scans the 70..89 band and requires every declared
+    # code to have a reader). ⛔ AND IT EMITS NO `fixbail`: the refund below is `refund_gate_attempt`,
+    # which is this file's own accounting for the attempt IT booked — a bail marker would ask the
+    # CONTROLLER to refund an attempt this path never bought, the same double-count the offline
+    # `REV_PAID` rule refuses on the review side.
+    why="pi missing/unidentifiable on PATH (rc 127) — config break, not load; fix PATH rather than waiting"
   else
     why="load gate: re-dispatched when 1-min load falls below MAX_LOAD"
   fi
@@ -1432,40 +1443,33 @@ fi
 # preserving [fixgate-refund:begin/end] and routing through `refund_bailed_fixer`), gated by a
 # fail-closed bounded `$O/state/transportrefund-$PR-$HEAD` cap (default 2). On both CTRL=1 and
 # CTRL=0, reap the venv, skip merge-one.sh, and exit guaranteed non-zero (coercing ar=0 -> 1).
-_is_sha40() {
-  case "${1:-}" in
-    [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) return 0 ;;
-    *) return 1 ;;
-  esac
-}
+# ⛔ THE COUNTER IS `spawn-gate.sh::transport_refund_try`, NOT A LOCAL COPY (agent-infra#4416). This
+# block used to carry its own arithmetic, and the copy had already lost the one guard that matters:
+# it tested `[ -e "$_tr_file" ]`, which is FALSE for a DANGLING SYMLINK — so a broken link read as "no
+# counter yet", the increment was written THROUGH the link to a path this process does not own, and the
+# cap was unbounded while every log line said it was kept. The shared helper tests `-L` FIRST, refuses a
+# FIFO (which would block the open), and writes atomically. `_is_sha40` is the shared one too — same
+# predicate, one definition.
 if [ "${LANE_TRANSPORT_DEATH:-0}" = "1" ]; then
   HEAD_AFTER="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
   if _is_sha40 "${HEAD_BEFORE:-}" && _is_sha40 "${HEAD_AFTER:-}" && [ "$HEAD_BEFORE" = "$HEAD_AFTER" ]; then
     if [ "${CTRL:-0}" = "1" ] && _is_sha40 "${HEAD:-}"; then
+      # ⛔ THE CAP IS COERCED HERE AND *ONLY* HERE. `transport_refund_try` also coerces its `cap`
+      # argument, but this file PRINTS the cap in both of the lines below, and a printed bound that
+      # disagrees with the enforced one is the "numbers in the log disagree with the gate" class this
+      # tree keeps closing. One value, coerced once, used for both.
       _tr_cap="${MAX_TRANSPORT_REFUNDS:-2}"
-      is_limit "$_tr_cap" || _tr_cap=2
-      _tr_file="$O/state/transportrefund-$PR-$HEAD"
-      _tr_bad=0
-      _tr_n=0
-      if [ -e "$_tr_file" ]; then
-        _tr_raw="$(cat "$_tr_file" 2>/dev/null)" || _tr_bad=1
-        if [ "$_tr_bad" = "0" ] && is_limit "$_tr_raw"; then
-          _tr_n="$_tr_raw"
-        else
-          _tr_bad=1
-        fi
+      if ! is_limit "$_tr_cap"; then
+        echo "[fix $PR] MAX_TRANSPORT_REFUNDS='$_tr_cap' is not an integer in range — using 2" >> "$L.log"
+        _tr_cap=2
       fi
-      if [ "$_tr_bad" = "1" ]; then
-        echo "[fix $PR] transport-death refund counter $_tr_file unreadable/corrupt — FAIL-CLOSED, NOT refunding at head=${HEAD:0:12}" >> "$L.log"
-      elif [ "$_tr_n" -lt "$_tr_cap" ]; then
-        if printf '%s\n' "$(( _tr_n + 1 ))" > "$_tr_file" 2>/dev/null; then
-          : > "$O/state/fixbail-$PR-$HEAD" 2>/dev/null || true
-          echo "[fix $PR] transport-death (${LANE_TRANSPORT_REASON:-unknown}) at unchanged head=${HEAD:0:12} — recorded fixbail-$PR-$HEAD (transport refund $(( _tr_n + 1 ))/$_tr_cap)" >> "$L.log"
-        else
-          echo "[fix $PR] WARN could not write $_tr_file — FAIL-CLOSED, NOT emitting fixbail" >> "$L.log"
-        fi
+      if transport_refund_try "$O/state/transportrefund-$PR-$HEAD" "$_tr_cap"; then
+        : > "$O/state/fixbail-$PR-$HEAD" 2>/dev/null || true
+        echo "[fix $PR] transport-death (${LANE_TRANSPORT_REASON:-unknown}) at unchanged head=${HEAD:0:12} — recorded fixbail-$PR-$HEAD (transport refund $TRANSPORT_REFUND_COUNT/$_tr_cap)" >> "$L.log"
+      elif [ "$TRANSPORT_REFUND_WHY" = "cap" ]; then
+        echo "[fix $PR] transport-death refund cap reached ($TRANSPORT_REFUND_COUNT/$_tr_cap) at head=${HEAD:0:12} — NOT refunding" >> "$L.log"
       else
-        echo "[fix $PR] transport-death refund cap reached ($_tr_n/$_tr_cap) at head=${HEAD:0:12} — NOT refunding" >> "$L.log"
+        echo "[fix $PR] transport-death refund counter $O/state/transportrefund-$PR-$HEAD is $TRANSPORT_REFUND_WHY — FAIL-CLOSED, NOT refunding at head=${HEAD:0:12} (a counter that cannot be read or written is not a bound)" >> "$L.log"
       fi
     fi
     echo "[fix $PR] fixer died on transport (${LANE_TRANSPORT_REASON:-unknown}) with no commit (HEAD=$HEAD_BEFORE) — skipping merge chain" >> "$L.log"
