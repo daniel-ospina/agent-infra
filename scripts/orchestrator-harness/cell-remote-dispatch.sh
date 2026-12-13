@@ -258,6 +258,15 @@ if pr and os.path.isdir(local_dir):
             or name.startswith(f"fixbail-{pr}-")
         ):
             continue
+        # ⛔ DO NOT PUSH MAC'S LOCAL `revbail-{pr}-*` TO A CELL ON `role == "review"` (agent-infra#4416).
+        # `revbail-{pr}-{head}` is a one-shot refund signal produced by a bailed reviewer and consumed
+        # by Mac's `orch-loop.sh::refund_bailed_reviewer` (Mac is the single writer of `reviewdisp-{pr}`,
+        # Rule A). Pushing a pre-existing Mac `revbail` TO a remote cell would copy it onto the cell so
+        # the subsequent reap pull could resurrect a marker Mac already consumed — a phantom double
+        # refund. Conversely, a `revbail-{pr}-*` written BY the remote cell IS pulled back to Mac on
+        # reap (`crd_reap_finished_workers` Rule A) so Mac refunds the paid attempt once.
+        if role == "review" and name.startswith(f"revbail-{pr}-"):
+            continue
         full = os.path.join(local_dir, name)
         if not os.path.isfile(full) or os.path.islink(full):
             continue
