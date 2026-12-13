@@ -789,15 +789,31 @@ _pydir=$(mktemp -d); _badbin=$(mktemp -d); _pysrc="$_pydir/search.py"
 # it happens instead of surfacing as ~40 unrelated search-semantics FAILs.
 _pl=$(grep -n '^[[:space:]]*python3 - "\$repo" "\$RED_CAP"[^<]*<<.PY. ' "$SUT" | cut -d: -f1)
 _pl_n=$(printf '%s\n' "$_pl" | grep -c .)
-[ "$_pl_n" = 1 ] \
-  || bad "the SUT must carry EXACTLY ONE candidate-search heredoc opener in the shape the redirect arm pins (… \"\$repo\" \"\$RED_CAP\"[^<]*<<.PY. …) — found $_pl_n at line(s) '$(printf '%s' "$_pl" | tr '\n' ' ')'. With zero the arms below would execute SOMETHING ELSE as the shipped search; with two the extraction cannot say which one is it."
+# ⛔ THIS ASSERTION ABORTS ON FAILURE, AND THAT IS DELIBERATE (agent-infra#4497 review cycle 2, P2).
+# `bad()` only sets `fail=1`; it does not stop. With two openers `_pl` is TWO lines, so the arithmetic
+# at the `sed` below dies (`syntax error in expression (error token is "2036")`), `$_pysrc` is never
+# written, and the rest of the suite reports on a block that does not exist — measured on a
+# duplicate-opener mutant: 50 FAILs, 21 of them extraction noise, for ONE defect. That is exactly the
+# misnamed-cause class the comment above says this change removes, so it must not reappear here. There
+# is no single block the arms below can be about when the opener is not unique, so the honest thing is
+# to stop: the named FAIL is the verdict, rc=1, and nothing downstream pretends otherwise.
+if [ "$_pl_n" != 1 ]; then
+  bad "the SUT must carry EXACTLY ONE candidate-search heredoc opener in the shape the redirect arm pins (… \"\$repo\" \"\$RED_CAP\"[^<]*<<.PY. …) — found $_pl_n at line(s) '$(printf '%s' "$_pl" | tr '\n' ' ')'. With zero the arms below would execute SOMETHING ELSE as the shipped search; with two the extraction cannot say which one is it. ABORTING the rest of this suite: every arm after this line asserts on the block extracted below, and there is no one block for it to be about."
+  exit 1
+fi
 _pe=$(awk -v s="$_pl" 'NR>s && /^PY$/{print NR; exit}' "$SUT")
 [ -n "$_pe" ] || bad "the candidate-search heredoc opened at line $_pl has no ^PY$ terminator after it — the extraction would run off the end of the file"
 sed -n "$((_pl+1)),$((_pe-1))p" "$SUT" > "$_pysrc"
 [ -s "$_pysrc" ] || bad "could not extract the shipped candidate search from $SUT (opener line $_pl, terminator line ${_pe:-<none>}) — the lines between them are empty"
 # ⛔ NON-EMPTY IS NOT "THE RIGHT BLOCK". These two assertions are what the `-s` guard was standing in for.
 case "$(head -1 "$_pysrc")" in
-  '#!'*) bad "the extracted block at $SUT:$_pl begins with a SHEBANG ($(head -1 "$_pysrc")) — this is not the candidate-search PYTHON block, it is a shell fragment (the whole-script extraction the old `head -1` grep produced); the arms below would execute the wrong thing as the shipped search" ;;
+  # ⛔ THE TWO BACKTICKS AROUND `head -1` IN THIS MESSAGE ARE ESCAPED ON PURPOSE (agent-infra#4497 review
+  # cycle 2, P1). Unescaped inside a double-quoted string they are a COMMAND SUBSTITUTION, not text: the
+  # message then loses its own literal (`…the old  grep produced`, doubled space) and the shell runs
+  # `head -1` WITH NO OPERAND, i.e. reads STDIN, on the exact path this assertion exists for — measured
+  # blocking to rc=124 under `( sleep 240 ) | bash …`. Every other backtick in this file's messages is
+  # already written `\``; this was the first hang-capable one.
+  '#!'*) bad "the extracted block at $SUT:$_pl begins with a SHEBANG ($(head -1 "$_pysrc")) — this is not the candidate-search PYTHON block, it is a shell fragment (the whole-script extraction the old \`head -1\` grep produced); the arms below would execute the wrong thing as the shipped search" ;;
 esac
 grep -q 'SEARCH-FAILED' "$_pysrc" \
   || bad "the extracted block at $SUT:$_pl carries no SEARCH-FAILED text, so it is not the shipped candidate search — and the two arms below assert exactly that string, so they would pass or fail for a reason unrelated to the code they name"
