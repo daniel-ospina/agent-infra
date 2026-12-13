@@ -426,20 +426,20 @@ _lane_load_want="$_lane_load_file"
 _lane_load_why=""
 if ! is_limit "$_lane_load_file"; then
   _lane_load_want=0
-  _lane_load_why="the credentials file set MAX_LOAD to a value the shared predicate cannot read ('${_lane_load_file}'), and a ceiling that cannot be READ admits nothing"
+  _lane_load_why="MAX_LOAD is '${_lane_load_file}' — a value the shared predicate cannot read — and a ceiling that cannot be READ admits nothing"
 elif is_limit "$LANE_LOAD_ARG" && [ "$LANE_LOAD_ARG" -lt "$_lane_load_want" ]; then
   _lane_load_want="$LANE_LOAD_ARG"
 fi
-# ⛔ THE CAUSE NAMES THE CEILING'S INPUTS, NEVER WHICH INPUT "WON" (reviews of a866847db and ddaa5b53,
-# P2 twice in this one seam, measured). Two shapes were wrong here in the same way: setting the cause
-# inside the branch that decided it left EVERY path whose file value is 0 with no cause at all, and
-# moving it out still had to GUESS the provenance — the predecessor named the credentials file for a
-# `0` the file never set (an inherited `MAX_LOAD=0` from a controller, or a plist that rendered one), so
-# the operator was pointed at a line that does not exist. By the time this logs, which input bound is no
-# longer knowable — but both INPUTS still are, so state both and claim nothing about which one won. The
-# remedy is then one edit in either place, which the sentence appended at the log site already lists.
+# ⛔ THE CAUSE NAMES THE CEILING AND ITS VALUE — NEVER WHERE THE VALUE CAME FROM (reviews of a866847db,
+# ddaa5b53 and 034b6fe8, P2 three times in this one seam, measured). Each earlier shape asserted an
+# ENVIRONMENT FACT that this code cannot know at logging time: that a branch decided it (so every
+# `file == 0` path went silent), that the credentials file set it (false for an inherited `MAX_LOAD=0`,
+# pointing the operator at a line that does not exist), and that the file was SOURCED at all — false on a
+# box whose file is absent, which `lane-env.sh:94-97` calls legitimate. A ceiling of 0 is the one fact
+# this code holds, so the cause states exactly that: the value, its documented meaning, and that no
+# reading clears it. Where to change it is a LIST of candidates at the log site, not an assertion.
 if [ -z "$_lane_load_why" ] && [ "$_lane_load_want" -eq 0 ]; then
-  _lane_load_why="MAX_LOAD resolved to 0 — spawn nothing — so nothing can raise it: this lane inherited '${LANE_LOAD_ARG:-<unset>}' from its caller/controller, and '${_lane_load_file}' was in effect after ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} was sourced"
+  _lane_load_why="MAX_LOAD resolved to 0 — spawn nothing"
 fi
 # ⛔ READONLY IS DETECTED, NOT ASSUMED (T2, measured). Only a REQUIRED change is refused: a readonly
 # ceiling that already equals the value this lane must run at needs no assignment, and assigning anyway
@@ -464,7 +464,7 @@ esac
 # whichever branch applies and written here ONCE, so a future branch cannot forget it. It lands in the
 # lane's own log ABOVE the gate's refusal line.
 if [ -n "$_lane_load_why" ] && [ -d "$O/logs" ]; then
-  echo "[lane $N] [load-gate] $_lane_load_why, so this lane refuses and a low load will NEVER clear it. Change the ceiling that produced it (the MAX_LOAD line in ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} — a CAPACITY ceiling, not a credential — or the caller's value, or the readonly declaration on it), then re-dispatch; nothing was consumed." >> "$O/logs/lane-$N.log"
+  echo "[lane $N] [load-gate] $_lane_load_why, so this lane refuses and a low load will NEVER clear it. Change the ceiling that produced it — the caller's MAX_LOAD, the MAX_LOAD line in ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} IF that file sets one (a CAPACITY ceiling there, not a credential), or a readonly declaration on it — then re-dispatch; nothing was consumed." >> "$O/logs/lane-$N.log"
 fi
 unset _lane_load_file _lane_load_want _lane_load_why _lane_load_flags
 # ⛔ `LANE_KEY_GATE` IS **NOT** IN THIS SET, AND ITS ABSENCE IS THE POINT (review, P1). It was a sixth
