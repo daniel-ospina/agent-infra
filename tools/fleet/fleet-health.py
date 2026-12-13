@@ -591,9 +591,21 @@ def _class_note(kv):
     VERDICT loop stays over both classes — both verdict fields are written — and the tally is gated on
     the classes that actually publish it.
     """
-    tally_classes = ("runner_work",)
+    tally_classes = ("runner_work", "docker")
     out = ""
-    for cls in ("runner_work", "duplicate_install"):
+    # ⛔ `git_pack` IS THE THIRD VERDICT AND IT PUBLISHES NO TALLY (#4451). `disk-reaper.sh` writes
+    # `verdict_git_pack=` every pass and NO `unmeasurable_git_pack=` — its owner answers a census, not an
+    # unmeasurable count — so it joins the loop for VISIBILITY and is correctly excluded from
+    # `tally_classes`. A cell whose `.git/objects/pack` sat at 58 GB while the class deferred hourly is
+    # exactly the box a fleet-wide scan has to be able to see, and the benign spellings stay silent so a
+    # healthy fleet gains no noise.
+    # ⛔ AND `docker` (#4165), WHICH HAD NO FIELD AT ALL. `disk-reaper.sh` writes `verdict_docker=` and
+    # `unmeasurable_docker=` every pass; before them a cell could hold 27.4 GB of orphaned BuildKit
+    # state volumes with nothing on this surface saying docker was unmeasured rather than healthy. The
+    # vocabulary is the same as the siblings: `abstained` (a stopped daemon whose data root is absent —
+    # a real "nothing here") and `partial` (a census it could not complete) are PRINTED, never silent,
+    # and are not alarms for the recorded reason above.
+    for cls in ("runner_work", "duplicate_install", "git_pack", "docker"):
         verdict = kv.get(f"verdict_{cls}", "")
         if verdict in ("", "ok", "not-run", "?"):
             continue

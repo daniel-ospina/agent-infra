@@ -1327,6 +1327,31 @@ arm_all
 RUN --check
 assert_eq "$RC" 0 "T35 the fixture is restored healthy for anything after this case"
 
+# ── T36: `extra` rows grade health instead of blindly printing `OK` (#4165) ────────────────────
+PLATFORM_SEAM=Linux SKIP_SEAM=""; EXTRA_ENV=()
+arm_all
+unit system "box-cache-guard.timer" "LoadState=loaded" "UnitFileState=enabled" "ActiveState=active"
+unit system "box-cache-guard.service" "LoadState=loaded" "UnitFileState=enabled" "ActiveState=failed" "Result=exit-code"
+RUN --check --tsv
+assert_eq "$RC" 0 "T36 a failing extra unit never fails --check (reported, never required)"
+assert_eq "$(row_field "$OUT" 'box-cache-guard' 3)" 'FAILING' "T36 failing box-cache-guard grades FAILING, not extra OK"
+RUN --check
+assert_eq "$RC" 0 "T36 human check output stays rc 0"
+assert_contains "$OUT" 'EXTRA NOT HEALTHY: box-cache-guard' "T36 summarise() names failing extra units under EXTRA NOT HEALTHY"
+
+unit system "box-cache-guard.timer" "LoadState=loaded" "UnitFileState=disabled" "ActiveState=inactive"
+unit system "box-cache-guard.service" "LoadState=loaded" "UnitFileState=disabled" "ActiveState=inactive" "Result=success"
+RUN --check --tsv
+assert_eq "$(row_field "$OUT" 'box-cache-guard' 3)" 'UNARMED' "T36 inactive/disabled box-cache-guard grades UNARMED"
+RUN --check
+assert_absent "$OUT" 'EXTRA NOT HEALTHY: box-cache-guard' "T36 an UNARMED extra unit is not listed under EXTRA NOT HEALTHY"
+
+rm -f "$FX/units/system/box-cache-guard.timer" "$FX/units/system/box-cache-guard.service"
+PLATFORM_SEAM=""
+arm_all
+RUN --check
+assert_eq "$RC" 0 "T36 fixture restored cleanly"
+
 echo "activate-harness.test.sh — passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
 exit 0

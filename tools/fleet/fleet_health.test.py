@@ -1420,6 +1420,32 @@ def leg_lane_container_reap(mod):
         text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([])))
         check(not alarms,
               "CONTAINER-REAP: no record, no schedule and nothing over age is NOT an alarm — %r" % (alarms,))
+        # ⛔ AND THE **TRUE** POLARITY OF THE SAME TERM (agent-infra#4507). Every other row that reaches
+        # the `NOT LOADED` verdict supplies one of the OTHER three terms — a resolvable checkout, a live
+        # `fdb-lane-*` container, an over-age CI container — or asserts SILENCE, so the `has_artifacts`
+        # term itself was pinned in no row that can fail: `has_artifacts = False` survived the whole leg
+        # (measured on main 94e3d346: 178 passed, 0 failed). This is the panel's MISSING CLOCK and it must
+        # alarm — a schedule is installed (the seam says so), the last pass wrote a HEALTHY record, and
+        # launchd has no row for the label, so nothing will run the next pass. `LANE_CONTAINER_REPO` is
+        # dropped for this row only, because a resolvable checkout is itself one of the other three terms
+        # and would satisfy the verdict without this one.
+        os.environ.pop("LANE_CONTAINER_REPO", None)
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
+        sched_dir = os.path.join(os.environ["HOME"], "Library", "LaunchAgents")
+        os.makedirs(sched_dir, exist_ok=True)
+        sched_artifact = os.path.join(sched_dir, mod.LANE_CONTAINER_LABEL + ".plist")
+        # the schedule artifact is what makes `has_artifacts` TRUE; an ARMED body keeps the DISARMED
+        # verdict quiet, so the ONLY thing that can raise here is the absent-job term itself.
+        with open(sched_artifact, "w", encoding="utf-8") as fh:
+            fh.write("<array><string>--apply</string></array>")
+        write_record(repo="")
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([])))
+        check(any("NOT LOADED" in a for a in alarms),
+              "CONTAINER-REAP: a scheduled box with a HEALTHY record beside no loaded job alarms NOT "
+              "LOADED — the missing clock, and the only term that can say it here — %r" % (alarms,))
+        os.remove(sched_artifact)
+        os.environ["LANE_CONTAINER_REPO"] = repo
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "0"
 
         # ── (f) the ARTIFACT decides the disarm verdict, not the record (review round 2, P2) ─────
         # `--report-only`/`--disarm` re-render the SAME unit with --dry-run, and the pass then writes a
@@ -1864,6 +1890,15 @@ MUTATIONS = [
      _sub('    if probe["overage"]:\n',
           '    if False:  # MUTANT: the symptom never reaches the exit status\n'),
      ["CONTAINER-REAP: an orphaned over-age container ALARMS even when the record reads ok"]),
+    # ⛔ THE `False` POLARITY OF THE ABSENT-JOB TERM (agent-infra#4507). `has_artifacts = True` was
+    # paired by the mutation above; a one-token `= False` was not, and it SILENCES the panel's missing
+    # clock on every scheduled box while the suite stays green (measured on main 94e3d346: 178 passed, 0
+    # failed). Registered so `--red-control` re-proves both directions on every PR.
+    ("silence `has_artifacts` — the missing clock never fires on a scheduled box (#4507)",
+     _sub("        has_artifacts = any(os.path.exists(p) for p in _lane_container_schedule_artifacts())",
+          "        has_artifacts = False  # MUTANT: the schedule is never seen\n"),
+     ["CONTAINER-REAP: a scheduled box with a HEALTHY record beside no loaded job alarms NOT "
+      "LOADED — the missing clock, and the only term that can say it here"]),
 ]
 
 

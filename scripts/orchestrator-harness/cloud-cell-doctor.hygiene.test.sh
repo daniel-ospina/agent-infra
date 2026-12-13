@@ -308,9 +308,15 @@ fi
 log_has "reaped $T/tmp/cloud-cell-${DEAD}.AAAA (proof: the name's token ${DEAD} is not a LIVE pid" \
   && ok "temp: the log STATES the proof (the pid it tested, and that it is gone)" \
   || bad "temp: the reaped dir was removed without naming the evidence — $(grep -F 'temp:' "$T/o/logs/doctor.log" 2>/dev/null | head -3)"
-grep -qx 'image prune -af'  "$T/docker/calls" 2>/dev/null \
-  && ok "docker: 'image prune -af' ran (unused images only — a live container keeps its image)" \
-  || bad "docker: 'image prune -af' was not invoked — $(cat "$T/docker/calls" 2>/dev/null)"
+# ⛔ THE IMAGE VERB CARRIES AN AGE GRACE AND A PERSISTENCE OPT-OUT (agent-infra#4165). A bare
+# `image prune -af` on an HOURLY unattended pass is a race with live CI: a job's just-pulled image is
+# eligible the moment its container exits, and an image the job pins (`ci.persist=true`) is wiped
+# regardless. The argv is asserted WHOLE — naming only the verb let the filters be dropped silently,
+# which is exactly how this defect shipped.
+IMG_ARGV='image prune -af --filter until=48h --filter label!=ci.persist=true'
+grep -qxF "$IMG_ARGV" "$T/docker/calls" 2>/dev/null \
+  && ok "docker: the image prune ran WITH its age window and persistence opt-out ($IMG_ARGV)" \
+  || bad "docker: the image prune did not run with both filters — $(cat "$T/docker/calls" 2>/dev/null)"
 grep -qx 'volume prune -f'  "$T/docker/calls" 2>/dev/null \
   && ok "docker: 'volume prune -f' ran (volumes no container uses)" \
   || bad "docker: 'volume prune -f' was not invoked — $(cat "$T/docker/calls" 2>/dev/null)"
@@ -319,10 +325,10 @@ grep -qx 'volume prune -f'  "$T/docker/calls" 2>/dev/null \
 # STOPPED CONTAINERS, a test's evidence), `builder prune` and `network prune` all sailed through the
 # arm while it claimed "only the two 'in use by nothing' verbs". Every recorded argv must now be one of
 # the three the role is allowed to run, so a NEW verb cannot be added without reddening this.
-DOCKER_BAD="$(grep -vx -e 'info' -e 'info --format {{.DockerRootDir}}' -e 'version --format {{.Server.Version}}' -e 'image prune -af' -e 'volume prune -f' \
+DOCKER_BAD="$(grep -vx -e 'info' -e 'info --format {{.DockerRootDir}}' -e 'version --format {{.Server.Version}}' -e "image prune -af --filter until=48h --filter label!=ci.persist=true" -e 'volume prune -f' \
                        "$T/docker/calls" 2>/dev/null)"
 [ -z "$DOCKER_BAD" ] \
-  && ok "docker: every docker argv is in the allowlist ('info', 'image prune -af', 'volume prune -f') — no 'system/container/builder/network prune'" \
+  && ok "docker: every docker argv is in the allowlist ('info', 'image prune -af --filter until=48h --filter label!=ci.persist=true', 'volume prune -f') — no 'system/container/builder/network prune'" \
   || bad "docker: a verb outside the allowlist was invoked — $(printf '%s' "$DOCKER_BAD" | tr '\n' ' ')"
 [ -e "$T/repo/wt-abandoned" ] \
   && bad "worktree: an abandoned (clean, aged, holder-free) checkout survived an ARMED pass" \
@@ -337,6 +343,36 @@ esac
 log_has "df ($T/home):" && ok "the log carries the df delta against the filesystem the pass reclaims from" \
                        || bad "no 'df (...)' line in the log"
 [ "$DOC_RC" -eq 0 ] && ok "(a) the pass is CLEAN (every step ran and decided)" || bad "(a) rc=$DOC_RC — $DOC_OUT"
+
+# ⛔ THE AGE DIAL IS READ, NOT MERELY PRESENT (agent-infra#4165). The assertion above proves the SHIPPED
+# value reaches docker's argv; this one changes the dial and requires the argv to follow. Without it a
+# hardcoded `until=48h` literal in the command line would keep every assertion above green while
+# `HYGIENE_DOCKER_IMAGE_HOURS` did nothing — the "exported and ignored seam" shape this repo files.
+say_case "(a2) HYGIENE_DOCKER_IMAGE_HOURS is the WINDOW docker is given (the dial is read)"
+reset_state; reset_out; reset_calls; : > "$T/tmux/sessions"
+HYGIENE_DOCKER_IMAGE_HOURS=12 doc hygiene
+grep -qxF 'image prune -af --filter until=12h --filter label!=ci.persist=true' "$T/docker/calls" 2>/dev/null \
+  && ok "docker: the image prune carries the DIAL's window (until=12h), not a hardcoded literal" \
+  || bad "docker: HYGIENE_DOCKER_IMAGE_HOURS=12 did not reach docker's argv — $(cat "$T/docker/calls" 2>/dev/null)"
+grep -qF 'until=48h' "$T/docker/calls" 2>/dev/null \
+  && bad "docker: the 48h default leaked through alongside (the dial is not the single source)" \
+  || ok "docker: …and no other window appears (one source for the bound)"
+# ⛔ `0` IS REFUSED AT LOAD, NOT SKIPPED PER PASS. A zero window is not "no bound configured" — it is
+# `--filter until=0h`, i.e. NO age window at all, which is precisely the live-CI race this dial exists
+# to remove. The refusal must be LOUD and EARLY (a unit that renders `=0` fails on its first tick rather
+# than silently never reclaiming), which is what the `> 0` loader loop gives and a per-pass
+# CANNOT-VERIFY does not.
+reset_state; reset_out; reset_calls
+HYGIENE_DOCKER_IMAGE_HOURS=0 doc hygiene
+grep -q ' prune' "$T/docker/calls" 2>/dev/null \
+  && bad "docker: HYGIENE_DOCKER_IMAGE_HOURS=0 still ran a prune (a zero window is 'no window at all')" \
+  || ok "docker: HYGIENE_DOCKER_IMAGE_HOURS=0 runs no prune"
+grep -qF 'HYGIENE_DOCKER_IMAGE_HOURS must be > 0' <<<"$DOC_OUT" \
+  && ok "docker: …because the load refuses it by NAME (a loud startup refusal, not a silent skip)" \
+  || bad "docker: a zero image window was not refused by name — $(printf '%s' "$DOC_OUT" | tail -2)"
+[ "$DOC_RC" -ne 0 ] && ok "docker: …and the pass is NOT green (rc=$DOC_RC)" \
+                    || bad "docker: the pass stayed green with an unusable image window"
+reset_state; reset_out; reset_calls
 
 # ════════════════ (b) a PINNED box: nothing is reclaimed, and every skip NAMES its reason ══════
 say_case "(b) live temp dir + unpushed commit + dirty tree are LEFT ALONE, each with its reason"
@@ -660,7 +696,7 @@ say_case "docker: the VOLUME verb is version-gated — a pre-23 daemon prunes NA
 # pass runs hourly and unattended, so the verb must not be attempted where its set is unknown.
 reset_state; reset_out; reset_calls; : > "$T/tmux/sessions"
 DOCKER_SERVER_VERSION=22.06.0-beta.0 doc hygiene
-grep -qx 'image prune -af' "$T/docker/calls" 2>/dev/null \
+grep -qxF 'image prune -af --filter until=48h --filter label!=ci.persist=true' "$T/docker/calls" 2>/dev/null \
   && ok "docker: on a pre-23 daemon the IMAGE prune still runs (unused images are safe at any version)" \
   || bad "docker: the version gate suppressed the image prune too — $(cat "$T/docker/calls" 2>/dev/null)"
 grep -qx 'volume prune -f' "$T/docker/calls" 2>/dev/null \
