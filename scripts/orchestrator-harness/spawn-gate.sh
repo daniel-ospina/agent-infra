@@ -4250,7 +4250,24 @@ brief_gate_run() { # brief_gate_run <brief-file> <role> [round]
       "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" >&2
     return "$BRIEF_GATE_UNAVAILABLE"
   }
-  bash "$lib" --check "$f" "$role" "$round"
+  # ⛔ TELEMETRY IS TAGGED HERE, AND THAT IS WHAT MAKES THE MEASUREMENT POSSIBLE (#4350). This helper is
+  # the ONE seam every `run_agent` caller goes through, so tagging `run_agent` alone would attribute
+  # every lane, fixer and reviewer dispatch to one caller. `BRIEF_GATE_CALLER` is honoured only when
+  # none is already set, so a caller that knows its own name (or that must SUPPRESS the duplicate
+  # event, via `BRIEF_GATE_SKIP_TELEMETRY=1`) keeps control.
+  # ⛔ `BRIEF_GATE_SKIP_TELEMETRY` IS A PER-INVOCATION FLAG, NEVER `BRIEF_GATE_NO_TELEMETRY` ITSELF.
+  # `nonblocking-dispatch.sh` already recorded the dispatch in its FOREGROUND, so the worker's re-check
+  # must not append a second row — but setting `BRIEF_GATE_NO_TELEMETRY` here would CLOBBER a caller's
+  # own setting and, worse, leak into a child `pi` through `env` on bash 3.2. A dedicated name mapped at
+  # one point, plus the subshell `unset` around the `pi` launch (see the launch seam below), cannot
+  # leak.
+  local _bg_tele=0
+  [ "${BRIEF_GATE_SKIP_TELEMETRY:-0}" = "1" ] && _bg_tele=1
+  if [ "$_bg_tele" = "1" ]; then
+    BRIEF_GATE_CALLER="${BRIEF_GATE_CALLER:-spawn-gate}" BRIEF_GATE_NO_TELEMETRY=1 bash "$lib" --check "$f" "$role" "$round"
+  else
+    BRIEF_GATE_CALLER="${BRIEF_GATE_CALLER:-spawn-gate}" bash "$lib" --check "$f" "$role" "$round"
+  fi
 }
 run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   local t="$1" log="$2" prompt="$3" label="${4:-agent}" pid w rc l start elapsed was_m jobctl _lb_sh _lb_wall _lb_res _lb_why _ra_is_readonly=0
@@ -5166,13 +5183,28 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
     _ra_log_offset="$(wc -c < "$log" 2>/dev/null | tr -d ' ')"
     case "$_ra_log_offset" in ''|*[!0-9]*) _ra_log_offset=0 ;; esac
   fi
-  # ⛔ THE AGENT-START MARKER, WRITTEN HERE AND ONLY HERE (agent-infra#4416). Every gate that can
-  # refuse — brief, fork, disk, memory, load, land-backlog, capability/harness-skew — has already
-  # returned, and this is the last statement before the spawn. A signal delivered above this line
-  # therefore reports NO AGENT RAN (correct: it did not), and a `rc=0` from a `pi` that never resolved
-  # to a real binary is caught by the post-`wait` 127 arm below rather than being read as a review.
+  # ⛔ THE BRIEF-GATE NAMES ARE SCRUBBED IN A SUBSHELL AROUND THE LAUNCH (#4350). `BRIEF_GATE_CALLER`
+  # and `BRIEF_GATE_SKIP_TELEMETRY` describe THIS dispatch; a child `pi` session that inherits them
+  # would tag its own nested `--check` runs — and its own nested dispatches — with the parent's
+  # identity, corrupting the very ledger that exists to measure dispatches.
+  # ⛔ WHY A SUBSHELL AND NOT `env -u ... pi`: `env` is an EXTERNAL command, so it resolves `pi` through
+  # PATH and BYPASSES A SHELL FUNCTION named `pi` — which is this tree's stub idiom, not a detail:
+  # `spawn-gate.test.sh`, `brief-gate.test.sh` and `merge-one`'s arms all stub the launcher as a
+  # function. Measured: prefixing the launch with `env -u` reddened 5 spawn-gate arms whose only claim
+  # is "the stub pi really ran" — the REAL pi ran instead, slowly, and wrote no marker. The subshell
+  # preserves function resolution, `unset` inside it cannot clobber the CALLER's environment (the
+  # hazard that rules out unsetting in this shell, where `run_agent` is a SOURCED function), and the
+  # child sees neither name.
+  # ⛔ AND THE AGENT-START MARKER IS SET BEFORE THAT SUBSHELL OPENS (agent-infra#4416): every
+  # gate that can refuse — brief, fork, disk, memory, load, land-backlog, capability/harness-skew —
+  # has already returned, and this is the last statement before the spawn. A signal delivered above
+  # this line therefore reports NO AGENT RAN (correct: it did not), and a `rc=0` from a `pi` that
+  # never resolved to a real binary is caught by the post-`wait` 127 arm rather than read as a review.
   AGENT_STARTED=1
-  pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")" >> "$log" 2>&1 < /dev/null &
+  (
+    unset BRIEF_GATE_CALLER BRIEF_GATE_SKIP_TELEMETRY
+    pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")"
+  ) >> "$log" 2>&1 < /dev/null &
   pid=$!
   RUN_AGENT_PID="$pid"
   # …and the lease starts renewing as soon as there is a pid to watch. The beat loop exits on its own
