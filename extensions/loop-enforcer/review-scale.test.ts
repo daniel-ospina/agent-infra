@@ -36,7 +36,15 @@ export interface CaseResult {
   label: string;
 }
 
-const CHANGED = [".github/workflows/ci.yml", "extensions/loop-enforcer/termination.ts", "skills/code-review/SKILL.md"];
+const CHANGED = [
+  ".github/workflows/ci.yml",
+  "extensions/loop-enforcer/termination.ts",
+  "skills/code-review/SKILL.md",
+  // The canonical executable-doc shapes (#4384): root AGENTS.md (the `(^|/)` alternation) and a
+  // `docs/ops/**` runbook the AGENTS.md liveness section points at.
+  "AGENTS.md",
+  "docs/ops/fleet-liveness.md",
+];
 
 /** One finding that blocks: about the change, and it names a wrong outcome. */
 const correctness: ReviewFinding = {
@@ -179,6 +187,70 @@ export function runSuite(api: Api): CaseResult[] {
       "an unknown origin is malformed and treated as blocking");
   }
 
+  // ── (v) `origin: annotation` — internal prose is non-blocking, contract text is not (#4384) ────
+  // ⛔ THE RULE IS A CATEGORY, NOT A JUDGEMENT CALL, and these are the two directions of it. A
+  // reviewer graded an internal comment `P2` to signal diligence and the loop re-reviewed prose for
+  // six further cycles (`#4363` rounds 5-7); the fix is not "trust the reviewer's severity" but a
+  // boundary the disposition applies itself.
+  {
+    const d = api.dispositionOf(
+      { severity: "P2", origin: "annotation", file: "extensions/loop-enforcer/termination.ts", outcome: "the restated count is stale" },
+      CHANGED,
+    );
+    expect("annotation:internal-code-non-blocking", d.verdict === "follow_up" && /DELETION/.test(d.reason),
+      `(v) an internal code annotation is a follow-up resolved by DELETION, never a round (got ${d.verdict})`);
+  }
+  {
+    // ⛔ THE OTHER DIRECTION, and it is why the class cannot simply be banned: this path is SKILL.md —
+    // text an agent FOLLOWS. It stays blocking, and the twin must agree (`FIXTURES` below).
+    const d = api.dispositionOf(
+      { severity: "P2", origin: "annotation", file: "skills/code-review/SKILL.md", outcome: "an agent follows an instruction that no longer holds" },
+      CHANGED,
+    );
+    expect("annotation:executable-doc-blocks", d.verdict === "blocking",
+      `(v) an annotation finding in an EXECUTABLE doc still blocks (got ${d.verdict})`);
+  }
+  {
+    const d = api.dispositionOf(
+      { severity: "P2", origin: "annotation", file: "./AGENTS.md", outcome: "an operator follows a wrong rule" },
+      CHANGED,
+    );
+    expect("annotation:root-agents-md-blocks", d.verdict === "blocking",
+      `(v) a root AGENTS.md is an executable doc even spelled './'-prefixed (got ${d.verdict})`);
+  }
+  {
+    const d = api.dispositionOf(
+      { severity: "P2", origin: "annotation", file: "././skills/code-review/SKILL.md", outcome: "an agent follows a wrong rule" },
+      CHANGED,
+    );
+    expect("annotation:normalised-dot-prefix-blocks", d.verdict === "blocking",
+      `(v) repeated './' groups normalise and cannot hide an executable doc (got ${d.verdict})`);
+  }
+  {
+    const d = api.dispositionOf(
+      { severity: "P2", origin: "annotation", file: "docs/ops/fleet-liveness.md", outcome: "an operator reads a wrong state table" },
+      CHANGED,
+    );
+    expect("annotation:docs-ops-blocks", d.verdict === "blocking",
+      `(v) docs/ops/** is an operator runbook and keeps blocking force (got ${d.verdict})`);
+  }
+  {
+    // ⛔ TRAVERSAL HYGIENE IS DECIDED BEFORE ATTRIBUTION. Normalised, this path IS an executable doc
+    // (`skills/code-review/SKILL.md`), so an attribution-first implementation would grade it BLOCKING
+    // and silently accept a climbing path; it is malformed instead, and malformed blocks.
+    const d = api.dispositionOf(
+      { severity: "P2", origin: "annotation", file: "docs/../skills/code-review/SKILL.md", outcome: "an agent follows a wrong rule" },
+      CHANGED,
+    );
+    expect("annotation:traversal-malformed", d.verdict === "malformed-blocking" && /escapes the tree/.test(d.reason),
+      `(v) a traversing path is REFUSED before attribution (got ${d.verdict})`);
+  }
+  {
+    const d = api.dispositionOf({ severity: "P2", origin: "annotation", outcome: "none" }, CHANGED);
+    expect("annotation:no-file-follow-up", d.verdict === "follow_up",
+      "(v) an annotation finding that cites no file is not attributable — recorded, never applied");
+  }
+
   // ── (i) a P2-only round cannot start another round ───────────────────────────────
   {
     const d = api.decideRound({
@@ -290,6 +362,15 @@ const FIXTURES: ReviewFinding[] = [
   { severity: "P1", origin: "diff", file: "/extensions/loop-enforcer/termination.ts", outcome: "data loss" },
   { severity: "P0", origin: "diff", file: "./.github/workflows/ci.yml", outcome: "the gate stops running" },
   { severity: "P1", origin: "diff", file: "../extensions/loop-enforcer/termination.ts", outcome: "data loss" },
+  // `origin: annotation` (#4384) — the twin must agree on every one of these, because the doc is
+  // executed in consumer repos and a divergent copy is a second, silently different rule.
+  { severity: "P2", origin: "annotation", file: "extensions/loop-enforcer/termination.ts", outcome: "the restated count is stale" },
+  { severity: "P2", origin: "annotation", file: "skills/code-review/SKILL.md", outcome: "an agent follows a wrong rule" },
+  { severity: "P2", origin: "annotation", file: "./AGENTS.md", outcome: "an operator follows a wrong rule" },
+  { severity: "P2", origin: "annotation", file: "././skills/code-review/SKILL.md", outcome: "an agent follows a wrong rule" },
+  { severity: "P2", origin: "annotation", file: "docs/ops/fleet-liveness.md", outcome: "an operator reads a wrong table" },
+  { severity: "P2", origin: "annotation", file: "docs/../skills/code-review/SKILL.md", outcome: "an agent follows a wrong rule" },
+  { severity: "P2", origin: "annotation", file: "extensions/loop-enforcer/termination.ts" },
   // R3 F2 — an entry the disposition cannot read must BLOCK, not vanish (the twin used to
   // `continue` past these, so they appeared in neither list).
   "not-a-dict",
@@ -398,6 +479,20 @@ async function twinEquivalence(): Promise<string[]> {
       mustFail: ["scope:file-not-in-diff-reclassified"],
     },
     {
+      id: "M6",
+      description: "the annotation class never falls through to the executable-doc rule — every annotation is a nit, contracts included",
+      from: "    if (!isExecutableDocPath(claimed)) {",
+      to: "    if (true) {",
+      mustFail: ["annotation:executable-doc-blocks", "annotation:root-agents-md-blocks", "annotation:docs-ops-blocks"],
+    },
+    {
+      id: "M7",
+      description: "traversal hygiene deleted — a path that climbs out of the tree is graded by what it normalises to",
+      from: "    if (hasTraversalHygieneFailure(claimed)) {",
+      to: "    if (false) {",
+      mustFail: ["annotation:traversal-malformed"],
+    },
+    {
       id: "M5",
       description: "fail-open on an absent field — an unstated origin is treated as a nit",
       from: '  if (!origin) {\n    return {\n      finding,\n      verdict: "malformed-blocking",',
@@ -450,7 +545,7 @@ async function twinEquivalence(): Promise<string[]> {
 
   // The suite's own floor: a silently-shrunk case list would let the mutants "pass" by
   // pinning nothing. Keep this in step with the case list above.
-  const EXPECTED_CASES = 33;
+  const EXPECTED_CASES = 40;
   let floorFailures = 0;
   if (base.length !== EXPECTED_CASES) {
     floorFailures++;

@@ -1462,6 +1462,18 @@ c_carry_ask() {
       # carries is what makes the advised command a carry-forward: it verifies
       # the prior signed marker for this diff and re-binds it to the live head.
       C_CARRY_WHY="the reviewed PATCH is byte-identical but the RENDERED diff moved (a rebase / base-move). The merge gate does NOT carry a record across that — it re-mints one at the current head — and check (c) must not be greener than the gate that decides the merge. This is a REFUSAL with a mechanical remedy: RE-RECORD naming the head the record carries, record-review.sh $pr $rh <same verdict> $repo (naming $PR_HEAD instead is a FRESH mint, which the producer refuses for a clean verdict without --evidence) — do NOT run a review cycle" ;;
+    6:carry-code)
+      # See the PR body for the decision (#4384). `code_identity_carry` proved the reviewed CODE
+      # byte-identical across the head move — only comment/docstring lines changed — so the artifact a
+      # reviewer signed IS what would merge. It is still a REFUSAL, and it must be its own arm rather
+      # than falling to the catch-all: the merge gate will not carry this record AS-IS (the diff digest
+      # moved, and check (c) is a HEAD-BOUND/carry comparison), so passing here would make this
+      # required check greener than the gate that decides the merge — the exact disagreement #3440
+      # measured one class over. The remedy is mechanical and costs no review cycle.
+      # ⛔ NAME THE RECORDED HEAD, NOT THE PR HEAD: `record-review.sh` enters its carry arms ONLY when
+      # the pinned sha differs from the live head, so advising the live head is a FRESH mint — which a
+      # clean verdict cannot mint without `--evidence`. Same reasoning as the `6:carry-patch` arm above.
+      C_CARRY_WHY="the reviewed CODE is byte-identical — only the COMMENT surface moved (code_identity_carry), so the merge gate DOES carry the reviewed artifact but not this record as-is. This is a REFUSAL with a mechanical remedy: RE-RECORD naming the head the record carries, record-review.sh $pr $rh <same verdict> $repo (naming $PR_HEAD instead is a FRESH mint, which the producer refuses for a clean verdict without --evidence) — do NOT run a review cycle" ;;
     3:unreadable)
       C_CARRY_WHY="the PR's live diff could not be READ (status ${live:-unavailable}) — a failed read is NOT a changed diff and NOT a carry: RETRY (that is the producer's own guidance, and a re-review would not be evidence of anything)" ;;
     4:norecord)
@@ -3521,6 +3533,7 @@ case "${PCC3315_MODE:-carry}" in
   nodigest)    printf 'nodigest\t-\t-\n'; exit 5 ;;
   unreadable)  printf 'unreadable\t%s\t%s\n' "${PCC3315_DIGEST:-}" unavailable; exit 3 ;;
   carry-patch) printf 'carry-patch\t%s\t%s\n' "${PCC3315_DIGEST:-}" cccccccccccc; exit 6 ;;
+  carry-code)  printf 'carry-code\t%s\t%s\n' "${PCC3315_DIGEST:-}" cccccccccccc; exit 6 ;;
   # (#3440) the three CHECK-SURFACE verdicts, modelled exactly as the producer emits them —
   # INCLUDING the red-group lines it writes to STDERR, because check (c) now RELAYS them
   # (see c_carry_relay_red): its pass/refusal text tells the operator the groups were named
@@ -3668,6 +3681,22 @@ C3315_STUB_EOF
   # for a diff nobody changed).
   c3315_case "pass 20: 'carry-patch' ⇒ check (c) REFUSES, naming RE-RECORD (not a review)" \
     carry-patch "$(rec_marker_d clean "$C3315_PRIOR" "$C3315_DIGEST")" fail 'RE-RECORD naming the head the record carries'
+  # 20b — THE SECOND EXIT-6 ARM (#4384). `code_identity_carry` proved the reviewed CODE
+  # byte-identical and only the comment surface moved, so the answer is a REFUSAL WITH A REMEDY
+  # exactly as `carry-patch` is.
+  # ⛔ WHY THIS VECTOR EXISTS, AND IT IS NOT SYMMETRY-FOR-ITS-OWN-SAKE. T1 in the PR's declared
+  # threat surface is HALF producer-side (`--check-carry` never exits 0 on this arm — pinned by
+  # `record-review.test.sh` §12j1/12j2) and HALF gate-side ("`check-pipeline-compliance.sh` refuses
+  # `6:carry-code`"). Only the producer half was pinned: the arm below classifies a pair while
+  # `C3315_PAIRS` and every `c3315_case` vector covered the other TEN, so the gate-side half of T1
+  # had NO test at all. Measured by a fresh review of #4389 on 2026-12-13: adding `return 0` to the
+  # `6:carry-code` arm — i.e. making the repo's ONLY required check PASS on a record the merge gate
+  # refuses to carry, the #3440 disagreement one arm over — left this whole self-test GREEN
+  # (rc=0, `SELF-TEST PASS`, the contract line still reading "all 10"). A declared threat-surface
+  # class with no test is the `#3442` defect: the guard is real today and a regression in it is
+  # invisible. This vector is what makes deleting the refusal visible.
+  c3315_case "pass 20b: 'carry-code' ⇒ check (c) REFUSES, naming RE-RECORD (not a review)" \
+    carry-code "$(rec_marker_d clean "$C3315_PRIOR" "$C3315_DIGEST")" fail 'RE-RECORD naming the head the record carries'
   # 21/22 — AN ANSWER THIS GATE CANNOT CLASSIFY IS A REFUSAL, never a pass:
   # a recorder that dies, and one that prints human prose with exit 0 (the shape
   # that made the OLD pre-#1825 check satisfiable by typing).
@@ -5868,6 +5897,7 @@ $big_filler"
     "pass 18: 'norecord'" \
     "pass 19: 'nodigest'" \
     "pass 20: 'carry-patch'" \
+    "pass 20b: 'carry-code'" \
     'pass 21: a recorder that CRASHES' \
     'pass 22: a recorder printing PROSE' \
     'pass 23: an absent/unreadable recorder' \
@@ -5926,7 +5956,7 @@ $big_filler"
     # pre-#3440 verdicts while `c_carry_ask` already classified TEN, and the green line claimed the
     # set — so the three surface pairs could drift (a renamed token or a renumbered exit) with this
     # pin green. The count printed below is derived from this list, never hardcoded.
-    C3315_PAIRS="carry:0 head:0 red-base-owned:0 carry-patch:6 fresh:1 unreadable:3 norecord:4 nodigest:5 red-surface:7 surface-unknown:8"
+    C3315_PAIRS="carry:0 head:0 red-base-owned:0 carry-patch:6 carry-code:6 fresh:1 unreadable:3 norecord:4 nodigest:5 red-surface:7 surface-unknown:8"
     C3315_PAIR_N=0
     for C3315_PAIR in $C3315_PAIRS; do
       C3315_TOK="${C3315_PAIR%%:*}"; C3315_CODE="${C3315_PAIR#*:}"

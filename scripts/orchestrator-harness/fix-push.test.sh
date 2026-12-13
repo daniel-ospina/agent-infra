@@ -55,12 +55,18 @@ RECORDER_LOG="$T/recorder.log"
 cat > "$T/record-review.sh" <<'SH'
 #!/bin/bash
 if [ "${1:-}" = "--check-carry" ]; then
+  # #4384: the checkout the recorder is told to inspect, recorded separately from the positional log —
+  # `RECORD_REVIEW_LOCAL_REPO` is the ONLY thing that tells `code_identity_carry` which clone to read
+  # (`record-review.sh` derives `LOCAL_DIFF_REPO` FROM it), and a caller that sets `LOCAL_DIFF_REPO`
+  # instead is silently overwritten. Pinned by arm K.
+  [ -n "${CC_ENV_LOG:-}" ] && printf 'cc local=%s\n' "${RECORD_REVIEW_LOCAL_REPO:-<unset>}" >> "$CC_ENV_LOG"
   case "${CC_TOKEN:-carry}" in
     unreadable) printf '3:unreadable\n' >&2; exit 3;;
   esac
   printf '%s\n' "${CC_TOKEN:-carry}"
   exit "${CC_RC:-0}"
 fi
+[ -n "${CC_ENV_LOG:-}" ] && printf 'mint local=%s\n' "${RECORD_REVIEW_LOCAL_REPO:-<unset>}" >> "$CC_ENV_LOG"
 printf '%s\n' "$*" >> "${RECORDER_LOG:?}"
 # ⛔ A SUCCESSFUL RE-MINT WRITES THE STORE — that is what the real recorder does, and it is what makes
 # the SUT's post-push STORE re-read an honest check rather than a restatement of the verb's answer.
@@ -85,6 +91,7 @@ PY
 }
 run_sut() { # env passthrough; args appended
   RECORDER="$T/record-review.sh" REPO=owner/repo RECORDER_LOG="$RECORDER_LOG" \
+    CC_ENV_LOG="${CC_ENV_LOG:-$T/ccenv.log}" \
     bash "$SUT" 42 fix/x "$T/wt" "$@"
 }
 push_new_commit() { ( cd "$T/wt" && echo "$1" >> f.txt && "${GITC[@]}" commit -qam "$1" && git push -q origin fix/x ); }
@@ -213,6 +220,83 @@ ck "$rc" 0 "I: a non-clean store verdict still exits 0 (the push succeeded)"
 grep -q 'CARRY-REBOUND' <<<"$out" \
   && bad "I: CARRY-REBOUND was claimed on a non-clean store verdict (a named head is not coverage)" \
   || ok "I: a head match with a non-clean store verdict does not earn CARRY-REBOUND (mutant: head-only check → reddens)"
+
+echo "── J. carry-code (#4384): a comment-only head move is re-bound, not re-reviewed ──"
+# The reviewed CODE is byte-identical and only the comment surface moved, so `--check-carry` answers
+# `carry-code`/6. ⛔ BEFORE THE FIX this token was not in the SUT's allow-list, so it fell to the
+# catch-all and the fixer was told to get a fresh review — the exact 20-40 minute cost #4384 exists to
+# remove, reached through a token nobody had taught the caller about.
+write_record clean "$REVIEWED"
+: > "$RECORDER_LOG"
+out="$(RR_HEAD="$LIVE_HEAD" CC_TOKEN=carry-code run_sut)"; rc=$?
+ck "$rc" 0 "J: a carry-code answer exits 0 (the push succeeded)"
+ck "$(cat "$RECORDER_LOG")" "42 $REVIEWED clean owner/repo" "J: the re-mint names the REVIEWED head and the record's own verdict"
+grep -q 'CARRY-REBOUND' <<<"$out" && ok "J: CARRY-REBOUND — the reviewed code is unchanged, so no review is owed" \
+  || bad "J: no CARRY-REBOUND line for carry-code: $(printf '%s\n' "$out" | tail -2 | tr '\n' ' ')"
+grep -qi 'FRESH REVIEW' <<<"$out" \
+  && bad "J: the fixer was told a fresh review is owed for a comment-only delta" \
+  || ok "J: it does NOT claim a fresh review is owed"
+
+echo "── K. the recorder is told WHICH CHECKOUT to inspect — RECORD_REVIEW_LOCAL_REPO, never LOCAL_DIFF_REPO ──"
+# ⛔ THE MEASURED NO-OP. `record-review.sh` does `LOCAL_DIFF_REPO="${RECORD_REVIEW_LOCAL_REPO:-.}"` at its
+# own top level, so a caller that exports `LOCAL_DIFF_REPO` is OVERWRITTEN — the predicate then reads
+# whatever cwd the pusher happens to have (the harness checkout, not the PR's worktree) and refuses the
+# clone as foreign. That refusal is a `fresh`, i.e. a paid re-review, with no error to notice. So the env
+# name IS the contract, and both call sites must carry it.
+: > "$T/ccenv.log"
+out="$(CC_TOKEN=carry-code RR_HEAD="$LIVE_HEAD" run_sut)"; rc=$?
+ck "$(grep -c "^cc local=$T/wt$" "$T/ccenv.log" 2>/dev/null)" "1" "K: --check-carry was given RECORD_REVIEW_LOCAL_REPO=<the worktree>"
+ck "$(grep -c "^mint local=$T/wt$" "$T/ccenv.log" 2>/dev/null)" "1" "K: …and so was the re-mint (its own carry arms run code_identity_carry)"
+ck "$(grep -c 'local=<unset>' "$T/ccenv.log" 2>/dev/null)" "0" "K: neither call left it unset (an unset var reads the pusher's cwd)"
+# The NEGATIVE control: the value must be the WORKTREE, not merely set, and not the harness cwd. A
+# caller that passed `$PWD` (arm L's cwd, and the pusher's own) would satisfy "set" while naming the
+# wrong clone — the same silent no-op one layer over.
+grep -qxF "cc local=$T" "$T/ccenv.log" && bad "K: the recorder was pointed at the HARNESS cwd, not the PR's worktree" \
+  || ok "K: …and never at the harness cwd, which is the clone the identity guard refuses"
+
+echo "── L. END-TO-END against the REAL recorder: the env var reaches code_identity_carry from a FOREIGN cwd ──"
+# ⛔ A STUB CANNOT PROVE THIS. Arm K proves the SUT exports the right NAME; this arm proves the real
+# predicate ACTS on it — the defect was that the name in use was the one the recorder overwrites.
+# The predicate is called directly (the recorder's own `--check-carry` needs live gh), from a cwd that
+# is NOT the repo, so the only way it can find the right clone is through the variable under test.
+# ⛔ THE PREDICATE IS EXTRACTED, NOT RETYPED: `code_identity_carry` lives INSIDE `record-review.sh`'s
+# guarded main block (it is a main-block definition, so sourcing the file does NOT define it), and its
+# checkout comes from ONE line — `LOCAL_DIFF_REPO="${RECORD_REVIEW_LOCAL_REPO:-.}"`. Both are lifted
+# verbatim, so this arm exercises the shipped bytes rather than a copy of my understanding of them.
+REALREC="$(cd "$HERE/.." && pwd)/record-review.sh"
+CODEFN="$T/code-identity-carry.sh"
+{
+  printf '#!/bin/bash\n'
+  printf 'CODE_IDENTITY_PY=%q\n' "$(cd "$HERE/.." && pwd)/lib/code-identity.py"
+  printf 'CODE_IDENTITY_MAX_FILES=100\nCODE_IDENTITY_FILES=0\n'
+  grep -F 'LOCAL_DIFF_REPO="${RECORD_REVIEW_LOCAL_REPO:-.}"' "$REALREC"
+  awk '/^code_identity_carry\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "$REALREC"
+} > "$CODEFN"
+if [ -s "$CODEFN" ] && grep -q '^code_identity_carry() {' "$CODEFN"; then
+  mkdir -p "$T/codewt"
+  (
+    cd "$T/codewt" || exit 1
+    "${GITC[@]}" init -q .
+    git remote add origin "https://github.com/owner/repo.git"
+    printf '#!/bin/bash\necho hi\n# a long review-history comment\nfoo\n' > a.sh
+    "${GITC[@]}" add a.sh && "${GITC[@]}" commit -qm one
+    printf '#!/bin/bash\necho hi\n# short\nfoo\n' > a.sh
+    "${GITC[@]}" commit -qam "comment only"
+  ) >/dev/null 2>&1
+  CODE_A="$(git -C "$T/codewt" rev-parse HEAD~1)"
+  CODE_B="$(git -C "$T/codewt" rev-parse HEAD)"
+  # cwd is $T — NOT the repo — so the ONLY way the predicate can find the right clone is the variable.
+  ( cd "$T" && RECORD_REVIEW_LOCAL_REPO="$T/codewt" REPO=owner/repo \
+      bash -c '. "$1" >/dev/null 2>&1; code_identity_carry "$2" "$3"' _ "$CODEFN" "$CODE_A" "$CODE_B" ) 2>/dev/null
+  ck "$?" "0" "L: RECORD_REVIEW_LOCAL_REPO names the clone, so a comment-only delta IS proven from a foreign cwd"
+  # …and the control: with NO variable the same call from the same cwd must REFUSE ($T is not this PR's
+  # repo). Without this row, arm L would be green even if the predicate ignored the variable entirely.
+  ( cd "$T" && env -u RECORD_REVIEW_LOCAL_REPO REPO=owner/repo \
+      bash -c '. "$1" >/dev/null 2>&1; code_identity_carry "$2" "$3"' _ "$CODEFN" "$CODE_A" "$CODE_B" ) 2>/dev/null
+  ck "$?" "1" "L: …and with NO variable it REFUSES (the predicate is not a blanket pass on this fixture)"
+else
+  bad "L: code_identity_carry could not be extracted from record-review.sh — the end-to-end arm did not run"
+fi
 
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ fix-push suite: all $pass assertions passed"

@@ -479,6 +479,11 @@ EOF
 # ── the fake recorder: proves WHAT review-pr.sh asked record-review.sh to bind ─
 cat > "$TMP/bin/fake-record" <<'EOF'
 #!/usr/bin/env bash
+# ⛔ WHICH CHECKOUT THE SEAM HANDED US (P2, fresh review of #4389 at `86d7a43f`). `record-review.sh`
+# reads its carry checkout from RECORD_REVIEW_LOCAL_REPO, and `--check-carry` can only answer
+# `carry-code` when that is a verified clone of the PR's repo. `<unset>` is a DIFFERENT statement from
+# an empty value (the recorder's `:-` default turns empty into `.`), so the two are recorded apart.
+printf '%s\n' "${RECORD_REVIEW_LOCAL_REPO-<unset>}" >> "$TMP/recorder-local-repo.txt"
 # ⛔ THE READ-ONLY VERBS COME FIRST (agent-infra#4255). `review-pr.sh` now asks this recorder's
 # OWN carry predicate (`--check-carry`, and `--recover-body` when the store has no record) BEFORE
 # it pays for a review. A fixture that let those verbs fall through to the MINT path below would
@@ -597,7 +602,7 @@ export PATH="$TMP/bin:$PATH"
 # reset <scenario> — one clean slate per scenario (fakes share $TMP, so state must go).
 reset() {
   rm -f "$TMP/gh-calls.log" "$TMP/pi-argv.txt" "$TMP/pi-prompt.txt" "$TMP/pi-runs.txt" "$TMP/pi-cwd.txt" \
-        "$TMP/record-argv.txt" "$TMP/comment.md" "$TMP/comment-n" "$TMP"/comment-[0-9]*.md "$TMP/reviewer-out" "$TMP/rc" "$TMP/pi-env.txt" "$TMP/diff-body" "$TMP/pr-repo.log" "$TMP/served-diff.txt" "$TMP/reviewer-out.expanded" "$TMP/pi-slept.txt"
+        "$TMP/record-argv.txt" "$TMP/comment.md" "$TMP/comment-n" "$TMP"/comment-[0-9]*.md "$TMP/reviewer-out" "$TMP/rc" "$TMP/pi-env.txt" "$TMP/diff-body" "$TMP/pr-repo.log" "$TMP/served-diff.txt" "$TMP/reviewer-out.expanded" "$TMP/pi-slept.txt" "$TMP/recorder-local-repo.txt"
   rm -rf "$TMP/home/.pi/agent/reviews"; mkdir -p "$TMP/home/.pi/agent/reviews"
   printf '%s\n' "$HEAD_FIXTURE" > "$TMP/head"
   printf '%s\n' "This PR fixes the thing. Closes #1876." > "$TMP/body.md"
@@ -5099,6 +5104,27 @@ grep -q "\"head_sha\":\"$HEAD_FIXTURE\"" "$TMP/home/.pi/agent/reviews/daniel-osp
 ck $? "(2) …and the record now COVERS the live head (what the gate reads)"
 out_has "NO REVIEW OWED"; ck $? "(2) …and says the re-binding is mechanical, not a new verdict"
 
+# (2b) `carry-code` (#4384) — only the COMMENT surface moved; `code_identity_carry` proved the reviewed
+# CODE byte-identical. Same action as `carry-patch` (RE-RECORD at the live head, no review), and it must
+# be the SAME seam rather than a second copy — the assertion that matters is that `carry-code` is in the
+# answer allow-list at all. ⛔ WITHOUT THIS ARM the token was silently dropped by `cc_ask()`'s
+# allow-list, became an empty token and fell to the catch-all: a comment-only push then bought the full
+# 20-40 minute review this issue exists to stop, with no error to notice.
+reset; FIXTURE_CC_TOKEN=carry-code; FIXTURE_CC_RC=6
+FIXTURE_CC_LIVE="$CARRY_LIVE"; FIXTURE_MARKER_DIFF="$CARRY_LIVE"
+FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record
+printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "(2b) carry-code: exit 0 — re-bound, not re-reviewed (rc=$(rc_of))"
+no_reviewer; ck $? "(2b) carry-code: NO reviewer was spawned for a comment-only delta"
+case "$(cat "$TMP/record-argv.txt" 2>/dev/null)" in
+  "2284 $REC_HEAD_OLD "*) rc=0 ;;
+  *) rc=1 ;;
+esac
+ck $rc "(2b) carry-code: re-recorded with the RECORDED head positionally, never the live one (got: $(cat "$TMP/record-argv.txt" 2>/dev/null))"
+out_has "reviewed CODE is byte-identical"; ck $? "(2b) …and the line names the CODE (not the patch) as the thing that did not move"
+out_has "NO REVIEW OWED"; ck $? "(2b) …and states the re-binding is mechanical, not a new verdict"
+
 # (3) THE FAIL-SAFE DIRECTION: if the carry cannot be SHOWN (the recorder did not land a clean record
 # at the live head), the seam must fall through to a real review. A short-circuit that trusted its own
 # token would leave the PR unreviewed AND unrecorded — a wall, not a saving.
@@ -6451,20 +6477,126 @@ fi
 # rows. The three `fail "…the mutation did not apply"` arms and the projection block's `ck 1`
 # else-arm are NOT counted, because neither is reachable on a healthy tree — counting them would pin
 # this tree four assertions above itself and red the pin on every green run.
-# ⛔ NOT MEASURED BY RUNNING ON THE MERGING BOX: `bash tests/review-pr/run.sh` exceeds this lane's
-# wall-clock budget on a four-dialect box (it was still running at the cap), so 1415 + 31 = 1446 is
-# DERIVED from main's own measured 1415 and a counted row delta. Treat it as unverified until a run
-# prints it: `PASS − _AT_ENV_ASSERTIONS` must answer 1446 (four-dialect total 1476 = 1446 + 6×4 + 2;
-# three-dialect twin 1466). If a green run answers MORE, raise the pin — this is a lower bound on a
-# measured surface, not a floor to leave slack in.
+# ⛔ NOT MEASURED BY RUNNING ON THE MERGING BOX at the time it was WRITTEN: `bash tests/review-pr/run.sh`
+# exceeded that lane's wall-clock budget on a four-dialect box, so 1415 + 31 = 1446 was DERIVED from
+# main's own measured 1415 and a counted row delta. That figure is HISTORICAL and superseded twice over
+# (by #4461, and by this branch's §CC rows) — the dialect totals that followed it (1476 / 1466) were
+# written for the 1446 derivation. THE CURRENT PIN IS MEASURED; see the note below.
+#
+# ⛔ MEASURED, NOT DERIVED — the second merge, re-measured at `a5b85402`+1 on a 3-dialect box
+# (mawk, nawk, awk→mawk). #4461 (commit 3874fc9f) had raised main's floor 1446 → 1449, and this branch
+# adds the §CC carry-polarity rows (8 executed `ck $?` sites), so a derived value was 1457 — FIVE below
+# the tree, which is exactly the slack this pin exists not to leave. The run printed
+# `1482 passed, 0 failed` with `_at_loop_delta` = 18, so pin = 1482 − 18 − 2 = 1462 (the −2 is
+# `_AT_ENV_ASSERTIONS`'s `+1` for the loop-size assertion plus the pin's own `ck`), the same convention
+# every re-measurement above uses. If a green run answers MORE, raise the pin — this is a lower bound on
+# a measured surface, not a floor to leave slack in.
 #
 # ⛔ WHY THE PIN IS ALWAYS THE MEASURED VALUE RATHER THAN A PASSING FLOOR: a floor below the tree is
 # assertions of SECTION LOSS this tripwire cannot see, which is the one thing it exists to catch. The
 # subtraction is what makes that safe across boxes, and the box this was measured on reports the SAME
 # dialect count CI's ubuntu runner does (3: gawk, mawk, awk→gawk there; mawk, nawk, awk→mawk here), so
 # the env-dependent part is identical and only the stable surface is pinned. If a runner ever prints
-# less than 1446 outside the loop, that IS the box-dependent assertion §AT's header says does not
+# less than 1462 outside the loop, that IS the box-dependent assertion §AT's header says does not
 # exist — a finding to record, not a pin to lower.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1449 ]; ck $? "assertion-count pin: >= 1449 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ── §CC — check (c)'s carry polarity, at the function that decides (#4384) ────────────────────────
+# ⛔ CROSS-SCRIPT PIN, and it belongs here because this suite owns the harness's review/carry decision
+# surface while `c_carry_ask` lives in `scripts/check-pipeline-compliance.sh`. That script has NO guarded
+# main, so it cannot be sourced — the two functions are lifted VERBATIM between their own definitions, so
+# this arm exercises the shipped bytes rather than a copy of my reading of them.
+# ⛔ WHAT IT PINS. `c_carry_ask` is the allow-list check (c) passes a stale record through, and its
+# polarity is called out in its own comment as fail-closed-on-purpose: `carry` (and, since #3440,
+# `red-base-owned`) pass, everything else refuses. #4384 adds a producer token — `carry-code` — and the
+# ONE thing that must not happen is that a new token arrives and this gate treats it as a pass: a green
+# required check over a record the merge gate will not carry as-is is exactly the disagreement #3440
+# measured. So: `carry-code` REFUSES, and the refusal names the mechanical remedy.
+PCC="$ROOT/scripts/check-pipeline-compliance.sh"
+CC_FN="$TMP/pcc-carry-ask.sh"
+{
+  printf '#!/bin/bash\n'
+  awk 'index($0,"c_carry_relay_red() {")==1{f=1} f{print} f&&$0=="}"{exit}' "$PCC"
+  awk 'index($0,"c_carry_ask() {")==1{f=1} f{print} f&&$0=="}"{exit}' "$PCC"
+} > "$CC_FN"
+grep -q '^c_carry_ask() {' "$CC_FN"; ck $? "§CC fixture: c_carry_ask was extracted from check-pipeline-compliance.sh (a missing anchor would make every row below vacuous)"
+ccrec() { # <token> <rc> -> writes a stub producer; prints nothing
+  cat > "$TMP/cc-rec.sh" <<STUB
+#!/bin/bash
+printf '%s\\t%s\\t%s\\n' "${1%%	*}" "d" "e"
+exit $2
+STUB
+  chmod +x "$TMP/cc-rec.sh"
+}
+cc_ask_rc() { # <token> <rc> -> the function's exit status
+  ccrec "$1" "$2"
+  bash -c '. "$1" >/dev/null 2>&1; RECORDER="$2"; c_carry_ask 42 owner/repo 1111111111111111111111111111111111111111 dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd >/dev/null 2>&1' \
+    _ "$CC_FN" "$TMP/cc-rec.sh"
+}
+cc_ask_rc "carry" 0; [ "$?" -eq 0 ]; ck $? "§CC(1) a 'carry' answer still PASSES check (c) (the allow-list was not narrowed)"
+cc_ask_rc "carry-code" 6; [ "$?" -ne 0 ]; ck $? "§CC(2) 'carry-code' REFUSES — a token the merge gate will not carry as-is can never be a pass"
+# ⛔ THE REFUSAL MUST BE ACTIONABLE, not merely red: the remedy is a re-record at the RECORDED head, and
+# the reason names the comment surface so an operator can tell this apart from a changed diff.
+bash -c '. "$1" >/dev/null 2>&1; RECORDER="$2"; c_carry_ask 42 owner/repo 1111111111111111111111111111111111111111 dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd >/dev/null 2>&1; printf "%s" "$C_CARRY_WHY"' \
+  _ "$CC_FN" "$TMP/cc-rec.sh" > "$TMP/cc-why.txt" 2>/dev/null
+grep -q 'COMMENT surface' "$TMP/cc-why.txt"; ck $? "§CC(2) …and the reason names the COMMENT surface, so it is not read as a changed diff"
+grep -q 'do NOT run a review cycle' "$TMP/cc-why.txt"; ck $? "§CC(2) …and states the mechanical remedy: re-record, never re-review"
+grep -q 'RE-RECORD naming the head the record carries' "$TMP/cc-why.txt"; ck $? "§CC(2) …naming the RECORDED head (naming the live head is a fresh mint the producer refuses)"
+cc_ask_rc "carry-code" 0; [ "$?" -ne 0 ]; ck $? "§CC(3) a 'carry-code' TOKEN with the wrong exit code still refuses (the pair must agree)"
+cc_ask_rc "surface-unknown" 8; [ "$?" -ne 0 ]; ck $? "§CC(3) an unreadable surface still refuses (the #3440 polarity is intact)"
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════
+# §CF THE RECORDER IS GIVEN A CHECKOUT FOR ITS CARRY PREDICATE (P2, fresh review of #4389 at `86d7a43f`)
+# ────────────────────────────────────────────────────────────────────────────────────────────────────
+# THE DEFECT THIS PINS. `record-review.sh` answers `carry-code` ONLY when `code_identity_carry` can
+# prove the reviewed code byte-identical, and that predicate resolves its checkout from
+# `RECORD_REVIEW_LOCAL_REPO` (defaulting to its CALLER'S cwd). This seam spawns its reviewer in a
+# SCRATCH directory by design, so on that path the arm was unreachable: a comment-only push answered
+# `fresh` and the full 20-40 minute review #4384 exists to prevent was bought anyway — while the arm's
+# own comment asserted the re-record "either way". Measured, not inferred: `grep -n
+# RECORD_REVIEW_LOCAL_REPO scripts/review-pr.sh` was EMPTY at the reviewed head.
+# WHAT IS ASSERTED IS THE ENVIRONMENT THE RECORDER ACTUALLY RECEIVED, in both directions, because
+# either one alone is worthless: a seam that always sets the variable points a trust-boundary
+# predicate at whatever `$PWD` happens to be, and a seam that never sets it is the defect.
+echo; echo "§CF the recorder is handed a VERIFIED checkout for its carry predicate"
+# The expected value is DERIVED the same way the seam derives it (`--show-toplevel` of this tree),
+# never typed: a hand-written path is a symlink resolution away from a row that passes by accident.
+WANT_REPO_ROOT="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)"
+# (1) THE SEAM LIVES IN THE PR'S REPO — the production shape. The script under test is
+#     `$ROOT/scripts/review-pr.sh`, so its own tree IS a clone of daniel-ospina/agent-infra.
+reset; printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(cat "$TMP/recorder-local-repo.txt" 2>/dev/null | head -1)" = "$WANT_REPO_ROOT" ]
+ck $? "§CF(1) the carry question carried RECORD_REVIEW_LOCAL_REPO=$WANT_REPO_ROOT (got: $(head -1 "$TMP/recorder-local-repo.txt" 2>/dev/null))"
+[ "$(cat "$TMP/recorder-local-repo.txt" 2>/dev/null | tail -1)" = "$WANT_REPO_ROOT" ]
+ck $? "§CF(1) …and so did the record call (one export, every call — no arm can forget it)"
+out_has "the recorder's carry predicate reads"; ck $? "§CF(1) …and the run SAYS which tree the answer came from (an operator reading 'fresh' can tell why)"
+# (2) NO CHECKOUT ANYWHERE — a copy of the seam outside the repo, no override. The variable must be
+#     LEFT UNSET (not set to something plausible): the recorder's `:-` default then keeps the old
+#     behaviour, and its own identity guard refuses rather than certifying a stranger's tree.
+cp "$SRC" "$TMP/review-pr-outside.sh"; chmod +x "$TMP/review-pr-outside.sh"
+reset; printf 'CLEAN\n' > "$TMP/reviewer-out"
+run "$TMP/review-pr-outside.sh" 2284
+[ "$(head -1 "$TMP/recorder-local-repo.txt" 2>/dev/null)" = "<unset>" ]
+ck $? "§CF(2) outside a clone the variable is UNSET, never a guess (got: $(head -1 "$TMP/recorder-local-repo.txt" 2>/dev/null))"
+[ "$(rc_of)" = "0" ]; ck $? "§CF(2) …and the seam still works (the absent checkout costs a review, never a false clean) (rc=$(rc_of))"
+# (3) THE IDENTITY GUARD IS LOAD-BEARING — an explicit override that is a clone of a DIFFERENT repo
+#     must not be used. Without this row, `recorder_repo_root` could return any directory at all and
+#     every other row here would still pass.
+FOREIGN="$TMP/foreign-clone"
+mkdir -p "$FOREIGN" && git -C "$FOREIGN" init -q 2>/dev/null \
+  && git -C "$FOREIGN" remote add origin https://github.com/someone-else/other-repo.git 2>/dev/null
+reset; printf 'CLEAN\n' > "$TMP/reviewer-out"
+REVIEW_PR_LOCAL_REPO="$FOREIGN" run "$TMP/review-pr-outside.sh" 2284
+[ "$(head -1 "$TMP/recorder-local-repo.txt" 2>/dev/null)" = "<unset>" ]
+ck $? "§CF(3) a FOREIGN clone named explicitly is refused (origin != $REPO_FIXTURE) — got: $(head -1 "$TMP/recorder-local-repo.txt" 2>/dev/null)"
+# (4) …while a VERIFIED clone named explicitly IS used, which is what makes (3) a guard rather than an
+#     accident of the fallback ladder. Same foreign tree, origin corrected to the PR's repo.
+git -C "$FOREIGN" remote set-url origin https://github.com/daniel-ospina/agent-infra.git 2>/dev/null
+reset; printf 'CLEAN\n' > "$TMP/reviewer-out"
+REVIEW_PR_LOCAL_REPO="$FOREIGN" run "$TMP/review-pr-outside.sh" 2284
+[ "$(head -1 "$TMP/recorder-local-repo.txt" 2>/dev/null)" = "$(git -C "$FOREIGN" rev-parse --show-toplevel 2>/dev/null)" ]
+ck $? "§CF(4) an explicit VERIFIED clone is used (got: $(head -1 "$TMP/recorder-local-repo.txt" 2>/dev/null))"
+rm -rf "$FOREIGN" "$TMP/review-pr-outside.sh"; reset
+
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1462 ]; ck $? "assertion-count pin: >= 1462 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
