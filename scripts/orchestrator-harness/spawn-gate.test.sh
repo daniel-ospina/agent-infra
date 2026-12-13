@@ -124,7 +124,7 @@ GATE="$HERE/spawn-gate.sh"
 #               operand (`${X:-"81"}`) and an operand that cannot be read are refused too: the first
 #               cut cut at the leading quote and folded both into `${X:-}`, i.e. a false PASS.
 #   unknown     an assignment in the family that is not a 70..89 code (sanctionable by name, above)
-#   unparseable an assignment-shaped declaration of a family token this parse cannot classify. FOUR
+#   unparseable an assignment-shaped declaration of a family token this parse cannot classify. FIVE
 #               shapes, all RED, all named `unparseable declaration: <file>:<line>`, none
 #               sanctionable (an escape hatch here would restore the drop):
 #                 • an assignment OPERATOR outside a declaration position — `echo "AGENT_X_REFUSED=83"`;
@@ -140,10 +140,27 @@ GATE="$HERE/spawn-gate.sh"
 #                   A subscript containing its own `=` (`X[a==b]=83`) is refused by the same arm, and
 #                   that arm is now gated on DECLARATION POSITION, so an element COMPARISON
 #                   (`[ $X[0] = 83 ]`) is silent whether or not the element is quoted — before this it
-#                   was red when unquoted and silent when quoted, i.e. punctuation deciding a verdict.
+#                   was red when unquoted and silent when quoted, i.e. punctuation deciding a verdict;
+#                 • (#drainer) a declaration reached through a prefix list the fast predicate can no
+#                   longer read — `FOO=a"b MY_CODE=81`, and the same shape after a command word or a
+#                   second separator (`echo hi; FOO=a"b MY_CODE=81`). This one is NOT a family token
+#                   and NOT about the declaration's shape: the PREFIX is unreadable, so the NAME is
+#                   what gets refused (`unparseable MY_CODE`). It is the fail-closed half of making
+#                   `prefixonly`'s branches disjoint — see the ⛔ at `prefixonly` and the foreign net.
 # STATED LIMIT (and it is now TRUE, which it was not before): a family token with NO assignment
 # operator and no assignment builtin writing it is a READ, not a declaration (`exit "$AGENT_X_REFUSED"`,
-# `${X}`, `${X[0]}`, `[ "$X" = 83 ]`), and is not reported — the scan is about declarations. That
+# `${X}`, `${X[0]}`, `[ "$X" = 83 ]`), and is not reported — the scan is about declarations.
+# ⛔ EXCEPT WHEN THE PREFIX IS UNREADABLE — declared here because it is an OVER-BLOCK, not a rule
+# (fresh-context review of `9a6492e8`, P3). A READ is still reported, as `unparseable`, when an `=`
+# earlier on the same logical line means `prefixonly` cannot classify the prefix AND the text after the
+# name reads as a 70..89 code: `rc=0; [ $MY_GATE = 81 ]` → `unparseable MY_GATE`, and so do
+# `printf '%s=%d' MY_GATE 81` and `x=1 # MY_GATE=81`. Seven such shapes are MEASURED and NONE exists
+# on the shipped tree (97 rows, byte-identical to `main`), so this is latent, not live — but it is
+# unsanctionable by design (`unparseable` has no hatch), so one ordinary comparison line of that shape
+# would redden every PR in the repo. Stated rather than "fixed": closing it needs a model of how bash
+# separates an assignment from a comparison, and four attempts at exactly that model are recorded below
+# the predicate as this file's fifth-round lesson. The GLUED introducer test `residual()` already owns
+# closes six of the seven and is left to a change that can measure it, not to a comment that assumes it. That
 # sentence used to be false as written: `printf -v AGENT_X_REFUSED %d 83` IS a declaration with no
 # operator, and it read GREEN with 0 rows. A COMMENT line is documentation, not a declaration, so a
 # commented-out declaration is not claimed (the required-declarer rule is what catches a helper that
@@ -231,8 +248,69 @@ function prefixonly(q,   t) {
   # `FOO=1` the whole operand and the `[ \t]+` that proves "this token ended" had nothing to match, so
   # the arm silently never fired).
   t = q
-  return (t ~ /(^|[;&|({})])[ \t"']*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|([^ \t\\]|\\[ \t])*)[ \t]+)+$/)
+  # ⛔ THE RAW-RUN BRANCH MUST NOT CONTAIN A QUOTE CHARACTER — this is a TERMINATION requirement, not
+  # a style preference (drainer lane, MEASURED). `[^ \t\\]` includes `"` and `'`, so it OVERLAPS the
+  # two quoted branches: `X="a b"` has exponentially many partitions (raw `"a`, quoted `"a b"`, …)
+  # and mawk's backtracker enumerates them all when the whole anchored match ultimately FAILS. The
+  # cost is exponential in the number of `WORD=value` tokens on ONE logical line, and it is paid on a
+  # real shipped line: `orch-loop.sh`'s `cycle_record_write` call carries 13 assignments across
+  # backslash continuations, which the scanner joins — 657 chars took 3.6 s, the 21 MB harness tree
+  # took 93 s, and `bash-suites (2)` killed the shard on its bound, reddening EVERY PR that carries
+  # this file. Excluding the quote characters from the raw run makes the three branches DISJOINT, so
+  # there is exactly one partition and the scan is linear: same 97 census rows over the same tree,
+  # 0.82 s instead of 93 s. The only language change is a value MIXING bare text and quotes
+  # (`FOO=a"b`, `FOO="a"b`), which no longer matches here.
+  # ⛔ THAT NARROWING IS *NOT* SELF-EVIDENTLY FAIL-CLOSED — MEASURED, and the first draft of this very
+  # comment asserted the opposite (drainer lane). `prefixonly` returning false does NOT raise a row by
+  # itself: the foreign net's caller does `!prefixonly(_p)` → `continue`, so the name after such a
+  # prefix got NO ROW AT ALL — a silent GREEN, not a RED. Over a fixture matrix of mixed-value
+  # prefixes, 24 inputs that read `foreign <NAME> 81` (RED) at `main` read **nothing** here — e.g.
+  # `FOO=a"b MY_CODE=81` → `old: foreign MY_CODE 81` / `new: (no row)`. The real tree is unaffected
+  # (byte-identical 97 rows, measured), but the claim "it cannot manufacture a false green" was FALSE.
+  # So the caller REFUSES what this predicate can no longer read — but NOT by looking for a quote
+  # (that was a recogniser, and it was deleted: see the ⛔ below the function). The shipped guard reads
+  # TWO FACTS that need no grammar of the value: the prefix carries an `=` at all, and the text after
+  # the name reads as a 70..89 code. That is the shape `main` rowed as `foreign`, so refusing it is
+  # restoring the row, not inventing one: `FOO=a"b MY_CODE=81`, `echo hi; FOO=a"b MY_CODE=81` and
+  # `FOO="a b" BAR="c"d MY_CODE=81` are all `unparseable MY_CODE` (RED, named file:line), while
+  # `printf '%s=%d' MY_GATE 81` — no quote anywhere — is refused too, which is the over-block the
+  # header's STATED LIMIT now declares. Same trade this file records twice ("refuse a documented
+  # declaration rather than risk silently claiming nothing"; "a false RED is cheaper than a missed
+  # duplicate"): the over-block is visible, the skip was not.
+  # Pinned by the arms `(prefix-long-list)` (verdict AND bound, one row) and `(prefix-mixed-quote)`
+  # × 5 shapes below. There is no `(prefix-long-list/termination)` arm — it was folded into
+  # `(prefix-long-list)`, because the verdict half alone cannot be reddened by any mutant.
+  return (t ~ /(^|[;&|({})])[ \t"']*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|([^ \t\\"']|\\[ \t])*)[ \t]+)+$/)
 }
+# ⛔ A PREFIX THIS PREDICATE CANNOT READ IS NOT NOTHING — AND FOUR ROUNDS TAUGHT THE SAME LESSON ABOUT
+# BUILDING A SECOND PARSER FOR IT (drainer lane, ALL FOUR MEASURED). Making `prefixonly`'s branches
+# disjoint — what buys the 93 s → 0.9 s termination — also stops it matching a value that MIXES bare
+# text and a quote (`FOO=a"b`). `!prefixonly(_p)` makes the foreign net `continue`, so the name after
+# such a prefix emitted NO ROW where `main` emitted `foreign <NAME> 81`: a false PASS, not a cosmetic
+# difference, and the comment that first shipped here claimed the opposite ("FAIL-CLOSED … cannot
+# manufacture a false green") — measured, it was false.
+# FOUR successive repairs tried to RECOGNISE the dropped shape, and each one was the next review's
+# finding, because each was a second model of the value language — which is what a scanner that is only
+# PROBABLY right about bash gets wrong:
+#   1. `_p ~ /IDENT=[^ \t;&|]*["']/`      — `_p` is ALL text before the name, so `O="${O:-$HOME/…}"`
+#                                            matched it: 97 rows → 15,469, the whole tree RED;
+#   2. a tokeniser pairing quoted spans     — 6 real lines reddened (`lane-artifacts.sh:457`,
+#                                            `media-holders.sh:168`, `rail-refusal.sh:73`,
+#                                            `selftest.sh:270,1469,4855`, `test-gates.sh:4761`),
+#                                            because `"` after `$(` closes the span for that model and
+#                                            opens a `$()` context for bash;
+#   3. the same walk, blank-free values only — anchored at position 1, so `echo hi; FOO=a"b MY_CODE=81`
+#                                            was still silent (`prefixonly` anchors at `(^|[;&|({})])`);
+#   4. …plus the anchor walk                   — still silent for `FOO="a b" BAR="c"d MY_CODE=81`, a
+#                                            spaced-quoted value followed by a mixed one.
+# The repair is to STOP PARSING. The guard needs no model of the prefix at all: when the predicate
+# cannot read it AND the operand IS a 70..89 code (`main` rowed exactly that shape), the declaration is
+# REFUSED by name. Two cheap facts, no grammar, and it closes every position and every value spelling
+# at once. `_p ~ /=/` is what keeps it honest: without it the only extra row on the shipped tree was a
+# log-message line naming `$PR` (vA: 98 rows, one false red); with it the scan is BYTE-IDENTICAL to
+# `main` — 97 rows, `diff` clean — and costs 842 ms against `main`'s 94,667 ms.
+# Pinned by the arms `(prefix-long-list)` and `(prefix-mixed-quote)` × 5 shapes below.
+
 # The value: everything up to the first character that can end it (`X=$y`, `X=83;`, `X=83 # note`,
 # `${X:-83}`), or up to the matching quote when the operand is QUOTED (`${X:-"81"}`, `X='83'`). The
 # quoted form is not decoration: cutting at the leading quote turned `${X:-"81"}` into an EMPTY value,
@@ -724,7 +802,22 @@ function scan_unit(s, ln, fl,   f, rest, name, pre, tail, raw, v, _nm, _p, _fr, 
       _t5 = substr(_t5, length(_t4) + 1)
       if (iscode(_t4) && _t5 ~ /^["']?[ \t]*([;&]|$)/) _vv = _t4
     } else {
-      if (!cmdpos(_p) && !decl_operand(_p) && !prefixonly(_p)) continue
+      if (!cmdpos(_p) && !decl_operand(_p) && !prefixonly(_p)) {
+        # ⛔ A PREFIX THIS PREDICATE CANNOT READ IS A RED, NEVER A SILENT SKIP — and the refusal reads
+        # TWO FACTS, not a second grammar (drainer lane, MEASURED; see the four rounds recorded at
+        # `prefixonly`). `prefixonly` stopped matching a value that MIXES bare text and a quote
+        # (`FOO=a"b`) when its branches were made disjoint so the scan could TERMINATE. `continue`
+        # here would drop the name with no row — a false PASS where `main` read `foreign <NAME> 81`.
+        # The condition is deliberately not a parser: (1) the prefix cannot be read as a prefix list,
+        # and (2) the operand IS a 70..89 code, i.e. the exact shape `main` rowed. Both facts are
+        # cheap and need no model of bash quoting, which is what four successive recognisers got wrong
+        # (quoted spans, blank-free runs, position-1 anchors, the anchor walk — each one becoming the
+        # next review's finding). `_p ~ /=/` keeps the one false red off the tree: without it the
+        # shipped scan gained a row on a log-message line naming `$PR` (98 rows); with it the scan is
+        # byte-identical to `main` (97 rows) at 842 ms against `main`'s 94,667 ms.
+        if (_p ~ /=/ && iscode(codeval(_fr))) print "unparseable", _nm, s, f, LN
+        continue
+      }
       _vv = codeval(_fr)
     }
     if (_vv != "") print "foreign", _nm, _vv + 0, f, LN
@@ -3399,6 +3492,83 @@ printf '\necho AGENT_DEBUG=1 AGENT_MEM_GATE=81\n' >> "$_codemut_dir/spawn-gate.s
 codes_verdict "$_codemut_dir"
 case "$CODE_MSG" in *"foreign: spawn-gate.sh:AGENT_MEM_GATE"*) rc=1 ;; *) rc=0 ;; esac
 ck "(decl/not-builtin) the same text after \`echo\` is SILENT — the multi-operand rule is scoped to declaration builtins, not to any command (rc=$CODE_RC; $CODE_MSG)" $rc
+
+# (d9) THE PREFIX LIST MUST BE SCANNED IN BOUNDED TIME — A CENSUS THAT TIMES OUT IS A FALSE RED ON
+# THE WHOLE REPO (drainer lane, MEASURED). `prefixonly`'s raw-run branch overlapped its two quoted
+# branches (see the ⛔ at the function), so a FAILING anchored match enumerated an exponential number
+# of partitions. The shape that pays it is house style in this tree: `orch-loop.sh` passes 13
+# `NAME=value` assignments to `cycle_record_write` across backslash continuations, the scanner joins
+# them into one logical line, and one such line cost 3.6 s — 93 s for the 21 MB harness directory.
+# `codes_verdict "$HERE"` above is that scan, so the suite blew `bash-suites (2)`'s shard bound and
+# the red landed on every PR carrying this file, none of which had touched the predicate.
+# ⛔ THE ARM ASSERTS THE VERDICT *AND* THE COST, because either alone is satisfiable by the defect: a
+# pathological scan that still answers correctly is exactly the shape that shipped. GREEN is the
+# correct verdict here — a `k1="${V1:-0}"` prefix list declares no code, so a reader that misclassified
+# it as a DECLARATION would emit `unparseable` rows and redden. The bound is deliberately loose
+# (20 s against a sub-second scan): it is a catastrophe detector, not a stopwatch.
+# ⛔ AND THE TOKEN COUNT IS THE DISCRIMINATOR, NOT THE BOUND (review of fa3440de, MEASURED). The bound
+# only catches a regression if the SHAPE crosses it under the regression. At the original 15 tokens this
+# arm cost the overlapping predicate **37 ms** — 540× under its own 20 s bound — so the revert this
+# guard exists to catch left BOTH assertions GREEN (the verdict cannot vary either: NOMATCH before and
+# after), which is agent-infra#3442's dead-weight row. The cost is exponential in the token count, so the
+# shape is what buys the margin: measured on this box (mawk 1.3.4), 20 tokens = 0.49 s, 24 = 7.5 s,
+# 26 = 30 s, 28 = **125 s** — against a FIXED-predicate cost of ~6 ms at every length. 26 assignments
+# (28 tokens, the house-style `cycle_record_write` shape) puts the mutant 6× ABOVE the bound while the
+# fix stays ~4000× BELOW it, so the row can only stay green when the predicate really is linear.
+_codemut_dir="$(_codemut prefix-long-list)"
+{
+  printf '\ncycle_record_write "$O" \\\n'
+  for _pl in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26; do
+    printf '  key%s="${VAL%s:-0}" \\\n' "$_pl" "$_pl"
+  done
+  printf '  stage="${STAGE_NAME:-NOT-MEASURED}" \\\n'
+  printf '  || echo "[cycle] this cycle could NOT be recorded"\n'
+} >> "$_codemut_dir/spawn-gate.sh"
+_pl_t0="$(date +%s)"
+codes_verdict "$_codemut_dir"
+_pl_t1="$(date +%s)"
+_pl_secs=$(( _pl_t1 - _pl_t0 ))
+# ⛔ THE VERDICT AND THE COST ARE ONE ROW, ON PURPOSE (fresh-context review of `50eb4325`, P3 —
+# measured). They were two, and the verdict half could not be reddened by ANY mutation of this diff:
+# at the arm's own fixture the overlapping and the disjoint predicate emit byte-identical row sets
+# (zero rows both ways), so `CODE_RC` is 0 under the revert too — agent-infra#3442 rule 3's dead-weight
+# row, which a comment explaining WHY it cannot fail does not repair. Folding them keeps the same two
+# properties asserted and gives the row one reachable mouth: the termination half, which the mutant
+# moves by two orders of magnitude (245 s vs 0.006 s, measured on this box).
+[ "$CODE_RC" -eq 0 ] && [ "$_pl_secs" -lt 20 ]; rc=$?
+ck "(prefix-long-list) a 28-token \`NAME=\"value\"\` prefix list across continuations classifies as NO declaration (GREEN, so the raw-run branch is not eating the quoted ones) AND is BOUNDED: ${_pl_secs}s, not the 125-245 s exponential the overlapping branches cost at this length (a shard-bound kill is a red on every PR carrying this file) (rc=$CODE_RC; $CODE_MSG)" $rc
+
+# (d10) THE NARROWING THAT BUYS THAT TERMINATION MUST NOT BECOME A SILENT GREEN (drainer lane,
+# MEASURED). The disjoint raw-run branch no longer matches a value that MIXES bare text and a quote
+# (`FOO=a"b`). On its own that is not fail-closed: `!prefixonly(_p)` makes the foreign net `continue`,
+# so the name AFTER such a prefix emitted NO ROW — measured over a fixture matrix, 24 inputs that read
+# `foreign <NAME> 81` (RED) at `main` read nothing at all after the change. `MY_CODE=81` after
+# `FOO=a"b` is the same durable duplicate the foreign net exists to catch (`bash -c 'FOO=a"b
+# MY_CODE=81 true; …'` binds 81 for that command), so "the prefix is unreadable" must be a REFUSAL
+# naming the declaration — never an absence. This arm is the anti-direction of (d9): the same
+# predicate, pinned so a future speed-up cannot buy its bound with a green.
+# ⛔ BOTH ANCHORS, BECAUSE THE FIRST CUT OF THE GUARD ONLY HAD ONE (fresh-context review of
+# `50eb4325`, P2 — measured). `prefixonly` anchors at `(^|[;&|({})])`, so the guard must too: the
+# position-1 fixture stayed RED while `true; FOO=a"b MY_CODE=81` and `echo hi; FOO=a"b MY_CODE=81`
+# were still silently dropped — RED at `main`, no rows at the head that was supposed to close exactly
+# this. A guard narrower than the predicate it replaces is the fail-open it was written to prevent, so
+# the arm fixes the shape that caught it, not just the shape that was easy.
+# ⛔ AND THE FIFTH SHAPE IS WHY THE GUARD NO LONGER PARSES THE PREFIX AT ALL (review of `44cd4ff5`, P2 —
+# measured): `FOO="a b" BAR="c"d MY_CODE=81` is a SPACED-quoted value followed by a MIXED one, so every
+# value-grammar recogniser tried here walked past it — RED at `main`, silent at `44cd4ff5`. The guard
+# now refuses on two facts that need no grammar (an unreadable prefix, an operand that IS a code), so
+# the arm asserts the POSITIONS and the VALUE SPELLINGS together rather than the one that was easy.
+for _pmq_line in 'FOO=a"b MY_CODE=81' 'true; FOO=a"b MY_CODE=81' 'echo hi; FOO=a"b MY_CODE=81' 'foo; bar; FOO=a"b MY_CODE=81' 'FOO="a b" BAR="c"d MY_CODE=81'; do
+  _codemut_dir="$(_codemut prefix-mixed-quote)"
+  printf '\n%s\n' "$_pmq_line" >> "$_codemut_dir/spawn-gate.sh"
+  codes_verdict "$_codemut_dir"
+  case "$CODE_ROWS" in
+    *"unparseable"*"MY_CODE"*) rc=0 ;;
+    *) rc=1 ;;
+  esac
+  [ "$CODE_RC" -eq 1 ] || rc=1
+  ck "(prefix-mixed-quote) \`${_pmq_line}\` — a prefix the predicate cannot read REFUSES the declaration after it by name instead of dropping it, at every anchor the predicate accepts (rc=$CODE_RC; $CODE_MSG)" $rc
+done
 
 # (e) FINDING 1, the root case: a population the scan CANNOT READ. ⛔ This is NOT the `claims=0`
 # branch: with an empty directory the glob does not expand, awk cannot open the literal `*.sh`, and
