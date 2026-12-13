@@ -1627,18 +1627,23 @@ esac
 # in a multi-line quoted ASSIGNMENT (pi-bootstrap/tests/test-setup-no-nesting.sh:697-708) is DATA read
 # by a `for` loop; a bare word on its own line inside the quotes is not an executed seam. Each fixture
 # is paired with the control that proves the skip did not buy its silence with D1's guarantee.
+# ⛔ NO THIRD ROW FOR "the data span ENDS at its closing quote" (#4476 review). A row was drafted and
+# REMOVED because it could not fail: five over-consumption mutants of the span's boundary (drop the
+# closing-quote `break`; `return ""` instead of resuming after the quote; never clear the carried
+# `dataq`; never close the span at all; and the same with an UNQUOTED driver) each left that row GREEN,
+# because a real driver in a fixture is caught by the census's INDEPENDENT driver predicate whatever
+# the span does — so the row measured that predicate, not this boundary. An assertion whose value
+# cannot vary under any mutation of the diff is dead weight that makes the next reader believe a seam
+# is covered when it is not (agent-infra#3442 rule 3). The boundary is instead pinned by the two rows
+# below, each of which DOES redden: a mutant that removes the data-span machinery reds the DATA row,
+# and a mutant that lets the span enter on any open quote reds the CODE-span row.
 printf 'LIST="\nuv-env.sh wt-lifecycle.sh\n"\necho "$/LIST"\n' > "$T/drv/data-assign.test.sh"
-printf 'LIST="\nuv-env.sh wt-lifecycle.sh\n"\nbash "$HERE/wt-lifecycle.sh"\n' > "$T/drv/data-assign-real.test.sh"
 printf 'bash "arg \\\nwt-lifecycle.sh"\n' > "$T/drv/code-span-multiline.test.sh"
 if [ -z "$(provision_neutralisation_offenders "$T/drv/data-assign.test.sh")" ]; then
   ok "J) …a NAME LIST in a multi-line quoted ASSIGNMENT is DATA, not an executed seam (#4476: test-setup-no-nesting.sh:708)"
 else
   bad "J) a multi-line quoted name list was read as an executed seam — D1 is still text-matching DATA, and that false positive reds bash-suites on main for every PR (#4476)"
 fi
-case "$(provision_neutralisation_offenders "$T/drv/data-assign-real.test.sh")" in
-  ?*) ok "J) POSITIVE CONTROL: the data span ENDS at its closing quote — a real driver AFTER the list is still flagged" ;;
-  *) bad "J) POSITIVE CONTROL FAILED: the data-span skip swallowed the rest of the file and hid a real driver — the #4476 fix opened a false NEGATIVE" ;;
-esac
 case "$(provision_neutralisation_offenders "$T/drv/code-span-multiline.test.sh")" in
   ?*) ok "J) POSITIVE CONTROL: an unterminated CODE span (bash \"arg …) is NOT treated as data — a seam on its continuation line is still flagged" ;;
   *) bad "J) POSITIVE CONTROL FAILED: a code span open at end-of-line was treated as data and hid a real driver — the data-span rule must enter ONLY on an assignment RHS" ;;
