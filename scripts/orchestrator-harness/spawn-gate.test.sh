@@ -298,7 +298,7 @@ function prefix_mixed(p,   n,i,j,c,seen,q,a) {
   # the shipped tree, 1670 ms with the walk always on vs 1006 ms with this line.
   if (index(p, "\"") == 0 && index(p, "'") == 0) return 0
   n = length(p)
-  for (a = 1; a <= n; a++) {
+  for (a = 1; a <= 1; a++) {   # MUTANT: position-1 anchor only (the cut-3 guard)
     if (a > 1 && index(";&|({})", substr(p, a - 1, 1)) == 0) continue
     i = a; seen = 0; q = 0
     while (i <= n) {
