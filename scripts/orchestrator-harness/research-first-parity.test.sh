@@ -5,12 +5,12 @@
 # ⛔ "THIS WORDING", NOT "EVERY COPY IN THE TREE" — a fresh-context round measured the difference and the
 # narrower claim is the true one. `git grep -n 'RESEARCH FIRST — before you decide anything'` finds FIVE
 # carriers: the render (`brief-gate.sh`), the two this suite pins (`templates/LANE-BRIEF.md`,
-# `skills/issue-creation/SKILL.md`), and two more — `scripts/orchestrator-harness/ai-drainer.sh:1889` and
+# `skills/issue-creation/SKILL.md`), and two more — `scripts/orchestrator-harness/ai-drainer.sh:2075` and
 # `scripts/orchestrator-harness/stall-fix.sh:287` — which carry a SHORTER, differently-worded block in
 # their own generated-brief heredocs. Those two are NOT copies of this text and are NOT pinned here, on
 # purpose: forcing a generator's variant wording into this equality would be a shape pin on a legitimate
 # variant. What IS measured: both blocks pass `brief-gate.sh --check` (rc 0 each). What is NOT: that they
-# are validated on every dispatch — `ai-drainer.sh:1887` says its heredoc is emitted only when NO gate
+# are validated on every dispatch — `ai-drainer.sh:2072` says its heredoc is emitted only when NO gate
 # script resolves on the box, so on that path nothing validates it (declared here, not fixed here).
 # Stated rather than silently excluded — the next author should know the population.
 #
@@ -103,7 +103,7 @@ lines="$(wc -l < "$TMP/render-research.txt" | tr -d ' ')"
 [ "$lines" -ge 15 ]; ck $? "…and carries the whole contract, not a stub (${lines} lines, floor 15)"
 if cmp -s "$TMP/skill-block.txt" "$TMP/render-research.txt"; then rc=0; else rc=1; fi
 ck $rc "skills/issue-creation/SKILL.md's research-first block EQUALS brief-gate.sh --section lane's research section (one home: edit the validator, not the skill)"
-grep -qF 'BEGIN research-first' "$SKILL"; ck $? "…it sits under named markers, so the pin cannot silently drift to a stale block"
+grep -qF 'BEGIN research-first —' "$SKILL"; ck $? "…it sits under the named BEGIN marker (the `— ` form: a `research-first-copy` marker does not match, and a stale block is caught by the equality above rather than by this arm)"
 grep -qF 'edit THERE, not here' "$SKILL"; ck $? "…and the marker says where the text actually lives"
 
 # §1b — the SAME equality for the other copy, which #4336 Part A row 3 recorded as unguarded (the

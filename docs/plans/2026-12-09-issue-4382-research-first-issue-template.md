@@ -1,5 +1,5 @@
 <!-- research-path: https://github.com/daniel-ospina/agent-infra/issues/4382#issuecomment-7569769009 (`<!-- research: v1 -->`) -->
-<!-- plan-review: cycles=3, status=clean, version=2.3.0 -->
+<!-- plan-review: cycles=4, status=capped, version=2.3.0 -->
 <!-- cap exit: 3 rounds spent (standard bound); round-3 P3 claim-accuracy findings applied by narrowing, no 4th round — see §8 -->
 
 # #4382 — wire the canonical RESEARCH FIRST mandate into the issue-creation template
@@ -70,7 +70,7 @@ copies it guards, not layered on top of them.
 
 **And the population is larger than "three" — measured in round 2 (finding 1).**
 `git grep 'RESEARCH FIRST — before you decide anything'` finds FIVE carriers: the render, the two this
-suite pins, and `scripts/orchestrator-harness/ai-drainer.sh:1889` and
+suite pins, and `scripts/orchestrator-harness/ai-drainer.sh:2075` and
 `scripts/orchestrator-harness/stall-fix.sh:287`, which carry a SHORTER, differently-worded block in their
 own generated-brief heredocs. They are **declared and deliberately not pinned**: they are dispatch-brief
 generators whose briefs are validated by `brief-gate.sh --check` on every dispatch (measured: both pass,
@@ -178,6 +178,21 @@ claim-accuracy in prose and all applied by narrowing:
 
 Confidence after round 3: the declared surface (R1–R4) is covered by named, mutation-proved checks; every
 claim in the lane's artifacts is now either measured or explicitly marked unmeasured.
+
+**Round 4** (fresh context, head `6c1de29d92ba`) re-proved the mechanical core and returned 7 P3
+claim-accuracy findings; all applied by narrowing. It is recorded here with `status=capped` rather than
+`clean` because no fifth round re-verified these fixes — per `skills/plan-review`'s own vocabulary
+(`clean|threat-surface-covered|capped|stalled`) a capped exit is never described as clean.
+
+| # | finding (verified?) | disposition |
+|---|---|---|
+| 13 | P3 — `skills/issue-creation/SKILL.md` said the copy-into-body case was machine-caught ("the pin reds"), contradicted 8 lines later by "No CI lint reads the block off a filed issue"; the pin reads two files and no issue body | **APPLIED** — parenthetical replaced with what is true (the drift pin guards the TEMPLATE's copy, not a filed body) |
+| 14 | P3 — "three required sections" at `:17`/`:30` was stale once this PR made the research block a fourth requirement (an author could pass the stated skip test with no block) | **APPLIED** — both sites now say four required elements and name the block |
+| 15 | P3 — the `RUNG:` rule at `:130`/`:135-136` omitted the gate's CLOSED tool vocabulary, so the skill's "same contract" claim was false at exactly the point it is made. Measured: `RUNG: 3 — exa` is refused **exit 80** by `brief-gate.sh` (`BRIEF_GATE_TOOLS` at `:213`) while satisfying the rule as stated | **APPLIED** — both sites now name the closed list (`perplexity`, `web_search`, `web_fetch`, `context7`) |
+| 16 | P3 — the suite's marker arm (`grep -qF 'BEGIN research-first'`) was satisfied by `BEGIN research-first-copy`, i.e. by exactly the stale marker its message claimed to exclude (measured: renaming both markers left it green) | **APPLIED as a stronger assertion, not a reword** — now `grep -qF 'BEGIN research-first —'`; re-measured: `BEGIN research-first-copy — …` no longer matches, and the suite stays 22/0 |
+| 17 | P3 — `ai-drainer.sh:1889`/`:1887` in the suite header and `:73` of this doc pointed at unrelated `#3882` lane-counting prose; the block is at `:2075` and the "no gate script" note at `:2072`, on this head and on `origin/main` | **APPLIED** — corrected to `2075`/`2072` in the suite header and `:73` here. The round-2/round-3 rows above are left AS WRITTEN: they record what those rounds cited, and rewriting a historical finding is not the same act as correcting a live claim |
+| 18 | P3 — this doc's marker said `status=clean` directly above a disclosed cap exit | **APPLIED** — `cycles=4, status=capped`. Verified nothing parses the field for a gate decision (`grep -rn 'status=clean' scripts/ tools/` finds only `record-review.sh`'s unrelated `cycles=` parsing), so this is honesty, not a gate fix |
+| 19 | P3 — `:371-372`'s comment said "every arm either wins its own `mv` or fails ENOENT", contradicted by the code below it | *(not this PR's surface — raised against the sibling `cadence-nudge.sh` work, out of scope here)* |
 
 ### Review Scope Contract
 **Class:** protocol

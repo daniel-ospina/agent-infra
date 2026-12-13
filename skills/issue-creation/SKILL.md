@@ -14,7 +14,7 @@ version: 2.0.0
 
 ## Overview
 
-Creates GitHub issues with three required sections: **Objective/Indicator/Target (O/I/T)** (what, how measured, bar), **affiliation** (who owns it), and **domain-aware complexity** (how hard, which domains). Everything else is important context.
+Creates GitHub issues with four required elements: **Objective/Indicator/Target (O/I/T)** (what, how measured, bar), **affiliation** (who owns it), **domain-aware complexity** (how hard, which domains), and the canonical **`## RESEARCH FIRST`** block (§ The `## RESEARCH FIRST` mandate, agent-infra#4382). Everything else is important context.
 
 **Announce at start:** "I'm using the issue-creation skill."
 
@@ -27,7 +27,7 @@ Creates GitHub issues with three required sections: **Objective/Indicator/Target
 ### When NOT to Use
 
 - When planning an existing issue for implementation → use `issue-scoping` and the rest of the issue workflow skills.
-- When the issue already has all three required sections → skip
+- When the issue already has all four required elements (O/I/T, affiliation, complexity, and the `## RESEARCH FIRST` block) → skip
 
 ---
 
@@ -127,13 +127,15 @@ Assert on the shape **§1 above actually emits** — an `##`/`###` heading (`Obj
 2. `Indicators` has **≥ 2** list items, and each names something observable (a test, a count, a measured value) rather than a mood.
 3. `Targets` has **≥ 1** list item, and every indicator has one.
 4. The body carries the `## RESEARCH FIRST` mandate from §5 **verbatim** — all four labels
-   `INTERNAL:`, `EXTERNAL:`, `RUNG:` (a rung number AND a named tool) and `CONTRADICTION TEST:` — unless
+   `INTERNAL:`, `EXTERNAL:`, `RUNG:` (a rung number AND a named tool **from the gate's closed list** —
+   `perplexity`, `web_search`, `web_fetch`, `context7`) and `CONTRADICTION TEST:` — unless
    the body was created on the micro fast-path, which is exempt (§ Micro Fast-Path).
 
 Any failure = do not file; fix the body. 1 and 3 are decidable mechanically; **2's "observable" is a judgement, and is stated as one** — the count is the mechanical half, the quality of the item is the author's. An automated equivalent (`check-pipeline-compliance.sh`, sequence step 2 of #2861) can only check presence and counts, and a *stage* would have to invent the judgement it does not have.
 
 4 is the same contract `scripts/orchestrator-harness/brief-gate.sh` enforces on a dispatched brief
-(missing a label, or a `RUNG:` with no rung number or no named tool, is exit 80 there), applied one step
+(missing a label, a `RUNG:` with no rung number or no named tool, or a tool outside its closed
+vocabulary (`BRIEF_GATE_TOOLS` = `perplexity`, `web_search`, `web_fetch`, `context7`), is exit 80 there), applied one step
 earlier: an issue handed **straight to an agent, outside the orchestrator dispatch harness**, never meets
 that gate, so creation is the only place the mandate can be attached (#2258 forbade the mandate living
 only in the dispatcher's memory; #4382 is the same fix for the issue-body path). The block is **not** a
@@ -263,7 +265,8 @@ the script" leaves no artifact.
 
 **Copy it verbatim.** The four labels are the mandate whoever implements the issue executes; do not
 pre-fill `INTERNAL:`/`EXTERNAL:` with your own conclusions, or the copy stops being the canonical block
-(the pin reds) and the implementer inherits a stale premise instead of doing the pass. Leaving the
+and the implementer inherits a stale premise instead of doing the pass. (The drift pin guards the
+TEMPLATE's copy, not a filed body — nothing checks a filed body; see below.) Leaving the
 `⛔ REPLACE` note on the `RUNG:` line as written is correct — the rung is the implementer's cost
 decision, and a `RUNG:` that names a rung number and a tool is admitted as-is.
 
