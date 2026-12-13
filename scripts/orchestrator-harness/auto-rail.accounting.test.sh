@@ -41,6 +41,18 @@
 #     so is the point of this paragraph. The startup line's PRINT of the resolved population was verified
 #     by DRIVING it (a throwaway rail hub, a bounded run); what is pinned here is that the line still
 #     carries the field.
+#   * AN EXTRACTION GATE, declared because it can WITHHOLD the rest of the suite (#4497): the shipped
+#     candidate search is `sed`-extracted from the SUT's heredoc before the arms that drive it can run,
+#     and the extraction now REFUSES rather than degrading silently — exactly one opener in the shape the
+#     redirect pin above matches, a `^PY$` terminator resolved AFTER it, and an extracted block that does
+#     not open with a shebang and does carry `SEARCH-FAILED`. Either refusal `bad`s and then `exit 1`s,
+#     so on those mutants every arm below this point does not run. That is deliberate (with no single
+#     valid block they would report on a block that does not exist — measured: 50 FAILs for one defect
+#     before the aborts, 2 after) and it is not a false PASS: `rc` stays 1 and the redirect pin this
+#     section exists for runs BEFORE the extraction, so it still reports. What is NOT covered while the
+#     gate is closed: everything from the search-semantics arms down (review-gate/record, the
+#     refusal-class producer, the driven env-seam refusals, the launcher/lock arms and the `#3547`/`#4013`
+#     trap pins).
 #   * NOT PINNED AT ALL, declared rather than left to be discovered: the loop's HEAD-READ guard, the
 #     ordering of `cooldown_for` against the head read, and the aggregate `REFUSED` at `MAX_TOTAL=0`
 #     being reached before the rail-hub check. All are loop/startup sequencing, and driving them means
@@ -320,7 +332,14 @@ batch_guard_call=$(sed -n 's/^[[:space:]]*rail_already_running \(.*\); _brail_rc
 search_redirect=$(sed -n 's/^[[:space:]]*python3 - "\$repo" "\$RED_CAP"[^<]*<<.PY. \(.*\)$/\1/p' "$SUT")
 case "$search_redirect" in
   '2>> "$LOG" > "$_cand"') ;;
-  *) bad "the candidate search's stderr must go to \$LOG, not to the script's inherited stderr (got '$search_redirect') — unredirected it lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect. (An EMPTY capture means the anchor matched no line at all: check that the heredoc still opens with <<'PY' after the \"\$repo\" \"\$RED_CAP\" arguments and still redirects its stderr to \$LOG.)" ;;
+  # ⛔ A REORDERED PAIR IS THE SAME REDIRECT (agent-infra#4497 review cycle 3, P2). fd 1 and fd 2 are
+  # INDEPENDENT, so `> "$_cand" 2>> "$LOG"` sends exactly what this arm demands. Rejecting it would
+  # repeat — one line below the fix — the very defect this change repairs: a pin that tolerates no
+  # legitimate refactor of the line it reads, reporting a FALSE cause. Measured before this arm existed:
+  # reordering the two reddened the suite with `got '> "$_cand" 2>> "$LOG"' — unredirected it lands in
+  # launchd's StandardErrorPath`, and stderr WAS redirected to $LOG there. `bash -n` accepts the order.
+  '> "$_cand" 2>> "$LOG"') ;;
+  *) bad "the candidate search's stderr must go to \$LOG, not to the script's inherited stderr (got '$search_redirect') — unredirected it lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect. (An EMPTY capture means the anchor matched no line at all: check that the heredoc still opens with <<'PY' after the \"\$repo\" \"\$RED_CAP\" arguments and still redirects its stderr to \$LOG. A reordered pair is accepted above — if you see this message with BOTH redirections present, the arm is over-strict, not the SUT broken.)" ;;
 esac
 # ⛔ THE STARTUP LINE MUST NAME THE POPULATION IT RESOLVED (P2, text — and declared as text, for the same
 # reason as the two lines above: reaching this line means running the actuator into its `while :` pass
@@ -630,7 +649,7 @@ for _want in daniel-ospina/tortoise daniel-ospina/agent-infra daniel-ospina/dmee
   esac
 done
 case "$_shipped_repos" in
-  *[A-Z]*) bad "the SHIPPED population must be lowercase (GitHub's own spelling) — it reads '$_shipped_repos'; `slug_of` lowercases every derived slug, so a capitalised word can never match one and the duplicate-rail guard fails OPEN" ;;
+  *[A-Z]*) bad "the SHIPPED population must be lowercase (GitHub's own spelling) — it reads '$_shipped_repos'; \`slug_of\` lowercases every derived slug, so a capitalised word can never match one and the duplicate-rail guard fails OPEN" ;;
   *) : ;;
 esac
 _slug_re='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
@@ -802,7 +821,16 @@ if [ "$_pl_n" != 1 ]; then
   exit 1
 fi
 _pe=$(awk -v s="$_pl" 'NR>s && /^PY$/{print NR; exit}' "$SUT")
-[ -n "$_pe" ] || bad "the candidate-search heredoc opened at line $_pl has no ^PY$ terminator after it — the extraction would run off the end of the file"
+# ⛔ AND THIS ONE ABORTS TOO, FOR THE SAME REASON (agent-infra#4497 review cycle 3, P2). Measured: delete
+# the SUT's `^PY$` and the run produced **32** FAILs — the named cause was FAIL #1, but `$_pysrc` was
+# EMPTY, so the `-s` guard, the shebang case, the `SEARCH-FAILED` check and ~28 downstream search arms all
+# fired against a block that does not exist. The sentence below the opener assertion — "there is no
+# single block the arms below can be about" — is EQUALLY true of an empty block, so it must have the same
+# consequence. Two defects, two named verdicts, instead of one defect and thirty-one misattributions.
+if [ -z "$_pe" ]; then
+  bad "the candidate-search heredoc opened at line $_pl has no ^PY$ terminator after it — the extraction would run off the end of the file, so the arms below would assert against an EMPTY block. ABORTING the rest of this suite for the same reason the opener-count arm does: there is no one block for them to be about."
+  exit 1
+fi
 sed -n "$((_pl+1)),$((_pe-1))p" "$SUT" > "$_pysrc"
 [ -s "$_pysrc" ] || bad "could not extract the shipped candidate search from $SUT (opener line $_pl, terminator line ${_pe:-<none>}) — the lines between them are empty"
 # ⛔ NON-EMPTY IS NOT "THE RIGHT BLOCK". These two assertions are what the `-s` guard was standing in for.
