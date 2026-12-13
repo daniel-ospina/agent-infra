@@ -2460,7 +2460,7 @@ ck "lane.sh NAMES the load gate on a load refusal" $rc
 # "spawn nothing". ⛔ A FIXTURE FILE, not the host's, and the seam is why that works: this suite pins
 # `ENV_FILE=/dev/null` at `:53-54`, so the arms ABOVE source nothing at all — they are neither
 # host-decided nor vacuous, and the `#3672` history for that is recorded at `:40-52`. These arms opt back
-# into the credentials path with their own fixture through the SAME seam, which `lane-env.sh:61`
+# into the credentials path with their own fixture through the SAME seam, which `lane-env.sh:72`
 # (`${ENV_FILE:-${HOME}/keys.env}`) resolves first — so each arm's file is the only one read.
 # ⛔ FOUR DIRECTIONS, because the repair has to hold every way and each arm fails for its OWN defect:
 #   (a) the file may NOT raise a ceiling the caller STATED — file 20, caller 0 -> refuse 75;
@@ -2518,6 +2518,13 @@ grep -q 'max_load=0' "$RO/logs/lane-9995.log"; rcra=$?
 grep -q 'admits nothing' "$RO/logs/lane-9995.log"; rcdn=$?
 { [ "$lrca" -eq 75 ] && [ ! -s "$PI_LOG" ] && [ "$rcra" -eq 0 ] && [ "$rcdn" -eq 0 ]; }; rc=$?
 ck "an UNREADABLE ceiling in the box file ADMITS NOTHING (file MAX_LOAD=abc, caller 999999999, rc=$lrca, ceiling-named=$rcra, cause-named=$rcdn) — a corrupt policy file may not hand the gate to the caller, and the refusal says so rather than advising a wait that cannot clear it" $rc
+: > "$PI_LOG"; : > "$RO/logs/lane-9994.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-abc" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    env -u MAX_LOAD bash "$HERE/lane.sh" --key-gate-off 9994 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcn=$?
+grep -q 'max_load=0' "$RO/logs/lane-9994.log"; rcnl=$?
+grep -q 'admits nothing' "$RO/logs/lane-9994.log"; rcnd=$?
+{ [ "$lrcn" -eq 75 ] && [ ! -s "$PI_LOG" ] && [ "$rcnl" -eq 0 ] && [ "$rcnd" -eq 0 ]; }; rc=$?
+ck "  …and it is NOT TIED TO THE CALLER: file MAX_LOAD=abc with NO stated ceiling is still refused with the cause named (rc=$lrcn, ceiling-named=$rcnl, cause-named=$rcnd) — the rule is evaluated once, not only for a caller that stated a limit" $rc
 # The DISK arm: 77 propagates out of lane.sh, and the refusal line NAMES the disk gate. lane.sh is
 # what opens a PR, so a lane refused here consumed nothing — but an operator told "load gate" would
 # re-dispatch into the same full filesystem for ever.
