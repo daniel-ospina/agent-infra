@@ -1715,8 +1715,14 @@ def lane_container_reap_section():
             print(f"  {LANE_CONTAINER_LABEL:<32} not applicable (no docker on this box)")
         elif _lane_container_repo(kv) is not None or has_artifacts or probe["any_lane"] or ci_probe["any_ci"]:
             print(f"  {LANE_CONTAINER_LABEL:<32} NOT LOADED")
+            # ⛔ THE TEXT NAMES EVERY CAUSE THE VERDICT ABOVE CONSIDERS (fresh-review F3, P3): the
+            # branch now asks `_lane_container_reap_is_scheduled()`, which also answers True when a
+            # container STATE DIR / STATUS path is pinned (`:1085`) — and the unit templates export
+            # exactly those in production. A message that named only "a schedule artifact" would tell an
+            # operator to look for a unit file that is not there.
             alarms.append(f"{LANE_CONTAINER_LABEL}: NOT LOADED although this box has docker and "
-                          f"(a tortoise checkout, a schedule artifact, or {FDB_LANE_PREFIX}* containers)")
+                          f"(a tortoise checkout, a schedule artifact or pinned state dir, or "
+                          f"{FDB_LANE_PREFIX}* containers)")
         else:
             print(f"  {LANE_CONTAINER_LABEL:<32} not applicable (docker installed, but no tortoise "
                   f"checkout, no schedule artifact and no {FDB_LANE_PREFIX}* container here)")

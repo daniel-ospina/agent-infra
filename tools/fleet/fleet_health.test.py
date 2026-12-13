@@ -1268,6 +1268,14 @@ def leg_lane_container_reap(mod):
         os.environ["LANE_CONTAINER_STATUS"] = status
         os.environ["LANE_CONTAINER_REPO"] = repo
         os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
+        # ⛔ AND THE UNIT PATHS, TOO (fresh-review F1, P2). `_lane_container_artifact_armed()` runs for
+        # EVERY arm that has a readable record, and its default tuple contains the absolute
+        # `/etc/systemd/system/eldato-lane-container-reap.service`. On a host where that unit is
+        # installed DISARMED — a state `install-lane-container-reap-timer.sh --report-only` produces —
+        # five arms that assert "no alarms" (:1300, :1335, :1357, :1360, :1372) each gained a DISARMED
+        # alarm with nothing about the diff. Pointing the seam at a path that cannot exist makes the
+        # whole leg state which artifacts exist; arm (f) overrides it with its own fixtures.
+        os.environ["LANE_CONTAINER_UNITS"] = os.path.join(tmp, "no-unit-installed.service")
         for k in ("LANE_CONTAINER_STATE_DIR", "TORTOISE_REPO", "TORTOISE_HOME", "REPO", "CELL_HOME"):
             os.environ.pop(k, None)
 
@@ -1397,24 +1405,29 @@ def leg_lane_container_reap(mod):
         # operator diagnosing one container by hand writes `mode=dry-run` into the record of a
         # perfectly armed box. Both directions are pinned here, on a real plist the reader opens.
         os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
-        agents_dir = os.path.join(os.environ["HOME"], "Library", "LaunchAgents")
-        os.makedirs(agents_dir, exist_ok=True)
-        plist = os.path.join(agents_dir, mod.LANE_CONTAINER_LABEL + ".plist")
-        # ⛔ THIS ARM STATES WHICH ARTIFACTS EXIST, IT DOES NOT DISCOVER THEM. The two absolute Linux
-        # unit paths `_lane_container_artifact_armed()` reads are hard-coded, so on a box that carries
-        # the REAL unit (an armed one) this fixture was masked by it and the arm reds — measured, both
-        # on such a box and on CI. `LANE_CONTAINER_UNITS` is a test seam with exactly that job; the
-        # assertion below is about the READER's verdict on the artifact it is given.
-        os.environ["LANE_CONTAINER_UNITS"] = plist
-        with open(plist, "w", encoding="utf-8") as fh:
-            fh.write("<array><string>--apply</string></array>")
+        # ⛔ THIS ARM STATES WHICH ARTIFACTS EXIST, IT DOES NOT DISCOVER THEM — AND ITS FIXTURES LIVE
+        # OUTSIDE EVERY DEFAULT PATH (fresh-review F2, P2). Two reasons, both measured: the real
+        # `/etc/systemd/system/eldato-lane-container-reap.service` is ARMED on a Linux cell, so a
+        # fixture placed beside it was masked by the host's unit and the DISARMED row red; and while the
+        # fixture sat at `$HOME/Library/LaunchAgents/<label>.plist` — itself one of the three DEFAULT
+        # paths — deleting the seam's `if override:` branch changed nothing on macOS, so the seam was
+        # unpinned on the boxes that run this suite. Under a reverted seam these files are unreadable
+        # and `armed` is None, i.e. the DISARMED row reds on every host.
+        armed_unit = os.path.join(tmp, "armed-unit.service")
+        disarmed_unit = os.path.join(tmp, "disarmed-unit.plist")
+        os.environ["LANE_CONTAINER_UNITS"] = armed_unit
+        with open(armed_unit, "w", encoding="utf-8") as fh:
+            # the systemd half of the reader: the `ExecStart=` line is what decides
+            fh.write("ExecStart=/usr/local/bin/lane-container-reap.sh --apply\n")
         write_record(mode="dry-run", repo=live_wt)
         text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
                                                 launch_table=launchctl_table([("0", LC_LABEL)])))
         check(not alarms,
               "CONTAINER-REAP: a hand-run dry-run record beside an ARMED unit is NOT an alarm — %r"
               % (alarms,))
-        with open(plist, "w", encoding="utf-8") as fh:
+        # ... and the launchd half, on a DISARMED artifact
+        os.environ["LANE_CONTAINER_UNITS"] = disarmed_unit
+        with open(disarmed_unit, "w", encoding="utf-8") as fh:
             fh.write("<array><string>--dry-run</string></array>")
         write_record(mode="apply", repo=live_wt)
         text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
@@ -1422,14 +1435,30 @@ def leg_lane_container_reap(mod):
         check(any("DISARMED" in a for a in alarms),
               "CONTAINER-REAP: a DISARMED unit ALARMS even when the record says mode=apply — %r"
               % (alarms,))
-        os.remove(plist)
+        os.remove(disarmed_unit)
         os.environ["LANE_CONTAINER_UNITS"] = os.path.join(tmp, "no-such-unit.service")
         write_record(repo=live_wt)
         text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
                                                 launch_table=launchctl_table([("0", LC_LABEL)])))
         check(not alarms,
               "CONTAINER-REAP: …and with no artifact to read the record alone raises none — %r" % (alarms,))
-        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "0"
+        # ⛔ AND THE SEAM IS PINNED IN THE OTHER DIRECTION TOO (fresh-review F2.1, P2): with the assert
+        # held at "0" while a REAL schedule artifact exists at a path the raw scan reads, the seam must
+        # win and the box must be SILENT. Reverting `has_artifacts` to the raw `os.path.exists` scan
+        # returns True here and reds — on macOS as well as on Linux, which is the point: the mutant was
+        # previously observable only on a host carrying the `/etc` timer.
+        os.remove(status)
+        agents_dir = os.path.join(os.environ["HOME"], "Library", "LaunchAgents")
+        os.makedirs(agents_dir, exist_ok=True)
+        silent_artifact = os.path.join(agents_dir, mod.LANE_CONTAINER_LABEL + ".plist")
+        with open(silent_artifact, "w", encoding="utf-8") as fh:
+            fh.write("<array><string>--dry-run</string></array>")
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "0"   # the seam says: not scheduled here
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([])))
+        check(not alarms and "not applicable" in text,
+              "CONTAINER-REAP: the SCHEDULE-ASSERT seam beats a schedule artifact that exists on disk — "
+              "and the box is SILENT — %r" % (alarms,))
+        os.remove(silent_artifact)
     finally:
         for k, v in saved.items():
             if v is None:
