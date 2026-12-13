@@ -450,13 +450,19 @@ function _open_mention(vl, re,   _rest, _off, _abs, _pre, _post, _np, _nq, _pp, 
     if (_np > 1) _pre = _pp[_np]
     _pre = substr(_pre, length(_pre) - 15)
     # post-gap: the text after it, keeping only what precedes the next clause separator
-    # ⛔ INCLUDE THE MATCH CONSUMING THE SEPARATOR (drainer review cycle 2, P1 — measured). The mention
-    # regex ends with `([^a-z0-9_-]|$)`, so that trailing character IS the separator and starting this
-    # window AFTER it hid the boundary from the clip below: `RUNG: sonar; I did not use exa` put the
-    # NEXT clause inside sonar window, so the sonar mention read as negated and a legitimate brief was
-    # REFUSED (`sonar ; I did not use exa`, one space later, was admitted — the verdict turned on a
-    # space). The pre-gap never had this bug because the same character stays inside its substring.
-    _post = tolower(substr(_rest, RSTART + RLENGTH - 1, 17))
+    # ⛔ DO NOT "FIX" THIS WINDOW TO INCLUDE THE SEPARATOR (drainer review cycle 3, P0 — measured). The
+    # mention regex ends `([^a-z0-9_-]|$)`, so the character it consumes can itself be a separator. A
+    # version that started the window one character earlier (`... RSTART + RLENGTH - 1`) to stop a
+    # neighbouring-clause negation leaking in was WORSE in the fail-open direction: `_qq[1]` is then
+    # always empty for a separator-leading window, so EVERY post cue after `;, . | — – )` became
+    # invisible and `RUNG: sonar; not available`, `sonar, not available` and `web_fetch, unavailable`
+    # were all ADMITTED while the parent and main refuse them at 80. No purely lexical rule can tell
+    # "this cue belongs to the neighbouring tool" (`sonar; I did not use exa`) from "this cue belongs to
+    # this tool" (`sonar; not available`) — the discriminator needs to know whether the next clause NAMES
+    # another tool, which is a separate change. Until then the window stays here, which OVER-BLOCKS a
+    # rare spelling (fail-closed, category B) instead of ADMITTING a negated tool (fail-open, category
+    # A). Stated residual: the cue-belongs-to-a-neighbouring-tool case.
+    _post = tolower(substr(_rest, RSTART + RLENGTH, 16))
     _nq = split(_post, _qq, /[][();,.|—–-]/)
     _post = _qq[1]
     # ⛔ "instead" IS A PRE-CUE ONLY. In "web_fetch instead of web_search" the word negates the tool

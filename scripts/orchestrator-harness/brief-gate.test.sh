@@ -2399,6 +2399,13 @@ l_gate --check "$TMP/L-r-blank-todo.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
 printf '## RESEARCH FIRST\nINTERNAL: read the diff at the head.\nEXTERNAL:\nTODO: I will look this up later\nRUNG: 2 — web_search model="sonar"\nCONTRADICTION TEST: no recorded decision reaches this work.\n\n%s\n' "$PW_FIXTURE" > "$TMP/L-r-blank-TODO.txt"
 l_gate --check "$TMP/L-r-blank-TODO.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 80 ]; ck $? "(L2-blank) …and the ALL-CAPS spelling is refused identically, so the verdict never turns on capitalisation (got $rc)"
+# ⛔ AND A DECORATED CARRIER IS THE SAME CASE (drainer review cycle 3, D4 — measured). The guard keys on
+# the VALUE being empty, not on the shape of the next line, so a bullet, a numbered marker or bold
+# wrapping cannot launder the blank field either. Pinned because the undecorated arms above would stay
+# green if the guard were ever re-implemented as a shape test on the carrier line.
+printf '## RESEARCH FIRST\nINTERNAL: read the diff at the head.\nEXTERNAL:\n- ToDo: I will look this up later\nRUNG: 2 — web_search model="sonar"\nCONTRADICTION TEST: no recorded decision reaches this work.\n\n%s\n' "$PW_FIXTURE" > "$TMP/L-r-blank-dec.txt"
+l_gate --check "$TMP/L-r-blank-dec.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L2-blank) …and a BULLET-decorated carrier cannot launder the blank field (got $rc)"
 l_refuse rung-cont      's|^RUNG:.*|RUNG: 2 — exa|' 'NOTE: web_search unavailable'
 l_refuse wip-nokey      's|^WIP:.*|WIP: none for this branch.|'
 l_refuse wip-two-ctx    's|^CLAIM:.*|CLAIM: refs/claims/issue-4242 -> holder:1, lease_until later|;s|^WIP:.*|WIP: none for this branch.|;s|^BRANCH:.*|BRANCH: fix/99999-x|'
