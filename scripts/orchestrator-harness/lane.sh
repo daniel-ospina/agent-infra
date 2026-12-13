@@ -294,8 +294,9 @@ SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # the ceiling to 10 x cores — the exact pre-2026-11-03 incident `keys.env:11-12` records. The same rule,
 # and the same fix, as `orch-loop.sh:338` (`_ORC_ENV_MAX_LOAD="${MAX_LOAD:-}"`, "captured before the
 # default"). Empty means "the caller stated no ceiling" and nothing is restored below.
-LANE_LOAD_ARG="${MAX_LOAD:-}"
+# MUTANT B: capture moved below the source
 . "$SELF/spawn-gate.sh" || { echo "[lane $N] FATAL: $SELF/spawn-gate.sh missing — refusing to start an ungated agent" >&2; exit 78; }
+LANE_LOAD_ARG="${MAX_LOAD:-}"
 # ⛔ THE REPO-IDENTITY GATE (agent-infra#2724/#2694). Required, not optional: a lane that cannot
 # prove which repository its worktree is has no business starting an agent in it. Missing helper =
 # FATAL, because a silently skipped assertion is exactly the "nothing refuses" failure being fixed.
