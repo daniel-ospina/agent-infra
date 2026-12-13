@@ -265,7 +265,7 @@ function prefixonly(q,   t) {
   # Pinned by the arms `(prefix-long-list)` (verdict AND bound, one row) and `(prefix-mixed-quote)`
   # × 5 shapes below. There is no `(prefix-long-list/termination)` arm — it was folded into
   # `(prefix-long-list)`, because the verdict half alone cannot be reddened by any mutant.
-  return (t ~ /(^|[;&|({})])[ \t"']*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|([^ \t\\"']|\\[ \t])*)[ \t]+)+$/)
+  return (t ~ /(^|[;&|({})])[ \t"']*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|([^ \t\\]|\\[ \t])*)[ \t]+)+$/)
 }
 # ⛔ A PREFIX THIS PREDICATE CANNOT READ IS NOT NOTHING — AND FOUR ROUNDS TAUGHT THE SAME LESSON ABOUT
 # BUILDING A SECOND PARSER FOR IT (drainer lane, ALL FOUR MEASURED). Making `prefixonly`'s branches
