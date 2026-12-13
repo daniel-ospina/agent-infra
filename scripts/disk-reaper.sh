@@ -83,6 +83,19 @@
 #                                                                 `.cache` is PRUNED to a size bound
 #                                                                 (#4216); see the class comment below
 #                                                                 and the owner's header
+#   git-pack   scripts/reap-git-packs.sh    (#4451)              the checkouts' `.git/objects/pack`
+#                                                                 (58 GB / 22,147 packs on ONE cell,
+#                                                                 22,145 of them `.promisor`, with
+#                                                                 `gc.auto=0` so nothing ever
+#                                                                 consolidates them) plus aged
+#                                                                 orphaned `tmp_pack_*` / `tmp_obj_*`
+#                                                                 scratch. Repacks with `--cruft`
+#                                                                 (never `git gc`, never `git worktree
+#                                                                 prune`, never `git reflog expire`),
+#                                                                 only above a pack-count/size
+#                                                                 threshold and only with a free-space
+#                                                                 floor — see the class comment below
+#                                                                 and the owner's header
 #
 # ⛔ IT NEVER DELETES A SINK ITSELF. The only recursive delete in this file is its OWN lock dir — by the
 # pass that acquired it, or a lock whose recorded owner is provably GONE and which is older than the
@@ -156,8 +169,8 @@
 #   --dry-run        explicit dry-run (wins over DISK_REAPER_DRY_RUN=0)
 #   --apply          armed pass
 #   --repo PATH      a repo whose worktrees the venv/worktree classes scan (repeatable)
-#   --only LIST      comma list of uv,venv,worktree,duplicate-install,runner-work,runner-cache
-#                    (default: all six)
+#   --only LIST      comma list of uv,venv,worktree,duplicate-install,runner-work,runner-cache,git-pack
+#                    (default: all seven)
 #   --size-trigger   SIZE-TRIGGERED pass (#4168): measure free space on the runner installs'
 #                    filesystem; above the threshold do NOTHING (exit 0, and say so with the reading),
 #                    below it run the runner-cache class ALONE, capped. Implies --only runner-cache.
@@ -316,7 +329,7 @@ LOCK_DIR="$STATE_DIR/disk-reaper.lock"
 LOCK_STALE_SECONDS="${DISK_REAPER_LOCK_STALE_SECONDS:-1800}"
 
 DRY_RUN="${DISK_REAPER_DRY_RUN:-1}"
-ONLY="${DISK_REAPER_ONLY:-uv,venv,worktree,duplicate-install,runner-work,runner-cache}"
+ONLY="${DISK_REAPER_ONLY:-uv,venv,worktree,duplicate-install,runner-work,runner-cache,git-pack,docker}"
 ONLY_GIVEN=0      # 1 when --only was passed, so an EMPTY list is a refusal and not the default
 WT_AGED_DAYS="${DISK_REAPER_WT_AGED_DAYS:-7}"
 VENV_MIN_AGE="${DISK_REAPER_VENV_MIN_AGE:-1800}"
@@ -580,6 +593,58 @@ RC_CAPPED='?'      # 1 = the pass stopped at the per-pass cap (the next tick con
 RC_RC=0
 VERDICT_RC="not-run"
 NOTE_RC=""
+# ── class=git-pack (#4451; record key `git_pack`) ─────────────────────────────────────────────
+# The record keys use `git_pack` (the class name is `git-pack`) for the same reason
+# `runner_work`/`runner_cache`/`duplicate_install` do: a `sed` key with a hyphen is a footgun for every
+# reader that already does `s/^freed_mb_//p`.
+# ⛔ ITS LEDGER IS ITS OWN. This class performs TWO different actions on ONE object store (`tmp_removed`
+# scratch files, `repacked` whole stores), and the entry point is where "what did it actually DO" must
+# be answerable — so both counters are lifted from the owner's SUMMARY instead of being inferred, and
+# `kept`/`deferred`/`failed` ride beside them.
+# ⛔ AND THE `df` DELTA IS ONLY THIS CLASS'S WHEN IT DID SOMETHING. Every one of its no-work arms exits
+# 0 having removed nothing, and a pass that credits a foreign reclaim to a class that acted on nothing
+# is the #2157 misreport — so `FREED_GP` is attributed only when `tmp_removed + repacked > 0`.
+FREED_GP=0; RAW_GP=0
+DF_GP_OK=1
+# ⛔ THIS CLASS PUBLISHES NO MB ESTIMATE, IN EITHER MODE, AND THAT IS A DECISION RATHER THAN AN OMISSION.
+# A `du -sk` of a 58 GB / 22,147-pack directory per pass IS the load problem the class exists to remove,
+# and there is no honest way to estimate a repack's reclaim without one. So the dry-run figure is the
+# CANDIDATE COUNT (`candidates_git_pack=`) and this field says `n/a` — a `0` here would read as "it
+# would free nothing", which is the misreading a sentinel prevents.
+WOULD_GP="n/a"; CAND_GP=0
+WANT_GP=0
+HAVE_GP_CAND=0
+TMP_REMOVED_GP='?'; HAVE_GP_TMP=0
+REPACKED_GP='?';     HAVE_GP_REPACKED=0
+GP_KEPT='?';         GP_DEFERRED='?';  GP_FAILED='?'
+RC_GP=0
+VERDICT_GP="not-run"
+NOTE_GP=""
+# ── class=docker (#4165; record key `docker`) ───────────────────────────────────────────────────
+# MEASURED (2026-12-11, five cells): 27.4 GB of `LINKS=0` named `buildx_buildkit_builder-<uuid>_state`
+# volumes on pi-cell-5 alone, 152 volumes and 235 running containers fleet-wide, 3.4 GB of unused
+# images on pi-cell-4 — and `docker volume prune -f` reclaimed **0 B** of the named ones, because
+# Docker 23 made that verb ANONYMOUS-only. The class did not exist: `verdict_uv/venv/worktree/
+# duplicate_install/runner_work/runner_cache` appeared in every record and there was NOTHING for
+# docker, so a reader could not tell "docker is fine" from "docker is not measured".
+# ⛔ THE POLICY IS NOT HERE. `scripts/reap-docker.sh` is the ONLY delete rule (four strictly scoped
+# arms, disjoint from `lane-container-reap.sh`'s per-lane population); this arm measures, delegates
+# and accounts, exactly as it does for the other seven. Its own suite pins that it contains no `rm`.
+# ⛔ THIS ARM DOES NOT RE-DECLARE THE CLASS'S DIALS (REAP_DOCKER_*_AGE_SECONDS, …_HOURS, …_TIMEOUT).
+# They are `env`-inherited by the delegate, and ONE declaration is what `heartbeat-progress-edges.ts`
+# registers — a second copy here would be a second bound that drifts from the one in the unit file.
+FREED_DOCKER=0; RAW_DOCKER=0
+DF_DOCKER_OK=1
+WOULD_DOCKER=0; CAND_DOCKER=0
+WANT_DOCKER=0
+HAVE_DOCKER_CAND=0
+REAPED_DOCKER='?';   HAVE_DOCKER_REAPED=0
+DOCKER_UNMEAS='?'    # the owner's `unmeasurable=` — `?` until a lifted SUMMARY answers it
+DOCKER_CENSUS=""     # the owner's `census=` — read to pick the class VERDICT, never printed raw
+DOCKER_ROOT_MEASURED=""  # the path THIS pass measured `df` against (the owner reports its own)
+RC_DOCKER=0
+VERDICT_DOCKER="not-run"
+NOTE_DOCKER=""
 # The worktree class's SECOND arm (abandoned scratch worktrees). It reports into the worktree class's
 # own keys — it is the same sink — and these are its accumulators.
 AW_FREED=0; AW_RAW=0; AW_MEASURED=1; AW_OUT=""; AW_NOTE=""
@@ -666,17 +731,21 @@ done
 # silently drops a sink, and an empty list means "reap nothing, forever" while the timer says ok.
 # ⛔ VALIDATE UNCONDITIONALLY. The guard used to be `if [ -n "$ONLY" ]`, so `--only ""` skipped it
 # entirely: ZERO classes ran and the pass exited 0 with `ok=1 classes=`. (Only the ARGV form can be
-# empty: `ONLY="${DISK_REAPER_ONLY:-uv,venv,worktree,duplicate-install,runner-work,runner-cache}"` substitutes the default for an empty env value.)
-if [ -z "$ONLY" ]; then die "--only was given an empty list (valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache)"; fi
+# empty: `ONLY="${DISK_REAPER_ONLY:-uv,venv,worktree,duplicate-install,runner-work,runner-cache,git-pack,docker}"` substitutes the default for an empty env value.)
+# ⛔ `git-pack` and `docker` ARE APPENDED AT THE END ON PURPOSE (#4451, #4165). They are the newest
+# classes: `uv` and the worktree arms free the most on a full box, and a failing delegate must never be
+# the reason they did not run. Appending also keeps the `only=uv,venv,worktree` PREFIX that
+# `disk-reaper.test.sh` T36 pins byte-for-byte.
+if [ -z "$ONLY" ]; then die "--only was given an empty list (valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack, docker)"; fi
 ONLY_CLASSES=""
 for c in $(printf '%s' "$ONLY" | tr ',' ' '); do
     case "$c" in
-        uv|venv|worktree|duplicate-install|runner-work|runner-cache) ;;
-        *) die "unknown --only class '$c' (valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache)" ;;
+        uv|venv|worktree|duplicate-install|runner-work|runner-cache|git-pack|docker) ;;
+        *) die "unknown --only class '$c' (valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack, docker)" ;;
     esac
     ONLY_CLASSES="${ONLY_CLASSES}${ONLY_CLASSES:+,}$c"
 done
-[ -n "$ONLY_CLASSES" ] || die "--only was given an empty list (valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache)"
+[ -n "$ONLY_CLASSES" ] || die "--only was given an empty list (valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack, docker)"
 ONLY="$ONLY_CLASSES"
 # ⛔ THE SIZE-TRIGGERED PASS IS THE `runner-cache` CLASS AND NOTHING ELSE. Forcing the list here (rather
 # than documenting "pass --only too") means a unit that got the arguments wrong cannot turn a frequent
@@ -828,6 +897,7 @@ print_status() {
     log_line "freed_mb_duplicate_install=$(status_field freed_mb_duplicate_install)"
     log_line "freed_mb_runner_work=$(status_field freed_mb_runner_work)"
     log_line "freed_mb_runner_cache=$(status_field freed_mb_runner_cache)"
+    log_line "freed_mb_docker=$(status_field freed_mb_docker)"
     log_line "freed_mb_unmeasured=$(status_field freed_mb_unmeasured)"
     log_line "would_free_mb_uv=$(status_field would_free_mb_uv)"
     log_line "would_free_mb_venv=$(status_field would_free_mb_venv)"
@@ -835,6 +905,7 @@ print_status() {
     log_line "would_free_mb_duplicate_install=$(status_field would_free_mb_duplicate_install)"
     log_line "would_free_mb_runner_work=$(status_field would_free_mb_runner_work)"
     log_line "would_free_mb_runner_cache=$(status_field would_free_mb_runner_cache)"
+    log_line "would_free_mb_docker=$(status_field would_free_mb_docker)"
     log_line "candidates_uv=$(status_field candidates_uv)"
     log_line "candidates_venv=$(status_field candidates_venv)"
     log_line "candidates_worktree=$(status_field candidates_worktree)"
@@ -848,6 +919,10 @@ print_status() {
     log_line "candidates_duplicate_install=$(status_field candidates_duplicate_install)"
     log_line "candidates_runner_work=$(status_field candidates_runner_work)"
     log_line "candidates_runner_cache=$(status_field candidates_runner_cache)"
+    log_line "candidates_docker=$(status_field candidates_docker)"
+    log_line "reaped_docker=$(status_field reaped_docker)"
+    log_line "unmeasurable_docker=$(status_field unmeasurable_docker)"
+    log_line "note_docker=$(status_field note_docker)"
     log_line "reaped_runner_cache=$(status_field reaped_runner_cache)"
     log_line "skipped_live_runner_cache=$(status_field skipped_live_runner_cache)"
     log_line "unmeasurable_runner_cache=$(status_field unmeasurable_runner_cache)"
@@ -877,6 +952,22 @@ print_status() {
     log_line "delegate_verdict_worktree=$(status_field delegate_verdict_worktree)"
     log_line "verdict_runner_work=$(status_field verdict_runner_work)"
     log_line "verdict_runner_cache=$(status_field verdict_runner_cache)"
+    # ⛔ WRITTEN EVERY PASS ⇒ PRINTABLE HERE (the rule this block already states for
+    # `unmeasurable_runner_work`). `verdict_git_pack` and `verdict_docker` are what
+    # `cloud-cell-supervisor.sh` and `fleet-health.py` read to put class status on an operator's
+    # screen; with no line here a field would be parsed from a verb that never emitted it — the exact
+    # false PASS #3057 found for `verdict_duplicate_install`.
+    log_line "verdict_git_pack=$(status_field verdict_git_pack)"
+    log_line "freed_mb_git_pack=$(status_field freed_mb_git_pack)"
+    log_line "would_free_mb_git_pack=$(status_field would_free_mb_git_pack)"
+    log_line "candidates_git_pack=$(status_field candidates_git_pack)"
+    log_line "tmp_removed_git_pack=$(status_field tmp_removed_git_pack)"
+    log_line "repacked_git_pack=$(status_field repacked_git_pack)"
+    log_line "kept_git_pack=$(status_field kept_git_pack)"
+    log_line "deferred_git_pack=$(status_field deferred_git_pack)"
+    log_line "failed_git_pack=$(status_field failed_git_pack)"
+    log_line "note_git_pack=$(status_field note_git_pack)"
+    log_line "verdict_docker=$(status_field verdict_docker)"
     # ⛔ AND `verdict_duplicate_install=` ON THE SAME RULE — it was the ONE field of the five the rule
     # above is written for that the reader still could not print (#3057 review, P1). `record_body` has
     # written it every pass since the class landed, `cloud-cell-supervisor.sh` parses it out of THIS
@@ -1155,6 +1246,8 @@ LANDED_WT_REAPER_PATH="$(find_delegate "${LANDED_WT_REAPER:-}" reap-landed-workt
 DUP_INSTALL_REAPER_PATH="$(find_delegate "${DUP_INSTALL_REAPER:-}" reap-duplicate-installs.sh)" || DUP_INSTALL_REAPER_PATH=""
 RUNNER_WORK_REAPER_PATH="$(find_delegate "${RUNNER_WORK_REAPER:-}" reap-runner-work.sh)" || RUNNER_WORK_REAPER_PATH=""
 RUNNER_CACHE_REAPER_PATH="$(find_delegate "${RUNNER_CACHE_REAPER:-}" reap-runner-cache.sh)" || RUNNER_CACHE_REAPER_PATH=""
+GIT_PACK_REAPER_PATH="$(find_delegate "${GIT_PACK_REAPER:-}" reap-git-packs.sh)" || GIT_PACK_REAPER_PATH=""
+DOCKER_REAPER_PATH="$(find_delegate "${DOCKER_REAPER:-}" reap-docker.sh)" || DOCKER_REAPER_PATH=""
 # ── bounded probes ──────────────────────────────────────────────────────────────────────────────
 # Every subprocess that reads the filesystem runs under a watchdog: a reaper that HANGS the cell is
 # worse than the disk it was reclaiming. `du` is charged to the class watchdog, and a timeout is a
@@ -1455,6 +1548,11 @@ if [ -n "$STATE_DIR_PRIMARY_NOTE" ]; then
     # name — so the fallback path silently wrote a DIFFERENT log from the normal path, on the one pass
     # (a full disk) where the log is the only record anyone reads afterwards (#4169 review, P3).
     export REAP_RC_LOG="${REAP_RC_LOG:-$STATE_DIR/runner-cache-reap.log}"
+    # …and the git-pack owner, for the same reason: without it the per-repo locks and the pass log stay
+    # in `$HOME` and the class reports `lock-uncreatable` (rc 3) on EXACTLY the pass the fallback exists
+    # for — an inert class on a full disk is the shape #2443 removed for every other owner.
+    export REAP_GP_STATE_DIR="${REAP_GP_STATE_DIR:-$STATE_DIR}"
+    export REAP_GP_LOG="${REAP_GP_LOG:-$STATE_DIR/reap-git-packs.log}"
     # Scratch too: the bounded probes and the venv owner's `mktemp` would otherwise still target the
     # exhausted filesystem. `tb_bound_tmp` is lazy and idempotent, so the retry below only creates the
     # scratch that the earlier attempt could not.
@@ -1903,6 +2001,11 @@ class_verdict() { # class_verdict <rc>
 #   7    DEFERRED (a live tool holds     —                         —
 #        the cache; nothing acted on)
 #
+#   reap-runner-cache.sh and reap-git-packs.sh share this table's MEANINGS but not its spellings:
+#   `reap-git-packs.sh` emits 7 for "a live git writer is active in a repo that HAS work" (a deferral,
+#   the routine state of a busy cell) and 3 for an unreadable census / a refused headroom gate, so its
+#   7 is mapped to DEFERRED (6) and nothing else is widened.
+#
 # So 4 means the OPPOSITE in the cache owner to what it means in the other two, and only the cache
 # owner has genuinely benign non-zero outcomes. Mapping is therefore per class:
 #   * uv 4 (did not run) and uv 7 (deferred) -> 6 DEFERRED. Both mean "ran, declined, claimed
@@ -1918,7 +2021,7 @@ delegate_rc() { # delegate_rc <class> <delegate-exit>
         0) printf '0' ;;
         5) printf '5' ;;
         4) case "$1" in uv) printf '6' ;; *) printf '4' ;; esac ;;
-        7) case "$1" in uv) printf '6' ;; *) printf '3' ;; esac ;;
+        7) case "$1" in uv|git-pack) printf '6' ;; *) printf '3' ;; esac ;;
         *) printf '3' ;;
     esac
 }
@@ -1946,6 +2049,7 @@ note_for() { # note_for <delegate> <rc> [family]
         3) printf '%s exited 3 — it FAILED CLOSED (could not do the work; see its log)' "$1" ;;
         7) case "${3:-}" in
                uv) printf '%s exited 7 — DEFERRED: a live tool holds the cache' "$1" ;;
+               git-pack) printf '%s exited 7 — DEFERRED: a live git writer (index-pack/pack-objects/repack/gc/fetch-pack/…) is active in a repo that HAS work, so nothing was removed or repacked there' "$1" ;;
                *)  printf '%s exited %s' "$1" "$2" ;;
            esac ;;
         *) printf '%s exited %s' "$1" "$2" ;;
@@ -3722,6 +3826,339 @@ reap_runner_cache() {
     return 0
 }
 
+# ── class: git-pack (the checkouts' `.git/objects/pack`; agent-infra#4451) ─────────────────────
+# MEASURED (2026-11-25, five cells): `/home/cmux/tortoise/.git/objects/pack` held **58 GB / 22,147
+# packs** on pi-cell-5 (22,145 of them `.promisor`), **37 GB** on pi-cell-3 and **34 GB** on pi-cell-1,
+# against 1.7–1.8 GB on the two healthy cells — because those checkouts carry `gc.auto=0` and nothing
+# scheduled ever consolidates the object store. `git gc` is not the remedy and is not available to this
+# pass: on pi-cell-3 it fails `rc=128` on a stale 0-byte `refs/heads/p1-10360b.lock`, and it runs
+# `git worktree prune` itself, which `AGENTS.md` forbids in an unattended pass.
+#
+# ⛔ THE SAFETY PROPERTY IS "NEVER REMOVE UNDER A LIVE GIT WRITER, AND NEVER REPACK INTO A FULL DISK",
+# and it lives in the OWNER (`scripts/reap-git-packs.sh`), not here. This arm measures the `df` delta,
+# lifts the owner's ledger, and reports; it contains no `rm`, exactly as it does for every other class.
+#
+# ⛔ AND ITS `df` DELTA IS ONLY ITS OWN WHEN IT ACTED (see the attribution gate below). Every no-work arm
+# of this class exits 0 having done nothing at all — a healthy repo under both thresholds never even
+# reads a process table — so crediting that arm's delta to this class would report another process's
+# reclaim as this class's work, which is exactly the misreport `RW_FREED_UNATTRIB` was added for.
+
+# gp_df_targets — ONE existing directory per distinct filesystem the named repos live on. The object
+# store sits under `<repo>/.git`, so `<repo>` names the same filesystem in every layout this fleet has
+# (a separate `.git` mount is possible, and harmless here: the delta is an ACCOUNTING figure, and the
+# owner's own headroom gate — not this measurement — is what protects the repack).
+gp_df_targets() {
+    local r p dev seen=" "
+    [ -n "${REPOS:-}" ] || return 0
+    while IFS= read -r r; do
+        [ -n "$r" ] || continue
+        p="$r"
+        [ -d "$p" ] || continue
+        dev="$(fs_dev "$p")"
+        case "$seen" in *" ${dev:-?} "*) continue ;; esac
+        seen="$seen${dev:-?} "
+        printf '%s\n' "$p"
+    done <<<"$REPOS"
+}
+
+reap_git_pack() {
+    local out rc line rec="" tgt before after d freed=0 raw=0 MEASURED=1
+    local _gp_line="" _gp_cand="" _gp_tmp="" _gp_repacked="" _gp_kept="" _gp_deferred="" _gp_failed=""
+    local _gp_census="" _gp_repos=""
+    if [ -z "$GIT_PACK_REAPER_PATH" ]; then
+        log_line "disk-reaper: ⛔ class=git-pack FAIL-CLOSED — reap-git-packs.sh not found (looked at \$GIT_PACK_REAPER, \$HOME/.pi/agent/scripts, and beside this script)"
+        NOTE_GP="reap-git-packs.sh not found"; RC_GP=3
+        MISCONFIG="${MISCONFIG}${MISCONFIG:+, }git-pack-delegate-missing"
+        WANT_GP=0; VERDICT_GP="misconfigured"; DF_GP_OK=1; return 3
+    fi
+    if ! resolve_repos; then
+        # The same rule the venv/worktree arms apply: a class with no repo to scan is NOT a measured
+        # zero — nothing looked at the object store, so nothing may be claimed about it.
+        log_line "disk-reaper: ⛔ class=git-pack FAIL-CLOSED — no repo to scan (pass --repo PATH, or set DISK_REAPER_REPOS); a class that scans nothing is NOT a pass"
+        NOTE_GP="no repo to scan"; RC_GP=3
+        MISCONFIG="${MISCONFIG}${MISCONFIG:+, }git-pack-no-repo"
+        WANT_GP=0; VERDICT_GP="misconfigured"; DF_GP_OK=1; return 3
+    fi
+    # df BEFORE, per distinct filesystem.
+    while IFS= read -r tgt; do
+        [ -n "$tgt" ] || continue
+        before="$(free_kb_for_path "$tgt")"
+        if [ -n "$before" ]; then rec="${rec}${rec:+
+}${tgt}	${before}"; else MEASURED=0; fi
+    done <<<"$(gp_df_targets)"
+    # One invocation, every repo: the owner dedupes by canonical <git-common-dir> and holds ONE lock
+    # per object store, so passing the whole list keeps its accounting in one ledger instead of N.
+    # ⛔ AN ARRAY, NOT A JOINED STRING: a checkout path may contain a space, and an unquoted
+    # `$args` would split it into two operands — the owner would then refuse the half it could not use
+    # while this class still reported the other half as covered.
+    GP_REPO_ARGS=()
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        GP_REPO_ARGS[${#GP_REPO_ARGS[@]}]="--repo"
+        GP_REPO_ARGS[${#GP_REPO_ARGS[@]}]="$line"
+    done <<<"$REPOS"
+    # ⛔ NO `REAP_GP_*` TIME/AGE DIAL IS REDECLARED OR FORWARDED HERE. This class's bounds have exactly
+    # ONE declaration site (`scripts/reap-git-packs.sh`), which is also the file
+    # `extensions/shared/heartbeat-progress-edges.ts` registers them against; a pass-through copy in this
+    # entry point would be a second declaration of one policy that the registry's forward check cannot
+    # see, and the two could drift without either file changing its own default.
+    run_class bash "$GIT_PACK_REAPER_PATH" $(mode_flag) ${GP_REPO_ARGS[@]+"${GP_REPO_ARGS[@]}"}
+    out="$CLASS_OUT"; rc="$CLASS_RC"
+    log_line "$out"
+    # df AFTER, paired with each BEFORE by PATH (bash 3.2 has no associative array).
+    while IFS="	" read -r tgt before; do
+        [ -n "$tgt" ] || continue
+        after="$(free_kb_for_path "$tgt")"
+        if [ -n "$before" ] && [ -n "$after" ]; then
+            d=$(( (after - before) / 1024 )); raw=$((raw + d))
+            [ "$d" -lt 0 ] && d=0; freed=$((freed + d))
+        else
+            MEASURED=0
+        fi
+    done <<<"$rec"
+    # ── the owner's own ledger, lifted (never re-derived) ───────────────────────────────────────
+    _gp_line="$(grep -F 'SUMMARY class=git-pack' <<<"$out" | tail -1)"
+    _gp_census="$(kv_field "$_gp_line" census)"
+    _gp_repos="$(kv_field "$_gp_line" repos)"
+    _gp_cand="$(kv_field "$_gp_line" candidates)"
+    _gp_tmp="$(kv_field "$_gp_line" tmp_removed)"
+    _gp_repacked="$(kv_field "$_gp_line" repacked)"
+    _gp_kept="$(kv_field "$_gp_line" kept)"
+    _gp_deferred="$(kv_field "$_gp_line" deferred)"
+    _gp_failed="$(kv_field "$_gp_line" failed)"
+    # ⛔ THE COUNT IS A MEASUREMENT ONLY WHEN THE OWNER ACTUALLY ENUMERATED A STORE, and the two
+    # halves of that are SEPARATE facts — collapsing them into `census = ok` under-reported every
+    # healthy cell as `candidates_git_pack=?`. `census=unread` is not a failure: the owner returns at
+    # `KEEP reason=under-threshold` WITHOUT consulting the census, precisely so a busy box does not
+    # switch the class off — so on the common healthy repo `unread` is the normal, measured spelling.
+    # What licenses the count is `repos >= 1` (the owner increments it only after a repo's object store
+    # resolved, so a skipped/ambiguous repo counts nothing) TOGETHER with a census state in the
+    # measured allow-list. ⛔ AN ALLOW-LIST, NOT A DENY-LIST: `unreadable`/`library-missing`/
+    # `watchdog-invalid`/`dial-invalid`/`no-repos` — and any state a future owner adds — fall through
+    # to `?`, which under-reports rather than publishing the invented zero this pass has removed on
+    # every other class.
+    case "${_gp_census:-}" in
+        ok|unread)
+            # …and `repos` must be a whole number of at least one, `candidates` a whole number.
+            case "${_gp_repos:-}" in
+                ''|*[!0-9]*) : ;;
+                0*) : ;;
+                *) case "${_gp_cand:-}" in
+                       ''|*[!0-9]*) : ;;
+                       *) HAVE_GP_CAND=1; CAND_GP="$_gp_cand" ;;
+                   esac ;;
+            esac ;;
+    esac
+    case "${_gp_tmp:-}" in ''|*[!0-9]*) : ;; *) HAVE_GP_TMP=1; TMP_REMOVED_GP="$_gp_tmp" ;; esac
+    case "${_gp_repacked:-}" in ''|*[!0-9]*) : ;; *) HAVE_GP_REPACKED=1; REPACKED_GP="$_gp_repacked" ;; esac
+    case "${_gp_kept:-}" in ''|*[!0-9]*) : ;; *) GP_KEPT="$_gp_kept" ;; esac
+    case "${_gp_deferred:-}" in ''|*[!0-9]*) : ;; *) GP_DEFERRED="$_gp_deferred" ;; esac
+    case "${_gp_failed:-}" in ''|*[!0-9]*) : ;; *) GP_FAILED="$_gp_failed" ;; esac
+    # The dry-run "would free" figure: the owner sizes nothing (`du` on a 58 GB pack directory per pass is
+    # the load problem this class exists to remove) so the count is what a dry run publishes, and the
+    # class line says so rather than inventing an MB figure.
+    # The deferral is NAMEABLE, not implied: "a live git writer is active in a repo that has work" is a
+    # different remedy from "another pass holds the lock", and both arrive as the owner's rc 7.
+    case "${_gp_deferred:-}" in
+        ''|*[!0-9]*|0) : ;;
+        *) NOTE_GP="${NOTE_GP}${NOTE_GP:+; }${_gp_deferred} repo(s) DEFERRED — a live git writer was active (or another pass held the object store's lock), so nothing was removed or repacked there" ;;
+    esac
+    case "${_gp_census:-}" in
+        unreadable) NOTE_GP="${NOTE_GP}${NOTE_GP:+; }the process census could not be read, so no git writer could be ruled out and NOTHING was removed or repacked (fail-closed)" ;;
+        probe-unreadable|lock-uncreatable|interrupted) NOTE_GP="${NOTE_GP}${NOTE_GP:+; }the pack/lock probe could not complete (census=${_gp_census}), so candidates are UNMEASURED — nothing was removed or repacked" ;;
+        library-missing|watchdog-invalid|dial-invalid|no-repos) NOTE_GP="${NOTE_GP}${NOTE_GP:+; }the owner refused at startup (census=${_gp_census}) — see its log" ;;
+    esac
+    case "${_gp_failed:-}" in
+        ''|*[!0-9]*|0) : ;;
+        *) NOTE_GP="${NOTE_GP}${NOTE_GP:+; }${_gp_failed} action(s) FAILED (a scratch removal or a repack) — see the owner's log for which" ;;
+    esac
+    VERDICT_GP="$(class_verdict "$(delegate_rc git-pack "$rc")")"
+    RC_GP="$(delegate_rc git-pack "$rc")"
+    if [ "$RC_GP" != 0 ] && [ -z "$NOTE_GP" ]; then
+        NOTE_GP="$(note_for reap-git-packs.sh "$rc" git-pack)"
+    elif [ "$RC_GP" != 0 ]; then
+        NOTE_GP="${NOTE_GP}; $(note_for reap-git-packs.sh "$rc" git-pack)"
+    fi
+    DF_GP_OK="$MEASURED"; RAW_GP="$raw"
+    if is_dry; then FREED_GP=0
+    elif [ "${HAVE_GP_TMP:-0}" = 1 ] && [ "${HAVE_GP_REPACKED:-0}" = 1 ] \
+         && [ "$(( ${TMP_REMOVED_GP:-0} + ${REPACKED_GP:-0} ))" -gt 0 ]; then
+        FREED_GP="$freed"
+    else
+        # ⛔ DID NOTHING ⇒ THE DELTA IS NOT OURS. `DF_GP_OK=1` on purpose: the `df` DID answer, so the
+        # pass must not blame it — `freed_mb_git_pack=0` is then a measurement of THIS class's effect.
+        FREED_GP=0; RAW_GP=0
+    fi
+    if is_dry; then
+        log_line "disk-reaper: class=git-pack rc=$RC_GP verdict=$VERDICT_GP mode=dry-run candidates=$(_tally_num "$HAVE_GP_CAND" "$CAND_GP") would_free_du=n/a (reclaimable delta is unknown until git repack consolidates packs) freed_df=0MB kept=${GP_KEPT} deferred=${GP_DEFERRED} failed=${GP_FAILED} census=${_gp_census:-?}"
+    elif [ "$DF_GP_OK" = 1 ]; then
+        log_line "disk-reaper: class=git-pack rc=$RC_GP verdict=$VERDICT_GP mode=apply freed_df=${FREED_GP}MB df_raw=${RAW_GP}MB (df delta, credited only when the class acted) candidates=$(_tally_num "$HAVE_GP_CAND" "$CAND_GP") tmp_removed=$(_tally_num "$HAVE_GP_TMP" "$TMP_REMOVED_GP") repacked=$(_tally_num "$HAVE_GP_REPACKED" "$REPACKED_GP") kept=${GP_KEPT} deferred=${GP_DEFERRED} failed=${GP_FAILED} census=${_gp_census:-?}"
+    else
+        log_line "disk-reaper: class=git-pack rc=$RC_GP verdict=$VERDICT_GP mode=apply freed_df=unmeasured df_raw=? (df could not answer — this is NOT a measured zero) candidates=$(_tally_num "$HAVE_GP_CAND" "$CAND_GP") tmp_removed=$(_tally_num "$HAVE_GP_TMP" "$TMP_REMOVED_GP") repacked=$(_tally_num "$HAVE_GP_REPACKED" "$REPACKED_GP") kept=${GP_KEPT} deferred=${GP_DEFERRED} failed=${GP_FAILED} census=${_gp_census:-?}"
+    fi
+    return 0
+}
+
+# ── class: docker (Docker's own disk: orphaned BuildKit builders, their state volumes, aged images
+#    and build cache; agent-infra#4165) ──────────────────────────────────────────────────────────
+# The delete policy lives in `scripts/reap-docker.sh` and NOWHERE else — this arm owns the census
+# reading, the `df` attribution and the record. The two facts that make the attribution honest:
+#
+#   R1. THE `df` TARGET IS RESOLVED BEFORE `df_before`, from the daemon's OWN data root
+#       (`REAP_DOCKER_ROOT_DIR`, else `"data-root"` in /etc/docker/daemon.json, else /var/lib/docker)
+#       walked up to its nearest EXISTING ancestor — the same `free_kb_for_path` walk the other
+#       classes use, because the data root may not exist yet on a fresh box and measuring its parent
+#       is still the filesystem the reclaim lands on.
+#   R2. THE DELTA IS CREDITED ONLY WHEN THE OWNER SAYS SOMETHING WAS RECLAIMED. `reaped > 0` or
+#       `reclaimed_any = 1`; otherwise the `df` movement inside the window belongs to another process
+#       (a lane finishing, a CI job pulling an image) and crediting it would report a reclaim this
+#       class did not cause — the false credit `df`-instead-of-`du` was adopted to stop, arriving
+#       through the other door. The raw delta is still reported, AS an observation.
+#   R3. A DIFFERENT FILESYSTEM IS NOT A MEASUREMENT. The owner re-resolves the data root from the
+#       DAEMON (`docker info --format '{{.DockerRootDir}}'`), which can disagree with this pass's
+#       resolution — an unreadable daemon.json, a `--data-root` flag in the unit. Subtracting across
+#       two filesystems reports gigabytes of another mount's traffic as this class's reclaim, so a
+#       disagreement is `DF_DOCKER_OK=0` and the figure is `unmeasured`.
+#
+# ⛔ THE CENSUS TOKEN IS MAPPED, NOT PASSED THROUGH. `census=daemon-stopped` (the daemon is down and
+# its data root is genuinely absent — the ordinary macOS-with-Desktop-closed box) is `abstained`;
+# `census=partial` (something could not be measured — an unreadable volume census, an unresolvable
+# server version, a sentinel creation time) is `partial`, so `cloud-cell-supervisor.sh` and
+# `tools/fleet/fleet-health.py` surface `unmeasurable_docker=` instead of suppressing it;
+# `census=absent` is a real measurement (no docker on this box) and stays `ok`. `unreadable` and
+# `daemon-stopped-bytes-present` arrive with rc 3 and are already `fail-closed`.
+#
+# docker_root_dir — the daemon's data root as THIS pass can resolve it, or /var/lib/docker.
+docker_root_dir() {
+    local r dj
+    r="${REAP_DOCKER_ROOT_DIR-}"
+    if [ -n "$r" ]; then printf '%s\n' "$r"; return 0; fi
+    dj="/etc/docker/daemon.json"
+    if [ -r "$dj" ]; then
+        r="$(tr ',' '\n' <"$dj" 2>/dev/null | sed -n 's/.*"data-root"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+        [ -n "$r" ] && { printf '%s\n' "$r"; return 0; }
+    fi
+    printf '/var/lib/docker\n'
+}
+# docker_df_target <path> — the nearest EXISTING ancestor, i.e. the filesystem the reclaim lands on.
+docker_df_target() {
+    local p="$1" i
+    for i in 1 2 3 4 5 6 7 8; do
+        [ -d "$p" ] && { printf '%s\n' "$p"; return 0; }
+        [ "$p" = "/" ] && break
+        p="$(dirname "$p")"
+    done
+    printf '%s\n' "/"
+}
+
+reap_docker() {
+    local out rc before after d freed=0 raw=0 MEASURED=1 _dk_tgt="" _dk_root="" _dk_reported=""
+    local _dk_line="" _dk_census="" _dk_cand="" _dk_reaped="" _dk_unmeas="" _dk_kept="" _dk_failed=""
+    local _dk_rec="" _dk_why=""
+    if [ -z "$DOCKER_REAPER_PATH" ]; then
+        log_line "disk-reaper: ⛔ class=docker FAIL-CLOSED — reap-docker.sh not found (looked at \$DOCKER_REAPER, \$HOME/.pi/agent/scripts, and beside this script)"
+        NOTE_DOCKER="reap-docker.sh not found"; RC_DOCKER=3
+        MISCONFIG="${MISCONFIG}${MISCONFIG:+, }docker-delegate-missing"
+        WANT_DOCKER=0; VERDICT_DOCKER="misconfigured"; DF_DOCKER_OK=1; return 3
+    fi
+    # R1 — the target is decided BEFORE the first reading, and both readings use the SAME path.
+    _dk_root="$(docker_root_dir)"
+    _dk_tgt="$(docker_df_target "$_dk_root")"
+    DOCKER_ROOT_MEASURED="$_dk_tgt"
+    before="$(free_kb_for_path "$_dk_tgt")"
+    [ -n "$before" ] || MEASURED=0
+    # The delegate inherits this pass's environment, so the operator's REAP_DOCKER_* dials (and the
+    # volume arming decision) reach the OWNER without a second declaration here.
+    run_class bash "$DOCKER_REAPER_PATH" "$(mode_flag)"
+    out="$CLASS_OUT"; rc="$CLASS_RC"
+    log_line "$out"
+    # ── the owner's own ledger, lifted (never re-derived) ───────────────────────────────────────
+    _dk_line="$(grep -F 'SUMMARY class=docker' <<<"$out" | tail -1)"
+    _dk_census="$(kv_field "$_dk_line" census)"
+    _dk_cand="$(kv_field "$_dk_line" candidates)"
+    _dk_reaped="$(kv_field "$_dk_line" reaped)"
+    _dk_kept="$(kv_field "$_dk_line" kept)"
+    _dk_unmeas="$(kv_field "$_dk_line" unmeasurable)"
+    _dk_failed="$(kv_field "$_dk_line" failed)"
+    DOCKER_CENSUS="$_dk_census"
+    case "${_dk_reaped:-}" in
+        ''|*[!0-9]*) : ;;                        # unanswered: `REAPED_DOCKER` stays `?`, never an invented 0
+        *) HAVE_DOCKER_REAPED=1; REAPED_DOCKER="$_dk_reaped" ;;
+    esac
+    case "${_dk_unmeas:-}" in
+        ''|*[!0-9]*) : ;; *) DOCKER_UNMEAS="$_dk_unmeas" ;;
+    esac
+    # R3 — the owner's data root must be the SAME filesystem this pass measured.
+    _dk_reported="$(kv_field "$_dk_line" root_dir)"
+    if [ -n "$_dk_reported" ]; then
+        _dk_reported="$(docker_df_target "$_dk_reported")"
+        if [ "$(fs_dev "$_dk_reported")" != "$(fs_dev "$_dk_tgt")" ]; then
+            MEASURED=0
+            NOTE_DOCKER="${NOTE_DOCKER}${NOTE_DOCKER:+; }the pass measured df on $_dk_tgt but reap-docker.sh reports its data root on $_dk_reported (a DIFFERENT filesystem) — the reclaim is NOT ATTRIBUTED rather than subtracted across mounts"
+            log_line "disk-reaper: ⚠ class=docker df target MISMATCH — this pass measured $_dk_tgt ($(fs_dev "$_dk_tgt")), the owner reports $_dk_reported ($(fs_dev "$_dk_reported")); the reclaim is unmeasured"
+        fi
+    fi
+    # A nonzero `unmeasurable=` is NAMED: it is a decision an operator must be able to find without
+    # knowing the field exists — these candidates were KEPT for want of an answer.
+    case "${DOCKER_UNMEAS:-?}" in
+        ''|*[!0-9]*) : ;;
+        *) [ "$DOCKER_UNMEAS" -gt 0 ] && NOTE_DOCKER="${NOTE_DOCKER}${NOTE_DOCKER:+; }${DOCKER_UNMEAS} candidate(s) KEPT as UNMEASURED (a sentinel/unparseable creation time, an unreadable volume census, or an unresolvable server version — none of those is proof of death)" ;;
+    esac
+    # R2 — the after-reading, then the attribution gate.
+    after="$(free_kb_for_path "$_dk_tgt")"
+    if [ -n "$before" ] && [ -n "$after" ]; then
+        d=$(( (after - before) / 1024 )); raw=$d
+        [ "$d" -lt 0 ] && d=0
+        log_line "disk-reaper: class=docker disk=$_dk_tgt free_mb_before=$(( before / 1024 )) free_mb_after=$(( after / 1024 )) (df reading, not a du estimate)"
+        if [ "$MEASURED" = 1 ] && { { [ "${HAVE_DOCKER_REAPED:-0}" = 1 ] && [ "${REAPED_DOCKER:-0}" -gt 0 ]; } || [ "$(kv_field "$_dk_line" reclaimed_any)" = 1 ]; }; then
+            freed="$d"
+        else
+            # Nothing this class can claim. The delta is reported as an OBSERVATION and named.
+            [ "$raw" -ne 0 ] && NOTE_DOCKER="${NOTE_DOCKER}${NOTE_DOCKER:+; }nothing removable was reclaimed, so the ${raw}MB df change belongs to another process (not attributed)"
+        fi
+    else
+        MEASURED=0
+    fi
+    # ── the verdict ─────────────────────────────────────────────────────────────────────────────
+    RC_DOCKER="$(delegate_rc docker "$rc")"
+    VERDICT_DOCKER="$(class_verdict "$RC_DOCKER")"
+    if [ "$RC_DOCKER" != 0 ]; then
+        _dk_why="$(note_for reap-docker.sh "$rc")"
+        case "; ${NOTE_DOCKER:-};" in *"; $_dk_why;"*) : ;; *) NOTE_DOCKER="${NOTE_DOCKER}${NOTE_DOCKER:+; }$_dk_why" ;; esac
+    fi
+    # The census token, mapped (see the block above the function) — and ONLY when the pass itself has
+    # nothing worse to say, so a real failure is never relabelled `abstained`/`partial`.
+    case "$VERDICT_DOCKER" in
+        ok)
+            case "$_dk_census" in
+                daemon-stopped) VERDICT_DOCKER="abstained"
+                                log_line "disk-reaper: class=docker ABSTAINED — the daemon is not running and its data root is absent on this box, so there is nothing to measure (a clean abstention, not a pass that found the sink empty)" ;;
+                partial)        VERDICT_DOCKER="partial"
+                                log_line "disk-reaper: ⚠️  class=docker census PARTIAL — ${DOCKER_UNMEAS:-?} candidate(s) could not be MEASURED (a sentinel creation time, an unreadable volume census, or an unresolvable server version), so candidates=$_dk_cand is a LOWER BOUND (the unmeasured ones were KEPT)" ;;
+            esac ;;
+    esac
+    # A candidate count is a MEASUREMENT only when the owner answered it (census=ok|partial and a
+    # numeric `candidates=`). Anything else is `?`, never the initialised 0.
+    case "$_dk_census" in
+        ok|partial|absent|daemon-stopped)
+            case "${_dk_cand:-}" in
+                ''|*[!0-9]*) : ;;
+                *) CAND_DOCKER="$_dk_cand"; HAVE_DOCKER_CAND=1 ;;
+            esac ;;
+    esac
+    DF_DOCKER_OK="$MEASURED"; RAW_DOCKER="$raw"
+    if is_dry; then FREED_DOCKER=0; else FREED_DOCKER="$freed"; fi
+    if is_dry; then
+        log_line "disk-reaper: class=docker rc=$RC_DOCKER verdict=$VERDICT_DOCKER mode=dry-run candidates=$(_tally_num "$HAVE_DOCKER_CAND" "$CAND_DOCKER") would_free_du=not-sized (reap-docker.sh reports candidate COUNTS, not bytes; its WOULD-REMOVE/WOULD-PRUNE rows above name each one) freed_df=0MB census=${_dk_census:-?} reaped=$(_tally_num "$HAVE_DOCKER_REAPED" "$REAPED_DOCKER") kept=${_dk_kept:-?} unmeasurable=$DOCKER_UNMEAS root=$_dk_tgt"
+    elif [ "$DF_DOCKER_OK" = 1 ]; then
+        log_line "disk-reaper: class=docker rc=$RC_DOCKER verdict=$VERDICT_DOCKER mode=apply freed_df=${FREED_DOCKER}MB df_raw=${RAW_DOCKER}MB (df delta) candidates=$(_tally_num "$HAVE_DOCKER_CAND" "$CAND_DOCKER") reaped=$(_tally_num "$HAVE_DOCKER_REAPED" "$REAPED_DOCKER") kept=${_dk_kept:-?} unmeasurable=$DOCKER_UNMEAS failed=${_dk_failed:-?} census=${_dk_census:-?} root=$_dk_tgt"
+    else
+        log_line "disk-reaper: class=docker rc=$RC_DOCKER verdict=$VERDICT_DOCKER mode=apply freed_df=unmeasured df_raw=? (df could not answer, or it answered on a DIFFERENT filesystem than the owner's data root — this is NOT a measured zero) candidates=$(_tally_num "$HAVE_DOCKER_CAND" "$CAND_DOCKER") reaped=$(_tally_num "$HAVE_DOCKER_REAPED" "$REAPED_DOCKER") kept=${_dk_kept:-?} unmeasurable=$DOCKER_UNMEAS census=${_dk_census:-?} root=$_dk_tgt"
+    fi
+    return 0
+}
+
+
 # ── the pass ────────────────────────────────────────────────────────────────────────────────────
 MODE_TEXT=dry-run; is_dry || MODE_TEXT=apply
 acquire_lock
@@ -3747,7 +4184,7 @@ check_peer_locks
     # operator reads after the fact, and "which filesystem held this pass's lock" decides whether its
     # `df` deltas can be credited to it (agent-infra#2443).
     [ -n "$STATE_DIR_PRIMARY_NOTE" ] && log_line "disk-reaper: ⚠ state dir fallback — configured $STATE_DIR_PRIMARY is unusable ($STATE_DIR_PRIMARY_NOTE); lock/log/scratch/record on $STATE_DIR, and the delegates were given it too"
-    log "delegates: cache=${CACHE_REAPER_PATH:-MISSING} venv=${VENV_REAPER_PATH:-MISSING} worktree=${WORKTREE_REAPER_PATH:-MISSING} abandoned=${ABANDONED_WT_REAPER_PATH:-MISSING} dup-install=${DUP_INSTALL_REAPER_PATH:-MISSING} runner-work=${RUNNER_WORK_REAPER_PATH:-MISSING} runner-cache=${RUNNER_CACHE_REAPER_PATH:-MISSING}"
+    log "delegates: cache=${CACHE_REAPER_PATH:-MISSING} venv=${VENV_REAPER_PATH:-MISSING} worktree=${WORKTREE_REAPER_PATH:-MISSING} abandoned=${ABANDONED_WT_REAPER_PATH:-MISSING} dup-install=${DUP_INSTALL_REAPER_PATH:-MISSING} runner-work=${RUNNER_WORK_REAPER_PATH:-MISSING} runner-cache=${RUNNER_CACHE_REAPER_PATH:-MISSING} git-pack=${GIT_PACK_REAPER_PATH:-MISSING} docker=${DOCKER_REAPER_PATH:-MISSING}"
 } | tee -a "$LOG"
 
 # Heartbeat after each class: a pass that is making progress must never be aged out of its own lock.
@@ -3783,6 +4220,17 @@ if want_class runner-cache; then
         heartbeat_lock
     fi
 fi
+# ⛔ `docker` runs before `git-pack`, and BOTH are skipped on `--size-trigger` (which forces `--only
+# runner-cache` above, so neither is reachable there by construction, not by a second condition that
+# could drift). `reap-docker.sh` reports `census=absent` cleanly on boxes without Docker (#4165).
+want_class docker && { WANT_DOCKER=1; reap_docker; heartbeat_lock; }
+# ⛔ git-pack runs LAST OF ALL (#4451). It is the only class that executes a MULTI-MINUTE `git repack`
+# (bounded by its own REAP_GP_REPACK_TIMEOUT_SECONDS, default 600 — PER REPO, so a cell with several
+# object stores over threshold can still reach CLASS_TIMEOUT; the owner traps TERM and prints its
+# SUMMARY before exiting 3 there, which is what keeps a watchdog kill from arriving as an opaque rc 124
+# with no ledger), and scheduling it last means a slow object store can never be the reason a bigger arm
+# (including BuildKit volume cleanup) did not run.
+want_class git-pack && { WANT_GP=1; reap_git_pack; heartbeat_lock; }
 
 # Verdict. ⛔ ONE ordering, expressed ONCE: 3 fail-closed (a delegate's own 3, "could not run", or a
 # class that could not be SET UP at all — MISCONFIG) > 4 removal-failed > 6 deferred > 5 over-bound > 0.
@@ -3793,7 +4241,7 @@ verdict=0
 if [ -n "$MISCONFIG" ]; then
     verdict=3
 else
-    for rc in "$RC_UV" "$RC_VENV" "$RC_WT" "$RC_DUP" "$RC_RW" "$RC_RC"; do
+    for rc in "$RC_UV" "$RC_VENV" "$RC_WT" "$RC_DUP" "$RC_RW" "$RC_RC" "$RC_DOCKER" "$RC_GP"; do
         # ⛔ 5 IN AN APPLY PASS RANKS WITH A FAIL-CLOSED CLASS (3). In a dry run, "over bound" is the
         # dry run doing its job; in an ARMED pass the same 5 means a class ended BELOW its owner's
         # stated floor and nothing was reclaimed — the condition the floor exists to surface, so it must
@@ -3802,12 +4250,12 @@ else
         verdict="$(worst_rc "$verdict" "$rc")"
     done
     if [ "$verdict" = 0 ] && is_dry \
-       && { [ "$CAND_UV" -gt 0 ] || [ "$CAND_VENV" -gt 0 ] || [ "$CAND_WT" -gt 0 ] || [ "$CAND_DUP" -gt 0 ] || [ "$CAND_RW" -gt 0 ] || [ "$CAND_RC" -gt 0 ]; }; then
+       && { [ "$CAND_UV" -gt 0 ] || [ "$CAND_VENV" -gt 0 ] || [ "$CAND_WT" -gt 0 ] || [ "$CAND_DUP" -gt 0 ] || [ "$CAND_RW" -gt 0 ] || [ "$CAND_RC" -gt 0 ] || [ "$CAND_DOCKER" -gt 0 ] || [ "$CAND_GP" -gt 0 ]; }; then
         verdict=5
     fi
 fi
 
-TOTAL=$(( FREED_UV + FREED_VENV + FREED_WT + FREED_DUP + FREED_RW + FREED_RC ))
+TOTAL=$(( FREED_UV + FREED_VENV + FREED_WT + FREED_DUP + FREED_RW + FREED_RC + FREED_DOCKER + FREED_GP ))
 UNMEASURED=""; DF_UNM=""; LEDGER_UNM=""; SETUP_UNM=""
 _um() { UNMEASURED="${UNMEASURED}${UNMEASURED:+, }$1"; }
 _um_df() { _um "$1"; DF_UNM="${DF_UNM}${DF_UNM:+, }$1"; }
@@ -3822,6 +4270,11 @@ _is_unm() { case ",$UNMEASURED," in *",$1,"*) return 0 ;; esac; return 1; }
 [ "${DF_WT_OK:-0}" = 1 ] || _um_df worktree
 [ "${DF_DUP_OK:-0}" = 1 ] || _um_df duplicate-install
 [ "${DF_RC_OK:-0}" = 1 ] || _um_df runner-cache
+[ "${DF_GP_OK:-0}" = 1 ] || _um_df git-pack
+# ⛔ AND THE DOCKER CLASS, ON THE SAME RULE (#4165). Without this line a docker arm whose `df` could
+# not answer contributed its initialised 0 to the pass total — the "measured zero that is not a
+# measurement" this list exists to prevent, one class further on.
+[ "${DF_DOCKER_OK:-0}" = 1 ] || _um_df docker
 # ⛔ `UNMEASURED` IS ONE LIST WITH TWO CAUSES, and the surfaces that EXPLAIN it must not collapse them
 # (#3057 review, P2): `DF_UNM` = `df` could not answer; `LEDGER_UNM` = `df` ANSWERED and the OWNER never
 # did (a sweep cut short at CLASS_TIMEOUT), so the delta exists and merely cannot be attributed. Blaming
@@ -3849,10 +4302,11 @@ fi
 # REGISTERED arm could not be set up while its ABANDONED arm ran AND measured a reclaim; it then has a
 # real measurement (`WANT_WT=1`, a numeric `freed_mb_worktree`), so tainting the total with it would
 # report `unmeasured` on a pass whose every running class answered — the opposite misreport.
-for _cv in uv venv worktree duplicate-install runner-work runner-cache; do
+for _cv in uv venv worktree duplicate-install runner-work runner-cache docker git-pack; do
     case "$_cv" in
         uv) _ck=UV ;; venv) _ck=VENV ;; worktree) _ck=WT ;;
         duplicate-install) _ck=DUP ;; runner-work) _ck=RW ;; runner-cache) _ck=RC ;;
+        docker) _ck=DOCKER ;; git-pack) _ck=GP ;;
     esac
     eval "_cver=\${VERDICT_$_ck:-not-run}; _cw=\${WANT_$_ck:-0}"
     # ⛔ AND ITS OWN REASON CHANNEL. `DF_UNM`/`LEDGER_UNM` are the two causes the pass-end line already
@@ -3870,11 +4324,13 @@ done
 # for the class line. One vocabulary: a class that was NOT SELECTED contributes nothing; a class that
 # ran with no tally makes the TOTAL unknown. Computed once, before either the line or the log uses it,
 # so the two surfaces cannot disagree again.
-CAND_TOTAL="$(( CAND_UV + CAND_VENV + CAND_WT + CAND_DUP + CAND_RW + CAND_RC ))"
+CAND_TOTAL="$(( CAND_UV + CAND_VENV + CAND_WT + CAND_DUP + CAND_RW + CAND_RC + CAND_DOCKER + CAND_GP ))"
 { [ "${WANT_VENV:-0}" != 1 ] || [ "${HAVE_VENV_CAND:-0}" = 1 ]; } || CAND_TOTAL="?"
 { [ "${WANT_WT:-0}" != 1 ] || [ "${HAVE_WT_CAND:-0}" = 1 ]; } || CAND_TOTAL="?"
 { [ "${WANT_RW:-0}" != 1 ] || [ "${HAVE_RW_CAND:-0}" = 1 ]; } || CAND_TOTAL="?"
 { [ "${WANT_RC:-0}" != 1 ] || [ "${HAVE_RC_CAND:-0}" = 1 ]; } || CAND_TOTAL="?"
+{ [ "${WANT_GP:-0}" != 1 ] || [ "${HAVE_GP_CAND:-0}" = 1 ]; } || CAND_TOTAL="?"
+{ [ "${WANT_DOCKER:-0}" != 1 ] || [ "${HAVE_DOCKER_CAND:-0}" = 1 ]; } || CAND_TOTAL="?"
 # ⛔ A CLASS THAT MEASURED NOTHING CANNOT CONTRIBUTE A CONFIDENT `0` TO THE TOTAL — for ANY reason:
 # could not be SET UP (`misconfigured`), the delegate RAN and failed closed, or an armed pass with no
 # tally to lift. One rule over all five classes, so a sixth cannot be added and then forgotten here.
@@ -3888,7 +4344,7 @@ CAND_TOTAL="$(( CAND_UV + CAND_VENV + CAND_WT + CAND_DUP + CAND_RW + CAND_RC ))"
 #     back into the total — the very defect this loop exists to stop, one state over.
 # So "was selected" is `WANT=1` **or** `VERDICT=misconfigured`, and a selected class with no measurement
 # taints the sum. Polarity: deselected is silent, selected-but-unmeasured is `?`.
-for _cv in VENV WT UV DUP RW RC; do
+for _cv in VENV WT UV DUP RW RC DOCKER GP; do
     eval "_cw=\${WANT_$_cv:-0}; _ch=\${HAVE_${_cv}_CAND:-0}; _cv_verdict=\${VERDICT_$_cv:-not-run}"
     { [ "$_cw" = 1 ] || [ "$_cv_verdict" = misconfigured ]; } || continue
     [ "$_ch" = 1 ] || CAND_TOTAL="?"
@@ -3917,11 +4373,13 @@ if ! is_dry && [ -n "$UNMEASURED" ]; then _total_unmeasured=1; fi
 # nothing", not "measured 0" — counting those printed `0MB` for a pass in which no class ran at all), and it
 # says `none` when that set is empty.
 _measured_total=0; _measured_n=0
-for _mc in UV VENV WT DUP RW RC; do
+for _mc in VENV UV WT DUP RW RC DOCKER GP; do
     eval "_mok=\${DF_${_mc}_OK:-0}; _mfreed=\${FREED_${_mc}:-0}; _mw=\${WANT_${_mc}:-0}"
     case "$_mc" in
         UV) _mname=uv ;; VENV) _mname=venv ;; WT) _mname=worktree ;;
         DUP) _mname=duplicate-install ;; RW) _mname=runner-work ;; RC) _mname=runner-cache ;;
+        DOCKER) _mname=docker ;;
+        GP) _mname=git-pack ;;
     esac
     if [ "$_mok" = 1 ] && [ "$_mw" = 1 ] && ! _is_unm "$_mname"; then
         _measured_total=$(( _measured_total + _mfreed )); _measured_n=$(( _measured_n + 1 ))
@@ -3936,13 +4394,13 @@ done
 _pc() { [ "${3:-1}" = 1 ] || { printf 'not-run'; return 0; }
         [ "${1:-0}" = 1 ] && printf '%sMB' "$2" || printf 'unmeasured'; }
 if is_dry; then
-    log_line "disk-reaper: pass end mode=dry-run verdict=$verdict freed_df=0MB would_free_du=$(( WOULD_UV + WOULD_VENV + WOULD_WT + WOULD_DUP + WOULD_RW + WOULD_RC ))MB candidates=$CAND_TOTAL — NOTHING was removed"
+    log_line "disk-reaper: pass end mode=dry-run verdict=$verdict freed_df=0MB would_free_du=$(( WOULD_UV + WOULD_VENV + WOULD_WT + WOULD_DUP + WOULD_RW + WOULD_RC + WOULD_DOCKER ))MB (git-pack=n/a: a pack directory is never du'd per pass) candidates=$CAND_TOTAL — NOTHING was removed"
 else
     _unmwhy=""
     [ -n "$DF_UNM" ] && _unmwhy="df could not measure: $DF_UNM"
     [ -n "$LEDGER_UNM" ] && _unmwhy="${_unmwhy}${_unmwhy:+ — }owner never answered its ledger: $LEDGER_UNM"
     [ -n "$SETUP_UNM" ] && _unmwhy="${_unmwhy}${_unmwhy:+ — }could not be set up: $SETUP_UNM"
-    log_line "disk-reaper: pass end mode=apply verdict=$verdict $([ -n "$UNMEASURED" ] && printf 'freed_df=unmeasured (measured classes: %s)' "$( [ "$_measured_total" = none ] && printf 'none' || printf '%sMB' "$_measured_total" )" || printf 'freed_df=%sMB' "$TOTAL") (uv=$(_pc "${DF_UV_OK:-0}" "$FREED_UV" "$WANT_UV") venv=$(_pc "${DF_VENV_OK:-0}" "$FREED_VENV" "$WANT_VENV") worktree=$(_pc "${DF_WT_OK:-0}" "$FREED_WT" "$WANT_WT") duplicate-install=$(_pc "${DF_DUP_OK:-0}" "$FREED_DUP" "$WANT_DUP") runner-work=$(_pc "${DF_RW_OK:-0}" "$FREED_RW" "$WANT_RW") runner-cache=$(_pc "${DF_RC_OK:-0}" "$FREED_RC" "$WANT_RC"))${_unmwhy:+ — $_unmwhy (not a measured zero)}"
+    log_line "disk-reaper: pass end mode=apply verdict=$verdict $([ -n "$UNMEASURED" ] && printf 'freed_df=unmeasured (measured classes: %s)' "$( [ "$_measured_total" = none ] && printf 'none' || printf '%sMB' "$_measured_total" )" || printf 'freed_df=%sMB' "$TOTAL") (uv=$(_pc "${DF_UV_OK:-0}" "$FREED_UV" "$WANT_UV") venv=$(_pc "${DF_VENV_OK:-0}" "$FREED_VENV" "$WANT_VENV") worktree=$(_pc "${DF_WT_OK:-0}" "$FREED_WT" "$WANT_WT") duplicate-install=$(_pc "${DF_DUP_OK:-0}" "$FREED_DUP" "$WANT_DUP") runner-work=$(_pc "${DF_RW_OK:-0}" "$FREED_RW" "$WANT_RW") runner-cache=$(_pc "${DF_RC_OK:-0}" "$FREED_RC" "$WANT_RC") docker=$(_pc "${DF_DOCKER_OK:-0}" "$FREED_DOCKER" "$WANT_DOCKER") git-pack=$(_pc "${DF_GP_OK:-0}" "$FREED_GP" "$WANT_GP"))${_unmwhy:+ — $_unmwhy (not a measured zero)}"
 fi
 
 # ── record it ───────────────────────────────────────────────────────────────────────────────────
@@ -3961,6 +4419,8 @@ DETAIL=""
 [ -n "$NOTE_DUP" ] && DETAIL="${DETAIL}${DETAIL:+; }$NOTE_DUP"
 [ -n "$NOTE_RW" ] && DETAIL="${DETAIL}${DETAIL:+; }$NOTE_RW"
 [ -n "$NOTE_RC" ] && DETAIL="${DETAIL}${DETAIL:+; }$NOTE_RC"
+[ -n "$NOTE_DOCKER" ] && DETAIL="${DETAIL}${DETAIL:+; }$NOTE_DOCKER"
+[ -n "$NOTE_GP" ] && DETAIL="${DETAIL}${DETAIL:+; }$NOTE_GP"
 [ -n "$MISCONFIG" ] && DETAIL="${DETAIL}${DETAIL:+; }cannot run: ${MISCONFIG}"
 [ -n "$LEDGER_UNM" ] && DETAIL="${DETAIL}${DETAIL:+; }owner never answered its ledger for: ${LEDGER_UNM} (not a measured zero)"
 [ -n "$DF_UNM" ] && DETAIL="${DETAIL}${DETAIL:+; }df could not measure the reclaim for: ${DF_UNM} (not a measured zero)"
@@ -3992,18 +4452,23 @@ record_body() {
     # In a dry run nothing was removed, so 0 is measured, not unmeasured.
     _rc() { [ "${3:-1}" = 1 ] || { printf 'not-run'; return 0; }
              { [ "${1:-0}" = 1 ] || is_dry; } && printf '%s' "$2" || printf 'unmeasured'; }
+    # The same function under a name the newest class's fields read, so a reader can see AT THE FIELD
+    # that `git-pack`'s `freed_mb` uses the pass's ONE polarity rather than a second definition of it.
+    _rc_gp() { _rc "$@"; }
     printf 'freed_mb_uv=%s\n' "$(_rc "${DF_UV_OK:-0}" "$FREED_UV" "$WANT_UV")"
     printf 'freed_mb_venv=%s\n' "$(_rc "${DF_VENV_OK:-0}" "$FREED_VENV" "$WANT_VENV")"
     printf 'freed_mb_worktree=%s\n' "$(_rc "${DF_WT_OK:-0}" "$FREED_WT" "$WANT_WT")"
     printf 'freed_mb_duplicate_install=%s\n' "$(_rc "${DF_DUP_OK:-0}" "$FREED_DUP" "$WANT_DUP")"
     printf 'freed_mb_runner_work=%s\n' "$(_rc "${DF_RW_OK:-0}" "$FREED_RW" "$WANT_RW")"
     printf 'freed_mb_runner_cache=%s\n' "$(_rc "${DF_RC_OK:-0}" "$FREED_RC" "$WANT_RC")"
+    printf 'freed_mb_docker=%s\n' "$(_rc "${DF_DOCKER_OK:-0}" "$FREED_DOCKER" "$WANT_DOCKER")"
     printf 'would_free_mb_uv=%s\n' "$WOULD_UV"
     printf 'would_free_mb_venv=%s\n' "$WOULD_VENV"
     printf 'would_free_mb_worktree=%s\n' "$WOULD_WT"
     printf 'would_free_mb_duplicate_install=%s\n' "$WOULD_DUP"
     printf 'would_free_mb_runner_work=%s\n' "$WOULD_RW"
     printf 'would_free_mb_runner_cache=%s\n' "$WOULD_RC"
+    printf 'would_free_mb_docker=%s\n' "$WOULD_DOCKER"
     printf 'candidates_uv=%s\n' "$(_class_rec "${VERDICT_UV:-not-run}" "${WANT_UV:-0}" "${HAVE_UV_CAND:-0}" "$CAND_UV")"
     printf 'classified_venv=%s\n' "$(_tally_rec "${WANT_VENV:-0}" "${HAVE_VENV_TALLY:-0}" "${CLASSIFIED_VENV:-}")"
     printf 'preserved_venv=%s\n' "$(_tally_rec "${WANT_VENV:-0}" "${HAVE_VENV_TALLY:-0}" "${PRESERVED_VENV:-}")"
@@ -4086,6 +4551,22 @@ record_body() {
     # prune — and the next tick continues; ⛔ including a prune CLAMPED to the budget it had left, which
     # used to publish `capped=0 remaining=0` about the pass the cap had cut short).
     printf 'candidates_runner_cache=%s\n' "$(_class_rec "${VERDICT_RC:-not-run}" "${WANT_RC:-0}" "${HAVE_RC_CAND:-0}" "$CAND_RC")"
+    # ── class=docker (#4165). Its ledger is deliberately its own shape: `reaped` and `reclaimed_any`
+    # are BOTH published because they answer different questions — `reaped=` is what this class
+    # REMOVED, and `reclaimed_any=` is whether docker's own report carried a non-zero figure, which is
+    # the ONLY thing that lets this pass attribute a `df` delta to itself. A class that measured
+    # nothing answers `?` on the same polarity as every sibling.
+    printf 'candidates_docker=%s\n' "$(_class_rec "${VERDICT_DOCKER:-not-run}" "${WANT_DOCKER:-0}" "${HAVE_DOCKER_CAND:-0}" "$CAND_DOCKER")"
+    _dk_tally_rec() {
+        case "${VERDICT_DOCKER:-not-run}" in
+            misconfigured) printf '?' ;;
+            not-run)       printf 'not-run' ;;
+            *) [ "${WANT_DOCKER:-0}" = 1 ] && printf '%s' "$1" || printf 'not-run' ;;
+        esac
+    }
+    printf 'reaped_docker=%s\n' "$(_dk_tally_rec "$REAPED_DOCKER")"
+    printf 'unmeasurable_docker=%s\n' "$(_dk_tally_rec "$DOCKER_UNMEAS")"
+    printf 'note_docker=%s\n' "$NOTE_DOCKER"
     _rc_tally_rec() {
         case "${VERDICT_RC:-not-run}" in
             misconfigured) printf '?' ;;
@@ -4099,12 +4580,35 @@ record_body() {
     printf 'cache_mb_runner_cache=%s\n' "$(_rc_tally_rec "$RC_CACHE_MB")"
     printf 'capped_runner_cache=%s\n' "$(_rc_tally_rec "$RC_CAPPED")"
     printf 'note_runner_cache=%s\n' "$NOTE_RC"
+    # ── class=git-pack (#4451). Its ledger publishes the TWO different actions it can take on one
+    # object store (`tmp_removed` scratch files, `repacked` whole stores) plus the three dispositions a
+    # pass can reach without acting (`kept` under threshold, `deferred` behind a live writer or another
+    # pass's lock, `failed` an action that errored). Without those, "why is the object store still
+    # 58 GB" has no answer on the record — the class would read `freed_mb_git_pack=0` and nothing more.
+    printf 'freed_mb_git_pack=%s\n' "$(_rc_gp "${DF_GP_OK:-0}" "$FREED_GP" "$WANT_GP")"
+    printf 'would_free_mb_git_pack=%s\n' "$WOULD_GP"
+    printf 'candidates_git_pack=%s\n' "$(_class_rec "${VERDICT_GP:-not-run}" "${WANT_GP:-0}" "${HAVE_GP_CAND:-0}" "$CAND_GP")"
+    _gp_tally_rec() {
+        case "${VERDICT_GP:-not-run}" in
+            misconfigured) printf '?' ;;
+            not-run)       printf 'not-run' ;;
+            *) [ "${WANT_GP:-0}" = 1 ] && printf '%s' "$1" || printf 'not-run' ;;
+        esac
+    }
+    printf 'tmp_removed_git_pack=%s\n' "$(_gp_tally_rec "$(_tally_num "$HAVE_GP_TMP" "$TMP_REMOVED_GP")")"
+    printf 'repacked_git_pack=%s\n' "$(_gp_tally_rec "$(_tally_num "$HAVE_GP_REPACKED" "$REPACKED_GP")")"
+    printf 'kept_git_pack=%s\n' "$(_gp_tally_rec "$GP_KEPT")"
+    printf 'deferred_git_pack=%s\n' "$(_gp_tally_rec "$GP_DEFERRED")"
+    printf 'failed_git_pack=%s\n' "$(_gp_tally_rec "$GP_FAILED")"
+    printf 'note_git_pack=%s\n' "$NOTE_GP"
     printf 'verdict_uv=%s\n' "$VERDICT_UV"
     printf 'verdict_venv=%s\n' "$VERDICT_VENV"
     printf 'verdict_worktree=%s\n' "$VERDICT_WT"
     printf 'verdict_duplicate_install=%s\n' "$VERDICT_DUP"
     printf 'verdict_runner_work=%s\n' "$VERDICT_RW"
     printf 'verdict_runner_cache=%s\n' "$VERDICT_RC"
+    printf 'verdict_docker=%s\n' "$VERDICT_DOCKER"
+    printf 'verdict_git_pack=%s\n' "$VERDICT_GP"
     # empty=no repo was skipped; otherwise `<repo>[<reason>], ...` — the subject the class verdict
     # never had (#2443).
     printf 'skipped_worktree=%s\n' "$SKIPPED_WT"
@@ -4135,7 +4639,7 @@ record_body() {
     # in ONE class while reading healthy — so a four-class sum would have reported
     # `alert=under-reclaim` on the pass that just fixed the box. `FREED_RW` is the same unit (MB, a df
     # delta), and `TOTAL` above is the same sum, so the two surfaces cannot disagree.
-    _freed_total=$(( ${FREED_UV:-0} + ${FREED_VENV:-0} + ${FREED_WT:-0} + ${FREED_DUP:-0} + ${FREED_RW:-0} + ${FREED_RC:-0} ))
+    _freed_total=$(( ${FREED_UV:-0} + ${FREED_VENV:-0} + ${FREED_WT:-0} + ${FREED_DUP:-0} + ${FREED_RW:-0} + ${FREED_RC:-0} + ${FREED_DOCKER:-0} + ${FREED_GP:-0} ))
     # ⛔ THE SIXTH CLASS IS IN THE SUM (#4169 review, P3). `runner-cache` was missing here, so
     # `freed_mb_total=` — and the `alert=under-reclaim` derived from the same total — silently excluded
     # everything the newest class freed: a box whose ONLY reclamation was its runner caches read
@@ -4222,6 +4726,6 @@ write_record "$RECORD_DIR" 2>/dev/null \
 # record said `freed_mb_venv=unmeasured`. One pass, one vocabulary — `not-run`/`unmeasured`/`NMB`.
 _freed_log="$TOTAL"
 if [ "${_total_unmeasured:-0}" = 1 ]; then _freed_log="unmeasured"; fi
-log "==== pass end mode=$MODE_TEXT verdict=$verdict freed_mb=$_freed_log uv=$(_pc "${DF_UV_OK:-0}" "$FREED_UV" "$WANT_UV") venv=$(_pc "${DF_VENV_OK:-0}" "$FREED_VENV" "$WANT_VENV") worktree=$(_pc "${DF_WT_OK:-0}" "$FREED_WT" "$WANT_WT") duplicate_install=$(_pc "${DF_DUP_OK:-0}" "$FREED_DUP" "$WANT_DUP") runner_work=$(_pc "${DF_RW_OK:-0}" "$FREED_RW" "$WANT_RW") candidates=$CAND_TOTAL ===="
+log "==== pass end mode=$MODE_TEXT verdict=$verdict freed_mb=$_freed_log uv=$(_pc "${DF_UV_OK:-0}" "$FREED_UV" "$WANT_UV") venv=$(_pc "${DF_VENV_OK:-0}" "$FREED_VENV" "$WANT_VENV") worktree=$(_pc "${DF_WT_OK:-0}" "$FREED_WT" "$WANT_WT") duplicate_install=$(_pc "${DF_DUP_OK:-0}" "$FREED_DUP" "$WANT_DUP") runner_work=$(_pc "${DF_RW_OK:-0}" "$FREED_RW" "$WANT_RW") runner_cache=$(_pc "${DF_RC_OK:-0}" "$FREED_RC" "$WANT_RC") docker=$(_pc "${DF_DOCKER_OK:-0}" "$FREED_DOCKER" "$WANT_DOCKER") git_pack=$(_pc "${DF_GP_OK:-0}" "$FREED_GP" "$WANT_GP") candidates=$CAND_TOTAL ===="
 
 exit "$verdict"

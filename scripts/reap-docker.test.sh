@@ -1,0 +1,604 @@
+#!/usr/bin/env bash
+# reap-docker.test.sh — the `docker` class owner (agent-infra#4165) and the arms that make it safe.
+#
+# Run: bash scripts/reap-docker.test.sh
+# Exits 0 when ALL assertions pass, 1 on any failure.
+#
+# ⛔ EVERY CASE IS MUTATION-CHECKED, on the rule this repo already applies to the #2542 classes: a test
+# that passes against a broken script proves nothing, so each case runs TWICE — once against the real
+# file (must PASS) and once against a MUTANT of that file with the case's own arm neutered (must FAIL).
+# If a mutation cannot be applied (the production line moved), the suite says so and counts a failure:
+# a stale mutation is a case that has silently stopped checking anything (#4336).
+#
+# COVERAGE — one case per safety property the owner's header states:
+#   A   THE AGE GATE AND THE PREFIX GATE. An aged orphaned `buildx_buildkit_builder-*` container is
+#       REAPED; a YOUNG one in the same run is KEPT by name; an unrelated container is not even a
+#       candidate (this class owns ONE population, not the box).
+#       Mutants: the age comparison; the prefix predicate (every container a candidate).
+#   B   A ZERO/SENTINEL CREATION TIME IS `unmeasurable`, NEVER "old" — `0001-01-01T00:00:00Z` (Go's
+#       zero time), an EMPTY string, and a pre-2000 epoch are all KEPT, counted, and the census reads
+#       `partial`. This is the fail-OPEN direction that would otherwise delete a live builder.
+#       Mutant: the pre-2000 bound removed (the zero value becomes maximally aged).
+#   C   THE PROTECTED-NAME LIST IS A REAL SECOND GATE, not decoration. Run against a mutant that
+#       widens the prefix predicate to `*` (every container a candidate), the shared DBs and the
+#       lane-container-reap population are still KEPT and named `reason=protected`; an ordinary
+#       container in the same run IS reaped (so the widened prefix is demonstrably in force).
+#       Mutant: the prefix widened AND the protected list neutered — then they are removed.
+#   D   THE VOLUME ARMS ARE DEFAULT-ARMED (DISARMABLE WITH `--no-volumes`) AND VERSION-GATED. Docker < 23 gets NO
+#       `volume prune` (pre-23 removes NAMED volumes too); an unreadable server version gets none
+#       either and the census reads `partial`; a >= 23 daemon gets it; a DISARMED pass still COUNTS
+#       the opportunity. And a `--dry-run` invokes ZERO `docker * prune` commands.
+#       Mutants: the volume arming gate; the pre-23 version gate; each dry-run guard.
+#   E   `reclaimed_any` IS PARSED, NOT ASSUMED: `Total reclaimed space: 1.2GB` and BuildKit's
+#       tab-separated `Total:\t1.45GB` both read as a reclaim; `0B` and `Total:\t0B` read as ZERO and
+#       claim no candidate.
+#       Mutant: the BuildKit `Total:` arm removed (a real build-cache reclaim reads as 0B).
+#   F   THE DAEMON CLASSIFICATION — FOUR states, only one of them benign. absent → rc 0; permission
+#       denied → rc 3 unreadable; daemon stopped with its data root on disk → rc 3 (the #2605/#2606
+#       false-PASS shape one layer down); daemon stopped with NO data root → rc 0.
+#       Mutant: the `daemon-stopped-bytes-present` fail-closed exit turned green.
+#   G   AN UNREADABLE PROCESS CENSUS REMOVES NOTHING and exits 3 — an aged orphaned container that
+#       WOULD be reaped stays, because "I could not ask who holds it" is not "nobody holds it".
+#       Mutant: the initial census gate removed.
+#   H   THE PROBE IS RE-ASKED IMMEDIATELY BEFORE THE REMOVAL (TOCTOU). The census fixture answers
+#       EMPTY first and NAMES THE BUILDER on the second call, so a build that started during the pass
+#       keeps its builder — a stub that always answered the same thing could not tell a re-probe from
+#       the frozen table.
+#       Mutant: the re-probe neutered (the stale, permissive census is reused).
+#   I   A DANGLING NAMED VOLUME THAT IS NOT BUILDKIT STATE IS NEVER TOUCHED, even with volumes ARMED —
+#       `falkordb_data` / `postgres_data` are a STOPPED SERVICE's data (#907 / #1678).
+#       Mutant: the buildx-state predicate widened to `*`.
+#   J   EVERY NUMERIC SEAM IS VALIDATED AT STARTUP — a leading zero (octal in `$(( ))`, decimal in
+#       `[ ]`), a non-number, and a ZERO age floor (which deletes the gate itself) are refusals, never
+#       defaults.
+#       Mutant: the leading-zero refusal removed.
+#
+# Hermetic: the docker client and the process census are FIXTURE STUBS ($T/docker, $T/ps-*), HOME is
+# redirected, and every fixture lives under $T. NOTHING here can talk to a real daemon or read the real
+# box's process-selected containers.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OWNER="$HERE/reap-docker.sh"
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  ✅ %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  ❌ %s\n' "$1"; }
+CASE_FAIL=0
+case_check() { # <0|1> <message>
+    if [ "$1" = 0 ]; then printf '     · %s\n' "$2"; return 0; fi
+    printf '     ✗ %s\n' "$2"; CASE_FAIL=$((CASE_FAIL + 1)); return 1
+}
+expect_pass() { local l="$1"; shift; if ( CASE_FAIL=0; "$@" ); then ok "$l"; else bad "$l"; fi; }
+expect_fail() { local l="$1"; shift
+    if ( CASE_FAIL=0; "$@" ); then bad "$l — MUTANT SURVIVED: the arm is not covered by this case"
+    else ok "$l"; fi; }
+
+[ -f "$OWNER" ] || { printf 'FATAL: %s missing — this suite tests the docker class owner\n' "$OWNER"; exit 1; }
+
+T="$(mktemp -d "${TMPDIR:-/tmp}/rd-test.XXXXXX")"
+T="$(cd "$T" && pwd -P)"
+cleanup() { rm -rf "$T"; }
+trap cleanup EXIT
+
+# ⛔ THE BOX'S OWN HARNESS ENV MUST NOT LEAK IN: a present-but-wrong seam would make a case fail for the
+# box's reason rather than the code's.
+unset REAP_DOCKER_BUILDX_MIN_AGE_SECONDS REAP_DOCKER_VOLUME_MIN_AGE_SECONDS \
+      REAP_DOCKER_IMAGE_MIN_AGE_HOURS REAP_DOCKER_CACHE_MIN_AGE_HOURS \
+      REAP_DOCKER_CMD_TIMEOUT_SECONDS REAP_DOCKER_ROOT_DIR REAP_DOCKER_VOLUMES \
+      REAP_DOCKER_BIN REAP_DOCKER_PS_BIN REAP_DOCKER_NOW_EPOCH REAP_DOCKER_DRY_RUN 2>/dev/null || true
+export HOME="$T/home"; mkdir -p "$HOME"
+
+# apply_mutation <src> <dest> <sed-expression> — write the mutant; FAIL LOUDLY when nothing changed.
+apply_mutation() {
+    local src="$1" dest="$2" expr="$3"
+    mkdir -p "$(dirname "$dest")"
+    ln -sfn "$HERE/lib" "$(dirname "$dest")/lib"
+    sed "$expr" "$src" >"$dest" 2>/dev/null || return 1
+    cmp -s "$src" "$dest" && return 1              # the expression matched nothing: a STALE mutation
+    bash -n "$dest" 2>/dev/null || return 1        # a syntax error is not a mutation of behaviour
+    chmod +x "$dest"
+    return 0
+}
+
+# ── fixtures ───────────────────────────────────────────────────────────────────────────────────
+# THE DOCKER STUB. Every answer comes from a fixture file under $DK_STATE, so ONE stub serves every
+# case and no case depends on a real daemon. `$DK_CALLS` records every argv, which is how the
+# "a dry run invokes ZERO prune verbs" arms are asserted (a log line would not prove the verb ran).
+DOCKER_STUB="$T/docker"
+cat >"$DOCKER_STUB" <<'STUB'
+#!/bin/sh
+[ -n "${DK_CALLS:-}" ] && printf '%s\n' "$*" >>"$DK_CALLS"
+case "${1:-}" in
+  info)
+    if [ -n "${DK_INFO_FAIL:-}" ]; then printf '%s\n' "$DK_INFO_FAIL" >&2; exit 1; fi
+    case "$*" in *DockerRootDir*) printf '%s\n' "${DK_ROOT:-/fixture/docker}" ;; esac
+    exit 0 ;;
+  ps)
+    [ -n "${DK_PS_FAIL:-}" ] && exit 1
+    cat "$DK_STATE/ps-a" 2>/dev/null
+    exit 0 ;;
+  inspect)   # inspect --format <fmt> <id>
+    cat "$DK_STATE/created.${4:-}" 2>/dev/null
+    exit 0 ;;
+  volume)
+    case "${2:-}" in
+      ls) cat "$DK_STATE/vols" 2>/dev/null; exit 0 ;;
+      inspect) cat "$DK_STATE/vcreated.${5:-}" 2>/dev/null; exit 0 ;;
+      rm) exit "${DK_VOL_RM_RC:-0}" ;;
+      prune) printf '%s\n' "${DK_VOL_PRUNE_OUT:-Total reclaimed space: 0B}"; exit 0 ;;
+    esac
+    exit 0 ;;
+  version) printf '%s\n' "${DK_SRV-29.1.3}"; exit 0 ;;
+  system)
+    if [ -n "${DK_DF_FAIL:-}" ]; then exit 1; fi
+    cat "$DK_STATE/df" 2>/dev/null
+    exit 0 ;;
+  rm) exit "${DK_RM_RC:-0}" ;;
+  image)  cat "$DK_STATE/image.out" 2>/dev/null || printf 'Total reclaimed space: 0B\n'; exit 0 ;;
+  builder) cat "$DK_STATE/builder.out" 2>/dev/null || printf 'Total:\t0B\n'; exit 0 ;;
+esac
+exit 0
+STUB
+chmod +x "$DOCKER_STUB"
+
+# THE PROCESS-CENSUS STUBS. `ps_stub` always answers `$DK_STATE/ps-table`; `ps_seq_stub` answers
+# `ps-table` on the FIRST call and `ps-table2` after it — the only fixture that can observe a re-probe.
+# ⛔ EVERY STUB EMITS A BASELINE ROW. An EMPTY `ps -axo` is treated by the owner as an UNREADABLE
+# census (correctly — a real process table is never empty), so a fixture that answered nothing would
+# make every case fail closed for a fixture reason and hide what each case measures.
+PS_STUB="$T/ps-stub"
+cat >"$PS_STUB" <<'STUB'
+#!/bin/sh
+printf '  1 /sbin/init\n'
+cat "$DK_STATE/ps-table" 2>/dev/null
+exit 0
+STUB
+chmod +x "$PS_STUB"
+PS_SEQ_STUB="$T/ps-seq-stub"
+cat >"$PS_SEQ_STUB" <<'STUB'
+#!/bin/sh
+n=$(cat "$DK_STATE/ps-seq-n" 2>/dev/null || printf 0)
+n=$((n + 1))
+printf '%s' "$n" >"$DK_STATE/ps-seq-n"
+printf '  1 /sbin/init\n'
+if [ "$n" -le 1 ]; then cat "$DK_STATE/ps-table" 2>/dev/null; else cat "$DK_STATE/ps-table2" 2>/dev/null; fi
+exit 0
+STUB
+chmod +x "$PS_SEQ_STUB"
+PS_FAIL_STUB="$T/ps-fail-stub"
+cat >"$PS_FAIL_STUB" <<'STUB'
+#!/bin/sh
+exit 1
+STUB
+chmod +x "$PS_FAIL_STUB"
+# ⛔ FAILS ONLY THE FIRST CALL. `case_g` measures the INITIAL census gate; with a stub that fails
+# EVERY call the re-probe inside `reap_one_container` would keep the candidate on its own, and a mutant
+# that removed the initial gate would look identical to the real file — a survivable (vacuous) case.
+PS_FAIL_FIRST_STUB="$T/ps-fail-first-stub"
+cat >"$PS_FAIL_FIRST_STUB" <<'STUB'
+#!/bin/sh
+n=$(cat "$DK_STATE/ps-fff-n" 2>/dev/null || printf 0)
+n=$((n + 1))
+printf '%s' "$n" >"$DK_STATE/ps-fff-n"
+[ "$n" -le 1 ] && exit 1
+printf '  1 /sbin/init\n'
+cat "$DK_STATE/ps-table" 2>/dev/null
+exit 0
+STUB
+chmod +x "$PS_FAIL_FIRST_STUB"
+
+# ── fixture helpers ───────────────────────────────────────────────────────────────────────────
+# mk_state <dir> — a fresh fixture state dir (census, container list, volume list, prune outputs).
+mk_state() {
+    local d="$1"
+    mkdir -p "$d" "$d/root"
+    : >"$d/ps-a"
+    : >"$d/ps-table"
+    : >"$d/ps-table2"
+    : >"$d/vols"
+    : >"$d/df"
+    printf 'Total reclaimed space: 0B\n' >"$d/image.out"
+    printf 'Total:\t0B\n' >"$d/builder.out"
+    printf '0' >"$d/ps-seq-n"
+    printf '0' >"$d/ps-fff-n"
+    printf '%s\n' "$d"
+}
+# add_container <state> <id> <name> <created-rfc3339>
+add_container() {
+    printf '%s\t%s\n' "$2" "$3" >>"$1/ps-a"
+    printf '%s\n' "$4" >"$1/created.$2"
+}
+# add_volume <state> <name> <created-rfc3339>
+add_volume() {
+    printf '%s\n' "$2" >>"$1/vols"
+    printf '%s\n' "$3" >"$1/vcreated.$2"
+}
+ANCIENT="2020-01-01T00:00:00.123456789Z"     # Go's RFC3339Nano with NINE fractional digits
+RECENT_DATE_NOW() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# run_owner <state> <rc-var> <args...> — run the owner against the fixture; output on stdout.
+# The census/state/seams all point inside $T, so no case can reach the box.
+run_owner() {
+    local state="$1"; shift
+    DK_STATE="$state" DK_CALLS="$state/calls" \
+    REAP_DOCKER_BIN="${RD_BIN:-$DOCKER_STUB}" \
+    REAP_DOCKER_PS_BIN="${RD_PS:-$PS_STUB}" \
+    REAP_DOCKER_ROOT_DIR="${RD_ROOT:-$state/root}" \
+    bash "${RD_OWNER:-$OWNER}" "$@" 2>&1
+}
+kv() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; }
+# called <state> <pattern> — 0 when a recorded docker argv matches the fixed pattern.
+called() { grep -qF -- "$2" "$1/calls" 2>/dev/null; }
+
+# ── A: the age gate and the prefix gate ───────────────────────────────────────────────────────
+case_a() { # <owner-script>
+    local owner="$1" base out rc
+    base="$(mk_state "$T/a")"
+    add_container "$base" c1 buildx_buildkit_builder-old0000000 "$ANCIENT"
+    add_container "$base" c2 buildx_buildkit_builder-young0000 "$(RECENT_DATE_NOW)"
+    add_container "$base" c3 an-ordinary-service-container "$ANCIENT"
+    out="$(RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    [ -n "${DRD_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
+    case_check "$(called "$base" 'rm -f c1' && echo 0 || echo 1)" \
+               "the AGED orphaned buildx builder IS removed"
+    case_check "$(grep -qF 'REAPED buildx_buildkit_builder-old0000000' <<<"$out" && echo 0 || echo 1)" \
+               "and the removal is reported with its name"
+    case_check "$(called "$base" 'rm -f c2' && echo 1 || echo 0)" \
+               "a YOUNG buildx builder in the same run is NOT removed (the age gate)"
+    case_check "$(grep -qF 'KEPT   buildx_buildkit_builder-young0000 reason=too-young' <<<"$out" && echo 0 || echo 1)" \
+               "and it is KEPT BY NAME with the reason (reason=too-young)"
+    case_check "$(called "$base" 'rm -f c3' && echo 1 || echo 0)" \
+               "an unrelated container is NOT a candidate at all (this class owns ONE population)"
+    return $((CASE_FAIL > 0))
+}
+
+# ── B: a zero/sentinel creation time is unmeasurable, never "old" ──────────────────────────────
+case_b() { # <owner-script>
+    local owner="$1" base out rc summ
+    base="$(mk_state "$T/b")"
+    add_container "$base" z1 buildx_buildkit_builder-zero00000 "0001-01-01T00:00:00Z"
+    add_container "$base" z2 buildx_buildkit_builder-empty0000 ""
+    add_container "$base" z3 buildx_buildkit_builder-pre2000 "1999-06-01T00:00:00Z"
+    out="$(RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    [ -n "${DRD_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    summ="$(grep -F 'SUMMARY class=docker' <<<"$out")"
+    # ⛔ NOT `grep -c`: grep prints "0" AND exits 1 on no match, so `$(grep -c … || printf 0)` yields
+    # "0\n0" and a `[ … = 0 ]` guard reddens on the very state it is meant to accept.
+    case_check "$( { called "$base" 'rm -f z1' || called "$base" 'rm -f z2' || called "$base" 'rm -f z3'; } && echo 1 || echo 0)" \
+               "NO container with a zero/sentinel creation time was removed"
+    case_check "$(grep -qF 'buildx_buildkit_builder-zero00000 reason=unmeasurable-created' <<<"$out" && echo 0 || echo 1)" \
+               "the Go zero time (0001-01-01) is KEPT as unmeasurable — not read as 'maximally aged'"
+    case_check "$(grep -qF 'buildx_buildkit_builder-empty0000 reason=unmeasurable-created' <<<"$out" && echo 0 || echo 1)" \
+               "an EMPTY creation time is KEPT as unmeasurable"
+    case_check "$(grep -qF 'buildx_buildkit_builder-pre2000 reason=unmeasurable-created' <<<"$out" && echo 0 || echo 1)" \
+               "a PRE-2000 epoch is KEPT as unmeasurable (a broken clock is not proof of age)"
+    case_check "$([ "$(kv "$summ" unmeasurable)" = 3 ] && echo 0 || echo 1)" \
+               "and all three are COUNTED in unmeasurable=3 (got $(kv "$summ" unmeasurable))"
+    case_check "$([ "$(kv "$summ" census)" = partial ] && echo 0 || echo 1)" \
+               "the census therefore reads PARTIAL, never a clean ok over three abstentions (got $(kv "$summ" census))"
+    return $((CASE_FAIL > 0))
+}
+
+# ── C: the PROTECTED-NAME list is a real second gate ─────────────────────────────────────────
+# ⛔ THIS CASE RUNS THE OWNER WITH A WIDENED PREFIX ON PURPOSE (mutation `WIDE`). The shipped prefix
+# (`^buildx_buildkit_builder-`) already excludes every shared-DB name, so the protected list is
+# unreachable in production — which means a case run against the REAL file cannot tell a live second
+# gate from a decorative one. `WIDE` makes them candidates, and only `is_protected_name` can keep them.
+case_c() { # <owner-script>
+    local owner="$1" base out rc names n
+    base="$(mk_state "$T/c")"
+    add_container "$base" p1 falkordb                 "$ANCIENT"
+    add_container "$base" p2 falkordb-16379           "$ANCIENT"
+    add_container "$base" p3 falkordb-6673-legacy-1t  "$ANCIENT"
+    add_container "$base" p4 fdb-lane-abc123          "$ANCIENT"
+    add_container "$base" p5 w6213-fdb                "$ANCIENT"
+    add_container "$base" p6 some-job-pg              "$ANCIENT"
+    add_container "$base" p7 tortoise-ci-runner       "$ANCIENT"
+    add_container "$base" p8 buildx_buildkit_builder-dead00000 "$ANCIENT"
+    out="$(RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    [ -n "${DRD_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
+    case_check "$(called "$base" 'rm -f p8' && echo 0 || echo 1)" \
+               "the ordinary buildx builder in the SAME run is reaped (the widened prefix really is in force)"
+    # ⛔ THIS CASE IS ONLY EVER RUN AGAINST THE WIDENED-PREFIX MUTANT (see the driver below): against
+    # the shipped file every protected name is out of scope by prefix, so the list would be a live
+    # gate no assertion could see. `MUT_C_NOPROT` widens the prefix AND neuters the list, and the
+    # assertion below is what reddens.
+    n=0
+    for names in p1 p2 p3 p4 p5 p6 p7; do
+        called "$base" "rm -f $names" || n=$((n + 1))
+    done
+    case_check "$([ "$n" = 7 ] && echo 0 || echo 1)" \
+               "every protected / lane-container-reap name survives ($n of 7 untouched)"
+    case_check "$(grep -qF 'KEPT   falkordb reason=protected' <<<"$out" && echo 0 || echo 1)" \
+               "and the keep NAMES the gate (reason=protected), so a reader can tell it from 'too young'"
+    case_check "$(grep -qF 'KEPT   fdb-lane-abc123 reason=protected' <<<"$out" && echo 0 || echo 1)" \
+               "…including the lane-container-reap population (fdb-lane-*)"
+    case_check "$(grep -qF 'KEPT   falkordb-6673-legacy-1t reason=protected' <<<"$out" && echo 0 || echo 1)" \
+               "…and the falkordb-<port>-* population, which is #3372's, not this class's"
+    case_check "$(called "$base" 'rm -f p6' && echo 1 || echo 0)" \
+               "a *-pg container is NOT removed"
+    return $((CASE_FAIL > 0))
+}
+
+# ── D: the volume arms are default-armed, version-gated, and dry-run-safe ────────────────────
+case_d() { # <owner-script>
+    local owner="$1" base out rc
+    # (1) pre-23 daemon: the volume verb must NOT be attempted, and the skip increments unmeasurable.
+    base="$(mk_state "$T/d1")"
+    add_volume "$base" buildx_buildkit_builder-old_state "$ANCIENT"
+    out="$(DK_SRV=22.06.0-beta.0 RD_OWNER="$owner" run_owner "$base" --apply --volumes)"; rc=$?
+    case_check "$(called "$base" 'volume prune' && echo 1 || echo 0)" \
+               "a pre-23 daemon gets NO 'volume prune' — on that version it removes NAMED unused volumes too"
+    case_check "$(grep -qF 'server 22.06.0-beta.0 < 23.0' <<<"$out" && echo 0 || echo 1)" \
+               "and the skip NAMES the version and the reason"
+    case_check "$([ "$(kv "$(grep -F 'SUMMARY class=docker' <<<"$out")" census)" = partial ] && echo 0 || echo 1)" \
+               "the census reads PARTIAL (a verb this pass could not safely run is an abstention)"
+    # (2) >= 23: the verb runs.
+    base="$(mk_state "$T/d2")"
+    add_volume "$base" buildx_buildkit_builder-old_state "$ANCIENT"
+    out="$(DK_SRV=29.1.3 RD_OWNER="$owner" run_owner "$base" --apply --volumes)"; rc=$?
+    case_check "$(called "$base" 'volume prune -f' && echo 0 || echo 1)" \
+               "a >= 23.0 daemon DOES get 'volume prune -f' (anonymous-only by the daemon's own default)"
+    # (3) an unreadable server version: skip, named.
+    base="$(mk_state "$T/d3")"
+    out="$(DK_SRV= RD_OWNER="$owner" run_owner "$base" --apply --volumes)"; rc=$?
+    case_check "$(called "$base" 'volume prune' && echo 1 || echo 0)" \
+               "an UNREADABLE server version gets no volume prune (blast radius unestablished)"
+    case_check "$(grep -qF 'server version unreadable' <<<"$out" && echo 0 || echo 1)" \
+               "and the skip says so"
+    # (4) DISARMED (`--no-volumes`): no volume verb, the opportunity is still COUNTED and named.
+    base="$(mk_state "$T/d4")"
+    add_volume "$base" buildx_buildkit_builder-old_state "$ANCIENT"
+    out="$(DK_SRV=29.1.3 RD_OWNER="$owner" run_owner "$base" --apply --no-volumes)"; rc=$?
+    case_check "$(called "$base" 'volume rm' && echo 1 || echo 0)" \
+               "with --no-volumes nothing is removed from the volume population"
+    case_check "$(grep -qF 'volume:buildx_buildkit_builder-old_state reason=volumes-disarmed' <<<"$out" && echo 0 || echo 1)" \
+               "and the candidate is KEPT-BY-NAME with the arming state, not silently dropped"
+    case_check "$([ "$(kv "$(grep -F 'SUMMARY class=docker' <<<"$out")" candidates)" -ge 1 ] && echo 0 || echo 1)" \
+               "the opportunity is COUNTED in candidates= (so 'docker is fine' and 'disarmed' differ)"
+    # (4b) DEFAULT-ARMED: plain `--apply` (no `--volumes` flag) reaps named buildx state volumes + runs anonymous prune.
+    base="$(mk_state "$T/d4b")"
+    add_volume "$base" buildx_buildkit_builder-old_state "$ANCIENT"
+    out="$(DK_SRV=29.1.3 RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "plain --apply exits 0 (rc=$rc)"
+    case_check "$(called "$base" 'volume rm buildx_buildkit_builder-old_state' && echo 0 || echo 1)" \
+               "plain --apply (no --volumes flag) reaps aged buildx_*_state volumes by default"
+    case_check "$(called "$base" 'volume prune -f' && echo 0 || echo 1)" \
+               "and plain --apply runs 'volume prune -f' on a >= 23.0 daemon"
+    # (5) A DRY RUN INVOKES ZERO PRUNE VERBS — asserted from the recorded argv, not from a log line.
+    base="$(mk_state "$T/d5")"
+    add_volume "$base" buildx_buildkit_builder-old_state "$ANCIENT"
+    printf 'Images\t3.4GB (100%%)\nBuild Cache\t1.2GB (10%%)\n' >"$base/df"
+    out="$(DK_SRV=29.1.3 RD_OWNER="$owner" run_owner "$base" --dry-run --volumes)"; rc=$?
+    case_check "$(grep -q ' prune' "$base/calls" 2>/dev/null && echo 1 || echo 0)" \
+               "a --dry-run invokes ZERO 'docker … prune' verbs (checked against the recorded argv)"
+    case_check "$([ "$rc" = 5 ] && echo 0 || echo 1)" \
+               "and it exits 5 — a dry run with work present must say so (rc=$rc)"
+    return $((CASE_FAIL > 0))
+}
+
+# ── E: reclaimed_any is PARSED, not assumed ──────────────────────────────────────────────────
+case_e() { # <owner-script>
+    local owner="$1" base out summ
+    # (1) docker's own `Total reclaimed space:` figure.
+    base="$(mk_state "$T/e1")"
+    printf 'Total reclaimed space: 1.2GB\n' >"$base/image.out"
+    out="$(RD_OWNER="$owner" run_owner "$base" --apply)"; summ="$(grep -F 'SUMMARY class=docker' <<<"$out")"
+    case_check "$([ "$(kv "$summ" reclaimed_any)" = 1 ] && echo 0 || echo 1)" \
+               "'Total reclaimed space: 1.2GB' reads as a reclaim (reclaimed_any=1)"
+    # (2) BuildKit's tab-separated `Total:` line.
+    base="$(mk_state "$T/e2")"
+    printf '\x1b[1mID\x1b[0m\t\tRECLAIMABLE\nabc\t\t1.45GB\nTotal:\t1.45GB\n' >"$base/builder.out"
+    out="$(RD_OWNER="$owner" run_owner "$base" --apply)"; summ="$(grep -F 'SUMMARY class=docker' <<<"$out")"
+    case_check "$([ "$(kv "$summ" reclaimed_any)" = 1 ] && echo 0 || echo 1)" \
+               "BuildKit's tab-separated 'Total:\\t1.45GB' ALSO reads as a reclaim"
+    # (3) zero, in both spellings, claims NOTHING.
+    base="$(mk_state "$T/e3")"
+    printf 'Total reclaimed space: 0B\n' >"$base/image.out"
+    printf 'Total:\t0B\n' >"$base/builder.out"
+    out="$(RD_OWNER="$owner" run_owner "$base" --apply)"; summ="$(grep -F 'SUMMARY class=docker' <<<"$out")"
+    case_check "$([ "$(kv "$summ" reclaimed_any)" = 0 ] && echo 0 || echo 1)" \
+               "'0B' / 'Total:\\t0B' read as ZERO (nothing was reclaimed)"
+    case_check "$(grep -qF 'REAPED kind=' <<<"$out" && echo 1 || echo 0)" \
+               "and a 0B report claims NO candidate (so a df delta cannot be misattributed to this class)"
+    return $((CASE_FAIL > 0))
+}
+
+# ── F: the four daemon states ────────────────────────────────────────────────────────────────
+case_f() { # <owner-script>
+    local owner="$1" base out rc
+    # (1) no docker binary at all -> a MEASUREMENT, rc 0.
+    base="$(mk_state "$T/f1")"
+    out="$(RD_BIN=/nonexistent/docker RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "no docker binary: rc=0 (rc=$rc)"
+    case_check "$(grep -qF 'census=absent' <<<"$out" && echo 0 || echo 1)" \
+               "…and the census says ABSENT (a measurement, not a failed read)"
+    # (2) permission denied -> FAIL-CLOSED 3.
+    base="$(mk_state "$T/f2")"
+    out="$(DK_INFO_FAIL='permission denied while trying to connect to the Docker daemon socket' RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    case_check "$([ "$rc" = 3 ] && echo 0 || echo 1)" "a DENIED socket: rc=3, not a green row over unprunable gigabytes (rc=$rc)"
+    case_check "$(grep -qF 'census=unreadable' <<<"$out" && echo 0 || echo 1)" "…census=unreadable"
+    # (3) daemon stopped BUT the data root is on disk -> FAIL-CLOSED 3 (#2605/#2606 one layer down).
+    base="$(mk_state "$T/f3")"
+    out="$(DK_INFO_FAIL='Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    case_check "$([ "$rc" = 3 ] && echo 0 || echo 1)" \
+               "a STOPPED daemon whose data root EXISTS is rc=3 — the bytes are there and unmeasured (rc=$rc)"
+    case_check "$(grep -qF 'census=daemon-stopped-bytes-present' <<<"$out" && echo 0 || echo 1)" \
+               "…and the census names that state, so it cannot be read as 'nothing to reclaim'"
+    # (4) daemon stopped and NO data root -> a true clean abstention, rc 0.
+    base="$(mk_state "$T/f4")"
+    out="$(DK_INFO_FAIL='Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' \
+           RD_ROOT="$base/absent-root" RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" \
+               "a stopped daemon with NO data root is rc=0 (the ordinary macOS-with-Desktop-closed box) (rc=$rc)"
+    case_check "$(grep -qF 'census=daemon-stopped ' <<<"$out" && echo 0 || echo 1)" "…census=daemon-stopped"
+    return $((CASE_FAIL > 0))
+}
+
+# ── G: an unreadable census removes nothing ─────────────────────────────────────────────────
+case_g() { # <owner-script>
+    local owner="$1" base out rc
+    base="$(mk_state "$T/g")"
+    add_container "$base" c1 buildx_buildkit_builder-old0000000 "$ANCIENT"
+    out="$(RD_PS="$PS_FAIL_FIRST_STUB" RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    [ -n "${DRD_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    case_check "$([ "$rc" = 3 ] && echo 0 || echo 1)" "an unreadable process census is FAIL-CLOSED (rc=$rc)"
+    case_check "$(called "$base" 'rm -f' && echo 1 || echo 0)" \
+               "and NOTHING is removed — 'I could not ask who holds it' is not 'nobody holds it'"
+    case_check "$(grep -qF 'CENSUS UNREADABLE' <<<"$out" && echo 0 || echo 1)" "the abstention is NAMED on stdout"
+    return $((CASE_FAIL > 0))
+}
+
+# ── H: the probe is re-asked immediately before the removal (TOCTOU) ─────────────────────────
+case_h() { # <owner-script>
+    local owner="$1" base out rc
+    base="$(mk_state "$T/h")"
+    add_container "$base" c1 buildx_buildkit_builder-race000000 "$ANCIENT"
+    # FIRST census: empty (no build). SECOND (the re-probe): the builder is named.
+    : >"$base/ps-table"
+    printf '  9911 docker buildx build --builder builder-race00000 .\n' >"$base/ps-table2"
+    out="$(RD_PS="$PS_SEQ_STUB" RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    [ -n "${DRD_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
+    case_check "$(called "$base" 'rm -f c1' && echo 1 || echo 0)" \
+               "a build that STARTED during the pass keeps its builder — the removal is refused"
+    case_check "$(grep -qF 'reason=toctou:live-process' <<<"$out" && echo 0 || echo 1)" \
+               "and the keep says WHY (reason=toctou:live-process), not just 'kept'"
+    return $((CASE_FAIL > 0))
+}
+
+# ── I: a dangling NAMED volume that is not BuildKit state is never touched ──────────────────
+case_i() { # <owner-script>
+    local owner="$1" base out rc
+    base="$(mk_state "$T/i")"
+    add_volume "$base" falkordb_data      "$ANCIENT"
+    add_volume "$base" postgres_data      "$ANCIENT"
+    add_volume "$base" bb               "$ANCIENT"
+    out="$(DK_SRV=29.1.3 RD_OWNER="$owner" run_owner "$base" --apply --volumes)"; rc=$?
+    [ -n "${DRD_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
+    case_check "$(called "$base" 'volume rm falkordb_data' && echo 1 || echo 0)" \
+               "a named volume with no holder is a STOPPED SERVICE's data — never removed (falkordb_data)"
+    case_check "$(called "$base" 'volume rm postgres_data' && echo 1 || echo 0)" \
+               "…nor postgres_data"
+    case_check "$(grep -qF 'OUT-OF-SCOPE volume:falkordb_data' <<<"$out" && echo 0 || echo 1)" \
+               "and it is DISCLOSED as out of scope, so 'we did not take it' cannot read as 'there was nothing'"
+    return $((CASE_FAIL > 0))
+}
+
+# ── J: every numeric seam is validated at startup ───────────────────────────────────────────
+case_j() { # <owner-script>
+    local owner="$1" base out rc
+    base="$(mk_state "$T/j")"
+    out="$(REAP_DOCKER_BUILDX_MIN_AGE_SECONDS=08 RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    case_check "$([ "$rc" = 2 ] && echo 0 || echo 1)" "a LEADING-ZERO age (octal in \$(( )), decimal in [ ]) is refused (rc=$rc)"
+    case_check "$(grep -qF 'leading zero' <<<"$out" && echo 0 || echo 1)" "…and the refusal says why"
+    out="$(REAP_DOCKER_BUILDX_MIN_AGE_SECONDS=4h RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    case_check "$([ "$rc" = 2 ] && echo 0 || echo 1)" "a non-numeric age is refused, never defaulted (rc=$rc)"
+    out="$(REAP_DOCKER_IMAGE_MIN_AGE_HOURS=0 RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    case_check "$([ "$rc" = 2 ] && echo 0 || echo 1)" \
+               "a ZERO age floor is refused — it deletes the age gate the whole class rests on (rc=$rc)"
+    case_check "$(called "$base" 'prune' && echo 1 || echo 0)" \
+               "and a refused startup runs NO docker verb at all"
+    return $((CASE_FAIL > 0))
+}
+
+# ── mutations ────────────────────────────────────────────────────────────────────────────────
+MUT_DIR="$T/mut"; mkdir -p "$MUT_DIR"
+MUT_A_AGE="$MUT_DIR/a-age.sh"
+MUT_A_PREFIX="$MUT_DIR/a-prefix.sh"
+MUT_B_ZERO="$MUT_DIR/b-zero.sh"
+MUT_C_WIDE="$MUT_DIR/c-wide.sh"
+MUT_C_NOPROT="$MUT_DIR/c-noprot.sh"
+MUT_D_ARM="$MUT_DIR/d-arm.sh"
+MUT_D_VER="$MUT_DIR/d-ver.sh"
+MUT_D_DRY3="$MUT_DIR/d-dry3.sh"
+MUT_D_DRY4="$MUT_DIR/d-dry4.sh"
+MUT_E_TOTAL="$MUT_DIR/e-total.sh"
+MUT_F_STOPPED="$MUT_DIR/f-stopped.sh"
+MUT_G_CENSUS="$MUT_DIR/g-census.sh"
+MUT_H_REPROBE="$MUT_DIR/h-reprobe.sh"
+MUT_I_SCOPE="$MUT_DIR/i-scope.sh"
+MUT_J_SEAM="$MUT_DIR/j-seam.sh"
+
+mut_ok=1
+apply_mutation "$OWNER" "$MUT_A_AGE" 's/^        if \[ "\$age" -lt "\$REAP_DOCKER_BUILDX_MIN_AGE_SECONDS" \]; then$/        if false; then/' \
+    || { printf '  ❌ mutation A(age) could not be applied (the age comparison moved)\n'; mut_ok=0; }
+# The prefix predicate is a one-line case arm; the mutation makes EVERY name a candidate.
+apply_mutation "$OWNER" "$MUT_A_PREFIX" 's/^    case "\${1:-}" in buildx_buildkit_builder-\*) return 0 ;; esac$/    case "${1:-}" in *) return 0 ;; esac/' \
+    || { printf '  ❌ mutation A(prefix) could not be applied (the prefix predicate moved)\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_B_ZERO" 's/^    \[ "\$e" -ge 946684800 \] || return 1$/    :/' \
+    || { printf '  ❌ mutation B(zero-guard) could not be applied (the pre-2000 bound moved)\n'; mut_ok=0; }
+# C is a PAIR: the widened prefix alone must still KEEP the protected names (so `case_c` runs green
+# against it), and widening the prefix while neutering the list must remove them.
+apply_mutation "$OWNER" "$MUT_C_WIDE" 's/^    case "\${1:-}" in buildx_buildkit_builder-\*) return 0 ;; esac$/    case "${1:-}" in *) return 0 ;; esac/' \
+    || { printf '  ❌ mutation C(wide) could not be applied\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_C_NOPROT" \
+    's/^    case "\${1:-}" in buildx_buildkit_builder-\*) return 0 ;; esac$/    case "${1:-}" in *) return 0 ;; esac/; s/^is_protected_name() { # <name>$/is_protected_name() { return 1; # <name>/' \
+    || { printf '  ❌ mutation C(noprot) could not be applied\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_D_ARM" 's/^        if \[ "\$VOLUMES" != 1 \]; then$/        if false; then/' \
+    || { printf '  ❌ mutation D(arm) could not be applied (the volume arming gate moved)\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_D_VER" 's/^    if \[ "\$SERVER_MAJOR" -lt 23 \]; then$/    if false; then/' \
+    || { printf '  ❌ mutation D(version) could not be applied (the pre-23 gate moved)\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_D_DRY3" 's/^    if is_dry; then arm3_report_dry "\$srv"; return 0; fi$/    :/' \
+    || { printf '  ❌ mutation D(dry arm3) could not be applied (the arm-3 dry-run guard moved)\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_D_DRY4" 's/^    if is_dry; then arm4_report_dry; return 0; fi$/    :/' \
+    || { printf '  ❌ mutation D(dry arm4) could not be applied (the arm-4 dry-run guard moved)\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_E_TOTAL" 's/^            Total:\*)$/            __never__)/' \
+    || { printf '  ❌ mutation E(Total:) could not be applied (the BuildKit total arm moved)\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_F_STOPPED" 's/^            if \[ -d "\$ROOT_DIR" \]; then$/            if false; then/' \
+    || { printf '  ❌ mutation F(stopped) could not be applied (the data-root test moved)\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_G_CENSUS" 's/^if ! ps_read; then$/if false; then/' \
+    || { printf '  ❌ mutation G(census gate) could not be applied\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_H_REPROBE" 's/^    if ! ps_read; then$/    if false; then/' \
+    || { printf '  ❌ mutation H(re-probe) could not be applied\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_I_SCOPE" 's/^is_buildx_state_volume() {$/is_buildx_state_volume() { return 0; #/' \
+    || { printf '  ❌ mutation I(volume scope) could not be applied\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_J_SEAM" 's/^        0\*) printf /        x*) printf /' \
+    || { printf '  ❌ mutation J(leading zero) could not be applied\n'; mut_ok=0; }
+[ "$mut_ok" = 1 ] || bad "one or more mutations could not be applied — the cases they back cover nothing"
+
+printf '── reap-docker.test.sh ──────────────────────────────────────────────\n'
+
+expect_pass "A  the age gate reaps an aged builder and keeps the young one"              case_a "$OWNER"
+expect_fail "A mutant: the age comparison removed (the young builder is reaped too)"     case_a "$MUT_A_AGE"
+expect_fail "A mutant: the prefix predicate widened (every container a candidate)"       case_a "$MUT_A_PREFIX"
+
+expect_pass "B  a zero/sentinel creation time is unmeasurable, never 'old'"               case_b "$OWNER"
+expect_fail "B mutant: the pre-2000 bound removed (0001-01-01 becomes maximally aged)"    case_b "$MUT_B_ZERO"
+
+expect_pass "C  protected / lane-container-reap names survive a WIDENED prefix"           case_c "$MUT_C_WIDE"
+expect_fail "C mutant: prefix widened AND the protected list neutered (DB removed)"      case_c "$MUT_C_NOPROT"
+
+expect_pass "D  the volume arms: default-armed (--no-volumes disarms), version-gated, dry-run safe" case_d "$OWNER"
+expect_fail "D mutant: the volume arming gate removed (a disarmed pass deletes a volume)" case_d "$MUT_D_ARM"
+expect_fail "D mutant: the pre-23 version gate removed (named volumes at risk)"           case_d "$MUT_D_VER"
+expect_fail "D mutant: the arm-3 dry-run guard removed (a dry run prunes)"                case_d "$MUT_D_DRY3"
+expect_fail "D mutant: the arm-4 dry-run guard removed (a dry run prunes images)"         case_d "$MUT_D_DRY4"
+
+expect_pass "E  reclaimed_any is PARSED from docker's own figures (both spellings)"       case_e "$OWNER"
+expect_fail "E mutant: the BuildKit 'Total:' arm removed (a real reclaim reads as 0B)"    case_e "$MUT_E_TOTAL"
+
+expect_pass "F  the four daemon states, only one of them benign"                          case_f "$OWNER"
+expect_fail "F mutant: the data-root test neutered (stopped daemon with data on disk reads rc=0)" case_f "$MUT_F_STOPPED"
+
+expect_pass "G  an unreadable process census removes NOTHING"                             case_g "$OWNER"
+expect_fail "G mutant: the initial census gate removed (it reaps blind)"                  case_g "$MUT_G_CENSUS"
+
+expect_pass "H  a build that STARTS during the pass keeps its builder (TOCTOU re-probe)"  case_h "$OWNER"
+expect_fail "H mutant: the re-probe neutered (the stale census is reused)"                case_h "$MUT_H_REPROBE"
+
+expect_pass "I  a dangling NAMED volume that is not BuildKit state is never touched"      case_i "$OWNER"
+expect_fail "I mutant: the buildx-state predicate widened (falkordb_data removed)"        case_i "$MUT_I_SCOPE"
+
+expect_pass "J  a leading-zero / non-numeric / zero age floor is REFUSED at startup"      case_j "$OWNER"
+expect_fail "J mutant: the leading-zero refusal removed (octal read as decimal)"          case_j "$MUT_J_SEAM"
+
+printf '\n──────────────────────────────\n'
+printf 'passed: %s   failed: %s\n' "$PASS" "$FAIL"
+[ "$FAIL" = 0 ] || exit 1
+exit 0
