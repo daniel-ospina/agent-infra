@@ -57,6 +57,17 @@
 # in `keys.env`. A POLICY switch that can be turned off by a CREDENTIALS file is the ambient-env bypass the
 # gate exists to refuse, so the switch moved to the invocation (`lane.sh --key-gate-off`), which no file can
 # set. If you are tempted to add a variable here to disable a gate: that is the defect, not the fix.
+#
+# ⛔ AND `MAX_LOAD` IS NOT A MEMBER OF IT EITHER — IT IS BOUNDED, NOT RESTORED (agent-infra#4505, review
+# P3). The file stays authoritative for HOW HIGH the box's capacity ceiling is (`keys.env:9-13`'s owner
+# rule), and `lane.sh` keeps that: what it restores is only the CALLER's power to TIGHTEN it — a caller
+# that stated `0` keeps `0`, and an unreadable value left here admits nothing (`MAX_LOAD=0`). So this
+# file's precedence holds in the direction that protects the box and is narrowed in the one direction
+# that defeats a dispatched argument, which is exactly the #3672 bypass the paragraph above already
+# forbids ("a POLICY switch that can be turned off by a CREDENTIALS file is the ambient-env bypass the
+# gate exists to refuse"). ⛔ Do NOT "simplify" that restore away as redundant: `lane.sh`'s block carries
+# the measurements for all four directions, and this paragraph is the record that the exception is
+# deliberate — the same obligation the dispatch-owned set above states for itself.
 
 _lane_env_file="${ENV_FILE:-${HOME:-/nonexistent}/keys.env}"
 _lane_env_log="${LANE_ENV_LOG:-}"

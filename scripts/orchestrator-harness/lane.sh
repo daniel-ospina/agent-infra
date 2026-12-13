@@ -285,6 +285,17 @@ trap 'lane_exit_trap' EXIT
 # it under the pre-export PATH pins `_NCPU=4` and MAX_LOAD=40 for every cell — the exact #1702
 # failure the portable probe exists to prevent.
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# ⛔ MAX_LOAD IS A CEILING, NOT A CREDENTIAL, AND A CREDENTIALS FILE MAY NOT RAISE IT (#4505).
+# ⛔ THE CAPTURE STAYS ABOVE THE `spawn-gate.sh` SOURCING, SO "THE CALLER STATED NOTHING" IS DECIDED BY
+# THE CALLER'S ENVIRONMENT (review P0, measured). `spawn-gate.sh:222` resolves
+# `MAX_LOAD="${MAX_LOAD:-10 x _NCPU}"` at SOURCE time, so a capture placed after that line reads a value
+# THIS FILE derived (measured on this 16-core box: `MAX_LOAD=160` immediately after the source) as though
+# the caller had stated it. Same rule, same shape, as `orch-loop.sh:338`
+# (`_ORC_ENV_MAX_LOAD="${MAX_LOAD:-}"`, "captured before the default"). Empty means "the caller stated no
+# ceiling". ⛔ Since the restore below is a MINIMUM, a late capture can no longer RAISE the ceiling either
+# way — the early one is kept so the question "did the caller state one" is answered by the caller and not
+# by us, which is what keeps arm (b) honest.
+LANE_LOAD_ARG="${MAX_LOAD:-}"
 . "$SELF/spawn-gate.sh" || { echo "[lane $N] FATAL: $SELF/spawn-gate.sh missing — refusing to start an ungated agent" >&2; exit 78; }
 # ⛔ THE REPO-IDENTITY GATE (agent-infra#2724/#2694). Required, not optional: a lane that cannot
 # prove which repository its worktree is has no business starting an agent in it. Missing helper =
@@ -341,13 +352,120 @@ LANE_REPO_DIR_ARG="$LANE_REPO_DIR"; LANE_OUT_ARG="$O"
 LANE_ENV_LOG="$O/logs/lane-$N.log" LANE_ENV_LABEL="lane $N" . "$SELF/lane-env.sh"
 OR="$LANE_TARGET_ARG"; N="$LANE_ISSUE_ARG"; BR="$LANE_BRANCH_ARG"
 LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
+# ⛔ MAX_LOAD IS A CEILING, NOT A CREDENTIAL, AND A CREDENTIALS FILE MAY NOT RAISE IT (#4505).
+# Measured on `b22cda4eb`: `MAX_LOAD=0 … lane.sh …` reached `outcome=done` with `rc=0` — the lane
+# STARTED on a box whose caller had stated "spawn nothing". This box's `keys.env:13` carries the
+# owner-rule ceiling (`export MAX_LOAD=20`; the file's own rationale, 2.5 x cores, is `keys.env:9-13`),
+# `lane-env.sh` sources that file under `set -a` — so the stated 0 became 20 before `can_spawn` ran
+# (`[ <load> -lt 20 ]`) and the load refusal (75) could not fire.
+# `fix-one.sh` was never affected because it does not source `lane-env.sh` at all, which is why the
+# same arm passes through that caller and reds only through this one.
+# ⛔ THE RESTORE IS A MINIMUM, NEVER A REPLACEMENT, AND THAT IS THE WHOLE FIX (review P2, measured). Two
+# shapes were wrong and each failed in the opposite direction:
+#   · `main` — the file wins unconditionally, so a caller that stated `0` had it replaced by 20 and the
+#     refusal could not fire (the defect #4505 reported);
+#   · "the caller wins whenever it is NON-EMPTY" — the first shape of this repair — which is
+#     INDISTINGUISHABLE from an INHERITED ceiling. `multi-repo-controller.sh:60` derives
+#     `MAX_LOAD="${MAX_LOAD:-40}"` and `:145` exports it, so every lane it spawns arrives with a
+#     non-empty 40 that is not a stated ceiling at all, and the restore then wrote 40 OVER this box's
+#     owner-rule 20 (`keys.env:13`) — RAISING the ceiling, the exact inverse of this PR's title.
+# A ceiling can only be TIGHTENED by a caller. That satisfies both pinned arms (caller 0 + file 20 -> 0;
+# unstated + file 0 -> 0) AND the third, previously unpinned, direction (caller 40 + file 20 -> 20).
+# It also keeps every recorded precedence intact: `keys.env:9-13`'s owner rule still bounds the maximum,
+# `lane-env.sh:39-40`'s "the file wins … an override belongs in the file" still decides HOW HIGH, and
+# `MAX_LOAD` stays OUT of the dispatch-owned set above for the same reason it always was — it is a box
+# policy, not a dispatch decision. `MAX_LOAD=0` keeps its documented meaning (`spawn-gate.sh:117`).
+# Non-numeric input is refused by `is_limit` (spawn-gate.sh:119) rather than fed to arithmetic, so a
+# garbage caller value can never decide the gate.
+# ⛔ AND AN UNREADABLE CEILING IN THE FILE FAILS CLOSED — IT MAY NOT HAND THE DECISION TO THE CALLER
+# (review P2, measured at `ef46c9cf5`). `MAX_LOAD` is a VALID limit once `spawn-gate.sh` is sourced
+# (`:222` derives it, `:227-228` repairs it), so the one state in which `! is_limit "$MAX_LOAD"` is
+# reachable HERE is a credentials file that WROTE an unreadable value (`export MAX_LOAD=abc`,
+# `export MAX_LOAD=`). MEASURED on the previous shape of this block, with a FIXTURE `ENV_FILE` (never
+# this box's `keys.env`): file `abc` + caller `999999999` → the caller's value was applied UNCLAMPED,
+# `can_spawn` admitted, and `lane.sh` reached rc=74 — where `main` REFUSES on the same inputs
+# (`[ <load> -lt abc ]` is `integer expression expected`, rc=2, so `can_spawn` is false). That is this
+# PR's own class in the opposite direction: a corrupt POLICY file silently deleting the box's ceiling
+# and leaving a caller's — or an INHERITED, `multi-repo-controller.sh:60`/`:145` — value as the only
+# one. A ceiling that cannot be READ is not permission to admit, so the restore writes `0`, which keeps
+# its documented meaning ("spawn nothing", `spawn-gate.sh:117`) and makes the refusal name the ceiling
+# it acted on. The rule is now TOTAL — a readable file value bounds the maximum, a caller may only
+# tighten it, an unreadable value admits nothing — so no "which value wins" question is left open here.
+# ⛔ AND THE RULE IS EVALUATED ONCE, FOR EVERY CALLER (fresh review of b65b4864a, P2, measured). The
+# previous shape put the unreadable-value handling INSIDE `if is_limit "$LANE_LOAD_ARG"`, so a dispatch
+# that stated NO ceiling on a box whose file is unreadable skipped it: `can_spawn` then published
+# `load=3 >= max_load=abc` and "issue returns to the queue" — the same false remedy, by the other route.
+# ⛔ AND `readonly MAX_LOAD` IN THE FILE IS A REAL FAIL-OPEN — MEASURED, and MY OWN FIRST READING OF IT WAS
+# WRONG, which is why the measurement is written here. In a SCRIPT FILE bash prints `MAX_LOAD: readonly
+# variable` and CONTINUES with rc=0 (bash 5.2.21: `/tmp/ro-test.sh` → `CONTINUED after readonly
+# assignment, MAX_LOAD=20`); only `bash -c` exits 1, so a probe run that way says the opposite. `lane.sh`
+# IS a script file, so an assignment here is a SILENT NO-OP: the caller's `0` is discarded, the box's 20
+# stands, and the gate admits — #4505 returning through a door this PR would otherwise have closed.
+# `readonly MAX_LOAD` is therefore DETECTED (`declare -p`'s flag word) and a required change that cannot
+# be applied is a REFUSAL (78), not a hope.
+# ⛔ STATED LIMITATION, and it is an OVER-BLOCK on purpose: a value the SHARED predicate cannot read
+# (`is_limit`, `spawn-gate.sh:119`) but bash arithmetic could — `" 20"`, `"20 "`, `"+20"`, `"0010"` — is
+# treated as UNREADABLE and refuses, where `main` admitted it (`[ 5 -lt '20 ' ]`). Base-10 spellings are
+# not worth a second integer parser (this repo records four failed attempts at such models elsewhere),
+# the refusal NAMES the value and the remedy so it clears in one edit, and "is this a ceiling I can
+# trust" must answer closed in this PR's own failure class.
+# ⛔ `is_limit` IS GUARDED **HERE** AND NOT AT ITS OTHER USE SITES, BECAUSE THIS IS THE ONE THAT FAILS
+# OPEN (fresh review of 5cbf1e56e, P3, measured). `is_limit` comes from `spawn-gate.sh`, whose ABSENCE is
+# already fatal above — but a `spawn-gate.sh` that exists and does not DEFINE it would leave the name
+# unbound, and an unbound command in an `if` condition is a NON-ZERO STATUS, not an error the lane
+# notices: the whole restore below would be SKIPPED and the #4505 bypass would return silently. (The
+# other use, `CAPACITY_YIELD_SECS` below, fails the other way — its condition is negated, so a missing
+# predicate falls into the CLAMP branch.) Same code and same idiom as the `spawn-gate.sh` guard above:
+# a broken module contract is 78, not a warning.
+if ! command -v is_limit >/dev/null 2>&1; then
+  echo "[lane $N] FATAL: is_limit is not defined, so spawn-gate.sh did not provide the shared limit predicate — refusing to decide the load ceiling without it (skipping the restore would re-open the #4505 bypass)" >&2
+  exit 78
+fi
+_lane_load_file="${MAX_LOAD:-}"
+_lane_load_want="$_lane_load_file"
+_lane_load_why=""
+if ! is_limit "$_lane_load_file"; then
+  _lane_load_want=0
+  _lane_load_why="the credentials file set MAX_LOAD to a value the shared predicate cannot read ('${_lane_load_file}'), and a ceiling that cannot be READ admits nothing"
+elif is_limit "$LANE_LOAD_ARG" && [ "$LANE_LOAD_ARG" -lt "$_lane_load_want" ]; then
+  _lane_load_want="$LANE_LOAD_ARG"
+  if [ "$_lane_load_want" -eq 0 ]; then
+    _lane_load_why="MAX_LOAD resolved to 0 — spawn nothing — because the caller stated 0 and/or ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} sets it"
+  fi
+fi
+# ⛔ READONLY IS DETECTED, NOT ASSUMED (T2, measured). Only a REQUIRED change is refused: a readonly
+# ceiling that already equals the value this lane must run at needs no assignment, and assigning anyway
+# would print a `readonly variable` error into the log for no reason.
+_lane_load_flags="$(declare -p MAX_LOAD 2>/dev/null | sed -n 's/^declare -\([a-zA-Z]*\) .*/\1/p')"
+case "$_lane_load_flags" in
+  *r*)
+    if [ "$_lane_load_want" != "$_lane_load_file" ]; then
+      echo "[lane $N] FATAL: MAX_LOAD is readonly ('$_lane_load_file', declared by ${ENV_FILE:-${HOME:-/nonexistent}/keys.env}), so the ceiling this lane must run at ('$_lane_load_want') cannot be applied — refusing rather than admitting on a ceiling this lane cannot govern" >&2
+      exit 78
+    fi
+    ;;
+  *)
+    MAX_LOAD="$_lane_load_want"
+    export MAX_LOAD
+    ;;
+esac
+# ⛔ ONE LOG SITE, DELIBERATELY (#4505 review of c0ed74e8b, P2). Every earlier shape of this block logged
+# its cause inside the branch that decided it, so each new branch forgot it and the gate then published
+# `load=6 >= max_load=0` followed by "issue returns to the queue" — a remedy that CAN NEVER ARRIVE, since
+# `[ <load> -lt 0 ]` is false for every reading this box will produce. The cause is now a STRING set by
+# whichever branch applies and written here ONCE, so a future branch cannot forget it. It lands in the
+# lane's own log ABOVE the gate's refusal line.
+if [ -n "$_lane_load_why" ] && [ -d "$O/logs" ]; then
+  echo "[lane $N] [load-gate] $_lane_load_why, so this lane refuses and a low load will NEVER clear it. Change the ceiling that produced it (the MAX_LOAD line in ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} — a CAPACITY ceiling, not a credential — or the caller's value, or the readonly declaration on it), then re-dispatch; nothing was consumed." >> "$O/logs/lane-$N.log"
+fi
+unset _lane_load_file _lane_load_want _lane_load_why _lane_load_flags
 # ⛔ `LANE_KEY_GATE` IS **NOT** IN THIS SET, AND ITS ABSENCE IS THE POINT (review, P1). It was a sixth
 # member in the previous commit and the save/restore could not work: the value reaches this process as
 # INHERITED environment from the controller (which sources `keys.env` under `set -a`), so "the value the
 # caller had" and "the value the box's file had" are the same string and the restore re-applies the box's.
 # The switch is argv-only now (`--key-gate-off`), which no file and no parent shell can set for us. See the
 # block at the top of the file. `lane-env.sh:42` records the same fact from the file's side.
-unset LANE_TARGET_ARG LANE_ISSUE_ARG LANE_BRANCH_ARG LANE_REPO_DIR_ARG LANE_OUT_ARG
+unset LANE_TARGET_ARG LANE_ISSUE_ARG LANE_BRANCH_ARG LANE_REPO_DIR_ARG LANE_OUT_ARG LANE_LOAD_ARG
 # ⛔ THE ADAPTERS ARE RE-PREPENDED **AFTER** THE FILE IS SOURCED, AND THAT ORDER IS THE WHOLE POINT
 # (review P1, measured 2026-11-04). `lane-env.sh` gives the file the last word on credentials, PATH
 # included (lane-env.test.sh A6) — but the prepends happen at :64-65, ABOVE this line, so a `keys.env`
