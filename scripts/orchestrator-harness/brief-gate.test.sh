@@ -2597,8 +2597,24 @@ l_rung_echo() { # <rung value> -> echoes the normalisation line, or '' when sile
 [ "$(l_rung_echo 'web_fetch (web_search would not load)')" = 'normalised RUNG -> rung 3 (web_fetch)' ]; ck $? "(L5a) a post-negated alternative does not win the echo (got '$(l_rung_echo 'web_fetch (web_search would not load')')"
 [ "$(l_rung_echo 'web_search unavailable, used web_fetch')" = 'normalised RUNG -> rung 3 (web_fetch)' ]; ck $? "(L5b) …nor one negated in the same clause (got '$(l_rung_echo 'web_search unavailable, used web_fetch')')"
 [ "$(l_rung_echo 'web_fetch')" = 'normalised RUNG -> rung 3 (web_fetch)' ]; ck $? "(L5c) POSITIVE CONTROL: a plain tool name still infers, and the echo names THAT tool (got '$(l_rung_echo 'web_fetch')')"
+# ⛔ THE ADMIT SIDE, WHICH IS WHY THE FIRST VERSION OF THIS RULE SHIPPED A REGRESSION (cycle-2 review, P2).
+# A negation window that reads across a clause boundary attributes a NEIGHBOURING clause's negation to
+# the nearest tool and then refuses the brief — four false refusals, measured. A false refusal is the
+# exact disease #4350 exists to cure, so every shape below must be ADMITTED with the right rung, and
+# each one differs only in HOW the negation is separated from the tool the author took.
+for _v in 'web_fetch only — no other tool available' \
+          'web_fetch instead of web_search' \
+          'web_fetch — no API key for web_search' \
+          'web_fetch (no API key for web_search)'; do
+  [ "$(l_rung_echo "$_v")" = 'normalised RUNG -> rung 3 (web_fetch)' ]; ck $? "(L5f) a negation in a NEIGHBOURING clause does not suppress the declared rung — admitted: '$_v' (got '$(l_rung_echo "$_v")')"
+done
 l_gate --check <(sed 's|^RUNG:.*|RUNG: my_web_search_wrapper|' "$L_SILENT") >/dev/null 2>&1; l_rc=$?; [ "$l_rc" -eq 80 ]; ck $? "(L5d) a tool-name SUBSTRING spoof is refused, not inferred (rc=$l_rc)"
 l_gate --check <(sed 's|^RUNG:.*|RUNG: not taken — web_search would not load|' "$L_SILENT") >/dev/null 2>&1; l_rc=$?; [ "$l_rc" -eq 80 ]; ck $? "(L5e) …and an all-negated value infers NOTHING rather than guessing (rc=$l_rc)"
+# ⛔ L5e USED TO BE UNDISCRIMINATING (cycle-2 review, P2): its value led with a negation, so the
+# PRE-EXISTING leading-negation arm answered 80 and the new rule was never exercised. This fixture has
+# a clean prefix and only the per-mention rule can refuse it — every named tool is negated in its own
+# clause, so the gate must decline to invent a rung.
+l_rc=0; l_gate --check <(sed 's|^RUNG:.*|RUNG: web_search not available, web_fetch not available either|' "$L_SILENT") >/dev/null 2>&1; l_rc=$?; [ "$l_rc" -eq 80 ]; ck $? "(L5g) …and when EVERY clause negates its own tool, nothing is inferred and the brief is refused (rc=$l_rc; a clean prefix, so only the per-mention rule can decide this)"
 
 # ── L6: A REFUSED STDIN BRIEF DOES NOT LEAK ITS TEMP FILE (review finding, P2 regression) ───────
 # ⛔ THE REGRESSION THIS PINS WAS A DELETED LINE, not a wrong rule: `[ -n "$tmpf" ] && rm -f "$tmpf"`

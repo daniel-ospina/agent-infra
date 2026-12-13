@@ -473,6 +473,17 @@ function _rung_eval(v,   vl, hd, ht, hs, msg) {
     # a post-cue, `not taken — web_search` a pre-cue), and the winner is the leftmost surviving one.
     # If every mention is negated nothing is inferred: rung stays 0, because a guess here would be the
     # gate inventing meaning — the same reason a zero/2+-key `WIP:` is refused rather than guessed.
+    # ⛔ THE NEGATION WINDOW IS CLIPPED AT A CLAUSE BOUNDARY, AND THAT IS THE WHOLE RULE (fresh-context
+    # review, cycle 2, P2 — measured). A cue does not reach across a paren, a semicolon, a comma, a
+    # full stop, a pipe or a dash. Without the clip the window attributed a NEIGHBOURING clause negation
+    # negation to the nearest tool and then, with every mention negated, refused the brief outright —
+    # measured as four FALSE REFUSALS: web_fetch only, no other tool available / web_fetch instead of
+    # web_search / web_fetch, no API key for web_search / web_fetch, no API key for web_search in
+    # parens. A false refusal is exactly the disease this gate exists to cure (#4350), so the clip is
+    # not a refinement: the window may only read the CLAUSE the tool sits in. "instead of" deliberately
+    # survives the clip because it is not a separator — that is what keeps "web_fetch instead of
+    # web_search" resolving to web_fetch while web_search, whose pre-gap reads " instead of ", stays
+    # negated.
     _best = 0; _seli = 0
     _n = split("perplexity|web_search|web[ _-]?fetch|context7", _tools, "|")
     for (_i = 1; _i <= _n; _i++) {
@@ -480,10 +491,21 @@ function _rung_eval(v,   vl, hd, ht, hs, msg) {
       _rest = vl; _off = 0
       while (match(_rest, _re)) {
         _abs = _off + RSTART
-        _pre = substr(_rest, 1, RSTART - 1); _pre = tolower(substr(_pre, length(_pre) - 15))
+        # pre-gap: the text before this mention, keeping only what follows the last clause separator
+        _pre = tolower(substr(_rest, 1, RSTART - 1))
+        _np = split(_pre, _pp, /[][();,.|—–-]/)
+        if (_np > 1) _pre = _pp[_np]
+        _pre = substr(_pre, length(_pre) - 15)
+        # post-gap: the text after it, keeping only what precedes the next clause separator
         _post = tolower(substr(_rest, RSTART + RLENGTH, 16))
-        if (_pre !~ /(not|no|unavailable|without|refus|fail|instead|nor)([^a-z]|$)/ \
-            && _post !~ /(^|[^a-z])(not|no|unavailable|without|refus|fail|instead|nor)([^a-z]|$)/) {
+        _nq = split(_post, _qq, /[][();,.|—–-]/)
+        _post = _qq[1]
+        # ⛔ "instead" IS A PRE-CUE ONLY. In "web_fetch instead of web_search" the word negates the tool
+        # that FOLLOWS it, so reading it as a post-cue marked web_fetch — the rung the author actually
+        # took — as negated and refused the brief (measured). Every other cue means the same thing
+        # whichever side it sits on ("not taken — web_search", "web_search unavailable").
+        if (_pre !~ /(^|[^a-z])(not|no|unavailable|without|refus|fail|instead|nor)([^a-z]|$)/ \
+            && _post !~ /(^|[^a-z])(not|no|unavailable|without|refus|fail|nor)([^a-z]|$)/) {
           if (_best == 0 || _abs < _best) { _best = _abs; _seli = _i }
           break
         }
