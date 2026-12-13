@@ -1241,8 +1241,8 @@ def leg_lane_container_reap(mod):
             fh.write("".join("%s=%s\n" % (k, v) for k, v in base.items()))
 
     keys = ("LANE_CONTAINER_STATUS", "LANE_CONTAINER_STATE_DIR", "LANE_CONTAINER_REPO",
-            "LANE_CONTAINER_SCHEDULE_ASSERT", "TORTOISE_REPO", "TORTOISE_HOME", "REPO",
-            "CELL_HOME", "HOME", "AGENT_INFRA_PATH")
+            "LANE_CONTAINER_SCHEDULE_ASSERT", "LANE_CONTAINER_UNITS", "TORTOISE_REPO", "TORTOISE_HOME",
+            "REPO", "CELL_HOME", "HOME", "AGENT_INFRA_PATH")
     saved = {k: os.environ.get(k) for k in keys}
     real_subprocess, real_which = mod.subprocess, mod.shutil.which
 
@@ -1400,6 +1400,12 @@ def leg_lane_container_reap(mod):
         agents_dir = os.path.join(os.environ["HOME"], "Library", "LaunchAgents")
         os.makedirs(agents_dir, exist_ok=True)
         plist = os.path.join(agents_dir, mod.LANE_CONTAINER_LABEL + ".plist")
+        # ⛔ THIS ARM STATES WHICH ARTIFACTS EXIST, IT DOES NOT DISCOVER THEM. The two absolute Linux
+        # unit paths `_lane_container_artifact_armed()` reads are hard-coded, so on a box that carries
+        # the REAL unit (an armed one) this fixture was masked by it and the arm reds — measured, both
+        # on such a box and on CI. `LANE_CONTAINER_UNITS` is a test seam with exactly that job; the
+        # assertion below is about the READER's verdict on the artifact it is given.
+        os.environ["LANE_CONTAINER_UNITS"] = plist
         with open(plist, "w", encoding="utf-8") as fh:
             fh.write("<array><string>--apply</string></array>")
         write_record(mode="dry-run", repo=live_wt)
@@ -1417,6 +1423,7 @@ def leg_lane_container_reap(mod):
               "CONTAINER-REAP: a DISARMED unit ALARMS even when the record says mode=apply — %r"
               % (alarms,))
         os.remove(plist)
+        os.environ["LANE_CONTAINER_UNITS"] = os.path.join(tmp, "no-such-unit.service")
         write_record(repo=live_wt)
         text, alarms = run(_FakeContainerProbes(worktree_paths=[live_wt],
                                                 launch_table=launchctl_table([("0", LC_LABEL)])))
