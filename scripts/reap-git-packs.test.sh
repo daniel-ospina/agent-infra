@@ -151,6 +151,24 @@ mk_repo() {
     ) || return 1
     [ -d "$d/.git" ]
 }
+# age_dir_minutes <path> <minutes> — push a path's mtime N minutes into the past, portably: BSD
+# `date -v-3M` and GNU `date -d '-3 minutes'` have no common spelling, so both are tried and a host
+# with neither makes the case FAIL loudly rather than silently not ageing anything.
+age_dir_minutes() {
+    local p="$1" m="$2" stamp
+    stamp="$(TZ=UTC date -u -v-"${m}"M +%Y%m%d%H%M 2>/dev/null || TZ=UTC date -u -d "-${m} minutes" +%Y%m%d%H%M 2>/dev/null)"
+    [ -n "$stamp" ] || return 1
+    TZ=UTC touch -t "$stamp" "$p"
+}
+
+# missing_count <repo> — how many objects this clone KNOWS it does not have. The whole "it did not
+# un-partialize" property rests on this being > 0.
+missing_count() {
+    local n
+    n="$( cd "$1" 2>/dev/null && git rev-list --objects --all --missing=print 2>/dev/null | grep -c '^?' )"
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    printf '%s' "$n"
+}
 pack_count() { find "$1/.git/objects/pack" -maxdepth 1 -type f -name '*.pack' 2>/dev/null | wc -l | tr -d ' '; }
 # mk_partial_clone <dir> <n-fetches> — the measured cell shape: `--filter=blob:none --no-local`, one
 # `.promisor` pack per fetch, `gc.auto=0`.
@@ -158,6 +176,13 @@ mk_partial_clone() {
     local d="$1" n="$2" i
     rm -rf "$d"
     git init -q --bare "$d/origin.git" || return 1
+    # ⛔ THE ORIGIN MUST ADVERTISE FILTERING OR THERE IS NO PARTIAL CLONE. `file://` transport obeys
+    # `uploadpack.allowFilter`, so WITHOUT this line `git clone --filter=blob:none` prints
+    # `warning: filtering not recognized by server, ignoring` and copies every object — the fixture is
+    # then a FULL clone with zero missing objects, and case A's "fsck clean with origin unreachable"
+    # cannot distinguish "kept its partiality" from "fetched every missing blob". MEASURED (git
+    # 2.43.0): without this, `rev-list --objects --all --missing=print | grep -c '^?'` = 0; with it, 2.
+    git -C "$d/origin.git" config uploadpack.allowFilter true || return 1
     git clone -q "$d/origin.git" "$d/seed" >/dev/null 2>&1 || return 1
     (
         cd "$d/seed" || exit 1
@@ -176,12 +201,18 @@ mk_partial_clone() {
                 cd ../seed || exit 1
                 echo "s$i" >"s$i.txt"
                 echo "content $i" >"big$i.txt"
+                echo "v$i" >mutable.txt
                 git add -A >/dev/null 2>&1
                 git commit -qm "s$i" >/dev/null 2>&1
                 git push -q origin HEAD:refs/heads/main >/dev/null 2>&1
             ) >/dev/null 2>&1
+            # ⛔ FETCH, NEVER `reset --hard`. Checking the tree out pulls every missing blob through the
+            # promisor remote (git batches the requests), which left the fixture with ZERO missing
+            # objects — a "partial" clone whose partiality could not be measured, so the fsck assertion
+            # below proved nothing. Fetching filtered (`blob:none` is in `remote.origin.partialclonefilter`)
+            # downloads commits and trees only, and because the working tree stays at the CLONE point the
+            # new blobs are genuinely absent while still reachable from `refs/remotes/origin/main`.
             git fetch -q origin >/dev/null 2>&1
-            git reset -q --hard origin/main >/dev/null 2>&1
         done
         exit 0
     ) || return 1
@@ -294,6 +325,12 @@ case_a() { # <script>
     case_check "$([ "$before" -ge 2 ] && echo 0 || echo 1)" "fixture carries $before .promisor packs (needs >= 2 to be a partial-clone shape)"
     case_check "$([ "$(cd "$d/work" && git config --get remote.origin.promisor)" = true ] && echo 0 || echo 1)" \
         "fixture is a PROMISOR clone (remote.origin.promisor=true), the measured cell shape"
+    # ⛔ AND IT MUST ACTUALLY BE MISSING OBJECTS, or every assertion below is vacuous (measured: without
+    # `uploadpack.allowFilter` on the origin this read 0 and case A still passed).
+    local missing_before missing_after
+    missing_before="$(missing_count "$d/work")"
+    case_check "$([ "$missing_before" -gt 0 ] && echo 0 || echo 1)" \
+        "the fixture is REALLY partial: $missing_before object(s) are absent locally (a full clone would make 'fsck clean' prove nothing)"
 
     run_low "$script" "$st" --repo "$d/work" --dry-run
     case_check "$([ "$ERC" = 5 ] && echo 0 || echo 1)" "dry run with a candidate exits 5 (got rc=$ERC)"
@@ -311,11 +348,16 @@ case_a() { # <script>
         "the consolidated pack is still a .promisor pack — the clone keeps its blob:none behaviour"
 
     # ⛔ ORIGIN IS MOVED AWAY BEFORE THE INTEGRITY CHECK, so a pass that needed the network (a refetch,
-    # an un-partialize) cannot pass by reaching it. This is the whole "no network" property.
+    # an un-partialize) cannot pass by reaching it. This is the whole "no network" property — and the
+    # MISSING COUNT is what makes it measurable: the objects that were absent before must STILL be absent,
+    # i.e. the pass consolidated locally instead of fetching them.
     mv "$d/origin.git" "$d/origin.git.gone"
     local fsck_rc=0
     ( cd "$d/work" && git fsck --strict >/dev/null 2>&1 ) || fsck_rc=$?
+    missing_after="$(missing_count "$d/work")"
     case_check "$([ "$fsck_rc" = 0 ] && echo 0 || echo 1)" "git fsck --strict is clean with origin UNREACHABLE (rc=$fsck_rc) — no network was used, nothing was un-partialized"
+    case_check "$([ "$missing_after" = "$missing_before" ] && echo 0 || echo 1)" \
+        "…and the clone is STILL missing $missing_after object(s) (was $missing_before): the pass consolidated locally and never fetched the absent blobs"
     return "$CASE_FAIL"
 }
 
@@ -372,8 +414,8 @@ case_d() { # <script>
     run_low "$script" "$st" --repo "$d" --dry-run
     case_check "$([ "$ERC" = 5 ] && echo 0 || echo 1)" "dry run with aged scratch + a repack candidate exits 5 (got rc=$ERC)"
     case_check "$(echo_has 'WOULD-REMOVE-TMP' && echo 0 || echo 1)" "dry run names the aged scratch with WOULD-REMOVE-TMP"
-    case_check "$(case "$OUT" in *tmp_pack_aged*) echo 0 ;; *) echo 1 ;; esac)" "the AGED tmp_pack_* is a candidate"
-    case_check "$(case "$OUT" in *tmp_pack_fresh*) echo 1 ;; *) echo 0 ;; esac)" "the FRESH tmp_pack_* is NOT a candidate — the age gate is the only reason, and it holds"
+    case_check "$(echo_has 'tmp_pack_aged' && echo 0 || echo 1)" "the AGED tmp_pack_* is a candidate"
+    case_check "$(echo_has 'tmp_pack_fresh' && echo 1 || echo 0)" "the FRESH tmp_pack_* is NOT a candidate — the age gate is the only reason, and it holds"
     case_check "$([ -f "$d/.git/objects/pack/tmp_pack_aged" ] && echo 0 || echo 1)" "a dry run removed nothing"
 
     # ⛔ PHASE A BEFORE THE HEADROOM GATE: `df` says 10 KiB free, far below REAP_GP_MIN_FREE_MB, so the
@@ -597,6 +639,27 @@ case_i() { # <script>
     case_check "$([ "$(pack_count "$d")" = 4 ] && echo 0 || echo 1)" "…and repacked nothing"
     rm -rf "$st/reap-git-packs-$key.lock"
 
+    # (1b) A TOKENLESS LOCK IS HONOURED WHILE YOUNG AND RECLAIMED PAST THE BOUND (review finding, P1).
+    # Without the second half, ONE SIGKILL between `mkdir` and the token write (or a state dir that
+    # could not take those two lines) blocked that object store FOREVER — and because this owner's 7
+    # maps to 6 DEFERRED, every later pass read GREEN while never touching it, on exactly the box whose
+    # disk caused the failure. MEASURED before the fix: an empty lock dir with
+    # REAP_GP_LOCK_STALE_SECONDS=0 exited 7 and left the dir in place.
+    mkdir -p "$st/reap-git-packs-$key.lock"                 # no token at all: the killed-pass shape
+    ERC=0
+    OUT="$(REAP_GP_MAX_PACKS=2 REAP_GP_MAX_PACK_MB=999999 REAP_GP_STATE_DIR="$st" REAP_GP_LOG="$st/log" \
+           bash "$script" --repo "$d" --apply 2>/dev/null)" || ERC=$?
+    case_check "$([ "$ERC" = 7 ] && echo 0 || echo 1)" "a YOUNG tokenless lock still defers (exit 7, got rc=$ERC) — its owner may be mid-write"
+    case_check "$([ -d "$st/reap-git-packs-$key.lock" ] && echo 0 || echo 1)" "…and is NOT removed while young"
+    age_dir_minutes "$st/reap-git-packs-$key.lock" 3 || case_check 1 "fixture: this host can age a directory (neither 'date -v' nor 'date -d' worked)"
+    ERC=0
+    OUT="$(REAP_GP_LOCK_STALE_SECONDS=0 REAP_GP_MAX_PACKS=2 REAP_GP_MAX_PACK_MB=999999 \
+           REAP_GP_STATE_DIR="$st" REAP_GP_LOG="$st/log" bash "$script" --repo "$d" --apply 2>/dev/null)" || ERC=$?
+    case_check "$([ "$ERC" = 0 ] && echo 0 || echo 1)" "a STALE tokenless lock IS reclaimed, so the class self-heals (exit 0, got rc=$ERC: $ERR)"
+    case_check "$([ "$(summ_field repacked)" = 1 ] && echo 0 || echo 1)" "…and the work it was blocking actually ran (repacked=$(summ_field repacked))"
+    case_check "$(echo_has 'reclaiming a STALE lock' && echo 0 || echo 1)" "…and the reclaim is NAMED in the ledger, not silent"
+    rm -rf "$st/reap-git-packs-$key.lock"
+
     # (2) a main checkout + its linked worktree dedupe onto ONE object store
     ( cd "$d" && git worktree add -q --detach "$T/i-wt" >/dev/null 2>&1 ) || {
         case_check 1 "fixture: linked worktree could not be added"; return 1; }
@@ -612,9 +675,9 @@ case_i() { # <script>
     OUT="$(GIT_DIR="$T/i-other/.git" REAP_GP_MAX_PACKS=999999 REAP_GP_MAX_PACK_MB=999999 \
            REAP_GP_STATE_DIR="$st" REAP_GP_LOG="$st/log" \
            bash "$script" --repo "$d" --dry-run 2>/dev/null)" || ERC=$?
-    case_check "$(case "$OUT" in *"$T/i-other"*) echo 1 ;; *) echo 0 ;; esac)" \
+    case_check "$(echo_has "$T/i-other" && echo 1 || echo 0)" \
         "an inherited GIT_DIR naming another repo did not redirect the pass (it never mentions that repo)"
-    case_check "$(case "$OUT" in *"common=$d/.git"*) echo 0 ;; *) echo 1 ;; esac)" \
+    case_check "$(echo_has "common=$d/.git" && echo 0 || echo 1)" \
         "…the pass resolved the repo it was GIVEN ($d/.git)"
     return "$CASE_FAIL"
 }
@@ -663,7 +726,7 @@ case_k() { # <script>
     case_check "$([ "$(summ_field census)" = no-repos ] && echo 0 || echo 1)" "…with census=no-repos (got '$(summ_field census)')"
     # ⛔ THE MESSAGE, not only the code: a second guard ("nothing was scanned") sits behind this one and
     # produces the SAME rc, so a mutant that removes the first guard was invisible to a code-only check.
-    case_check "$(case "$ERR" in *"no --repo was given"*) echo 0 ;; *) echo 1 ;; esac)" \
+    case_check "$(grep -qF 'no --repo was given' <<<"$ERR" && echo 0 || echo 1)" \
         "…and names the actual problem ('no --repo was given'), not the downstream 'nothing was scanned'"
     # …and a --repo that git cannot use leaves nothing scanned, which is the same refusal.
     ERC=0
@@ -690,6 +753,7 @@ MUT_K="$T/mut-k.sh"      # GIT_* scrub removed
 MUT_L="$T/mut-l.sh"      # magnitude bound removed
 MUT_M="$T/mut-m.sh"      # no-repos guard removed
 MUT_N="$T/mut-n.sh"      # cruft-expiration probe pattern neutered
+MUT_O="$T/mut-o.sh"      # the lock-dir age probe can never report "aged"
 
 apply_mutation "$OWNER" "$MUT_A" 's/^    if \[ "\$pack_count" -ge "\$max_packs" \] || \[ "\$pack_mb" -ge "\$max_pack_mb" \]; then over=1; fi$/    over=0/' \
     && ok "mutation A applied (threshold predicate neutered)" || bad "mutation A could not be applied — the suite is no longer checking that arm"
@@ -738,6 +802,13 @@ require_single_anchor "$OWNER" "    grep -E -q -- '--(\\[no-\\])?cruft-expiratio
 apply_mutation "$OWNER" "$MUT_N" "s@?cruft-expiration' <<<@?cruft-EXPIRATION-NEVER' <<<@" \
     && ok "mutation N applied (the cruft-expiration probe can never match)" || bad "mutation N could not be applied"
 
+# ⛔ THE AGE PROBE THAT MAKES A TOKENLESS LOCK RECLAIMABLE. Neutered, `lock_dir_aged` never reports
+# "aged", so a stale unattributable lock is honoured forever — the P1 this case exists to catch.
+require_single_anchor "$OWNER" '    out="$(tb_timeout "$PROBE_TIMEOUT" find "$LOCK_DIR" -maxdepth 0 -mmin "+$mins" 2>/dev/null)"' 'mutation O' \
+    || bad "mutation O anchor is not unique"
+apply_mutation "$OWNER" "$MUT_O" 's@-mmin "+\$mins" 2>/dev/null)"@-mmin "+999999" 2>/dev/null)"@' \
+    && ok "mutation O applied (a tokenless lock can never age out)" || bad "mutation O could not be applied"
+
 # ═════════════════════════════════════════════════════════════════════════════════════════════════
 printf '\n── real file ───────────────────────────────────────────────────────────────────\n'
 expect_pass "A  a partial clone: dry run reports, --apply consolidates (origin offline, fsck clean)" case_a "$OWNER"
@@ -765,6 +836,7 @@ expect_fail "H  survives an unconditional census deferral"                     c
 expect_fail "I  survives a lock that is never taken"                           case_i "$MUT_I"
 expect_fail "I  survives a dedupe that never matches"                          case_i "$MUT_J"
 expect_fail "I  survives a removed GIT_* scrub"                                case_i "$MUT_K"
+expect_fail "I  survives a tokenless lock that can never age out"              case_i "$MUT_O"
 expect_fail "J  survives a removed dial magnitude bound"                       case_j "$MUT_L"
 expect_fail "K  survives a removed no-repos guard"                             case_k "$MUT_M"
 
