@@ -1265,18 +1265,22 @@ brief_gate_verify() { # brief_gate_verify <brief-file|-> [role] [round] [repo]
 # brief splices it (`lane.sh`, `fix-one.sh`, `merge-one.sh`, `pr-doctor.py`) and every authored brief
 # copies it from `templates/LANE-BRIEF.md`; `brief-gate.test.sh` asserts that the canonical block passes
 # this validator, so the gate cannot drift into refusing its own advice.
-# ⛔ THE TEMPLATE'S COPY IS NOT ASSERTED TO MATCH THIS OUTPUT (#4336 Part A, row 3). This comment used to
-# say `brief-gate.test.sh` "asserts the two agree"; it never did — the only template arms there are a
-# `--check` COMPLIANCE assertion and a label grep. The two texts ARE byte-identical today (verified by
-# diff), but nothing reddens if they drift, and that unguarded duplication is the real finding behind
-# row 3. ⛔ THE TEMPLATE IS NOT UNGUARDED AS A WHOLE — do not read the above as "no template block is
-# drift-pinned": `reviewer-preflight.test.sh` §F.3 / §G.3 byte-compare the `landing-artifacts` and
-# `delivery-contract` blocks of `templates/LANE-BRIEF.md` (NOT of this file — grep it: 0 matches here)
-# against `reviewer-preflight.sh`'s renders (195 asserted arms at the #4336 head), with "edit THERE, not
-# here" markers in-band. The remedy for row 3 is a ~5-line
-# COPY OF THAT EXISTING SHAPE (a named marker block plus an equality), filed as a follow-up — NOT an
-# invented mechanism, and NOT a check added here, because #4336's anti-ratchet rule forbids adding a new
-# check alongside a deletion. Do not re-add the "the two agree" claim without the comparison.
+# ⛔ `brief-gate.test.sh` DOES NOT ASSERT THAT THE COPIES MATCH THIS OUTPUT (#4336 Part A, row 3). That
+# suite's only template arms are a `--check` COMPLIANCE assertion and a label grep, so a rewording of
+# either side reddens nothing THERE. ⛔ THE COPIES ARE GUARDED NOW, JUST NOT BY IT — since #4382
+# `scripts/orchestrator-harness/research-first-parity.test.sh` compares, byte for byte, BOTH copies that
+# carry this text: `templates/LANE-BRIEF.md` (its §1b, against this function's `--section lane` render)
+# and `skills/issue-creation/SKILL.md` (its §1, against the render's RESEARCH FIRST section). The
+# issue-template copy sits under a named marker with an "edit THERE, not here" line — the shape
+# `reviewer-preflight.test.sh` §F.3 / §G.3 already uses for the `landing-artifacts` and
+# `delivery-contract` blocks of `templates/LANE-BRIEF.md`. ⛔ `templates/LANE-BRIEF.md`'s research block
+# has NO end marker (it runs straight into its `## PREVIOUS WORK` heading), so the suite pins that one by a
+# heading boundary and says so in-band; do not "fix" it by inventing a marker that the template's own
+# copy does not have.
+# ⛔ SO: DO NOT ADD A SECOND PIN HERE, and do not re-add the claim that `brief-gate.test.sh` "asserts the
+# two agree" — that claim was false, and a new check in this file beside the existing one is the
+# anti-ratchet #4336 refuses. One home for the TEXT (this function); one suite for the EQUALITY
+# (`research-first-parity.test.sh`).
 brief_gate_section() { # brief_gate_section [role] [round]
   local role="${1:-lane}" rnd internal round_note=""
   rnd="$(brief_gate_round_norm "${2:-0}")"
