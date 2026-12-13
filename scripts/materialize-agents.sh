@@ -72,8 +72,10 @@ fi
 if [ "$MODE" = "--check" ]; then
   f="$REPO/AGENTS.md"
   missing=0
-  # Review limits are checked by the content comparison below. Require the
-  # User Questions Protocol itself, not a prose reference to it.
+  # Required base rule headings. `#### Hard Cap` is included because it is the
+  # rule that BOUNDS every review loop in the base — a file missing it can pass
+  # a bare "is it a stub?" check while silently losing a load-bearing rule
+  # (#1027). Keep this list in sync with tests/materialize-agents/run.sh.
   for marker in \
     "HARD RULE: Auto-Continue" \
     "NEVER PAUSE WITHOUT A REASON" \
@@ -83,15 +85,8 @@ if [ "$MODE" = "--check" ]; then
     "Research Discipline" \
     "Debugging Discipline" \
     "Review Loop Protocol" \
-    "## ⛔ USER QUESTIONS PROTOCOL"; do
-    if [ "$marker" = "## ⛔ USER QUESTIONS PROTOCOL" ]; then
-      # Match bytes even if a NUL earlier in the file confuses BSD grep.
-      LC_ALL=C grep -aqE "^$marker(:|[[:space:]]*$)" "$f" && continue
-    else
-      grep -qF "$marker" "$f" && continue
-    fi
-    echo "   MISSING: $marker"
-    missing=1
+    "#### Hard Cap"; do
+    grep -qF "$marker" "$f" || { echo "   MISSING: $marker"; missing=1; }
   done
   if [ $missing -eq 0 ]; then
     # Materialized. Now check the BASE-OWNED REGION for drift vs the canonical
@@ -207,7 +202,7 @@ if [ "$MODE" = "--check" ]; then
     echo "✅ $REPO: materialized (9 base rule headings present; ${CLEAN_MSG})"
     exit 0
   fi
-  echo "⛔ $REPO: AGENTS.md is missing the required headings listed above."
+  echo "⛔ $REPO: AGENTS.md is a STUB — universal rules never reach the model."
   if grep -qF "$MARKER" "$f"; then
     echo "   Fix: run  scripts/materialize-agents.sh --merge $REPO"
   else
