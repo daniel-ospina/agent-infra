@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16050-openrouter.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16050-openrouter-402-backup"
+    },
+    {
+      "kind": "sha",
+      "value": "ee57fbf94be6b0137549ca15cfd944a2ff5b40a1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/16050-openrouter-402-backup"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4238,
+  "ended_at": 1797131221,
+  "exit_code": 0,
+  "heartbeat_at": 1797131221,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-16050-openrouter-1797126983-p2306072-9e98af15",
+  "lease_until": 1797167821,
+  "pid": 2306072,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797126983,
+  "state": "DONE",
+  "tag": "16050-openrouter",
+  "worktree": "/home/cmux/tortoise/.worktrees/16050-openrouter-402-backup"
+}
