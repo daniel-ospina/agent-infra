@@ -3430,6 +3430,28 @@ ck "(prefix-long-list) a 14-token \`NAME=\"value\"\` prefix list across continua
 [ "$_pl_secs" -lt 20 ]; rc=$?
 ck "(prefix-long-list/termination) …and the scan is BOUNDED: ${_pl_secs}s, not the 3.6 s/line exponential the overlapping branches cost (a shard-bound kill is a red on every PR carrying this file)" $rc
 
+# (d9b) THE BRANCHES MUST BE DISJOINT — the ONE thing the overlap changes that a test can OBSERVE
+# (drainer lane, MEASURED). The two arms above assert a VERDICT and a COST, and ⛔ BOTH PASS WITH THE
+# FIX REVERTED: measured on this host, the mutant (raw-run class restored to `[^ \t\\]`) runs the
+# whole suite 562/0 — both (d9) arms green — because neither engine here is slow on the shape they
+# inject (a 549-char joined line: 7 ms gawk 5.2.1, 14 ms mawk), so a 20 s bound can never fire and
+# the verdict is unchanged by the overlap. A pin that cannot fail is the #3442 shape (a clean record
+# over a guard that stays GREEN with the bug restored), so this arm asserts the one LANGUAGE change
+# the disjointness buys, engine-independently: a value MIXING bare text and a quote (`k1=a"b`) is no
+# longer a pure `WORD=value` prefix token, so the operand stops being a prefix list and its remaining
+# declarations are READ AND GRADED instead of being dropped whole. That is the direction that matters:
+# under the overlapping class `k1=a"b AGENT_MIX_GATE=81` is eaten by the raw run as a prefix list and
+# the 81 is SILENTLY DROPPED; under the fixed class it is a DECLARATION and the 81 is a `foreign:`
+# row. Fail-closed, and the same answer on every awk.
+_codemut_dir="$(_codemut prefix-mixed-quote)"
+{
+  printf '\ncycle_record_write "$O" k1=a"b AGENT_MIX_GATE=81 \\\n'
+  printf '  || echo "[cycle] this cycle could NOT be recorded"\n'
+} >> "$_codemut_dir/spawn-gate.sh"
+codes_verdict "$_codemut_dir"
+case "$CODE_MSG" in *"AGENT_MIX_GATE"*) rc=0 ;; *) rc=1 ;; esac
+ck "(prefix-mixed-quote) a prefix token MIXING bare text and a quote is not a prefix token — the declaration after it is GRADED, not dropped with the operand (rc=$CODE_RC; $CODE_MSG)" $rc
+
 # (e) FINDING 1, the root case: a population the scan CANNOT READ. ⛔ This is NOT the `claims=0`
 # branch: with an empty directory the glob does not expand, awk cannot open the literal `*.sh`, and
 # the arm reds on `absent:` + `scan-unreadable:` (exit 2). `_cv_n -eq 0` cannot decide on its own — an
