@@ -1365,9 +1365,64 @@ provision_drives_seam() { # <file> -> 0 when a NON-COMMENT command references th
       }
       return out
     }
-    /^[ \t]*#/ { next }
-    { code = code d1code($0) "\n" }
-    END { exit(code ~ /(^|[^A-Za-z0-9._-])(wt-lifecycle\.sh|wt_provision)/ ? 0 : 1) }' "$1"
+    # ⛔ A MULTI-LINE DOUBLE-QUOTED ASSIGNMENT IS DATA, NOT A SEAM BINDING (#4476). Bash keeps quote state
+    # across lines; this walk does not, so it read the continuation of a multi-line value as code — on
+    # `main` that flagged `pi-bootstrap/tests/test-setup-no-nesting.sh:708`, a bare-name list sitting inside
+    # `HARNESS_DIR_NOT_FARMED="` … `"`, as an executed seam reference. Inside double quotes only `$`, a
+    # backtick, `\` and `!` keep their meaning (bash manual §3.1.2.3), so such a span is literal text.
+    # A span is treated as data only when ALL THREE hold, and each one fails toward SCANNING:
+    #   1. the opener is BARE — `NAME="` with nothing after it on the line, value starting on the next;
+    #   2. a closing quote is found — an unterminated opener behaves exactly as it did before;
+    #   3. NO line in the span carries `$(` or a backtick — a substitution executes wherever it sits, so a
+    #      span that can execute is scanned whole and the per-line walk sees it unchanged.
+    # The closer is truncated at its FIRST quote and its TAIL kept, because text after the closing quote is
+    # outside the value and may be code; the exception is a closer starting with `#`, which is skipped whole
+    # — the base walk skipped every comment line unconditionally, so this keeps that parity: a `#`-closer
+    # carrying code after its closing quote is unseen here exactly as it was unseen before.
+    # ⛔ DECLARED RESIDUALS, not implied: a value the code later feeds to `eval`/`bash -c` is data to this
+    # walk; the SINGLE-quoted twin is not covered (it would need the apostrophe as the delimiter); and a
+    # bare opener that is itself inside an earlier unterminated string is read as a span opener. The
+    # measurements, the mutant matrix, and which arm pins which condition live in #4476 — not here, so a
+    # claim about them cannot rot in this file.
+    # ⛔ ONE ESCAPE RULE, SHARED WITH d1code. A quote preceded by an ODD run of backslashes is escaped and
+    # does NOT close the value (d1code already honours this when it walks a line). The closer search below
+    # uses the same rule; a second, dumber `index(line, "\"")` here would read an escaped quote as the
+    # closer and hand the still-quoted remainder of that line to the code walk as if it were code.
+    function uq(line,   i, ch, k, nb) {   # uq(<line>) -> 1-based position of the first UNESCAPED quote, or 0
+      for (i = 1; i <= length(line); i++) {
+        if (substr(line, i, 1) != "\"") continue
+        nb = 0; k = i - 1
+        while (k >= 1 && substr(line, k, 1) == "\\") { nb++; k-- }
+        if (nb % 2 == 0) return i
+      }
+      return 0
+    }
+    { buf[NR] = $0 }
+    END {
+      n = NR
+      for (i = 1; i <= n; i++) {
+        line = buf[i]
+        if (line ~ /^[ \t]*#/) continue
+        # condition 1: a BARE assignment opener, value starting on the next line
+        if (line !~ /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*="[ \t]*$/) continue
+        stop = 0
+        for (j = i + 1; j <= n; j++) if (uq(buf[j])) { stop = j; break }
+        if (!stop) continue                    # condition 2: UNTERMINATED skips NOTHING
+        subst = 0
+        for (k = i; k <= stop; k++) if (buf[k] ~ /\$\(|`/) { subst = 1; break }
+        if (subst) continue                    # condition 3: a span that can EXECUTE is scanned whole
+        for (k = i + 1; k < stop; k++) skip[k] = 1
+        if (buf[stop] ~ /^[ \t]*#/) skip[stop] = 1
+        else buf[stop] = substr(buf[stop], uq(buf[stop]) + 1)
+      }
+      for (i = 1; i <= n; i++) {
+        if (skip[i]) continue
+        line = buf[i]
+        if (line ~ /^[ \t]*#/) continue
+        code = code d1code(line) "\n"
+      }
+      exit(code ~ /(^|[^A-Za-z0-9._-])(wt-lifecycle\.sh|wt_provision)/ ? 0 : 1)
+    }' "$1"
 }
 provision_invokes_caller() { # <file> -> 0 when a NON-COMMENT command runs a shipped caller (D2)
   [ -f "$1" ] || return 1
@@ -1406,6 +1461,19 @@ provision_invokes_caller() { # <file> -> 0 when a NON-COMMENT command runs a shi
         if (tail ~ CALLER) return 1
         rest = substr(rest, start)
         if (length(rest) == 0) break
+      }
+      return 0
+    }
+    # ⛔ ONE ESCAPE RULE, SHARED WITH d1code. A quote preceded by an ODD run of backslashes is escaped and
+    # does NOT close the value (d1code already honours this when it walks a line). The closer search below
+    # uses the same rule; a second, dumber `index(line, "\"")` here would read an escaped quote as the
+    # closer and hand the still-quoted remainder of that line to the code walk as if it were code.
+    function uq(line,   i, ch, k, nb) {   # uq(<line>) -> 1-based position of the first UNESCAPED quote, or 0
+      for (i = 1; i <= length(line); i++) {
+        if (substr(line, i, 1) != "\"") continue
+        nb = 0; k = i - 1
+        while (k >= 1 && substr(line, k, 1) == "\\") { nb++; k-- }
+        if (nb % 2 == 0) return i
       }
       return 0
     }
@@ -1594,6 +1662,97 @@ if [ -z "$(provision_neutralisation_offenders "$T/drv/absent-seam.test.sh")" ]; 
   ok "J) …a DELIBERATELY non-existent \`no-such-wt-lifecycle.sh\` is not a reference to the seam (#3916: ai-drainer.test.sh:1007)"
 else
   bad "J) a hyphen-prefixed NON-EXISTENT path was read as the provision seam — D1 still matches a sub-string of a different filename (#3916)"
+fi
+# ── THE SAME CLASS, ONE SHAPE FURTHER: a MULTI-LINE DOUBLE-QUOTED ASSIGNMENT carrying a bare-name
+# list. Measured on `origin/main` at `pi-bootstrap/tests/test-setup-no-nesting.sh:708` — the harness's
+# deliberately-NOT-farmed name list, written as `HARNESS_DIR_NOT_FARMED="` … `wt-lifecycle.sh` … `"`.
+# D1 read the continuation line as an executed seam reference, which redded arm J, hence
+# `script-validate (5)`, hence main, hence every open PR.
+printf 'LIST="\nadopt-fix.sh ai-drainer.sh wt-lifecycle.sh\n"\n' > "$T/drv/quoted-data-list.test.sh"
+if [ -z "$(provision_neutralisation_offenders "$T/drv/quoted-data-list.test.sh")" ]; then
+  ok "J) …a bare-NAME LIST in a multi-line double-quoted assignment is DATA, not a seam reference (test-setup-no-nesting.sh:708)"
+else
+  bad "J) a multi-line quoted name list was read as an executed seam — arm J false-positives on data, which reds script-validate (5) on main for EVERY PR"
+fi
+# ⛔ THE GUARANTEE, side by side with the exception. Of the characters that keep their meaning inside
+# double quotes (`$`, a backtick, `\`, `!` — bash manual §3.1.2.3), only a SUBSTITUTION can EXECUTE,
+# so a substitution in a skipped span must STILL be scanned —
+# otherwise this fix buys the silence by blinding the census to the only executable thing the span can
+# carry, and a suite that provisions from inside a quoted block escapes the arm.
+# ⛔ THE FIXTURE USES A DOT-SOURCE ON PURPOSE: `bash "…/fix-one.sh"` is flagged by D2 on its own, so that
+# form would stay an offender even with the skip removed and would pin nothing here. A dot-source is
+# visible to D1 ONLY (the D2 caller regex needs a bare `bash|sh|source` word), so this arm answers D1 and
+# nothing else. Which mutant reds which arm is not claimed here — the mutant matrix lives in #4476, so a
+# claim about it cannot rot in this file.
+printf 'LIST="\nx $(. "$HERE/wt-lifecycle.sh")\n"\n' > "$T/drv/quoted-data-subst.test.sh"
+case "$(provision_neutralisation_offenders "$T/drv/quoted-data-subst.test.sh")" in
+  ?*) ok "J) POSITIVE CONTROL: a command substitution INSIDE a multi-line quoted span IS still flagged — the span is data except where it executes" ;;
+  *) bad "J) POSITIVE CONTROL FAILED: a \`\$(. … wt-lifecycle.sh …)\` inside a quoted span was skipped as data — the fix blinded the census to the only executable shape a quoted span carries" ;;
+esac
+# ⛔ THE INTERIOR-LINE CARVE-OUT, pinned separately from the closing-line one above: a substitution on a
+# line that is NOT the closer is data only if the skip ignored `$(`. Unquoted dot-source, so D2 cannot
+# satisfy this arm on its own (the shape above sits on the CLOSER, where a different guard runs).
+printf 'LIST="\nx $(. ../wt-lifecycle.sh)\ny\n"\n' > "$T/drv/quoted-data-subst-interior.test.sh"
+case "$(provision_neutralisation_offenders "$T/drv/quoted-data-subst-interior.test.sh")" in
+  ?*) ok "J) POSITIVE CONTROL: a command substitution on an INTERIOR line of the span is still flagged (the skip is not unconditional)" ;;
+  *) bad "J) POSITIVE CONTROL FAILED: a substitution on an interior line was skipped as data — the skip ignores the only executable shape a quoted span carries" ;;
+esac
+# ⛔ AND AN ASSIGNMENT-SHAPED OPENER WITH NO CLOSING QUOTE MUST SKIP NOTHING: the walk must not treat the
+# rest of the file as the value. Without this the false positive above becomes a false NEGATIVE — the exact
+# trade the heredoc precedent (#3916) refuses. The opener is BARE on purpose: condition 2 is only reached
+# from a bare opener, so a fixture carrying a value on its opener line would pin nothing. The seam line is
+# not the last line, so a walk that ran to EOF instead of giving up would swallow it. Unquoted seam
+# reference: D1 sees it, D2 does not.
+printf 'LIST="\n. ../wt-lifecycle.sh\ntrailing\n' > "$T/drv/unclosed-quoted.test.sh"
+case "$(provision_neutralisation_offenders "$T/drv/unclosed-quoted.test.sh")" in
+  ?*) ok "J) POSITIVE CONTROL: an UNTERMINATED quoted assignment skips nothing — the real caller line after it is still flagged" ;;
+  *) bad "J) POSITIVE CONTROL FAILED: an unterminated quoted assignment swallowed the rest of the file and hid a real caller — the data-skip now has a false NEGATIVE" ;;
+esac
+# ⛔ AND CODE AFTER THE CLOSING QUOTE IS NOT PART OF THE VALUE (review round 1, P2-2). The line that closes
+# a multi-line value may carry real commands after the closing quote (`… " ; . ../wt-lifecycle.sh`), which
+# bash runs. Skipping that LINE whole would hide them from this walk. Note this control is a GAIN over
+# base, not a recovery: base's per-line quote handling also dropped the post-quote tail, so main was clean
+# on this shape while bash executes it. Truncation makes the shipped census see MORE than main did.
+# Dot-source again: D1 only.
+printf 'LIST="\ndata\n" ; . ../wt-lifecycle.sh\n' > "$T/drv/quoted-close-tail.test.sh"
+case "$(provision_neutralisation_offenders "$T/drv/quoted-close-tail.test.sh")" in
+  ?*) ok "J) POSITIVE CONTROL: a command AFTER the closing quote of a multi-line value is still scanned (only the value prefix is data)" ;;
+  *) bad "J) POSITIVE CONTROL FAILED: code after the closing quote was skipped with the value — the pre-pass now reads broader than bash and can hide a real driver" ;;
+esac
+# ⛔ ROUND-2 F1: a substitution ON THE CLOSING LINE still executes (bash §3.1.2.3), so truncating that line
+# at its first quote would DROP it. Condition 3 is what makes this arm pass. Unquoted dot-source, so only
+# D1 can answer.
+printf 'LIST="\ndata\n$(. ../wt-lifecycle.sh)"\n' > "$T/drv/quoted-closer-subst.test.sh"
+case "$(provision_neutralisation_offenders "$T/drv/quoted-closer-subst.test.sh")" in
+  ?*) ok "J) POSITIVE CONTROL: a substitution on the CLOSING line of a multi-line value is still flagged (a span that can execute is scanned whole)" ;;
+  *) bad "J) POSITIVE CONTROL FAILED: a \`\$(. ../wt-lifecycle.sh)\` on the closing line was dropped with the value — the span-wide substitution rule is missing or does not cover the closer" ;;
+esac
+# ⛔ ROUND-2 F4: CONDITION 1 (a BARE opener) needs a control of its own, or it is a guard nothing pins.
+# A value that opens MID-LINE is deliberately left to the per-line walk: the skip covers only the
+# data-table shape the false positive came from, which is why this change is minimal. The dot-source on
+# the continuation line must therefore still be scanned.
+printf 'LIST="a b\n. ../wt-lifecycle.sh\n"\n' > "$T/drv/quoted-midline-opener.test.sh"
+case "$(provision_neutralisation_offenders "$T/drv/quoted-midline-opener.test.sh")" in
+  ?*) ok "J) …a value that opens MID-LINE is not a skip candidate — its continuation is still scanned (condition 1 is pinned)" ;;
+  *) bad "J) POSITIVE CONTROL FAILED: a mid-line opener was treated as a data span — the skip is wider than the bare data-table shape it exists for" ;;
+esac
+# ⛔ ROUND-8: an ESCAPED quote does not close the value (bash §3.1.2.3; d1code already honours the rule when
+# it walks a line). A closer search that accepted `\"` would truncate inside the still-quoted value and hand
+# its remainder to the code walk — a new false positive of the class this pre-pass exists to remove.
+# Written with %s so the backslashes reach the fixture verbatim.
+printf '%s\n' 'LIST="' 'Usage: \"wt-lifecycle.sh\" is NOT farmed' '"' > "$T/drv/quoted-escaped-quote.test.sh"
+if [ -z "$(provision_neutralisation_offenders "$T/drv/quoted-escaped-quote.test.sh")" ]; then
+  ok "J) …an ESCAPED quote inside a quoted value does not close it — the span stays data (one escape rule, shared with d1code)"
+else
+  bad "J) an escaped quote was read as the closing quote — the span was cut inside the value and its remainder scanned as code, re-creating the false positive this fix removes"
+fi
+# ⛔ ROUND-2 F3: a `#` line INSIDE a quoted value is data, and truncating it at its first quote would strip
+# the `#` and read the rest as code — a NEW false positive of exactly the class this fix removes.
+printf 'LIST="\ndata\n# only \"wt-lifecycle.sh\" is not farmed\nmore\n"\n' > "$T/drv/quoted-span-comment.test.sh"
+if [ -z "$(provision_neutralisation_offenders "$T/drv/quoted-span-comment.test.sh")" ]; then
+  ok "J) …a \`#\` line inside a quoted value is data — the pre-pass does not turn a note into code (no new false positive)"
+else
+  bad "J) a comment line inside a quoted value was read as code — the truncation stripped its \`#\` and re-created the false positive this fix exists to remove"
 fi
 case "$(provision_neutralisation_offenders "$T/drv/seam-control.test.sh")" in
   ?*) ok "J) POSITIVE CONTROL: the REAL \`\$HERE/wt-lifecycle.sh\` is still a D1 driver — the boundary fix did not narrow the census" ;;
