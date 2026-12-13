@@ -5,7 +5,7 @@
     "scripts/check-pipeline-compliance.sh": "5231d435ea949ecdf042f3e78ebffdb49d234aba5cd7dcdb93cc937c159296d0",
     "scripts/checkout-hygiene/hub-worktree.sh": "077f53d6737ddee14898b927ec0bd11284a957fa891a870560c4eabf98f7bf3d",
     "scripts/scratch-worktree.sh": "45c8672e2ea2c84a288f89e211577c515cbfeb11c7eb018e875aa0ca97f19db5",
-    "scripts/record-review.sh": "9555a960e4121f8eb6532b3c30d78bb20ad4cb9b493b304e4333325121a0031c",
+    "scripts/record-review.sh": "46943edf89182e2bb32240a460650299b719a1ea33c7cd40d395933560f640ee",
     "scripts/admin-merge.sh": "657d704976084d371c4d6d777958752129f858aba63010ff8cf8699f178b7a10",
     "scripts/gh-shim/gh": "e1505380fd89eed4340ea393898ef5bf7b94d4bf1eba34bd3e323b3684d775e9"
   },
@@ -26,7 +26,7 @@
     "scripts/lib/cell-home.sh": "0ae48cb20083bf9bfce9c1279b17ac1c26ebab10730226c79790d81eae50db5a",
     "scripts/lib/code-identity.py": "53d072e353ec1579e63cf2a4dbad96ce5bece3a16b166005f459a2fb561d2a1a",
     "scripts/lib/diff-normalize.py": "3174fd1155b2ec2a31656457da1e3a5657da6949476768030c540887c630261c",
-    "scripts/record-review.sh": "9555a960e4121f8eb6532b3c30d78bb20ad4cb9b493b304e4333325121a0031c",
+    "scripts/record-review.sh": "46943edf89182e2bb32240a460650299b719a1ea33c7cd40d395933560f640ee",
     "scripts/scratch-worktree.sh": "45c8672e2ea2c84a288f89e211577c515cbfeb11c7eb018e875aa0ca97f19db5",
     "scripts/verify-admin-merge-evidence.sh": "2cccd4e4436e34c1933ed763a919b58ed5a89564df42746bfe0bf7c6618a2662"
   }

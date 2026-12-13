@@ -7084,9 +7084,21 @@ if [ "$CHECK_CARRY" -eq 1 ]; then
     if [ "${CC_VERDICT:-}" = "clean" ] && [ -z "$CC_EV_C" ]; then
       :   # no local evidence → not carryable here; the `fresh` answer below is the honest one
     elif code_identity_carry "$CC_HEAD" "$CC_LIVE_HEAD"; then
+      # ⛔ `set -e` IS ACTIVE HERE, AND A BARE FAILING CALL ABORTS (#4384 review, P2 — MEASURED).
+      # `CC_SURF="$(cmd)"; CC_SURF_RC=$?` is TWO failing simple commands when `cmd` exits
+      # non-zero: the assignment inherits the substitution's status, `set -e` aborts, and
+      # `CC_SURF_RC=$?` is never reached. `check_surface_scan` returns 2 for a REFUSED surface
+      # read (:6553), so without `||` the `surface-unknown` (exit 8) arm below was DEAD CODE: an
+      # unreadable surface aborted the whole recorder with rc=2 and EMPTY stdout, which
+      # `check-pipeline-compliance.sh`'s catch-all then mis-diagnosed as a stale harness. The
+      # identical trap is documented at the arm this one mirrors (:8381) and every other call
+      # site in this file uses `|| rc=$?` (:6824, :2408, :4917, :6031). `CC_SURF_RC` is set
+      # explicitly to 0 on a successful read FIRST, because a `||` arm that is skipped on success
+      # would otherwise leave the initialised 2 in place and refuse a surface that read fine.
       CC_SURF=""; CC_SURF_RC=2
       if [ -n "$REPO" ] && command -v gh >/dev/null 2>&1; then
-        CC_SURF="$(check_surface_scan "$CC_LIVE_HEAD" 2>/dev/null)"; CC_SURF_RC=$?
+        CC_SURF_RC=0
+        CC_SURF="$(check_surface_scan "$CC_LIVE_HEAD" 2>/dev/null)" || CC_SURF_RC=$?
       fi
       CC_SURF_WORD="${CC_SURF%%$'\n'*}"
       case "$CC_SURF_RC:$CC_SURF_WORD" in
@@ -7105,6 +7117,14 @@ if [ "$CHECK_CARRY" -eq 1 ]; then
           # never laundered into a carry (#2342).
           printf 'surface-unknown\t%s\t%s\n' "$CC_DIFF" "$DIFF_HASH"
           echo "record-review.sh --check-carry: the reviewed CODE is unchanged across ${CC_HEAD:0:12}… → ${CC_LIVE_HEAD:0:12}… (comment-only delta), but the live head's check surface could not be READ (word='${CC_SURF_WORD:-<none>}', rc=${CC_SURF_RC}). A failed read is not a green one and nothing is certified here: RETRY, then re-record at the current head." >&2
+          # ⛔ NAMED RESIDUAL (#4384 review, P2 sub-point): the `gh` diagnostic is suppressed INSIDE
+          # `check_surface_scan` (:6551 `2>/dev/null`), so this arm names the FACT of the refusal and
+          # its rc but not the CAUSE (rate limit vs auth vs transport). Un-suppressing it there would
+          # merge stderr into the function's stdout contract (:6516-:6522), where line 1 IS the verdict
+          # word every consumer parses — so the cause stays uncarried until a stderr channel is a
+          # deliberate part of that contract, rather than dropped here where it would not have helped:
+          # dropping the OUTER `2>/dev/null` changes nothing, because the inner one already ate it.
+          echo "   (cause not carried: the gh read's stderr is suppressed inside check_surface_scan; rc=${CC_SURF_RC} is the discriminator)" >&2
           exit 8 ;;
       esac
     fi

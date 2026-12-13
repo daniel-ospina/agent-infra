@@ -118,7 +118,7 @@ fi
 # `merge-one.sh`'s `_cc_ask` documents: a warning printed before the token made `3:unreadable` parse
 # as an arm no case matched, and every such answer then bought the review this exists to prevent.
 errf="${TMPDIR:-/tmp}/fix-push-$PR-cc.$$"
-# ⛔ `RECORD_REVIEW_LOCAL_REPO`, NOT `LOCAL_DIFF_REPO` (agent-infra#4384). `record-review.sh:5746` does
+# ⛔ `RECORD_REVIEW_LOCAL_REPO`, NOT `LOCAL_DIFF_REPO` (agent-infra#4384). `record-review.sh:5757` does
 # `LOCAL_DIFF_REPO="${RECORD_REVIEW_LOCAL_REPO:-.}"`, so a caller that sets `LOCAL_DIFF_REPO` is silently
 # OVERWRITTEN — the predicate then inspects whatever cwd this script happens to have, which is the
 # harness checkout, not the PR's worktree. `code_identity_carry` (the `#4105`/`#4384` arm) refuses when

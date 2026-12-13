@@ -4624,6 +4624,19 @@ CC_OUT="$(HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG" GH_REPO="" \
     bash "$RECORD" --check-carry 424773 "daniel-ospina/agent-infra" 2>"$T/ccode-err")" || CC_RC=$?
 assert_eq "${CC_OUT%%"$PTAB"*}" "fresh" "12j4 a clean record with NO local evidence is not carry-code (the artifact is not on this box)"
 CC_RC=0
+# ⛔ A REFUSED SURFACE READ IS `surface-unknown`/8 — AND THIS ARM WAS DEAD CODE (#4384 review, P2,
+# MEASURED). `set -e` aborts a bare `VAR="$(failing-cmd)"` BEFORE the `RC=$?` that follows it, so
+# `check_surface_scan`'s rc=2 refusal never reached the `*)` arm: the recorder died with rc=2 and
+# EMPTY stdout, so `merge-one.sh`'s bounded-retry arm (`3:unreadable|8:surface-unknown`) could never
+# fire and `check-pipeline-compliance.sh`'s catch-all mis-diagnosed rc=2 as a STALE HARNESS — sending
+# the lane after harness skew instead of a rate limit. This row is what makes deleting the
+# `|| CC_SURF_RC=$?` visible: without it the whole arm can be removed with §12j still green, which is
+# exactly how it survived to a fresh review.
+ccode 424774 "$CC_CODE_A" "$CC_CODE_B" STUB_CHECKS_FAIL=1
+assert_eq "${CC_OUT%%"$PTAB"*}" "surface-unknown" "12j5 a REFUSED surface read answers 'surface-unknown' — not rc=2 with empty stdout"
+assert_eq "$CC_RC" "8" "12j5 …exit 8, so merge-one.sh's bounded-retry arm can fire instead of an unbounded paid re-review"
+assert_contains "$(cat "$T/ccode-err" 2>/dev/null)" "could not be READ" "12j5 …and names the refused read rather than silently certifying nothing"
+CC_RC=0
 
 echo "── 13. tortoise#7391: fresh clean requires VERIFIED review evidence ─────"
 
@@ -7892,13 +7905,13 @@ fi
 #     → :2482 :4186 :6501 :6613, plus a comment mention at :2356) and the
 #     same four PREDICATE sites are at head
 #     (`grep -n 'grep -qxF' scripts/record-review.sh` prints all four PREDICATE lines at head —
-#     CITE-CHECK: :5018 :6887 :9408 :9582, plus a comment mention at :4876; `14.1c-CITE` below
+#     CITE-CHECK: :5018 :6887 :9428 :9602, plus a comment mention at :4876; `14.1c-CITE` below
 #     re-derives these numbers, so they cannot rot silently): in #3168's diff the only
 #     hunk at `post_marker()` (:4972) ADDS A COMMENT — this PR does not touch
 #     `post_marker()` at all — and the
 #     predicate line beside it (CITE-CHECK: :5018) is CONTEXT, not a change.
 #     WHAT THE VECTOR BELOW ACTUALLY PINS: the BODY-APPEND site
-#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9408). It is a
+#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9428). It is a
 #     MAIN-REGRESSION pin — reverting this PR leaves 14.1c GREEN, and 14.10f is a
 #     main-regression pin for the same reason. Keeping them is right (main's
 #     anchoring should not silently regress); calling them evidence about this diff
@@ -7924,7 +7937,7 @@ fi
 #     `:6625` / `:6770` at `dc7e3ae99`, `:6634` / `:6779` at `921109de2` and `:6639` / `:6796` at
 #     `17551325e` as comment blocks were added above them, while the CITES beside them still read
 #     `:6625` / `:6770` at all three — that divergence IS the rot this paragraph describes — and at
-#     this head the predicates are `:9408` / `:9582` — CITE-CHECK: :9408 :9582 — re-derived by the
+#     this head the predicates are `:9428` / `:9602` — CITE-CHECK: :9428 :9602 — re-derived by the
 #     guard below, like every other head cite of a predicate). One
 #     lane's response was to delete the numbers — which removes the rot but also removes the
 #     reader's target. Both intents are kept here: the number stays, and it is CHECKED.
@@ -8833,7 +8846,7 @@ assert_eq "$REC_BEFORE_14B" "$(cat "$F_HOME/.pi/agent/reviews/daniel-ospina-agen
 #       next reader does not mistake it for evidence about this diff. The predicate must
 #       match the gate's line-anchored `^…$` admission, exactly like the three other
 #       sites already anchored on main (bd1b205d :4186 :6501 :6613) — the same four that the grep
-#       above prints at head, CITE-CHECK: :6887 :9408 :9582 (`14.1c-CITE` re-derives the triple).
+#       above prints at head, CITE-CHECK: :6887 :9428 :9602 (`14.1c-CITE` re-derives the triple).
 #       ⛔ ASSERTS THE TRANSPORT (a PATCH was issued), not the exit code: the destructive
 #       mutant also exited 0.
 if [ -n "${QB_LINE:-}" ]; then
