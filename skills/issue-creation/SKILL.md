@@ -42,6 +42,11 @@ For trivial fixes with zero ambiguity, skip sections 2–4 and create directly:
 - O/I/T is micro and self-evident (e.g., "Fix typo in README")
 - The file being changed has at least one existing test. If the file has zero test coverage and the change touches logic (not pure strings/constants), upgrade to `complexity:standard` — the file needs test infrastructure before adding more code.
 
+The fast-path **skips the `## RESEARCH FIRST` block** (below) along with sections 2–4, and only while
+it stays micro: "no research impact" is one of the conditions above, so a body that needs the pass was
+already not a fast-path body. Promotion is one-way — a micro issue that grows past micro is re-authored
+through the §5 template and gains the block then (agent-infra#4382).
+
 ```bash
 # CALL 1 of 3 — learn the path first, so the `write` tool has something to write to.
 # It is unique to this CHECKOUT (#729): a fixed /tmp name lets two concurrent lanes publish
@@ -112,7 +117,7 @@ The bar for each indicator:
 - Lighthouse score ≥ 90
 ```
 
-### Body lint — three assertions, run before you file (agent-infra#2861)
+### Body lint — four assertions, run before you file (agent-infra#2861, agent-infra#4382)
 
 O/I/T is a **body lint at creation**, not a workflow stage: nothing downstream can decide what the issue meant to achieve, so the check belongs where the fields are authored. Assert, against the body you are about to create:
 
@@ -121,8 +126,20 @@ Assert on the shape **§1 above actually emits** — an `##`/`###` heading (`Obj
 1. The `Objective` heading is present and its body is non-empty — one sentence, a problem or a function.
 2. `Indicators` has **≥ 2** list items, and each names something observable (a test, a count, a measured value) rather than a mood.
 3. `Targets` has **≥ 1** list item, and every indicator has one.
+4. The body carries the `## RESEARCH FIRST` mandate from §5 **verbatim** — all four labels
+   `INTERNAL:`, `EXTERNAL:`, `RUNG:` (a rung number AND a named tool) and `CONTRADICTION TEST:` — unless
+   the body was created on the micro fast-path, which is exempt (§ Micro Fast-Path).
 
 Any failure = do not file; fix the body. 1 and 3 are decidable mechanically; **2's "observable" is a judgement, and is stated as one** — the count is the mechanical half, the quality of the item is the author's. An automated equivalent (`check-pipeline-compliance.sh`, sequence step 2 of #2861) can only check presence and counts, and a *stage* would have to invent the judgement it does not have.
+
+4 is the same contract `scripts/orchestrator-harness/brief-gate.sh` enforces on a dispatched brief
+(missing a label, or a `RUNG:` with no rung number or no named tool, is exit 80 there), applied one step
+earlier: an issue handed **straight to an agent, outside the orchestrator dispatch harness**, never meets
+that gate, so creation is the only place the mandate can be attached (#2258 forbade the mandate living
+only in the dispatcher's memory; #4382 is the same fix for the issue-body path). The block is **not** a
+fifth invention — it is the canonical text, drift-pinned byte for byte to
+`brief-gate.sh --section lane`'s research section by
+`scripts/orchestrator-harness/research-first-parity.test.sh`.
 
 ---
 
@@ -226,6 +243,39 @@ Two independent questions — an issue body must answer both without conflating 
 
 ## Section 5 — Create Issue
 
+### The `## RESEARCH FIRST` mandate (agent-infra#4382)
+
+Every issue body carries the canonical `## RESEARCH FIRST` block, which sits in the template below
+between the `research-first` markers — so copying the template carries the mandate with it.
+
+It is the SAME text `scripts/orchestrator-harness/brief-gate.sh --section lane` prints (its research
+section: everything above its `## PREVIOUS WORK` heading), and
+`scripts/orchestrator-harness/research-first-parity.test.sh` compares the two **byte for byte**, so the
+two homes cannot drift: change the wording in `brief-gate.sh`, never here and never in a filed issue.
+
+**Why the text and not a pointer at the script** (#4382's open decision 1): a rule an author must
+remember to fetch is exactly as strong as the weakest author — the argument `brief-gate.sh` makes for
+the dispatch path (#2258: two lanes in one day acted on a false premise, one re-derived a root the
+tracker already held, one opened a duplicate PR; both brief defects). A physical copy under a named
+marker is also the shape this tree already uses for this class (`reviewer-preflight.test.sh`
+§F.3/§G.3, and `templates/LANE-BRIEF.md`), and it is the only version a test can see: "the author ran
+the script" leaves no artifact.
+
+**Copy it verbatim.** The four labels are the mandate whoever implements the issue executes; do not
+pre-fill `INTERNAL:`/`EXTERNAL:` with your own conclusions, or the copy stops being the canonical block
+(the pin reds) and the implementer inherits a stale premise instead of doing the pass. Leaving the
+`⛔ REPLACE` note on the `RUNG:` line as written is correct — the rung is the implementer's cost
+decision, and a `RUNG:` that names a rung number and a tool is admitted as-is.
+
+The `## PREVIOUS WORK` block is deliberately **absent** here: `CLAIM:`/`WIP:`/`BRANCH:`/`WORKTREE:`/
+`PRIOR:` are dispatch-time measurements (`refs/claims/*`, `refs/wip/*`, `git worktree list`, agent-infra#3484),
+not facts an issue author can know. An issue body is a mandate; `PREVIOUS WORK` is a handover.
+
+⛔ **No CI lint reads the block off a filed issue** (#4382's open decision 3). Issue bodies predate this
+mandate, so a repo-wide lint would redden every historical issue — and it would gate on text rather than
+on behaviour, the class #4336 Part B refuses. The lint is at creation (assertion 4 in § Body lint) and
+the drift pin is on the template.
+
 ### Template
 
 ```markdown
@@ -267,6 +317,29 @@ Derived from the epic's test-design surface map — one row per surface this iss
 - **E2E:** TBD — populated by Scope stage
 - **Verification:** TBD — populated by Verify stage
 - **Wiring:** TBD — populated by Decompose stage
+
+<!-- BEGIN research-first — drift-pinned from scripts/orchestrator-harness/brief-gate.sh --section lane (its research section, above the PREVIOUS WORK heading); edit THERE, not here (research-first-parity.test.sh compares this block byte for byte) -->
+## RESEARCH FIRST — before you decide anything (agent-infra#2258)
+
+⛔ This is not a formality and it is not deep research. Do this pass BEFORE you write code, file an
+issue, or open a PR, and state its outcome in your final message. It exists because two lanes in one
+day acted on a false premise: one re-derived a root the tracker already held, one opened a duplicate
+PR. Both were brief defects — the lane was never asked to look first.
+
+INTERNAL: read what this repo and its tracker ALREADY hold, before you decide anything: the issue AND every comment (root-cause corrections live there), `git log --all --grep` for a prior attempt, the open PRs touching the same files, the architecture doc for the seam you are about to change. Quote file:line, issue and PR numbers. If the work is ALREADY DONE, already decided, or already decomposed into other issues, STOP and report that with evidence instead of re-deriving it.
+EXTERNAL: look OUTSIDE this repo for how comparable systems solve this — vendor docs, specs, the
+    `research` skill (state the rung in the RUNG line below). Say what you looked up and what you
+    took from it. Skipping the rung is not allowed; `web_fetch` on a primary source always exists.
+RUNG: 2 — web_search model="sonar"   ⛔ REPLACE with the rung you will actually use, naming the tool:
+    1 = perplexity MCP (`mcp__seo-intelligence__perplexity_search`) · 2 = `web_search` with the model
+    passed explicitly (`sonar`) · 3 = `web_fetch`. If the rung you wanted does
+    not load, name the rung you took AND the error you saw — a silent fallback erases the config gap.
+CONTRADICTION TEST: which RECORDED DECISION covers this work — an owner ruling, a decision section in
+    a plan doc, a decision comment on an issue, a Tortoise point carrying one? Quote it, and say
+    `no recorded decision reaches this work` if none does. If a finding contradicts a recorded
+    decision, it is NOT a candidate for adoption: reopen the decision and argue it in its own home;
+    never adopt over it.
+<!-- END research-first -->
 ```
 
 ### Apply Labels
@@ -296,5 +369,6 @@ gh issue edit $ISSUE_NUMBER --add-label "team:$TEAM" || true
 | Skipping context for epic-linked issues | Read the epic doc. Inherited decisions prevent re-litigation. |
 | Using micro fast-path for non-trivial work | Fast-path = obvious fix. If you hesitate, use the full pipeline. |
 | Planning implementation during creation | Creation = what & why. Planning = how. Don't mix them. |
+| Trimming the `## RESEARCH FIRST` block (or prefilling its labels) "to save space" | It is the contract, not decoration. Copy it verbatim: trimmed copy = body lint 4 fails, and a dispatched brief with the same omission is refused (exit 80). |
 ---
 > Continue following the workflow as mandated by this skill. Do not skip steps.
