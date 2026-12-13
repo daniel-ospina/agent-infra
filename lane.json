@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16054.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16017-antigravity-workspace-hooks"
+    },
+    {
+      "kind": "sha",
+      "value": "65efb02dad191bbf043b9482fe3669ba3060530a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16054"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 15286,
+  "ended_at": 1797133363,
+  "exit_code": 0,
+  "heartbeat_at": 1797133363,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16054-1797118077-p3313596-1104d4c3",
+  "lease_until": 1797169963,
+  "pid": 3313596,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797118077,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16054",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16054"
+}
