@@ -840,8 +840,15 @@ if [ -z "$_pe" ]; then
   exit 1
 fi
 sed -n "$((_pl+1)),$((_pe-1))p" "$SUT" > "$_pysrc"
-[ -s "$_pysrc" ] || bad "could not extract the shipped candidate search from $SUT (opener line $_pl, terminator line ${_pe:-<none>}) — the lines between them are empty"
-# ⛔ NON-EMPTY IS NOT "THE RIGHT BLOCK". These two assertions are what the `-s` guard was standing in for.
+# ⛔ `[ -s "$_pysrc" ]` STOOD HERE AND WAS DEAD — DELETED, not kept with an excuse (agent-infra#4497 review,
+# rule 3: "an assertion whose value cannot vary under ANY mutation is dead weight that actively misleads").
+# The two structural aborts above guarantee `_pe > _pl`, and on GNU sed `sed -n 'N,N-1p'` PRINTS line N — so a
+# body-less heredoc yields the single line `PY`, a NON-EMPTY file, and the guard could never fire. Measured
+# both ways: an empty body gives `_pl=2035 _pe=2036` → `sed -n '2036,2035p'` → 3 bytes → `-s` PASSES.
+# What it stood in for IS caught, by the assertion below: a body-less block is the single line `PY`, which is
+# not a shebang and does not carry `SEARCH-FAILED`, so the identity check names it. Deleting the dead guard
+# loses no coverage; keeping it would tell the next reader that the empty case is guarded when it is not.
+# ⛔ NON-EMPTY IS NOT "THE RIGHT BLOCK" EITHER. These two assertions are what that guard was standing in for.
 case "$(head -1 "$_pysrc")" in
   # ⛔ THE TWO BACKTICKS AROUND `head -1` IN THIS MESSAGE ARE ESCAPED ON PURPOSE (agent-infra#4497 review
   # cycle 2, P1). Unescaped inside a double-quoted string they are a COMMAND SUBSTITUTION, not text: the
