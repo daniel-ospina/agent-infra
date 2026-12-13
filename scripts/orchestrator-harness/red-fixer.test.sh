@@ -1105,7 +1105,8 @@ fi
 
 echo
 echo "  -- #2833 Track 2: fix-one.sh transport-death fixbail-only, fail-closed cap, and ar=0 -> 1 coercion --"
-_td_block="$(sed -n '/^_is_sha40()/,/^echo "\[fix \$PR\] fixer done/p' "$HERE/fix-one.sh" | sed '$d')"
+_td_block="$(sed -n '/^if \[ "\${LANE_TRANSPORT_DEATH:-0}" = "1" \]; then/,/^echo "\[fix \$PR\] fixer done/p' "$HERE/fix-one.sh" | sed '$d')"
+_td_helpers="$(sed -n '/^_is_sha40()/,/^# ⛔ `_NCPU`/p' "$HERE/spawn-gate.sh" | sed '$d')"
 _td_run() {
   local td_dir="$1" ctrl="$2" ar_in="$3" head_b="$4" head_a="$5" head_arg="$6" cap="${7:-2}"
   mkdir -p "$td_dir/O/state" "$td_dir/wt"
@@ -1116,6 +1117,7 @@ _td_run() {
     CROSS_OWN=""
     is_num() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
     is_limit() { is_num "${1:-}" && [ "${#1}" -le 9 ]; }
+    eval "$_td_helpers"
     git() { printf '%s\n' "$head_a"; }
     release_prlock() { :; }
     reap_lane_venv() { printf 'REAPED %s\n' "$2"; }
