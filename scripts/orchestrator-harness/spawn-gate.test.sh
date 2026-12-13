@@ -808,7 +808,7 @@ function scan_unit(s, ln, fl,   f, rest, name, pre, tail, raw, v, _nm, _p, _fr, 
         # nothing and is silent in both versions. Both halves, or the guard manufactures reds.
         # `export X="$a" && MY_CODE=81` is on the refusing side: a FALSE RED, and the direction this
         # file deliberately prefers over a missed declaration.
-        if (prefix_mixed(_p) && iscode(codeval(_fr))) print "unparseable", _nm, s, f, LN
+        # MUTANT: the refusal removed (the silent skip the finding names)
         continue
       }
       _vv = codeval(_fr)
