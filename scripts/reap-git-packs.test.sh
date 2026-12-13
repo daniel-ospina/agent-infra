@@ -384,6 +384,7 @@ case_b() { # <script>
 case_c() { # <script>
     local script="$1" d="$T/c" st="$T/c-state" wts
     mk_repo "$d" 4 || { case_check 1 "fixture: repo could not be created"; return 1; }
+    rm -rf "$d-wt"
     ( cd "$d" && git worktree add -q --detach "$d-wt" >/dev/null 2>&1 ) || {
         case_check 1 "fixture: linked worktree could not be added"; return 1; }
     # The exact defect measured on pi-cell-3: a 0-byte ref lock left by a killed git, which made
@@ -670,6 +671,7 @@ case_i() { # <script>
     rm -rf "$st/reap-git-packs-$key.lock"
 
     # (2) a main checkout + its linked worktree dedupe onto ONE object store
+    rm -rf "$T/i-wt"
     ( cd "$d" && git worktree add -q --detach "$T/i-wt" >/dev/null 2>&1 ) || {
         case_check 1 "fixture: linked worktree could not be added"; return 1; }
     ERC=0
@@ -763,6 +765,7 @@ MUT_L="$T/mut-l.sh"      # magnitude bound removed
 MUT_M="$T/mut-m.sh"      # no-repos guard removed
 MUT_N="$T/mut-n.sh"      # cruft-expiration probe pattern neutered
 MUT_O="$T/mut-o.sh"      # the lock-dir age probe can never report "aged"
+MUT_P="$T/mut-p.sh"      # lock-uncreatable branch disabled (falls through to defer rc 7)
 
 apply_mutation "$OWNER" "$MUT_A" 's/^    if \[ "\$pack_count" -ge "\$max_packs" \] || \[ "\$pack_mb" -ge "\$max_pack_mb" \]; then over=1; fi$/    over=0/' \
     && ok "mutation A applied (threshold predicate neutered)" || bad "mutation A could not be applied — the suite is no longer checking that arm"
@@ -818,6 +821,11 @@ require_single_anchor "$OWNER" '    out="$(tb_timeout "$PROBE_TIMEOUT" find "$LO
 apply_mutation "$OWNER" "$MUT_O" 's@-mmin "+\$mins" 2>/dev/null)"@-mmin "+999999" 2>/dev/null)"@' \
     && ok "mutation O applied (a tokenless lock can never age out)" || bad "mutation O could not be applied"
 
+require_single_anchor "$OWNER" '    if [ "$_lrc" -eq 2 ]; then' 'mutation P' \
+    || bad "mutation P anchor is not unique"
+apply_mutation "$OWNER" "$MUT_P" 's/^    if \[ "\$_lrc" -eq 2 \]; then$/    if false; then/' \
+    && ok "mutation P applied (lock-uncreatable falls through to soft deferral rc 7)" || bad "mutation P could not be applied"
+
 # ═════════════════════════════════════════════════════════════════════════════════════════════════
 printf '\n── real file ───────────────────────────────────────────────────────────────────\n'
 expect_pass "A  a partial clone: dry run reports, --apply consolidates (origin offline, fsck clean)" case_a "$OWNER"
@@ -846,6 +854,7 @@ expect_fail "I  survives a lock that is never taken"                           c
 expect_fail "I  survives a dedupe that never matches"                          case_i "$MUT_J"
 expect_fail "I  survives a removed GIT_* scrub"                                case_i "$MUT_K"
 expect_fail "I  survives a tokenless lock that can never age out"              case_i "$MUT_O"
+expect_fail "I  survives an uncreatable lock treated as a soft deferral"       case_i "$MUT_P"
 expect_fail "J  survives a removed dial magnitude bound"                       case_j "$MUT_L"
 expect_fail "K  survives a removed no-repos guard"                             case_k "$MUT_M"
 
