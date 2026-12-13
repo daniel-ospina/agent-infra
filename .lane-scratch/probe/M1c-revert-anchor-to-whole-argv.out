@@ -1,0 +1,9 @@
+captured table: tortoise=1/8/1 agent-infra=6/8/1 (own/total/unknown)
+old rule (total>=MAX) for a tortoise candidate: DEFER (contrast)
+new rule (per repo) for a tortoise candidate: LAUNCH
+8 rails on another org's agent-infra defer a tortoise candidate: DEFER (fail-closed, correct)
+fail-closed on an unreadable process table (ps rc!=0): DEFER (correct)
+fail-closed on an empty counter: DEFER (correct)
+fail-closed on a short parse: DEFER (correct)
+a genuinely empty population: LAUNCH (correct)
+FAIL: the SUT must carry EXACTLY ONE candidate-search heredoc opener in the shape the redirect arm pins (… "$repo" "$RED_CAP"[^<]*<<.PY. …) — found 0 at line(s) ''. With zero the arms below would execute SOMETHING ELSE as the shipped search; with two the extraction cannot say which one is it. ABORTING the rest of this suite: every arm after this line asserts on the block extracted below, and there is no one block for it to be about.

@@ -1,0 +1,16 @@
+captured table: tortoise=1/8/1 agent-infra=6/8/1 (own/total/unknown)
+old rule (total>=MAX) for a tortoise candidate: DEFER (contrast)
+new rule (per repo) for a tortoise candidate: LAUNCH
+8 rails on another org's agent-infra defer a tortoise candidate: DEFER (fail-closed, correct)
+FAIL: the SHIPPED defaults must be MAX=8 and MAX_TOTAL=24 with nothing supplied (8 x the 3 repos the shipped REPOS= drives; the body and the plist-justifying comment both say 8, and `MAX=${MAX:-2}` re-shipped the recorded 'DIFFERENT POLICY … MAX=2 while the plist said 8' incident as a 4x disagreement)
+FAIL: the SHIPPED population must be lowercase (GitHub's own spelling) — it reads 'daniel-ospina/tortoise daniel-ospina/agent-infra daniel-ospina/dmeer daniel-ospina/DMeer'; `slug_of` lowercases every derived slug, so a capitalised word can never match one and the duplicate-rail guard fails OPEN
+fail-closed on an unreadable process table (ps rc!=0): DEFER (correct)
+fail-closed on an empty counter: DEFER (correct)
+fail-closed on a short parse: DEFER (correct)
+a genuinely empty population: LAUNCH (correct)
+state 1 (attested at head): the rail path runs and the review branch can reach neither launch_rail nor a rail launch of its own
+state 2 (absent/stale at head): review classified from the shipped search arms above -> DISPATCH, marker once, second cycle silent
+state 3 (review in flight): pending at age 0 and at 2699s -> WAIT, no second dispatch, no second marker; at 2701s -> RETRY
+
+
+--- STDERR ---

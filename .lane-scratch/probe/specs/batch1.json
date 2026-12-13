@@ -1,0 +1,73 @@
+[
+ {
+  "id": "M1a-argv-tolerance",
+  "what": "ADD a 4th ARGV arg to the SUT opener \u2014 the fix's tolerance claim; MUST stay green",
+  "edits": [
+   [
+    "\"$_rg_mode\" <<'PY'",
+    "\"$_rg_mode\" \"$_EXTRA_ARG\" <<'PY'"
+   ]
+  ]
+ },
+ {
+  "id": "M1b-drop-stderr-redirect",
+  "what": "drop 2>> \"$LOG\" from the SUT opener \u2014 the property the arm pins",
+  "edits": [
+   [
+    "<<'PY' 2>> \"$LOG\" > \"$_cand\"",
+    "<<'PY' > \"$_cand\""
+   ]
+  ]
+ },
+ {
+  "id": "M1c-revert-anchor-to-whole-argv",
+  "what": "test-side: revert the anchor to the pre-fix whole-ARGV form",
+  "target": "test",
+  "edits": [
+   [
+    "'^[[:space:]]*python3 - \"\\$repo\" \"\\$RED_CAP\"[^<]*<<.PY. '",
+    "'^[[:space:]]*python3 - \"\\$repo\" \"\\$RED_CAP\" <<.PY. '"
+   ]
+  ]
+ },
+ {
+  "id": "M2-canonical-wrong-fd",
+  "what": "canonical order, but stderr to /dev/null instead of $LOG",
+  "edits": [
+   [
+    "2>> \"$LOG\" > \"$_cand\"",
+    "2>> /dev/null > \"$_cand\""
+   ]
+  ]
+ },
+ {
+  "id": "M3-reorder-accepted",
+  "what": "REORDERED redirect pair \u2014 the newly accepted form; MUST stay green",
+  "edits": [
+   [
+    "2>> \"$LOG\" > \"$_cand\"",
+    "> \"$_cand\" 2>> \"$LOG\""
+   ]
+  ]
+ },
+ {
+  "id": "M3b-reorder-wrong-fd",
+  "what": "reordered pair but stderr to /dev/null \u2014 must still red",
+  "edits": [
+   [
+    "2>> \"$LOG\" > \"$_cand\"",
+    "> \"$_cand\" 2>> /dev/null"
+   ]
+  ]
+ },
+ {
+  "id": "M3c-reorder-nospace",
+  "what": "reordered pair, whitespace-only variant 2>>\\\"$LOG\\\" \u2014 over-strict probe",
+  "edits": [
+   [
+    "2>> \"$LOG\" > \"$_cand\"",
+    "> \"$_cand\" 2>>\"$LOG\""
+   ]
+  ]
+ }
+]

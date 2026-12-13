@@ -1,0 +1,122 @@
+captured table: tortoise=1/8/1 agent-infra=6/8/1 (own/total/unknown)
+old rule (total>=MAX) for a tortoise candidate: DEFER (contrast)
+new rule (per repo) for a tortoise candidate: LAUNCH
+8 rails on another org's agent-infra defer a tortoise candidate: DEFER (fail-closed, correct)
+fail-closed on an unreadable process table (ps rc!=0): DEFER (correct)
+fail-closed on an empty counter: DEFER (correct)
+fail-closed on a short parse: DEFER (correct)
+a genuinely empty population: LAUNCH (correct)
+FAIL: the extracted block at scripts/orchestrator-harness/auto-rail.sh:2035 carries no SEARCH-FAILED text, so it is not the shipped candidate search — and the two arms below assert exactly that string, so they would pass or fail for a reason unrelated to the code they name
+FAIL: the failed search must say SEARCH-FAILED (got: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a missing gh must say SEARCH-FAILED (got: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a head whose mergeability is UNKNOWN must still be a CANDIDATE (got '') -- GitHub computes it lazily, so a filter on anything but a DEFINITE CONFLICTING stalls every fresh head
+FAIL: a MERGEABLE head with no record must still be a CANDIDATE (got '') -- this is the #3489 shape
+FAIL: a NUMERIC mergeable must be a CANDIDATE, not a crash (got '') -- the filter stringifies before comparing, so an unexpected JSON type cannot raise out of the candidate loop and refuse the pass for every repo
+FAIL: a JSON null mergeable must be a CANDIDATE (got '') -- GitHub computes mergeable lazily, and a missing/unknown answer must still be reviewed
+FAIL: a BOOLEAN mergeable must be a CANDIDATE (got '') -- only a DEFINITE CONFLICTING may be skipped; 'not mergeable' is not the same answer and skipping it would stall heads this loop exists to review
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a clean record AT the current head must classify as at-head (the rail's own precondition) (got: '', wanted: 'green	7	at-head')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a NON-CLEAN record AT the current head must classify as 'rejected', not 'at-head' — the gate can never accept a not-clean verdict, so at-head railed an unlandable revision for ever and disabled the review arm at the same time (got: '', wanted: 'green	7	rejected')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a NON-CLEAN record at an OLDER head is stale, like any other marker bound to another head (a new head gets a new review) (got: '', wanted: 'green	7	stale')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a record bound to an OLDER head must classify as stale, not at-head — 'there is a marker somewhere' is the substring rule this replaces (got: '', wanted: 'green	7	stale')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a mergeable green PR with NO record must still be a CANDIDATE (this is the PR #3486 shape: it was dropped, and sat for ever) (got: '', wanted: 'green	7	absent')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a WELL-FORMED marker for a DIFFERENT PR number must not read as this PR's attestation — this body is line-anchored and structurally complete, so the PR-number comparison is the only guard that refuses it (got: '', wanted: 'green	7	absent')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: an INDENTED marker must not read as at-head: record-review.sh emits the marker as its own line and check (c) anchors on '^', so an indented copy is a quotation (got a false at-head, which disables the review arm for ever) (got: '', wanted: 'green	7	absent')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a MID-SENTENCE marker must not read as at-head — the gate matches '^review recorded:', so anything the gate will not certify must not be reported as an attestation (got: '', wanted: 'green	7	absent')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a marker line with PROSE appended must not read as at-head — check (c) anchors at '$', so a line the gate rejects must not be reported as an attestation (that is the #3489 stall, from the other end of the line) (got: '', wanted: 'green	7	absent')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a trailing SPACE must not read as at-head — the gate's '$' refuses it, and 'at-head' is the only value that disables the review arm (got: '', wanted: 'green	7	absent')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a CRLF-terminated marker line must NOT read as at-head — check (c) reads lines with 'IFS= read -r' (splitting on \n alone) so the \r stays in the line and the gate's '$' REFUSES it; a parser using splitlines() strips the \r and reports at-head, which disables the review arm for a PR the gate will never accept (got: '', wanted: 'green	7	absent')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a marker line carrying PROSE after a VERTICAL TAB must not read as at-head — splitlines() treats \v as a line break and splits the prose off, leaving a line the pattern accepts; the gate's \n split does not, and its '$' refuses it (got: '', wanted: 'green	7	absent')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: the SIGNED marker record-review.sh emits must still classify as at-head (a lexer that rejects the real shape turns every attested PR into a paid review and a permanent merge stall) (got: '', wanted: 'green	7	at-head')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: the not-clean trailer (' findings=N' appended AFTER '(repo)') must still be RECOGNISED as a record for THIS head — but as 'rejected', NOT 'at-head'. 'at-head' rails a revision check (c) refuses for ever (one wasted MAX slot per COOLDOWN_TRANSIENT_S) AND switches the review arm off, since at-head is the only value that does; 'absent' would buy a review of a head already reviewed. 'rejected' is the only answer that does neither (got: '', wanted: 'green	7	rejected')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: the recorder's FREE-FORM note ('note=1 open P2' is its own documented example, so the value CONTAINS SPACES) must still classify — a whitespace-refusing pattern reads a real marker as 'absent' and buys a paid review of a head that already carries a record (got: '', wanted: 'green	7	rejected')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a not-clean marker with prose after its FREE-FORM note is ACCEPTED on purpose — there is no delimiter between the note and anything appended (§ above), and check (c) refuses a not-clean marker on every shape, so this cannot certify a landing; a strict tail here would read the REAL note shape as 'absent' and buy a paid re-review instead (got: '', wanted: 'green	7	rejected')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a CLEAN marker never carries a findings/note trailer (record-review.sh only appends it for not-clean), so prose on a clean marker is a QUOTATION and must not read as at-head (got: '', wanted: 'green	7	absent')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a marker naming another REPO must not read as this PR's attestation — the gate binds the repo too (got: '', wanted: 'green	7	absent')
+FAIL: a healthy search must exit 0 (got 1: Traceback (most recent call last):
+  File "/tmp/tmp.vTNJqt5vui/search.py", line 1, in <module>
+    PY
+NameError: name 'PY' is not defined)
+FAIL: a PR whose head could not be read must not be called at-head (nothing can be at an unknown head) (got: '', wanted: 'green	7	nohead')
+FAIL: RED_CAP=1 must be spent on the ATTESTED red (#9 \u2014 the rail can land it) and NOT on the unattested #8, which no review could help until its head changes (got: '')
+state 1 (attested at head): the rail path runs and the review branch can reach neither launch_rail nor a rail launch of its own
+state 2 (absent/stale at head): review classified from the shipped search arms above -> DISPATCH, marker once, second cycle silent
+state 3 (review in flight): pending at age 0 and at 2699s -> WAIT, no second dispatch, no second marker; at 2701s -> RETRY
+

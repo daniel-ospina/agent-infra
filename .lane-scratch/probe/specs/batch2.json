@@ -1,0 +1,33 @@
+[
+ {
+  "id": "M1c2-revert-redirect-anchor-pre-fix",
+  "what": "pre-fix whole-ARGV anchor in the REDIRECT arm (reproduces main's red)",
+  "target": "test",
+  "edits": [
+   [
+    "s/^[[:space:]]*python3 - \"\\$repo\" \"\\$RED_CAP\"[^<]*<<.PY. \\(.*\\)$/\\1/p",
+    "s/^[[:space:]]*python3 - \"\\$repo\" \"\\$RED_CAP\" <<.PY. \\(.*\\)$/\\1/p"
+   ]
+  ]
+ },
+ {
+  "id": "M3-reorder-accepted",
+  "what": "REORDERED pair (> \"$_cand\" 2>> \"$LOG\") \u2014 newly accepted; MUST stay green",
+  "edits": [
+   [
+    "2>> \"$LOG\" > \"$_cand\"",
+    "> \"$_cand\" 2>> \"$LOG\""
+   ]
+  ]
+ },
+ {
+  "id": "M3b-reorder-wrong-fd",
+  "what": "reordered pair with stderr to /dev/null \u2014 must red",
+  "edits": [
+   [
+    "2>> \"$LOG\" > \"$_cand\"",
+    "> \"$_cand\" 2>> /dev/null"
+   ]
+  ]
+ }
+]

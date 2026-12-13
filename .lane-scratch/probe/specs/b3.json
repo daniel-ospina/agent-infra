@@ -1,0 +1,1 @@
+[{"id": "M3-reorder-accepted", "what": "REORDERED pair accepted; MUST stay green", "edits": [["2>> \"$LOG\" > \"$_cand\"", "> \"$_cand\" 2>> \"$LOG\""]]}, {"id": "M3b-reorder-wrong-fd", "what": "reordered pair but stderr to /dev/null; must red", "edits": [["2>> \"$LOG\" > \"$_cand\"", "> \"$_cand\" 2>> /dev/null"]]}]

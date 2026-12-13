@@ -1,0 +1,1 @@
+[{"id": "M8-empty-heredoc-body", "what": "REQUIRED: delete the WHOLE heredoc body (2036-2202), leaving opener + PY", "delete_lines": [2036, 2202]}, {"id": "M9-uppercase-repo", "what": "append a capitalised repo to the shipped REPOS literal (slug_of message row)", "edits": [["daniel-ospina/dmeer}\"", "daniel-ospina/dmeer Daniel-Ospina/extra}\""]]}]

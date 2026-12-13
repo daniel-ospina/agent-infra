@@ -1,0 +1,13 @@
+captured table: tortoise=1/8/1 agent-infra=6/8/1 (own/total/unknown)
+old rule (total>=MAX) for a tortoise candidate: DEFER (contrast)
+new rule (per repo) for a tortoise candidate: LAUNCH
+8 rails on another org's agent-infra defer a tortoise candidate: DEFER (fail-closed, correct)
+fail-closed on an unreadable process table (ps rc!=0): DEFER (correct)
+fail-closed on an empty counter: DEFER (correct)
+fail-closed on a short parse: DEFER (correct)
+a genuinely empty population: LAUNCH (correct)
+FAIL: the extracted block at scripts/orchestrator-harness/auto-rail.sh:2035 begins with a SHEBANG (#!/usr/bin/env python3) — this is not the candidate-search PYTHON block, it is a shell fragment (the whole-script extraction the old `head -1` grep produced); the arms below would execute the wrong thing as the shipped search
+state 1 (attested at head): the rail path runs and the review branch can reach neither launch_rail nor a rail launch of its own
+state 2 (absent/stale at head): review classified from the shipped search arms above -> DISPATCH, marker once, second cycle silent
+state 3 (review in flight): pending at age 0 and at 2699s -> WAIT, no second dispatch, no second marker; at 2701s -> RETRY
+
