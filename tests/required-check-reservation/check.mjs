@@ -12,7 +12,8 @@
 //   T1  `pipeline-compliance`'s `runs-on` is the documented variable-driven expression, and the
 //       reservation value it engages DECLARES `required-check`.
 //   T2  NO OTHER JOB anywhere in `.github/workflows/` asks for the reservation. Every other job
-//       stays exactly `ubuntu-latest` — the mutation this exists to catch is "move one more job
+//       stays on `ubuntu-latest` here, including reusable jobs whose callers in other repos
+//       may select their own runners (#4671). The mutation to catch is "move one more job
 //       onto the reservation", which would quietly shrink the advisory pool and re-create the
 //       starvation the reservation is meant to end.
 //   T3  The FALLBACK exists: the expression's default arm is `["ubuntu-latest"]`. A reservation
@@ -65,6 +66,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseWorkflowYaml } from "../../scripts/workflow-yaml.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, "..", "..");
@@ -626,6 +628,23 @@ if (!job.timeout) {
 // copy is not named `pipeline-compliance.yml`), and identifying it by job id alone would let a
 // SECOND job in the same file ride the exemption — which is the exact mutation T2 must catch.
 const WF_BASENAME = process.env.RC_WORKFLOW_BASENAME || "pipeline-compliance.yml";
+
+// Only these reusable jobs may delegate runner selection to another repo.
+// Check the parsed input and the actual job, not a comment or a similar expression.
+const sharedJobs = new Map([
+  ["docs-ci.yml", ["markdownlint", "link-check", "frontmatter"]],
+  ["python-ci.yml", ["test", "lint", "typecheck"]],
+  ["drift-check.yml", ["drift-check"]],
+]);
+const selector = "${{ fromJSON(inputs.runner-labels) }}";
+function routingYaml(file, source) {
+  try {
+    return parseWorkflowYaml(source);
+  } catch (error) {
+    cannot(`cannot verify runner selection in ${file}: ${error.message}`);
+  }
+}
+
 let workflowFiles;
 try {
   workflowFiles = fs
@@ -643,6 +662,9 @@ let reservedJobs = 0;
 for (const abs of [...workflowFiles.map((f) => path.join(WORKFLOWS_DIR, f)), wfAbs]) {
   const isRequiredFile = path.resolve(abs) === wfAbs;
   const parsed = parseJobs(abs);
+  const file = path.basename(abs);
+  const allowed = !isRequiredFile && sharedJobs.get(file);
+  const shared = allowed && routingYaml(file, readOrDie(abs, file));
   for (const [id, j] of parsed.jobs) {
     const labels = Array.isArray(j.runsOnLabels) ? j.runsOnLabels : null;
     const r = labels ? labels.join(",") : null;
@@ -662,12 +684,36 @@ for (const abs of [...workflowFiles.map((f) => path.join(WORKFLOWS_DIR, f)), wfA
     // anything else is `cannot-measure`, never a skip: an unparsed arm is exactly how a second
     // reservation hides from this sweep.
     if (r === null || r === undefined) {
-      if (j.uses && reusableJobExempt(j.block)) continue;
+      if (j.uses && reusableJobExempt(j.block)) {
+        // Local calls must not steer reusable jobs onto the reserved pool.
+        if (j.block.some(line => /^    with:/.test(line))) {
+          const caller = routingYaml(file, "jobs:\n" + j.block.join("\n")).jobs[id];
+          const inputs = caller.with;
+          if (!inputs || typeof inputs !== "object" || Array.isArray(inputs)) {
+            cannot(`${file} job '${id}' has unreadable workflow inputs`);
+          }
+          if (Object.keys(inputs).some(key => key.toLowerCase() === "runner-labels")) {
+            fail(`T2 ${file} job '${id}' must omit runner-labels to keep ubuntu-latest`);
+          }
+        }
+        continue;
+      }
       cannot(
         `${path.basename(abs)} job '${id}' has no readable 'runs-on'${j.uses ? " (a 'uses:' job " +
           "carries a line this reader cannot model, so its routing is unknown)" : " and no 'uses:'"} — refusing ` +
           `to treat an unparsed routing as exempt (an unparsed arm is how a second reservation hides)`
       );
+    }
+    if (allowed && allowed.includes(id) && labels.length === 1 && labels[0] === selector) {
+      const input = shared.on?.workflow_call?.inputs?.["runner-labels"];
+      if (Object.keys(shared.on ?? {}).length !== 1 || shared.jobs[id]?.["runs-on"] !== selector ||
+          input?.type !== "string" || input.default !== FALLBACK ||
+          (input.required ?? "false") !== "false") {
+        fail(`T2 ${file} job '${id}' must use the optional workflow_call selector with default ${FALLBACK}`);
+      } else {
+        advisoryJobs++;
+      }
+      continue;
     }
     const isReserved = labels.some(
       (l) => l.includes(RESERVED_LABEL) || l.includes(VAR_NAME) || /fromJSON\(/.test(l)

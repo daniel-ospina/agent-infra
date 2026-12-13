@@ -1084,8 +1084,10 @@ the `PIPELINE_COMPLIANCE_RUNS_ON` variable, whose default is `ubuntu-latest` (th
 is declared in that job's comment block). It also carries `timeout-minutes: 20` (#2055): a hung
 step on a reserved slot would otherwise hold a runner and silently park the only required check.
 
-Every other job keeps `ubuntu-latest`. `tests/required-check-reservation/run.sh` pins all three
-properties, including a mutation that moves one more job onto the reservation (it must fail).
+Every other job in agent-infra keeps `ubuntu-latest`. The reusable docs, Python and drift
+workflows expose `runner-labels` for consumers, with the same default. Agent-infra callers
+must omit that input. `tests/required-check-reservation/run.sh` checks the default, rejects
+local overrides and verifies that moving another job onto the reservation fails.
 
 **The default is the fallback, deliberately.** GitHub Actions has no fallback/OR in `runs-on`:
 labels are ANDed, and a job whose labels match no online runner does not run at all — it waits

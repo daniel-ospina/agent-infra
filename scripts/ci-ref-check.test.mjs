@@ -11,9 +11,12 @@
  */
 
 import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { parseWorkflowYaml } from "./workflow-yaml.mjs";
 import {
   parseUsesRefs,
   agentInfraUses,
@@ -47,6 +50,148 @@ function section(name) {
 function tmpRepo() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "ci-ref-check-"));
 }
+
+section("Self-hosted workflow opt-in (#4671)");
+
+const infraRoot = fileURLToPath(new URL("../", import.meta.url));
+const manifest = JSON.parse(fs.readFileSync(path.join(infraRoot, "manifest.json"), "utf8"));
+// Preserve the existing job budgets and skip conditions when changing runners.
+for (const [file, expected] of Object.entries({
+  "docs-ci.yml": {
+    markdownlint: [20, "markdownlint-command"],
+    "link-check": [30, "link-check-args"],
+    frontmatter: [15, "frontmatter-command"],
+  },
+  "python-ci.yml": {
+    test: [30, "test-command"], lint: [15, "lint-command"], typecheck: [20, "typecheck-command"],
+  },
+  "drift-check.yml": { "drift-check": [20] },
+})) {
+  test(file + " defaults to ubuntu-latest and routes every job through runner-labels", () => {
+    const relative = path.join(".github", "workflows", file);
+    const source = fs.readFileSync(path.join(infraRoot, relative), "utf8");
+    if (file !== "drift-check.yml") {
+      assert.equal(source, fs.readFileSync(path.join(infraRoot, "templates", relative), "utf8"));
+    }
+    const workflow = parseWorkflowYaml(source);
+    const input = workflow.on.workflow_call.inputs["runner-labels"];
+    assert.ok(input, "runner-labels must be a workflow_call input");
+    assert.equal(input.type, "string");
+    assert.ok([undefined, false, "false"].includes(input.required), "runner-labels must be optional");
+    assert.deepEqual(JSON.parse(input.default), ["ubuntu-latest"]);
+    assert.deepEqual(workflow.permissions, file === "drift-check.yml" ? { contents: "read" } : undefined);
+    assert.deepEqual(Object.keys(workflow.jobs).sort(), Object.keys(expected).sort());
+    for (const [name, job] of Object.entries(workflow.jobs)) {
+      const [minutes, condition] = expected[name];
+      assert.equal(Number(job["timeout-minutes"]), minutes, name);
+      assert.equal(job.if, condition ? "inputs." + condition + " != ''" : undefined, name);
+      assert.equal(job.permissions, undefined, name);
+      assert.equal(job["runs-on"], '${{ fromJSON(inputs.runner-labels) }}', name);
+    }
+  });
+}
+
+// Exercise the same CLI invoked by drift-check, with only the small consumer
+// fixture in an isolated directory. Existing tests may be running concurrently.
+function checkConsumer(marker, docsRef, pythonRef, expectedExit, diagnostic,
+  { nodeRef = docsRef, ci, check, local = false } = {}) {
+  const root = tmpRepo();
+  const repo = path.join(root, "consumer");
+  try {
+    fs.cpSync(path.join(infraRoot, "tests/fixtures/drift/current"), repo,
+      { recursive: true, verbatimSymlinks: true });
+    // Alternate manifests test release changes and local mode independently of
+    // any machine's installed extensions. The templates surface includes CI.
+    if (ci || local) {
+      const files = { "templates/": manifest.files["templates/"] };
+      fs.writeFileSync(path.join(root, "manifest.json"),
+        JSON.stringify({ ...manifest, ci: ci ?? manifest.ci, check: check ?? manifest.check, files }));
+      const templates = path.join(infraRoot, "templates");
+      fs.symlinkSync(templates, path.join(root, "templates"), "dir");
+      if (local) {
+        fs.copyFileSync(path.join(templates, "AGENTS.base.md"), path.join(repo, "AGENTS.md"));
+        fs.copyFileSync(path.join(templates, ".mcp.base.json"), path.join(repo, ".mcp.json"));
+        fs.cpSync(path.join(templates, ".husky"), path.join(repo, ".husky"), { recursive: true });
+      }
+    }
+    fs.writeFileSync(path.join(repo, ".agent-infra-version"), manifest.version + "\n");
+    const markerPath = path.join(repo, ".agent-infra-ci-ref");
+    if (typeof marker === "function") marker(markerPath);
+    else if (marker !== null) fs.writeFileSync(markerPath, marker);
+    const prefix = "daniel-ospina/agent-infra/.github/workflows/";
+    fs.writeFileSync(path.join(repo, ".github/workflows/docs-ci.yml"), [
+      "on: pull_request", "jobs:", "  docs:", "    uses: " + prefix + "docs-ci.yml@" + docsRef,
+      "  python:", "    uses: " + prefix + "python-ci.yml@" + pythonRef,
+      "  node:", "    uses: " + prefix + "node-ci.yml@" + nodeRef,
+      "  drift:", "    uses: " + prefix + "drift-check.yml@main", "",
+    ].join("\n"));
+    const args = [path.join(infraRoot, "bin/agent-infra.js"), "check", repo];
+    if (!local) args.push("--ci");
+    const run = spawnSync(process.execPath, args,
+      { encoding: "utf8", env: { ...process.env, AGENT_INFRA_PATH: ci || local ? root : infraRoot,
+        AGENT_INFRA_REPO_NAME: "ci-ref-test-consumer" } });
+    const output = run.stdout + run.stderr;
+    assert.equal(run.status, expectedExit, output);
+    assert.ok(output.includes(diagnostic), output);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const stable = "v0.1.3";
+const optIn = manifest.ci.optInRef ?? "v0.1.4";
+test("the manifest authorizes the opt-in release", () =>
+  assert.equal(manifest.ci.optInRef, "v0.1.4"));
+// The marker must contain the exact authorized ref, optionally followed by one LF or CRLF.
+test("a new manifest changes the approved opt-in version", () => {
+  const ci = { ...manifest.ci, optInRef: "v0.2.0" };
+  checkConsumer("v0.2.0\r\n", "v0.2.0", "v0.2.0", 0, "all agent-infra pins @v0.2.0", { ci });
+  checkConsumer(optIn, optIn, optIn, 1, ".agent-infra-ci-ref", { ci });
+});
+// A promotion moves the default PAST the old opt-in. The leftover marker must fail, not
+// silently pin the consumer to the superseded release the default has moved off.
+test("a superseded opt-in cannot silently pin a promoted consumer", () => {
+  const ci = { ...manifest.ci, ref: "v0.1.5", optInRef: optIn };
+  const check = { ...manifest.check, ci: { ref: "v0.1.5" } };
+  checkConsumer(optIn, optIn, optIn, 1, ".agent-infra-ci-ref", { ci, check });
+  checkConsumer(null, "v0.1.5", "v0.1.5", 0, "all agent-infra pins @v0.1.5", { ci, check });
+});
+test("a manifest without an opt-in release rejects the marker", () =>
+  checkConsumer(optIn, stable, stable, 1, ".agent-infra-ci-ref", { ci: { ref: stable } }));
+test("the default pin and mirror stay unchanged", () => {
+  assert.equal(manifest.ci.ref, stable);
+  assert.equal(manifest.check.ci.ref, stable);
+  checkConsumer(null, stable, stable, 0, "all agent-infra pins @" + stable);
+});
+test("new pins require an explicit opt-in", () =>
+  checkConsumer(null, optIn, optIn, 1, "expected @" + stable));
+test("opted-in pins pass", () =>
+  checkConsumer(optIn + "\n", optIn, optIn, 0, "all agent-infra pins @" + optIn));
+test("local checks accept the same opt-in and reject a stale pin", () => {
+  checkConsumer(optIn, optIn, optIn, 0, "all agent-infra pins @" + optIn, { local: true });
+  checkConsumer(optIn, optIn, stable, 1, "expected @" + optIn, { local: true });
+});
+test("mixed pins cannot bypass the opt-in", () =>
+  checkConsumer(optIn, optIn, stable, 1, "expected @" + optIn));
+test("an opted-in checkout cannot keep node-ci on the stable pin", () =>
+  checkConsumer(optIn, optIn, optIn, 1, "expected @" + optIn, { nodeRef: stable }));
+test("stale pins still fail", () =>
+  checkConsumer(optIn, "v0.1.0", optIn, 1, "expected @" + optIn, { nodeRef: optIn }));
+for (const value of ["", "main", stable, "v9.9.9", optIn + "\n" + stable, optIn + "\n\n",
+  " " + optIn, optIn + " ", optIn + "\t", optIn + "\r", "\n" + optIn]) {
+  test("invalid CI marker fails even with stable pins: " + JSON.stringify(value), () =>
+    checkConsumer(value, stable, stable, 1, ".agent-infra-ci-ref"));
+}
+test("a directory cannot act as a marker", () =>
+  checkConsumer(file => fs.mkdirSync(file), stable, stable, 1, ".agent-infra-ci-ref"));
+test("symlink to a valid marker is rejected", () => {
+  checkConsumer(file => {
+    fs.writeFileSync(file + ".target", optIn);
+    fs.symlinkSync(file + ".target", file);
+  }, optIn, optIn, 1, ".agent-infra-ci-ref");
+});
+test("dangling marker cannot silently select the default", () =>
+  checkConsumer(file => fs.symlinkSync("missing", file), stable, stable, 1, ".agent-infra-ci-ref"));
 
 // ── parseUsesRefs / agentInfraUses ──────────────────────────────────────────
 

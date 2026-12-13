@@ -899,7 +899,7 @@ function _updateCI(targetDir) {
 
 /** _checkCI — called from cmdCheck(). Pushes issues[] (exit 1 on any).
  *  D3: zero symlinks under .github/workflows/.
- *  D2/D6: consumer pins must equal manifest ci.ref (agent-infra itself uses
+ *  D2/D6: consumer pins must match the selected release (agent-infra itself uses
  *  @main for its self-caller and is exempt from the pin compare).
  *  #305: the hardcoded eldato-outreach skip is replaced by the manifest-driven
  *  exemptions (manifest.check.exemptions); CI-mode issues carry a `tier` for
@@ -955,10 +955,18 @@ function _checkCI(manifest, targetDir, issues, ciMode, exempted) {
   } else if (!ci || !ci.ref) {
     console.log(`   ⚠️  manifest.json has no ci.ref (old manifest) — pin compare skipped`);
   } else {
-    const drift = ciRefCheck.checkCiRefs(targetDir, ci.ref);
+    let ref;
+    try {
+      ref = ciRefCheck.resolveCiRef(targetDir, ci);
+    } catch (err) {
+      issues.push({ type: 'ci-ref', entry: '.agent-infra-ci-ref', tier: 'fail', reason: err.message });
+      console.log(`   ❌ .agent-infra-ci-ref — ${err.message}`);
+      return ok;
+    }
+    const drift = ciRefCheck.checkCiRefs(targetDir, ref);
     if (drift.length === 0) {
       ok++;
-      console.log(`   ✅ ci-ref — all agent-infra pins @${ci.ref}`);
+      console.log(`   ✅ ci-ref — all agent-infra pins @${ref}`);
     } else {
       for (const d of drift) {
         issues.push({ type: 'ci-ref', entry: d.file, tier: 'fail', reason: `pinned @${d.ref}, expected @${d.expected} — run agent-infra update to learn the bump, then edit the uses: ref (no auto-rewrite)` });
@@ -976,7 +984,7 @@ function _checkCI(manifest, targetDir, issues, ciMode, exempted) {
     // (#389 scoping plan rev 5 + #403 boundary contract). Old-manifest
     // consumers (no ci.ref) keep the warning above and skip this rule
     // (progressive rollout — the version gate already FAILs those repos).
-    const inline = ciRefCheck.checkInlineGenericJobs(targetDir, ci.ref);
+    const inline = ciRefCheck.checkInlineGenericJobs(targetDir, ref);
     if (inline.length === 0) {
       ok++;
       console.log(`   ✅ inline test jobs — no generic dir-suite runners (#389/#403)`);
@@ -990,9 +998,9 @@ function _checkCI(manifest, targetDir, issues, ciMode, exempted) {
         const rem = ciRefCheck.remediationFor(f.pattern) || { workflow: 'node-ci.yml', input: 'test-command' };
         issues.push({
           type: 'ci-inline', entry: `${f.file} (${f.job})`, tier: 'fail',
-          reason: `inline generic test job '${f.job}' (${f.pattern}) — expressible via the reusable test capability; call ${rem.workflow}@${ci.ref} with ${rem.input} instead`,
+          reason: `inline generic test job '${f.job}' (${f.pattern}) — expressible via the reusable test capability; call ${rem.workflow}@${ref} with ${rem.input} instead`,
         });
-        console.log(`   ❌ ${f.file} (${f.job}) — inline generic test job (${f.pattern}); use ${rem.workflow}@${ci.ref} ${rem.input} instead`);
+        console.log(`   ❌ ${f.file} (${f.job}) — inline generic test job (${f.pattern}); use ${rem.workflow}@${ref} ${rem.input} instead`);
       }
     }
   }

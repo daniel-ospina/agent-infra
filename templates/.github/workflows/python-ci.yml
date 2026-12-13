@@ -15,10 +15,17 @@ name: Python CI
 #                      'auto' = auto-detect the package dir (legacy behavior).
 #   install-extras     pip install target for the test/typecheck jobs.
 #   python-version     Python version for setup-python.
+#   runner-labels      JSON array of runner labels for every job. Omission keeps the
+#                      hosted default (["ubuntu-latest"]); add "self-hosted" to
+#                      require a dedicated runner.
 
 on:
   workflow_call:
     inputs:
+      runner-labels:
+        description: JSON array of required runner labels. Include self-hosted for dedicated runners.
+        type: string
+        default: '["ubuntu-latest"]'
       python-version:
         type: string
         default: '3.11'
@@ -37,7 +44,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
     # #2055 — unbounded, a hang in a consumer's test command would hold this job (and, for a consumer
     # whose branch protection requires it, that consumer's queue) until the platform's 6-hour ceiling.
     # Derivation: no local distribution exists to take a p90 from — measured, this workflow is
@@ -61,7 +68,7 @@ jobs:
       - run: ${{ inputs.test-command }}
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
     # #2055 — same ceiling basis as `test` above (no local distribution; `workflow_call`-only). A
     # lint pass is one pinned ruff invocation over the consumer's tree, so it needs far less: 15 min.
     timeout-minutes: 15
@@ -82,7 +89,7 @@ jobs:
       - run: ${{ inputs.lint-command }}
 
   typecheck:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
     # #2055 — mypy over the consumer's package, plus an editable install of it: slower than `lint`,
     # cheaper than `test`. Same no-local-distribution basis as its siblings above; 20 min.
     timeout-minutes: 20

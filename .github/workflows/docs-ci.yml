@@ -14,10 +14,17 @@ name: Docs CI
 #   link-check-args       lychee args. '' = skip the link-check job.
 #   frontmatter-command   doc frontmatter validator invocation. '' = skip.
 #   node-version          Node version for setup-node.
+#   runner-labels         JSON array of runner labels for every job. Omission keeps
+#                         the hosted default (["ubuntu-latest"]); add "self-hosted"
+#                         to require a dedicated runner.
 
 on:
   workflow_call:
     inputs:
+      runner-labels:
+        description: JSON array of required runner labels. Include self-hosted for dedicated runners.
+        type: string
+        default: '["ubuntu-latest"]'
       node-version:
         type: string
         default: '22'
@@ -33,7 +40,7 @@ on:
 
 jobs:
   markdownlint:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
     # #2055 — an unbounded job can hang until the platform's 6-hour ceiling. These three jobs are a
     # REUSABLE workflow shipped to consumer repos, so the derivation cannot be "this repo's p90":
     # measured, the in-repo `push` trigger was removed 2026-08-24 and those runs' job records are
@@ -52,7 +59,7 @@ jobs:
       - run: ${{ inputs.markdownlint-command }}
 
   link-check:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
     # #2055 — the slowest of the three by construction: `lychee` walks EVERY link in the consumer's
     # docs and resolves each one over the network, so its wall clock is a function of the consumer's
     # link count and of remote servers' latency, not of this repo's code. Same measurement basis as
@@ -69,7 +76,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   frontmatter:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
     # #2055 — the same ceiling basis as its two siblings: a consumer-supplied command over a
     # consumer's tree, with no local distribution to size from. It runs one script over the docs
     # (`check-doc-affiliation.cjs` when present) — the cheapest of the three, so the tightest bound.

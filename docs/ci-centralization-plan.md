@@ -53,8 +53,8 @@ The root cause isn't duplication (only ~60 lines total across 2 repos testing en
 
 1. `agent-infra/.github/workflows/{python,node,docs}-ci.yml` are **real committed files** (zero symlinks under any `.github/workflows/` in scope); agent-infra's own PR CI (thin caller, `@main` self-caller) runs real jobs — no "workflow file issue"/"error parsing called workflow" runs.
 2. ≥2 consumers (tortoise, premise-labs) have a thin `ci.yml` calling `daniel-ospina/agent-infra/.github/workflows/<stack>-ci.yml@vX.Y.Z`; repo-specific jobs (test matrix, migrations, service containers) remain local siblings; no workflow symlinks in consumers.
-3. A workflow change in agent-infra lands in consumers by **version bump** (tag + manifest `ci.ref` + pin edit) — no manual copying; `agent-infra check` (ci-ref surface) reports and **blocks** on a stale pin.
-4. Pin-drift detection exists and fires on a stale pin: `agent-infra check` ci-ref compare vs `manifest.json ci.ref`, exit 1 on mismatch (composes with the #305 drift-check workflow).
+3. Consumers adopt a tagged workflow release by editing their pins. See the pin selection rules below for the default and opt-in releases.
+4. `agent-infra check` exits 1 on an invalid marker or any pin that differs from the selected release (#305).
 5. Template ⇄ copy parity is CI-enforced (pipeline-compliance `workflow-drift` job).
 6. `docs/ci-centralization-plan.md` DoD reflects the real-file/pin design (this section) and is met.
 
@@ -280,7 +280,36 @@ agent-infra/templates/.github/
     └── docs-ci.yml      ← on: workflow_call
 ```
 
-See actual template files for current content — they define `workflow_call` inputs for `python-version`, `test-command`, `lint-command`, `typecheck-command`, `install-extras`, and `node-version`.
+See actual template files for current content — they define `workflow_call` inputs for `python-version`, `test-command`, `lint-command`, `typecheck-command`, `install-extras`, `node-version` and `runner-labels`.
+
+### Pin selection — default release and opt-in release (#4671)
+
+The docs, Python and drift workflows take a `runner-labels` input (JSON array,
+default `["ubuntu-latest"]`) decoded into every one of their jobs' `runs-on`;
+`node-ci.yml` does not, so its jobs stay on the hosted default. A caller on a
+dedicated runner passes `["self-hosted", "Linux", ...]`; a caller that omits it
+is unchanged.
+
+`agent-infra check` compares pins against **one** manifest release per checkout:
+
+| Marker in the consumer | Selected pin |
+|---|---|
+| absent | `manifest.ci.ref` (the default release) |
+| `.agent-infra-ci-ref` containing exactly `manifest.ci.optInRef` | `manifest.ci.optInRef` |
+
+The marker must be a **regular file** holding only that ref plus at most one
+LF/CRLF — a symlink, a directory, extra whitespace, or any other ref FAILS the
+check (`agent-infra check` exits 1). A consumer can only select a release the
+manifest authorizes (`ci.optInRef`), never an arbitrary ref, and every pin in the
+checkout must agree — a mixed set is drift, not a partial opt-in.
+
+**Promotion.** Verify the published tag before changing consumer pins.
+Update `ci.ref` and its mirror `check.ci.ref` together. Remove or advance
+`ci.optInRef` and delete `.agent-infra-ci-ref` in consumers adopting the new
+default. An obsolete marker can never silently
+pin a consumer to a superseded release — the check fails and tells the operator
+to remove the marker (or, while a newer opt-in release is also authorized, to
+write that ref instead).
 
 ### (Reference) Update manifest.json
 
