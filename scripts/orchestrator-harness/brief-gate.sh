@@ -504,8 +504,16 @@ function _rung_eval(v,   vl, hd, ht, hs, msg) {
         # that FOLLOWS it, so reading it as a post-cue marked web_fetch — the rung the author actually
         # took — as negated and refused the brief (measured). Every other cue means the same thing
         # whichever side it sits on ("not taken — web_search", "web_search unavailable").
-        if (_pre !~ /(^|[^a-z])(not|no|unavailable|without|refus|fail|instead|nor)([^a-z]|$)/ \
-            && _post !~ /(^|[^a-z])(not|no|unavailable|without|refus|fail|nor)([^a-z]|$)/) {
+        # ⛔ `cannot` AND `unable` ARE CUES, AND THE `(^|[^a-z])` ANCHOR ALONE CANNOT SEE THEM (fresh-context
+        # review, P1 — measured). The anchor is right for `not`/`no` (it keeps `cannot` from being read as
+        # `not`, and `piano` from being read as `no`), but the two most natural ways to say a tool is
+        # unavailable END in — or consist of — words the cue list did not carry: WITHOUT them,
+        # `RUNG: cannot use web_search` was ADMITTED and echoed as `rung 2 (web_search)`, and
+        # `RUNG: cannot reach web_search, web_fetch only` selected the NEGATED tool over the one the
+        # author took — the “never a rung” principle this block exists for, one word over. Listed on
+        # BOTH sides: “cannot use web_search” is a pre-cue, “web_search cannot be used” a post-cue.
+        if (_pre !~ /(^|[^a-z])(not|no|cannot|unable|unavailable|without|refus|fail|instead|nor)([^a-z]|$)/ \
+            && _post !~ /(^|[^a-z])(not|no|cannot|unable|unavailable|without|refus|fail|nor)([^a-z]|$)/) {
           if (_best == 0 || _abs < _best) { _best = _abs; _seli = _i }
           break
         }

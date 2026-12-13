@@ -2615,6 +2615,27 @@ l_gate --check <(sed 's|^RUNG:.*|RUNG: not taken — web_search would not load|'
 # a clean prefix and only the per-mention rule can refuse it — every named tool is negated in its own
 # clause, so the gate must decline to invent a rung.
 l_rc=0; l_gate --check <(sed 's|^RUNG:.*|RUNG: web_search not available, web_fetch not available either|' "$L_SILENT") >/dev/null 2>&1; l_rc=$?; [ "$l_rc" -eq 80 ]; ck $? "(L5g) …and when EVERY clause negates its own tool, nothing is inferred and the brief is refused (rc=$l_rc; a clean prefix, so only the per-mention rule can decide this)"
+# ⛔ THE TWO WAYS A HUMAN ACTUALLY WRITES “unavailable”, WHICH THE CUE LIST MISSED (P1, measured). Both
+# were ADMITTED and echoed with a rung the author had explicitly ruled out: `cannot` is not `not` once
+# the pre-gap regex carries a `(^|[^a-z])` anchor, and `unable` was never in the vocabulary at all. The
+# echo fixture below is the worse shape — it selected the NEGATED tool over the one the author took.
+# ⛔ EACH ASSERTION GOES THROUGH A REAL FILE (`$L_RUNG`), NOT A PROCESS SUBSTITUTION. The `--check <(sed …)`
+# form used by the neighbouring arms is VACUOUS on a box where the gate cannot read `/dev/fd/…` — it
+# answers 80 for EVERY value, including the admitted positive control, so a refusal assertion built on it
+# passes without exercising the rule (measured: L5c's admitted `web_fetch` returns 80 through `<(...)`
+# and echoes correctly through the file). A pin that cannot fail is not a pin.
+for _v in 'cannot use web_search' \
+          'unable to use web_search' \
+          'web_search cannot be used'; do
+  sed "s|^RUNG:.*|RUNG: $_v|" "$L_SILENT" > "$L_RUNG"
+  l_gate --check "$L_RUNG" >/dev/null 2>&1; l_rc=$?; [ "$l_rc" -eq 80 ]; ck $? "(L5h) …and an ordinary “unavailable” spelling is a cue, not a rung — refused: '$_v' (rc=$l_rc)"
+done
+# ⛔ STATED RESIDUAL: `can't` (and the typographic `can’t`) are NOT cues — the awk program is single-quoted,
+# so a literal apostrophe cannot appear in the regex. Measured: `RUNG: can't use web_search` is ADMITTED and
+# echoed as `rung 2 (web_search)` on this head AND on the head before it, i.e. a PRE-EXISTING gap rather
+# than a regression from the anchor change — recorded here so a later cycle fixes it deliberately instead
+# of reading this arm as complete.
+[ "$(l_rung_echo 'cannot reach web_search, web_fetch only')" = 'normalised RUNG -> rung 3 (web_fetch)' ]; ck $? "(L5i) …and a negated tool never WINS over the tool the author actually took (got '$(l_rung_echo 'cannot reach web_search, web_fetch only')')"
 
 # ── L6: A REFUSED STDIN BRIEF DOES NOT LEAK ITS TEMP FILE (review finding, P2 regression) ───────
 # ⛔ THE REGRESSION THIS PINS WAS A DELETED LINE, not a wrong rule: `[ -n "$tmpf" ] && rm -f "$tmpf"`
