@@ -37,6 +37,21 @@ export LANE_REGISTRY=0
 # server, a launchd plist) would decide every arm that does not set the floor explicitly — a green suite
 # measuring the operator's shell. The inheritance arms re-introduce it DELIBERATELY, one arm at a time.
 unset MIN_FREE_MB
+# ⛔ AND THE BOX'S CREDENTIALS FILE MUST NOT DECIDE THE ARMS EITHER (agent-infra#3672, measured on this
+# very suite 2026-12-13). `lane.sh` sources `lane-env.sh`, which resolves its file as
+# `${ENV_FILE:-$HOME/keys.env}` — and a fleet box's `~/keys.env` carries `export MAX_LOAD=20`. The LOAD
+# arms below pass `MAX_LOAD=0` explicitly; that ambient export OUTRANKED it, so the gate refused
+# nothing, `lane.sh` spawned, and two arms read a code they were not asserting. Measured on this box,
+# same tree, same head, one variable changed: with `~/keys.env`'s `MAX_LOAD=20` → `558 passed, 2 failed`
+# (`lane.sh on a refused load exits 75 … (rc=0)`); with `ENV_FILE=/dev/null` → `560 passed, 0 failed`.
+# That is #3672 exactly ("a `keys.env` MAX_LOAD silently overrides an explicit `MAX_LOAD=0`"), and here
+# it turned a GREEN suite on any credentialed box into a red one that reads as a `lane.sh` defect — the
+# reading #4505 was filed on. The suite, not `lane.sh`, was the caller at fault: CI, which has no
+# `keys.env`, reads this arm `(rc=75)` green in the same runs (jobs 150914860606, 150917303188).
+# `/dev/null` sources to nothing, so this pins "no ambient POLICY" without closing the credentials path:
+# an arm that needs a fixture keys file passes its own `ENV_FILE` / `LANE_PREFLIGHT_KEYS`.
+ENV_FILE=/dev/null
+export ENV_FILE
 PASS=0; FAIL=0
 ck() { # ck <name> <0|1>
   if [ "$2" -eq 0 ]; then printf '  ✅ %s\n' "$1"; PASS=$((PASS+1));
@@ -6595,6 +6610,18 @@ for _cb in sh bash env cat date tr wc rm mv cp mkdir sed awk grep head tail cut 
   [ -n "$_cp" ] && [ -x "$_cp" ] && ln -sf "$_cp" "$_r44/nopi-bin/$_cb"
 done
 cp "$_r44/bin/gh" "$_r44/nopi-bin/gh"
+# ⛔ THE BRIEF VALIDATOR MUST BE IN THE `O` THIS ARM USES (agent-infra#4505, measured on CI 2026-12-13).
+# `brief_gate_run` runs FIRST inside `run_agent` and returns 78 (cannot verify) whenever
+# `brief_gate_lib` cannot resolve its library. This arm's `PATH` is the deliberately tiny `nopi-bin`,
+# which carries no `dirname`, so `brief_gate_lib`'s own-directory candidate collapses and its search
+# falls through to `$AGENT_INFRA_PATH` and `~/.pi/agent/scripts`. A fleet box has the farmed copy in
+# that last entry; a GitHub runner has NEITHER — so this arm read `rc=78` instead of the pi-gate's
+# `127` and reddened `bash-suites (2)` on every PR (`R8a … (got: rc=78 started=0)`, jobs 150914860606
+# and 150917303188, on PRs #4498 and #4493, neither of which touches this file). Seeding `$O` puts the
+# validator where the DEPLOY unit actually carries it (`deploy-harness.sh` copies the harness FLAT into
+# `$O`) and is the same fix the sibling rigs above already apply for the same measured reason. It
+# restores what the arm claims to test — the pi gate — instead of measuring whether the box has a farm.
+cp "$HERE/brief-gate.sh" "$_r44/nopi-o/brief-gate.sh"
 _r8_log="$_r44/O/logs/r8-127.log"; : > "$_r8_log"
 _r8_res="$(cd "$_r44/repo" && PATH="$_r44/nopi-bin" O="$_r44/nopi-o" KIND=reviewer \
   LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
