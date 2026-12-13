@@ -377,8 +377,28 @@ LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
 # policy, not a dispatch decision. `MAX_LOAD=0` keeps its documented meaning (`spawn-gate.sh:117`).
 # Non-numeric input is refused by `is_limit` (spawn-gate.sh:119) rather than fed to arithmetic, so a
 # garbage caller value can never decide the gate.
+# ⛔ AND AN UNREADABLE CEILING IN THE FILE FAILS CLOSED — IT MAY NOT HAND THE DECISION TO THE CALLER
+# (review P2, measured at `ef46c9cf5`). `MAX_LOAD` is a VALID limit once `spawn-gate.sh` is sourced
+# (`:222` derives it, `:227-228` repairs it), so the one state in which `! is_limit "$MAX_LOAD"` is
+# reachable HERE is a credentials file that WROTE an unreadable value (`export MAX_LOAD=abc`,
+# `export MAX_LOAD=`). MEASURED on the previous shape of this block, with a FIXTURE `ENV_FILE` (never
+# this box's `keys.env`): file `abc` + caller `999999999` → the caller's value was applied UNCLAMPED,
+# `can_spawn` admitted, and `lane.sh` reached rc=74 — where `main` REFUSES on the same inputs
+# (`[ <load> -lt abc ]` is `integer expression expected`, rc=2, so `can_spawn` is false). That is this
+# PR's own class in the opposite direction: a corrupt POLICY file silently deleting the box's ceiling
+# and leaving a caller's — or an INHERITED, `multi-repo-controller.sh:60`/`:145` — value as the only
+# one. A ceiling that cannot be READ is not permission to admit, so the restore writes `0`, which keeps
+# its documented meaning ("spawn nothing", `spawn-gate.sh:117`) and makes the refusal name the ceiling
+# it acted on. The rule is now TOTAL — a readable file value bounds the maximum, a caller may only
+# tighten it, an unreadable value admits nothing — so no "which value wins" question is left open here.
+# ⛔ The no-caller case needs no arm: with `LANE_LOAD_ARG` empty this block does not run at all, and an
+# `abc` ceiling then reaches `can_spawn`'s arithmetic and refuses exactly as `main` does.
 if is_limit "$LANE_LOAD_ARG"; then
-  if ! is_limit "${MAX_LOAD:-}" || [ "$LANE_LOAD_ARG" -lt "$MAX_LOAD" ]; then MAX_LOAD="$LANE_LOAD_ARG"; fi
+  if is_limit "${MAX_LOAD:-}"; then
+    if [ "$LANE_LOAD_ARG" -lt "$MAX_LOAD" ]; then MAX_LOAD="$LANE_LOAD_ARG"; fi
+  else
+    MAX_LOAD=0
+  fi
   export MAX_LOAD
 fi
 # ⛔ `LANE_KEY_GATE` IS **NOT** IN THIS SET, AND ITS ABSENCE IS THE POINT (review, P1). It was a sixth
