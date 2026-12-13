@@ -2582,6 +2582,37 @@ l_scrub="$(BRIEF_GATE_CALLER=parent BRIEF_GATE_SKIP_TELEMETRY=parent bash -c '
 [ "$l_scrub" = "<unset>|<unset>|FUNC|parent=parent" ]; ck $? "(L4l) the scrub construct does all three things at once — the child sees NEITHER name, a shell FUNCTION named pi is still resolved (env(1) would have bypassed it), and the parent's own environment is untouched (got '$l_scrub')"
 grep -q 'unset BRIEF_GATE_CALLER BRIEF_GATE_SKIP_TELEMETRY' "$HERE/spawn-gate.sh"; ck $? "(L4m) …and the SHIPPED spawn-gate.sh launch uses that construct, so a nested pi session cannot inherit its parent's identity"
 
+# ── L5: AN INFERRED RUNG NAMES THE TOOL THE AUTHOR DECLARED (review findings, P2 x2) ───────────
+# ⛔ ONE ARM, TWO BEHAVIOURS, because they are one question: *does the echo describe the same rung the
+# author's sentence does?* The measured failures were `web_fetch (web_search would not load)` and
+# `web_search unavailable, used web_fetch` both echoing `rung 2 (web_search)` — the gate asserting the
+# rung the author had just said they did NOT take — and `my_web_search_wrapper` being admitted as rung 2
+# through an unbounded substring test. A fixed tool-order ladder and a bare substring match are the two
+# designs that produce those; this pins the output instead of either design.
+L_RUNG="$TMP/L-rung.txt"
+l_rung_echo() { # <rung value> -> echoes the normalisation line, or '' when silent
+  sed "s|^RUNG:.*|RUNG: $1|" "$L_SILENT" > "$L_RUNG"
+  l_gate --check "$L_RUNG" 2>&1 | grep -o 'normalised RUNG -> [^)]*)' | head -1
+}
+[ "$(l_rung_echo 'web_fetch (web_search would not load)')" = 'normalised RUNG -> rung 3 (web_fetch)' ]; ck $? "(L5a) a post-negated alternative does not win the echo (got '$(l_rung_echo 'web_fetch (web_search would not load')')"
+[ "$(l_rung_echo 'web_search unavailable, used web_fetch')" = 'normalised RUNG -> rung 3 (web_fetch)' ]; ck $? "(L5b) …nor one negated in the same clause (got '$(l_rung_echo 'web_search unavailable, used web_fetch')')"
+[ "$(l_rung_echo 'web_fetch')" = 'normalised RUNG -> rung 3 (web_fetch)' ]; ck $? "(L5c) POSITIVE CONTROL: a plain tool name still infers, and the echo names THAT tool (got '$(l_rung_echo 'web_fetch')')"
+l_gate --check <(sed 's|^RUNG:.*|RUNG: my_web_search_wrapper|' "$L_SILENT") >/dev/null 2>&1; l_rc=$?; [ "$l_rc" -eq 80 ]; ck $? "(L5d) a tool-name SUBSTRING spoof is refused, not inferred (rc=$l_rc)"
+l_gate --check <(sed 's|^RUNG:.*|RUNG: not taken — web_search would not load|' "$L_SILENT") >/dev/null 2>&1; l_rc=$?; [ "$l_rc" -eq 80 ]; ck $? "(L5e) …and an all-negated value infers NOTHING rather than guessing (rc=$l_rc)"
+
+# ── L6: A REFUSED STDIN BRIEF DOES NOT LEAK ITS TEMP FILE (review finding, P2 regression) ───────
+# ⛔ THE REGRESSION THIS PINS WAS A DELETED LINE, not a wrong rule: `[ -n "$tmpf" ] && rm -f "$tmpf"`
+# existed on the refusal path and was dropped while the file was rewritten, so every refusal of a
+# stdin brief leaked one temp file — and both shipped stdin callers (`orch-send.sh`, `pr-doctor.py`)
+# take that path, on exactly the refusal population #4350 is about. Asserted as a BEHAVIOUR (does a
+# refusal leave a file behind) rather than by grepping for the line, so it stays true through any
+# rewrite of the cleanup.
+L_LEAK="$TMP/L-leak"
+mkdir -p "$L_LEAK"
+TMPDIR="$L_LEAK" printf 'this brief carries no contract at all\n' | TMPDIR="$L_LEAK" l_gate --check - >/dev/null 2>&1
+l_rc=$?; [ "$l_rc" -eq 80 ]; ck $? "(L6a) the unterminated brief is still REFUSED (the arm below would be vacuous otherwise; rc=$l_rc)"
+[ -z "$(find "$L_LEAK" -type f -print -quit)" ]; ck $? "(L6b) …and the refusal left NO temp file behind (leaked: $(find "$L_LEAK" -type f -printf '%f ' 2>/dev/null))"
+
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
