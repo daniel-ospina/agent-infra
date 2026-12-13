@@ -101,6 +101,12 @@
              it, so the next class cannot land pinned in only one of them. -->
         <key>RUNNER_CACHE_REAPER</key>
         <string>{{REAPER_DIR}}/reap-runner-cache.sh</string>
+        <!-- ⛔ THE SEVENTH CLASS (#4165). `docker` is in the DEFAULT class list, so this hourly job
+             runs it too, and T67 asserts the pin SET is equal in both scheduled artifacts — a class
+             pinned in only one of them is the defect these blocks record three times over. The
+             volume arms default ON (REAP_DOCKER_VOLUMES=1; set REAP_DOCKER_VOLUMES=0 to disarm). -->
+        <key>DOCKER_REAPER</key>
+        <string>{{REAPER_DIR}}/reap-docker.sh</string>
         <!-- ⛔ AND THIS ONE, THE THIRD TIME (#4194/#4205). `LANDED_WT_REAPER` is the THIRD arm of
              `class=worktree` — a repo's OWN `.worktrees` trees whose HEAD is already on main — and it
              was pinned in NEITHER scheduled artifact, so on both platforms it resolved through

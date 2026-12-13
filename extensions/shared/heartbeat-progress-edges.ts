@@ -143,6 +143,11 @@ export const OUT_OF_FAMILY_TERMS = [
   // (b1) (3 attempts with the cap at 3, read off the invoke count), (b2) (cap=1 makes exactly one) and
   // (b6)+(b11) (a junk and an over-range value are both rejected by ONE guard).
   "REFRESH_RETRY_MAX_ATTEMPTS",
+  // agent-infra#4165: the hourly hygiene pass's docker IMAGE age grace. `HYGIENE` is not a family
+  // token, so the reverse name scan cannot see it even though `_HOURS` IS a bound suffix — listed
+  // deliberately, with its value pinned by the registration above and its BEHAVIOUR pinned by the
+  // hygiene suite (the argv is asserted whole, filters included, and a garbage value skips the verb).
+  "HYGIENE_DOCKER_IMAGE_HOURS",
   "DEFAULT_MAX_DISPATCH_MS",
   // #1167: the merge rail's two surviving re-run bounds. Their shell symbols
   // carry no stall-family token (the STALLED threshold is now the DERIVED
@@ -850,6 +855,60 @@ export const STALL_TERM_REGISTRY: readonly StallTerm[] = [
     guardedBy:
       "scripts/orchestrator-harness/cloud-cell-doctor.test.sh §reap — the two-observation gate: a lane that is BUSY on the second sample is not reaped, and an unreadable first sample is cannot-verify rather than dead",
     note: "the spacing between the reap role's two observations of a candidate lane's CPU. Two samples are what separate an idle lane from one that is mid-command (a single snapshot cannot), so this is the width of that gate — NOT a bound on how long work may take.",
+  },
+  {
+    name: "REAP_DOCKER_BUILDX_MIN_AGE_SECONDS",
+    owners: ["scripts/reap-docker.sh"],
+    value: "${REAP_DOCKER_BUILDX_MIN_AGE_SECONDS:-14400}",
+    axis: "reap",
+    guardedBy:
+      "scripts/reap-docker.test.sh — case A (an AGED builder is reaped, the YOUNG one beside it is KEPT by name at this floor) plus its mutant, which deletes the comparison and reaps the young builder",
+    note: "#4165 — how old an ORPHANED `buildx_buildkit_builder-*` container must be before `class=docker` may `docker rm -f` it (4 h). Deliberately NOT named `MIN_AGE`: that symbol is `lane-container-reap.sh`'s and one name for two delete policies is how they come to disagree. It is the class's primary proof that a builder is abandoned — an entry created seconds ago is exactly what a LIVE build looks like in the gap between two calls — which is why a `0` value is REFUSED at startup rather than honoured (`age >= 0` would delete the gate itself).",
+  },
+  {
+    name: "REAP_DOCKER_VOLUME_MIN_AGE_SECONDS",
+    owners: ["scripts/reap-docker.sh"],
+    value: "${REAP_DOCKER_VOLUME_MIN_AGE_SECONDS:-14400}",
+    axis: "reap",
+    guardedBy:
+      "scripts/reap-docker.test.sh — case D (default-armed BuildKit volume cleanup, --no-volumes disarm, and >=23.0 version gate) and case I (a dangling NAMED volume that is not BuildKit state is never touched, with its mutation)",
+    note: "#4165 — the same 4 h floor for a dangling `buildx_buildkit_*_state` VOLUME. Volume cleanup defaults ON (`REAP_DOCKER_VOLUMES=1`; disarm via `--no-volumes` or `REAP_DOCKER_VOLUMES=0`) and strictly targets BuildKit state + ≥23.0 anonymous prune (`is_protected_name` and prefix match keep service volumes intact); a `0` here is refused for the same reason as the container floor.",
+  },
+  {
+    name: "REAP_DOCKER_IMAGE_MIN_AGE_HOURS",
+    owners: ["scripts/reap-docker.sh"],
+    value: "${REAP_DOCKER_IMAGE_MIN_AGE_HOURS:-48}",
+    axis: "reap",
+    guardedBy:
+      "scripts/reap-docker.test.sh — case E (`reclaimed_any` is PARSED from docker's own `Total reclaimed space:` / BuildKit `Total:` figures, both directions) and case D (a `--dry-run` reaches no prune verb at all)",
+    note: "#4165 — the `until=` grace on `docker image prune -af`, so a concurrent CI job's just-pulled image is not eligible the moment its container exits. 48 h is the SAME window `cloud-cell-doctor.sh`'s hourly hygiene now uses (`HYGIENE_DOCKER_IMAGE_HOURS`) — one policy, two executors, so the hourly doctor cannot undo what the reaper's grace period protects. The `label!=ci.persist=true` filter travels with it and is asserted on the argv.",
+  },
+  {
+    name: "REAP_DOCKER_CACHE_MIN_AGE_HOURS",
+    owners: ["scripts/reap-docker.sh"],
+    value: "${REAP_DOCKER_CACHE_MIN_AGE_HOURS:-48}",
+    axis: "reap",
+    guardedBy:
+      "scripts/reap-docker.test.sh — case E, whose BuildKit fixture is the tab-separated `Total:\t1.45GB` form this verb emits, plus the mutant that removes that arm (a real build-cache reclaim then reads as 0B)",
+    note: "#4165 — the `until=` grace on `docker builder prune -af`. BuildKit's own output shape (`Total:\t<size>`, a real TAB) is why the parser accepts it alongside `Total reclaimed space:`; a verb whose reclaim reads as 0B is refused a `df` attribution, so getting this parse wrong starves the class's ledger rather than its safety.",
+  },
+  {
+    name: "REAP_DOCKER_CMD_TIMEOUT_SECONDS",
+    owners: ["scripts/reap-docker.sh"],
+    value: "${REAP_DOCKER_CMD_TIMEOUT_SECONDS:-120}",
+    axis: "reap",
+    guardedBy:
+      "scripts/reap-docker.test.sh — the startup-seam cases (a non-number and a leading zero are REFUSALS, and a refused startup runs no docker verb at all); the bound itself is driven by every case, since every probe goes through the one `tb_timeout` wrapper",
+    note: "#4165 — the wall-clock bound on EVERY `docker`/`ps` probe in `class=docker`. A reaper that HANGS the cell is worse than the disk it was reclaiming, and a hung `docker info` against a wedged daemon is the ordinary way that happens. A `0` is REFUSED: `timeout 0` means NO timeout at all, so a rendered `=0` would silently remove the only bound while the configuration looked deliberate.",
+  },
+  {
+    name: "HYGIENE_DOCKER_IMAGE_HOURS",
+    owners: ["scripts/orchestrator-harness/cloud-cell-doctor.sh"],
+    value: "${HYGIENE_DOCKER_IMAGE_HOURS:-48}",
+    axis: "reap",
+    guardedBy:
+      "scripts/orchestrator-harness/cloud-cell-doctor.hygiene.test.sh — the image prune's argv is asserted WHOLE (`image prune -af --filter until=48h --filter label!=ci.persist=true`), which is what makes a dropped filter visible; the allowlist arm then refuses any other docker verb",
+    note: "#4165 — the age grace the HOURLY, UNATTENDED hygiene pass applies before `docker image prune -af`. Before it, a bare `-af` was a race with live CI on the exact population the role exists to reclaim: a job's just-pulled image became eligible the moment its container exited, and an image the job pins (`ci.persist=true`) was wiped regardless. It must equal `REAP_DOCKER_IMAGE_MIN_AGE_HOURS` — two owners of one policy — and a garbage value SKIPS the verb (naming it) rather than running it with no window.",
   },
   {
     name: "HYGIENE_TMP_MIN_AGE_S",
