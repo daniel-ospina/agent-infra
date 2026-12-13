@@ -164,13 +164,18 @@ CONST_LOCATE = (
     "        if st.st_uid!=os.getuid(): return False\n"
     "        if (st.st_mode & 0o022)!=0: return False\n"
     "    return True\n"
-    "# CELL_HOME IS AUTHORITATIVE WHEN SET (#4480): it is the CELL's own home, and a cell's HOME is not\n"
-    "# the account home (cells run HOME=/tmp/cell-home). Two measured consequences of the old order:\n"
-    "# (1) a cell that also carried a host-level farm executed the HOST's receiver, not its own;\n"
-    "# (2) every hermetic fixture that set CELL_HOME resolved the host's script, so the test that pins\n"
-    "#     the refusal classes went red on main. So there is NO fallback to the passwd home while\n"
-    "# CELL_HOME is set — falling back would re-introduce exactly that. A refusal is the correct answer:\n"
-    "# the caller's message says to farm the harness onto the cell. chain_ok below is unchanged.\n"
+    "# CELL_HOME IS AUTHORITATIVE WHEN SET (#4480). The canonical derivation (scripts/lib/cell-home.sh,\n"
+    "# rule 1) already says an explicit override ALWAYS WINS: a cell has ONE home, the durable account\n"
+    "# home, and CELL_HOME is that home's declared override -- '/tmp/cell-home' is the LEGACY volatile\n"
+    "# home, so 'cells run HOME=/tmp/cell-home' is NOT the premise here. Two measured consequences of\n"
+    "# the old order (passwd home first):\n"
+    "#   (1) a cell whose CELL_HOME differed from its account home resolved the account home's script;\n"
+    "#   (2) every hermetic fixture that set CELL_HOME resolved the host's script, so the test that pins\n"
+    "#       the refusal classes went red on main.\n"
+    "# So there is NO fallback while CELL_HOME is set -- a fallback re-introduces both. A refusal is the\n"
+    "# correct answer there: the caller's message says to farm the harness onto the cell. chain_ok (ABOVE)\n"
+    "# is unchanged. ASCII ONLY: this program travels as an argv element to a cell python whose locale\n"
+    "# the host does not control, so one non-ASCII byte can fail to decode and read as 'not found'.\n"
     "homes=[]\n"
     "ch=os.environ.get('CELL_HOME')\n"
     "if ch:\n"
@@ -182,6 +187,12 @@ CONST_LOCATE = (
     "for home in homes:\n"
     "    if not home or not os.path.isabs(home) or home in seen: continue\n"
     "    seen.add(home)\n"
+    "    # NORMALISE before use (#4480 review, P1): chain_ok compares its walked ancestors against\n"
+    "    # `home` as STRINGS while os.path.join() collapses a redundant trailing separator, so a\n"
+    "    # CELL_HOME ending in '/' (or '//') could never reach equality and the only candidate was\n"
+    "    # dropped -- a false 'receiver-not-found' on a healthy cell. The old passwd-home-first order\n"
+    "    # masked this because that candidate never carries a trailing separator.\n"
+    "    home=os.path.normpath(home)\n"
     "    p=os.path.join(home,'.pi','agent','scripts','%s')\n"
     "    st=own(p)\n"
     "    if st is None or not stat.S_ISREG(st.st_mode): continue\n"
@@ -426,12 +437,11 @@ def _locate_receiver(cmux, vm_id, probe_timeout=PHASE_TIMEOUT_PROBE):
     """Find the receiver ON THE CELL, verifying ownership of the file and every ancestor.
 
     Attempt 1 is the conventional farm path and costs one exec. Attempt 2 runs the CONSTANT `CONST_LOCATE`
-    program (no caller data in its argv at all) which uses `os.path.join` under `CELL_HOME` when it is set —
-    the cell's own home, and it is AUTHORITATIVE: there is no fallback to the passwd home while it is set
-    (#4480) — and otherwise under the passwd home, and
-    `os.lstat`-checks regular-file / uid-owned / not group-or-world-writable for the file AND every
-    ancestor directory — so an unowned shim, a symlink, or a world-writable parent is refused rather
-    than executed.
+    program (no caller data in its argv at all) which joins under `CELL_HOME` when it is set — the cell's
+    declared home, and AUTHORITATIVE: there is no fallback to the passwd home while it is set (#4480) — and
+    otherwise under the passwd home. It `os.lstat`-checks regular-file / uid-owned / not
+    group-or-world-writable for the file AND every ancestor directory — so an unowned shim, a symlink, or a
+    world-writable parent is refused rather than executed.
     """
     override = os.environ.get("REMOTE_DISPATCH_RECV_PATH")
     if override:
