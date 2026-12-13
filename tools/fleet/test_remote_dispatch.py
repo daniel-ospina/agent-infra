@@ -444,16 +444,20 @@ def test_const_locate_refuses_a_hostile_script(tmp_path):
     target.write_text("#!/bin/sh\n")
     target.chmod(0o755)
 
-    def locate():
-        # The locator derives the account home from passwd and ALSO honours CELL_HOME, which is the
-        # seam a cell fixture uses (and the only one that is not the host's own account home).
+    def locate(env_home=None):
+        # CELL_HOME is the seam a cell fixture uses, and it is AUTHORITATIVE when set (#4480): the
+        # host's own account home is never consulted while it is present.
         proc = subprocess.run([sys.executable, "-c", rd.CONST_LOCATE],
                               capture_output=True, text=True,
-                              env=dict(os.environ, CELL_HOME=str(home)))
+                              env=dict(os.environ, CELL_HOME=str(env_home or home)))
         return proc.stdout.strip(), proc.returncode
 
-    # a clean, uid-owned, non-writable-chain script IS found
-    assert locate()[0] == str(target)
+    # a clean, uid-owned, non-writable-chain script IS found — and a redundant trailing separator
+    # (or a `/.` tail) must not change that. #4480: the string compare in chain_ok() could not meet
+    # os.path.join()'s collapsed form, so `<CELL_HOME>/` dropped the ONLY candidate and read as
+    # 'receiver-not-found' on a healthy cell. One functionality, every spelling.
+    for spelling in (str(home), str(home) + "/", str(home) + "//", str(home) + "/."):
+        assert locate(spelling)[0] == str(target), spelling
 
     # a world-writable script is refused
     target.chmod(0o777)
@@ -475,6 +479,13 @@ def test_const_locate_refuses_a_hostile_script(tmp_path):
 
 
 # ── 10. cross-module parity ───────────────────────────────────────────────────────────────
+
+def test_the_remote_constant_is_pure_ascii():
+    """CONST_LOCATE is shipped as an ARGV element to a cell's python3, whose locale the host does not
+    control. One non-ASCII byte makes it fail to decode there (UnicodeEncodeError), print nothing, and
+    read on the host as 'receiver-not-found' — a wrong diagnosis for an encoding fact (#4480 P2).
+    """
+    assert rd.CONST_LOCATE.isascii()
 
 def test_vocabulary_and_link_contract_agree_with_server_py():
     server = _load(SERVER_PATH, "orchestrator_server_parity")
