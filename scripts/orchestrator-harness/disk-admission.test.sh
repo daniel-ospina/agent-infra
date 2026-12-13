@@ -1341,6 +1341,14 @@ provision_drives_seam() { # <file> -> 0 when a NON-COMMENT command references th
       # controls below, next to the guarantee they protect).
       i = 1
       if (dataq != "") {
+        # ⛔ A COMMAND SUBSTITUTION INSIDE THE SPAN IS CODE, NOT DATA (#4476 fresh review, P1 — MEASURED).
+        # `OUT="$(\n  wt_provision …\n)"` RUNS its interior at assignment time, so a seam inside it is a
+        # real driver. Treating that span as data made BOTH predicates blind to it (`post=1` / `pre=0` on
+        # a fixture extracted from this very predicate), which is the fail-open this file refuses. So a
+        # substitution marker exits the data span and the line is scanned normally — scanning more, never
+        # less. Order does not matter: the marker is checked on entry (below) and on every continuation.
+        if (line ~ /\$\(|`/) { dataq = "" }
+        else {
         # inside a data span carried from a previous line: drop up to its closing quote, then resume.
         j = 0
         for (i = 1; i <= n; i++) {
@@ -1350,6 +1358,7 @@ provision_drives_seam() { # <file> -> 0 when a NON-COMMENT command references th
         }
         if (j == 0) return ""
         dataq = ""; i = j + 1
+        }
       }
       for (; i <= n; i++) {
         ch = substr(line, i, 1)
@@ -1385,8 +1394,9 @@ provision_drives_seam() { # <file> -> 0 when a NON-COMMENT command references th
         tok = tok ch
         out = out ch
       }
-      # an assignment RHS still open at end-of-line starts a DATA span for the following lines.
-      if (qc != "" && opens_assign) dataq = qc
+      # an assignment RHS still open at end-of-line starts a DATA span for the following lines — unless
+      # the span already opened a command substitution on this line, whose interior is executed CODE.
+      if (qc != "" && opens_assign && out !~ /\$\(|`/) dataq = qc
       return out
     }
     /^[ \t]*#/ { next }
@@ -1627,27 +1637,44 @@ esac
 # in a multi-line quoted ASSIGNMENT (pi-bootstrap/tests/test-setup-no-nesting.sh:697-708) is DATA read
 # by a `for` loop; a bare word on its own line inside the quotes is not an executed seam. Each fixture
 # is paired with the control that proves the skip did not buy its silence with D1's guarantee.
-# ⛔ NO THIRD ROW FOR "the data span ENDS at its closing quote" (#4476 review). A row was drafted and
-# REMOVED because it could not fail: five over-consumption mutants of the span's boundary (drop the
-# closing-quote `break`; `return ""` instead of resuming after the quote; never clear the carried
-# `dataq`; never close the span at all; and the same with an UNQUOTED driver) each left that row GREEN,
-# because a real driver in a fixture is caught by the census's INDEPENDENT driver predicate whatever
-# the span does — so the row measured that predicate, not this boundary. An assertion whose value
-# cannot vary under any mutation of the diff is dead weight that makes the next reader believe a seam
-# is covered when it is not (agent-infra#3442 rule 3). The boundary is instead pinned by the two rows
-# below, each of which DOES redden: a mutant that removes the data-span machinery reds the DATA row,
-# and a mutant that lets the span enter on any open quote reds the CODE-span row.
+# ⛔ THE THIRD ROW IS KEPT, BUT ONLY WITH A **D1-ONLY** DRIVER (#4476 review — MEASURED, both ways). The
+# row was first drafted with `bash "$HERE/wt-lifecycle.sh"`, then with the unquoted form, and an
+# over-consumption mutant (never clear the carried `dataq`) left both GREEN: those drivers are ALSO
+# caught by D2 (`provision_invokes_caller`'s same-line shell scan), so the row was measuring that
+# independent predicate rather than this boundary — a real defect in the row, reported as P2 by a
+# fresh reviewer. The fix is to give the row a driver D2 CANNOT see: a CODE span carried across lines
+# (`bash "arg \\` … `wt-lifecycle.sh"`). Measured on this fixture:
+#   mutant `dataq = ""; i = j + 1` -> `i = j + 1`   => 128 passed, 1 failed  (this row reds)
+#   real code                                      => 129 passed, 0 failed
+# So the boundary is reachable rather than dead weight (agent-infra#3442 rule 3: "make it reachable or
+# delete it"), and the DATA row below still catches the machinery being removed.
 printf 'LIST="\nuv-env.sh wt-lifecycle.sh\n"\necho "$/LIST"\n' > "$T/drv/data-assign.test.sh"
+printf 'LIST="\nuv-env.sh wt-lifecycle.sh\n"\nbash "arg \\\nwt-lifecycle.sh"\n' > "$T/drv/data-assign-real.test.sh"
 printf 'bash "arg \\\nwt-lifecycle.sh"\n' > "$T/drv/code-span-multiline.test.sh"
+# ⛔ A COMMAND SUBSTITUTION INSIDE AN ASSIGNMENT IS EXECUTED (#4476 fresh review, P1 — MEASURED). Both
+# predicates must flag it; treating the span as data made D1 return "not a driver" (post-fix 1 / pre-fix
+# 0 on this exact fixture).
+printf 'OUT="$(\n  wt_provision "$HERE/../repo" --plan\n)"\n' > "$T/drv/data-assign-cmdsub.test.sh"
+printf 'OUT="`\nwt_provision "$HERE/../repo"\n`"\n' > "$T/drv/data-assign-backtick.test.sh"
 if [ -z "$(provision_neutralisation_offenders "$T/drv/data-assign.test.sh")" ]; then
   ok "J) …a NAME LIST in a multi-line quoted ASSIGNMENT is DATA, not an executed seam (#4476: test-setup-no-nesting.sh:708)"
 else
   bad "J) a multi-line quoted name list was read as an executed seam — D1 is still text-matching DATA, and that false positive reds bash-suites on main for every PR (#4476)"
 fi
+case "$(provision_neutralisation_offenders "$T/drv/data-assign-real.test.sh")" in
+  ?*) ok "J) POSITIVE CONTROL: the data span ENDS at its closing quote — a D1-only driver AFTER the list is still flagged" ;;
+  *) bad "J) POSITIVE CONTROL FAILED: the data-span skip swallowed the rest of the file and hid a real D1-only driver — the #4476 fix opened a false NEGATIVE" ;;
+esac
 case "$(provision_neutralisation_offenders "$T/drv/code-span-multiline.test.sh")" in
   ?*) ok "J) POSITIVE CONTROL: an unterminated CODE span (bash \"arg …) is NOT treated as data — a seam on its continuation line is still flagged" ;;
   *) bad "J) POSITIVE CONTROL FAILED: a code span open at end-of-line was treated as data and hid a real driver — the data-span rule must enter ONLY on an assignment RHS" ;;
 esac
+for _fx in data-assign-cmdsub data-assign-backtick; do
+  case "$(provision_neutralisation_offenders "$T/drv/$_fx.test.sh")" in
+    ?*) ok "J) POSITIVE CONTROL: a COMMAND SUBSTITUTION inside a multi-line assignment ('$_fx') IS a driver — its interior runs at assignment time" ;;
+    *) bad "J) POSITIVE CONTROL FAILED: a command substitution inside an assignment was swallowed as data ('$_fx') — the data-span rule made BOTH predicates blind to a real driver (fail-open)" ;;
+  esac
+done
 # ── #3955 review Findings 2-3: the SEAM-REFERENCE shapes that were INVISIBLE. An unseen driver is
 # never required to neutralise the admission, so each of these made arm J fail OPEN for the suite that
 # uses it. Every one of them is a real bash execution of the seam; the pre-fix predicates skipped all
