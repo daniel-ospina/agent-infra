@@ -773,10 +773,34 @@ grep -q 'CANDIDATE-PASS-FAILED' "$_sutlog" || bad "a failed search must be said 
 # …and the SHIPPED search really exits non-zero when it cannot read the queue (it used to print
 # SEARCH-FAILED and `sys.exit(0)`, which no caller could distinguish from a healthy empty queue).
 _pydir=$(mktemp -d); _badbin=$(mktemp -d); _pysrc="$_pydir/search.py"
-_pl=$(grep -n "<<'PY'" "$SUT" | head -1 | cut -d: -f1)
-_pe=$(grep -n '^PY$' "$SUT" | head -1 | cut -d: -f1)
+# ⛔ THE EXTRACTION MUST NAME THE SAME OPENER THE REDIRECT ARM ABOVE PINS, AND PROVE IT FOUND IT
+# (agent-infra#4497 review, P2). It shipped as `grep -n "<<'PY'" … | head -1` / `grep -n '^PY$' … | head -1`,
+# which disagrees with that arm about what a valid opener IS and degrades SILENTLY instead of failing:
+# measured on a SUT whose opener is `<<"PY"`, `_pl` is EMPTY, `$(( _pl+1 ))` collapses to `1`, and the
+# `sed` range becomes the whole 2,202-line bash script — 181,953 bytes whose first line is `#!/bin/bash`.
+# The `[ -s "$_pysrc" ]` guard PASSED, because the wrong block is non-empty. Measured with an earlier
+# `<<'PY'` block prepended: `_pl=2`, `_pe=4`, and a 1-line unrelated snippet was extracted as "the shipped
+# candidate search", the guard passing again. So two pins in this file disagreed, and the weaker one was
+# the one that DECIDED what to execute — the class this suite exists to catch, inside the suite.
+#
+# Now: exactly ONE line matching the redirect arm's own opener shape, its terminator taken from AFTER it
+# (never `head -1` over the whole file), and two identity assertions that make "extracted the whole
+# script" and "extracted somebody else's block" impossible to pass silently — the failure is named where
+# it happens instead of surfacing as ~40 unrelated search-semantics FAILs.
+_pl=$(grep -n '^[[:space:]]*python3 - "\$repo" "\$RED_CAP"[^<]*<<.PY. ' "$SUT" | cut -d: -f1)
+_pl_n=$(printf '%s\n' "$_pl" | grep -c .)
+[ "$_pl_n" = 1 ] \
+  || bad "the SUT must carry EXACTLY ONE candidate-search heredoc opener in the shape the redirect arm pins (… \"\$repo\" \"\$RED_CAP\"[^<]*<<.PY. …) — found $_pl_n at line(s) '$(printf '%s' "$_pl" | tr '\n' ' ')'. With zero the arms below would execute SOMETHING ELSE as the shipped search; with two the extraction cannot say which one is it."
+_pe=$(awk -v s="$_pl" 'NR>s && /^PY$/{print NR; exit}' "$SUT")
+[ -n "$_pe" ] || bad "the candidate-search heredoc opened at line $_pl has no ^PY$ terminator after it — the extraction would run off the end of the file"
 sed -n "$((_pl+1)),$((_pe-1))p" "$SUT" > "$_pysrc"
-[ -s "$_pysrc" ] || bad "could not extract the shipped candidate search from $SUT"
+[ -s "$_pysrc" ] || bad "could not extract the shipped candidate search from $SUT (opener line $_pl, terminator line ${_pe:-<none>}) — the lines between them are empty"
+# ⛔ NON-EMPTY IS NOT "THE RIGHT BLOCK". These two assertions are what the `-s` guard was standing in for.
+case "$(head -1 "$_pysrc")" in
+  '#!'*) bad "the extracted block at $SUT:$_pl begins with a SHEBANG ($(head -1 "$_pysrc")) — this is not the candidate-search PYTHON block, it is a shell fragment (the whole-script extraction the old `head -1` grep produced); the arms below would execute the wrong thing as the shipped search" ;;
+esac
+grep -q 'SEARCH-FAILED' "$_pysrc" \
+  || bad "the extracted block at $SUT:$_pl carries no SEARCH-FAILED text, so it is not the shipped candidate search — and the two arms below assert exactly that string, so they would pass or fail for a reason unrelated to the code they name"
 printf '#!/bin/bash\necho "HTTP 403: rate limited" >&2\nexit 1\n' > "$_badbin/gh"; chmod +x "$_badbin/gh"
 PATH="$_badbin:$PATH" python3 "$_pysrc" daniel-ospina/tortoise 2 2>"$_pydir/err"; _pyrc=$?
 [ "$_pyrc" -ne 0 ] || bad "the candidate search must EXIT NON-ZERO when gh failed — exit 0 is what made a failed source log as candidates=0"
