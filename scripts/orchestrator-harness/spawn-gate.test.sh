@@ -134,7 +134,18 @@ GATE="$HERE/spawn-gate.sh"
 #                   `prefixonly`'s branches disjoint — see the ⛔ at `prefixonly` and the foreign net.
 # STATED LIMIT (and it is now TRUE, which it was not before): a family token with NO assignment
 # operator and no assignment builtin writing it is a READ, not a declaration (`exit "$AGENT_X_REFUSED"`,
-# `${X}`, `${X[0]}`, `[ "$X" = 83 ]`), and is not reported — the scan is about declarations. That
+# `${X}`, `${X[0]}`, `[ "$X" = 83 ]`), and is not reported — the scan is about declarations.
+# ⛔ EXCEPT WHEN THE PREFIX IS UNREADABLE — declared here because it is an OVER-BLOCK, not a rule
+# (fresh-context review of `9a6492e8`, P3). A READ is still reported, as `unparseable`, when an `=`
+# earlier on the same logical line means `prefixonly` cannot classify the prefix AND the text after the
+# name reads as a 70..89 code: `rc=0; [ $MY_GATE = 81 ]` → `unparseable MY_GATE`, and so do
+# `printf '%s=%d' MY_GATE 81` and `x=1 # MY_GATE=81`. Seven such shapes are MEASURED and NONE exists
+# on the shipped tree (97 rows, byte-identical to `main`), so this is latent, not live — but it is
+# unsanctionable by design (`unparseable` has no hatch), so one ordinary comparison line of that shape
+# would redden every PR in the repo. Stated rather than "fixed": closing it needs a model of how bash
+# separates an assignment from a comparison, and four attempts at exactly that model are recorded below
+# the predicate as this file's fifth-round lesson. The GLUED introducer test `residual()` already owns
+# closes six of the seven and is left to a change that can measure it, not to a comment that assumes it. That
 # sentence used to be false as written: `printf -v AGENT_X_REFUSED %d 83` IS a declaration with no
 # operator, and it read GREEN with 0 rows. A COMMENT line is documentation, not a declaration, so a
 # commented-out declaration is not claimed (the required-declarer rule is what catches a helper that
@@ -241,13 +252,19 @@ function prefixonly(q,   t) {
   # prefixes, 24 inputs that read `foreign <NAME> 81` (RED) at `main` read **nothing** here — e.g.
   # `FOO=a"b MY_CODE=81` → `old: foreign MY_CODE 81` / `new: (no row)`. The real tree is unaffected
   # (byte-identical 97 rows, measured), but the claim "it cannot manufacture a false green" was FALSE.
-  # So the caller now REFUSES what this predicate can no longer read: a prefix carrying an assignment
-  # whose value contains a quote, when the predicate fails, is an `unparseable` row (RED, named
-  # file:line). That is the same trade this file already records twice ("refuse a documented
+  # So the caller REFUSES what this predicate can no longer read — but NOT by looking for a quote
+  # (that was a recogniser, and it was deleted: see the ⛔ below the function). The shipped guard reads
+  # TWO FACTS that need no grammar of the value: the prefix carries an `=` at all, and the text after
+  # the name reads as a 70..89 code. That is the shape `main` rowed as `foreign`, so refusing it is
+  # restoring the row, not inventing one: `FOO=a"b MY_CODE=81`, `echo hi; FOO=a"b MY_CODE=81` and
+  # `FOO="a b" BAR="c"d MY_CODE=81` are all `unparseable MY_CODE` (RED, named file:line), while
+  # `printf '%s=%d' MY_GATE 81` — no quote anywhere — is refused too, which is the over-block the
+  # header's STATED LIMIT now declares. Same trade this file records twice ("refuse a documented
   # declaration rather than risk silently claiming nothing"; "a false RED is cheaper than a missed
-  # duplicate") — the over-block is visible, the skip was not.
-  # Pinned by the arms `(prefix-long-list)`, `(prefix-long-list/termination)` and
-  # `(prefix-mixed-quote)` below, which bound the cost, the verdict and the fail-closed direction.
+  # duplicate"): the over-block is visible, the skip was not.
+  # Pinned by the arms `(prefix-long-list)` (verdict AND bound, one row) and `(prefix-mixed-quote)`
+  # × 5 shapes below. There is no `(prefix-long-list/termination)` arm — it was folded into
+  # `(prefix-long-list)`, because the verdict half alone cannot be reddened by any mutant.
   return (t ~ /(^|[;&|({})])[ \t"']*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|([^ \t\\"']|\\[ \t])*)[ \t]+)+$/)
 }
 # ⛔ A PREFIX THIS PREDICATE CANNOT READ IS NOT NOTHING — AND FOUR ROUNDS TAUGHT THE SAME LESSON ABOUT
