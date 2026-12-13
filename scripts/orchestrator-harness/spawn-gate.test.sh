@@ -3412,10 +3412,19 @@ ck "(decl/not-builtin) the same text after \`echo\` is SILENT — the multi-oper
 # correct verdict here — a `k1="${V1:-0}"` prefix list declares no code, so a reader that misclassified
 # it as a DECLARATION would emit `unparseable` rows and redden. The bound is deliberately loose
 # (20 s against a sub-second scan): it is a catastrophe detector, not a stopwatch.
+# ⛔ AND THE TOKEN COUNT IS THE DISCRIMINATOR, NOT THE BOUND (review of fa3440de, MEASURED). The bound
+# only catches a regression if the SHAPE crosses it under the regression. At the original 15 tokens this
+# arm cost the overlapping predicate **37 ms** — 540× under its own 20 s bound — so the revert this
+# guard exists to catch left BOTH assertions GREEN (the verdict cannot vary either: NOMATCH before and
+# after), which is agent-infra#3442's dead-weight row. The cost is exponential in the token count, so the
+# shape is what buys the margin: measured on this box (mawk 1.3.4), 20 tokens = 0.49 s, 24 = 7.5 s,
+# 26 = 30 s, 28 = **125 s** — against a FIXED-predicate cost of ~6 ms at every length. 26 assignments
+# (28 tokens, the house-style `cycle_record_write` shape) puts the mutant 6× ABOVE the bound while the
+# fix stays ~4000× BELOW it, so the row can only stay green when the predicate really is linear.
 _codemut_dir="$(_codemut prefix-long-list)"
 {
   printf '\ncycle_record_write "$O" \\\n'
-  for _pl in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
+  for _pl in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26; do
     printf '  key%s="${VAL%s:-0}" \\\n' "$_pl" "$_pl"
   done
   printf '  stage="${STAGE_NAME:-NOT-MEASURED}" \\\n'
@@ -3426,9 +3435,9 @@ codes_verdict "$_codemut_dir"
 _pl_t1="$(date +%s)"
 _pl_secs=$(( _pl_t1 - _pl_t0 ))
 [ "$CODE_RC" -eq 0 ]; rc=$?
-ck "(prefix-long-list) a 14-token \`NAME=\"value\"\` prefix list across continuations classifies as NO declaration (GREEN, so the raw-run branch is not eating the quoted ones) (rc=$CODE_RC; $CODE_MSG)" $rc
+ck "(prefix-long-list) a 28-token \`NAME=\"value\"\` prefix list across continuations classifies as NO declaration (GREEN, so the raw-run branch is not eating the quoted ones) (rc=$CODE_RC; $CODE_MSG)" $rc
 [ "$_pl_secs" -lt 20 ]; rc=$?
-ck "(prefix-long-list/termination) …and the scan is BOUNDED: ${_pl_secs}s, not the 3.6 s/line exponential the overlapping branches cost (a shard-bound kill is a red on every PR carrying this file)" $rc
+ck "(prefix-long-list/termination) …and the scan is BOUNDED: ${_pl_secs}s, not the 125 s exponential the overlapping branches cost at this length (a shard-bound kill is a red on every PR carrying this file)" $rc
 
 # (e) FINDING 1, the root case: a population the scan CANNOT READ. ⛔ This is NOT the `claims=0`
 # branch: with an empty directory the glob does not expand, awk cannot open the literal `*.sh`, and
