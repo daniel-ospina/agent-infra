@@ -1060,7 +1060,8 @@ if [ "$SUB" = "launch" ]; then
   _j s:dispatch_id "$DISPATCH_ID" s:name "$NAME" s:worktree "$WORKTREE" s:brief "$BRIEF_PATH" \
      s:backstop_s "${BACKSTOP_S:-}" s:kind "$KIND" s:provider "${PI_LANE_PROVIDER:-}" \
      s:model "${PI_LANE_MODEL:-}" s:settle_s "$SETTLE_S" s:o "$O" s:o_work "$O_WORK" \
-     s:harness "${_RECV_HARNESS:-}" s:unit "$_USVC" s:session "$_TSESS" > "$MANIFEST_OUT.new" 2>/dev/null \
+     s:harness "${_RECV_HARNESS:-}" s:unit "$_USVC" s:session "$_TSESS" \
+     s:cell_home "${CELL_HOME:-}" s:env_file "${ENV_FILE:-}" > "$MANIFEST_OUT.new" 2>/dev/null \
      || { _emit s:outcome "cannot-verify" s:detail "could not serialise the manifest"; exit 78; }
   if [ -L "$MANIFEST_OUT" ]; then
     _emit s:outcome "cannot-verify" s:detail "the manifest path is a symlink"; exit 78
@@ -1150,7 +1151,7 @@ try:
 except Exception:
     d = {}
 for k in ("dispatch_id", "name", "worktree", "brief", "backstop_s", "kind", "provider", "model",
-          "settle_s", "o", "o_work", "harness", "unit", "session"):
+          "settle_s", "o", "o_work", "harness", "unit", "session", "cell_home", "env_file"):
     v = d.get(k)
     sys.stdout.buffer.write(("" if v is None else str(v)).encode() + b"\0")
 PY
@@ -1169,6 +1170,8 @@ PY
   IFS= read -r -d '' M_HARNESS <&4 || true
   IFS= read -r -d '' M_UNIT <&4 || true
   IFS= read -r -d '' M_SESSION <&4 || true
+  IFS= read -r -d '' M_CELL <&4 || true
+  IFS= read -r -d '' M_ENVFILE <&4 || true
   exec 4<&-
 
   # The manifest is the ONLY authority for this run: a `_run` whose id disagrees with the caller is a
@@ -1185,6 +1188,15 @@ PY
   if [ -n "$M_O" ]; then O="$M_O"; fi
   if [ -n "$M_OW" ]; then O_WORK="$M_OW"; fi
   if [ -n "$M_HARNESS" ]; then _RECV_HARNESS="$M_HARNESS"; fi
+  # ⛔ THE CELL HOME AND THE CREDENTIALS PATH ARE THE MANIFEST'S TOO, for the same reason as `O`: this
+  # process was spawned DETACHED, so its `HOME`/`CELL_HOME` are the tmux server's or the systemd user
+  # manager's — a stale or foreign value that the box's own `$HOME/keys.env` may or may not match. When
+  # `_run` re-derived them, the credential snippet was sourced only on a box that HAPPENED to carry a
+  # `keys.env` under that inherited `HOME`: on a GitHub-hosted runner (`HOME=/home/runner`) it silently
+  # did not run, so the lane started WITHOUT the file's environment, and `cell-dispatch-recv.test.sh`'s
+  # T4b reded every PR while passing on every self-hosted cell (#4295). An empty field is an older
+  # `launch` — fall back to the previous derivation rather than refusing the dispatch.
+  if [ -n "$M_CELL" ] && [ -d "$M_CELL" ]; then CELL_HOME="$M_CELL"; HOME="$M_CELL"; export CELL_HOME HOME; fi
   export O O_WORK
   _RECV_WORK="$O_WORK"
   DSTATE="$(_dstate)"
@@ -1235,7 +1247,12 @@ PY
   _S_HOME="${HOME:-}"; _S_CELL="${CELL_HOME:-}"; _S_O="${O:-}"; _S_OW="${O_WORK:-}"
   _S_OR="${OR:-}"; _S_PROV="${PI_LANE_PROVIDER:-}"; _S_MODEL="${PI_LANE_MODEL:-}"
   _S_AIP="${AGENT_INFRA_PATH:-}"; _S_REG="${LANE_REGISTRY_REPO:-}"
-  ENV_FILE="${ENV_FILE:-$HOME/keys.env}"
+  # ⛔ THE MIDDLE TERM IS GONE ON PURPOSE: `ENV_FILE` was UNSET by the scrub above, so re-reading it here
+  # would only ever re-read the foreign value the scrub just dropped. The caller's choice does not need
+  # the environment — `launch` recorded the file it actually resolved in the manifest (`M_ENVFILE`).
+  # An older manifest has no such field, and then `$HOME/keys.env` (HOME now restored from the manifest's
+  # cell home, or inherited when there was none) is the previous derivation.
+  ENV_FILE="${M_ENVFILE:-$HOME/keys.env}"
   # 2. SOURCE AT TOP LEVEL — `declare -x` from the file must survive, which it cannot inside a function.
   if [ -f "$ENV_FILE" ] && [ -f "${_RECV_HARNESS:-}/lane-env.sh" ]; then
     # shellcheck source=/dev/null

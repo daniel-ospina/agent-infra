@@ -325,6 +325,15 @@ ENVNAME=""
 # variable here would have been silently OVERRIDDEN and the suite would still have run against the box.
 # The pinned glob points at a directory this suite CREATES (below), so the class's "an explicit glob
 # list that matched nothing is a refusal, not a measured zero" rule cannot turn every case into exit 3.
+# ⛔ AND THE DOCKER CLASS IS PINNED THE SAME WAY, FOR THE SAME (MEASURED) REASON (#4165). `docker` is
+# in the DEFAULT `--only` list, several cases here run the default list with `--apply`, and this suite
+# runs on CELLS THAT HAVE A LIVE DAEMON — so an unpinned run of the docker class reaped the real box's
+# aged images and BuildKit cache on every one of those cases. It is the identical defect the
+# `runner-cache` pin above records (#4169 review, P1), one owner later: "a test suite that can delete
+# outside its fixture is not a test suite". The pin is `REAP_DOCKER_BIN` → a path that does not exist,
+# which makes the REAL owner answer `census=absent` (a measured, hermetic zero) and reaches no daemon;
+# `REAP_DOCKER_ROOT_DIR` is pinned too, so the stopped-daemon arm can never stat the box's own
+# /var/lib/docker. T69 overrides both with a FIXTURE client when it needs real docker behaviour.
 # ⚠️ THIS BLOCK SITS ABOVE THE ASSIGNMENT CHAIN ON PURPOSE — see the RULE 7 note: a comment line put
 # INSIDE a `\`-continued list ends the command word, and the pass then silently runs against the REAL
 # $HOME. It cost 79 unrelated red assertions the first time this file learned it (and it happened
@@ -346,9 +355,13 @@ run_reaper() { # run_reaper <args...>
     REAP_WT_MIN_AGE_MINUTES="${REAP_WT_MIN_AGE_MINUTES:-0}" \
     REAP_WT_MAIN_PROOF="${REAP_WT_MAIN_PROOF:-local}" \
     REAP_WT_TREE_TS="${REAP_WT_TREE_TS:-1}" \
+    REAP_DOCKER_BIN="${REAP_DOCKER_BIN:-$T/no-docker-binary}" \
+    REAP_DOCKER_ROOT_DIR="${REAP_DOCKER_ROOT_DIR:-$T/scratch/no-docker-root}" \
     VENV_REAPER="${VENV_REAPER:-}" \
     WORKTREE_REAPER="${WORKTREE_REAPER:-}" \
     CACHE_REAPER="${CACHE_REAPER:-}" \
+    GIT_PACK_REAPER="${GIT_PACK_REAPER:-}" \
+    REAP_GP_STATE_DIR="$T/$ENVNAME/state" \
     bash "$REAPER" "$@"
 }
 
@@ -2067,6 +2080,55 @@ ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
 assert_eq "$RC" "3" "T53 a venv delegate's out-of-vocabulary 7 is a RED pass, never a deferral"
 assert_contains "$ST" "verdict_venv=fail-closed" "T53 and the class verdict is fail-closed"
 assert_absent "$ST" "verdict_venv=deferred" "T53 only the uv class may read 7 as a deferral"
+
+# (a3c) `git-pack` IS THE THIRD CLASS WHOSE 7 IS A BENIGN DEFERRAL (#4451). Its owner exits 7 when a
+#       live git writer (or another pass's per-object-store lock) means it removed nothing in a repo
+#       that HAS work — the routine state of a busy cell — so it maps to 6 exactly as uv does. Its 3
+#       (an unreadable process census, a refused headroom gate) and its 4 (a scratch removal or a
+#       repack that FAILED) must stay red: greening those would make a 58 GB object store read as a
+#       succeeding hourly job, which is the false PASS this whole class exists to remove.
+OUT="$(GIT_PACK_REAPER="$T/t53/cache-defer.sh" run_reaper --apply --repo "$T/t53/repo-a" --only git-pack 2>&1)"; RC=$?
+ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
+assert_eq "$RC" "6" "T53 a git-pack 7 (a live git writer, or another pass's object-store lock) is a DEFERRAL (6)"
+assert_contains "$ST" "verdict_git_pack=deferred" "T53 and the class verdict says deferred, not ok and not failed"
+assert_absent "$ST" "verdict_git_pack=fail-closed" "T53 a routine deferral is never reported fail-closed"
+assert_contains "$ST" "exited 7" "T53 the detail names the DELEGATE's own code (7), never the pass's (6)"
+assert_contains "$ST" "DEFERRED: a live git writer" "T53 and the note names the REMEDY, not just the code"
+OUT="$(GIT_PACK_REAPER="$T/t53/failclosed.sh" run_reaper --apply --repo "$T/t53/repo-a" --only git-pack 2>&1)"; RC=$?
+ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
+assert_eq "$RC" "3" "T53 a git-pack 3 (unreadable census / refused headroom) is RED, never 6"
+assert_contains "$ST" "verdict_git_pack=fail-closed" "T53 and the class verdict says fail-closed"
+assert_absent "$ST" "verdict_git_pack=deferred" "T53 a fail-closed object store is never recorded as a deferral"
+OUT="$(GIT_PACK_REAPER="$T/t53/removal.sh" run_reaper --apply --repo "$T/t53/repo-a" --only git-pack 2>&1)"; RC=$?
+ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
+assert_eq "$RC" "4" "T53 git-pack's 4 (a scratch removal or a repack FAILED) stays 4 — red"
+assert_contains "$ST" "verdict_git_pack=removal-failed" "T53 and the class verdict names the failed action"
+
+# (a3d) THE REAL OWNER, WIRED END TO END (#4451). A healthy repo under both thresholds is `KEEP`: the
+#       class reports rc 0, the entry point lifts the owner's own SUMMARY into the record (rather than
+#       re-deriving a ledger it cannot see), and `census=unread` is the healthy spelling — the census
+#       is never consulted for a repo with no work, which is what keeps the class running on a busy box.
+#       ⚠ This arm uses the REAL `ps` and the REAL `du`, deliberately: the no-work path must not depend
+#       on either answering, and a concurrent `git fetch` on the host must not turn it into a deferral.
+#       ⛔ AND THE OWNER IS PINNED TO THE HEAD UNDER TEST. `find_delegate` prefers
+#       `$HOME/.pi/agent/scripts/<name>` over the copy beside the script; `run_reaper` redirects HOME so
+#       the farm cannot resolve here today, but an explicit pin is what makes the arm mean "the file in
+#       this checkout" rather than "whichever copy this host happens to have" (the rule every other arm
+#       in this suite already applies to its delegate).
+OUT="$(GIT_PACK_REAPER="$HERE/reap-git-packs.sh" run_reaper --apply --repo "$T/t53/repo-a" --only git-pack 2>&1)"; RC=$?
+ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
+assert_eq "$RC" "0" "T53 the real reap-git-packs.sh runs end to end through --only git-pack"
+assert_contains "$OUT" "SUMMARY class=git-pack" "T53 …and its SUMMARY is what the entry point reads"
+assert_contains "$ST" "verdict_git_pack=ok" "T53 a repo under both thresholds is an honest ok"
+assert_contains "$ST" "kept_git_pack=1" "T53 …with the owner's KEEP tally lifted into the record"
+assert_contains "$ST" "candidates_git_pack=0" "T53 …and a measured candidates=0 (census was ok)"
+assert_absent "$ST" "would_free_mb_git_pack=0" "T53 the dry-run MB figure is n/a, never an invented 0"
+# …and a class that looked at NOTHING is never a measured zero: no usable --repo is fail-closed.
+OUT="$(GIT_PACK_REAPER="$HERE/reap-git-packs.sh" run_reaper --apply --repo "$T/t53/not-a-repo" --only git-pack 2>&1)"; RC=$?
+ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
+assert_eq "$RC" "3" "T53 git-pack with no repo to scan is FAIL-CLOSED, never candidates=0"
+assert_contains "$ST" "note_git_pack=no repo to scan" "T53 …and the record names why"
+assert_contains "$ST" "candidates_git_pack=?" "T53 …and publishes ? rather than a confident zero"
 
 
 # (b) OVER BOUND in an APPLY pass: the class reclaimed nothing for a real condition. Before #2156
@@ -3990,6 +4052,197 @@ assert_contains "$(cat "$T/$ENVNAME/state/disk-reaper.status" 2>/dev/null)" \
     "T68 … and the RECORD carries it (note_runner_cache=), so a supervisor printing the record sees it"
 assert_contains "${OUT_ZERO}" "install_trigger_free_mb=0 shared_trigger_free_mb=0" \
     "T68 … while the class itself reports the two gates it was handed, at 0"
+
+
+# ── T69: `class=docker` reaches the ENTRY POINT — census, df attribution, verdict mapping, record ──
+# ⛔ THE CLASS IS IN THE DEFAULT LIST, SO EVERY HOURLY PASS RUNS IT. Three properties are the entry
+# point's own (the delete policy is `reap-docker.sh`'s and is mutation-tested by its own suite):
+#   (1) the `df` delta is credited ONLY when the owner says something was reclaimed — R2, because a
+#       `df` that moved while docker freed nothing belongs to another process;
+#   (2) the `census=` token is MAPPED, not passed through: `partial` → `verdict_docker=partial` (so a
+#       census the owner could not complete is not reported as a clean `ok`), `daemon-stopped` →
+#       `abstained`;
+#   (3) the class's fields are WRITTEN and PRINTABLE — the issue's own complaint was that nothing in
+#       `disk-reaper.status` mentioned docker at all, so "fine" and "not measured" read identically.
+# The client is a FIXTURE here (never the box's daemon), and the owner is the REAL `reap-docker.sh`:
+# this row is about the wiring, so stubbing the owner would assert nothing about it.
+ENVNAME=t69
+T69_BASE="$T/t69"; mkdir -p "$T69_BASE/dockroot" "$T69_BASE/gh-runner-fixture/_work" "$T69_BASE/rc/gh-runner-fixture/bin" \
+                       "$T69_BASE/rc/shared" "$T69_BASE/nowhere"
+: >"$T69_BASE/rc/gh-runner-fixture/bin/Runner.Listener"
+age_rc_install "$T69_BASE/rc/gh-runner-fixture"
+cat > "$T69_BASE/docker" <<'T69STUB'
+#!/bin/sh
+[ -n "${DK_CALLS:-}" ] && printf '%s\n' "$*" >>"$DK_CALLS"
+case "${1:-}" in
+  info) if [ -n "${DK_INFO_FAIL:-}" ]; then printf '%s\n' "$DK_INFO_FAIL" >&2; exit 1; fi
+        case "$*" in *DockerRootDir*) printf '%s\n' "${DK_DROOT:-/fixture/docker}" ;; esac
+        exit 0 ;;
+  ps)  cat "$DK_STATE/ps-a" 2>/dev/null; exit 0 ;;
+  inspect) cat "$DK_STATE/created.${4:-}" 2>/dev/null; exit 0 ;;
+  volume) case "${2:-}" in
+            ls) cat "$DK_STATE/vols" 2>/dev/null; exit 0 ;;
+            inspect) cat "$DK_STATE/vcreated.${5:-}" 2>/dev/null; exit 0 ;;
+            rm) exit "${DK_VOL_RM_RC:-0}" ;;
+            prune) printf 'Total reclaimed space: 0B\n'; exit 0 ;;
+          esac; exit 0 ;;
+  version) printf '%s\n' "${DK_SRV-29.1.3}"; exit 0 ;;
+  system)  cat "$DK_STATE/df" 2>/dev/null; exit 0 ;;
+  rm) exit "${DK_RM_RC:-0}" ;;
+  image)   printf '%s\n' "${DK_IMAGE_OUT:-Total reclaimed space: 0B}"; exit 0 ;;
+  builder) printf '%s\n' "${DK_BUILDER_OUT:-Total:	0B}"; exit 0 ;;
+esac
+exit 0
+T69STUB
+chmod +x "$T69_BASE/docker"
+cat > "$T69_BASE/ps-stub" <<'T69PS'
+#!/bin/sh
+printf '  1 /sbin/init\n'
+T69PS
+chmod +x "$T69_BASE/ps-stub"
+mkdir -p "$T69_BASE/dkstate"
+: > "$T69_BASE/dkstate/ps-a"; : > "$T69_BASE/dkstate/vols"; : > "$T69_BASE/dkstate/df"
+# run_t69 <state-name> <extra-env...> -- <args...> ; prints the pass output.
+run_t69() {
+    local st="$1"; shift
+    local -a _e=()
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do _e+=("$1"); shift; done
+    [ "${1:-}" = "--" ] && shift
+    env ${_e[@]+"${_e[@]}"} \
+    HOME="$T/home" DISK_REAPER_STATE_DIR="$T/t69/$st/state" DISK_REAPER_LOG="$T/t69/$st/state/disk-reaper.log" \
+    DISK_REAPER_RUNNER_GLOBS="$T69_BASE/gh-runner-fixture*/_work" \
+    DISK_REAPER_RUNNER_CACHE_GLOBS="$T69_BASE/rc/gh-runner-*" \
+    DISK_REAPER_RUNNER_CACHE_SHARED_GLOBS="$T69_BASE/rc/shared" \
+    DISK_REAPER_RUNNER_CACHE_MIN_MB=1 DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB=0 \
+    REAP_AW_ROOTS="$T/scratch/absent" REAP_DI_ROOTS="$T/scratch/absent" \
+    REAP_WT_MAIN_PROOF=local REAP_WT_TREE_TS=1 REAP_WT_MIN_AGE_MINUTES=0 \
+    REAP_DOCKER_BIN="$T69_BASE/docker" REAP_DOCKER_PS_BIN="$T69_BASE/ps-stub" \
+    REAP_DOCKER_ROOT_DIR="$T69_BASE/dockroot" REAP_DOCKER_NOW_EPOCH="${T69_NOW:-}" \
+    DK_STATE="$T69_BASE/dkstate" DK_CALLS="$T69_BASE/dkstate/calls" \
+    DK_DROOT="$T69_BASE/dockroot" \
+    bash "$REAPER" "$@" 2>&1
+}
+T69_NOW="1797087105"   # a fixed clock so an ANCIENT fixture is unambiguously aged
+export T69_NOW
+
+# (1) A DRY RUN with a real candidate: the count is published, the verdict is `over-bound`, rc 5.
+printf 'c1\tbuildx_buildkit_builder-old0000000\n' > "$T69_BASE/dkstate/ps-a"
+printf '2020-01-01T00:00:00.123456789Z\n' > "$T69_BASE/dkstate/created.c1"
+T69_OUT="$(run_t69 dry -- --dry-run --only docker)"
+T69_RC=$?
+assert_contains "$T69_OUT" "class=docker rc=5 verdict=over-bound mode=dry-run candidates=1" \
+    "T69 a dry run PUBLISHES the docker candidate count and its verdict (rc=5 = the owner's own 'work present')"
+assert_eq "$T69_RC" "5" "T69 … and the pass exits 5 (the dry run's whole job is to say work is present)"
+assert_contains "$(cat "$T/t69/dry/state/disk-reaper.status" 2>/dev/null)" "candidates_docker=1" \
+    "T69 … and the RECORD carries candidates_docker=1"
+assert_contains "$(cat "$T/t69/dry/state/disk-reaper.status" 2>/dev/null)" "verdict_docker=over-bound" \
+    "T69 … and verdict_docker= — the field the issue says did not exist"
+
+# (2) APPLY with a reclaim: the owner reports a non-zero figure, so the df delta IS credited.
+T69_OUT="$(run_t69 apply DK_IMAGE_OUT='Total reclaimed space: 1.2GB' -- --apply --only docker)"
+assert_contains "$T69_OUT" "class=docker rc=0 verdict=ok mode=apply" \
+    "T69 an armed docker pass reports its own class line"
+assert_contains "$(cat "$T/t69/apply/state/disk-reaper.status" 2>/dev/null)" "reaped_docker=1" \
+    "T69 … reaped_docker= is written (the container was removed, per the owner's ledger)"
+assert_eq "$(sed -n 's/^verdict_docker=//p' "$T/t69/apply/state/disk-reaper.status" 2>/dev/null)" "ok" \
+    "T69 … and verdict_docker=ok"
+
+# (3) R2 — NOTHING RECLAIMED means the df delta is NOT ours. A `df` stub that moves is the ONLY way to
+#     tell "credited" from "not credited" on a fixture that reclaims no bytes.
+mkdir -p "$T69_BASE/dfstub"
+cat > "$T69_BASE/dfstub/df" <<'T69DF'
+#!/bin/sh
+c="${0}.calls"; n=$(cat "$c" 2>/dev/null || printf 0); n=$((n + 1)); printf '%s' "$n" >"$c"
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf 'fixture 999999999 0 %s 0%% /\n' "$(( 50000000 + n * 4096 ))"
+T69DF
+chmod +x "$T69_BASE/dfstub/df"
+rm -f "$T69_BASE/dfstub/df.calls"
+# The container list is emptied so the owner reclaims nothing at all.
+: > "$T69_BASE/dkstate/ps-a"
+T69_OUT="$(run_t69 nothing DF_BIN="$T69_BASE/dfstub/df" -- --apply --only docker)"
+assert_contains "$(cat "$T/t69/nothing/state/disk-reaper.status" 2>/dev/null)" "reaped_docker=0" \
+    "T69 a pass that removed nothing records reaped_docker=0"
+# ⛔ THE NUMBER IS NOT ASSERTED: it is `df` calls × the stub's step, and how many calls a pass makes is
+# not this row's subject. What is asserted is the SENTENCE that names the delta as another process's.
+assert_contains "$(cat "$T/t69/nothing/state/disk-reaper.status" 2>/dev/null)" \
+    "df change belongs to another process (not attributed)" \
+    "T69 R2 … and the df movement is NAMED as another process's, never credited to this class"
+assert_contains "$(cat "$T/t69/nothing/state/disk-reaper.status" 2>/dev/null)" "freed_mb_docker=0" \
+    "T69 R2 … so the df delta is NOT reported as this class's reclaim"
+
+# (4) THE CENSUS IS MAPPED: a sentinel creation time makes the owner's census `partial`, and the class
+#     verdict follows it — a census nobody could complete is never a clean `ok`.
+printf 'c1\tbuildx_buildkit_builder-zero00000\n' > "$T69_BASE/dkstate/ps-a"
+printf '0001-01-01T00:00:00Z\n' > "$T69_BASE/dkstate/created.c1"
+T69_OUT="$(run_t69 partial -- --apply --only docker)"
+assert_contains "$(cat "$T/t69/partial/state/disk-reaper.status" 2>/dev/null)" "verdict_docker=partial" \
+    "T69 a census the owner could not complete is recorded as verdict_docker=partial, never ok"
+assert_contains "$(cat "$T/t69/partial/state/disk-reaper.status" 2>/dev/null)" "unmeasurable_docker=1" \
+    "T69 … with the unmeasurable tally beside it"
+
+# (5) A STOPPED DAEMON WITH ITS DATA ROOT ON DISK IS FAIL-CLOSED (#2605/#2606, one layer down): the
+#     bytes are there and unmeasured, which must not read as "nothing to reclaim".
+T69_OUT="$(run_t69 stopped DK_INFO_FAIL='Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' -- --apply --only docker)"
+T69_RC=$?
+assert_eq "$T69_RC" "3" "T69 a stopped daemon whose data root EXISTS reddens the pass (rc=3)"
+assert_contains "$(cat "$T/t69/stopped/state/disk-reaper.status" 2>/dev/null)" "verdict_docker=fail-closed" \
+    "T69 … and the class verdict says fail-closed, not abstained"
+
+# (6) AND THE PRINTER KNOWS THE FIELDS — a field the reader does not print does not exist.
+DISK_REAPER_STATE_DIR="$T/t69/apply/state" bash "$REAPER" --print-status >"$T/t69/print.out" 2>&1
+for _f in verdict_docker candidates_docker reaped_docker unmeasurable_docker note_docker freed_mb_docker; do
+    assert_contains "$(cat "$T/t69/print.out")" "$_f=" "T69 --print-status renders $_f (written every pass, so it must be printable)"
+done
+
+# ── T70: broken box-cache-guard retired cleanly in $UNIT_DIR, DRY_RUN-safe, bash -c preserved ────
+T70_REPO="$(mk_repo t70repo)"
+T70_DIR="$T/t70"; mkdir -p "$T70_DIR/units" "$T70_DIR/home"
+run_t70() {
+    local calls="$1"; shift
+    HOME="$T70_DIR/home" ELDATO_PLATFORM=Linux DISK_REAPER="$REAPER" DISK_REAPER_REPOS="$T70_REPO" \
+    DISK_REAPER_STATE_DIR="$T70_DIR/home/.pi/agent/state" \
+    TEMPLATES_DIR="$HERE/../templates/systemd" \
+    SYSTEMD_UNIT_DIR="$T70_DIR/units" SYSTEMCTL="$T/t8/bin/systemctl" SYSTEMCTL_CALLS="$calls" \
+    bash "$INST" "$@" 2>&1
+}
+cat >"$T70_DIR/units/box-cache-guard.service" <<'BCG1'
+[Unit]
+Description=broken box-cache-guard
+[Service]
+ExecStart=/usr/bin/env bash /nonexistent/t70-box-cache-guard.sh
+BCG1
+: >"$T70_DIR/calls-dry.log"
+T70_OUT="$(run_t70 "$T70_DIR/calls-dry.log" --install --dry-run)"; T70_RC=$?
+assert_eq "$T70_RC" "0" "T70 --install --dry-run succeeds when broken box-cache-guard exists (rc=$T70_RC)"
+assert_contains "$T70_OUT" "would disable broken extra unit box-cache-guard" \
+    "T70 dry-run previews disabling broken box-cache-guard in UNIT_DIR"
+assert_eq "$(wc -l <"$T70_DIR/calls-dry.log" | tr -d ' ')" "0" \
+    "T70 dry-run makes ZERO systemctl calls while inspecting box-cache-guard"
+
+: >"$T70_DIR/calls-apply.log"
+T70_OUT="$(run_t70 "$T70_DIR/calls-apply.log" --install)"; T70_RC=$?
+assert_eq "$T70_RC" "0" "T70 --install succeeds and retires broken box-cache-guard (rc=$T70_RC)"
+assert_contains "$T70_OUT" "retired: disabled broken extra unit box-cache-guard" \
+    "T70 --install reports retiring broken box-cache-guard"
+assert_contains "$(cat "$T70_DIR/calls-apply.log")" "disable --now box-cache-guard.timer box-cache-guard.service" \
+    "T70 --install calls systemctl disable --now box-cache-guard.timer box-cache-guard.service"
+
+# Inline `bash -c '...'` is NOT a script filename and must never be mistaken for a missing file.
+cat >"$T70_DIR/units/box-cache-guard.service" <<'BCG2'
+[Unit]
+Description=inline command box-cache-guard
+[Service]
+ExecStart=/bin/bash -c 'echo ok'
+BCG2
+: >"$T70_DIR/calls-inline.log"
+T70_OUT="$(run_t70 "$T70_DIR/calls-inline.log" --install)"; T70_RC=$?
+assert_eq "$T70_RC" "0" "T70 --install succeeds when box-cache-guard uses bash -c (rc=$T70_RC)"
+if grep -qF "box-cache-guard" "$T70_DIR/calls-inline.log"; then
+    bad "T70 a healthy 'bash -c' box-cache-guard must NOT be disabled"
+else
+    ok "T70 a healthy 'bash -c' box-cache-guard is NOT mistaken for a missing file path"
+fi
 
 echo
 echo "──────────────────────────────────────────────────────────────────────"
