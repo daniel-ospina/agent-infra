@@ -439,7 +439,7 @@ fi
 # this code holds, so the cause states exactly that: the value, its documented meaning, and that no
 # reading clears it. Where to change it is a LIST of candidates at the log site, not an assertion.
 if [ -z "$_lane_load_why" ] && [ "$_lane_load_want" -eq 0 ]; then
-  _lane_load_why="MAX_LOAD resolved to 0 — spawn nothing"
+  _lane_load_why="MAX_LOAD resolved to 0"
 fi
 # ⛔ READONLY IS DETECTED, NOT ASSUMED (T2, measured). Only a REQUIRED change is refused: a readonly
 # ceiling that already equals the value this lane must run at needs no assignment, and assigning anyway
