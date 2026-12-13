@@ -308,18 +308,31 @@ batch_guard_call=$(sed -n 's/^[[:space:]]*rail_already_running \(.*\); _brail_rc
 # ⛔ THE ANCHOR IS THE REDIRECT, NOT THE ARGUMENT LIST. It pinned `"$repo" "$RED_CAP"` as a literal
 # prefix, so #4419 adding a third positional (`"$_rg_mode"`) made this sed match NOTHING and the arm
 # fail on a tree whose redirect was INTACT — a false red on main that reddened bash-suites for every
-# PR, i.e. exactly the class this file's own preamble says a test must never be (#2741). The ARGUMENTS
-# are pinned where they can be checked for real: the heredoc is EXTRACTED and DRIVEN below, and it
-# reads them by sys.argv index, so a changed or reordered positional reddens there by behaviour.
-# WHAT THIS STILL DELIBERATELY PINS: the exact redirect suffix on the shipped search call — dropping
+# PR, i.e. exactly the class this file's own preamble says a test must never be (#2741).
+# WHAT THIS DELIBERATELY PINS: the exact redirect suffix on the shipped search call — dropping
 # `2>> "$LOG"` restores the defect (stderr to launchd's StandardErrorPath) and reddens here.
-# WHAT IT DOES NOT SEE (declared, not discovered): a spurious EXTRA argument that the heredoc ignores,
-# and a second `python3 … <<'PY'` call — the latter makes this capture multi-line and therefore fails
+# WHAT IT DOES NOT SEE (declared, not discovered): anything about the ARGUMENTS — that is the arm below
+# — and a second `python3 … <<'PY'` call: the latter makes the capture multi-line and therefore fails
 # the comparison, so it is refused rather than silently satisfied.
 search_redirect=$(sed -n 's/^[[:space:]]*python3 - .*<<.PY. \(.*\)$/\1/p' "$SUT")
 case "$search_redirect" in
   '2>> "$LOG" > "$_cand"') ;;
   *) bad "the candidate search's stderr must go to \$LOG, not to the script's inherited stderr (got '$search_redirect') — unredirected it lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect" ;;
+esac
+# ⛔ AND THE FIRST TWO POSITIONALS ARE PINNED HERE, BECAUSE THE ARMS BELOW DO NOT PIN THEM (measured: the
+# reorder below left the whole suite GREEN at the head this arm was added at). The redirect arm above is
+# deliberately argument-blind, and the driven heredoc arms further down invoke the EXTRACTED heredoc with
+# their own argument list — so they pin what the heredoc DOES with argv, never how the shipped CALL passes
+# it. A swap is not cosmetic: the heredoc reads `repo=sys.argv[1]`, so `python3 - "$RED_CAP" "$repo"` makes
+# it search a repo literally named `12`, `gh` refuses, the heredoc exits 2, and `report_search` refuses the
+# pass for EVERY repo — a dead actuator.
+# WHAT THIS PIN MUST NOT DO: redden when a positional is ADDED. That is #4419's shape, and it is the false
+# red this change exists to remove — so only the first TWO are compared and anything after them is allowed.
+# WHAT IT DOES NOT SEE (declared): a reorder between the third positional and one of these two.
+search_args=$(sed -n 's/^[[:space:]]*python3 - \(.*\) <<.PY. .*$/\1/p' "$SUT")
+case "$search_args" in
+  '"$repo" "$RED_CAP"'|'"$repo" "$RED_CAP" '*) ;;
+  *) bad "the candidate search's first two positionals must be \"\$repo\" then \"\$RED_CAP\" (got '$search_args') — the heredoc reads them by sys.argv index, so a reorder makes it search a repo named by the cap value, gh refuses, and the pass is refused for every repo (measured: swapping them left this suite GREEN before this arm existed). ADDING a positional after these two is allowed and is what #4419 did" ;;
 esac
 # ⛔ THE STARTUP LINE MUST NAME THE POPULATION IT RESOLVED (P2, text — and declared as text, for the same
 # reason as the two lines above: reaching this line means running the actuator into its `while :` pass
