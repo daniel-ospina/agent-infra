@@ -2600,6 +2600,29 @@ grep -q 'NEVER clear it' "$RO/logs/lane-9997.log"; rccu=$?
 grep -q 'spawn nothing' "$RO/logs/lane-9997.log"; rccs=$?
 { [ "$lrcu" -eq 75 ] && [ ! -s "$PI_LOG" ] && [ "$rccu" -eq 0 ] && [ "$rccs" -eq 0 ]; }; rc=$?
 ck "an UNSTATED ceiling still comes FROM the box file (file MAX_LOAD=0, caller none, rc=$lrcu, cause-named=$rccu, cause-says-spawn-nothing=$rccs) — asserted on the cause's MEANING, not just its shared suffix, so a cause that blames the wrong input cannot satisfy this arm" $rc
+echo "PROBE-B-LOG:"; grep -n 'load-gate' "$RO/logs/lane-9997.log" || echo "PROBE-B-LOG: (none)"
+# PROBE 1: file ABSENT on the box + inherited 0 (lane-env.sh:94-97 treats this as legitimate)
+echo "PROBE1 ENV_FILE=$RIG/absent-keys-env exists=$([ -e "$RIG/absent-keys-env" ] && echo yes || echo no)"
+: > "$PI_LOG"; : > "$RO/logs/lane-9992.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/absent-keys-env" MAX_LOAD=0 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    bash "$HERE/lane.sh" --key-gate-off 9992 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcz=$?
+echo "PROBE1 rc=$lrcz"; grep -nE 'load-gate|env: no readable' "$RO/logs/lane-9992.log" || echo "PROBE1: (none)"
+# PROBE 2: file READABLE with NO MAX_LOAD line + inherited 0 (the round-2 path)
+printf 'export SOME_OTHER_CREDENTIAL=x\n' > "$RIG/keys-env-noMAXLOAD"
+: > "$PI_LOG"; : > "$RO/logs/lane-9991.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-noMAXLOAD" MAX_LOAD=0 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    bash "$HERE/lane.sh" --key-gate-off 9991 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcy=$?
+echo "PROBE2 rc=$lrcy"; grep -n 'load-gate' "$RO/logs/lane-9991.log" || echo "PROBE2: (none)"
+# PROBE 3: stated 0 over a file that says 20 (the other clamp path)
+: > "$PI_LOG"; : > "$RO/logs/lane-9990.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-20" MAX_LOAD=0 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    bash "$HERE/lane.sh" --key-gate-off 9990 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcx=$?
+echo "PROBE3 rc=$lrcx"; grep -n 'load-gate' "$RO/logs/lane-9990.log" || echo "PROBE3: (none)"
+# PROBE 4: inherited unreadable file value from the CALLER, file with no MAX_LOAD line
+: > "$PI_LOG"; : > "$RO/logs/lane-9989.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-noMAXLOAD" MAX_LOAD=abc DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    bash "$HERE/lane.sh" --key-gate-off 9989 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcw=$?
+echo "PROBE4 rc=$lrcw"; grep -n 'load-gate' "$RO/logs/lane-9989.log" || echo "PROBE4: (none)"
 : > "$PI_LOG"; : > "$RO/logs/lane-9996.log"
 ( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-0" MAX_LOAD=40 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
     bash "$HERE/lane.sh" --key-gate-off 9996 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcr=$?
