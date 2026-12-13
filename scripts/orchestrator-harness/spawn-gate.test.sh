@@ -2453,15 +2453,16 @@ ck "lane.sh on a refused load exits 75, writes the prompt, and NEVER spawns (rc=
 grep -q 'load gate refused' "$RO/logs/lane-9999.log"; rc=$?
 ck "lane.sh NAMES the load gate on a load refusal" $rc
 # ── THE CEILING'S PRECEDENCE BETWEEN THE CALLER AND THE BOX FILE (agent-infra#4505) ─────────────
-# ⛔ TWO ARMS, AND THEY ARE THE ONLY PIN ON WHERE `MAX_LOAD` IS READ FROM. `lane.sh` dots the box's
+# ⛔ THREE ARMS, AND THEY ARE THE ONLY PIN ON WHERE `MAX_LOAD` IS READ FROM. `lane.sh` dots the box's
 # credentials file, whose documented job is CREDENTIALS — and this box's real `keys.env` carries
 # `export MAX_LOAD=20`, so that file was silently deciding a CAPACITY gate. Measured on `b22cda4eb`:
 # `MAX_LOAD=0 … lane.sh …` reached `outcome=done rc=0` — a lane STARTED on a box whose caller had said
-# "spawn nothing". ⛔ A FIXTURE FILE, not the host's: the arms above read the box's own `keys.env`
-# through `${ENV_FILE:-$HOME/keys.env}` (`lane-env.sh`), so on a runner without one they are VACUOUS and
-# on this box they are host-decided — the class this suite fights everywhere else. `ENV_FILE` is the
-# module's own seam (its precedence test drives it the same way).
-# ⛔ BOTH DIRECTIONS, because the repair has to hold both ways and each arm fails for its OWN defect:
+# "spawn nothing". ⛔ A FIXTURE FILE, not the host's, and the seam is why that works: this suite pins
+# `ENV_FILE=/dev/null` at `:53-54`, so the arms ABOVE source nothing at all — they are neither
+# host-decided nor vacuous, and the `#3672` history for that is recorded at `:40-52`. These arms opt back
+# into the credentials path with their own fixture through the SAME seam, which `lane-env.sh:61`
+# (`${ENV_FILE:-${HOME}/keys.env}`) resolves first — so each arm's file is the only one read.
+# ⛔ THREE DIRECTIONS, because the repair has to hold every way and each arm fails for its OWN defect:
 #   (a) the file may NOT raise a ceiling the caller STATED — file 20, caller 0 -> refuse 75;
 #   (b) an UNSTATED ceiling still comes FROM THE FILE — file 0, caller nothing -> refuse 75.
 #   (c) a caller value may TIGHTEN but never RAISE the file's ceiling — file 0, caller 40 -> refuse 75.
