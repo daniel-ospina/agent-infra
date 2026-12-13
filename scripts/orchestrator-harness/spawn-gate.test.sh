@@ -230,7 +230,7 @@ function prefixonly(q,   t) {
   # (`FOO=a"b`), which no longer matches here — that direction is FAIL-CLOSED (an unread declaration
   # is a RED here, never a silent pass), so it cannot manufacture a false green.
   # Pinned by the arm `(prefix-long-list)` below, which bounds the cost and the verdict together.
-  return (t ~ /(^|[;&|({})])[ \t"']*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|([^ \t\\"']|\\[ \t])*)[ \t]+)+$/)
+  return (t ~ /(^|[;&|({})])[ \t"']*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|([^ \t\\]|\\[ \t])*)[ \t]+)+$/)
 }
 # The value: everything up to the first character that can end it (`X=$y`, `X=83;`, `X=83 # note`,
 # `${X:-83}`), or up to the matching quote when the operand is QUOTED (`${X:-"81"}`, `X='83'`). The
