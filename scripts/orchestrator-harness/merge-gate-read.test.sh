@@ -87,7 +87,9 @@ echo "==> merge-gate-read self-test ($HERE)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/merge-gate-read.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
-COREUTILS="date tr mkdir cp rm mv ls cat dirname basename env sed grep chmod head tail awk seq sleep diff stat touch true false df sha256sum shasum wc mktemp cut"
+COREUTILS="date tr mkdir cp rm mv ls cat dirname basename env sed grep chmod head tail awk seq sleep diff stat touch true false df sha256sum shasum wc mktemp cut vm_stat sh ps sysctl uptime"
+export DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0
+export LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1
 mkstubs() { # mkstubs <dir> — the real interpreter, the real signer, and nothing that can answer for gh
   local d="$1" b p
   mkdir -p "$d"
