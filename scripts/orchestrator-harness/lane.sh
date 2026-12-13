@@ -338,16 +338,33 @@ command -v key_gate_assert >/dev/null 2>&1 && [ -n "${KEY_GATE_REFUSED:-}" ] \
 # CREDENTIALS (PATH, tokens, DSNs — see lane-env.test.sh A6) and the dispatch keeps it on these five.
 LANE_TARGET_ARG="$OR"; LANE_ISSUE_ARG="$N"; LANE_BRANCH_ARG="$BR"
 LANE_REPO_DIR_ARG="$LANE_REPO_DIR"; LANE_OUT_ARG="$O"
+LANE_LOAD_ARG="${MAX_LOAD:-}"
 LANE_ENV_LOG="$O/logs/lane-$N.log" LANE_ENV_LABEL="lane $N" . "$SELF/lane-env.sh"
 OR="$LANE_TARGET_ARG"; N="$LANE_ISSUE_ARG"; BR="$LANE_BRANCH_ARG"
 LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
+# ⛔ MAX_LOAD IS A CEILING, NOT A CREDENTIAL, AND A CREDENTIALS FILE MAY NOT RAISE IT (#4505).
+# Measured on `b22cda4eb`: `MAX_LOAD=0 … lane.sh …` reached `outcome=done` with `rc=0` — the lane
+# STARTED on a box whose caller had stated "spawn nothing". This box's `keys.env:13` carries the
+# owner-rule ceiling (`export MAX_LOAD=20`, 2.5 x cores, `keys.env:9-13`), `lane-env.sh` sources that
+# file under `set -a`, and `spawn-gate.sh`'s `MAX_LOAD` default is resolved BEFORE this line — so the
+# stated 0 became 20 and `can_spawn 7` evaluated `[ 7 -lt 20 ]`: the load refusal (75) could not fire.
+# `fix-one.sh` was never affected because it does not source `lane-env.sh` at all, which is why the
+# same arm passes through that caller and reds only through this one.
+# ⛔ CONDITIONAL ON PURPOSE, AND THE CONDITION IS THE WHOLE FIX: the file's value is load-bearing (it
+# IS this box's ceiling), so restoring it unconditionally would be the LANE_KEY_GATE mistake read
+# backwards — a caller that states a ceiling KEEPS it, and a caller that states none still takes the
+# file's value, so the owner rule above is not weakened. The same reasoning as the dispatch-owned set
+# above: credentials stay the file's; what the DISPATCH decided stays the dispatch's. `MAX_LOAD=0` is
+# documented as "spawn nothing" (`spawn-gate.sh:117`), so the state this repairs is the one an operator
+# sets deliberately and previously could not reach.
+if [ -n "$LANE_LOAD_ARG" ]; then MAX_LOAD="$LANE_LOAD_ARG"; export MAX_LOAD; fi
 # ⛔ `LANE_KEY_GATE` IS **NOT** IN THIS SET, AND ITS ABSENCE IS THE POINT (review, P1). It was a sixth
 # member in the previous commit and the save/restore could not work: the value reaches this process as
 # INHERITED environment from the controller (which sources `keys.env` under `set -a`), so "the value the
 # caller had" and "the value the box's file had" are the same string and the restore re-applies the box's.
 # The switch is argv-only now (`--key-gate-off`), which no file and no parent shell can set for us. See the
 # block at the top of the file. `lane-env.sh:42` records the same fact from the file's side.
-unset LANE_TARGET_ARG LANE_ISSUE_ARG LANE_BRANCH_ARG LANE_REPO_DIR_ARG LANE_OUT_ARG
+unset LANE_TARGET_ARG LANE_ISSUE_ARG LANE_BRANCH_ARG LANE_REPO_DIR_ARG LANE_OUT_ARG LANE_LOAD_ARG
 # ⛔ THE ADAPTERS ARE RE-PREPENDED **AFTER** THE FILE IS SOURCED, AND THAT ORDER IS THE WHOLE POINT
 # (review P1, measured 2026-11-04). `lane-env.sh` gives the file the last word on credentials, PATH
 # included (lane-env.test.sh A6) — but the prepends happen at :64-65, ABOVE this line, so a `keys.env`
