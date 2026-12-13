@@ -2072,6 +2072,65 @@ EOF
 review_disp_record() { # <pr> <head> <n> — written only AFTER a spawn succeeded (bookkeep on success)
   printf '%s %s\n' "$2" "$3" > "$O/state/reviewdisp-$1"
 }
+# refund_bailed_reviewer <pr> <head-sha> — give back the review-dispatch attempt the controller BOOKED
+# IN ADVANCE for a reviewer that did NO WORK (agent-infra#4416).
+# `merge-one.sh` pre-pays this counter (`REV_PAID=1` travels in the spawn command) before the reviewer
+# starts, because Mac is its single writer (the recorded #2653/#2971 decision; `cell-remote-dispatch.sh`
+# Rule A ignores a remote edit to `reviewdisp-<pr>` on a paid dispatch for exactly this reason). The
+# reviewer then bails without doing any work — a pre-launch refusal, a claim race, a signal death, a
+# refunded zero-verdict transport death — and writes `state/revbail-<pr>-<head>`. Without this consumer
+# that attempt stays spent, and `MAX_REVIEW_TRIES` of them park a PR nobody ever reviewed.
+# ⛔ `merge-one.sh` WRITES THE MARKER ONLY WHEN `REV_PAID=1` AND `HEAD` IS 40 HEX, so the reasons a
+# non-controller ingress (a bail there would refund an attempt nobody bought) and a headless run (an
+# empty head collides two heads into one key) cannot arrive here as a refund.
+# ⛔ NO `psick_refund_head`. `pr-sickness.sh` tracks FIXERS only — there is no reviewer head budget in
+# it, and calling it here would mint a refund for a budget that was never charged.
+# ⛔ THE STALE-HEAD PRUNE IS EXPLICIT, NOT A GLOB SWEEP OF `revbail-*`: a marker left by an OLDER head
+# is dead (a push re-arms the book by construction) and leaking it would refund a LATER dispatch at
+# this PR — so every `revbail-<pr>-*` other than THIS head's is removed FIRST. `-f` and `! -L` on both
+# halves: a symlink or a directory at one of these paths is the corruption class this tree's remedies
+# name, and `rm -f` on a directory fails silently.
+# ⛔ AND IT NEVER TOUCHES `parked-<pr>` / `parkreason-<pr>` / `parkorigin-<pr>`. `refund_bailed_fixer`
+# lifts the whole park because a fixer bail proves the cap was not really reached; a review bail proves
+# nothing of the kind — it says the reviewer never ran. Lifting a park here would erase the record of a
+# PARKED head (including a HUMAN park, #4126) on evidence about a different question, so the park is
+# this function's caller's decision, not its own.
+refund_bailed_reviewer() {
+  local pr="${1:-}" head="${2:-}" b rec n h
+  [ -n "$pr" ] || return 0
+  [ -n "$head" ] || return 0
+  b="$O/state/revbail-$pr-$head"
+  # PRUNE FIRST, so a dead head's marker cannot be mistaken for this one by anything downstream, and
+  # so the population cannot grow one file per pushed head. Only regular non-symlink files.
+  local _rb_f
+  for _rb_f in "$O/state/revbail-$pr-"*; do
+    [ -e "$_rb_f" ] || continue
+    [ "$_rb_f" = "$b" ] && continue
+    [ -f "$_rb_f" ] && [ ! -L "$_rb_f" ] || continue
+    rm -f "$_rb_f" 2>/dev/null || true
+  done
+  [ -f "$b" ] && [ ! -L "$b" ] || return 0
+  rm -f "$b" 2>/dev/null || true
+  rec="$(review_disp_read "$pr")"; n="${rec##* }"; h="${rec% *}"
+  is_limit "${n:-}" || n=0
+  # Only decrement when the counter belongs to THIS head and is > 0; never overwrite another head's
+  # counter or underflow below 0.
+  if [ "${h:-}" != "$head" ] || [ "$n" -le 0 ]; then
+    return 0
+  fi
+  n=$(( n - 1 ))
+  # ⛔ THE WRITE'S STATUS IS CHECKED, AND SAID. `review_disp_decide` and the red-fixer counter already
+  # record this rule: a best-effort write makes the bound itself best-effort (the count reads 0 for ever
+  # and the buyer pays again and again), so a failure here is a WARN naming the file rather than a
+  # silent `|| true`. It does not park: the refund is an accounting correction, and the per-head budget
+  # still binds.
+  if review_disp_record "$pr" "$head" "$n"; then
+    echo "#$pr reviewer bailed (no reviewer work was done) — review-dispatch attempt refunded to $n [state/reviewdisp-$pr]" >>"$LOG"
+  else
+    echo "#$pr reviewer bailed and the review-dispatch attempt SHOULD be refunded to $n, but state/reviewdisp-$pr CANNOT BE WRITTEN — the per-head review budget still binds; repair the path (rm -rf a stray DIRECTORY named reviewdisp-$pr)" >>"$LOG"
+  fi
+  return 0
+}
 # review_athead_next <pr> <head> -> the number of AT-HEAD refusals now standing for this head.
 # ⛔ AT-HEAD IS THE ONE STATE THAT NEITHER DISPATCHES NOR PARKS, SO IT MUST EVENTUALLY ESCALATE
 # (review of #2653, P2). Its remedy is a RE-RECORD, which only `merge-one.sh`'s CLEAN path can mint —
@@ -2328,7 +2387,7 @@ prune_orphan_markers() {
   # the three families (say `needsfix-note.txt`) yielded itself as `mp` and was DELETED as an orphan,
   # the opposite of this function's fail-closed posture. `-En` makes a non-conforming name yield
   # nothing, which the `[ -n "$mp" ]` guard then spares.
-  for mf in "$O"/state/needsreview-* "$O"/state/needsfix-* "$O"/state/advisory-* "$O"/state/fixspend-* "$O"/state/spendcount-* "$O"/state/transportrefund-* "$O"/state/reviewcount-* "$O"/state/conflictcount-* "$O"/state/reviewdisp-* "$O"/state/reviewathead-* "$O"/state/reviewround-*; do
+  for mf in "$O"/state/needsreview-* "$O"/state/needsfix-* "$O"/state/advisory-* "$O"/state/fixspend-* "$O"/state/spendcount-* "$O"/state/transportrefund-* "$O"/state/revbail-* "$O"/state/revtransportrefund-* "$O"/state/reviewcount-* "$O"/state/conflictcount-* "$O"/state/reviewdisp-* "$O"/state/reviewathead-* "$O"/state/reviewround-*; do
     [ -e "$mf" ] || continue
     # ⛔ NEVER JUDGE A MARKER THE LISTING COULD NOT HAVE SEEN (review round 6, P3). `last-open-prs` is
     # written when the listing is read; this runs hundreds of lines later, so a marker written in
@@ -2339,7 +2398,7 @@ prune_orphan_markers() {
     # platform install.sh/launchd target) does not implement `\|`, so `mp` would always be empty and
     # this prune would be an INERT ENFORCER on macOS with no diagnostic, while the Linux suite stayed
     # green. `-E` is portable to both.
-    mp="$(basename "$mf" | sed -En 's/^(needsreview|needsfix|advisory|fixspend|spendcount|transportrefund)-([0-9][0-9]*)-.*/\2/p; s/^(reviewcount|conflictcount|reviewdisp|reviewathead|reviewround)-([0-9][0-9]*)$/\2/p' | head -1)"
+    mp="$(basename "$mf" | sed -En 's/^(needsreview|needsfix|advisory|fixspend|spendcount|transportrefund|revbail|revtransportrefund)-([0-9][0-9]*)-.*/\2/p; s/^(reviewcount|conflictcount|reviewdisp|reviewathead|reviewround)-([0-9][0-9]*)$/\2/p' | head -1)"
     [ -n "$mp" ] || continue
     printf '%s\n' "$rows" | tr ' ' '\n' | grep -q "^$mp:" && continue
     # ⛔ THE ROUND BOOK IS REMOVED THROUGH ITS OWNER, NOT WITH `rm -f` (fresh review of #3441, P2).
@@ -6860,7 +6919,7 @@ while true; do
       # `parked-<PR>`/`parkreason-<PR>` pair it accompanies: the sweep's contract for that pair is
       # unchanged by this round, and widening it is a separate change with its own readers.
       rm -f "$O/state/parkorigin-$PR" 2>/dev/null || true
-      rm -f "$O/state/needsreview-$PR-"* "$O/state/needsfix-$PR-"* "$O/state/advisory-$PR-"* "$O/state/fixspend-$PR-"* "$O/state/spendcount-$PR-"* "$O/state/transportrefund-$PR-"* "$O/state/reviewcount-$PR" "$O/state/conflictcount-$PR" "$O/state/reviewdisp-$PR" "$O/state/reviewathead-$PR" 2>/dev/null || true
+      rm -f "$O/state/needsreview-$PR-"* "$O/state/needsfix-$PR-"* "$O/state/advisory-$PR-"* "$O/state/fixspend-$PR-"* "$O/state/spendcount-$PR-"* "$O/state/transportrefund-$PR-"* "$O/state/revbail-$PR-"* "$O/state/revtransportrefund-$PR-"* "$O/state/reviewcount-$PR" "$O/state/conflictcount-$PR" "$O/state/reviewdisp-$PR" "$O/state/reviewathead-$PR" 2>/dev/null || true
       # ⛔ THE ROUND BUDGET GOES THROUGH ITS OWN HELPER (#3441, fresh review P2): the counter's
       # lifecycle is stated in one place, so a reader cannot find the definition unused and "tidy" one
       # of the hand-rolled `rm -f` lines that also clear it (`merge-one.sh`'s CLEAN path).
@@ -7661,7 +7720,7 @@ while true; do
         # ⛔ AND THE CONFLICT ARM'S OWN SPEND RECORD, for the same reason (it is only written on the
         # conflict path, so a rebased PR that now reads GREEN would otherwise carry one stale
         # `spendcount-<PR>-<oldhead>` per pushed head until the PR terminates).
-        rm -f "$O/state/fixspend-$PR-"* "$O/state/spendcount-$PR-"* "$O/state/transportrefund-$PR-"* 2>/dev/null || true
+        rm -f "$O/state/fixspend-$PR-"* "$O/state/spendcount-$PR-"* "$O/state/transportrefund-$PR-"* "$O/state/revbail-$PR-"* "$O/state/revtransportrefund-$PR-"* 2>/dev/null || true
         [ "$MERGE_AUTHORITY" = "gate" ] && rm -f "$O/state/needsreview-$PR-"* 2>/dev/null || true
         if [ "$MERGE_AUTHORITY" = "rail" ]; then
           # RAIL MODE (agent-infra#1764). The repo does NOT require the review gate, so the merge
@@ -7787,6 +7846,15 @@ while true; do
           # A bailed fixer must not have consumed an attempt, and this arm DELETED the findings
           # marker at spawn — so restore it too (P2, second review round).
           refund_bailed_fixer "$PR" "${HEAD_N:-}" 1
+          # ⛔ AND THE REVIEWER'S OWN BAIL, WHICH IS A DIFFERENT QUESTION (agent-infra#4416). The
+          # line above refunds a FIXER that never ran; this one refunds the paid REVIEW-DISPATCH
+          # attempt for a `merge-one.sh` invocation that bailed before doing any reviewer work. Both
+          # sit here because this is the one arm that knows the gate is red AND has the head in hand,
+          # and both are strictly ABOVE `review_disp_decide` below — a refund that arrives after the
+          # decision would be refunded for a dispatch that already happened. It is also strictly BELOW
+          # `[parked-guard:begin]`, deliberately: the park has already been honoured above, and this
+          # function never deletes a park (see its own note).
+          refund_bailed_reviewer "$PR" "${HEAD_N:-}"
           # ⛔ ONE STATE, ONE REMEDY (agent-infra#2132). The gate being red is not a diagnosis: a head
           # with FINDINGS needs a fixer, and a head with no findings needs another REVIEW. They were the
           # same log line and the same dispatch before this, so a stale-evidence PR was handed to a
