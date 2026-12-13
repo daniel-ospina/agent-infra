@@ -15,6 +15,9 @@ name: Python CI
 #                      'auto' = auto-detect the package dir (legacy behavior).
 #   install-extras     pip install target for the test/typecheck jobs.
 #   python-version     Python version for setup-python.
+#   runner-labels      JSON array of runner labels for every job. Omission keeps the
+#                      hosted default (["ubuntu-latest"]); add "self-hosted" to
+#                      require a dedicated runner.
 
 on:
   workflow_call:

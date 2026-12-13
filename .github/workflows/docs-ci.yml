@@ -14,6 +14,9 @@ name: Docs CI
 #   link-check-args       lychee args. '' = skip the link-check job.
 #   frontmatter-command   doc frontmatter validator invocation. '' = skip.
 #   node-version          Node version for setup-node.
+#   runner-labels         JSON array of runner labels for every job. Omission keeps
+#                         the hosted default (["ubuntu-latest"]); add "self-hosted"
+#                         to require a dedicated runner.
 
 on:
   workflow_call:

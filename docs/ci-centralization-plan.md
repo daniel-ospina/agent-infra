@@ -280,7 +280,32 @@ agent-infra/templates/.github/
     └── docs-ci.yml      ← on: workflow_call
 ```
 
-See actual template files for current content — they define `workflow_call` inputs for `python-version`, `test-command`, `lint-command`, `typecheck-command`, `install-extras`, and `node-version`.
+See actual template files for current content — they define `workflow_call` inputs for `python-version`, `test-command`, `lint-command`, `typecheck-command`, `install-extras`, `node-version` and `runner-labels`.
+
+### Pin selection — default release and opt-in release (#4671)
+
+Every reusable job takes a `runner-labels` input (JSON array, default
+`["ubuntu-latest"]`) decoded into its `runs-on`. A caller on a dedicated runner
+passes `["self-hosted", "Linux", ...]`; a caller that omits it is unchanged.
+
+`agent-infra check` compares pins against **one** manifest release per checkout:
+
+| Marker in the consumer | Selected pin |
+|---|---|
+| absent | `manifest.ci.ref` (the default release) |
+| `.agent-infra-ci-ref` containing exactly `manifest.ci.optInRef` | `manifest.ci.optInRef` |
+
+The marker must be a **regular file** holding only that ref plus at most one
+LF/CRLF — a symlink, a directory, extra whitespace, or any other ref FAILS the
+check (`agent-infra check` exits 1). A consumer can only select a release the
+manifest authorizes (`ci.optInRef`), never an arbitrary ref, and every pin in the
+checkout must agree — a mixed set is drift, not a partial opt-in.
+
+**Promotion.** To move consumers onto a release: tag it, set `ci.ref` to that
+tag, then delete `.agent-infra-ci-ref`. An obsolete marker can never silently
+pin a consumer to a superseded release — the check fails and tells the operator
+to remove the marker (or, while a newer opt-in release is also authorized, to
+write that ref instead).
 
 ### (Reference) Update manifest.json
 

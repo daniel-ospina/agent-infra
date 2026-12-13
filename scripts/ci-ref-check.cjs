@@ -32,7 +32,7 @@ function resolveCiRef(targetDir, ci) {
 
   const ref = ci.optInRef;
   if (typeof ref !== 'string' || !/^v\d+\.\d+\.\d+$/.test(ref) || ref === ci.ref) {
-    throw new Error('manifest has no distinct opt-in release');
+    throw new Error(`manifest has no distinct opt-in release — remove the marker to use ${ci.ref}`);
   }
   // lstat rejects even dangling symlinks. Bound reads before opening the file.
   if (!stat.isFile() || stat.size > ref.length + 2) {

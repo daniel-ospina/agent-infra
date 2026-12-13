@@ -30,6 +30,11 @@ name: agent-infra drift check
 # The checked-out agent-infra ref defaults to @main — "stale" means "differs
 # from latest main". The agent-infra-ref input can override this default.
 #
+# Runner selection: the `runner-labels` input (JSON array, default
+# ["ubuntu-latest"]) is decoded into the job's `runs-on`, so a caller with a
+# dedicated runner passes ["self-hosted", ...] and every other caller keeps
+# the hosted default by omitting it.
+#
 # Remediation (printed by the CLI on FAIL):
 #   run `agent-infra update` in this repo — or `./sync --all` from agent-infra
 #   to batch-fix all linked repos. If the repo was never bootstrapped:
