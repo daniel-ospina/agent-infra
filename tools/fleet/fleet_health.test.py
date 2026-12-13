@@ -1868,6 +1868,31 @@ MUTATIONS = [
      _sub('    if probe["overage"]:\n',
           '    if False:  # MUTANT: the symptom never reaches the exit status\n'),
      ["CONTAINER-REAP: an orphaned over-age container ALARMS even when the record reads ok"]),
+    # ⛔ THE TWO SEAMS THIS CHANGE ADDS, REGISTERED SO `--red-control` RE-PROVES THEM ON EVERY RUN
+    # (fresh-review F2, P3). The plain suite already reds on either reversion, but only where the host
+    # happens to carry the artifact — which is the same host-dependence this change removes. These two
+    # mutants are the host-INDEPENDENT half, and the pairing is what turns a PR-body measurement into a
+    # check that runs on every PR (`.github/workflows/ci.yml`'s `--red-control` step).
+    ("ask the raw schedule-artifact paths instead of the SCHEDULE-ASSERT seam (#1862)",
+     _sub("        has_artifacts = _lane_container_reap_is_scheduled()",
+          "        has_artifacts = any(os.path.exists(p) for p in "
+          "_lane_container_schedule_artifacts())  # MUTANT: the seam is bypassed\n"),
+     ["CONTAINER-REAP: the SCHEDULE-ASSERT seam beats a schedule artifact that exists on disk — "
+      "and the box is SILENT"]),
+    # ⛔ THE SECOND ONE ALSO BLANKS THE DEFAULT UNIT TUPLE. Deleting the override branch alone is
+    # invisible on a host whose own artifact happens to answer for the fixture; blanking the defaults
+    # as well models "a box with no unit installed at all", so the pair holds on a Mac and on a Linux
+    # cell alike (the same reason the fixtures moved out of every default path).
+    ("ignore LANE_CONTAINER_UNITS and read the module's own unit tuple (#1862)",
+     lambda src: (src.replace(
+         '    override = (os.environ.get("LANE_CONTAINER_UNITS") or "").strip()\n'
+         '    if override:\n'
+         '        return tuple(p for p in override.split(os.pathsep) if p)\n',
+         '    # MUTANT: the seam is ignored\n', 1).replace(
+         '    return ("/etc/systemd/system/eldato-lane-container-reap.service",',
+         '    return ("/nonexistent/eldato-lane-container-reap.service",', 1),
+      'if override:' in src),
+     ["CONTAINER-REAP: a DISARMED unit ALARMS even when the record says mode=apply"]),
 ]
 
 
