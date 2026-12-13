@@ -2464,6 +2464,12 @@ ck "lane.sh NAMES the load gate on a load refusal" $rc
 # ⛔ BOTH DIRECTIONS, because the repair has to hold both ways and each arm fails for its OWN defect:
 #   (a) the file may NOT raise a ceiling the caller STATED — file 20, caller 0 -> refuse 75;
 #   (b) an UNSTATED ceiling still comes FROM THE FILE — file 0, caller nothing -> refuse 75.
+#   (c) a caller value may TIGHTEN but never RAISE the file's ceiling — file 0, caller 40 -> refuse 75.
+# ⛔ (c) IS THE ARM THAT PINS "NEVER RAISE", and it is the direction the FIRST shape of this repair missed
+# entirely: `if [ -n "$LANE_LOAD_ARG" ]` treated a DERIVED/INHERITED value as a stated one, so a lane
+# spawned by `multi-repo-controller.sh` (which derives `MAX_LOAD:-40` at `:60` and exports it at `:145`)
+# wrote 40 over the box file's owner ceiling. The arm is `0` so the predicate is false for ANY host load
+# and the assertion cannot be decided by how busy the runner is.
 # ⛔ (b) IS THE REGRESSION PIN FOR THE CAPTURE'S POSITION, and it is not theoretical: `spawn-gate.sh:222`
 # resolves `MAX_LOAD="${MAX_LOAD:-10 x _NCPU}"` when it is SOURCED, so a capture placed after that
 # reads the DERIVED default (160 on the 16-core box this was written on) as if the caller had stated it,
@@ -2482,6 +2488,11 @@ ck "the box file may NOT raise a ceiling the caller STATED (file MAX_LOAD=20, ca
     env -u MAX_LOAD bash "$HERE/lane.sh" --key-gate-off 9997 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcu=$?
 { [ "$lrcu" -eq 75 ] && [ ! -s "$PI_LOG" ]; }; rc=$?
 ck "an UNSTATED ceiling still comes FROM the box file (file MAX_LOAD=0, caller none, rc=$lrcu) — a capture taken after spawn-gate.sh is sourced reads its DERIVED default and admits" $rc
+: > "$PI_LOG"; : > "$RO/logs/lane-9996.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-0" MAX_LOAD=40 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    bash "$HERE/lane.sh" --key-gate-off 9996 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcr=$?
+{ [ "$lrcr" -eq 75 ] && [ ! -s "$PI_LOG" ]; }; rc=$?
+ck "a caller may TIGHTEN but never RAISE the box file's ceiling (file MAX_LOAD=0, caller 40, rc=$lrcr) — an INHERITED/derived value is not a stated one" $rc
 # The DISK arm: 77 propagates out of lane.sh, and the refusal line NAMES the disk gate. lane.sh is
 # what opens a PR, so a lane refused here consumed nothing — but an operator told "load gate" would
 # re-dispatch into the same full filesystem for ever.
