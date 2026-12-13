@@ -1069,7 +1069,7 @@ def _lane_container_artifact_paths():
     existence check and the `.service` arm check) and a second copy of a path list is the defect
     this module's `REAPERS` table exists to refuse: the two would drift, and the drift is silent
     — a `.timer` this box writes but an armed-check that never opens it reads as "not scheduled"
-    beside "armed". It is also the SEAM the suite pins (agent-infra#4484): the paths are the one
+    beside "armed". It is also the SEAM the suite pins (agent-infra#2741, the `verify` red it fixed): the paths are the one
     ambient input a hermetic fixture cannot control from the environment, so the resolver — not
     the fixture — is what the test redirects. See `fleet_health.test.py`'s container-reap
     harness, which pins this the same way `#1863` pinned `_tortoise_repo_resolved`.

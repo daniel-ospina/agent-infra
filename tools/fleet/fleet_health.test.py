@@ -1250,7 +1250,7 @@ def leg_lane_container_reap(mod):
     def pinned_artifact_paths():
         """The TWO artifacts a fixture can control: the user unit and the LaunchAgents plist.
 
-        ⛔ THE AMBIENT INPUT THIS HARNESS LEFT UNPINNED (agent-infra#4484, the same defect #1863
+        ⛔ THE AMBIENT INPUT THIS HARNESS LEFT UNPINNED (the `verify` red of agent-infra#2741, the same defect #1863
         fixed for `_tortoise_repo_resolved`). `/etc/systemd/system/eldato-lane-container-reap.*`
         is a ROOT path no fixture can write, and on every real fleet box — and every CI runner,
         which is a fleet box — the hourly installer of #4436 leaves BOTH the `.timer` and an armed
