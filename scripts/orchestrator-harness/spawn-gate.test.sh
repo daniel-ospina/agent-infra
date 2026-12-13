@@ -250,80 +250,35 @@ function prefixonly(q,   t) {
   # `(prefix-mixed-quote)` below, which bound the cost, the verdict and the fail-closed direction.
   return (t ~ /(^|[;&|({})])[ \t"']*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|([^ \t\\"']|\\[ \t])*)[ \t]+)+$/)
 }
-# ⛔ THE PREFIX THE DISJOINT PREDICATE CAN NO LONGER READ — ONE PASSING SCAN, NEVER A REGEX, AND NEVER A
-# HEURISTIC (drainer lane, BOTH MEASURED). `prefixonly` above drops a value that MIXES bare text and a
-# quote (`FOO=a"b`), because keeping the raw-run branch overlapping is what made the scan exponential.
-# The caller must then REFUSE rather than skip (see the ⛔ in the foreign net), so it needs to know
-# "is this prefix a pure `WORD=value` list whose values are merely unreadable?" — the question the old
-# over-lapping regex answered by being ambiguous and 93 s slow.
-# The first cut of this test was a ONE-LINE REGEX (`_p ~ /IDENT=[^ \t;&|]*["']/`) and it was WRONG BY
-# TWO ORDERS OF MAGNITUDE on the shipped tree: `_p` is the whole text before the name, so any earlier
-# `O="${O:-$HOME/…}"` matched it — the census went from 97 rows to 15,469 `unparseable` rows and every
-# file in the harness would have read RED. A guard is not "some regex that looks close"; it must answer
-# the SAME question the predicate answers, or it manufactures the false red this file refuses.
-# So the check is a LEFT-TO-RIGHT TOKENISER: no alternation, no backtracking, O(len) by construction —
-# it cannot reintroduce the cost the whole change exists to remove.
-# ⛔ AND THE SECOND CUT — A "quoted span is one span" MODEL — WAS WRONG TOO, MEASURED ON THE SHIPPED
-# TREE: 6 real lines reddened (`lane-artifacts.sh:457`, `media-holders.sh:168`, `rail-refusal.sh:73`,
-# `selftest.sh:270,1469,4855`, `test-gates.sh:4761`). In `raw="$("$CM" vm exec …)"` the `"` after
-# `$(` CLOSES the span for this model but OPENS a `$()` quoting context for bash, so the walk swallowed
-# ` vm exec --timeout 120 ` as if it were one value and read the rest as a prefix list. That is the fifth
-# round of exactly this file's lesson: a model of bash that is only PROBABLY right is a scanner that can
-# be made to lose a declaration — or, here, to invent one.
-# The rule that needs NO bash model at all, because it is what the OLD predicate accepted BY
-# CONSTRUCTION: a value is a BLANK-FREE run (with `\ ` keeping its blank, the one escape the escape
-# branch allows) — that is all `([^ \t\\]|\\[ \t])*` can match. A fully-quoted value WITH a blank in
-# it (`X="a b"`) is therefore not this function's business: `prefixonly` still matches it, so the guard
-# is never reached for it. This function answers exactly one question — "is `p` a pure `WORD=value`
-# prefix list whose values are merely blank-free-and-unreadable?" — and returns 1 only when at least one
-# such value held a quote. Every token must be followed by whitespace, exactly as the anchored
-# `[ \t]+$` requires; nothing here is a guess about how bash pairs quotes.
-# ⛔ AND THE THIRD CUT ANCHORED AT POSITION 1 — WRONG, MEASURED, AND IT WAS THE SAME MISTAKE AS THE
-# FIRST (fresh-context review of `50eb4325`, P2). `prefixonly` anchors at `(^|[;&|({})])`, i.e. at the
-# START **or after any separator**, so at `main` it matched a token list beginning at the LAST
-# separator of whatever preceded it. This function started at `i = 1` and skipped at most one leading
-# separator, so a mixed list that follows a command word or a second separator still fell through to
-# the caller's `continue` — the exact silent drop `50eb4325` exists to close:
-#     `true; FOO=a"b MY_CODE=81`      main: foreign MY_CODE 81   cut-3: (no rows)
-#     `echo hi; FOO=a"b MY_CODE=81`   main: foreign MY_CODE 81   cut-3: (no rows)
-#     `foo; bar; FOO=a"b MY_CODE=81`  main: foreign MY_CODE 81   cut-3: (no rows)
-# So the walk now enumerates the SAME ANCHOR SET the predicate does — the string start plus every
-# position that follows a `;&|({})` character — and accepts the first suffix that parses as a pure
-# mixed token list. That is what makes the guard's question identical to the predicate's; a guard with
-# a narrower anchor is a guard that is only *mostly* fail-closed, which this file has now paid for three
-# times in three rounds.
-function prefix_mixed(p,   n,i,j,c,seen,q,a) {
-  # No quote anywhere in `p` cannot be the shape this guard exists to catch (`q` could never be set),
-  # so the anchor walk is skipped entirely — the same answer for a fraction of the cost: MEASURED on
-  # the shipped tree, 1670 ms with the walk always on vs 1006 ms with this line.
-  if (index(p, "\"") == 0 && index(p, "'") == 0) return 0
-  n = length(p)
-  for (a = 1; a <= n; a++) {
-    if (a > 1 && index(";&|({})", substr(p, a - 1, 1)) == 0) continue
-    i = a; seen = 0; q = 0
-    while (i <= n) {
-      while (i <= n && index(" \t\"'", substr(p, i, 1)) > 0) i++
-      if (i > n) break
-      if (substr(p, i, 1) !~ /[A-Za-z_]/) { seen = 0; break }
-      j = i + 1
-      while (j <= n && substr(p, j, 1) ~ /[A-Za-z0-9_]/) j++
-      if (j > n || substr(p, j, 1) != "=") { seen = 0; break }
-      i = j + 1
-      while (i <= n) {
-        c = substr(p, i, 1)
-        if (c == " " || c == "\t") break
-        if (c == "\\") { i += 2; continue }
-        if (c == "\"" || c == "'") q = 1
-        i++
-      }
-      if (i > n) { seen = 0; break }    # a token must END with whitespace — the anchored `[ \t]+`
-      while (i <= n && index(" \t", substr(p, i, 1)) > 0) i++
-      seen = 1
-    }
-    if (seen && q) return 1
-  }
-  return 0
-}
+# ⛔ A PREFIX THIS PREDICATE CANNOT READ IS NOT NOTHING — AND FOUR ROUNDS TAUGHT THE SAME LESSON ABOUT
+# BUILDING A SECOND PARSER FOR IT (drainer lane, ALL FOUR MEASURED). Making `prefixonly`'s branches
+# disjoint — what buys the 93 s → 0.9 s termination — also stops it matching a value that MIXES bare
+# text and a quote (`FOO=a"b`). `!prefixonly(_p)` makes the foreign net `continue`, so the name after
+# such a prefix emitted NO ROW where `main` emitted `foreign <NAME> 81`: a false PASS, not a cosmetic
+# difference, and the comment that first shipped here claimed the opposite ("FAIL-CLOSED … cannot
+# manufacture a false green") — measured, it was false.
+# FOUR successive repairs tried to RECOGNISE the dropped shape, and each one was the next review's
+# finding, because each was a second model of the value language — which is what a scanner that is only
+# PROBABLY right about bash gets wrong:
+#   1. `_p ~ /IDENT=[^ \t;&|]*["']/`      — `_p` is ALL text before the name, so `O="${O:-$HOME/…}"`
+#                                            matched it: 97 rows → 15,469, the whole tree RED;
+#   2. a tokeniser pairing quoted spans     — 6 real lines reddened (`lane-artifacts.sh:457`,
+#                                            `media-holders.sh:168`, `rail-refusal.sh:73`,
+#                                            `selftest.sh:270,1469,4855`, `test-gates.sh:4761`),
+#                                            because `"` after `$(` closes the span for that model and
+#                                            opens a `$()` context for bash;
+#   3. the same walk, blank-free values only — anchored at position 1, so `echo hi; FOO=a"b MY_CODE=81`
+#                                            was still silent (`prefixonly` anchors at `(^|[;&|({})])`);
+#   4. …plus the anchor walk                   — still silent for `FOO="a b" BAR="c"d MY_CODE=81`, a
+#                                            spaced-quoted value followed by a mixed one.
+# The repair is to STOP PARSING. The guard needs no model of the prefix at all: when the predicate
+# cannot read it AND the operand IS a 70..89 code (`main` rowed exactly that shape), the declaration is
+# REFUSED by name. Two cheap facts, no grammar, and it closes every position and every value spelling
+# at once. `_p ~ /=/` is what keeps it honest: without it the only extra row on the shipped tree was a
+# log-message line naming `$PR` (vA: 98 rows, one false red); with it the scan is BYTE-IDENTICAL to
+# `main` — 97 rows, `diff` clean — and costs 842 ms against `main`'s 94,667 ms.
+# Pinned by the arms `(prefix-long-list)` and `(prefix-mixed-quote)` × 5 shapes below.
+
 # The value: everything up to the first character that can end it (`X=$y`, `X=83;`, `X=83 # note`,
 # `${X:-83}`), or up to the matching quote when the operand is QUOTED (`${X:-"81"}`, `X='83'`). The
 # quoted form is not decoration: cutting at the leading quote turned `${X:-"81"}` into an EMPTY value,
@@ -816,32 +771,19 @@ function scan_unit(s, ln, fl,   f, rest, name, pre, tail, raw, v, _nm, _p, _fr, 
       if (iscode(_t4) && _t5 ~ /^["']?[ \t]*([;&]|$)/) _vv = _t4
     } else {
       if (!cmdpos(_p) && !decl_operand(_p) && !prefixonly(_p)) {
-        # ⛔ A PREFIX THIS PREDICATE CANNOT READ IS A RED, NEVER A SILENT SKIP (drainer lane, MEASURED).
-        # `prefixonly` stopped matching a value that MIXES bare text and quotes (`FOO=a"b`, `FOO="a"b`)
-        # when its raw-run branch was made disjoint so the scan could TERMINATE (see the ⛔ at the
-        # function). Dropping those silently was a false GREEN — measured over a fixture matrix, 24
-        # inputs that read `foreign <NAME> 81` (RED) at `main` read NO ROW here, e.g.
-        # `FOO=a"b MY_CODE=81`: was `foreign MY_CODE 81`, became nothing at all.
-        # A mixed value is not readable by this scanner, and "cannot read" must never look like
-        # "declares nothing" — so it is REFUSED by name. The test is `prefix_mixed` (the tokeniser
-        # beside `prefixonly`), because a one-line regex here was measured to redden the WHOLE tree:
-        # `_p` is everything before the name, so any earlier `O="${O:-$HOME/…}"` matched it and the
-        # census went 97 rows → 15,469.
-        # ⛔ AND THE PREFIX ALONE IS STILL NOT THE QUESTION — MEASURED on the shipped tree (3rd cut):
-        # requiring only the prefix reddened 175 more real lines (`ai-drainer.sh:431`
-        # `MIN_SWAP_MB="$(_num MIN_SWAP_MB …)"`, the `line="fleet: expected=… published=…"` log
-        # payloads), every one of which read GREEN-and-correct at `main` because the NAME after the
-        # prefix held no code. The drop this guard exists to catch is "a CODE became invisible", so the
-        # operand must BE a code: an unreadable prefix over an operand that is not 70..89 declares
-        # nothing and is silent in both versions. Both halves, or the guard manufactures reds.
-        # ⛔ AND THE OVER-BLOCK THIS BUYS IS SMALLER THAN THE ONE FIRST CLAIMED HERE (fresh-context
-        # review of `50eb4325`, P3 — the original example was MEASURED WRONG). This comment said
-        # `export X="$a" && MY_CODE=81` lands on the refusing side; it does NOT — that prefix is a
-        # READABLE list, so `decl_operand` matches it and the row is an ordinary, correct
-        # `foreign MY_CODE 81` (measured at this head). The refusing shapes are the mixed-value ones,
-        # `FOO=a"b MY_CODE=81` (`unparseable MY_CODE`) and `echo hi; FOO=a"b MY_CODE=81`. A comment
-        # that justifies an accepted cost with a case that does not exist is worse than no comment.
-        if (prefix_mixed(_p) && iscode(codeval(_fr))) print "unparseable", _nm, s, f, LN
+        # ⛔ A PREFIX THIS PREDICATE CANNOT READ IS A RED, NEVER A SILENT SKIP — and the refusal reads
+        # TWO FACTS, not a second grammar (drainer lane, MEASURED; see the four rounds recorded at
+        # `prefixonly`). `prefixonly` stopped matching a value that MIXES bare text and a quote
+        # (`FOO=a"b`) when its branches were made disjoint so the scan could TERMINATE. `continue`
+        # here would drop the name with no row — a false PASS where `main` read `foreign <NAME> 81`.
+        # The condition is deliberately not a parser: (1) the prefix cannot be read as a prefix list,
+        # and (2) the operand IS a 70..89 code, i.e. the exact shape `main` rowed. Both facts are
+        # cheap and need no model of bash quoting, which is what four successive recognisers got wrong
+        # (quoted spans, blank-free runs, position-1 anchors, the anchor walk — each one becoming the
+        # next review's finding). `_p ~ /=/` keeps the one false red off the tree: without it the
+        # shipped scan gained a row on a log-message line naming `$PR` (98 rows); with it the scan is
+        # byte-identical to `main` (97 rows) at 842 ms against `main`'s 94,667 ms.
+        if (_p ~ /=/ && iscode(codeval(_fr))) print "unparseable", _nm, s, f, LN
         continue
       }
       _vv = codeval(_fr)
@@ -3579,7 +3521,12 @@ ck "(prefix-long-list) a 28-token \`NAME=\"value\"\` prefix list across continua
 # were still silently dropped — RED at `main`, no rows at the head that was supposed to close exactly
 # this. A guard narrower than the predicate it replaces is the fail-open it was written to prevent, so
 # the arm fixes the shape that caught it, not just the shape that was easy.
-for _pmq_line in 'FOO=a"b MY_CODE=81' 'true; FOO=a"b MY_CODE=81' 'echo hi; FOO=a"b MY_CODE=81' 'foo; bar; FOO=a"b MY_CODE=81'; do
+# ⛔ AND THE FIFTH SHAPE IS WHY THE GUARD NO LONGER PARSES THE PREFIX AT ALL (review of `44cd4ff5`, P2 —
+# measured): `FOO="a b" BAR="c"d MY_CODE=81` is a SPACED-quoted value followed by a MIXED one, so every
+# value-grammar recogniser tried here walked past it — RED at `main`, silent at `44cd4ff5`. The guard
+# now refuses on two facts that need no grammar (an unreadable prefix, an operand that IS a code), so
+# the arm asserts the POSITIONS and the VALUE SPELLINGS together rather than the one that was easy.
+for _pmq_line in 'FOO=a"b MY_CODE=81' 'true; FOO=a"b MY_CODE=81' 'echo hi; FOO=a"b MY_CODE=81' 'foo; bar; FOO=a"b MY_CODE=81' 'FOO="a b" BAR="c"d MY_CODE=81'; do
   _codemut_dir="$(_codemut prefix-mixed-quote)"
   printf '\n%s\n' "$_pmq_line" >> "$_codemut_dir/spawn-gate.sh"
   codes_verdict "$_codemut_dir"
