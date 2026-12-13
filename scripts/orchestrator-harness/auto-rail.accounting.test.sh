@@ -45,14 +45,22 @@
 #     candidate search is `sed`-extracted from the SUT's heredoc before the arms that drive it can run,
 #     and the extraction now REFUSES rather than degrading silently — exactly one opener in the shape the
 #     redirect pin above matches, a `^PY$` terminator resolved AFTER it, and an extracted block that does
-#     not open with a shebang and does carry `SEARCH-FAILED`. Either refusal `bad`s and then `exit 1`s,
-#     so on those mutants every arm below this point does not run. That is deliberate (with no single
-#     valid block they would report on a block that does not exist — measured: 50 FAILs for one defect
-#     before the aborts, 2 after) and it is not a false PASS: `rc` stays 1 and the redirect pin this
-#     section exists for runs BEFORE the extraction, so it still reports. What is NOT covered while the
-#     gate is closed: everything from the search-semantics arms down (review-gate/record, the
-#     refusal-class producer, the driven env-seam refusals, the launcher/lock arms and the `#3547`/`#4013`
-#     trap pins).
+#     not open with a shebang and does carry `SEARCH-FAILED`. The TWO STRUCTURAL refusals — the opener
+#     count and the missing terminator — `bad` and then `exit 1`, so on THOSE mutants every arm below this
+#     point does not run. The two IDENTITY refusals (a shebang first line, no `SEARCH-FAILED`) `bad` in
+#     place and let the suite CONTINUE, which is why their mutants show one and three named FAILs rather
+#     than a cascade — they report on a block that exists and is wrong, not on a block that is absent, so
+#     the arms below still have something real to assert against. Stated this way round because a reader
+#     who thought all four aborted would mis-predict what a mutant does, and that is precisely the
+#     overclaim this block exists to prevent (agent-infra#4497 review cycle 4, P2 — measured: a shebang
+#     mutant prints 1 FAIL and the later `state 1 (attested at head)` / `#3547` arms still run; a
+#     `SEARCH-FAILED` mutant prints 3). Withholding the rest on a STRUCTURAL refusal is deliberate — with
+#     no single valid block the arms below would report on a block that does not exist, measured at 50
+#     FAILs for one defect before the aborts and 2 after — and it is not a false PASS: `rc` stays 1 and
+#     the redirect pin this section exists for runs BEFORE the extraction, so it still reports. What is
+#     NOT covered while the gate is closed: everything from the search-semantics arms down
+#     (review-gate/record, the refusal-class producer, the driven env-seam refusals, the launcher/lock
+#     arms and the `#3547`/`#4013` trap pins).
 #   * NOT PINNED AT ALL, declared rather than left to be discovered: the loop's HEAD-READ guard, the
 #     ordering of `cooldown_for` against the head read, and the aggregate `REFUSED` at `MAX_TOTAL=0`
 #     being reached before the rail-hub check. All are loop/startup sequencing, and driving them means
