@@ -2497,8 +2497,9 @@ printf 'export MAX_LOAD=0\n'  > "$RIG/keys-env-file-0"
 : > "$PI_LOG"; : > "$RO/logs/lane-9998.log"
 ( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-20" MAX_LOAD=0 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
     bash "$HERE/lane.sh" --key-gate-off 9998 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcf=$?
-{ [ "$lrcf" -eq 75 ] && [ ! -s "$PI_LOG" ]; }; rc=$?
-ck "the box file may NOT raise a ceiling the caller STATED (file MAX_LOAD=20, caller 0, rc=$lrcf)" $rc
+grep -q 'max_load=0' "$RO/logs/lane-9998.log"; rcfn=$?
+{ [ "$lrcf" -eq 75 ] && [ ! -s "$PI_LOG" ] && [ "$rcfn" -eq 0 ]; }; rc=$?
+ck "the box file may NOT raise a ceiling the caller STATED (file MAX_LOAD=20, caller 0, rc=$lrcf, ceiling-named=$rcfn) — asserted on the NAMED ceiling too, so a host at load >= 20 cannot make this arm pass on the wrong shape" $rc
 : > "$PI_LOG"; : > "$RO/logs/lane-9997.log"
 ( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-0" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
     env -u MAX_LOAD bash "$HERE/lane.sh" --key-gate-off 9997 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcu=$?
@@ -2525,6 +2526,13 @@ grep -q 'max_load=0' "$RO/logs/lane-9994.log"; rcnl=$?
 grep -q 'admits nothing' "$RO/logs/lane-9994.log"; rcnd=$?
 { [ "$lrcn" -eq 75 ] && [ ! -s "$PI_LOG" ] && [ "$rcnl" -eq 0 ] && [ "$rcnd" -eq 0 ]; }; rc=$?
 ck "  …and it is NOT TIED TO THE CALLER: file MAX_LOAD=abc with NO stated ceiling is still refused with the cause named (rc=$lrcn, ceiling-named=$rcnl, cause-named=$rcnd) — the rule is evaluated once, not only for a caller that stated a limit" $rc
+printf 'export MAX_LOAD=20\nreadonly MAX_LOAD\n' > "$RIG/keys-env-file-ro"
+: > "$PI_LOG"; : > "$RO/logs/lane-9993.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-ro" MAX_LOAD=0 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    bash "$HERE/lane.sh" --key-gate-off 9993 work daniel-ospina/agent-infra ) >"$RIG/ro-out" 2>&1; lrcro=$?
+grep -q 'readonly' "$RIG/ro-out"; rcrro=$?
+{ [ "$lrcro" -eq 78 ] && [ ! -s "$PI_LOG" ] && [ "$rcrro" -eq 0 ]; }; rc=$?
+ck "a READONLY ceiling cannot be tightened, and is REFUSED rather than silently keeping the box's value (file MAX_LOAD=20 readonly, caller 0, rc=$lrcro, names-readonly=$rcrro) — measured: in a SCRIPT FILE the assignment is a silent no-op, so this armed path is the only thing between that input and #4505" $rc
 # The DISK arm: 77 propagates out of lane.sh, and the refusal line NAMES the disk gate. lane.sh is
 # what opens a PR, so a lane refused here consumed nothing — but an operator told "load gate" would
 # re-dispatch into the same full filesystem for ever.
