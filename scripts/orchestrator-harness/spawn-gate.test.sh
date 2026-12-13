@@ -2437,6 +2437,36 @@ ck "the fork instrument is re-seeded HEALTHY after the fork-refusal rig (else th
 ck "lane.sh on a refused load exits 75, writes the prompt, and NEVER spawns (rc=$lrc)" $rc
 grep -q 'load gate refused' "$RO/logs/lane-9999.log"; rc=$?
 ck "lane.sh NAMES the load gate on a load refusal" $rc
+# ── THE CEILING'S PRECEDENCE BETWEEN THE CALLER AND THE BOX FILE (agent-infra#4505) ─────────────
+# ⛔ TWO ARMS, AND THEY ARE THE ONLY PIN ON WHERE `MAX_LOAD` IS READ FROM. `lane.sh` dots the box's
+# credentials file, whose documented job is CREDENTIALS — and this box's real `keys.env` carries
+# `export MAX_LOAD=20`, so that file was silently deciding a CAPACITY gate. Measured on `b22cda4eb`:
+# `MAX_LOAD=0 … lane.sh …` reached `outcome=done rc=0` — a lane STARTED on a box whose caller had said
+# "spawn nothing". ⛔ A FIXTURE FILE, not the host's: the arms above read the box's own `keys.env`
+# through `${ENV_FILE:-$HOME/keys.env}` (`lane-env.sh`), so on a runner without one they are VACUOUS and
+# on this box they are host-decided — the class this suite fights everywhere else. `ENV_FILE` is the
+# module's own seam (its precedence test drives it the same way).
+# ⛔ BOTH DIRECTIONS, because the repair has to hold both ways and each arm fails for its OWN defect:
+#   (a) the file may NOT raise a ceiling the caller STATED — file 20, caller 0 -> refuse 75;
+#   (b) an UNSTATED ceiling still comes FROM THE FILE — file 0, caller nothing -> refuse 75.
+# ⛔ (b) IS THE REGRESSION PIN FOR THE CAPTURE'S POSITION, and it is not theoretical: `spawn-gate.sh:222`
+# resolves `MAX_LOAD="${MAX_LOAD:-10 x _NCPU}"` when it is SOURCED, so a capture placed after that
+# reads the DERIVED default (160 on the 16-core box this was written on) as if the caller had stated it,
+# and restores 160 over the file — admitting a spawn on a box whose own ceiling says "none". `0` is used
+# rather than a load figure because the predicate is then false for ANY host load, so neither arm can be
+# decided by how busy the runner is.
+printf 'export MAX_LOAD=20\n' > "$RIG/keys-env-file-20"
+printf 'export MAX_LOAD=0\n'  > "$RIG/keys-env-file-0"
+: > "$PI_LOG"; : > "$RO/logs/lane-9998.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-20" MAX_LOAD=0 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    bash "$HERE/lane.sh" --key-gate-off 9998 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcf=$?
+{ [ "$lrcf" -eq 75 ] && [ ! -s "$PI_LOG" ]; }; rc=$?
+ck "the box file may NOT raise a ceiling the caller STATED (file MAX_LOAD=20, caller 0, rc=$lrcf)" $rc
+: > "$PI_LOG"; : > "$RO/logs/lane-9997.log"
+( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-0" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
+    env -u MAX_LOAD bash "$HERE/lane.sh" --key-gate-off 9997 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrcu=$?
+{ [ "$lrcu" -eq 75 ] && [ ! -s "$PI_LOG" ]; }; rc=$?
+ck "an UNSTATED ceiling still comes FROM the box file (file MAX_LOAD=0, caller none, rc=$lrcu) — a capture taken after spawn-gate.sh is sourced reads its DERIVED default and admits" $rc
 # The DISK arm: 77 propagates out of lane.sh, and the refusal line NAMES the disk gate. lane.sh is
 # what opens a PR, so a lane refused here consumed nothing — but an operator told "load gate" would
 # re-dispatch into the same full filesystem for ever.
