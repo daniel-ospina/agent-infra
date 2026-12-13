@@ -305,10 +305,22 @@ skip_args=$(printf '%s\n' "$skip_sites" | grep . | LC_ALL=C sort | tr '\n' ' ')
 batch_guard_call=$(sed -n 's/^[[:space:]]*rail_already_running \(.*\); _brail_rc=\$?$/\1/p' "$SUT")
 [ "$batch_guard_call" = '"$repo" "$pr"' ] \
   || bad "the group planner must ASK rail_already_running about THIS REPO's #pr (got '$batch_guard_call') — the same defect as the loop's, one arm earlier: a batch planned on a guard asked about the number alone re-rails another repo's #pr"
-search_redirect=$(sed -n 's/^[[:space:]]*python3 - "\$repo" "\$RED_CAP" <<.PY. \(.*\)$/\1/p' "$SUT")
+# ⛔ THE ANCHOR TOLERATES ADDED ARGV, AND THAT IS THE POINT (agent-infra#2741). The first form of this
+# anchor listed the heredoc's whole argv — `python3 - "$repo" "$RED_CAP" <<'PY'` — so 624d105a (#4419)
+# adding a THIRD argument (`"$_rg_mode"`, the review-gated mode) broke the match without touching the
+# property under test: `search_redirect` came back empty and this arm reported "the stderr redirect is
+# missing" about a line that still carried `2>> "$LOG" > "$_cand"`. That red has been on `main` since
+# 2026-12-10 and reds `bash-suites (7)` on EVERY PR (measured at `6bef934d6` and `01b5e224`), which is
+# the class #2741 names: a red no PR causes, so the queue cannot drain.
+#
+# What is pinned is therefore the REDIRECT — the load-bearing property this arm was written for — not
+# the argv list, which is free to grow. `[^<]*` is the gap: any added argument (no heredoc opener in it)
+# is skipped, while the two arguments whose MEANING the driven arms above depend on stay required at the
+# front. The arm still discriminates: drop `2>> "$LOG"` and the capture is `> "$_cand"`, which FAILS.
+search_redirect=$(sed -n 's/^[[:space:]]*python3 - "\$repo" "\$RED_CAP"[^<]*<<.PY. \(.*\)$/\1/p' "$SUT")
 case "$search_redirect" in
   '2>> "$LOG" > "$_cand"') ;;
-  *) bad "the candidate search's stderr must go to \$LOG, not to the script's inherited stderr (got '$search_redirect') — unredirected it lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect" ;;
+  *) bad "the candidate search's stderr must go to \$LOG, not to the script's inherited stderr (got '$search_redirect') — unredirected it lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect. (An EMPTY capture means the anchor matched no line at all: check that the heredoc still opens with <<'PY' after the \"\$repo\" \"\$RED_CAP\" arguments and still redirects its stderr to \$LOG.)" ;;
 esac
 # ⛔ THE STARTUP LINE MUST NAME THE POPULATION IT RESOLVED (P2, text — and declared as text, for the same
 # reason as the two lines above: reaching this line means running the actuator into its `while :` pass
