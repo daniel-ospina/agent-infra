@@ -40,6 +40,18 @@ set -uo pipefail
 # closed on an unavailable predicate, or those arms dispatch nothing and prove nothing.
 export DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0
 
+# ⛔ AND THE QUEUE LENGTH IS NEUTRALISED THE SAME WAY (agent-infra#4473). `ai-drainer.sh` filters the
+# slice ring by the open-PR count, read through `spawn-gate.sh`'s bounded `land_backlog_open` when
+# `OPEN_PRS` is unstated. Arms (l), (m) and (e3c) hand-roll their own `env` instead of going through
+# `_drainer_env`, so without this EXPORT they reach the NETWORK from inside a tick and the ring is
+# filtered by whatever the REAL queue happens to be — measured here as `free_windows=1` and one lane
+# dispatched where the arm asserted three. That is the same hermeticity defect #3342 already paid for
+# once (a live repo read deciding a fixture's arm), so it is closed at the suite level rather than arm
+# by arm. 1000 is longer than any window at any shipped `SLICE_TOTAL`, i.e. the filter is a NO-OP here
+# unless an arm states a shorter queue; an arm that wants the MEASURED path sets `RUN_NO_OPEN_PRS=1`,
+# which emits an explicitly EMPTY `OPEN_PRS` (`${…:-default}` cannot express "absent").
+export OPEN_PRS="${OPEN_PRS:-1000}"
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRAINER="${DRAINER:-$HERE/ai-drainer.sh}"
 LAUNCHER="$HERE/multi-repo-controller.sh"
@@ -159,6 +171,13 @@ _drainer_env() { # <tag> → echoes the env assignments, one per line (callers u
   # "nothing configured" — a state the drainer must REFUSE by name rather than resolve to a lane checkout.
   local _fleet_v="${RUN_FLEET_REPO:-$SEED}"
   [ "${RUN_NO_FLEET_REPO:-0}" = 1 ] && _fleet_v=""
+  # THE QUEUE THE RING IS FILTERED BY (agent-infra#4473). An injected reading IS the reading, so no arm
+  # ever reaches the network from inside a tick; 1000 is longer than any window, i.e. the filter is a
+  # NO-OP unless an arm says otherwise — the same "unstated ⇒ unchanged behaviour" contract every other
+  # probe seam here keeps. `RUN_NO_OPEN_PRS=1` exercises the MEASURED path (it must be expressible as
+  # "absent", which `${…:-default}` cannot do — the same reason `RUN_NO_SPAWN_GATE_MOD` exists).
+  local _oprs="${RUN_OPEN_PRS:-1000}"
+  [ "${RUN_NO_OPEN_PRS:-0}" = 1 ] && _oprs=""
   mkdir -p "$o/bg" "$ai"
   printf '%s\n' \
     "O=$o" "AI=$ai" "DISPATCH=$DISPATCH" "SEED_REPO=${RUN_SEED_REPO:-$SEED}" "SEED_REF=${RUN_SEED_REF:-$SEED_REF}" \
@@ -176,7 +195,7 @@ _drainer_env() { # <tag> → echoes the env assignments, one per line (callers u
     "DISK_LANE_TREE_MB=${_dt}" "DISK_LANE_SELF_MB=${_ds}" "DISK_LANE_RESERVE_MB=${_dr}" \
     "SPAWN_GATE_MOD=${_sg}" \
     "LANE_TIMEOUT=${RUN_LANE_TIMEOUT:-60}" "PS=${RUN_PS:-ps}" \
-    "SLICE_WIDTH=${RUN_SLICE_WIDTH:-10}" "SLICE_TOTAL=${RUN_SLICE_TOTAL:-70}" \
+    "SLICE_WIDTH=${RUN_SLICE_WIDTH:-10}" "SLICE_TOTAL=${RUN_SLICE_TOTAL:-70}" "OPEN_PRS=${_oprs}" \
     "FAKE_LANE_SECS=${FAKE_LANE_SECS:-0}" "FAKE_RC=${FAKE_RC:-0}" "FAKE_NO_PIDFILE=${FAKE_NO_PIDFILE:-0}" \
     "FLEET_REPO=${_fleet_v}" "CAPACITY_MOD=${RUN_CAPACITY_MOD:-}" "CAP_EXPECTED_BOXES=${RUN_EXPECTED:-}" \
     "FAKE_DISPATCH_SLEEP=${FAKE_DISPATCH_SLEEP:-0}" \
@@ -223,6 +242,7 @@ dispatched() { # <log> → the number of DISPATCHED lines (0 when the log does n
 reset_run() {
   RUN_TARGET=; RUN_MAX_LANES=; RUN_NCPU=; RUN_MEM=; RUN_LOAD=; RUN_SWAP=; RUN_SWAP_TOTAL=
   RUN_LANE_TIMEOUT=; RUN_SLICE_WIDTH=; RUN_SLICE_TOTAL=; RUN_RC_GRACE=; RUN_WT_MOD=; RUN_PS=; RUN_CWD=
+  RUN_OPEN_PRS=; RUN_NO_OPEN_PRS=0; RUN_CAPACITY_MOD=; RUN_EXPECTED=
   RUN_DRAINER_OS=; RUN_PRESSURE=; RUN_MAX_PRESSURE=
   RUN_FLEET_REPO=; RUN_NO_FLEET_REPO=0; RUN_SEED_REPO=; RUN_SEED_REF=; RUN_CAPACITY_MOD=; RUN_EXPECTED=
   RUN_PROC_ROOT=; RUN_WTL=
@@ -2077,6 +2097,78 @@ check "(o) tick 1 took all 3 windows" \
 check "(o) the next tick does NOT re-issue a window a LIVE lane holds" \
   '[ "$(dispatched "$LAST_AI/logs/ai-drainer.log")" -eq 3 ] && grep -q "free_windows=0/3" "$LAST_AI/logs/ai-drainer.log"' \
   "dispatched=$(dispatched "$LAST_AI/logs/ai-drainer.log") — $(grep -E "SKIP|NOTE" "$LAST_AI/logs/ai-drainer.log" | tail -1)"
+
+reset_run
+# ── ARM (4473-a): THE RING IS FILTERED BY THE QUEUE, NOT ONLY BY ITS OWN WIDTH ────────────────
+# ⛔ THE DEFECT (agent-infra#4473): `n` was clamped to the number of windows and to the FREE windows,
+# but never to the number of PRs that EXIST — so a SHORT backlog dispatched lanes into windows that
+# provably held nothing. And those lanes did not idle: they CONVERGED on the same PRs (measured —
+# lanes at offset 0 and offset 10 running the identical `for n in 4471 4442 4429 4389 4383` loop), so
+# the ring's ONE guarantee (two lanes never work the same PRs) failed on exactly the ticks it exists
+# to protect. 3 windows (0,10,20) against a 12-PR queue: window 20 starts past the end of a 12-item
+# list, so only 0 and 10 may be handed out — the tick must dispatch 2, never 3.
+RUN_TARGET=6 RUN_SLICE_WIDTH=10 RUN_SLICE_TOTAL=30 RUN_OPEN_PRS=12
+run_drainer_fg k4473a
+check "(4473-a) a window whose start is past the end of the queue is NOT dispatched" \
+  '[ "$(dispatched "$LAST_AI/logs/ai-drainer.log")" -eq 2 ] && [ "$(sed -n "s/.*slice-offset=\([0-9]*\).*/\1/p" "$LAST_AI/logs/ai-drainer.log" | sort -n | tr "\n" " ")" = "0 10 " ]' \
+  "dispatched=$(dispatched "$LAST_AI/logs/ai-drainer.log") offsets=$(sed -n 's/.*slice-offset=\([0-9]*\).*/\1/p' "$LAST_AI/logs/ai-drainer.log" | tr '\n' ' ')"
+check "(4473-a) …and the tick NAMES the queue it filtered by, so an operator need not guess" \
+  'grep -q "queue=12" "$LAST_AI/logs/ai-drainer.log" && grep -q "start at or past the end of the 12-PR queue" "$LAST_AI/logs/ai-drainer.log"' \
+  "$(grep -E 'start at or past|queue=12' "$LAST_AI/logs/ai-drainer.log" | tail -1)"
+
+reset_run
+# ── ARM (4473-b): AN EMPTY QUEUE DISPATCHES NOTHING (a PARSED 0 CLOSES THE RING) ────────────────
+# The sharpest shape of the defect: zero PRs, a 3-window ring, target 6 — pre-fix this dispatched 3
+# lanes that then all worked the (empty) same list. `0` is the one reading that must close the ring,
+# and it is distinguished from UNREADABLE by ARM (4473-c) below.
+RUN_TARGET=6 RUN_SLICE_WIDTH=10 RUN_SLICE_TOTAL=30 RUN_OPEN_PRS=0
+run_drainer_fg k4473b
+check "(4473-b) a parsed 0 dispatches NO lane and says why" \
+  '[ "$LAST_RC" -eq 0 ] && [ "$(dispatched "$LAST_AI/logs/ai-drainer.log")" -eq 0 ] && grep -q "SKIP: nothing to add" "$LAST_AI/logs/ai-drainer.log" && grep -q "queue=0" "$LAST_AI/logs/ai-drainer.log" && grep -q "past_queue=3" "$LAST_AI/logs/ai-drainer.log"' \
+  "rc=$LAST_RC dispatched=$(dispatched "$LAST_AI/logs/ai-drainer.log") $(grep 'SKIP' "$LAST_AI/logs/ai-drainer.log" | tail -1)"
+
+reset_run
+# ── ARM (4473-c): WITH NO SEAM THE QUEUE IS READ FROM spawn-gate.sh — AND UNREADABLE IS NOT ZERO ──
+# Two halves of ONE decision read in opposite directions, which is why they share an arm: a module that
+# CAN answer must be used, and a module that CANNOT answer must not be mistaken for an empty queue. A
+# lost read interpreted as `0` would silently stop the whole fleet on one gh blip; a lost read
+# interpreted as "dispatch everything" costs one wasteful tick. Only a PARSED 0 closes the ring.
+mkdir -p "$ROOT/o-k4473c" "$ROOT/o-k4473d"
+printf '%s\n' \
+  'disk_free_mb() { printf "10000"; }' \
+  'disk_lane_costs() { printf "1 0 0"; }' \
+  'disk_lane_need() { printf "1000"; }' \
+  'land_backlog_open() { printf "12"; }' \
+  > "$ROOT/o-k4473c/spawn-gate.sh"
+printf '%s\n' \
+  'disk_free_mb() { printf "10000"; }' \
+  'disk_lane_costs() { printf "1 0 0"; }' \
+  'disk_lane_need() { printf "1000"; }' \
+  > "$ROOT/o-k4473d/spawn-gate.sh"        # NO land_backlog_open — the queue read cannot be answered
+RUN_TARGET=6 RUN_SLICE_WIDTH=10 RUN_SLICE_TOTAL=30 RUN_NO_OPEN_PRS=1 RUN_SPAWN_GATE_MOD="$ROOT/o-k4473c/spawn-gate.sh"
+run_drainer_fg k4473c
+check "(4473-c) an unstated OPEN_PRS is READ from spawn-gate.sh and filters the ring (2 of 3 windows)" \
+  '[ "$(dispatched "$LAST_AI/logs/ai-drainer.log")" -eq 2 ] && grep -q "queue=12" "$LAST_AI/logs/ai-drainer.log"' \
+  "dispatched=$(dispatched "$LAST_AI/logs/ai-drainer.log") $(grep -o 'queue=[A-Za-z0-9]*' "$LAST_AI/logs/ai-drainer.log" | tail -1)"
+RUN_TARGET=6 RUN_SLICE_WIDTH=10 RUN_SLICE_TOTAL=30 RUN_NO_OPEN_PRS=1 RUN_SPAWN_GATE_MOD="$ROOT/o-k4473d/spawn-gate.sh"
+run_drainer_fg k4473d
+check "(4473-c) …and an UNREADABLE count is NOT an empty queue: the tick still dispatches and WARNS" \
+  '[ "$LAST_RC" -eq 0 ] && [ "$(dispatched "$LAST_AI/logs/ai-drainer.log")" -eq 3 ] && grep -q "WARN: open-PR count unreadable" "$LAST_AI/logs/ai-drainer.log" && ! grep -q "queue=0" "$LAST_AI/logs/ai-drainer.log"' \
+  "rc=$LAST_RC dispatched=$(dispatched "$LAST_AI/logs/ai-drainer.log") $(grep -E 'unreadable|queue=' "$LAST_AI/logs/ai-drainer.log" | tail -1)"
+
+reset_run
+# ── ARM (4473-d): A MALFORMED SEAM IS NOT A PARSED 0 ──────────────────────────────────────────
+# `OPEN_PRS=abc` must never be read as "no PRs" — that would stop every dispatch silently, the exact
+# failure the unreadable arm above forbids for the measured path. It is repaired to the measured read
+# with a WARN, the direction `spawn-gate.sh`'s own `is_num` takes.
+RUN_TARGET=6 RUN_SLICE_WIDTH=10 RUN_SLICE_TOTAL=30 RUN_OPEN_PRS=abc RUN_SPAWN_GATE_MOD="$ROOT/o-k4473c/spawn-gate.sh"
+run_drainer_fg k4473dd          # its OWN tag: a shared tag accumulates dispatched lines across arms
+# ⛔ GREP THE WARN WITHOUT THE SEAM'S QUOTES: the assertion below is itself a SINGLE-QUOTED string,
+# so an inner `'abc'` would be stripped by the shell and the pattern would never match the log (measured:
+# the arm failed while the WARN was demonstrably present). Two quote-free greps say the same thing.
+check "(4473-d) OPEN_PRS=abc WARNS and falls back to the measured read — never a silent 0" \
+  '[ "$(dispatched "$LAST_AI/logs/ai-drainer.log")" -eq 2 ] && grep -q "WARN: OPEN_PRS=" "$LAST_AI/logs/ai-drainer.log" && grep -q "abc.*is not a count" "$LAST_AI/logs/ai-drainer.log" && grep -q "queue=12" "$LAST_AI/logs/ai-drainer.log"' \
+  "dispatched=$(dispatched "$LAST_AI/logs/ai-drainer.log") $(grep -E 'OPEN_PRS=|queue=' "$LAST_AI/logs/ai-drainer.log" | tr '\n' ' ')"
 
 reset_run
 # ── ARM (p): A SETTLED LANE'S FAILURE SURVIVES A SKIP (the false PASS) ──────────────────────
