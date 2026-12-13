@@ -2370,6 +2370,35 @@ for l_neg in 'not taken — web_search would not load' \
   grep -q 'normalised RUNG' <<<"$out"; rc=$?
   [ "$rc" -ne 0 ]; ck $? "(L2-neg) …and it is never ECHOED as a rung the author did not take ('$l_neg')"
 done
+# ⛔ THE SONAR ARM'S OWN NEGATION (drainer review, 2026-12-13 — measured). Every `L2-neg` arm above
+# negates `web_search`, which the TOOL arm reads; the `sonar` arm is a SEPARATE recogniser, so with its
+# guard reverted (`if (_open_mention(...))` → `if (1)`) this suite stayed GREEN while `RUNG: exa only —
+# sonar is not installed` was admitted and echoed as the one tool the author had just said was
+# unavailable. The mutation that reverts the fix must redden a row that NAMES this behaviour, or the
+# fix is unpinned (#3442).
+l_refuse rung-neg-sonar 's|^RUNG:.*|RUNG: exa only — sonar is not installed|'
+{ sed 's|^RUNG:.*|RUNG: exa only — sonar is not installed|' "$CANON"; } > "$TMP/L-r-neg-sonar.txt"
+out="$(l_gate --check "$TMP/L-r-neg-sonar.txt" lane 0 "$L_REPO" 2>&1)"
+grep -q 'normalised RUNG' <<<"$out"; rc=$?
+[ "$rc" -ne 0 ]; ck $? "(L2-sonar) …and a NEGATED sonar mention is never ECHOED as the rung the author said they did not have"
+# ⛔ A BLANK REQUIRED FIELD MUST NOT SWALLOW THE NEXT LINE, WHATEVER ITS CASE (drainer review,
+# 2026-12-13 — measured). The structural stopper above is ALL-CAPS-only, so blank `EXTERNAL:` followed
+# by `ToDo: …` absorbed that label as a CONTINUATION and harvested it as the value — admitted 0, where
+# `main` refuses 80 — while the byte-identical brief with `TODO:` was refused here too: the verdict
+# turned on the capitalisation of an unrelated word. Reverting that stopper left the whole suite green,
+# so this arm is what pins it.
+# ⛔ THE FIELD MUST BE GENUINELY EMPTY, AND THE FIRST VERSION OF THIS ARM WAS VACUOUS (measured: with the
+# stopper reverted it stayed GREEN). Blanking `EXTERNAL:` on the canonical block leaves that label's own
+# 4-column continuation lines in place, so the value was never empty and the case never reached the
+# stopper — the arm measured a different refusal. Hence the value here is a single empty label with no
+# continuation, built explicitly rather than sed-ed.
+printf '## RESEARCH FIRST\nINTERNAL: read the diff at the head.\nEXTERNAL:\nToDo: I will look this up later\nRUNG: 2 — web_search model="sonar"\nCONTRADICTION TEST: no recorded decision reaches this work.\n\n%s\n' "$PW_FIXTURE" > "$TMP/L-r-blank-todo.txt"
+l_gate --check "$TMP/L-r-blank-todo.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L2-blank) a blank EXTERNAL that is followed by a mixed-case label is REFUSED at 80, not harvested (got $rc)"
+# …and the ALL-CAPS spelling of the same carrier is refused too, so the two spellings cannot disagree.
+printf '## RESEARCH FIRST\nINTERNAL: read the diff at the head.\nEXTERNAL:\nTODO: I will look this up later\nRUNG: 2 — web_search model="sonar"\nCONTRADICTION TEST: no recorded decision reaches this work.\n\n%s\n' "$PW_FIXTURE" > "$TMP/L-r-blank-TODO.txt"
+l_gate --check "$TMP/L-r-blank-TODO.txt" lane 0 "$L_REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(L2-blank) …and the ALL-CAPS spelling is refused identically, so the verdict never turns on capitalisation (got $rc)"
 l_refuse rung-cont      's|^RUNG:.*|RUNG: 2 — exa|' 'NOTE: web_search unavailable'
 l_refuse wip-nokey      's|^WIP:.*|WIP: none for this branch.|'
 l_refuse wip-two-ctx    's|^CLAIM:.*|CLAIM: refs/claims/issue-4242 -> holder:1, lease_until later|;s|^WIP:.*|WIP: none for this branch.|;s|^BRANCH:.*|BRANCH: fix/99999-x|'
