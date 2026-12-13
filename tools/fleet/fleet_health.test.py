@@ -1247,9 +1247,30 @@ def leg_lane_container_reap(mod):
             "REPO", "CELL_HOME", "HOME", "AGENT_INFRA_PATH")
     saved = {k: os.environ.get(k) for k in keys}
     real_subprocess, real_which = mod.subprocess, mod.shutil.which
+    real_artifact_paths = mod._lane_container_artifact_paths
+
+    def pinned_artifact_paths():
+        """The TWO artifacts a fixture can control: the user unit and the LaunchAgents plist.
+
+        ⛔ THE AMBIENT INPUT THIS HARNESS LEFT UNPINNED (the `verify` red of agent-infra#2741, the same defect #1863
+        fixed for `_tortoise_repo_resolved`). `/etc/systemd/system/eldato-lane-container-reap.*`
+        is a ROOT path no fixture can write, and on every real fleet box — and every CI runner,
+        which is a fleet box — the hourly installer of #4436 leaves BOTH the `.timer` and an armed
+        `.service` there. So the "no schedule artifact" arm was red on every such box (its premise
+        is "nothing is installed here", which is false on the boxes that gate merges), and the
+        disarm arm read the root `.service` first and never saw the fixture's `--dry-run` plist.
+        Measured on main `6bef934d`: `173 passed, 3 failed`, all three CONTAINER-REAP, none caused
+        by any PR — and `verify` is the one job `admin-merge.sh` can never base-exempt, so it
+        refused EVERY PR while reading as a code red.
+        """
+        home = os.environ["HOME"]
+        return (os.path.join(home, ".config", "systemd", "user",
+                             "eldato-lane-container-reap.service"),
+                os.path.join(home, "Library", "LaunchAgents", mod.LANE_CONTAINER_LABEL + ".plist"))
 
     def run(fake, docker=True, launchctl=True):
         mod.subprocess = fake
+        mod._lane_container_artifact_paths = pinned_artifact_paths
         mod.shutil.which = lambda name: ("/usr/bin/%s" % name
                                          if (name == "docker" and docker)
                                          or (name == "launchctl" and launchctl) else None)
@@ -1259,6 +1280,7 @@ def leg_lane_container_reap(mod):
                 alarms = mod.lane_container_reap_section()
         finally:
             mod.subprocess, mod.shutil.which = real_subprocess, real_which
+            mod._lane_container_artifact_paths = real_artifact_paths
         return buf.getvalue(), alarms
 
     def base_env():
@@ -1293,6 +1315,16 @@ def leg_lane_container_reap(mod):
         check(mod._parse_docker_created(_base_ts[:-1] + ".12Z") == mod._parse_docker_created(_base_ts),
               "CONTAINER-REAP: a 2-digit Go fraction is STRIPPED before `fromisoformat` (the "
               "CPython<3.11 ValueError shape)")
+
+        # ⛔ BOTH SYSTEMD PATHS ARE STILL THIS BOX'S, shown WITHOUT letting the ambient box decide an
+        # arm: the pinned seam above hides them from every fixture, so their membership is asserted
+        # directly on the unpatched resolver. Without this the pin could silently drop a real unit.
+        _sys = "/etc/systemd/system/eldato-lane-container-reap"
+        check(_sys + ".service" in real_artifact_paths(),
+              "CONTAINER-REAP: the root systemd .service is in the artifact derivation")
+        check(_sys + ".timer" in mod._lane_container_schedule_artifacts(),
+              "CONTAINER-REAP: the root systemd .timer is the SCHEDULE artifact (a unit alone is "
+              "installed, a timer is scheduled)")
 
         # ── (a) healthy: a live lane's over-age container is excluded, fractions parse ─────────────
         base_env()
