@@ -1055,7 +1055,15 @@ failure, and `candidates_git_pack` is still a real measurement there (the entry 
 ⛔ **The lock is a portable `mkdir`**, keyed by the canonical `<git-common-dir>` under
 `$REAP_GP_STATE_DIR` (`reap-git-packs-<cksum>.lock`, with `pid=`/`started=` in `<lock>/token` — no
 `flock`, no GNU `stat -c`, because this class runs on macOS too), so a checkout and each of its linked
-worktrees cannot be scanned or repacked twice. Inherited `GIT_DIR` / `GIT_WORK_TREE` /
+worktrees cannot be scanned or repacked twice. A LIVE holder's pid wins at any age; a lock whose token
+cannot be read at all (a pass SIGKILLed between `mkdir` and the token write, or a state dir that could
+not take those two lines) is honoured while YOUNG and **reclaimed past `REAP_GP_LOCK_STALE_SECONDS`
+using the lock directory's own age** (`find -maxdepth 0 -mmin` — BSD and GNU; `stat -c` is not portable
+and `-newermt` is GNU-only, and the minute granularity can only make a reclaim LATER than the dial
+asks). A token that cannot be written removes the directory it cannot attribute, so this pass never
+leaves that trap behind. ⛔ **Without that reclaim one SIGKILL blocks an object store forever** — and
+because the owner's `7` maps to `6` DEFERRED, every later pass would read GREEN while never touching
+it. Inherited `GIT_DIR` / `GIT_WORK_TREE` /
 `GIT_COMMON_DIR` / `GIT_INDEX_FILE` / `GIT_OBJECT_DIRECTORY` / `GIT_ALTERNATE_OBJECT_DIRECTORIES` are
 scrubbed at startup, so the pass can never measure one object store and repack another.
 
@@ -1072,12 +1080,20 @@ CANDIDATE COUNT and a `0` there would read as "it would free nothing".
 no-work arms exit 0 having done nothing, and a `df` delta attributed to a class that removed nothing is
 another process's reclaim reported as this one's.
 
-**Exit mapping.** The owner's `7` (a live writer, or another pass's lock) maps to the pass's `6`
-DEFERRED through `delegate_rc`; `3` (unreadable census, refused headroom, missing library/bad dial),
-`4` (a scratch removal or a repack failed) and `5` (a dry run with candidates) pass through unchanged.
+**Exit mapping.** The owner's `7` (a live writer, another pass's lock, or a lock dir the owner could not
+attribute and therefore removed) maps to the pass's `6` DEFERRED through `delegate_rc`; `3` (unreadable
+census, refused headroom, missing library/bad dial), `4` (a scratch removal or a repack failed) and `5`
+(a dry run with candidates) pass through unchanged.
+
+⛔ **The repack bound is PER REPO, and the class bound is the backstop.** `REAP_GP_REPACK_TIMEOUT_SECONDS`
+(600) bounds ONE `git repack`, and the owner is invoked once with every `--repo` — so a cell with several
+object stores over threshold can still reach `DISK_REAPER_CLASS_TIMEOUT` (1800). The owner therefore
+traps `TERM`/`INT`: on a class-watchdog kill it NAMES the interruption, prints its `SUMMARY` for the
+repos it did handle, and exits `3` (fail-closed) — so the kill arrives as a red, attributable pass
+instead of an opaque `rc=124` with no ledger, and the repos not yet visited are claimed by nobody.
 
 **Run it by hand:** `scripts/reap-git-packs.sh --repo /path/to/checkout --dry-run`, then `--apply`.
-`scripts/reap-git-packs.test.sh` is the class's suite — 11 cases and 14 mutants, each case run twice.
+`scripts/reap-git-packs.test.sh` is the class's suite — 11 cases and 15 mutants, each case run twice.
 
 ## Bounded execution — the pass cannot assume GNU `timeout` (#2046)
 
@@ -1943,12 +1959,15 @@ with that case's arm neutered (must fail), so a case that has stopped checking a
 | N | **re-probe before removal**: a lane that enters an old, clean worktree DURING the pass preserves it (`reason=toctou`) | `if ! toctou_preserve "$canon"; then` → `if false; then` |
 
 `class=git-pack` has its own mutation-checked suite, `scripts/reap-git-packs.test.sh`
-(**11 case runs + 14 mutants = 25 outcomes, 37 assertions**). Two fixtures are worth naming because they
+(**11 case runs + 15 mutants = 26 outcomes, 39 assertions**). Two fixtures are worth naming because they
 are the class's whole premise: a **partial clone** (`--filter=blob:none --no-local`, `gc.auto=0`, one
 `.promisor` pack per fetch) which the armed pass must consolidate to ONE pack with **origin moved away**
 and `git fsck --strict` clean — that is the "no network, nothing un-partialized" property, measured
 rather than asserted — and a **fresh unreachable blob**, which must SURVIVE `--apply` (a prune would
-have destroyed a lane's staged work).
+have destroyed a lane's staged work). ⛔ The partial clone is partial **by measurement, not by intent**:
+the origin sets `uploadpack.allowFilter` (without it `--filter` is IGNORED and the "partial" clone is a
+full one), the fixture fetches rather than checking out (a `reset --hard` pulls every missing blob), and
+case A asserts the missing-object count is `> 0` BEFORE the pass and **unchanged** after it.
 
 | case | proves | mutant that must turn it red |
 |---|---|---|
@@ -1960,7 +1979,7 @@ have destroyed a lane's staged work).
 | F | the `--cruft` probe accepts **both short-help spellings** (`--[no-]cruft`/`--[no-]cruft-expiration` on git ≥ 2.44, `--cruft`/`--cruft-expiration` on 2.37–2.43), takes the legacy `-A --unpack-unreachable` path when neither is advertised, and **never** calls `git repack --help` (the MAN PAGER) | the `--cruft-expiration` probe → a pattern no help text contains |
 | G | the **headroom gate**: below `REAP_GP_MIN_FREE_MB` the repack is refused (rc 3, named `REFUSED-HEADROOM`, no new `tmp_pack_*`), and an **unreadable `df`** refuses it too | the headroom comparison → `if false` |
 | H | a **healthy repo exits 0 and never invokes `git repack`**, even while another `git fetch` runs — and reports `census=unread` (not consulted) | the under-threshold early return → `if false` |
-| I | the **lock** (a live holder defers, and the losing pass does not remove it), the **dedupe** (main + linked worktree → `repos=1`, named) and the **`GIT_*` scrub** (an inherited `GIT_DIR` naming another repo does not redirect the pass) | `mkdir` → `true`; the dedupe key → an unreachable string; the `unset GIT_*` line → `:` |
+| I | the **lock** (a live holder defers, and the losing pass does not remove it; a tokenless lock is honoured while YOUNG and **reclaimed past the bound** so the class self-heals), the **dedupe** (main + linked worktree → `repos=1`, named) and the **`GIT_*` scrub** (an inherited `GIT_DIR` naming another repo does not redirect the pass) | `mkdir` → `true`; the dedupe key → an unreachable string; the `unset GIT_*` line → `:`; and the lock-dir age probe → `-mmin "+999999"` (a tokenless lock can never age out) |
 | J | the **dials are bounded**, not merely digit-only: non-numeric / `1.5` / `-1` / ` 120` / a 20-digit value are refused at startup with `census=dial-invalid`, a leading-zero `0120` is NORMALISED, and an EMPTIED dial takes the shipped default rather than becoming unbounded | the magnitude bound → `:` |
 | K | a pass with **no repo** is a refusal (`census=no-repos`), naming the actual problem; an unusable `--repo` is named and refuses too | the no-`--repo` guard → `if false` |
 

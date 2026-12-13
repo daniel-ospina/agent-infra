@@ -4023,10 +4023,11 @@ if want_class runner-cache; then
     fi
 fi
 # ⛔ git-pack runs LAST OF ALL. It is the only class that executes a MULTI-MINUTE `git repack` (bounded by
-# its own REAP_GP_REPACK_TIMEOUT_SECONDS, default 600, which is deliberately below CLASS_TIMEOUT so the
-# class can always report WHY it stopped rather than being killed), and it is the least load-bearing on a
-# full disk — the other six classes free more, sooner. Scheduling it last means a slow object store can
-# never be the reason a bigger arm did not run.
+# its own REAP_GP_REPACK_TIMEOUT_SECONDS, default 600 — PER REPO, so a cell with several object stores
+# over threshold can still reach CLASS_TIMEOUT; the owner traps TERM and prints its SUMMARY before
+# exiting 3 there, which is what keeps a watchdog kill from arriving as an opaque rc 124 with no
+# ledger), and it is the least load-bearing on a full disk — the other six classes free more, sooner.
+# Scheduling it last means a slow object store can never be the reason a bigger arm did not run.
 want_class git-pack && { WANT_GP=1; reap_git_pack; heartbeat_lock; }
 
 # Verdict. ⛔ ONE ordering, expressed ONCE: 3 fail-closed (a delegate's own 3, "could not run", or a
