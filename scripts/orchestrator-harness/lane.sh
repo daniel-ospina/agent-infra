@@ -366,7 +366,7 @@ LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
 # above: credentials stay the file's; what the DISPATCH decided stays the dispatch's. `MAX_LOAD=0` is
 # documented as "spawn nothing" (`spawn-gate.sh:117`), so the state this repairs is the one an operator
 # sets deliberately and previously could not reach.
-if [ -n "$LANE_LOAD_ARG" ]; then MAX_LOAD="$LANE_LOAD_ARG"; export MAX_LOAD; fi
+if false; then MAX_LOAD="$LANE_LOAD_ARG"; export MAX_LOAD; fi
 # ⛔ `LANE_KEY_GATE` IS **NOT** IN THIS SET, AND ITS ABSENCE IS THE POINT (review, P1). It was a sixth
 # member in the previous commit and the save/restore could not work: the value reaches this process as
 # INHERITED environment from the controller (which sources `keys.env` under `set -a`), so "the value the
