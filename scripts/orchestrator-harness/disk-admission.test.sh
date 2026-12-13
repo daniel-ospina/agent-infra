@@ -1320,7 +1320,7 @@ provision_drives_seam() { # <file> -> 0 when a NON-COMMENT command references th
   # (`WTL=` / `_WTLIB=`) and the invocation is either sourced or shell-prefixed. The same applies to an
   # invocation whose shell is itself behind an option this walk does not read (`sudo -E bash "$X"`).
   awk '
-    function d1code(line,   i, n, ch, qc, keep, out, tok, prev, q1, q2, shellw, keyw, spawnw, cmd, cmdset, wlast, redirt) {
+    function d1code(line,   i, n, ch, qc, keep, out, tok, prev, q1, q2, shellw, keyw, spawnw, cmd, cmdset, wlast, redirt, opens_assign, j) {
       q1 = sprintf("%c", 39); q2 = "\""
       # a word that EXECUTES another command — its quoted argument is CODE
       shellw = "^(bash|sh|source|dash|zsh|ksh|\\.)$"
@@ -1328,9 +1328,30 @@ provision_drives_seam() { # <file> -> 0 when a NON-COMMENT command references th
       keyw   = "^(if|then|elif|else|while|until|do|!|time|\\{|\\()$"
       # prefix words: the command word is the next real word (`exec bash "$X"`)
       spawnw = "^(exec|command|env|sudo|doas|xargs|nohup|builtin|time|nice|stdbuf|timeout|setsid)$"
-      out = ""; qc = ""; keep = 0; tok = ""; cmd = ""; cmdset = 0; wlast = ""; redirt = 0
+      out = ""; qc = ""; keep = 0; tok = ""; cmd = ""; cmdset = 0; wlast = ""; redirt = 0; opens_assign = 0
       n = length(line)
-      for (i = 1; i <= n; i++) {
+      # ⛔ A MULTI-LINE QUOTED ASSIGNMENT RHS IS DATA, NOT CODE (#4476). `HARNESS_DIR_NOT_FARMED="…
+      # wt-lifecycle.sh\n"` (pi-bootstrap/tests/test-setup-no-nesting.sh:697-708) is a NAME LIST read by a
+      # `for` loop — a bare word on its own line inside the quotes, which this walk read as an UNQUOTED
+      # seam reference and flagged. That false positive is why arm J reds `bash-suites` on main for every
+      # PR. The span is DATA for the same measured reason a heredoc body is (see D2 below): the consumer
+      # names files, it does not run them. It is entered ONLY on the narrow measured shape — a quote
+      # OPENED AS AN ASSIGNMENT RHS — so a code span (`bash "…`) that runs past end-of-line is still
+      # scanned, and the skip ENDS at the closing quote, so code after it is still seen (both pinned as
+      # controls below, next to the guarantee they protect).
+      i = 1
+      if (dataq != "") {
+        # inside a data span carried from a previous line: drop up to its closing quote, then resume.
+        j = 0
+        for (i = 1; i <= n; i++) {
+          ch = substr(line, i, 1)
+          if (dataq == q2 && ch == "\\" && i < n) { i++; continue }
+          if (ch == dataq) { j = i; break }
+        }
+        if (j == 0) return ""
+        dataq = ""; i = j + 1
+      }
+      for (; i <= n; i++) {
         ch = substr(line, i, 1)
         if (qc != "") {
           if (ch == qc) { if (keep) out = out ch; qc = ""; continue }
@@ -1340,7 +1361,8 @@ provision_drives_seam() { # <file> -> 0 when a NON-COMMENT command references th
         }
         if (ch == q1 || ch == q2) {
           prev = (i > 1) ? substr(line, i - 1, 1) : ""
-          keep = (prev == "=") || (tok ~ shellw) ||
+          opens_assign = (prev == "=")
+          keep = opens_assign || (tok ~ shellw) ||
                  (cmd ~ shellw && (wlast ~ shellw || wlast ~ /^(-c|--command)$/))
           if (keep) out = out ch
           qc = ch
@@ -1363,6 +1385,8 @@ provision_drives_seam() { # <file> -> 0 when a NON-COMMENT command references th
         tok = tok ch
         out = out ch
       }
+      # an assignment RHS still open at end-of-line starts a DATA span for the following lines.
+      if (qc != "" && opens_assign) dataq = qc
       return out
     }
     /^[ \t]*#/ { next }
@@ -1598,6 +1622,26 @@ fi
 case "$(provision_neutralisation_offenders "$T/drv/seam-control.test.sh")" in
   ?*) ok "J) POSITIVE CONTROL: the REAL \`\$HERE/wt-lifecycle.sh\` is still a D1 driver — the boundary fix did not narrow the census" ;;
   *) bad "J) POSITIVE CONTROL FAILED: a real wt-lifecycle.sh reference is no longer a driver — D1 became blind and the census is vacuous" ;;
+esac
+# ── #4476: the measured FALSE POSITIVE that reds `bash-suites` on main for EVERY PR. A NAME LIST held
+# in a multi-line quoted ASSIGNMENT (pi-bootstrap/tests/test-setup-no-nesting.sh:697-708) is DATA read
+# by a `for` loop; a bare word on its own line inside the quotes is not an executed seam. Each fixture
+# is paired with the control that proves the skip did not buy its silence with D1's guarantee.
+printf 'LIST="\nuv-env.sh wt-lifecycle.sh\n"\necho "$/LIST"\n' > "$T/drv/data-assign.test.sh"
+printf 'LIST="\nuv-env.sh wt-lifecycle.sh\n"\nbash "$HERE/wt-lifecycle.sh"\n' > "$T/drv/data-assign-real.test.sh"
+printf 'bash "arg \\\nwt-lifecycle.sh"\n' > "$T/drv/code-span-multiline.test.sh"
+if [ -z "$(provision_neutralisation_offenders "$T/drv/data-assign.test.sh")" ]; then
+  ok "J) …a NAME LIST in a multi-line quoted ASSIGNMENT is DATA, not an executed seam (#4476: test-setup-no-nesting.sh:708)"
+else
+  bad "J) a multi-line quoted name list was read as an executed seam — D1 is still text-matching DATA, and that false positive reds bash-suites on main for every PR (#4476)"
+fi
+case "$(provision_neutralisation_offenders "$T/drv/data-assign-real.test.sh")" in
+  ?*) ok "J) POSITIVE CONTROL: the data span ENDS at its closing quote — a real driver AFTER the list is still flagged" ;;
+  *) bad "J) POSITIVE CONTROL FAILED: the data-span skip swallowed the rest of the file and hid a real driver — the #4476 fix opened a false NEGATIVE" ;;
+esac
+case "$(provision_neutralisation_offenders "$T/drv/code-span-multiline.test.sh")" in
+  ?*) ok "J) POSITIVE CONTROL: an unterminated CODE span (bash \"arg …) is NOT treated as data — a seam on its continuation line is still flagged" ;;
+  *) bad "J) POSITIVE CONTROL FAILED: a code span open at end-of-line was treated as data and hid a real driver — the data-span rule must enter ONLY on an assignment RHS" ;;
 esac
 # ── #3955 review Findings 2-3: the SEAM-REFERENCE shapes that were INVISIBLE. An unseen driver is
 # never required to neutralise the admission, so each of these made arm J fail OPEN for the suite that
