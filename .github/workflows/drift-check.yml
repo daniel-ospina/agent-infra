@@ -9,7 +9,8 @@ name: agent-infra drift check
 #   FAIL (exit 1)  — structural drift: .agent-infra-version pin mismatch or
 #                    missing, missing/stale symlinks (scripts/, CI workflows),
 #                    missing copied templates, workflow `uses:` refs pinned to
-#                    something other than manifest.ci.ref (#303 contract; check.ci.ref is kept in sync by the _checkCI guard, #387), inline
+#                    a different version than the selected manifest pin (ci.ref by
+#                    default, ci.optInRef via .agent-infra-ci-ref), inline
 #                    generic test jobs (node --test / vitest / tsx --test over
 #                    static globs or a python -m pytest / pytest dir-suite —
 #                    expressible via the reusable unit-test (node-ci.yml) /
@@ -27,8 +28,7 @@ name: agent-infra drift check
 #     uses: daniel-ospina/agent-infra/.github/workflows/drift-check.yml@main
 #
 # The checked-out agent-infra ref defaults to @main — "stale" means "differs
-# from latest main" (no release tags exist yet). agent-infra-ref is overridable
-# (e.g. pinning to a #303 release tag once the version contract lands).
+# from latest main". The agent-infra-ref input can override this default.
 #
 # Remediation (printed by the CLI on FAIL):
 #   run `agent-infra update` in this repo — or `./sync --all` from agent-infra
@@ -46,6 +46,10 @@ name: agent-infra drift check
 on:
   workflow_call:
     inputs:
+      runner-labels:
+        description: JSON array of required runner labels. Include self-hosted for dedicated runners.
+        type: string
+        default: '["ubuntu-latest"]'
       agent-infra-ref:
         type: string
         default: main
@@ -65,7 +69,7 @@ permissions:
 jobs:
   drift-check:
     name: agent-infra drift
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
     # #2055 — unbounded, this job could hang until the platform's 6-hour ceiling, and it is a
     # reusable workflow whose caller gets no other signal. No local distribution exists to take a p90
     # from (measured: `/actions/workflows/drift-check.yml/runs` → `total_count: 0`; the workflow is

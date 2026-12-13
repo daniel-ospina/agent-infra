@@ -7,7 +7,8 @@
 //   * Consumers pin `uses: daniel-ospina/agent-infra/.github/workflows/<wf>.yml@vX.Y.Z`
 //     — a semver git tag, bumped explicitly. agent-infra's own self-caller may
 //     use @main.
-//   * manifest.json `ci.ref` is the source of truth for the current pin.
+//   * manifest.json supplies one pin per checkout: ci.ref by default,
+//     ci.optInRef only with an explicit matching .agent-infra-ci-ref (#4671).
 //   * A stale pin BLOCKS (`agent-infra check` exits 1) — no auto-rewrite.
 //   * Any symlink under a consumer's .github/workflows/ is itself a broken
 //     workflow entry to GitHub Actions (#555) — reported as an issue.
@@ -22,6 +23,27 @@ const AGENT_INFRA_WORKFLOW_PREFIX = 'daniel-ospina/agent-infra/.github/workflows
 
 /** Reusable workflow files that consumers may pin. */
 const REUSABLE_WORKFLOWS = ['python-ci.yml', 'node-ci.yml', 'docs-ci.yml'];
+
+/** A consumer can opt into a published release, never choose an arbitrary ref. */
+function resolveCiRef(targetDir, ci) {
+  const marker = path.join(targetDir, '.agent-infra-ci-ref');
+  const stat = fs.lstatSync(marker, { throwIfNoEntry: false });
+  if (!stat) return ci.ref;
+
+  const ref = ci.optInRef;
+  if (typeof ref !== 'string' || !/^v\d+\.\d+\.\d+$/.test(ref) || ref === ci.ref) {
+    throw new Error('manifest has no distinct opt-in release');
+  }
+  // lstat rejects even dangling symlinks. Bound reads before opening the file.
+  if (!stat.isFile() || stat.size > ref.length + 2) {
+    throw new Error(`expected a regular file containing only ${ref}`);
+  }
+  const value = fs.readFileSync(marker, 'utf8');
+  if (value !== ref && value !== ref + '\n' && value !== ref + '\r\n') {
+    throw new Error(`expected exactly ${ref} or remove the marker to use ${ci.ref}`);
+  }
+  return ref;
+}
 
 /**
  * Parse `uses:` lines out of a workflow file.
@@ -71,7 +93,7 @@ function findWorkflowSymlinks(dir) {
 }
 
 /**
- * Compare a consumer's pinned `uses:` refs against the manifest ci.ref.
+ * Compare a consumer's pinned `uses:` refs against the selected manifest pin.
  * Returns [{ file, uses, ref, expected }] — empty when all pins match.
  * The target repo's own self-caller (@main) is included: a consumer on @main
  * IS drift (D2: only agent-infra itself may use @main); caller decides.
@@ -900,6 +922,7 @@ module.exports = {
   agentInfraUses,
   workflowFilesIn,
   findWorkflowSymlinks,
+  resolveCiRef,
   checkCiRefs,
   parseWorkflowJobs,
   findInlineGenericTestJobs,
