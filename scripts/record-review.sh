@@ -7118,12 +7118,12 @@ if [ "$CHECK_CARRY" -eq 1 ]; then
           printf 'surface-unknown\t%s\t%s\n' "$CC_DIFF" "$DIFF_HASH"
           echo "record-review.sh --check-carry: the reviewed CODE is unchanged across ${CC_HEAD:0:12}… → ${CC_LIVE_HEAD:0:12}… (comment-only delta), but the live head's check surface could not be READ (word='${CC_SURF_WORD:-<none>}', rc=${CC_SURF_RC}). A failed read is not a green one and nothing is certified here: RETRY, then re-record at the current head." >&2
           # ⛔ NAMED RESIDUAL (#4384 review, P2 sub-point): the `gh` diagnostic is suppressed INSIDE
-          # `check_surface_scan` (:6551 `2>/dev/null`), so this arm names the FACT of the refusal and
-          # its rc but not the CAUSE (rate limit vs auth vs transport). Un-suppressing it there would
-          # merge stderr into the function's stdout contract (:6516-:6522), where line 1 IS the verdict
-          # word every consumer parses — so the cause stays uncarried until a stderr channel is a
-          # deliberate part of that contract, rather than dropped here where it would not have helped:
-          # dropping the OUTER `2>/dev/null` changes nothing, because the inner one already ate it.
+          # `check_surface_scan` (`:6551` `2>/dev/null`), so this arm names the FACT of the refusal and
+          # its rc, not the CAUSE (rate limit vs auth vs transport). Dropping the OUTER `2>/dev/null`
+          # here would NOT recover it — the inner one already ate the `gh` error — and it would newly
+          # surface the function's OWN unrelated warning (`:6577`, an unparseable check-run row) on
+          # stderr. Recovering the cause means changing `:6551` inside a pinned gate, which is out of
+          # this fix's scope; rc is the discriminator this arm actually has, and it says so.
           echo "   (cause not carried: the gh read's stderr is suppressed inside check_surface_scan; rc=${CC_SURF_RC} is the discriminator)" >&2
           exit 8 ;;
       esac
