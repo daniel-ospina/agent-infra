@@ -305,7 +305,18 @@ skip_args=$(printf '%s\n' "$skip_sites" | grep . | LC_ALL=C sort | tr '\n' ' ')
 batch_guard_call=$(sed -n 's/^[[:space:]]*rail_already_running \(.*\); _brail_rc=\$?$/\1/p' "$SUT")
 [ "$batch_guard_call" = '"$repo" "$pr"' ] \
   || bad "the group planner must ASK rail_already_running about THIS REPO's #pr (got '$batch_guard_call') — the same defect as the loop's, one arm earlier: a batch planned on a guard asked about the number alone re-rails another repo's #pr"
-search_redirect=$(sed -n 's/^[[:space:]]*python3 - "\$repo" "\$RED_CAP" <<.PY. \(.*\)$/\1/p' "$SUT")
+# ⛔ THE ANCHOR IS THE REDIRECT, NOT THE ARGUMENT LIST. It pinned `"$repo" "$RED_CAP"` as a literal
+# prefix, so #4419 adding a third positional (`"$_rg_mode"`) made this sed match NOTHING and the arm
+# fail on a tree whose redirect was INTACT — a false red on main that reddened bash-suites for every
+# PR, i.e. exactly the class this file's own preamble says a test must never be (#2741). The ARGUMENTS
+# are pinned where they can be checked for real: the heredoc is EXTRACTED and DRIVEN below, and it
+# reads them by sys.argv index, so a changed or reordered positional reddens there by behaviour.
+# WHAT THIS STILL DELIBERATELY PINS: the exact redirect suffix on the shipped search call — dropping
+# `2>> "$LOG"` restores the defect (stderr to launchd's StandardErrorPath) and reddens here.
+# WHAT IT DOES NOT SEE (declared, not discovered): a spurious EXTRA argument that the heredoc ignores,
+# and a second `python3 … <<'PY'` call — the latter makes this capture multi-line and therefore fails
+# the comparison, so it is refused rather than silently satisfied.
+search_redirect=$(sed -n 's/^[[:space:]]*python3 - .*<<.PY. \(.*\)$/\1/p' "$SUT")
 case "$search_redirect" in
   '2>> "$LOG" > "$_cand"') ;;
   *) bad "the candidate search's stderr must go to \$LOG, not to the script's inherited stderr (got '$search_redirect') — unredirected it lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect" ;;
