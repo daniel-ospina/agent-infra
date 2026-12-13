@@ -164,11 +164,20 @@ CONST_LOCATE = (
     "        if st.st_uid!=os.getuid(): return False\n"
     "        if (st.st_mode & 0o022)!=0: return False\n"
     "    return True\n"
+    "# CELL_HOME IS AUTHORITATIVE WHEN SET (#4480): it is the CELL's own home, and a cell's HOME is not\n"
+    "# the account home (cells run HOME=/tmp/cell-home). Two measured consequences of the old order:\n"
+    "# (1) a cell that also carried a host-level farm executed the HOST's receiver, not its own;\n"
+    "# (2) every hermetic fixture that set CELL_HOME resolved the host's script, so the test that pins\n"
+    "#     the refusal classes went red on main. So there is NO fallback to the passwd home while\n"
+    "# CELL_HOME is set — falling back would re-introduce exactly that. A refusal is the correct answer:\n"
+    "# the caller's message says to farm the harness onto the cell. chain_ok below is unchanged.\n"
     "homes=[]\n"
-    "try: homes.append(pwd.getpwuid(os.getuid()).pw_dir)\n"
-    "except Exception: pass\n"
     "ch=os.environ.get('CELL_HOME')\n"
-    "if ch: homes.append(ch)\n"
+    "if ch:\n"
+    "    homes.append(ch)\n"
+    "else:\n"
+    "    try: homes.append(pwd.getpwuid(os.getuid()).pw_dir)\n"
+    "    except Exception: pass\n"
     "seen=set()\n"
     "for home in homes:\n"
     "    if not home or not os.path.isabs(home) or home in seen: continue\n"
@@ -180,6 +189,7 @@ CONST_LOCATE = (
     "    if (st.st_mode & 0o022)!=0: continue\n"
     "    if not chain_ok(home,p): continue\n"
     "    sys.stdout.write(p+'\\n')\n"
+    "    break\n"
 ) % RECV_BASENAME
 
 # The path the FAST probe tries first. It is not a trust decision (the cell verifies its own script by
@@ -416,7 +426,9 @@ def _locate_receiver(cmux, vm_id, probe_timeout=PHASE_TIMEOUT_PROBE):
     """Find the receiver ON THE CELL, verifying ownership of the file and every ancestor.
 
     Attempt 1 is the conventional farm path and costs one exec. Attempt 2 runs the CONSTANT `CONST_LOCATE`
-    program (no caller data in its argv at all) which uses `os.path.join` under the passwd home and
+    program (no caller data in its argv at all) which uses `os.path.join` under `CELL_HOME` when it is set —
+    the cell's own home, and it is AUTHORITATIVE: there is no fallback to the passwd home while it is set
+    (#4480) — and otherwise under the passwd home, and
     `os.lstat`-checks regular-file / uid-owned / not group-or-world-writable for the file AND every
     ancestor directory — so an unowned shim, a symlink, or a world-writable parent is refused rather
     than executed.
