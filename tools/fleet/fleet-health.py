@@ -1062,12 +1062,32 @@ def _lane_container_reap_status_path():
     return os.path.join(base, "lane-container-reap.status")
 
 
-def _lane_container_schedule_artifacts():
-    """Paths whose EXISTENCE means a scheduler was configured for this job on this box."""
+def _lane_container_artifact_paths():
+    """The units this job installs, in the ONE order both readers below walk them.
+
+    ⛔ ONE DERIVATION, because the two readers had their own copies of this tuple (the `.timer`
+    existence check and the `.service` arm check) and a second copy of a path list is the defect
+    this module's `REAPERS` table exists to refuse: the two would drift, and the drift is silent
+    — a `.timer` this box writes but an armed-check that never opens it reads as "not scheduled"
+    beside "armed". It is also the SEAM the suite pins (agent-infra#2741, the `verify` red it fixed): the paths are the one
+    ambient input a hermetic fixture cannot control from the environment, so the resolver — not
+    the fixture — is what the test redirects. See `fleet_health.test.py`'s container-reap
+    harness, which pins this the same way `#1863` pinned `_tortoise_repo_resolved`.
+    """
     home = os.path.expanduser("~")
-    return ("/etc/systemd/system/eldato-lane-container-reap.timer",
-            os.path.join(home, ".config", "systemd", "user", "eldato-lane-container-reap.timer"),
+    return ("/etc/systemd/system/eldato-lane-container-reap.service",
+            os.path.join(home, ".config", "systemd", "user", "eldato-lane-container-reap.service"),
             os.path.join(home, "Library", "LaunchAgents", LANE_CONTAINER_LABEL + ".plist"))
+
+
+def _lane_container_schedule_artifacts():
+    """Paths whose EXISTENCE means a scheduler was configured for this job on this box.
+
+    Derived from `_lane_container_artifact_paths()` — a systemd unit is scheduled by its paired
+    `.timer` (the unit the installer actually enables), while a launchd plist IS the schedule.
+    """
+    return tuple(p[:-len(".service")] + ".timer" if p.endswith(".service") else p
+                 for p in _lane_container_artifact_paths())
 
 
 def _lane_container_reap_is_scheduled():
@@ -1097,12 +1117,8 @@ def _lane_container_artifact_armed():
     the staleness bound (and make the installer's `--status` fail, which `cloud-cell-bringup.sh` turns
     into a cell refusal). The installed unit says what the SCHEDULE will do; that is the question.
     """
-    home = os.path.expanduser("~")
-    units = ("/etc/systemd/system/eldato-lane-container-reap.service",
-             os.path.join(home, ".config", "systemd", "user", "eldato-lane-container-reap.service"),
-             os.path.join(home, "Library", "LaunchAgents", LANE_CONTAINER_LABEL + ".plist"))
     seen = False
-    for path in units:
+    for path in _lane_container_artifact_paths():
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
                 body = fh.read()
