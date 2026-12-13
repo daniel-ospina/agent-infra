@@ -943,11 +943,25 @@ if [ -s "$TMP/worker-guard.sh" ] && bash -n "$TMP/worker-guard.sh" 2>/dev/null; 
   done
   # ⚠️ review round 3: §j sourced the fragment standalone, so the guard's POSITION was unpinned
   # — moved after run_agent it would refuse only AFTER the reviewer ran and was paid for.
+  # ⛔ THE LAUNCH ANCHOR IS A CALLEE+PROMPT PAIR, NOT `^run_agent "` (#4479). #4479 deleted merge-one.sh's
+  # own `run_agent()` and ported the reviewer to `spawn-gate.sh::run_agent`, so the launch is now
+  # `BRIEF_GATE_CALLER=merge-one run_agent … "reviewer PR #$PR"` on ONE line. The old line-start anchor
+  # then matched NOTHING, `_ra_ln` came back empty, and THIS ARM reddened `main` on every PR while the
+  # property it protects stayed intact (the refusal still sits above the launch) — the same over-block
+  # class #4497 records for `auto-rail.accounting.test.sh`. Anchor on the two facts the property is
+  # ACTUALLY about — the CALLEE and the reviewer PROMPT — which no legitimate change to the line's argv,
+  # env prefix or spacing touches; and grade a VANISHED anchor separately from a MOVED one, because
+  # "the pin rotted" and "the guard moved" are different defects with different fixes.
   _wg_ln="$(grep -n 'REFUSED: the merge contract is UNKNOWN' "$MERGE" | head -1 | cut -d: -f1)"
-  _ra_ln="$(grep -n '^run_agent "' "$MERGE" | head -1 | cut -d: -f1)"
-  [ -n "$_wg_ln" ] && [ -n "$_ra_ln" ] && [ "$_wg_ln" -lt "$_ra_ln" ] \
-    && { echo "  ✅ the refusal sits BEFORE the reviewer (line $_wg_ln < run_agent @ $_ra_ln)"; PASS=$((PASS+1)); } \
-    || { echo "  ❌ the refusal moved after the reviewer (refusal@${_wg_ln:-none} run_agent@${_ra_ln:-none}) — it must fire before any reviewer is paid"; FAIL=$((FAIL+1)); }
+  _ra_ln="$(grep -nE '(^|[[:space:]])run_agent[[:space:]].*reviewer PR #' "$MERGE" | head -1 | cut -d: -f1)"
+  if [ -z "$_ra_ln" ]; then
+    echo "  ❌ the reviewer-launch ANCHOR matched no line in merge-one.sh (want a line carrying 'run_agent … \"reviewer PR #\$PR\"') — the pin rotted, the SUT did not; repair the anchor"
+    FAIL=$((FAIL+1))
+  else
+    [ -n "$_wg_ln" ] && [ "$_wg_ln" -lt "$_ra_ln" ] \
+      && { echo "  ✅ the refusal sits BEFORE the reviewer (line $_wg_ln < run_agent @ $_ra_ln)"; PASS=$((PASS+1)); } \
+      || { echo "  ❌ the refusal moved after the reviewer (refusal@${_wg_ln:-none} run_agent@$_ra_ln) — it must fire before any reviewer is paid"; FAIL=$((FAIL+1)); }
+  fi
 else
   echo "  ❌ could not extract the worker authority-unknown guard from merge-one.sh"; FAIL=$((FAIL+1))
 fi
