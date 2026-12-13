@@ -242,7 +242,7 @@ function prefixonly(q,   t) {
   # duplicate") — the over-block is visible, the skip was not.
   # Pinned by the arms `(prefix-long-list)`, `(prefix-long-list/termination)` and
   # `(prefix-mixed-quote)` below, which bound the cost, the verdict and the fail-closed direction.
-  return (t ~ /(^|[;&|({})])[ \t"']*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|([^ \t\\"']|\\[ \t])*)[ \t]+)+$/)
+  return (t ~ /(^|[;&|({})])[ \t"']*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|([^ \t\\]|\\[ \t])*)[ \t]+)+$/)
 }
 # ⛔ THE PREFIX THE DISJOINT PREDICATE CAN NO LONGER READ — ONE PASSING SCAN, NEVER A REGEX, AND NEVER A
 # HEURISTIC (drainer lane, BOTH MEASURED). `prefixonly` above drops a value that MIXES bare text and a
