@@ -394,11 +394,7 @@ LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
 # ⛔ The no-caller case needs no arm: with `LANE_LOAD_ARG` empty this block does not run at all, and an
 # `abc` ceiling then reaches `can_spawn`'s arithmetic and refuses exactly as `main` does.
 if is_limit "$LANE_LOAD_ARG"; then
-  if is_limit "${MAX_LOAD:-}"; then
-    if [ "$LANE_LOAD_ARG" -lt "$MAX_LOAD" ]; then MAX_LOAD="$LANE_LOAD_ARG"; fi
-  else
-    MAX_LOAD=0
-  fi
+  if ! is_limit "${MAX_LOAD:-}" || [ "$LANE_LOAD_ARG" -lt "$MAX_LOAD" ]; then MAX_LOAD="$LANE_LOAD_ARG"; fi
   export MAX_LOAD
 fi
 # ⛔ `LANE_KEY_GATE` IS **NOT** IN THIS SET, AND ITS ABSENCE IS THE POINT (review, P1). It was a sixth
