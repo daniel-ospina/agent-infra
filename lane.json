@@ -1,0 +1,23 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 201,
+  "ended_at": 1797134336,
+  "exit_code": 143,
+  "heartbeat_at": 1797134336,
+  "host": "pi-cell-1",
+  "issue": 9999,
+  "kind": "lane",
+  "lane_id": "pi-cell-1.klane-9999-1797134135-p860560-f4c02bb5",
+  "lease_until": 1797170936,
+  "pid": 860560,
+  "reason": "lane test-fixture repro killed by drainer lane before any work: no PR, no artifacts",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797134135,
+  "state": "FAILED",
+  "tag": "9999",
+  "worktree": "/tmp/tmp.agCv0GStlh/repo/.worktrees/fix-7"
+}
