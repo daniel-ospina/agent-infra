@@ -3628,22 +3628,27 @@ SH
 fi
 
 # the agent invocation is wall-clock bounded, portably (macOS has no timeout/gtimeout)
-sed -n '/^run_agent() {/,/^}/p' "$MERGE" > "$TMP/runagent.sh"
-if need "$TMP/runagent.sh" "run_agent() is extracted from the shipped merge-one.sh"; then
-  # NOTE: the heredoc must EXPAND $TMP (unquoted) while leaving the runtime substitutions for the
-  # script itself. A quoted heredoc left the source path literal, so run_agent never got defined and
-  # the check passed on "command not found" — the exact vacuity this file exists to prevent.
+# ⛔ #4416: merge-one.sh no longer carries a private `run_agent()` copy — it sources `spawn-gate.sh`
+# and runs its reviewer through the single gated `run_agent()`. Pin that merge-one.sh has no private
+# copy, then drive the shipped `spawn-gate.sh::run_agent()` under `KIND=reviewer`.
+if grep -qE '^run_agent\(\)' "$MERGE"; then
+  ck "merge-one.sh no longer carries a private run_agent() (#4416)" 1
+else
+  ck "merge-one.sh no longer carries a private run_agent() (#4416)" 0
+  # NOTE: the heredoc must EXPAND $TMP/$HERE (unquoted) while leaving runtime substitutions for the
+  # script itself. Neutralise capacity/preflight confounders so this arm tests the wall-clock bound.
   cat > "$TMP/ra.sh" <<SH
-pi() { sleep 60; }
-. "$TMP/runagent.sh"
-# ⛔ THE PROMPT IS A REAL BRIEF, NOT /dev/null (agent-infra#2258). run_agent now refuses a brief with
-# no research contract (80) BEFORE it spawns, so this arm's `/dev/null` would make the shipped
-# run_agent return 80 without ever launching `pi` — and the assertion below ("it ran, and was cut off
-# at the wall limit") would fail for a reason that has nothing to do with the timeout it exists to
-# test. Rendering the canonical block keeps the fixture HONEST: the function under test still gets a
-# brief of the shape a real dispatch carries.
+mkdir -p "$TMP/ra-bin" "$TMP/ra-o/state" "$TMP/ra-repo"
+git init -q "$TMP/ra-repo" && git -C "$TMP/ra-repo" remote add origin https://github.com/owner/repo.git
+printf '#!/bin/sh\nsleep 60\n' > "$TMP/ra-bin/pi"; chmod +x "$TMP/ra-bin/pi"
+printf '#!/bin/sh\ncase "\$*" in *state=open*) echo 0 ;; *state=closed*) : ;; *) exit 1 ;; esac\n' > "$TMP/ra-bin/gh"; chmod +x "$TMP/ra-bin/gh"
+export PATH="$TMP/ra-bin:\$PATH" O="$TMP/ra-o" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0
+export MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0
+cd "$TMP/ra-repo" || exit 2
+. "$HERE/spawn-gate.sh"
+load1() { printf '1'; }
 brief_gate_sh="$HERE/brief-gate.sh"; bash "\$brief_gate_sh" --section reviewer > "$TMP/ra-brief.txt"
-start=\$(date +%s); run_agent 2 "$TMP/ra.log" "$TMP/ra-brief.txt"; rc=\$?; end=\$(date +%s)
+start=\$(date +%s); run_agent 2 "$TMP/ra.log" "$TMP/ra-brief.txt" "reviewer test"; rc=\$?; end=\$(date +%s)
 echo "\$((end-start)) \$rc"
 SH
   ra="$(bash "$TMP/ra.sh" 2>/dev/null | tail -1)"
@@ -3651,7 +3656,7 @@ SH
   # must have actually run (a real abort, non-zero rc), and been cut off well before the 60s sleep
   ran=0; grep -q 'wall_limit=' "$TMP/ra.log" 2>/dev/null && ran=1
   if [ "$ran" = "1" ] && [ "${1:-0}" -ge 1 ] && [ "${1:-99}" -lt 30 ] && [ "${2:-0}" -ne 0 ]; then rc=0; else rc=1; fi
-  ck "shipped run_agent() kills a hung agent at the wall limit (elapsed=${1:-?}s rc=${2:-?} ran=$ran)" $rc
+  ck "shipped run_agent() (KIND=reviewer) kills a hung agent at the wall limit (elapsed=${1:-?}s rc=${2:-?} ran=$ran)" $rc
 fi
 
 # ── 16) a FAILED open-PR count is never read as zero ─────────────────────────────

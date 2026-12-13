@@ -51,7 +51,9 @@ echo "==> #3036 merge-one record recovery ($HERE)"
 # ── the stub toolchain ────────────────────────────────────────────────────────
 # PATH is replaced with this directory for every driven worker, so nothing on the host can make a
 # negative case pass and no real `gh` can reach the network.
-COREUTILS="date tr mkdir cp rm mv ls cat dirname basename env sed grep chmod head tail awk seq sleep diff stat touch true false df sha256sum shasum ps mktemp tee"
+COREUTILS="date tr mkdir cp rm mv ls cat dirname basename env sed grep chmod head tail awk seq sleep diff stat touch true false df sha256sum shasum ps mktemp tee vm_stat sh wc sysctl uptime cut"
+export DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0
+export LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1
 STUBS="$TMP/stubs"
 mkdir -p "$STUBS"
 for b in $COREUTILS; do
