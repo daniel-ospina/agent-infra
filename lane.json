@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16101.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16050-openrouter-402-backup"
+    },
+    {
+      "kind": "sha",
+      "value": "ee57fbf94be6b0137549ca15cfd944a2ff5b40a1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16101"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 6301,
+  "ended_at": 1797133890,
+  "exit_code": 0,
+  "heartbeat_at": 1797133890,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16101-1797127589-p2173579-08132edb",
+  "lease_until": 1797170490,
+  "pid": 2173579,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797127589,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16101",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16101"
+}
