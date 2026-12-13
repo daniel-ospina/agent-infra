@@ -1491,7 +1491,17 @@ W_COUNT="$(grep -cE '(>>?\||>>?|tee)[[:space:]]*(-[A-Za-z]+[[:space:]]+)*"?[^"[:
 # helper, below every refusal arm) are unchanged.
 W_LINE="$(grep -nE '^  (\{ )?printf .%s.n. *"\$REVIEW_ROUND" > "\$_rr_(f|new)"' "$MW" | cut -d: -f1 | head -1)"
 [ -n "$W_LINE" ] || W_LINE="$(grep -n '> "\$_rr_f" 2>/dev/null' "$MW" | cut -d: -f1 | head -1)"
-R_LINE="$(grep -n '^run_agent "${REVIEW_TIMEOUT' "$MW" | cut -d: -f1 | head -1)"
+# ⛔ THE REVIEWER LAUNCH IS AN INVOCATION, NOT A LINE THAT MUST BEGIN WITH IT (#4442, measured
+# 2026-12-13). `R_LINE` used to anchor on `^run_agent "${REVIEW_TIMEOUT`, so when `e673b323b` (#4442)
+# prefixed the call with `BRIEF_GATE_CALLER=merge-one` at `merge-one.sh:2132`, the grep matched NOTHING,
+# `R_LINE` was empty, `GUARD_OK` stayed 0 and this arm reddened EVERY PR's `bash-suites (4)` while the
+# property it protects (the trap registered before the reviewer) was intact. That is the same pin-rot
+# class `test-gates.sh` and `auto-rail.accounting.test.sh` carry: a TEXT pin reading a line it does not
+# own, reddening the fleet and naming the wrong cause. A leading `VAR=value` assignment is part of the
+# invocation's ENVIRONMENT, so it is allowed for here; the ORDERING the arm exists for is unchanged —
+# inserting an early launch above the trap still reddens it (measured: `R_LINE` becomes that earlier
+# line, which is below the trap, so `GUARD_OK` stays 0).
+R_LINE="$(grep -nE '^([A-Za-z_][A-Za-z0-9_]*=[^ ]* +)*run_agent "\$\{REVIEW_TIMEOUT' "$MW" | cut -d: -f1 | head -1)"
 # the guarded ingress CALL — the exact line, so an appended `&& false` / `|| true` cannot satisfy it
 CALL_LINE="$(grep -nxF 'if [ "${AGENT_STARTED:-0}" = "1" ]; then review_round_spend; fi' "$MW" | cut -d: -f1 | head -1)"
 # the exit hook: defined before `run_agent`, and registered FIRST on the trap

@@ -446,6 +446,32 @@ kout="$(STUB_KEY_UNKNOWN=1 CELL_HOME="$CELLH" RECV_HARNESS_DIR="$FH" O="$OBASE" 
         --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
 ck "T4f a key gate that neither passes nor refuses 82 fails closed as cannot-verify" \
    "$([ "$(jsonf outcome "$kout")" = "cannot-verify" ] && echo 0 || echo 1)"
+# ⛔ T4g — THE DETACHED ENVIRONMENT IS NOT AN INPUT. `_run` is spawned by systemd/tmux, so it inherits the
+# USER MANAGER's or the tmux SERVER's `HOME`/`CELL_HOME` — not the cell's. It must therefore source the
+# credential snippet from the MANIFEST's cell home, never from whatever `$HOME` the detached session
+# happened to carry: on a box whose inherited `HOME` has no `keys.env` (a GitHub-hosted runner,
+# `HOME=/home/runner`) the old derivation skipped the snippet entirely, so the lane started WITHOUT the
+# file's environment — and T4b above reded on every hosted runner while passing on every self-hosted
+# cell, which is the migrating `bash-suites` red of #4295. Driven, not grepped: the shipped `_run` is
+# re-entered under a foreign `HOME`/`CELL_HOME` and the launcher's own observable must still appear.
+MAN4="$OBASE/state/remote-dispatch/$DID/manifest.json"
+# ⛔ A MARKER, NOT JUST `rm`. T4a's supervisor is DETACHED, so a slow one could recreate `$L` after the
+# `rm -f` and this arm would then be green on ANOTHER process's output — the same "passed for a reason
+# other than the one it names" defect that made T4b box-dependent. Requiring `$L` to be NEWER than the
+# marker makes the file this run's evidence, and the manifest's own `name` is asserted so a stale
+# same-id manifest cannot silently retarget the arm.
+rm -f "$L"; : > "$T/t4g.marker"; sleep 1
+ck "T4g FIXTURE: the launcher file is gone and the manifest names t4lane" \
+   "$([ ! -f "$L" ] && grep -q '\"name\": \"t4lane\"' "$MAN4" && echo 0 || echo 1)"
+# `CELL_HOME` is set to the SAME keyless directory as `HOME` on purpose: `cell_home_resolve` prints an
+# explicit override verbatim, so without it the resolver would recover this box's real account home and
+# the arm would silently measure the operator's `~/keys.env` instead of the receiver (that is exactly how
+# T4b above passes here while failing on a hosted runner).
+env -u ENV_FILE CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" RECV_HARNESS_DIR="$FH" \
+    O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" bash "$RECV" _run --dispatch-id "$DID" --name t4lane \
+    --manifest "$MAN4" >/dev/null 2>&1
+ck "T4g the supervisor sources the snippet from the MANIFEST, not from its foreign detached HOME" \
+   "$([ -f "$L" ] && [ "$L" -nt "$T/t4g.marker" ] && grep -qx 'SNIPPET_RAN=1' "$L" && echo 0 || echo 1)"
 
 # ══ T5 — detachment, the fd-3 close, and dispatch-bound verification ═════════════════════════════
 echo "== T5: detached supervisor + fd-3 close + verify classification"
