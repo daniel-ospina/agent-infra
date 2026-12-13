@@ -305,9 +305,24 @@ skip_args=$(printf '%s\n' "$skip_sites" | grep . | LC_ALL=C sort | tr '\n' ' ')
 batch_guard_call=$(sed -n 's/^[[:space:]]*rail_already_running \(.*\); _brail_rc=\$?$/\1/p' "$SUT")
 [ "$batch_guard_call" = '"$repo" "$pr"' ] \
   || bad "the group planner must ASK rail_already_running about THIS REPO's #pr (got '$batch_guard_call') — the same defect as the loop's, one arm earlier: a batch planned on a guard asked about the number alone re-rails another repo's #pr"
-search_redirect=$(sed -n 's/^[[:space:]]*python3 - "\$repo" "\$RED_CAP" <<.PY. \(.*\)$/\1/p' "$SUT")
+# ⛔ THIS PIN WAS RED ON `main` FROM 2026-12-10 TO 2026-12-13 AND MADE `bash-suites (7)` UNPASSABLE FOR EVERY
+# PR (measured: `bash scripts/orchestrator-harness/auto-rail.accounting.test.sh` → `rc=1` at `6bef934d` and at
+# `01b5e224`, with CI agreeing on an unrelated head, PR #4481 shard 7 job `150864781455`: "❌ SHARD FAILED (rc 1):
+# scripts/orchestrator-harness/auto-rail.accounting.test.sh").
+# ⛔ THE CAUSE WAS A SHAPE PIN, NOT A REGRESSION: #4419 (`624d105a`) added a THIRD argument to the candidate
+# heredoc's invocation — `python3 - "$repo" "$RED_CAP" "$_rg_mode" <<'PY' 2>> "$LOG" > "$_cand"` — and this
+# matcher still required `"$RED_CAP"` to be followed IMMEDIATELY by the heredoc opener, so it captured the
+# empty string and the arm above failed on a line that still redirects exactly as intended. The invariant this
+# arm exists for is `stderr → $LOG, stdout → $_cand`, and the SUT never stopped honouring it.
+# ⛔ SO THE MATCHER TOLERATES THE ARGUMENT LIST, NOT THE REDIRECTION. `.*` between `"$RED_CAP"` and the opener
+# lets the invocation grow (any number of trailing args) while the CAPTURE — the redirection list itself — is
+# still asserted EXACTLY, in either of the two orders bash evaluates identically (both spellings send stdout to
+# `$_cand` and stderr to `$LOG`; left-to-right redirection order is not what this arm protects). A future
+# argument does not red the fleet; a future unredirected heredoc still does.
+search_redirect=$(sed -n 's/^[[:space:]]*python3 - "\$repo" "\$RED_CAP".*<<.PY. \(.*\)$/\1/p' "$SUT")
 case "$search_redirect" in
-  '2>> "$LOG" > "$_cand"') ;;
+  '2>> "$LOG" > "$_cand"' | '> "$_cand" 2>> "$LOG"') ;;
+  '') bad "the candidate search's invocation is not findable at all in $SUT — this arm greps for 'python3 - \"\$repo\" \"\$RED_CAP\"' followed by a heredoc opener; the INVOCATION moved (got ''), so the redirection cannot be checked. Update this matcher, do not delete the arm: an unredirected candidate search lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect" ;;
   *) bad "the candidate search's stderr must go to \$LOG, not to the script's inherited stderr (got '$search_redirect') — unredirected it lands in launchd's StandardErrorPath, the channel this file documents as the grave of the original defect" ;;
 esac
 # ⛔ THE STARTUP LINE MUST NAME THE POPULATION IT RESOLVED (P2, text — and declared as text, for the same
