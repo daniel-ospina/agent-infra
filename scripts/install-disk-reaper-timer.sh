@@ -378,6 +378,7 @@ refuse_transient_target() {
              reap-runner-cache.sh \
              reap-landed-worktrees.sh \
              reap-git-packs.sh \
+             reap-docker.sh \
              lib/live-paths.sh lib/cell-home.sh; do
         # ⛔ `reap-landed-worktrees.sh` IS THE THIRD ARM OF `class=worktree` (#4194/#4205) and it was
         # missing here: both scheduled artifacts pin it, so a box installed WITHOUT it got a unit naming
@@ -965,6 +966,103 @@ argv_has_token() {
     return 1
 }
 
+# exec_target_missing_reason — inspect one tokenized ExecStart argv (stdin: one token per line) and
+# print the missing executable or script path when broken, or return 1 when healthy / inline `-c`.
+exec_target_missing_reason() {
+    local -a t=()
+    local line prog i tok
+    while IFS= read -r line; do t[${#t[@]}]="$line"; done
+    [ "${#t[@]}" -gt 0 ] || return 1
+    i=0
+    prog="${t[0]}"
+    while :; do
+        while :; do
+            case "$prog" in
+                '!!'*) prog="${prog#'!!'}" ;;
+                '+'*|'!'*|'@'*|'-'*) prog="${prog#?}" ;;
+                *) break ;;
+            esac
+        done
+        [ -n "$prog" ] || return 1
+        case "${prog##*/}" in
+            env)
+                if [ "${prog#/}" != "$prog" ] && [ ! -x "$prog" ]; then
+                    printf 'missing executable %s\n' "$prog"; return 0
+                fi
+                i=$((i + 1))
+                while [ "$i" -lt "${#t[@]}" ]; do
+                    tok="${t[$i]}"
+                    case "$tok" in
+                        -*)  i=$((i + 1)); continue ;;
+                        *=*) i=$((i + 1)); continue ;;
+                    esac
+                    prog="$tok"; break
+                done
+                [ "$i" -lt "${#t[@]}" ] || return 1
+                continue ;;
+            bash|sh|dash|zsh|ksh)
+                if [ "${prog#/}" != "$prog" ]; then
+                    [ -x "$prog" ] || { printf 'missing shell %s\n' "$prog"; return 0; }
+                elif ! command -v "$prog" >/dev/null 2>&1; then
+                    printf 'missing shell %s\n' "$prog"; return 0
+                fi
+                i=$((i + 1))
+                while [ "$i" -lt "${#t[@]}" ]; do
+                    tok="${t[$i]}"
+                    i=$((i + 1))
+                    case "$tok" in
+                        --) break ;;
+                        -*c*) return 1 ;;   # inline `-c` / `-lc` command string, never a script path
+                        -*) continue ;;
+                    esac
+                    [ -e "$tok" ] || { printf 'missing script %s\n' "$tok"; return 0; }
+                    return 1
+                done
+                if [ "$i" -lt "${#t[@]}" ]; then
+                    tok="${t[$i]}"
+                    [ -e "$tok" ] || { printf 'missing script %s\n' "$tok"; return 0; }
+                fi
+                return 1 ;;
+            *)
+                if [ "${prog#/}" != "$prog" ]; then
+                    [ -x "$prog" ] || { printf 'missing executable %s\n' "$prog"; return 0; }
+                elif ! command -v "$prog" >/dev/null 2>&1; then
+                    printf 'missing executable %s\n' "$prog"; return 0
+                fi
+                return 1 ;;
+        esac
+    done
+}
+
+# retire_broken_box_cache_guard — disable inert hand-installed box-cache-guard when its ExecStart
+# target executable or script path is missing on disk (#4165). Scoped to $UNIT_DIR, DRY_RUN=1-safe.
+retire_broken_box_cache_guard() {
+    local _bcg_svc="$UNIT_DIR/box-cache-guard.service"
+    local _bcg_unit="" _bcg_execs="" _bcg_exec="" _bcg_tokens="" _bcg_rc=0 _bcg_why=""
+    [ -f "$_bcg_svc" ] || return 0
+    _bcg_unit="$(unit_text_from_files "$_bcg_svc" "$_bcg_svc.d"/*.conf 2>/dev/null || true)"
+    [ -n "$_bcg_unit" ] || return 0
+    _bcg_execs="$(effective_execstarts "$_bcg_unit")"
+    [ -n "$_bcg_execs" ] || return 0
+    while IFS= read -r _bcg_exec; do
+        [ -n "$_bcg_exec" ] || continue
+        _bcg_tokens="$(split_words "$_bcg_exec")"; _bcg_rc=$?
+        [ "$_bcg_rc" -eq 0 ] || continue
+        if _bcg_why="$(printf '%s\n' "$_bcg_tokens" | exec_target_missing_reason)"; then
+            break
+        fi
+        _bcg_why=""
+    done <<<"$_bcg_execs"
+    [ -n "$_bcg_why" ] || return 0
+    if [ "${DRY_RUN:-0}" = "1" ]; then
+        log_line "dry-run: would disable broken extra unit box-cache-guard in $UNIT_DIR ($_bcg_why)"
+        return 0
+    fi
+    $SC disable --now box-cache-guard.timer box-cache-guard.service >/dev/null 2>&1 || true
+    log_line "  retired: disabled broken extra unit box-cache-guard in $UNIT_DIR ($_bcg_why)"
+    return 0
+}
+
 verify_installed_unit() {
     local unit="" execs="" exec="" tokens="" rc=0 want_home="" got_home="" envmap="" hazards="" ok=0 bad=""
     if ! unit="$(service_effective_unit)"; then
@@ -1423,6 +1521,7 @@ do_install_systemd() {
         # by this same verb, and a preview that omits it makes the thresholds it renders unreadable
         # before they are baked into a persistent unit. Its own DRY_RUN branch renders and prints.
         install_cache_trigger_units || return 1
+        retire_broken_box_cache_guard || return 1
         return 0
     fi
 
@@ -1484,6 +1583,7 @@ do_install_systemd() {
     # if the hourly unit is refused, the box has no reaper at all and this script must fail before it
     # spends an install on a pass that covers one class.
     install_cache_trigger_units || return 1
+    retire_broken_box_cache_guard || return 1
 
     log_line "installed: target=$TARGET dir=$UNIT_DIR changed=$changed"
     log_line "  reaper: $REAPER"

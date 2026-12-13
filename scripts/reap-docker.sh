@@ -25,11 +25,12 @@
 #   · `docker volume prune --all` removes NAMED unused volumes — a DATA-LOSS decision. It deletes the
 #     volume behind a service that is merely stopped (#907 is the recorded instance of that class on
 #     this estate: a FalkorDB with "no volume, no volume-backup").
-# So the volumes this file touches are OPT-IN (`--volumes`, `REAP_DOCKER_VOLUMES=1`, default OFF) and
-# even then STRICTLY NAMED: only `buildx_buildkit_*_state` (BuildKit's own throwaway builder state)
-# and, on a server ≥ 23.0, the daemon's own anonymous-only `volume prune`. There is no code path in
-# this file that runs `volume prune --all`, and `is_protected_name` refuses every shared-DB name a
-# second time even though the prefix match alone already excludes them.
+# So the volumes this file touches are ARMED by default (`REAP_DOCKER_VOLUMES=1`; disarm with
+# `--no-volumes` or `REAP_DOCKER_VOLUMES=0`) and EVEN THEN STRICTLY NAMED: only
+# `buildx_buildkit_*_state` (BuildKit's own throwaway builder state) and, on a server ≥ 23.0, the
+# daemon's own anonymous-only `volume prune`. There is no code path in this file that runs `volume
+# prune --all`, and `is_protected_name` refuses every shared-DB name a second time even though the
+# prefix match alone already excludes them.
 #
 # ── THE BOUNDARY WITH `lane-container-reap.sh` (#3372 / PR #4436) ───────────────────────────────
 # That owner already owns the per-lane test-DB population — `fdb-lane-*`, `*-pg`, `*-fdb`,
@@ -97,7 +98,7 @@
 #   REAP_DOCKER_ROOT_DIR                  the daemon's data root. UNSET = parse `"data-root"` from
 #                                         /etc/docker/daemon.json when readable, else /var/lib/docker.
 #                                         Set = authoritative (a test seam AND an operator pin).
-#   REAP_DOCKER_VOLUMES                   0/1 — arm the volume arms (default 0, DISARMED)
+#   REAP_DOCKER_VOLUMES                   0/1 — arm the volume arms (default 1, ARMED; 0 disarms)
 #   REAP_DOCKER_BIN                       the client (default docker)
 #   REAP_DOCKER_PS_BIN                    the process census (default ps)
 #   REAP_DOCKER_NOW_EPOCH                 the clock (test seam; empty = `date +%s`)
@@ -135,11 +136,11 @@ if [ "${TB_TIMEOUT_KIND:-}" = "invalid" ]; then
 fi
 
 # ── operands ────────────────────────────────────────────────────────────────────────────────────
-BUILDX_MIN_AGE="${REAP_DOCKER_BUILDX_MIN_AGE_SECONDS:-14400}"
-VOLUME_MIN_AGE="${REAP_DOCKER_VOLUME_MIN_AGE_SECONDS:-14400}"
-IMAGE_MIN_AGE_H="${REAP_DOCKER_IMAGE_MIN_AGE_HOURS:-48}"
-CACHE_MIN_AGE_H="${REAP_DOCKER_CACHE_MIN_AGE_HOURS:-48}"
-CMD_TIMEOUT="${REAP_DOCKER_CMD_TIMEOUT_SECONDS:-120}"
+REAP_DOCKER_BUILDX_MIN_AGE_SECONDS="${REAP_DOCKER_BUILDX_MIN_AGE_SECONDS:-14400}"
+REAP_DOCKER_VOLUME_MIN_AGE_SECONDS="${REAP_DOCKER_VOLUME_MIN_AGE_SECONDS:-14400}"
+REAP_DOCKER_IMAGE_MIN_AGE_HOURS="${REAP_DOCKER_IMAGE_MIN_AGE_HOURS:-48}"
+REAP_DOCKER_CACHE_MIN_AGE_HOURS="${REAP_DOCKER_CACHE_MIN_AGE_HOURS:-48}"
+REAP_DOCKER_CMD_TIMEOUT_SECONDS="${REAP_DOCKER_CMD_TIMEOUT_SECONDS:-120}"
 DOCKER_BIN="${REAP_DOCKER_BIN:-docker}"
 PS_BIN="${REAP_DOCKER_PS_BIN:-ps}"
 NOW_EPOCH_PIN="${REAP_DOCKER_NOW_EPOCH:-}"
@@ -151,15 +152,15 @@ ROOT_DIR_SEAM="${REAP_DOCKER_ROOT_DIR-}"
 ROOT_DIR_SET=0
 [ -n "${REAP_DOCKER_ROOT_DIR+set}" ] && ROOT_DIR_SET=1
 DRY_RUN="${REAP_DOCKER_DRY_RUN:-1}"
-VOLUMES="${REAP_DOCKER_VOLUMES:-0}"
+VOLUMES="${REAP_DOCKER_VOLUMES:-1}"
 
 usage() {
     sed -n '2,200p' "${BASH_SOURCE[0]}" 2>/dev/null | sed 's/^# \{0,1\}//' | sed -n '1,60p'
     printf '\nusage: %s [--dry-run|--apply] [--volumes|--no-volumes] [--help]\n' "$SCRIPT_NAME"
     printf '  --dry-run     (default) classify and report; NOTHING is removed and NO prune verb runs\n'
-    printf '  --apply       remove the aged orphaned BuildKit containers (+ volumes when armed)\n'
-    printf '  --volumes     ARM the volume arms (named buildx state volumes + anonymous prune on >=23.0)\n'
-    printf '  --no-volumes  (default) DISARM them — the volume population is still counted and named\n'
+    printf '  --apply       remove aged orphaned BuildKit containers (+ volumes unless --no-volumes)\n'
+    printf '  --volumes     (default) ARM the volume arms (named buildx state volumes + anonymous prune on >=23.0)\n'
+    printf '  --no-volumes  DISARM them — the volume population is still counted and named\n'
     exit 0
 }
 
@@ -201,11 +202,11 @@ _seam_ok() { # <name> <value>
     fi
     return 0
 }
-_seam_ok REAP_DOCKER_BUILDX_MIN_AGE_SECONDS "$BUILDX_MIN_AGE" || exit 2
-_seam_ok REAP_DOCKER_VOLUME_MIN_AGE_SECONDS "$VOLUME_MIN_AGE" || exit 2
-_seam_ok REAP_DOCKER_IMAGE_MIN_AGE_HOURS "$IMAGE_MIN_AGE_H" || exit 2
-_seam_ok REAP_DOCKER_CACHE_MIN_AGE_HOURS "$CACHE_MIN_AGE_H" || exit 2
-_seam_ok REAP_DOCKER_CMD_TIMEOUT_SECONDS "$CMD_TIMEOUT" || exit 2
+_seam_ok REAP_DOCKER_BUILDX_MIN_AGE_SECONDS "$REAP_DOCKER_BUILDX_MIN_AGE_SECONDS" || exit 2
+_seam_ok REAP_DOCKER_VOLUME_MIN_AGE_SECONDS "$REAP_DOCKER_VOLUME_MIN_AGE_SECONDS" || exit 2
+_seam_ok REAP_DOCKER_IMAGE_MIN_AGE_HOURS "$REAP_DOCKER_IMAGE_MIN_AGE_HOURS" || exit 2
+_seam_ok REAP_DOCKER_CACHE_MIN_AGE_HOURS "$REAP_DOCKER_CACHE_MIN_AGE_HOURS" || exit 2
+_seam_ok REAP_DOCKER_CMD_TIMEOUT_SECONDS "$REAP_DOCKER_CMD_TIMEOUT_SECONDS" || exit 2
 case "$DRY_RUN" in 0|1) ;; *) printf '%s: FAIL-CLOSED — REAP_DOCKER_DRY_RUN must be 0 or 1 (got %s)\n' "$SCRIPT_NAME" "'$DRY_RUN'" >&2; exit 2 ;; esac
 case "$VOLUMES" in 0|1) ;; *) printf '%s: FAIL-CLOSED — REAP_DOCKER_VOLUMES must be 0 or 1 (got %s); an unreadable arming value must not arm a data-loss direction\n' "$SCRIPT_NAME" "'$VOLUMES'" >&2; exit 2 ;; esac
 # ⛔ A ZERO AGE FLOOR IS REFUSED, NOT HONOURED. `0` makes `age >= 0` true for an entry created a
@@ -213,17 +214,17 @@ case "$VOLUMES" in 0|1) ;; *) printf '%s: FAIL-CLOSED — REAP_DOCKER_VOLUMES mu
 # exactly how that arrives. The age gate is this file's primary proof that an entry is abandoned;
 # without it, "orphaned" means only "nobody is touching it right now", which is true of a live build's
 # builder in the gap between two calls.
-for _z in "REAP_DOCKER_BUILDX_MIN_AGE_SECONDS:$BUILDX_MIN_AGE" \
-          "REAP_DOCKER_VOLUME_MIN_AGE_SECONDS:$VOLUME_MIN_AGE" \
-          "REAP_DOCKER_IMAGE_MIN_AGE_HOURS:$IMAGE_MIN_AGE_H" \
-          "REAP_DOCKER_CACHE_MIN_AGE_HOURS:$CACHE_MIN_AGE_H"; do
+for _z in "REAP_DOCKER_BUILDX_MIN_AGE_SECONDS:$REAP_DOCKER_BUILDX_MIN_AGE_SECONDS" \
+          "REAP_DOCKER_VOLUME_MIN_AGE_SECONDS:$REAP_DOCKER_VOLUME_MIN_AGE_SECONDS" \
+          "REAP_DOCKER_IMAGE_MIN_AGE_HOURS:$REAP_DOCKER_IMAGE_MIN_AGE_HOURS" \
+          "REAP_DOCKER_CACHE_MIN_AGE_HOURS:$REAP_DOCKER_CACHE_MIN_AGE_HOURS"; do
     if [ "${_z#*:}" = 0 ]; then
         printf '%s: FAIL-CLOSED — %s=0 removes the AGE gate entirely (`age >= 0` holds for an entry created a moment ago); that is the one proof this class has that an entry is abandoned. Use at least 1.\n' \
             "$SCRIPT_NAME" "${_z%%:*}" >&2
         exit 2
     fi
 done
-if [ "$CMD_TIMEOUT" = 0 ]; then
+if [ "$REAP_DOCKER_CMD_TIMEOUT_SECONDS" = 0 ]; then
     printf '%s: FAIL-CLOSED — REAP_DOCKER_CMD_TIMEOUT_SECONDS=0 makes `tb_timeout` run UNBOUNDED (`timeout 0` means no timeout), so one hung dockerd call would hold the pass forever\n' "$SCRIPT_NAME" >&2
     exit 2
 fi
@@ -333,7 +334,7 @@ PS_TABLE=""
 PS_READ=0
 ps_read() { # -> 0 census captured, 1 unreadable (the caller must FAIL CLOSED)
     local out rc
-    out="$(tb_timeout "$CMD_TIMEOUT" "$PS_BIN" -axo pid=,command= 2>/dev/null)"; rc=$?
+    out="$(tb_timeout "$REAP_DOCKER_CMD_TIMEOUT_SECONDS" "$PS_BIN" -axo pid=,command= 2>/dev/null)"; rc=$?
     if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
         PS_TABLE=""; PS_READ=0; return 1
     fi
@@ -469,7 +470,7 @@ reclaimed_any() {
 
 # ── docker invocation ─────────────────────────────────────────────────────────────────────────
 # ONE bounded wrapper, so no probe is unbounded and no test needs to stub a second path.
-dk() { tb_timeout "$CMD_TIMEOUT" "$DOCKER_BIN" "$@"; }
+dk() { tb_timeout "$REAP_DOCKER_CMD_TIMEOUT_SECONDS" "$DOCKER_BIN" "$@"; }
 
 # ── STATE ─────────────────────────────────────────────────────────────────────────────────────
 CENSUS="ok"
@@ -550,7 +551,7 @@ case "${_droot:-}" in
     /*) ROOT_DIR="$_droot" ;;
 esac
 
-log_line "reap-docker: daemon reachable; data root=${ROOT_DIR} buildx_min_age=${BUILDX_MIN_AGE}s volume_min_age=${VOLUME_MIN_AGE}s image_hours=${IMAGE_MIN_AGE_H}h cache_hours=${CACHE_MIN_AGE_H}h volumes=$([ "$VOLUMES" = 1 ] && printf armed || printf disarmed)"
+log_line "reap-docker: daemon reachable; data root=${ROOT_DIR} buildx_min_age=${REAP_DOCKER_BUILDX_MIN_AGE_SECONDS}s volume_min_age=${REAP_DOCKER_VOLUME_MIN_AGE_SECONDS}s image_hours=${REAP_DOCKER_IMAGE_MIN_AGE_HOURS}h cache_hours=${REAP_DOCKER_CACHE_MIN_AGE_HOURS}h volumes=$([ "$VOLUMES" = 1 ] && printf armed || printf disarmed)"
 
 # ── 2. the process census (one read; re-read before every removal) ─────────────────────────────
 if ! ps_read; then
@@ -584,7 +585,7 @@ reap_one_container() {
         return 0
     fi
     if is_dry; then
-        log_line "reap-docker: WOULD-REMOVE ${name} age>=${BUILDX_MIN_AGE}s (orphaned BuildKit builder; no live buildx/build references it)"
+        log_line "reap-docker: WOULD-REMOVE ${name} age>=${REAP_DOCKER_BUILDX_MIN_AGE_SECONDS}s (orphaned BuildKit builder; no live buildx/build references it)"
         return 0
     fi
     if dk rm -f "$id" >/dev/null 2>&1; then
@@ -637,9 +638,9 @@ arm1_containers() {
             continue
         fi
         age=$((NOW - epoch))
-        if [ "$age" -lt "$BUILDX_MIN_AGE" ]; then
+        if [ "$age" -lt "$REAP_DOCKER_BUILDX_MIN_AGE_SECONDS" ]; then
             KEPT=$((KEPT + 1))
-            log_line "reap-docker: KEPT   ${name} reason=too-young age=${age}s floor=${BUILDX_MIN_AGE}s"
+            log_line "reap-docker: KEPT   ${name} reason=too-young age=${age}s floor=${REAP_DOCKER_BUILDX_MIN_AGE_SECONDS}s"
             continue
         fi
         if ps_holds_any "$(builder_tokens "$name")"; then
@@ -683,7 +684,7 @@ arm2_volumes() {
         CANDIDATES=$((CANDIDATES + 1))
         if [ "$VOLUMES" != 1 ]; then
             KEPT=$((KEPT + 1))
-            log_line "reap-docker: KEPT   volume:${name} reason=volumes-disarmed (REAP_DOCKER_VOLUMES=0 / no --volumes; a volume removal is a data-loss decision and is opt-in)"
+            log_line "reap-docker: KEPT   volume:${name} reason=volumes-disarmed (REAP_DOCKER_VOLUMES=0 / --no-volumes; a volume removal is explicitly disarmed)"
             continue
         fi
         ts="$(dk volume inspect --format '{{.CreatedAt}}' "$name" 2>/dev/null | head -1)"
@@ -695,13 +696,13 @@ arm2_volumes() {
             continue
         fi
         age=$((NOW - epoch))
-        if [ "$age" -lt "$VOLUME_MIN_AGE" ]; then
+        if [ "$age" -lt "$REAP_DOCKER_VOLUME_MIN_AGE_SECONDS" ]; then
             KEPT=$((KEPT + 1))
-            log_line "reap-docker: KEPT   volume:${name} reason=too-young age=${age}s floor=${VOLUME_MIN_AGE}s"
+            log_line "reap-docker: KEPT   volume:${name} reason=too-young age=${age}s floor=${REAP_DOCKER_VOLUME_MIN_AGE_SECONDS}s"
             continue
         fi
         if is_dry; then
-            log_line "reap-docker: WOULD-REMOVE volume:${name} age>=${VOLUME_MIN_AGE}s (orphaned BuildKit builder state, LINKS=0)"
+            log_line "reap-docker: WOULD-REMOVE volume:${name} age>=${REAP_DOCKER_VOLUME_MIN_AGE_SECONDS}s (orphaned BuildKit builder state, LINKS=0)"
             continue
         fi
         if dk volume rm "$name" >/dev/null 2>&1; then
@@ -764,7 +765,7 @@ arm3_anonymous_prune() {
             CANDIDATES=$((CANDIDATES + n_anon))
             KEPT=$((KEPT + n_anon))
         fi
-        log_line "reap-docker: KEPT   kind=anon-volumes count=${n_anon} reason=volumes-disarmed (a volume removal is opt-in)"
+        log_line "reap-docker: KEPT   kind=anon-volumes count=${n_anon} reason=volumes-disarmed (REAP_DOCKER_VOLUMES=0 / --no-volumes)"
         return 0
     fi
     # ⛔ THIS LINE IS THE SAFETY PROPERTY, AND IT IS ONE ANCHORABLE LINE ON PURPOSE. The prune below is
@@ -806,10 +807,10 @@ arm4_report_dry() {
         case "$dft_kind" in
             Images)
                 CANDIDATES=$((CANDIDATES + 1))
-                log_line "reap-docker: WOULD-PRUNE kind=images reclaimable=${dft_reclaim} (would run: image prune -af --filter until=${IMAGE_MIN_AGE_H}h --filter label!=ci.persist=true)" ;;
+                log_line "reap-docker: WOULD-PRUNE kind=images reclaimable=${dft_reclaim} (would run: image prune -af --filter until=${REAP_DOCKER_IMAGE_MIN_AGE_HOURS}h --filter label!=ci.persist=true)" ;;
             'Build Cache')
                 CANDIDATES=$((CANDIDATES + 1))
-                log_line "reap-docker: WOULD-PRUNE kind=build-cache reclaimable=${dft_reclaim} (would run: builder prune -af --filter until=${CACHE_MIN_AGE_H}h)" ;;
+                log_line "reap-docker: WOULD-PRUNE kind=build-cache reclaimable=${dft_reclaim} (would run: builder prune -af --filter until=${REAP_DOCKER_CACHE_MIN_AGE_HOURS}h)" ;;
         esac
     done <<<"$dft"
     return 0
@@ -826,25 +827,25 @@ arm4_images_and_cache() {
     # ONE ANCHORABLE GUARD: the prune verbs below are unreachable in a dry run (and the suite mutates
     # this line to prove the reading path is not merely cosmetic).
     if is_dry; then arm4_report_dry; return 0; fi
-    img_log="$(dk image prune -af --filter "until=${IMAGE_MIN_AGE_H}h" --filter 'label!=ci.persist=true' 2>&1)"; _irc=$?
+    img_log="$(dk image prune -af --filter "until=${REAP_DOCKER_IMAGE_MIN_AGE_HOURS}h" --filter 'label!=ci.persist=true' 2>&1)"; _irc=$?
     if [ "$_irc" -ne 0 ]; then
         FAILED=$((FAILED + 1))
         log_line "reap-docker: ERR    kind=images reason=prune-failed rc=${_irc} ($(printf '%s' "$img_log" | head -1))"
     elif [ "$(reclaimed_any "$img_log")" = 1 ]; then
         RECLAIMED_ANY=1
         CANDIDATES=$((CANDIDATES + 1))
-        log_line "reap-docker: REAPED kind=images until=${IMAGE_MIN_AGE_H}h label!=ci.persist=true"
+        log_line "reap-docker: REAPED kind=images until=${REAP_DOCKER_IMAGE_MIN_AGE_HOURS}h label!=ci.persist=true"
     else
-        log_line "reap-docker: nothing to prune kind=images (docker reported 0B — every image is newer than ${IMAGE_MIN_AGE_H}h or in use)"
+        log_line "reap-docker: nothing to prune kind=images (docker reported 0B — every image is newer than ${REAP_DOCKER_IMAGE_MIN_AGE_HOURS}h or in use)"
     fi
-    cache_log="$(dk builder prune -af --filter "until=${CACHE_MIN_AGE_H}h" 2>&1)"; _crc=$?
+    cache_log="$(dk builder prune -af --filter "until=${REAP_DOCKER_CACHE_MIN_AGE_HOURS}h" 2>&1)"; _crc=$?
     if [ "$_crc" -ne 0 ]; then
         FAILED=$((FAILED + 1))
         log_line "reap-docker: ERR    kind=build-cache reason=prune-failed rc=${_crc} ($(printf '%s' "$cache_log" | head -1))"
     elif [ "$(reclaimed_any "$cache_log")" = 1 ]; then
         RECLAIMED_ANY=1
         CANDIDATES=$((CANDIDATES + 1))
-        log_line "reap-docker: REAPED kind=build-cache until=${CACHE_MIN_AGE_H}h"
+        log_line "reap-docker: REAPED kind=build-cache until=${REAP_DOCKER_CACHE_MIN_AGE_HOURS}h"
     else
         log_line "reap-docker: nothing to prune kind=build-cache (docker reported 0B)"
     fi
@@ -882,5 +883,5 @@ if [ "$UNMEASURABLE" -gt 0 ] && [ "$CENSUS" = ok ]; then CENSUS="partial"; fi
 if [ "$FAILED" -gt 0 ]; then PASS_RC=4; fi
 if is_dry && [ "$CANDIDATES" -gt 0 ] && [ "$PASS_RC" = 0 ]; then PASS_RC=5; fi
 
-log_line "reap-docker: SUMMARY class=${CLASS_NAME} census=${CENSUS} candidates=${CANDIDATES} reaped=${REAPED} kept=${KEPT} unmeasurable=${UNMEASURABLE} failed=${FAILED} reclaimed_any=${RECLAIMED_ANY} root_dir=${ROOT_DIR} volumes=$([ "$VOLUMES" = 1 ] && printf armed || printf disarmed) server_major=${SERVER_MAJOR:-unreadable} buildx_min_age=${BUILDX_MIN_AGE}s volume_min_age=${VOLUME_MIN_AGE}s image_hours=${IMAGE_MIN_AGE_H}h cache_hours=${CACHE_MIN_AGE_H}h"
+log_line "reap-docker: SUMMARY class=${CLASS_NAME} census=${CENSUS} candidates=${CANDIDATES} reaped=${REAPED} kept=${KEPT} unmeasurable=${UNMEASURABLE} failed=${FAILED} reclaimed_any=${RECLAIMED_ANY} root_dir=${ROOT_DIR} volumes=$([ "$VOLUMES" = 1 ] && printf armed || printf disarmed) server_major=${SERVER_MAJOR:-unreadable} buildx_min_age=${REAP_DOCKER_BUILDX_MIN_AGE_SECONDS}s volume_min_age=${REAP_DOCKER_VOLUME_MIN_AGE_SECONDS}s image_hours=${REAP_DOCKER_IMAGE_MIN_AGE_HOURS}h cache_hours=${REAP_DOCKER_CACHE_MIN_AGE_HOURS}h"
 exit "$PASS_RC"

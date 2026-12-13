@@ -350,16 +350,25 @@ case_d() { # <owner-script>
                "an UNREADABLE server version gets no volume prune (blast radius unestablished)"
     case_check "$(grep -qF 'server version unreadable' <<<"$out" && echo 0 || echo 1)" \
                "and the skip says so"
-    # (4) DISARMED (the default): no volume verb, the opportunity is still COUNTED and named.
+    # (4) DISARMED (`--no-volumes`): no volume verb, the opportunity is still COUNTED and named.
     base="$(mk_state "$T/d4")"
     add_volume "$base" buildx_buildkit_builder-old_state "$ANCIENT"
-    out="$(DK_SRV=29.1.3 RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    out="$(DK_SRV=29.1.3 RD_OWNER="$owner" run_owner "$base" --apply --no-volumes)"; rc=$?
     case_check "$(called "$base" 'volume rm' && echo 1 || echo 0)" \
-               "with volumes DISARMED nothing is removed from the volume population"
+               "with --no-volumes nothing is removed from the volume population"
     case_check "$(grep -qF 'volume:buildx_buildkit_builder-old_state reason=volumes-disarmed' <<<"$out" && echo 0 || echo 1)" \
                "and the candidate is KEPT-BY-NAME with the arming state, not silently dropped"
     case_check "$([ "$(kv "$(grep -F 'SUMMARY class=docker' <<<"$out")" candidates)" -ge 1 ] && echo 0 || echo 1)" \
-               "the opportunity is COUNTED in candidates= (so 'docker is fine' and 'not armed' differ)"
+               "the opportunity is COUNTED in candidates= (so 'docker is fine' and 'disarmed' differ)"
+    # (4b) DEFAULT-ARMED: plain `--apply` (no `--volumes` flag) reaps named buildx state volumes + runs anonymous prune.
+    base="$(mk_state "$T/d4b")"
+    add_volume "$base" buildx_buildkit_builder-old_state "$ANCIENT"
+    out="$(DK_SRV=29.1.3 RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "plain --apply exits 0 (rc=$rc)"
+    case_check "$(called "$base" 'volume rm buildx_buildkit_builder-old_state' && echo 0 || echo 1)" \
+               "plain --apply (no --volumes flag) reaps aged buildx_*_state volumes by default"
+    case_check "$(called "$base" 'volume prune -f' && echo 0 || echo 1)" \
+               "and plain --apply runs 'volume prune -f' on a >= 23.0 daemon"
     # (5) A DRY RUN INVOKES ZERO PRUNE VERBS — asserted from the recorded argv, not from a log line.
     base="$(mk_state "$T/d5")"
     add_volume "$base" buildx_buildkit_builder-old_state "$ANCIENT"
@@ -517,7 +526,7 @@ MUT_I_SCOPE="$MUT_DIR/i-scope.sh"
 MUT_J_SEAM="$MUT_DIR/j-seam.sh"
 
 mut_ok=1
-apply_mutation "$OWNER" "$MUT_A_AGE" 's/^        if \[ "\$age" -lt "\$BUILDX_MIN_AGE" \]; then$/        if false; then/' \
+apply_mutation "$OWNER" "$MUT_A_AGE" 's/^        if \[ "\$age" -lt "\$REAP_DOCKER_BUILDX_MIN_AGE_SECONDS" \]; then$/        if false; then/' \
     || { printf '  ❌ mutation A(age) could not be applied (the age comparison moved)\n'; mut_ok=0; }
 # The prefix predicate is a one-line case arm; the mutation makes EVERY name a candidate.
 apply_mutation "$OWNER" "$MUT_A_PREFIX" 's/^    case "\${1:-}" in buildx_buildkit_builder-\*) return 0 ;; esac$/    case "${1:-}" in *) return 0 ;; esac/' \
