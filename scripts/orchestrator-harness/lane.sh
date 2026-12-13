@@ -393,10 +393,32 @@ LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
 # tighten it, an unreadable value admits nothing — so no "which value wins" question is left open here.
 # ⛔ The no-caller case needs no arm: with `LANE_LOAD_ARG` empty this block does not run at all, and an
 # `abc` ceiling then reaches `can_spawn`'s arithmetic and refuses exactly as `main` does.
+# ⛔ `is_limit` IS GUARDED **HERE** AND NOT AT ITS OTHER USE SITES, BECAUSE THIS IS THE ONE THAT FAILS
+# OPEN (fresh review of 5cbf1e56e, P3, measured). `is_limit` comes from `spawn-gate.sh`, whose ABSENCE is
+# already fatal above — but a `spawn-gate.sh` that exists and does not DEFINE it would leave the name
+# unbound, and an unbound command in an `if` condition is a NON-ZERO STATUS, not an error the lane
+# notices: the whole restore below would be SKIPPED and the #4505 bypass would return silently. (The
+# other use, `CAPACITY_YIELD_SECS` below, fails the other way — its condition is negated, so a missing
+# predicate falls into the CLAMP branch.) Same code and same idiom as the `spawn-gate.sh` guard above:
+# a broken module contract is 78, not a warning.
+if ! command -v is_limit >/dev/null 2>&1; then
+  echo "[lane $N] FATAL: is_limit is not defined, so spawn-gate.sh did not provide the shared limit predicate — refusing to decide the load ceiling without it (skipping the restore would re-open the #4505 bypass)" >&2
+  exit 78
+fi
 if is_limit "$LANE_LOAD_ARG"; then
   if is_limit "${MAX_LOAD:-}"; then
     if [ "$LANE_LOAD_ARG" -lt "$MAX_LOAD" ]; then MAX_LOAD="$LANE_LOAD_ARG"; fi
   else
+    # ⛔ AN UNREADABLE CEILING IS NOT A SILENT ONE (fresh review of 5cbf1e56e, P2, measured). Writing
+    # `MAX_LOAD=0` by itself makes the gate publish `load=6 >= max_load=0` followed by "issue returns to
+    # the queue" — a remedy that CAN NEVER ARRIVE, because `[ <load> -lt 0 ]` is false for every reading
+    # this box will ever produce, and no other line in the log names the file or the value (`main` at
+    # least printed `load=6 >= max_load=abc`). The operator reads "wait for the box to quieten" on a box
+    # that is already idle. So the CAUSE and the ONE remedy that clears it are published here, in the
+    # lane's own log, ABOVE the refusal the gate will write.
+    if [ -d "$O/logs" ]; then
+      echo "[lane $N] [load-gate] the credentials file set MAX_LOAD to an unreadable value, and a ceiling that cannot be READ admits nothing, so this lane refuses 75 — a low load will NEVER clear it. Fix MAX_LOAD in ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} (it is a CAPACITY ceiling there, not a credential) or remove that line, then re-dispatch; nothing was consumed. Value the file left in place: '${MAX_LOAD:-<empty>}'" >> "$O/logs/lane-$N.log"
+    fi
     MAX_LOAD=0
   fi
   export MAX_LOAD
