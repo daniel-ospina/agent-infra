@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16025-balance.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16025-deepseek-balance-alerts"
+    },
+    {
+      "kind": "sha",
+      "value": "b152dfce250bef3b70dff4c3c2284d5ee5d46625"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/16025-deepseek-balance-alerts"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 9178,
+  "ended_at": 1797122263,
+  "exit_code": 0,
+  "heartbeat_at": 1797122263,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-16025-balance-1797113085-p386444-9f058e8a",
+  "lease_until": 1797158863,
+  "pid": 386444,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797113085,
+  "state": "DONE",
+  "tag": "16025-balance",
+  "worktree": "/home/cmux/tortoise/.worktrees/16025-deepseek-balance-alerts"
+}
