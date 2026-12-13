@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/Users/danielospina/orchestrator/bg/stallfix-20261213T204040Z.log"
+    },
+    {
+      "kind": "sha",
+      "value": "e8c891f1895274e3afd8446c9cf0387d03afd6fc"
+    },
+    {
+      "kind": "worktree",
+      "value": "/Users/danielospina/orchestrator/state/wt-stallfix"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 196,
+  "ended_at": 1797194679,
+  "exit_code": 0,
+  "heartbeat_at": 1797194679,
+  "host": "static-72-1-1-219",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "static-72-1-1-219.kprfix-stallfix-20261213T204040Z-1797194483-p99599-70f6ecf7",
+  "lease_until": 1797197079,
+  "pid": 99599,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797194483,
+  "state": "DONE",
+  "tag": "stallfix-20261213T204040Z",
+  "worktree": "/Users/danielospina/orchestrator/state/wt-stallfix"
+}
