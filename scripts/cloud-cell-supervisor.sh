@@ -5124,7 +5124,7 @@ cmd_status() {
     _dr_cls_note() { # <class-kebab> <verdict>
       local _k
       case "${2:-}" in ''|ok|'?'|not-run) printf '' ; return 0 ;; esac
-      case "$1" in runner-work) _k=runner_work ;; duplicate-install) _k=duplicate_install ;; *) _k="$1" ;; esac
+      case "$1" in runner-work) _k=runner_work ;; duplicate-install) _k=duplicate_install ;; git-pack) _k=git_pack ;; *) _k="$1" ;; esac
       printf ' ⚠️ %s=%s' "$1" "$2"
       # ⛔ ONLY `runner_work` PUBLISHES `unmeasurable_=` (#3057 review, measured): `disk-reaper.sh`
       # writes `unmeasurable_runner_work=` and NO `unmeasurable_duplicate_install=` — the
@@ -5145,7 +5145,14 @@ cmd_status() {
     }
     _dr_rw="$(printf '%s\n' "$_drs" | sed -n 's/^verdict_runner_work=//p' | head -1)"
     _dr_dup="$(printf '%s\n' "$_drs" | sed -n 's/^verdict_duplicate_install=//p' | head -1)"
-    _dr_cls_all="$(_dr_cls_note runner-work "${_dr_rw:-}")$(_dr_cls_note duplicate-install "${_dr_dup:-}")"
+    # ⛔ THE THIRD CLASS THAT CAN SAY "I COULD NOT PROCEED" (#4451). `verdict_git_pack` is `deferred` when
+    # a live git writer or another pass held an object store's lock, `fail-closed` when the process
+    # census could not be read or the headroom gate refused the repack — and until now NOTHING printed
+    # it, so a cell whose `.git/objects/pack` was 58 GB while the class deferred every hour looked
+    # healthy on this verb. The benign spellings stay silent and anything unrecognised prints
+    # (FAIL-LOUD), exactly like its two siblings above.
+    _dr_gp="$(printf '%s\n' "$_drs" | sed -n 's/^verdict_git_pack=//p' | head -1)"
+    _dr_cls_all="$(_dr_cls_note runner-work "${_dr_rw:-}")$(_dr_cls_note duplicate-install "${_dr_dup:-}")$(_dr_cls_note git-pack "${_dr_gp:-}")"
     if [ "$_drc" -eq 0 ]; then
             # ⛔ THE UNIT IS CONDITIONAL. A per-class field may read `unmeasured` (df could not answer),
             # and the old format appended a hardcoded MB to it — `uv=unmeasuredMB` reads as a byte count
@@ -5168,10 +5175,10 @@ cmd_status() {
       # (⚠️ This verb's exit code comes from the doctor's status, not the reaper's, so the headline IS
       # the channel here — which is why it must not go quiet.)
       log_line "⏸ DISK REAPER DEFERRED — status=failed rc=6 last=$(printf '%s\n' "$_drs" | sed -n 's/^iso=//p' | head -1) (${_dage}s ago): ${_det:-no detail} (a delegate declined; nothing was claimed)"
-      log_line "    per class: uv=$(printf '%s\n' "$_drs" | sed -n 's/^verdict_uv=//p' | head -1) venv=$(printf '%s\n' "$_drs" | sed -n 's/^verdict_venv=//p' | head -1) worktree=$(printf '%s\n' "$_drs" | sed -n 's/^verdict_worktree=//p' | head -1) runner-work=${_dr_rw:-?} duplicate-install=${_dr_dup:-?}$(_dr_del_note)"
+      log_line "    per class: uv=$(printf '%s\n' "$_drs" | sed -n 's/^verdict_uv=//p' | head -1) venv=$(printf '%s\n' "$_drs" | sed -n 's/^verdict_venv=//p' | head -1) worktree=$(printf '%s\n' "$_drs" | sed -n 's/^verdict_worktree=//p' | head -1) runner-work=${_dr_rw:-?} duplicate-install=${_dr_dup:-?} git-pack=${_dr_gp:-?}$(_dr_del_note)"
     else
       log_line "⛔ DISK REAPER NOT HEALTHY — status=${_dst:-unknown} rc=$(printf '%s\n' "$_drs" | sed -n 's/^rc=//p' | head -1) last=$(printf '%s\n' "$_drs" | sed -n 's/^iso=//p' | head -1): ${_det:-no detail}"
-      log_line "    per class: uv=$(printf '%s\n' "$_drs" | sed -n 's/^verdict_uv=//p' | head -1) venv=$(printf '%s\n' "$_drs" | sed -n 's/^verdict_venv=//p' | head -1) worktree=$(printf '%s\n' "$_drs" | sed -n 's/^verdict_worktree=//p' | head -1) runner-work=${_dr_rw:-?} duplicate-install=${_dr_dup:-?}$(_dr_del_note)"
+      log_line "    per class: uv=$(printf '%s\n' "$_drs" | sed -n 's/^verdict_uv=//p' | head -1) venv=$(printf '%s\n' "$_drs" | sed -n 's/^verdict_venv=//p' | head -1) worktree=$(printf '%s\n' "$_drs" | sed -n 's/^verdict_worktree=//p' | head -1) runner-work=${_dr_rw:-?} duplicate-install=${_dr_dup:-?} git-pack=${_dr_gp:-?}$(_dr_del_note)"
     fi
   fi
   # the loop's own view of itself

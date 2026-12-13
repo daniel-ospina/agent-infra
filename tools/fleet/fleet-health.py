@@ -593,7 +593,13 @@ def _class_note(kv):
     """
     tally_classes = ("runner_work",)
     out = ""
-    for cls in ("runner_work", "duplicate_install"):
+    # ⛔ `git_pack` IS THE THIRD VERDICT AND IT PUBLISHES NO TALLY (#4451). `disk-reaper.sh` writes
+    # `verdict_git_pack=` every pass and NO `unmeasurable_git_pack=` — its owner answers a census, not an
+    # unmeasurable count — so it joins the loop for VISIBILITY and is correctly excluded from
+    # `tally_classes`. A cell whose `.git/objects/pack` sat at 58 GB while the class deferred hourly is
+    # exactly the box a fleet-wide scan has to be able to see, and the benign spellings stay silent so a
+    # healthy fleet gains no noise.
+    for cls in ("runner_work", "duplicate_install", "git_pack"):
         verdict = kv.get(f"verdict_{cls}", "")
         if verdict in ("", "ok", "not-run", "?"):
             continue

@@ -111,6 +111,7 @@
 15	scripts/orchestrator-harness/watchdog-loop.test.sh
 279	scripts/pi-reap-worktrees.test.sh
 17	scripts/reap-runner-cache.test.sh
+14	scripts/reap-git-packs.test.sh
 1	scripts/worktree-disk-probe.test.sh
 1	tests/fleet-gate-verdict/run.sh
 1	tests/install-ci-runner-x64/run.sh

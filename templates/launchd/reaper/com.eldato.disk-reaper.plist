@@ -110,6 +110,13 @@
              to it, so the next arm cannot land pinned in one artifact and not the other. -->
         <key>LANDED_WT_REAPER</key>
         <string>{{REAPER_DIR}}/reap-landed-worktrees.sh</string>
+        <!-- The `.git/objects/pack` owner (#4451). Pinned in BOTH scheduled artifacts for the reason
+             every other delegate here is: `find_delegate` prefers `$HOME/.pi/agent/scripts`, so an
+             unpinned class on a box whose HOME holds an older farmed copy runs THAT policy — and this
+             one can execute a multi-minute repack of a multi-gigabyte object store. T67 asserts the
+             pin set equals the pass's own `find_delegate` set, in this artifact and the systemd unit. -->
+        <key>GIT_PACK_REAPER</key>
+        <string>{{REAPER_DIR}}/reap-git-packs.sh</string>
         <!-- ⛔ THE WRAPPER CANNOT SEE ITS OWN PATH HERE. The launcher pipes this script to
              `/bin/bash -s` (that is why BOUNDED_LIB is pinned above), and under `bash -s`
              `BASH_SOURCE` is UNSET — so `disk-reaper-run.sh` cannot resolve `disk-reaper.sh`

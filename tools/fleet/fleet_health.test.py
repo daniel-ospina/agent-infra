@@ -1430,6 +1430,48 @@ def leg_lane_container_reap(mod):
         text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([])))
         check(not alarms,
               "CONTAINER-REAP: no record, no schedule and nothing over age is NOT an alarm — %r" % (alarms,))
+        # ⛔ AND THE **TRUE** POLARITY OF THE SAME TERM (agent-infra#4507). Every other row that reaches
+        # the `NOT LOADED` verdict supplies one of the OTHER three terms — a resolvable checkout, a live
+        # `fdb-lane-*` container, an over-age CI container — or asserts SILENCE, so the `has_artifacts`
+        # term itself was pinned in no row that can fail: `has_artifacts = False` survived the whole leg
+        # (measured on main 94e3d346: 178 passed, 0 failed). This is the panel's MISSING CLOCK and it must
+        # alarm — a schedule is installed (the seam says so), the last pass wrote a HEALTHY record, and
+        # launchd has no row for the label, so nothing will run the next pass. `LANE_CONTAINER_REPO` is
+        # dropped for this row only, because a resolvable checkout is itself one of the other three terms
+        # and would satisfy the verdict without this one.
+        # ⛔ RESTORE WHAT THIS ARM FOUND, NOT A GUESS (#1862 x #4507 MERGE). This row must run with
+        # `LANE_CONTAINER_REPO` UNSET (a resolvable checkout is itself one of the other three terms), so
+        # it drops the variable — and its first spelling then PUT IT BACK as `= repo`, silently setting a
+        # variable every later arm had left unset. #1862's SCHEDULE-ASSERT arm further down asserts
+        # SILENCE on a box with no resolvable checkout; the leaked `repo` handed it one and it alarmed
+        # `NOT LOADED` (measured on this merge: 181 passed, 1 failed). Neither change is wrong alone —
+        # #1862's head is 181/0, and this row on top of it is 181/0 too — so the leak was only observable
+        # in the COMBINATION, which is exactly what a merge is obliged to check.
+        _prev_repo = os.environ.get("LANE_CONTAINER_REPO")
+        _prev_assert = os.environ.get("LANE_CONTAINER_SCHEDULE_ASSERT")
+        os.environ.pop("LANE_CONTAINER_REPO", None)
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
+        sched_dir = os.path.join(os.environ["HOME"], "Library", "LaunchAgents")
+        os.makedirs(sched_dir, exist_ok=True)
+        sched_artifact = os.path.join(sched_dir, mod.LANE_CONTAINER_LABEL + ".plist")
+        # the schedule artifact is what makes `has_artifacts` TRUE; an ARMED body keeps the DISARMED
+        # verdict quiet, so the ONLY thing that can raise here is the absent-job term itself.
+        with open(sched_artifact, "w", encoding="utf-8") as fh:
+            fh.write("<array><string>--apply</string></array>")
+        write_record(repo="")
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([])))
+        check(any("NOT LOADED" in a for a in alarms),
+              "CONTAINER-REAP: a scheduled box with a HEALTHY record beside no loaded job alarms NOT "
+              "LOADED — the missing clock, and the only term that can say it here — %r" % (alarms,))
+        os.remove(sched_artifact)
+        if _prev_repo is None:
+            os.environ.pop("LANE_CONTAINER_REPO", None)
+        else:
+            os.environ["LANE_CONTAINER_REPO"] = _prev_repo
+        if _prev_assert is None:
+            os.environ.pop("LANE_CONTAINER_SCHEDULE_ASSERT", None)
+        else:
+            os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = _prev_assert
 
         # ── (f) the ARTIFACT decides the disarm verdict, not the record (review round 2, P2) ─────
         # `--report-only`/`--disarm` re-render the SAME unit with --dry-run, and the pass then writes a
@@ -1510,21 +1552,12 @@ def leg_lane_container_reap(mod):
               "CONTAINER-REAP: the SCHEDULE-ASSERT seam beats a schedule artifact that exists on disk — "
               "and the box is SILENT — %r" % (alarms,))
         os.remove(silent_artifact)
-        # ⛔ AND THE **`True`** POLARITY OF THE SAME TERM (fresh-review F1, P2 at 79649da8). Every other
-        # row either supplies one of the OTHER three terms of the verdict or asserts SILENCE, so a
-        # one-token `has_artifacts = False` survived the whole leg — measured by that review. This is the
-        # panel's MISSING-CLOCK case and it must alarm: a schedule IS installed (the seam says so), the
-        # last pass wrote a HEALTHY record, and launchd has no row for the label, so nothing will run the
-        # next pass. `LANE_CONTAINER_REPO` is dropped for this row only, because a resolvable checkout is
-        # itself one of the other three terms and would satisfy the verdict on its own.
-        os.environ.pop("LANE_CONTAINER_REPO", None)
-        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
-        write_record(repo="")
-        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([])))
-        check(any("NOT LOADED" in a for a in alarms),
-              "CONTAINER-REAP: a scheduled box with a HEALTHY record beside no loaded job alarms NOT "
-              "LOADED — the missing clock, and the only term that can say it here — %r" % (alarms,))
-        os.environ["LANE_CONTAINER_REPO"] = repo
+        # ⛔ THE `True`-POLARITY ROW IS NOT REPEATED HERE (#1862 x #4507 MERGE). This branch carried its
+        # own copy of the #4507 arm; `main` now carries that arm upstream (the block above, which is the
+        # one that runs). Keeping both would assert the same sentence twice and — measurably — double the
+        # env mutation that the upstream copy was already leaking; one row that can fail is the whole
+        # point of the pin, and a second identical row adds no discriminating power. The text is
+        # unchanged, so MUTATIONS' `must_red` entry for it still resolves to the surviving row.
     finally:
         for k, v in saved.items():
             if v is None:
@@ -1934,6 +1967,15 @@ MUTATIONS = [
      _sub('    if probe["overage"]:\n',
           '    if False:  # MUTANT: the symptom never reaches the exit status\n'),
      ["CONTAINER-REAP: an orphaned over-age container ALARMS even when the record reads ok"]),
+    # ⛔ #4507's `False`-POLARITY PIN ARRIVES HERE, RE-EXPRESSED AGAINST THE NEW SEAM — and it is not
+    # optional that it moved. #4507 registered this mutant with `_sub` on
+    # `has_artifacts = any(os.path.exists(p) for p in _lane_container_schedule_artifacts())`, and THIS
+    # change REPLACES that line with `has_artifacts = _lane_container_reap_is_scheduled()`. `_sub`
+    # reports `old in src`, and `red_control()` grades a mutation whose anchor is gone as `bad(… "the
+    # mutation is inert")` — so carrying #4507's entry verbatim would have turned `--red-control` RED
+    # with a pin that protects nothing, which is the exact failure the entry was added to prevent.
+    # Keeping BOTH is therefore not the safe merge: the assertion below is #4507's own text, unchanged,
+    # paired with the mutant re-anchored on the line this tree actually ships.
     # ⛔ THE TWO SEAMS THIS CHANGE ADDS, REGISTERED SO `--red-control` RE-PROVES THEM ON EVERY RUN
     # (fresh-review F2, P3). The plain suite already reds on either reversion, but only where the host
     # happens to carry the artifact — which is the same host-dependence this change removes. These two

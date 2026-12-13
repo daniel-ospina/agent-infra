@@ -349,6 +349,8 @@ run_reaper() { # run_reaper <args...>
     VENV_REAPER="${VENV_REAPER:-}" \
     WORKTREE_REAPER="${WORKTREE_REAPER:-}" \
     CACHE_REAPER="${CACHE_REAPER:-}" \
+    GIT_PACK_REAPER="${GIT_PACK_REAPER:-}" \
+    REAP_GP_STATE_DIR="$T/$ENVNAME/state" \
     bash "$REAPER" "$@"
 }
 
@@ -2067,6 +2069,55 @@ ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
 assert_eq "$RC" "3" "T53 a venv delegate's out-of-vocabulary 7 is a RED pass, never a deferral"
 assert_contains "$ST" "verdict_venv=fail-closed" "T53 and the class verdict is fail-closed"
 assert_absent "$ST" "verdict_venv=deferred" "T53 only the uv class may read 7 as a deferral"
+
+# (a3c) `git-pack` IS THE THIRD CLASS WHOSE 7 IS A BENIGN DEFERRAL (#4451). Its owner exits 7 when a
+#       live git writer (or another pass's per-object-store lock) means it removed nothing in a repo
+#       that HAS work — the routine state of a busy cell — so it maps to 6 exactly as uv does. Its 3
+#       (an unreadable process census, a refused headroom gate) and its 4 (a scratch removal or a
+#       repack that FAILED) must stay red: greening those would make a 58 GB object store read as a
+#       succeeding hourly job, which is the false PASS this whole class exists to remove.
+OUT="$(GIT_PACK_REAPER="$T/t53/cache-defer.sh" run_reaper --apply --repo "$T/t53/repo-a" --only git-pack 2>&1)"; RC=$?
+ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
+assert_eq "$RC" "6" "T53 a git-pack 7 (a live git writer, or another pass's object-store lock) is a DEFERRAL (6)"
+assert_contains "$ST" "verdict_git_pack=deferred" "T53 and the class verdict says deferred, not ok and not failed"
+assert_absent "$ST" "verdict_git_pack=fail-closed" "T53 a routine deferral is never reported fail-closed"
+assert_contains "$ST" "exited 7" "T53 the detail names the DELEGATE's own code (7), never the pass's (6)"
+assert_contains "$ST" "DEFERRED: a live git writer" "T53 and the note names the REMEDY, not just the code"
+OUT="$(GIT_PACK_REAPER="$T/t53/failclosed.sh" run_reaper --apply --repo "$T/t53/repo-a" --only git-pack 2>&1)"; RC=$?
+ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
+assert_eq "$RC" "3" "T53 a git-pack 3 (unreadable census / refused headroom) is RED, never 6"
+assert_contains "$ST" "verdict_git_pack=fail-closed" "T53 and the class verdict says fail-closed"
+assert_absent "$ST" "verdict_git_pack=deferred" "T53 a fail-closed object store is never recorded as a deferral"
+OUT="$(GIT_PACK_REAPER="$T/t53/removal.sh" run_reaper --apply --repo "$T/t53/repo-a" --only git-pack 2>&1)"; RC=$?
+ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
+assert_eq "$RC" "4" "T53 git-pack's 4 (a scratch removal or a repack FAILED) stays 4 — red"
+assert_contains "$ST" "verdict_git_pack=removal-failed" "T53 and the class verdict names the failed action"
+
+# (a3d) THE REAL OWNER, WIRED END TO END (#4451). A healthy repo under both thresholds is `KEEP`: the
+#       class reports rc 0, the entry point lifts the owner's own SUMMARY into the record (rather than
+#       re-deriving a ledger it cannot see), and `census=unread` is the healthy spelling — the census
+#       is never consulted for a repo with no work, which is what keeps the class running on a busy box.
+#       ⚠ This arm uses the REAL `ps` and the REAL `du`, deliberately: the no-work path must not depend
+#       on either answering, and a concurrent `git fetch` on the host must not turn it into a deferral.
+#       ⛔ AND THE OWNER IS PINNED TO THE HEAD UNDER TEST. `find_delegate` prefers
+#       `$HOME/.pi/agent/scripts/<name>` over the copy beside the script; `run_reaper` redirects HOME so
+#       the farm cannot resolve here today, but an explicit pin is what makes the arm mean "the file in
+#       this checkout" rather than "whichever copy this host happens to have" (the rule every other arm
+#       in this suite already applies to its delegate).
+OUT="$(GIT_PACK_REAPER="$HERE/reap-git-packs.sh" run_reaper --apply --repo "$T/t53/repo-a" --only git-pack 2>&1)"; RC=$?
+ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
+assert_eq "$RC" "0" "T53 the real reap-git-packs.sh runs end to end through --only git-pack"
+assert_contains "$OUT" "SUMMARY class=git-pack" "T53 …and its SUMMARY is what the entry point reads"
+assert_contains "$ST" "verdict_git_pack=ok" "T53 a repo under both thresholds is an honest ok"
+assert_contains "$ST" "kept_git_pack=1" "T53 …with the owner's KEEP tally lifted into the record"
+assert_contains "$ST" "candidates_git_pack=0" "T53 …and a measured candidates=0 (census was ok)"
+assert_absent "$ST" "would_free_mb_git_pack=0" "T53 the dry-run MB figure is n/a, never an invented 0"
+# …and a class that looked at NOTHING is never a measured zero: no usable --repo is fail-closed.
+OUT="$(GIT_PACK_REAPER="$HERE/reap-git-packs.sh" run_reaper --apply --repo "$T/t53/not-a-repo" --only git-pack 2>&1)"; RC=$?
+ST="$(cat "$T/t53/state/disk-reaper.status" 2>/dev/null || true)"
+assert_eq "$RC" "3" "T53 git-pack with no repo to scan is FAIL-CLOSED, never candidates=0"
+assert_contains "$ST" "note_git_pack=no repo to scan" "T53 …and the record names why"
+assert_contains "$ST" "candidates_git_pack=?" "T53 …and publishes ? rather than a confident zero"
 
 
 # (b) OVER BOUND in an APPLY pass: the class reclaimed nothing for a real condition. Before #2156
