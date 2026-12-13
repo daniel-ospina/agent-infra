@@ -189,6 +189,10 @@
 #
 # TEST SEAMS (read-only overrides; production sets none of them):
 #   NCPU LOAD1_100 MEM_AVAIL_MB SWAP_TOTAL_MB SWAP_FREE_MB   skip the platform probes
+#   OPEN_PRS          the open-PR count the slice ring is filtered by   default: measured
+#                     (spawn-gate.sh's bounded `land_backlog_open`, 5 x 100 pages). A stated value IS
+#                     the reading, so a hermetic suite never reaches the network from inside a tick.
+#                     Unparseable ⇒ WARN + the measured read (never a silent 0, agent-infra#4473).
 #   PROC_ROOT         the /proc tree the cwd witness walks              default: /proc
 #                     (a PLATFORM seam, the same class as DRAINER_OS: Darwin has no /proc, so the arm
 #                     that must exercise "this box has one witness fewer" has to be able to say so.
@@ -826,6 +830,43 @@ if [ -z "$SPAWN_GATE_MOD" ]; then
     [ -f "$_sg_cand" ] && { SPAWN_GATE_MOD="$_sg_cand"; break; }
   done
 fi
+
+# ── THE QUEUE LENGTH (agent-infra#4473) — THE NUMBER THE RING WAS SLICING WITHOUT READING ─────
+# ⛔ THE RING IS DISPATCHED WITHOUT REFERENCE TO THE QUEUE IT SLICES. `n` is clamped to the number of
+# windows and to the FREE windows, but never to the number of PRs that EXIST, so a short backlog
+# dispatches lanes into windows that provably hold nothing. Measured (agent-infra#4473): a queue of 5
+# and 7 lanes at offsets 0…60 left 6 lanes whose window covered `open-list indices 10-69`.
+# ⛔ AND THE HARM IS NOT IDLENESS. Those lanes CONVERGE on the same PRs — measured: lanes at offset 0
+# and offset 10 running the identical `for n in 4471 4442 4429 4389 4383` loop — so the ring's ONE
+# guarantee (two lanes never work the same PRs) fails on exactly the ticks it exists to protect.
+# `spawn-gate.sh` already owns the bounded read (`land_backlog_open`, 5 x 100 pages), and this file's
+# own convention is to SOURCE it in a subshell rather than re-derive it (see `_disk_probe`).
+# ⛔ UNREADABLE IS NOT ZERO. Zero would stop the whole fleet on one gh blip, and a lost read that
+# silences dispatch is a far worse failure than a tick that dispatches wastefully; the correct
+# degrade is the pre-existing behaviour (dispatch unclamped) plus a WARN that names why. An empty
+# queue must never be mistaken for a lost read, and a lost read must never be mistaken for an empty
+# queue — only a PARSED 0 closes the ring.
+_open_pr_count() { # -> the open-PR count on stdout; NOTHING = UNKNOWN (never 0)
+  local mod="${SPAWN_GATE_MOD:-}" or_="${REPO_SLUG:-}" out=""
+  case "$or_" in
+    */*) ;;
+    *) return 0 ;;
+  esac
+  if [ -z "$mod" ] || [ ! -f "$mod" ]; then
+    return 0
+  fi
+  out="$(
+    . "$mod" >/dev/null 2>&1 || exit 1
+    command -v land_backlog_open >/dev/null 2>&1 || exit 1
+    land_backlog_open "$or_"
+  )" || return 0
+  case "$out" in
+    '' | *[!0-9]*)
+      return 0
+      ;;
+  esac
+  printf '%s' "$out"
+}
 disk_free="${DISK_FREE_MB:-}"
 disk_need="${DISK_LANE_NEED_MB:-}"
 _disk_off=""
@@ -2287,9 +2328,34 @@ if [ "$n" -gt "$slices" ]; then
 fi
 cursor="$(cat "$CURSOR" 2>/dev/null || printf '0')"
 case "$cursor" in '' | *[!0-9]*) cursor=0 ;; *) cursor=$((10#$cursor)) ;; esac
-# The FREE windows this tick may take: the ring walked from the cursor, minus what a LIVE lane holds.
 held="$(_held_offsets)"
+# ⛔ AND THE WINDOWS THAT HOLD NOTHING ARE NOT WINDOWS THIS TICK MAY GIVE (agent-infra#4473). A window
+# whose START is at or past the end of the open list can hold no PR in this rotation or any other while
+# the queue stays that short. The read happens ONCE per tick and only when there is something to add.
+# `OPEN_PRS` is the TEST SEAM — an injected reading IS the reading, exactly as `DISK_FREE_MB` is, so a
+# hermetic suite never reaches the network from inside a tick; `spawn-gate.sh`'s bounded
+# `land_backlog_open` answers when it is unset.
+open_prs=""; queue_note=""
+if [ "$n" -gt 0 ]; then
+  open_prs="${OPEN_PRS:-}"
+  case "$open_prs" in
+    '') : ;;                                   # unstated — read the live queue below
+    *[!0-9]*) log_line "WARN: OPEN_PRS='$open_prs' is not a count — reading the live queue instead (a malformed seam must never become 0 and silently stop dispatch, agent-infra#4473)"
+              open_prs="" ;;
+    *) open_prs="$((10#$open_prs))" ;;
+  esac
+  if [ -z "$open_prs" ]; then
+    open_prs="$(_open_pr_count)"
+    case "$open_prs" in
+      ''|*[!0-9]*) open_prs=""
+        log_line "WARN: open-PR count unreadable for $REPO_SLUG (spawn-gate.sh's land_backlog_open did not answer) — this tick is NOT clamped by the queue, so a window past the end of the open list may be dispatched and two lanes may work the same PRs; the next readable tick clamps again (agent-infra#4473)" ;;
+    esac
+  fi
+  if [ -n "$open_prs" ]; then queue_note=" queue=$open_prs"; else queue_note=" queue=UNREADABLE"; fi
+fi
+# The FREE windows this tick may take: the ring walked from the cursor, minus what a LIVE lane holds.
 FREE=()
+q_dropped=0
 k=0
 while [ "$k" -lt "$slices" ]; do
   # ⛔ INDEX BY WINDOW, NOT BY BYTE OFFSET. `(cursor+k)*WIDTH % TOTAL` drifts off-grid when TOTAL is
@@ -2297,6 +2363,14 @@ while [ "$k" -lt "$slices" ]; do
   # list and [5,15) overlaps [10,20)). `((cursor+k) % slices) * WIDTH` is identical for the shipped
   # 70/10 and correct otherwise.
   off=$(( ((cursor + k) % slices) * SLICE_WIDTH ))
+  # ⛔ A PARSED `0` CLOSES THE RING — every window starts at or past an empty queue. An UNREADABLE count
+  # is the empty string and drops nothing, so a gh blip degrades to the old behaviour instead of to a
+  # silent stop.
+  if [ -n "$open_prs" ] && [ "$off" -ge "$open_prs" ]; then
+    q_dropped=$((q_dropped + 1))
+    k=$((k + 1))
+    continue
+  fi
   case "$held" in
     *" $off "*) : ;;                    # a live lane is working it — not this tick's to give
     *) FREE+=("$off") ;;
@@ -2304,14 +2378,21 @@ while [ "$k" -lt "$slices" ]; do
   k=$((k + 1))
 done
 if [ "$n" -gt "${#FREE[@]}" ]; then
-  [ "$n" -eq 0 ] || log_line "NOTE: $n lanes wanted but only ${#FREE[@]} of $slices window(s) are free (live lanes hold${held:- none yet}); dispatching ${#FREE[@]}"
+  free_why="live lanes hold${held:- none yet}"
+  if [ "$q_dropped" -gt 0 ]; then
+    free_why="$free_why; $q_dropped start at or past the end of the ${open_prs:-?}-PR queue"
+  fi
+  if [ -n "$queue_note" ]; then
+    free_why="$free_why; ${queue_note# }"
+  fi
+  [ "$n" -eq 0 ] || log_line "NOTE: $n lanes wanted but only ${#FREE[@]} of $slices window(s) are free ($free_why); dispatching ${#FREE[@]}"
   n="${#FREE[@]}"
 fi
 if [ "$n" -eq 0 ]; then
   # ⛔ ZERO IS A NORMAL ANSWER, and it is logged with the same arithmetic as a dispatch so nobody has
   # to guess why the box is quiet: at target, the ring is fully held by live lanes, or the target
   # itself is 0 because memory/cores say so.
-  log_line "SKIP: nothing to add — $target_why alive=$lanes ($alive_src) free_windows=${#FREE[@]}/$slices $swap_note load=$(awk -v l="$lo100" 'BEGIN{printf "%.2f", l/100}') $disk_term"
+  log_line "SKIP: nothing to add — $target_why alive=$lanes ($alive_src) free_windows=${#FREE[@]}/$slices$queue_note$( [ "$q_dropped" -gt 0 ] && printf ' past_queue=%s' "$q_dropped" ) $swap_note load=$(awk -v l="$lo100" 'BEGIN{printf "%.2f", l/100}') $disk_term"
   finish 0
 fi
 # ⛔ THE SEED IS PROVEN BEFORE THE FIRST LANE, NOT DISCOVERED PER LANE (agent-infra#2787). MEASURED
