@@ -216,7 +216,21 @@ function prefixonly(q,   t) {
   # `FOO=1` the whole operand and the `[ \t]+` that proves "this token ended" had nothing to match, so
   # the arm silently never fired).
   t = q
-  return (t ~ /(^|[;&|({})])[ \t"']*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|([^ \t\\]|\\[ \t])*)[ \t]+)+$/)
+  # ⛔ THE RAW-RUN BRANCH MUST NOT CONTAIN A QUOTE CHARACTER — this is a TERMINATION requirement, not
+  # a style preference (drainer lane, MEASURED). `[^ \t\\]` includes `"` and `'`, so it OVERLAPS the
+  # two quoted branches: `X="a b"` has exponentially many partitions (raw `"a`, quoted `"a b"`, …)
+  # and mawk's backtracker enumerates them all when the whole anchored match ultimately FAILS. The
+  # cost is exponential in the number of `WORD=value` tokens on ONE logical line, and it is paid on a
+  # real shipped line: `orch-loop.sh`'s `cycle_record_write` call carries 13 assignments across
+  # backslash continuations, which the scanner joins — 657 chars took 3.6 s, the 21 MB harness tree
+  # took 93 s, and `bash-suites (2)` killed the shard on its bound, reddening EVERY PR that carries
+  # this file. Excluding the quote characters from the raw run makes the three branches DISJOINT, so
+  # there is exactly one partition and the scan is linear: same 97 census rows over the same tree,
+  # 0.82 s instead of 93 s. The only language change is a value MIXING bare text and quotes
+  # (`FOO=a"b`), which no longer matches here — that direction is FAIL-CLOSED (an unread declaration
+  # is a RED here, never a silent pass), so it cannot manufacture a false green.
+  # Pinned by the arm `(prefix-long-list)` below, which bounds the cost and the verdict together.
+  return (t ~ /(^|[;&|({})])[ \t"']*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|([^ \t\\"']|\\[ \t])*)[ \t]+)+$/)
 }
 # The value: everything up to the first character that can end it (`X=$y`, `X=83;`, `X=83 # note`,
 # `${X:-83}`), or up to the matching quote when the operand is QUOTED (`${X:-"81"}`, `X='83'`). The
@@ -3384,6 +3398,37 @@ printf '\necho AGENT_DEBUG=1 AGENT_MEM_GATE=81\n' >> "$_codemut_dir/spawn-gate.s
 codes_verdict "$_codemut_dir"
 case "$CODE_MSG" in *"foreign: spawn-gate.sh:AGENT_MEM_GATE"*) rc=1 ;; *) rc=0 ;; esac
 ck "(decl/not-builtin) the same text after \`echo\` is SILENT — the multi-operand rule is scoped to declaration builtins, not to any command (rc=$CODE_RC; $CODE_MSG)" $rc
+
+# (d9) THE PREFIX LIST MUST BE SCANNED IN BOUNDED TIME — A CENSUS THAT TIMES OUT IS A FALSE RED ON
+# THE WHOLE REPO (drainer lane, MEASURED). `prefixonly`'s raw-run branch overlapped its two quoted
+# branches (see the ⛔ at the function), so a FAILING anchored match enumerated an exponential number
+# of partitions. The shape that pays it is house style in this tree: `orch-loop.sh` passes 13
+# `NAME=value` assignments to `cycle_record_write` across backslash continuations, the scanner joins
+# them into one logical line, and one such line cost 3.6 s — 93 s for the 21 MB harness directory.
+# `codes_verdict "$HERE"` above is that scan, so the suite blew `bash-suites (2)`'s shard bound and
+# the red landed on every PR carrying this file, none of which had touched the predicate.
+# ⛔ THE ARM ASSERTS THE VERDICT *AND* THE COST, because either alone is satisfiable by the defect: a
+# pathological scan that still answers correctly is exactly the shape that shipped. GREEN is the
+# correct verdict here — a `k1="${V1:-0}"` prefix list declares no code, so a reader that misclassified
+# it as a DECLARATION would emit `unparseable` rows and redden. The bound is deliberately loose
+# (20 s against a sub-second scan): it is a catastrophe detector, not a stopwatch.
+_codemut_dir="$(_codemut prefix-long-list)"
+{
+  printf '\ncycle_record_write "$O" \\\n'
+  for _pl in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
+    printf '  key%s="${VAL%s:-0}" \\\n' "$_pl" "$_pl"
+  done
+  printf '  stage="${STAGE_NAME:-NOT-MEASURED}" \\\n'
+  printf '  || echo "[cycle] this cycle could NOT be recorded"\n'
+} >> "$_codemut_dir/spawn-gate.sh"
+_pl_t0="$(date +%s)"
+codes_verdict "$_codemut_dir"
+_pl_t1="$(date +%s)"
+_pl_secs=$(( _pl_t1 - _pl_t0 ))
+[ "$CODE_RC" -eq 0 ]; rc=$?
+ck "(prefix-long-list) a 14-token \`NAME=\"value\"\` prefix list across continuations classifies as NO declaration (GREEN, so the raw-run branch is not eating the quoted ones) (rc=$CODE_RC; $CODE_MSG)" $rc
+[ "$_pl_secs" -lt 20 ]; rc=$?
+ck "(prefix-long-list/termination) …and the scan is BOUNDED: ${_pl_secs}s, not the 3.6 s/line exponential the overlapping branches cost (a shard-bound kill is a red on every PR carrying this file)" $rc
 
 # (e) FINDING 1, the root case: a population the scan CANNOT READ. ⛔ This is NOT the `claims=0`
 # branch: with an empty directory the glob does not expand, awk cannot open the literal `*.sh`, and
