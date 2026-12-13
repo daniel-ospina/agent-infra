@@ -575,15 +575,12 @@ ck "(h3) …and the override is NAMED in the lane log, so the bound that ran and
 # start a SECOND fixer/reviewer on the same head. That is the duplicate-paid-work class this PR's own
 # P1 already closed on the fix-one path, reachable again from outside the file. The rule is now
 # `min($t, LANE_BOUND_WALL_S)` with the refusal written into the lane log.
-# ⛔ THE REVIEW'S CITED INSTANCE WAS FALSIFIED; THE CLASS WAS NOT (checked against source, not prose).
-# The finding named `merge-one.sh`'s reviewer as the run that would outlive a 3000 s `CLAIM_LEASE`. It
-# would not: `merge-one.sh` carries its OWN `run_agent`, a plain `sleep` watchdog that never reads
-# `LANE_BOUND_WALL_S` — so no reviewer was ever exposed to this knob. What IS reachable is every caller
-# that passes a bound smaller than the override and leases from it: `fix-one.sh` leases
-# `FIX_BOUND + 1200`, so `FIX_TIMEOUT=2400` + `LANE_BOUND_WALL_S=7200` = a 7200 s fixer behind a 3600 s
-# claim (a peer starts a second fixer on the branch), and any future caller inherits the same trap. The
-# clamp is therefore derived from the CALLER's bound, not from a list of known call sites, and (l1)
-# reproduces the live shape through the shipped `run_agent` rather than through merge-one's copy.
+# ⛔ #4416 PORTED `merge-one.sh` ONTO `spawn-gate.sh::run_agent`, so BOTH `fix-one.sh` (leasing
+# `FIX_BOUND + 1200`) and `merge-one.sh` (leasing `REVIEW_TIMEOUT + gate-wait + 300`) are now
+# governed by this clamp: `min($t, LANE_BOUND_WALL_S)` prevents any caller's run from outliving its
+# cross-box claim lease. (Before #4416 `merge-one.sh` carried its own plain `sleep` watchdog that
+# ignored `LANE_BOUND_WALL_S`.) The clamp is derived from the CALLER's bound, not from a list of
+# known call sites, and (l1) reproduces the live shape through the shipped `run_agent`.
 #
 # ⛔ WHY A PURE-FUNCTION TABLE (l0), GIVEN (l1) DRIVES THE REAL THING. `run_agent` is driven below, but
 # the boundary cases (equal, OFF, a typo, a non-numeric caller bound) each cost a real arm and a real

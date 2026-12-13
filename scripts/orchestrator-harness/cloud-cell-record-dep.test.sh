@@ -109,7 +109,9 @@ echo "==> #1717 cloud-cell record dependency ($HERE)"
 # cell and runner has it) and the shipped worker depends on it, so the fixture must provide it; the
 # `/dev/null` fallback stays reachable only on a box that genuinely cannot make a temp file, which is
 # what the guarded `rec_out_cleanup` exists for.
-COREUTILS="date tr mkdir cp rm mv ls cat dirname basename env sed grep chmod head tail awk seq sleep diff stat touch true false df sha256sum shasum ps mktemp"
+COREUTILS="date tr mkdir cp rm mv ls cat dirname basename env sed grep chmod head tail awk seq sleep diff stat touch true false df sha256sum shasum ps mktemp vm_stat sh wc sysctl uptime cut"
+export DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0
+export LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1
 mkstubs() { # mkstubs <dir>
   local d="$1" b p
   mkdir -p "$d"
