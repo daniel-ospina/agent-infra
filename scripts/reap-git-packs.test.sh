@@ -284,7 +284,7 @@ write_git_shim() {
 #!/bin/sh
 printf '%s\n' "\$*" >>'$logf'
 case "\$*" in
-    *" repack -h") cat '$helpf' >&2; exit 129 ;;
+    "repack -h"|*" repack -h") cat '$helpf' >&2; exit 129 ;;
 esac
 exec '$real' "\$@"
 OUT
@@ -548,7 +548,7 @@ case_f() { # <script>
     case_check "$([ "$ERC" = 0 ] && echo 0 || echo 1)" "the legacy spellings (--cruft / --cruft-expiration) are accepted (rc=$ERC)"
     # ⛔ AND THE SHIM REALLY DID ANSWER 129 — otherwise the two arms above are testing a stub that
     # behaves nothing like the git this class runs against.
-    case_check "$(PATH="$shim:$PATH" git repack -h >/dev/null 2>&1; [ $? = 129 ] && echo 0 || echo 1)" \
+    case_check "$("$shim/git" repack -h >/dev/null 2>&1; [ $? = 129 ] && echo 0 || echo 1)" \
         "the git stub exits 129 for 'repack -h', which is what real git does (measured 2.43.0)"
     case_check "$(grep -q -- 'repack -d --cruft' "$log" && echo 0 || echo 1)" "…and the CRUFT path is taken on an ungroupped help text too"
 
