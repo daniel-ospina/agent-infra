@@ -2480,7 +2480,8 @@ ck "lane.sh NAMES the load gate on a load refusal" $rc
 # `lane.sh` reached rc=74, where `main` refuses (`[ <load> -lt abc ]` is `integer expression expected`,
 # rc=2). The caller figure is 9 digits, the widest `is_limit` accepts, so the arm cannot be decided by a
 # parse bound; it asserts the REFUSAL *and* that the gate NAMED `max_load=0`, which is the only ceiling
-# a corrupt policy file can justify. Under the previous shape it reported `max_load=999999999` and STARTED.
+# a corrupt policy file can justify. Under the previous shape the lane STARTED (rc=74) and wrote NO
+# refusal line at all, so this arm discriminates on `rc` (plus the cause line below) — measured.
 # ⛔ (b) PINS THAT "UNSTATED" IS STILL ANSWERED BY THE FILE. ⛔ AND IT DOES **NOT** DISCRIMINATE A LATE
 # CAPTURE under the MINIMUM restore, which a review of `ef46c9cf5` measured and this comment states
 # rather than implies: a capture taken after `spawn-gate.sh:222` resolves `MAX_LOAD="${MAX_LOAD:-10 x
@@ -2514,8 +2515,9 @@ printf 'export MAX_LOAD=abc\n' > "$RIG/keys-env-file-abc"
 ( cd "$RREPO/.worktrees/fix-7" && O="$RO" ENV_FILE="$RIG/keys-env-file-abc" MAX_LOAD=999999999 DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 PATH="$RIG/bin:$PATH" PI_LOG="$PI_LOG" \
     bash "$HERE/lane.sh" --key-gate-off 9995 work daniel-ospina/agent-infra ) >/dev/null 2>&1; lrca=$?
 grep -q 'max_load=0' "$RO/logs/lane-9995.log"; rcra=$?
-{ [ "$lrca" -eq 75 ] && [ ! -s "$PI_LOG" ] && [ "$rcra" -eq 0 ]; }; rc=$?
-ck "an UNREADABLE ceiling in the box file ADMITS NOTHING (file MAX_LOAD=abc, caller 999999999, rc=$lrca, ceiling-named=$rcra) — a corrupt policy file may not hand the gate to the caller" $rc
+grep -q 'admits nothing' "$RO/logs/lane-9995.log"; rcdn=$?
+{ [ "$lrca" -eq 75 ] && [ ! -s "$PI_LOG" ] && [ "$rcra" -eq 0 ] && [ "$rcdn" -eq 0 ]; }; rc=$?
+ck "an UNREADABLE ceiling in the box file ADMITS NOTHING (file MAX_LOAD=abc, caller 999999999, rc=$lrca, ceiling-named=$rcra, cause-named=$rcdn) — a corrupt policy file may not hand the gate to the caller, and the refusal says so rather than advising a wait that cannot clear it" $rc
 # The DISK arm: 77 propagates out of lane.sh, and the refusal line NAMES the disk gate. lane.sh is
 # what opens a PR, so a lane refused here consumed nothing — but an operator told "load gate" would
 # re-dispatch into the same full filesystem for ever.
