@@ -429,6 +429,51 @@ function _note(kind, rule, msg) {
   if (kind == "silent") { if (!_nsn[rule]++) printf "N\tsilent\t%s\n", rule }
   else { if (!_nen[rule]++) printf "N\techo\t%s\t%s\n", rule, msg }
 }
+# ⛔ ONE NEGATION TEST, CALLED BY EVERY ARM THAT INFERS A RUNG (drainer review, 2026-12-13). The `ht`
+# arm below scanned each mention for a cue in a clause-clipped 16-character window, while the `sonar`
+# arm had NO guard at all — so `RUNG: exa only — sonar is not installed` was ADMITTED and echoed as
+# `rung 2 (web_search model="sonar")`, defeating the owner ruling (2026-10-31) that an `exa`-only line
+# stays REFUSED, and asserting a rung the author had explicitly said was unavailable. Two recognizers
+# for one question is the exact fail-open class this file’s single-parser rewrite exists to remove, so
+# the test lives here ONCE and both arms call it. Sets `_mt_abs` (the absolute offset of the leftmost
+# NON-negated mention) and returns 1 when one exists. Returns 0 when every mention is negated — and
+# then the caller infers NOTHING, because a guess would be the gate inventing meaning (the same reason
+# a zero/2+-key `WIP:` is refused rather than guessed).
+function _open_mention(vl, re,   _rest, _off, _abs, _pre, _post, _np, _nq, _pp, _qq, _adv) {
+  _mt_abs = 0
+  _rest = vl; _off = 0
+  while (match(_rest, re)) {
+    _abs = _off + RSTART
+    # pre-gap: the text before this mention, keeping only what follows the last clause separator
+    _pre = tolower(substr(_rest, 1, RSTART - 1))
+    _np = split(_pre, _pp, /[][();,.|—–-]/)
+    if (_np > 1) _pre = _pp[_np]
+    _pre = substr(_pre, length(_pre) - 15)
+    # post-gap: the text after it, keeping only what precedes the next clause separator
+    _post = tolower(substr(_rest, RSTART + RLENGTH, 16))
+    _nq = split(_post, _qq, /[][();,.|—–-]/)
+    _post = _qq[1]
+    # ⛔ "instead" IS A PRE-CUE ONLY. In "web_fetch instead of web_search" the word negates the tool
+    # that FOLLOWS it, so reading it as a post-cue marked web_fetch — the rung the author actually
+    # took — as negated and refused the brief (measured). Every other cue means the same thing
+    # whichever side it sits on ("not taken — web_search", "web_search unavailable").
+    # ⛔ `cannot` AND `unable` ARE CUES, AND THE `(^|[^a-z])` ANCHOR ALONE CANNOT SEE THEM (fresh-context
+    # review, P1 — measured). The anchor is right for `not`/`no` (it keeps `cannot` from being read as
+    # `not`, and `piano` from being read as `no`), but the two most natural ways to say a tool is
+    # unavailable END in — or consist of — words a cue list that lacks them cannot see: WITHOUT them,
+    # `RUNG: cannot use web_search` was ADMITTED and echoed as `rung 2 (web_search)`, and
+    # `RUNG: cannot reach web_search, web_fetch only` selected the NEGATED tool over the one the
+    # author took — the “never a rung” principle this block exists for, one word over. Listed on
+    # BOTH sides: “cannot use web_search” is a pre-cue, “web_search cannot be used” a post-cue.
+    if (_pre !~ /(^|[^a-z])(not|no|cannot|unable|unavailable|without|refus|fail|instead|nor)([^a-z]|$)/ \
+        && _post !~ /(^|[^a-z])(not|no|cannot|unable|unavailable|without|refus|fail|nor)([^a-z]|$)/) {
+      _mt_abs = _abs
+      return 1
+    }
+    _adv = RSTART + RLENGTH; _off += _adv - 1; _rest = substr(_rest, _adv)
+  }
+  return 0
+}
 # ── THE RUNG CONTRACT (#2258), with AX #10183 Rule 1 self-healing ────────────────────────────────
 # Rung 3 (`web_fetch`) is always available, so the field is never unsatisfiable, and the closed tool
 # vocabulary stays exactly `BRIEF_GATE_TOOLS` — `exa` is DELIBERATELY absent (owner ruling, 2026-10-31).
@@ -488,36 +533,8 @@ function _rung_eval(v,   vl, hd, ht, hs, msg) {
     _n = split("perplexity|web_search|web[ _-]?fetch|context7", _tools, "|")
     for (_i = 1; _i <= _n; _i++) {
       _re = "(^|[^a-z0-9_-])" _tools[_i] "([^a-z0-9_-]|$)"
-      _rest = vl; _off = 0
-      while (match(_rest, _re)) {
-        _abs = _off + RSTART
-        # pre-gap: the text before this mention, keeping only what follows the last clause separator
-        _pre = tolower(substr(_rest, 1, RSTART - 1))
-        _np = split(_pre, _pp, /[][();,.|—–-]/)
-        if (_np > 1) _pre = _pp[_np]
-        _pre = substr(_pre, length(_pre) - 15)
-        # post-gap: the text after it, keeping only what precedes the next clause separator
-        _post = tolower(substr(_rest, RSTART + RLENGTH, 16))
-        _nq = split(_post, _qq, /[][();,.|—–-]/)
-        _post = _qq[1]
-        # ⛔ "instead" IS A PRE-CUE ONLY. In "web_fetch instead of web_search" the word negates the tool
-        # that FOLLOWS it, so reading it as a post-cue marked web_fetch — the rung the author actually
-        # took — as negated and refused the brief (measured). Every other cue means the same thing
-        # whichever side it sits on ("not taken — web_search", "web_search unavailable").
-        # ⛔ `cannot` AND `unable` ARE CUES, AND THE `(^|[^a-z])` ANCHOR ALONE CANNOT SEE THEM (fresh-context
-        # review, P1 — measured). The anchor is right for `not`/`no` (it keeps `cannot` from being read as
-        # `not`, and `piano` from being read as `no`), but the two most natural ways to say a tool is
-        # unavailable END in — or consist of — words the cue list did not carry: WITHOUT them,
-        # `RUNG: cannot use web_search` was ADMITTED and echoed as `rung 2 (web_search)`, and
-        # `RUNG: cannot reach web_search, web_fetch only` selected the NEGATED tool over the one the
-        # author took — the “never a rung” principle this block exists for, one word over. Listed on
-        # BOTH sides: “cannot use web_search” is a pre-cue, “web_search cannot be used” a post-cue.
-        if (_pre !~ /(^|[^a-z])(not|no|cannot|unable|unavailable|without|refus|fail|instead|nor)([^a-z]|$)/ \
-            && _post !~ /(^|[^a-z])(not|no|cannot|unable|unavailable|without|refus|fail|nor)([^a-z]|$)/) {
-          if (_best == 0 || _abs < _best) { _best = _abs; _seli = _i }
-          break
-        }
-        _adv = RSTART + RLENGTH; _off += _adv - 1; _rest = substr(_rest, _adv)
+      if (_open_mention(vl, _re)) {
+        if (_best == 0 || _mt_abs < _best) { _best = _mt_abs; _seli = _i }
       }
     }
     # ⛔ SWITCH ON THE INDEX, NEVER ON `_tools[_i]` ITSELF — that entry is a REGEX SOURCE
@@ -533,8 +550,16 @@ function _rung_eval(v,   vl, hd, ht, hs, msg) {
     return
   }
   if (!ht && hs) {
-    rung = 1
-    _note("echo", "rung-inferred", "brief-gate: normalised RUNG -> rung 2 (web_search model=\"sonar\")")
+    # ⛔ THE SAME NEGATION TEST THE TOOL ARM USES (drainer review, 2026-12-13 — measured). With no
+    # guard here, `RUNG: exa only — sonar is not installed`, `RUNG: sonar not available` and
+    # `RUNG: nothing worked; sonar not used` were all ADMITTED (main refuses all three at 80) and
+    # echoed as `rung 2 (web_search model="sonar")`: the gate inferring the one tool the author had
+    # just said they did not have, and defeating the owner ruling that an `exa`-only line is REFUSED.
+    # A sonar mention is a rung only when it is NOT negated in its own clause.
+    if (_open_mention(vl, "(^|[^a-z0-9_-])sonar([^a-z0-9_-]|$)")) {
+      rung = 1
+      _note("echo", "rung-inferred", "brief-gate: normalised RUNG -> rung 2 (web_search model=\"sonar\")")
+    }
     return
   }
   # everything else (a bare digit, `exa`, a negation, a substring spoof, empty) leaves rung = 0
@@ -737,6 +762,14 @@ BEGIN { ins = 0; depth = 0; sec = 0; internal = 0; external = 0; rung = 0; ct = 
     next
   }
   if (line ~ /^([-*+][ \t]+)?[*_`]*[A-Z][A-Z0-9 _-]+[*_`]*:([ \t]|\r?$)/) { _flush(); next }
+  # ⛔ A LABEL-SHAPED LINE ENDS AN **EMPTY** VALUE (drainer review, 2026-12-13 — measured). The ALL-CAPS
+  # stopper above does not cover a mixed-case label, so `EXTERNAL:` left blank on its own line followed
+  # by `ToDo: I will look this up later` absorbed that label as a CONTINUATION and harvested it as the
+  # field value: admitted 0, where main refuses 80 — and the byte-identical brief with `TODO:` is
+  # refused here too, so the verdict turned on the CAPITALISATION of an unrelated word. A blank field
+  # must not swallow the next line: at column 0, `Word:` is a different thought, whatever its case. Only
+  # when the value is EMPTY, so a wrapped value is untouched.
+  if (cur_lab != "" && cur_val == "" && line ~ /^[A-Za-z][A-Za-z0-9 _-]*:([ \t]|\r?$)/) { _flush(); next }
   # ── CONTINUATION: any other line at <4 columns belongs to the ACTIVE label (this is the `#2866` case
   # and the whole point of the accumulator). A trailing CR is stripped so a CRLF brief does not carry
   # `\r` into the middle of a joined value; a single-line `keyless` carrier has already been read by
