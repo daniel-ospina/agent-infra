@@ -1478,6 +1478,21 @@ def leg_lane_container_reap(mod):
               "CONTAINER-REAP: the SCHEDULE-ASSERT seam beats a schedule artifact that exists on disk — "
               "and the box is SILENT — %r" % (alarms,))
         os.remove(silent_artifact)
+        # ⛔ AND THE **`True`** POLARITY OF THE SAME TERM (fresh-review F1, P2 at 79649da8). Every other
+        # row either supplies one of the OTHER three terms of the verdict or asserts SILENCE, so a
+        # one-token `has_artifacts = False` survived the whole leg — measured by that review. This is the
+        # panel's MISSING-CLOCK case and it must alarm: a schedule IS installed (the seam says so), the
+        # last pass wrote a HEALTHY record, and launchd has no row for the label, so nothing will run the
+        # next pass. `LANE_CONTAINER_REPO` is dropped for this row only, because a resolvable checkout is
+        # itself one of the other three terms and would satisfy the verdict on its own.
+        os.environ.pop("LANE_CONTAINER_REPO", None)
+        os.environ["LANE_CONTAINER_SCHEDULE_ASSERT"] = "1"
+        write_record(repo="")
+        text, alarms = run(_FakeContainerProbes(launch_table=launchctl_table([])))
+        check(any("NOT LOADED" in a for a in alarms),
+              "CONTAINER-REAP: a scheduled box with a HEALTHY record beside no loaded job alarms NOT "
+              "LOADED — the missing clock, and the only term that can say it here — %r" % (alarms,))
+        os.environ["LANE_CONTAINER_REPO"] = repo
     finally:
         for k, v in saved.items():
             if v is None:
@@ -1912,6 +1927,15 @@ MUTATIONS = [
          '    return ("/nonexistent/eldato-lane-container-reap.service",', 1),
       'if override:' in src),
      ["CONTAINER-REAP: a DISARMED unit ALARMS even when the record says mode=apply"]),
+    # ⛔ THE OTHER POLARITY OF THE SAME TERM (fresh-review F1, P2 at 79649da8). `has_artifacts = True` was
+    # already paired; a one-token `= False` was not, and it survived the whole leg — a fail-open that
+    # silences the panel's missing clock on every scheduled box. Registered so both directions are
+    # re-proved on every run, not just the alarming one.
+    ("silence `has_artifacts` — the missing clock never fires on a scheduled box (#1862)",
+     _sub("        has_artifacts = _lane_container_reap_is_scheduled()",
+          "        has_artifacts = False  # MUTANT: the schedule is never seen\n"),
+     ["CONTAINER-REAP: a scheduled box with a HEALTHY record beside no loaded job alarms NOT "
+      "LOADED — the missing clock, and the only term that can say it here"]),
 ]
 
 
