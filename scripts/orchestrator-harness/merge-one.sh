@@ -134,6 +134,33 @@ export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
 # `$O` (the pre-#2095 behaviour).
 if [ -d "${O_WORK:-$O}/gh-limit" ]; then PATH="${O_WORK:-$O}/gh-limit:$PATH"; fi
 if [ -d "${O_WORK:-$O}/gh-rest" ]; then PATH="${O_WORK:-$O}/gh-rest:$PATH"; fi
+
+# ── THE LANE-REGISTRY REPO, PROPAGATED LIKE EVERY OTHER LAUNCHER (agent-infra#4368) ────────────────
+# `lane_registry_begin` publishes the record into a git ref in a REPO, and on a box whose harness root
+# is not a checkout that repo has to be NAMED. `lane.sh`/`fix-one.sh` learned that in #4368; this file
+# `cd`s into `$REPO` and then opens a registry record, so without the same propagation its reviewer
+# record was published to a repo derived from whatever checkout the cwd happened to be — or to none.
+# The order is the sibling's: an explicit `LANE_REGISTRY_REPO` wins, then the controller's
+# `HARNESS_REPO`, then the harness root the operator already points at.
+LANE_REGISTRY_REPO="${LANE_REGISTRY_REPO:-${HARNESS_REPO:-${AGENT_INFRA_PATH:-}}}"
+export LANE_REGISTRY_REPO
+
+# ── THE ONE GATED AGENT INVOCATION (agent-infra#4416) ────────────────────────────────────────────
+# This file used to carry its OWN `run_agent()`: a bare `pi -p` with a `sleep` watchdog and NO gate of
+# its own anywhere — no load, no disk, no memory, no capability, no fork floor, no lane registry, no
+# signal teardown, no rc=127 translation. That copy is DELETED below and the reviewer now goes through
+# `spawn-gate.sh::run_agent`, which is the one implementation every other launcher already uses.
+# ⛔ FAIL LOUD, NEVER DEGRADE. An unsourced helper leaves `run_agent` undefined, and an undefined
+# function must never be read as "the review failed" or "the reviewer ran": the two readings a caller
+# can take are a spent round and a parked PR. `exit 78` is this file's harness-fault code, and the
+# `command -v` check is a SECOND question — a pre-#4416 `$O/spawn-gate.sh` sources cleanly and defines
+# no `run_agent` at all, which the source status alone cannot tell (the same file-by-file `$O` seeding
+# skew every other module here guards against).
+# ⛔ SOURCED AFTER THE PATH EXPORT (`:123-136`), not before it: `spawn-gate.sh` derives `_NCPU` at SOURCE
+# time via `sysctl`/`nproc`/`getconf`, so sourcing it under the pre-export PATH pins `_NCPU=4` and
+# MAX_LOAD=40 for every cell — the #1702 failure `lane.sh` records for exactly this ordering.
+. "$SELF/spawn-gate.sh" || { echo "[merge $PR] FATAL: $SELF/spawn-gate.sh missing — refusing to run an ungated reviewer" >&2; exit 78; }
+command -v run_agent >/dev/null 2>&1 || { echo "[merge $PR] FATAL: $SELF/spawn-gate.sh is stale (it defines no run_agent) — refusing to run an ungated reviewer; redeploy: bash scripts/orchestrator-harness/deploy-harness.sh --repo . --o \"$O\"" >&2; exit 78; }
 # ── THE GATE DECISION IS MEASURED, NOT ASSUMED (agent-infra#2319) — see lane.sh for the full note.
 # ⛔ A REVIEWER STILL NEEDS THE GATES OFF? No: the reviewer is the thing that SATISFIES them. It
 # commits nothing and merges through `admin-merge.sh` (a shell rail that reads the head-bound record),
@@ -203,8 +230,15 @@ else echo "[merge $PR] ⚠️ rail-refusal.sh not found (looked in $_M1_MOD and 
 command -v rail_refusal_record >/dev/null 2>&1 || echo "[merge $PR] ⚠️ rail-refusal.sh is stale/partial (no rail_refusal_record) — a rail refusal will NOT be recorded" >> "$L.log"
 
 # ── the RESEARCH contract for the reviewer's brief (#2258) ───────────────────────────────────────
-# This file carries its OWN `run_agent` (see its header), so it also carries its own gate — the SAME
-# validator, resolved from the SAME two homes as every other shared module here (`$O` is what the
+# `brief_gate_sh` is resolved ONCE here and used TWICE: the `--section` call that builds the brief
+# below, and the `--check` call inside `spawn-gate.sh::run_agent` (which resolves its own copy through
+# `brief_gate_lib`; the two searches list the same homes in the same order). ⛔ THE MANDATE-FILE COPY
+# THIS BLOCK USED TO CARRY IS GONE (agent-infra#4416): `mandate_sh` was a duplicate of
+# `spawn-gate.sh::mandate_preflight_lib` that had already drifted once (#3377 review), and since the
+# reviewer now runs through that file's `run_agent` there is exactly ONE copy to keep in sync —
+# `mandate-preflight.test.sh` §E6 asserts there is no second list left here.
+#
+# The validator is resolved from the SAME homes as every other shared module here (`$O` is what the
 # daemon executes; the directory is the fallback for a box whose $O predates this change). The rules
 # are NOT re-implemented here: this is one `bash brief-gate.sh` call, and the section it splices is
 # the same canonical text every other caller splices.
@@ -223,25 +257,6 @@ if [ -z "$brief_gate_sh" ]; then
   echo "[merge $PR] FATAL: brief-gate.sh missing — no reviewer started" >&2
   exit 78
 fi
-# ── WHERE the mandate-file disclosure lives (#3377) ────────────────────────────────────────────────
-# Resolved the same way and in the same order as the sibling above. ⛔ THE BOX'S HOME IS `$O` — a cell
-# runs the harness flat from `$O=$HOME/orchestrator` (`deploy-harness.sh` copies `$SRC/.` there), and
-# `pi-bootstrap/setup.sh`'s farm arrays carry no `orchestrator-harness` script (measured on cell-3:
-# `$O/brief-gate.sh` exists, `~/.pi/agent/scripts/orchestrator-harness/` does not), so the fourth entry
-# is a LEGACY fallback, not the cell's home. ⛔ Absent is NOT fatal here: the helper only DISCLOSES box
-# state, so a `$O` predating it loses a warning, not a gate — the `run_agent` below then says CANNOT
-# VERIFY out loud rather than staying silent, which is the half that matters.
-# ⛔ THIS IS A COPY OF `spawn-gate.sh::mandate_preflight_lib`, AND THE COPY HAD ALREADY DIVERGED (this
-# change's review, P2): it carried no `MANDATE_PREFLIGHT_SH` entry, so an override that worked for lanes,
-# fixers and workers was SILENTLY IGNORED for the reviewer `pi` session — the two seams disagreed about
-# where the helper is on exactly the box that needed the override. The entry is added here, in the same
-# POSITION (first) and with the same `[ -f ]` condition, so the two lists are identical in effect; the
-# duplication itself stays a declared residual (`run_agent` is duplicated in both files, #2208), and any
-# future entry must be added to BOTH — `mandate-preflight.test.sh` §E6 pins that they agree.
-mandate_sh=""
-for _ms in "${MANDATE_PREFLIGHT_SH:-}" "$O/mandate-preflight.sh" "$_M1_HERE/mandate-preflight.sh" "${AGENT_INFRA_PATH:-}/scripts/orchestrator-harness/mandate-preflight.sh" "${HOME:-}/.pi/agent/scripts/mandate-preflight.sh"; do
-  [ -n "$_ms" ] && [ -f "$_ms" ] && { mandate_sh="$_ms"; break; }
-done
 # ⛔ THE REVIEW ROUND IS AN INPUT TO THE BRIEF (#3441). Before this change the brief generator had
 # NO round input at all, so a round-7 review was briefed exactly like a round-1 one and the "past
 # round 3, research the field" mandate could not be expressed, let alone enforced.
@@ -520,104 +535,6 @@ REVIEW_RESEARCH_BRIEF="$(bash "$brief_gate_sh" --section reviewer "$REVIEW_ROUND
   echo "[merge $PR] FATAL: brief-gate.sh --section reviewer (round $REVIEW_ROUND) failed — refusing to pay for a review whose brief omits the research contract (#2258)" >> "$L.log"
   exit 78; }
 
-# Portable wall-clock timeout for the agent invocation. `pi -p` has no internal limit, so one hung
-# model call holds a concurrency slot forever — and the caps count SESSIONS, so a single hang
-# silently halves throughput. macOS ships no `timeout`/`gtimeout`, so implement it in bash: run the
-# agent in the background with a watchdog subshell that kills it after N seconds. The stale-worker
-# reaper in orch-loop.sh is the second line of defence.
-run_agent() { # run_agent <seconds> <logfile> <promptfile>
-  local t="$1" log="$2" prompt="$3" pid w rc start elapsed bgrc _mt_why _md_last _md_prefix
-  AGENT_STARTED=0
-  # ── THE BRIEF GATE (#2258), first and fail-closed, for the reason spawn-gate.sh gives: a brief
-  # refusal is DETERMINISTIC (it will not clear by waiting, and it follows the item to any box), so
-  # reporting it after a load/disk reading would send the operator to fix the wrong thing. This file
-  # has no load gate of its own (the installed `pi` shim is its load gate), so this is the one gate
-  # it owns — and it is the only gate on the FIRST-REVIEW path for every own-lane PR.
-  bash "$brief_gate_sh" --check "$prompt" reviewer "$REVIEW_ROUND" >> "$log" 2>&1
-  bgrc=$?
-  if [ "$bgrc" != 0 ]; then
-    AGENT_STARTED=0
-    echo "[brief-gate] REFUSED reviewer for PR #$PR (round $REVIEW_ROUND): the brief was not admitted (exit $bgrc) — no reviewer started, nothing consumed, NO verdict and NO needsfix marker. The brief is GENERATED here, so this is a HARNESS defect, not a capacity refusal." >> "$log"
-    return "$bgrc"
-  fi
-  # `AGENT_STARTED` is the harness's authoritative "an agent ran" flag (spawn-gate.sh sets it for the
-  # same reason): a caller must be able to tell a refusal apart from a reviewer that ran and produced
-  # nothing, and `pi` shares the 0-255 status namespace with the gate codes.
-  AGENT_STARTED=1
-  start="$(date +%s)"
-  # ⛔ THE SAME RESOLVED MODEL AS spawn-gate.sh's `run_agent` (agent-infra#2208, review P1). This is a
-  # SECOND `run_agent` — the `chain-<N>` first-review spawn for every own-lane PR, i.e. the highest-
-  # volume model call the harness makes — and it carried the hardcoded `deepseek-v4-flash` the
-  # sibling was fixed for. Fixing one and not the other leaves the defect exactly where it costs
-  # most, and `spawn-gate.test.sh` already treats both files as one population
-  # (`EXPECTED_PI="merge-one.sh spawn-gate.sh"`), so the divergence was invisible to the suite.
-  # Keep the two defaults IDENTICAL: a lane must not run a different model than its reviewer.
-  local lane_provider="${PI_LANE_PROVIDER:-deepseek}" lane_model="${PI_LANE_MODEL:-deepseek-flash}"
-  echo "[agent] provider=$lane_provider model=$lane_model" >> "$log"
-  # ── THE MANDATE FILES (#3377), named on THIS seam too ──────────────────────────────────────────
-  # This is the reviewer `pi` session — a `pi` agent governed by `AGENTS.md`, so a consumer repo's
-  # (tortoise) skill table orders it to read
-  # `~/.pi/agent/state/TORTOISE-GRAPH-BRIEF.md` before it derives, exactly as a lane is. The sibling
-  # seam in `spawn-gate.sh` discloses the same absence, and this file's own history is the argument for
-  # covering both: #2208 fixed a resolved model in ONE `run_agent` and left the identical hardcode in
-  # this one, "which leaves the defect exactly where it costs most". The ACTION is the helper's, not a
-  # copy here — a second implementation is the drift, not the fix. Disclosure only: never refuses, and
-  # a helper that cannot be found says so instead of staying silent.
-  # ⛔ THE REASON STRING IS BUILT BY ASSIGNMENT, NOT BY NESTED `${x:+…}` — an unescaped `(` inside a
-  # `${var:-…}` default can terminate the parameter expansion and make the whole FILE unparseable
-  # (measured on the sibling seam in `spawn-gate.sh`, which this change's own review caught).
-  if [ -z "${mandate_sh:-}" ]; then
-    _mt_why="not found (looked in $O, ${_M1_HERE:-<unresolved>}, \$AGENT_INFRA_PATH/scripts/orchestrator-harness, ~/.pi/agent/scripts)"
-  else
-    _mt_why="at $mandate_sh is unusable"
-  fi
-  if [ -n "${mandate_sh:-}" ] && . "$mandate_sh" 2>>"$log" && declare -F mandate_preflight_emit >/dev/null 2>&1; then
-    mandate_preflight_emit "$log" "$prompt" "reviewer PR #$PR"
-  else
-    echo "[mandate-preflight] CANNOT VERIFY reviewer PR #$PR: mandate-preflight.sh $_mt_why — this spawn cannot tell whether the files it orders a reviewer to read exist (#3377). Proceeding: a helper that cannot run is not a reading about the box." >> "$log"
-    # ⛔ THE LOG IS NOT THE REVIEWER (this change's review cycle 2, P1): the same reason `spawn-gate.sh`
-    # gives on the identical branch — a notice only an operator can read leaves the reviewer as blind as it
-    # was before the disclosure existed, and this is the branch an un-provisioned box takes.
-    # ⛔ GROUP THE REDIRECT WITH THE COMMAND AND BRANCH ON ITS STATUS — the sibling seam's fix, for the
-    # same measured reason (#3379 review, P2): an ungrouped `printf … >> "$prompt"` on an unwritable brief
-    # emits its own `line N: <path>: Permission denied` to the CALLER's stderr (a trailing `2>/dev/null`
-    # cannot retract it — redirections apply left to right) and NOTHING records that the reviewer was never
-    # told, so the `CANNOT VERIFY` line above reads identically either way.
-    # ⛔ END-ANCHORED — the sibling seam's fix, for the same measured reason (#3379 review, P2): a
-    # whole-file `grep` for the notice matched an OLD copy earlier in the brief, so on a flip-back the
-    # reviewer kept a stale "BOTH mandated files are now PRESENT" as its last mandate claim and nothing was
-    # appended. The claim that matters is the one the brief ENDS with.
-    _md_prefix="[mandate-preflight] CANNOT VERIFY reviewer PR #$PR:"
-    _md_last="$(tail -n 1 "$prompt" 2>/dev/null)" || :
-    if [ "${_md_last#"$_md_prefix"}" = "$_md_last" ]; then
-      # ⛔ AND IT CARRIES THE SENTINEL — the sibling seam's fix, for the same measured reason (#3379
-      # review, P1): without the marker the emit's `stamped` guard can never retire this block, so a
-      # provisioned box keeps a false "treat every mandated file as unread" as the reviewer's last claim.
-      if { printf '%s\n%s\n' '<!-- mandate-preflight #3377 -->' "[mandate-preflight] CANNOT VERIFY reviewer PR #$PR: the disclosure helper (mandate-preflight.sh) is not available to this spawn, so whether the files this brief orders you to read exist is UNKNOWN — treat every mandated file as unread, say so in your report, and never claim to have read one (#3377)." >> "$prompt"; } 2>/dev/null; then
-        :
-      else
-        { echo "[mandate-preflight] WARN reviewer PR #$PR: could not append the degraded notice to $prompt, so only THIS LOG names it and the REVIEWER will not. Proceeding (a disclosure, not a gate)." >> "$log"; } 2>/dev/null || :
-      fi
-    fi
-  fi
-  pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")" >> "$log" 2>&1 &
-  pid=$!
-  ( sleep "$t"; kill -TERM "$pid" 2>/dev/null; sleep 15; kill -KILL "$pid" 2>/dev/null ) >/dev/null 2>&1 &
-  w=$!
-  wait "$pid" 2>/dev/null; rc=$?
-  kill "$w" 2>/dev/null
-  # agent-infra#1709 item 3: wall_limit is the CAP, not the cost. elapsed is the measured
-  # reviewer wall-time — the load-bearing number for fleet capacity (it was unmeasured).
-  elapsed=$(( $(date +%s) - start ))
-  echo "[timeout] agent pid=$pid wall_limit=${t}s elapsed=${elapsed}s rc=$rc" >> "$log"
-  # DURABLE time series (agent-infra#1709 item 3). The per-run log above is TRUNCATED whenever
-  # the same PR is re-run (`> "$L.log"`), so a single log line erases its own history: measured,
-  # three real reviewer samples (885s/963s/1142s) disappeared within minutes. #1709 needs a DAY
-  # of data, which is only possible append-only. Tab-separated, one row per agent invocation.
-  mkdir -p "$O/state"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "${KIND:-agent}" "${TAG:-}" "$t" "$elapsed" "$rc" >> "$O/state/walltime.tsv"
-  return "$rc"
-}
 # ⛔ NAME THE DESTINATION (#3009): the reviewer brief below reads the PR head with
 # `git show origin/$BR:<path>`, which needs a REMOTE-TRACKING ref. A bare `fetch origin "$BR"` only
 # creates one when the clone's configured refspec maps that source — true on a full clone, FALSE on a
@@ -629,6 +546,37 @@ git fetch origin "+refs/heads/$BR:refs/remotes/origin/$BR" --quiet 2>/dev/null |
 # truncates the sha to 12), not <PR>
 # (agent-infra#1709 rec 1). It is also the key record-review/needsfix already use.
 HEAD="$(gh pr view "$PR" --repo "$OR" --json headRefOid --jq .headRefOid 2>/dev/null)"
+
+# ── THE PAID-REVIEW BAIL MARKER (agent-infra#4416) ──────────────────────────────────────────────
+# `state/revbail-<PR>-<head>` says ONE thing: "this invocation did no reviewer work, so the attempt the
+# controller BOOKED IN ADVANCE (`REV_PAID=1`, `state/reviewdisp-<PR>`, `orch-loop.sh`) was never used."
+# The controller pre-increments that counter before it spawns (Mac is its single writer — the recorded
+# #2653/#2971 decision, and `cell-remote-dispatch.sh`'s Rule A) and cannot see this process's outcome,
+# so without a marker a refusal, a claim race or a signal death consumes a PAID review round and, at
+# `MAX_REVIEW_TRIES`, parks a PR nobody reviewed. `orch-loop.sh::refund_bailed_reviewer` consumes it,
+# BELOW the parked guard and strictly before `review_disp_decide`.
+# ⛔ GATED ON `REV_PAID=1` AND A VALID 40-HEX HEAD, and both halves are load-bearing:
+#   * `REV_PAID=1` only. The `chain-<N>` / `fix-one.sh` / hand-run ingresses pass no `REV_PAID`, and on
+#     those paths THIS file is the one that spends the counter (`rev_budget_spend`). Emitting a bail
+#     there would ask the controller to refund an attempt it never bought — an invented credit, the
+#     mirror of the double-count `rev_budget_spend` already refuses.
+#   * `_is_sha40 "$HEAD"`. The marker's key IS the head: an empty or partial head collapses two heads
+#     into one key, so a bail written for head A would refund a dispatch at head B. An unresolvable head
+#     is the #1717 case that parks before any review is bought, so there is nothing to refund anyway.
+# ⛔ WRITING IS BEST-EFFORT ON THE FILE AND LOUD IN THE LOG, on purpose: a refusal path must not be
+# turned into a crash by an unwritable `state/`, but a silent no-write is how a refund disappears.
+_m1_write_revbail() { # _m1_write_revbail <why>
+  local _rb_why="${1:-unknown}" _rb_f
+  [ "${REV_PAID:-0}" = "1" ] || return 0
+  _is_sha40 "${HEAD:-}" || return 0
+  _rb_f="$O/state/revbail-$PR-$HEAD"
+  if [ ! -L "$_rb_f" ] && { [ ! -e "$_rb_f" ] || [ -f "$_rb_f" ]; } && { : > "$_rb_f"; } 2>/dev/null; then
+    echo "[merge $PR] revbail: no reviewer work was done ($_rb_why) at head=$HEAD — wrote state/revbail-$PR-$HEAD so the controller refunds the review-dispatch attempt it pre-booked (REV_PAID=1); the marker is consumed by orch-loop.sh::refund_bailed_reviewer, before review_disp_decide and below the parked guard" >> "$L.log" 2>/dev/null || true
+  else
+    echo "[merge $PR] WARN revbail: no reviewer work was done ($_rb_why) at head=$HEAD, but state/revbail-$PR-$HEAD COULD NOT BE WRITTEN (symlink, FIFO/non-regular, directory, or unwritable state/) — the pre-booked attempt cannot be refunded until the path is repaired" >> "$L.log" 2>/dev/null || true
+  fi
+  return 0
+}
 
 # ── single-owner claim: local lock, then the cross-box git-ref claim ──────────
 # Three paths reach this script: chain-<N> (waits for a lane's PR), fix-<PR>, and the
@@ -652,9 +600,9 @@ if ! claim; then
   # took PR 9999 while pid N was alive — two reviewers against one head, duplicate markers. Builtin read.
   OPID=0; [ -f "$CLAIM" ] && { IFS= read -r OPID < "$CLAIM" || true; }; [ -n "$OPID" ] || OPID=0
   case "${OPID:-0}" in ''|*[!0-9]*) OPID=0 ;; esac
-  if [ "${OPID:-0}" -gt 0 ] && kill -0 "$OPID" 2>/dev/null; then echo "[merge $PR] pid $OPID already owns this PR — exiting" >> "$L.log"; exit 0; fi
+  if [ "${OPID:-0}" -gt 0 ] && kill -0 "$OPID" 2>/dev/null; then echo "[merge $PR] pid $OPID already owns this PR — exiting" >> "$L.log"; declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "duplicate-invocation:pid-$OPID-owns-the-claim"; exit 0; fi
   rm -f "$CLAIM"
-  claim || { echo "[merge $PR] claim race — exiting" >> "$L.log"; exit 0; }
+  claim || { echo "[merge $PR] claim race — exiting" >> "$L.log"; declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "claim-race"; exit 0; }
 fi
 # ⛔ Same defect as orch-loop.sh, on the per-PR claim (§5.1b): a RETURNING INT/TERM handler
 # resumes the interrupted command loop, so a TERM removed the claim while this worker kept
@@ -665,6 +613,56 @@ fi
 trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'rm -f "$CLAIM"' EXIT
+
+# ── THE SIGNAL HANDLER (#1715 + agent-infra#4416) ───────────────────────────────────────────────
+# ⛔ THREE THINGS ARE TRUE AT ONCE HERE, AND EACH HAS BITTEN: the traps above must still be the
+# first thing installed (a TERM before this line must not be a RETURNING handler — the #1715 defect),
+# the process MUST still exit with the signal's status, and everything the process owns must be torn
+# down exactly ONCE. So the handlers above are immediately RE-INSTALLED with the one below, which:
+#   * HUP is trapped NOW, which it was not: `cell-remote-dispatch.sh` and `dispatch-merge.sh` end a
+#     worker with `tmux kill-session`, and a shell killed by SIGHUP with only an EXIT trap does NOT
+#     run that trap (measured on /bin/bash 3.2.57, `lane.sh:422-427`) — so the claim, the round record
+#     and the `revbail` marker were all skipped on the fleet's most common kill path.
+#   * The teardown is IDEMPOTENT and OWNED BY THE PARENT SHELL. `trap_is_owner_shell` is the shared
+#     predicate: a subshell that inherited this handler clears its own traps and exits without touching
+#     the parent's reviewer process group, its claims or its markers.
+#   * `run_agent_terminate` is called when it exists, so the reviewer's process group and its lane
+#     registry record are reaped by the same primitive `spawn-gate.sh` uses on its own signals — rather
+#     than being reaped by nothing.
+# ⛔ THE OWNER SHELL DOES **NOT** CLEAR THE `EXIT` TRAP, AND THAT IS DELIBERATE. It is the only thing
+# that releases the landing claim, the per-head claim and the local lock, and (below) writes the
+# abandoned-review record — and `exit` from a signal handler still runs it (rc preserved, measured).
+# The NON-owner branch DOES clear it: a subshell must never run the parent's claim release.
+# ⛔ AND A PRE-LAUNCH SIGNAL MUST NOT SPEND A ROUND. `AGENT_STARTED` is written immediately before the
+# `pi` spawn inside `run_agent` (agent-infra#4416), so `[ "$AGENT_STARTED" != 1 ]` is exactly "the
+# reviewer never started": `REV_STARTED` goes back to 0 so `review_round_spend_at_exit` stays inert,
+# and the paid dispatch attempt is refunded through `revbail` (REV_PAID=1 only). Without this a TERM
+# in the claim/evidence window consumed a round for a review that never ran — the park-with-a-false-
+# diagnosis class, reached by a signal instead of a code.
+_M1_OWNER_BASHPID="${BASHPID:-$$}"
+_M1_OWNER_SUBSHELL="${BASH_SUBSHELL:-0}"
+_m1_terminate() { # _m1_terminate <exit-status> <signal-name>
+  local _t_rc="${1:-1}" _t_sig="${2:-?}"
+  if ! trap_is_owner_shell "${_M1_OWNER_BASHPID:-}" "${_M1_OWNER_SUBSHELL:-}"; then
+    trap - EXIT INT TERM HUP
+    exit "$_t_rc"
+  fi
+  # Clear the SIGNAL traps only. The staged EXIT trap (this one, or the widened one installed below
+  # once the claims exist) stays armed, so a second signal cannot re-enter this handler and the exit
+  # below still releases what this process owns.
+  trap - INT TERM HUP
+  if declare -F run_agent_terminate >/dev/null 2>&1; then
+    run_agent_terminate "$_t_rc" "signal:$_t_sig"
+  fi
+  if [ "${AGENT_STARTED:-0}" != "1" ]; then
+    REV_STARTED=0
+    declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "signal:$_t_sig"
+  fi
+  exit "$_t_rc"
+}
+trap '_m1_terminate 143 TERM' TERM
+trap '_m1_terminate 130 INT' INT
+trap '_m1_terminate 129 HUP' HUP
 
 # The log is TRUNCATED here — AFTER the local lock, so a losing duplicate never touches it, and
 # BEFORE any cross-box claim evidence is appended, so the "cross-box claim: acquired …" line
@@ -855,6 +853,7 @@ if [ -f "$_M1_MOD/claims.sh" ]; then
       0) echo "[merge $PR] landing claim: $CLAIM_RESULT" >> "$L.log" ;;
       1) PR_OWN=""; CLAIM_COMMIT=""
          echo "[merge $PR] landing claim REFUSED: $CLAIM_RESULT — another box is landing this PR (at any head); exiting before the paid review" >> "$L.log"
+         declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "landing-claim-refused"
          exit 0 ;;
       *) echo "[merge $PR] landing claim UNAVAILABLE (rc=$PR_RC: $CLAIM_RESULT) — proceeding WITHOUT the per-PR exclusion (the per-head claim is the only fence)" >> "$L.log"
          # Same orphan handling as the head claim: the create path can LAND on the remote and fail
@@ -897,6 +896,7 @@ if [ -n "${HEAD:-}" ] && [ -f "$_M1_MOD/claims.sh" ]; then
     0) CROSS_OWN="$CLAIM_COMMIT"
        echo "[merge $PR] cross-box claim: $CLAIM_RESULT" >> "$L.log" ;;
     1) echo "[merge $PR] cross-box claim REFUSED: $CLAIM_RESULT — another box owns head $HEAD; exiting" >> "$L.log"
+       declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "cross-box-claim-refused"
        rm -f "$CLAIM"; exit 0 ;;
     *) echo "[merge $PR] cross-box claim UNAVAILABLE (rc=$CROSS_RC: $CLAIM_RESULT) — proceeding on the local lock alone" >> "$L.log"
        # P2 (2026-10-14 adversarial review): the CREATE path can SUCCEED on the remote and fail only
@@ -1190,7 +1190,7 @@ rail_attempt() {
     # A refusal for an older head must not outlive the merge that superseded it.
     rail_refusal_clear "$O" "$PR" 2>/dev/null || true
     rm -f "$O/state/redfix-$PR" 2>/dev/null || true
-    rm -f "$O/state/fixgate-$PR-"* "$O/state/transportrefund-$PR-"* 2>/dev/null || true
+    rm -f "$O/state/fixgate-$PR-"* "$O/state/transportrefund-$PR-"* "$O/state/revbail-$PR-"* "$O/state/revtransportrefund-$PR-"* 2>/dev/null || true
   else
     echo "[merge $PR] rail refused (attempt $RC_N/$RAIL_TRIES) at head=${HEAD:-?} — the sweep retries this head until the cap, then PARK" >> "$L.log"
     # ⛔ NO `/dev/null` FALLBACK (review P2, 2026-10-21). The first draft fell back to feeding the
@@ -1803,6 +1803,7 @@ case "$CC_RC:$CC_TOKEN" in
       exit 3
     fi
     echo "[merge $PR] check-carry=${CC_TOKEN} after a retry and no verified body marker covers head=$HEAD — ${READ_WHAT} UNREAD, NOTHING PAID, NOTHING MERGED. A failed read is not a changed artifact; RETRY next cycle ($DR_N/$DR_TRIES — a re-review is 20-40 min and would not be evidence of anything)" >> "$L.log"
+    declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "unreadable-diff-or-surface:${CC_TOKEN:-unknown}"
     exit 0 ;;
   0:red-base-owned)
     # (#3440) THE RECORD COVERS THE HEAD; THE SURFACE IS RED BUT BASE-OWNED. This is the
@@ -1874,6 +1875,7 @@ case "$CC_RC:$CC_TOKEN" in
       exit 3
     fi
     echo "[merge $PR] ⛔ check-carry=red-surface: head=$HEAD carries a RED check surface that is NOT shown base-owned (the groups are named in the check-carry stderr above). NOT MERGEABLE and NOT a review's job — NO review ordered, NOTHING merged. RETRY next cycle ($SF_N/$SURF_TRIES — a re-run that goes green answers 'head' next time)" >> "$L.log"
+    declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "red-surface-retry"
     exit 0 ;;
   4:*)
     # No record anywhere on this box: the #2872 case. The verdict may still travel in the body.
@@ -1956,6 +1958,56 @@ either one is a real defect. ⛔ AN OMITTED RANK READS AS P1: if you are unsure,
 finding stays blocking — never write \`P3\` to avoid a fix.
 Do NOT modify code, commit, or merge.
 EOF
+# ── the VERDICT → STATE mapping (agent-infra#2132) ────────────────────────────────────────────
+# ONE place decides which state a reviewer's final line leaves a head in, because the CONTROLLER
+# acts on the state and on nothing else:
+#   ISSUES     -> needsfix-<PR>-<head>      findings exist, so a FIXER is the remedy
+#   NO-VERDICT -> needsreview-<PR>-<head>   nothing was reviewed, so the remedy is another REVIEW
+# ⛔ THESE ARE NOT THE SAME REMEDY, AND CONFLATING THEM IS THE LOOP #2132 NAMES. The reviewer cap is
+# measured, not hypothetical — the no-search bound above records 43 of 124 reviewer runs ending at
+# the cap with no verdict. The single `*)` arm this replaces wrote the FIXER marker for every one of
+# those, so the controller spent a MAX_FIX_TRIES attempt on a head nobody had reviewed: the fixer
+# pushed, the push invalidated the signed review by design, the gate stayed red, the next cycle did
+# it again — and the PR was finally parked "needs a human" having never converged, with the gate's
+# `FAILED:ai-review-gate` indistinguishable from a genuine rejection. A fixer cannot act on findings
+# that do not exist; only another review can.
+verdict_class() {
+  local n
+  case "${1:-}" in
+    CLEAN*)  printf 'CLEAN' ;;
+    # ⛔ THE COUNT IS PART OF THE VERDICT (review round 3, P3). "ISSUES" alone does not mean findings
+    # exist — `ISSUES 0` says the reviewer found NONE, and a bare prefix match turned that into a fixer
+    # authorisation, spending a MAX_FIX_TRIES attempt on a head with nothing to fix.
+    # ⛔ AND IT IS PARSED WITHOUT WORD SPLITTING (review round 4, P3). `set -- $n` is unquoted, so the
+    # count was GLOB-EXPANDED against merge-one's cwd (the repo): a final line of `ISSUES *` became the
+    # repo's first top-level entry, and a repo carrying a top-level all-digit name then yielded class
+    # ISSUES with no count — the very authorisation this function exists to refuse. Strip the leading
+    # blanks with parameter expansion and keep the leading digit run; no splitting, no globbing, and a
+    # 10-digit bound keeps the value away from `-ge` (which errs FALSE on bash 3.2).
+    ISSUES*)
+      n="${1#ISSUES}"
+      while :; do case "$n" in ' '*|'	'*) n="${n#?}" ;; *) break ;; esac; done
+      # ⛔ A SEPARATOR BEFORE THE COUNT IS TOLERATED (review round 7, P3). `ISSUES: 3` / `ISSUES - 3`
+      # are formatting variants of a verdict that DID report findings; treating them as "no verdict"
+      # withheld the fixer and parked the head with a reason telling a human to fix the reviewer's
+      # budget. The class decision is "does a count >= 1 exist", not "does the line match the
+      # prompt's template" — so strip a leading non-digit run. No splitting and no globbing: a bare
+      # `ISSUES *` still has no digit and reads NO-VERDICT.
+      n="${n#"${n%%[0-9]*}"}"
+      n="${n%%[!0-9]*}"
+      case "$n" in ''|*[!0-9]*) printf 'NO-VERDICT' ;; *)
+        if [ "${#n}" -le 9 ] && [ "$n" -ge 1 ]; then printf 'ISSUES'; else printf 'NO-VERDICT'; fi ;;
+      esac ;;
+    *)       printf 'NO-VERDICT' ;;
+  esac
+}
+
+# ⛔ `verdict_class()` IS DEFINED ABOVE THE SPAWN, NOT WHERE IT IS FIRST USED (agent-infra#4416).
+# The transport-death refund below sits INSIDE the review branch, immediately after the verdict is
+# extracted and BEFORE `review_round_spend` — because a refunded zero-verdict transport death must
+# not bank a round — so the classifier has to exist above that point. Keeping it here also means the
+# definition cannot drift below a caller again without this note moving with it.
+
 # ⛔ THE ATTEMPT IS MARKED IN FLIGHT BEFORE THE REVIEWER STARTS (agent-infra#2971). Everything
 # below this line can end the process without a verdict — the cap kill, a TERM from the reaper, an
 # `exit` on a path this file has not foreseen — and `review_abandoned_record` (EXIT trap) is what
@@ -2014,14 +2066,17 @@ REV_STARTED=1
 # now warns at arm time when it does not. This reviewer run is the one shipped call site where the wall
 # is still SHORTER than the allowance (1800 < 2700), so a reviewer killed here is censored the same way
 # a lane was.
-# ⛔ CORRECTION (agent-infra#2888 review, P2 — VERIFIED): this block used to claim "`lane-bound.sh` says
-# so on every review". It does not, and it cannot: THIS file's `run_agent` is its own plain `sleep`
-# watchdog that never invokes `lane-bound.sh`, so no pre-emption warning is produced here at all. The
-# same fact is why `LANE_BOUND_WALL_S` cannot reach this reviewer (it is read only by spawn-gate.sh's
-# `run_agent`, whose callers are lane.sh / fix-one.sh / nonblocking-dispatch.sh) — so the reviewer
-# cannot be pushed past the `CLAIM_LEASE` below by that knob, and this file needs no clamp of its own.
-# Nothing warns when a reviewer is censored at 1800 s; that is a KNOWN gap recorded here rather than a
-# claim about a warning nobody emits.
+# ⛔ THIS CORRECTION IS NOW ITSELF SUPERSEDED (agent-infra#4416), AND THE DIRECTION MATTERS. It used to
+# say "`lane-bound.sh` says so on every review" was FALSE, because this file's own `run_agent` was a
+# plain `sleep` watchdog that never invoked `lane-bound.sh`. That is no longer true: the reviewer now
+# goes through `spawn-gate.sh::run_agent`, which DOES arm the bound through `lane-bound.sh watch` and
+# DOES warn at arm time when the wall pre-empts the progress allowance — so the warning the old
+# corrective paragraph said nobody emits is emitted, on this path, today. ⛔ AND `LANE_BOUND_WALL_S`
+# NOW REACHES THIS REVIEWER, because it is read by the one `run_agent` this file calls — which is why
+# the clamp note below still matters: the knob can move the wall, and `CLAIM_LEASE` is derived from
+# `REVIEW_TIMEOUT`, not from the resolved wall. That is a NAMED RESIDUAL, not a claim the knob is
+# unreachable: a `LANE_BOUND_WALL_S` above `REVIEW_TIMEOUT` can now end a reviewer LATER than the lease
+# it holds, so raise the two together (agent-infra#2888).
 #
 # It is not fixed here because the bound is not free to raise ALONE. `CLAIM_LEASE` is
 # `${REVIEW_TIMEOUT:-1800} + _gw + 300` — assigned ABOVE this block, from the EFFECTIVE wait — and
@@ -2059,191 +2114,114 @@ REV_STARTED=1
 # re-derived), because a bound past the threshold pins the lease at 43200 and spends the merge
 # headroom. Tracked on agent-infra#2888 (comment), not as a peer issue: same root cause, different
 # call site.
-run_agent "${REVIEW_TIMEOUT:-1800}" "$L.log" "$L-reviewer.txt"
+# ⛔ THE REVIEW ROUND IS AN INPUT TO THE SPAWN, VIA THE BRIEF (`BRIEF_ROUND`, agent-infra#4416).
+# `spawn-gate.sh::run_agent` forwards it to `brief_gate_run`, which forwards it to
+# `brief-gate.sh --check <brief> reviewer <round>` — the round-4+ `COMPARABLES:` mandate (#3441) is
+# enforced on THAT argument, so a caller that does not set it briefs a round-7 review as round 1 and
+# the mandate cannot be expressed. `REVIEW_ROUND` is the value this file already computed from the
+# book at the top, and it is what the brief's own `--section reviewer "$REVIEW_ROUND"` call used, so
+# the two cannot disagree about which round this is.
+BRIEF_ROUND="$REVIEW_ROUND"
+run_agent "${REVIEW_TIMEOUT:-1800}" "$L.log" "$L-reviewer.txt" "reviewer PR #$PR"
 AGENT_RC=$?
-# ⛔ A REFUSAL AT THE SPAWN POINT IS NOT A VERDICT (agent-infra#1884). This file carries its OWN
-# `run_agent()` with no load gate of its own (the header's named residual), so the installed `pi`
-# shim is the only load gate this path has — and its refusal arrives as rc=76. Without this arm the
-# empty verdict falls into the `*)` arm below, which — since #2132 — records `needsreview-<PR>-<head>`
-# rather than authorising a fixer, but would still spend one of the bounded MAX_REVIEW_TRIES re-reviews
-# per REFUSAL even though no review was attempted. So: no marker at all, the harness's own
-# AGENT_LOAD_REFUSED code, and the controller re-dispatches when the box quietens (75 is what
-# adopt-fix/chain-merge already propagate for this).
-if [ "$AGENT_RC" = "${PI_GATE_REFUSED:-76}" ]; then
-  # ⛔ REV_STARTED GOES BACK TO 0: NO REVIEWER RAN (agent-infra#2971). The in-flight mark above is for
-  # an attempt that STARTED; a refusal at the spawn point is not an attempt, and the EXIT recorder
-  # would otherwise spend one of MAX_REVIEW_TRIES for a review this box never ran — the exact
-  # over-blocking this arm exists to refuse.
-  # ⛔ AND `AGENT_STARTED` TOO (round 11 review, P1). Clearing only `REV_STARTED` left the EXIT round
-  # hook believing a reviewer had started (`AGENT_STARTED` is set before `pi` launches), so a load
-  # refusal SPENT A ROUND — the same defect this arm was written to prevent, re-entered through the
-  # trap. Both flags describe one fact and must be cleared together.
+# ── ONE REFUSAL BLOCK, GATED ON THE ONE FACT THAT MEANS "NO AGENT RAN" ────────────────────────────
+# `AGENT_STARTED` is written by `spawn-gate.sh::run_agent` IMMEDIATELY BEFORE the `pi` spawn, so
+# `AGENT_STARTED=0` after the call means exactly one thing: no reviewer process was started. Every
+# arm below is therefore a REFUSAL, and the three invariants are stated once instead of per-arm:
+#   1. NO marker is written. A `needsfix` would authorise a fixer against findings nobody produced and
+#      a `needsreview` would spend one of `MAX_REVIEW_TRIES` for a review that never started; ten of
+#      those burn `MAX_REVIEW` with ZERO reviews and park the PR `REVIEW-CEILING rounds=10/10` with a
+#      diagnosis nobody made (the #1716/#1720 class this file exists to stop).
+#   2. NO round is banked: `REV_STARTED` and `AGENT_STARTED` both go to 0, so `review_round_spend_at_exit`
+#      — which requires BOTH — stays inert through the EXIT trap as well as through the arm.
+#   3. The controller's PRE-BOOKED dispatch attempt is refunded (`revbail`, only when `REV_PAID=1`):
+#      the controller increments `state/reviewdisp-<PR>` BEFORE it spawns and cannot see this outcome.
+# ⛔ WHY THE CODES ARE THE HARNESS'S AND NOT THE SHIM'S (agent-infra#4416). This file used to call `pi`
+# directly and so had to decode the installed shim's own 76/78/84 — the load, fork and memory codes —
+# because no `run_agent` sat between them. It now goes through `spawn-gate.sh::run_agent`, which
+# TRANSLATES those into `AGENT_LOAD_REFUSED`/`AGENT_FORK_REFUSED`/`AGENT_MEM_REFUSED` and adds the
+# refusals this file never had a code for at all: disk (77), capability (71), stale checkout (85),
+# network (87), harness skew (83), brief (80) and "no pi on PATH" (127).
+# ⛔ THE CODES KEEP THEIR READERS. `75` is what `lane-merge.sh:1538-1539` greps the merge log for
+# (`reviewer NOT started|load gate`) and what `chain-merge.sh` narrates as re-dispatchable on load
+# — so the load arm exits 75, while fork exits `${AGENT_FORK_REFUSED:-73}` (waiting for load cannot
+# clear a box out of processes). 73/77/81/71/85/87/83 are named per-code because their remedies are
+# DIFFERENT and unreconcilable (drain/restart / reclaim disk / let lanes finish / repair the box /
+# advance the checkout / fix DNS / redeploy), and telling an operator to "wait for load" for any of
+# them is the instrument-false-positive class this harness keeps removing.
+# ⛔ 78 IS NOT PRODUCER-EXCLUSIVE, AND THE ARM SAYS SO. `AGENT_BRIEF_REFUSED` is 80, but
+# `brief-gate.sh`'s own `BRIEF_GATE_UNAVAILABLE` is 78 and `run_agent` returns a validator failure
+# VERBATIM — so a 78 here means "the brief gate could not verify", never "this box is out of
+# processes" (a fork refusal is translated to 73 before it can reach this file).
+if [ "${AGENT_STARTED:-0}" = "0" ]; then
   REV_STARTED=0
   AGENT_STARTED=0
-  echo "[merge $PR] reviewer NOT started (pi spawn-point load gate) — no verdict, NO marker written (a needsfix marker would authorise a fixer and a needsreview marker would spend one of MAX_REVIEW_TRIES for a review that never started); re-dispatched when 1-min load falls below MAX_LOAD" >> "$L.log"
-  exit 75
-fi
-# ⛔ THE SPAWN POINT REFUSES WITH MORE THAN ONE CODE, AND ONLY ONE WAS CAUGHT (round 7 review, P1).
-# The installed `pi` shim IS `spawn-gate.sh`, and its refusals happen BEFORE it execs the real binary:
-#   * 76 — the load gate (the arm above);
-#   * 78 — `PI_FORK_REFUSED`, the fork-headroom floor: this box is out of PROCESSES (agent-infra#2293).
-#     `spawn-gate.sh` translates 78 into `AGENT_FORK_REFUSED` (73) for ITS callers, but `merge-one.sh`
-#     calls `pi` directly, so what arrives here is the spawn point's own 78;
-#   * 127 — no identifiable real `pi` on PATH (a config break, not capacity; `run_agent`'s own
-#     sibling arm for a missing helper records the same remedy).
-# Neither matched the arms here, and `AGENT_STARTED` is set (`AGENT_STARTED=1`, in `run_agent`, BEFORE
-# `pi` launches), so the round WAS WRITTEN for a reviewer that never ran — the load-arm defect one code
-# over. Ten of these on a box out of pids burn MAX_REVIEW=10 with ZERO reviews and then park the PR
-# asserting a diagnosis it never made. 78 is capacity, so it re-dispatches exactly as load does (75);
-# 127 is a config break that no wait will clear, so it exits 127 to stay VISIBLE, not loop.
-# ⛔ 78 IS NOT PRODUCER-EXCLUSIVE, SO THE ARM IS GATED ON `AGENT_STARTED=1` (round 8 review, P3).
-# `brief-gate.sh`'s `BRIEF_GATE_UNAVAILABLE` is ALSO 78, and `run_agent` returns the brief gate's code
-# verbatim — but on that path `AGENT_STARTED` is 0 (set to 0 immediately before `return "$bgrc"`). So
-# `AGENT_STARTED=1` separates "the spawn point refused after the brief passed" from "the brief gate
-# could not verify"; without it a brief-gate 78 would be reported as "this box is out of PROCESSES" and
-# re-dispatched for ever — the false-diagnosis class this arm exists to remove. A brief-gate 78 with
-# `AGENT_STARTED=0` therefore falls through unchanged (to the verdict classifier, as before).
-if [ "${AGENT_STARTED:-0}" = "1" ] && { [ "$AGENT_RC" = "${PI_FORK_REFUSED:-78}" ] || [ "$AGENT_RC" = "127" ]; }; then
-  AGENT_STARTED=0
-  REV_STARTED=0
-  if [ "$AGENT_RC" = "127" ]; then
+  declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "refused:${AGENT_RC:-?}"
+  if [ "$AGENT_RC" = "75" ]; then
+    echo "[merge $PR] reviewer NOT started (pi spawn-point load gate) — no verdict, NO marker written (a needsfix marker would authorise a fixer and a needsreview marker would spend one of MAX_REVIEW_TRIES for a review that never started); re-dispatched when 1-min load falls below MAX_LOAD" >> "$L.log"
+    exit 75
+  elif [ "$AGENT_RC" = "73" ]; then
+    echo "[merge $PR] reviewer NOT started (spawn point FORK floor) — this box is out of PROCESSES, so waiting for load will not help; no verdict, NO marker, no round spent; re-dispatched when the box drains (agent-infra#2293)" >> "$L.log"
+    exit "${AGENT_FORK_REFUSED:-73}"
+  elif [ "$AGENT_RC" = "77" ]; then
+    echo "[merge $PR] reviewer NOT started (DISK gate) — the '[disk-gate] REFUSED' line above names the volume and both terms (below the floor, or no headroom for one lane's tree). No verdict, NO marker, no round spent; reclaim space (cloud-cell-supervisor.sh prune --caches) — this will NOT clear by waiting" >> "$L.log"
+    exit 77
+  elif [ "$AGENT_RC" = "81" ]; then
+    echo "[merge $PR] reviewer NOT started (pi spawn-point MEMORY gate) — no verdict, NO marker written (a needsreview marker would spend one of MAX_REVIEW_TRIES for a review that never started, and three of those park the PR); re-dispatched when resident lanes finish and release their working set — this does NOT clear by waiting for load, the [mem-gate] line carries the reading and the floor; no review round spent" >> "$L.log"
+    exit 81
+  elif [ "$AGENT_RC" = "71" ]; then
+    echo "[merge $PR] reviewer NOT started (CAPABILITY gate) — this box could not complete one model call and RETURN (#2935); the '[capability-gate] REFUSED' line above names WHICH reading refused. No verdict, NO marker, no round spent; waiting cannot clear it: repair the box (installed pi/extension set, provider credential) or dispatch the PR elsewhere" >> "$L.log"
+    exit 71
+  elif [ "$AGENT_RC" = "85" ]; then
+    echo "[merge $PR] reviewer NOT started (STALE-CODE gate) — the checkout the probe measured is more than CELL_PREFLIGHT_MAX_BEHIND commits behind origin/main (#3932). No verdict, NO marker, no round spent. Advance the checkout the probe named (bash scripts/checkout-hygiene/cell-checkout-converge.sh --repo <repo>) — do NOT dispatch the PR elsewhere, the measured fleet state was every cell behind" >> "$L.log"
+    exit 85
+  elif [ "$AGENT_RC" = "87" ]; then
+    echo "[merge $PR] reviewer NOT started (NETWORK gate) — preflight proved unanimous deterministic DNS/TLS failure on this box (#2833); the '[network-gate] REFUSED' line above carries class= and code=. No verdict, NO marker, no round spent; run 'bash scripts/lib/cell-dns-diag.sh' or dispatch the PR to a healthy peer" >> "$L.log"
+    exit 87
+  elif [ "$AGENT_RC" = "${AGENT_BRIEF_REFUSED:-80}" ]; then
+    echo "[merge $PR] reviewer NOT started (BRIEF gate) — no verdict, NO needsfix marker; the reviewer brief failed brief-gate.sh, which is a harness defect: fix the brief's build, not the PR" >> "$L.log"
+    echo "[merge $PR] brief refused (harness defect) — no reviewer started; see $L.log" >&2
+    exit "${AGENT_BRIEF_REFUSED:-80}"
+  elif [ "$AGENT_RC" = "78" ]; then
+    echo "[merge $PR] reviewer NOT started (BRIEF gate could not VERIFY, rc 78) — brief-gate.sh itself is missing or unusable, so nothing validated the brief and no reviewer was started. No verdict, NO marker, no round spent; this is a harness/provisioning fault on THIS box, not a property of the PR (78 is NOT the fork floor — a fork refusal is translated to 73 before it can reach this file). Redeploy: bash scripts/orchestrator-harness/deploy-harness.sh --repo . --o \$O" >> "$L.log"
+    exit 78
+  elif [ "$AGENT_RC" = "${AGENT_HARNESS_SKEW_REFUSED:-83}" ]; then
+    echo "[merge $PR] reviewer NOT started (HELPER/SYNC gate: capacity.sh not resolvable from the spawn gate) — no verdict, NO marker written; this is not a property of this PR or this box: sync the helper pair with a VERIFIED redeploy (bash scripts/orchestrator-harness/deploy-harness.sh --repo . --o \$O) wherever reviewers run, then re-dispatch. Do NOT dispatch the PR elsewhere: every box with these files refuses identically" >> "$L.log"
+    echo "[merge $PR] reviewer NOT started (helper/sync refusal) — no verdict, no marker; see $L.log" >&2
+    exit "${AGENT_HARNESS_SKEW_REFUSED:-83}"
+  elif [ "$AGENT_RC" = "127" ]; then
     echo "[merge $PR] reviewer NOT started — no identifiable real pi on PATH (rc 127). No verdict, NO marker, and NO review round spent; this is a CONFIG break, not capacity: fix PATH (or run the real binary by absolute path) rather than waiting" >> "$L.log"
     echo "[merge $PR] REVIEWER NOT STARTED: no identifiable pi on PATH (rc 127) — config, not capacity; see $L.log" >&2
     exit 127
+  else
+    # ⛔ AN UNRECOGNISED CODE IS STILL A REFUSAL, NEVER A VERDICT. The pre-#4416 arms covered six codes
+    # and every other one fell THROUGH to the verdict extractor, where an empty log became
+    # NO-VERDICT — a spent round, a `needsreview` marker and eventually a park, for a reviewer nobody
+    # started. The `*` arm refuses on the code it was given (never a fabricated one), which keeps the
+    # caller's remedy decision honest and can never mint a marker.
+    echo "[merge $PR] reviewer NOT started (unrecognised refusal rc=${AGENT_RC:-?}) — the spawn returned a code this file does not classify, so this is treated as NO AGENT RAN: no verdict, NO marker, no round spent, and the paid dispatch attempt is refunded. Read the [$AGENT_RC] / [pi-gate] / gate line in the log for the reading" >> "$L.log"
+    _ref_rc="${AGENT_RC:-1}"
+    case "$_ref_rc" in ''|0|*[!0-9]*) _ref_rc=1 ;; esac
+    exit "$_ref_rc"
   fi
-  echo "[merge $PR] reviewer NOT started (spawn point FORK floor, rc 78 — this box is out of PROCESSES, so waiting for load will not help) — no verdict, NO marker, and NO review round spent; re-dispatched when the box drains (agent-infra#2293)" >> "$L.log"
-  exit 75
 fi
-# ⛔ AND THE SPAWN POINT'S MEMORY REFUSAL IS THE SAME CLASS, WITH ITS OWN CODE (agent-infra#2387).
-# This file's `run_agent` is its OWN copy (the header's named residual), so the installed `pi` shim
-# is the ONLY memory gate on this path — and it now refuses for memory as well as load (rc=84 vs 76).
-# Without this arm a memory refusal falls through to the verdict extractor below, which finds an empty
-# `LAST` and records NO-VERDICT: that spends one of the bounded MAX_REVIEW_TRIES per refusal and, at 3,
-# PARKS the PR "for a human" with a reason about the reviewer's output format — for a reviewer that
-# was never started. That is exactly the #1716/#1720 class the 76 arm above exists to prevent, and it
-# is reachable on precisely the box state #2387 is about. 81 is AGENT_MEM_REFUSED; the tolerant
-# defaults survive a `$O` seeded file-by-file from an older helper (which can never return 84/81).
-# The marker is withheld for the same reason as above, and the remedy is NOT "wait for load".
-# ⛔ AND BOTH FLAGS GO BACK TO 0, FOR THE REASON THE 76 AND 78 ARMS ABOVE GIVE (#3441, same defect one
-# code over): a memory refusal is NOT a reviewer run, so leaving `AGENT_STARTED=1` and `REV_STARTED=1`
-# lets the EXIT trap's `review_round_spend_at_exit` BANK a review round for a reviewer that never
-# started. Ten of those on a box below its memory floor burn MAX_REVIEW=10 with ZERO reviews and then
-# park the PR with a `REVIEW-CEILING` reason asserting a diagnosis nobody made — the false diagnosis
-# manufactured by capacity that #3441 exists to remove. Reachable here because the `AGENT_STARTED` gate
-# for the round spend sits BELOW this arm.
-if [ "$AGENT_RC" = "${PI_GATE_MEM_REFUSED:-84}" ]; then
-  AGENT_STARTED=0
-  REV_STARTED=0
-  echo "[merge $PR] reviewer NOT started (pi spawn-point MEMORY gate) — no verdict, NO marker written (a needsreview marker would spend one of MAX_REVIEW_TRIES for a review that never started, and three of those park the PR); re-dispatched when resident lanes finish and release their working set — this does NOT clear by waiting for load, the [pi-gate] line carries the reading and the floor; no review round spent" >> "$L.log"
-  exit "${AGENT_MEM_REFUSED:-81}"
-fi
-# ⛔ THE BRIEF REFUSAL IS ITS OWN ARM (#2258), and it must NOT reach the verdict classifier. The
-# reviewer's brief is GENERATED by this file, so a refusal here means the splice lost the research
-# block or `brief-gate.sh` drifted — a HARNESS defect. Classified as a verdict-less review it would be
-# indistinguishable from a reviewer that produced nothing, and the loop would re-dispatch the same
-# broken brief until MAX_FIX_TRIES parked a PR that was never reviewed (the #1716/#1720 class). Exit
-# 80 names it: no agent ran, no verdict, no marker, and nothing to re-dispatch until the brief's own
-# build is fixed.
-if [ "$AGENT_RC" = "${AGENT_BRIEF_REFUSED:-80}" ]; then
-  # Same reason as the load-gate arm above: no agent ran, so the EXIT recorder must stay inert.
-  REV_STARTED=0
-  echo "[merge $PR] reviewer NOT started (BRIEF gate) — no verdict, NO needsfix marker; the reviewer brief failed brief-gate.sh, which is a harness defect: fix the brief's build, not the PR" >> "$L.log"
-  echo "[merge $PR] brief refused (harness defect) — no reviewer started; see $L.log" >&2
-  # Tolerant like the match above, for the same reason: `AGENT_BRIEF_REFUSED` is declared in
-  # `spawn-gate.sh` and never exported, so this file does not own it either (round-5 review of #3645,
-  # P2 — it was the one remaining tolerant-match-plus-literal-exit in the family).
-  exit "${AGENT_BRIEF_REFUSED:-80}"
-fi
-# ⛔ THE SYNC REFUSAL IS ITS OWN ARM (agent-infra#2293 follow-up), and without it this file turns a
-# helper-deploy fault into a REVIEW VERDICT. The spawn point exits `AGENT_HARNESS_SKEW_REFUSED` (83) when
-# ITS copy of `spawn-gate.sh` cannot resolve `capacity.sh` at all; that code matched neither the 76 arm
-# nor the 80 arm above, so the refusal fell through to the verdict extractor, produced an EMPTY verdict,
-# and wrote `needsreview-<PR>-<head>` — spending one of MAX_REVIEW_TRIES per refusal for a review
-# that never started, and PARKING the PR once the budget ran out. That is the #1716/#1720 class this
-# file's own load-gate arm exists to prevent, and no marker may be written for it: no reviewer ran.
-# ⛔ IT IS 83, NOT 81 (this branch was merged onto `#3237`): 81 belongs to `AGENT_MEM_REFUSED` (#2387),
-# the caller-facing memory gate — the arm two blocks up exits it — and a reader default of 81 under the
-# skew name would relabel every sync refusal as that gate. The collision `#3237` moved the harness code
-# off 81 to end. The default must equal the declaration, or `spawn-gate.test.sh`'s guard (g) REDS the
-# tree.
-# ⛔ AND IT CLEARS `AGENT_STARTED` AS WELL AS `REV_STARTED` (merge resolution against `#3441`): the EXIT
-# hook `review_round_spend_at_exit` fires only when BOTH are 1, and `run_agent` sets `AGENT_STARTED=1`
-# before `pi` launches. Clearing only `REV_STARTED` would spend a review round on a helper-deploy
-# fault — the exact defect `#3441` fixed for 76/78/127, reintroduced one code over. No reviewer ran.
-if [ "$AGENT_RC" = "${AGENT_HARNESS_SKEW_REFUSED:-83}" ]; then
-  REV_STARTED=0
-  AGENT_STARTED=0
-  echo "[merge $PR] reviewer NOT started (HELPER/SYNC gate: capacity.sh not resolvable from the spawn gate) — no verdict, NO marker written; this is not a property of this PR or this box: sync the helper pair with a VERIFIED redeploy (bash scripts/orchestrator-harness/deploy-harness.sh --repo . --o \$O) wherever reviewers run, then re-dispatch. Do NOT dispatch the PR elsewhere: every box with these files refuses identically" >> "$L.log"
-  echo "[merge $PR] reviewer NOT started (helper/sync refusal) — no verdict, no marker; see $L.log" >&2
-  # ⛔ THE EXIT READS THE SAME TOLERANT REFERENCE THE MATCH ABOVE DOES (fresh review of #3231, P1).
-  # `AGENT_HARNESS_SKEW_REFUSED` is DECLARED in `spawn-gate.sh` (the `AGENT_HARNESS_SKEW_REFUSED=83`
-  # assignment) and never exported, and none of the helpers this file sources declares it either
-  # (`gate-policy.sh`, `repo-authority.sh` and its fallback, `rail-refusal.sh` and its fallback,
-  # `$O/claims.sh` — plus a caller-supplied mandate script the line that loads it names) — so the bare
-  # `$AGENT_HARNESS_SKEW_REFUSED` never had a value here, and this file runs under `set -u`.
-  # ⛔ WHAT THE ARM ACTUALLY DID, MEASURED (round-7 review of #3645, P2 — the earlier draft of this
-  # paragraph asserted rc 2 and was wrong): with the variable UNSET, `set -u` aborts the expansion and the
-  # shell exits **1** — `AGENT_HARNESS_SKEW_REFUSED: unbound variable`, the reviewer "crashed" code — and
-  # only a SET-BUT-EMPTY value reaches `exit ""`, which is a bash usage error and returns **2**, this
-  # file's own "ABORT: no comment id". Neither is 83: 1 misreports a harness/sync fault as a crash, and 2
-  # collides with a diagnosis that means something else entirely. The match above, the log line above it,
-  # and every caller (`lane.sh`'s `skew` case and its two `_cap_gate=skew` arms, `fix-one.sh`'s skew arm,
-  # `chain-merge.sh`'s `skew)` case) all promise 83. No test covered the exit value; the structural pins
-  # only asserted ORDER.
-  # Every sibling arm in this file that PROPAGATES a code it does not declare uses the same tolerant form
-  # (the memory arm, `AGENT_MEM_REFUSED`; the brief arm, `AGENT_BRIEF_REFUSED` — both declared in
-  # `spawn-gate.sh`, neither exported); the arms that exit a code this file publishes itself exit literals
-  # (`exit 75`, `exit 127`), and that distinction is the rule — not "every arm here".
-  # ⛔ NAMED BY CODE, NEVER BY LINE NUMBER — including this paragraph's own siblings. Three review rounds
-  # of #3645 each corrected a line citation that had moved under the edit that introduced it (one cited
-  # `:1927`/`:1946` for exits that were a comment and an `if`; the next cited the MATCH of an arm as its
-  # exit). A citation that rots is a false claim in the one place a reader is told to check, so cite the
-  # code, the string, or the assignment — something a reader can grep after the lines have moved.
-  exit "${AGENT_HARNESS_SKEW_REFUSED:-83}"
-fi
-# ⛔ THE ROUND IS SPENT **HERE**, AND THIS FILE IS ITS ONLY WRITER (#3441). It sits BELOW every
-# refusal arm above, because those are the arms whose own words are "no reviewer ran":
-#   * `exit 75` — the pi spawn-point LOAD gate refused. (Incoming `AGENT_RC` is 76, which is what the
-#     guard at the arm matches; the arm itself exits 75, the code adopt-fix/chain-merge propagate.
-#     Round 5 review, P3: this comment said "`exit 76`", which is the code the harness does NOT exit.)
-#     (fresh review of #3441, P1: the write used to sit ABOVE this arm, gated only on `AGENT_STARTED`,
-#     which `run_agent` sets BEFORE it launches `pi` and never resets on 76 — so a load refusal spent
-#     a round. Ten refusals on a loaded box burned the whole budget with ZERO reviews and parked the
-#     PR with a `REVIEW-CEILING … rounds=10/10` reason asserting a diagnosis that did not exist: a
-#     false diagnosis manufactured by capacity. The comment here claimed the write was already below
-#     these arms. It was not.)
-#   * `exit 80` — the BRIEF gate refused. This one always returned before `AGENT_STARTED=1`, so it is
-#     below for uniformity and so the invariant is one rule, not two.
-#   * `exit 75` / `exit 127` — the SPAWN POINT's fork floor (incoming 78) and "no identifiable pi"
-#     (127). Added by the round-7 review; the bullets above miscounted the arms until round 8.
-#   * `exit 81` — the SPAWN POINT's MEMORY gate refused (incoming 84). Added by #2387 when it was
-#     re-applied onto #3441; it is above the spend for the same reason as the rest, and it clears
-#     BOTH flags so the EXIT recorder stays inert and no round is banked for a reviewer that never ran.
-#   * `exit 83` — the SPAWN POINT's helper/sync floor (`AGENT_HARNESS_SKEW_REFUSED`): the spawn
-#     gate could not resolve `capacity.sh`, so the reviewer never started. Named by the sync arm
-#     above, and it clears BOTH flags for the same reason the memory arm does.
-# And it is below `run_agent` for the reasons the two earlier rounds established: not at the top of the
-# file (a rail merge, a claim race and a duplicate invocation all exit before any review, so the
-# counter counted MERGE ATTEMPTS), and not just above `run_agent` (which would pay before it knows a
-# reviewer ran). The CONTROLLER does not write it at all. ONE WRITER, ONE RULE: a round is spent when
-# a reviewer RUNS.
-# A FAILED WRITE IS NAMED, never swallowed: an unwritable counter makes THIS bound inert while the
-# per-head budget still binds, so it is a log line and not a park.
-# ⛔ THE `AGENT_STARTED` GATE LIVES HERE, AND THE WRITE ITSELF LIVES IN `review_round_spend()` (defined
-# near the round block at the top of the file, because the EXIT trap must be able to reach it).
-if [ "${AGENT_STARTED:-0}" = "1" ]; then review_round_spend; fi
-# ⛔ THE EXTRACTOR MUST ADMIT THE SAME SEPARATORS THE CLASSIFIER DOES (review round 8, P2). The
-# pattern required a SPACE after the token, so a reviewer whose final line was `ISSUES: 3` produced an
-# EMPTY `LAST` — the round-7 tolerance in `verdict_class` was unreachable, the fixer was withheld, up to
-# MAX_REVIEW_TRIES paid re-reviews were spent, and the head was parked. A classifier tolerance that the
-# producer can never deliver is an inert guard; the suite pinned only the helper, so it stayed green.
-# (Both halves are pinned now: this expression is driven by the suite against every accepted form.)
+# ⛔ THE VERDICT IS EXTRACTED HERE — ABOVE THE SPEND AND ABOVE THE TRANSPORT REFUND (agent-infra#4416).
+# The order is load-bearing in one direction only, and it is the direction that costs a PR: a reviewer
+# that produced a usable verdict must be PAID FOR and acted on, whatever the transport did while it
+# worked. So the extraction comes first, then the refund may only fire for NO-VERDICT, and only then
+# is the round banked. ⛔ THE EXTRACTOR MUST ADMIT THE SAME SEPARATORS THE CLASSIFIER DOES (review
+# round 8, P2). The pattern required a SPACE after the token, so a reviewer whose final line was
+# `ISSUES: 3` produced an EMPTY `LAST` — the round-7 tolerance in `verdict_class` was unreachable, the
+# fixer was withheld, up to MAX_REVIEW_TRIES paid re-reviews were spent, and the head was parked. A
+# classifier tolerance that the producer can never deliver is an inert guard; the suite pinned only
+# the helper, so it stayed green. (Both halves are pinned now: this expression is driven by the suite
+# against every accepted form.)
 # ⛔ THE VERDICT LINE IS EXTRACTED WITH BUILTINS, NOT `grep | tail | tr` (round-26 review, P1). This fed
-# `case "$LAST" in CLEAN*)` → `record-review.sh` → the signed marker, so a shimmed `grep`/`tail` that keeps
-# only CLEAN lines FABRICATES the verdict and the run mints an attestation for a head no reviewer read —
-# the thing AGENTS.md forbids. Measured: a reviewer log ending `ISSUES 3` yielded `LAST=[CLEAN]` with the
-# shim and `[ISSUES 3]` without it. Read line by line with a builtin loop; the LAST match wins, exactly as
-# `tail -1` did, and `\r` is stripped from the field remainder without `tr`.
+# `case "$LAST" in CLEAN*)` → `record-review.sh` → the signed marker, so a shimmed `grep`/`tail` that
+# keeps only CLEAN lines FABRICATES the verdict and the run mints an attestation for a head no reviewer
+# read — the thing AGENTS.md forbids. Measured: a reviewer log ending `ISSUES 3` yielded `LAST=[CLEAN]`
+# with the shim and `[ISSUES 3]` without it. Read line by line with a builtin loop; the LAST match wins,
+# exactly as `tail -1` did, and `\r` is stripped from the field remainder without `tr`.
 LAST=""
 if [ -f "$L.log" ]; then
   while IFS= read -r _vln || [ -n "$_vln" ]; do
@@ -2256,52 +2234,65 @@ if [ -f "$L.log" ]; then
     esac
   done < "$L.log"
 fi
+# ── A BOUNDED, REFUNDABLE TRANSPORT DEATH AT ZERO VERDICT (#2833 Track 2, agent-infra#4416) ───────
+# `run_agent` attributes a run-scoped TRANSPORT death (`LANE_TRANSPORT_DEATH=1`: DNS/TLS failures that
+# every rotation hit, or pool churn on a run that did not exit 0). When that produced NO VERDICT, the
+# 20-40 minute reviewer run told us nothing about the PR — re-running it is the only remedy, and the
+# attempt it consumed must therefore be REFUNDED rather than charged, or three transport blips park a
+# healthy PR as `REVIEW-CEILING`/`NEEDS-REVIEW` for a network that was already broken.
+# ⛔ THE BOUND IS THE POINT, AND IT IS FAIL-CLOSED. `transport_refund_try` admits at most
+# `MAX_TRANSPORT_REFUNDS` (default 2) per (PR, head), increments atomically, and answers
+# `cap|corrupt|unwritable` on anything it cannot prove — a FIFO, a dangling symlink, a directory, a
+# non-numeric counter. A refund path that cannot tell `cap` from `ok` is an UNBOUNDED retry storm: the
+# exact OOM/SIGKILL class the recorded #2653/#2971 decision (and `cell-remote-dispatch.sh` Rule A)
+# exists to prevent, so the counter lives in `state/` and is one of the two files synced BOTH ways
+# across a Mac/cell pair.
+# ⛔ IT APPLIES ON BOTH `REV_PAID=0` AND `REV_PAID=1`, DELIBERATELY. On the direct ingresses
+# (`chain-<N>`, `fix-one.sh`, an operator) THIS file is the one that books the attempt, so withholding
+# `review_round_spend` is the refund. On `REV_PAID=1` the controller booked it, and the `revbail` marker
+# is what moves the refund across the process boundary. Enforcing the cap on only one half would leave
+# the other unbounded.
+# ⛔ AND A VALID VERDICT NEVER REACHES HERE. `CLEAN`/`ISSUES` bypass the refund entirely: the reviewer
+# delivered the artifact the run was bought for, so the transport was noisy, not fatal — discarding it
+# would throw away the outcome AND buy the review again (the "completion-marker trap" the Phase-1.5
+# research names).
+if [ "${AGENT_STARTED:-0}" = "1" ] && [ "${LANE_TRANSPORT_DEATH:-0}" = "1" ] \
+   && [ "$(verdict_class "${LAST:-}")" = "NO-VERDICT" ]; then
+  _rtr_cap="${MAX_TRANSPORT_REFUNDS:-2}"
+  is_limit "$_rtr_cap" || _rtr_cap=2
+  if _is_sha40 "${HEAD:-}" && transport_refund_try "$O/state/revtransportrefund-$PR-$HEAD" "$_rtr_cap"; then
+    REV_STARTED=0
+    AGENT_STARTED=0
+    REV_RECORDED=1
+    declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "transport-death:${LANE_TRANSPORT_REASON:-unknown}"
+    echo "[merge $PR] TRANSPORT DEATH at head=$HEAD with NO VERDICT (reason=${LANE_TRANSPORT_REASON:-unknown} rotations=${LANE_TRANSPORT_ROTATIONS:-0} rc=$AGENT_RC) — refunded, transport refund $TRANSPORT_REFUND_COUNT/$_rtr_cap: NO review round is banked, NO marker is written, and the remedy is another REVIEW. The reviewer delivered nothing about this PR because the network did not carry it" >> "$L.log"
+    # Guaranteed non-zero: a refunded run must never be readable as a successful one, and `pi` shares
+    # the 0-255 namespace with the gate codes (a `pi` that exited 0 produced no verdict either).
+    [ "${AGENT_RC:-0}" = "0" ] && AGENT_RC=1
+    exit "$AGENT_RC"
+  else
+    _is_sha40 "${HEAD:-}" || { TRANSPORT_REFUND_WHY="bad-head"; TRANSPORT_REFUND_COUNT="?"; }
+    # FAIL CLOSED: no refund, so the run is charged exactly like any other verdict-less run, and the
+    # reason it was not refunded is NAMED — an unrefunded transport death that logs nothing is how a
+    # broken counter silently becomes an outage.
+    echo "[merge $PR] TRANSPORT DEATH at head=${HEAD:-<empty>} with NO VERDICT (reason=${LANE_TRANSPORT_REASON:-unknown} rc=$AGENT_RC) but the transport refund was REFUSED ($TRANSPORT_REFUND_WHY, count=${TRANSPORT_REFUND_COUNT:-?}/$_rtr_cap) — failing CLOSED: the round IS banked below and the NO-VERDICT state is recorded, exactly as for a run that never refunds. 'cap' is the intended bound; 'corrupt'/'unwritable'/'bad-head' means $O/state/revtransportrefund-$PR-${HEAD:-<empty>} is not a plain readable counter for a 40-hex head and needs repair" >> "$L.log"
+  fi
+fi
+# ⛔ THE ROUND IS SPENT **HERE**, AND THIS FILE IS ITS ONLY WRITER (#3441). It sits BELOW every
+# refusal arm above, because those are the arms whose own words are "no reviewer ran", and below the
+# transport refund, because a refunded run was never charged. `AGENT_STARTED=1` is the whole test:
+# it is written immediately before the `pi` spawn by `run_agent`, so it means a reviewer process
+# actually existed. The CONTROLLER does not write this book at all. ONE WRITER, ONE RULE: a round is
+# spent when a reviewer RUNS. (A refunded transport death clears `AGENT_STARTED`, which is how this
+# guard and the refund cannot disagree.)
+# A FAILED WRITE IS NAMED, never swallowed: an unwritable counter makes THIS bound inert while the
+# per-head budget still binds, so it is a log line and not a park.
+# ⛔ THE WRITE ITSELF LIVES IN `review_round_spend()` (defined near the round block at the top of the
+# file, because the EXIT trap must be able to reach it).
+if [ "${AGENT_STARTED:-0}" = "1" ]; then review_round_spend; fi
 fi
 echo "[merge $PR] verdict: ${LAST:-<none>}" >> "$L.log"
 
-# ── the VERDICT → STATE mapping (agent-infra#2132) ────────────────────────────────────────────
-# ONE place decides which state a reviewer's final line leaves a head in, because the CONTROLLER
-# acts on the state and on nothing else:
-#   ISSUES     -> needsfix-<PR>-<head>      findings exist, so a FIXER is the remedy
-#   NO-VERDICT -> needsreview-<PR>-<head>   nothing was reviewed, so the remedy is another REVIEW
-# ⛔ THESE ARE NOT THE SAME REMEDY, AND CONFLATING THEM IS THE LOOP #2132 NAMES. The reviewer cap is
-# measured, not hypothetical — the no-search bound above records 43 of 124 reviewer runs ending at
-# the cap with no verdict. The single `*)` arm this replaces wrote the FIXER marker for every one of
-# those, so the controller spent a MAX_FIX_TRIES attempt on a head nobody had reviewed: the fixer
-# pushed, the push invalidated the signed review by design, the gate stayed red, the next cycle did
-# it again — and the PR was finally parked "needs a human" having never converged, with the gate's
-# `FAILED:ai-review-gate` indistinguishable from a genuine rejection. A fixer cannot act on findings
-# that do not exist; only another review can.
-verdict_class() {
-  local n
-  case "${1:-}" in
-    CLEAN*)  printf 'CLEAN' ;;
-    # ⛔ THE COUNT IS PART OF THE VERDICT (review round 3, P3). "ISSUES" alone does not mean findings
-    # exist — `ISSUES 0` says the reviewer found NONE, and a bare prefix match turned that into a fixer
-    # authorisation, spending a MAX_FIX_TRIES attempt on a head with nothing to fix.
-    # ⛔ AND IT IS PARSED WITHOUT WORD SPLITTING (review round 4, P3). `set -- $n` is unquoted, so the
-    # count was GLOB-EXPANDED against merge-one's cwd (the repo): a final line of `ISSUES *` became the
-    # repo's first top-level entry, and a repo carrying a top-level all-digit name then yielded class
-    # ISSUES with no count — the very authorisation this function exists to refuse. Strip the leading
-    # blanks with parameter expansion and keep the leading digit run; no splitting, no globbing, and a
-    # 10-digit bound keeps the value away from `-ge` (which errs FALSE on bash 3.2).
-    ISSUES*)
-      n="${1#ISSUES}"
-      while :; do case "$n" in ' '*|'	'*) n="${n#?}" ;; *) break ;; esac; done
-      # ⛔ A SEPARATOR BEFORE THE COUNT IS TOLERATED (review round 7, P3). `ISSUES: 3` / `ISSUES - 3`
-      # are formatting variants of a verdict that DID report findings; treating them as "no verdict"
-      # withheld the fixer and parked the head with a reason telling a human to fix the reviewer's
-      # budget. The class decision is "does a count >= 1 exist", not "does the line match the
-      # prompt's template" — so strip a leading non-digit run. No splitting and no globbing: a bare
-      # `ISSUES *` still has no digit and reads NO-VERDICT.
-      n="${n#"${n%%[0-9]*}"}"
-      n="${n%%[!0-9]*}"
-      case "$n" in ''|*[!0-9]*) printf 'NO-VERDICT' ;; *)
-        if [ "${#n}" -le 9 ] && [ "$n" -ge 1 ]; then printf 'ISSUES'; else printf 'NO-VERDICT'; fi ;;
-      esac ;;
-    *)       printf 'NO-VERDICT' ;;
-  esac
-}
 
 # finding_severity <verdict-line> — the RANK the reviewer attached to its findings, as the state
 # machine must act on it (agent-infra#4241). Prints one of:
@@ -2674,7 +2665,7 @@ review_state_clear() {
   # ⛔ AND THE ADVISORY RECORD GOES WITH IT (agent-infra#4241). A verified CLEAN is the LATEST verdict
   # at this head, so a P3-only advisory left by an earlier review here is superseded — keeping it
   # would leave a state file asserting findings that the signed record contradicts.
-  rm -f "$O/state/needsreview-$PR-"* "$O/state/needsfix-$PR-$HEAD" "$O/state/advisory-$PR-$HEAD" "$O/state/fixspend-$PR-$HEAD" "$O/state/transportrefund-$PR-"* "$O/state/reviewcount-$PR" "$O/state/reviewdisp-$PR" 2>/dev/null || true
+  rm -f "$O/state/needsreview-$PR-"* "$O/state/needsfix-$PR-$HEAD" "$O/state/advisory-$PR-$HEAD" "$O/state/fixspend-$PR-$HEAD" "$O/state/transportrefund-$PR-"* "$O/state/revbail-$PR-"* "$O/state/revtransportrefund-$PR-"* "$O/state/reviewcount-$PR" "$O/state/reviewdisp-$PR" 2>/dev/null || true
   # ⛔ THE BOOK IS REMOVED WITH `rm -rf`, NOT `rm -f` (fresh review of #3441, P2). Both readers treat a
   # NON-REGULAR book as corruption (`-e`, coerced to 999999999), and a stray DIRECTORY at this path is
   # the corruption this tree's own remedies name — so the CLEAN-verdict clear is the last automatic exit

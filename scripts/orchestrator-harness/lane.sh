@@ -1349,6 +1349,18 @@ if [ "$AGENT_STARTED" = "0" ]; then
     echo "[lane $N] brief refused — see $O/logs/lane-$N.log; re-author and re-dispatch (not a capacity refusal)" >&2
     exit "$rc"
   fi
+  # ⛔ NO `pi` ON PATH IS A CONFIG BREAK, NOT A CAPACITY REFUSAL (agent-infra#4416), and it is decided
+  # in the SAME position as the brief arm above and for the same reason: the `capacity_record` block
+  # below would fold it into `load` and publish "re-dispatch when 1-min load falls" for a box whose
+  # PATH has no `pi` at all — a remedy that cannot arrive, and one that yields the item to a peer that
+  # is identically broken if the break is fleet-wide (a half-run farm). It exits 127 (the shell's own
+  # exec status, deliberately a LITERAL — it is not a harness refusal and must not join the declared
+  # 70..89 registry) and calls NO `lane_standdown_write`: nothing about this box's capacity is known.
+  if [ "$rc" = "127" ]; then
+    echo "[lane $N] NOT started: NO pi ON PATH (rc 127) — the exec itself failed, so no agent ran and nothing was consumed. This is a CONFIG break, not capacity: no capacity record is written and the issue is NOT yielded to a peer, because a box that lost its PATH refuses identically. Fix PATH (or re-run the farm/install.sh) rather than waiting." >> "$O/logs/lane-$N.log"
+    echo "[lane $N] NOT started: no pi on PATH (rc 127) — config break, not capacity; see $O/logs/lane-$N.log" >&2
+    exit 127
+  fi
   if [ -n "${capacity_record:-}" ]; then
     # ⛔ FORK IS CONSUMED, NOT BUCKETED AS LOAD (review P1, agent-infra#2293). `run_agent` returns
     # AGENT_FORK_REFUSED for a box that is out of PROCESSES, and this branch used to fold every code
