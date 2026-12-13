@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.MjE5cUBWba/O/logs/lane-104.log"
+    },
+    {
+      "kind": "sha",
+      "value": "359b3166806e7ca5dd8a6a2d7a64f498f87b2ccb"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.MjE5cUBWba/lbwt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 6,
+  "ended_at": 1797122856,
+  "exit_code": 0,
+  "heartbeat_at": 1797122856,
+  "host": "pi-cell-3",
+  "issue": 104,
+  "kind": "lane",
+  "lane_id": "pi-cell-3.klane-104-1797122850-p3545725-f5bd9965",
+  "lease_until": 1797123461,
+  "pid": 3545725,
+  "reason": "cap-hit:rc=0",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797122850,
+  "state": "FAILED",
+  "tag": "104",
+  "worktree": "/tmp/tmp.MjE5cUBWba/lbwt"
+}
