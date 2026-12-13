@@ -327,6 +327,50 @@ ck "5c) it names what was DETECTED (a missing heading), never that the PR has no
 grep -qF 'LGTM — queued this for the merge train.' "$T/run/o/logs/fix-3301-comments.txt"
 ck "5c) and the comments still land verbatim — the artifact IS the PR's comments" $?
 
+# 11. a `P3`-ONLY review does not authorise a fixer push (agent-infra#4384).
+# ⛔ THE MEASURED PATHOLOGY. `FIX_REVIEW_FINDINGS_RE` matched `P[0-3]`, and the brief's lead claimed "a
+# fresh-context reviewer found real issues", so a PR whose whole review was comment-wording P3s still
+# read as a fixer's mandate — and every push advanced the head, invalidating the attestation and buying
+# another round for prose (`#4363` rounds 5-7). The matcher is now `P[0-2]`: the detector's job is
+# "does a BLOCKING finding exist", and a P3 note is not one.
+run_review 0 '### 1. P3 — the comment on line 40 overstates the count
+Fix: delete the sentence.'
+grep -qF 'no findings heading' "$T/run/lead"
+ck "11) a P3-only review does NOT claim blocking findings (P3 never authorises a push)" $?
+! grep -qF 'found real issues' "$T/run/lead"
+ck "11) …and the lead drops the 'a reviewer found real issues' claim it used to make over a P3-only round" $?
+grep -qF 'overstates the count' "$T/run/o/logs/fix-3301-comments.txt"
+ck "11) …while the comment itself is still delivered verbatim, so a P3 is REPORTED and not hidden" $?
+# 11b. the other direction — a real blocker is still detected, or narrowing the matcher would have made
+# the detector useless instead of precise.
+run_review 0 '### 2. P2 — the gate reads an empty surface as green
+Fix: refuse it.'
+grep -qF 'found real issues' "$T/run/lead"
+ck "11b) a P2 finding STILL produces the findings claim (the matcher was narrowed, not disabled)" $?
+# 11c. NON-VACUITY, by mutation: restore `P[0-3]` in the SHIPPED block and arm 11 must go red. Without
+# this, a future edit could widen the class back and the suite would stay green about it.
+sed 's/P\[0-2\]/P[0-3]/g' "$T/reviewread.sh" > "$T/reviewread-mutant.sh"
+if cmp -s "$T/reviewread.sh" "$T/reviewread-mutant.sh"; then
+  ck "11c) MUTATION applied to the shipped block (its anchor is still present at this head)" "1"
+else
+  run_review_mutant() { # same driver, but sourcing the mutated block
+    local gh_rc="$1" payload="$2" d="$T/runmut"
+    rm -rf "$d"; mkdir -p "$d/o/logs"
+    (
+      set -u
+      O="$d/o"; L="$d/o/logs/fix-3301"; PR=3301; OR=daniel-ospina/agent-infra
+      : > "$L"
+      gh() { [ -n "$payload" ] && printf '%s\n' "$payload"; return "$gh_rc"; }
+      . "$T/reviewread-mutant.sh" >/dev/null 2>&1
+      printf '%s\n' "$FIX_REVIEW_LEAD" > "$d/lead"
+    )
+  }
+  run_review_mutant 0 '### 1. P3 — a comment nit
+Fix: delete it.'
+  grep -qF 'found real issues' "$T/runmut/lead"
+  ck "11c) MUTATION: widening the matcher back to P[0-3] makes a P3-only review claim blocking findings again — arm 11 is not vacuous" $?
+fi
+
 # 6. an unreadable review must SAY SO — in the artifact AND in the brief
 run_review 1 'GraphQL: Could not resolve to a PullRequest with the number of 3301. (repository.pullRequest)'
 head -1 "$T/run/o/logs/fix-3301-comments.txt" | grep -qF 'THIS FILE IS NOT A REVIEW'

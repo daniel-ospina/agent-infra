@@ -271,6 +271,12 @@
 #   REVIEW_PR_PI        the `pi` binary to spawn          (default: pi)
 #   REVIEW_PR_RECORD_SH the recorder to call              (default: sibling
 #                       record-review.sh, else $HOME/.pi/agent/scripts/record-review.sh)
+#   REVIEW_PR_LOCAL_REPO  the checkout the recorder's carry predicate reads, when this script's own
+#                       tree is not the PR's repo (default: this script's own root, VERIFIED to be a
+#                       clone of the PR's repo by `recorder_repo_root`). Without a verified clone the
+#                       variable is left UNSET and `--check-carry` answers `fresh` as it always did —
+#                       the recorder fails CLOSED, so an absent or wrong tree costs a review, never a
+#                       false clean. `tests/review-pr/run.sh` §BX drives both directions.
 #   REVIEW_PR_MIN_TIMEOUT the `--timeout` floor in seconds (default: 60). A seam because the
 #                       wall-clock cap and its kill escalation cannot otherwise be driven
 #                       without a 75 s test; production never sets it, and the floor is what
@@ -397,9 +403,14 @@ fi
 LANE_PROVIDER="${PI_LANE_PROVIDER:-deepseek}"
 LANE_MODEL="${PI_LANE_MODEL:-deepseek-flash}"
 
+# ⛔ SELF_DIR IS UNCONDITIONAL (P2, fresh review at `86d7a43f`). It used to be assigned only on the
+# fallback path, so a caller that names the recorder itself (
+# `REVIEW_PR_RECORD_SH=` — the suite, and any lander that pins a copy) left it EMPTY, and the checkout
+# resolution below would then have looked in `/..`. It names THIS script's own tree, which is what
+# `recorder_repo_root` needs regardless of where the recorder came from.
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 RECORDER="${REVIEW_PR_RECORD_SH:-}"
 if [ -z "$RECORDER" ]; then
-  SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
   if [ -x "$SELF_DIR/record-review.sh" ]; then RECORDER="$SELF_DIR/record-review.sh"
   elif [ -x "$HOME/.pi/agent/scripts/record-review.sh" ]; then RECORDER="$HOME/.pi/agent/scripts/record-review.sh"
   fi
@@ -409,6 +420,7 @@ if [ -z "$RECORDER" ]; then
 fi
 [ -f "$RECORDER" ] && [ -x "$RECORDER" ] \
   || die "$E_RECORD" "recorder '$RECORDER' is not a regular executable file — refusing to pay for a review whose record step cannot run"
+
 
 # ── THE NON-VACUITY VALIDATOR — resolved and PROVED before a review is paid for (agent-infra#3987)
 # A CLEAN record cannot be minted unless the artifact carries a MUTATION ATTRIBUTION block, and
@@ -443,6 +455,31 @@ fi
 # so `--mutation-section` answering already rules out a stale copy; what remains — a copy that answers
 # one and not the other — is caught by the PRE-POST check below, which refuses (exit 11) rather than
 # posting. Keep the preflight to the one question that only it can answer.
+
+# ── THE SEVERITY RUBRIC — the same single source `--section reviewer` splices (#4384) ─────────────
+# `P0/P1/P2` blocking and `P3` non-blocking were declared in this prompt and defined nowhere, so a
+# reviewer graded an internal code comment `P2` to signal diligence and the loop re-reviewed prose
+# for six more cycles (`#4363` rounds 5-7; `tortoise#15681` 10 of 13 commits). `brief-gate.sh` owns
+# the definition, so the paid reviewer is handed the SAME text the harness reviewer is.
+# ⛔ A RENDER FAILURE HERE DOES NOT REFUSE THE REVIEW (unlike `--mutation-section`, whose absence
+# makes the record UNMINTABLE). The rubric is prompt guidance: a stale copy that cannot render it
+# costs precision in one prompt, never the attestation. So it falls back INLINE — the boundary is
+# still taught — instead of refusing a review the recorder could have recorded.
+REVIEW_RUBRIC_SECTION="$(bash "$BRIEF_GATE" --review-rubric-section 2>/dev/null)"
+if [ -z "${REVIEW_RUBRIC_SECTION//[[:space:]]/}" ]; then
+  REVIEW_RUBRIC_SECTION='## SEVERITY RUBRIC — code/contract vs internal annotation (agent-infra#4384)
+
+BLOCKING (P0/P1/P2): an executable bug, a fail-open or data-loss path, a security hole, a VACUOUS
+    test, a broken public API/CLI/MCP contract, an UNDELIVERED functional deliverable, or a WRONG
+    INSTRUCTION in an executable/protocol doc (AGENTS.md, templates/**, skills/**, .github/**,
+    .husky/**, enforcement/**, docs/ops/**, MEMORY.md, VENDOR.md, config/surface-manifest.yml,
+    config/ci-surfaces.yml) or in an operator runbook command.
+NON-BLOCKING (P3, never upgraded to look thorough): an internal code or test COMMENT that is
+    imprecise/stale/verbose or restates a count, a non-contract docstring, inline review-cycle
+    provenance, a commit-MESSAGE wording nit, or PR-body phrasing/count wording. Zero P0-P2 findings
+    => the verdict is CLEAN with the P3 items under `### Non-blocking notes (P3)`, never `ISSUES`.
+    Report the nit; the fixer will not be dispatched for it.'
+fi
 
 # ── 1) EVIDENCE: repo + head, from the PR object itself ───────────────────────
 # `env -u GH_REPO` is load-bearing, not hygiene: an ambient GH_REPO is a global
@@ -529,6 +566,46 @@ if [ -n "$REPO_IN" ]; then
   # it is what the fixture can drive. Do NOT read its green as protection against an
   # inherited GH_REPO: that protection is the `env -u GH_REPO` on every lookup above.
 fi
+
+# ── THE CHECKOUT THE RECORDER'S CARRY PREDICATE READS (P2, fresh review of #4389 at `86d7a43f`) ──
+# THE WALL. `record-review.sh` runs its code-identity and local-diff arms from
+# `LOCAL_DIFF_REPO="${RECORD_REVIEW_LOCAL_REPO:-.}"` — the CALLER'S cwd. Its `code_identity_carry`
+# then needs that directory to be a clone of $REPO holding both commits, and REFUSES otherwise. Every
+# other caller this PR taught to pass the variable (`merge-one.sh:1517`, `:1596`, `fix-push.sh:127`,
+# `:189`) runs from a checkout of the PR's repo, and so does this seam — it lives in one. It just never
+# said so, so `--check-carry` answered `fresh` for the ONE delta that needs no review (a comment-only
+# change, #4384's `carry-code`) and the 20–40 minute review this seam exists to avoid was bought anyway.
+# ⛔ THE REMEDY IS A CHECKOUT, NOT A WIDENED PREDICATE. This only ever POINTS the recorder at a tree;
+# the recorder re-proves identity itself (toplevel, `origin` == $REPO, `cat-file -e` both commits) and
+# fails CLOSED on any mismatch, so a wrong or absent tree costs a review, never a false clean.
+# `git rev-parse --show-toplevel` errors outside a work tree (git-rev-parse(1)), which is exactly the
+# "no checkout" case: the variable stays UNSET and every arm behaves as it did before.
+REVIEW_PR_LOCAL_REPO="${REVIEW_PR_LOCAL_REPO:-}"
+recorder_repo_root() { # -> prints a verified clone root of $REPO, or returns 1
+  local cand="" dir="" root="" url="" norm=""
+  for cand in "${REVIEW_PR_LOCAL_REPO:-}" "${SELF_DIR:-}/.."; do
+    [ -n "$cand" ] || continue
+    dir="$(cd "$cand" 2>/dev/null && pwd)" || continue
+    root="$(command git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || continue
+    url="$(command git -C "$root" config --get remote.origin.url 2>/dev/null)" || continue
+    norm="$(printf '%s' "$url" \
+      | command sed -e 's#^git@github\.com:##' -e 's#^ssh://git@github\.com/##' \
+            -e 's#^https\{0,1\}://github\.com/##' -e 's#\.git$##')"
+    [ "$norm" = "$REPO" ] || continue
+    printf '%s\n' "$root"; return 0
+  done
+  return 1
+}
+RECORDER_REPO="$(recorder_repo_root || true)"
+# EXPORTED, and only when a verified clone was found. The recorder's own default is `.` (its CALLER'S
+# cwd), so an empty value would be indistinguishable from unset while looking like a decision — and
+# exporting covers every recorder call this file makes, so no future arm has to remember a prefix.
+# Forgetting that prefix is precisely what this finding was filed over.
+if [ -n "$RECORDER_REPO" ]; then export RECORD_REVIEW_LOCAL_REPO="$RECORDER_REPO"; fi
+# §2b's carry arms are silent about WHICH tree they proved the code-identity answer from, and that
+# silence is what let the missing variable go unnoticed: an operator reading `fresh` cannot tell "the
+# code moved" from "no checkout was available". One line, only when it matters.
+[ -n "$RECORDER_REPO" ] && log_line "$PROG: the recorder's carry predicate reads $RECORDER_REPO (verified clone of $REPO)"
 [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]] \
   || die "$E_EVIDENCE" "head sha '$HEAD' from gh is not a full 40-char hex sha — refusing to bind a record to it"
 [ "$STATE" = "OPEN" ] \
@@ -619,8 +696,9 @@ cc_negative() {
   return 1
 }
 # cc_ask — ONE `--check-carry`, keeping BOTH the exit code and the answer. The answer is
-# field 1 of stdout (head|carry|carry-patch|fresh|unreadable|red-surface|surface-unknown|
-# red-base-owned|norecord|nodigest); the exit code is a SECOND, independent statement, and
+# field 1 of stdout (head|carry|carry-patch|carry-code|fresh|unreadable|red-surface|
+# surface-unknown|red-base-owned|norecord|nodigest); the exit code is a SECOND, independent
+# statement, and
 # the two are never collapsed into one (a caller that reads only `rc` gets the pre-#3440
 # bug back). stdout and stderr are captured SEPARATELY because the recorder writes its
 # human-readable remedy to stderr.
@@ -632,7 +710,7 @@ cc_ask() {
   rm -f "$f"
   CC_TOKEN="${CC_OUT%%$'\t'*}"
   case "$CC_TOKEN" in
-    head|carry|carry-patch|fresh|unreadable|red-surface|surface-unknown|red-base-owned|norecord|nodigest) ;;
+    head|carry|carry-patch|carry-code|fresh|unreadable|red-surface|surface-unknown|red-base-owned|norecord|nodigest) ;;
     *) CC_TOKEN="" ;;
   esac
 }
@@ -857,9 +935,23 @@ $CC_ERR"
     log_line "  The head moved for a base-only reason; the merge gate carries this record as-is. The carried record's verdict is clean-family and its SIGNED body marker — carrying diff ${CB_WANT:0:12}…, the artifact check (c) certifies — was read back. Nothing was re-recorded and no reviewer was spawned."
     [ -n "$CC_ERR" ] && printf '%s\n' "$CC_ERR" >&2
     exit 0 ;;
-  carry-patch)
+  carry-patch|carry-code)
     # #1377: the rendered diff moved (hunk context/line numbers), the reviewed PATCH did not.
-    # Re-record at the CURRENT head — the recorder re-proves it — and buy no review.
+    # #4384: or only the COMMENT SURFACE moved — `code_identity_carry` proved the reviewed CODE
+    # byte-identical, so the artifact a reviewer signed is the same artifact.
+    # Either way: re-record at the CURRENT head — the recorder re-proves it from the checkout this
+    # seam exports as RECORD_REVIEW_LOCAL_REPO whenever it can resolve one (see `recorder_repo_root`)
+    # — and buy no review. ⛔ WHEN NO SUCH CHECKOUT EXISTS this arm buys the review it always did,
+    # rather than claiming a carry it cannot deliver (P2, fresh review at `86d7a43f`: the sentence
+    # used to assert the re-record unconditionally, which on a checkout-less box was simply false).
+    # ⛔ ONE ARM, NOT TWO, because the ACTIONS are identical and a second copy is how the two would
+    # drift. What differs is only the word in the log, which is why it is parameterized below.
+    # ⛔ AND THE VERDICT IS NOT TAKEN ON TRUST HERE EITHER (P0 class, same reason as the `carry` arm):
+    # `--check-carry` answers "is the reviewed ARTIFACT the same", never "was it approved". This arm
+    # re-mints ONLY a record `record_head_verdict()` accepted, and that reader skips any verdict outside
+    # `clean|clean-micro|clean-low` — so a `not-clean` record cannot be re-bound by this path, and the
+    # arm falls through to the full review (which is the honest answer: there are open findings, not a
+    # stale attestation).
     RV_PAIR="$(record_head_verdict || true)"
     RH=""; RV=""
     case "$RV_PAIR" in
@@ -902,7 +994,10 @@ $CC_ERR"
       CR_MARKER_OK=0
       [ "$CR_MARKER" = signed ] && CR_MARKER_OK=1
       if [ "$CR_STORE_OK" = 1 ] && [ "$CR_MARKER_OK" = 1 ]; then
-        log_line "$PROG: NO REVIEW OWED — the reviewed PATCH is byte-identical at ${RH:0:12}… and ${HEAD:0:12}… (check-carry rc=$CC_RC, token=carry-patch)."
+        case "$CC_TOKEN" in
+          carry-code) log_line "$PROG: NO REVIEW OWED — the reviewed CODE is byte-identical at ${RH:0:12}… and ${HEAD:0:12}…; only comment/docstring lines moved (check-carry rc=$CC_RC, token=$CC_TOKEN)." ;;
+          *)          log_line "$PROG: NO REVIEW OWED — the reviewed PATCH is byte-identical at ${RH:0:12}… and ${HEAD:0:12}… (check-carry rc=$CC_RC, token=$CC_TOKEN)." ;;
+        esac
         log_line "  The record was RE-RECORDED at the current head ($RV), which is a mechanical re-binding, not a new verdict. The SIGNED body marker for this head (diff ${CR_WANT:0:12}…) — the artifact check (c) consumes — was read back. The reviewer was not spawned."
         [ -n "$CR_LOG" ] && sed -n '1,40p' "$CR_LOG" | sed 's/^/  /'
         [ -n "$CR_LOG" ] && rm -f "$CR_LOG"
@@ -931,7 +1026,7 @@ $CC_ERR"
       esac
       err "$PROG: the carry re-record did NOT produce a clean record at ${HEAD:0:12}… (recorder rc=$CR_RC) — falling through to a full review rather than claiming a carry I cannot show."
     else
-      err "$PROG: check-carry answered carry-patch but no clean-family record for $REPO#$PR is readable on this box — falling through to a full review (a carry re-record needs the reviewed head and verdict)."
+      err "$PROG: check-carry answered $CC_TOKEN but no clean-family record for $REPO#$PR is readable on this box — falling through to a full review (a carry re-record needs the reviewed head and verdict)."
     fi ;;
   unreadable|surface-unknown)
     die "$E_RETRY" "the recorder could NOT READ the artifacts it decides on (check-carry rc=$CC_RC, token=$CC_TOKEN) — that is a failed READ, never a changed artifact, so no review was bought and nothing was recorded.
@@ -1265,12 +1360,20 @@ loads, and name the rung you used:
 ⛔ NEVER use model="sonar-deep-research" or model="sonar-reasoning-pro": they cost
 \$5–40+ per call and require explicit human approval.
 
+$REVIEW_RUBRIC_SECTION
+
 ## What to report
 Only HIGH-confidence, real issues: correctness bugs; security (injection, auth
 bypass, secret leakage); VACUOUS tests (they would pass on the pre-fix code —
-prove it); a claim in the PR body the diff does not deliver; regressions;
-fail-open paths; and violations of the repo's own stated rules.
-Do NOT report style preferences, missing refactors, or "consider adding tests".
+prove it); an UNDELIVERED functional deliverable — behaviour the PR claims and the
+diff does not implement (NEVER a phrasing or count nit in the PR body, and never a
+commit-message wording); regressions; fail-open paths; and violations of the repo's
+own stated rules.
+Do NOT report style preferences, missing refactors, or "consider adding tests". And do
+NOT report, at any severity above P3, an internal code or test COMMENT, a non-contract
+docstring, inline review-cycle provenance, a restated count, or PR-body phrasing — the
+SEVERITY RUBRIC above places those in P3, and a P2 there buys a fixer round and a fresh
+review for prose.
 
 ## REQUIRED for a CLEAN verdict — the MUTATION ATTRIBUTION block (agent-infra#3442)
 The caller EXTRACTS this section from your output and publishes it in the review comment that
