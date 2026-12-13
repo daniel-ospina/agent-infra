@@ -247,6 +247,145 @@ REV_STARTED=1 REV_RECORDED=1 _rv review_abandoned_record
   || bad "D2(i) the EXIT recorder double-counted an already-recorded run: [$(cat "$TMP/O/state/reviewdisp-$PR_SICK")]"
 
 echo
+echo "=== D3 (#4416): merge-one.sh revbail gating, unified refusals, bounded transport refund, and _m1_terminate ==="
+_m1_sh="$HERE/merge-one.sh"
+_sg_sh="$HERE/spawn-gate.sh"
+_d3_h="0123456789abcdef0123456789abcdef01234567"
+_d3_dir="$TMP/d3"; mkdir -p "$_d3_dir/state" "$_d3_dir/logs"
+
+# Extract shipped helpers and blocks from merge-one.sh (never re-implemented)
+sed -n '/^_m1_write_revbail() {/,/^}/p' "$_m1_sh" > "$_d3_dir/revbail.sh"
+sed -n '/^_m1_terminate() {/,/^}/p' "$_m1_sh" > "$_d3_dir/term.sh"
+sed -n '/^if \[ "\${AGENT_STARTED:-0}" = "0" \]; then$/,/^fi$/p' "$_m1_sh" | awk '{print} /^fi$/{exit}' > "$_d3_dir/refusal.sh"
+sed -n '/^if \[ "\${AGENT_STARTED:-0}" = "1" \] && \[ "\${LANE_TRANSPORT_DEATH:-0}" = "1" \]/,/^fi$/p' "$_m1_sh" | awk '{print} /^fi$/{exit}' > "$_d3_dir/td.sh"
+sed -n '/^verdict_class() {/,/^}/p' "$_m1_sh" > "$_d3_dir/vc.sh"
+
+# D3a: _m1_write_revbail requires BOTH REV_PAID=1 AND valid 40-hex HEAD
+( O="$_d3_dir"; PR=88; L="$_d3_dir/logs/m88"; . "$_sg_sh"; . "$_d3_dir/revbail.sh"
+  REV_PAID=0 HEAD="$_d3_h" _m1_write_revbail "t0"
+  REV_PAID=1 HEAD="short-head" _m1_write_revbail "t1"
+  REV_PAID=1 HEAD="" _m1_write_revbail "t2" )
+[ ! -e "$_d3_dir/state/revbail-88-$_d3_h" ] && [ ! -e "$_d3_dir/state/revbail-88-short-head" ] && [ ! -e "$_d3_dir/state/revbail-88-" ] \
+  && ok "D3a(1) _m1_write_revbail emits NOTHING for REV_PAID=0 or invalid/empty HEAD" \
+  || bad "D3a(1) _m1_write_revbail emitted a forbidden marker: $(ls -1 "$_d3_dir/state" 2>/dev/null | tr '\n' ' ')"
+( O="$_d3_dir"; PR=88; L="$_d3_dir/logs/m88"; . "$_sg_sh"; . "$_d3_dir/revbail.sh"
+  REV_PAID=1 HEAD="$_d3_h" _m1_write_revbail "refused:87" )
+[ -f "$_d3_dir/state/revbail-88-$_d3_h" ] \
+  && ok "D3a(2) _m1_write_revbail writes revbail-88-<head> when REV_PAID=1 and HEAD is 40-hex" \
+  || bad "D3a(2) _m1_write_revbail did not write marker when REV_PAID=1 and HEAD is valid"
+rm -f "$_d3_dir/state/revbail-88-$_d3_h" "$_d3_dir/logs/m88.log"
+mkfifo "$_d3_dir/state/revbail-88-$_d3_h"
+_d3a3_err="$( O="$_d3_dir"; PR=88; L="$_d3_dir/logs/m88"; . "$_sg_sh"; . "$_d3_dir/revbail.sh"
+  REV_PAID=1 HEAD="$_d3_h" _m1_write_revbail "fifo-test" 2>&1 )"
+[ -p "$_d3_dir/state/revbail-88-$_d3_h" ] && [ -z "$_d3a3_err" ] && grep -qF 'WARN revbail:' "$_d3_dir/logs/m88.log" \
+  && ok "D3a(3) _m1_write_revbail refuses FIFO without hanging, leaks no stderr, and logs WARN" \
+  || bad "D3a(3) _m1_write_revbail failed FIFO guard (err='$_d3a3_err')"
+rm -f "$_d3_dir/state/revbail-88-$_d3_h"
+
+# D3b: Unified AGENT_STARTED=0 refusal block exits with exact code, clears REV_STARTED=0, emits revbail iff REV_PAID=1
+_d3b_ok=1
+for _rc in 75 73 77 87 127; do
+  rm -f "$_d3_dir/state/revbail-89-$_d3_h"
+  ( O="$_d3_dir"; PR=89; HEAD="$_d3_h"; L="$_d3_dir/logs/m89"; REV_PAID=1; REV_STARTED=1; AGENT_STARTED=0; AGENT_RC="$_rc"
+    . "$_sg_sh"; . "$_d3_dir/revbail.sh"; . "$_d3_dir/refusal.sh" ) >/dev/null 2>&1
+  _got=$?
+  if [ "$_got" -ne "$_rc" ] || [ ! -f "$_d3_dir/state/revbail-89-$_d3_h" ]; then
+    _d3b_ok=0
+    bad "D3b refusal rc=$_rc got=$_got revbail=$([ -f "$_d3_dir/state/revbail-89-$_d3_h" ] && echo y || echo n)"
+  fi
+done
+[ "$_d3b_ok" -eq 1 ] && ok "D3b unified AGENT_STARTED=0 refusal block exits exact code (75/73/77/87/127) and writes revbail when REV_PAID=1"
+
+# D3c: Bounded zero-verdict transport death refund (cap=2, coerces 0->1, writes revbail iff REV_PAID=1, fails closed on cap & dangling symlink)
+rm -f "$_d3_dir/state/revbail-90-$_d3_h" "$_d3_dir/state/revtransportrefund-90-$_d3_h"
+_run_td() { # _run_td <rev_paid> <agent_rc> <last>
+  ( . "$_sg_sh"; . "$_d3_dir/revbail.sh"; . "$_d3_dir/vc.sh"
+    O="$_d3_dir"; PR=90; HEAD="$_d3_h"; L="$_d3_dir/logs/m90"; MAX_TRANSPORT_REFUNDS=2
+    REV_PAID="$1"; REV_STARTED=1; AGENT_STARTED=1; REV_RECORDED=0; LANE_TRANSPORT_DEATH=1
+    LANE_TRANSPORT_REASON="dns:ENOTFOUND"; LANE_TRANSPORT_ROTATIONS=3; AGENT_RC="$2"; LAST="$3"
+    . "$_d3_dir/td.sh"
+    printf 'FALLTHROUGH started=%s' "$AGENT_STARTED" > "$_d3_dir/td-ft"
+    exit 0 ) >/dev/null 2>&1
+}
+rm -f "$_d3_dir/td-ft"
+_run_td 1 0 ""; _rc1=$?
+[ "$_rc1" -eq 1 ] && [ ! -e "$_d3_dir/td-ft" ] && [ -f "$_d3_dir/state/revbail-90-$_d3_h" ] \
+  && [ "$(cat "$_d3_dir/state/revtransportrefund-90-$_d3_h" 2>/dev/null)" = "1" ] \
+  && ok "D3c(1) zero-verdict transport death #1 refunds (coerces rc 0->1, counter=1, writes revbail for REV_PAID=1, withholds spend)" \
+  || bad "D3c(1) failed (rc=$_rc1 ft=$(cat "$_d3_dir/td-ft" 2>/dev/null || echo none) cnt=$(cat "$_d3_dir/state/revtransportrefund-90-$_d3_h" 2>/dev/null || echo none))"
+rm -f "$_d3_dir/state/revbail-90-$_d3_h" "$_d3_dir/td-ft"
+_run_td 0 1 ""; _rc2=$?
+[ "$_rc2" -eq 1 ] && [ ! -e "$_d3_dir/td-ft" ] && [ ! -e "$_d3_dir/state/revbail-90-$_d3_h" ] \
+  && [ "$(cat "$_d3_dir/state/revtransportrefund-90-$_d3_h" 2>/dev/null)" = "2" ] \
+  && ok "D3c(2) zero-verdict transport death #2 with REV_PAID=0 refunds (counter=2, NO revbail written, withholds spend)" \
+  || bad "D3c(2) failed (rc=$_rc2 cnt=$(cat "$_d3_dir/state/revtransportrefund-90-$_d3_h" 2>/dev/null || echo none))"
+rm -f "$_d3_dir/state/revbail-90-$_d3_h" "$_d3_dir/td-ft"
+_run_td 1 1 ""; _rc3=$?
+[ "$_rc3" -eq 0 ] && [ "$(cat "$_d3_dir/td-ft" 2>/dev/null)" = "FALLTHROUGH started=1" ] && [ ! -e "$_d3_dir/state/revbail-90-$_d3_h" ] \
+  && ok "D3c(3) at cap=2, transport death #3 fails CLOSED (falls through to spend + NO-VERDICT, no revbail)" \
+  || bad "D3c(3) cap did not fail closed (rc=$_rc3 ft=$(cat "$_d3_dir/td-ft" 2>/dev/null || echo none))"
+# Corrupt dangling symlink counter fails closed
+rm -f "$_d3_dir/state/revtransportrefund-90-$_d3_h" "$_d3_dir/state/revbail-90-$_d3_h" "$_d3_dir/td-ft"
+ln -s "$_d3_dir/state/nonexistent-target" "$_d3_dir/state/revtransportrefund-90-$_d3_h"
+_run_td 1 1 ""; _rc4=$?
+[ "$_rc4" -eq 0 ] && [ "$(cat "$_d3_dir/td-ft" 2>/dev/null)" = "FALLTHROUGH started=1" ] && [ ! -e "$_d3_dir/state/revbail-90-$_d3_h" ] && [ ! -e "$_d3_dir/state/nonexistent-target" ] \
+  && ok "D3c(4) dangling symlink counter fails CLOSED (falls through to spend, target not created)" \
+  || bad "D3c(4) dangling symlink counter did not fail closed"
+# Malformed HEAD fails closed AND logs REFUSED (bad-head
+rm -f "$_d3_dir/logs/m90.log" "$_d3_dir/td-ft"
+( . "$_sg_sh"; . "$_d3_dir/revbail.sh"; . "$_d3_dir/vc.sh"
+  O="$_d3_dir"; PR=90; HEAD="not-a-sha"; L="$_d3_dir/logs/m90"; MAX_TRANSPORT_REFUNDS=2
+  REV_PAID=1; REV_STARTED=1; AGENT_STARTED=1; REV_RECORDED=0; LANE_TRANSPORT_DEATH=1
+  LANE_TRANSPORT_REASON="dns:ENOTFOUND"; LANE_TRANSPORT_ROTATIONS=3; AGENT_RC=1; LAST=""
+  . "$_d3_dir/td.sh"
+  printf 'FALLTHROUGH started=%s' "$AGENT_STARTED" > "$_d3_dir/td-ft"
+  exit 0 ) >/dev/null 2>&1
+_rc5=$?
+[ "$_rc5" -eq 0 ] && [ "$(cat "$_d3_dir/td-ft" 2>/dev/null)" = "FALLTHROUGH started=1" ] \
+  && grep -qF 'REFUSED (bad-head,' "$_d3_dir/logs/m90.log" \
+  && ok "D3c(5) malformed HEAD fails CLOSED and logs 'REFUSED (bad-head,'" \
+  || bad "D3c(5) malformed HEAD did not fail closed or omitted REFUSED log (rc=$_rc5)"
+
+# D3d: Valid CLEAN / ISSUES verdict on noisy transport bypasses refund completely (never drops a real verdict)
+rm -f "$_d3_dir/state/revtransportrefund-90-$_d3_h" "$_d3_dir/state/revbail-90-$_d3_h" "$_d3_dir/td-ft"
+_run_td 1 0 "CLEAN https://github.com/o/r/pull/90#issuecomment-1"; _rc_cl=$?
+[ "$_rc_cl" -eq 0 ] && [ "$(cat "$_d3_dir/td-ft" 2>/dev/null)" = "FALLTHROUGH started=1" ] && [ ! -e "$_d3_dir/state/revtransportrefund-90-$_d3_h" ] && [ ! -e "$_d3_dir/state/revbail-90-$_d3_h" ] \
+  && ok "D3d(1) valid CLEAN verdict on noisy transport bypasses refund and proceeds to spend/record" \
+  || bad "D3d(1) CLEAN verdict was swallowed by transport refund"
+rm -f "$_d3_dir/td-ft"
+_run_td 1 0 "ISSUES 2 P1: real bug"; _rc_is=$?
+[ "$_rc_is" -eq 0 ] && [ "$(cat "$_d3_dir/td-ft" 2>/dev/null)" = "FALLTHROUGH started=1" ] && [ ! -e "$_d3_dir/state/revtransportrefund-90-$_d3_h" ] && [ ! -e "$_d3_dir/state/revbail-90-$_d3_h" ] \
+  && ok "D3d(2) valid ISSUES verdict on noisy transport bypasses refund and proceeds to spend/record" \
+  || bad "D3d(2) ISSUES verdict was swallowed by transport refund"
+
+# D3e: _m1_terminate pre-launch vs post-launch preserves staged EXIT trap
+rm -f "$_d3_dir/state/revbail-91-$_d3_h" "$_d3_dir/term-obs"
+( . "$_sg_sh"; . "$_d3_dir/revbail.sh"; . "$_d3_dir/term.sh"
+  O="$_d3_dir"; PR=91; HEAD="$_d3_h"; L="$_d3_dir/logs/m91"; REV_PAID=1; REV_STARTED=1; AGENT_STARTED=0
+  _M1_OWNER_BASHPID="${BASHPID:-$$}"; _M1_OWNER_SUBSHELL="${BASH_SUBSHELL:-0}"
+  run_agent_terminate() { printf 'RAT=%s\n' "$1" >> "$_d3_dir/term-obs"; }
+  trap 'printf "EXIT_TRAP REV_STARTED=%s AGENT_STARTED=%s\n" "$REV_STARTED" "$AGENT_STARTED" >> "$_d3_dir/term-obs"' EXIT
+  _m1_terminate 143 TERM ) >/dev/null 2>&1
+_rc_t1=$?
+[ "$_rc_t1" -eq 143 ] && [ -f "$_d3_dir/state/revbail-91-$_d3_h" ] \
+  && grep -qF 'EXIT_TRAP REV_STARTED=0 AGENT_STARTED=0' "$_d3_dir/term-obs" \
+  && ok "D3e(1) pre-launch _m1_terminate emits revbail, clears REV_STARTED=0, preserves EXIT trap (rc=$_rc_t1)" \
+  || bad "D3e(1) pre-launch _m1_terminate failed (rc=$_rc_t1 obs=$(tr '\n' ';' < "$_d3_dir/term-obs" 2>/dev/null))"
+
+rm -f "$_d3_dir/state/revbail-91-$_d3_h" "$_d3_dir/term-obs"
+( . "$_sg_sh"; . "$_d3_dir/revbail.sh"; . "$_d3_dir/term.sh"
+  O="$_d3_dir"; PR=91; HEAD="$_d3_h"; L="$_d3_dir/logs/m91"; REV_PAID=1; REV_STARTED=1; AGENT_STARTED=1
+  _M1_OWNER_BASHPID="${BASHPID:-$$}"; _M1_OWNER_SUBSHELL="${BASH_SUBSHELL:-0}"
+  run_agent_terminate() { printf 'RAT=%s\n' "$1" >> "$_d3_dir/term-obs"; }
+  trap 'printf "EXIT_TRAP REV_STARTED=%s AGENT_STARTED=%s\n" "$REV_STARTED" "$AGENT_STARTED" >> "$_d3_dir/term-obs"' EXIT
+  _m1_terminate 143 TERM ) >/dev/null 2>&1
+_rc_t2=$?
+[ "$_rc_t2" -eq 143 ] && [ ! -e "$_d3_dir/state/revbail-91-$_d3_h" ] \
+  && grep -qF 'RAT=143' "$_d3_dir/term-obs" && grep -qF 'EXIT_TRAP REV_STARTED=1 AGENT_STARTED=1' "$_d3_dir/term-obs" \
+  && ok "D3e(2) post-launch _m1_terminate delegates to run_agent_terminate, writes NO revbail, preserves EXIT trap with REV_STARTED=1 (rc=$_rc_t2)" \
+  || bad "D3e(2) post-launch _m1_terminate failed (rc=$_rc_t2 obs=$(tr '\n' ';' < "$_d3_dir/term-obs" 2>/dev/null))"
+
+echo
 echo "================ RESULT: $PASS passed, $FAIL failed ==============="
 [ "$FAIL" -eq 0 ] || exit 1
 exit 0

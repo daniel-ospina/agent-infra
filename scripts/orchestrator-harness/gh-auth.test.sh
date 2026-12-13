@@ -622,8 +622,13 @@ ck "B8d …and nothing claims a credential the module never provided" $rc
 _place="$(sed -n '/LANE.S gh CREDENTIAL (agent-infra#2509)/,/⛔ A MISSING MODULE/p' "$SG")"
 [ -n "$_place" ]; rc=$?
 ck "B9 the placement block is still extractable from the shipped spawn-gate.sh (a rename must redden this, never silently empty the arms below)" $rc
-{ [ -n "$(sed -n '/^run_agent() {/p' "$HERE/merge-one.sh")" ] && [ "$(grep -c 'gh_auth' "$HERE/merge-one.sh")" -eq 0 ]; }; rc=$?
-ck "B9b merge-one.sh carries its OWN run_agent() and resolves NO gh credential — the fact the block has to disclose" $rc
+# ⛔ #4416 CLOSED THIS GAP: `merge-one.sh` no longer carries its own `run_agent()` copy — it sources
+# `spawn-gate.sh` and runs its reviewer through `run_agent`, so it inherits `gh_auth_log` by construction.
+# B9b now pins that `merge-one.sh` HAS NO private `run_agent()` and sources `spawn-gate.sh`, and B9c/B9d
+# pin that the placement comment in `spawn-gate.sh` records that #4416 closed the gap rather than claiming
+# a false universal coverage before the port.
+{ [ -z "$(sed -n '/^run_agent() {/p' "$HERE/merge-one.sh")" ] && grep -qF '. "$SELF/spawn-gate.sh"' "$HERE/merge-one.sh"; }; rc=$?
+ck "B9b merge-one.sh no longer carries its own run_agent() and sources spawn-gate.sh (#4416 closed the gh_auth gap)" $rc
 # ⛔ HERE-STRINGS, NOT PIPES (#841/#864) — and the binding reason is the STATIC ban, not a live race in
 # this shard. `scripts/check-no-sigpipe-grep.sh` flags the `printf`-into-`grep -q` SHAPE across its SCAN
 # SET (`scripts`, `.husky`, `pi-bootstrap` — ⛔ not "the repo": a shell suite under `tests/` is NOT
