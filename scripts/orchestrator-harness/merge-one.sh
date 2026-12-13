@@ -570,10 +570,10 @@ _m1_write_revbail() { # _m1_write_revbail <why>
   [ "${REV_PAID:-0}" = "1" ] || return 0
   _is_sha40 "${HEAD:-}" || return 0
   _rb_f="$O/state/revbail-$PR-$HEAD"
-  if [ ! -L "$_rb_f" ] && [ ! -d "$_rb_f" ] && : > "$_rb_f" 2>/dev/null; then
+  if [ ! -L "$_rb_f" ] && { [ ! -e "$_rb_f" ] || [ -f "$_rb_f" ]; } && { : > "$_rb_f"; } 2>/dev/null; then
     echo "[merge $PR] revbail: no reviewer work was done ($_rb_why) at head=$HEAD — wrote state/revbail-$PR-$HEAD so the controller refunds the review-dispatch attempt it pre-booked (REV_PAID=1); the marker is consumed by orch-loop.sh::refund_bailed_reviewer, before review_disp_decide and below the parked guard" >> "$L.log" 2>/dev/null || true
   else
-    echo "[merge $PR] WARN revbail: no reviewer work was done ($_rb_why) at head=$HEAD, but state/revbail-$PR-$HEAD COULD NOT BE WRITTEN (symlink, directory, or unwritable state/) — the pre-booked attempt cannot be refunded until the path is repaired" >> "$L.log" 2>/dev/null || true
+    echo "[merge $PR] WARN revbail: no reviewer work was done ($_rb_why) at head=$HEAD, but state/revbail-$PR-$HEAD COULD NOT BE WRITTEN (symlink, FIFO/non-regular, directory, or unwritable state/) — the pre-booked attempt cannot be refunded until the path is repaired" >> "$L.log" 2>/dev/null || true
   fi
   return 0
 }

@@ -273,6 +273,14 @@ sed -n '/^verdict_class() {/,/^}/p' "$_m1_sh" > "$_d3_dir/vc.sh"
 [ -f "$_d3_dir/state/revbail-88-$_d3_h" ] \
   && ok "D3a(2) _m1_write_revbail writes revbail-88-<head> when REV_PAID=1 and HEAD is 40-hex" \
   || bad "D3a(2) _m1_write_revbail did not write marker when REV_PAID=1 and HEAD is valid"
+rm -f "$_d3_dir/state/revbail-88-$_d3_h" "$_d3_dir/logs/m88.log"
+mkfifo "$_d3_dir/state/revbail-88-$_d3_h"
+_d3a3_err="$( O="$_d3_dir"; PR=88; L="$_d3_dir/logs/m88"; . "$_sg_sh"; . "$_d3_dir/revbail.sh"
+  REV_PAID=1 HEAD="$_d3_h" _m1_write_revbail "fifo-test" 2>&1 )"
+[ -p "$_d3_dir/state/revbail-88-$_d3_h" ] && [ -z "$_d3a3_err" ] && grep -qF 'WARN revbail:' "$_d3_dir/logs/m88.log" \
+  && ok "D3a(3) _m1_write_revbail refuses FIFO without hanging, leaks no stderr, and logs WARN" \
+  || bad "D3a(3) _m1_write_revbail failed FIFO guard (err='$_d3a3_err')"
+rm -f "$_d3_dir/state/revbail-88-$_d3_h"
 
 # D3b: Unified AGENT_STARTED=0 refusal block exits with exact code, clears REV_STARTED=0, emits revbail iff REV_PAID=1
 _d3b_ok=1
