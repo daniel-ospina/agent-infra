@@ -70,11 +70,14 @@ copies it guards, not layered on top of them.
 
 **And the population is larger than "three" — measured in round 2 (finding 1).**
 `git grep 'RESEARCH FIRST — before you decide anything'` finds FIVE carriers: the render, the two this
-suite pins, and `scripts/orchestrator-harness/ai-drainer.sh:2075` and
+suite pins, and `scripts/orchestrator-harness/ai-drainer.sh` (`_gate_block`) and
 `scripts/orchestrator-harness/stall-fix.sh:287`, which carry a SHORTER, differently-worded block in their
 own generated-brief heredocs. They are **declared and deliberately not pinned**: they are dispatch-brief
-generators whose briefs are validated by `brief-gate.sh --check` on every dispatch (measured: both pass,
-rc 0), so forcing them to this wording would be a shape pin on a legitimate variant. This is also the
+generators, and what is measured about them is only that both blocks pass `brief-gate.sh --check` (rc 0
+each) when it is run — **not** that they are validated on every dispatch. `ai-drainer.sh`'s `_gate_block`
+emits its heredoc only when NO gate script resolves on the box, so on that path nothing validates it
+(declared here, not fixed here — the suite header states the same, one object over). Forcing them to this
+wording would be a shape pin on a legitimate variant. This is also the
 research block's own `FALSIFIER:` firing — a second consumer with a different wording — and the answer is
 the narrow claim, not a wider equality.
 
@@ -190,7 +193,7 @@ claim-accuracy findings; all applied by narrowing. It is recorded here with `sta
 | 14 | P3 — "three required sections" at `:17`/`:30` was stale once this PR made the research block a fourth requirement (an author could pass the stated skip test with no block) | **APPLIED** — both sites now say four required elements and name the block |
 | 15 | P3 — the `RUNG:` rule at `:130`/`:135-136` omitted the gate's CLOSED tool vocabulary, so the skill's "same contract" claim was false at exactly the point it is made. Measured: `RUNG: 3 — exa` is refused **exit 80** by `brief-gate.sh` (`BRIEF_GATE_TOOLS` at `:213`) while satisfying the rule as stated | **APPLIED** — both sites now name the closed list (`perplexity`, `web_search`, `web_fetch`, `context7`) |
 | 16 | P3 — the suite's marker arm (`grep -qF 'BEGIN research-first'`) was satisfied by `BEGIN research-first-copy`, i.e. by exactly the stale marker its message claimed to exclude (measured: renaming both markers left it green) | **APPLIED as a stronger assertion, not a reword** — now `grep -qF 'BEGIN research-first —'`; re-measured: `BEGIN research-first-copy — …` no longer matches, and the suite stays 22/0 |
-| 17 | P3 — `ai-drainer.sh:1889`/`:1887` in the suite header and `:73` of this doc pointed at unrelated `#3882` lane-counting prose; the block is at `:2075` and the "no gate script" note at `:2072`, on this head and on `origin/main` | **APPLIED** — corrected to `2075`/`2072` in the suite header and `:73` here. The round-2/round-3 rows above are left AS WRITTEN: they record what those rounds cited, and rewriting a historical finding is not the same act as correcting a live claim |
+| 17 | P3 — `ai-drainer.sh:1889`/`:1887` in the suite header and `:73` of this doc pointed at unrelated `#3882` lane-counting prose; the carrier is `_gate_block()` (the block is at `:2075`, its "no gate script" note at `:2072`, on this head and on `origin/main`) | **APPLIED — as a SYMBOL, not a corrected line number.** A concurrent lane on this same PR reached the same finding and replaced the locator with `ai-drainer.sh` (`_gate_block`); that is strictly more durable (a line number rots on the next edit, a function name does not), so its form was ADOPTED here over this lane's numeric `2075`/`2072` correction at the merge, after verifying `_gate_block` is defined at `:2064` and called at `:2124`. The round-2/round-3 rows above are left AS WRITTEN: they record what those rounds cited, and rewriting a historical finding is not the same act as correcting a live claim |
 | 18 | P3 — this doc's marker said `status=clean` directly above a disclosed cap exit | **APPLIED** — `cycles=4, status=capped`. Verified nothing parses the field for a gate decision (`grep -rn 'status=clean' scripts/ tools/` finds only `record-review.sh`'s unrelated `cycles=` parsing), so this is honesty, not a gate fix |
 | 19 | P3 — `:371-372`'s comment said "every arm either wins its own `mv` or fails ENOENT", contradicted by the code below it | *(not this PR's surface — raised against the sibling `cadence-nudge.sh` work, out of scope here)* |
 
