@@ -433,6 +433,16 @@ elif is_limit "$LANE_LOAD_ARG" && [ "$LANE_LOAD_ARG" -lt "$_lane_load_want" ]; t
     _lane_load_why="MAX_LOAD resolved to 0 — spawn nothing — because the caller stated 0 and/or ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} sets it"
   fi
 fi
+# ⛔ THE CAUSE IS TOTAL, NOT ONE-PER-BRANCH (#4505 review of a866847db, P2, measured). Setting it inside
+# the branches that decide it left exactly one path silent: a box whose FILE says `MAX_LOAD=0` with no
+# stated caller ceiling (`spawn-gate.test.sh`'s "an UNSTATED ceiling still comes FROM the box file" arm)
+# never entered the `elif`, so `_lane_load_why` stayed empty and the gate published "the controller
+# re-dispatches when load falls" for a ceiling no reading can satisfy — the false remedy this block's
+# single log site exists to remove, reintroduced by a branch forgetting the string. Whatever else changes
+# here, a resolved ceiling of 0 always has a stated cause.
+if [ -z "$_lane_load_why" ] && [ "$_lane_load_want" -eq 0 ]; then
+  _lane_load_why="the credentials file set MAX_LOAD to 0, and a caller ceiling can only tighten a ceiling (never raise one), so this lane spawns nothing until that line is changed"
+fi
 # ⛔ READONLY IS DETECTED, NOT ASSUMED (T2, measured). Only a REQUIRED change is refused: a readonly
 # ceiling that already equals the value this lane must run at needs no assignment, and assigning anyway
 # would print a `readonly variable` error into the log for no reason.
