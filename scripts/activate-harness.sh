@@ -1169,9 +1169,32 @@ build_grid() {
 
         # 3. units that exist on the box but are NOT shipped by this repo: reported, never required.
         #    A hand-installed timer is not a gap in the repo, but a reader must not think it is shipped.
+        # ⛔ PRESENT IS NOT THE SAME AS WORKING, AND THE ROW USED TO SAY IT WAS (#4165 / #3194).
+        # `emit "$base" extra OK "present on this box"` graded EXISTENCE, so a unit whose every tick
+        # failed `status=127` — `box-cache-guard.service` pointing at a script that was on NO box —
+        # read `extra OK` for weeks while the cache it claimed to bound grew to 5.9 GB and an install
+        # died on ENOSPC. The row now reports the unit's OWN state, and an enabled-but-failing extra is
+        # `FAILING` (named by `summarise()`), an inactive/disabled one is `UNARMED`/`SKIPPED` — never
+        # `OK`. ⛔ THE CLASS STAYS `extra`: an extra is REPORTED, never required, so a broken hand-
+        # installed unit cannot redden `--install` on a box that does not ship it (that doctrine is
+        # what keeps a fleet of mixed boxes installable). It must not be SILENT, which is a different
+        # promise and the one this block previously broke.
         for base in cell-reclaim box-cache-guard; do
-            if sc_scope_for "$base.timer"; then
-                emit "$base" "extra" OK "present on this box and NOT shipped by this repo — hand-installed; not part of the declaration"
+            sc_scope_for "$base.timer" || continue
+            _ex_en="$(sysd_show "$base.timer" UnitFileState)"
+            _ex_ac="$(sysd_show "$base.timer" ActiveState)"
+            _ex_res="$(sysd_show "$base.service" Result)"
+            _ex_svc="$(sysd_show "$base.service" ActiveState)"
+            if [ "$_ex_res" = failed ] || [ "$_ex_svc" = failed ]; then
+                emit "$base" "extra" FAILING "present on this box, NOT shipped by this repo, and its service has FAILED (timer=${_ex_en:-?}/${_ex_ac:-?} service=${_ex_svc:-?} Result=${_ex_res:-?}) — it is protecting nothing; fix or remove it"
+            elif [ "$_ex_en" = disabled ] || [ "$_ex_ac" = inactive ]; then
+                emit "$base" "extra" UNARMED "present on this box but NOT armed (timer=${_ex_en:-?}/${_ex_ac:-?}) — its existence protects nothing until it is enabled"
+            elif [ -n "$_ex_en" ] || [ -n "$_ex_ac" ]; then
+                emit "$base" "extra" OK "present, NOT shipped by this repo, and healthy (timer=${_ex_en:-?}/${_ex_ac:-?} service=${_ex_svc:-?} Result=${_ex_res:-?})"
+            else
+                # The unit exists (sc_scope_for said so) and systemctl answered NOTHING for its state:
+                # an abstention, never a pass.
+                emit "$base" "extra" UNKNOWN "present on this box but its state could not be read (systemctl returned no UnitFileState/ActiveState)"
             fi
         done
     elif [ "$ACT_PLATFORM" != "mac" ]; then
@@ -1336,7 +1359,7 @@ do_install() {
 
 # ── verdict ─────────────────────────────────────────────────────────────────────────────────
 summarise() {
-    local name class state detail n_fail=0 n_unknown=0 n_ok=0 n_armed_optional=0
+    local name class state detail n_fail=0 n_unknown=0 n_ok=0 n_armed_optional=0 n_extra_bad=0
     # ROWS is newline-separated; iterate without a subshell so the counters survive.
     local IFS='
 '
@@ -1352,6 +1375,12 @@ summarise() {
                 case "$class" in
                     must) n_fail=$((n_fail + 1)) ;;
                     optional) n_armed_optional=$((n_armed_optional + 1)) ;;
+                    # ⛔ AN `extra` ROW IS COUNTED, NOT FOLDED INTO `*` (#4165 / #3194). It does not
+                    # fail the run (an extra is not shipped here, so it is not required) — but a
+                    # FAILING hand-installed unit that is counted nowhere is the "computed and never
+                    # read" shape this file keeps filing issues about, and it is exactly how
+                    # `box-cache-guard` stayed `extra OK` while failing hourly.
+                    extra) n_extra_bad=$((n_extra_bad + 1)) ;;
                     *) : ;;
                 esac ;;
             UNEXPECTED) n_fail=$((n_fail + 1)) ;;
@@ -1393,6 +1422,25 @@ summarise() {
         # class MEANS: armed here only by a dated owner decision — #2403's runner autoscale), but a
         # BROKEN optional row that is silently folded into a counter nothing prints is the same
         # "computed and never read" shape this repo keeps filing. It is named, not failed.
+        # ⛔ A BROKEN `extra` IS NAMED (agent-infra#4165). `box-cache-guard` was reported `extra OK`
+        # for weeks while its `ExecStart` pointed at a script that existed on NO box (`status=127`,
+        # 152 consecutive hourly failures) — the unit whose entire purpose is to keep a runner box off
+        # ENOSPC. The class stays `extra` (reported, never required), and it is now PRINTED.
+        if [ "$n_extra_bad" -gt 0 ]; then
+            act_say "NOTE: $n_extra_bad hand-installed ('extra') row(s) are NOT healthy — they are not shipped by this repo, so they do not fail this run, but they are protecting nothing:"
+            local IFS='
+'
+            for line in $ROWS; do
+                case "$line" in
+                    *'|extra|'*)
+                        case "$line" in
+                            *'|OK|'*|*'|UNARMED|'*|*'|SKIPPED|'*|*'|UNKNOWN|'*) ;;
+                            *) printf '  EXTRA NOT HEALTHY: %s — %s\n' "$(printf '%s' "$line" | cut -d'|' -f1)" "$(printf '%s' "$line" | cut -d'|' -f4)" ;;
+                        esac ;;
+                esac
+            done
+            unset IFS
+        fi
         if [ "$n_armed_optional" -gt 0 ]; then
             act_say "NOTE: $n_armed_optional optional row(s) are NOT in an OK state (they are not required here, so this does not fail the run):"
             local IFS='

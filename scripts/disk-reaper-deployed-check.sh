@@ -74,7 +74,7 @@ RECORD_DEFAULT="${HOME:-/tmp}/.pi/agent/state/disk-reaper.deployed"
 # T67 holds the artifacts to it, this list is the checker's half.
 FILES="disk-reaper.sh disk-reaper-run.sh pi-cache-reap.sh reap-lane-venvs.sh pi-reap-worktrees.sh
 reap-abandoned-worktrees.sh reap-duplicate-installs.sh reap-runner-work.sh reap-runner-cache.sh
-reap-landed-worktrees.sh reap-git-packs.sh
+reap-landed-worktrees.sh reap-git-packs.sh reap-docker.sh
 lib/bounded.sh lib/cell-home.sh lib/live-paths.sh"
 
 usage() {

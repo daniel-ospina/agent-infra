@@ -247,3 +247,4 @@
 2	tests/tortoise-graph-client/run.sh
 93	scripts/pi-reap-idle.test.sh
 4	scripts/reap-landed-worktrees.test.sh
+5	scripts/reap-docker.test.sh

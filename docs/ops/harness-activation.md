@@ -57,7 +57,7 @@ Sources cross-referenced: `templates/systemd/*.{service,timer}`, `templates/laun
 | 14 | **portable scheduler** `fleet-schedule.py --loop` | `scripts/fleet-schedule.py --install`; bring-up `check_schedule` | cells | `state/fleet-schedule/tick` + per-job run stamps | **armed by bring-up** | **yes** — with no loop nothing on the cell is scheduled at all (#1864) |
 | 15 | **the launchd set** (`com.eldato.{ai-drainer,ai-multi-repo,controller-watchdog,corruption-canary,deepseek-balance-watch,fleet-cost-weekly,lane-liveness,objective-reminder,pi-cache-reap,pi-reap-orphans,pi-session-reaper,pi-task-session-prune,provider-latency-tripwire,worker-supply}`, `com.tortoise.{branch-reaper,ci-runner-gate,pr-doctor,worktree-hygiene,worktree-reaper}`) | `scripts/install-launchd.sh` (renders every top-level `templates/launchd/*.plist`; `templates/launchd/RETIRED` is unloaded+removed) | mac | each plist's own `StandardOutPath` mtime, bounded by its own `StartInterval` | **armed**, except the two that ship a disarming flag (below) | **yes** |
 | 16 | **the reapers whose ACTION is disarmed** — `com.tortoise.worktree-reaper`, `com.eldato.pi-cache-reap` | `scripts/install-launchd.sh`, templates carry `<string>--dry-run</string>` in argv | mac | as above | **DELIBERATELY disarmed** (#1678). The SCHEDULE is required; the ACTION is the operator's call | yes |
-| 17 | **box-local timers that are NOT shipped here** — `cell-reclaim.timer`, `box-cache-guard.timer` | hand-installed on pi-cell-1 (`/etc/systemd/system`, `cell-reclaim.service.d/10-cell-env.conf` records the 2026-10-25 repair) | cells (some) | `LastTriggerUSec` | n/a — not part of this repo's declaration | yes — which is why they are reported as `extra`, never as required |
+| 17 | **box-local timers that are NOT shipped here** — `cell-reclaim.timer`, `box-cache-guard.timer` | hand-installed on pi-cell-1 (`/etc/systemd/system`, `cell-reclaim.service.d/10-cell-env.conf` records the 2026-10-25 repair) | cells (some) | `UnitFileState`/`ActiveState`/`Result` (`LastTriggerUSec`) | n/a — not part of this repo's declaration (`OK` / `UNARMED` / `FAILING`, never fails `--install`, retired if `box-cache-guard` target path is missing) | yes — reported as `extra` (broken ones named under `EXTRA NOT HEALTHY:`), never as required |
 
 **Deliberately absent from the table:** anything that is not on a clock and not a daemon. Process
 liveness is `scripts/lib/fleet-inventory.sh`'s question, and its reader is
@@ -103,7 +103,7 @@ bash <checkout>/scripts/activate-harness.sh --check
 | pin actuators | **CONFLICT** — `cell-self-pin` AND `eldato-harness-apply` both enabled | ABSTAIN | ABSTAIN | ABSTAIN | ABSTAIN | n/a |
 | `fleet-schedule` loop | **FAILING** — loop not running, never ticked, 18 declarations broken | ABSTAIN | ABSTAIN | ABSTAIN | ABSTAIN | n/a |
 | `claim-reaper` | unarmed (no `state/claim-reaper.armed`) | ABSTAIN | ABSTAIN | ABSTAIN | ABSTAIN | n/a |
-| `cell-reclaim`, `box-cache-guard` | present, firing — **not shipped by this repo** | ABSTAIN | ABSTAIN | ABSTAIN | ABSTAIN | n/a |
+| `cell-reclaim`, `box-cache-guard` | graded on state (`OK` / `UNARMED` / `FAILING`) — **not shipped by this repo** (`box-cache-guard` retired on missing target by #4165) | ABSTAIN | ABSTAIN | ABSTAIN | ABSTAIN | n/a |
 
 ### What the grid found (each item is a claim with the reading behind it)
 
@@ -136,7 +136,9 @@ bash <checkout>/scripts/activate-harness.sh --check
 6. **`claim-reaper` is unarmed on this box** — correct-by-design (no `state/claim-reaper.armed`), and
    reported as `UNARMED`, not as a gap.
 7. **Two live timers are not shipped by this repo** (`cell-reclaim`, `box-cache-guard`). They are
-   reported as `extra` so that a reader never mistakes a hand-installed box for a shipped one.
+   reported as `extra` (graded `OK` / `UNARMED` / `FAILING` so a broken `status=127` hand-installed
+   unit is named under `EXTRA NOT HEALTHY:` instead of printing `extra OK`; `install-disk-reaper-timer.sh`
+   also disables broken `box-cache-guard` units whose `ExecStart` target path is missing on disk).
 
 ---
 

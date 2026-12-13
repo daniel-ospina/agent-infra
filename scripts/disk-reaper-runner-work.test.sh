@@ -622,7 +622,7 @@ case_e() { # <entry-point>
     # measured: the (e) mutation survived its first run. The full list is the falsifiable fact.
     # ⛔ THE LIST IS THE CURRENT ONE (#4168 added `runner-cache`, #4451 `git-pack`); the ASSERTION is unchanged — the
     # printed list must NAME runner-work, so an operator can find the spelling from the error itself.
-    case_check "$(grep -qF 'valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack' <<<"$out" && echo 0 || echo 1)" \
+    case_check "$(grep -qF 'valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack, docker' <<<"$out" && echo 0 || echo 1)" \
                "and the VALID list it prints names runner-work (an operator can find the spelling from the error)"
     # A NEAR-MISS SPELLING IS NOT A MATCH: `runner` (the typo an operator actually types) must be refused
     # too, so the class cannot be selected by a prefix and then silently run something else.
@@ -1624,7 +1624,7 @@ MUT_D='s/^want_class runner-work && { WANT_RW=1;/true \&\& { WANT_RW=1;/'
 # ⛔ THE MUTATION DROPS `runner-work` FROM THE VALID LIST AND FROM NOWHERE ELSE. The SOURCE text it must
 # match is the CURRENT list, so a new class (#4451 added `git-pack`) moves the anchor — and a mutation that
 # stops matching is a case that has silently stopped checking anything, which `apply_mutation`'s `cmp` refuses.
-MUT_E='s/valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack/valid: uv, venv, worktree, duplicate-install, runner-cache, git-pack/g'
+MUT_E='s/valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack, docker/valid: uv, venv, worktree, duplicate-install, runner-cache, git-pack, docker/g'
 MUT_F2='s/^    if \[ "\$_rw_census" = "no-roots" \]; then/    if false; then/'
 # (f)'s THIRD arm, and it is the P1 a review measured: the shipped DEFAULT list named the actions-runner
 # roots in a FLAT form (`/tmp/actions-runner*/_work`) that cannot match the POOLED layout this repo's own
