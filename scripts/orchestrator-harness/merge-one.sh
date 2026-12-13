@@ -2145,8 +2145,15 @@ REV_STARTED=1
 # the mandate cannot be expressed. `REVIEW_ROUND` is the value this file already computed from the
 # book at the top, and it is what the brief's own `--section reviewer "$REVIEW_ROUND"` call used, so
 # the two cannot disagree about which round this is.
+# ⛔ THE BRIEF-GATE TELEMETRY IS TAGGED AT THE CALL SITE (agent-infra#4350). `spawn-gate.sh::
+# brief_gate_run` defaults `BRIEF_GATE_CALLER` to `spawn-gate`, and since agent-infra#4416 this file no
+# longer has a `run_agent` of its own to tag from — so without this prefix the reviewer path, which is
+# the ONLY gate on the FIRST-REVIEW path for every own-lane PR, would be attributed to `spawn-gate`
+# with every lane and fixer dispatch and the per-caller measurement would not exist. The same prefix is
+# carried by `lane.sh` (`BRIEF_GATE_CALLER=lane`), `fix-one.sh` (`fix-one`), and the direct
+# `brief-gate.sh` callers (`orch-send`, `safe-send`, `nonblocking-dispatch`).
 BRIEF_ROUND="$REVIEW_ROUND"
-run_agent "${REVIEW_TIMEOUT:-1800}" "$L.log" "$L-reviewer.txt" "reviewer PR #$PR"
+BRIEF_GATE_CALLER=merge-one run_agent "${REVIEW_TIMEOUT:-1800}" "$L.log" "$L-reviewer.txt" "reviewer PR #$PR"
 AGENT_RC=$?
 # ── ONE REFUSAL BLOCK, GATED ON THE ONE FACT THAT MEANS "NO AGENT RAN" ────────────────────────────
 # `AGENT_STARTED` is written by `spawn-gate.sh::run_agent` IMMEDIATELY BEFORE the `pi` spawn, so

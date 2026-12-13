@@ -67,7 +67,7 @@ if [ ! -f "$_bg_lib" ]; then
   echo "$LABEL: REFUSED — brief-gate.sh not found (looked in \$AGENT_INFRA_PATH/scripts/orchestrator-harness, beside this script, and \$O) — refusing to dispatch an order nothing validated"
   exit 78
 fi
-if ! bash "$_bg_lib" --check - lane <<<"$MSG"; then
+if ! BRIEF_GATE_CALLER=orch-send bash "$_bg_lib" --check - lane <<<"$MSG"; then
   echo "$LABEL: REFUSED — the order did not pass the research-first gate. NOT dispatched: the target was not even resolved."
   # ⛔ A STOP IS NOT A WORK ORDER, AND THIS SCRIPT HAS NO EXEMPTION ON PURPOSE (review cycle 5, P2).
   # The advice "re-author the research section" is wrong for a STOP: there is no brief to re-author and

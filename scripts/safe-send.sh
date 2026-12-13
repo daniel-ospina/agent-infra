@@ -90,7 +90,7 @@ if [ "$MODE" != "--force" ] && [ "$MODE" != "--notice" ]; then
     echo "REFUSED [$LABEL] $WS — brief-gate.sh not found (looked in \$AGENT_INFRA_PATH/scripts/orchestrator-harness, this checkout, and \$O) — refusing to dispatch a brief nothing validated. (--force is the STOP route.)" >&2
     exit 78
   fi
-  if ! bash "$_bg_lib" --check "$FILE" lane; then
+  if ! BRIEF_GATE_CALLER=safe-send bash "$_bg_lib" --check "$FILE" lane; then
     echo "REFUSED [$LABEL] $WS — $FILE did not pass the research-first gate; NOT sent, and the pane was not even read." >&2
     printf '         Re-author the brief (the [brief-gate] block above names every missing element and prints\n         the canonical section), then re-send. --force sends a STOP over this gate; --notice sends a\n         machine-composed ALERT (a fleet condition, not a work order) without a research contract.\n' >&2
     exit 80
