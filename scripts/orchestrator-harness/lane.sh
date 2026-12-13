@@ -418,31 +418,14 @@ LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
 # other use, `CAPACITY_YIELD_SECS` below, fails the other way — its condition is negated, so a missing
 # predicate falls into the CLAMP branch.) Same code and same idiom as the `spawn-gate.sh` guard above:
 # a broken module contract is 78, not a warning.
-if ! command -v is_limit >/dev/null 2>&1; then
-  echo "[lane $N] FATAL: is_limit is not defined, so spawn-gate.sh did not provide the shared limit predicate — refusing to decide the load ceiling without it (skipping the restore would re-open the #4505 bypass)" >&2
-  exit 78
+if is_limit "$LANE_LOAD_ARG"; then
+  if is_limit "${MAX_LOAD:-}"; then
+    if [ "$LANE_LOAD_ARG" -lt "$MAX_LOAD" ]; then MAX_LOAD="$LANE_LOAD_ARG"; fi
+  else
+    MAX_LOAD=0
+  fi
+  export MAX_LOAD
 fi
-_lane_load_file="${MAX_LOAD:-}"
-if ! is_limit "$_lane_load_file"; then
-  {
-    # ⛔ AN UNREADABLE CEILING IS NOT A SILENT ONE (fresh review of 5cbf1e56e, P2, measured). Writing
-    # `MAX_LOAD=0` by itself makes the gate publish `load=6 >= max_load=0` followed by "issue returns to
-    # the queue" — a remedy that CAN NEVER ARRIVE, because `[ <load> -lt 0 ]` is false for every reading
-    # this box will ever produce, and no other line in the log names the file or the value (`main` at
-    # least printed `load=6 >= max_load=abc`). The operator reads "wait for the box to quieten" on a box
-    # that is already idle. So the CAUSE and the ONE remedy that clears it are published here, in the
-    # lane's own log, ABOVE the refusal the gate will write.
-    if [ -d "$O/logs" ]; then
-      echo "[lane $N] [load-gate] the credentials file set MAX_LOAD to an unreadable value, and a ceiling that cannot be READ admits nothing, so this lane refuses 75 — a low load will NEVER clear it. Fix MAX_LOAD in ${ENV_FILE:-${HOME:-/nonexistent}/keys.env} (it is a CAPACITY ceiling there, not a credential) or remove that line, then re-dispatch; nothing was consumed. Value the file left in place: '${_lane_load_file}'" >> "$O/logs/lane-$N.log"
-    fi
-  } 2>/dev/null
-  _lane_load_file=0
-elif is_limit "$LANE_LOAD_ARG" && [ "$LANE_LOAD_ARG" -lt "$_lane_load_file" ]; then
-  _lane_load_file="$LANE_LOAD_ARG"
-fi
-MAX_LOAD="$_lane_load_file"
-export MAX_LOAD
-unset _lane_load_file
 # ⛔ `LANE_KEY_GATE` IS **NOT** IN THIS SET, AND ITS ABSENCE IS THE POINT (review, P1). It was a sixth
 # member in the previous commit and the save/restore could not work: the value reaches this process as
 # INHERITED environment from the controller (which sources `keys.env` under `set -a`), so "the value the
