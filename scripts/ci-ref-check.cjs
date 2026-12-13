@@ -24,6 +24,16 @@ const AGENT_INFRA_WORKFLOW_PREFIX = 'daniel-ospina/agent-infra/.github/workflows
 /** Reusable workflow files that consumers may pin. */
 const REUSABLE_WORKFLOWS = ['python-ci.yml', 'node-ci.yml', 'docs-ci.yml'];
 
+/** Semver compare on the `vX.Y.Z` form the manifest uses; true when a <= b. */
+function semverLte(a, b) {
+  const pa = a.slice(1).split('.').map(Number);
+  const pb = b.slice(1).split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] < pb[i];
+  }
+  return true;
+}
+
 /** A consumer can opt into a published release, never choose an arbitrary ref. */
 function resolveCiRef(targetDir, ci) {
   const marker = path.join(targetDir, '.agent-infra-ci-ref');
@@ -33,6 +43,12 @@ function resolveCiRef(targetDir, ci) {
   const ref = ci.optInRef;
   if (typeof ref !== 'string' || !/^v\d+\.\d+\.\d+$/.test(ref) || ref === ci.ref) {
     throw new Error(`manifest has no distinct opt-in release — remove the marker to use ${ci.ref}`);
+  }
+  // An opt-in that is not NEWER than the default is an obsolete marker left by a
+  // promotion (ci.ref moved past it). Accepting it would pin the consumer to a
+  // superseded release while the check reports a clean pin.
+  if (/^v\d+\.\d+\.\d+$/.test(ci.ref) && semverLte(ref, ci.ref)) {
+    throw new Error(`${ref} is not a newer release than ${ci.ref} — remove the marker to use ${ci.ref}`);
   }
   // lstat rejects even dangling symlinks. Bound reads before opening the file.
   if (!stat.isFile() || stat.size > ref.length + 2) {

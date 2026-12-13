@@ -284,9 +284,11 @@ See actual template files for current content — they define `workflow_call` in
 
 ### Pin selection — default release and opt-in release (#4671)
 
-Every reusable job takes a `runner-labels` input (JSON array, default
-`["ubuntu-latest"]`) decoded into its `runs-on`. A caller on a dedicated runner
-passes `["self-hosted", "Linux", ...]`; a caller that omits it is unchanged.
+The docs, Python and drift workflows take a `runner-labels` input (JSON array,
+default `["ubuntu-latest"]`) decoded into every one of their jobs' `runs-on`;
+`node-ci.yml` does not, so its jobs stay on the hosted default. A caller on a
+dedicated runner passes `["self-hosted", "Linux", ...]`; a caller that omits it
+is unchanged.
 
 `agent-infra check` compares pins against **one** manifest release per checkout:
 

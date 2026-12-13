@@ -94,7 +94,7 @@ for (const [file, expected] of Object.entries({
 // Exercise the same CLI invoked by drift-check, with only the small consumer
 // fixture in an isolated directory. Existing tests may be running concurrently.
 function checkConsumer(marker, docsRef, pythonRef, expectedExit, diagnostic,
-  { nodeRef = docsRef, ci, local = false } = {}) {
+  { nodeRef = docsRef, ci, check, local = false } = {}) {
   const root = tmpRepo();
   const repo = path.join(root, "consumer");
   try {
@@ -105,7 +105,7 @@ function checkConsumer(marker, docsRef, pythonRef, expectedExit, diagnostic,
     if (ci || local) {
       const files = { "templates/": manifest.files["templates/"] };
       fs.writeFileSync(path.join(root, "manifest.json"),
-        JSON.stringify({ ...manifest, ci: ci ?? manifest.ci, files }));
+        JSON.stringify({ ...manifest, ci: ci ?? manifest.ci, check: check ?? manifest.check, files }));
       const templates = path.join(infraRoot, "templates");
       fs.symlinkSync(templates, path.join(root, "templates"), "dir");
       if (local) {
@@ -147,6 +147,14 @@ test("a new manifest changes the approved opt-in version", () => {
   const ci = { ...manifest.ci, optInRef: "v0.2.0" };
   checkConsumer("v0.2.0\r\n", "v0.2.0", "v0.2.0", 0, "all agent-infra pins @v0.2.0", { ci });
   checkConsumer(optIn, optIn, optIn, 1, ".agent-infra-ci-ref", { ci });
+});
+// A promotion moves the default PAST the old opt-in. The leftover marker must fail, not
+// silently pin the consumer to the superseded release the default has moved off.
+test("a superseded opt-in cannot silently pin a promoted consumer", () => {
+  const ci = { ...manifest.ci, ref: "v0.1.5", optInRef: optIn };
+  const check = { ...manifest.check, ci: { ref: "v0.1.5" } };
+  checkConsumer(optIn, optIn, optIn, 1, ".agent-infra-ci-ref", { ci, check });
+  checkConsumer(null, "v0.1.5", "v0.1.5", 0, "all agent-infra pins @v0.1.5", { ci, check });
 });
 test("a manifest without an opt-in release rejects the marker", () =>
   checkConsumer(optIn, stable, stable, 1, ".agent-infra-ci-ref", { ci: { ref: stable } }));
