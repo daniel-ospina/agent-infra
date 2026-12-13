@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/ai-drain-053502-2803709-4.log"
+    },
+    {
+      "kind": "sha",
+      "value": "f03959e39820396d8aadd1b2f81dc3beebbc6bdc"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/orchestrator-ai/wt-drainer-ai-drain-053502-2803709-4"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 22735,
+  "ended_at": 1797162878,
+  "exit_code": 0,
+  "heartbeat_at": 1797162878,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-ai-drain-053502-2803709-4-1797140143-p2833227-f54ac991",
+  "lease_until": 1797199478,
+  "pid": 2833227,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797140143,
+  "state": "DONE",
+  "tag": "ai-drain-053502-2803709-4",
+  "worktree": "/home/cmux/orchestrator-ai/wt-drainer-ai-drain-053502-2803709-4"
+}
