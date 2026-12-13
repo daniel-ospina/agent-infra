@@ -285,6 +285,16 @@ trap 'lane_exit_trap' EXIT
 # it under the pre-export PATH pins `_NCPU=4` and MAX_LOAD=40 for every cell — the exact #1702
 # failure the portable probe exists to prevent.
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# ⛔ MAX_LOAD IS A CEILING, NOT A CREDENTIAL, AND A CREDENTIALS FILE MAY NOT RAISE IT (#4505).
+# ⛔ AND THE CAPTURE'S POSITION IS THE FIX, NOT AN IMPLEMENTATION DETAIL (review P0, measured). It must
+# happen BEFORE the next line sources `spawn-gate.sh`, which resolves `MAX_LOAD="${MAX_LOAD:-10 x _NCPU}"`
+# at SOURCE time (`spawn-gate.sh:222`) — so a capture placed after that sourcing can never see "the
+# caller stated nothing": it sees the DERIVED default (measured on this 16-core box: `MAX_LOAD=160`
+# immediately after the source) and would then restore 160 over the box file's owner ceiling, i.e. RAISE
+# the ceiling to 10 x cores — the exact pre-2026-11-03 incident `keys.env:11-12` records. The same rule,
+# and the same fix, as `orch-loop.sh:338` (`_ORC_ENV_MAX_LOAD="${MAX_LOAD:-}"`, "captured before the
+# default"). Empty means "the caller stated no ceiling" and nothing is restored below.
+LANE_LOAD_ARG="${MAX_LOAD:-}"
 . "$SELF/spawn-gate.sh" || { echo "[lane $N] FATAL: $SELF/spawn-gate.sh missing — refusing to start an ungated agent" >&2; exit 78; }
 # ⛔ THE REPO-IDENTITY GATE (agent-infra#2724/#2694). Required, not optional: a lane that cannot
 # prove which repository its worktree is has no business starting an agent in it. Missing helper =
@@ -341,13 +351,29 @@ LANE_REPO_DIR_ARG="$LANE_REPO_DIR"; LANE_OUT_ARG="$O"
 LANE_ENV_LOG="$O/logs/lane-$N.log" LANE_ENV_LABEL="lane $N" . "$SELF/lane-env.sh"
 OR="$LANE_TARGET_ARG"; N="$LANE_ISSUE_ARG"; BR="$LANE_BRANCH_ARG"
 LANE_REPO_DIR="$LANE_REPO_DIR_ARG"; O="$LANE_OUT_ARG"
+# ⛔ MAX_LOAD IS A CEILING, NOT A CREDENTIAL, AND A CREDENTIALS FILE MAY NOT RAISE IT (#4505).
+# Measured on `b22cda4eb`: `MAX_LOAD=0 … lane.sh …` reached `outcome=done` with `rc=0` — the lane
+# STARTED on a box whose caller had stated "spawn nothing". This box's `keys.env:13` carries the
+# owner-rule ceiling (`export MAX_LOAD=20`; the file's own rationale, 2.5 x cores, is `keys.env:9-13`),
+# `lane-env.sh` sources that file under `set -a` — so the stated 0 became 20 before `can_spawn` ran
+# (`[ <load> -lt 20 ]`) and the load refusal (75) could not fire.
+# `fix-one.sh` was never affected because it does not source `lane-env.sh` at all, which is why the
+# same arm passes through that caller and reds only through this one.
+# ⛔ CONDITIONAL ON PURPOSE, AND THE CONDITION IS THE WHOLE FIX: the file's value is load-bearing (it
+# IS this box's ceiling), so restoring it unconditionally would be the LANE_KEY_GATE mistake read
+# backwards — a caller that states a ceiling KEEPS it, and a caller that states none still takes the
+# file's value, so the owner rule above is not weakened. The same reasoning as the dispatch-owned set
+# above: credentials stay the file's; what the DISPATCH decided stays the dispatch's. `MAX_LOAD=0` is
+# documented as "spawn nothing" (`spawn-gate.sh:117`), so the state this repairs is the one an operator
+# sets deliberately and previously could not reach.
+if [ -n "$LANE_LOAD_ARG" ]; then MAX_LOAD="$LANE_LOAD_ARG"; export MAX_LOAD; fi
 # ⛔ `LANE_KEY_GATE` IS **NOT** IN THIS SET, AND ITS ABSENCE IS THE POINT (review, P1). It was a sixth
 # member in the previous commit and the save/restore could not work: the value reaches this process as
 # INHERITED environment from the controller (which sources `keys.env` under `set -a`), so "the value the
 # caller had" and "the value the box's file had" are the same string and the restore re-applies the box's.
 # The switch is argv-only now (`--key-gate-off`), which no file and no parent shell can set for us. See the
 # block at the top of the file. `lane-env.sh:42` records the same fact from the file's side.
-unset LANE_TARGET_ARG LANE_ISSUE_ARG LANE_BRANCH_ARG LANE_REPO_DIR_ARG LANE_OUT_ARG
+unset LANE_TARGET_ARG LANE_ISSUE_ARG LANE_BRANCH_ARG LANE_REPO_DIR_ARG LANE_OUT_ARG LANE_LOAD_ARG
 # ⛔ THE ADAPTERS ARE RE-PREPENDED **AFTER** THE FILE IS SOURCED, AND THAT ORDER IS THE WHOLE POINT
 # (review P1, measured 2026-11-04). `lane-env.sh` gives the file the last word on credentials, PATH
 # included (lane-env.test.sh A6) — but the prepends happen at :64-65, ABOVE this line, so a `keys.env`
