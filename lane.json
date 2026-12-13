@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/mandate-preflight.KJx4DU/seam3d2.log"
+    },
+    {
+      "kind": "sha",
+      "value": "10e179af7fcef2c53bf9153394f388a553f4eac9"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/resolve/pr-4442-mine"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 5,
+  "ended_at": 1797124366,
+  "exit_code": 0,
+  "heartbeat_at": 1797124366,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "reviewer",
+  "lane_id": "pi-cell-1.kreviewer-ai-drain-010051-2146408-1-1797124361-p3077250-1b23f55a",
+  "lease_until": 1797124971,
+  "pid": 3077250,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797124361,
+  "state": "DONE",
+  "tag": "ai-drain-010051-2146408-1",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/resolve/pr-4442-mine"
+}
