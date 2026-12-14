@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-16270-session-read-order.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16270-session-read-order"
+    },
+    {
+      "kind": "sha",
+      "value": "16b16960a05c7977361b9c984f281101bbbe2a12"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-16270-session-read-order"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4122,
+  "ended_at": 1797280314,
+  "exit_code": 0,
+  "heartbeat_at": 1797280314,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-issue-16270-session-read-order-1797276192-p1773722-801e827b",
+  "lease_until": 1797316914,
+  "pid": 1773722,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797276192,
+  "state": "DONE",
+  "tag": "issue-16270-session-read-order",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-16270-session-read-order"
+}
