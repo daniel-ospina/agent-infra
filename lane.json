@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-16172-imported-lookup.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16172-imported-issue-lookup"
+    },
+    {
+      "kind": "sha",
+      "value": "50b3daea2b3d58a5678fc81e2bc4e0e53d6b23a4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-16172-imported-lookup"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 27507,
+  "ended_at": 1797252517,
+  "exit_code": 0,
+  "heartbeat_at": 1797252517,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-issue-16172-imported-lookup-1797225010-p1327118-a842b8f3",
+  "lease_until": 1797289117,
+  "pid": 1327118,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797225010,
+  "state": "DONE",
+  "tag": "issue-16172-imported-lookup",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-16172-imported-lookup"
+}
