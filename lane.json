@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1768.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1768-research-discovery"
+    },
+    {
+      "kind": "sha",
+      "value": "dec421697eec42db3a77459d99f8a7ae8fce7600"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/1768-research-discovery"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 390,
+  "ended_at": 1797289172,
+  "exit_code": 0,
+  "heartbeat_at": 1797289172,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1768-1797288782-p1115438-58728a46",
+  "lease_until": 1797325772,
+  "pid": 1115438,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797288782,
+  "state": "DONE",
+  "tag": "dmeer-1768",
+  "worktree": "/home/cmux/DMeer/.worktrees/1768-research-discovery"
+}
