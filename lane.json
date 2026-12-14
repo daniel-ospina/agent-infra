@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1766.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1766-feed-observer"
+    },
+    {
+      "kind": "sha",
+      "value": "10efa9d2569aec559b5807576e88fd9ed1acf70d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/1766-feed-observer"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 535,
+  "ended_at": 1797289309,
+  "exit_code": 0,
+  "heartbeat_at": 1797289309,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1766-1797288774-p1113857-afb58c25",
+  "lease_until": 1797325909,
+  "pid": 1113857,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797288774,
+  "state": "DONE",
+  "tag": "dmeer-1766",
+  "worktree": "/home/cmux/DMeer/.worktrees/1766-feed-observer"
+}
