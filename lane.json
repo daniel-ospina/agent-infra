@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1797288694,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1764-1797288694-p1106119-09976da4",
+  "lease_until": 1797325294,
+  "pid": 1106119,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797288694,
+  "state": "RUNNING",
+  "tag": "dmeer-1764",
+  "worktree": "/home/cmux/DMeer/.worktrees/1764-target-touch-ledger"
+}
