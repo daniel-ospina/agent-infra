@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-48-bounce-reconcile.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/48-resend-bounce-reconcile"
+    },
+    {
+      "kind": "sha",
+      "value": "43e63b52eb1a34bfb5f1c04652a31bf30731ad00"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite/.worktrees/issue-48-bounce-reconcile"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1085,
+  "ended_at": 1797289900,
+  "exit_code": 0,
+  "heartbeat_at": 1797289900,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-issue-48-bounce-reconcile-1797288815-p1836573-ba1571c6",
+  "lease_until": 1797326500,
+  "pid": 1836573,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797288815,
+  "state": "DONE",
+  "tag": "issue-48-bounce-reconcile",
+  "worktree": "/home/cmux/gtm-suite/.worktrees/issue-48-bounce-reconcile"
+}
