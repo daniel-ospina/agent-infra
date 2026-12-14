@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-16154-refused-queued-read.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16154-refused-queued-read"
+    },
+    {
+      "kind": "sha",
+      "value": "848a753ffb0b7668db301b8de20a1a490b0e311c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-16154-refused-queued-read"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5024,
+  "ended_at": 1797289797,
+  "exit_code": 0,
+  "heartbeat_at": 1797289797,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-issue-16154-refused-queued-read-1797284773-p340012-cb6fe6dc",
+  "lease_until": 1797326397,
+  "pid": 340012,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797284773,
+  "state": "DONE",
+  "tag": "issue-16154-refused-queued-read",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-16154-refused-queued-read"
+}
