@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/hosted-9-routing.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/9-hosted-routing"
+    },
+    {
+      "kind": "sha",
+      "value": "e03189c53c6b5adea01a7de20968fb8a16bebd4c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-hosted/.worktrees/hosted-9-routing"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3376,
+  "ended_at": 1797223371,
+  "exit_code": 0,
+  "heartbeat_at": 1797223371,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-hosted-9-routing-1797219995-p3725534-271d1fff",
+  "lease_until": 1797259971,
+  "pid": 3725534,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise-hosted",
+  "schema": 1,
+  "started_at": 1797219995,
+  "state": "DONE",
+  "tag": "hosted-9-routing",
+  "worktree": "/home/cmux/tortoise-hosted/.worktrees/hosted-9-routing"
+}
