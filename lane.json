@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-15911-init-home.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15911-isolate-init-home"
+    },
+    {
+      "kind": "sha",
+      "value": "ebe3a6990640ce7bc0babb849c148a9ec93a5df9"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-15911-init-home"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 716,
+  "ended_at": 1797254577,
+  "exit_code": 0,
+  "heartbeat_at": 1797254577,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-issue-15911-init-home-1797253861-p2758741-24df86a5",
+  "lease_until": 1797291177,
+  "pid": 2758741,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797253861,
+  "state": "DONE",
+  "tag": "issue-15911-init-home",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-15911-init-home"
+}
