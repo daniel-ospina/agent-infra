@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-53-content-drafter.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/53-opposite-network-content"
+    },
+    {
+      "kind": "sha",
+      "value": "7952be084d0b57c39c4c8fbcf67a1055e9b05388"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite/.worktrees/issue-53-content-drafter"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 552,
+  "ended_at": 1797289470,
+  "exit_code": 0,
+  "heartbeat_at": 1797289470,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-issue-53-content-drafter-1797288918-p1889548-df39ea5b",
+  "lease_until": 1797326070,
+  "pid": 1889548,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797288918,
+  "state": "DONE",
+  "tag": "issue-53-content-drafter",
+  "worktree": "/home/cmux/gtm-suite/.worktrees/issue-53-content-drafter"
+}
