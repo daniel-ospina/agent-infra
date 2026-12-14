@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1797288698,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1765-1797288698-p1106657-34c07c45",
+  "lease_until": 1797325298,
+  "pid": 1106657,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797288698,
+  "state": "RUNNING",
+  "tag": "dmeer-1765",
+  "worktree": "/home/cmux/DMeer/.worktrees/1765-audience-sync"
+}
