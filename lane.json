@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-14135-mcp-pre-handler.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14135-mcp-pre-handler"
+    },
+    {
+      "kind": "sha",
+      "value": "40ed39274e551bd6a004a08a3fe250b1392ec47e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-14135-mcp-pre-handler"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1848,
+  "ended_at": 1797255797,
+  "exit_code": 0,
+  "heartbeat_at": 1797255797,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-issue-14135-mcp-pre-handler-1797253949-p2788595-fcbc013b",
+  "lease_until": 1797292397,
+  "pid": 2788595,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797253949,
+  "state": "DONE",
+  "tag": "issue-14135-mcp-pre-handler",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-14135-mcp-pre-handler"
+}
