@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-16223-encoder-readiness.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16223-encoder-readiness"
+    },
+    {
+      "kind": "sha",
+      "value": "66d7adba8e01b4961263964419f9e7b4bebc37cd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-16223-encoder-readiness"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1317,
+  "ended_at": 1797257367,
+  "exit_code": 0,
+  "heartbeat_at": 1797257367,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-issue-16223-encoder-readiness-1797256050-p3724543-0dbe4bb7",
+  "lease_until": 1797293967,
+  "pid": 3724543,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797256050,
+  "state": "DONE",
+  "tag": "issue-16223-encoder-readiness",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-16223-encoder-readiness"
+}
