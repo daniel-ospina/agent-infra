@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-14280-capture-completion.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14280-capture-completion"
+    },
+    {
+      "kind": "sha",
+      "value": "e00c9ea658fd56452de00e7082f0f09381c58bfa"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-14280-capture-completion"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 13449,
+  "ended_at": 1797270021,
+  "exit_code": 0,
+  "heartbeat_at": 1797270021,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-issue-14280-capture-completion-1797256572-p3826607-c5a8e656",
+  "lease_until": 1797306621,
+  "pid": 3826607,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797256572,
+  "state": "DONE",
+  "tag": "issue-14280-capture-completion",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-14280-capture-completion"
+}
