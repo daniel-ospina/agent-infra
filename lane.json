@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16016-antigravity-oauth.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16016-antigravity-oauth"
+    },
+    {
+      "kind": "sha",
+      "value": "67f6ed656ce8381633609af85b0eb678a74071f6"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/16016-antigravity-oauth"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5154,
+  "ended_at": 1797211306,
+  "exit_code": 0,
+  "heartbeat_at": 1797211306,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-16016-antigravity-oauth-1797206152-p2632226-deb05f88",
+  "lease_until": 1797247906,
+  "pid": 2632226,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797206152,
+  "state": "DONE",
+  "tag": "16016-antigravity-oauth",
+  "worktree": "/home/cmux/tortoise/.worktrees/16016-antigravity-oauth"
+}
