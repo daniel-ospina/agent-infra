@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/ux-15900-dec13.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15900-organization-interest"
+    },
+    {
+      "kind": "sha",
+      "value": "0a66a5ba32658e0934f94ebade3994be19689115"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/ux-15900-dec13"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1673,
+  "ended_at": 1797208626,
+  "exit_code": 0,
+  "heartbeat_at": 1797208626,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-ux-15900-dec13-1797206953-p2955793-eb9d6bf9",
+  "lease_until": 1797245226,
+  "pid": 2955793,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797206953,
+  "state": "DONE",
+  "tag": "ux-15900-dec13",
+  "worktree": "/home/cmux/fx15583/.worktrees/ux-15900-dec13"
+}
