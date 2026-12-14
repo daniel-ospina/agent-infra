@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/rev-15986-dec13.log"
+    },
+    {
+      "kind": "branch",
+      "value": "scratch/15986-review-dec13"
+    },
+    {
+      "kind": "sha",
+      "value": "05ada6b94cf233fd82511dbbf1b37cffcdb63573"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/rev-15986-dec13"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1462,
+  "ended_at": 1797208169,
+  "exit_code": 0,
+  "heartbeat_at": 1797208169,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-rev-15986-dec13-1797206707-p2838981-957d6497",
+  "lease_until": 1797244769,
+  "pid": 2838981,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797206707,
+  "state": "DONE",
+  "tag": "rev-15986-dec13",
+  "worktree": "/home/cmux/fx15583/.worktrees/rev-15986-dec13"
+}
