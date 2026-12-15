@@ -205,6 +205,8 @@ run_agent() {
     echo "WORKER_GITDIR=\$(git rev-parse --git-dir 2>/dev/null)"
     echo "WORKER_REPO=\${REPO:-}"
     echo "WORKER_CLAIM_REPO=\${CLAIM_REPO:-}"
+    echo "WORKER_GIT_ENV_DIR=\${GIT_DIR:-}"
+    echo "WORKER_GIT_ENV_TRACE=\${GIT_TRACE:-}"
     echo "WORKER_PROMPT_EXISTS=\$([ -f "\$prompt" ] && echo 1 || echo 0)"
   } >> "\$log"
   BRIEF_GATE_SKIP_TELEMETRY=1 brief_gate_run "\$prompt" "\$(brief_gate_role)" "\${BRIEF_ROUND:-}" >> "\$log" 2>&1
@@ -253,7 +255,8 @@ saved_ref_reads_ok() { # <expected_count> <expected_physical_repo>
   bad="$(awk -F'\t' -v want="$want_repo" '$1=="GIT_LS_READ" && $2 != want { print $2; exit }' "$R/git.log" 2>/dev/null)"
   [ -z "$bad" ]
 }
-for _case in unset matching repo-peer claim-peer both-peer; do
+PEER_GD="$R/peer-seed/.git/worktrees/peer-wt"
+for _case in unset matching repo-peer claim-peer both-peer gitdir-peer; do
   : > "$R/git.log"; : > "$R/pi.log"; rm -f "$R/pi.log"; del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; del_wip "$PEER_ORIGIN" issue-4152-peer
   mk_keyed_brief "$R/brief.md"
   case "$_case" in
@@ -262,6 +265,7 @@ for _case in unset matching repo-peer claim-peer both-peer; do
     repo-peer)  sel=(REPO="$PEER_WT") ;;
     claim-peer) sel=(CLAIM_REPO="$PEER_WT") ;;
     both-peer)  sel=(REPO="$PEER_WT" CLAIM_REPO="$PEER_WT") ;;
+    gitdir-peer) sel=(GIT_DIR="$PEER_GD" GIT_TRACE="$R/git-trace.log") ;;
   esac
   WORKER_RUN "r1-$_case" "$TARGET_WT" "$R/brief.md" "$R/caller" ${sel[@]+"${sel[@]}"}
   logf="$R/o/bg/r1-$_case.log"
@@ -270,6 +274,7 @@ for _case in unset matching repo-peer claim-peer both-peer; do
      && grep -qE '^WORKER_GITDIR=.*/target-seed/\.git/worktrees/target-wt$' "$logf" 2>/dev/null \
      && grep -qF "WORKER_REPO=$TARGET_WT" "$logf" 2>/dev/null \
      && grep -qF "WORKER_CLAIM_REPO=$TARGET_WT" "$logf" 2>/dev/null \
+     && grep -qxF "WORKER_GIT_ENV_DIR=" "$logf" 2>/dev/null \
      && grep -qF 'MODEL_TURN=1' "$logf" 2>/dev/null \
      && saved_ref_reads_ok 2 "$TARGET_WT"; then
     ok "R1a/$_case: both reads and the worker measured the target checkout (rc=0, exactly 2 target ls-remote reads)"
@@ -277,10 +282,16 @@ for _case in unset matching repo-peer claim-peer both-peer; do
     bad "R1a/$_case: expected target-only measurements (rc=$_RC, ls reads=[$(ls_reads_summary)] log=$(tr '\n' ' ' < "$logf" 2>/dev/null | cut -c1-220))"
   fi
 done
+if grep -qxF "WORKER_GIT_ENV_TRACE=$R/git-trace.log" "$R/o/bg/r1-gitdir-peer.log" 2>/dev/null \
+   && [ -s "$R/git-trace.log" ]; then
+  ok "R1a/gitdir-peer: the peer's exported Git directory is cleared for the worker while unrelated tracing survives"
+else
+  bad "R1a/gitdir-peer: tracing was not preserved or the Git directory was not cleared: $(grep -E 'WORKER_GIT_ENV_' "$R/o/bg/r1-gitdir-peer.log" 2>/dev/null | tr '\n' ' ')"
+fi
 # Peer-only saved ref: selecting the peer must not change the target verdict.
 del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; add_wip "$PEER_ORIGIN" issue-4152-peer
 : > "$R/git.log"; mk_keyed_brief "$R/brief.md"
-WORKER_RUN r1-peer-only "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT"
+WORKER_RUN r1-peer-only "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT" GIT_DIR="$PEER_GD"
 if [ "$_RC" = 0 ] && saved_ref_reads_ok 2 "$TARGET_WT" && grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-peer-only.log" 2>/dev/null; then
   ok "R1b a ref held ONLY by the peer origin does not refuse the target brief (both reads target, worker ran)"
 else
@@ -289,7 +300,7 @@ fi
 # Target-only saved ref: the keyed absence claim must now be refused (80) with no worker started.
 del_wip "$PEER_ORIGIN" issue-4152-peer; add_wip "$TARGET_ORIGIN" issue-4152-target
 : > "$R/git.log"; : > "$R/pi.log"; mk_keyed_brief "$R/brief.md"
-WORKER_RUN r1-target-only "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT"
+WORKER_RUN r1-target-only "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT" GIT_DIR="$PEER_GD"
 if [ "$_RC" = 80 ] && [ ! -s "$R/o/bg/r1-target-only.log" ] \
    && saved_ref_reads_ok 1 "$TARGET_WT" && grep -qF 'CONTRADICTS' "$R/r1-target-only.out" 2>/dev/null; then
   ok "R1c a target-only saved ref refuses the incorrect absence claim with 80 before any worker (one target read)"
@@ -359,6 +370,46 @@ if [ "$_RC" = 80 ] && [ "$NO_PW_CHECK_RC" = 80 ] \
   ok "R1e the missing-list refusal matches --check from the caller's directory using the relative spelling, with no worker"
 else
   bad "R1e missing-list refusal or diagnostic agreement regressed (rc=$_RC check_rc=$NO_PW_CHECK_RC ls reads=[$(ls_reads_summary)] out=$(head -c 300 "$R/r1-nopw.out") diff=$(diff -u "$R/r1e-check.body" "$R/r1e-disp.body" 2>&1 | head -c 300))"
+fi
+# Paths resolved physically from the caller: an alias followed by `..` must select the same file an
+# open() would, not a same-named sibling in the logical parent. The dispatcher used to cd logically,
+# so it altered the decoy brief and handed the worker a different prompt than it checked.
+PC="$R/pathcase"; mkdir -p "$PC/real/sub" "$PC/caller" "$PC/wt"
+git -C "$R/target-seed" worktree add -q -b fix/pathcase "$PC/real/wt" main
+PC_WT="$(cd -P "$PC/real/wt" && pwd -P)"
+git -C "$PC/wt" init -q 2>/dev/null
+git -C "$PC/wt" -c user.email=t@t -c user.name=t commit -q --allow-empty -m decoy 2>/dev/null
+ln -s "$PC/real/sub" "$PC/alias"
+del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; del_wip "$PEER_ORIGIN" issue-4152-peer
+mk_keyed_brief "$PC/real/brief.md"
+cp "$PC/real/brief.md" "$PC/brief.md"; printf 'DECOY-SIBLING\n' >> "$PC/brief.md"
+cp "$PC/brief.md" "$PC/decoy.orig"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r2-paths "alias/../wt" "alias/../brief.md" "$PC"
+logp="$R/o/bg/r2-paths.log"
+if [ "$_RC" = 0 ] \
+   && grep -qF "WORKER_PWD=$PC_WT" "$logp" 2>/dev/null \
+   && grep -qF "WORKER_TOP=$PC_WT" "$logp" 2>/dev/null \
+   && grep -qF 'MODEL_TURN=1' "$logp" 2>/dev/null \
+   && grep -qF '## COMMIT AS YOU GO' "$PC/real/brief.md" 2>/dev/null \
+   && cmp -s "$PC/brief.md" "$PC/decoy.orig" 2>/dev/null \
+   && ! grep -qF '## COMMIT AS YOU GO' "$PC/brief.md" 2>/dev/null; then
+  ok "R2b an alias followed by .. selects the physical worktree and prompt; the checked brief is the one altered and the decoy sibling is untouched"
+else
+  bad "R2b alias/.. paths resolved wrongly (rc=$_RC log=$(tr '\n' ' ' < "$logp" 2>/dev/null | cut -c1-220) real_has_section=$(grep -cF '## COMMIT AS YOU GO' "$PC/real/brief.md" 2>/dev/null) decoy_has_section=$(grep -cF '## COMMIT AS YOU GO' "$PC/brief.md" 2>/dev/null))"
+fi
+# With the decoy sibling absent, the physical prompt must still be found (the old logical lookup said no prompt file).
+rm -f "$PC/brief.md"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r2-paths-absent "alias/../wt" "alias/../brief.md" "$PC"
+logp2="$R/o/bg/r2-paths-absent.log"
+if [ "$_RC" = 0 ] \
+   && grep -qF "WORKER_PWD=$PC_WT" "$logp2" 2>/dev/null \
+   && grep -qF 'MODEL_TURN=1' "$logp2" 2>/dev/null \
+   && [ ! -e "$PC/brief.md" ]; then
+  ok "R2c when the logical sibling is absent the physical prompt and worktree are still found and launched"
+else
+  bad "R2c absent logical sibling broke launch of the physical prompt (rc=$_RC out=$(head -c 220 "$R/r2-paths-absent.out"))"
 fi
 
 echo

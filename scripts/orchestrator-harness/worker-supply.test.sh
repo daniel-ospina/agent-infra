@@ -1358,6 +1358,181 @@ else
   bad "R3e remote-outage policy or target selection changed (rc=$_r3orc spawns=$(spawns_for prd-4152o) spawn_wt='$(spawn_worktree_for prd-4152o)' ls_phys='$_r3_ls_phys' out=$(head -4 "$TMP/r3o.out" | tr '\n' ' '))"
 fi
 
+# ── (r4) BRANCH SYMBOLIC NAME, HOLDER IDENTITY, GIT_ENV AND NEW-ORDER CONTINUITY ─────────────
+echo "-- (r4) actual local branch names, physical holder identity, Git environment and recorded continuity"
+
+# R4: a branch whose name collides with a tag must still be read as its actual local branch name.
+for _symcase in tagprefix literalheads; do
+  reset
+  wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+  wr_add_ref "$WR_PEER" issue-4152-peer
+  if [ "$_symcase" = tagprefix ]; then _sbr="topic"; _stag="topic"; else _sbr="heads/topic"; _stag="heads/topic"; fi
+  mkwt_origin "$TMP/wt/prd-4152sym-$_symcase" "$_sbr" "$WR_TARGET"
+  git -C "$TMP/wt/prd-4152sym-$_symcase" tag "$_stag" 2>/dev/null || true
+  mkbrief_keyed "$TMP/briefs/prd-4152sym-$_symcase.txt"
+  mkorder "prd-4152sym-$_symcase" "$TMP/wt/prd-4152sym-$_symcase" "$_sbr" "$TMP/briefs/prd-4152sym-$_symcase.txt" 2400 "2026-10-27 01:00:00"
+  : > "$WR_GITLOG"
+  env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+    REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+    bash "$SUPPLY" refill >"$TMP/r4-$_symcase.out" 2>&1; _r4rc=$?
+  if [ "$(spawns_for "prd-4152sym-$_symcase")" = 1 ] && [ "$_r4rc" = 0 ] \
+     && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152sym-$_symcase" \
+     && grep -qF "prd-4152sym-$_symcase" "$SPAWNS" 2>/dev/null; then
+    ok "R4/$_symcase branch '$_sbr' with tag '$_stag' is read as its actual local branch and re-offered once"
+  else
+    bad "R4/$_symcase branch identity mishandled (rc=$_r4rc spawns=$(spawns_for "prd-4152sym-$_symcase") ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r4-$_symcase.out" | tr '\n' ' '))"
+  fi
+done
+
+# R5: worktree_holder compares equivalent physical directories, not only the legacy spelling.
+reset
+mkwt "$TMP/wt/prd-4152h" fix/4152
+mkbrief "$TMP/briefs/prd-4152h-old.txt"; mkbrief "$TMP/briefs/prd-4152h-new.txt"
+rm -f "$TMP/link-4152h"; ln -s "$TMP/wt" "$TMP/link-4152h"
+mkorder prd-4152h-old "$TMP/link-4152h/prd-4152h" fix/4152 "$TMP/briefs/prd-4152h-old.txt" 2400 "2026-10-27 01:00:00"
+live_worker prd-4152h-old
+mkorder prd-4152h-new "$TMP/wt/prd-4152h" fix/4152 "$TMP/briefs/prd-4152h-new.txt" 2400 "2026-10-27 01:00:00"
+O="$O" SPAWNS="$SPAWNS" MAX_FIX=3 MAX_REVIEW=4 sup refill >"$TMP/r5.out" 2>&1; _r5rc=$?
+if [ "$(spawns_for prd-4152h-new)" = 0 ] && [ "$_r5rc" = 0 ] \
+   && grep -qF 'another order holds its worktree' "$TMP/r5.out" 2>/dev/null \
+   && grep -qF '(prd-4152h-old)' "$TMP/r5.out" 2>/dev/null; then
+  ok "R5 equivalent physical spellings identify the same worktree, so a live holder blocks a second worker"
+else
+  bad "R5 physical holder identity missed (rc=$_r5rc spawns=$(spawns_for prd-4152h-new) out=$(head -3 "$TMP/r5.out" | tr '\n' ' '))"
+fi
+
+# R6: an inherited GIT_DIR from the controller must not change either saved-ref read or the offer.
+for _gcase in peer-only target-only; do
+  reset
+  wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+  if [ "$_gcase" = peer-only ]; then wr_add_ref "$WR_PEER" issue-4152-peer; else wr_add_ref "$WR_TARGET" issue-4152-target; fi
+  mkwt_origin "$TMP/wt/prd-4152g-$_gcase" fix/4152 "$WR_TARGET"
+  mkbrief_keyed "$TMP/briefs/prd-4152g-$_gcase.txt"
+  mkorder "prd-4152g-$_gcase" "$TMP/wt/prd-4152g-$_gcase" fix/4152 "$TMP/briefs/prd-4152g-$_gcase.txt" 2400 "2026-10-27 01:00:00"
+  : > "$WR_GITLOG"; rm -f "$TMP/gsupply.trace"
+  env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+    GIT_DIR="$WR_PEER_WT/.git" GIT_TRACE="$TMP/gsupply.trace" \
+    REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+    bash "$SUPPLY" refill >"$TMP/r6-$_gcase.out" 2>&1; _r6rc=$?
+  if [ "$_gcase" = peer-only ]; then
+    _g_ok=0
+    [ "$(spawns_for "prd-4152g-$_gcase")" = 1 ] && [ "$_r6rc" = 0 ] && _g_ok=1
+  else
+    _g_ok=0
+    [ "$(spawns_for "prd-4152g-$_gcase")" = 0 ] && [ "$_r6rc" = 6 ] && [ "$(record_field stale_briefs)" = 1 ] && _g_ok=1
+  fi
+  if [ "$_g_ok" = 1 ] && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152g-$_gcase" \
+     && [ -s "$TMP/gsupply.trace" ]; then
+    ok "R6/$_gcase inherited GIT_DIR does not redirect the brief check; tracing is preserved"
+  else
+    bad "R6/$_gcase inherited GIT_DIR redirected the check (rc=$_r6rc spawns=$(spawns_for "prd-4152g-$_gcase") ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' trace=$([ -s "$TMP/gsupply.trace" ] && echo yes || echo no) out=$(head -3 "$TMP/r6-$_gcase.out" | tr '\n' ' '))"
+  fi
+done
+
+# Real launcher fixture: the SHIPPED dispatcher writes a real accepted-order record with no agent.
+mk_real_order() { # <name> <wt> <brief> -> record at $RO_REAL/bg/<name>.started
+  local _n="$1" _w="$2" _b="$3"
+  RO_REAL="$TMP/realO-$_n"; rm -rf "$RO_REAL"; mkdir -p "$RO_REAL/bg" "$RO_REAL/state"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$RO_REAL/brief-gate.sh"
+  printf '#!/usr/bin/env bash\ncase "$1" in --section) echo "RESEARCH FIRST: stub" ;; esac\nexit 0\n' > "$RO_REAL/reviewer-preflight.sh"
+  printf 'apply_gate_policy() { GP_MODE=bypassed; }\n' > "$RO_REAL/gate-policy.sh"
+  cat > "$RO_REAL/spawn-gate.sh" <<EOS
+#!/usr/bin/env bash
+brief_gate_lib() { printf '%s/brief-gate.sh' "$RO_REAL"; }
+brief_gate_run() { return 0; }
+brief_gate_role() { printf worker; }
+run_agent() { echo "[stub] ran" >> "\$2"; return 0; }
+EOS
+  O="$RO_REAL" NB_START_SETTLE=1 bash "$HERE/nonblocking-dispatch.sh" "$_n" "$_w" "$_b" 30 prfix >/dev/null 2>&1 || true
+  printf '%s\n' "$RO_REAL/bg/$_n.started"
+}
+
+# R7: a newly recorded detached order carries explicit detached state and local identity, and a
+# branch switch at the same path is refused before any saved-ref lookup.
+reset
+wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+wr_add_ref "$WR_PEER" issue-4152-peer
+mkwt_origin "$TMP/wt/prd-4152dr" fix/4152 "$WR_TARGET"
+git -C "$TMP/wt/prd-4152dr" checkout -q --detach HEAD
+mkbrief_keyed "$TMP/briefs/prd-4152dr.txt"
+_rdr="$(mk_real_order prd-4152dr "$TMP/wt/prd-4152dr" "$TMP/briefs/prd-4152dr.txt")"
+_r7fields=1
+[ "$(awk -F= '$1=="branch"{print $2}' "$_rdr")" = "HEAD" ] || _r7fields=0
+[ -n "$(awk -F= '$1=="gitdir"{print $2}' "$_rdr")" ] || _r7fields=0
+[ -n "$(awk -F= '$1=="head"{print $2}' "$_rdr")" ] || _r7fields=0
+[ -n "$(awk -F= '$1=="origin_hash"{print $2}' "$_rdr")" ] || _r7fields=0
+! grep -qF "$WR_TARGET" "$_rdr" 2>/dev/null || _r7fields=0
+if [ "$_r7fields" = 1 ]; then
+  ok "R7a a newly recorded detached order carries explicit detached state and local checkout identity"
+else
+  bad "R7a new detached order record lacks identity fields: $(tr '\n' ' ' < "$_rdr" 2>/dev/null)"
+fi
+cp "$_rdr" "$BG/prd-4152dr.started"
+git -C "$TMP/wt/prd-4152dr" checkout -q -b switched-branch
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r7d.out" 2>&1; _r7drc=$?
+if [ "$(spawns_for prd-4152dr)" = 0 ] && [ "$_r7drc" = 6 ] \
+   && [ "$(record_field retired)" = 0 ] \
+   && saved_ref_reads_ok "$WR_GITLOG" 0 "$TMP/wt/prd-4152dr" \
+   && diagnosed_branch_mismatch "$TMP/r7d.out" 'switched-branch' 'HEAD'; then
+  ok "R7b a formerly detached order is not re-offered after the checkout switches to a named branch (no read, no retirement)"
+else
+  bad "R7b detached order branch change mishandled (rc=$_r7drc spawns=$(spawns_for prd-4152dr) retired='$(record_field retired)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r7d.out" | tr '\n' ' '))"
+fi
+
+# R8: a same-branch peer replacing the checkout at the original path must not trigger retirement.
+reset
+wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+wr_add_ref "$WR_PEER" issue-4152-peer
+mkwt_origin "$TMP/wt/prd-4152rep" fix/4152 "$WR_TARGET"
+git -C "$TMP/wt/prd-4152rep" -c user.email=t@t -c user.name=t commit -q --allow-empty -m target-initial
+mkbrief_keyed "$TMP/briefs/prd-4152rep.txt"
+_rrep="$(mk_real_order prd-4152rep "$TMP/wt/prd-4152rep" "$TMP/briefs/prd-4152rep.txt")"
+cp "$_rrep" "$BG/prd-4152rep.started"
+touch -t 202601010000 "$BG/prd-4152rep.started"
+_rrep_head="$(awk -F= '$1=="head"{print $2}' "$_rrep")"
+git -C "$TMP/wt/prd-4152rep" push -q origin fix/4152
+rm -rf "$TMP/wt/prd-4152rep"
+mkwt_origin "$TMP/wt/prd-4152rep" fix/4152 "$WR_PEER"
+# Same branch, same path and the SAME commit as the record — only the repository identity differs.
+git -C "$TMP/wt/prd-4152rep" fetch -q "$WR_TARGET" fix/4152
+git -C "$TMP/wt/prd-4152rep" reset -q --hard "$_rrep_head"
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r8.out" 2>&1; _r8rc=$?
+if [ "$(spawns_for prd-4152rep)" = 0 ] && [ "$_r8rc" = 6 ] \
+   && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+   && saved_ref_reads_ok "$WR_GITLOG" 0 "$TMP/wt/prd-4152rep" \
+   && ! grep -qE 'REGENERATION REQUIRED|RETIRED' "$TMP/r8.out" 2>/dev/null \
+   && grep -qiE 'identity|checkout|gitdir|diverged|HEAD' "$TMP/r8.out" 2>/dev/null; then
+  ok "R8 a same-branch peer replacing the checkout at the original path is refused by identity before any read and is never retired"
+else
+  bad "R8 replacement checkout identity mishandled (rc=$_r8rc spawns=$(spawns_for prd-4152rep) retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8.out" | tr '\n' ' '))"
+fi
+
+# R9: ordinary branch progress (new commits on the intended branch) is preserved.
+reset
+wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+wr_add_ref "$WR_PEER" issue-4152-peer
+mkwt_origin "$TMP/wt/prd-4152pg" fix/4152 "$WR_TARGET"
+mkbrief_keyed "$TMP/briefs/prd-4152pg.txt"
+_rpg="$(mk_real_order prd-4152pg "$TMP/wt/prd-4152pg" "$TMP/briefs/prd-4152pg.txt")"
+cp "$_rpg" "$BG/prd-4152pg.started"
+git -C "$TMP/wt/prd-4152pg" -c user.email=t@t -c user.name=t commit -q --allow-empty -m progress
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r9.out" 2>&1; _r9rc=$?
+if [ "$(spawns_for prd-4152pg)" = 1 ] && [ "$_r9rc" = 0 ] \
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152pg"; then
+  ok "R9 ordinary progress on the intended branch (recorded HEAD is an ancestor) still re-offers"
+else
+  bad "R9 ordinary branch progress blocked (rc=$_r9rc spawns=$(spawns_for prd-4152pg) ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r9.out" | tr '\n' ' '))"
+fi
+
 # ── (m) THE HEARTBEAT: A STOPPED SUPERVISOR IS STALE, NOT QUIET (agent-infra#4007) ──────────────
 # ⛔ THE MEASURED SHAPE: a supervisor alive 16 days whose log had stopped two days earlier. Every
 # derived number read "quiet" and NOTHING reported the absence, so the silence was indistinguishable

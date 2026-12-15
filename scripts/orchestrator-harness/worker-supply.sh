@@ -473,7 +473,7 @@ worktree_holder() { # <own-name> <worktree>
     gname="$(field "$f" name)"; [ -n "$gname" ] || gname="$(basename "$f" .started)"
     [ "$gname" = "$own" ] && continue
     gwt="$(field "$f" worktree)"; [ -n "$gwt" ] || continue
-    [ "${gwt%/}" = "${wt%/}" ] || continue
+    _same_directory "$gwt" "$wt" || continue
     ask_status "$gname" "$f"
     case "$STATUS_KIND" in
       LIVE)    printf 'live:%s\n' "$gname"; return 0 ;;
@@ -611,23 +611,58 @@ brief_gate_missing() { # <gate output>
 # HEAD naming a missing object passes `rev-parse --verify HEAD`) are preconditions. A detached HEAD
 # whose commit resolves (symbolic-ref rc 1) is legitimate; an unavailable remote stays the gate's
 # separate UNVERIFIED warning, never this local-identity refusal.
-_wt_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git "$@"; }
-wt_local_identity() {
+_clear_git_repo_env() {
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE \
+        GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_NO_REPLACE_OBJECTS GIT_PREFIX
+}
+_wt_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+      -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_REPLACE_REF_BASE \
+      -u GIT_SHALLOW_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_PREFIX git "$@"
+}
+_wt_local_identity_use() { # <worktree> -> _WTL_STATE/_WTL_ROOT/_WTL_GITDIR/_WTL_HEAD/_WTL_BRANCH
+  _WTL_STATE=""; _WTL_ROOT=""; _WTL_GITDIR=""; _WTL_HEAD=""; _WTL_BRANCH=""
   local wt="$1" root top gd head sym rc
-  [ -d "$wt" ] || { printf 'unreadable:path-missing'; return 0; }
-  root="$(cd "$wt" 2>/dev/null && pwd -P)" || { printf 'unreadable:path'; return 0; }
-  top="$(_wt_git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" || { printf 'unreadable:not-a-worktree-root'; return 0; }
-  top="$(cd "$top" 2>/dev/null && pwd -P)" || { printf 'unreadable:root'; return 0; }
-  [ "$top" = "$root" ] || { printf 'unreadable:not-a-worktree-root'; return 0; }
-  gd="$(_wt_git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" || { printf 'unreadable:git-dir'; return 0; }
-  [ -n "$gd" ] && [ -d "$gd" ] || { printf 'unreadable:git-dir'; return 0; }
-  head="$(_wt_git -C "$wt" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" || { printf 'unreadable:HEAD'; return 0; }
-  [ -n "$head" ] || { printf 'unreadable:HEAD'; return 0; }
-  sym="$(_wt_git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)"; rc=$?
-  if [ "$rc" -eq 0 ] && [ -n "$sym" ]; then printf 'named:%s' "$sym"; return 0; fi
-  if [ "$rc" -eq 1 ]; then printf 'detached'; return 0; fi
-  printf 'unreadable:symbolic-ref'
+  [ -d "$wt" ] || { _WTL_STATE="unreadable:path-missing"; return 0; }
+  root="$(CDPATH= cd -P -- "$wt" 2>/dev/null && pwd -P)" || { _WTL_STATE="unreadable:path"; return 0; }
+  top="$(_wt_git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" || { _WTL_STATE="unreadable:not-a-worktree-root"; return 0; }
+  top="$(CDPATH= cd -P -- "$top" 2>/dev/null && pwd -P)" || { _WTL_STATE="unreadable:root"; return 0; }
+  [ "$top" = "$root" ] || { _WTL_STATE="unreadable:not-a-worktree-root"; return 0; }
+  gd="$(_wt_git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" || { _WTL_STATE="unreadable:git-dir"; return 0; }
+  [ -n "$gd" ] && [ -d "$gd" ] || { _WTL_STATE="unreadable:git-dir"; return 0; }
+  gd="$(CDPATH= cd -P -- "$gd" 2>/dev/null && pwd -P)" || { _WTL_STATE="unreadable:git-dir"; return 0; }
+  head="$(_wt_git -C "$wt" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" || { _WTL_STATE="unreadable:HEAD"; return 0; }
+  [ -n "$head" ] || { _WTL_STATE="unreadable:HEAD"; return 0; }
+  sym="$(_wt_git -C "$wt" symbolic-ref -q HEAD 2>/dev/null)"; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    case "$sym" in refs/heads/*) _WTL_BRANCH="${sym#refs/heads/}" ;; *) _WTL_BRANCH="" ;; esac
+    if [ -n "$_WTL_BRANCH" ]; then
+      _WTL_STATE="named:$_WTL_BRANCH"; _WTL_ROOT="$root"; _WTL_GITDIR="$gd"; _WTL_HEAD="$head"
+      return 0
+    fi
+    _WTL_STATE="unreadable:symbolic-ref"
+    return 0
+  fi
+  if [ "$rc" -eq 1 ]; then
+    _WTL_STATE="detached"; _WTL_ROOT="$root"; _WTL_GITDIR="$gd"; _WTL_HEAD="$head"
+    return 0
+  fi
+  _WTL_STATE="unreadable:symbolic-ref"
   return 0
+}
+wt_local_identity() {
+  _wt_local_identity_use "$1"
+  printf '%s' "$_WTL_STATE"
+}
+_same_directory() { # <a> <b> — legacy spelling or equivalent physical directory identity
+  local a="$1" b="$2" pa pb
+  [ "${a%/}" = "${b%/}" ] && return 0
+  [ -d "$a" ] && [ -d "$b" ] || return 1
+  pa="$(CDPATH= cd -P -- "$a" 2>/dev/null && pwd -P)" || return 1
+  pb="$(CDPATH= cd -P -- "$b" 2>/dev/null && pwd -P)" || return 1
+  [ -n "$pa" ] && [ "$pa" = "$pb" ]
 }
 
 # 0 = ADMITTED · 80 = REFUSED (never re-offer unchanged) · anything else = NO VERDICT.
@@ -694,7 +729,8 @@ pass() {
   local complete=0 retired=0 retired_new=0 ret_note="" age=0 m_age=""
   local n_offered=0 n_dead_total=0 refused=0 budget_full=0 exhausted=0 no_record=0 stale_brief=0
   local f name wt prompt kind stamp wt_branch rec_branch wt_state capr sig hold bgrc stale_note prev_stale
-  local wt_now prompt_now ret_reason
+  local wt_now prompt_now ret_reason rec_gitdir rec_head rec_origin rec_origin_now rec_gd_phys
+  _clear_git_repo_env
 
   mkdir -p "$STATE_DIR" 2>/dev/null || { log_line "REFUSING: state dir $STATE_DIR is not writable"; return 2; }
   # see PASS_BEAT: stamped BEFORE the walks, so a long pass is visibly working rather than silent
@@ -798,7 +834,11 @@ pass() {
       no_record=$(( no_record + 1 )); log_line "$name: not re-offered — the brief recorded for the order is gone (${prompt:-<unrecorded>})"; continue
     fi
     rec_branch="$(field "$f" branch)"
-    wt_state="$(wt_local_identity "$wt")"
+    rec_gitdir="$(field "$f" gitdir)"
+    rec_head="$(field "$f" head)"
+    rec_origin="$(field "$f" origin_hash)"
+    _wt_local_identity_use "$wt"
+    wt_state="$_WTL_STATE"
     case "$wt_state" in
       unreadable:*)
         no_record=$(( no_record + 1 ))
@@ -818,6 +858,37 @@ pass() {
           continue
         fi ;;
     esac
+    # ⛔ A NEW ORDER IS BOUND TO THE LOCAL CHECKOUT IT WAS ACCEPTED ON (#4152). A same-branch peer
+    # replacing the directory at the same path (or a different history) must be refused before any
+    # remote read and must never be retired as if the order's brief were refused.
+    if [ -n "$rec_gitdir" ]; then
+      rec_gd_phys="$(CDPATH= cd -P -- "$rec_gitdir" 2>/dev/null && pwd -P)" || rec_gd_phys="$rec_gitdir"
+      if [ "$rec_gd_phys" != "$_WTL_GITDIR" ]; then
+        no_record=$(( no_record + 1 ))
+        log_line "$name: not re-offered — checkout identity at $wt differs from the recorded order (recorded gitdir '$rec_gitdir', current '$_WTL_GITDIR'); the brief was NOT graded and the order was NOT retired"
+        continue
+      fi
+    fi
+    if [ -n "$rec_head" ]; then
+      if [ "$rec_head" != "$_WTL_HEAD" ] \
+         && ! _wt_git -C "$wt" merge-base --is-ancestor "$rec_head" "$_WTL_HEAD" >/dev/null 2>&1; then
+        no_record=$(( no_record + 1 ))
+        log_line "$name: not re-offered — checkout identity at $wt diverged from the recorded order (recorded HEAD '$rec_head' is not an ancestor of current '$_WTL_HEAD'); the brief was NOT graded and the order was NOT retired"
+        continue
+      fi
+    fi
+    if [ -n "$rec_origin" ]; then
+      _wt_origin_url="$(_wt_git -C "$wt" config --get remote.origin.url 2>/dev/null || true)"
+      rec_origin_now=""
+      if [ -n "$_wt_origin_url" ]; then
+        rec_origin_now="$(python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())' "$_wt_origin_url" 2>/dev/null || true)"
+      fi
+      if [ "$rec_origin_now" != "$rec_origin" ]; then
+        no_record=$(( no_record + 1 ))
+        log_line "$name: not re-offered — checkout identity at $wt belongs to a different repository than the recorded order (repository identity changed); the brief was NOT graded and the order was NOT retired"
+        continue
+      fi
+    fi
     # ⛔ ANOTHER ORDER MAY HOLD THIS WORKTREE UNDER A DIFFERENT NAME (see worktree_holder). Refuse,
     # and move the pool census with it: a worktree with a live worker on it IS a held slot, and an
     # unanswerable read is UNKNOWN — never a licence to spawn blind.
@@ -846,6 +917,7 @@ pass() {
     # above `brief_verdict`. It runs AFTER the cheap skips (an exhausted, held or already-offered order
     # never costs a subprocess) and BEFORE the dry-run branch, so a rehearsal tells the truth about the
     # same orders a real pass would refuse.
+    _clear_git_repo_env
     brief_verdict "$prompt" "$wt"; bgrc=$?
     if [ "$bgrc" = 80 ]; then
       # ⛔ A REFUSED BRIEF OLDER THAN THE TTL IS A FOSSIL, AND IT IS RETIRED RATHER THAN REPORTED FOR EVER
@@ -894,6 +966,7 @@ pass() {
       continue
     fi
     local out rc
+    _clear_git_repo_env
     out="$(bounded "$SPAWN_CALL_TIMEOUT" bash "$DISPATCH" "$name" "$wt" "$prompt" "$capr" "$kind" 2>&1)"; rc=$?
     if [ "$rc" -ne 0 ]; then
       refused=$(( refused + 1 ))

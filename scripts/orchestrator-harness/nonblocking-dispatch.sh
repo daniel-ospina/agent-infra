@@ -28,6 +28,13 @@
 # Routing through the helper is the whole point of the port; do not "simplify" it back to a direct
 # spawn, or the census goes red and a background worker starts landing on a saturated box.
 set -u
+# Clear only repository-selection Git variables: the selected checkout must decide every Git call,
+# while unrelated transport/tracing settings stay inherited.
+_clear_git_repo_env() {
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE \
+        GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_NO_REPLACE_OBJECTS GIT_PREFIX
+}
 NAME="${1:-}"
 if [ "$NAME" = "--status" ]; then
   NAME="${2:-}"
@@ -126,6 +133,7 @@ else
   . "$HARNESS/spawn-gate.sh" 2>/dev/null \
     || { echo "nonblocking-dispatch.sh: spawn-gate.sh not found (looked in $_NB_WORK and ${HARNESS:-<unresolved>}) — refusing to start an ungated worker" >&2; exit 78; }
 fi
+_clear_git_repo_env
 command -v run_agent >/dev/null 2>&1 \
   || { echo "nonblocking-dispatch.sh: spawn-gate.sh is stale (no run_agent) — refusing to start an ungated worker" >&2; exit 78; }
 # #4368: propagate harness checkout to lane_registry.py (never $WT/$PWD).
@@ -152,8 +160,8 @@ case "$T" in ''|*[!0-9]*) echo "nonblocking-dispatch.sh: backstop '$T' is not a 
 # different files, or none. Resolving both here keeps the physical paths for execution, while the
 # foreground check below still sees the caller's spelling so its diagnostic matches
 # `--check <brief> worker 0 <wt>` run in that same directory.
-WT_REAL="$(cd "$WT" 2>/dev/null && pwd -P)" || { echo "nonblocking-dispatch.sh: no worktree $WT" >&2; exit 2; }
-PROMPT_DIR="$(cd "$(dirname "$PROMPT")" 2>/dev/null && pwd -P)" || { echo "nonblocking-dispatch.sh: no prompt directory for $PROMPT" >&2; exit 2; }
+WT_REAL="$(CDPATH= cd -P -- "$WT" 2>/dev/null && pwd -P)" || { echo "nonblocking-dispatch.sh: no worktree $WT" >&2; exit 2; }
+PROMPT_DIR="$(CDPATH= cd -P -- "$(dirname "$PROMPT")" 2>/dev/null && pwd -P)" || { echo "nonblocking-dispatch.sh: no prompt directory for $PROMPT" >&2; exit 2; }
 PROMPT_REAL="$PROMPT_DIR/$(basename "$PROMPT")"
 [ -f "$PROMPT_REAL" ] || { echo "nonblocking-dispatch.sh: no prompt file $PROMPT" >&2; exit 2; }
 
@@ -241,6 +249,7 @@ rm -f "$CAPF" "$ENDF"
 # IS MEASURED (agent-infra#2319) — this used to bypass review + VGATE unconditionally; see lane.sh.
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SELF/gate-policy.sh" 2>/dev/null || { echo "nonblocking-dispatch.sh: FATAL: $SELF/gate-policy.sh missing — refusing to start a worker that cannot say whether its gates are on" >&2; exit 78; }
+_clear_git_repo_env
 apply_gate_policy nonblocking-dispatch
 # ── COMMIT AS YOU GO on an AUTHORED brief (#2981) — APPENDED, never refused ──────────────────────────
 # This is the one dispatch path whose brief the CALLER wrote (`pr-doctor.py`, or a human), and it is
@@ -359,15 +368,33 @@ KIND="$WK"; TAG="$NAME"; export KIND TAG
 
 rm -f "$RC"
 : > "$LOG"
-printf 'name=%s\nworktree=%s\nbranch=%s\nkind=%s\nprompt=%s\nstarted=%s\ncap=%ss\n' \
-  "$NAME" "$WT" "$(git -C "$WT" branch --show-current 2>/dev/null)" "$WK" "$PROMPT" \
-  "$(date '+%Y-%m-%d %H:%M:%S')" "$T" > "$STAMP"
+_nb_state=""
+_nb_sym="$(git -C "$WT" symbolic-ref -q HEAD 2>/dev/null)"; _nb_rc=$?
+if [ "$_nb_rc" -eq 0 ]; then
+  case "$_nb_sym" in refs/heads/*) _nb_state="${_nb_sym#refs/heads/}" ;; esac
+elif [ "$_nb_rc" -eq 1 ]; then
+  _nb_state="HEAD"
+fi
+_nb_head="$(git -C "$WT" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)"
+_nb_gd="$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null)"
+if [ -n "$_nb_gd" ]; then
+  _nb_gd="$(CDPATH= cd -P -- "$_nb_gd" 2>/dev/null && pwd -P)" || _nb_gd=""
+fi
+_nb_origin_url="$(git -C "$WT" config --get remote.origin.url 2>/dev/null || true)"
+_nb_origin_hash=""
+if [ -n "$_nb_origin_url" ]; then
+  _nb_origin_hash="$(python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())' "$_nb_origin_url" 2>/dev/null || true)"
+fi
+printf 'name=%s\nworktree=%s\nbranch=%s\nkind=%s\nprompt=%s\nstarted=%s\ncap=%ss\ngitdir=%s\nhead=%s\norigin_hash=%s\n' \
+  "$NAME" "$WT" "$_nb_state" "$WK" "$PROMPT" \
+  "$(date '+%Y-%m-%d %H:%M:%S')" "$T" "$_nb_gd" "$_nb_head" "$_nb_origin_hash" > "$STAMP"
 
 cd "$WT" || exit 2
 # ⛔ THE SELECTED REPO IS THIS WORKTREE FOR THE WORKER AND ITS LATER CHECK (#4152). An inherited
 # CLAIM_REPO/REPO (tmux server, keys.env, caller shell) used to outrank the cwd in brief_gate_repo, so
 # the second brief check measured another repository. Binding both here overrides the ambient selector
 # only for this dispatch and its children; unrelated jobs and global defaults are untouched.
+_clear_git_repo_env
 export REPO="$WT" CLAIM_REPO="$WT"
 # The worker itself — backgrounded, NOT waited on. `trap '' HUP` + `disown` let it outlive the
 # orchestrator that dispatched it; `<&-` closes stdin so it cannot steal the parent's tty input.

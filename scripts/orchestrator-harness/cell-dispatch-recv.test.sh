@@ -50,7 +50,6 @@ ck()  { local msg="$1" rc="$2"; if [ "$rc" -eq 0 ]; then ok "$msg"; else bad "$m
 
 [ -f "$RECV" ] || { echo "FATAL: no cell-dispatch-recv.sh beside this suite" >&2; exit 2; }
 REAL_GIT="$(command -v git)" || { echo "FATAL: git is required" >&2; exit 2; }
-REAL_MV="$(command -v mv)" || { echo "FATAL: mv is required" >&2; exit 2; }
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/recv-test.XXXXXX")" || { echo "FATAL: no temp dir" >&2; exit 2; }
 T="$(cd "$T" && pwd -P)"
@@ -136,6 +135,8 @@ mode=fast; [ -f "${O}/.stub/mode" ] && mode="$(cat "${O}/.stub/mode")"
   echo "ENV_WORKTREE=${WORKTREE:-}"
   echo "ENV_REPO=${REPO:-}"
   echo "ENV_CLAIM_REPO=${CLAIM_REPO:-}"
+  echo "ENV_GIT_DIR=${GIT_DIR:-}"
+  echo "ENV_GIT_TRACE=${GIT_TRACE:-}"
   echo "CUSTOM_MARK=${CUSTOM_KEYS_MARK:-}"
 } > "${O}/bg/$n.launcher"
 [ -n "${O_WORK_FROM_FILE:-}" ] && echo "SNIPPET_RAN=1" >> "${O}/bg/$n.launcher"
@@ -809,6 +810,8 @@ T10CELL="$T10/cellhome"; mkdir -p "$T10CELL"
 {
   printf 'declare -x WORKTREE=%s\n' "$PEER10"
   printf 'declare -x REPO=%s\n' "$PEER10"
+  printf 'declare -x GIT_DIR=%s\n' "$PEER10/.git/worktrees/peer-wt"
+  printf 'declare -x GIT_TRACE=%s\n' "$T10/git-trace.log"
   printf 'declare -x CUSTOM_KEYS_MARK=normal\n'
 } > "$T10CELL/keys.env"
 stub_mode fast
@@ -834,6 +837,8 @@ ck "T10c the launcher's ARGUMENT 2 names the accepted checkout (physical root, l
       && grep -qxF "GIT_TOP=$T10_WT" "$L10" \
       && grep -qE '^GIT_DIR=.*/t10/seed/\.git/worktrees/wt$' "$L10" \
       && grep -qxF "BRANCH_CUR=fix/t10" "$L10" \
+      && grep -qxF "ENV_GIT_DIR=" "$L10" \
+      && grep -qxF "ENV_GIT_TRACE=$T10/git-trace.log" "$L10" \
       && grep -qxF "CUSTOM_MARK=normal" "$L10" \
       && echo 0 || echo 1)"
 ck "T10d …and the loader's foreign WORKTREE/REPO default did not reach the worker" \
@@ -848,6 +853,8 @@ T10CUSTOM="$T10/custom-keys.env"
 {
   printf 'declare -x WORKTREE=%s\n' "$PEER10"
   printf 'declare -x REPO=%s\n' "$PEER10"
+  printf 'declare -x GIT_DIR=%s\n' "$PEER10/.git/worktrees/peer-wt"
+  printf 'declare -x GIT_TRACE=%s\n' "$T10/git-trace.log"
   printf 'declare -x CUSTOM_KEYS_MARK=custom\n'
 } > "$T10CUSTOM"
 new_o t10b
@@ -876,6 +883,8 @@ ck "T10f the detached supervisor sources the manifest's custom env path and the 
       && grep -qxF "PWD_REAL=$T10_WT" "$L10B" \
       && grep -qxF "GIT_TOP=$T10_WT" "$L10B" \
       && grep -qxF "BRANCH_CUR=fix/t10" "$L10B" \
+      && grep -qxF "ENV_GIT_DIR=" "$L10B" \
+      && grep -qxF "ENV_GIT_TRACE=$T10/git-trace.log" "$L10B" \
       && grep -qxF "CUSTOM_MARK=custom" "$L10B" \
       && echo 0 || echo 1)"
 
@@ -935,6 +944,52 @@ ck "T10j a permitted detached checkout reached by an equivalent path runs the in
       && grep -qxF "GIT_TOP=$T10D_WT" "$L10D" \
       && grep -qxF "BRANCH_CUR=" "$L10D" \
       && grep -qxF "BRANCH_ABBREV=HEAD" "$L10D" \
+      && echo 0 || echo 1)"
+
+# A branch sharing its name with a tag must be read as its actual local branch name at stage.
+git -C "$SEED10" worktree add -q -b topic "$T10/wt-tag" main
+T10TAG_WT="$(cd -P "$T10/wt-tag" && pwd -P)"
+"$REAL_GIT" -C "$T10TAG_WT" tag topic
+new_o t10symtag
+out="$(stage_brief t10symtag "$T10/b.md" --worktree "$T10TAG_WT" --branch topic 2>/dev/null)"
+ck "T10j2 a branch with a same-named tag is accepted as its actual local branch name at stage" \
+   "$([ "$(jsonf outcome "$out")" = "staged" ] \
+      && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+raise SystemExit(0 if d.get("state")=="named:topic" and d.get("branch")=="topic" else 1)' \
+         "$OBASE/state/remote-dispatch/$DID/stage.json" 2>/dev/null \
+      && echo 0 || echo 1)"
+# A branch literally named heads/<name> keeps that literal prefix only once (not heads/heads/).
+git -C "$SEED10" worktree add -q -b heads/topic "$T10/wt-heads" main
+T10HEADS_WT="$(cd -P "$T10/wt-heads" && pwd -P)"
+"$REAL_GIT" -C "$T10HEADS_WT" tag heads/topic 2>/dev/null || true
+new_o t10symheads
+out="$(stage_brief t10symheads "$T10/b.md" --worktree "$T10HEADS_WT" --branch heads/topic 2>/dev/null)"
+ck "T10j3 a branch literally named heads/topic is accepted as heads/topic, not heads/heads/topic" \
+   "$([ "$(jsonf outcome "$out")" = "staged" ] \
+      && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+raise SystemExit(0 if d.get("state")=="named:heads/topic" and d.get("branch")=="heads/topic" else 1)' \
+         "$OBASE/state/remote-dispatch/$DID/stage.json" 2>/dev/null \
+      && echo 0 || echo 1)"
+
+# An inherited GIT_DIR with no loader file must also not reach the launcher.
+git -C "$SEED10" worktree add -q -b fix/t10env "$T10/wt-env" main
+T10ENV_WT="$(cd -P "$T10/wt-env" && pwd -P)"
+new_o t10envinherit
+stage_brief t10envinherit "$T10/b.md" --worktree "$T10ENV_WT" >/dev/null 2>&1
+stub_mode fast
+out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE GIT_DIR="$PEER10/.git/worktrees/peer-wt" \
+       CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" \
+       RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10envinherit --worktree "$T10ENV_WT" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+L10E="$OBASE/bg/t10envinherit.launcher"
+ck "T10j4 an inherited GIT_DIR with no loader file is cleared before the worker" \
+   "$([ "$(jsonf outcome "$out")" = "launched" ] && [ -f "$L10E" ] \
+      && grep -qxF "ENV_GIT_DIR=" "$L10E" \
+      && grep -qxF "ARG2_ROOT=$T10ENV_WT" "$L10E" \
+      && grep -qxF "PWD_REAL=$T10ENV_WT" "$L10E" \
       && echo 0 || echo 1)"
 
 # ══ T10 replay — accepted identity survives stage -> launch -> detached _run (#4152) ═════════════
@@ -1066,29 +1121,26 @@ _rc=1
 assert_refusal "$out" "cannot-verify" \
   && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && _rc=0
 ck "T10u a failed stage-identity serialisation answers cannot-verify, never staged, and installs no record" "$_rc"
-# A failed mv of the staged record must never answer staged either.
+# A real directory at the destination must fail as cannot-verify: mv would move the record INSIDE it
+# and report success while the next phase cannot read a record.
 git -C "$SEED10" worktree add -q -b fix/t10mv "$T10/wt-mvfail" main
-T10V_WT="$(cd "$T10/wt-mvfail" && pwd -P)"
+T10MV_WT="$(cd -P "$T10/wt-mvfail" && pwd -P)"
 printf 'brief for t10 mv failure\n' > "$T10/bv.md"
 new_o t10mvfail
 _stage_brief_chunk t10mvfail "$T10/bv.md"
-T10MV_SHIM="$T10/mvbin"; mkdir -p "$T10MV_SHIM"
-cat > "$T10MV_SHIM/mv" <<'EOS'
-#!/usr/bin/env bash
-last=""
-for a in "$@"; do last="$a"; done
-case "$last" in */stage.json) exit 1 ;; esac
-exec "$REAL_MV" "$@"
-EOS
-chmod 755 "$T10MV_SHIM/mv"
-out="$(recv PATH="$T10MV_SHIM:$PATH" REAL_MV="$REAL_MV" bash "$RECV" stage --dispatch-id "$DID" --name t10mvfail \
+DST10MV="$OBASE/state/remote-dispatch/$DID"
+mkdir -p "$DST10MV/stage.json"
+printf 'keep-me\n' > "$DST10MV/stage.json/existing"
+out="$(recv bash "$RECV" stage --dispatch-id "$DID" --name t10mvfail \
        --brief-sha256 "$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T10/bv.md")" \
-       --worktree "$T10V_WT" 2>/dev/null)"
+       --worktree "$T10MV_WT" 2>/dev/null)"
 _rc=1
 assert_refusal "$out" "cannot-verify" \
-  && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] \
-  && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json.new" ] && _rc=0
-ck "T10v a failed stage-identity mv answers cannot-verify, never staged, and leaves no record" "$_rc"
+  && [ -d "$DST10MV/stage.json" ] \
+  && [ "$(cat "$DST10MV/stage.json/existing" 2>/dev/null)" = "keep-me" ] \
+  && [ ! -e "$DST10MV/stage.json/stage.json.new" ] \
+  && [ ! -e "$DST10MV/stage.json.new" ] && _rc=0
+ck "T10v a stage-identity destination that is a directory answers cannot-verify without moving the record inside or disturbing its contents" "$_rc"
 
 # Corrupt, incomplete or non-regular staged identity must not launch as if absent.
 git -C "$SEED10" worktree add -q -b fix/t10x "$T10/wt-corrupt" main

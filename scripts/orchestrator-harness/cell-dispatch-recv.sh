@@ -350,7 +350,13 @@ EOF
 # hand-list that goes stale the next time git adds a variable. Bash 3.2 has `compgen -e`.
 _recv_scrub_git() {
   local _v
-  for _v in $(compgen -e GIT_ 2>/dev/null || true); do unset "$_v"; done
+  for _v in $(compgen -e GIT_ 2>/dev/null || true); do
+    case "$_v" in
+      GIT_TRACE*|GIT_SSH*|GIT_PROXY_COMMAND|GIT_CURL_VERBOSE|GIT_TERMINAL_PROMPT|GIT_HTTP_*|GIT_SSL_*)
+        continue ;;
+    esac
+    unset "$_v"
+  done
 }
 
 # ── accepted checkout identity (#4152) ───────────────────────────────────────────────────────
@@ -358,22 +364,32 @@ _recv_scrub_git() {
 # (or legitimate detached state). A nested directory resolves its enclosing repository, and a
 # detached HEAD naming a missing object passes `rev-parse --verify HEAD`; neither is a usable
 # checkout. `_wt_identity` prints tagged lines so callers parse without external tools.
-_wt_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git "$@"; }
+_wt_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+      -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_REPLACE_REF_BASE \
+      -u GIT_SHALLOW_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_PREFIX git "$@"
+}
 _wt_identity() {
   local p="$1" root top gd head sym rc
   [ -d "$p" ] || { printf 'MISSING\n'; return 0; }
-  root="$(cd "$p" 2>/dev/null && pwd -P)" || { printf 'BAD\npath-unresolvable\n'; return 0; }
+  root="$(CDPATH= cd -P -- "$p" 2>/dev/null && pwd -P)" || { printf 'BAD\npath-unresolvable\n'; return 0; }
   top="$(_wt_git -C "$p" rev-parse --show-toplevel 2>/dev/null)" || { printf 'BAD\nnot-a-worktree\n'; return 0; }
-  top="$(cd "$top" 2>/dev/null && pwd -P)" || { printf 'BAD\nroot-unresolvable\n'; return 0; }
+  top="$(CDPATH= cd -P -- "$top" 2>/dev/null && pwd -P)" || { printf 'BAD\nroot-unresolvable\n'; return 0; }
   [ "$top" = "$root" ] || { printf 'BAD\nnested-worktree-path\n'; return 0; }
   gd="$(_wt_git -C "$p" rev-parse --absolute-git-dir 2>/dev/null)" || { printf 'BAD\ngit-dir-unreadable\n'; return 0; }
   [ -n "$gd" ] && [ -d "$gd" ] || { printf 'BAD\ngit-dir-unreadable\n'; return 0; }
-  gd="$(cd "$gd" 2>/dev/null && pwd -P)" || { printf 'BAD\ngit-dir-unresolvable\n'; return 0; }
+  gd="$(CDPATH= cd -P -- "$gd" 2>/dev/null && pwd -P)" || { printf 'BAD\ngit-dir-unresolvable\n'; return 0; }
   head="$(_wt_git -C "$p" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" || { printf 'BAD\nunresolvable-head\n'; return 0; }
   [ -n "$head" ] || { printf 'BAD\nunresolvable-head\n'; return 0; }
-  sym="$(_wt_git -C "$p" symbolic-ref -q --short HEAD 2>/dev/null)"; rc=$?
-  if [ "$rc" -eq 0 ] && [ -n "$sym" ]; then
-    printf 'OK\nnamed:%s\n%s\n%s\n%s\n' "$sym" "$root" "$gd" "$head"
+  sym="$(_wt_git -C "$p" symbolic-ref -q HEAD 2>/dev/null)"; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    case "$sym" in refs/heads/*) sym="${sym#refs/heads/}" ;; *) sym="" ;; esac
+    if [ -n "$sym" ]; then
+      printf 'OK\nnamed:%s\n%s\n%s\n%s\n' "$sym" "$root" "$gd" "$head"
+      return 0
+    fi
+    printf 'BAD\nsymbolic-ref-unreadable\n'
     return 0
   fi
   if [ "$rc" -eq 1 ]; then printf 'OK\ndetached\n%s\n%s\n%s\n' "$root" "$gd" "$head"; return 0; fi
@@ -513,6 +529,18 @@ _put_json_file() { # <path> <json>
   chmod 600 "$t" 2>/dev/null || true
   mv -f "$t" "$p" 2>/dev/null || { rm -f "$t" 2>/dev/null; return 1; }
   return 0
+}
+# _replace_file <src> <dst> — actual atomic file replacement. Moving onto an existing directory with
+# `mv` would move the source INSIDE it and report success; os.replace fails instead, leaving the
+# destination untouched and the caller free to remove the source.
+_replace_file() {
+  python3 - "$1" "$2" <<'PYS'
+import os, sys
+try:
+    os.replace(sys.argv[1], sys.argv[2])
+except OSError:
+    raise SystemExit(1)
+PYS
 }
 
 # ── systemd user-bus environment, for EVERY systemctl/systemd-run call ───────────────────────
@@ -1008,7 +1036,7 @@ PY
     _emit s:outcome "cannot-verify" s:detail "could not secure the stage identity record"
     exit 78
   fi
-  if ! mv -f "$DSTATE/stage.json.new" "$DSTATE/stage.json" 2>/dev/null; then
+  if ! _replace_file "$DSTATE/stage.json.new" "$DSTATE/stage.json" 2>/dev/null; then
     rm -f "$DSTATE/stage.json.new" 2>/dev/null || true
     _emit s:outcome "cannot-verify" s:detail "could not install the stage identity record"
     exit 78
@@ -1186,6 +1214,7 @@ if [ "$SUB" = "launch" ]; then
     # shellcheck source=/dev/null
     . "$_RECV_HARNESS/lane-env.sh" || true
   fi
+  _recv_scrub_git
   # 3. RESTORE. HOME/CELL_HOME/O always; the dispatch-owned and split-root values only when the caller
   #    actually had one (a `keys.env` that names a different O_WORK/AGENT_INFRA_PATH must not be
   #    silently overruled BY the restore when the caller never set it).
@@ -1549,6 +1578,7 @@ PY
     # shellcheck source=/dev/null
     . "$_RECV_HARNESS/lane-env.sh" || true
   fi
+  _recv_scrub_git
   # 3. RESTORE. HOME/CELL_HOME/O always; the dispatch-owned and split-root values only when the caller
   #    actually had one (a `keys.env` that names a different O_WORK/AGENT_INFRA_PATH must not be
   #    silently overruled BY the restore when the caller never set it).
