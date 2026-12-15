@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4233-p3-count-scan.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4233-p3-prose-count-scan"
+    },
+    {
+      "kind": "sha",
+      "value": "1cfed229434b12e0c3c6055617fad25eec7a1db5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/fix-4233-p3-count-scan"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 2399,
+  "ended_at": 1797359291,
+  "exit_code": 0,
+  "heartbeat_at": 1797359291,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-4233-p3-count-scan-1797356892-p1313498-c18428a0",
+  "lease_until": 1797363491,
+  "pid": 1313498,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797356892,
+  "state": "DONE",
+  "tag": "fix-4233-p3-count-scan",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/fix-4233-p3-count-scan"
+}
