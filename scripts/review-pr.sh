@@ -3406,6 +3406,15 @@ BEGIN {
   line = unquote(line)
   p3_smear = 0
   if (p3note) {
+    # ⛔ BLANK PATH/FILENAME TOKENS BEFORE THE COUNT ARMS RUN (issue #4233, fourth shape — the
+    # dated-filename false-block): a [P3] note that NAMES a file location is citing where the nit
+    # lives, not reporting a count of findings, so the digit runs inside such a token (`15-issue` in a
+    # dated plan filename, the `:9` line number) are count-shaped but not counts. The token is blanked
+    # to spaces before the count arms and the smear test read it. ⛔ NO INTERVAL EXPRESSIONS (mawk does
+    # not support `{n,m}`); the two forms are written out as optional groups instead. Confined to
+    # [P3]-leading lines, so every non-P3 line is read exactly as before.
+    gsub(/[[:alnum:]_.-]+[\/][[:alnum:]_.\/-]*[.][[:alnum:]_]+([:][[:digit:]]+)?/, " ", line)
+    gsub(/[[:digit:]][[:digit:]][[:digit:]][[:digit:]]-[[:digit:]][[:digit:]]-[[:digit:]][[:digit:]][[:alnum:]_-]*[.][[:alnum:]_]+([:][[:digit:]]+)?/, " ", line)
     # ⛔ STRIP THE NEGATION BEFORE THE SMEAR TEST (issue #4233): `non-blocking`/`nonblocking`/`non
     # blocking` (and `non-blocker`/`non-blockers`) says the finding is NOT blocking, so its
     # `blocking`/`blocker` must not smear the line; the same negation applies to the word severities
@@ -3480,16 +3489,20 @@ BEGIN {
       # signed clean record, while their numeral twins refused.)
       if (frag ~ /^([^[:alnum:]]*)(a|an)([[:space:]-]|$)/ && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/ && (cl " " _aftcl) ~ ("(^|[^[:alnum:]])(" repair ")([^[:alnum:]]|$)")) continue
       # ⛔ THE [P3] NOTE GATE (issue #4233, fourth shape — see `p3note`/`p3_smear` above): on a line
-      # the reviewer tagged non-blocking, an ordinary prose count is the NOTE speaking (a consequence
-      # explanation, a dated filename, a hypothetical article), not a reported blocker — so it is not
-      # emitted. Only a line that SMEARS a blocking signal (a P0-P2 token, a blocking-severity word
-      # critical/high/major/blocker/medium (or plural), after the negation strip) still refuses, so a
-      # [P3] tag cannot smuggle a blocking count past the reader. The smear test reads the WHOLE line,
-      # not just the fragment — `[P3] P1 defects remaining:
-      # 2` smears via its pre-count `P1`, and `[P3] 2 defects remain (P1)` smears via its post-count
-      # `(P1)`, neither of which the fragment-only gate saw. Confined to [P3]-leading lines: every
-      # non-P3 line is read exactly as before.
-      if (p3note && !p3_smear) continue
+      # the reviewer tagged non-blocking, a count-shaped substring is the NOTE speaking, not a reported
+      # blocker — EXCEPT it must never swallow a REAL count. The gate therefore skips, on a
+      # [P3]-leading line that does NOT smear a blocking signal, ONLY an indefinite article (`a`/`an` —
+      # a hypothetical mention — the natural register of the note) that carries NO live-finding cue.
+      # Everything else — a severity-less NUMERIC count of a finding noun (`2 defects remain`,
+      # `2 errors remain`, `2 vulnerabilities remain`, the exact class the #2288 noun list exists to
+      # catch), an article that DOES carry a live cue (`a defect remains`), or any count on a line that
+      # smears a blocking signal — still refuses, so a [P3] tag cannot smuggle a blocking count past
+      # the reader. The cue is read from the clause + fragment + following text (`cl " " frag " " _cue`),
+      # not the fragment alone, so a multi-word cue (`a defect remains`) is not skipped. Confined to
+      # [P3]-leading lines: every non-P3 line is read exactly as before.
+      if (p3note && !p3_smear) {
+        if (frag ~ /(^|[^[:alnum:]])(a|an)([^[:alnum:]]|$)/ && (cl " " frag " " _cue) !~ /(remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
+      }
       print frag
     }
   }
