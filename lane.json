@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-16154-observe-queued-search.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16154-observe-queued-search"
+    },
+    {
+      "kind": "sha",
+      "value": "00cc1f9621ce6185e0757e40173b0b7d1b3597fe"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-16154-observe-queued-search"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2259,
+  "ended_at": 1797324111,
+  "exit_code": 0,
+  "heartbeat_at": 1797324111,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-issue-16154-observe-queued-search-1797321852-p2620478-d0b158c7",
+  "lease_until": 1797360711,
+  "pid": 2620478,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797321852,
+  "state": "DONE",
+  "tag": "issue-16154-observe-queued-search",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-16154-observe-queued-search"
+}
