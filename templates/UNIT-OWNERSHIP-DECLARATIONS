@@ -237,7 +237,7 @@ GATED|com.eldato.ai-multi-repo|AI_MULTI_REPO_SLUG,AI_MULTI_REPO_REPO,AI_MULTI_RE
 
 # ── NOTUNIT: installer-shaped, but cannot own a unit here ──────────────────────────────────────
 NOTUNIT|scripts/install-lane-arm-timer.sh|It renders its unit bodies INLINE (`service_body`/`timer_body` heredocs) and reads no template, so there is no template it could own. The unit it installs is `eldato-lane-arm`, whose launchd twin is declared in templates/launchd/OWNED-BY-OTHER-INSTALLERS.
-NOTUNIT|scripts/install-tortoise-skills.sh|It installs skills into the pi config, not units. It has no template and no unit name.
+NOTUNIT|scripts/install-tortoise-skills.sh|It is a retired legacy skills installer reduced to an offline notice: it installs nothing, has no template and no unit name.
 NOTUNIT|pi-bootstrap/setup.sh|It is a DISPATCHER: it invokes `scripts/install-launchd.sh` (:1446) and renders no template itself. It names unit labels only in prose comments, so counting it as an owner would credit a comment with an install.
 NOTUNIT|pi-bootstrap/cell-install.sh|It installs AGENTS.md, `.mcp.json` and skills onto a cell. It touches no unit template.
 NOTUNIT|scripts/fleet-schedule.py|It is a SUPERVISED IN-SESSION LOOP, not a unit installer: it reads the `templates/launchd/*.plist` declarations to decide what to run and writes no unit to systemd or launchd.
