@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-16346-retry-display.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16346-retry-display"
+    },
+    {
+      "kind": "sha",
+      "value": "8965dc4b88dbd4dd27dcc78b6f2a2d3c1f3d4e0f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-16346-retry-display"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1246,
+  "ended_at": 1797345414,
+  "exit_code": 0,
+  "heartbeat_at": 1797345414,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-issue-16346-retry-display-1797344168-p1921602-1bd466c1",
+  "lease_until": 1797382014,
+  "pid": 1921602,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797344168,
+  "state": "DONE",
+  "tag": "issue-16346-retry-display",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-16346-retry-display"
+}
