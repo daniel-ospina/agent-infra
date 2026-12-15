@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/eval-14936-p2-followups.log"
+    },
+    {
+      "kind": "branch",
+      "value": "eval/14936-p2-followups"
+    },
+    {
+      "kind": "sha",
+      "value": "1b557bcf45ad49e23ac76ad348dba4bb376ecee5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/eval-14936-p2-followups"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 454,
+  "ended_at": 1797369260,
+  "exit_code": 0,
+  "heartbeat_at": 1797369260,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-eval-14936-p2-followups-1797368806-p1575327-bbcda6db",
+  "lease_until": 1797371660,
+  "pid": 1575327,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797368806,
+  "state": "DONE",
+  "tag": "eval-14936-p2-followups",
+  "worktree": "/home/cmux/fx15583/.worktrees/eval-14936-p2-followups"
+}
