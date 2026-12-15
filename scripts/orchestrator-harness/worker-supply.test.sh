@@ -240,11 +240,24 @@ O="$O" SPAWNS="$SPAWNS" MAX_FIX=3 MAX_REVIEW=4 sup refill >/dev/null 2>&1; rc=$?
 [ "$(spawn_count)" = "1" ] && ok "exactly ONE worker was spawned for the dead order" \
                            || bad "spawn count $(spawn_count), expected 1"
 row="$(head -1 "$SPAWNS" 2>/dev/null)"
-case "$row" in
-  "prd-11	$TMP/wt/prd-11	$TMP/briefs/prd-11.txt	2400	prfix")
-    ok "the re-offer carried the order's OWN argv (worktree, brief, cap, kind=prfix) — the one dispatcher's grammar, replayed" ;;
-  *) bad "re-offer argv was '$row' — expected the recorded worktree/brief/cap/kind" ;;
-esac
+_r_nf="$(printf '%s\n' "$row" | awk -F'\t' 'NF { print NF }')"
+_r_name="$(printf '%s\n' "$row" | awk -F'\t' '{print $1}')"
+_r_wt="$(printf '%s\n' "$row" | awk -F'\t' '{print $2}')"
+_r_prompt="$(printf '%s\n' "$row" | awk -F'\t' '{print $3}')"
+_r_cap="$(printf '%s\n' "$row" | awk -F'\t' '{print $4}')"
+_r_kind="$(printf '%s\n' "$row" | awk -F'\t' '{print $5}')"
+_r_want_wt="$(phys_path "$TMP/wt/prd-11")"
+_r_got_wt="$(phys_path "$_r_wt")"
+if [ "$_r_nf" = "5" ] \
+   && [ "$_r_name" = "prd-11" ] \
+   && [ -n "$_r_want_wt" ] && [ -n "$_r_got_wt" ] && [ "$_r_got_wt" = "$_r_want_wt" ] \
+   && [ "$_r_prompt" = "$TMP/briefs/prd-11.txt" ] \
+   && [ "$_r_cap" = "2400" ] \
+   && [ "$_r_kind" = "prfix" ]; then
+  ok "the re-offer carried the order's OWN argv (physical worktree, brief, cap, kind=prfix) — the one dispatcher's grammar, replayed"
+else
+  bad "re-offer argv was '$row' — expected the recorded worktree/brief/cap/kind (physical worktree '$_r_want_wt')"
+fi
 after="$(py_live_for 11)"
 [ "$after" = "live" ] && ok "the doctor's own reader now says the pool is supplied ($after)" \
                      || bad "doctor's reader said '$after' after the refill, expected live"
@@ -1634,36 +1647,67 @@ else
   bad "R8d restored history mishandled (rc=$_r8dokrc spawns=$(spawns_for prd-4152div) spawn_wt='$(spawn_worktree_for prd-4152div)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8d-restored.out" | tr '\n' ' '))"
 fi
 
-# R8origin: a same-branch peer from a different origin replacing the checkout at the original path
-# is refused before any read and is never retired.
+# R8origin: the SAME checkout, branch and commit with only its origin URL changed to the peer is
+# refused before any saved-work read, offer, stale classification or retirement; restoring the
+# original URL on the same order recovers exactly one target read and one physical offer.
 reset
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
 wr_add_ref "$WR_PEER" issue-4152-peer
-mkwt_origin "$TMP/wt/prd-4152rep" fix/4152 "$WR_TARGET"
-git -C "$TMP/wt/prd-4152rep" -c user.email=t@t -c user.name=t commit -q --allow-empty -m target-initial
+R8REP="$TMP/wt/prd-4152rep"
+mkwt_origin "$R8REP" fix/4152 "$WR_TARGET"
+git -C "$R8REP" -c user.email=t@t -c user.name=t commit -q --allow-empty -m target-initial
 mkbrief_keyed "$TMP/briefs/prd-4152rep.txt"
-_rrep="$(mk_real_order prd-4152rep "$TMP/wt/prd-4152rep" "$TMP/briefs/prd-4152rep.txt")"
+_rrep="$(mk_real_order prd-4152rep "$R8REP" "$TMP/briefs/prd-4152rep.txt")"
 cp "$_rrep" "$BG/prd-4152rep.started"
 touch -t 202601010000 "$BG/prd-4152rep.started"
-_rrep_head="$(git -C "$TMP/wt/prd-4152rep" rev-parse HEAD)"
-git -C "$TMP/wt/prd-4152rep" push -q origin fix/4152
-rm -rf "$TMP/wt/prd-4152rep"
-mkwt_origin "$TMP/wt/prd-4152rep" fix/4152 "$WR_PEER"
-# Same branch, same path and the SAME commit as the record — only the repository identity differs.
-git -C "$TMP/wt/prd-4152rep" fetch -q "$WR_TARGET" fix/4152
-git -C "$TMP/wt/prd-4152rep" reset -q --hard "$_rrep_head"
-: > "$WR_GITLOG"
-env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
-  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
-  bash "$SUPPLY" refill >"$TMP/r8.out" 2>&1; _r8orc=$?
-if [ "$(spawns_for prd-4152rep)" = 0 ] && [ "$_r8orc" = 6 ] \
-   && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-   && saved_ref_reads_ok "$WR_GITLOG" 0 "$TMP/wt/prd-4152rep" \
-   && ! grep -qE 'REGENERATION REQUIRED|RETIRED' "$TMP/r8.out" 2>/dev/null \
-   && grep -qiE 'identity|checkout|gitdir|diverged|HEAD' "$TMP/r8.out" 2>/dev/null; then
-  ok "R8origin a same-branch peer from a different origin replacing the checkout at the original path is refused before any read and is never retired"
+_rrep_head="$(git -C "$R8REP" rev-parse HEAD)"
+_rrep_gd="$(git -C "$R8REP" rev-parse --absolute-git-dir)"
+_rrep_root="$(phys_path "$R8REP")"
+_rrep_branch="$(git -C "$R8REP" symbolic-ref -q HEAD)"
+git -C "$R8REP" remote set-url origin "$WR_PEER"
+_rrep_setup_ok=1
+[ -n "$_rrep_root" ] && [ "$(phys_path "$R8REP")" = "$_rrep_root" ] || _rrep_setup_ok=0
+[ -n "$_rrep_gd" ] && [ "$(git -C "$R8REP" rev-parse --absolute-git-dir)" = "$_rrep_gd" ] || _rrep_setup_ok=0
+[ "$_rrep_branch" = "refs/heads/fix/4152" ] && [ "$(git -C "$R8REP" symbolic-ref -q HEAD)" = "$_rrep_branch" ] || _rrep_setup_ok=0
+[ -n "$_rrep_head" ] && [ "$(git -C "$R8REP" rev-parse HEAD)" = "$_rrep_head" ] || _rrep_setup_ok=0
+[ "$(git -C "$R8REP" config --get remote.origin.url)" = "$WR_PEER" ] || _rrep_setup_ok=0
+if [ "$_rrep_setup_ok" = 1 ]; then
+  : > "$WR_GITLOG"
+  env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+    REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+    bash "$SUPPLY" refill >"$TMP/r8.out" 2>&1; _r8orc=$?
+  if [ "$(spawns_for prd-4152rep)" = 0 ] && [ "$_r8orc" = 6 ] \
+     && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+     && saved_ref_reads_ok "$WR_GITLOG" 0 "$R8REP"; then
+    ok "R8origin a same-branch peer origin on the same checkout identity is refused before any read, offer, stale classification or retirement"
+  else
+    bad "R8origin changed repository identity mishandled (rc=$_r8orc spawns=$(spawns_for prd-4152rep) retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8.out" | tr '\n' ' '))"
+  fi
+  git -C "$R8REP" remote set-url origin "$WR_TARGET"
+  _rrep_restore_ok=1
+  [ "$(phys_path "$R8REP")" = "$_rrep_root" ] || _rrep_restore_ok=0
+  [ "$(git -C "$R8REP" rev-parse --absolute-git-dir)" = "$_rrep_gd" ] || _rrep_restore_ok=0
+  [ "$(git -C "$R8REP" symbolic-ref -q HEAD)" = "$_rrep_branch" ] || _rrep_restore_ok=0
+  [ "$(git -C "$R8REP" rev-parse HEAD)" = "$_rrep_head" ] || _rrep_restore_ok=0
+  [ "$(git -C "$R8REP" config --get remote.origin.url)" = "$WR_TARGET" ] || _rrep_restore_ok=0
+  if [ "$_rrep_restore_ok" = 1 ]; then
+    : > "$WR_GITLOG"
+    env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+      REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+      bash "$SUPPLY" refill >"$TMP/r8-restored.out" 2>&1; _r8okrc=$?
+    if [ "$(spawns_for prd-4152rep)" = 1 ] && [ "$_r8okrc" = 0 ] \
+       && [ "$(phys_path "$(spawn_worktree_for prd-4152rep)")" = "$(phys_path "$R8REP")" ] \
+       && saved_ref_reads_ok "$WR_GITLOG" 1 "$R8REP" \
+       && [ "$(record_field retired)" = 0 ]; then
+      ok "R8origin restoring the original origin URL on the same order yields one target read and one physical offer with no retirement"
+    else
+      bad "R8origin restored origin mishandled (rc=$_r8okrc spawns=$(spawns_for prd-4152rep) spawn_wt='$(spawn_worktree_for prd-4152rep)' retired='$(record_field retired)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8-restored.out" | tr '\n' ' '))"
+    fi
+  else
+    bad "R8origin could not restore the original origin URL on the same checkout"
+  fi
 else
-  bad "R8origin replacement checkout identity mishandled (rc=$_r8orc spawns=$(spawns_for prd-4152rep) retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8.out" | tr '\n' ' '))"
+  bad "R8origin setup failed before refill (checkout identity or changed origin did not hold)"
 fi
 
 # R9: ordinary branch progress (new commits on the intended branch) is preserved.

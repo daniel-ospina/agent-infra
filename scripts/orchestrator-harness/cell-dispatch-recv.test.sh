@@ -995,22 +995,40 @@ raise SystemExit(0 if d.get("state")=="named:heads/topic" and d.get("branch")=="
          "$OBASE/state/remote-dispatch/$DID/stage.json" 2>/dev/null \
       && echo 0 || echo 1)"
 
-# An inherited GIT_DIR with no loader file must also not reach the launcher.
+# An inherited GIT_DIR with no loader file must also not reach the launcher, at launch and in the
+# detached supervisor (the tmux/systemd session can carry its own independent defaults).
 git -C "$SEED10" worktree add -q -b fix/t10env "$T10/wt-env" main
 T10ENV_WT="$(cd -P "$T10/wt-env" && pwd -P)"
 new_o t10envinherit
 stage_brief t10envinherit "$T10/b.md" --worktree "$T10ENV_WT" >/dev/null 2>&1
 stub_mode fast
 out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE GIT_DIR="$PEER10_GD" GIT_ALLOW_PROTOCOL=file \
+       GIT_TERMINAL_PROMPT=0 \
        CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" \
        RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
        bash "$RECV" launch --dispatch-id "$DID" --name t10envinherit --worktree "$T10ENV_WT" \
        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
 L10E="$OBASE/bg/t10envinherit.launcher"
-ck "T10j4 an inherited real GIT_DIR and GIT_ALLOW_PROTOCOL with no loader file are cleared before the worker" \
+MAN10E="$OBASE/state/remote-dispatch/$DID/manifest.json"
+ck "T10j4 an inherited real GIT_DIR, GIT_ALLOW_PROTOCOL and GIT_TERMINAL_PROMPT with no loader file are cleared before the worker" \
    "$([ "$(jsonf outcome "$out")" = "launched" ] && [ -f "$L10E" ] \
       && grep -qxF "ENV_GIT_DIR=" "$L10E" \
       && grep -qxF "ENV_GIT_ALLOW_PROTOCOL=" "$L10E" \
+      && grep -qxF "ENV_GIT_TERMINAL_PROMPT=" "$L10E" \
+      && grep -qE '^GIT_DIR=.*/t10/seed/\.git/worktrees/wt-env$' "$L10E" \
+      && grep -qxF "ARG2_ROOT=$T10ENV_WT" "$L10E" \
+      && grep -qxF "PWD_REAL=$T10ENV_WT" "$L10E" \
+      && echo 0 || echo 1)"
+rm -f "$L10E"; : > "$T/t10env.marker"; sleep 1
+env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE GIT_DIR="$PEER10_GD" GIT_ALLOW_PROTOCOL=file \
+    GIT_TERMINAL_PROMPT=0 CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" \
+    RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+    bash "$RECV" _run --dispatch-id "$DID" --name t10envinherit --manifest "$MAN10E" >/dev/null 2>&1
+ck "T10j5 a direct detached _run replay of the no-loader manifest with inherited GIT_* runs the launcher anew in the physical target and clears them" \
+   "$([ -f "$L10E" ] && [ "$L10E" -nt "$T/t10env.marker" ] \
+      && grep -qxF "ENV_GIT_DIR=" "$L10E" \
+      && grep -qxF "ENV_GIT_ALLOW_PROTOCOL=" "$L10E" \
+      && grep -qxF "ENV_GIT_TERMINAL_PROMPT=" "$L10E" \
       && grep -qE '^GIT_DIR=.*/t10/seed/\.git/worktrees/wt-env$' "$L10E" \
       && grep -qxF "ARG2_ROOT=$T10ENV_WT" "$L10E" \
       && grep -qxF "PWD_REAL=$T10ENV_WT" "$L10E" \

@@ -346,17 +346,11 @@ EOF
 
 # ── the dynamic GIT_* scrub ───────────────────────────────────────────────────────────────────
 # An inherited `GIT_DIR`/`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_PARAMETERS`/`GIT_ASKPASS` retargets every git
-# call — including `worktree add` — so the scrub is DYNAMIC (compgen over the environment), not a
-# hand-list that goes stale the next time git adds a variable. Bash 3.2 has `compgen -e`.
+# call — including `worktree add` — so the pre-load scrub is DYNAMIC (compgen over the environment)
+# and removes every inherited GIT_* variable. Bash 3.2 has `compgen -e`.
 _recv_scrub_git() {
   local _v
-  for _v in $(compgen -e GIT_ 2>/dev/null || true); do
-    case "$_v" in
-      GIT_TRACE*|GIT_SSH*|GIT_PROXY_COMMAND|GIT_CURL_VERBOSE|GIT_TERMINAL_PROMPT|GIT_HTTP_*|GIT_SSL_*)
-        continue ;;
-    esac
-    unset "$_v"
-  done
+  for _v in $(compgen -e GIT_ 2>/dev/null || true); do unset "$_v"; done
 }
 # After loading defaults, isolate only repository-local Git settings (git rev-parse
 # --local-env-vars plus repository configuration) while preserving the loader's transport/tracing
