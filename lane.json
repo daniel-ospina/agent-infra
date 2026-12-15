@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/infra-4152-identity-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4152-bind-dispatch-worktree"
+    },
+    {
+      "kind": "sha",
+      "value": "7d0475d3c30df3b020f4abeac8b338690f7a88bc"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/infra-4152-worktree-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1623,
+  "ended_at": 1797317436,
+  "exit_code": 0,
+  "heartbeat_at": 1797317436,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-infra-4152-identity-dec15-1797315813-p690322-23213635",
+  "lease_until": 1797354036,
+  "pid": 690322,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797315813,
+  "state": "DONE",
+  "tag": "infra-4152-identity-dec15",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/infra-4152-worktree-dec15"
+}
