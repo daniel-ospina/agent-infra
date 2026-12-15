@@ -2464,10 +2464,10 @@ SCANNER="$(sed -n "/^BLOCK_SPAN_AWK='/,/^'\$/p" "$SRC" | sed '1d;$d')"
 printf '%s\n' "$SCANNER" > "$TMP/scanner.awk"
 AWKS_TRIED=""
 # ⛔ §AT IS THE ONE ENV-DEPENDENT SECTION, SO IT DECLARES ITS OWN SIZE (P1, MEASURED at 0dd5e5519 on
-# PR #4253). The loop below drives TWENTY-THREE assertions per awk implementation THIS box happens to have, and
+# PR #4253). The loop below drives TWENTY-SIX assertions per awk implementation THIS box happens to have, and
 # the implementations differ by machine: this Linux box has three (awk→mawk, mawk, nawk) and no gawk;
 # GitHub's ubuntu runner has three the other way round (awk→gawk, gawk, mawk, no nawk); the box the
-# tail pin was calibrated on had four. Twenty-three assertions are therefore NOT a measure of what ran, and the
+# tail pin was calibrated on had four. Twenty-six assertions are therefore NOT a measure of what ran, and the
 # tail pin must never carry them in an absolute floor — they are SUBTRACTED there instead. The count
 # is taken here and asserted EXACTLY after the loop, so a dialect's arm dropping out is red ON ITS OWN
 # LINE.
@@ -2486,18 +2486,19 @@ for _a in awk gawk mawk nawk; do
   # everywhere but mawk does not SUPPORT interval expressions, so the count classifier matched NOTHING
   # under mawk and this guard was silently fail-open on a mawk-only box — every pin went green-to-red
   # only because the suite is run under both dialects). This probe drives the classifier FUNCTIONALLY
-  # under each awk: three refuses it must catch, two accepts it must not, and the sixteen [P3]-note
-  # gate probes — eleven smuggled blockers refused (including the plural forms `blockers`, `P1s`), five
-  # prose false-blocks accepted (including the negated plural `non-blockers`) (issue #4233, fourth and
-  # sixth shapes) — plus one mid-line [P3] refused to pin the LINE-LEADING anchor (issue #4233,
-  # fifth shape: a [P3] tag that is not the first token is NOT a non-blocking note, so its live
-  # count is read as before).
+  # under each awk: three refuses it must catch, two accepts it must not, and the nineteen [P3]-note
+  # gate probes — fourteen smuggled blockers refused (including the plural forms `blockers`, `P1s` and
+  # the word severities `critical`/`high`/`major`), five prose false-blocks accepted (including the
+  # negated plural `non-blockers`) (issue #4233, fourth and sixth shapes) — plus one mid-line [P3]
+  # refused to pin the LINE-LEADING anchor (issue #4233, fifth shape: a [P3] tag that is not the first
+  # token is NOT a non-blocking note, so its live count is read as before).
   _cls="$(sed -n "/^COUNT_SCAN_AWK='/,/^'\$/p" "$SRC" | sed '1d;$d')"
   printf '%s\n' "$_cls" > "$TMP/classifier.awk"
   for _case in 'refuse|two blocking defects remain.' 'refuse|defects remaining: two.' 'refuse|p1 x 2 in scripts/x.sh.' 'accept|0 blocking findings.' 'accept|Fixed the 3 issues from round 1.' \
                'refuse|[P3] 1 blocking defect remains' 'refuse|[P3] P1 x 2' 'refuse|[P3] 2 P2 issues unresolved' \
                'refuse|[P3] P1 defects remaining: 2' 'refuse|[P3] P2 issues remaining: 2' 'refuse|[P3] 2 defects remain (P1)' 'refuse|[P3] 2 defects remain, blocking' \
                'refuse|[P3] 2 blockers remain' 'refuse|[P3] blockers remaining: 2' 'refuse|[P3] P1s: 2' 'refuse|[P3] P1s x 2' \
+               'refuse|[P3] 2 critical defects remain' 'refuse|[P3] 2 high-severity issues remain' 'refuse|[P3] 2 major bugs remain' \
                'accept|[P3] docs/plans/2026-12-15-issue-16154-held-input-timing.md:9 — duplicate metadata' \
                'accept|[P3] scripts/x.sh:3 — teardown also reports an error' \
                'accept|[P3] scripts/x.sh:195 — a one-line revert to a live failure mode' \
@@ -2510,13 +2511,13 @@ for _a in awk gawk mawk nawk; do
   done
 done
 # ⛔ THE DIALECT LOOP'S SIZE, PINNED EXACTLY (P1, MEASURED: the tail floor alone could not see this).
-# Twenty-three assertions per installed dialect is the contract; a dialect whose classifier arm lost its
-# twenty-two `_case` probes, or whose compile arm was deleted, would otherwise just make the total smaller — the
+# Twenty-six assertions per installed dialect is the contract; a dialect whose classifier arm lost its
+# twenty-five `_case` probes, or whose compile arm was deleted, would otherwise just make the total smaller — the
 # exact same symptom as a lost section, at a scale the tail floor cannot separate from "this box has
 # one fewer awk". `_at_loop_delta` is PASSES inside the loop, so a genuinely FAILING dialect arm also
 # shows here (it is already red on its own line) — never silently absorbed into a smaller total.
 _at_loop_delta=$((PASS - _at_loop_base))
-[ "$_at_loop_delta" -eq $((23 * _at_dialects)) ]; ck $? "§AT drove 23 assertions for each of the $_at_dialects installed dialect(s) ($_at_loop_delta assertions) — a dialect arm that drops out is named here instead of only shrinking the tail count"
+[ "$_at_loop_delta" -eq $((26 * _at_dialects)) ]; ck $? "§AT drove 26 assertions for each of the $_at_dialects installed dialect(s) ($_at_loop_delta assertions) — a dialect arm that drops out is named here instead of only shrinking the tail count"
 # What the tail pin subtracts: the dialect loop plus this assertion itself.
 _AT_ENV_ASSERTIONS=$((_at_loop_delta + 1))
 # ⛔ ONE DIALECT IS NOT "THE DIALECTS" (P2, third fresh review of #2288): the defect this arm exists
@@ -3310,7 +3311,7 @@ reset
 # 21 → 1275` sentence did not close, because the PREVIOUS pin's own `ck` was already counted in the
 # 1252). The pin reads `PASS - _AT_ENV_ASSERTIONS`, i.e. assertions OUTSIDE §AT's dialect loop, so its
 # value is (that stable surface) - 1 and does NOT move with the box's awk-dialect count — the loop's
-# own size is pinned exactly above, in `23 × installed dialects`. Re-measure by running the suite and
+# own size is pinned exactly above, in `26 × installed dialects`. Re-measure by running the suite and
 # subtracting; never copy the printed total here.
 # §BW then added the carry-before-review arm (#4255 — the recorder's `--check-carry` seam, its
 # `--recover-body` retry, the two RETRY/RED exits and its mutation control): 31 assertions, taking the
@@ -6376,24 +6377,24 @@ rm -f "$MUT_BXST" "$MUT_BXW"; reset
 
 
 # ⛔ THE PIN MUST NOT COUNT WHAT THE BOX DECIDES (P1, MEASURED at 0dd5e5519 on PR #4253). The floor
-# used to be an absolute total, and §AT drives 23 assertions per awk implementation the box happens to
+# used to be an absolute total, and §AT drives 26 assertions per awk implementation the box happens to
 # have — so the same suite, at the same head, printed a DIFFERENT total on a four-dialect box than on a
 # three-dialect one. GitHub's ubuntu runner is a three-dialect box (awk→gawk, gawk, mawk; no nawk), so
 # an absolute floor was a red NO CHANGE COULD CLEAR on CI — the opposite of a tripwire: a
 # permanently-red assertion trains readers to ignore the pin and hides the section loss it exists for.
 # The pin therefore holds the STABLE surface (what §AT's dialect loop drove is subtracted, and that
-# loop's own size is pinned exactly above, at `23 × installed dialects`), so it means the same thing on
+# loop's own size is pinned exactly above, at `26 × installed dialects`), so it means the same thing on
 # every box, and a lost section still moves it.
 # ⛔ THE ARITHMETIC, BECAUSE THE PREVIOUS VERSION OF THIS COMMENT DID NOT CLOSE IT (P3, fresh review at
 # `f3875382b204`: it quoted "1275 on a four-dialect box / 1268 on this three-dialect box" against a pin
 # of 1257 — and 1257 + 6×4 + 2 is 1283, not 1275, so at least one quoted total was not a same-head
 # measurement). What a green run prints is EXACTLY
 #
-#     total = pin_value + (23 × installed awk dialects) + 2
+#     total = pin_value + (26 × installed awk dialects) + 2
 #
-# (23 per dialect from §AT's loop, one for the §AT delta assertion, one for this pin's own `ck`). So
+# (26 per dialect from §AT's loop, one for the §AT delta assertion, one for this pin's own `ck`). So
 # re-measure by RUNNING the suite and reading its printed total:
-#     pin_value = total − 23 × <the dialect count the run itself reported> − 2
+#     pin_value = total − 26 × <the dialect count the run itself reported> − 2
 # Never copy a total printed on another box into this file, and never copy a pin value from a comment.
 # ── the PATCH projection's own vector pin (cross-repo contract, #1377/#4255) ──
 # ⛔ THIS HOLE WAS MEASURED, NOT IMAGINED. Nothing in THIS repo pinned the bytes
@@ -6619,8 +6620,9 @@ rm -rf "$FOREIGN" "$TMP/review-pr-outside.sh"; reset
 # non-blocking by this file's own contract, so its prose is the natural register for count-shaped
 # words; reading it as a count is exactly the over-block a P3 never is. The count reader now narrows
 # a [P3]-LEADING line to a LINE that SMEARS a BLOCKING signal — a P0-P2 token (singular/plural),
-# or blocking/blocker(s), ANYWHERE on the line, with the negation
-# `non-blocking`/`nonblocking`/`non blocking`/`non-blocker(s)` stripped first —
+# a blocking-severity WORD (`critical`/`high`/`major`), or blocking/blocker(s), ANYWHERE on the line,
+# with the negations `non-blocking`/`nonblocking`/`non blocking`/`non-blocker(s)`/`non-critical` (etc.)
+# stripped first —
 # the one case where a P3 tag is a smuggling attempt rather than a note. The whole-line smear closes
 # the fail-open the fragment-only gate left (a blocking token BEFORE or AFTER the count was missed),
 # and the line-leading anchor is pinned by a mid-line [P3] that must still refuse.
@@ -6705,6 +6707,16 @@ for _plural in '2 blockers remain' 'blockers remaining: 2' 'P1s: 2' 'P1s x 2'; d
   no_record; ck $? "  ...nothing recorded"
 done
 
+# (6f) SMUGGLING CONTROLS: a blocking-severity WORD with a live count smears the line — the smear
+# vocabulary must not be narrower than the scanner's own blocking vocabulary (`critical`/`high`/
+# `major`, the repo code-review skill's word severities).
+for _sev in '2 critical defects remain' '2 high-severity issues remain' '2 major bugs remain'; do
+  reset; printf '[P3] scripts/x.sh:1 — %s.\nCLEAN\n' "$_sev" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "a [P3] note smuggling a word-severity count '$_sev' still REFUSES (rc=$(rc_of), want 7)"
+  no_record; ck $? "  ...nothing recorded"
+done
+
 # (3c) NEGATED PLURAL: 'non-blockers' is stripped before the smear test, so the note records.
 reset; printf '[P3] scripts/x.sh:1 — non-blockers note: displays an error.\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
@@ -6757,6 +6769,11 @@ rm -f "$CG_MUT"; reset
 # assertions (four plural smuggling controls x 2, plus the negated-plural accept x 2), and §AT gained
 # five classifier probes per dialect (env-dependent, subtracted). The run printed `1603 passed, 0 failed`
 # with `_at_loop_delta` = 92 on this 4-dialect box, so pin = 1603 − 92 − 2 = 1509.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1509 ]; ck $? "assertion-count pin: >= 1509 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ⛔ RE-MEASURED AGAIN at the §CG seventh shape (issue #4233 — blocking-severity WORDS in the smear
+# gate: a [P3] line stating `critical`/`high`/`major` with a live count recorded clean): §CG gained 6
+# executed assertions (three word-severity smuggling controls x 2), and §AT gained three classifier
+# probes per dialect (env-dependent, subtracted). The run printed `1621 passed, 0 failed` with
+# `_at_loop_delta` = 104 on this 4-dialect box, so pin = 1621 − 104 − 2 = 1515.
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1515 ]; ck $? "assertion-count pin: >= 1515 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
