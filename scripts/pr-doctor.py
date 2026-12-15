@@ -113,6 +113,7 @@ import os
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1618,7 +1619,46 @@ def _read_pid(path: str):
     return pid if 0 < pid < 2 ** 31 else None
 
 
-def _worker_pid_files(worker: str) -> list:
+def _current_repo_tag():
+    """The repo tag a scoped pass charges under, or None for the legacy unscoped suffix scan.
+
+    `_WORKER_TAG` is `repo_tag(slug) + "-"` (a trailing `-`, set by `apply_repo`), so stripping it
+    recovers the tag. An empty `_WORKER_TAG` -- direct unit callers and the legacy
+    `test_a_repo_scoped_pid_file_is_matched_by_the_short_row_name` charging test, which never
+    resolves a repo -- maps to None and keeps the trailing-number suffix scan (`_worker_pid_files`'
+    `None` branch), preserving existing behaviour exactly.
+    """
+    if _WORKER_TAG and _WORKER_TAG.endswith("-"):
+        return _WORKER_TAG[:-1]
+    return None
+
+
+def _worker_trailing_number(worker):
+    """The trailing PR number a worker name carries, or None (bounded, like every digit parse)."""
+    m = re.search(r"([0-9]{1,10})\Z", str(worker or ""))
+    return int(m.group(1)) if m else None
+
+
+def _same_physical_worker(a, b, rtag) -> bool:
+    """True iff two worker names denote ONE physical worker within this repo's scope.
+
+    Same trailing PR number, and each name is this repo's own spelling -- the unqualified pre-rename
+    `prd-<n>` or the qualified `prd-<repo-tag>-<n>` -- never a foreign `prd-<other-tag>-<n>`. When
+    `rtag` is None (legacy), any same-number name is one worker (the legacy suffix scan).
+    """
+    an = _worker_trailing_number(a)
+    bn = _worker_trailing_number(b)
+    if an is None or bn is None or an != bn:
+        return False
+    if rtag is None:
+        return True
+    def _ours(w):
+        n = _worker_trailing_number(w)
+        return w == "prd-%s" % n or w == "prd-%s-%s" % (rtag, n)
+    return _ours(a) and _ours(b)
+
+
+def _worker_pid_files(worker: str, repo_tag=None) -> list:
     """The EXISTING pid files under `$O/bg` that could belong to `worker`.
 
     Two shapes, because the row and the launcher disagree about the name (see the block above): the
@@ -1647,7 +1687,13 @@ def _worker_pid_files(worker: str) -> list:
     except OSError:
         return paths          # an unreadable directory adds no evidence; the exact file still stands
     for f in names:
-        mm = re.match(r".*-0*([0-9]+)\.pid\Z", f)
+        if repo_tag is not None:
+            # Scoped (a real pass after apply_repo): accept ONLY this repo's own spelling
+            # `prd-<repo-tag>-0*<n>.pid` for the worker's trailing number -- never another repo's
+            # `*-<n>.pid`. `None` preserves the legacy trailing-number suffix scan.
+            mm = re.match(r"prd-%s-0*([0-9]+)\.pid\Z" % re.escape(repo_tag), f)
+        else:
+            mm = re.match(r".*-0*([0-9]+)\.pid\Z", f)
         if not mm or int(mm.group(1)) != n:
             continue
         p = os.path.join(ORCH_DIR, "bg", f)
@@ -1656,7 +1702,7 @@ def _worker_pid_files(worker: str) -> list:
     return paths
 
 
-def _worker_state(worker) -> str:
+def _worker_state(worker, repo_tag=None) -> str:
     """`alive` | `unknown` | `gone` for the worker a state row names -- ONE reader, three states.
 
     `gone` is returned ONLY when at least one pid file exists AND every pid file that belongs to the
@@ -1683,7 +1729,7 @@ def _worker_state(worker) -> str:
     name = str(worker or "").strip()
     if not name:
         return "unknown"      # a row with no worker named: no evidence at all
-    paths = _worker_pid_files(name)
+    paths = _worker_pid_files(name, repo_tag)
     if not paths:
         return "unknown"      # no pid file is NOT proof of absence
     readable = False
@@ -1725,7 +1771,7 @@ def _as_int(value, default=0) -> int:
     return n if n >= 0 else default
 
 
-def pass_budgets(st: dict, cap: dict, total_override=None, now_epoch=None) -> dict:
+def pass_budgets(st: dict, cap: dict, total_override=None, now_epoch=None, live_workers=None) -> dict:
     """Available dispatches this pass, per work class and in total.
 
     The machine's own MAX_FIX / MAX_REVIEW (see `capacity()`) set the per-class ceilings. A
@@ -1749,15 +1795,18 @@ def pass_budgets(st: dict, cap: dict, total_override=None, now_epoch=None) -> di
     """
     if now_epoch is None:
         now_epoch = now()
+    rtag = _current_repo_tag()
     used = {"fix": 0, "review": 0}
     inflight = alive = unknown = 0
+    pending = 0
+    charged = []          # the rows step (a) actually charged, for step (b)'s dedup predicate
     for k, v in st.items():
         if k.startswith("_") or v.get("action") == "closed":
             continue
         if now_epoch - v.get("at_epoch", 0) >= STALE_DISPATCH_S:
             continue
         inflight += 1
-        state = _worker_state(v.get("worker"))
+        state = _worker_state(v.get("worker"), rtag)
         if state == "gone":
             continue          # the worker is PROVABLY gone: the slot is free again
         # ⛔ A REFUSAL CONSUMED NOTHING, SO IT MAY NOT HOLD A SLOT (agent-infra#2710 review round 2,
@@ -1777,11 +1826,70 @@ def pass_budgets(st: dict, cap: dict, total_override=None, now_epoch=None) -> di
         else:
             unknown += 1      # held, because nothing proves it dead -- reported, never hidden
         used[ACTION_CLASS.get(v.get("action", ""), "fix")] += 1
+        charged.append({"worker": v.get("worker"), "action": v.get("action"),
+                        "head": v.get("head"), "at_epoch": v.get("at_epoch", 0)})
+    # ⛔ STEP (b): unique validated holding `live_workers` deduped against charged state rows by the
+    # IDENTICAL correspondence predicate `reconcile_pending` row 2 uses -- a sidecar adds no second
+    # charge against a row only when they name the SAME physical worker (same trailing PR number
+    # within this repo's scope, so a pre-rename `prd-<n>` and a qualified `prd-<repo-tag>-<n>` are
+    # one worker, exactly as `_worker_pid_files` treats them) AND row.head == sidecar.head,
+    # row.action == sidecar.action, row.at_epoch >= sidecar.at_epoch. A charged row and a holding
+    # sidecar that SHARE the physical worker but do NOT correspond are counted ONCE (aggregate +
+    # class) with the class from the newer evidence (a head-A `fix-ci` row + a newer head-B
+    # `record-review` sidecar charges `review`, not `fix`). Sidecars deduped among themselves never
+    # double-charge.
+    if live_workers:
+        seen = set()
+        for lw in live_workers:
+            if not isinstance(lw, dict):
+                continue
+            lw_worker = lw.get("worker")
+            lw_n = _worker_trailing_number(lw_worker)
+            if lw_n is None or lw_n in seen:
+                continue          # sidecars deduped among themselves: one charge per physical worker
+            seen.add(lw_n)
+            lw_action = lw.get("action")
+            lw_head = lw.get("head")
+            lw_epoch = lw.get("at_epoch", 0)
+            lw_pid = lw.get("pid_state")
+            correspondent = None
+            for row in charged:
+                if (_same_physical_worker(row["worker"], lw_worker, rtag)
+                        and row["head"] == lw_head and row["action"] == lw_action
+                        and row["at_epoch"] >= lw_epoch):
+                    correspondent = row
+                    break
+            if correspondent is not None:
+                continue          # dedup: the row already carries this charge; the row's class stands
+            shared = None
+            for row in charged:
+                if _same_physical_worker(row["worker"], lw_worker, rtag):
+                    shared = row
+                    break
+            if shared is not None:
+                # Counted once (aggregate + alive/unknown already by the row); re-derive the CLASS
+                # from the newer evidence, so a rename or a head/action change never double-charges.
+                row_cls = ACTION_CLASS.get(shared["action"], "fix")
+                side_cls = ACTION_CLASS.get(lw_action, "fix")
+                if lw_epoch > shared["at_epoch"] and row_cls != side_cls:
+                    used[row_cls] = max(0, used[row_cls] - 1)
+                    used[side_cls] += 1
+                pending += 1
+                continue
+            cls = ACTION_CLASS.get(lw_action, "fix")
+            used[cls] += 1
+            pending += 1
+            inflight += 1
+            if lw_pid == "alive":
+                alive += 1
+            else:
+                unknown += 1
     out = {c: max(0, cap["max_" + c] - used[c]) for c in ("fix", "review")}
     out["used"] = used["fix"] + used["review"]
     out["inflight"] = inflight
     out["alive"] = alive
     out["unknown"] = unknown
+    out["pending"] = pending
     out["total"] = out["fix"] + out["review"]
     # ⛔ `capped` AND THE PER-CLASS PROVENANCE RECORD WHAT THE ARM MAY **NOT** INFER (review P1,
     # 2026-10-31). Without them the NO SLOT arm had to guess the cause of a 0 AGGREGATE from the
@@ -1795,9 +1903,15 @@ def pass_budgets(st: dict, cap: dict, total_override=None, now_epoch=None) -> di
     out["cap"] = {"fix": cap["max_fix"], "review": cap["max_review"]}
     out["used_by_class"] = dict(used)
     if total_override is not None:
+        # ⛔ `--max` IS AN AGGREGATE CEILING OVER ALREADY-CHARGED UNIQUE WORKERS PLUS NEW STARTS
+        # (R2/R4/R7). The already-charged slots (`used_total`) reduce the aggregate headroom, and
+        # each used slot is subtracted ONCE (never double-subtracted) -- so one held reservation
+        # under `--max=1` leaves ZERO new starts.
         _cap = max(0, total_override)
-        out["capped"] = _cap < out["total"]
-        out["total"] = min(out["total"], _cap)
+        used_total = used["fix"] + used["review"]
+        remaining = out["fix"] + out["review"]
+        out["capped"] = _cap < used_total + remaining
+        out["total"] = min(remaining, max(0, _cap - used_total))
     return out
 
 
@@ -4024,6 +4138,177 @@ def bg_path(name: str, suffix: str) -> str:
     return os.path.join(ORCH_DIR, "bg", "%s.%s" % (name, suffix))
 
 
+class _ReservationsUnreadable(Exception):
+    """The reservations directory could not be listed -- an unreadable dir is NOT an empty one."""
+
+
+def _is_regular(path: str) -> bool:
+    """True iff `path` is a REGULAR file -- never a FIFO/directory/device, which must not be opened."""
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _finite_nonneg(v) -> bool:
+    """A finite, non-negative number -- not a bool, not NaN/inf, not a negative."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return v >= 0 and v == v and v != float("inf") and v != float("-inf")
+    except Exception:
+        return False
+
+
+def _pending_sidecars():
+    """The `$O/bg/*.pending.json` reservations, as [(stem, path), ...] -- fail-closed.
+
+    A fresh `$O` with no `bg/` yet (`FileNotFoundError`) means ZERO reservations; any other `OSError`
+    listing `$O/bg` (e.g. `EACCES`) is a hard refusal -- an unreadable reservations directory is not
+    an empty one.
+    """
+    bg = os.path.join(ORCH_DIR, "bg")
+    try:
+        names = os.listdir(bg)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise _ReservationsUnreadable(exc)
+    out = []
+    for f in names:
+        if f.endswith(".pending.json"):
+            out.append((f[:-len(".pending.json")], os.path.join(bg, f)))
+    return out
+
+
+def _read_sidecar(path: str):
+    """The parsed sidecar dict, or None when absent/unreadable/non-regular/corrupt.
+
+    Guarded with a regular-file check before `open()`, so a FIFO/directory at a `*.pending.json`
+    path is rejected (never opened, no hang) and treats the reservation as invalid.
+    """
+    if not _is_regular(path):
+        return None
+    try:
+        # ⛔ `errors="replace"` AND the ValueError arm close the same crash `_read_pid` fixed for pid
+        # files: a non-UTF8 byte decodes strictly to UnicodeDecodeError (a ValueError, NOT OSError),
+        # which would otherwise escape the handler and reach main()'s BaseException as EXIT_CRASH.
+        with open(path, errors="replace") as fh:
+            data = fh.read()
+    except (OSError, ValueError):
+        return None
+    try:
+        obj = json.loads(data)
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _exact_pid(worker):
+    """The exact `$O/bg/<worker>.pid` value, or None -- guarded so a FIFO/directory is never opened."""
+    path = bg_path(worker, "pid")
+    if not _is_regular(path):
+        return None
+    return _read_pid(path)
+
+
+def _clear_sidecar(worker):
+    """Idempotently remove a worker's reservation sidecar (no-op when absent)."""
+    try:
+        os.remove(bg_path(worker, "pending.json"))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+
+
+def reconcile_pending(st, prs, now_epoch, dry_run, repo_tag):
+    """Reconcile `$O/bg/*.pending.json` reservations into holding `live_workers` -- capacity only.
+
+    One ordered exhaustive state table, first matching row wins:
+      1 reject invalid/foreign/corrupt (charge, suppress and release nothing)
+      2 dedup a charged confirmed row that CORRESPONDS to this reservation (same physical worker,
+        row.head == sidecar.head, row.action == sidecar.action, row.at_epoch >= sidecar.at_epoch)
+      3 hold/live (exact pid running)
+      4 terminal dead (exact pid dead)
+      5a bounded expiry (exact pid missing/unreadable/corrupt AND now - at_epoch >= STALE_DISPATCH_S)
+      5b hold/unknown (exact pid missing/unreadable/corrupt AND now - at_epoch < STALE_DISPATCH_S)
+
+    Only the exact `bg_path(worker, "pid")` artifact is read (never the `_worker_pid_files` suffix
+    scan, never `.rc`/log/`.started`). Release/expiry/clear touches capacity ONLY -- never the claim,
+    never a state row. `dry_run=True` performs the same computation with NO writes/deletes.
+
+    Returns the list of holding reservations (rows 3 and 5b) for `pass_budgets` to charge.
+    """
+    live_workers = []
+    for stem, path in _pending_sidecars():
+        obj = _read_sidecar(path)
+        # ── Row 1: invalid/foreign/corrupt → reject before dedup (no charge, no suppression, no class).
+        if obj is None or obj.get("schema") != 1:
+            continue
+        if (obj.get("repo") or "").lower() != (REPO or "").lower():
+            continue
+        if obj.get("repo_tag") != repo_tag:
+            continue
+        worker = obj.get("worker")
+        pr_num = obj.get("pr")
+        head = obj.get("head")
+        action = obj.get("action")
+        at_epoch = obj.get("at_epoch")
+        if not isinstance(worker, str) or not worker or worker != stem:
+            continue
+        if isinstance(pr_num, bool) or not isinstance(pr_num, int) or pr_num <= 0:
+            continue
+        if worker != worker_name(pr_num):
+            continue
+        if not isinstance(head, str) or not re.match(r"^[0-9a-fA-F]{40}$", head):
+            continue
+        if action not in ACTION_CLASS:
+            continue
+        if not _finite_nonneg(at_epoch):
+            continue
+        # ── Row 2: a charged confirmed row that CORRESPONDS to this reservation → dedup.
+        dedup = False
+        for k, v in st.items():
+            if k.startswith("_") or (v.get("kind") or "") == "refused":
+                continue
+            if now_epoch - v.get("at_epoch", 0) >= STALE_DISPATCH_S:
+                continue
+            if _worker_state(v.get("worker"), repo_tag) == "gone":
+                continue
+            if not _same_physical_worker(v.get("worker"), worker, repo_tag):
+                continue
+            if (v.get("head") == head and v.get("action") == action
+                    and v.get("at_epoch", 0) >= at_epoch):
+                dedup = True
+                break
+        if dedup:
+            if not dry_run:
+                _clear_sidecar(worker)   # the persisted row now carries the charge
+            continue
+        # ── Rows 3/4/5a/5b: the exact pid decides live/dead/unknown.
+        pid = _exact_pid(worker)
+        if pid is not None and _pid_running(pid):
+            live_workers.append({"worker": worker, "pr": pr_num, "action": action,
+                                 "head": head, "at_epoch": at_epoch, "pid_state": "alive"})
+            continue
+        if pid is not None:
+            # Row 4: terminal dead → release capacity, clear sidecar, no row, never the claim.
+            if not dry_run:
+                _clear_sidecar(worker)
+            continue
+        # pid is None: missing, unreadable or corrupt (incl. FIFO/directory -- bounded completion).
+        if now_epoch - at_epoch >= STALE_DISPATCH_S:
+            # Row 5a: bounded expiry → release capacity, clear sidecar, no row, claims untouched.
+            if not dry_run:
+                _clear_sidecar(worker)
+            continue
+        # Row 5b: hold/unknown inside the bound.
+        live_workers.append({"worker": worker, "pr": pr_num, "action": action,
+                             "head": head, "at_epoch": at_epoch, "pid_state": "unknown"})
+    return live_workers
+
+
 def _orch_env() -> dict:
     """The environment the harness must run in. `O` is the harness's OWN root for `$O/bg`, so it
     is `ORCH_DIR` here: pr-doctor's `<name>.rc`/`.pid` reads and `nonblocking-dispatch.sh`'s
@@ -5151,6 +5436,27 @@ def dispatch(pr: dict, action: str, text: str, dry: bool,
         return _give_back(
             "worker %s appeared (or its liveness became unreadable) while the worktree "
             "was being prepared -- refusing to spawn a second one" % name)
+    # ── THE DURABLE RESERVATION, WRITTEN BEFORE THE SPAWN (non-dry only; `dry` returned above).
+    # The sidecar is what the NEXT pass reconciles while the spawn is still unconfirmed: it charges
+    # one class slot and one aggregate slot immediately, and carries the worker's identity, head and
+    # action so a later pass can tell "still live" from "dead/expired" without a state row.
+    sidecar = bg_path(name, "pending.json")
+    try:
+        os.makedirs(os.path.dirname(sidecar), exist_ok=True)
+        _tmp = sidecar + ".tmp"
+        with open(_tmp, "w") as f:
+            json.dump({"schema": 1, "repo": REPO, "repo_tag": repo_tag(REPO), "worker": name,
+                       "pr": n, "head": pr.get("headRefOid") or "", "action": action,
+                       "at_epoch": now()}, f)
+        os.replace(_tmp, sidecar)
+    except Exception as exc:
+        try:
+            os.remove(sidecar + ".tmp")
+        except OSError:
+            pass
+        return _give_back("could not write pending reservation for %s (%s: %s) -- the cross-box "
+                          "claim on head %s was released rather than left holding it"
+                          % (name, type(exc).__name__, exc, (pr.get("headRefOid") or "?")[:12]))
     # cwd is HOME for the same TCC reason the old cmux path used it: a cwd under ~/Documents is
     # protected and a launchd-spawned caller has no Full Disk Access. The dispatcher takes absolute
     # paths and does its own `cd "$WT"` internally.
@@ -5193,6 +5499,7 @@ def dispatch(pr: dict, action: str, text: str, dry: bool,
         if code is not None and gate_refused(name, code):
             detail = "gate REFUSED rc=%d (%s)" % (code, refusal_axis(code))
             log("spawn %s: %s -- no agent started, nothing consumed" % (name, detail))
+            _clear_sidecar(name)
             return _give_back(detail)
         # ⛔ carry the CODE and the dispatcher's OWN words. rc=78 (no/stale spawn-gate.sh or a missing
         # brief-gate.sh), rc=80 (THE BRIEF WAS REFUSED by the research-first gate -- see
@@ -5219,12 +5526,19 @@ def dispatch(pr: dict, action: str, text: str, dry: bool,
         detail = "rc=%s: %s" % (rc, (errout or "").strip()
                                 or "the dispatcher exited non-zero with no stderr")
         log("spawn %s -> %s: FAIL %s" % (name, wt, detail[:200]))
+        _clear_sidecar(name)
         return _give_back(detail)
     verdict, detail = _confirm(name)
     if verdict == "refused":
         log("spawn %s: %s -- no agent started, nothing consumed" % (name, detail))
+        _clear_sidecar(name)
         return _give_back(detail)
     if verdict == "unconfirmed":
+        # ⛔ CLASSIFY ON THE VERDICT, NEVER ON THE DETAIL'S WORDING. `_confirm()` has three
+        # `unconfirmed` arms; only one already carries the `PENDING:` prefix (`:4284` running/no
+        # marker), while `lost` (`:4291-4292`) and unreadable `--status` (`:4293`) do not -- so the
+        # detail is normalized here, retaining the original reason verbatim, and `dispatch_pending()`
+        # (which matches the text) sees every unconfirmed verdict for what it is.
         # Nothing durable says either way. NOT recorded, and that is safe BECAUSE liveness is
         # checked before every spawn: if the worker did start, the next pass sees it running.
         # ⛔ THE CLAIM IS KEPT, AND THE FIRST VERSION OF THIS ARM RELEASED IT -- WHICH PUT BACK THE
@@ -5245,9 +5559,11 @@ def dispatch(pr: dict, action: str, text: str, dry: bool,
         # that never existed holds ONE head for ONE lease, while a released claim holds nothing and
         # lets a peer write the same branch underneath a live lane. `refused` (no agent started) and
         # every pre-spawn exit still give the claim back; only "could not tell" keeps it.
-        log("spawn %s -> %s: UNCONFIRMED (%s) -- no state row; the claim is KEPT (the worker may be "
-            "alive: the provider marker lands after the capability gate) and liveness is re-checked "
-            "next pass" % (name, wt, detail))
+        detail = detail if (detail or "").startswith("PENDING:") else "PENDING: " + detail
+        log("spawn %s -> %s: UNCONFIRMED (%s) -- no state row; the sidecar is KEPT (the reservation "
+            "holds its class + aggregate slot) and the claim is KEPT (the worker may be alive: the "
+            "provider marker lands after the capability gate); liveness is re-checked next pass"
+            % (name, wt, detail))
         return False, detail, False
     # ✅ THE CLAIM IS KEPT: a lane is live on this head, and the whole point of the CAS is that no
     # peer may take it while this worker runs. It is released by its LEASE (the worker's own backstop
@@ -5265,7 +5581,7 @@ def load_state() -> dict:
         return {}
 
 
-def save_state(st: dict) -> None:
+def save_state(st: dict) -> bool:
     st["_updated"] = ts()
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
@@ -5273,8 +5589,10 @@ def save_state(st: dict) -> None:
         with open(tmp, "w") as f:
             json.dump(st, f, indent=1)
         os.replace(tmp, STATE)
+        return True
     except Exception as e:
         log("state save failed: %s" % e)
+        return False
 
 
 def _surface_how(skipped: dict) -> str:
@@ -6271,7 +6589,21 @@ def run_pass(args, rubric_note: str = "") -> int:
     # MAX_REVIEW from the environment or the orchestrator plist that `install.sh` renders (the
     # SAME block `orch-loop.sh` gets from launchd). `--max` is an optional extra ceiling.
     cap = capacity()
-    budgets = pass_budgets(st, cap, args.max)
+    now_epoch = now()
+    # ⛔ RECONCILE THE PENDING RESERVATIONS BEFORE THE BUDGETS, on the SAME single pass clock, so a
+    # live/unknown sidecar is charged exactly once and a dead/expired one is released before the
+    # headroom is computed. An unreadable reservations dir is a hard refusal, never "zero pending".
+    try:
+        live_workers = reconcile_pending(st, prs, now_epoch, args.dry_run, _current_repo_tag())
+    except _ReservationsUnreadable as exc:
+        log("REFUSING: the reservations directory %s could not be read (%s) -- an unreadable "
+            "reservation dir is NOT an empty one; nothing dispatched"
+            % (os.path.join(ORCH_DIR, "bg"), exc))
+        return record_exit(EXIT_REFUSING,
+                           "unreadable-reservations: the reservations directory could not be read "
+                           "(%s) -- not zero pending, nothing dispatched" % exc, read="reservations")
+    held_prs = {lw["pr"] for lw in live_workers}
+    budgets = pass_budgets(st, cap, args.max, now_epoch, live_workers)
 
     counts: dict[str, int] = {}
     for _, a, _w, _cr in classified:
@@ -6591,6 +6923,10 @@ def run_pass(args, rubric_note: str = "") -> int:
     carried = 0              # of `undeliverable`: refused in an EARLIER pass, still in cooldown
     stalled = {"cooldown": 0, "budget": 0, "brief": 0}
     spent = {"fix": 0, "review": 0}
+    reserved = 0             # in-pass PENDING reservations charged this pass (class + aggregate)
+    pending_n = 0            # == reserved; the count of `pending` outcomes this pass
+    outcomes = []            # every classified candidate gets EXACTLY ONE {pr, action, status, detail}
+    confirmed_names = []     # worker names this pass CONFIRMED, whose sidecars clear after a good save
 
     def _finish(dispatched: int = 0, undeliverable: int = 0, stalled: dict | None = None) -> int:
         """The ONE exit: it prints `dispatched N of M queued — <why>`, records it, and returns rc.
@@ -6974,6 +7310,10 @@ def run_pass(args, rubric_note: str = "") -> int:
             # NUMBER it is talking about). The gate already decided -- this is evidence, not a gate.
             room = box_room()
             code, verdict = EXIT_NO_CAPACITY, "NO-CAPACITY"
+        elif not dispatched and pending_n > 0:
+            # ⛔ A PENDING-ONLY PASS IS NOT IDLE AND NOT SLOTS-FULL: it reserved capacity for N
+            # unconfirmed spawns, wrote no confirmed row, and re-reads them next pass. rc 0, non-IDLE.
+            code, verdict = EXIT_CLEAN, "PENDING"
         elif not dispatched and (budgets["total"] == 0 or held):
             verdict = "SLOTS-FULL"
         head = "VERDICT=%s" % verdict
@@ -7029,12 +7369,23 @@ def run_pass(args, rubric_note: str = "") -> int:
                      " and this does NOT clear by waiting")
         elif verdict == "SLOTS-FULL":
             head += "; capacity is present and the queue is being served"
+        elif verdict == "PENDING":
+            head += ("; %d unconfirmed spawn(s) reserved a class+aggregate slot this pass, wrote no "
+                     "confirmed row, and are re-read next pass" % pending_n)
+        # ⛔ ONE OUTCOME LINE PER CLASSIFIED CANDIDATE (lossless diagnostics, R6): every candidate
+        # got exactly one {pr, action, status, detail} entry, echoed here so a reader sees what
+        # happened to each PR without re-deriving it from the counters.
+        for o in outcomes:
+            log("OUTCOME #%s %s: %s" % (o["pr"], o["status"], o.get("detail", "")))
         log("dispatched %d of %d queued — %s" % (dispatched, queued, head + "; " + why))
         # ⛔ 2 AND 3 ARE DIFFERENT FACTS, so they get different codes: 2 = I could not read the
         # world (the PR list, the checks); 3 = I read it and the TRANSPORT would not take the order.
         # Collapsing them (both used to be 2) is why a launcher could not tell "the dispatcher is
         # blind" from "the transport refused the order". 6 is the third fact (#2291): the BOX said
         # there is no room, nothing was consumed, and it clears by itself.
+        _outcome_counts = {}
+        for _o in outcomes:
+            _outcome_counts[_o["status"]] = _outcome_counts.get(_o["status"], 0) + 1
         return record_exit(code, head + "; " + why, queued=queued, dispatched=dispatched, prs=delivered,
                            open_prs=queue_n,
                            dry_run=bool(args.dry_run),
@@ -7047,6 +7398,8 @@ def run_pass(args, rubric_note: str = "") -> int:
                            surface_unreadable=blind_surface,
                            surface_partial=blind_partial,
                            surface_abandoned=blind_abandoned,
+                           pending=pending_n,
+                           outcomes=outcomes, outcome_counts=_outcome_counts,
                            ownership_read_failed=own_err[:160] if own_err else "",
                            ownership_note=OWNERSHIP_NOTE[:160])
     # ⛔ ACCOUNTING IS ITS OWN PASS OVER THE QUEUE, AND THAT IS THE FIX (review round 2, P1 --
@@ -7103,7 +7456,19 @@ def run_pass(args, rubric_note: str = "") -> int:
                         "cooldown -- repair: %s"
                         % (key, action, _as_int(prev.get("refusals")), COOLDOWN_S // 60,
                            (prev.get("why") or "see the earlier refusal line")[:160]))
+            outcomes.append({"pr": p["number"], "action": action,
+                             "status": ("refused" if (prev.get("kind") or "") == "refused"
+                                         else "held"),
+                             "detail": ("refused earlier, waiting out a cooldown"
+                                         if (prev.get("kind") or "") == "refused"
+                                         else "worker in flight (cooldown)")})
         elif ((prev.get("kind") or "") == "refused"
+              # ⛔ A HELD RESERVATION OUTRANKS A STALE REFUSAL (fresh-review P2, #4679). A PENDING
+              # dispatch writes NO row, so a durable refusal's row survives beside the new sidecar; on
+              # a later pass the live/unknown reservation is the fact, and the stale refusal must not
+              # be re-read as a current refusal (which would `undeliverable`/`carried`/`escalate` a
+              # worker that is actually held). The dispatch loop's held-reservation check owns it.
+              and p["number"] not in held_prs
               # ⛔ A REFUSAL WHOSE COOLDOWN HAS EXPIRED IS STILL UNDELIVERED WORK WHEN THIS PASS
               # CANNOT RETRY IT (review round 3 — reproduced). The arm above only covers a row
               # INSIDE its cooldown. Six minutes after it expires, a SATURATED pass (`total == 0`, and
@@ -7124,17 +7489,57 @@ def run_pass(args, rubric_note: str = "") -> int:
                     "retry it (fix=%d review=%d left) -- repair: %s"
                     % (key, action, _as_int(prev.get("refusals")), budgets["fix"],
                        budgets["review"], (prev.get("why") or "see the earlier refusal line")[:160]))
+            outcomes.append({"pr": p["number"], "action": action, "status": "refused",
+                             "detail": "refused earlier; no budget to retry this pass"})
     for p, action, why, cr in classified:
         key = str(p["number"])
         if key in covered:
             continue
         prev = st.get(key) or {}
-        if dispatched >= budgets["total"]:
-            stalled["budget"] += 1
-            break
+        # ⛔ A HELD RESERVATION (live or unknown pending sidecar) SUPPRESSES this PR even with spare
+        # slots, and even when `worker_live_for()` is misled to False by a shared `.rc`/aged `.started`.
+        if p["number"] in held_prs:
+            stalled["worker-running"] = stalled.get("worker-running", 0) + 1
+            outcomes.append({"pr": p["number"], "action": action, "status": "held",
+                             "detail": "pending reservation held (worker live or unknown)"})
+            continue
         cls = ACTION_CLASS.get(action, "fix")
+        # ⛔ THE EXHAUSTED ARMS NEVER SILENT-BREAK (R8). Every candidate that hits a spent aggregate
+        # or class budget still gets ONE outcome; an expired `kind:"refused"` row at the current head
+        # is still counted as carried/undeliverable and escalated, otherwise it is `deferred`.
+        if dispatched + reserved >= budgets["total"]:
+            if (prev.get("kind") or "") == "refused":
+                undeliverable += 1
+                carried += 1
+                if _as_int(prev.get("refusals")) >= REFUSAL_ESCALATE_AT:
+                    escalated.append("#%s" % key)
+                    log("ESCALATE #%s (%s): refused %d consecutive times and the AGGREGATE budget "
+                        "is now exhausted -- repair: %s"
+                        % (key, action, _as_int(prev.get("refusals")),
+                           (prev.get("why") or "see the earlier refusal line")[:160]))
+                outcomes.append({"pr": p["number"], "action": action, "status": "refused",
+                                 "detail": "refused earlier; aggregate budget exhausted this pass"})
+            else:
+                stalled["budget"] += 1
+                outcomes.append({"pr": p["number"], "action": action, "status": "deferred",
+                                 "detail": "aggregate budget exhausted"})
+            continue
         if spent[cls] >= budgets[cls]:
-            stalled["budget"] += 1
+            if (prev.get("kind") or "") == "refused":
+                undeliverable += 1
+                carried += 1
+                if _as_int(prev.get("refusals")) >= REFUSAL_ESCALATE_AT:
+                    escalated.append("#%s" % key)
+                    log("ESCALATE #%s (%s): refused %d consecutive times and the %s budget "
+                        "is now exhausted -- repair: %s"
+                        % (key, action, _as_int(prev.get("refusals")), cls,
+                           (prev.get("why") or "see the earlier refusal line")[:160]))
+                outcomes.append({"pr": p["number"], "action": action, "status": "refused",
+                                 "detail": "refused earlier; %s budget exhausted this pass" % cls})
+            else:
+                stalled["budget"] += 1
+                outcomes.append({"pr": p["number"], "action": action, "status": "deferred",
+                                 "detail": "%s budget exhausted" % cls})
             continue
         # ⛔ THE COOLDOWN GUARD IS NOT HERE ANY MORE (#2710's accounting pass owns it, above):
         # `covered` is what keeps a row from being re-dispatched, and the guard there counts the
@@ -7156,6 +7561,8 @@ def run_pass(args, rubric_note: str = "") -> int:
             # (#2980 review cycle 6, P2).
             log("#%s (%s): worker %s is still running -- not spawning a second one"
                 % (key, action, " / ".join(worker_names_for(key))))
+            outcomes.append({"pr": p["number"], "action": action, "status": "held",
+                             "detail": "worker still running -- one worker per PR"})
             continue
         if live is None:
             # ⛔ UNANSWERABLE IS NOT "FREE" (see worker_live): skip, loudly. It clears as soon as
@@ -7182,6 +7589,8 @@ def run_pass(args, rubric_note: str = "") -> int:
             stalled["live-unreadable"] = stalled.get("live-unreadable", 0) + 1
             log("#%s (%s): worker %s liveness could not be read -- skipping rather than "
                 "spawning blind over a possibly live worker" % (key, action, worker_name(key)))
+            outcomes.append({"pr": p["number"], "action": action, "status": "failed",
+                             "detail": "worker liveness could not be read"})
             continue
         text = brief(p, action, why, cr)
         if not text:
@@ -7189,6 +7598,8 @@ def run_pass(args, rubric_note: str = "") -> int:
             # skip: it must reach the undeliverable count, or the pass exits 0 with work in hand.
             stalled["brief"] += 1
             undeliverable += 1
+            outcomes.append({"pr": p["number"], "action": action, "status": "failed",
+                             "detail": "could not render an order"})
             continue
         ok, detail, record = dispatch(p, action, text, args.dry_run, rubric_note)
         if not ok:
@@ -7210,6 +7621,9 @@ def run_pass(args, rubric_note: str = "") -> int:
                 stalled[ctoken] = stalled.get(ctoken, 0) + 1
                 if ctoken == CLAIM_UNREADABLE_TOKEN:
                     undeliverable += 1
+                outcomes.append({"pr": p["number"], "action": action,
+                                 "status": ("failed" if ctoken == CLAIM_UNREADABLE_TOKEN else "held"),
+                                 "detail": detail[:200]})
                 continue
             # ⛔ THE BOX REFUSING AND THE TRANSPORT REFUSING ARE TWO FACTS (#2291). They arrived
             # here as one `undeliverable += 1`, with one code, and therefore one remedy. The gate
@@ -7225,11 +7639,18 @@ def run_pass(args, rubric_note: str = "") -> int:
             # next pass, where it is either a live worker (`worker-running`, nothing to do) or a landed
             # refusal with its own axis.
             if dispatch_pending(detail):
+                # ⛔ PENDING CHARGES ITS CLASS AND THE AGGREGATE NOW, but writes NO state row, is NOT a
+                # launch and NOT an undeliverable: it consumes one class slot and one aggregate slot
+                # immediately, keeps its claim and sidecar, and is re-read next pass.
+                spent[cls] += 1
+                reserved += 1
+                pending_n += 1
                 stalled["spawn-pending"] = stalled.get("spawn-pending", 0) + 1
-                log("#%s (%s): spawn %s -- the pass is NOT told whether an agent started. This is a "
-                    "third outcome, not a failure: re-read next pass (a live worker is nothing to do, "
-                    "and a refusal has landed its exit status by then)."
-                    % (key, action, detail[:200]))
+                outcomes.append({"pr": p["number"], "action": action, "status": "pending",
+                                 "detail": detail[:200]})
+                log("#%s (%s): spawn PENDING (%s) -- not a launch, not undeliverable; it consumed "
+                    "its class+aggregate reservation, wrote no state row, kept its claim and sidecar, "
+                    "and is re-read next pass" % (key, action, detail[:200]))
                 continue
             # ⛔ A PASS WITH NO CHECKOUT IS THE SAME KIND OF REFUSAL, AND IT IS SEPARATED FIRST (see
             # `NO_CHECKOUT_REFUSAL`). Counted on the `undeliverable` axis -- the pass placed nothing,
@@ -7240,6 +7661,8 @@ def run_pass(args, rubric_note: str = "") -> int:
             if no_checkout_refused(detail):
                 stalled[NO_CHECKOUT_TOKEN] = stalled.get(NO_CHECKOUT_TOKEN, 0) + 1
                 undeliverable += 1
+                outcomes.append({"pr": p["number"], "action": action, "status": "failed",
+                                 "detail": "no checkout supplied"})
                 log("#%s (%s): not dispatched -- this pass was given NO CHECKOUT, so no worktree "
                     "can be materialised and no order can be placed; nothing was consumed and the "
                     "dispatch chain was NEVER INVOKED -- supply the checkout: %s"
@@ -7259,6 +7682,8 @@ def run_pass(args, rubric_note: str = "") -> int:
             if rubric_refused(detail):
                 stalled["rubric"] = stalled.get("rubric", 0) + 1
                 undeliverable += 1
+                outcomes.append({"pr": p["number"], "action": action, "status": "refused",
+                                 "detail": "rubric does not match this repo"})
                 log("#%s (%s): not dispatched -- this pass holds a rubric that is not %s's, so no "
                     "order can be placed; nothing was consumed and the dispatch chain was never "
                     "invoked (the whole note is on this pass's `rubric:` line)"
@@ -7308,6 +7733,8 @@ def run_pass(args, rubric_note: str = "") -> int:
                 log("#%s (%s): REFUSED and RECORDED -- this will not clear by waiting, so the row "
                     "holds a %d-min cooldown (refusal %d of %d before escalation); fix the cause: %s"
                     % (key, action, COOLDOWN_S // 60, n_ref, REFUSAL_ESCALATE_AT, detail[:160]))
+                outcomes.append({"pr": p["number"], "action": action, "status": "refused",
+                                 "detail": detail[:200]})
             elif axis:
                 # ⛔ NO COOLDOWN, NO BUDGET SLOT, AND A VERDICT THE CODE CAN CARRY. `record` is False
                 # for this class on purpose (nothing was consumed), so a row here would burn a
@@ -7316,6 +7743,8 @@ def run_pass(args, rubric_note: str = "") -> int:
                 # means the transport would not take the order, and it exits 3 with "repair the
                 # chain"; this one exits 6 with the axis's own remedy.
                 no_room.append((p["number"], action, axis))
+                outcomes.append({"pr": p["number"], "action": action, "status": "refused",
+                                 "detail": "the BOX refused: %s" % axis})
                 log("#%s (%s): the BOX refused this order (%s, %s) -- no agent started and nothing "
                     "was consumed; next: %s"
                     % (key, action, detail[:120], axis, GATE_NEXT_ACTION.get(axis, "?")))
@@ -7323,6 +7752,8 @@ def run_pass(args, rubric_note: str = "") -> int:
                 log("#%s (%s): not dispatched -- retried on the next pass: %s"
                     % (key, action, detail[:160]))
                 undeliverable += 1
+                outcomes.append({"pr": p["number"], "action": action, "status": "failed",
+                                 "detail": detail[:200]})
             continue
         if not args.dry_run:
             st[key] = {"action": action, "worker": worker_name(key), "kind": "spawn",
@@ -7330,9 +7761,18 @@ def run_pass(args, rubric_note: str = "") -> int:
         spent[cls] += 1
         dispatched += 1
         delivered.append(p["number"])
+        confirmed_names.append(worker_name(key))
+        outcomes.append({"pr": p["number"], "action": action, "status": "confirmed",
+                         "detail": detail[:200]})
 
     if not args.dry_run:
-        save_state(st)
+        saved_ok = save_state(st)
+        if saved_ok is not False:
+            # ⛔ CLEAR CONFIRMED SIDECARS ONLY AFTER save_state SUCCEEDS: a failed save leaves the
+            # sidecar so the live charge survives to the next pass (the persisted row is the only
+            # other carrier of the charge, and it did not persist).
+            for w in confirmed_names:
+                _clear_sidecar(w)
     # A partial blindness that DID dispatch stays a clean pass, because then the readable half was
     # WORKED; zero dispatches rides the same helper as the two early exits above.
     return _finish(dispatched, undeliverable, stalled)
