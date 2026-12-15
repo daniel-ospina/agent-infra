@@ -164,34 +164,58 @@ cat > "$R/bin/git" <<EOS
 #!/usr/bin/env bash
 real_git='$REAL_GIT'
 { printf 'GIT_CALL'; for a in "\$@"; do printf '\\t%s' "\$a"; done; printf '\\n'; } >> "\${GIT_CALL_LOG:-/dev/null}"
-# Observe the physical repository actually selected by each saved-ref read, resolving any -C operand
-# from THIS invocation's directory before the real git runs. An aliased spelling of the same worktree
-# is the same read; a read that lands on the peer is not.
-selected="\$(pwd -P)"; prev=""; is_ls=0
-for a in "\$@"; do
-  if [ "\$prev" = "-C" ]; then
-    case "\$a" in /*) _p="\$a" ;; *) _p="\$selected/\$a" ;; esac
-    if [ -d "\$_p" ]; then selected="\$(cd "\$_p" 2>/dev/null && pwd -P)"; else selected="UNRESOLVED"; fi
-  fi
-  case "\$a" in ls-remote) is_ls=1 ;; esac
-  prev="\$a"
+# Observe the physical repository actually selected by each saved-ref read, resolving every -C
+# operand in order from THIS invocation's directory before the real git runs. No argument position
+# or raw spelling is assumed: a cwd-only call, an option before the subcommand, or an aliased path
+# still names the same physical checkout.
+orig=("\$@")
+selected="\$(pwd -P)"; subcmd=""
+while [ "\$#" -gt 0 ]; do
+  a="\$1"
+  case "\$a" in
+    --) shift; [ "\$#" -gt 0 ] && subcmd="\$1"; break ;;
+    -C)
+      shift; p="\${1:-}"
+      if [ -n "\$p" ] && [ "\$selected" != "UNRESOLVED" ]; then
+        case "\$p" in /*) _p="\$p" ;; *) _p="\$selected/\$p" ;; esac
+        if [ -d "\$_p" ]; then selected="\$(cd "\$_p" 2>/dev/null && pwd -P)" || selected="UNRESOLVED"; else selected="UNRESOLVED"; fi
+      fi
+      ;;
+    -C?*)
+      p="\${a#-C}"
+      if [ -n "\$p" ] && [ "\$selected" != "UNRESOLVED" ]; then
+        case "\$p" in /*) _p="\$p" ;; *) _p="\$selected/\$p" ;; esac
+        if [ -d "\$_p" ]; then selected="\$(cd "\$_p" 2>/dev/null && pwd -P)" || selected="UNRESOLVED"; else selected="UNRESOLVED"; fi
+      fi
+      ;;
+    -c) shift ;;
+    -*) ;;
+    *) subcmd="\$a"; break ;;
+  esac
+  shift
 done
+is_ls=0
+[ "\$subcmd" = "ls-remote" ] && is_ls=1
 if [ "\$is_ls" = 1 ]; then
   printf 'GIT_LS_READ\\t%s\\t%s\\n' "\$selected" "\$(pwd -P)" >> "\${GIT_CALL_LOG:-/dev/null}"
 fi
-if [ "\${1:-}" = "-C" ] && [ "\${3:-}" = "ls-remote" ]; then
-  repo="\${2:-}"
-  out="\$("\$real_git" "\$@")"; rc=\$?
-  if [ "\$rc" -eq 0 ] && [ -n "\${LATE_REF_ORIGIN:-}" ] && [ ! -f "\${LATE_REF_MARKER:?}" ] \
-     && [ "\$(cd "\$repo" 2>/dev/null && pwd -P)" = "\$(cd "\${LATE_REF_WT:?}" 2>/dev/null && pwd -P)" ]; then
-    sha="\$(printf 'late\\n' | "\$real_git" -C "\$LATE_REF_ORIGIN" hash-object -w --stdin)"
-    "\$real_git" -C "\$LATE_REF_ORIGIN" update-ref "\${LATE_REF_NAME:-refs/wip/issue-4152-late}" "\$sha"
-    : > "\$LATE_REF_MARKER"
+# Inject the late ref once, on the FIRST successful lookup whose observed physical checkout is the
+# target. That reader still gets its original pre-injection result; the next reader sees the change.
+if [ "\$is_ls" = 1 ] && [ -n "\${LATE_REF_ORIGIN:-}" ] && [ ! -f "\${LATE_REF_MARKER:?}" ] \
+   && [ "\$selected" != "UNRESOLVED" ]; then
+  late_wt="\$(cd "\${LATE_REF_WT:?}" 2>/dev/null && pwd -P)"
+  if [ -n "\$late_wt" ] && [ "\$selected" = "\$late_wt" ]; then
+    out="\$("\$real_git" "\${orig[@]}")"; rc=\$?
+    if [ "\$rc" -eq 0 ] && [ ! -f "\${LATE_REF_MARKER:?}" ]; then
+      sha="\$(printf 'late\\n' | "\$real_git" -C "\$LATE_REF_ORIGIN" hash-object -w --stdin)"
+      "\$real_git" -C "\$LATE_REF_ORIGIN" update-ref "\${LATE_REF_NAME:-refs/wip/issue-4152-late}" "\$sha"
+      : > "\$LATE_REF_MARKER"
+    fi
+    printf '%s\\n' "\$out"
+    exit "\$rc"
   fi
-  printf '%s\\n' "\$out"
-  exit "\$rc"
 fi
-exec "\$real_git" "\$@"
+exec "\$real_git" "\${orig[@]}"
 EOS
 chmod 755 "$R/bin/git"
 # Fixture $O: real brief-gate.sh + the real spawn-gate.sh functions (brief_gate_run is the shipped
@@ -313,6 +337,35 @@ if [ "$_RC" = 75 ] && saved_ref_reads_ok 2 "$TARGET_WT" \
 else
   bad "R1d late target ref expected worker refusal with no model turn (rc=$_RC ls reads=[$(ls_reads_summary)] log=$(tr '\n' ' ' < "$R/o/bg/r1-late.log" 2>/dev/null | cut -c1-240))"
 fi
+del_wip "$TARGET_ORIGIN" issue-4152-late 2>/dev/null || true
+# Equivalent Git invocations of the same saved-ref read — an option before the subcommand, a
+# directory-only call with no -C, and an aliased path spelling — must key the late change to the
+# observed physical target, preserve the triggering reader's original result, and let the next
+# reader see the added ref.
+[ -e "$TMP/late alias" ] || ln -s "$R" "$TMP/late alias" 2>/dev/null || bad "R1d fixture: could not create aliased parent"
+late_invocation_probe() { # <label> <cwd> <git args...>
+  local label="$1" cwd="$2"; shift 2
+  local out1 rc1 out2 rc2 hit1 hit2
+  del_wip "$TARGET_ORIGIN" issue-4152-late 2>/dev/null || true
+  rm -f "$R/late.marker"; : > "$R/git.log"
+  out1="$( cd "$cwd" && env PATH="$R/bin:$PATH" GIT_CALL_LOG="$R/git.log" \
+      LATE_REF_ORIGIN="$TARGET_ORIGIN" LATE_REF_WT="$TARGET_WT" LATE_REF_MARKER="$R/late.marker" \
+      git "$@" 2>&1 )"; rc1=$?
+  out2="$( cd "$cwd" && env PATH="$R/bin:$PATH" GIT_CALL_LOG="$R/git.log" \
+      LATE_REF_ORIGIN="$TARGET_ORIGIN" LATE_REF_WT="$TARGET_WT" LATE_REF_MARKER="$R/late.marker" \
+      git "$@" 2>&1 )"; rc2=$?
+  case "$out1" in *refs/wip/issue-4152-late*) hit1=1 ;; *) hit1=0 ;; esac
+  case "$out2" in *refs/wip/issue-4152-late*) hit2=1 ;; *) hit2=0 ;; esac
+  if [ "$rc1" = 0 ] && [ "$rc2" = 0 ] && [ -f "$R/late.marker" ] \
+     && [ "$hit1" = 0 ] && [ "$hit2" = 1 ] && saved_ref_reads_ok 2 "$TARGET_WT"; then
+    ok "R1d/$label: observes the target and injects the late ref only for the next reader"
+  else
+    bad "R1d/$label: late injection missed or not preserved (rc1=$rc1 rc2=$rc2 hit1=$hit1 hit2=$hit2 marker=$([ -f "$R/late.marker" ] && echo 1 || echo 0) ls reads=[$(ls_reads_summary)])"
+  fi
+}
+late_invocation_probe "option-before-subcommand" "$R/caller" --no-pager -C "$TARGET_WT" ls-remote --refs origin 'refs/wip/*'
+late_invocation_probe "directory-only" "$TARGET_WT" --no-pager ls-remote --refs origin 'refs/wip/*'
+late_invocation_probe "alias" "$R/caller" -C "$TMP/late alias/target-wt/" --no-pager ls-remote --refs origin 'refs/wip/*'
 del_wip "$TARGET_ORIGIN" issue-4152-late 2>/dev/null || true
 # Relative worktree and relative prompt resolve to the same physical target, not the caller's cwd.
 : > "$R/git.log"; rm -f "$R/pi.log"; mk_keyed_brief "$R/rel-brief.md"
