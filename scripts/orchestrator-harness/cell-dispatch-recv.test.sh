@@ -925,7 +925,6 @@ git -C "$SEED10" worktree add -q -b fix/t10r "$T10/wt-replay" main
 T10R_WT="$(cd "$T10/wt-replay" && pwd -P)"
 new_o t10replay
 stage_brief t10replay "$T10/b.md" --worktree "$T10R_WT" --branch fix/t10r >/dev/null 2>&1
-_rep_stage="$("$REAL_GIT" -C "$SEED10" rev-parse refs/heads/fix/t10r 2>/dev/null || true)"
 stub_mode fast
 out="$(env -u REPO -u CLAIM_REPO -u WORKTREE ENV_FILE="$T10CUSTOM" CELL_HOME="$CELLH" HOME="$CELLH" \
        RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
@@ -978,6 +977,23 @@ ck "T10o an unresolvable HEAD (orphan branch) between launch and _run is refused
 d=json.load(open(sys.argv[1]))
 raise SystemExit(0 if d.get("error")=="worktree-checkout-refused" and d.get("nb_rc")==78 and "unresolvable-head" in (d.get("detail") or "") else 1)' \
       "$OBASE/state/remote-dispatch/$DID/state.json" 2>/dev/null \
+      && echo 0 || echo 1)"
+# A branch change between stage and launch is refused even though launch receives no --branch
+# (the remote_dispatch shape): the identity accepted at stage is preserved into launch.
+git -C "$SEED10" worktree add -q -b fix/t10s "$T10/wt-between" main
+T10S_WT="$(cd "$T10/wt-between" && pwd -P)"
+new_o t10between
+stage_brief t10between "$T10/b.md" --worktree "$T10S_WT" --branch fix/t10s >/dev/null 2>&1
+"$REAL_GIT" -C "$T10S_WT" checkout -q -b other-mid
+stub_mode fast
+out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE CELL_HOME="$CELLH" HOME="$CELLH" \
+       RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10between --worktree "$T10S_WT" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+ck "T10s a branch change between stage and launch is refused with the staged identity named and no worker" \
+   "$([ "$(jsonf outcome "$out")" = "worktree-checkout-refused" ] \
+      && case "$(jsonf detail "$out")" in *"named:fix/t10s"*"other-mid"*) true;; *) false;; esac \
+      && [ ! -f "$OBASE/bg/t10between.launcher" ] && [ ! -d "$OBASE/state/remote-dispatch/lock-t10between" ] \
       && echo 0 || echo 1)"
 
 # Nested directory inside an enclosing repository and an orphan HEAD are NOT valid checkouts at
