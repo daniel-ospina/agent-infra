@@ -3390,7 +3390,7 @@ BEGIN {
   # prose is the natural register for count-shaped words; reading it as a count of blocking findings
   # is exactly the over-block the contract in this file says a P3 never is. The gate near `print frag`
   # below therefore narrows the count reader on a [P3]-LEADING line to a LINE that SMEARS a
-  # BLOCKING signal — a P0-P2 severity token, or the word blocking/blocker, ANYWHERE on the line — the
+  # BLOCKING signal — a P0-P2 severity token (singular or plural), or blocking/blocker(s), ANYWHERE on the line — the
   # one case where a P3 tag is a smuggling attempt rather than a note. A negated form (`non-blocking`,
   # `nonblocking`, `non blocking`) is stripped before the smear test, so a note that SAYS it is
   # non-blocking is not read as a blocker. It is confined to [P3]-leading lines, so every non-P3 line
@@ -3405,12 +3405,14 @@ BEGIN {
   p3_smear = 0
   if (p3note) {
     # ⛔ STRIP THE NEGATION BEFORE THE SMEAR TEST (issue #4233): `non-blocking`/`nonblocking`/`non
-    # blocking` says the finding is NOT blocking, so its `blocking` must not smear the line. The
-    # strip is narrow on purpose — `non[[:space:]-]*block(ing|er)` — so `not blocking` (a free-standing
-    # negation, the fail-closed direction) is left intact and still smears.
+    # blocking` (and `non-blocker`/`non-blockers`) says the finding is NOT blocking, so its
+    # `blocking`/`blocker` must not smear the line. The strip is narrow on purpose —
+    # `non[[:space:]-]*block(ing|ers?)` — so `not blocking` (a free-standing negation, the fail-closed
+    # direction) is left intact and still smears. The smear tokens admit plurals (`p0s`/`p1s`/`p2s`,
+    # `blockers`) so a plural count cannot slip past the gate.
     _p3l = line
-    gsub(/non[[:space:]-]*block(ing|er)/, "", _p3l)
-    p3_smear = (_p3l ~ /(^|[^[:alnum:]])(p[0-2]|blocking|blocker)([^[:alnum:]]|$)/)
+    gsub(/non[[:space:]-]*block(ing|ers?)/, "", _p3l)
+    p3_smear = (_p3l ~ /(^|[^[:alnum:]])(p[0-2]s?|blocking|blockers?)([^[:alnum:]]|$)/)
   }
   for (arm = 1; arm <= 3; arm++) {
     re = (arm == 1) ? fwd : (arm == 2 ? mir : mul)
@@ -3476,7 +3478,7 @@ BEGIN {
       # ⛔ THE [P3] NOTE GATE (issue #4233, fourth shape — see `p3note`/`p3_smear` above): on a line
       # the reviewer tagged non-blocking, an ordinary prose count is the NOTE speaking (a consequence
       # explanation, a dated filename, a hypothetical article), not a reported blocker — so it is not
-      # emitted. Only a line that SMEARS a blocking signal (a P0-P2 token, or blocking/blocker, after
+      # emitted. Only a line that SMEARS a blocking signal (a P0-P2 token, or blocking/blocker(s), after
       # the negation strip) still refuses, so a [P3] tag cannot smuggle a blocking count past the
       # reader. The smear test reads the WHOLE line, not just the fragment — `[P3] P1 defects remaining:
       # 2` smears via its pre-count `P1`, and `[P3] 2 defects remain (P1)` smears via its post-count
