@@ -2121,7 +2121,8 @@ for _hcase in noorigin readfail hashfail; do
     if [ "$(spawns_for "prd-4152h-$_hcase")" = 0 ] && [ "$_hrf_rc" = 6 ] \
        && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
        && [ "$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$WR_GITLOG")" = 0 ] \
-       && grep -qiE 'repository destination.*unreadable' "$TMP/r5h-readfail.out" 2>/dev/null; then
+       && grep -qiE 'repository destination.*unreadable' "$TMP/r5h-readfail.out" 2>/dev/null \
+       && ! grep -qi 'different repository destination' "$TMP/r5h-readfail.out" 2>/dev/null; then
       ok "R5h/readfail a local origin read failure stops retry before grading with an unreadable-destination diagnosis and no offer or retirement"
     else
       bad "R5h/readfail origin read failure mishandled (rc=$_hrf_rc spawns=$(spawns_for "prd-4152h-$_hcase") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5h-readfail.out" | tr '\n' ' '))"
@@ -2134,7 +2135,8 @@ for _hcase in noorigin readfail hashfail; do
     if [ "$(spawns_for "prd-4152h-$_hcase")" = 0 ] && [ "$_hhf_rc" = 6 ] \
        && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
        && [ "$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$WR_GITLOG")" = 0 ] \
-       && grep -qiE 'repository destination.*unreadable' "$TMP/r5h-hashfail.out" 2>/dev/null; then
+       && grep -qiE 'repository destination.*unreadable' "$TMP/r5h-hashfail.out" 2>/dev/null \
+       && ! grep -qi 'different repository destination' "$TMP/r5h-hashfail.out" 2>/dev/null; then
       ok "R5h/hashfail a local origin hash failure stops retry before grading with an unreadable-destination diagnosis and no offer or retirement"
     else
       bad "R5h/hashfail origin hash failure mishandled (rc=$_hhf_rc spawns=$(spawns_for "prd-4152h-$_hcase") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5h-hashfail.out" | tr '\n' ' '))"
