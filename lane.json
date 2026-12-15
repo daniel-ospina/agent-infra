@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/.pi/agent/state/ai4094-20261215/pi.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4094-write-outcome"
+    },
+    {
+      "kind": "sha",
+      "value": "33768429ee2b3b7e445a4f1296de467c5390cc42"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/fix/4094-write-outcome"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 36,
+  "ended_at": 1797339903,
+  "exit_code": 0,
+  "heartbeat_at": 1797339903,
+  "host": "pi-cell-1",
+  "issue": 4094,
+  "kind": "lane",
+  "lane_id": "pi-cell-1.klane-4094-1797339867-p779907-cc993865",
+  "lease_until": 1797342303,
+  "pid": 779907,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797339867,
+  "state": "DONE",
+  "tag": "4094",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fix/4094-write-outcome"
+}
