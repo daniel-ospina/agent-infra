@@ -1020,6 +1020,16 @@ new_o t10orphan
 out="$(stage_brief t10orphan "$T10/b.md" --worktree "$T10U_WT" 2>/dev/null)"
 ck "T10r stage refuses an unresolvable HEAD (orphan branch) with the local diagnosis" \
    "$([ "$(jsonf outcome "$out")" = "worktree-checkout-refused" ] && case "$(jsonf detail "$out")" in *unresolvable-head*) true;; *) false;; esac && echo 0 || echo 1)"
+# A detached HEAD naming a commit object that does not resolve passes a plain `rev-parse HEAD`;
+# the receiver requires a resolvable COMMIT too (same rule as worker-supply).
+git -C "$SEED10" worktree add -q -b fix/t10v "$T10/wt-unres" main
+T10V_WT="$(cd "$T10/wt-unres" && pwd -P)"
+T10V_GD="$("$REAL_GIT" -C "$T10V_WT" rev-parse --absolute-git-dir 2>/dev/null)"
+printf '%040d\n' 1 > "$T10V_GD/HEAD"
+new_o t10unres
+out="$(stage_brief t10unres "$T10/b.md" --worktree "$T10V_WT" 2>/dev/null)"
+ck "T10t stage refuses a detached HEAD whose commit object does not resolve" \
+   "$([ "$(jsonf outcome "$out")" = "worktree-checkout-refused" ] && case "$(jsonf detail "$out")" in *unresolvable-head*) true;; *) false;; esac && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
