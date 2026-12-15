@@ -59,6 +59,10 @@ import { isPrintMode, isPrintModeEnv } from "../shared/print-mode.js";
 // after a pi upgrade, leaving the checkpoint gate inert while the extension
 // reported itself loaded.
 import { isToolCallEventType } from "../shared/tool-call-event.js";
+// #1868: handler-owned provenance for a bash command rewritten by review-enforcer's
+// #984 PATH shim — the checkpoint gate validates the CALLER's command while the
+// executed text keeps the prefix (read ONLY in the checkpoint branch, below).
+import { readCommandProvenance } from "../shared/command-provenance.js";
 // #2242: ONE spawn-outcome classification for the whole harness (the `review-enforcer`
 // dispatch floor reads it too). A private copy here would drift, and the drift is silent:
 // a status this extension does not know reads as a completed dispatch, advancing a
@@ -2534,6 +2538,10 @@ export function validateToolCall(
   // edit/write). Optional so every existing caller/test stays valid, and its
   // absence is a DENY — the write allowance is fail-closed.
   targetPath?: unknown,
+  // #1868: another handler mutated event.input.command after the recorded shim.
+  // Fail-closed in BOTH checkpoint branches (pending AND fresh-ok) — an
+  // explicit refusal, not a sentinel that could fall through `block:false`.
+  provenanceChanged: boolean = false,
 ): { block: boolean; reason?: string; wouldBlock?: boolean; freshTokenBlock?: boolean } {
   // #357 (Task 5): validateToolCall is PURE — it never writes audit. The
   // handler owns every audit write (single-audit: one entry per blocked /
@@ -2573,6 +2581,9 @@ export function validateToolCall(
     // the gate or take down the enforcement chain).
     if (toolName === "bash" && typeof command !== "string") {
       return { block: true, reason: `⛔ checkpoint gate — step "${step.name}" bash call is malformed (command missing or non-string) — BLOCK (fail-closed)` };
+    }
+    if (provenanceChanged) {
+      return { block: true, reason: `⛔ checkpoint gate — step "${step.name}" command provenance changed after the handler shim (another handler mutated event.input.command) — BLOCK (fail-closed)` };
     }
     if (checkpoint?.ok) {
       // Fresh phase-correct token in place: read/loop_enforcer stay allowed
@@ -3148,6 +3159,15 @@ export default function (pi: ExtensionAPI) {
       // tool (warn is audit-only); checkpoint_skipped_warn is the ONLY audit for
       // the call (advance precedes would-block evaluation — no double
       // warn_blocked + checkpoint_skipped_warn).
+      // #1868: handler-owned provenance — when review-enforcer's #984 PATH shim
+      // rewrote event.input.command, validate the CALLER's recorded command; if
+      // another handler changed the text after the shim, fail closed explicitly.
+      const provenance = toolName === "bash"
+        ? readCommandProvenance(event, command)
+        : ({ state: "none" } as const);
+      const checkpointCommand = provenance.state === "intact" ? provenance.rawCommand : command;
+      const provenanceChanged = provenance.state === "changed";
+
       if (mode === "warn") {
         // #357 review: consume a present passable force file on a warn-mode
         // advance too — warn auto-advances without honoring it, but the one-shot
@@ -3202,7 +3222,7 @@ export default function (pi: ExtensionAPI) {
           });
         }
         advanceCheckpoint(target);
-        const result = validateToolCall(toolName, command, ownerStep, mode, writeTarget);
+        const result = validateToolCall(toolName, checkpointCommand, ownerStep, mode, writeTarget, provenanceChanged);
         if (result.block) {
           const trail = target.steps
             .map((s, i) => i === checkpointIndex ? `[${s.name}]` : s.name)
@@ -3236,7 +3256,7 @@ export default function (pi: ExtensionAPI) {
       // token NOT ok — the escape is the only way out; record an ok:false marker
       // for allowed calls so a producer-timing tool_result (!ok@call → ok@result)
       // can advance. Blocked calls never advance and emit no marker.
-      const result = validateToolCall(toolName, command, ownerStep, mode, writeTarget);
+      const result = validateToolCall(toolName, checkpointCommand, ownerStep, mode, writeTarget, provenanceChanged);
       if (result.block) {
         const key = checkpointKey(target);
         // #357 (Task 8, j): consecutive-block streak — ≥3 → park immediately.

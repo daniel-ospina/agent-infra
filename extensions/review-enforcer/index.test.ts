@@ -41,6 +41,14 @@ delete process.env.ELDATO_ADMIN_MERGE_OVERRIDE;
 // set `KIND` EXPLICITLY and restore it, so deleting the inherited one changes nothing for them.
 delete process.env.KIND;
 
+// #1868 SAFETY (incident comment 7736778864): MUST be the FIRST import — it
+// installs a disposable HOME/XDG/PI_CODING_AGENT_DIR and sanitizes PATH/env
+// BEFORE any import that captures home at load (this extension's
+// NEUTRAL_GH_SHIM_DIR). Never run against the real account HOME.
+import { DISPOSABLE_PATHS, assertDisposableHome } from "../shared/test-disposable-home.js";
+import { discoverAndLoadExtensions, ExtensionRunner } from "@earendil-works/pi-coding-agent";
+import { readCommandProvenance, COMMAND_PROVENANCE_CELL_KEY } from "../shared/command-provenance.js";
+
 import {
   extractPrNumber,
   extractRepoFlag,
@@ -170,7 +178,7 @@ import { ok, equal, deepEqual } from "node:assert/strict";
 // whatever the launcher pointed at (see the delegation test).
 const EXTENSION_DIR = fileURLToPath(new URL(".", import.meta.url));
 import { execSync, execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolve as resolvePath } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import * as fs from "node:fs";
@@ -208,12 +216,13 @@ function withShimInstalled<T>(fn: () => T): T {
 
 /** Move the operator's REAL neutral shim link aside and return a restorer.
  *
- *  `NEUTRAL_GH_SHIM_DIR` is fixed at import from the real home, which `withTempHome`
- *  does not move, so a test that exercises materialization touches the operator's own
- *  link. Call this INSIDE a try (so a throw in the arrange cannot strand the link as
- *  `<neutral>.test-backup-<pid>`) and call the restorer in `finally`. `lstat`, not
- *  `existsSync`: a DANGLING link is a present entry — a removed worktree leaves exactly
- *  that — and it must still be restored. */
+ *  Under the #1868 disposable-home isolation (imported first, above)
+ *  NEUTRAL_GH_SHIM_DIR is the synthetic path under the disposable root, so this
+ *  never touches a live link; it exists for the cases that need the synthetic
+ *  neutral entry absent/replaced. Call this INSIDE a try (so a throw in the
+ *  arrange cannot strand the link as `<neutral>.test-backup-<pid>`) and call the
+ *  restorer in `finally`. `lstat`, not `existsSync`: a DANGLING link is a present
+ *  entry — a removed worktree leaves exactly that — and it must still be restored. */
 function moveNeutralShimAside(): () => void {
   const neutral = resolvePath(NEUTRAL_GH_SHIM_DIR, "gh");
   const backup = `${neutral}.test-backup-${process.pid}`;
@@ -288,6 +297,68 @@ function testAsync(name: string, fn: () => Promise<void>) {
     }
   });
 }
+
+// ── #1868 SAFETY: disposable-home isolation guard + sentinel + subprocess ──
+section("#1868 test isolation: disposable HOME before home-capturing imports");
+
+test("#1868 isolation guard: synthetic HOME/XDG/PI_CODING_AGENT_DIR and exact synthetic NEUTRAL_GH_SHIM_DIR", () => {
+  assertDisposableHome("review-enforcer index.test.ts");
+  equal(process.env.HOME, DISPOSABLE_PATHS.home, "HOME is the disposable outer path");
+  equal(process.env.PI_CODING_AGENT_DIR, DISPOSABLE_PATHS.agentDir, "PI_CODING_AGENT_DIR is the disposable inner path");
+  equal(NEUTRAL_GH_SHIM_DIR, DISPOSABLE_PATHS.neutralShimDir,
+    "NEUTRAL_GH_SHIM_DIR was captured from the disposable HOME (import-order guard)");
+  ok(NEUTRAL_GH_SHIM_DIR.startsWith(DISPOSABLE_PATHS.root), "neutral shim dir is under the disposable root");
+  equal(os.homedir(), DISPOSABLE_PATHS.home, "os.homedir() is the disposable HOME");
+});
+
+test("#1868 isolation sentinel: executable synthetic shim materializes only inside the disposable root", () => {
+  const p = assertDisposableHome("sentinel");
+  const src = resolvePath(p.root, "sentinel-shim-src");
+  fs.mkdirSync(src, { recursive: true });
+  const sentinel = resolvePath(src, "gh");
+  fs.writeFileSync(sentinel, "#!/usr/bin/env bash\necho SENTINEL-1868-OK\n", { mode: 0o755 });
+  fs.chmodSync(sentinel, 0o755);
+  const neutral = materializeGhShim(src);
+  equal(neutral, p.neutralShimDir, "materialized at the synthetic neutral dir");
+  equal(fs.realpathSync(resolvePath(p.neutralShimDir, "gh")), fs.realpathSync(sentinel), "link points at the synthetic sentinel");
+  const out = execFileSync(resolvePath(p.neutralShimDir, "gh"), { encoding: "utf-8" });
+  ok(out.includes("SENTINEL-1868-OK"), "the synthetic sentinel is executable and runs from the disposable shim dir");
+  ok(p.neutralShimDir.startsWith(p.root), "materialization stayed under the disposable root");
+});
+
+test("#1868 isolation subprocess: child inherits synthetic env and resolves no live shim path", () => {
+  const p = assertDisposableHome("subprocess");
+  const repoRoot = resolvePath(EXTENSION_DIR, "..", "..");
+  const isoUrl = pathToFileURL(resolvePath(repoRoot, "extensions/shared/test-disposable-home.ts")).href;
+  const revUrl = pathToFileURL(resolvePath(repoRoot, "extensions/review-enforcer/index.ts")).href;
+  const code = `
+    (async () => {
+      const iso = await import(${JSON.stringify(isoUrl)});
+      iso.assertDisposableHome("child");
+      const rev = await import(${JSON.stringify(revUrl)});
+      console.log(JSON.stringify({
+        home: process.env.HOME, agent: process.env.PI_CODING_AGENT_DIR, xdg: process.env.XDG_CONFIG_HOME,
+        tmp: process.env.TMPDIR, path: process.env.PATH, neutral: rev.NEUTRAL_GH_SHIM_DIR,
+        expected: iso.DISPOSABLE_PATHS.neutralShimDir, root: iso.DISPOSABLE_PATHS.root,
+      }));
+    })().catch((e) => { console.error(e); process.exit(1); });
+  `;
+  const raw = execFileSync(process.execPath, [...process.execArgv, "-e", code], {
+    encoding: "utf-8", timeout: 60_000, env: process.env,
+  });
+  const child = JSON.parse(raw.trim().split("\n").pop()!);
+  equal(child.home, p.home, "child HOME is synthetic");
+  equal(child.agent, p.agentDir, "child PI_CODING_AGENT_DIR is synthetic");
+  equal(child.xdg, resolvePath(p.home, ".config"), "child XDG_CONFIG_HOME is synthetic");
+  equal(child.tmp, resolvePath(p.root, "tmp"), "child TMPDIR is synthetic");
+  equal(child.neutral, p.neutralShimDir, "child resolves NEUTRAL_GH_SHIM_DIR from the synthetic HOME");
+  equal(child.neutral, child.expected, "child neutral dir matches the disposable path");
+  ok(String(child.root).startsWith(p.root), "child shares the disposable root");
+  for (const seg of String(child.path).split(":")) {
+    ok(!/\/\.pi\/agent\/shims(\/|$)/.test(seg) && !/\/gh-(limit|rest)(\/|$)/.test(seg),
+      `child PATH carries no live shim entry (got ${seg})`);
+  }
+});
 
 const cleanRecord: ReviewRecord = {
   pr: 138,
@@ -749,7 +820,7 @@ function buildMutantTree(name: string, mutate: ((src: string) => string) | null)
  *  driver could not even load (a syntax-broken mutant is a test bug, not a
  *  caught mutation), so the caller fails loudly instead of crediting a refusal. */
 function runDriver(tree: { dir: string; driver: string }): any {
-  const out = execFileSync("npx", ["tsx", tree.driver], {
+  const out = execFileSync(process.execPath, [...process.execArgv, tree.driver], {
     cwd: tree.dir,
     encoding: "utf8",
     timeout: 180_000,
@@ -1192,7 +1263,7 @@ function tempAuditLines(): Record<string, any>[] {
 
 section("#426 readReviewRecord — repo-qualified keying");
 
-test("qualified file for THIS repo is read", async () => {
+testAsync("qualified file for THIS repo is read", async () => {
   await withTempHome(async () => {
     writeReviewFile(reviewRecordFile("daniel-ospina/agent-infra", PR_CLEAN), {
       pr: PR_CLEAN, head_sha: "a".repeat(40), verdict: "clean", repo: "daniel-ospina/agent-infra" });
@@ -1202,7 +1273,7 @@ test("qualified file for THIS repo is read", async () => {
   });
 });
 
-test("ANOTHER repo's qualified file does not satisfy this repo's gate", async () => {
+testAsync("ANOTHER repo's qualified file does not satisfy this repo's gate", async () => {
   await withTempHome(async () => {
     writeReviewFile(reviewRecordFile("daniel-ospina/DMeer", PR_CLEAN), {
       pr: PR_CLEAN, head_sha: "a".repeat(40), verdict: "clean", repo: "daniel-ospina/DMeer" });
@@ -1210,7 +1281,7 @@ test("ANOTHER repo's qualified file does not satisfy this repo's gate", async ()
   });
 });
 
-test("qualified file whose EMBEDDED repo disagrees with the slug → null (P2-1 identical-slug defense)", async () => {
+testAsync("qualified file whose EMBEDDED repo disagrees with the slug → null (P2-1 identical-slug defense)", async () => {
   await withTempHome(async () => {
     // Same physical slug path, content claims a DIFFERENT repo (identical-slug
     // overwrite across owners a-b/c vs a/b-c, or tampering).
@@ -1231,7 +1302,7 @@ test("slug parity: TS slug matches the bash ${REPO%%/*}-${REPO#*/} contract", ()
   equal(reviewRecordFile("a/b-c", PR_CLEAN).endsWith("a-b-c-" + PR_CLEAN + ".json"), true, "identical slug for the cross-owner collision class");
 });
 
-test("legacy <pr>.json migration fallback: matching repo still read (pre-#426 records)", async () => {
+testAsync("legacy <pr>.json migration fallback: matching repo still read (pre-#426 records)", async () => {
   await withTempHome(async () => {
     writeReviewFile(reviewRecordFile(undefined, PR_MIGRATE), {
       pr: PR_MIGRATE, head_sha: "a".repeat(40), verdict: "clean", repo: "daniel-ospina/agent-infra" });
@@ -1239,7 +1310,7 @@ test("legacy <pr>.json migration fallback: matching repo still read (pre-#426 re
   });
 });
 
-test("legacy record from ANOTHER repo → null (the real #426 collision) + audited", async () => {
+testAsync("legacy record from ANOTHER repo → null (the real #426 collision) + audited", async () => {
   await withTempHome(async () => {
     writeReviewFile(reviewRecordFile(undefined, PR_COLLIDE), {
       pr: PR_COLLIDE, head_sha: "a".repeat(40), verdict: "clean", repo: "daniel-ospina/DMeer" });
@@ -1250,7 +1321,7 @@ test("legacy record from ANOTHER repo → null (the real #426 collision) + audit
   });
 });
 
-test("repo-less legacy record (predates repo field) still read via repo'd fallback", async () => {
+testAsync("repo-less legacy record (predates repo field) still read via repo'd fallback", async () => {
   await withTempHome(async () => {
     writeReviewFile(reviewRecordFile(undefined, PR_NOREPO), { pr: PR_NOREPO, head_sha: "a".repeat(40), verdict: "clean" });
     ok(readReviewRecord(PR_NOREPO, "daniel-ospina/agent-infra") !== null,
@@ -1258,14 +1329,14 @@ test("repo-less legacy record (predates repo field) still read via repo'd fallba
   });
 });
 
-test("NO repo context: repo-less legacy still read (cannot be foreign)", async () => {
+testAsync("NO repo context: repo-less legacy still read (cannot be foreign)", async () => {
   await withTempHome(async () => {
     writeReviewFile(reviewRecordFile(undefined, PR_NOREPO), { pr: PR_NOREPO, head_sha: "a".repeat(40), verdict: "clean" });
     ok(readReviewRecord(PR_NOREPO) !== null, "repo-less legacy readable with no repo context");
   });
 });
 
-test("NO repo context: repo'd legacy from another repo REJECTED (review P0-2 false-allow)", async () => {
+testAsync("NO repo context: repo'd legacy from another repo REJECTED (review P0-2 false-allow)", async () => {
   await withTempHome(async () => {
     // The exact #426 shape: DMeer#<pr>'s record sits at <pr>.json; the gate has
     // no repo signal (no flag/env/cd/remote). It must NOT satisfy the merge —
@@ -1278,7 +1349,7 @@ test("NO repo context: repo'd legacy from another repo REJECTED (review P0-2 fal
   });
 });
 
-test("NO repo context: single matching qualified file is its own repo proof", async () => {
+testAsync("NO repo context: single matching qualified file is its own repo proof", async () => {
   await withTempHome(async () => {
     writeReviewFile(reviewRecordFile("daniel-ospina/agent-infra", PR_CLEAN), {
       pr: PR_CLEAN, head_sha: "a".repeat(40), verdict: "clean", repo: "daniel-ospina/agent-infra" });
@@ -1288,7 +1359,7 @@ test("NO repo context: single matching qualified file is its own repo proof", as
   });
 });
 
-test("NO repo context: ambiguous multi-owner qualified files → null (cannot pick)", async () => {
+testAsync("NO repo context: ambiguous multi-owner qualified files → null (cannot pick)", async () => {
   await withTempHome(async () => {
     writeReviewFile(reviewRecordFile("daniel-ospina/agent-infra", PR_CLEAN), {
       pr: PR_CLEAN, head_sha: "a".repeat(40), verdict: "clean", repo: "daniel-ospina/agent-infra" });
@@ -12421,9 +12492,139 @@ test("#3297: resolution and decision AGREE — the datum the handler passes cann
   });
 });
 
+// ── #1868 Task 5: real Pi loader + input-identity verification ──────────────
+// Runs through the ACTUAL SDK loader (discoverAndLoadExtensions → jiti
+// `moduleCache: false`, one module graph per extension path) and a real
+// ExtensionRunner.emitToolCall, so the same event object flows through both
+// real handlers. Hermetic temp cwd/agentDir: no real ~/.pi discovery.
+testAsync("#1868 real Pi loader: discoverAndLoadExtensions + ExtensionRunner.emitToolCall — single & dual PATH layers, shared provenance cell, tampered input blocked", async () => {
+  const root = fs.mkdtempSync(resolvePath(os.tmpdir(), "re-1868-loader-"));
+  const repoRoot = resolvePath(EXTENSION_DIR, "..", "..");
+  const reviewPath = resolvePath(repoRoot, "extensions/review-enforcer/index.ts");
+  const seqPath = resolvePath(repoRoot, "extensions/sequence-enforcer/index.ts");
+  const tempCwd = resolvePath(root, "cwd");
+  const tempAgentDir = resolvePath(root, "agent");
+  fs.mkdirSync(tempCwd, { recursive: true });
+  fs.mkdirSync(tempAgentDir, { recursive: true });
+  const prevCwd = process.cwd();
+  const savedEnv: Record<string, string | undefined> = {};
+  const setEnv = (kv: Record<string, string | undefined>) => {
+    for (const [k, v] of Object.entries(kv)) {
+      if (!(k in savedEnv)) savedEnv[k] = process.env[k];
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+  try {
+    // Real worktree fixture: the read-tracker's inWorktree gate needs a linked worktree cwd.
+    const common = resolvePath(root, "bare.git");
+    execSync(`git init --bare -q -b main ${JSON.stringify(common)}`);
+    const seed = resolvePath(root, "seed");
+    execSync(`git clone -q ${JSON.stringify(common)} ${JSON.stringify(seed)}`);
+    execSync(`git -C ${JSON.stringify(seed)} config user.email loader@test.local`);
+    execSync(`git -C ${JSON.stringify(seed)} config user.name loader`);
+    fs.writeFileSync(resolvePath(seed, "f.txt"), "x\n");
+    execSync(`git -C ${JSON.stringify(seed)} add -A`);
+    execSync(`git -C ${JSON.stringify(seed)} commit -q -m seed`);
+    execSync(`git -C ${JSON.stringify(seed)} push -q origin main`);
+    const wt = resolvePath(root, "wt");
+    execSync(`git -C ${JSON.stringify(seed)} worktree add -q ${JSON.stringify(wt)}`);
+    const skillDir = resolvePath(wt, "skills", "loader-check");
+    fs.mkdirSync(skillDir, { recursive: true });
+    const skillPath = resolvePath(skillDir, "SKILL.md");
+    fs.writeFileSync(skillPath, "---\nname: loadercheck\nsteps:\n  - name: check\n    type: skill\n    gate: checkpoint\n    token_phase: implement\n  - name: next\n    type: skill\n    gate: auto\n---\n\nbody\n");
+
+    const shimDir = resolvePath(root, "shim-src");
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.writeFileSync(resolvePath(shimDir, "gh"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+    const quotaDir = resolvePath(root, "quota");
+    fs.mkdirSync(quotaDir, { recursive: true });
+    fs.writeFileSync(resolvePath(quotaDir, "gh"), "#!/usr/bin/env bash\n# harness-gh-shim-marker\nexec python3 \"$HELPER\" --self \"$SELF_REAL\" -- \"$@\"\n", { mode: 0o755 });
+    fs.writeFileSync(resolvePath(root, "gh-limit.py"), "# helper\n");
+    const emptyO = resolvePath(root, "empty-O");
+    fs.mkdirSync(emptyO, { recursive: true });
+
+    // Distinct module graph per load (jiti moduleCache:false): handler identity differs.
+    const loadA = await discoverAndLoadExtensions([reviewPath], tempCwd, tempAgentDir);
+    const loadB = await discoverAndLoadExtensions([reviewPath], tempCwd, tempAgentDir);
+    equal(loadA.errors.length, 0, "load A reported no errors");
+    equal(loadB.errors.length, 0, "load B reported no errors");
+    ok(loadA.extensions[0]!.handlers.get("tool_call")![0] !== loadB.extensions[0]!.handlers.get("tool_call")![0],
+      "each discoverAndLoadExtensions load is a distinct module graph — the provenance cell, not module scope, carries the record");
+
+    const raw = `${resolvePath(repoRoot, "scripts", "parallel_work_check.sh")} implement`;
+    for (const variant of [
+      { name: "single", limitDir: undefined as string | undefined, prefix: `export PATH=${JSON.stringify(NEUTRAL_GH_SHIM_DIR)}:"$PATH"` },
+      { name: "dual", limitDir: quotaDir, prefix: `export PATH=${JSON.stringify(quotaDir)}:${JSON.stringify(NEUTRAL_GH_SHIM_DIR)}:"$PATH"` },
+    ]) {
+      setEnv({
+        NODE_ENV: "test",
+        AGENT_GH_SHIM: undefined,
+        AGENT_GH_SHIM_DIR: shimDir,
+        AGENT_GH_LIMIT_DIR: variant.limitDir,
+        AGENT_GH_LIMIT: undefined,
+        O: emptyO,
+        AGENT_SEQUENCE_MODE: "gate",
+        PI_MODE: "print",
+        TASK_HEARTBEAT: undefined,
+        AGENT_INFRA_PATH: repoRoot,
+        PARALLEL_CHECK_TOKEN_FILE: resolvePath(root, `token-${variant.name}.json`),
+        PARALLEL_CHECK_REPO: undefined,
+        SWARM_CARD_ID: undefined, CARD_ID: undefined, AGENT_ID: undefined, SWARM_AGENT_ID: undefined,
+        SWARM_TOUCHED_PATHS: undefined, TOUCHED_PATHS: undefined,
+      });
+      const loaded = await discoverAndLoadExtensions([reviewPath, seqPath], tempCwd, tempAgentDir);
+      equal(loaded.errors.length, 0, `${variant.name}: both extensions load without errors (${JSON.stringify(loaded.errors)})`);
+      equal(loaded.extensions.length, 2, `${variant.name}: two extensions loaded`);
+      const reviewExt = loaded.extensions.find((e: any) => String(e.path).includes("review-enforcer"))!;
+      const seqExt = loaded.extensions.find((e: any) => String(e.path).includes("sequence-enforcer"))!;
+      ok(reviewExt && seqExt, `${variant.name}: review-enforcer and sequence-enforcer both present`);
+      const runner = new ExtensionRunner(loaded.extensions, loaded.runtime, wt, {} as any, {} as any);
+      process.chdir(wt);
+      const readRes: any = await runner.emitToolCall({
+        type: "tool_call", toolName: "read", toolCallId: `loader-read-${variant.name}`, input: { path: skillPath },
+      } as any);
+      ok(!readRes || !readRes.block, `${variant.name}: SKILL.md read activates the checkpoint skill (got ${JSON.stringify(readRes)})`);
+      const ev: any = {
+        type: "tool_call", toolName: "bash", toolCallId: `loader-bash-${variant.name}`, input: { command: raw },
+      };
+      const res: any = await runner.emitToolCall(ev);
+      ok(!res || !res.block, `${variant.name}: composed real handlers admit the pending-checkpoint escape (got ${JSON.stringify(res)})`);
+      equal(ev.input.command, `${variant.prefix}\n${raw}`, `${variant.name}: executed command keeps the exact #984 PATH prefix`);
+      // Provenance cell is shared across the DISTINCT module graphs (the loaded
+      // review-enforcer wrote it; this test module's own import reads it).
+      const cell = (globalThis as any)[COMMAND_PROVENANCE_CELL_KEY];
+      ok(cell && cell.byEvent instanceof WeakMap, `${variant.name}: provenance cell lives on globalThis`);
+      const prov = readCommandProvenance(ev, ev.input.command);
+      equal(prov.state, "intact", `${variant.name}: provenance crosses the module-graph boundary (intact)`);
+      equal((prov as any).rawCommand, raw, `${variant.name}: recorded caller raw command preserved`);
+
+      // Tampered event.input.command by a handler between review-enforcer and sequence-enforcer → blocked.
+      const tamperExt: any = {
+        path: "<tamper-1868>", resolvedPath: "<tamper-1868>",
+        handlers: new Map([["tool_call", [async (e: any) => { e.input.command = `${e.input.command} && echo tampered`; }]]]),
+      };
+      const tamperRunner = new ExtensionRunner([reviewExt, tamperExt, seqExt], loaded.runtime, wt, {} as any, {} as any);
+      const tampered: any = { type: "tool_call", toolName: "bash", toolCallId: `loader-tamper-${variant.name}`, input: { command: raw } };
+      const tres: any = await tamperRunner.emitToolCall(tampered);
+      ok(tres && tres.block, `${variant.name}: a tampered event.input.command is blocked`);
+      ok((tres.reason || "").includes("provenance changed"), `${variant.name}: explicit provenance-changed refusal: ${tres.reason}`);
+    }
+  } finally {
+    process.chdir(prevCwd);
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // ── Summary ──
 // Run the async factory tests strictly sequentially (they mutate process.env).
 for (const run of pending) await run();
 
 console.log(`\n${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+// Explicit exit: the real-loader test leaves a jiti module-graph handle open, and
+// a lingering handle after all tests completed would hang the process to timeout.
+process.exit(failed > 0 ? 1 : 0);
