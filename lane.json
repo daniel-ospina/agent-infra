@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1787-build-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1787-conditional-promotion"
+    },
+    {
+      "kind": "sha",
+      "value": "3616e7436dec8781a820475803b2a60a1abcda29"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/fix/1787-conditional-promotion"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1659,
+  "ended_at": 1797358665,
+  "exit_code": 0,
+  "heartbeat_at": 1797358665,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1787-build-dec15-1797357006-p1323787-41e5a185",
+  "lease_until": 1797362865,
+  "pid": 1323787,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797357006,
+  "state": "DONE",
+  "tag": "dmeer-1787-build-dec15",
+  "worktree": "/home/cmux/DMeer/.worktrees/fix/1787-conditional-promotion"
+}
