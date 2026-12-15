@@ -31,9 +31,16 @@ set -u
 # Clear only repository-selection Git variables: the selected checkout must decide every Git call,
 # while unrelated transport/tracing settings stay inherited.
 _clear_git_repo_env() {
+  local _v
   unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
         GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE \
-        GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_NO_REPLACE_OBJECTS GIT_PREFIX
+        GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_NO_REPLACE_OBJECTS GIT_PREFIX \
+        GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL \
+        GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM
+  for _v in $(compgen -e GIT_CONFIG_KEY_ 2>/dev/null || true) \
+            $(compgen -e GIT_CONFIG_VALUE_ 2>/dev/null || true); do
+    unset "$_v"
+  done
 }
 NAME="${1:-}"
 if [ "$NAME" = "--status" ]; then

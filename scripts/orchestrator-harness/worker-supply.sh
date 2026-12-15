@@ -612,15 +612,24 @@ brief_gate_missing() { # <gate output>
 # whose commit resolves (symbolic-ref rc 1) is legitimate; an unavailable remote stays the gate's
 # separate UNVERIFIED warning, never this local-identity refusal.
 _clear_git_repo_env() {
+  local _v
   unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
         GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE \
-        GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_NO_REPLACE_OBJECTS GIT_PREFIX
+        GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_NO_REPLACE_OBJECTS GIT_PREFIX \
+        GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL \
+        GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM
+  for _v in $(compgen -e GIT_CONFIG_KEY_ 2>/dev/null || true) \
+            $(compgen -e GIT_CONFIG_VALUE_ 2>/dev/null || true); do
+    unset "$_v"
+  done
 }
 _wt_git() {
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
       -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
       -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_REPLACE_REF_BASE \
-      -u GIT_SHALLOW_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_PREFIX git "$@"
+      -u GIT_SHALLOW_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_PREFIX \
+      -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_NOSYSTEM git "$@"
 }
 _wt_local_identity_use() { # <worktree> -> _WTL_STATE/_WTL_ROOT/_WTL_GITDIR/_WTL_HEAD/_WTL_BRANCH
   _WTL_STATE=""; _WTL_ROOT=""; _WTL_GITDIR=""; _WTL_HEAD=""; _WTL_BRANCH=""

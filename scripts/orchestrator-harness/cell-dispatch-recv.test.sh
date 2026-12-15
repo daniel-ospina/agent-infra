@@ -137,6 +137,9 @@ mode=fast; [ -f "${O}/.stub/mode" ] && mode="$(cat "${O}/.stub/mode")"
   echo "ENV_CLAIM_REPO=${CLAIM_REPO:-}"
   echo "ENV_GIT_DIR=${GIT_DIR:-}"
   echo "ENV_GIT_TRACE=${GIT_TRACE:-}"
+  echo "ENV_GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT:-}"
+  echo "ENV_GIT_ALLOW_PROTOCOL=${GIT_ALLOW_PROTOCOL:-}"
+  echo "ENV_GIT_CONFIG_GLOBAL=${GIT_CONFIG_GLOBAL:-}"
   echo "CUSTOM_MARK=${CUSTOM_KEYS_MARK:-}"
 } > "${O}/bg/$n.launcher"
 [ -n "${O_WORK_FROM_FILE:-}" ] && echo "SNIPPET_RAN=1" >> "${O}/bg/$n.launcher"
@@ -801,17 +804,26 @@ git -C "$SEED10P" -c user.email=t@t -c user.name=t commit -q --allow-empty -m pe
 git -C "$SEED10P" remote add origin "$ORIGIN10P"
 git -C "$SEED10P" worktree add -q -b fix/t10 "$T10/peer-wt" main
 PEER10="$(cd "$T10/peer-wt" && pwd -P)"
+PEER10_GD="$(git -C "$PEER10" rev-parse --absolute-git-dir 2>/dev/null)"
 new_o t10
 printf 'brief for t10\n' > "$T10/b.md"
 SHA10="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T10/b.md")"
 stage_brief t10lane "$T10/b.md" --worktree "$T10_WT" >/dev/null 2>&1
+ck "T10-control the peer Git directory is a real linked repository distinct from the target" \
+   "$([ -d "$PEER10_GD" ] \
+      && [ "$PEER10_GD" != "$(git -C "$T10_WT" rev-parse --absolute-git-dir 2>/dev/null)" ] \
+      && [ "$(git --git-dir="$PEER10_GD" rev-parse --abbrev-ref HEAD 2>/dev/null)" = "fix/t10" ] \
+      && echo 0 || echo 1)"
 # Normal loader: $HOME/keys.env exports a FOREIGN worktree/repository default.
 T10CELL="$T10/cellhome"; mkdir -p "$T10CELL"
 {
   printf 'declare -x WORKTREE=%s\n' "$PEER10"
   printf 'declare -x REPO=%s\n' "$PEER10"
-  printf 'declare -x GIT_DIR=%s\n' "$PEER10/.git/worktrees/peer-wt"
+  printf 'declare -x GIT_DIR=%s\n' "$PEER10_GD"
   printf 'declare -x GIT_TRACE=%s\n' "$T10/git-trace.log"
+  printf 'declare -x GIT_TERMINAL_PROMPT=0\n'
+  printf 'declare -x GIT_ALLOW_PROTOCOL=file:https\n'
+  printf 'declare -x GIT_CONFIG_GLOBAL=%s\n' "$T10/foreign-gitconfig"
   printf 'declare -x CUSTOM_KEYS_MARK=normal\n'
 } > "$T10CELL/keys.env"
 stub_mode fast
@@ -839,6 +851,9 @@ ck "T10c the launcher's ARGUMENT 2 names the accepted checkout (physical root, l
       && grep -qxF "BRANCH_CUR=fix/t10" "$L10" \
       && grep -qxF "ENV_GIT_DIR=" "$L10" \
       && grep -qxF "ENV_GIT_TRACE=$T10/git-trace.log" "$L10" \
+      && grep -qxF "ENV_GIT_TERMINAL_PROMPT=0" "$L10" \
+      && grep -qxF "ENV_GIT_ALLOW_PROTOCOL=file:https" "$L10" \
+      && grep -qxF "ENV_GIT_CONFIG_GLOBAL=" "$L10" \
       && grep -qxF "CUSTOM_MARK=normal" "$L10" \
       && echo 0 || echo 1)"
 ck "T10d …and the loader's foreign WORKTREE/REPO default did not reach the worker" \
@@ -853,8 +868,11 @@ T10CUSTOM="$T10/custom-keys.env"
 {
   printf 'declare -x WORKTREE=%s\n' "$PEER10"
   printf 'declare -x REPO=%s\n' "$PEER10"
-  printf 'declare -x GIT_DIR=%s\n' "$PEER10/.git/worktrees/peer-wt"
+  printf 'declare -x GIT_DIR=%s\n' "$PEER10_GD"
   printf 'declare -x GIT_TRACE=%s\n' "$T10/git-trace.log"
+  printf 'declare -x GIT_TERMINAL_PROMPT=0\n'
+  printf 'declare -x GIT_ALLOW_PROTOCOL=file:https\n'
+  printf 'declare -x GIT_CONFIG_GLOBAL=%s\n' "$T10/foreign-gitconfig"
   printf 'declare -x CUSTOM_KEYS_MARK=custom\n'
 } > "$T10CUSTOM"
 new_o t10b
@@ -883,8 +901,12 @@ ck "T10f the detached supervisor sources the manifest's custom env path and the 
       && grep -qxF "PWD_REAL=$T10_WT" "$L10B" \
       && grep -qxF "GIT_TOP=$T10_WT" "$L10B" \
       && grep -qxF "BRANCH_CUR=fix/t10" "$L10B" \
+      && grep -qE '^GIT_DIR=.*/t10/seed/\.git/worktrees/wt$' "$L10B" \
       && grep -qxF "ENV_GIT_DIR=" "$L10B" \
       && grep -qxF "ENV_GIT_TRACE=$T10/git-trace.log" "$L10B" \
+      && grep -qxF "ENV_GIT_TERMINAL_PROMPT=0" "$L10B" \
+      && grep -qxF "ENV_GIT_ALLOW_PROTOCOL=file:https" "$L10B" \
+      && grep -qxF "ENV_GIT_CONFIG_GLOBAL=" "$L10B" \
       && grep -qxF "CUSTOM_MARK=custom" "$L10B" \
       && echo 0 || echo 1)"
 
@@ -979,15 +1001,17 @@ T10ENV_WT="$(cd -P "$T10/wt-env" && pwd -P)"
 new_o t10envinherit
 stage_brief t10envinherit "$T10/b.md" --worktree "$T10ENV_WT" >/dev/null 2>&1
 stub_mode fast
-out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE GIT_DIR="$PEER10/.git/worktrees/peer-wt" \
+out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE GIT_DIR="$PEER10_GD" GIT_ALLOW_PROTOCOL=file \
        CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" \
        RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
        bash "$RECV" launch --dispatch-id "$DID" --name t10envinherit --worktree "$T10ENV_WT" \
        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
 L10E="$OBASE/bg/t10envinherit.launcher"
-ck "T10j4 an inherited GIT_DIR with no loader file is cleared before the worker" \
+ck "T10j4 an inherited real GIT_DIR and GIT_ALLOW_PROTOCOL with no loader file are cleared before the worker" \
    "$([ "$(jsonf outcome "$out")" = "launched" ] && [ -f "$L10E" ] \
       && grep -qxF "ENV_GIT_DIR=" "$L10E" \
+      && grep -qxF "ENV_GIT_ALLOW_PROTOCOL=" "$L10E" \
+      && grep -qE '^GIT_DIR=.*/t10/seed/\.git/worktrees/wt-env$' "$L10E" \
       && grep -qxF "ARG2_ROOT=$T10ENV_WT" "$L10E" \
       && grep -qxF "PWD_REAL=$T10ENV_WT" "$L10E" \
       && echo 0 || echo 1)"
@@ -1215,6 +1239,80 @@ ck "T10y2 a genuine direct caller with its own local brief and no stage record s
       && grep -qxF "ARG2_ROOT=$T10Y_WT" "$L10Y" \
       && grep -qxF "ARG2_BRANCH=" "$L10Y" \
       && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+
+# ══ T10 detached replay — a changed detached commit is refused at launch and _run ═══════════════
+echo "== T10 detached replay: changed detached commit at launch/_run refuses; restored controls succeed"
+git -C "$SEED10" worktree add -q --detach "$T10/wt-detrep" main
+T10DR_WT="$(cd -P "$T10/wt-detrep" && pwd -P)"
+T10DR_C1="$("$REAL_GIT" -C "$T10DR_WT" rev-parse HEAD)"
+"$REAL_GIT" -C "$T10DR_WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m alt-detached
+T10DR_C2="$("$REAL_GIT" -C "$T10DR_WT" rev-parse HEAD)"
+"$REAL_GIT" -C "$T10DR_WT" checkout -q --detach "$T10DR_C1"
+new_o t10detrep
+stage_brief t10detrep "$T10/b.md" --worktree "$T10DR_WT" >/dev/null 2>&1
+"$REAL_GIT" -C "$T10DR_WT" checkout -q --detach "$T10DR_C2"
+stub_mode fast
+out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE CELL_HOME="$T10CELL" HOME="$T10CELL" \
+       RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10detrep --worktree "$T10DR_WT" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+_rc=1
+assert_refusal "$out" "repo-target-refused" "$T10DR_C1" "$T10DR_C2" \
+  && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
+  && [ ! -f "$OBASE/bg/t10detrep.launcher" ] \
+  && [ ! -d "$OBASE/state/remote-dispatch/lock-t10detrep" ] && _rc=0
+ck "T10det-launch a changed detached commit between stage and launch is refused with both commits named and no worker" "$_rc"
+"$REAL_GIT" -C "$T10DR_WT" checkout -q --detach "$T10DR_C1"
+stub_mode fast
+out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE CELL_HOME="$T10CELL" HOME="$T10CELL" \
+       RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10detrep --worktree "$T10DR_WT" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+MAN10DR="$OBASE/state/remote-dispatch/$DID/manifest.json"
+ck "T10det-unchanged restoring the staged detached commit lets launch succeed and records the accepted identity" \
+   "$([ "$(jsonf outcome "$out")" = "launched" ] && [ -f "$MAN10DR" ] \
+      && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+raise SystemExit(0 if d.get("checkout_state")=="detached" and d.get("checkout_head")==sys.argv[2] and d.get("checkout_root")==sys.argv[3] else 1)' "$MAN10DR" "$T10DR_C1" "$T10DR_WT" 2>/dev/null \
+      && echo 0 || echo 1)"
+sleep 1
+L10DR="$OBASE/bg/t10detrep.launcher"
+: > "$T/t10detu.marker"; sleep 1
+env -u ENV_FILE CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" RECV_HARNESS_DIR="$FH" \
+    O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" bash "$RECV" _run --dispatch-id "$DID" --name t10detrep \
+    --manifest "$MAN10DR" >/dev/null 2>&1
+ck "T10det-unchanged the unchanged detached commit still launches the worker in the target" \
+   "$([ -f "$L10DR" ] && [ "$L10DR" -nt "$T/t10detu.marker" ] \
+      && grep -qxF "ARG2_ROOT=$T10DR_WT" "$L10DR" \
+      && [ "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("nb_rc"))' "$OBASE/state/remote-dispatch/$DID/state.json" 2>/dev/null)" = 0 ] \
+      && echo 0 || echo 1)"
+"$REAL_GIT" -C "$T10DR_WT" checkout -q --detach "$T10DR_C2"
+rm -f "$L10DR" "$OBASE/state/remote-dispatch/$DID/state.json"
+: > "$T/t10detr.marker"; sleep 1
+env -u ENV_FILE CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" RECV_HARNESS_DIR="$FH" \
+    O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" bash "$RECV" _run --dispatch-id "$DID" --name t10detrep \
+    --manifest "$MAN10DR" >/dev/null 2>&1
+ck "T10det-run a changed detached commit between launch and _run is refused with a terminal checkout diagnosis and no worker" \
+   "$( { [ ! -f "$L10DR" ] || [ ! "$L10DR" -nt "$T/t10detr.marker" ]; } \
+      && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+detail=d.get("detail") or ""
+raise SystemExit(0 if d.get("error")=="worktree-checkout-refused" and d.get("nb_rc")==78 and sys.argv[2] in detail and sys.argv[3] in detail else 1)' \
+      "$OBASE/state/remote-dispatch/$DID/state.json" "$T10DR_C1" "$T10DR_C2" 2>/dev/null \
+      && echo 0 || echo 1)"
+vout="$(recv bash "$RECV" verify --dispatch-id "$DID" --name t10detrep 2>/dev/null)"
+ck "T10det-verify verify reports the changed detached commit as run-terminal" \
+   "$([ "$(jsonf outcome "$vout")" = "run-terminal" ] && [ "$(jsonf nb_rc "$vout")" = "78" ] && echo 0 || echo 1)"
+"$REAL_GIT" -C "$T10DR_WT" checkout -q --detach "$T10DR_C1"
+: > "$T/t10detok.marker"; sleep 1
+env -u ENV_FILE CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" RECV_HARNESS_DIR="$FH" \
+    O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" bash "$RECV" _run --dispatch-id "$DID" --name t10detrep \
+    --manifest "$MAN10DR" >/dev/null 2>&1
+ck "T10det-restored restoring the detached commit lets _run launch the worker in the target" \
+   "$([ -f "$L10DR" ] && [ "$L10DR" -nt "$T/t10detok.marker" ] \
+      && grep -qxF "ARG2_ROOT=$T10DR_WT" "$L10DR" \
+      && [ "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("nb_rc"))' "$OBASE/state/remote-dispatch/$DID/state.json" 2>/dev/null)" = 0 ] \
+      && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

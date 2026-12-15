@@ -358,6 +358,21 @@ _recv_scrub_git() {
     unset "$_v"
   done
 }
+# After loading defaults, isolate only repository-local Git settings (git rev-parse
+# --local-env-vars plus repository configuration) while preserving the loader's transport/tracing
+# settings (e.g. GIT_ALLOW_PROTOCOL, GIT_TERMINAL_PROMPT, GIT_TRACE).
+_recv_scrub_git_local() {
+  local _v
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE \
+        GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_NO_REPLACE_OBJECTS GIT_PREFIX \
+        GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL \
+        GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM
+  for _v in $(compgen -e GIT_CONFIG_KEY_ 2>/dev/null || true) \
+            $(compgen -e GIT_CONFIG_VALUE_ 2>/dev/null || true); do
+    unset "$_v"
+  done
+}
 
 # ── accepted checkout identity (#4152) ───────────────────────────────────────────────────────
 # The physical worktree root, its linked Git directory, a resolvable COMMIT and the named branch
@@ -368,7 +383,9 @@ _wt_git() {
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
       -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
       -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_REPLACE_REF_BASE \
-      -u GIT_SHALLOW_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_PREFIX git "$@"
+      -u GIT_SHALLOW_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_PREFIX \
+      -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_NOSYSTEM git "$@"
 }
 _wt_identity() {
   local p="$1" root top gd head sym rc
@@ -1209,12 +1226,16 @@ if [ "$SUB" = "launch" ]; then
   _S_WT="${WORKTREE:-}"; _S_REPO="${REPO:-}"; _S_NAME="${NAME:-}"; _S_BRANCH="${BRANCH:-}"
   ENV_FILE="${ENV_FILE:-$HOME/keys.env}"
   _S_ENVF="$ENV_FILE"
+  # Clear inherited repository-selection/config before loading the defaults (existing pre-loader
+  # cleanup); then isolate only repository-local settings the loader supplied while keeping its
+  # transport/tracing settings.
+  _recv_scrub_git
   # 2. SOURCE AT TOP LEVEL — `declare -x` from the file must survive, which it cannot inside a function.
   if [ -f "$ENV_FILE" ] && [ -f "${_RECV_HARNESS:-}/lane-env.sh" ]; then
     # shellcheck source=/dev/null
     . "$_RECV_HARNESS/lane-env.sh" || true
   fi
-  _recv_scrub_git
+  _recv_scrub_git_local
   # 3. RESTORE. HOME/CELL_HOME/O always; the dispatch-owned and split-root values only when the caller
   #    actually had one (a `keys.env` that names a different O_WORK/AGENT_INFRA_PATH must not be
   #    silently overruled BY the restore when the caller never set it).
@@ -1578,7 +1599,7 @@ PY
     # shellcheck source=/dev/null
     . "$_RECV_HARNESS/lane-env.sh" || true
   fi
-  _recv_scrub_git
+  _recv_scrub_git_local
   # 3. RESTORE. HOME/CELL_HOME/O always; the dispatch-owned and split-root values only when the caller
   #    actually had one (a `keys.env` that names a different O_WORK/AGENT_INFRA_PATH must not be
   #    silently overruled BY the restore when the caller never set it).
