@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16379-child-lib-env.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16379-child-ld-library-path"
+    },
+    {
+      "kind": "sha",
+      "value": "af4d1c202cd956f624534f02d8f688ed2fed690d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16379-child-lib-env"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3600,
+  "duration_s": 354,
+  "ended_at": 1797359100,
+  "exit_code": 0,
+  "heartbeat_at": 1797359100,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-16379-child-lib-env-1797358746-p1762232-ca381917",
+  "lease_until": 1797362700,
+  "pid": 1762232,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797358746,
+  "state": "DONE",
+  "tag": "fix-16379-child-lib-env",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16379-child-lib-env"
+}
