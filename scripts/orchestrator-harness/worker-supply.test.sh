@@ -176,7 +176,7 @@ spawn_worktree_for() { # <name> — field two of the matching spawn record
   [ -f "$SPAWNS" ] || return 0
   awk -F'\t' -v n="$1" '$1==n { print $2; exit }' "$SPAWNS"
 }
-phys_path() { ( cd "${1:-/nonexistent}" 2>/dev/null && pwd -P ) || true; }
+phys_path() { ( cd -P -- "${1:-/nonexistent}" 2>/dev/null && pwd -P ) || true; }
 record_field() { awk -F= -v k="$1" '$1==k { print $2; exit }' "$ST/worker-supply.state" 2>/dev/null; }
 
 # the DOCTOR's own reader, imported from the shipped file (not re-implemented here)
@@ -1195,6 +1195,58 @@ for _target_case in ordinary expired; do
   fi
 done
 
+# R3link/R3link-target: prior records containing a directory link followed by `..` must be graded,
+# held and re-offered through the physical checkout they actually name, in both saved-work directions
+# and at both ages. The logical spelling points at the peer; the physical path is the target.
+for _ldir in peer-only target-only; do
+  for _lage in ordinary expired; do
+    reset
+    wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+    if [ "$_ldir" = peer-only ]; then wr_add_ref "$WR_PEER" issue-4152-peer; else wr_add_ref "$WR_TARGET" issue-4152-target; fi
+    _lname="prd-4152link-$_ldir-$_lage"
+    _lwt="$TMP/wt/$_lname"
+    mkwt_origin "$_lwt" fix/4152 "$WR_TARGET"
+    _lbase="$TMP/linkbase-$_lname"; mkdir -p "$_lbase" "$TMP/wt/link-sub"
+    ln -s "$TMP/wt/link-sub" "$_lbase/link"
+    ln -s "$WR_PEER_WT" "$_lbase/$_lname"
+    _llogical="$_lbase/link/../$_lname"
+    mkbrief_keyed "$TMP/briefs/$_lname.txt"
+    mkorder "$_lname" "$_llogical" fix/4152 "$TMP/briefs/$_lname.txt" 2400 "2026-10-27 01:00:00"
+    [ "$_lage" = expired ] && touch -t 202601010000 "$BG/$_lname.started"
+    : > "$WR_GITLOG"
+    env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+      REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+      bash "$SUPPLY" refill >"$TMP/link-$_ldir-$_lage.out" 2>&1; _lrc=$?
+    _lls="$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')"
+    if [ "$_ldir" = peer-only ]; then
+      if [ "$(spawns_for "$_lname")" = 1 ] && [ "$_lrc" = 0 ] \
+         && [ "$(phys_path "$(spawn_worktree_for "$_lname")")" = "$(phys_path "$_lwt")" ] \
+         && saved_ref_reads_ok "$WR_GITLOG" 1 "$_lwt" \
+         && [ "$(awk -F'\t' '$2=="'"$_lname"'"' "$ST/worker-supply-retired.tsv" 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; then
+        ok "R3link/peer-only/$_lage: a link/.. record grades and re-offers the physical target when saved work exists only on the peer"
+      else
+        bad "R3link/peer-only/$_lage: link/.. record mishandled (rc=$_lrc spawns=$(spawns_for "$_lname") spawn_wt='$(spawn_worktree_for "$_lname")' ls_phys='$_lls' out=$(head -2 "$TMP/link-$_ldir-$_lage.out" | tr '\n' ' '))"
+      fi
+    else
+      _ltgt_ok=0
+      if [ "$_lage" = ordinary ]; then
+        [ "$(record_field stale_briefs)" = 1 ] && _ltgt_ok=1
+      else
+        [ "$(record_field retired)" = 1 ] \
+          && [ "$(awk -F'\t' '$2=="'"$_lname"'" { print $3 }' "$ST/worker-supply-retired.tsv" 2>/dev/null)" = brief-refused ] \
+          && _ltgt_ok=1
+      fi
+      if [ "$(spawns_for "$_lname")" = 0 ] && [ "$_ltgt_ok" = 1 ] \
+         && saved_ref_reads_ok "$WR_GITLOG" 1 "$_lwt" \
+         && grep -qE 'REGENERATION REQUIRED|RETIRED' "$TMP/link-$_ldir-$_lage.out" 2>/dev/null; then
+        ok "R3link/target-only/$_lage: a link/.. record reads the physical target contradiction and preserves age-dependent $([ "$_lage" = ordinary ] && echo skipped || echo retirement)"
+      else
+        bad "R3link/target-only/$_lage: link/.. target contradiction mishandled (rc=$_lrc spawns=$(spawns_for "$_lname") retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls_phys='$_lls' out=$(head -c 260 "$TMP/link-$_ldir-$_lage.out" 2>/dev/null)"
+      fi
+    fi
+  done
+done
+
 # R2a: unreadable local HEAD is NOT a detached checkout and must stop BEFORE grading the brief.
 # Keyed briefs would perform a real saved-ref read if grading ran first; the recorder proves none.
 for _uage in ordinary expired; do
@@ -1393,12 +1445,15 @@ mkorder prd-4152h-old "$TMP/link-4152h/prd-4152h" fix/4152 "$TMP/briefs/prd-4152
 live_worker prd-4152h-old
 mkorder prd-4152h-new "$TMP/wt/prd-4152h" fix/4152 "$TMP/briefs/prd-4152h-new.txt" 2400 "2026-10-27 01:00:00"
 O="$O" SPAWNS="$SPAWNS" MAX_FIX=3 MAX_REVIEW=4 sup refill >"$TMP/r5.out" 2>&1; _r5rc=$?
+_r5_old_pid="$(cat "$BG/prd-4152h-old.pid" 2>/dev/null || true)"
 if [ "$(spawns_for prd-4152h-new)" = 0 ] && [ "$_r5rc" = 0 ] \
-   && grep -qF 'another order holds its worktree' "$TMP/r5.out" 2>/dev/null \
-   && grep -qF '(prd-4152h-old)' "$TMP/r5.out" 2>/dev/null; then
-  ok "R5 equivalent physical spellings identify the same worktree, so a live holder blocks a second worker"
+   && [ -n "$_r5_old_pid" ] && kill -0 "$_r5_old_pid" 2>/dev/null \
+   && [ "$(record_field live)" = "2" ] \
+   && grep -qF 'prd-4152h-old' "$TMP/r5.out" 2>/dev/null \
+   && [ ! -f "$BG/prd-4152h-new.pid" ]; then
+  ok "R5 equivalent physical spellings identify the same worktree: the live holder stays alive, the order is held under that owner, and no duplicate worker is launched"
 else
-  bad "R5 physical holder identity missed (rc=$_r5rc spawns=$(spawns_for prd-4152h-new) out=$(head -3 "$TMP/r5.out" | tr '\n' ' '))"
+  bad "R5 physical holder identity missed (rc=$_r5rc live='$(record_field live)' old_alive=$([ -n "$_r5_old_pid" ] && kill -0 "$_r5_old_pid" 2>/dev/null && echo yes || echo no) spawns=$(spawns_for prd-4152h-new) out=$(head -3 "$TMP/r5.out" | tr '\n' ' '))"
 fi
 
 # R6: an inherited GIT_DIR from the controller must not change either saved-ref read or the offer.
@@ -1447,25 +1502,20 @@ EOS
   printf '%s\n' "$RO_REAL/bg/$_n.started"
 }
 
-# R7: a newly recorded detached order carries explicit detached state and local identity, and a
-# branch switch at the same path is refused before any saved-ref lookup.
+# R7: a newly recorded detached order keeps no raw origin; a branch switch is refused before any
+# saved-ref lookup, and restoring that detached commit on the same order re-offers exactly once.
 reset
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
 wr_add_ref "$WR_PEER" issue-4152-peer
 mkwt_origin "$TMP/wt/prd-4152dr" fix/4152 "$WR_TARGET"
 git -C "$TMP/wt/prd-4152dr" checkout -q --detach HEAD
+_dr_head="$(git -C "$TMP/wt/prd-4152dr" rev-parse HEAD)"
 mkbrief_keyed "$TMP/briefs/prd-4152dr.txt"
 _rdr="$(mk_real_order prd-4152dr "$TMP/wt/prd-4152dr" "$TMP/briefs/prd-4152dr.txt")"
-_r7fields=1
-[ "$(awk -F= '$1=="branch"{print $2}' "$_rdr")" = "HEAD" ] || _r7fields=0
-[ -n "$(awk -F= '$1=="gitdir"{print $2}' "$_rdr")" ] || _r7fields=0
-[ -n "$(awk -F= '$1=="head"{print $2}' "$_rdr")" ] || _r7fields=0
-[ -n "$(awk -F= '$1=="origin_hash"{print $2}' "$_rdr")" ] || _r7fields=0
-! grep -qF "$WR_TARGET" "$_rdr" 2>/dev/null || _r7fields=0
-if [ "$_r7fields" = 1 ]; then
-  ok "R7a a newly recorded detached order carries explicit detached state and local checkout identity"
+if ! grep -qF "$WR_TARGET" "$_rdr" 2>/dev/null; then
+  ok "R7a a newly recorded detached order keeps no raw origin in the record"
 else
-  bad "R7a new detached order record lacks identity fields: $(tr '\n' ' ' < "$_rdr" 2>/dev/null)"
+  bad "R7a detached order record leaked the raw origin: $(tr '\n' ' ' < "$_rdr" 2>/dev/null)"
 fi
 cp "$_rdr" "$BG/prd-4152dr.started"
 git -C "$TMP/wt/prd-4152dr" checkout -q -b switched-branch
@@ -1481,8 +1531,111 @@ if [ "$(spawns_for prd-4152dr)" = 0 ] && [ "$_r7drc" = 6 ] \
 else
   bad "R7b detached order branch change mishandled (rc=$_r7drc spawns=$(spawns_for prd-4152dr) retired='$(record_field retired)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r7d.out" | tr '\n' ' '))"
 fi
+git -C "$TMP/wt/prd-4152dr" checkout -q --detach "$_dr_head"
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r7r.out" 2>&1; _r7rrc=$?
+if [ "$(spawns_for prd-4152dr)" = 1 ] && [ "$_r7rrc" = 0 ] \
+   && [ "$(phys_path "$(spawn_worktree_for prd-4152dr)")" = "$(phys_path "$TMP/wt/prd-4152dr")" ] \
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152dr" \
+   && [ "$(record_field retired)" = 0 ]; then
+  ok "R7c restoring the detached commit on the same order yields exactly one target read and one physical offer with no retirement"
+else
+  bad "R7c restored detached order mishandled (rc=$_r7rrc spawns=$(spawns_for prd-4152dr) spawn_wt='$(spawn_worktree_for prd-4152dr)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r7r.out" | tr '\n' ' '))"
+fi
 
-# R8: a same-branch peer replacing the checkout at the original path must not trigger retirement.
+# R8: a changed linked Git directory with the same origin, branch and commit, and independently
+# divergent history on the same checkout, origin and branch, are both refused before any read,
+# offer or retirement; restoring each original checkout recovers the re-offer.
+reset
+wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+wr_add_ref "$WR_PEER" issue-4152-peer
+R8_WT="$TMP/wt/prd-4152gdir"
+mkwt_origin "$R8_WT" fix/4152 "$WR_TARGET"
+git -C "$R8_WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m gdir-initial
+_r8_head="$(git -C "$R8_WT" rev-parse HEAD)"
+mkbrief_keyed "$TMP/briefs/prd-4152gdir.txt"
+_r8="$(mk_real_order prd-4152gdir "$R8_WT" "$TMP/briefs/prd-4152gdir.txt")"
+cp "$_r8" "$BG/prd-4152gdir.started"
+touch -t 202601010000 "$BG/prd-4152gdir.started"
+git -C "$R8_WT" push -q origin fix/4152
+mv "$R8_WT" "$TMP/wt/prd-4152gdir.orig"
+SEED_R8="$TMP/r8-replacement-seed"; rm -rf "$SEED_R8"
+git init -q "$SEED_R8"
+git -C "$SEED_R8" remote add origin "$WR_TARGET"
+git -C "$SEED_R8" fetch -q origin fix/4152
+git -C "$SEED_R8" branch fix/4152 "$_r8_head"
+git -C "$SEED_R8" worktree add -q "$R8_WT" fix/4152
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r8g.out" 2>&1; _r8rc=$?
+if [ "$(spawns_for prd-4152gdir)" = 0 ] && [ "$_r8rc" = 6 ] \
+   && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+   && saved_ref_reads_ok "$WR_GITLOG" 0 "$R8_WT" \
+   && ! grep -qE 'REGENERATION REQUIRED|RETIRED' "$TMP/r8g.out" 2>/dev/null \
+   && grep -qiE 'identity|checkout|gitdir|diverged|HEAD' "$TMP/r8g.out" 2>/dev/null; then
+  ok "R8a a changed linked Git directory with the same origin, branch and commit is refused before any read, offer or retirement"
+else
+  bad "R8a changed linked Git directory mishandled (rc=$_r8rc spawns=$(spawns_for prd-4152gdir) retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8g.out" | tr '\n' ' '))"
+fi
+git -C "$SEED_R8" worktree remove --force "$R8_WT" >/dev/null 2>&1 || rm -rf "$R8_WT"
+mv "$TMP/wt/prd-4152gdir.orig" "$R8_WT"
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r8g-restored.out" 2>&1; _r8grc=$?
+if [ "$(spawns_for prd-4152gdir)" = 1 ] && [ "$_r8grc" = 0 ] \
+   && [ "$(phys_path "$(spawn_worktree_for prd-4152gdir)")" = "$(phys_path "$R8_WT")" ] \
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$R8_WT"; then
+  ok "R8b restoring the original linked Git directory recovers exactly one physical read and offer"
+else
+  bad "R8b restored linked Git directory mishandled (rc=$_r8grc spawns=$(spawns_for prd-4152gdir) spawn_wt='$(spawn_worktree_for prd-4152gdir)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8g-restored.out" | tr '\n' ' '))"
+fi
+
+reset
+wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+wr_add_ref "$WR_PEER" issue-4152-peer
+R8D_WT="$TMP/wt/prd-4152div"
+mkwt_origin "$R8D_WT" fix/4152 "$WR_TARGET"
+git -C "$R8D_WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m div-initial
+_r8d_head="$(git -C "$R8D_WT" rev-parse HEAD)"
+mkbrief_keyed "$TMP/briefs/prd-4152div.txt"
+_r8d="$(mk_real_order prd-4152div "$R8D_WT" "$TMP/briefs/prd-4152div.txt")"
+cp "$_r8d" "$BG/prd-4152div.started"
+touch -t 202601010000 "$BG/prd-4152div.started"
+_r8d_tree="$(git -C "$R8D_WT" rev-parse 'HEAD^{tree}')"
+_r8d_alt="$(printf 'divergent\n' | git -C "$R8D_WT" -c user.email=t@t -c user.name=t commit-tree "$_r8d_tree")"
+git -C "$R8D_WT" reset -q --hard "$_r8d_alt"
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r8d.out" 2>&1; _r8drc=$?
+if [ "$(spawns_for prd-4152div)" = 0 ] && [ "$_r8drc" = 6 ] \
+   && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+   && saved_ref_reads_ok "$WR_GITLOG" 0 "$R8D_WT" \
+   && ! grep -qE 'REGENERATION REQUIRED|RETIRED' "$TMP/r8d.out" 2>/dev/null \
+   && grep -qiE 'identity|checkout|diverged|HEAD' "$TMP/r8d.out" 2>/dev/null; then
+  ok "R8c independently divergent history on the same checkout, origin and branch is refused before any read, offer or retirement"
+else
+  bad "R8c divergent history mishandled (rc=$_r8drc spawns=$(spawns_for prd-4152div) retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8d.out" | tr '\n' ' '))"
+fi
+git -C "$R8D_WT" reset -q --hard "$_r8d_head"
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r8d-restored.out" 2>&1; _r8dokrc=$?
+if [ "$(spawns_for prd-4152div)" = 1 ] && [ "$_r8dokrc" = 0 ] \
+   && [ "$(phys_path "$(spawn_worktree_for prd-4152div)")" = "$(phys_path "$R8D_WT")" ] \
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$R8D_WT"; then
+  ok "R8d restoring the recorded history recovers exactly one physical read and offer"
+else
+  bad "R8d restored history mishandled (rc=$_r8dokrc spawns=$(spawns_for prd-4152div) spawn_wt='$(spawn_worktree_for prd-4152div)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8d-restored.out" | tr '\n' ' '))"
+fi
+
+# R8origin: a same-branch peer from a different origin replacing the checkout at the original path
+# is refused before any read and is never retired.
 reset
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
 wr_add_ref "$WR_PEER" issue-4152-peer
@@ -1492,7 +1645,7 @@ mkbrief_keyed "$TMP/briefs/prd-4152rep.txt"
 _rrep="$(mk_real_order prd-4152rep "$TMP/wt/prd-4152rep" "$TMP/briefs/prd-4152rep.txt")"
 cp "$_rrep" "$BG/prd-4152rep.started"
 touch -t 202601010000 "$BG/prd-4152rep.started"
-_rrep_head="$(awk -F= '$1=="head"{print $2}' "$_rrep")"
+_rrep_head="$(git -C "$TMP/wt/prd-4152rep" rev-parse HEAD)"
 git -C "$TMP/wt/prd-4152rep" push -q origin fix/4152
 rm -rf "$TMP/wt/prd-4152rep"
 mkwt_origin "$TMP/wt/prd-4152rep" fix/4152 "$WR_PEER"
@@ -1502,15 +1655,15 @@ git -C "$TMP/wt/prd-4152rep" reset -q --hard "$_rrep_head"
 : > "$WR_GITLOG"
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
-  bash "$SUPPLY" refill >"$TMP/r8.out" 2>&1; _r8rc=$?
-if [ "$(spawns_for prd-4152rep)" = 0 ] && [ "$_r8rc" = 6 ] \
+  bash "$SUPPLY" refill >"$TMP/r8.out" 2>&1; _r8orc=$?
+if [ "$(spawns_for prd-4152rep)" = 0 ] && [ "$_r8orc" = 6 ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
    && saved_ref_reads_ok "$WR_GITLOG" 0 "$TMP/wt/prd-4152rep" \
    && ! grep -qE 'REGENERATION REQUIRED|RETIRED' "$TMP/r8.out" 2>/dev/null \
    && grep -qiE 'identity|checkout|gitdir|diverged|HEAD' "$TMP/r8.out" 2>/dev/null; then
-  ok "R8 a same-branch peer replacing the checkout at the original path is refused by identity before any read and is never retired"
+  ok "R8origin a same-branch peer from a different origin replacing the checkout at the original path is refused before any read and is never retired"
 else
-  bad "R8 replacement checkout identity mishandled (rc=$_r8rc spawns=$(spawns_for prd-4152rep) retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8.out" | tr '\n' ' '))"
+  bad "R8origin replacement checkout identity mishandled (rc=$_r8orc spawns=$(spawns_for prd-4152rep) retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8.out" | tr '\n' ' '))"
 fi
 
 # R9: ordinary branch progress (new commits on the intended branch) is preserved.
@@ -1518,6 +1671,7 @@ reset
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
 wr_add_ref "$WR_PEER" issue-4152-peer
 mkwt_origin "$TMP/wt/prd-4152pg" fix/4152 "$WR_TARGET"
+_pg_expect="$(phys_path "$TMP/wt/prd-4152pg")"
 mkbrief_keyed "$TMP/briefs/prd-4152pg.txt"
 _rpg="$(mk_real_order prd-4152pg "$TMP/wt/prd-4152pg" "$TMP/briefs/prd-4152pg.txt")"
 cp "$_rpg" "$BG/prd-4152pg.started"
@@ -1527,10 +1681,11 @@ env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
   bash "$SUPPLY" refill >"$TMP/r9.out" 2>&1; _r9rc=$?
 if [ "$(spawns_for prd-4152pg)" = 1 ] && [ "$_r9rc" = 0 ] \
+   && [ "$(phys_path "$(spawn_worktree_for prd-4152pg)")" = "$_pg_expect" ] \
    && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152pg"; then
-  ok "R9 ordinary progress on the intended branch (recorded HEAD is an ancestor) still re-offers"
+  ok "R9 ordinary progress on the intended branch (recorded HEAD is an ancestor) still re-offers to the physical target"
 else
-  bad "R9 ordinary branch progress blocked (rc=$_r9rc spawns=$(spawns_for prd-4152pg) ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r9.out" | tr '\n' ' '))"
+  bad "R9 ordinary branch progress blocked (rc=$_r9rc spawns=$(spawns_for prd-4152pg) spawn_wt='$(spawn_worktree_for prd-4152pg)' expected='$_pg_expect' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r9.out" | tr '\n' ' '))"
 fi
 
 # ── (m) THE HEARTBEAT: A STOPPED SUPERVISOR IS STALE, NOT QUIET (agent-infra#4007) ──────────────

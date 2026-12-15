@@ -858,6 +858,9 @@ pass() {
           continue
         fi ;;
     esac
+    # Use the validated physical root for every later action (grading, holding, launch) so a
+    # record spelling a directory link followed by `..` cannot grade or offer its logical sibling.
+    wt="$_WTL_ROOT"
     # ⛔ A NEW ORDER IS BOUND TO THE LOCAL CHECKOUT IT WAS ACCEPTED ON (#4152). A same-branch peer
     # replacing the directory at the same path (or a different history) must be refused before any
     # remote read and must never be retired as if the order's brief were refused.
