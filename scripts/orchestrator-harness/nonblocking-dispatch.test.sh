@@ -275,7 +275,7 @@ run_agent() {
     echo "WORKER_PROMPT_EXISTS=\$([ -f "\$prompt" ] && echo 1 || echo 0)"
     echo "WORKER_PROMPT_MARKER=\$_wm"
   } >> "\$log"
-  BRIEF_GATE_SKIP_TELEMETRY=1 brief_gate_run "\$prompt" "\$(brief_gate_role)" "\${BRIEF_ROUND:-}" >> "\$log" 2>&1
+  brief_gate_run "\$prompt" "\$(brief_gate_role)" "\${BRIEF_ROUND:-}" >> "\$log" 2>&1
   local brc=\$?
   if [ "\$brc" != 0 ]; then echo "WORKER_REJECTED=\$brc" >> "\$log"; return "\$brc"; fi
   echo "MODEL_TURN=1" >> "\$log"
@@ -303,8 +303,10 @@ EOS
 }
 WORKER_RUN() { # <name> <wt> <brief> <cwd> [env assignments…]
   local _n="$1" _wt="$2" _br="$3" _cwd="$4"; shift 4
-  _OUT="$( cd "$_cwd" && env -u O_WORK -u REPO -u CLAIM_REPO \
-      O="$R/o" PATH="$R/bin:$PATH" HOME="$R/home" BRIEF_GATE_NO_TELEMETRY=1 \
+  _OUT="$( cd "$_cwd" && env -u O_WORK -u REPO -u CLAIM_REPO -u BRIEF_GATE_NO_TELEMETRY \
+      -u BRIEF_GATE_SKIP_TELEMETRY \
+      O="$R/o" PATH="$R/bin:$PATH" HOME="$R/home" \
+      BRIEF_GATE_TELEMETRY_LOG="$R/telemetry.tsv" \
       PI_STUB_LOG="$R/pi.log" GIT_CALL_LOG="$R/git.log" NB_START_SETTLE=2 \
       "$@" bash "$DISPATCH" "$_n" "$_wt" "$_br" 5 2>&1 )"
   _RC=$?
@@ -320,14 +322,14 @@ saved_ref_reads_ok() { # <expected_count> <expected_physical_repo> <expected-des
   [ "${got_n:-0}" = "$want_n" ] || return 1
   [ "$want_n" = 0 ] && return 0
   [ -n "$want_repo" ] && [ -n "$want_dest" ] || return 1
-  bad="$(awk -F'\t' -v wr="$want_repo" -v wd="$want_dest" -v exp="$expect" '
+  bad="$(awk -F'\t' -v wr="$want_repo" -v wd="$want_dest" -v want_status="$expect" '
     $1 != "GIT_LS_READ" { next }
     NF != 4 || $2 == "" || $3 == "" || $4 == "" { print "malformed"; exit }
     $2 != wr { print "repo:" $2; exit }
     $3 != wd { print "dest:" $3; exit }
-    exp == "0" && $4 != "0" { print "status:" $4; exit }
-    exp == "fail" && ($4 !~ /^[0-9]+$/ || $4 == "0") { print "status:" $4; exit }
-  ' "$R/git.log" 2>/dev/null)"
+    want_status == "0" && $4 != "0" { print "status:" $4; exit }
+    want_status == "fail" && ($4 !~ /^[0-9]+$/ || $4 == "0") { print "status:" $4; exit }
+  ' "$R/git.log" 2>/dev/null)" || return 1
   [ -z "$bad" ]
 }
 ls_reads_dest() { awk -F'\t' '$1=="GIT_LS_READ" { print $3 }' "$R/git.log" 2>/dev/null | tr '\n' ',' | sed 's/,$//'; }
@@ -366,12 +368,14 @@ else
 fi
 # Peer-only saved ref: selecting the peer must not change the target verdict.
 del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; add_wip "$PEER_ORIGIN" issue-4152-peer
-: > "$R/git.log"; mk_keyed_brief "$R/brief.md"
+: > "$R/git.log"; : > "$R/telemetry.tsv"; mk_keyed_brief "$R/brief.md"
 WORKER_RUN r1-peer-only "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT" GIT_DIR="$PEER_GD"
-if [ "$_RC" = 0 ] && saved_ref_reads_ok 2 "$TARGET_WT" "$TARGET_ORIGIN" && grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-peer-only.log" 2>/dev/null; then
-  ok "R1b a ref held ONLY by the peer origin does not refuse the target brief (both reads target, worker ran)"
+if [ "$_RC" = 0 ] && saved_ref_reads_ok 2 "$TARGET_WT" "$TARGET_ORIGIN" && grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-peer-only.log" 2>/dev/null \
+   && [ "$(wc -l < "$R/telemetry.tsv" 2>/dev/null | tr -d ' ')" = 1 ] \
+   && [ "$(awk -F'\t' '$3=="nonblocking-dispatch" && $5=="admitted" {n++} END{print n+0}' "$R/telemetry.tsv" 2>/dev/null)" = 1 ]; then
+  ok "R1b a ref held ONLY by the peer origin does not refuse the target brief (both reads target, worker ran, one admission for the two brief checks)"
 else
-  bad "R1b peer-only ref affected the target (rc=$_RC ls reads=[$(ls_reads_summary)]): $(tr '\n' ' ' < "$R/o/bg/r1-peer-only.log" 2>/dev/null | cut -c1-220)"
+  bad "R1b peer-only ref affected the target (rc=$_RC ls reads=[$(ls_reads_summary)] telemetry=[$(tr '\n' ' ' < "$R/telemetry.tsv" 2>/dev/null | cut -c1-180)]): $(tr '\n' ' ' < "$R/o/bg/r1-peer-only.log" 2>/dev/null | cut -c1-220)"
 fi
 # Target-only saved ref: the keyed absence claim must now be refused (80) with no worker started.
 del_wip "$PEER_ORIGIN" issue-4152-peer; add_wip "$TARGET_ORIGIN" issue-4152-target

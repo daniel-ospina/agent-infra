@@ -1149,40 +1149,27 @@ out="$(stage_brief t10unres "$T10/b.md" --worktree "$T10V_WT" 2>/dev/null)"
 _rc=1; assert_refusal "$out" "repo-target-refused" "unresolvable-head" && _rc=0
 ck "T10t stage refuses a detached HEAD whose commit object does not resolve" "$_rc"
 
-# A stage identity record that cannot be saved must never answer staged.
-git -C "$SEED10" worktree add -q -b fix/t10w "$T10/wt-writefail" main
-T10W_WT="$(cd "$T10/wt-writefail" && pwd -P)"
-printf 'brief for t10 write failure\n' > "$T10/bw.md"
-new_o t10writefail
-_stage_brief_chunk t10writefail "$T10/bw.md"
-mkdir -p "$OBASE/state/remote-dispatch/$DID/stage.json.new"
-out="$(recv bash "$RECV" stage --dispatch-id "$DID" --name t10writefail \
-       --brief-sha256 "$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T10/bw.md")" \
-       --worktree "$T10W_WT" 2>/dev/null)"
+# A stage identity record that cannot be saved must never answer staged, and a failed save must
+# preserve an existing destination without depending on the implementation's private temp name.
+git -C "$SEED10" worktree add -q -b fix/t10sf "$T10/wt-savefail" main
+_SF_WT="$(cd -P "$T10/wt-savefail" && pwd -P)"
+printf 'brief for t10 save failure\n' > "$T10/bs.md"
+new_o t10savefail
+_stage_brief_chunk t10savefail "$T10/bs.md"
+_SF_DST="$OBASE/state/remote-dispatch/$DID"
+mkdir -p "$_SF_DST/stage.json"
+printf 'keep-me\n' > "$_SF_DST/stage.json/existing"
+printf 'keep-me\n' > "$T10/keep.ref"
+out="$(recv bash "$RECV" stage --dispatch-id "$DID" --name t10savefail \
+       --brief-sha256 "$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T10/bs.md")" \
+       --worktree "$_SF_WT" 2>/dev/null)"
 _rc=1
-assert_refusal "$out" "cannot-verify" \
-  && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && _rc=0
-ck "T10u a failed stage-identity serialisation answers cannot-verify, never staged, and installs no record" "$_rc"
-# A real directory at the destination must fail as cannot-verify: mv would move the record INSIDE it
-# and report success while the next phase cannot read a record.
-git -C "$SEED10" worktree add -q -b fix/t10mv "$T10/wt-mvfail" main
-T10MV_WT="$(cd -P "$T10/wt-mvfail" && pwd -P)"
-printf 'brief for t10 mv failure\n' > "$T10/bv.md"
-new_o t10mvfail
-_stage_brief_chunk t10mvfail "$T10/bv.md"
-DST10MV="$OBASE/state/remote-dispatch/$DID"
-mkdir -p "$DST10MV/stage.json"
-printf 'keep-me\n' > "$DST10MV/stage.json/existing"
-out="$(recv bash "$RECV" stage --dispatch-id "$DID" --name t10mvfail \
-       --brief-sha256 "$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T10/bv.md")" \
-       --worktree "$T10MV_WT" 2>/dev/null)"
-_rc=1
-assert_refusal "$out" "cannot-verify" \
-  && [ -d "$DST10MV/stage.json" ] \
-  && [ "$(cat "$DST10MV/stage.json/existing" 2>/dev/null)" = "keep-me" ] \
-  && [ ! -e "$DST10MV/stage.json/stage.json.new" ] \
-  && [ ! -e "$DST10MV/stage.json.new" ] && _rc=0
-ck "T10v a stage-identity destination that is a directory answers cannot-verify without moving the record inside or disturbing its contents" "$_rc"
+assert_refusal "$out" "cannot-verify" "install the stage identity record" \
+  && [ -d "$_SF_DST/stage.json" ] \
+  && [ "$(ls -A "$_SF_DST/stage.json" | sort | tr '\n' ' ')" = "existing " ] \
+  && cmp -s "$_SF_DST/stage.json/existing" "$T10/keep.ref" \
+  && [ "$(ls -A "$_SF_DST" | sort | tr '\n' ' ')" = "brief.md stage.json " ] && _rc=0
+ck "T10u/v a failed stage-identity save answers cannot-verify and leaves the unsavable destination's exact original contents untouched" "$_rc"
 
 # Corrupt, incomplete or non-regular staged identity must not launch as if absent.
 git -C "$SEED10" worktree add -q -b fix/t10x "$T10/wt-corrupt" main
@@ -1387,6 +1374,7 @@ cat > "$ORIGIN_FH/spawn-gate.sh" <<EOS
 run_agent() {
   local t="\${1:-}" log="\${2:-}" prompt="\${3:-}" label="\${4:-agent}"
   {
+    echo "WORKER_HELPER=\${BASH_SOURCE[0]}"
     echo "WORKER_PWD=\$(pwd -P)"
     echo "WORKER_TOP=\$(git rev-parse --show-toplevel 2>/dev/null)"
     echo "WORKER_GIT_DIR=\$(git rev-parse --git-dir 2>/dev/null)"
@@ -1518,14 +1506,14 @@ o_reads_ok() { # <count> <expected-physical-wt> <expected-destination> [expect_s
   [ "${rows_n:-0}" = "$want" ] || return 1
   [ "$want" = 0 ] && return 0
   [ -n "$exp_phys" ] && [ -n "$exp_dest" ] || return 1
-  bad="$(awk -F'\t' -v wp="$exp_phys" -v wd="$exp_dest" -v ex="$expect" '
+  bad="$(awk -F'\t' -v wp="$exp_phys" -v wd="$exp_dest" -v want_status="$expect" '
     $1 != "GIT_LS_READ" { next }
     NF != 4 || $2 == "" || $3 == "" || $4 == "" { print "malformed"; exit }
     $2 != wp { print "repo:" $2; exit }
     $3 != wd { print "dest:" $3; exit }
-    ex == "0" && $4 != "0" { print "status:" $4; exit }
-    ex == "fail" && ($4 !~ /^[0-9]+$/ || $4 == "0") { print "status:" $4; exit }
-  ' "$O_GITLOG" 2>/dev/null)"
+    want_status == "0" && $4 != "0" { print "status:" $4; exit }
+    want_status == "fail" && ($4 !~ /^[0-9]+$/ || $4 == "0") { print "status:" $4; exit }
+  ' "$O_GITLOG" 2>/dev/null)" || return 1
   [ -z "$bad" ]
 }
 o_state_field() { python3 -c 'import json,sys
@@ -1541,17 +1529,24 @@ o_turns() {
   fi
 }
 
-# 1. Unchanged target, peer-only saved ref: real foreground+worker grading read the target and admit.
+# 1. Unchanged target, peer-only saved ref, separate state and work roots: real foreground+worker
+# grading read the target and admit; the selected helper runs once from --o-work while state lands in --o.
 new_o orig1
 o_del_ref "$O_TARGET" issue-4152-target; o_del_ref "$O_PEER" issue-4152-peer; o_add_ref "$O_PEER" issue-4152-peer
 git -C "$O_WT" remote set-url origin "$O_TARGET"
 o_stage orig1 "$O_BRIEF" "$O_WT" >/dev/null
+O_WORK_ORIG1="$T/o-orig1-work"; mkdir -p "$O_WORK_ORIG1"
+cp "$ORIGIN_FH/spawn-gate.sh" "$O_WORK_ORIG1/spawn-gate.sh"; chmod 755 "$O_WORK_ORIG1/spawn-gate.sh"
 : > "$O_GITLOG"
-out="$(o_launch orig1 "$O_WT")"
-ck "T10o1 unchanged target with peer-only saved work: launched, worker ran, both grading reads hit the target destination" \
+out="$(recv_o bash "$RECV" launch --dispatch-id "$DID" --name orig1 --worktree "$O_WT" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" \
+       --o "$OBASE" --o-work "$O_WORK_ORIG1" --settle-s 2 2>/dev/null)"
+ck "T10o1 unchanged target with separate --o/--o-work roots and peer-only saved work: launched once via the selected work-root helper with state in --o, and both grading reads on the target destination" \
    "$([ "$(jsonf outcome "$out")" = launched ] && [ "$(o_state_field nb_rc)" = 0 ] && [ "$(o_turns orig1)" = 1 ] \
+      && grep -qF "WORKER_HELPER=$(cd -P -- "$O_WORK_ORIG1" && pwd -P)/spawn-gate.sh" "$OBASE/bg/orig1.log" 2>/dev/null \
       && grep -qF "WORKER_PWD=$(cd -P -- "$O_WT" && pwd -P)" "$OBASE/bg/orig1.log" 2>/dev/null \
       && grep -qF "WORKER_ORIGIN=$O_TARGET" "$OBASE/bg/orig1.log" 2>/dev/null \
+      && [ ! -e "$O_WORK_ORIG1/state" ] && [ ! -e "$O_WORK_ORIG1/bg" ] \
       && o_reads_ok 2 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
 
 # 2. Stage->launch destination changed, then restored (peer-only saved work: wrong destination would refuse 80).

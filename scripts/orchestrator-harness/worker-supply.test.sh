@@ -1205,14 +1205,14 @@ saved_ref_reads_ok() { # <log> <expected-count> <expected-worktree> [expected-de
   [ "$want" = 0 ] && return 0
   exp_dest="${4:-}"; expect="${5:-0}"
   [ -n "$exp_dest" ] || return 1
-  bad="$(awk -F'\t' -v wp="$exp" -v wd="$exp_dest" -v ex="$expect" '
+  bad="$(awk -F'\t' -v wp="$exp" -v wd="$exp_dest" -v want_status="$expect" '
     $1 != "GIT_LS_READ" { next }
     NF != 4 || $2 == "" || $3 == "" || $4 == "" { print "malformed"; exit }
     $2 != wp { print "repo:" $2; exit }
     $3 != wd { print "dest:" $3; exit }
-    ex == "0" && $4 != "0" { print "status:" $4; exit }
-    ex == "fail" && ($4 !~ /^[0-9]+$/ || $4 == "0") { print "status:" $4; exit }
-  ' "$log" 2>/dev/null)"
+    want_status == "0" && $4 != "0" { print "status:" $4; exit }
+    want_status == "fail" && ($4 !~ /^[0-9]+$/ || $4 == "0") { print "status:" $4; exit }
+  ' "$log" 2>/dev/null)" || return 1
   [ -z "$bad" ]
 }
 fetch_reads_ok() { # <log> <expected-count> <expected-worktree> <expected-effective-destination> [expect_status=0|fail]
@@ -1517,11 +1517,12 @@ for _symcase in tagprefix literalheads; do
     REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
     bash "$SUPPLY" refill >"$TMP/r4-$_symcase.out" 2>&1; _r4rc=$?
   if [ "$(spawns_for "prd-4152sym-$_symcase")" = 1 ] && [ "$_r4rc" = 0 ] \
+     && [ "$(phys_path "$(spawn_worktree_for "prd-4152sym-$_symcase")")" = "$(phys_path "$TMP/wt/prd-4152sym-$_symcase")" ] \
      && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152sym-$_symcase" "$WR_TARGET" \
      && grep -qF "prd-4152sym-$_symcase" "$SPAWNS" 2>/dev/null; then
-    ok "R4/$_symcase branch '$_sbr' with tag '$_stag' is read as its actual local branch and re-offered once"
+    ok "R4/$_symcase branch '$_sbr' with tag '$_stag' is read as its actual local branch and re-offered once to the physical target worktree"
   else
-    bad "R4/$_symcase branch identity mishandled (rc=$_r4rc spawns=$(spawns_for "prd-4152sym-$_symcase") ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r4-$_symcase.out" | tr '\n' ' '))"
+    bad "R4/$_symcase branch identity mishandled (rc=$_r4rc spawns=$(spawns_for "prd-4152sym-$_symcase") spawn_wt='$(spawn_worktree_for "prd-4152sym-$_symcase")' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r4-$_symcase.out" | tr '\n' ' '))"
   fi
 done
 
@@ -1560,7 +1561,8 @@ for _gcase in peer-only target-only; do
     bash "$SUPPLY" refill >"$TMP/r6-$_gcase.out" 2>&1; _r6rc=$?
   if [ "$_gcase" = peer-only ]; then
     _g_ok=0
-    [ "$(spawns_for "prd-4152g-$_gcase")" = 1 ] && [ "$_r6rc" = 0 ] && _g_ok=1
+    [ "$(spawns_for "prd-4152g-$_gcase")" = 1 ] && [ "$_r6rc" = 0 ] \
+      && [ "$(phys_path "$(spawn_worktree_for "prd-4152g-$_gcase")")" = "$(phys_path "$TMP/wt/prd-4152g-$_gcase")" ] && _g_ok=1
   else
     _g_ok=0
     [ "$(spawns_for "prd-4152g-$_gcase")" = 0 ] && [ "$_r6rc" = 6 ] && [ "$(record_field stale_briefs)" = 1 ] && _g_ok=1
@@ -1569,7 +1571,7 @@ for _gcase in peer-only target-only; do
      && [ -s "$TMP/gsupply.trace" ]; then
     ok "R6/$_gcase inherited GIT_DIR does not redirect the brief check; tracing is preserved"
   else
-    bad "R6/$_gcase inherited GIT_DIR redirected the check (rc=$_r6rc spawns=$(spawns_for "prd-4152g-$_gcase") ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' trace=$([ -s "$TMP/gsupply.trace" ] && echo yes || echo no) out=$(head -3 "$TMP/r6-$_gcase.out" | tr '\n' ' '))"
+    bad "R6/$_gcase inherited GIT_DIR redirected the check (rc=$_r6rc spawns=$(spawns_for "prd-4152g-$_gcase") spawn_wt='$(spawn_worktree_for "prd-4152g-$_gcase")' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' trace=$([ -s "$TMP/gsupply.trace" ] && echo yes || echo no) out=$(head -3 "$TMP/r6-$_gcase.out" | tr '\n' ' '))"
   fi
 done
 
