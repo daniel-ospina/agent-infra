@@ -131,6 +131,12 @@ def _clean_env(monkeypatch, tmp_path_factory):
     # line -- capacity() counts every row inside STALE_DISPATCH_S, so a test-written dispatch row
     # silently holds a real 45-minute cooldown and a real budget slot on the live job.
     monkeypatch.setattr(pr, "STATE", str(_iso / "pr-doctor.json"), raising=False)
+    # ⛔ AND ORCH_DIR, REDIRECTED OFF THE LIVE `~/orchestrator` (#4679). `dispatch()` writes
+    # `$O/bg/<worker>.pending.json` before the spawn and KEEPS it on `unconfirmed`, so a
+    # spawn-reaching test that does not patch ORCH_DIR would write a fixture sidecar into the
+    # operator's live `~/orchestrator/bg`. This module-level fixture has no `tmp_path` -- use
+    # `tmp_path_factory` (a fresh dir per test, unwound by monkeypatch).
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path_factory.mktemp("pr-doctor-orch")), raising=False)
     # Point the plist at a path that cannot exist, so a sandbox that happens to have the
     # orchestrator installed does not leak its values into a unit test.
     monkeypatch.setattr(pr, "ORCH_PLIST", "/nonexistent/pr-doctor-test/loop.plist", raising=False)
@@ -10228,3 +10234,437 @@ def test_a_refused_brief_NAMES_the_copy_of_the_gate_that_judged_it(monkeypatch, 
     finally:
         shutil.rmtree(str(short), ignore_errors=True)
     assert logged, "the refusal produced no log line at all"
+
+
+# ── #4679: reserve capacity for PENDING/UNCONFIRMED spawns ─────────────────────────────────
+
+_TAG = "daniel-ospina-agent-infra"
+
+
+def _set_scope(monkeypatch, tag=_TAG):
+    monkeypatch.setattr(pr, "_WORKER_TAG", tag + "-", raising=False)
+    monkeypatch.setattr(pr, "REPO", _TEST_REPO, raising=False)
+
+
+def _write_pending(tmp_path, *, worker, pr_num, head="a" * 40, action="fix-ci", at_epoch=1_000_000.0,
+                   repo=_TEST_REPO, tag=_TAG):
+    import json as _j
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    (bg / (worker + ".pending.json")).write_text(_j.dumps(
+        {"schema": 1, "repo": repo, "repo_tag": tag, "worker": worker,
+         "pr": pr_num, "head": head, "action": action, "at_epoch": at_epoch}))
+
+
+def _pending(dispatch_n=1):
+    """A `_drive_pass` dispatch stub returning PENDING, recording each spawn attempt."""
+    calls = []
+    def _fn(p, a, t, dry, *_rest):
+        calls.append((p["number"], a))
+        return (False, "PENDING: the dispatcher pid is alive and no launch marker has appeared yet", False)
+    _fn.calls = calls
+    return _fn
+
+
+def test_seven_pending_candidates_under_cap_two_charge_exactly_two(monkeypatch):
+    d = _pending()
+    monkeypatch.setenv("MAX_FIX", "2")
+    monkeypatch.setenv("MAX_REVIEW", "12")
+    rc, joined, payload = _drive_pass(monkeypatch, [_pr(n) for n in range(1, 8)],
+                                      ("fix-ci", "red", []), dispatch=d)
+    assert rc == 0, joined
+    assert payload.get("verdict") == "PENDING", payload
+    assert payload.get("pending") == 2, payload
+    oc = payload.get("outcome_counts") or {}
+    assert oc.get("pending") == 2, oc
+    assert oc.get("deferred") == 5, oc
+    assert oc.get("confirmed", 0) == 0, oc
+    assert len(payload.get("outcomes") or []) == 7, payload
+    assert len(d.calls) == 2, d.calls
+
+
+def test_fresh_o_without_bg_dir_creates_the_sidecar_dir_and_spawns(tmp_path, monkeypatch):
+    monkeypatch.setattr(pr, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path / "orch"))   # a fresh $O with NO bg/
+    monkeypatch.setattr(pr, "log", lambda m: None)
+    monkeypatch.setattr(pr, "materialise_worktree", lambda p: (str(tmp_path / "wt"), ""))
+    monkeypatch.setattr(pr, "sh_err", lambda *a, **k: ("", "", 0))
+    monkeypatch.setattr(pr, "worker_live", lambda name: False)
+    monkeypatch.setattr(pr, "worker_status", lambda name: "lost")
+    monkeypatch.setattr(pr, "_agent_started", lambda name: False)
+    monkeypatch.setattr(pr, "REPO", _TEST_REPO, raising=False)
+    monkeypatch.setattr(pr, "_WORKER_TAG", _TAG + "-", raising=False)
+    ok, detail, record = pr.dispatch(_pr(42), "fix-ci", _OK_BRIEF, dry=False)
+    assert (ok, record) == (False, False), (ok, detail, record)   # unconfirmed (lost) -> pending
+    sidecar = tmp_path / "orch" / "bg" / ("prd-%s-42.pending.json" % _TAG)
+    assert sidecar.is_file(), sidecar
+    import json as _j
+    body = _j.loads(sidecar.read_text())
+    assert body["worker"] == "prd-%s-42" % _TAG and body["action"] == "fix-ci"
+
+
+def test_unconfirmed_lost_and_status_unreadable_are_pending(monkeypatch, tmp_path):
+    # Both `_confirm` unconfirmed arms (`lost` and unreadable `--status`) carry no `PENDING:` prefix,
+    # so the producer must normalize by VERDICT, not wording. Drive the REAL `dispatch()`.
+    monkeypatch.setattr(pr, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path / "orch"))
+    monkeypatch.setattr(pr, "log", lambda m: None)
+    monkeypatch.setattr(pr, "materialise_worktree", lambda p: (str(tmp_path / "wt"), ""))
+    monkeypatch.setattr(pr, "sh_err", lambda *a, **k: ("", "", 0))
+    monkeypatch.setattr(pr, "worker_live", lambda name: False)
+    monkeypatch.setattr(pr, "_agent_started", lambda name: False)
+    monkeypatch.setattr(pr, "REPO", _TEST_REPO, raising=False)
+    monkeypatch.setattr(pr, "_WORKER_TAG", _TAG + "-", raising=False)
+    monkeypatch.setattr(pr, "worker_status", lambda name: "lost")
+    ok, detail, record = pr.dispatch(_pr(42), "fix-ci", _OK_BRIEF, dry=False)
+    assert (ok, record) == (False, False)
+    assert detail.startswith("PENDING:"), detail
+    monkeypatch.setattr(pr, "worker_status", lambda name: None)   # unreadable --status
+    ok2, detail2, record2 = pr.dispatch(_pr(43), "fix-ci", _OK_BRIEF, dry=False)
+    assert (ok2, record2) == (False, False)
+    assert detail2.startswith("PENDING:"), detail2
+
+
+def test_mixed_classes_and_global_cap_charge_pending_independently(monkeypatch):
+    d = _pending()
+    monkeypatch.setenv("MAX_FIX", "2")
+    monkeypatch.setenv("MAX_REVIEW", "2")
+    def classify(p):
+        return {1: ("fix-ci", "red", []), 2: ("record-review", "red", []),
+                3: ("fix-ci", "red", []), 4: ("record-review", "red", [])}[p["number"]]
+    rc, joined, payload = _drive_pass(monkeypatch, [_pr(1), _pr(2), _pr(3), _pr(4)], classify,
+                                      dispatch=d, argv=("pr-doctor.py", "--max", "2"))
+    assert rc == 0, joined
+    oc = payload.get("outcome_counts") or {}
+    assert oc.get("pending") == 2, oc
+    assert oc.get("deferred") == 2, oc
+
+
+def test_aggregate_max_headroom_counts_held_reservations_across_passes(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    cap = {"max_fix": 2, "max_review": 2}
+    _set_scope(monkeypatch)
+    # one held review reservation (live pid) + no row: charges review + aggregate once
+    (bg / ("prd-%s-99.pid" % _TAG)).write_text("%d\n" % os.getpid())
+    _write_pending(tmp_path, worker="prd-%s-99" % _TAG, pr_num=99, action="record-review", at_epoch=now)
+    lw = pr.reconcile_pending({}, [], now, True, _TAG)
+    assert len(lw) == 1, lw
+    b = pr.pass_budgets({}, cap, now_epoch=now, live_workers=lw)
+    assert b["used"] == 1 and b["used_by_class"]["review"] == 1, b
+    assert b["total"] == 3, b
+    # `--max 1` with one held reservation leaves ZERO new starts
+    b2 = pr.pass_budgets({}, cap, total_override=1, now_epoch=now, live_workers=lw)
+    assert b2["total"] == 0, b2
+
+
+def test_refusal_then_pending_control_consumes_no_slot_for_refusal(monkeypatch):
+    calls = []
+    def dispatch(p, a, t, dry, *_rest):
+        calls.append(p["number"])
+        if p["number"] == 1:
+            return (False, "gate REFUSED rc=75 (load)", False)   # a true gate refusal
+        return (False, "PENDING: the dispatcher pid is alive", False)
+    monkeypatch.setenv("MAX_FIX", "1")
+    rc, joined, payload = _drive_pass(monkeypatch, [_pr(1), _pr(2)], ("fix-ci", "red", []), dispatch=dispatch)
+    oc = payload.get("outcome_counts") or {}
+    assert oc.get("pending") == 1, oc       # the refusal consumed no slot; PR 2 got the slot
+    assert oc.get("refused") == 1, oc
+    assert payload.get("no_capacity") == 1, payload
+
+
+def test_live_pending_with_no_row_charges_capacity_and_suppresses_duplicate(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    (bg / ("prd-%s-7.pid" % _TAG)).write_text("%d\n" % os.getpid())
+    _write_pending(tmp_path, worker="prd-%s-7" % _TAG, pr_num=7, action="fix-ci", at_epoch=now)
+    lw = pr.reconcile_pending({}, [], now, True, _TAG)
+    assert len(lw) == 1 and lw[0]["pid_state"] == "alive", lw
+    b = pr.pass_budgets({}, {"max_fix": 2, "max_review": 2}, now_epoch=now, live_workers=lw)
+    assert b["used"] == 1 and b["used_by_class"]["fix"] == 1, b
+
+
+def test_live_pending_suppresses_duplicate_when_worker_live_for_is_misled(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    (bg / ("prd-%s-7.pid" % _TAG)).write_text("%d\n" % os.getpid())
+    _write_pending(tmp_path, worker="prd-%s-7" % _TAG, pr_num=7, action="fix-ci", at_epoch=now)
+    lw = pr.reconcile_pending({}, [], now, True, _TAG)
+    # worker_live_for is misled to "not live" (the shared .rc says done) -- but the held reservation wins
+    monkeypatch.setattr(pr, "worker_live", lambda name: False)
+    b = pr.pass_budgets({}, {"max_fix": 2, "max_review": 2}, now_epoch=now, live_workers=lw)
+    assert b["used"] == 1, b
+
+
+def test_live_pending_remains_charged_after_state_transition(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    # the sidecar carries head B (moved), PR 7 is absent/closed -- still charged while live
+    (bg / ("prd-%s-7.pid" % _TAG)).write_text("%d\n" % os.getpid())
+    _write_pending(tmp_path, worker="prd-%s-7" % _TAG, pr_num=7, action="fix-ci", head="b" * 40, at_epoch=now)
+    lw = pr.reconcile_pending({}, [], now, True, _TAG)
+    assert len(lw) == 1, lw
+
+
+def test_late_A_result_does_not_confirm_or_release_live_B(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    (bg / ("prd-%s-7.pid" % _TAG)).write_text("%d\n" % os.getpid())
+    (bg / ("prd-%s-7.rc" % _TAG)).write_text("0\n")        # a late complete success .rc
+    _write_pending(tmp_path, worker="prd-%s-7" % _TAG, pr_num=7, action="fix-ci", at_epoch=now)
+    lw = pr.reconcile_pending({}, [], now, True, _TAG)
+    assert len(lw) == 1 and lw[0]["pid_state"] == "alive", lw   # the .rc does not release B
+
+
+def test_confirmed_transition_dedups_sidecar_and_row_once(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    _write_pending(tmp_path, worker="prd-%s-7" % _TAG, pr_num=7, action="fix-ci", at_epoch=now)
+    st = {"7": {"action": "fix-ci", "worker": "prd-%s-7" % _TAG, "head": "a" * 40,
+                "at_epoch": now, "kind": "spawn"}}
+    # dry run: no clear
+    lw = pr.reconcile_pending(st, [], now, True, _TAG)
+    assert len(lw) == 0, lw
+    assert (tmp_path / "bg" / ("prd-%s-7.pending.json" % _TAG)).is_file()
+    # non-dry: cleared
+    pr.reconcile_pending(st, [], now, False, _TAG)
+    assert not (tmp_path / "bg" / ("prd-%s-7.pending.json" % _TAG)).exists()
+
+
+def test_stale_row_at_head_A_does_not_dedup_newer_head_B_sidecar(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    (bg / ("prd-%s-42.pid" % _TAG)).write_text("%d\n" % os.getpid())
+    st = {"42": {"action": "fix-ci", "worker": "prd-%s-42" % _TAG, "head": "a" * 40,
+                 "at_epoch": now, "kind": "spawn"}}
+    lw = [{"worker": "prd-%s-42" % _TAG, "pr": 42, "action": "record-review",
+           "head": "b" * 40, "at_epoch": now + 10, "pid_state": "alive"}]
+    b = pr.pass_budgets(st, {"max_fix": 2, "max_review": 2}, now_epoch=now, live_workers=lw)
+    assert b["used_by_class"]["review"] == 1, b
+    assert b["used_by_class"]["fix"] == 0, b
+    assert b["used"] == 1, b
+    # pre-rename: a `prd-<n>` row and a qualified sidecar are ONE worker (single charge)
+    st2 = {"42": {"action": "fix-ci", "worker": "prd-42", "head": "a" * 40,
+                  "at_epoch": now, "kind": "spawn"}}
+    b2 = pr.pass_budgets(st2, {"max_fix": 2, "max_review": 2}, now_epoch=now, live_workers=lw)
+    assert b2["used"] == 1, b2
+
+
+def test_orphan_and_unknown_pid_reservations_expire_at_STALE_DISPATCH_S(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    # abandoned pre-spawn (no .pid) inside the bound: hold
+    _write_pending(tmp_path, worker="prd-%s-5" % _TAG, pr_num=5, at_epoch=now)
+    lw = pr.reconcile_pending({}, [], now, True, _TAG)
+    assert len(lw) == 1 and lw[0]["pid_state"] == "unknown", lw
+    # at/after the bound: release
+    lw2 = pr.reconcile_pending({}, [], now + pr.STALE_DISPATCH_S, True, _TAG)
+    assert len(lw2) == 0, lw2
+    # non-dry release clears the sidecar
+    pr.reconcile_pending({}, [], now + pr.STALE_DISPATCH_S, False, _TAG)
+    assert not (tmp_path / "bg" / ("prd-%s-5.pending.json" % _TAG)).exists()
+
+
+def test_old_live_worker_is_never_freed_by_age_rc_or_pr_change(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    (bg / ("prd-%s-7.pid" % _TAG)).write_text("%d\n" % os.getpid())
+    (bg / ("prd-%s-7.rc" % _TAG)).write_text("0\n")
+    # sidecar OLDER than STALE_DISPATCH_S, but the exact pid is LIVE: still held
+    _write_pending(tmp_path, worker="prd-%s-7" % _TAG, pr_num=7, action="fix-ci",
+                   at_epoch=now - pr.STALE_DISPATCH_S - 100)
+    lw = pr.reconcile_pending({}, [], now, True, _TAG)
+    assert len(lw) == 1 and lw[0]["pid_state"] == "alive", lw
+
+
+def test_dead_pending_releases_the_slot_including_absent_and_superseded_prs(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    (bg / ("prd-%s-9.pid" % _TAG)).write_text("%d\n" % _a_dead_pid())
+    (bg / ("prd-%s-9.rc" % _TAG)).write_text("0\n")
+    _write_pending(tmp_path, worker="prd-%s-9" % _TAG, pr_num=9, action="fix-ci", at_epoch=now)
+    lw = pr.reconcile_pending({}, [], now, True, _TAG)   # absent PR, superseded head: still released
+    assert len(lw) == 0, lw
+
+
+def test_another_repos_live_pending_worker_does_not_charge_this_repos_budget(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    (bg / "prd-other-tag-42.pid").write_text("%d\n" % os.getpid())
+    # a FOREIGN repo's sidecar (repo_tag != this repo's tag) is rejected at row 1
+    _write_pending(tmp_path, worker="prd-other-tag-42", pr_num=42, action="fix-ci",
+                   at_epoch=now, tag="other-tag")
+    lw = pr.reconcile_pending({}, [], now, True, _TAG)
+    assert len(lw) == 0, lw
+
+
+def test_foreign_same_number_pid_files_neither_hold_nor_free_this_repos_rows(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    # a foreign LIVE same-number pid must not hold a dead local row's slot
+    (bg / ("prd-%s-42.pid" % _TAG)).write_text("%d\n" % _a_dead_pid())
+    (bg / "prd-other-tag-42.pid").write_text("%d\n" % os.getpid())
+    st = {"42": {"action": "fix-ci", "worker": "prd-%s-42" % _TAG, "at_epoch": now}}
+    b = pr.pass_budgets(st, {"max_fix": 1, "max_review": 1}, now_epoch=now)
+    assert b["fix"] == 1, b   # the local row's pid is dead -> gone -> slot freed, foreign pid ignored
+
+
+def test_pending_sidecar_class_comes_from_trustworthy_metadata(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    (bg / ("prd-%s-7.pid" % _TAG)).write_text("%d\n" % os.getpid())
+    _write_pending(tmp_path, worker="prd-%s-7" % _TAG, pr_num=7, action="record-review", at_epoch=now)
+    lw = pr.reconcile_pending({}, [], now, True, _TAG)
+    b = pr.pass_budgets({}, {"max_fix": 2, "max_review": 2}, now_epoch=now, live_workers=lw)
+    assert b["used_by_class"]["review"] == 1 and b["used_by_class"]["fix"] == 0, b
+
+
+def test_dry_run_leaves_reservation_claims_and_state_byte_identical(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    _write_pending(tmp_path, worker="prd-%s-7" % _TAG, pr_num=7, action="fix-ci", at_epoch=now)
+    before = (tmp_path / "bg" / ("prd-%s-7.pending.json" % _TAG)).read_bytes()
+    pr.reconcile_pending({}, [], now + pr.STALE_DISPATCH_S, True, _TAG)
+    after = (tmp_path / "bg" / ("prd-%s-7.pending.json" % _TAG)).read_bytes()
+    assert before == after
+
+
+def test_sidecar_write_failure_gives_back_fenced_claim_and_never_spawns(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path / "orch"))
+    monkeypatch.setattr(pr, "log", lambda m: None)
+    monkeypatch.setattr(pr, "materialise_worktree", lambda p: (str(tmp_path / "wt"), ""))
+    monkeypatch.setattr(pr, "worker_live", lambda name: False)
+    spawned = []
+    monkeypatch.setattr(pr, "sh_err", lambda *a, **k: spawned.append(a) or ("", "", 0))
+    released = []
+    monkeypatch.setattr(pr, "pr_claim_gate", lambda p, dry=False: (None, "1" * 40), raising=False)
+    monkeypatch.setattr(pr, "pr_claim_release", lambda p, c: released.append(c) or True)
+    monkeypatch.setattr(pr, "REPO", _TEST_REPO, raising=False)
+    monkeypatch.setattr(pr, "_WORKER_TAG", _TAG + "-", raising=False)
+    import builtins
+    real_open = builtins.open
+    def _boom(path, *a, **k):
+        if str(path).endswith(".pending.json.tmp"):
+            raise OSError("disk full")
+        return real_open(path, *a, **k)
+    monkeypatch.setattr(builtins, "open", _boom)
+    ok, detail, record = pr.dispatch(_pr(42), "fix-ci", _OK_BRIEF, dry=False)
+    assert (ok, record) == (False, False), (ok, detail, record)
+    assert not spawned, spawned
+    assert released == ["1" * 40], released
+
+
+def test_pending_saturated_pass_still_counts_expired_refusal_as_undeliverable(monkeypatch):
+    now = 1_000_000.0
+    monkeypatch.setattr(pr, "now", lambda: now)
+    monkeypatch.setenv("MAX_FIX", "1")
+    monkeypatch.setenv("MAX_REVIEW", "12")
+    state = {"1": {"kind": "refused", "refusals": 5, "head": "a" * 40, "at_epoch": now,
+                   "action": "fix-ci", "worker": "prd-1"}}
+    # PR 1 is an expired refused row (cooldown expired); PR 2 dispatches pending and saturates the
+    # aggregate=1 class cap so PR 1 is reached only after the cap is spent.
+    d = _pending()
+    rc, joined, payload = _drive_pass(monkeypatch, [_pr(1), _pr(2)], ("fix-ci", "red", []),
+                                      dispatch=d, state=state)
+    oc = payload.get("outcome_counts") or {}
+    assert oc.get("pending") == 1, oc
+    # the expired refusal is still counted as carried/undeliverable, not dropped
+    assert payload.get("undeliverable") >= 1, payload
+
+
+def test_conservation_includes_a_confirmed_candidate(monkeypatch):
+    def dispatch(p, a, t, dry, *_rest):
+        if p["number"] == 1:
+            return (True, "spawned", True)
+        if p["number"] == 2:
+            return (False, "PENDING: the dispatcher pid is alive", False)
+        return (False, "gate REFUSED rc=75 (load)", False)
+    monkeypatch.setenv("MAX_FIX", "3")
+    rc, joined, payload = _drive_pass(monkeypatch, [_pr(1), _pr(2), _pr(3)], ("fix-ci", "red", []),
+                                      dispatch=dispatch)
+    oc = payload.get("outcome_counts") or {}
+    assert oc.get("confirmed") == 1, oc
+    assert oc.get("pending") == 1, oc
+    assert oc.get("refused") == 1, oc
+    assert len(payload.get("outcomes") or []) == 3, payload
+    assert any("OUTCOME #1 confirmed" in l for l in joined.split("\n")), joined
+
+
+def test_unreadable_bg_reservation_dir_refuses_and_never_reports_zero_pending(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    # make listing $O/bg raise EACCES (not FileNotFoundError)
+    def _boom_listdir(path):
+        if path == str(bg):
+            raise PermissionError(13, "EACCES")
+        return os.listdir(path)
+    monkeypatch.setattr(os, "listdir", _boom_listdir)
+    monkeypatch.setattr(pr, "REPO", _TEST_REPO, raising=False)
+    try:
+        pr.reconcile_pending({}, [], 1_000_000.0, True, _TAG)
+    except pr._ReservationsUnreadable:
+        pass
+    else:
+        pytest.fail("an unreadable reservations dir must refuse, never read as empty")
+
+
+def test_clean_env_redirects_ORCH_DIR_off_the_live_orchestrator(monkeypatch, tmp_path):
+    # ⛔ The autouse `_clean_env` fixture already ran and redirected ORCH_DIR; this test proves the
+    # redirect is off the live `~/orchestrator` and that a spawn-reaching test writes its sidecar
+    # ONLY inside the redirected tmp ORCH_DIR (never the operator's live `$O/bg`).
+    assert pr.ORCH_DIR != os.path.join(pr.HOME, "orchestrator"), pr.ORCH_DIR
+    assert "pr-doctor-orch" in pr.ORCH_DIR, pr.ORCH_DIR
+    monkeypatch.setattr(pr, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(pr, "log", lambda m: None)
+    monkeypatch.setattr(pr, "materialise_worktree", lambda p: (str(tmp_path / "wt"), ""))
+    monkeypatch.setattr(pr, "sh_err", lambda *a, **k: ("", "", 0))
+    monkeypatch.setattr(pr, "worker_live", lambda name: False)
+    monkeypatch.setattr(pr, "worker_status", lambda name: "lost")
+    monkeypatch.setattr(pr, "_agent_started", lambda name: False)
+    monkeypatch.setattr(pr, "REPO", _TEST_REPO, raising=False)
+    monkeypatch.setattr(pr, "_WORKER_TAG", _TAG + "-", raising=False)
+    pr.dispatch(_pr(42), "fix-ci", _OK_BRIEF, dry=False)
+    sidecar = pathlib.Path(pr.ORCH_DIR) / "bg" / ("prd-%s-42.pending.json" % _TAG)
+    assert sidecar.is_file(), sidecar
+    assert str(sidecar).startswith(str(pathlib.Path(pr.ORCH_DIR))), sidecar
