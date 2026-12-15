@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4700-p2-words.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4233-p3-prose-count-scan"
+    },
+    {
+      "kind": "sha",
+      "value": "973e7298b94ce98c37b6e156e7637cedb0a935c4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/review-4700-agent-infra"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 2221,
+  "ended_at": 1797370461,
+  "exit_code": 0,
+  "heartbeat_at": 1797370461,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-4700-p2-words-1797368240-p1067793-d06c45d4",
+  "lease_until": 1797374661,
+  "pid": 1067793,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797368240,
+  "state": "DONE",
+  "tag": "fix-4700-p2-words",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/review-4700-agent-infra"
+}
