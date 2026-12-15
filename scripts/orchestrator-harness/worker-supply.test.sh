@@ -1085,29 +1085,59 @@ mkbrief_keyed() { # <path>
 WR_PEER_WT="$WR_ROOT/peer-wt"
 mkwt_origin "$WR_PEER_WT" fix/4152 "$WR_PEER"
 
-# Records real git operations so a case can observe which repository a saved-ref read measured.
+# ONE observer for every saved-ref lookup: a PATH shim logs each git call and, for every `ls-remote`,
+# resolves the physical checkout git itself selects from that invocation's directory. That covers no
+# `-C` (invocation cwd), sequential/relative `-C`, options before the subcommand and equivalent path
+# aliases; an unresolvable lookup is logged as UNRESOLVED so it can never match a target.
 WR_REAL_GIT="$(command -v git)"
 WR_GITBIN="$TMP/wrgitbin"; WR_GITLOG="$TMP/wrgit.log"
 mkdir -p "$WR_GITBIN"; : > "$WR_GITLOG"
 cat > "$WR_GITBIN/git" <<EOS
 #!/usr/bin/env bash
-{ printf 'GIT_CALL'; for a in "\$@"; do printf '\t%s' "\$a"; done; printf '\n'; } >> "$WR_GITLOG"
+{ printf 'GIT_CALL\t%s' "\$(pwd -P)"; for a in "\$@"; do printf '\t%s' "\$a"; done; printf '\n'; } >> "$WR_GITLOG"
+_ls=0; _opts=()
+for _a in "\$@"; do
+  [ "\$_a" = "ls-remote" ] && { _ls=1; break; }
+  _opts+=("\$_a")
+done
+if [ "\$_ls" = 1 ]; then
+  if [ "\${#_opts[@]}" -gt 0 ]; then
+    _top="\$(${WR_REAL_GIT} "\${_opts[@]}" rev-parse --show-toplevel 2>/dev/null)"
+  else
+    _top="\$(${WR_REAL_GIT} rev-parse --show-toplevel 2>/dev/null)"
+  fi
+  if [ -n "\$_top" ]; then
+    _phys="\$(cd "\$_top" 2>/dev/null && pwd -P)" || _phys="UNRESOLVED"
+  else
+    _phys="UNRESOLVED"
+  fi
+  [ -n "\$_phys" ] || _phys="UNRESOLVED"
+  printf 'GIT_LS_READ\t%s\n' "\$_phys" >> "$WR_GITLOG"
+fi
 exec "$WR_REAL_GIT" "\$@"
 EOS
 chmod 755 "$WR_GITBIN/git"
-wr_ls_remote_repos() { # <log> -> unique -C paths of recorded ls-remote calls
-  awk -F'\t' '
-    $1=="GIT_CALL" {
-      hit=0; repo=""
-      for (i=2;i<=NF;i++) {
-        if ($i=="ls-remote") hit=1
-        if ($i=="-C" && i<NF) repo=$(i+1)
-      }
-      if (hit && repo!="") print repo
-    }' "$1" 2>/dev/null | sort -u
+wr_ls_remote_phys() { awk -F'\t' '$1=="GIT_LS_READ" { print $2 }' "$1" 2>/dev/null; }
+# Exact observation: every saved-ref read resolved to the expected physical checkout, with the exact
+# count expected (missing, extra, wrong-repository and UNRESOLVED observations all fail).
+saved_ref_reads_ok() { # <log> <expected-count> <expected-worktree>
+  local log="$1" want="$2" exp actual
+  exp="$(phys_path "$3")"
+  actual="$(wr_ls_remote_phys "$log")"
+  [ -n "$exp" ] || return 1
+  if [ "$want" = 0 ]; then [ -z "$actual" ] && return 0; return 1; fi
+  [ "$(printf '%s\n' "$actual" | wc -l | tr -d ' ')" = "$want" ] || return 1
+  ! printf '%s\n' "$actual" | grep -qvxF -- "$exp"
 }
-wr_ls_remote_phys() {
-  wr_ls_remote_repos "$1" | while IFS= read -r p; do [ -n "$p" ] && phys_path "$p"; done | sort -u
+# Operator diagnostics are wording- and order-independent: require a line carrying the useful fault
+# (an unreadable/cannot-read local identity or HEAD) or both actual and expected branch names.
+diagnosed_unreadable_identity() { # <output-file>
+  awk 'tolower($0) ~ /unreadab|unavailable|cannot be read|could not be read/ && tolower($0) ~ /identity|head/ { f=1 }
+       END { exit(f ? 0 : 1) }' "$1" 2>/dev/null
+}
+diagnosed_branch_mismatch() { # <output-file> <actual-branch> <expected-branch>
+  awk -v a="$2" -v e="$3" 'index($0, a) && index($0, e) { f=1 }
+       END { exit(f ? 0 : 1) }' "$1" 2>/dev/null
 }
 
 # R3a/R3b: a ref held ONLY by the peer origin must not refuse or retire the target order, with either
@@ -1120,14 +1150,17 @@ for _peer_case in ordinary expired; do
   mkbrief_keyed "$TMP/briefs/prd-4152-$_peer_case.txt"
   mkorder "prd-4152-$_peer_case" "$TMP/wt/prd-4152-$_peer_case" fix/4152 "$TMP/briefs/prd-4152-$_peer_case.txt" 2400 "2026-10-27 01:00:00"
   [ "$_peer_case" = expired ] && touch -t 202601010000 "$BG/prd-4152-$_peer_case.started"
-  env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
+  : > "$WR_GITLOG"
+  env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+    REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
     MAX_FIX=3 MAX_REVIEW=4 bash "$SUPPLY" refill >"$TMP/r3-$_peer_case.out" 2>&1; _r3rc=$?
   if [ "$(spawns_for "prd-4152-$_peer_case")" = 1 ] && [ "$_r3rc" = 0 ] \
      && [ "$(phys_path "$(spawn_worktree_for "prd-4152-$_peer_case")")" = "$(phys_path "$TMP/wt/prd-4152-$_peer_case")" ] \
+     && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152-$_peer_case" \
      && [ "$(awk -F'\t' '$2=="prd-4152-'$_peer_case'"' "$ST/worker-supply-retired.tsv" 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; then
-    ok "R3a/$_peer_case: peer-only saved ref is irrelevant; the target order is re-offered to the TARGET worktree and not retired"
+    ok "R3a/$_peer_case: peer-only saved ref is irrelevant; the target order is re-offered to the TARGET worktree read from the target and not retired"
   else
-    bad "R3a/$_peer_case: peer data affected the target order (rc=$_r3rc spawns=$(spawns_for "prd-4152-$_peer_case") spawn_wt='$(spawn_worktree_for "prd-4152-$_peer_case")' out=$(head -2 "$TMP/r3-$_peer_case.out" | tr '\n' ' '))"
+    bad "R3a/$_peer_case: peer data affected the target order (rc=$_r3rc spawns=$(spawns_for "prd-4152-$_peer_case") spawn_wt='$(spawn_worktree_for "prd-4152-$_peer_case")' ls_phys='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -2 "$TMP/r3-$_peer_case.out" | tr '\n' ' '))"
   fi
 done
 
@@ -1141,7 +1174,9 @@ for _target_case in ordinary expired; do
   mkbrief_keyed "$TMP/briefs/prd-4152t-$_target_case.txt"
   mkorder "prd-4152t-$_target_case" "$TMP/wt/prd-4152t-$_target_case" fix/4152 "$TMP/briefs/prd-4152t-$_target_case.txt" 2400 "2026-10-27 01:00:00"
   [ "$_target_case" = expired ] && touch -t 202601010000 "$BG/prd-4152t-$_target_case.started"
-  env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
+  : > "$WR_GITLOG"
+  env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+    REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
     MAX_FIX=3 MAX_REVIEW=4 bash "$SUPPLY" refill >"$TMP/r3t-$_target_case.out" 2>&1; _r3trc=$?
   _tgt_ok=0
   if [ "$_target_case" = ordinary ]; then
@@ -1152,10 +1187,11 @@ for _target_case in ordinary expired; do
       && _tgt_ok=1
   fi
   if [ "$(spawns_for "prd-4152t-$_target_case")" = 0 ] && [ "$_tgt_ok" = 1 ] \
+     && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152t-$_target_case" \
      && grep -qE 'REGENERATION REQUIRED|RETIRED' "$TMP/r3t-$_target_case.out" 2>/dev/null; then
-    ok "R3c/$_target_case: a genuine target contradiction ${_target_case} behaviour is preserved (no spawn; $([ "$_target_case" = ordinary ] && echo 'skipped' || echo 'retired brief-refused'))"
+    ok "R3c/$_target_case: a genuine target contradiction ${_target_case} behaviour is preserved (no spawn; read from the target; $([ "$_target_case" = ordinary ] && echo 'skipped' || echo 'retired brief-refused'))"
   else
-    bad "R3c/$_target_case: target contradiction handled wrongly (rc=$_r3trc spawns=$(spawns_for "prd-4152t-$_target_case") retired='$(record_field retired)' stale='$(record_field stale_briefs)') out=$(head -c 300 "$TMP/r3t-$_target_case.out" 2>/dev/null)"
+    bad "R3c/$_target_case: target contradiction handled wrongly (rc=$_r3trc spawns=$(spawns_for "prd-4152t-$_target_case") retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls_phys='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -c 300 "$TMP/r3t-$_target_case.out" 2>/dev/null)"
   fi
 done
 
@@ -1174,11 +1210,11 @@ for _uage in ordinary expired; do
   env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
     REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
     bash "$SUPPLY" refill >"$TMP/r2u-$_uage.out" 2>&1; _r2urc=$?
-  _ur_ls="$(wr_ls_remote_repos "$WR_GITLOG")"
+  _ur_ls="$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')"
   if [ "$(spawns_for "prd-4152u-$_uage")" = 0 ] && [ "$_r2urc" = 6 ] \
      && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-     && [ -z "$_ur_ls" ] \
-     && grep -q 'local Git identity or HEAD is unreadable' "$TMP/r2u-$_uage.out" 2>/dev/null \
+     && saved_ref_reads_ok "$WR_GITLOG" 0 "$TMP/wt/prd-4152u-$_uage" \
+     && diagnosed_unreadable_identity "$TMP/r2u-$_uage.out" \
      && ! grep -q 'REGENERATION REQUIRED' "$TMP/r2u-$_uage.out" 2>/dev/null; then
     ok "R2a/$_uage: unreadable HEAD stops before any saved-ref read (keyed brief, peer origin): no re-offer, no retirement, brief not blamed"
   else
@@ -1199,11 +1235,11 @@ touch -t 202601010000 "$BG/prd-4152u-malformed.started"
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
   bash "$SUPPLY" refill >"$TMP/r2u-malformed.out" 2>&1; _r2malrc=$?
-_mal_ls="$(wr_ls_remote_repos "$WR_GITLOG")"
+_mal_ls="$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')"
 if [ "$(spawns_for prd-4152u-malformed)" = 0 ] && [ "$_r2malrc" = 6 ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-   && [ -z "$_mal_ls" ] \
-   && grep -q 'local Git identity or HEAD is unreadable' "$TMP/r2u-malformed.out" 2>/dev/null \
+   && saved_ref_reads_ok "$WR_GITLOG" 0 "$TMP/wt/prd-4152u-malformed" \
+   && diagnosed_unreadable_identity "$TMP/r2u-malformed.out" \
    && ! grep -q 'REGENERATION REQUIRED' "$TMP/r2u-malformed.out" 2>/dev/null; then
   ok "R2a/malformed-brief control: bad local identity still wins over a refused brief — no origin read, no blame, no retirement"
 else
@@ -1224,11 +1260,10 @@ mkorder prd-4152d "$TMP/wt/prd-4152d/" "" "$TMP/briefs/prd-4152d.txt" 2400 "2026
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
   bash "$SUPPLY" refill >"$TMP/r2d.out" 2>&1; _r2drc=$?
-_r2d_ls_phys="$(wr_ls_remote_phys "$WR_GITLOG")"
+_r2d_ls_phys="$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')"
 if [ "$(spawns_for prd-4152d)" = 1 ] && [ "$_r2drc" = 0 ] \
    && [ "$(phys_path "$(spawn_worktree_for prd-4152d)")" = "$(phys_path "$TMP/wt/prd-4152d")" ] \
-   && [ "$_r2d_ls_phys" = "$(phys_path "$TMP/wt/prd-4152d")" ] \
-   && [ "$_r2d_ls_phys" != "$(phys_path "$WR_PEER_WT")" ] \
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152d" \
    && grep -qF "prd-4152d" "$SPAWNS" 2>/dev/null; then
   ok "R2b detached order's saved-ref read and physical re-offer both target the recorded worktree (peer contradiction ignored)"
 else
@@ -1261,11 +1296,11 @@ for _idcase in nested unresolved; do
     env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
       REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
       bash "$SUPPLY" refill >"$TMP/id-$_idcase-$_idage.out" 2>&1; _idrc=$?
-    _id_ls="$(wr_ls_remote_repos "$WR_GITLOG")"
+    _id_ls="$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')"
     if [ "$(spawns_for "prd-4152id-$_idcase-$_idage")" = 0 ] && [ "$_idrc" = 6 ] \
        && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-       && [ -z "$_id_ls" ] \
-       && grep -q 'local Git identity or HEAD is unreadable' "$TMP/id-$_idcase-$_idage.out" 2>/dev/null \
+       && saved_ref_reads_ok "$WR_GITLOG" 0 "$_idwt" \
+       && diagnosed_unreadable_identity "$TMP/id-$_idcase-$_idage.out" \
        && ! grep -q 'REGENERATION REQUIRED' "$TMP/id-$_idcase-$_idage.out" 2>/dev/null; then
       ok "R2d/$_idcase/$_idage: missing local identity stops before any saved-ref read (keyed brief): no re-offer, no retirement, brief not blamed"
     else
@@ -1287,11 +1322,11 @@ for _mage in ordinary expired; do
   env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
     REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
     bash "$SUPPLY" refill >"$TMP/r2m-$_mage.out" 2>&1; _r2mrc=$?
-  _m_ls="$(wr_ls_remote_repos "$WR_GITLOG")"
+  _m_ls="$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')"
   if [ "$(spawns_for "prd-4152m-$_mage")" = 0 ] && [ "$_r2mrc" = 6 ] \
      && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-     && [ -z "$_m_ls" ] \
-     && grep -q "is on 'fix/4152' but the order was for 'fix/other'" "$TMP/r2m-$_mage.out" 2>/dev/null \
+     && saved_ref_reads_ok "$WR_GITLOG" 0 "$TMP/wt/prd-4152m-$_mage" \
+     && diagnosed_branch_mismatch "$TMP/r2m-$_mage.out" 'fix/4152' 'fix/other' \
      && ! grep -q 'REGENERATION REQUIRED' "$TMP/r2m-$_mage.out" 2>/dev/null; then
     ok "R2c/$_mage: mismatched recorded branch refused before any saved-ref read (keyed brief): branch named, no re-offer, no retirement, brief not blamed"
   else
@@ -1308,26 +1343,19 @@ wr_add_ref "$WR_PEER" issue-4152-peer
 mkwt_origin "$WR_PEER_WT" fix/4152 "$WR_PEER"
 mkwt_origin "$TMP/wt/prd-4152o" fix/4152 "$WR_ROOT/does-not-exist.git"
 mkbrief_keyed "$TMP/briefs/prd-4152o.txt"
-mkorder prd-4152o "$TMP/wt/prd-4152o" fix/4152 "$TMP/briefs/prd-4152o.txt" 2400 "2026-10-27 01:00:00"
-REAL_GIT="$(command -v git)"
-R3GITBIN="$TMP/r3gitbin"; mkdir -p "$R3GITBIN"; R3GITLOG="$TMP/r3git.log"; : > "$R3GITLOG"
-cat > "$R3GITBIN/git" <<EOS
-#!/usr/bin/env bash
-{ printf 'GIT_CALL'; for a in "\$@"; do printf '\t%s' "\$a"; done; printf '\n'; } >> "$R3GITLOG"
-exec "$REAL_GIT" "\$@"
-EOS
-chmod 755 "$R3GITBIN/git"
+mkorder prd-4152o "$TMP/wt/prd-4152o/" fix/4152 "$TMP/briefs/prd-4152o.txt" 2400 "2026-10-27 01:00:00"
+: > "$WR_GITLOG"
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" MAX_FIX=3 MAX_REVIEW=4 \
-  PATH="$R3GITBIN:$PATH" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
+  PATH="$WR_GITBIN:$PATH" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
   bash "$SUPPLY" refill >"$TMP/r3o.out" 2>&1; _r3orc=$?
-_r3_ls_targets="$(awk -F'\t' '$1=="GIT_CALL" && $4=="ls-remote" { for (i=1;i<=NF;i++) if ($i=="-C") { print $(i+1); break } }' "$R3GITLOG" 2>/dev/null | sort -u)"
+_r3_ls_phys="$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')"
 if [ "$(spawns_for prd-4152o)" = 1 ] && [ "$_r3orc" = 0 ] \
    && [ "$(phys_path "$(spawn_worktree_for prd-4152o)")" = "$(phys_path "$TMP/wt/prd-4152o")" ] \
-   && [ "$_r3_ls_targets" = "$TMP/wt/prd-4152o" ] \
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152o" \
    && grep -q 'UNVERIFIED' "$TMP/r3o.out" 2>/dev/null; then
-  ok "R3e an unreadable remote on the intended checkout admits with the existing UNVERIFIED warning; the reachable peer is never measured and the re-offer goes to the target"
+  ok "R3e an unreadable remote on the intended checkout (equivalent trailing-slash spelling) admits with the existing UNVERIFIED warning; the reachable peer is never measured and the re-offer goes to the target"
 else
-  bad "R3e remote-outage policy or target selection changed (rc=$_r3orc spawns=$(spawns_for prd-4152o) spawn_wt='$(spawn_worktree_for prd-4152o)' ls_targets='$_r3_ls_targets' out=$(head -4 "$TMP/r3o.out" | tr '\n' ' '))"
+  bad "R3e remote-outage policy or target selection changed (rc=$_r3orc spawns=$(spawns_for prd-4152o) spawn_wt='$(spawn_worktree_for prd-4152o)' ls_phys='$_r3_ls_phys' out=$(head -4 "$TMP/r3o.out" | tr '\n' ' '))"
 fi
 
 # ── (m) THE HEARTBEAT: A STOPPED SUPERVISOR IS STALE, NOT QUIET (agent-infra#4007) ──────────────
