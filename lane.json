@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-ai-4679-r7-build-dec15-1797356964-p4074675-1854ca7a",
+  "_sha": "b85053c7b0bbbb1f1085da30df813ee0c4ee50e1",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/ai-4679-r7-build-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4679-pr-doctor-pending-budget"
+    },
+    {
+      "kind": "sha",
+      "value": "33768429ee2b3b7e445a4f1296de467c5390cc42"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra/.worktrees/fix/4679-pr-doctor-pending-budget"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 679,
+  "ended_at": 1797357643,
+  "exit_code": 0,
+  "heartbeat_at": 1797357643,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-ai-4679-r7-build-dec15-1797356964-p4074675-1854ca7a",
+  "lease_until": 1797361843,
+  "pid": 4074675,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797356964,
+  "state": "DONE",
+  "tag": "ai-4679-r7-build-dec15",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fix/4679-pr-doctor-pending-budget"
+}
