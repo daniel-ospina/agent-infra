@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 1300,
+  "exit_code": null,
+  "heartbeat_at": 1797294036,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "reviewer",
+  "lane_id": "pi-cell-3.kreviewer-1775-1797294036-p2464557-d2397c66",
+  "lease_until": 1797295336,
+  "pid": 2464557,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797294036,
+  "state": "RUNNING",
+  "tag": "1775",
+  "worktree": "/home/cmux/DMeer/.worktrees/1766-feed-observer"
+}
