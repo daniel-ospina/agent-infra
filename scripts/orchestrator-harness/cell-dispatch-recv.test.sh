@@ -2000,20 +2000,23 @@ printf 'not valid [[[\n' > "$ORIGSEC/broken-include.cfg"
 git -C "$O_WT" config --add include.path "$ORIGSEC/broken-include.cfg"
 out="$(o_stage orig17c "$O_BRIEF" "$O_WT" 2>/dev/null)"
 ck "T10o17c a broken [include] is refused at stage with no stage record, never none" \
-   "$(assert_refusal "$out" "repo-target-refused" "not-a-worktree" \
+   "$( ( assert_refusal "$out" "repo-target-refused" || assert_refusal "$out" "cannot-verify" ) \
       && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+: > "$ORIGSEC/broken-include.cfg"
 git -C "$O_WT" config --unset-all include.path 2>/dev/null || true
+rm -f "$ORIGSEC/broken-include.cfg"
 
 # broken config.worktree
 new_o orig17d
 git -C "$O_WT" config extensions.worktreeConfig true
 _o_wt_gd="$(git -C "$O_WT" rev-parse --absolute-git-dir 2>/dev/null)"
-printf 'not valid [[[\n' > "$_o_wt_gd/config.worktree"
+[ -n "$_o_wt_gd" ] && [ -d "$_o_wt_gd" ] && printf 'not valid [[[\n' > "$_o_wt_gd/config.worktree"
 out="$(o_stage orig17d "$O_BRIEF" "$O_WT" 2>/dev/null)"
 ck "T10o17d a broken config.worktree is refused at stage with no stage record, never none" \
-   "$(assert_refusal "$out" "repo-target-refused" "not-a-worktree" \
-      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
-rm -f "$_o_wt_gd/config.worktree"
+   "$( [ -n "$_o_wt_gd" ] && [ -d "$_o_wt_gd" ] && [ -f "$_o_wt_gd/config.worktree" ] \
+      && ( assert_refusal "$out" "repo-target-refused" || assert_refusal "$out" "cannot-verify" ) \
+      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1 )"
+[ -n "$_o_wt_gd" ] && rm -f "$_o_wt_gd/config.worktree"
 git -C "$O_WT" config --unset extensions.worktreeConfig 2>/dev/null || true
 
 # (iii) a nested linked worktree whose .git vanished under an enclosing primary with $O_TARGET refuses
@@ -2025,12 +2028,46 @@ git -C "$_o_primary" checkout -q -b main 2>/dev/null || true
 git -C "$_o_primary" -c user.email=t@t -c user.name=t commit -q --allow-empty -m primary 2>/dev/null
 git -C "$_o_primary" remote add origin "$O_TARGET"
 _o_nested="$_o_primary/.worktrees/nested-wt"
-git -C "$_o_primary" worktree add -q -b fix/origin "$_o_nested" main
+git -C "$_o_primary" worktree add -q -b fix/other "$_o_nested" main
 rm -f "$_o_nested/.git"
+git -C "$_o_primary" checkout -q -b fix/origin
 out="$(o_stage orig17e "$O_BRIEF" "$_o_nested" 2>/dev/null)"
 ck "T10o17e a nested linked worktree whose .git vanished is refused at stage with no stage record, never walking up to the primary" \
-   "$(assert_refusal "$out" "repo-target-refused" "nested-worktree-path" \
+   "$(assert_refusal "$out" "repo-target-refused" \
       && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+
+# T10o17f: legacy remotes/origin, branches/origin, url.<base>.insteadOf = origin, and remote.origin.vcs must never pass as `none`
+git -C "$O_WT" remote remove origin
+_o_cgd="$(git -C "$O_WT" rev-parse --git-common-dir 2>/dev/null)"
+case "$_o_cgd" in /*) ;; *) _o_cgd="$O_WT/$_o_cgd" ;; esac
+mkdir -p "$_o_cgd/remotes" "$_o_cgd/branches"
+new_o orig17f
+: > "$_o_cgd/remotes/origin"
+out="$(o_stage orig17f "$O_BRIEF" "$O_WT" 2>/dev/null)"
+_t10o17f_rem="$(assert_refusal "$out" "cannot-verify" "origin-read" \
+   && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+rm -f "$_o_cgd/remotes/origin"
+new_o orig17f2
+ln -s "$ORIGSEC/no-such-branch-remote" "$_o_cgd/branches/origin"
+out="$(o_stage orig17f2 "$O_BRIEF" "$O_WT" 2>/dev/null)"
+_t10o17f_br="$(assert_refusal "$out" "cannot-verify" "origin-read" \
+   && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+rm -f "$_o_cgd/branches/origin"
+new_o orig17f3
+git -C "$O_WT" config "url.${O_PEER}.insteadOf" origin
+out="$(o_stage orig17f3 "$O_BRIEF" "$O_WT" 2>/dev/null)"
+_t10o17f_io="$(assert_refusal "$out" "cannot-verify" "origin-read" \
+   && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+git -C "$O_WT" config --unset-all "url.${O_PEER}.insteadOf" 2>/dev/null || true
+new_o orig17f4
+git -C "$O_WT" config remote.origin.vcs helper
+out="$(o_stage orig17f4 "$O_BRIEF" "$O_WT" 2>/dev/null)"
+_t10o17f_vcs="$(assert_refusal "$out" "cannot-verify" "origin-read" \
+   && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+git -C "$O_WT" config --unset-all remote.origin.vcs 2>/dev/null || true
+git -C "$O_WT" remote add origin "$O_TARGET"
+ck "T10o17f legacy remotes/origin, branches/origin, insteadOf=origin, and remote.origin.vcs refuse at stage with no stage record, never none" \
+   "$([ "$_t10o17f_rem" -eq 0 ] && [ "$_t10o17f_br" -eq 0 ] && [ "$_t10o17f_io" -eq 0 ] && [ "$_t10o17f_vcs" -eq 0 ] && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

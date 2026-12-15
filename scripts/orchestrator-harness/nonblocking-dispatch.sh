@@ -58,7 +58,7 @@ _nb_origin_git() {
       GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"
 }
 _nb_origin_identity() { # <worktree>
-  local _root _top _raw _u _d _cfg_rc
+  local _root _top _raw _u _d _cfg_rc _vcs_rc _gd _ls_u
   # ⛔ THE CHECKOUT MUST BE THE EXACT PHYSICAL ROOT, NEVER AN ENCLOSING REPO. A nested linked worktree
   # whose `.git` file vanished lets `rev-parse` walk up to the primary, so `--show-toplevel` must equal
   # the physical root — that fails the walk-up closed instead of admitting the primary's origin.
@@ -73,12 +73,26 @@ _nb_origin_identity() { # <worktree>
   # broken config (`.git/config`, `config.worktree`, `[include]`) is a read failure. The
   # `tr -d '[:space:]'` gate then rejects a whitespace-only URL without stripping one real byte from
   # `$_u` before it reaches the sha256 on stdin. `_nb_origin_git` keeps any global/system value out.
+  _vcs_rc=0
+  _nb_origin_git -C "$1" config --get --includes remote.origin.vcs >/dev/null 2>&1 || _vcs_rc=$?
+  [ "$_vcs_rc" -eq 1 ] || { printf 'unreadable:origin-read\n'; return 0; }
   _raw="$(_nb_origin_git -C "$1" config --get --includes remote.origin.url 2>/dev/null)"; _cfg_rc=$?
-  if [ "$_cfg_rc" -eq 1 ]; then printf 'none\n'; return 0; fi
+  if [ "$_cfg_rc" -eq 1 ]; then
+    _gd="$(_nb_origin_git -C "$1" rev-parse --git-common-dir 2>/dev/null)" || { printf 'unreadable:origin-read\n'; return 0; }
+    [ -n "$_gd" ] || { printf 'unreadable:origin-read\n'; return 0; }
+    case "$_gd" in /*) ;; *) _gd="$_root/$_gd" ;; esac
+    if [ -e "$_gd/remotes/origin" ] || [ -L "$_gd/remotes/origin" ] \
+       || [ -e "$_gd/branches/origin" ] || [ -L "$_gd/branches/origin" ]; then
+      printf 'unreadable:origin-read\n'; return 0
+    fi
+    _ls_u="$(_nb_origin_git -C "$1" ls-remote --get-url origin 2>/dev/null)" || { printf 'unreadable:origin-read\n'; return 0; }
+    [ "$_ls_u" = "origin" ] || { printf 'unreadable:origin-read\n'; return 0; }
+    printf 'none\n'; return 0
+  fi
   if [ "$_cfg_rc" -ne 0 ]; then printf 'unreadable:origin-read\n'; return 0; fi
   if [ -z "$_raw" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
   if _u="$(_nb_origin_git -C "$1" remote get-url origin 2>/dev/null)"; then
-    if [ -z "$(printf '%s' "$_u" | tr -d '[:space:]')" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
+    if [ -z "$(printf '%s' "$_u" | LC_ALL=C tr -d '[:space:]' 2>/dev/null)" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
     if _d="$(printf '%s' "$_u" | python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" && [ -n "$_d" ]; then
       printf '%s\n' "$_d"
     else

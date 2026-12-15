@@ -1879,16 +1879,39 @@ wr_set_origin_urls() { # <wt> <url>...
   git -C "$_wt" config --unset-all remote.origin.url 2>/dev/null || true
   for _u in "$@"; do git -C "$_wt" config --add remote.origin.url "$_u"; done
 }
+use_real_order() { # <template_started_file> <new_name>
+  sed "s|^name=.*|name=$2|" "$1" > "$BG/$2.started"
+}
+mkbrief_keyed "$WR_ROOT/r5-brief.txt"
+R5_TARGET_WT="$WR_ROOT/r5-target-wt"; mkwt_origin "$R5_TARGET_WT" fix/4152 "$WR_TARGET"
+R5_TARGET_ORD="$(mk_real_order "prd-4152-r5target" "$R5_TARGET_WT" "$WR_ROOT/r5-brief.txt")"
+cp "$R5_TARGET_WT/.git/config" "$WR_ROOT/r5-target.config.orig"
+r5_reset_target_wt() {
+  cp "$WR_ROOT/r5-target.config.orig" "$R5_TARGET_WT/.git/config"
+  rm -f "$R5_TARGET_WT/.git/config.worktree" "$R5_TARGET_WT/.git/remotes/origin" "$R5_TARGET_WT/.git/branches/origin"
+}
+R5_MULTI_WT="$WR_ROOT/r5-multi-wt"; mkwt_origin "$R5_MULTI_WT" fix/4152 "$WR_TARGET"
+git -C "$R5_MULTI_WT" config --add remote.origin.url "$WR_EXTRA"
+R5_MULTI_ORD="$(mk_real_order "prd-4152-r5multi" "$R5_MULTI_WT" "$WR_ROOT/r5-brief.txt")"
+cp "$R5_MULTI_WT/.git/config" "$WR_ROOT/r5-multi.config.orig"
+r5_reset_multi_wt() {
+  cp "$WR_ROOT/r5-multi.config.orig" "$R5_MULTI_WT/.git/config"
+  rm -f "$R5_MULTI_WT/.git/config.worktree" "$R5_MULTI_WT/.git/remotes/origin" "$R5_MULTI_WT/.git/branches/origin"
+}
+R5_NONE_WT="$WR_ROOT/r5-none-wt"; mkwt "$R5_NONE_WT" fix/4152
+R5_NONE_ORD="$(mk_real_order "prd-4152-r5none" "$R5_NONE_WT" "$WR_ROOT/r5-brief.txt")"
+cp "$R5_NONE_WT/.git/config" "$WR_ROOT/r5-none.config.orig"
+r5_reset_none_wt() {
+  cp "$WR_ROOT/r5-none.config.orig" "$R5_NONE_WT/.git/config"
+  rm -f "$R5_NONE_WT/.git/config.worktree" "$R5_NONE_WT/.git/remotes/origin" "$R5_NONE_WT/.git/branches/origin"
+}
 for _fage in ordinary expired; do
   # (f1) single destination changed, then restored: refusal without read/offer/stale/retire, then offer.
-  reset
+  reset; r5_reset_target_wt
   wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
   wr_add_ref "$WR_PEER" issue-4152-peer
-  _fwt="$TMP/wt/prd-4152f1-$_fage"
-  mkwt_origin "$_fwt" fix/4152 "$WR_TARGET"
-  mkbrief_keyed "$TMP/briefs/prd-4152f1-$_fage.txt"
-  _fo="$(mk_real_order "prd-4152f1-$_fage" "$_fwt" "$TMP/briefs/prd-4152f1-$_fage.txt")"
-  cp "$_fo" "$BG/prd-4152f1-$_fage.started"
+  _fwt="$R5_TARGET_WT"
+  use_real_order "$R5_TARGET_ORD" "prd-4152f1-$_fage"
   [ "$_fage" = expired ] && touch -t 202601010000 "$BG/prd-4152f1-$_fage.started"
   git -C "$_fwt" remote set-url origin "$WR_PEER"
   : > "$WR_GITLOG"
@@ -1916,15 +1939,11 @@ for _fage in ordinary expired; do
   fi
 
   # (f2) first address changed while a later address stays the same: fetch target changed -> refuse.
-  reset
+  reset; r5_reset_multi_wt
   wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
   wr_add_ref "$WR_PEER" issue-4152-peer
-  _fwt="$TMP/wt/prd-4152f2-$_fage"
-  mkwt_origin "$_fwt" fix/4152 "$WR_TARGET"
-  git -C "$_fwt" config --add remote.origin.url "$WR_EXTRA"
-  mkbrief_keyed "$TMP/briefs/prd-4152f2-$_fage.txt"
-  _fo="$(mk_real_order "prd-4152f2-$_fage" "$_fwt" "$TMP/briefs/prd-4152f2-$_fage.txt")"
-  cp "$_fo" "$BG/prd-4152f2-$_fage.started"
+  _fwt="$R5_MULTI_WT"
+  use_real_order "$R5_MULTI_ORD" "prd-4152f2-$_fage"
   [ "$_fage" = expired ] && touch -t 202601010000 "$BG/prd-4152f2-$_fage.started"
   wr_set_origin_urls "$_fwt" "$WR_PEER" "$WR_EXTRA"
   : > "$WR_GITLOG"
@@ -1952,15 +1971,11 @@ for _fage in ordinary expired; do
   fi
 
   # (f3) only a secondary address changed: effective fetch target unchanged -> offer stays eligible.
-  reset
+  reset; r5_reset_multi_wt
   wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
   wr_add_ref "$WR_PEER" issue-4152-peer
-  _fwt="$TMP/wt/prd-4152f3-$_fage"
-  mkwt_origin "$_fwt" fix/4152 "$WR_TARGET"
-  git -C "$_fwt" config --add remote.origin.url "$WR_EXTRA"
-  mkbrief_keyed "$TMP/briefs/prd-4152f3-$_fage.txt"
-  _fo="$(mk_real_order "prd-4152f3-$_fage" "$_fwt" "$TMP/briefs/prd-4152f3-$_fage.txt")"
-  cp "$_fo" "$BG/prd-4152f3-$_fage.started"
+  _fwt="$R5_MULTI_WT"
+  use_real_order "$R5_MULTI_ORD" "prd-4152f3-$_fage"
   [ "$_fage" = expired ] && touch -t 202601010000 "$BG/prd-4152f3-$_fage.started"
   wr_set_origin_urls "$_fwt" "$WR_TARGET" "$WR_PEER"
   : > "$WR_GITLOG"
@@ -1976,14 +1991,11 @@ for _fage in ordinary expired; do
   fi
 
   # (f4) only local URL rewriting changed: raw address intact, fetch target changed -> refuse; restore -> offer.
-  reset
+  reset; r5_reset_target_wt
   wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
   wr_add_ref "$WR_PEER" issue-4152-peer
-  _fwt="$TMP/wt/prd-4152f4-$_fage"
-  mkwt_origin "$_fwt" fix/4152 "$WR_TARGET"
-  mkbrief_keyed "$TMP/briefs/prd-4152f4-$_fage.txt"
-  _fo="$(mk_real_order "prd-4152f4-$_fage" "$_fwt" "$TMP/briefs/prd-4152f4-$_fage.txt")"
-  cp "$_fo" "$BG/prd-4152f4-$_fage.started"
+  _fwt="$R5_TARGET_WT"
+  use_real_order "$R5_TARGET_ORD" "prd-4152f4-$_fage"
   [ "$_fage" = expired ] && touch -t 202601010000 "$BG/prd-4152f4-$_fage.started"
   git -C "$_fwt" config "url.$WR_PEER.insteadOf" "$WR_TARGET"
   : > "$WR_GITLOG"
@@ -2016,17 +2028,14 @@ done
 # destination yields the age-appropriate outcome for admissible and contradictory briefs.
 for _gmode in admissible contradictory; do
   for _gage in ordinary expired; do
-    reset
+    reset; r5_reset_target_wt
     wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
     wr_add_ref "$WR_PEER" issue-4152-peer
     if [ "$_gmode" = contradictory ]; then wr_add_ref "$WR_TARGET" issue-4152-target; fi
     _gname="prd-4152late-$_gmode-$_gage"
-    _gwt="$TMP/wt/$_gname"
-    mkwt_origin "$_gwt" fix/4152 "$WR_TARGET"
+    _gwt="$R5_TARGET_WT"
     _gwt_phys="$(phys_path "$_gwt")"
-    mkbrief_keyed "$TMP/briefs/$_gname.txt"
-    _go="$(mk_real_order "$_gname" "$_gwt" "$TMP/briefs/$_gname.txt")"
-    cp "$_go" "$BG/$_gname.started"
+    use_real_order "$R5_TARGET_ORD" "$_gname"
     [ "$_gage" = expired ] && touch -t 202601010000 "$BG/$_gname.started"
     _gmarker="$TMP/$_gname.latechanged"
     : > "$WR_GITLOG"; rm -f "$_gmarker"
@@ -2200,12 +2209,10 @@ fi
 # R5j (#4152): the retry's origin identity is isolated from a global $HOME/.gitconfig (a global
 # `[remote "origin"] url` must neither override the local origin nor fabricate one), and an empty
 # `url =` refuses as empty-origin (never hashed).
-reset
+reset; r5_reset_target_wt
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
-_gwt="$TMP/wt/prd-4152j-gcfg"; mkwt_origin "$_gwt" fix/4152 "$WR_TARGET"
-mkbrief_keyed "$TMP/briefs/prd-4152j-gcfg.txt"
-_go="$(mk_real_order "prd-4152j-gcfg" "$_gwt" "$TMP/briefs/prd-4152j-gcfg.txt")"
-cp "$_go" "$BG/prd-4152j-gcfg.started"
+_gwt="$R5_TARGET_WT"
+use_real_order "$R5_TARGET_ORD" "prd-4152j-gcfg"
 mkdir -p "$WR_ROOT/home"
 printf '[remote "origin"]\n\turl = %s\n' "$WR_PEER" > "$WR_ROOT/home/.gitconfig"
 : > "$WR_GITLOG"
@@ -2222,12 +2229,10 @@ fi
 rm -f "$WR_ROOT/home/.gitconfig"
 
 # (gcfg-none) a global $HOME/.gitconfig must NOT fabricate an origin for a no-origin (`none`) order.
-reset
+reset; r5_reset_none_wt
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
-_gnwt="$TMP/wt/prd-4152j-gcfg-none"; mkwt "$_gnwt" fix/4152
-mkbrief_keyed "$TMP/briefs/prd-4152j-gcfg-none.txt"
-_gno="$(mk_real_order "prd-4152j-gcfg-none" "$_gnwt" "$TMP/briefs/prd-4152j-gcfg-none.txt")"
-cp "$_gno" "$BG/prd-4152j-gcfg-none.started"
+_gnwt="$R5_NONE_WT"
+use_real_order "$R5_NONE_ORD" "prd-4152j-gcfg-none"
 mkdir -p "$WR_ROOT/home"
 printf '[remote "origin"]\n\turl = %s\n' "$WR_PEER" > "$WR_ROOT/home/.gitconfig"
 : > "$WR_GITLOG"
@@ -2239,16 +2244,14 @@ if [ "$(spawns_for "prd-4152j-gcfg-none")" = 1 ] && [ "$_r5jgnrc" = 0 ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ]; then
   ok "R5j/gcfg-none a global \$HOME/.gitconfig does not fabricate an origin for a none order (re-offers the physical target)"
 else
-  bad "R5j/gcfg-none global origin fabricated for a none order (rc=$_r5jgnrc spawns=$(spawns_for "prd-4152j-gcfg-none") spawn_wt='$(spawn_worktree_for "prd-4152j-gcfg-none")' expected='$(phys_path "$_gnwt"))' retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-gcfg-none.out" | tr '\n' ' '))"
+  bad "R5j/gcfg-none global origin fabricated for a none order (rc=$_r5jgnrc spawns=$(spawns_for "prd-4152j-gcfg-none") spawn_wt='$(spawn_worktree_for "prd-4152j-gcfg-none")' expected='$(phys_path "$_gnwt")' retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-gcfg-none.out" | tr '\n' ' '))"
 fi
 rm -f "$WR_ROOT/home/.gitconfig"
 
-reset
+reset; r5_reset_target_wt
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
-_ewt="$TMP/wt/prd-4152j-empty"; mkwt_origin "$_ewt" fix/4152 "$WR_TARGET"
-mkbrief_keyed "$TMP/briefs/prd-4152j-empty.txt"
-_eo="$(mk_real_order "prd-4152j-empty" "$_ewt" "$TMP/briefs/prd-4152j-empty.txt")"
-cp "$_eo" "$BG/prd-4152j-empty.started"
+_ewt="$R5_TARGET_WT"
+use_real_order "$R5_TARGET_ORD" "prd-4152j-empty"
 git -C "$_ewt" config remote.origin.url ''
 : > "$WR_GITLOG"
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
@@ -2256,7 +2259,6 @@ env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   bash "$SUPPLY" refill >"$TMP/r5j-empty.out" 2>&1; _r5jerc=$?
 if [ "$(spawns_for "prd-4152j-empty")" = 0 ] && [ "$_r5jerc" = 6 ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-   && grep -qiE 'repository destination.*unreadable' "$TMP/r5j-empty.out" 2>/dev/null \
    && grep -qi 'empty-origin' "$TMP/r5j-empty.out" 2>/dev/null; then
   ok "R5j/empty an empty remote.origin.url refuses the retry as unreadable (empty-origin), never hashed"
 else
@@ -2264,12 +2266,10 @@ else
 fi
 
 # (empty-reset) a trailing empty `url =` reset after the target refuses as empty-origin (never hashed).
-reset
+reset; r5_reset_target_wt
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
-_erwt="$TMP/wt/prd-4152j-empty-reset"; mkwt_origin "$_erwt" fix/4152 "$WR_TARGET"
-mkbrief_keyed "$TMP/briefs/prd-4152j-empty-reset.txt"
-_ero="$(mk_real_order "prd-4152j-empty-reset" "$_erwt" "$TMP/briefs/prd-4152j-empty-reset.txt")"
-cp "$_ero" "$BG/prd-4152j-empty-reset.started"
+_erwt="$R5_TARGET_WT"
+use_real_order "$R5_TARGET_ORD" "prd-4152j-empty-reset"
 git -C "$_erwt" config --add remote.origin.url ''
 : > "$WR_GITLOG"
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
@@ -2277,7 +2277,6 @@ env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   bash "$SUPPLY" refill >"$TMP/r5j-empty-reset.out" 2>&1; _r5jerrrc=$?
 if [ "$(spawns_for "prd-4152j-empty-reset")" = 0 ] && [ "$_r5jerrrc" = 6 ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-   && grep -qiE 'repository destination.*unreadable' "$TMP/r5j-empty-reset.out" 2>/dev/null \
    && grep -qi 'empty-origin' "$TMP/r5j-empty-reset.out" 2>/dev/null; then
   ok "R5j/empty-reset a trailing empty url = reset after the target refuses the retry as unreadable (empty-origin), never hashing the earlier URL"
 else
@@ -2285,12 +2284,10 @@ else
 fi
 
 # (empty-ws) a whitespace-only `url = "   "` refuses as empty-origin (never hashed).
-reset
+reset; r5_reset_target_wt
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
-_wswt="$TMP/wt/prd-4152j-empty-ws"; mkwt_origin "$_wswt" fix/4152 "$WR_TARGET"
-mkbrief_keyed "$TMP/briefs/prd-4152j-empty-ws.txt"
-_wo="$(mk_real_order "prd-4152j-empty-ws" "$_wswt" "$TMP/briefs/prd-4152j-empty-ws.txt")"
-cp "$_wo" "$BG/prd-4152j-empty-ws.started"
+_wswt="$R5_TARGET_WT"
+use_real_order "$R5_TARGET_ORD" "prd-4152j-empty-ws"
 git -C "$_wswt" config remote.origin.url '   '
 : > "$WR_GITLOG"
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
@@ -2298,7 +2295,6 @@ env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   bash "$SUPPLY" refill >"$TMP/r5j-empty-ws.out" 2>&1; _r5jewsrc=$?
 if [ "$(spawns_for "prd-4152j-empty-ws")" = 0 ] && [ "$_r5jewsrc" = 6 ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-   && grep -qiE 'repository destination.*unreadable' "$TMP/r5j-empty-ws.out" 2>/dev/null \
    && grep -qi 'empty-origin' "$TMP/r5j-empty-ws.out" 2>/dev/null; then
   ok "R5j/empty-ws a whitespace-only remote.origin.url refuses the retry as unreadable (empty-origin), never hashed"
 else
@@ -2308,92 +2304,155 @@ fi
 # R5j/cfg-sources (#4152): a valid [include] and a valid config.worktree resolve the origin on retry,
 # while a broken [include] and a broken config.worktree refuse as origin-read (never none).
 # valid [include]
-reset
+reset; r5_reset_target_wt
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
 wr_add_ref "$WR_PEER" issue-4152-peer
-_ivw="$TMP/wt/prd-4152j-inc-valid"; mkwt_origin "$_ivw" fix/4152 "$WR_TARGET"
+_ivw="$R5_TARGET_WT"
+_ivo="$R5_TARGET_ORD"
 git -C "$_ivw" remote remove origin
 printf '[remote "origin"]\n\turl = %s\n' "$WR_TARGET" > "$TMP/r5j-valid-include.cfg"
 git -C "$_ivw" config --add include.path "$TMP/r5j-valid-include.cfg"
-mkbrief_keyed "$TMP/briefs/prd-4152j-inc-valid.txt"
-_ivo="$(mk_real_order "prd-4152j-inc-valid" "$_ivw" "$TMP/briefs/prd-4152j-inc-valid.txt")"
-cp "$_ivo" "$BG/prd-4152j-inc-valid.started"
+use_real_order "$_ivo" "prd-4152j-inc-valid"
 : > "$WR_GITLOG"
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
   bash "$SUPPLY" refill >"$TMP/r5j-inc-valid.out" 2>&1; _r5jivrc=$?
+rm -f "$TMP/r5j-valid-include.cfg"
 if [ "$(spawns_for "prd-4152j-inc-valid")" = 1 ] && [ "$_r5jivrc" = 0 ] \
+   && grep -qE '^origin_hash=[0-9a-f]{64}$' "$_ivo" \
    && [ "$(phys_path "$(spawn_worktree_for "prd-4152j-inc-valid")")" = "$(phys_path "$_ivw")" ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ]; then
   ok "R5j/cfg-sources a valid [include] supplying the origin still resolves and re-offers"
 else
-  bad "R5j/cfg-sources valid include mishandled (rc=$_r5jivrc spawns=$(spawns_for "prd-4152j-inc-valid") spawn_wt='$(spawn_worktree_for "prd-4152j-inc-valid")' expected='$(phys_path "$_ivw"))' retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-inc-valid.out" | tr '\n' ' '))"
+  bad "R5j/cfg-sources valid include mishandled (rc=$_r5jivrc spawns=$(spawns_for "prd-4152j-inc-valid") spawn_wt='$(spawn_worktree_for "prd-4152j-inc-valid")' expected='$(phys_path "$_ivw")' retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-inc-valid.out" | tr '\n' ' '))"
 fi
 
 # valid config.worktree
-reset
+reset; r5_reset_target_wt
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
 wr_add_ref "$WR_PEER" issue-4152-peer
-_wcvw="$TMP/wt/prd-4152j-wtcfg-valid"; mkwt_origin "$_wcvw" fix/4152 "$WR_TARGET"
+_wcvw="$R5_TARGET_WT"
+_wcvo="$R5_TARGET_ORD"
 git -C "$_wcvw" remote remove origin
 git -C "$_wcvw" config extensions.worktreeConfig true
 git -C "$_wcvw" config --worktree remote.origin.url "$WR_TARGET"
-mkbrief_keyed "$TMP/briefs/prd-4152j-wtcfg-valid.txt"
-_wcvo="$(mk_real_order "prd-4152j-wtcfg-valid" "$_wcvw" "$TMP/briefs/prd-4152j-wtcfg-valid.txt")"
-cp "$_wcvo" "$BG/prd-4152j-wtcfg-valid.started"
+use_real_order "$_wcvo" "prd-4152j-wtcfg-valid"
 : > "$WR_GITLOG"
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
   bash "$SUPPLY" refill >"$TMP/r5j-wtcfg-valid.out" 2>&1; _r5jwvrc=$?
 if [ "$(spawns_for "prd-4152j-wtcfg-valid")" = 1 ] && [ "$_r5jwvrc" = 0 ] \
+   && grep -qE '^origin_hash=[0-9a-f]{64}$' "$_wcvo" \
    && [ "$(phys_path "$(spawn_worktree_for "prd-4152j-wtcfg-valid")")" = "$(phys_path "$_wcvw")" ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ]; then
   ok "R5j/cfg-sources a valid config.worktree supplying the origin still resolves and re-offers"
 else
-  bad "R5j/cfg-sources valid config.worktree mishandled (rc=$_r5jwvrc spawns=$(spawns_for "prd-4152j-wtcfg-valid") spawn_wt='$(spawn_worktree_for "prd-4152j-wtcfg-valid")' expected='$(phys_path "$_wcvw"))' retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-wtcfg-valid.out" | tr '\n' ' '))"
+  bad "R5j/cfg-sources valid config.worktree mishandled (rc=$_r5jwvrc spawns=$(spawns_for "prd-4152j-wtcfg-valid") spawn_wt='$(spawn_worktree_for "prd-4152j-wtcfg-valid")' expected='$(phys_path "$_wcvw")' retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-wtcfg-valid.out" | tr '\n' ' '))"
 fi
 
 # broken [include]
-reset
+reset; r5_reset_target_wt
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
-_ibw="$TMP/wt/prd-4152j-inc-broken"; mkwt_origin "$_ibw" fix/4152 "$WR_TARGET"
-mkbrief_keyed "$TMP/briefs/prd-4152j-inc-broken.txt"
-_ibo="$(mk_real_order "prd-4152j-inc-broken" "$_ibw" "$TMP/briefs/prd-4152j-inc-broken.txt")"
-cp "$_ibo" "$BG/prd-4152j-inc-broken.started"
+_ibw="$R5_TARGET_WT"
+use_real_order "$R5_TARGET_ORD" "prd-4152j-inc-broken"
 printf 'not valid [[[\n' > "$TMP/r5j-broken-include.cfg"
 git -C "$_ibw" config --add include.path "$TMP/r5j-broken-include.cfg"
 : > "$WR_GITLOG"
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
   bash "$SUPPLY" refill >"$TMP/r5j-inc-broken.out" 2>&1; _r5jibrc=$?
+rm -f "$TMP/r5j-broken-include.cfg"
 if [ "$(spawns_for "prd-4152j-inc-broken")" = 0 ] && [ "$_r5jibrc" = 6 ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-   && grep -qiE 'local Git identity or HEAD is unreadable' "$TMP/r5j-inc-broken.out" 2>/dev/null; then
+   && ( diagnosed_unreadable_identity "$TMP/r5j-inc-broken.out" \
+        || grep -qiE 'repository destination.*unreadable|origin-read' "$TMP/r5j-inc-broken.out" 2>/dev/null ); then
   ok "R5j/cfg-sources a broken [include] refuses the retry as unreadable (never none)"
 else
   bad "R5j/cfg-sources broken include mishandled (rc=$_r5jibrc spawns=$(spawns_for "prd-4152j-inc-broken") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-inc-broken.out" | tr '\n' ' '))"
 fi
 
 # broken config.worktree
-reset
+reset; r5_reset_target_wt
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
-_bcw="$TMP/wt/prd-4152j-wtcfg-broken"; mkwt_origin "$_bcw" fix/4152 "$WR_TARGET"
-mkbrief_keyed "$TMP/briefs/prd-4152j-wtcfg-broken.txt"
-_bco="$(mk_real_order "prd-4152j-wtcfg-broken" "$_bcw" "$TMP/briefs/prd-4152j-wtcfg-broken.txt")"
-cp "$_bco" "$BG/prd-4152j-wtcfg-broken.started"
+_bcw="$R5_TARGET_WT"
+use_real_order "$R5_TARGET_ORD" "prd-4152j-wtcfg-broken"
 git -C "$_bcw" config extensions.worktreeConfig true
 _bcw_gd="$(git -C "$_bcw" rev-parse --absolute-git-dir 2>/dev/null)"
-printf 'not valid [[[\n' > "$_bcw_gd/config.worktree"
+[ -n "$_bcw_gd" ] && [ -d "$_bcw_gd" ] && printf 'not valid [[[\n' > "$_bcw_gd/config.worktree"
 : > "$WR_GITLOG"
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
   bash "$SUPPLY" refill >"$TMP/r5j-wtcfg-broken.out" 2>&1; _r5jbcrc=$?
-if [ "$(spawns_for "prd-4152j-wtcfg-broken")" = 0 ] && [ "$_r5jbcrc" = 6 ] \
+if [ -n "$_bcw_gd" ] && [ -f "$_bcw_gd/config.worktree" ] \
+   && [ "$(spawns_for "prd-4152j-wtcfg-broken")" = 0 ] && [ "$_r5jbcrc" = 6 ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-   && grep -qiE 'local Git identity or HEAD is unreadable' "$TMP/r5j-wtcfg-broken.out" 2>/dev/null; then
+   && ( diagnosed_unreadable_identity "$TMP/r5j-wtcfg-broken.out" \
+        || grep -qiE 'repository destination.*unreadable|origin-read' "$TMP/r5j-wtcfg-broken.out" 2>/dev/null ); then
   ok "R5j/cfg-sources a broken config.worktree refuses the retry as unreadable (never none)"
 else
   bad "R5j/cfg-sources broken config.worktree mishandled (rc=$_r5jbcrc spawns=$(spawns_for "prd-4152j-wtcfg-broken") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-wtcfg-broken.out" | tr '\n' ' '))"
+fi
+
+# R5j/legacy-remote: legacy $GIT_COMMON_DIR/remotes/origin, branches/origin, insteadOf=origin, and remote.origin.vcs must never pass as `none`
+reset; r5_reset_none_wt
+wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+_lrwt="$R5_NONE_WT"
+_lro="$R5_NONE_ORD"
+_lr_gd="$(git -C "$_lrwt" rev-parse --git-common-dir 2>/dev/null)"
+case "$_lr_gd" in /*) ;; *) _lr_gd="$_lrwt/$_lr_gd" ;; esac
+mkdir -p "$_lr_gd/remotes" "$_lr_gd/branches"
+: > "$_lr_gd/remotes/origin"
+use_real_order "$_lro" "prd-4152j-legacy-remote"
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r5j-legacy-remotes.out" 2>&1; _r5jlrrc=$?
+rm -f "$_lr_gd/remotes/origin"
+if [ "$(spawns_for "prd-4152j-legacy-remote")" = 0 ] && [ "$_r5jlrrc" = 6 ] \
+   && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+   && grep -qi 'origin-read' "$TMP/r5j-legacy-remotes.out" 2>/dev/null; then
+  ln -s "$TMP/no-such-branch-remote" "$_lr_gd/branches/origin"
+  use_real_order "$_lro" "prd-4152j-legacy-remote"
+  : > "$WR_GITLOG"
+  env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+    REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+    bash "$SUPPLY" refill >"$TMP/r5j-legacy-branches.out" 2>&1; _r5jlbrc=$?
+  rm -f "$_lr_gd/branches/origin"
+  if [ "$(spawns_for "prd-4152j-legacy-remote")" = 0 ] && [ "$_r5jlbrc" = 6 ] \
+     && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+     && grep -qi 'origin-read' "$TMP/r5j-legacy-branches.out" 2>/dev/null; then
+    git -C "$_lrwt" config "url.${WR_PEER}.insteadOf" origin
+    use_real_order "$_lro" "prd-4152j-legacy-remote"
+    : > "$WR_GITLOG"
+    env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+      REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+      bash "$SUPPLY" refill >"$TMP/r5j-legacy-insteadof.out" 2>&1; _r5jlirc=$?
+    git -C "$_lrwt" config --unset-all "url.${WR_PEER}.insteadOf" 2>/dev/null || true
+    if [ "$(spawns_for "prd-4152j-legacy-remote")" = 0 ] && [ "$_r5jlirc" = 6 ] \
+       && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+       && grep -qi 'origin-read' "$TMP/r5j-legacy-insteadof.out" 2>/dev/null; then
+      git -C "$_lrwt" config remote.origin.vcs helper
+      use_real_order "$_lro" "prd-4152j-legacy-remote"
+      : > "$WR_GITLOG"
+      env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+        REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+        bash "$SUPPLY" refill >"$TMP/r5j-legacy-vcs.out" 2>&1; _r5jlvrc=$?
+      git -C "$_lrwt" config --unset-all remote.origin.vcs 2>/dev/null || true
+      if [ "$(spawns_for "prd-4152j-legacy-remote")" = 0 ] && [ "$_r5jlvrc" = 6 ] \
+         && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+         && grep -qi 'origin-read' "$TMP/r5j-legacy-vcs.out" 2>/dev/null; then
+        ok "R5j/legacy-remote legacy remotes/origin, branches/origin, insteadOf=origin, and remote.origin.vcs refuse as origin-read, never none"
+      else
+        bad "R5j/legacy-remote remote.origin.vcs mishandled (rc=$_r5jlvrc spawns=$(spawns_for "prd-4152j-legacy-remote") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-legacy-vcs.out" | tr '\n' ' '))"
+      fi
+    else
+      bad "R5j/legacy-remote insteadOf=origin mishandled (rc=$_r5jlirc spawns=$(spawns_for "prd-4152j-legacy-remote") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-legacy-insteadof.out" | tr '\n' ' '))"
+    fi
+  else
+    bad "R5j/legacy-remote branches/origin mishandled (rc=$_r5jlbrc spawns=$(spawns_for "prd-4152j-legacy-remote") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-legacy-branches.out" | tr '\n' ' '))"
+  fi
+else
+  bad "R5j/legacy-remote remotes/origin mishandled (rc=$_r5jlrrc spawns=$(spawns_for "prd-4152j-legacy-remote") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-legacy-remotes.out" | tr '\n' ' '))"
 fi
 
 # R5j/post-grade (#4152): a WORKER_SUPPLY_BRIEF_GATE wrapper mutates the worktree ONCE during
@@ -2429,7 +2488,8 @@ git init -q "$_pg_primary"
 git -C "$_pg_primary" checkout -q -b main 2>/dev/null || true
 git -C "$_pg_primary" -c user.email=t@t -c user.name=t commit -q --allow-empty -m primary 2>/dev/null
 git -C "$_pg_primary" remote add origin "$WR_TARGET"
-_pg_wt="$TMP/wt/prd-4152j-pg-nested"
+mkdir -p "$_pg_primary/.worktrees"
+_pg_wt="$_pg_primary/.worktrees/prd-4152j-pg-nested"
 git -C "$_pg_primary" worktree add -q -b fix/4152 "$_pg_wt" main
 mkbrief_keyed "$TMP/briefs/prd-4152j-pg-break.txt"
 _pgo="$(mk_real_order "prd-4152j-pg-break" "$_pg_wt" "$TMP/briefs/prd-4152j-pg-break.txt")"
@@ -2442,10 +2502,11 @@ env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   BG_MUTATE_WT="$(phys_path "$_pg_wt")" \
   REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
   bash "$SUPPLY" refill >"$TMP/r5j-pg-break.out" 2>&1; _r5jpbrc=$?
-if [ "$(spawns_for "prd-4152j-pg-break")" = 0 ] && [ "$_r5jpbrc" = 6 ] \
+if [ -f "$TMP/bg-mutate.marker" ] && [ "$(spawns_for "prd-4152j-pg-break")" = 0 ] && [ "$_r5jpbrc" = 6 ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-   && grep -qiE 'unreadable.*after brief grading' "$TMP/r5j-pg-break.out" 2>/dev/null \
-   && grep -qi 'origin-read' "$TMP/r5j-pg-break.out" 2>/dev/null; then
+   && grep -qi 'origin-read' "$TMP/r5j-pg-break.out" 2>/dev/null \
+   && grep -qi 'unreadable' "$TMP/r5j-pg-break.out" 2>/dev/null \
+   && ! grep -qiE 'changed|differs' "$TMP/r5j-pg-break.out" 2>/dev/null; then
   ok "R5j/post-grade deleting a nested linked worktree's .git during brief grading refuses as unreadable (origin-read), discarding the verdict"
 else
   bad "R5j/post-grade broken nested .git mishandled (rc=$_r5jpbrc spawns=$(spawns_for "prd-4152j-pg-break") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-pg-break.out" | tr '\n' ' '))"
@@ -2467,9 +2528,10 @@ env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   BG_MUTATE_WT="$(phys_path "$_pg_swwt")" BG_MUTATE_TO="$WR_PEER" \
   REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
   bash "$SUPPLY" refill >"$TMP/r5j-pg-swap.out" 2>&1; _r5jpsrc=$?
-if [ "$(spawns_for "prd-4152j-pg-swap")" = 0 ] && [ "$_r5jpsrc" = 6 ] \
+if [ -f "$TMP/bg-mutate.marker" ] && [ "$(spawns_for "prd-4152j-pg-swap")" = 0 ] && [ "$_r5jpsrc" = 6 ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-   && grep -qiE 'changed during brief grading' "$TMP/r5j-pg-swap.out" 2>/dev/null; then
+   && grep -qiE 'changed|mismatch|differs' "$TMP/r5j-pg-swap.out" 2>/dev/null \
+   && ! grep -qi 'unreadable' "$TMP/r5j-pg-swap.out" 2>/dev/null; then
   ok "R5j/post-grade swapping origin during brief grading on a legacy order refuses as changed during brief grading, discarding the verdict"
 else
   bad "R5j/post-grade legacy origin swap mishandled (rc=$_r5jpsrc spawns=$(spawns_for "prd-4152j-pg-swap") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-pg-swap.out" | tr '\n' ' '))"

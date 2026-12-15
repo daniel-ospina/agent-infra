@@ -903,10 +903,11 @@ BCW="$R/r3g-wtcfg-wt"; mk_r3_seed wtcfg fix/r3gwtcfg "$BCW"
 "$REAL_GIT" -C "$BCW" remote remove origin
 "$REAL_GIT" -C "$BCW" config extensions.worktreeConfig true
 BCW_GD="$("$REAL_GIT" -C "$BCW" rev-parse --absolute-git-dir 2>/dev/null)"
-printf 'not valid [[[\n' > "$BCW_GD/config.worktree"
+[ -n "$BCW_GD" ] && [ -d "$BCW_GD" ] && printf 'not valid [[[\n' > "$BCW_GD/config.worktree"
 : > "$R/git.log"; rm -f "$R/pi.log"
 WORKER_RUN r3g-wtcfg-broken "$BCW" "$R/brief.md" "$R/caller"
-if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-wtcfg-broken.started" ] \
+if [ -n "$BCW_GD" ] && [ -f "$BCW_GD/config.worktree" ] \
+   && [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-wtcfg-broken.started" ] \
    && grep -qF 'origin-read' "$R/r3g-wtcfg-broken.out" 2>/dev/null; then
   ok "R3g/wtcfg-broken a broken config.worktree is refused as unreadable (origin-read), never none"
 else
@@ -922,6 +923,50 @@ if [ "$_RC" = 0 ] && [ "$(stamp_origin_hash_of r3g-wtcfg-valid)" = "$(sha_of_tex
   ok "R3g/wtcfg-valid a valid config.worktree supplying the origin still resolves and hashes"
 else
   bad "R3g/wtcfg-valid valid config.worktree mishandled (rc=$_RC stamp=$(stamp_origin_hash_of r3g-wtcfg-valid) out=$(head -c 200 "$R/r3g-wtcfg-valid.out"))"
+fi
+
+# (e) legacy $GIT_COMMON_DIR/remotes/origin, branches/origin, insteadOf=origin, and remote.origin.vcs must never pass as `none`
+LRW="$R/r3g-legacy-remote-wt"; mk_r3_seed lrleg fix/r3glrleg "$LRW"
+"$REAL_GIT" -C "$LRW" remote remove origin
+LR_CGD="$("$REAL_GIT" -C "$LRW" rev-parse --git-common-dir 2>/dev/null)"
+case "$LR_CGD" in /*) ;; *) LR_CGD="$LRW/$LR_CGD" ;; esac
+mkdir -p "$LR_CGD/remotes" "$LR_CGD/branches"
+: > "$LR_CGD/remotes/origin"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3g-legacy-remotes "$LRW" "$R/brief.md" "$R/caller"
+rm -f "$LR_CGD/remotes/origin"
+if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-legacy-remotes.started" ] \
+   && grep -qF 'origin-read' "$R/r3g-legacy-remotes.out" 2>/dev/null; then
+  ln -s "$R/no-such-branch-remote" "$LR_CGD/branches/origin"
+  : > "$R/git.log"; rm -f "$R/pi.log"
+  WORKER_RUN r3g-legacy-branches "$LRW" "$R/brief.md" "$R/caller"
+  rm -f "$LR_CGD/branches/origin"
+  if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-legacy-branches.started" ] \
+     && grep -qF 'origin-read' "$R/r3g-legacy-branches.out" 2>/dev/null; then
+    "$REAL_GIT" -C "$LRW" config "url.${PEER_ORIGIN}.insteadOf" origin
+    : > "$R/git.log"; rm -f "$R/pi.log"
+    WORKER_RUN r3g-legacy-insteadof "$LRW" "$R/brief.md" "$R/caller"
+    "$REAL_GIT" -C "$LRW" config --unset-all "url.${PEER_ORIGIN}.insteadOf" 2>/dev/null || true
+    if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-legacy-insteadof.started" ] \
+       && grep -qF 'origin-read' "$R/r3g-legacy-insteadof.out" 2>/dev/null; then
+      "$REAL_GIT" -C "$LRW" config remote.origin.vcs helper
+      : > "$R/git.log"; rm -f "$R/pi.log"
+      WORKER_RUN r3g-legacy-vcs "$LRW" "$R/brief.md" "$R/caller"
+      "$REAL_GIT" -C "$LRW" config --unset-all remote.origin.vcs 2>/dev/null || true
+      if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-legacy-vcs.started" ] \
+         && grep -qF 'origin-read' "$R/r3g-legacy-vcs.out" 2>/dev/null; then
+        ok "R3g/legacy-remote legacy remotes/origin, branches/origin, insteadOf=origin, and remote.origin.vcs refuse as unreadable (origin-read), never none"
+      else
+        bad "R3g/legacy-remote remote.origin.vcs mishandled (rc=$_RC out=$(head -c 200 "$R/r3g-legacy-vcs.out"))"
+      fi
+    else
+      bad "R3g/legacy-remote insteadOf=origin mishandled (rc=$_RC out=$(head -c 200 "$R/r3g-legacy-insteadof.out"))"
+    fi
+  else
+    bad "R3g/legacy-remote branches/origin mishandled (rc=$_RC out=$(head -c 200 "$R/r3g-legacy-branches.out"))"
+  fi
+else
+  bad "R3g/legacy-remote remotes/origin mishandled (rc=$_RC out=$(head -c 200 "$R/r3g-legacy-remotes.out"))"
 fi
 
 echo
