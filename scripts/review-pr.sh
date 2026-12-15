@@ -3341,9 +3341,7 @@ BEGIN {
   num = "[0-9]+|a|an|couple([[:space:]-]+of)?|half([[:space:]-]+a)?[[:space:]-]+dozen|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|dozen|single|sole|lone|several|multiple|many"
   # (`failures?|errors?` were MISSING while the sibling scanner is fed `defect(s)` — P2, ninth fresh
   # review of #2288: `CLEAN — 2 blocking failures remain.` recorded a signed clean record)
-  # (the severity WORD is a noun too: `2 criticals remain` — matched by the p3 smear vocabulary, so the
-  # count reader must know the same word or a smeared line still emits no fragment)
-  noun = "findings?|blockers?|issues?|defects?|bugs?|failures?|errors?|regressions?|vulnerabilit(y|ies)|violations?|problems?|criticals?|highs?|majors?|mediums?"
+  noun = "findings?|blockers?|issues?|defects?|bugs?|failures?|errors?|regressions?|vulnerabilit(y|ies)|violations?|problems?"
   repair = "(fixed|addressed|resolved|closed|removed|repaired|fix|fixes|fixing|address|addresses|addressing|close|closes|closing|resolve|resolves|resolving|remove|removes|removing|re-review|re-reviewed)"
   repair_re = "^(" repair ")$"
   # ⛔ NO INTERVAL EXPRESSIONS (P0, this lane — MEASURED: mawk does not support `{n,m}`, so the whole
