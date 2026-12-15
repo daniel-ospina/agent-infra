@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1769-r7-build-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1769-prospect-review"
+    },
+    {
+      "kind": "sha",
+      "value": "208c0dd1384f00e92d57a7e31a02a1288a80cba8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/1769-prospect-review"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 897,
+  "ended_at": 1797363035,
+  "exit_code": 0,
+  "heartbeat_at": 1797363035,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1769-r7-build-dec15-1797362138-p3341679-cc3ce0a4",
+  "lease_until": 1797367235,
+  "pid": 3341679,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797362138,
+  "state": "DONE",
+  "tag": "dmeer-1769-r7-build-dec15",
+  "worktree": "/home/cmux/DMeer/.worktrees/1769-prospect-review"
+}
