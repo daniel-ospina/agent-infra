@@ -164,6 +164,21 @@ cat > "$R/bin/git" <<EOS
 #!/usr/bin/env bash
 real_git='$REAL_GIT'
 { printf 'GIT_CALL'; for a in "\$@"; do printf '\\t%s' "\$a"; done; printf '\\n'; } >> "\${GIT_CALL_LOG:-/dev/null}"
+# Observe the physical repository actually selected by each saved-ref read, resolving any -C operand
+# from THIS invocation's directory before the real git runs. An aliased spelling of the same worktree
+# is the same read; a read that lands on the peer is not.
+selected="\$(pwd -P)"; prev=""; is_ls=0
+for a in "\$@"; do
+  if [ "\$prev" = "-C" ]; then
+    case "\$a" in /*) _p="\$a" ;; *) _p="\$selected/\$a" ;; esac
+    if [ -d "\$_p" ]; then selected="\$(cd "\$_p" 2>/dev/null && pwd -P)"; else selected="UNRESOLVED"; fi
+  fi
+  case "\$a" in ls-remote) is_ls=1 ;; esac
+  prev="\$a"
+done
+if [ "\$is_ls" = 1 ]; then
+  printf 'GIT_LS_READ\\t%s\\t%s\\n' "\$selected" "\$(pwd -P)" >> "\${GIT_CALL_LOG:-/dev/null}"
+fi
 if [ "\${1:-}" = "-C" ] && [ "\${3:-}" = "ls-remote" ]; then
   repo="\${2:-}"
   out="\$("\$real_git" "\$@")"; rc=\$?
@@ -231,8 +246,16 @@ WORKER_RUN() { # <name> <wt> <brief> <cwd> [env assignments…]
   _RC=$?
   printf '%s\n' "$_OUT" > "$R/$_n.out"
 }
-wip_count_for() { # <path> -> count of ls-remote GIT_CALL lines targeting that path
-  awk -F'\t' -v want="$1" '$1=="GIT_CALL" && $4=="ls-remote" { p=""; for(i=1;i<=NF;i++) if ($i==want) p=$i; if (p==want) c++ } END { print c+0 }' "$R/git.log" 2>/dev/null || echo 0
+ls_reads() { # every saved-ref read's selected physical repository, in order
+  awk -F'\t' '$1=="GIT_LS_READ" { print $2 }' "$R/git.log" 2>/dev/null
+}
+ls_reads_summary() { ls_reads | tr '\n' ',' | sed 's/,$//'; }
+saved_ref_reads_ok() { # <expected_count> <expected_physical_repo>
+  local want_n="$1" want_repo="$2" got_n bad
+  got_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
+  [ "${got_n:-0}" = "$want_n" ] || return 1
+  bad="$(awk -F'\t' -v want="$want_repo" '$1=="GIT_LS_READ" && $2 != want { print $2; exit }' "$R/git.log" 2>/dev/null)"
+  [ -z "$bad" ]
 }
 for _case in unset matching repo-peer claim-peer both-peer; do
   : > "$R/git.log"; : > "$R/pi.log"; rm -f "$R/pi.log"; del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; del_wip "$PEER_ORIGIN" issue-4152-peer
@@ -252,43 +275,43 @@ for _case in unset matching repo-peer claim-peer both-peer; do
      && grep -qF "WORKER_REPO=$TARGET_WT" "$logf" 2>/dev/null \
      && grep -qF "WORKER_CLAIM_REPO=$TARGET_WT" "$logf" 2>/dev/null \
      && grep -qF 'MODEL_TURN=1' "$logf" 2>/dev/null \
-     && [ "$(wip_count_for "$TARGET_WT")" = 2 ]; then
-    ok "R1a/$_case: both reads and the worker measured the target checkout (rc=0, 2 target ls-remote reads)"
+     && saved_ref_reads_ok 2 "$TARGET_WT"; then
+    ok "R1a/$_case: both reads and the worker measured the target checkout (rc=0, exactly 2 target ls-remote reads)"
   else
-    bad "R1a/$_case: expected target-only measurements (rc=$_RC, target wip reads=$(wip_count_for "$TARGET_WT") log=$(tr '\n' ' ' < "$logf" 2>/dev/null | cut -c1-220))"
+    bad "R1a/$_case: expected target-only measurements (rc=$_RC, ls reads=[$(ls_reads_summary)] log=$(tr '\n' ' ' < "$logf" 2>/dev/null | cut -c1-220))"
   fi
 done
 # Peer-only saved ref: selecting the peer must not change the target verdict.
 del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; add_wip "$PEER_ORIGIN" issue-4152-peer
 : > "$R/git.log"; mk_keyed_brief "$R/brief.md"
 WORKER_RUN r1-peer-only "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT"
-if [ "$_RC" = 0 ] && [ "$(wip_count_for "$TARGET_WT")" = 2 ] && grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-peer-only.log" 2>/dev/null; then
+if [ "$_RC" = 0 ] && saved_ref_reads_ok 2 "$TARGET_WT" && grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-peer-only.log" 2>/dev/null; then
   ok "R1b a ref held ONLY by the peer origin does not refuse the target brief (both reads target, worker ran)"
 else
-  bad "R1b peer-only ref affected the target (rc=$_RC target reads=$(wip_count_for "$TARGET_WT")): $(tr '\n' ' ' < "$R/o/bg/r1-peer-only.log" 2>/dev/null | cut -c1-220)"
+  bad "R1b peer-only ref affected the target (rc=$_RC ls reads=[$(ls_reads_summary)]): $(tr '\n' ' ' < "$R/o/bg/r1-peer-only.log" 2>/dev/null | cut -c1-220)"
 fi
 # Target-only saved ref: the keyed absence claim must now be refused (80) with no worker started.
 del_wip "$PEER_ORIGIN" issue-4152-peer; add_wip "$TARGET_ORIGIN" issue-4152-target
 : > "$R/git.log"; : > "$R/pi.log"; mk_keyed_brief "$R/brief.md"
 WORKER_RUN r1-target-only "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT"
 if [ "$_RC" = 80 ] && [ ! -s "$R/o/bg/r1-target-only.log" ] \
-   && [ "$(wip_count_for "$TARGET_WT")" = 1 ] && grep -qF 'CONTRADICTS' "$R/r1-target-only.out" 2>/dev/null; then
-  ok "R1c a target-only saved ref refuses the incorrect absence claim with 80 before any worker (target read)"
+   && saved_ref_reads_ok 1 "$TARGET_WT" && grep -qF 'CONTRADICTS' "$R/r1-target-only.out" 2>/dev/null; then
+  ok "R1c a target-only saved ref refuses the incorrect absence claim with 80 before any worker (one target read)"
 else
-  bad "R1c target contradiction expected rc=80 with no worker (rc=$_RC target reads=$(wip_count_for "$TARGET_WT") out=$(head -c 220 "$R/r1-target-only.out"))"
+  bad "R1c target contradiction expected rc=80 with no worker (rc=$_RC ls reads=[$(ls_reads_summary)] out=$(head -c 220 "$R/r1-target-only.out"))"
 fi
 # A target ref added between the two reads must refuse the worker with no model turn.
 del_wip "$TARGET_ORIGIN" issue-4152-target
 : > "$R/git.log"; : > "$R/pi.log"; rm -f "$R/late.marker"; mk_keyed_brief "$R/brief.md"
 WORKER_RUN r1-late "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT" \
   LATE_REF_ORIGIN="$TARGET_ORIGIN" LATE_REF_WT="$TARGET_WT" LATE_REF_MARKER="$R/late.marker"
-if [ "$_RC" = 75 ] && [ "$(wip_count_for "$TARGET_WT")" = 2 ] \
+if [ "$_RC" = 75 ] && saved_ref_reads_ok 2 "$TARGET_WT" \
    && grep -qF 'WORKER_REJECTED=80' "$R/o/bg/r1-late.log" 2>/dev/null \
    && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-late.log" 2>/dev/null \
    && [ ! -s "$R/pi.log" ]; then
   ok "R1d a target ref added between the reads refuses the worker (80, launcher 75) with no model turn"
 else
-  bad "R1d late target ref expected worker refusal with no model turn (rc=$_RC target reads=$(wip_count_for "$TARGET_WT") log=$(tr '\n' ' ' < "$R/o/bg/r1-late.log" 2>/dev/null | cut -c1-240))"
+  bad "R1d late target ref expected worker refusal with no model turn (rc=$_RC ls reads=[$(ls_reads_summary)] log=$(tr '\n' ' ' < "$R/o/bg/r1-late.log" 2>/dev/null | cut -c1-240))"
 fi
 del_wip "$TARGET_ORIGIN" issue-4152-late 2>/dev/null || true
 # Relative worktree and relative prompt resolve to the same physical target, not the caller's cwd.
@@ -296,10 +319,26 @@ del_wip "$TARGET_ORIGIN" issue-4152-late 2>/dev/null || true
 WORKER_RUN r2-rel "r4152/target-wt" "r4152/rel-brief.md" "$TMP"
 if [ "$_RC" = 0 ] && grep -qF "WORKER_PWD=$TARGET_WT" "$R/o/bg/r2-rel.log" 2>/dev/null \
    && grep -qF 'WORKER_PROMPT_EXISTS=1' "$R/o/bg/r2-rel.log" 2>/dev/null \
-   && [ "$(wip_count_for "$TARGET_WT")" = 2 ]; then
+   && saved_ref_reads_ok 2 "$TARGET_WT" \
+   && grep -qF 'MODEL_TURN=1' "$R/o/bg/r2-rel.log" 2>/dev/null; then
   ok "R2a relative worktree and relative prompt resolve physically and both reads measure the target"
 else
-  bad "R2a relative paths were not preserved (rc=$_RC target reads=$(wip_count_for "$TARGET_WT") log=$(tr '\n' ' ' < "$R/o/bg/r2-rel.log" 2>/dev/null | cut -c1-220))"
+  bad "R2a relative paths were not preserved (rc=$_RC ls reads=[$(ls_reads_summary)] log=$(tr '\n' ' ' < "$R/o/bg/r2-rel.log" 2>/dev/null | cut -c1-220))"
+fi
+# Deterministic alias on every platform: the same worktree and brief reached through a symlinked
+# parent whose name contains a space. Logical spellings differ, but both saved-ref reads select the
+# same physical target and the worker runs on that target.
+ln -s "$R" "$TMP/alias link" 2>/dev/null || bad "R2a-alias fixture: could not create aliased parent"
+: > "$R/git.log"; rm -f "$R/pi.log"; mk_keyed_brief "$R/rel-brief.md"
+WORKER_RUN r2-alias "alias link/target-wt" "alias link/rel-brief.md" "$TMP"
+if [ "$_RC" = 0 ] && grep -qF "WORKER_PWD=$TARGET_WT" "$R/o/bg/r2-alias.log" 2>/dev/null \
+   && grep -qF "WORKER_TOP=$TARGET_WT" "$R/o/bg/r2-alias.log" 2>/dev/null \
+   && grep -qF 'WORKER_PROMPT_EXISTS=1' "$R/o/bg/r2-alias.log" 2>/dev/null \
+   && grep -qF 'MODEL_TURN=1' "$R/o/bg/r2-alias.log" 2>/dev/null \
+   && saved_ref_reads_ok 2 "$TARGET_WT"; then
+  ok "R2a-alias an aliased parent with a space selects the physical target for both reads and the worker"
+else
+  bad "R2a-alias aliased parent was not measured as the target (rc=$_RC ls reads=[$(ls_reads_summary)] log=$(tr '\n' ' ' < "$R/o/bg/r2-alias.log" 2>/dev/null | cut -c1-220))"
 fi
 # The original missing-list refusal still holds through the dispatcher, and its diagnostic
 # keeps the caller's relative spelling (as `--check` from that directory does) while execution
@@ -319,10 +358,11 @@ if [ "$_RC" = 80 ] && [ "$NO_PW_CHECK_RC" = 80 ] \
    && grep -qF 'include the key' "$R/r1e-disp.body" 2>/dev/null \
    && [ -s "$R/r1e-check.body" ] \
    && diff -q "$R/r1e-disp.body" "$R/r1e-check.body" >/dev/null 2>&1 \
+   && saved_ref_reads_ok 0 "$TARGET_WT" \
    && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-nopw.log" 2>/dev/null; then
   ok "R1e the missing-list refusal matches --check from the caller's directory using the relative spelling, with no worker"
 else
-  bad "R1e missing-list refusal or diagnostic agreement regressed (rc=$_RC check_rc=$NO_PW_CHECK_RC out=$(head -c 300 "$R/r1-nopw.out") diff=$(diff -u "$R/r1e-check.body" "$R/r1e-disp.body" 2>&1 | head -c 300))"
+  bad "R1e missing-list refusal or diagnostic agreement regressed (rc=$_RC check_rc=$NO_PW_CHECK_RC ls reads=[$(ls_reads_summary)] out=$(head -c 300 "$R/r1-nopw.out") diff=$(diff -u "$R/r1e-check.body" "$R/r1e-disp.body" 2>&1 | head -c 300))"
 fi
 
 echo
