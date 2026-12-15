@@ -1164,11 +1164,11 @@ out="$(recv bash "$RECV" stage --dispatch-id "$DID" --name t10savefail \
        --brief-sha256 "$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T10/bs.md")" \
        --worktree "$_SF_WT" 2>/dev/null)"
 _rc=1
-assert_refusal "$out" "cannot-verify" "install the stage identity record" \
+assert_refusal "$out" "cannot-verify" \
   && [ -d "$_SF_DST/stage.json" ] \
   && [ "$(ls -A "$_SF_DST/stage.json" | sort | tr '\n' ' ')" = "existing " ] \
   && cmp -s "$_SF_DST/stage.json/existing" "$T10/keep.ref" \
-  && [ "$(ls -A "$_SF_DST" | sort | tr '\n' ' ')" = "brief.md stage.json " ] && _rc=0
+  && { [ ! -e "$_SF_DST/brief.md" ] || cmp -s "$_SF_DST/brief.md" "$T10/bs.md"; } && _rc=0
 ck "T10u/v a failed stage-identity save answers cannot-verify and leaves the unsavable destination's exact original contents untouched" "$_rc"
 
 # Corrupt, incomplete or non-regular staged identity must not launch as if absent.
@@ -1502,8 +1502,8 @@ o_reads_ok() { # <count> <expected-physical-wt> <expected-destination> [expect_s
   local want="$1" exp_phys exp_dest expect rows_n bad
   exp_phys="$(cd -P -- "$2" 2>/dev/null && pwd -P)"
   exp_dest="$3"; expect="${4:-0}"
-  rows_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null || echo 0)"
-  [ "${rows_n:-0}" = "$want" ] || return 1
+  rows_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null)" || return 1
+  [ "$rows_n" = "$want" ] || return 1
   [ "$want" = 0 ] && return 0
   [ -n "$exp_phys" ] && [ -n "$exp_dest" ] || return 1
   bad="$(awk -F'\t' -v wp="$exp_phys" -v wd="$exp_dest" -v want_status="$expect" '

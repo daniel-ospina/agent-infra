@@ -1200,8 +1200,8 @@ saved_ref_reads_ok() { # <log> <expected-count> <expected-worktree> [expected-de
   local log="$1" want="$2" exp exp_dest expect rows_n bad
   exp="$(phys_path "$3")"
   [ -n "$exp" ] || return 1
-  rows_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$log" 2>/dev/null || echo 0)"
-  [ "${rows_n:-0}" = "$want" ] || return 1
+  rows_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$log" 2>/dev/null)" || return 1
+  [ "$rows_n" = "$want" ] || return 1
   [ "$want" = 0 ] && return 0
   exp_dest="${4:-}"; expect="${5:-0}"
   [ -n "$exp_dest" ] || return 1

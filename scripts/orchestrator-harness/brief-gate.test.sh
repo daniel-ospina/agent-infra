@@ -1451,8 +1451,11 @@ mut_worker="$(agree_tokens "$MUT_ROLE" "$TMP/no-pw.txt" worker)"
 # call with only the role changed; `$O/spawn-gate.sh` is an isolated stub so no agent can run. The
 # substitute role is `reviewer`, NOT `fixer`: a fixer would ADMIT the role-sensitive brief, and this
 # arm is about the refusal text, not about launching an agent. No source-spelling anchor is used.
-MUT_NB_DIR="$TMP/agree-mut-nb"; mkdir -p "$MUT_NB_DIR"
-cp "$HERE/spawn-gate.sh" "$MUT_NB_DIR/"
+MUT_NB_DIR="$TMP/agree-mut-nb"; mkdir -p "$MUT_NB_DIR/bg" "$MUT_NB_DIR/state"
+{
+  printf '. "%s"\n' "$HERE/spawn-gate.sh"
+  printf 'run_agent() { echo "INERT_WORKER=1" >> "$2"; return 0; }\n'
+} > "$MUT_NB_DIR/spawn-gate.sh"
 cat > "$MUT_NB_DIR/brief-gate.sh" <<EOS
 #!/usr/bin/env bash
 _gate='$GATE'

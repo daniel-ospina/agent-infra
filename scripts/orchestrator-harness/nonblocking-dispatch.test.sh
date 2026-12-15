@@ -318,8 +318,8 @@ ls_reads() { # every saved-ref read's selected physical repository, in order
 ls_reads_summary() { ls_reads | tr '\n' ',' | sed 's/,$//'; }
 saved_ref_reads_ok() { # <expected_count> <expected_physical_repo> <expected-destination> [expect_status=0|fail]
   local want_n="$1" want_repo="$2" want_dest="${3:-}" expect="${4:-0}" got_n bad
-  got_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
-  [ "${got_n:-0}" = "$want_n" ] || return 1
+  got_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$R/git.log" 2>/dev/null)" || return 1
+  [ "$got_n" = "$want_n" ] || return 1
   [ "$want_n" = 0 ] && return 0
   [ -n "$want_repo" ] && [ -n "$want_dest" ] || return 1
   bad="$(awk -F'\t' -v wr="$want_repo" -v wd="$want_dest" -v want_status="$expect" '
