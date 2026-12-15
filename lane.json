@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1783-record-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1738-dm-new-selector-sample-delivery"
+    },
+    {
+      "kind": "sha",
+      "value": "20dd6f1216ebbc07fac64e2010788e5a8444f02f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/fix/1738-dm-new-selector-sample-delivery"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 225,
+  "ended_at": 1797357182,
+  "exit_code": 0,
+  "heartbeat_at": 1797357182,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-dmeer-1783-record-dec15-1797356957-p1320016-831b07bd",
+  "lease_until": 1797359582,
+  "pid": 1320016,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797356957,
+  "state": "DONE",
+  "tag": "dmeer-1783-record-dec15",
+  "worktree": "/home/cmux/DMeer/.worktrees/fix/1738-dm-new-selector-sample-delivery"
+}
