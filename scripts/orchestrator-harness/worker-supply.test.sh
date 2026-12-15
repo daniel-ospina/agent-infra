@@ -1167,15 +1167,18 @@ for _a in "\$@"; do
   esac
   _opts+=("\$_a")
 done
-_fail_origin_read=0; _prev_arg=""; _sel="\$(pwd -P)"
+_fail_origin_read=0; _prev_arg=""; _sel="\$(pwd -P)"; _has_config=0; _has_origin_url=0
 for _a in "\$@"; do
   if [ "\$_prev_arg" = "-C" ]; then
     case "\$_a" in /*) _p="\$_a" ;; *) _p="\$_sel/\$_a" ;; esac
     if [ -d "\$_p" ]; then _sel="\$(cd -P -- "\$_p" 2>/dev/null && pwd -P)"; else _sel="UNRESOLVED"; fi
   fi
   [ "\$_prev_arg" = "remote" ] && [ "\$_a" = "get-url" ] && _fail_origin_read=1
+  [ "\$_a" = "config" ] && _has_config=1
+  [ "\$_a" = "remote.origin.url" ] && _has_origin_url=1
   _prev_arg="\$_a"
 done
+[ "\$_has_config" = 1 ] && [ "\$_has_origin_url" = 1 ] && _fail_origin_read=1
 if [ "\$_fail_origin_read" = 1 ] && [ -n "\${WR_FAIL_ORIGIN_READ_WT:-}" ] \
    && [ "\$_sel" = "\$(cd -P -- "\$WR_FAIL_ORIGIN_READ_WT" 2>/dev/null && pwd -P)" ]; then
   exit 128
@@ -1220,14 +1223,16 @@ if [ -n "\${WR_ORIGIN_MARKER:-}" ]; then
     case "\$_a" in *"\$WR_ORIGIN_MARKER"*) printf '%s\n' "\$_a" >> "\${WR_ORIGIN_LEAK:?}"; exit 97 ;; esac
   done
 fi
-if [ "\${WR_ORIGIN_HASH_FAIL:-}" = 1 ]; then
-  for _a in "\$@"; do
-    case "\$_a" in *hashlib*) exit 1 ;; esac
-  done
-fi
 exec '$WR_REAL_PY' "\$@"
 EOS
 chmod 755 "$WR_GITBIN/python3"
+mkdir -p "$WR_GITBIN/hashguard"
+cat > "$WR_GITBIN/hashguard/hashlib.py" <<'PYHASHGUARD'
+# PYTHONPATH-shadowed stand-in: importing hashlib fails the origin hash exactly (a hash failure must
+# be refused, never recorded as `none`). It is only ever on PYTHONPATH for the hash-failure test, so
+# earlier python3 calls (order rows, plist reading) still import the real hashlib.
+raise SystemExit(1)
+PYHASHGUARD
 wr_ls_remote_phys() { awk -F'\t' '$1=="GIT_LS_READ" { print $2 }' "$1" 2>/dev/null; }
 wr_ls_remote_dest() { awk -F'\t' '$1=="GIT_LS_READ" { print $3 }' "$1" 2>/dev/null; }
 # Exact observation: every saved-ref read resolved to the expected physical checkout, with the exact
@@ -2130,7 +2135,7 @@ for _hcase in noorigin readfail hashfail; do
   else
     : > "$WR_GITLOG"
     env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
-      WR_ORIGIN_HASH_FAIL=1 REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+      PYTHONPATH="$WR_GITBIN/hashguard" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
       bash "$SUPPLY" refill >"$TMP/r5h-hashfail.out" 2>&1; _hhf_rc=$?
     if [ "$(spawns_for "prd-4152h-$_hcase")" = 0 ] && [ "$_hhf_rc" = 6 ] \
        && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
@@ -2143,6 +2148,28 @@ for _hcase in noorigin readfail hashfail; do
     fi
   fi
 done
+
+# A local read failure on a no-origin order must be refused as unreadable, never re-offered as `none`.
+reset
+wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+wr_add_ref "$WR_PEER" issue-4152-peer
+_hwt0="$TMP/wt/prd-4152h-readfail-none"; mkwt "$_hwt0" fix/4152
+mkbrief_keyed "$TMP/briefs/prd-4152h-readfail-none.txt"
+_ho0="$(mk_real_order "prd-4152h-readfail-none" "$_hwt0" "$TMP/briefs/prd-4152h-readfail-none.txt")"
+cp "$_ho0" "$BG/prd-4152h-readfail-none.started"
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  WR_FAIL_ORIGIN_READ_WT="$_hwt0" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r5h-readfail-none.out" 2>&1; _hrfn_rc=$?
+if [ "$(spawns_for "prd-4152h-readfail-none")" = 0 ] && [ "$_hrfn_rc" = 6 ] \
+   && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+   && [ "$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$WR_GITLOG")" = 0 ] \
+   && grep -qiE 'repository destination.*unreadable' "$TMP/r5h-readfail-none.out" 2>/dev/null \
+   && ! grep -qi 'different repository destination' "$TMP/r5h-readfail-none.out" 2>/dev/null; then
+  ok "R5h/readfail-none a local origin read failure on a no-origin order is refused (not re-offered) with an unreadable-destination diagnosis and no offer or retirement"
+else
+  bad "R5h/readfail-none origin read failure mishandled (rc=$_hrfn_rc spawns=$(spawns_for "prd-4152h-readfail-none") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5h-readfail-none.out" | tr '\n' ' '))"
+fi
 
 # R5i: the retry's own origin hash is exact for an address with spaces and non-ASCII characters and
 # never passes that address as an argv value to the hash helper.

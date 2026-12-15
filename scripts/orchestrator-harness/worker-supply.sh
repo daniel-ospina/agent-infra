@@ -639,6 +639,11 @@ _wt_git() {
 # The address reaches the hash on stdin with no trailing newline and never enters records or logs.
 _wt_origin_identity() { # <worktree>
   local _u _d _cfg_rc
+  # ⛔ DEFENSE-IN-DEPTH (callers already prove the checkout via `_wt_local_identity_use`): a broken or
+  # missing `.git` must read as a READ FAILURE, never as `none` — the `config --get` fallback returns
+  # rc 1 ("key not found") for a non-git directory too, which used to record `none` and admit it.
+  _wt_git -C "$1" rev-parse --git-dir >/dev/null 2>&1 \
+    || { printf 'unreadable:origin-read\n'; return 0; }
   if _u="$(_wt_git -C "$1" remote get-url origin 2>/dev/null)"; then
     [ -n "$_u" ] || { printf 'unreadable:empty-origin\n'; return 0; }
     if _d="$(printf '%s' "$_u" | python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" && [ -n "$_d" ]; then
@@ -648,7 +653,9 @@ _wt_origin_identity() { # <worktree>
     fi
     return 0
   fi
-  _wt_git -C "$1" config --get remote.origin.url >/dev/null 2>&1; _cfg_rc=$?
+  # `--local` reads ONLY this repository's own config (a linked worktree reads its shared common
+  # config), so a global/system `remote.origin.url` can never masquerade as this checkout's origin.
+  _wt_git -C "$1" config --local --get remote.origin.url >/dev/null 2>&1; _cfg_rc=$?
   if [ "$_cfg_rc" -eq 1 ]; then printf 'none\n'; else printf 'unreadable:origin-read\n'; fi
   return 0
 }

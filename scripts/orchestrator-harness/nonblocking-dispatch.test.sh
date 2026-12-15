@@ -230,11 +230,14 @@ for a in "\$@"; do
   esac
   prev="\$a"
 done
-_fail_origin_read=0; _prev_arg=""
+_fail_origin_read=0; _prev_arg=""; _has_config=0; _has_origin_url=0
 for _a in "\$@"; do
   [ "\$_prev_arg" = "remote" ] && [ "\$_a" = "get-url" ] && _fail_origin_read=1
+  [ "\$_a" = "config" ] && _has_config=1
+  [ "\$_a" = "remote.origin.url" ] && _has_origin_url=1
   _prev_arg="\$_a"
 done
+[ "\$_has_config" = 1 ] && [ "\$_has_origin_url" = 1 ] && _fail_origin_read=1
 if [ "\$_fail_origin_read" = 1 ] && [ -n "\${FAIL_ORIGIN_READ_WT:-}" ] \
    && [ "\$selected" = "\$(cd -P -- "\$FAIL_ORIGIN_READ_WT" 2>/dev/null && pwd -P)" ]; then
   exit 128
@@ -247,6 +250,16 @@ if [ -n "\${AFTER_ADMIT_ORIGIN_TO:-}" ] && [ -n "\${AFTER_ADMIT_STAMP:-}" ] \
    && [ "\$selected" = "\$(cd -P -- "\$AFTER_ADMIT_WT" 2>/dev/null && pwd -P)" ]; then
   "\$real_git" -C "\$selected" remote set-url origin "\$AFTER_ADMIT_ORIGIN_TO" \
     || "\$real_git" -C "\$selected" remote add origin "\$AFTER_ADMIT_ORIGIN_TO"
+  : > "\$AFTER_ADMIT_MARKER"
+fi
+# Break the worktree's .git after the dispatcher durably recorded its foreground admission: the
+# worker's re-check must refuse the now-unreadable checkout, never admit it as the recorded `none`.
+if [ -n "\${AFTER_ADMIT_BREAK_GIT:-}" ] && [ -n "\${AFTER_ADMIT_STAMP:-}" ] \
+   && [ -n "\${AFTER_ADMIT_MARKER:-}" ] \
+   && [ -f "\$AFTER_ADMIT_STAMP" ] && [ ! -f "\$AFTER_ADMIT_MARKER" ]; then
+  if [ -e "\$AFTER_ADMIT_BREAK_GIT/.git" ]; then
+    mv "\$AFTER_ADMIT_BREAK_GIT/.git" "\$AFTER_ADMIT_BREAK_GIT/.git.broken-4152"
+  fi
   : > "\$AFTER_ADMIT_MARKER"
 fi
 if [ "\$is_ls" = 1 ] && [ "\$resolution_only" = 0 ]; then
@@ -706,18 +719,20 @@ if [ "$_RC" = 75 ] && [ "$_r3na_rc" = 72 ] && [ -f "$R/none-after.marker" ] \
 else
   bad "R3e post-admission added origin mishandled (launcher=$_RC worker_rc=$_r3na_rc marker=$([ -f "$R/none-after.marker" ] && echo yes || echo no) log=$(tr '\n' ' ' < "$R/o/bg/r3-none-after.log" 2>/dev/null | cut -c1-240))"
 fi
-"$REAL_GIT" -C "$NWH" remote set-url origin "$TARGET_ORIGIN" 2>/dev/null \
-  || "$REAL_GIT" -C "$NWH" remote add origin "$TARGET_ORIGIN"
+# A local read failure on a no-origin checkout must be refused as unreadable, never recorded `none`.
+"$REAL_GIT" -C "$NWH" remote remove origin 2>/dev/null || true
 : > "$R/git.log"; rm -f "$R/pi.log"
 WORKER_RUN r3-none-readfail "$NWH" "$R/brief.md" "$R/caller" FAIL_ORIGIN_READ_WT="$NWH_PHYS"
 if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3-none-readfail.started" ] \
    && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-none-readfail.log" 2>/dev/null \
    && saved_ref_reads_ok 0 "$NWH_PHYS" \
    && grep -qiE 'unreadable.*destination|destination.*unreadable' "$R/r3-none-readfail.out" 2>/dev/null; then
-  ok "R3e a local origin read failure is refused before grading with an unreadable-destination diagnosis"
+  ok "R3e a local origin read failure on a no-origin checkout is refused (not recorded none) with an unreadable-destination diagnosis"
 else
   bad "R3e local origin read failure mishandled (rc=$_RC ls=[$(ls_reads_summary)] out=$(head -c 220 "$R/r3-none-readfail.out"))"
 fi
+"$REAL_GIT" -C "$NWH" remote set-url origin "$TARGET_ORIGIN" 2>/dev/null \
+  || "$REAL_GIT" -C "$NWH" remote add origin "$TARGET_ORIGIN"
 : > "$R/git.log"; rm -f "$R/pi.log"
 WORKER_RUN r3-none-hashfail "$NWH" "$R/brief.md" "$R/caller" \
   PYTHONPATH="$R/pyguard" FAIL_ORIGIN_HASH=1
@@ -729,6 +744,26 @@ if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3-none-hashfail.started" ] \
 else
   bad "R3e local origin hash failure mishandled (rc=$_RC ls=[$(ls_reads_summary)] out=$(head -c 220 "$R/r3-none-hashfail.out"))"
 fi
+# Breaking .git after the foreground check on a no-origin checkout: the worker's re-check must refuse
+# the broken checkout as unreadable, not admit it as the recorded `none`.
+"$REAL_GIT" -C "$NWH" remote remove origin 2>/dev/null || true
+: > "$R/git.log"; rm -f "$R/pi.log" "$R/none-break.marker" "$R/o/bg/r3-none-break.started"
+WORKER_RUN r3-none-break "$NWH" "$R/brief.md" "$R/caller" \
+  AFTER_ADMIT_BREAK_GIT="$NWH_PHYS" \
+  AFTER_ADMIT_STAMP="$R/o/bg/r3-none-break.started" \
+  AFTER_ADMIT_MARKER="$R/none-break.marker"
+_r3nb_rc="$(cat "$R/o/bg/r3-none-break.rc" 2>/dev/null || true)"
+if [ "$_RC" = 75 ] && [ "$_r3nb_rc" = 72 ] && [ -f "$R/none-break.marker" ] \
+   && [ "$(stamp_origin_hash_of r3-none-break)" = "none" ] \
+   && grep -qF 'REFUSED' "$R/o/bg/r3-none-break.log" 2>/dev/null \
+   && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-none-break.log" 2>/dev/null \
+   && [ ! -s "$R/pi.log" ]; then
+  ok "R3e breaking .git after foreground admission on a no-origin checkout gives a durable worker refusal 72 and no model turn"
+else
+  bad "R3e broken .git mishandled (launcher=$_RC worker_rc=$_r3nb_rc marker=$([ -f "$R/none-break.marker" ] && echo yes || echo no) stamp=$(stamp_origin_hash_of r3-none-break) log=$(tr '\n' ' ' < "$R/o/bg/r3-none-break.log" 2>/dev/null | cut -c1-220))"
+fi
+# Restore the checkout for the fixtures that follow.
+[ -e "$NWH/.git.broken-4152" ] && mv "$NWH/.git.broken-4152" "$NWH/.git" 2>/dev/null || true
 
 # Exact address hashing: the effective origin with spaces and non-ASCII characters is hashed on stdin
 # without a trailing newline and is never passed as an argv value to the hash helper.

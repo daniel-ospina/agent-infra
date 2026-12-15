@@ -1265,6 +1265,37 @@ ck "T10y2 a genuine direct caller with its own local brief and no stage record s
       && grep -qxF "ARG2_BRANCH=" "$L10Y" \
       && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
 
+# A direct caller passing a glob branch is a usage error, refused before any lock or manifest; a
+# valid literal branch still matches the checkout branch literally and launches.
+new_o t10glob
+printf 'brief for a direct glob-branch caller\n' > "$T10/b-glob.md"
+out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE CELL_HOME="$T10CELL" HOME="$T10CELL" \
+       RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10glob --worktree "$T10_WT" \
+       --branch '*' --brief-path "$T10/b-glob.md" --settle-s 2 2>/dev/null)"
+_rcode=$?
+_rc=1
+[ "$_rcode" = 2 ] && [ "$(jsonf outcome "$out")" = "usage" ] \
+  && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
+  && [ ! -f "$OBASE/bg/t10glob.launcher" ] \
+  && [ ! -d "$OBASE/state/remote-dispatch/lock-t10glob" ] && _rc=0
+ck "T10glob a direct caller passing --branch '*' is refused as usage (exit 2) with no manifest, lock or worker" "$_rc"
+
+new_o t10lit
+printf 'brief for a direct literal-branch caller\n' > "$T10/b-lit.md"
+stub_mode fast
+out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE CELL_HOME="$T10CELL" HOME="$T10CELL" \
+       RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10lit --worktree "$T10_WT" \
+       --branch fix/t10 --brief-path "$T10/b-lit.md" --settle-s 2 2>/dev/null)"
+_rc=1
+[ "$(jsonf outcome "$out")" = "launched" ] \
+  && [ -f "$OBASE/bg/t10lit.launcher" ] \
+  && python3 -c 'import json,sys;raise SystemExit(0 if json.load(open(sys.argv[1])).get("branch")==sys.argv[2] else 1)' \
+       "$OBASE/state/remote-dispatch/$DID/manifest.json" "fix/t10" 2>/dev/null \
+  && _rc=0
+ck "T10lit a direct caller passing a valid literal --branch matches it literally and launches with that branch recorded" "$_rc"
+
 # ══ T10 detached replay — a changed detached commit is refused at launch and _run ═══════════════
 echo "== T10 detached replay: changed detached commit at launch/_run refuses; restored controls succeed"
 git -C "$SEED10" worktree add -q --detach "$T10/wt-detrep" main
@@ -1472,11 +1503,14 @@ for a in "\$@"; do
   esac
   prev="\$a"
 done
-_fail_origin_read=0; _prev_arg=""
+_fail_origin_read=0; _prev_arg=""; _has_config=0; _has_origin_url=0
 for _a in "\$@"; do
   [ "\$_prev_arg" = "remote" ] && [ "\$_a" = "get-url" ] && _fail_origin_read=1
+  [ "\$_a" = "config" ] && _has_config=1
+  [ "\$_a" = "remote.origin.url" ] && _has_origin_url=1
   _prev_arg="\$_a"
 done
+[ "\$_has_config" = 1 ] && [ "\$_has_origin_url" = 1 ] && _fail_origin_read=1
 if [ "\$_fail_origin_read" = 1 ] && [ -n "\${O_ORIGIN_READ_FAIL:-}" ]; then exit 128; fi
 if [ "\$is_ls" = 1 ] && [ "\$resolution_only" = 0 ]; then
   _tf="\$(mktemp "\${TMPDIR:-/tmp}/cell-git-trace.XXXXXX")"
@@ -1496,14 +1530,16 @@ if [ -n "\${O_ORIGIN_MARKER:-}" ]; then
     case "\$_a" in *"\$O_ORIGIN_MARKER"*) printf '%s\n' "\$_a" >> "\${O_ORIGIN_LEAK:?}"; exit 97 ;; esac
   done
 fi
-if [ "\${O_ORIGIN_HASH_FAIL:-}" = 1 ]; then
-  for _a in "\$@"; do
-    case "\$_a" in *hashlib*) exit 1 ;; esac
-  done
-fi
 exec '$O_REAL_PY' "\$@"
 EOS
 chmod 755 "$O_GITBIN/python3"
+mkdir -p "$ORIGSEC/hashguard"
+cat > "$ORIGSEC/hashguard/hashlib.py" <<'PYHASHGUARD'
+# PYTHONPATH-shadowed stand-in: importing hashlib fails the origin hash exactly (a hash failure must
+# be refused, never recorded as `none`). It is only ever on PYTHONPATH for the hash-failure test, so
+# earlier python3 calls (brief SHA-256, JSON parsing) still import the real hashlib.
+raise SystemExit(1)
+PYHASHGUARD
 ORIG_ENV="$ORIGSEC/keys.env"
 {
   printf 'declare -x PATH="%s:$PATH"\n' "$O_GITBIN"
@@ -1790,15 +1826,19 @@ out="$(recv_o env O_ORIGIN_READ_FAIL=1 bash "$RECV" launch --dispatch-id "$DID" 
        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
 ck "T10o10a a local origin read failure at launch is cannot-verify with no manifest or worker" \
    "$(assert_refusal "$out" "cannot-verify" "repository destination unreadable" \
+      && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
       && [ ! -f "$OBASE/bg/orig10.started" ] && [ ! -f "$OBASE/bg/orig10.launcher" ] \
-      && [ ! -d "$OBASE/state/remote-dispatch/lock-orig10" ] && echo 0 || echo 1)"
+      && [ ! -d "$OBASE/state/remote-dispatch/lock-orig10" ] \
+      && o_reads_ok 0 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
 : > "$O_GITLOG"
-out="$(recv_o env O_ORIGIN_HASH_FAIL=1 bash "$RECV" launch --dispatch-id "$DID" --name orig10 --worktree "$O_WT" \
+out="$(recv_o env PYTHONPATH="$ORIGSEC/hashguard" bash "$RECV" launch --dispatch-id "$DID" --name orig10 --worktree "$O_WT" \
        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
 ck "T10o10b a local origin hash failure at launch is cannot-verify with no manifest or worker" \
    "$(assert_refusal "$out" "cannot-verify" "repository destination unreadable" \
+      && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
       && [ ! -f "$OBASE/bg/orig10.started" ] && [ ! -f "$OBASE/bg/orig10.launcher" ] \
-      && [ ! -d "$OBASE/state/remote-dispatch/lock-orig10" ] && echo 0 || echo 1)"
+      && [ ! -d "$OBASE/state/remote-dispatch/lock-orig10" ] \
+      && o_reads_ok 0 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
 new_o orig11
 _o11_c="$(python3 -c 'import base64,gzip,sys
 sys.stdout.write(base64.b64encode(gzip.compress(open(sys.argv[1],"rb").read(),6)).decode())' "$O_BRIEF")"
@@ -1809,6 +1849,52 @@ out="$(recv_o env O_ORIGIN_READ_FAIL=1 bash "$RECV" stage --dispatch-id "$DID" -
 ck "T10o11 a local origin read failure at stage is cannot-verify and writes no stage record" \
    "$(assert_refusal "$out" "cannot-verify" "repository destination unreadable" \
       && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+
+# A delayed _run read failure (an unreadable origin read after launch) refuses the detached handoff
+# before any read or worker, and a `none`-recorded manifest must not be mistaken for the read failure.
+new_o orig13
+git -C "$O_WT" remote remove origin 2>/dev/null || true
+o_stage orig13 "$O_BRIEF" "$O_WT" >/dev/null
+: > "$O_GITLOG"
+out="$(o_launch orig13 "$O_WT")"
+MAN13="$OBASE/state/remote-dispatch/$DID/manifest.json"
+ck "T10o13a a no-origin launch records none and reaches the worker (the delayed-readfail control)" \
+   "$([ "$(jsonf outcome "$out")" = "launched" ] && [ "$(o_state_field nb_rc)" = 0 ] \
+      && [ "$(o_turns orig13)" = 1 ] \
+      && python3 -c 'import json,sys;raise SystemExit(0 if json.load(open(sys.argv[1])).get("checkout_origin_hash")=="none" else 1)' "$MAN13" 2>/dev/null \
+      && echo 0 || echo 1)"
+rm -f "$OBASE/state/remote-dispatch/$DID/state.json"
+: > "$O_GITLOG"; : > "$T/orig13.marker"; sleep 1
+recv_o env O_ORIGIN_READ_FAIL=1 bash "$RECV" _run --dispatch-id "$DID" --name orig13 --manifest "$MAN13" >/dev/null 2>&1
+ck "T10o13b a delayed _run origin read failure on a none-recorded manifest refuses with a terminal checkout diagnosis before any read or worker" \
+   "$([ "$(o_state_field error)" = worktree-checkout-refused ] && [ "$(o_state_field nb_rc)" = 78 ] \
+      && [ "$(o_state_field detail)" != "" ] && [ "$(o_turns orig13)" = 1 ] \
+      && { [ ! -f "$OBASE/bg/orig13.started" ] || [ ! "$OBASE/bg/orig13.started" -nt "$T/orig13.marker" ]; } \
+      && o_reads_ok 0 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+git -C "$O_WT" remote add origin "$O_TARGET" 2>/dev/null || true
+
+# The quoted branch pattern is literal: a tampered manifest carrying a glob branch must not glob-match
+# the checkout's real branch in the detached re-check.
+new_o orig14
+o_stage orig14 "$O_BRIEF" "$O_WT" >/dev/null
+: > "$O_GITLOG"
+out="$(o_launch orig14 "$O_WT")"
+MAN14="$OBASE/state/remote-dispatch/$DID/manifest.json"
+python3 - "$MAN14" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["branch"] = "*"
+json.dump(d, open(p, "w"))
+PY
+rm -f "$OBASE/state/remote-dispatch/$DID/state.json"
+: > "$O_GITLOG"; : > "$T/orig14.marker"; sleep 1
+o_run orig14 "$MAN14"
+ck "T10o14 a tampered manifest carrying a glob branch is matched literally at _run and refused with a terminal checkout diagnosis" \
+   "$([ "$(o_state_field error)" = worktree-checkout-refused ] && [ "$(o_state_field nb_rc)" = 78 ] \
+      && [ "$(o_state_field detail)" != "" ] && [ "$(o_turns orig14)" = 1 ] \
+      && { [ ! -f "$OBASE/bg/orig14.started" ] || [ ! "$OBASE/bg/orig14.started" -nt "$T/orig14.marker" ]; } \
+      && echo 0 || echo 1)"
 
 # 10. Exact origin address with spaces and non-ASCII hashes on stdin, matches stage and manifest, and
 #     never reaches the hash helper as an argv value.

@@ -386,6 +386,11 @@ _wt_git() {
 # The address reaches the hash on stdin with no trailing newline and never enters records or logs.
 _wt_origin_identity() { # <worktree>
   local _u _d _cfg_rc
+  # ⛔ DEFENSE-IN-DEPTH (callers already prove the checkout via `_wt_identity`): a broken or missing
+  # `.git` must read as a READ FAILURE, never as `none` — the `config --get` fallback returns rc 1
+  # ("key not found") for a non-git directory too, which used to record `none` and admit it.
+  _wt_git -C "$1" rev-parse --git-dir >/dev/null 2>&1 \
+    || { printf 'unreadable:origin-read\n'; return 0; }
   if _u="$(_wt_git -C "$1" remote get-url origin 2>/dev/null)"; then
     [ -n "$_u" ] || { printf 'unreadable:empty-origin\n'; return 0; }
     if _d="$(printf '%s' "$_u" | python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" && [ -n "$_d" ]; then
@@ -395,7 +400,9 @@ _wt_origin_identity() { # <worktree>
     fi
     return 0
   fi
-  _wt_git -C "$1" config --get remote.origin.url >/dev/null 2>&1; _cfg_rc=$?
+  # `--local` reads ONLY this repository's own config (a linked worktree reads its shared common
+  # config), so a global/system `remote.origin.url` can never masquerade as this checkout's origin.
+  _wt_git -C "$1" config --local --get remote.origin.url >/dev/null 2>&1; _cfg_rc=$?
   if [ "$_cfg_rc" -eq 1 ]; then printf 'none\n'; else printf 'unreadable:origin-read\n'; fi
   return 0
 }
@@ -1067,7 +1074,7 @@ PY
   _STAGE_BRANCH=""
   if [ -n "$BRANCH" ]; then
     case "$_WT_ID_STATE" in
-      named:$BRANCH) _STAGE_BRANCH="$BRANCH" ;;
+      named:"$BRANCH") _STAGE_BRANCH="$BRANCH" ;;
       *)
         _emit s:outcome "repo-target-refused" s:worktree "$WT" s:branch "$BRANCH" \
               s:detail "accepted branch '$BRANCH' does not match checkout state '$_WT_ID_STATE'"
@@ -1219,6 +1226,9 @@ if [ "$SUB" = "launch" ]; then
   fi
   if [ -n "$MODEL" ] && ! _valid_model "$MODEL"; then
     _emit s:outcome "usage" s:detail "model failed validation"; exit 2
+  fi
+  if [ -n "$BRANCH" ] && ! _valid_ref "$BRANCH"; then
+    _emit s:outcome "usage" s:detail "branch failed validation (regex + git check-ref-format refs/heads/<branch>)"; exit 2
   fi
 
   # ⛔ LOCK FIRST, `.pid` SECOND. The launcher writes its `.pid` only after its own gates have run, so a
@@ -1389,7 +1399,7 @@ if [ "$SUB" = "launch" ]; then
   fi
   if [ -n "$_ACC_BRANCH" ]; then
     case "$_WT_ID_STATE" in
-      named:$_ACC_BRANCH) ;;
+      named:"$_ACC_BRANCH") ;;
       *)
         _emit s:outcome "repo-target-refused" s:worktree "$WORKTREE" s:branch "$_ACC_BRANCH" \
               s:detail "accepted branch '$_ACC_BRANCH' but checkout state is '$_WT_ID_STATE'"
@@ -1733,7 +1743,7 @@ PY
   fi
   if [ -n "$M_BRANCH" ]; then
     case "$_WT_ID_STATE" in
-      named:$M_BRANCH) ;;
+      named:"$M_BRANCH") ;;
       *)
         _run_checkout_fail "worktree-checkout-refused" "accepted branch '$M_BRANCH' but checkout state is '$_WT_ID_STATE'" ;;
     esac
