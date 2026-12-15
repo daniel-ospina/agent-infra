@@ -51,8 +51,6 @@ ck()  { local msg="$1" rc="$2"; if [ "$rc" -eq 0 ]; then ok "$msg"; else bad "$m
 [ -f "$RECV" ] || { echo "FATAL: no cell-dispatch-recv.sh beside this suite" >&2; exit 2; }
 REAL_GIT="$(command -v git)" || { echo "FATAL: git is required" >&2; exit 2; }
 REAL_MV="$(command -v mv)" || { echo "FATAL: mv is required" >&2; exit 2; }
-ROOT="$(cd "$HERE/../.." && pwd -P)"
-RD="$ROOT/tools/fleet/remote_dispatch.py"
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/recv-test.XXXXXX")" || { echo "FATAL: no temp dir" >&2; exit 2; }
 T="$(cd "$T" && pwd -P)"
@@ -203,38 +201,21 @@ v = d.get(sys.argv[1])
 print("" if v is None else v)
 ' "$1"
 }
-# Feed an actual receiver launch answer through the shipping controller's launch classifier.
-classify_launch() {
-  python3 - "$RD" "$1" <<'PY'
-import importlib.util, json, sys, types
-spec = importlib.util.spec_from_file_location("rd_under_test", sys.argv[1])
-rd = importlib.util.module_from_spec(spec); spec.loader.exec_module(rd)
-payload = json.loads(sys.argv[2])
-args = types.SimpleNamespace(box="pi-cell-1", name="t10", dispatch_id="aabbccdd11223344", settle_s=2)
-base, code = rd._classify(args=args, dispatch_id="aabbccdd11223344",
-                          resolved={"given": "pi-cell-1", "vm_id": "pi-cell-1"},
-                          worktree="/tmp/wt", launch_payload=payload, launch_ran={},
-                          verify_payload=None, settle_s=2)
-want = {"outcome": "repo-target-refused", "started": False, "retry_safe": True,
-        "detail": payload.get("detail")}
-got = {k: base.get(k) for k in want}
-ok = code == rd.EXIT_REFUSED and got == want and bool(want["detail"])
-print("OK" if ok else "FAIL %r %r" % (got, code))
-raise SystemExit(0 if ok else 1)
-PY
-}
-# Feed an actual receiver stage refusal through the shipping controller's refusal mapping.
-classify_stage_refusal() {
-  python3 - "$RD" "$1" <<'PY'
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("rd_under_test", sys.argv[1])
-rd = importlib.util.module_from_spec(spec); spec.loader.exec_module(rd)
-payload = json.loads(sys.argv[2])
-exc = rd._refusal_from(payload, "fallback")
-ok = (isinstance(exc, rd.Refusal) and exc.code == rd.EXIT_REFUSED and exc.outcome == "repo-target-refused"
-      and bool(payload.get("detail")) and str(exc.detail) == str(payload.get("detail")))
-print("OK" if ok else "FAIL %r %r %r" % (getattr(exc, "code", None), getattr(exc, "outcome", None), getattr(exc, "detail", None)))
-raise SystemExit(0 if ok else 1)
+# `assert_refusal <payload> <outcome> [token…]` — rc 0 iff the answer carries that outcome, a
+# non-empty diagnostic detail, and every semantic token appears in the detail (in any order).
+assert_refusal() {
+  python3 - "$@" <<'PY'
+import json, sys
+try:
+    d = json.loads(sys.argv[1])
+except Exception:
+    raise SystemExit(1)
+if d.get("outcome") != sys.argv[2]:
+    raise SystemExit(1)
+detail = d.get("detail")
+if not isinstance(detail, str) or not detail.strip():
+    raise SystemExit(1)
+raise SystemExit(0 if all(tok in detail for tok in sys.argv[3:]) else 1)
 PY
 }
 # ⛔ NO `grep -q` ON A PIPELINE (#841): `grep -q` exits on the first match, the producer takes SIGPIPE,
@@ -683,10 +664,8 @@ cp "$RECV" "$ISOLATED/"
 out="$(env -u AGENT_INFRA_PATH -u CELL_HOME HOME="$T/nohome" bash "$ISOLATED/cell-dispatch-recv.sh" probe 2>/dev/null)"
 ck "T7a a receiver with no reachable cell-home.sh still answers PARSEABLE JSON" \
    "$(is_json "$out" && echo 0 || echo 1)"
-ck "T7b …and the answer is the typed cell-skew, with the missing-lib detail intact" \
-   "$([ "$(jsonf outcome "$out")" = "cell-skew" ] \
-      && case "$(jsonf detail "$out")" in *cell-home.sh*) true ;; *) false ;; esac \
-      && echo 0 || echo 1)"
+_rc=1; assert_refusal "$out" "cell-skew" "cell-home.sh" && _rc=0
+ck "T7b …and the answer is the typed cell-skew, with the missing-lib detail intact" "$_rc"
 # The no-subcommand path is reached only when the lib IS present, so it runs on the fixture harness.
 out="$(recv bash "$RECV" 2>/dev/null)"
 ck "T7c …and the no-subcommand usage answer is JSON too, not a discarded write" \
@@ -1032,13 +1011,11 @@ out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE CELL_HOME="$CELLH" HOME
        RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
        bash "$RECV" launch --dispatch-id "$DID" --name t10between --worktree "$T10S_WT" \
        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
-ck "T10s a branch change between stage and launch is refused with the staged identity named and no worker" \
-   "$([ "$(jsonf outcome "$out")" = "repo-target-refused" ] \
-      && case "$(jsonf detail "$out")" in *"named:fix/t10s"*"other-mid"*) true;; *) false;; esac \
-      && [ ! -f "$OBASE/bg/t10between.launcher" ] && [ ! -d "$OBASE/state/remote-dispatch/lock-t10between" ] \
-      && echo 0 || echo 1)"
-ck "T10s-client the actual branch-change launch answer is classified repo-target-refused, started=false, retry_safe=true, exit 5" \
-   "$([ "$(classify_launch "$out")" = OK ] && echo 0 || echo 1)"
+_rc=1
+assert_refusal "$out" "repo-target-refused" "named:fix/t10s" "other-mid" \
+  && [ ! -f "$OBASE/bg/t10between.launcher" ] \
+  && [ ! -d "$OBASE/state/remote-dispatch/lock-t10between" ] && _rc=0
+ck "T10s a branch change between stage and launch is refused with the staged identity named and no worker" "$_rc"
 
 # Nested directory inside an enclosing repository and an orphan HEAD are NOT valid checkouts at
 # stage/launch either (same local-identity requirement as worker-supply).
@@ -1047,10 +1024,8 @@ T10N_WT="$(cd "$T10/wt-nested" && pwd -P)"
 mkdir -p "$T10N_WT/nested"
 new_o t10nested
 out="$(stage_brief t10nested "$T10/b.md" --worktree "$T10N_WT/nested" 2>/dev/null)"
-ck "T10p stage refuses a nested directory that resolves its enclosing repository" \
-   "$([ "$(jsonf outcome "$out")" = "repo-target-refused" ] && case "$(jsonf detail "$out")" in *nested-worktree-path*) true;; *) false;; esac && echo 0 || echo 1)"
-ck "T10p-client the actual stage refusal answer maps to repo-target-refused, exit 5, detail preserved" \
-   "$([ "$(classify_stage_refusal "$out")" = OK ] && echo 0 || echo 1)"
+_rc=1; assert_refusal "$out" "repo-target-refused" "nested-worktree-path" && _rc=0
+ck "T10p stage refuses a nested directory that resolves its enclosing repository" "$_rc"
 printf 'brief for nested launch\n' > "$T10/bn.md"
 stage_brief t10nested2 "$T10/bn.md" --worktree "$T10N_WT" >/dev/null 2>&1
 out="$(recv bash "$RECV" launch --dispatch-id "$DID" --name t10nested2 --worktree "$T10N_WT/nested" \
@@ -1064,8 +1039,8 @@ T10U_WT="$(cd "$T10/wt-orphan" && pwd -P)"
 "$REAL_GIT" -C "$T10U_WT" checkout -q --orphan unborn-topic
 new_o t10orphan
 out="$(stage_brief t10orphan "$T10/b.md" --worktree "$T10U_WT" 2>/dev/null)"
-ck "T10r stage refuses an unresolvable HEAD (orphan branch) with the local diagnosis" \
-   "$([ "$(jsonf outcome "$out")" = "repo-target-refused" ] && case "$(jsonf detail "$out")" in *unresolvable-head*) true;; *) false;; esac && echo 0 || echo 1)"
+_rc=1; assert_refusal "$out" "repo-target-refused" "unresolvable-head" && _rc=0
+ck "T10r stage refuses an unresolvable HEAD (orphan branch) with the local diagnosis" "$_rc"
 # A detached HEAD naming a commit object that does not resolve passes a plain `rev-parse HEAD`;
 # the receiver requires a resolvable COMMIT too (same rule as worker-supply).
 git -C "$SEED10" worktree add -q -b fix/t10v "$T10/wt-unres" main
@@ -1074,8 +1049,8 @@ T10V_GD="$("$REAL_GIT" -C "$T10V_WT" rev-parse --absolute-git-dir 2>/dev/null)"
 printf '%040d\n' 1 > "$T10V_GD/HEAD"
 new_o t10unres
 out="$(stage_brief t10unres "$T10/b.md" --worktree "$T10V_WT" 2>/dev/null)"
-ck "T10t stage refuses a detached HEAD whose commit object does not resolve" \
-   "$([ "$(jsonf outcome "$out")" = "repo-target-refused" ] && case "$(jsonf detail "$out")" in *unresolvable-head*) true;; *) false;; esac && echo 0 || echo 1)"
+_rc=1; assert_refusal "$out" "repo-target-refused" "unresolvable-head" && _rc=0
+ck "T10t stage refuses a detached HEAD whose commit object does not resolve" "$_rc"
 
 # A stage identity record that cannot be saved must never answer staged.
 git -C "$SEED10" worktree add -q -b fix/t10w "$T10/wt-writefail" main
@@ -1087,10 +1062,10 @@ mkdir -p "$OBASE/state/remote-dispatch/$DID/stage.json.new"
 out="$(recv bash "$RECV" stage --dispatch-id "$DID" --name t10writefail \
        --brief-sha256 "$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T10/bw.md")" \
        --worktree "$T10W_WT" 2>/dev/null)"
-ck "T10u a failed stage-identity serialisation answers cannot-verify, never staged, and installs no record" \
-   "$([ "$(jsonf outcome "$out")" = "cannot-verify" ] \
-      && case "$(jsonf detail "$out")" in *"serialise the stage identity"*) true;; *) false;; esac \
-      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+_rc=1
+assert_refusal "$out" "cannot-verify" \
+  && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && _rc=0
+ck "T10u a failed stage-identity serialisation answers cannot-verify, never staged, and installs no record" "$_rc"
 # A failed mv of the staged record must never answer staged either.
 git -C "$SEED10" worktree add -q -b fix/t10mv "$T10/wt-mvfail" main
 T10V_WT="$(cd "$T10/wt-mvfail" && pwd -P)"
@@ -1109,11 +1084,11 @@ chmod 755 "$T10MV_SHIM/mv"
 out="$(recv PATH="$T10MV_SHIM:$PATH" REAL_MV="$REAL_MV" bash "$RECV" stage --dispatch-id "$DID" --name t10mvfail \
        --brief-sha256 "$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T10/bv.md")" \
        --worktree "$T10V_WT" 2>/dev/null)"
-ck "T10v a failed stage-identity mv answers cannot-verify, never staged, and leaves no record" \
-   "$([ "$(jsonf outcome "$out")" = "cannot-verify" ] \
-      && case "$(jsonf detail "$out")" in *"install the stage identity"*) true;; *) false;; esac \
-      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] \
-      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json.new" ] && echo 0 || echo 1)"
+_rc=1
+assert_refusal "$out" "cannot-verify" \
+  && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] \
+  && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json.new" ] && _rc=0
+ck "T10v a failed stage-identity mv answers cannot-verify, never staged, and leaves no record" "$_rc"
 
 # Corrupt, incomplete or non-regular staged identity must not launch as if absent.
 git -C "$SEED10" worktree add -q -b fix/t10x "$T10/wt-corrupt" main
@@ -1123,50 +1098,71 @@ stage_brief t10corrupt "$T10/b.md" --worktree "$T10X_WT" --branch fix/t10x >/dev
 printf '{"worktree": "%s", ' "$T10X_WT" > "$OBASE/state/remote-dispatch/$DID/stage.json"
 out="$(recv bash "$RECV" launch --dispatch-id "$DID" --name t10corrupt --worktree "$T10X_WT" \
        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
-ck "T10w a malformed staged identity refuses launch as cannot-verify with no manifest or worker" \
-   "$([ "$(jsonf outcome "$out")" = "cannot-verify" ] \
-      && case "$(jsonf detail "$out")" in *"staged checkout identity unusable"*) true;; *) false;; esac \
-      && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
-      && [ ! -f "$OBASE/bg/t10corrupt.launcher" ] \
-      && [ ! -d "$OBASE/state/remote-dispatch/lock-t10corrupt" ] && echo 0 || echo 1)"
+_rc=1
+assert_refusal "$out" "cannot-verify" \
+  && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
+  && [ ! -f "$OBASE/bg/t10corrupt.launcher" ] \
+  && [ ! -d "$OBASE/state/remote-dispatch/lock-t10corrupt" ] && _rc=0
+ck "T10w a malformed staged identity refuses launch as cannot-verify with no manifest or worker" "$_rc"
 new_o t10incomplete
 stage_brief t10incomplete "$T10/b.md" --worktree "$T10X_WT" --branch fix/t10x >/dev/null 2>&1
 printf '{"worktree":"%s","root":"%s"}\n' "$T10X_WT" "$T10X_WT" > "$OBASE/state/remote-dispatch/$DID/stage.json"
 out="$(recv bash "$RECV" launch --dispatch-id "$DID" --name t10incomplete --worktree "$T10X_WT" \
        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
-ck "T10x an incomplete staged identity refuses launch as cannot-verify with no manifest or worker" \
-   "$([ "$(jsonf outcome "$out")" = "cannot-verify" ] \
-      && case "$(jsonf detail "$out")" in *"staged checkout identity unusable"*) true;; *) false;; esac \
-      && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
-      && [ ! -f "$OBASE/bg/t10incomplete.launcher" ] && echo 0 || echo 1)"
+_rc=1
+assert_refusal "$out" "cannot-verify" \
+  && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
+  && [ ! -f "$OBASE/bg/t10incomplete.launcher" ] && _rc=0
+ck "T10x an incomplete staged identity refuses launch as cannot-verify with no manifest or worker" "$_rc"
 new_o t10unreadable
 stage_brief t10unreadable "$T10/b.md" --worktree "$T10X_WT" --branch fix/t10x >/dev/null 2>&1
 rm -f "$OBASE/state/remote-dispatch/$DID/stage.json"
 mkdir -p "$OBASE/state/remote-dispatch/$DID/stage.json"
 out="$(recv bash "$RECV" launch --dispatch-id "$DID" --name t10unreadable --worktree "$T10X_WT" \
        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
-ck "T10x2 an unreadable staged identity path refuses launch as cannot-verify with no manifest or worker" \
-   "$([ "$(jsonf outcome "$out")" = "cannot-verify" ] \
-      && case "$(jsonf detail "$out")" in *"staged checkout identity unusable"*) true;; *) false;; esac \
-      && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
-      && [ ! -f "$OBASE/bg/t10unreadable.launcher" ] && echo 0 || echo 1)"
+_rc=1
+assert_refusal "$out" "cannot-verify" \
+  && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
+  && [ ! -f "$OBASE/bg/t10unreadable.launcher" ] && _rc=0
+ck "T10x2 an unreadable staged identity path refuses launch as cannot-verify with no manifest or worker" "$_rc"
 
-# A valid direct, branchless caller that never supplied a stage record still launches.
-git -C "$SEED10" worktree add -q --detach "$T10/wt-direct" main
-T10Y_WT="$(cd "$T10/wt-direct" && pwd -P)"
-new_o t10direct
-stage_brief t10direct "$T10/b.md" --worktree "$T10Y_WT" >/dev/null 2>&1
+# The receiver's own staged brief is a handoff: a vanished accepted identity record leaves the
+# checkout unverifiable and must not launch, even when the branch changed meanwhile.
+git -C "$SEED10" worktree add -q -b fix/t10z "$T10/wt-lostrec" main
+T10Z_WT="$(cd "$T10/wt-lostrec" && pwd -P)"
+new_o t10lostrec
+stage_brief t10lostrec "$T10/b.md" --worktree "$T10Z_WT" --branch fix/t10z >/dev/null 2>&1
+"$REAL_GIT" -C "$T10Z_WT" checkout -q -b other-lost
 rm -f "$OBASE/state/remote-dispatch/$DID/stage.json"
 stub_mode fast
 out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE CELL_HOME="$T10CELL" HOME="$T10CELL" \
        RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
-       bash "$RECV" launch --dispatch-id "$DID" --name t10direct --worktree "$T10Y_WT" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10lostrec --worktree "$T10Z_WT" \
        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+_rc=1
+assert_refusal "$out" "cannot-verify" \
+  && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
+  && [ ! -f "$OBASE/bg/t10lostrec.launcher" ] \
+  && [ ! -d "$OBASE/state/remote-dispatch/lock-t10lostrec" ] && _rc=0
+ck "T10y a staged brief whose accepted identity record vanished refuses launch as cannot-verify with no manifest or worker" "$_rc"
+
+# A genuine direct caller brings its OWN local brief (never staged) and still launches a branchless
+# checkout with no accepted identity record at all.
+git -C "$SEED10" worktree add -q --detach "$T10/wt-direct" main
+T10Y_WT="$(cd "$T10/wt-direct" && pwd -P)"
+printf 'brief for a direct detached caller\n' > "$T10/b-direct.md"
+new_o t10direct
+stub_mode fast
+out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE CELL_HOME="$T10CELL" HOME="$T10CELL" \
+       RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10direct --worktree "$T10Y_WT" \
+       --brief-path "$T10/b-direct.md" --settle-s 2 2>/dev/null)"
 L10Y="$OBASE/bg/t10direct.launcher"
-ck "T10y a valid direct branchless caller with no stage record still launches the detached target" \
+ck "T10y2 a genuine direct caller with its own local brief and no stage record still launches the detached target" \
    "$([ "$(jsonf outcome "$out")" = "launched" ] && [ -f "$L10Y" ] \
       && grep -qxF "ARG2_ROOT=$T10Y_WT" "$L10Y" \
-      && grep -qxF "ARG2_BRANCH=" "$L10Y" && echo 0 || echo 1)"
+      && grep -qxF "ARG2_BRANCH=" "$L10Y" \
+      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

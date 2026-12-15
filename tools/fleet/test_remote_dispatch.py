@@ -640,6 +640,37 @@ def test_the_actual_receiver_checkout_refusal_is_classified_not_ambiguous(tmp_pa
     assert exc.code == rd.EXIT_REFUSED and exc.outcome == "repo-target-refused"
     assert exc.detail == stage_payload["detail"]
 
+    # A staged brief whose accepted identity record vanished is an unverifiable handoff:
+    # the receiver must not launch a changed checkout, and the controller must classify the
+    # answer as a refusal rather than AMBIGUOUS.
+    wt2 = tmp_path / "wt2"
+    git("worktree", "add", "-q", "-b", "fix/lost", str(wt2), "main")
+    did2 = "bbccdd11223344"
+    rc, out = run("stage", "--dispatch-id", did2, "--name", "lane-lost",
+                  "--brief-sha256", sha, "--worktree", str(wt2), "--branch", "fix/lost",
+                  "--brief-gz-b64", chunk)
+    assert rc == 0 and json.loads(out).get("outcome") == "staged", out
+    git("checkout", "-q", "-b", "other-lost", cwd=wt2)
+    (obase / "state" / "remote-dispatch" / did2 / "stage.json").unlink()
+    rc, out = run("launch", "--dispatch-id", did2, "--name", "lane-lost",
+                  "--worktree", str(wt2),
+                  "--brief-path", str(obase / "state" / "remote-dispatch" / did2 / "brief.md"),
+                  "--settle-s", "2")
+    lost_payload = json.loads(out)
+    assert lost_payload.get("outcome") == "cannot-verify", lost_payload
+    assert (lost_payload.get("detail") or "").strip(), lost_payload
+    assert not (obase / "worker-started").exists()
+    assert not (obase / "state" / "remote-dispatch" / did2 / "manifest.json").exists()
+    assert not (obase / "state" / "remote-dispatch" / "lock-lane-lost").exists()
+    args2 = type("A", (), dict(box="pi-cell-1", name="lane-lost", dispatch_id=did2,
+                                settle_s=2))()
+    base2, code2 = rd._classify(args=args2, dispatch_id=did2,
+                                resolved={"given": "pi-cell-1", "vm_id": "pi-cell-1"},
+                                worktree=str(wt2), launch_payload=lost_payload, launch_ran={},
+                                verify_payload=None, settle_s=2)
+    assert code2 == rd.EXIT_REFUSED and base2["outcome"] == "cannot-verify", base2
+    assert base2["detail"] == lost_payload["detail"]
+
 
 def test_every_outcome_the_receiver_can_answer_is_classified_here():
     """THE PARITY THAT STOPS THE RECURRING CLASS: an unclassified outcome becomes a false AMBIGUOUS.

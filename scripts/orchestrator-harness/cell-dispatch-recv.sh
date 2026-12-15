@@ -1229,6 +1229,18 @@ if [ "$SUB" = "launch" ]; then
           s:detail "staged checkout identity unusable: ${_SJ_ERROR:-unreadable}"
     exit 78
   fi
+  # A brief at the receiver's own staged path is a handoff from `stage`: its accepted checkout
+  # identity is required even when the record vanished. A direct caller passes its own brief
+  # elsewhere and has no stage record to require.
+  _bp_dir="$(cd "${BRIEF_PATH%/*}" 2>/dev/null && pwd -P)" || _bp_dir=""
+  _ds_dir="$(cd "$DSTATE" 2>/dev/null && pwd -P)" || _ds_dir=""
+  if [ -n "$_bp_dir" ] && [ -n "$_ds_dir" ] \
+     && [ "$_bp_dir/${BRIEF_PATH##*/}" = "$_ds_dir/brief.md" ] \
+     && [ "$_SJ_STATUS" = "absent" ]; then
+    _emit s:outcome "cannot-verify" s:worktree "$WORKTREE" \
+          s:detail "the staged brief has no accepted checkout identity record; cannot verify the checkout"
+    exit 78
+  fi
   _wt_identity_use "$WORKTREE"
   if [ "$_WT_ID_TAG" = "MISSING" ]; then
     _emit s:outcome "worktree-path-missing" s:worktree "$WORKTREE" s:detail "cannot resolve the worktree"
