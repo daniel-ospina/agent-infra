@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/verify-16173-5cf6.log"
+    },
+    {
+      "kind": "sha",
+      "value": "5cf6944b025535358256c013ed4d9780de7b7953"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/verify-16173-5cf6"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 635,
+  "ended_at": 1797379082,
+  "exit_code": 0,
+  "heartbeat_at": 1797379082,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-verify-16173-5cf6-1797378447-p459733-e42ed800",
+  "lease_until": 1797381482,
+  "pid": 459733,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797378447,
+  "state": "DONE",
+  "tag": "verify-16173-5cf6",
+  "worktree": "/home/cmux/fx15583/.worktrees/verify-16173-5cf6"
+}
