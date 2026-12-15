@@ -10599,17 +10599,19 @@ def test_pending_saturated_pass_still_counts_expired_refusal_as_undeliverable(mo
     monkeypatch.setattr(pr, "now", lambda: now)
     monkeypatch.setenv("MAX_FIX", "1")
     monkeypatch.setenv("MAX_REVIEW", "12")
-    state = {"1": {"kind": "refused", "refusals": 5, "head": "a" * 40, "at_epoch": now,
-                   "action": "fix-ci", "worker": "prd-1"}}
-    # PR 1 is an expired refused row (cooldown expired); PR 2 dispatches pending and saturates the
-    # aggregate=1 class cap so PR 1 is reached only after the cap is spent.
+    # PR 2 is an EXPIRED refused row (cooldown long past), so the pre-loop cooldown arm does NOT
+    # cover it; PR 1 dispatches pending and consumes the single fix slot, so PR 2 is reached only
+    # after the cap is spent -- and the exhausted arm must still count it as carried/undeliverable.
+    state = {"2": {"kind": "refused", "refusals": 5, "head": "a" * 40,
+                   "at_epoch": now - pr.COOLDOWN_S - 100, "action": "fix-ci", "worker": "prd-2"}}
     d = _pending()
     rc, joined, payload = _drive_pass(monkeypatch, [_pr(1), _pr(2)], ("fix-ci", "red", []),
                                       dispatch=d, state=state)
     oc = payload.get("outcome_counts") or {}
     assert oc.get("pending") == 1, oc
-    # the expired refusal is still counted as carried/undeliverable, not dropped
+    # the expired refusal is still counted as carried/undeliverable (not silently dropped)
     assert payload.get("undeliverable") >= 1, payload
+    assert payload.get("verdict") == "UNDELIVERED", payload
 
 
 def test_conservation_includes_a_confirmed_candidate(monkeypatch):
