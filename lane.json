@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-16028-search-caller-coverage.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16028-search-caller-coverage"
+    },
+    {
+      "kind": "sha",
+      "value": "ce8e731b1bc5c707e7234b97d2e460cc0c10a623"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-16028-search-caller-coverage"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2303,
+  "ended_at": 1797307444,
+  "exit_code": 0,
+  "heartbeat_at": 1797307444,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-issue-16028-search-caller-coverage-1797305141-p471066-076969ea",
+  "lease_until": 1797344044,
+  "pid": 471066,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797305141,
+  "state": "DONE",
+  "tag": "issue-16028-search-caller-coverage",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-16028-search-caller-coverage"
+}
