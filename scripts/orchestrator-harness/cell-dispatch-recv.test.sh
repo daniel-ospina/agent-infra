@@ -187,7 +187,7 @@ OBASE="$T/o"
 recv() {
   env -u GIT_DIR -u GIT_CONFIG_GLOBAL -u GIT_WORK_TREE \
       CELL_HOME="$CELLH" \
-      RECV_HARNESS_DIR="$FH" \
+      RECV_HARNESS_DIR="${RECV_FH:-$FH}" \
       O="${O_OVERRIDE:-$OBASE}" \
       TMUX_TMPDIR="$TMPDIR_RECV" \
       "$@"
@@ -1331,6 +1331,297 @@ ck "T10det-restored restoring the detached commit lets _run launch the worker in
       && grep -qxF "ARG2_ROOT=$T10DR_WT" "$L10DR" \
       && [ "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("nb_rc"))' "$OBASE/state/remote-dispatch/$DID/state.json" 2>/dev/null)" = 0 ] \
       && echo 0 || echo 1)"
+
+# ══ T10origin — effective fetch destination through stage, launch, _run and real grading ═══════
+# Root, Git directory, branch and commit stay identical while the effective fetch destination changes.
+# A changed destination is an identity mismatch, refused before the dispatcher/grader can read the
+# wrong repository; restoring it resumes real foreground+worker grading with an inert worker.
+echo "== T10origin: effective fetch destination across accepted checkout and both handoffs"
+TMUX_TMPDIR="$TMPDIR_RECV" command -v tmux >/dev/null 2>&1 && \
+  TMUX_TMPDIR="$TMPDIR_RECV" tmux kill-server >/dev/null 2>&1 || true
+ORIGSEC="$T/originsec"; mkdir -p "$ORIGSEC"
+O_TARGET="$ORIGSEC/target.git"; O_PEER="$ORIGSEC/peer.git"
+git init -q --bare "$O_TARGET"; git init -q --bare "$O_PEER"
+git -C "$O_TARGET" symbolic-ref HEAD refs/heads/main 2>/dev/null || true
+O_SEED="$ORIGSEC/seed"; git init -q "$O_SEED"
+git -C "$O_SEED" checkout -q -b main
+git -C "$O_SEED" -c user.email=t@t -c user.name=t commit -q --allow-empty -m origin-seed
+git -C "$O_SEED" remote add origin "$O_TARGET"
+git -C "$O_SEED" push -q origin main
+O_WT="$ORIGSEC/wt"; git -C "$O_SEED" worktree add -q -b fix/origin "$O_WT" main
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+o_add_ref() { local sha; sha="$(printf '%s\n' "$2" | "$REAL_GIT" -C "$1" hash-object -w --stdin)" || return 1; "$REAL_GIT" -C "$1" update-ref "refs/wip/$2" "$sha"; }
+o_del_ref() { "$REAL_GIT" -C "$1" update-ref -d "refs/wip/$2" 2>/dev/null || true; }
+O_BRIEF="$ORIGSEC/brief.md"
+cat > "$O_BRIEF" <<'EOS'
+## RESEARCH FIRST
+
+INTERNAL: read repo issue 4152 and its comments.
+EXTERNAL: git manual pages for -C and rev-parse.
+RUNG: 3 — web_fetch
+CONTRADICTION TEST: no recorded decision reaches this work
+
+## PREVIOUS WORK — do not skip
+
+CLAIM: unclaimed
+WIP: issue-4152 -> none (measured: git ls-remote --refs origin refs/wip/* at 2026-12-15T05:00Z)
+BRANCH: fix/origin -> none
+WORKTREE: none
+PRIOR: no previous attempt
+EOS
+# Real dispatcher + real validator, with an inert run_agent stand-in. The stand-in records the
+# worker's directory and effective origin, runs the REAL second brief check, and only then marks a
+# model turn. No provider is used.
+ORIGIN_FH="$T/harness-origin"; mkdir -p "$ORIGIN_FH"
+ln -s "$(cd "$HERE/../lib" && pwd)" "$T/lib" 2>/dev/null || true
+cp "$HERE/repo-target.sh" "$HERE/repo-slug.sh" "$HERE/wt-lifecycle.sh" "$ORIGIN_FH/"
+cp "$FH/lane-env.sh" "$FH/key-gate.sh" "$ORIGIN_FH/"
+cat > "$ORIGIN_FH/nonblocking-dispatch.sh" <<EOS
+#!/usr/bin/env bash
+exec bash "$HERE/nonblocking-dispatch.sh" "\$@"
+EOS
+chmod 755 "$ORIGIN_FH/nonblocking-dispatch.sh"
+cat > "$ORIGIN_FH/spawn-gate.sh" <<EOS
+#!/usr/bin/env bash
+. "$HERE/spawn-gate.sh"
+run_agent() {
+  local t="\${1:-}" log="\${2:-}" prompt="\${3:-}" label="\${4:-agent}"
+  {
+    echo "WORKER_PWD=\$(pwd -P)"
+    echo "WORKER_TOP=\$(git rev-parse --show-toplevel 2>/dev/null)"
+    echo "WORKER_GIT_DIR=\$(git rev-parse --git-dir 2>/dev/null)"
+    echo "WORKER_ORIGIN=\$(git remote get-url origin 2>/dev/null)"
+  } >> "\$log"
+  BRIEF_GATE_SKIP_TELEMETRY=1 brief_gate_run "\$prompt" "\$(brief_gate_role)" "\${BRIEF_ROUND:-}" >> "\$log" 2>&1
+  local brc=\$?
+  if [ "\$brc" != 0 ]; then echo "WORKER_REJECTED=\$brc" >> "\$log"; return "\$brc"; fi
+  echo "MODEL_TURN=1" >> "\$log"
+  return 0
+}
+EOS
+chmod 755 "$ORIGIN_FH/spawn-gate.sh"
+# Independent observer: every saved-ref lookup records the selected physical checkout and the
+# effective fetch destination (first URL with rewrite) resolved by real git in that checkout.
+O_GITBIN="$ORIGSEC/gitbin"; O_GITLOG="$ORIGSEC/git.log"
+mkdir -p "$O_GITBIN"; : > "$O_GITLOG"
+cat > "$O_GITBIN/git" <<EOS
+#!/usr/bin/env bash
+real_git='$REAL_GIT'
+selected="\$(pwd -P)"; prev=""; is_ls=0
+for a in "\$@"; do
+  if [ "\$prev" = "-C" ]; then
+    case "\$a" in /*) _p="\$a" ;; *) _p="\$selected/\$a" ;; esac
+    if [ -d "\$_p" ]; then selected="\$(cd -P -- "\$_p" 2>/dev/null && pwd -P)"; else selected="UNRESOLVED"; fi
+  fi
+  [ "\$a" = "ls-remote" ] && is_ls=1
+  prev="\$a"
+done
+if [ "\$is_ls" = 1 ]; then
+  _dest=""
+  if [ -n "\$selected" ] && [ "\$selected" != "UNRESOLVED" ]; then
+    _dest="\$("\$real_git" -C "\$selected" remote get-url origin 2>/dev/null || true)"
+  fi
+  printf 'GIT_LS_READ\t%s\t%s\n' "\$selected" "\$_dest" >> "$O_GITLOG"
+fi
+exec "\$real_git" "\$@"
+EOS
+chmod 755 "$O_GITBIN/git"
+ORIG_ENV="$ORIGSEC/keys.env"
+{
+  printf 'declare -x PATH="%s:$PATH"\n' "$O_GITBIN"
+  printf 'declare -x GIT_TERMINAL_PROMPT=0\n'
+  printf 'declare -x GIT_ALLOW_PROTOCOL=file:https\n'
+} > "$ORIG_ENV"
+recv_o() {
+  env -u GIT_DIR -u GIT_CONFIG_GLOBAL -u GIT_WORK_TREE \
+      -u O_WORK -u REPO -u CLAIM_REPO -u WORKTREE \
+      CELL_HOME="$CELLH" HOME="$CELLH" \
+      RECV_HARNESS_DIR="$ORIGIN_FH" \
+      O="${O_OVERRIDE:-$OBASE}" TMUX_TMPDIR="$TMPDIR_RECV" \
+      ENV_FILE="$ORIG_ENV" PATH="$O_GITBIN:$PATH" \
+      "$@"
+}
+o_stage() { # <name> <brief> <wt>
+  local name="$1" f="$2" wt="$3" c sha
+  c="$(python3 -c 'import base64,gzip,sys
+sys.stdout.write(base64.b64encode(gzip.compress(open(sys.argv[1],"rb").read(),6)).decode())' "$f")"
+  recv_o bash "$RECV" stage-chunk --dispatch-id "$DID" --name "$name" --seq 0 --total 1 \
+    --brief-gz-b64 "$c" >/dev/null 2>&1
+  sha="$(python3 -c 'import hashlib,sys
+print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$f")"
+  recv_o bash "$RECV" stage --dispatch-id "$DID" --name "$name" --brief-sha256 "$sha" \
+    --worktree "$wt" --branch fix/origin
+}
+o_launch() { # <name> <wt>
+  local name="$1" wt="$2"
+  ln -sf "$ORIGIN_FH/spawn-gate.sh" "$OBASE/spawn-gate.sh"
+  recv_o bash "$RECV" launch --dispatch-id "$DID" --name "$name" --worktree "$wt" \
+    --brief-path "${O_OVERRIDE:-$OBASE}/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null
+}
+o_run() { # <name> <manifest>
+  ln -sf "$ORIGIN_FH/spawn-gate.sh" "$OBASE/spawn-gate.sh"
+  recv_o bash "$RECV" _run --dispatch-id "$DID" --name "$1" --manifest "$2" >/dev/null 2>&1
+}
+o_reads_ok() { # <count> <expected-physical-wt> <expected-destination>
+  local want="$1" exp_phys exp_dest actual dest
+  exp_phys="$(cd -P -- "$2" 2>/dev/null && pwd -P)"
+  exp_dest="$3"
+  actual="$(awk -F'\t' '$1=="GIT_LS_READ" { print $2 }' "$O_GITLOG" 2>/dev/null)"
+  dest="$(awk -F'\t' '$1=="GIT_LS_READ" { print $3 }' "$O_GITLOG" 2>/dev/null)"
+  if [ "$want" = 0 ]; then [ -z "$actual" ] && [ -z "$dest" ] && return 0; return 1; fi
+  [ "$(printf '%s\n' "$actual" | wc -l | tr -d ' ')" = "$want" ] || return 1
+  [ "$(printf '%s\n' "$dest" | wc -l | tr -d ' ')" = "$want" ] || return 1
+  ! grep -qvxF -- "$exp_phys" <<<"$actual" || return 1
+  ! grep -qvxF -- "$exp_dest" <<<"$dest"
+}
+o_state_field() { python3 -c 'import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: d={}
+v=d.get(sys.argv[2])
+print("" if v is None else v)' "${OBASE}/state/remote-dispatch/$DID/state.json" "$1" 2>/dev/null; }
+o_turns() {
+  if [ -f "${OBASE}/bg/$1.log" ]; then
+    grep -cF 'MODEL_TURN=1' "${OBASE}/bg/$1.log" 2>/dev/null | tr -d ' ' || true
+  else
+    printf '0\n'
+  fi
+}
+
+# 1. Unchanged target, peer-only saved ref: real foreground+worker grading read the target and admit.
+new_o orig1
+o_del_ref "$O_TARGET" issue-4152-target; o_del_ref "$O_PEER" issue-4152-peer; o_add_ref "$O_PEER" issue-4152-peer
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+o_stage orig1 "$O_BRIEF" "$O_WT" >/dev/null
+: > "$O_GITLOG"
+out="$(o_launch orig1 "$O_WT")"
+ck "T10o1 unchanged target with peer-only saved work: launched, worker ran, both grading reads hit the target destination" \
+   "$([ "$(jsonf outcome "$out")" = launched ] && [ "$(o_state_field nb_rc)" = 0 ] && [ "$(o_turns orig1)" = 1 ] \
+      && grep -qF "WORKER_PWD=$(cd -P -- "$O_WT" && pwd -P)" "$OBASE/bg/orig1.log" 2>/dev/null \
+      && grep -qF "WORKER_ORIGIN=$O_TARGET" "$OBASE/bg/orig1.log" 2>/dev/null \
+      && o_reads_ok 2 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+
+# 2. Stage->launch destination changed, then restored (peer-only saved work: wrong destination would refuse 80).
+new_o orig2
+o_stage orig2 "$O_BRIEF" "$O_WT" >/dev/null
+git -C "$O_WT" remote set-url origin "$O_PEER"
+: > "$O_GITLOG"
+out="$(o_launch orig2 "$O_WT")"
+ck "T10o2a stage->launch destination change is refused with a repository-destination diagnosis, no read, manifest or worker" \
+   "$(assert_refusal "$out" repo-target-refused repository destination \
+      && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
+      && [ ! -f "$OBASE/bg/orig2.started" ] && [ ! -f "$OBASE/bg/orig2.log" ] \
+      && o_reads_ok 0 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+: > "$O_GITLOG"
+out="$(o_launch orig2 "$O_WT")"
+ck "T10o2b restoring the stage destination lets launch run the worker with both grading reads on the target origin" \
+   "$([ "$(jsonf outcome "$out")" = launched ] && [ "$(o_state_field nb_rc)" = 0 ] && [ "$(o_turns orig2)" = 1 ] \
+      && o_reads_ok 2 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+
+# 3. Target-only saved work: switched destination would hide a real contradiction and admit/run the worker.
+new_o orig3
+o_del_ref "$O_PEER" issue-4152-peer; o_del_ref "$O_TARGET" issue-4152-target; o_add_ref "$O_TARGET" issue-4152-target
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+o_stage orig3 "$O_BRIEF" "$O_WT" >/dev/null
+git -C "$O_WT" remote set-url origin "$O_PEER"
+: > "$O_GITLOG"
+out="$(o_launch orig3 "$O_WT")"
+ck "T10o3a stage->launch destination change with target-only saved work is refused before any wrong read or worker" \
+   "$(assert_refusal "$out" repo-target-refused repository destination \
+      && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
+      && [ ! -f "$OBASE/bg/orig3.started" ] && [ ! -f "$OBASE/bg/orig3.log" ] \
+      && o_reads_ok 0 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+: > "$O_GITLOG"
+out="$(o_launch orig3 "$O_WT")"
+ck "T10o3b restored target exposes the genuine contradiction (80, one target read, no worker/model turn)" \
+   "$([ "$(jsonf outcome "$out")" = launched ] && [ "$(o_state_field nb_rc)" = 80 ] \
+      && [ "$(o_turns orig3)" = 0 ] && [ ! -f "$OBASE/bg/orig3.started" ] \
+      && o_reads_ok 1 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+
+# 4. Launch->_run destination changed, then restored (peer-only saved work, real inert worker).
+new_o orig4
+o_del_ref "$O_TARGET" issue-4152-target; o_del_ref "$O_PEER" issue-4152-peer; o_add_ref "$O_PEER" issue-4152-peer
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+o_stage orig4 "$O_BRIEF" "$O_WT" >/dev/null
+: > "$O_GITLOG"
+out="$(o_launch orig4 "$O_WT")"
+MAN4="$OBASE/state/remote-dispatch/$DID/manifest.json"
+ck "T10o4a unchanged launch reaches the worker with both grading reads on the target origin" \
+   "$([ "$(jsonf outcome "$out")" = launched ] && [ "$(o_state_field nb_rc)" = 0 ] && [ "$(o_turns orig4)" = 1 ] \
+      && o_reads_ok 2 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+rm -f "$OBASE/state/remote-dispatch/$DID/state.json"
+git -C "$O_WT" remote set-url origin "$O_PEER"
+: > "$O_GITLOG"; : > "$T/orig4-changed.marker"; sleep 1
+o_run orig4 "$MAN4"
+ck "T10o4b launch->_run destination change is refused with terminal status before any read or worker" \
+   "$([ "$(o_state_field error)" = worktree-checkout-refused ] && [ "$(o_state_field nb_rc)" = 78 ] \
+      && [ "$(o_state_field detail)" != "" ] && [ "$(o_turns orig4)" = 1 ] \
+      && { [ ! -f "$OBASE/bg/orig4.started" ] || [ ! "$OBASE/bg/orig4.started" -nt "$T/orig4-changed.marker" ]; } \
+      && o_reads_ok 0 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+: > "$O_GITLOG"; : > "$T/orig4-restored.marker"; sleep 1
+o_run orig4 "$MAN4"
+ck "T10o4c restoring the launch->_run destination resumes one target read pair, worker and terminal success" \
+   "$([ -f "$OBASE/bg/orig4.started" ] && [ "$OBASE/bg/orig4.started" -nt "$T/orig4-restored.marker" ] \
+      && [ "$(o_state_field nb_rc)" = 0 ] && [ "$(o_turns orig4)" = 1 ] \
+      && o_reads_ok 2 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+
+# 5. Only local URL rewriting changes the effective fetch destination (raw URL intact), then restored.
+new_o orig5
+o_del_ref "$O_TARGET" issue-4152-target; o_del_ref "$O_PEER" issue-4152-peer
+git -C "$O_WT" config --unset-all "url.$O_PEER.insteadOf" 2>/dev/null || true
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+o_stage orig5 "$O_BRIEF" "$O_WT" >/dev/null
+: > "$O_GITLOG"
+out="$(o_launch orig5 "$O_WT")"
+MAN5="$OBASE/state/remote-dispatch/$DID/manifest.json"
+rm -f "$OBASE/state/remote-dispatch/$DID/state.json"
+git -C "$O_WT" config "url.$O_PEER.insteadOf" "$O_TARGET"
+: > "$O_GITLOG"; : > "$T/orig5-changed.marker"; sleep 1
+o_run orig5 "$MAN5"
+ck "T10o5a local URL rewrite changing the effective destination at _run is refused before any wrong read or worker" \
+   "$([ "$(o_state_field error)" = worktree-checkout-refused ] && [ "$(o_state_field nb_rc)" = 78 ] \
+      && [ "$(o_turns orig5)" = 1 ] \
+      && { [ ! -f "$OBASE/bg/orig5.started" ] || [ ! "$OBASE/bg/orig5.started" -nt "$T/orig5-changed.marker" ]; } \
+      && o_reads_ok 0 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+git -C "$O_WT" config --unset-all "url.$O_PEER.insteadOf"
+: > "$O_GITLOG"; : > "$T/orig5-restored.marker"; sleep 1
+o_run orig5 "$MAN5"
+ck "T10o5b removing the rewrite restores the effective destination and runs the worker on the target" \
+   "$([ -f "$OBASE/bg/orig5.started" ] && [ "$OBASE/bg/orig5.started" -nt "$T/orig5-restored.marker" ] \
+      && [ "$(o_state_field nb_rc)" = 0 ] && [ "$(o_turns orig5)" = 1 ] \
+      && o_reads_ok 2 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+
+# 6. Legacy records without the new origin digest continue to work (existing stage/manifest shape).
+new_o orig6
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+o_stage orig6 "$O_BRIEF" "$O_WT" >/dev/null
+python3 - "$OBASE/state/remote-dispatch/$DID/stage.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d.pop("origin_hash", None)
+json.dump(d, open(p, "w"))
+PY
+: > "$O_GITLOG"
+out="$(o_launch orig6 "$O_WT")"
+MAN6="$OBASE/state/remote-dispatch/$DID/manifest.json"
+ck "T10o6a a legacy stage record without an origin digest still launches" \
+   "$([ "$(jsonf outcome "$out")" = launched ] && [ "$(o_state_field nb_rc)" = 0 ] && echo 0 || echo 1)"
+python3 - "$MAN6" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d.pop("checkout_origin_hash", None)
+json.dump(d, open(p, "w"))
+PY
+rm -f "$OBASE/state/remote-dispatch/$DID/state.json"
+: > "$O_GITLOG"; : > "$T/orig6.marker"; sleep 1
+o_run orig6 "$MAN6"
+ck "T10o6b a legacy manifest without the origin digest still reaches the worker" \
+   "$([ -f "$OBASE/bg/orig6.started" ] && [ "$OBASE/bg/orig6.started" -nt "$T/orig6.marker" ] \
+      && [ "$(o_state_field nb_rc)" = 0 ] && [ "$(o_turns orig6)" = 1 ] && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

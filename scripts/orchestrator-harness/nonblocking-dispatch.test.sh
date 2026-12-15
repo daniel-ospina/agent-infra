@@ -185,6 +185,11 @@ if [ "\$is_ls" = 1 ]; then
     "\$real_git" -C "\$LATE_REF_ORIGIN" update-ref "\${LATE_REF_NAME:-refs/wip/issue-4152-late}" "\$sha"
     : > "\$LATE_REF_MARKER"
   fi
+  if [ "\$rc" -eq 0 ] && [ -n "\${LATE_ORIGIN_TO:-}" ] && [ ! -f "\${LATE_ORIGIN_MARKER:?}" ] \
+     && [ "\$selected" = "\$(cd -P -- "\${LATE_ORIGIN_WT:?}" 2>/dev/null && pwd -P)" ]; then
+    "\$real_git" -C "\$LATE_ORIGIN_WT" remote set-url origin "\$LATE_ORIGIN_TO"
+    : > "\$LATE_ORIGIN_MARKER"
+  fi
   exit "\$rc"
 fi
 exec "\$real_git" "\$@"
@@ -438,6 +443,60 @@ else
   bad "R2d outage control regressed (rc=$_RC ls=[$(ls_reads_summary)] prompt=$(grep -E 'WORKER_PROMPT|MODEL_TURN' "$logp3" 2>/dev/null | tr '\n' ' ' | cut -c1-220) out=$(head -c 220 "$R/r2-outage.out"))"
 fi
 git -C "$PC/real/wt" remote set-url origin "$TARGET_ORIGIN"
+
+# ── R3 (#4152): effective fetch destination is the FIRST URL with local rewrite applied ─────────
+# The foreground check, the recorded order and the worker's second check must agree on the
+# destination. A change during the foreground check is refused before any worker/model turn.
+echo "R3 — effective fetch destination and late destination change"
+sha_of_text() { python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())' "$1"; }
+stamp_origin_hash_of() { awk -F= '$1=="origin_hash"{print $2; exit}' "$R/o/bg/$1.started" 2>/dev/null; }
+del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; del_wip "$PEER_ORIGIN" issue-4152-peer
+mk_keyed_brief "$R/brief.md"
+mk_r3_seed() { # <tag> <branch> <wt>
+  local _sd="$R/r3seed-$1"
+  git init -q "$_sd"
+  git -C "$_sd" checkout -q -b main
+  git -C "$_sd" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "r3 seed $1"
+  git -C "$_sd" remote add origin "$TARGET_ORIGIN"
+  git -C "$_sd" worktree add -q -b "$2" "$3" main
+}
+PWH="$R/r3multi-wt"
+mk_r3_seed multi fix/r3multi "$PWH"
+git -C "$PWH" config --add remote.origin.url "$PEER_ORIGIN"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3-multi "$PWH" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 0 ] && grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-multi.log" 2>/dev/null \
+   && [ "$(stamp_origin_hash_of r3-multi)" = "$(sha_of_text "$TARGET_ORIGIN")" ] \
+   && [ "$(stamp_origin_hash_of r3-multi)" != "$(sha_of_text "$PEER_ORIGIN")" ]; then
+  ok "R3a a two-address origin records the effective FIRST fetch destination in the order stamp"
+else
+  bad "R3a order stamp did not record the first fetch destination (rc=$_RC stamp=$(stamp_origin_hash_of r3-multi) target=$(sha_of_text "$TARGET_ORIGIN") peer=$(sha_of_text "$PEER_ORIGIN"))"
+fi
+RWH="$R/r3rew-wt"
+mk_r3_seed rew fix/r3rew "$RWH"
+git -C "$RWH" config "url.$PEER_ORIGIN.insteadOf" "$TARGET_ORIGIN"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3-rewrite "$RWH" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 0 ] && grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-rewrite.log" 2>/dev/null \
+   && [ "$(stamp_origin_hash_of r3-rewrite)" = "$(sha_of_text "$PEER_ORIGIN")" ] \
+   && [ "$(stamp_origin_hash_of r3-rewrite)" != "$(sha_of_text "$TARGET_ORIGIN")" ]; then
+  ok "R3b a local URL rewrite records the effective rewritten destination in the order stamp"
+else
+  bad "R3b order stamp ignored local URL rewriting (rc=$_RC stamp=$(stamp_origin_hash_of r3-rewrite) target=$(sha_of_text "$TARGET_ORIGIN") peer=$(sha_of_text "$PEER_ORIGIN"))"
+fi
+LWH="$R/r3late-wt"
+mk_r3_seed late fix/r3late "$LWH"
+: > "$R/git.log"; rm -f "$R/pi.log" "$R/late-origin.marker"
+WORKER_RUN r3-lateorigin "$LWH" "$R/brief.md" "$R/caller" \
+  LATE_ORIGIN_TO="$PEER_ORIGIN" LATE_ORIGIN_WT="$LWH" LATE_ORIGIN_MARKER="$R/late-origin.marker"
+if [ "$_RC" = 72 ] && saved_ref_reads_ok 1 "$LWH" \
+   && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-lateorigin.log" 2>/dev/null \
+   && [ ! -f "$R/o/bg/r3-lateorigin.started" ] \
+   && grep -qiE 'destination|repository' "$R/r3-lateorigin.out" 2>/dev/null; then
+  ok "R3c a destination change during the foreground check is refused before the worker with one target read and no model turn"
+else
+  bad "R3c late destination change was not refused before the worker (rc=$_RC ls=[$(ls_reads_summary)] log=$(tr '\n' ' ' < "$R/o/bg/r3-lateorigin.log" 2>/dev/null | cut -c1-220) out=$(head -c 220 "$R/r3-lateorigin.out"))"
+fi
 
 echo
 echo "── $PASS passed, $FAIL failed"

@@ -381,6 +381,14 @@ _wt_git() {
       -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
       -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_NOSYSTEM git "$@"
 }
+# Effective fetch destination: the first remote.origin.url with local url.<base>.insteadOf applied.
+# Hashed so no raw address enters records, arguments, logs or diagnostics.
+_wt_origin_digest() { # <worktree>
+  local _u
+  _u="$(_wt_git -C "$1" remote get-url origin 2>/dev/null || true)"
+  [ -n "$_u" ] || return 0
+  python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())' "$_u" 2>/dev/null || true
+}
 _wt_identity() {
   local p="$1" root top gd head sym rc
   [ -d "$p" ] || { printf 'MISSING\n'; return 0; }
@@ -408,9 +416,9 @@ _wt_identity() {
   return 0
 }
 # _wt_identity_use <path> — sets _WT_ID_TAG (OK|MISSING|BAD), _WT_ID_REASON and, on OK, _WT_ID_STATE,
-# _WT_ID_ROOT, _WT_ID_GD and _WT_ID_HEAD.
+# _WT_ID_ROOT, _WT_ID_GD, _WT_ID_HEAD and _WT_ID_ORIGIN (effective fetch destination digest).
 _wt_identity_use() {
-  _WT_ID_TAG=""; _WT_ID_REASON=""; _WT_ID_STATE=""; _WT_ID_ROOT=""; _WT_ID_GD=""; _WT_ID_HEAD=""
+  _WT_ID_TAG=""; _WT_ID_REASON=""; _WT_ID_STATE=""; _WT_ID_ROOT=""; _WT_ID_GD=""; _WT_ID_HEAD=""; _WT_ID_ORIGIN=""
   local id
   id="$(_wt_identity "$1")"
   {
@@ -428,6 +436,9 @@ _wt_identity_use() {
 $id
 EOF
   case "$_WT_ID_TAG" in OK|BAD|MISSING) ;; *) _WT_ID_TAG="BAD"; _WT_ID_REASON="unparseable-identity" ;; esac
+  if [ "$_WT_ID_TAG" = "OK" ]; then
+    _WT_ID_ORIGIN="$(_wt_origin_digest "$_WT_ID_ROOT")"
+  fi
   return 0
 }
 # _stage_json_read <path> — accepted stage identity into _SJ_*; _SJ_STATUS is absent|ok|bad.
@@ -435,7 +446,7 @@ EOF
 # record must never be mistaken for one, so every read/parse/field failure is explicit.
 _stage_json_read() {
   _SJ_STATUS="absent"; _SJ_ERROR=""
-  _SJ_WORKTREE=""; _SJ_ROOT=""; _SJ_GITDIR=""; _SJ_STATE=""; _SJ_HEAD=""; _SJ_BRANCH=""; _SJ_REPO=""
+  _SJ_WORKTREE=""; _SJ_ROOT=""; _SJ_GITDIR=""; _SJ_STATE=""; _SJ_HEAD=""; _SJ_BRANCH=""; _SJ_REPO=""; _SJ_ORIGIN=""
   [ -e "$1" ] || [ -L "$1" ] || return 0
   if [ -L "$1" ] || [ ! -f "$1" ]; then
     _SJ_STATUS="bad"; _SJ_ERROR="stage identity path is not a regular file"
@@ -464,6 +475,16 @@ if bad_type:
     sys.stdout.write("BAD\tstage identity incomplete: non-string %s\n" % ",".join(bad_type))
     raise SystemExit(0)
 vals = {k: d[k] for k in keys}
+origin = d.get("origin_hash", "")
+if not isinstance(origin, str):
+    sys.stdout.write("BAD\tstage identity incomplete: non-string origin_hash\n")
+    raise SystemExit(0)
+if "\n" in origin or "\r" in origin:
+    sys.stdout.write("BAD\tstage identity contains a newline\n")
+    raise SystemExit(0)
+if origin and not re.match(r"^[0-9a-f]{64}$", origin):
+    sys.stdout.write("BAD\tstage identity incomplete: origin_hash is not a digest\n")
+    raise SystemExit(0)
 if any("\n" in v or "\r" in v for v in vals.values()):
     sys.stdout.write("BAD\tstage identity contains a newline\n")
     raise SystemExit(0)
@@ -489,6 +510,7 @@ else:
 sys.stdout.write("OK\n")
 for k in keys:
     sys.stdout.write(vals[k] + "\n")
+sys.stdout.write(origin + "\n")
 PY
 )" || { _SJ_STATUS="bad"; _SJ_ERROR="stage identity read helper failed"; return 0; }
   _sj_status=""
@@ -504,6 +526,7 @@ PY
         IFS= read -r _SJ_HEAD || true
         IFS= read -r _SJ_BRANCH || true
         IFS= read -r _SJ_REPO || true
+        IFS= read -r _SJ_ORIGIN || true
         ;;
       BAD*)
         _SJ_STATUS="bad"
@@ -1037,6 +1060,7 @@ PY
   fi
   _j s:worktree "$WT" s:root "$_WT_ID_ROOT" s:gitdir "$_WT_ID_GD" s:state "$_WT_ID_STATE" \
      s:head "$_WT_ID_HEAD" s:branch "$_STAGE_BRANCH" s:repo "$REPO" \
+     s:origin_hash "$_WT_ID_ORIGIN" \
      > "$DSTATE/stage.json.new" 2>/dev/null || {
     rm -f "$DSTATE/stage.json.new" 2>/dev/null || true
     _emit s:outcome "cannot-verify" s:detail "could not serialise the stage identity"
@@ -1321,6 +1345,11 @@ if [ "$SUB" = "launch" ]; then
             s:detail "accepted checkout commit '$_SJ_HEAD' but current HEAD is '$_WT_ID_HEAD'"
       exit 72
     fi
+    if [ -n "$_SJ_ORIGIN" ] && [ "$_SJ_ORIGIN" != "$_WT_ID_ORIGIN" ]; then
+      _emit s:outcome "repo-target-refused" s:worktree "$WORKTREE" \
+            s:detail "accepted checkout repository destination '$_SJ_ORIGIN' differs from current '${_WT_ID_ORIGIN:-<unreadable>}'"
+      exit 72
+    fi
   fi
   _ACC_BRANCH="$_SJ_BRANCH"
   if [ -n "$BRANCH" ]; then
@@ -1341,6 +1370,7 @@ if [ "$SUB" = "launch" ]; then
     esac
   fi
   _CHK_STATE="$_WT_ID_STATE"; _CHK_ROOT="$_WT_ID_ROOT"; _CHK_GD="$_WT_ID_GD"; _CHK_HEAD="$_WT_ID_HEAD"
+  _CHK_ORIGIN="$_WT_ID_ORIGIN"
   _REC_BRANCH="$_ACC_BRANCH"
   if [ -z "$_REC_BRANCH" ]; then
     case "$_CHK_STATE" in named:*) _REC_BRANCH="${_CHK_STATE#named:}" ;; *) _REC_BRANCH="" ;; esac
@@ -1387,6 +1417,7 @@ if [ "$SUB" = "launch" ]; then
      s:cell_home "${CELL_HOME:-}" s:env_file "${ENV_FILE:-}" \
      s:checkout_root "$_CHK_ROOT" s:checkout_gitdir "$_CHK_GD" s:checkout_state "$_CHK_STATE" \
      s:checkout_head "$_CHK_HEAD" s:branch "$_REC_BRANCH" s:repo "$_REC_REPO" \
+     s:checkout_origin_hash "$_CHK_ORIGIN" \
      > "$MANIFEST_OUT.new" 2>/dev/null \
      || { _emit s:outcome "cannot-verify" s:detail "could not serialise the manifest"; exit 78; }
   if [ -L "$MANIFEST_OUT" ]; then
@@ -1478,7 +1509,8 @@ except Exception:
     d = {}
 for k in ("dispatch_id", "name", "worktree", "brief", "backstop_s", "kind", "provider", "model",
           "settle_s", "o", "o_work", "harness", "unit", "session", "cell_home", "env_file",
-          "checkout_root", "checkout_gitdir", "checkout_state", "checkout_head", "branch", "repo"):
+          "checkout_root", "checkout_gitdir", "checkout_state", "checkout_head", "branch", "repo",
+          "checkout_origin_hash"):
     v = d.get(k)
     sys.stdout.buffer.write(("" if v is None else str(v)).encode() + b"\0")
 PY
@@ -1505,6 +1537,7 @@ PY
   IFS= read -r -d '' M_CHK_HEAD <&4 || true
   IFS= read -r -d '' M_BRANCH <&4 || true
   IFS= read -r -d '' M_REPO <&4 || true
+  IFS= read -r -d '' M_CHK_ORIGIN <&4 || true
   exec 4<&-
 
   # The manifest is the ONLY authority for this run: a `_run` whose id disagrees with the caller is a
@@ -1657,6 +1690,9 @@ PY
   fi
   if [ -n "$M_CHK_HEAD" ] && [ "$_WT_ID_HEAD" != "$M_CHK_HEAD" ]; then
     _run_checkout_fail "worktree-checkout-refused" "accepted checkout commit '$M_CHK_HEAD' but current HEAD is '$_WT_ID_HEAD'"
+  fi
+  if [ -n "$M_CHK_ORIGIN" ] && [ "$_WT_ID_ORIGIN" != "$M_CHK_ORIGIN" ]; then
+    _run_checkout_fail "worktree-checkout-refused" "accepted checkout repository destination '$M_CHK_ORIGIN' differs from current '${_WT_ID_ORIGIN:-<unreadable>}'"
   fi
   if [ -n "$M_BRANCH" ]; then
     case "$_WT_ID_STATE" in

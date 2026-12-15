@@ -631,6 +631,14 @@ _wt_git() {
       -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
       -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_NOSYSTEM git "$@"
 }
+# Effective fetch destination: the first remote.origin.url with local url.<base>.insteadOf applied.
+# Hashed so no raw address enters records, arguments, logs or diagnostics.
+_wt_origin_digest() { # <worktree>
+  local _u
+  _u="$(_wt_git -C "$1" remote get-url origin 2>/dev/null || true)"
+  [ -n "$_u" ] || return 0
+  python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())' "$_u" 2>/dev/null || true
+}
 _wt_local_identity_use() { # <worktree> -> _WTL_STATE/_WTL_ROOT/_WTL_GITDIR/_WTL_HEAD/_WTL_BRANCH
   _WTL_STATE=""; _WTL_ROOT=""; _WTL_GITDIR=""; _WTL_HEAD=""; _WTL_BRANCH=""
   local wt="$1" root top gd head sym rc
@@ -890,14 +898,10 @@ pass() {
       fi
     fi
     if [ -n "$rec_origin" ]; then
-      _wt_origin_url="$(_wt_git -C "$wt" config --get remote.origin.url 2>/dev/null || true)"
-      rec_origin_now=""
-      if [ -n "$_wt_origin_url" ]; then
-        rec_origin_now="$(python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())' "$_wt_origin_url" 2>/dev/null || true)"
-      fi
+      rec_origin_now="$(_wt_origin_digest "$wt")"
       if [ "$rec_origin_now" != "$rec_origin" ]; then
         no_record=$(( no_record + 1 ))
-        log_line "$name: not re-offered — checkout identity at $wt belongs to a different repository than the recorded order (repository identity changed); the brief was NOT graded and the order was NOT retired"
+        log_line "$name: not re-offered — checkout identity at $wt belongs to a different repository destination than the recorded order (repository identity changed; recorded digest '$rec_origin', current '${rec_origin_now:-<unreadable>}'); the brief was NOT graded and the order was NOT retired"
         continue
       fi
     fi
@@ -931,6 +935,14 @@ pass() {
     # same orders a real pass would refuse.
     _clear_git_repo_env
     brief_verdict "$prompt" "$wt"; bgrc=$?
+    if [ -n "$rec_origin" ]; then
+      rec_origin_now="$(_wt_origin_digest "$wt")"
+      if [ "$rec_origin_now" != "$rec_origin" ]; then
+        no_record=$(( no_record + 1 ))
+        log_line "$name: not re-offered — checkout repository destination at $wt changed during brief grading (recorded digest '$rec_origin', current '${rec_origin_now:-<unreadable>}'); the brief verdict was discarded and the order was NOT retired"
+        continue
+      fi
+    fi
     if [ "$bgrc" = 80 ]; then
       # ⛔ A REFUSED BRIEF OLDER THAN THE TTL IS A FOSSIL, AND IT IS RETIRED RATHER THAN REPORTED FOR EVER
       # (agent-infra#4007). #3958 made this pass STOP replaying the refused brief -- correct, and it left
