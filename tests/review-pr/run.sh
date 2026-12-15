@@ -3310,7 +3310,7 @@ reset
 # 21 → 1275` sentence did not close, because the PREVIOUS pin's own `ck` was already counted in the
 # 1252). The pin reads `PASS - _AT_ENV_ASSERTIONS`, i.e. assertions OUTSIDE §AT's dialect loop, so its
 # value is (that stable surface) - 1 and does NOT move with the box's awk-dialect count — the loop's
-# own size is pinned exactly above, in `6 × installed dialects`. Re-measure by running the suite and
+# own size is pinned exactly above, in `23 × installed dialects`. Re-measure by running the suite and
 # subtracting; never copy the printed total here.
 # §BW then added the carry-before-review arm (#4255 — the recorder's `--check-carry` seam, its
 # `--recover-body` retry, the two RETRY/RED exits and its mutation control): 31 assertions, taking the
@@ -6376,24 +6376,24 @@ rm -f "$MUT_BXST" "$MUT_BXW"; reset
 
 
 # ⛔ THE PIN MUST NOT COUNT WHAT THE BOX DECIDES (P1, MEASURED at 0dd5e5519 on PR #4253). The floor
-# used to be an absolute total, and §AT drives six assertions per awk implementation the box happens to
+# used to be an absolute total, and §AT drives 23 assertions per awk implementation the box happens to
 # have — so the same suite, at the same head, printed a DIFFERENT total on a four-dialect box than on a
 # three-dialect one. GitHub's ubuntu runner is a three-dialect box (awk→gawk, gawk, mawk; no nawk), so
 # an absolute floor was a red NO CHANGE COULD CLEAR on CI — the opposite of a tripwire: a
 # permanently-red assertion trains readers to ignore the pin and hides the section loss it exists for.
 # The pin therefore holds the STABLE surface (what §AT's dialect loop drove is subtracted, and that
-# loop's own size is pinned exactly above, at `6 × installed dialects`), so it means the same thing on
+# loop's own size is pinned exactly above, at `23 × installed dialects`), so it means the same thing on
 # every box, and a lost section still moves it.
 # ⛔ THE ARITHMETIC, BECAUSE THE PREVIOUS VERSION OF THIS COMMENT DID NOT CLOSE IT (P3, fresh review at
 # `f3875382b204`: it quoted "1275 on a four-dialect box / 1268 on this three-dialect box" against a pin
 # of 1257 — and 1257 + 6×4 + 2 is 1283, not 1275, so at least one quoted total was not a same-head
 # measurement). What a green run prints is EXACTLY
 #
-#     total = pin_value + (6 × installed awk dialects) + 2
+#     total = pin_value + (23 × installed awk dialects) + 2
 #
-# (six per dialect from §AT's loop, one for the §AT delta assertion, one for this pin's own `ck`). So
+# (23 per dialect from §AT's loop, one for the §AT delta assertion, one for this pin's own `ck`). So
 # re-measure by RUNNING the suite and reading its printed total:
-#     pin_value = total − 6 × <the dialect count the run itself reported> − 2
+#     pin_value = total − 23 × <the dialect count the run itself reported> − 2
 # Never copy a total printed on another box into this file, and never copy a pin value from a comment.
 # ── the PATCH projection's own vector pin (cross-repo contract, #1377/#4255) ──
 # ⛔ THIS HOLE WAS MEASURED, NOT IMAGINED. Nothing in THIS repo pinned the bytes
@@ -6719,9 +6719,12 @@ run "$SRC" 2284
 no_record; ck $? "  ...nothing recorded"
 
 # (7) CONFINEMENT CONTROL: a NON-P3 line with a live count still refuses — the gate is [P3]-only.
-reset; printf 'Summary: 2 blocking defects remain.\nCLEAN\n' > "$TMP/reviewer-out"
+# The fixture is smear-FREE (`2 defects remain`, no P0-P2/blocking token) so it discriminates the
+# confinement: a mutant with p3note forced on would suppress it; `2 blocking defects remain` would
+# still refuse through the smear token and prove nothing about the confinement.
+reset; printf 'Summary: 2 defects remain.\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
-[ "$(rc_of)" = "7" ]; ck $? "a NON-[P3] line reporting '2 blocking defects remain' still REFUSES (rc=$(rc_of), want 7)"
+[ "$(rc_of)" = "7" ]; ck $? "a smear-free NON-[P3] line reporting '2 defects remain' still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
 
 # (8) MUTATION CONTROL: the p3note gate is what makes (1) record. Force it off and the same line refuses.
