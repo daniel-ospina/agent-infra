@@ -4190,9 +4190,12 @@ def _read_sidecar(path: str):
     if not _is_regular(path):
         return None
     try:
-        with open(path) as fh:
+        # ⛔ `errors="replace"` AND the ValueError arm close the same crash `_read_pid` fixed for pid
+        # files: a non-UTF8 byte decodes strictly to UnicodeDecodeError (a ValueError, NOT OSError),
+        # which would otherwise escape the handler and reach main()'s BaseException as EXIT_CRASH.
+        with open(path, errors="replace") as fh:
             data = fh.read()
-    except OSError:
+    except (OSError, ValueError):
         return None
     try:
         obj = json.loads(data)
@@ -6597,8 +6600,8 @@ def run_pass(args, rubric_note: str = "") -> int:
             "reservation dir is NOT an empty one; nothing dispatched"
             % (os.path.join(ORCH_DIR, "bg"), exc))
         return record_exit(EXIT_REFUSING,
-                           "the reservations directory could not be read (%s) -- not zero pending, "
-                           "nothing dispatched" % exc, read="reservations")
+                           "unreadable-reservations: the reservations directory could not be read "
+                           "(%s) -- not zero pending, nothing dispatched" % exc, read="reservations")
     held_prs = {lw["pr"] for lw in live_workers}
     budgets = pass_budgets(st, cap, args.max, now_epoch, live_workers)
 
@@ -7460,6 +7463,12 @@ def run_pass(args, rubric_note: str = "") -> int:
                                          if (prev.get("kind") or "") == "refused"
                                          else "worker in flight (cooldown)")})
         elif ((prev.get("kind") or "") == "refused"
+              # ⛔ A HELD RESERVATION OUTRANKS A STALE REFUSAL (fresh-review P2, #4679). A PENDING
+              # dispatch writes NO row, so a durable refusal's row survives beside the new sidecar; on
+              # a later pass the live/unknown reservation is the fact, and the stale refusal must not
+              # be re-read as a current refusal (which would `undeliverable`/`carried`/`escalate` a
+              # worker that is actually held). The dispatch loop's held-reservation check owns it.
+              and p["number"] not in held_prs
               # ⛔ A REFUSAL WHOSE COOLDOWN HAS EXPIRED IS STILL UNDELIVERED WORK WHEN THIS PASS
               # CANNOT RETRY IT (review round 3 — reproduced). The arm above only covers a row
               # INSIDE its cooldown. Six minutes after it expires, a SATURATED pass (`total == 0`, and

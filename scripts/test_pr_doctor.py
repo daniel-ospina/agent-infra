@@ -10266,6 +10266,19 @@ def _pending(dispatch_n=1):
     return _fn
 
 
+def _seed_held(monkeypatch, pr_num, action="fix-ci", head="a" * 40, pid=None, tag=_TAG):
+    """Plant a live/unknown reservation (sidecar + exact pid) in the redirected `pr.ORCH_DIR`."""
+    import json as _j
+    bg = pathlib.Path(pr.ORCH_DIR) / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    worker = "prd-%s-%s" % (tag, pr_num)
+    (bg / (worker + ".pending.json")).write_text(_j.dumps(
+        {"schema": 1, "repo": _TEST_REPO, "repo_tag": tag, "worker": worker,
+         "pr": pr_num, "head": head, "action": action, "at_epoch": 1_000_000.0}))
+    (bg / (worker + ".pid")).write_text("%d\n" % (pid if pid is not None else os.getpid()))
+    return worker
+
+
 def test_seven_pending_candidates_under_cap_two_charge_exactly_two(monkeypatch):
     d = _pending()
     monkeypatch.setenv("MAX_FIX", "2")
@@ -10389,19 +10402,21 @@ def test_live_pending_with_no_row_charges_capacity_and_suppresses_duplicate(monk
     assert b["used"] == 1 and b["used_by_class"]["fix"] == 1, b
 
 
-def test_live_pending_suppresses_duplicate_when_worker_live_for_is_misled(monkeypatch, tmp_path):
-    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
-    bg = tmp_path / "bg"
-    bg.mkdir(parents=True, exist_ok=True)
-    now = 1_000_000.0
-    _set_scope(monkeypatch)
-    (bg / ("prd-%s-7.pid" % _TAG)).write_text("%d\n" % os.getpid())
-    _write_pending(tmp_path, worker="prd-%s-7" % _TAG, pr_num=7, action="fix-ci", at_epoch=now)
-    lw = pr.reconcile_pending({}, [], now, True, _TAG)
-    # worker_live_for is misled to "not live" (the shared .rc says done) -- but the held reservation wins
-    monkeypatch.setattr(pr, "worker_live", lambda name: False)
-    b = pr.pass_budgets({}, {"max_fix": 2, "max_review": 2}, now_epoch=now, live_workers=lw)
-    assert b["used"] == 1, b
+def test_live_pending_suppresses_duplicate_when_worker_live_for_is_misled(monkeypatch):
+    # A full pass, so the in-loop `held_prs` suppression is exercised. `worker_live_for` is misled
+    # to "not live" (the shared .rc / aged .started say done), yet the held reservation still wins:
+    # zero spawns, a `held` outcome, `worker-running` accounting.
+    _seed_held(monkeypatch, 7)
+    (pathlib.Path(pr.ORCH_DIR) / "bg" / ("prd-%s-7.rc" % _TAG)).write_text("0\n")
+    calls = []
+    monkeypatch.setenv("MAX_FIX", "2")
+    rc, joined, payload = _drive_pass(monkeypatch, [_pr(7)], ("fix-ci", "red", []),
+                                      live=False,
+                                      dispatch=lambda p, a, t, dry, *_r: calls.append(p["number"]) or (True, "spawned", False))
+    assert not calls, calls
+    oc = payload.get("outcome_counts") or {}
+    assert oc.get("held") == 1, oc
+    assert payload.get("verdict") == "SLOTS-FULL", payload
 
 
 def test_live_pending_remains_charged_after_state_transition(monkeypatch, tmp_path):
@@ -10670,3 +10685,113 @@ def test_clean_env_redirects_ORCH_DIR_off_the_live_orchestrator(monkeypatch, tmp
     sidecar = pathlib.Path(pr.ORCH_DIR) / "bg" / ("prd-%s-42.pending.json" % _TAG)
     assert sidecar.is_file(), sidecar
     assert str(sidecar).startswith(str(pathlib.Path(pr.ORCH_DIR))), sidecar
+
+
+def test_pending_saturated_aggregate_cap_still_counts_expired_refusal_as_undeliverable(monkeypatch):
+    # The AGGREGATE exhausted arm (not the per-class arm) must still count an expired refusal.
+    now = 1_000_000.0
+    monkeypatch.setattr(pr, "now", lambda: now)
+    monkeypatch.setenv("MAX_FIX", "2")
+    monkeypatch.setenv("MAX_REVIEW", "2")
+    state = {"2": {"kind": "refused", "refusals": 5, "head": "a" * 40,
+                   "at_epoch": now - pr.COOLDOWN_S - 100, "action": "fix-ci", "worker": "prd-2"}}
+    d = _pending()
+    rc, joined, payload = _drive_pass(monkeypatch, [_pr(1), _pr(2)], ("fix-ci", "red", []),
+                                      dispatch=d, state=state, argv=("pr-doctor.py", "--max", "1"))
+    oc = payload.get("outcome_counts") or {}
+    assert oc.get("pending") == 1, oc
+    assert payload.get("undeliverable") >= 1, payload
+    assert payload.get("verdict") == "UNDELIVERED", payload
+
+
+def test_reconcile_pending_negative_correspondence_keeps_the_sidecar(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    (bg / ("prd-%s-42.pid" % _TAG)).write_text("%d\n" % os.getpid())
+    _write_pending(tmp_path, worker="prd-%s-42" % _TAG, pr_num=42, action="record-review", head="b" * 40, at_epoch=now)
+    st = {"42": {"action": "fix-ci", "worker": "prd-%s-42" % _TAG, "head": "a" * 40,
+                 "at_epoch": now, "kind": "spawn"}}
+    # head/action mismatch: row 2 does NOT dedup; the newer head-B sidecar stays held/live
+    lw = pr.reconcile_pending(st, [], now, True, _TAG)
+    assert len(lw) == 1 and lw[0]["pid_state"] == "alive", lw
+    pr.reconcile_pending(st, [], now, False, _TAG)
+    assert (tmp_path / "bg" / ("prd-%s-42.pending.json" % _TAG)).is_file()
+    # pre-rename: a `prd-<n>` row and a qualified sidecar are ONE worker -- correspondent -> dedup once
+    st2 = {"42": {"action": "record-review", "worker": "prd-42", "head": "b" * 40,
+                  "at_epoch": now + 10, "kind": "spawn"}}
+    lw2 = pr.reconcile_pending(st2, [], now, True, _TAG)
+    assert len(lw2) == 0, lw2
+
+
+def test_sidecar_non_utf8_rejects_at_row_1(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    (bg / ("prd-%s-7.pending.json" % _TAG)).write_bytes(b"\xff\xfe{}\x00")
+    lw = pr.reconcile_pending({}, [], now, True, _TAG)
+    assert len(lw) == 0, lw
+
+
+def test_fifo_and_directory_sidecar_reject_at_row_1(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    # a FIFO at the sidecar path must never be opened (bounded completion); rejected at row 1
+    os.mkfifo(str(bg / ("prd-%s-7.pending.json" % _TAG)))
+    assert pr.reconcile_pending({}, [], now, True, _TAG) == []
+    os.unlink(str(bg / ("prd-%s-7.pending.json" % _TAG)))
+    # a directory at the sidecar path: same rejection
+    (bg / ("prd-%s-8.pending.json" % _TAG)).mkdir()
+    assert pr.reconcile_pending({}, [], now, True, _TAG) == []
+
+
+def test_exact_pid_fifo_is_unknown_and_expires(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    now = 1_000_000.0
+    _set_scope(monkeypatch)
+    os.mkfifo(str(bg / ("prd-%s-7.pid" % _TAG)))
+    _write_pending(tmp_path, worker="prd-%s-7" % _TAG, pr_num=7, action="fix-ci", at_epoch=now)
+    # inside the bound: hold/unknown (never opened -> no hang)
+    lw = pr.reconcile_pending({}, [], now, True, _TAG)
+    assert len(lw) == 1 and lw[0]["pid_state"] == "unknown", lw
+    # at the bound: expiry releases it
+    assert pr.reconcile_pending({}, [], now + pr.STALE_DISPATCH_S, True, _TAG) == []
+
+
+def test_unreadable_bg_reservation_dir_refuses_the_pass(monkeypatch):
+    # A full pass whose `$O/bg` listing raises EACCES must EXIT_REFUSING with the named token and
+    # spawn zero workers -- never report an empty reservation state.
+    calls = []
+    real_listdir = os.listdir
+    monkeypatch.setattr(pr, "load_state", lambda: {})
+    monkeypatch.setattr(pr, "save_state", lambda st: None)
+    monkeypatch.setattr(pr, "open_prs", lambda: [_pr(7)])
+    monkeypatch.setattr(pr, "classify", lambda p: ("fix-ci", "red", []))
+    monkeypatch.setattr(pr, "brief", lambda p, a, w=None, cr=None: "brief")
+    monkeypatch.setattr(pr, "worker_live", lambda name: False)
+    monkeypatch.setattr(pr, "dispatch", lambda p, a, t, dry, *_r: calls.append(p["number"]) or (True, "spawned", False))
+    logs = []
+    monkeypatch.setattr(pr, "log", logs.append)
+    def _boom_listdir(path):
+        if path == str(pathlib.Path(pr.ORCH_DIR) / "bg"):
+            raise PermissionError(13, "EACCES")
+        return real_listdir(path)
+    monkeypatch.setattr(os, "listdir", _boom_listdir)
+    monkeypatch.setattr(sys, "argv", ["pr-doctor.py", "--repo", _TEST_REPO])
+    monkeypatch.setenv("MAX_FIX", "2")
+    monkeypatch.setenv("MAX_REVIEW", "2")
+    rc = pr.main()
+    assert rc == pr.EXIT_REFUSING, rc
+    assert not calls, calls
+    import json as _j
+    payload = _j.load(open(pr.STATUS))
+    assert "unreadable-reservations" in payload["reason"], payload
