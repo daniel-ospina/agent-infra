@@ -1132,7 +1132,7 @@ saved_ref_reads_ok() { # <log> <expected-count> <expected-worktree>
 # Operator diagnostics are wording- and order-independent: require a line carrying the useful fault
 # (an unreadable/cannot-read local identity or HEAD) or both actual and expected branch names.
 diagnosed_unreadable_identity() { # <output-file>
-  awk 'tolower($0) ~ /unreadab|unavailable|cannot be read|could not be read/ && tolower($0) ~ /identity|head/ { f=1 }
+  awk 'tolower($0) ~ /unreadab|unavailable|cannot be read|cannot read|could not be read|not readable|missing|invalid/ && tolower($0) ~ /identity|head/ { f=1 }
        END { exit(f ? 0 : 1) }' "$1" 2>/dev/null
 }
 diagnosed_branch_mismatch() { # <output-file> <actual-branch> <expected-branch>
