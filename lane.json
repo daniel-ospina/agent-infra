@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/repair-4152-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4152-bind-dispatch-worktree"
+    },
+    {
+      "kind": "sha",
+      "value": "fa6dd06462be851116522ca15b13552c45a556a8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/infra-4152-worktree-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1522,
+  "ended_at": 1797364379,
+  "exit_code": 0,
+  "heartbeat_at": 1797364379,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-repair-4152-dec15-1797362857-p2832257-f3818830",
+  "lease_until": 1797400979,
+  "pid": 2832257,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797362857,
+  "state": "DONE",
+  "tag": "repair-4152-dec15",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/infra-4152-worktree-dec15"
+}
