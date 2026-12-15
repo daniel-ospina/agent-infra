@@ -606,15 +606,24 @@ brief_gate_missing() { # <gate output>
 
 # wt_local_identity <worktree> — print `named:<branch>`, `detached`, or `unreadable:<reason>`.
 # ⛔ `git rev-parse --abbrev-ref HEAD` returns EMPTY on a local read failure, which used to look like
-# "no branch recorded" and let the order be re-offered. A readable git identity plus a resolvable HEAD
-# is a precondition; detached HEAD (symbolic-ref rc 1, HEAD resolves) is legitimate.
+# "no branch recorded" and let the order be re-offered. A readable git identity, a PHYSICAL worktree
+# root (a nested directory resolves its enclosing repository) and a resolvable COMMIT (a detached
+# HEAD naming a missing object passes `rev-parse --verify HEAD`) are preconditions. A detached HEAD
+# whose commit resolves (symbolic-ref rc 1) is legitimate; an unavailable remote stays the gate's
+# separate UNVERIFIED warning, never this local-identity refusal.
+_wt_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git "$@"; }
 wt_local_identity() {
-  local wt="$1" gd head sym rc
-  gd="$(git -C "$wt" rev-parse --git-dir 2>/dev/null)" || { printf 'unreadable:git-dir'; return 0; }
-  [ -n "$gd" ] || { printf 'unreadable:git-dir'; return 0; }
-  head="$(git -C "$wt" rev-parse --verify -q HEAD 2>/dev/null)" || { printf 'unreadable:HEAD'; return 0; }
+  local wt="$1" root top gd head sym rc
+  [ -d "$wt" ] || { printf 'unreadable:path-missing'; return 0; }
+  root="$(cd "$wt" 2>/dev/null && pwd -P)" || { printf 'unreadable:path'; return 0; }
+  top="$(_wt_git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" || { printf 'unreadable:not-a-worktree-root'; return 0; }
+  top="$(cd "$top" 2>/dev/null && pwd -P)" || { printf 'unreadable:root'; return 0; }
+  [ "$top" = "$root" ] || { printf 'unreadable:not-a-worktree-root'; return 0; }
+  gd="$(_wt_git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" || { printf 'unreadable:git-dir'; return 0; }
+  [ -n "$gd" ] && [ -d "$gd" ] || { printf 'unreadable:git-dir'; return 0; }
+  head="$(_wt_git -C "$wt" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" || { printf 'unreadable:HEAD'; return 0; }
   [ -n "$head" ] || { printf 'unreadable:HEAD'; return 0; }
-  sym="$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)"; rc=$?
+  sym="$(_wt_git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)"; rc=$?
   if [ "$rc" -eq 0 ] && [ -n "$sym" ]; then printf 'named:%s' "$sym"; return 0; fi
   if [ "$rc" -eq 1 ]; then printf 'detached'; return 0; fi
   printf 'unreadable:symbolic-ref'
@@ -628,7 +637,7 @@ wt_local_identity() {
 # "this order needs a new brief" would name the wrong fault — the `$O`-skew lesson (#2708, #2986).
 brief_verdict() { # <brief> [worktree]
   local g out rc
-  BRIEF_GATE_WHY=""; BRIEF_GATE_USED=""
+  BRIEF_GATE_WHY=""; BRIEF_GATE_USED=""; BRIEF_GATE_WARN=""
   if ! g="$(brief_gate_path)"; then
     BRIEF_GATE_WHY="no brief-gate.sh on any resolved root (\$O, this directory, \$AGENT_INFRA_PATH, ~/.pi/agent/scripts)"
     return 78
@@ -639,7 +648,8 @@ brief_verdict() { # <brief> [worktree]
   # measure. A probe is not a dispatch.
   out="$(BRIEF_GATE_NO_TELEMETRY=1 bounded "$BRIEF_GATE_TIMEOUT" bash "$g" --check "$1" worker 0 "${2:-}" 2>&1)"; rc=$?
   case "$rc" in
-    0)  return 0 ;;
+    0)  case "$out" in *UNVERIFIED*) BRIEF_GATE_WARN="$(printf '%s\n' "$out" | awk '/UNVERIFIED/ { print; exit }')" ;; esac
+        return 0 ;;
     80) BRIEF_GATE_WHY="$(brief_gate_missing "$out")"
         [ -n "$BRIEF_GATE_WHY" ] || BRIEF_GATE_WHY="refused, and the gate printed no missing list"
         return 80 ;;
@@ -874,6 +884,9 @@ pass() {
     if [ "$bgrc" != 0 ]; then
       # NO VERDICT: say so, and let the DISPATCHER own the refusal (see `brief_verdict`).
       log_once "$name:unvalidated" "$name: the brief could not be revalidated before this offer ($BRIEF_GATE_WHY) — handing the offer to the dispatcher, which owns this refusal"
+    fi
+    if [ "$bgrc" = 0 ] && [ -n "${BRIEF_GATE_WARN:-}" ]; then
+      log_once "$name:unverified" "$name: the brief gate admitted the order with an UNVERIFIED remote check on worktree $wt: $BRIEF_GATE_WARN"
     fi
     if [ "$DRY" = 1 ]; then
       log_line "DRY-RUN would re-offer $name in $wt (kind=$kind cap=${capr}s) — the order's worker is dead"

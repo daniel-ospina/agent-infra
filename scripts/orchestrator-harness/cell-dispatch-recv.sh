@@ -353,6 +353,85 @@ _recv_scrub_git() {
   for _v in $(compgen -e GIT_ 2>/dev/null || true); do unset "$_v"; done
 }
 
+# ── accepted checkout identity (#4152) ───────────────────────────────────────────────────────
+# The physical worktree root, its linked Git directory, a resolvable COMMIT and the named branch
+# (or legitimate detached state). A nested directory resolves its enclosing repository, and a
+# detached HEAD naming a missing object passes `rev-parse --verify HEAD`; neither is a usable
+# checkout. `_wt_identity` prints tagged lines so callers parse without external tools.
+_wt_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git "$@"; }
+_wt_identity() {
+  local p="$1" root top gd head sym rc
+  [ -d "$p" ] || { printf 'MISSING\n'; return 0; }
+  root="$(cd "$p" 2>/dev/null && pwd -P)" || { printf 'BAD\npath-unresolvable\n'; return 0; }
+  top="$(_wt_git -C "$p" rev-parse --show-toplevel 2>/dev/null)" || { printf 'BAD\nnot-a-worktree\n'; return 0; }
+  top="$(cd "$top" 2>/dev/null && pwd -P)" || { printf 'BAD\nroot-unresolvable\n'; return 0; }
+  [ "$top" = "$root" ] || { printf 'BAD\nnested-worktree-path\n'; return 0; }
+  gd="$(_wt_git -C "$p" rev-parse --absolute-git-dir 2>/dev/null)" || { printf 'BAD\ngit-dir-unreadable\n'; return 0; }
+  [ -n "$gd" ] && [ -d "$gd" ] || { printf 'BAD\ngit-dir-unreadable\n'; return 0; }
+  gd="$(cd "$gd" 2>/dev/null && pwd -P)" || { printf 'BAD\ngit-dir-unresolvable\n'; return 0; }
+  head="$(_wt_git -C "$p" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" || { printf 'BAD\nunresolvable-head\n'; return 0; }
+  [ -n "$head" ] || { printf 'BAD\nunresolvable-head\n'; return 0; }
+  sym="$(_wt_git -C "$p" symbolic-ref -q --short HEAD 2>/dev/null)"; rc=$?
+  if [ "$rc" -eq 0 ] && [ -n "$sym" ]; then
+    printf 'OK\nnamed:%s\n%s\n%s\n%s\n' "$sym" "$root" "$gd" "$head"
+    return 0
+  fi
+  if [ "$rc" -eq 1 ]; then printf 'OK\ndetached\n%s\n%s\n%s\n' "$root" "$gd" "$head"; return 0; fi
+  printf 'BAD\nsymbolic-ref-unreadable\n'
+  return 0
+}
+# _wt_identity_use <path> — sets _WT_ID_TAG (OK|MISSING|BAD), _WT_ID_REASON and, on OK, _WT_ID_STATE,
+# _WT_ID_ROOT, _WT_ID_GD and _WT_ID_HEAD.
+_wt_identity_use() {
+  _WT_ID_TAG=""; _WT_ID_REASON=""; _WT_ID_STATE=""; _WT_ID_ROOT=""; _WT_ID_GD=""; _WT_ID_HEAD=""
+  local id
+  id="$(_wt_identity "$1")"
+  {
+    IFS= read -r _WT_ID_TAG || true
+    case "$_WT_ID_TAG" in
+      OK) IFS= read -r _WT_ID_STATE || true
+          IFS= read -r _WT_ID_ROOT || true
+          IFS= read -r _WT_ID_GD || true
+          IFS= read -r _WT_ID_HEAD || true ;;
+      BAD) IFS= read -r _WT_ID_REASON || true ;;
+      MISSING) ;;
+      *) _WT_ID_TAG="BAD"; _WT_ID_REASON="unparseable-identity" ;;
+    esac
+  } <<EOF
+$id
+EOF
+  case "$_WT_ID_TAG" in OK|BAD|MISSING) ;; *) _WT_ID_TAG="BAD"; _WT_ID_REASON="unparseable-identity" ;; esac
+  return 0
+}
+# _stage_json_read <path> — accepted stage identity into _SJ_* (empty when no staged record).
+_stage_json_read() {
+  _SJ_WORKTREE=""; _SJ_ROOT=""; _SJ_GITDIR=""; _SJ_STATE=""; _SJ_HEAD=""; _SJ_BRANCH=""; _SJ_REPO=""
+  [ -f "$1" ] || return 0
+  {
+    IFS= read -r _SJ_WORKTREE || true
+    IFS= read -r _SJ_ROOT || true
+    IFS= read -r _SJ_GITDIR || true
+    IFS= read -r _SJ_STATE || true
+    IFS= read -r _SJ_HEAD || true
+    IFS= read -r _SJ_BRANCH || true
+    IFS= read -r _SJ_REPO || true
+  } <<EOF
+$(python3 - "$1" <<'PY'
+try:
+    import json
+    d = json.load(open(__import__('sys').argv[1]))
+except Exception:
+    d = {}
+sys = __import__('sys')
+for k in ("worktree", "root", "gitdir", "state", "head", "branch", "repo"):
+    v = d.get(k)
+    sys.stdout.write(("" if v is None else str(v)) + "\n")
+PY
+)
+EOF
+  return 0
+}
+
 # ── atomic 0600 write helpers ────────────────────────────────────────────────────────────────
 # The target must not be a symlink; the write goes to a sibling temp then `mv` so a reader never sees a
 # half-written record and a planted symlink is replaced rather than followed.
@@ -822,6 +901,41 @@ PY
     fi
   fi
 
+  # ⛔ THE ACCEPTED CHECKOUT IDENTITY IS RECORDED FOR launch AND _run (#4152). `stage` may be the
+  # only call that saw --repo/--branch (remote_dispatch passes them here, not to launch); launch
+  # compares the checkout against this record, so an accepted branch cannot silently change between
+  # stages. A nested directory, an unreadable commit or a branch mismatch is refused here too.
+  _wt_identity_use "$WT"
+  if [ "$_WT_ID_TAG" = "MISSING" ]; then
+    _emit s:outcome "worktree-path-missing" s:worktree "$WT" s:detail "cannot resolve the worktree"
+    exit 5
+  fi
+  if [ "$_WT_ID_TAG" != "OK" ]; then
+    _emit s:outcome "worktree-checkout-refused" s:worktree "$WT" \
+          s:detail "${_WT_ID_REASON:-checkout-identity-unreadable}"
+    exit 5
+  fi
+  _STAGE_BRANCH=""
+  if [ -n "$BRANCH" ]; then
+    case "$_WT_ID_STATE" in
+      named:$BRANCH) _STAGE_BRANCH="$BRANCH" ;;
+      *)
+        _emit s:outcome "worktree-checkout-refused" s:worktree "$WT" s:branch "$BRANCH" \
+              s:detail "accepted branch '$BRANCH' does not match checkout state '$_WT_ID_STATE'"
+        exit 5 ;;
+    esac
+  else
+    case "$_WT_ID_STATE" in
+      named:*) _STAGE_BRANCH="${_WT_ID_STATE#named:}" ;;
+      *) _STAGE_BRANCH="" ;;
+    esac
+  fi
+  _j s:worktree "$WT" s:root "$_WT_ID_ROOT" s:gitdir "$_WT_ID_GD" s:state "$_WT_ID_STATE" \
+     s:head "$_WT_ID_HEAD" s:branch "$_STAGE_BRANCH" s:repo "$REPO" \
+     > "$DSTATE/stage.json.new" 2>/dev/null || true
+  chmod 600 "$DSTATE/stage.json.new" 2>/dev/null || true
+  mv -f "$DSTATE/stage.json.new" "$DSTATE/stage.json" 2>/dev/null || true
+
   _emit s:outcome "staged" s:brief_path "$BPATH" int:brief_bytes "$_sz" \
         s:brief_sha256 "$BRIEF_SHA" s:worktree "$WT" s:worktree_outcome "$WT_OUTCOME"
   exit 0
@@ -1029,7 +1143,64 @@ if [ "$SUB" = "launch" ]; then
   # shellcheck source=/dev/null
   . "$_RECV_HARNESS/key-gate.sh" || { _emit s:outcome "cannot-verify" s:detail "key-gate.sh unreadable"; exit 78; }
 
-  cd "$WORKTREE" 2>/dev/null || { _emit s:outcome "worktree-path-missing" s:worktree "$WORKTREE" s:detail "cannot cd into the worktree"; exit 5; }
+  # ⛔ THE ACCEPTED IDENTITY, preserved from stage and bound for _run (#4152). The worktree argument
+  # has no branch at launch for a remote_dispatch caller, so the staged record supplies it.
+  _stage_json_read "$DSTATE/stage.json"
+  _wt_identity_use "$WORKTREE"
+  if [ "$_WT_ID_TAG" = "MISSING" ]; then
+    _emit s:outcome "worktree-path-missing" s:worktree "$WORKTREE" s:detail "cannot resolve the worktree"
+    exit 5
+  fi
+  if [ "$_WT_ID_TAG" != "OK" ]; then
+    _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" \
+          s:detail "${_WT_ID_REASON:-checkout-identity-unreadable}"
+    exit 5
+  fi
+  if [ -n "$_SJ_ROOT" ] && [ "$_SJ_ROOT" != "$_WT_ID_ROOT" ]; then
+    _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" \
+          s:detail "staged checkout root '$_SJ_ROOT' differs from current root '$_WT_ID_ROOT'"
+    exit 5
+  fi
+  if [ -n "$_SJ_GITDIR" ] && [ "$_SJ_GITDIR" != "$_WT_ID_GD" ]; then
+    _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" \
+          s:detail "staged Git directory '$_SJ_GITDIR' differs from current '$_WT_ID_GD'"
+    exit 5
+  fi
+  if [ -n "$_SJ_STATE" ] && [ "$_SJ_STATE" != "$_WT_ID_STATE" ]; then
+    _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" \
+          s:detail "accepted checkout state '$_SJ_STATE' but current state is '$_WT_ID_STATE'"
+    exit 5
+  fi
+  if [ -n "$_SJ_HEAD" ] && [ "$_SJ_HEAD" != "$_WT_ID_HEAD" ]; then
+    _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" \
+          s:detail "accepted checkout commit '$_SJ_HEAD' but current HEAD is '$_WT_ID_HEAD'"
+    exit 5
+  fi
+  _ACC_BRANCH="$_SJ_BRANCH"
+  if [ -n "$BRANCH" ]; then
+    if [ -n "$_ACC_BRANCH" ] && [ "$_ACC_BRANCH" != "$BRANCH" ]; then
+      _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" s:branch "$BRANCH" \
+            s:detail "staged branch '$_ACC_BRANCH' differs from launch branch '$BRANCH'"
+      exit 5
+    fi
+    _ACC_BRANCH="$BRANCH"
+  fi
+  if [ -n "$_ACC_BRANCH" ]; then
+    case "$_WT_ID_STATE" in
+      named:$_ACC_BRANCH) ;;
+      *)
+        _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" s:branch "$_ACC_BRANCH" \
+              s:detail "accepted branch '$_ACC_BRANCH' but checkout state is '$_WT_ID_STATE'"
+        exit 5 ;;
+    esac
+  fi
+  _CHK_STATE="$_WT_ID_STATE"; _CHK_ROOT="$_WT_ID_ROOT"; _CHK_GD="$_WT_ID_GD"; _CHK_HEAD="$_WT_ID_HEAD"
+  _REC_BRANCH="$_ACC_BRANCH"
+  if [ -z "$_REC_BRANCH" ]; then
+    case "$_CHK_STATE" in named:*) _REC_BRANCH="${_CHK_STATE#named:}" ;; *) _REC_BRANCH="" ;; esac
+  fi
+  _REC_REPO="$REPO"; [ -n "$_REC_REPO" ] || _REC_REPO="$_SJ_REPO"
+  cd "$_CHK_ROOT" 2>/dev/null || { _emit s:outcome "worktree-path-missing" s:worktree "$WORKTREE" s:detail "cannot cd into the worktree"; exit 5; }
 
   # `$KEY_GATE_OUT` must be WRITABLE and not a symlink: the probe's own line is the only evidence a
   # refusal 82 carries, so a read-only or redirected file turns a key failure into a mystery.
@@ -1067,7 +1238,10 @@ if [ "$SUB" = "launch" ]; then
      s:backstop_s "${BACKSTOP_S:-}" s:kind "$KIND" s:provider "${PI_LANE_PROVIDER:-}" \
      s:model "${PI_LANE_MODEL:-}" s:settle_s "$SETTLE_S" s:o "$O" s:o_work "$O_WORK" \
      s:harness "${_RECV_HARNESS:-}" s:unit "$_USVC" s:session "$_TSESS" \
-     s:cell_home "${CELL_HOME:-}" s:env_file "${ENV_FILE:-}" > "$MANIFEST_OUT.new" 2>/dev/null \
+     s:cell_home "${CELL_HOME:-}" s:env_file "${ENV_FILE:-}" \
+     s:checkout_root "$_CHK_ROOT" s:checkout_gitdir "$_CHK_GD" s:checkout_state "$_CHK_STATE" \
+     s:checkout_head "$_CHK_HEAD" s:branch "$_REC_BRANCH" s:repo "$_REC_REPO" \
+     > "$MANIFEST_OUT.new" 2>/dev/null \
      || { _emit s:outcome "cannot-verify" s:detail "could not serialise the manifest"; exit 78; }
   if [ -L "$MANIFEST_OUT" ]; then
     _emit s:outcome "cannot-verify" s:detail "the manifest path is a symlink"; exit 78
@@ -1157,7 +1331,8 @@ try:
 except Exception:
     d = {}
 for k in ("dispatch_id", "name", "worktree", "brief", "backstop_s", "kind", "provider", "model",
-          "settle_s", "o", "o_work", "harness", "unit", "session", "cell_home", "env_file"):
+          "settle_s", "o", "o_work", "harness", "unit", "session", "cell_home", "env_file",
+          "checkout_root", "checkout_gitdir", "checkout_state", "checkout_head", "branch", "repo"):
     v = d.get(k)
     sys.stdout.buffer.write(("" if v is None else str(v)).encode() + b"\0")
 PY
@@ -1178,6 +1353,12 @@ PY
   IFS= read -r -d '' M_SESSION <&4 || true
   IFS= read -r -d '' M_CELL <&4 || true
   IFS= read -r -d '' M_ENVFILE <&4 || true
+  IFS= read -r -d '' M_CHK_ROOT <&4 || true
+  IFS= read -r -d '' M_CHK_GD <&4 || true
+  IFS= read -r -d '' M_CHK_STATE <&4 || true
+  IFS= read -r -d '' M_CHK_HEAD <&4 || true
+  IFS= read -r -d '' M_BRANCH <&4 || true
+  IFS= read -r -d '' M_REPO <&4 || true
   exec 4<&-
 
   # The manifest is the ONLY authority for this run: a `_run` whose id disagrees with the caller is a
@@ -1294,16 +1475,49 @@ PY
   export PATH
   # ⛔ `GH_REPO` MUST GO: an inherited value retargets every `gh` call in the lane.
   unset GH_REPO
-  if ! cd "$WORKTREE" 2>/dev/null; then
-    _j s:dispatch_id "$DISPATCH_ID" int:nb_rc 78 s:error "worktree-path-missing" s:worktree "$WORKTREE" \
+  _run_checkout_fail() { # <error> <detail>
+    _j s:dispatch_id "$DISPATCH_ID" int:nb_rc 78 s:error "$1" s:worktree "$M_WT" s:detail "$2" \
        s:started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')" > "$DSTATE/state.json.new" 2>/dev/null || true
     mv -f "$DSTATE/state.json.new" "$DSTATE/state.json" 2>/dev/null || true
     chmod 600 "$DSTATE/state.json" 2>/dev/null || true
     _lock_release
     trap - EXIT
-    _emit s:outcome "worktree-path-missing" s:worktree "$WORKTREE" s:detail "cannot cd into the worktree"
+    _emit s:outcome "$1" s:worktree "$M_WT" s:detail "$2"
     exit 5
+  }
+  # ⛔ THE ACCEPTED CHECKOUT IDENTITY IS CHECKED AGAIN IN THE DETACHED STEP (#4152). A directory that
+  # still exists is not the accepted checkout: the branch or commit can change between launch and
+  # _run. Refuse with a recorded terminal diagnosis before any launcher call.
+  _wt_identity_use "$M_WT"
+  if [ "$_WT_ID_TAG" = "MISSING" ]; then
+    _run_checkout_fail "worktree-path-missing" "cannot resolve the worktree"
   fi
+  if [ "$_WT_ID_TAG" != "OK" ]; then
+    _run_checkout_fail "worktree-checkout-refused" "checkout identity unreadable: ${_WT_ID_REASON:-unknown}"
+  fi
+  if [ -n "$M_CHK_ROOT" ] && [ "$_WT_ID_ROOT" != "$M_CHK_ROOT" ]; then
+    _run_checkout_fail "worktree-checkout-refused" "accepted checkout root '$M_CHK_ROOT' but current root is '$_WT_ID_ROOT'"
+  fi
+  if [ -n "$M_CHK_GD" ] && [ "$_WT_ID_GD" != "$M_CHK_GD" ]; then
+    _run_checkout_fail "worktree-checkout-refused" "accepted Git directory '$M_CHK_GD' but current is '$_WT_ID_GD'"
+  fi
+  if [ -n "$M_CHK_STATE" ] && [ "$_WT_ID_STATE" != "$M_CHK_STATE" ]; then
+    _run_checkout_fail "worktree-checkout-refused" "accepted checkout state '$M_CHK_STATE' but current state is '$_WT_ID_STATE'"
+  fi
+  if [ -n "$M_CHK_HEAD" ] && [ "$_WT_ID_HEAD" != "$M_CHK_HEAD" ]; then
+    _run_checkout_fail "worktree-checkout-refused" "accepted checkout commit '$M_CHK_HEAD' but current HEAD is '$_WT_ID_HEAD'"
+  fi
+  if [ -n "$M_BRANCH" ]; then
+    case "$_WT_ID_STATE" in
+      named:$M_BRANCH) ;;
+      *)
+        _run_checkout_fail "worktree-checkout-refused" "accepted branch '$M_BRANCH' but checkout state is '$_WT_ID_STATE'" ;;
+    esac
+  fi
+  if ! cd "$_WT_ID_ROOT" 2>/dev/null; then
+    _run_checkout_fail "worktree-path-missing" "cannot enter the worktree"
+  fi
+  WORKTREE="$_WT_ID_ROOT"
 
   # Hand the process to the launcher with its argv EXACTLY as it documents, capturing the real status.
   NB_DISPATCH="$_RECV_HARNESS/nonblocking-dispatch.sh"

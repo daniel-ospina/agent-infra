@@ -125,6 +125,13 @@ mode=fast; [ -f "${O}/.stub/mode" ] && mode="$(cat "${O}/.stub/mode")"
   echo "GIT_DIR=$(git -C . rev-parse --git-dir 2>/dev/null || true)"
   echo "BRANCH_CUR=$(git -C . symbolic-ref -q --short HEAD 2>/dev/null || true)"
   echo "BRANCH_ABBREV=$(git -C . rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  wt_arg="${2-}"
+  echo "ARG2_WT=$wt_arg"
+  echo "ARG2_ROOT=$(cd "$wt_arg" 2>/dev/null && pwd -P)"
+  echo "ARG2_TOP=$(git -C "$wt_arg" rev-parse --show-toplevel 2>/dev/null || true)"
+  echo "ARG2_GIT_DIR=$(git -C "$wt_arg" rev-parse --git-dir 2>/dev/null || true)"
+  echo "ARG2_BRANCH=$(git -C "$wt_arg" symbolic-ref -q --short HEAD 2>/dev/null || true)"
+  echo "ARG2_ABBREV=$(git -C "$wt_arg" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   echo "ENV_WORKTREE=${WORKTREE:-}"
   echo "ENV_REPO=${REPO:-}"
   echo "ENV_CLAIM_REPO=${CLAIM_REPO:-}"
@@ -266,6 +273,7 @@ ck "T1f stage-chunk answers JSON on fd 3 while the cell stays quiet" \
    "$([ "$(jsonf outcome "$out")" = "chunk-stored" ] && echo 0 || echo 1)"
 SHA1="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T/b1.md")"
 WT_T1="$T/wt-t1"; mkdir -p "$WT_T1"; git -C "$WT_T1" init -q
+git -C "$WT_T1" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 out="$(recv bash "$RECV" stage --dispatch-id "$DID" --name t1 --brief-sha256 "$SHA1" \
         --worktree "$WT_T1" 2>/dev/null)"
 ck "T1g stage answers a clean JSON object even though TWO sourced helpers print to stdout" \
@@ -762,7 +770,15 @@ git -C "$SEED10" remote add origin "$ORIGIN10"
 git -C "$SEED10" push -q origin main
 git -C "$SEED10" worktree add -q -b fix/t10 "$T10/wt" main
 T10_WT="$(cd "$T10/wt" && pwd -P)"
-PEER10="$T10/peer-wt"; mkdir -p "$PEER10"
+# A REAL same-branch peer: a second disposable origin with its own linked worktree on the SAME
+# branch name, so branch-name equality alone would not prove which checkout the launcher received.
+ORIGIN10P="$T10/peer-origin.git"; git init -q --bare "$ORIGIN10P"
+SEED10P="$T10/peer-seed"; git init -q "$SEED10P"
+git -C "$SEED10P" checkout -q -b main
+git -C "$SEED10P" -c user.email=t@t -c user.name=t commit -q --allow-empty -m peer-seed
+git -C "$SEED10P" remote add origin "$ORIGIN10P"
+git -C "$SEED10P" worktree add -q -b fix/t10 "$T10/peer-wt" main
+PEER10="$(cd "$T10/peer-wt" && pwd -P)"
 new_o t10
 printf 'brief for t10\n' > "$T10/b.md"
 SHA10="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T10/b.md")"
@@ -786,8 +802,13 @@ ck "T10b the manifest records the accepted worktree and the normal env file" \
    "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); raise SystemExit(0 if d.get("worktree")==sys.argv[2] and d.get("env_file")==sys.argv[3] else 1)' \
       "$MAN10A" "$T10_WT" "$T10CELL/keys.env" && echo 0 || echo 1)"
 L10="$OBASE/bg/t10lane.launcher"
-ck "T10c the launcher ran in the accepted checkout (pwd, git top-level, branch and repo vars all target)" \
+ck "T10c the launcher's ARGUMENT 2 names the accepted checkout (physical root, linked Git dir, branch) and the same-branch peer is not selected" \
    "$([ -f "$L10" ] \
+      && grep -qxF "ARG2_ROOT=$T10_WT" "$L10" \
+      && grep -qxF "ARG2_TOP=$T10_WT" "$L10" \
+      && grep -qE '^ARG2_GIT_DIR=.*/t10/seed/\.git/worktrees/wt$' "$L10" \
+      && grep -qxF "ARG2_BRANCH=fix/t10" "$L10" \
+      && ! grep -qF "$PEER10" "$L10" \
       && grep -qxF "PWD_REAL=$T10_WT" "$L10" \
       && grep -qxF "GIT_TOP=$T10_WT" "$L10" \
       && grep -qE '^GIT_DIR=.*/t10/seed/\.git/worktrees/wt$' "$L10" \
@@ -825,8 +846,12 @@ L10B="$OBASE/bg/t10custom.launcher"; rm -f "$L10B"; : > "$T/t10b.marker"; sleep 
 env -u ENV_FILE CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" RECV_HARNESS_DIR="$FH" \
     O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" bash "$RECV" _run --dispatch-id "$DID" --name t10custom \
     --manifest "$MAN10" >/dev/null 2>&1
-ck "T10f the detached supervisor sources the manifest's custom env path and still runs in the target" \
+ck "T10f the detached supervisor sources the manifest's custom env path and the supplied argument still names the target" \
    "$([ -f "$L10B" ] && [ "$L10B" -nt "$T/t10b.marker" ] \
+      && grep -qxF "ARG2_ROOT=$T10_WT" "$L10B" \
+      && grep -qxF "ARG2_TOP=$T10_WT" "$L10B" \
+      && grep -qE '^ARG2_GIT_DIR=.*/t10/seed/\.git/worktrees/wt$' "$L10B" \
+      && grep -qxF "ARG2_BRANCH=fix/t10" "$L10B" \
       && grep -qxF "PWD_REAL=$T10_WT" "$L10B" \
       && grep -qxF "GIT_TOP=$T10_WT" "$L10B" \
       && grep -qxF "BRANCH_CUR=fix/t10" "$L10B" \
@@ -878,13 +903,107 @@ out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE CELL_HOME="$T10CELL" HO
        bash "$RECV" launch --dispatch-id "$DID" --name t10det --worktree "$T10D_WT/" \
        --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
 L10D="$OBASE/bg/t10det.launcher"
-ck "T10j a permitted detached checkout reached by an equivalent path runs the intended worker" \
+ck "T10j a permitted detached checkout reached by an equivalent path runs the intended worker (argument 2 names the physical target, detached)" \
    "$([ "$(jsonf outcome "$out")" = "launched" ] && [ -f "$L10D" ] \
+      && grep -qxF "ARG2_ROOT=$T10D_WT" "$L10D" \
+      && grep -qxF "ARG2_TOP=$T10D_WT" "$L10D" \
+      && grep -qE '^ARG2_GIT_DIR=.*/t10/seed/\.git/worktrees/wt-detached$' "$L10D" \
+      && grep -qxF "ARG2_BRANCH=" "$L10D" \
+      && grep -qxF "ARG2_ABBREV=HEAD" "$L10D" \
       && grep -qxF "PWD_REAL=$T10D_WT" "$L10D" \
       && grep -qxF "GIT_TOP=$T10D_WT" "$L10D" \
       && grep -qxF "BRANCH_CUR=" "$L10D" \
       && grep -qxF "BRANCH_ABBREV=HEAD" "$L10D" \
       && echo 0 || echo 1)"
+
+# ══ T10 replay — accepted identity survives stage -> launch -> detached _run (#4152) ═════════════
+# Preserve the original valid manifest; change ONLY the temporary checkout between invocations.
+# The unchanged case must launch; another branch at the same commit and an orphan branch whose HEAD
+# no longer resolves to a commit must each stop with a recorded checkout diagnosis before any worker.
+echo "== T10 replay: checkout identity recorded at launch is enforced in the detached step"
+git -C "$SEED10" worktree add -q -b fix/t10r "$T10/wt-replay" main
+T10R_WT="$(cd "$T10/wt-replay" && pwd -P)"
+new_o t10replay
+stage_brief t10replay "$T10/b.md" --worktree "$T10R_WT" --branch fix/t10r >/dev/null 2>&1
+_rep_stage="$("$REAL_GIT" -C "$SEED10" rev-parse refs/heads/fix/t10r 2>/dev/null || true)"
+stub_mode fast
+out="$(env -u REPO -u CLAIM_REPO -u WORKTREE ENV_FILE="$T10CUSTOM" CELL_HOME="$CELLH" HOME="$CELLH" \
+       RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10replay --worktree "$T10R_WT" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+MAN10R="$OBASE/state/remote-dispatch/$DID/manifest.json"
+_rep_manifest_ok=0
+if [ "$(jsonf outcome "$out")" = "launched" ] && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+raise SystemExit(0 if d.get("checkout_state")=="named:fix/t10r" and d.get("branch")=="fix/t10r" and d.get("checkout_root")==sys.argv[2] and d.get("checkout_head") else 1)' "$MAN10R" "$T10R_WT" 2>/dev/null; then _rep_manifest_ok=1; fi
+ck "T10k stage accepted the branch on an explicit worktree and launch (without --branch) recorded the same checkout identity" \
+   "$([ "$_rep_manifest_ok" = 1 ] && echo 0 || echo 1)"
+L10R="$OBASE/bg/t10replay.launcher"
+# 1. unchanged checkout -> launcher runs and records success
+: > "$T/t10r1.marker"; sleep 1
+env -u ENV_FILE CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" RECV_HARNESS_DIR="$FH" \
+    O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" bash "$RECV" _run --dispatch-id "$DID" --name t10replay \
+    --manifest "$MAN10R" >/dev/null 2>&1
+ck "T10l unchanged checkout on the original manifest still launches the worker in the target" \
+   "$([ -f "$L10R" ] && [ "$L10R" -nt "$T/t10r1.marker" ] \
+      && grep -qxF "ARG2_ROOT=$T10R_WT" "$L10R" \
+      && [ "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("nb_rc"))' "$OBASE/state/remote-dispatch/$DID/state.json" 2>/dev/null)" = 0 ] \
+      && echo 0 || echo 1)"
+# 2. another branch at the SAME commit -> stop with a recorded checkout diagnosis, no worker
+"$REAL_GIT" -C "$T10R_WT" checkout -q -b other-topic
+: > "$T/t10r2.marker"; sleep 1
+env -u ENV_FILE CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" RECV_HARNESS_DIR="$FH" \
+    O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" bash "$RECV" _run --dispatch-id "$DID" --name t10replay \
+    --manifest "$MAN10R" >/dev/null 2>&1
+ck "T10m a branch change at the same commit between launch and _run is refused with a terminal checkout diagnosis and no worker" \
+   "$( { [ ! -f "$L10R" ] || [ ! "$L10R" -nt "$T/t10r2.marker" ]; } \
+      && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+raise SystemExit(0 if d.get("error")=="worktree-checkout-refused" and d.get("nb_rc")==78 and "fix/t10r" in (d.get("detail") or "") and "other-topic" in (d.get("detail") or "") else 1)' \
+      "$OBASE/state/remote-dispatch/$DID/state.json" 2>/dev/null \
+      && echo 0 || echo 1)"
+vout="$(recv bash "$RECV" verify --dispatch-id "$DID" --name t10replay 2>/dev/null)"
+ck "T10n verify reports the changed-checkout refusal as run-terminal (never in-settle)" \
+   "$([ "$(jsonf outcome "$vout")" = "run-terminal" ] && [ "$(jsonf nb_rc "$vout")" = "78" ] && echo 0 || echo 1)"
+# 3. HEAD no longer resolves to a commit (orphan branch) -> stop with diagnosis, no worker
+"$REAL_GIT" -C "$T10R_WT" checkout -q fix/t10r
+"$REAL_GIT" -C "$T10R_WT" checkout -q --orphan orphan-topic
+: > "$T/t10r3.marker"; sleep 1
+env -u ENV_FILE CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" RECV_HARNESS_DIR="$FH" \
+    O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" bash "$RECV" _run --dispatch-id "$DID" --name t10replay \
+    --manifest "$MAN10R" >/dev/null 2>&1
+ck "T10o an unresolvable HEAD (orphan branch) between launch and _run is refused with a terminal checkout diagnosis and no worker" \
+   "$( { [ ! -f "$L10R" ] || [ ! "$L10R" -nt "$T/t10r3.marker" ]; } \
+      && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+raise SystemExit(0 if d.get("error")=="worktree-checkout-refused" and d.get("nb_rc")==78 and "unresolvable-head" in (d.get("detail") or "") else 1)' \
+      "$OBASE/state/remote-dispatch/$DID/state.json" 2>/dev/null \
+      && echo 0 || echo 1)"
+
+# Nested directory inside an enclosing repository and an orphan HEAD are NOT valid checkouts at
+# stage/launch either (same local-identity requirement as worker-supply).
+git -C "$SEED10" worktree add -q -b fix/t10n "$T10/wt-nested" main
+T10N_WT="$(cd "$T10/wt-nested" && pwd -P)"
+mkdir -p "$T10N_WT/nested"
+new_o t10nested
+out="$(stage_brief t10nested "$T10/b.md" --worktree "$T10N_WT/nested" 2>/dev/null)"
+ck "T10p stage refuses a nested directory that resolves its enclosing repository" \
+   "$([ "$(jsonf outcome "$out")" = "worktree-checkout-refused" ] && case "$(jsonf detail "$out")" in *nested-worktree-path*) true;; *) false;; esac && echo 0 || echo 1)"
+printf 'brief for nested launch\n' > "$T10/bn.md"
+stage_brief t10nested2 "$T10/bn.md" --worktree "$T10N_WT" >/dev/null 2>&1
+out="$(recv bash "$RECV" launch --dispatch-id "$DID" --name t10nested2 --worktree "$T10N_WT/nested" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+ck "T10q launch refuses a nested directory with no supervisor or worker" \
+   "$([ "$(jsonf outcome "$out")" = "worktree-checkout-refused" ] \
+      && [ ! -f "$OBASE/bg/t10nested2.launcher" ] && [ ! -d "$OBASE/state/remote-dispatch/lock-t10nested2" ] \
+      && echo 0 || echo 1)"
+git -C "$SEED10" worktree add -q -b fix/t10u "$T10/wt-orphan" main
+T10U_WT="$(cd "$T10/wt-orphan" && pwd -P)"
+"$REAL_GIT" -C "$T10U_WT" checkout -q --orphan unborn-topic
+new_o t10orphan
+out="$(stage_brief t10orphan "$T10/b.md" --worktree "$T10U_WT" 2>/dev/null)"
+ck "T10r stage refuses an unresolvable HEAD (orphan branch) with the local diagnosis" \
+   "$([ "$(jsonf outcome "$out")" = "worktree-checkout-refused" ] && case "$(jsonf detail "$out")" in *unresolvable-head*) true;; *) false;; esac && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

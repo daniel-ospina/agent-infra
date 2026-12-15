@@ -244,7 +244,7 @@ for _case in unset matching repo-peer claim-peer both-peer; do
     claim-peer) sel=(CLAIM_REPO="$PEER_WT") ;;
     both-peer)  sel=(REPO="$PEER_WT" CLAIM_REPO="$PEER_WT") ;;
   esac
-  WORKER_RUN "r1-$_case" "$TARGET_WT" "$R/brief.md" "$R/caller" "${sel[@]}"
+  WORKER_RUN "r1-$_case" "$TARGET_WT" "$R/brief.md" "$R/caller" ${sel[@]+"${sel[@]}"}
   logf="$R/o/bg/r1-$_case.log"
   if [ "$_RC" = 0 ] && grep -qF "WORKER_PWD=$TARGET_WT" "$logf" 2>/dev/null \
      && grep -qF "WORKER_TOP=$TARGET_WT" "$logf" 2>/dev/null \

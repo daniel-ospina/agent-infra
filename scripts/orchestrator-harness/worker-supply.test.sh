@@ -172,6 +172,11 @@ spawns_for() { # <name>
   [ -f "$SPAWNS" ] || { echo 0; return 0; }
   awk -F'\t' -v n="$1" '$1==n { c++ } END { printf "%d\n", c+0 }' "$SPAWNS"
 }
+spawn_worktree_for() { # <name> — field two of the matching spawn record
+  [ -f "$SPAWNS" ] || return 0
+  awk -F'\t' -v n="$1" '$1==n { print $2; exit }' "$SPAWNS"
+}
+phys_path() { ( cd "${1:-/nonexistent}" 2>/dev/null && pwd -P ) || true; }
 record_field() { awk -F= -v k="$1" '$1==k { print $2; exit }' "$ST/worker-supply.state" 2>/dev/null; }
 
 # the DOCTOR's own reader, imported from the shipped file (not re-implemented here)
@@ -1097,10 +1102,11 @@ for _peer_case in ordinary expired; do
   env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
     MAX_FIX=3 MAX_REVIEW=4 bash "$SUPPLY" refill >"$TMP/r3-$_peer_case.out" 2>&1; _r3rc=$?
   if [ "$(spawns_for "prd-4152-$_peer_case")" = 1 ] && [ "$_r3rc" = 0 ] \
+     && [ "$(phys_path "$(spawn_worktree_for "prd-4152-$_peer_case")")" = "$(phys_path "$TMP/wt/prd-4152-$_peer_case")" ] \
      && [ "$(awk -F'\t' '$2=="prd-4152-'$_peer_case'"' "$ST/worker-supply-retired.tsv" 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; then
-    ok "R3a/$_peer_case: peer-only saved ref is irrelevant; the target order is re-offered and not retired"
+    ok "R3a/$_peer_case: peer-only saved ref is irrelevant; the target order is re-offered to the TARGET worktree and not retired"
   else
-    bad "R3a/$_peer_case: peer data affected the target order (rc=$_r3rc spawns=$(spawns_for "prd-4152-$_peer_case") out=$(head -2 "$TMP/r3-$_peer_case.out" | tr '\n' ' '))"
+    bad "R3a/$_peer_case: peer data affected the target order (rc=$_r3rc spawns=$(spawns_for "prd-4152-$_peer_case") spawn_wt='$(spawn_worktree_for "prd-4152-$_peer_case")' out=$(head -2 "$TMP/r3-$_peer_case.out" | tr '\n' ' '))"
   fi
 done
 
@@ -1164,11 +1170,45 @@ mkorder prd-4152d "$TMP/wt/prd-4152d/" "" "$TMP/briefs/prd-4152d.txt" 2400 "2026
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
   MAX_FIX=3 MAX_REVIEW=4 bash "$SUPPLY" refill >"$TMP/r2d.out" 2>&1; _r2drc=$?
 if [ "$(spawns_for prd-4152d)" = 1 ] && [ "$_r2drc" = 0 ] \
+   && [ "$(phys_path "$(spawn_worktree_for prd-4152d)")" = "$(phys_path "$TMP/wt/prd-4152d")" ] \
    && grep -qF "prd-4152d" "$SPAWNS" 2>/dev/null; then
-  ok "R2b a valid recorded detached order on the correct checkout is re-offered (equivalent path preserved)"
+  ok "R2b a valid recorded detached order on the correct checkout is re-offered to the TARGET worktree (equivalent path resolved)"
 else
-  bad "R2b valid detached order was not re-offered (rc=$_r2drc spawns=$(spawns_for prd-4152d) out=$(head -3 "$TMP/r2d.out" | tr '\n' ' '))"
+  bad "R2b valid detached order was not re-offered (rc=$_r2drc spawns=$(spawns_for prd-4152d) spawn_wt='$(spawn_worktree_for prd-4152d)' out=$(head -3 "$TMP/r2d.out" | tr '\n' ' '))"
 fi
+
+# R2d/R2e: a NESTED directory inside an enclosing repo (even on the same branch), and a detached HEAD
+# whose commit object is unresolvable, are both MISSING local identity. Both must stop before grading
+# with no re-offer and no retirement, on ordinary and expired orders.
+for _idcase in nested unresolved; do
+  for _idage in ordinary expired; do
+    reset
+    wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+    _idwt="$TMP/wt/prd-4152id-$_idcase-$_idage"
+    mkwt_origin "$_idwt" fix/4152 "$WR_TARGET"
+    if [ "$_idcase" = nested ]; then
+      mkdir -p "$_idwt/nested"
+      _idpath="$_idwt/nested"
+    else
+      _idgd="$(git -C "$_idwt" rev-parse --absolute-git-dir 2>/dev/null)"
+      printf '%040d\n' 1 > "$_idgd/HEAD"
+      _idpath="$_idwt"
+    fi
+    printf '## ORDER - fossil with no research contract\n' > "$TMP/briefs/prd-4152id-$_idcase-$_idage.txt"
+    mkorder "prd-4152id-$_idcase-$_idage" "$_idpath" "" "$TMP/briefs/prd-4152id-$_idcase-$_idage.txt" 2400 "2026-10-27 01:00:00"
+    [ "$_idage" = expired ] && touch -t 202601010000 "$BG/prd-4152id-$_idcase-$_idage.started"
+    env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
+      MAX_FIX=3 MAX_REVIEW=4 bash "$SUPPLY" refill >"$TMP/id-$_idcase-$_idage.out" 2>&1; _idrc=$?
+    if [ "$(spawns_for "prd-4152id-$_idcase-$_idage")" = 0 ] && [ "$_idrc" = 6 ] \
+       && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+       && grep -q 'local Git identity or HEAD is unreadable' "$TMP/id-$_idcase-$_idage.out" 2>/dev/null \
+       && ! grep -q 'REGENERATION REQUIRED' "$TMP/id-$_idcase-$_idage.out" 2>/dev/null; then
+      ok "R2d/$_idcase/$_idage: missing local identity stops before grading: explicit diagnosis, no re-offer, no retirement, brief not blamed"
+    else
+      bad "R2d/$_idcase/$_idage: missing local identity mishandled (rc=$_idrc spawns=$(spawns_for "prd-4152id-$_idcase-$_idage") retired='$(record_field retired)' stale='$(record_field stale_briefs)' out=$(head -3 "$TMP/id-$_idcase-$_idage.out" | tr '\n' ' '))"
+    fi
+  done
+done
 
 # R2c: a recorded branch that disagrees with the local checkout refuses the re-offer.
 reset
@@ -1185,19 +1225,35 @@ else
   bad "R2c branch mismatch not refused (rc=$_r2mrc spawns=$(spawns_for prd-4152m) out=$(head -3 "$TMP/r2m.out" | tr '\n' ' '))"
 fi
 
-# R3e: an unreachable remote on the correct checkout keeps its UNVERIFIED warning and admits (the
-# remote-outage policy is unchanged).
+# R3e: an unreachable remote on the correct checkout keeps its UNVERIFIED warning and admits, while
+# a REACHABLE peer carrying a contradictory saved ref must neither be measured nor receive the
+# re-offer (the remote-outage policy is unchanged).
 reset
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+wr_add_ref "$WR_PEER" issue-4152-peer
+mkwt_origin "$WR_PEER_WT" fix/4152 "$WR_PEER"
 mkwt_origin "$TMP/wt/prd-4152o" fix/4152 "$WR_ROOT/does-not-exist.git"
 mkbrief_keyed "$TMP/briefs/prd-4152o.txt"
 mkorder prd-4152o "$TMP/wt/prd-4152o" fix/4152 "$TMP/briefs/prd-4152o.txt" 2400 "2026-10-27 01:00:00"
+REAL_GIT="$(command -v git)"
+R3GITBIN="$TMP/r3gitbin"; mkdir -p "$R3GITBIN"; R3GITLOG="$TMP/r3git.log"; : > "$R3GITLOG"
+cat > "$R3GITBIN/git" <<EOS
+#!/usr/bin/env bash
+{ printf 'GIT_CALL'; for a in "\$@"; do printf '\t%s' "\$a"; done; printf '\n'; } >> "$R3GITLOG"
+exec "$REAL_GIT" "\$@"
+EOS
+chmod 755 "$R3GITBIN/git"
 env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" MAX_FIX=3 MAX_REVIEW=4 \
+  PATH="$R3GITBIN:$PATH" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
   bash "$SUPPLY" refill >"$TMP/r3o.out" 2>&1; _r3orc=$?
-if [ "$(spawns_for prd-4152o)" = 1 ] && [ "$_r3orc" = 0 ]; then
-  ok "R3e an unreadable remote on the intended checkout still admits with the existing warning path"
+_r3_ls_targets="$(awk -F'\t' '$1=="GIT_CALL" && $4=="ls-remote" { for (i=1;i<=NF;i++) if ($i=="-C") { print $(i+1); break } }' "$R3GITLOG" 2>/dev/null | sort -u)"
+if [ "$(spawns_for prd-4152o)" = 1 ] && [ "$_r3orc" = 0 ] \
+   && [ "$(phys_path "$(spawn_worktree_for prd-4152o)")" = "$(phys_path "$TMP/wt/prd-4152o")" ] \
+   && [ "$_r3_ls_targets" = "$TMP/wt/prd-4152o" ] \
+   && grep -q 'UNVERIFIED' "$TMP/r3o.out" 2>/dev/null; then
+  ok "R3e an unreadable remote on the intended checkout admits with the existing UNVERIFIED warning; the reachable peer is never measured and the re-offer goes to the target"
 else
-  bad "R3e remote-outage policy changed (rc=$_r3orc spawns=$(spawns_for prd-4152o) out=$(head -3 "$TMP/r3o.out" | tr '\n' ' '))"
+  bad "R3e remote-outage policy or target selection changed (rc=$_r3orc spawns=$(spawns_for prd-4152o) spawn_wt='$(spawn_worktree_for prd-4152o)' ls_targets='$_r3_ls_targets' out=$(head -4 "$TMP/r3o.out" | tr '\n' ' '))"
 fi
 
 # ── (m) THE HEARTBEAT: A STOPPED SUPERVISOR IS STALE, NOT QUIET (agent-infra#4007) ──────────────
