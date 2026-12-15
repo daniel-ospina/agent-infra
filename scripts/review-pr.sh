@@ -3389,9 +3389,11 @@ BEGIN {
   # a line the reviewer tagged NON-blocking). A P3 note explains the CONSEQUENCE of the nit, so its
   # prose is the natural register for count-shaped words; reading it as a count of blocking findings
   # is exactly the over-block the contract in this file says a P3 never is. The gate near `print frag`
-  # below therefore narrows the count reader on a [P3]-LEADING line to a fragment that SMEARS a
-  # BLOCKING signal (a P0-P2 token, or the word blocking/blocker) — the one case where a P3 tag is a
-  # smuggling attempt rather than a note. It is confined to [P3]-leading lines, so every non-P3 line
+  # below therefore narrows the count reader on a [P3]-LEADING line to a LINE that SMEARS a
+  # BLOCKING signal — a P0-P2 severity token, or the word blocking/blocker, ANYWHERE on the line — the
+  # one case where a P3 tag is a smuggling attempt rather than a note. A negated form (`non-blocking`,
+  # `nonblocking`, `non blocking`) is stripped before the smear test, so a note that SAYS it is
+  # non-blocking is not read as a blocker. It is confined to [P3]-leading lines, so every non-P3 line
   # is read exactly as before, and the severity scanner is untouched either way.
   p3note = (line ~ /^[[:space:]]*\[p3\]([^[:alnum:]]|$)/)
   # ⛔ ONE BLANKING RULE FOR EVERY LINE (P1, fresh review at `f3875382b204`): the gate lives INSIDE
@@ -3400,6 +3402,16 @@ BEGIN {
   # verdict-shaped: every VD_* pattern is anchored at `^[[:space:]]*` on a CLEAN/ISSUES/`Verdict:`
   # token, and the first non-space character of a table row is `|`.
   line = unquote(line)
+  p3_smear = 0
+  if (p3note) {
+    # ⛔ STRIP THE NEGATION BEFORE THE SMEAR TEST (issue #4233): `non-blocking`/`nonblocking`/`non
+    # blocking` says the finding is NOT blocking, so its `blocking` must not smear the line. The
+    # strip is narrow on purpose — `non[[:space:]-]*block(ing|er)` — so `not blocking` (a free-standing
+    # negation, the fail-closed direction) is left intact and still smears.
+    _p3l = line
+    gsub(/non[[:space:]-]*block(ing|er)/, "", _p3l)
+    p3_smear = (_p3l ~ /(^|[^[:alnum:]])(p[0-2]|blocking|blocker)([^[:alnum:]]|$)/)
+  }
   for (arm = 1; arm <= 3; arm++) {
     re = (arm == 1) ? fwd : (arm == 2 ? mir : mul)
     off = 0; rest = line
@@ -3461,14 +3473,16 @@ BEGIN {
       # defect remains and needs a fix`, `a blocking defect that round 1 fixed still remains` all recorded a
       # signed clean record, while their numeral twins refused.)
       if (frag ~ /^([^[:alnum:]]*)(a|an)([[:space:]-]|$)/ && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/ && (cl " " _aftcl) ~ ("(^|[^[:alnum:]])(" repair ")([^[:alnum:]]|$)")) continue
-      # ⛔ THE [P3] NOTE GATE (issue #4233, fourth shape — see `p3note` above): on a line the reviewer
-      # tagged non-blocking, an ordinary prose count is the NOTE speaking (a consequence explanation,
-      # a dated filename, a hypothetical article), not a reported blocker — so it is not emitted. Only
-      # a fragment that SMEARS a BLOCKING signal — a P0-P2 severity token, or the word blocking/blocker
-      # (in the fragment, or immediately before the count for the mirror-arm spelling `blocking defects
-      # remaining: two`) — still refuses, so a [P3] tag cannot smuggle a blocking count past
-      # the reader. Confined to [P3]-leading lines: every non-P3 line is read exactly as before.
-      if (p3note && frag !~ /p[0-2]/ && frag !~ /(blocking|blocker)/ && pre !~ /(blocking|blocker)[[:space:]]*$/) continue
+      # ⛔ THE [P3] NOTE GATE (issue #4233, fourth shape — see `p3note`/`p3_smear` above): on a line
+      # the reviewer tagged non-blocking, an ordinary prose count is the NOTE speaking (a consequence
+      # explanation, a dated filename, a hypothetical article), not a reported blocker — so it is not
+      # emitted. Only a line that SMEARS a blocking signal (a P0-P2 token, or blocking/blocker, after
+      # the negation strip) still refuses, so a [P3] tag cannot smuggle a blocking count past the
+      # reader. The smear test reads the WHOLE line, not just the fragment — `[P3] P1 defects remaining:
+      # 2` smears via its pre-count `P1`, and `[P3] 2 defects remain (P1)` smears via its post-count
+      # `(P1)`, neither of which the fragment-only gate saw. Confined to [P3]-leading lines: every
+      # non-P3 line is read exactly as before.
+      if (p3note && !p3_smear) continue
       print frag
     }
   }
