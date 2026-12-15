@@ -1110,6 +1110,7 @@ mkwt_origin "$WR_PEER_WT" fix/4152 "$WR_PEER"
 # `-C` (invocation cwd), sequential/relative `-C`, options before the subcommand and equivalent path
 # aliases; an unresolvable lookup is logged as UNRESOLVED so it can never match a target.
 WR_REAL_GIT="$(command -v git)"
+WR_REAL_PY="$(command -v python3)"
 WR_GITBIN="$TMP/wrgitbin"; WR_GITLOG="$TMP/wrgit.log"
 mkdir -p "$WR_GITBIN"; : > "$WR_GITLOG"
 cat > "$WR_GITBIN/trace_dest.py" <<'PYTRACE'
@@ -1166,6 +1167,19 @@ for _a in "\$@"; do
   esac
   _opts+=("\$_a")
 done
+_fail_origin_read=0; _prev_arg=""; _sel="\$(pwd -P)"
+for _a in "\$@"; do
+  if [ "\$_prev_arg" = "-C" ]; then
+    case "\$_a" in /*) _p="\$_a" ;; *) _p="\$_sel/\$_a" ;; esac
+    if [ -d "\$_p" ]; then _sel="\$(cd -P -- "\$_p" 2>/dev/null && pwd -P)"; else _sel="UNRESOLVED"; fi
+  fi
+  [ "\$_prev_arg" = "remote" ] && [ "\$_a" = "get-url" ] && _fail_origin_read=1
+  _prev_arg="\$_a"
+done
+if [ "\$_fail_origin_read" = 1 ] && [ -n "\${WR_FAIL_ORIGIN_READ_WT:-}" ] \
+   && [ "\$_sel" = "\$(cd -P -- "\$WR_FAIL_ORIGIN_READ_WT" 2>/dev/null && pwd -P)" ]; then
+  exit 128
+fi
 for _a in "\$@"; do
   case "\$_a" in
     --get-url|--help) _resolution_only=1 ;;
@@ -1199,6 +1213,21 @@ fi
 exec "\$real_git" "\$@"
 EOS
 chmod 755 "$WR_GITBIN/git"
+cat > "$WR_GITBIN/python3" <<EOS
+#!/usr/bin/env bash
+if [ -n "\${WR_ORIGIN_MARKER:-}" ]; then
+  for _a in "\$@"; do
+    case "\$_a" in *"\$WR_ORIGIN_MARKER"*) printf '%s\n' "\$_a" >> "\${WR_ORIGIN_LEAK:?}"; exit 97 ;; esac
+  done
+fi
+if [ "\${WR_ORIGIN_HASH_FAIL:-}" = 1 ]; then
+  for _a in "\$@"; do
+    case "\$_a" in *hashlib*) exit 1 ;; esac
+  done
+fi
+exec '$WR_REAL_PY' "\$@"
+EOS
+chmod 755 "$WR_GITBIN/python3"
 wr_ls_remote_phys() { awk -F'\t' '$1=="GIT_LS_READ" { print $2 }' "$1" 2>/dev/null; }
 wr_ls_remote_dest() { awk -F'\t' '$1=="GIT_LS_READ" { print $3 }' "$1" 2>/dev/null; }
 # Exact observation: every saved-ref read resolved to the expected physical checkout, with the exact
@@ -1545,24 +1574,29 @@ for _symcase in tagprefix literalheads; do
   fi
 done
 
-# R5: worktree_holder compares equivalent physical directories, not only the legacy spelling.
+# R5: worktree_holder compares equivalent physical directories, not only the legacy spelling. The
+# live holder is one worker, so a second order on its worktree must not consume the other slot: at
+# capacity two an unrelated eligible job still starts and no duplicate worker is launched.
 reset
 mkwt "$TMP/wt/prd-4152h" fix/4152
-mkbrief "$TMP/briefs/prd-4152h-old.txt"; mkbrief "$TMP/briefs/prd-4152h-new.txt"
+mkwt "$TMP/wt/prd-4152h-zz" fix/4152
+mkbrief "$TMP/briefs/prd-4152h-old.txt"; mkbrief "$TMP/briefs/prd-4152h-new.txt"; mkbrief "$TMP/briefs/prd-4152h-zz.txt"
 rm -f "$TMP/link-4152h"; ln -s "$TMP/wt" "$TMP/link-4152h"
 mkorder prd-4152h-old "$TMP/link-4152h/prd-4152h" fix/4152 "$TMP/briefs/prd-4152h-old.txt" 2400 "2026-10-27 01:00:00"
 live_worker prd-4152h-old
 mkorder prd-4152h-new "$TMP/wt/prd-4152h" fix/4152 "$TMP/briefs/prd-4152h-new.txt" 2400 "2026-10-27 01:00:00"
-O="$O" SPAWNS="$SPAWNS" MAX_FIX=3 MAX_REVIEW=4 sup refill >"$TMP/r5.out" 2>&1; _r5rc=$?
+mkorder prd-4152h-zz "$TMP/wt/prd-4152h-zz" fix/4152 "$TMP/briefs/prd-4152h-zz.txt" 2400 "2026-10-27 01:00:00"
+O="$O" SPAWNS="$SPAWNS" MAX_FIX=1 MAX_REVIEW=1 sup refill >"$TMP/r5.out" 2>&1; _r5rc=$?
 _r5_old_pid="$(cat "$BG/prd-4152h-old.pid" 2>/dev/null || true)"
-if [ "$(spawns_for prd-4152h-new)" = 0 ] && [ "$_r5rc" = 0 ] \
+if [ "$(spawns_for prd-4152h-new)" = 0 ] && [ "$(spawns_for prd-4152h-zz)" = 1 ] && [ "$_r5rc" = 0 ] \
    && [ -n "$_r5_old_pid" ] && kill -0 "$_r5_old_pid" 2>/dev/null \
    && [ "$(record_field live)" = "2" ] \
+   && [ "$(phys_path "$(spawn_worktree_for prd-4152h-zz)")" = "$(phys_path "$TMP/wt/prd-4152h-zz")" ] \
    && grep -qF 'prd-4152h-old' "$TMP/r5.out" 2>/dev/null \
    && [ ! -f "$BG/prd-4152h-new.pid" ]; then
-  ok "R5 equivalent physical spellings identify the same worktree: the live holder stays alive, the order is held under that owner, and no duplicate worker is launched"
+  ok "R5 one live holder across equivalent spellings counts once: the held duplicate is not spawned, an unrelated job still fills the second slot, and no duplicate worker is launched"
 else
-  bad "R5 physical holder identity missed (rc=$_r5rc live='$(record_field live)' old_alive=$([ -n "$_r5_old_pid" ] && kill -0 "$_r5_old_pid" 2>/dev/null && echo yes || echo no) spawns=$(spawns_for prd-4152h-new) out=$(head -3 "$TMP/r5.out" | tr '\n' ' '))"
+  bad "R5 physical holder identity or capacity count missed (rc=$_r5rc live='$(record_field live)' old_alive=$([ -n "$_r5_old_pid" ] && kill -0 "$_r5_old_pid" 2>/dev/null && echo yes || echo no) spawns_new=$(spawns_for prd-4152h-new) spawns_zz=$(spawns_for prd-4152h-zz) out=$(head -3 "$TMP/r5.out" | tr '\n' ' '))"
 fi
 
 # R6: an inherited GIT_DIR from the controller must not change either saved-ref read or the offer.
@@ -2039,6 +2073,100 @@ for _gmode in admissible contradictory; do
     fi
   done
 done
+
+# R5h: an order recorded with no configured origin (origin_hash=none) keeps that stable local
+# state: adding an origin is refused before grading, removing it restores the offer. A local read or
+# hash failure is an explicit refusal, never absence.
+for _hcase in noorigin readfail hashfail; do
+  reset
+  wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+  wr_add_ref "$WR_PEER" issue-4152-peer
+  _hwt="$TMP/wt/prd-4152h-$_hcase"; mkwt "$_hwt" fix/4152
+  if [ "$_hcase" != noorigin ]; then git -C "$_hwt" remote add origin "$WR_TARGET"; fi
+  mkbrief_keyed "$TMP/briefs/prd-4152h-$_hcase.txt"
+  _ho="$(mk_real_order "prd-4152h-$_hcase" "$_hwt" "$TMP/briefs/prd-4152h-$_hcase.txt")"
+  cp "$_ho" "$BG/prd-4152h-$_hcase.started"
+  if [ "$_hcase" = noorigin ]; then
+    git -C "$_hwt" remote add origin "$WR_TARGET"
+    : > "$WR_GITLOG"
+    env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+      REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+      bash "$SUPPLY" refill >"$TMP/r5h-add.out" 2>&1; _hadd_rc=$?
+    if [ "$(spawns_for "prd-4152h-$_hcase")" = 0 ] && [ "$_hadd_rc" = 6 ] \
+       && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+       && [ "$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$WR_GITLOG")" = 0 ] \
+       && grep -qiE 'different repository destination' "$TMP/r5h-add.out" 2>/dev/null; then
+      ok "R5h/noorigin adding an origin to a no-origin order is refused before grading, with no offer, stale classification or retirement"
+    else
+      bad "R5h/noorigin added origin mishandled (rc=$_hadd_rc spawns=$(spawns_for "prd-4152h-$_hcase") retired=$(record_field retired) stale=$(record_field stale_briefs) ls=[$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')] out=$(head -3 "$TMP/r5h-add.out" | tr '\n' ' '))"
+    fi
+    git -C "$_hwt" remote remove origin
+    : > "$WR_GITLOG"
+    env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+      REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+      bash "$SUPPLY" refill >"$TMP/r5h-restored.out" 2>&1; _hres_rc=$?
+    if [ "$(spawns_for "prd-4152h-$_hcase")" = 1 ] && [ "$_hres_rc" = 0 ] \
+       && [ "$(phys_path "$(spawn_worktree_for "prd-4152h-$_hcase")")" = "$(phys_path "$_hwt")" ] \
+       && [ "$(record_field retired)" = 0 ] \
+       && [ "$(awk -F'\t' -v t="$WR_TARGET" -v p="$WR_PEER" '$1=="GIT_LS_READ" && ($3==t || $3==p) {n++} END{print n+0}' "$WR_GITLOG")" = 0 ]; then
+      ok "R5h/noorigin removing the added origin restores the legitimate no-origin offer"
+    else
+      bad "R5h/noorigin restored offer mishandled (rc=$_hres_rc spawns=$(spawns_for "prd-4152h-$_hcase") spawn_wt='$(spawn_worktree_for "prd-4152h-$_hcase")' retired=$(record_field retired) ls=[$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')] out=$(head -3 "$TMP/r5h-restored.out" | tr '\n' ' '))"
+    fi
+  elif [ "$_hcase" = readfail ]; then
+    : > "$WR_GITLOG"
+    env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+      WR_FAIL_ORIGIN_READ_WT="$_hwt" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+      bash "$SUPPLY" refill >"$TMP/r5h-readfail.out" 2>&1; _hrf_rc=$?
+    if [ "$(spawns_for "prd-4152h-$_hcase")" = 0 ] && [ "$_hrf_rc" = 6 ] \
+       && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+       && [ "$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$WR_GITLOG")" = 0 ] \
+       && grep -qiE 'repository destination.*unreadable' "$TMP/r5h-readfail.out" 2>/dev/null; then
+      ok "R5h/readfail a local origin read failure stops retry before grading with an unreadable-destination diagnosis and no offer or retirement"
+    else
+      bad "R5h/readfail origin read failure mishandled (rc=$_hrf_rc spawns=$(spawns_for "prd-4152h-$_hcase") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5h-readfail.out" | tr '\n' ' '))"
+    fi
+  else
+    : > "$WR_GITLOG"
+    env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+      WR_ORIGIN_HASH_FAIL=1 REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+      bash "$SUPPLY" refill >"$TMP/r5h-hashfail.out" 2>&1; _hhf_rc=$?
+    if [ "$(spawns_for "prd-4152h-$_hcase")" = 0 ] && [ "$_hhf_rc" = 6 ] \
+       && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+       && [ "$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$WR_GITLOG")" = 0 ] \
+       && grep -qiE 'repository destination.*unreadable' "$TMP/r5h-hashfail.out" 2>/dev/null; then
+      ok "R5h/hashfail a local origin hash failure stops retry before grading with an unreadable-destination diagnosis and no offer or retirement"
+    else
+      bad "R5h/hashfail origin hash failure mishandled (rc=$_hhf_rc spawns=$(spawns_for "prd-4152h-$_hcase") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5h-hashfail.out" | tr '\n' ' '))"
+    fi
+  fi
+done
+
+# R5i: the retry's own origin hash is exact for an address with spaces and non-ASCII characters and
+# never passes that address as an argv value to the hash helper.
+reset
+wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+wr_add_ref "$WR_PEER" issue-4152-peer
+ODD_WR_ORIGIN="$WR_ROOT/target with space-ñ.git"; ln -sfn "$WR_TARGET" "$ODD_WR_ORIGIN"
+_owe="$TMP/wt/prd-4152odd"
+mkwt_origin "$_owe" fix/4152 "$ODD_WR_ORIGIN"
+mkbrief_keyed "$TMP/briefs/prd-4152odd.txt"
+mkorder prd-4152odd "$_owe" fix/4152 "$TMP/briefs/prd-4152odd.txt" 2400 "2026-10-27 01:00:00"
+_odd_digest="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())' "$ODD_WR_ORIGIN")"
+printf 'origin_hash=%s\n' "$_odd_digest" >> "$BG/prd-4152odd.started"
+: > "$WR_GITLOG"; : > "$TMP/wr-py-args.log"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  WR_ORIGIN_MARKER="$ODD_WR_ORIGIN" WR_ORIGIN_LEAK="$TMP/wr-py-args.log" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r5i.out" 2>&1; _r5i_rc=$?
+if [ "$(spawns_for prd-4152odd)" = 1 ] && [ "$_r5i_rc" = 0 ] \
+   && [ "$(phys_path "$(spawn_worktree_for prd-4152odd)")" = "$(phys_path "$_owe")" ] \
+   && [ "$(record_field retired)" = 0 ] && [ ! -s "$TMP/wr-py-args.log" ] \
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$_owe" "$ODD_WR_ORIGIN"; then
+  ok "R5i an origin with spaces and non-ASCII characters hashes its exact address on stdin for retry and passes no raw address as an argument"
+else
+  bad "R5i exact retry origin hash mishandled (rc=$_r5i_rc spawns=$(spawns_for prd-4152odd) spawn_wt='$(spawn_worktree_for prd-4152odd)' retired=$(record_field retired) args=$([ -s "$TMP/wr-py-args.log" ] && echo leaked || echo none) dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')] out=$(head -3 "$TMP/r5i.out" | tr '\n' ' '))"
+fi
 
 # ── (m) THE HEARTBEAT: A STOPPED SUPERVISOR IS STALE, NOT QUIET (agent-infra#4007) ──────────────
 # ⛔ THE MEASURED SHAPE: a supervisor alive 16 days whose log had stopped two days earlier. Every

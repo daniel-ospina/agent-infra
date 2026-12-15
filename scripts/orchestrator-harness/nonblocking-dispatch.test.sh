@@ -230,13 +230,23 @@ for a in "\$@"; do
   esac
   prev="\$a"
 done
+_fail_origin_read=0; _prev_arg=""
+for _a in "\$@"; do
+  [ "\$_prev_arg" = "remote" ] && [ "\$_a" = "get-url" ] && _fail_origin_read=1
+  _prev_arg="\$_a"
+done
+if [ "\$_fail_origin_read" = 1 ] && [ -n "\${FAIL_ORIGIN_READ_WT:-}" ] \
+   && [ "\$selected" = "\$(cd -P -- "\$FAIL_ORIGIN_READ_WT" 2>/dev/null && pwd -P)" ]; then
+  exit 128
+fi
 # Transition after the dispatcher has durably recorded its foreground admission (the .started stamp)
 # and before the worker grades: anchor on the observed stamp, not on a particular git command spelling.
 if [ -n "\${AFTER_ADMIT_ORIGIN_TO:-}" ] && [ -n "\${AFTER_ADMIT_STAMP:-}" ] \
    && [ -n "\${AFTER_ADMIT_WT:-}" ] && [ -n "\${AFTER_ADMIT_MARKER:-}" ] \
    && [ -f "\$AFTER_ADMIT_STAMP" ] && [ ! -f "\$AFTER_ADMIT_MARKER" ] \
    && [ "\$selected" = "\$(cd -P -- "\$AFTER_ADMIT_WT" 2>/dev/null && pwd -P)" ]; then
-  "\$real_git" -C "\$selected" remote set-url origin "\$AFTER_ADMIT_ORIGIN_TO"
+  "\$real_git" -C "\$selected" remote set-url origin "\$AFTER_ADMIT_ORIGIN_TO" \
+    || "\$real_git" -C "\$selected" remote add origin "\$AFTER_ADMIT_ORIGIN_TO"
   : > "\$AFTER_ADMIT_MARKER"
 fi
 if [ "\$is_ls" = 1 ] && [ "\$resolution_only" = 0 ]; then
@@ -251,9 +261,10 @@ if [ "\$is_ls" = 1 ] && [ "\$resolution_only" = 0 ]; then
     "\$real_git" -C "\$LATE_REF_ORIGIN" update-ref "\${LATE_REF_NAME:-refs/wip/issue-4152-late}" "\$sha"
     : > "\$LATE_REF_MARKER"
   fi
-  if [ "\$rc" -eq 0 ] && [ -n "\${LATE_ORIGIN_TO:-}" ] && [ ! -f "\${LATE_ORIGIN_MARKER:?}" ] \
+  if [ -n "\${LATE_ORIGIN_TO:-}" ] && [ ! -f "\${LATE_ORIGIN_MARKER:?}" ] \
      && [ "\$selected" = "\$(cd -P -- "\${LATE_ORIGIN_WT:?}" 2>/dev/null && pwd -P)" ]; then
-    "\$real_git" -C "\$LATE_ORIGIN_WT" remote set-url origin "\$LATE_ORIGIN_TO"
+    "\$real_git" -C "\$LATE_ORIGIN_WT" remote set-url origin "\$LATE_ORIGIN_TO" \
+      || "\$real_git" -C "\$LATE_ORIGIN_WT" remote add origin "\$LATE_ORIGIN_TO"
     : > "\$LATE_ORIGIN_MARKER"
   fi
   exit "\$rc"
@@ -261,6 +272,19 @@ fi
 exec "\$real_git" "\$@"
 EOS
 chmod 755 "$R/bin/git"
+mkdir -p "$R/pyguard"
+cat > "$R/pyguard/sitecustomize.py" <<'EOS'
+import os, sys
+marker = os.environ.get("PY_ORIGIN_MARKER", "")
+if marker:
+    for arg in sys.argv:
+        if marker in str(arg):
+            with open(os.environ["PY_ORIGIN_LEAK"], "a", encoding="utf-8") as fh:
+                fh.write(str(arg) + "\n")
+            raise SystemExit(97)
+if os.environ.get("FAIL_ORIGIN_HASH") == "1":
+    raise SystemExit(1)
+EOS
 # Fixture $O: real brief-gate.sh + the real spawn-gate.sh functions (brief_gate_run is the shipped
 # second check); run_agent is replaced by a harmless stand-in that invokes the real second check and
 # only signals a model turn after it admits the brief.
@@ -629,6 +653,100 @@ if [ "$_RC" = 0 ] && saved_ref_reads_ok 2 "$LAWH_PHYS" "$TARGET_ORIGIN" \
   ok "R3d restoring the destination after the post-admission change permits both checks and a successful inert worker on the target"
 else
   bad "R3d restored destination mishandled (rc=$_RC ls=[$(ls_reads_summary)] dest=[$(ls_reads_dest)] log=$(tr '\n' ' ' < "$R/o/bg/r3d-restored.log" 2>/dev/null | cut -c1-240))"
+fi
+
+# No configured origin is a stable local state, recorded as none; adding or removing one across either
+# grading boundary is refused, and a local read or hash failure is not mistaken for absence.
+del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$PEER_ORIGIN" issue-4152-peer
+add_wip "$PEER_ORIGIN" issue-4152-peer
+NWH="$R/r3noorigin-wt"; mk_r3_seed noorigin fix/r3noorigin "$NWH"
+NWH_PHYS="$(cd -P -- "$NWH" 2>/dev/null && pwd -P)"
+"$REAL_GIT" -C "$NWH" remote remove origin
+mk_keyed_brief "$R/brief.md"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3-none "$NWH" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 0 ] && grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-none.log" 2>/dev/null \
+   && [ "$(stamp_origin_hash_of r3-none)" = "none" ]; then
+  ok "R3e a worktree with no configured origin launches normally and records origin_hash=none"
+else
+  bad "R3e no-origin launch mishandled (rc=$_RC stamp=$(stamp_origin_hash_of r3-none) ls=[$(ls_reads_summary)] log=$(tr '\n' ' ' < "$R/o/bg/r3-none.log" 2>/dev/null | cut -c1-220) out=$(head -c 200 "$R/r3-none.out"))"
+fi
+: > "$R/git.log"; rm -f "$R/pi.log" "$R/none-late.marker"
+WORKER_RUN r3-none-late "$NWH" "$R/brief.md" "$R/caller" \
+  LATE_ORIGIN_TO="$TARGET_ORIGIN" LATE_ORIGIN_WT="$NWH_PHYS" LATE_ORIGIN_MARKER="$R/none-late.marker"
+if [ "$_RC" = 72 ] && [ -f "$R/none-late.marker" ] && [ ! -f "$R/o/bg/r3-none-late.started" ] \
+   && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-none-late.log" 2>/dev/null \
+   && [ ! -s "$R/pi.log" ] \
+   && grep -qiE 'destination|repository' "$R/r3-none-late.out" 2>/dev/null; then
+  ok "R3e adding an origin during the foreground check is refused before the worker (none recorded before, digest after)"
+else
+  bad "R3e added origin during foreground check mishandled (rc=$_RC marker=$([ -f "$R/none-late.marker" ] && echo yes || echo no) ls=[$(ls_reads_summary)] out=$(head -c 220 "$R/r3-none-late.out"))"
+fi
+"$REAL_GIT" -C "$NWH" remote remove origin
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3-none-restored "$NWH" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 0 ] && grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-none-restored.log" 2>/dev/null \
+   && [ "$(stamp_origin_hash_of r3-none-restored)" = "none" ]; then
+  ok "R3e removing the added origin restores the original no-origin launch"
+else
+  bad "R3e restored no-origin launch mishandled (rc=$_RC stamp=$(stamp_origin_hash_of r3-none-restored) out=$(head -c 200 "$R/r3-none-restored.out"))"
+fi
+: > "$R/git.log"; rm -f "$R/pi.log" "$R/none-after.marker"
+WORKER_RUN r3-none-after "$NWH" "$R/brief.md" "$R/caller" \
+  AFTER_ADMIT_ORIGIN_TO="$TARGET_ORIGIN" AFTER_ADMIT_WT="$NWH_PHYS" \
+  AFTER_ADMIT_STAMP="$R/o/bg/r3-none-after.started" AFTER_ADMIT_MARKER="$R/none-after.marker"
+_r3na_rc="$(cat "$R/o/bg/r3-none-after.rc" 2>/dev/null || true)"
+if [ "$_RC" = 75 ] && [ "$_r3na_rc" = 72 ] && [ -f "$R/none-after.marker" ] \
+   && [ "$(stamp_origin_hash_of r3-none-after)" = "none" ] \
+   && grep -qF 'REFUSED' "$R/o/bg/r3-none-after.log" 2>/dev/null \
+   && ! grep -qF 'WORKER_REJECTED' "$R/o/bg/r3-none-after.log" 2>/dev/null \
+   && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-none-after.log" 2>/dev/null \
+   && [ ! -s "$R/pi.log" ]; then
+  ok "R3e adding an origin after foreground admission before worker grading gives a durable refusal 72 and no model turn"
+else
+  bad "R3e post-admission added origin mishandled (launcher=$_RC worker_rc=$_r3na_rc marker=$([ -f "$R/none-after.marker" ] && echo yes || echo no) log=$(tr '\n' ' ' < "$R/o/bg/r3-none-after.log" 2>/dev/null | cut -c1-240))"
+fi
+"$REAL_GIT" -C "$NWH" remote set-url origin "$TARGET_ORIGIN" 2>/dev/null \
+  || "$REAL_GIT" -C "$NWH" remote add origin "$TARGET_ORIGIN"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3-none-readfail "$NWH" "$R/brief.md" "$R/caller" FAIL_ORIGIN_READ_WT="$NWH_PHYS"
+if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3-none-readfail.started" ] \
+   && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-none-readfail.log" 2>/dev/null \
+   && saved_ref_reads_ok 0 "$NWH_PHYS" \
+   && grep -qiE 'unreadable.*destination|destination.*unreadable' "$R/r3-none-readfail.out" 2>/dev/null; then
+  ok "R3e a local origin read failure is refused before grading with an unreadable-destination diagnosis"
+else
+  bad "R3e local origin read failure mishandled (rc=$_RC ls=[$(ls_reads_summary)] out=$(head -c 220 "$R/r3-none-readfail.out"))"
+fi
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3-none-hashfail "$NWH" "$R/brief.md" "$R/caller" \
+  PYTHONPATH="$R/pyguard" FAIL_ORIGIN_HASH=1
+if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3-none-hashfail.started" ] \
+   && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-none-hashfail.log" 2>/dev/null \
+   && saved_ref_reads_ok 0 "$NWH_PHYS" \
+   && grep -qiE 'unreadable.*destination|destination.*unreadable' "$R/r3-none-hashfail.out" 2>/dev/null; then
+  ok "R3e a local origin hash failure is refused before grading with an unreadable-destination diagnosis"
+else
+  bad "R3e local origin hash failure mishandled (rc=$_RC ls=[$(ls_reads_summary)] out=$(head -c 220 "$R/r3-none-hashfail.out"))"
+fi
+
+# Exact address hashing: the effective origin with spaces and non-ASCII characters is hashed on stdin
+# without a trailing newline and is never passed as an argv value to the hash helper.
+ODD_ORIGIN="$R/target origin-ñ.git"; ln -sfn "$TARGET_ORIGIN" "$ODD_ORIGIN"
+OWH="$R/r3odd-wt"; mk_r3_seed odd fix/r3odd "$OWH"
+OWH_PHYS="$(cd -P -- "$OWH" 2>/dev/null && pwd -P)"
+"$REAL_GIT" -C "$OWH" remote set-url origin "$ODD_ORIGIN"
+: > "$R/py-args.log"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3-odd "$OWH" "$R/brief.md" "$R/caller" \
+  PYTHONPATH="$R/pyguard" PY_ORIGIN_MARKER="$ODD_ORIGIN" PY_ORIGIN_LEAK="$R/py-args.log"
+if [ "$_RC" = 0 ] && grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-odd.log" 2>/dev/null \
+   && [ "$(stamp_origin_hash_of r3-odd)" = "$(sha_of_text "$ODD_ORIGIN")" ] \
+   && [ ! -s "$R/py-args.log" ] \
+   && saved_ref_reads_ok 2 "$OWH_PHYS" "$ODD_ORIGIN"; then
+  ok "R3f an origin with spaces and non-ASCII characters hashes its exact address on stdin, matches both reads and passes no raw address as an argument"
+else
+  bad "R3f exact origin hashing mishandled (rc=$_RC stamp=$(stamp_origin_hash_of r3-odd) want=$(sha_of_text "$ODD_ORIGIN") args=$([ -s "$R/py-args.log" ] && echo leaked || echo none) ls=[$(ls_reads_summary)] dest=[$(ls_reads_dest)] out=$(head -c 200 "$R/r3-odd.out"))"
 fi
 
 echo

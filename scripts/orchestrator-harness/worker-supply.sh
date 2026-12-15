@@ -406,6 +406,9 @@ on_signal() { lock_release; exit "${1:-143}"; }
 field() {
   awk -F= -v k="$2" '$1==k { sub("^" k "=", ""); print; exit }' "$1" 2>/dev/null || true
 }
+field_present() { # <file> <key>
+  awk -F= -v k="$2" '$1==k { f=1; exit } END { exit(f ? 0 : 1) }' "$1" 2>/dev/null
+}
 
 # cap in seconds from the stamp's `cap=2400s`
 cap_seconds() {
@@ -632,12 +635,22 @@ _wt_git() {
       -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_NOSYSTEM git "$@"
 }
 # Effective fetch destination: the first remote.origin.url with local url.<base>.insteadOf applied.
-# Hashed so no raw address enters records, arguments, logs or diagnostics.
-_wt_origin_digest() { # <worktree>
-  local _u
-  _u="$(_wt_git -C "$1" remote get-url origin 2>/dev/null || true)"
-  [ -n "$_u" ] || return 0
-  python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())' "$_u" 2>/dev/null || true
+# Prints none | <64-hex sha256> | unreadable:<reason>; local absence and a failed read/hash differ.
+# The address reaches the hash on stdin with no trailing newline and never enters records or logs.
+_wt_origin_identity() { # <worktree>
+  local _u _d _cfg_rc
+  if _u="$(_wt_git -C "$1" remote get-url origin 2>/dev/null)"; then
+    [ -n "$_u" ] || { printf 'unreadable:empty-origin\n'; return 0; }
+    if _d="$(printf '%s' "$_u" | python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" && [ -n "$_d" ]; then
+      printf '%s\n' "$_d"
+    else
+      printf 'unreadable:origin-hash\n'
+    fi
+    return 0
+  fi
+  _wt_git -C "$1" config --get remote.origin.url >/dev/null 2>&1; _cfg_rc=$?
+  if [ "$_cfg_rc" -eq 1 ]; then printf 'none\n'; else printf 'unreadable:origin-read\n'; fi
+  return 0
 }
 _wt_local_identity_use() { # <worktree> -> _WTL_STATE/_WTL_ROOT/_WTL_GITDIR/_WTL_HEAD/_WTL_BRANCH
   _WTL_STATE=""; _WTL_ROOT=""; _WTL_GITDIR=""; _WTL_HEAD=""; _WTL_BRANCH=""
@@ -747,6 +760,7 @@ pass() {
   local n_offered=0 n_dead_total=0 refused=0 budget_full=0 exhausted=0 no_record=0 stale_brief=0
   local f name wt prompt kind stamp wt_branch rec_branch wt_state capr sig hold bgrc stale_note prev_stale
   local wt_now prompt_now ret_reason rec_gitdir rec_head rec_origin rec_origin_now rec_gd_phys
+  local live_names="" hold_name=""
   _clear_git_repo_env
 
   mkdir -p "$STATE_DIR" 2>/dev/null || { log_line "REFUSING: state dir $STATE_DIR is not writable"; return 2; }
@@ -780,7 +794,7 @@ pass() {
     if order_retired "$name" "$f"; then retired=$(( retired + 1 )); continue; fi
     ask_status "$name" "$f"
     case "$STATUS_KIND" in
-      LIVE)     live=$(( live + 1 )) ;;
+      LIVE)     live=$(( live + 1 )); live_names="$live_names $name" ;;
       COMPLETE) complete=$(( complete + 1 )) ;;
       DEAD)     dead=$(( dead + 1 )); n_dead_total=$(( n_dead_total + 1 )) ;;
       *)        unknown=$(( unknown + 1 )) ;;
@@ -854,6 +868,11 @@ pass() {
     rec_gitdir="$(field "$f" gitdir)"
     rec_head="$(field "$f" head)"
     rec_origin="$(field "$f" origin_hash)"
+    if field_present "$f" origin_hash; then
+      if [ -z "$rec_origin" ] || [ "$rec_origin" = "none" ]; then rec_origin="none"; fi
+    else
+      rec_origin="legacy"
+    fi
     _wt_local_identity_use "$wt"
     wt_state="$_WTL_STATE"
     case "$wt_state" in
@@ -897,13 +916,17 @@ pass() {
         continue
       fi
     fi
-    if [ -n "$rec_origin" ]; then
-      rec_origin_now="$(_wt_origin_digest "$wt")"
-      if [ "$rec_origin_now" != "$rec_origin" ]; then
+    rec_origin_now="$(_wt_origin_identity "$wt")"
+    case "$rec_origin_now" in
+      unreadable:*)
         no_record=$(( no_record + 1 ))
-        log_line "$name: not re-offered — checkout identity at $wt belongs to a different repository destination than the recorded order (repository identity changed; recorded digest '$rec_origin', current '${rec_origin_now:-<unreadable>}'); the brief was NOT graded and the order was NOT retired"
-        continue
-      fi
+        log_line "$name: not re-offered — local repository destination is unreadable at $wt (${rec_origin_now#unreadable:}); the brief was NOT graded and the order was NOT retired"
+        continue ;;
+    esac
+    if [ "$rec_origin" != "legacy" ] && [ "$rec_origin_now" != "$rec_origin" ]; then
+      no_record=$(( no_record + 1 ))
+      log_line "$name: not re-offered — checkout identity at $wt belongs to a different repository destination than the recorded order (recorded '$rec_origin', current '$rec_origin_now'); the brief was NOT graded and the order was NOT retired"
+      continue
     fi
     # ⛔ ANOTHER ORDER MAY HOLD THIS WORKTREE UNDER A DIFFERENT NAME (see worktree_holder). Refuse,
     # and move the pool census with it: a worktree with a live worker on it IS a held slot, and an
@@ -912,8 +935,12 @@ pass() {
     if [ -n "$hold" ]; then
       case "${hold%%:*}" in
         live)    dead=$(( dead - 1 ))
-                 live=$(( live + 1 ))
-                 log_line "$name: not re-offered — another order holds its worktree $wt and is RUNNING (${hold#*:}); a second worker there would destroy the live one's log/.rc/.pid" ;;
+                 hold_name="${hold#*:}"
+                 case " $live_names " in
+                   *" $hold_name "*) ;;
+                   *) live=$(( live + 1 )); live_names="$live_names $hold_name" ;;
+                 esac
+                 log_line "$name: not re-offered — another order holds its worktree $wt and is RUNNING ($hold_name); a second worker there would destroy the live one's log/.rc/.pid" ;;
         # ⛔ A HOLDER WE COULD NOT READ IS *NOT* A HELD SLOT (review #2896 round 3). The old arm
         # decremented `dead` here too, so the one order the pass could not decide about VANISHED from
         # the census — `live=0 dead=0 unknown=2` then reached the verdict's `else`, printed `clean` and
@@ -935,13 +962,17 @@ pass() {
     # same orders a real pass would refuse.
     _clear_git_repo_env
     brief_verdict "$prompt" "$wt"; bgrc=$?
-    if [ -n "$rec_origin" ]; then
-      rec_origin_now="$(_wt_origin_digest "$wt")"
-      if [ "$rec_origin_now" != "$rec_origin" ]; then
+    rec_origin_now="$(_wt_origin_identity "$wt")"
+    case "$rec_origin_now" in
+      unreadable:*)
         no_record=$(( no_record + 1 ))
-        log_line "$name: not re-offered — checkout repository destination at $wt changed during brief grading (recorded digest '$rec_origin', current '${rec_origin_now:-<unreadable>}'); the brief verdict was discarded and the order was NOT retired"
-        continue
-      fi
+        log_line "$name: not re-offered — local repository destination is unreadable at $wt after brief grading (${rec_origin_now#unreadable:}); the brief verdict was discarded and the order was NOT retired"
+        continue ;;
+    esac
+    if [ "$rec_origin" != "legacy" ] && [ "$rec_origin_now" != "$rec_origin" ]; then
+      no_record=$(( no_record + 1 ))
+      log_line "$name: not re-offered — checkout repository destination at $wt changed during brief grading (recorded '$rec_origin', current '$rec_origin_now'); the brief verdict was discarded and the order was NOT retired"
+      continue
     fi
     if [ "$bgrc" = 80 ]; then
       # ⛔ A REFUSED BRIEF OLDER THAN THE TTL IS A FOSSIL, AND IT IS RETIRED RATHER THAN REPORTED FOR EVER
@@ -1002,6 +1033,7 @@ pass() {
     if [ "$STATUS_KIND" = LIVE ]; then
       offer_append "$name" "$sig" accepted
       refilled=$(( refilled + 1 )); n_offered=$(( n_offered + 1 )); live=$(( live + 1 )); dead=$(( dead - 1 ))
+      live_names="$live_names $name"
       log_line "$name: RE-OFFERED in $wt (kind=$kind cap=${capr}s) — the order's dead worker was replaced ($live/$cap live)"
     elif [ -f "$BG_DIR/$name.rc" ]; then
       # ⛔ ACCEPTED, AND ALREADY OVER. The dispatcher took the order and the worker has ENDED (a

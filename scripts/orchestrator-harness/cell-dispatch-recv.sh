@@ -382,12 +382,22 @@ _wt_git() {
       -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_NOSYSTEM git "$@"
 }
 # Effective fetch destination: the first remote.origin.url with local url.<base>.insteadOf applied.
-# Hashed so no raw address enters records, arguments, logs or diagnostics.
-_wt_origin_digest() { # <worktree>
-  local _u
-  _u="$(_wt_git -C "$1" remote get-url origin 2>/dev/null || true)"
-  [ -n "$_u" ] || return 0
-  python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())' "$_u" 2>/dev/null || true
+# Prints none | <64-hex sha256> | unreadable:<reason>; local absence and a failed read/hash differ.
+# The address reaches the hash on stdin with no trailing newline and never enters records or logs.
+_wt_origin_identity() { # <worktree>
+  local _u _d _cfg_rc
+  if _u="$(_wt_git -C "$1" remote get-url origin 2>/dev/null)"; then
+    [ -n "$_u" ] || { printf 'unreadable:empty-origin\n'; return 0; }
+    if _d="$(printf '%s' "$_u" | python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" && [ -n "$_d" ]; then
+      printf '%s\n' "$_d"
+    else
+      printf 'unreadable:origin-hash\n'
+    fi
+    return 0
+  fi
+  _wt_git -C "$1" config --get remote.origin.url >/dev/null 2>&1; _cfg_rc=$?
+  if [ "$_cfg_rc" -eq 1 ]; then printf 'none\n'; else printf 'unreadable:origin-read\n'; fi
+  return 0
 }
 _wt_identity() {
   local p="$1" root top gd head sym rc
@@ -416,7 +426,7 @@ _wt_identity() {
   return 0
 }
 # _wt_identity_use <path> — sets _WT_ID_TAG (OK|MISSING|BAD), _WT_ID_REASON and, on OK, _WT_ID_STATE,
-# _WT_ID_ROOT, _WT_ID_GD, _WT_ID_HEAD and _WT_ID_ORIGIN (effective fetch destination digest).
+# _WT_ID_ROOT, _WT_ID_GD, _WT_ID_HEAD and _WT_ID_ORIGIN (effective fetch destination identity).
 _wt_identity_use() {
   _WT_ID_TAG=""; _WT_ID_REASON=""; _WT_ID_STATE=""; _WT_ID_ROOT=""; _WT_ID_GD=""; _WT_ID_HEAD=""; _WT_ID_ORIGIN=""
   local id
@@ -437,7 +447,7 @@ $id
 EOF
   case "$_WT_ID_TAG" in OK|BAD|MISSING) ;; *) _WT_ID_TAG="BAD"; _WT_ID_REASON="unparseable-identity" ;; esac
   if [ "$_WT_ID_TAG" = "OK" ]; then
-    _WT_ID_ORIGIN="$(_wt_origin_digest "$_WT_ID_ROOT")"
+    _WT_ID_ORIGIN="$(_wt_origin_identity "$_WT_ID_ROOT")"
   fi
   return 0
 }
@@ -475,6 +485,7 @@ if bad_type:
     sys.stdout.write("BAD\tstage identity incomplete: non-string %s\n" % ",".join(bad_type))
     raise SystemExit(0)
 vals = {k: d[k] for k in keys}
+origin_legacy = "origin_hash" not in d
 origin = d.get("origin_hash", "")
 if not isinstance(origin, str):
     sys.stdout.write("BAD\tstage identity incomplete: non-string origin_hash\n")
@@ -482,7 +493,11 @@ if not isinstance(origin, str):
 if "\n" in origin or "\r" in origin:
     sys.stdout.write("BAD\tstage identity contains a newline\n")
     raise SystemExit(0)
-if origin and not re.match(r"^[0-9a-f]{64}$", origin):
+if origin_legacy:
+    origin = "legacy"
+elif origin in ("", "none"):
+    origin = "none"
+elif not re.match(r"^[0-9a-f]{64}$", origin):
     sys.stdout.write("BAD\tstage identity incomplete: origin_hash is not a digest\n")
     raise SystemExit(0)
 if any("\n" in v or "\r" in v for v in vals.values()):
@@ -1043,6 +1058,12 @@ PY
           s:detail "${_WT_ID_REASON:-checkout-identity-unreadable}"
     exit 72
   fi
+  case "$_WT_ID_ORIGIN" in
+    unreadable:*)
+      _emit s:outcome "cannot-verify" s:worktree "$WT" \
+            s:detail "checkout repository destination unreadable: ${_WT_ID_ORIGIN#unreadable:}"
+      exit 78 ;;
+  esac
   _STAGE_BRANCH=""
   if [ -n "$BRANCH" ]; then
     case "$_WT_ID_STATE" in
@@ -1324,6 +1345,12 @@ if [ "$SUB" = "launch" ]; then
           s:detail "${_WT_ID_REASON:-checkout-identity-unreadable}"
     exit 72
   fi
+  case "$_WT_ID_ORIGIN" in
+    unreadable:*)
+      _emit s:outcome "cannot-verify" s:worktree "$WORKTREE" \
+            s:detail "checkout repository destination unreadable: ${_WT_ID_ORIGIN#unreadable:}"
+      exit 78 ;;
+  esac
   if [ "$_SJ_STATUS" = "ok" ]; then
     if [ "$_SJ_ROOT" != "$_WT_ID_ROOT" ]; then
       _emit s:outcome "repo-target-refused" s:worktree "$WORKTREE" \
@@ -1345,9 +1372,9 @@ if [ "$SUB" = "launch" ]; then
             s:detail "accepted checkout commit '$_SJ_HEAD' but current HEAD is '$_WT_ID_HEAD'"
       exit 72
     fi
-    if [ -n "$_SJ_ORIGIN" ] && [ "$_SJ_ORIGIN" != "$_WT_ID_ORIGIN" ]; then
+    if [ -n "$_SJ_ORIGIN" ] && [ "$_SJ_ORIGIN" != "legacy" ] && [ "$_SJ_ORIGIN" != "$_WT_ID_ORIGIN" ]; then
       _emit s:outcome "repo-target-refused" s:worktree "$WORKTREE" \
-            s:detail "accepted checkout repository destination '$_SJ_ORIGIN' differs from current '${_WT_ID_ORIGIN:-<unreadable>}'"
+            s:detail "accepted checkout repository destination '$_SJ_ORIGIN' differs from current '$_WT_ID_ORIGIN'"
       exit 72
     fi
   fi
@@ -1511,8 +1538,14 @@ for k in ("dispatch_id", "name", "worktree", "brief", "backstop_s", "kind", "pro
           "settle_s", "o", "o_work", "harness", "unit", "session", "cell_home", "env_file",
           "checkout_root", "checkout_gitdir", "checkout_state", "checkout_head", "branch", "repo",
           "checkout_origin_hash"):
-    v = d.get(k)
-    sys.stdout.buffer.write(("" if v is None else str(v)).encode() + b"\0")
+    if k == "checkout_origin_hash" and k not in d:
+        v = "legacy"
+    else:
+        v = d.get(k)
+        v = "" if v is None else str(v)
+        if k == "checkout_origin_hash" and v == "":
+            v = "none"
+    sys.stdout.buffer.write(v.encode() + b"\0")
 PY
 )
   IFS= read -r -d '' M_ID <&4 || true
@@ -1691,8 +1724,12 @@ PY
   if [ -n "$M_CHK_HEAD" ] && [ "$_WT_ID_HEAD" != "$M_CHK_HEAD" ]; then
     _run_checkout_fail "worktree-checkout-refused" "accepted checkout commit '$M_CHK_HEAD' but current HEAD is '$_WT_ID_HEAD'"
   fi
-  if [ -n "$M_CHK_ORIGIN" ] && [ "$_WT_ID_ORIGIN" != "$M_CHK_ORIGIN" ]; then
-    _run_checkout_fail "worktree-checkout-refused" "accepted checkout repository destination '$M_CHK_ORIGIN' differs from current '${_WT_ID_ORIGIN:-<unreadable>}'"
+  case "$_WT_ID_ORIGIN" in
+    unreadable:*)
+      _run_checkout_fail "worktree-checkout-refused" "checkout repository destination unreadable: ${_WT_ID_ORIGIN#unreadable:}" ;;
+  esac
+  if [ -n "$M_CHK_ORIGIN" ] && [ "$M_CHK_ORIGIN" != "legacy" ] && [ "$_WT_ID_ORIGIN" != "$M_CHK_ORIGIN" ]; then
+    _run_checkout_fail "worktree-checkout-refused" "accepted checkout repository destination '$M_CHK_ORIGIN' differs from current '$_WT_ID_ORIGIN'"
   fi
   if [ -n "$M_BRANCH" ]; then
     case "$_WT_ID_STATE" in

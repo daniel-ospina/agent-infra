@@ -1412,6 +1412,7 @@ chmod 755 "$ORIGIN_FH/spawn-gate.sh"
 # actual file-transport upload-pack destination (from Git Trace2 on synthetic fixtures), plus the
 # exit status; resolution-only commands are excluded from read counts.
 O_GITBIN="$ORIGSEC/gitbin"; O_GITLOG="$ORIGSEC/git.log"
+O_REAL_PY="$(command -v python3)"
 mkdir -p "$O_GITBIN"; : > "$O_GITLOG"
 cat > "$O_GITBIN/trace_dest.py" <<'PYTRACE'
 import json, os, shlex, sys
@@ -1471,6 +1472,12 @@ for a in "\$@"; do
   esac
   prev="\$a"
 done
+_fail_origin_read=0; _prev_arg=""
+for _a in "\$@"; do
+  [ "\$_prev_arg" = "remote" ] && [ "\$_a" = "get-url" ] && _fail_origin_read=1
+  _prev_arg="\$_a"
+done
+if [ "\$_fail_origin_read" = 1 ] && [ -n "\${O_ORIGIN_READ_FAIL:-}" ]; then exit 128; fi
 if [ "\$is_ls" = 1 ] && [ "\$resolution_only" = 0 ]; then
   _tf="\$(mktemp "\${TMPDIR:-/tmp}/cell-git-trace.XXXXXX")"
   GIT_TRACE2_EVENT="\$_tf" "\$real_git" "\$@"; rc=\$?
@@ -1482,6 +1489,21 @@ fi
 exec "\$real_git" "\$@"
 EOS
 chmod 755 "$O_GITBIN/git"
+cat > "$O_GITBIN/python3" <<EOS
+#!/usr/bin/env bash
+if [ -n "\${O_ORIGIN_MARKER:-}" ]; then
+  for _a in "\$@"; do
+    case "\$_a" in *"\$O_ORIGIN_MARKER"*) printf '%s\n' "\$_a" >> "\${O_ORIGIN_LEAK:?}"; exit 97 ;; esac
+  done
+fi
+if [ "\${O_ORIGIN_HASH_FAIL:-}" = 1 ]; then
+  for _a in "\$@"; do
+    case "\$_a" in *hashlib*) exit 1 ;; esac
+  done
+fi
+exec '$O_REAL_PY' "\$@"
+EOS
+chmod 755 "$O_GITBIN/python3"
 ORIG_ENV="$ORIGSEC/keys.env"
 {
   printf 'declare -x PATH="%s:$PATH"\n' "$O_GITBIN"
@@ -1708,6 +1730,105 @@ ck "T10o7 an unreachable origin admits with the approved UNVERIFIED warning; bot
       && o_reads_ok 2 "$O_WT" "$O_MISSING" fail \
       && grep -qF 'UNVERIFIED' "$OBASE/bg/orig7.log" 2>/dev/null \
       && echo 0 || echo 1)"
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+
+# 8. No configured origin is a stable local state (recorded none). Adding an origin between stage and
+#    launch, or between launch and _run, is refused before any read or worker; removing it restores.
+o_del_ref "$O_TARGET" issue-4152-target; o_del_ref "$O_PEER" issue-4152-peer; o_add_ref "$O_PEER" issue-4152-peer
+new_o orig8
+git -C "$O_WT" remote remove origin
+: > "$O_GITLOG"
+o_stage orig8 "$O_BRIEF" "$O_WT" >/dev/null
+_o8_stage="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("origin_hash"))' "$OBASE/state/remote-dispatch/$DID/stage.json" 2>/dev/null)"
+ck "T10o8a stage with no configured origin records the absence as none" \
+   "$([ "$_o8_stage" = "none" ] && echo 0 || echo 1)"
+git -C "$O_WT" remote add origin "$O_TARGET"
+: > "$O_GITLOG"
+out="$(o_launch orig8 "$O_WT")"
+ck "T10o8b adding an origin between stage and launch is refused before any read, manifest or worker" \
+   "$(assert_refusal "$out" "repo-target-refused" "repository destination" \
+      && [ ! -f "$OBASE/state/remote-dispatch/$DID/manifest.json" ] \
+      && [ ! -f "$OBASE/bg/orig8.started" ] && [ ! -f "$OBASE/bg/orig8.log" ] \
+      && o_reads_ok 0 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+git -C "$O_WT" remote remove origin
+: > "$O_GITLOG"
+out="$(o_launch orig8 "$O_WT")"
+ck "T10o8c removing the added origin lets the legitimate no-origin launch reach the worker" \
+   "$([ "$(jsonf outcome "$out")" = "launched" ] && [ "$(o_state_field nb_rc)" = 0 ] && [ "$(o_turns orig8)" = 1 ] && echo 0 || echo 1)"
+
+new_o orig9
+o_stage orig9 "$O_BRIEF" "$O_WT" >/dev/null
+: > "$O_GITLOG"
+out="$(o_launch orig9 "$O_WT")"
+MAN9="$OBASE/state/remote-dispatch/$DID/manifest.json"
+ck "T10o9a a no-origin launch succeeds and records the accepted absence in the manifest" \
+   "$([ "$(jsonf outcome "$out")" = "launched" ] && [ "$(o_state_field nb_rc)" = 0 ] && [ "$(o_turns orig9)" = 1 ] \
+      && python3 -c 'import json,sys;raise SystemExit(0 if json.load(open(sys.argv[1])).get("checkout_origin_hash")=="none" else 1)' "$MAN9" 2>/dev/null \
+      && echo 0 || echo 1)"
+git -C "$O_WT" remote add origin "$O_TARGET"
+rm -f "$OBASE/state/remote-dispatch/$DID/state.json"
+: > "$O_GITLOG"; : > "$T/orig9-changed.marker"; sleep 1
+o_run orig9 "$MAN9"
+ck "T10o9b adding an origin between launch and _run is refused with a terminal checkout diagnosis before any read or worker" \
+   "$([ "$(o_state_field error)" = worktree-checkout-refused ] && [ "$(o_state_field nb_rc)" = 78 ] \
+      && [ "$(o_state_field detail)" != "" ] && [ "$(o_turns orig9)" = 1 ] \
+      && { [ ! -f "$OBASE/bg/orig9.started" ] || [ ! "$OBASE/bg/orig9.started" -nt "$T/orig9-changed.marker" ]; } \
+      && o_reads_ok 0 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
+git -C "$O_WT" remote remove origin
+: > "$O_GITLOG"; : > "$T/orig9-restored.marker"; sleep 1
+o_run orig9 "$MAN9"
+ck "T10o9c removing the added origin restores the launch->_run worker on the no-origin checkout" \
+   "$([ -f "$OBASE/bg/orig9.started" ] && [ "$OBASE/bg/orig9.started" -nt "$T/orig9-restored.marker" ] \
+      && [ "$(o_state_field nb_rc)" = 0 ] && [ "$(o_turns orig9)" = 1 ] && echo 0 || echo 1)"
+
+# 9. Local origin read and hash failures are explicit refusals, never recorded absence.
+git -C "$O_WT" remote add origin "$O_TARGET"
+new_o orig10
+o_stage orig10 "$O_BRIEF" "$O_WT" >/dev/null
+: > "$O_GITLOG"
+out="$(recv_o env O_ORIGIN_READ_FAIL=1 bash "$RECV" launch --dispatch-id "$DID" --name orig10 --worktree "$O_WT" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+ck "T10o10a a local origin read failure at launch is cannot-verify with no manifest or worker" \
+   "$(assert_refusal "$out" "cannot-verify" "repository destination unreadable" \
+      && [ ! -f "$OBASE/bg/orig10.started" ] && [ ! -f "$OBASE/bg/orig10.launcher" ] \
+      && [ ! -d "$OBASE/state/remote-dispatch/lock-orig10" ] && echo 0 || echo 1)"
+: > "$O_GITLOG"
+out="$(recv_o env O_ORIGIN_HASH_FAIL=1 bash "$RECV" launch --dispatch-id "$DID" --name orig10 --worktree "$O_WT" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+ck "T10o10b a local origin hash failure at launch is cannot-verify with no manifest or worker" \
+   "$(assert_refusal "$out" "cannot-verify" "repository destination unreadable" \
+      && [ ! -f "$OBASE/bg/orig10.started" ] && [ ! -f "$OBASE/bg/orig10.launcher" ] \
+      && [ ! -d "$OBASE/state/remote-dispatch/lock-orig10" ] && echo 0 || echo 1)"
+new_o orig11
+_o11_c="$(python3 -c 'import base64,gzip,sys
+sys.stdout.write(base64.b64encode(gzip.compress(open(sys.argv[1],"rb").read(),6)).decode())' "$O_BRIEF")"
+recv_o bash "$RECV" stage-chunk --dispatch-id "$DID" --name orig11 --seq 0 --total 1 --brief-gz-b64 "$_o11_c" >/dev/null 2>&1
+_o11_sha="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$O_BRIEF")"
+out="$(recv_o env O_ORIGIN_READ_FAIL=1 bash "$RECV" stage --dispatch-id "$DID" --name orig11 --brief-sha256 "$_o11_sha" \
+       --worktree "$O_WT" --branch fix/origin 2>/dev/null)"
+ck "T10o11 a local origin read failure at stage is cannot-verify and writes no stage record" \
+   "$(assert_refusal "$out" "cannot-verify" "repository destination unreadable" \
+      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+
+# 10. Exact origin address with spaces and non-ASCII hashes on stdin, matches stage and manifest, and
+#     never reaches the hash helper as an argv value.
+ODD_ORIGIN="$ORIGSEC/target with space-ñ.git"; ln -sfn "$O_TARGET" "$ODD_ORIGIN"
+git -C "$O_WT" remote set-url origin "$ODD_ORIGIN"
+new_o orig12
+: > "$ORIGSEC/py-args.log"
+export O_ORIGIN_MARKER="$ODD_ORIGIN" O_ORIGIN_LEAK="$ORIGSEC/py-args.log"
+: > "$O_GITLOG"
+o_stage orig12 "$O_BRIEF" "$O_WT" >/dev/null
+out="$(o_launch orig12 "$O_WT")"
+MAN12="$OBASE/state/remote-dispatch/$DID/manifest.json"
+unset O_ORIGIN_MARKER O_ORIGIN_LEAK
+_o12_want="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())' "$ODD_ORIGIN")"
+_o12_stage="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("origin_hash"))' "$OBASE/state/remote-dispatch/$DID/stage.json" 2>/dev/null)"
+_o12_man="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("checkout_origin_hash"))' "$MAN12" 2>/dev/null)"
+ck "T10o12 an origin with spaces and non-ASCII hashes its exact address on stdin for stage and manifest without an argv address" \
+   "$([ "$(jsonf outcome "$out")" = "launched" ] && [ "$_o12_stage" = "$_o12_want" ] && [ "$_o12_man" = "$_o12_want" ] \
+      && [ ! -s "$ORIGSEC/py-args.log" ] && [ "$(o_turns orig12)" = 1 ] \
+      && o_reads_ok 2 "$O_WT" "$ODD_ORIGIN" && echo 0 || echo 1)"
 git -C "$O_WT" remote set-url origin "$O_TARGET"
 
 echo
