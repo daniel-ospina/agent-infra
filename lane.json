@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1782-cifix-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1760-discovery-yield-rebuild"
+    },
+    {
+      "kind": "sha",
+      "value": "9ce8f2118186dd43d0c20794e2741a446086a8fb"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/1760-discovery-yield-rebuild"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 296,
+  "ended_at": 1797362424,
+  "exit_code": 0,
+  "heartbeat_at": 1797362424,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-dmeer-1782-cifix-dec15-1797362128-p3332687-cd071cd7",
+  "lease_until": 1797364824,
+  "pid": 3332687,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797362128,
+  "state": "DONE",
+  "tag": "dmeer-1782-cifix-dec15",
+  "worktree": "/home/cmux/DMeer/.worktrees/1760-discovery-yield-rebuild"
+}
