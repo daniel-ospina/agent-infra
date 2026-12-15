@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/skills-16312-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16312-skills-upgrade"
+    },
+    {
+      "kind": "sha",
+      "value": "c69a9820093cf0ddd1fc5f33a364d95787eedd8e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/skills-16312-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2118,
+  "ended_at": 1797343195,
+  "exit_code": 0,
+  "heartbeat_at": 1797343195,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-skills-16312-dec15-1797341077-p192015-cc7f1b16",
+  "lease_until": 1797379795,
+  "pid": 192015,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797341077,
+  "state": "DONE",
+  "tag": "skills-16312-dec15",
+  "worktree": "/home/cmux/fx15583/.worktrees/skills-16312-dec15"
+}
