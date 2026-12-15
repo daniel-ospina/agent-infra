@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-16155-isolate-tests.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16155-retain-record-match"
+    },
+    {
+      "kind": "sha",
+      "value": "63d2787ba1a1283e20e4d7bd9e1a550cf7eae40e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-16155-retain-record-match"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 895,
+  "ended_at": 1797297449,
+  "exit_code": 0,
+  "heartbeat_at": 1797297449,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-issue-16155-isolate-tests-1797296554-p636290-c4a05329",
+  "lease_until": 1797334049,
+  "pid": 636290,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797296554,
+  "state": "DONE",
+  "tag": "issue-16155-isolate-tests",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-16155-retain-record-match"
+}
