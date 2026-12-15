@@ -3341,7 +3341,9 @@ BEGIN {
   num = "[0-9]+|a|an|couple([[:space:]-]+of)?|half([[:space:]-]+a)?[[:space:]-]+dozen|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|dozen|single|sole|lone|several|multiple|many"
   # (`failures?|errors?` were MISSING while the sibling scanner is fed `defect(s)` — P2, ninth fresh
   # review of #2288: `CLEAN — 2 blocking failures remain.` recorded a signed clean record)
-  noun = "findings?|blockers?|issues?|defects?|bugs?|failures?|errors?|regressions?|vulnerabilit(y|ies)|violations?|problems?"
+  # (the severity WORD is a noun too: `2 criticals remain` — matched by the p3 smear vocabulary, so the
+  # count reader must know the same word or a smeared line still emits no fragment)
+  noun = "findings?|blockers?|issues?|defects?|bugs?|failures?|errors?|regressions?|vulnerabilit(y|ies)|violations?|problems?|criticals?|highs?|majors?|mediums?"
   repair = "(fixed|addressed|resolved|closed|removed|repaired|fix|fixes|fixing|address|addresses|addressing|close|closes|closing|resolve|resolves|resolving|remove|removes|removing|re-review|re-reviewed)"
   repair_re = "^(" repair ")$"
   # ⛔ NO INTERVAL EXPRESSIONS (P0, this lane — MEASURED: mawk does not support `{n,m}`, so the whole
@@ -3390,11 +3392,13 @@ BEGIN {
   # prose is the natural register for count-shaped words; reading it as a count of blocking findings
   # is exactly the over-block the contract in this file says a P3 never is. The gate near `print frag`
   # below therefore narrows the count reader on a [P3]-LEADING line to a LINE that SMEARS a
-  # BLOCKING signal — a P0-P2 severity token (singular or plural), or blocking/blocker(s), ANYWHERE on the line — the
-  # one case where a P3 tag is a smuggling attempt rather than a note. A negated form (`non-blocking`,
-  # `nonblocking`, `non blocking`) is stripped before the smear test, so a note that SAYS it is
-  # non-blocking is not read as a blocker. It is confined to [P3]-leading lines, so every non-P3 line
-  # is read exactly as before, and the severity scanner is untouched either way.
+  # BLOCKING signal — a P0-P2 severity token (singular or plural), a blocking-severity WORD
+  # (`critical`/`high`/`major`/`blocker`/`medium`, plus plurals — the same vocabulary the
+  # BLOCK_SPAN_AWK `noun()`/`label()` reads), ANYWHERE on the line — the one case where a P3 tag is a
+  # smuggling attempt rather than a note. A negated form (`non-blocking`, `nonblocking`,
+  # `non blocking`, `non-critical`, etc.) is stripped before the smear test, so a note that SAYS it
+  # is non-blocking is not read as a blocker. It is confined to [P3]-leading lines, so every non-P3 line is read exactly as before, and
+  # the severity scanner is untouched either way.
   p3note = (line ~ /^[[:space:]]*\[p3\]([^[:alnum:]]|$)/)
   # ⛔ ONE BLANKING RULE FOR EVERY LINE (P1, fresh review at `f3875382b204`): the gate lives INSIDE
   # `unquote` (table row only), so there is no per-pass blanking regime left to disagree about — and
@@ -3406,13 +3410,15 @@ BEGIN {
   if (p3note) {
     # ⛔ STRIP THE NEGATION BEFORE THE SMEAR TEST (issue #4233): `non-blocking`/`nonblocking`/`non
     # blocking` (and `non-blocker`/`non-blockers`) says the finding is NOT blocking, so its
-    # `blocking`/`blocker` must not smear the line. The strip is narrow on purpose —
-    # `non[[:space:]-]*block(ing|ers?)` — so `not blocking` (a free-standing negation, the fail-closed
-    # direction) is left intact and still smears. The smear tokens admit plurals (`p0s`/`p1s`/`p2s`,
-    # `blockers`) so a plural count cannot slip past the gate.
+    # `blocking`/`blocker` must not smear the line; the same negation applies to the word severities
+    # (`non-critical`, `non-medium`, etc.). The strip is narrow on purpose —
+    # `non[[:space:]-]*(block(ing|ers?)|criticals?|highs?|majors?|mediums?)` — so `not blocking` (a
+    # free-standing negation, the fail-closed direction) is left intact and still smears. The smear
+    # tokens admit plurals (`p0s`/`p1s`/`p2s`, `blockers`, `criticals`/`highs`/`majors`/`mediums`) so a
+    # word-severity count cannot slip past the gate.
     _p3l = line
-    gsub(/non[[:space:]-]*block(ing|ers?)/, "", _p3l)
-    p3_smear = (_p3l ~ /(^|[^[:alnum:]])(p[0-2]s?|blocking|blockers?)([^[:alnum:]]|$)/)
+    gsub(/non[[:space:]-]*(block(ing|ers?)|criticals?|highs?|majors?|mediums?)/, "", _p3l)
+    p3_smear = (_p3l ~ /(^|[^[:alnum:]])(p[0-2]s?|blocking|blockers?|criticals?|highs?|majors?|mediums?)([^[:alnum:]]|$)/)
   }
   for (arm = 1; arm <= 3; arm++) {
     re = (arm == 1) ? fwd : (arm == 2 ? mir : mul)
@@ -3478,9 +3484,10 @@ BEGIN {
       # ⛔ THE [P3] NOTE GATE (issue #4233, fourth shape — see `p3note`/`p3_smear` above): on a line
       # the reviewer tagged non-blocking, an ordinary prose count is the NOTE speaking (a consequence
       # explanation, a dated filename, a hypothetical article), not a reported blocker — so it is not
-      # emitted. Only a line that SMEARS a blocking signal (a P0-P2 token, or blocking/blocker(s), after
-      # the negation strip) still refuses, so a [P3] tag cannot smuggle a blocking count past the
-      # reader. The smear test reads the WHOLE line, not just the fragment — `[P3] P1 defects remaining:
+      # emitted. Only a line that SMEARS a blocking signal (a P0-P2 token, a blocking-severity word
+      # critical/high/major/blocker/medium (or plural), after the negation strip) still refuses, so a
+      # [P3] tag cannot smuggle a blocking count past the reader. The smear test reads the WHOLE line,
+      # not just the fragment — `[P3] P1 defects remaining:
       # 2` smears via its pre-count `P1`, and `[P3] 2 defects remain (P1)` smears via its post-count
       # `(P1)`, neither of which the fragment-only gate saw. Confined to [P3]-leading lines: every
       # non-P3 line is read exactly as before.
