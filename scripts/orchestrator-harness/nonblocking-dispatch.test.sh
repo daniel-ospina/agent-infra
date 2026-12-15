@@ -890,6 +890,17 @@ if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-wtcfg-broken.started" ] \
 else
   bad "R3g/wtcfg-broken broken config.worktree mishandled (rc=$_RC out=$(head -c 200 "$R/r3g-wtcfg-broken.out"))"
 fi
+VCW="$R/r3g-wtcfg-valid-wt"; mk_r3_seed wtcfgvalid fix/r3gwtcfgvalid "$VCW"
+"$REAL_GIT" -C "$VCW" remote remove origin
+"$REAL_GIT" -C "$VCW" config extensions.worktreeConfig true
+"$REAL_GIT" -C "$VCW" config --worktree remote.origin.url "$TARGET_ORIGIN"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3g-wtcfg-valid "$VCW" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 0 ] && [ "$(stamp_origin_hash_of r3g-wtcfg-valid)" = "$(sha_of_text "$TARGET_ORIGIN")" ]; then
+  ok "R3g/wtcfg-valid a valid config.worktree supplying the origin still resolves and hashes"
+else
+  bad "R3g/wtcfg-valid valid config.worktree mishandled (rc=$_RC stamp=$(stamp_origin_hash_of r3g-wtcfg-valid) out=$(head -c 200 "$R/r3g-wtcfg-valid.out"))"
+fi
 
 echo
 echo "── $PASS passed, $FAIL failed"
