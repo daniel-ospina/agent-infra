@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/infra-4672-retire-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4672-retire-installer"
+    },
+    {
+      "kind": "sha",
+      "value": "4fa961b63216873fe6b9a51fc56557edca00c12d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/infra-4672-retire-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 660,
+  "ended_at": 1797342515,
+  "exit_code": 0,
+  "heartbeat_at": 1797342515,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-infra-4672-retire-dec15-1797341855-p1021689-15b596d5",
+  "lease_until": 1797379115,
+  "pid": 1021689,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797341855,
+  "state": "DONE",
+  "tag": "infra-4672-retire-dec15",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/infra-4672-retire-dec15"
+}
