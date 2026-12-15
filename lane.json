@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-16342-shutdown-seed-exit.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16342-shutdown-seed-exit"
+    },
+    {
+      "kind": "sha",
+      "value": "1f0c38bda45c68cd108eabf4e503e1aee70558cc"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-16342-shutdown-seed-exit"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2027,
+  "ended_at": 1797338541,
+  "exit_code": 0,
+  "heartbeat_at": 1797338541,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-issue-16342-shutdown-seed-exit-1797336514-p3288948-05423575",
+  "lease_until": 1797375141,
+  "pid": 3288948,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797336514,
+  "state": "DONE",
+  "tag": "issue-16342-shutdown-seed-exit",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-16342-shutdown-seed-exit"
+}
