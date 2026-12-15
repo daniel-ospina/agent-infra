@@ -22,6 +22,13 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DISPATCH="$HERE/nonblocking-dispatch.sh"
+# Clear Git's repository-local selectors before any fixture Git action (git githooks guidance).
+if ! _git_local_env="$(git rev-parse --local-env-vars 2>/dev/null)" || [ -z "$_git_local_env" ]; then
+  echo "❌ cannot enumerate Git repository selectors" >&2
+  exit 1
+fi
+unset $_git_local_env
+unset _git_local_env
 TMP="$(mktemp -d)"
 PIDS=()
 cleanup() {

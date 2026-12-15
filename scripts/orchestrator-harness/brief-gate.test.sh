@@ -30,6 +30,13 @@
 # Run: bash scripts/orchestrator-harness/brief-gate.test.sh
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Clear Git's repository-local selectors before any fixture Git action (git githooks guidance).
+if ! _git_local_env="$(git rev-parse --local-env-vars 2>/dev/null)" || [ -z "$_git_local_env" ]; then
+  echo "FATAL: cannot enumerate Git repository selectors" >&2
+  exit 2
+fi
+unset $_git_local_env
+unset _git_local_env
 
 # ⛔ THE CAPABILITY GATE IS DISABLED FOR THE ARMS IN THIS FILE, BY NAME AND ON PURPOSE (agent-infra#2935).
 # `run_agent` measures the box — one bounded `pi` call — immediately before every launch, and these

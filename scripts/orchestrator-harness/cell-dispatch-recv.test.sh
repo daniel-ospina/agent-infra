@@ -39,7 +39,14 @@
 export DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0
 
 set -uo pipefail
-unset ENV_FILE
+unset ENV_FILE TMUX
+# Clear Git's repository-local selectors before any fixture Git action (git githooks guidance).
+if ! _git_local_env="$(git rev-parse --local-env-vars 2>/dev/null)" || [ -z "$_git_local_env" ]; then
+  echo "FATAL: cannot enumerate Git repository selectors" >&2
+  exit 2
+fi
+unset $_git_local_env
+unset _git_local_env
 bash -n "$0" || { echo "FATAL: the suite itself does not parse (see above)" >&2; exit 2; }
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1144,7 +1151,19 @@ ck "T10r stage refuses an unresolvable HEAD (orphan branch) with the local diagn
 git -C "$SEED10" worktree add -q -b fix/t10v "$T10/wt-unres" main
 T10V_WT="$(cd "$T10/wt-unres" && pwd -P)"
 T10V_GD="$("$REAL_GIT" -C "$T10V_WT" rev-parse --absolute-git-dir 2>/dev/null)"
-printf '%040d\n' 1 > "$T10V_GD/HEAD"
+T10V_PARENT_PHYS="$(cd -P -- "$T10" 2>/dev/null && pwd -P)"
+T10V_GD_PHYS="$(cd -P -- "$T10V_GD" 2>/dev/null && pwd -P)"
+_t10v_gd_ok=0
+if [ -n "$T10V_GD" ] && [ -n "$T10V_PARENT_PHYS" ] && [ -n "$T10V_GD_PHYS" ]; then
+  case "$T10V_GD_PHYS" in
+    "$T10V_PARENT_PHYS"/*) _t10v_gd_ok=1 ;;
+  esac
+fi
+if [ "$_t10v_gd_ok" -ne 1 ]; then
+  echo "FATAL: invalid-HEAD fixture Git directory '$T10V_GD' is not inside $T10" >&2
+  exit 2
+fi
+printf '%040d\n' 1 > "$T10V_GD_PHYS/HEAD"
 new_o t10unres
 out="$(stage_brief t10unres "$T10/b.md" --worktree "$T10V_WT" 2>/dev/null)"
 _rc=1; assert_refusal "$out" "repo-target-refused" "unresolvable-head" && _rc=0

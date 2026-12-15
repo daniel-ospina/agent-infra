@@ -32,6 +32,13 @@
 #
 # Hermetic: no network, no gh, no real PRs, no sudo, no service manager. Run: bash worker-supply.test.sh
 HERE="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+# Clear Git's repository-local selectors before any fixture Git action (git githooks guidance).
+if ! _git_local_env="$(git rev-parse --local-env-vars 2>/dev/null)" || [ -z "$_git_local_env" ]; then
+  echo "FATAL: cannot enumerate Git repository selectors" >&2
+  exit 2
+fi
+unset $_git_local_env
+unset _git_local_env
 SUPPLY="$HERE/worker-supply.sh"
 PRDOCTOR="$(cd "$HERE/.." 2>/dev/null && pwd)/pr-doctor.py"
 INSTALLER="$(cd "$HERE/../.." 2>/dev/null && pwd)/scripts/install-worker-supply.sh"
@@ -1427,7 +1434,19 @@ for _idcase in nested unresolved; do
     else
       mkwt_origin "$_idwt" fix/4152 "$WR_TARGET"
       _idgd="$(git -C "$_idwt" rev-parse --absolute-git-dir 2>/dev/null)"
-      printf '%040d\n' 1 > "$_idgd/HEAD"
+      _idroot_phys="$(phys_path "$_idwt")"
+      _idgd_phys="$(phys_path "$_idgd")"
+      _idgd_ok=0
+      if [ -n "$_idgd" ] && [ -n "$_idroot_phys" ] && [ -n "$_idgd_phys" ]; then
+        case "$_idgd_phys" in
+          "$_idroot_phys"/*) _idgd_ok=1 ;;
+        esac
+      fi
+      if [ "$_idgd_ok" -ne 1 ]; then
+        echo "FATAL: invalid-HEAD fixture Git directory '$_idgd' is not inside $_idwt" >&2
+        exit 2
+      fi
+      printf '%040d\n' 1 > "$_idgd_phys/HEAD"
       _idpath="$_idwt"
     fi
     mkbrief_keyed "$TMP/briefs/prd-4152id-$_idcase-$_idage.txt"
