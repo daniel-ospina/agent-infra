@@ -67,16 +67,18 @@ _nb_origin_identity() { # <worktree>
   _top="$(_nb_origin_git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || { printf 'unreadable:origin-read\n'; return 0; }
   _top="$(CDPATH= cd -P -- "$_top" 2>/dev/null && pwd -P)" || { printf 'unreadable:origin-read\n'; return 0; }
   [ "$_top" = "$_root" ] || { printf 'unreadable:origin-read\n'; return 0; }
-  # Gate on `remote.origin.url` BEFORE hashing: an absent or URL-less remote is `none`, a broken config
-  # (`.git/config`, `config.worktree`, or an `[include]`) is a read failure, and an empty `url =` is
-  # refused so `remote get-url` can never print the literal `origin`. `_nb_origin_git` keeps any
-  # global/system value out of this gate.
-  _raw="$(_nb_origin_git -C "$1" config --get-all --includes remote.origin.url 2>/dev/null)"; _cfg_rc=$?
+  # Gate on the EFFECTIVE final `remote.origin.url` entry BEFORE hashing: `config --get --includes`
+  # returns only the last value — a trailing empty `url =` reset reads empty with rc=0 (instead of
+  # letting `remote get-url` print the literal `origin`), an unset/URL-less remote is `none`, and a
+  # broken config (`.git/config`, `config.worktree`, `[include]`) is a read failure. The
+  # `tr -d '[:space:]'` gate then rejects a whitespace-only URL without stripping one real byte from
+  # `$_u` before it reaches the sha256 on stdin. `_nb_origin_git` keeps any global/system value out.
+  _raw="$(_nb_origin_git -C "$1" config --get --includes remote.origin.url 2>/dev/null)"; _cfg_rc=$?
   if [ "$_cfg_rc" -eq 1 ]; then printf 'none\n'; return 0; fi
   if [ "$_cfg_rc" -ne 0 ]; then printf 'unreadable:origin-read\n'; return 0; fi
-  if [ -z "$(printf '%s' "$_raw" | tr -d '\n')" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
+  if [ -z "$_raw" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
   if _u="$(_nb_origin_git -C "$1" remote get-url origin 2>/dev/null)"; then
-    [ -n "$_u" ] || { printf 'unreadable:empty-origin\n'; return 0; }
+    if [ -z "$(printf '%s' "$_u" | tr -d '[:space:]')" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
     if _d="$(printf '%s' "$_u" | python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" && [ -n "$_d" ]; then
       printf '%s\n' "$_d"
     else

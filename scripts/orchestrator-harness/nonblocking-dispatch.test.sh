@@ -792,7 +792,6 @@ mk_keyed_brief "$R/brief.md"
 # (a) a global $HOME/.gitconfig origin never overrides the local origin, nor fabricates one for `none`.
 printf '[remote "origin"]\n\turl = %s\n' "$PEER_ORIGIN" > "$R/home/.gitconfig"
 GGW="$R/r3g-global-wt"; mk_r3_seed global fix/r3gglobal "$GGW"
-GGW_PHYS="$(cd -P -- "$GGW" 2>/dev/null && pwd -P)"
 "$REAL_GIT" -C "$GGW" remote set-url origin "$TARGET_ORIGIN"
 : > "$R/git.log"; rm -f "$R/pi.log"
 WORKER_RUN r3g-global "$GGW" "$R/brief.md" "$R/caller"
@@ -824,8 +823,31 @@ if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-empty.started" ] \
 else
   bad "R3g/empty empty origin mishandled (rc=$_RC out=$(head -c 200 "$R/r3g-empty.out"))"
 fi
-"$REAL_GIT" -C "$EOW" config --remove-section remote.origin 2>/dev/null || true
-"$REAL_GIT" -C "$EOW" config remote.origin.dummy true
+# A trailing empty `url =` reset after a valid URL is refused as empty-origin: `config --get`
+# evaluates the LAST entry, so the earlier URL must never be hashed.
+"$REAL_GIT" -C "$EOW" remote set-url origin "$TARGET_ORIGIN"
+"$REAL_GIT" -C "$EOW" config --add remote.origin.url ''
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3g-empty-reset "$EOW" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-empty-reset.started" ] \
+   && grep -qF 'empty-origin' "$R/r3g-empty-reset.out" 2>/dev/null; then
+  ok "R3g/empty-reset a trailing empty url = reset after a valid URL is refused as unreadable (empty-origin), never hashing the earlier URL"
+else
+  bad "R3g/empty-reset trailing empty url reset mishandled (rc=$_RC out=$(head -c 200 "$R/r3g-empty-reset.out"))"
+fi
+# A whitespace-only `url = "   "` is refused as empty-origin (`tr -d '[:space:]'` strips it for the
+# check while `$_u` stays byte-exact for the sha256 that is never reached).
+"$REAL_GIT" -C "$EOW" config --replace-all remote.origin.url "$TARGET_ORIGIN"
+"$REAL_GIT" -C "$EOW" config remote.origin.url '   '
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3g-empty-ws "$EOW" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-empty-ws.started" ] \
+   && grep -qF 'empty-origin' "$R/r3g-empty-ws.out" 2>/dev/null; then
+  ok "R3g/empty-ws a whitespace-only remote.origin.url is refused as unreadable (empty-origin), never hashed"
+else
+  bad "R3g/empty-ws whitespace-only origin mishandled (rc=$_RC out=$(head -c 200 "$R/r3g-empty-ws.out"))"
+fi
+"$REAL_GIT" -C "$EOW" config --unset remote.origin.url 2>/dev/null || true
 : > "$R/git.log"; rm -f "$R/pi.log"
 WORKER_RUN r3g-urlless "$EOW" "$R/brief.md" "$R/caller"
 if [ "$_RC" = 0 ] && [ "$(stamp_origin_hash_of r3g-urlless)" = "none" ]; then
@@ -841,7 +863,7 @@ git -C "$NGP" checkout -q -b main 2>/dev/null || true
 git -C "$NGP" -c user.email=t@t -c user.name=t commit -q --allow-empty -m nested
 git -C "$NGP" remote add origin "$TARGET_ORIGIN"
 git -C "$NGP" worktree add -q -b fix/nested "$NGP/.worktrees/nwt" main
-NGW="$NGP/.worktrees/nwt"; NGW_PHYS="$(cd -P -- "$NGW" 2>/dev/null && pwd -P)"
+NGW="$NGP/.worktrees/nwt"
 rm -f "$NGW/.git"
 : > "$R/git.log"; rm -f "$R/pi.log"
 WORKER_RUN r3g-nested "$NGW" "$R/brief.md" "$R/caller"

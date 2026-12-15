@@ -1948,6 +1948,90 @@ ck "T10o16 an empty remote.origin.url is refused at stage as cannot-verify (empt
       && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
 git -C "$O_WT" remote set-url origin "$O_TARGET"
 
+# T10o16 extension: a trailing empty `url =` reset and a whitespace-only `url = "   "` also refuse
+# at stage as cannot-verify (empty-origin), never hashed.
+new_o orig16b
+git -C "$O_WT" config --add remote.origin.url ''
+out="$(o_stage orig16b "$O_BRIEF" "$O_WT" 2>/dev/null)"
+ck "T10o16b a trailing empty url = reset after the target is refused at stage as cannot-verify (empty-origin), never hashing the earlier URL" \
+   "$(assert_refusal "$out" "cannot-verify" "repository destination unreadable" "empty-origin" \
+      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+git -C "$O_WT" config --replace-all remote.origin.url "$O_TARGET"
+new_o orig16c
+git -C "$O_WT" config remote.origin.url '   '
+out="$(o_stage orig16c "$O_BRIEF" "$O_WT" 2>/dev/null)"
+ck "T10o16c a whitespace-only remote.origin.url is refused at stage as cannot-verify (empty-origin), never hashed" \
+   "$(assert_refusal "$out" "cannot-verify" "repository destination unreadable" "empty-origin" \
+      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+
+# T10o17 (#4152): valid [include]/config.worktree resolve the exact origin_hash at stage; broken ones
+# and a vanished nested worktree `.git` refuse (no stage.json), never recorded as `none`.
+_o_target_hash="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())' "$O_TARGET")"
+
+# (i) valid [include]
+new_o orig17a
+git -C "$O_WT" remote remove origin
+printf '[remote "origin"]\n\turl = %s\n' "$O_TARGET" > "$ORIGSEC/valid-include.cfg"
+git -C "$O_WT" config --add include.path "$ORIGSEC/valid-include.cfg"
+out="$(o_stage orig17a "$O_BRIEF" "$O_WT" 2>/dev/null)"
+_o17a_hash="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("origin_hash"))' "$OBASE/state/remote-dispatch/$DID/stage.json" 2>/dev/null)"
+ck "T10o17a a valid [include] supplying the origin resolves the exact origin_hash at stage" \
+   "$([ "$(jsonf outcome "$out")" = "staged" ] && [ "$_o17a_hash" = "$_o_target_hash" ] && echo 0 || echo 1)"
+git -C "$O_WT" config --unset-all include.path 2>/dev/null || true
+git -C "$O_WT" remote add origin "$O_TARGET"
+
+# valid config.worktree
+new_o orig17b
+git -C "$O_WT" remote remove origin
+git -C "$O_WT" config extensions.worktreeConfig true
+git -C "$O_WT" config --worktree remote.origin.url "$O_TARGET"
+out="$(o_stage orig17b "$O_BRIEF" "$O_WT" 2>/dev/null)"
+_o17b_hash="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("origin_hash"))' "$OBASE/state/remote-dispatch/$DID/stage.json" 2>/dev/null)"
+ck "T10o17b a valid config.worktree supplying the origin resolves the exact origin_hash at stage" \
+   "$([ "$(jsonf outcome "$out")" = "staged" ] && [ "$_o17b_hash" = "$_o_target_hash" ] && echo 0 || echo 1)"
+git -C "$O_WT" config --worktree --unset remote.origin.url 2>/dev/null || true
+git -C "$O_WT" config --unset extensions.worktreeConfig 2>/dev/null || true
+git -C "$O_WT" remote add origin "$O_TARGET"
+
+# (ii) broken [include]
+new_o orig17c
+printf 'not valid [[[\n' > "$ORIGSEC/broken-include.cfg"
+git -C "$O_WT" config --add include.path "$ORIGSEC/broken-include.cfg"
+out="$(o_stage orig17c "$O_BRIEF" "$O_WT" 2>/dev/null)"
+ck "T10o17c a broken [include] is refused at stage with no stage record, never none" \
+   "$(assert_refusal "$out" "repo-target-refused" "not-a-worktree" \
+      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+git -C "$O_WT" config --unset-all include.path 2>/dev/null || true
+
+# broken config.worktree
+new_o orig17d
+git -C "$O_WT" config extensions.worktreeConfig true
+_o_wt_gd="$(git -C "$O_WT" rev-parse --absolute-git-dir 2>/dev/null)"
+printf 'not valid [[[\n' > "$_o_wt_gd/config.worktree"
+out="$(o_stage orig17d "$O_BRIEF" "$O_WT" 2>/dev/null)"
+ck "T10o17d a broken config.worktree is refused at stage with no stage record, never none" \
+   "$(assert_refusal "$out" "repo-target-refused" "not-a-worktree" \
+      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+rm -f "$_o_wt_gd/config.worktree"
+git -C "$O_WT" config --unset extensions.worktreeConfig 2>/dev/null || true
+
+# (iii) a nested linked worktree whose .git vanished under an enclosing primary with $O_TARGET refuses
+# (no stage.json), never walking up to the primary's origin.
+new_o orig17e
+_o_primary="$ORIGSEC/primary"; rm -rf "$_o_primary"
+git init -q "$_o_primary"
+git -C "$_o_primary" checkout -q -b main 2>/dev/null || true
+git -C "$_o_primary" -c user.email=t@t -c user.name=t commit -q --allow-empty -m primary 2>/dev/null
+git -C "$_o_primary" remote add origin "$O_TARGET"
+_o_nested="$_o_primary/.worktrees/nested-wt"
+git -C "$_o_primary" worktree add -q -b fix/origin "$_o_nested" main
+rm -f "$_o_nested/.git"
+out="$(o_stage orig17e "$O_BRIEF" "$_o_nested" 2>/dev/null)"
+ck "T10o17e a nested linked worktree whose .git vanished is refused at stage with no stage record, never walking up to the primary" \
+   "$(assert_refusal "$out" "repo-target-refused" "nested-worktree-path" \
+      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ] || exit 1

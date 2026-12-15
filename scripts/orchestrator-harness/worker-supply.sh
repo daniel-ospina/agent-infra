@@ -659,16 +659,18 @@ _wt_origin_identity() { # <worktree>
   _top="$(_wt_origin_git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || { printf 'unreadable:origin-read\n'; return 0; }
   _top="$(CDPATH= cd -P -- "$_top" 2>/dev/null && pwd -P)" || { printf 'unreadable:origin-read\n'; return 0; }
   [ "$_top" = "$_root" ] || { printf 'unreadable:origin-read\n'; return 0; }
-  # Gate on `remote.origin.url` BEFORE hashing: an absent or URL-less remote is `none`, a broken config
-  # (`.git/config`, `config.worktree`, or an `[include]`) is a read failure, and an empty `url =` is
-  # refused so `remote get-url` can never print the literal `origin`. `_wt_origin_git` keeps any
-  # global/system value out of this gate.
-  _raw="$(_wt_origin_git -C "$1" config --get-all --includes remote.origin.url 2>/dev/null)"; _cfg_rc=$?
+  # Gate on the EFFECTIVE final `remote.origin.url` entry BEFORE hashing: `config --get --includes`
+  # returns only the last value — a trailing empty `url =` reset reads empty with rc=0 (instead of
+  # letting `remote get-url` print the literal `origin`), an unset/URL-less remote is `none`, and a
+  # broken config (`.git/config`, `config.worktree`, `[include]`) is a read failure. The
+  # `tr -d '[:space:]'` gate then rejects a whitespace-only URL without stripping one real byte from
+  # `$_u` before it reaches the sha256 on stdin. `_wt_origin_git` keeps any global/system value out.
+  _raw="$(_wt_origin_git -C "$1" config --get --includes remote.origin.url 2>/dev/null)"; _cfg_rc=$?
   if [ "$_cfg_rc" -eq 1 ]; then printf 'none\n'; return 0; fi
   if [ "$_cfg_rc" -ne 0 ]; then printf 'unreadable:origin-read\n'; return 0; fi
-  if [ -z "$(printf '%s' "$_raw" | tr -d '\n')" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
+  if [ -z "$_raw" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
   if _u="$(_wt_origin_git -C "$1" remote get-url origin 2>/dev/null)"; then
-    [ -n "$_u" ] || { printf 'unreadable:empty-origin\n'; return 0; }
+    if [ -z "$(printf '%s' "$_u" | tr -d '[:space:]')" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
     if _d="$(printf '%s' "$_u" | python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" && [ -n "$_d" ]; then
       printf '%s\n' "$_d"
     else
@@ -786,7 +788,7 @@ pass() {
   local complete=0 retired=0 retired_new=0 ret_note="" age=0 m_age=""
   local n_offered=0 n_dead_total=0 refused=0 budget_full=0 exhausted=0 no_record=0 stale_brief=0
   local f name wt prompt kind stamp wt_branch rec_branch wt_state capr sig hold bgrc stale_note prev_stale
-  local wt_now prompt_now ret_reason rec_gitdir rec_head rec_origin rec_origin_now rec_gd_phys
+  local wt_now prompt_now ret_reason rec_gitdir rec_head rec_origin rec_origin_now rec_origin_pre rec_gd_phys
   local live_names="" hold_name=""
   _clear_git_repo_env
 
@@ -955,6 +957,10 @@ pass() {
       log_line "$name: not re-offered — checkout identity at $wt belongs to a different repository destination than the recorded order (recorded '$rec_origin', current '$rec_origin_now'); the brief was NOT graded and the order was NOT retired"
       continue
     fi
+    # ⛔ CAPTURE THIS PASS'S OWN PRE-GRADE ORIGIN (#4152): a `legacy` order carries no digest, so the
+    # post-grade swap check below compares against what THIS pass measured before `brief_verdict`,
+    # never against a digest the order does not have.
+    rec_origin_pre="$rec_origin_now"
     # ⛔ ANOTHER ORDER MAY HOLD THIS WORKTREE UNDER A DIFFERENT NAME (see worktree_holder). Refuse,
     # and move the pool census with it: a worktree with a live worker on it IS a held slot, and an
     # unanswerable read is UNKNOWN — never a licence to spawn blind.
@@ -996,9 +1002,9 @@ pass() {
         log_line "$name: not re-offered — local repository destination is unreadable at $wt after brief grading (${rec_origin_now#unreadable:}); the brief verdict was discarded and the order was NOT retired"
         continue ;;
     esac
-    if [ "$rec_origin" != "legacy" ] && [ "$rec_origin_now" != "$rec_origin" ]; then
+    if [ "$rec_origin_now" != "$rec_origin_pre" ]; then
       no_record=$(( no_record + 1 ))
-      log_line "$name: not re-offered — checkout repository destination at $wt changed during brief grading (recorded '$rec_origin', current '$rec_origin_now'); the brief verdict was discarded and the order was NOT retired"
+      log_line "$name: not re-offered — checkout repository destination at $wt changed during brief grading (recorded '$rec_origin_pre', current '$rec_origin_now'); the brief verdict was discarded and the order was NOT retired"
       continue
     fi
     if [ "$bgrc" = 80 ]; then
