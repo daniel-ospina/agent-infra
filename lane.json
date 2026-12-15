@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/repair-16312-r4-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16312-skills-upgrade"
+    },
+    {
+      "kind": "sha",
+      "value": "421cf1b9bc83480036580b2929a5330453864ebf"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/skills-16312-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3631,
+  "ended_at": 1797370768,
+  "exit_code": 0,
+  "heartbeat_at": 1797370768,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-repair-16312-r4-dec15-1797367137-p1038225-8055c58a",
+  "lease_until": 1797407368,
+  "pid": 1038225,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797367137,
+  "state": "DONE",
+  "tag": "repair-16312-r4-dec15",
+  "worktree": "/home/cmux/fx15583/.worktrees/skills-16312-dec15"
+}
