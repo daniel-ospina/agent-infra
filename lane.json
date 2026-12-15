@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16382-python-runpath.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16382-fix-python-runpath"
+    },
+    {
+      "kind": "sha",
+      "value": "f18d54ca84c08b4b1359deeea707fe1b95e0429c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16382-python-runpath"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3600,
+  "duration_s": 2818,
+  "ended_at": 1797362390,
+  "exit_code": 0,
+  "heartbeat_at": 1797362390,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-16382-python-runpath-1797359572-p1943334-54406825",
+  "lease_until": 1797365990,
+  "pid": 1943334,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797359572,
+  "state": "DONE",
+  "tag": "fix-16382-python-runpath",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16382-python-runpath"
+}
