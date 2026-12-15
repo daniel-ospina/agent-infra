@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/merge-16291.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14910-containment-review-fixes"
+    },
+    {
+      "kind": "sha",
+      "value": "819ec78b39b17ce8cb8653aeb8ff2d0ea2fd0f43"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/tm-14910"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 153,
+  "ended_at": 1797295835,
+  "exit_code": 0,
+  "heartbeat_at": 1797295835,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "reviewer",
+  "lane_id": "pi-cell-5.kreviewer-16291-1797295682-p3556281-1438b625",
+  "lease_until": 1797298235,
+  "pid": 3556281,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797295682,
+  "state": "DONE",
+  "tag": "16291",
+  "worktree": "/home/cmux/tortoise/.worktrees/tm-14910"
+}
