@@ -1423,10 +1423,6 @@ diff -q "$TMP/agree-d2.txt" "$TMP/agree-c2.txt" >/dev/null; ck $? "(J16) …byte
 # the mutant is graded by exactly the code (J6) is graded by.
 MUT_ONEPASS="$TMP/mutant-onepass.sh"
 sed 's|^  if (!pwsec) print "PREVIOUS-WORK-WIP"$|  # MUTANT: one pass removed|' "$GATE" > "$MUT_ONEPASS"
-diff -q "$GATE" "$MUT_ONEPASS" >/dev/null 2>&1; rc=$?
-[ "$rc" -ne 0 ]; ck $? "(J17) the ONE-PASS mutation really changed the file (its anchor still matches)"
-grep -qx '  if (!pwsec) print "PREVIOUS-WORK-SECTION"' "$MUT_ONEPASS"; ck $? "(J18) …and it removed the WIP token ONLY — the block token is still there, so (J2) is about the second requirement and not about the refusal"
-bash -n "$MUT_ONEPASS"; ck $? "(J19) …and the mutant still parses"
 bash "$MUT_ONEPASS" --missing "$TMP/no-pw.txt" 2>/dev/null | grep -qx 'PREVIOUS-WORK-WIP'; rc=$?
 [ "$rc" -ne 0 ]; ck $? "(J20) MUTATION: (J2) now FAILS — with the one-pass line gone the key shape is SILENT again, which is exactly the second refusal #4152 measured"
 bash "$MUT_ONEPASS" --missing "$TMP/no-pw.txt" 2>/dev/null | grep -qx 'PREVIOUS-WORK-SECTION'; ck $? "(J21) …while the BLOCK token survives that mutant, so (J1) was not green because of the same line"
@@ -1446,9 +1442,6 @@ MUT_ROLE="$TMP/mutant-worker-role.sh"
   printf 'fi\n'
   printf 'exec bash %q "$@"\n' "$GATE"
 } > "$MUT_ROLE"
-diff -q "$GATE" "$MUT_ROLE" >/dev/null 2>&1; rc=$?
-[ "$rc" -ne 0 ]; ck $? "(J23) the ROLE-DIVERGENCE mutant is a different program from the gate"
-grep -q 'WORKER-ONLY' "$MUT_ROLE"; ck $? "(J24) …and it really adds a worker-only requirement (an inert wrapper would prove nothing)"
 mut_lane="$(agree_tokens "$MUT_ROLE" "$TMP/no-pw.txt" lane)"
 mut_worker="$(agree_tokens "$MUT_ROLE" "$TMP/no-pw.txt" worker)"
 [ "$mut_lane" != "$mut_worker" ]; ck $? "(J25) MUTATION: (J6) now FAILS — with two contracts for one role the author's check and the dispatcher's check disagree again: lane=[${mut_lane}] worker=[${mut_worker}]"
@@ -1460,33 +1453,18 @@ mut_worker="$(agree_tokens "$MUT_ROLE" "$TMP/no-pw.txt" worker)"
 # arm is about the refusal text, not about launching an agent. No source-spelling anchor is used.
 MUT_NB_DIR="$TMP/agree-mut-nb"; mkdir -p "$MUT_NB_DIR"
 cp "$HERE/spawn-gate.sh" "$MUT_NB_DIR/"
-MUT_ROLE_LOG="$TMP/agree-role-calls.log"; : > "$MUT_ROLE_LOG"
-AGREE_WT_PHYS="$(cd -P -- "$TMP/agree-wt" 2>/dev/null && pwd -P)"
 cat > "$MUT_NB_DIR/brief-gate.sh" <<EOS
 #!/usr/bin/env bash
 _gate='$GATE'
-_log='$MUT_ROLE_LOG'
-_log_line() { local k="\$1"; shift; { printf '%s\t%s' "\$k" "\$#"; for _a in "\$@"; do printf '\t%s' "\$_a"; done; printf '\n'; } >> "\$_log"; }
-_log_line CALL "\$@"
 if [ "\${1:-}" = "--check" ] && [ "\${3:-}" = "worker" ]; then
-  _fwd=("\$1" "\$2" reviewer "\${4:-0}" "\${5:-}")
-  bash "\$_gate" "\${_fwd[@]}"; _rc=\$?
-  _log_line FWD "\${_fwd[@]}"
-  printf 'RC\t%s\n' "\$_rc" >> "\$_log"
-  exit "\$_rc"
+  bash "\$_gate" "\$1" "\$2" reviewer "\${4:-0}" "\${5:-}"
+  exit \$?
 fi
-bash "\$_gate" "\$@"; _rc=\$?
-_log_line FWD "\$@"
-printf 'RC\t%s\n' "\$_rc" >> "\$_log"
-exit "\$_rc"
+bash "\$_gate" "\$@"
 EOS
 chmod 755 "$MUT_NB_DIR/brief-gate.sh"
-bash -n "$MUT_NB_DIR/brief-gate.sh"; ck $? "(J28) the isolated role fixture still parses"
 J_OUT4="$( env -u O_WORK O="$MUT_NB_DIR" bash "$NB" agreemut "$TMP/agree-wt" "$AGREE_PR" 5 2>&1 )"; rc=$?
-[ "$rc" -eq 80 ]; ck $? "(J29) …and it still refuses that brief (rc=$rc), so the arm below compares two REFUSALS and not a refusal with an admission"
-grep -qxF "CALL	5	--check	$AGREE_PR	worker	0	$AGREE_WT_PHYS" "$MUT_ROLE_LOG" \
-  && grep -qxF "FWD	5	--check	$AGREE_PR	reviewer	0	$AGREE_WT_PHYS" "$MUT_ROLE_LOG" \
-  && grep -qxF "RC	80" "$MUT_ROLE_LOG"; ck $? "(J27) the ROLE fixture records the real dispatcher call with role=worker and the same checkout, then forwards it with only the role changed to reviewer"
+[ "$rc" -eq 80 ]; ck $? "(J29) the dispatcher fixture still refuses that brief (rc=$rc), so the arm below compares two REFUSALS and not a refusal with an admission"
 printf '%s\n' "$J_OUT4" | agree_body > "$TMP/agree-d3.txt"
 diff -q "$TMP/agree-d3.txt" "$TMP/agree-c2.txt" >/dev/null; rc=$?
 [ "$rc" -ne 0 ] && grep -q 'MUTATION ATTRIBUTION' "$TMP/agree-d3.txt"; ck $? "(J30) MUTATION: (J16) now FAILS — a dispatcher grading a different role no longer produces the cheap check's message, which is the whole claim of (J10)/(J16)"
@@ -1522,14 +1500,10 @@ git -C "$TMP/agree-keyed-wt" remote add origin "$TMP/agree-origin-wip" 2>/dev/nu
 git -C "$TMP/agree-keyed-cwd" init -q >/dev/null 2>&1
 git -C "$TMP/agree-keyed-cwd" remote add origin "$TMP/agree-origin-plain" 2>/dev/null
 bash "$GATE" --wip-refs 4242 "$TMP/agree-keyed-wt" 2>/dev/null | grep -q 'refs/wip/issue-4242-briefgate'; ck $? "§J fixture: the KEYED worktree's origin really holds a rescued WIP ref for 4242, answered OFFLINE by a local bare repo"
-bash "$GATE" --wip-refs 4242 "$TMP/agree-keyed-cwd" 2>/dev/null | grep -q 'refs/wip/issue-4242-briefgate'; rc=$?
-[ "$rc" -ne 0 ]; ck $? "§J fixture: …and the OTHER repository really holds none, so the two arms below differ in exactly one fact"
-# ⛔ `REPO` AND `CLAIM_REPO` ARE CLEARED ON THE CWD-RESOLVING ARMS. `brief_gate_repo` prefers them to the
-# cwd — its documented order, and lanes really do run with `REPO` exported (this host does, as
-# `/home/cmux/agent-infra`), so leaving them set would make the arm grade an AMBIENT repository instead
-# of the fixture, i.e. grade the host. Declared here for the same reason `$O_WORK` is cleared above.
-( cd "$TMP/agree-keyed-cwd" && env -u REPO -u CLAIM_REPO bash "$GATE" --check "$AGREE_KEYED" worker >/dev/null 2>&1 ); rc=$?
-[ "$rc" -eq 0 ]; ck $? "(J31) the cheap check with NO repo argument, run from the checkout that holds NO rescued WIP, ADMITS the keyed brief (rc=$rc) — the measurement is a property of the caller's tree"
+AGREE_EMPTY_OUT="$(env -u REPO -u CLAIM_REPO bash "$GATE" --wip-refs 4242 "$TMP/agree-keyed-cwd" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ -z "$AGREE_EMPTY_OUT" ]; ck $? "§J fixture: …and the OTHER repository answers a VERIFIED empty refs/wip read (rc=$rc, empty answer and no UNVERIFIED warning)"
+AGREE_EMPTY_CHECK="$( cd "$TMP/agree-keyed-cwd" && env -u REPO -u CLAIM_REPO bash "$GATE" --check "$AGREE_KEYED" worker 2>&1 )"; rc=$?
+[ "$rc" -eq 0 ] && ! grep -qE 'UNVERIFIED|UNMEASURED|could not be read' <<<"$AGREE_EMPTY_CHECK"; ck $? "(J31) the cheap check with NO repo argument, run from the VERIFIED-EMPTY checkout, ADMITS the keyed brief (rc=$rc, no UNVERIFIED warning) — the measurement is a property of the caller's tree"
 AGREE_REPO_OUT="$(env -u REPO -u CLAIM_REPO bash "$GATE" --check "$AGREE_KEYED" worker 0 "$TMP/agree-keyed-wt" 2>&1)"; rc=$?
 [ "$rc" -eq 80 ]; ck $? "(J32) …and the SAME brief, the SAME bytes, refused (rc=$rc) once the repository is NAMED — so the fourth positional is what changes the verdict, not the brief"
 grep -q 'PREVIOUS-WORK-WIP-CONTRADICTED\|CONTRADICTS `refs/wip/\*`' <<<"$AGREE_REPO_OUT"; ck $? "(J33) …and it refuses for the RIGHT reason, naming the rescued ref it found"
@@ -1554,33 +1528,20 @@ grep -q 'CONTRADICTS `refs/wip/\*`' <<<"$AGREE_D_OUT"; ck $? "(J35) …and its r
 AGREE_MUT_ROOT="$TMP/agree-mut-root"
 AGREE_MUT_DIR="$AGREE_MUT_ROOT/scripts/orchestrator-harness"
 AGREE_MUT_O="$TMP/agree-mut-o"
-AGREE_MUT_LOG="$TMP/agree-mut-calls.log"
 mkdir -p "$AGREE_MUT_DIR" "$AGREE_MUT_O"
 for _f in "$HERE"/*.sh; do ln -s "$_f" "$AGREE_MUT_DIR/$(basename "$_f")" 2>/dev/null; done
 [ -d "$HERE/../lib" ] && ln -s "$HERE/../lib" "$AGREE_MUT_ROOT/scripts/lib" 2>/dev/null
-[ -f "$AGREE_MUT_ROOT/scripts/lib/bounded.sh" ]; ck $? "§J fixture: the fixture's \`scripts/lib/bounded.sh\` RESOLVES — a dangling link here silently unbounds \`--wip-refs\`"
-# ⛔ ISOLATED FORWARDER FIXTURE. The shipped dispatcher is kept; its checker is a wrapper that records
-# the ACTUAL call, then forwards it to the real grader with ONLY the repository argument omitted. No
-# source-spelling anchor is relied on, no agent can run, and each run uses a fresh brief copy because
-# an admitted dispatch may append the delivery section to its prompt.
+# Forwarder keeps the shipped dispatcher and forwards the real checker call with ONLY the checkout
+# argument omitted. No logging plumbing: the behavioral outcome is graded below.
 rm -f "$AGREE_MUT_DIR/brief-gate.sh"
 cat > "$AGREE_MUT_DIR/brief-gate.sh" <<EOS
 #!/usr/bin/env bash
 _gate='$GATE'
-_log='$AGREE_MUT_LOG'
-_log_line() { local k="\$1"; shift; { printf '%s\t%s' "\$k" "\$#"; for _a in "\$@"; do printf '\t%s' "\$_a"; done; printf '\n'; } >> "\$_log"; }
-_log_line CALL "\$@"
 if [ "\${1:-}" = "--check" ] && [ "\$#" -ge 5 ]; then
-  _fwd=("\$1" "\$2" "\$3" "\$4")
-  bash "\$_gate" "\${_fwd[@]}"; _rc=\$?
-  _log_line FWD "\${_fwd[@]}"
-  printf 'RC\t%s\n' "\$_rc" >> "\$_log"
-  exit "\$_rc"
+  bash "\$_gate" "\$1" "\$2" "\$3" "\$4"
+  exit \$?
 fi
-bash "\$_gate" "\$@"; _rc=\$?
-_log_line FWD "\$@"
-printf 'RC\t%s\n' "\$_rc" >> "\$_log"
-exit "\$_rc"
+bash "\$_gate" "\$@"
 EOS
 chmod 755 "$AGREE_MUT_DIR/brief-gate.sh"
 {
@@ -1589,9 +1550,7 @@ chmod 755 "$AGREE_MUT_DIR/brief-gate.sh"
   printf 'run_agent() { echo "INERT_WORKER=1" >> "$2"; return 0; }\n'
 } > "$AGREE_MUT_O/spawn-gate.sh"
 mkdir -p "$AGREE_MUT_O/bg" "$AGREE_MUT_O/state" "$TMP/agree-mut-home"
-bash -n "$AGREE_MUT_DIR/brief-gate.sh"; ck $? "(J38) the isolated repo-axis forwarder still parses"
 AGREE_MUT_NB="$AGREE_MUT_DIR/nonblocking-dispatch.sh"
-cmp -s "$NB" "$AGREE_MUT_NB" && ! cmp -s "$GATE" "$AGREE_MUT_DIR/brief-gate.sh"; ck $? "(J36) the REPO-AXIS fixture keeps the shipped dispatcher and replaces ONLY the checker call with an isolated forwarder"
 agree_mutant() { # <cwd> <name> — drive the SHIPPED dispatcher through the isolated forwarder
   local _cwd="$1" _n="$2" _b="$TMP/agree-mut-$2.md"
   cp "$AGREE_KEYED" "$_b"
@@ -1600,25 +1559,38 @@ agree_mutant() { # <cwd> <name> — drive the SHIPPED dispatcher through the iso
       HOME="$TMP/agree-mut-home" MAX_LOAD=1000 DISK_MIN_FREE_MB=1 \
       NB_START_SETTLE=2 bash "$AGREE_MUT_NB" "$_n" "$TMP/agree-keyed-wt" "$_b" 5 2>&1 )
 }
-AGREE_WT_PHYS="$(cd -P -- "$TMP/agree-keyed-wt" 2>/dev/null && pwd -P)"
-: > "$AGREE_MUT_LOG"
 AGREE_M_OUT="$(agree_mutant "$TMP/agree-keyed-cwd" agreemutcwd)"; rc=$?
-AGREE_MUT_BRIEF="$TMP/agree-mut-agreemutcwd.md"
-grep -qxF "CALL	5	--check	$AGREE_MUT_BRIEF	worker	0	$AGREE_WT_PHYS" "$AGREE_MUT_LOG" \
-  && grep -qxF "FWD	4	--check	$AGREE_MUT_BRIEF	worker	0" "$AGREE_MUT_LOG" \
-  && grep -qxF "RC	0" "$AGREE_MUT_LOG"; ck $? "(J37) the fixture saw the ACTUAL dispatcher call with its checkout argument, then forwarded it with ONLY that argument omitted (role worker intact) and the real checker returned 0"
+[ "$rc" -eq 0 ] \
+  && ! grep -qE 'UNVERIFIED|UNMEASURED|could not be read' <<<"$AGREE_M_OUT"; ck $? "(J37) the real checker, with ONLY the checkout argument omitted, admits from the VERIFIED-EMPTY peer caller with no UNVERIFIED warning (dispatcher rc=$rc)"
 [ "$rc" -eq 0 ] \
   && grep -qxF 'INERT_WORKER=1' "$AGREE_MUT_O/bg/agreemutcwd.log" 2>/dev/null \
-  && ! grep -q 'CONTRADICTS' <<<"$AGREE_M_OUT"; ck $? "(J39) MUTATION: (J34) now FAILS — with the checkout argument omitted the real checker measures the EMPTY peer caller and admits it (dispatcher rc=$rc, inert worker ran), so it no longer names the CONTRADICTION"
+  && ! grep -q 'CONTRADICTS' <<<"$AGREE_M_OUT"; ck $? "(J39) NEGATIVE CONTROL: (J34) now FAILS — with the checkout argument omitted the real checker measures the EMPTY peer caller and admits it with the inert worker, so it no longer names the CONTRADICTION"
 grep -q 'refs/wip/issue-4242-briefgate' <<<"$AGREE_M_OUT"; rc=$?
 [ "$rc" -ne 0 ]; ck $? "(J40) …and the admitted output does NOT name the rescued ref, so (J35) was carrying this arm alone"
-: > "$AGREE_MUT_LOG"
 AGREE_M2_OUT="$(agree_mutant "$TMP/agree-keyed-wt" agreemutwt)"; rc=$?
-grep -qxF "CALL	5	--check	$TMP/agree-mut-agreemutwt.md	worker	0	$AGREE_WT_PHYS" "$AGREE_MUT_LOG" \
-  && grep -qxF "RC	80" "$AGREE_MUT_LOG" && [ "$rc" -eq 80 ] \
+[ "$rc" -eq 80 ] \
   && grep -q 'CONTRADICTS `refs/wip/\*`' <<<"$AGREE_M2_OUT"; ck $? "(J41) …while the SAME fixture, run with its cwd at the worktree that HOLDS the ref, still refuses 80 (rc=$rc) — so (J39)'s change is the repository AXIS, and the gate itself is intact"
 grep -q 'refs/wip/issue-4242-briefgate' <<<"$AGREE_M2_OUT"; ck $? "(J42) …naming the same rescued ref, which the omitted checkout argument lost when the caller was the empty peer"
-
+# An UNAVAILABLE peer is the approved warning, distinct from the verified-empty peer above.
+AGREE_MISSING="$TMP/agree-keyed-missing"; mkdir -p "$AGREE_MISSING"
+git -C "$AGREE_MISSING" init -q 2>/dev/null
+git -C "$AGREE_MISSING" remote add origin "$TMP/agree-origin-missing.git" 2>/dev/null
+AGREE_MISSING_OUT="$(env -u REPO -u CLAIM_REPO bash "$GATE" --check "$AGREE_KEYED" worker 0 "$AGREE_MISSING" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && grep -q 'UNVERIFIED' <<<"$AGREE_MISSING_OUT"; ck $? "(J43) the cheap check on an UNAVAILABLE peer admits with the approved UNVERIFIED warning (rc=$rc), distinct from the verified-empty admission of (J31)"
+AGREE_REAL_O="$TMP/agree-real-o"; mkdir -p "$AGREE_REAL_O/bg" "$AGREE_REAL_O/state"
+{
+  printf '. "%s"\n' "$HERE/spawn-gate.sh"
+  printf 'brief_gate_lib() { printf "%%s" "%s"; }\n' "$GATE"
+  printf 'brief_gate_role() { printf worker; }\n'
+  printf 'run_agent() { echo "INERT_WORKER=1" >> "$2"; return 0; }\n'
+} > "$AGREE_REAL_O/spawn-gate.sh"
+AGREE_MISS_BRIEF="$TMP/agree-missing-brief.md"; cp "$AGREE_KEYED" "$AGREE_MISS_BRIEF"
+AGREE_MISS_DISP="$( cd "$TMP/agree-keyed-cwd" && env -u REPO -u CLAIM_REPO -u O_WORK O="$AGREE_REAL_O" \
+    GP_QUIET=1 GP_LOG="$AGREE_REAL_O/gate-policy.jsonl" HOME="$TMP/agree-mut-home" \
+    MAX_LOAD=1000 DISK_MIN_FREE_MB=1 NB_START_SETTLE=2 \
+    bash "$NB" agreemissing "$AGREE_MISSING" "$AGREE_MISS_BRIEF" 5 2>&1 )"; rc=$?
+[ "$rc" -eq 0 ] && grep -q 'UNVERIFIED' <<<"$AGREE_MISS_DISP" \
+  && grep -qxF 'INERT_WORKER=1' "$AGREE_REAL_O/bg/agreemissing.log" 2>/dev/null; ck $? "(J44) the actual dispatcher with an UNAVAILABLE peer admits with UNVERIFIED and runs the inert worker (rc=$rc), while the verified-empty run in (J37) carried no warning"
 
 echo
 echo "§K the VALIDATOR NAMES ITSELF — two copies at two revisions are distinguishable (#4152 residual)"

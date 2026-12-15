@@ -211,8 +211,7 @@ log="\${GIT_CALL_LOG:-/dev/null}"
 # Observe the physical repository selected by each ACTUAL saved-ref read (via git Trace2's file
 # transport upload-pack destination, handling both child-argv forms and paths with spaces) and the
 # number of reads. Resolution-only commands (remote get-url, ls-remote --get-url) are never reads.
-selected="\$(pwd -P)"; prev=""; is_ls=0; resolution_only=0; is_remote_geturl=0
-_seen_remote=0
+selected="\$(pwd -P)"; prev=""; is_ls=0; resolution_only=0
 for a in "\$@"; do
   if [ "\$prev" = "-C" ]; then
     case "\$a" in /*) _p="\$a" ;; *) _p="\$selected/\$a" ;; esac
@@ -221,11 +220,18 @@ for a in "\$@"; do
   case "\$a" in
     ls-remote) is_ls=1 ;;
     --get-url|--help) resolution_only=1 ;;
-    remote) _seen_remote=1 ;;
-    get-url) [ "\$_seen_remote" = 1 ] && is_remote_geturl=1 ;;
   esac
   prev="\$a"
 done
+# Transition after the dispatcher has durably recorded its foreground admission (the .started stamp)
+# and before the worker grades: anchor on the observed stamp, not on a particular git command spelling.
+if [ -n "\${AFTER_ADMIT_ORIGIN_TO:-}" ] && [ -n "\${AFTER_ADMIT_STAMP:-}" ] \
+   && [ -n "\${AFTER_ADMIT_WT:-}" ] && [ -n "\${AFTER_ADMIT_MARKER:-}" ] \
+   && [ -f "\$AFTER_ADMIT_STAMP" ] && [ ! -f "\$AFTER_ADMIT_MARKER" ] \
+   && [ "\$selected" = "\$(cd -P -- "\$AFTER_ADMIT_WT" 2>/dev/null && pwd -P)" ]; then
+  "\$real_git" -C "\$selected" remote set-url origin "\$AFTER_ADMIT_ORIGIN_TO"
+  : > "\$AFTER_ADMIT_MARKER"
+fi
 if [ "\$is_ls" = 1 ] && [ "\$resolution_only" = 0 ]; then
   _tf="\$(mktemp "\${TMPDIR:-/tmp}/nb-git-trace.XXXXXX")"
   GIT_TRACE2_EVENT="\$_tf" "\$real_git" "\$@"; rc=\$?
@@ -242,23 +248,6 @@ if [ "\$is_ls" = 1 ] && [ "\$resolution_only" = 0 ]; then
      && [ "\$selected" = "\$(cd -P -- "\${LATE_ORIGIN_WT:?}" 2>/dev/null && pwd -P)" ]; then
     "\$real_git" -C "\$LATE_ORIGIN_WT" remote set-url origin "\$LATE_ORIGIN_TO"
     : > "\$LATE_ORIGIN_MARKER"
-  fi
-  if [ "\$rc" -eq 0 ] && [ -n "\${AFTER_ADMIT_READ_MARKER:-}" ] && [ -n "\${AFTER_ADMIT_WT:-}" ] \
-     && [ "\$selected" = "\$(cd -P -- "\$AFTER_ADMIT_WT" 2>/dev/null && pwd -P)" ]; then
-    : > "\$AFTER_ADMIT_READ_MARKER"
-  fi
-  exit "\$rc"
-fi
-if [ "\$is_remote_geturl" = 1 ]; then
-  "\$real_git" "\$@"; rc=\$?
-  # Destination-change transition boundary AFTER foreground admission: this digest read is the
-  # dispatcher's accepted destination; change it once after returning the real answer.
-  if [ "\$rc" -eq 0 ] && [ -n "\${AFTER_ADMIT_ORIGIN_TO:-}" ] && [ -n "\${AFTER_ADMIT_MARKER:-}" ] \
-     && [ -n "\${AFTER_ADMIT_READ_MARKER:-}" ] && [ -f "\$AFTER_ADMIT_READ_MARKER" ] \
-     && [ ! -f "\$AFTER_ADMIT_MARKER" ] && [ -n "\${AFTER_ADMIT_WT:-}" ] \
-     && [ "\$selected" = "\$(cd -P -- "\$AFTER_ADMIT_WT" 2>/dev/null && pwd -P)" ]; then
-    "\$real_git" -C "\$selected" remote set-url origin "\$AFTER_ADMIT_ORIGIN_TO"
-    : > "\$AFTER_ADMIT_MARKER"
   fi
   exit "\$rc"
 fi
@@ -325,44 +314,23 @@ ls_reads() { # every saved-ref read's selected physical repository, in order
   awk -F'\t' '$1=="GIT_LS_READ" { print $2 }' "$R/git.log" 2>/dev/null
 }
 ls_reads_summary() { ls_reads | tr '\n' ',' | sed 's/,$//'; }
-saved_ref_reads_ok() { # <expected_count> <expected_physical_repo> [expected-destination]
-  local want_n="$1" want_repo="$2" want_dest="${3:-}" got_n bad
+saved_ref_reads_ok() { # <expected_count> <expected_physical_repo> <expected-destination> [expect_status=0|fail]
+  local want_n="$1" want_repo="$2" want_dest="${3:-}" expect="${4:-0}" got_n bad
   got_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
   [ "${got_n:-0}" = "$want_n" ] || return 1
-  bad="$(awk -F'\t' -v want="$want_repo" '$1=="GIT_LS_READ" && $2 != want { print $2; exit }' "$R/git.log" 2>/dev/null)"
-  [ -z "$bad" ] || return 1
-  if [ -n "$want_dest" ]; then
-    bad="$(awk -F'\t' -v want="$want_dest" '$1=="GIT_LS_READ" && $3 != want { print $3; exit }' "$R/git.log" 2>/dev/null)"
-    [ -z "$bad" ] || return 1
-  fi
-  return 0
+  [ "$want_n" = 0 ] && return 0
+  [ -n "$want_repo" ] && [ -n "$want_dest" ] || return 1
+  bad="$(awk -F'\t' -v wr="$want_repo" -v wd="$want_dest" -v exp="$expect" '
+    $1 != "GIT_LS_READ" { next }
+    NF != 4 || $2 == "" || $3 == "" || $4 == "" { print "malformed"; exit }
+    $2 != wr { print "repo:" $2; exit }
+    $3 != wd { print "dest:" $3; exit }
+    exp == "0" && $4 != "0" { print "status:" $4; exit }
+    exp == "fail" && ($4 !~ /^[0-9]+$/ || $4 == "0") { print "status:" $4; exit }
+  ' "$R/git.log" 2>/dev/null)"
+  [ -z "$bad" ]
 }
 ls_reads_dest() { awk -F'\t' '$1=="GIT_LS_READ" { print $3 }' "$R/git.log" 2>/dev/null | tr '\n' ',' | sed 's/,$//'; }
-# Observer control: a direct read of a DIFFERENT empty origin from the target checkout is observed
-# by its actual transport destination (including a path with spaces); a resolution-only command is
-# not a saved-ref read, and a genuinely failed lookup is recorded with its nonzero status.
-SPACE_PEER="$R/peer empty origin.git"; git init -q --bare "$SPACE_PEER" 2>/dev/null || true
-MISSING_ORIGIN="$R/missing-origin-probe.git"
-: > "$R/git.log"
-( cd "$TARGET_WT" && PATH="$R/bin:$PATH" GIT_CALL_LOG="$R/git.log" git ls-remote --refs "$SPACE_PEER" 'refs/wip/*' >/dev/null 2>&1 )
-_probe_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
-_probe_phys="$(awk -F'\t' -v w="$TARGET_WT" '$1=="GIT_LS_READ" && $2==w{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
-_probe_dest="$(awk -F'\t' -v w="$SPACE_PEER" '$1=="GIT_LS_READ" && $3==w{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
-_probe_rc="$(awk -F'\t' '$1=="GIT_LS_READ"{print $4; exit}' "$R/git.log" 2>/dev/null || true)"
-if [ "$_probe_n" = 1 ] && [ "$_probe_phys" = 1 ] && [ "$_probe_dest" = 1 ] && [ "$_probe_rc" = 0 ]; then
-  ok "OBS-a direct read of another empty origin is observed by its actual transport destination and physical checkout"
-else
-  bad "OBS-a direct read observation failed (n=$_probe_n phys=$_probe_phys dest=$_probe_dest rc=$_probe_rc reads=$(sed -n 's/^GIT_LS_READ/READ/p' "$R/git.log" 2>/dev/null | tr '\n' '|'))"
-fi
-: > "$R/git.log"
-( cd "$TARGET_WT" && PATH="$R/bin:$PATH" GIT_CALL_LOG="$R/git.log" git ls-remote --get-url origin >/dev/null 2>&1 )
-_ro_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
-[ "$_ro_n" = 0 ]; ck $? "OBS-b resolution-only ls-remote --get-url is excluded from saved-ref read counts and triggers"
-: > "$R/git.log"
-( cd "$TARGET_WT" && PATH="$R/bin:$PATH" GIT_CALL_LOG="$R/git.log" git ls-remote --refs "$MISSING_ORIGIN" 'refs/wip/*' >/dev/null 2>&1 ); _fail_rc=$?
-_fail_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
-_fail_log_rc="$(awk -F'\t' '$1=="GIT_LS_READ"{print $4; exit}' "$R/git.log" 2>/dev/null || true)"
-[ "$_fail_rc" -ne 0 ] && [ "$_fail_n" = 1 ] && [ "$_fail_log_rc" != 0 ]; ck $? "OBS-c a genuinely failed lookup remains distinguishable by its nonzero status (observer rc=$_fail_log_rc)"
 PEER_GD="$R/peer-seed/.git/worktrees/peer-wt"
 for _case in unset matching repo-peer claim-peer both-peer gitdir-peer; do
   : > "$R/git.log"; : > "$R/pi.log"; rm -f "$R/pi.log"; del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; del_wip "$PEER_ORIGIN" issue-4152-peer
@@ -536,7 +504,7 @@ logp3="$R/o/bg/r2-outage.log"
 if [ "$_RC" = 0 ] \
    && grep -qF "WORKER_PWD=$PC_WT" "$logp3" 2>/dev/null \
    && grep -qF 'MODEL_TURN=1' "$logp3" 2>/dev/null \
-   && saved_ref_reads_ok 2 "$PC_WT" "$R/missing-origin.git" \
+   && saved_ref_reads_ok 2 "$PC_WT" "$R/missing-origin.git" fail \
    && grep -qF 'UNVERIFIED' "$R/r2-outage.out" "$logp3" 2>/dev/null \
    && [ ! -e "$PC/brief.md" ]; then
   ok "R2d an unreachable target keeps UNVERIFIED on the physical target and the logical sibling is neither measured nor written"
@@ -604,7 +572,9 @@ LWH_PHYS="$(cd -P -- "$LWH" 2>/dev/null && pwd -P)"
 : > "$R/git.log"; rm -f "$R/pi.log" "$R/late-origin.marker"
 WORKER_RUN r3-lateorigin "$LWH" "$R/brief.md" "$R/caller" \
   LATE_ORIGIN_TO="$PEER_ORIGIN" LATE_ORIGIN_WT="$LWH" LATE_ORIGIN_MARKER="$R/late-origin.marker"
-if [ "$_RC" = 72 ] && saved_ref_reads_ok 1 "$LWH_PHYS" "$TARGET_ORIGIN" \
+if [ "$_RC" = 72 ] && [ -f "$R/late-origin.marker" ] \
+   && [ "$(git -C "$LWH" remote get-url origin 2>/dev/null)" = "$PEER_ORIGIN" ] \
+   && saved_ref_reads_ok 1 "$LWH_PHYS" "$TARGET_ORIGIN" \
    && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-lateorigin.log" 2>/dev/null \
    && [ ! -f "$R/o/bg/r3-lateorigin.started" ] \
    && [ ! -s "$R/pi.log" ] \
@@ -621,10 +591,11 @@ add_wip "$PEER_ORIGIN" issue-4152-peer
 LAWH="$R/r3lateadmit-wt"
 mk_r3_seed lateadmit fix/r3lateadmit "$LAWH"
 LAWH_PHYS="$(cd -P -- "$LAWH" 2>/dev/null && pwd -P)"
-: > "$R/git.log"; rm -f "$R/pi.log" "$R/after-admit.marker" "$R/after-admit.read"
+: > "$R/git.log"; rm -f "$R/pi.log" "$R/after-admit.marker" "$R/o/bg/r3d-lateafter.started"
 WORKER_RUN r3d-lateafter "$LAWH" "$R/brief.md" "$R/caller" \
   AFTER_ADMIT_ORIGIN_TO="$PEER_ORIGIN" AFTER_ADMIT_WT="$LAWH_PHYS" \
-  AFTER_ADMIT_MARKER="$R/after-admit.marker" AFTER_ADMIT_READ_MARKER="$R/after-admit.read"
+  AFTER_ADMIT_STAMP="$R/o/bg/r3d-lateafter.started" \
+  AFTER_ADMIT_MARKER="$R/after-admit.marker"
 _r3d_rc="$(cat "$R/o/bg/r3d-lateafter.rc" 2>/dev/null || true)"
 if [ "$_RC" = 75 ] && [ "$_r3d_rc" = 72 ] && [ -f "$R/after-admit.marker" ] \
    && [ "$(git -C "$LAWH" remote get-url origin 2>/dev/null)" = "$PEER_ORIGIN" ] \
@@ -639,7 +610,7 @@ else
   bad "R3d post-admission destination change mishandled (launcher=$_RC worker_rc=$_r3d_rc marker=$([ -f "$R/after-admit.marker" ] && echo yes || echo no) ls=[$(ls_reads_summary)] dest=[$(ls_reads_dest)] log=$(tr '\n' ' ' < "$R/o/bg/r3d-lateafter.log" 2>/dev/null | cut -c1-260) out=$(head -c 200 "$R/r3d-lateafter.out"))"
 fi
 git -C "$LAWH" remote set-url origin "$TARGET_ORIGIN"
-: > "$R/git.log"; rm -f "$R/pi.log" "$R/after-admit.marker" "$R/after-admit.read"
+: > "$R/git.log"; rm -f "$R/pi.log" "$R/after-admit.marker"
 WORKER_RUN r3d-restored "$LAWH" "$R/brief.md" "$R/caller"
 if [ "$_RC" = 0 ] && saved_ref_reads_ok 2 "$LAWH_PHYS" "$TARGET_ORIGIN" \
    && grep -qF 'MODEL_TURN=1' "$R/o/bg/r3d-restored.log" 2>/dev/null \

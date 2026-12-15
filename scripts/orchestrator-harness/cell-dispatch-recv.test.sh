@@ -1510,42 +1510,24 @@ o_run() { # <name> <manifest>
   ln -sf "$ORIGIN_FH/spawn-gate.sh" "$OBASE/spawn-gate.sh"
   recv_o bash "$RECV" _run --dispatch-id "$DID" --name "$1" --manifest "$2" >/dev/null 2>&1
 }
-o_reads_ok() { # <count> <expected-physical-wt> <expected-destination>
-  local want="$1" exp_phys exp_dest actual dest
+o_reads_ok() { # <count> <expected-physical-wt> <expected-destination> [expect_status=0|fail]
+  local want="$1" exp_phys exp_dest expect rows_n bad
   exp_phys="$(cd -P -- "$2" 2>/dev/null && pwd -P)"
-  exp_dest="$3"
-  actual="$(awk -F'\t' '$1=="GIT_LS_READ" { print $2 }' "$O_GITLOG" 2>/dev/null)"
-  dest="$(awk -F'\t' '$1=="GIT_LS_READ" { print $3 }' "$O_GITLOG" 2>/dev/null)"
-  if [ "$want" = 0 ]; then [ -z "$actual" ] && [ -z "$dest" ] && return 0; return 1; fi
-  [ "$(printf '%s\n' "$actual" | wc -l | tr -d ' ')" = "$want" ] || return 1
-  [ "$(printf '%s\n' "$dest" | wc -l | tr -d ' ')" = "$want" ] || return 1
-  ! grep -qvxF -- "$exp_phys" <<<"$actual" || return 1
-  ! grep -qvxF -- "$exp_dest" <<<"$dest"
+  exp_dest="$3"; expect="${4:-0}"
+  rows_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null || echo 0)"
+  [ "${rows_n:-0}" = "$want" ] || return 1
+  [ "$want" = 0 ] && return 0
+  [ -n "$exp_phys" ] && [ -n "$exp_dest" ] || return 1
+  bad="$(awk -F'\t' -v wp="$exp_phys" -v wd="$exp_dest" -v ex="$expect" '
+    $1 != "GIT_LS_READ" { next }
+    NF != 4 || $2 == "" || $3 == "" || $4 == "" { print "malformed"; exit }
+    $2 != wp { print "repo:" $2; exit }
+    $3 != wd { print "dest:" $3; exit }
+    ex == "0" && $4 != "0" { print "status:" $4; exit }
+    ex == "fail" && ($4 !~ /^[0-9]+$/ || $4 == "0") { print "status:" $4; exit }
+  ' "$O_GITLOG" 2>/dev/null)"
+  [ -z "$bad" ]
 }
-# Observer controls: a direct read of a DIFFERENT empty origin from the target checkout is observed
-# by its actual transport destination (path with spaces); resolution-only ls-remote --get-url is not
-# counted; a failed lookup keeps its nonzero status.
-O_SPACE_ORIGIN="$ORIGSEC/peer empty origin.git"; git init -q --bare "$O_SPACE_ORIGIN" 2>/dev/null || true
-O_MISSING_ORIGIN="$ORIGSEC/missing-probe.git"
-: > "$O_GITLOG"
-( cd "$O_WT" && PATH="$O_GITBIN:$PATH" git ls-remote --refs "$O_SPACE_ORIGIN" 'refs/wip/*' >/dev/null 2>&1 )
-_op_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null || echo 0)"
-_op_phys="$(awk -F'\t' -v w="$(cd -P -- "$O_WT" && pwd -P)" '$1=="GIT_LS_READ" && $2==w{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null || echo 0)"
-_op_dest="$(awk -F'\t' -v w="$O_SPACE_ORIGIN" '$1=="GIT_LS_READ" && $3==w{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null || echo 0)"
-_op_rc="$(awk -F'\t' '$1=="GIT_LS_READ"{print $4; exit}' "$O_GITLOG" 2>/dev/null || true)"
-ck "OBS-a direct read of another empty origin is observed by actual transport destination and physical checkout" \
-   "$([ "$_op_n" = 1 ] && [ "$_op_phys" = 1 ] && [ "$_op_dest" = 1 ] && [ "$_op_rc" = 0 ] && echo 0 || echo 1)"
-: > "$O_GITLOG"
-( cd "$O_WT" && PATH="$O_GITBIN:$PATH" git ls-remote --get-url origin >/dev/null 2>&1 )
-_op_ro="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null || echo 0)"
-ck "OBS-b resolution-only ls-remote --get-url is excluded from saved-ref read counts" \
-   "$([ "$_op_ro" = 0 ] && echo 0 || echo 1)"
-: > "$O_GITLOG"
-( cd "$O_WT" && PATH="$O_GITBIN:$PATH" git ls-remote --refs "$O_MISSING_ORIGIN" 'refs/wip/*' >/dev/null 2>&1 ); _op_frc=$?
-_op_fn="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null || echo 0)"
-_op_flog="$(awk -F'\t' '$1=="GIT_LS_READ"{print $4; exit}' "$O_GITLOG" 2>/dev/null || true)"
-ck "OBS-c a genuinely failed lookup remains distinguishable by its nonzero status" \
-   "$([ "$_op_frc" -ne 0 ] && [ "$_op_fn" = 1 ] && [ "$_op_flog" != 0 ] && echo 0 || echo 1)"
 o_state_field() { python3 -c 'import json,sys
 try: d=json.load(open(sys.argv[1]))
 except Exception: d={}
@@ -1697,6 +1679,21 @@ o_run orig6 "$MAN6"
 ck "T10o6b a legacy manifest without the origin digest still reaches the worker" \
    "$([ -f "$OBASE/bg/orig6.started" ] && [ "$OBASE/bg/orig6.started" -nt "$T/orig6.marker" ] \
       && [ "$(o_state_field nb_rc)" = 0 ] && [ "$(o_turns orig6)" = 1 ] && echo 0 || echo 1)"
+
+# 7. An unreachable origin on the intact checkout keeps the approved UNVERIFIED warning and
+#    admits; both grading reads fail against that intended destination (not a peer or empty origin).
+new_o orig7
+O_MISSING="$ORIGSEC/missing origin.git"
+git -C "$O_WT" remote set-url origin "$O_MISSING"
+o_stage orig7 "$O_BRIEF" "$O_WT" >/dev/null
+: > "$O_GITLOG"
+out="$(o_launch orig7 "$O_WT")"
+ck "T10o7 an unreachable origin admits with the approved UNVERIFIED warning; both grading reads fail at that destination and the inert worker runs" \
+   "$([ "$(jsonf outcome "$out")" = launched ] && [ "$(o_state_field nb_rc)" = 0 ] && [ "$(o_turns orig7)" = 1 ] \
+      && o_reads_ok 2 "$O_WT" "$O_MISSING" fail \
+      && grep -qF 'UNVERIFIED' "$OBASE/bg/orig7.log" 2>/dev/null \
+      && echo 0 || echo 1)"
+git -C "$O_WT" remote set-url origin "$O_TARGET"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

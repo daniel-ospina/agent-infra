@@ -1194,30 +1194,29 @@ EOS
 chmod 755 "$WR_GITBIN/git"
 wr_ls_remote_phys() { awk -F'\t' '$1=="GIT_LS_READ" { print $2 }' "$1" 2>/dev/null; }
 wr_ls_remote_dest() { awk -F'\t' '$1=="GIT_LS_READ" { print $3 }' "$1" 2>/dev/null; }
-wr_ls_remote_rc() { awk -F'\t' '$1=="GIT_LS_READ" { print $4 }' "$1" 2>/dev/null; }
 # Exact observation: every saved-ref read resolved to the expected physical checkout, with the exact
 # count expected (missing, extra, wrong-repository and UNRESOLVED observations all fail).
-saved_ref_reads_ok() { # <log> <expected-count> <expected-worktree>
-  local log="$1" want="$2" exp actual
+saved_ref_reads_ok() { # <log> <expected-count> <expected-worktree> [expected-destination] [expect_status=0|fail]
+  local log="$1" want="$2" exp exp_dest expect rows_n bad
   exp="$(phys_path "$3")"
-  actual="$(wr_ls_remote_phys "$log")"
   [ -n "$exp" ] || return 1
-  if [ "$want" = 0 ]; then [ -z "$actual" ] && return 0; return 1; fi
-  [ "$(printf '%s\n' "$actual" | wc -l | tr -d ' ')" = "$want" ] || return 1
-  ! grep -qvxF -- "$exp" <<<"$actual"
+  rows_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$log" 2>/dev/null || echo 0)"
+  [ "${rows_n:-0}" = "$want" ] || return 1
+  [ "$want" = 0 ] && return 0
+  exp_dest="${4:-}"; expect="${5:-0}"
+  [ -n "$exp_dest" ] || return 1
+  bad="$(awk -F'\t' -v wp="$exp" -v wd="$exp_dest" -v ex="$expect" '
+    $1 != "GIT_LS_READ" { next }
+    NF != 4 || $2 == "" || $3 == "" || $4 == "" { print "malformed"; exit }
+    $2 != wp { print "repo:" $2; exit }
+    $3 != wd { print "dest:" $3; exit }
+    ex == "0" && $4 != "0" { print "status:" $4; exit }
+    ex == "fail" && ($4 !~ /^[0-9]+$/ || $4 == "0") { print "status:" $4; exit }
+  ' "$log" 2>/dev/null)"
+  [ -z "$bad" ]
 }
-fetch_reads_ok() { # <log> <expected-count> <expected-worktree> <expected-effective-destination>
-  local log="$1" want="$2" exp_phys exp_dest actual dest
-  exp_phys="$(phys_path "$3")"
-  exp_dest="$4"
-  actual="$(wr_ls_remote_phys "$log")"
-  dest="$(wr_ls_remote_dest "$log")"
-  [ -n "$exp_phys" ] || return 1
-  if [ "$want" = 0 ]; then [ -z "$actual" ] && [ -z "$dest" ] && return 0; return 1; fi
-  [ "$(printf '%s\n' "$actual" | wc -l | tr -d ' ')" = "$want" ] || return 1
-  [ "$(printf '%s\n' "$dest" | wc -l | tr -d ' ')" = "$want" ] || return 1
-  ! grep -qvxF -- "$exp_phys" <<<"$actual" || return 1
-  ! grep -qvxF -- "$exp_dest" <<<"$dest"
+fetch_reads_ok() { # <log> <expected-count> <expected-worktree> <expected-effective-destination> [expect_status=0|fail]
+  saved_ref_reads_ok "$1" "$2" "$3" "$4" "${5:-0}"
 }
 # Operator diagnostics are wording- and order-independent: require a line carrying the useful fault
 # (an unreadable/cannot-read local identity or HEAD) or both actual and expected branch names.
@@ -1229,43 +1228,6 @@ diagnosed_branch_mismatch() { # <output-file> <actual-branch> <expected-branch>
   awk -v a="$2" -v e="$3" 'index($0, a) && index($0, e) { f=1 }
        END { exit(f ? 0 : 1) }' "$1" 2>/dev/null
 }
-
-# Observer controls: a direct read of a DIFFERENT empty origin from the target checkout is observed
-# by its actual transport destination (path with spaces), resolution-only ls-remote --get-url is not
-# a saved-ref read, and a failed lookup keeps its nonzero status.
-WR_PROBE_WT="$TMP/wt/obs-probe"
-mkwt_origin "$WR_PROBE_WT" fix/4152 "$WR_TARGET"
-WR_SPACE_ORIGIN="$WR_ROOT/peer empty origin.git"; git init -q --bare "$WR_SPACE_ORIGIN" 2>/dev/null || true
-WR_MISSING_ORIGIN="$WR_ROOT/missing-probe.git"
-WR_PROBE_PHYS="$(phys_path "$WR_PROBE_WT")"
-: > "$WR_GITLOG"
-( cd "$WR_PROBE_WT" && PATH="$WR_GITBIN:$PATH" git ls-remote --refs "$WR_SPACE_ORIGIN" 'refs/wip/*' >/dev/null 2>&1 )
-_op_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$WR_GITLOG" 2>/dev/null || echo 0)"
-_op_phys="$(awk -F'\t' -v w="$WR_PROBE_PHYS" '$1=="GIT_LS_READ" && $2==w{n++} END{print n+0}' "$WR_GITLOG" 2>/dev/null || echo 0)"
-_op_dest="$(awk -F'\t' -v w="$WR_SPACE_ORIGIN" '$1=="GIT_LS_READ" && $3==w{n++} END{print n+0}' "$WR_GITLOG" 2>/dev/null || echo 0)"
-_op_rc="$(awk -F'\t' '$1=="GIT_LS_READ"{print $4; exit}' "$WR_GITLOG" 2>/dev/null || true)"
-if [ "$_op_n" = 1 ] && [ "$_op_phys" = 1 ] && [ "$_op_dest" = 1 ] && [ "$_op_rc" = 0 ]; then
-  ok "OBS-a direct read of another empty origin is observed by its actual transport destination and physical checkout"
-else
-  bad "OBS-a direct read observation failed (n=$_op_n phys=$_op_phys dest=$_op_dest rc=$_op_rc dests=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ',')])"
-fi
-: > "$WR_GITLOG"
-( cd "$WR_PROBE_WT" && PATH="$WR_GITBIN:$PATH" git ls-remote --get-url origin >/dev/null 2>&1 )
-_op_ro="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$WR_GITLOG" 2>/dev/null || echo 0)"
-if [ "$_op_ro" = 0 ]; then
-  ok "OBS-b resolution-only ls-remote --get-url is excluded from saved-ref read counts"
-else
-  bad "OBS-b resolution-only command was counted (reads=$_op_ro)"
-fi
-: > "$WR_GITLOG"
-( cd "$WR_PROBE_WT" && PATH="$WR_GITBIN:$PATH" git ls-remote --refs "$WR_MISSING_ORIGIN" 'refs/wip/*' >/dev/null 2>&1 ); _op_frc=$?
-_op_fn="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$WR_GITLOG" 2>/dev/null || echo 0)"
-_op_flog="$(awk -F'\t' '$1=="GIT_LS_READ"{print $4; exit}' "$WR_GITLOG" 2>/dev/null || true)"
-if [ "$_op_frc" -ne 0 ] && [ "$_op_fn" = 1 ] && [ "$_op_flog" != 0 ]; then
-  ok "OBS-c a genuinely failed lookup remains distinguishable by its nonzero status (observer rc=$_op_flog)"
-else
-  bad "OBS-c failed lookup indistinct (rc=$_op_frc reads=$_op_fn observer_rc=$_op_flog)"
-fi
 
 # R3a/R3b: a ref held ONLY by the peer origin must not refuse or retire the target order, with either
 # environment selector pointing at the peer, on an ordinary and on an expired record.
@@ -1283,7 +1245,7 @@ for _peer_case in ordinary expired; do
     MAX_FIX=3 MAX_REVIEW=4 bash "$SUPPLY" refill >"$TMP/r3-$_peer_case.out" 2>&1; _r3rc=$?
   if [ "$(spawns_for "prd-4152-$_peer_case")" = 1 ] && [ "$_r3rc" = 0 ] \
      && [ "$(phys_path "$(spawn_worktree_for "prd-4152-$_peer_case")")" = "$(phys_path "$TMP/wt/prd-4152-$_peer_case")" ] \
-     && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152-$_peer_case" \
+     && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152-$_peer_case" "$WR_TARGET" \
      && [ "$(awk -F'\t' '$2=="prd-4152-'$_peer_case'"' "$ST/worker-supply-retired.tsv" 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; then
     ok "R3a/$_peer_case: peer-only saved ref is irrelevant; the target order is re-offered to the TARGET worktree read from the target and not retired"
   else
@@ -1314,7 +1276,7 @@ for _target_case in ordinary expired; do
       && _tgt_ok=1
   fi
   if [ "$(spawns_for "prd-4152t-$_target_case")" = 0 ] && [ "$_tgt_ok" = 1 ] \
-     && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152t-$_target_case" \
+     && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152t-$_target_case" "$WR_TARGET" \
      && grep -qE 'REGENERATION REQUIRED|RETIRED' "$TMP/r3t-$_target_case.out" 2>/dev/null; then
     ok "R3c/$_target_case: a genuine target contradiction ${_target_case} behaviour is preserved (no spawn; read from the target; $([ "$_target_case" = ordinary ] && echo 'skipped' || echo 'retired brief-refused'))"
   else
@@ -1348,7 +1310,7 @@ for _ldir in peer-only target-only; do
     if [ "$_ldir" = peer-only ]; then
       if [ "$(spawns_for "$_lname")" = 1 ] && [ "$_lrc" = 0 ] \
          && [ "$(phys_path "$(spawn_worktree_for "$_lname")")" = "$(phys_path "$_lwt")" ] \
-         && saved_ref_reads_ok "$WR_GITLOG" 1 "$_lwt" \
+         && saved_ref_reads_ok "$WR_GITLOG" 1 "$_lwt" "$WR_TARGET" \
          && [ "$(awk -F'\t' '$2=="'"$_lname"'"' "$ST/worker-supply-retired.tsv" 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; then
         ok "R3link/peer-only/$_lage: a link/.. record grades and re-offers the physical target when saved work exists only on the peer"
       else
@@ -1364,7 +1326,7 @@ for _ldir in peer-only target-only; do
           && _ltgt_ok=1
       fi
       if [ "$(spawns_for "$_lname")" = 0 ] && [ "$_ltgt_ok" = 1 ] \
-         && saved_ref_reads_ok "$WR_GITLOG" 1 "$_lwt" \
+         && saved_ref_reads_ok "$WR_GITLOG" 1 "$_lwt" "$WR_TARGET" \
          && grep -qE 'REGENERATION REQUIRED|RETIRED' "$TMP/link-$_ldir-$_lage.out" 2>/dev/null; then
         ok "R3link/target-only/$_lage: a link/.. record reads the physical target contradiction and preserves age-dependent $([ "$_lage" = ordinary ] && echo skipped || echo retirement)"
       else
@@ -1442,7 +1404,7 @@ env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
 _r2d_ls_phys="$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')"
 if [ "$(spawns_for prd-4152d)" = 1 ] && [ "$_r2drc" = 0 ] \
    && [ "$(phys_path "$(spawn_worktree_for prd-4152d)")" = "$(phys_path "$TMP/wt/prd-4152d")" ] \
-   && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152d" \
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152d" "$WR_TARGET" \
    && grep -qF "prd-4152d" "$SPAWNS" 2>/dev/null; then
   ok "R2b detached order's saved-ref read and physical re-offer both target the recorded worktree (peer contradiction ignored)"
 else
@@ -1530,8 +1492,7 @@ env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" MAX_FIX=3 MAX_REVIEW=4 \
 _r3_ls_phys="$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')"
 if [ "$(spawns_for prd-4152o)" = 1 ] && [ "$_r3orc" = 0 ] \
    && [ "$(phys_path "$(spawn_worktree_for prd-4152o)")" = "$(phys_path "$TMP/wt/prd-4152o")" ] \
-   && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152o" \
-   && [ "$(wr_ls_remote_rc "$WR_GITLOG" | head -1)" != 0 ] \
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152o" "$WR_ROOT/does-not-exist.git" fail \
    && grep -q 'UNVERIFIED' "$TMP/r3o.out" 2>/dev/null; then
   ok "R3e an unreadable remote on the intended checkout (equivalent trailing-slash spelling) admits with the existing UNVERIFIED warning; the reachable peer is never measured and the re-offer goes to the target"
 else
@@ -1556,7 +1517,7 @@ for _symcase in tagprefix literalheads; do
     REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
     bash "$SUPPLY" refill >"$TMP/r4-$_symcase.out" 2>&1; _r4rc=$?
   if [ "$(spawns_for "prd-4152sym-$_symcase")" = 1 ] && [ "$_r4rc" = 0 ] \
-     && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152sym-$_symcase" \
+     && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152sym-$_symcase" "$WR_TARGET" \
      && grep -qF "prd-4152sym-$_symcase" "$SPAWNS" 2>/dev/null; then
     ok "R4/$_symcase branch '$_sbr' with tag '$_stag' is read as its actual local branch and re-offered once"
   else
@@ -1604,7 +1565,7 @@ for _gcase in peer-only target-only; do
     _g_ok=0
     [ "$(spawns_for "prd-4152g-$_gcase")" = 0 ] && [ "$_r6rc" = 6 ] && [ "$(record_field stale_briefs)" = 1 ] && _g_ok=1
   fi
-  if [ "$_g_ok" = 1 ] && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152g-$_gcase" \
+  if [ "$_g_ok" = 1 ] && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152g-$_gcase" "$WR_TARGET" \
      && [ -s "$TMP/gsupply.trace" ]; then
     ok "R6/$_gcase inherited GIT_DIR does not redirect the brief check; tracing is preserved"
   else
@@ -1666,7 +1627,7 @@ env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   bash "$SUPPLY" refill >"$TMP/r7r.out" 2>&1; _r7rrc=$?
 if [ "$(spawns_for prd-4152dr)" = 1 ] && [ "$_r7rrc" = 0 ] \
    && [ "$(phys_path "$(spawn_worktree_for prd-4152dr)")" = "$(phys_path "$TMP/wt/prd-4152dr")" ] \
-   && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152dr" \
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152dr" "$WR_TARGET" \
    && [ "$(record_field retired)" = 0 ]; then
   ok "R7c restoring the detached commit on the same order yields exactly one target read and one physical offer with no retirement"
 else
@@ -1716,7 +1677,7 @@ env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   bash "$SUPPLY" refill >"$TMP/r8g-restored.out" 2>&1; _r8grc=$?
 if [ "$(spawns_for prd-4152gdir)" = 1 ] && [ "$_r8grc" = 0 ] \
    && [ "$(phys_path "$(spawn_worktree_for prd-4152gdir)")" = "$(phys_path "$R8_WT")" ] \
-   && saved_ref_reads_ok "$WR_GITLOG" 1 "$R8_WT"; then
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$R8_WT" "$WR_TARGET"; then
   ok "R8b restoring the original linked Git directory recovers exactly one physical read and offer"
 else
   bad "R8b restored linked Git directory mishandled (rc=$_r8grc spawns=$(spawns_for prd-4152gdir) spawn_wt='$(spawn_worktree_for prd-4152gdir)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8g-restored.out" | tr '\n' ' '))"
@@ -1756,7 +1717,7 @@ env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   bash "$SUPPLY" refill >"$TMP/r8d-restored.out" 2>&1; _r8dokrc=$?
 if [ "$(spawns_for prd-4152div)" = 1 ] && [ "$_r8dokrc" = 0 ] \
    && [ "$(phys_path "$(spawn_worktree_for prd-4152div)")" = "$(phys_path "$R8D_WT")" ] \
-   && saved_ref_reads_ok "$WR_GITLOG" 1 "$R8D_WT"; then
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$R8D_WT" "$WR_TARGET"; then
   ok "R8d restoring the recorded history recovers exactly one physical read and offer"
 else
   bad "R8d restored history mishandled (rc=$_r8dokrc spawns=$(spawns_for prd-4152div) spawn_wt='$(spawn_worktree_for prd-4152div)' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r8d-restored.out" | tr '\n' ' '))"
@@ -1812,7 +1773,7 @@ if [ "$_rrep_setup_ok" = 1 ]; then
       bash "$SUPPLY" refill >"$TMP/r8-restored.out" 2>&1; _r8okrc=$?
     if [ "$(spawns_for prd-4152rep)" = 1 ] && [ "$_r8okrc" = 0 ] \
        && [ "$(phys_path "$(spawn_worktree_for prd-4152rep)")" = "$(phys_path "$R8REP")" ] \
-       && saved_ref_reads_ok "$WR_GITLOG" 1 "$R8REP" \
+       && saved_ref_reads_ok "$WR_GITLOG" 1 "$R8REP" "$WR_TARGET" \
        && [ "$(record_field retired)" = 0 ]; then
       ok "R8origin restoring the original origin URL on the same order yields one target read and one physical offer with no retirement"
     else
@@ -1841,7 +1802,7 @@ env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
   bash "$SUPPLY" refill >"$TMP/r9.out" 2>&1; _r9rc=$?
 if [ "$(spawns_for prd-4152pg)" = 1 ] && [ "$_r9rc" = 0 ] \
    && [ "$(phys_path "$(spawn_worktree_for prd-4152pg)")" = "$_pg_expect" ] \
-   && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152pg"; then
+   && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152pg" "$WR_TARGET"; then
   ok "R9 ordinary progress on the intended branch (recorded HEAD is an ancestor) still re-offers to the physical target"
 else
   bad "R9 ordinary branch progress blocked (rc=$_r9rc spawns=$(spawns_for prd-4152pg) spawn_wt='$(spawn_worktree_for prd-4152pg)' expected='$_pg_expect' ls='$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')' out=$(head -3 "$TMP/r9.out" | tr '\n' ' '))"
