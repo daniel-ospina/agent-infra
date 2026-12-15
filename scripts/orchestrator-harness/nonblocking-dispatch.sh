@@ -149,8 +149,10 @@ case "$T" in ''|*[!0-9]*) echo "nonblocking-dispatch.sh: backstop '$T' is not a 
 [ -f "$PROMPT" ] || { echo "nonblocking-dispatch.sh: no prompt file $PROMPT" >&2; exit 2; }
 # ⛔ PHYSICAL WORKTREE AND PROMPT BEFORE ENTERING IT (#4152). A relative $WT/$PROMPT would resolve
 # against the caller's cwd in the foreground check and against $WT after the `cd` below — two
-# different files, or none. Resolving both here makes the foreground check, the worker, and the
-# records name the same physical paths.
+# different files, or none. Resolving both here makes the worker and the records name the same
+# physical paths, while the caller's spelling is kept for the foreground check's diagnostic so it
+# matches `--check <brief> worker 0 <wt>` run in that same directory.
+WT_CALLER="$WT"; PROMPT_CALLER="$PROMPT"
 WT="$(cd "$WT" 2>/dev/null && pwd -P)" || { echo "nonblocking-dispatch.sh: no worktree $WT" >&2; exit 2; }
 PROMPT_DIR="$(cd "$(dirname "$PROMPT")" 2>/dev/null && pwd -P)"   || { echo "nonblocking-dispatch.sh: no prompt directory for $PROMPT" >&2; exit 2; }
 PROMPT="$PROMPT_DIR/$(basename "$PROMPT")"
@@ -219,7 +221,7 @@ fi
 # On a box whose `$WT` cannot be measured the gate says so and admits with a warning (`UNVERIFIED`) — the
 # same fail-open direction it already takes when no repository is resolvable, and a warning instead of
 # the previous silence.
-if ! brief_out="$(BRIEF_GATE_CALLER=nonblocking-dispatch bash "$bg_lib" --check "$PROMPT" worker 0 "$WT" 2>&1)"; then
+if ! brief_out="$(BRIEF_GATE_CALLER=nonblocking-dispatch bash "$bg_lib" --check "$PROMPT_CALLER" worker 0 "$WT_CALLER" 2>&1)"; then
   echo "nonblocking-dispatch.sh: REFUSED — brief-gate=$bg_lib judged the brief at $PROMPT and refused it (agent-infra#2258). NOTHING WAS STARTED: no worker, no session, no model call. The [brief-gate] block BELOW names every missing element and prints the canonical section." >&2
   printf '%s\n' "$brief_out" >&2
   exit 80

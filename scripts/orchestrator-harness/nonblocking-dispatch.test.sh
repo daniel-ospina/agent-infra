@@ -301,15 +301,28 @@ if [ "$_RC" = 0 ] && grep -qF "WORKER_PWD=$TARGET_WT" "$R/o/bg/r2-rel.log" 2>/de
 else
   bad "R2a relative paths were not preserved (rc=$_RC target reads=$(wip_count_for "$TARGET_WT") log=$(tr '\n' ' ' < "$R/o/bg/r2-rel.log" 2>/dev/null | cut -c1-220))"
 fi
-# The original missing-list refusal still holds through the dispatcher.
-awk 'BEGIN{s=0} /^## PREVIOUS WORK/{s=1} s==0{print}' "$R/brief.md" > "$R/no-pw.md"
+# The original missing-list refusal still holds through the dispatcher, and its diagnostic
+# keeps the caller's relative spelling (as `--check` from that directory does) while execution
+# still uses the resolved physical worktree and prompt.
+mkdir -p "$R/caller/rel brief"
+awk 'BEGIN{s=0} /^## PREVIOUS WORK/{s=1} s==0{print}' "$R/brief.md" > "$R/caller/rel brief/no-pw.md"
 : > "$R/git.log"
-WORKER_RUN r1-nopw "$TARGET_WT" "$R/no-pw.md" "$R/caller"
-if [ "$_RC" = 80 ] && grep -qF 'a `## PREVIOUS WORK` heading' "$R/r1-nopw.out" 2>/dev/null \
+WORKER_RUN r1-nopw "../target-wt" "rel brief/no-pw.md" "$R/caller"
+NO_PW_CHECK="$( cd "$R/caller" && env -u O_WORK -u REPO -u CLAIM_REPO \
+    O="$R/o" PATH="$R/bin:$PATH" HOME="$R/home" BRIEF_GATE_NO_TELEMETRY=1 \
+    bash "$R/o/brief-gate.sh" --check "rel brief/no-pw.md" worker 0 "../target-wt" 2>&1 )"
+NO_PW_CHECK_RC=$?
+awk '/^\[brief-gate\] REFUSED/{f=1} f' "$R/r1-nopw.out" > "$R/r1e-disp.body"
+printf '%s\n' "$NO_PW_CHECK" | awk '/^\[brief-gate\] REFUSED/{f=1} f' > "$R/r1e-check.body"
+if [ "$_RC" = 80 ] && [ "$NO_PW_CHECK_RC" = 80 ] \
+   && grep -qF 'a `## PREVIOUS WORK` heading' "$R/r1e-disp.body" 2>/dev/null \
+   && grep -qF 'include the key' "$R/r1e-disp.body" 2>/dev/null \
+   && [ -s "$R/r1e-check.body" ] \
+   && diff -q "$R/r1e-disp.body" "$R/r1e-check.body" >/dev/null 2>&1 \
    && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-nopw.log" 2>/dev/null; then
-  ok "R1e the original missing-list refusal (PREVIOUS-WORK-SECTION) still holds with no worker"
+  ok "R1e the missing-list refusal matches --check from the caller's directory using the relative spelling, with no worker"
 else
-  bad "R1e missing-list check regressed (rc=$_RC out=$(head -c 300 "$R/r1-nopw.out"))"
+  bad "R1e missing-list refusal or diagnostic agreement regressed (rc=$_RC check_rc=$NO_PW_CHECK_RC out=$(head -c 300 "$R/r1-nopw.out") diff=$(diff -u "$R/r1e-check.body" "$R/r1e-disp.body" 2>&1 | head -c 300))"
 fi
 
 echo
