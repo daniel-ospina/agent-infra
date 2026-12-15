@@ -403,31 +403,92 @@ EOF
   case "$_WT_ID_TAG" in OK|BAD|MISSING) ;; *) _WT_ID_TAG="BAD"; _WT_ID_REASON="unparseable-identity" ;; esac
   return 0
 }
-# _stage_json_read <path> — accepted stage identity into _SJ_* (empty when no staged record).
+# _stage_json_read <path> — accepted stage identity into _SJ_*; _SJ_STATUS is absent|ok|bad.
+# An absent record is a valid direct caller; a present but unreadable, malformed or incomplete
+# record must never be mistaken for one, so every read/parse/field failure is explicit.
 _stage_json_read() {
+  _SJ_STATUS="absent"; _SJ_ERROR=""
   _SJ_WORKTREE=""; _SJ_ROOT=""; _SJ_GITDIR=""; _SJ_STATE=""; _SJ_HEAD=""; _SJ_BRANCH=""; _SJ_REPO=""
-  [ -f "$1" ] || return 0
-  {
-    IFS= read -r _SJ_WORKTREE || true
-    IFS= read -r _SJ_ROOT || true
-    IFS= read -r _SJ_GITDIR || true
-    IFS= read -r _SJ_STATE || true
-    IFS= read -r _SJ_HEAD || true
-    IFS= read -r _SJ_BRANCH || true
-    IFS= read -r _SJ_REPO || true
-  } <<EOF
-$(python3 - "$1" <<'PY'
+  [ -e "$1" ] || [ -L "$1" ] || return 0
+  if [ -L "$1" ] || [ ! -f "$1" ]; then
+    _SJ_STATUS="bad"; _SJ_ERROR="stage identity path is not a regular file"
+    return 0
+  fi
+  local _sj_out _sj_status
+  _sj_out="$(python3 - "$1" <<'PY'
+import json, re, sys
+path = sys.argv[1]
 try:
-    import json
-    d = json.load(open(__import__('sys').argv[1]))
-except Exception:
-    d = {}
-sys = __import__('sys')
-for k in ("worktree", "root", "gitdir", "state", "head", "branch", "repo"):
-    v = d.get(k)
-    sys.stdout.write(("" if v is None else str(v)) + "\n")
+    with open(path, encoding="utf-8") as fh:
+        d = json.load(fh)
+except Exception as exc:
+    sys.stdout.write("BAD\tstage identity unreadable or malformed: %s\n" % type(exc).__name__)
+    raise SystemExit(0)
+if not isinstance(d, dict):
+    sys.stdout.write("BAD\tstage identity is not a JSON object\n")
+    raise SystemExit(0)
+keys = ("worktree", "root", "gitdir", "state", "head", "branch", "repo")
+missing = [k for k in keys if k not in d]
+if missing:
+    sys.stdout.write("BAD\tstage identity incomplete: missing %s\n" % ",".join(missing))
+    raise SystemExit(0)
+bad_type = [k for k in keys if not isinstance(d.get(k), str)]
+if bad_type:
+    sys.stdout.write("BAD\tstage identity incomplete: non-string %s\n" % ",".join(bad_type))
+    raise SystemExit(0)
+vals = {k: d[k] for k in keys}
+if any("\n" in v or "\r" in v for v in vals.values()):
+    sys.stdout.write("BAD\tstage identity contains a newline\n")
+    raise SystemExit(0)
+for k in ("worktree", "root", "gitdir"):
+    if not vals[k].startswith("/"):
+        sys.stdout.write("BAD\tstage identity incomplete: %s is not absolute\n" % k)
+        raise SystemExit(0)
+if not re.match(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$", vals["head"]):
+    sys.stdout.write("BAD\tstage identity incomplete: head is not a commit id\n")
+    raise SystemExit(0)
+state = vals["state"]; branch = vals["branch"]
+if state == "detached":
+    if branch:
+        sys.stdout.write("BAD\tstage identity inconsistent: detached state carries a branch\n")
+        raise SystemExit(0)
+elif state.startswith("named:") and state[6:]:
+    if branch != state[6:]:
+        sys.stdout.write("BAD\tstage identity inconsistent: branch does not match state\n")
+        raise SystemExit(0)
+else:
+    sys.stdout.write("BAD\tstage identity incomplete: unrecognised checkout state\n")
+    raise SystemExit(0)
+sys.stdout.write("OK\n")
+for k in keys:
+    sys.stdout.write(vals[k] + "\n")
 PY
-)
+)" || { _SJ_STATUS="bad"; _SJ_ERROR="stage identity read helper failed"; return 0; }
+  _sj_status=""
+  {
+    IFS= read -r _sj_status || true
+    case "$_sj_status" in
+      OK)
+        _SJ_STATUS="ok"
+        IFS= read -r _SJ_WORKTREE || true
+        IFS= read -r _SJ_ROOT || true
+        IFS= read -r _SJ_GITDIR || true
+        IFS= read -r _SJ_STATE || true
+        IFS= read -r _SJ_HEAD || true
+        IFS= read -r _SJ_BRANCH || true
+        IFS= read -r _SJ_REPO || true
+        ;;
+      BAD*)
+        _SJ_STATUS="bad"
+        _SJ_ERROR="${_sj_status#BAD?}"
+        [ -n "$_SJ_ERROR" ] || _SJ_ERROR="stage identity is malformed"
+        ;;
+      *)
+        _SJ_STATUS="bad"; _SJ_ERROR="stage identity reader returned no status"
+        ;;
+    esac
+  } <<EOF
+$_sj_out
 EOF
   return 0
 }
@@ -911,18 +972,23 @@ PY
     exit 5
   fi
   if [ "$_WT_ID_TAG" != "OK" ]; then
-    _emit s:outcome "worktree-checkout-refused" s:worktree "$WT" \
+    if [ "$_WT_ID_REASON" = "symbolic-ref-unreadable" ]; then
+      _emit s:outcome "cannot-verify" s:worktree "$WT" \
+            s:detail "checkout identity unreadable: $_WT_ID_REASON"
+      exit 78
+    fi
+    _emit s:outcome "repo-target-refused" s:worktree "$WT" \
           s:detail "${_WT_ID_REASON:-checkout-identity-unreadable}"
-    exit 5
+    exit 72
   fi
   _STAGE_BRANCH=""
   if [ -n "$BRANCH" ]; then
     case "$_WT_ID_STATE" in
       named:$BRANCH) _STAGE_BRANCH="$BRANCH" ;;
       *)
-        _emit s:outcome "worktree-checkout-refused" s:worktree "$WT" s:branch "$BRANCH" \
+        _emit s:outcome "repo-target-refused" s:worktree "$WT" s:branch "$BRANCH" \
               s:detail "accepted branch '$BRANCH' does not match checkout state '$_WT_ID_STATE'"
-        exit 5 ;;
+        exit 72 ;;
     esac
   else
     case "$_WT_ID_STATE" in
@@ -932,9 +998,21 @@ PY
   fi
   _j s:worktree "$WT" s:root "$_WT_ID_ROOT" s:gitdir "$_WT_ID_GD" s:state "$_WT_ID_STATE" \
      s:head "$_WT_ID_HEAD" s:branch "$_STAGE_BRANCH" s:repo "$REPO" \
-     > "$DSTATE/stage.json.new" 2>/dev/null || true
-  chmod 600 "$DSTATE/stage.json.new" 2>/dev/null || true
-  mv -f "$DSTATE/stage.json.new" "$DSTATE/stage.json" 2>/dev/null || true
+     > "$DSTATE/stage.json.new" 2>/dev/null || {
+    rm -f "$DSTATE/stage.json.new" 2>/dev/null || true
+    _emit s:outcome "cannot-verify" s:detail "could not serialise the stage identity"
+    exit 78
+  }
+  if ! chmod 600 "$DSTATE/stage.json.new" 2>/dev/null; then
+    rm -f "$DSTATE/stage.json.new" 2>/dev/null || true
+    _emit s:outcome "cannot-verify" s:detail "could not secure the stage identity record"
+    exit 78
+  fi
+  if ! mv -f "$DSTATE/stage.json.new" "$DSTATE/stage.json" 2>/dev/null; then
+    rm -f "$DSTATE/stage.json.new" 2>/dev/null || true
+    _emit s:outcome "cannot-verify" s:detail "could not install the stage identity record"
+    exit 78
+  fi
 
   _emit s:outcome "staged" s:brief_path "$BPATH" int:brief_bytes "$_sz" \
         s:brief_sha256 "$BRIEF_SHA" s:worktree "$WT" s:worktree_outcome "$WT_OUTCOME"
@@ -1146,42 +1224,54 @@ if [ "$SUB" = "launch" ]; then
   # ⛔ THE ACCEPTED IDENTITY, preserved from stage and bound for _run (#4152). The worktree argument
   # has no branch at launch for a remote_dispatch caller, so the staged record supplies it.
   _stage_json_read "$DSTATE/stage.json"
+  if [ "$_SJ_STATUS" = "bad" ]; then
+    _emit s:outcome "cannot-verify" s:worktree "$WORKTREE" \
+          s:detail "staged checkout identity unusable: ${_SJ_ERROR:-unreadable}"
+    exit 78
+  fi
   _wt_identity_use "$WORKTREE"
   if [ "$_WT_ID_TAG" = "MISSING" ]; then
     _emit s:outcome "worktree-path-missing" s:worktree "$WORKTREE" s:detail "cannot resolve the worktree"
     exit 5
   fi
   if [ "$_WT_ID_TAG" != "OK" ]; then
-    _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" \
+    if [ "$_WT_ID_REASON" = "symbolic-ref-unreadable" ]; then
+      _emit s:outcome "cannot-verify" s:worktree "$WORKTREE" \
+            s:detail "checkout identity unreadable: $_WT_ID_REASON"
+      exit 78
+    fi
+    _emit s:outcome "repo-target-refused" s:worktree "$WORKTREE" \
           s:detail "${_WT_ID_REASON:-checkout-identity-unreadable}"
-    exit 5
+    exit 72
   fi
-  if [ -n "$_SJ_ROOT" ] && [ "$_SJ_ROOT" != "$_WT_ID_ROOT" ]; then
-    _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" \
-          s:detail "staged checkout root '$_SJ_ROOT' differs from current root '$_WT_ID_ROOT'"
-    exit 5
-  fi
-  if [ -n "$_SJ_GITDIR" ] && [ "$_SJ_GITDIR" != "$_WT_ID_GD" ]; then
-    _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" \
-          s:detail "staged Git directory '$_SJ_GITDIR' differs from current '$_WT_ID_GD'"
-    exit 5
-  fi
-  if [ -n "$_SJ_STATE" ] && [ "$_SJ_STATE" != "$_WT_ID_STATE" ]; then
-    _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" \
-          s:detail "accepted checkout state '$_SJ_STATE' but current state is '$_WT_ID_STATE'"
-    exit 5
-  fi
-  if [ -n "$_SJ_HEAD" ] && [ "$_SJ_HEAD" != "$_WT_ID_HEAD" ]; then
-    _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" \
-          s:detail "accepted checkout commit '$_SJ_HEAD' but current HEAD is '$_WT_ID_HEAD'"
-    exit 5
+  if [ "$_SJ_STATUS" = "ok" ]; then
+    if [ "$_SJ_ROOT" != "$_WT_ID_ROOT" ]; then
+      _emit s:outcome "repo-target-refused" s:worktree "$WORKTREE" \
+            s:detail "staged checkout root '$_SJ_ROOT' differs from current root '$_WT_ID_ROOT'"
+      exit 72
+    fi
+    if [ "$_SJ_GITDIR" != "$_WT_ID_GD" ]; then
+      _emit s:outcome "repo-target-refused" s:worktree "$WORKTREE" \
+            s:detail "staged Git directory '$_SJ_GITDIR' differs from current '$_WT_ID_GD'"
+      exit 72
+    fi
+    if [ "$_SJ_STATE" != "$_WT_ID_STATE" ]; then
+      _emit s:outcome "repo-target-refused" s:worktree "$WORKTREE" \
+            s:detail "accepted checkout state '$_SJ_STATE' but current state is '$_WT_ID_STATE'"
+      exit 72
+    fi
+    if [ "$_SJ_HEAD" != "$_WT_ID_HEAD" ]; then
+      _emit s:outcome "repo-target-refused" s:worktree "$WORKTREE" \
+            s:detail "accepted checkout commit '$_SJ_HEAD' but current HEAD is '$_WT_ID_HEAD'"
+      exit 72
+    fi
   fi
   _ACC_BRANCH="$_SJ_BRANCH"
   if [ -n "$BRANCH" ]; then
     if [ -n "$_ACC_BRANCH" ] && [ "$_ACC_BRANCH" != "$BRANCH" ]; then
-      _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" s:branch "$BRANCH" \
+      _emit s:outcome "repo-target-refused" s:worktree "$WORKTREE" s:branch "$BRANCH" \
             s:detail "staged branch '$_ACC_BRANCH' differs from launch branch '$BRANCH'"
-      exit 5
+      exit 72
     fi
     _ACC_BRANCH="$BRANCH"
   fi
@@ -1189,9 +1279,9 @@ if [ "$SUB" = "launch" ]; then
     case "$_WT_ID_STATE" in
       named:$_ACC_BRANCH) ;;
       *)
-        _emit s:outcome "worktree-checkout-refused" s:worktree "$WORKTREE" s:branch "$_ACC_BRANCH" \
+        _emit s:outcome "repo-target-refused" s:worktree "$WORKTREE" s:branch "$_ACC_BRANCH" \
               s:detail "accepted branch '$_ACC_BRANCH' but checkout state is '$_WT_ID_STATE'"
-        exit 5 ;;
+        exit 72 ;;
     esac
   fi
   _CHK_STATE="$_WT_ID_STATE"; _CHK_ROOT="$_WT_ID_ROOT"; _CHK_GD="$_WT_ID_GD"; _CHK_HEAD="$_WT_ID_HEAD"
@@ -1482,7 +1572,11 @@ PY
     chmod 600 "$DSTATE/state.json" 2>/dev/null || true
     _lock_release
     trap - EXIT
-    _emit s:outcome "$1" s:worktree "$M_WT" s:detail "$2"
+    if [ "$1" = "worktree-path-missing" ]; then
+      _emit s:outcome "worktree-path-missing" s:worktree "$M_WT" s:detail "$2"
+    else
+      _emit s:outcome "repo-target-refused" s:worktree "$M_WT" s:detail "$2"
+    fi
     exit 5
   }
   # ⛔ THE ACCEPTED CHECKOUT IDENTITY IS CHECKED AGAIN IN THE DETACHED STEP (#4152). A directory that
