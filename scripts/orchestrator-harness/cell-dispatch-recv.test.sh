@@ -1089,7 +1089,7 @@ out="$(recv bash "$RECV" stage --dispatch-id "$DID" --name t10writefail \
        --worktree "$T10W_WT" 2>/dev/null)"
 ck "T10u a failed stage-identity serialisation answers cannot-verify, never staged, and installs no record" \
    "$([ "$(jsonf outcome "$out")" = "cannot-verify" ] \
-      && case "$(jsonf detail "$out")" in *"stage identity"*) true;; *) false;; esac \
+      && case "$(jsonf detail "$out")" in *"serialise the stage identity"*) true;; *) false;; esac \
       && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
 # A failed mv of the staged record must never answer staged either.
 git -C "$SEED10" worktree add -q -b fix/t10mv "$T10/wt-mvfail" main
