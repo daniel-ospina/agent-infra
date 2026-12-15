@@ -3,8 +3,8 @@
  * `isToolCallEventType` (#1330).
  *
  * ── WHY A COPY EXISTS AT ALL ────────────────────────────────────────────────
- * The extensions that need this predicate (skill-enforcer, sequence-enforcer)
- * have ZERO-DEPENDENCY gate suites: `ci.yml`'s `verify` job runs them with no
+ * The extensions that need this predicate (skill-enforcer, sequence-enforcer,
+ * review-enforcer) have ZERO-DEPENDENCY gate suites: `ci.yml`'s `verify` job runs them with no
  * `npm ci`, so `import { isToolCallEventType } from "@earendil-works/pi-coding-
  * agent"` is unavailable in the module under test. pi's loader resolves the
  * package from its own bundled module table at runtime, but the suite loads the
