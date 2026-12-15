@@ -3383,6 +3383,17 @@ BEGIN {
   # IGNORECASE is gawk-only, so the fold is explicit; the printed fragment is lowercase, which is fine
   # in a refusal message.
   line = tolower($0)
+  # ⛔ A [P3] NOTE LINE IS NON-BLOCKING BY CONTRACT (issue #4233, FOURTH SHAPE — the prose
+  # second-reader fired on the explanation inside a P3 note, MEASURED three ways: `" a live failure"`
+  # in `#4481`, a dated filename `-15-issue`, and `"an error"` — each a count-shaped substring inside
+  # a line the reviewer tagged NON-blocking). A P3 note explains the CONSEQUENCE of the nit, so its
+  # prose is the natural register for count-shaped words; reading it as a count of blocking findings
+  # is exactly the over-block the contract in this file says a P3 never is. The gate near `print frag`
+  # below therefore narrows the count reader on a [P3]-LEADING line to a fragment that SMEARS a
+  # BLOCKING signal (a P0-P2 token, or the word blocking/blocker) — the one case where a P3 tag is a
+  # smuggling attempt rather than a note. It is confined to [P3]-leading lines, so every non-P3 line
+  # is read exactly as before, and the severity scanner is untouched either way.
+  p3note = (line ~ /^[[:space:]]*\[p3\]([^[:alnum:]]|$)/)
   # ⛔ ONE BLANKING RULE FOR EVERY LINE (P1, fresh review at `f3875382b204`): the gate lives INSIDE
   # `unquote` (table row only), so there is no per-pass blanking regime left to disagree about — and
   # the former `QUOTE_OK` carve-out is provably unnecessary, because a table row can never be
@@ -3450,6 +3461,14 @@ BEGIN {
       # defect remains and needs a fix`, `a blocking defect that round 1 fixed still remains` all recorded a
       # signed clean record, while their numeral twins refused.)
       if (frag ~ /^([^[:alnum:]]*)(a|an)([[:space:]-]|$)/ && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/ && (cl " " _aftcl) ~ ("(^|[^[:alnum:]])(" repair ")([^[:alnum:]]|$)")) continue
+      # ⛔ THE [P3] NOTE GATE (issue #4233, fourth shape — see `p3note` above): on a line the reviewer
+      # tagged non-blocking, an ordinary prose count is the NOTE speaking (a consequence explanation,
+      # a dated filename, a hypothetical article), not a reported blocker — so it is not emitted. Only
+      # a fragment that SMEARS a BLOCKING signal — a P0-P2 severity token, or the word blocking/blocker
+      # (in the fragment, or immediately before the count for the mirror-arm spelling `blocking defects
+      # remaining: two`) — still refuses, so a [P3] tag cannot smuggle a blocking count past
+      # the reader. Confined to [P3]-leading lines: every non-P3 line is read exactly as before.
+      if (p3note && frag !~ /p[0-2]/ && frag !~ /(blocking|blocker)/ && pre !~ /(blocking|blocker)[[:space:]]*$/) continue
       print frag
     }
   }
