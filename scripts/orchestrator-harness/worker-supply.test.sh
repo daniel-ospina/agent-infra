@@ -887,30 +887,26 @@ mkbrief "$TMP/briefs/prd-11.txt"
   fi
 fi
 
-# ── (j2) MUTATION: neuter the revalidation, and (j) must redden ───────────────────────────────
-# ⛔ A NEW ASSERTION THAT CANNOT FAIL IS NOT A TEST (#3442). Case (j) is the one that pins the #3958
-# invariant, so the mutant that REMOVES the invariant must redden it: with `brief_verdict` forced to 0
-# the fossil reaches the dispatcher again — which is exactly the live defect
-# (`72 re-offer(s) refused by the dispatcher`, pass after pass).
-echo "-- (j2) mutation: no brief revalidation must redden (j)"
-MUT3="$TMP/worker-supply.norevalidate.sh"
-sed 's|^brief_verdict() { # <brief> \[worktree\]$|brief_verdict() { return 0   # MUTATION: the brief is never revalidated|' \
-  "$SUPPLY" > "$MUT3"
-if cmp -s "$SUPPLY" "$MUT3"; then
-  bad "the revalidation mutation did not apply (\`brief_verdict() {\` was not found) — a mutation that cannot mutate proves nothing"
-else
-  reset
-  mkwt "$TMP/wt/prd-72" fix/72
-  printf '## ORDER — re-run the checks on this head\n' > "$TMP/briefs/prd-72.txt"
-  mkorder prd-72 "$TMP/wt/prd-72" fix/72 "$TMP/briefs/prd-72.txt" 2400 "2026-10-24 23:03:00"
-  O="$O" SPAWNS="$SPAWNS" MAX_FIX=3 MAX_REVIEW=4 bash "$MUT3" refill >"$TMP/j2mut.out" 2>&1
-  n_mut3="$(spawns_for prd-72)"
-  if [ "$n_mut3" = "1" ]; then
-    ok "with the revalidation neutered the (j) assertion REDDENS: the refused brief reached the dispatcher ($n_mut3 spawn) — (j) really grades the invariant"
-  else
-    bad "the mutation did NOT redden (j): spawns=$n_mut3 — (j) would pass on a supervisor that replays a refused brief for ever"
-  fi
-fi
+# ── (j2) POSITIVE CONTROL: an ADMITTED brief reaches the inert dispatcher ──────────────────────
+# Case (j) proves a refused brief never reaches the dispatcher; the existing gate seam must also
+# show the refusal belongs to the gate, not to a blanket block: the same order is re-offered once
+# the gate admits its brief.
+echo "-- (j2) positive control: an admitted brief reaches the dispatcher"
+reset
+mkwt "$TMP/wt/prd-72" fix/72
+printf '## ORDER — re-run the checks on this head\n' > "$TMP/briefs/prd-72.txt"
+mkorder prd-72 "$TMP/wt/prd-72" fix/72 "$TMP/briefs/prd-72.txt" 2400 "2026-10-24 23:03:00"
+O="$O" SPAWNS="$SPAWNS" MAX_FIX=3 MAX_REVIEW=4 sup refill >"$TMP/j2refuse.out" 2>&1; j2rrc=$?
+[ "$(spawns_for prd-72)" = "0" ] && [ "$j2rrc" = "6" ] && [ "$(record_field stale_briefs)" = "1" ] \
+  && ok "j2 refusal retained: the shipped gate refuses the fossil brief, the order is skipped (0 spawns, stale_briefs=1)" \
+  || bad "j2 refusal changed (rc=$j2rrc spawns=$(spawns_for prd-72) stale='$(record_field stale_briefs)')"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/bin/brief-gate-admit.sh"; chmod +x "$TMP/bin/brief-gate-admit.sh"
+WORKER_SUPPLY_BRIEF_GATE="$TMP/bin/brief-gate-admit.sh" O="$O" SPAWNS="$SPAWNS" MAX_FIX=3 MAX_REVIEW=4 \
+  sup refill >"$TMP/j2admit.out" 2>&1; j2arc=$?
+[ "$(spawns_for prd-72)" = "1" ] && [ "$j2arc" = "0" ] \
+  && ok "j2 positive control: with an admitting gate the same order reaches the dispatcher (1 spawn) — the refusal is the gate's" \
+  || bad "an admitted brief did not reach the dispatcher (rc=$j2arc spawns=$(spawns_for prd-72))"
+
 
 # ── (i) MUTATION: remove the single-instance guard, and (b) must redden ────────────────────────
 echo "-- (i) mutation: no single-instance guard must redden (b)"
@@ -1089,6 +1085,31 @@ mkbrief_keyed() { # <path>
 WR_PEER_WT="$WR_ROOT/peer-wt"
 mkwt_origin "$WR_PEER_WT" fix/4152 "$WR_PEER"
 
+# Records real git operations so a case can observe which repository a saved-ref read measured.
+WR_REAL_GIT="$(command -v git)"
+WR_GITBIN="$TMP/wrgitbin"; WR_GITLOG="$TMP/wrgit.log"
+mkdir -p "$WR_GITBIN"; : > "$WR_GITLOG"
+cat > "$WR_GITBIN/git" <<EOS
+#!/usr/bin/env bash
+{ printf 'GIT_CALL'; for a in "\$@"; do printf '\t%s' "\$a"; done; printf '\n'; } >> "$WR_GITLOG"
+exec "$WR_REAL_GIT" "\$@"
+EOS
+chmod 755 "$WR_GITBIN/git"
+wr_ls_remote_repos() { # <log> -> unique -C paths of recorded ls-remote calls
+  awk -F'\t' '
+    $1=="GIT_CALL" {
+      hit=0; repo=""
+      for (i=2;i<=NF;i++) {
+        if ($i=="ls-remote") hit=1
+        if ($i=="-C" && i<NF) repo=$(i+1)
+      }
+      if (hit && repo!="") print repo
+    }' "$1" 2>/dev/null | sort -u
+}
+wr_ls_remote_phys() {
+  wr_ls_remote_repos "$1" | while IFS= read -r p; do [ -n "$p" ] && phys_path "$p"; done | sort -u
+}
+
 # R3a/R3b: a ref held ONLY by the peer origin must not refuse or retire the target order, with either
 # environment selector pointing at the peer, on an ordinary and on an expired record.
 for _peer_case in ordinary expired; do
@@ -1138,92 +1159,145 @@ for _target_case in ordinary expired; do
   fi
 done
 
-# R2: unreadable local HEAD is NOT a detached checkout and must stop BEFORE grading the brief:
-# the directory and brief are present, the brief is a fossil and the record is expired, yet there is
-# no re-offer, no retirement and no 'brief refused' attribution.
+# R2a: unreadable local HEAD is NOT a detached checkout and must stop BEFORE grading the brief.
+# Keyed briefs would perform a real saved-ref read if grading ran first; the recorder proves none.
+for _uage in ordinary expired; do
+  reset
+  wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+  wr_add_ref "$WR_PEER" issue-4152-peer
+  mkwt_origin "$TMP/wt/prd-4152u-$_uage" fix/4152 "$WR_TARGET"
+  git -C "$TMP/wt/prd-4152u-$_uage" symbolic-ref HEAD refs/heads/missing-head 2>/dev/null
+  mkbrief_keyed "$TMP/briefs/prd-4152u-$_uage.txt"
+  mkorder "prd-4152u-$_uage" "$TMP/wt/prd-4152u-$_uage" "" "$TMP/briefs/prd-4152u-$_uage.txt" 2400 "2026-10-27 01:00:00"
+  [ "$_uage" = expired ] && touch -t 202601010000 "$BG/prd-4152u-$_uage.started"
+  : > "$WR_GITLOG"
+  env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+    REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+    bash "$SUPPLY" refill >"$TMP/r2u-$_uage.out" 2>&1; _r2urc=$?
+  _ur_ls="$(wr_ls_remote_repos "$WR_GITLOG")"
+  if [ "$(spawns_for "prd-4152u-$_uage")" = 0 ] && [ "$_r2urc" = 6 ] \
+     && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+     && [ -z "$_ur_ls" ] \
+     && grep -q 'local Git identity or HEAD is unreadable' "$TMP/r2u-$_uage.out" 2>/dev/null \
+     && ! grep -q 'REGENERATION REQUIRED' "$TMP/r2u-$_uage.out" 2>/dev/null; then
+    ok "R2a/$_uage: unreadable HEAD stops before any saved-ref read (keyed brief, peer origin): no re-offer, no retirement, brief not blamed"
+  else
+    bad "R2a/$_uage unreadable HEAD mishandled (rc=$_r2urc spawns=$(spawns_for "prd-4152u-$_uage") retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls='$_ur_ls' out=$(head -3 "$TMP/r2u-$_uage.out" | tr '\n' ' '))"
+  fi
+done
+# malformed-brief control: the same unreadable checkout with a refused brief must still report the
+# identity fault — no origin read, no blame, no retirement.
 reset
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
-mkwt_origin "$TMP/wt/prd-4152u" fix/4152 "$WR_TARGET"
-git -C "$TMP/wt/prd-4152u" symbolic-ref HEAD refs/heads/missing-head 2>/dev/null
-printf '## ORDER - fossil with no research contract\n' > "$TMP/briefs/prd-4152u.txt"
-mkorder prd-4152u "$TMP/wt/prd-4152u" "" "$TMP/briefs/prd-4152u.txt" 2400 "2026-10-27 01:00:00"
-touch -t 202601010000 "$BG/prd-4152u.started"
-env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
-  MAX_FIX=3 MAX_REVIEW=4 bash "$SUPPLY" refill >"$TMP/r2u.out" 2>&1; _r2urc=$?
-if [ "$(spawns_for prd-4152u)" = 0 ] && [ "$_r2urc" = 6 ] \
+wr_add_ref "$WR_PEER" issue-4152-peer
+mkwt_origin "$TMP/wt/prd-4152u-malformed" fix/4152 "$WR_TARGET"
+git -C "$TMP/wt/prd-4152u-malformed" symbolic-ref HEAD refs/heads/missing-head 2>/dev/null
+printf '## ORDER - fossil with no research contract\n' > "$TMP/briefs/prd-4152u-malformed.txt"
+mkorder prd-4152u-malformed "$TMP/wt/prd-4152u-malformed" "" "$TMP/briefs/prd-4152u-malformed.txt" 2400 "2026-10-27 01:00:00"
+touch -t 202601010000 "$BG/prd-4152u-malformed.started"
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r2u-malformed.out" 2>&1; _r2malrc=$?
+_mal_ls="$(wr_ls_remote_repos "$WR_GITLOG")"
+if [ "$(spawns_for prd-4152u-malformed)" = 0 ] && [ "$_r2malrc" = 6 ] \
    && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
-   && grep -q 'local Git identity or HEAD is unreadable' "$TMP/r2u.out" 2>/dev/null \
-   && ! grep -q 'REGENERATION REQUIRED' "$TMP/r2u.out" 2>/dev/null; then
-  ok "R2a an unreadable HEAD stops before grading: explicit diagnosis, no re-offer, no retirement, brief not blamed"
+   && [ -z "$_mal_ls" ] \
+   && grep -q 'local Git identity or HEAD is unreadable' "$TMP/r2u-malformed.out" 2>/dev/null \
+   && ! grep -q 'REGENERATION REQUIRED' "$TMP/r2u-malformed.out" 2>/dev/null; then
+  ok "R2a/malformed-brief control: bad local identity still wins over a refused brief — no origin read, no blame, no retirement"
 else
-  bad "R2a unreadable HEAD mishandled (rc=$_r2urc spawns=$(spawns_for prd-4152u) retired='$(record_field retired)' stale='$(record_field stale_briefs)' out=$(head -3 "$TMP/r2u.out" | tr '\n' ' '))"
+  bad "R2a/malformed-brief control mishandled (rc=$_r2malrc spawns=$(spawns_for prd-4152u-malformed) retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls='$_mal_ls' out=$(head -3 "$TMP/r2u-malformed.out" | tr '\n' ' '))"
 fi
 
-# R2b: a legitimate detached checkout on the correct origin IS permitted and re-offered (with an
-# equivalent trailing-slash path in the record).
+# R2b: a legitimate detached checkout on the correct origin IS permitted and re-offered with the
+# recorded equivalent path. The peer holds a saved ref so a lookup that ignores the worktree is
+# observable; the recorder proves the saved-ref read measured the target, not the peer.
 reset
 wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+wr_add_ref "$WR_PEER" issue-4152-peer
 mkwt_origin "$TMP/wt/prd-4152d" fix/4152 "$WR_TARGET"
 git -C "$TMP/wt/prd-4152d" checkout -q --detach HEAD
 mkbrief_keyed "$TMP/briefs/prd-4152d.txt"
 mkorder prd-4152d "$TMP/wt/prd-4152d/" "" "$TMP/briefs/prd-4152d.txt" 2400 "2026-10-27 01:00:00"
-env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
-  MAX_FIX=3 MAX_REVIEW=4 bash "$SUPPLY" refill >"$TMP/r2d.out" 2>&1; _r2drc=$?
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r2d.out" 2>&1; _r2drc=$?
+_r2d_ls_phys="$(wr_ls_remote_phys "$WR_GITLOG")"
 if [ "$(spawns_for prd-4152d)" = 1 ] && [ "$_r2drc" = 0 ] \
    && [ "$(phys_path "$(spawn_worktree_for prd-4152d)")" = "$(phys_path "$TMP/wt/prd-4152d")" ] \
+   && [ "$_r2d_ls_phys" = "$(phys_path "$TMP/wt/prd-4152d")" ] \
+   && [ "$_r2d_ls_phys" != "$(phys_path "$WR_PEER_WT")" ] \
    && grep -qF "prd-4152d" "$SPAWNS" 2>/dev/null; then
-  ok "R2b a valid recorded detached order on the correct checkout is re-offered to the TARGET worktree (equivalent path resolved)"
+  ok "R2b detached order's saved-ref read and physical re-offer both target the recorded worktree (peer contradiction ignored)"
 else
-  bad "R2b valid detached order was not re-offered (rc=$_r2drc spawns=$(spawns_for prd-4152d) spawn_wt='$(spawn_worktree_for prd-4152d)' out=$(head -3 "$TMP/r2d.out" | tr '\n' ' '))"
+  bad "R2b valid detached order was not re-offered correctly (rc=$_r2drc spawns=$(spawns_for prd-4152d) spawn_wt='$(spawn_worktree_for prd-4152d)' ls_phys='$_r2d_ls_phys' out=$(head -3 "$TMP/r2d.out" | tr '\n' ' '))"
 fi
 
-# R2d/R2e: a NESTED directory inside an enclosing repo (even on the same branch), and a detached HEAD
-# whose commit object is unresolvable, are both MISSING local identity. Both must stop before grading
-# with no re-offer and no retirement, on ordinary and expired orders.
+# R2d/R2e: a NESTED directory inside an enclosing repo (on the same branch, pointing at the peer
+# origin), and a detached HEAD whose commit object is unresolvable, are both MISSING local identity.
+# Both must stop before grading with no origin read, no re-offer and no retirement, both ages.
 for _idcase in nested unresolved; do
   for _idage in ordinary expired; do
     reset
     wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+    wr_add_ref "$WR_PEER" issue-4152-peer
     _idwt="$TMP/wt/prd-4152id-$_idcase-$_idage"
-    mkwt_origin "$_idwt" fix/4152 "$WR_TARGET"
     if [ "$_idcase" = nested ]; then
+      mkwt_origin "$_idwt" fix/4152 "$WR_PEER"
       mkdir -p "$_idwt/nested"
       _idpath="$_idwt/nested"
     else
+      mkwt_origin "$_idwt" fix/4152 "$WR_TARGET"
       _idgd="$(git -C "$_idwt" rev-parse --absolute-git-dir 2>/dev/null)"
       printf '%040d\n' 1 > "$_idgd/HEAD"
       _idpath="$_idwt"
     fi
-    printf '## ORDER - fossil with no research contract\n' > "$TMP/briefs/prd-4152id-$_idcase-$_idage.txt"
+    mkbrief_keyed "$TMP/briefs/prd-4152id-$_idcase-$_idage.txt"
     mkorder "prd-4152id-$_idcase-$_idage" "$_idpath" "" "$TMP/briefs/prd-4152id-$_idcase-$_idage.txt" 2400 "2026-10-27 01:00:00"
     [ "$_idage" = expired ] && touch -t 202601010000 "$BG/prd-4152id-$_idcase-$_idage.started"
-    env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" \
-      MAX_FIX=3 MAX_REVIEW=4 bash "$SUPPLY" refill >"$TMP/id-$_idcase-$_idage.out" 2>&1; _idrc=$?
+    : > "$WR_GITLOG"
+    env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+      REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+      bash "$SUPPLY" refill >"$TMP/id-$_idcase-$_idage.out" 2>&1; _idrc=$?
+    _id_ls="$(wr_ls_remote_repos "$WR_GITLOG")"
     if [ "$(spawns_for "prd-4152id-$_idcase-$_idage")" = 0 ] && [ "$_idrc" = 6 ] \
        && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+       && [ -z "$_id_ls" ] \
        && grep -q 'local Git identity or HEAD is unreadable' "$TMP/id-$_idcase-$_idage.out" 2>/dev/null \
        && ! grep -q 'REGENERATION REQUIRED' "$TMP/id-$_idcase-$_idage.out" 2>/dev/null; then
-      ok "R2d/$_idcase/$_idage: missing local identity stops before grading: explicit diagnosis, no re-offer, no retirement, brief not blamed"
+      ok "R2d/$_idcase/$_idage: missing local identity stops before any saved-ref read (keyed brief): no re-offer, no retirement, brief not blamed"
     else
-      bad "R2d/$_idcase/$_idage: missing local identity mishandled (rc=$_idrc spawns=$(spawns_for "prd-4152id-$_idcase-$_idage") retired='$(record_field retired)' stale='$(record_field stale_briefs)' out=$(head -3 "$TMP/id-$_idcase-$_idage.out" | tr '\n' ' '))"
+      bad "R2d/$_idcase/$_idage: missing local identity mishandled (rc=$_idrc spawns=$(spawns_for "prd-4152id-$_idcase-$_idage") retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls='$_id_ls' out=$(head -3 "$TMP/id-$_idcase-$_idage.out" | tr '\n' ' '))"
     fi
   done
 done
 
-# R2c: a recorded branch that disagrees with the local checkout refuses the re-offer.
-reset
-wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
-mkwt_origin "$TMP/wt/prd-4152m" fix/4152 "$WR_TARGET"
-mkbrief_keyed "$TMP/briefs/prd-4152m.txt"
-mkorder prd-4152m "$TMP/wt/prd-4152m" fix/other "$TMP/briefs/prd-4152m.txt" 2400 "2026-10-27 01:00:00"
-env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" MAX_FIX=3 MAX_REVIEW=4 \
-  bash "$SUPPLY" refill >"$TMP/r2m.out" 2>&1; _r2mrc=$?
-if [ "$(spawns_for prd-4152m)" = 0 ] && [ "$_r2mrc" = 6 ] \
-   && grep -q "is on 'fix/4152' but the order was for 'fix/other'" "$TMP/r2m.out" 2>/dev/null; then
-  ok "R2c a mismatched recorded branch is refused with the branch mismatch named (no spawn)"
-else
-  bad "R2c branch mismatch not refused (rc=$_r2mrc spawns=$(spawns_for prd-4152m) out=$(head -3 "$TMP/r2m.out" | tr '\n' ' '))"
-fi
+# R2c: a recorded branch that disagrees with the local checkout refuses the re-offer without a read.
+for _mage in ordinary expired; do
+  reset
+  wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+  wr_add_ref "$WR_PEER" issue-4152-peer
+  mkwt_origin "$TMP/wt/prd-4152m-$_mage" fix/4152 "$WR_TARGET"
+  mkbrief_keyed "$TMP/briefs/prd-4152m-$_mage.txt"
+  mkorder "prd-4152m-$_mage" "$TMP/wt/prd-4152m-$_mage" fix/other "$TMP/briefs/prd-4152m-$_mage.txt" 2400 "2026-10-27 01:00:00"
+  [ "$_mage" = expired ] && touch -t 202601010000 "$BG/prd-4152m-$_mage.started"
+  : > "$WR_GITLOG"
+  env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+    REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+    bash "$SUPPLY" refill >"$TMP/r2m-$_mage.out" 2>&1; _r2mrc=$?
+  _m_ls="$(wr_ls_remote_repos "$WR_GITLOG")"
+  if [ "$(spawns_for "prd-4152m-$_mage")" = 0 ] && [ "$_r2mrc" = 6 ] \
+     && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+     && [ -z "$_m_ls" ] \
+     && grep -q "is on 'fix/4152' but the order was for 'fix/other'" "$TMP/r2m-$_mage.out" 2>/dev/null \
+     && ! grep -q 'REGENERATION REQUIRED' "$TMP/r2m-$_mage.out" 2>/dev/null; then
+    ok "R2c/$_mage: mismatched recorded branch refused before any saved-ref read (keyed brief): branch named, no re-offer, no retirement, brief not blamed"
+  else
+    bad "R2c/$_mage branch mismatch mishandled (rc=$_r2mrc spawns=$(spawns_for "prd-4152m-$_mage") retired='$(record_field retired)' stale='$(record_field stale_briefs)' ls='$_m_ls' out=$(head -3 "$TMP/r2m-$_mage.out" | tr '\n' ' '))"
+  fi
+done
 
 # R3e: an unreachable remote on the correct checkout keeps its UNVERIFIED warning and admits, while
 # a REACHABLE peer carrying a contradictory saved ref must neither be measured nor receive the
