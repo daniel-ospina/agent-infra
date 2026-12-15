@@ -128,6 +128,8 @@ function findTestFile(filePath) {
     path.join(dir, base.replace(/\.(ts|tsx)$/, '.test.$1')),
     path.join(dir, base.replace(/\.(ts|tsx)$/, '.spec.$1')),
     path.join(dir, '__tests__', base),
+    path.join(dir, '__tests__', base.replace(/\.(ts|tsx)$/, '.test.$1')),
+    path.join(dir, '__tests__', base.replace(/\.(ts|tsx)$/, '.spec.$1')),
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
