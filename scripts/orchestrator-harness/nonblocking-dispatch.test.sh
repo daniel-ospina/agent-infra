@@ -136,6 +136,182 @@ else
   bad "T8 worker failed to start (rc=$rc8 pid=$pid8): $out8"
 fi
 
+# ── R1/R2 (#4152): both reads and the worker measure the selected worktree ─────────────────────
+# Two disposable origins with the SAME issue number. A keyed absence claim only fits the worktree
+# whose origin holds no matching refs/wip/*. The shipped brief-gate.sh and the shipped brief_gate_run
+# (sourced from spawn-gate.sh; only run_agent is a harmless stand-in) judge the brief twice.
+echo "R1/R2 — repository binding across both checks and the worker"
+R="$TMP/r4152"; mkdir -p "$R" "$R/bin" "$R/home" "$R/caller" "$R/o/bg"
+REAL_GIT="$(command -v git)"
+ln -s "$(cd "$HERE/../lib" && pwd)" "$R/lib" 2>/dev/null || true
+mk_repo() { # <name>
+  local n="$1" b="$R/$1"
+  git init -q --bare "$b-origin.git" || return 1
+  git -C "$b-origin.git" symbolic-ref HEAD refs/heads/main 2>/dev/null || true
+  git init -q "$b-seed" || return 1
+  git -C "$b-seed" checkout -q -b main 2>/dev/null || true
+  git -C "$b-seed" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "init $n" || return 1
+  git -C "$b-seed" remote add origin "$b-origin.git"
+  git -C "$b-seed" push -q origin main || return 1
+  git -C "$b-seed" worktree add -q -b fix/4152 "$b-wt" main || return 1
+}
+mk_repo target && mk_repo peer || { bad "R1 fixture: could not create two disposable origins"; }
+TARGET_WT="$(cd "$R/target-wt" && pwd -P)"
+TARGET_ORIGIN="$R/target-origin.git"; PEER_ORIGIN="$R/peer-origin.git"; PEER_WT="$(cd "$R/peer-wt" && pwd -P)"
+add_wip() { local sha; sha="$(printf '%s\n' "$2" | "$REAL_GIT" -C "$1" hash-object -w --stdin)" || return 1; "$REAL_GIT" -C "$1" update-ref "refs/wip/$2" "$sha"; }
+del_wip() { "$REAL_GIT" -C "$1" update-ref -d "refs/wip/$2" 2>/dev/null || true; }
+cat > "$R/bin/git" <<EOS
+#!/usr/bin/env bash
+real_git='$REAL_GIT'
+{ printf 'GIT_CALL'; for a in "\$@"; do printf '\\t%s' "\$a"; done; printf '\\n'; } >> "\${GIT_CALL_LOG:-/dev/null}"
+if [ "\${1:-}" = "-C" ] && [ "\${3:-}" = "ls-remote" ]; then
+  repo="\${2:-}"
+  out="\$("\$real_git" "\$@")"; rc=\$?
+  if [ "\$rc" -eq 0 ] && [ -n "\${LATE_REF_ORIGIN:-}" ] && [ ! -f "\${LATE_REF_MARKER:?}" ] \
+     && [ "\$(cd "\$repo" 2>/dev/null && pwd -P)" = "\$(cd "\${LATE_REF_WT:?}" 2>/dev/null && pwd -P)" ]; then
+    sha="\$(printf 'late\\n' | "\$real_git" -C "\$LATE_REF_ORIGIN" hash-object -w --stdin)"
+    "\$real_git" -C "\$LATE_REF_ORIGIN" update-ref "\${LATE_REF_NAME:-refs/wip/issue-4152-late}" "\$sha"
+    : > "\$LATE_REF_MARKER"
+  fi
+  printf '%s\\n' "\$out"
+  exit "\$rc"
+fi
+exec "\$real_git" "\$@"
+EOS
+chmod 755 "$R/bin/git"
+# Fixture $O: real brief-gate.sh + the real spawn-gate.sh functions (brief_gate_run is the shipped
+# second check); run_agent is replaced by a harmless stand-in that invokes the real second check and
+# only signals a model turn after it admits the brief.
+ln -sf "$HERE/brief-gate.sh" "$R/o/brief-gate.sh"
+cat > "$R/o/spawn-gate.sh" <<EOS
+#!/usr/bin/env bash
+. "$HERE/spawn-gate.sh"
+run_agent() {
+  local t="\${1:-}" log="\${2:-}" prompt="\${3:-}" label="\${4:-agent}"
+  {
+    echo "WORKER_PWD=\$(pwd -P)"
+    echo "WORKER_TOP=\$(git rev-parse --show-toplevel 2>/dev/null)"
+    echo "WORKER_GITDIR=\$(git rev-parse --git-dir 2>/dev/null)"
+    echo "WORKER_REPO=\${REPO:-}"
+    echo "WORKER_CLAIM_REPO=\${CLAIM_REPO:-}"
+    echo "WORKER_PROMPT_EXISTS=\$([ -f "\$prompt" ] && echo 1 || echo 0)"
+  } >> "\$log"
+  BRIEF_GATE_SKIP_TELEMETRY=1 brief_gate_run "\$prompt" "\$(brief_gate_role)" "\${BRIEF_ROUND:-}" >> "\$log" 2>&1
+  local brc=\$?
+  if [ "\$brc" != 0 ]; then echo "WORKER_REJECTED=\$brc" >> "\$log"; return "\$brc"; fi
+  echo "MODEL_TURN=1" >> "\$log"
+  [ -n "\${PI_STUB_LOG:-}" ] && printf '%s\\n' "\$label" >> "\$PI_STUB_LOG"
+  return 0
+}
+EOS
+mk_keyed_brief() { # <path>
+  cat > "$1" <<'EOS'
+## RESEARCH FIRST
+
+INTERNAL: read repo issue 4152 and its comments.
+EXTERNAL: git manual pages for -C and rev-parse.
+RUNG: 3 — web_fetch
+CONTRADICTION TEST: no recorded decision reaches this work
+
+## PREVIOUS WORK — do not skip
+
+CLAIM: unclaimed
+WIP: issue-4152 -> none (measured: git ls-remote --refs origin refs/wip/* at 2026-12-15T05:00Z)
+BRANCH: fix/4152 -> none
+WORKTREE: none
+PRIOR: no previous attempt
+EOS
+}
+WORKER_RUN() { # <name> <wt> <brief> <cwd> [env assignments…]
+  local _n="$1" _wt="$2" _br="$3" _cwd="$4"; shift 4
+  _OUT="$( cd "$_cwd" && env -u O_WORK -u REPO -u CLAIM_REPO \
+      O="$R/o" PATH="$R/bin:$PATH" HOME="$R/home" BRIEF_GATE_NO_TELEMETRY=1 \
+      PI_STUB_LOG="$R/pi.log" GIT_CALL_LOG="$R/git.log" NB_START_SETTLE=2 \
+      "$@" bash "$DISPATCH" "$_n" "$_wt" "$_br" 5 2>&1 )"
+  _RC=$?
+  printf '%s\n' "$_OUT" > "$R/$_n.out"
+}
+wip_count_for() { # <path> -> count of ls-remote GIT_CALL lines targeting that path
+  awk -F'\t' -v want="$1" '$1=="GIT_CALL" && $4=="ls-remote" { p=""; for(i=1;i<=NF;i++) if ($i==want) p=$i; if (p==want) c++ } END { print c+0 }' "$R/git.log" 2>/dev/null || echo 0
+}
+for _case in unset matching repo-peer claim-peer both-peer; do
+  : > "$R/git.log"; : > "$R/pi.log"; rm -f "$R/pi.log"; del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; del_wip "$PEER_ORIGIN" issue-4152-peer
+  mk_keyed_brief "$R/brief.md"
+  case "$_case" in
+    unset)      sel=() ;;
+    matching)   sel=(REPO="$TARGET_WT" CLAIM_REPO="$TARGET_WT") ;;
+    repo-peer)  sel=(REPO="$PEER_WT") ;;
+    claim-peer) sel=(CLAIM_REPO="$PEER_WT") ;;
+    both-peer)  sel=(REPO="$PEER_WT" CLAIM_REPO="$PEER_WT") ;;
+  esac
+  WORKER_RUN "r1-$_case" "$TARGET_WT" "$R/brief.md" "$R/caller" "${sel[@]}"
+  logf="$R/o/bg/r1-$_case.log"
+  if [ "$_RC" = 0 ] && grep -qF "WORKER_PWD=$TARGET_WT" "$logf" 2>/dev/null \
+     && grep -qF "WORKER_TOP=$TARGET_WT" "$logf" 2>/dev/null \
+     && grep -qE '^WORKER_GITDIR=.*/target-seed/\.git/worktrees/target-wt$' "$logf" 2>/dev/null \
+     && grep -qF "WORKER_REPO=$TARGET_WT" "$logf" 2>/dev/null \
+     && grep -qF "WORKER_CLAIM_REPO=$TARGET_WT" "$logf" 2>/dev/null \
+     && grep -qF 'MODEL_TURN=1' "$logf" 2>/dev/null \
+     && [ "$(wip_count_for "$TARGET_WT")" = 2 ]; then
+    ok "R1a/$_case: both reads and the worker measured the target checkout (rc=0, 2 target ls-remote reads)"
+  else
+    bad "R1a/$_case: expected target-only measurements (rc=$_RC, target wip reads=$(wip_count_for "$TARGET_WT") log=$(tr '\n' ' ' < "$logf" 2>/dev/null | cut -c1-220))"
+  fi
+done
+# Peer-only saved ref: selecting the peer must not change the target verdict.
+del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; add_wip "$PEER_ORIGIN" issue-4152-peer
+: > "$R/git.log"; mk_keyed_brief "$R/brief.md"
+WORKER_RUN r1-peer-only "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT"
+if [ "$_RC" = 0 ] && [ "$(wip_count_for "$TARGET_WT")" = 2 ] && grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-peer-only.log" 2>/dev/null; then
+  ok "R1b a ref held ONLY by the peer origin does not refuse the target brief (both reads target, worker ran)"
+else
+  bad "R1b peer-only ref affected the target (rc=$_RC target reads=$(wip_count_for "$TARGET_WT")): $(tr '\n' ' ' < "$R/o/bg/r1-peer-only.log" 2>/dev/null | cut -c1-220)"
+fi
+# Target-only saved ref: the keyed absence claim must now be refused (80) with no worker started.
+del_wip "$PEER_ORIGIN" issue-4152-peer; add_wip "$TARGET_ORIGIN" issue-4152-target
+: > "$R/git.log"; : > "$R/pi.log"; mk_keyed_brief "$R/brief.md"
+WORKER_RUN r1-target-only "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT"
+if [ "$_RC" = 80 ] && [ ! -s "$R/o/bg/r1-target-only.log" ] \
+   && [ "$(wip_count_for "$TARGET_WT")" = 1 ] && grep -qF 'CONTRADICTS' "$R/r1-target-only.out" 2>/dev/null; then
+  ok "R1c a target-only saved ref refuses the incorrect absence claim with 80 before any worker (target read)"
+else
+  bad "R1c target contradiction expected rc=80 with no worker (rc=$_RC target reads=$(wip_count_for "$TARGET_WT") out=$(head -c 220 "$R/r1-target-only.out"))"
+fi
+# A target ref added between the two reads must refuse the worker with no model turn.
+del_wip "$TARGET_ORIGIN" issue-4152-target
+: > "$R/git.log"; : > "$R/pi.log"; rm -f "$R/late.marker"; mk_keyed_brief "$R/brief.md"
+WORKER_RUN r1-late "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT" \
+  LATE_REF_ORIGIN="$TARGET_ORIGIN" LATE_REF_WT="$TARGET_WT" LATE_REF_MARKER="$R/late.marker"
+if [ "$_RC" = 75 ] && [ "$(wip_count_for "$TARGET_WT")" = 2 ] \
+   && grep -qF 'WORKER_REJECTED=80' "$R/o/bg/r1-late.log" 2>/dev/null \
+   && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-late.log" 2>/dev/null \
+   && [ ! -s "$R/pi.log" ]; then
+  ok "R1d a target ref added between the reads refuses the worker (80, launcher 75) with no model turn"
+else
+  bad "R1d late target ref expected worker refusal with no model turn (rc=$_RC target reads=$(wip_count_for "$TARGET_WT") log=$(tr '\n' ' ' < "$R/o/bg/r1-late.log" 2>/dev/null | cut -c1-240))"
+fi
+del_wip "$TARGET_ORIGIN" issue-4152-late 2>/dev/null || true
+# Relative worktree and relative prompt resolve to the same physical target, not the caller's cwd.
+: > "$R/git.log"; rm -f "$R/pi.log"; mk_keyed_brief "$R/rel-brief.md"
+WORKER_RUN r2-rel "r4152/target-wt" "r4152/rel-brief.md" "$TMP"
+if [ "$_RC" = 0 ] && grep -qF "WORKER_PWD=$TARGET_WT" "$R/o/bg/r2-rel.log" 2>/dev/null \
+   && grep -qF 'WORKER_PROMPT_EXISTS=1' "$R/o/bg/r2-rel.log" 2>/dev/null \
+   && [ "$(wip_count_for "$TARGET_WT")" = 2 ]; then
+  ok "R2a relative worktree and relative prompt resolve physically and both reads measure the target"
+else
+  bad "R2a relative paths were not preserved (rc=$_RC target reads=$(wip_count_for "$TARGET_WT") log=$(tr '\n' ' ' < "$R/o/bg/r2-rel.log" 2>/dev/null | cut -c1-220))"
+fi
+# The original missing-list refusal still holds through the dispatcher.
+awk 'BEGIN{s=0} /^## PREVIOUS WORK/{s=1} s==0{print}' "$R/brief.md" > "$R/no-pw.md"
+: > "$R/git.log"
+WORKER_RUN r1-nopw "$TARGET_WT" "$R/no-pw.md" "$R/caller"
+if [ "$_RC" = 80 ] && grep -qF 'a `## PREVIOUS WORK` heading' "$R/r1-nopw.out" 2>/dev/null \
+   && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-nopw.log" 2>/dev/null; then
+  ok "R1e the original missing-list refusal (PREVIOUS-WORK-SECTION) still holds with no worker"
+else
+  bad "R1e missing-list check regressed (rc=$_RC out=$(head -c 300 "$R/r1-nopw.out"))"
+fi
+
 echo
 echo "── $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

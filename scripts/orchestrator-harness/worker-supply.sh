@@ -604,12 +604,29 @@ brief_gate_missing() { # <gate output>
     END { print s }'
 }
 
+# wt_local_identity <worktree> — print `named:<branch>`, `detached`, or `unreadable:<reason>`.
+# ⛔ `git rev-parse --abbrev-ref HEAD` returns EMPTY on a local read failure, which used to look like
+# "no branch recorded" and let the order be re-offered. A readable git identity plus a resolvable HEAD
+# is a precondition; detached HEAD (symbolic-ref rc 1, HEAD resolves) is legitimate.
+wt_local_identity() {
+  local wt="$1" gd head sym rc
+  gd="$(git -C "$wt" rev-parse --git-dir 2>/dev/null)" || { printf 'unreadable:git-dir'; return 0; }
+  [ -n "$gd" ] || { printf 'unreadable:git-dir'; return 0; }
+  head="$(git -C "$wt" rev-parse --verify -q HEAD 2>/dev/null)" || { printf 'unreadable:HEAD'; return 0; }
+  [ -n "$head" ] || { printf 'unreadable:HEAD'; return 0; }
+  sym="$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)"; rc=$?
+  if [ "$rc" -eq 0 ] && [ -n "$sym" ]; then printf 'named:%s' "$sym"; return 0; fi
+  if [ "$rc" -eq 1 ]; then printf 'detached'; return 0; fi
+  printf 'unreadable:symbolic-ref'
+  return 0
+}
+
 # 0 = ADMITTED · 80 = REFUSED (never re-offer unchanged) · anything else = NO VERDICT.
 # ⛔ A NO VERDICT FALLS THROUGH TO THE DISPATCHER, UNCHANGED. `brief-gate.sh` exits 78 when the
 # VALIDATOR is missing and this file's own bound answers 142; neither says anything about the BRIEF.
 # The dispatcher owns that refusal (it exits 78 itself, loudly), and converting an install fault into
 # "this order needs a new brief" would name the wrong fault — the `$O`-skew lesson (#2708, #2986).
-brief_verdict() { # <brief>
+brief_verdict() { # <brief> [worktree]
   local g out rc
   BRIEF_GATE_WHY=""; BRIEF_GATE_USED=""
   if ! g="$(brief_gate_path)"; then
@@ -620,7 +637,7 @@ brief_verdict() { # <brief>
   # ⛔ NO TELEMETRY: this runs `--check` on EVERY queued order every 60 seconds, so tagging it would
   # write ~1,440 event rows a day of pure PROBE noise and drown the dispatch signal #4350 exists to
   # measure. A probe is not a dispatch.
-  out="$(BRIEF_GATE_NO_TELEMETRY=1 bounded "$BRIEF_GATE_TIMEOUT" bash "$g" --check "$1" worker 2>&1)"; rc=$?
+  out="$(BRIEF_GATE_NO_TELEMETRY=1 bounded "$BRIEF_GATE_TIMEOUT" bash "$g" --check "$1" worker 0 "${2:-}" 2>&1)"; rc=$?
   case "$rc" in
     0)  return 0 ;;
     80) BRIEF_GATE_WHY="$(brief_gate_missing "$out")"
@@ -666,7 +683,7 @@ pass() {
   local plenv orders=0 live=0 dead=0 unknown=0 cap fix review refilled=0 why="" decision=clean prev=""
   local complete=0 retired=0 retired_new=0 ret_note="" age=0 m_age=""
   local n_offered=0 n_dead_total=0 refused=0 budget_full=0 exhausted=0 no_record=0 stale_brief=0
-  local f name wt prompt kind stamp wt_branch rec_branch capr sig hold bgrc stale_note prev_stale
+  local f name wt prompt kind stamp wt_branch rec_branch wt_state capr sig hold bgrc stale_note prev_stale
   local wt_now prompt_now ret_reason
 
   mkdir -p "$STATE_DIR" 2>/dev/null || { log_line "REFUSING: state dir $STATE_DIR is not writable"; return 2; }
@@ -771,12 +788,26 @@ pass() {
       no_record=$(( no_record + 1 )); log_line "$name: not re-offered — the brief recorded for the order is gone (${prompt:-<unrecorded>})"; continue
     fi
     rec_branch="$(field "$f" branch)"
-    wt_branch="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-    if [ -n "$rec_branch" ] && [ -n "$wt_branch" ] && [ "$wt_branch" != "$rec_branch" ]; then
-      no_record=$(( no_record + 1 ))
-      log_line "$name: not re-offered — worktree $wt is on '$wt_branch' but the order was for '$rec_branch' (the tree was reused; the PR must be re-classified, not replayed)"
-      continue
-    fi
+    wt_state="$(wt_local_identity "$wt")"
+    case "$wt_state" in
+      unreadable:*)
+        no_record=$(( no_record + 1 ))
+        log_line "$name: not re-offered — local Git identity or HEAD is unreadable in worktree $wt (${wt_state#unreadable:}); the brief was NOT graded and the order was NOT retired"
+        continue ;;
+      detached)
+        if [ -n "$rec_branch" ] && [ "$rec_branch" != "HEAD" ]; then
+          no_record=$(( no_record + 1 ))
+          log_line "$name: not re-offered — worktree $wt is on a detached HEAD but the order was for '$rec_branch' (the tree was reused; the PR must be re-classified, not replayed)"
+          continue
+        fi ;;
+      named:*)
+        wt_branch="${wt_state#named:}"
+        if [ -n "$rec_branch" ] && { [ "$rec_branch" = "HEAD" ] || [ "$wt_branch" != "$rec_branch" ]; }; then
+          no_record=$(( no_record + 1 ))
+          log_line "$name: not re-offered — worktree $wt is on '$wt_branch' but the order was for '$rec_branch' (the tree was reused; the PR must be re-classified, not replayed)"
+          continue
+        fi ;;
+    esac
     # ⛔ ANOTHER ORDER MAY HOLD THIS WORKTREE UNDER A DIFFERENT NAME (see worktree_holder). Refuse,
     # and move the pool census with it: a worktree with a live worker on it IS a held slot, and an
     # unanswerable read is UNKNOWN — never a licence to spawn blind.
@@ -805,7 +836,7 @@ pass() {
     # above `brief_verdict`. It runs AFTER the cheap skips (an exhausted, held or already-offered order
     # never costs a subprocess) and BEFORE the dry-run branch, so a rehearsal tells the truth about the
     # same orders a real pass would refuse.
-    brief_verdict "$prompt"; bgrc=$?
+    brief_verdict "$prompt" "$wt"; bgrc=$?
     if [ "$bgrc" = 80 ]; then
       # ⛔ A REFUSED BRIEF OLDER THAN THE TTL IS A FOSSIL, AND IT IS RETIRED RATHER THAN REPORTED FOR EVER
       # (agent-infra#4007). #3958 made this pass STOP replaying the refused brief -- correct, and it left

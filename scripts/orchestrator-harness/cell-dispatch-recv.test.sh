@@ -80,7 +80,10 @@ cp "$HERE/repo-target.sh" "$HERE/repo-slug.sh" "$HERE/wt-lifecycle.sh" "$HERE/sp
 # shape that evaporates inside a function. Findings are recorded to $ENVFILE_LOG so an arm can assert
 # the snippet RAN.
 cat > "$FH/lane-env.sh" <<'EOS'
-# fixture credential snippet — the shape `export -p > keys.env` writes.
+# fixture credential snippet — the shape `export -p > keys.env` writes, plus the real snippet's ENV_FILE load.
+_lf="${ENV_FILE:-${HOME:-/nonexistent}/keys.env}"
+if [ -f "$_lf" ]; then . "$_lf" || true; fi
+unset _lf
 echo "NOISE-FROM-LANE-ENV-ON-STDOUT"
 declare -x PI_LANE_PROVIDER=from-file
 declare -x PI_LANE_MODEL=from-file-model
@@ -117,6 +120,15 @@ mode=fast; [ -f "${O}/.stub/mode" ] && mode="$(cat "${O}/.stub/mode")"
   echo "ARGV_COUNT=$#"
   echo "ARGV4=${4-<absent>}"
   echo "ARGV5=${5-<absent>}"
+  echo "PWD_REAL=$(pwd -P)"
+  echo "GIT_TOP=$(git -C . rev-parse --show-toplevel 2>/dev/null || true)"
+  echo "GIT_DIR=$(git -C . rev-parse --git-dir 2>/dev/null || true)"
+  echo "BRANCH_CUR=$(git -C . symbolic-ref -q --short HEAD 2>/dev/null || true)"
+  echo "BRANCH_ABBREV=$(git -C . rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  echo "ENV_WORKTREE=${WORKTREE:-}"
+  echo "ENV_REPO=${REPO:-}"
+  echo "ENV_CLAIM_REPO=${CLAIM_REPO:-}"
+  echo "CUSTOM_MARK=${CUSTOM_KEYS_MARK:-}"
 } > "${O}/bg/$n.launcher"
 [ -n "${O_WORK_FROM_FILE:-}" ] && echo "SNIPPET_RAN=1" >> "${O}/bg/$n.launcher"
 echo "[agent] provider=${PI_LANE_PROVIDER:-none}" > "${O}/bg/$n.log"
@@ -737,6 +749,142 @@ ck "T9e a relative/traversal --o is refused before it becomes \$O" \
    "$([ "$(jsonf outcome "$out")" = "usage" ] && echo 0 || echo 1)"
 ck "T9f …and no directory was created at the traversal target" \
    "$([ ! -d "$T/escape" ] && [ ! -d "$OBASE/../escape" ] && echo 0 || echo 1)"
+
+
+# ══ T10 — accepted worktree survives both loader passes (agent-infra#4152) ══════════════════════
+echo "== T10: loader-conflicting worktree defaults, custom env path, lost worktree, detached worktree"
+T10="$T/t10"; mkdir -p "$T10"
+ORIGIN10="$T10/origin.git"; git init -q --bare "$ORIGIN10"
+SEED10="$T10/seed"; git init -q "$SEED10"
+git -C "$SEED10" checkout -q -b main
+git -C "$SEED10" -c user.email=t@t -c user.name=t commit -q --allow-empty -m seed
+git -C "$SEED10" remote add origin "$ORIGIN10"
+git -C "$SEED10" push -q origin main
+git -C "$SEED10" worktree add -q -b fix/t10 "$T10/wt" main
+T10_WT="$(cd "$T10/wt" && pwd -P)"
+PEER10="$T10/peer-wt"; mkdir -p "$PEER10"
+new_o t10
+printf 'brief for t10\n' > "$T10/b.md"
+SHA10="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$T10/b.md")"
+stage_brief t10lane "$T10/b.md" --worktree "$T10_WT" >/dev/null 2>&1
+# Normal loader: $HOME/keys.env exports a FOREIGN worktree/repository default.
+T10CELL="$T10/cellhome"; mkdir -p "$T10CELL"
+{
+  printf 'declare -x WORKTREE=%s\n' "$PEER10"
+  printf 'declare -x REPO=%s\n' "$PEER10"
+  printf 'declare -x CUSTOM_KEYS_MARK=normal\n'
+} > "$T10CELL/keys.env"
+stub_mode fast
+out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE CELL_HOME="$T10CELL" HOME="$T10CELL" \
+       RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10lane --worktree "$T10_WT" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+ck "T10a launch answers launched with the accepted worktree despite a conflicting normal loader" \
+   "$([ "$(jsonf outcome "$out")" = "launched" ] && [ "$(jsonf worktree "$out")" = "$T10_WT" ] && echo 0 || echo 1)"
+MAN10A="$OBASE/state/remote-dispatch/$DID/manifest.json"
+ck "T10b the manifest records the accepted worktree and the normal env file" \
+   "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); raise SystemExit(0 if d.get("worktree")==sys.argv[2] and d.get("env_file")==sys.argv[3] else 1)' \
+      "$MAN10A" "$T10_WT" "$T10CELL/keys.env" && echo 0 || echo 1)"
+L10="$OBASE/bg/t10lane.launcher"
+ck "T10c the launcher ran in the accepted checkout (pwd, git top-level, branch and repo vars all target)" \
+   "$([ -f "$L10" ] \
+      && grep -qxF "PWD_REAL=$T10_WT" "$L10" \
+      && grep -qxF "GIT_TOP=$T10_WT" "$L10" \
+      && grep -qE '^GIT_DIR=.*/t10/seed/\.git/worktrees/wt$' "$L10" \
+      && grep -qxF "BRANCH_CUR=fix/t10" "$L10" \
+      && grep -qxF "CUSTOM_MARK=normal" "$L10" \
+      && echo 0 || echo 1)"
+ck "T10d …and the loader's foreign WORKTREE/REPO default did not reach the worker" \
+   "$(grep -qxF "ENV_WORKTREE=$T10_WT" "$L10" \
+      && ! grep -qxF "ENV_REPO=$PEER10" "$L10" \
+      && ! grep -qxF "ENV_CLAIM_REPO=$PEER10" "$L10" \
+      && echo 0 || echo 1)"
+
+# Custom environment path: ENV_FILE names another conflicting file and the detached supervisor is
+# re-entered with a foreign HOME/CELL_HOME (the tmux/systemd shape).
+T10CUSTOM="$T10/custom-keys.env"
+{
+  printf 'declare -x WORKTREE=%s\n' "$PEER10"
+  printf 'declare -x REPO=%s\n' "$PEER10"
+  printf 'declare -x CUSTOM_KEYS_MARK=custom\n'
+} > "$T10CUSTOM"
+new_o t10b
+stage_brief t10custom "$T10/b.md" --worktree "$T10_WT" >/dev/null 2>&1
+stub_mode fast
+out="$(env -u REPO -u CLAIM_REPO -u WORKTREE ENV_FILE="$T10CUSTOM" CELL_HOME="$CELLH" HOME="$CELLH" \
+       RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10custom --worktree "$T10_WT" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+MAN10="$OBASE/state/remote-dispatch/$DID/manifest.json"
+ck "T10e custom ENV_FILE is preserved in the manifest alongside the accepted worktree" \
+   "$([ "$(jsonf outcome "$out")" = "launched" ] \
+      && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); raise SystemExit(0 if d.get("worktree")==sys.argv[2] and d.get("env_file")==sys.argv[3] else 1)' \
+         "$MAN10" "$T10_WT" "$T10CUSTOM" \
+      && echo 0 || echo 1)"
+L10B="$OBASE/bg/t10custom.launcher"; rm -f "$L10B"; : > "$T/t10b.marker"; sleep 1
+env -u ENV_FILE CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" RECV_HARNESS_DIR="$FH" \
+    O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" bash "$RECV" _run --dispatch-id "$DID" --name t10custom \
+    --manifest "$MAN10" >/dev/null 2>&1
+ck "T10f the detached supervisor sources the manifest's custom env path and still runs in the target" \
+   "$([ -f "$L10B" ] && [ "$L10B" -nt "$T/t10b.marker" ] \
+      && grep -qxF "PWD_REAL=$T10_WT" "$L10B" \
+      && grep -qxF "GIT_TOP=$T10_WT" "$L10B" \
+      && grep -qxF "BRANCH_CUR=fix/t10" "$L10B" \
+      && grep -qxF "CUSTOM_MARK=custom" "$L10B" \
+      && echo 0 || echo 1)"
+
+# Lost local worktree in the detached supervisor must be a recorded terminal failure, before work.
+new_o t10c
+git -C "$SEED10" worktree add -q -b fix/t10c "$T10/wt-lost" main
+T10C_WT="$(cd "$T10/wt-lost" && pwd -P)"
+stage_brief t10lost "$T10/b.md" --worktree "$T10C_WT" >/dev/null 2>&1
+stub_mode fast
+out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE CELL_HOME="$T10CELL" HOME="$T10CELL" \
+       RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10lost --worktree "$T10C_WT" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+MAN10C="$OBASE/state/remote-dispatch/$DID/manifest.json"
+rm -rf "$T10C_WT" "$OBASE/bg/t10lost.launcher" "$OBASE/state/remote-dispatch/$DID/state.json"
+env -u ENV_FILE CELL_HOME="$T/foreign-home" HOME="$T/foreign-home" RECV_HARNESS_DIR="$FH" \
+    O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" bash "$RECV" _run --dispatch-id "$DID" --name t10lost \
+    --manifest "$MAN10C" >/dev/null 2>&1
+ck "T10g a missing local worktree in _run writes a terminal state record before any work" \
+   "$(python3 -c 'import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: raise SystemExit(1)
+raise SystemExit(0 if d.get("error")=="worktree-path-missing" and d.get("nb_rc")==78 else 1)' \
+      "$OBASE/state/remote-dispatch/$DID/state.json" \
+   && [ ! -f "$OBASE/bg/t10lost.launcher" ] && echo 0 || echo 1)"
+vout="$(recv bash "$RECV" verify --dispatch-id "$DID" --name t10lost 2>/dev/null)"
+ck "T10h verify reports that lost-worktree dispatch as run-terminal (never in-settle)" \
+   "$([ "$(jsonf outcome "$vout")" = "run-terminal" ] && [ "$(jsonf nb_rc "$vout")" = "78" ] && echo 0 || echo 1)"
+# Launch itself still refuses a missing worktree before writing a manifest.
+new_o t10d
+stage_brief t10missing "$T10/b.md" --worktree "$T10_WT" >/dev/null 2>&1
+out="$(env -u ENV_FILE CELL_HOME="$T10CELL" HOME="$T10CELL" RECV_HARNESS_DIR="$FH" O="$OBASE" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10missing --worktree "$T/does-not-exist" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+ck "T10i launch refuses a missing worktree as worktree-path-missing (no supervisor spawned)" \
+   "$([ "$(jsonf outcome "$out")" = "worktree-path-missing" ] && echo 0 || echo 1)"
+
+# A legitimate detached checkout and an equivalent (trailing-slash) path still select the target.
+new_o t10e
+git -C "$SEED10" worktree add -q --detach "$T10/wt-detached" main
+T10D_WT="$(cd "$T10/wt-detached" && pwd -P)"
+stage_brief t10det "$T10/b.md" --worktree "$T10D_WT/" >/dev/null 2>&1
+stub_mode fast
+out="$(env -u ENV_FILE -u REPO -u CLAIM_REPO -u WORKTREE CELL_HOME="$T10CELL" HOME="$T10CELL" \
+       RECV_HARNESS_DIR="$FH" O="$OBASE" TMUX_TMPDIR="$TMPDIR_RECV" \
+       bash "$RECV" launch --dispatch-id "$DID" --name t10det --worktree "$T10D_WT/" \
+       --brief-path "$OBASE/state/remote-dispatch/$DID/brief.md" --settle-s 2 2>/dev/null)"
+L10D="$OBASE/bg/t10det.launcher"
+ck "T10j a permitted detached checkout reached by an equivalent path runs the intended worker" \
+   "$([ "$(jsonf outcome "$out")" = "launched" ] && [ -f "$L10D" ] \
+      && grep -qxF "PWD_REAL=$T10D_WT" "$L10D" \
+      && grep -qxF "GIT_TOP=$T10D_WT" "$L10D" \
+      && grep -qxF "BRANCH_CUR=" "$L10D" \
+      && grep -qxF "BRANCH_ABBREV=HEAD" "$L10D" \
+      && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

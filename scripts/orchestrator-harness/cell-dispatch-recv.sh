@@ -986,7 +986,9 @@ if [ "$SUB" = "launch" ]; then
   _S_HOME="${HOME:-}"; _S_CELL="${CELL_HOME:-}"; _S_O="${O:-}"; _S_OW="${O_WORK:-}"
   _S_OR="${OR:-}"; _S_PROV="${PI_LANE_PROVIDER:-}"; _S_MODEL="${PI_LANE_MODEL:-}"
   _S_AIP="${AGENT_INFRA_PATH:-}"; _S_REG="${LANE_REGISTRY_REPO:-}"
+  _S_WT="${WORKTREE:-}"; _S_REPO="${REPO:-}"; _S_NAME="${NAME:-}"; _S_BRANCH="${BRANCH:-}"
   ENV_FILE="${ENV_FILE:-$HOME/keys.env}"
+  _S_ENVF="$ENV_FILE"
   # 2. SOURCE AT TOP LEVEL — `declare -x` from the file must survive, which it cannot inside a function.
   if [ -f "$ENV_FILE" ] && [ -f "${_RECV_HARNESS:-}/lane-env.sh" ]; then
     # shellcheck source=/dev/null
@@ -1007,6 +1009,10 @@ if [ "$SUB" = "launch" ]; then
   if [ -n "${AGENT_INFRA_PATH:-}" ] && [ -z "${LANE_REGISTRY_REPO:-}" ]; then
     LANE_REGISTRY_REPO="$AGENT_INFRA_PATH"; export LANE_REGISTRY_REPO
   fi
+  # ⛔ THE ACCEPTED DISPATCH ARGUMENTS OUTRANK THE LOADER (#4152). `keys.env` is the controller's
+  # environment and may carry its own WORKTREE/REPO/NAME/BRANCH/ENV_FILE; the work order's worktree is
+  # an argument, not a box default, so it is restored before anything reads it or writes the manifest.
+  WORKTREE="$_S_WT"; REPO="$_S_REPO"; NAME="$_S_NAME"; BRANCH="$_S_BRANCH"; ENV_FILE="$_S_ENVF"
   export O O_WORK
   # 4. PATH: `gh-limit` first then `gh-rest` (so `gh-rest` ends ahead of the restricted shim), then the
   #    agent bin. Each prepend is idempotent, because this block runs again in `_run`.
@@ -1247,12 +1253,14 @@ PY
   _S_HOME="${HOME:-}"; _S_CELL="${CELL_HOME:-}"; _S_O="${O:-}"; _S_OW="${O_WORK:-}"
   _S_OR="${OR:-}"; _S_PROV="${PI_LANE_PROVIDER:-}"; _S_MODEL="${PI_LANE_MODEL:-}"
   _S_AIP="${AGENT_INFRA_PATH:-}"; _S_REG="${LANE_REGISTRY_REPO:-}"
+  _S_WT="${WORKTREE:-}"; _S_REPO="${REPO:-}"; _S_NAME="${NAME:-}"; _S_BRANCH="${BRANCH:-}"
   # ⛔ THE MIDDLE TERM IS GONE ON PURPOSE: `ENV_FILE` was UNSET by the scrub above, so re-reading it here
   # would only ever re-read the foreign value the scrub just dropped. The caller's choice does not need
   # the environment — `launch` recorded the file it actually resolved in the manifest (`M_ENVFILE`).
   # An older manifest has no such field, and then `$HOME/keys.env` (HOME now restored from the manifest's
   # cell home, or inherited when there was none) is the previous derivation.
   ENV_FILE="${M_ENVFILE:-$HOME/keys.env}"
+  _S_ENVF="$ENV_FILE"
   # 2. SOURCE AT TOP LEVEL — `declare -x` from the file must survive, which it cannot inside a function.
   if [ -f "$ENV_FILE" ] && [ -f "${_RECV_HARNESS:-}/lane-env.sh" ]; then
     # shellcheck source=/dev/null
@@ -1273,6 +1281,10 @@ PY
   if [ -n "${AGENT_INFRA_PATH:-}" ] && [ -z "${LANE_REGISTRY_REPO:-}" ]; then
     LANE_REGISTRY_REPO="$AGENT_INFRA_PATH"; export LANE_REGISTRY_REPO
   fi
+  # ⛔ THE MANIFEST'S ACCEPTED WORKTREE OUTRANKS THE SECOND LOADER TOO (#4152). `keys.env` is sourced
+  # again in the detached session; a controller default there must not redirect this dispatch before
+  # its launcher or its terminal record.
+  WORKTREE="$_S_WT"; REPO="$_S_REPO"; NAME="$_S_NAME"; BRANCH="$_S_BRANCH"; ENV_FILE="$_S_ENVF"
   export O O_WORK
   # 4. PATH: `gh-limit` first then `gh-rest` (so `gh-rest` ends ahead of the restricted shim), then the
   #    agent bin. Each prepend is idempotent, because this block runs again in `_run`.
@@ -1282,7 +1294,16 @@ PY
   export PATH
   # ⛔ `GH_REPO` MUST GO: an inherited value retargets every `gh` call in the lane.
   unset GH_REPO
-  cd "$WORKTREE" 2>/dev/null || true
+  if ! cd "$WORKTREE" 2>/dev/null; then
+    _j s:dispatch_id "$DISPATCH_ID" int:nb_rc 78 s:error "worktree-path-missing" s:worktree "$WORKTREE" \
+       s:started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')" > "$DSTATE/state.json.new" 2>/dev/null || true
+    mv -f "$DSTATE/state.json.new" "$DSTATE/state.json" 2>/dev/null || true
+    chmod 600 "$DSTATE/state.json" 2>/dev/null || true
+    _lock_release
+    trap - EXIT
+    _emit s:outcome "worktree-path-missing" s:worktree "$WORKTREE" s:detail "cannot cd into the worktree"
+    exit 5
+  fi
 
   # Hand the process to the launcher with its argv EXACTLY as it documents, capturing the real status.
   NB_DISPATCH="$_RECV_HARNESS/nonblocking-dispatch.sh"
