@@ -1105,19 +1105,70 @@ mkwt_origin "$WR_PEER_WT" fix/4152 "$WR_PEER"
 WR_REAL_GIT="$(command -v git)"
 WR_GITBIN="$TMP/wrgitbin"; WR_GITLOG="$TMP/wrgit.log"
 mkdir -p "$WR_GITBIN"; : > "$WR_GITLOG"
+cat > "$WR_GITBIN/trace_dest.py" <<'PYTRACE'
+import json, os, shlex, sys
+
+def upload_dest(argv):
+    if not isinstance(argv, list) or not argv:
+        return None
+    if len(argv) == 1 and isinstance(argv[0], str):
+        try:
+            parts = shlex.split(argv[0])
+        except ValueError:
+            parts = argv[0].split()
+    else:
+        parts = [str(x) for x in argv]
+    if len(parts) >= 2 and os.path.basename(parts[0]) == "git-upload-pack":
+        return parts[1]
+    if len(parts) >= 3 and os.path.basename(parts[0]) == "git" and parts[1] == "upload-pack":
+        return parts[2]
+    return None
+
+dest = None
+try:
+    with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            if ev.get("event") == "child_start" and ev.get("child_class") == "transport/file":
+                d = upload_dest(ev.get("argv"))
+                if d:
+                    dest = d
+                    break
+            if ev.get("event") == "start":
+                d = upload_dest(ev.get("argv"))
+                if d:
+                    dest = d
+                    break
+except OSError:
+    pass
+if dest:
+    sys.stdout.write(dest)
+PYTRACE
 cat > "$WR_GITBIN/git" <<EOS
 #!/usr/bin/env bash
 { printf 'GIT_CALL\t%s' "\$(pwd -P)"; for a in "\$@"; do printf '\t%s' "\$a"; done; printf '\n'; } >> "$WR_GITLOG"
-_ls=0; _opts=()
+real_git='$WR_REAL_GIT'
+trace_py='$WR_GITBIN/trace_dest.py'
+_ls=0; _resolution_only=0; _opts=()
 for _a in "\$@"; do
-  [ "\$_a" = "ls-remote" ] && { _ls=1; break; }
+  case "\$_a" in
+    ls-remote) _ls=1; break ;;
+  esac
   _opts+=("\$_a")
 done
-if [ "\$_ls" = 1 ]; then
+for _a in "\$@"; do
+  case "\$_a" in
+    --get-url|--help) _resolution_only=1 ;;
+  esac
+done
+if [ "\$_ls" = 1 ] && [ "\$_resolution_only" = 0 ]; then
   if [ "\${#_opts[@]}" -gt 0 ]; then
-    _top="\$(${WR_REAL_GIT} "\${_opts[@]}" rev-parse --show-toplevel 2>/dev/null)"
+    _top="\$("\$real_git" "\${_opts[@]}" rev-parse --show-toplevel 2>/dev/null)"
   else
-    _top="\$(${WR_REAL_GIT} rev-parse --show-toplevel 2>/dev/null)"
+    _top="\$("\$real_git" rev-parse --show-toplevel 2>/dev/null)"
   fi
   if [ -n "\$_top" ]; then
     _phys="\$(cd "\$_top" 2>/dev/null && pwd -P)" || _phys="UNRESOLVED"
@@ -1125,17 +1176,25 @@ if [ "\$_ls" = 1 ]; then
     _phys="UNRESOLVED"
   fi
   [ -n "\$_phys" ] || _phys="UNRESOLVED"
-  _dest=""
-  if [ -n "\$_phys" ] && [ "\$_phys" != "UNRESOLVED" ]; then
-    _dest="\$(${WR_REAL_GIT} -C "\$_phys" remote get-url origin 2>/dev/null || true)"
+  _tf="\$(mktemp "\${TMPDIR:-/tmp}/wr-git-trace.XXXXXX")"
+  GIT_TRACE2_EVENT="\$_tf" "\$real_git" "\$@"; rc=\$?
+  _dest="\$(python3 "\$trace_py" "\$_tf" 2>/dev/null || true)"
+  rm -f "\$_tf"
+  printf 'GIT_LS_READ\t%s\t%s\t%s\n' "\$_phys" "\$_dest" "\$rc" >> "$WR_GITLOG"
+  if [ "\$rc" -eq 0 ] && [ -n "\${LATE_RETRY_ORIGIN_TO:-}" ] && [ -n "\${LATE_RETRY_MARKER:-}" ] \
+     && [ ! -f "\$LATE_RETRY_MARKER" ] && [ -n "\${LATE_RETRY_WT:-}" ] \
+     && [ "\$_phys" = "\$(cd -P -- "\$LATE_RETRY_WT" 2>/dev/null && pwd -P)" ]; then
+    "\$real_git" -C "\$_phys" remote set-url origin "\$LATE_RETRY_ORIGIN_TO"
+    : > "\$LATE_RETRY_MARKER"
   fi
-  printf 'GIT_LS_READ\t%s\t%s\n' "\$_phys" "\$_dest" >> "$WR_GITLOG"
+  exit "\$rc"
 fi
-exec "$WR_REAL_GIT" "\$@"
+exec "\$real_git" "\$@"
 EOS
 chmod 755 "$WR_GITBIN/git"
 wr_ls_remote_phys() { awk -F'\t' '$1=="GIT_LS_READ" { print $2 }' "$1" 2>/dev/null; }
 wr_ls_remote_dest() { awk -F'\t' '$1=="GIT_LS_READ" { print $3 }' "$1" 2>/dev/null; }
+wr_ls_remote_rc() { awk -F'\t' '$1=="GIT_LS_READ" { print $4 }' "$1" 2>/dev/null; }
 # Exact observation: every saved-ref read resolved to the expected physical checkout, with the exact
 # count expected (missing, extra, wrong-repository and UNRESOLVED observations all fail).
 saved_ref_reads_ok() { # <log> <expected-count> <expected-worktree>
@@ -1170,6 +1229,43 @@ diagnosed_branch_mismatch() { # <output-file> <actual-branch> <expected-branch>
   awk -v a="$2" -v e="$3" 'index($0, a) && index($0, e) { f=1 }
        END { exit(f ? 0 : 1) }' "$1" 2>/dev/null
 }
+
+# Observer controls: a direct read of a DIFFERENT empty origin from the target checkout is observed
+# by its actual transport destination (path with spaces), resolution-only ls-remote --get-url is not
+# a saved-ref read, and a failed lookup keeps its nonzero status.
+WR_PROBE_WT="$TMP/wt/obs-probe"
+mkwt_origin "$WR_PROBE_WT" fix/4152 "$WR_TARGET"
+WR_SPACE_ORIGIN="$WR_ROOT/peer empty origin.git"; git init -q --bare "$WR_SPACE_ORIGIN" 2>/dev/null || true
+WR_MISSING_ORIGIN="$WR_ROOT/missing-probe.git"
+WR_PROBE_PHYS="$(phys_path "$WR_PROBE_WT")"
+: > "$WR_GITLOG"
+( cd "$WR_PROBE_WT" && PATH="$WR_GITBIN:$PATH" git ls-remote --refs "$WR_SPACE_ORIGIN" 'refs/wip/*' >/dev/null 2>&1 )
+_op_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$WR_GITLOG" 2>/dev/null || echo 0)"
+_op_phys="$(awk -F'\t' -v w="$WR_PROBE_PHYS" '$1=="GIT_LS_READ" && $2==w{n++} END{print n+0}' "$WR_GITLOG" 2>/dev/null || echo 0)"
+_op_dest="$(awk -F'\t' -v w="$WR_SPACE_ORIGIN" '$1=="GIT_LS_READ" && $3==w{n++} END{print n+0}' "$WR_GITLOG" 2>/dev/null || echo 0)"
+_op_rc="$(awk -F'\t' '$1=="GIT_LS_READ"{print $4; exit}' "$WR_GITLOG" 2>/dev/null || true)"
+if [ "$_op_n" = 1 ] && [ "$_op_phys" = 1 ] && [ "$_op_dest" = 1 ] && [ "$_op_rc" = 0 ]; then
+  ok "OBS-a direct read of another empty origin is observed by its actual transport destination and physical checkout"
+else
+  bad "OBS-a direct read observation failed (n=$_op_n phys=$_op_phys dest=$_op_dest rc=$_op_rc dests=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ',')])"
+fi
+: > "$WR_GITLOG"
+( cd "$WR_PROBE_WT" && PATH="$WR_GITBIN:$PATH" git ls-remote --get-url origin >/dev/null 2>&1 )
+_op_ro="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$WR_GITLOG" 2>/dev/null || echo 0)"
+if [ "$_op_ro" = 0 ]; then
+  ok "OBS-b resolution-only ls-remote --get-url is excluded from saved-ref read counts"
+else
+  bad "OBS-b resolution-only command was counted (reads=$_op_ro)"
+fi
+: > "$WR_GITLOG"
+( cd "$WR_PROBE_WT" && PATH="$WR_GITBIN:$PATH" git ls-remote --refs "$WR_MISSING_ORIGIN" 'refs/wip/*' >/dev/null 2>&1 ); _op_frc=$?
+_op_fn="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$WR_GITLOG" 2>/dev/null || echo 0)"
+_op_flog="$(awk -F'\t' '$1=="GIT_LS_READ"{print $4; exit}' "$WR_GITLOG" 2>/dev/null || true)"
+if [ "$_op_frc" -ne 0 ] && [ "$_op_fn" = 1 ] && [ "$_op_flog" != 0 ]; then
+  ok "OBS-c a genuinely failed lookup remains distinguishable by its nonzero status (observer rc=$_op_flog)"
+else
+  bad "OBS-c failed lookup indistinct (rc=$_op_frc reads=$_op_fn observer_rc=$_op_flog)"
+fi
 
 # R3a/R3b: a ref held ONLY by the peer origin must not refuse or retire the target order, with either
 # environment selector pointing at the peer, on an ordinary and on an expired record.
@@ -1435,6 +1531,7 @@ _r3_ls_phys="$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')"
 if [ "$(spawns_for prd-4152o)" = 1 ] && [ "$_r3orc" = 0 ] \
    && [ "$(phys_path "$(spawn_worktree_for prd-4152o)")" = "$(phys_path "$TMP/wt/prd-4152o")" ] \
    && saved_ref_reads_ok "$WR_GITLOG" 1 "$TMP/wt/prd-4152o" \
+   && [ "$(wr_ls_remote_rc "$WR_GITLOG" | head -1)" != 0 ] \
    && grep -q 'UNVERIFIED' "$TMP/r3o.out" 2>/dev/null; then
   ok "R3e an unreadable remote on the intended checkout (equivalent trailing-slash spelling) admits with the existing UNVERIFIED warning; the reachable peer is never measured and the re-offer goes to the target"
 else
@@ -1755,6 +1852,7 @@ fi
 # the FIRST remote.origin.url value with url.<base>.insteadOf applied. Re-read options and ages.
 echo "-- (r5) effective fetch destination across recorded order and retry (both ages)"
 WR_EXTRA="$WR_ROOT/extra.git"; git init -q --bare "$WR_EXTRA" 2>/dev/null || true
+wr_add_ref "$WR_EXTRA" issue-4152-extra
 wr_set_origin_urls() { # <wt> <url>...
   local _wt="$1" _u; shift
   git -C "$_wt" config --unset-all remote.origin.url 2>/dev/null || true
@@ -1789,10 +1887,11 @@ for _fage in ordinary expired; do
     REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
     bash "$SUPPLY" refill >"$TMP/r5f1r-$_fage.out" 2>&1; _f1rrc=$?
   if [ "$(spawns_for "prd-4152f1-$_fage")" = 1 ] && [ "$_f1rrc" = 0 ] \
+     && [ "$(phys_path "$(spawn_worktree_for "prd-4152f1-$_fage")")" = "$(phys_path "$_fwt")" ] \
      && [ "$(record_field retired)" = 0 ] && fetch_reads_ok "$WR_GITLOG" 1 "$_fwt" "$WR_TARGET"; then
     ok "R5f1/$_fage restoring the original destination resumes one target read and one offer"
   else
-    bad "R5f1/$_fage restored destination mishandled (rc=$_f1rrc spawns=$(spawns_for "prd-4152f1-$_fage") retired=$(record_field retired) dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')])"
+    bad "R5f1/$_fage restored destination mishandled (rc=$_f1rrc spawns=$(spawns_for "prd-4152f1-$_fage") spawn_wt='$(spawn_worktree_for "prd-4152f1-$_fage")' expected='$(phys_path "$_fwt")' retired=$(record_field retired) dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')])"
   fi
 
   # (f2) first address changed while a later address stays the same: fetch target changed -> refuse.
@@ -1824,10 +1923,11 @@ for _fage in ordinary expired; do
     REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
     bash "$SUPPLY" refill >"$TMP/r5f2r-$_fage.out" 2>&1; _f2rrc=$?
   if [ "$(spawns_for "prd-4152f2-$_fage")" = 1 ] && [ "$_f2rrc" = 0 ] \
+     && [ "$(phys_path "$(spawn_worktree_for "prd-4152f2-$_fage")")" = "$(phys_path "$_fwt")" ] \
      && [ "$(record_field retired)" = 0 ] && fetch_reads_ok "$WR_GITLOG" 1 "$_fwt" "$WR_TARGET"; then
     ok "R5f2/$_fage restoring the first address resumes one target read and one offer"
   else
-    bad "R5f2/$_fage restored first address mishandled (rc=$_f2rrc spawns=$(spawns_for "prd-4152f2-$_fage") retired=$(record_field retired) dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')])"
+    bad "R5f2/$_fage restored first address mishandled (rc=$_f2rrc spawns=$(spawns_for "prd-4152f2-$_fage") spawn_wt='$(spawn_worktree_for "prd-4152f2-$_fage")' expected='$(phys_path "$_fwt")' retired=$(record_field retired) dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')])"
   fi
 
   # (f3) only a secondary address changed: effective fetch target unchanged -> offer stays eligible.
@@ -1847,10 +1947,11 @@ for _fage in ordinary expired; do
     REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
     bash "$SUPPLY" refill >"$TMP/r5f3-$_fage.out" 2>&1; _f3rc=$?
   if [ "$(spawns_for "prd-4152f3-$_fage")" = 1 ] && [ "$_f3rc" = 0 ] \
+     && [ "$(phys_path "$(spawn_worktree_for "prd-4152f3-$_fage")")" = "$(phys_path "$_fwt")" ] \
      && [ "$(record_field retired)" = 0 ] && fetch_reads_ok "$WR_GITLOG" 1 "$_fwt" "$WR_TARGET"; then
     ok "R5f3/$_fage only a secondary address changed: effective target unchanged, one target read and one offer"
   else
-    bad "R5f3/$_fage secondary-address-only change suppressed the offer (rc=$_f3rc spawns=$(spawns_for "prd-4152f3-$_fage") retired=$(record_field retired) dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')])"
+    bad "R5f3/$_fage secondary-address-only change suppressed the offer (rc=$_f3rc spawns=$(spawns_for "prd-4152f3-$_fage") spawn_wt='$(spawn_worktree_for "prd-4152f3-$_fage")' expected='$(phys_path "$_fwt")' retired=$(record_field retired) dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')])"
   fi
 
   # (f4) only local URL rewriting changed: raw address intact, fetch target changed -> refuse; restore -> offer.
@@ -1881,11 +1982,80 @@ for _fage in ordinary expired; do
     REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
     bash "$SUPPLY" refill >"$TMP/r5f4r-$_fage.out" 2>&1; _f4rrc=$?
   if [ "$(spawns_for "prd-4152f4-$_fage")" = 1 ] && [ "$_f4rrc" = 0 ] \
+     && [ "$(phys_path "$(spawn_worktree_for "prd-4152f4-$_fage")")" = "$(phys_path "$_fwt")" ] \
      && [ "$(record_field retired)" = 0 ] && fetch_reads_ok "$WR_GITLOG" 1 "$_fwt" "$WR_TARGET"; then
     ok "R5f4/$_fage removing the rewrite restores the original fetch target: one target read and one offer"
   else
-    bad "R5f4/$_fage restored rewrite mishandled (rc=$_f4rrc spawns=$(spawns_for "prd-4152f4-$_fage") retired=$(record_field retired) dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')])"
+    bad "R5f4/$_fage restored rewrite mishandled (rc=$_f4rrc spawns=$(spawns_for "prd-4152f4-$_fage") spawn_wt='$(spawn_worktree_for "prd-4152f4-$_fage")' expected='$(phys_path "$_fwt")' retired=$(record_field retired) dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')])"
   fi
+done
+
+# R5g: a destination change immediately AFTER a real retry read, before its result is acted upon,
+# must yield one target read with no offer, stale classification or retirement; restoring the
+# destination yields the age-appropriate outcome for admissible and contradictory briefs.
+for _gmode in admissible contradictory; do
+  for _gage in ordinary expired; do
+    reset
+    wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+    wr_add_ref "$WR_PEER" issue-4152-peer
+    if [ "$_gmode" = contradictory ]; then wr_add_ref "$WR_TARGET" issue-4152-target; fi
+    _gname="prd-4152late-$_gmode-$_gage"
+    _gwt="$TMP/wt/$_gname"
+    mkwt_origin "$_gwt" fix/4152 "$WR_TARGET"
+    _gwt_phys="$(phys_path "$_gwt")"
+    mkbrief_keyed "$TMP/briefs/$_gname.txt"
+    _go="$(mk_real_order "$_gname" "$_gwt" "$TMP/briefs/$_gname.txt")"
+    cp "$_go" "$BG/$_gname.started"
+    [ "$_gage" = expired ] && touch -t 202601010000 "$BG/$_gname.started"
+    _gmarker="$TMP/$_gname.latechanged"
+    : > "$WR_GITLOG"; rm -f "$_gmarker"
+    env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+      LATE_RETRY_ORIGIN_TO="$WR_PEER" LATE_RETRY_WT="$_gwt_phys" LATE_RETRY_MARKER="$_gmarker" \
+      REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+      bash "$SUPPLY" refill >"$TMP/r5g-$_gmode-$_gage.out" 2>&1; _grc=$?
+    if [ "$(spawns_for "$_gname")" = 0 ] && [ "$_grc" = 6 ] \
+       && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+       && [ -f "$_gmarker" ] \
+       && [ "$(git -C "$_gwt" remote get-url origin 2>/dev/null)" = "$WR_PEER" ] \
+       && fetch_reads_ok "$WR_GITLOG" 1 "$_gwt" "$WR_TARGET"; then
+      ok "R5g/$_gmode/$_gage a destination change immediately after the real retry read: one target read, no offer, stale classification or retirement"
+    else
+      bad "R5g/$_gmode/$_gage late retry destination change mishandled (rc=$_grc spawns=$(spawns_for "$_gname") retired=$(record_field retired) stale=$(record_field stale_briefs) marker=$([ -f "$_gmarker" ] && echo yes || echo no) origin=$(git -C "$_gwt" remote get-url origin 2>/dev/null) ls=[$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')] dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')] out=$(head -3 "$TMP/r5g-$_gmode-$_gage.out" | tr '\n' ' '))"
+    fi
+    git -C "$_gwt" remote set-url origin "$WR_TARGET"
+    : > "$WR_GITLOG"; rm -f "$_gmarker"
+    env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+      REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+      bash "$SUPPLY" refill >"$TMP/r5g-$_gmode-$_gage-restored.out" 2>&1; _grestore_rc=$?
+    if [ "$_gmode" = admissible ]; then
+      if [ "$(spawns_for "$_gname")" = 1 ] && [ "$_grestore_rc" = 0 ] \
+         && [ "$(phys_path "$(spawn_worktree_for "$_gname")")" = "$_gwt_phys" ] \
+         && [ "$(record_field retired)" = 0 ] \
+         && fetch_reads_ok "$WR_GITLOG" 1 "$_gwt" "$WR_TARGET"; then
+        ok "R5g/$_gmode/$_gage restoring the destination re-offers to the physical target with one target read"
+      else
+        bad "R5g/$_gmode/$_gage restored admissible outcome mishandled (rc=$_grestore_rc spawns=$(spawns_for "$_gname") spawn_wt='$(spawn_worktree_for "$_gname")' expected='$_gwt_phys' retired=$(record_field retired) ls=[$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')] dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')] out=$(head -3 "$TMP/r5g-$_gmode-$_gage-restored.out" | tr '\n' ' '))"
+      fi
+    elif [ "$_gage" = ordinary ]; then
+      if [ "$(spawns_for "$_gname")" = 0 ] && [ "$(record_field stale_briefs)" = 1 ] \
+         && [ "$(record_field retired)" = 0 ] \
+         && fetch_reads_ok "$WR_GITLOG" 1 "$_gwt" "$WR_TARGET" \
+         && grep -q 'REGENERATION REQUIRED' "$TMP/r5g-$_gmode-$_gage-restored.out" 2>/dev/null; then
+        ok "R5g/$_gmode/$_gage restoring the destination grades the contradictory brief stale without retirement at the ordinary age"
+      else
+        bad "R5g/$_gmode/$_gage restored ordinary contradictory outcome mishandled (rc=$_grestore_rc spawns=$(spawns_for "$_gname") stale=$(record_field stale_briefs) retired=$(record_field retired) ls=[$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')] dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')] out=$(head -3 "$TMP/r5g-$_gmode-$_gage-restored.out" | tr '\n' ' '))"
+      fi
+    else
+      if [ "$(spawns_for "$_gname")" = 0 ] && [ "$(record_field retired)" = 1 ] \
+         && [ "$(awk -F'\t' -v n="$_gname" '$2==n { print $3 }' "$ST/worker-supply-retired.tsv" 2>/dev/null)" = "brief-refused" ] \
+         && fetch_reads_ok "$WR_GITLOG" 1 "$_gwt" "$WR_TARGET" \
+         && grep -qE 'REGENERATION REQUIRED|RETIRED' "$TMP/r5g-$_gmode-$_gage-restored.out" 2>/dev/null; then
+        ok "R5g/$_gmode/$_gage restoring the destination retires the expired contradictory brief as brief-refused"
+      else
+        bad "R5g/$_gmode/$_gage restored expired contradictory outcome mishandled (rc=$_grestore_rc spawns=$(spawns_for "$_gname") retired=$(record_field retired) why=$(awk -F'\t' -v n="$_gname" '$2==n { print $3 }' "$ST/worker-supply-retired.tsv" 2>/dev/null) ls=[$(wr_ls_remote_phys "$WR_GITLOG" | tr '\n' ' ')] dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')] out=$(head -3 "$TMP/r5g-$_gmode-$_gage-restored.out" | tr '\n' ' '))"
+      fi
+    fi
+  done
 done
 
 # ── (m) THE HEARTBEAT: A STOPPED SUPERVISOR IS STALE, NOT QUIET (agent-infra#4007) ──────────────

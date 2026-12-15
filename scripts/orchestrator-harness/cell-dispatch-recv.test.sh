@@ -1400,28 +1400,76 @@ run_agent() {
 }
 EOS
 chmod 755 "$ORIGIN_FH/spawn-gate.sh"
-# Independent observer: every saved-ref lookup records the selected physical checkout and the
-# effective fetch destination (first URL with rewrite) resolved by real git in that checkout.
+# Independent observer: every ACTUAL saved-ref lookup records the selected physical checkout and its
+# actual file-transport upload-pack destination (from Git Trace2 on synthetic fixtures), plus the
+# exit status; resolution-only commands are excluded from read counts.
 O_GITBIN="$ORIGSEC/gitbin"; O_GITLOG="$ORIGSEC/git.log"
 mkdir -p "$O_GITBIN"; : > "$O_GITLOG"
+cat > "$O_GITBIN/trace_dest.py" <<'PYTRACE'
+import json, os, shlex, sys
+
+def upload_dest(argv):
+    if not isinstance(argv, list) or not argv:
+        return None
+    if len(argv) == 1 and isinstance(argv[0], str):
+        try:
+            parts = shlex.split(argv[0])
+        except ValueError:
+            parts = argv[0].split()
+    else:
+        parts = [str(x) for x in argv]
+    if len(parts) >= 2 and os.path.basename(parts[0]) == "git-upload-pack":
+        return parts[1]
+    if len(parts) >= 3 and os.path.basename(parts[0]) == "git" and parts[1] == "upload-pack":
+        return parts[2]
+    return None
+
+dest = None
+try:
+    with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            if ev.get("event") == "child_start" and ev.get("child_class") == "transport/file":
+                d = upload_dest(ev.get("argv"))
+                if d:
+                    dest = d
+                    break
+            if ev.get("event") == "start":
+                d = upload_dest(ev.get("argv"))
+                if d:
+                    dest = d
+                    break
+except OSError:
+    pass
+if dest:
+    sys.stdout.write(dest)
+PYTRACE
 cat > "$O_GITBIN/git" <<EOS
 #!/usr/bin/env bash
 real_git='$REAL_GIT'
-selected="\$(pwd -P)"; prev=""; is_ls=0
+trace_py='$O_GITBIN/trace_dest.py'
+selected="\$(pwd -P)"; prev=""; is_ls=0; resolution_only=0
 for a in "\$@"; do
   if [ "\$prev" = "-C" ]; then
     case "\$a" in /*) _p="\$a" ;; *) _p="\$selected/\$a" ;; esac
     if [ -d "\$_p" ]; then selected="\$(cd -P -- "\$_p" 2>/dev/null && pwd -P)"; else selected="UNRESOLVED"; fi
   fi
-  [ "\$a" = "ls-remote" ] && is_ls=1
+  case "\$a" in
+    ls-remote) is_ls=1 ;;
+    --get-url|--help) resolution_only=1 ;;
+  esac
   prev="\$a"
 done
-if [ "\$is_ls" = 1 ]; then
-  _dest=""
-  if [ -n "\$selected" ] && [ "\$selected" != "UNRESOLVED" ]; then
-    _dest="\$("\$real_git" -C "\$selected" remote get-url origin 2>/dev/null || true)"
-  fi
-  printf 'GIT_LS_READ\t%s\t%s\n' "\$selected" "\$_dest" >> "$O_GITLOG"
+if [ "\$is_ls" = 1 ] && [ "\$resolution_only" = 0 ]; then
+  _tf="\$(mktemp "\${TMPDIR:-/tmp}/cell-git-trace.XXXXXX")"
+  GIT_TRACE2_EVENT="\$_tf" "\$real_git" "\$@"; rc=\$?
+  _dest="\$(python3 "\$trace_py" "\$_tf" 2>/dev/null || true)"
+  rm -f "\$_tf"
+  printf 'GIT_LS_READ\\t%s\\t%s\\t%s\\n' "\$selected" "\$_dest" "\$rc" >> "$O_GITLOG"
+  exit "\$rc"
 fi
 exec "\$real_git" "\$@"
 EOS
@@ -1474,6 +1522,30 @@ o_reads_ok() { # <count> <expected-physical-wt> <expected-destination>
   ! grep -qvxF -- "$exp_phys" <<<"$actual" || return 1
   ! grep -qvxF -- "$exp_dest" <<<"$dest"
 }
+# Observer controls: a direct read of a DIFFERENT empty origin from the target checkout is observed
+# by its actual transport destination (path with spaces); resolution-only ls-remote --get-url is not
+# counted; a failed lookup keeps its nonzero status.
+O_SPACE_ORIGIN="$ORIGSEC/peer empty origin.git"; git init -q --bare "$O_SPACE_ORIGIN" 2>/dev/null || true
+O_MISSING_ORIGIN="$ORIGSEC/missing-probe.git"
+: > "$O_GITLOG"
+( cd "$O_WT" && PATH="$O_GITBIN:$PATH" git ls-remote --refs "$O_SPACE_ORIGIN" 'refs/wip/*' >/dev/null 2>&1 )
+_op_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null || echo 0)"
+_op_phys="$(awk -F'\t' -v w="$(cd -P -- "$O_WT" && pwd -P)" '$1=="GIT_LS_READ" && $2==w{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null || echo 0)"
+_op_dest="$(awk -F'\t' -v w="$O_SPACE_ORIGIN" '$1=="GIT_LS_READ" && $3==w{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null || echo 0)"
+_op_rc="$(awk -F'\t' '$1=="GIT_LS_READ"{print $4; exit}' "$O_GITLOG" 2>/dev/null || true)"
+ck "OBS-a direct read of another empty origin is observed by actual transport destination and physical checkout" \
+   "$([ "$_op_n" = 1 ] && [ "$_op_phys" = 1 ] && [ "$_op_dest" = 1 ] && [ "$_op_rc" = 0 ] && echo 0 || echo 1)"
+: > "$O_GITLOG"
+( cd "$O_WT" && PATH="$O_GITBIN:$PATH" git ls-remote --get-url origin >/dev/null 2>&1 )
+_op_ro="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null || echo 0)"
+ck "OBS-b resolution-only ls-remote --get-url is excluded from saved-ref read counts" \
+   "$([ "$_op_ro" = 0 ] && echo 0 || echo 1)"
+: > "$O_GITLOG"
+( cd "$O_WT" && PATH="$O_GITBIN:$PATH" git ls-remote --refs "$O_MISSING_ORIGIN" 'refs/wip/*' >/dev/null 2>&1 ); _op_frc=$?
+_op_fn="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$O_GITLOG" 2>/dev/null || echo 0)"
+_op_flog="$(awk -F'\t' '$1=="GIT_LS_READ"{print $4; exit}' "$O_GITLOG" 2>/dev/null || true)"
+ck "OBS-c a genuinely failed lookup remains distinguishable by its nonzero status" \
+   "$([ "$_op_frc" -ne 0 ] && [ "$_op_fn" = 1 ] && [ "$_op_flog" != 0 ] && echo 0 || echo 1)"
 o_state_field() { python3 -c 'import json,sys
 try: d=json.load(open(sys.argv[1]))
 except Exception: d={}
@@ -1568,8 +1640,11 @@ ck "T10o4c restoring the launch->_run destination resumes one target read pair, 
       && o_reads_ok 2 "$O_WT" "$O_TARGET" && echo 0 || echo 1)"
 
 # 5. Only local URL rewriting changes the effective fetch destination (raw URL intact), then restored.
+# The UNSELECTED raw target is kept empty while the rewritten peer is selected; the UNSELECTED peer
+# holds a conflicting saved ref so a wrong-origin read would be caught on the restored control.
 new_o orig5
 o_del_ref "$O_TARGET" issue-4152-target; o_del_ref "$O_PEER" issue-4152-peer
+o_add_ref "$O_PEER" issue-4152-peer
 git -C "$O_WT" config --unset-all "url.$O_PEER.insteadOf" 2>/dev/null || true
 git -C "$O_WT" remote set-url origin "$O_TARGET"
 o_stage orig5 "$O_BRIEF" "$O_WT" >/dev/null

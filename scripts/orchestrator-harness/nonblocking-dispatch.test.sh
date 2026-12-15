@@ -160,25 +160,78 @@ TARGET_WT="$(cd "$R/target-wt" && pwd -P)"
 TARGET_ORIGIN="$R/target-origin.git"; PEER_ORIGIN="$R/peer-origin.git"; PEER_WT="$(cd "$R/peer-wt" && pwd -P)"
 add_wip() { local sha; sha="$(printf '%s\n' "$2" | "$REAL_GIT" -C "$1" hash-object -w --stdin)" || return 1; "$REAL_GIT" -C "$1" update-ref "refs/wip/$2" "$sha"; }
 del_wip() { "$REAL_GIT" -C "$1" update-ref -d "refs/wip/$2" 2>/dev/null || true; }
+cat > "$R/bin/trace_dest.py" <<'PYTRACE'
+import json, os, shlex, sys
+
+def upload_dest(argv):
+    if not isinstance(argv, list) or not argv:
+        return None
+    if len(argv) == 1 and isinstance(argv[0], str):
+        try:
+            parts = shlex.split(argv[0])
+        except ValueError:
+            parts = argv[0].split()
+    else:
+        parts = [str(x) for x in argv]
+    if len(parts) >= 2 and os.path.basename(parts[0]) == "git-upload-pack":
+        return parts[1]
+    if len(parts) >= 3 and os.path.basename(parts[0]) == "git" and parts[1] == "upload-pack":
+        return parts[2]
+    return None
+
+dest = None
+try:
+    with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            if ev.get("event") == "child_start" and ev.get("child_class") == "transport/file":
+                d = upload_dest(ev.get("argv"))
+                if d:
+                    dest = d
+                    break
+            if ev.get("event") == "start":
+                d = upload_dest(ev.get("argv"))
+                if d:
+                    dest = d
+                    break
+except OSError:
+    pass
+if dest:
+    sys.stdout.write(dest)
+PYTRACE
 cat > "$R/bin/git" <<EOS
 #!/usr/bin/env bash
 real_git='$REAL_GIT'
-{ printf 'GIT_CALL'; for a in "\$@"; do printf '\\t%s' "\$a"; done; printf '\\n'; } >> "\${GIT_CALL_LOG:-/dev/null}"
-# Observe the physical repository actually selected by each saved-ref read, resolving any -C operand
-# from THIS invocation's directory before the real git runs. An aliased spelling of the same worktree
-# is the same read; a read that lands on the peer is not.
-selected="\$(pwd -P)"; prev=""; is_ls=0
+trace_py='$R/bin/trace_dest.py'
+log="\${GIT_CALL_LOG:-/dev/null}"
+{ printf 'GIT_CALL'; for a in "\$@"; do printf '\\t%s' "\$a"; done; printf '\\n'; } >> "\$log"
+# Observe the physical repository selected by each ACTUAL saved-ref read (via git Trace2's file
+# transport upload-pack destination, handling both child-argv forms and paths with spaces) and the
+# number of reads. Resolution-only commands (remote get-url, ls-remote --get-url) are never reads.
+selected="\$(pwd -P)"; prev=""; is_ls=0; resolution_only=0; is_remote_geturl=0
+_seen_remote=0
 for a in "\$@"; do
   if [ "\$prev" = "-C" ]; then
     case "\$a" in /*) _p="\$a" ;; *) _p="\$selected/\$a" ;; esac
     if [ -d "\$_p" ]; then selected="\$(cd -P -- "\$_p" 2>/dev/null && pwd -P)"; else selected="UNRESOLVED"; fi
   fi
-  case "\$a" in ls-remote) is_ls=1 ;; esac
+  case "\$a" in
+    ls-remote) is_ls=1 ;;
+    --get-url|--help) resolution_only=1 ;;
+    remote) _seen_remote=1 ;;
+    get-url) [ "\$_seen_remote" = 1 ] && is_remote_geturl=1 ;;
+  esac
   prev="\$a"
 done
-if [ "\$is_ls" = 1 ]; then
-  printf 'GIT_LS_READ\\t%s\\t%s\\n' "\$selected" "\$(pwd -P)" >> "\${GIT_CALL_LOG:-/dev/null}"
-  "\$real_git" "\$@"; rc=\$?
+if [ "\$is_ls" = 1 ] && [ "\$resolution_only" = 0 ]; then
+  _tf="\$(mktemp "\${TMPDIR:-/tmp}/nb-git-trace.XXXXXX")"
+  GIT_TRACE2_EVENT="\$_tf" "\$real_git" "\$@"; rc=\$?
+  _dest="\$(python3 "\$trace_py" "\$_tf" 2>/dev/null || true)"
+  rm -f "\$_tf"
+  printf 'GIT_LS_READ\\t%s\\t%s\\t%s\\n' "\$selected" "\$_dest" "\$rc" >> "\$log"
   if [ "\$rc" -eq 0 ] && [ -n "\${LATE_REF_ORIGIN:-}" ] && [ ! -f "\${LATE_REF_MARKER:?}" ] \
      && [ "\$selected" = "\$(cd -P -- "\${LATE_REF_WT:?}" 2>/dev/null && pwd -P)" ]; then
     sha="\$(printf 'late\\n' | "\$real_git" -C "\$LATE_REF_ORIGIN" hash-object -w --stdin)"
@@ -189,6 +242,23 @@ if [ "\$is_ls" = 1 ]; then
      && [ "\$selected" = "\$(cd -P -- "\${LATE_ORIGIN_WT:?}" 2>/dev/null && pwd -P)" ]; then
     "\$real_git" -C "\$LATE_ORIGIN_WT" remote set-url origin "\$LATE_ORIGIN_TO"
     : > "\$LATE_ORIGIN_MARKER"
+  fi
+  if [ "\$rc" -eq 0 ] && [ -n "\${AFTER_ADMIT_READ_MARKER:-}" ] && [ -n "\${AFTER_ADMIT_WT:-}" ] \
+     && [ "\$selected" = "\$(cd -P -- "\$AFTER_ADMIT_WT" 2>/dev/null && pwd -P)" ]; then
+    : > "\$AFTER_ADMIT_READ_MARKER"
+  fi
+  exit "\$rc"
+fi
+if [ "\$is_remote_geturl" = 1 ]; then
+  "\$real_git" "\$@"; rc=\$?
+  # Destination-change transition boundary AFTER foreground admission: this digest read is the
+  # dispatcher's accepted destination; change it once after returning the real answer.
+  if [ "\$rc" -eq 0 ] && [ -n "\${AFTER_ADMIT_ORIGIN_TO:-}" ] && [ -n "\${AFTER_ADMIT_MARKER:-}" ] \
+     && [ -n "\${AFTER_ADMIT_READ_MARKER:-}" ] && [ -f "\$AFTER_ADMIT_READ_MARKER" ] \
+     && [ ! -f "\$AFTER_ADMIT_MARKER" ] && [ -n "\${AFTER_ADMIT_WT:-}" ] \
+     && [ "\$selected" = "\$(cd -P -- "\$AFTER_ADMIT_WT" 2>/dev/null && pwd -P)" ]; then
+    "\$real_git" -C "\$selected" remote set-url origin "\$AFTER_ADMIT_ORIGIN_TO"
+    : > "\$AFTER_ADMIT_MARKER"
   fi
   exit "\$rc"
 fi
@@ -255,13 +325,44 @@ ls_reads() { # every saved-ref read's selected physical repository, in order
   awk -F'\t' '$1=="GIT_LS_READ" { print $2 }' "$R/git.log" 2>/dev/null
 }
 ls_reads_summary() { ls_reads | tr '\n' ',' | sed 's/,$//'; }
-saved_ref_reads_ok() { # <expected_count> <expected_physical_repo>
-  local want_n="$1" want_repo="$2" got_n bad
+saved_ref_reads_ok() { # <expected_count> <expected_physical_repo> [expected-destination]
+  local want_n="$1" want_repo="$2" want_dest="${3:-}" got_n bad
   got_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
   [ "${got_n:-0}" = "$want_n" ] || return 1
   bad="$(awk -F'\t' -v want="$want_repo" '$1=="GIT_LS_READ" && $2 != want { print $2; exit }' "$R/git.log" 2>/dev/null)"
-  [ -z "$bad" ]
+  [ -z "$bad" ] || return 1
+  if [ -n "$want_dest" ]; then
+    bad="$(awk -F'\t' -v want="$want_dest" '$1=="GIT_LS_READ" && $3 != want { print $3; exit }' "$R/git.log" 2>/dev/null)"
+    [ -z "$bad" ] || return 1
+  fi
+  return 0
 }
+ls_reads_dest() { awk -F'\t' '$1=="GIT_LS_READ" { print $3 }' "$R/git.log" 2>/dev/null | tr '\n' ',' | sed 's/,$//'; }
+# Observer control: a direct read of a DIFFERENT empty origin from the target checkout is observed
+# by its actual transport destination (including a path with spaces); a resolution-only command is
+# not a saved-ref read, and a genuinely failed lookup is recorded with its nonzero status.
+SPACE_PEER="$R/peer empty origin.git"; git init -q --bare "$SPACE_PEER" 2>/dev/null || true
+MISSING_ORIGIN="$R/missing-origin-probe.git"
+: > "$R/git.log"
+( cd "$TARGET_WT" && PATH="$R/bin:$PATH" GIT_CALL_LOG="$R/git.log" git ls-remote --refs "$SPACE_PEER" 'refs/wip/*' >/dev/null 2>&1 )
+_probe_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
+_probe_phys="$(awk -F'\t' -v w="$TARGET_WT" '$1=="GIT_LS_READ" && $2==w{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
+_probe_dest="$(awk -F'\t' -v w="$SPACE_PEER" '$1=="GIT_LS_READ" && $3==w{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
+_probe_rc="$(awk -F'\t' '$1=="GIT_LS_READ"{print $4; exit}' "$R/git.log" 2>/dev/null || true)"
+if [ "$_probe_n" = 1 ] && [ "$_probe_phys" = 1 ] && [ "$_probe_dest" = 1 ] && [ "$_probe_rc" = 0 ]; then
+  ok "OBS-a direct read of another empty origin is observed by its actual transport destination and physical checkout"
+else
+  bad "OBS-a direct read observation failed (n=$_probe_n phys=$_probe_phys dest=$_probe_dest rc=$_probe_rc reads=$(sed -n 's/^GIT_LS_READ/READ/p' "$R/git.log" 2>/dev/null | tr '\n' '|'))"
+fi
+: > "$R/git.log"
+( cd "$TARGET_WT" && PATH="$R/bin:$PATH" GIT_CALL_LOG="$R/git.log" git ls-remote --get-url origin >/dev/null 2>&1 )
+_ro_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
+[ "$_ro_n" = 0 ]; ck $? "OBS-b resolution-only ls-remote --get-url is excluded from saved-ref read counts and triggers"
+: > "$R/git.log"
+( cd "$TARGET_WT" && PATH="$R/bin:$PATH" GIT_CALL_LOG="$R/git.log" git ls-remote --refs "$MISSING_ORIGIN" 'refs/wip/*' >/dev/null 2>&1 ); _fail_rc=$?
+_fail_n="$(awk -F'\t' '$1=="GIT_LS_READ"{n++} END{print n+0}' "$R/git.log" 2>/dev/null || echo 0)"
+_fail_log_rc="$(awk -F'\t' '$1=="GIT_LS_READ"{print $4; exit}' "$R/git.log" 2>/dev/null || true)"
+[ "$_fail_rc" -ne 0 ] && [ "$_fail_n" = 1 ] && [ "$_fail_log_rc" != 0 ]; ck $? "OBS-c a genuinely failed lookup remains distinguishable by its nonzero status (observer rc=$_fail_log_rc)"
 PEER_GD="$R/peer-seed/.git/worktrees/peer-wt"
 for _case in unset matching repo-peer claim-peer both-peer gitdir-peer; do
   : > "$R/git.log"; : > "$R/pi.log"; rm -f "$R/pi.log"; del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; del_wip "$PEER_ORIGIN" issue-4152-peer
@@ -283,7 +384,7 @@ for _case in unset matching repo-peer claim-peer both-peer gitdir-peer; do
      && grep -qF "WORKER_CLAIM_REPO=$TARGET_WT" "$logf" 2>/dev/null \
      && grep -qxF "WORKER_GIT_ENV_DIR=" "$logf" 2>/dev/null \
      && grep -qF 'MODEL_TURN=1' "$logf" 2>/dev/null \
-     && saved_ref_reads_ok 2 "$TARGET_WT"; then
+     && saved_ref_reads_ok 2 "$TARGET_WT" "$TARGET_ORIGIN"; then
     ok "R1a/$_case: both reads and the worker measured the target checkout (rc=0, exactly 2 target ls-remote reads)"
   else
     bad "R1a/$_case: expected target-only measurements (rc=$_RC, ls reads=[$(ls_reads_summary)] log=$(tr '\n' ' ' < "$logf" 2>/dev/null | cut -c1-220))"
@@ -299,7 +400,7 @@ fi
 del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; add_wip "$PEER_ORIGIN" issue-4152-peer
 : > "$R/git.log"; mk_keyed_brief "$R/brief.md"
 WORKER_RUN r1-peer-only "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT" GIT_DIR="$PEER_GD"
-if [ "$_RC" = 0 ] && saved_ref_reads_ok 2 "$TARGET_WT" && grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-peer-only.log" 2>/dev/null; then
+if [ "$_RC" = 0 ] && saved_ref_reads_ok 2 "$TARGET_WT" "$TARGET_ORIGIN" && grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-peer-only.log" 2>/dev/null; then
   ok "R1b a ref held ONLY by the peer origin does not refuse the target brief (both reads target, worker ran)"
 else
   bad "R1b peer-only ref affected the target (rc=$_RC ls reads=[$(ls_reads_summary)]): $(tr '\n' ' ' < "$R/o/bg/r1-peer-only.log" 2>/dev/null | cut -c1-220)"
@@ -309,7 +410,7 @@ del_wip "$PEER_ORIGIN" issue-4152-peer; add_wip "$TARGET_ORIGIN" issue-4152-targ
 : > "$R/git.log"; : > "$R/pi.log"; mk_keyed_brief "$R/brief.md"
 WORKER_RUN r1-target-only "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT" GIT_DIR="$PEER_GD"
 if [ "$_RC" = 80 ] && [ ! -s "$R/o/bg/r1-target-only.log" ] \
-   && saved_ref_reads_ok 1 "$TARGET_WT" && grep -qF 'CONTRADICTS' "$R/r1-target-only.out" 2>/dev/null; then
+   && saved_ref_reads_ok 1 "$TARGET_WT" "$TARGET_ORIGIN" && grep -qF 'CONTRADICTS' "$R/r1-target-only.out" 2>/dev/null; then
   ok "R1c a target-only saved ref refuses the incorrect absence claim with 80 before any worker (one target read)"
 else
   bad "R1c target contradiction expected rc=80 with no worker (rc=$_RC ls reads=[$(ls_reads_summary)] out=$(head -c 220 "$R/r1-target-only.out"))"
@@ -319,7 +420,7 @@ del_wip "$TARGET_ORIGIN" issue-4152-target
 : > "$R/git.log"; : > "$R/pi.log"; rm -f "$R/late.marker"; mk_keyed_brief "$R/brief.md"
 WORKER_RUN r1-late "$TARGET_WT" "$R/brief.md" "$R/caller" REPO="$PEER_WT" CLAIM_REPO="$PEER_WT" \
   LATE_REF_ORIGIN="$TARGET_ORIGIN" LATE_REF_WT="$TARGET_WT" LATE_REF_MARKER="$R/late.marker"
-if [ "$_RC" = 75 ] && saved_ref_reads_ok 2 "$TARGET_WT" \
+if [ "$_RC" = 75 ] && saved_ref_reads_ok 2 "$TARGET_WT" "$TARGET_ORIGIN" \
    && grep -qF 'WORKER_REJECTED=80' "$R/o/bg/r1-late.log" 2>/dev/null \
    && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r1-late.log" 2>/dev/null \
    && [ ! -s "$R/pi.log" ]; then
@@ -333,7 +434,7 @@ del_wip "$TARGET_ORIGIN" issue-4152-late 2>/dev/null || true
 WORKER_RUN r2-rel "r4152/target-wt" "r4152/rel-brief.md" "$TMP"
 if [ "$_RC" = 0 ] && grep -qF "WORKER_PWD=$TARGET_WT" "$R/o/bg/r2-rel.log" 2>/dev/null \
    && grep -qF 'WORKER_PROMPT_EXISTS=1' "$R/o/bg/r2-rel.log" 2>/dev/null \
-   && saved_ref_reads_ok 2 "$TARGET_WT" \
+   && saved_ref_reads_ok 2 "$TARGET_WT" "$TARGET_ORIGIN" \
    && grep -qF 'MODEL_TURN=1' "$R/o/bg/r2-rel.log" 2>/dev/null; then
   ok "R2a relative worktree and relative prompt resolve physically and both reads measure the target"
 else
@@ -349,7 +450,7 @@ if [ "$_RC" = 0 ] && grep -qF "WORKER_PWD=$TARGET_WT" "$R/o/bg/r2-alias.log" 2>/
    && grep -qF "WORKER_TOP=$TARGET_WT" "$R/o/bg/r2-alias.log" 2>/dev/null \
    && grep -qF 'WORKER_PROMPT_EXISTS=1' "$R/o/bg/r2-alias.log" 2>/dev/null \
    && grep -qF 'MODEL_TURN=1' "$R/o/bg/r2-alias.log" 2>/dev/null \
-   && saved_ref_reads_ok 2 "$TARGET_WT"; then
+   && saved_ref_reads_ok 2 "$TARGET_WT" "$TARGET_ORIGIN"; then
   ok "R2a-alias an aliased parent with a space selects the physical target for both reads and the worker"
 else
   bad "R2a-alias aliased parent was not measured as the target (rc=$_RC ls reads=[$(ls_reads_summary)] log=$(tr '\n' ' ' < "$R/o/bg/r2-alias.log" 2>/dev/null | cut -c1-220))"
@@ -403,7 +504,7 @@ if [ "$_RC" = 0 ] \
    && grep -qF "WORKER_TOP=$PC_WT" "$logp" 2>/dev/null \
    && grep -qF 'MODEL_TURN=1' "$logp" 2>/dev/null \
    && grep -qF 'WORKER_PROMPT_MARKER=PRIOR: no previous attempt ACCEPTED-PROMPT-MARKER-4152' "$logp" 2>/dev/null \
-   && saved_ref_reads_ok 2 "$PC_WT" \
+   && saved_ref_reads_ok 2 "$PC_WT" "$TARGET_ORIGIN" \
    && cmp -s "$PC/brief.md" "$PC/decoy.orig" 2>/dev/null \
    && ! grep -qF 'ACCEPTED-PROMPT-MARKER-4152' "$PC/brief.md" 2>/dev/null; then
   ok "R2b an alias followed by .. selects the physical worktree and prompt; the worker consumed the accepted marker, both reads were physical target, and the sibling is unchanged"
@@ -419,7 +520,7 @@ if [ "$_RC" = 0 ] \
    && grep -qF "WORKER_PWD=$PC_WT" "$logp2" 2>/dev/null \
    && grep -qF 'MODEL_TURN=1' "$logp2" 2>/dev/null \
    && grep -qF 'WORKER_PROMPT_MARKER=PRIOR: no previous attempt ACCEPTED-PROMPT-MARKER-4152' "$logp2" 2>/dev/null \
-   && saved_ref_reads_ok 2 "$PC_WT" \
+   && saved_ref_reads_ok 2 "$PC_WT" "$TARGET_ORIGIN" \
    && [ ! -e "$PC/brief.md" ]; then
   ok "R2c when the logical sibling is absent the physical prompt and worktree are still found, consumed and launched"
 else
@@ -435,7 +536,7 @@ logp3="$R/o/bg/r2-outage.log"
 if [ "$_RC" = 0 ] \
    && grep -qF "WORKER_PWD=$PC_WT" "$logp3" 2>/dev/null \
    && grep -qF 'MODEL_TURN=1' "$logp3" 2>/dev/null \
-   && saved_ref_reads_ok 2 "$PC_WT" \
+   && saved_ref_reads_ok 2 "$PC_WT" "$R/missing-origin.git" \
    && grep -qF 'UNVERIFIED' "$R/r2-outage.out" "$logp3" 2>/dev/null \
    && [ ! -e "$PC/brief.md" ]; then
   ok "R2d an unreachable target keeps UNVERIFIED on the physical target and the logical sibling is neither measured nor written"
@@ -460,42 +561,92 @@ mk_r3_seed() { # <tag> <branch> <wt>
   git -C "$_sd" remote add origin "$TARGET_ORIGIN"
   git -C "$_sd" worktree add -q -b "$2" "$3" main
 }
+# Two-address control: the UNSELECTED second origin holds a conflicting saved ref, so a read of
+# the last address would refuse; the actual transport destination must be the first address.
+del_wip "$TARGET_ORIGIN" issue-4152-target; add_wip "$PEER_ORIGIN" issue-4152-peer
 PWH="$R/r3multi-wt"
 mk_r3_seed multi fix/r3multi "$PWH"
+PWH_PHYS="$(cd -P -- "$PWH" 2>/dev/null && pwd -P)"
 git -C "$PWH" config --add remote.origin.url "$PEER_ORIGIN"
 : > "$R/git.log"; rm -f "$R/pi.log"
 WORKER_RUN r3-multi "$PWH" "$R/brief.md" "$R/caller"
 if [ "$_RC" = 0 ] && grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-multi.log" 2>/dev/null \
    && [ "$(stamp_origin_hash_of r3-multi)" = "$(sha_of_text "$TARGET_ORIGIN")" ] \
-   && [ "$(stamp_origin_hash_of r3-multi)" != "$(sha_of_text "$PEER_ORIGIN")" ]; then
-  ok "R3a a two-address origin records the effective FIRST fetch destination in the order stamp"
+   && [ "$(stamp_origin_hash_of r3-multi)" != "$(sha_of_text "$PEER_ORIGIN")" ] \
+   && saved_ref_reads_ok 2 "$PWH_PHYS" "$TARGET_ORIGIN"; then
+  ok "R3a a two-address origin reads and records the effective FIRST fetch destination; the unselected peer's saved ref is ignored"
 else
-  bad "R3a order stamp did not record the first fetch destination (rc=$_RC stamp=$(stamp_origin_hash_of r3-multi) target=$(sha_of_text "$TARGET_ORIGIN") peer=$(sha_of_text "$PEER_ORIGIN"))"
+  bad "R3a order stamp did not record the first fetch destination (rc=$_RC stamp=$(stamp_origin_hash_of r3-multi) target=$(sha_of_text "$TARGET_ORIGIN") peer=$(sha_of_text "$PEER_ORIGIN") ls=[$(ls_reads_summary)] dest=[$(ls_reads_dest)])"
 fi
+# Rewrite control: the UNSELECTED raw target holds the conflicting saved ref; the rewritten peer is
+# the actual transport destination.
+del_wip "$PEER_ORIGIN" issue-4152-peer; add_wip "$TARGET_ORIGIN" issue-4152-target
 RWH="$R/r3rew-wt"
 mk_r3_seed rew fix/r3rew "$RWH"
+RWH_PHYS="$(cd -P -- "$RWH" 2>/dev/null && pwd -P)"
 git -C "$RWH" config "url.$PEER_ORIGIN.insteadOf" "$TARGET_ORIGIN"
 : > "$R/git.log"; rm -f "$R/pi.log"
 WORKER_RUN r3-rewrite "$RWH" "$R/brief.md" "$R/caller"
 if [ "$_RC" = 0 ] && grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-rewrite.log" 2>/dev/null \
    && [ "$(stamp_origin_hash_of r3-rewrite)" = "$(sha_of_text "$PEER_ORIGIN")" ] \
-   && [ "$(stamp_origin_hash_of r3-rewrite)" != "$(sha_of_text "$TARGET_ORIGIN")" ]; then
-  ok "R3b a local URL rewrite records the effective rewritten destination in the order stamp"
+   && [ "$(stamp_origin_hash_of r3-rewrite)" != "$(sha_of_text "$TARGET_ORIGIN")" ] \
+   && saved_ref_reads_ok 2 "$RWH_PHYS" "$PEER_ORIGIN"; then
+  ok "R3b a local URL rewrite reads and records the effective rewritten destination; the unselected raw target's saved ref is ignored"
 else
-  bad "R3b order stamp ignored local URL rewriting (rc=$_RC stamp=$(stamp_origin_hash_of r3-rewrite) target=$(sha_of_text "$TARGET_ORIGIN") peer=$(sha_of_text "$PEER_ORIGIN"))"
+  bad "R3b order stamp ignored local URL rewriting (rc=$_RC stamp=$(stamp_origin_hash_of r3-rewrite) target=$(sha_of_text "$TARGET_ORIGIN") peer=$(sha_of_text "$PEER_ORIGIN") ls=[$(ls_reads_summary)] dest=[$(ls_reads_dest)])"
 fi
+# During-foreground change: one target read, then the origin changes before the foreground check
+# returns -> refused 72 before any worker/stamp. Compare the physical expected checkout.
+del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$PEER_ORIGIN" issue-4152-peer
 LWH="$R/r3late-wt"
 mk_r3_seed late fix/r3late "$LWH"
+LWH_PHYS="$(cd -P -- "$LWH" 2>/dev/null && pwd -P)"
 : > "$R/git.log"; rm -f "$R/pi.log" "$R/late-origin.marker"
 WORKER_RUN r3-lateorigin "$LWH" "$R/brief.md" "$R/caller" \
   LATE_ORIGIN_TO="$PEER_ORIGIN" LATE_ORIGIN_WT="$LWH" LATE_ORIGIN_MARKER="$R/late-origin.marker"
-if [ "$_RC" = 72 ] && saved_ref_reads_ok 1 "$LWH" \
+if [ "$_RC" = 72 ] && saved_ref_reads_ok 1 "$LWH_PHYS" "$TARGET_ORIGIN" \
    && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r3-lateorigin.log" 2>/dev/null \
    && [ ! -f "$R/o/bg/r3-lateorigin.started" ] \
+   && [ ! -s "$R/pi.log" ] \
    && grep -qiE 'destination|repository' "$R/r3-lateorigin.out" 2>/dev/null; then
   ok "R3c a destination change during the foreground check is refused before the worker with one target read and no model turn"
 else
-  bad "R3c late destination change was not refused before the worker (rc=$_RC ls=[$(ls_reads_summary)] log=$(tr '\n' ' ' < "$R/o/bg/r3-lateorigin.log" 2>/dev/null | cut -c1-220) out=$(head -c 220 "$R/r3-lateorigin.out"))"
+  bad "R3c late destination change was not refused before the worker (rc=$_RC ls=[$(ls_reads_summary)] dest=[$(ls_reads_dest)] log=$(tr '\n' ' ' < "$R/o/bg/r3-lateorigin.log" 2>/dev/null | cut -c1-220) out=$(head -c 220 "$R/r3-lateorigin.out"))"
+fi
+# After-admission change: the origin changes AFTER the dispatcher records its accepted destination
+# digest and BEFORE the worker's own grading check. The worker must durably refuse 72 with one
+# original read, zero peer reads and no model turn; restoring the destination permits both checks.
+del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$PEER_ORIGIN" issue-4152-peer
+add_wip "$PEER_ORIGIN" issue-4152-peer
+LAWH="$R/r3lateadmit-wt"
+mk_r3_seed lateadmit fix/r3lateadmit "$LAWH"
+LAWH_PHYS="$(cd -P -- "$LAWH" 2>/dev/null && pwd -P)"
+: > "$R/git.log"; rm -f "$R/pi.log" "$R/after-admit.marker" "$R/after-admit.read"
+WORKER_RUN r3d-lateafter "$LAWH" "$R/brief.md" "$R/caller" \
+  AFTER_ADMIT_ORIGIN_TO="$PEER_ORIGIN" AFTER_ADMIT_WT="$LAWH_PHYS" \
+  AFTER_ADMIT_MARKER="$R/after-admit.marker" AFTER_ADMIT_READ_MARKER="$R/after-admit.read"
+_r3d_rc="$(cat "$R/o/bg/r3d-lateafter.rc" 2>/dev/null || true)"
+if [ "$_RC" = 75 ] && [ "$_r3d_rc" = 72 ] && [ -f "$R/after-admit.marker" ] \
+   && [ "$(git -C "$LAWH" remote get-url origin 2>/dev/null)" = "$PEER_ORIGIN" ] \
+   && [ "$(stamp_origin_hash_of r3d-lateafter)" = "$(sha_of_text "$TARGET_ORIGIN")" ] \
+   && grep -qF 'REFUSED' "$R/o/bg/r3d-lateafter.log" 2>/dev/null \
+   && saved_ref_reads_ok 1 "$LAWH_PHYS" "$TARGET_ORIGIN" \
+   && ! grep -qF 'WORKER_REJECTED' "$R/o/bg/r3d-lateafter.log" 2>/dev/null \
+   && ! grep -qF 'MODEL_TURN=1' "$R/o/bg/r3d-lateafter.log" 2>/dev/null \
+   && [ ! -s "$R/pi.log" ]; then
+  ok "R3d a destination change after foreground admission before worker grading gives a durable worker refusal 72 with one target read, zero peer reads and no model turn"
+else
+  bad "R3d post-admission destination change mishandled (launcher=$_RC worker_rc=$_r3d_rc marker=$([ -f "$R/after-admit.marker" ] && echo yes || echo no) ls=[$(ls_reads_summary)] dest=[$(ls_reads_dest)] log=$(tr '\n' ' ' < "$R/o/bg/r3d-lateafter.log" 2>/dev/null | cut -c1-260) out=$(head -c 200 "$R/r3d-lateafter.out"))"
+fi
+git -C "$LAWH" remote set-url origin "$TARGET_ORIGIN"
+: > "$R/git.log"; rm -f "$R/pi.log" "$R/after-admit.marker" "$R/after-admit.read"
+WORKER_RUN r3d-restored "$LAWH" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 0 ] && saved_ref_reads_ok 2 "$LAWH_PHYS" "$TARGET_ORIGIN" \
+   && grep -qF 'MODEL_TURN=1' "$R/o/bg/r3d-restored.log" 2>/dev/null \
+   && ! grep -qF 'WORKER_REJECTED' "$R/o/bg/r3d-restored.log" 2>/dev/null; then
+  ok "R3d restoring the destination after the post-admission change permits both checks and a successful inert worker on the target"
+else
+  bad "R3d restored destination mishandled (rc=$_RC ls=[$(ls_reads_summary)] dest=[$(ls_reads_dest)] log=$(tr '\n' ' ' < "$R/o/bg/r3d-restored.log" 2>/dev/null | cut -c1-240))"
 fi
 
 echo
