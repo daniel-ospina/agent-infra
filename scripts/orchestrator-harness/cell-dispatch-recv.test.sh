@@ -1917,6 +1917,37 @@ ck "T10o12 an origin with spaces and non-ASCII hashes its exact address on stdin
       && o_reads_ok 2 "$O_WT" "$ODD_ORIGIN" && echo 0 || echo 1)"
 git -C "$O_WT" remote set-url origin "$O_TARGET"
 
+# 11. A global $HOME/.gitconfig origin never overrides the local origin nor fabricates one for a
+# none checkout at stage; an empty `url =` refuses as empty-origin (never hashed).
+new_o orig15
+printf '[remote "origin"]\n\turl = %s\n' "$O_PEER" > "$CELLH/.gitconfig"
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+o_stage orig15 "$O_BRIEF" "$O_WT" >/dev/null
+_o15_stage="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("origin_hash"))' "$OBASE/state/remote-dispatch/$DID/stage.json" 2>/dev/null)"
+_o15_want="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())' "$O_TARGET")"
+ck "T10o15a a global \$HOME/.gitconfig origin does not override the checkout's local origin at stage" \
+   "$([ "$_o15_stage" = "$_o15_want" ] && echo 0 || echo 1)"
+git -C "$O_WT" remote remove origin
+new_o orig15b
+o_stage orig15b "$O_BRIEF" "$O_WT" >/dev/null
+_o15b_stage="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("origin_hash"))' "$OBASE/state/remote-dispatch/$DID/stage.json" 2>/dev/null)"
+ck "T10o15b a global \$HOME/.gitconfig does not fabricate an origin for a none checkout at stage" \
+   "$([ "$_o15b_stage" = "none" ] && echo 0 || echo 1)"
+rm -f "$CELLH/.gitconfig"
+git -C "$O_WT" remote add origin "$O_TARGET"
+new_o orig16
+git -C "$O_WT" config remote.origin.url ''
+_o16_c="$(python3 -c 'import base64,gzip,sys
+sys.stdout.write(base64.b64encode(gzip.compress(open(sys.argv[1],"rb").read(),6)).decode())' "$O_BRIEF")"
+recv_o bash "$RECV" stage-chunk --dispatch-id "$DID" --name orig16 --seq 0 --total 1 --brief-gz-b64 "$_o16_c" >/dev/null 2>&1
+_o16_sha="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$O_BRIEF")"
+out="$(recv_o bash "$RECV" stage --dispatch-id "$DID" --name orig16 --brief-sha256 "$_o16_sha" \
+       --worktree "$O_WT" --branch fix/origin 2>/dev/null)"
+ck "T10o16 an empty remote.origin.url is refused at stage as cannot-verify (empty-origin), never hashed" \
+   "$(assert_refusal "$out" "cannot-verify" "repository destination unreadable" "empty-origin" \
+      && [ ! -e "$OBASE/state/remote-dispatch/$DID/stage.json" ] && echo 0 || echo 1)"
+git -C "$O_WT" remote set-url origin "$O_TARGET"
+
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ] || exit 1

@@ -45,15 +45,37 @@ _clear_git_repo_env() {
 # Effective fetch destination of a checkout: git's first remote URL with url.<base>.insteadOf applied.
 # Prints none | <64-hex sha256> | unreadable:<reason>. The address reaches the hash on stdin with no
 # trailing newline and never enters records, arguments, logs or diagnostics.
+# ⛔ ORIGIN IDENTITY ISOLATES GLOBAL/SYSTEM CONFIG (#4152): `env -u GIT_CONFIG_GLOBAL` alone still lets
+# `$HOME/.gitconfig` answer `remote get-url origin`, so pin both to /dev/null and disable the system
+# file. Used ONLY by `_nb_origin_identity`; the wider worker environment stays inherited.
+_nb_origin_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+      -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_REPLACE_REF_BASE \
+      -u GIT_SHALLOW_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_PREFIX \
+      -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      -u GIT_CONFIG_SYSTEM \
+      GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"
+}
 _nb_origin_identity() { # <worktree>
-  local _u _d _cfg_rc
-  # ⛔ A NON-GIT DIRECTORY OR A BROKEN/MISSING/UNREADABLE `.git` IS A READ FAILURE, NOT "NO ORIGIN".
-  # `git remote get-url` fails on a missing remote AND on a broken repo alike, and the `config --get`
-  # fallback returned rc 1 ("key not found") for a non-git directory too — so a broken checkout was
-  # recorded `none` and admitted instead of refused. Prove the directory is a real repository first.
-  git -C "$1" rev-parse --git-dir >/dev/null 2>&1 \
-    || { printf 'unreadable:origin-read\n'; return 0; }
-  if _u="$(git -C "$1" remote get-url origin 2>/dev/null)"; then
+  local _root _top _raw _u _d _cfg_rc
+  # ⛔ THE CHECKOUT MUST BE THE EXACT PHYSICAL ROOT, NEVER AN ENCLOSING REPO. A nested linked worktree
+  # whose `.git` file vanished lets `rev-parse` walk up to the primary, so `--show-toplevel` must equal
+  # the physical root — that fails the walk-up closed instead of admitting the primary's origin.
+  [ -d "$1" ] || { printf 'unreadable:origin-read\n'; return 0; }
+  _root="$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P)" || { printf 'unreadable:origin-read\n'; return 0; }
+  _top="$(_nb_origin_git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || { printf 'unreadable:origin-read\n'; return 0; }
+  _top="$(CDPATH= cd -P -- "$_top" 2>/dev/null && pwd -P)" || { printf 'unreadable:origin-read\n'; return 0; }
+  [ "$_top" = "$_root" ] || { printf 'unreadable:origin-read\n'; return 0; }
+  # Gate on `remote.origin.url` BEFORE hashing: an absent or URL-less remote is `none`, a broken config
+  # (`.git/config`, `config.worktree`, or an `[include]`) is a read failure, and an empty `url =` is
+  # refused so `remote get-url` can never print the literal `origin`. `_nb_origin_git` keeps any
+  # global/system value out of this gate.
+  _raw="$(_nb_origin_git -C "$1" config --get-all --includes remote.origin.url 2>/dev/null)"; _cfg_rc=$?
+  if [ "$_cfg_rc" -eq 1 ]; then printf 'none\n'; return 0; fi
+  if [ "$_cfg_rc" -ne 0 ]; then printf 'unreadable:origin-read\n'; return 0; fi
+  if [ -z "$(printf '%s' "$_raw" | tr -d '\n')" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
+  if _u="$(_nb_origin_git -C "$1" remote get-url origin 2>/dev/null)"; then
     [ -n "$_u" ] || { printf 'unreadable:empty-origin\n'; return 0; }
     if _d="$(printf '%s' "$_u" | python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" && [ -n "$_d" ]; then
       printf '%s\n' "$_d"
@@ -62,10 +84,7 @@ _nb_origin_identity() { # <worktree>
     fi
     return 0
   fi
-  # `--local` reads ONLY this repository's own config (a linked worktree reads its shared common
-  # config), so a global/system `remote.origin.url` can never masquerade as this checkout's origin.
-  git -C "$1" config --local --get remote.origin.url >/dev/null 2>&1; _cfg_rc=$?
-  if [ "$_cfg_rc" -eq 1 ]; then printf 'none\n'; else printf 'unreadable:origin-read\n'; fi
+  printf 'unreadable:origin-read\n'
   return 0
 }
 NAME="${1:-}"

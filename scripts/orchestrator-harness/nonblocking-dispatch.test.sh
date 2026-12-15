@@ -784,6 +784,113 @@ else
   bad "R3f exact origin hashing mishandled (rc=$_RC stamp=$(stamp_origin_hash_of r3-odd) want=$(sha_of_text "$ODD_ORIGIN") args=$([ -s "$R/py-args.log" ] && echo leaked || echo none) ls=[$(ls_reads_summary)] dest=[$(ls_reads_dest)] out=$(head -c 200 "$R/r3-odd.out"))"
 fi
 
+# ── R3g (#4152): origin identity isolates global/system config and fails closed on empty/URL-less,
+# nested-walk-up and broken config (config.worktree / [include]) ─────────────────────────────────
+del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$PEER_ORIGIN" issue-4152-peer
+mk_keyed_brief "$R/brief.md"
+
+# (a) a global $HOME/.gitconfig origin never overrides the local origin, nor fabricates one for `none`.
+printf '[remote "origin"]\n\turl = %s\n' "$PEER_ORIGIN" > "$R/home/.gitconfig"
+GGW="$R/r3g-global-wt"; mk_r3_seed global fix/r3gglobal "$GGW"
+GGW_PHYS="$(cd -P -- "$GGW" 2>/dev/null && pwd -P)"
+"$REAL_GIT" -C "$GGW" remote set-url origin "$TARGET_ORIGIN"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3g-global "$GGW" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 0 ] && [ "$(stamp_origin_hash_of r3g-global)" = "$(sha_of_text "$TARGET_ORIGIN")" ] \
+   && [ "$(stamp_origin_hash_of r3g-global)" != "$(sha_of_text "$PEER_ORIGIN")" ]; then
+  ok "R3g/global a global \$HOME/.gitconfig origin does not override the checkout's local origin"
+else
+  bad "R3g/global local origin was overridden (rc=$_RC stamp=$(stamp_origin_hash_of r3g-global) want=$(sha_of_text "$TARGET_ORIGIN") out=$(head -c 200 "$R/r3g-global.out"))"
+fi
+"$REAL_GIT" -C "$GGW" remote remove origin
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3g-global-none "$GGW" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 0 ] && [ "$(stamp_origin_hash_of r3g-global-none)" = "none" ]; then
+  ok "R3g/global-none a global \$HOME/.gitconfig does not fabricate an origin for a none checkout"
+else
+  bad "R3g/global-none global origin was fabricated (rc=$_RC stamp=$(stamp_origin_hash_of r3g-global-none) out=$(head -c 200 "$R/r3g-global-none.out"))"
+fi
+rm -f "$R/home/.gitconfig"
+
+# (b) an empty `url =` refuses as empty-origin (never hashing the literal `origin`); a URL-less
+# `[remote "origin"]` resolves as none.
+EOW="$R/r3g-empty-wt"; mk_r3_seed empty fix/r3gempty "$EOW"
+"$REAL_GIT" -C "$EOW" config remote.origin.url ''
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3g-empty "$EOW" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-empty.started" ] \
+   && grep -qF 'empty-origin' "$R/r3g-empty.out" 2>/dev/null; then
+  ok "R3g/empty an empty remote.origin.url is refused as unreadable (empty-origin), never hashed"
+else
+  bad "R3g/empty empty origin mishandled (rc=$_RC out=$(head -c 200 "$R/r3g-empty.out"))"
+fi
+"$REAL_GIT" -C "$EOW" config --remove-section remote.origin 2>/dev/null || true
+"$REAL_GIT" -C "$EOW" config remote.origin.dummy true
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3g-urlless "$EOW" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 0 ] && [ "$(stamp_origin_hash_of r3g-urlless)" = "none" ]; then
+  ok "R3g/urlless a URL-less [remote \"origin\"] resolves as none, never hashing the literal 'origin'"
+else
+  bad "R3g/urlless URL-less remote mishandled (rc=$_RC stamp=$(stamp_origin_hash_of r3g-urlless) out=$(head -c 200 "$R/r3g-urlless.out"))"
+fi
+
+# (c) removing the .git file of a NESTED linked worktree fails closed instead of walking up to the
+# enclosing primary (whose origin would otherwise be admitted).
+NGP="$R/r3g-nested"; git init -q "$NGP"
+git -C "$NGP" checkout -q -b main 2>/dev/null || true
+git -C "$NGP" -c user.email=t@t -c user.name=t commit -q --allow-empty -m nested
+git -C "$NGP" remote add origin "$TARGET_ORIGIN"
+git -C "$NGP" worktree add -q -b fix/nested "$NGP/.worktrees/nwt" main
+NGW="$NGP/.worktrees/nwt"; NGW_PHYS="$(cd -P -- "$NGW" 2>/dev/null && pwd -P)"
+rm -f "$NGW/.git"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3g-nested "$NGW" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-nested.started" ] \
+   && grep -qF 'origin-read' "$R/r3g-nested.out" 2>/dev/null; then
+  ok "R3g/nested a nested linked worktree whose .git vanished fails closed (origin-read), never walking up to the primary"
+else
+  bad "R3g/nested nested walk-up mishandled (rc=$_RC out=$(head -c 200 "$R/r3g-nested.out"))"
+fi
+
+# (d) a broken [include] or config.worktree refuses as unreadable (origin-read), never `none`; a
+# valid [include] still resolves.
+BIW="$R/r3g-include-wt"; mk_r3_seed include fix/r3ginclude "$BIW"
+"$REAL_GIT" -C "$BIW" remote remove origin
+printf 'not valid [[[\n' > "$R/broken-include.cfg"
+"$REAL_GIT" -C "$BIW" config --add include.path "$R/broken-include.cfg"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3g-include-broken "$BIW" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-include-broken.started" ] \
+   && grep -qF 'origin-read' "$R/r3g-include-broken.out" 2>/dev/null; then
+  ok "R3g/include-broken a broken [include] is refused as unreadable (origin-read), never none"
+else
+  bad "R3g/include-broken broken include mishandled (rc=$_RC out=$(head -c 200 "$R/r3g-include-broken.out"))"
+fi
+BIVW="$R/r3g-include-valid-wt"; mk_r3_seed incvalid fix/r3gincvalid "$BIVW"
+"$REAL_GIT" -C "$BIVW" remote remove origin
+printf '[remote "origin"]\n\turl = %s\n' "$TARGET_ORIGIN" > "$R/valid-include.cfg"
+"$REAL_GIT" -C "$BIVW" config --add include.path "$R/valid-include.cfg"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3g-include-valid "$BIVW" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 0 ] && [ "$(stamp_origin_hash_of r3g-include-valid)" = "$(sha_of_text "$TARGET_ORIGIN")" ]; then
+  ok "R3g/include-valid a valid [include] supplying the origin still resolves and hashes"
+else
+  bad "R3g/include-valid valid include mishandled (rc=$_RC stamp=$(stamp_origin_hash_of r3g-include-valid) out=$(head -c 200 "$R/r3g-include-valid.out"))"
+fi
+BCW="$R/r3g-wtcfg-wt"; mk_r3_seed wtcfg fix/r3gwtcfg "$BCW"
+"$REAL_GIT" -C "$BCW" remote remove origin
+"$REAL_GIT" -C "$BCW" config extensions.worktreeConfig true
+BCW_GD="$("$REAL_GIT" -C "$BCW" rev-parse --absolute-git-dir 2>/dev/null)"
+printf 'not valid [[[\n' > "$BCW_GD/config.worktree"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r3g-wtcfg-broken "$BCW" "$R/brief.md" "$R/caller"
+if [ "$_RC" = 72 ] && [ ! -f "$R/o/bg/r3g-wtcfg-broken.started" ] \
+   && grep -qF 'origin-read' "$R/r3g-wtcfg-broken.out" 2>/dev/null; then
+  ok "R3g/wtcfg-broken a broken config.worktree is refused as unreadable (origin-read), never none"
+else
+  bad "R3g/wtcfg-broken broken config.worktree mishandled (rc=$_RC out=$(head -c 200 "$R/r3g-wtcfg-broken.out"))"
+fi
+
 echo
 echo "── $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

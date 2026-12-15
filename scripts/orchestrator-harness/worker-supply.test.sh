@@ -2197,6 +2197,50 @@ else
   bad "R5i exact retry origin hash mishandled (rc=$_r5i_rc spawns=$(spawns_for prd-4152odd) spawn_wt='$(spawn_worktree_for prd-4152odd)' retired=$(record_field retired) args=$([ -s "$TMP/wr-py-args.log" ] && echo leaked || echo none) dest=[$(wr_ls_remote_dest "$WR_GITLOG" | tr '\n' ' ')] out=$(head -3 "$TMP/r5i.out" | tr '\n' ' '))"
 fi
 
+# R5j (#4152): the retry's origin identity is isolated from a global $HOME/.gitconfig (a global
+# `[remote "origin"] url` must neither override the local origin nor fabricate one), and an empty
+# `url =` refuses as empty-origin (never hashed).
+reset
+wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+_gwt="$TMP/wt/prd-4152j-gcfg"; mkwt_origin "$_gwt" fix/4152 "$WR_TARGET"
+mkbrief_keyed "$TMP/briefs/prd-4152j-gcfg.txt"
+_go="$(mk_real_order "prd-4152j-gcfg" "$_gwt" "$TMP/briefs/prd-4152j-gcfg.txt")"
+cp "$_go" "$BG/prd-4152j-gcfg.started"
+mkdir -p "$WR_ROOT/home"
+printf '[remote "origin"]\n\turl = %s\n' "$WR_PEER" > "$WR_ROOT/home/.gitconfig"
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  HOME="$WR_ROOT/home" REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r5j-gcfg.out" 2>&1; _r5jrc=$?
+if [ "$(spawns_for "prd-4152j-gcfg")" = 1 ] && [ "$_r5jrc" = 0 ] \
+   && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+   && [ "$(phys_path "$(spawn_worktree_for "prd-4152j-gcfg")")" = "$(phys_path "$_gwt")" ]; then
+  ok "R5j/gcfg a global \$HOME/.gitconfig origin does not override the retry's local origin (isolated origin identity)"
+else
+  bad "R5j/gcfg global origin leaked into the retry (rc=$_r5jrc spawns=$(spawns_for "prd-4152j-gcfg") spawn_wt='$(spawn_worktree_for "prd-4152j-gcfg")' expected='$(phys_path "$_gwt")' retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-gcfg.out" | tr '\n' ' '))"
+fi
+rm -f "$WR_ROOT/home/.gitconfig"
+
+reset
+wr_del_ref "$WR_TARGET" issue-4152-target; wr_del_ref "$WR_PEER" issue-4152-peer
+_ewt="$TMP/wt/prd-4152j-empty"; mkwt_origin "$_ewt" fix/4152 "$WR_TARGET"
+mkbrief_keyed "$TMP/briefs/prd-4152j-empty.txt"
+_eo="$(mk_real_order "prd-4152j-empty" "$_ewt" "$TMP/briefs/prd-4152j-empty.txt")"
+cp "$_eo" "$BG/prd-4152j-empty.started"
+git -C "$_ewt" config remote.origin.url ''
+: > "$WR_GITLOG"
+env -u REPO -u CLAIM_REPO O="$O" SPAWNS="$SPAWNS" PATH="$WR_GITBIN:$PATH" \
+  REPO="$WR_PEER_WT" CLAIM_REPO="$WR_PEER_WT" MAX_FIX=3 MAX_REVIEW=4 \
+  bash "$SUPPLY" refill >"$TMP/r5j-empty.out" 2>&1; _r5jerc=$?
+if [ "$(spawns_for "prd-4152j-empty")" = 0 ] && [ "$_r5jerc" = 6 ] \
+   && [ "$(record_field retired)" = 0 ] && [ "$(record_field stale_briefs)" = 0 ] \
+   && grep -qiE 'repository destination.*unreadable' "$TMP/r5j-empty.out" 2>/dev/null \
+   && grep -qi 'empty-origin' "$TMP/r5j-empty.out" 2>/dev/null; then
+  ok "R5j/empty an empty remote.origin.url refuses the retry as unreadable (empty-origin), never hashed"
+else
+  bad "R5j/empty empty origin mishandled (rc=$_r5jerc spawns=$(spawns_for "prd-4152j-empty") retired=$(record_field retired) stale=$(record_field stale_briefs) out=$(head -3 "$TMP/r5j-empty.out" | tr '\n' ' '))"
+fi
+
 # ── (m) THE HEARTBEAT: A STOPPED SUPERVISOR IS STALE, NOT QUIET (agent-infra#4007) ──────────────
 # ⛔ THE MEASURED SHAPE: a supervisor alive 16 days whose log had stopped two days earlier. Every
 # derived number read "quiet" and NOTHING reported the absence, so the silence was indistinguishable
