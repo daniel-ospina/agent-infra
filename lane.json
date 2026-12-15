@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-16154-held-input-timing.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16154-held-input-timing"
+    },
+    {
+      "kind": "sha",
+      "value": "a1c8dcfa74c6b3ef85e2fdbeca12839bb1d29f28"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-16154-held-input-timing"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2131,
+  "ended_at": 1797340931,
+  "exit_code": 0,
+  "heartbeat_at": 1797340931,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-issue-16154-held-input-timing-1797338800-p3845204-6b89a1a2",
+  "lease_until": 1797377531,
+  "pid": 3845204,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797338800,
+  "state": "DONE",
+  "tag": "issue-16154-held-input-timing",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-16154-held-input-timing"
+}
