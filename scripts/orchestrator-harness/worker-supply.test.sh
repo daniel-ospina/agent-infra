@@ -1127,7 +1127,7 @@ saved_ref_reads_ok() { # <log> <expected-count> <expected-worktree>
   [ -n "$exp" ] || return 1
   if [ "$want" = 0 ]; then [ -z "$actual" ] && return 0; return 1; fi
   [ "$(printf '%s\n' "$actual" | wc -l | tr -d ' ')" = "$want" ] || return 1
-  ! printf '%s\n' "$actual" | grep -qvxF -- "$exp"
+  ! grep -qvxF -- "$exp" <<<"$actual"
 }
 # Operator diagnostics are wording- and order-independent: require a line carrying the useful fault
 # (an unreadable/cannot-read local identity or HEAD) or both actual and expected branch names.
