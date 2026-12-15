@@ -39,6 +39,7 @@
 export DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0
 
 set -uo pipefail
+unset ENV_FILE
 bash -n "$0" || { echo "FATAL: the suite itself does not parse (see above)" >&2; exit 2; }
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

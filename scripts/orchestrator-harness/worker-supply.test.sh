@@ -1589,7 +1589,7 @@ brief_gate_run() { return 0; }
 brief_gate_role() { printf worker; }
 run_agent() { echo "[stub] ran" >> "\$2"; return 0; }
 EOS
-  O="$RO_REAL" NB_START_SETTLE=1 bash "$HERE/nonblocking-dispatch.sh" "$_n" "$_w" "$_b" 30 prfix >/dev/null 2>&1 || true
+  O="$RO_REAL" O_WORK="$RO_REAL" NB_START_SETTLE=1 bash "$HERE/nonblocking-dispatch.sh" "$_n" "$_w" "$_b" 30 prfix >/dev/null 2>&1 || true
   printf '%s\n' "$RO_REAL/bg/$_n.started"
 }
 
