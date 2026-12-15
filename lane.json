@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4700-p1-plurals.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4233-p3-prose-count-scan"
+    },
+    {
+      "kind": "sha",
+      "value": "50aec8e0dd3e3b2cb5841e175b4b57e1123e685b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/review-4700-agent-infra"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 1811,
+  "ended_at": 1797364973,
+  "exit_code": 143,
+  "heartbeat_at": 1797364973,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-4700-p1-plurals-1797363162-p954474-49b817f6",
+  "lease_until": 1797367373,
+  "pid": 954474,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797363162,
+  "state": "FAILED",
+  "tag": "fix-4700-p1-plurals",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/review-4700-agent-infra"
+}
