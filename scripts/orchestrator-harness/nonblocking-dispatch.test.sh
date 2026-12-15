@@ -171,7 +171,7 @@ selected="\$(pwd -P)"; prev=""; is_ls=0
 for a in "\$@"; do
   if [ "\$prev" = "-C" ]; then
     case "\$a" in /*) _p="\$a" ;; *) _p="\$selected/\$a" ;; esac
-    if [ -d "\$_p" ]; then selected="\$(cd "\$_p" 2>/dev/null && pwd -P)"; else selected="UNRESOLVED"; fi
+    if [ -d "\$_p" ]; then selected="\$(cd -P -- "\$_p" 2>/dev/null && pwd -P)"; else selected="UNRESOLVED"; fi
   fi
   case "\$a" in ls-remote) is_ls=1 ;; esac
   prev="\$a"
@@ -180,7 +180,7 @@ if [ "\$is_ls" = 1 ]; then
   printf 'GIT_LS_READ\\t%s\\t%s\\n' "\$selected" "\$(pwd -P)" >> "\${GIT_CALL_LOG:-/dev/null}"
   "\$real_git" "\$@"; rc=\$?
   if [ "\$rc" -eq 0 ] && [ -n "\${LATE_REF_ORIGIN:-}" ] && [ ! -f "\${LATE_REF_MARKER:?}" ] \
-     && [ "\$selected" = "\$(cd "\${LATE_REF_WT:?}" 2>/dev/null && pwd -P)" ]; then
+     && [ "\$selected" = "\$(cd -P -- "\${LATE_REF_WT:?}" 2>/dev/null && pwd -P)" ]; then
     sha="\$(printf 'late\\n' | "\$real_git" -C "\$LATE_REF_ORIGIN" hash-object -w --stdin)"
     "\$real_git" -C "\$LATE_REF_ORIGIN" update-ref "\${LATE_REF_NAME:-refs/wip/issue-4152-late}" "\$sha"
     : > "\$LATE_REF_MARKER"
@@ -198,7 +198,8 @@ cat > "$R/o/spawn-gate.sh" <<EOS
 #!/usr/bin/env bash
 . "$HERE/spawn-gate.sh"
 run_agent() {
-  local t="\${1:-}" log="\${2:-}" prompt="\${3:-}" label="\${4:-agent}"
+  local t="\${1:-}" log="\${2:-}" prompt="\${3:-}" label="\${4:-agent}" _wm=""
+  [ -f "\$prompt" ] && _wm="\$(awk '/ACCEPTED-PROMPT-MARKER-4152/ { print; exit }' "\$prompt" 2>/dev/null)"
   {
     echo "WORKER_PWD=\$(pwd -P)"
     echo "WORKER_TOP=\$(git rev-parse --show-toplevel 2>/dev/null)"
@@ -208,6 +209,7 @@ run_agent() {
     echo "WORKER_GIT_ENV_DIR=\${GIT_DIR:-}"
     echo "WORKER_GIT_ENV_TRACE=\${GIT_TRACE:-}"
     echo "WORKER_PROMPT_EXISTS=\$([ -f "\$prompt" ] && echo 1 || echo 0)"
+    echo "WORKER_PROMPT_MARKER=\$_wm"
   } >> "\$log"
   BRIEF_GATE_SKIP_TELEMETRY=1 brief_gate_run "\$prompt" "\$(brief_gate_role)" "\${BRIEF_ROUND:-}" >> "\$log" 2>&1
   local brc=\$?
@@ -372,18 +374,22 @@ else
   bad "R1e missing-list refusal or diagnostic agreement regressed (rc=$_RC check_rc=$NO_PW_CHECK_RC ls reads=[$(ls_reads_summary)] out=$(head -c 300 "$R/r1-nopw.out") diff=$(diff -u "$R/r1e-check.body" "$R/r1e-disp.body" 2>&1 | head -c 300))"
 fi
 # Paths resolved physically from the caller: an alias followed by `..` must select the same file an
-# open() would, not a same-named sibling in the logical parent. The dispatcher used to cd logically,
-# so it altered the decoy brief and handed the worker a different prompt than it checked.
+# open() would, not a same-named sibling in the logical parent. The sibling is a real repository with
+# the local peer origin and saved work only there, so a logical first check refuses both controls.
 PC="$R/pathcase"; mkdir -p "$PC/real/sub" "$PC/caller" "$PC/wt"
 git -C "$R/target-seed" worktree add -q -b fix/pathcase "$PC/real/wt" main
 PC_WT="$(cd -P "$PC/real/wt" && pwd -P)"
 git -C "$PC/wt" init -q 2>/dev/null
 git -C "$PC/wt" -c user.email=t@t -c user.name=t commit -q --allow-empty -m decoy 2>/dev/null
+git -C "$PC/wt" remote add origin "$PEER_ORIGIN" 2>/dev/null || true
 ln -s "$PC/real/sub" "$PC/alias"
 del_wip "$TARGET_ORIGIN" issue-4152-target; del_wip "$TARGET_ORIGIN" issue-4152-late; del_wip "$PEER_ORIGIN" issue-4152-peer
+add_wip "$PEER_ORIGIN" issue-4152-peer
 mk_keyed_brief "$PC/real/brief.md"
-cp "$PC/real/brief.md" "$PC/brief.md"; printf 'DECOY-SIBLING\n' >> "$PC/brief.md"
+cp "$PC/real/brief.md" "$PC/brief.md"
 cp "$PC/brief.md" "$PC/decoy.orig"
+awk '{ if ($0 ~ /^PRIOR:/) $0 = $0 " ACCEPTED-PROMPT-MARKER-4152"; print }' \
+  "$PC/real/brief.md" > "$PC/real/brief.marked" && mv "$PC/real/brief.marked" "$PC/real/brief.md"
 : > "$R/git.log"; rm -f "$R/pi.log"
 WORKER_RUN r2-paths "alias/../wt" "alias/../brief.md" "$PC"
 logp="$R/o/bg/r2-paths.log"
@@ -391,12 +397,13 @@ if [ "$_RC" = 0 ] \
    && grep -qF "WORKER_PWD=$PC_WT" "$logp" 2>/dev/null \
    && grep -qF "WORKER_TOP=$PC_WT" "$logp" 2>/dev/null \
    && grep -qF 'MODEL_TURN=1' "$logp" 2>/dev/null \
-   && grep -qF '## COMMIT AS YOU GO' "$PC/real/brief.md" 2>/dev/null \
+   && grep -qF 'WORKER_PROMPT_MARKER=PRIOR: no previous attempt ACCEPTED-PROMPT-MARKER-4152' "$logp" 2>/dev/null \
+   && saved_ref_reads_ok 2 "$PC_WT" \
    && cmp -s "$PC/brief.md" "$PC/decoy.orig" 2>/dev/null \
-   && ! grep -qF '## COMMIT AS YOU GO' "$PC/brief.md" 2>/dev/null; then
-  ok "R2b an alias followed by .. selects the physical worktree and prompt; the checked brief is the one altered and the decoy sibling is untouched"
+   && ! grep -qF 'ACCEPTED-PROMPT-MARKER-4152' "$PC/brief.md" 2>/dev/null; then
+  ok "R2b an alias followed by .. selects the physical worktree and prompt; the worker consumed the accepted marker, both reads were physical target, and the sibling is unchanged"
 else
-  bad "R2b alias/.. paths resolved wrongly (rc=$_RC log=$(tr '\n' ' ' < "$logp" 2>/dev/null | cut -c1-220) real_has_section=$(grep -cF '## COMMIT AS YOU GO' "$PC/real/brief.md" 2>/dev/null) decoy_has_section=$(grep -cF '## COMMIT AS YOU GO' "$PC/brief.md" 2>/dev/null))"
+  bad "R2b alias/.. paths resolved wrongly (rc=$_RC ls=[$(ls_reads_summary)] prompts=$(grep -E 'WORKER_PROMPT|MODEL_TURN' "$logp" 2>/dev/null | tr '\n' ' ' | cut -c1-300) sibling_marker=$(grep -cF 'ACCEPTED-PROMPT-MARKER-4152' "$PC/brief.md" 2>/dev/null))"
 fi
 # With the decoy sibling absent, the physical prompt must still be found (the old logical lookup said no prompt file).
 rm -f "$PC/brief.md"
@@ -406,11 +413,31 @@ logp2="$R/o/bg/r2-paths-absent.log"
 if [ "$_RC" = 0 ] \
    && grep -qF "WORKER_PWD=$PC_WT" "$logp2" 2>/dev/null \
    && grep -qF 'MODEL_TURN=1' "$logp2" 2>/dev/null \
+   && grep -qF 'WORKER_PROMPT_MARKER=PRIOR: no previous attempt ACCEPTED-PROMPT-MARKER-4152' "$logp2" 2>/dev/null \
+   && saved_ref_reads_ok 2 "$PC_WT" \
    && [ ! -e "$PC/brief.md" ]; then
-  ok "R2c when the logical sibling is absent the physical prompt and worktree are still found and launched"
+  ok "R2c when the logical sibling is absent the physical prompt and worktree are still found, consumed and launched"
 else
-  bad "R2c absent logical sibling broke launch of the physical prompt (rc=$_RC out=$(head -c 220 "$R/r2-paths-absent.out"))"
+  bad "R2c absent logical sibling broke launch of the physical prompt (rc=$_RC ls=[$(ls_reads_summary)] prompts=$(grep -E 'WORKER_PROMPT|MODEL_TURN' "$logp2" 2>/dev/null | tr '\n' ' ' | cut -c1-300))"
 fi
+# Separate outage control: an unreachable target keeps the existing UNVERIFIED admission on the
+# physical target, with the sibling still untouched and never measured as the source.
+git -C "$PC/real/wt" remote set-url origin "$R/missing-origin.git"
+mk_keyed_brief "$PC/real/brief.md"
+: > "$R/git.log"; rm -f "$R/pi.log"
+WORKER_RUN r2-outage "alias/../wt" "alias/../brief.md" "$PC"
+logp3="$R/o/bg/r2-outage.log"
+if [ "$_RC" = 0 ] \
+   && grep -qF "WORKER_PWD=$PC_WT" "$logp3" 2>/dev/null \
+   && grep -qF 'MODEL_TURN=1' "$logp3" 2>/dev/null \
+   && saved_ref_reads_ok 2 "$PC_WT" \
+   && grep -qF 'UNVERIFIED' "$R/r2-outage.out" "$logp3" 2>/dev/null \
+   && [ ! -e "$PC/brief.md" ]; then
+  ok "R2d an unreachable target keeps UNVERIFIED on the physical target and the logical sibling is neither measured nor written"
+else
+  bad "R2d outage control regressed (rc=$_RC ls=[$(ls_reads_summary)] prompt=$(grep -E 'WORKER_PROMPT|MODEL_TURN' "$logp3" 2>/dev/null | tr '\n' ' ' | cut -c1-220) out=$(head -c 220 "$R/r2-outage.out"))"
+fi
+git -C "$PC/real/wt" remote set-url origin "$TARGET_ORIGIN"
 
 echo
 echo "── $PASS passed, $FAIL failed"

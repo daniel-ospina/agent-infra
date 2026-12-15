@@ -228,7 +228,7 @@ fi
 # On a box whose `$WT` cannot be measured the gate says so and admits with a warning (`UNVERIFIED`) — the
 # same fail-open direction it already takes when no repository is resolvable, and a warning instead of
 # the previous silence.
-if ! brief_out="$(BRIEF_GATE_CALLER=nonblocking-dispatch bash "$bg_lib" --check "$PROMPT" worker 0 "$WT" 2>&1)"; then
+if ! brief_out="$(BRIEF_GATE_CALLER=nonblocking-dispatch bash "$bg_lib" --check "$PROMPT" worker 0 "$WT_REAL" 2>&1)"; then
   echo "nonblocking-dispatch.sh: REFUSED — brief-gate=$bg_lib judged the brief at $PROMPT and refused it (agent-infra#2258). NOTHING WAS STARTED: no worker, no session, no model call. The [brief-gate] block BELOW names every missing element and prints the canonical section." >&2
   printf '%s\n' "$brief_out" >&2
   exit 80
