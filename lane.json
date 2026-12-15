@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-dmeer/bg/prd-daniel-ospina-dmeer-1744.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1728-li-milestones-crm-feed"
+    },
+    {
+      "kind": "sha",
+      "value": "0c9bc69fb8b433b54d2e6efcc8ffd2a0d6bf0194"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/feat-1728"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 33467,
+  "ended_at": 1797328830,
+  "exit_code": 0,
+  "heartbeat_at": 1797328830,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-dmeer-1744-1797295363-p2831285-f11a71c0",
+  "lease_until": 1797365430,
+  "pid": 2831285,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797295363,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-dmeer-1744",
+  "worktree": "/home/cmux/DMeer/.worktrees/feat-1728"
+}
