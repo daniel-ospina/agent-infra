@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1789-cifix-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1769-prospect-review"
+    },
+    {
+      "kind": "sha",
+      "value": "7faa55d853db1976e2ad4260a86fde7bee33568a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/1769-prospect-review"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 418,
+  "ended_at": 1797376032,
+  "exit_code": 0,
+  "heartbeat_at": 1797376032,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-dmeer-1789-cifix-dec15-1797375614-p3789498-7f0eff3f",
+  "lease_until": 1797378432,
+  "pid": 3789498,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797375614,
+  "state": "DONE",
+  "tag": "dmeer-1789-cifix-dec15",
+  "worktree": "/home/cmux/DMeer/.worktrees/1769-prospect-review"
+}
