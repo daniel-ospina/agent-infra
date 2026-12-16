@@ -82,7 +82,7 @@ Standard task, domain: tests / ops-infra. Files changed: 4 test files + this pla
    - run `worker-supply.test.sh` and capture line 505 `clean: command not found`.
 2. Edit the four test files only. Keep every assertion string/count unchanged at the existing arms; add only env isolation, the competing-controller marker guard, the ledger_rows helper with an explicit three-branch fixture arm (absent path → `0` and empty stderr; existing unreadable path — a directory at the ledger path, root-safe — → `UNREADABLE`; readable ledger → row count), and the explicit fixture lock-timeout knob.
 3. Prove green in both clean and dirty ambient env:
-   - nonblocking: clean `28/0`, dirty ambient (`O_WORK`, `ENV_FILE`, `RECV_HARNESS_DIR`, `AGENT_INFRA_PATH`, poisoned `GIT_*`, quoted `HOME`/`TMPDIR`) `28/0` (+ the ledger_rows arm's assertions), competing marker absent;
+   - nonblocking: clean `32/0`, dirty ambient (`O_WORK`, `ENV_FILE`, `RECV_HARNESS_DIR`, `AGENT_INFRA_PATH`, poisoned `GIT_*`, quoted `HOME`/`TMPDIR`) `32/0` — the 28 pre-existing assertions plus the 3 T9 `ledger_rows` assertions and the I1 competing-marker assertion — competing marker absent;
    - receiver: clean `68/0`, dirty ambient (`O_WORK=/home/cmux/orchestrator`, `ENV_FILE=...`, `RECV_HARNESS_DIR=...`, `AGENT_INFRA_PATH=...`) `68/0`;
    - worker-supply: baseline `128/0` at HEAD → same pass count and rc 0 after edit, with no `clean: command not found` on stderr;
    - gh-shim: full `bash tests/gh-shim/run.sh` green clean AND under the CPU-starvation repro; full `bash tests/gh-shim-retry/run.sh` unaffected/green.
@@ -96,7 +96,7 @@ Standard task, domain: tests / ops-infra. Files changed: 4 test files + this pla
 
 **Class:** code
 **Risk surface** — what this change can break, each with the check that would catch it:
-- R1 Ambient caller environment still leaks into `nonblocking-dispatch.test.sh` or `cell-dispatch-recv.test.sh` → run both suites under the dirty ambient env used in reproduction (with `O_WORK`, `ENV_FILE`, `RECV_HARNESS_DIR`, `AGENT_INFRA_PATH`, `GIT_*`, `HOME`, `TMPDIR`) and get 28/0 and 68/0.
+- R1 Ambient caller environment still leaks into `nonblocking-dispatch.test.sh` or `cell-dispatch-recv.test.sh` → run both suites under the dirty ambient env used in reproduction (with `O_WORK`, `ENV_FILE`, `RECV_HARNESS_DIR`, `AGENT_INFRA_PATH`, `GIT_*`, `HOME`, `TMPDIR`) and get 32/0 and 68/0.
 - R2 Isolation weakens existing dispatcher/receiver assertions or bypasses fixture stubs → existing T1/T1b/T6/T7/T2/T8 and T4/T4g arms still drive the shipped scripts and fail on the bad-launcher paths; competing controller marker file stays absent; T4d still asserts fixture PATH order.
 - R3 T4/T7 missing-ledger diagnostics regress: missing ledger prints shell error or is confused with unreadable, unexpected rows stop failing → an explicit suite arm drives all three `ledger_rows` branches (absent path → `0` with empty stderr; existing unreadable path — a directory at the ledger path, root-safe — → `UNREADABLE`; readable ledger → row count), and T4/T7 still fail on non-zero rows; run suite with stderr captured and assert no `No such file or directory`. Deleting the unreadable branch reddens the arm.
 - R4 gh-shim suite mutates real HOME/TMPDIR or ambient gate knobs still affect it → suite sets fixture HOME/TMPDIR; run with poisoned `AGENT_GH_GATE_SLOT`/`AGENT_GH_GATE_MAX_INFLIGHT`/`HOME` and confirm the full suite is green and no file created under caller HOME.
