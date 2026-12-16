@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16516.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16514-capture-intake-backpressure"
+    },
+    {
+      "kind": "sha",
+      "value": "c835f3766d035d5b2d55102b6ef8c4ae562f8d41"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16516"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1113,
+  "ended_at": 1797435039,
+  "exit_code": 0,
+  "heartbeat_at": 1797435039,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16516-1797433926-p2825901-ad0ddc73",
+  "lease_until": 1797471639,
+  "pid": 2825901,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797433926,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16516",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16516"
+}
