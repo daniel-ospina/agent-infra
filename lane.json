@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16430.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16416-mcp-setup-isolation-and-leak"
+    },
+    {
+      "kind": "sha",
+      "value": "12090a4b30b72a1e5bd2aeec13426c3bf98f4d76"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16430"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1793,
+  "ended_at": 1797399271,
+  "exit_code": 0,
+  "heartbeat_at": 1797399271,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16430-1797397478-p196422-2b3ce138",
+  "lease_until": 1797435871,
+  "pid": 196422,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797397478,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16430",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16430"
+}
