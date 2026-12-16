@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16532-test-10893.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16532-test-10893-two-org-refusal"
+    },
+    {
+      "kind": "sha",
+      "value": "64c49f8482517f7d68503593150baa2a8a033034"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16532-test-10893"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3921,
+  "ended_at": 1797452276,
+  "exit_code": 0,
+  "heartbeat_at": 1797452276,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-16532-test-10893-1797448355-p3351732-039193ff",
+  "lease_until": 1797488876,
+  "pid": 3351732,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797448355,
+  "state": "DONE",
+  "tag": "fix-16532-test-10893",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16532-test-10893"
+}
