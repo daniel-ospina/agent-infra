@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16480-indexed-lifecycle-fold.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16480-indexed-lifecycle-fold"
+    },
+    {
+      "kind": "sha",
+      "value": "ed0e6afc3df31a64e3cbcb91ea4b22500b50073a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16480-indexed-lifecycle-fold"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2761,
+  "ended_at": 1797420963,
+  "exit_code": 0,
+  "heartbeat_at": 1797420963,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-16480-indexed-lifecycle-fold-1797418202-p1881248-18dc8023",
+  "lease_until": 1797457563,
+  "pid": 1881248,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797418202,
+  "state": "DONE",
+  "tag": "fix-16480-indexed-lifecycle-fold",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16480-indexed-lifecycle-fold"
+}
