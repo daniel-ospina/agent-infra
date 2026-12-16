@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-impl-15138-filing-quality-1797461261-p3778169-c8e28775",
+  "_sha": "072b3804b1e99d5028ef3ec3a431dff401d248e6",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/impl-15138-filing-quality.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15138-filing-quality-signal"
+    },
+    {
+      "kind": "sha",
+      "value": "8510eeea158f4377f52d3cb5912fc14f8a23d604"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/impl-15138-filing-quality"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1680,
+  "ended_at": 1797462941,
+  "exit_code": 0,
+  "heartbeat_at": 1797462941,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-impl-15138-filing-quality-1797461261-p3778169-c8e28775",
+  "lease_until": 1797499541,
+  "pid": 3778169,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797461261,
+  "state": "DONE",
+  "tag": "impl-15138-filing-quality",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/impl-15138-filing-quality"
+}
