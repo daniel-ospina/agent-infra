@@ -53,6 +53,14 @@ REAL_GIT="$(command -v git)" || { echo "FATAL: git is required" >&2; exit 2; }
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/recv-test.XXXXXX")" || { echo "FATAL: no temp dir" >&2; exit 2; }
 T="$(cd "$T" && pwd -P)"
+mkdir -p "$T/home" "$T/tmp"
+HOME="$T/home"; TMPDIR="$T/tmp"; export HOME TMPDIR
+# Isolate the suite from the caller's controller/harness env: an inherited O_WORK replaces the
+# fixture's gh-rest/gh-limit PATH pair, ENV_FILE overrides the fixture cell's keys.env, and an
+# ambient AGENT_INFRA_PATH loads another checkout's lib.
+for _v in $(compgen -e 2>/dev/null | grep -E '^(GIT_|O_WORK$|ENV_FILE$|RECV_HARNESS_DIR$|AGENT_INFRA_PATH$|CELL_HOME$|GH_REPO$|LANE_REGISTRY_REPO$|HARNESS_REPO$|REPO$|CLAIM_REPO$|WORKTREE$)' 2>/dev/null || true); do
+  unset "$_v"
+done
 TMPDIR_RECV="$T/tmuxsock"; mkdir -p "$TMPDIR_RECV"
 _cleanup() {
   # A tmux server started by THIS suite is killed by its own socket dir going away; be explicit so a
@@ -162,6 +170,7 @@ CELLH="$T/cellhome"; mkdir -p "$CELLH"
 OBASE="$T/o"
 recv() {
   env -u GIT_DIR -u GIT_CONFIG_GLOBAL -u GIT_WORK_TREE \
+      -u O_WORK -u ENV_FILE -u AGENT_INFRA_PATH \
       CELL_HOME="$CELLH" \
       RECV_HARNESS_DIR="$FH" \
       O="${O_OVERRIDE:-$OBASE}" \
