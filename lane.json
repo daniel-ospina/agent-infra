@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16494.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16494-sdk-mypy-narrowing"
+    },
+    {
+      "kind": "sha",
+      "value": "346c2bd17af0724e7e294aba9a9b07cf62c9148a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/fix-16494"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1502,
+  "ended_at": 1797434429,
+  "exit_code": 0,
+  "heartbeat_at": 1797434429,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-16494-1797432927-p1775776-9b7e786b",
+  "lease_until": 1797471029,
+  "pid": 1775776,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797432927,
+  "state": "DONE",
+  "tag": "fix-16494",
+  "worktree": "/home/cmux/fx15583/.worktrees/fix-16494"
+}
