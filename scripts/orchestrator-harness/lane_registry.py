@@ -119,7 +119,9 @@ every call is bounded by `--timeout` (default 20 s). Paths resolve through `CELL
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
+import hashlib
 import json
 import os
 import re
@@ -129,9 +131,15 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+try:                                                     # POSIX (mac / Linux cells)
+    import fcntl as _fcntl
+except ImportError:                                      # pragma: no cover - non-POSIX
+    _fcntl = None
 
 SCHEMA = 1
 NS = "refs/lanes"
@@ -163,6 +171,9 @@ DEFAULT_BUDGET_S = 36000     # == spawn-gate.sh's LANE_BACKSTOP_S (the lane's ab
 DEFAULT_BEAT_S = 60
 DEFAULT_TIMEOUT_S = 20.0
 MAX_BUDGET_S = 86_400        # a budget above a day is a typo, not a plan; clamp LOUDLY
+CACHE_MARKER = "lane-registry-cache"
+GC_TIMEOUT_S = 5.0           # bounded best-effort gc after a fetch, never before the payload read
+READ_NS = "refs/lane-read"   # the cache's private ref namespace; normalized back to lane ids
 
 # Exit codes — named, because a caller reads the number and the number is the contract.
 OK = 0
@@ -204,6 +215,17 @@ def work_git() -> str:
     atomic) with no lock of ours to get wrong.
     """
     return os.environ.get("LANE_REGISTRY_GIT") or os.path.join(state_root(), "lane-registry.git")
+
+
+def cache_root() -> str:
+    """Root for the per-remote READ cache. Env override or `<state_root>/lane-registry-cache`."""
+    return os.environ.get("LANE_REGISTRY_CACHE") or os.path.join(state_root(), "lane-registry-cache")
+
+
+def lane_registry_cache_git(url: str) -> str:
+    """The persistent read-cache path for ONE remote (URL hash keyed, never shared across remotes)."""
+    digest = hashlib.sha256(str(url).encode("utf-8")).hexdigest()[:16]
+    return os.path.join(cache_root(), digest + ".git")
 
 
 def short_host() -> str:
@@ -700,12 +722,343 @@ def _push(record: Dict[str, Any], remote: Optional[str], timeout: float,
             shutil.rmtree(repo, ignore_errors=True)
 
 
+class _CacheFallback(Exception):
+    """The persistent read cache cannot be used here; fall back to a temp bare repo."""
+
+
+class _CacheLockTimeout(Exception):
+    """A cache lock was not acquired before the overall deadline."""
+
+
+_CACHE_PROCESS_LOCKS: Dict[str, threading.Lock] = {}
+_CACHE_PROCESS_LOCKS_GUARD = threading.Lock()
+
+
+def _cache_process_lock(path: str, deadline: float):
+    """Process-local per-path lock (same-process async readers must not race cache init/fetch)."""
+    key = os.path.realpath(path)
+    with _CACHE_PROCESS_LOCKS_GUARD:
+        lock = _CACHE_PROCESS_LOCKS.setdefault(key, threading.Lock())
+    rem = deadline - time.monotonic()
+    if rem <= 0 or not lock.acquire(timeout=rem):
+        raise _CacheLockTimeout("timed out waiting for cache lock")
+    return lock
+
+
+@contextlib.contextmanager
+def _cache_file_lock(target: str, deadline: float):
+    """Fresh-fd per-acquisition flock on `<cache>.lock`, held across the whole read pipeline."""
+    lock_path = target + ".lock"
+    if _fcntl is None:                                   # pragma: no cover - non-POSIX
+        yield
+        return
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        while True:
+            try:
+                _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                    raise
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise _CacheLockTimeout("timed out waiting for cache lock")
+                time.sleep(min(0.05, rem))
+        yield
+    finally:
+        try:
+            _fcntl.flock(fd, _fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _require_remaining(deadline: float, argv: Sequence[str]) -> float:
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        raise GitError(list(argv), 124, "timed out after declared deadline")
+    return rem
+
+
+def _path_is_within(path: str, parent: str) -> bool:
+    p = os.path.realpath(path)
+    par = os.path.realpath(parent)
+    return p == par or p.startswith(par.rstrip(os.sep) + os.sep)
+
+
+def _has_git_ancestor(path: str) -> bool:
+    """True when `path` or any ancestor carries a `.git` entry (file for linked worktrees!)."""
+    cur = os.path.realpath(path)
+    while True:
+        if os.path.lexists(os.path.join(cur, ".git")):
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+
+
+def _validate_cache_paths(root: str, target: str) -> Optional[str]:
+    """Reject unsafe/unowned cache paths BEFORE creating any directory or lock file."""
+    explicit = os.environ.get("LANE_REGISTRY_CACHE")
+    if explicit:
+        try:
+            if os.path.realpath(root) == os.path.realpath(state_root()):
+                return "LANE_REGISTRY_CACHE equals state_root()"
+        except OSError:
+            pass
+    for label, path in (("cache root", root), ("cache target", target)):
+        if _has_git_ancestor(path):
+            return "%s %s is inside a working tree" % (label, path)
+    protected: List[str] = []
+    for getter in (work_git, local_dir):
+        try:
+            protected.append(os.path.realpath(getter()))
+        except OSError:
+            pass
+    try:
+        protected.append(os.path.realpath(registry_repo()))
+    except (GitError, OSError):
+        pass                                   # unresolvable (flat copy + deleted cwd) = no constraint
+    for prot in protected:
+        if _path_is_within(root, prot):
+            return "cache root %s is inside protected path %s" % (root, prot)
+    if os.path.exists(root) and not os.path.isdir(root):
+        return "cache root %s is not a directory" % root
+    if os.path.exists(target):
+        if not os.path.isdir(target):
+            return "cache target %s is not a directory" % target
+        if not os.path.isfile(os.path.join(target, CACHE_MARKER)):
+            try:
+                if os.listdir(target):
+                    return "cache target %s is non-empty without ownership marker" % target
+            except OSError as exc:
+                return "cache target %s is unreadable: %s" % (target, exc)
+    return None
+
+
+def _cache_looks_valid(target: str) -> bool:
+    return (os.path.isdir(target) and os.path.isfile(os.path.join(target, "HEAD"))
+            and os.path.isdir(os.path.join(target, "objects")))
+
+
+def _clear_git_locks(target: str) -> None:
+    """Remove leftover git lock files inside OUR marker-owned cache (never outside it)."""
+    for dirpath, _dirnames, filenames in os.walk(target):
+        for name in filenames:
+            if name.endswith(".lock"):
+                try:
+                    os.remove(os.path.join(dirpath, name))
+                except OSError:
+                    pass
+
+
+def _init_bare_marked(target: str, deadline: float) -> None:
+    rem = _require_remaining(deadline, ["init", "--bare", target])
+    rc, _o, err = _git(["init", "-q", "--bare", target], rem, check=False)
+    if rc != 0:
+        raise GitError(["init", "-q", "--bare", target], rc, err)
+    with open(os.path.join(target, CACHE_MARKER), "w", encoding="utf-8") as fh:
+        fh.write("%s\n" % target)
+
+
+def _wipe_and_init_cache_locked(target: str, deadline: float) -> None:
+    shutil.rmtree(target, ignore_errors=True)
+    _init_bare_marked(target, deadline)
+
+
+def _ensure_cache_locked(target: str, deadline: float) -> None:
+    """Marker-owned cache state machine; only called while locks are held and path is validated."""
+    if not os.path.exists(target):
+        os.mkdir(target)
+        _init_bare_marked(target, deadline)
+        return
+    if not os.path.isdir(target):
+        raise _CacheFallback("cache target is not a directory")
+    marker = os.path.join(target, CACHE_MARKER)
+    if not os.path.isfile(marker):
+        if os.listdir(target):
+            raise _CacheFallback("cache target is non-empty without ownership marker")
+        _init_bare_marked(target, deadline)
+        return
+    if not _cache_looks_valid(target):
+        _wipe_and_init_cache_locked(target, deadline)
+
+
+def _for_each_ref_lane_map(repo: str, deadline: float) -> Dict[str, str]:
+    rem = _require_remaining(deadline, ["for-each-ref"])
+    rc, out, err = _git(["-C", repo, "for-each-ref",
+                         "--format=%(objectname) %(refname)", READ_NS], rem, check=False)
+    if rc != 0:
+        raise GitError(["-C", repo, "for-each-ref"], rc, err)
+    lane_map: Dict[str, str] = {}
+    prefix = READ_NS + "/"
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].startswith(prefix):
+            lane_map[parts[1][len(prefix):]] = parts[0]
+    return lane_map
+
+
+def _fetch_lane_refs(repo: str, url: str, deadline: float, source: str) -> Tuple[bool, str]:
+    rem = _require_remaining(deadline, ["fetch", url])
+    rc, _o, err = _git(["-C", repo, "fetch", "-q", "--no-tags", "--depth=1", "--prune", url,
+                        "+%s:%s/*" % (REF_GLOB, READ_NS)], rem, check=False)
+    if rc != 0:
+        return False, "%s: fetch rc=%d %s" % (source, rc, err.strip())
+    return True, ""
+
+
+def _cat_file_batch(repo: str, items: Sequence[Tuple[str, str]], deadline: float
+                    ) -> List[Optional[bytes]]:
+    """ONE `git cat-file --batch` process, byte-exact parsing (multibyte/CRLF safe)."""
+    if not items:
+        return []
+    rem = _require_remaining(deadline, ["cat-file", "--batch"])
+    payload = b"".join(("%s:%s\n" % (sha, PAYLOAD_PATH)).encode("utf-8") for sha, _lane in items)
+    argv = ["git", "-C", repo, "cat-file", "--batch"]
+    try:
+        proc = subprocess.run(argv, input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=rem, env=_git_env(), cwd=_safe_cwd())
+    except subprocess.TimeoutExpired:
+        raise GitError(argv, 124, "timed out after %.1fs" % rem)
+    except OSError as exc:
+        raise GitError(argv, 127, str(exc))
+    if proc.returncode != 0:
+        raise GitError(argv, proc.returncode, proc.stderr.decode("utf-8", "replace"))
+    buf = proc.stdout
+    pos = 0
+    out: List[Optional[bytes]] = []
+    for sha, _lane in items:
+        nl = buf.find(b"\n", pos)
+        if nl < 0:
+            raise GitError(argv, 1, "truncated batch header for %s" % sha)
+        header = buf[pos:nl].decode("utf-8", "replace")
+        pos = nl + 1
+        parts = header.split()
+        if len(parts) >= 2 and parts[-1] == "missing":
+            out.append(None)
+            continue
+        if len(parts) < 3 or parts[1] != "blob":
+            raise GitError(argv, 1, "unexpected batch header: %s" % header)
+        try:
+            size = int(parts[2])
+        except ValueError:
+            raise GitError(argv, 1, "bad batch size: %s" % header)
+        body = buf[pos:pos + size]
+        pos += size
+        if len(body) != size:
+            raise GitError(argv, 1, "truncated batch body for %s" % sha)
+        if buf[pos:pos + 1] == b"\n":
+            pos += 1
+        out.append(body)
+    return out
+
+
+def _commits_present(repo: str, shas: Sequence[str], deadline: float) -> set:
+    if not shas:
+        return set()
+    rem = _require_remaining(deadline, ["cat-file", "--batch-check"])
+    argv = ["git", "-C", repo, "cat-file", "--batch-check"]
+    text = "".join("%s\n" % sha for sha in shas)
+    try:
+        proc = subprocess.run(argv, input=text, capture_output=True, text=True, timeout=rem,
+                              env=_git_env(), cwd=_safe_cwd())
+    except subprocess.TimeoutExpired:
+        raise GitError(argv, 124, "timed out after %.1fs" % rem)
+    except OSError as exc:
+        raise GitError(argv, 127, str(exc))
+    if proc.returncode != 0:
+        raise GitError(argv, proc.returncode, proc.stderr)
+    present = set()
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] != "missing":
+            present.add(parts[0])
+    return present
+
+
+def _read_from_repo(repo: str, url: str, ref_order: Sequence[str],
+                    desired: Dict[str, str], deadline: float, source: str, timeout: float,
+                    *, is_persistent_cache: bool, allow_rebuild: bool
+                    ) -> Tuple[bool, str, Dict[str, Dict[str, Any]], bool]:
+    cached = _for_each_ref_lane_map(repo, deadline)
+    fetched_this_call = False
+    if cached != desired:
+        if is_persistent_cache:
+            _clear_git_locks(repo)
+        ok, detail = _fetch_lane_refs(repo, url, deadline, source)
+        if not ok:
+            return False, detail, {}, False
+        fetched_this_call = True
+        cached = _for_each_ref_lane_map(repo, deadline)
+
+    def _items() -> List[Tuple[str, str]]:
+        return [(cached[lid], lid) for lid in ref_order if lid in cached]
+
+    items = _items()
+    bodies = _cat_file_batch(repo, items, deadline)
+    missing = [(sha, lid) for (sha, lid), body in zip(items, bodies) if body is None]
+    if missing and not fetched_this_call and allow_rebuild:
+        # Warm-cache missing object (cache fault, NOT remote corrupt): rebuild/refetch once.
+        _wipe_and_init_cache_locked(repo, deadline)
+        fetched_this_call = True
+        ok, detail = _fetch_lane_refs(repo, url, deadline, source)
+        if not ok:
+            return False, detail, {}, False
+        cached = _for_each_ref_lane_map(repo, deadline)
+        items = _items()
+        bodies = _cat_file_batch(repo, items, deadline)
+        missing = [(sha, lid) for (sha, lid), body in zip(items, bodies) if body is None]
+    if missing:
+        present = _commits_present(repo, [sha for sha, _lid in missing], deadline)
+        for sha, lid in missing:
+            if sha not in present:
+                return (False, "%s: commit %s for %s unavailable after fetch (UNMEASURED)"
+                        % (source, sha, lid), {}, False)
+            return (False, "%s: %s/%s unreadable: %s missing from commit"
+                    % (source, NS, lid, PAYLOAD_PATH), {}, True)
+
+    records: Dict[str, Dict[str, Any]] = {}
+    for (sha, lane_id), body in zip(items, bodies):
+        ref = "%s/%s" % (NS, lane_id)
+        if body is None:                         # handled above; defensive
+            return False, "%s: %s unreadable: missing" % (source, ref), {}, True
+        try:
+            rec = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            return False, "%s: %s is not JSON: %s" % (source, ref, exc), {}, True
+        problem = _record_problem(rec)
+        if problem:
+            return False, "%s: %s: %s" % (source, ref, problem), {}, True
+        if rec["lane_id"] != lane_id:
+            return False, ("%s: %s payload names lane_id %r — a ref/record mismatch is a corrupt "
+                           "record, not a lane" % (source, ref, rec["lane_id"])), {}, True
+        rec["_ref"] = ref
+        rec["_sha"] = sha
+        records[lane_id] = rec
+
+    if is_persistent_cache and fetched_this_call:
+        rem = deadline - time.monotonic()
+        if rem >= 2.0:
+            try:
+                _git(["-C", repo, "gc", "--prune=now", "--quiet"],
+                     min(rem, GC_TIMEOUT_S), check=False)
+            except (GitError, OSError):
+                pass
+    return True, "%s: %d ref(s)" % (source, len(records)), records, False
+
+
 def _read_remote(remote: Optional[str], timeout: float) -> Tuple[bool, str, Dict[str, Dict[str, Any]], bool]:
     """Read the shared registry. `(readable, detail, records, corrupt)` — `readable=False` is NOT empty.
 
     The pattern is `claims.sh`'s, reused rather than re-invented: `ls-remote` is the AUTHORITY ON
     PRESENCE (it can distinguish "the read failed" from "there are no refs"), and the payloads are
-    fetched into an ISOLATED temp bare repo so a racing registry can neither write nor delete a local ref.
+    fetched into an ISOLATED cache bare repo so a racing registry can neither write nor delete a local ref.
 
     ⛔ `corrupt` IS ITS OWN AXIS, NOT A KIND OF "UNREACHABLE". A registry that ANSWERED and was
     unreadable is a different fact from one that could not be reached, and only the second may be
@@ -713,18 +1066,43 @@ def _read_remote(remote: Optional[str], timeout: float) -> Tuple[bool, str, Dict
     local cache, which is the one read that most needs to be loud.
     """
     try:
-        url = _remote_url(remote, timeout)
+        timeout_f = max(0.0, float(timeout))
+    except (TypeError, ValueError):
+        timeout_f = DEFAULT_TIMEOUT_S
+    deadline = time.monotonic() + timeout_f
+    try:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            return False, "cannot resolve remote: timed out after %.1fs" % timeout_f, {}, False
+        url = _remote_url(remote, rem)
     except (GitError, OSError) as exc:
         return False, "cannot resolve remote: %s" % exc, {}, False
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        return (False, "pull %s %s: timed out after %.1fs" % (_redact(url), REF_GLOB, timeout_f),
+                {}, False)
     try:
-        return _read_remote_from(url, timeout)
+        return _read_remote_from(url, rem)
     except (GitError, OSError) as exc:
         return False, "%s" % exc, {}, False
 
 
 def _read_remote_from(url: str, timeout: float) -> Tuple[bool, str, Dict[str, Dict[str, Any]], bool]:
     source = "pull %s %s" % (_redact(url), REF_GLOB)
-    rc, out, err = _git(["ls-remote", url, REF_GLOB], timeout, check=False)
+    try:
+        timeout_f = max(0.0, float(timeout))
+    except (TypeError, ValueError):
+        timeout_f = DEFAULT_TIMEOUT_S
+    deadline = time.monotonic() + timeout_f
+
+    def timeout_result() -> Tuple[bool, str, Dict[str, Dict[str, Any]], bool]:
+        return False, "%s: timed out after %.1fs" % (source, timeout_f), {}, False
+
+    try:
+        rem = _require_remaining(deadline, ["ls-remote", url, REF_GLOB])
+        rc, out, err = _git(["ls-remote", url, REF_GLOB], rem, check=False)
+    except (GitError, OSError) as exc:
+        return False, "%s: %s" % (source, exc), {}, False
     if rc != 0:
         return False, "%s rc=%d%s" % (source, rc, "" if not err.strip() else ": " + err.strip()), {}, False
 
@@ -739,41 +1117,42 @@ def _read_remote_from(url: str, timeout: float) -> Tuple[bool, str, Dict[str, Di
     if not refs:
         return True, "%s: 0 ref(s) — a READ registry with no lanes" % source, {}, False
 
+    ref_order = [ref[len(NS) + 1:] for _sha, ref in refs]
+    desired: Dict[str, str] = {}
+    for sha, ref in refs:
+        desired[ref[len(NS) + 1:]] = sha
+
+    target = lane_registry_cache_git(url)
+    root = os.path.dirname(target)
+    reject = _validate_cache_paths(root, target)
+    if not reject:
+        lock = None
+        try:
+            lock = _cache_process_lock(target, deadline)
+            os.makedirs(root, exist_ok=True)
+            with _cache_file_lock(target, deadline):
+                _ensure_cache_locked(target, deadline)
+                return _read_from_repo(target, url, ref_order, desired, deadline, source,
+                                       timeout_f, is_persistent_cache=True, allow_rebuild=True)
+        except _CacheLockTimeout as exc:
+            return False, "%s: %s" % (source, exc), {}, False
+        except _CacheFallback as exc:
+            reject = str(exc)
+        except (GitError, OSError) as exc:
+            return False, "%s: %s" % (source, exc), {}, False
+        finally:
+            if lock is not None:
+                lock.release()
+    # Fallback: a per-call temp bare repo, still deadline-bounded and nothing written at rejected path.
     tmp = tempfile.mkdtemp(prefix="lane-registry-")
     try:
-        rc, _o, ierr = _git(["-C", tmp, "init", "-q", "--bare"], timeout, check=False)
-        if rc != 0:
-            return False, "%s: temp init rc=%d %s" % (source, rc, ierr.strip()), {}, False
-        rc, _o, ferr = _git(["-C", tmp, "fetch", "-q", "--no-tags", "--depth=1", url,
-                             "+%s:%s" % (REF_GLOB, "refs/lane-read/*")], timeout, check=False)
-        if rc != 0:
-            # ⛔ A held registry whose BODIES cannot be read is UNMEASURED, not a list of empty lanes.
-            return False, "%s: fetch rc=%d %s" % (source, rc, ferr.strip()), {}, False
-        records: Dict[str, Dict[str, Any]] = {}
-        for sha, ref in refs:
-            lane_id = ref[len(NS) + 1:]
-            rc, body, cerr = _git(["-C", tmp, "cat-file", "-p", "%s:%s" % (sha, PAYLOAD_PATH)],
-                                  timeout, check=False)
-            if rc != 0:
-                return False, "%s: %s unreadable: %s" % (source, ref, cerr.strip()), {}, True
-            try:
-                rec = json.loads(body)
-            except ValueError as exc:
-                return False, "%s: %s is not JSON: %s" % (source, ref, exc), {}, True
-            problem = _record_problem(rec)
-            if problem:
-                return False, "%s: %s: %s" % (source, ref, problem), {}, True
-            # ⛔ THE REF NAME AND THE PAYLOAD'S ID MUST AGREE. Everything downstream keys on
-            # `rec["lane_id"]` (the writer pushes to it, `show` matches on it), so a ref called A whose
-            # payload says B is a record that can silently stand in for another lane — a false RUNNING or
-            # a resurrected DONE manufactured from ref/record construction. A mismatch is corrupt.
-            if rec["lane_id"] != lane_id:
-                return False, ("%s: %s payload names lane_id %r — a ref/record mismatch is a corrupt "
-                               "record, not a lane" % (source, ref, rec["lane_id"])), {}, True
-            rec["_ref"] = ref
-            rec["_sha"] = sha
-            records[lane_id] = rec
-        return True, "%s: %d ref(s)" % (source, len(records)), records, False
+        _init_bare_marked(tmp, deadline)
+        return _read_from_repo(tmp, url, ref_order, desired, deadline, source,
+                               timeout_f, is_persistent_cache=False, allow_rebuild=False)
+    except _CacheLockTimeout as exc:
+        return False, "%s: %s" % (source, exc), {}, False
+    except (GitError, OSError) as exc:
+        return False, "%s: %s" % (source, exc), {}, False
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

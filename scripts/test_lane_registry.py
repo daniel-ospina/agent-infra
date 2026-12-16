@@ -58,12 +58,14 @@ than an honest gap: the seam an external mutation run needs is `LANE_REGISTRY_UN
 import contextlib
 import importlib.util
 import io
+import concurrent.futures
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 import pytest
 
@@ -92,6 +94,7 @@ def box(tmp_path, monkeypatch):
     monkeypatch.setenv("LANE_REGISTRY_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("LANE_REGISTRY_LOCAL", str(tmp_path / "state" / "lanes"))
     monkeypatch.setenv("LANE_REGISTRY_GIT", str(tmp_path / "state" / "work.git"))
+    monkeypatch.setenv("LANE_REGISTRY_CACHE", str(tmp_path / "state" / "cache-root"))
     mod = _load()
     return mod, str(origin), tmp_path
 
@@ -1240,3 +1243,333 @@ def test_T36_readonly_initialized_work_git_falls_back_to_temp_bare(box, tmp_path
         assert rec["state"] == "DONE"
     finally:
         os.chmod(obj_dir, 0o755)
+
+
+# ── T37 — bounded remote read: persistent cache + batched payload read + one deadline ──
+
+def _fast_import_lanes(origin, count, base=1_700_000_000):
+    """Create `count` valid DONE lane records in one `git fast-import` process."""
+    chunks = []
+    lane_ids = []
+    now = int(time.time())
+    for i in range(count):
+        lane_id = "h.klane-%d-%d-p1-%08x" % (i, base + i, i)
+        lane_ids.append(lane_id)
+        rec = {
+            "schema": 1, "lane_id": lane_id, "state": "DONE", "host": "h", "pid": 1,
+            "kind": "lane", "tag": ("ü-0" if i == 0 else str(i)), "repo": "o/r",
+            "branch": "br", "worktree": "/tmp/wt", "issue": None, "attempt": 1,
+            "started_at": now - 100, "heartbeat_at": now - 50, "budget_s": 60,
+            "lease_until": now + 10, "artifacts": [{"kind": "pr", "value": str(i)}],
+            "reason": None, "exit_code": None, "ended_at": now - 50, "duration_s": 50,
+        }
+        if i == 0:
+            # Multibyte UTF-8 + CRLF exercise the byte-sized batch parser.
+            payload = json.dumps(rec, ensure_ascii=False, indent=2).replace("\n", "\r\n").encode("utf-8")
+        else:
+            payload = json.dumps(rec, sort_keys=True).encode("utf-8")
+        blob_mark, commit_mark = 2 * i + 1, 2 * i + 2
+        chunks.append(b"blob\nmark :%d\ndata %d\n" % (blob_mark, len(payload)))
+        chunks.append(payload + b"\n")
+        chunks.append(b"commit refs/lanes/%s\nmark :%d\ncommitter t <t@e> %d +0000\ndata 1\nx\n"
+                      b"M 100644 :%d lane.json\n\n"
+                      % (lane_id.encode("ascii"), commit_mark, base + i, blob_mark))
+    subprocess.run(["git", "-C", origin, "fast-import", "--quiet"],
+                   input=b"".join(chunks), check=True)
+    return lane_ids
+
+
+def _instrument_git(mod, monkeypatch):
+    counts = {"fetch": 0, "cat_batch": 0, "gc": 0, "git_calls": 0}
+    real_git = mod._git
+
+    def wrapped_git(argv, *args, **kwargs):
+        counts["git_calls"] += 1
+        if "fetch" in argv:
+            counts["fetch"] += 1
+        if "gc" in argv:
+            counts["gc"] += 1
+        return real_git(argv, *args, **kwargs)
+
+    real_run = subprocess.run
+
+    def wrapped_run(argv, *args, **kwargs):
+        if isinstance(argv, (list, tuple)) and "cat-file" in argv and "--batch" in argv:
+            counts["cat_batch"] += 1
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(mod, "_git", wrapped_git)
+    monkeypatch.setattr(subprocess, "run", wrapped_run)
+    return counts
+
+
+def test_T37_high_ref_count_read_is_cached_batched_and_under_15s(box, monkeypatch):
+    """#4699: a 2,000-ref remote read must be one fetch + one batched payload read, cached on reuse,
+    and reflect advance / rollback / deletion without re-fetching on a warm unchanged cache."""
+    mod, origin, _tmp = box
+    lane_ids = _fast_import_lanes(origin, 2000)
+    counts = _instrument_git(mod, monkeypatch)
+
+    t0 = time.monotonic()
+    ok, detail, records, corrupt = mod._read_remote_from(origin, 20.0)
+    elapsed = time.monotonic() - t0
+    assert ok and not corrupt, detail
+    assert len(records) == 2000
+    assert records[lane_ids[0]]["tag"] == "ü-0", records[lane_ids[0]]
+    assert elapsed < 15.0, "high-ref-count read took %.2fs (must be < 15s)" % elapsed
+    assert counts["fetch"] == 1, counts
+    assert counts["cat_batch"] == 1, counts
+    cache = mod.lane_registry_cache_git(origin)
+    assert os.path.isfile(os.path.join(cache, "lane-registry-cache")), cache
+
+    # Warm unchanged cache: no fetch, still one batched payload read, still under 15s.
+    counts["fetch"] = counts["cat_batch"] = 0
+    t0 = time.monotonic()
+    ok, detail, records, corrupt = mod._read_remote_from(origin, 20.0)
+    elapsed2 = time.monotonic() - t0
+    assert ok and not corrupt and len(records) == 2000, detail
+    assert counts["fetch"] == 0, "warm unchanged cache must not fetch: %s" % counts
+    assert counts["cat_batch"] == 1, counts
+    assert elapsed2 < 15.0, "warm high-ref-count read took %.2fs" % elapsed2
+
+    # Advance one ref -> next read fetches once and sees the new payload.
+    victim = lane_ids[1]
+    old_sha = records[victim]["_sha"]
+    advanced = {k: v for k, v in records[victim].items() if not k.startswith("_")}
+    advanced["artifacts"] = [{"kind": "pr", "value": "777777"}]
+    _plant_ref(mod, origin, "refs/lanes/%s" % victim, advanced)
+    ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt, _d
+    assert records[victim]["artifacts"][0]["value"] == "777777"
+
+    # Rollback to the previous (still cached!) SHA -> tip equality must notice and fetch.
+    subprocess.run(["git", "-C", origin, "update-ref", "refs/lanes/%s" % victim, old_sha],
+                   check=True)
+    ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt, _d
+    assert records[victim]["artifacts"][0]["value"] == "1", records[victim]
+
+    # Delete one ref -> omitted from the read and pruned from the cache.
+    gone = lane_ids[2]
+    subprocess.run(["git", "-C", origin, "update-ref", "-d", "refs/lanes/%s" % gone], check=True)
+    ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt, _d
+    assert gone not in records and len(records) == 1999
+    cached_refs = subprocess.run(
+        ["git", "-C", cache, "for-each-ref", "--format=%(refname)", "refs/lane-read"],
+        capture_output=True, text=True, check=True).stdout.splitlines()
+    assert "refs/lane-read/%s" % gone not in cached_refs
+
+
+def test_T37b_remote_read_deadline_returns_unmeasured_without_hanging(box, tmp_path, monkeypatch):
+    """One deadline spans named-remote resolution AND the remote read; timeout is UNMEASURED."""
+    mod, origin, _tmp = box
+    hub = tmp_path / "hub"
+    hub.mkdir()
+    subprocess.run(["git", "-C", str(hub), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(hub), "remote", "add", "origin", origin], check=True)
+    monkeypatch.setenv("LANE_REGISTRY_REPO", str(hub))
+    real_git = mod._git
+    seen = []
+
+    def slow_git(argv, timeout=mod.DEFAULT_TIMEOUT_S, **kw):
+        seen.append(timeout)
+        time.sleep(0.15)
+        if timeout < 0.12:
+            raise mod.GitError(list(argv), 124, "timed out after %.3fs" % timeout)
+        return real_git(argv, timeout, **kw)
+
+    monkeypatch.setattr(mod, "_git", slow_git)
+    t0 = time.monotonic()
+    ok, detail, records, corrupt = mod._read_remote_from(
+        mod._remote_url(None, 0.22), 0.08)  # direct: remote read gets its own deadline
+    elapsed = time.monotonic() - t0
+    assert ok is False and not corrupt and records == {}
+    assert "timed out" in detail or "timeout" in detail or "124" in detail, detail
+    assert elapsed < 1.0, elapsed
+
+    # And through read_registry: a slow resolution consumes the SAME deadline, not a fresh one.
+    seen.clear()
+    t0 = time.monotonic()
+    ok, detail, records, source = mod.read_registry(None, 0.22, allow_local_fallback=False)
+    elapsed = time.monotonic() - t0
+    assert ok is False and records == {} and source == "none"
+    assert len(seen) >= 2, "both resolution and remote read must have been attempted"
+    assert seen[-1] < seen[0], "remote read must get the remaining budget, not a fresh timeout: %s" % seen
+    assert elapsed < 1.0, elapsed
+
+
+def test_T37c_cache_fallbacks_and_corrupt_classification(box, tmp_path, monkeypatch):
+    """Cache-path safety, state machine, cache-fault recovery, and corrupt-vs-UNMEASURED."""
+    mod, origin, _tmp = box
+    lane = start(mod, origin, tag="cache")
+    cache = mod.lane_registry_cache_git(origin)
+
+    # (a) Empty markerless target (crash residue) is initialised and read succeeds.
+    os.makedirs(cache)
+    ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt and lane in records
+    assert os.path.isfile(os.path.join(cache, "lane-registry-cache"))
+
+    # (b) Warm cache with missing objects -> rebuild/refetch once, still succeeds.
+    shutil.rmtree(os.path.join(cache, "objects"))
+    os.makedirs(os.path.join(cache, "objects"))
+    ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt and lane in records, _d
+
+    # (c) Marker-owned invalid cache repo + leftover git lock file -> recovered (fetch is forced).
+    open(os.path.join(cache, "shallow.lock"), "w").close()
+    updated = {k: v for k, v in records[lane].items() if not k.startswith("_")}
+    updated["artifacts"] = [{"kind": "pr", "value": "31337"}]
+    _plant_ref(mod, origin, "refs/lanes/%s" % lane, updated)
+    ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt and lane in records, _d
+    assert records[lane]["artifacts"][0]["value"] == "31337"
+    assert not os.path.exists(os.path.join(cache, "shallow.lock"))
+
+    # (d) Non-empty markerless target is rejected untouched (no marker/lock created there).
+    root = tmp_path / "state" / "cache-root"
+    other = tmp_path / "other-origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True)
+    _fast_import_lanes(other, 1)
+    target = mod.lane_registry_cache_git(str(other))
+    os.makedirs(target)
+    sentinel = os.path.join(target, "keep.txt")
+    open(sentinel, "w").write("keep")
+    ok, _d, records, corrupt = mod._read_remote_from(str(other), 20.0)
+    assert ok and not corrupt and len(records) == 1
+    assert open(sentinel).read() == "keep"
+    assert not os.path.exists(os.path.join(target, "lane-registry-cache"))
+
+    # (e) Working repo / linked worktree (.git FILE) / work_git / local_dir / state_root rejected.
+    main = tmp_path / "main-repo"
+    main.mkdir()
+    subprocess.run(["git", "-C", str(main), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(main), "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    wt = tmp_path / "linked-wt"
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(wt)], check=True)
+    assert os.path.isfile(os.path.join(wt, ".git")), "linked worktree fixture must use a .git file"
+    for bad_root in (str(main), str(wt / "cache"), mod.work_git(), mod.local_dir(), mod.state_root()):
+        monkeypatch.setenv("LANE_REGISTRY_CACHE", bad_root)
+        ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
+        assert ok and not corrupt and lane in records, (bad_root, _d)
+        assert not os.path.exists(os.path.join(bad_root, "lane-registry-cache")), bad_root
+    monkeypatch.setenv("LANE_REGISTRY_CACHE", str(root))
+
+    # (f) Unresolvable registry_repo() (flat copy + deleted cwd) must not break explicit remote.
+    doomed = tmp_path / "doomed"
+    doomed.mkdir()
+    saved = os.getcwd()
+    try:
+        os.chdir(doomed)
+        shutil.rmtree(doomed)
+        monkeypatch.setattr(mod, "__file__", str(tmp_path / "flat" / "lane_registry.py"))
+        ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
+        assert ok and not corrupt and lane in records
+    finally:
+        os.chdir(saved)
+
+    # (g) Present commit missing lane.json is remote corrupt, fetched once (no second fetch).
+    bad_repo = tmp_path / "bad-payload.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bad_repo)], check=True)
+    blob = subprocess.check_output(["git", "-C", str(bad_repo), "hash-object", "-w", "--stdin"],
+                                   input=json.dumps({"lane_id": "x"}).encode()).decode().strip()
+    tree = subprocess.check_output(["git", "-C", str(bad_repo), "mktree"],
+                                   input=("100644 blob %s\tother.json\n" % blob).encode()).decode().strip()
+    commit = subprocess.check_output(["git", "-C", str(bad_repo), "commit-tree", tree],
+                                     input=b"missing lane.json\n", env=mod._git_env()).decode().strip()
+    subprocess.run(["git", "-C", str(bad_repo), "update-ref", "refs/lanes/bad-payload", commit],
+                   check=True)
+    counts = _instrument_git(mod, monkeypatch)
+    ok, detail, records, corrupt = mod._read_remote_from(str(bad_repo), 20.0)
+    assert ok is False and corrupt is True and records == {}, (ok, detail, corrupt)
+    assert counts["fetch"] == 1, counts
+
+    # (h) Slow/failing gc never fails a valid read (and gc runs only after fetch, under lock).
+    seen_gc = []
+    real_git = mod._git
+
+    def slow_gc(argv, timeout=mod.DEFAULT_TIMEOUT_S, **kw):
+        if "gc" in argv:
+            seen_gc.append(timeout)
+            time.sleep(0.05)
+            raise mod.GitError(list(argv), 124, "gc timed out")
+        return real_git(argv, timeout, **kw)
+
+    monkeypatch.setattr(mod, "_git", slow_gc)
+    _plant_ref(mod, origin, "refs/lanes/%s" % lane, {
+        "schema": 1, "lane_id": lane, "state": "DONE", "host": mod.short_host(), "pid": 1,
+        "kind": "lane", "tag": "cache", "started_at": int(time.time()) - 10,
+        "heartbeat_at": int(time.time()) - 5, "budget_s": 60,
+        "lease_until": int(time.time()) + 55, "artifacts": [{"kind": "pr", "value": "42"}],
+        "reason": None, "exit_code": None, "ended_at": int(time.time()) - 5, "duration_s": 10,
+    })
+    ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt and records[lane]["artifacts"][0]["value"] == "42"
+    assert seen_gc, "expected the post-fetch bounded gc path to run"
+    monkeypatch.setattr(mod, "_git", real_git)
+
+    # (i) Alternating remotes under one LANE_REGISTRY_CACHE root use distinct per-URL cache dirs.
+    origin2 = tmp_path / "origin2.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin2)], check=True)
+    _fast_import_lanes(origin2, 1, base=1_700_100_000)
+    cache1 = mod.lane_registry_cache_git(origin)
+    cache2 = mod.lane_registry_cache_git(str(origin2))
+    assert cache1 != cache2
+    ok1, _d1, recs1, _c1 = mod._read_remote_from(origin, 20.0)
+    ok2, _d2, recs2, _c2 = mod._read_remote_from(str(origin2), 20.0)
+    assert ok1 and ok2 and len(recs1) == 1 and len(recs2) == 1
+    assert os.path.isfile(os.path.join(cache1, "lane-registry-cache"))
+    assert os.path.isfile(os.path.join(cache2, "lane-registry-cache"))
+
+
+def test_T37d_concurrent_reads_and_cross_process_lock(box, monkeypatch):
+    """Same-process threads and a second process share one cache without concurrent fetch/corruption."""
+    mod, origin, tmp_path = box
+    _fast_import_lanes(origin, 50)
+    real_git = mod._git
+    active = {"now": 0, "max": 0}
+
+    def slow_fetch(argv, timeout=mod.DEFAULT_TIMEOUT_S, **kw):
+        if "fetch" in argv:
+            active["now"] += 1
+            active["max"] = max(active["max"], active["now"])
+            time.sleep(0.25)
+            try:
+                return real_git(argv, timeout, **kw)
+            finally:
+                active["now"] -= 1
+        return real_git(argv, timeout, **kw)
+
+    monkeypatch.setattr(mod, "_git", slow_fetch)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        futs = [ex.submit(mod._read_remote_from, origin, 20.0) for _ in range(2)]
+        results = [f.result() for f in futs]
+    assert all(ok and not corrupt and len(recs) == 50 for ok, _d, recs, corrupt in results), results
+    assert active["max"] == 1, "two readers fetched the same cache concurrently: %s" % active
+    monkeypatch.setattr(mod, "_git", real_git)
+
+    # Cross-process: another process holds the per-path flock; read waits/returns UNMEASURED.
+    cache = mod.lane_registry_cache_git(origin)
+    lock_path = cache + ".lock"
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import fcntl, os, sys, time\n"
+         "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\n"
+         "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+         "print('ready', flush=True)\n"
+         "time.sleep(1.5)\n", lock_path],
+        stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "ready"
+        t0 = time.monotonic()
+        ok, detail, records, corrupt = mod._read_remote_from(origin, 0.4)
+        elapsed = time.monotonic() - t0
+        assert ok is False and not corrupt and records == {}, (ok, detail, corrupt)
+        assert "timed out" in detail or "timeout" in detail or "lock" in detail.lower(), detail
+        assert elapsed < 1.4, elapsed
+    finally:
+        holder.wait(timeout=5)
+    ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt and len(records) == 50
