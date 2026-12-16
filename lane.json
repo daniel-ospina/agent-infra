@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/rebase-16183-concept-ledger.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16160-concept-ledger-id"
+    },
+    {
+      "kind": "sha",
+      "value": "3962bd9486243e169e2b9f2d7a6dd78148b5d744"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/rebase-16183-concept-ledger"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 224,
+  "ended_at": 1797390312,
+  "exit_code": 0,
+  "heartbeat_at": 1797390312,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-rebase-16183-concept-ledger-1797390088-p1670406-2f21a9bb",
+  "lease_until": 1797394512,
+  "pid": 1670406,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797390088,
+  "state": "DONE",
+  "tag": "rebase-16183-concept-ledger",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/rebase-16183-concept-ledger"
+}
