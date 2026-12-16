@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16506.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16506-rank-draft-choice-sets"
+    },
+    {
+      "kind": "sha",
+      "value": "eb32a8b40889ddeeeb4856178011e83caa11f850"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/fix-16506"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1816,
+  "ended_at": 1797434713,
+  "exit_code": 0,
+  "heartbeat_at": 1797434713,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-16506-1797432897-p1773380-85340fba",
+  "lease_until": 1797471313,
+  "pid": 1773380,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797432897,
+  "state": "DONE",
+  "tag": "fix-16506",
+  "worktree": "/home/cmux/fx15583/.worktrees/fix-16506"
+}
