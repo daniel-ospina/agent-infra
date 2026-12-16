@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16033-antigravity-parser.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16033-antigravity-full-transcript"
+    },
+    {
+      "kind": "sha",
+      "value": "cbc7642a40cc39047c4df89508d7f4a4fe813392"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16033-antigravity-parser"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 500,
+  "ended_at": 1797417895,
+  "exit_code": 0,
+  "heartbeat_at": 1797417895,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-16033-antigravity-parser-1797417395-p1425718-a9aed689",
+  "lease_until": 1797454495,
+  "pid": 1425718,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797417395,
+  "state": "DONE",
+  "tag": "fix-16033-antigravity-parser",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16033-antigravity-parser"
+}
