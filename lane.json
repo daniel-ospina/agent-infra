@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16406-eviction-plateau.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16406-eviction-plateau-quantization"
+    },
+    {
+      "kind": "sha",
+      "value": "a9c491820a91974212cf2f4b3a5e147149633317"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/fix-16406-eviction-plateau"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 747,
+  "ended_at": 1797388301,
+  "exit_code": 0,
+  "heartbeat_at": 1797388301,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-16406-eviction-plateau-1797387554-p3475552-b4683823",
+  "lease_until": 1797392501,
+  "pid": 3475552,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797387554,
+  "state": "DONE",
+  "tag": "fix-16406-eviction-plateau",
+  "worktree": "/home/cmux/fx15583/.worktrees/fix-16406-eviction-plateau"
+}
