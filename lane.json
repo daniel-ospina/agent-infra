@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16550-classify-seeder.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16550-classify-custom-manifest-seeder"
+    },
+    {
+      "kind": "sha",
+      "value": "594dc9832a6b378d844325e5e4fd563ca236bc6d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16550-classify-seeder"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1553,
+  "ended_at": 1797461294,
+  "exit_code": 0,
+  "heartbeat_at": 1797461294,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-16550-classify-seeder-1797459741-p1217670-04e8623d",
+  "lease_until": 1797497894,
+  "pid": 1217670,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797459741,
+  "state": "DONE",
+  "tag": "fix-16550-classify-seeder",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16550-classify-seeder"
+}
