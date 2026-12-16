@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-56-final-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/52-reintro-social-review"
+    },
+    {
+      "kind": "sha",
+      "value": "253620d5fbe2a9d09a45cb1229d5bc6538b68d5a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite/.worktrees/issue-52-reintro-review"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 2218,
+  "ended_at": 1797390222,
+  "exit_code": 0,
+  "heartbeat_at": 1797390222,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-gtm-56-final-dec15-1797388004-p2759272-77923923",
+  "lease_until": 1797393222,
+  "pid": 2759272,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797388004,
+  "state": "DONE",
+  "tag": "gtm-56-final-dec15",
+  "worktree": "/home/cmux/gtm-suite/.worktrees/issue-52-reintro-review"
+}
