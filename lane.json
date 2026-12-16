@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-1.klane-61-1797383475-p2400244-5e7e4580",
+  "_sha": "e03687a6808a0bab622767d77538a216f1eea9a9",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-gtm-suite/logs/lane-61.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/61-tm"
+    },
+    {
+      "kind": "sha",
+      "value": "5ec8ee7b31cc1d10376f6ef6356ebbb8f7b6dd7e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite/.worktrees/tm-61"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1687,
+  "ended_at": 1797385162,
+  "exit_code": 0,
+  "heartbeat_at": 1797385162,
+  "host": "pi-cell-1",
+  "issue": 61,
+  "kind": "lane",
+  "lane_id": "pi-cell-1.klane-61-1797383475-p2400244-5e7e4580",
+  "lease_until": 1797421762,
+  "pid": 2400244,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797383475,
+  "state": "DONE",
+  "tag": "61",
+  "worktree": "/home/cmux/gtm-suite/.worktrees/tm-61"
+}
