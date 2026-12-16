@@ -1574,6 +1574,20 @@ def test_T37c_cache_fallbacks_and_corrupt_classification(box, tmp_path, monkeypa
     assert os.path.isfile(os.path.join(cache1, "lane-registry-cache"))
     assert os.path.isfile(os.path.join(cache2, "lane-registry-cache"))
 
+    # (j) Populated cache that becomes unwritable (read-only state root) with a ref advance:
+    # the read must still succeed via the temp bare-repo fallback.
+    ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt
+    updated2 = {k: v for k, v in records[lane].items() if not k.startswith("_")}
+    updated2["artifacts"] = [{"kind": "pr", "value": "909090"}]
+    _plant_ref(mod, origin, "refs/lanes/%s" % lane, updated2)
+    os.chmod(cache1, 0o555)
+    try:
+        ok, detail, records, corrupt = mod._read_remote_from(origin, 20.0)
+        assert ok and not corrupt and records[lane]["artifacts"][0]["value"] == "909090", detail
+    finally:
+        os.chmod(cache1, 0o755)
+
 
 def test_T37d_concurrent_reads_and_cross_process_lock(box, monkeypatch):
     """Same-process threads and a second process share one cache without concurrent fetch/corruption."""

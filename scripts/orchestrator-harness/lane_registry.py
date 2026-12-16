@@ -1143,8 +1143,12 @@ def _read_remote_from(url: str, timeout: float) -> Tuple[bool, str, Dict[str, Di
             os.makedirs(root, exist_ok=True)
             with _cache_file_lock(target, deadline):
                 _ensure_cache_locked(target, deadline)
-                return _read_from_repo(target, url, ref_order, desired, deadline, source,
-                                       timeout_f, is_persistent_cache=True, allow_rebuild=True)
+                ok, detail, records, corrupt = _read_from_repo(
+                    target, url, ref_order, desired, deadline, source,
+                    timeout_f, is_persistent_cache=True, allow_rebuild=True)
+                if ok or corrupt:
+                    return ok, detail, records, corrupt
+                reject = "cache read failed: %s" % detail
         except _CacheLockTimeout as exc:
             return False, "%s: %s" % (source, exc), {}, False
         except _CacheFallback as exc:
@@ -1152,7 +1156,7 @@ def _read_remote_from(url: str, timeout: float) -> Tuple[bool, str, Dict[str, Di
         except OSError as exc:
             reject = "cache path unusable: %s" % exc
         except GitError as exc:
-            return False, "%s: %s" % (source, exc), {}, False
+            reject = str(exc)
         finally:
             if lock is not None:
                 lock.release()
