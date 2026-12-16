@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1797435483,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-16507-1797435483-p2604956-3991583c",
+  "lease_until": 1797472083,
+  "pid": 2604956,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797435483,
+  "state": "RUNNING",
+  "tag": "fix-16507",
+  "worktree": "/home/cmux/fx15583/.worktrees/fix-16507"
+}
