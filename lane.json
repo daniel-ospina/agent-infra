@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-15525-decision-reach.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15525-decision-reachability"
+    },
+    {
+      "kind": "sha",
+      "value": "b183c0d79ff1fb0a44500fccbcf55dd353e56386"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-15525-decision-reach"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1380,
+  "ended_at": 1797385278,
+  "exit_code": 0,
+  "heartbeat_at": 1797385278,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-fix-15525-decision-reach-1797383898-p4150288-41461adf",
+  "lease_until": 1797421878,
+  "pid": 4150288,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797383898,
+  "state": "DONE",
+  "tag": "fix-15525-decision-reach",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-15525-decision-reach"
+}
