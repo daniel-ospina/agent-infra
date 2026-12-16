@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-dmeer-1767-reply-queue-dec15-1797381146-p2277482-36d2ea4c",
+  "_sha": "76e21d65d73914cac4b827172f599af3751fe943",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1767-reply-queue-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1767-approved-reply-queue"
+    },
+    {
+      "kind": "sha",
+      "value": "4725b7798c1f1b4814ab074e5a2cb88e8f41b7a4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/1767-approved-reply-queue"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3726,
+  "ended_at": 1797384872,
+  "exit_code": 143,
+  "heartbeat_at": 1797384872,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-dmeer-1767-reply-queue-dec15-1797381146-p2277482-36d2ea4c",
+  "lease_until": 1797389072,
+  "pid": 2277482,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797381146,
+  "state": "FAILED",
+  "tag": "dmeer-1767-reply-queue-dec15",
+  "worktree": "/home/cmux/DMeer/.worktrees/1767-approved-reply-queue"
+}
