@@ -21,6 +21,17 @@ SHIM="$ROOT/scripts/gh-shim/gh"
 VERIFY="$ROOT/scripts/verify-admin-merge-evidence.sh"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/gh-shim-suite.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/home" "$TMP/tmp"
+HOME="$TMP/home"; TMPDIR="$TMP/tmp"; export HOME TMPDIR
+# Isolate the suite from ambient gate/controller knobs and from the operator's HOME. The arms
+# below set every knob they exercise explicitly; inherited values must not change what they measure.
+for _v in $(compgen -e 2>/dev/null | grep -E '^(AGENT_GH_GATE_|AGENT_GH_REAL$|AGENT_GH_SHIM_|GH_LIMIT_NO_WAIT|AGENT_ADMIN_MERGE_OVERRIDE$|SCEN$|GH_REPO$)' 2>/dev/null || true); do
+  unset "$_v"
+done
+# The gate fails OPEN when its admission mutex times out (`LOCK_TIMEOUT_MS`, default 2000). On a
+# CPU-starved runner that turns the 13(a)/13(e) cap/cooldown assertions into scheduler observations;
+# pin a generous fixture budget here while 16(b) below pins the shipped 2000 ms fail-open arm.
+export AGENT_GH_GATE_LOCK_TIMEOUT_MS=60000
 checks=0
 failures=0
 pass() { checks=$((checks + 1)); echo "   ✅ $1"; }
@@ -2417,7 +2428,7 @@ _LOCKHOLDER=$!
 mkdir -p "$GDIR/admit.lock"; printf '%s\n' "$_LOCKHOLDER" > "$GDIR/admit.lock/pid"
 _ls=$(date +%s)
 AGENT_GH_REAL="$GREAL" AGENT_GH_GATE_DIR="$GDIR" AGENT_GH_GATE_INTERVAL_MS=0 \
-  bash "$SHIM" api user >/dev/null 2>&1
+  AGENT_GH_GATE_LOCK_TIMEOUT_MS=2000 bash "$SHIM" api user >/dev/null 2>&1
 _le=$(date +%s)
 kill "$_LOCKHOLDER" 2>/dev/null; wait "$_LOCKHOLDER" 2>/dev/null
 [ $(( _le - _ls )) -le 15 ] \
