@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1747-local-api-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1747-local-api-mcp"
+    },
+    {
+      "kind": "sha",
+      "value": "96ad60d7e7f7e7fca769b428cd14f845da4cdde3"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/1747-local-api-mcp"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3611,
+  "ended_at": 1797384752,
+  "exit_code": 143,
+  "heartbeat_at": 1797384752,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1747-local-api-dec15-1797381141-p1393001-e9f0a4e6",
+  "lease_until": 1797388952,
+  "pid": 1393001,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797381141,
+  "state": "FAILED",
+  "tag": "dmeer-1747-local-api-dec15",
+  "worktree": "/home/cmux/DMeer/.worktrees/1747-local-api-mcp"
+}
