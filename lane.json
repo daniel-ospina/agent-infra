@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/verify-16411-d17a.log"
+    },
+    {
+      "kind": "sha",
+      "value": "d17a1cd4a9aae0a10c1b34f3aca8afc115b2a9f8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/verify-16411-d17a"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 232,
+  "ended_at": 1797390685,
+  "exit_code": 143,
+  "heartbeat_at": 1797390685,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-verify-16411-d17a-1797390453-p1836661-dcba0021",
+  "lease_until": 1797394885,
+  "pid": 1836661,
+  "reason": "signal:TERM",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797390453,
+  "state": "FAILED",
+  "tag": "verify-16411-d17a",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/verify-16411-d17a"
+}
