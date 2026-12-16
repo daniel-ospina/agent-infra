@@ -231,6 +231,7 @@ re-deriving CPU attribution.
 from __future__ import annotations
 
 import json
+import math
 import os
 import stat
 import subprocess
@@ -2577,11 +2578,30 @@ class ProbeResult:
     detail: str = ""
 
 
-def _run_lib(args: Sequence[str], *, lib: Optional[str] = None, timeout: int = 60) -> ProbeResult:
+DEFAULT_PROBE_TIMEOUT_S = 3.0
+
+
+def default_probe_timeout() -> float:
+    """Bounded probe timeout; `PI_PID_IDENTITY_TIMEOUT_S` overrides if a positive finite number."""
+    raw = os.environ.get("PI_PID_IDENTITY_TIMEOUT_S")
+    if raw:
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            val = 0.0
+        if math.isfinite(val) and val > 0:
+            return val
+    return DEFAULT_PROBE_TIMEOUT_S
+
+
+def _run_lib(args: Sequence[str], *, lib: Optional[str] = None,
+             timeout: Optional[float] = None) -> ProbeResult:
     """Run the identity CLI and parse its one-line stdout.
 
     A missing/unrunnable CLI is rc 2 — UNKNOWN. It must never read as absence.
     """
+    if timeout is None:
+        timeout = default_probe_timeout()
     cmd = ["bash", lib or lib_path()] + list(args)
     try:
         proc = subprocess.run(
@@ -2599,19 +2619,23 @@ def _run_lib(args: Sequence[str], *, lib: Optional[str] = None, timeout: int = 6
     return ProbeResult(proc.returncode, status, first)
 
 
-def probe_pid(pid: int, start_seconds, *, lib: Optional[str] = None) -> ProbeResult:
+def probe_pid(pid: int, start_seconds, *, lib: Optional[str] = None,
+              timeout: Optional[float] = None) -> ProbeResult:
     """`probe <pid> <startSeconds>` — a store record's incarnation, fenced."""
-    return _run_lib(["probe", str(pid), "" if start_seconds is None else str(start_seconds)], lib=lib)
+    return _run_lib(["probe", str(pid), "" if start_seconds is None else str(start_seconds)],
+                    lib=lib, timeout=timeout)
 
 
-def probe_argv(pid: int, *, lib: Optional[str] = None) -> ProbeResult:
+def probe_argv(pid: int, *, lib: Optional[str] = None,
+               timeout: Optional[float] = None) -> ProbeResult:
     """`probe-argv <pid>` — the process itself claims the session."""
-    return _run_lib(["probe-argv", str(pid)], lib=lib)
+    return _run_lib(["probe-argv", str(pid)], lib=lib, timeout=timeout)
 
 
-def argv_candidates(sid: str, *, lib: Optional[str] = None) -> Tuple[List[int], bool]:
+def argv_candidates(sid: str, *, lib: Optional[str] = None,
+                    timeout: Optional[float] = None) -> Tuple[List[int], bool]:
     """Pids whose argv names ``sid`` in a resume form. Returns (pids, ok)."""
-    res = _run_lib(["argv-candidates", str(sid)], lib=lib)
+    res = _run_lib(["argv-candidates", str(sid)], lib=lib, timeout=timeout)
     if res.rc != 0:
         return [], False
     pids: List[int] = []
@@ -2620,6 +2644,16 @@ def argv_candidates(sid: str, *, lib: Optional[str] = None) -> Tuple[List[int], 
         if line.isdigit():
             pids.append(int(line))
     return pids, True
+
+
+def _budget_timeout(deadline: Optional[float], default: Optional[float] = None) -> Optional[float]:
+    if deadline is None:
+        return default
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        return 0.0
+    base = default_probe_timeout() if default is None else default
+    return min(base, rem)
 
 
 # ── store + JSONL acquisition ────────────────────────────────────────────
@@ -3093,6 +3127,7 @@ def gather(
     sessions_dir: str = DEFAULT_SESSIONS_DIR,
     lib: Optional[str] = None,
     now_ms: Optional[int] = None,
+    deadline: Optional[float] = None,
 ) -> Evidence:
     """Acquire the evidence for ``sid`` and return it (the caller decides).
 
@@ -3107,12 +3142,23 @@ def gather(
     ps_ok = True
     argv_pids: List[int] = []
     if store_ok:
-        argv_pids, ps_ok = argv_candidates(sid, lib=lib)
+        t = _budget_timeout(deadline)
+        if t is not None and t <= 0:
+            argv_pids, ps_ok = [], False
+        else:
+            argv_pids, ps_ok = argv_candidates(sid, lib=lib, timeout=t)
 
     def probe_fn(pid: int, start_seconds: Optional[int], kind: str) -> str:
-        res = probe_argv(pid, lib=lib) if kind == "argv" else probe_pid(pid, start_seconds, lib=lib)
-        if "ps-read-failed" in res.detail:
-            nonlocal ps_ok
+        nonlocal ps_ok
+        t = _budget_timeout(deadline)
+        if t is not None and t <= 0:
+            ps_ok = False
+            return "unreadable"
+        if kind == "argv":
+            res = probe_argv(pid, lib=lib, timeout=t)
+        else:
+            res = probe_pid(pid, start_seconds, lib=lib, timeout=t)
+        if "ps-read-failed" in res.detail or "TimeoutExpired" in res.detail:
             ps_ok = False
         return observed_from_probe(res.rc, res.status)
 

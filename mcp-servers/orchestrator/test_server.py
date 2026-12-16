@@ -96,6 +96,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("LANE_REGISTRY_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("LANE_REGISTRY_LOCAL", str(tmp_path / "state" / "lanes"))
     monkeypatch.setenv("LANE_REGISTRY_GIT", str(tmp_path / "state" / "work.git"))
+    monkeypatch.setenv("LANE_REGISTRY_CACHE", str(tmp_path / "state" / "cache-root"))
     monkeypatch.setenv("LANE_REGISTRY_REPO", str(repo))
     monkeypatch.setenv("LANE_REGISTRY_PY", _REGISTRY)
     monkeypatch.delenv("AGENT_INFRA_PATH", raising=False)
@@ -2599,3 +2600,370 @@ def test_T_a_bad_kind_is_a_typed_usage_refusal_not_an_ambiguity(tmp_path, monkey
     assert payload["refused"] == "usage", payload
     assert "ambigu" not in str(payload.get("outcome", "")).lower()
     assert not marker.exists(), "a usage error must be caught before anything is executed"
+
+
+# ── #4699 — bounded liveness probes and isolated MCP tool dispatch ───────────────────────────
+
+def _sleeping_lib(tmp_path, name="pid_sleep.sh", seconds=5):
+    path = tmp_path / name
+    path.write_text("#!/usr/bin/env bash\nsleep %s\necho holder\n" % seconds)
+    os.chmod(path, 0o755)
+    return str(path)
+
+
+class _QueueStdin:
+    def __init__(self):
+        import queue
+        self.q = queue.Queue()
+
+    def put(self, obj):
+        self.q.put(obj)
+
+    def close(self):
+        self.q.put(None)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        item = self.q.get()
+        if item is None:
+            raise StopIteration
+        return item
+
+
+class _EventStdout:
+    def __init__(self):
+        import threading
+        self.lock = threading.Lock()
+        self.cond = threading.Condition(self.lock)
+        self.buf = ""
+        self.responses = []
+
+    def write(self, text):
+        import time
+        with self.cond:
+            self.buf += text
+            while "\n" in self.buf:
+                line, self.buf = self.buf.split("\n", 1)
+                if line.strip():
+                    self.responses.append((time.monotonic(), json.loads(line)))
+            self.cond.notify_all()
+        return len(text)
+
+    def flush(self):
+        pass
+
+    def wait_for_id(self, msg_id, timeout=3.0):
+        import time
+        end = time.monotonic() + timeout
+        with self.cond:
+            while True:
+                for t, resp in self.responses:
+                    if resp.get("id") == msg_id:
+                        return t, resp
+                rem = end - time.monotonic()
+                if rem <= 0:
+                    return None, None
+                self.cond.wait(rem)
+
+    def ids(self):
+        with self.cond:
+            return [r.get("id") for _t, r in self.responses]
+
+
+def _drive_serve(mod, requests, timeout=5.0):
+    """Run serve() over a queue-fed stdin in a thread; optionally close after requests."""
+    import threading
+    stdin, stdout = _QueueStdin(), _EventStdout()
+    for req in requests:
+        stdin.put(json.dumps(req) + "\n")
+    stdin.close()
+    th = threading.Thread(target=mod.serve, args=(stdin, stdout), kwargs={}, daemon=True)
+    th.start()
+    return th, stdin, stdout
+
+
+def test_S23_liveness_skips_terminal_records_and_bounds_slow_probes(env, tmp_path, monkeypatch):
+    """#4699 root cause 2: terminal/archived rows spawn zero probes; probes are bounded and never dead."""
+    import time
+    mod_reg, origin, _repo, _tmp = env
+    smod = server_mod(monkeypatch)
+    lv = smod.Registry(smod.Modules()).liveness
+    calls = []
+    real_probe_argv = lv.module.probe_argv
+    monkeypatch.setattr(lv.module, "probe_argv",
+                        lambda pid, **kw: calls.append((pid, kw)) or
+                        lv.module.ProbeResult(2, "unknown", "stub"))
+
+    base = {"lane_id": "L", "pid": 4242, "heartbeat_at": 1, "budget_s": 600,
+            "worktree": "/tmp/wt1", "tag": "T", "reason": "x",
+            "artifacts": [{"kind": "pr", "value": "1"}]}
+    for state, want in (("DONE", "finished"), ("FAILED", "finished"), ("EXPIRED", "no-verdict")):
+        row = dict(base, state=state)
+        got = lv.read(row, [], "stub", tree=True)
+        assert not calls, "terminal/archived row must not spawn probe: %s %s" % (state, calls)
+        assert got["state"] == want, (state, got)
+        assert got["verdict"] is None, got
+        es = got["evidence_source"]
+        assert isinstance(es["process"], dict), es["process"]
+        assert set(["pid", "observed", "probe_rc", "source", "fence"]).issubset(es["process"])
+        assert "skipped" in es["process"]["observed"] or "terminal" in es["process"]["fence"]
+        assert isinstance(got["children"], dict) and got["children"]["state"] == "unknown", got
+        # pid-None terminal shape keeps the existing string shape
+        row_nopid = dict(row)
+        row_nopid["pid"] = None
+        got2 = lv.read(row_nopid, [], "stub")
+        assert not calls and got2["state"] == want
+        assert isinstance(got2["evidence_source"]["process"], str)
+    # With a fleet sample and a matching child, terminal rows still do not probe the child.
+    child_rows = [{"ws": "WS1", "cwd": "/tmp/wt1", "child": "kid-sid-1",
+                   "child_stale": 1, "cpu": None}]
+    got = lv.read(dict(base, state="DONE"), child_rows, "stub", tree=True)
+    assert not calls
+    assert got["children"]["child"] == "kid-sid-1" and got["children"]["state"] == "unknown", got
+
+    # Slow probe CLI: timeout is rc=2/unknown (abstention), never dead, and bounded.
+    monkeypatch.setattr(lv.module, "probe_argv", real_probe_argv)
+    slow_lib = _sleeping_lib(tmp_path, seconds=5)
+    monkeypatch.setenv("PI_PID_IDENTITY_LIB", slow_lib)
+    t0 = time.monotonic()
+    res = lv.module.probe_argv(4242, timeout=0.2)
+    assert time.monotonic() - t0 < 1.2
+    assert res.rc == 2 and res.status == "unknown", res
+    assert lv.module.observed_from_probe(res.rc, res.status) != "absent"
+
+    # PI_PID_IDENTITY_TIMEOUT_S is honored on the server liveness path.
+    monkeypatch.setenv("PI_PID_IDENTITY_TIMEOUT_S", "0.25")
+    assert lv.module.default_probe_timeout() == 0.25, lv.module.default_probe_timeout()
+    t0 = time.monotonic()
+    row = dict(base, state="RUNNING")
+    got = lv.read(row, [], "stub")
+    elapsed = time.monotonic() - t0
+    assert elapsed < 1.2, "server liveness probe ignored env timeout: %.2fs" % elapsed
+    assert got["state"] != "dead" and got.get("dead") is False, got
+
+    # Shared work-deadline: stalled fleet_rows returns within budget + teardown allowance + slack.
+    sleep_stub = tmp_path / "lane_status_sleep.py"
+    sleep_stub.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(5)\n")
+    os.chmod(sleep_stub, 0o755)
+    monkeypatch.setitem(lv.mods.paths, "lane_status", str(sleep_stub))
+    monkeypatch.setattr(smod, "LIVENESS_BUDGET_S", 0.3)
+    monkeypatch.setattr(smod, "RUN_TEARDOWN_ALLOWANCE_S", 0.2)
+    t0 = time.monotonic()
+    rows, note = lv.fleet_rows(timeout=0.3)
+    assert time.monotonic() - t0 < 3.0, "fleet_rows stalled past its bound: %.2fs" % (time.monotonic() - t0)
+    assert rows is None and "timeout" in note.lower(), (rows, note)
+    # Registry._attach subtracts the teardown allowance and shares the work deadline.
+    reg2 = smod.Registry(smod.Modules())
+    payload = {}
+    t0 = time.monotonic()
+    reg2._attach(payload, [{"lane_id": "L", "state": "DONE", "pid": 1, "worktree": "/tmp/wt1"}],
+                 {"liveness": True, "tree": True})
+    elapsed_attach = time.monotonic() - t0
+    assert elapsed_attach < 3.0, "liveness attach stalled past budget: %.2fs" % elapsed_attach
+    assert "timeout" in str(payload.get("liveness_source", "")).lower()
+    assert payload["liveness"]["L"]["state"] == "finished"
+
+
+def test_S24_slow_tool_does_not_block_subsequent_mcp_call(env, monkeypatch):
+    """#4699 root cause 3: a slow tool must not starve later tools or protocol responses."""
+    import time
+    smod = server_mod(monkeypatch)
+    real_call = smod.Server.call
+    starts = {}
+
+    def fake_call(self, name, args):
+        starts[name] = time.monotonic()
+        if name == "lane.list":
+            time.sleep(1.2)
+            return False, {"slow": True}
+        if name == "pr.queue":
+            return False, {"fast": True}
+        if name == "lane.show":
+            time.sleep(0.15)
+            return False, {"shown": args.get("lane_id")}
+        return real_call(self, name, args)
+
+    monkeypatch.setattr(smod.Server, "call", fake_call)
+    stdin, stdout = _QueueStdin(), _EventStdout()
+    import threading
+    th = threading.Thread(target=smod.serve, args=(stdin, stdout), daemon=True)
+    th.start()
+    try:
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": "lane.list", "arguments": {}}}) + "\n")
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                              "params": {"name": "pr.queue", "arguments": {}}}) + "\n")
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 3, "method": "ping"}) + "\n")
+        stdin.put(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                              "params": {"name": "lane.show", "arguments": {"lane_id": "A"}}}) + "\n")
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                              "params": {"name": "lane.show", "arguments": {"lane_id": "B"}}}) + "\n")
+        fast_deadline = time.monotonic() + 0.8
+        for fid in (2, 3, 4, 5):
+            t, resp = stdout.wait_for_id(fid, timeout=max(0.1, fast_deadline - time.monotonic()))
+            assert resp is not None, "fast/protocol response id=%s was blocked by slow tool" % fid
+        # The slow tool is still in flight while those answered.
+        t1, r1 = stdout.wait_for_id(1, timeout=0.05)
+        assert r1 is None, "slow lane.list should not have finished during the fast window"
+        stdin.close()
+        t_slow, r_slow = stdout.wait_for_id(1, timeout=2.5)
+        assert r_slow is not None and t_slow is not None
+    finally:
+        stdin.close()
+        th.join(timeout=3)
+    assert not th.is_alive(), "serve() did not drain/exit after EOF"
+    ids = stdout.ids()
+    assert sorted(ids) == [1, 2, 3, 4, 5], ids
+    assert len(ids) == len(set(ids)), "duplicate responses: %s" % ids
+
+
+def test_S25_tool_deadline_serialization_cancellation_and_malformed_params(env, monkeypatch):
+    """Per-tool deadline, atomic cancellation of queued mutations, serialization, malformed params."""
+    import threading
+    import time
+    smod = server_mod(monkeypatch)
+    real_call = smod.Server.call
+    events = []
+    lock = threading.Lock()
+    active_mut = {"now": 0, "max": 0}
+
+    def fake_call(self, name, args):
+        if name == "fleet.reminder":
+            key = args.get("key")
+            with lock:
+                events.append(("start", key))
+                active_mut["now"] += 1
+                active_mut["max"] = max(active_mut["max"], active_mut["now"])
+            time.sleep(float(args.get("sleep") or 0))
+            with lock:
+                active_mut["now"] -= 1
+                events.append(("end", key))
+            return False, {"ok": True, "key": key}
+        if name == "lane.show":
+            time.sleep(float(args.get("sleep") or 0))
+            return False, {"shown": args.get("lane_id")}
+        return real_call(self, name, args)
+
+    monkeypatch.setattr(smod.Server, "call", fake_call)
+
+    # (a) Two successful mutating calls do not overlap; a read proceeds during a mutation.
+    stdin, stdout = _QueueStdin(), _EventStdout()
+    th = threading.Thread(target=smod.serve, args=(stdin, stdout), daemon=True)
+    th.start()
+    try:
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                              "params": {"name": "fleet.reminder",
+                                         "arguments": {"key": "m1", "sleep": 0.25}}}) + "\n")
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                              "params": {"name": "fleet.reminder",
+                                         "arguments": {"key": "m2", "sleep": 0.25}}}) + "\n")
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                              "params": {"name": "lane.show",
+                                         "arguments": {"lane_id": "R", "sleep": 0.02}}}) + "\n")
+        t12, r12 = stdout.wait_for_id(12, timeout=0.5)
+        assert r12 is not None, "read was blocked by a mutating call"
+        # id-less mutating tools/call must not execute or respond
+        stdin.put(json.dumps({"jsonrpc": "2.0", "method": "tools/call",
+                              "params": {"name": "fleet.reminder",
+                                         "arguments": {"key": "idless"}}}) + "\n")
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 13, "method": "ping"}) + "\n")
+        assert stdout.wait_for_id(13, timeout=1.0)[1] is not None
+        stdin.close()
+        assert stdout.wait_for_id(10, timeout=1.5)[1] is not None
+        assert stdout.wait_for_id(11, timeout=1.5)[1] is not None
+    finally:
+        stdin.close()
+        th.join(timeout=3)
+    assert active_mut["max"] == 1, "mutating tools overlapped: %s" % active_mut
+    assert [e for e in events if e == ("start", "idless")] == [], events
+    assert sorted(stdout.ids()) == [10, 11, 12, 13], stdout.ids()
+
+    # (b) Deadline: slow mutating call times out with one isError UNMEASURED; fast call still answers.
+    events.clear(); active_mut.update(now=0, max=0)
+    monkeypatch.setenv("ORCH_MCP_TOOL_DEADLINE_S", "0.25")
+    stdin, stdout = _QueueStdin(), _EventStdout()
+    th = threading.Thread(target=smod.serve, args=(stdin, stdout), daemon=True)
+    th.start()
+    try:
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 21, "method": "tools/call",
+                              "params": {"name": "fleet.reminder",
+                                         "arguments": {"key": "slow", "sleep": 0.9}}}) + "\n")
+        t0 = time.monotonic()
+        t21, r21 = stdout.wait_for_id(21, timeout=1.5)
+        assert r21 is not None and time.monotonic() - t0 < 1.2
+        assert r21["result"]["isError"] is True
+        payload = json.loads(r21["result"]["content"][0]["text"])
+        assert "UNMEASURED" in payload["error"] and "timed out" in payload["error"], payload
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 22, "method": "tools/call",
+                              "params": {"name": "lane.show",
+                                         "arguments": {"lane_id": "fast", "sleep": 0}}}) + "\n")
+        assert stdout.wait_for_id(22, timeout=0.6)[1] is not None
+        stdin.close()
+        assert stdout.wait_for_id(21, timeout=1.5)[1] is not None
+    finally:
+        stdin.close()
+        th.join(timeout=1.5)
+    assert sorted(stdout.ids()) == [21, 22], stdout.ids()
+
+    # (c) Queued mutating call cancelled by its deadline must NOT execute after lock acquisition.
+    events.clear(); active_mut.update(now=0, max=0)
+    stdin, stdout = _QueueStdin(), _EventStdout()
+    th = threading.Thread(target=smod.serve, args=(stdin, stdout), daemon=True)
+    th.start()
+    try:
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 31, "method": "tools/call",
+                              "params": {"name": "fleet.reminder",
+                                         "arguments": {"key": "A", "sleep": 0.45}}}) + "\n")
+        stdin.put(json.dumps({"jsonrpc": "2.0", "id": 32, "method": "tools/call",
+                              "params": {"name": "fleet.reminder",
+                                         "arguments": {"key": "B", "sleep": 0.01}}}) + "\n")
+        assert stdout.wait_for_id(31, timeout=1.0)[1] is not None
+        assert stdout.wait_for_id(32, timeout=1.0)[1] is not None
+        stdin.close()
+        th.join(timeout=1.5)
+        time.sleep(0.25)  # give the queued worker time to acquire the lock and (not) run
+    finally:
+        stdin.close()
+    started = [e for e in events if e[0] == "start"]
+    assert started == [("start", "A")], "cancelled queued mutation executed: %s" % events
+
+    # (d) Malformed non-dict params -> exactly one -32603; missing params keeps -32601 (S8).
+    stdin, stdout = _QueueStdin(), _EventStdout()
+    th = threading.Thread(target=smod.serve, args=(stdin, stdout), daemon=True)
+    th.start()
+    try:
+        for mid, req in (
+            (41, {"jsonrpc": "2.0", "id": 41, "method": "tools/call",
+                  "params": ["bad"]}),
+            (42, {"jsonrpc": "2.0", "id": 42, "method": "no/such/method",
+                  "params": "bad"}),
+            (43, {"jsonrpc": "2.0", "id": 43, "method": "tools/call",
+                  "params": {"name": "no.such.tool", "arguments": {}}}),
+            (44, {"jsonrpc": "2.0", "id": 44, "method": "no/such/method"}),
+        ):
+            stdin.put(json.dumps(req) + "\n")
+        for mid in (41, 42):
+            t, resp = stdout.wait_for_id(mid, timeout=1.0)
+            assert resp is not None and resp.get("error", {}).get("code") == -32603, (mid, resp)
+        t, resp43 = stdout.wait_for_id(43, timeout=1.0)
+        assert resp43 is not None and resp43.get("error", {}).get("code") == -32602, resp43
+        t, resp44 = stdout.wait_for_id(44, timeout=1.0)
+        assert resp44 is not None and resp44.get("error", {}).get("code") == -32601, resp44
+        stdin.close()
+        th.join(timeout=2)
+    finally:
+        stdin.close()
+    assert sorted(stdout.ids()) == [41, 42, 43, 44], stdout.ids()
+
+
+def test_TOOL_DEADLINE_covers_declared_call_sites_and_teardowns(env):
+    """The outer tool timer must not preempt a bounded declared call site + its teardown."""
+    smod = server_mod(pytest.MonkeyPatch())
+    assert smod.TOOL_DEADLINE_S >= (
+        smod.MAX_TIMEOUT_S + smod.CHANNEL_MARGIN_S + smod.RUN_TEARDOWN_ALLOWANCE_S), vars(smod)
+    assert smod.TOOL_DEADLINE_S >= (
+        2 * smod.MAX_CHANNEL_TIMEOUT_S + 2 * smod.RUN_TEARDOWN_ALLOWANCE_S
+        + smod.BOX_RESOLVE_TIMEOUT_S + smod.RUN_TEARDOWN_ALLOWANCE_S), vars(smod)

@@ -339,6 +339,25 @@ are inventoried in `orchestrator-mcp-inventory.md` §5; none is built here. -->
   unwritable `HOME` must not be able to abort the write of the shared record, which is the authority.
 * **The destination ref comes from the record's OWN validated id**, never from an unchecked payload — a
   hand-edited or peer-published ref whose payload names another lane cannot redirect a write.
+* **Remote reads use a persistent per-remote read cache** — `LANE_REGISTRY_CACHE` is the cache **root**
+  (default `<state_root>/lane-registry-cache`), and each remote gets
+  `<root>/<sha256(url)[:16]>.git`. The cache is a marker-owned bare repo (`lane-registry-cache`
+  marker), validated **before** any directory/lock is created: a working tree (including linked
+  worktrees whose `.git` is a file), a protected path (`work_git`, `registry_repo`, `local_dir`, or an
+  explicit root equal to `state_root`), or a non-empty unmarked target is rejected and the read falls
+  back to a per-call temp bare repo without touching it. Read protocol: one `ls-remote`
+  (authority), one normalised `lane_id -> tip_sha` comparison against the cache, **one** bulk
+  `fetch --prune` only when the map differs (so warm unchanged cache does no fetch; advances,
+  rollbacks and deletions are noticed), one bytes-mode `git cat-file --batch` payload read, and a
+  single overall deadline spanning URL resolution and git. Per-path process lock + fresh-fd `flock`
+  serialize concurrent readers; the optional post-batch `gc --prune=now` is capped at `GC_TIMEOUT_S`
+  (5 s) and never fails the read. A missing cache object rebuilds/refetches once (cache fault ≠
+  remote corruption); a present commit with no `lane.json` is `corrupt`; an unavailable commit is
+  `UNMEASURED`. Timeout returns `UNMEASURED`, never `corrupt` or an empty registry.
+* **Env overrides for bounds:** `PI_PID_IDENTITY_TIMEOUT_S` (liveness probe timeout, default 3 s) and
+  `ORCH_MCP_TOOL_DEADLINE_S` (outer MCP per-tool deadline, default 1035 s = `_box_exec` worst case
+  plus teardown; clamped to 2×). The MCP liveness attach uses an 8 s work deadline shared by
+  `fleet_rows` and probes (teardown allowance can add up to 30 s to a timed-out `lane-status.py`).
 
 ---
 

@@ -6372,6 +6372,7 @@ ck "the orchestrator-harness suites NOT executed by run-bash-shards.sh are exact
 # CWD stays `$FIXREPO` (the GitHub-origin fixture the creation back-pressure gate reads, #2409): without
 # it every arm above answers 74 LAND-BACKLOG and would appear to be testing the registry.
 RREG="$TMP/registry"; mkdir -p "$RREG/state"
+export LANE_REGISTRY_CACHE="$RREG/cache-root"
 git init -q --bare "$RREG/origin.git"
 git init -q "$RREG/work"
 git -C "$RREG/work" remote add origin "$RREG/origin.git"
