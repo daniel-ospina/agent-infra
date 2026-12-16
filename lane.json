@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-13173-step2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/13173-step2-postmerge"
+    },
+    {
+      "kind": "sha",
+      "value": "b62dfab67dc9b058018caaab78469308a2e09341"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/feat-13173-step2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 8928,
+  "ended_at": 1797443632,
+  "exit_code": 0,
+  "heartbeat_at": 1797443632,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-feat-13173-step2-1797434704-p2076738-e4a5e9b8",
+  "lease_until": 1797480232,
+  "pid": 2076738,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797434704,
+  "state": "DONE",
+  "tag": "feat-13173-step2",
+  "worktree": "/home/cmux/tortoise/.worktrees/feat-13173-step2"
+}
