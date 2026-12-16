@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/impl-13526-health-quota-truth.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/13526-health-quota-state-truth"
+    },
+    {
+      "kind": "sha",
+      "value": "678d19fe95892aa9533043326fe0883f6c6b16b3"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/impl-13526-health-quota-truth"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1383,
+  "ended_at": 1797462686,
+  "exit_code": 0,
+  "heartbeat_at": 1797462686,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-impl-13526-health-quota-truth-1797461303-p2048094-d8de6d4a",
+  "lease_until": 1797499286,
+  "pid": 2048094,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797461303,
+  "state": "DONE",
+  "tag": "impl-13526-health-quota-truth",
+  "worktree": "/home/cmux/fx15583/.worktrees/impl-13526-health-quota-truth"
+}
