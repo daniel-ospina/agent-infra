@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.8JkitsL8fH/fix.log"
+    },
+    {
+      "kind": "sha",
+      "value": "93ed93d8c29a9bfdffbfb9d88da70caa1316e29b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/opt/gh-runner-ai-cell1-1/_work/agent-infra/agent-infra"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 7,
+  "ended_at": 1797391570,
+  "exit_code": 0,
+  "heartbeat_at": 1797391570,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "fixer",
+  "lane_id": "pi-cell-1.kfixer-42-1797391563-p1038229-d5ffbc11",
+  "lease_until": 1797392175,
+  "pid": 1038229,
+  "reason": "cap-hit:rc=0",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797391563,
+  "state": "FAILED",
+  "tag": "42",
+  "worktree": "/opt/gh-runner-ai-cell1-1/_work/agent-infra/agent-infra"
+}
