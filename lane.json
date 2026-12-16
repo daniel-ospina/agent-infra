@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/impl-16443-ci-selection-red.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16443-ci-selection-main-red"
+    },
+    {
+      "kind": "sha",
+      "value": "b6f4554a202d0e7c7fee6b931efc7c908ac28dbd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/impl-16443-ci-selection-red"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1035,
+  "ended_at": 1797462254,
+  "exit_code": 0,
+  "heartbeat_at": 1797462254,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-impl-16443-ci-selection-red-1797461219-p1672190-2eb78141",
+  "lease_until": 1797498854,
+  "pid": 1672190,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797461219,
+  "state": "DONE",
+  "tag": "impl-16443-ci-selection-red",
+  "worktree": "/home/cmux/tortoise/.worktrees/impl-16443-ci-selection-red"
+}
