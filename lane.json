@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/impl-16378-session-retry.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16378-session-retry-durability"
+    },
+    {
+      "kind": "sha",
+      "value": "0aed33a831013f50a0041d7f33c284b0b0acc28f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/impl-16378-session-retry"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4034,
+  "ended_at": 1797465234,
+  "exit_code": 0,
+  "heartbeat_at": 1797465234,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-impl-16378-session-retry-1797461200-p1668343-6bf74b8f",
+  "lease_until": 1797501834,
+  "pid": 1668343,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797461200,
+  "state": "DONE",
+  "tag": "impl-16378-session-retry",
+  "worktree": "/home/cmux/tortoise/.worktrees/impl-16378-session-retry"
+}
