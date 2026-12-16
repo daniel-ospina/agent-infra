@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-15902-codeql-urlparse.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15902-codeql-urlparse"
+    },
+    {
+      "kind": "sha",
+      "value": "b918faa51b53a013ec51bc1115200218c1cbc182"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-15902-codeql-urlparse"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 149,
+  "ended_at": 1797433760,
+  "exit_code": 0,
+  "heartbeat_at": 1797433760,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-15902-codeql-urlparse-1797433611-p2289923-6fbec135",
+  "lease_until": 1797470360,
+  "pid": 2289923,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797433611,
+  "state": "DONE",
+  "tag": "fix-15902-codeql-urlparse",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-15902-codeql-urlparse"
+}
