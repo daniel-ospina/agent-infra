@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16425-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16425-ci-storage-retention-rate-limit"
+    },
+    {
+      "kind": "sha",
+      "value": "0891fc81f9e09d9c344c361806a8d3620347af3e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/fix-16425-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 588,
+  "ended_at": 1797393315,
+  "exit_code": 0,
+  "heartbeat_at": 1797393315,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-16425-dec15-1797392727-p1482814-08844b94",
+  "lease_until": 1797397515,
+  "pid": 1482814,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797392727,
+  "state": "DONE",
+  "tag": "fix-16425-dec15",
+  "worktree": "/home/cmux/fx15583/.worktrees/fix-16425-dec15"
+}
