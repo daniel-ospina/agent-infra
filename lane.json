@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1795-build-in-public-dec16.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1795-build-in-public"
+    },
+    {
+      "kind": "sha",
+      "value": "a1413305796fb88e0fac6bddad21562e0bdb976f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1795-build-in-public-dec16"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3611,
+  "ended_at": 1797437251,
+  "exit_code": 143,
+  "heartbeat_at": 1797437251,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1795-build-in-public-dec16-1797433640-p1926099-62f69833",
+  "lease_until": 1797441451,
+  "pid": 1926099,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797433640,
+  "state": "FAILED",
+  "tag": "dmeer-1795-build-in-public-dec16",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1795-build-in-public-dec16"
+}
