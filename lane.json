@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16543-pr-closing-reconcile.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16543-pr-closing-reconcile"
+    },
+    {
+      "kind": "sha",
+      "value": "e5c1f954b02ddad1300bce147f300c248a6b0a0e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/16543-pr-closing-reconcile"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1977,
+  "ended_at": 1797449340,
+  "exit_code": 0,
+  "heartbeat_at": 1797449340,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-16543-pr-closing-reconcile-1797447363-p2995024-6c7b56fe",
+  "lease_until": 1797485940,
+  "pid": 2995024,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797447363,
+  "state": "DONE",
+  "tag": "16543-pr-closing-reconcile",
+  "worktree": "/home/cmux/tortoise/.worktrees/16543-pr-closing-reconcile"
+}
