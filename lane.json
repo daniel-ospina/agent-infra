@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16076-install-probe-scopes-server.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16076-install-probe-scopes-server"
+    },
+    {
+      "kind": "sha",
+      "value": "8f97bc79b52d900a087c206602dee8d95bd6f22f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/16076-install-probe-scopes-server"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1164,
+  "ended_at": 1797450560,
+  "exit_code": 0,
+  "heartbeat_at": 1797450560,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-16076-install-probe-scopes-server-1797449396-p28502-62e18881",
+  "lease_until": 1797487160,
+  "pid": 28502,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797449396,
+  "state": "DONE",
+  "tag": "16076-install-probe-scopes-server",
+  "worktree": "/home/cmux/tortoise/.worktrees/16076-install-probe-scopes-server"
+}
