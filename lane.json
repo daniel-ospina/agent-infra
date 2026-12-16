@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-16473-indexed-lifecycle.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16472-rank-options-fast-path"
+    },
+    {
+      "kind": "sha",
+      "value": "c34854f98646cf878da60f245d4bbfba5e277bbd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16472-rank-options-fast"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1896,
+  "ended_at": 1797418036,
+  "exit_code": 0,
+  "heartbeat_at": 1797418036,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-16473-indexed-lifecycle-1797416140-p1369203-60bfcbed",
+  "lease_until": 1797454636,
+  "pid": 1369203,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797416140,
+  "state": "DONE",
+  "tag": "prfix-16473-indexed-lifecycle",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16472-rank-options-fast"
+}
