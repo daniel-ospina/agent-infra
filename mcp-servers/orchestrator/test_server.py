@@ -120,6 +120,14 @@ def rpc(registry_mod, requests, mod=None):
     return out
 
 
+def _raw_rpc(mod, requests):
+    """Drive `serve()` and return the raw outbound JSON-RPC lines (for byte-length pins)."""
+    stdin = io.StringIO("\n".join(json.dumps(r) if not isinstance(r, str) else r for r in requests) + "\n")
+    stdout = io.StringIO()
+    mod.serve(stdin, stdout)
+    return [line for line in stdout.getvalue().splitlines() if line.strip()]
+
+
 def call(registry_mod, name, arguments=None, mod=None):
     resp = rpc(registry_mod, [{"jsonrpc": "2.0", "id": 7, "method": "tools/call",
                                "params": {"name": name, "arguments": arguments or {}}}], mod=mod)[0]
@@ -3001,3 +3009,163 @@ def test_TOOL_DEADLINE_covers_declared_call_sites_and_teardowns(env):
     assert smod.TOOL_DEADLINE_S >= (
         2 * smod.MAX_CHANNEL_TIMEOUT_S + 2 * smod.RUN_TEARDOWN_ALLOWANCE_S
         + smod.BOX_RESOLVE_TIMEOUT_S + smod.RUN_TEARDOWN_ALLOWANCE_S), vars(smod)
+
+
+# ── #4702 — every MCP stdio frame stays under the client line limit ───────────────────────────
+
+def test_FRAME_1_tools_list_fits_12KiB_with_the_approved_surface_intact(monkeypatch):
+    mod = server_mod(monkeypatch)
+    lines = _raw_rpc(mod, [{"jsonrpc": "2.0", "id": 2, "method": "tools/list"}])
+    assert len(lines) == 1
+    assert len(lines[0].encode("utf-8")) <= 12_288
+    assert len(lines[0].encode("utf-8")) <= mod.MAX_STDIO_FRAME_BYTES
+    tools = json.loads(lines[0])["result"]["tools"]
+    assert [t["name"] for t in tools] == APPROVED
+    assert list(mod.APPROVED_SURFACE) == APPROVED
+    for tool in tools:
+        assert tool.get("description")
+        assert tool["inputSchema"]["type"] == "object"
+        assert set(tool["annotations"]) == {
+            "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
+
+
+def test_FRAME_2_remote_dispatch_bounds_huge_stdout_stderr_preserving_verdict_fields(
+        tmp_path, monkeypatch):
+    mod = server_mod(monkeypatch)
+    brief = tmp_path / "brief.md"
+    brief.write_text("# brief\n")
+    body = (
+        "import sys, json\n"
+        "sys.stderr.write('E' * 40960)\n"
+        "sys.stdout.write('N' * 20000)\n"
+        "sys.stdout.write(json.dumps({'outcome': 'LAUNCHED', 'started': True, "
+        "'retry_safe': False, 'pid': 4242, 'log': '/cell/bg/L.log', "
+        "'worktree': '/cell/wt', 'detail': 'D' * 40000}) + '\\n')\n"
+    )
+    monkeypatch.setenv("ORCH_MCP_REMOTE_DISPATCH", stub(tmp_path, "rd_big.py", body))
+    lines = _raw_rpc(mod, [{
+        "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": "lane.dispatch", "arguments": {
+            "name": "L-BIG", "brief": str(brief), "box": "pi-cell-1",
+            "worktree": "/cell/repo/.worktrees/L-BIG"}},
+    }])
+    assert len(lines) == 1
+    assert len(lines[0].encode("utf-8")) <= mod.MAX_STDIO_FRAME_BYTES
+    resp = json.loads(lines[0])
+    payload = json.loads(resp["result"]["content"][0]["text"])
+    assert len(payload["refusal_vocabulary"]) == 17
+    assert payload["dispatch_id"]
+    assert payload["outcome"] == "LAUNCHED"
+    assert payload["started"] is True and payload["retry_safe"] is False
+    assert payload["stdout_truncated"] is True and payload["stderr_truncated"] is True
+    assert payload["stdout_bytes"] >= 60_000 and payload["stderr_bytes"] >= 40_960
+    assert payload["frame_truncated"] is True
+    assert payload["frame_limit_bytes"] <= mod.MAX_STDIO_FRAME_BYTES
+    assert payload["original_frame_bytes"] > mod.MAX_STDIO_FRAME_BYTES
+
+
+def test_FRAME_3_box_exec_and_oversized_tool_payloads_are_bounded(tmp_path, monkeypatch):
+    mod = server_mod(monkeypatch)
+    cmux = stub(
+        tmp_path, "cmux_big.py",
+        "import sys\n"
+        "if 'exec' in sys.argv:\n"
+        "    sys.stdout.write('X' * 50000)\n"
+        "else:\n"
+        "    print('ok')\n")
+    monkeypatch.setenv("ORCH_MCP_CMUX", cmux)
+    lines = _raw_rpc(mod, [{
+        "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": "box.exec", "arguments": {"box": "pi-cell-1", "argv": ["uname"]}},
+    }])
+    assert len(lines) == 1
+    assert len(lines[0].encode("utf-8")) <= mod.MAX_STDIO_FRAME_BYTES
+    resp = json.loads(lines[0])
+    payload = json.loads(resp["result"]["content"][0]["text"])
+    assert resp["result"]["isError"] is False
+    assert payload["outcome"] == "RAN" and payload["rc"] == 0
+    for key in ("stdout", "stderr", "timed_out", "truncated", "truncated_at_bytes",
+                "channel_only", "argv"):
+        assert key in payload, key
+    assert payload["truncated"] is True
+    assert payload["frame_truncated"] is True
+
+    rows = [{"pr": i, "action": "REVIEW", "title": "T" * 200, "body": "B" * 200}
+            for i in range(240)]
+    monkeypatch.setenv("ORCH_MCP_PR_STATE",
+                       stub(tmp_path, "prs_big.py",
+                            "import json\nprint(json.dumps(%r))" % (rows,)))
+    lines = _raw_rpc(mod, [{
+        "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+        "params": {"name": "pr.queue", "arguments": {"repo": "o/r"}},
+    }])
+    assert len(lines) == 1
+    assert len(lines[0].encode("utf-8")) <= mod.MAX_STDIO_FRAME_BYTES
+    resp = json.loads(lines[0])
+    payload = json.loads(resp["result"]["content"][0]["text"])
+    assert resp["result"]["isError"] is False
+    assert payload["frame_truncated"] is True
+    assert payload["row_count"] == len(rows)
+    assert len(payload["rows"]) < len(rows)
+    assert payload["measured_at"] and payload["repo"] == "o/r"
+
+    real_call = mod.Server.call
+
+    def huge_lane_list(self, name, args):
+        if name == "lane.list":
+            return False, {
+                "measured_at": 123,
+                "counts": {"RUNNING": 250},
+                "lanes": [{"lane_id": "L%d" % i, "blob": "Z" * 500} for i in range(250)],
+            }
+        return real_call(self, name, args)
+
+    monkeypatch.setattr(mod.Server, "call", huge_lane_list)
+    lines = _raw_rpc(mod, [{
+        "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+        "params": {"name": "lane.list", "arguments": {}},
+    }])
+    assert len(lines) == 1
+    assert len(lines[0].encode("utf-8")) <= mod.MAX_STDIO_FRAME_BYTES
+    resp = json.loads(lines[0])
+    payload = json.loads(resp["result"]["content"][0]["text"])
+    assert payload["frame_truncated"] is True
+    assert payload["measured_at"] == 123 and payload["counts"] == {"RUNNING": 250}
+    assert len(payload["lanes"]) < 250
+
+    monkeypatch.setenv("ORCH_MCP_MAX_FRAME_BYTES", "not-an-int")
+    assert mod._max_frame_bytes() == mod.MAX_STDIO_FRAME_BYTES
+    monkeypatch.setenv("ORCH_MCP_MAX_FRAME_BYTES", "8192")
+    assert mod._max_frame_bytes() == 8192
+
+
+def test_FRAME_4_reload_smoke_all_lines_bounded_without_closing_transport(monkeypatch):
+    mod = server_mod(monkeypatch)
+    real_call = mod.Server.call
+
+    def huge_lane_list(self, name, args):
+        if name == "lane.list":
+            return False, {"rows": [{"pr": i, "body": "B" * 500} for i in range(300)],
+                           "measured_at": 1}
+        return real_call(self, name, args)
+
+    monkeypatch.setattr(mod.Server, "call", huge_lane_list)
+    lines = _raw_rpc(mod, [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                    "clientInfo": {"name": "t", "version": "0"}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+         "params": {"name": "lane.list", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
+    ])
+    assert len(lines) == 4
+    for line in lines:
+        assert len(line.encode("utf-8")) <= mod.MAX_STDIO_FRAME_BYTES
+        assert isinstance(json.loads(line), dict)
+    parsed = [json.loads(line) for line in lines]
+    assert sorted(r["id"] for r in parsed) == [1, 2, 3, 4]
+    big = next(r for r in parsed if r["id"] == 3)
+    payload = json.loads(big["result"]["content"][0]["text"])
+    assert payload["frame_truncated"] is True
+    assert sum(1 for r in parsed if "result" in r and "tools" in r["result"]) == 2
