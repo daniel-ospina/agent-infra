@@ -2487,13 +2487,15 @@ for _a in awk gawk mawk nawk; do
   # under mawk and this guard was silently fail-open on a mawk-only box — every pin went green-to-red
   # only because the suite is run under both dialects). This probe drives the classifier FUNCTIONALLY
   # under each awk: three refuses it must catch, two accepts it must not, and the [P3]-note gate
-  # probes — twenty-one smuggled blockers refused (fifteen severity-carrying — the plural forms
-  # `blockers`, `P1s` and the word severities `critical`/`high`/`major`/`medium` — plus six
-  # severity-less live counts: `2 defects remain`, `2 errors remain`, `2 findings remain`,
-  # `2 vulnerabilities remain`, `a defect remains`, `a critical error`), six prose false-blocks
+  # probes — twenty-seven smuggled blockers refused (fifteen severity-carrying numeric — the plural
+  # forms `blockers`, `P1s` and the word severities `critical`/`high`/`major`/`medium` — four
+  # severity-less numeric `2 defects remain`/`2 errors remain`/`2 findings remain`/`2 vulnerabilities
+  # remain`, one article with a live cue `a defect remains`, and seven article smear words
+  # `a critical error`/`a blocking defect`/`a blocker`/`a high issue`/`a major bug`/`a medium issue`/
+  # `a P1 issue`, each article form discriminating its own smear token), six prose false-blocks
   # accepted (including the negated plural `non-blockers` and `non-critical`) (issue #4233, fourth
-  # and sixth shapes) — plus one mid-line [P3] refused to pin the LINE-LEADING anchor (issue #4233,
-  # fifth shape), plus two NON-[P3] confinement accepts (`CLEAN — 2 major refactors applied.`,
+  # and sixth shapes) — plus one mid-line [P3] article refused to pin the LINE-LEADING anchor (issue
+  # #4233, fifth shape), plus two NON-[P3] confinement accepts (`CLEAN — 2 major refactors applied.`,
   # `The 2 critical paths are covered by tests.` — `critical` is never a standalone countable noun,
   # per `:3558`, and neither line is a finding count) pinning that the reverted `noun` list is
   # unchanged from main.
@@ -2507,6 +2509,8 @@ for _a in awk gawk mawk nawk; do
                'refuse|[P3] 2 medium issues remain' \
                'refuse|[P3] 2 defects remain' 'refuse|[P3] 2 errors remain' 'refuse|[P3] 2 findings remain' 'refuse|[P3] 2 vulnerabilities remain' \
                'refuse|[P3] a defect remains' 'refuse|[P3] a critical error' \
+               'refuse|[P3] a blocking defect' 'refuse|[P3] a blocker' 'refuse|[P3] a high issue' 'refuse|[P3] a major bug' \
+               'refuse|[P3] a medium issue' 'refuse|[P3] a P1 issue' \
                'accept|[P3] docs/plans/2026-12-15-issue-16154-held-input-timing.md:9 — duplicate metadata' \
                'accept|[P3] scripts/x.sh:3 — teardown also reports an error' \
                'accept|[P3] scripts/x.sh:195 — a one-line revert to a live failure mode' \
@@ -2515,20 +2519,20 @@ for _a in awk gawk mawk nawk; do
                'accept|[P3] scripts/x.sh:1 — non-critical note: displays an error.' \
                'accept|CLEAN — 2 major refactors applied.' \
                'accept|The 2 critical paths are covered by tests.' \
-               'refuse|Found 2 issues remaining (see [P3] note)'; do
+               'refuse|Found an issue (see [P3] note)'; do
     _want="${_case%%|*}"; _line="${_case#*|}"
     _got="$(printf '%s\n' "$_line" | $_a -f "$TMP/classifier.awk" 2>/dev/null)"
     if [ "$_want" = "refuse" ]; then [ -n "$_got" ]; ck $? "…and the count classifier WORKS under $_a ($_line)"; else [ -z "$_got" ]; ck $? "…and stays quiet under $_a ($_line)"; fi
   done
 done
 # ⛔ THE DIALECT LOOP'S SIZE, PINNED EXACTLY (P1, MEASURED: the tail floor alone could not see this).
-# Thirty-six assertions per installed dialect is the contract; a dialect whose classifier arm lost its
-# thirty-five `_case` probes, or whose compile arm was deleted, would otherwise just make the total smaller — the
+# Forty-two assertions per installed dialect is the contract; a dialect whose classifier arm lost its
+# forty-one `_case` probes, or whose compile arm was deleted, would otherwise just make the total smaller — the
 # exact same symptom as a lost section, at a scale the tail floor cannot separate from "this box has
 # one fewer awk". `_at_loop_delta` is PASSES inside the loop, so a genuinely FAILING dialect arm also
 # shows here (it is already red on its own line) — never silently absorbed into a smaller total.
 _at_loop_delta=$((PASS - _at_loop_base))
-[ "$_at_loop_delta" -eq $((36 * _at_dialects)) ]; ck $? "§AT drove 36 assertions for each of the $_at_dialects installed dialect(s) ($_at_loop_delta assertions) — a dialect arm that drops out is named here instead of only shrinking the tail count"
+[ "$_at_loop_delta" -eq $((42 * _at_dialects)) ]; ck $? "§AT drove 42 assertions for each of the $_at_dialects installed dialect(s) ($_at_loop_delta assertions) — a dialect arm that drops out is named here instead of only shrinking the tail count"
 # What the tail pin subtracts: the dialect loop plus this assertion itself.
 _AT_ENV_ASSERTIONS=$((_at_loop_delta + 1))
 # ⛔ ONE DIALECT IS NOT "THE DIALECTS" (P2, third fresh review of #2288): the defect this arm exists
@@ -6744,19 +6748,21 @@ run "$SRC" 2284
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
 
 # (7b) ANCHOR CONTROL: a [P3] tag that is NOT the line's first token is not a non-blocking note, so
-# its live count is read as before.
-reset; printf 'Found 2 issues remaining (see [P3] note).\nCLEAN\n' > "$TMP/reviewer-out"
+# its article count is read as before. The fixture is an ARTICLE count (`an issue`, no live cue) —
+# the only shape the gate would skip — so it discriminates: the correct line-leading anchor refuses it
+# and the widened-anchor mutant (8b) records it (rc 0), the fail-open the anchor exists to prevent.
+reset; printf 'Found an issue (see [P3] note).\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
-[ "$(rc_of)" = "7" ]; ck $? "a MID-LINE [P3] with a live count ('Found 2 issues remaining (see [P3] note)') still REFUSES (rc=$(rc_of), want 7)"
+[ "$(rc_of)" = "7" ]; ck $? "a MID-LINE [P3] with an article count ('Found an issue (see [P3] note)') still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
 
 # (7) CONFINEMENT CONTROL: a NON-P3 line with a live count still refuses — the gate is [P3]-only.
-# The fixture is smear-FREE (`2 defects remain`, no P0-P2/blocking token) so it discriminates the
-# confinement: a mutant with p3note forced on would suppress it; `2 blocking defects remain` would
-# still refuse through the smear token and prove nothing about the confinement.
-reset; printf 'Summary: 2 defects remain.\nCLEAN\n' > "$TMP/reviewer-out"
+# The fixture is an ARTICLE count with no live cue and no repair verb (`an issue`), the only shape the
+# gate would skip, so it discriminates the confinement: a mutant with p3note forced on would skip it
+# (rc 0); a numeric count (`2 defects remain`) would refuse through the numeric path and prove nothing.
+reset; printf 'Summary: an issue in the parser.\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
-[ "$(rc_of)" = "7" ]; ck $? "a smear-free NON-[P3] line reporting '2 defects remain' still REFUSES (rc=$(rc_of), want 7)"
+[ "$(rc_of)" = "7" ]; ck $? "an article-count NON-[P3] line ('Summary: an issue in the parser.') still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
 
 # (7c) NON-REGRESSION CONFINEMENT CONTROLS: propagating the smear vocabulary into the count reader's
@@ -6785,18 +6791,22 @@ for _count in '2 defects remain' '2 errors remain' '2 findings remain' '2 vulner
   no_record; ck $? "  ...nothing recorded"
 done
 
-# (7e) AN INDEFINITE ARTICLE STILL REFUSES WHEN THE LINE CARRIES A LIVE CUE OR A SMEAR WORD — the
-# article-skip reads the clause + fragment + following text, so `a defect remains` (cue AFTER the
-# noun) and `a critical error` (smear word) are not swallowed.
+# (7e) AN INDEFINITE ARTICLE STILL REFUSES WHEN THE LINE CARRIES A LIVE CUE — the article-skip reads
+# the clause + fragment + following text, so `a defect remains` (cue AFTER the noun) is not swallowed.
 reset; printf '[P3] a defect remains.\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a [P3] note with an article + live cue ('a defect remains') still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
 
-reset; printf '[P3] a critical error.\nCLEAN\n' > "$TMP/reviewer-out"
-run "$SRC" 2284
-[ "$(rc_of)" = "7" ]; ck $? "a [P3] note with an article + smear word ('a critical error') still REFUSES (rc=$(rc_of), want 7)"
-no_record; ck $? "  ...nothing recorded"
+# (7f) AN ARTICLE CARRYING A SMEAR WORD STILL REFUSES — each article form discriminates its own smear
+# token (the smear alternation's tokens are otherwise only exercised via numeric fixtures that refuse
+# regardless of p3_smear; removing e.g. `blocking` from the alternation would not redden the suite).
+for _art in 'a critical error' 'a blocking defect' 'a blocker' 'a high issue' 'a major bug' 'a medium issue' 'a P1 issue'; do
+  reset; printf '[P3] %s.\nCLEAN\n' "$_art" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "a [P3] note with an article + smear word ('$_art') still REFUSES (rc=$(rc_of), want 7)"
+  no_record; ck $? "  ...nothing recorded"
+done
 
 # (8) MUTATION CONTROL: the p3note gate is what makes (1) record. Force it off and the same line refuses.
 CG_MUT="$TMP/mutant-p3note.sh"
@@ -6811,6 +6821,22 @@ else
   no_record; ck $? "  ...nothing recorded"
 fi
 rm -f "$CG_MUT"; reset
+
+# (8b) ANCHOR MUTATION CONTROL (round-7 [P2]): widen the anchor to `line ~ /\[p3\]/` (recognise a
+# mid-line [P3] as a note) and the article-count anchor fixture records — the fail-open the
+# line-leading anchor exists to prevent. This is what makes (7b) discriminating rather than a
+# numeric-count tautology.
+CG_ANCHOR_MUT="$TMP/mutant-p3note-anchor.sh"
+sed 's#^  p3note = .*#  p3note = (line ~ /\\[p3\\]/)#' "$SRC" > "$CG_ANCHOR_MUT"
+if cmp -s "$SRC" "$CG_ANCHOR_MUT"; then
+  fail "the p3note-anchor mutation did not apply - this control proves NOTHING"
+else
+  reset; printf 'Found an issue (see [P3] note).\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$CG_ANCHOR_MUT" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "the MUTANT with a widened p3note anchor RECORDS the mid-line [P3] article count (rc=$(rc_of), want 0) - so the line-leading anchor is load-bearing"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written (the false clean the anchor prevents)"
+fi
+rm -f "$CG_ANCHOR_MUT"; reset
 
 # ⛔ RE-MEASURED at the §CG head (issue #4233, fourth shape — the [P3]-note prose false-block). §CG
 # added 18 executed assertions outside the §AT loop (three false-blocks with record rows, three
@@ -6848,6 +6874,19 @@ rm -f "$CG_MUT"; reset
 # controls x 2), and §AT gained six classifier probes per dialect (35 cases + compile = 36 per
 # dialect, env-dependent, subtracted). The run printed `1681 passed, 0 failed` with
 # `_at_loop_delta` = 144 on this 4-dialect box, so pin = 1681 − 144 − 2 = 1535.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1535 ]; ck $? "assertion-count pin: >= 1535 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ⛔ RE-MEASURED AGAIN at the round-7 head (issue #4233, round-7 [P2] — the anchor and confinement
+# controls were NUMERIC fixtures (`Found 2 issues remaining (see [P3] note)`, `Summary: 2 defects
+# remain`) that refuse through the unchanged numeric path whether or not the line-leading anchor
+# recognised the mid-line [P3], so the anchor was untested; round-7 [P3] — the smear alternation's
+# non-`critical` tokens were only exercised via numeric fixtures that refuse regardless of `p3_smear`):
+# §CG now drives the anchor and confinement controls with ARTICLE fixtures (`Found an issue (see [P3]
+# note)`, `Summary: an issue in the parser.` — the only shape the gate skips) and added (8b) an
+# anchor-mutation control (+2 assertions), and §CG split the article-smear coverage out of (7e) into
+# (7f) — seven article forms, each discriminating its own smear token (net +12 assertions: −2 for the
+# old `a critical error` case folded into the loop, +14 for seven x 2); §CG net +14 executed assertions
+# outside §AT. §AT gained six classifier probes per dialect (41 cases + compile = 42 per dialect,
+# env-dependent, subtracted). The run printed `1719 passed, 0 failed` with
+# `_at_loop_delta` = 168 on this 4-dialect box, so pin = 1719 − 168 − 2 = 1549.
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1549 ]; ck $? "assertion-count pin: >= 1549 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
