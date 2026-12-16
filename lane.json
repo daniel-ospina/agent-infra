@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16527-source-object-id.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16527-reject-source-object-id"
+    },
+    {
+      "kind": "sha",
+      "value": "c17d35af1099c66f6a2c6dd67180d298849b52b1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/fix-16527-source-object-id"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4793,
+  "ended_at": 1797453340,
+  "exit_code": 0,
+  "heartbeat_at": 1797453340,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-16527-source-object-id-1797448547-p2606406-a693403f",
+  "lease_until": 1797489940,
+  "pid": 2606406,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797448547,
+  "state": "DONE",
+  "tag": "fix-16527-source-object-id",
+  "worktree": "/home/cmux/fx15583/.worktrees/fix-16527-source-object-id"
+}
