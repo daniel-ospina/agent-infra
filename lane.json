@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-14515-ci-cache-bounds.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14515-ci-cache-restore-bounds"
+    },
+    {
+      "kind": "sha",
+      "value": "e09016ef4addf269143bc432f6cf7140e47004db"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/fix-14515-ci-cache-bounds"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1082,
+  "ended_at": 1797394074,
+  "exit_code": 0,
+  "heartbeat_at": 1797394074,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-14515-ci-cache-bounds-1797392992-p1657929-4ac68284",
+  "lease_until": 1797398274,
+  "pid": 1657929,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797392992,
+  "state": "DONE",
+  "tag": "fix-14515-ci-cache-bounds",
+  "worktree": "/home/cmux/fx15583/.worktrees/fix-14515-ci-cache-bounds"
+}
