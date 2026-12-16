@@ -559,6 +559,119 @@ def test_a_worktree_that_vanished_is_a_typed_refusal_not_an_ambiguity(cmux, tmp_
     assert payload["retry_safe"] is True and payload["started"] is False
 
 
+def test_the_actual_receiver_checkout_refusal_is_classified_not_ambiguous(tmp_path):
+    """Drive the real receiver across a branch change and through the shipping controller.
+
+    A checkout refused before the spawn must reach the CLI as a retry-safe refusal, not AMBIGUOUS /
+    retry_safe: false. The receiver is exercised on a disposable local repository and its actual
+    JSON answers are fed to `_classify` (launch) and `_refusal_from` (stage).
+    """
+    import base64
+    import gzip
+    import hashlib
+
+    recv = os.path.join(ROOT, "scripts", "orchestrator-harness", "cell-dispatch-recv.sh")
+    cell = tmp_path / "cell"; cell.mkdir()
+    harness = tmp_path / "harness"; harness.mkdir()
+    (harness / "key-gate.sh").write_text("key_gate_assert() { return 0; }\n")
+    (harness / "nonblocking-dispatch.sh").write_text(
+        "#!/usr/bin/env bash\ntouch \"${O}/worker-started\"\nexit 0\n")
+    git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    git_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    git_env["GIT_CONFIG_SYSTEM"] = "/dev/null"
+
+    def git(*args, cwd=None):
+        subprocess.run(["git", *args], cwd=str(cwd or repo), check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=git_env)
+
+    repo = tmp_path / "seed"; repo.mkdir()
+    git("init", "-q")
+    git("checkout", "-q", "-b", "main")
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty",
+        "-m", "seed")
+    wt = tmp_path / "wt"
+    git("worktree", "add", "-q", "-b", "fix/t10", str(wt), "main")
+
+    brief = tmp_path / "brief.md"; brief.write_text("brief for receiver\n")
+    raw = brief.read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    chunk = base64.b64encode(gzip.compress(raw, 6)).decode()
+    obase = tmp_path / "o"; (obase / "bg").mkdir(parents=True)
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+           "HOME": str(cell), "CELL_HOME": str(cell),
+           "RECV_HARNESS_DIR": str(harness), "O": str(obase), "TMPDIR": str(tmp_path)}
+    did = "aabbccdd11223344"
+
+    def run(*args):
+        proc = subprocess.run(["bash", recv, *args], env=env, capture_output=True, text=True)
+        return proc.returncode, proc.stdout
+
+    rc, out = run("stage", "--dispatch-id", did, "--name", "lane-x",
+                  "--brief-sha256", sha, "--worktree", str(wt), "--branch", "fix/t10",
+                  "--brief-gz-b64", chunk)
+    assert rc == 0 and json.loads(out).get("outcome") == "staged", out
+    git("checkout", "-q", "-b", "other-topic", cwd=wt)
+    rc, out = run("launch", "--dispatch-id", did, "--name", "lane-x", "--worktree", str(wt),
+                  "--brief-path", str(obase / "state" / "remote-dispatch" / did / "brief.md"),
+                  "--settle-s", "2")
+    payload = json.loads(out)
+    assert payload.get("outcome") == "repo-target-refused", payload
+    detail = payload.get("detail") or ""
+    assert "fix/t10" in detail and "other-topic" in detail, detail
+    assert not (obase / "worker-started").exists()
+    assert not (obase / "state" / "remote-dispatch" / "lock-lane-x").exists()
+
+    args = type("A", (), dict(box="pi-cell-1", name="lane-x", dispatch_id=did, settle_s=2))()
+    base, code = rd._classify(args=args, dispatch_id=did,
+                              resolved={"given": "pi-cell-1", "vm_id": "pi-cell-1"},
+                              worktree=str(wt), launch_payload=payload, launch_ran={},
+                              verify_payload=None, settle_s=2)
+    assert code == rd.EXIT_REFUSED and base["outcome"] == "repo-target-refused", base
+    assert base["started"] is False and base["retry_safe"] is True
+    assert base["detail"] == payload["detail"]
+
+    nested = wt / "nested"; nested.mkdir()
+    rc, out = run("stage", "--dispatch-id", did, "--name", "lane-y",
+                  "--brief-sha256", sha, "--worktree", str(nested), "--brief-gz-b64", chunk)
+    stage_payload = json.loads(out)
+    assert stage_payload.get("outcome") == "repo-target-refused", stage_payload
+    exc = rd._refusal_from(stage_payload, "stage refused")
+    assert isinstance(exc, rd.Refusal)
+    assert exc.code == rd.EXIT_REFUSED and exc.outcome == "repo-target-refused"
+    assert exc.detail == stage_payload["detail"]
+
+    # A staged brief whose accepted identity record vanished is an unverifiable handoff:
+    # the receiver must not launch a changed checkout, and the controller must classify the
+    # answer as a refusal rather than AMBIGUOUS.
+    wt2 = tmp_path / "wt2"
+    git("worktree", "add", "-q", "-b", "fix/lost", str(wt2), "main")
+    did2 = "bbccdd11223344"
+    rc, out = run("stage", "--dispatch-id", did2, "--name", "lane-lost",
+                  "--brief-sha256", sha, "--worktree", str(wt2), "--branch", "fix/lost",
+                  "--brief-gz-b64", chunk)
+    assert rc == 0 and json.loads(out).get("outcome") == "staged", out
+    git("checkout", "-q", "-b", "other-lost", cwd=wt2)
+    (obase / "state" / "remote-dispatch" / did2 / "stage.json").unlink()
+    rc, out = run("launch", "--dispatch-id", did2, "--name", "lane-lost",
+                  "--worktree", str(wt2),
+                  "--brief-path", str(obase / "state" / "remote-dispatch" / did2 / "brief.md"),
+                  "--settle-s", "2")
+    lost_payload = json.loads(out)
+    assert lost_payload.get("outcome") == "cannot-verify", lost_payload
+    assert (lost_payload.get("detail") or "").strip(), lost_payload
+    assert not (obase / "worker-started").exists()
+    assert not (obase / "state" / "remote-dispatch" / did2 / "manifest.json").exists()
+    assert not (obase / "state" / "remote-dispatch" / "lock-lane-lost").exists()
+    args2 = type("A", (), dict(box="pi-cell-1", name="lane-lost", dispatch_id=did2,
+                                settle_s=2))()
+    base2, code2 = rd._classify(args=args2, dispatch_id=did2,
+                                resolved={"given": "pi-cell-1", "vm_id": "pi-cell-1"},
+                                worktree=str(wt2), launch_payload=lost_payload, launch_ran={},
+                                verify_payload=None, settle_s=2)
+    assert code2 == rd.EXIT_REFUSED and base2["outcome"] == "cannot-verify", base2
+    assert base2["detail"] == lost_payload["detail"]
+
+
 def test_every_outcome_the_receiver_can_answer_is_classified_here():
     """THE PARITY THAT STOPS THE RECURRING CLASS: an unclassified outcome becomes a false AMBIGUOUS.
 

@@ -28,6 +28,81 @@
 # Routing through the helper is the whole point of the port; do not "simplify" it back to a direct
 # spawn, or the census goes red and a background worker starts landing on a saturated box.
 set -u
+# Clear only repository-selection Git variables: the selected checkout must decide every Git call,
+# while unrelated transport/tracing settings stay inherited.
+_clear_git_repo_env() {
+  local _v
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE \
+        GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_NO_REPLACE_OBJECTS GIT_PREFIX \
+        GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL \
+        GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM
+  for _v in $(compgen -e GIT_CONFIG_KEY_ 2>/dev/null || true) \
+            $(compgen -e GIT_CONFIG_VALUE_ 2>/dev/null || true); do
+    unset "$_v"
+  done
+}
+# Effective fetch destination of a checkout: git's first remote URL with url.<base>.insteadOf applied.
+# Prints none | <64-hex sha256> | unreadable:<reason>. The address reaches the hash on stdin with no
+# trailing newline and never enters records, arguments, logs or diagnostics.
+# ⛔ ORIGIN IDENTITY ISOLATES GLOBAL/SYSTEM CONFIG (#4152): `env -u GIT_CONFIG_GLOBAL` alone still lets
+# `$HOME/.gitconfig` answer `remote get-url origin`, so pin both to /dev/null and disable the system
+# file. Used ONLY by `_nb_origin_identity`; the wider worker environment stays inherited.
+_nb_origin_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+      -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_REPLACE_REF_BASE \
+      -u GIT_SHALLOW_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_PREFIX \
+      -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      -u GIT_CONFIG_SYSTEM \
+      GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"
+}
+_nb_origin_identity() { # <worktree>
+  local _root _top _raw _u _d _cfg_rc _vcs_rc _gd _ls_u
+  # ⛔ THE CHECKOUT MUST BE THE EXACT PHYSICAL ROOT, NEVER AN ENCLOSING REPO. A nested linked worktree
+  # whose `.git` file vanished lets `rev-parse` walk up to the primary, so `--show-toplevel` must equal
+  # the physical root — that fails the walk-up closed instead of admitting the primary's origin.
+  [ -d "$1" ] || { printf 'unreadable:origin-read\n'; return 0; }
+  _root="$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P)" || { printf 'unreadable:origin-read\n'; return 0; }
+  _top="$(_nb_origin_git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || { printf 'unreadable:origin-read\n'; return 0; }
+  _top="$(CDPATH= cd -P -- "$_top" 2>/dev/null && pwd -P)" || { printf 'unreadable:origin-read\n'; return 0; }
+  [ "$_top" = "$_root" ] || { printf 'unreadable:origin-read\n'; return 0; }
+  # Gate on the EFFECTIVE final `remote.origin.url` entry BEFORE hashing: `config --get --includes`
+  # returns only the last value — a trailing empty `url =` reset reads empty with rc=0 (instead of
+  # letting `remote get-url` print the literal `origin`), an unset/URL-less remote is `none`, and a
+  # broken config (`.git/config`, `config.worktree`, `[include]`) is a read failure. The
+  # `tr -d '[:space:]'` gate then rejects a whitespace-only URL without stripping one real byte from
+  # `$_u` before it reaches the sha256 on stdin. `_nb_origin_git` keeps any global/system value out.
+  _vcs_rc=0
+  _nb_origin_git -C "$1" config --get --includes remote.origin.vcs >/dev/null 2>&1 || _vcs_rc=$?
+  [ "$_vcs_rc" -eq 1 ] || { printf 'unreadable:origin-read\n'; return 0; }
+  _raw="$(_nb_origin_git -C "$1" config --get --includes remote.origin.url 2>/dev/null)"; _cfg_rc=$?
+  if [ "$_cfg_rc" -eq 1 ]; then
+    _gd="$(_nb_origin_git -C "$1" rev-parse --git-common-dir 2>/dev/null)" || { printf 'unreadable:origin-read\n'; return 0; }
+    [ -n "$_gd" ] || { printf 'unreadable:origin-read\n'; return 0; }
+    case "$_gd" in /*) ;; *) _gd="$_root/$_gd" ;; esac
+    if [ -e "$_gd/remotes/origin" ] || [ -L "$_gd/remotes/origin" ] \
+       || [ -e "$_gd/branches/origin" ] || [ -L "$_gd/branches/origin" ]; then
+      printf 'unreadable:origin-read\n'; return 0
+    fi
+    _ls_u="$(_nb_origin_git -C "$1" ls-remote --get-url origin 2>/dev/null)" || { printf 'unreadable:origin-read\n'; return 0; }
+    [ "$_ls_u" = "origin" ] || { printf 'unreadable:origin-read\n'; return 0; }
+    printf 'none\n'; return 0
+  fi
+  if [ "$_cfg_rc" -ne 0 ]; then printf 'unreadable:origin-read\n'; return 0; fi
+  if [ -z "$_raw" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
+  if _u="$(_nb_origin_git -C "$1" remote get-url origin 2>/dev/null)"; then
+    if [ -z "$(printf '%s' "$_u" | LC_ALL=C tr -d '[:space:]' 2>/dev/null)" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
+    if _d="$(printf '%s' "$_u" | python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" && [ -n "$_d" ]; then
+      printf '%s\n' "$_d"
+    else
+      printf 'unreadable:origin-hash\n'
+    fi
+    return 0
+  fi
+  printf 'unreadable:origin-read\n'
+  return 0
+}
 NAME="${1:-}"
 if [ "$NAME" = "--status" ]; then
   NAME="${2:-}"
@@ -126,6 +201,7 @@ else
   . "$HARNESS/spawn-gate.sh" 2>/dev/null \
     || { echo "nonblocking-dispatch.sh: spawn-gate.sh not found (looked in $_NB_WORK and ${HARNESS:-<unresolved>}) — refusing to start an ungated worker" >&2; exit 78; }
 fi
+_clear_git_repo_env
 command -v run_agent >/dev/null 2>&1 \
   || { echo "nonblocking-dispatch.sh: spawn-gate.sh is stale (no run_agent) — refusing to start an ungated worker" >&2; exit 78; }
 # #4368: propagate harness checkout to lane_registry.py (never $WT/$PWD).
@@ -147,6 +223,21 @@ case "$T" in ''|*[!0-9]*) echo "nonblocking-dispatch.sh: backstop '$T' is not a 
 
 [ -d "$WT" ]     || { echo "nonblocking-dispatch.sh: no worktree $WT" >&2; exit 2; }
 [ -f "$PROMPT" ] || { echo "nonblocking-dispatch.sh: no prompt file $PROMPT" >&2; exit 2; }
+# ⛔ PHYSICAL WORKTREE AND PROMPT BEFORE ENTERING IT (#4152). A relative $WT/$PROMPT would resolve
+# against the caller's cwd in the foreground check and against $WT after the `cd` below — two
+# different files, or none. Resolving both here keeps the physical paths for execution, while the
+# foreground check below still sees the caller's spelling so its diagnostic matches
+# `--check <brief> worker 0 <wt>` run in that same directory.
+WT_REAL="$(CDPATH= cd -P -- "$WT" 2>/dev/null && pwd -P)" || { echo "nonblocking-dispatch.sh: no worktree $WT" >&2; exit 2; }
+PROMPT_DIR="$(CDPATH= cd -P -- "$(dirname "$PROMPT")" 2>/dev/null && pwd -P)" || { echo "nonblocking-dispatch.sh: no prompt directory for $PROMPT" >&2; exit 2; }
+PROMPT_REAL="$PROMPT_DIR/$(basename "$PROMPT")"
+[ -f "$PROMPT_REAL" ] || { echo "nonblocking-dispatch.sh: no prompt file $PROMPT" >&2; exit 2; }
+_nb_origin_before="$(_nb_origin_identity "$WT_REAL")"
+case "$_nb_origin_before" in
+  unreadable:*)
+    echo "nonblocking-dispatch.sh: REFUSED — the checkout's repository destination is unreadable (${_nb_origin_before#unreadable:}). NOTHING WAS STARTED: no worker, no session, no model call." >&2
+    exit 72 ;;
+esac
 
 # ── THE BRIEF GATE, IN THE FOREGROUND (agent-infra#2258) ────────────────────────────────────────
 # This is the ONE dispatch path whose brief is AUTHORED BY THE CALLER rather than generated by the
@@ -211,12 +302,26 @@ fi
 # On a box whose `$WT` cannot be measured the gate says so and admits with a warning (`UNVERIFIED`) — the
 # same fail-open direction it already takes when no repository is resolvable, and a warning instead of
 # the previous silence.
-if ! brief_out="$(BRIEF_GATE_CALLER=nonblocking-dispatch bash "$bg_lib" --check "$PROMPT" worker 0 "$WT" 2>&1)"; then
+if ! brief_out="$(BRIEF_GATE_CALLER=nonblocking-dispatch bash "$bg_lib" --check "$PROMPT" worker 0 "$WT_REAL" 2>&1)"; then
   echo "nonblocking-dispatch.sh: REFUSED — brief-gate=$bg_lib judged the brief at $PROMPT and refused it (agent-infra#2258). NOTHING WAS STARTED: no worker, no session, no model call. The [brief-gate] block BELOW names every missing element and prints the canonical section." >&2
   printf '%s\n' "$brief_out" >&2
   exit 80
 fi
 [ -n "$brief_out" ] && printf '%s\n' "$brief_out" >&2
+# The foreground check and the worker must measure the same repository destination.
+_nb_origin_hash="$(_nb_origin_identity "$WT_REAL")"
+case "$_nb_origin_hash" in
+  unreadable:*)
+    echo "nonblocking-dispatch.sh: REFUSED — the checkout's repository destination is unreadable after the foreground brief check (${_nb_origin_hash#unreadable:}). NOTHING WAS STARTED: no worker, no session, no model call." >&2
+    exit 72 ;;
+esac
+if [ "$_nb_origin_hash" != "$_nb_origin_before" ]; then
+  echo "nonblocking-dispatch.sh: REFUSED — the checkout's repository destination changed during the foreground brief check (before '$_nb_origin_before', now '$_nb_origin_hash'). NOTHING WAS STARTED: no worker, no session, no model call." >&2
+  exit 72
+fi
+# The foreground check saw the caller's spelling; execution, records and the worker use the resolved
+# physical worktree and prompt.
+WT="$WT_REAL"; PROMPT="$PROMPT_REAL"
 
 LOG="$D/$NAME.log"; RC="$D/$NAME.rc"; PIDF="$D/$NAME.pid"; STAMP="$D/$NAME.started"
 CAPF="$D/$NAME.cap"   # written by the worker below when the wall-clock cap fired (#2045)
@@ -229,6 +334,7 @@ rm -f "$CAPF" "$ENDF"
 # IS MEASURED (agent-infra#2319) — this used to bypass review + VGATE unconditionally; see lane.sh.
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SELF/gate-policy.sh" 2>/dev/null || { echo "nonblocking-dispatch.sh: FATAL: $SELF/gate-policy.sh missing — refusing to start a worker that cannot say whether its gates are on" >&2; exit 78; }
+_clear_git_repo_env
 apply_gate_policy nonblocking-dispatch
 # ── COMMIT AS YOU GO on an AUTHORED brief (#2981) — APPENDED, never refused ──────────────────────────
 # This is the one dispatch path whose brief the CALLER wrote (`pr-doctor.py`, or a human), and it is
@@ -347,11 +453,29 @@ KIND="$WK"; TAG="$NAME"; export KIND TAG
 
 rm -f "$RC"
 : > "$LOG"
-printf 'name=%s\nworktree=%s\nbranch=%s\nkind=%s\nprompt=%s\nstarted=%s\ncap=%ss\n' \
-  "$NAME" "$WT" "$(git -C "$WT" branch --show-current 2>/dev/null)" "$WK" "$PROMPT" \
-  "$(date '+%Y-%m-%d %H:%M:%S')" "$T" > "$STAMP"
+_nb_state=""
+_nb_sym="$(git -C "$WT" symbolic-ref -q HEAD 2>/dev/null)"; _nb_rc=$?
+if [ "$_nb_rc" -eq 0 ]; then
+  case "$_nb_sym" in refs/heads/*) _nb_state="${_nb_sym#refs/heads/}" ;; esac
+elif [ "$_nb_rc" -eq 1 ]; then
+  _nb_state="HEAD"
+fi
+_nb_head="$(git -C "$WT" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)"
+_nb_gd="$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null)"
+if [ -n "$_nb_gd" ]; then
+  _nb_gd="$(CDPATH= cd -P -- "$_nb_gd" 2>/dev/null && pwd -P)" || _nb_gd=""
+fi
+printf 'name=%s\nworktree=%s\nbranch=%s\nkind=%s\nprompt=%s\nstarted=%s\ncap=%ss\ngitdir=%s\nhead=%s\norigin_hash=%s\n' \
+  "$NAME" "$WT" "$_nb_state" "$WK" "$PROMPT" \
+  "$(date '+%Y-%m-%d %H:%M:%S')" "$T" "$_nb_gd" "$_nb_head" "$_nb_origin_hash" > "$STAMP"
 
 cd "$WT" || exit 2
+# ⛔ THE SELECTED REPO IS THIS WORKTREE FOR THE WORKER AND ITS LATER CHECK (#4152). An inherited
+# CLAIM_REPO/REPO (tmux server, keys.env, caller shell) used to outrank the cwd in brief_gate_repo, so
+# the second brief check measured another repository. Binding both here overrides the ambient selector
+# only for this dispatch and its children; unrelated jobs and global defaults are untouched.
+_clear_git_repo_env
+export REPO="$WT" CLAIM_REPO="$WT"
 # The worker itself — backgrounded, NOT waited on. `trap '' HUP` + `disown` let it outlive the
 # orchestrator that dispatched it; `<&-` closes stdin so it cannot steal the parent's tty input.
 # ⛔ `exec >/dev/null 2>&1` IS LOAD-BEARING, NOT TIDINESS. Without it the worker INHERITS this
@@ -394,8 +518,21 @@ cd "$WT" || exit 2
   # not append a SECOND row for one dispatch: `BRIEF_GATE_SKIP_TELEMETRY` is a per-invocation dedupe
   # flag, mapped to `BRIEF_GATE_NO_TELEMETRY` inside `brief_gate_run` and scrubbed at the `pi` exec —
   # a child session must never inherit either name.
-  BRIEF_GATE_SKIP_TELEMETRY=1 run_agent "$T" "$LOG" "$PROMPT" "bg $NAME"
-  rc=$?
+  _nb_origin_now="$(_nb_origin_identity "$WT")"
+  rc=0
+  case "$_nb_origin_now" in
+    unreadable:*)
+      echo "[dispatch] REFUSED $NAME: the checkout's repository destination is unreadable after the foreground brief check (${_nb_origin_now#unreadable:}); no worker/model turn started" >> "$LOG"
+      rc=72 ;;
+    *)
+      if [ "$_nb_origin_now" != "${_nb_origin_hash:-}" ]; then
+        echo "[dispatch] REFUSED $NAME: the checkout's repository destination changed after the foreground brief check (expected '${_nb_origin_hash:-<none>}', current '$_nb_origin_now'); no worker/model turn started" >> "$LOG"
+        rc=72
+      else
+        BRIEF_GATE_SKIP_TELEMETRY=1 run_agent "$T" "$LOG" "$PROMPT" "bg $NAME"
+        rc=$?
+      fi ;;
+  esac
   # ⛔ `.cap` BEFORE `.rc` (VGATE cycle 4, nit 1): `--status` reads `.rc` FIRST, so writing the exit
   # status before the note leaves a window in which a cap kill reads as a bare `failed rc=143` with
   # no explanation, and a test asserting the note could flake on it. In this order a status read sees

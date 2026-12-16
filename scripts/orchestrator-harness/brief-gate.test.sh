@@ -30,6 +30,13 @@
 # Run: bash scripts/orchestrator-harness/brief-gate.test.sh
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Clear Git's repository-local selectors before any fixture Git action (git githooks guidance).
+if ! _git_local_env="$(git rev-parse --local-env-vars 2>/dev/null)" || [ -z "$_git_local_env" ]; then
+  echo "FATAL: cannot enumerate Git repository selectors" >&2
+  exit 2
+fi
+unset $_git_local_env
+unset _git_local_env
 
 # ⛔ THE CAPABILITY GATE IS DISABLED FOR THE ARMS IN THIS FILE, BY NAME AND ON PURPOSE (agent-infra#2935).
 # `run_agent` measures the box — one bounded `pi` call — immediately before every launch, and these
@@ -1423,10 +1430,6 @@ diff -q "$TMP/agree-d2.txt" "$TMP/agree-c2.txt" >/dev/null; ck $? "(J16) …byte
 # the mutant is graded by exactly the code (J6) is graded by.
 MUT_ONEPASS="$TMP/mutant-onepass.sh"
 sed 's|^  if (!pwsec) print "PREVIOUS-WORK-WIP"$|  # MUTANT: one pass removed|' "$GATE" > "$MUT_ONEPASS"
-diff -q "$GATE" "$MUT_ONEPASS" >/dev/null 2>&1; rc=$?
-[ "$rc" -ne 0 ]; ck $? "(J17) the ONE-PASS mutation really changed the file (its anchor still matches)"
-grep -qx '  if (!pwsec) print "PREVIOUS-WORK-SECTION"' "$MUT_ONEPASS"; ck $? "(J18) …and it removed the WIP token ONLY — the block token is still there, so (J2) is about the second requirement and not about the refusal"
-bash -n "$MUT_ONEPASS"; ck $? "(J19) …and the mutant still parses"
 bash "$MUT_ONEPASS" --missing "$TMP/no-pw.txt" 2>/dev/null | grep -qx 'PREVIOUS-WORK-WIP'; rc=$?
 [ "$rc" -ne 0 ]; ck $? "(J20) MUTATION: (J2) now FAILS — with the one-pass line gone the key shape is SILENT again, which is exactly the second refusal #4152 measured"
 bash "$MUT_ONEPASS" --missing "$TMP/no-pw.txt" 2>/dev/null | grep -qx 'PREVIOUS-WORK-SECTION'; ck $? "(J21) …while the BLOCK token survives that mutant, so (J1) was not green because of the same line"
@@ -1446,28 +1449,35 @@ MUT_ROLE="$TMP/mutant-worker-role.sh"
   printf 'fi\n'
   printf 'exec bash %q "$@"\n' "$GATE"
 } > "$MUT_ROLE"
-diff -q "$GATE" "$MUT_ROLE" >/dev/null 2>&1; rc=$?
-[ "$rc" -ne 0 ]; ck $? "(J23) the ROLE-DIVERGENCE mutant is a different program from the gate"
-grep -q 'WORKER-ONLY' "$MUT_ROLE"; ck $? "(J24) …and it really adds a worker-only requirement (an inert wrapper would prove nothing)"
 mut_lane="$(agree_tokens "$MUT_ROLE" "$TMP/no-pw.txt" lane)"
 mut_worker="$(agree_tokens "$MUT_ROLE" "$TMP/no-pw.txt" worker)"
 [ "$mut_lane" != "$mut_worker" ]; ck $? "(J25) MUTATION: (J6) now FAILS — with two contracts for one role the author's check and the dispatcher's check disagree again: lane=[${mut_lane}] worker=[${mut_worker}]"
 [ "$mut_lane" = "$agree_lane" ]; ck $? "(J26) …and the mutation touched ONLY the worker side (the lane verdict is unchanged), so (J6) was not green because a rule had been deleted"
-# ⛔ AND THE DISPATCHER'S OWN ROLE IS MUTATED, because "the same message" is a claim about THIS CALLER and
-# not about the gate. The mutant is the SHIPPED dispatcher with one word changed; it gets its own `$O`
-# (that resolver takes `$O/spawn-gate.sh` first) with a copy of the validator beside it. The substitute
-# role is `reviewer`, NOT `fixer`: a fixer would ADMIT the role-sensitive brief and fall through to a
-# real spawn, and this arm is about the refusal text, not about launching an agent.
-MUT_NB_DIR="$TMP/agree-mut-nb"; mkdir -p "$MUT_NB_DIR"
-cp "$HERE/spawn-gate.sh" "$HERE/brief-gate.sh" "$MUT_NB_DIR/"
-sed 's|--check "$PROMPT" worker 0 "$WT"|--check "$PROMPT" reviewer 0 "$WT"|' "$NB" > "$MUT_NB_DIR/nonblocking-dispatch.sh"
-grep -q -- '--check "$PROMPT" reviewer 0 "$WT"' "$MUT_NB_DIR/nonblocking-dispatch.sh"; ck $? "(J27) the DISPATCHER mutation really changed the role it grades with"
-bash -n "$MUT_NB_DIR/nonblocking-dispatch.sh"; ck $? "(J28) …and it still parses"
-J_OUT4="$( env -u O_WORK O="$MUT_NB_DIR" bash "$MUT_NB_DIR/nonblocking-dispatch.sh" agreemut "$TMP/agree-wt" "$AGREE_PR" 5 2>&1 )"; rc=$?
-[ "$rc" -eq 80 ]; ck $? "(J29) …and it still refuses that brief (rc=$rc), so the arm below compares two REFUSALS and not a refusal with an admission"
+# ⛔ AND THE DISPATCHER'S OWN CALL IS GRADED, because "the same message" is a claim about THIS CALLER
+# and not about the gate. The fixture keeps the shipped dispatcher and forwards the real grader's
+# call with only the role changed; `$O/spawn-gate.sh` is an isolated stub so no agent can run. The
+# substitute role is `reviewer`, NOT `fixer`: a fixer would ADMIT the role-sensitive brief, and this
+# arm is about the refusal text, not about launching an agent. No source-spelling anchor is used.
+MUT_NB_DIR="$TMP/agree-mut-nb"; mkdir -p "$MUT_NB_DIR/bg" "$MUT_NB_DIR/state"
+{
+  printf '. "%s"\n' "$HERE/spawn-gate.sh"
+  printf 'run_agent() { echo "INERT_WORKER=1" >> "$2"; return 0; }\n'
+} > "$MUT_NB_DIR/spawn-gate.sh"
+cat > "$MUT_NB_DIR/brief-gate.sh" <<EOS
+#!/usr/bin/env bash
+_gate='$GATE'
+if [ "\${1:-}" = "--check" ] && [ "\${3:-}" = "worker" ]; then
+  bash "\$_gate" "\$1" "\$2" reviewer "\${4:-0}" "\${5:-}"
+  exit \$?
+fi
+bash "\$_gate" "\$@"
+EOS
+chmod 755 "$MUT_NB_DIR/brief-gate.sh"
+J_OUT4="$( env -u O_WORK O="$MUT_NB_DIR" bash "$NB" agreemut "$TMP/agree-wt" "$AGREE_PR" 5 2>&1 )"; rc=$?
+[ "$rc" -eq 80 ]; ck $? "(J29) the dispatcher fixture still refuses that brief (rc=$rc), so the arm below compares two REFUSALS and not a refusal with an admission"
 printf '%s\n' "$J_OUT4" | agree_body > "$TMP/agree-d3.txt"
 diff -q "$TMP/agree-d3.txt" "$TMP/agree-c2.txt" >/dev/null; rc=$?
-[ "$rc" -ne 0 ]; ck $? "(J30) MUTATION: (J16) now FAILS — a dispatcher grading a different role no longer produces the cheap check's message, which is the whole claim of (J10)/(J16)"
+[ "$rc" -ne 0 ] && grep -q 'MUTATION ATTRIBUTION' "$TMP/agree-d3.txt"; ck $? "(J30) MUTATION: (J16) now FAILS — a dispatcher grading a different role no longer produces the cheap check's message, which is the whole claim of (J10)/(J16)"
 
 
 # ── THE AGREEMENT, axis 3: WHICH REPOSITORY the PREVIOUS WORK cross-check measures. This is the arm
@@ -1500,14 +1510,10 @@ git -C "$TMP/agree-keyed-wt" remote add origin "$TMP/agree-origin-wip" 2>/dev/nu
 git -C "$TMP/agree-keyed-cwd" init -q >/dev/null 2>&1
 git -C "$TMP/agree-keyed-cwd" remote add origin "$TMP/agree-origin-plain" 2>/dev/null
 bash "$GATE" --wip-refs 4242 "$TMP/agree-keyed-wt" 2>/dev/null | grep -q 'refs/wip/issue-4242-briefgate'; ck $? "§J fixture: the KEYED worktree's origin really holds a rescued WIP ref for 4242, answered OFFLINE by a local bare repo"
-bash "$GATE" --wip-refs 4242 "$TMP/agree-keyed-cwd" 2>/dev/null | grep -q 'refs/wip/issue-4242-briefgate'; rc=$?
-[ "$rc" -ne 0 ]; ck $? "§J fixture: …and the OTHER repository really holds none, so the two arms below differ in exactly one fact"
-# ⛔ `REPO` AND `CLAIM_REPO` ARE CLEARED ON THE CWD-RESOLVING ARMS. `brief_gate_repo` prefers them to the
-# cwd — its documented order, and lanes really do run with `REPO` exported (this host does, as
-# `/home/cmux/agent-infra`), so leaving them set would make the arm grade an AMBIENT repository instead
-# of the fixture, i.e. grade the host. Declared here for the same reason `$O_WORK` is cleared above.
-( cd "$TMP/agree-keyed-cwd" && env -u REPO -u CLAIM_REPO bash "$GATE" --check "$AGREE_KEYED" worker >/dev/null 2>&1 ); rc=$?
-[ "$rc" -eq 0 ]; ck $? "(J31) the cheap check with NO repo argument, run from the checkout that holds NO rescued WIP, ADMITS the keyed brief (rc=$rc) — the measurement is a property of the caller's tree"
+AGREE_EMPTY_OUT="$(env -u REPO -u CLAIM_REPO bash "$GATE" --wip-refs 4242 "$TMP/agree-keyed-cwd" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ -z "$AGREE_EMPTY_OUT" ]; ck $? "§J fixture: …and the OTHER repository answers a VERIFIED empty refs/wip read (rc=$rc, empty answer and no UNVERIFIED warning)"
+AGREE_EMPTY_CHECK="$( cd "$TMP/agree-keyed-cwd" && env -u REPO -u CLAIM_REPO bash "$GATE" --check "$AGREE_KEYED" worker 2>&1 )"; rc=$?
+[ "$rc" -eq 0 ] && ! grep -qE 'UNVERIFIED|UNMEASURED|could not be read' <<<"$AGREE_EMPTY_CHECK"; ck $? "(J31) the cheap check with NO repo argument, run from the VERIFIED-EMPTY checkout, ADMITS the keyed brief (rc=$rc, no UNVERIFIED warning) — the measurement is a property of the caller's tree"
 AGREE_REPO_OUT="$(env -u REPO -u CLAIM_REPO bash "$GATE" --check "$AGREE_KEYED" worker 0 "$TMP/agree-keyed-wt" 2>&1)"; rc=$?
 [ "$rc" -eq 80 ]; ck $? "(J32) …and the SAME brief, the SAME bytes, refused (rc=$rc) once the repository is NAMED — so the fourth positional is what changes the verdict, not the brief"
 grep -q 'PREVIOUS-WORK-WIP-CONTRADICTED\|CONTRADICTS `refs/wip/\*`' <<<"$AGREE_REPO_OUT"; ck $? "(J33) …and it refuses for the RIGHT reason, naming the rescued ref it found"
@@ -1531,51 +1537,70 @@ grep -q 'CONTRADICTS `refs/wip/\*`' <<<"$AGREE_D_OUT"; ck $? "(J35) …and its r
 # fixture below now ASSERTS the bounding layer resolves instead of trusting a symlink to be one.
 AGREE_MUT_ROOT="$TMP/agree-mut-root"
 AGREE_MUT_DIR="$AGREE_MUT_ROOT/scripts/orchestrator-harness"
-mkdir -p "$AGREE_MUT_DIR"
+AGREE_MUT_O="$TMP/agree-mut-o"
+mkdir -p "$AGREE_MUT_DIR" "$AGREE_MUT_O"
 for _f in "$HERE"/*.sh; do ln -s "$_f" "$AGREE_MUT_DIR/$(basename "$_f")" 2>/dev/null; done
 [ -d "$HERE/../lib" ] && ln -s "$HERE/../lib" "$AGREE_MUT_ROOT/scripts/lib" 2>/dev/null
-[ -f "$AGREE_MUT_ROOT/scripts/lib/bounded.sh" ]; ck $? "§J fixture: the mutant's \`scripts/lib/bounded.sh\` RESOLVES — a dangling link here silently unbounds \`--wip-refs\` and makes (J41) red for the wrong reason"
-rm -f "$AGREE_MUT_DIR/nonblocking-dispatch.sh"
-sed 's|--check "$PROMPT" worker 0 "$WT"|--check "$PROMPT" worker|' "$NB" > "$AGREE_MUT_DIR/nonblocking-dispatch.sh"
+# Forwarder keeps the shipped dispatcher and forwards the real checker call with ONLY the checkout
+# argument omitted. No logging plumbing: the behavioral outcome is graded below.
+rm -f "$AGREE_MUT_DIR/brief-gate.sh"
+cat > "$AGREE_MUT_DIR/brief-gate.sh" <<EOS
+#!/usr/bin/env bash
+_gate='$GATE'
+if [ "\${1:-}" = "--check" ] && [ "\$#" -ge 5 ]; then
+  bash "\$_gate" "\$1" "\$2" "\$3" "\$4"
+  exit \$?
+fi
+bash "\$_gate" "\$@"
+EOS
+chmod 755 "$AGREE_MUT_DIR/brief-gate.sh"
+{
+  printf 'brief_gate_lib() { printf "%%s/brief-gate.sh" "%s"; }\n' "$AGREE_MUT_DIR"
+  printf 'brief_gate_role() { printf worker; }\n'
+  printf 'run_agent() { echo "INERT_WORKER=1" >> "$2"; return 0; }\n'
+} > "$AGREE_MUT_O/spawn-gate.sh"
+mkdir -p "$AGREE_MUT_O/bg" "$AGREE_MUT_O/state" "$TMP/agree-mut-home"
 AGREE_MUT_NB="$AGREE_MUT_DIR/nonblocking-dispatch.sh"
-diff -q "$NB" "$AGREE_MUT_NB" >/dev/null 2>&1; rc=$?
-[ "$rc" -ne 0 ]; ck $? "(J36) the REPO-AXIS mutation really changed the dispatcher (its anchor still matches at this head)"
-grep -q -- '--check "$PROMPT" worker 0 "$WT"' "$AGREE_MUT_NB"; rc=$?
-[ "$rc" -ne 0 ]; ck $? "(J37) …and it removed the FOURTH POSITIONAL only — the third is still \`worker\`, so the arm reruns the changed line and nothing else"
-bash -n "$AGREE_MUT_NB"; ck $? "(J38) …and the mutant still parses"
-# A stub `pi`/`gh` and a pinned footer, so an ADMITTED brief cannot reach a real model call or the network:
-# the mutant is expected to get PAST the gate (that is the defect), and the arm must still be hermetic.
-mkdir -p "$TMP/agree-bin"
-printf '#!/bin/sh\necho PI_RAN >> "$PI_LOG"\nexit 0\n' > "$TMP/agree-bin/pi"; chmod +x "$TMP/agree-bin/pi"
-printf '#!/bin/sh\ncase "$*" in\n  *state=open*) echo 0 ;;\n  *state=closed*) : ;;\n  *) exit 1 ;;\nesac\n' > "$TMP/agree-bin/gh"; chmod +x "$TMP/agree-bin/gh"
-agree_mutant() { # agree_mutant <cwd> <name> — drive the SHIPPED dispatcher minus the fourth positional
-  ( cd "$1" && env -u REPO -u CLAIM_REPO -u O_WORK O="$TMP/agree-mut-o" PI_LOG="$TMP/agree-pi.log" \
-      PATH="$TMP/agree-bin:$PATH" HOME="$TMP/agree-mut-home" MAX_LOAD=1000 DISK_MIN_FREE_MB=1 \
-      NB_START_SETTLE=2 bash "$AGREE_MUT_NB" "$2" "$TMP/agree-keyed-wt" "$AGREE_KEYED" 5 2>&1 )
-}
-mkdir -p "$TMP/agree-mut-o" "$TMP/agree-mut-home"; : > "$TMP/agree-pi.log"
-# ⛔ AND WAIT FOR THE WORKER THE MUTANT LAUNCHED (bounded). An ADMITTED brief really spawns, so the
-# disowned worker is still alive when this suite moves on: it races the `trap … rm -rf "$TMP"` at EXIT
-# (measured — `rm: cannot remove '<tmp>': Directory not empty`), and worse, its terminal rescue path can
-# push a `refs/wip/*` ref into the fixture's own bare origin, which would make a LATER run of these
-# arms see a ref this run did not create. Waiting is the deterministic reading, not a sleep: the wait
-# ends the moment the worker publishes its exit status.
-agree_settle() { # agree_settle <name> — bounded wait for a mutant-launched worker's exit status
-  local i=0 d="$TMP/agree-mut-o/bg"
-  while [ "$i" -lt 20 ] && [ ! -f "$d/$1.rc" ]; do sleep 1; i=$((i+1)); done
+agree_mutant() { # <cwd> <name> — drive the SHIPPED dispatcher through the isolated forwarder
+  local _cwd="$1" _n="$2" _b="$TMP/agree-mut-$2.md"
+  cp "$AGREE_KEYED" "$_b"
+  ( cd "$_cwd" && env -u REPO -u CLAIM_REPO -u O_WORK O="$AGREE_MUT_O" \
+      GP_QUIET=1 GP_LOG="$AGREE_MUT_O/gate-policy.jsonl" \
+      HOME="$TMP/agree-mut-home" MAX_LOAD=1000 DISK_MIN_FREE_MB=1 \
+      NB_START_SETTLE=2 bash "$AGREE_MUT_NB" "$_n" "$TMP/agree-keyed-wt" "$_b" 5 2>&1 )
 }
 AGREE_M_OUT="$(agree_mutant "$TMP/agree-keyed-cwd" agreemutcwd)"; rc=$?
-agree_settle agreemutcwd
-[ "$rc" -ne 80 ]; ck $? "(J39) MUTATION: (J34) now FAILS — with the fourth positional gone the dispatcher admits the brief (rc=$rc, not 80) and no longer names the CONTRADICTION, because it measured the CALLER's tree instead of the worktree"
-grep -q 'CONTRADICTS `refs/wip/\*`' <<<"$AGREE_M_OUT"; rc=$?
-[ "$rc" -ne 0 ]; ck $? "(J40) …and the mutant's output does NOT name the rescued ref, so (J35) was carrying this arm alone"
-# ⛔ AND THE SAME MUTANT REFUSES WHEN ITS CWD *IS* THE WORKTREE — the second half of the proof. It shows
-# the mutant still MEASURES a repository and that the redden above is the AXIS moving, not a gate that
-# stopped working (which would make (J39) green for the wrong reason and prove nothing about `$WT`).
+[ "$rc" -eq 0 ] \
+  && ! grep -qE 'UNVERIFIED|UNMEASURED|could not be read' <<<"$AGREE_M_OUT"; ck $? "(J37) the real checker, with ONLY the checkout argument omitted, admits from the VERIFIED-EMPTY peer caller with no UNVERIFIED warning (dispatcher rc=$rc)"
+[ "$rc" -eq 0 ] \
+  && grep -qxF 'INERT_WORKER=1' "$AGREE_MUT_O/bg/agreemutcwd.log" 2>/dev/null \
+  && ! grep -q 'CONTRADICTS' <<<"$AGREE_M_OUT"; ck $? "(J39) NEGATIVE CONTROL: (J34) now FAILS — with the checkout argument omitted the real checker measures the EMPTY peer caller and admits it with the inert worker, so it no longer names the CONTRADICTION"
+grep -q 'refs/wip/issue-4242-briefgate' <<<"$AGREE_M_OUT"; rc=$?
+[ "$rc" -ne 0 ]; ck $? "(J40) …and the admitted output does NOT name the rescued ref, so (J35) was carrying this arm alone"
 AGREE_M2_OUT="$(agree_mutant "$TMP/agree-keyed-wt" agreemutwt)"; rc=$?
-[ "$rc" -eq 80 ]; ck $? "(J41) …while the SAME mutant, run with its cwd at the worktree that HOLDS the ref, still refuses (rc=$rc) — so (J39)'s red is the repository AXIS, and the gate itself is intact"
-grep -q 'CONTRADICTS `refs/wip/\*`' <<<"$AGREE_M2_OUT"; ck $? "(J42) …naming the same rescued ref, which is the fact the mutant lost when it stopped receiving the worktree"
-
+[ "$rc" -eq 80 ] \
+  && grep -q 'CONTRADICTS `refs/wip/\*`' <<<"$AGREE_M2_OUT"; ck $? "(J41) …while the SAME fixture, run with its cwd at the worktree that HOLDS the ref, still refuses 80 (rc=$rc) — so (J39)'s change is the repository AXIS, and the gate itself is intact"
+grep -q 'refs/wip/issue-4242-briefgate' <<<"$AGREE_M2_OUT"; ck $? "(J42) …naming the same rescued ref, which the omitted checkout argument lost when the caller was the empty peer"
+# An UNAVAILABLE peer is the approved warning, distinct from the verified-empty peer above.
+AGREE_MISSING="$TMP/agree-keyed-missing"; mkdir -p "$AGREE_MISSING"
+git -C "$AGREE_MISSING" init -q 2>/dev/null
+git -C "$AGREE_MISSING" remote add origin "$TMP/agree-origin-missing.git" 2>/dev/null
+AGREE_MISSING_OUT="$(env -u REPO -u CLAIM_REPO bash "$GATE" --check "$AGREE_KEYED" worker 0 "$AGREE_MISSING" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && grep -q 'UNVERIFIED' <<<"$AGREE_MISSING_OUT"; ck $? "(J43) the cheap check on an UNAVAILABLE peer admits with the approved UNVERIFIED warning (rc=$rc), distinct from the verified-empty admission of (J31)"
+AGREE_REAL_O="$TMP/agree-real-o"; mkdir -p "$AGREE_REAL_O/bg" "$AGREE_REAL_O/state"
+{
+  printf '. "%s"\n' "$HERE/spawn-gate.sh"
+  printf 'brief_gate_lib() { printf "%%s" "%s"; }\n' "$GATE"
+  printf 'brief_gate_role() { printf worker; }\n'
+  printf 'run_agent() { echo "INERT_WORKER=1" >> "$2"; return 0; }\n'
+} > "$AGREE_REAL_O/spawn-gate.sh"
+AGREE_MISS_BRIEF="$TMP/agree-missing-brief.md"; cp "$AGREE_KEYED" "$AGREE_MISS_BRIEF"
+AGREE_MISS_DISP="$( cd "$TMP/agree-keyed-cwd" && env -u REPO -u CLAIM_REPO -u O_WORK O="$AGREE_REAL_O" \
+    GP_QUIET=1 GP_LOG="$AGREE_REAL_O/gate-policy.jsonl" HOME="$TMP/agree-mut-home" \
+    MAX_LOAD=1000 DISK_MIN_FREE_MB=1 NB_START_SETTLE=2 \
+    bash "$NB" agreemissing "$AGREE_MISSING" "$AGREE_MISS_BRIEF" 5 2>&1 )"; rc=$?
+[ "$rc" -eq 0 ] && grep -q 'UNVERIFIED' <<<"$AGREE_MISS_DISP" \
+  && grep -qxF 'INERT_WORKER=1' "$AGREE_REAL_O/bg/agreemissing.log" 2>/dev/null; ck $? "(J44) the actual dispatcher with an UNAVAILABLE peer admits with UNVERIFIED and runs the inert worker (rc=$rc), while the verified-empty run in (J37) carried no warning"
 
 echo
 echo "§K the VALIDATOR NAMES ITSELF — two copies at two revisions are distinguishable (#4152 residual)"

@@ -406,6 +406,9 @@ on_signal() { lock_release; exit "${1:-143}"; }
 field() {
   awk -F= -v k="$2" '$1==k { sub("^" k "=", ""); print; exit }' "$1" 2>/dev/null || true
 }
+field_present() { # <file> <key>
+  awk -F= -v k="$2" '$1==k { f=1; exit } END { exit(f ? 0 : 1) }' "$1" 2>/dev/null
+}
 
 # cap in seconds from the stamp's `cap=2400s`
 cap_seconds() {
@@ -473,7 +476,7 @@ worktree_holder() { # <own-name> <worktree>
     gname="$(field "$f" name)"; [ -n "$gname" ] || gname="$(basename "$f" .started)"
     [ "$gname" = "$own" ] && continue
     gwt="$(field "$f" worktree)"; [ -n "$gwt" ] || continue
-    [ "${gwt%/}" = "${wt%/}" ] || continue
+    _same_directory "$gwt" "$wt" || continue
     ask_status "$gname" "$f"
     case "$STATUS_KIND" in
       LIVE)    printf 'live:%s\n' "$gname"; return 0 ;;
@@ -604,14 +607,145 @@ brief_gate_missing() { # <gate output>
     END { print s }'
 }
 
+# wt_local_identity <worktree> — print `named:<branch>`, `detached`, or `unreadable:<reason>`.
+# ⛔ `git rev-parse --abbrev-ref HEAD` returns EMPTY on a local read failure, which used to look like
+# "no branch recorded" and let the order be re-offered. A readable git identity, a PHYSICAL worktree
+# root (a nested directory resolves its enclosing repository) and a resolvable COMMIT (a detached
+# HEAD naming a missing object passes `rev-parse --verify HEAD`) are preconditions. A detached HEAD
+# whose commit resolves (symbolic-ref rc 1) is legitimate; an unavailable remote stays the gate's
+# separate UNVERIFIED warning, never this local-identity refusal.
+_clear_git_repo_env() {
+  local _v
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE \
+        GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_NO_REPLACE_OBJECTS GIT_PREFIX \
+        GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL \
+        GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM
+  for _v in $(compgen -e GIT_CONFIG_KEY_ 2>/dev/null || true) \
+            $(compgen -e GIT_CONFIG_VALUE_ 2>/dev/null || true); do
+    unset "$_v"
+  done
+}
+_wt_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+      -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_REPLACE_REF_BASE \
+      -u GIT_SHALLOW_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_PREFIX \
+      -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_NOSYSTEM git "$@"
+}
+# Effective fetch destination: the first remote.origin.url with local url.<base>.insteadOf applied.
+# Prints none | <64-hex sha256> | unreadable:<reason>; local absence and a failed read/hash differ.
+# The address reaches the hash on stdin with no trailing newline and never enters records or logs.
+# ⛔ ORIGIN IDENTITY ISOLATES GLOBAL/SYSTEM CONFIG (#4152): `env -u GIT_CONFIG_GLOBAL` alone still lets
+# `$HOME/.gitconfig` answer `remote get-url origin`, so pin both to /dev/null and disable the system
+# file. Used ONLY by `_wt_origin_identity`; `_wt_git` (the wider selector scrub) stays as it was.
+_wt_origin_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+      -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_REPLACE_REF_BASE \
+      -u GIT_SHALLOW_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_PREFIX \
+      -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      -u GIT_CONFIG_SYSTEM \
+      GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"
+}
+_wt_origin_identity() { # <worktree>
+  local _root _top _raw _u _d _cfg_rc _vcs_rc _gd _ls_u
+  # ⛔ THE CHECKOUT MUST BE THE EXACT PHYSICAL ROOT, NEVER AN ENCLOSING REPO. A nested linked worktree
+  # whose `.git` file vanished lets `rev-parse` walk up to the primary, so `--show-toplevel` must equal
+  # the physical root — that fails the walk-up closed instead of admitting the primary's origin.
+  [ -d "$1" ] || { printf 'unreadable:origin-read\n'; return 0; }
+  _root="$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P)" || { printf 'unreadable:origin-read\n'; return 0; }
+  _top="$(_wt_origin_git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || { printf 'unreadable:origin-read\n'; return 0; }
+  _top="$(CDPATH= cd -P -- "$_top" 2>/dev/null && pwd -P)" || { printf 'unreadable:origin-read\n'; return 0; }
+  [ "$_top" = "$_root" ] || { printf 'unreadable:origin-read\n'; return 0; }
+  # Gate on the EFFECTIVE final `remote.origin.url` entry BEFORE hashing: `config --get --includes`
+  # returns only the last value — a trailing empty `url =` reset reads empty with rc=0 (instead of
+  # letting `remote get-url` print the literal `origin`), an unset/URL-less remote is `none`, and a
+  # broken config (`.git/config`, `config.worktree`, `[include]`) is a read failure. The
+  # `tr -d '[:space:]'` gate then rejects a whitespace-only URL without stripping one real byte from
+  # `$_u` before it reaches the sha256 on stdin. `_wt_origin_git` keeps any global/system value out.
+  _vcs_rc=0
+  _wt_origin_git -C "$1" config --get --includes remote.origin.vcs >/dev/null 2>&1 || _vcs_rc=$?
+  [ "$_vcs_rc" -eq 1 ] || { printf 'unreadable:origin-read\n'; return 0; }
+  _raw="$(_wt_origin_git -C "$1" config --get --includes remote.origin.url 2>/dev/null)"; _cfg_rc=$?
+  if [ "$_cfg_rc" -eq 1 ]; then
+    _gd="$(_wt_origin_git -C "$1" rev-parse --git-common-dir 2>/dev/null)" || { printf 'unreadable:origin-read\n'; return 0; }
+    [ -n "$_gd" ] || { printf 'unreadable:origin-read\n'; return 0; }
+    case "$_gd" in /*) ;; *) _gd="$_root/$_gd" ;; esac
+    if [ -e "$_gd/remotes/origin" ] || [ -L "$_gd/remotes/origin" ] \
+       || [ -e "$_gd/branches/origin" ] || [ -L "$_gd/branches/origin" ]; then
+      printf 'unreadable:origin-read\n'; return 0
+    fi
+    _ls_u="$(_wt_origin_git -C "$1" ls-remote --get-url origin 2>/dev/null)" || { printf 'unreadable:origin-read\n'; return 0; }
+    [ "$_ls_u" = "origin" ] || { printf 'unreadable:origin-read\n'; return 0; }
+    printf 'none\n'; return 0
+  fi
+  if [ "$_cfg_rc" -ne 0 ]; then printf 'unreadable:origin-read\n'; return 0; fi
+  if [ -z "$_raw" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
+  if _u="$(_wt_origin_git -C "$1" remote get-url origin 2>/dev/null)"; then
+    if [ -z "$(printf '%s' "$_u" | LC_ALL=C tr -d '[:space:]' 2>/dev/null)" ]; then printf 'unreadable:empty-origin\n'; return 0; fi
+    if _d="$(printf '%s' "$_u" | python3 -c 'import hashlib,sys;sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" && [ -n "$_d" ]; then
+      printf '%s\n' "$_d"
+    else
+      printf 'unreadable:origin-hash\n'
+    fi
+    return 0
+  fi
+  printf 'unreadable:origin-read\n'
+  return 0
+}
+_wt_local_identity_use() { # <worktree> -> _WTL_STATE/_WTL_ROOT/_WTL_GITDIR/_WTL_HEAD/_WTL_BRANCH
+  _WTL_STATE=""; _WTL_ROOT=""; _WTL_GITDIR=""; _WTL_HEAD=""; _WTL_BRANCH=""
+  local wt="$1" root top gd head sym rc
+  [ -d "$wt" ] || { _WTL_STATE="unreadable:path-missing"; return 0; }
+  root="$(CDPATH= cd -P -- "$wt" 2>/dev/null && pwd -P)" || { _WTL_STATE="unreadable:path"; return 0; }
+  top="$(_wt_git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" || { _WTL_STATE="unreadable:not-a-worktree-root"; return 0; }
+  top="$(CDPATH= cd -P -- "$top" 2>/dev/null && pwd -P)" || { _WTL_STATE="unreadable:root"; return 0; }
+  [ "$top" = "$root" ] || { _WTL_STATE="unreadable:not-a-worktree-root"; return 0; }
+  gd="$(_wt_git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" || { _WTL_STATE="unreadable:git-dir"; return 0; }
+  [ -n "$gd" ] && [ -d "$gd" ] || { _WTL_STATE="unreadable:git-dir"; return 0; }
+  gd="$(CDPATH= cd -P -- "$gd" 2>/dev/null && pwd -P)" || { _WTL_STATE="unreadable:git-dir"; return 0; }
+  head="$(_wt_git -C "$wt" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" || { _WTL_STATE="unreadable:HEAD"; return 0; }
+  [ -n "$head" ] || { _WTL_STATE="unreadable:HEAD"; return 0; }
+  sym="$(_wt_git -C "$wt" symbolic-ref -q HEAD 2>/dev/null)"; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    case "$sym" in refs/heads/*) _WTL_BRANCH="${sym#refs/heads/}" ;; *) _WTL_BRANCH="" ;; esac
+    if [ -n "$_WTL_BRANCH" ]; then
+      _WTL_STATE="named:$_WTL_BRANCH"; _WTL_ROOT="$root"; _WTL_GITDIR="$gd"; _WTL_HEAD="$head"
+      return 0
+    fi
+    _WTL_STATE="unreadable:symbolic-ref"
+    return 0
+  fi
+  if [ "$rc" -eq 1 ]; then
+    _WTL_STATE="detached"; _WTL_ROOT="$root"; _WTL_GITDIR="$gd"; _WTL_HEAD="$head"
+    return 0
+  fi
+  _WTL_STATE="unreadable:symbolic-ref"
+  return 0
+}
+wt_local_identity() {
+  _wt_local_identity_use "$1"
+  printf '%s' "$_WTL_STATE"
+}
+_same_directory() { # <a> <b> — legacy spelling or equivalent physical directory identity
+  local a="$1" b="$2" pa pb
+  [ "${a%/}" = "${b%/}" ] && return 0
+  [ -d "$a" ] && [ -d "$b" ] || return 1
+  pa="$(CDPATH= cd -P -- "$a" 2>/dev/null && pwd -P)" || return 1
+  pb="$(CDPATH= cd -P -- "$b" 2>/dev/null && pwd -P)" || return 1
+  [ -n "$pa" ] && [ "$pa" = "$pb" ]
+}
+
 # 0 = ADMITTED · 80 = REFUSED (never re-offer unchanged) · anything else = NO VERDICT.
 # ⛔ A NO VERDICT FALLS THROUGH TO THE DISPATCHER, UNCHANGED. `brief-gate.sh` exits 78 when the
 # VALIDATOR is missing and this file's own bound answers 142; neither says anything about the BRIEF.
 # The dispatcher owns that refusal (it exits 78 itself, loudly), and converting an install fault into
 # "this order needs a new brief" would name the wrong fault — the `$O`-skew lesson (#2708, #2986).
-brief_verdict() { # <brief>
+brief_verdict() { # <brief> [worktree]
   local g out rc
-  BRIEF_GATE_WHY=""; BRIEF_GATE_USED=""
+  BRIEF_GATE_WHY=""; BRIEF_GATE_USED=""; BRIEF_GATE_WARN=""
   if ! g="$(brief_gate_path)"; then
     BRIEF_GATE_WHY="no brief-gate.sh on any resolved root (\$O, this directory, \$AGENT_INFRA_PATH, ~/.pi/agent/scripts)"
     return 78
@@ -620,9 +754,10 @@ brief_verdict() { # <brief>
   # ⛔ NO TELEMETRY: this runs `--check` on EVERY queued order every 60 seconds, so tagging it would
   # write ~1,440 event rows a day of pure PROBE noise and drown the dispatch signal #4350 exists to
   # measure. A probe is not a dispatch.
-  out="$(BRIEF_GATE_NO_TELEMETRY=1 bounded "$BRIEF_GATE_TIMEOUT" bash "$g" --check "$1" worker 2>&1)"; rc=$?
+  out="$(BRIEF_GATE_NO_TELEMETRY=1 bounded "$BRIEF_GATE_TIMEOUT" bash "$g" --check "$1" worker 0 "${2:-}" 2>&1)"; rc=$?
   case "$rc" in
-    0)  return 0 ;;
+    0)  case "$out" in *UNVERIFIED*) BRIEF_GATE_WARN="$(awk '/UNVERIFIED/ { print; exit }' <<<"$out")" ;; esac
+        return 0 ;;
     80) BRIEF_GATE_WHY="$(brief_gate_missing "$out")"
         [ -n "$BRIEF_GATE_WHY" ] || BRIEF_GATE_WHY="refused, and the gate printed no missing list"
         return 80 ;;
@@ -666,8 +801,10 @@ pass() {
   local plenv orders=0 live=0 dead=0 unknown=0 cap fix review refilled=0 why="" decision=clean prev=""
   local complete=0 retired=0 retired_new=0 ret_note="" age=0 m_age=""
   local n_offered=0 n_dead_total=0 refused=0 budget_full=0 exhausted=0 no_record=0 stale_brief=0
-  local f name wt prompt kind stamp wt_branch rec_branch capr sig hold bgrc stale_note prev_stale
-  local wt_now prompt_now ret_reason
+  local f name wt prompt kind stamp wt_branch rec_branch wt_state capr sig hold bgrc stale_note prev_stale
+  local wt_now prompt_now ret_reason rec_gitdir rec_head rec_origin rec_origin_now rec_origin_pre rec_gd_phys
+  local live_names="" hold_name=""
+  _clear_git_repo_env
 
   mkdir -p "$STATE_DIR" 2>/dev/null || { log_line "REFUSING: state dir $STATE_DIR is not writable"; return 2; }
   # see PASS_BEAT: stamped BEFORE the walks, so a long pass is visibly working rather than silent
@@ -700,7 +837,7 @@ pass() {
     if order_retired "$name" "$f"; then retired=$(( retired + 1 )); continue; fi
     ask_status "$name" "$f"
     case "$STATUS_KIND" in
-      LIVE)     live=$(( live + 1 )) ;;
+      LIVE)     live=$(( live + 1 )); live_names="$live_names $name" ;;
       COMPLETE) complete=$(( complete + 1 )) ;;
       DEAD)     dead=$(( dead + 1 )); n_dead_total=$(( n_dead_total + 1 )) ;;
       *)        unknown=$(( unknown + 1 )) ;;
@@ -771,12 +908,73 @@ pass() {
       no_record=$(( no_record + 1 )); log_line "$name: not re-offered — the brief recorded for the order is gone (${prompt:-<unrecorded>})"; continue
     fi
     rec_branch="$(field "$f" branch)"
-    wt_branch="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-    if [ -n "$rec_branch" ] && [ -n "$wt_branch" ] && [ "$wt_branch" != "$rec_branch" ]; then
+    rec_gitdir="$(field "$f" gitdir)"
+    rec_head="$(field "$f" head)"
+    rec_origin="$(field "$f" origin_hash)"
+    if field_present "$f" origin_hash; then
+      if [ -z "$rec_origin" ] || [ "$rec_origin" = "none" ]; then rec_origin="none"; fi
+    else
+      rec_origin="legacy"
+    fi
+    _wt_local_identity_use "$wt"
+    wt_state="$_WTL_STATE"
+    case "$wt_state" in
+      unreadable:*)
+        no_record=$(( no_record + 1 ))
+        log_line "$name: not re-offered — local Git identity or HEAD is unreadable in worktree $wt (${wt_state#unreadable:}); the brief was NOT graded and the order was NOT retired"
+        continue ;;
+      detached)
+        if [ -n "$rec_branch" ] && [ "$rec_branch" != "HEAD" ]; then
+          no_record=$(( no_record + 1 ))
+          log_line "$name: not re-offered — worktree $wt is on a detached HEAD but the order was for '$rec_branch' (the tree was reused; the PR must be re-classified, not replayed)"
+          continue
+        fi ;;
+      named:*)
+        wt_branch="${wt_state#named:}"
+        if [ -n "$rec_branch" ] && { [ "$rec_branch" = "HEAD" ] || [ "$wt_branch" != "$rec_branch" ]; }; then
+          no_record=$(( no_record + 1 ))
+          log_line "$name: not re-offered — worktree $wt is on '$wt_branch' but the order was for '$rec_branch' (the tree was reused; the PR must be re-classified, not replayed)"
+          continue
+        fi ;;
+    esac
+    # Use the validated physical root for every later action (grading, holding, launch) so a
+    # record spelling a directory link followed by `..` cannot grade or offer its logical sibling.
+    wt="$_WTL_ROOT"
+    # ⛔ A NEW ORDER IS BOUND TO THE LOCAL CHECKOUT IT WAS ACCEPTED ON (#4152). A same-branch peer
+    # replacing the directory at the same path (or a different history) must be refused before any
+    # remote read and must never be retired as if the order's brief were refused.
+    if [ -n "$rec_gitdir" ]; then
+      rec_gd_phys="$(CDPATH= cd -P -- "$rec_gitdir" 2>/dev/null && pwd -P)" || rec_gd_phys="$rec_gitdir"
+      if [ "$rec_gd_phys" != "$_WTL_GITDIR" ]; then
+        no_record=$(( no_record + 1 ))
+        log_line "$name: not re-offered — checkout identity at $wt differs from the recorded order (recorded gitdir '$rec_gitdir', current '$_WTL_GITDIR'); the brief was NOT graded and the order was NOT retired"
+        continue
+      fi
+    fi
+    if [ -n "$rec_head" ]; then
+      if [ "$rec_head" != "$_WTL_HEAD" ] \
+         && ! _wt_git -C "$wt" merge-base --is-ancestor "$rec_head" "$_WTL_HEAD" >/dev/null 2>&1; then
+        no_record=$(( no_record + 1 ))
+        log_line "$name: not re-offered — checkout identity at $wt diverged from the recorded order (recorded HEAD '$rec_head' is not an ancestor of current '$_WTL_HEAD'); the brief was NOT graded and the order was NOT retired"
+        continue
+      fi
+    fi
+    rec_origin_now="$(_wt_origin_identity "$wt")"
+    case "$rec_origin_now" in
+      unreadable:*)
+        no_record=$(( no_record + 1 ))
+        log_line "$name: not re-offered — local repository destination is unreadable at $wt (${rec_origin_now#unreadable:}); the brief was NOT graded and the order was NOT retired"
+        continue ;;
+    esac
+    if [ "$rec_origin" != "legacy" ] && [ "$rec_origin_now" != "$rec_origin" ]; then
       no_record=$(( no_record + 1 ))
-      log_line "$name: not re-offered — worktree $wt is on '$wt_branch' but the order was for '$rec_branch' (the tree was reused; the PR must be re-classified, not replayed)"
+      log_line "$name: not re-offered — checkout identity at $wt belongs to a different repository destination than the recorded order (recorded '$rec_origin', current '$rec_origin_now'); the brief was NOT graded and the order was NOT retired"
       continue
     fi
+    # ⛔ CAPTURE THIS PASS'S OWN PRE-GRADE ORIGIN (#4152): a `legacy` order carries no digest, so the
+    # post-grade swap check below compares against what THIS pass measured before `brief_verdict`,
+    # never against a digest the order does not have.
+    rec_origin_pre="$rec_origin_now"
     # ⛔ ANOTHER ORDER MAY HOLD THIS WORKTREE UNDER A DIFFERENT NAME (see worktree_holder). Refuse,
     # and move the pool census with it: a worktree with a live worker on it IS a held slot, and an
     # unanswerable read is UNKNOWN — never a licence to spawn blind.
@@ -784,8 +982,12 @@ pass() {
     if [ -n "$hold" ]; then
       case "${hold%%:*}" in
         live)    dead=$(( dead - 1 ))
-                 live=$(( live + 1 ))
-                 log_line "$name: not re-offered — another order holds its worktree $wt and is RUNNING (${hold#*:}); a second worker there would destroy the live one's log/.rc/.pid" ;;
+                 hold_name="${hold#*:}"
+                 case " $live_names " in
+                   *" $hold_name "*) ;;
+                   *) live=$(( live + 1 )); live_names="$live_names $hold_name" ;;
+                 esac
+                 log_line "$name: not re-offered — another order holds its worktree $wt and is RUNNING ($hold_name); a second worker there would destroy the live one's log/.rc/.pid" ;;
         # ⛔ A HOLDER WE COULD NOT READ IS *NOT* A HELD SLOT (review #2896 round 3). The old arm
         # decremented `dead` here too, so the one order the pass could not decide about VANISHED from
         # the census — `live=0 dead=0 unknown=2` then reached the verdict's `else`, printed `clean` and
@@ -805,7 +1007,20 @@ pass() {
     # above `brief_verdict`. It runs AFTER the cheap skips (an exhausted, held or already-offered order
     # never costs a subprocess) and BEFORE the dry-run branch, so a rehearsal tells the truth about the
     # same orders a real pass would refuse.
-    brief_verdict "$prompt"; bgrc=$?
+    _clear_git_repo_env
+    brief_verdict "$prompt" "$wt"; bgrc=$?
+    rec_origin_now="$(_wt_origin_identity "$wt")"
+    case "$rec_origin_now" in
+      unreadable:*)
+        no_record=$(( no_record + 1 ))
+        log_line "$name: not re-offered — local repository destination is unreadable at $wt after brief grading (${rec_origin_now#unreadable:}); the brief verdict was discarded and the order was NOT retired"
+        continue ;;
+    esac
+    if [ "$rec_origin_now" != "$rec_origin_pre" ]; then
+      no_record=$(( no_record + 1 ))
+      log_line "$name: not re-offered — checkout repository destination at $wt changed during brief grading (recorded '$rec_origin_pre', current '$rec_origin_now'); the brief verdict was discarded and the order was NOT retired"
+      continue
+    fi
     if [ "$bgrc" = 80 ]; then
       # ⛔ A REFUSED BRIEF OLDER THAN THE TTL IS A FOSSIL, AND IT IS RETIRED RATHER THAN REPORTED FOR EVER
       # (agent-infra#4007). #3958 made this pass STOP replaying the refused brief -- correct, and it left
@@ -844,12 +1059,16 @@ pass() {
       # NO VERDICT: say so, and let the DISPATCHER own the refusal (see `brief_verdict`).
       log_once "$name:unvalidated" "$name: the brief could not be revalidated before this offer ($BRIEF_GATE_WHY) — handing the offer to the dispatcher, which owns this refusal"
     fi
+    if [ "$bgrc" = 0 ] && [ -n "${BRIEF_GATE_WARN:-}" ]; then
+      log_once "$name:unverified" "$name: the brief gate admitted the order with an UNVERIFIED remote check on worktree $wt: $BRIEF_GATE_WARN"
+    fi
     if [ "$DRY" = 1 ]; then
       log_line "DRY-RUN would re-offer $name in $wt (kind=$kind cap=${capr}s) — the order's worker is dead"
       n_offered=$(( n_offered + 1 )); refilled=$(( refilled + 1 ))
       continue
     fi
     local out rc
+    _clear_git_repo_env
     out="$(bounded "$SPAWN_CALL_TIMEOUT" bash "$DISPATCH" "$name" "$wt" "$prompt" "$capr" "$kind" 2>&1)"; rc=$?
     if [ "$rc" -ne 0 ]; then
       refused=$(( refused + 1 ))
@@ -861,6 +1080,7 @@ pass() {
     if [ "$STATUS_KIND" = LIVE ]; then
       offer_append "$name" "$sig" accepted
       refilled=$(( refilled + 1 )); n_offered=$(( n_offered + 1 )); live=$(( live + 1 )); dead=$(( dead - 1 ))
+      live_names="$live_names $name"
       log_line "$name: RE-OFFERED in $wt (kind=$kind cap=${capr}s) — the order's dead worker was replaced ($live/$cap live)"
     elif [ -f "$BG_DIR/$name.rc" ]; then
       # ⛔ ACCEPTED, AND ALREADY OVER. The dispatcher took the order and the worker has ENDED (a
