@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16224-github-collision.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16224-github-import-collision"
+    },
+    {
+      "kind": "sha",
+      "value": "d08bc750dbd230977c4162c309747303c8e7a86f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16224-github-collision"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1544,
+  "ended_at": 1797419635,
+  "exit_code": 0,
+  "heartbeat_at": 1797419635,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-16224-github-collision-1797418091-p1613671-55f25832",
+  "lease_until": 1797456235,
+  "pid": 1613671,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797418091,
+  "state": "DONE",
+  "tag": "fix-16224-github-collision",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16224-github-collision"
+}
