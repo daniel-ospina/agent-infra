@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16486.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16224-github-import-collision"
+    },
+    {
+      "kind": "sha",
+      "value": "c565cba81699840cc29729b6109230fe61dc880b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16486"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 8279,
+  "ended_at": 1797429435,
+  "exit_code": 0,
+  "heartbeat_at": 1797429435,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16486-1797421156-p3393396-a1b9abb0",
+  "lease_until": 1797466035,
+  "pid": 3393396,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797421156,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16486",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16486"
+}
