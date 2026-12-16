@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-55-rebase-ci-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/49-prior-delivery-hold-checks"
+    },
+    {
+      "kind": "sha",
+      "value": "4bf509496d6235fe5dfbb47c259d73ea68b4d6ff"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite/.worktrees/issue-49-outreach-history"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 1806,
+  "ended_at": 1797384035,
+  "exit_code": 143,
+  "heartbeat_at": 1797384035,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-gtm-55-rebase-ci-dec15-1797382229-p802986-8e8d382b",
+  "lease_until": 1797386435,
+  "pid": 802986,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797382229,
+  "state": "FAILED",
+  "tag": "gtm-55-rebase-ci-dec15",
+  "worktree": "/home/cmux/gtm-suite/.worktrees/issue-49-outreach-history"
+}
