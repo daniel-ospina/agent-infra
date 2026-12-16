@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16411.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16406-eviction-plateau-quantization"
+    },
+    {
+      "kind": "sha",
+      "value": "ae1fb6c15b56f7f901d18d4b63a03349a509f76d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16411"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1972,
+  "ended_at": 1797391994,
+  "exit_code": 0,
+  "heartbeat_at": 1797391994,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16411-1797390022-p1662191-9e502fbb",
+  "lease_until": 1797428594,
+  "pid": 1662191,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797390022,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16411",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16411"
+}
