@@ -3339,6 +3339,12 @@ function repair_led(cl,   n, w, i, low) {
 BEGIN {
   # (the same class the severity scanner uses, so the two readers cannot drift: §BI-2 asserts it)
   num = "[0-9]+|a|an|couple([[:space:]-]+of)?|half([[:space:]-]+a)?[[:space:]-]+dozen|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|dozen|single|sole|lone|several|multiple|many"
+  # ⛔ THE NON-ARTICLE NUMERAL CLASS (this lane — `num` minus the standalone `a`/`an` alternatives):
+  # the [P3]-note gate below must tell "the numeral IS the article" apart from a spelled compound
+  # numeral that merely CONTAINS a standalone `a` (`half a dozen`, `a couple of`, `a dozen`), so it
+  # re-tests the fragment against this class; a fragment matching a non-article numeral is a real
+  # count and is never skipped.
+  non_art_num = num; sub(/[|]a[|]an[|]/, "|", non_art_num)
   # (`failures?|errors?` were MISSING while the sibling scanner is fed `defect(s)` — P2, ninth fresh
   # review of #2288: `CLEAN — 2 blocking failures remain.` recorded a signed clean record)
   noun = "findings?|blockers?|issues?|defects?|bugs?|failures?|errors?|regressions?|vulnerabilit(y|ies)|violations?|problems?"
@@ -3383,12 +3389,50 @@ BEGIN {
   # IGNORECASE is gawk-only, so the fold is explicit; the printed fragment is lowercase, which is fine
   # in a refusal message.
   line = tolower($0)
+  # ⛔ A [P3] NOTE LINE IS NON-BLOCKING BY CONTRACT (issue #4233, FOURTH SHAPE — the prose
+  # second-reader fired on the explanation inside a P3 note, MEASURED three ways: `" a live failure"`
+  # in `#4481`, a dated filename `-15-issue`, and `"an error"` — each a count-shaped substring inside
+  # a line the reviewer tagged NON-blocking). A P3 note explains the CONSEQUENCE of the nit, so its
+  # prose is the natural register for count-shaped words; reading it as a count of blocking findings
+  # is exactly the over-block the contract in this file says a P3 never is. The gate near `print frag`
+  # below therefore narrows the count reader on a [P3]-LEADING line to a LINE that SMEARS a
+  # BLOCKING signal — a P0-P2 severity token (singular or plural), a blocking-severity WORD
+  # (`critical`/`high`/`major`/`blocker`/`medium`, plus plurals — the same vocabulary the
+  # BLOCK_SPAN_AWK `noun()`/`label()` reads), ANYWHERE on the line — the one case where a P3 tag is a
+  # smuggling attempt rather than a note. A negated form (`non-blocking`, `nonblocking`,
+  # `non blocking`, `non-critical`, etc.) is stripped before the smear test, so a note that SAYS it
+  # is non-blocking is not read as a blocker. It is confined to [P3]-leading lines, so every non-P3 line is read exactly as before, and
+  # the severity scanner is untouched either way.
+  p3note = (line ~ /^[[:space:]]*\[p3\]([^[:alnum:]]|$)/)
   # ⛔ ONE BLANKING RULE FOR EVERY LINE (P1, fresh review at `f3875382b204`): the gate lives INSIDE
   # `unquote` (table row only), so there is no per-pass blanking regime left to disagree about — and
   # the former `QUOTE_OK` carve-out is provably unnecessary, because a table row can never be
   # verdict-shaped: every VD_* pattern is anchored at `^[[:space:]]*` on a CLEAN/ISSUES/`Verdict:`
   # token, and the first non-space character of a table row is `|`.
   line = unquote(line)
+  p3_smear = 0
+  if (p3note) {
+    # ⛔ BLANK PATH/FILENAME TOKENS BEFORE THE COUNT ARMS RUN (issue #4233, fourth shape — the
+    # dated-filename false-block): a [P3] note that NAMES a file location is citing where the nit
+    # lives, not reporting a count of findings, so the digit runs inside such a token (`15-issue` in a
+    # dated plan filename, the `:9` line number) are count-shaped but not counts. The token is blanked
+    # to spaces before the count arms and the smear test read it. ⛔ NO INTERVAL EXPRESSIONS (mawk does
+    # not support `{n,m}`); the two forms are written out as optional groups instead. Confined to
+    # [P3]-leading lines, so every non-P3 line is read exactly as before.
+    gsub(/[[:alnum:]_.-]+[\/][[:alnum:]_.\/-]*[.][[:alnum:]_]+([:][[:digit:]]+)?/, " ", line)
+    gsub(/[[:digit:]][[:digit:]][[:digit:]][[:digit:]]-[[:digit:]][[:digit:]]-[[:digit:]][[:digit:]][[:alnum:]_-]*[.][[:alnum:]_]+([:][[:digit:]]+)?/, " ", line)
+    # ⛔ STRIP THE NEGATION BEFORE THE SMEAR TEST (issue #4233): `non-blocking`/`nonblocking`/`non
+    # blocking` (and `non-blocker`/`non-blockers`) says the finding is NOT blocking, so its
+    # `blocking`/`blocker` must not smear the line; the same negation applies to the word severities
+    # (`non-critical`, `non-medium`, etc.). The strip is narrow on purpose —
+    # `non[[:space:]-]*(block(ing|ers?)|criticals?|highs?|majors?|mediums?)` — so `not blocking` (a
+    # free-standing negation, the fail-closed direction) is left intact and still smears. The smear
+    # tokens admit plurals (`p0s`/`p1s`/`p2s`, `blockers`, `criticals`/`highs`/`majors`/`mediums`) so a
+    # word-severity count cannot slip past the gate.
+    _p3l = line
+    gsub(/non[[:space:]-]*(block(ing|ers?)|criticals?|highs?|majors?|mediums?)/, "", _p3l)
+    p3_smear = (_p3l ~ /(^|[^[:alnum:]])(p[0-2]s?|blocking|blockers?|criticals?|highs?|majors?|mediums?)([^[:alnum:]]|$)/)
+  }
   for (arm = 1; arm <= 3; arm++) {
     re = (arm == 1) ? fwd : (arm == 2 ? mir : mul)
     off = 0; rest = line
@@ -3450,6 +3494,29 @@ BEGIN {
       # defect remains and needs a fix`, `a blocking defect that round 1 fixed still remains` all recorded a
       # signed clean record, while their numeral twins refused.)
       if (frag ~ /^([^[:alnum:]]*)(a|an)([[:space:]-]|$)/ && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/ && (cl " " _aftcl) ~ ("(^|[^[:alnum:]])(" repair ")([^[:alnum:]]|$)")) continue
+      # ⛔ THE [P3] NOTE GATE (issue #4233, fourth shape — see `p3note`/`p3_smear` above): on a line
+      # the reviewer tagged non-blocking, a count-shaped substring is the NOTE speaking, not a reported
+      # blocker — EXCEPT it must never swallow a REAL count. The gate therefore skips, on a
+      # [P3]-leading line that does NOT smear a blocking signal, ONLY a FORWARD-ARM fragment whose
+      # numeral IS the indefinite article (`a`/`an` — a hypothetical mention, the natural register of
+      # the note) and that carries NO live-finding cue. Three tightened bounds (P1, round-8 fresh
+      # review — MEASURED: the old `(^|[^[:alnum:]])(a|an)([^[:alnum:]]|$)` matched a standalone `a`
+      # ANYWHERE in the fragment, so a spelled compound numeral containing a standalone `a` —
+      # `half a dozen defects` — and non-article forms (`(a)`, the mirror/multiplier arms) were each
+      # skipped as if they were a hypothetical article, minting a signed CLEAN over a stated non-zero
+      # count of findings):
+      #   (1) `arm == 1` + `^[^[:alnum:]()]*(a|an)[[:space:]-]` — the fragment must START at the
+      #       article; a leading paren is a parenthesised numeral, not an article, and the
+      #       mirror/multiplier arms are never the hypothetical article of the note;
+      #   (2) `frag !~ non_art_num` — the fragment must NOT match the `num` class with `a`/`an` removed,
+      #       so a real count whose spelled numeral contains a standalone `a` (`half a dozen defects`,
+      #       `a couple of issues`, `a dozen defects`) still refuses;
+      #   (3) the cue test is anchored on both sides (`(^|[^[:alnum:]])…([^[:alnum:]]|$)`) and still
+      #       reads `cl " " frag " " _cue`, so an article that carries a live cue (`a defect remains`)
+      #       or any count on a line that smears a blocking signal still refuses — a [P3] tag cannot
+      #       smuggle a blocking count past the reader. Confined to [P3]-leading lines: every non-P3
+      #       line is read exactly as before.
+      if (p3note && !p3_smear && arm == 1 && frag ~ /^[^[:alnum:]()]*(a|an)[[:space:]-]/ && frag !~ ("(^|[^[:alnum:]])(" non_art_num ")([^[:alnum:]]|$)") && (cl " " frag " " _cue) !~ /(^|[^[:alnum:]])(remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
       print frag
     }
   }
