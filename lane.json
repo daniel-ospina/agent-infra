@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/triage-stale-prs-a-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "chore/triage-stale-prs-a-dec15"
+    },
+    {
+      "kind": "sha",
+      "value": "3309e31fc75af5e68e10342cd54c17ad7defe401"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/triage-stale-prs-a-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1613,
+  "ended_at": 1797390303,
+  "exit_code": 0,
+  "heartbeat_at": 1797390303,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-triage-stale-prs-a-dec15-1797388690-p1267624-493a6d80",
+  "lease_until": 1797394503,
+  "pid": 1267624,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797388690,
+  "state": "DONE",
+  "tag": "triage-stale-prs-a-dec15",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/triage-stale-prs-a-dec15"
+}
