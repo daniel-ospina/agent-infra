@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16552.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16543-pr-closing-reconcile"
+    },
+    {
+      "kind": "sha",
+      "value": "bee3fd7c153cb765ea0208e86de33d5da520bce1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16552"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 6665,
+  "ended_at": 1797459471,
+  "exit_code": 0,
+  "heartbeat_at": 1797459471,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-16552-1797452806-p4013214-18898b54",
+  "lease_until": 1797496071,
+  "pid": 4013214,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797452806,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16552",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16552"
+}
