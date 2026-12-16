@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16428.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15643-interface-skos-alignment"
+    },
+    {
+      "kind": "sha",
+      "value": "31b048312745b17394a2c79386385dc9297ce1aa"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16428"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 822,
+  "ended_at": 1797394078,
+  "exit_code": 0,
+  "heartbeat_at": 1797394078,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16428-1797393256-p2972780-27f3458b",
+  "lease_until": 1797430678,
+  "pid": 2972780,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797393256,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16428",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16428"
+}
