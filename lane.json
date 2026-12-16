@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16537.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16502-custom-pack-and-record-skos-seeding"
+    },
+    {
+      "kind": "sha",
+      "value": "f8c86e5269d18399963a7069d88f7a70fe9ce553"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16537"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5397,
+  "ended_at": 1797450744,
+  "exit_code": 0,
+  "heartbeat_at": 1797450744,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-16537-1797445347-p1539592-87d7df13",
+  "lease_until": 1797487344,
+  "pid": 1539592,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797445347,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16537",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16537"
+}
