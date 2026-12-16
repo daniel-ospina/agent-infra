@@ -1154,22 +1154,23 @@ consume_farm_red() {
 settle_farm_alarm() {
     [ "$ALARM_ON" = "1" ] || return 0
     [ "$REC_FARM_NROWS" = "0" ] || return 0
-    local prev_box prev_issue slug
+    local prev_box prev_issue slug ref_label
     prev_box="$(alarm_state_get box)"
     prev_issue="$(alarm_state_get issue)"
     [ -n "$prev_issue" ] && [ "$prev_box" = "$ALARM_BOX" ] || return 0
     slug="$(alarm_slug)"
     [ -n "$slug" ] || return 0
+    ref_label="${REF:-${REC_REF:-unresolved}}"
     if _alarm_gh issue close "$prev_issue" --repo "$slug" \
-        --comment "Auto-closed: the farm on \`$ALARM_BOX\` now MATCHES \`$REC_REF\` (\`${FARM_DEST:-?}\` graded clean this pass, ref=$(short "${REF_SHA:-?}"), deployed=$REC_DEPLOYED). The condition this alarm names is no longer true." >/dev/null 2>&1; then
+        --comment "Auto-closed: the farm on \`$ALARM_BOX\` now MATCHES \`$ref_label\` (\`${FARM_DEST:-?}\` graded clean this pass, ref=$(short "${REF_SHA:-?}"), deployed=$REC_DEPLOYED). The condition this alarm names is no longer true." >/dev/null 2>&1; then
         rm -f "$ALARM_STATE" 2>/dev/null || true
         REC_ALARM="closed:$prev_issue"
-        log_line "alarm: the farm on $ALARM_BOX now matches $REC_REF — closed #$prev_issue (an alarm that cannot clear itself is an orphan)"
+        log_line "alarm: the farm on $ALARM_BOX now matches $ref_label — closed #$prev_issue (an alarm that cannot clear itself is an orphan)"
     else
         # ⛔ NOT THE BARE NUMBER: on a GREEN pass a bare `alarm=3` reads as "filed", so `ok=1 rc=0 alarm=3`
         # advertised a live farm alarm. The value names the state a human must still clear.
         REC_ALARM="unclosed:$prev_issue"
-        log_line "alarm: the farm on $ALARM_BOX now matches $REC_REF, but closing #$prev_issue FAILED — the alarm is stale and still open (recorded unclosed:)"
+        log_line "alarm: the farm on $ALARM_BOX now matches $ref_label, but closing #$prev_issue FAILED — the alarm is stale and still open (recorded unclosed:)"
     fi
     return 0
 }
@@ -1217,15 +1218,23 @@ alarm_graded_stamp() {
 # A suppressed tick publishes no list (it did not grade), which left `farm_rows=not-graded` in the record
 # for up to a window — a dangling pointer on exactly the red the issue describes. The grade that STANDS
 # is the one the alarm was filed from, so its pointer is carried in the key and restored.
+# ⛔ THE CURRENT PASS WINS OVER THE KEY. Reading the key first persisted a STALE count beside a fresh
+# grade (measured on pi-cell-2: a fresh `farm_n=2` was recorded as the standing `farm_n=1`), and the
+# next suppressed tick then re-published that stale count over the record. The key is the fallback for
+# a pass that did NOT grade (''|not-graded), never an override of one that did.
 alarm_rows_pointer() {
     local v
-    v="$(alarm_state_get rows_file)"
-    case "$v" in ''|not-graded) printf '%s' "${REC_FARM_ROWS:-not-graded}" ;; *) printf '%s' "$v" ;; esac
+    case "${REC_FARM_ROWS:-}" in
+        ''|not-graded) v="$(alarm_state_get rows_file)"; printf '%s' "${v:-not-graded}" ;;
+        *) printf '%s' "$REC_FARM_ROWS" ;;
+    esac
 }
 alarm_farm_n() {
     local v
-    v="$(alarm_state_get farm_n)"
-    case "$v" in ''|not-graded) printf '%s' "${REC_FARM_NROWS:-not-graded}" ;; *) printf '%s' "$v" ;; esac
+    case "${REC_FARM_NROWS:-}" in
+        ''|not-graded) v="$(alarm_state_get farm_n)"; printf '%s' "${v:-not-graded}" ;;
+        *) printf '%s' "$REC_FARM_NROWS" ;;
+    esac
 }
 
 checker_fingerprint() { # <path> -> fp, or none
@@ -1237,17 +1246,38 @@ checker_fingerprint() { # <path> -> fp, or none
     printf 'fp:%s' "$out"
 }
 
+# ⛔ THE ISSUE NAMES THE REF, NOT ITS SHORT SHA: `REC_REF` is the 12-char head sha, so the body read
+# ``- `87cb25b9b03a` ships: `87cb25b9b03a` `` — a tautology instead of the ref an operator compares.
+# The drifted rows are excerpted (fenced, bounded) so a reader need not open the artifact to see names.
+alarm_rows_excerpt() {
+    local p="${REC_FARM_ROWS:-}" rows total
+    [ "$REC_ACTION" = "farm-drift" ] || return 0
+    case "$p" in ''|none|not-graded|unwritable) return 0 ;; esac
+    [ -f "$p" ] && [ -r "$p" ] || return 0
+    rows="$(grep -v '^[[:space:]]*#' "$p" 2>/dev/null | grep -v '^[[:space:]]*$' 2>/dev/null || true)"
+    [ -n "$rows" ] || return 0
+    printf '```\n'
+    printf '%s\n' "$rows" | head -10
+    total="$(printf '%s\n' "$rows" | grep -c . 2>/dev/null || true)"
+    case "$total" in ''|*[!0-9]*) total=0 ;; esac
+    if [ "$total" -gt 10 ]; then
+        printf '... and %s more in %s\n' "$((total - 10))" "$p"
+    fi
+    printf '```'
+}
+
 farm_alarm_body() { # <extra sentence>
     # ⛔ THE HEADLINE IS THE ACTION, NOT A GUESS (review P3). Seven of PREDICATE 4's red arms never
     # reach the grade at all (no farm, a dangling link, no checker, a checker inside the farm it grades),
     # and a body that opened with "the farm is not the code the ref ships" MISDIAGNOSED every one of
     # them. `action=` chooses the sentence and the arm's own verdict phrase is forwarded verbatim.
-    local cause
+    local cause ref_label
     case "$REC_ACTION" in
         farm-drift)        cause="the FARM this box EXECUTES carries bytes the ref does not ship" ;;
         farm-unverifiable) cause="the FARM could not be GRADED at all (a farm path or a checker that cannot be read) — cannot-verify is not a pass" ;;
         *)                 cause="the farm grade came back UNKNOWN (the checker could not answer, or its answer contradicted itself) — cannot-verify is not a pass" ;;
     esac
+    ref_label="${REF:-${REC_REF:-unresolved}}"
     printf '`harness-apply` refuses this box with its own code (rc=24, `#4237`), and now consumes it itself:
 **%s**.
 
@@ -1262,6 +1292,7 @@ farm_alarm_body() { # <extra sentence>
 - record: `%s`
 - remedy: %s
 %s
+%s
 
 The guard is behaving exactly as designed — the FARM
 (`%s`, the directory this box EXECUTES) is not what the ref ships, so every farmed script (the verdict
@@ -1269,11 +1300,11 @@ parser, `record-review.sh`, `brief-gate.sh`, the claim helpers) is merged on mai
 issue is auto-filed once per (box, pinned head); the pass will not re-file it while nothing changes,
 and it closes itself on the first pass that grades the farm clean.
 ' \
-        "$cause" "$ALARM_BOX" "$REC_DEPLOYED" "$REC_REF" "$(short "${REF_SHA:-unresolved}")" "$REC_PIN_BEHIND" \
+        "$cause" "$ALARM_BOX" "$REC_DEPLOYED" "$ref_label" "$(short "${REF_SHA:-unresolved}")" "$REC_PIN_BEHIND" \
         "$REC_DEPLOYED_AGE" "${FARM_DEST:-unset}" "$REC_FARM_NROWS" \
         "$PASS_MODE" "$REC_BEHIND" "$REC_AHEAD" "$REC_DIRTY" "$REC_ACTION" \
         "$(bounded "${REC_DETAIL:-no diagnosis recorded}")" "$RECORD" \
-        "${REC_REMEDY:-none}" "${1:-}" "${FARM_DEST:-unset}"
+        "${REC_REMEDY:-none}" "$(alarm_rows_excerpt)" "${1:-}" "${FARM_DEST:-unset}"
 }
 
 # ⛔ ONE ROW VOCABULARY AND ONE SUMMARY PROOF, SHARED BY BOTH ARMS THAT READ A CHECKER'S OUTPUT (review

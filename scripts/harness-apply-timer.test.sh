@@ -4500,8 +4500,17 @@ if [ "${FARM_CLEAN:-0}" = 1 ]; then
     printf 'check-farm-drift: ok — 0 stale (0 farm-declared; 0 outside the farm), 0 declared-but-absent, 0 unsourced, of 1 deployed file(s) (1 sourced, 1 matching) against origin/main (sync) in %s.\n' "$PWD/src"
     exit 0
 fi
-printf 'pr-doctor.py | aaaa11112222 | bbbb11112222 | STALE\n' >&2
-printf 'check-farm-drift: DRIFT — 1 stale (1 farm-declared — a re-run must fix these; 0 outside the farm), 0 declared-but-absent, 0 unsourced, of 1 deployed file(s) (1 sourced, 0 matching) against origin/main (sync) in %s.\n' "$PWD/src"
+N="${FARM_ROWS_N:-1}"
+i=1
+while [ "$i" -le "$N" ]; do
+    if [ "$N" = 1 ]; then
+        printf 'pr-doctor.py | aaaa11112222 | bbbb11112222 | STALE\n' >&2
+    else
+        printf 'drift-%s.py | aaaa11112222 | bbbb11112222 | STALE\n' "$i" >&2
+    fi
+    i=$((i + 1))
+done
+printf 'check-farm-drift: DRIFT — %s stale (%s farm-declared — a re-run must fix these; 0 outside the farm), 0 declared-but-absent, 0 unsourced, of %s deployed file(s) (%s sourced, 0 matching) against origin/main (sync) in %s.\n' "$N" "$N" "$N" "$N" "$PWD/src" >&2
 printf '   Next: re-run the farm (bash pi-bootstrap/setup.sh) for the files above, then re-run this.\n'
 exit 1
 FARM
@@ -4821,6 +4830,57 @@ case "$(grep -c 'issue reopen' "$GH_LOG" | tr -d ' ')" in
     *) ok "T30 F2 …and the PIN-MOVED limb REOPENS a hand-closed standing issue before it comments" ;;
 esac
 assert_eq "$(rec30 alarm)" "$ISSUE_F2" "T30 F2 …on the SAME issue (one condition, one ticket, never a duplicate for a moved pin)"
+# ── ARM 11 (#4705/#4706): THE BODY NAMES THE REF AND THE DRIFTED ROWS, AND A FRESH GRADE'S COUNT WINS ──
+# #4706 measured the body saying ``- `<short sha>` ships: `<same short sha>` `` (REC_REF is the 12-char
+# head, not the ref) and naming no drifting file at all; #4705 measured a fresh `farm_n=2` persisted as
+# the standing `farm_n=1` because the state read ran BEFORE the pass's own current values, then the
+# suppressed tick re-published the stale count over `harness-apply.status`.
+rm -rf "$T/t30/state"; mkdir -p "$T/t30/state"; : >"$GH_LOG"; printf '0' >"$GH_COUNTER"
+OUT="$(run_pass30 "$T/t30" 2>&1)"; RC=$?
+assert_eq "$RC" "24" "T30 A11 control: the 1-row stale farm reds and files"
+assert_contains "$(cat "$STATEP" 2>/dev/null || true)" "farm_n=1" "T30 A11 control: the standing key records farm_n=1"
+SHIP30="$(git -C "$CLONE" rev-parse origin/main | cut -c1-12)"
+BODY11="$(cat "$GH_LOG")"
+assert_contains "$BODY11" "- \`origin/main\` ships: \`$SHIP30\`" \
+    "T30 A11 the issue body names the REF (origin/main), not its own short sha, beside the shipped sha"
+assert_contains "$BODY11" '```' "T30 A11 the farm-drift issue body carries a fenced excerpt of the drifted rows"
+assert_contains "$BODY11" "pr-doctor.py" "T30 A11 …and the drifted filename is in the body a reader sees"
+# The pin moves and the new grade finds TWO drifted rows: the fresh count must replace the standing 1.
+advance_origin t30 H1.txt h1 >/dev/null
+SHIP31="$(git -C "$T/o-t30" rev-parse main | cut -c1-12)"
+OUT="$(FARM_ROWS_N=2 run_pass30 "$T/t30" 2>&1)"; RC=$?
+assert_eq "$RC" "24" "T30 A11 a moved pin with 2 drifting rows is still red"
+assert_eq "$(cat "$GH_COUNTER")" "1" "T30 A11 …and it COMMENTS on the standing issue (one condition, one ticket)"
+assert_contains "$(cat "$GH_LOG")" "- \`origin/main\` ships: \`$SHIP31\`" \
+    "T30 A11 the moved-pin comment names the ref and the new shipped sha"
+assert_contains "$(cat "$STATEP" 2>/dev/null || true)" "farm_n=2" \
+    "T30 A11 the fresh grade's farm_n=2 WINS over the standing farm_n=1 in the alarm key"
+ROWS31="$(grep -m1 '^rows_file=' "$STATEP" 2>/dev/null | sed 's/^rows_file=//' || true)"
+assert_contains "$(cat "$ROWS31" 2>/dev/null || true)" "drift-2.py" \
+    "T30 A11 …and rows_file still points at the freshly published 2-row list"
+OUT="$(FARM_ROWS_N=2 run_pass30 "$T/t30" 2>&1)"; RC=$?
+assert_eq "$RC" "24" "T30 A11 the unchanged tick is suppressed"
+assert_eq "$(rec30 retry)" "suppressed" "T30 A11 …and says so"
+assert_eq "$(rec30 farm_n)" "2" \
+    "T30 A11 the suppressed tick's harness-apply.status reports farm_n=2 (not the stale 1)"
+assert_contains "$(cat "$(rec30 farm_rows)" 2>/dev/null || true)" "drift-2.py" \
+    "T30 A11 …and its farm_rows= names the 2-row artifact"
+# Truncation: a 12-row drift must inline at most 10 and count the rest with the path.
+rm -f "$STATEP"; : >"$GH_LOG"
+OUT="$(FARM_ROWS_N=12 run_pass30 "$T/t30" 2>&1)"; RC=$?
+assert_eq "$RC" "24" "T30 A11 a 12-row drift reds and files a fresh issue"
+BODY12="$(cat "$GH_LOG")"
+assert_contains "$BODY12" "drift-1.py" "T30 A11 the 12-row issue body includes the first drifted row"
+assert_contains "$BODY12" "drift-10.py" "T30 A11 …and the tenth"
+assert_absent "$BODY12" "drift-11.py" "T30 A11 …truncating cleanly at 10 rows"
+assert_contains "$BODY12" "... and 2 more in " "T30 A11 …and counting the remaining 2 with the artifact path"
+# Auto-close comment names the ref too (bug 2, close path).
+printf 'clean bytes for the 4705 arm\n' >"$T/t30/home/.pi/agent/scripts/pr-doctor.py"
+: >"$GH_LOG"
+OUT="$(FARM_CLEAN=1 run_pass30 "$T/t30" 2>&1)"; RC=$?
+assert_eq "$RC" "0" "T30 A11 control: a clean grade closes the alarm"
+assert_contains "$(cat "$GH_LOG")" "now MATCHES \`origin/main\`" \
+    "T30 A11 the auto-close comment names the REF (origin/main), not its short sha"
 unset GH_LOG GH_COUNTER FARM_ARGV GH_OUT GH_CREATE_MODE GH_ISSUE_STATE GH_REOPEN_RC GH_BREAK_STATE_DIR HARNESS_APPLY_ALARM_REPO
 
 echo
