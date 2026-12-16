@@ -90,6 +90,21 @@ SERVER_NAME = "orchestrator"
 SERVER_VERSION = "0.2.0"
 PROTOCOL_VERSION = "2024-11-05"
 
+# Outbound JSON-RPC stdio lines must fit under the client's line reader (Antigravity breaks around
+# 16 KiB). Default 14 KiB leaves headroom; ORCH_MCP_MAX_FRAME_BYTES can override with a positive int.
+def _validated_frame_bytes(raw: Optional[str]) -> Optional[int]:
+    if not raw:
+        return None
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if val > 0 else None
+
+
+MAX_STDIO_FRAME_BYTES = _validated_frame_bytes(os.environ.get("ORCH_MCP_MAX_FRAME_BYTES")) or 14_336
+DISPATCH_PREVIEW_BYTES = 2_048
+
 # ── what this server wraps ────────────────────────────────────────────────────────────────────
 # ONE table, and it is the source of truth for three things at once: path resolution, the
 # `instrument_versions()` payload, and the start gate. Adding a tool without adding its module here
@@ -142,18 +157,10 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lane.list",
         "description": (
-            "Every lane the fleet has a STATE RECORD for, with the four-state reading "
-            "RUNNING | DONE | FAILED | EXPIRED. Answers, from the records alone: which lanes are "
-            "running; which finished and with what artifacts/shas; which failed and why; which "
-            "expired (no heartbeat past the stated budget, no terminal record); and the oldest "
-            "unfinished lane. `EXPIRED` is DERIVED from the record's lease — never written. "
-            "`liveness: true` adds the LANE-STATE-DECISION-TREE reading per lane (steps 1-4 as "
-            "`tools/fleet/liveness.py::evaluate`, step 6 as the same function applied to the child); "
-            "`pool: true` adds the `pi` PROCESS population — the lanes that hold a record and the ones "
-            "that hold none — because a lane the registry never recorded is still a process on this "
-            "box. "
-            "`tree: true` includes the child nodes. An unreadable registry returns UNMEASURED(<cmd> "
-            "+ <error>), NEVER an empty list: unknown is not zero. Read-only."
+            "Every lane with a STATE RECORD: RUNNING | DONE | FAILED | EXPIRED (derived from lease). "
+            "`liveness:true` adds decision-tree verdict; `pool:true` adds `pi` processes; `tree:true` "
+            "includes children. Unreadable registry is UNMEASURED(<cmd>+<error>), never empty. "
+            "Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -163,15 +170,11 @@ TOOLS: List[Dict[str, Any]] = [
                 "host": {"type": "string", "description": "only lanes recorded on this host"},
                 "repo": {"type": "string", "description": "only lanes for this owner/name"},
                 "liveness": {"type": "boolean",
-                             "description": "add the decision-tree reading (one fleet sample; "
-                                            "costs one `lane-status.py --json --sample 2`)"},
+                             "description": "add decision-tree reading (one fleet sample)"},
                 "pool": {"type": "boolean",
-                         "description": "add the `pi` PROCESS pool — the population no session store "
-                                        "can contain (`pi -p --no-session` leaves no transcript, #1777). "
-                                        "Costs one CPU sample window (~15 s). Omitted, the payload "
-                                        "says UNMEASURED rather than reporting zero"},
+                         "description": "add `pi` process pool (~15 s); omitted = UNMEASURED"},
                 "tree": {"type": "boolean",
-                         "description": "also verdict each lane's `task` child with the SAME function"},
+                         "description": "also verdict each lane's `task` child"},
             },
             "additionalProperties": False,
         },
@@ -180,13 +183,10 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lane.show",
         "description": (
-            "One lane's state record: state, state_reason (which cites the numbers the state was "
-            "derived from), host/pid, branch/worktree, started_at/heartbeat_at/lease_until/budget_s, "
-            "and the artifacts a DONE record is required to name. `liveness: true` adds the "
-            "decision-tree reading — `alive` | `working` | `frozen` | `finished` | `no-verdict`, plus "
-            "`dead: true` (and `state: \"dead\"`) ONLY on positive death evidence. Returns NOT-FOUND — "
-            "exit-style — for an id with no record, which is a lookup outcome and NOT one of the "
-            "states. Read-only."
+            "One lane's state record: state + reason, host/pid, branch/worktree, timestamps/budget, "
+            "and DONE artifacts. `liveness:true` adds alive | working | frozen | finished | "
+            "no-verdict (+ `dead:true` on positive death evidence). Missing id is NOT-FOUND, a lookup "
+            "outcome not a state. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -195,8 +195,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "liveness": {"type": "boolean", "description": "add the decision-tree reading"},
                 "tree": {"type": "boolean", "description": "also verdict this lane's `task` child"},
                 "content": {"type": "boolean",
-                            "description": "also attach the WIP words axis (`lane-wip.py --json`): "
-                                           "step 5's INPUT, never its classification"},
+                            "description": "also attach the WIP words axis (`lane-wip.py --json`)"},
             },
             "required": ["lane_id"],
             "additionalProperties": False,
@@ -206,11 +205,9 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lane.artifact",
         "description": (
-            "WHAT is this lane's work in progress — the LAST ASSISTANT TURN, not the verdict (a verdict "
-            "cannot tell 'finished' from 'stopped with work left'). Words axis: `lane-wip.py --json`. "
-            "Files axis (optional): `lane-artifacts.sh` over the cells — `pattern` or `name` selects it, "
-            "and 'none written' is a VALUE, not an error. Also reads the board's `LANE-DONE` line for "
-            "this lane when one exists. Read-only."
+            "One lane's work in progress: LAST ASSISTANT TURN (words axis, `lane-wip.py`) and optional "
+            "files axis (`lane-artifacts.sh`). 'none written' is a value, not an error; unreadable is "
+            "UNMEASURED. Also reads LANE-DONE. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -230,12 +227,9 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.census",
         "description": (
-            "A repo-parameterised census, one typed object per repo plus this box's capacity: P0/P1 "
-            "open·with-PR·NONE (`beta-progress.py --repo --json`), the placement gate and the fleet-wide "
-            "capacity channel (`capacity.sh`), and this box's harness identity (`box-status.sh`). EVERY "
-            "figure carries `measured_at`, `age_m` and `source`, and `platform` names which of the TWO "
-            "capacity calibrations applies (macOS laptop vs Linux cell — one threshold across both "
-            "fails in the reassuring direction). Read-only."
+            "Repo-parameterised census: P0/P1 open·with-PR·NONE per repo plus box capacity and "
+            "harness identity. Every figure carries measured_at, age_m and source; `platform` names "
+            "which capacity calibration applies (macOS laptop vs Linux cell). Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -252,10 +246,9 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "pr.queue",
         "description": (
-            "The PR queue for one repo: `pr_state.py`'s 15 actions (CLOSE-STALE, WAIT:*, REPAIR-CONFLICT, "
-            "FIX-RED, RERUN-FLAKE, REVIEW, LAND …), its head-bound attestation fidelity, and the 6 "
-            "classes the issue names as a VIEW over them (`class`), never as a replacement. An unreadable "
-            "board is UNMEASURED, never an empty queue. Read-only."
+            "The PR queue for one repo: `pr_state.py`'s 15 actions, head-bound attestation fidelity, "
+            "and the 6 classes as a VIEW (`class`), never a replacement. An unreadable board is "
+            "UNMEASURED, never an empty queue. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -273,10 +266,9 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "claim.check",
         "description": (
-            "The ref-claim registry for an issue, a PR or a head sha. ⛔ EVERY VERDICT IS AN ABSTENTION: "
-            "a claim asserts a declared OWNERSHIP window, never that a process is alive — and an absent "
-            "key is HEAD-scoped and transient, so it is NEVER freedom. `readable: false` means the "
-            "namespace could not be consulted at all, which must never be read as 'no claims'. Read-only."
+            "The ref-claim registry for an issue, PR or head sha. EVERY VERDICT IS AN ABSTENTION: a "
+            "claim asserts a declared OWNERSHIP window, never liveness; absent is HEAD-scoped and "
+            "NEVER freedom. `readable:false` means unreadable. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -293,12 +285,10 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lane.dispatch",
         "description": (
-            "Launch ONE lane through the harness's own launcher (`nonblocking-dispatch.sh`, which "
-            "backgrounds `spawn-gate.sh::run_agent` — the load gate, the watchdog and the walltime row "
-            "are the launcher's, never re-implemented here). REFUSALS ARE TYPED and are a MAPPING onto "
-            "the existing vocabulary: 80 brief refused, 73 fork, 77 disk, 75 load, 74 land backlog, 78 "
-            "cannot-verify, 72 repo target — plus the two that had no code (`no-pid`, `branch-exists`). "
-            "Reads the pid from the `.pid` file, never from the launcher's stdout. MUTATING."
+            "Launch ONE lane via `nonblocking-dispatch.sh` (load gate, watchdog and walltime belong to "
+            "the launcher). REFUSALS ARE TYPED (80 brief, 73 fork, 77 disk, 75 load, 74 land backlog, "
+            "78 cannot-verify, 72 repo target, plus no-pid/branch-exists); AMBIGUOUS carries "
+            "retry_safe:false. Reads pid from the `.pid` file. MUTATING."
         ),
         "inputSchema": {
             "type": "object",
@@ -315,25 +305,17 @@ TOOLS: List[Dict[str, Any]] = [
                 # ── #4386: the optional REMOTE target. Every one is optional, so an existing local
                 # caller is unaffected; `box` is the discriminator and the rest are remote-only.
                 "box": {"type": "string",
-                        "description": "dispatch onto this cmux cloud cell (NAME or LABEL) instead of "
-                                       "this host — requires repo+branch, or worktree"},
+                        "description": "target cloud cell (NAME/LABEL); needs repo+branch or worktree"},
                 "repo": {"type": "string",
-                         "description": "remote-only: <owner>/<name> whose checkout on the cell hosts "
-                                        "the lane (a worktree is materialised at <primary>/.worktrees/"
-                                        "<name>)"},
-                "base": {"type": "string",
-                         "description": "remote-only: base branch to materialise from (default main)"},
+                         "description": "remote-only: <owner>/<name> checkout on the cell"},
+                "base": {"type": "string", "description": "remote-only: base branch (default main)"},
                 "create_worktree": {"type": "boolean",
-                                    "description": "remote-only: materialise the worktree explicitly"},
+                                    "description": "remote-only: materialise worktree explicitly"},
                 "reuse_worktree": {"type": "boolean",
-                                   "description": "remote-only: reuse an existing linked worktree on "
-                                                  "the branch (never a primary checkout)"},
-                "provider": {"type": "string",
-                             "description": "lane model provider; MUST be paired with model"},
-                "model": {"type": "string",
-                          "description": "lane model; MUST be paired with provider"},
-                "settle_s": {"type": "integer",
-                             "description": "how long the launcher settles before reporting (2..30)"},
+                                   "description": "remote-only: reuse an existing linked worktree"},
+                "provider": {"type": "string", "description": "lane provider; WITH model"},
+                "model": {"type": "string", "description": "lane model; WITH provider"},
+                "settle_s": {"type": "integer", "description": "settle wait seconds (2..30)"},
             },
             "required": ["name", "brief"],
             "additionalProperties": False,
@@ -344,30 +326,20 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "box.exec",
         "description": (
-            "Run ONE allowlisted command on one box over `cmux vm exec`, and return "
-            "{rc, stdout, stderr, timed_out, truncated}. ⛔ `argv` IS AN ARRAY — there is no shell "
-            "string anywhere in this path, because an allowlist over `sh -c` is defeated by `sh` itself. "
-            "A command that is not on the allowlist is a TYPED REFUSAL (`command-not-allowlisted`), never "
-            "a pass-through. ⛔ `timed_out` / `truncated` are CHANNEL facts: they are never evidence about "
-            "the box, and a timeout is never reported as `box-unreachable` (a disk-full guest answers "
-            "`running` while every exec times out). "
-            # ⛔ THE SHAPE A CALLER ACTUALLY READS. The inventory rows carry this, but the whole point of
-            # #2345 is that a caller keying on `rc` reads a dead link as success — so the description the
-            # caller is handed must say to branch on `outcome`, or the surface documents the defect.
-            "⛔ A LINK REFUSAL is a CHANNEL fact too: `outcome: CHANNEL-REFUSED` + `channel_refused` "
-            "(`link-refused` / `no-known-daemon` / `daemon-binary-absent`, three different remedies — the "
-            "last is on the CALLING box), plus `fail_open` when the transport exited 0 while refusing. "
-            "Branch on `outcome` where it is present, read `refused` / `unmeasured` first (those return "
-            "with NO outcome), and NEVER on `rc` alone. MUTATING."
+            "Run ONE allowlisted command over `cmux vm exec`; returns {rc, stdout, stderr, timed_out, "
+            "truncated, outcome}. `argv` IS AN ARRAY — no shell string; non-allowlisted is a TYPED "
+            "REFUSAL. timed_out/truncated are CHANNEL facts. Link refusal is outcome CHANNEL-REFUSED "
+            "+ channel_refused plus fail_open. Branch on `outcome`, read `refused`/`unmeasured` "
+            "first, NEVER on `rc` alone. MUTATING."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "box": {"type": "string", "description": "cell label or vm name"},
                 "argv": {"type": "array", "items": {"type": "string"},
-                         "description": "the command AND its arguments, as separate strings"},
+                         "description": "command and arguments as separate strings"},
                 "timeout_s": {"type": "integer", "description": "channel timeout (default 60)"},
-                "max_output": {"type": "integer", "description": "stdout cap in bytes (default 20000)"},
+                "max_output": {"type": "integer", "description": "stdout cap in bytes (default 8000)"},
             },
             "required": ["box", "argv"],
             "additionalProperties": False,
@@ -378,12 +350,10 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "pr.review_record",
         "description": (
-            "Where a PR's review record stands: `current` | `stale` | `absent`, plus the head the record "
-            "is bound to, from `record-review.sh --check-carry` (the gate's OWN predicate, passed "
-            "POSITIONALLY). The seven verdicts keep their own names — `carry-patch` is RE-RECORD (not a "
-            "review cycle) and `nodigest`/`unreadable` are RETRY (not re-review) — so three different next "
-            "actions are never flattened into one. ⛔ This is step 1 of the five-step landing contract; it "
-            "is NEVER a substitute for the fresh review. Read-only."
+            "Where a PR's review record stands: current | stale | absent and the bound head, from "
+            "`record-review.sh --check-carry`. Seven verdicts keep their names (carry-patch = "
+            "RE-RECORD; nodigest/unreadable = RETRY). Step 1 of the landing contract; NEVER a "
+            "substitute for fresh review. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -400,12 +370,9 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "pr.closure_audit",
         "description": (
-            "What a merge ACTUALLY closed: `gh pr view --json closingIssuesReferences` compared against "
-            "the issue's OWN live `state`, emitting the closed / mentioned-but-open / still-open triple. "
-            "⛔ A `#N` MENTION in a title, body or branch is NOT a closure — that is exactly the FALSE "
-            "MERGED defect (7 PRs printed as merged, all seven `open`) this tool exists to replace. ⛔ And "
-            "ancestry is not evidence: the rail squash-merges, so a batch's constituents stay OPEN. "
-            "Read-only."
+            "What a merge ACTUALLY closed: `gh pr view --json closingIssuesReferences` vs each issue's "
+            "live state (closed / mentioned-but-open / still-open). ⛔ A `#N` MENTION is NOT a closure, "
+            "and ancestry is not evidence (squash merges). Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -421,12 +388,10 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.reminder",
         "description": (
-            "A settable, listable, cancellable reminder that SURVIVES a session restart: a file-backed "
-            "queue under the state dir (a queue in server memory dies with the server, and surviving a "
-            "restart is the requirement) plus the timer lifecycle `merge-reminder.py` already owns "
-            "(`--install-timer` / `--uninstall-timer` / `--interval`; launchd on macOS, a systemd user "
-            "timer on Linux). Delivery is confirmed by the TURN BOUNDARY, never by a send's exit status. "
-            "MUTATING for `set`/`cancel`; `list` writes nothing."
+            "A durable file-backed reminder queue plus timer lifecycle "
+            "(`--install-timer`/`--uninstall-timer`/`--interval`; launchd or systemd user timer). "
+            "Delivery is confirmed by the TURN BOUNDARY, never send exit status. MUTATING for "
+            "set/cancel; list writes nothing."
         ),
         "inputSchema": {
             "type": "object",
@@ -449,12 +414,10 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.beat_checkpoint",
         "description": (
-            "The durable cycle record. `read` is the LOOP-SAFE read path (`report.sh`, which reads only "
-            "durable artifacts) plus `cycle-record.sh`'s own verdict — HEALTHY / DEGRADED / "
-            "FORK-STARVED / ABSENT / UNREADABLE, where an absent or stale record is never healthy. "
-            "`write` appends one cycle record through `cycle_record_write`. ⛔ It records ARTIFACTS and "
-            "their verdict, never a claim, and it does not add a third checkpoint reader. Read-only for "
-            "`read`; MUTATING for `write`."
+            "The durable cycle record. `read` is loop-safe (`report.sh`) plus `cycle-record.sh` "
+            "verdict — HEALTHY / DEGRADED / FORK-STARVED / ABSENT / UNREADABLE (absent/stale never "
+            "healthy). `write` appends a record. Records artifacts/verdict, never a claim. Read-only "
+            "for read; MUTATING for write."
         ),
         "inputSchema": {
             "type": "object",
@@ -474,33 +437,24 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.branch_watch",
         "description": (
-            "Has this branch appeared / moved on its remote? A CHECK, NEVER A WAIT — no loop, no sleep, "
-            "no watch mode, no daemon and no timer live behind this tool: it answers from one targeted "
-            "`git ls-remote --heads <remote> refs/heads/<branch>` per branch (no fetch, no worktree, no "
-            "graph) and the CALLER polls on its own clock. `op: status` reports per branch "
-            "{branch, sha, present, appeared, moved, announced_sha} and writes NOTHING, so --read-only "
-            "still answers it. `op: notify` sends ONE flattened line through `cmux_dispatch.py` for a "
-            "branch whose sha differs from the last one that pane was told about, and records that sha "
-            "ONLY when the dispatcher's verdict is `consumed` (0) — a `queued` (4), "
-            "`sent-but-not-consumed` (1) or transport (3) verdict records nothing, so the next poll "
-            "retries. MUTATING for `notify` only. An unreadable remote is `UNMEASURED(unreadable + ...)`, "
-            "NEVER `present: false`: an absence nobody measured is the one answer that cannot be checked."
+            "Has this branch appeared / moved on its remote? A CHECK, never a wait (no loop/daemon; "
+            "caller polls). `op:status` reports {branch, sha, present, appeared, moved, announced_sha} "
+            "and writes nothing. `op:notify` sends ONE nudge via cmux_dispatch.py and records sha "
+            "ONLY on `consumed`. Unreadable remote is UNMEASURED, NEVER `present:false`. MUTATING "
+            "for notify only."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": ["status", "notify"]},
                 "repo": {"type": "string",
-                         "description": "a path to a git checkout (or any URL git accepts) whose "
-                                        "`remote` is configured. NEVER implicit: this server's own cwd is "
-                                        "$AGENT_INFRA_PATH, so a default would answer about a different "
-                                        "repo than the caller asked about"},
+                         "description": "git checkout path or URL; NEVER implicit"},
                 "branches": {"type": "array", "items": {"type": "string"},
                              "description": "branch names, at most 20 per call"},
                 "remote": {"type": "string", "description": "remote name (default origin)"},
                 "pane": {"type": "string",
-                         "description": "status: derive appeared/moved from THIS pane's last announced "
-                                        "sha; omitted means no prior observation, so moved is null"},
+                         "description": "status: derive appeared/moved from THIS pane's last sha; "
+                                        "omitted yields null"},
                 "workspace": {"type": "string", "description": "notify: the cmux workspace to nudge"},
                 "label": {"type": "string", "description": "notify: the dispatcher's display label"},
             },
@@ -2220,9 +2174,15 @@ def _dispatch_remote(mods: Modules, args: Dict[str, Any], name: str, box: str,
     argv += ["--json"]
 
     ran = run_module(mods, "remote_dispatch", argv, timeout=DISPATCH_REMOTE_TIMEOUT_S, cap=100_000)
+    stdout_preview, stdout_truncated, stdout_bytes = _text_preview(ran.stdout)
+    stderr_preview, stderr_truncated, stderr_bytes = _text_preview(ran.stderr)
     payload.update({"dispatch_id": dispatch_id, "argv": ran.argv, "exit_code": ran.rc,
-                    "stdout": ran.stdout, "stderr": ran.stderr,
+                    "stdout": stdout_preview, "stderr": stderr_preview,
+                    "stdout_truncated": stdout_truncated, "stderr_truncated": stderr_truncated,
+                    "stdout_bytes": stdout_bytes, "stderr_bytes": stderr_bytes,
                     "refusal_vocabulary": {str(k): v for k, v in DISPATCH_REFUSALS.items()}})
+    if stdout_truncated or stderr_truncated:
+        payload["frame_truncated"] = True
     parsed = None
     text = (ran.stdout or "").strip()
     if text and not ran.timed_out:
@@ -2265,8 +2225,9 @@ def _dispatch_remote(mods: Modules, args: Dict[str, Any], name: str, box: str,
         })
         return True, payload
     payload["outcome"] = parsed.get("outcome")
-    for key in ("refused", "detail", "pid", "log", "worktree", "retry_safe", "next_action",
-                "agent_started", "agent_ran", "capability_gate_note", "log_artifact_note",
+    for key in ("refused", "detail", "pid", "log", "worktree", "started", "retry_safe",
+                "next_action", "agent_started", "agent_ran", "capability_gate_note",
+                "log_artifact_note",
                 "detach_backend", "unit_or_session", "log_bytes", "worker_exit_code",
                 "dispatcher_exit_code"):
         if key in parsed:
@@ -2988,9 +2949,9 @@ def _box_exec(mods: Modules, args: Dict[str, Any], read_only: bool) -> Tuple[boo
     elif timeout_s > MAX_TIMEOUT_S:
         timeout_s = MAX_TIMEOUT_S
     try:
-        cap = int(args.get("max_output") or 20_000)
+        cap = int(args.get("max_output") or 8_000)
     except (TypeError, ValueError):
-        cap = 20_000
+        cap = 8_000
     if cap < 0:
         cap = 20_000
     elif cap > MAX_CAP:
@@ -3040,6 +3001,8 @@ def _box_exec(mods: Modules, args: Dict[str, Any], read_only: bool) -> Tuple[boo
         "argv_executed": ran.argv,
         "source": "cmux vm exec",
     })
+    if ran.truncated:
+        payload["frame_truncated"] = True
     if ran.error:
         payload["unmeasured"] = ran.unmeasured()
         return True, payload
@@ -3471,10 +3434,148 @@ def _error(msg_id: Any, code: int, message: str) -> Dict[str, Any]:
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
 
 
+def _max_frame_bytes() -> int:
+    return _validated_frame_bytes(os.environ.get("ORCH_MCP_MAX_FRAME_BYTES")) or MAX_STDIO_FRAME_BYTES
+
+
+def _encode_frame(obj: Any) -> str:
+    return json.dumps(obj, separators=(",", ":"), default=str) + "\n"
+
+
+def _frame_bytes(obj: Any) -> int:
+    return len(_encode_frame(obj).encode("utf-8"))
+
+
+def _text_preview(text: Any, max_bytes: int = DISPATCH_PREVIEW_BYTES) -> Tuple[str, bool, int]:
+    raw = (text or "").encode("utf-8", "replace")
+    if len(raw) <= max_bytes:
+        return (text or ""), False, len(raw)
+    return raw[:max_bytes].decode("utf-8", "ignore"), True, len(raw)
+
+
 def _tool_result(payload: Any, is_error: bool) -> Dict[str, Any]:
-    return {"content": [{"type": "text", "text": json.dumps(payload, indent=2, sort_keys=True,
+    return {"content": [{"type": "text", "text": json.dumps(payload, sort_keys=True,
+                                                            separators=(",", ":"),
                                                             default=str)}],
             "isError": bool(is_error)}
+
+
+# Control/verdict fields are never dropped to satisfy the transport bound.
+_PROTECTED_FRAME_KEYS = frozenset({
+    "outcome", "refused", "unmeasured", "error", "dispatch_id", "started",
+    "retry_safe", "refusal_vocabulary", "rc", "timed_out", "measured_at",
+    "frame_truncated", "frame_limit_bytes", "original_frame_bytes",
+})
+_FRAME_META_KEYS = ("frame_truncated", "frame_limit_bytes", "original_frame_bytes")
+_TRUNC_MARK = "...[truncated]"
+
+
+def _bound_tree(node: Any, max_chars: int, list_cap: int, key: Optional[str] = None) -> Tuple[Any, bool]:
+    changed = False
+    if isinstance(node, dict):
+        out: Dict[str, Any] = {}
+        for k, v in node.items():
+            if k in _PROTECTED_FRAME_KEYS:
+                out[k] = v
+                continue
+            nv, child_changed = _bound_tree(v, max_chars, list_cap, k)
+            if child_changed:
+                changed = True
+            out[k] = nv
+        if changed and isinstance(out.get("truncated"), bool) and not out["truncated"]:
+            out["truncated"] = True
+        return out, changed
+    if isinstance(node, list):
+        items = node
+        if len(items) > list_cap:
+            items = items[:list_cap]
+            changed = True
+        out_list: List[Any] = []
+        for v in items:
+            nv, child_changed = _bound_tree(v, max_chars, list_cap, None)
+            if child_changed:
+                changed = True
+            out_list.append(nv)
+        return out_list, changed
+    if isinstance(node, str) and len(node) > max_chars:
+        return node[:max_chars] + _TRUNC_MARK, True
+    return node, False
+
+
+def _frame_summary_envelope(payload: Any, original_bytes: int, limit: int) -> Dict[str, Any]:
+    envelope: Dict[str, Any] = {}
+    if isinstance(payload, dict):
+        for k, v in payload.items():
+            if k in _PROTECTED_FRAME_KEYS:
+                envelope[k] = v
+        for k, v in payload.items():
+            if k not in envelope and isinstance(v, (str, int, float, bool, type(None))):
+                envelope[k] = v
+    envelope.update({"frame_truncated": True, "frame_limit_bytes": limit,
+                     "original_frame_bytes": original_bytes})
+    return envelope
+
+
+def _fit_tool_result(payload: Any, is_error: bool,
+                     max_frame_bytes: Optional[int] = None,
+                     msg_id: Any = None) -> Dict[str, Any]:
+    """Bound the outbound JSON-RPC frame, preserving control/verdict fields and truthfully annotating cuts."""
+    limit = _max_frame_bytes() if max_frame_bytes is None else int(max_frame_bytes)
+    candidate = _tool_result(payload, is_error)
+    if _frame_bytes(_result(msg_id, candidate)) <= limit:
+        return candidate
+    original_bytes = _frame_bytes(_result(msg_id, candidate))
+    try:
+        working = json.loads(json.dumps(payload, default=str))
+    except (TypeError, ValueError):
+        working = payload
+    if not isinstance(working, dict):
+        working = {"payload": working}
+    working.update({"frame_truncated": True, "frame_limit_bytes": limit,
+                    "original_frame_bytes": original_bytes})
+    passes = ((2048, 1000), (512, 200), (128, 50), (32, 10), (8, 2))
+    for max_chars, list_cap in passes:
+        working, _changed = _bound_tree(working, max_chars, list_cap)
+        candidate = _tool_result(working, is_error)
+        if _frame_bytes(_result(msg_id, candidate)) <= limit:
+            return candidate
+    envelope = _frame_summary_envelope(payload, original_bytes, limit)
+    candidate = _tool_result(envelope, is_error)
+    if _frame_bytes(_result(msg_id, candidate)) <= limit:
+        return candidate
+    for cap in (512, 128, 32, 8):
+        envelope, _changed = _bound_tree(envelope, cap, 2)
+        candidate = _tool_result(envelope, is_error)
+        if _frame_bytes(_result(msg_id, candidate)) <= limit:
+            return candidate
+    while _frame_bytes(_result(msg_id, _tool_result(envelope, is_error))) > limit:
+        optional = [k for k in envelope
+                    if k not in _PROTECTED_FRAME_KEYS and k not in _FRAME_META_KEYS]
+        if not optional:
+            break
+        drop = max(optional, key=lambda k: _frame_bytes(envelope[k]))
+        envelope.pop(drop, None)
+        candidate = _tool_result(envelope, is_error)
+        if _frame_bytes(_result(msg_id, candidate)) <= limit:
+            return candidate
+    for k in list(envelope):
+        if k in _FRAME_META_KEYS:
+            continue
+        v = envelope[k]
+        if isinstance(v, str) and len(v) > 64:
+            envelope[k] = v[:64] + _TRUNC_MARK
+    candidate = _tool_result(envelope, is_error)
+    if _frame_bytes(_result(msg_id, candidate)) <= limit:
+        return candidate
+    if "refusal_vocabulary" in envelope:
+        envelope.pop("refusal_vocabulary", None)
+        candidate = _tool_result(envelope, is_error)
+        if _frame_bytes(_result(msg_id, candidate)) <= limit:
+            return candidate
+    minimal = {"frame_truncated": True, "frame_limit_bytes": limit,
+               "original_frame_bytes": original_bytes,
+               "error": "UNMEASURED(frame trimmed to %d-byte limit; payload omitted)" % limit}
+    return _tool_result(minimal, is_error)
 
 
 class Server:
@@ -3611,10 +3712,10 @@ def handle(server: "Server", request: Dict[str, Any]) -> Optional[Dict[str, Any]
         try:
             is_err, payload = server.call(name, args)
         except Exception as exc:                       # noqa: BLE001 - a tool failure is a RESULT
-            return _result(msg_id, _tool_result(
+            return _result(msg_id, _fit_tool_result(
                 {"error": "UNMEASURED(tool %s raised %s: %s)" % (name, type(exc).__name__, exc)},
-                True))
-        return _result(msg_id, _tool_result(payload, is_err))
+                True, msg_id=msg_id))
+        return _result(msg_id, _fit_tool_result(payload, is_err, msg_id=msg_id))
     return _error(msg_id, -32601, "method not found: %r" % (method,))
 
 
@@ -3648,7 +3749,7 @@ def serve(stdin=None, stdout=None, mods: Optional[Modules] = None,
     pending: List[Any] = []
 
     def emit(obj: Dict[str, Any]) -> None:
-        line = json.dumps(obj) + "\n"
+        line = _encode_frame(obj)
         with write_lock:
             stdout.write(line)
             stdout.flush()
@@ -3722,9 +3823,9 @@ def serve(stdin=None, stdout=None, mods: Optional[Modules] = None,
 
         deadline_s = _tool_deadline_s()
         state = _CallState(async_name, msg_id, time.monotonic() + deadline_s)
-        timeout_response = _result(msg_id, _tool_result(
+        timeout_response = _result(msg_id, _fit_tool_result(
             {"error": "UNMEASURED(tool %s timed out after %.1fs; the request was isolated and any "
-                      "later result is discarded)" % (async_name, deadline_s)}, True))
+                      "later result is discarded)" % (async_name, deadline_s)}, True, msg_id=msg_id))
 
         def _on_timeout(st: "_CallState" = state, name: str = async_name,
                         resp_timeout: Dict[str, Any] = timeout_response,
