@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16398-code-freshness.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16398-code-freshness-async"
+    },
+    {
+      "kind": "sha",
+      "value": "d23ff7161a715991eba502cb9320c990da9f8875"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16398-code-freshness"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3607,
+  "ended_at": 1797393139,
+  "exit_code": 143,
+  "heartbeat_at": 1797393139,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-16398-code-freshness-1797389532-p3472711-50413b19",
+  "lease_until": 1797397339,
+  "pid": 3472711,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797389532,
+  "state": "FAILED",
+  "tag": "fix-16398-code-freshness",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16398-code-freshness"
+}
