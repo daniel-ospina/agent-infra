@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16006-queue-id.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16006-queue-source-identity"
+    },
+    {
+      "kind": "sha",
+      "value": "f914bf026a0b1de1dbed0255775443fb9902b4f0"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/fix-16006-queue-id"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1213,
+  "ended_at": 1797385032,
+  "exit_code": 0,
+  "heartbeat_at": 1797385032,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-16006-queue-id-1797383819-p2258260-3da6dfd3",
+  "lease_until": 1797421632,
+  "pid": 2258260,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797383819,
+  "state": "DONE",
+  "tag": "fix-16006-queue-id",
+  "worktree": "/home/cmux/fx15583/.worktrees/fix-16006-queue-id"
+}
