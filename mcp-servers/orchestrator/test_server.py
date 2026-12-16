@@ -2766,6 +2766,40 @@ def test_S23_liveness_skips_terminal_records_and_bounds_slow_probes(env, tmp_pat
     assert payload["liveness"]["L"]["state"] == "finished"
 
 
+def test_S23b_liveness_default_budget_calls_fleet_rows(env, monkeypatch):
+    """Production constants must not skip fleet_rows; teardown allowance is outside the work budget."""
+    smod = server_mod(monkeypatch)
+    reg = smod.Registry(smod.Modules())
+    calls = []
+
+    def fake_fleet_rows(timeout=smod.FLEET_ROWS_DEFAULT_S):
+        calls.append(timeout)
+        return [], "stub-fleet-sample"
+
+    monkeypatch.setattr(reg.liveness, "fleet_rows", fake_fleet_rows)
+    assert smod.LIVENESS_BUDGET_S > 0
+    payload = {}
+    reg._attach(payload, [{"lane_id": "L", "state": "DONE", "pid": 1, "worktree": "/tmp/wt1"}],
+                {"liveness": True, "tree": False})
+    assert len(calls) == 1 and calls[0] > 0, calls
+    assert payload["liveness_source"] == "stub-fleet-sample", payload["liveness_source"]
+    assert payload["liveness"]["L"]["state"] == "finished"
+
+    class _ShowModule:
+        def collect(self, _ns):
+            return (True, "detail", [{"lane_id": "L", "state": "DONE", "pid": 1,
+                                      "worktree": "/tmp/wt1"}], 0, None, {"source": "shared"})
+
+        def coverage(self, _source):
+            return "shared"
+
+    reg.module = _ShowModule()
+    err, got = reg.show({"lane_id": "L", "liveness": True})
+    assert err is False and got["lane_id"] == "L"
+    assert len(calls) == 2 and calls[1] > 0, calls
+    assert got["liveness"]["state"] == "finished"
+
+
 def test_S24_slow_tool_does_not_block_subsequent_mcp_call(env, monkeypatch):
     """#4699 root cause 3: a slow tool must not starve later tools or protocol responses."""
     import time

@@ -1457,6 +1457,14 @@ def test_T37c_cache_fallbacks_and_corrupt_classification(box, tmp_path, monkeypa
         assert not os.path.exists(os.path.join(bad_root, "lane-registry-cache")), bad_root
     monkeypatch.setenv("LANE_REGISTRY_CACHE", str(root))
 
+    # (e2) Unusable cache path (parent is a regular file -> OSError) falls back to a temp bare repo.
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    monkeypatch.setenv("LANE_REGISTRY_CACHE", str(blocker / "cache-root"))
+    ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt and lane in records, _d
+    monkeypatch.setenv("LANE_REGISTRY_CACHE", str(root))
+
     # (f) Unresolvable registry_repo() (flat copy + deleted cwd) must not break explicit remote.
     doomed = tmp_path / "doomed"
     doomed.mkdir()
@@ -1485,6 +1493,49 @@ def test_T37c_cache_fallbacks_and_corrupt_classification(box, tmp_path, monkeypa
     ok, detail, records, corrupt = mod._read_remote_from(str(bad_repo), 20.0)
     assert ok is False and corrupt is True and records == {}, (ok, detail, corrupt)
     assert counts["fetch"] == 1, counts
+
+    # (g2) Present commit whose lane.json is a tree (non-blob payload) is corrupt, not UNMEASURED.
+    weird_repo = tmp_path / "weird-payload.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(weird_repo)], check=True)
+    wblob = subprocess.check_output(["git", "-C", str(weird_repo), "hash-object", "-w", "--stdin"],
+                                    input=b"x").decode().strip()
+    inner = subprocess.check_output(["git", "-C", str(weird_repo), "mktree"],
+                                    input=("100644 blob %s\tx\n" % wblob).encode()).decode().strip()
+    wtree = subprocess.check_output(["git", "-C", str(weird_repo), "mktree"],
+                                    input=("040000 tree %s\tlane.json\n" % inner).encode()).decode().strip()
+    wcommit = subprocess.check_output(["git", "-C", str(weird_repo), "commit-tree", wtree],
+                                      input=b"tree lane.json\n", env=mod._git_env()).decode().strip()
+    subprocess.run(["git", "-C", str(weird_repo), "update-ref", "refs/lanes/weird", wcommit],
+                   check=True)
+    ok, detail, records, corrupt = mod._read_remote_from(str(weird_repo), 20.0)
+    assert ok is False and corrupt is True and records == {}, (ok, detail, corrupt)
+
+    # (g3) Mixed missing objects: a present-commit/missing-payload entry wins over an absent one
+    # regardless of ref ordering (corrupt never becomes UNMEASURED).
+    bad_sha = subprocess.check_output(
+        ["git", "-C", str(bad_repo), "rev-parse", "refs/lanes/bad-payload"]).decode().strip()
+    a_blob = subprocess.check_output(["git", "-C", str(bad_repo), "hash-object", "-w", "--stdin"],
+                                     input=b"{}").decode().strip()
+    a_tree = subprocess.check_output(["git", "-C", str(bad_repo), "mktree"],
+                                     input=("100644 blob %s\tlane.json\n" % a_blob).encode()).decode().strip()
+    a_commit = subprocess.check_output(["git", "-C", str(bad_repo), "commit-tree", a_tree],
+                                       input=b"a-absent\n", env=mod._git_env()).decode().strip()
+    subprocess.run(["git", "-C", str(bad_repo), "update-ref", "refs/lanes/a-absent", a_commit],
+                   check=True)
+    real_batch = mod._cat_file_batch
+    real_present = mod._commits_present
+
+    def _fake_batch(repo, items, deadline):
+        out = real_batch(repo, items, deadline)
+        return [None if lid == "a-absent" else b for (_sha, lid), b in zip(items, out)]
+
+    monkeypatch.setattr(mod, "_cat_file_batch", _fake_batch)
+    monkeypatch.setattr(mod, "_commits_present",
+                        lambda repo, shas, deadline: ({bad_sha} & set(shas)))
+    ok, detail, records, corrupt = mod._read_remote_from(str(bad_repo), 20.0)
+    assert ok is False and corrupt is True, (ok, detail, corrupt)
+    monkeypatch.setattr(mod, "_cat_file_batch", real_batch)
+    monkeypatch.setattr(mod, "_commits_present", real_present)
 
     # (h) Slow/failing gc never fails a valid read (and gc runs only after fetch, under lock).
     seen_gc = []

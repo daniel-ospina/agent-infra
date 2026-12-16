@@ -1469,12 +1469,11 @@ class Registry:
             return
         deadline = time.monotonic() + LIVENESS_BUDGET_S
         rem = deadline - time.monotonic()
-        rows_timeout = rem - RUN_TEARDOWN_ALLOWANCE_S
-        if rows_timeout <= 0:
-            lane_rows, note = None, ("UNMEASURED(liveness + fleet_rows skipped: no budget after "
-                                     "teardown allowance)")
+        if rem <= 0:
+            lane_rows, note = None, ("UNMEASURED(liveness + fleet_rows skipped: no timeout budget "
+                                     "remaining)")
         else:
-            lane_rows, note = self.liveness.fleet_rows(timeout=min(FLEET_ROWS_DEFAULT_S, rows_timeout))
+            lane_rows, note = self.liveness.fleet_rows(timeout=min(FLEET_ROWS_DEFAULT_S, rem))
         tree = bool(args.get("tree"))
         per: Dict[str, Any] = {}
         summary: Dict[str, int] = {}
@@ -1514,13 +1513,12 @@ class Registry:
                 if args.get("liveness"):
                     deadline = time.monotonic() + LIVENESS_BUDGET_S
                     rem = deadline - time.monotonic()
-                    rows_timeout = rem - RUN_TEARDOWN_ALLOWANCE_S
-                    if rows_timeout <= 0:
+                    if rem <= 0:
                         lane_rows, note = None, ("UNMEASURED(liveness + fleet_rows skipped: no "
-                                                 "budget after teardown allowance)")
+                                                 "timeout budget remaining)")
                     else:
                         lane_rows, note = self.liveness.fleet_rows(
-                            timeout=min(FLEET_ROWS_DEFAULT_S, rows_timeout))
+                            timeout=min(FLEET_ROWS_DEFAULT_S, rem))
                     got["liveness"] = self.liveness.read(row, lane_rows, note,
                                                          tree=bool(args.get("tree")),
                                                          deadline=deadline)

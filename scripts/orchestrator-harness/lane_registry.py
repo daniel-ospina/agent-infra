@@ -730,6 +730,10 @@ class _CacheLockTimeout(Exception):
     """A cache lock was not acquired before the overall deadline."""
 
 
+class _CorruptRecord(Exception):
+    """A remote payload object is malformed (not a blob / truncated) — corrupt, not UNMEASURED."""
+
+
 _CACHE_PROCESS_LOCKS: Dict[str, threading.Lock] = {}
 _CACHE_PROCESS_LOCKS_GUARD = threading.Lock()
 
@@ -936,7 +940,7 @@ def _cat_file_batch(repo: str, items: Sequence[Tuple[str, str]], deadline: float
     for sha, _lane in items:
         nl = buf.find(b"\n", pos)
         if nl < 0:
-            raise GitError(argv, 1, "truncated batch header for %s" % sha)
+            raise _CorruptRecord("truncated batch header for %s" % sha)
         header = buf[pos:nl].decode("utf-8", "replace")
         pos = nl + 1
         parts = header.split()
@@ -944,15 +948,15 @@ def _cat_file_batch(repo: str, items: Sequence[Tuple[str, str]], deadline: float
             out.append(None)
             continue
         if len(parts) < 3 or parts[1] != "blob":
-            raise GitError(argv, 1, "unexpected batch header: %s" % header)
+            raise _CorruptRecord("unexpected batch header: %s" % header)
         try:
             size = int(parts[2])
         except ValueError:
-            raise GitError(argv, 1, "bad batch size: %s" % header)
+            raise _CorruptRecord("bad batch size: %s" % header)
         body = buf[pos:pos + size]
         pos += size
         if len(body) != size:
-            raise GitError(argv, 1, "truncated batch body for %s" % sha)
+            raise _CorruptRecord("truncated batch body for %s" % sha)
         if buf[pos:pos + 1] == b"\n":
             pos += 1
         out.append(body)
@@ -1001,7 +1005,10 @@ def _read_from_repo(repo: str, url: str, ref_order: Sequence[str],
         return [(cached[lid], lid) for lid in ref_order if lid in cached]
 
     items = _items()
-    bodies = _cat_file_batch(repo, items, deadline)
+    try:
+        bodies = _cat_file_batch(repo, items, deadline)
+    except _CorruptRecord as exc:
+        return False, "%s: %s" % (source, exc), {}, True
     missing = [(sha, lid) for (sha, lid), body in zip(items, bodies) if body is None]
     if missing and not fetched_this_call and allow_rebuild:
         # Warm-cache missing object (cache fault, NOT remote corrupt): rebuild/refetch once.
@@ -1012,16 +1019,20 @@ def _read_from_repo(repo: str, url: str, ref_order: Sequence[str],
             return False, detail, {}, False
         cached = _for_each_ref_lane_map(repo, deadline)
         items = _items()
-        bodies = _cat_file_batch(repo, items, deadline)
+        try:
+            bodies = _cat_file_batch(repo, items, deadline)
+        except _CorruptRecord as exc:
+            return False, "%s: %s" % (source, exc), {}, True
         missing = [(sha, lid) for (sha, lid), body in zip(items, bodies) if body is None]
     if missing:
         present = _commits_present(repo, [sha for sha, _lid in missing], deadline)
         for sha, lid in missing:
-            if sha not in present:
-                return (False, "%s: commit %s for %s unavailable after fetch (UNMEASURED)"
-                        % (source, sha, lid), {}, False)
-            return (False, "%s: %s/%s unreadable: %s missing from commit"
-                    % (source, NS, lid, PAYLOAD_PATH), {}, True)
+            if sha in present:
+                return (False, "%s: %s/%s unreadable: %s missing from commit"
+                        % (source, NS, lid, PAYLOAD_PATH), {}, True)
+        sha, lid = missing[0]
+        return (False, "%s: commit %s for %s unavailable after fetch (UNMEASURED)"
+                % (source, sha, lid), {}, False)
 
     records: Dict[str, Dict[str, Any]] = {}
     for (sha, lane_id), body in zip(items, bodies):
@@ -1138,7 +1149,9 @@ def _read_remote_from(url: str, timeout: float) -> Tuple[bool, str, Dict[str, Di
             return False, "%s: %s" % (source, exc), {}, False
         except _CacheFallback as exc:
             reject = str(exc)
-        except (GitError, OSError) as exc:
+        except OSError as exc:
+            reject = "cache path unusable: %s" % exc
+        except GitError as exc:
             return False, "%s: %s" % (source, exc), {}, False
         finally:
             if lock is not None:
