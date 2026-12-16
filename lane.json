@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16154-shared-cpu-prototype.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16154-shared-cpu-prototype"
+    },
+    {
+      "kind": "sha",
+      "value": "708e6a50f3733cb97b737b42c46beea5b2c7d58c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/16154-shared-cpu-prototype"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 172521,
+  "ended_at": 1797382221,
+  "exit_code": 143,
+  "heartbeat_at": 1797382221,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-16154-shared-cpu-prototype-1797209700-p4081916-7c0fe414",
+  "lease_until": 1797418821,
+  "pid": 4081916,
+  "reason": "signal:TERM",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797209700,
+  "state": "FAILED",
+  "tag": "16154-shared-cpu-prototype",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/16154-shared-cpu-prototype"
+}
