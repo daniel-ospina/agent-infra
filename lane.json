@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/ai-4699-review-r2-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4699-mcp-lane-list-hang"
+    },
+    {
+      "kind": "sha",
+      "value": "b6c75b1b6c82684ecfa973e87487abad47ebb80a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-wt/4699-mcp-lane-list-hang"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1601,
+  "ended_at": 1797386592,
+  "exit_code": 0,
+  "heartbeat_at": 1797386592,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-ai-4699-review-r2-dec15-1797384991-p111543-e5e40bfd",
+  "lease_until": 1797390792,
+  "pid": 111543,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797384991,
+  "state": "DONE",
+  "tag": "ai-4699-review-r2-dec15",
+  "worktree": "/home/cmux/agent-infra-wt/4699-mcp-lane-list-hang"
+}
