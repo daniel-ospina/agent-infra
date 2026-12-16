@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dm-1781.log"
+    },
+    {
+      "kind": "branch",
+      "value": "test/1781-oneoff-settle-post-observations"
+    },
+    {
+      "kind": "sha",
+      "value": "7f064f82e6d7dc15c48a7da612c321355b46d49e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/issue-1781"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 2235,
+  "ended_at": 1797463203,
+  "exit_code": 0,
+  "heartbeat_at": 1797463203,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dm-1781-1797460968-p1934238-66f7c750",
+  "lease_until": 1797466203,
+  "pid": 1934238,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797460968,
+  "state": "DONE",
+  "tag": "dm-1781",
+  "worktree": "/home/cmux/DMeer/.worktrees/issue-1781"
+}
