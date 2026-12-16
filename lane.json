@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/docs-1771-migration-ledger-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/1771-blog-migrations-ledger"
+    },
+    {
+      "kind": "sha",
+      "value": "97336e2cd955ca1b6910e92c533a716fe2a63e5d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/docs-1771-migration-ledger-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 1351,
+  "ended_at": 1797392312,
+  "exit_code": 0,
+  "heartbeat_at": 1797392312,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-docs-1771-migration-ledger-dec15-1797390961-p511780-7858634d",
+  "lease_until": 1797394712,
+  "pid": 511780,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797390961,
+  "state": "DONE",
+  "tag": "docs-1771-migration-ledger-dec15",
+  "worktree": "/home/cmux/DMeer/.worktrees/docs-1771-migration-ledger-dec15"
+}
