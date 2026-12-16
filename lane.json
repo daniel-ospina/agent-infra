@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-58-record-r3-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/51-brief-draft-context"
+    },
+    {
+      "kind": "sha",
+      "value": "5dd540f99bdd25bd32f1fedb03ce593f68b04479"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite/.worktrees/issue-51-draft-context"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 2329,
+  "ended_at": 1797393270,
+  "exit_code": 0,
+  "heartbeat_at": 1797393270,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-gtm-58-record-r3-dec15-1797390941-p512426-fad3726b",
+  "lease_until": 1797396270,
+  "pid": 512426,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797390941,
+  "state": "DONE",
+  "tag": "gtm-58-record-r3-dec15",
+  "worktree": "/home/cmux/gtm-suite/.worktrees/issue-51-draft-context"
+}
