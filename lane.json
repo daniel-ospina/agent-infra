@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16183.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16160-concept-ledger-id"
+    },
+    {
+      "kind": "sha",
+      "value": "3962bd9486243e169e2b9f2d7a6dd78148b5d744"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16183"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1119,
+  "ended_at": 1797392209,
+  "exit_code": 0,
+  "heartbeat_at": 1797392209,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16183-1797391090-p2343657-7ec82d96",
+  "lease_until": 1797428809,
+  "pid": 2343657,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797391090,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16183",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16183"
+}
