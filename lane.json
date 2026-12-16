@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16456.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15703-sense-making-backend"
+    },
+    {
+      "kind": "sha",
+      "value": "023ca66f9431baf5559e99da98844fb821a292cc"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16456"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 6554,
+  "ended_at": 1797416147,
+  "exit_code": 0,
+  "heartbeat_at": 1797416147,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-16456-1797409593-p3750512-1d46836c",
+  "lease_until": 1797452747,
+  "pid": 3750512,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797409593,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16456",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16456"
+}
