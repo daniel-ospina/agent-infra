@@ -2330,3 +2330,32 @@ and the two-sample rule; wiring a *reader* that polls `task_status` twice and ha
 separate change (the same boundary §13.5 states for the log axis), and `lane_liveness.py`'s
 population does not consult heartbeats today. Declared, not silently assumed: a lane is still read
 by the scheduled report exactly as it was before this input existed.
+
+
+## Bounded MCP liveness probes (agent-infra#4699)
+
+`tools/fleet/liveness.py` exposes `default_probe_timeout()`: 3.0 s by default, overridden to any
+positive finite number by `PI_PID_IDENTITY_TIMEOUT_S`. Every `probe_pid`/`probe_argv`/`argv_candidates`
+call is bounded by it, and a timeout returns `ProbeResult(2, "unknown", "probe-launch-failed:<Exc>")`
+which maps to `unreadable`/abstention — never `absent`, `zombie` or `dead`. `gather(..., deadline=...)`
+shares a caller's monotonic deadline: probes get `min(default_probe_timeout(), remaining)` and an
+exhausted budget skips the subprocess and sets `ps_ok=False` so `evaluate` abstains (`unknown`).
+
+The orchestrator MCP liveness axis applies these bounds as one **work** deadline per tool call:
+`LIVENESS_BUDGET_S = 8.0` covers `lane-status.py --json --sample 2` (`fleet_rows`, timeout capped at
+8 s and skipped when no budget remains) plus all per-row probes and child `gather` calls. A timed-out
+subprocess can add up to `RUN_TEARDOWN_ALLOWANCE_S = 30.0` s of kill/drain teardown, so the documented
+worst-case wall for a stalled `fleet_rows` is budget + allowance. Registry rows whose state is
+`DONE`, `FAILED` or `EXPIRED` are **terminal/archived**: the MCP spawns zero process probes for them
+(including `tree: true`, checked before the fleet-sample branch) and their `evidence_source.process`
+names the skip (`observed: "skipped"` with the existing pid-present dict keys; the pid-less terminal
+row keeps the string shape). Terminal rows leave `verdict: null`; recursive child skips use the
+existing `unknown` state vocabulary.
+
+Independently, `mcp-servers/orchestrator/server.py` dispatches known MCP `tools/call` requests on
+daemon workers with a per-tool deadline (`ORCH_MCP_TOOL_DEADLINE_S`, default 1035 s, clamped to 2×;
+the default covers `_box_exec`'s two sequential channel calls + `_resolve_box` + teardown allowances,
+with unbounded multi-item loops in `_closure_audit`, `fleet.census` and `claim.check`'s saved-work
+lookup documented as residuals where the outer deadline is a safety net). Mutation tools serialize on
+a deadline-bounded write lock; cancellation is atomic with starting execution; all stdout writes go
+through one emitter so one slow tool cannot wedge subsequent MCP calls.

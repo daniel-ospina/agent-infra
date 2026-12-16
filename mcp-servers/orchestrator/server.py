@@ -72,6 +72,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import secrets
@@ -512,6 +513,9 @@ TOOLS: List[Dict[str, Any]] = [
 ]
 
 TOOL_NAMES = tuple(t["name"] for t in TOOLS)
+READ_ONLY_TOOL_NAMES = frozenset(t["name"] for t in TOOLS
+                                 if t.get("annotations", {}).get("readOnlyHint"))
+MUTATING_TOOL_NAMES = frozenset(t["name"] for t in TOOLS if t["name"] not in READ_ONLY_TOOL_NAMES)
 
 # The surface the owner approved for Phase 2: 10 new names + the extended pair (§5.9).
 APPROVED_SURFACE = (
@@ -817,6 +821,23 @@ MAX_TIMEOUT_S = 420          # > the largest declared call site (400.0, `pr_stat
 # could not see (`timeout=timeout_s + 30` is not a literal).
 CHANNEL_MARGIN_S = 30        # the local kill fires this long AFTER the transport's own --timeout
 MAX_CHANNEL_TIMEOUT_S = MAX_TIMEOUT_S + CHANNEL_MARGIN_S
+# Outer per-tool deadline: a safety net for a wedged tool, NEVER a rewrite of a declared call site.
+RUN_TEARDOWN_ALLOWANCE_S = 30.0     # run(): 10s kill wait + two 10s drain joins on timeout
+BOX_RESOLVE_TIMEOUT_S = 45.0        # _resolve_box()'s declared call site
+TOOL_DEADLINE_S = (2 * MAX_CHANNEL_TIMEOUT_S + 2 * RUN_TEARDOWN_ALLOWANCE_S
+                   + BOX_RESOLVE_TIMEOUT_S + RUN_TEARDOWN_ALLOWANCE_S)
+
+
+def _tool_deadline_s() -> float:
+    raw = os.environ.get("ORCH_MCP_TOOL_DEADLINE_S")
+    if raw:
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            val = 0.0
+        if math.isfinite(val) and val > 0:
+            return min(val, TOOL_DEADLINE_S * 2)
+    return TOOL_DEADLINE_S
 MAX_CAP = 2_000_000          # a declared maximum for the returned-bytes cap
 _DEFAULT_TIMEOUT_S = 60.0    # what a degenerate/absent request falls back to
 _DEFAULT_CAP = 200_000
@@ -1008,6 +1029,8 @@ def parse_json(ran: Ran, what: str) -> Tuple[Optional[Any], Optional[str]]:
 # which silently drops the step-3 veto for every child older than one second — i.e. exactly the
 # `FINDING-lane-classifier-ignores-task-children` defect the step exists to fix.
 CHILD_ABANDON_S = 30 * 60
+LIVENESS_BUDGET_S = 8.0       # one lane.list/lane.show liveness attach work deadline
+FLEET_ROWS_DEFAULT_S = 8.0    # one lane-status.py --json --sample 2 call
 
 # ── the `pi` PROCESS pool: the population no session store can contain (#1777, #2921) ──────────
 # ⛔ WHY IT IS A DELTA ON `lane.list` AND NOT A THIRTEENTH NAME: #3382 §5.9 sanctions exactly this
@@ -1074,7 +1097,8 @@ class Liveness:
         except Exception:                              # noqa: BLE001 - an abstention, never a crash
             return None
 
-    def fleet_rows(self, timeout: float = 200.0) -> Tuple[Optional[List[Dict[str, Any]]], str]:
+    def fleet_rows(self, timeout: float = FLEET_ROWS_DEFAULT_S
+                   ) -> Tuple[Optional[List[Dict[str, Any]]], str]:
         """ONE fleet sample (`lane-status.py --json --sample 2`) — the beat's own call, not a second
         CPU reader (inventory D7). Returns (rows, note)."""
         ran = run_module(self.mods, "lane_status", ["--json", "--sample", "2"], timeout=timeout)
@@ -1084,7 +1108,7 @@ class Liveness:
         return (rows if isinstance(rows, list) else None), "lane-status.py --json --sample 2"
 
     def evidence(self, row: Dict[str, Any], lane_rows: Optional[List[Dict[str, Any]]],
-                 note: str) -> Tuple[Any, Dict[str, Any]]:
+                 note: str, deadline: Optional[float] = None) -> Tuple[Any, Dict[str, Any]]:
         """Build Evidence for ONE registry record, and say where each input came from."""
         lv = self.module
         sources: Dict[str, Any] = {}
@@ -1093,9 +1117,21 @@ class Liveness:
             return None, sources
         now_ms = _now() * 1000
         pid = row.get("pid")
+        rec_state = str(row.get("state") or "")
+        archived = rec_state in ("DONE", "FAILED", "EXPIRED")
         cands: List[Any] = []
         ps_ok = True
-        if pid is None:
+        if archived:
+            if pid is None:
+                sources["process"] = (
+                    "UNMEASURED(registry record names no pid; terminal-or-archived:%s — probe skipped)"
+                    % rec_state)
+            else:
+                sources["process"] = {
+                    "pid": int(pid), "observed": "skipped", "probe_rc": None,
+                    "source": "not probed",
+                    "fence": "terminal-or-archived:%s — process probe skipped" % rec_state}
+        elif pid is None:
             ps_ok = False
             sources["process"] = "UNMEASURED(registry record names no pid)"
         else:
@@ -1104,16 +1140,31 @@ class Liveness:
             # so asking it for one makes every registry lane read `ps-unreadable`. What can honestly be
             # said about a pid with no start stamp is "a process with this pid is alive", which is
             # `probe-argv`'s own claim, and it comes from the SAME identity library — not a second one.
-            probe = lv.probe_argv(int(pid))
-            observed = lv.observed_from_probe(probe.rc, probe.status)
-            if observed == "unreadable":
+            rem = None if deadline is None else deadline - time.monotonic()
+            if rem is not None and rem <= 0:
+                observed = "unreadable"
                 ps_ok = False
-            cands.append(lv.Candidate(pid=int(pid), observed=observed, kind="argv",
-                                      start_seconds=None, detail="registry-record"))
-            sources["process"] = {"pid": int(pid), "observed": observed, "probe_rc": probe.rc,
-                                  "source": "pid-identity.sh probe-argv",
-                                  "fence": "argv-presence only: the registry records no start seconds, so "
-                                           "no incarnation fence exists for this candidate"}
+                cands.append(lv.Candidate(pid=int(pid), observed=observed, kind="argv",
+                                          start_seconds=None, detail="probe-budget-exhausted"))
+                sources["process"] = {
+                    "pid": int(pid), "observed": observed, "probe_rc": 2,
+                    "source": "pid-identity.sh probe-argv",
+                    "fence": "argv-presence only: the registry records no start seconds, so "
+                             "no incarnation fence exists for this candidate",
+                    "unmeasured": "UNMEASURED(liveness probe budget exhausted)"}
+            else:
+                cap = lv.default_probe_timeout() if hasattr(lv, "default_probe_timeout") else 3.0
+                probe_timeout = cap if rem is None else min(cap, rem)
+                probe = lv.probe_argv(int(pid), timeout=probe_timeout)
+                observed = lv.observed_from_probe(probe.rc, probe.status)
+                if observed == "unreadable":
+                    ps_ok = False
+                cands.append(lv.Candidate(pid=int(pid), observed=observed, kind="argv",
+                                          start_seconds=None, detail="registry-record"))
+                sources["process"] = {"pid": int(pid), "observed": observed, "probe_rc": probe.rc,
+                                      "source": "pid-identity.sh probe-argv",
+                                      "fence": "argv-presence only: the registry records no start seconds, so "
+                                               "no incarnation fence exists for this candidate"}
         # step 4's PROXY, LABELLED. A registry record has no session id, so there is no transcript to
         # read; what the launcher DOES write is a heartbeat whose budget is its own. Growth is
         # therefore "the record advanced inside its lease" and non-growth is "the lease lapsed" —
@@ -1187,6 +1238,8 @@ class Liveness:
         else:
             sources["step2"] = "UNMEASURED(lane-status sample + not requested)"
             sources["step3"] = sources["step2"]
+        if archived:
+            return None, sources
         ev = lv.Evidence(sid="", ps_ok=ps_ok, store_ok=True, candidates=cands,
                          jsonl_grew=grew, jsonl_age_ms=age_ms, jsonl_turn=None, tool=None,
                          record=None, now_ms=now_ms, cpu=cpu, child=child)
@@ -1212,9 +1265,11 @@ class Liveness:
         return "no-unique-lane-status-row (%d matched)" % len(hits)
 
     def read(self, row: Dict[str, Any], lane_rows: Optional[List[Dict[str, Any]]],
-             note: str, tree: bool = False) -> Dict[str, Any]:
+             note: str, tree: bool = False, deadline: Optional[float] = None) -> Dict[str, Any]:
+        if deadline is None:
+            deadline = time.monotonic() + LIVENESS_BUDGET_S
         verdict = None
-        ev, sources = self.evidence(row, lane_rows, note)
+        ev, sources = self.evidence(row, lane_rows, note, deadline=deadline)
         if ev is not None:
             verdict = self.module.evaluate(ev)
         payload: Dict[str, Any] = {
@@ -1233,13 +1288,27 @@ class Liveness:
                 "so a positive death finding is never reported as `no-verdict` (which §4.3 forbids) and "
                 "never as `finished` (which invariant 3 forbids)")
         if tree:
-            payload["children"] = self.recursive(row, lane_rows, note)
+            payload["children"] = self.recursive(row, lane_rows, note, deadline=deadline)
         return payload
 
     def recursive(self, row: Dict[str, Any], lane_rows: Optional[List[Dict[str, Any]]],
-                  note: str) -> Any:
+                  note: str, deadline: Optional[float] = None) -> Any:
         """TREE STEP 6: *"apply THIS SAME TREE to the CHILD"* — the same function, on the child's own
         session id, which is what `lane-status.py` attributes per lane. Never a second rule."""
+        rec_state = str(row.get("state") or "")
+        if rec_state in ("DONE", "FAILED", "EXPIRED"):
+            kid = None
+            if lane_rows is not None:
+                joined0 = self._join(row, lane_rows)
+                if isinstance(joined0, dict):
+                    kid = joined0.get("child")
+            return {
+                "child": str(kid) if kid else None,
+                "verdict": None,
+                "state": "unknown",
+                "reason": ("UNMEASURED(child of %s + terminal-or-archived:%s: child probe skipped)"
+                           % (row.get("lane_id"), rec_state)),
+                "via": "skipped(terminal-or-archived:%s)" % rec_state}
         if lane_rows is None:
             return "UNMEASURED(lane-status sample + not requested, so the child edge is unknown)"
         joined = self._join(row, lane_rows)
@@ -1251,7 +1320,7 @@ class Liveness:
         if self.module is None:
             return "UNMEASURED(evaluate + liveness.py not loadable)"
         try:
-            ev = self.module.gather(str(kid))
+            ev = self.module.gather(str(kid), deadline=deadline)
             verdict = self.module.evaluate(ev)
         except Exception as exc:                       # noqa: BLE001 - an abstention
             return "UNMEASURED(gather/evaluate child %s + %s: %s)" % (kid, type(exc).__name__, exc)
@@ -1398,12 +1467,18 @@ class Registry:
             payload["liveness"] = ("UNMEASURED(liveness + not requested: every lane's reading costs one "
                                    "fleet sample — ask with liveness:true)")
             return
-        lane_rows, note = self.liveness.fleet_rows()
+        deadline = time.monotonic() + LIVENESS_BUDGET_S
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            lane_rows, note = None, ("UNMEASURED(liveness + fleet_rows skipped: no timeout budget "
+                                     "remaining)")
+        else:
+            lane_rows, note = self.liveness.fleet_rows(timeout=min(FLEET_ROWS_DEFAULT_S, rem))
         tree = bool(args.get("tree"))
         per: Dict[str, Any] = {}
         summary: Dict[str, int] = {}
         for row in rows:
-            got = self.liveness.read(row, lane_rows, note, tree=tree)
+            got = self.liveness.read(row, lane_rows, note, tree=tree, deadline=deadline)
             per[row["lane_id"]] = got
             summary[got["state"]] = summary.get(got["state"], 0) + 1
         payload["liveness"] = per
@@ -1436,9 +1511,17 @@ class Registry:
                 got["instrument_sha256"] = instrument_sha(self.mods)
                 got["filters"] = {"lane_id": lane_id}
                 if args.get("liveness"):
-                    lane_rows, note = self.liveness.fleet_rows()
+                    deadline = time.monotonic() + LIVENESS_BUDGET_S
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        lane_rows, note = None, ("UNMEASURED(liveness + fleet_rows skipped: no "
+                                                 "timeout budget remaining)")
+                    else:
+                        lane_rows, note = self.liveness.fleet_rows(
+                            timeout=min(FLEET_ROWS_DEFAULT_S, rem))
                     got["liveness"] = self.liveness.read(row, lane_rows, note,
-                                                         tree=bool(args.get("tree")))
+                                                         tree=bool(args.get("tree")),
+                                                         deadline=deadline)
                 else:
                     got["liveness"] = ("UNMEASURED(liveness + not requested: one fleet sample — ask "
                                        "with liveness:true)")
@@ -3403,6 +3486,7 @@ class Server:
         self.read_only = (os.environ.get("ORCH_MCP_READ_ONLY") == "1"
                           if read_only is None else bool(read_only))
         self.versions = instrument_versions(self.mods)
+        self.write_lock = threading.Lock()
 
     INSTRUMENT_TOOLS = ("lane.list", "lane.show")
 
@@ -3534,6 +3618,14 @@ def handle(server: "Server", request: Dict[str, Any]) -> Optional[Dict[str, Any]
     return _error(msg_id, -32601, "method not found: %r" % (method,))
 
 
+def _safe_handle(server: "Server", request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    try:
+        return handle(server, request)
+    except Exception:                                  # noqa: BLE001 - never die mid-session
+        return _error(request.get("id"), -32603,
+                      "internal error: %s" % traceback.format_exc(limit=3))
+
+
 def serve(stdin=None, stdout=None, mods: Optional[Modules] = None,
           read_only: Optional[bool] = None) -> int:
     stdin = stdin or sys.stdin
@@ -3551,6 +3643,49 @@ def serve(stdin=None, stdout=None, mods: Optional[Modules] = None,
                                  % (row["module"], row["wraps"], row["error"]))
         return 3
     server = Server(mods, read_only=read_only)
+    write_lock = threading.Lock()
+    pending_lock = threading.Lock()
+    pending: List[Any] = []
+
+    def emit(obj: Dict[str, Any]) -> None:
+        line = json.dumps(obj) + "\n"
+        with write_lock:
+            stdout.write(line)
+            stdout.flush()
+
+    class _CallState:
+        def __init__(self, name: str, msg_id: Any, deadline_at: float) -> None:
+            self.name = name
+            self.msg_id = msg_id
+            self.deadline_at = deadline_at
+            self.lock = threading.Lock()
+            self.responded = False
+            self.started = False
+            self.done = threading.Event()
+
+    def _claim_and_emit(state: "_CallState", response: Dict[str, Any]) -> bool:
+        with state.lock:
+            if state.responded:
+                return False
+            state.responded = True
+        emit(response)
+        with pending_lock:
+            if state in pending:
+                pending.remove(state)
+        state.done.set()
+        return True
+
+    def _wait_write_lock(lock: threading.Lock, state: "_CallState") -> bool:
+        while True:
+            with state.lock:
+                if state.responded:
+                    return False
+            rem = state.deadline_at - time.monotonic()
+            if rem <= 0:
+                return False
+            if lock.acquire(timeout=min(rem, 0.05)):
+                return True
+
     for line in stdin:
         line = line.strip()
         if not line:
@@ -3558,22 +3693,94 @@ def serve(stdin=None, stdout=None, mods: Optional[Modules] = None,
         try:
             request = json.loads(line)
         except ValueError as exc:
-            stdout.write(json.dumps(_error(None, -32700, "parse error: %s" % exc)) + "\n")
-            stdout.flush()
+            emit(_error(None, -32700, "parse error: %s" % exc))
             continue
         if not isinstance(request, dict):
-            stdout.write(json.dumps(_error(None, -32600, "invalid request")) + "\n")
-            stdout.flush()
+            emit(_error(None, -32600, "invalid request"))
             continue
-        try:
-            response = handle(server, request)
-        except Exception:                              # noqa: BLE001 - never die mid-session
-            response = _error(request.get("id"), -32603,
-                              "internal error: %s" % traceback.format_exc(limit=3))
-        if response is None:
+        msg_id = request.get("id")
+        method = request.get("method")
+        params = request.get("params")
+        # An id-less message is a NOTIFICATION: never answered, never executed by handle().
+        if msg_id is None:
+            _safe_handle(server, request)
             continue
-        stdout.write(json.dumps(response) + "\n")
-        stdout.flush()
+        # Explicit non-dict params are malformed on ANY method (missing/None normalizes to {}).
+        if params is not None and not isinstance(params, dict):
+            emit(_error(msg_id, -32603, "internal error: params must be an object"))
+            continue
+        async_name = None
+        if method == "tools/call" and isinstance(params, dict):
+            candidate = params.get("name")
+            if candidate in TOOL_NAMES:
+                async_name = candidate
+        if async_name is None:
+            response = _safe_handle(server, request)
+            if response is not None:
+                emit(response)
+            continue
+
+        deadline_s = _tool_deadline_s()
+        state = _CallState(async_name, msg_id, time.monotonic() + deadline_s)
+        timeout_response = _result(msg_id, _tool_result(
+            {"error": "UNMEASURED(tool %s timed out after %.1fs; the request was isolated and any "
+                      "later result is discarded)" % (async_name, deadline_s)}, True))
+
+        def _on_timeout(st: "_CallState" = state, name: str = async_name,
+                        resp_timeout: Dict[str, Any] = timeout_response,
+                        ds: float = deadline_s) -> None:
+            if _claim_and_emit(st, resp_timeout):
+                try:
+                    sys.stderr.write("[orchestrator-mcp] tool %s timed out after %.1fs\n" % (name, ds))
+                    sys.stderr.flush()
+                except Exception:                      # noqa: BLE001
+                    pass
+
+        timer = threading.Timer(deadline_s, _on_timeout)
+        timer.daemon = True
+        with pending_lock:
+            pending.append(state)
+        timer.start()
+
+        def _worker(st: "_CallState" = state, name: str = async_name,
+                    req: Dict[str, Any] = request,
+                    resp_timeout: Dict[str, Any] = timeout_response,
+                    tmr: threading.Timer = timer) -> None:
+            try:
+                if name in MUTATING_TOOL_NAMES:
+                    if not _wait_write_lock(server.write_lock, st):
+                        return
+                    try:
+                        with st.lock:
+                            if st.responded:
+                                return
+                            st.started = True
+                        resp = _safe_handle(server, req)
+                    finally:
+                        server.write_lock.release()
+                else:
+                    with st.lock:
+                        if st.responded:
+                            return
+                        st.started = True
+                    resp = _safe_handle(server, req)
+                if resp is not None:
+                    _claim_and_emit(st, resp)
+            finally:
+                tmr.cancel()
+                with st.lock:
+                    responded = st.responded
+                if not responded:
+                    _claim_and_emit(st, resp_timeout)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    # EOF: wait for in-flight calls to settle up to their own deadlines (daemon workers may continue).
+    with pending_lock:
+        waiting = list(pending)
+    for st in waiting:
+        wait_for = max(0.1, st.deadline_at - time.monotonic() + 1.0)
+        st.done.wait(timeout=wait_for)
     return 0
 
 

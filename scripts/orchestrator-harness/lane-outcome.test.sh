@@ -295,6 +295,7 @@ drive() {
   local wt="$1"; shift
   ( cd "$wt" && exec env -u "$KEYVAR" -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u WIP_PATH \
       -u CELL_HOME -u LANE_REGISTRY_STATE -u LANE_REGISTRY_LOCAL -u LANE_REGISTRY_GIT \
+      -u LANE_REGISTRY_CACHE \
       LANE_REGISTRY_REPO="$ARMDIR/registry-src" \
       O="$ARMDIR/o" HOME="$ARMDIR/home" ENV_FILE="$ARMDIR/home/keys.env" \
       REAP_LANE_VENV_DISABLE=1 LANE_PREFLIGHT=0 \
@@ -312,6 +313,7 @@ drivef() {
   local wt="$1"; shift
   ( cd "$wt" && exec env -u "$KEYVAR" -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u WIP_PATH \
       -u CELL_HOME -u LANE_REGISTRY_STATE -u LANE_REGISTRY_LOCAL -u LANE_REGISTRY_GIT \
+      -u LANE_REGISTRY_CACHE \
       LANE_REGISTRY_REPO="$ARMDIR/registry-src" \
       O="$ARMDIR/o" HOME="$ARMDIR/home" ENV_FILE="$ARMDIR/home/keys.env" \
       REAP_LANE_VENV_DISABLE=1 LANE_PREFLIGHT=0 \
@@ -364,6 +366,7 @@ drive_bg() {
     cd "$wt" || exit 1
     exec env ${_SIGRESET[@]+"${_SIGRESET[@]}"} -u "$KEYVAR" -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u WIP_PATH \
       -u CELL_HOME -u LANE_REGISTRY_STATE -u LANE_REGISTRY_LOCAL -u LANE_REGISTRY_GIT \
+      -u LANE_REGISTRY_CACHE \
       LANE_REGISTRY_REPO="$ARMDIR/registry-src" \
       O="$ARMDIR/o" HOME="$ARMDIR/home" ENV_FILE="$ARMDIR/home/keys.env" \
       REAP_LANE_VENV_DISABLE=1 LANE_PREFLIGHT=0 \
