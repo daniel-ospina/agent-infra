@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16410-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16410-object-read-asymmetry-test"
+    },
+    {
+      "kind": "sha",
+      "value": "e83dcdd6ff17a9162f30b999ca09e24a549aaa10"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/fix-16410-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 425,
+  "ended_at": 1797392237,
+  "exit_code": 0,
+  "heartbeat_at": 1797392237,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-16410-dec15-1797391812-p933986-5d4f49f2",
+  "lease_until": 1797396437,
+  "pid": 933986,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797391812,
+  "state": "DONE",
+  "tag": "fix-16410-dec15",
+  "worktree": "/home/cmux/fx15583/.worktrees/fix-16410-dec15"
+}
