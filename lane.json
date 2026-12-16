@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16433.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16425-ci-storage-retention-rate-limit"
+    },
+    {
+      "kind": "sha",
+      "value": "0891fc81f9e09d9c344c361806a8d3620347af3e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16433"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 686,
+  "ended_at": 1797396155,
+  "exit_code": 0,
+  "heartbeat_at": 1797396155,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16433-1797395469-p3947140-26a8ed36",
+  "lease_until": 1797432755,
+  "pid": 3947140,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797395469,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16433",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16433"
+}
