@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-57-ci-runner-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/50-gmail-readiness-preview"
+    },
+    {
+      "kind": "sha",
+      "value": "caa6696c4e1645850791f5509e96f116f2261136"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite/.worktrees/issue-50-gmail-readiness"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 765,
+  "ended_at": 1797381913,
+  "exit_code": 0,
+  "heartbeat_at": 1797381913,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-gtm-57-ci-runner-dec15-1797381148-p216264-b3b2c8b4",
+  "lease_until": 1797384313,
+  "pid": 216264,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797381148,
+  "state": "DONE",
+  "tag": "gtm-57-ci-runner-dec15",
+  "worktree": "/home/cmux/gtm-suite/.worktrees/issue-50-gmail-readiness"
+}
