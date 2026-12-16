@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16045-tooltip-test.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16045-tooltip-dismiss-test"
+    },
+    {
+      "kind": "sha",
+      "value": "649cff0856c1e0acfa459b60351c529fdbd6ee5f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-16045-tooltip-test"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1072,
+  "ended_at": 1797420658,
+  "exit_code": 0,
+  "heartbeat_at": 1797420658,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-fix-16045-tooltip-test-1797419586-p2838698-5534b738",
+  "lease_until": 1797457258,
+  "pid": 2838698,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797419586,
+  "state": "DONE",
+  "tag": "fix-16045-tooltip-test",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-16045-tooltip-test"
+}
