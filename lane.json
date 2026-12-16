@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-66-finish-dec16.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/66-research-watchlist"
+    },
+    {
+      "kind": "sha",
+      "value": "774ee347742c3289e1d83ece84b1d0a0098e7e6a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite/.worktrees/issue-66-research-watchlist"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3606,
+  "ended_at": 1797442635,
+  "exit_code": 143,
+  "heartbeat_at": 1797442635,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-gtm-66-finish-dec16-1797439029-p3633424-2a4f5c63",
+  "lease_until": 1797446835,
+  "pid": 3633424,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797439029,
+  "state": "FAILED",
+  "tag": "gtm-66-finish-dec16",
+  "worktree": "/home/cmux/gtm-suite/.worktrees/issue-66-research-watchlist"
+}
