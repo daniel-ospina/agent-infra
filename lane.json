@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kprfix-dmeer-1767-record-r3-dec15-1797388810-p1286445-8d6e8cb2",
+  "_sha": "1d0d6027450ee252bdd1b57614dee7a4361c6ad9",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1767-record-r3-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1767-approved-reply-queue"
+    },
+    {
+      "kind": "sha",
+      "value": "670779463d946e7c9ad198006b3eaaef08e12502"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/1767-approved-reply-queue"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 795,
+  "ended_at": 1797389605,
+  "exit_code": 0,
+  "heartbeat_at": 1797389605,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-4.kprfix-dmeer-1767-record-r3-dec15-1797388810-p1286445-8d6e8cb2",
+  "lease_until": 1797392605,
+  "pid": 1286445,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797388810,
+  "state": "DONE",
+  "tag": "dmeer-1767-record-r3-dec15",
+  "worktree": "/home/cmux/DMeer/.worktrees/1767-approved-reply-queue"
+}
