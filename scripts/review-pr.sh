@@ -3339,6 +3339,12 @@ function repair_led(cl,   n, w, i, low) {
 BEGIN {
   # (the same class the severity scanner uses, so the two readers cannot drift: §BI-2 asserts it)
   num = "[0-9]+|a|an|couple([[:space:]-]+of)?|half([[:space:]-]+a)?[[:space:]-]+dozen|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|dozen|single|sole|lone|several|multiple|many"
+  # ⛔ THE NON-ARTICLE NUMERAL CLASS (this lane — `num` minus the standalone `a`/`an` alternatives):
+  # the [P3]-note gate below must tell "the numeral IS the article" apart from a spelled compound
+  # numeral that merely CONTAINS a standalone `a` (`half a dozen`, `a couple of`, `a dozen`), so it
+  # re-tests the fragment against this class; a fragment matching a non-article numeral is a real
+  # count and is never skipped.
+  non_art_num = num; sub(/[|]a[|]an[|]/, "|", non_art_num)
   # (`failures?|errors?` were MISSING while the sibling scanner is fed `defect(s)` — P2, ninth fresh
   # review of #2288: `CLEAN — 2 blocking failures remain.` recorded a signed clean record)
   noun = "findings?|blockers?|issues?|defects?|bugs?|failures?|errors?|regressions?|vulnerabilit(y|ies)|violations?|problems?"
@@ -3491,18 +3497,26 @@ BEGIN {
       # ⛔ THE [P3] NOTE GATE (issue #4233, fourth shape — see `p3note`/`p3_smear` above): on a line
       # the reviewer tagged non-blocking, a count-shaped substring is the NOTE speaking, not a reported
       # blocker — EXCEPT it must never swallow a REAL count. The gate therefore skips, on a
-      # [P3]-leading line that does NOT smear a blocking signal, ONLY an indefinite article (`a`/`an` —
-      # a hypothetical mention — the natural register of the note) that carries NO live-finding cue.
-      # Everything else — a severity-less NUMERIC count of a finding noun (`2 defects remain`,
-      # `2 errors remain`, `2 vulnerabilities remain`, the exact class the #2288 noun list exists to
-      # catch), an article that DOES carry a live cue (`a defect remains`), or any count on a line that
-      # smears a blocking signal — still refuses, so a [P3] tag cannot smuggle a blocking count past
-      # the reader. The cue is read from the clause + fragment + following text (`cl " " frag " " _cue`),
-      # not the fragment alone, so a multi-word cue (`a defect remains`) is not skipped. Confined to
-      # [P3]-leading lines: every non-P3 line is read exactly as before.
-      if (p3note && !p3_smear) {
-        if (frag ~ /(^|[^[:alnum:]])(a|an)([^[:alnum:]]|$)/ && (cl " " frag " " _cue) !~ /(remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
-      }
+      # [P3]-leading line that does NOT smear a blocking signal, ONLY a FORWARD-ARM fragment whose
+      # numeral IS the indefinite article (`a`/`an` — a hypothetical mention, the natural register of
+      # the note) and that carries NO live-finding cue. Three tightened bounds (P1, round-8 fresh
+      # review — MEASURED: the old `(^|[^[:alnum:]])(a|an)([^[:alnum:]]|$)` matched a standalone `a`
+      # ANYWHERE in the fragment, so a spelled compound numeral containing a standalone `a` —
+      # `half a dozen defects` — and non-article forms (`(a)`, the mirror/multiplier arms) were each
+      # skipped as if they were a hypothetical article, minting a signed CLEAN over a stated non-zero
+      # count of findings):
+      #   (1) `arm == 1` + `^[^[:alnum:]()]*(a|an)[[:space:]-]` — the fragment must START at the
+      #       article; a leading paren is a parenthesised numeral, not an article, and the
+      #       mirror/multiplier arms are never the hypothetical article of the note;
+      #   (2) `frag !~ non_art_num` — the fragment must NOT match the `num` class with `a`/`an` removed,
+      #       so a real count whose spelled numeral contains a standalone `a` (`half a dozen defects`,
+      #       `a couple of issues`, `a dozen defects`) still refuses;
+      #   (3) the cue test is anchored on both sides (`(^|[^[:alnum:]])…([^[:alnum:]]|$)`) and still
+      #       reads `cl " " frag " " _cue`, so an article that carries a live cue (`a defect remains`)
+      #       or any count on a line that smears a blocking signal still refuses — a [P3] tag cannot
+      #       smuggle a blocking count past the reader. Confined to [P3]-leading lines: every non-P3
+      #       line is read exactly as before.
+      if (p3note && !p3_smear && arm == 1 && frag ~ /^[^[:alnum:]()]*(a|an)[[:space:]-]/ && frag !~ ("(^|[^[:alnum:]])(" non_art_num ")([^[:alnum:]]|$)") && (cl " " frag " " _cue) !~ /(^|[^[:alnum:]])(remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
       print frag
     }
   }
