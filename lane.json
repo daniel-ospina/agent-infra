@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-repair-16312-r5-dec15-1797397241-p2319496-fd1fb772",
+  "_sha": "0061469f05f87d5e90fafcd6bc60eeae4b563d6c",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/repair-16312-r5-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16312-skills-followup"
+    },
+    {
+      "kind": "sha",
+      "value": "1d559eae3e4f804b155ebf75e13786684cd16507"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/repair-16402-linux-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 241,
+  "ended_at": 1797397482,
+  "exit_code": 0,
+  "heartbeat_at": 1797397482,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-repair-16312-r5-dec15-1797397241-p2319496-fd1fb772",
+  "lease_until": 1797434082,
+  "pid": 2319496,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797397241,
+  "state": "DONE",
+  "tag": "repair-16312-r5-dec15",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/repair-16402-linux-dec15"
+}
