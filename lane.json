@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16076-install-probe-cli-hook.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16076-install-probe-cli-hook"
+    },
+    {
+      "kind": "sha",
+      "value": "d7be7eec3d926e3050c8f3d8a02e76e758d5a1ef"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/16076-install-probe-cli-hook"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 790,
+  "ended_at": 1797460174,
+  "exit_code": 0,
+  "heartbeat_at": 1797460174,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-16076-install-probe-cli-hook-1797459384-p1017825-52304d13",
+  "lease_until": 1797496774,
+  "pid": 1017825,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797459384,
+  "state": "DONE",
+  "tag": "16076-install-probe-cli-hook",
+  "worktree": "/home/cmux/tortoise/.worktrees/16076-install-probe-cli-hook"
+}
