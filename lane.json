@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-16528-two-lane-embed.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16528-two-lane-embed"
+    },
+    {
+      "kind": "sha",
+      "value": "18b15f76992a559fe96503b21417c61689596f09"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/feat-16528-two-lane-embed"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2821,
+  "ended_at": 1797439839,
+  "exit_code": 0,
+  "heartbeat_at": 1797439839,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-feat-16528-two-lane-embed-1797437018-p3472597-b5c3588b",
+  "lease_until": 1797476439,
+  "pid": 3472597,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797437018,
+  "state": "DONE",
+  "tag": "feat-16528-two-lane-embed",
+  "worktree": "/home/cmux/tortoise/.worktrees/feat-16528-two-lane-embed"
+}
