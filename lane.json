@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16388-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16388-mitigation-kind-concept-rebuild-parity"
+    },
+    {
+      "kind": "sha",
+      "value": "6086d6f338888c798a1ebd38ffd42838ca1e90b5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/fix-16388-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3607,
+  "ended_at": 1797392931,
+  "exit_code": 143,
+  "heartbeat_at": 1797392931,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-16388-dec15-1797389324-p4077992-f68e578f",
+  "lease_until": 1797397131,
+  "pid": 4077992,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797389324,
+  "state": "FAILED",
+  "tag": "fix-16388-dec15",
+  "worktree": "/home/cmux/fx15583/.worktrees/fix-16388-dec15"
+}
