@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-15905-compare-caps.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15905-compare-and-query-caps"
+    },
+    {
+      "kind": "sha",
+      "value": "44ff8f2c27554b10041113a8316a90513f75103e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/feat-15905-compare-caps"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 554,
+  "ended_at": 1797418681,
+  "exit_code": 0,
+  "heartbeat_at": 1797418681,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-feat-15905-compare-caps-1797418127-p1871009-7e82b117",
+  "lease_until": 1797455281,
+  "pid": 1871009,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797418127,
+  "state": "DONE",
+  "tag": "feat-15905-compare-caps",
+  "worktree": "/home/cmux/tortoise/.worktrees/feat-15905-compare-caps"
+}
