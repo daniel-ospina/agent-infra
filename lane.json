@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-16546.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16542-pr-closing-bounds"
+    },
+    {
+      "kind": "sha",
+      "value": "fd79da314c0a13356c6a5f8f1faad9480571c0ea"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16542-pr-closing-bounds"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 851,
+  "ended_at": 1797447136,
+  "exit_code": 0,
+  "heartbeat_at": 1797447136,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prfix-16546-1797446285-p2809792-0441af5a",
+  "lease_until": 1797483736,
+  "pid": 2809792,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797446285,
+  "state": "DONE",
+  "tag": "prfix-16546",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16542-pr-closing-bounds"
+}
