@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/repair-16297-r9-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16297-shared-feed-r2"
+    },
+    {
+      "kind": "sha",
+      "value": "c47388adb3142746d6cf93d20cad5b43e42a873c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/repair-16297-r5-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 986,
+  "ended_at": 1797401858,
+  "exit_code": 0,
+  "heartbeat_at": 1797401858,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-repair-16297-r9-dec15-1797400872-p4176669-7a205622",
+  "lease_until": 1797438458,
+  "pid": 4176669,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797400872,
+  "state": "DONE",
+  "tag": "repair-16297-r9-dec15",
+  "worktree": "/home/cmux/tortoise/.worktrees/repair-16297-r5-dec15"
+}
