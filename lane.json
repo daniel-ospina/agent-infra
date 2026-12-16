@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16417-dec15.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16417-choice-set-record-projection"
+    },
+    {
+      "kind": "sha",
+      "value": "5e76cb71fdb817bca675ba1df4d65f94bcc0ae23"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-16417-dec15"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1537,
+  "ended_at": 1797393368,
+  "exit_code": 0,
+  "heartbeat_at": 1797393368,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-fix-16417-dec15-1797391831-p2569073-9746feb5",
+  "lease_until": 1797397568,
+  "pid": 2569073,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797391831,
+  "state": "DONE",
+  "tag": "fix-16417-dec15",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-16417-dec15"
+}
