@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-1843-pr-closes-links.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1843-pr-closes-links"
+    },
+    {
+      "kind": "sha",
+      "value": "7374f5f869387188e605adf7f3537ef539a42739"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/feat-1843-pr-closes-links"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1774,
+  "ended_at": 1797437897,
+  "exit_code": 0,
+  "heartbeat_at": 1797437897,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-feat-1843-pr-closes-links-1797436123-p3263996-a9534f9b",
+  "lease_until": 1797474497,
+  "pid": 3263996,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797436123,
+  "state": "DONE",
+  "tag": "feat-1843-pr-closes-links",
+  "worktree": "/home/cmux/tortoise/.worktrees/feat-1843-pr-closes-links"
+}
