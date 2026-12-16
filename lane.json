@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/Users/danielospina/orchestrator/logs/merge-16456.log"
+    },
+    {
+      "kind": "branch",
+      "value": "main"
+    },
+    {
+      "kind": "sha",
+      "value": "83e34198433b9cf9ce619f22bf9add02c9292fde"
+    },
+    {
+      "kind": "worktree",
+      "value": "/Users/danielospina/Documents/GitHub/tortoise"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 310,
+  "ended_at": 1797418890,
+  "exit_code": 0,
+  "heartbeat_at": 1797418890,
+  "host": "Daniels-MacBook-Air-new",
+  "issue": null,
+  "kind": "reviewer",
+  "lane_id": "Daniels-MacBook-Air-new.kreviewer-16456-1797418580-p26217-31b7ae72",
+  "lease_until": 1797421290,
+  "pid": 26217,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797418580,
+  "state": "DONE",
+  "tag": "16456",
+  "worktree": "/Users/danielospina/Documents/GitHub/tortoise"
+}
