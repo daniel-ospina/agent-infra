@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-16378-source-retry.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16378-source-session-retry-durability"
+    },
+    {
+      "kind": "sha",
+      "value": "d7cdc7f80042fd35f8634f436d000690ba825e31"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/feat-16378-source-retry"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3623,
+  "ended_at": 1797391732,
+  "exit_code": 143,
+  "heartbeat_at": 1797391732,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-feat-16378-source-retry-1797388109-p2025340-c8e988de",
+  "lease_until": 1797395932,
+  "pid": 2025340,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797388109,
+  "state": "FAILED",
+  "tag": "feat-16378-source-retry",
+  "worktree": "/home/cmux/tortoise/.worktrees/feat-16378-source-retry"
+}
