@@ -104,17 +104,27 @@ PEER_LOG_RE = re.compile(r"(?P<path>(?:~|/)[^\s]*peer-links/[^\s]+)")
 # ── bounds. Every one of these is a resource the CELL pays for, on the box that is already the
 # constrained one, so each is enforced on both sides of the wire. ─────────────────────────────
 BRIEF_MAX_BYTES = 2_000_000
-CHUNK_MAX_CHARS = 40_000
+# 2800 base64 chars per chunk keeps every `cmux vm exec` argv under the ~4 KB socket-drop threshold
+# measured in agent-infra#4721 (3500 succeeded 5/5; 5000 failed 2/5). `CHUNK_MAX_COUNT` stays 64 so
+# older RECV_PROTOCOL_VERSION=1 cells (their `stage-chunk` enforces `total <= 64`, seq 0..63) remain
+# compatible; the wire ceiling is 64 x 2800 = 179,200 base64 chars (~134 KB gzipped, roughly 500-650 KB
+# of prose). A larger brief is refused before any chunk crosses the wire, naming that ceiling.
+CHUNK_MAX_CHARS = 2_800
 CHUNK_MAX_COUNT = 64
 # ⛔ THE BRIEF CAP AND THE WIRE BOUND ARE TWO DIFFERENT NUMBERS, AND THEY DO NOT MEET. `BRIEF_MAX_BYTES`
 # is the CELL's decompression cap (the receiver refuses anything larger once expanded). The wire bound is
 # `CHUNK_MAX_CHARS * CHUNK_MAX_COUNT` base64 characters, and base64 inflates by 4/3 — so the largest
-# brief that can actually be CARRIED is about 1.92 MB. An incompressible brief between that and the
-# 2 MB cap used to be refused with a message blaming the chunk COUNT ("needs 67 chunks; the cap is 64"),
-# which names the wrong limit and sends a caller to shrink a brief that already satisfies the documented
-# cap. The transfer ceiling is therefore stated, named, and checked FIRST.
+# incompressible brief that can actually be CARRIED is about 134 KB. An incompressible brief between
+# that and the 2 MB cap used to be refused with a message blaming the chunk COUNT ("needs 67 chunks;
+# the cap is 64"), which names the wrong limit and sends a caller to shrink a brief that already
+# satisfies the documented cap. The transfer ceiling is therefore stated, named, and checked FIRST.
 BRIEF_MAX_TRANSFER_CHARS = CHUNK_MAX_CHARS * CHUNK_MAX_COUNT
 BRIEF_MAX_TRANSFER_BYTES = (BRIEF_MAX_TRANSFER_CHARS // 4) * 3
+# Bounded retry for the IDEMPOTENT `stage-chunk` only (the receiver atomically overwrites the same
+# per-seq file). `launch` is never retried; it stays AMBIGUOUS on a channel error.
+STAGE_CHUNK_MAX_ATTEMPTS = 3
+STAGE_CHUNK_RETRY_BACKOFF_S = 0.25
+CHANNEL_ERROR_STDERR_MAX_CHARS = 200
 DEFAULT_SETTLE_S = 5
 DEFAULT_DEADLINE_S = 360
 
@@ -492,6 +502,28 @@ def _parse_json(ran):
     return value if isinstance(value, dict) else None
 
 
+def _channel_error_detail(prefix, ran):
+    """Detail for a response `_parse_json` could not read: rc plus a truncated stderr excerpt.
+
+    The transport prints `Error: Socket closed before reply` on stderr; dropping it left only "no
+    parseable answer" and hid the actual channel fault (agent-infra#4721).
+    """
+    bits = [f"rc={ran.get('rc')}"]
+    if ran.get("timed_out"):
+        bits.append("timed_out")
+    if ran.get("error"):
+        bits.append(f"error={ran['error']}")
+    refusal = ran.get("link_refusal")
+    if isinstance(refusal, dict) and refusal.get("channel_refused"):
+        bits.append(f"channel_refused={refusal['channel_refused']}")
+    stderr = " ".join((ran.get("stderr") or "").split())
+    if stderr:
+        if len(stderr) > CHANNEL_ERROR_STDERR_MAX_CHARS:
+            stderr = stderr[:CHANNEL_ERROR_STDERR_MAX_CHARS] + "..."
+        bits.append(f"stderr={stderr!r}")
+    return f"{prefix} ({', '.join(bits)})"
+
+
 def _bounded_read(path):
     """`S_ISREG` + a bounded read. A 10 GB "brief" must not become a 10 GB allocation."""
     try:
@@ -725,22 +757,36 @@ def dispatch(args):
             raise Refusal(EXIT_USAGE, "brief-too-large",
                           "the compressed brief needs %d chunks; the transport bound is %d"
                           % (len(chunks), CHUNK_MAX_COUNT))
+        total = len(chunks)
         for seq, chunk in enumerate(chunks):
-            chunk_ran = _vm_exec(cmux, vm_id,
-                                 ["bash", recv, "stage-chunk", "--dispatch-id", dispatch_id,
-                                  "--name", args.name, "--seq", str(seq),
-                                  "--total", str(len(chunks)), "--brief-gz-b64", chunk],
-                                 PHASE_TIMEOUT_CHUNK)
-            chunk_payload = _parse_json(chunk_ran)
-            if chunk_payload is None or chunk_payload.get("outcome") != "chunk-stored":
-                raise Refusal(EXIT_PRE_LAUNCH, "channel-error" if chunk_payload is None
-                              else str(chunk_payload.get("outcome") or "chunk-refused"),
-                              "chunk %d of %d was not stored" % (seq + 1, len(chunks)))
+            chunk_argv = ["bash", recv, "stage-chunk", "--dispatch-id", dispatch_id,
+                          "--name", args.name, "--seq", str(seq),
+                          "--total", str(total), "--brief-gz-b64", chunk]
+            chunk_payload = None
+            chunk_ran = {}
+            for attempt in range(1, STAGE_CHUNK_MAX_ATTEMPTS + 1):
+                chunk_ran = _vm_exec(cmux, vm_id, chunk_argv, PHASE_TIMEOUT_CHUNK)
+                chunk_payload = _parse_json(chunk_ran)
+                if chunk_payload is not None:
+                    break
+                if attempt < STAGE_CHUNK_MAX_ATTEMPTS and STAGE_CHUNK_RETRY_BACKOFF_S > 0:
+                    time.sleep(STAGE_CHUNK_RETRY_BACKOFF_S * attempt)
+            if chunk_payload is None:
+                prefix = (f"chunk {seq + 1} of {total} was not stored after "
+                          f"{STAGE_CHUNK_MAX_ATTEMPTS} attempt(s)")
+                raise Refusal(EXIT_PRE_LAUNCH, "channel-error",
+                              _channel_error_detail(prefix, chunk_ran))
+            if chunk_payload.get("outcome") != "chunk-stored":
+                why = chunk_payload.get("detail") or "receiver refused the chunk"
+                raise Refusal(EXIT_PRE_LAUNCH,
+                              str(chunk_payload.get("outcome") or "chunk-refused"),
+                              f"chunk {seq + 1} of {total} was not stored: {why}")
         staged = _vm_exec(cmux, vm_id, ["bash", recv, "stage"] + stage_common, PHASE_TIMEOUT_STAGE)
     stage_payload = _parse_json(staged)
     if stage_payload is None:
         raise Refusal(EXIT_PRE_LAUNCH, "channel-error",
-                      "`stage` returned no parseable answer; nothing was launched")
+                      _channel_error_detail(
+                          "`stage` returned no parseable answer; nothing was launched", staged))
     if stage_payload.get("outcome") != "staged":
         raise _refusal_from(stage_payload, "stage refused the brief/worktree")
 

@@ -15,7 +15,9 @@ around BEHAVIOURS:
   6. a pre-launch transport failure is retry-safe and provably started nothing;
   7. the wall-budget guard refuses BEFORE the one call that cannot be taken back;
   8. the receiver-locating program refuses unowned, symlinked, world-writable and traversal paths;
-  9. the refusal vocabulary and the link-refusal contract agree with `server.py` byte for byte.
+  9. the refusal vocabulary and the link-refusal contract agree with `server.py` byte for byte;
+ 10. chunked transfers stay within the socket-safe argv bound, retry the idempotent `stage-chunk`
+     on transient channel errors only, and surface `rc` + truncated `stderr` on channel errors.
 
 ⛔ NO DESIGN-PINNING. Nothing here asserts an argv's exact spelling, a helper's signature, or a log's
 wording. Where a stub must recognise a subcommand it matches on the SUBCOMMAND NAME (the wire contract),
@@ -100,12 +102,34 @@ STUB = textwrap.dedent('''\
                 "hostname": "pi-cell-1"}))
             raise SystemExit(0)
         if len(rest) >= 3 and rest[2] == "stage":
+            mode = os.environ.get("STUB_STAGE", "ok")
+            if mode == "socket-close":
+                sys.stderr.write("Error: Socket closed before reply\\n")
+                raise SystemExit(3)
+            if mode == "garbage":
+                sys.stdout.write("<<transport noise, no object>>\\n")
+                raise SystemExit(0)
             sys.stdout.write(json.dumps({"outcome": "staged",
                                          "brief_path": "/cell/orchestrator/state/x/brief.md",
                                          "worktree": "/cell/repo/.worktrees/lane",
                                          "brief_bytes": 12}))
             raise SystemExit(0)
         if len(rest) >= 3 and rest[2] == "stage-chunk":
+            mode = os.environ.get("STUB_CHUNK", "ok")
+            if mode in ("fail-once", "always-fail"):
+                seq = rest[rest.index("--seq") + 1] if "--seq" in rest else "0"
+                if mode == "always-fail":
+                    sys.stderr.write("Error: Socket closed before reply " + "x" * 400 + "\\n")
+                    raise SystemExit(7)
+                marker = os.environ["STUB_CALLS"] + ".chunk-seen-" + seq
+                if not os.path.exists(marker):
+                    open(marker, "w").write("1")
+                    sys.stderr.write("Error: Socket closed before reply\\n")
+                    raise SystemExit(1)
+            if mode == "refuse":
+                sys.stdout.write(json.dumps({"outcome": "cannot-verify",
+                                             "detail": "chunk write failed"}))
+                raise SystemExit(78)
             sys.stdout.write(json.dumps({"outcome": "chunk-stored"}))
             raise SystemExit(0)
         if len(rest) >= 3 and rest[2] == "launch":
@@ -113,6 +137,9 @@ STUB = textwrap.dedent('''\
             if mode == "garbage":
                 sys.stdout.write("<<transport noise, no object>>\\n")
                 raise SystemExit(0)
+            if mode == "socket-close":
+                sys.stderr.write("Error: Socket closed before reply\\n")
+                raise SystemExit(4)
             if mode == "poll-timeout":
                 sys.stdout.write(json.dumps({"outcome": "dispatch_poll_timeout",
                                              "dispatch_poll_timeout": True, "detach_alive": True}))
@@ -524,7 +551,7 @@ def test_an_over_wide_brief_is_refused_naming_the_TRANSFER_ceiling(cmux, tmp_pat
     """The two bounds are different numbers, and the refusal must name the one that bound it.
 
     `BRIEF_MAX_BYTES` is the CELL's decompression cap; the wire carries
-    `CHUNK_MAX_CHARS × CHUNK_MAX_COUNT` base64 chars, i.e. ~1.92 MB of raw bytes. Before the fix an
+    `CHUNK_MAX_CHARS × CHUNK_MAX_COUNT` base64 chars, i.e. ~134 KB of raw bytes. Before the fix an
     incompressible brief just under the 2 MB cap was refused with "needs 67 chunks; the cap is 64",
     which sends a caller to shrink a brief that already satisfied the documented cap.
     """
@@ -692,3 +719,89 @@ def test_every_outcome_the_receiver_can_answer_is_classified_here():
         "the receiver can answer outcome(s) this CLI does not classify, which reports them as a false "
         "AMBIGUOUS: %s — add them to LAUNCH_REFUSALS / LAUNCH_TERMINAL / OTHER_SUBCOMMAND_OUTCOMES"
         % unclassified)
+
+
+# ── 12. chunk-size bound, idempotent retry, channel-error detail (agent-infra#4721) ──────────
+
+def _chunked_brief(tmp_path):
+    """A brief whose gzip+base64 encoding needs multiple chunks at the socket-safe size."""
+    brief = tmp_path / "chunked.md"
+    brief.write_bytes(os.urandom(4_000))
+    return brief
+
+
+def test_large_brief_is_chunked_within_the_socket_safe_argv_bound(cmux, tmp_path):
+    brief = _chunked_brief(tmp_path)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_OK, payload
+    calls = cmux.for_sub("stage-chunk")
+    assert len(calls) >= 2, "an incompressible 4 KB brief must cross in multiple chunks"
+    total = int(calls[0][calls[0].index("--total") + 1])
+    assert total == len(calls) and 1 <= total <= 64
+    seqs = [int(call[call.index("--seq") + 1]) for call in calls]
+    assert seqs == list(range(total))
+    for call in calls:
+        chunk = call[call.index("--brief-gz-b64") + 1]
+        assert 0 < len(chunk) <= 3000, f"chunk argv payload {len(chunk)} exceeds the ~4 KB safe bound"
+    assert len(cmux.for_sub("launch")) == 1
+
+
+def test_transient_chunk_channel_error_is_retried_and_recovers(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_CHUNK", "fail-once")
+    monkeypatch.setattr(rd, "STAGE_CHUNK_RETRY_BACKOFF_S", 0)
+    brief = _chunked_brief(tmp_path)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_OK and payload["outcome"] == "LAUNCHED", payload
+    calls = cmux.for_sub("stage-chunk")
+    total = int(calls[0][calls[0].index("--total") + 1])
+    # each seq's first attempt dropped the socket; the bounded retry re-sent it once
+    assert len(calls) == total * 2
+    assert len(cmux.for_sub("launch")) == 1
+
+
+def test_persistent_chunk_channel_error_is_bounded_and_surfaces_rc_and_stderr(
+        cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_CHUNK", "always-fail")
+    monkeypatch.setattr(rd, "STAGE_CHUNK_RETRY_BACKOFF_S", 0)
+    brief = _chunked_brief(tmp_path)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_PRE_LAUNCH and payload["outcome"] == "channel-error", payload
+    detail = payload["detail"]
+    assert "rc=7" in detail and "Socket closed before reply" in detail, detail
+    assert "x" * 201 not in detail, f"stderr detail must be truncated: {detail!r}"
+    calls = cmux.for_sub("stage-chunk")
+    assert len(calls) == rd.STAGE_CHUNK_MAX_ATTEMPTS
+    assert {call[call.index("--seq") + 1] for call in calls} == {"0"}
+    assert cmux.for_sub("stage") == [] and cmux.for_sub("launch") == []
+
+
+def test_stage_channel_error_surfaces_stderr_and_rc_and_is_not_retried(
+        cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_STAGE", "socket-close")
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_PRE_LAUNCH and payload["outcome"] == "channel-error", payload
+    assert "rc=3" in payload["detail"] and "Socket closed before reply" in payload["detail"]
+    assert len(cmux.for_sub("stage")) == 1
+    assert cmux.for_sub("launch") == []
+
+
+def test_launch_channel_error_is_ambiguous_and_never_retried(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_LAUNCH", "socket-close")
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_AMBIGUOUS and payload["outcome"] == "AMBIGUOUS", payload
+    assert payload["retry_safe"] is False
+    assert len(cmux.for_sub("launch")) == 1
+
+
+def test_chunk_typed_refusal_is_not_retried(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_CHUNK", "refuse")
+    brief = _chunked_brief(tmp_path)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_PRE_LAUNCH and payload["outcome"] == "cannot-verify", payload
+    assert "chunk write failed" in payload["detail"]
+    assert len(cmux.for_sub("stage-chunk")) == 1
+    assert cmux.for_sub("launch") == []
