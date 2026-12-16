@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16399-webhook-sweep.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16399-webhook-sweep-default-tenant"
+    },
+    {
+      "kind": "sha",
+      "value": "d94afe2c8aebfac4b684e31492850ad0faee5bc8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16399-webhook-sweep"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 768,
+  "ended_at": 1797390297,
+  "exit_code": 0,
+  "heartbeat_at": 1797390297,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-16399-webhook-sweep-1797389529-p2300200-c987a97a",
+  "lease_until": 1797394497,
+  "pid": 2300200,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797389529,
+  "state": "DONE",
+  "tag": "fix-16399-webhook-sweep",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16399-webhook-sweep"
+}
