@@ -160,6 +160,7 @@ test("the consumers import the shared predicate rather than re-declaring it", ()
   const consumers: Array<[string, string]> = [
     ["extensions/skill-enforcer.ts", 'from "./shared/tool-call-event.js"'],
     ["extensions/sequence-enforcer/index.ts", 'from "../shared/tool-call-event.js"'],
+    ["extensions/review-enforcer/index.ts", 'from "../shared/tool-call-event.js"'],
   ];
   for (const [rel, specifier] of consumers) {
     const src = readFileSync(join(REPO_ROOT, rel), "utf8");

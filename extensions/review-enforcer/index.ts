@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
+import { isToolCallEventType } from "../shared/tool-call-event.js";
+import { recordCommandProvenance } from "../shared/command-provenance.js";
 import { execSync, execFileSync } from "child_process";
 import { isPrintMode } from "../shared/print-mode.js";
 // #966: the command parsers are ONE copy shared with verification-gate, in
@@ -9140,7 +9141,12 @@ export default function (pi: ExtensionAPI) {
       // reach the lanes that were bypassing it (#3477). Delegated to `withGhLayers` so the wiring
       // itself is covered by a test.
       const shimmed = withGhLayers(rawCommand, shimDir);
-      if (shimmed !== null) event.input.command = shimmed;
+      if (shimmed !== null) {
+        event.input.command = shimmed;
+        // #1868: handler-owned provenance — the checkpoint gate must judge the
+        // caller's command while the executed text keeps this prefix.
+        recordCommandProvenance(event, rawCommand, shimmed);
+      }
 
       // #1382: THE GATE READS A DATA MODEL, NOT THE BYTES THE USER TYPED. A heredoc body is stdin
       // DATA, not command lines: `cat >> evidence.md <<'EOF' … a log line that MENTIONS a merge …

@@ -527,7 +527,7 @@ live_worker prd-46                                    # answers `running`, past 
 O="$O" SPAWNS="$SPAWNS" MAX_FIX=3 MAX_REVIEW=4 sup refill >"$TMP/d5.out" 2>&1; rc5=$?
 [ "$rc5" = "2" ] && ok "a pass that supplied nothing because it could NOT READ the pool exits 2 (REFUSING), not 0" \
                  || bad "an unreadable pool reported rc=$rc5, expected 2 (a clean pass over a pool nobody could read)"
-[ "$(record_field decision)" = "unreadable" ] && ok "…and the record says so (decision=unreadable), instead of `clean`" \
+[ "$(record_field decision)" = "unreadable" ] && ok "…and the record says so (decision=unreadable), instead of 'clean'" \
                                              || bad "record decision='$(record_field decision)', expected unreadable"
 [ "$(record_field unknown)" -ge 1 ] 2>/dev/null && ok "…with the unreadable order counted (unknown=$(record_field unknown))" \
                                                || bad "the census lost the unknown: '$(record_field unknown)'"

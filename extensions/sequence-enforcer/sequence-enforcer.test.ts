@@ -10,6 +10,12 @@
  * repo-freshness.test.ts / review-enforcer/index.test.ts).
  * Run: npx tsx extensions/sequence-enforcer/sequence-enforcer.test.ts
  */
+// #1868 SAFETY (incident comment 7736778864): MUST be the FIRST import — it
+// installs a disposable HOME/XDG/PI_CODING_AGENT_DIR and sanitizes PATH/env
+// BEFORE any import that captures home at load (review-enforcer
+// NEUTRAL_GH_SHIM_DIR, sequence-enforcer BRIDGE_DIR). Never run against the
+// real account HOME.
+import { DISPOSABLE_PATHS, assertDisposableHome } from "../shared/test-disposable-home.js";
 process.env.NODE_ENV = "test";
 
 import {
@@ -62,10 +68,13 @@ import {
   type Step,
 } from "./index.js";
 import { isEnforcementBypassed } from "../shared/kill-switch.js";
+import { recordCommandProvenance, readCommandProvenance } from "../shared/command-provenance.js";
+import reviewEnforcer, { NEUTRAL_GH_SHIM_DIR, materializeGhShim } from "../review-enforcer/index.js";
 import { ok, equal, deepEqual } from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, chmodSync, symlinkSync, realpathSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { execSync, execFileSync } from "node:child_process";
 
 // #383 (Task 3): the repo root the suite runs from — used for the escape-matrix
@@ -174,6 +183,67 @@ async function withArgv(argv: string[], fn: () => void | Promise<void>) {
   try { await fn(); }
   finally { process.argv = saved; }
 }
+
+// ── #1868 SAFETY: disposable-home isolation guard + sentinel + subprocess ──
+section("#1868 test isolation: disposable HOME before home-capturing imports");
+
+await test("#1868 isolation guard: synthetic HOME/XDG/PI_CODING_AGENT_DIR and exact synthetic NEUTRAL_GH_SHIM_DIR", () => {
+  assertDisposableHome("sequence-enforcer.test.ts");
+  equal(process.env.HOME, DISPOSABLE_PATHS.home, "HOME is the disposable outer path");
+  equal(process.env.PI_CODING_AGENT_DIR, DISPOSABLE_PATHS.agentDir, "PI_CODING_AGENT_DIR is the disposable inner path");
+  equal(NEUTRAL_GH_SHIM_DIR, DISPOSABLE_PATHS.neutralShimDir,
+    "review-enforcer captured its neutral shim dir from the disposable HOME (import-order guard)");
+  ok(NEUTRAL_GH_SHIM_DIR.startsWith(DISPOSABLE_PATHS.root), "neutral shim dir is under the disposable root");
+  equal(homedir(), DISPOSABLE_PATHS.home, "os.homedir() is the disposable HOME");
+});
+
+await test("#1868 isolation sentinel: executable synthetic shim materializes only inside the disposable root", () => {
+  const p = assertDisposableHome("sentinel");
+  const src = join(p.root, "sentinel-shim-src");
+  mkdirSync(src, { recursive: true });
+  const sentinel = join(src, "gh");
+  writeFileSync(sentinel, "#!/usr/bin/env bash\necho SENTINEL-1868-OK\n", { mode: 0o755 });
+  chmodSync(sentinel, 0o755);
+  const neutral = materializeGhShim(src);
+  equal(neutral, p.neutralShimDir, "materialized at the synthetic neutral dir");
+  equal(realpathSync(join(p.neutralShimDir, "gh")), realpathSync(sentinel), "link points at the synthetic sentinel");
+  const out = execFileSync(join(p.neutralShimDir, "gh"), { encoding: "utf-8" });
+  ok(out.includes("SENTINEL-1868-OK"), "the synthetic sentinel is executable and runs from the disposable shim dir");
+  ok(p.neutralShimDir.startsWith(p.root), "materialization stayed under the disposable root");
+});
+
+await test("#1868 isolation subprocess: child inherits synthetic env and resolves no live shim path", () => {
+  const p = assertDisposableHome("subprocess");
+  const isoUrl = pathToFileURL(join(REPO_ROOT, "extensions/shared/test-disposable-home.ts")).href;
+  const revUrl = pathToFileURL(join(REPO_ROOT, "extensions/review-enforcer/index.ts")).href;
+  const code = `
+    (async () => {
+      const iso = await import(${JSON.stringify(isoUrl)});
+      iso.assertDisposableHome("child");
+      const rev = await import(${JSON.stringify(revUrl)});
+      console.log(JSON.stringify({
+        home: process.env.HOME, agent: process.env.PI_CODING_AGENT_DIR, xdg: process.env.XDG_CONFIG_HOME,
+        tmp: process.env.TMPDIR, path: process.env.PATH, neutral: rev.NEUTRAL_GH_SHIM_DIR,
+        expected: iso.DISPOSABLE_PATHS.neutralShimDir, root: iso.DISPOSABLE_PATHS.root,
+      }));
+    })().catch((e) => { console.error(e); process.exit(1); });
+  `;
+  const raw = execFileSync(process.execPath, [...process.execArgv, "-e", code], {
+    encoding: "utf-8", timeout: 60_000, env: process.env,
+  });
+  const child = JSON.parse(raw.trim().split("\n").pop()!);
+  equal(child.home, p.home, "child HOME is synthetic");
+  equal(child.agent, p.agentDir, "child PI_CODING_AGENT_DIR is synthetic");
+  equal(child.xdg, join(p.home, ".config"), "child XDG_CONFIG_HOME is synthetic");
+  equal(child.tmp, join(p.root, "tmp"), "child TMPDIR is synthetic");
+  equal(child.neutral, p.neutralShimDir, "child resolves NEUTRAL_GH_SHIM_DIR from the synthetic HOME");
+  equal(child.neutral, child.expected, "child neutral dir matches the disposable path");
+  ok(String(child.root).startsWith(p.root), "child shares the disposable root");
+  for (const seg of String(child.path).split(":")) {
+    ok(!/\/\.pi\/agent\/shims(\/|$)/.test(seg) && !/\/gh-(limit|rest)(\/|$)/.test(seg),
+      `child PATH carries no live shim entry (got ${seg})`);
+  }
+});
 
 // mode-file harness (#380 review P3): session_start reads the REAL MODE_FILE
 // (/tmp/agent-sequence-mode) with default resolveMode() args — there is no
@@ -5274,7 +5344,7 @@ await test("#1770.20 the verdict really EXITS 3 with the marker on stdout — pr
   );
   let status = 0, out = "";
   try {
-    out = execFileSync("npx", ["-y", "tsx@4", driver], { cwd: wt, encoding: "utf-8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] });
+    out = execFileSync(process.execPath, [...process.execArgv, driver], { cwd: wt, encoding: "utf-8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] });
   } catch (e: any) {
     status = typeof e.status === "number" ? e.status : -1;
     out = `${e.stdout ?? ""}${e.stderr ?? ""}`;
@@ -5391,6 +5461,574 @@ await test("#1770.23 INTERACTIVE parity with main: pop for every machine gate, p
     equal(_exitRequestsForTest().length, 0, `${c.name}: never an exit`);
     auditRelease();
   }
+});
+
+// ── #1868: composed review-enforcer → sequence-enforcer handlers ────────────
+// The defect: review-enforcer's #984 gh/quota shim prefixes event.input.command
+// with `export PATH=…\n`, and sequence-enforcer's checkpoint escape grammar
+// rejects that newline — so the sole token-minting checker can never run at a
+// pending checkpoint. These tests drive BOTH real extension factories over ONE
+// event object, sequentially (pi runner.js:957-971), with the gh shim active.
+section("#1868 composed handlers: checkpoint escape under the #984 PATH shim");
+
+const COMPOSED_ROOT = tmpDir("composed");
+const COMPOSED_SHIM_DIR = join(COMPOSED_ROOT, "shim-src");
+mkdirSync(COMPOSED_SHIM_DIR, { recursive: true });
+writeFileSync(join(COMPOSED_SHIM_DIR, "gh"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+const COMPOSED_QUOTA_LAYER = join(COMPOSED_ROOT, "gh-limit");
+mkdirSync(COMPOSED_QUOTA_LAYER, { recursive: true });
+writeFileSync(join(COMPOSED_ROOT, "gh-limit.py"), "# helper\n");
+const COMPOSED_EMPTY_O = join(COMPOSED_ROOT, "empty-O");
+mkdirSync(COMPOSED_EMPTY_O, { recursive: true });
+
+// Presence/absence of the quota layer is ALSO the cache invalidation:
+// activeGhLimitDir revalidates its cached dir with isGhLimitLayer, so removing
+// the fixture's `gh` makes the next resolve honour AGENT_GH_LIMIT_DIR / O.
+function composedQuotaLayer(present: boolean) {
+  const gh = join(COMPOSED_QUOTA_LAYER, "gh");
+  if (present) {
+    writeFileSync(gh, "#!/usr/bin/env bash\n# harness-gh-shim-marker\nexec python3 \"$HELPER\" --self \"$SELF_REAL\" -- \"$@\"\n", { mode: 0o755 });
+  } else {
+    try { rmSync(gh, { force: true }); } catch { /* absent */ }
+  }
+}
+
+function composedEnv(extra: Record<string, string | undefined> = {}) {
+  return {
+    PI_MODE: "print", AGENT_SEQUENCE_MODE: "gate",
+    AGENT_STATE_MACHINE: undefined, ELDATO_STATE_MACHINE: undefined,
+    AGENT_GH_SHIM: undefined, AGENT_GH_LIMIT: undefined,
+    AGENT_GH_SHIM_DIR: COMPOSED_SHIM_DIR,
+    AGENT_GH_LIMIT_DIR: undefined,
+    O: COMPOSED_EMPTY_O,
+    AGENT_INFRA_PATH: REPO_ROOT,
+    PARALLEL_CHECK_BIN: undefined,
+    PARALLEL_CHECK_REPO: undefined,
+    PARALLEL_CHECK_TOKEN_FILE: undefined,
+    ...extra,
+  };
+}
+
+// Compose the two REAL extension factories on ONE pi registrar and dispatch
+// handlers sequentially on the SAME event object, stopping on a block (pi
+// runner.js:957-971). `middle` registers between them — an actor mutating the
+// command after the shim, for the provenance `changed` fixtures.
+function composedHandlers(
+  order: "review-first" | "seq-first" = "review-first",
+  middle: Handler[] = [],
+): { toolCall: (ev: any) => Promise<any>; toolResult: (ev: any) => Promise<any> } {
+  const registered: Record<string, Handler[]> = {};
+  const pi = { on: (name: string, h: Handler) => { (registered[name] ??= []).push(h); } };
+  if (order === "review-first") {
+    reviewEnforcer(pi as any);
+    for (const h of middle) (registered["tool_call"] ??= []).push(h);
+    sequenceEnforcer(pi as any);
+  } else {
+    sequenceEnforcer(pi as any);
+    for (const h of middle) (registered["tool_call"] ??= []).push(h);
+    reviewEnforcer(pi as any);
+  }
+  const dispatch = async (name: string, ev: any, ctx?: any) => {
+    for (const h of registered[name] ?? []) {
+      const r: any = await h(ev, ctx);
+      if (r && r.block) return r;
+    }
+    return undefined;
+  };
+  return { toolCall: (ev) => dispatch("tool_call", ev), toolResult: (ev) => dispatch("tool_result", ev) };
+}
+
+function composedCheckpointSteps(phase: string): Step[] {
+  return [
+    makeStep({ name: "check", gate: "checkpoint", token_phase: phase }),
+    makeStep({ name: "next", gate: "auto" }),
+  ];
+}
+
+// The exact sole-command the gate's own guidance prints for this checkpoint.
+function composedGuidanceCommand(phase: string): string {
+  const guidance = gateGuidance(makeStep({ name: "check", gate: "checkpoint", token_phase: phase }), "gate");
+  const m = guidance.match(/run `([^`]+)`/);
+  ok(m, `gateGuidance printed a runnable command: ${guidance.slice(0, 160)}`);
+  return m![1]!;
+}
+
+await test("#1868 composed (single PATH layer): exact gateGuidance implement command is admitted; executed command keeps the prefix", async () => {
+  composedQuotaLayer(false);
+  _resetStateForTest();
+  auditCapture();
+  try {
+    await withEnv(composedEnv(), async () => {
+      const composed = composedHandlers();
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+      const raw = composedGuidanceCommand("implement");
+      const ev = { toolName: "bash", toolCallId: "c1868-1", input: { command: raw } };
+      const res = await composed.toolCall(ev);
+      ok(!res || !res.block, `pending-checkpoint escape admitted (got: ${JSON.stringify(res)})`);
+      equal(ev.input.command, `export PATH=${JSON.stringify(NEUTRAL_GH_SHIM_DIR)}:"$PATH"\n${raw}`,
+        "executed command keeps the exact single-layer #984 prefix and the caller's command");
+      equal(_stackForTest()[0]!.stepIndex, 0, "no advance at tool_call (no token yet)");
+    });
+  } finally { auditRelease(); }
+});
+
+await test("#1868 composed (dual PATH layer): exact gateGuidance implement command is admitted; executed command keeps quota+shim prefix", async () => {
+  composedQuotaLayer(true);
+  _resetStateForTest();
+  auditCapture();
+  try {
+    await withEnv(composedEnv({ AGENT_GH_LIMIT_DIR: COMPOSED_QUOTA_LAYER }), async () => {
+      const composed = composedHandlers();
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+      const raw = composedGuidanceCommand("implement");
+      const ev = { toolName: "bash", toolCallId: "c1868-2", input: { command: raw } };
+      const res = await composed.toolCall(ev);
+      ok(!res || !res.block, `pending-checkpoint escape admitted (got: ${JSON.stringify(res)})`);
+      equal(ev.input.command,
+        `export PATH=${JSON.stringify(COMPOSED_QUOTA_LAYER)}:${JSON.stringify(NEUTRAL_GH_SHIM_DIR)}:"$PATH"\n${raw}`,
+        "executed command keeps the exact dual-layer #984 prefix (quota ahead of shim) and the caller's command");
+    });
+  } finally { auditRelease(); composedQuotaLayer(false); }
+});
+
+// #1868 Task 4 — provenance unit cases (prefix-shape agnostic + cross-instance)
+
+await test("#1868 provenance unit: exact quota-only prefix string records intact raw; mutation changed; absent none", () => {
+  const ev: any = { toolName: "bash", input: {} };
+  const raw = "parallel_work_check.sh plan";
+  // Exact quota-only prefix shape withGhLayers(cmd, null) emits (single quota entry).
+  const executed = `export PATH="/q/gh-limit":"$PATH"\n${raw}`;
+  equal(readCommandProvenance(ev, executed).state, "none", "absent record → none");
+  recordCommandProvenance(ev, raw, executed);
+  const intact = readCommandProvenance(ev, executed);
+  equal(intact.state, "intact", "intact for the exact executed text");
+  equal((intact as any).rawCommand, raw, "raw caller command is preserved");
+  equal(readCommandProvenance(ev, `${executed} && true`).state, "changed", "mutated text → changed");
+  equal(readCommandProvenance({ toolName: "bash", input: {} }, executed).state, "none", "different event object → none");
+});
+
+await test("#1868 provenance channel two-instance (?instance=2): globalThis cell is shared across module graphs", async () => {
+  const p = join(REPO_ROOT, "extensions/shared/command-provenance.ts");
+  const first = await import(pathToFileURL(p).href + "?instance=2");
+  const second = await import(pathToFileURL(p).href + "?instance=3");
+  ok(first !== second, "the two imports really are distinct module instances");
+  const ev: any = { toolName: "bash", input: {} };
+  const raw = "parallel_work_check.sh implement";
+  const executed = `export PATH="/x/shim":"$PATH"\n${raw}`;
+  first.recordCommandProvenance(ev, raw, executed);
+  const got = second.readCommandProvenance(ev, executed);
+  equal(got.state, "intact", "a second module instance observes the record (globalThis cell, not module-local)");
+  equal((got as any).rawCommand, raw, "raw command crosses the instance boundary");
+  equal(second.readCommandProvenance(ev, raw).state, "changed", "mutated text reads changed in the second instance");
+  equal(first.readCommandProvenance({ toolName: "bash", input: {} }, raw).state, "none", "absent event reads none");
+});
+
+// #1868 Task 4 — negative-control matrix through the composed handlers
+
+await test("#1868 composed: wrong-phase checker blocked at pending checkpoint", async () => {
+  composedQuotaLayer(false);
+  _resetStateForTest();
+  auditCapture();
+  try {
+    await withEnv(composedEnv(), async () => {
+      _setTokenFileForTest(null);
+      const composed = composedHandlers();
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("plan"), 0);
+      const raw = composedGuidanceCommand("implement");
+      const ev = { toolName: "bash", toolCallId: "c-wrong-phase", input: { command: raw } };
+      const res = await composed.toolCall(ev);
+      ok(res && res.block, "wrong-phase checker blocked at pending checkpoint");
+      ok((res.reason || "").includes('requires phase "plan"'), `guidance names the required phase: ${res.reason}`);
+      equal(_stackForTest()[0]!.stepIndex, 0, "no advance");
+    });
+  } finally { auditRelease(); }
+});
+
+await test("#1868 composed: appended/chained/extra-line commands stay blocked", async () => {
+  composedQuotaLayer(false);
+  auditCapture();
+  try {
+    await withEnv(composedEnv(), async () => {
+      _setTokenFileForTest(null);
+      const base = composedGuidanceCommand("implement");
+      const variants = [`${base}; true`, `${base} && echo ok`, `${base}\necho pwned`];
+      for (let i = 0; i < variants.length; i++) {
+        _resetStateForTest();
+        const composed = composedHandlers();
+        _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+        const ev = { toolName: "bash", toolCallId: `c-chain-${i}`, input: { command: variants[i] } };
+        const res = await composed.toolCall(ev);
+        ok(res && res.block, `variant blocked: ${variants[i]}`);
+      }
+    });
+  } finally { auditRelease(); }
+});
+
+await test("#1868 composed: textual PATH-prefix lookalike written by the caller is blocked", async () => {
+  composedQuotaLayer(false);
+  _resetStateForTest();
+  auditCapture();
+  try {
+    await withEnv(composedEnv(), async () => {
+      _setTokenFileForTest(null);
+      const composed = composedHandlers();
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+      const checker = composedGuidanceCommand("implement");
+      const lookalike = `export PATH=${JSON.stringify(COMPOSED_SHIM_DIR)}:"$PATH"\n${checker}`;
+      const ev = { toolName: "bash", toolCallId: "c-lookalike", input: { command: lookalike } };
+      const res = await composed.toolCall(ev);
+      ok(res && res.block, "a caller-written prefix lookalike does not qualify (newline rejected on caller text)");
+    });
+  } finally { auditRelease(); }
+});
+
+await test("#1868 composed: caller-supplied raw fields (__rawCommand/rawCommand) do not qualify the escape", async () => {
+  composedQuotaLayer(false);
+  _resetStateForTest();
+  auditCapture();
+  try {
+    await withEnv(composedEnv(), async () => {
+      _setTokenFileForTest(null);
+      const composed = composedHandlers();
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+      const checker = composedGuidanceCommand("implement");
+      const ev = {
+        toolName: "bash", toolCallId: "c-fields",
+        input: { command: "echo not-a-checker", __rawCommand: checker, rawCommand: checker },
+      };
+      const res = await composed.toolCall(ev);
+      ok(res && res.block, "caller-supplied raw fields are ignored; the real command is not an escape");
+    });
+  } finally { auditRelease(); }
+});
+
+await test("#1868 composed: changed input after shim blocked in BOTH directions (valid→invalid and benign→valid)", async () => {
+  composedQuotaLayer(false);
+  auditCapture();
+  try {
+    await withEnv(composedEnv(), async () => {
+      _setTokenFileForTest(null);
+      const checker = composedGuidanceCommand("implement");
+      // (a) raw valid sole checker → post-shim mutation invalidates/chains it
+      _resetStateForTest();
+      {
+        const composed = composedHandlers("review-first", [async (ev: any) => { ev.input.command = `${ev.input.command} && echo pwned`; }]);
+        _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+        const ev = { toolName: "bash", toolCallId: "c-changed-a", input: { command: checker } };
+        const res = await composed.toolCall(ev);
+        ok(res && res.block, "changed-valid→invalid is blocked");
+        ok((res.reason || "").includes("provenance changed"), `explicit provenance refusal: ${res.reason}`);
+      }
+      // (b) raw benign/invalid → post-shim mutation turns it into a valid sole checker
+      _resetStateForTest();
+      {
+        const composed = composedHandlers("review-first", [async (ev: any) => { ev.input.command = checker; }]);
+        _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+        const ev = { toolName: "bash", toolCallId: "c-changed-b", input: { command: "echo benign" } };
+        const res = await composed.toolCall(ev);
+        ok(res && res.block, "changed-benign→valid is blocked (fail-closed, does not evaluate the current command)");
+        ok((res.reason || "").includes("provenance changed"), `explicit provenance refusal: ${res.reason}`);
+      }
+    });
+  } finally { auditRelease(); }
+});
+
+await test("#1868 composed: changed input at a fresh-ok checkpoint is explicitly blocked (no fail-open)", async () => {
+  composedQuotaLayer(false);
+  _resetStateForTest();
+  auditCapture();
+  try {
+    await withEnv(composedEnv(), async () => {
+      _setRepoForTest(TEST_REPO);
+      writeToken(new Date().toISOString(), { phase: "implement" });
+      const composed = composedHandlers("review-first", [async (ev: any) => { ev.input.command = "echo benign-changed"; }]);
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+      const ev = { toolName: "bash", toolCallId: "c-changed-fresh", input: { command: "echo benign" } };
+      const res = await composed.toolCall(ev);
+      ok(res && res.block, "a non-matching changed command at fresh-ok is blocked, not silently allowed");
+      ok((res.reason || "").includes("provenance changed"), `explicit provenance refusal: ${res.reason}`);
+      equal(_stackForTest()[0]!.stepIndex, 1, "advance still happened before validation (blocked-call rule)");
+    });
+  } finally { auditRelease(); _setTokenFileForTest(null); _setRepoForTest(null); }
+});
+
+await test("#1868 composed: reverse handler order (sequence-enforcer first) admits raw sole checker; prefix still applied afterwards", async () => {
+  composedQuotaLayer(false);
+  _resetStateForTest();
+  auditCapture();
+  try {
+    await withEnv(composedEnv(), async () => {
+      _setTokenFileForTest(null);
+      const composed = composedHandlers("seq-first");
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+      const raw = composedGuidanceCommand("implement");
+      const ev = { toolName: "bash", toolCallId: "c-reverse", input: { command: raw } };
+      const res = await composed.toolCall(ev);
+      ok(!res || !res.block, "no provenance → the current (raw) command is validated and admitted");
+      equal(ev.input.command, `export PATH=${JSON.stringify(NEUTRAL_GH_SHIM_DIR)}:"$PATH"\n${raw}`,
+        "review-enforcer still prefixes the executed command after the escape was admitted");
+    });
+  } finally { auditRelease(); }
+});
+
+await test("#1868 composed: stale-branch remedy set admitted through shimmed command; non-remedy stays blocked", async () => {
+  composedQuotaLayer(false);
+  _resetStateForTest();
+  auditCapture();
+  const root = tmpDir("c-remedy");
+  const conflict = join(root, "conflicted.txt");
+  writeFileSync(conflict, "resolution\n");
+  try {
+    await withEnv(composedEnv(), async () => {
+      _setTokenFileForTest(null);
+      _setRemotesProbeForTest(() => ["origin"]);
+      _setConflictedProbeForTest(() => [conflict]);
+      try {
+        const composed = composedHandlers();
+        _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+        const remedy = ["git fetch", "git status", "git diff", "git rebase origin/main", `git add ${conflict}`, `git rm ${conflict}`];
+        for (let i = 0; i < remedy.length; i++) {
+          const ev = { toolName: "bash", toolCallId: `c-remedy-${i}`, input: { command: remedy[i] } };
+          const res = await composed.toolCall(ev);
+          ok(!res || !res.block, `remedy admitted through shim: ${remedy[i]} (${JSON.stringify(res)})`);
+          equal(ev.input.command, `export PATH=${JSON.stringify(NEUTRAL_GH_SHIM_DIR)}:"$PATH"\n${remedy[i]}`,
+            `executed remedy keeps the #984 prefix: ${remedy[i]}`);
+        }
+        for (const blockedCmd of ["echo not-a-remedy", "git log --oneline -1"]) {
+          const ev = { toolName: "bash", toolCallId: `c-noremedy-${blockedCmd}`, input: { command: blockedCmd } };
+          const res = await composed.toolCall(ev);
+          ok(res && res.block, `non-remedy stays blocked: ${blockedCmd}`);
+        }
+      } finally { _setRemotesProbeForTest(null); _setConflictedProbeForTest(null); }
+    });
+  } finally { auditRelease(); }
+});
+
+await test("#1868 composed: checkpoint_token_fresh re-run guard fires at fresh-ok through shimmed command", async () => {
+  composedQuotaLayer(false);
+  _resetStateForTest();
+  auditCapture();
+  try {
+    await withEnv(composedEnv(), async () => {
+      _setRepoForTest(TEST_REPO);
+      // Resolve the runnable checker command in the pending (no-token) state — the
+      // fresh-ok guidance deliberately prints none.
+      const raw = composedGuidanceCommand("implement");
+      writeToken(new Date().toISOString(), { phase: "implement" });
+      const composed = composedHandlers();
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+      const ev = { toolName: "bash", toolCallId: "c-fresh", input: { command: raw } };
+      const res = await composed.toolCall(ev);
+      ok(res && res.block, "checker re-run blocked at fresh-ok");
+      ok((res.reason || "").includes("do NOT re-run"), `token_fresh guidance present: ${res.reason}`);
+      equal(_stackForTest()[0]!.stepIndex, 1, "advance happened before validation");
+      equal(auditEntries.filter((x) => x.event === "checkpoint_token_fresh").length, 1,
+        "checkpoint_token_fresh audit event emitted through provenance");
+    });
+  } finally { auditRelease(); _setTokenFileForTest(null); _setRepoForTest(null); }
+});
+
+await test("#1868 composed: AGENT_GH_SHIM=0 makes no mutation and records no provenance; the gate validates the current command", async () => {
+  composedQuotaLayer(false);
+  _resetStateForTest();
+  auditCapture();
+  try {
+    await withEnv(composedEnv({ AGENT_GH_SHIM: "0" }), async () => {
+      const composed = composedHandlers();
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+      const raw = composedGuidanceCommand("implement");
+      const ev = { toolName: "bash", toolCallId: "c-noshim-1", input: { command: raw } };
+      const res = await composed.toolCall(ev);
+      ok(!res || !res.block, `no-shim escape admitted (got ${JSON.stringify(res)})`);
+      equal(ev.input.command, raw, "AGENT_GH_SHIM=0 injects no PATH prefix");
+      equal(readCommandProvenance(ev, ev.input.command).state, "none", "no provenance recorded when no mutation happened");
+      // With no record, a later handler mutation is judged as the current command (none branch),
+      // never as a provenance-changed refusal.
+      _resetStateForTest();
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+      const composedMut = composedHandlers("review-first", [async (e: any) => { e.input.command = `${e.input.command} && echo tampered`; }]);
+      const raw2 = composedGuidanceCommand("implement");
+      const ev2 = { toolName: "bash", toolCallId: "c-noshim-2", input: { command: raw2 } };
+      const res2 = await composedMut.toolCall(ev2);
+      ok(res2 && res2.block, "mutated command at a pending checkpoint is blocked when no provenance exists");
+      ok(!(res2.reason || "").includes("provenance changed"), `none branch judges the current command, not provenance-changed: ${res2.reason}`);
+    });
+  } finally { auditRelease(); }
+});
+
+// #1868 Task 4 — real stock checker e2e in an isolated synthetic checkout
+
+function makeCheckerScratch(name: string): { root: string; origin: string; seed: string; clone: string } {
+  const root = tmpDir(name);
+  const origin = join(root, "origin.git");
+  execSync(`git init --bare -q -b main "${origin}"`);
+  const seed = join(root, "seed");
+  execSync(`git clone -q "${origin}" "${seed}"`);
+  execSync(`git -C "${seed}" config user.email e2e@test.local`);
+  execSync(`git -C "${seed}" config user.name e2e`);
+  writeFileSync(join(seed, "f.txt"), "one\n");
+  execSync(`git -C "${seed}" add -A`);
+  execSync(`git -C "${seed}" commit -q -m one`);
+  execSync(`git -C "${seed}" push -q origin main`);
+  const clone = join(root, "clone");
+  execSync(`git clone -q "${origin}" "${clone}"`);
+  return { root, origin, seed, clone };
+}
+
+function checkerE2eEnv(clone: string, tokenFile: string): Record<string, string | undefined> {
+  return composedEnv({
+    PARALLEL_CHECK_REPO: clone,
+    PARALLEL_CHECK_TOKEN_FILE: tokenFile,
+    PARALLEL_CHECK_TIMEOUT_SECS: "60",
+    PARALLEL_CHECK_REPO_SLUG: undefined,
+    GH_TOKEN: undefined, GH_API_BASE: undefined,
+    PARALLEL_CHECK_SB_URL: undefined, SUPABASE_URL_ORG_DATA: undefined, SUPABASE_URL: undefined,
+    PARALLEL_CHECK_SB_KEY: undefined, SUPABASE_SERVICE_ROLE_KEY_ORG_DATA: undefined,
+    SUPABASE_SERVICE_ROLE_KEY: undefined, SUPABASE_ANON_KEY_ORG_DATA: undefined, SUPABASE_ANON_KEY: undefined,
+    SWARM_CARD_ID: undefined, CARD_ID: undefined, AGENT_ID: undefined, SWARM_AGENT_ID: undefined,
+    SWARM_TOUCHED_PATHS: undefined, TOUCHED_PATHS: undefined,
+    AGENT_GH_LIMIT_DIR: undefined,
+  });
+}
+
+function runRealChecker(ev: any, cwd: string): string {
+  return execFileSync("bash", ["-c", ev.input.command], {
+    cwd, encoding: "utf-8", timeout: 60_000, env: { ...process.env }, stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+await test("#1868 real stock checker e2e PLAN: genuine C3 CLEAR writes phase:plan token; advance only at tool_result", async () => {
+  composedQuotaLayer(false);
+  _resetStateForTest();
+  auditCapture();
+  const { clone, origin } = makeCheckerScratch("e2e-plan");
+  const tokenFile = join(tmpDir("e2e-plan-tok"), "token.json");
+  try {
+    await withEnv(checkerE2eEnv(clone, tokenFile), async () => {
+      _setTokenFileForTest(null);
+      _setRepoForTest(null);
+      const composed = composedHandlers();
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("plan"), 0);
+      const raw = composedGuidanceCommand("plan");
+      const ev = { toolName: "bash", toolCallId: "e2e-plan-1", input: { command: raw } };
+      const res = await composed.toolCall(ev);
+      ok(!res || !res.block, `PLAN escape admitted (got ${JSON.stringify(res)})`);
+      equal(_stackForTest()[0]!.stepIndex, 0, "no advance at tool_call before any token");
+      const out = runRealChecker(ev, clone);
+      ok(out.includes("C3: CLEAR") && out.includes("no-board-skip"), `real checker C3 CLEAR no-board-skip: ${out.trim()}`);
+      const token = JSON.parse(readFileSync(tokenFile, "utf-8"));
+      equal(token.phase, "plan", "token carries phase plan");
+      equal(token.verdict, "CLEAR", "token verdict CLEAR");
+      equal(token.mode, "no-board-skip", "token carries no-board-skip mode");
+      equal(token.repo, origin, "token repo matches the scratch clone's origin URL");
+      await composed.toolResult({ toolName: "bash", toolCallId: "e2e-plan-1" });
+      equal(_stackForTest()[0]!.stepIndex, 1, "advanced on tool_result after the genuine fresh CLEAR token");
+    });
+  } finally { auditRelease(); _setTokenFileForTest(null); _setRepoForTest(null); }
+});
+
+await test("#1868 real stock checker e2e IMPLEMENT: genuine C4 CLEAR writes phase:implement token; advance only at tool_result", async () => {
+  composedQuotaLayer(false);
+  _resetStateForTest();
+  auditCapture();
+  const { clone, origin } = makeCheckerScratch("e2e-impl");
+  const tokenFile = join(tmpDir("e2e-impl-tok"), "token.json");
+  try {
+    await withEnv(checkerE2eEnv(clone, tokenFile), async () => {
+      _setTokenFileForTest(null);
+      _setRepoForTest(null);
+      const composed = composedHandlers();
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+      const raw = composedGuidanceCommand("implement");
+      const ev = { toolName: "bash", toolCallId: "e2e-impl-1", input: { command: raw } };
+      const res = await composed.toolCall(ev);
+      ok(!res || !res.block, `IMPLEMENT escape admitted (got ${JSON.stringify(res)})`);
+      equal(_stackForTest()[0]!.stepIndex, 0, "no advance at tool_call before any token");
+      const out = runRealChecker(ev, clone);
+      ok(out.includes("C4: CLEAR") && out.includes("no-board-skip"), `real checker C4 CLEAR no-board-skip: ${out.trim()}`);
+      const token = JSON.parse(readFileSync(tokenFile, "utf-8"));
+      equal(token.phase, "implement", "token carries phase implement");
+      equal(token.verdict, "CLEAR", "token verdict CLEAR");
+      equal(token.mode, "no-board-skip", "token carries no-board-skip mode");
+      equal(token.repo, origin, "token repo matches the scratch clone's origin URL");
+      await composed.toolResult({ toolName: "bash", toolCallId: "e2e-impl-1" });
+      equal(_stackForTest()[0]!.stepIndex, 1, "advanced on tool_result after the genuine fresh CLEAR token");
+    });
+  } finally { auditRelease(); _setTokenFileForTest(null); _setRepoForTest(null); }
+});
+
+await test("#1868 real stock checker e2e STALE: genuine STALE unlinks the token and does NOT advance", async () => {
+  composedQuotaLayer(false);
+  _resetStateForTest();
+  auditCapture();
+  const { clone, seed } = makeCheckerScratch("e2e-stale");
+  writeFileSync(join(seed, "f2.txt"), "two\n");
+  execSync(`git -C "${seed}" add -A`);
+  execSync(`git -C "${seed}" commit -q -m two`);
+  execSync(`git -C "${seed}" push -q origin main`);
+  const tokenFile = join(tmpDir("e2e-stale-tok"), "token.json");
+  try {
+    await withEnv(checkerE2eEnv(clone, tokenFile), async () => {
+      _setTokenFileForTest(null);
+      _setRepoForTest(null);
+      const composed = composedHandlers();
+      _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+      const raw = composedGuidanceCommand("implement");
+      const ev = { toolName: "bash", toolCallId: "e2e-stale-1", input: { command: raw } };
+      const res = await composed.toolCall(ev);
+      ok(!res || !res.block, `IMPLEMENT escape admitted at pending checkpoint (got ${JSON.stringify(res)})`);
+      // Seed a pre-existing fresh CLEAR token so the assertion proves the STALE verdict UNLINKS it.
+      writeFileSync(tokenFile, JSON.stringify({ verdict: "CLEAR", phase: "implement", ts: new Date().toISOString(), repo: "unknown" }));
+      ok(existsSync(tokenFile), "pre-existing fresh CLEAR token seeded before the STALE checker run");
+      const out = runRealChecker(ev, clone);
+      ok(out.includes("C4: STALE") && out.includes("behind-origin by 1"), `real checker prints STALE: ${out.trim()}`);
+      ok(!existsSync(tokenFile), "STALE unlinks the pre-existing token (and writes none)");
+      await composed.toolResult({ toolName: "bash", toolCallId: "e2e-stale-1" });
+      equal(_stackForTest()[0]!.stepIndex, 0, "STALE produced no token — tool_result does NOT advance");
+    });
+  } finally { auditRelease(); _setTokenFileForTest(null); _setRepoForTest(null); }
+});
+
+await test("#1868 negative token states (stale/wrong-phase/corrupt) + absent state do not advance", async () => {
+  composedQuotaLayer(false);
+  auditCapture();
+  const { clone } = makeCheckerScratch("e2e-neg");
+  const tokenFile = join(tmpDir("e2e-neg-tok"), "token.json");
+  const invalidPayloads: Array<[string, string]> = [
+    ["stale", JSON.stringify({ verdict: "CLEAR", phase: "implement", ts: new Date(Date.now() - 11 * 60 * 1000).toISOString(), repo: "unknown" })],
+    ["wrong-phase", JSON.stringify({ verdict: "CLEAR", phase: "scope", ts: new Date().toISOString(), repo: "unknown" })],
+    ["corrupt", "{not-json"],
+    ["non-CLEAR", JSON.stringify({ verdict: "UNKNOWN", phase: "implement", ts: new Date().toISOString(), repo: "unknown" })],
+  ];
+  try {
+    await withEnv(checkerE2eEnv(clone, tokenFile), async () => {
+      for (const [label, payload] of invalidPayloads) {
+        _resetStateForTest();
+        _setTokenFileForTest(null);
+        _setRepoForTest(null);
+        writeFileSync(tokenFile, payload);
+        const composed = composedHandlers();
+        _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+        const raw = composedGuidanceCommand("implement");
+        const ev = { toolName: "bash", toolCallId: `neg-${label}`, input: { command: raw } };
+        const res = await composed.toolCall(ev);
+        ok(!res || !res.block, `${label}: checker escape still admitted at pending checkpoint (got ${JSON.stringify(res)})`);
+        await composed.toolResult({ toolName: "bash", toolCallId: `neg-${label}` });
+        equal(_stackForTest()[0]!.stepIndex, 0, `${label}: token not accepted — no advance at tool_result`);
+      }
+      // absent state: allowed escape with no token and NO tool_result → no advance
+      _resetStateForTest();
+      try { rmSync(tokenFile, { force: true }); } catch { /* absent */ }
+      {
+        const composed = composedHandlers();
+        _pushSkillForTest("/repo/skills/check/SKILL.md", composedCheckpointSteps("implement"), 0);
+        const ev = { toolName: "bash", toolCallId: "neg-notoolresult", input: { command: composedGuidanceCommand("implement") } };
+        const res = await composed.toolCall(ev);
+        ok(!res || !res.block, "absent state: escape admitted");
+        equal(_stackForTest()[0]!.stepIndex, 0, "absent state: no tool_result → no advance");
+      }
+    });
+  } finally { auditRelease(); _setTokenFileForTest(null); _setRepoForTest(null); }
 });
 
 // ── cleanup + summary ────────────────────────────────
