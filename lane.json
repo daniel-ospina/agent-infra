@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/review-4700-r9-pro.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4233-p3-prose-count-scan"
+    },
+    {
+      "kind": "sha",
+      "value": "ddca714ffdb0d96da4f9deb2c652176701646bea"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/review-4700-agent-infra"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 1039,
+  "ended_at": 1797388452,
+  "exit_code": 0,
+  "heartbeat_at": 1797388452,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-review-4700-r9-pro-1797387413-p2100906-f0681500",
+  "lease_until": 1797391452,
+  "pid": 2100906,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797387413,
+  "state": "DONE",
+  "tag": "review-4700-r9-pro",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/review-4700-agent-infra"
+}
