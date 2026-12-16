@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-1.kfixer-56-1797387557-p2226192-6fad81b2",
+  "_sha": "e75e512a321ec4a64c9cf789481cf6080635d329",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-gtm-suite/logs/fix-56.log"
+    },
+    {
+      "kind": "branch",
+      "value": "main"
+    },
+    {
+      "kind": "sha",
+      "value": "7b3b3dcf161b796d06b739d569815cda2bad67b1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 291,
+  "ended_at": 1797387848,
+  "exit_code": 0,
+  "heartbeat_at": 1797387848,
+  "host": "pi-cell-1",
+  "issue": 56,
+  "kind": "fixer",
+  "lane_id": "pi-cell-1.kfixer-56-1797387557-p2226192-6fad81b2",
+  "lease_until": 1797424448,
+  "pid": 2226192,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797387557,
+  "state": "DONE",
+  "tag": "56",
+  "worktree": "/home/cmux/gtm-suite"
+}
