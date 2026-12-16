@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16556.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16076-install-probe-scopes-server"
+    },
+    {
+      "kind": "sha",
+      "value": "c3c3418c66fc70e993ab207c474842f24ed3be1f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16556"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 7110,
+  "ended_at": 1797457950,
+  "exit_code": 0,
+  "heartbeat_at": 1797457950,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16556-1797450840-p3097170-dcb3d2c5",
+  "lease_until": 1797494550,
+  "pid": 3097170,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797450840,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16556",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16556"
+}
