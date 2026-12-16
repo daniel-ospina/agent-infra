@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-16524.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16474-refresh-capacity-offloop"
+    },
+    {
+      "kind": "sha",
+      "value": "a221645c415641508b52aff23202dcc54aaa88d7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16474-refresh-capacity-offloop"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 699,
+  "ended_at": 1797436236,
+  "exit_code": 0,
+  "heartbeat_at": 1797436236,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-16524-1797435537-p2240632-ce271644",
+  "lease_until": 1797472836,
+  "pid": 2240632,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797435537,
+  "state": "DONE",
+  "tag": "prfix-16524",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16474-refresh-capacity-offloop"
+}
