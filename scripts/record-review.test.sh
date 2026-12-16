@@ -184,7 +184,7 @@ if [ "$1" = "api" ]; then
     # (singular, with an id) and are a different surface.
     #   STUB_COMMENTS         → the list read's `.[].body` answer (already-posed
     #                           markers, for the idempotency pin).
-    #   STUB_COMMENTS_FAIL=1  → a transient READ failure: the comment post must
+    #   STUB_COMMENTS_FAIL_POSTREAD=1  → a transient READ failure: the comment post must
     #                           then be SKIPPED, not duplicated.
     #   STUB_COMMENT_POST_FAIL=1 → the POST is refused (the 403 / spent-token arm).
     #                           ⛔ MODELLED IN THIS ARM TOO (#3168 merge resolution):
@@ -210,6 +210,7 @@ if [ "$1" = "api" ]; then
     if grep -qE -- "/issues/[0-9]+/comments" <<<"$*"; then
         if grep -qF -- "--jq" <<<"$*"; then
             [ "${STUB_COMMENTS_FAIL:-0}" = "1" ] && exit 1
+            if [ "${STUB_COMMENTS_FAIL_POSTREAD:-0}" = "1" ] && ! grep -qF -- "Accept: application/vnd.github+json" <<<"$*"; then exit 1; fi
             # ⛔ THE FAILURE ARM IS THE LOAD-BEARING ONE: `gh api` writes a NON-EMPTY
             # JSON error body to STDOUT *and* exits non-zero, so a producer that
             # captured stdout without testing the exit status would read
@@ -983,7 +984,7 @@ unset Q14STRIP Q14TERM
 # A FAILED LIST READ IS NOT "NO COMMENTS": posting on it would duplicate the
 # evidence on every transient API error, so the post must be skipped instead.
 Q1224E="$T/p1224-comment-3.json"; : > "$Q1224E"
-STUB_COMMENTS_FAIL=1 STUB_COMMENT_CAPTURE="$Q1224E" run_record "daniel-ospina/agent-infra" 424246
+STUB_COMMENTS_FAIL_POSTREAD=1 STUB_COMMENT_CAPTURE="$Q1224E" run_record "daniel-ospina/agent-infra" 424246
 if [ -s "$Q1224E" ]; then
     bad "#1224 an unreadable comment list was treated as 'no comment' and the evidence was re-posted — a transient 5xx duplicates evidence"
 else
@@ -1004,7 +1005,7 @@ else
     bad "#1224 a body-read failure did not use the comment channel (rc=$RECORD_RC, comment_posted=$([ -s "$Q1224H" ] && echo yes || echo no)) — either a review that IS evidenced reports failure, or it reports success with nothing delivered"
 fi
 Q1224I="$T/p1224-comment-7.json"; : > "$Q1224I"
-STUB_BODY_FAIL=1 STUB_COMMENTS_FAIL=1 STUB_COMMENT_CAPTURE="$Q1224I" run_record_rc "daniel-ospina/agent-infra" 424249 "$SHA"
+STUB_BODY_FAIL=1 STUB_COMMENTS_FAIL_POSTREAD=1 STUB_COMMENT_CAPTURE="$Q1224I" run_record_rc "daniel-ospina/agent-infra" 424249 "$SHA"
 Q1224I_PENDING="$F_HOME/.pi/agent/reviews/pending/daniel-ospina__agent-infra-424249.marker"
 if [ "$RECORD_RC" = "5" ] && [ ! -s "$Q1224I" ] && [ -f "$Q1224I_PENDING" ]; then
     ok "#1224 with NEITHER channel available the run exits 5 (body-marker-unposted) and KEEPS the pending marker — a failed delivery is a named state, never a warning on a zero exit"
@@ -7809,6 +7810,7 @@ run_record_633() { # <pr> <sha> <check-runs-json> [extra record args…]
         # (a NON-EMPTY error body on STDOUT plus a non-zero exit), and capture the
         # posted comment body for the idempotency vector.
         export STUB_COMMENT_BODIES="${STUB_COMMENT_BODIES:-}"
+        export STUB_COMMENTS_FAIL_POSTREAD="${STUB_COMMENTS_FAIL_POSTREAD:-}"
         # #3168 re-review P3: the ENVELOPE fixture the stub applies the caller's own
         # `--jq` to. Without it the admission constant could only be pinned as SOURCE
         # TEXT (measured: the drop-the-filter mutant stayed GREEN).
@@ -8128,7 +8130,7 @@ assert_not_contains "$RECORD_OUT633" "re-triggers the gate" \
 # (c) READ-FAILURE: `gh api` writes a NON-EMPTY error body to STDOUT and exits
 #     non-zero. The durable post must be SKIPPED (never read as "no comment" ⇒
 #     post), the warning must name it, and the record must still succeed.
-STUB_COMMENTS_FAIL=1 STUB_COMMENT_CAPTURE="$T/ccap_c" run_record_633 "$DC_PR" "$SHA" "$DC_CRUNS"
+STUB_COMMENTS_FAIL_POSTREAD=1 STUB_COMMENT_CAPTURE="$T/ccap_c" run_record_633 "$DC_PR" "$SHA" "$DC_CRUNS"
 assert_eq "$(dc_posts "$DC_PR")" "0" "14.1d a FAILED comment read does not post (an error body is not 'no comment exists')"
 assert_contains "$RECORD_ERR" "could not READ the PR comments" "14.1d …and the failure is reported loudly, not swallowed"
 # ⛔ AND IT PROMISES NO RETRY IT CANNOT HONOUR (#3168 review cycle 4). "The verb that
@@ -8200,7 +8202,7 @@ STUB_BODY_FAIL=1 STUB_BODY_FAIL_TEXT='gh: Not Found (HTTP 404)' STUB_COMMENT_CAP
     run_record_633 "$DC_PR" "$SHA" "$DC_CRUNS"
 assert_eq "$(dc_posts "$DC_PR")" "1" "14.1d a failed body read still ATTEMPTS the durable comment — the channel exists for exactly this failure"
 assert_eq "$RECORD_RC" "0" "14.1d …and a comment that LANDED makes the run a success (a posted comment IS admitted evidence)"
-STUB_BODY_FAIL=1 STUB_BODY_FAIL_TEXT='gh: Not Found (HTTP 404)' STUB_COMMENTS_FAIL=1 \
+STUB_BODY_FAIL=1 STUB_BODY_FAIL_TEXT='gh: Not Found (HTTP 404)' STUB_COMMENTS_FAIL_POSTREAD=1 \
     STUB_COMMENT_CAPTURE="$T/ccap_e2" run_record_633 "$DC_PR" "$SHA" "$DC_CRUNS"
 assert_eq "$RECORD_RC" "5" "14.1d …but a comment that did NOT land is still a NAMED failure (rc 5) — neither channel carries the marker [err: $(printf '%s' "$RECORD_ERR" | tr '\n' ' ')]"
 assert_not_contains "$RECORD_ERR" "nothing carries the marker yet" "14.1d …and does not claim an ABSENCE it cannot know (a previous run's comment may carry it)"
@@ -8319,7 +8321,7 @@ assert_contains "$RECORD_ERR" "TRY --flush-pending" \
 assert_contains "$RECORD_ERR" "findings/note, the diff and a signature" \
     "14.1d(i) …and the identity test it hands the operator on THIS arm enumerates the same inputs as its exit-5 sibling, findings=/note= included — round 10 added the clause to BOTH sites and only the exit-5 one was pinned (#3712 review at 1dece6108, FINDING 1)"
 PERSIST_PR2=424363
-STUB_BODY_FAIL=1 STUB_BODY_FAIL_TEXT='gh: Not Found (HTTP 404)' STUB_COMMENTS_FAIL=1 \
+STUB_BODY_FAIL=1 STUB_BODY_FAIL_TEXT='gh: Not Found (HTTP 404)' STUB_COMMENTS_FAIL_POSTREAD=1 \
     run_record_633 "$PERSIST_PR2" "$SHA" "$DC_CRUNS"
 assert_eq "$RECORD_RC" "5" \
     "14.1d(i) …and with the comment failing too the arm is still a NAMED failure (rc 5) [err: $(printf '%s' "$RECORD_ERR" | tr '\n' ' ')]"
@@ -8418,7 +8420,7 @@ assert_not_contains "$RECORD_ERR" "or post the body copy with --flush-pending, t
 # path still un-makeable (a FILE where the directory belongs). RED pre-fix: the negative
 # (the false universal) AND the positive (that silence is dispositive).
 PATCH_CMT_FAIL_PR=424367
-STUB_PATCH_FAIL=1 STUB_BODY="PR body — no review evidence yet" STUB_COMMENTS_FAIL=1 \
+STUB_PATCH_FAIL=1 STUB_BODY="PR body — no review evidence yet" STUB_COMMENTS_FAIL_POSTREAD=1 \
     run_record_633 "$PATCH_CMT_FAIL_PR" "$SHA" "$DC_CRUNS"
 assert_eq "$RECORD_RC" "5" \
     "14.1d(j3) a refused PATCH with a refused durable comment is still a NAMED failure (rc 5) [err: $(printf '%s' "$RECORD_ERR" | tr '\n' ' ')]"
@@ -15773,6 +15775,93 @@ ci_record_rawz 425521 "$CI_C2" "$CI_C3" 1
 [ ! -f "$(Q2 425521)" ] && ok "22.18 no record written from a diff framing this parser could not read" || bad "22.18 a record was written over an unparsed diff framing"
 rm -f "$(Q2 425520)" "$(Q2 425521)"
 
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════════
+# #4704 — KIND=prfix self-attestation refusal + head-bound auto-rail review-found-issues veto
+# ══════════════════════════════════════════════════════════════════════════════════════════════════
+
+# Guard A: KIND=prfix may never mint a clean-family record (fresh or delta).
+for _pv in clean clean-micro clean-low; do
+    _ppr=470400
+    [ "$_pv" = "clean-micro" ] && _ppr=470401
+    [ "$_pv" = "clean-low" ] && _ppr=470402
+    rm -f "$(Q2 "$_ppr")"
+    KIND=prfix run_record_verdict "$_pv" "daniel-ospina/agent-infra" "$_ppr"
+    assert_eq "$RECORD_RC" "3" "#4704 KIND=prfix refuses a '$_pv' record (exit 3)"
+    assert_contains "$RECORD_ERR" "KIND=prfix REFUSED" "#4704 …and names the prfix refusal"
+    assert_contains "$RECORD_ERR" "only pushes fix commits" "#4704 …explaining prfix never self-attests"
+    [ ! -f "$(Q2 "$_ppr")" ] && ok "#4704 no local record written for prfix $_pv" || bad "#4704 a prfix $_pv record was written"
+    if grep -qE -- "(-X PATCH .*pulls/|-X POST .*issues/.*/comments)" "$LOG" 2>/dev/null; then
+        bad "#4704 a prfix $_pv run posted a body marker or evidence comment"
+    else
+        ok "#4704 no body/comment marker posted for prfix $_pv"
+    fi
+done
+
+# Guard A allows not-clean (a prfix worker may record found issues).
+NCPR=470403
+rm -f "$(Q2 "$NCPR")"; : > "$LOG"
+(
+    export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG" KIND=prfix
+    export STUB_EVIDENCE_PR="$NCPR" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+    rc=0
+    bash "$RECORD" "$NCPR" "$SHA" not-clean daniel-ospina/agent-infra --findings 1 --evidence comment:7391001 2>"$T/err-4704-nc" || rc=$?
+    printf '%s' "$rc" > "$T/rc-4704-nc"
+)
+NC_RC="$(cat "$T/rc-4704-nc" 2>/dev/null || echo 99)"
+NC_ERR="$(cat "$T/err-4704-nc" 2>/dev/null || true)"
+assert_eq "$NC_RC" "0" "#4704 KIND=prfix ALLOWS a not-clean verdict (exit 0)"
+assert_contains "$(cat "$(Q2 "$NCPR")" 2>/dev/null || true)" '"verdict":"not-clean"' "#4704 …and writes the not-clean record"
+assert_not_contains "$NC_ERR" "KIND=prfix REFUSED" "#4704 …no prfix refusal on the not-clean path"
+
+# Guard B: a trusted-author auto-rail review-found-issues marker for the target head vetoes clean*.
+AR_SHA_MARKER="<!-- auto-rail-review:review-found-issues:$SHA -->"
+ARR=470404
+rm -f "$(Q2 "$ARR")"; : > "$LOG"
+STUB_COMMENTS="OWNER"$'\037'"$AR_SHA_MARKER"$'\036' run_record_rc "daniel-ospina/agent-infra" "$ARR" "$SHA"
+assert_eq "$RECORD_RC" "3" "#4704 trusted auto-rail review-found-issues for \$SHA vetoes a fresh clean record (exit 3)"
+assert_contains "$RECORD_ERR" "auto-rail veto" "#4704 …and names the auto-rail veto"
+assert_contains "$RECORD_ERR" "fix commit (new head)" "#4704 …explaining a fix commit/new head is required"
+[ ! -f "$(Q2 "$ARR")" ] && ok "#4704 no record written under the veto" || bad "#4704 a record was written under the auto-rail veto"
+if grep -qE -- "(-X PATCH .*pulls/|-X POST .*issues/.*/comments)" "$LOG" 2>/dev/null; then
+    bad "#4704 a vetoed run posted a body marker or evidence comment"
+else
+    ok "#4704 a vetoed run posts no body/comment marker"
+fi
+
+# Untrusted author does NOT veto.
+ARR2=470405
+rm -f "$(Q2 "$ARR2")"
+STUB_COMMENTS="NONE"$'\037'"$AR_SHA_MARKER"$'\036' run_record_rc "daniel-ospina/agent-infra" "$ARR2" "$SHA"
+assert_eq "$RECORD_RC" "0" "#4704 an untrusted author's review-found-issues marker does NOT veto"
+[ -f "$(Q2 "$ARR2")" ] && ok "#4704 …and the clean record is written" || bad "#4704 record missing for untrusted-author control"
+
+# Marker for an OLDER sha does NOT veto this head.
+ARR3=470406
+rm -f "$(Q2 "$ARR3")"
+STUB_COMMENTS="OWNER"$'\037'"<!-- auto-rail-review:review-found-issues:$STALE -->"$'\036' run_record_rc "daniel-ospina/agent-infra" "$ARR3" "$SHA"
+assert_eq "$RECORD_RC" "0" "#4704 a review-found-issues marker for an OLDER head does NOT veto the current head"
+[ -f "$(Q2 "$ARR3")" ] && ok "#4704 …and the clean record is written" || bad "#4704 record missing for older-sha control"
+
+# API read failure fails CLOSED.
+ARR4=470407
+rm -f "$(Q2 "$ARR4")"; : > "$LOG"
+STUB_COMMENTS_FAIL=1 run_record_rc "daniel-ospina/agent-infra" "$ARR4" "$SHA"
+assert_eq "$RECORD_RC" "3" "#4704 unreadable comment API FAILS CLOSED (exit 3)"
+assert_contains "$RECORD_ERR" "cannot verify absence of blocking auto-rail review verdict" "#4704 …naming the unverifiable veto state"
+assert_contains "$RECORD_ERR" "API unreadable; retry rather than record" "#4704 …and advising retry rather than record"
+[ ! -f "$(Q2 "$ARR4")" ] && ok "#4704 no record written when the veto read fails" || bad "#4704 a record was written despite unreadable auto-rail check"
+
+# Carry onto target current head is vetoed too.
+ARRC=470408
+rm -f "$(Q2 "$ARRC")"; : > "$LOG"
+PRIOR_AR="review recorded: reviews/$ARRC.json verdict=clean @ $STALE diff=$DH (daniel-ospina/agent-infra) sig=$(printf '%s' "review recorded: reviews/$ARRC.json verdict=clean @ $STALE diff=$DH (daniel-ospina/agent-infra)" | openssl dgst -sha256 -hmac "$TEST_GATE_KEY" | awk '{print $NF}')"
+STUB_COMMENTS="OWNER"$'\037'"$AR_SHA_MARKER"$'\036' run_record_diff "$ARRC" "$STALE" "body
+
+$PRIOR_AR" "$D_F"
+assert_eq "$RECORD_RC" "3" "#4704 a carry onto \$SHA is vetoed by a trusted review-found-issues marker for \$SHA (exit 3)"
+assert_contains "$RECORD_ERR" "auto-rail veto" "#4704 …and names the carry-target auto-rail veto"
+[ ! -f "$(Q2 "$ARRC")" ] && ok "#4704 no carried record written under the veto" || bad "#4704 a carried record was written under the auto-rail veto"
 
 cd "$ORIG_PWD" 2>/dev/null || cd "$T" || true
 echo ""

@@ -1911,7 +1911,56 @@ export function reviewerRoleFor(
   // line's "push your FINAL head" is advice for code it must not touch. It gets its own role, whose
   // line names what it OWNS (the verdict comment) and the three things it must not do.
   if (kind === "reviewer") return "reviewer";
-  return kind === "lane" || kind === "fixer" || kind === "bg" ? "harness" : "self";
+  // #4704 — `prfix` workers (KIND=prfix) only push fix commits; they never self-attest or merge.
+  return kind === "lane" || kind === "fixer" || kind === "bg" || kind === "prfix" ? "harness" : "self";
+}
+
+export function isPrfixKind(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return String(env.KIND ?? "").toLowerCase() === "prfix";
+}
+
+const PRFIX_CLEAN_VERDICTS = new Set(["clean", "clean-micro", "clean-low"]);
+
+/**
+ * #4704 — the commands a KIND=prfix worker must never invoke: any PR merge (admin or not),
+ * `gh api .../merge`, `mergePullRequest`, `admin-merge.sh`, or `record-review.sh` with a
+ * clean-family verdict. Returns the matched class, or null when the command is allowed.
+ */
+export function prfixForbiddenCommandReason(command: string): string | null {
+  const masked = maskHeredocData(command);
+  if (mergeInvocationInText(masked) || isGhPrMergeCommand(masked)) {
+    return "a `gh pr merge` invocation";
+  }
+  const lowerMasked = masked.toLowerCase();
+  if (lowerMasked.includes("mergepullrequest")) return "a mergePullRequest mutation";
+  if (/(^|[^\w-])admin-merge\.sh(?=$|[^\w.-])/.test(masked)) {
+    return "an admin-merge.sh invocation";
+  }
+  const scan = scanTokens(masked);
+  let recordReviewAt = -1;
+  for (let i = 0; i < scan.tokens.length; i++) {
+    const w = shellWord(scan.tokens[i]);
+    const lower = w.toLowerCase();
+    const pathPart = lower.replace(/[?#].*$/, "");
+    if (
+      /(^|\/)merge(\/|$)/.test(pathPart) &&
+      (pathPart.includes("/pulls/") || pathPart.includes("/pull/"))
+    ) {
+      return "a `gh api .../merge` invocation";
+    }
+    if (/(^|\/)record-review\.sh$/.test(w)) {
+      recordReviewAt = i;
+      continue;
+    }
+    if (recordReviewAt >= 0 && i > recordReviewAt) {
+      if (PRFIX_CLEAN_VERDICTS.has(w)) {
+        return `a clean-family recorder verdict ('${w}')`;
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -9060,6 +9109,26 @@ export default function (pi: ExtensionAPI) {
       // are delivered separately and out of causal order, so the refusal must name its own call or a
       // lane cannot tell which of several calls it is evidence about.
       const firedCallId = String((event as { toolCallId?: string }).toolCallId ?? "");
+
+      // #4704 — a KIND=prfix worker pushes fix commits and NEVER self-attests or merges.
+      // Fail closed before the extensionEnabled gate so an ambient bypass cannot open it.
+      if (isPrfixKind()) {
+        const forbidden = prfixForbiddenCommandReason(rawCommand);
+        if (forbidden) {
+          const reason =
+            `[review-enforcer] 🚫 KIND=prfix REFUSED — this worker invoked ${forbidden}. ` +
+            "A KIND=prfix worker only pushes fix commits; it never self-attests a review " +
+            "(no clean/clean-micro/clean-low review record) and never merges " +
+            "(no gh pr merge, gh api .../merge, mergePullRequest, or admin-merge.sh). " +
+            "Push the fix commit and leave the PR open for independent review.";
+          console.log(reason);
+          logGateEvent("prfix_guard_block", {
+            reason: forbidden,
+            command: auditCommand(rawCommand),
+          });
+          return { block: true, reason };
+        }
+      }
 
       // #984: the ARGV-LEVEL layer runs FIRST and for EVERY bash call, not only
       // for git ops — the shim has to be on PATH before the command runs, and a

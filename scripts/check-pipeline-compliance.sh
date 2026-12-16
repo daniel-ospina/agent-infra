@@ -1081,7 +1081,14 @@ resolve_review_evidence() {
   REVIEW_EVIDENCE_SOURCE=""; REVIEW_EVIDENCE_VERDICT=""; REVIEW_EVIDENCE_WHERE=""
   REVIEW_EVIDENCE_STALE_PATH=""; REVIEW_EVIDENCE_STALE_SHA=""; REVIEW_EVIDENCE_RECORD_PRESENT=""
   REVIEW_EVIDENCE_RECORD_REASON=""; REVIEW_EVIDENCE_COMMENT_AUTH=""; REVIEW_EVIDENCE_COMMENT_REFUSED=""
+  REVIEW_EVIDENCE_AUTO_RAIL_VETO=""
   [ -n "$pr" ] && [ -n "$repo" ] && [ -n "$head" ] || return 1
+  # #4704 — a trusted-author auto-rail review-found-issues marker for THIS head
+  # vetoes every clean-family admission (record, comment, body, or carry onto it).
+  if has_auto_rail_review_found_issues "${comments:-}" "$head"; then
+    REVIEW_EVIDENCE_AUTO_RAIL_VETO="1"
+    return 1
+  fi
   # 1. THE IMMUTABLE SOURCE.
   if hit="$(review_record_at_head "$pr" "$repo" "$head")"; then
     path="${hit% *}"; verdict="${hit##* }"
@@ -1134,6 +1141,31 @@ resolve_review_evidence() {
     REVIEW_EVIDENCE_VERDICT="$REVIEW_RECORD_MATCHED_VERDICT"
     return 0
   fi
+  return 1
+}
+
+# has_auto_rail_review_found_issues <comment-blob> <head>
+#   True iff a TRUSTED-author PR comment carries the head-bound auto-rail marker
+#   `<!-- auto-rail-review:review-found-issues:<head> -->` for EXACTLY <head>.
+#   Untrusted authors and markers naming other heads do not match. (#4704)
+has_auto_rail_review_found_issues() {
+  local blob="$1" head="$2" rec assoc body marker
+  [[ -n "$blob" && -n "$head" ]] || return 1
+  marker="<!-- auto-rail-review:review-found-issues:$head -->"
+  while IFS= read -r -d "$REVIEW_COMMENTS_REC_SEP" rec; do
+    [ -n "$rec" ] || continue
+    case "$rec" in
+      *"$REVIEW_COMMENTS_ASSOC_SEP"*) ;;
+      *) continue ;;
+    esac
+    assoc="${rec%%"$REVIEW_COMMENTS_ASSOC_SEP"*}"
+    body="${rec#*"$REVIEW_COMMENTS_ASSOC_SEP"}"
+    assoc="$(printf '%s' "$assoc" | tr -d '[:space:]')"
+    [[ "$assoc" =~ $REVIEW_COMMENT_TRUSTED_ASSOC_RE ]] || continue
+    case "$body" in
+      *"$marker"*) return 0 ;;
+    esac
+  done <<<"$blob"
   return 1
 }
 
@@ -2456,6 +2488,12 @@ run_checks() {
       else
         REV_NONE="source=none: record absent from the review store, no marker binds ${PR_HEAD:0:12}… in comments/body/commits"
       fi
+      if [[ -n "${REVIEW_EVIDENCE_AUTO_RAIL_VETO:-}" ]]; then
+        fail c "auto-rail veto for $GH_REPO#$PR_NUMBER at ${PR_HEAD:0:12}… — a trusted OWNER/MEMBER/COLLABORATOR PR comment carries <!-- auto-rail-review:review-found-issues:$PR_HEAD -->, so auto-rail recorded blocking review issues at this head. No clean-family record (local, comment, body, or carry onto this head) is admitted; a fix commit (new head) is required for a fresh review."
+        echo "      Missing: a fix commit (new head) that resolves the blocking review issues before any clean-family record can bind."
+        echo "      Invoke:  address the review findings, push a new head, then run the code-review skill and record at the new head."
+        C_CARRY_RC=3
+      else
       C_CARRY_RC=0
       c_carry_resolve "$PR_BODY" "$COMMIT_MSGS" "$PR_NUMBER" "$GH_REPO" "$PR_HEAD" \
         "$(admitted_comment_marker_text "${PR_COMMENTS:-}" "$PR_NUMBER" "$GH_REPO")" || C_CARRY_RC=$?
@@ -2490,6 +2528,7 @@ run_checks() {
         echo "      Invoke:  re-record NAMING THE EARLIER head the record carries — record-review.sh $PR_NUMBER ${C_NODIGEST_HEAD} <same verdict> $GH_REPO — which is the producer's carry-forward (it re-binds the verified record to ${PR_HEAD:0:12}…), not a review cycle; naming the current head instead is a FRESH mint, which it refuses for a clean verdict without --evidence. Run the code-review skill only if the diff changed."
       else
         fail c "the code-review record at ${C_REFUSED_HEAD:0:12}… does NOT cover this revision (head ${PR_HEAD:0:12}…): $C_CARRY_WHY [$REV_NONE]"
+      fi
       fi
       # #1224 — the refusal names EVERY source it consulted, and distinguishes the
       # three facts that the old single sentence collapsed into one:
@@ -3489,6 +3528,72 @@ if [[ "$FAIL_ALL" == "1" ]]; then
     P1224_FAILS=$((P1224_FAILS + 1))
   fi
 
+  # ── #4704: head-bound auto-rail review-found-issues veto ──────────────────
+  # A trusted OWNER/MEMBER/COLLABORATOR comment carrying the exact-head marker
+  # vetoes EVERY clean-family admission (record, comment, body, or carry onto
+  # that head). Untrusted authors and older-head markers do not veto.
+  AR_MARK="<!-- auto-rail-review:review-found-issues:$FIX_HEAD -->"
+  AR_OLD_MARK="<!-- auto-rail-review:review-found-issues:$P1224_ALT -->"
+  echo ""
+  echo "== SIMULATION: pass 4704a (#4704: trusted auto-rail review-found-issues vetoes a head-bound RECORD) =="
+  p1224_record "$P1224_BASE/ar1" "$FIX_HEAD" clean
+  p1224_fixtures "Fixes #1" "" "$(p1224_comment OWNER "$AR_MARK")"
+  p1224_run "$P1224_BASE/ar1" "$P1224_BASE/ar1.log"
+  if [[ "$FAILURES" -eq 1 ]] && grep -q '❌ \[c\]' "$P1224_BASE/ar1.log" \
+    && grep -q 'auto-rail veto' "$P1224_BASE/ar1.log"; then
+    echo "  ✅ pass 4704a: a trusted review-found-issues marker for this head vetoed the signed record (1 failure)"
+  else
+    echo "  ❌ pass 4704a: the auto-rail veto did NOT refuse a head-bound record (failures=$FAILURES)" >&2
+    grep -E '❌ \[c\]|✅ \[c\]' "$P1224_BASE/ar1.log" >&2 || true
+    P1224_FAILS=$((P1224_FAILS + 1))
+  fi
+  echo "== SIMULATION: pass 4704b (#4704: trusted auto-rail veto defeats the BODY marker) =="
+  mkdir -p "$P1224_BASE/ar2"
+  p1224_fixtures "Fixes #1" "$(rec_marker clean)" "$(p1224_comment MEMBER "$AR_MARK")"
+  p1224_run "$P1224_BASE/ar2" "$P1224_BASE/ar2.log"
+  if [[ "$FAILURES" -eq 1 ]] && grep -q '❌ \[c\]' "$P1224_BASE/ar2.log" \
+    && grep -q 'auto-rail veto' "$P1224_BASE/ar2.log"; then
+    echo "  ✅ pass 4704b: a trusted review-found-issues marker for this head vetoed the PR-body marker (1 failure)"
+  else
+    echo "  ❌ pass 4704b: the auto-rail veto did NOT refuse a body marker (failures=$FAILURES)" >&2
+    grep -E '❌ \[c\]|✅ \[c\]' "$P1224_BASE/ar2.log" >&2 || true
+    P1224_FAILS=$((P1224_FAILS + 1))
+  fi
+  echo "== SIMULATION: pass 4704c (#4704: trusted auto-rail veto defeats an admitted COMMENT marker) =="
+  mkdir -p "$P1224_BASE/ar3"
+  p1224_fixtures "Fixes #1" "" "$(p1224_comment OWNER "$(p1224_marker clean)")$(p1224_comment COLLABORATOR "$AR_MARK")"
+  p1224_run "$P1224_BASE/ar3" "$P1224_BASE/ar3.log"
+  if [[ "$FAILURES" -eq 1 ]] && grep -q '❌ \[c\]' "$P1224_BASE/ar3.log" \
+    && grep -q 'auto-rail veto' "$P1224_BASE/ar3.log"; then
+    echo "  ✅ pass 4704c: a trusted review-found-issues marker for this head vetoed an admitted comment marker (1 failure)"
+  else
+    echo "  ❌ pass 4704c: the auto-rail veto did NOT refuse a comment marker (failures=$FAILURES)" >&2
+    grep -E '❌ \[c\]|✅ \[c\]' "$P1224_BASE/ar3.log" >&2 || true
+    P1224_FAILS=$((P1224_FAILS + 1))
+  fi
+  echo "== SIMULATION: pass 4704d (#4704: UNTRUSTED author's review-found-issues marker does NOT veto) =="
+  p1224_record "$P1224_BASE/ar4" "$FIX_HEAD" clean
+  p1224_fixtures "Fixes #1" "" "$(p1224_comment NONE "$AR_MARK")"
+  p1224_run "$P1224_BASE/ar4" "$P1224_BASE/ar4.log"
+  if [[ "$FAILURES" -eq 0 ]] && grep -q '✅ \[c\].*source=record' "$P1224_BASE/ar4.log"; then
+    echo "  ✅ pass 4704d: an UNTRUSTED author's marker did NOT veto the clean record (0 failures)"
+  else
+    echo "  ❌ pass 4704d: an untrusted author's marker vetoed the record (failures=$FAILURES) — DoS on a public repo" >&2
+    grep -E '❌ \[c\]|✅ \[c\]' "$P1224_BASE/ar4.log" >&2 || true
+    P1224_FAILS=$((P1224_FAILS + 1))
+  fi
+  echo "== SIMULATION: pass 4704e (#4704: trusted marker for an OLDER head does NOT veto this head) =="
+  mkdir -p "$P1224_BASE/ar5"
+  p1224_fixtures "Fixes #1" "$(rec_marker clean)" "$(p1224_comment OWNER "$AR_OLD_MARK")"
+  p1224_run "$P1224_BASE/ar5" "$P1224_BASE/ar5.log"
+  if [[ "$FAILURES" -eq 0 ]] && grep -q '✅ \[c\].*source=body' "$P1224_BASE/ar5.log"; then
+    echo "  ✅ pass 4704e: a trusted marker naming an OLDER head did NOT veto the current head (0 failures)"
+  else
+    echo "  ❌ pass 4704e: an older-head marker vetoed the current head (failures=$FAILURES)" >&2
+    grep -E '❌ \[c\]|✅ \[c\]' "$P1224_BASE/ar5.log" >&2 || true
+    P1224_FAILS=$((P1224_FAILS + 1))
+  fi
+
   if [[ "$P1224_FAILS" -ne 0 ]]; then
     echo "  ❌ passes 1224a–q: $P1224_FAILS record-source assertion(s) failed" >&2
     exit 2
@@ -3660,6 +3765,11 @@ C3315_STUB_EOF
     echo "  ❌ pass 15b: the gate did not hand the marker's recorded pair to the predicate (argv: ${C3315_ASKED:-<none>})" >&2
     C3315_FAILS=$((C3315_FAILS + 1))
   fi
+  # 15c (#4704) — A TRUSTED AUTO-RAIL REVIEW-FOUND-ISSUES MARKER FOR THE TARGET HEAD
+  # VETOES THE CARRY ONTO IT, even when the reviewed diff is byte-identical.
+  c3315_case "pass 15c: trusted auto-rail review-found-issues for the target head vetoes a carry onto it" \
+    carry "$(rec_marker_d clean "$C3315_PRIOR" "$C3315_DIGEST")" fail 'auto-rail veto' "$C3315_STUB" "" "$C3315_DIGEST" \
+    "$(c3315_comment OWNER "<!-- auto-rail-review:review-found-issues:$FIX_HEAD -->")"
   # 16 — THE DIFF CHANGED. The one answer that means "buy a review".
   c3315_case "pass 16: 'fresh' ⇒ check (c) FAILS, naming the changed diff" \
     fresh "$(rec_marker_d clean "$C3315_PRIOR" "$C3315_DIGEST")" fail 'the reviewed DIFF CHANGED'
