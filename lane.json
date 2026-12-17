@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-dmeer-1807-1797493075-p1851823-6ab95f33",
+  "_sha": "e555a03b716a3297047ce1b054fc97b1ed312c8a",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1807.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1807-campaign-goal-snapshot-suppress"
+    },
+    {
+      "kind": "sha",
+      "value": "d30e8fa2ae06f607eb58990e1a7d71940092d480"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1807"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 758,
+  "ended_at": 1797493833,
+  "exit_code": 0,
+  "heartbeat_at": 1797493833,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-dmeer-1807-1797493075-p1851823-6ab95f33",
+  "lease_until": 1797530433,
+  "pid": 1851823,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797493075,
+  "state": "DONE",
+  "tag": "dmeer-1807",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1807"
+}
