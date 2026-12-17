@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-suite-85.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/85-proactive-outreach-persona-learning"
+    },
+    {
+      "kind": "sha",
+      "value": "21ba231b643efdc8a362f620cb471ed41e51fa7f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite-issue-2/.worktrees/gtm-suite-85"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 547,
+  "ended_at": 1797496093,
+  "exit_code": 0,
+  "heartbeat_at": 1797496093,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-gtm-suite-85-1797495546-p1891585-43da9292",
+  "lease_until": 1797532693,
+  "pid": 1891585,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797495546,
+  "state": "DONE",
+  "tag": "gtm-suite-85",
+  "worktree": "/home/cmux/gtm-suite-issue-2/.worktrees/gtm-suite-85"
+}
