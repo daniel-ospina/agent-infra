@@ -2286,14 +2286,29 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
       }
       if (shellRe.test(w)) {
         let j = i + 1;
-        const shellFlags: string[] = [];
-        while (j < words.length && words[j].startsWith("-") && !/^-[a-z]*c$/.test(words[j])) {
-          shellFlags.push(words[j]);
-          j++;
+        let noExec = false;
+        let commandString = false;
+        while (j < words.length) {
+          const a = words[j];
+          if (a === "--") { j++; break; }
+          if (a.startsWith("--")) {
+            if (a === "--rcfile" || a === "--init-file") { j += 2; continue; }
+            if (a === "--command") { commandString = true; j++; break; }
+            j++;
+            continue;
+          }
+          if (/^[-+][A-Za-z]+$/.test(a)) {
+            if (a[0] === "-" && a.includes("n")) { noExec = true; j++; continue; }
+            if (a[0] === "-" && a.includes("c")) { commandString = true; j++; break; }
+            if (a.includes("o") || a.includes("O")) { j += 2; continue; }
+            j++;
+            continue;
+          }
+          break;
         }
-        if (shellFlags.some((f) => /^-[a-z]*n[a-z]*$/.test(f))) break;
-        if (j < words.length && /^-[a-z]*c$/.test(words[j])) {
-          let k = j + 1;
+        if (noExec) break;
+        if (commandString) {
+          let k = j;
           while (k < words.length && words[k] === "--") k++;
           const payload = words.slice(k).join(" ");
           if (payload.trim()) {
@@ -2309,6 +2324,11 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
           if (inspected) return inspected;
           i = j;
           continue;
+        }
+        const before = segmentText.slice(0, segStartPos);
+        if (before.trim()) {
+          const hit = prfixScriptForbidden(before) ?? recurse(before);
+          if (hit) return hit;
         }
         break;
       }
