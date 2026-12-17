@@ -3290,24 +3290,25 @@ function _cell_quotes(c, qpos,   i, n, ch, nq) {
   }
   return nq
 }
-function unquote(s,   _t, cells, nc, k, qpos, nq, j, qs, qe, span, pre, post, win, out, unq, last, res, plain, piece, open_odd, comb, has_live_quote) {
+function unquote(s,   _t, cells, nc, k, qpos, nq, j, qs, qe, span, pre, post, win, out, unq, last, res, plain, piece, open_odd, comb, emit_plain) {
   # ⛔ AN INLINE QUOTATION IN A MUTATION-TABLE ROW IS NOT THE REVIEWER OWN COUNT — UNLESS THE
   # QUOTATION ITSELF SAYS THE FINDING IS LIVE (issue #4233, REOPENED; MEASURED on PR #4251, agent-infra#4665).
   # When mut_row == 0 (generic table rows not verified as MUTATION ATTRIBUTION rows), cue-less quoted
   # spans within each cell are blanked and unquoted text is preserved (`out` + tail).
   # When mut_row == 1 (verified $MUT_ROWS_FILE row carrying at least one `"`), cue-less unquoted cell
-  # metadata is exempted ONLY when no paired quote on the row carries a live cue; EVERY live-cued paired
-  # quote (`has_live_quote = 1`), EVERY even-quote cell whose unquoted text carries a live cue (`_is_live(unq)`),
-  # EVERY odd-quote cell / cross-cell bridge on a row carrying a live cue (`open_odd`), and the full
-  # `mut_row=0`-style `plain` row whenever `has_live_quote` is set are preserved prefixed with `"quote "`
+  # metadata is exempted ONLY when balanced and no paired quote on the row carries a live cue; EVERY live-cued
+  # paired quote (`emit_plain = 1`), EVERY even-quote cell whose unquoted text carries a live cue (`"quote " unq " still"`),
+  # EVERY odd-quote cell / cross-cell bridge on a live row (`open_odd` + `emit_plain = 1` when `_is_live(s)`),
+  # and the full `mut_row=0`-style `plain` row whenever `emit_plain` is set are preserved prefixed with `"quote "`
   # and suffixed with `" still"` (never allowing a quoted leading repair verb or stray cross-cell `"` to bypass refusal).
   # ⚠️ DECLARED mut_row=1 BOUNDARIES & RESIDUALS (agent-infra#4665):
   #   1. A repaired count inside quotes whose own cell carries `left unchanged` (`"2 blocking defects fixed" is left unchanged`)
   #      fails closed (rc=7) because `" still"` replaces `"left"` before `left unchanged` blanking runs.
-  #   2. Unquoted finding words with no live cue in their own cell on a balanced-quote row with no live-cued quote
-  #      are exempted (matching quote-less $MUT_ROWS_FILE rows), while unquoted live-cued cells and rows with any live-cued
-  #      paired quote preserve the unquoted text (`plain`). An unmatched odd `"` cell followed by trailing cells on a row
-  #      carrying any live cue (`_is_live(s)`) emits `open_odd` (fail closed, rc=7), while an unclosed-quote row with no
+  #   2. Unquoted finding words with no live cue in their own cell on a balanced-quote row with no live-cued paired
+  #      quote stay exempt (matching the quote-less `$MUT_ROWS_FILE` skip in `refuse_counted_clean()`); an even-quote
+  #      cell whose own unquoted text carries a live cue emits `"quote " unq " still"`; and any row with a live-cued
+  #      paired quote OR unmatched odd `"` cell carrying any row-level live cue (`_is_live(s)`) sets `emit_plain = 1` so
+  #      sibling and preceding unquoted cells (`plain`) also fail closed (`rc=7`), while an unclosed-quote row with no
   #      live cue anywhere stays aligned with §BV(4c).
   #   3. A same-cell stray `"` before a pipe-split opening `"` pairs inside that cell (`nq=2`); backtick spans are deliberately
   #      NOT skipped in `_cell_quotes` because real live quotes can be backticked and must stay caught.
@@ -3315,7 +3316,7 @@ function unquote(s,   _t, cells, nc, k, qpos, nq, j, qs, qe, span, pre, post, wi
   sub(/^[[:space:]]+/, "", _t)
   if (substr(_t, 1, 1) != "|") return s
   nc = _split_cells(s, cells)
-  res = ""; plain = ""; open_odd = ""; has_live_quote = 0
+  res = ""; plain = ""; open_odd = ""; emit_plain = 0
   for (k = 1; k <= nc; k++) {
     nq = _cell_quotes(cells[k], qpos)
     if (mut_row) {
@@ -3341,7 +3342,7 @@ function unquote(s,   _t, cells, nc, k, qpos, nq, j, qs, qe, span, pre, post, wi
         win = span " " pre " " post
         unq = unq substr(cells[k], last + 1, qs - last - 1) " "
         if (_is_live(win)) {
-          has_live_quote = 1
+          emit_plain = 1
           res = (res == "" ? "" : res " ; ") "quote " span " still"
           out = out substr(cells[k], last + 1, qs - last - 1) span
         } else {
@@ -3371,8 +3372,9 @@ function unquote(s,   _t, cells, nc, k, qpos, nq, j, qs, qe, span, pre, post, wi
   }
   if (mut_row && open_odd != "" && _is_live(s)) {
     res = (res == "" ? "" : res " ; ") "quote " open_odd " still"
+    emit_plain = 1
   }
-  if (mut_row && has_live_quote) {
+  if (mut_row && emit_plain) {
     res = (res == "" ? "" : res " ; ") plain
   }
   return res
@@ -3602,7 +3604,7 @@ BEGIN {
       # Blank common abbreviations (`e.g.`, `i.e.`, `etc.`, `vs.`) and ellipses (`...`) first so in-token dots
       # (`parser.py`, `obj.validate()`, `v2.0`) never truncate `_p3cue` prematurely under POSIX/BSD awk.
       # ⚠️ DECLARED RESIDUAL: `[P3] a defect; still open.` / `[P3] a defect. Still open.` (or past an unlisted
-      # abbreviation + space) treats text after `;`/`. ` as a separate clause, matching lines :3509 and :3534.
+      # abbreviation + space) treats text after `;`/`. ` as a separate clause, matching the suffix-repair and indefinite-article repair gates above.
       _p3cue = _cue
       gsub(/(^|[^[:alnum:]])(e\.g|i\.e|etc|vs)\./, " ", _p3cue)
       gsub(/\.\.\./, " ", _p3cue)
