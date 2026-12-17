@@ -278,13 +278,15 @@ set -uo pipefail
 # #4704 — a descendant shell can override/unset KIND, but an ancestor prfix
 # worker process keeps KIND=prfix in its own environment (/proc or ps).
 prfix_ancestor() {
-  local pid="${PPID:-0}" depth=0 ppid
+  local pid="${PPID:-0}" depth=0 ppid _penv _pps
   while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
     if [ -r "/proc/$pid/environ" ]; then
-      if tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qx 'KIND=prfix'; then return 0; fi
+      _penv="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null || true)"
+      if grep -iExq '^KIND=prfix$' <<<"$_penv"; then return 0; fi
       ppid="$(sed -n 's/.*) //p' "/proc/$pid/stat" 2>/dev/null | awk '{print $2}')"
     else
-      if ps eww -p "$pid" 2>/dev/null | grep -q 'KIND=prfix'; then return 0; fi
+      _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
+      if grep -iEq '(^|[[:space:]])KIND=prfix([[:space:]]|$)' <<<"$_pps"; then return 0; fi
       ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
     fi
     case "$ppid" in ''|*[!0-9]*) return 1;; esac

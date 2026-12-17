@@ -428,13 +428,15 @@ set -euo pipefail
 # #4704 — a descendant shell can override/unset KIND, but an ancestor prfix
 # worker process keeps KIND=prfix in its own environment (/proc or ps).
 prfix_ancestor() {
-  local pid="${PPID:-0}" depth=0 ppid
+  local pid="${PPID:-0}" depth=0 ppid _penv _pps
   while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
     if [ -r "/proc/$pid/environ" ]; then
-      if tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qx 'KIND=prfix'; then return 0; fi
+      _penv="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null || true)"
+      if grep -iExq '^KIND=prfix$' <<<"$_penv"; then return 0; fi
       ppid="$(sed -n 's/.*) //p' "/proc/$pid/stat" 2>/dev/null | awk '{print $2}')"
     else
-      if ps eww -p "$pid" 2>/dev/null | grep -q 'KIND=prfix'; then return 0; fi
+      _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
+      if grep -iEq '(^|[[:space:]])KIND=prfix([[:space:]]|$)' <<<"$_pps"; then return 0; fi
       ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
     fi
     case "$ppid" in ''|*[!0-9]*) return 1;; esac
@@ -7521,6 +7523,20 @@ if [ "$RECOVER_BODY" -eq 1 ]; then
         echo "record-review.sh --recover-body: could not read the committer date of ${RB_HEAD:0:12}… (got '${RB_AT:0:40}'), so even a LOWER BOUND for reviewed_at cannot be stated — and this verb will not stamp a time the review did not happen (tortoise#7391). RETRY; nothing was written." >&2
       fi
       exit 3 ;;
+  esac
+  case "$RB_VERDICT" in
+    clean|clean-micro|clean-low)
+      if [ -n "$REPO" ] && command -v gh >/dev/null 2>&1; then
+        RB_AR_RC=0
+        auto_rail_review_found_issues_check "$REPO" "$PR" "$RB_HEAD" || RB_AR_RC=$?
+        if [ "$RB_AR_RC" -eq 0 ]; then
+          echo "⛔ #4704 auto-rail veto: refusing to recover '$RB_VERDICT' at ${RB_HEAD:0:12}… — a trusted PR comment carries <!-- auto-rail-review:review-found-issues:$RB_HEAD -->, so auto-rail recorded blocking review issues at this head. A fix commit (new head) is required for a fresh review. (no record written, no marker posted)" >&2
+          exit 3
+        elif [ "$RB_AR_RC" -ne 1 ]; then
+          echo "⛔ #4704 auto-rail veto: cannot verify absence of blocking auto-rail review verdict at ${RB_HEAD:0:12}… — API unreadable; retry rather than recover. (no record written, no marker posted)" >&2
+          exit 3
+        fi
+      fi ;;
   esac
   mkdir -p "$HOME/.pi/agent/reviews"
   RB_TMP="$RB_FILE.tmp.$$"
