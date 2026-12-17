@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4703-reuse-worktree.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4703-reuse-worktree-remote-branch"
+    },
+    {
+      "kind": "sha",
+      "value": "661efdfccdd78ab63abd4098dcdca913774d31ef"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/fix-4703-reuse-worktree"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4304,
+  "ended_at": 1797498752,
+  "exit_code": 0,
+  "heartbeat_at": 1797498752,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-4703-reuse-worktree-1797494448-p3749752-3468114e",
+  "lease_until": 1797535352,
+  "pid": 3749752,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797494448,
+  "state": "DONE",
+  "tag": "fix-4703-reuse-worktree",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/fix-4703-reuse-worktree"
+}
