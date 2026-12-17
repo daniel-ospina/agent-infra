@@ -1005,9 +1005,17 @@ PY
         if [ -e "$WT" ]; then
           _emit s:outcome "worktree-path-exists" s:worktree "$WT" s:detail "canonical path already holds something"; exit 5
         fi
+        # Track whether the branch had to be materialised from origin. A remote-only branch has no
+        # local refs/heads/$BRANCH, and git's DWIM guess follows remote.origin.fetch (a cell's
+        # single-branch clone maps only main), so create the local branch from the fetched ref.
+        _reuse_from_remote=0
         if ! git -C "$PRIMARY" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null 2>&1; then
           git -C "$PRIMARY" fetch --quiet origin -- "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" >/dev/null 2>&1 || \
             { _emit s:outcome "reuse-branch-not-found" s:branch "$BRANCH" s:detail "branch is neither local nor fetchable"; exit 5; }
+          if ! git -C "$PRIMARY" rev-parse --verify --quiet "refs/remotes/origin/$BRANCH" >/dev/null 2>&1; then
+            _emit s:outcome "reuse-branch-not-found" s:branch "$BRANCH" s:detail "branch is neither local nor fetchable"; exit 5
+          fi
+          _reuse_from_remote=1
         fi
         if ! wt_disk_admit "$PRIMARY" "$WT"; then
           case "${WT_RESULT:-}" in
@@ -1015,9 +1023,18 @@ PY
             *) _emit s:outcome "disk-headroom" s:detail "${WT_RESULT:-disk admission refused}"; exit 77 ;;
           esac
         fi
-        if ! git -C "$PRIMARY" worktree add -- "$WT" "$BRANCH" >/dev/null 2>&1; then
-          wt_rollback "$PRIMARY" "$WT" "$BRANCH" 0 "$BRANCH" >/dev/null 2>&1 || true
-          _emit s:outcome "cannot-verify" s:detail "git worktree add failed for reuse"; exit 78
+        if [ "$_reuse_from_remote" = 1 ]; then
+          # -b WITHOUT --track: git auto-tracks when the fetch refspec maps the branch (full
+          # clone), while --track hard-fails on a single-branch cell clone.
+          if ! git -C "$PRIMARY" worktree add -b "$BRANCH" -- "$WT" "refs/remotes/origin/$BRANCH" >/dev/null 2>&1; then
+            wt_rollback "$PRIMARY" "$WT" "$BRANCH" 1 "refs/remotes/origin/$BRANCH" >/dev/null 2>&1 || true
+            _emit s:outcome "cannot-verify" s:detail "git worktree add failed for reuse"; exit 78
+          fi
+        else
+          if ! git -C "$PRIMARY" worktree add -- "$WT" "$BRANCH" >/dev/null 2>&1; then
+            wt_rollback "$PRIMARY" "$WT" "$BRANCH" 0 "$BRANCH" >/dev/null 2>&1 || true
+            _emit s:outcome "cannot-verify" s:detail "git worktree add failed for reuse"; exit 78
+          fi
         fi
         WT_OUTCOME="worktree-reused-new-linked"
       fi
