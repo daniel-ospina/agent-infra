@@ -1970,7 +1970,29 @@ export function prfixForbiddenCommandReason(command: string): string | null {
     if (!assignmentRe.test(word)) return false;
     return word.slice(0, word.indexOf("=")).replace(/\+$/, "") === "KIND";
   };
-  const wrapperWords = new Set(["command", "exec", "nohup", "nice", "time", "xargs", "sudo"]);
+  const wrapperSpec: Record<string, { optsValue: string[]; operands: number; shellString?: boolean }> = {
+    timeout: { optsValue: ["-s", "--signal", "-k", "--kill-after"], operands: 1 },
+    setsid: { optsValue: [], operands: 0 },
+    stdbuf: { optsValue: ["-i", "-o", "-e"], operands: 0 },
+    watch: { optsValue: ["-n", "--interval"], operands: 0, shellString: true },
+    chroot: { optsValue: ["--userspec", "--groups"], operands: 1 },
+    flock: { optsValue: ["-w", "--timeout", "-E", "--conflict-exit-code"], operands: 1 },
+    nice: { optsValue: ["-n", "--adjustment"], operands: 0 },
+    time: { optsValue: ["-f", "--format", "-o", "--output"], operands: 0 },
+    nohup: { optsValue: [], operands: 0 },
+    sudo: {
+      optsValue: ["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-T", "-R", "-D", "--user", "--group", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user", "--close-from"],
+      operands: 0,
+    },
+    doas: { optsValue: ["-u", "-C"], operands: 0 },
+    pkexec: { optsValue: ["--user"], operands: 0 },
+    runuser: { optsValue: ["-u", "--user", "-g", "--group", "-G", "--groups", "-s", "--shell"], operands: 0 },
+    xargs: {
+      optsValue: ["-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--delimiter", "--eof", "--arg-file"],
+      operands: 0,
+    },
+    exec: { optsValue: ["-a"], operands: 0 },
+  };
   for (let start = 0; start < scan.tokens.length; ) {
     const end = segmentEnd(start);
     const words = argWords(start, end);
@@ -1982,7 +2004,12 @@ export function prfixForbiddenCommandReason(command: string): string | null {
       if (assignmentRe.test(w) || reservedWords.has(w)) { i++; continue; }
       if (shellRe.test(w)) {
         let j = i + 1;
-        while (j < words.length && words[j].startsWith("-") && !/^-[a-z]*c$/.test(words[j])) j++;
+        const shellFlags: string[] = [];
+        while (j < words.length && words[j].startsWith("-") && !/^-[a-z]*c$/.test(words[j])) {
+          shellFlags.push(words[j]);
+          j++;
+        }
+        if (shellFlags.some((f) => /^-[a-z]*n[a-z]*$/.test(f))) break;
         if (j < words.length && /^-[a-z]*c$/.test(words[j])) {
           const payload = words.slice(j + 1).join(" ");
           if (payload.trim()) {
@@ -2028,12 +2055,47 @@ export function prfixForbiddenCommandReason(command: string): string | null {
         i = j;
         continue;
       }
-      if (wrapperWords.has(w)) {
+      if (w === "command") {
+        let j = i + 1;
+        let query = false;
+        while (j < words.length && words[j].startsWith("-")) {
+          if (/^-[a-z]*[vV][a-z]*$/.test(words[j]) || words[j] === "--version") query = true;
+          j++;
+        }
+        if (query) break;
+        i = j;
+        continue;
+      }
+      if (w === "su") {
+        let payload = "";
+        for (let k = i + 1; k < words.length; k++) {
+          if (words[k] === "-c" || words[k] === "--command") { payload = words[k + 1] ?? ""; break; }
+          if (words[k].startsWith("--command=")) { payload = words[k].slice(10); break; }
+        }
+        if (payload.trim()) {
+          const inner = prfixForbiddenCommandReason(payload);
+          if (inner) return inner;
+        }
+        break;
+      }
+      if (Object.prototype.hasOwnProperty.call(wrapperSpec, w)) {
+        const spec = wrapperSpec[w];
         let j = i + 1;
         while (j < words.length && words[j].startsWith("-")) {
           const opt = words[j];
-          if (opt === "-u" || opt === "--user" || opt === "-g" || opt === "--group" || opt === "-C" || opt === "--chdir" || opt === "-n" || opt === "--max-args" || opt === "-I") j += 2;
+          if (spec.optsValue.includes(opt) && !opt.includes("=")) j += 2;
           else j++;
+        }
+        let remaining = spec.operands;
+        while (remaining > 0 && j < words.length) { j++; remaining--; }
+        if (j >= words.length) break;
+        if (spec.shellString) {
+          const payload = words.slice(j).join(" ");
+          if (payload.trim()) {
+            const inner = prfixForbiddenCommandReason(payload);
+            if (inner) return inner;
+          }
+          break;
         }
         i = j;
         continue;
@@ -2073,11 +2135,23 @@ export function prfixForbiddenCommandReason(command: string): string | null {
           break;
         }
         if (words[j] === "api") {
+          let method = "";
+          for (let a = j + 1; a < words.length; a++) {
+            const w2 = words[a];
+            if (w2 === "-X" || w2 === "--method") { method = (words[a + 1] ?? "").toUpperCase(); a++; continue; }
+            if (w2.startsWith("--method=")) { method = w2.slice(9).toUpperCase(); continue; }
+            if (w2.startsWith("-X") && w2.length > 2) { method = w2.slice(2).toUpperCase(); continue; }
+            if (w2 === "-f" || w2 === "-F" || w2.startsWith("-f") || w2.startsWith("-F") || w2 === "--input" || w2.startsWith("--input=")) {
+              if (!method) method = "POST";
+            }
+          }
+          const readOnlyMethod = method === "GET" || method === "HEAD";
           for (let a = j + 1; a < words.length; a++) {
             const low = words[a].toLowerCase();
             const pathPart = low.replace(/[?#].*$/, "");
             if (low.includes("mergepullrequest")) return "a mergePullRequest mutation";
             if (
+              !readOnlyMethod &&
               /(^|\/)merge(\/|$)/.test(pathPart) &&
               (pathPart.includes("/pulls/") || pathPart.includes("/pull/"))
             ) {

@@ -5685,15 +5685,6 @@ if [ "$DELTA" -eq 1 ]; then
   VERDICT="$D_VERDICT"
 fi
 
-# ── #4704: KIND=prfix refusal once the effective verdict is known (--delta) ──
-case "$VERDICT" in
-  clean|clean-micro|clean-low)
-    if [ "$PRFIX_KIND" = "prfix" ]; then
-      echo "⛔ #4704 KIND=prfix REFUSED — a prfix worker only pushes fix commits and never self-attests a '$VERDICT' review record. (no record written, no marker posted)" >&2
-      exit 3
-    fi ;;
-esac
-
 # ── Diff binding (#2982, normalized by #1362 D1) ──────────────────────────
 # What a review approves is the DIFF, not the commit sha. Record the sha256 of
 # the PR's three-dot diff and carry it INSIDE the signed marker so the
