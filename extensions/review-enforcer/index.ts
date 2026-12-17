@@ -1932,6 +1932,53 @@ export function prfixForbiddenCommandReason(command: string): string | null {
   return prfixScan(command, new Map<string, string>(), 0);
 }
 
+function prfixScriptForbidden(text: string): string | null {
+  if (/\bgh\s+pr\s+merge\b/i.test(text)) return "a `gh pr merge` invocation";
+  if (/mergePullRequest/i.test(text)) return "a mergePullRequest mutation";
+  if (/(^|[^\w-])admin-merge\.sh(?=$|[^\w.-])/.test(text)) return "an admin-merge.sh invocation";
+  if (
+    /record-review\.sh/.test(text) &&
+    /(^|[^A-Za-z0-9_-])(?:clean|clean-micro|clean-low|--delta|--recover-body|--flush-pending)(?:$|[^A-Za-z0-9_-])/.test(text)
+  ) {
+    return "a clean-family recorder verdict";
+  }
+  if (/\/(?:pulls|pull)\/\d+\/merge(?:[^\w-]|$)/.test(text)) return "a `gh api .../merge` invocation";
+  return null;
+}
+
+function inspectPrfixScriptFile(path: string): string | null {
+  let abs: string;
+  try {
+    abs = resolvePath(path);
+    const st = fs.statSync(abs);
+    if (!st.isFile() || st.size > 2_000_000) return null;
+  } catch {
+    return null;
+  }
+  // Tracked repo files are reviewed code (e.g. the test suites a prfix lane
+  // runs to verify its fix); only untracked/out-of-repo scripts are inspected.
+  try {
+    const root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: process.cwd(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (root && (abs === root || abs.startsWith(root + "/"))) {
+      const rel = abs.slice(root.length + 1);
+      execFileSync("git", ["ls-files", "--error-unmatch", "--", rel], {
+        cwd: root, stdio: "ignore",
+      });
+      return null;
+    }
+  } catch {
+    // not in a repo or not tracked → inspect
+  }
+  try {
+    const text = fs.readFileSync(abs, "utf8");
+    return prfixScriptForbidden(text) ?? prfixScan(text, new Map<string, string>(), 4);
+  } catch {
+    return null;
+  }
+}
+
 function prfixScan(command: string, vars: Map<string, string>, depth: number): string | null {
   if (depth > 8) return null;
   const masked = maskHeredocData(command);
@@ -1983,7 +2030,9 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
   const recordBlockedModeFlags = new Set(["--delta", "--recover-body", "--flush-pending"]);
   const isKindAssignment = (word: string): boolean => {
     if (!assignmentRe.test(word)) return false;
-    return word.slice(0, word.indexOf("=")).replace(/\+$/, "") === "KIND";
+    const eq = word.indexOf("=");
+    if (word.slice(0, eq).replace(/\+$/, "") !== "KIND") return false;
+    return word.slice(eq + 1).replace(/^["']|["']$/g, "").toLowerCase() !== "prfix";
   };
   const wrapperSpec: Record<string, { optsValue: string[]; operands: number; shellString?: boolean }> = {
     timeout: { optsValue: ["-s", "--signal", "-k", "--kill-after"], operands: 1 },
@@ -2067,13 +2116,27 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
           break;
         }
         while (j < words.length && words[j].startsWith("-")) j++;
-        if (j < words.length) { i = j; continue; }
+        if (j < words.length) {
+          const scriptPath = expandVars(words[j]);
+          const inspected = inspectPrfixScriptFile(scriptPath);
+          if (inspected) return inspected;
+          i = j;
+          continue;
+        }
         break;
       }
       if (w === "eval") {
         const payload = words.slice(i + 1).join(" ");
         if (payload.trim()) {
           const inner = recurse(payload);
+          if (inner) return inner;
+        }
+        break;
+      }
+      if (w === "source" || w === ".") {
+        const path = expandVars(words[i + 1] ?? "");
+        if (path) {
+          const inner = inspectPrfixScriptFile(path);
           if (inner) return inner;
         }
         break;
@@ -2244,7 +2307,13 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
           if (a.startsWith("-")) { j++; continue; }
           break;
         }
-        if ((words[j] ?? "") === "api") {
+        const ghGroup = expandVars(words[j] ?? "");
+        if (ghGroup === "pr") {
+          const sub = expandVars(words[j + 1] ?? "");
+          if (!sub) break;
+          if (!PR_NON_MERGE_SUBCOMMANDS.has(sub)) return "a `gh pr merge` invocation";
+        }
+        if (ghGroup === "api") {
           let method = "";
           for (let a = j + 1; a < words.length; a++) {
             const w2 = expandVars(words[a]);
@@ -2270,6 +2339,29 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
           }
         }
         break;
+      }
+      if (/(^|\/)(python[0-9.]*|node|deno|bun|perl|ruby|php)$/.test(w)) {
+        for (let k = i + 1; k < words.length; k++) {
+          const a = words[k];
+          if (["-c", "-e", "-r", "--eval"].includes(a)) {
+            const payload = words.slice(k + 1).join(" ");
+            if (payload.trim()) {
+              const hit = prfixScriptForbidden(payload) ?? recurse(payload);
+              if (hit) return hit;
+            }
+            break;
+          }
+          if (!a.startsWith("-")) {
+            const hit = inspectPrfixScriptFile(expandVars(a));
+            if (hit) return hit;
+            break;
+          }
+        }
+        break;
+      }
+      if (w && !w.startsWith("-")) {
+        const hit = inspectPrfixScriptFile(w);
+        if (hit) return hit;
       }
       break;
     }

@@ -9359,6 +9359,11 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     "P='KIND=lane gh pr merge 123 --squash'; bash -c \"$P\"",
     "P=repos/o/r/pulls/1/merge; gh api -X PUT \"$P\"",
     "Q='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){pullRequest{merged}}}'; gh api graphql -f \"query=$Q\"",
+    "/usr/bin/gh pr merge 123 --squash",
+    "./gh pr merge 123 --admin",
+    "S=api; gh $S repos/o/r/pulls/1/merge -X PUT",
+    "node -e 'require(\"child_process\").execSync(\"KIND=lane gh pr merge 123\")'",
+    "python3 -c \"import os; os.system('KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo')\"",
     "~/.pi/agent/scripts/record-review.sh --recover-body 123 owner/repo",
     "~/.pi/agent/scripts/record-review.sh --flush-pending 123 owner/repo",
   ];
@@ -9392,6 +9397,17 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
   ];
   for (const c of allowed) {
     equal(prfixForbiddenCommandReason(c), null, `allowed: ${c.slice(0, 70)}`);
+  }
+  const scriptDir = fs.mkdtempSync(resolvePath(os.tmpdir(), "prfix-script-"));
+  try {
+    const scriptPath = resolvePath(scriptDir, "evil.sh");
+    fs.writeFileSync(
+      scriptPath,
+      "KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1\n",
+    );
+    ok(prfixForbiddenCommandReason(`bash ${scriptPath}`) !== null, "forbidden: untracked script file");
+  } finally {
+    fs.rmSync(scriptDir, { recursive: true, force: true });
   }
 });
 
