@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16579.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15703-map-all-goals-and-zero-option-decisions"
+    },
+    {
+      "kind": "sha",
+      "value": "d4578daeb9b21b030f43bf6182029fca42dfc42c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16579"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 8100,
+  "ended_at": 1797498610,
+  "exit_code": 0,
+  "heartbeat_at": 1797498610,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16579-1797490510-p1435487-4d9bc1ac",
+  "lease_until": 1797535210,
+  "pid": 1435487,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797490510,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16579",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16579"
+}
