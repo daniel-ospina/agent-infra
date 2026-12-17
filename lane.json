@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16684-embed-prio.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16684-embed-seam-interactive-priority"
+    },
+    {
+      "kind": "sha",
+      "value": "ca547806ada77fbe969ed1360791f39f9d893c64"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16684-embed-prio"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 862,
+  "ended_at": 1797551559,
+  "exit_code": 0,
+  "heartbeat_at": 1797551559,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-16684-embed-prio-1797550697-p4071130-9f2d5978",
+  "lease_until": 1797588159,
+  "pid": 4071130,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797550697,
+  "state": "DONE",
+  "tag": "fix-16684-embed-prio",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16684-embed-prio"
+}
