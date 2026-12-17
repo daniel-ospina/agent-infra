@@ -2015,6 +2015,36 @@ function maskQuotedText(text: string): string {
   return out;
 }
 
+/** Drop shell comments so prose like ``a `gh pr merge` comment`` is never read as a command. */
+function stripShellComments(text: string): string {
+  let out = "";
+  let quote: string | null = null;
+  let wordStart = true;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      out += c;
+      if (c === "\\" && quote !== "'" && i + 1 < text.length) { out += text[++i]; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "\\" && i + 1 < text.length) {
+      out += c + text[++i];
+      wordStart = false;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === "`") { quote = c; out += c; wordStart = false; continue; }
+    if (c === "#" && wordStart) {
+      while (i < text.length && text[i] !== "\n") i++;
+      if (i < text.length) { out += "\n"; wordStart = true; }
+      continue;
+    }
+    out += c;
+    wordStart = /[\s;&|(){}]/.test(c);
+  }
+  return out;
+}
+
 function inspectPrfixScriptFile(path: string): string | null {
   let abs: string;
   try {
@@ -2029,7 +2059,7 @@ function inspectPrfixScriptFile(path: string): string | null {
     return null;
   }
   const checkScan = (text: string): string | null =>
-    prfixScan(text, new Map<string, string>(), 4);
+    prfixScan(text, new Map<string, string>(), 4, true);
   const checkRaw = (text: string): string | null =>
     prfixScriptForbidden(maskQuotedText(text)) ?? checkScan(text);
   let root = "";
@@ -2079,7 +2109,7 @@ function inspectPrfixScriptFile(path: string): string | null {
             .map((l) => l.slice(1))
             .join("\n");
           if (!added.trim()) return null;
-          return checkRaw(added);
+          return checkScan(added);
         } catch {
           // git diff failed (e.g. unborn HEAD) → fall through to full inspection
         }
@@ -2094,10 +2124,10 @@ function inspectPrfixScriptFile(path: string): string | null {
   }
 }
 
-function prfixScan(command: string, vars: Map<string, string>, depth: number): string | null {
+function prfixScan(command: string, vars: Map<string, string>, depth: number, inScript = false): string | null {
   if (depth > 8) return null;
-  const masked = maskHeredocData(command);
-  if (countMergeVerbs(masked) > 0) return "a `gh pr merge` invocation";
+  const masked = maskHeredocData(inScript ? stripShellComments(command) : command);
+  if (!inScript && countMergeVerbs(masked) > 0) return "a `gh pr merge` invocation";
   if (/(\$\([^()]*(?:\/|\b)gh\b[^()]*\)|`[^`]*\bgh\b[^`]*`)/.test(masked)) {
     const subGhReason = prfixScriptForbidden(masked);
     if (subGhReason) return subGhReason;
@@ -2111,7 +2141,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
   };
   const recurse = (rawPayload: string): string | null => {
     if (!rawPayload.trim()) return null;
-    return prfixScan(expandVars(rawPayload), vars, depth + 1);
+    return prfixScan(expandVars(rawPayload), vars, depth + 1, inScript);
   };
   const scan = scanTokens(masked, { stripRepo: false });
   // Offsets in `scan` are length-preserving vs masked (only the rail path is
@@ -2264,7 +2294,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
     while (i < words.length) {
       const rawW = words[i];
       if (!rawW) { i++; continue; }
-      if (isKindAssignment(rawW)) return "an inline KIND override";
+      if (isKindAssignment(rawW) && !inScript) return "an inline KIND override";
       if (assignmentRe.test(rawW)) {
         const eq = rawW.indexOf("=");
         const rawName = rawW.slice(0, eq).replace(/\+$/, "");
@@ -2310,8 +2340,8 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
           const a = words[j];
           if (a === "-n") { unexport = true; j++; continue; }
           if (a.startsWith("-")) { j++; continue; }
-          if (isKindAssignment(a)) return "an inline KIND override";
-          if (unexport && a === "KIND") return "a KIND override";
+          if (isKindAssignment(a) && !inScript) return "an inline KIND override";
+          if (unexport && a === "KIND" && !inScript) return "a KIND override";
           if (assignmentRe.test(a)) {
             const eq = a.indexOf("=");
             const rawName = a.slice(0, eq).replace(/\+$/, "");
@@ -2323,7 +2353,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         break;
       }
       if (wb === "unset") {
-        if (words.slice(i + 1).map(expandVars).some((a) => a === "KIND")) return "a KIND override";
+        if (!inScript && words.slice(i + 1).map(expandVars).some((a) => a === "KIND")) return "a KIND override";
         break;
       }
       if (shellRe.test(w)) {
@@ -2442,8 +2472,11 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         let j = i + 1;
         while (j < words.length) {
           const a = expandVars(words[j]);
-          if (isKindAssignment(a)) return "an inline KIND override";
-          if (a === "-i" || a === "--ignore-environment" || a === "-") return "a KIND override";
+          if (isKindAssignment(a) && !inScript) return "an inline KIND override";
+          if (a === "-i" || a === "--ignore-environment" || a === "-") {
+            if (!inScript) return "a KIND override";
+            j++; continue;
+          }
           if (a === "-S" || a === "--split-string") {
             const payload = words[j + 1] ?? "";
             if (payload.trim()) {
@@ -2454,17 +2487,17 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
             continue;
           }
           if (a === "-u" || a === "--unset") {
-            if (expandVars(words[j + 1] ?? "") === "KIND") return "a KIND override";
+            if (expandVars(words[j + 1] ?? "") === "KIND" && !inScript) return "a KIND override";
             j += 2;
             continue;
           }
           if (a.startsWith("--unset=")) {
-            if (a.slice(8) === "KIND") return "a KIND override";
+            if (a.slice(8) === "KIND" && !inScript) return "a KIND override";
             j++;
             continue;
           }
           if (/^-u/.test(a) && a.length > 2) {
-            if (a.slice(2) === "KIND") return "a KIND override";
+            if (a.slice(2) === "KIND" && !inScript) return "a KIND override";
             j++;
             continue;
           }

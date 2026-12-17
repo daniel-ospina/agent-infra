@@ -1011,7 +1011,7 @@ prfix_ancestor() {
     else
       _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
       case " $_pps " in *[[:space:]][Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx][[:space:]]*) return 0 ;; esac
-      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
     fi
     case "$ppid" in ''|*[!0-9]*) return 1;; esac
     [ "$ppid" = "$pid" ] && return 1

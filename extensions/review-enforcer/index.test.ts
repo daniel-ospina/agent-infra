@@ -9420,6 +9420,9 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     "command -v record-review.sh",
     "gh api -X GET repos/o/r/pulls/123/merge",
     "P='git status'; bash -c \"$P\"",
+    "bash scripts/record-review.test.sh",
+    "bash tests/gh-shim/run.sh",
+    "bash scripts/gh-shim/gh --help",
   ];
   for (const c of allowed) {
     equal(prfixForbiddenCommandReason(c), null, `allowed: ${c.slice(0, 70)}`);
