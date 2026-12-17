@@ -3290,30 +3290,37 @@ function _cell_quotes(c, qpos,   i, n, ch, nq) {
   }
   return nq
 }
-function unquote(s,   _t, cells, nc, k, qpos, nq, j, qs, qe, span, pre, post, win, out, last, res, piece, open_odd, comb) {
+function unquote(s,   _t, cells, nc, k, qpos, nq, j, qs, qe, span, pre, post, win, out, unq, last, res, plain, piece, open_odd, comb, has_live_quote) {
   # ⛔ AN INLINE QUOTATION IN A MUTATION-TABLE ROW IS NOT THE REVIEWER OWN COUNT — UNLESS THE
   # QUOTATION ITSELF SAYS THE FINDING IS LIVE (issue #4233, REOPENED; MEASURED on PR #4251, agent-infra#4665).
   # When mut_row == 0 (generic table rows not verified as MUTATION ATTRIBUTION rows), cue-less quoted
   # spans within each cell are blanked and unquoted text is preserved (`out` + tail).
-  # When mut_row == 1 (verified $MUT_ROWS_FILE row carrying at least one `"`), unquoted mutation-table
-  # metadata is exempted while EVERY paired live-cued quotation and EVERY odd-quote cell / cross-cell
-  # bridge carrying a live cue is preserved prefixed with `"quote "` and suffixed with `" still"` (never
-  # allowing a quoted leading repair verb or stray cross-cell `"` to bypass refusal).
+  # When mut_row == 1 (verified $MUT_ROWS_FILE row carrying at least one `"`), cue-less unquoted cell
+  # metadata is exempted ONLY when no paired quote on the row carries a live cue; EVERY live-cued paired
+  # quote (`has_live_quote = 1`), EVERY even-quote cell whose unquoted text carries a live cue (`_is_live(unq)`),
+  # EVERY odd-quote cell / cross-cell bridge on a row carrying a live cue (`open_odd`), and the full
+  # `mut_row=0`-style `plain` row whenever `has_live_quote` is set are preserved prefixed with `"quote "`
+  # and suffixed with `" still"` (never allowing a quoted leading repair verb or stray cross-cell `"` to bypass refusal).
   # ⚠️ DECLARED mut_row=1 BOUNDARIES & RESIDUALS (agent-infra#4665):
   #   1. A repaired count inside quotes whose own cell carries `left unchanged` (`"2 blocking defects fixed" is left unchanged`)
   #      fails closed (rc=7) because `" still"` replaces `"left"` before `left unchanged` blanking runs.
-  #   2. An unmatched odd `"` cell followed by trailing cells on a row carrying any live cue (`_is_live(s)`) emits its accumulated `open_odd` bridge (fail closed, rc=7), while an unclosed-quote row with no live cue anywhere stays aligned with §BV(4c).
+  #   2. Unquoted finding words with no live cue in their own cell on a balanced-quote row with no live-cued quote
+  #      are exempted (matching quote-less $MUT_ROWS_FILE rows), while unquoted live-cued cells and rows with any live-cued
+  #      paired quote preserve the unquoted text (`plain`). An unmatched odd `"` cell followed by trailing cells on a row
+  #      carrying any live cue (`_is_live(s)`) emits `open_odd` (fail closed, rc=7), while an unclosed-quote row with no
+  #      live cue anywhere stays aligned with §BV(4c).
   #   3. A same-cell stray `"` before a pipe-split opening `"` pairs inside that cell (`nq=2`); backtick spans are deliberately
   #      NOT skipped in `_cell_quotes` because real live quotes can be backticked and must stay caught.
   _t = s
   sub(/^[[:space:]]+/, "", _t)
   if (substr(_t, 1, 1) != "|") return s
   nc = _split_cells(s, cells)
-  res = ""; open_odd = ""
+  res = ""; plain = ""; open_odd = ""; has_live_quote = 0
   for (k = 1; k <= nc; k++) {
     nq = _cell_quotes(cells[k], qpos)
     if (mut_row) {
       if (nq % 2 == 1) {
+        plain = (k == 1) ? cells[k] : (plain "|" cells[k])
         if (_is_live(cells[k])) res = (res == "" ? "" : res " ; ") "quote " cells[k] " still"
         if (open_odd == "") {
           open_odd = cells[k]
@@ -3325,14 +3332,27 @@ function unquote(s,   _t, cells, nc, k, qpos, nq, j, qs, qe, span, pre, post, wi
         continue
       }
       if (open_odd != "") open_odd = open_odd "|" cells[k]
+      out = ""; unq = ""; last = 0
       for (j = 1; j <= nq; j += 2) {
         qs = qpos[j]; qe = qpos[j + 1]
         span = substr(cells[k], qs, qe - qs + 1)
         pre = substr(cells[k], 1, qs - 1); sub(/^.*[.!?]/, "", pre)
         post = substr(cells[k], qe + 1); sub(/[.;:!?].*$/, "", post)
         win = span " " pre " " post
-        if (_is_live(win)) res = (res == "" ? "" : res " ; ") "quote " span " still"
+        unq = unq substr(cells[k], last + 1, qs - last - 1) " "
+        if (_is_live(win)) {
+          has_live_quote = 1
+          res = (res == "" ? "" : res " ; ") "quote " span " still"
+          out = out substr(cells[k], last + 1, qs - last - 1) span
+        } else {
+          out = out substr(cells[k], last + 1, qs - last - 1) " "
+        }
+        last = qe
       }
+      unq = unq substr(cells[k], last + 1)
+      piece = out substr(cells[k], last + 1)
+      plain = (k == 1) ? piece : (plain "|" piece)
+      if (_is_live(unq)) res = (res == "" ? "" : res " ; ") "quote " unq " still"
     } else {
       if (nq % 2 == 1) nq--
       out = ""; last = 0
@@ -3351,6 +3371,9 @@ function unquote(s,   _t, cells, nc, k, qpos, nq, j, qs, qe, span, pre, post, wi
   }
   if (mut_row && open_odd != "" && _is_live(s)) {
     res = (res == "" ? "" : res " ; ") "quote " open_odd " still"
+  }
+  if (mut_row && has_live_quote) {
+    res = (res == "" ? "" : res " ; ") plain
   }
   return res
 }
