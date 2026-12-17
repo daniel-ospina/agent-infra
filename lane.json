@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16570.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/13526-health-quota-state-truth"
+    },
+    {
+      "kind": "sha",
+      "value": "678d19fe95892aa9533043326fe0883f6c6b16b3"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16570"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 889,
+  "ended_at": 1797492479,
+  "exit_code": 0,
+  "heartbeat_at": 1797492479,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16570-1797491590-p1875254-20308afe",
+  "lease_until": 1797529079,
+  "pid": 1875254,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797491590,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16570",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16570"
+}
