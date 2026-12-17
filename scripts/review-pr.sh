@@ -2722,6 +2722,9 @@ function label(s,   a, b, pre, post, sl) {
     rs = 1
     while (rs <= length(s) && match(substr(s, rs), /[Pp][0-2]/)) {
       a = rs + RSTART - 1; b = a + 1
+      # #4729: bare [Pp][0-2] must be a standalone token, never a substring of
+      # an identifier/property code like P15, P14, P10, step1, or http2.
+      if ((a > 1 && substr(s, a - 1, 1) ~ /[[:alnum:]_]/) || (b < length(s) && substr(s, b + 1, 1) ~ /[[:alnum:]_]/)) { rs = b + 1; continue }
       deco = 0
       if (a > 1 && substr(s, a - 1, 1) ~ /[\[(]/ && substr(s, b + 1, 1) ~ /[\])]/) deco = 1
       if (a > 2 && substr(s, a - 2, 2) ~ /(\*\*|__)/ && substr(s, b + 1, 2) ~ /(\*\*|__)/) deco = 1

@@ -6914,6 +6914,18 @@ rm -f "$CG_ANCHOR_MUT"; reset
 # and §AT gained five classifier probes per dialect (46 cases + compile = 47 per dialect,
 # env-dependent, subtracted). The run printed `1749 passed, 0 failed` with
 # `_at_loop_delta` = 188 on this 4-dialect box, so pin = 1749 − 188 − 2 = 1559.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1559 ]; ck $? "assertion-count pin: >= 1559 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ── §CH (#4729): bare [Pp][0-2] must have non-alnum boundaries so identifiers like P15/P14/step1/http2 never false-block CLEAN ──
+echo; echo "§CH (#4729): bare [Pp][0-2] identifier-boundary guard"
+for _ident in 'P15' 'P14' 'P10' 'step1' 'http2'; do
+  reset; printf '| `tests/test_16586_rank_options_perf.py:84` — "draft %s competition" | mutant | row | UNVERIFIED |\nCLEAN\n' "$_ident" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "a table row mentioning identifier '$_ident' does NOT false-block CLEAN (rc=$(rc_of), want 0)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+done
+reset; printf '| P1 | scripts/x.sh:12 | real table blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "a table row with standalone P1 still BLOCKS CLEAN (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1571 ]; ck $? "assertion-count pin: >= 1571 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
