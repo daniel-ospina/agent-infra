@@ -799,19 +799,9 @@ L="$F_HOME/.pi/agent/reviews/424244.json"
 # default ref IS passed, and there is no repo to read it from.
 assert_contains "$RECORD_ERR" "without a repo" "repo-less refusal names the remedy (pass owner/repo)"
 run_record_verdict clean-micro "" 424244
-[ -f "$L" ] && ok "repo-less record at legacy key (clean-micro path)" || bad "repo-less record at legacy key ($L)"
-if grep -q '"repo"' "$L"; then bad "repo-less record has no repo field"; else ok "repo-less record has no repo field"; fi
-# ⛔ AND IT MUST PARSE, WITH ITS SLOTS ALIGNED. The record printf has TWO branches
-# (repo / no-repo) whose slot counts differ, and the no-repo branch is reachable in
-# production — a lane with no repo context mints here. "a file exists and it has no
-# repo key" is satisfied by a record whose fields have SHIFTED one slot: MEASURED, in
-# review of this merge, by dropping `"$DELTA_FIELDS"` from the no-repo argument list —
-# BOTH suites stayed green while the minted record did not parse, which is the #3400
-# "an unparseable record is NO RECORD" shape arriving on a successful exit. Asserting
-# the parse is what makes the slot count actually covered rather than counted by eye.
-python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["verdict"]=="clean-micro", d.get("verdict"); assert d["pr"]==424244, d.get("pr"); assert "head_sha" in d' "$L" 2>/dev/null \
-    && ok "repo-less record PARSES with verdict/pr slots aligned (no-repo printf branch covered)" \
-    || bad "repo-less record is MALFORMED or misaligned: $(cat "$L" 2>/dev/null)"
+[ "$RECORD_RC" = "3" ] && ok "repo-less clean-micro refused (rc 3 — auto-rail veto unverifiable)" || bad "repo-less clean-micro (rc=$RECORD_RC, want 3)"
+[ ! -f "$L" ] && ok "repo-less clean-micro writes no legacy record" || bad "repo-less clean-micro wrote $L"
+assert_contains "$RECORD_ERR" "repo/gh unavailable" "repo-less clean-micro refusal names the unverifiable veto"
 
 echo "── 5. Unparseable legacy (formatted JSON) is never deleted ─────"
 UNPARSEABLE="$F_HOME/.pi/agent/reviews/424245.json"
@@ -1283,10 +1273,10 @@ assert_contains "$OUT" "#42" "parser: parity scan resolves a MID-SENTENCE '_clos
 OUT="$(refs_for_any "daniel-ospina/agent-infra" "This is a foo_closes #42 reference.")"
 [ -z "$OUT" ] && ok "parser: parity scan ignores 'foo_closes #42' (intra-word underscore)" || bad "parser: parity scan must ignore 'foo_closes #42' (got: $OUT)"
 
-# 8.12 repo-less clean-micro → arm (c) fail-open (no repo to tier-bind).
+# 8.12 repo-less clean-micro → refused fail-closed (auto-rail veto unverifiable).
 run_record_verdict clean-micro "" 424316
-[ "$RECORD_RC" = "0" ] && ok "repo-less clean-micro fails open (rc 0)" || bad "repo-less clean-micro (rc=$RECORD_RC)"
-assert_contains "$RECORD_ERR" "UNVERIFIED" "repo-less clean-micro warns the tier is unverified"
+[ "$RECORD_RC" = "3" ] && ok "repo-less clean-micro fails closed (rc 3)" || bad "repo-less clean-micro (rc=$RECORD_RC, want 3)"
+assert_contains "$RECORD_ERR" "repo/gh unavailable" "repo-less clean-micro refusal names the unverifiable veto"
 
 # 8.13 cross-script byte-identity pin (#1012 r2, extended #1336) — the REFCTX
 # positional prefix, the CLOSING_KW keyword class AND the CLOSING_KW_BOUNDARY
@@ -7907,13 +7897,13 @@ fi
 #     → :2482 :4186 :6501 :6613, plus a comment mention at :2356) and the
 #     same four PREDICATE sites are at head
 #     (`grep -n 'grep -qxF' scripts/record-review.sh` prints all four PREDICATE lines at head —
-#     CITE-CHECK: :5077 :6965 :9539 :9713, plus a comment mention at :4908; `14.1c-CITE` below
+#     CITE-CHECK: :5077 :6965 :9542 :9716, plus a comment mention at :4908; `14.1c-CITE` below
 #     re-derives these numbers, so they cannot rot silently): in #3168's diff the only
 #     hunk at `post_marker()` (:4972) ADDS A COMMENT — this PR does not touch
 #     `post_marker()` at all — and the
 #     predicate line beside it (CITE-CHECK: :5077) is CONTEXT, not a change.
 #     WHAT THE VECTOR BELOW ACTUALLY PINS: the BODY-APPEND site
-#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9539). It is a
+#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9542). It is a
 #     MAIN-REGRESSION pin — reverting this PR leaves 14.1c GREEN, and 14.10f is a
 #     main-regression pin for the same reason. Keeping them is right (main's
 #     anchoring should not silently regress); calling them evidence about this diff
@@ -7939,7 +7929,7 @@ fi
 #     `:6625` / `:6770` at `dc7e3ae99`, `:6634` / `:6779` at `921109de2` and `:6639` / `:6796` at
 #     `17551325e` as comment blocks were added above them, while the CITES beside them still read
 #     `:6625` / `:6770` at all three — that divergence IS the rot this paragraph describes — and at
-#     this head the predicates are `:9539` / `:9713` — CITE-CHECK: :9539 :9713 — re-derived by the
+#     this head the predicates are `:9542` / `:9716` — CITE-CHECK: :9542 :9716 — re-derived by the
 #     guard below, like every other head cite of a predicate). One
 #     lane's response was to delete the numbers — which removes the rot but also removes the
 #     reader's target. Both intents are kept here: the number stays, and it is CHECKED.
@@ -8800,22 +8790,22 @@ assert_eq "$EMPTY_RC" "5" "14.10d an EMPTY pending marker fails closed (rc 5) [o
 if [ -f "$PEND14" ]; then ok "14.10d …and the (corrupt) pending file is KEPT, not silently deleted"; else bad "14.10d the empty pending file was deleted — the marker is now unrecoverable"; fi
 if grep -qF -- "-X PATCH" "$LOG"; then bad "14.10d an empty marker was PATCHed (log: $(cat "$LOG"))"; else ok "14.10d …and nothing was posted"; fi
 rm -f "$PEND14"
-# 14.10e the gh-MISSING arm must not persist an empty marker (cycle-2 P1: MARKER is
-#       built inside the gh-available block, so the old write persisted a 1-byte
-#       file that a later flush "delivered" and deleted).
+# 14.10e the gh-MISSING arm refuses clean-micro fail-closed before any write
+#       (the #4704 auto-rail veto cannot be verified without gh). The old empty-marker
+#       persistence is thereby unreachable: nothing is written and no marker is posted.
 if declare -F run_record_no_gh >/dev/null 2>&1; then
     run_record_no_gh clean-micro "daniel-ospina/agent-infra" 424332 || true
-    assert_eq "$RECORD_RC" "5" "14.10e with gh missing the record is written but the exit is a NAMED failure (rc 5) [err: $(printf '%s' "$RECORD_ERR" | tr '\n' ' ')]"
-    assert_contains "$RECORD_ERR" "gh CLI is missing" "14.10e …and the message names the cause"
-    # ⛔ AND IT MUST NOT CALL IT SIGNED (#3168 re-review, cycle 2): no gate key means
-    #   nothing was signed, and MARKER is built inside the gh-available block, so on
-    #   THIS arm no marker exists at all — "the signed marker" was false twice over.
-    #   Pinned on the vector that already drives the arm, so the third instance of
-    #   the class cannot come back unnoticed.
+    assert_eq "$RECORD_RC" "3" "14.10e with gh missing clean-micro is refused (rc 3) [err: $(printf '%s' "$RECORD_ERR" | tr '\n' ' ')]"
+    assert_contains "$RECORD_ERR" "repo/gh unavailable" "14.10e …and the message names the unverifiable veto"
     assert_not_contains "$RECORD_ERR" "the signed marker" \
         "14.10e …and does not call a marker it never built 'the signed marker'"
-    assert_contains "$RECORD_ERR" "so no marker for daniel-ospina/agent-infra#424332 was posted" \
-        "14.10e …saying instead that no marker was posted (the honest state on this arm)"
+    assert_contains "$RECORD_ERR" "no record written, no marker posted" \
+        "14.10e …saying instead that nothing was written or posted"
+    if [ -f "$F_HOME/.pi/agent/reviews/daniel-ospina-agent-infra-424332.json" ]; then
+        bad "14.10e the gh-missing arm wrote a clean-micro record despite the unverifiable veto"
+    else
+        ok "14.10e …and no record was written"
+    fi
     if [ -e "$F_HOME/.pi/agent/reviews/pending/daniel-ospina__agent-infra-424332.marker" ]; then
         bad "14.10e the gh-missing arm persisted a pending marker (it cannot have built one — MARKER is set inside the gh block)"
     else
@@ -8848,7 +8838,7 @@ assert_eq "$REC_BEFORE_14B" "$(cat "$F_HOME/.pi/agent/reviews/daniel-ospina-agen
 #       next reader does not mistake it for evidence about this diff. The predicate must
 #       match the gate's line-anchored `^…$` admission, exactly like the three other
 #       sites already anchored on main (bd1b205d :4186 :6501 :6613) — the same four that the grep
-#       above prints at head, CITE-CHECK: :6965 :9539 :9713 (`14.1c-CITE` re-derives the triple).
+#       above prints at head, CITE-CHECK: :6965 :9542 :9716 (`14.1c-CITE` re-derives the triple).
 #       ⛔ ASSERTS THE TRANSPORT (a PATCH was issued), not the exit code: the destructive
 #       mutant also exited 0.
 if [ -n "${QB_LINE:-}" ]; then

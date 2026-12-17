@@ -8582,6 +8582,9 @@ case "$VERDICT" in
         echo "⛔ #4704 auto-rail veto: cannot verify absence of blocking auto-rail review verdict at ${SHA:0:12}… — API unreadable; retry rather than record. (no record written, no marker posted)" >&2
         exit 3
       fi
+    elif [ "$VERDICT" = "clean-micro" ]; then
+      echo "⛔ #4704 auto-rail veto: cannot verify absence of blocking auto-rail review verdict at ${SHA:0:12}… — repo/gh unavailable; refusing a clean-micro record. (no record written, no marker posted)" >&2
+      exit 3
     fi ;;
 esac
 
