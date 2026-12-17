@@ -3302,7 +3302,7 @@ function unquote(s,   _t, cells, nc, k, qpos, nq, j, qs, qe, span, pre, post, wi
   # ⚠️ DECLARED mut_row=1 BOUNDARIES & RESIDUALS (agent-infra#4665):
   #   1. A repaired count inside quotes whose own cell carries `left unchanged` (`"2 blocking defects fixed" is left unchanged`)
   #      fails closed (rc=7) because `" still"` replaces `"left"` before `left unchanged` blanking runs.
-  #   2. Two separate cells each carrying an unmatched odd `"` that happen to wrap unquoted `live` + finding words fail closed (rc=7).
+  #   2. An unmatched odd `"` cell followed by trailing cells on a row carrying any live cue (`_is_live(s)`) emits its accumulated `open_odd` bridge (fail closed, rc=7), while an unclosed-quote row with no live cue anywhere stays aligned with §BV(4c).
   #   3. A same-cell stray `"` before a pipe-split opening `"` pairs inside that cell (`nq=2`); backtick spans are deliberately
   #      NOT skipped in `_cell_quotes` because real live quotes can be backticked and must stay caught.
   _t = s
@@ -3348,6 +3348,9 @@ function unquote(s,   _t, cells, nc, k, qpos, nq, j, qs, qe, span, pre, post, wi
       piece = out substr(cells[k], last + 1)
       res = (k == 1) ? piece : (res "|" piece)
     }
+  }
+  if (mut_row && open_odd != "" && _is_live(s)) {
+    res = (res == "" ? "" : res " ; ") "quote " open_odd " still"
   }
   return res
 }

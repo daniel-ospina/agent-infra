@@ -2464,10 +2464,10 @@ SCANNER="$(sed -n "/^BLOCK_SPAN_AWK='/,/^'\$/p" "$SRC" | sed '1d;$d')"
 printf '%s\n' "$SCANNER" > "$TMP/scanner.awk"
 AWKS_TRIED=""
 # ⛔ §AT IS THE ONE ENV-DEPENDENT SECTION, SO IT DECLARES ITS OWN SIZE (P1, MEASURED at 0dd5e5519 on
-# PR #4253, #4665). The loop below drives SEVENTY-NINE assertions per awk implementation THIS box happens to have, and
+# PR #4253, #4665). The loop below drives EIGHTY-THREE assertions per awk implementation THIS box happens to have, and
 # the implementations differ by machine: this Linux box has three (awk→mawk, mawk, nawk) and no gawk;
 # GitHub's ubuntu runner has three the other way round (awk→gawk, gawk, mawk, no nawk); the box the
-# tail pin was calibrated on had four. Seventy-nine assertions are therefore NOT a measure of what ran, and the
+# tail pin was calibrated on had four. Eighty-three assertions are therefore NOT a measure of what ran, and the
 # tail pin must never carry them in an absolute floor — they are SUBTRACTED there instead. The count
 # is taken here and asserted EXACTLY after the loop, so a dialect's arm dropping out is red ON ITS OWN
 # LINE.
@@ -2503,7 +2503,7 @@ for _a in awk gawk mawk nawk; do
   # round-8 [P1]) pinning that the article-skip is confined to a fragment whose numeral IS the bare
   # article, not one that merely CONTAINS a standalone `a` (or is a parenthesised/mirror-arm form) — plus
   # thirteen #4665 mut_row=0 probes (five list-prefix/cross-clause [P3] accepts and eight list-prefix/in-token/e.g./ellipsis/comma [P3] refuses)
-  # and nineteen #4665 `-v mut_row=1` probes (seven mutation-row metadata/repaired/benign-odd-quote accepts and twelve live-cued/cross-cell/escaped/odd-quote refuses).
+  # and twenty-three #4665 `-v mut_row=1` probes (seven mutation-row metadata/repaired/benign-odd-quote accepts and sixteen live-cued/cross-cell/escaped/odd-quote refuses).
   _cls="$(sed -n "/^COUNT_SCAN_AWK='/,/^'\$/p" "$SRC" | sed '1d;$d')"
   printf '%s\n' "$_cls" > "$TMP/classifier.awk"
   for _case in 'refuse|two blocking defects remain.' 'refuse|defects remaining: two.' 'refuse|p1 x 2 in scripts/x.sh.' 'accept|0 blocking findings.' 'accept|Fixed the 3 issues from round 1.' \
@@ -2562,20 +2562,24 @@ for _a in awk gawk mawk nawk; do
                 'refuse|| `tests/x.sh:1` | "foo | 2 blocking defects remain" | o |' \
                 'refuse|| `tests/x.sh:1` | "2 blocking defects | remain" | o |' \
                 'refuse|| `sed '\''s/"//'\''` | "2 blocking defects | remain" | x |' \
-                'refuse|| `tests/x.sh:1` — "2 blocking defects \| remain" | m | r | o |'; do
+                'refuse|| `tests/x.sh:1` — "2 blocking defects \| remain" | m | r | o |' \
+                'refuse|| `tests/x.sh:1` | "2 blocking defects | "remain" | x |' \
+                'refuse|| `tests/x.sh:1` | "2 blocking defects | still open | x |' \
+                'refuse|| `tests/x.sh:1` | "2 blocking defects | x | "still open" |' \
+                'refuse|| `tests/x.sh:1` | "still open" | "2 blocking defects | x |'; do
     _want="${_mcase%%|*}"; _line="${_mcase#*|}"
     _got="$(printf '%s\n' "$_line" | $_a -v mut_row=1 -f "$TMP/classifier.awk" 2>/dev/null)"
     if [ "$_want" = "refuse" ]; then [ -n "$_got" ]; ck $? "…and mut_row=1 classifier WORKS under $_a ($_line)"; else [ -z "$_got" ]; ck $? "…and mut_row=1 stays quiet under $_a ($_line)"; fi
   done
 done
 # ⛔ THE DIALECT LOOP'S SIZE, PINNED EXACTLY (P1, MEASURED: the tail floor alone could not see this).
-# Seventy-nine assertions per installed dialect is the contract; a dialect whose classifier arm lost its
-# fifty-nine `_case` + nineteen `_mcase` probes, or whose compile arm was deleted, would otherwise just make the total smaller — the
+# Eighty-three assertions per installed dialect is the contract; a dialect whose classifier arm lost its
+# fifty-nine `_case` + twenty-three `_mcase` probes, or whose compile arm was deleted, would otherwise just make the total smaller — the
 # exact same symptom as a lost section, at a scale the tail floor cannot separate from "this box has
 # one fewer awk". `_at_loop_delta` is PASSES inside the loop, so a genuinely FAILING dialect arm also
 # shows here (it is already red on its own line) — never silently absorbed into a smaller total.
 _at_loop_delta=$((PASS - _at_loop_base))
-[ "$_at_loop_delta" -eq $((79 * _at_dialects)) ]; ck $? "§AT drove 79 assertions for each of the $_at_dialects installed dialect(s) ($_at_loop_delta assertions) — a dialect arm that drops out is named here instead of only shrinking the tail count"
+[ "$_at_loop_delta" -eq $((83 * _at_dialects)) ]; ck $? "§AT drove 83 assertions for each of the $_at_dialects installed dialect(s) ($_at_loop_delta assertions) — a dialect arm that drops out is named here instead of only shrinking the tail count"
 # What the tail pin subtracts: the dialect loop plus this assertion itself.
 _AT_ENV_ASSERTIONS=$((_at_loop_delta + 1))
 # ⛔ ONE DIALECT IS NOT "THE DIALECTS" (P2, third fresh review of #2288): the defect this arm exists
@@ -3369,7 +3373,7 @@ reset
 # 21 → 1275` sentence did not close, because the PREVIOUS pin's own `ck` was already counted in the
 # 1252). The pin reads `PASS - _AT_ENV_ASSERTIONS`, i.e. assertions OUTSIDE §AT's dialect loop, so its
 # value is (that stable surface) - 1 and does NOT move with the box's awk-dialect count — the loop's
-# own size is pinned exactly above, in `79 × installed dialects`. Re-measure by running the suite and
+# own size is pinned exactly above, in `83 × installed dialects`. Re-measure by running the suite and
 # subtracting; never copy the printed total here.
 # §BW then added the carry-before-review arm (#4255 — the recorder's `--check-carry` seam, its
 # `--recover-body` retry, the two RETRY/RED exits and its mutation control): 31 assertions, taking the
@@ -6441,18 +6445,18 @@ rm -f "$MUT_BXST" "$MUT_BXW"; reset
 # an absolute floor was a red NO CHANGE COULD CLEAR on CI — the opposite of a tripwire: a
 # permanently-red assertion trains readers to ignore the pin and hides the section loss it exists for.
 # The pin therefore holds the STABLE surface (what §AT's dialect loop drove is subtracted, and that
-# loop's own size is pinned exactly above, at `79 × installed dialects`), so it means the same thing on
+# loop's own size is pinned exactly above, at `83 × installed dialects`), so it means the same thing on
 # every box, and a lost section still moves it.
 # ⛔ THE ARITHMETIC, BECAUSE THE PREVIOUS VERSION OF THIS COMMENT DID NOT CLOSE IT (P3, fresh review at
 # `f3875382b204`: it quoted "1275 on a four-dialect box / 1268 on this three-dialect box" against a pin
 # of 1257 — and 1257 + 6×4 + 2 is 1283, not 1275, so at least one quoted total was not a same-head
 # measurement). What a green run prints is EXACTLY
 #
-#     total = pin_value + (79 × installed awk dialects) + 2
+#     total = pin_value + (83 × installed awk dialects) + 2
 #
-# (79 per dialect from §AT's loop, one for the §AT delta assertion, one for this pin's own `ck`). So
+# (83 per dialect from §AT's loop, one for the §AT delta assertion, one for this pin's own `ck`). So
 # re-measure by RUNNING the suite and reading its printed total:
-#     pin_value = total − 79 × <the dialect count the run itself reported> − 2
+#     pin_value = total − 83 × <the dialect count the run itself reported> − 2
 # Never copy a total printed on another box into this file, and never copy a pin value from a comment.
 # ── the PATCH projection's own vector pin (cross-repo contract, #1377/#4255) ──
 # ⛔ THIS HOLE WAS MEASURED, NOT IMAGINED. Nothing in THIS repo pinned the bytes
@@ -7155,7 +7159,11 @@ for _ci_mut_blk in \
   '| `tests/x.sh:1` | "foo | 2 blocking defects remain" | o |' \
   '| `tests/x.sh:1` | "2 blocking defects | remain" | o |' \
   '| `sed '\''s/"//'\''` | "2 blocking defects | remain" | x |' \
-  '| `tests/x.sh:1` — "2 blocking defects \| remain" | m | r | o |'; do
+  '| `tests/x.sh:1` — "2 blocking defects \| remain" | m | r | o |' \
+  '| `tests/x.sh:1` | "2 blocking defects | "remain" | x |' \
+  '| `tests/x.sh:1` | "2 blocking defects | still open | x |' \
+  '| `tests/x.sh:1` | "2 blocking defects | x | "still open" |' \
+  '| `tests/x.sh:1` | "still open" | "2 blocking defects | x |'; do
   reset; FIXTURE_NO_MUTATION=1
   printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ci_mut_blk" > "$TMP/reviewer-out"
   run "$SRC" 2284
@@ -7229,8 +7237,17 @@ if cmp -s "$SRC" "$MUT_CI5"; then fail "§CI open_odd mutant missed"; else
   run "$MUT_CI5" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI open_odd reset mutant fails open (rc=0) on benign odd quote before split live quote (rc=$(rc_of), want 0)"
 fi
 
-rm -f "$MUT_CI1" "$MUT_CI2" "$MUT_CI3" "$MUT_CI4" "$MUT_CI5"; reset
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1726 ]; ck $? "assertion-count pin: >= 1726 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+MUT_CI6="$TMP/mutant-4665-tailodd.sh"
+sed 's/^  if (mut_row && open_odd != "" && _is_live(s)) {$/  if (0) {/' "$SRC" > "$MUT_CI6"; chmod +x "$MUT_CI6"
+if cmp -s "$SRC" "$MUT_CI6"; then fail "§CI tail open_odd mutant missed"; else
+  pass "§CI tail open_odd mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "2 blocking defects | "remain" | x |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CI6" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI tail open_odd mutant fails open (rc=0) on single odd quote followed by even live cell (rc=$(rc_of), want 0)"
+fi
+
+rm -f "$MUT_CI1" "$MUT_CI2" "$MUT_CI3" "$MUT_CI4" "$MUT_CI5" "$MUT_CI6"; reset
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1736 ]; ck $? "assertion-count pin: >= 1736 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
