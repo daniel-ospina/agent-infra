@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16595.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16568-routing-exhausted-fallback"
+    },
+    {
+      "kind": "sha",
+      "value": "a59b892f75ecf572c32b10ccfbf7e8c0307436c0"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16595"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 27600,
+  "ended_at": 1797522286,
+  "exit_code": 143,
+  "heartbeat_at": 1797522286,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16595-1797494686-p2580933-cf711974",
+  "lease_until": 1797558886,
+  "pid": 2580933,
+  "reason": "signal:TERM",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797494686,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-16595",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16595"
+}
