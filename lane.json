@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/lane-9066.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/9066-tm"
+    },
+    {
+      "kind": "sha",
+      "value": "60f26925eab80250c976c26aa0fefb89f8b61a87"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/tm-9066"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2128,
+  "ended_at": 1797541178,
+  "exit_code": 0,
+  "heartbeat_at": 1797541178,
+  "host": "pi-cell-2",
+  "issue": 9066,
+  "kind": "lane",
+  "lane_id": "pi-cell-2.klane-9066-1797539050-p4166901-81155f1f",
+  "lease_until": 1797577778,
+  "pid": 4166901,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797539050,
+  "state": "DONE",
+  "tag": "9066",
+  "worktree": "/home/cmux/tortoise/.worktrees/tm-9066"
+}
