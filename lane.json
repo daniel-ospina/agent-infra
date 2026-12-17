@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16603.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16601-regen-mcp-rename-table"
+    },
+    {
+      "kind": "sha",
+      "value": "cc6774a75bbbb28fc32f6c1a9d6176e2c09ee2ff"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16603"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1005,
+  "ended_at": 1797497846,
+  "exit_code": 0,
+  "heartbeat_at": 1797497846,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16603-1797496841-p3438579-e02d50c5",
+  "lease_until": 1797534446,
+  "pid": 3438579,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797496841,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16603",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16603"
+}
