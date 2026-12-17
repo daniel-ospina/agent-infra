@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dm-1808.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1808-updater-ready-race-and-channel"
+    },
+    {
+      "kind": "sha",
+      "value": "7ac90b4a350619137b5f9eef527c3a40b892bf5f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/issue-1808"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 436,
+  "ended_at": 1797494167,
+  "exit_code": 0,
+  "heartbeat_at": 1797494167,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dm-1808-1797493731-p3598651-21aeac65",
+  "lease_until": 1797497167,
+  "pid": 3598651,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797493731,
+  "state": "DONE",
+  "tag": "dm-1808",
+  "worktree": "/home/cmux/DMeer/.worktrees/issue-1808"
+}
