@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-16554-phase1-nested-event.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16527-reject-source-object-id"
+    },
+    {
+      "kind": "sha",
+      "value": "db5cd5f7c0a357d03519ef4503b911a8d6134189"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prfix-16554-phase1-nested-event"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5866,
+  "ended_at": 1797496587,
+  "exit_code": 0,
+  "heartbeat_at": 1797496587,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prfix-16554-phase1-nested-event-1797490721-p2397946-db55ff4d",
+  "lease_until": 1797533187,
+  "pid": 2397946,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797490721,
+  "state": "DONE",
+  "tag": "prfix-16554-phase1-nested-event",
+  "worktree": "/home/cmux/tortoise/.worktrees/prfix-16554-phase1-nested-event"
+}
