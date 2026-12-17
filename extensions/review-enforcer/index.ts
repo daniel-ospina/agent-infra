@@ -2079,7 +2079,7 @@ function inspectPrfixScriptFile(path: string): string | null {
             .map((l) => l.slice(1))
             .join("\n");
           if (!added.trim()) return null;
-          return prfixScriptForbidden(maskQuotedText(added));
+          return checkRaw(added);
         } catch {
           // git diff failed (e.g. unborn HEAD) → fall through to full inspection
         }

@@ -249,6 +249,15 @@ fail() { checks=$((checks + 1)); echo "   ❌ $1"; failures=$((failures + 1)); }
 # (the run_* helpers pass it through when it is present).
 unset GH_REPO
 
+# ── #4704: KIND=prfix refuses the rail before any API call or merge ─────────
+_prfix_rc=0
+_prfix_out="$(KIND=prfix bash "$ADM" 1 2>&1)" || _prfix_rc=$?
+if [ "$_prfix_rc" -eq 1 ] && case "$_prfix_out" in *"#4704 REFUSED"*) true;; *) false;; esac; then
+  pass "#4704 KIND=prfix is refused by admin-merge.sh (rc=1, refusal names #4704)"
+else
+  fail "#4704 KIND=prfix should be refused by admin-merge.sh (rc=$_prfix_rc out=$_prfix_out)"
+fi
+
 # ── fake gh ───────────────────────────────────────────────
 # Driven entirely by files under $SCEN (the scenario dir). Records every
 # invocation in $SCEN/calls so the suite can assert on the merge command.
