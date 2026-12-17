@@ -2192,7 +2192,7 @@ LAST_LC="$(printf '%s' "$LAST" | tr 'A-Z' 'a-z')"
 # long note that now sits above BLOCK_SPAN_AWK (it documents that program, so it lives in front of
 # it): the rule is positional ON PURPOSE — a broader scan
 # refused two genuinely clean reviews because their own prose quoted `[P1]`.
-SEV_RE='^[^[:alnum:]]*([0-9]+[.)][^[:alnum:]]*)?P[0-3]([^[:alnum:]]|$)'
+SEV_RE='^[^[:alnum:]_]*([0-9]+[.)][^[:alnum:]_]*)?((__[[:space:]]*P[0-3][[:space:]]*__)|(_P[0-3]_)|P[0-3])([^[:alnum:]_]|$)'
 # The design note for this scan — the label-shape rule, its in-block/line-leading arms, its
 # closed noun list and the two declared walls plus the stated residual — sits above
 # BLOCK_SPAN_AWK below, immediately in front of the program it describes.
@@ -2597,14 +2597,45 @@ BLOCK_SPAN_AWK='
 # note is not a licence to stop reading. Returns 1 when a later `p0|p1|p2` carries a count that is not
 # zero (a blocking pair), 0 when every pair it finds is a zero count. A guard exhaustion returns 1, so
 # a shape this scan cannot settle blocks rather than exempts.
-function tail_blocks(t,   guard) {
-  guard = 0
+# #4729/#4732: shared [Pp][0-2] identifier-boundary guard across label(),
+# leads(), tail_blocks(), and _row_states_finding(); preserves _P1_/__P1__.
+function _sev_bounded(s, a, b,   pre, post) {
+  pre = substr(s, 1, a - 1)
+  post = substr(s, b + 1)
+  if (pre ~ /[[:alnum:]]$/ || post ~ /^[[:alnum:]]/) return 0
+  if (pre ~ /_$/ || post ~ /^_/) {
+    if (pre ~ /_$/ && post ~ /^_/) {
+      if (pre ~ /__$/ && post ~ /^__/) {
+        sub(/__$/, "", pre); sub(/^__/, "", post)
+      } else {
+        sub(/_$/, "", pre); sub(/^_/, "", post)
+      }
+      if (pre !~ /[[:alnum:]_]$/ && post !~ /^[[:alnum:]_]/) return 1
+    }
+    return 0
+  }
+  return 1
+}
+function has_bare_sev(s,   rs, a, b) {
+  rs = 1
+  while (rs <= length(s) && match(substr(s, rs), /[Pp][0-2]/)) {
+    a = rs + RSTART - 1; b = a + 1
+    if (_sev_bounded(s, a, b)) return 1
+    rs = b + 1
+  }
+  return 0
+}
+function tail_blocks(t,   guard, rs, a, b, rest) {
+  guard = 0; rs = 1
   while (guard++ < 40) {
-    if (!match(t, /p[0-2]([^[:alnum:]]|$)/)) return 0
-    t = substr(t, RSTART + RLENGTH)
-    sub(/^[^[:alnum:]]+/, "", t)
+    if (rs > length(t)) return 0
+    if (!match(substr(t, rs), /p[0-2]/)) return 0
+    a = rs + RSTART - 1; b = a + 1
+    if (!_sev_bounded(t, a, b)) { rs = b + 1; continue }
+    rest = substr(t, b + 1)
+    if (match(rest, /^[^[:alnum:]]*/)) { rs = b + 1 + RLENGTH; rest = substr(rest, RLENGTH + 1) } else rs = b + 1
     # a ZERO count ends nothing: keep scanning for a non-zero pair after it
-    if (match(t, /^((findings?|issues?|blockers?|nits?|count|total|reported)[[:space:]]*:?[[:space:]]*)?(none|nil|zero|0+|nothing)/)) { t = substr(t, RLENGTH + 1); continue }
+    if (match(rest, /^((findings?|issues?|blockers?|nits?|count|total|reported)[[:space:]]*:?[[:space:]]*)?(none|nil|zero|0+|nothing)/)) { rs += RLENGTH; continue }
     return 1
   }
   return 1
@@ -2658,13 +2689,16 @@ function noun() { return "(findings?|blockers?|issues?|defects?|bugs?|severity|p
 function numwords() { return "(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|a|an|couple([[:space:]-]+of)?|half([[:space:]-]+a)?[[:space:]-]+dozen|dozen|single|sole|lone|several|multiple|many)" }
 function nittag(s) { return (s ~ /^[[:space:]]*[*_`]*(\()?\[(nit|note|optional|informational|suggestion)[)\]][[:space:]]*:/ || s ~ /^[[:space:]]*[*_`]*\((nit|note|optional|informational|suggestion)\)/) }
 function sepafter(s) { return (s ~ /^[[:space:]*_`]*[][):.,;—–-]/) }
-function label(s,   a, b, pre, post, sl) {
+function label(s,   a, b, pre, post, sl, rs, deco, negpre) {
   LS = 0; LE = 0; DEC = 0; NOUN_CUE = 0
   # (a) DECORATED shapes — bracketed, parenthesised, bolded/italicised
   if (match(s, /[\[(][Pp][0-2][\])]/)) { LS = RSTART; LE = RSTART + RLENGTH - 1; DEC = 1 }
-  if (match(s, /(\*\*|__)[[:space:]]*[Pp][0-2][[:space:]]*(\*\*|__)/)) {
-    a = RSTART; b = RSTART + RLENGTH - 1
+  rs = 1
+  while (rs <= length(s) && match(substr(s, rs), /(\*\*[[:space:]]*[Pp][0-2][[:space:]]*\*\*|__[[:space:]]*[Pp][0-2][[:space:]]*__)/)) {
+    a = rs + RSTART - 1; b = a + RLENGTH - 1
+    if (substr(s, a, 2) == "__" && (substr(s, 1, a - 1) ~ /[[:alnum:]_]$/ || substr(s, b + 1) ~ /^[[:alnum:]_]/)) { rs = a + 1; continue }
     if (LS == 0 || a < LS) { LS = a; LE = b; DEC = 1 }
+    break
   }
   # ⛔ A SEVERITY WORD IS A LABEL VOCABULARY TOO (P2, tenth fresh review of #2288). The prompt and
   # the repo code-review skill name severity in WORDS (`- [High] …`, `**Blocker** — …`,
@@ -2722,14 +2756,14 @@ function label(s,   a, b, pre, post, sl) {
     rs = 1
     while (rs <= length(s) && match(substr(s, rs), /[Pp][0-2]/)) {
       a = rs + RSTART - 1; b = a + 1
-      # #4729: bare [Pp][0-2] must be a standalone token, never a substring of
-      # an identifier/property code like P15, P14, P10, step1, or http2.
-      if ((a > 1 && substr(s, a - 1, 1) ~ /[[:alnum:]_]/) || (b < length(s) && substr(s, b + 1, 1) ~ /[[:alnum:]_]/)) { rs = b + 1; continue }
+      # #4729/#4732: bare [Pp][0-2] must pass _sev_bounded().
+      if (!_sev_bounded(s, a, b)) { rs = b + 1; continue }
+      pre = substr(s, 1, a - 1); post = substr(s, b + 1)
       deco = 0
-      if (a > 1 && substr(s, a - 1, 1) ~ /[\[(]/ && substr(s, b + 1, 1) ~ /[\])]/) deco = 1
-      if (a > 2 && substr(s, a - 2, 2) ~ /(\*\*|__)/ && substr(s, b + 1, 2) ~ /(\*\*|__)/) deco = 1
+      if (pre ~ /[\[(]$/ && post ~ /^[\])]/) deco = 1
+      if ((pre ~ /\*\*$/ && post ~ /^\*\*/) || (pre ~ /__$/ && post ~ /^__/)) deco = 1
       if (deco) { rs = b + 1; continue }
-      pre = tolower(substr(s, 1, a - 1)); post = substr(s, b + 1)
+      pre = tolower(pre)
       # ⛔ THE NUMERAL `0` IS A ZERO CUE TOO (P2, fresh review of #2288). The vocabulary was
       # word-only (`no|not|none|nil|zero|without`), so the most compact clean closer —
       # `CLEAN — 0 P1, 0 P2 findings.` — was read as a USE of P1/P2 rather than a zero mention,
@@ -2815,12 +2849,11 @@ function noun_before(s,   pre) {
   pre = tolower(substr(s, 1, LS - 1))
   return (pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]]*[:=—–]?[[:space:]]*[(\[*_`]*$"))
 }
-function leads(s,   after) {
+function leads(s) {
   DE = 0
   if (!match(s, /^[^[:alnum:]]*([0-9]+[.)][^[:alnum:]]*)?[Pp][0-2]/)) return 0
   DE = RSTART + RLENGTH - 1
-  after = substr(s, DE + 1)
-  if (after ~ /^[[:alnum:]]/) { DE = 0; return 0 }
+  if (!_sev_bounded(s, DE - 1, DE)) { DE = 0; return 0 }
   return 1
 }
 # ⛔ THE ATTRIBUTION REFERENCES ARE STRIPPED, NOT THE ROW (P2, fresh review of PR #4268, comment
@@ -2853,10 +2886,12 @@ function _strip_attr(l,   s) {
 # already catches, and `_strip_attr` never removes a leading token.
 # `label()` writes the program-global LS/LE/DE/DEC/NOUN_CUE and the caller needs those for the SAME
 # line own `cue` computation, so they are saved and restored here rather than left clobbered.
+# #4732: use has_bare_sev() (shared _sev_bounded() predicate) so identifier
+# substrings never defeat _strip_attr() inside _row_states_finding().
 function _row_states_finding(l,   s, _ls, _le, _de, _dec, _noun, _r) {
   s = _strip_attr(l)
   _ls = LS; _le = LE; _de = DE; _dec = DEC; _noun = NOUN_CUE
-  _r = (s ~ /[Pp][0-2]/) || label(s)
+  _r = has_bare_sev(s) || label(s)
   LS = _ls; LE = _le; DE = _de; DEC = _dec; NOUN_CUE = _noun
   return _r
 }
