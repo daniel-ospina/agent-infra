@@ -2014,8 +2014,10 @@ function inspectPrfixScriptFile(path: string): string | null {
   } catch {
     return null;
   }
-  const check = (text: string): string | null =>
-    prfixScriptForbidden(text) ?? prfixScan(text, new Map<string, string>(), 4);
+  const checkScan = (text: string): string | null =>
+    prfixScan(text, new Map<string, string>(), 4);
+  const checkRaw = (text: string): string | null =>
+    prfixScriptForbidden(text) ?? checkScan(text);
   let root = "";
   try {
     root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
@@ -2044,14 +2046,15 @@ function inspectPrfixScriptFile(path: string): string | null {
           .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
           .map((l) => l.slice(1))
           .join("\n");
-        return added.trim() ? check(added) : null;
+        return added.trim() ? checkScan(added) : null;
       } catch {
         // git diff failed (e.g. unborn HEAD) → fall through to full inspection
       }
     }
   }
   try {
-    return check(fs.readFileSync(abs, "utf8"));
+    const text = fs.readFileSync(abs, "utf8");
+    return /\.(py|js|mjs|cjs|pl|rb|php)$/.test(abs) ? checkRaw(text) : checkScan(text);
   } catch {
     return null;
   }
@@ -2163,6 +2166,12 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
       }
       const w = expandVars(rawW);
       if (reservedWords.has(w)) { i++; continue; }
+      if (/^(\d*[<>]|&>>?)/.test(w) || w === "--" || /^[{}()!]+$/.test(w)) {
+        if ((w === ">" || w === ">>" || w === "<" || /^\d*[<>]$/.test(w)) && i + 1 < words.length) i += 2;
+        else i++;
+        continue;
+      }
+      if (w.startsWith("$(") || w.startsWith("`")) { i++; continue; }
       if (w === "export" || w === "declare" || w === "typeset" || w === "local" || w === "readonly") {
         let j = i + 1;
         let unexport = false;
