@@ -5514,9 +5514,10 @@ case "$VERDICT" in
       exit 3
     fi ;;
 esac
-# A `--delta` re-binds a clean-family verdict, so a prfix worker must not run it either.
-if [ "$PRFIX_KIND" = "prfix" ] && [ "$DELTA" -eq 1 ]; then
-  echo "⛔ #4704 KIND=prfix REFUSED — a prfix worker only pushes fix commits and never re-attests a clean-family review record via --delta. (no record written, no marker posted)" >&2
+# `--delta` re-binds a clean-family verdict; `--recover-body` re-mints from a
+# signed marker; `--flush-pending` delivers a marker. A prfix worker runs none.
+if [ "$PRFIX_KIND" = "prfix" ] && { [ "$DELTA" -eq 1 ] || [ "$RECOVER_BODY" -eq 1 ] || [ "$FLUSH_PENDING" -eq 1 ]; }; then
+  echo "⛔ #4704 KIND=prfix REFUSED — a prfix worker only pushes fix commits and never re-attests, recovers or delivers a clean-family review record. (no record written, no marker posted)" >&2
   exit 3
 fi
 

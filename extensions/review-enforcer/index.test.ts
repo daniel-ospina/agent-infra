@@ -9342,8 +9342,12 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " --delta owner/repo",
     "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40),
     "bash -c 'KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1'",
+    "env -S 'KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1'",
+    "R=~/.pi/agent/scripts/record-review.sh; KIND=lane \"$R\" 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1",
     "C=gh; KIND=lane $C pr merge 123 --squash",
     "env -u KIND gh pr merge 123 --squash",
+    "~/.pi/agent/scripts/record-review.sh --recover-body 123 owner/repo",
+    "~/.pi/agent/scripts/record-review.sh --flush-pending 123 owner/repo",
   ];
   for (const c of forbidden) {
     ok(prfixForbiddenCommandReason(c) !== null, `forbidden: ${c.slice(0, 70)}`);
@@ -9366,6 +9370,7 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     "rg foo scripts/record-review.sh",
     "git commit -m \"notes about admin-merge.sh\"",
     "echo admin-merge.sh",
+    "env FOO=bar git status",
   ];
   for (const c of allowed) {
     equal(prfixForbiddenCommandReason(c), null, `allowed: ${c.slice(0, 70)}`);

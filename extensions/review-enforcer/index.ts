@@ -1964,9 +1964,12 @@ export function prfixForbiddenCommandReason(command: string): string | null {
   const recordValueFlags = new Set([
     "--recorded-diff", "--recorded-head", "--expect-head", "--evidence", "--findings", "--findings-note",
   ]);
-  const recordReadOnlyFlags = new Set([
-    "--check-carry", "--print-diff-hash", "--print-tier", "--flush-pending", "--recover-body",
-  ]);
+  const recordReadOnlyFlags = new Set(["--check-carry", "--print-diff-hash", "--print-tier"]);
+  const recordBlockedModeFlags = new Set(["--delta", "--recover-body", "--flush-pending"]);
+  const isKindAssignment = (word: string): boolean => {
+    if (!assignmentRe.test(word)) return false;
+    return word.slice(0, word.indexOf("=")).replace(/\+$/, "") === "KIND";
+  };
   const wrapperWords = new Set(["command", "exec", "nohup", "nice", "time", "xargs", "sudo"]);
   for (let start = 0; start < scan.tokens.length; ) {
     const end = segmentEnd(start);
@@ -1975,6 +1978,7 @@ export function prfixForbiddenCommandReason(command: string): string | null {
     while (i < words.length) {
       const w = words[i];
       if (!w) { i++; continue; }
+      if (isKindAssignment(w)) return "an inline KIND override";
       if (assignmentRe.test(w) || reservedWords.has(w)) { i++; continue; }
       if (shellRe.test(w)) {
         let j = i + 1;
@@ -2003,7 +2007,17 @@ export function prfixForbiddenCommandReason(command: string): string | null {
         let j = i + 1;
         while (j < words.length) {
           const a = words[j];
-          if (a === "-u" || a === "--unset" || a === "-C" || a === "--chdir" || a === "-S" || a === "--split-string") {
+          if (isKindAssignment(a)) return "an inline KIND override";
+          if (a === "-S" || a === "--split-string") {
+            const payload = words[j + 1] ?? "";
+            if (payload.trim()) {
+              const inner = prfixForbiddenCommandReason(payload);
+              if (inner) return inner;
+            }
+            j += 2;
+            continue;
+          }
+          if (a === "-u" || a === "--unset" || a === "-C" || a === "--chdir") {
             j += 2;
             continue;
           }
@@ -2036,12 +2050,12 @@ export function prfixForbiddenCommandReason(command: string): string | null {
             const name = a.split("=", 1)[0];
             if (recordValueFlags.has(name)) { if (!a.includes("=")) k++; continue; }
             if (recordReadOnlyFlags.has(name)) readOnly = true;
-            if (name === "--delta") delta = true;
+            if (recordBlockedModeFlags.has(name)) delta = true;
             continue;
           }
           positionals.push(a);
         }
-        if (delta) return "a clean-family recorder verdict ('--delta')";
+        if (delta) return "a clean-family recorder mode ('--delta'/'--recover-body'/'--flush-pending')";
         if (!readOnly) {
           const verdict = (positionals[2] ?? "clean").toLowerCase();
           if (PRFIX_CLEAN_VERDICTS.has(verdict)) {
