@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kprfix-fix-16571-review-p3-1797492839-p1762330-537166f8",
+  "_sha": "986e8cd19673b60ab64da58bc080a5cd0329d270",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16571-review-p3.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15138-filing-quality-signal"
+    },
+    {
+      "kind": "sha",
+      "value": "a46747c86403203d86a5fd4b780be32b29a9b926"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/impl-15138-filing-quality"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 596,
+  "ended_at": 1797493435,
+  "exit_code": 0,
+  "heartbeat_at": 1797493435,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-4.kprfix-fix-16571-review-p3-1797492839-p1762330-537166f8",
+  "lease_until": 1797530035,
+  "pid": 1762330,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797492839,
+  "state": "DONE",
+  "tag": "fix-16571-review-p3",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/impl-15138-filing-quality"
+}
