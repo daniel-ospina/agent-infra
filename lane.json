@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16606.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15593-mcp-bridge-read-deadline"
+    },
+    {
+      "kind": "sha",
+      "value": "53421eb4b58b92cc11403b1cf1a26b4f3898c6c7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16606"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1469,
+  "ended_at": 1797499396,
+  "exit_code": 0,
+  "heartbeat_at": 1797499396,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16606-1797497927-p3653242-a9e9f411",
+  "lease_until": 1797535996,
+  "pid": 3653242,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797497927,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16606",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16606"
+}
