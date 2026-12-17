@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-w1c-15521-evals-1797544686-p3327009-dcdaec12",
+  "_sha": "f4e6c8b397a021cc626d58d7f22e8e9dc3109f5c",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w1c-15521-evals.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15521-operating-model-eval-baseline"
+    },
+    {
+      "kind": "sha",
+      "value": "e334bc347259a9a9a768296f720c4c30de5c3b65"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/w1c-15521-evals"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 564,
+  "ended_at": 1797545250,
+  "exit_code": 0,
+  "heartbeat_at": 1797545250,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-w1c-15521-evals-1797544686-p3327009-dcdaec12",
+  "lease_until": 1797581850,
+  "pid": 3327009,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797544686,
+  "state": "DONE",
+  "tag": "w1c-15521-evals",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/w1c-15521-evals"
+}
