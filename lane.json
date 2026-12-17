@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16646.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16609-retire-cypher-count-pin"
+    },
+    {
+      "kind": "sha",
+      "value": "fb128ed9afc6959ef9b289deb54da6bf09b19da0"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16646"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 92,
+  "ended_at": 1797519334,
+  "exit_code": 0,
+  "heartbeat_at": 1797519334,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16646-1797519242-p2049088-2ef91e92",
+  "lease_until": 1797555934,
+  "pid": 2049088,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797519242,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16646",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16646"
+}
