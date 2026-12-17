@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16613.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16597-lexical-rls-explain"
+    },
+    {
+      "kind": "sha",
+      "value": "0d591e471d0d519f2a310c79e5b735e74703994a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16613"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1290,
+  "ended_at": 1797499222,
+  "exit_code": 0,
+  "heartbeat_at": 1797499222,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-16613-1797497932-p2360376-9ec4ccc3",
+  "lease_until": 1797535822,
+  "pid": 2360376,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797497932,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16613",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16613"
+}
