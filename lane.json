@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16155-incomplete-issue-insight.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16155-incomplete-issue-insight"
+    },
+    {
+      "kind": "sha",
+      "value": "c26c6a0cce35253aa5e2e56dca58fa3890aa1016"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/16155-incomplete-issue-insight"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 836,
+  "ended_at": 1797493476,
+  "exit_code": 0,
+  "heartbeat_at": 1797493476,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-16155-incomplete-issue-insight-1797492640-p3316922-c048bb2f",
+  "lease_until": 1797530076,
+  "pid": 3316922,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797492640,
+  "state": "DONE",
+  "tag": "16155-incomplete-issue-insight",
+  "worktree": "/home/cmux/tortoise/.worktrees/16155-incomplete-issue-insight"
+}
