@@ -1933,6 +1933,12 @@ export function prfixForbiddenCommandReason(command: string): string | null {
 }
 
 function prfixScriptForbidden(text: string): string | null {
+  if (/(?:^|[\s;&|()])KIND=(?!prfix(?:$|[\s;&|)]))/i.test(text) && /record-review\.sh/.test(text)) {
+    return "an inline KIND override";
+  }
+  if (/(?:^|[\s;&|()])(?:unset\s+(?:-\w+\s+)*KIND\b|env\s+(?:-[^\s]+\s+)*-?u(?:\s+|=)?KIND\b)/.test(text)) {
+    return "a KIND override";
+  }
   if (/\bgh\s+pr\s+merge\b/i.test(text)) return "a `gh pr merge` invocation";
   if (/mergePullRequest/i.test(text)) return "a mergePullRequest mutation";
   if (/(^|[^\w-])admin-merge\.sh(?=$|[^\w.-])/.test(text)) return "an admin-merge.sh invocation";
@@ -2012,7 +2018,8 @@ function maskQuotedText(text: string): string {
 function inspectPrfixScriptFile(path: string): string | null {
   let abs: string;
   try {
-    abs = resolvePath(path);
+    const expanded = path === "~" ? os.homedir() : path.startsWith("~/") ? resolvePath(os.homedir(), path.slice(2)) : path;
+    abs = resolvePath(expanded);
     try {
       if (fs.lstatSync(abs).isSymbolicLink()) abs = fs.realpathSync(abs);
     } catch { /* missing target: stat below fails */ }
@@ -2422,6 +2429,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         while (j < words.length) {
           const a = expandVars(words[j]);
           if (isKindAssignment(a)) return "an inline KIND override";
+          if (a === "-i" || a === "--ignore-environment" || a === "-") return "a KIND override";
           if (a === "-S" || a === "--split-string") {
             const payload = words[j + 1] ?? "";
             if (payload.trim()) {
@@ -2519,6 +2527,26 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
       if (/(^|\/)gh$/.test(w)) {
         const hit = ghReason(i);
         if (hit) return hit;
+        break;
+      }
+      if (wb === "find") {
+        const args = words.slice(i + 1);
+        for (let k = 0; k < args.length; k++) {
+          const a = expandVars(args[k]);
+          if (a !== "-exec" && a !== "-execdir") continue;
+          const execWords: string[] = [];
+          let m = k + 1;
+          for (; m < args.length; m++) {
+            const t = args[m];
+            if (t === ";" || t === "\\;" || t === "+") break;
+            execWords.push(t);
+          }
+          if (execWords.length) {
+            const hit = recurse(execWords.join(" ")) ?? prfixScriptForbidden(maskQuotedText(execWords.join(" ")));
+            if (hit) return hit;
+          }
+          k = m;
+        }
         break;
       }
       if (wb === "git") {

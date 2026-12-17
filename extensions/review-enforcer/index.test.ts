@@ -9384,6 +9384,8 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     "/usr/bin/env KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1",
     "/usr/bin/timeout 300 bash scripts/admin-merge.sh 123",
     "git -c alias.x='!KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo' x",
+    "env -i ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo",
+    "find . -maxdepth 0 -exec env -u KIND ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo \\;",
     "node -e 'require(\"child_process\").execSync(\"KIND=lane gh pr merge 123\")'",
     "python3 -c \"import os; os.system('KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo')\"",
     "~/.pi/agent/scripts/record-review.sh --recover-body 123 owner/repo",
@@ -9430,6 +9432,13 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     ok(prfixForbiddenCommandReason(`bash ${scriptPath}`) !== null, "forbidden: untracked script file");
   } finally {
     fs.rmSync(scriptDir, { recursive: true, force: true });
+  }
+  const tildePath = resolvePath(os.homedir(), `.prfix-tilde-${process.pid}.sh`);
+  try {
+    fs.writeFileSync(tildePath, "#!/bin/bash\nKIND=lane ~/.pi/agent/scripts/record-review.sh 1 " + "a".repeat(40) + " clean owner/repo\n");
+    ok(prfixForbiddenCommandReason(`bash ~/${tildePath.split("/").pop()}`) !== null, "forbidden: tilde script path");
+  } finally {
+    fs.rmSync(tildePath, { force: true });
   }
   const committedDir = fs.mkdtempSync(resolvePath(os.tmpdir(), "prfix-commit-"));
   try {

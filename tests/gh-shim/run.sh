@@ -2742,6 +2742,13 @@ if [ "$rc" -eq 0 ] && grep -q '^pr merge 123 --squash$' "$SCEN/calls"; then
 else
   fail "KIND=lane's non-admin merge was blocked (rc=$rc): $(head -1 "$TMP/err")"
 fi
+new_scen ancestor-prfix
+env KIND=prfix bash -c 'bash -c "KIND=lane exec bash \"$1\" pr merge 123 --squash"; exit $?' _ "$SHIM" >/dev/null 2>"$TMP/err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/calls"; then
+  pass "ancestor KIND=prfix refuses merge even after child sets KIND=lane"
+else
+  fail "ancestor KIND=prfix did not refuse merge (rc=$rc): $(head -1 "$TMP/err")"
+fi
 
 if [ "$failures" -gt 0 ]; then
   echo "❌ $failures of $checks gh-shim test(s) failed"

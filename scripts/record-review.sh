@@ -425,6 +425,25 @@
 #                 of invisible to it.
 set -euo pipefail
 
+# #4704 — a descendant shell can override/unset KIND, but an ancestor prfix
+# worker process keeps KIND=prfix in its own environment (/proc or ps).
+prfix_ancestor() {
+  local pid="${PPID:-0}" depth=0 ppid
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
+    if [ -r "/proc/$pid/environ" ]; then
+      if tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qx 'KIND=prfix'; then return 0; fi
+      ppid="$(sed -n 's/.*) //p' "/proc/$pid/stat" 2>/dev/null | awk '{print $2}')"
+    else
+      if ps eww -p "$pid" 2>/dev/null | grep -q 'KIND=prfix'; then return 0; fi
+      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+    fi
+    case "$ppid" in ''|*[!0-9]*) return 1;; esac
+    [ "$ppid" = "$pid" ] && return 1
+    pid="$ppid"; depth=$((depth + 1))
+  done
+  return 1
+}
+
 # ⛔ THE RESERVE IS SPENT BY LANDINGS ONLY — AND "THE RESERVE" IS NOT THIS SCRIPT (#2342 review, P1).
 # `gh-limit.py` keeps a reserve below `GH_LIMIT_CORE_FLOOR` (default 800) and refuses a core-only read
 # that could not be served from GraphQL. This file used to carry a file-scope
@@ -5507,6 +5526,7 @@ PATCH_ARM_SHA=""
 # A prfix worker that can mint a clean-family record can defeat the merge gate.
 # Refuse before any network read/flush (so no comment/body marker is posted).
 PRFIX_KIND="$(printf '%s' "${KIND:-}" | tr '[:upper:]' '[:lower:]')"
+if [ "$PRFIX_KIND" != "prfix" ] && prfix_ancestor; then PRFIX_KIND="prfix"; fi
 case "$VERDICT" in
   clean|clean-micro|clean-low)
     if [ "$PRFIX_KIND" = "prfix" ]; then
