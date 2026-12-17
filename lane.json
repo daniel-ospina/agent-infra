@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dm-1806.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1806-list-candidates-no-wall-clock"
+    },
+    {
+      "kind": "sha",
+      "value": "9a444df69b76a5c4166773c7cd6f560d1b14fdb8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/issue-1806"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 536,
+  "ended_at": 1797494263,
+  "exit_code": 0,
+  "heartbeat_at": 1797494263,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dm-1806-1797493727-p3597973-181f9cfe",
+  "lease_until": 1797497263,
+  "pid": 3597973,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797493727,
+  "state": "DONE",
+  "tag": "dm-1806",
+  "worktree": "/home/cmux/DMeer/.worktrees/issue-1806"
+}
