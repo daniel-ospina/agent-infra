@@ -1946,34 +1946,112 @@ function prfixScriptForbidden(text: string): string | null {
   return null;
 }
 
+function extractCommandSubstitutions(command: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < command.length; i++) {
+    if (command[i] === "\\") { i++; continue; }
+    if (command[i] === "'") {
+      i++;
+      while (i < command.length && command[i] !== "'") {
+        if (command[i] === "\\") i++;
+        i++;
+      }
+      continue;
+    }
+    if (command[i] === "$" && command[i + 1] === "(") {
+      let depth = 0;
+      let j = i + 1;
+      let q: string | null = null;
+      for (; j < command.length; j++) {
+        const c = command[j];
+        if (q) {
+          if (c === "\\") { j++; continue; }
+          if (c === q) q = null;
+          continue;
+        }
+        if (c === "'" || c === '"') { q = c; continue; }
+        if (c === "(") depth++;
+        else if (c === ")") { depth--; if (depth === 0) break; }
+      }
+      if (depth === 0 && j < command.length) {
+        out.push(command.slice(i + 2, j));
+        i = j;
+      }
+      continue;
+    }
+    if (command[i] === "`") {
+      let j = i + 1;
+      let q: string | null = null;
+      for (; j < command.length; j++) {
+        const c = command[j];
+        if (q) {
+          if (c === "\\") { j++; continue; }
+          if (c === q) q = null;
+          continue;
+        }
+        if (c === "'" || c === '"') { q = c; continue; }
+        if (c === "\\") { j++; continue; }
+        if (c === "`") break;
+      }
+      if (j < command.length) {
+        out.push(command.slice(i + 1, j));
+        i = j;
+      }
+    }
+  }
+  return out;
+}
+
 function inspectPrfixScriptFile(path: string): string | null {
   let abs: string;
   try {
     abs = resolvePath(path);
+    try {
+      if (fs.lstatSync(abs).isSymbolicLink()) abs = fs.realpathSync(abs);
+    } catch { /* missing target: stat below fails */ }
     const st = fs.statSync(abs);
     if (!st.isFile() || st.size > 2_000_000) return null;
   } catch {
     return null;
   }
-  // Tracked repo files are reviewed code (e.g. the test suites a prfix lane
-  // runs to verify its fix); only untracked/out-of-repo scripts are inspected.
+  const check = (text: string): string | null =>
+    prfixScriptForbidden(text) ?? prfixScan(text, new Map<string, string>(), 4);
+  let root = "";
   try {
-    const root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+    root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
       cwd: process.cwd(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     }).trim();
-    if (root && (abs === root || abs.startsWith(root + "/"))) {
-      const rel = abs.slice(root.length + 1);
+  } catch {
+    root = "";
+  }
+  const inRepo = root && (abs === root || abs.startsWith(root + "/"));
+  if (inRepo) {
+    const rel = abs.slice(root.length + 1);
+    let tracked = true;
+    try {
       execFileSync("git", ["ls-files", "--error-unmatch", "--", rel], {
         cwd: root, stdio: "ignore",
       });
-      return null;
+    } catch {
+      tracked = false;
     }
-  } catch {
-    // not in a repo or not tracked → inspect
+    if (tracked) {
+      try {
+        const diff = execFileSync("git", ["diff", "--no-color", "--unified=0", "HEAD", "--", rel], {
+          cwd: root, encoding: "utf8", maxBuffer: 2_000_000,
+        });
+        const added = diff.split("\n")
+          .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
+          .map((l) => l.slice(1))
+          .join("\n");
+        return added.trim() ? check(added) : null;
+      } catch {
+        // git diff failed (e.g. unborn HEAD) → fall through to full inspection
+      }
+    }
   }
   try {
-    const text = fs.readFileSync(abs, "utf8");
-    return prfixScriptForbidden(text) ?? prfixScan(text, new Map<string, string>(), 4);
+    return check(fs.readFileSync(abs, "utf8"));
   } catch {
     return null;
   }
@@ -2037,6 +2115,8 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
   const wrapperSpec: Record<string, { optsValue: string[]; operands: number; shellString?: boolean }> = {
     timeout: { optsValue: ["-s", "--signal", "-k", "--kill-after"], operands: 1 },
     busybox: { optsValue: [], operands: 0 },
+    ionice: { optsValue: ["-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"], operands: 0 },
+    taskset: { optsValue: ["-c", "--cpu-list"], operands: 1 },
     setsid: { optsValue: [], operands: 0 },
     stdbuf: { optsValue: ["-i", "-o", "-e"], operands: 0 },
     watch: { optsValue: ["-n", "--interval"], operands: 0, shellString: true },
@@ -2060,7 +2140,14 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
   };
   for (let start = 0; start < scan.tokens.length; ) {
     const end = segmentEnd(start);
+    const segStartPos = scan.starts[start];
+    const segEndPos = scan.starts[end] + scan.tokens[end].length;
+    const segText = segmentText.slice(segStartPos, segEndPos);
     const words = argWords(start, end);
+    for (const sub of extractCommandSubstitutions(segText)) {
+      const hit = recurse(sub);
+      if (hit) return hit;
+    }
     let i = 0;
     while (i < words.length) {
       const rawW = words[i];
@@ -2108,7 +2195,9 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         }
         if (shellFlags.some((f) => /^-[a-z]*n[a-z]*$/.test(f))) break;
         if (j < words.length && /^-[a-z]*c$/.test(words[j])) {
-          const payload = words.slice(j + 1).join(" ");
+          let k = j + 1;
+          while (k < words.length && words[k] === "--") k++;
+          const payload = words.slice(k).join(" ");
           if (payload.trim()) {
             const inner = recurse(payload);
             if (inner) return inner;
@@ -2259,7 +2348,9 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
           if (spec.optsValue.includes(opt) && !opt.includes("=")) j += 2;
           else j++;
         }
-        let remaining = spec.operands;
+        const tasksetWithCpuList = w === "taskset" &&
+          words.slice(i + 1, j).some((t) => t === "-c" || t === "--cpu-list" || t.startsWith("--cpu-list=") || /^-c./.test(t));
+        let remaining = tasksetWithCpuList ? 0 : spec.operands;
         while (remaining > 0 && j < words.length) { j++; remaining--; }
         if (j >= words.length) break;
         if (spec.shellString) {
