@@ -2723,6 +2723,26 @@ esac
   && pass "  …and it still runs (the gate fails OPEN after the wait, never onto the caller's timeout)" \
   || fail "  …but the ungated fallback did not run the call (rc=$_e_rc)"
 
+# ── 18. #4704: KIND=prfix may NEVER merge (admin or not) ───────────────────
+echo "== 18. #4704 KIND=prfix refuses every merge path; other KINDs untouched =="
+for m in "pr merge 123 --squash" "pr merge 123 --admin" "api -X PUT repos/o/r/pulls/123/merge" "api graphql -f query=mutation\ {\ mergePullRequest(input:{pullRequestId:x})\ {\ pullRequest\ {\ merged\ }\ }\ }"; do
+  new_scen prfix-merge
+  # shellcheck disable=SC2086
+  KIND=prfix bash "$SHIM" $m >/dev/null 2>"$TMP/err"; rc=$?
+  if [ "$rc" -ne 0 ] && grep -q "KIND=prfix" "$TMP/err" && ! grep -q . "$SCEN/calls"; then
+    pass "KIND=prfix refuses 'gh $m' (exit $rc) and never invokes the real gh"
+  else
+    fail "KIND=prfix did not refuse 'gh $m' (rc=$rc)"
+  fi
+done
+new_scen lane-merge
+KIND=lane bash "$SHIM" pr merge 123 --squash >/dev/null 2>"$TMP/err"; rc=$?
+if [ "$rc" -eq 0 ] && grep -q '^pr merge 123 --squash$' "$SCEN/calls"; then
+  pass "KIND=lane keeps the non-admin merge pass-through intact"
+else
+  fail "KIND=lane's non-admin merge was blocked (rc=$rc): $(head -1 "$TMP/err")"
+fi
+
 if [ "$failures" -gt 0 ]; then
   echo "❌ $failures of $checks gh-shim test(s) failed"
   exit 1

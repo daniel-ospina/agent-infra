@@ -100,6 +100,8 @@ import {
   dispatchFloorReadLines,
   isPushOrPrCreateCommand,
   reviewerRoleFor,
+  isPrfixKind,
+  prfixForbiddenCommandReason,
   unspawnableMessage,
   extractMergePrNumber,
   extractMergeSelector,
@@ -9307,6 +9309,7 @@ test("#2148: reviewerRoleFor — the harness's KIND decides the audience (the ro
   // does — so the self-role line would tell it to dispatch and to run the rail, the exact
   // contradiction the role split exists to prevent. Named so omitting it goes red.
   equal(reviewerRoleFor({ KIND: "bg" }), "harness", "nonblocking-dispatch.sh's background worker");
+  equal(reviewerRoleFor({ KIND: "prfix" }), "harness", "#4704: prfix workers only push fix commits — never self-review/merge");
   equal(reviewerRoleFor({}), "self", "no harness marker → a self-landing session");
   equal(reviewerRoleFor({ KIND: "something-else" }), "self", "an unrelated KIND is not claimed as a harness worker");
 });
@@ -9320,6 +9323,94 @@ test("#2148: the suite is KIND-hermetic — a launcher's inherited KIND cannot p
   // which is precisely why the isolation has to be asserted here instead of inferred from green CI.
   equal(process.env.KIND, undefined, "the inherited KIND is cleared at load");
   equal(reviewerRoleFor(), "self", "…so the no-arg resolution the factory uses reads the INTERACTIVE audience");
+});
+
+test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-attestation commands", () => {
+  equal(isPrfixKind({ KIND: "prfix" }), true);
+  equal(isPrfixKind({ KIND: "PRFIX" }), true);
+  equal(isPrfixKind({ KIND: "lane" }), false);
+  equal(isPrfixKind({}), false);
+  const forbidden = [
+    "gh pr merge 123 --squash",
+    "gh pr merge 123 --admin",
+    "gh api -X PUT repos/o/r/pulls/123/merge",
+    "gh api graphql -f 'query=mutation { mergePullRequest(input:{pullRequestId:x}) { pullRequest { merged } } }'",
+    "bash scripts/admin-merge.sh 123",
+    "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1",
+    "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean-micro owner/repo",
+    "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean-low owner/repo",
+  ];
+  for (const c of forbidden) {
+    ok(prfixForbiddenCommandReason(c) !== null, `forbidden: ${c.slice(0, 70)}`);
+  }
+  const allowed = [
+    "git push -u origin fix/4704",
+    "git commit -m fix",
+    "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " not-clean owner/repo --findings 1 --evidence comment:1",
+    "~/.pi/agent/scripts/record-review.sh --check-carry 123 owner/repo",
+    "gh pr view 123 --json headRefOid",
+  ];
+  for (const c of allowed) {
+    equal(prfixForbiddenCommandReason(c), null, `allowed: ${c.slice(0, 70)}`);
+  }
+});
+
+testAsync("#4704: KIND=prfix blocks merge and clean-family record commands; allows not-clean; other KINDs unaffected", async () => {
+  await withTempHome(async () => {
+    const prevMode = process.env.PI_MODE;
+    const prevKind = process.env.KIND;
+    process.env.PI_MODE = "print";
+    process.env.KIND = "prfix";
+    try {
+      const { pi, fire } = mockPi();
+      (reviewEnforcerFactory as any)(pi);
+      const sha = "a".repeat(40);
+      const forbidden = [
+        "gh pr merge 123 --squash",
+        "gh pr merge 123 --admin",
+        "gh api -X PUT repos/o/r/pulls/123/merge",
+        "bash scripts/admin-merge.sh 123",
+        `~/.pi/agent/scripts/record-review.sh 123 ${sha} clean owner/repo --evidence comment:1`,
+        `~/.pi/agent/scripts/record-review.sh 123 ${sha} clean-micro owner/repo`,
+        `~/.pi/agent/scripts/record-review.sh 123 ${sha} clean-low owner/repo`,
+      ];
+      for (const c of forbidden) {
+        const res = await fire("tool_call", { toolName: "bash", input: { command: c } });
+        ok(res && res.block === true, `KIND=prfix blocks: ${c.slice(0, 60)}`);
+        ok(String((res as any).reason).includes("KIND=prfix REFUSED"), "…with the prfix diagnostic");
+        ok(/only pushes fix commits/.test(String((res as any).reason)), "…explaining prfix never self-attests or merges");
+      }
+      const audit = readAuditLines(auditLogPath()).filter((l) => l.event === "prfix_guard_block");
+      equal(audit.length, forbidden.length, "every prfix refusal is audited");
+      const allowed = await fire("tool_call", {
+        toolName: "bash",
+        input: { command: `~/.pi/agent/scripts/record-review.sh 123 ${sha} not-clean owner/repo --findings 1 --evidence comment:1` },
+      });
+      equal(allowed, undefined, "KIND=prfix allows a not-clean verdict");
+    } finally {
+      if (prevKind === undefined) delete process.env.KIND; else process.env.KIND = prevKind;
+      if (prevMode === undefined) delete process.env.PI_MODE; else process.env.PI_MODE = prevMode;
+    }
+  });
+  await withTempHome(async () => {
+    const prevMode = process.env.PI_MODE;
+    const prevKind = process.env.KIND;
+    process.env.PI_MODE = "print";
+    process.env.KIND = "lane";
+    try {
+      const { pi, fire } = mockPi();
+      (reviewEnforcerFactory as any)(pi);
+      const sha = "a".repeat(40);
+      const rec = await fire("tool_call", {
+        toolName: "bash",
+        input: { command: `~/.pi/agent/scripts/record-review.sh 123 ${sha} clean owner/repo --evidence comment:1` },
+      });
+      equal(rec, undefined, "KIND=lane is not blocked by the prfix guard");
+    } finally {
+      if (prevKind === undefined) delete process.env.KIND; else process.env.KIND = prevKind;
+      if (prevMode === undefined) delete process.env.PI_MODE; else process.env.PI_MODE = prevMode;
+    }
+  });
 });
 
 testAsync("#2148: a harness worker is told the HARNESS role (never 'dispatch'/'run the rail', which its brief forbids)", async () => {

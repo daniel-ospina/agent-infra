@@ -4949,6 +4949,40 @@ post_review_evidence_comment() { # <marker> <repo> <pr> -> 0 visible, 1 not
   echo "note: could not post the #1224 review-evidence comment (the signed record is still saved; this note makes NO CLAIM about the body marker — see the '⚠️ body-marker:' persist line, where one was printed)" >&2
   return 1
 }
+# ── #4704: head-bound auto-rail review-found-issues veto ──────────────────
+# auto-rail publishes `<!-- auto-rail-review:review-found-issues:<head> -->` when a
+# reviewer leaves blocking issues at that head. A trusted author's marker for the
+# EXACT head being attested forbids writing a clean-family record there — a fix
+# commit (new head) is required for a fresh review. Returns 0 found, 1 absent, 2
+# API read failed (caller fails closed).
+auto_rail_review_found_issues_check() { # <repo> <pr> <sha>
+  local repo="$1" pr="$2" sha="$3" have="" rc=0 marker rec assoc body
+  marker="<!-- auto-rail-review:review-found-issues:$sha -->"
+  have="$(command gh api -H "Accept: application/vnd.github+json" \
+    "repos/$repo/issues/$pr/comments?per_page=100" --paginate \
+    --jq '.[] | "\(.author_association)\u001f\(.body | gsub("[\u001e\u001f]"; ""))" + "\u001e"' 2>/dev/null)" || rc=$?
+  [ "$rc" -eq 0 ] || return 2
+  [ -n "$have" ] || return 1
+  while IFS= read -r -d "$(printf '\036')" rec; do
+    [ -n "$rec" ] || continue
+    case "$rec" in
+      *"$(printf '\037')"*) ;;
+      *) continue ;;
+    esac
+    assoc="${rec%%"$(printf '\037')"*}"
+    body="${rec#*"$(printf '\037')"}"
+    assoc="$(printf '%s' "$assoc" | tr -d '[:space:]')"
+    case "$assoc" in
+      OWNER|MEMBER|COLLABORATOR) ;;
+      *) continue ;;
+    esac
+    case "$body" in
+      *"$marker"*) return 0 ;;
+    esac
+  done <<<"$have"
+  return 1
+}
+
 # ── BODY-MARKER DURABILITY (defect A) ─────────────────────────────────────
 # A signed marker is what CI can read — in the PR body, or in an admitted PR
 # COMMENT (records are per-box), so a record whose marker reached NEITHER is a
@@ -5465,6 +5499,23 @@ DIFF_ARM_SIG=""
 DIFF_ARM_SHA=""
 PATCH_ARM_SIG=""
 PATCH_ARM_SHA=""
+# ── #4704: KIND=prfix workers only push fix commits — never self-attest ──
+# A prfix worker that can mint a clean-family record can defeat the merge gate.
+# Refuse before any network read/flush (so no comment/body marker is posted).
+PRFIX_KIND="$(printf '%s' "${KIND:-}" | tr '[:upper:]' '[:lower:]')"
+case "$VERDICT" in
+  clean|clean-micro|clean-low)
+    if [ "$PRFIX_KIND" = "prfix" ]; then
+      echo "⛔ #4704 KIND=prfix REFUSED — a prfix worker only pushes fix commits and never self-attests a '$VERDICT' review record. Leave the PR open for independent fresh-context review. (no record written, no marker posted)" >&2
+      exit 3
+    fi ;;
+esac
+# A `--delta` re-binds a clean-family verdict, so a prfix worker must not run it either.
+if [ "$PRFIX_KIND" = "prfix" ] && [ "$DELTA" -eq 1 ]; then
+  echo "⛔ #4704 KIND=prfix REFUSED — a prfix worker only pushes fix commits and never re-attests a clean-family review record via --delta. (no record written, no marker posted)" >&2
+  exit 3
+fi
+
 # Auto-detect repo (owner/name) when not passed explicitly. Detect BEFORE
 # format-checking: an omitted repo is legal here (auto-detected), and when
 # nothing is detectable the record proceeds repo-less for backward compat.
@@ -5628,6 +5679,15 @@ if [ "$DELTA" -eq 1 ]; then
   ORIG_SHA="$D_HEAD"
   VERDICT="$D_VERDICT"
 fi
+
+# ── #4704: KIND=prfix refusal once the effective verdict is known (--delta) ──
+case "$VERDICT" in
+  clean|clean-micro|clean-low)
+    if [ "$PRFIX_KIND" = "prfix" ]; then
+      echo "⛔ #4704 KIND=prfix REFUSED — a prfix worker only pushes fix commits and never self-attests a '$VERDICT' review record. (no record written, no marker posted)" >&2
+      exit 3
+    fi ;;
+esac
 
 # ── Diff binding (#2982, normalized by #1362 D1) ──────────────────────────
 # What a review approves is the DIFF, not the commit sha. Record the sha256 of
@@ -8473,6 +8533,25 @@ if [ -n "$REPO" ] && command -v gh >/dev/null 2>&1; then
     fi
   fi
 fi
+
+# ── #4704: head-bound auto-rail review-found-issues veto (BOTH fresh and carry) ──
+# Checked AFTER the stale-sha/carry block so $SHA is the head that would be recorded
+# (the live target head on a carry). A trusted PR comment naming this exact head as
+# review-found-issues forbids a clean-family record; a fix commit (new head) is owed.
+case "$VERDICT" in
+  clean|clean-micro|clean-low)
+    if [ -n "$REPO" ] && command -v gh >/dev/null 2>&1; then
+      AR_CHECK_RC=0
+      auto_rail_review_found_issues_check "$REPO" "$PR" "$SHA" || AR_CHECK_RC=$?
+      if [ "$AR_CHECK_RC" -eq 0 ]; then
+        echo "⛔ #4704 auto-rail veto: refusing to record '$VERDICT' at ${SHA:0:12}… — a trusted PR comment carries <!-- auto-rail-review:review-found-issues:$SHA -->, so auto-rail recorded blocking review issues at this head. A fix commit (new head) is required for a fresh review; this head cannot be certified clean. (no record written, no marker posted)" >&2
+        exit 3
+      elif [ "$AR_CHECK_RC" -ne 1 ]; then
+        echo "⛔ #4704 auto-rail veto: cannot verify absence of blocking auto-rail review verdict at ${SHA:0:12}… — API unreadable; retry rather than record. (no record written, no marker posted)" >&2
+        exit 3
+      fi
+    fi ;;
+esac
 
 # ── agent-infra#4105 — A CODE-IDENTICAL CARRY MUST NOT SWALLOW THE CALLER'S EVIDENCE ──
 # The `code` arm is reached from the stale-sha chain, where the caller named the
