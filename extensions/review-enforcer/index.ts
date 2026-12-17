@@ -2064,6 +2064,11 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
   if (depth > 8) return null;
   const masked = maskHeredocData(command);
   if (countMergeVerbs(masked) > 0) return "a `gh pr merge` invocation";
+  if (/(\$\([^()]*(?:\/|\b)gh\b[^()]*\)|`[^`]*\bgh\b[^`]*`)/.test(masked)) {
+    const subGhReason = prfixScriptForbidden(masked);
+    if (subGhReason) return subGhReason;
+    if (/\)\s+pr\s+merge\b/.test(masked)) return "a `gh pr merge` invocation";
+  }
   const expandVars = (word: string): string =>
     word.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, name: string) => vars.get(name) ?? m);
   const argWord = (raw: string): string => {
@@ -2151,6 +2156,76 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
       const hit = recurse(sub);
       if (hit) return hit;
     }
+    const recordReason = (argsIn: string[]): string | null => {
+      const args = argsIn.map(expandVars);
+      const positionals: string[] = [];
+      let readOnly = false;
+      let delta = false;
+      for (let k = 0; k < args.length; k++) {
+        const a = args[k];
+        if (a.startsWith("-")) {
+          const name = a.split("=", 1)[0];
+          if (recordValueFlags.has(name)) { if (!a.includes("=")) k++; continue; }
+          if (recordReadOnlyFlags.has(name)) readOnly = true;
+          if (recordBlockedModeFlags.has(name)) delta = true;
+          continue;
+        }
+        positionals.push(a);
+      }
+      if (delta) return "a clean-family recorder mode ('--delta'/'--recover-body'/'--flush-pending')";
+      if (!readOnly) {
+        const verdict = (positionals[2] ?? "clean").toLowerCase();
+        if (PRFIX_CLEAN_VERDICTS.has(verdict)) {
+          return `a clean-family recorder verdict ('${verdict === "clean" && positionals.length < 3 ? "clean (default)" : verdict}')`;
+        }
+      }
+      return null;
+    };
+    const ghReason = (idx: number): string | null => {
+      let j = idx + 1;
+      while (j < words.length) {
+        const a = expandVars(words[j]);
+        if (GLOBAL_VALUE_FLAGS.has(a)) { j += 2; continue; }
+        if (a.startsWith("-")) { j++; continue; }
+        break;
+      }
+      const ghGroup = expandVars(words[j] ?? "");
+      if (ghGroup === "pr") {
+        const sub = expandVars(words[j + 1] ?? "");
+        if (!sub) return null;
+        if (!PR_NON_MERGE_SUBCOMMANDS.has(sub)) return "a `gh pr merge` invocation";
+      }
+      if (ghGroup === "api") {
+        const isGraphql = expandVars(words[j + 1] ?? "") === "graphql";
+        let method = "";
+        for (let a = j + 1; a < words.length; a++) {
+          const w2 = expandVars(words[a]);
+          if (isGraphql && (w2 === "--input" || w2.startsWith("--input=") || w2.includes("@"))) {
+            return "a `gh api graphql` query from file or stdin";
+          }
+          if (w2 === "-X" || w2 === "--method") { method = (words[a + 1] ?? "").toUpperCase(); a++; continue; }
+          if (w2.startsWith("--method=")) { method = w2.slice(9).toUpperCase(); continue; }
+          if (w2.startsWith("-X") && w2.length > 2) { method = w2.slice(2).toUpperCase(); continue; }
+          if (w2 === "-f" || w2 === "-F" || w2.startsWith("-f") || w2.startsWith("-F") || w2 === "--input" || w2.startsWith("--input=")) {
+            if (!method) method = "POST";
+          }
+        }
+        const readOnlyMethod = method === "GET" || method === "HEAD";
+        for (let a = j + 1; a < words.length; a++) {
+          const low = expandVars(words[a] ?? "").toLowerCase();
+          const pathPart = low.replace(/[?#].*$/, "");
+          if (low.includes("mergepullrequest")) return "a mergePullRequest mutation";
+          if (
+            !readOnlyMethod &&
+            /(^|\/)merge(\/|$)/.test(pathPart) &&
+            (pathPart.includes("/pulls/") || pathPart.includes("/pull/"))
+          ) {
+            return "a `gh api .../merge` invocation";
+          }
+        }
+      }
+      return null;
+    };
     let i = 0;
     while (i < words.length) {
       const rawW = words[i];
@@ -2171,7 +2246,21 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         else i++;
         continue;
       }
-      if (w.startsWith("$(") || w.startsWith("`")) { i++; continue; }
+      if (w.startsWith("$(") || w.startsWith("`")) {
+        if (/record-review\.sh/.test(w)) {
+          const hit = recordReason(words.slice(i + 1));
+          if (hit) return hit;
+          break;
+        }
+        if (/admin-merge\.sh/.test(w)) return "an admin-merge.sh invocation";
+        if (/(^|\W)gh\b/.test(w)) {
+          const hit = ghReason(i);
+          if (hit) return hit;
+          break;
+        }
+        i++;
+        continue;
+      }
       if (w === "export" || w === "declare" || w === "typeset" || w === "local" || w === "readonly") {
         let j = i + 1;
         let unexport = false;
@@ -2192,7 +2281,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         break;
       }
       if (w === "unset") {
-        if (words.slice(i + 1).some((a) => a === "KIND")) return "a KIND override";
+        if (words.slice(i + 1).map(expandVars).some((a) => a === "KIND")) return "a KIND override";
         break;
       }
       if (shellRe.test(w)) {
@@ -2375,69 +2464,13 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
       }
       if (/(^|\/)admin-merge\.sh$/.test(w)) return "an admin-merge.sh invocation";
       if (/(^|\/)record-review\.sh$/.test(w)) {
-        const args = words.slice(i + 1).map(expandVars);
-        const positionals: string[] = [];
-        let readOnly = false;
-        let delta = false;
-        for (let k = 0; k < args.length; k++) {
-          const a = args[k];
-          if (a.startsWith("-")) {
-            const name = a.split("=", 1)[0];
-            if (recordValueFlags.has(name)) { if (!a.includes("=")) k++; continue; }
-            if (recordReadOnlyFlags.has(name)) readOnly = true;
-            if (recordBlockedModeFlags.has(name)) delta = true;
-            continue;
-          }
-          positionals.push(a);
-        }
-        if (delta) return "a clean-family recorder mode ('--delta'/'--recover-body'/'--flush-pending')";
-        if (!readOnly) {
-          const verdict = (positionals[2] ?? "clean").toLowerCase();
-          if (PRFIX_CLEAN_VERDICTS.has(verdict)) {
-            return `a clean-family recorder verdict ('${verdict === "clean" && positionals.length < 3 ? "clean (default)" : verdict}')`;
-          }
-        }
+        const hit = recordReason(words.slice(i + 1));
+        if (hit) return hit;
         break;
       }
       if (/(^|\/)gh$/.test(w)) {
-        let j = i + 1;
-        while (j < words.length) {
-          const a = expandVars(words[j]);
-          if (GLOBAL_VALUE_FLAGS.has(a)) { j += 2; continue; }
-          if (a.startsWith("-")) { j++; continue; }
-          break;
-        }
-        const ghGroup = expandVars(words[j] ?? "");
-        if (ghGroup === "pr") {
-          const sub = expandVars(words[j + 1] ?? "");
-          if (!sub) break;
-          if (!PR_NON_MERGE_SUBCOMMANDS.has(sub)) return "a `gh pr merge` invocation";
-        }
-        if (ghGroup === "api") {
-          let method = "";
-          for (let a = j + 1; a < words.length; a++) {
-            const w2 = expandVars(words[a]);
-            if (w2 === "-X" || w2 === "--method") { method = (words[a + 1] ?? "").toUpperCase(); a++; continue; }
-            if (w2.startsWith("--method=")) { method = w2.slice(9).toUpperCase(); continue; }
-            if (w2.startsWith("-X") && w2.length > 2) { method = w2.slice(2).toUpperCase(); continue; }
-            if (w2 === "-f" || w2 === "-F" || w2.startsWith("-f") || w2.startsWith("-F") || w2 === "--input" || w2.startsWith("--input=")) {
-              if (!method) method = "POST";
-            }
-          }
-          const readOnlyMethod = method === "GET" || method === "HEAD";
-          for (let a = j + 1; a < words.length; a++) {
-            const low = expandVars(words[a] ?? "").toLowerCase();
-            const pathPart = low.replace(/[?#].*$/, "");
-            if (low.includes("mergepullrequest")) return "a mergePullRequest mutation";
-            if (
-              !readOnlyMethod &&
-              /(^|\/)merge(\/|$)/.test(pathPart) &&
-              (pathPart.includes("/pulls/") || pathPart.includes("/pull/"))
-            ) {
-              return "a `gh api .../merge` invocation";
-            }
-          }
-        }
+        const hit = ghReason(i);
+        if (hit) return hit;
         break;
       }
       if (/(^|\/)(python[0-9.]*|node|deno|bun|perl|ruby|php)$/.test(w)) {
