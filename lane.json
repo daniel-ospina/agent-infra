@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16609-retire-cypher-count-pin.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16609-retire-cypher-count-pin"
+    },
+    {
+      "kind": "sha",
+      "value": "ae8e717bd25e7ef41d1f6134c08f6f42fc9b74e8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16609-retire-cypher-count-pin"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 938,
+  "ended_at": 1797517932,
+  "exit_code": 0,
+  "heartbeat_at": 1797517932,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-16609-retire-cypher-count-pin-1797516994-p2446917-e52721db",
+  "lease_until": 1797554532,
+  "pid": 2446917,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797516994,
+  "state": "DONE",
+  "tag": "fix-16609-retire-cypher-count-pin",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16609-retire-cypher-count-pin"
+}
