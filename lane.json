@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-suite-84.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/84-dmeer-campaign-sync"
+    },
+    {
+      "kind": "sha",
+      "value": "2cf277a971c8001234c769f943ff793288ad83ea"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite-issue-2/.worktrees/gtm-suite-84"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 348,
+  "ended_at": 1797493409,
+  "exit_code": 0,
+  "heartbeat_at": 1797493409,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-gtm-suite-84-1797493061-p1315001-f2b8e820",
+  "lease_until": 1797530009,
+  "pid": 1315001,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797493061,
+  "state": "DONE",
+  "tag": "gtm-suite-84",
+  "worktree": "/home/cmux/gtm-suite-issue-2/.worktrees/gtm-suite-84"
+}
