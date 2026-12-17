@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-fix-4704-merge-gate-1797494430-p2313024-52ecd1fb",
+  "_sha": "e7765bd2da3ebabb6a3cf01ba5b0d7ca30808cf6",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4704-merge-gate.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4704-merge-gate-prfix"
+    },
+    {
+      "kind": "sha",
+      "value": "35dd84bfadefe119b5193185126a50ed7eff641b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/fix-4704-merge-gate"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 36123,
+  "ended_at": 1797530553,
+  "exit_code": 143,
+  "heartbeat_at": 1797530553,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-fix-4704-merge-gate-1797494430-p2313024-52ecd1fb",
+  "lease_until": 1797567153,
+  "pid": 2313024,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797494430,
+  "state": "FAILED",
+  "tag": "fix-4704-merge-gate",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/fix-4704-merge-gate"
+}
