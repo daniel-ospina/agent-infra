@@ -428,15 +428,19 @@ set -euo pipefail
 # #4704 — a descendant shell can override/unset KIND, but an ancestor prfix
 # worker process keeps KIND=prfix in its own environment (/proc or ps).
 prfix_ancestor() {
-  local pid="${PPID:-0}" depth=0 ppid _penv _pps
+  local pid="${PPID:-0}" depth=0 ppid entry statline _pps
   while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
     if [ -r "/proc/$pid/environ" ]; then # portability-ok: /proc only when readable on Linux; else branch is the portable ps path
-      _penv="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null || true)" # portability-ok: guarded by the /proc readability test above
-      if grep -iExq '^KIND=prfix$' <<<"$_penv"; then return 0; fi
-      ppid="$(sed -n 's/.*) //p' "/proc/$pid/stat" 2>/dev/null | awk '{print $2}')" # portability-ok: guarded by the /proc readability test above
+      while IFS= read -r -d '' entry; do
+        case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
+      done < "/proc/$pid/environ" # portability-ok: guarded by the /proc readability test above
+      statline=""
+      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
+      statline="${statline##*) }"
+      ppid="${statline%% *}"
     else
       _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
-      if grep -iEq '(^|[[:space:]])KIND=prfix([[:space:]]|$)' <<<"$_pps"; then return 0; fi
+      case " $_pps " in *[[:space:]][Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx][[:space:]]*) return 0 ;; esac
       ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
     fi
     case "$ppid" in ''|*[!0-9]*) return 1;; esac
