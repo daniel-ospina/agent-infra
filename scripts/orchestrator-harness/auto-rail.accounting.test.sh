@@ -549,6 +549,9 @@ _check_refusal "LAUNCH_VERIFY_S=abc"         "REFUSED: LAUNCH_VERIFY_S="        
 _check_refusal "REVIEW_PER_PASS=99999999999999999999"          "REFUSED: REVIEW_PER_PASS="          "longer than 9 digits"
 _check_refusal "REVIEW_COOLDOWN_S=99999999999999999999"         "REFUSED: REVIEW_COOLDOWN_S="         "longer than 9 digits"
 _check_refusal "REVIEW_MAX_ATTEMPTS=99999999999999999999"       "REFUSED: REVIEW_MAX_ATTEMPTS="       "longer than 9 digits"
+_check_refusal "RAIL_HUB_FETCH_TIMEOUT_S=abc"                   "REFUSED: RAIL_HUB_FETCH_TIMEOUT_S="  "not a non-negative integer"
+_check_refusal "RAIL_HUB_FETCH_TIMEOUT_S=0"                     "REFUSED: RAIL_HUB_FETCH_TIMEOUT_S="  "not a POSITIVE integer"
+_check_refusal "RAIL_HUB_FETCH_TIMEOUT_S=99999999999999999999"  "REFUSED: RAIL_HUB_FETCH_TIMEOUT_S="  "longer than 9 digits"
 # ⛔ REPOS GETS THE SAME GUARD (P2, measured) — and its failure is the QUIETEST of the set: `a/b,c/d` is
 # ONE word to `for repo in $REPOS`, so the population collapses to a single unqueryable repo, MAX_TOTAL
 # derives 8, the one `gh pr list --repo a/b,c/d` fails, and the pass logs CANDIDATE-PASS-FAILED for ever
@@ -1305,7 +1308,7 @@ grep -qF 'continue'  <<<"$(grep -A12 -F '[ "$REVIEW_AVAILABLE" != 1 ]' <<<"$_bra
 # neither deferral path runs, so this is the only exit that can tell such a PR anything — it published
 # nothing, leaving a mergeable green unattested PR with no auto-rail comment at all.
 _ravail=$(sed -n '/^        if \[ "\$REVIEW_AVAILABLE" != 1 \]; then/,/^        fi$/p' "$SUT")
-grep -qF 'publish_review_state "$repo" "$pr" awaiting-review "" notice-restart' <<<"$_ravail" \
+grep -qF 'publish_review_state "$repo" "$pr" awaiting-review "" notice-refresh' <<<"$_ravail" \
   || bad "the reviewerless exit must PUBLISH the awaiting-review notice inside its own guard (the block holds: $(printf '%s' "$_ravail" | grep -c 'publish_review_state') publish(es)) — on a box with no reviewer and free capacity this is the only path that runs, and a mergeable green unattested PR that publishes nothing is indistinguishable from one a lane is working on"
 # ⛔ THE TWO STATES THE LOOP MUST PUBLISH FOR ITSELF, PINNED WHERE THE LOOP CALLS THEM (review, P1/P2).
 # Driving `publish_review_state` directly proves the TEXT works, not that anything ever posts it —
@@ -1601,7 +1604,7 @@ _capdef=$(printf '%s\n' "$_capblock" | grep -F 'publish_review_state "$repo" "$p
 # free slot" for a not-clean head that will never be dispatched again — the round-7 P2 this arm exists for.
 # (The tail allows the `notice` basis: the corrected cap-deferral text needs a key of its own, or the old
 # marker — byte-identical to origin/main's — makes the correction a permanent no-op on every PR that has it.)
-_CAPRE='^[[:space:]]*\[ "\$_kind" = green \] && \[ "\$_att" != at-head \] && \[ "\$_att" != rejected \] && publish_review_state "\$repo" "\$pr" awaiting-review "" notice-restart$'
+_CAPRE='^[[:space:]]*\[ "\$_kind" = green \] && \[ "\$_att" != at-head \] && \[ "\$_att" != rejected \] && publish_review_state "\$repo" "\$pr" awaiting-review "" notice-refresh$'
 grep -qE "$_CAPRE" <<<"$_capdef" \
   || bad "the cap deferral's gating must stay ONE statement (… [ \"\$_kind\" = green ] && [ \"\$_att\" != at-head ] && [ \"\$_att\" != rejected ] && publish_review_state … awaiting-review) — splitting it with ';' publishes 'awaiting review' for heads no dispatch will ever reach"
 grep -qF '[ "$_kind" = green ] && [ "$_att" != at-head ]'  <<<"$_capdef" \
@@ -2747,13 +2750,13 @@ grep -qE '^[[:space:]]*\*\[!0-9 *\]\*\)' "$SUT" \
 # it was written for, because the cap path is where the headless marker is posted and nothing newer ever
 # follows it there. The `notice` basis puts the correction in the key.
 : > "$COMMENTS"; : > "$POSTED"
-printf '%s\n' '<!-- auto-rail-review:awaiting-review -->' >> "$COMMENTS"   # the main-era marker, already on the PR
-publish_review_state acme/widget 42 awaiting-review "" notice-restart
-[ "$(grep -cF 'auto-rail-review:awaiting-review:notice-restart' "$COMMENTS")" = 1 ] \
-  || bad "the corrected headless 'awaiting-review' must POST over a main-era marker (found $(grep -cF 'auto-rail-review:awaiting-review:notice-restart' "$COMMENTS") notice marker(s)) — with an unchanged key the presence check returns first and the corrected text can never reach the PRs that already carry the old promise"
-publish_review_state acme/widget 42 awaiting-review "" notice-restart
-[ "$(grep -cF 'auto-rail-review:awaiting-review:notice-restart' "$COMMENTS")" = 1 ] \
-  || bad "the notice marker must still be idempotent (found $(grep -cF 'auto-rail-review:awaiting-review:notice-restart' "$COMMENTS") after a repeated publish, want 1) — a correction that re-posts every pass is the thrash the presence rule prevents"
+printf '%s\n' '<!-- auto-rail-review:awaiting-review -->' '<!-- auto-rail-review:awaiting-review:notice-restart -->' >> "$COMMENTS"   # legacy markers, already on the PR
+publish_review_state acme/widget 42 awaiting-review "" notice-refresh
+[ "$(grep -cF 'auto-rail-review:awaiting-review:notice-refresh' "$COMMENTS")" = 1 ] \
+  || bad "the corrected headless 'awaiting-review' must POST over legacy markers (found $(grep -cF 'auto-rail-review:awaiting-review:notice-refresh' "$COMMENTS") notice marker(s)) — with an unchanged key the presence check returns first and the corrected text can never reach the PRs that already carry the old promise"
+publish_review_state acme/widget 42 awaiting-review "" notice-refresh
+[ "$(grep -cF 'auto-rail-review:awaiting-review:notice-refresh' "$COMMENTS")" = 1 ] \
+  || bad "the notice marker must still be idempotent (found $(grep -cF 'auto-rail-review:awaiting-review:notice-refresh' "$COMMENTS") after a repeated publish, want 1) — a correction that re-posts every pass is the thrash the presence rule prevents"
 # …and the plain (no-basis) headless call keeps its own presence semantics, so nothing else is re-posted.
 _n0=$(wc -l < "$COMMENTS")
 publish_review_state acme/widget 42 awaiting-review
@@ -2763,8 +2766,8 @@ publish_review_state acme/widget 42 awaiting-review
 # usable reviewer and free capacity neither deferral path ever runs, so that exit is the ONLY chance such a
 # PR has of being told anything — it published nothing, and a mergeable green unattested PR with no
 # auto-rail comment is indistinguishable from one a lane is working on.
-[ "$(grep -cF 'publish_review_state "$repo" "$pr" awaiting-review "" notice-restart' "$SUT")" = 3 ] \
-  || bad "ALL THREE headless call sites must pass the CORRECTED notice basis (found $(grep -cF 'publish_review_state "$repo" "$pr" awaiting-review "" notice-restart' "$SUT"), want 3: the cap deferral, the burst deferral, and the reviewerless exit) — one without it leaves that path's corrected text a permanent no-op on every PR that already carries the old marker"
+[ "$(grep -cF 'publish_review_state "$repo" "$pr" awaiting-review "" notice-refresh' "$SUT")" = 3 ] \
+  || bad "ALL THREE headless call sites must pass the CORRECTED notice basis (found $(grep -cF 'publish_review_state "$repo" "$pr" awaiting-review "" notice-refresh' "$SUT"), want 3: the cap deferral, the burst deferral, and the reviewerless exit) — one without it leaves that path's corrected text a permanent no-op on every PR that already carries the old marker"
 
 
 # ⛔ A DISPATCH CLAIM IS KEYED BY THE DISPATCH (review round 16, P2, measured end-to-end): the loop posted
@@ -3078,6 +3081,523 @@ rm -rf "$_bdir"
 
 PATH=$_oldpath
 rm -rf "$_ghdir" "$_rdir"
+
+# ══ RAIL-HUB REFRESH & STALE-CLONE ALARM (#4731) ════════════════════════════════════════════════════════
+eval "$(sed -n '/^rail_hub_is_hex40() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^rail_hub_write_alarm() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^rail_hub_clear_alarm() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^refresh_rail_hub() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^check_review_available() {/,/^}$/p' "$SUT")"
+for _rhf in rail_hub_is_hex40 rail_hub_write_alarm rail_hub_clear_alarm refresh_rail_hub check_review_available; do
+  command -v "$_rhf" >/dev/null || bad "#4731: failed to extract $_rhf from $SUT"
+done
+
+_rhtd=$(mktemp -d)
+_rh_git() {
+  git -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false "$@"
+}
+_rh_make_repo() {  # $1 = root dir; creates $1/bare.git, $1/work (push checkout), $1/hub (clone)
+  local _root _url
+  _root=$1
+  mkdir -p "$_root/bare.git" "$_root/work"
+  git --bare init -q "$_root/bare.git"
+  git -C "$_root/bare.git" symbolic-ref HEAD refs/heads/main
+  _url="file://$_root/bare.git"
+  _rh_git clone -q "$_url" "$_root/work" 2>/dev/null || true
+  if [ ! -d "$_root/work/.git" ]; then
+    git -C "$_root/work" init -q
+  fi
+  git -C "$_root/work" symbolic-ref HEAD refs/heads/main
+  git -C "$_root/work" remote remove origin 2>/dev/null || true
+  git -C "$_root/work" remote add origin "$_url"
+  mkdir -p "$_root/work/scripts/gh-shim" "$_root/work/scripts"
+  cat > "$_root/work/scripts/gh-shim/gh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  chmod +x "$_root/work/scripts/gh-shim/gh"
+  cat > "$_root/work/scripts/admin-merge.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  chmod +x "$_root/work/scripts/admin-merge.sh"
+  cat > "$_root/work/scripts/review-pr.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  chmod +x "$_root/work/scripts/review-pr.sh"
+  git -C "$_root/work" add scripts/gh-shim/gh scripts/admin-merge.sh scripts/review-pr.sh
+  _rh_git -C "$_root/work" commit -q -m "c1: initial rail-hub"
+  git -C "$_root/work" push -q -u origin main
+  _rh_git clone -q --branch main "$_url" "$_root/hub"
+}
+
+_rh_rebind_env() {  # $1 = unit dir
+  local _d
+  _d=$1
+  mkdir -p "$_d/state"
+  RAIL_DIR="$_d/state"
+  LOG="$_d/state/auto-rail.log"
+  : > "$LOG"
+  RAIL_HUB="$_d/hub"
+  RAIL_SCRIPT="$_d/hub/scripts/admin-merge.sh"
+  REVIEW_SCRIPT="$_d/hub/scripts/review-pr.sh"
+  RAIL_HUB_ALARM="$_d/state/rail-hub-stale.alarm"
+  RAIL_HUB_FETCH_TIMEOUT_S=30
+  _RAIL_HUB_FETCH_PID=""
+  RAIL_HUB_STATE=""
+  RAIL_HUB_HEAD=""
+  RAIL_HUB_STALE_REASON=""
+  REVIEW_AVAILABLE=""
+}
+
+_rhu="$_rhtd/unit"
+_rh_make_repo "$_rhu"
+_rh_rebind_env "$_rhu"
+
+# 1. Clean refresh + advance C1->C2 + silent repeat no-op
+_c1=$(git -C "$_rhu/work" rev-parse HEAD)
+refresh_rail_hub || bad "#4731 unit: clean initial refresh_rail_hub failed"
+[ "$RAIL_HUB_STATE" = clean ] || bad "#4731 unit: expected RAIL_HUB_STATE=clean, got '$RAIL_HUB_STATE'"
+[ ! -e "$RAIL_HUB_ALARM" ] || bad "#4731 unit: alarm must not exist after clean refresh"
+printf 'printf "# c2\\n"\n' >> "$_rhu/work/scripts/review-pr.sh"
+git -C "$_rhu/work" add scripts/review-pr.sh
+_rh_git -C "$_rhu/work" commit -q -m "c2: update reviewer"
+git -C "$_rhu/work" push -q origin main
+_c2=$(git -C "$_rhu/work" rev-parse HEAD)
+refresh_rail_hub || bad "#4731 unit: C1->C2 advance failed"
+[ "$(git -C "$_rhu/hub" rev-parse HEAD)" = "$_c2" ] || bad "#4731 unit: hub HEAD did not advance to C2"
+grep -q "rail-hub refreshed ->" "$LOG" || bad "#4731 unit: advance must log 'rail-hub refreshed ->'"
+_nlog=$(wc -l < "$LOG")
+refresh_rail_hub || bad "#4731 unit: repeat clean no-op failed"
+[ "$(wc -l < "$LOG")" = "$_nlog" ] || bad "#4731 unit: repeat clean no-op must not spam LOG"
+
+# 2. Shallow --depth 1 + unset remote.origin.fetch multi-commit advance (C1->C2->C3)
+_rhs="$_rhtd/shallow"
+_rh_make_repo "$_rhs"
+_rh_git clone -q --depth 1 "file://$_rhs/bare.git" "$_rhs/shallow_hub"
+rm -rf "$_rhs/hub"
+mv "$_rhs/shallow_hub" "$_rhs/hub"
+git -C "$_rhs/hub" config --unset-all remote.origin.fetch || true
+for _n in 2 3; do
+  printf 'echo "c%s" >/dev/null\n' "$_n" >> "$_rhs/work/scripts/review-pr.sh"
+  git -C "$_rhs/work" add scripts/review-pr.sh
+  _rh_git -C "$_rhs/work" commit -q -m "c$_n"
+done
+git -C "$_rhs/work" push -q origin main
+_c3=$(git -C "$_rhs/work" rev-parse HEAD)
+_rh_rebind_env "$_rhs"
+refresh_rail_hub || bad "#4731 unit: shallow --depth 1 unset-refspec C1->C3 advance failed"
+[ "$(git -C "$_rhs/hub" rev-parse HEAD)" = "$_c3" ] || bad "#4731 unit: shallow hub HEAD != C3"
+[ "$(git -C "$_rhs/hub" rev-parse refs/remotes/origin/main)" = "$_c3" ] || bad "#4731 unit: forced refspec did not update refs/remotes/origin/main on shallow clone"
+
+# 3. Conflicting dirty edit, non-conflicting dirty edit at HEAD == origin/main, staged dirty edit, since= preservation & recovery
+_rh_rebind_env "$_rhu"
+refresh_rail_hub || bad "#4731 unit: baseline clean reset failed"
+printf '\n# DIRTY-CONFLICT\n' >> "$_rhu/work/scripts/review-pr.sh"
+git -C "$_rhu/work" add scripts/review-pr.sh
+_rh_git -C "$_rhu/work" commit -q -m "c3: upstream change on review-pr.sh"
+git -C "$_rhu/work" push -q origin main
+_c3u=$(git -C "$_rhu/work" rev-parse HEAD)
+printf '\n# LOCAL-DIRTY-HOTFIX\n' >> "$_rhu/hub/scripts/review-pr.sh"
+if refresh_rail_hub; then
+  bad "#4731 unit: conflicting dirty tracked edit must fail closed"
+fi
+[ "$RAIL_HUB_STALE_REASON" = dirty ] || bad "#4731 unit: expected reason=dirty, got '$RAIL_HUB_STALE_REASON'"
+[ -f "$RAIL_HUB_ALARM" ] || bad "#4731 unit: alarm file missing on dirty hub"
+grep -q "LOCAL-DIRTY-HOTFIX" "$_rhu/hub/scripts/review-pr.sh" || bad "#4731 unit: refresh_rail_hub overwrote operator dirty edit"
+grep -q "ALARM: RAIL-HUB-STALE reason=dirty" "$LOG" || bad "#4731 unit: ALARM line missing on dirty hub"
+grep -q "origin_main=$_c3u" "$RAIL_HUB_ALARM" || bad "#4731 unit: alarm did not capture remote origin_main SHA"
+_since1=$(awk -F= '$1 == "since" { print substr($0, 7); exit }' "$RAIL_HUB_ALARM")
+[ -n "$_since1" ] || bad "#4731 unit: alarm since= must be non-empty"
+sleep 1
+if refresh_rail_hub; then
+  bad "#4731 unit: consecutive dirty refresh must still fail closed"
+fi
+_since2=$(awk -F= '$1 == "since" { print substr($0, 7); exit }' "$RAIL_HUB_ALARM")
+[ "$_since1" = "$_since2" ] || bad "#4731 unit: alarm since= drifted across consecutive failures ('$_since1' vs '$_since2')"
+
+# Recovery clears alarm + logs RAIL-HUB-RECOVERED (alarm cleared)
+git -C "$_rhu/hub" checkout -- scripts/review-pr.sh
+refresh_rail_hub || bad "#4731 unit: recovery after cleaning dirty file failed"
+[ "$RAIL_HUB_STATE" = clean ] || bad "#4731 unit: expected RAIL_HUB_STATE=clean after recovery"
+[ ! -e "$RAIL_HUB_ALARM" ] || bad "#4731 unit: alarm must be removed after clean recovery"
+grep -q "RAIL-HUB-RECOVERED -> .*alarm cleared" "$LOG" || bad "#4731 unit: missing 'RAIL-HUB-RECOVERED ... alarm cleared' log"
+
+# Non-conflicting dirty edit even when HEAD == origin/main must still fail closed
+printf '\n# NON-CONFLICTING-AT-HEAD\n' >> "$_rhu/hub/scripts/review-pr.sh"
+if refresh_rail_hub; then
+  bad "#4731 unit: non-conflicting dirty edit at HEAD == origin/main must fail closed"
+fi
+[ "$RAIL_HUB_STALE_REASON" = dirty ] || bad "#4731 unit: non-conflicting dirty expected reason=dirty, got '$RAIL_HUB_STALE_REASON'"
+# Staged-only dirty edit
+git -C "$_rhu/hub" checkout -- scripts/review-pr.sh
+printf '\n# STAGED-ONLY\n' >> "$_rhu/hub/scripts/review-pr.sh"
+git -C "$_rhu/hub" add scripts/review-pr.sh
+if refresh_rail_hub; then
+  bad "#4731 unit: staged tracked edit must fail closed"
+fi
+[ "$RAIL_HUB_STALE_REASON" = dirty ] || bad "#4731 unit: staged dirty expected reason=dirty, got '$RAIL_HUB_STALE_REASON'"
+git -C "$_rhu/hub" reset -q HEAD -- scripts/review-pr.sh
+git -C "$_rhu/hub" checkout -- scripts/review-pr.sh
+refresh_rail_hub || bad "#4731 unit: post-staged reset failed"
+
+# Harmless untracked file (.DS_Store) must NOT trip dirty alarm
+: > "$_rhu/hub/.DS_Store"
+refresh_rail_hub || bad "#4731 unit: harmless untracked .DS_Store falsely tripped refresh_rail_hub"
+rm -f "$_rhu/hub/.DS_Store"
+
+# 4. Alarm edge cases: directory target (deterministic even as root) and corrupt/empty alarm since=
+: > "$RAIL_HUB_ALARM"
+rail_hub_write_alarm "dirty" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "M x" || bad "#4731 unit: write over corrupt 0-byte alarm failed"
+_since_rep=$(awk -F= '$1 == "since" { print substr($0, 7); exit }' "$RAIL_HUB_ALARM")
+[ -n "$_since_rep" ] || bad "#4731 unit: corrupt 0-byte alarm produced empty since="
+rm -f "$RAIL_HUB_ALARM"
+mkdir -p "$RAIL_HUB_ALARM"
+if rail_hub_write_alarm "dirty" "unknown" "unknown" "none"; then
+  bad "#4731 unit: rail_hub_write_alarm must refuse directory target"
+fi
+grep -q "ALARM-WRITE-FAILED" "$LOG" || bad "#4731 unit: directory alarm target did not log ALARM-WRITE-FAILED"
+if rail_hub_clear_alarm; then
+  bad "#4731 unit: rail_hub_clear_alarm must return 1 when directory cannot be rm -f'd"
+fi
+: > "$LOG"
+refresh_rail_hub || bad "#4731 unit: refresh should succeed despite unremovable alarm dir check on log"
+grep -q "could NOT be removed" "$LOG" || bad "#4731 unit: failed alarm removal falsely claimed 'alarm cleared'"
+rmdir "$RAIL_HUB_ALARM"
+
+# 5. In-progress git op (clean working tree with MERGE_HEAD)
+: > "$_rhu/hub/.git/MERGE_HEAD"
+if refresh_rail_hub; then
+  bad "#4731 unit: in-progress MERGE_HEAD must fail closed"
+fi
+[ "$RAIL_HUB_STALE_REASON" = "git-op-in-progress" ] || bad "#4731 unit: expected git-op-in-progress, got '$RAIL_HUB_STALE_REASON'"
+rm -f "$_rhu/hub/.git/MERGE_HEAD"
+refresh_rail_hub || bad "#4731 unit: recovery after removing MERGE_HEAD failed"
+
+# 6. no-git-clone inside a parent git repo must NOT walk up to parent SHA
+_rh_parent="$_rhtd/parent_repo"
+_rh_git init -q "$_rh_parent"
+git -C "$_rh_parent" symbolic-ref HEAD refs/heads/main
+: > "$_rh_parent/f"
+git -C "$_rh_parent" add f
+_rh_git -C "$_rh_parent" commit -q -m "parent"
+mkdir -p "$_rh_parent/not_a_clone"
+_saved_hub="$RAIL_HUB"
+RAIL_HUB="$_rh_parent/not_a_clone"
+if refresh_rail_hub; then
+  bad "#4731 unit: non-git subdir inside parent repo must fail closed"
+fi
+[ "$RAIL_HUB_STALE_REASON" = "no-git-clone" ] || bad "#4731 unit: expected no-git-clone, got '$RAIL_HUB_STALE_REASON'"
+grep -q "^head=unknown$" "$RAIL_HUB_ALARM" || bad "#4731 unit: no-git-clone walked up to parent git SHA (alarm head=$(grep '^head=' "$RAIL_HUB_ALARM"))"
+RAIL_HUB="$_saved_hub"
+refresh_rail_hub || bad "#4731 unit: restore after no-git-clone failed"
+
+# 7. fetch-failed + checkout-failed (untracked collision) + recoveries
+git -C "$_rhu/hub" remote set-url origin "file://$_rhtd/missing.git"
+if refresh_rail_hub; then
+  bad "#4731 unit: unreachable remote must fail closed"
+fi
+[ "$RAIL_HUB_STALE_REASON" = "fetch-failed" ] || bad "#4731 unit: expected fetch-failed, got '$RAIL_HUB_STALE_REASON'"
+git -C "$_rhu/hub" remote set-url origin "file://$_rhu/bare.git"
+refresh_rail_hub || bad "#4731 unit: recovery from fetch-failed failed"
+
+printf 'new tracked file\n' > "$_rhu/work/collide.txt"
+git -C "$_rhu/work" add collide.txt
+_rh_git -C "$_rhu/work" commit -q -m "c4: add collide.txt"
+git -C "$_rhu/work" push -q origin main
+printf 'untracked local file\n' > "$_rhu/hub/collide.txt"
+if refresh_rail_hub; then
+  bad "#4731 unit: untracked file colliding with incoming commit must fail closed (checkout-failed)"
+fi
+[ "$RAIL_HUB_STALE_REASON" = "checkout-failed" ] || bad "#4731 unit: expected checkout-failed, got '$RAIL_HUB_STALE_REASON'"
+rm -f "$_rhu/hub/collide.txt"
+refresh_rail_hub || bad "#4731 unit: recovery from checkout-failed failed"
+
+# 8. Post-refresh gh-shim-missing & rail-script-unusable (BEFORE clearing alarm)
+chmod -x "$_rhu/work/scripts/gh-shim/gh"
+git -C "$_rhu/work" add scripts/gh-shim/gh
+_rh_git -C "$_rhu/work" commit -q -m "c5: break gh-shim mode"
+git -C "$_rhu/work" push -q origin main
+if refresh_rail_hub; then
+  bad "#4731 unit: non-executable gh-shim/gh must fail closed"
+fi
+[ "$RAIL_HUB_STALE_REASON" = "gh-shim-missing" ] || bad "#4731 unit: expected gh-shim-missing, got '$RAIL_HUB_STALE_REASON'"
+[ -f "$RAIL_HUB_ALARM" ] || bad "#4731 unit: gh-shim-missing must leave alarm present"
+chmod +x "$_rhu/work/scripts/gh-shim/gh"
+git -C "$_rhu/work" add scripts/gh-shim/gh
+_rh_git -C "$_rhu/work" commit -q -m "c6: restore gh-shim + break admin-merge"
+printf 'if then\n' > "$_rhu/work/scripts/admin-merge.sh"
+git -C "$_rhu/work" add scripts/admin-merge.sh
+_rh_git -C "$_rhu/work" commit -q -m "c7: syntax break admin-merge.sh"
+git -C "$_rhu/work" push -q origin main
+if refresh_rail_hub; then
+  bad "#4731 unit: syntax-broken admin-merge.sh must fail closed"
+fi
+[ "$RAIL_HUB_STALE_REASON" = "rail-script-unusable" ] || bad "#4731 unit: expected rail-script-unusable, got '$RAIL_HUB_STALE_REASON'"
+cat > "$_rhu/work/scripts/admin-merge.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+chmod +x "$_rhu/work/scripts/admin-merge.sh"
+git -C "$_rhu/work" add scripts/admin-merge.sh
+_rh_git -C "$_rhu/work" commit -q -m "c8: fix admin-merge.sh"
+git -C "$_rhu/work" push -q origin main
+refresh_rail_hub || bad "#4731 unit: recovery after fixing admin-merge.sh failed"
+
+# 9. check_review_available init & refresh 0 <-> 1 transitions
+: > "$LOG"
+check_review_available init
+[ "$REVIEW_AVAILABLE" = 1 ] || bad "#4731 unit: expected REVIEW_AVAILABLE=1"
+printf 'if then\n' > "$_rhu/hub/scripts/review-pr.sh"
+check_review_available refresh
+[ "$REVIEW_AVAILABLE" = 0 ] || bad "#4731 unit: expected REVIEW_AVAILABLE=0 on broken reviewer"
+grep -q "REVIEW-UNAVAILABLE" "$LOG" || bad "#4731 unit: 1->0 transition must log REVIEW-UNAVAILABLE"
+git -C "$_rhu/hub" checkout -- scripts/review-pr.sh
+check_review_available refresh
+[ "$REVIEW_AVAILABLE" = 1 ] || bad "#4731 unit: expected REVIEW_AVAILABLE=1 after fixing reviewer"
+grep -q "REVIEW-AVAILABLE:" "$LOG" || bad "#4731 unit: 0->1 transition must log REVIEW-AVAILABLE"
+
+# 10. Hung-fetch wall-clock bound + SIGKILL escalation over TERM-ignoring uploadpack grandchild
+_up_pid="$_rhtd/uploadpack.pid"
+rm -f "$_up_pid"
+git -C "$_rhu/hub" config remote.origin.uploadpack "sh -c 'trap \"\" TERM; echo \$\$ > \"$_up_pid\"; exec sleep 15' --"
+RAIL_HUB_FETCH_TIMEOUT_S=1
+: > "$LOG"
+_t0=$(date +%s)
+if refresh_rail_hub; then
+  bad "#4731 hung-fetch: expected rc=1 after timeout"
+fi
+_t1=$(date +%s)
+[ "$(( _t1 - _t0 ))" -lt 8 ] || bad "#4731 hung-fetch: took too long ($(( _t1 - _t0 ))s >= 8s)"
+[ "$RAIL_HUB_STALE_REASON" = "fetch-failed" ] || bad "#4731 hung-fetch: expected fetch-failed, got '$RAIL_HUB_STALE_REASON'"
+grep -q "rail-hub fetch TIMED OUT after 1s" "$LOG" || bad "#4731 hung-fetch: missing TIMED OUT log line"
+[ -s "$_up_pid" ] || bad "#4731 hung-fetch: uploadpack stub never started (vacuous)"
+_up=$(cat "$_up_pid")
+_i=0
+while [ "$_i" -lt 40 ] && kill -0 "$_up" 2>/dev/null; do
+  sleep 0.05
+  _i=$(( _i + 1 ))
+done
+kill -0 "$_up" 2>/dev/null && bad "#4731 hung-fetch: TERM-ignoring uploadpack pid $_up survived SIGKILL escalation"
+git -C "$_rhu/hub" config --unset remote.origin.uploadpack
+RAIL_HUB_FETCH_TIMEOUT_S=30
+refresh_rail_hub || bad "#4731 hung-fetch: recovery after clearing hung uploadpack failed"
+
+# 11. SIGTERM and SIGHUP interrupting in-flight hung fetch (wait interruptible + bounded supervisor teardown + lock release)
+_sig_child="$_rhtd/sig_child.sh"
+cat > "$_sig_child" <<'CHILD'
+#!/bin/bash
+set -u
+eval "$(sed -n '/^lock_holder_is_live() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^acquire_lock() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^release_lock() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^stop_on_signal() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^install_stop_traps() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^rail_hub_is_hex40() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^rail_hub_write_alarm() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^rail_hub_clear_alarm() {/,/^}$/p' "$SUT")"
+eval "$(sed -n '/^refresh_rail_hub() {/,/^}$/p' "$SUT")"
+for _f in lock_holder_is_live acquire_lock release_lock stop_on_signal install_stop_traps rail_hub_is_hex40 rail_hub_write_alarm rail_hub_clear_alarm refresh_rail_hub; do
+  command -v "$_f" >/dev/null || { echo "MISSING-FN $_f" >> "$LOG"; exit 9; }
+done
+log_line() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
+_RAIL_HUB_FETCH_PID=""
+RAIL_HUB_STATE=""
+RAIL_HUB_HEAD=""
+RAIL_HUB_STALE_REASON=""
+LOCK_AGE_GRACE=120
+acquire_lock || exit 8
+install_stop_traps
+refresh_rail_hub || exit 1
+exit 0
+CHILD
+
+for _sig in TERM HUP; do
+  _sig_dir="$_rhtd/sig_${_sig}"
+  _rh_make_repo "$_sig_dir"
+  mkdir -p "$_sig_dir/state"
+  _sig_up="$_sig_dir/up.pid"
+  _sig_log="$_sig_dir/state/sig.log"
+  _sig_lock="$_sig_dir/state/sig.lock"
+  _sig_alarm="$_sig_dir/state/alarm"
+  : > "$_sig_log"
+  git -C "$_sig_dir/hub" config remote.origin.uploadpack "sh -c 'trap \"\" TERM; echo \$\$ > \"$_sig_up\"; exec sleep 30' --"
+  _cpid=""
+  if [ "$_sig" = HUP ]; then
+    SUT="$SUT" RAIL_HUB="$_sig_dir/hub" RAIL_SCRIPT="$_sig_dir/hub/scripts/admin-merge.sh" \
+      RAIL_DIR="$_sig_dir/state" RAIL_HUB_ALARM="$_sig_alarm" RAIL_HUB_FETCH_TIMEOUT_S=30 \
+      LOCK="$_sig_lock" LOG="$_sig_log" \
+      python3 -c 'import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+      bash "$_sig_child" &
+    _cpid=$!
+  else
+    SUT="$SUT" RAIL_HUB="$_sig_dir/hub" RAIL_SCRIPT="$_sig_dir/hub/scripts/admin-merge.sh" \
+      RAIL_DIR="$_sig_dir/state" RAIL_HUB_ALARM="$_sig_alarm" RAIL_HUB_FETCH_TIMEOUT_S=30 \
+      LOCK="$_sig_lock" LOG="$_sig_log" \
+      bash "$_sig_child" &
+    _cpid=$!
+  fi
+  _i=0
+  while [ "$_i" -lt 80 ] && [ ! -s "$_sig_up" ]; do
+    sleep 0.05
+    _i=$(( _i + 1 ))
+  done
+  [ -s "$_sig_up" ] || bad "#4731 SIG$_sig-during-fetch: uploadpack never started"
+  _st0=$(date +%s)
+  kill -"$_sig" "$_cpid" 2>/dev/null || true
+  _i=0
+  while [ "$_i" -lt 50 ] && kill -0 "$_cpid" 2>/dev/null; do
+    sleep 0.1
+    _i=$(( _i + 1 ))
+  done
+  if kill -0 "$_cpid" 2>/dev/null; then
+    kill -9 "$_cpid" 2>/dev/null || true
+    wait "$_cpid" 2>/dev/null || true
+    bad "#4731 SIG$_sig-during-fetch: child did not exit within 5s (SIGTERM/HUP deferral defect)"
+  else
+    _crc=0
+    wait "$_cpid" 2>/dev/null || _crc=$?
+    _st1=$(date +%s)
+    [ "$_crc" -eq 0 ] || bad "#4731 SIG$_sig-during-fetch: expected exit 0, got rc=$_crc"
+    [ "$(( _st1 - _st0 ))" -lt 5 ] || bad "#4731 SIG$_sig-during-fetch: exit took too long ($(( _st1 - _st0 ))s)"
+  fi
+  [ ! -d "${_sig_lock}.d" ] || bad "#4731 SIG$_sig-during-fetch: lock dir was not released on stop"
+  grep -q "STOPPED by SIG$_sig" "$_sig_log" || bad "#4731 SIG$_sig-during-fetch: missing 'STOPPED by SIG$_sig' log line"
+  _up=$(cat "$_sig_up")
+  _i=0
+  while [ "$_i" -lt 40 ] && kill -0 "$_up" 2>/dev/null; do
+    sleep 0.05
+    _i=$(( _i + 1 ))
+  done
+  kill -0 "$_up" 2>/dev/null && bad "#4731 SIG$_sig-during-fetch: uploadpack $_up survived supervisor teardown"
+done
+
+# 12. End-to-end live daemon loop: dirty syntax-broken reviewer starts refusing all dispatches, heals live when cleaned, stops on SIGTERM
+_e2e="$_rhtd/e2e"
+_rh_make_repo "$_e2e"
+mkdir -p "$_e2e/state"
+_e2e_ghcalls="$_e2e/state/gh-calls.log"
+: > "$_e2e_ghcalls"
+cat > "$_e2e/work/scripts/gh-shim/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${GH_CALLS_LOG:?}"
+case "$*" in
+  *"pr list"*) printf '[]\n' ;;
+esac
+exit 0
+SH
+chmod +x "$_e2e/work/scripts/gh-shim/gh"
+git -C "$_e2e/work" add scripts/gh-shim/gh
+_rh_git -C "$_e2e/work" commit -q -m "e2e: recording gh stub"
+git -C "$_e2e/work" push -q origin main
+git -C "$_e2e/hub" pull -q origin main
+printf 'if then\n' > "$_e2e/hub/scripts/review-pr.sh"
+
+_e2e_log="$_e2e/state/daemon.log"
+_e2e_lock="$_e2e/state/daemon.lock"
+_e2e_alarm="$_e2e/state/daemon.alarm"
+_e2e_tried="$_e2e/state/tried.tsv"
+_e2e_bound="$(cd "$HERE" && pwd)/lane-bound.sh"
+_e2e_pid=""
+cleanup_e2e() {
+  if [ -n "${_e2e_pid:-}" ]; then
+    kill -9 "$_e2e_pid" 2>/dev/null || true
+    wait "$_e2e_pid" 2>/dev/null || true
+  fi
+}
+trap cleanup_e2e EXIT
+
+env -u REVIEW_SCRIPT -u REVIEW_GATED_REPOS -u DENY -u RAIL_HUB_FETCH_TIMEOUT_S \
+  RAIL_SCRIPT="$_e2e/hub/scripts/admin-merge.sh" \
+  RAIL_DIR="$_e2e/state" \
+  TRIED="$_e2e_tried" \
+  LOG="$_e2e_log" \
+  LOCK="$_e2e_lock" \
+  RAIL_HUB_ALARM="$_e2e_alarm" \
+  GH_CALLS_LOG="$_e2e_ghcalls" \
+  LANE_BOUND="$_e2e_bound" \
+  REPOS="acme/widget" \
+  BATCH_LAND=0 \
+  INTERVAL=1 \
+  bash "$SUT" >/dev/null 2>&1 &
+_e2e_pid=$!
+
+_i=0
+while [ "$_i" -lt 80 ] && [ ! -f "$_e2e_alarm" ]; do
+  sleep 0.1
+  _i=$(( _i + 1 ))
+done
+[ -f "$_e2e_alarm" ] || bad "#4731 E2E: daemon never wrote $RAIL_HUB_ALARM on dirty hub"
+grep -q "ALARM: RAIL-HUB-STALE reason=dirty" "$_e2e_log" || bad "#4731 E2E: daemon never logged ALARM: RAIL-HUB-STALE"
+# Let one extra interval elapse while dirty to confirm zero gh dispatches and zero REVIEW-UNAVAILABLE
+sleep 2
+[ ! -s "$_e2e_ghcalls" ] || bad "#4731 E2E: daemon dispatched gh while hub was dirty ($(wc -l < "$_e2e_ghcalls") calls)"
+if grep -q "REVIEW-UNAVAILABLE" "$_e2e_log"; then
+  bad "#4731 E2E: daemon evaluated untrusted dirty REVIEW_SCRIPT at startup and logged REVIEW-UNAVAILABLE"
+fi
+
+# Clean hub while daemon runs -> must recover live, clear alarm, and start calling stub gh
+git -C "$_e2e/hub" checkout -- scripts/review-pr.sh || bad "#4731 E2E: git checkout cleanup failed"
+_i=0
+while [ "$_i" -lt 80 ] && ! grep -q "RAIL-HUB-RECOVERED" "$_e2e_log" 2>/dev/null; do
+  sleep 0.1
+  _i=$(( _i + 1 ))
+done
+grep -q "RAIL-HUB-RECOVERED" "$_e2e_log" || bad "#4731 E2E: daemon never logged RAIL-HUB-RECOVERED after cleaning hub"
+[ ! -e "$_e2e_alarm" ] || bad "#4731 E2E: alarm file survived recovery"
+_i=0
+while [ "$_i" -lt 80 ] && [ ! -s "$_e2e_ghcalls" ]; do
+  sleep 0.1
+  _i=$(( _i + 1 ))
+done
+[ -s "$_e2e_ghcalls" ] || bad "#4731 E2E: daemon never resumed gh pass loop after recovery"
+if grep -q "REVIEW-UNAVAILABLE" "$_e2e_log"; then
+  bad "#4731 E2E: false REVIEW-UNAVAILABLE on clean origin/main reviewer"
+fi
+
+kill -TERM "$_e2e_pid" 2>/dev/null || true
+_i=0
+while [ "$_i" -lt 50 ] && kill -0 "$_e2e_pid" 2>/dev/null; do
+  sleep 0.1
+  _i=$(( _i + 1 ))
+done
+if kill -0 "$_e2e_pid" 2>/dev/null; then
+  kill -9 "$_e2e_pid" 2>/dev/null || true
+  wait "$_e2e_pid" 2>/dev/null || true
+  bad "#4731 E2E: daemon did not stop cleanly within 5s on SIGTERM"
+else
+  _erc=0
+  wait "$_e2e_pid" 2>/dev/null || _erc=$?
+  _e2e_pid=""
+  [ "$_erc" -eq 0 ] || bad "#4731 E2E: expected daemon exit 0 on SIGTERM, got $_erc"
+fi
+trap - EXIT
+[ ! -d "${_e2e_lock}.d" ] || bad "#4731 E2E: daemon left $_e2e_lock.d behind on clean SIGTERM stop"
+
+# 13. Structural pins: startup call order (after check_review_available def, before while :) + loop early guard before for repo
+_check_fn_end=$(awk 'index($0, "check_review_available() {") == 1 { infn=1 } infn && $0 == "}" { print NR; exit }' "$SUT")
+_while_ln=$(grep -n '^while :; do$' "$SUT" | head -1 | cut -d: -f1)
+[ -n "$_check_fn_end" ] && [ -n "$_while_ln" ] && [ "$_while_ln" -gt "$_check_fn_end" ] \
+  || bad "#4731 structural pin: could not bracket startup section ($_check_fn_end .. $_while_ln)"
+_startup_seg=$(sed -n "${_check_fn_end},${_while_ln}p" "$SUT")
+_s_ref=$(grep -nF 'refresh_rail_hub' <<<"$_startup_seg" | head -1 | cut -d: -f1)
+_s_rev=$(grep -nF 'check_review_available init' <<<"$_startup_seg" | head -1 | cut -d: -f1)
+[ -n "$_s_ref" ] && [ -n "$_s_rev" ] && [ "$_s_rev" -gt "$_s_ref" ] \
+  || bad "#4731 structural pin: startup must call refresh_rail_hub before check_review_available init"
+
+_loop_head=$(sed -n "${_while_ln},$((_while_ln + 30))p" "$SUT")
+_l_ref=$(grep -nF 'refresh_rail_hub' <<<"$_loop_head" | head -1 | cut -d: -f1)
+_l_guard=$(grep -nF 'if [ "$_hub_ok" != 1 ]; then' <<<"$_loop_head" | head -1 | cut -d: -f1)
+_l_for=$(grep -nF 'for repo in $REPOS; do' <<<"$_loop_head" | head -1 | cut -d: -f1)
+[ -n "$_l_ref" ] && [ -n "$_l_guard" ] && [ -n "$_l_for" ] \
+  && [ "$_l_guard" -gt "$_l_ref" ] && [ "$_l_for" -gt "$_l_guard" ] \
+  || bad "#4731 structural pin: pass loop must run refresh_rail_hub -> _hub_ok guard -> for repo in REPOS"
+
+# Rebind RAIL_DIR clean so subsequent sections never inherit a stale temp path
+RAIL_DIR="$_rhtd/post_4731_rails"
+TRIED="$RAIL_DIR/tried.tsv"
+rm -rf "$_rhtd"
 
 # ══ A STOP MUST BE A STOP, AND THE RELEASE MUST BE OURS (#3547, #4013) ═════════════════════════════════
 # The shipped trap was `trap 'rm -rf "$LOCK.d"' EXIT INT TERM`, and it is wrong in TWO directions at
