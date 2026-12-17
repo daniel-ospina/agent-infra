@@ -2002,6 +2002,13 @@ function extractCommandSubstitutions(command: string): string[] {
   return out;
 }
 
+function maskQuotedText(text: string): string {
+  const mask = unquotedMask(text);
+  let out = "";
+  for (let i = 0; i < text.length; i++) out += mask[i] ? text[i] : " ";
+  return out;
+}
+
 function inspectPrfixScriptFile(path: string): string | null {
   let abs: string;
   try {
@@ -2017,7 +2024,7 @@ function inspectPrfixScriptFile(path: string): string | null {
   const checkScan = (text: string): string | null =>
     prfixScan(text, new Map<string, string>(), 4);
   const checkRaw = (text: string): string | null =>
-    prfixScriptForbidden(text) ?? checkScan(text);
+    prfixScriptForbidden(maskQuotedText(text)) ?? checkScan(text);
   let root = "";
   try {
     root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
@@ -2038,17 +2045,37 @@ function inspectPrfixScriptFile(path: string): string | null {
       tracked = false;
     }
     if (tracked) {
+      let base = "";
       try {
-        const diff = execFileSync("git", ["diff", "--no-color", "--unified=0", "HEAD", "--", rel], {
-          cwd: root, encoding: "utf8", maxBuffer: 2_000_000,
-        });
-        const added = diff.split("\n")
-          .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
-          .map((l) => l.slice(1))
-          .join("\n");
-        return added.trim() ? checkScan(added) : null;
+        base = execFileSync("git", ["merge-base", "HEAD", "origin/main"], {
+          cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
       } catch {
-        // git diff failed (e.g. unborn HEAD) → fall through to full inspection
+        base = "";
+      }
+      if (!base) {
+        try {
+          base = execFileSync("git", ["rev-parse", "HEAD"], {
+            cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+          }).trim();
+        } catch {
+          base = "";
+        }
+      }
+      if (base) {
+        try {
+          const diff = execFileSync("git", ["diff", "--no-color", "--unified=0", base, "--", rel], {
+            cwd: root, encoding: "utf8", maxBuffer: 2_000_000,
+          });
+          const added = diff.split("\n")
+            .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
+            .map((l) => l.slice(1))
+            .join("\n");
+          if (!added.trim()) return null;
+          return prfixScriptForbidden(maskQuotedText(added));
+        } catch {
+          // git diff failed (e.g. unborn HEAD) → fall through to full inspection
+        }
       }
     }
   }
@@ -2261,7 +2288,8 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         i++;
         continue;
       }
-      if (w === "export" || w === "declare" || w === "typeset" || w === "local" || w === "readonly") {
+      const wb = w.replace(/^.*\//, "");
+      if (wb === "export" || wb === "declare" || wb === "typeset" || wb === "local" || wb === "readonly") {
         let j = i + 1;
         let unexport = false;
         while (j < words.length) {
@@ -2280,7 +2308,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         }
         break;
       }
-      if (w === "unset") {
+      if (wb === "unset") {
         if (words.slice(i + 1).map(expandVars).some((a) => a === "KIND")) return "a KIND override";
         break;
       }
@@ -2332,7 +2360,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         }
         break;
       }
-      if (w === "eval") {
+      if (wb === "eval") {
         const payload = words.slice(i + 1).join(" ");
         if (payload.trim()) {
           const inner = recurse(payload);
@@ -2340,7 +2368,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         }
         break;
       }
-      if (w === "source" || w === ".") {
+      if (wb === "source" || wb === ".") {
         const path = expandVars(words[i + 1] ?? "");
         if (path) {
           const inner = inspectPrfixScriptFile(path);
@@ -2348,7 +2376,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         }
         break;
       }
-      if (w === "trap") {
+      if (wb === "trap") {
         let j = i + 1;
         while (j < words.length && words[j].startsWith("-") && words[j] !== "--") {
           if (words[j] === "-p" || words[j] === "-l") { j = words.length; break; }
@@ -2362,7 +2390,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         }
         break;
       }
-      if (w === "ssh") {
+      if (wb === "ssh") {
         let j = i + 1;
         while (j < words.length && words[j].startsWith("-")) {
           const opt = words[j];
@@ -2377,7 +2405,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         }
         break;
       }
-      if (w === "script") {
+      if (wb === "script") {
         let payload = "";
         for (let k = i + 1; k < words.length; k++) {
           if (words[k] === "-c" || words[k] === "--command") { payload = words[k + 1] ?? ""; break; }
@@ -2389,7 +2417,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         }
         break;
       }
-      if (w === "env") {
+      if (wb === "env") {
         let j = i + 1;
         while (j < words.length) {
           const a = expandVars(words[j]);
@@ -2435,7 +2463,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         i = j;
         continue;
       }
-      if (w === "command") {
+      if (wb === "command") {
         let j = i + 1;
         let query = false;
         while (j < words.length && words[j].startsWith("-")) {
@@ -2446,7 +2474,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         i = j;
         continue;
       }
-      if (w === "su") {
+      if (wb === "su") {
         let payload = "";
         for (let k = i + 1; k < words.length; k++) {
           if (words[k] === "-c" || words[k] === "--command") { payload = words[k + 1] ?? ""; break; }
@@ -2458,15 +2486,15 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         }
         break;
       }
-      if (Object.prototype.hasOwnProperty.call(wrapperSpec, w)) {
-        const spec = wrapperSpec[w];
+      if (Object.prototype.hasOwnProperty.call(wrapperSpec, wb)) {
+        const spec = wrapperSpec[wb];
         let j = i + 1;
         while (j < words.length && words[j].startsWith("-")) {
           const opt = words[j];
           if (spec.optsValue.includes(opt) && !opt.includes("=")) j += 2;
           else j++;
         }
-        const tasksetWithCpuList = w === "taskset" &&
+        const tasksetWithCpuList = wb === "taskset" &&
           words.slice(i + 1, j).some((t) => t === "-c" || t === "--cpu-list" || t.startsWith("--cpu-list=") || /^-c./.test(t));
         let remaining = tasksetWithCpuList ? 0 : spec.operands;
         while (remaining > 0 && j < words.length) { j++; remaining--; }
@@ -2491,6 +2519,21 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
       if (/(^|\/)gh$/.test(w)) {
         const hit = ghReason(i);
         if (hit) return hit;
+        break;
+      }
+      if (wb === "git") {
+        const args = words.slice(i + 1);
+        for (let k = 0; k < args.length; k++) {
+          const a = expandVars(args[k]);
+          let cfg = "";
+          if (a === "-c" || a === "--config") { cfg = expandVars(args[k + 1] ?? ""); k++; }
+          else if (/^alias\.[^=]+=!/i.test(a)) cfg = a;
+          if (cfg && /^alias\.[^=]+=!/i.test(cfg)) {
+            const payload = cfg.slice(cfg.indexOf("!") + 1);
+            const hit = prfixScriptForbidden(payload) ?? recurse(payload);
+            if (hit) return hit;
+          }
+        }
         break;
       }
       if (/(^|\/)(python[0-9.]*|node|deno|bun|perl|ruby|php)$/.test(w)) {

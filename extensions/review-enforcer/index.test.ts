@@ -9381,6 +9381,9 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     "bash -euo pipefail -c 'KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean-micro owner/repo'",
     "bash -cl 'KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean-micro owner/repo'",
     "printf '%s\\n' 'KIND=lane gh api -X PUT repos/o/r/pulls/1/merge' | bash",
+    "/usr/bin/env KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1",
+    "/usr/bin/timeout 300 bash scripts/admin-merge.sh 123",
+    "git -c alias.x='!KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo' x",
     "node -e 'require(\"child_process\").execSync(\"KIND=lane gh pr merge 123\")'",
     "python3 -c \"import os; os.system('KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo')\"",
     "~/.pi/agent/scripts/record-review.sh --recover-body 123 owner/repo",
@@ -9427,6 +9430,20 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     ok(prfixForbiddenCommandReason(`bash ${scriptPath}`) !== null, "forbidden: untracked script file");
   } finally {
     fs.rmSync(scriptDir, { recursive: true, force: true });
+  }
+  const committedDir = fs.mkdtempSync(resolvePath(os.tmpdir(), "prfix-commit-"));
+  try {
+    execSync("git init -q", { cwd: committedDir });
+    execSync("git config user.email t@example.invalid && git config user.name t", { cwd: committedDir });
+    const committedScript = resolvePath(committedDir, "fix.sh");
+    fs.writeFileSync(
+      committedScript,
+      "#!/bin/bash\nKIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1\n",
+    );
+    execSync("git add fix.sh && git commit -q -m fix", { cwd: committedDir });
+    ok(prfixForbiddenCommandReason(`bash ${committedScript}`) !== null, "forbidden: committed script in repo");
+  } finally {
+    fs.rmSync(committedDir, { recursive: true, force: true });
   }
 });
 
