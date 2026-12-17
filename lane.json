@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/Users/danielospina/orchestrator/bg/stallfix-20261217T113134Z.log"
+    },
+    {
+      "kind": "sha",
+      "value": "3ff02052c59fe5e6f585b7695dd79940a0020ec8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/Users/danielospina/orchestrator/state/wt-stallfix"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 142,
+  "ended_at": 1797507272,
+  "exit_code": 0,
+  "heartbeat_at": 1797507272,
+  "host": "Daniels-MacBook-Air-new",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "Daniels-MacBook-Air-new.kprfix-stallfix-20261217T113134Z-1797507130-p35708-b19e58c0",
+  "lease_until": 1797509672,
+  "pid": 35708,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797507130,
+  "state": "DONE",
+  "tag": "stallfix-20261217T113134Z",
+  "worktree": "/Users/danielospina/orchestrator/state/wt-stallfix"
+}
