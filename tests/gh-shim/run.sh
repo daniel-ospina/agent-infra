@@ -2725,7 +2725,7 @@ esac
 
 # ── 18. #4704: KIND=prfix may NEVER merge (admin or not) ───────────────────
 echo "== 18. #4704 KIND=prfix refuses every merge path; other KINDs untouched =="
-for m in "pr merge 123 --squash" "pr merge 123 --admin" "api -X PUT repos/o/r/pulls/123/merge" "api graphql -f query=mutation\ {\ mergePullRequest(input:{pullRequestId:x})\ {\ pullRequest\ {\ merged\ }\ }\ }"; do
+for m in "pr merge 123 --squash" "pr merge 123 --admin" "api -X PUT repos/o/r/pulls/123/merge" "api graphql -F query=@/tmp/q.graphql" "api graphql -f query=mutation\ {\ mergePullRequest(input:{pullRequestId:x})\ {\ pullRequest\ {\ merged\ }\ }\ }"; do
   new_scen prfix-merge
   # shellcheck disable=SC2086
   KIND=prfix bash "$SHIM" $m >/dev/null 2>"$TMP/err"; rc=$?

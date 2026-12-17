@@ -2160,12 +2160,19 @@ if [ "$PRFIX_KIND" = "prfix" ]; then
   if [ "$CMD" = "pr" ] && [ "$SUB" = "merge" ]; then
     PRFIX_MERGE=1
   elif [ "$CMD" = "api" ]; then
+    api_graphql=0
+    for tok in "$@"; do
+      [ "$tok" = "graphql" ] && api_graphql=1
+    done
     for tok in "$@"; do
       tok_lc="$(printf '%s' "$tok" | tr '[:upper:]' '[:lower:]')"
       case "$tok_lc" in *mergepullrequest*) PRFIX_MERGE=1 ;; esac
       api_path="${tok%%\?*}"; api_path="${api_path%%#*}"
       api_path="$(printf '%s' "$api_path" | tr '[:upper:]' '[:lower:]')"
       case "$api_path" in */merge|*/merge/*) PRFIX_MERGE=1 ;; esac
+      if [ "$api_graphql" -eq 1 ]; then
+        case "$tok" in *@*|--input|--input=*) PRFIX_MERGE=1 ;; esac
+      fi
     done
   fi
   if [ "$PRFIX_MERGE" -eq 1 ]; then

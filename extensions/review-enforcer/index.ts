@@ -2362,6 +2362,13 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         while (j < words.length && words[j].startsWith("-")) j++;
         if (j < words.length) {
           const scriptPath = expandVars(words[j]);
+          const scriptBase = scriptPath.replace(/^.*\//, "");
+          if (/(^|\/)record-review\.sh$/.test(scriptBase)) {
+            const hit = recordReason(words.slice(j + 1));
+            if (hit) return hit;
+            break;
+          }
+          if (/(^|\/)admin-merge\.sh$/.test(scriptBase)) return "an admin-merge.sh invocation";
           const inspected = inspectPrfixScriptFile(scriptPath);
           if (inspected) return inspected;
           i = j;
