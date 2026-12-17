@@ -111,6 +111,9 @@ export const GATE_EVENT_NAMES = [
   // escape window exist": a bypass row for a refused mint is a bypass recorded that was never
   // granted, and nothing after the TTL would distinguish it from a real one.
   "marker_minted_inert",
+  // #4704: a KIND=prfix worker attempted a merge or clean-family self-attestation
+  // and the prfix guard refused it.
+  "prfix_guard_block",
 ] as const;
 export type GateEventName = (typeof GATE_EVENT_NAMES)[number];
 // Resolved lazily per call (not at module load) so a $HOME change — tests,

@@ -1929,8 +1929,19 @@ const PRFIX_CLEAN_VERDICTS = new Set(["clean", "clean-micro", "clean-low"]);
  * clean-family verdict. Returns the matched class, or null when the command is allowed.
  */
 export function prfixForbiddenCommandReason(command: string): string | null {
+  return prfixScan(command, new Map<string, string>(), 0);
+}
+
+function prfixScan(command: string, vars: Map<string, string>, depth: number): string | null {
+  if (depth > 8) return null;
   const masked = maskHeredocData(command);
   if (countMergeVerbs(masked) > 0) return "a `gh pr merge` invocation";
+  const expandVars = (word: string): string =>
+    word.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, name: string) => vars.get(name) ?? m);
+  const argWord = (raw: string): string => {
+    const w = dequote(raw);
+    return /^\$['"]/.test(raw) ? w.replace(/^\$/, "") : w;
+  };
   const scan = scanTokens(masked, { stripRepo: false });
   // Offsets in `scan` are length-preserving vs masked (only the rail path is
   // neutralized), so slicing the ORIGINAL text keeps `admin-merge.sh` readable.
@@ -1954,7 +1965,7 @@ export function prfixForbiddenCommandReason(command: string): string | null {
   const argWords = (segStart: number, segEnd: number): string[] => {
     const startPos = scan.starts[segStart];
     const endPos = scan.starts[segEnd] + scan.tokens[segEnd].length;
-    return splitArgvWords(segmentText.slice(startPos, endPos)).map((w) => shellWord(w));
+    return splitArgvWords(segmentText.slice(startPos, endPos)).map((w) => argWord(w));
   };
   const assignmentRe = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
   const reservedWords = new Set([
@@ -1972,6 +1983,7 @@ export function prfixForbiddenCommandReason(command: string): string | null {
   };
   const wrapperSpec: Record<string, { optsValue: string[]; operands: number; shellString?: boolean }> = {
     timeout: { optsValue: ["-s", "--signal", "-k", "--kill-after"], operands: 1 },
+    busybox: { optsValue: [], operands: 0 },
     setsid: { optsValue: [], operands: 0 },
     stdbuf: { optsValue: ["-i", "-o", "-e"], operands: 0 },
     watch: { optsValue: ["-n", "--interval"], operands: 0, shellString: true },
@@ -1998,10 +2010,42 @@ export function prfixForbiddenCommandReason(command: string): string | null {
     const words = argWords(start, end);
     let i = 0;
     while (i < words.length) {
-      const w = words[i];
-      if (!w) { i++; continue; }
-      if (isKindAssignment(w)) return "an inline KIND override";
-      if (assignmentRe.test(w) || reservedWords.has(w)) { i++; continue; }
+      const rawW = words[i];
+      if (!rawW) { i++; continue; }
+      if (isKindAssignment(rawW)) return "an inline KIND override";
+      if (assignmentRe.test(rawW)) {
+        const eq = rawW.indexOf("=");
+        const rawName = rawW.slice(0, eq).replace(/\+$/, "");
+        const val = rawW.slice(eq + 1);
+        vars.set(rawName, expandVars(rawW.slice(0, eq).endsWith("+") ? (vars.get(rawName) ?? "") + val : val));
+        i++;
+        continue;
+      }
+      const w = expandVars(rawW);
+      if (reservedWords.has(w)) { i++; continue; }
+      if (w === "export" || w === "declare" || w === "typeset" || w === "local" || w === "readonly") {
+        let j = i + 1;
+        let unexport = false;
+        while (j < words.length) {
+          const a = words[j];
+          if (a === "-n") { unexport = true; j++; continue; }
+          if (a.startsWith("-")) { j++; continue; }
+          if (isKindAssignment(a)) return "an inline KIND override";
+          if (unexport && a === "KIND") return "a KIND override";
+          if (assignmentRe.test(a)) {
+            const eq = a.indexOf("=");
+            const rawName = a.slice(0, eq).replace(/\+$/, "");
+            const val = a.slice(eq + 1);
+            vars.set(rawName, expandVars(a.slice(0, eq).endsWith("+") ? (vars.get(rawName) ?? "") + val : val));
+          }
+          j++;
+        }
+        break;
+      }
+      if (w === "unset") {
+        if (words.slice(i + 1).some((a) => a === "KIND")) return "a KIND override";
+        break;
+      }
       if (shellRe.test(w)) {
         let j = i + 1;
         const shellFlags: string[] = [];
@@ -2013,7 +2057,7 @@ export function prfixForbiddenCommandReason(command: string): string | null {
         if (j < words.length && /^-[a-z]*c$/.test(words[j])) {
           const payload = words.slice(j + 1).join(" ");
           if (payload.trim()) {
-            const inner = prfixForbiddenCommandReason(payload);
+            const inner = prfixScan(payload, vars, depth + 1);
             if (inner) return inner;
           }
           break;
@@ -2025,7 +2069,48 @@ export function prfixForbiddenCommandReason(command: string): string | null {
       if (w === "eval") {
         const payload = words.slice(i + 1).join(" ");
         if (payload.trim()) {
-          const inner = prfixForbiddenCommandReason(payload);
+          const inner = prfixScan(payload, vars, depth + 1);
+          if (inner) return inner;
+        }
+        break;
+      }
+      if (w === "trap") {
+        let j = i + 1;
+        while (j < words.length && words[j].startsWith("-") && words[j] !== "--") {
+          if (words[j] === "-p" || words[j] === "-l") { j = words.length; break; }
+          j++;
+        }
+        if (words[j] === "--") j++;
+        const payload = words[j] ?? "";
+        if (payload.trim()) {
+          const inner = prfixScan(payload, vars, depth + 1);
+          if (inner) return inner;
+        }
+        break;
+      }
+      if (w === "ssh") {
+        let j = i + 1;
+        while (j < words.length && words[j].startsWith("-")) {
+          const opt = words[j];
+          if (["-p", "-i", "-o", "-l", "-F", "-J", "-L", "-R", "-D"].includes(opt)) j += 2;
+          else j++;
+        }
+        j++; // host
+        const payload = words.slice(j).join(" ");
+        if (payload.trim()) {
+          const inner = prfixScan(payload, vars, depth + 1);
+          if (inner) return inner;
+        }
+        break;
+      }
+      if (w === "script") {
+        let payload = "";
+        for (let k = i + 1; k < words.length; k++) {
+          if (words[k] === "-c" || words[k] === "--command") { payload = words[k + 1] ?? ""; break; }
+          if (words[k].startsWith("--command=")) { payload = words[k].slice(10); break; }
+        }
+        if (payload.trim()) {
+          const inner = prfixScan(payload, vars, depth + 1);
           if (inner) return inner;
         }
         break;
@@ -2033,23 +2118,44 @@ export function prfixForbiddenCommandReason(command: string): string | null {
       if (w === "env") {
         let j = i + 1;
         while (j < words.length) {
-          const a = words[j];
+          const a = expandVars(words[j]);
           if (isKindAssignment(a)) return "an inline KIND override";
           if (a === "-S" || a === "--split-string") {
             const payload = words[j + 1] ?? "";
             if (payload.trim()) {
-              const inner = prfixForbiddenCommandReason(payload);
+              const inner = prfixScan(payload, vars, depth + 1);
               if (inner) return inner;
             }
             j += 2;
             continue;
           }
-          if (a === "-u" || a === "--unset" || a === "-C" || a === "--chdir") {
+          if (a === "-u" || a === "--unset") {
+            if ((words[j + 1] ?? "") === "KIND") return "a KIND override";
+            j += 2;
+            continue;
+          }
+          if (a.startsWith("--unset=")) {
+            if (a.slice(8) === "KIND") return "a KIND override";
+            j++;
+            continue;
+          }
+          if (/^-u/.test(a) && a.length > 2) {
+            if (a.slice(2) === "KIND") return "a KIND override";
+            j++;
+            continue;
+          }
+          if (a === "-C" || a === "--chdir") {
             j += 2;
             continue;
           }
           if (a.startsWith("-")) { j++; continue; }
-          if (assignmentRe.test(a)) { j++; continue; }
+          if (assignmentRe.test(a)) {
+            const eq = a.indexOf("=");
+            const rawName = a.slice(0, eq).replace(/\+$/, "");
+            const val = a.slice(eq + 1);
+            vars.set(rawName, expandVars(a.slice(0, eq).endsWith("+") ? (vars.get(rawName) ?? "") + val : val));
+            j++; continue;
+          }
           break;
         }
         i = j;
@@ -2073,7 +2179,7 @@ export function prfixForbiddenCommandReason(command: string): string | null {
           if (words[k].startsWith("--command=")) { payload = words[k].slice(10); break; }
         }
         if (payload.trim()) {
-          const inner = prfixForbiddenCommandReason(payload);
+          const inner = prfixScan(payload, vars, depth + 1);
           if (inner) return inner;
         }
         break;
@@ -2092,7 +2198,7 @@ export function prfixForbiddenCommandReason(command: string): string | null {
         if (spec.shellString) {
           const payload = words.slice(j).join(" ");
           if (payload.trim()) {
-            const inner = prfixForbiddenCommandReason(payload);
+            const inner = prfixScan(payload, vars, depth + 1);
             if (inner) return inner;
           }
           break;
@@ -2102,7 +2208,7 @@ export function prfixForbiddenCommandReason(command: string): string | null {
       }
       if (/(^|\/)admin-merge\.sh$/.test(w)) return "an admin-merge.sh invocation";
       if (/(^|\/)record-review\.sh$/.test(w)) {
-        const args = words.slice(i + 1);
+        const args = words.slice(i + 1).map(expandVars);
         const positionals: string[] = [];
         let readOnly = false;
         let delta = false;
@@ -2129,15 +2235,15 @@ export function prfixForbiddenCommandReason(command: string): string | null {
       if (/(^|\/)gh$/.test(w)) {
         let j = i + 1;
         while (j < words.length) {
-          const a = words[j];
+          const a = expandVars(words[j]);
           if (GLOBAL_VALUE_FLAGS.has(a)) { j += 2; continue; }
           if (a.startsWith("-")) { j++; continue; }
           break;
         }
-        if (words[j] === "api") {
+        if ((words[j] ?? "") === "api") {
           let method = "";
           for (let a = j + 1; a < words.length; a++) {
-            const w2 = words[a];
+            const w2 = expandVars(words[a]);
             if (w2 === "-X" || w2 === "--method") { method = (words[a + 1] ?? "").toUpperCase(); a++; continue; }
             if (w2.startsWith("--method=")) { method = w2.slice(9).toUpperCase(); continue; }
             if (w2.startsWith("-X") && w2.length > 2) { method = w2.slice(2).toUpperCase(); continue; }
@@ -2147,7 +2253,7 @@ export function prfixForbiddenCommandReason(command: string): string | null {
           }
           const readOnlyMethod = method === "GET" || method === "HEAD";
           for (let a = j + 1; a < words.length; a++) {
-            const low = words[a].toLowerCase();
+            const low = (words[a] ?? "").toLowerCase();
             const pathPart = low.replace(/[?#].*$/, "");
             if (low.includes("mergepullrequest")) return "a mergePullRequest mutation";
             if (

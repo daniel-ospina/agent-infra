@@ -9349,6 +9349,12 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     "timeout 300 bash -c 'KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1'",
     "timeout 300 env -u KIND bash scripts/admin-merge.sh 123",
     "flock /tmp/lock bash -c 'KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1'",
+    "R=~/.pi/agent/scripts/record-review.sh; env -u KIND \"$R\" 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1",
+    "R=~/.pi/agent/scripts/record-review.sh; V=clean; \"$R\" 123 " + "a".repeat(40) + " \"$V\" owner/repo --evidence comment:1",
+    "export KIND=lane; R=~/.pi/agent/scripts/record-review.sh; \"$R\" 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1",
+    "trap 'KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1' EXIT",
+    "busybox sh -c 'KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1'",
+    "ssh host 'KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1'",
     "~/.pi/agent/scripts/record-review.sh --recover-body 123 owner/repo",
     "~/.pi/agent/scripts/record-review.sh --flush-pending 123 owner/repo",
   ];

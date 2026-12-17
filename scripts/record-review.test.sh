@@ -100,7 +100,7 @@ trap cleanup EXIT
 # §11.13i) exist precisely to assert the REPO-LESS behaviour — with it exported the
 # suite reported 5 failures on an unmodified tree, and with it unset the same tree
 # passed, which is a false red in one direction and a false green in the other.
-unset GH_REPO
+unset GH_REPO KIND
 SHA="$(printf 'a%.0s' $(seq 1 40))" # 40×a — matches the stub's head answer
 
 # Stubbed gh: answers the stale-sha head query + PR-body read/PATCH + the
