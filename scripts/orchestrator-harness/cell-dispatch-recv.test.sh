@@ -2080,49 +2080,42 @@ ck "T10o17f legacy remotes/origin, branches/origin, insteadOf=origin, and remote
 
 # ══ T4703 — --reuse-worktree materialises a remote-only branch (#4703) ══════════════════════
 # The branch exists only on origin: no local refs/heads/$BRANCH. The old `worktree add -- "$WT"
-# "$BRANCH"` relied on git's DWIM remote guess, which cannot resolve when the branch is ambiguous
-# across remotes (two remotes carry it here) — and the fix names refs/remotes/origin/$BRANCH
-# explicitly. A local branch with unpushed commits must still be checked out as-is (never reset to
+# "$BRANCH"` relied on git's DWIM remote guess, which follows remote.origin.fetch — a cell's
+# single-branch clone maps only main, so the fetched remote-only branch does not resolve. The fix
+# names refs/remotes/origin/$BRANCH explicitly with -b (not --track, which fails on that clone
+# shape). A local branch with unpushed commits must still be checked out as-is (never reset to
 # origin); an absent branch fails closed exit 5; a failed add rolls back the created branch.
 echo "== T4703: --reuse-worktree remote-only branch, local preservation, fail-closed, rollback"
 T47="$T/t4703"; mkdir -p "$T47"
 ORIG47="$T47/origin.git"; git init -q --bare "$ORIG47"
 git -C "$ORIG47" symbolic-ref HEAD refs/heads/main
-ORIG47_PEER="$T47/peer.git"; git init -q --bare "$ORIG47_PEER"
-git -C "$ORIG47_PEER" symbolic-ref HEAD refs/heads/main
 SEED47="$T47/seed"; git init -q "$SEED47"
 git -C "$SEED47" checkout -q -b main
 git -C "$SEED47" -c user.email=t@t -c user.name=t commit -q --allow-empty -m seed47
 git -C "$SEED47" remote add origin "$ORIG47"
-git -C "$SEED47" remote add peer "$ORIG47_PEER"
 git -C "$SEED47" push -q origin main
-git -C "$SEED47" push -q peer main
 git -C "$SEED47" checkout -q -b fix/remote-only-4703 main
 git -C "$SEED47" -c user.email=t@t -c user.name=t commit -q --allow-empty -m remote-one
 REMOTE47_SHA="$(git -C "$SEED47" rev-parse HEAD)"
 git -C "$SEED47" push -q origin fix/remote-only-4703
-git -C "$SEED47" push -q peer fix/remote-only-4703
 git -C "$SEED47" checkout -q -b fix/local-ahead-4703 main
 git -C "$SEED47" -c user.email=t@t -c user.name=t commit -q --allow-empty -m origin-part
 git -C "$SEED47" push -q origin fix/local-ahead-4703
-git -C "$SEED47" push -q peer fix/local-ahead-4703
 git -C "$SEED47" checkout -q -b fix/rollback-4703 main
 git -C "$SEED47" -c user.email=t@t -c user.name=t commit -q --allow-empty -m rollback-base
 git -C "$SEED47" push -q origin fix/rollback-4703
-git -C "$SEED47" push -q peer fix/rollback-4703
 git -C "$SEED47" checkout -q -b fix/mut-4703 main
 git -C "$SEED47" -c user.email=t@t -c user.name=t commit -q --allow-empty -m mut-base
 git -C "$SEED47" push -q origin fix/mut-4703
-git -C "$SEED47" push -q peer fix/mut-4703
 git -C "$SEED47" checkout -q main
 mkdir -p "$CELLH/repos"
 P47="$CELLH/repos/primary-4703"
-git clone -q "$ORIG47" "$P47" 2>/dev/null
+# --single-branch is THE cell's clone shape (remote.origin.fetch maps only main), the fixture the
+# pre-fix command failed on.
+git clone -q --single-branch --branch main "$ORIG47" "$P47" 2>/dev/null
 git -C "$P47" remote set-url origin "https://github.com/daniel-ospina/agent-infra-4703.git"
 git -C "$P47" config "url.file://$ORIG47.insteadOf" "https://github.com/daniel-ospina/agent-infra-4703.git"
-git -C "$P47" remote add peer "$ORIG47_PEER"
 git -C "$P47" fetch -q origin
-git -C "$P47" fetch -q peer
 REPO47="daniel-ospina/agent-infra-4703"
 printf 'brief for 4703\n' > "$T47/b47.md"
 
@@ -2130,19 +2123,19 @@ printf 'brief for 4703\n' > "$T47/b47.md"
 new_o t4703a
 out="$(stage_brief lane-different "$T47/b47.md" --repo "$REPO47" --branch fix/remote-only-4703 --base main --reuse-worktree 2>/dev/null)"
 WT47A="$P47/.worktrees/lane-different"
-ck "T4703a --reuse-worktree stages a remote-only branch when the lane name differs from the branch" \
+ck "T4703a --reuse-worktree stages a remote-only branch when the lane name differs from the branch (single-branch clone)" \
    "$([ "$(jsonf outcome "$out")" = "staged" ] \
       && [ "$(jsonf worktree_outcome "$out")" = "worktree-reused-new-linked" ] \
       && [ "$(jsonf worktree "$out")" = "$WT47A" ] && echo 0 || echo 1)"
-ck "T4703b the linked worktree is on refs/heads/fix/remote-only-4703 at the exact remote SHA tracking origin/fix/remote-only-4703" \
+ck "T4703b the linked worktree is on refs/heads/fix/remote-only-4703 at the exact remote SHA (preserving the remote commit)" \
    "$([ "$(git -C "$WT47A" symbolic-ref -q HEAD 2>/dev/null)" = "refs/heads/fix/remote-only-4703" ] \
       && [ "$(git -C "$WT47A" rev-parse HEAD 2>/dev/null)" = "$REMOTE47_SHA" ] \
-      && [ "$(git -C "$WT47A" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)" = "origin/fix/remote-only-4703" ] \
       && [ "$(git -C "$WT47A" log -1 --format=%s 2>/dev/null)" = "remote-one" ] \
       && echo 0 || echo 1)"
 
 # 2. local branch ahead of origin: an existing local ref is reused untouched, never reset to origin.
 new_o t4703b
+git -C "$P47" fetch -q origin -- +refs/heads/fix/local-ahead-4703:refs/remotes/origin/fix/local-ahead-4703
 _local47_base="$(git -C "$P47" rev-parse refs/remotes/origin/fix/local-ahead-4703)"
 _local47_tree="$(git -C "$P47" rev-parse "$_local47_base^{tree}")"
 _local47_new="$(printf 'local unpushed\n' | git -C "$P47" -c user.email=t@t -c user.name=t commit-tree "$_local47_tree" -p "$_local47_base")"
@@ -2210,7 +2203,7 @@ ck "T4703e a failed worktree add on a remote-only branch rolls back (created_bra
       && ! git -C "$P47" worktree list --porcelain 2>/dev/null | grep -F "$P47/.worktrees/lane-rollback" >/dev/null 2>&1 \
       && echo 0 || echo 1)"
 
-# 5. mutation attribution: on a copy with the --track -b arm reverted to the pre-fix command, the
+# 5. mutation attribution: on a copy with the -b arm reverted to the pre-fix command, the
 # remote-only lane must fail; the shipped receiver stages it on the same fixture.
 MUTROOT47="$T47/mut"; mkdir -p "$MUTROOT47/scripts/orchestrator-harness"
 ln -s "$(cd "$HERE/.." && pwd -P)/lib" "$MUTROOT47/scripts/lib"
@@ -2220,7 +2213,7 @@ python3 - "$MUTRECV47" <<'PY' || bad "T4703f mutation could not be applied"
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = 'git -C "$PRIMARY" worktree add --track -b "$BRANCH" -- "$WT" "refs/remotes/origin/$BRANCH" >/dev/null 2>&1'
+old = 'git -C "$PRIMARY" worktree add -b "$BRANCH" -- "$WT" "refs/remotes/origin/$BRANCH" >/dev/null 2>&1'
 new = 'git -C "$PRIMARY" worktree add -- "$WT" "$BRANCH" >/dev/null 2>&1'
 if s.count(old) != 1:
     sys.stderr.write("mutation site not found exactly once (%d)\n" % s.count(old))
@@ -2245,7 +2238,7 @@ recv bash "$RECV" stage-chunk --dispatch-id "$DID47M2" --name mutation-lane --se
 cout="$(recv bash "$RECV" stage --dispatch-id "$DID47M2" --name mutation-lane --brief-sha256 "$_sha47" \
         --repo "$REPO47" --branch fix/mut-4703 --base main --reuse-worktree 2>/dev/null)"
 crc=$?
-ck "T4703f mutation attribution: reverting the --track -b arm reddens the remote-only case while the shipped receiver stages it" \
+ck "T4703f mutation attribution: reverting the -b arm reddens the remote-only case while the shipped receiver stages it" \
    "$([ "$crc" -eq 0 ] && [ "$(jsonf outcome "$cout")" = "staged" ] \
       && [ "$mrc" -eq 78 ] && [ "$(jsonf outcome "$mout")" = "cannot-verify" ] \
       && [ "$(jsonf detail "$mout")" = "git worktree add failed for reuse" ] \

@@ -1006,8 +1006,8 @@ PY
           _emit s:outcome "worktree-path-exists" s:worktree "$WT" s:detail "canonical path already holds something"; exit 5
         fi
         # Track whether the branch had to be materialised from origin. A remote-only branch has no
-        # local refs/heads/$BRANCH, so `worktree add <path> <branch>` cannot resolve it when the
-        # worktree basename differs from the branch (git's DWIM guess only matches a same-named path).
+        # local refs/heads/$BRANCH, and git's DWIM guess follows remote.origin.fetch (a cell's
+        # single-branch clone maps only main), so create the local branch from the fetched ref.
         _reuse_from_remote=0
         if ! git -C "$PRIMARY" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null 2>&1; then
           git -C "$PRIMARY" fetch --quiet origin -- "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" >/dev/null 2>&1 || \
@@ -1024,7 +1024,9 @@ PY
           esac
         fi
         if [ "$_reuse_from_remote" = 1 ]; then
-          if ! git -C "$PRIMARY" worktree add --track -b "$BRANCH" -- "$WT" "refs/remotes/origin/$BRANCH" >/dev/null 2>&1; then
+          # -b WITHOUT --track: git auto-tracks when the fetch refspec maps the branch (full
+          # clone), while --track hard-fails on a single-branch cell clone.
+          if ! git -C "$PRIMARY" worktree add -b "$BRANCH" -- "$WT" "refs/remotes/origin/$BRANCH" >/dev/null 2>&1; then
             wt_rollback "$PRIMARY" "$WT" "$BRANCH" 1 "refs/remotes/origin/$BRANCH" >/dev/null 2>&1 || true
             _emit s:outcome "cannot-verify" s:detail "git worktree add failed for reuse"; exit 78
           fi
