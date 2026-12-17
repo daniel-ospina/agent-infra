@@ -6914,46 +6914,153 @@ rm -f "$CG_ANCHOR_MUT"; reset
 # and §AT gained five classifier probes per dialect (46 cases + compile = 47 per dialect,
 # env-dependent, subtracted). The run printed `1749 passed, 0 failed` with
 # `_at_loop_delta` = 188 on this 4-dialect box, so pin = 1749 − 188 − 2 = 1559.
-# ── §CH (#4729): bare [Pp][0-2] must have non-alnum boundaries so identifiers like P15/P14/step1/http2 never false-block CLEAN ──
-echo; echo "§CH (#4729): bare [Pp][0-2] identifier-boundary guard"
-for _ident in 'P15' 'P14' 'P10' 'step1' 'http2' '(op1,"why",0.5)'; do
-  reset; printf '| `tests/test_16586_rank_options_perf.py:84` — "draft %s competition" | mutant | row | UNVERIFIED |\nCLEAN\n' "$_ident" > "$TMP/reviewer-out"
+# ── §CH (#4729/#4732): shared _sev_bounded() [Pp][0-2] identifier-boundary guard ──
+echo; echo "§CH (#4729/#4732): shared _sev_bounded() identifier-boundary guard"
+for _ident in 'P15' 'P14' 'P10' 'step1' 'http2'; do
+  reset; printf '| `tests/test_x.py:84` — "draft %s competition" | mutant | row | UNVERIFIED |\nCLEAN\n' "$_ident" > "$TMP/reviewer-out"
   run "$SRC" 2284
   [ "$(rc_of)" = "0" ]; ck $? "a table row mentioning identifier '$_ident' does NOT false-block CLEAN (rc=$(rc_of), want 0)"
   [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
 done
-for _pair in 'P15|that P1 row' '(op1,"why",0.5)|that P1 row' 'step1|MUTATION (P1)' 'http2|that P2 mutant'; do
+for _lead in '| P1_MAX | scripts/x.sh:12 | note |' '| _P1 | scripts/x.sh:12 | note |'; do
+  reset; printf '%s\nCLEAN\n' "$_lead" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "leads() ignores underscore identifier row '$_lead' (rc=$(rc_of), want 0)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+  [ ! -f "$TMP/comment-2.md" ]; ck $? "  ...and no spurious Reviewer notes comment posted"
+done
+reset; printf '| foo__P1__bar | mutant | row | UNVERIFIED |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "dunder identifier '| foo__P1__bar |' does NOT false-block CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+reset; printf '| _P1_ | real table blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "symmetric emphasis '| _P1_ |' still BLOCKS CLEAN (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+
+for _tclean in 'P0: 0 — checked (op1,"why",0.5)' 'P0: 0 — checked p1_max' 'P0: 0 — checked _p1' 'P0: 0 — checked http2__p1__' 'P0: 0 — checked step1_p2_'; do
+  reset; printf '%s\nCLEAN\n' "$_tclean" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "tail_blocks() ignores identifier gloss '$_tclean' (rc=$(rc_of), want 0)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+done
+for _tblk in 'P0: 0, __P1__: 1' 'P0: 0 — __P1__: 1' 'P0: 0 — _P1_: 1' 'P0: 0 — checked (op1,"why",0.5), P2: 1'; do
+  reset; printf '%s\nCLEAN\n' "$_tblk" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "tail_blocks() still blocks '$_tblk' (rc=$(rc_of), want 7)"
+  no_record; ck $? "  ...nothing recorded"
+done
+for _pair in 'P15|that P1 row' '(op1,"why",0.5)|that P1 row' 'step1|MUTATION (P1)' 'http2|that P2 mutant' 'P1_MAX|that P1 row'; do
   _ident="${_pair%%|*}"; _ref="${_pair#*|}"
-  reset
-  FIXTURE_NO_MUTATION=1
+  reset; FIXTURE_NO_MUTATION=1
   printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.py:12` %s | remove guard | %s | red |\nCLEAN\n' "$_ident" "$_ref" > "$TMP/reviewer-out"
   run "$SRC" 2284
   [ "$(rc_of)" = "0" ]; ck $? "MUTATION ATTRIBUTION row with '$_ident' and '$_ref' does NOT false-block CLEAN (rc=$(rc_of), want 0)"
   [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
 done
-reset
-FIXTURE_NO_MUTATION=1
-printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| P15 assertion | remove guard | that P1 row | P1 real blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+reset; FIXTURE_NO_MUTATION=1
+printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| (op1,"why",0.5) check | remove guard | that P1 row | P1 real blocker |\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
-[ "$(rc_of)" = "7" ]; ck $? "MUTATION ATTRIBUTION row with standalone P1 alongside identifier/ref still BLOCKS CLEAN (rc=$(rc_of), want 7)"
+[ "$(rc_of)" = "7" ]; ck $? "MUTATION ATTRIBUTION row with identifier before P1 still BLOCKS CLEAN (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
-reset; printf '| foo | P1 | scripts/x.sh:12 | real table blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+reset; FIXTURE_NO_MUTATION=1
+printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\nassertion (op1,"why",0.5) | that P1 row | scripts/x.sh:12 | red P1\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
-[ "$(rc_of)" = "7" ]; ck $? "a non-first-cell table row with standalone P1 still BLOCKS CLEAN (rc=$(rc_of), want 7)"
+[ "$(rc_of)" = "7" ]; ck $? "pipe-less MUTATION ATTRIBUTION row with identifier before trailing P1 BLOCKS (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+reset; printf '| foo | P1 | real table blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "a no-location non-first-cell table row with standalone P1 BLOCKS CLEAN (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
 MUT_CH="$TMP/mutant-4732-sub.sh"
-sed 's/^  _r = has_bare_sev(s) || label(s)$/  _r = (s ~ \/[Pp][0-2]\/) || label(s)/' "$SRC" > "$MUT_CH"
-chmod +x "$MUT_CH"
-if cmp -s "$SRC" "$MUT_CH"; then
-  fail "§CH mutation did not apply — _row_states_finding anchor changed"
-else
-  pass "§CH mutation applied (reverted _row_states_finding to substring check)"
+sed 's/^  _r = has_bare_sev(s) || label(s)$/  _r = (s ~ \/[Pp][0-2]\/) || label(s)/' "$SRC" > "$MUT_CH"; chmod +x "$MUT_CH"
+if cmp -s "$SRC" "$MUT_CH"; then fail "§CH sub mutant missed"; else
+  pass "§CH sub mutant applied"
   reset; FIXTURE_NO_MUTATION=1
   printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.py:12` (op1,"why",0.5) | remove guard | that P1 row | red |\nCLEAN\n' > "$TMP/reviewer-out"
-  run "$MUT_CH" 2284
-  [ "$(rc_of)" = "7" ]; ck $? "§CH substring mutant false-blocks '(op1,\"why\",0.5)' + 'that P1 row' (rc=$(rc_of), want 7)"
+  run "$MUT_CH" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CH sub mutant false-blocks identifier+ref (rc=$(rc_of), want 7)"
 fi
-rm -f "$MUT_CH"; reset
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1585 ]; ck $? "assertion-count pin: >= 1585 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+MUT_FO="$TMP/mutant-4732-hb.sh"
+sed 's/^    if (_sev_bounded(s, a, b)) return 1$/    if (_sev_bounded(s, a, b)) return 1; else return 0/' "$SRC" > "$MUT_FO"; chmod +x "$MUT_FO"
+if cmp -s "$SRC" "$MUT_FO"; then fail "§CH has_bare_sev mutant missed"; else
+  pass "§CH has_bare_sev early-return mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\nassertion (op1,"why",0.5) | that P1 row | scripts/x.sh:12 | red P1\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_FO" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CH has_bare_sev early-return mutant fails open (rc=$(rc_of), want 0)"
+fi
+MUT_M4="$TMP/mutant-4732-m4.sh"
+sed 's/^      if (!_sev_bounded(s, a, b)) { rs = b + 1; continue }$/      if (1) { rs = b + 1; continue }/' "$SRC" > "$MUT_M4"; chmod +x "$MUT_M4"
+if cmp -s "$SRC" "$MUT_M4"; then fail "§CH M4 mutant missed"; else
+  pass "§CH M4 label-skip mutant applied"
+  reset; printf '| foo | P1 | real table blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_M4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CH M4 fails open on non-first-cell P1 (rc=$(rc_of), want 0)"
+  reset; printf '| P1 | scripts/x.sh:12 | real table blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_M4" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CH M4 leaves first-cell | P1 | caught by leads() (rc=$(rc_of), want 7)"
+fi
+reset; printf '| foo__P1__bar **P2** | blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284; [ "$(rc_of)" = "7" ]; ck $? "paired dunder skip allows later **P2** to BLOCK (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+reset; printf '| x__p1**P2** | blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284; [ "$(rc_of)" = "7" ]; ck $? "unpaired x__p1 does not swallow **P2** (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+reset; printf '| **P1__bar | note |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284; [ "$(rc_of)" = "0" ]; ck $? "unpaired **P1__bar identifier stays CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+_ch_u8="${UTF8_OK:-}"
+if [ -z "$_ch_u8" ]; then
+  for _l in C.UTF-8 en_US.UTF-8 UTF-8; do
+    [ "$(LC_ALL="$_l" bash -c "x=→; printf %s \${#x}" 2>/dev/null)" = "1" ] && _ch_u8="$_l" && break
+  done
+fi
+if [ -n "$_ch_u8" ]; then
+  for _u8b in "Found P1—blocker" "Found —P1—blocker" "| —__P1__— | blocker |"; do
+    reset; RUN_LC_ALL="$_ch_u8"; printf "%s\nCLEAN\n" "$_u8b" > "$TMP/reviewer-out"
+    run "$SRC" 2284; [ "$(rc_of)" = "7" ]; ck $? "UTF-8 adjacent blocking line ($_u8b) blocks rc=7 without towc crash (rc=$(rc_of))"
+    no_record; ck $? "  ...nothing recorded"
+  done
+  reset; RUN_LC_ALL="$_ch_u8"; printf "P0: 0 — p1—0\nCLEAN\n" > "$TMP/reviewer-out"
+  run "$SRC" 2284; [ "$(rc_of)" = "0" ]; ck $? "UTF-8 adjacent zero tail (P0: 0 — p1—0) stays CLEAN without towc crash (rc=$(rc_of))"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+else
+  fail "§CH UTF-8 adjacency check skipped: no UTF-8 locale on box"
+fi
+reset; printf '_P1_ — blocker\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284; [ "$(rc_of)" = "7" ]; ck $? "leading symmetric _P1_ — blocker still BLOCKS (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+reset; FIXTURE_NO_MUTATION=1
+printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| P15 | sed | that P1 row | _P2_ |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284; [ "$(rc_of)" = "7" ]; ck $? "MUTATION ATTRIBUTION row with _P2_ in observed still BLOCKS (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+if [ -n "$_ch_u8" ]; then
+  reset; RUN_LC_ALL="$_ch_u8"; printf 'Found —P1 blocker\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$SRC" 2284; [ "$(rc_of)" = "0" ]; ck $? "UTF-8 prefix residual (Found —P1 blocker) stays CLEAN without towc crash (rc=$(rc_of))"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+else
+  fail "§CH UTF-8 prefix residual skipped: no UTF-8 locale on box"
+fi
+MUT_TB="$TMP/mutant-4732-tb.sh"
+sed 's@^    if (!_sev_bounded(t, a, b)) { rs = b + 1; continue }$@    if (0) { rs = b + 1; continue }@' "$SRC" > "$MUT_TB"; chmod +x "$MUT_TB"
+if cmp -s "$SRC" "$MUT_TB"; then fail "§CH tail_blocks mutant missed"; else
+  pass "§CH tail_blocks _sev_bounded mutant applied"
+  reset; printf 'P0: 0 — checked http2__p1__\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_TB" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CH tail_blocks mutant false-blocks http2__p1__ (rc=$(rc_of), want 7)"
+fi
+MUT_LD="$TMP/mutant-4732-ld.sh"
+sed 's@^  if (!_sev_bounded(s, DE - 1, DE)) { DE = 0; return 0 }$@  if (0) { DE = 0; return 0 }@' "$SRC" > "$MUT_LD"; chmod +x "$MUT_LD"
+if cmp -s "$SRC" "$MUT_LD"; then fail "§CH leads mutant missed"; else
+  pass "§CH leads _sev_bounded mutant applied"
+  reset; printf '| P1_MAX | scripts/x.sh:12 | note |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_LD" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CH leads mutant false-blocks | P1_MAX | (rc=$(rc_of), want 7)"
+fi
+MUT_DU="$TMP/mutant-4732-du.sh"
+sed 's/^    if (substr(s, a, 2) == "__" && .*$/    if (0) { rs = a + 1; continue }/' "$SRC" > "$MUT_DU"; chmod +x "$MUT_DU"
+if cmp -s "$SRC" "$MUT_DU"; then fail "§CH dunder mutant missed"; else
+  pass "§CH dunder outer-guard mutant applied"
+  reset; printf '| foo__P1__bar | mutant | row | UNVERIFIED |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_DU" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CH dunder mutant false-blocks | foo__P1__bar | (rc=$(rc_of), want 7)"
+fi
+rm -f "$MUT_CH" "$MUT_FO" "$MUT_M4" "$MUT_TB" "$MUT_LD" "$MUT_DU"; reset
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1646 ]; ck $? "assertion-count pin: >= 1646 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
