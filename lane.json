@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16561.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16076-install-probe-cli-hook"
+    },
+    {
+      "kind": "sha",
+      "value": "938f955c068d215c2abaa6cda75fca6068493fa2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16561"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4837,
+  "ended_at": 1797489820,
+  "exit_code": 0,
+  "heartbeat_at": 1797489820,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-16561-1797484983-p3595626-b66d0e98",
+  "lease_until": 1797526420,
+  "pid": 3595626,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797484983,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16561",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16561"
+}
