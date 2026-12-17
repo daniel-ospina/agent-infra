@@ -1,0 +1,32 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.Ydx2IAx5aR/bg-o/bg/bgskew.log"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.Ydx2IAx5aR/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "duration_s": 9,
+  "ended_at": 1797510840,
+  "exit_code": 0,
+  "heartbeat_at": 1797510840,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-bgskew-1797510831-p851899-abba8015",
+  "lease_until": 1797511460,
+  "pid": 851899,
+  "reason": null,
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1797510831,
+  "state": "DONE",
+  "tag": "bgskew",
+  "worktree": "/tmp/tmp.Ydx2IAx5aR/wt"
+}
