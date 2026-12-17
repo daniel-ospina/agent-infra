@@ -9373,6 +9373,8 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     "$(which bash) scripts/admin-merge.sh 123",
     "S=api; gh $S repos/o/r/pulls/1/merge -X PUT",
     "gh api graphql -F query=@/tmp/q.graphql",
+    "a='gh pr'; b='merge 1 --squash'; $a $b",
+    "x='gh pr merge 1 --squash'; $x",
     "gh api graphql --input /tmp/q.graphql",
     "K=KIND; unset $K; RD=$(printf '%s' \"$HOME/.pi/agent/scripts/record-review.sh\"); \"$RD\" 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1",
     "$(which gh) api -X PUT repos/o/r/pulls/1/merge",

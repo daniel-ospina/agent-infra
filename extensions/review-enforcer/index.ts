@@ -2273,7 +2273,14 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         i++;
         continue;
       }
-      const w = expandVars(rawW);
+      const expandedW = expandVars(rawW);
+      if (expandedW !== rawW && /\s/.test(expandedW)) {
+        const combined = expandedW + (i + 1 < words.length ? " " + words.slice(i + 1).join(" ") : "");
+        const hit = recurse(combined);
+        if (hit) return hit;
+        break;
+      }
+      const w = expandedW;
       if (reservedWords.has(w)) { i++; continue; }
       if (/^(\d*[<>]|&>>?)/.test(w) || w === "--" || /^[{}()!]+$/.test(w)) {
         if ((w === ">" || w === ">>" || w === "<" || /^\d*[<>]$/.test(w)) && i + 1 < words.length) i += 2;
@@ -2440,7 +2447,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
             continue;
           }
           if (a === "-u" || a === "--unset") {
-            if ((words[j + 1] ?? "") === "KIND") return "a KIND override";
+            if (expandVars(words[j + 1] ?? "") === "KIND") return "a KIND override";
             j += 2;
             continue;
           }
