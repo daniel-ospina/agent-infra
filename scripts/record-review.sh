@@ -4957,7 +4957,7 @@ post_review_evidence_comment() { # <marker> <repo> <pr> -> 0 visible, 1 not
 # head) is required for a fresh review. Returns 0 found, 1 absent, 2 API read
 # failed (caller fails closed).
 auto_rail_review_found_issues_check() { # <repo> <pr> <sha>
-  local repo="$1" pr="$2" sha="$3" have="" rc=0 marker marker_record rec assoc body
+  local repo="$1" pr="$2" sha="$3" have="" rc=0 marker marker_record rec assoc body line
   marker="<!-- auto-rail-review:review-found-issues:$sha -->"
   marker_record="<!-- auto-rail-review:review-found-issues:$sha:record -->"
   have="$(command gh api -H "Accept: application/vnd.github+json" \
@@ -4978,9 +4978,11 @@ auto_rail_review_found_issues_check() { # <repo> <pr> <sha>
       OWNER|MEMBER|COLLABORATOR) ;;
       *) continue ;;
     esac
-    case "$body" in
-      *"$marker"*|*"$marker_record"*) return 0 ;;
-    esac
+    while IFS= read -r line; do
+      line="${line%$'\r'}"
+      [ "$line" = "$marker" ] || [ "$line" = "$marker_record" ] || continue
+      return 0
+    done <<<"$body"
   done <<<"$have"
   return 1
 }
