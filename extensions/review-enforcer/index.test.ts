@@ -9355,6 +9355,10 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     "trap 'KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1' EXIT",
     "busybox sh -c 'KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1'",
     "ssh host 'KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1'",
+    "P='KIND=lane ~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1'; bash -c \"$P\"",
+    "P='KIND=lane gh pr merge 123 --squash'; bash -c \"$P\"",
+    "P=repos/o/r/pulls/1/merge; gh api -X PUT \"$P\"",
+    "Q='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){pullRequest{merged}}}'; gh api graphql -f \"query=$Q\"",
     "~/.pi/agent/scripts/record-review.sh --recover-body 123 owner/repo",
     "~/.pi/agent/scripts/record-review.sh --flush-pending 123 owner/repo",
   ];
@@ -9384,6 +9388,7 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     "bash -n scripts/admin-merge.sh",
     "command -v record-review.sh",
     "gh api -X GET repos/o/r/pulls/123/merge",
+    "P='git status'; bash -c \"$P\"",
   ];
   for (const c of allowed) {
     equal(prfixForbiddenCommandReason(c), null, `allowed: ${c.slice(0, 70)}`);

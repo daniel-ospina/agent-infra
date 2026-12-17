@@ -1942,6 +1942,10 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
     const w = dequote(raw);
     return /^\$['"]/.test(raw) ? w.replace(/^\$/, "") : w;
   };
+  const recurse = (rawPayload: string): string | null => {
+    if (!rawPayload.trim()) return null;
+    return prfixScan(expandVars(rawPayload), vars, depth + 1);
+  };
   const scan = scanTokens(masked, { stripRepo: false });
   // Offsets in `scan` are length-preserving vs masked (only the rail path is
   // neutralized), so slicing the ORIGINAL text keeps `admin-merge.sh` readable.
@@ -2057,7 +2061,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         if (j < words.length && /^-[a-z]*c$/.test(words[j])) {
           const payload = words.slice(j + 1).join(" ");
           if (payload.trim()) {
-            const inner = prfixScan(payload, vars, depth + 1);
+            const inner = recurse(payload);
             if (inner) return inner;
           }
           break;
@@ -2069,7 +2073,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
       if (w === "eval") {
         const payload = words.slice(i + 1).join(" ");
         if (payload.trim()) {
-          const inner = prfixScan(payload, vars, depth + 1);
+          const inner = recurse(payload);
           if (inner) return inner;
         }
         break;
@@ -2083,7 +2087,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         if (words[j] === "--") j++;
         const payload = words[j] ?? "";
         if (payload.trim()) {
-          const inner = prfixScan(payload, vars, depth + 1);
+          const inner = recurse(payload);
           if (inner) return inner;
         }
         break;
@@ -2098,7 +2102,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         j++; // host
         const payload = words.slice(j).join(" ");
         if (payload.trim()) {
-          const inner = prfixScan(payload, vars, depth + 1);
+          const inner = recurse(payload);
           if (inner) return inner;
         }
         break;
@@ -2110,7 +2114,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
           if (words[k].startsWith("--command=")) { payload = words[k].slice(10); break; }
         }
         if (payload.trim()) {
-          const inner = prfixScan(payload, vars, depth + 1);
+          const inner = recurse(payload);
           if (inner) return inner;
         }
         break;
@@ -2123,7 +2127,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
           if (a === "-S" || a === "--split-string") {
             const payload = words[j + 1] ?? "";
             if (payload.trim()) {
-              const inner = prfixScan(payload, vars, depth + 1);
+              const inner = recurse(payload);
               if (inner) return inner;
             }
             j += 2;
@@ -2179,7 +2183,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
           if (words[k].startsWith("--command=")) { payload = words[k].slice(10); break; }
         }
         if (payload.trim()) {
-          const inner = prfixScan(payload, vars, depth + 1);
+          const inner = recurse(payload);
           if (inner) return inner;
         }
         break;
@@ -2198,7 +2202,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
         if (spec.shellString) {
           const payload = words.slice(j).join(" ");
           if (payload.trim()) {
-            const inner = prfixScan(payload, vars, depth + 1);
+            const inner = recurse(payload);
             if (inner) return inner;
           }
           break;
@@ -2253,7 +2257,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number): s
           }
           const readOnlyMethod = method === "GET" || method === "HEAD";
           for (let a = j + 1; a < words.length; a++) {
-            const low = (words[a] ?? "").toLowerCase();
+            const low = expandVars(words[a] ?? "").toLowerCase();
             const pathPart = low.replace(/[?#].*$/, "");
             if (low.includes("mergepullrequest")) return "a mergePullRequest mutation";
             if (
