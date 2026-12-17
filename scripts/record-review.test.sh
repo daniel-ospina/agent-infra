@@ -7897,13 +7897,13 @@ fi
 #     → :2482 :4186 :6501 :6613, plus a comment mention at :2356) and the
 #     same four PREDICATE sites are at head
 #     (`grep -n 'grep -qxF' scripts/record-review.sh` prints all four PREDICATE lines at head —
-#     CITE-CHECK: :5081 :6969 :9546 :9720, plus a comment mention at :4912; `14.1c-CITE` below
+#     CITE-CHECK: :5082 :6970 :9547 :9721, plus a comment mention at :4913; `14.1c-CITE` below
 #     re-derives these numbers, so they cannot rot silently): in #3168's diff the only
 #     hunk at `post_marker()` (:4972) ADDS A COMMENT — this PR does not touch
 #     `post_marker()` at all — and the
-#     predicate line beside it (CITE-CHECK: :5081) is CONTEXT, not a change.
+#     predicate line beside it (CITE-CHECK: :5082) is CONTEXT, not a change.
 #     WHAT THE VECTOR BELOW ACTUALLY PINS: the BODY-APPEND site
-#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9546). It is a
+#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9547). It is a
 #     MAIN-REGRESSION pin — reverting this PR leaves 14.1c GREEN, and 14.10f is a
 #     main-regression pin for the same reason. Keeping them is right (main's
 #     anchoring should not silently regress); calling them evidence about this diff
@@ -7929,7 +7929,7 @@ fi
 #     `:6625` / `:6770` at `dc7e3ae99`, `:6634` / `:6779` at `921109de2` and `:6639` / `:6796` at
 #     `17551325e` as comment blocks were added above them, while the CITES beside them still read
 #     `:6625` / `:6770` at all three — that divergence IS the rot this paragraph describes — and at
-#     this head the predicates are `:9546` / `:9720` — CITE-CHECK: :9546 :9720 — re-derived by the
+#     this head the predicates are `:9547` / `:9721` — CITE-CHECK: :9547 :9721 — re-derived by the
 #     guard below, like every other head cite of a predicate). One
 #     lane's response was to delete the numbers — which removes the rot but also removes the
 #     reader's target. Both intents are kept here: the number stays, and it is CHECKED.
@@ -8838,7 +8838,7 @@ assert_eq "$REC_BEFORE_14B" "$(cat "$F_HOME/.pi/agent/reviews/daniel-ospina-agen
 #       next reader does not mistake it for evidence about this diff. The predicate must
 #       match the gate's line-anchored `^…$` admission, exactly like the three other
 #       sites already anchored on main (bd1b205d :4186 :6501 :6613) — the same four that the grep
-#       above prints at head, CITE-CHECK: :6969 :9546 :9720 (`14.1c-CITE` re-derives the triple).
+#       above prints at head, CITE-CHECK: :6970 :9547 :9721 (`14.1c-CITE` re-derives the triple).
 #       ⛔ ASSERTS THE TRANSPORT (a PATCH was issued), not the exit code: the destructive
 #       mutant also exited 0.
 if [ -n "${QB_LINE:-}" ]; then
@@ -15833,6 +15833,20 @@ rm -f "$(Q2 "$ARP")"; : > "$LOG"
 assert_eq "$(cat "$T/rc-4704-anc" 2>/dev/null || echo 99)" "3" "#4704 ancestor KIND=prfix blocks clean mint even after child unset KIND"
 assert_contains "$(cat "$T/err-4704-anc" 2>/dev/null || true)" "KIND=prfix REFUSED" "#4704 …and names the prfix refusal"
 [ ! -f "$(Q2 "$ARP")" ] && ok "#4704 no record written under ancestor prfix guard" || bad "#4704 a record was written despite ancestor prfix"
+
+# Ancestor climb: immediate parent scrubbed with env -u KIND; grandparent still prfix.
+ARPC=470416
+rm -f "$(Q2 "$ARPC")"; : > "$LOG"
+(
+    export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG"
+    export STUB_EVIDENCE_PR="$ARPC" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+    rc=0
+    env KIND=prfix bash -c 'env -u KIND bash -c "bash \"$1\" \"$2\" \"$3\" clean daniel-ospina/agent-infra --evidence comment:7391001; exit \$?"; exit $?' _ "$RECORD" "$ARPC" "$SHA" 2>"$T/err-4704-anc2" || rc=$?
+    printf '%s' "$rc" > "$T/rc-4704-anc2"
+) 2>/dev/null
+assert_eq "$(cat "$T/rc-4704-anc2" 2>/dev/null || echo 99)" "3" "#4704 ancestor climb blocks clean mint when immediate parent has no KIND (exit 3)"
+assert_contains "$(cat "$T/err-4704-anc2" 2>/dev/null || true)" "KIND=prfix REFUSED" "#4704 …and climb refusal names prfix"
+[ ! -f "$(Q2 "$ARPC")" ] && ok "#4704 no record written under ancestor climb guard" || bad "#4704 a record was written despite ancestor climb"
 
 # Guard B: a trusted-author auto-rail review-found-issues marker for the target head vetoes clean*.
 AR_SHA_MARKER="<!-- auto-rail-review:review-found-issues:$SHA -->"

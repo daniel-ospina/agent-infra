@@ -2749,6 +2749,13 @@ if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/call
 else
   fail "ancestor KIND=prfix did not refuse merge (rc=$rc): $(head -1 "$TMP/err")"
 fi
+new_scen ancestor-climb
+env KIND=prfix bash -c 'env -u KIND bash -c "bash \"$1\" pr merge 123 --squash; exit \$?"; exit $?' _ "$SHIM" >/dev/null 2>"$TMP/err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/calls"; then
+  pass "ancestor climb refuses merge when immediate parent scrubbed KIND"
+else
+  fail "ancestor climb did not refuse merge (rc=$rc): $(head -1 "$TMP/err")"
+fi
 
 if [ "$failures" -gt 0 ]; then
   echo "❌ $failures of $checks gh-shim test(s) failed"

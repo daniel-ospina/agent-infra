@@ -437,6 +437,7 @@ prfix_ancestor() {
       statline=""
       IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
       statline="${statline##*) }"
+      statline="${statline#* }"
       ppid="${statline%% *}"
     else
       _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
