@@ -3261,78 +3261,123 @@ function clause_before(pre,   parts, n) {
   n = split(pre, parts, /[.;:,!?()]|[[:space:]](and|but|however|yet|while|although|though|whereas|whilst|even though|that|which|who|whose|where|when|if|so|because|since)([[:space:]]|$)/)
   return parts[n]
 }
-function unquote(s,   out, rest, span, live, pre, post, win, _rs, _rl, _t) {
+function _is_live(win,   live) {
+  # ⛔ SINGLE LIVENESS VOCABULARY DEFINITION — must stay identical to `_cue` below (§BV(6)).
+  live = (win ~ /(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/)
+  return live
+}
+function _split_cells(s, arr,   i, n, ch, start, k) {
+  # Split on unescaped `|` so escaped `\|` stays cell content, matching _cellc().
+  k = 1; n = length(s); start = 1
+  for (i = 1; i <= n; i++) {
+    ch = substr(s, i, 1)
+    if (ch == "\\") { i++; continue }
+    if (ch == "|") {
+      arr[k++] = substr(s, start, i - start)
+      start = i + 1
+    }
+  }
+  arr[k] = substr(s, start)
+  return k
+}
+function _cell_quotes(c, qpos,   i, n, ch, nq) {
+  # Index unescaped `"` inside a single cell so escaped `\"` never opens a quote span.
+  n = length(c); nq = 0
+  for (i = 1; i <= n; i++) {
+    ch = substr(c, i, 1)
+    if (ch == "\\") { i++; continue }
+    if (ch == "\"") qpos[++nq] = i
+  }
+  return nq
+}
+function unquote(s,   _t, cells, nc, k, qpos, nq, j, qs, qe, span, pre, post, win, out, unq, last, res, plain, piece, open_odd, comb, emit_plain) {
   # ⛔ AN INLINE QUOTATION IN A MUTATION-TABLE ROW IS NOT THE REVIEWER OWN COUNT — UNLESS THE
-  # QUOTATION ITSELF SAYS THE FINDING IS LIVE (issue #4233, REOPENED; MEASURED on PR #4251). On such a
-  # row, a quoted span that carries NO liveness cue is replaced by one space before the three arms run,
-  # so a phrase the reviewer is QUOTING cannot be counted as a finding it is REPORTING.
-  #   The measured line (preserved verbatim in the operator log, /tmp/aiv99-4251.log, from transcript
-  #   /tmp/review-pr-4251.Qo3hv5/reviewer.log — since swept, which is why the line is embedded in the
-  #   suite as a fixture):
-  #     | `scripts/activate-harness.test.sh:581` — "no shipped template is an unmapped declaration
-  #       error" | drop `\|eldato-disk-reaper-cache` from `installer_for()` | T1 `:581` | … |
-  #   The article arm read `an unmapped declaration error` out of that QUOTED TEST ASSERTION as a
-  #   count of one live finding, and `review-pr.sh` answered `a self-contradicting CLEAN verdict
-  #   (clean + a reported count) is never recorded` about a review that had contradicted nothing.
-  # ⛔ WHY THIS IS GATED ON THE LIVENESS CUE RATHER THAN ON THE QUOTES ALONE. CommonMark 0.31.2 §6
-  # lists the inline constructs — code spans, emphasis, links, images, autolinks, raw HTML, breaks,
-  # textual content — and there is NO inline quotation construct: a double-quoted string is Textual
-  # content (§6.9), i.e. plain text. So a double quote pair is a HEURISTIC for "the reviewer is
-  # quoting", never a spec rule, and it must be the NARROWEST heuristic that fixes the measured case.
-  # A quotation that itself says the findings `remain`/are `still`/`open`/`unresolved` is a report of a
-  # LIVE blocker whoever wrote it, and is left intact — so the fail-open direction (a reviewer
-  # smuggling its own blocker into quotes) stays refused by its own words.
-  # ⛔ AND THE BLANKING IS CONFINED TO A TABLE ROW — THAT IS THE GATE (P1, fresh review at
-  # `f3875382b204` — MEASURED fail-OPEN at that head). Blanking on the QUOTATION ALONE meant
-  #   `I found "3 blocking defects" in the parser.`  ->  NO fragment (it RECORDED),
-  # while its unquoted twin still refused, so a review that had stated three blocking defects minted a
-  # SIGNED clean record — the one thing this seam exists to make impossible (the second, unblanked pass
-  # covers only VERDICT-SHAPED lines, so nothing rescued it). The only case this blanking was ever
-  # needed for (#4251, above) is a MUTATION-ATTRIBUTION TABLE ROW quoting the test assertion it names,
-  # and a table row IS a citation by construction while prose is the reviewer SPEAKING. So the citation
-  # context is the table row and nothing else; every ordinary line is read exactly as the pre-#4253
-  # seam read it, which is the fail-closed direction.
-  # ⛔ THE TEST IS THE LINE, NOT THE QUOTES: a markdown table row is a line whose first non-space
-  # character is a cell separator. A `\001`-marked (4-column-indented) table row is NOT blanked — it
-  # fails closed, deliberately, because indented content is the class the map already treats as a
-  # quotation and this arm only ever needed to narrow.
-  # ⚠️ DECLARED RESIDUAL, NOW TABLE-ROW ONLY: a live blocker quoted in a table row whose own cell
-  # carries no liveness word — `| x | "3 blocking defects" | y |` — is read as describing work. §BV pins
-  # BOTH directions of that limit: an ordinary-line quotation REFUSES (§BV(7)), a table-row quotation
-  # with a cue in its span or clause REFUSES (§BV(4)/(4b)), and the cue-less measured row RECORDS (§BV(1)).
+  # QUOTATION ITSELF SAYS THE FINDING IS LIVE (issue #4233, REOPENED; MEASURED on PR #4251, agent-infra#4665).
+  # When mut_row == 0 (generic table rows not verified as MUTATION ATTRIBUTION rows), cue-less quoted
+  # spans within each cell are blanked and unquoted text is preserved (`out` + tail).
+  # When mut_row == 1 (verified $MUT_ROWS_FILE row carrying at least one `"`), cue-less unquoted cell
+  # metadata is exempted ONLY when balanced and no paired quote on the row carries a live cue; EVERY live-cued
+  # paired quote (`emit_plain = 1`), EVERY even-quote cell whose unquoted text carries a live cue (`"quote " unq " still"`),
+  # EVERY odd-quote cell / cross-cell bridge on a live row (`open_odd` + `emit_plain = 1` when `_is_live(s)`),
+  # and the full `mut_row=0`-style `plain` row whenever `emit_plain` is set are preserved prefixed with `"quote "`
+  # and suffixed with `" still"` (never allowing a quoted leading repair verb or stray cross-cell `"` to bypass refusal).
+  # ⚠️ DECLARED mut_row=1 BOUNDARIES & RESIDUALS (agent-infra#4665):
+  #   1. A repaired count inside quotes whose own cell carries `left unchanged` (`"2 blocking defects fixed" is left unchanged`)
+  #      fails closed (rc=7) because `" still"` replaces `"left"` before `left unchanged` blanking runs.
+  #   2. Unquoted finding words with no live cue in their own cell on a balanced-quote row with no live-cued paired
+  #      quote stay exempt (matching the quote-less `$MUT_ROWS_FILE` skip in `refuse_counted_clean()`); an even-quote
+  #      cell whose own unquoted text carries a live cue emits `"quote " unq " still"`; and any row with a live-cued
+  #      paired quote OR unmatched odd `"` cell carrying any row-level live cue (`_is_live(s)`) sets `emit_plain = 1` so
+  #      sibling and preceding unquoted cells (`plain`) also fail closed (`rc=7`), while an unclosed-quote row with no
+  #      live cue anywhere stays aligned with §BV(4c).
+  #   3. A same-cell stray `"` before a pipe-split opening `"` pairs inside that cell (`nq=2`); backtick spans are deliberately
+  #      NOT skipped in `_cell_quotes` because real live quotes can be backticked and must stay caught.
   _t = s
   sub(/^[[:space:]]+/, "", _t)
   if (substr(_t, 1, 1) != "|") return s
-  out = ""
-  rest = s
-  while (match(rest, /"[^"]*"/)) {
-    span = substr(rest, RSTART, RLENGTH)
-    # ⛔ THE CUE IS READ FROM THE CLAUSE THAT CARRIES THE QUOTATION, NOT FROM THE SPAN ALONE (P2, fresh
-    # review at `0dd5e5519` — MEASURED at `896b4a96`, the head this replaces):
-    #   `The suite reports "2 blocking defects" still open.`  ->  NO fragment at QUOTE_OK=1
-    #   the same line                                          ->  `"2 blocking defects` at QUOTE_OK=0
-    # so a reviewer that QUOTED a count and then said — outside the quotes — that it is still open had
-    # its report BLANKED, and the second, unblanked pass cannot rescue it (that pass re-scans only
-    # verdict-shaped lines). A signed clean was minted over a report of a live count, which is the one
-    # direction this seam exists to refuse, while the cue saying the finding is live sat in plain sight
-    # on the predicate. Windows `pre`/`post` are the clause OF THE SPAN — back to the last sentence
-    # terminator or table-cell separator, and forward to the next one — because THAT is where English
-    # puts the predicate (`"2 blocking defects" still open`). ⛔ Bounded that narrowly, the §BV(4c)
-    # DECLARED residual (`The parser has "3 blocking defects in it".`, no cue anywhere near it) still
-    # records, and the measured #4251 mutation-table row still records: its cell separators close the
-    # window before any other column of the table can contribute a word.
-    # ⛔ RSTART/RLENGTH ARE SAVED FIRST: `sub()` below overwrites both, and the emission at the bottom of
-    # this loop slices `rest` with them.
-    _rs = RSTART; _rl = RLENGTH
-    pre = substr(rest, 1, _rs - 1); sub(/^.*[.!?|]/, "", pre)
-    post = substr(rest, _rs + _rl); sub(/[.;:!?|].*$/, "", post)
-    win = span " " pre " " post
-    # ⛔ THIS VOCABULARY MUST STAY THE `_cue` VOCABULARY BELOW — §BV fails the suite if the two drift.
-    live = (win ~ /(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/)
-    out = out substr(rest, 1, _rs - 1) (live ? span : " ")
-    rest = substr(rest, _rs + _rl)
+  nc = _split_cells(s, cells)
+  res = ""; plain = ""; open_odd = ""; emit_plain = 0
+  for (k = 1; k <= nc; k++) {
+    nq = _cell_quotes(cells[k], qpos)
+    if (mut_row) {
+      if (nq % 2 == 1) {
+        plain = (k == 1) ? cells[k] : (plain "|" cells[k])
+        if (_is_live(cells[k])) res = (res == "" ? "" : res " ; ") "quote " cells[k] " still"
+        if (open_odd == "") {
+          open_odd = cells[k]
+        } else {
+          comb = open_odd "|" cells[k]
+          if (_is_live(comb)) res = (res == "" ? "" : res " ; ") "quote " comb " still"
+          open_odd = comb
+        }
+        continue
+      }
+      if (open_odd != "") open_odd = open_odd "|" cells[k]
+      out = ""; unq = ""; last = 0
+      for (j = 1; j <= nq; j += 2) {
+        qs = qpos[j]; qe = qpos[j + 1]
+        span = substr(cells[k], qs, qe - qs + 1)
+        pre = substr(cells[k], 1, qs - 1); sub(/^.*[.!?]/, "", pre)
+        post = substr(cells[k], qe + 1); sub(/[.;:!?].*$/, "", post)
+        win = span " " pre " " post
+        unq = unq substr(cells[k], last + 1, qs - last - 1) " "
+        if (_is_live(win)) {
+          emit_plain = 1
+          res = (res == "" ? "" : res " ; ") "quote " span " still"
+          out = out substr(cells[k], last + 1, qs - last - 1) span
+        } else {
+          out = out substr(cells[k], last + 1, qs - last - 1) " "
+        }
+        last = qe
+      }
+      unq = unq substr(cells[k], last + 1)
+      piece = out substr(cells[k], last + 1)
+      plain = (k == 1) ? piece : (plain "|" piece)
+      if (_is_live(unq)) res = (res == "" ? "" : res " ; ") "quote " unq " still"
+    } else {
+      if (nq % 2 == 1) nq--
+      out = ""; last = 0
+      for (j = 1; j <= nq; j += 2) {
+        qs = qpos[j]; qe = qpos[j + 1]
+        span = substr(cells[k], qs, qe - qs + 1)
+        pre = substr(cells[k], 1, qs - 1); sub(/^.*[.!?]/, "", pre)
+        post = substr(cells[k], qe + 1); sub(/[.;:!?].*$/, "", post)
+        win = span " " pre " " post
+        out = out substr(cells[k], last + 1, qs - last - 1) (_is_live(win) ? span : " ")
+        last = qe
+      }
+      piece = out substr(cells[k], last + 1)
+      res = (k == 1) ? piece : (res "|" piece)
+    }
   }
-  return out rest
+  if (mut_row && open_odd != "" && _is_live(s)) {
+    res = (res == "" ? "" : res " ; ") "quote " open_odd " still"
+    emit_plain = 1
+  }
+  if (mut_row && emit_plain) {
+    res = (res == "" ? "" : res " ; ") plain
+  }
+  return res
 }
 function repair_led(cl,   n, w, i, low) {
   # ⛔ A REPAIR MUST BE IN VERB POSITION, NOT MERELY PRESENT (P0, tenth fresh review of #2288 — MEASURED
@@ -3441,7 +3486,7 @@ BEGIN {
   # `non blocking`, `non-critical`, etc.) is stripped before the smear test, so a note that SAYS it
   # is non-blocking is not read as a blocker. It is confined to [P3]-leading lines, so every non-P3 line is read exactly as before, and
   # the severity scanner is untouched either way.
-  p3note = (line ~ /^[[:space:]]*\[p3\]([^[:alnum:]]|$)/)
+  p3note = (line ~ /^[[:space:]]*([-*+]|[0-9]+[.)])?[[:space:]]*\[p3\]([^[:alnum:]]|$)/)
   # ⛔ ONE BLANKING RULE FOR EVERY LINE (P1, fresh review at `f3875382b204`): the gate lives INSIDE
   # `unquote` (table row only), so there is no per-pass blanking regime left to disagree about — and
   # the former `QUOTE_OK` carve-out is provably unnecessary, because a table row can never be
@@ -3506,13 +3551,13 @@ BEGIN {
       # verdict — refused. A false refusal costs a paid re-run.)
       _cue = _after0
       gsub(/left[[:space:]-]+(unchanged|as-is|alone|intact|untouched|behind)/, " ", _cue)
-      if (frag ~ ("(" repair ")$") && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
+      if (!mut_row && frag ~ ("(" repair ")$") && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
       # ⛔ AN OPENING PAREN STARTS A NEW CLAUSE (P1, ninth fresh review of #2288 — MEASURED:
       # `fixed the P3 nit (2 blocking defects remain)` recorded clean because the parenthesis belongs to
       # the MATCH, so the prefix still held the repair and the clause split never saw the boundary).
       cl = (substr(_head, 1, 1) == "(") ? "" : clause_before(pre)
       # …and one stated at the head of THIS clause is not either
-      if (repair_led(cl)) continue
+      if (!mut_row && repair_led(cl)) continue
       # ⛔ AN INDEFINITE ARTICLE NEEDS THE REPAIR ANYWHERE IN THE CLAUSE (P2, eighth fresh review of
       # #2288 — MEASURED over-block, the direction that costs a PAID run: `a` is a numeral here, so
       # `**Verdict:** CLEAN — a bug in the retry path was fixed in round 2.` refused once this branch
@@ -3531,7 +3576,7 @@ BEGIN {
       # remains after the fix to the retry path`, `after the fix a blocking defect remains`, `a blocking
       # defect remains and needs a fix`, `a blocking defect that round 1 fixed still remains` all recorded a
       # signed clean record, while their numeral twins refused.)
-      if (frag ~ /^([^[:alnum:]]*)(a|an)([[:space:]-]|$)/ && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/ && (cl " " _aftcl) ~ ("(^|[^[:alnum:]])(" repair ")([^[:alnum:]]|$)")) continue
+      if (!mut_row && frag ~ /^([^[:alnum:]]*)(a|an)([[:space:]-]|$)/ && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/ && (cl " " _aftcl) ~ ("(^|[^[:alnum:]])(" repair ")([^[:alnum:]]|$)")) continue
       # ⛔ THE [P3] NOTE GATE (issue #4233, fourth shape — see `p3note`/`p3_smear` above): on a line
       # the reviewer tagged non-blocking, a count-shaped substring is the NOTE speaking, not a reported
       # blocker — EXCEPT it must never swallow a REAL count. The gate therefore skips, on a
@@ -3554,7 +3599,17 @@ BEGIN {
       #       or any count on a line that smears a blocking signal still refuses — a [P3] tag cannot
       #       smuggle a blocking count past the reader. Confined to [P3]-leading lines: every non-P3
       #       line is read exactly as before.
-      if (p3note && !p3_smear && arm == 1 && frag ~ /^[^[:alnum:]()]*(a|an)[[:space:]-]/ && frag !~ ("(^|[^[:alnum:]])(" non_art_num ")([^[:alnum:]]|$)") && (cl " " frag " " _cue) !~ /(^|[^[:alnum:]])(remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
+      # ⛔ BOUND [P3] CUE TO CURRENT CLAUSE/SENTENCE (agent-infra#4665): `[P3] ... Not a correctness issue; the old path still runs.`
+      # must not let a live cue in a LATER clause/sentence refute an earlier non-blocking mention.
+      # Blank common abbreviations (`e.g.`, `i.e.`, `etc.`, `vs.`) and ellipses (`...`) first so in-token dots
+      # (`parser.py`, `obj.validate()`, `v2.0`) never truncate `_p3cue` prematurely under POSIX/BSD awk.
+      # ⚠️ DECLARED RESIDUAL: `[P3] a defect; still open.` / `[P3] a defect. Still open.` (or past an unlisted
+      # abbreviation + space) treats text after `;`/`. ` as a separate clause, matching the suffix-repair and indefinite-article repair gates above.
+      _p3cue = _cue
+      gsub(/(^|[^[:alnum:]])(e\.g|i\.e|etc|vs)\./, " ", _p3cue)
+      gsub(/\.\.\./, " ", _p3cue)
+      sub(/([;!?]|\.[[:space:]]).*$/, "", _p3cue)
+      if (p3note && !p3_smear && arm == 1 && frag ~ /^[^[:alnum:]()]*(a|an)[[:space:]-]/ && frag !~ ("(^|[^[:alnum:]])(" non_art_num ")([^[:alnum:]]|$)") && (cl " " frag " " _p3cue) !~ /(^|[^[:alnum:]])(remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
       print frag
     }
   }
@@ -3562,7 +3617,7 @@ BEGIN {
 '
 
 refuse_counted_clean() {
-  local _vl _vw _hit _hit2 _hit3 _one _dig _tail _bare _scan _src
+  local _vl _vw _hit _hit2 _hit3 _one _dig _tail _bare _scan _src _mut_flag _tscan
   CLEAN_COUNT_WORDS=""; CLEAN_COUNT_LINE=""
   # ⛔ EVERY VERDICT-SHAPED LINE IN THE ACCEPTED REGION IS READ, NOT ONLY THE FINAL ONE (P1/P2, fresh
   # review of #2288 — both MEASURED, both minted a signed clean record):
@@ -3595,7 +3650,11 @@ refuse_counted_clean() {
     # mutation control green-on-a-broken-blanking, i.e. it silently retired a shipped defence instead of
     # composing with it. A row with NO double quote has nothing to unquote, so it is metadata and only
     # metadata; a quote-bearing row keeps the finer rule.
-    if [[ "$_vl" != *'"'* ]] && grep -Fxq -f "$MUT_ROWS_FILE" <<<"$_vl" 2>/dev/null; then continue; fi
+    _mut_flag=0
+    if [ "$_src" != "$VERDICT_LINES_FILE" ] && [ -s "$MUT_ROWS_FILE" ] && grep -Fxq -f "$MUT_ROWS_FILE" <<<"$_vl" 2>/dev/null; then
+      if [[ "$_vl" != *'"'* ]]; then continue; fi
+      _mut_flag=1
+    fi
     # (b) an EARLIER verdict-shaped line that says ISSUES is a contradiction, whatever its count.
     # ONLY ON A VERDICT-SHAPED LINE: the count channel is the whole survivor set (a count can hide on
     # an unshaped line), but a bare mention of the word "issues" in prose is not a verdict — so this
@@ -3692,7 +3751,11 @@ refuse_counted_clean() {
     # parser".` still refuses). The second pass is therefore not a second blanking regime: it exists for
     # the EARLIER-VERDICT-SHAPED-ISSUES arm at the top of this loop, and re-reading the counts on the
     # verdict subset is idempotent (`_hit` breaks out of both loops at the first fragment).
-    _hit="$(printf '%s' "$_scan" | awk "$COUNT_SCAN_AWK")" \
+    if [ "$_mut_flag" = "1" ]; then
+      _tscan="${_scan#"${_scan%%[![:space:]]*}"}"
+      case "$_tscan" in '|'* ) ;; *) _scan="| $_scan" ;; esac
+    fi
+    _hit="$(printf '%s' "$_scan" | awk -v mut_row="$_mut_flag" "$COUNT_SCAN_AWK")" \
       || die "$E_SCAN" "the count classifier FAILED on this transcript line (awk rc=$?) — a failed scan is not an empty scan, so no verdict is recorded (transcript: $TRANSCRIPT)"
     [ -n "$_hit" ] || continue
     CLEAN_COUNT_WORDS="$(printf '%s' "$_hit" | head -1)"; CLEAN_COUNT_LINE="$_vl"; break
