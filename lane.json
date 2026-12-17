@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-suite-78.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/78-brief-enrichment-v2"
+    },
+    {
+      "kind": "sha",
+      "value": "b26831a55a30b86004246156038bbd30210db2eb"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite/.worktrees/gtm-suite-78"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 895,
+  "ended_at": 1797491076,
+  "exit_code": 0,
+  "heartbeat_at": 1797491076,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-gtm-suite-78-1797490181-p2321754-88470276",
+  "lease_until": 1797527676,
+  "pid": 2321754,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797490181,
+  "state": "DONE",
+  "tag": "gtm-suite-78",
+  "worktree": "/home/cmux/gtm-suite/.worktrees/gtm-suite-78"
+}
