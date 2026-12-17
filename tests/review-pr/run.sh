@@ -5790,8 +5790,8 @@ no_record; ck $? "§BX(28) …and nothing is recorded"
 # token test, so the old `^  return (_strip_attr(l) ~ .*` anchor matched NOTHING and every mutant
 # below would have been refused as "did not apply". `_r = 0` is the pre-narrowing exemption exactly;
 # `_PTOKEN_REVERT` is the PRE-FIX test (token only), which is what the word-vocabulary control needs.
-_STRIP_REVERT='s/^  _r = (s ~ .*$/  _r = 0/'
-_PTOKEN_REVERT='s/^  _r = (s ~ .*$/  _r = (s ~ \/[Pp][0-2]\/)/'
+_STRIP_REVERT='s/^  _r = has_bare_sev(s) || label(s)$/  _r = 0/'
+_PTOKEN_REVERT='s/^  _r = has_bare_sev(s) || label(s)$/  _r = has_bare_sev(s)/'
 MUT_BXT="$TMP/mutant-mut-table-header-blind.sh"
 sed -e 's/^      ok = (t ~ .*$/      ok = 1/' -e "$_STRIP_REVERT" "$SRC" > "$MUT_BXT"
 chmod +x "$MUT_BXT"
@@ -6916,16 +6916,44 @@ rm -f "$CG_ANCHOR_MUT"; reset
 # `_at_loop_delta` = 188 on this 4-dialect box, so pin = 1749 − 188 − 2 = 1559.
 # ── §CH (#4729): bare [Pp][0-2] must have non-alnum boundaries so identifiers like P15/P14/step1/http2 never false-block CLEAN ──
 echo; echo "§CH (#4729): bare [Pp][0-2] identifier-boundary guard"
-for _ident in 'P15' 'P14' 'P10' 'step1' 'http2'; do
+for _ident in 'P15' 'P14' 'P10' 'step1' 'http2' '(op1,"why",0.5)'; do
   reset; printf '| `tests/test_16586_rank_options_perf.py:84` — "draft %s competition" | mutant | row | UNVERIFIED |\nCLEAN\n' "$_ident" > "$TMP/reviewer-out"
   run "$SRC" 2284
   [ "$(rc_of)" = "0" ]; ck $? "a table row mentioning identifier '$_ident' does NOT false-block CLEAN (rc=$(rc_of), want 0)"
   [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
 done
-reset; printf '| P1 | scripts/x.sh:12 | real table blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+for _pair in 'P15|that P1 row' '(op1,"why",0.5)|that P1 row' 'step1|MUTATION (P1)' 'http2|that P2 mutant'; do
+  _ident="${_pair%%|*}"; _ref="${_pair#*|}"
+  reset
+  FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.py:12` %s | remove guard | %s | red |\nCLEAN\n' "$_ident" "$_ref" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "MUTATION ATTRIBUTION row with '$_ident' and '$_ref' does NOT false-block CLEAN (rc=$(rc_of), want 0)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+done
+reset
+FIXTURE_NO_MUTATION=1
+printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| P15 assertion | remove guard | that P1 row | P1 real blocker |\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
-[ "$(rc_of)" = "7" ]; ck $? "a table row with standalone P1 still BLOCKS CLEAN (rc=$(rc_of), want 7)"
+[ "$(rc_of)" = "7" ]; ck $? "MUTATION ATTRIBUTION row with standalone P1 alongside identifier/ref still BLOCKS CLEAN (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1571 ]; ck $? "assertion-count pin: >= 1571 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+reset; printf '| foo | P1 | scripts/x.sh:12 | real table blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "a non-first-cell table row with standalone P1 still BLOCKS CLEAN (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+MUT_CH="$TMP/mutant-4732-sub.sh"
+sed 's/^  _r = has_bare_sev(s) || label(s)$/  _r = (s ~ \/[Pp][0-2]\/) || label(s)/' "$SRC" > "$MUT_CH"
+chmod +x "$MUT_CH"
+if cmp -s "$SRC" "$MUT_CH"; then
+  fail "§CH mutation did not apply — _row_states_finding anchor changed"
+else
+  pass "§CH mutation applied (reverted _row_states_finding to substring check)"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.py:12` (op1,"why",0.5) | remove guard | that P1 row | red |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CH" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CH substring mutant false-blocks '(op1,\"why\",0.5)' + 'that P1 row' (rc=$(rc_of), want 7)"
+fi
+rm -f "$MUT_CH"; reset
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1585 ]; ck $? "assertion-count pin: >= 1585 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

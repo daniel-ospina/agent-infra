@@ -2853,10 +2853,24 @@ function _strip_attr(l,   s) {
 # already catches, and `_strip_attr` never removes a leading token.
 # `label()` writes the program-global LS/LE/DE/DEC/NOUN_CUE and the caller needs those for the SAME
 # line own `cue` computation, so they are saved and restored here rather than left clobbered.
+# #4732: standalone [Pp][0-2] check shared with label() so an identifier such
+# as P15, (op1,"why",0.5), step1, or http2 never triggers _row_states_finding().
+function has_bare_sev(s,   rs, a, b) {
+  rs = 1
+  while (rs <= length(s) && match(substr(s, rs), /[Pp][0-2]/)) {
+    a = rs + RSTART - 1; b = a + 1
+    if ((a > 1 && substr(s, a - 1, 1) ~ /[[:alnum:]_]/) || (b < length(s) && substr(s, b + 1, 1) ~ /[[:alnum:]_]/)) {
+      rs = b + 1
+      continue
+    }
+    return 1
+  }
+  return 0
+}
 function _row_states_finding(l,   s, _ls, _le, _de, _dec, _noun, _r) {
   s = _strip_attr(l)
   _ls = LS; _le = LE; _de = DE; _dec = DEC; _noun = NOUN_CUE
-  _r = (s ~ /[Pp][0-2]/) || label(s)
+  _r = has_bare_sev(s) || label(s)
   LS = _ls; LE = _le; DE = _de; DEC = _dec; NOUN_CUE = _noun
   return _r
 }
