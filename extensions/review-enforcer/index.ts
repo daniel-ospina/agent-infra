@@ -1930,34 +1930,101 @@ const PRFIX_CLEAN_VERDICTS = new Set(["clean", "clean-micro", "clean-low"]);
  */
 export function prfixForbiddenCommandReason(command: string): string | null {
   const masked = maskHeredocData(command);
-  if (mergeInvocationInText(masked) || isGhPrMergeCommand(masked)) {
-    return "a `gh pr merge` invocation";
+  const scan = scanTokens(masked);
+  const data = dataCharMask(scan);
+  const argWords = (segStart: number, segEnd: number): string[] => {
+    const startPos = scan.starts[segStart];
+    const endPos = scan.starts[segEnd] + scan.tokens[segEnd].length;
+    return splitArgvWords(scan.joined.slice(startPos, endPos)).map((w) => shellWord(w));
+  };
+  const gapHasUnquotedSeparator = (gapIndex: number): boolean => {
+    const gap = scan.gaps[gapIndex] ?? "";
+    if (!gap) return false;
+    const gapStart = (scan.starts[gapIndex] ?? 0) - gap.length;
+    for (let k = 0; k < gap.length; k++) {
+      if (!COMMAND_SEPARATOR.test(gap[k])) continue;
+      if (scan.mask[gapStart + k] === false) continue; // quoted separator is data
+      return true;
+    }
+    return false;
+  };
+  const segmentEnd = (i: number): number => {
+    let end = i;
+    while (end + 1 < scan.tokens.length && !gapHasUnquotedSeparator(end + 1)) end++;
+    return end;
+  };
+  const segmentStart = (i: number): number => {
+    let start = i;
+    while (start > 0 && !gapHasUnquotedSeparator(start)) start--;
+    return start;
+  };
+  for (let i = 0; i < scan.tokens.length; i++) {
+    if (isDataToken(scan, data, i) || !isCommandPositionAt(scan, i)) continue;
+    const w = shellWord(scan.tokens[i]);
+    if (!/(^|\/)gh$/.test(w)) continue;
+    const end = segmentEnd(i);
+    let j = i + 1;
+    while (j <= end) {
+      const a = shellWord(scan.tokens[j]);
+      if (GLOBAL_VALUE_FLAGS.has(a)) { j += 2; continue; }
+      if (a.startsWith("-")) { j++; continue; }
+      break;
+    }
+    const group = j <= end ? shellWord(scan.tokens[j]) : "";
+    if (group === "pr") {
+      const sub = j + 1 <= end ? shellWord(scan.tokens[j + 1]) : "";
+      if (!sub) continue;
+      if (!PR_NON_MERGE_SUBCOMMANDS.has(sub)) return "a `gh pr merge` invocation";
+      continue;
+    }
+    if (group === "api") {
+      for (let a = j + 1; a <= end; a++) {
+        const low = shellWord(scan.tokens[a]).toLowerCase();
+        const pathPart = low.replace(/[?#].*$/, "");
+        if (low.includes("mergepullrequest")) return "a mergePullRequest mutation";
+        if (
+          /(^|\/)merge(\/|$)/.test(pathPart) &&
+          (pathPart.includes("/pulls/") || pathPart.includes("/pull/"))
+        ) {
+          return "a `gh api .../merge` invocation";
+        }
+      }
+    }
   }
-  const lowerMasked = masked.toLowerCase();
-  if (lowerMasked.includes("mergepullrequest")) return "a mergePullRequest mutation";
   if (/(^|[^\w-])admin-merge\.sh(?=$|[^\w.-])/.test(masked)) {
     return "an admin-merge.sh invocation";
   }
-  const scan = scanTokens(masked);
-  let recordReviewAt = -1;
+  const recordValueFlags = new Set([
+    "--recorded-diff", "--recorded-head", "--expect-head", "--evidence", "--findings", "--findings-note",
+  ]);
+  const recordReadOnlyFlags = new Set([
+    "--check-carry", "--print-diff-hash", "--print-tier", "--flush-pending", "--recover-body",
+  ]);
   for (let i = 0; i < scan.tokens.length; i++) {
-    const w = shellWord(scan.tokens[i]);
-    const lower = w.toLowerCase();
-    const pathPart = lower.replace(/[?#].*$/, "");
-    if (
-      /(^|\/)merge(\/|$)/.test(pathPart) &&
-      (pathPart.includes("/pulls/") || pathPart.includes("/pull/"))
-    ) {
-      return "a `gh api .../merge` invocation";
-    }
-    if (/(^|\/)record-review\.sh$/.test(w)) {
-      recordReviewAt = i;
-      continue;
-    }
-    if (recordReviewAt >= 0 && i > recordReviewAt) {
-      if (PRFIX_CLEAN_VERDICTS.has(lower)) {
-        return `a clean-family recorder verdict ('${w}')`;
+    if (isDataToken(scan, data, i)) continue;
+    if (!/(^|\/)record-review\.sh$/.test(shellWord(scan.tokens[i]))) continue;
+    const argv = argWords(segmentStart(i), segmentEnd(i));
+    const rIdx = argv.findIndex((x) => /(^|\/)record-review\.sh$/.test(x));
+    if (rIdx < 0) continue;
+    const positionals: string[] = [];
+    let readOnly = false;
+    let delta = false;
+    for (let k = rIdx + 1; k < argv.length; k++) {
+      const a = argv[k];
+      if (a.startsWith("-")) {
+        const name = a.split("=", 1)[0];
+        if (recordValueFlags.has(name)) { if (!a.includes("=")) k++; continue; }
+        if (recordReadOnlyFlags.has(name)) readOnly = true;
+        if (name === "--delta") delta = true;
+        continue;
       }
+      positionals.push(a);
+    }
+    if (delta) return "a clean-family recorder verdict ('--delta')";
+    if (readOnly) continue;
+    const verdict = (positionals[2] ?? "clean").toLowerCase();
+    if (PRFIX_CLEAN_VERDICTS.has(verdict)) {
+      return `a clean-family recorder verdict ('${verdict === "clean" && positionals.length < 3 ? "clean (default)" : verdict}')`;
     }
   }
   return null;

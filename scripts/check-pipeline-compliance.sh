@@ -1146,12 +1146,14 @@ resolve_review_evidence() {
 
 # has_auto_rail_review_found_issues <comment-blob> <head>
 #   True iff a TRUSTED-author PR comment carries the head-bound auto-rail marker
-#   `<!-- auto-rail-review:review-found-issues:<head> -->` for EXACTLY <head>.
-#   Untrusted authors and markers naming other heads do not match. (#4704)
+#   `<!-- auto-rail-review:review-found-issues:<head> -->` (or the `:record`
+#   basis form) for EXACTLY <head>. Untrusted authors and markers naming other
+#   heads do not match. (#4704)
 has_auto_rail_review_found_issues() {
-  local blob="$1" head="$2" rec assoc body marker
+  local blob="$1" head="$2" rec assoc body marker marker_record
   [[ -n "$blob" && -n "$head" ]] || return 1
   marker="<!-- auto-rail-review:review-found-issues:$head -->"
+  marker_record="<!-- auto-rail-review:review-found-issues:$head:record -->"
   while IFS= read -r -d "$REVIEW_COMMENTS_REC_SEP" rec; do
     [ -n "$rec" ] || continue
     case "$rec" in
@@ -1163,7 +1165,7 @@ has_auto_rail_review_found_issues() {
     assoc="$(printf '%s' "$assoc" | tr -d '[:space:]')"
     [[ "$assoc" =~ $REVIEW_COMMENT_TRUSTED_ASSOC_RE ]] || continue
     case "$body" in
-      *"$marker"*) return 0 ;;
+      *"$marker"*|*"$marker_record"*) return 0 ;;
     esac
   done <<<"$blob"
   return 1
@@ -3593,6 +3595,18 @@ if [[ "$FAIL_ALL" == "1" ]]; then
     grep -E '❌ \[c\]|✅ \[c\]' "$P1224_BASE/ar5.log" >&2 || true
     P1224_FAILS=$((P1224_FAILS + 1))
   fi
+  echo "== SIMULATION: pass 4704f (#4704: trusted :record-basis marker also vetoes the head) =="
+  mkdir -p "$P1224_BASE/ar6"
+  p1224_fixtures "Fixes #1" "$(rec_marker clean)" "$(p1224_comment OWNER "<!-- auto-rail-review:review-found-issues:$FIX_HEAD:record -->")"
+  p1224_run "$P1224_BASE/ar6" "$P1224_BASE/ar6.log"
+  if [[ "$FAILURES" -eq 1 ]] && grep -q '❌ \[c\]' "$P1224_BASE/ar6.log" \
+    && grep -q 'auto-rail veto' "$P1224_BASE/ar6.log"; then
+    echo "  ✅ pass 4704f: a trusted :record-basis review-found-issues marker for this head vetoed the signed record (1 failure)"
+  else
+    echo "  ❌ pass 4704f: the :record-basis auto-rail veto did NOT refuse a head-bound record (failures=$FAILURES)" >&2
+    grep -E '❌ \[c\]|✅ \[c\]' "$P1224_BASE/ar6.log" >&2 || true
+    P1224_FAILS=$((P1224_FAILS + 1))
+  fi
 
   if [[ "$P1224_FAILS" -ne 0 ]]; then
     echo "  ❌ passes 1224a–q: $P1224_FAILS record-source assertion(s) failed" >&2
@@ -5550,7 +5564,7 @@ $big_filler"
     32 30 \
     'with BOTH repo filters on the carry path dropped (the admitted-comment filter AND the candidate scan), pass 32 flips to red (an earlier-head marker for premise-labs/tortoise drives a carry on this repo) while pass 30, whose marker names this repo, stays green — the binding is defence in depth, so removing one layer alone is not observably unsafe and the mutant says so by removing both'
   # ── #4704: head-bound auto-rail review-found-issues veto (self-test pin + mutation) ──
-  RV4704_VECTORS=(4704a 4704b 4704c 4704d 4704e 15c)
+  RV4704_VECTORS=(4704a 4704b 4704c 4704d 4704e 4704f 15c)
   RV4704_BAD=0; RV4704_MISSING=0
   for RV4704_P in "${RV4704_VECTORS[@]}"; do
     if grep -q "✅ pass $RV4704_P" "$RV1224_DIR/real.log"; then continue; fi

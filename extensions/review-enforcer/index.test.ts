@@ -9339,6 +9339,8 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
     "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean owner/repo --evidence comment:1",
     "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean-micro owner/repo",
     "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " clean-low owner/repo",
+    "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " --delta owner/repo",
+    "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40),
   ];
   for (const c of forbidden) {
     ok(prfixForbiddenCommandReason(c) !== null, `forbidden: ${c.slice(0, 70)}`);
@@ -9346,9 +9348,15 @@ test("#4704: isPrfixKind + prfixForbiddenCommandReason classify merge and clean-
   const allowed = [
     "git push -u origin fix/4704",
     "git commit -m fix",
+    "git commit -m \"gh pr merge is blocked\"",
+    "echo \"gh pr merge is blocked\"",
     "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " not-clean owner/repo --findings 1 --evidence comment:1",
+    "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " not-clean owner/repo --findings 1 --findings-note \"not clean\"",
+    "~/.pi/agent/scripts/record-review.sh 123 " + "a".repeat(40) + " not-clean owner/repo --findings 1 --findings-note \"not clean\" && git commit -m \"clean up\"",
     "~/.pi/agent/scripts/record-review.sh --check-carry 123 owner/repo",
     "gh pr view 123 --json headRefOid",
+    "gh pr view \"$PR\" --json headRefOid",
+    "gh pr checks $PR",
   ];
   for (const c of allowed) {
     equal(prfixForbiddenCommandReason(c), null, `allowed: ${c.slice(0, 70)}`);

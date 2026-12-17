@@ -4950,14 +4950,16 @@ post_review_evidence_comment() { # <marker> <repo> <pr> -> 0 visible, 1 not
   return 1
 }
 # ── #4704: head-bound auto-rail review-found-issues veto ──────────────────
-# auto-rail publishes `<!-- auto-rail-review:review-found-issues:<head> -->` when a
-# reviewer leaves blocking issues at that head. A trusted author's marker for the
-# EXACT head being attested forbids writing a clean-family record there — a fix
-# commit (new head) is required for a fresh review. Returns 0 found, 1 absent, 2
-# API read failed (caller fails closed).
+# auto-rail publishes `<!-- auto-rail-review:review-found-issues:<head> -->`
+# (and the `:record` basis form for a not-clean record) when a reviewer leaves
+# blocking issues at that head. A trusted author's marker for the EXACT head
+# being attested forbids writing a clean-family record there — a fix commit (new
+# head) is required for a fresh review. Returns 0 found, 1 absent, 2 API read
+# failed (caller fails closed).
 auto_rail_review_found_issues_check() { # <repo> <pr> <sha>
-  local repo="$1" pr="$2" sha="$3" have="" rc=0 marker rec assoc body
+  local repo="$1" pr="$2" sha="$3" have="" rc=0 marker marker_record rec assoc body
   marker="<!-- auto-rail-review:review-found-issues:$sha -->"
+  marker_record="<!-- auto-rail-review:review-found-issues:$sha:record -->"
   have="$(command gh api -H "Accept: application/vnd.github+json" \
     "repos/$repo/issues/$pr/comments?per_page=100" --paginate \
     --jq '.[] | "\(.author_association)\u001f\(.body | gsub("[\u001e\u001f]"; ""))" + "\u001e"' 2>/dev/null)" || rc=$?
@@ -4977,7 +4979,7 @@ auto_rail_review_found_issues_check() { # <repo> <pr> <sha>
       *) continue ;;
     esac
     case "$body" in
-      *"$marker"*) return 0 ;;
+      *"$marker"*|*"$marker_record"*) return 0 ;;
     esac
   done <<<"$have"
   return 1
