@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16615.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16607-three-spelling-merge-lockout"
+    },
+    {
+      "kind": "sha",
+      "value": "a07c0d4a03ff5140059d9464d1a984e52a9b32bf"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16615"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 700,
+  "ended_at": 1797500868,
+  "exit_code": 0,
+  "heartbeat_at": 1797500868,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16615-1797500168-p275512-c9c9a8d0",
+  "lease_until": 1797537468,
+  "pid": 275512,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797500168,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16615",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16615"
+}
