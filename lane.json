@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-plan-14910-c25.log"
+    },
+    {
+      "kind": "branch",
+      "value": "plan/14910-c25-containment-proposals"
+    },
+    {
+      "kind": "sha",
+      "value": "043986526e9e7511cbae76399c015f31126d393e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p0-plan-14910-c25"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 345,
+  "ended_at": 1797620347,
+  "exit_code": 0,
+  "heartbeat_at": 1797620347,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-p0-plan-14910-c25-1797620002-p713092-02c8e737",
+  "lease_until": 1797623347,
+  "pid": 713092,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797620002,
+  "state": "DONE",
+  "tag": "p0-plan-14910-c25",
+  "worktree": "/home/cmux/tortoise/.worktrees/p0-plan-14910-c25"
+}
