@@ -59,9 +59,11 @@ import contextlib
 import importlib.util
 import io
 import concurrent.futures
+import errno
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1762,3 +1764,57 @@ def test_T37e_concurrent_init_and_rebuild_no_toctou_fallback(box, tmp_path, monk
     monkeypatch.setattr(os, "listdir", race_listdir)
     assert mod._validate_cache_paths(os.path.dirname(race_target), race_target) is None
     assert os.path.isfile(os.path.join(race_target, mod.CACHE_MARKER))
+
+
+def test_T37f_symlink_marker_rejected_and_never_followed(box, tmp_path):
+    """Symlink CACHE_MARKER or cache target is rejected, never preserved, and never followed."""
+    mod, origin, _tmp = box
+    _fast_import_lanes(origin, 50)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("do-not-truncate", encoding="utf-8")
+
+    # 1. Pre-planted symlink CACHE_MARKER -> victim is rejected before locks and never truncated.
+    target = mod.lane_registry_cache_git(origin)
+    root = os.path.dirname(target)
+    os.makedirs(target)
+    sym_marker = os.path.join(target, mod.CACHE_MARKER)
+    os.symlink(str(victim), sym_marker)
+
+    rej = mod._validate_cache_paths(root, target)
+    assert rej is not None and "without ownership marker" in rej, rej
+    ok, detail, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt and len(records) == 50, (ok, detail, corrupt)
+    assert victim.read_text(encoding="utf-8") == "do-not-truncate"
+    assert not os.path.exists(target + ".lock")
+
+    # 2. _wipe_and_init_cache_locked unlinks symlink CACHE_MARKER instead of preserving/truncating it.
+    wipe_target = str(tmp_path / "wipe-cache" / "w.git")
+    os.makedirs(wipe_target)
+    wipe_marker = os.path.join(wipe_target, mod.CACHE_MARKER)
+    os.symlink(str(victim), wipe_marker)
+    mod._wipe_and_init_cache_locked(wipe_target, time.monotonic() + 20.0)
+    assert not os.path.islink(wipe_marker)
+    assert stat.S_ISREG(os.lstat(wipe_marker).st_mode)
+    assert victim.read_text(encoding="utf-8") == "do-not-truncate"
+
+    # 3. _write_cache_marker refuses to follow a pre-planted symlink via O_NOFOLLOW.
+    nofol_target = str(tmp_path / "nofol-cache" / "n.git")
+    os.makedirs(nofol_target)
+    os.symlink(str(victim), os.path.join(nofol_target, mod.CACHE_MARKER))
+    with pytest.raises(OSError) as exc_info:
+        mod._write_cache_marker(nofol_target)
+    if hasattr(os, "O_NOFOLLOW"):
+        assert exc_info.value.errno == errno.ELOOP
+    assert victim.read_text(encoding="utf-8") == "do-not-truncate"
+
+    # 4. Pre-planted symlink at target itself -> ext_dir is rejected cleanly via lexists/islink.
+    shutil.rmtree(target)
+    ext_dir = tmp_path / "ext-target"
+    ext_dir.mkdir()
+    os.symlink(str(ext_dir), target)
+    rej2 = mod._validate_cache_paths(root, target)
+    assert rej2 is not None and "not a directory" in rej2, rej2
+    ok2, detail2, records2, corrupt2 = mod._read_remote_from(origin, 20.0)
+    assert ok2 and not corrupt2 and len(records2) == 50, (ok2, detail2, corrupt2)
+    assert os.listdir(ext_dir) == []
+    assert not os.path.exists(target + ".lock")
