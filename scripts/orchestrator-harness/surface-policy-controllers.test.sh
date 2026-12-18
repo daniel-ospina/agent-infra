@@ -190,21 +190,45 @@ else
   bad "T2d: fast-path/evaluate order wrong (fp=${ln_fp:-none} ev=${ln_ev:-none})"
 fi
 
-# [redfix] requires exact "$HEAD_N harness" — extract case header and drive it against human vs harness vs empty
-rf_pat="$(grep -nF 'case "${_rf_orig:-}" in' "$ORCH" | head -n 1 | cut -d: -f1)"
-if [ -n "$rf_pat" ] && grep -qF '"$HEAD_N harness")' "$ORCH"; then
-  _rf_check() {
-    local HEAD_N="$1" _rf_orig="$2"
-    case "${_rf_orig:-}" in
-      "$HEAD_N harness") return 0 ;;
-      *) return 1 ;;
-    esac
+# [redfix] requires exact "$HEAD_N harness" — extract and drive the SHIPPED case block from orch-loop.sh
+sed -n '/^          RF_WHY="/,/^          esac$/p' "$ORCH" > "$TMP/t2e_redfix.sh"
+if [ -s "$TMP/t2e_redfix.sh" ] && /bin/bash -n "$TMP/t2e_redfix.sh" 2>/dev/null; then
+  mkdir -p "$TMP/t2e-O/state"
+  _t2e_run() {
+    local pr="$1" orig_mode="$2" orig_val="$3"
+    local log="$TMP/t2e-$pr.log"
+    : > "$log"
+    printf '%s\n' "$SHA1" > "$TMP/t2e-O/state/parked-$pr"
+    printf 'rail refused 3 time(s)\n' > "$TMP/t2e-O/state/parkreason-$pr"
+    if [ "$orig_mode" = "set" ]; then
+      printf '%s\n' "$orig_val" > "$TMP/t2e-O/state/parkorigin-$pr"
+    else
+      rm -f "$TMP/t2e-O/state/parkorigin-$pr"
+    fi
+    ( O="$TMP/t2e-O"; PR="$pr"; HEAD_N="$SHA1"; LOG="$log"; . "$TMP/t2e_redfix.sh" ) >/dev/null 2>&1
   }
-  _rf_check "$SHA1" "$SHA1 harness" && ok "T2e: [redfix] pattern accepts '<head> harness'" || bad "T2e: rejected harness"
-  ! _rf_check "$SHA1" "$SHA1 human" && ok "T2e: [redfix] pattern rejects '<head> human'" || bad "T2e: accepted human"
-  ! _rf_check "$SHA1" "" && ok "T2e: [redfix] pattern rejects empty parkorigin" || bad "T2e: accepted empty"
+  _t2e_run 22 set "$SHA1 harness"
+  [ ! -e "$TMP/t2e-O/state/parked-22" ] && [ ! -e "$TMP/t2e-O/state/parkorigin-22" ] && [ ! -e "$TMP/t2e-O/state/parkreason-22" ] \
+    && grep -qF "lifted:" "$TMP/t2e-22.log" \
+    && ok "T2e: shipped [redfix] lifts '<head> harness' park (clears all 3 files)" \
+    || bad "T2e: shipped [redfix] did not lift '<head> harness' park"
+  _t2e_run 23 set "$SHA1 human"
+  [ -e "$TMP/t2e-O/state/parked-23" ] && [ -e "$TMP/t2e-O/state/parkorigin-23" ] && [ -e "$TMP/t2e-O/state/parkreason-23" ] \
+    && grep -qF "NOT lifted:" "$TMP/t2e-23.log" \
+    && ok "T2e: shipped [redfix] refuses '<head> human' park (preserves all 3 files)" \
+    || bad "T2e: shipped [redfix] lifted '<head> human' park!"
+  _t2e_run 24 absent ""
+  [ -e "$TMP/t2e-O/state/parked-24" ] && [ -e "$TMP/t2e-O/state/parkreason-24" ] \
+    && grep -qF "NOT lifted:" "$TMP/t2e-24.log" \
+    && ok "T2e: shipped [redfix] refuses missing parkorigin (preserves parked & parkreason)" \
+    || bad "T2e: shipped [redfix] lifted park with missing parkorigin!"
+  _t2e_run 25 set "2222222222222222222222222222222222222222 harness"
+  [ -e "$TMP/t2e-O/state/parked-25" ] && [ -e "$TMP/t2e-O/state/parkorigin-25" ] && [ -e "$TMP/t2e-O/state/parkreason-25" ] \
+    && grep -qF "NOT lifted:" "$TMP/t2e-25.log" \
+    && ok "T2e: shipped [redfix] refuses stale-head harness park (preserves all 3 files)" \
+    || bad "T2e: shipped [redfix] lifted stale-head harness park!"
 else
-  bad "T2e: [redfix] parkorigin case missing in orch-loop.sh"
+  bad "T2e: could not extract or parse shipped [redfix] parkorigin block from orch-loop.sh"
 fi
 
 # refresh_parked_counts wraps [parked-count:begin..end] with zero `local` vars inside markers,
@@ -290,6 +314,33 @@ if [ -s "$TMP/t2n_cired.sh" ] && /bin/bash -n "$TMP/t2n_cired.sh" 2>/dev/null; t
   eq "$t2n_emp" "" "T2n: 0-byte surface_policy.py blocks docs-lint fixer in CI_RED loop"
 else
   bad "T2n: could not extract or parse CI_RED matches-guard loop from orch-loop.sh"
+fi
+
+# [P3] #4811 R4: GREEN gate-authority arm refuses unpinned merge when HEAD_N is non-40-hex and _sp_active=1
+sed -n '/^      GREEN)$/,/^      PENDING:\*)$/p' "$ORCH" | sed '$d' | sed '$s/ ;;$//' | sed '1d' > "$TMP/t2o_green.sh"
+if [ -s "$TMP/t2o_green.sh" ] && /bin/bash -n "$TMP/t2o_green.sh" 2>/dev/null; then
+  mkdir -p "$TMP/t2o-O/state"
+  : > "$TMP/t2o.spy"; : > "$TMP/t2o.log"
+  ( PR=1771; OR="daniel-ospina/tortoise"; MERGE_AUTHORITY="gate"; V="GREEN"; HEAD_N="deadbeef"
+    _sp_active=1; SURF_VERDICT="PASS"; BASE_BR="main"; LOG="$TMP/t2o.log"; O="$TMP/t2o-O"
+    stg_lvl_start() { :; }
+    disp() { :; }
+    gh_bounded() {
+      printf 'GH %s\n' "$*" >> "$TMP/t2o.spy"
+      case " $* " in
+        *"baseRefName"*) printf 'main\n'; return 0 ;;
+      esac
+      return 0
+    }
+    . "$TMP/t2o_green.sh" ) >/dev/null 2>&1
+  if grep -q 'pr merge' "$TMP/t2o.spy"; then
+    bad "T2o: GREEN allowed unpinned gh pr merge for non-40-hex HEAD_N: $(tr '\n' ';' < "$TMP/t2o.spy")"
+  else
+    ok "T2o: GREEN blocks unpinned gh pr merge for non-40-hex HEAD_N when _sp_active=1"
+  fi
+  has "$(cat "$TMP/t2o.log")" "GREEN merge blocked: HEAD_N='deadbeef' is not a 40-hex SHA" "T2o: GREEN logs non-40-hex refusal"
+else
+  bad "T2o: could not extract or parse shipped GREEN arm from orch-loop.sh"
 fi
 
 echo "=== T3: pr-sickness.sh ps_decide + ps_review_decide + PS_DRY_RUN + HOLD_INFLIGHT + missing ==="

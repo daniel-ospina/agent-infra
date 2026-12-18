@@ -7932,11 +7932,15 @@ while true; do
             fi
             if [ "$_live_base_ok" = "1" ]; then
               _m_pin=()
+              _m_is40=0
               case "${HEAD_N:-}" in
                 [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
-                  _m_pin=(--match-head-commit "$HEAD_N") ;;
+                  _m_is40=1; _m_pin=(--match-head-commit "$HEAD_N") ;;
               esac
-              if gh_bounded pr merge "$PR" --repo "$OR" --squash ${_m_pin[@]+"${_m_pin[@]}"} >>"$LOG" 2>&1; then
+              if [ "$_m_is40" = "0" ] && [ "${_sp_active:-0}" = "1" ]; then
+                echo "#$PR GREEN merge blocked: HEAD_N='${HEAD_N:-<empty>}' is not a 40-hex SHA (never merge unpinned when surface-policy active)" >>"$LOG"
+                disp "$PR" "${HEAD_N:-}" GREEN wait "non-40-hex head blocked (never merge unpinned)"
+              elif gh_bounded pr merge "$PR" --repo "$OR" --squash ${_m_pin[@]+"${_m_pin[@]}"} >>"$LOG" 2>&1; then
                 echo "#$PR MERGED" >>"$LOG"; disp "$PR" "${HEAD_N:-}" GREEN act "merged (gate authority)"
               else
                 echo "#$PR merge fail" >>"$LOG"; disp "$PR" "${HEAD_N:-}" GREEN wait "gate-authority merge FAILED (retried next cycle)"
