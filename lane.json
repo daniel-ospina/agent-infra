@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-p0-impl-13034-1797571367-p401598-ff451d04",
+  "_sha": "937173c6a1f77d1fe39c5194cc703b2d73e1fd15",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-impl-13034.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/13034-currency-position-residuals"
+    },
+    {
+      "kind": "sha",
+      "value": "f19d69df6eadf538c43d7eff7fe5e3c9d2153d02"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/p0-impl-13034"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1195,
+  "ended_at": 1797572562,
+  "exit_code": 0,
+  "heartbeat_at": 1797572562,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-p0-impl-13034-1797571367-p401598-ff451d04",
+  "lease_until": 1797576762,
+  "pid": 401598,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797571367,
+  "state": "DONE",
+  "tag": "p0-impl-13034",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/p0-impl-13034"
+}
