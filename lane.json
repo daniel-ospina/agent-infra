@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w2a-14000.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14000-postgres-bm25-tokenisation"
+    },
+    {
+      "kind": "sha",
+      "value": "1f92c3bf3697c8a7455cec3d1cd8962539d4e137"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/w2a-14000"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 595,
+  "ended_at": 1797629443,
+  "exit_code": 0,
+  "heartbeat_at": 1797629443,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-w2a-14000-1797628848-p2914319-3d605487",
+  "lease_until": 1797666043,
+  "pid": 2914319,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797628848,
+  "state": "DONE",
+  "tag": "w2a-14000",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/w2a-14000"
+}
