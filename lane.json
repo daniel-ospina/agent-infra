@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16715.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16668-w2b1-derived-structural-grounding"
+    },
+    {
+      "kind": "sha",
+      "value": "cc28cc9b35f3ec627764fe881ee5b96d5af1265b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16715"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1091,
+  "ended_at": 1797563603,
+  "exit_code": 0,
+  "heartbeat_at": 1797563603,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16715-1797562512-p3154026-94c168b9",
+  "lease_until": 1797600203,
+  "pid": 3154026,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797562512,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16715",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16715"
+}
