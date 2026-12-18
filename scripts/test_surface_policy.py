@@ -831,6 +831,32 @@ def test_fetch_pr_changed_files_and_diff_truncation():
     assert st == "OK"
     assert files is not None and files[0]["previous_filename"] == "config/surface-manifest.yml"
 
+    # GraphQL-files branch must also run post-fetch TOCTOU re-verify (#4811 P3)
+    def _gh_gql_toctou(args):
+        if args[:2] == ["pr", "view"]:
+            return json.dumps(
+                {
+                    "headRefOid": H2,
+                    "baseRefName": "main",
+                    "baseRefOid": B1,
+                    "changedFiles": 1,
+                }
+            )
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    st_t, files_t = sp.fetch_pr_changed_files(
+        REPO,
+        5,
+        head_sha=H1,
+        expected_base_ref="main",
+        changed_files=1,
+        graphql_files=[{"path": "README.md", "previousFilename": None}],
+        live_head_sha=H1,
+        live_base_ref="main",
+        gh_text_fn=_gh_gql_toctou,
+    )
+    assert (st_t, files_t) == ("UNREADABLE", None)
+
     # Diff missing entries (< changed_files) falls back to REST
     fstate = sp.classify_pr_files_from_diff_or_rest(
         REPO,
@@ -984,6 +1010,13 @@ def test_orch_parity_deployed_self_dir_and_cli_flag(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_INFRA_PATH", str(repo_root))
     assert dep_mod.check_orch_harness_parity() is False
 
+    # Even when all 6 files exist inside deployed $O, missing/invalid AGENT_INFRA_PATH must fail closed (#4811 P2)
+    monkeypatch.delenv("AGENT_INFRA_PATH", raising=False)
+    assert dep_mod.check_orch_harness_parity() is False
+    monkeypatch.setenv("AGENT_INFRA_PATH", str(tmp_path / "no-such-repo"))
+    assert dep_mod.check_orch_harness_parity() is False
+    monkeypatch.setenv("AGENT_INFRA_PATH", str(repo_root))
+
     # CLI evaluate --enforce-orch-parity must return HOLD_DEPLOY_SKEW against fake gh
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -1056,7 +1089,7 @@ def test_park_write_validation_preserve_and_rollback(tmp_path):
     assert (sd / "parkorigin-10").read_text() == f"{H1} human\n"
     assert (sd / "parkreason-10").read_text() == "human reason\n"
 
-    # preserve_existing_reason: preserves existing reason without stamping parkorigin
+    # preserve_existing_reason: preserves unattributed/human reason without stamping parkorigin
     sd2 = tmp_path / "state2"
     sd2.mkdir()
     (sd2 / "parkreason-7").write_text("human note\n", encoding="utf-8")
@@ -1064,6 +1097,39 @@ def test_park_write_validation_preserve_and_rollback(tmp_path):
     assert (sd2 / "parked-7").read_text() == f"{H1}\n"
     assert (sd2 / "parkreason-7").read_text() == "human note\n"
     assert not (sd2 / "parkorigin-7").exists()
+
+    # Prior harness rail-cap park at H1 followed by H2 with preserve_existing_reason=True must
+    # refresh all three files so parkorigin never stays stuck at "<H1> harness" (#4811 P2).
+    sd2b = tmp_path / "state2b"
+    sp.park_write(str(sd2b), 8, H1, f"rail refused 3 time(s) at head={H1}", origin="harness")
+    sp.park_write(
+        str(sd2b),
+        8,
+        H2,
+        f"rail refused 3 time(s) at head={H2}",
+        origin="harness",
+        preserve_human=True,
+        preserve_existing_reason=True,
+    )
+    assert (sd2b / "parked-8").read_text() == f"{H2}\n"
+    assert (sd2b / "parkorigin-8").read_text() == f"{H2} harness\n"
+    assert (sd2b / "parkreason-8").read_text() == f"rail refused 3 time(s) at head={H2}\n"
+
+    # Prior human park at H1 followed by H2 with preserve_existing_reason=True keeps human reason & origin.
+    sd2c = tmp_path / "state2c"
+    sp.park_write(str(sd2c), 9, H1, "human hold at H1", origin="human")
+    sp.park_write(
+        str(sd2c),
+        9,
+        H2,
+        f"rail refused 3 time(s) at head={H2}",
+        origin="harness",
+        preserve_human=True,
+        preserve_existing_reason=True,
+    )
+    assert (sd2c / "parked-9").read_text() == f"{H2}\n"
+    assert (sd2c / "parkorigin-9").read_text() == f"{H1} human\n"
+    assert (sd2c / "parkreason-9").read_text() == "human hold at H1\n"
 
     # Rollback on write 2 failure (_was_parked_at_head=1): stray dir at parkorigin-20
     sd3 = tmp_path / "state3"

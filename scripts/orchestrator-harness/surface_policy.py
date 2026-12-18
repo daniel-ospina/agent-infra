@@ -800,6 +800,9 @@ def fetch_pr_changed_files(
     if graphql_files is not None:
         g_ok = _graphql_files_complete(graphql_files, cf_val)
         if g_ok is not None:
+            post_meta = fetch_pr_meta(norm_repo, pr_num, gh_text_fn=gh_text_fn)
+            if not _meta_matches(post_meta, head_sha=head_sha, expected_base_ref=expected_base_ref):
+                return ("UNREADABLE", None)
             return ("OK", g_ok)
 
     # Paginated REST fallback
@@ -1225,6 +1228,9 @@ def check_orch_harness_parity(repo_harness_dir: Optional[Path] = None) -> bool:
             cand = Path(ai_root) / "scripts" / "orchestrator-harness" if ai_root else None
             if cand is not None and cand.is_dir():
                 src_dir = cand
+        if src_dir.resolve() == orch_path.resolve():
+            # Cannot verify parity by comparing deployed $O to itself — fail closed (skew unverifiable).
+            return False
     for fname in ORCH_PARITY_FILES:
         src = src_dir / fname
         dst = orch_path / fname
@@ -1668,6 +1674,8 @@ def park_write(
             if s_origin[0] == "reg"
             else ""
         )
+        origin_parts = cur_origin.split()
+        cur_origin_is_harness = len(origin_parts) == 2 and origin_parts[1] == "harness"
         if cur_parked == head and cur_origin == f"{head} human":
             if origin == "human" or preserve_human:
                 return
@@ -1678,7 +1686,7 @@ def park_write(
             (parked_path, s_parked[0], s_parked[1], s_parked[2]),
         )
         try:
-            if preserve_existing_reason and s_reason[0] == "reg" and len(s_reason[1]) > 0:
+            if preserve_existing_reason and s_reason[0] == "reg" and len(s_reason[1]) > 0 and not cur_origin_is_harness:
                 _write_exact(parked_path, f"{head}\n".encode("utf-8"))
             else:
                 _write_exact(reason_path, f"{reason}\n".encode("utf-8"))

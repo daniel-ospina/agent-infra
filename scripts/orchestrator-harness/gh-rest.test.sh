@@ -80,7 +80,8 @@ case "$path" in
       exit 0 ;;
   *"/status")             # legacy commit status (StatusContext) — not a check run
       printf '{"statuses":[{"context":"vercel/deploy","state":"pending","target_url":"https://vercel/1","creator":{"login":"vercel"}}]}'; exit 0 ;;
-  *"/pulls/8833")         printf '%s' '{"number":8833,"title":"fix","state":"open","merged_at":null,"mergeable":true,"mergeable_state":"clean","draft":false,"head":{"ref":"fix/thing","sha":"75c0353907f016cf71661d8a6b11f61bf4d5092f"},"base":{"ref":"main"},"html_url":"https://example/8833","comments":7}'; exit 0 ;;
+  *"/pulls/8833")         printf '%s' '{"number":8833,"title":"fix","state":"open","merged_at":null,"mergeable":true,"mergeable_state":"clean","draft":false,"head":{"ref":"fix/thing","sha":"75c0353907f016cf71661d8a6b11f61bf4d5092f"},"base":{"ref":"main","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"changed_files":3,"auto_merge":null,"html_url":"https://example/8833","comments":7}'; exit 0 ;;
+  *"/pulls/8834")         printf '%s' '{"number":8834,"title":"auto","state":"open","merged_at":null,"mergeable":true,"mergeable_state":"clean","draft":false,"head":{"ref":"fix/auto","sha":"75c0353907f016cf71661d8a6b11f61bf4d5092f"},"base":{"ref":"main","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":2,"auto_merge":{"enabled_by":{"login":"bot"},"merge_method":"squash"},"html_url":"https://example/8834","comments":0}'; exit 0 ;;
   *"/pulls/8229")         printf '%s' '{"number":8229,"state":"open","merged_at":null,"mergeable":false,"mergeable_state":"dirty","draft":false,"head":{"ref":"x","sha":"deadbeef"}}'; exit 0 ;;
   *"/pulls?state="*)      printf '%s' '[{"number":9001,"title":"unrelated newest","state":"open","merged_at":null,"mergeable":true,"mergeable_state":"clean","draft":false,"head":{"ref":"other","sha":"o1"}},{"number":3,"title":"c","state":"open","merged_at":null,"mergeable":true,"mergeable_state":"clean","draft":false,"head":{"ref":"c","sha":"c3"}},{"number":2,"title":"b","state":"open","merged_at":null,"mergeable":true,"mergeable_state":"clean","draft":false,"head":{"ref":"b","sha":"b2"}}]'; exit 0 ;;
   *"/issues?state="*)     printf '%s' '[{"number":900,"title":"a pull request","state":"open","pull_request":{"url":"x"}},{"number":8491,"title":"real issue","state":"open","labels":[{"name":"P0-blocker"}]},{"number":8492,"title":"another","state":"open","labels":[]}]'; exit 0 ;;
@@ -762,6 +763,17 @@ out="$(gql_run pr view 8833 --repo o/r --json state,headRefOid 2>&1)"; _rc=$?
 _pv_ok="$(printf '%s' "$out" | json_eq 'd["state"]=="OPEN" and d["headRefOid"].startswith("75c0353")')"
 ck "§GQL …and the per-PR read (the merge gate's input) still answers over REST" \
    "$([ "$_rc" -eq 0 ] && [ "${_pv_ok:-1}" = 0 ] && echo 0 || echo 1)"
+out="$(gql_run pr view 8833 --repo o/r --json headRefOid,baseRefName,baseRefOid,changedFiles,autoMergeRequest 2>&1)"; _rc=$?
+_sp_ok="$(printf '%s' "$out" | json_eq 'd["baseRefOid"]=="a"*40 and d["changedFiles"]==3 and d["autoMergeRequest"] is None and d["baseRefName"]=="main"')"
+ck "§GQL pr view serves baseRefOid, changedFiles, and autoMergeRequest=null over REST (#4811)" \
+   "$([ "$_rc" -eq 0 ] && [ "${_sp_ok:-1}" = 0 ] && ! has 'graphql' "$(cat "$TMP/gql.log")" && echo 0 || echo 1)"
+out="$(gql_run pr view 8834 --repo o/r --json autoMergeRequest 2>&1)"; _rc=$?
+_am_ok="$(printf '%s' "$out" | json_eq 'isinstance(d["autoMergeRequest"], dict) and d["autoMergeRequest"]["merge_method"]=="squash"')"
+ck "§GQL pr view serves non-null autoMergeRequest object over REST (#4811)" \
+   "$([ "$_rc" -eq 0 ] && [ "${_am_ok:-1}" = 0 ] && echo 0 || echo 1)"
+gql_run pr list --repo o/r --json number,changedFiles >/dev/null 2>&1 || true
+ck "§GQL pr list --json changedFiles still delegates (REST /pulls list omits changed_files)" \
+   "$(has 'pr list --repo o/r --json number,changedFiles' "$(cat "$TMP/gql.log")" && echo 0 || echo 1)"
 out="$(gql_run issue list --repo o/r --label P0-blocker --json number,title 2>&1)"; _rc=$?
 # The LABEL is passed as a REST query parameter, so the filter is the API's — the stub ignores it and
 # returns the unfiltered fixture, which is what makes BOTH halves assertable: the parameter must be on
