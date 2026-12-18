@@ -97,10 +97,20 @@ command -v git >/dev/null 2>&1 || { echo "❌ git is required to drive the claim
 
 echo "==> merge-reminder self-test ($HERE)"
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/merge-reminder.XXXXXX")"
+# macOS sets TMPDIR with a trailing '/'; strip it so $TMP/$O matches Path(args.o) without '//'.
+_tmp_root="${TMPDIR:-/tmp}"
+while [ "${#_tmp_root}" -gt 1 ] && [ "${_tmp_root%/}" != "$_tmp_root" ]; do _tmp_root="${_tmp_root%/}"; done
+TMP="$(mktemp -d "${_tmp_root%/}/merge-reminder.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 FX="$TMP/fx"; O="$TMP/o"; REV="$TMP/reviews"; BIN="$TMP/bin"; REPO_SRC="$TMP/repo"
 mkdir -p "$FX" "$O/state" "$O/logs" "$REV" "$BIN"
+PY_LINUX="$TMP/run-linux.py"
+cat > "$PY_LINUX" <<'PY'
+import runpy, sys
+sys.platform = "linux"
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
 HEAD=1111111111111111111111111111111111111111
 OTHER=2222222222222222222222222222222222222222
 SLUG=daniel-ospina/agent-infra
@@ -709,11 +719,29 @@ ck "§16e an unresolvable pinned commit is [unknown], not [current]" \
 # ═══ §17 the TIMER: installed and VERIFIED, or refused loudly ══════════════════════════════════
 # A reminder nothing schedules is a file. The installer must (a) render the schedule, (b) LOAD it, and
 # (c) verify it is loaded — and a box with no scheduler must say so (exit 3) rather than install
-# nothing quietly. Driven with a stub `systemctl` on PATH and a throwaway $HOME, so no real schedule
-# is touched. (macOS's launchd arm is the same shape and is `plutil -lint`-gated in the shipped code;
-# it is not driven here because this suite runs on Linux in CI.)
+# nothing quietly. Driven with a stub `systemctl` on PATH, `$PY_LINUX` (forcing `sys.platform =
+# "linux"`), fail-loud `launchctl`/`crontab` canary stubs in `$TMP/sysbin`, and a throwaway $HOME, so
+# no real host scheduler or macOS `gui/<uid>` LaunchAgent is ever touched. (macOS's launchd arm is
+# driven hermetically in §24d/§24e.)
 echo "-- §17 timer install"
 H2="$TMP/home2"; mkdir -p "$H2" "$TMP/sysbin" "$TMP/nosched"
+cat > "$TMP/sysbin/launchctl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FIXTURE:-$TMP}/launchctl-violation.txt"
+printf '⛔ TEST VIOLATION: launchctl must never be invoked by Linux timer tests (%s)\n' "$*" >&2
+exit 99
+STUB
+cat > "$TMP/sysbin/crontab" <<'STUB'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -l) printf 'no crontab for tester\n' >&2; exit 1 ;;
+  *)
+    printf '%s\n' "$*" >> "${FIXTURE:-$TMP}/crontab-violation.txt"
+    printf '⛔ TEST VIOLATION: crontab write must never reach real cron from sysbin (%s)\n' "$*" >&2
+    exit 99 ;;
+esac
+STUB
+chmod +x "$TMP/sysbin/launchctl" "$TMP/sysbin/crontab"
 cat > "$TMP/sysbin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FIXTURE/systemctl.txt"
@@ -725,7 +753,7 @@ exit 0
 STUB
 chmod +x "$TMP/sysbin/systemctl"
 out3="$(env HOME="$H2" FIXTURE="$FX" PATH="$TMP/sysbin:/usr/bin:/bin" \
-        python3 "$SUT" --o "$O" --install-timer --interval 600 2>&1)"; rc3=$?
+        "$PY3" "$PY_LINUX" "$SUT" --o "$O" --install-timer --interval 600 2>&1)"; rc3=$?
 ck "§17 the timer was installed and reported loaded (rc=$rc3)" "$([ "$rc3" -eq 0 ] && echo 0 || echo 1)"
 ck "§17 a systemd USER timer + service were rendered" \
    "$([ -s "$H2/.config/systemd/user/merge-reminder.timer" ] && [ -s "$H2/.config/systemd/user/merge-reminder.service" ] && echo 0 || echo 1)"
@@ -743,14 +771,14 @@ exit 0
 STUB
 chmod +x "$TMP/sysbin/systemctl"
 out3="$(env HOME="$H2" FIXTURE="$FX" PATH="$TMP/sysbin:/usr/bin:/bin" \
-        python3 "$SUT" --o "$O" --install-timer 2>&1)"; rc3=$?
+        "$PY3" "$PY_LINUX" "$SUT" --o "$O" --install-timer 2>&1)"; rc3=$?
 ck "§17b an UNVERIFIED load exits 3 and names the remedy (rc=$rc3)" \
    "$([ "$rc3" -eq 3 ] && qF 'NOT active' "$out3" && echo 0 || echo 1)"
 # ...and with no scheduler at all, a LOUD refusal (never a silent no-op). PATH is a dir with NEITHER
 # tool — and NOT /usr/bin, which carries `crontab`: a "no scheduler" case that fell through to cron
 # would EDIT THE USER'S CRONTAB from a test.
 out3="$(env HOME="$H2" FIXTURE="$FX" PATH="$TMP/nosched" \
-        "$PY3" "$SUT" --o "$O" --install-timer 2>&1)"; rc3=$?
+        "$PY3" "$PY_LINUX" "$SUT" --o "$O" --install-timer 2>&1)"; rc3=$?
 ck "§17c no scheduler at all is exit 3 with the remedy (rc=$rc3)" \
    "$([ "$rc3" -eq 3 ] && qF 'no scheduler on this box' "$out3" && echo 0 || echo 1)"
 # --uninstall-timer removes what the installer wrote.
@@ -760,7 +788,7 @@ exit 0
 STUB
 chmod +x "$TMP/sysbin/systemctl"
 env HOME="$H2" FIXTURE="$FX" PATH="$TMP/sysbin:/usr/bin:/bin" \
-  python3 "$SUT" --o "$O" --uninstall-timer >/dev/null 2>&1
+  "$PY3" "$PY_LINUX" "$SUT" --o "$O" --uninstall-timer >/dev/null 2>&1
 ck "§17d --uninstall-timer removes the unit and the service" \
    "$([ ! -e "$H2/.config/systemd/user/merge-reminder.timer" ] && [ ! -e "$H2/.config/systemd/user/merge-reminder.service" ] && echo 0 || echo 1)"
 
@@ -919,13 +947,13 @@ exit 2
 STUB
 chmod +x "$TMP/cronbin/crontab"
 H3="$TMP/home3"; mkdir -p "$H3"
-out3="$(env HOME="$H3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$O" \
+out3="$(env HOME="$H3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
         --install-timer --interval 600 2>&1)"; rc3=$?
 ck "§21 install with no systemd uses the crontab and VERIFIES it (rc=$rc3)" \
    "$([ "$rc3" -eq 0 ] && qF 'tortoise-merge-reminder' "$(cat "$FX/crontab.txt" 2>/dev/null)" && echo 0 || echo 1)"
 ck "§21 the entry is QUOTED (a path with a space must still run)" \
    "$(qF "O='$O'" "$(cat "$FX/crontab.txt" 2>/dev/null)" && echo 0 || echo 1)"
-env HOME="$H3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$O" \
+env HOME="$H3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
   --uninstall-timer >/dev/null 2>&1
 ck "§21 --uninstall-timer removes the crontab entry (the arm install created)" \
    "$(grep -q 'tortoise-merge-reminder' "$FX/crontab.txt" 2>/dev/null && echo 1 || echo 0)"
@@ -1283,7 +1311,7 @@ ck "§24a (and it does not claim the box is STOPPED: rc=$brc)" \
 # reported itself active, so the reminder never ran at all.
 H4="$TMP/home4"; mkdir -p "$H4"
 env HOME="$H4" FIXTURE="$FX" PATH="$TMP/sysbin:/usr/bin:/bin" \
-  python3 "$SUT" --o "$O" --install-timer --interval 600 >/dev/null 2>&1
+  "$PY3" "$PY_LINUX" "$SUT" --o "$O" --install-timer --interval 600 >/dev/null 2>&1
 svc="$(cat "$H4/.config/systemd/user/merge-reminder.service" 2>/dev/null)"
 ck "§24b the unit's ExecStart starts with the INTERPRETER, not with a duplicated one" \
    "$(grep -q '^ExecStart=.*python[0-9.]*' <<<"$svc" && nq 'ExecStart=/usr/bin/env python3 ' "$svc" && echo 0 || echo 1)"
@@ -1296,7 +1324,7 @@ ck "§24b and it names this script exactly once" \
 # NOT contain "# tortoise-merge-reminder", so the old bare-tag predicate never touched it and the
 # assertion passed on a line that was never at risk.
 printf '%s\n' '*/5 * * * * /usr/bin/true # tortoise-merge-reminder paused during freeze' > "$FX/crontab.txt"
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$O" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
   --uninstall-timer >/dev/null 2>&1
 ck "§24c an operator line that only MENTIONS the tag survives uninstall" \
    "$(grep -q 'paused during freeze' "$FX/crontab.txt" && echo 0 || echo 1)"
@@ -1362,11 +1390,11 @@ ck "§24e darwin: --uninstall-timer removes the plist AND its loaded job" \
 # entry it just wrote (and uninstall leaves it behind).
 OP="$TMP/o%pct"
 : > "$FX/crontab.txt"
-outp="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$OP" \
+outp="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$OP" \
         --install-timer --interval 600 2>&1)"; prc=$?
 ck "§24f install with '%' in \$O succeeds and verifies (rc=$prc)" \
    "$([ "$prc" -eq 0 ] && grep -q '\\%' "$FX/crontab.txt" && echo 0 || echo 1)"
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$OP" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$OP" \
   --uninstall-timer >/dev/null 2>&1
 ck "§24f ...and --uninstall-timer removes that escaped entry" \
    "$(grep -q 'o\\%pct' "$FX/crontab.txt" && echo 1 || echo 0)"
@@ -1651,7 +1679,7 @@ esac
 exit 2
 STUB
 chmod +x "$TMP/cronfail/crontab"
-out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronfail" "$PY3" "$SUT" --o "$O" \
+out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronfail" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
         --install-timer --interval 600 2>&1)"; rc3=$?
 ck "§26a an UNREADABLE crontab refuses the install (rc=$rc3, not 0)" \
    "$([ "$rc3" -eq 3 ] && qF 'could not READ the crontab' "$out3" && echo 0 || echo 1)"
@@ -1661,7 +1689,7 @@ ck "§26a ...and the operator's schedule was NOT rewritten (no entry of ours was
 printf '*/10 * * * * O=%s %s %s --o %s   # tortoise-merge-reminder\n' "'$O'" "'$PY3'" "'$SUT'" "'$O'" \
   > "$FX/crontab.txt"
 cp "$FX/crontab.txt" "$TMP/spool.before2"
-out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronfail" "$PY3" "$SUT" --o "$O" \
+out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronfail" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
         --uninstall-timer 2>&1)"; rc3=$?
 ck "§26b --uninstall-timer over an UNREADABLE crontab exits 3 (rc=$rc3)" \
    "$([ "$rc3" -eq 3 ] && echo 0 || echo 1)"
@@ -1679,7 +1707,7 @@ esac
 exit 2
 STUB
 chmod +x "$TMP/cronfail/crontab"; : > "$FX/crontab.txt"
-out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronfail" "$PY3" "$SUT" --o "$O" \
+out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronfail" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
         --install-timer --interval 600 2>&1)"; rc3=$?
 ck "§26c the documented NO-CRONTAB case still installs and verifies (rc=$rc3)" \
    "$([ "$rc3" -eq 0 ] && qF 'tortoise-merge-reminder' "$(cat "$FX/crontab.txt" 2>/dev/null)" && echo 0 || echo 1)"
@@ -1695,7 +1723,7 @@ exit 0
 STUB
 chmod +x "$TMP/sysbin/systemctl"
 out3="$(env HOME="$H4" FIXTURE="$FX" PATH="$TMP/sysbin:/usr/bin:/bin" \
-        "$PY3" "$SUT" --o "$TMP/o%pct" --install-timer --interval 600 2>&1)"; rc3=$?
+        "$PY3" "$PY_LINUX" "$SUT" --o "$TMP/o%pct" --install-timer --interval 600 2>&1)"; rc3=$?
 UNIT="$H4/.config/systemd/user/merge-reminder.service"
 ck "§26d a '%' in \$O is ESCAPED in the unit (rc=$rc3)" \
    "$([ "$rc3" -eq 0 ] && qF 'o%%pct' "$(cat "$UNIT" 2>/dev/null)" && echo 0 || echo 1)"
@@ -1831,9 +1859,9 @@ esac
 exit 2
 STUB
 chmod +x "$TMP/cronbin/crontab"
-out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$TMP/merge-reminder.py" \
+out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$TMP/merge-reminder.py" \
         --o "$O" --install-timer --interval 600 2>&1)"; rc3=$?
-out4="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" \
+out4="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" \
         --o "$O" --uninstall-timer 2>&1)"; rc4=$?
 ck "§26h install from one copy, uninstall from the OTHER (rc install=$rc3 uninstall=$rc4)" \
    "$([ "$rc3" -eq 0 ] && [ "$rc4" -eq 0 ] && echo 0 || echo 1)"
@@ -1911,17 +1939,17 @@ chmod +x "$TMP/cronbin/crontab"
 printf '30 4 * * * /usr/local/bin/pause-arm.sh  # tortoise-merge-reminder paused; docs: merge-reminder.py\n' \
   > "$FX/crontab.txt"
 O2="$TMP/o2"; mkdir -p "$O2"
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$O2" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$O2" \
   --install-timer --interval 600 >/dev/null 2>&1
 ck "§26n an operator line that MENTIONS the script survives another \$O's install" \
    "$(qF 'pause-arm.sh' "$(cat "$FX/crontab.txt" 2>/dev/null)" && echo 0 || echo 1)"
 ck "§26n ...and the new \$O's own arm was added" \
    "$(qF "O='$O2'" "$(cat "$FX/crontab.txt" 2>/dev/null)" && echo 0 || echo 1)"
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$O" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
   --uninstall-timer >/dev/null 2>&1
 ck "§26n ...and an uninstall for a DIFFERENT \$O does not remove it" \
    "$(qF "O='$O2'" "$(cat "$FX/crontab.txt" 2>/dev/null)" && echo 0 || echo 1)"
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$O2" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$O2" \
   --uninstall-timer >/dev/null 2>&1
 ck "§26n ...while an uninstall for THAT \$O removes it" \
    "$(grep -q "O='$O2'" "$FX/crontab.txt" 2>/dev/null && echo 1 || echo 0)"
@@ -1934,21 +1962,21 @@ ck "§26n ...and the operator line is still there afterwards" \
 : > "$FX/crontab.txt"
 mkdir -p "$TMP/realO"
 ln -sfn "$TMP/realO" "$TMP/linkO" 2>/dev/null || true
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$TMP/realO" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$TMP/realO" \
   --install-timer --interval 600 >/dev/null 2>&1
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$TMP/linkO" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$TMP/linkO" \
   --install-timer --interval 600 >/dev/null 2>&1
 ck "§26o a second install through a SYMLINKED \$O replaces, not duplicates" \
    "$([ "$(grep -c 'tortoise-merge-reminder' "$FX/crontab.txt")" -eq 1 ] && echo 0 || echo 1)"
-out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$TMP/realO" \
+out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$TMP/realO" \
         --uninstall-timer 2>&1)"; rc3=$?
 ck "§26o ...and an uninstall from the CANONICAL spelling removes that same arm" \
    "$([ "$rc3" -eq 0 ] && grep -q 'tortoise-merge-reminder' "$FX/crontab.txt" 2>/dev/null && echo 1 || echo 0)"
 # ...and the reverse direction: install canonical, uninstall through the symlink.
 : > "$FX/crontab.txt"
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$TMP/realO" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$TMP/realO" \
   --install-timer --interval 600 >/dev/null 2>&1
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$TMP/linkO" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$TMP/linkO" \
   --uninstall-timer >/dev/null 2>&1
 ck "§26o ...and the reverse: uninstall through the SYMLINK removes the canonical install" \
    "$(grep -q 'tortoise-merge-reminder' "$FX/crontab.txt" 2>/dev/null && echo 1 || echo 0)"
@@ -1981,11 +2009,11 @@ ck "§26p ...and only the all-unread case abstains" \
 : > "$FX/crontab.txt"
 printf '30 4 * * * /usr/local/bin/pause-arm.sh --go  # tortoise-merge-reminder, see O=%s\n' "'$O'" \
   > "$FX/crontab.txt"
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$O" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
   --install-timer --interval 600 >/dev/null 2>&1
 ck "§26q an operator job that merely MENTIONS our \$O survives an install" \
    "$(qF 'pause-arm.sh' "$(cat "$FX/crontab.txt" 2>/dev/null)" && echo 0 || echo 1)"
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$O" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
   --uninstall-timer >/dev/null 2>&1
 ck "§26q ...and survives an uninstall (it is not ours to remove)" \
    "$(qF 'pause-arm.sh' "$(cat "$FX/crontab.txt" 2>/dev/null)" && echo 0 || echo 1)"
@@ -1995,15 +2023,15 @@ ck "§26q ...and survives an uninstall (it is not ours to remove)" \
 # the first quote, so our OWN entry became unrecognisable: install wrote it, reported it missing, and
 # each retry appended another live dispatcher; uninstall said "nothing to remove".
 QP="$TMP/o'brien"; mkdir -p "$QP"; : > "$FX/crontab.txt"
-out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$QP" \
+out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$QP" \
         --install-timer --interval 600 2>&1)"; rc3=$?
 ck "§26r a \$O containing a QUOTE installs and VERIFIES (rc=$rc3)" \
    "$([ "$rc3" -eq 0 ] && [ "$(grep -c 'tortoise-merge-reminder' "$FX/crontab.txt")" -eq 1 ] && echo 0 || echo 1)"
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$QP" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$QP" \
   --install-timer --interval 600 >/dev/null 2>&1
 ck "§26r ...and re-installing does not append a second arm" \
    "$([ "$(grep -c 'tortoise-merge-reminder' "$FX/crontab.txt")" -eq 1 ] && echo 0 || echo 1)"
-env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$QP" \
+env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$QP" \
   --uninstall-timer >/dev/null 2>&1
 ck "§26r ...and uninstall removes it (not 'nothing to remove')" \
    "$(grep -q 'tortoise-merge-reminder' "$FX/crontab.txt" 2>/dev/null && echo 1 || echo 0)"
@@ -2013,15 +2041,46 @@ ck "§26r ...and uninstall removes it (not 'nothing to remove')" \
 # RuntimeError in expanduser(), and a symlink loop raises it in resolve() — neither is an OSError.
 printf '30 4 * * * O=%s /usr/local/bin/x.sh  # tortoise-merge-reminder\n' "'~nosuchuser/x'" \
   > "$FX/crontab.txt"
-out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$SUT" --o "$O" \
+out3="$(env HOME="$TMP/home3" FIXTURE="$FX" PATH="$TMP/cronbin" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
         --install-timer --interval 600 2>&1)"; rc3=$?
 ck "§26s a '~nosuchuser' token in the spool does not crash the install (rc=$rc3)" \
    "$(nq 'Traceback' "$out3" && [ "$rc3" -le 3 ] && echo 0 || echo 1)"
 ck "§26s ...and the operator's line survived" \
    "$(qF 'x.sh' "$(cat "$FX/crontab.txt" 2>/dev/null)" && echo 0 || echo 1)"
 : > "$FX/crontab.txt"
-: > "$FX/crontab.txt"
-: > "$FX/crontab.txt"
+
+# ═══ §26t macOS launchctl / sysbin crontab isolation (#4788) ═════════════════════════════════
+ck "§26t Linux timer sections never invoked launchctl (no violation file)" \
+   "$([ ! -s "$FX/launchctl-violation.txt" ] && echo 0 || echo 1)"
+ck "§26t §17d/sysbin never invoked a real crontab write" \
+   "$([ ! -s "$FX/crontab-violation.txt" ] && echo 0 || echo 1)"
+# Non-vacuity probe (works identically on Linux CI and macOS without touching /bin/launchctl):
+# gate run-darwin.py behind a verified canary shadow so a broken stub cannot fall through.
+_lc_resolved="$(PATH="$TMP/sysbin:/usr/bin:/bin" command -v launchctl 2>/dev/null || true)"
+ck "§26t canary launchctl shadows /bin/launchctl on sysbin PATH" \
+   "$([ "$_lc_resolved" = "$TMP/sysbin/launchctl" ] && echo 0 || echo 1)"
+mkdir -p "$TMP/canaryplutil" "$TMP/home_canary" "$FX/canary"
+cat > "$TMP/canaryplutil/plutil" <<'STUB'
+#!/bin/sh
+exit 0
+STUB
+chmod +x "$TMP/canaryplutil/plutil"
+PY_DARWIN="$TMP/run-darwin.py"
+cat > "$PY_DARWIN" <<'PY'
+import runpy, sys
+sys.platform = "darwin"
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+canary_rc=-1
+if [ "$_lc_resolved" = "$TMP/sysbin/launchctl" ]; then
+  env HOME="$TMP/home_canary" FIXTURE="$FX/canary" \
+    PATH="$TMP/sysbin:$TMP/canaryplutil:/usr/bin:/bin" \
+    "$PY3" "$PY_DARWIN" "$SUT" --o "$O" --install-timer --interval 600 >"$TMP/canary.out" 2>&1
+  canary_rc=$?
+fi
+ck "§26t non-vacuity: Darwin install_timer on sysbin PATH is intercepted by canary (rc=$canary_rc)" \
+   "$([ "$canary_rc" -eq 3 ] && [ -s "$FX/canary/launchctl-violation.txt" ] && qF 'bootstrap' "$(cat "$FX/canary/launchctl-violation.txt" 2>/dev/null)" && echo 0 || echo 1)"
 
 
 # ⛔ THE PROCESS TABLE IS RE-READ AT THE MOMENT OF ACTION. A rail that appears only in the SECOND
