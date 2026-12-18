@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16814.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14582-creation-hook-closure"
+    },
+    {
+      "kind": "sha",
+      "value": "4030ff08e81637c42633de932481f90aa8befbd1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16814"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 345,
+  "ended_at": 1797631435,
+  "exit_code": 0,
+  "heartbeat_at": 1797631435,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16814-1797631090-p3468154-7a0cf2a9",
+  "lease_until": 1797668035,
+  "pid": 3468154,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797631090,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16814",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16814"
+}
