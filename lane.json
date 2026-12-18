@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16700-write-lat.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16700-mcp-write-path-10s-latency"
+    },
+    {
+      "kind": "sha",
+      "value": "f8edcc00f9ede07aebc9313f0aa9e19ce4e7a0da"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16700-write-lat"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1372,
+  "ended_at": 1797554542,
+  "exit_code": 0,
+  "heartbeat_at": 1797554542,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-16700-write-lat-1797553170-p1459832-0d6a1f6a",
+  "lease_until": 1797591142,
+  "pid": 1459832,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797553170,
+  "state": "DONE",
+  "tag": "fix-16700-write-lat",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16700-write-lat"
+}
