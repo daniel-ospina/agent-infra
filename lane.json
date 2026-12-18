@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16727-review-r5.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15576-eviction-cadence-and-copy"
+    },
+    {
+      "kind": "sha",
+      "value": "4d7a04520c6bd868e9621065ae526f62baacb0de"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/feat-15576-eviction-cadence"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 1800,
+  "duration_s": 425,
+  "ended_at": 1797615501,
+  "exit_code": 0,
+  "heartbeat_at": 1797615501,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-fix-16727-review-r5-1797615076-p2673318-763268a3",
+  "lease_until": 1797617301,
+  "pid": 2673318,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797615076,
+  "state": "DONE",
+  "tag": "fix-16727-review-r5",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/feat-15576-eviction-cadence"
+}
