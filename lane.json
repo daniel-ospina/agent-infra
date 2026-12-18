@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-11616-openclaw-readme.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/11616-openclaw-readme-env-key"
+    },
+    {
+      "kind": "sha",
+      "value": "b0ecf6f68a0781b0c31a1fefaffe051428c9b3a3"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-11616-openclaw-readme"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 160,
+  "ended_at": 1797637633,
+  "exit_code": 0,
+  "heartbeat_at": 1797637633,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-11616-openclaw-readme-1797637473-p2686581-f9f8c086",
+  "lease_until": 1797641833,
+  "pid": 2686581,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797637473,
+  "state": "DONE",
+  "tag": "fix-11616-openclaw-readme",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-11616-openclaw-readme"
+}
