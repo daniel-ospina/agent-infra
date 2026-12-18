@@ -7408,11 +7408,26 @@ for _ck_clean in \
   'Verified two pids p1, p2 and foo(p1), arr[p2] pass under bash 3.2.' \
   'No _p1_ findings in this PR.' \
   'Checked _p1_ in the config.' \
-  'Finding(p1): 0'; do
+  'Finding(p1): 0' \
+  'Finding(p1) [nit]: minor naming note' \
+  'Finding[p1] [nit]: minor naming note'; do
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_clean" > "$TMP/reviewer-out"
   run "$SRC" 2284
   [ "$(rc_of)" = "0" ]; ck $? "§CK(3) outside-table CLEAN prose stays CLEAN (rc=$(rc_of), want 0: $_ck_clean)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+done
+
+# (3b) LE = end_b multi-line L[i+1] (:2805 + :2816) CLEAN pins (#4798)
+for _ck_ml in \
+  'Finding(p1):' \
+  'Finding[p1]:' \
+  'foo(p1) —' \
+  'arr[p1] —'; do
+  reset
+  printf '%s\nnone\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_ml" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CK(3b) LE=end_b multi-line '$_ck_ml' + 'none' stays CLEAN (rc=$(rc_of), want 0)"
   [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
 done
 
@@ -7430,13 +7445,20 @@ for _ck_blk in \
   'Found a p1 — broken' \
   'scripts/x.sh:12 — p1: broken' \
   'CLEAN — 2 p2 findings.' \
-  '| Case 2 RUNNING(pid P1,P2) | drop | r | o |'; do
+  '| Case 2 RUNNING(pid P1,P2) | drop | r | o |' \
+  'Finding(p1) [blocking]: minor naming note'; do
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_blk" > "$TMP/reviewer-out"
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "§CK(4a) standalone fail-closed blocker refuses rc=7 (got $(rc_of): $_ck_blk)"
   no_record; ck $? "  ...nothing recorded"
 done
+
+reset
+printf 'foo(p1) —\nthe guard returns 0\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§CK(4a) multi-line 'foo(p1) —' + 'the guard returns 0' refuses rc=7 (got $(rc_of))"
+no_record; ck $? "  ...nothing recorded"
 
 for _ck_mut_blk in \
   '| P15 | sed | that P1 row | _p2_ |' \
@@ -7601,9 +7623,53 @@ if cmp -s "$SRC" "$MUT_CK5"; then fail "§CK(5) MUT_CK5 anchor missed"; else
   printf 'Finding(p1): the guard returns 0\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
   run "$MUT_CK5" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CK(5) MUT_CK5 fails open on 'Finding(p1): the guard returns 0' (rc=$(rc_of), want 0)"
 fi
-rm -f "$MUT_CK1" "$MUT_CK2A" "$MUT_CK2B" "$MUT_CK3" "$MUT_CK4" "$MUT_CK5"; reset
+MUT_CK6="$TMP/mutant-4798-endb-noun.sh"
+python3 - "$SRC" "$MUT_CK6" <<'PYMUT6'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_n = '      if (!negpre && pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]]*[(\\[*_`]*$") && sepafter(post)) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }'
+new_n = '      if (!negpre && pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]]*[(\\[*_`]*$") && sepafter(post)) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+assert src_txt.count(old_n) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_n, new_n, 1), encoding="utf-8")
+PYMUT6
+chmod +x "$MUT_CK6"
+if cmp -s "$SRC" "$MUT_CK6"; then fail "§CK(5) MUT_CK6 anchor missed"; else
+  pass "§CK(5) MUT_CK6 noun() LE=end_b mutant applied"
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' 'Finding(p1) [nit]: minor naming note' > "$TMP/reviewer-out"
+  run "$MUT_CK6" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK6 reverting noun() LE=end_b to LE=b false-blocks 'Finding(p1) [nit]: minor naming note' (rc=$(rc_of), want 7)"
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' 'Finding[p1] [nit]: minor naming note' > "$TMP/reviewer-out"
+  run "$MUT_CK6" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK6 reverting noun() LE=end_b to LE=b false-blocks 'Finding[p1] [nit]: minor naming note' (rc=$(rc_of), want 7)"
+  reset
+  printf 'Finding(p1):\nnone\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK6" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK6 reverting noun() LE=end_b to LE=b false-blocks multi-line 'Finding(p1):' + 'none' (rc=$(rc_of), want 7)"
+fi
 
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1838 ]; ck $? "assertion-count pin: >= 1838 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+MUT_CK7="$TMP/mutant-4798-endb-dash.sh"
+python3 - "$SRC" "$MUT_CK7" <<'PYMUT7'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_d = '      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(—|–)/) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }'
+new_d = '      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(—|–)/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+assert src_txt.count(old_d) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_d, new_d, 1), encoding="utf-8")
+PYMUT7
+chmod +x "$MUT_CK7"
+if cmp -s "$SRC" "$MUT_CK7"; then fail "§CK(5) MUT_CK7 anchor missed"; else
+  pass "§CK(5) MUT_CK7 em/en-dash LE=end_b mutant applied"
+  reset
+  printf 'foo(p1) —\nnone\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK7" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK7 reverting dash LE=end_b to LE=b false-blocks multi-line 'foo(p1) —' + 'none' (rc=$(rc_of), want 7)"
+  reset
+  printf 'arr[p1] —\nnone\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK7" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK7 reverting dash LE=end_b to LE=b false-blocks multi-line 'arr[p1] —' + 'none' (rc=$(rc_of), want 7)"
+fi
+rm -f "$MUT_CK1" "$MUT_CK2A" "$MUT_CK2B" "$MUT_CK3" "$MUT_CK4" "$MUT_CK5" "$MUT_CK6" "$MUT_CK7"; reset
+
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1861 ]; ck $? "assertion-count pin: >= 1861 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
