@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-w3d-spine-cascades-eval-guard-1797621999-p3499622-83abdd58",
+  "_sha": "ab3dd6ed855099cf5c35957f4818ce596c29cc67",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w3d-spine-cascades-eval-guard.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/w3d-spine-accuracy-cascades-eval-guard"
+    },
+    {
+      "kind": "sha",
+      "value": "fd104d69c60328f42b63e1aad171d83cc60e946e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/w3d-spine-cascades-eval-guard"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 443,
+  "ended_at": 1797622442,
+  "exit_code": 0,
+  "heartbeat_at": 1797622442,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-w3d-spine-cascades-eval-guard-1797621999-p3499622-83abdd58",
+  "lease_until": 1797659042,
+  "pid": 3499622,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797621999,
+  "state": "DONE",
+  "tag": "w3d-spine-cascades-eval-guard",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/w3d-spine-cascades-eval-guard"
+}
