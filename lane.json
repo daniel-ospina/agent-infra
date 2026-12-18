@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w1c-16801.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/ep-truncation-boundary-markers"
+    },
+    {
+      "kind": "sha",
+      "value": "f2ab5a4c356a8129b1750d0dd169ecc090deb388"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/w1c-16801"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1617,
+  "ended_at": 1797625665,
+  "exit_code": 0,
+  "heartbeat_at": 1797625665,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-w1c-16801-1797624048-p822810-8e2ab0ee",
+  "lease_until": 1797662265,
+  "pid": 822810,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797624048,
+  "state": "DONE",
+  "tag": "w1c-16801",
+  "worktree": "/home/cmux/fx15583/.worktrees/w1c-16801"
+}
