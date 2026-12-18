@@ -6958,6 +6958,13 @@ printf '#!/bin/sh\nexit 1\n' > "$FP/bin/tmux"; chmod +x "$FP/bin/tmux"
 ai_init_repo "$FP/repo"
 ai_worktree "$FP/wt"
 FP_H="$FP/wt/scripts/orchestrator-harness"
+mkdir -p "$FP/proc-neutral/4242/fd" "$FP/neutral" "$FP/pin-ctrl/$FP_DEAD/scripts/orchestrator-harness"
+printf 'bash\0%s\0' "$FP/neutral" > "$FP/proc-neutral/4242/cmdline"
+ln -sfn "$FP/neutral" "$FP/proc-neutral/4242/cwd"
+ln -sfn /bin/bash "$FP/proc-neutral/4242/exe"
+: > "$FP/neutral/f"
+ln -sfn "$FP/neutral/f" "$FP/proc-neutral/4242/fd/3"
+printf '%s\n' "$FP_H" > "$FP/pin-ctrl-file"
 mkfifo "$FP/fifo-a" "$FP/fifo-b" "$FP/fifo-c" "$FP/fifo-d" "$FP/fifo-w"
 
 # (1) Top-level resolution (HARNESS="") with FIFO HARNESS_PIN_FILE
@@ -6984,10 +6991,23 @@ grep -qF "NOT A REGULAR FILE" <<<"$T2_OUT" \
   && ok "…and names NOT A REGULAR FILE" \
   || bad "…and did NOT name NOT A REGULAR FILE: $T2_OUT"
 
+# (3-control) cmd_prune with valid regular HARNESS_PIN_FILE and hermetic neutral PIN_PROC_ROOT deletes superseded pin
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP_H" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+  PIN_PROC_ROOT="$FP/proc-neutral" HARNESS_PIN_DIR="$FP/pin-ctrl" HARNESS_PIN_FILE="$FP/pin-ctrl-file" \
+  bash "$SUP" prune --caches >"$FP/t3ctrl.out" 2>&1
+T3C_RC=$?; T3C_OUT="$(cat "$FP/t3ctrl.out")"
+[ "$T3C_RC" -eq 0 ] \
+  && ok "cmd_prune succeeds with valid regular HARNESS_PIN_FILE under neutral PIN_PROC_ROOT (rc=0)" \
+  || bad "cmd_prune failed on T3-control valid pin file (rc=$T3C_RC): $T3C_OUT"
+[ ! -d "$FP/pin-ctrl/$FP_DEAD" ] \
+  && ok "…and reclaimed superseded pin directory in positive control" \
+  || bad "cmd_prune failed to reclaim $FP/pin-ctrl/$FP_DEAD in T3-control: $T3C_OUT"
+
 # (3) cmd_prune explicit HARNESS (bypasses top-level) with FIFO HARNESS_PIN_FILE
 tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
   REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP_H" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
-  HARNESS_PIN_DIR="$FP/pin" HARNESS_PIN_FILE="$FP/fifo-d" bash "$SUP" prune --caches >"$FP/t3.out" 2>&1
+  PIN_PROC_ROOT="$FP/proc-neutral" HARNESS_PIN_DIR="$FP/pin" HARNESS_PIN_FILE="$FP/fifo-d" bash "$SUP" prune --caches >"$FP/t3.out" 2>&1
 T3_RC=$?; T3_OUT="$(cat "$FP/t3.out")"
 [ "$T3_RC" -ne 0 ] && [ "$T3_RC" -ne 124 ] \
   && ok "cmd_prune refuses FIFO HARNESS_PIN_FILE without hanging (rc=$T3_RC)" \
@@ -7022,6 +7042,147 @@ T5_RC=$?; T5_OUT="$(cat "$FP/t5.out")"
 grep -qF "NOT A REGULAR FILE" <<<"$T5_OUT" \
   && ok "…and names NOT A REGULAR FILE" \
   || bad "…and did NOT name NOT A REGULAR FILE: $T5_OUT"
+
+say_case "Unsearchable/unresolvable pin ancestors fail closed and harness_apply rejects symlinks before worktree work (#4787)"
+ln -s "$FP/no-such-ancestor" "$FP/dangling-anc"
+
+# (6a) UID-independent dangling-symlink ancestor: top-level resolution (HARNESS="") refuses instead of sibling fallback
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="" HARNESS_PIN_DIR="$FP/pin" \
+  HARNESS_PIN_FILE="$FP/dangling-anc/.harness-path" bash "$SUP" check >"$FP/t6a.out" 2>&1
+T6A_RC=$?; T6A_OUT="$(cat "$FP/t6a.out")"
+[ "$T6A_RC" -ne 0 ] && [ "$T6A_RC" -ne 124 ] \
+  && ok "top-level resolution refuses dangling-symlink ancestor instead of falling back (rc=$T6A_RC)" \
+  || bad "top-level resolution accepted or hung on dangling-symlink ancestor (rc=$T6A_RC): $T6A_OUT"
+grep -qF "is not readable — refusing to guess" <<<"$T6A_OUT" \
+  && ok "…and names is not readable — refusing to guess" \
+  || bad "…and did NOT name is not readable — refusing to guess: $T6A_OUT"
+
+# (6b) UID-independent dangling-symlink ancestor: cmd_prune refuses and spares superseded pin
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP_H" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+  PIN_PROC_ROOT="$FP/proc-neutral" HARNESS_PIN_DIR="$FP/pin" HARNESS_PIN_FILE="$FP/dangling-anc/.harness-path" \
+  bash "$SUP" prune --caches >"$FP/t6b.out" 2>&1
+T6B_RC=$?; T6B_OUT="$(cat "$FP/t6b.out")"
+[ "$T6B_RC" -ne 0 ] && [ "$T6B_RC" -ne 124 ] \
+  && ok "cmd_prune refuses dangling-symlink ancestor (rc=$T6B_RC)" \
+  || bad "cmd_prune succeeded or hung on dangling-symlink ancestor (rc=$T6B_RC): $T6B_OUT"
+[ -d "$FP/pin/$FP_DEAD" ] \
+  && ok "…and spared superseded pin behind dangling-symlink ancestor" \
+  || bad "cmd_prune deleted superseded pin despite dangling-symlink ancestor"
+
+# (6c) UID-independent dangling-symlink ancestor: cmd_status reports PIN UNREADABLE (not PIN EMPTY)
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP_H" HARNESS_PIN_DIR="$FP/pin" \
+  HARNESS_PIN_FILE="$FP/absent-pin" HARNESS_PIN="$FP/dangling-anc/HARNESS-PIN" bash "$SUP" status >"$FP/t6c.out" 2>&1
+T6C_RC=$?; T6C_OUT="$(cat "$FP/t6c.out")"
+[ "$T6C_RC" -eq 0 ] \
+  && ok "cmd_status completes cleanly on dangling-symlink ancestor (rc=0)" \
+  || bad "cmd_status failed on dangling-symlink ancestor (rc=$T6C_RC): $T6C_OUT"
+grep -qF "PIN UNREADABLE" <<<"$T6C_OUT" \
+  && ok "…and reports PIN UNREADABLE" \
+  || bad "…and did NOT report PIN UNREADABLE: $T6C_OUT"
+! grep -qF "PIN EMPTY" <<<"$T6C_OUT" \
+  && ok "…and does NOT report PIN EMPTY" \
+  || bad "cmd_status misreported PIN EMPTY behind dangling-symlink ancestor: $T6C_OUT"
+
+# (7) chmod 000 unsearchable ancestor holding regular pin files (skipped only when uid=0)
+mkdir -p "$FP/locked-anc" "$FP/pin-anc"
+printf '%s\n' "$FP_H" > "$FP/locked-anc/.harness-path"
+printf '%s\n' "$(git -C "$FP/wt" rev-parse HEAD)" > "$FP/locked-anc/HARNESS-PIN"
+if [ "$(id -u)" -eq 0 ]; then
+  echo "  ⏭ SKIP: running as root — chmod 000 does not deny ancestor search"
+else
+  chmod 000 "$FP/locked-anc"
+  tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+    REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="" HARNESS_PIN_DIR="$FP/pin" \
+    HARNESS_PIN_FILE="$FP/locked-anc/.harness-path" bash "$SUP" check >"$FP/t7a.out" 2>&1
+  T7A_RC=$?; chmod 700 "$FP/locked-anc"; T7A_OUT="$(cat "$FP/t7a.out")"
+  [ "$T7A_RC" -ne 0 ] && [ "$T7A_RC" -ne 124 ] \
+    && ok "top-level resolution refuses chmod 000 ancestor instead of sibling fallback (rc=$T7A_RC)" \
+    || bad "top-level resolution accepted or hung on chmod 000 ancestor (rc=$T7A_RC): $T7A_OUT"
+  grep -qF "is not readable — refusing to guess" <<<"$T7A_OUT" \
+    && ok "…and names is not readable — refusing to guess" \
+    || bad "…and did NOT name is not readable — refusing to guess: $T7A_OUT"
+
+  chmod 000 "$FP/locked-anc"
+  tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+    REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP_H" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+    PIN_PROC_ROOT="$FP/proc-neutral" HARNESS_PIN_DIR="$FP/pin" HARNESS_PIN_FILE="$FP/locked-anc/.harness-path" \
+    bash "$SUP" prune --caches >"$FP/t7b.out" 2>&1
+  T7B_RC=$?; chmod 700 "$FP/locked-anc"; T7B_OUT="$(cat "$FP/t7b.out")"
+  [ "$T7B_RC" -ne 0 ] && [ "$T7B_RC" -ne 124 ] \
+    && ok "cmd_prune refuses chmod 000 ancestor (rc=$T7B_RC)" \
+    || bad "cmd_prune succeeded or hung on chmod 000 ancestor (rc=$T7B_RC): $T7B_OUT"
+  [ -d "$FP/pin/$FP_DEAD" ] \
+    && ok "…and spared superseded pin behind chmod 000 ancestor" \
+    || bad "cmd_prune deleted superseded pin despite chmod 000 ancestor"
+
+  chmod 000 "$FP/locked-anc"
+  tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+    REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP_H" HARNESS_PIN_DIR="$FP/pin" \
+    HARNESS_PIN_FILE="$FP/absent-pin" HARNESS_PIN="$FP/locked-anc/HARNESS-PIN" bash "$SUP" status >"$FP/t7c.out" 2>&1
+  T7C_RC=$?; chmod 700 "$FP/locked-anc"; T7C_OUT="$(cat "$FP/t7c.out")"
+  [ "$T7C_RC" -eq 0 ] \
+    && ok "cmd_status completes cleanly on chmod 000 ancestor (rc=0)" \
+    || bad "cmd_status failed on chmod 000 ancestor (rc=$T7C_RC): $T7C_OUT"
+  grep -qF "PIN UNREADABLE" <<<"$T7C_OUT" \
+    && ok "…and reports PIN UNREADABLE on chmod 000 ancestor" \
+    || bad "…and did NOT report PIN UNREADABLE: $T7C_OUT"
+  ! grep -qF "PIN EMPTY" <<<"$T7C_OUT" \
+    && ok "…and does NOT report PIN EMPTY on chmod 000 ancestor" \
+    || bad "cmd_status misreported PIN EMPTY behind chmod 000 ancestor: $T7C_OUT"
+
+  chmod 000 "$FP/locked-anc"
+  tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+    REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP/untracked" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+    HARNESS_PIN_DIR="$FP/pin-anc" HARNESS_PIN_FILE="$FP/locked-anc/.harness-path" bash "$SUP" apply >"$FP/t7d.out" 2>&1
+  T7D_RC=$?; chmod 700 "$FP/locked-anc"; T7D_OUT="$(cat "$FP/t7d.out")"
+  [ "$T7D_RC" -ne 0 ] && [ "$T7D_RC" -ne 124 ] \
+    && ok "cmd_apply refuses chmod 000 ancestor before worktree creation (rc=$T7D_RC)" \
+    || bad "cmd_apply succeeded or hung on chmod 000 ancestor (rc=$T7D_RC): $T7D_OUT"
+  [ -z "$(ls -A "$FP/pin-anc" 2>/dev/null)" ] \
+    && ok "…and created zero worktrees under pin-anc" \
+    || bad "cmd_apply mutated pin-anc before failing on chmod 000 ancestor"
+fi
+
+# (8) harness_apply symlinked HARNESS_PIN_FILE guard is hoisted ahead of worktree creation and cur==want no-op
+mkdir -p "$FP/pin-sym-changed" "$FP/pin-sym-unchanged"
+printf 'keep\n' > "$FP/sym-target"
+ln -s "$FP/sym-target" "$FP/pin-sym"
+
+# (8a) changed path: differs from want -> refuses SYMLINK, spares target, creates zero worktrees
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP/untracked" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$FP/pin-sym-changed" HARNESS_PIN_FILE="$FP/pin-sym" bash "$SUP" apply >"$FP/t8a.out" 2>&1
+T8A_RC=$?; T8A_OUT="$(cat "$FP/t8a.out")"
+[ "$T8A_RC" -ne 0 ] && [ "$T8A_RC" -ne 124 ] \
+  && ok "cmd_apply changed path refuses symlinked HARNESS_PIN_FILE (rc=$T8A_RC)" \
+  || bad "cmd_apply changed path accepted or hung on symlinked HARNESS_PIN_FILE (rc=$T8A_RC): $T8A_OUT"
+grep -qF "SYMLINK" <<<"$T8A_OUT" \
+  && ok "…and names SYMLINK" \
+  || bad "…and did NOT name SYMLINK: $T8A_OUT"
+[ -L "$FP/pin-sym" ] && [ "$(cat "$FP/sym-target" 2>/dev/null)" = "keep" ] \
+  && ok "…and left symlink and target untouched" \
+  || bad "cmd_apply overwrote or damaged symlink target"
+[ -z "$(ls -A "$FP/pin-sym-changed" 2>/dev/null)" ] \
+  && ok "…and created zero worktrees before failing" \
+  || bad "cmd_apply created worktrees before checking symlinked HARNESS_PIN_FILE"
+
+# (8b) unchanged path: clean worktree at HEAD==want -> refuses SYMLINK instead of silent no-op rc=0
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP_H" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$FP/pin-sym-unchanged" HARNESS_PIN_FILE="$FP/pin-sym" bash "$SUP" apply >"$FP/t8b.out" 2>&1
+T8B_RC=$?; T8B_OUT="$(cat "$FP/t8b.out")"
+[ "$T8B_RC" -ne 0 ] && [ "$T8B_RC" -ne 124 ] \
+  && ok "cmd_apply unchanged no-op path refuses symlinked HARNESS_PIN_FILE (rc=$T8B_RC)" \
+  || bad "cmd_apply unchanged path silently skipped symlinked HARNESS_PIN_FILE check (rc=$T8B_RC): $T8B_OUT"
+grep -qF "SYMLINK" <<<"$T8B_OUT" \
+  && ok "…and names SYMLINK on unchanged path" \
+  || bad "…and did NOT name SYMLINK on unchanged path: $T8B_OUT"
+[ -L "$FP/pin-sym" ] && [ "$(cat "$FP/sym-target" 2>/dev/null)" = "keep" ] \
+  && ok "…and left symlink intact on unchanged path" \
+  || bad "cmd_apply unchanged path altered symlink or target"
 
 echo "── Summary ───────────────────────────────────────────────────────"
 echo "  PASS=$PASS FAIL=$FAIL"

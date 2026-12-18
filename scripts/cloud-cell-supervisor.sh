@@ -2039,14 +2039,20 @@ case "$MIN_FREE_MB" in ''|*[!0-9]*|?????????*) die "MIN_FREE_MB must be a positi
 MIN_FREE_MB="$((10#$MIN_FREE_MB))"
 
 # _read_pin_record <path> <out_var>
-#   rc 0: absent (out="") OR regular readable file (out=first line)
+#   rc 0: absent under searchable ancestors (out="") OR regular readable file (out=first line)
 #   rc 1: missing arguments
-#   rc 2: regular file exists but is unreadable / head failed
-#   rc 3: path exists (or dangling symlink) and is NOT a regular file (FIFO/device/dir)
+#   rc 2: regular file unreadable / head failed, or ancestor is unsearchable / non-dir / unresolvable symlink
+#   rc 3: path exists (or dangling symlink, or trailing slash on a regular file) and is NOT a regular file (FIFO/device/dir)
 _read_pin_record() {
   local _rpr_p="${1:-}" _rpr_var="${2:-}" _rpr_line=""
+  local _rpr_q="" _rpr_had_slash=0
   [ -n "$_rpr_p" ] && [ -n "$_rpr_var" ] || return 1
+  while [ "${#_rpr_p}" -gt 1 ] && [ "${_rpr_p%/}" != "$_rpr_p" ]; do
+    _rpr_p="${_rpr_p%/}"
+    _rpr_had_slash=1
+  done
   if [ -f "$_rpr_p" ]; then
+    [ "$_rpr_had_slash" -eq 0 ] || return 3
     if [ -r "$_rpr_p" ]; then
       _rpr_line="$(head -1 "$_rpr_p" 2>/dev/null)" || return 2
       printf -v "$_rpr_var" '%s' "$_rpr_line"
@@ -2055,6 +2061,24 @@ _read_pin_record() {
     return 2
   elif [ -e "$_rpr_p" ] || [ -L "$_rpr_p" ]; then
     return 3
+  fi
+  _rpr_q="$(dirname "$_rpr_p")"
+  while [ "$_rpr_q" != "/" ] && [ "$_rpr_q" != "." ] && [ -n "$_rpr_q" ]; do
+    if [ -L "$_rpr_q" ] && [ ! -e "$_rpr_q" ]; then
+      return 2
+    fi
+    if [ -e "$_rpr_q" ]; then
+      if [ -d "$_rpr_q" ] && [ -x "$_rpr_q" ]; then
+        break
+      fi
+      return 2
+    fi
+    _rpr_q="$(dirname "$_rpr_q")"
+  done
+  if [ "$_rpr_q" = "." ] || [ "$_rpr_q" = "/" ]; then
+    if [ ! -d "$_rpr_q" ] || [ ! -x "$_rpr_q" ]; then
+      return 2
+    fi
   fi
   printf -v "$_rpr_var" '%s' ""
   return 0
@@ -2537,7 +2561,8 @@ harness_apply() {
   # while `apply`/`start` died during a transient outage, with nothing stale and nothing to fetch).
   # The fetch is about how FRESH the local ref is; `want` is what gets pinned, and pinning a local
   # commit needs no network. Only an unresolvable ref is fatal.
-  local want dir cur fetch_failed=0 _hpf_tmp=""
+  local want dir cur fetch_failed=0
+  local _hpf_p="" _hpf_dir="" _hpf_tmp="" _hpf_unused="" _hpf_rc=0 _hpf_had_slash=0
   if [ "$HARNESS_FETCH" = 1 ]; then
     git -C "$HARNESS_REPO" fetch --quiet origin main >/dev/null 2>&1 || fetch_failed=1
   fi
@@ -2552,6 +2577,25 @@ harness_apply() {
   # about `$HARNESS_PIN_DIR` (the root), never about `$HARNESS`, so the documented "an operator's
   # /tmp/harness-main is never disturbed" behaviour is untouched.
   assert_pin_dir_safe "$HARNESS_PIN_DIR"
+  _hpf_p="$HARNESS_PIN_FILE"
+  [ -n "$_hpf_p" ] || die "cannot record the applied harness path — HARNESS_PIN_FILE is empty"
+  while [ "${#_hpf_p}" -gt 1 ] && [ "${_hpf_p%/}" != "$_hpf_p" ]; do
+    _hpf_p="${_hpf_p%/}"
+    _hpf_had_slash=1
+  done
+  if [ -L "$_hpf_p" ]; then
+    die "cannot record the applied harness path in $HARNESS_PIN_FILE — it is a SYMLINK (refusing to overwrite a symlink)"
+  fi
+  if [ "$_hpf_had_slash" -eq 1 ] || { [ -e "$_hpf_p" ] && [ ! -f "$_hpf_p" ]; }; then
+    die "cannot record the applied harness path in $HARNESS_PIN_FILE — it is NOT A REGULAR FILE (a FIFO/device blocks on open)"
+  fi
+  _read_pin_record "$_hpf_p" _hpf_unused; _hpf_rc=$?
+  case "$_hpf_rc" in
+    0) : ;;
+    2) die "cannot record the applied harness path in $HARNESS_PIN_FILE — pin record or ancestor directory is not readable/searchable" ;;
+    3) die "cannot record the applied harness path in $HARNESS_PIN_FILE — it is NOT A REGULAR FILE (a FIFO/device blocks on open)" ;;
+    *) die "cannot record the applied harness path in $HARNESS_PIN_FILE (rc=$_hpf_rc)" ;;
+  esac
   cur="$(harness_commit)"
   # A DIRTY tree at the ref is NOT `unchanged`: its commit does not describe its bytes, and seeding it
   # records the ref over hand-edited worker code. A tree whose cleanliness cannot be VERIFIED is
@@ -2583,11 +2627,12 @@ harness_apply() {
       || die "git worktree add --detach $dir $want failed — free space ($0 prune) and retry"
     HARNESS="$dir/scripts/orchestrator-harness"
     [ -f "$HARNESS/orch-loop.sh" ] || die "the applied worktree carries no harness at $HARNESS"
-    if { [ -e "$HARNESS_PIN_FILE" ] || [ -L "$HARNESS_PIN_FILE" ]; } && [ ! -f "$HARNESS_PIN_FILE" ]; then
-      die "cannot record the applied harness path in $HARNESS_PIN_FILE — it is NOT A REGULAR FILE (a FIFO/device blocks on open)"
-    fi
-    _hpf_tmp="$HARNESS_PIN_FILE.tmp.$$"
-    printf '%s\n' "$HARNESS" > "$_hpf_tmp" && mv -f "$_hpf_tmp" "$HARNESS_PIN_FILE" \
+    _hpf_dir="$(dirname "$_hpf_p")"
+    [ -d "$_hpf_dir" ] || mkdir -p "$_hpf_dir" 2>/dev/null \
+      || die "cannot record the applied harness path in $HARNESS_PIN_FILE"
+    _hpf_tmp="$(mktemp "${_hpf_dir%/}/.harness-path.tmp.XXXXXX" 2>/dev/null)" \
+      || die "cannot record the applied harness path in $HARNESS_PIN_FILE"
+    printf '%s\n' "$HARNESS" > "$_hpf_tmp" && mv -f "$_hpf_tmp" "$_hpf_p" \
       || { rm -f "$_hpf_tmp" 2>/dev/null; die "cannot record the applied harness path in $HARNESS_PIN_FILE"; }
     HARNESS_APPLIED=changed
   fi
