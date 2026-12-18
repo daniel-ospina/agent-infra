@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-p1-15132-dr-list-1797632877-p3625313-6a8793d6",
+  "_sha": "9eaa32a2f28c4869522fb3dc2ec2326f0c514394",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-15132-dr-list.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15132-backup-driver-list-snapshot"
+    },
+    {
+      "kind": "sha",
+      "value": "e93bbe8cd4e15fa780a80329ee1ec29265ba8aca"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/p1-15132-dr-list"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1247,
+  "ended_at": 1797634124,
+  "exit_code": 0,
+  "heartbeat_at": 1797634124,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-p1-15132-dr-list-1797632877-p3625313-6a8793d6",
+  "lease_until": 1797638324,
+  "pid": 3625313,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797632877,
+  "state": "DONE",
+  "tag": "p1-15132-dr-list",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/p1-15132-dr-list"
+}
