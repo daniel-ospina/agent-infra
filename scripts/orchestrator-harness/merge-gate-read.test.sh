@@ -134,6 +134,7 @@ mkmrg() { # mkmrg — a fresh fixture: a repo dir, a HOME with the recorder, stu
   mkstubs "$MRG/stubs"
   : > "$MRG/pr-body"
   : > "$MRG/checks.log"
+  : > "$MRG/merge.log"
   # The recorder REPLICA honours record-review.sh's contract: it SIGNS the marker with the gate key
   # and appends it to the PR body — the artifact the worker's own guard verifies before step 3.
   cat > "$MRG/home/.pi/agent/scripts/record-review.sh" <<EOF
@@ -233,6 +234,28 @@ run_merge() { # run_merge [env assignments…] — drives the SHIPPED worker; lo
             *'.contexts[]'*) printf '%s\n' "$FAKE_REQ" ;;
             *)               printf '{"contexts":["%s"]}' "$FAKE_REQ" ;;
           esac; return 0 ;;
+        *"repos/"*"/pulls/"*)
+          case "${PR_STATE_MODE:-}" in
+            merged)       printf 'closed|2026-10-18T00:00:00Z|%s\n' "$FAKE_HEAD" ;;
+            closed)       printf 'closed||%s\n' "$FAKE_HEAD" ;;
+            openthenmerged)
+              if [ "$(wc -l < "$MRG/checks.log")" -le 1 ]; then
+                printf 'open||%s\n' "$FAKE_HEAD"
+              else
+                printf 'closed|2026-10-18T00:00:00Z|%s\n' "$FAKE_HEAD"
+              fi ;;
+            open)         printf 'open||%s\n' "$FAKE_HEAD" ;;
+            emptyhead)    printf 'closed||\n' ;;
+            trailingpipe) printf 'closed|2026-10-18T00:00:00Z|%s|\n' "$FAKE_HEAD" ;;
+            multiline)    printf 'closed|2026-10-18T00:00:00Z|%s\ngarbage\n' "$FAKE_HEAD" ;;
+            extrafield)   printf 'closed|2026-10-18T00:00:00Z|%s|extra\n' "$FAKE_HEAD" ;;
+            failvalid)    printf 'closed|2026-10-18T00:00:00Z|%s\n' "$FAKE_HEAD"; return 1 ;;
+            *)            ;;
+          esac
+          return 0 ;;
+        *"pr merge"*)
+          printf 'merge\n' >> "$MRG/merge.log"
+          return 0 ;;
         *) return 0 ;;
       esac
     }
@@ -253,6 +276,7 @@ run_merge() { # run_merge [env assignments…] — drives the SHIPPED worker; lo
     env PATH="$MRG/stubs" HOME="$MRG/home" O="$MRG/o" AI_REVIEW_GATE_KEY="$TEST_GATE_KEY" \
       MRG="$MRG" FAKE_HEAD="$HEAD" FAKE_REQ="${FAKE_REQ:-ai-review-gate}" \
       PRCHECKS_MODE="${PRCHECKS_MODE:-success}" RM_LOG="$MRG/rm.log" \
+      PR_STATE_MODE="${PR_STATE_MODE:-}" \
       REVIEW_GATE="${REVIEW_GATE:-ai-review-gate}" \
       $gate_env \
       "$@" \
@@ -988,6 +1012,68 @@ if qF '          gate=""' "$(cat "$MUT11")"; then
 else
   bad "§15 mutation: the token mutation did not apply — inconclusive"
 fi
+
+
+# ── §19 #4749 external PR MERGED/CLOSED early exit in gate poll loop ───────────────────────────
+# Non-vacuity control: a normal SUCCESS run actually invokes `gh pr merge` (writes merge.log)
+mkmrg
+out="$(run_merge PRCHECKS_MODE=success)"; rc=$?
+[ "$rc" -eq 0 ] && [ -s "$MRG/merge.log" ] \
+  && ok "§19 control: normal gate=SUCCESS invokes gh pr merge (merge.log spy live)" \
+  || bad "§19 control: rc=$rc merge.log=$(cat "$MRG/merge.log" 2>/dev/null)"
+
+# 1) Poll-1 PR_MERGED -> exits 0 in 1 poll, touches merged-7.done, skips gh pr merge
+mkmrg
+out="$(run_merge PRCHECKS_MODE=queued PR_STATE_MODE=merged GATE_POLL_TRIES=3)"; rc=$?
+log="$(mrglog)"; n="$(polls)"
+[ "$rc" -eq 0 ] && [ "$n" -eq 1 ] && q 'gate=PR-MERGED' <<<"$log" && q '\[merge 7\] MERGED ' <<<"$log" \
+  && [ -f "$MRG/o/state/merged-$PR.done" ] && [ ! -s "$MRG/merge.log" ] \
+  && ok "§19a poll-1 PR_MERGED: exits 0 on poll 1, records merged marker, skips gh pr merge" \
+  || bad "§19a poll-1 PR_MERGED: rc=$rc polls=$n log=$(tr '\n' ' ' <<<"$log")"
+
+# 2) Mid-wait open -> MERGED on poll 2 (GATE_POLL_TRIES=5) -> exits 0 at poll 2, skips gh pr merge
+mkmrg
+out="$(run_merge PRCHECKS_MODE=queued PR_STATE_MODE=openthenmerged GATE_POLL_TRIES=5)"; rc=$?
+log="$(mrglog)"; n="$(polls)"
+[ "$rc" -eq 0 ] && [ "$n" -eq 2 ] && q 'gate=PR-MERGED' <<<"$log" \
+  && [ -f "$MRG/o/state/merged-$PR.done" ] && [ ! -s "$MRG/merge.log" ] \
+  && ok "§19b mid-wait PR_MERGED: open poll 1 -> merged poll 2 exits cleanly at poll 2" \
+  || bad "§19b mid-wait PR_MERGED: rc=$rc polls=$n log=$(tr '\n' ' ' <<<"$log")"
+
+# 3) GATE_POLL_TRIES=1 + PR_MERGED still exits 0 cleanly (before break check)
+mkmrg
+out="$(run_merge PRCHECKS_MODE=queued PR_STATE_MODE=merged GATE_POLL_TRIES=1)"; rc=$?
+[ "$rc" -eq 0 ] && [ -f "$MRG/o/state/merged-$PR.done" ] && [ ! -s "$MRG/merge.log" ] \
+  && ok "§19c GATE_POLL_TRIES=1 PR_MERGED: single-try gate still detects external merge and exits 0" \
+  || bad "§19c GATE_POLL_TRIES=1 PR_MERGED: rc=$rc"
+
+# 4) GATE_ABSENT_TRIES=1 + othername + PR_MERGED exits 0 (checked before ABSENT break)
+mkmrg
+out="$(run_merge PRCHECKS_MODE=othername PR_STATE_MODE=merged GATE_ABSENT_TRIES=1 GATE_POLL_TRIES=3)"; rc=$?
+[ "$rc" -eq 0 ] && [ -f "$MRG/o/state/merged-$PR.done" ] && [ ! -s "$MRG/merge.log" ] \
+  && ok "§19d GATE_ABSENT_TRIES=1 othername + PR_MERGED: caught before ABSENT break, exits 0" \
+  || bad "§19d GATE_ABSENT_TRIES=1 PR_MERGED: rc=$rc"
+
+# 5) PR_CLOSED -> exits 4 in 1 poll, no merged marker, no park, single "(nothing merged, nothing parked)"
+mkmrg
+out="$(run_merge PRCHECKS_MODE=queued PR_STATE_MODE=closed GATE_POLL_TRIES=3)"; rc=$?
+log="$(mrglog)"; n="$(polls)"
+_nmp_cnt="$(grep -o 'nothing merged, nothing parked' <<<"$log" | wc -l | tr -d ' ')"
+[ "$rc" -eq 4 ] && [ "$n" -eq 1 ] && q 'gate=PR-CLOSED' <<<"$log" && q 'ABORT: not green' <<<"$log" \
+  && [ "$_nmp_cnt" = "1" ] && [ ! -e "$MRG/o/state/merged-$PR.done" ] && [ ! -e "$MRG/o/state/parked-$PR" ] \
+  && [ ! -s "$MRG/merge.log" ] \
+  && ok "§19e PR_CLOSED: exits 4 on poll 1, no merged marker, no park, single nothing-merged suffix" \
+  || bad "§19e PR_CLOSED: rc=$rc polls=$n nmp=$_nmp_cnt log=$(tr '\n' ' ' <<<"$log")"
+
+# 6) Fail-safe matrix: malformed/non-open/non-zero rc PR reads never short-circuit the poll window
+for _fsm in open emptyhead trailingpipe multiline extrafield failvalid; do
+  mkmrg
+  out="$(run_merge PRCHECKS_MODE=queued PR_STATE_MODE="$_fsm" GATE_POLL_TRIES=3)"; rc=$?
+  n="$(polls)"
+  [ "$rc" -eq 4 ] && [ "$n" -eq 3 ] && [ ! -e "$MRG/o/state/merged-$PR.done" ] && [ ! -s "$MRG/merge.log" ] \
+    && ok "§19f fail-safe PR_STATE_MODE=$_fsm: runs all 3 polls -> rc=4, nothing merged" \
+    || bad "§19f fail-safe PR_STATE_MODE=$_fsm: rc=$rc polls=$n"
+done
 
 printf '\n%s\n' "──────────────────────────────────────────────"
 if [ "$FAIL" -eq 0 ]; then
