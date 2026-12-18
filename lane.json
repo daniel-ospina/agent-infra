@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16785.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/patent-pending-notice"
+    },
+    {
+      "kind": "sha",
+      "value": "290a4d87f0f358b81b323bbc91c664408447210c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16785"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2500,
+  "ended_at": 1797618065,
+  "exit_code": 0,
+  "heartbeat_at": 1797618065,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16785-1797615565-p3308172-0e5643ac",
+  "lease_until": 1797654665,
+  "pid": 3308172,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797615565,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16785",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16785"
+}
