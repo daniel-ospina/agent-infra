@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-p0-impl-5095-1797571386-p420933-e0accfdf",
+  "_sha": "ce87e37d4ed792f94f16e0f99e5c5f9ed804d4ad",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-impl-5095.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/5095-span-widening-ci-surface"
+    },
+    {
+      "kind": "sha",
+      "value": "e6478cfb9a8bee184327656d73ea9bb64e78f42e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/p0-impl-5095"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1227,
+  "ended_at": 1797572613,
+  "exit_code": 0,
+  "heartbeat_at": 1797572613,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-p0-impl-5095-1797571386-p420933-e0accfdf",
+  "lease_until": 1797576813,
+  "pid": 420933,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797571386,
+  "state": "DONE",
+  "tag": "p0-impl-5095",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/p0-impl-5095"
+}
