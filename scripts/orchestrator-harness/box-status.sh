@@ -1,21 +1,29 @@
 #!/usr/bin/env bash
 # box-status.sh — ONE box's deployed harness, the tree its controller EXECUTES, its controller and
-# role-pass state, in five machine-parsable lines. Read by `merge-reminder.py`'s DEPLOY ARM (which needs
-# "is this box running main, is anything mid-pass, and may I restart it?"), and useful by hand for
-# exactly the same questions. `harness:`/`pin:`/`stamp:` answer "which version is deployed"; only
-# `running:` answers "which version is being EXECUTED" (#2680).
+# role-pass state, in six machine-parsable lines (on exit 0). Read by `merge-reminder.py`'s DEPLOY ARM
+# (which needs "is this box running main, is anything mid-pass, and may I restart it?"), and useful by
+# hand for exactly the same questions. `harness:`/`pin:`/`stamp:` answer "which version is deployed";
+# only `running:` answers "which version is being EXECUTED" (#2680).
 #
 #   bash box-status.sh [--o DIR] [--repo PATH] [--ref origin/main]
 #
-# Emits:
-#   harness: <sha12> [current|behind|ahead|diverged|unknown] source=<pin|stamp|none>
+# Emits (six lines on exit 0; key on exit code and field prefix, not line count):
+#   harness: <sha12> [current|behind|ahead|diverged|unknown] source=<pin|stamp>
+#            | <none> [unknown] source=none
 #   stamp: <sha12|UNRECORDED>    pin: <sha12|EMPTY>
-#   controller: RUNNING(pid <p>) | STOPPED | UNKNOWN
+#   ref: <ref>=<sha12> | UNRESOLVED (<reason>)            (always <ref>=<sha12> on exit 0; on exit 2,
+#                                                          <ref>=<sha12> if only harness identity was absent,
+#                                                          UNRESOLVED (<reason>) if no harness repo matched,
+#                                                          or omitted if --ref did not resolve)
+#   controller: RUNNING(pid <pid>[,<pid>...]) | STOPPED  (an unreadable process table exits 2 on stderr
+#                                                          with no stdout; never prints UNKNOWN)
 #   running: <sha12> | NONE | UNREADABLE | MIXED          (a relative controller path is resolved
-#                                                        against the CONTROLLER's cwd, or UNREADABLE)
-#   roles: idle | busy:<role>(pid=<p>,age=<s>) …
+#                                                          against the CONTROLLER's cwd, or UNREADABLE)
+#   roles: idle | busy <role>(pid=<p>,age=<n|?>s) …
 #
-# Exit: 0 = read; 2 = CANNOT VERIFY (a harness identity or the process table could not be read).
+# Exit: 0 = read (six lines, including `ref: <ref>=<sha12>`); 2 = CANNOT VERIFY (bad CLI args, an
+# unreadable process table, no harness identity, or an unresolved `--ref` — on exit 2 `ref:` is
+# `<ref>=<sha12>`, `UNRESOLVED (<reason>)`, or omitted (five lines), or stdout is empty on `ps`/arg failure).
 # ⛔ THE EXIT CODE IS PART OF THE ANSWER. `2` is never "nothing to report": an unreadable identity is
 # the state `check-deployed-drift.sh` calls UNKNOWN (#1745/#1790), and a deploy arm that read it as
 # "up to date" would restart nothing while a stale box keeps executing code main no longer carries.
@@ -43,7 +51,7 @@
 # pid's identity, so a recycled pid cannot wedge a role forever).
 #
 # Portability: this runs on a Linux cell and a macOS box. `stat` is only used for an mtime AGE (and
-# its absence degrades to `age=?`, never to a wrong number); the process table read is `ps -axo`.
+# its absence degrades to `age=?s`, never to a wrong number); the process table read is `ps -axo`.
 set -u
 O="${O:-$HOME/orchestrator}"
 REPO="${REPO:-}"
@@ -315,7 +323,7 @@ for d in "$O"/state/roles/.*.lock; do
   busy="$busy ${role}(pid=$pid,age=${age}s)"
 done
 
-# ── the three lines (plus the identity detail line) ───────────────────────────────────────────
+# ── the six lines (five on exit 2 when --ref did not resolve) ─────────────────────────────────
 if [ -z "$id" ]; then
   log_line "harness: <none> [unknown] source=none"
 else
