@@ -55,6 +55,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # a new refusal is shown to be NON-VACUOUS (run the suite against the PRE-fix script and watch the new
 # arms, and only the new arms, go red). Default is the shipped script.
 SUP="${SUP:-$HERE/cloud-cell-supervisor.sh}"
+BOUNDED="$HERE/lib/bounded.sh"
+[ -s "$BOUNDED" ] || { echo "FATAL: missing $BOUNDED — required for bounded FIFO probes"; exit 1; }
+# shellcheck source=scripts/lib/bounded.sh
+. "$BOUNDED"
+TB_TIMEOUT_FORCE_INTERNAL=1 tb_resolve_timeout
 # ⛔ THE WORKER SET IS DERIVED FROM THE SHIPPED SUPERVISOR, ONCE, AND EVERY FIXTURE SEEDS *THIS* LIST.
 # Four fixtures used to mirror the list by hand, so adding two workers (#2029) produced 52 unrelated
 # `start` failures — and a parity CHECK over hand-written copies was itself a false PASS (it silently
@@ -185,7 +190,7 @@ ai1711_cleanup() {
     rm -f "${TMPDIR:-/tmp}/tmux-$(id -u)/$s" "/tmp/tmux-$(id -u)/$s" 2>/dev/null || true
   done
 }
-trap 'ai1711_cleanup; tmux kill-session -t "=${DOCTOR_SESSION:-cell-doctor}" 2>/dev/null || true; rm -rf "$T"' EXIT
+trap 'tb_watchdogs_reap; tb_bound_cleanup; ai1711_cleanup; tmux kill-session -t "=${DOCTOR_SESSION:-cell-doctor}" 2>/dev/null || true; rm -rf "$T"' EXIT
 # ⛔ A DOCTOR SESSION NAME IS MACHINE-SCOPED (`cell-doctor` by default), so a session left by ANOTHER
 # cell on this box — or by a previous run of this suite — is indistinguishable from this fixture's by
 # name alone. Every fixture therefore pins a UNIQUE name, and one stale default-name session from an
@@ -4740,7 +4745,7 @@ case "$OUT" in
   *) bad "status: a day-old record still reads healthy — $OUT" ;;
 esac
 
-trap 'ai1711_cleanup; [ -n "${AI1761_PIDS:-}" ] && kill -9 $AI1761_PIDS 2>/dev/null; rm -rf "$T"' EXIT
+trap 'tb_watchdogs_reap; tb_bound_cleanup; ai1711_cleanup; [ -n "${AI1761_PIDS:-}" ] && kill -9 $AI1761_PIDS 2>/dev/null; rm -rf "$T"' EXIT
 
 # ── 20) `stop` must STOP the doctor loop, not merely its tmux session (#1989 review round 3) ────
 # tmux HUPs the pane's `sh -c` wrapper; the loop is the far side of a `bash … | tee` pipeline and can
@@ -6939,6 +6944,79 @@ case "$OUT" in
   *"jev: MISSING"*) ok "…a whitespace-only AMBIENT export is MISSING, not a near-miss (one trimming rule on every arm)" ;;
   *) bad "a whitespace-only ambient export is reported as neither MISSING nor a near-miss: $OUT" ;;
 esac
+
+say_case "FIFO / non-regular pin files fail closed loudly without blocking on open (#2941)"
+FP="$T/fifopin"; FP_DEAD="$(pinsha "$AI" 12)"
+mkdir -p "$FP/bin" "$FP/home/.pi/agent/state" "$FP/o" "$FP/pin/$FP_DEAD/scripts/orchestrator-harness" "$FP/untracked"
+printf '#!/bin/sh\nexit 1\n' > "$FP/bin/tmux"; chmod +x "$FP/bin/tmux"
+: > "$FP/keys.env"
+ai_init_repo "$FP/repo"
+ai_worktree "$FP/wt"
+FP_H="$FP/wt/scripts/orchestrator-harness"
+mkfifo "$FP/fifo-a" "$FP/fifo-b" "$FP/fifo-c" "$FP/fifo-d" "$FP/fifo-w"
+
+# (1) Top-level resolution (HARNESS="") with FIFO HARNESS_PIN_FILE
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="" HARNESS_PIN_DIR="$FP/pin" \
+  HARNESS_PIN_FILE="$FP/fifo-a" bash "$SUP" check >"$FP/t1.out" 2>&1
+T1_RC=$?; T1_OUT="$(cat "$FP/t1.out")"
+[ "$T1_RC" -ne 0 ] && [ "$T1_RC" -ne 124 ] \
+  && ok "top-level resolution refuses FIFO HARNESS_PIN_FILE without hanging (rc=$T1_RC)" \
+  || bad "top-level resolution failed or hung on FIFO HARNESS_PIN_FILE (rc=$T1_RC): $T1_OUT"
+grep -qF "NOT A REGULAR FILE" <<<"$T1_OUT" \
+  && ok "…and names NOT A REGULAR FILE" \
+  || bad "…and did NOT name NOT A REGULAR FILE: $T1_OUT"
+
+# (2) cmd_check explicit missing HARNESS (bypasses top-level) with FIFO HARNESS_PIN_FILE
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP/missing-harness" HARNESS_PIN_DIR="$FP/pin" \
+  HARNESS_PIN_FILE="$FP/fifo-b" bash "$SUP" check >"$FP/t2.out" 2>&1
+T2_RC=$?; T2_OUT="$(cat "$FP/t2.out")"
+[ "$T2_RC" -ne 0 ] && [ "$T2_RC" -ne 124 ] \
+  && ok "cmd_check refuses FIFO HARNESS_PIN_FILE without hanging when HARNESS is missing (rc=$T2_RC)" \
+  || bad "cmd_check failed or hung on FIFO HARNESS_PIN_FILE (rc=$T2_RC): $T2_OUT"
+grep -qF "NOT A REGULAR FILE" <<<"$T2_OUT" \
+  && ok "…and names NOT A REGULAR FILE" \
+  || bad "…and did NOT name NOT A REGULAR FILE: $T2_OUT"
+
+# (3) cmd_prune explicit HARNESS (bypasses top-level) with FIFO HARNESS_PIN_FILE
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP_H" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$FP/pin" HARNESS_PIN_FILE="$FP/fifo-d" bash "$SUP" prune --caches >"$FP/t3.out" 2>&1
+T3_RC=$?; T3_OUT="$(cat "$FP/t3.out")"
+[ "$T3_RC" -ne 0 ] && [ "$T3_RC" -ne 124 ] \
+  && ok "cmd_prune refuses FIFO HARNESS_PIN_FILE without hanging (rc=$T3_RC)" \
+  || bad "cmd_prune failed or hung on FIFO HARNESS_PIN_FILE (rc=$T3_RC): $T3_OUT"
+grep -qF "NOT A REGULAR FILE" <<<"$T3_OUT" \
+  && ok "…and names NOT A REGULAR FILE" \
+  || bad "…and did NOT name NOT A REGULAR FILE: $T3_OUT"
+[ -d "$FP/pin/$FP_DEAD" ] \
+  && ok "…and spared superseded pins instead of deleting blind" \
+  || bad "cmd_prune deleted pin directory despite non-regular pin record"
+
+# (4) cmd_status with explicit HARNESS and FIFO HARNESS_PIN
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP_H" HARNESS_PIN_DIR="$FP/pin" \
+  HARNESS_PIN_FILE="$FP/absent-pin" HARNESS_PIN="$FP/fifo-c" bash "$SUP" status >"$FP/t4.out" 2>&1
+T4_RC=$?; T4_OUT="$(cat "$FP/t4.out")"
+[ "$T4_RC" -eq 0 ] \
+  && ok "cmd_status handles FIFO HARNESS_PIN cleanly without hanging (rc=0)" \
+  || bad "cmd_status hung or failed on FIFO HARNESS_PIN (rc=$T4_RC): $T4_OUT"
+grep -qF "PIN NOT A REGULAR FILE" <<<"$T4_OUT" \
+  && ok "…and reports PIN NOT A REGULAR FILE" \
+  || bad "…and did NOT report PIN NOT A REGULAR FILE: $T4_OUT"
+
+# (5) cmd_apply write-side FIFO HARNESS_PIN_FILE (explicit untracked HARNESS bypasses top-level and differs from want)
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP/untracked" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$FP/pin" HARNESS_PIN_FILE="$FP/fifo-w" bash "$SUP" apply >"$FP/t5.out" 2>&1
+T5_RC=$?; T5_OUT="$(cat "$FP/t5.out")"
+[ "$T5_RC" -ne 0 ] && [ "$T5_RC" -ne 124 ] \
+  && ok "cmd_apply refuses write to FIFO HARNESS_PIN_FILE without hanging (rc=$T5_RC)" \
+  || bad "cmd_apply failed or hung writing FIFO HARNESS_PIN_FILE (rc=$T5_RC): $T5_OUT"
+grep -qF "NOT A REGULAR FILE" <<<"$T5_OUT" \
+  && ok "…and names NOT A REGULAR FILE" \
+  || bad "…and did NOT name NOT A REGULAR FILE: $T5_OUT"
 
 echo "── Summary ───────────────────────────────────────────────────────"
 echo "  PASS=$PASS FAIL=$FAIL"

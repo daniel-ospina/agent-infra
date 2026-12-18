@@ -2038,11 +2038,43 @@ case "$MIN_FREE_MB" in ''|*[!0-9]*|?????????*) die "MIN_FREE_MB must be a positi
 [ "$((10#$MIN_FREE_MB))" -gt 0 ] || die "MIN_FREE_MB must be a positive whole number of megabytes (got '$MIN_FREE_MB')"
 MIN_FREE_MB="$((10#$MIN_FREE_MB))"
 
+# _read_pin_record <path> <out_var>
+#   rc 0: absent (out="") OR regular readable file (out=first line)
+#   rc 1: missing arguments
+#   rc 2: regular file exists but is unreadable / head failed
+#   rc 3: path exists (or dangling symlink) and is NOT a regular file (FIFO/device/dir)
+_read_pin_record() {
+  local _rpr_p="${1:-}" _rpr_var="${2:-}" _rpr_line=""
+  [ -n "$_rpr_p" ] && [ -n "$_rpr_var" ] || return 1
+  if [ -f "$_rpr_p" ]; then
+    if [ -r "$_rpr_p" ]; then
+      _rpr_line="$(head -1 "$_rpr_p" 2>/dev/null)" || return 2
+      printf -v "$_rpr_var" '%s' "$_rpr_line"
+      return 0
+    fi
+    return 2
+  elif [ -e "$_rpr_p" ] || [ -L "$_rpr_p" ]; then
+    return 3
+  fi
+  printf -v "$_rpr_var" '%s' ""
+  return 0
+}
+_require_pin_record() { # <path> <out_var> <prefix>
+  local _req_rc=0
+  _read_pin_record "${1:-}" "${2:-}"; _req_rc=$?
+  case "$_req_rc" in
+    0) return 0 ;;
+    2) die "${3:+$3: }pin record ${1:-} is not readable — refusing to guess" ;;
+    3) die "${3:+$3: }pin record ${1:-} is NOT A REGULAR FILE (a FIFO/device blocks on open) — refusing to read" ;;
+    *) die "${3:+$3: }failed to read pin record ${1:-} (rc=$_req_rc)" ;;
+  esac
+}
+
 # Resolution order, most explicit first: an operator's $HARNESS (env, and never overridden), then the
 # path `apply` pinned, then this script's sibling harness, then the target repo's own scripts/ tree.
 # Only an EMPTY $HARNESS reaches the fallbacks here.
-if [ -z "$HARNESS" ] && [ -r "$HARNESS_PIN_FILE" ]; then
-  HARNESS="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)"
+if [ -z "$HARNESS" ]; then
+  _require_pin_record "$HARNESS_PIN_FILE" HARNESS ""
 fi
 if [ -z "$HARNESS" ]; then
   HARNESS="$(cd "$(dirname "${BASH_SOURCE[0]}")/orchestrator-harness" 2>/dev/null && pwd)"
@@ -2505,7 +2537,7 @@ harness_apply() {
   # while `apply`/`start` died during a transient outage, with nothing stale and nothing to fetch).
   # The fetch is about how FRESH the local ref is; `want` is what gets pinned, and pinning a local
   # commit needs no network. Only an unresolvable ref is fatal.
-  local want dir cur fetch_failed=0
+  local want dir cur fetch_failed=0 _hpf_tmp=""
   if [ "$HARNESS_FETCH" = 1 ]; then
     git -C "$HARNESS_REPO" fetch --quiet origin main >/dev/null 2>&1 || fetch_failed=1
   fi
@@ -2551,7 +2583,12 @@ harness_apply() {
       || die "git worktree add --detach $dir $want failed — free space ($0 prune) and retry"
     HARNESS="$dir/scripts/orchestrator-harness"
     [ -f "$HARNESS/orch-loop.sh" ] || die "the applied worktree carries no harness at $HARNESS"
-    printf '%s\n' "$HARNESS" > "$HARNESS_PIN_FILE" || die "cannot record the applied harness path in $HARNESS_PIN_FILE"
+    if { [ -e "$HARNESS_PIN_FILE" ] || [ -L "$HARNESS_PIN_FILE" ]; } && [ ! -f "$HARNESS_PIN_FILE" ]; then
+      die "cannot record the applied harness path in $HARNESS_PIN_FILE — it is NOT A REGULAR FILE (a FIFO/device blocks on open)"
+    fi
+    _hpf_tmp="$HARNESS_PIN_FILE.tmp.$$"
+    printf '%s\n' "$HARNESS" > "$_hpf_tmp" && mv -f "$_hpf_tmp" "$HARNESS_PIN_FILE" \
+      || { rm -f "$_hpf_tmp" 2>/dev/null; die "cannot record the applied harness path in $HARNESS_PIN_FILE"; }
     HARNESS_APPLIED=changed
   fi
   classify_harness
@@ -3129,7 +3166,9 @@ cmd_check() {
     # "clone the repo first" is the one action that cannot help — the record is stale and `apply` is
     # the repair. (Reachable since the pin became authoritative: the sibling default no longer masks a
     # pin that was reclaimed or deleted by hand.)
-    if [ -n "$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)" ] && [ "$HARNESS" = "$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)" ]; then
+    local _chk_pin=""
+    _require_pin_record "$HARNESS_PIN_FILE" _chk_pin "check"
+    if [ -n "$_chk_pin" ] && [ "$HARNESS" = "$_chk_pin" ]; then
       die "harness not found at $HARNESS — that is the path RECORDED in $HARNESS_PIN_FILE and it no longer exists. Remedy: $0 apply"
     fi
     die "harness not found at $HARNESS (clone the repo first)"
@@ -4966,14 +5005,22 @@ cmd_status() {
   # now (the controller re-pins itself every cycle). They can legitimately disagree for one cycle
   # after a re-pin, which is why both are printed — but an EMPTY pin is never a quiet absence: its
   # own state, with the remedy, because it is the state the fleet sat in for hours.
-  local _pin _pv _hrf _k _rel _run _act _at _age _fet _rq
+  local _pin _pv _pv_rc=0 _hrf _k _rel _run _act _at _age _fet _rq
   _pin="${HARNESS_PIN:-$CELL_HOME/.pi/agent/state/HARNESS-PIN}"
-  _pv="$(head -1 "$_pin" 2>/dev/null | tr -d '[:space:]')"
-  if [ -n "$_pv" ]; then
-    log_line "pin: ${_pv:0:12} ($_pin)"
-  else
-    log_line "⛔ PIN EMPTY ($_pin) — nothing here records which harness this cell is deployed to; that is the measured 2026-10-20 state of all three cells. The controller's next cycle records it (harness-refresh.sh); '$0 apply' additionally re-seeds from $HARNESS_REF."
-  fi
+  _pv=""
+  _read_pin_record "$_pin" _pv; _pv_rc=$?
+  case "$_pv_rc" in
+    0)
+      _pv="${_pv//[[:space:]]/}"
+      if [ -n "$_pv" ]; then
+        log_line "pin: ${_pv:0:12} ($_pin)"
+      else
+        log_line "⛔ PIN EMPTY ($_pin) — nothing here records which harness this cell is deployed to; that is the measured 2026-10-20 state of all three cells. The controller's next cycle records it (harness-refresh.sh); '$0 apply' additionally re-seeds from $HARNESS_REF."
+      fi ;;
+    2) log_line "⛔ PIN UNREADABLE ($_pin) — cannot read deployed harness pin (permission or read error)" ;;
+    3) log_line "⛔ PIN NOT A REGULAR FILE ($_pin) — refusing to open FIFO/device/non-regular pin record" ;;
+    *) log_line "⛔ PIN UNREADABLE ($_pin) — failed to read pin record (rc=$_pv_rc)" ;;
+  esac
   _hrf="$O/state/harness-refresh"
   if [ -f "$_hrf" ]; then
     for _k in $(cat "$_hrf" 2>/dev/null); do
@@ -5845,7 +5892,8 @@ cmd_prune() {
   # advance leaves the previous pin behind; only the path $HARNESS_PIN_FILE names is kept. Without this
   # per-commit pinning is a disk LEAK — the very thing `prune` exists to stop. An empty pin file means
   # "which pin is live" is NOT KNOWN, and an unknown is an abstention: nothing is deleted.
-  active_pin="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)"
+  active_pin=""
+  _require_pin_record "$HARNESS_PIN_FILE" active_pin "prune"
   if [ -n "$active_pin" ]; then
     # ⛔ The SAME guard `harness_apply` runs, run here too. `HARNESS_PIN_DIR` is operator/`keys.env`
     # settable, and without this `prune` — which `cmd_start` calls UNATTENDED — `rm -rf`s every
