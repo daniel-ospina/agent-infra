@@ -71,6 +71,7 @@ _REAL_KIND_SUPPORT = getattr(pr, "dispatcher_kind_support", None)
 # below), so the gate is proved in both directions rather than stubbed away.
 _REAL_CLAIM_GATE = getattr(pr, "pr_claim_gate", None)
 _REAL_CLAIM_RELEASE = getattr(pr, "pr_claim_release", None)
+_REAL_PR_TERMINAL_STATE = getattr(pr, "_pr_terminal_state", None)
 
 
 def _pr(number: int, head: str = "a" * 40) -> dict:
@@ -4143,6 +4144,7 @@ def _clean_module_state(monkeypatch, tmp_path_factory):
     # no test can silently authenticate; the resolver tests drive `_REAL_GH_TOKEN` explicitly.
     monkeypatch.setattr(pr, "_GH_TOKEN_CACHE", None, raising=False)
     monkeypatch.setattr(pr, "_gh_token", lambda: "", raising=False)
+    monkeypatch.setattr(pr, "_pr_terminal_state", lambda n: "", raising=False)
     # ⛔ AND SO IS THE PASS SHAPE (#2136 review round 8). `open_prs()` assigns `SURFACE_BLIND`
     # directly, so a test that drives the real recovery leaves it True — the same module-state leak
     # this fixture documents for `OPEN_PRS_ERROR`. MEASURED, and stated no wider than measured: with
@@ -11048,3 +11050,549 @@ def test_dubious_ownership_on_ambient_cwd_keeps_explicit_repo_read_only(monkeypa
     slug, checkout, source, why = pr.resolve_repo(explicit=_REPO_A, env={})
     assert (slug, checkout, source) == (_REPO_A, "", "--repo"), (slug, checkout, source)
     assert "dubious ownership" in why.lower(), why
+# ── #4734: prfix brief terminal-state check + closed-PR worker reaper ──────────────────────────
+
+def _spawn_fake_prfix_worker(tmp_path, worker: str, *, mode: str = "trap_exit",
+                             dir_pad: int = 160, prefix_argv=None,
+                             script_name: str = "nonblocking-dispatch.sh"):
+    """Spawn a real OS subprocess imitating `nonblocking-dispatch.sh <worker> ... 36000 prfix`."""
+    import time as _t
+    long_dir = tmp_path / ("d_" + ("x" * dir_pad))
+    long_dir.mkdir(parents=True, exist_ok=True)
+    script = long_dir / script_name
+    ready = tmp_path / f"{worker}.ready"
+    wt = tmp_path / "wt"
+    wt.mkdir(parents=True, exist_ok=True)
+    if mode == "ignore_term":
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            "trap '' TERM\n"
+            "sleep 30 &\n"
+            "spid=$!\n"
+            "trap 'kill $spid 2>/dev/null || true' EXIT\n"
+            ": > \"$3\"\n"
+            "wait \"$spid\" 2>/dev/null || true\n",
+            encoding="utf-8",
+        )
+    else:
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            "sleep 30 &\n"
+            "spid=$!\n"
+            "trap 'kill $spid 2>/dev/null || true; exit 0' TERM\n"
+            ": > \"$3\"\n"
+            "wait \"$spid\" 2>/dev/null || true\n",
+            encoding="utf-8",
+        )
+    os.chmod(script, 0o755)
+    argv = list(prefix_argv or ["bash"]) + [str(script), worker, str(wt), str(ready), "36000", "prfix"]
+    proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = _t.monotonic() + 5.0
+    while not ready.exists():
+        if _t.monotonic() >= deadline:
+            proc.kill()
+            proc.wait(timeout=5)
+            raise AssertionError("fake worker never signaled readiness")
+        if proc.poll() is not None:
+            raise AssertionError(f"fake worker exited early rc={proc.returncode}")
+        _t.sleep(0.02)
+    return proc
+
+
+def test_4734_brief_teaches_pr_state_check_across_all_actions_without_extra_fences(monkeypatch):
+    _set_scope(monkeypatch)
+    actions = [
+        ("call-rail", None, []),
+        ("blocked-by-rail", "drift-guard", _cr()),
+        ("rerun-checks", None, _cr(absent=["docs"])),
+        ("rerun-checks", "python-ci-gate queued 150m", _cr(absent=["python-ci-gate"])),
+        ("resolve-conflict", None, _cr()),
+        ("record-review", None, _cr()),
+        ("fix-ci", "python-ci-gate", _cr(red=["python-ci-gate"])),
+    ]
+    for action, why, cr in actions:
+        text = pr.brief(_pr(77), action, why, cr)
+        assert "gh pr view 77 --repo %s --json state --jq .state" % _TEST_REPO in text, (action, text)
+        assert "MERGED" in text and "CLOSED" in text, action
+        assert text.count("```") == 2, (action, text.count("```"))
+
+    # Empty REPO omits --repo cleanly
+    monkeypatch.setattr(pr, "REPO", "", raising=False)
+    for action in ("call-rail", "fix-ci"):
+        text = pr.brief(_pr(78), action, "why", _cr())
+        assert "gh pr view 78 --json state --jq .state" in text, (action, text)
+        assert "--repo" not in text, (action, text)
+
+
+def test_4734_verify_pid_handles_real_wide_ps_and_rejects_spoofs(monkeypatch, tmp_path):
+    import time as _t
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    (tmp_path / "bg").mkdir(parents=True, exist_ok=True)
+    worker = "prd-%s-999" % _TAG
+
+    # Real wide ps >220 chars (no mocked ps / _ps_proc_info)
+    proc = _spawn_fake_prfix_worker(tmp_path, worker, dir_pad=180)
+    try:
+        assert len(str(tmp_path / ("d_" + ("x" * 180)) / "nonblocking-dispatch.sh")) > 200
+        assert pr._verify_prfix_worker_pid(proc.pid, worker) is True
+        assert pr._verify_prfix_worker_pid(proc.pid, "prd-%s-99" % _TAG) is False
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+    # Real env + bash prefix
+    proc_env = _spawn_fake_prfix_worker(tmp_path, worker, dir_pad=40, prefix_argv=["env", "FOO=1", "bash"])
+    try:
+        assert pr._verify_prfix_worker_pid(proc_env.pid, worker) is True
+    finally:
+        proc_env.kill()
+        proc_env.wait(timeout=5)
+
+    # Real bash running a decoy script with nonblocking-dispatch.sh in arguments
+    other_sh = tmp_path / "other.sh"
+    other_ready = tmp_path / "other.ready"
+    other_sh.write_text("#!/usr/bin/env bash\nsleep 30 &\nspid=$!\n: > \"$2\"\nwait \"$spid\"\n")
+    os.chmod(other_sh, 0o755)
+    proc_decoy = subprocess.Popen(
+        ["bash", str(other_sh), "/x/nonblocking-dispatch.sh", str(other_ready), worker, "36000", "prfix"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        dl = _t.monotonic() + 5.0
+        while not other_ready.exists() and _t.monotonic() < dl:
+            _t.sleep(0.02)
+        assert other_ready.exists()
+        assert pr._verify_prfix_worker_pid(proc_decoy.pid, worker) is False
+    finally:
+        proc_decoy.kill()
+        proc_decoy.wait(timeout=5)
+
+    # Real env FOO=.../nonblocking-dispatch.sh sleep 30
+    proc_env_spoof = subprocess.Popen(
+        ["env", "FOO=/x/nonblocking-dispatch.sh", "sleep", "30"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        assert pr._verify_prfix_worker_pid(proc_env_spoof.pid, worker) is False
+    finally:
+        proc_env_spoof.kill()
+        proc_env_spoof.wait(timeout=5)
+
+    # Real bash -s spoof
+    proc_bs = subprocess.Popen(
+        ["bash", "-s", "nonblocking-dispatch.sh", worker, "wt", "br", "36000", "prfix"],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        proc_bs.stdin.write(b"sleep 30\n")
+        proc_bs.stdin.flush()
+        assert pr._verify_prfix_worker_pid(proc_bs.pid, worker) is False
+    finally:
+        proc_bs.kill()
+        proc_bs.wait(timeout=5)
+
+    # Unit spoof matrix over _ps_proc_info
+    bad_cmds = [
+        ("S", "bash /x/nonblocking-dispatch.sh prd-%s-16620 wt br 36000 prfix" % _TAG),
+        ("S", "bash /x/nonblocking-dispatch.sh prd-%s-16 wt br 36000 bg" % _TAG),
+        ("S", "bash /x/nonblocking-dispatch.sh prd-%s-16 wt br \u00b236000 prfix" % _TAG),
+        ("S", "bash /x/nonblocking-dispatch.sh prd-%s-16 wt br 0 prfix" % _TAG),
+        ("S", "bash -c /x/nonblocking-dispatch.sh prd-%s-16 wt br 36000 prfix" % _TAG),
+        ("S", "bash -s /x/nonblocking-dispatch.sh prd-%s-16 wt br 36000 prfix" % _TAG),
+        ("S", "bash /tmp/other.sh /x/nonblocking-dispatch.sh prd-%s-16 wt br 36000 prfix" % _TAG),
+        ("S", "env FOO=/x/nonblocking-dispatch.sh /bin/sleep 30"),
+        ("S", "env -S bash /x/nonblocking-dispatch.sh prd-%s-16 wt br 36000 prfix" % _TAG),
+        ("S", "env --split-string=bash /x/nonblocking-dispatch.sh prd-%s-16 wt br 36000 prfix" % _TAG),
+        ("S", "env -c bash /x/nonblocking-dispatch.sh prd-%s-16 wt br 36000 prfix" % _TAG),
+        ("S", "env --unknown /x/nonblocking-dispatch.sh prd-%s-16 wt br 36000 prfix" % _TAG),
+        ("S", "grep nonblocking-dispatch.sh prd-%s-16 wt br 36000 prfix" % _TAG),
+        ("Z+", "bash /x/nonblocking-dispatch.sh prd-%s-16 wt br 36000 prfix" % _TAG),
+        ("X", "bash /x/nonblocking-dispatch.sh prd-%s-16 wt br 36000 prfix" % _TAG),
+    ]
+    w16 = "prd-%s-16" % _TAG
+    for info in bad_cmds:
+        monkeypatch.setattr(pr, "_ps_proc_info", lambda p, _i=info: _i)
+        assert pr._verify_prfix_worker_pid(424242, w16) is False, info
+    for ok_cmd in (
+        ("S", "env -u X Y=1 bash -eu /x/nonblocking-dispatch.sh %s /w /b 36000 prfix" % w16),
+        ("S", "bash /x/nonblocking-dispatch.sh %s /w /b 36000 prfix" % w16),
+    ):
+        monkeypatch.setattr(pr, "_ps_proc_info", lambda p, _i=ok_cmd: _i)
+        assert pr._verify_prfix_worker_pid(424242, w16) is True, ok_cmd
+
+    assert pr._verify_prfix_worker_pid(1, w16) is False
+    assert pr._verify_prfix_worker_pid(os.getpid(), w16) is False
+    assert pr._verify_prfix_worker_pid(True, w16) is False
+
+
+@pytest.mark.parametrize("terminal_state", ["MERGED", "CLOSED"])
+def test_4734_reap_closed_worker_end_to_end_real_sigterm_zombie_and_budget(monkeypatch, tmp_path, terminal_state):
+    import time as _t
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    _set_scope(monkeypatch)
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    worker = "prd-%s-201" % _TAG
+    now = 1_000_000.0
+    monkeypatch.setattr(pr, "now", lambda: now)
+
+    proc = _spawn_fake_prfix_worker(tmp_path, worker, dir_pad=60)
+    try:
+        (bg / (worker + ".pid")).write_text("%d\n" % proc.pid)
+        _write_pending(tmp_path, worker=worker, pr_num=201, head="a" * 40, action="fix-ci", at_epoch=now - 10)
+        st = {"201": {"action": "fix-ci", "worker": worker, "kind": "spawn", "head": "a" * 40, "at_epoch": now - 10}}
+        saved = []
+        monkeypatch.setattr(pr, "save_state", lambda s: saved.append(dict(s)) or True)
+        monkeypatch.setattr(pr, "_pr_terminal_state", lambda n: terminal_state if n == 201 else "")
+
+        # Keep proc unreaped so it becomes a zombie (Z) on SIGTERM, exercising _pid_exited(..., check_zombie=True).
+        t0 = _t.monotonic()
+        reaped = pr.reap_closed_pr_workers(st, set(), dry_run=False, repo_tag=_TAG)
+        elapsed = _t.monotonic() - t0
+        assert reaped == 1
+        assert elapsed < 4.0, f"zombie reap took {elapsed:.2f}s"
+        assert st["201"]["action"] == "closed"
+        assert st["201"]["kind"] == "reaped"
+        assert terminal_state in st["201"]["why"]
+        assert len(saved) == 1
+        assert not (bg / (worker + ".pending.json")).exists()
+
+        # Same-pass pass_budgets() frees the slot immediately
+        lw = pr.reconcile_pending(st, [], now, True, _TAG)
+        budgets = pr.pass_budgets(st, {"max_fix": 1, "max_review": 1}, now_epoch=now, live_workers=lw)
+        assert budgets["fix"] == 1 and budgets["review"] == 1 and budgets["total"] == 2 and budgets["used"] == 0, budgets
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=5)
+
+
+def test_4734_reap_pending_only_worker_clears_sidecar_without_save_state(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    _set_scope(monkeypatch)
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    worker = "prd-%s-202" % _TAG
+    proc = _spawn_fake_prfix_worker(tmp_path, worker, dir_pad=30)
+    try:
+        (bg / (worker + ".pid")).write_text("%d\n" % proc.pid)
+        _write_pending(tmp_path, worker=worker, pr_num=202)
+        saved = []
+        monkeypatch.setattr(pr, "save_state", lambda s: saved.append(dict(s)) or True)
+        monkeypatch.setattr(pr, "_pr_terminal_state", lambda n: "MERGED" if n == 202 else "")
+        st = {}
+        reaped = pr.reap_closed_pr_workers(st, set(), dry_run=False, repo_tag=_TAG)
+        assert reaped == 1
+        assert saved == [], "pending-only reap must not call save_state when st is unchanged"
+        assert not (bg / (worker + ".pending.json")).exists()
+        assert st == {}
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=5)
+
+
+def test_4734_run_pass_reaps_on_empty_queue_and_frees_same_pass_budget(monkeypatch, tmp_path):
+    import argparse as _ap
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    _set_scope(monkeypatch)
+    now = 1_000_000.0
+    monkeypatch.setattr(pr, "now", lambda: now)
+    monkeypatch.setenv("MAX_FIX", "1")
+    monkeypatch.setenv("MAX_REVIEW", "1")
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+
+    # Case 1: empty open_prs() == [] still reaps closed worker and persists state before returning EXIT_CLEAN
+    w_empty = "prd-%s-301" % _TAG
+    proc1 = _spawn_fake_prfix_worker(tmp_path, w_empty, dir_pad=30)
+    try:
+        (bg / (w_empty + ".pid")).write_text("%d\n" % proc1.pid)
+        _write_pending(tmp_path, worker=w_empty, pr_num=301, at_epoch=now - 10)
+        st1 = {"301": {"action": "fix-ci", "worker": w_empty, "kind": "spawn", "head": "a" * 40, "at_epoch": now - 10}}
+        saved1 = []
+        monkeypatch.setattr(pr, "SEAM_ERROR", "", raising=False)
+        monkeypatch.setattr(pr, "load_state", lambda: st1)
+        monkeypatch.setattr(pr, "save_state", lambda s: saved1.append(dict(s)) or True)
+        monkeypatch.setattr(pr, "open_prs", lambda: [])
+        monkeypatch.setattr(pr, "_pr_terminal_state", lambda n: "MERGED" if n == 301 else "")
+        monkeypatch.setattr(pr, "log", lambda m: None)
+        rc1 = pr.run_pass(_ap.Namespace(dry_run=False, only=None))
+        assert rc1 == pr.EXIT_CLEAN
+        assert st1["301"]["action"] == "closed"
+        assert len(saved1) == 1
+        assert not (bg / (w_empty + ".pending.json")).exists()
+    finally:
+        if proc1.poll() is None:
+            proc1.kill()
+        proc1.wait(timeout=5)
+
+    # Case 2: MAX_FIX=1 slot held by closed PR #302 -> reaped in main()/run_pass -> open PR #303 dispatches same pass
+    w_slot = "prd-%s-302" % _TAG
+    proc2 = _spawn_fake_prfix_worker(tmp_path, w_slot, dir_pad=30)
+    try:
+        (bg / (w_slot + ".pid")).write_text("%d\n" % proc2.pid)
+        _write_pending(tmp_path, worker=w_slot, pr_num=302, at_epoch=now - 10)
+        st2 = {"302": {"action": "fix-ci", "worker": w_slot, "kind": "spawn", "head": "a" * 40, "at_epoch": now - 10}}
+        dispatched = []
+        def _fake_dispatch(p, a, t, dry, *_r):
+            dispatched.append(p["number"])
+            return (True, "spawned", False)
+        monkeypatch.setattr(pr, "_pr_terminal_state", lambda n: "CLOSED" if n == 302 else "")
+        rc2, _joined, _payload = _drive_pass(
+            monkeypatch, [_pr(303)], ("fix-ci", "red", []), dispatch=_fake_dispatch, state=st2,
+            argv=("pr-doctor.py", "--repo", _TEST_REPO),
+        )
+        assert rc2 == pr.EXIT_CLEAN
+        assert dispatched == [303], dispatched
+        assert not (bg / (w_slot + ".pending.json")).exists()
+    finally:
+        if proc2.poll() is None:
+            proc2.kill()
+        proc2.wait(timeout=5)
+
+
+def test_4734_real_pr_terminal_state_parsing(monkeypatch):
+    _set_scope(monkeypatch)
+    seen = []
+    def _fake_gh(argv, timeout=180, cwd=None, env=None, capture=True):
+        seen.append((argv, timeout))
+        return getattr(_fake_gh, "ret", ("", "", 1))
+    monkeypatch.setattr(pr, "sh_err", _fake_gh)
+    _fake_gh.ret = ("MERGED\n", "", 0)
+    assert _REAL_PR_TERMINAL_STATE(123) == "MERGED"
+    assert seen[-1][0] == [pr.GH, "pr", "view", "123", "--repo", _TEST_REPO, "--json", "state", "--jq", ".state"]
+    assert seen[-1][1] == 30
+    _fake_gh.ret = ("CLOSED\r\n", "", 0)
+    assert _REAL_PR_TERMINAL_STATE(123) == "CLOSED"
+    _fake_gh.ret = ("OPEN\n", "", 0)
+    assert _REAL_PR_TERMINAL_STATE(123) == ""
+    _fake_gh.ret = ("MERGED\nOPEN\n", "", 0)
+    assert _REAL_PR_TERMINAL_STATE(123) == ""
+    _fake_gh.ret = ("MERGED\n", "err", 1)
+    assert _REAL_PR_TERMINAL_STATE(123) == ""
+    monkeypatch.setattr(pr, "REPO", "", raising=False)
+    assert _REAL_PR_TERMINAL_STATE(123) == ""
+
+
+def test_4734_fail_closed_controls(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    _set_scope(monkeypatch)
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    gh_calls = []
+    monkeypatch.setattr(pr, "_pr_terminal_state", lambda n: gh_calls.append(n) or "MERGED")
+    # Draft PR still in open_pr_nums is NEVER queried even with a live verifiable prfix worker
+    w_draft = "prd-%s-401" % _TAG
+    proc_draft = _spawn_fake_prfix_worker(tmp_path, w_draft, dir_pad=30)
+    try:
+        (bg / (w_draft + ".pid")).write_text("%d\n" % proc_draft.pid)
+        st_draft = {"401": {"action": "fix-ci", "worker": w_draft, "head": "a" * 40}}
+        rc, _j, _p = _drive_pass(monkeypatch, [dict(_pr(401), isDraft=True)], ("fix-ci", "red", []),
+                                 state=st_draft, argv=("pr-doctor.py", "--repo", _TEST_REPO))
+        assert rc == pr.EXIT_CLEAN
+        assert gh_calls == []
+        assert proc_draft.poll() is None
+    finally:
+        proc_draft.kill()
+        proc_draft.wait(timeout=5)
+
+    # Empty REPO or repo_tag=None returns 0
+    monkeypatch.setattr(pr, "REPO", "", raising=False)
+    assert pr.reap_closed_pr_workers(st_draft, set(), False, _TAG) == 0
+    _set_scope(monkeypatch)
+    assert pr.reap_closed_pr_workers(st_draft, set(), False, None) == 0
+
+    # FIFO/non-UTF8/complete rc vs partial rc, FIFO pid, pid == os.getpid(), malformed st rows, corrupt/foreign sidecar
+    os.mkfifo(bg / ("prd-%s-402.pid" % _TAG))
+    fifo_rc_worker = "prd-%s-403" % _TAG
+    os.mkfifo(bg / (fifo_rc_worker + ".rc"))
+    nonutf8_worker = "prd-%s-404" % _TAG
+    (bg / (nonutf8_worker + ".rc")).write_bytes(b"\xff\xfe0\n")
+    complete_worker = "prd-%s-405" % _TAG
+    (bg / (complete_worker + ".rc")).write_text("143\n")
+    partial_worker = "prd-%s-406" % _TAG
+    (bg / (partial_worker + ".rc")).write_text("7")
+    (bg / ("prd-%s-407.pid" % _TAG)).write_text("%d\n" % os.getpid())
+    assert pr._rc_blocks_reap(fifo_rc_worker) is True
+    assert pr._rc_blocks_reap(nonutf8_worker) is True
+    assert pr._rc_blocks_reap(complete_worker) is True
+    assert pr._rc_blocks_reap(partial_worker) is False
+
+    bad_st = {
+        "_meta": {"x": 1},
+        "abc": {"action": "fix-ci", "worker": w_draft},
+        "402": {"action": "fix-ci", "worker": "prd-%s-402" % _TAG},
+        "403": {"action": "fix-ci", "worker": fifo_rc_worker},
+        "407": {"action": "fix-ci", "worker": "prd-%s-407" % _TAG},
+        "409": None,
+        "410": {"action": "closed", "worker": "prd-%s-410" % _TAG},
+        "411": {"kind": "refused", "worker": "prd-%s-411" % _TAG},
+    }
+    assert pr.reap_closed_pr_workers(bad_st, set(), False, _TAG) == 0
+    assert gh_calls == []
+
+    # Corrupt/foreign .pending.json left untouched
+    foreign_sidecar = bg / "prd-other-412.pending.json"
+    foreign_sidecar.write_text("{corrupt")
+    assert pr.reap_closed_pr_workers({}, set(), False, _TAG) == 0
+    assert foreign_sidecar.read_text() == "{corrupt"
+
+    # Unreadable $O/bg does not raise from reap_closed_pr_workers directly
+    real_listdir = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda p: (_ for _ in ()).throw(PermissionError(13, "EACCES"))
+                        if p == str(bg) else real_listdir(p))
+    assert pr.reap_closed_pr_workers({}, set(), False, _TAG) == 0
+    monkeypatch.setattr(os, "listdir", real_listdir)
+
+    # TOCTOU pid-file swap right before SIGTERM aborts without signaling
+    w_toctou = "prd-%s-413" % _TAG
+    proc = _spawn_fake_prfix_worker(tmp_path, w_toctou, dir_pad=30)
+    try:
+        (bg / (w_toctou + ".pid")).write_text("%d\n" % proc.pid)
+        kills = []
+        swap_called = []
+        real_kill = os.kill
+        monkeypatch.setattr(os, "kill", lambda pid, sig: kills.append((pid, sig)) or real_kill(pid, sig))
+        def _swap_during_gh(n):
+            swap_called.append(n)
+            (bg / (w_toctou + ".pid")).write_text("%d\n" % os.getpid())
+            return "MERGED"
+        monkeypatch.setattr(pr, "_pr_terminal_state", _swap_during_gh)
+        assert pr.reap_closed_pr_workers({}, set(), False, _TAG) == 0
+        assert swap_called == [413]
+        assert [k for k in kills if k[1] != 0] == [], kills
+        assert proc.poll() is None
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def test_4734_cross_repo_dry_run_and_only_mode(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    _set_scope(monkeypatch)
+    now = 1_000_000.0
+    monkeypatch.setattr(pr, "now", lambda: now)
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+
+    # Legacy unqualified prd-<N> + foreign prd-other-<N>.pid ignored
+    legacy_w = "prd-501"
+    foreign_w = "prd-other-502"
+    gh_seen = []
+    monkeypatch.setattr(pr, "_pr_terminal_state", lambda n: gh_seen.append(n) or "MERGED")
+    (bg / (legacy_w + ".pid")).write_text("%d\n" % os.getpid())
+    (bg / (foreign_w + ".pid")).write_text("%d\n" % os.getpid())
+    st_cross = {
+        "501": {"action": "fix-ci", "worker": legacy_w, "head": "a" * 40},
+        "502": {"action": "fix-ci", "worker": foreign_w, "head": "a" * 40},
+    }
+    assert pr.reap_closed_pr_workers(st_cross, set(), False, _TAG) == 0
+    assert gh_seen == []
+
+    # --dry-run sends 0 signals, does not save_state, returns 0, leaves sidecar
+    w_dry = "prd-%s-503" % _TAG
+    proc_dry = _spawn_fake_prfix_worker(tmp_path, w_dry, dir_pad=30)
+    try:
+        (bg / (w_dry + ".pid")).write_text("%d\n" % proc_dry.pid)
+        _write_pending(tmp_path, worker=w_dry, pr_num=503, at_epoch=now - 5)
+        st_dry = {"503": {"action": "fix-ci", "worker": w_dry, "head": "a" * 40}}
+        saved = []
+        monkeypatch.setattr(pr, "save_state", lambda s: saved.append(1))
+        assert pr.reap_closed_pr_workers(st_dry, set(), True, _TAG) == 0
+        assert saved == []
+        assert proc_dry.poll() is None
+        assert (bg / (w_dry + ".pending.json")).exists()
+        assert st_dry["503"]["action"] == "fix-ci"
+
+        # --only skips reaping in run_pass
+        called = []
+        monkeypatch.setattr(pr, "reap_closed_pr_workers", lambda *a: called.append(a) or 0)
+        _drive_pass(monkeypatch, [_pr(599)], ("fix-ci", "red", []), state=st_dry,
+                    argv=("pr-doctor.py", "--repo", _TEST_REPO, "--only", "599"))
+        assert called == []
+    finally:
+        proc_dry.kill()
+        proc_dry.wait(timeout=5)
+
+
+def test_4734_reap_closed_max_per_pass_caps_gh_lookups(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    _set_scope(monkeypatch)
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+    cap_gh = []
+    monkeypatch.setattr(pr, "_pr_terminal_state", lambda n: cap_gh.append(n) or "")
+    monkeypatch.setattr(pr, "_pid_running", lambda pid: True)
+    monkeypatch.setattr(pr, "_verify_prfix_worker_pid", lambda pid, w: True)
+    cap_st = {}
+    for k_idx in range(600, 615):
+        wk = "prd-%s-%d" % (_TAG, k_idx)
+        (bg / (wk + ".pid")).write_text("%d\n" % (900000 + k_idx))
+        cap_st[str(k_idx)] = {"action": "fix-ci", "worker": wk, "head": "a" * 40}
+    assert pr.reap_closed_pr_workers(cap_st, set(), True, _TAG) == 0
+    assert len(cap_gh) == pr.REAP_CLOSED_MAX_PER_PASS
+
+
+def test_4734_slow_exit_past_timeout_and_reopened_pr_cooldown(monkeypatch, tmp_path):
+    monkeypatch.setattr(pr, "ORCH_DIR", str(tmp_path))
+    _set_scope(monkeypatch)
+    now = 1_000_000.0
+    monkeypatch.setattr(pr, "now", lambda: now)
+    monkeypatch.setattr(pr, "REAP_TERM_WAIT_S", 0.25)
+    monkeypatch.setattr(pr, "_pr_terminal_state", lambda n: "CLOSED" if n == 504 else "")
+    bg = tmp_path / "bg"
+    bg.mkdir(parents=True, exist_ok=True)
+
+    # Worker ignoring SIGTERM stays alive past REAP_TERM_WAIT_S -> state & sidecar stay intact
+    w_stubborn = "prd-%s-504" % _TAG
+    proc_s = _spawn_fake_prfix_worker(tmp_path, w_stubborn, mode="ignore_term", dir_pad=30)
+    try:
+        (bg / (w_stubborn + ".pid")).write_text("%d\n" % proc_s.pid)
+        _write_pending(tmp_path, worker=w_stubborn, pr_num=504, at_epoch=now - 5)
+        st_s = {"504": {"action": "fix-ci", "worker": w_stubborn, "kind": "spawn", "head": "a" * 40}}
+        assert pr.reap_closed_pr_workers(st_s, set(), False, _TAG) == 0
+        assert st_s["504"]["action"] == "fix-ci"
+        assert (bg / (w_stubborn + ".pending.json")).exists()
+        assert proc_s.poll() is None
+    finally:
+        proc_s.kill()
+        proc_s.wait(timeout=5)
+
+    # Non-closed spawn row at same head within COOLDOWN_S IS held (non-vacuity)
+    active_st = {
+        "505": {
+            "action": "fix-ci",
+            "worker": "prd-%s-505" % _TAG,
+            "kind": "spawn",
+            "head": "a" * 40,
+            "at_epoch": now - 60,
+        }
+    }
+    held_dispatched = []
+    rc_held, _j_held, _p_held = _drive_pass(
+        monkeypatch, [_pr(505, head="a" * 40)], ("fix-ci", "red", []),
+        dispatch=lambda p, a, t, dry, *_r: held_dispatched.append(p["number"]) or (True, "spawned", False),
+        state=active_st, argv=("pr-doctor.py", "--repo", _TEST_REPO),
+    )
+    assert rc_held == pr.EXIT_CLEAN
+    assert held_dispatched == []
+
+    # Reopened PR at same head within COOLDOWN_S is NOT held by prior action=closed row
+    reopened_st = {
+        "505": {
+            "action": "closed",
+            "worker": "prd-%s-505" % _TAG,
+            "kind": "reaped",
+            "head": "a" * 40,
+            "at_epoch": now - 60,
+        }
+    }
+    dispatched = []
+    rc, _joined, payload = _drive_pass(
+        monkeypatch, [_pr(505, head="a" * 40)], ("fix-ci", "red", []),
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append(p["number"]) or (True, "spawned", False),
+        state=reopened_st, argv=("pr-doctor.py", "--repo", _TEST_REPO),
+    )
+    assert rc == pr.EXIT_CLEAN
+    assert dispatched == [505], (dispatched, payload)
