@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16836.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/16653-skills-onboarding-refdocs"
+    },
+    {
+      "kind": "sha",
+      "value": "f1f2a38dea7c940e27b70e1f57f2d0b6e17b5b57"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16836"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 581,
+  "ended_at": 1797636708,
+  "exit_code": 0,
+  "heartbeat_at": 1797636708,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16836-1797636127-p1144697-e17e19b3",
+  "lease_until": 1797673308,
+  "pid": 1144697,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797636127,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16836",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16836"
+}
