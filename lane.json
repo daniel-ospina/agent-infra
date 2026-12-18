@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-w3c1-16682-canonical-drift-1797565874-p1285302-651c728b",
+  "_sha": "d98a45879bed41ae61e5ea7f16abfccd544e701e",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w3c1-16682-canonical-drift.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16682-w3c1-canonical-drift-engine"
+    },
+    {
+      "kind": "sha",
+      "value": "5354291b3c9cd3528e4dc496a3170ae2b68caba7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/w3c1-16682-canonical-drift"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 708,
+  "ended_at": 1797566582,
+  "exit_code": 0,
+  "heartbeat_at": 1797566582,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-w3c1-16682-canonical-drift-1797565874-p1285302-651c728b",
+  "lease_until": 1797603182,
+  "pid": 1285302,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797565874,
+  "state": "DONE",
+  "tag": "w3c1-16682-canonical-drift",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/w3c1-16682-canonical-drift"
+}
