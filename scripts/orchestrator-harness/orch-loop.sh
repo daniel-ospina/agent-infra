@@ -4773,7 +4773,8 @@ cascade_main_red() {
 #   CASCADE_N_MERGE / _FIX / _REVIEW / _UNOWNED   the counts the level was resolved from
 # ⛔ IT CLASSIFIES WITH THE SWEEP'S OWN OBSERVATION (`state/prclass.tsv`, head-bound) AND THE GATE'S
 # OWN OWNERSHIP PREDICATE (`pr_owned`). A second definition of "owned" here is how the count and the
-# spawn arms came to disagree in the first place — so this asks `pr_owned`, once per un-owned PR.
+# spawn arms came to disagree in the first place — the head-keyed park check in the loop below
+# skips parked PRs first, so this asks `pr_owned` once per unparked listed PR.
 # ⛔ HEAD-BOUND: a class row for a head the listing no longer shows is not an observation of THIS
 # tree (`measure_ci_inflight` makes the same point for the CI arm). It falls to level 4 — work, of an
 # unclassified kind — rather than to a level that claims to know what it needs.
@@ -4795,8 +4796,11 @@ cascade_level() {
   # unreleasable (the drain escape only runs on the `LO_CHOICE != pr` arm, and this state reaches it as
   # `issue`, which resets the inert streak). Pre-change that state dispatched, so it was a regression
   # in the exact class this change exists to remove.
-  # ⛔ THE FIX IS NOT A SECOND PARKED PREDICATE: a parked PR is not work for ANY level, so "is there
-  # un-owned PR work at all" is the count's own question, already answered with the exclusion applied.
+  # ⛔ A PARKED PR IS NOT WORK FOR ANY LEVEL (#4753): the `UPN_WORK == 0` short-circuit below handles
+  # callers whose un-owned count already excluded every parked PR, while the per-PR head-keyed check
+  # inside the loop handles mixed queues (`UPN_WORK >= 1`), same-cycle newly-parked PRs, and
+  # standalone `cascade_level "$d"` calls. A `PARKED_PR_SET` cached by `[parked-count]` is NOT used
+  # because the PR sweep and `[prsick-pass]` create/remove `parked-<PR>` mid-cycle and `$d` varies.
   # ⛔ AND IT MUST NOT BYPASS LEVEL 1. Level 1 is measured from MAIN's own check-runs and does not
   # depend on how many un-owned PRs exist — so this arm sits AFTER the main-red verdict, not in front
   # of it. Hoisting it (a first form did) meant a RED main with zero un-owned PRs read "no level", the
@@ -4815,11 +4819,12 @@ cascade_level() {
   [ -n "${list// /}" ] || return 0
   # ONE pass over the class file into a lookup STRING (` pr:head:class `), then one pass over the
   # listing, where the LEVEL decision itself is pure `case` matching — so the JOIN costs no fork.
-  # ⛔ STATED RESIDUAL, NOT A CLAIM OF ZERO FORK (review P2, fix round). The loop below still calls
-  # `pr_owned` ONCE PER UN-OWNED PR, and `pr_owned` falls through to `claim_foreign_live` (a fork) on
-  # the widened predicate — so this walk DOES pay a fork per un-owned PR, and on a box with room it
-  # re-walks the ownership `unowned_scan` already measured this very cycle (its answer is already in
-  # `UPN_WORK`). The comment here used to claim "pure `case` matching … must not add one per PR per
+  # ⛔ STATED RESIDUAL, NOT A CLAIM OF ZERO FORK (review P2, fix round). After the head-keyed park
+  # check in the loop below skips parked PRs (0 forks on unparked PRs via `-f`), the loop calls
+  # `pr_owned` once per unparked listed PR, and `pr_owned` falls through to `claim_foreign_live`
+  # (a fork) on the widened predicate — so this walk pays a fork per unparked un-owned PR,
+  # and on a box with room it re-walks the ownership `unowned_scan` already measured this very
+  # cycle (its answer is already in `UPN_WORK`). The comment here used to claim "pure `case` matching … must not add one per PR per
   # cycle": true of the class-file join, FALSE of the walk around it, and a future reader must not
   # size the fork budget from it. Bounded (once per cycle, and only when the cascade runs at all,
   # i.e. `slots > 0`), which is why it is a residual and not a defect repaired here: memoising would
@@ -4862,8 +4867,12 @@ cascade_level() {
   fi
   for tok in $list; do
     pr="${tok%%:*}"; rest="${tok#*:}"; sha="${rest%%:*}"; br="${rest#*:}"
+    [ "$rest" = "$tok" ] && { sha=""; br=""; }
     case "$pr" in ''|*[!0-9]*) continue ;; esac
     [ "$br" = "$sha" ] && br=""
+    # Head-keyed park at THIS head: not work for any level (#4753). Checked before pr_owned
+    # to skip pr_owned's per-PR forks on parked PRs while costing 0 forks on unparked PRs (-f).
+    [ -n "${sha:-}" ] && [ -f "$d/parked-$pr" ] && [ "$(cat "$d/parked-$pr" 2>/dev/null)" = "$sha" ] && continue
     # OWNED = busy. The widened predicate, not a second one.
     pr_owned "$pr" "$sha" "$br" && continue
     n_u=$(( n_u + 1 ))
@@ -6672,6 +6681,7 @@ while true; do
   for _tok in $OPEN_ROWS; do
     _nrows=$(( _nrows + 1 ))
     _op="${_tok%%:*}"; _rest="${_tok#*:}"; _osha="${_rest%%:*}"; _obr="${_rest#*:}"
+    [ "$_rest" = "$_tok" ] && { _osha=""; _obr=""; }
     [ "$_obr" = "$_osha" ] && _obr=""
     case "$_op" in ''|*[!0-9]*) continue ;; esac
     # ⛔ THE PARK IS HEAD-KEYED HERE TOO (review cycle 3, P1). This arm counted the marker's
@@ -6682,7 +6692,7 @@ while true; do
     # OPENED on it. That is the "stale flag that records a past state and is never revalidated" class,
     # and the module's own contract says the workable count is PRs parked AT THIS HEAD.
     # An empty/legacy head on either side reads NOT parked — fail-closed in the direction that blocks.
-    [ "$(cat "$O/state/parked-$_op" 2>/dev/null)" = "${_osha:-}" ] || continue
+    [ -n "${_osha:-}" ] && [ -f "$O/state/parked-$_op" ] && [ "$(cat "$O/state/parked-$_op" 2>/dev/null)" = "$_osha" ] || continue
     # ⛔ ONLY AN UN-OWNED PARKED PR MAY BE SUBTRACTED (review P3). UPN already EXCLUDES owned PRs, so
     # subtracting a PR that is both parked and owned removes a unit that was never in the minuend —
     # and with exactly one un-owned PR left, that floored the count to 0 and opened the issue path
@@ -6691,34 +6701,36 @@ while true; do
   done
   # [parked-count:end]
   prune_orphan_markers "$OPEN_ROWS" "${_nrows:-0}"
+  # [select-population:begin] (extracted and DRIVEN by test-gates.sh — keep the markers)
   FIRST_PR="-"; SEL_OWN=0; SEL_UNOWNED=0
+  SEL_PARKED="${SEL_PARKED:-0}"
   while IFS="$(printf '\t')" read -r _p _b _d _o; do
     [ -z "${_p:-}" ] && continue
     if [ "$_o" = "OWN" ]; then SEL_OWN=$(( SEL_OWN + 1 )); continue; fi
     SEL_UNOWNED=$(( SEL_UNOWNED + 1 ))
     [ "$FIRST_PR" = "-" ] && FIRST_PR="$_p"
   done <<<"${SEL_ROWS:-}"
-  # …and the parked exclusion over the SWEPT set, for source (2) (source (1) already counted its own).
-  if [ "$_nrows" -eq 0 ]; then
-    SEL_PARKED=0
-    while IFS="$(printf '\t')" read -r _p _b _d _o; do
-      [ -z "${_p:-}" ] && continue
-      [ "$_o" = "OWN" ] && continue
-      [ -f "$O/state/parked-$_p" ] && SEL_PARKED=$(( SEL_PARKED + 1 ))
-    done <<<"${SEL_ROWS:-}"
-  fi
   POP=fallback
   FLOOR_NOTE=""
   OWN_N=0
-  UPN_WORK="$UPN"
+  UPN_WORK="${UPN:-}"
   SEL_TOTAL="${OPEN_N:-?}"
-  if [ "$_nrows" -gt 0 ] && is_num "${UPN:-}"; then
+  if is_num "${_nrows:-}" && [ "$_nrows" -gt 0 ] && is_num "${UPN:-}"; then
     POP=open-rows
     SEL_TOTAL="$_nrows"
     OWN_N=$(( SEL_TOTAL - UPN )); [ "$OWN_N" -lt 0 ] && OWN_N=0
     UPN_WORK=$(( UPN - SEL_PARKED )); [ "$UPN_WORK" -lt 0 ] && UPN_WORK=0
   elif [ "${SEL_UNOWNED:-0}" -gt 0 ] || [ "${SEL_OWN:-0}" -gt 0 ]; then
+    # ⛔ NO PARKED EXCLUSION OVER THE HEADLESS SWEPT SET (#4756). `SEL_ROWS` carries only
+    # `pr\tbranch\tdraft\town` (no head SHA, and `LO_SCAN=0` marks every row `UNKNOWN` without
+    # consulting registry-side `pr_owned`). Checking marker existence (`-f state/parked-$_p`)
+    # therefore counts stale parks (pushed PRs), empty/legacy markers, and (when `LO_SCAN=0`)
+    # owned parked PRs — violating the head-keyed park contract (`[parked-count]` above / #4753:
+    # an empty/missing head on either side reads NOT parked, fail-closed in the drain direction).
+    # Clearing `SEL_PARKED=0` inside this branch (not merely `if _nrows == 0`) also stops an
+    # `open-rows` park count from leaking across populations when `_nrows > 0` with non-numeric `UPN`.
     POP=swept
+    SEL_PARKED=0
     SEL_TOTAL=$(( SEL_OWN + SEL_UNOWNED ))
     OWN_N="$SEL_OWN"
     UPN_WORK=$(( SEL_UNOWNED - SEL_PARKED )); [ "$UPN_WORK" -lt 0 ] && UPN_WORK=0
@@ -6742,15 +6754,19 @@ while true; do
       # `population=` line, where they belong.
       SEL_TOTAL="${OPEN_N:-$UPN}"
       OWN_N=0
-      # ⛔ AND THE PARKED PART DIES WITH THE POPULATION (review cycle 3, P2). The park count above was
-      # computed over the SWEPT set; `UPN` already excludes any parked PR. Keeping the swept count
-      # printed `26 PRs: 26 un-owned (0 owned, 5 parked/needs-human excluded)` — 26 + 0 + 5 ≠ 26, the
-      # exact arithmetic-does-not-close shape this block exists to prevent. The floor line already
-      # states that the per-PR detail (including the parked exclusion) was lost this cycle.
+      # ⛔ AND THE PARKED PART DIES WITH THE POPULATION (review cycle 3, P2). #4756 already zeroes
+      # `SEL_PARKED` on the headless `swept` path (`UPN` excludes owned PRs, never parked PRs), and
+      # keeping `SEL_PARKED=0` here acts as a defensive funnel-closure guard for the floor branch so
+      # total = owned (0) + un-owned (UPN) + parked (0) always closes. The floor line already states
+      # that the per-PR detail (including the parked exclusion) was lost this cycle.
       SEL_PARKED=0
       FLOOR_NOTE="[select] ⚠️ fail-closed floor: the listing answers ${UPN} un-owned (no per-PR rows this cycle) while the swept set saw ${SEL_OWN} owned — gating on ${UPN} (the drain direction)"
     fi
+  else
+    # Degraded count-only fallback: no per-PR head-verified park count applies to this population.
+    SEL_PARKED=0
   fi
+  # [select-population:end]
   echo "[select] population=$POP scan=$LO_STATUS (open-rows=${_nrows:-0} swept=$(( SEL_OWN + SEL_UNOWNED )) fallback_open=${OPEN_N:-?})" >> "$LOG"
 
   # ── PER-PR DISPOSITIONS (agent-infra#2126) ───────────────────────────────────────────────────

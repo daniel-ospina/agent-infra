@@ -185,26 +185,30 @@ function spawnLane(repoDir: string, logPath: string): Promise<{
     });
     let out = "";
     let err = "";
+    let ready = false;
+    const closed = new Promise<{ code: number | null; signal: string | null }>((res) => {
+      child.once("close", (code, signal) => res({ code, signal }));
+    });
     child.stdout?.on("data", (b: Buffer) => {
       out += b.toString();
-      if (out.includes("READY ")) {
+      if (!ready && out.includes("READY ")) {
+        ready = true;
         resolve({
           child,
           pid: child.pid as number,
           stderr: () => err,
-          stop: () =>
-            new Promise((res) => {
-              child.on("close", (code, signal) => res({ code, signal }));
-            }),
+          stop: () => closed,
         });
       }
     });
     child.stderr?.on("data", (b: Buffer) => {
       err += b.toString();
     });
-    child.on("error", reject);
-    child.on("close", (code, signal) => {
-      if (!out.includes("READY ")) reject(new Error(`lane fixture died before READY (code=${code} signal=${signal}) stderr=${err}`));
+    child.on("error", (e) => {
+      if (!ready) reject(e);
+    });
+    void closed.then(({ code, signal }) => {
+      if (!ready) reject(new Error(`lane fixture died before READY (code=${code} signal=${signal}) stderr=${err}`));
     });
   });
 }
@@ -340,6 +344,27 @@ test("P1: a THIRD process's SIGTERM is recorded as the PARENT, not as the sender
     !pidFields.includes(killerPid),
     `P1: the actual sender (pid ${killerPid}) appears in no pid field (pid=${rec.pid} ppid_at_signal=${rec.ppid_at_signal.pid} pgid=${rec.pgid})`,
   );
+});
+
+test("stop() resolves even if the lane already closed before stop() is called (#4765)", async () => {
+  const dir = tmpDir("lane-sig-stop-");
+  const logPath = path.join(tmpDir("lane-sig-stop-log-"), "lane-signals.jsonl");
+  const lane = await spawnLane(dir, logPath);
+
+  const alreadyClosed = new Promise<void>((res) => {
+    lane.child.once("close", () => res());
+  });
+  ok(lane.child.kill("SIGKILL"), "fixture control: SIGKILL was delivered to the lane");
+  await alreadyClosed;
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, rej) => {
+    timer = setTimeout(() => rej(new Error("lane.stop() timed out after child had already closed (#4765)")), 2000);
+  });
+  const { code, signal } = await Promise.race([lane.stop(), timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+  ok(signal === "SIGKILL" || code === 137, `stop() reported the pre-observed SIGKILL exit (got code=${code} signal=${signal})`);
 });
 
 // P2.1 — "armed in every dispatched `pi -p` child" was FALSE. The armed population

@@ -3262,6 +3262,34 @@ else:
       elif [ "${gate_capture:-1}" = 1 ]; then gate_errline="<no stderr>"
       else gate_errline="<capture unavailable: no temp file could be created, so gh's stderr was NOT recorded>"
       fi
+      if [ "$gate" != "SUCCESS" ]; then
+        _pr_rc=0
+        _pr_raw="$(gh api "repos/$OR/pulls/$PR" --jq '"\(.state // "")|\(.merged_at // "")|\(.head.sha // "")"' 2>/dev/null)" || _pr_rc=$?
+        if [ "$_pr_rc" -eq 0 ] && [ -n "${_pr_raw:-}" ]; then
+          case "$_pr_raw" in
+            *$'\n'*) _pr_raw="" ;;
+          esac
+        fi
+        if [ "$_pr_rc" -eq 0 ] && [ -n "${_pr_raw:-}" ]; then
+          case "$_pr_raw" in
+            *'|'*'|'*'|'*) ;;
+            *'|'*'|'*)
+              _pr_st=""; _pr_mt=""; _pr_hd=""
+              IFS='|' read -r _pr_st _pr_mt _pr_hd <<< "$_pr_raw"
+              if [ "${_pr_st:-}" = "closed" ] && [ -n "${_pr_hd:-}" ]; then
+                if [ -n "${_pr_mt:-}" ]; then
+                  gate_verdict=PR_MERGED
+                  gate_line="gate=PR-MERGED (PR #$PR already MERGED externally at try $gate_try) — stopping gate poll cleanly"
+                  break
+                else
+                  gate_verdict=PR_CLOSED
+                  gate_line="gate=PR-CLOSED (PR #$PR closed without merge at try $gate_try) — stopping gate poll"
+                  break
+                fi
+              fi ;;
+          esac
+        fi
+      fi
       case "$gate" in
         SUCCESS)
           gate_verdict=SUCCESS; gate_line="gate=SUCCESS (try $gate_try)"; break ;;
@@ -3413,7 +3441,7 @@ else:
     # top-of-cycle parked guard `continue` past a PR whose gate turns green a minute later — a
     # stranded merge, strictly worse than the cost of the retry. A record failure cannot be
     # stranded, which is why THAT is parked.
-    if [ "$gate_verdict" != "SUCCESS" ]; then echo "[merge $PR] ABORT: not green — $gate_line (nothing merged, nothing parked)" >> "$L.log"; exit 4; fi
+    if [ "$gate_verdict" != "SUCCESS" ] && [ "$gate_verdict" != "PR_MERGED" ]; then echo "[merge $PR] ABORT: not green — $gate_line (nothing merged, nothing parked)" >> "$L.log"; exit 4; fi
     # ── 4) merge ──
     # ⛔ UNREACHABLE IN RAIL MODE, BY CONSTRUCTION. Rail mode leaves step 3a via rail_attempt,
     # which exits — so a raw `gh pr merge` cannot land a rail repo's PR on its required checks
@@ -3424,11 +3452,46 @@ else:
       echo "[merge $PR] ABORT: rail mode reached the raw merge step — the merge authority must not be downgraded to gh pr merge (agent-infra#1825/#1764)" >> "$L.log"
       exit 8
     fi
-    if gh pr merge "$PR" --repo "$OR" --squash >> "$L.log" 2>&1; then
+    if [ "$gate_verdict" = "PR_MERGED" ]; then
+      echo "[merge $PR] MERGED $(date) (already merged externally during gate wait)" >> "$L.log"
+      touch "$O/state/merged-$PR.done"
+    elif gh pr merge "$PR" --repo "$OR" --squash >> "$L.log" 2>&1; then
       echo "[merge $PR] MERGED $(date)" >> "$L.log"
       touch "$O/state/merged-$PR.done"
     else
-      echo "[merge $PR] merge command failed" >> "$L.log"
+      # Parity with Step 3's #4749 terminal-state read: if the PR was merged or closed
+      # externally while/after gate=SUCCESS, distinguish that from a genuine merge error (#4752).
+      _m_pr_rc=0; _m_pr_term=""
+      _m_pr_raw="$(gh api "repos/$OR/pulls/$PR" --jq '"\(.state // "")|\(.merged_at // "")|\(.head.sha // "")"' 2>/dev/null)" || _m_pr_rc=$?
+      if [ "$_m_pr_rc" -eq 0 ] && [ -n "${_m_pr_raw:-}" ]; then
+        case "$_m_pr_raw" in
+          *$'\n'*) _m_pr_raw="" ;;
+        esac
+      fi
+      if [ "$_m_pr_rc" -eq 0 ] && [ -n "${_m_pr_raw:-}" ]; then
+        case "$_m_pr_raw" in
+          *'|'*'|'*'|'*) ;;
+          *'|'*'|'*)
+            _m_pr_st=""; _m_pr_mt=""; _m_pr_hd=""
+            IFS='|' read -r _m_pr_st _m_pr_mt _m_pr_hd <<< "$_m_pr_raw"
+            if [ "${_m_pr_st:-}" = "closed" ] && [ -n "${_m_pr_hd:-}" ]; then
+              if [ -n "${_m_pr_mt:-}" ]; then
+                _m_pr_term=MERGED
+              else
+                _m_pr_term=CLOSED
+              fi
+            fi ;;
+        esac
+      fi
+      if [ "$_m_pr_term" = "MERGED" ]; then
+        echo "[merge $PR] MERGED $(date) (already merged externally before/during merge command)" >> "$L.log"
+        touch "$O/state/merged-$PR.done"
+      elif [ "$_m_pr_term" = "CLOSED" ]; then
+        echo "[merge $PR] ABORT: PR #$PR closed without merge before/during merge command (nothing merged, nothing parked)" >> "$L.log"
+        exit 4
+      else
+        echo "[merge $PR] merge command failed" >> "$L.log"
+      fi
     fi
     ;;
   *)

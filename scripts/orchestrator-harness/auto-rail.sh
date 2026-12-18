@@ -416,6 +416,11 @@ knob_fits REVIEW_MAX_ATTEMPTS "$REVIEW_MAX_ATTEMPTS"
 knob_fits LAUNCH_VERIFY_S "$LAUNCH_VERIFY_S"
 knob_fits COOLDOWN_TRANSIENT_S "$COOLDOWN_TRANSIENT_S"
 knob_fits REVIEW_PER_PASS "$REVIEW_PER_PASS"
+RAIL_HUB_FETCH_TIMEOUT_S=${RAIL_HUB_FETCH_TIMEOUT_S:-30}
+case "${RAIL_HUB_FETCH_TIMEOUT_S}" in ''|*[!0-9]*)
+  echo "$(date -u +%FT%TZ) REFUSED: RAIL_HUB_FETCH_TIMEOUT_S='${RAIL_HUB_FETCH_TIMEOUT_S}' is not a non-negative integer — a non-number makes the fetch timeout invalid" >> "$LOG"; exit 3;; esac
+knob_fits RAIL_HUB_FETCH_TIMEOUT_S "$RAIL_HUB_FETCH_TIMEOUT_S"
+[ "$RAIL_HUB_FETCH_TIMEOUT_S" -gt 0 ] || { echo "$(date -u +%FT%TZ) REFUSED: RAIL_HUB_FETCH_TIMEOUT_S='${RAIL_HUB_FETCH_TIMEOUT_S}' is not a POSITIVE integer — 0 disables the fetch bound" >> "$LOG"; exit 3; }
 # ⛔ THE RAIL MUST LIVE SOMEWHERE THAT SURVIVES. Measured 2026-10-30 08:20Z, on this very actuator:
 #    RAIL_SCRIPT defaulted to `/tmp/wt-regsync2/scripts/admin-merge.sh`  -> MISSING
 #    PARALLEL    defaulted to `/tmp/jobs2/rail-parallel.sh`              -> MISSING
@@ -566,6 +571,7 @@ RAIL_DIR=${RAIL_DIR:-$HOME/.pi/agent/state/rails}
 # every pass, because the only thing that can change a refusal is a new head (push/rebase/conflict resolved)
 # or a PR-state change — and neither happens by waiting 5 minutes.
 TRIED=${TRIED:-$RAIL_DIR/tried.tsv}
+RAIL_HUB_ALARM=${RAIL_HUB_ALARM:-$RAIL_DIR/rail-hub-stale.alarm}
 COOLDOWN_S=${COOLDOWN_S:-21600}
 # ⛔ A COOLDOWN MUST BE KEYED TO WHAT CAN CHANGE THE ANSWER, NOT TO THE HEAD.
 # Measured 2026-10-30 18:13Z: the head-keyed cooldown below skipped tortoise #9876 with the sentence
@@ -744,6 +750,31 @@ interruptible_sleep() {  # $1 = seconds
 # looks like there — 143 reads as a crash, and -9 reads as the SIGKILL #4013 was filed for. The reason is
 # not hidden in an exit code: it goes to the same log the pass lines go to, naming the signal.
 stop_on_signal() {  # $1 = signal name
+  local _fpid _i _st
+  trap '' TERM INT HUP
+  _fpid="${_RAIL_HUB_FETCH_PID:-}"
+  _RAIL_HUB_FETCH_PID=""
+  if [ -n "$_fpid" ]; then
+    kill -TERM "$_fpid" 2>/dev/null || true
+    _i=0
+    while [ "$_i" -lt 30 ]; do
+      kill -0 "$_fpid" 2>/dev/null || break
+      _st=""
+      _st=$(ps -p "$_fpid" -o state= 2>/dev/null | tr -d ' \t\r\n') || true
+      case "$_st" in Z*) break;; esac
+      sleep 0.1
+      _i=$(( _i + 1 ))
+    done
+    if kill -0 "$_fpid" 2>/dev/null; then
+      _st=""
+      _st=$(ps -p "$_fpid" -o state= 2>/dev/null | tr -d ' \t\r\n') || true
+      case "$_st" in
+        Z*) ;;
+        *) kill -KILL "$_fpid" 2>/dev/null || true ;;
+      esac
+    fi
+    wait "$_fpid" 2>/dev/null || true
+  fi
   log_line "STOPPED by SIG$1 — releasing the lock (only if it still names this process, $$) and exiting 0, so a stop reads as a stop in 'launchctl list' rather than the -9 launchd records when TERM is deferred behind a sleep"
   exit 0
 }
@@ -1808,7 +1839,7 @@ publish_review_state() {  # $1 repo, $2 pr, $3 state, $4 head (optional); rc 0 =
         # reviewer the three enumerated reasons are all false and the first sentence was false too — and
         # while that box stays reviewerless nothing head-keyed is ever published to correct it. The
         # availability fact is named here, with the log line that reports it.
-        text="🔎 **auto-rail: review needed.** This PR is a merge candidate and carries no head-bound review attestation. If its current head is reviewable, auto-rail dispatches a reviewer for it as soon as this repo has a free slot AND a usable reviewer exists on this box (a missing or unparseable reviewer is logged by this actuator, and nothing is dispatched until this actuator is RESTARTED with one in place (it checks once, at start, and never again)). It does NOT dispatch when one of these is already true — and each names a DIFFERENT fact, so read the one that applies: **(1)** the review at that head has ALREADY run and found blocking issues — the verdict is in that reviewer's own comment, and a NEW head is what gets a new review; **(2)** a review record exists that the gate cannot bind — re-running \`record-review.sh\` at the same head re-posts its marker, and no second review is bought; **(3)** this head's review attempts are spent — a reviewer that ran and left NO verdict, so there is none to read: that window rolls BY ITSELF and needs no action at all, UNLESS the attempt ledger cannot be read, in which case nothing was measured and that file needs repairing or removing. auto-rail records nothing itself. **It is not waiting on a lane.**"
+        text="🔎 **auto-rail: review needed.** This PR is a merge candidate and carries no head-bound review attestation. If its current head is reviewable, auto-rail dispatches a reviewer for it as soon as this repo has a free slot AND a usable reviewer exists on this box (a missing or unparseable reviewer is logged by this actuator, and nothing is dispatched until a usable reviewer is in place on a subsequent clean pass (re-checked after each clean rail-hub refresh, no restart required)). It does NOT dispatch when one of these is already true — and each names a DIFFERENT fact, so read the one that applies: **(1)** the review at that head has ALREADY run and found blocking issues — the verdict is in that reviewer's own comment, and a NEW head is what gets a new review; **(2)** a review record exists that the gate cannot bind — re-running \`record-review.sh\` at the same head re-posts its marker, and no second review is bought; **(3)** this head's review attempts are spent — a reviewer that ran and left NO verdict, so there is none to read: that window rolls BY ITSELF and needs no action at all, UNLESS the attempt ledger cannot be read, in which case nothing was measured and that file needs repairing or removing. auto-rail records nothing itself. **It is not waiting on a lane.**"
       fi;;
     review-in-flight)
       text="🔎 **auto-rail: review in flight** at \`${head:0:12}\`. No head-bound attestation existed, so a fresh-context reviewer was dispatched (\`review-pr.sh\`, KIND=reviewer) at $(date -u +%FT%TZ), and its launch was VERIFIED to have started before this comment was posted. auto-rail records nothing itself — any verdict and its attestation come from that reviewer. **It is not waiting on a lane.**";;
@@ -1990,45 +2021,371 @@ report_search() {  # $1 = repo, $2 = the search's rc; rc 0 = this pass must not 
   log_line "$1 CANDIDATE-PASS-FAILED rc=$2 — the candidate search did not complete, so this pass has NO QUEUE (which is not an empty queue) and launches nothing"
   return 0
 }
-# Keep the TCC-free rail clone current BEFORE using it. A failed refresh is LOUD but not fatal: the
-# previous HEAD then runs, which is strictly better than not merging, and the log says which happened.
-if [ -d "$RAIL_HUB/.git" ]; then
-  if git -C "$RAIL_HUB" fetch -q --depth 1 origin main 2>>"$LOG" \
-     && git -C "$RAIL_HUB" -c advice.detachedHead=false checkout -q -B main origin/main 2>>"$LOG"; then
-    log_line "rail-hub refreshed -> $(git -C "$RAIL_HUB" rev-parse --short HEAD)"
-  else
-    log_line "rail-hub REFRESH FAILED — running $(git -C "$RAIL_HUB" rev-parse --short HEAD) (possibly stale)"
+rail_hub_is_hex40() {
+  local _s
+  _s="${1:-}"
+  [ "${#_s}" -eq 40 ] || return 1
+  case "$_s" in
+    *[!0123456789abcdefABCDEF]*) return 1 ;;
+  esac
+  return 0
+}
+rail_hub_write_alarm() {  # $1=reason $2=head_sha $3=remote_sha $4=dirty_summary
+  local _reason _head _remote _dirty _now _since _tmp
+  _reason="${1:-unknown}"
+  _head="${2:-unknown}"
+  _remote="${3:-unknown}"
+  _dirty="${4:-none}"
+  if [ -z "${RAIL_HUB_ALARM:-}" ]; then
+    log_line "rail-hub ALARM-WRITE-FAILED: RAIL_HUB_ALARM is empty (reason=$_reason)"
+    return 1
   fi
-else
-  log_line "REFUSED: no rail clone at $RAIL_HUB — the rail cannot be executed from ~/Documents (TCC)"
-  exit 3
-fi
+  if [ -d "$RAIL_HUB_ALARM" ]; then
+    log_line "rail-hub ALARM-WRITE-FAILED: $RAIL_HUB_ALARM is a directory (reason=$_reason)"
+    return 1
+  fi
+  _now=$(date -u +%FT%TZ)
+  _since=""
+  if [ -f "$RAIL_HUB_ALARM" ] && [ -r "$RAIL_HUB_ALARM" ]; then
+    _since=$(awk -F= '$1 == "since" { print substr($0, 7); exit }' "$RAIL_HUB_ALARM" 2>/dev/null | tr -d '\r\n') || _since=""
+  fi
+  [ -n "$_since" ] || _since="$_now"
+  _dirty=$(printf '%s' "$_dirty" | tr '\r\n' '  ' | tr '"' "'" | awk '{ gsub(/[[:space:]]+/, " "); sub(/^ /, ""); sub(/ $/, ""); print }')
+  [ -n "$_dirty" ] || _dirty="none"
+  _tmp="${RAIL_HUB_ALARM}.tmp.$$"
+  if ! {
+    printf 'state=stale\n'
+    printf 'since=%s\n' "$_since"
+    printf 'updated_at=%s\n' "$_now"
+    printf 'reason=%s\n' "$_reason"
+    printf 'rail_hub=%s\n' "${RAIL_HUB:-}"
+    printf 'head=%s\n' "$_head"
+    printf 'origin_main=%s\n' "$_remote"
+    printf 'dirty=%s\n' "$_dirty"
+  } > "$_tmp" 2>/dev/null || ! mv -f "$_tmp" "$RAIL_HUB_ALARM" 2>/dev/null; then
+    rm -f "$_tmp" 2>/dev/null || true
+    log_line "rail-hub ALARM-WRITE-FAILED: could not write $RAIL_HUB_ALARM (reason=$_reason)"
+    return 1
+  fi
+  return 0
+}
+rail_hub_clear_alarm() {
+  [ -n "${RAIL_HUB_ALARM:-}" ] || return 0
+  if [ -e "$RAIL_HUB_ALARM" ] || [ -L "$RAIL_HUB_ALARM" ]; then
+    rm -f "$RAIL_HUB_ALARM" 2>/dev/null || true
+    if [ -e "$RAIL_HUB_ALARM" ] || [ -L "$RAIL_HUB_ALARM" ]; then
+      log_line "rail-hub ALARM-CLEAR-FAILED: could not remove $RAIL_HUB_ALARM"
+      return 1
+    fi
+  fi
+  return 0
+}
+# Fail-closed refresh of $RAIL_HUB (#4731): never leave dirty tracked edits, failed fetches,
+# partial git operations, behind/detached heads, or broken shims/rails running silently.
+refresh_rail_hub() {
+  local _fail_reason _fmax _fetch_rc _fetch_ok _head_raw _remote_raw _head_sha _remote_sha _valid_head
+  local _dirty_raw _st_rc _dirty_summary _op _gp _gp_rc _gpath _cur_branch _rail_script _hdisp _rdisp
+  _fail_reason=""
+  _fetch_rc=0
+  _fetch_ok=0
+  _head_sha=""
+  _remote_sha=""
+  _valid_head=""
+  _dirty_summary="none"
+  # Step 1: check .git exists (directory or linked-worktree file) without walking into parent repos.
+  if [ -z "${RAIL_HUB:-}" ] || { [ ! -d "$RAIL_HUB/.git" ] && [ ! -f "$RAIL_HUB/.git" ]; }; then
+    _fail_reason="no-git-clone"
+  fi
+  # Step 2: bounded, SIGTERM/SIGINT/SIGHUP-interruptible fetch with explicit forced main refspec.
+  if [ -z "$_fail_reason" ]; then
+    _fmax="${RAIL_HUB_FETCH_TIMEOUT_S:-30}"
+    python3 -c 'import os, signal, subprocess, sys, time
+p = None
+reaped = False
+def stop_pg(proc):
+  global reaped
+  signal.signal(signal.SIGTERM, signal.SIG_IGN)
+  signal.signal(signal.SIGINT, signal.SIG_IGN)
+  signal.signal(signal.SIGHUP, signal.SIG_IGN)
+  if proc is None or reaped:
+    return
+  try:
+    os.killpg(proc.pid, signal.SIGTERM)
+  except OSError:
+    pass
+  deadline = time.monotonic() + 1.0
+  try:
+    proc.wait(timeout=1.0)
+  except subprocess.TimeoutExpired:
+    pass
+  gone = False
+  if proc.poll() is not None:
+    while True:
+      try:
+        os.killpg(proc.pid, 0)
+      except OSError:
+        gone = True
+        break
+      if time.monotonic() >= deadline:
+        break
+      time.sleep(0.05)
+  if not gone:
+    kill_deadline = time.monotonic() + 1.0
+    try:
+      os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+      pass
+    if proc.poll() is None:
+      rem = max(0.05, kill_deadline - time.monotonic())
+      try:
+        proc.wait(timeout=rem)
+      except Exception:
+        pass
+    if proc.poll() is not None:
+      while time.monotonic() < kill_deadline:
+        try:
+          os.killpg(proc.pid, 0)
+        except OSError:
+          break
+        time.sleep(0.02)
+  reaped = proc.poll() is not None
+def on_sig(signum, _frame):
+  if not reaped:
+    stop_pg(p)
+  sys.exit(128 + signum)
+signal.signal(signal.SIGTERM, on_sig)
+signal.signal(signal.SIGINT, on_sig)
+signal.signal(signal.SIGHUP, on_sig)
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+  rc = p.wait(timeout=float(sys.argv[1]))
+  reaped = True
+except subprocess.TimeoutExpired:
+  stop_pg(p)
+  sys.exit(124)
+sys.exit(128 - rc if rc < 0 else (125 if rc == 124 else rc))
+' "$_fmax" \
+      env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+          -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+        GIT_TERMINAL_PROMPT=0 \
+        GIT_HTTP_LOW_SPEED_LIMIT=1 \
+        GIT_HTTP_LOW_SPEED_TIME=15 \
+        GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 -o ServerAliveCountMax=3}" \
+        git -C "$RAIL_HUB" fetch -q --depth 1 --no-tags origin +refs/heads/main:refs/remotes/origin/main \
+      < /dev/null >/dev/null 2>>"$LOG" &
+    _RAIL_HUB_FETCH_PID=$!
+    _fetch_rc=0
+    wait "$_RAIL_HUB_FETCH_PID" 2>/dev/null || _fetch_rc=$?
+    _RAIL_HUB_FETCH_PID=""
+    if [ "$_fetch_rc" -eq 0 ]; then
+      _fetch_ok=1
+    elif [ "$_fetch_rc" -eq 124 ]; then
+      log_line "rail-hub fetch TIMED OUT after ${_fmax}s"
+    fi
+  fi
+  # Step 3: best-effort SHA reads for diagnostics (validated strictly as 40-hex).
+  if [ -z "$_fail_reason" ]; then
+    _head_raw=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OPTIONAL_LOCKS=0 git -C "$RAIL_HUB" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null || true)
+    if rail_hub_is_hex40 "$_head_raw"; then
+      _head_sha="$_head_raw"
+      _valid_head="$_head_raw"
+    fi
+    _remote_raw=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OPTIONAL_LOCKS=0 git -C "$RAIL_HUB" rev-parse --verify -q 'refs/remotes/origin/main^{commit}' 2>/dev/null || true)
+    if rail_hub_is_hex40 "$_remote_raw"; then
+      _remote_sha="$_remote_raw"
+    fi
+  fi
+  # Step 4: refuse dirty tracked modifications without ever overwriting operator edits via checkout.
+  if [ -z "$_fail_reason" ]; then
+    _st_rc=0
+    _dirty_raw=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OPTIONAL_LOCKS=0 git -C "$RAIL_HUB" -c diff.ignoreSubmodules=none status --porcelain --untracked-files=no 2>>"$LOG") || _st_rc=$?
+    if [ "$_st_rc" -ne 0 ]; then
+      _fail_reason="status-failed"
+    elif [ -n "$_dirty_raw" ]; then
+      _dirty_summary=$(printf '%s\n' "$_dirty_raw" | tr -d '\r' | tr '"' "'" | awk 'NR <= 5 { gsub(/[[:space:]]+/, " "); sub(/^ /, ""); sub(/ $/, ""); if (length($0) > 0) out = (out ? out "; " $0 : $0) } END { if (NR > 5) out = out " (+" (NR - 5) " more)"; print out }')
+      if [ "$_fetch_ok" = 1 ]; then
+        _fail_reason="dirty"
+      else
+        _fail_reason="dirty+fetch-failed"
+      fi
+    fi
+  fi
+  # Step 5: refuse in-progress git operations (rebase/merge/cherry-pick/revert/bisect).
+  if [ -z "$_fail_reason" ]; then
+    for _op in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-merge rebase-apply; do
+      _gp=""
+      _gp_rc=0
+      _gp=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OPTIONAL_LOCKS=0 git -C "$RAIL_HUB" rev-parse --git-path "$_op" 2>>"$LOG") || _gp_rc=$?
+      if [ "$_gp_rc" -ne 0 ] || [ -z "$_gp" ]; then
+        _fail_reason="status-failed"
+        break
+      fi
+      case "$_gp" in
+        /*) _gpath="$_gp" ;;
+        *)  _gpath="$RAIL_HUB/$_gp" ;;
+      esac
+      if [ -e "$_gpath" ]; then
+        if [ "$_fetch_ok" = 1 ]; then
+          _fail_reason="git-op-in-progress"
+        else
+          _fail_reason="git-op-in-progress+fetch-failed"
+        fi
+        break
+      fi
+    done
+  fi
+  # Step 6: fetch must have succeeded.
+  if [ -z "$_fail_reason" ] && [ "$_fetch_ok" != 1 ]; then
+    _fail_reason="fetch-failed"
+  fi
+  # Step 7: require valid 40-hex commit SHAs on HEAD and refs/remotes/origin/main.
+  if [ -z "$_fail_reason" ]; then
+    if ! rail_hub_is_hex40 "$_head_sha" || ! rail_hub_is_hex40 "$_remote_sha"; then
+      _fail_reason="ref-unreadable"
+    fi
+  fi
+  # Step 8: advance branch main to refs/remotes/origin/main when behind or off-branch.
+  if [ -z "$_fail_reason" ]; then
+    _cur_branch=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OPTIONAL_LOCKS=0 git -C "$RAIL_HUB" symbolic-ref --short -q HEAD 2>/dev/null || true)
+    if [ "$_head_sha" != "$_remote_sha" ] || [ "$_cur_branch" != "main" ]; then
+      if ! env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES git -C "$RAIL_HUB" -c advice.detachedHead=false checkout -q -B main refs/remotes/origin/main >/dev/null 2>>"$LOG"; then
+        _fail_reason="checkout-failed"
+      else
+        _head_raw=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OPTIONAL_LOCKS=0 git -C "$RAIL_HUB" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null || true)
+        if rail_hub_is_hex40 "$_head_raw"; then
+          _head_sha="$_head_raw"
+          _valid_head="$_head_raw"
+        else
+          _head_sha=""
+          _valid_head=""
+        fi
+      fi
+    fi
+  fi
+  # Step 9: post-checkout verification (HEAD == refs/remotes/origin/main and still clean).
+  if [ -z "$_fail_reason" ]; then
+    if ! rail_hub_is_hex40 "$_head_sha" || [ "$_head_sha" != "$_remote_sha" ]; then
+      _fail_reason="behind"
+    else
+      _st_rc=0
+      _dirty_raw=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OPTIONAL_LOCKS=0 git -C "$RAIL_HUB" -c diff.ignoreSubmodules=none status --porcelain --untracked-files=no 2>>"$LOG") || _st_rc=$?
+      if [ "$_st_rc" -ne 0 ]; then
+        _fail_reason="status-failed"
+      elif [ -n "$_dirty_raw" ]; then
+        _dirty_summary=$(printf '%s\n' "$_dirty_raw" | tr -d '\r' | tr '"' "'" | awk 'NR <= 5 { gsub(/[[:space:]]+/, " "); sub(/^ /, ""); sub(/ $/, ""); if (length($0) > 0) out = (out ? out "; " $0 : $0) } END { if (NR > 5) out = out " (+" (NR - 5) " more)"; print out }')
+        _fail_reason="dirty"
+      fi
+    fi
+  fi
+  # Step 10: post-refresh runtime readiness (keep alarm monotonic before declaring clean).
+  if [ -z "$_fail_reason" ]; then
+    _rail_script="${RAIL_SCRIPT:-$RAIL_HUB/scripts/admin-merge.sh}"
+    if [ ! -f "$RAIL_HUB/scripts/gh-shim/gh" ] || [ ! -x "$RAIL_HUB/scripts/gh-shim/gh" ] || [ ! -s "$RAIL_HUB/scripts/gh-shim/gh" ] || ! bash -n "$RAIL_HUB/scripts/gh-shim/gh" 2>/dev/null; then
+      _fail_reason="gh-shim-missing"
+    elif [ ! -f "$_rail_script" ] || [ ! -s "$_rail_script" ] || ! bash -n "$_rail_script" 2>/dev/null; then
+      _fail_reason="rail-script-unusable"
+    fi
+  fi
+  _hdisp="${_head_sha:-unknown}"
+  [ "$_hdisp" != "unknown" ] && _hdisp=$(printf '%.8s' "$_hdisp")
+  _rdisp="${_remote_sha:-unknown}"
+  [ "$_rdisp" != "unknown" ] && _rdisp=$(printf '%.8s' "$_rdisp")
+  if [ -n "$_fail_reason" ]; then
+    rail_hub_write_alarm "$_fail_reason" "${_head_sha:-unknown}" "${_remote_sha:-unknown}" "$_dirty_summary" || true
+    log_line "ALARM: RAIL-HUB-STALE reason=$_fail_reason head=$_hdisp origin_main=$_rdisp dirty='$_dirty_summary' — REFUSING all review/merge dispatches this pass; fix $RAIL_HUB (e.g. git -C $RAIL_HUB status) and the next pass will self-heal"
+    RAIL_HUB_STATE=stale
+    RAIL_HUB_STALE_REASON="$_fail_reason"
+    RAIL_HUB_HEAD="$_valid_head"
+    return 1
+  fi
+  if [ "${RAIL_HUB_STATE:-}" = "stale" ] || { [ -n "${RAIL_HUB_ALARM:-}" ] && { [ -e "$RAIL_HUB_ALARM" ] || [ -L "$RAIL_HUB_ALARM" ]; }; }; then
+    if rail_hub_clear_alarm; then
+      log_line "RAIL-HUB-RECOVERED -> $_hdisp (alarm cleared; resuming review/merge dispatches)"
+    else
+      log_line "RAIL-HUB-RECOVERED -> $_hdisp (alarm file $RAIL_HUB_ALARM could NOT be removed; resuming review/merge dispatches)"
+    fi
+  elif [ "${RAIL_HUB_HEAD:-}" != "$_head_sha" ]; then
+    log_line "rail-hub refreshed -> $_hdisp"
+  fi
+  RAIL_HUB_HEAD="$_head_sha"
+  RAIL_HUB_STATE=clean
+  RAIL_HUB_STALE_REASON=""
+  return 0
+}
 # ⛔ THE REVIEW SEAM'S ABSENCE IS LOUD BUT NOT FATAL, AND THE DIFFERENCE IS DELIBERATE. A missing RAIL
 # is fatal because nothing can land; a missing REVIEWER is not, because the rail still lands every
 # PR that already carries an attestation. Exiting here would turn a missing capability into a total
-# merge stall — the larger failure. So it is said ONCE at start, in the log an operator reads the pass
-# line in, and the pass then names each PR it could not serve.
-# ⛔ AND IT IS COMPUTED **AFTER** THE REFRESH ABOVE, WHICH IS THE WHOLE POINT OF THE SEAM (review, P2).
+# merge stall — the larger failure.
+# ⛔ AND IT IS EVALUATED ON EVERY CLEAN PASS AFTER REFRESH, WHICH IS THE WHOLE POINT OF THE SEAM.
 # `REVIEW_SCRIPT` defaults to `$RAIL_HUB/scripts/review-pr.sh` — the file the refresh is what fetches —
-# so an existence test taken BEFORE it answers a question about the PREVIOUS clone. Latched there, a job
-# that starts while `~/rail-hub` is behind `origin/main` (the tolerated "running … (possibly stale)"
-# case) would read REVIEW_AVAILABLE=0 and log "no reviewer at $REVIEW_SCRIPT" — naming a path that the
-# refresh two lines earlier has just created — for the entire lifetime of the process, dispatching
-# nothing. An inert review arm with a clean log is this file's characteristic failure, not a new one.
+# so an existence check taken before refresh or latched once for life would misreport availability.
 # ⛔ EXISTENCE IS NOT CAPABILITY, and the bar is this repo's own (`gate-policy.sh`): a file that merely
 # has the right NAME proves nothing about being callable. A zero-byte `review-pr.sh` is valid bash: it
 # exits 0, `run_review` writes `REVIEW-EXIT rc=0`, the head reads `clean` and — because clean is
 # TERMINAL — a head nobody reviewed is reported "REVIEW-RECORDED cleanly" and never looked at again.
-REVIEW_AVAILABLE=0
-if [ -f "$REVIEW_SCRIPT" ] && [ -x "$REVIEW_SCRIPT" ] && [ -s "$REVIEW_SCRIPT" ] \
-   && bash -n "$REVIEW_SCRIPT" 2>/dev/null; then
-  REVIEW_AVAILABLE=1
-else
-  echo "$(date -u +%FT%TZ) REVIEW-UNAVAILABLE: no usable reviewer at $REVIEW_SCRIPT (needs to exist, be executable, non-empty and parseable) — unattested green PRs will stay unattested (the rail path is unaffected)" >> "$LOG"
+check_review_available() {  # $1 = init|refresh
+  local _mode _next
+  _mode="${1:-refresh}"
+  _next=0
+  if [ -f "$REVIEW_SCRIPT" ] && [ -x "$REVIEW_SCRIPT" ] && [ -s "$REVIEW_SCRIPT" ] \
+     && bash -n "$REVIEW_SCRIPT" 2>/dev/null; then
+    _next=1
+  fi
+  if [ "$_mode" = init ]; then
+    REVIEW_AVAILABLE=$_next
+    if [ "$REVIEW_AVAILABLE" != 1 ]; then
+      echo "$(date -u +%FT%TZ) REVIEW-UNAVAILABLE: no usable reviewer at $REVIEW_SCRIPT (needs to exist, be executable, non-empty and parseable) — unattested green PRs will stay unattested until a usable reviewer is in place on a subsequent clean pass" >> "$LOG"
+    fi
+  else
+    if [ "$_next" != "${REVIEW_AVAILABLE:-0}" ]; then
+      if [ "$_next" = 1 ]; then
+        log_line "REVIEW-AVAILABLE: usable reviewer now present at $REVIEW_SCRIPT — resuming review dispatches"
+      else
+        echo "$(date -u +%FT%TZ) REVIEW-UNAVAILABLE: no usable reviewer at $REVIEW_SCRIPT (needs to exist, be executable, non-empty and parseable) — unattested green PRs will stay unattested until a usable reviewer is in place on a subsequent clean pass" >> "$LOG"
+      fi
+    fi
+    REVIEW_AVAILABLE=$_next
+  fi
+  return 0
+}
+# Fail cleanly at startup only if $RAIL_HUB is not even a git clone directory/worktree; dirty/behind/
+# fetch failures refuse per-pass so launchd KeepAlive does not crash-loop and the next clean pass heals.
+if [ ! -d "$RAIL_HUB/.git" ] && [ ! -f "$RAIL_HUB/.git" ]; then
+  log_line "REFUSED: no rail clone at $RAIL_HUB — the rail cannot be executed from ~/Documents (TCC)"
+  exit 3
 fi
-log_line "auto-rail started max=$MAX max_total=$MAX_TOTAL repos=$REPOS interval=${INTERVAL}s red_cap=$RED_CAP rail=$RAIL_SCRIPT"
+_RAIL_HUB_FETCH_PID=""
+REVIEW_AVAILABLE=""
+RAIL_HUB_HEAD=""
+RAIL_HUB_STATE=""
+RAIL_HUB_STALE_REASON=""
+_rail_hub_startup_ok=0
+_rail_hub_first_pass=1
+if refresh_rail_hub; then
+  _rail_hub_startup_ok=1
+  check_review_available init
+fi
+log_line "auto-rail started max=$MAX max_total=$MAX_TOTAL repos=$REPOS interval=${INTERVAL}s red_cap=$RED_CAP rail=$RAIL_SCRIPT rail_hub_state=${RAIL_HUB_STATE:-unknown}"
 
 while :; do
+  if [ "$_rail_hub_first_pass" = 1 ]; then
+    _rail_hub_first_pass=0
+    _hub_ok=$_rail_hub_startup_ok
+  else
+    _hub_ok=0
+    if refresh_rail_hub; then
+      _hub_ok=1
+      if [ -z "${REVIEW_AVAILABLE:-}" ]; then
+        check_review_available init
+      else
+        check_review_available refresh
+      fi
+    fi
+  fi
+  if [ "$_hub_ok" != 1 ]; then
+    interruptible_sleep "$INTERVAL"
+    continue
+  fi
   for repo in $REPOS; do
     _cand=/tmp/auto-rail-cand.$$
     _rg_mode=0; if repo_is_review_gated "$repo"; then _rg_mode=1; fi
@@ -2400,8 +2757,8 @@ PY
         # the false claim could stand indefinitely. That is #3489's invisibility, inverted.
         # ⛔ A REWORDED TEXT NEEDS A NEW KEY EVERY TIME (rounds 15 and 17, both measured): a headless tag is
         # presence-keyed, so re-wording under an EXISTING key is a permanent no-op on every PR that carries
-        # the old sentence. `notice-restart`, over `notice`, is per-CORRECTION.
-        [ "$_kind" = green ] && [ "$_att" != at-head ] && [ "$_att" != rejected ] && publish_review_state "$repo" "$pr" awaiting-review "" notice-restart
+        # the old sentence. `notice-refresh`, over `notice-restart`, is per-CORRECTION.
+        [ "$_kind" = green ] && [ "$_att" != at-head ] && [ "$_att" != rejected ] && publish_review_state "$repo" "$pr" awaiting-review "" notice-refresh
         continue
       fi
       # ⛔ A FAILED HEAD READ IS NOT AN EMPTY HEAD. `gh` failing here used to write the cooldown key
@@ -2459,8 +2816,8 @@ PY
           # the burst counter never moves), so a mergeable green unattested PR got NO auto-rail comment at
           # all — indistinguishable from "a lane is working on it", the #3489 invisibility. The notice text
           # for exactly this population already exists; it is published here.
-          publish_review_state "$repo" "$pr" awaiting-review "" notice-restart
-          log_line "$repo #$pr AWAITING-REVIEW ($_att) and this box has no reviewer at $REVIEW_SCRIPT — the PR stays unattested until this actuator is RESTARTED with a usable reviewer in place — the check is taken ONCE, before the loop, and never again (said once at start, named here per candidate)"
+          publish_review_state "$repo" "$pr" awaiting-review "" notice-refresh
+          log_line "$repo #$pr AWAITING-REVIEW ($_att) and this box has no usable reviewer at $REVIEW_SCRIPT — re-checked on each clean pass after $RAIL_HUB refresh (no restart required; said at availability transition and named here per candidate)"
           continue
         fi
         # One state file per (repo, PR, HEAD): that file IS the head-keyed cooldown for this step, for
@@ -2534,7 +2891,7 @@ PY
         # ⛔ THE BURST BOUND, AND IT PUBLISHES WHILE IT WAITS: a PR queued behind this repo's own
         # reviews must still not look like a PR waiting on a lane.
         if review_should_defer "$_rdispatched"; then
-          publish_review_state "$repo" "$pr" awaiting-review "" notice-restart
+          publish_review_state "$repo" "$pr" awaiting-review "" notice-refresh
           log_line "$repo #$pr AWAITING-REVIEW ($_att at $head) — $_rdispatched review(s) already dispatched for this repo this pass (cap $REVIEW_PER_PASS); this head is next in the queue"
           continue
         fi

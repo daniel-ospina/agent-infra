@@ -113,6 +113,7 @@ import os
 import plistlib
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -491,16 +492,33 @@ def _slug_from_remote(url: str) -> str:
     return slug if _SLUG_RE.fullmatch(slug) else ""
 
 
+def _is_dubious_ownership(text: str) -> bool:
+    return "dubious ownership" in (text or "").lower()
+
+
+def _format_git_err_for_origin(err: str, rc: int) -> str:
+    txt = (err or "").strip()
+    if _is_dubious_ownership(txt):
+        for line in txt.splitlines():
+            if _is_dubious_ownership(line):
+                return line.strip()[:120]
+    return txt[:120] or ("rc=%s" % rc)
+
+
 def _origin_slug(checkout: str) -> tuple[str, str]:
     """The `owner/name` a checkout PROVES it is, or ("", why it proves nothing)."""
     if not checkout:
         return "", "no checkout was named"
     if not os.path.isdir(checkout):
         return "", "%s is not a directory" % checkout
-    out, err, rc = sh_err(["git", "-C", checkout, "remote", "get-url", "origin"], timeout=30)
+    out, err, rc = sh_err(
+        ["git", "-C", checkout, "remote", "get-url", "origin"],
+        timeout=30,
+        env={**os.environ, "LC_ALL": "C"},
+    )
     if rc != 0:
         return "", "%s has no readable 'origin' remote (%s)" % (
-            checkout, (err or "").strip()[:120] or "rc=%s" % rc)
+            checkout, _format_git_err_for_origin(err, rc))
     slug = _slug_from_remote(out)
     if not slug:
         return "", "%s's 'origin' remote (%s) names no GitHub repository" % (
@@ -548,6 +566,12 @@ def _checkout_that_proves(slug: str, env: dict) -> tuple[str, str]:
         got, why = _origin_slug(cand)
         if got and got.lower() == slug.lower():
             return cand, ""
+        # Intentionally check dubious ownership only on explicit REPO, not ambient cwd,
+        # so `--repo owner/other` from a foreign-owned cwd still grades read-only.
+        if src == "REPO" and _is_dubious_ownership(why):
+            raise RepoUnresolved(
+                "REPO=%s failed git ownership verification: %s -- refusing silent checkout=NONE (#4733)"
+                % (cand, why))
         notes.append("%s=%s is %s" % (src, cand, "a checkout of %s" % got if got else why))
     return "", "; ".join(notes)
 
@@ -621,6 +645,10 @@ def resolve_repo(explicit: str | None = None, env: dict | None = None,
             got, why = _origin_slug(checkout_hint)
             if got and got.lower() == slug.lower():
                 return slug, checkout_hint, src + "+checkout", ""
+            if _is_dubious_ownership(why):
+                raise RepoUnresolved(
+                    "%s (%s) failed git ownership verification: %s -- refusing silent checkout=NONE (#4733)"
+                    % (src, checkout_hint, why))
             # ⛔ A PROVEN DISAGREEMENT IS REFUSED FOR THAT ENTRY -- adopting it would grade the other
             # repo (the whole defect), and ignoring it silently would hide a launcher
             # misconfiguration. An UNREADABLE checkout is not a proven disagreement: it is the same
@@ -654,6 +682,10 @@ def resolve_repo(explicit: str | None = None, env: dict | None = None,
             got, why = _origin_slug(repo_env)
             if got and got.lower() == slug.lower():
                 return slug, repo_env, "OR+REPO", ""
+            if _is_dubious_ownership(why):
+                raise RepoUnresolved(
+                    "REPO=%s (with OR=%s) failed git ownership verification: %s -- refusing silent checkout=NONE (#4733)"
+                    % (repo_env, slug, why))
             if got:
                 raise RepoUnresolved(
                     "the launcher named two different repos: OR=%s but REPO=%s is a checkout of "
@@ -3315,8 +3347,9 @@ def _drop_worktree_record(path: str) -> None:
 #   1. A REVIEWER that reads a PR through `gh` holds no worktree branch, so it reads UN-OWNED.
 #      That over-counts the work queue, which is the SAFE direction here: more PR work, never less.
 #   2. A probe that reads NOTHING is UNKNOWN, not "nothing is owned" — but the two are
-#      indistinguishable downstream, so the caller treats it as un-owned AND says `scan=UNREADABLE`.
-#      New issue work is then SKIPPED (`issue_work`), which is the direction the owner's rule asks.
+#      indistinguishable downstream, so the caller treats every non-surface PR as un-owned AND
+#      says `scan=UNREADABLE`. Proven `ASK-USER` (`skipped-surface`) PRs are excluded from
+#      `un_owned`, so new issue work stays SKIPPED (`issue_work`) whenever any non-surface PR exists.
 #   3. A NUMBER token can still over-claim when a worktree name carries an unrelated number
 #      (`.worktrees/wip-2026-10-18`, a date; `.worktrees/fix-42-attempt2` -> {42, 2}). Fixed only
 #      for the GLUED case (`pr-doctor-exit2` no longer reads as #2, and neither does a substring
@@ -3335,7 +3368,7 @@ def _drop_worktree_record(path: str) -> None:
 #      (`scripts/orchestrator-harness/live-ownership.sh`) carries no `issue_work` read either, which
 #      is why the dispatch block at the foot of this file calls the field PUBLISHED AND UNREAD. The
 #      direction that stays safe is still the
-#      other one (#2: a probe that reads nothing counts everything un-owned), and the branch arm of
+#      other one (#2: a probe that reads nothing counts every non-surface PR un-owned), and the branch arm of
 #      the LIVE `pr-first` module -- `scripts/orchestrator-harness/live-ownership.sh` (`git worktree
 #      list` + head-ref match, landed in agent-infra#2129) -- is what closes this one. Until THIS
 #      file calls it, `ELIGIBLE` is a claim about the two arms this file has, not about the fleet.
@@ -3468,7 +3501,7 @@ def live_owners(prs: list) -> tuple[dict, str]:
     Ownership is PROVED, never inferred from a claim: the process table is the population, and a
     PR is owned when a live process sits in a checkout holding its head branch (or in a worktree
     whose name carries its number). `err` is non-empty ONLY when the probe could not answer at all
-    -- callers must treat that as "every PR un-owned, and say so", never as a clean fleet (see the
+    -- callers must treat that as "every non-surface PR un-owned, and say so", never as a clean fleet (see the
     module docstring's residual note).
 
     Two arms, and NEITHER needs to read the repo (measured: launchd cannot):
@@ -3707,6 +3740,7 @@ later pass refuse this PR. Instead: make the change, verify it, and put the exac
         # branch is author-controlled, and a bare `{branch}` here was a shell payload (#1894).
         push = _push_block(pr["headRefName"])
 
+    repo_flag = (" --repo %s" % REPO) if REPO else ""
     common = """
 ## The loop — do all of it in ONE run, never stop in between
 1. Resolve what this PR needs (below).
@@ -3723,7 +3757,10 @@ later pass refuse this PR. Instead: make the change, verify it, and put the exac
 ⛔ If a check fails AFTER your fix: fix it again and continue. **Fixing is the normal path, not a blocker.**
 ⛔ `ai-review-gate=failure` is EXPECTED on a fresh PR and clears only by recording.
    `BLOCKED` / `UNSTABLE` merge states on a ready PR are NORMAL and are not reasons to hold.
-{push}""".format(n=n, push=push, repo=REPO)
+⛔ Before EVERY CI-wait or poll sleep (and if `scripts/admin-merge.sh` says already merged/closed):
+   check `gh pr view {n}{repo_flag} --json state --jq .state`. If it is NOT `OPEN`
+   (`MERGED` or `CLOSED`), STOP IMMEDIATELY and exit cleanly -- never keep polling a merged/closed PR.
+{push}""".format(n=n, push=push, repo=REPO, repo_flag=repo_flag)
 
     if action == "call-rail":
         return """# MERGE #{n} — nothing else is needed
@@ -3739,8 +3776,10 @@ scripts/admin-merge.sh {n}
 
 ⛔ **Do NOT re-record** -- re-attesting an unchanged head dilutes the evidence.
 ⛔ **Do NOT edit the PR description.**
+⛔ Before any retry or wait (and if `scripts/admin-merge.sh` says already merged/closed): check
+   `gh pr view {n}{repo_flag} --json state --jq .state`; if NOT `OPEN` (`MERGED`/`CLOSED`), stop and exit cleanly.
 Report: `merged`, or the rail's exact refusal text.
-""".format(n=n, title=title, head=head[:12])
+""".format(n=n, title=title, head=head[:12], repo_flag=repo_flag)
 
     if action == "blocked-by-rail":
         return """# #{n} — THE RAIL REFUSES IT ON `{why}`. REPAIR THAT, THEN MERGE.
@@ -4220,6 +4259,284 @@ def _clear_sidecar(worker):
         pass
     except OSError:
         pass
+
+
+REAP_CLOSED_MAX_PER_PASS = 10
+REAP_TERM_WAIT_S = 10.0
+_REAP_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+_REAP_PR_NUM_RE = re.compile(r"[1-9][0-9]{0,9}")
+
+
+def _rc_blocks_reap(worker: str) -> bool:
+    """True iff `<worker>.rc` proves the worker already exited or is unreadable/non-regular (fail-closed)."""
+    rc_path = bg_path(worker, "rc")
+    if not os.path.lexists(rc_path):
+        return False
+    if not _is_regular(rc_path):
+        return True
+    try:
+        with open(rc_path, "r", errors="replace") as fh:
+            data = fh.read(64)
+    except (OSError, ValueError):
+        return True
+    if "\ufffd" in data:
+        return True
+    return bool(_RC_RE.match(data))
+
+
+def _ps_proc_info(pid: int):
+    """Return `(stat, args)` for `pid` from unbounded wide `ps`, or None if absent/unreadable."""
+    out, _err, rc = sh_err(["ps", "-Ao", "pid=,stat=,args=", "-ww"], timeout=5)
+    if rc != 0:
+        return None
+    for line in (out or "").splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            row_pid = int(parts[0])
+        except ValueError:
+            continue
+        if row_pid == pid:
+            return parts[1], parts[2]
+    return None
+
+
+def _verify_prfix_worker_pid(pid: int, worker: str) -> bool:
+    """True iff `pid` is a live non-zombie `nonblocking-dispatch.sh <worker> ... <timeout> prfix` worker."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
+        return False
+    if not isinstance(worker, str) or not worker:
+        return False
+    if _rc_blocks_reap(worker):
+        return False
+    info = _ps_proc_info(pid)
+    if info is None:
+        return False
+    pstat, cmdline = info
+    if not pstat or "Z" in pstat or "X" in pstat:
+        return False
+    toks = cmdline.split()
+    if not toks:
+        return False
+    i = 0
+    if os.path.basename(toks[i]) == "env":
+        i += 1
+        while i < len(toks):
+            t = toks[i]
+            if t.startswith("-"):
+                if t == "--":
+                    i += 1
+                    break
+                if (t == "-S" or t == "-c"
+                        or t == "--split-string"
+                        or t.startswith("--split-string=")):
+                    return False
+                if not t.startswith("--") and any(ch in t[1:] for ch in ("S", "c")):
+                    return False
+                if t in ("-u", "--unset", "-C", "--chdir"):
+                    if i + 1 >= len(toks):
+                        return False
+                    i += 2
+                    continue
+                if (t in ("-i", "--ignore-environment")
+                        or t.startswith(("--unset=", "--chdir="))):
+                    i += 1
+                    continue
+                return False
+            if _REAP_ENV_ASSIGN_RE.fullmatch(t):
+                i += 1
+                continue
+            break
+    if i < len(toks) and os.path.basename(toks[i]) == "bash":
+        i += 1
+        while i < len(toks) and toks[i].startswith("-"):
+            t = toks[i]
+            if t == "--":
+                i += 1
+                break
+            if (len(t) >= 2 and not t.startswith("--")
+                    and all(ch in "abefhmnuvx" for ch in t[1:])):
+                i += 1
+                continue
+            return False
+    if i >= len(toks) or os.path.basename(toks[i]) != "nonblocking-dispatch.sh":
+        return False
+    nb_idx = i
+    if len(toks) - 1 < nb_idx + 5:
+        return False
+    if toks[nb_idx + 1] != worker:
+        return False
+    timeout_tok = toks[-2]
+    if not (timeout_tok.isascii() and timeout_tok.isdigit() and int(timeout_tok) > 0):
+        return False
+    return toks[-1] == "prfix"
+
+
+def _pid_exited(pid: int, check_zombie: bool = False) -> bool:
+    """True iff `pid` no longer exists (or is a zombie/dead Z/X state when `check_zombie=True`)."""
+    if not _pid_running(pid):
+        return True
+    if not check_zombie:
+        return False
+    out, _err, rc = sh_err(["ps", "-Ao", "pid=,stat="], timeout=5)
+    if rc != 0:
+        return not _pid_running(pid)
+    for line in (out or "").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) < 2:
+            continue
+        try:
+            row_pid = int(parts[0])
+        except ValueError:
+            continue
+        if row_pid == pid:
+            return "Z" in parts[1] or "X" in parts[1]
+    return not _pid_running(pid)
+
+
+def _pr_terminal_state(pr_num: int) -> str:
+    """Return `MERGED` or `CLOSED` for `pr_num`, or empty string on `OPEN`/unreadable."""
+    if not REPO or isinstance(pr_num, bool) or not isinstance(pr_num, int) or pr_num <= 0:
+        return ""
+    out, _err, rc = sh_err(
+        [GH, "pr", "view", str(pr_num), "--repo", REPO, "--json", "state", "--jq", ".state"],
+        timeout=30,
+    )
+    if rc != 0:
+        return ""
+    raw = (out or "").rstrip("\r\n")
+    if "\n" in raw or "\r" in raw:
+        return ""
+    return raw if raw in ("MERGED", "CLOSED") else ""
+
+
+def reap_closed_pr_workers(st: dict, open_pr_nums: set[int], dry_run: bool, repo_tag) -> int:
+    """Reap live repo-scoped `prfix` workers whose PR is already `MERGED`/`CLOSED` (#4734)."""
+    if not REPO or not repo_tag or not isinstance(repo_tag, str):
+        return 0
+    prefix = "prd-%s-" % repo_tag
+    candidates = {}
+    for k, v in st.items():
+        if not isinstance(k, str) or k.startswith("_") or not _REAP_PR_NUM_RE.fullmatch(k):
+            continue
+        if not isinstance(v, dict):
+            continue
+        if v.get("action") == "closed" or (v.get("kind") or "") == "refused":
+            continue
+        n = int(k)
+        expected = "%s%d" % (prefix, n)
+        if v.get("worker") != expected:
+            continue
+        candidates[n] = expected
+    bg_dir = os.path.join(ORCH_DIR, "bg")
+    try:
+        names = os.listdir(bg_dir)
+    except OSError:
+        names = []
+    for fname in names:
+        if not (fname.startswith(prefix) and fname.endswith(".pid")):
+            continue
+        mid = fname[len(prefix):-len(".pid")]
+        if not _REAP_PR_NUM_RE.fullmatch(mid):
+            continue
+        n = int(mid)
+        candidates.setdefault(n, "%s%d" % (prefix, n))
+
+    signaled = []
+    gh_lookups = 0
+    for pr_num in sorted(candidates):
+        worker = candidates[pr_num]
+        if pr_num in open_pr_nums:
+            continue
+        if _rc_blocks_reap(worker):
+            continue
+        pid_path = bg_path(worker, "pid")
+        if not _is_regular(pid_path):
+            continue
+        pid = _read_pid(pid_path)
+        if pid is None or pid <= 1 or pid == os.getpid():
+            continue
+        if not _pid_running(pid):
+            continue
+        if not _verify_prfix_worker_pid(pid, worker):
+            continue
+        if gh_lookups >= REAP_CLOSED_MAX_PER_PASS:
+            break
+        gh_lookups += 1
+        state = _pr_terminal_state(pr_num)
+        if state not in ("MERGED", "CLOSED"):
+            continue
+        if dry_run:
+            log("#%d: would reap %s (pid=%d, PR %s) [dry-run]"
+                % (pr_num, worker, pid, state))
+            continue
+        if (_rc_blocks_reap(worker) or not _is_regular(pid_path)
+                or _read_pid(pid_path) != pid
+                or not _verify_prfix_worker_pid(pid, worker)):
+            log("#%d: %s changed before SIGTERM (pid=%d) -- skipping reap"
+                % (pr_num, worker, pid))
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            signaled.append((pr_num, worker, pid, state))
+        except OSError as exc:
+            log("#%d: SIGTERM %s (pid=%d) failed: %s" % (pr_num, worker, pid, exc))
+            continue
+        else:
+            signaled.append((pr_num, worker, pid, state))
+
+    exited = []
+    remaining = list(signaled)
+    if remaining:
+        deadline = time.monotonic() + REAP_TERM_WAIT_S
+        tick = 0
+        while remaining:
+            still = []
+            now_m = time.monotonic()
+            for item in remaining:
+                pr_num, worker, pid, state = item
+                rc_exists = os.path.lexists(bg_path(worker, "rc"))
+                check_z = rc_exists or (tick % 5 == 0) or (now_m >= deadline)
+                if _pid_exited(pid, check_zombie=check_z):
+                    exited.append(item)
+                else:
+                    still.append(item)
+            remaining = still
+            if not remaining or now_m >= deadline:
+                break
+            tick += 1
+            sleep_for = min(0.1, max(0.0, deadline - time.monotonic()))
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+
+    mutated = False
+    reaped = 0
+    for pr_num, worker, pid, state in exited:
+        _clear_sidecar(worker)
+        key = str(pr_num)
+        row = st.get(key)
+        if isinstance(row, dict) and row.get("worker") == worker:
+            st[key] = {
+                "action": "closed",
+                "worker": worker,
+                "kind": "reaped",
+                "head": row.get("head", ""),
+                "at": ts(),
+                "at_epoch": now(),
+                "why": "PR %s (reaped pid=%d)" % (state, pid),
+            }
+            mutated = True
+        log("#%d: reaped %s (pid=%d, PR %s) -- closed PR no longer needs prfix"
+            % (pr_num, worker, pid, state))
+        reaped += 1
+    for pr_num, worker, pid, state in remaining:
+        log("#%d: %s (pid=%d, PR %s) did not exit within %.1fs after SIGTERM -- leaving state intact"
+            % (pr_num, worker, pid, state, REAP_TERM_WAIT_S))
+    if mutated and not dry_run:
+        save_state(st)
+    return reaped
 
 
 def reconcile_pending(st, prs, now_epoch, dry_run, repo_tag):
@@ -6334,6 +6651,12 @@ def run_pass(args, rubric_note: str = "") -> int:
             save_state(st)
         return record_exit(EXIT_REFUSING, "the open-PR read FAILED (%s) -- nothing dispatched"
                            % OPEN_PRS_ERROR[:160], read="open_prs")
+    open_pr_nums = {
+        p["number"] for p in prs
+        if isinstance(p, dict) and isinstance(p.get("number"), int) and not isinstance(p.get("number"), bool)
+    }
+    if not args.only:
+        reap_closed_pr_workers(st, open_pr_nums, args.dry_run, _current_repo_tag())
     prs = [p for p in prs if not p.get("isDraft")]
     # ⛔ THE QUEUE'S OWN DENOMINATOR, TAKEN BEFORE `--only` NARROWS THE UNIVERSE. A per-repo row
     # that reported `open_prs=1` because the operator was debugging one PR would answer "how big is
@@ -6356,6 +6679,7 @@ def run_pass(args, rubric_note: str = "") -> int:
     # classify everything first, then dispatch highest-value first
     classified = []
     skipped = {}
+    surface_held_idx: set[int] = set()
     causes = []          # WHY a read was blind, captured AT the failure, not after the loop
     # ⛔ THE SURFACE CAUSES GET THEIR OWN LIST (#2136 review round 3). Printable under the
     # "UNREADABLE checks" header they were indistinguishable from a check-run failure, so an
@@ -6367,7 +6691,7 @@ def run_pass(args, rubric_note: str = "") -> int:
     # keep a heartbeat pass from ever finishing. Bounded here; the PRs are still HELD, never
     # dispatched, and the pass still refuses -- the bound changes cost, not safety.
     file_read_failures = 0
-    for p in prs:
+    for idx, p in enumerate(prs):
         # The cause slot is scoped per PR: `per_pr_checks()` resets it, but a classifier that
         # raises BEFORE that call would otherwise report the previous PR's error (#1872 r4).
         setattr(CLASSIFIER, "GH_LAST_ERROR", "")
@@ -6378,7 +6702,7 @@ def run_pass(args, rubric_note: str = "") -> int:
             # This used to log and `continue`, which left the pass summary empty and the exit code
             # 0 -- so a bad `OBJECTIVE_GH` or a timeout produced "dispatched 0" with no
             # skipped-unreadable token at all.
-            log("#%s classify failed: %s" % (p["number"], e))
+            log("#%s classify failed: %s" % (p.get("number"), e))
             skipped["unreadable"] = skipped.get("unreadable", 0) + 1
             _gh = (getattr(CLASSIFIER, "GH_LAST_ERROR", "") or "").strip()
             _c = str(e) + ((" | " + _gh) if _gh and _gh not in str(e) else "")
@@ -6487,8 +6811,9 @@ def run_pass(args, rubric_note: str = "") -> int:
             p["files"] = _files
         if CLASSIFIER.touches_surface(p):
             log("ASK-USER #%s (%s) -- the diff touches the SDK/MCP surface; a human decides"
-                % (p["number"], k))
+                % (p.get("number"), k))
             skipped["surface"] = skipped.get("surface", 0) + 1
+            surface_held_idx.add(idx)
             continue
         classified.append((p, k, why, cr))
 
@@ -6542,7 +6867,28 @@ def run_pass(args, rubric_note: str = "") -> int:
     # consume a budget slot ahead of an un-worked one, which is how the queue grew while every lane
     # was "busy". Ownership is a LIVE PROCESS fact (`live_owners`), never a claim.
     owners, own_err = live_owners(prs)
-    un_owned = [p for p in prs if p.get("number") not in owners]
+    trusted_owners = {} if own_err else owners
+
+    def _is_owned(p) -> bool:
+        n = p.get("number")
+        return isinstance(n, int) and not isinstance(n, bool) and n in trusted_owners
+
+    def _sort_pr_num(p) -> tuple[int, int]:
+        n = p.get("number")
+        return (0, n) if isinstance(n, int) and not isinstance(n, bool) else (1, 0)
+
+    # ⛔ PROVEN `skipped-surface` (ASK-USER) PRs ARE EXCLUDED FROM `un_owned` (agent-infra#4735).
+    # `pr-doctor` refuses to dispatch them by policy (`touches_surface()` on a readable, complete
+    # file list), so counting them as blocking "un-owned PRs" published `issues: SKIPPED` right
+    # above `skipped-surface=N` and `held for a HUMAN (ASK-USER)`.
+    # ⛔ BLINDNESS AND IN-FLIGHT CHECKS ARE NEVER EXCLUDED (#2136 r2): `unreadable`, `running`,
+    # `surface_unreadable`, `surface_partial`, and `surface_abandoned` never enter
+    # `surface_held_idx`, so blind reads stay fail-closed (`SKIPPED`).
+    non_surface_prs = [p for i, p in enumerate(prs) if i not in surface_held_idx]
+    un_owned = [p for i, p in enumerate(prs) if i not in surface_held_idx and not _is_owned(p)]
+    surface_excluded = [p for i, p in enumerate(prs)
+                        if i in surface_held_idx and not _is_owned(p)]
+    owned_in_prs = sum(1 for p in prs if _is_owned(p))
     if OWNERSHIP_NOTE:
         # ⛔ A DECLARED DEGRADATION, NOT A SILENT ONE (measured: launchd cannot read ~/Documents, so
         # `git worktree list` fails there while it succeeds interactively). The predicate still
@@ -6550,11 +6896,20 @@ def run_pass(args, rubric_note: str = "") -> int:
         log("ownership: %s" % OWNERSHIP_NOTE)
     if own_err:
         # ⛔ AN UNREADABLE PROBE IS NOT "NOTHING IS OWNED", and it is not "everything is owned"
-        # either. The owner's rule makes the safe direction explicit: prove ownership or treat the
-        # PR as un-owned. Say the blindness out loud so a reader can tell this pass's ordering from
-        # a measured one.
-        log("OWNERSHIP READ FAILED -- every PR counts as UN-OWNED (the probe could not read): %s"
-            % own_err)
+        # either. The owner's rule makes the safe direction explicit: prove ownership or treat
+        # every non-surface PR as un-owned. Say the blindness out loud so a reader can tell this
+        # pass's ordering from a measured one.
+        if not surface_held_idx:
+            log("OWNERSHIP READ FAILED -- every PR counts as UN-OWNED (the probe could not read): %s"
+                % own_err)
+        elif non_surface_prs:
+            log("OWNERSHIP READ FAILED -- every non-surface PR counts as UN-OWNED "
+                "(%d ASK-USER surface-held excluded; the probe could not read): %s"
+                % (len(surface_held_idx), own_err))
+        else:
+            log("OWNERSHIP READ FAILED -- 0 non-surface PR(s) to check "
+                "(all %d open PR(s) are ASK-USER surface-held; the probe could not read): %s"
+                % (len(prs), own_err))
     # ⛔ A DECISION IS PUBLISHED HERE, AND SINCE agent-infra#1874 NOTHING READS IT. `pr-doctor` opens
     # no issues; the retired dispatcher (`scripts/orchestrator-harness/retired/queue-dispatch.py`)
     # used to, and it refused new issue work while this sidecar said `SKIPPED`.
@@ -6572,18 +6927,33 @@ def run_pass(args, rubric_note: str = "") -> int:
     # rule needs would conclude the rule is enforced while nothing consults it.
     if un_owned:
         issue_work = "SKIPPED"
-        log("issues: SKIPPED (un-owned PRs exist) -- %d of %d open PR(s) have no live process%s"
-            % (len(un_owned), len(prs),
-               " (ownership UNREADABLE)" if own_err else ""))
-    elif own_err:
-        issue_work = "SKIPPED"
-        log("issues: SKIPPED (ownership UNREADABLE -- un-owned PRs cannot be excluded)")
+        if not surface_excluded:
+            log("issues: SKIPPED (un-owned PRs exist) -- %d of %d open PR(s) have no live process%s"
+                % (len(un_owned), len(prs),
+                   " (ownership UNREADABLE)" if own_err else ""))
+        else:
+            log("issues: SKIPPED (un-owned PRs exist) -- %d of %d open PR(s) are un-owned and "
+                "not ASK-USER surface-held (%d un-owned ASK-USER surface-held excluded)%s"
+                % (len(un_owned), len(prs), len(surface_excluded),
+                   " (ownership UNREADABLE)" if own_err else ""))
     else:
         issue_work = "ELIGIBLE"
-        log("issues: ELIGIBLE (no un-owned PRs) -- every one of %d open PR(s) has a live holder"
-            % len(prs))
-    classified.sort(key=lambda t: (0 if t[0].get("number") not in owners else 1,
-                                   ranked.get(t[1], 8), t[0]["number"]))
+        if own_err:
+            log("issues: ELIGIBLE (no un-owned PRs) -- all %d open PR(s) are held for a HUMAN "
+                "(ASK-USER surface); 0 non-surface PRs remain (ownership UNREADABLE)"
+                % len(prs))
+        elif not surface_excluded:
+            log("issues: ELIGIBLE (no un-owned PRs) -- every one of %d open PR(s) has a live holder"
+                % len(prs))
+        elif owned_in_prs == 0:
+            log("issues: ELIGIBLE (no un-owned PRs) -- all %d open PR(s) are held for a HUMAN "
+                "(ASK-USER surface)" % len(prs))
+        else:
+            log("issues: ELIGIBLE (no un-owned PRs) -- %d of %d open PR(s) have a live holder "
+                "and %d un-owned PR(s) held for a HUMAN (ASK-USER surface)"
+                % (owned_in_prs, len(prs), len(surface_excluded)))
+    classified.sort(key=lambda t: (0 if not _is_owned(t[0]) else 1,
+                                   ranked.get(t[1], 8), _sort_pr_num(t[0])))
 
     # ⛔ THE CAP COMES FROM THE MACHINE, NOT FROM THIS SOURCE. `capacity()` reads MAX_FIX /
     # MAX_REVIEW from the environment or the orchestrator plist that `install.sh` renders (the
@@ -7390,7 +7760,9 @@ def run_pass(args, rubric_note: str = "") -> int:
                            open_prs=queue_n,
                            dry_run=bool(args.dry_run),
                            issue_work=issue_work,
-                           un_owned=len(un_owned), owned=len(owners),
+                           un_owned=len(un_owned), owned=owned_in_prs,
+                           surface_held=len(surface_held_idx),
+                           surface_excluded=len(surface_excluded),
                            undeliverable=undeliv, unreadable=unread,
                            verdict=verdict, no_capacity=len(no_room), refusal_bound=bound,
                            room=room,
@@ -7417,7 +7789,9 @@ def run_pass(args, rubric_note: str = "") -> int:
         key = str(p["number"])
         prev = st.get(key) or {}
         # GUARD: cooldown, and never re-dispatch while the last one may still be live
-        if prev and now() - prev.get("at_epoch", 0) < COOLDOWN_S and prev.get("head") == p["headRefOid"]:
+        if (prev and prev.get("action") != "closed"
+                and now() - prev.get("at_epoch", 0) < COOLDOWN_S
+                and prev.get("head") == p["headRefOid"]):
             covered.add(key)
             # ⛔ KEYED ON WHY THE COOLDOWN EXISTS (review P2, #2291): a row this doctor refused on
             # durable grounds holds the same 45 minutes, but the pass is NOT "the queue is being

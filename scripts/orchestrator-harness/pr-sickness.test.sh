@@ -861,6 +861,261 @@ eq "$(spawns)" "0" "and no fixer is spent on a verdict nobody can read"
 
 reset_all
 
+echo "══ (w) CI-red PS_MAX_TRIES exhaustion parks atomically (#4754)"
+sha12w="$(printf '%s' "$sha_red" | cut -c1-12)"
+
+# (w1) happy path: PS_MAX_TRIES=2 -> 2 spawns, 3rd pass parks reason -> origin -> head, no PR comment
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+run_pass >/dev/null; run_pass >/dev/null
+eq "$(spawns)" "2" "(w1) two CI-red fixer attempts spend the per-head budget (PS_MAX_TRIES=2)"
+out="$(run_pass)"
+has "$out" "skip #77: budget exhausted (2/2 fixer attempts at head=$sha12w) — needs a human" \
+  "(w1) 3rd pass prints the budget-exhausted line"
+eq "$(spawns)" "2" "(w1) no 3rd fixer spawned"
+eq "$(cat "$STATE/parked-77" 2>/dev/null)" "$sha_red" "(w1) parked-77 records the exhausted head"
+eq "$(cat "$STATE/parkorigin-77" 2>/dev/null)" "$sha_red harness" "(w1) parkorigin-77 stamps '<head> harness'"
+has "$(cat "$STATE/parkreason-77" 2>/dev/null)" "CI still red (github-actions/docs-lint)" "(w1) parkreason-77 names failing check group"
+has "$(cat "$STATE/parkreason-77" 2>/dev/null)" "after 2 fixer attempt(s)" "(w1) parkreason-77 names attempt count"
+has "$(cat "$STATE/parkreason-77" 2>/dev/null)" "PS_MAX_TRIES=2" "(w1) parkreason-77 names normalized PS_MAX_TRIES"
+has "$(cat "$STATE/parkreason-77" 2>/dev/null)" "a push re-arms it" "(w1) parkreason-77 notes tree-keyed push re-arm"
+has "$(cat "$STATE/parkreason-77" 2>/dev/null)" "psick-77-$sha12w" "(w1) parkreason-77 lift names psick-<PR>-<sha12>"
+has "$(cat "$STATE/parkreason-77" 2>/dev/null)" "parked-77" "(w1) parkreason-77 lift names parked-<PR>"
+has "$(cat "$STATE/parkreason-77" 2>/dev/null)" "parkreason-77" "(w1) parkreason-77 lift names parkreason-<PR>"
+has "$(cat "$STATE/parkreason-77" 2>/dev/null)" "parkorigin-77" "(w1) parkreason-77 lift names parkorigin-<PR>"
+[ ! -s "$FIX/comment-posts.log" ] && ok "(w1) CI-red exhaustion posts NO PR comment" \
+  || bad "(w1) CI-red exhaustion unexpectedly posted a PR comment"
+
+# (w2) subsequent pass at same head reads parked-77
+out="$(run_pass)"
+has "$out" "skip #77: parked at this head — needs a human" "(w2) subsequent pass reads parked-77 and skips"
+eq "$(spawns)" "2" "(w2) still no extra spawn while parked at this head"
+
+# (w3) push to a new head re-arms automatically
+pulls_one 77 "$sha_wait"; red_surface "$sha_wait"
+out="$(run_pass)"
+has "$out" "RED #77 github-actions/docs-lint -> dispatch fix-77" "(w3) pushing a new head re-arms automatically"
+eq "$(spawns)" "3" "(w3) fixer spawns on the new head"
+
+# (w4) manual 4-file lift re-arms at the SAME head
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+run_pass >/dev/null; run_pass >/dev/null; run_pass >/dev/null
+eq "$(cat "$STATE/parked-77" 2>/dev/null)" "$sha_red" "(w4) precondition: same head is parked"
+rm -f "$STATE/psick-77-$sha12w" "$STATE/parked-77" "$STATE/parkreason-77" "$STATE/parkorigin-77"
+out="$(run_pass)"
+has "$out" "RED #77 github-actions/docs-lint -> dispatch fix-77" "(w4) manual 4-file lift re-arms the same head"
+eq "$(spawns)" "3" "(w4) fixer re-dispatches at the same head after manual lift"
+
+# (w5) PS_DRY_RUN=1 is completely read-only at CI cap AND on unparked refund paths
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+printf '2\n' > "$STATE/psick-77-$sha12w"
+out="$(PS_DRY_RUN=1 run_pass)"
+has "$out" "RED #77 github-actions/docs-lint -> would-park at the cap (dry-run: no park written)" \
+  "(w5a) dry-run announces CI cap park without mutating disk"
+[ ! -e "$STATE/parked-77" ] && [ ! -e "$STATE/parkorigin-77" ] && [ ! -e "$STATE/parkreason-77" ] \
+  && ok "(w5a) dry-run writes NONE of parked/parkorigin/parkreason" \
+  || bad "(w5a) dry-run wrote a park file on disk"
+eq "$(spawns)" "0" "(w5a) dry-run spawns nothing"
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+printf '2\n' > "$STATE/psick-77-$sha12w"
+: > "$STATE/fixgate-77-$sha_red"
+out="$(PS_DRY_RUN=1 run_pass)"
+[ -f "$STATE/fixgate-77-$sha_red" ] && ok "(w5b) dry-run leaves fixgate marker untouched on unparked head" \
+  || bad "(w5b) dry-run deleted fixgate marker"
+eq "$(cat "$STATE/psick-77-$sha12w" 2>/dev/null)" "2" "(w5b) dry-run does not decrement psick counter"
+[ ! -e "$STATE/parked-77" ] && ok "(w5b) dry-run does not park unparked head" || bad "(w5b) dry-run wrote parked-77"
+eq "$(spawns)" "0" "(w5b) dry-run unparked spawns nothing"
+
+# (w6) PS_MAX_TRIES=0 is disabled/report-only (no spawns, no park); invalid PS_MAX_TRIES normalizes to 2
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+out="$(PS_MAX_TRIES=0 run_pass)"
+has "$out" "PS_MAX_TRIES=0 — nothing spawned, nothing parked" "(w6a) PS_MAX_TRIES=0 disables fixer without parking"
+eq "$(spawns)" "0" "(w6a) PS_MAX_TRIES=0 spawns nothing"
+[ ! -e "$STATE/parked-77" ] && [ ! -e "$STATE/parkorigin-77" ] && [ ! -e "$STATE/parkreason-77" ] \
+  && ok "(w6a) PS_MAX_TRIES=0 writes NONE of parked/parkorigin/parkreason" \
+  || bad "(w6a) PS_MAX_TRIES=0 unexpectedly wrote park files"
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+PS_MAX_TRIES=abc run_pass >/dev/null; PS_MAX_TRIES=abc run_pass >/dev/null
+out="$(PS_MAX_TRIES=abc run_pass)"
+eq "$(spawns)" "2" "(w6b) invalid PS_MAX_TRIES=abc normalizes to cap 2"
+has "$out" "budget exhausted (2/2" "(w6b) invalid PS_MAX_TRIES reports normalized 2/2 cap"
+has "$(cat "$STATE/parkreason-77" 2>/dev/null)" "PS_MAX_TRIES=2" "(w6b) parkreason records normalized PS_MAX_TRIES=2"
+
+reset_all; pulls_one 77 "$sha_red"; rec_write 77 "$sha_red" not-clean 2
+printf '2\n' > "$STATE/psick-77-$sha12w"; printf '10\n' > "$STATE/reviewround-77"
+out="$(PS_MAX_TRIES=0 run_pass)"
+has "$out" "PS_MAX_TRIES=0 — nothing spawned, nothing parked" "(w6c) PS_MAX_TRIES=0 disables review-fix arm without escalating or parking (even at cap+ceiling)"
+eq "$(spawns)" "0" "(w6c) PS_MAX_TRIES=0 review-fix spawns nothing"
+[ ! -e "$STATE/parked-77" ] && [ ! -e "$STATE/parkorigin-77" ] && [ ! -e "$STATE/parkreason-77" ] \
+  && ok "(w6c) PS_MAX_TRIES=0 review-fix writes NONE of parked/parkorigin/parkreason" \
+  || bad "(w6c) PS_MAX_TRIES=0 review-fix unexpectedly wrote park files"
+[ ! -s "$FIX/comment-posts.log" ] \
+  && ok "(w6c) PS_MAX_TRIES=0 review-fix posts zero PR comments" \
+  || bad "(w6c) PS_MAX_TRIES=0 review-fix unexpectedly posted a PR comment"
+
+reset_all; pulls_one 77 "$sha_red"; rec_write 77 "$sha_red" not-clean 2
+printf '2\n' > "$STATE/psick-77-$sha12w"; : > "$STATE/fixgate-77-$sha_red"
+out="$(PS_MAX_TRIES=0 PS_DRY_RUN=1 run_pass)"
+has "$out" "PS_MAX_TRIES=0 — nothing spawned, nothing parked" "(w6d) PS_MAX_TRIES=0 + PS_DRY_RUN=1 parity on review-fix arm"
+eq "$(spawns)" "0" "(w6d) PS_MAX_TRIES=0 + PS_DRY_RUN=1 spawns nothing"
+[ ! -e "$STATE/parked-77" ] && [ ! -e "$STATE/parkorigin-77" ] && [ ! -e "$STATE/parkreason-77" ] \
+  && ok "(w6d) PS_MAX_TRIES=0 + PS_DRY_RUN=1 writes no park files" \
+  || bad "(w6d) PS_MAX_TRIES=0 + PS_DRY_RUN=1 wrote park files"
+[ ! -s "$FIX/comment-posts.log" ] \
+  && ok "(w6d) PS_MAX_TRIES=0 + PS_DRY_RUN=1 posts zero PR comments" \
+  || bad "(w6d) PS_MAX_TRIES=0 + PS_DRY_RUN=1 posted PR comments"
+[ -f "$STATE/fixgate-77-$sha_red" ] \
+  && ok "(w6d) PS_MAX_TRIES=0 + PS_DRY_RUN=1 leaves fixgate marker untouched" \
+  || bad "(w6d) PS_MAX_TRIES=0 + PS_DRY_RUN=1 consumed fixgate"
+eq "$(cat "$STATE/psick-77-$sha12w" 2>/dev/null)" "2" "(w6d) PS_MAX_TRIES=0 + PS_DRY_RUN=1 preserves psick counter"
+
+# (w7) partial-write failures across all 3 files + step-2/step-3 rollback (and zero bash redirect stderr leaks)
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+printf '2\n' > "$STATE/psick-77-$sha12w"; mkdir -p "$STATE/parkreason-77"
+out="$(run_pass)"
+has "$out" "NO park was landed" "(w7a) stray dir at parkreason-77 fails cleanly"
+no "$out" "Is a directory" "(w7a) no bash redirect stderr leak on parkreason-77 dir"
+[ -d "$STATE/parkreason-77" ] && [ ! -e "$STATE/parkorigin-77" ] && [ ! -e "$STATE/parked-77" ] \
+  && ok "(w7a) failed step-1 keeps pre-existing parkreason-77 and lands neither parkorigin nor parked" \
+  || bad "(w7a) failed step-1 deleted parkreason or left orphan origin/parked"
+
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+printf '2\n' > "$STATE/psick-77-$sha12w"; mkdir -p "$STATE/parkorigin-77"
+out="$(run_pass)"
+has "$out" "NO park was landed" "(w7b) stray dir at parkorigin-77 fails cleanly"
+no "$out" "Is a directory" "(w7b) no bash redirect stderr leak on parkorigin-77 dir"
+[ ! -e "$STATE/parked-77" ] && [ ! -e "$STATE/parkreason-77" ] \
+  && ok "(w7b) failed step-2 parkorigin-77 rolls back parkreason-77 and writes no parked-77" \
+  || bad "(w7b) failed step-2 left orphan parkreason-77 or parked-77"
+
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+printf '2\n' > "$STATE/psick-77-$sha12w"; mkdir -p "$STATE/parked-77"
+out="$(run_pass)"
+has "$out" "NO park was landed" "(w7c) stray dir at parked-77 fails cleanly"
+no "$out" "Is a directory" "(w7c) no bash redirect stderr leak on parked-77 dir"
+[ ! -f "$STATE/parked-77" ] && [ ! -e "$STATE/parkorigin-77" ] && [ ! -e "$STATE/parkreason-77" ] \
+  && ok "(w7c) failed step-3 parked-77 rolls back both parkorigin-77 and parkreason-77" \
+  || bad "(w7c) failed step-3 left orphan parkorigin-77 or parkreason-77"
+
+# (w8) ps_gates park refund-lift boundaries
+# (w8a) human park stands even if parkreason happens to contain matching tokens + fixbail exists
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+printf '%s\n' "$sha_red" > "$STATE/parked-77"
+printf '%s %s\n' "$sha_red" "human" > "$STATE/parkorigin-77"
+printf 'human froze this head (PS_MAX_TRIES=2 psick-77-%s)\n' "$sha12w" > "$STATE/parkreason-77"
+printf '2\n' > "$STATE/psick-77-$sha12w"; : > "$STATE/fixbail-77-$sha_red"
+out="$(run_pass)"
+has "$out" "skip #77: parked at this head — needs a human" "(w8a) human park stands despite fresh fixbail"
+eq "$(cat "$STATE/parked-77" 2>/dev/null)" "$sha_red" "(w8a) human parked-77 untouched"
+eq "$(cat "$STATE/psick-77-$sha12w" 2>/dev/null)" "2" "(w8a) human park does not decrement psick"
+[ -f "$STATE/fixbail-77-$sha_red" ] && ok "(w8a) fixbail left intact under human park" || bad "(w8a) fixbail consumed"
+eq "$(spawns)" "0" "(w8a) nothing spawned under human park"
+
+# (w8b) unattributed park (no parkorigin-77) stands fail-closed
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+printf '%s\n' "$sha_red" > "$STATE/parked-77"
+printf 'legacy freeze\n' > "$STATE/parkreason-77"
+printf '2\n' > "$STATE/psick-77-$sha12w"; : > "$STATE/fixbail-77-$sha_red"
+out="$(run_pass)"
+has "$out" "skip #77: parked at this head — needs a human" "(w8b) unattributed park stands fail-closed"
+[ -f "$STATE/parked-77" ] && ok "(w8b) unattributed parked-77 untouched" || bad "(w8b) unattributed park lifted"
+eq "$(cat "$STATE/psick-77-$sha12w" 2>/dev/null)" "2" "(w8b) unattributed park does not decrement psick"
+eq "$(spawns)" "0" "(w8b) nothing spawned under unattributed park"
+
+# (w8c) unrelated harness park (CONFLICTING) stands even with fresh fixgate
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+printf '%s\n' "$sha_red" > "$STATE/parked-77"
+printf '%s %s\n' "$sha_red" "harness" > "$STATE/parkorigin-77"
+printf 'still CONFLICTING after 3 rebases\n' > "$STATE/parkreason-77"
+printf '2\n' > "$STATE/psick-77-$sha12w"; : > "$STATE/fixgate-77-$sha_red"
+out="$(run_pass)"
+has "$out" "skip #77: parked at this head — needs a human" "(w8c) unrelated CONFLICTING harness park stands"
+[ -f "$STATE/parked-77" ] && ok "(w8c) CONFLICTING parked-77 untouched" || bad "(w8c) CONFLICTING park lifted"
+eq "$(cat "$STATE/psick-77-$sha12w" 2>/dev/null)" "2" "(w8c) CONFLICTING park does not decrement psick"
+[ -f "$STATE/fixgate-77-$sha_red" ] && ok "(w8c) fixgate left intact" || bad "(w8c) fixgate consumed"
+eq "$(spawns)" "0" "(w8c) nothing spawned under CONFLICTING park"
+
+# (w8d) BOUND 2 REVIEW-CEILING harness park stands even with fresh fixgate
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+printf '%s\n' "$sha_red" > "$STATE/parked-77"
+printf '%s %s\n' "$sha_red" "harness" > "$STATE/parkorigin-77"
+printf 'this PR has spent its review-round ceiling (rounds=10 MAX_REVIEW=10) at head=%s\n' "$sha_red" > "$STATE/parkreason-77"
+printf '2\n' > "$STATE/psick-77-$sha12w"; : > "$STATE/fixgate-77-$sha_red"
+out="$(run_pass)"
+has "$out" "skip #77: parked at this head — needs a human" "(w8d) REVIEW-CEILING harness park stands"
+[ -f "$STATE/parked-77" ] && ok "(w8d) REVIEW-CEILING parked-77 untouched" || bad "(w8d) REVIEW-CEILING park lifted"
+eq "$(cat "$STATE/psick-77-$sha12w" 2>/dev/null)" "2" "(w8d) REVIEW-CEILING park does not decrement psick"
+eq "$(spawns)" "0" "(w8d) nothing spawned under REVIEW-CEILING park"
+
+# (w8e) dry-run on CI-red harness park + fixbail stays read-only; then live fixgate lifts & dispatches
+reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+run_pass >/dev/null; run_pass >/dev/null; run_pass >/dev/null
+: > "$STATE/fixbail-77-$sha_red"
+out="$(PS_DRY_RUN=1 run_pass)"
+has "$out" "skip #77: parked at this head — needs a human" "(w8e) dry-run on CI-red harness park + fixbail does not lift"
+[ -f "$STATE/parked-77" ] && ok "(w8e) dry-run keeps parked-77" || bad "(w8e) dry-run lifted parked-77"
+eq "$(cat "$STATE/psick-77-$sha12w" 2>/dev/null)" "2" "(w8e) dry-run keeps psick at 2"
+[ -f "$STATE/fixbail-77-$sha_red" ] && ok "(w8e) dry-run keeps fixbail" || bad "(w8e) dry-run touched fixbail"
+eq "$(spawns)" "2" "(w8e) dry-run spawned nothing extra"
+
+rm -f "$STATE/fixbail-77-$sha_red"
+: > "$STATE/fixgate-77-$sha_red"
+out="$(run_pass)"
+has "$out" "fixgate-77-$sha_red at head=$sha12w was not an attempt" "(w8f) fixgate refunds under CI-red harness park"
+has "$out" "harness park at head=$sha12w lifted after attempt refund" "(w8f) harness park lifted after refund"
+has "$out" "RED #77 github-actions/docs-lint -> dispatch fix-77" "(w8f) fixer re-dispatched after refund lift"
+[ ! -e "$STATE/parked-77" ] && [ ! -e "$STATE/parkreason-77" ] && [ ! -e "$STATE/parkorigin-77" ] \
+  && ok "(w8f) all three park files lifted cleanly" || bad "(w8f) leftover park files after refund lift"
+[ ! -e "$STATE/fixgate-77-$sha_red" ] && ok "(w8f) fixgate marker consumed" || bad "(w8f) fixgate marker survived"
+eq "$(cat "$STATE/psick-77-$sha12w" 2>/dev/null)" "2" "(w8f) counter refunded 2->1 and re-booked to 2"
+eq "$(spawns)" "3" "(w8f) 3rd spawn recorded after lift"
+
+# (w9) direct ps_park_head input guards reject empty/whitespace sha, empty reason, non-numeric pr
+reset_all
+( . "$MOD"; PS_STATE_DIR="$STATE"; ps_park_head 77 "" "reason" ) 2>/dev/null; eq "$?" "1" "(w9a) empty sha refused"
+( . "$MOD"; PS_STATE_DIR="$STATE"; ps_park_head 77 "aaaa bbbb" "reason" ) 2>/dev/null; eq "$?" "1" "(w9b) whitespace sha refused"
+( . "$MOD"; PS_STATE_DIR="$STATE"; ps_park_head 77 "$sha_red" "" ) 2>/dev/null; eq "$?" "1" "(w9c) empty reason refused"
+( . "$MOD"; PS_STATE_DIR="$STATE"; ps_park_head abc "$sha_red" "reason" ) 2>/dev/null; eq "$?" "1" "(w9d) non-numeric pr refused"
+[ ! -e "$STATE/parked-77" ] && [ ! -e "$STATE/parkorigin-77" ] && [ ! -e "$STATE/parkreason-77" ] \
+  && [ ! -e "$STATE/parked-abc" ] \
+  && ok "(w9e) rejected ps_park_head calls write zero park files" || bad "(w9e) invalid ps_park_head call wrote files"
+
+# (w10) psick_refund_head rejects missing dir/pr/head with rc=1 without mutating valid OR degenerate keys (#4758)
+reset_all
+printf '2\n' > "$STATE/psick-77-$sha12w"; : > "$STATE/fixgate-77-$sha_red"
+printf '2\n' > "$STATE/psick--$sha12w";   : > "$STATE/fixgate--$sha_red"
+printf '2\n' > "$STATE/psick-77-";         : > "$STATE/fixgate-77-"
+_w10_ck() { # _w10_ck <label> <call-kind>
+  local _lbl="$1" _kind="$2" _out _rc
+  case "$_kind" in
+    nodir)  _out="$( ( . "$MOD"; psick_refund_head "" 77 "$sha_red" ) 2>&1 )"; _rc=$? ;;
+    nopr)   _out="$( ( . "$MOD"; psick_refund_head "$STATE" "" "$sha_red" ) 2>&1 )"; _rc=$? ;;
+    nohead) _out="$( ( . "$MOD"; psick_refund_head "$STATE" 77 "" ) 2>&1 )"; _rc=$? ;;
+    noargs) _out="$( ( . "$MOD"; psick_refund_head ) 2>&1 )"; _rc=$? ;;
+  esac
+  eq "$_rc" "1" "$_lbl returns rc=1"
+  [ -z "$_out" ] && ok "$_lbl emits zero stdout/stderr" || bad "$_lbl emitted unexpected output: [$_out]"
+  eq "$(cat "$STATE/psick-77-$sha12w" 2>/dev/null)" "2" "$_lbl preserves valid psick"
+  eq "$(cat "$STATE/psick--$sha12w" 2>/dev/null)" "2" "$_lbl preserves empty-pr psick"
+  eq "$(cat "$STATE/psick-77-" 2>/dev/null)" "2" "$_lbl preserves empty-head psick"
+  [ -f "$STATE/fixgate-77-$sha_red" ] && [ -f "$STATE/fixgate--$sha_red" ] && [ -f "$STATE/fixgate-77-" ] \
+    && ok "$_lbl preserves valid and degenerate fixgate markers" \
+    || bad "$_lbl mutated a fixgate marker"
+}
+_w10_ck "(w10a) empty dir" nodir
+_w10_ck "(w10b) empty pr" nopr
+_w10_ck "(w10c) empty head" nohead
+_w10_ck "(w10d) zero args" noargs
+_w10_pos="$( ( . "$MOD"; psick_refund_head "$STATE" 77 "$sha_red" ) 2>&1 )"; _w10_prc=$?
+eq "$_w10_prc" "0" "(w10e) positive control valid 3-arg refund returns rc=0"
+eq "$(cat "$STATE/psick-77-$sha12w" 2>/dev/null)" "1" "(w10e) positive control decrements valid psick 2->1"
+[ ! -e "$STATE/fixgate-77-$sha_red" ] \
+  && ok "(w10e) positive control consumes valid fixgate marker" \
+  || bad "(w10e) positive control left fixgate marker"
+eq "$(cat "$STATE/psick--$sha12w" 2>/dev/null)" "2" "(w10e) positive control leaves empty-pr psick untouched"
+eq "$(cat "$STATE/psick-77-" 2>/dev/null)" "2" "(w10e) positive control leaves empty-head psick untouched"
+
+reset_all
+
 echo "══ per-test non-vacuity: each behaviour has a targeted mutation that reddens it"
 # (a) the RED arm turned into a skip ⇒ no work item, no brief
 m="$(mut noRed 'RED*) ;;' 'RED*) printf "skip #%s: green\n" "$pr"; return 1 ;;')" 2>/dev/null || m=""
@@ -908,6 +1163,84 @@ if [ -n "$m" ] && [ -f "$m" ]; then
   [ "$(spawns)" -gt 2 ] && ok "(v4) FAILS when the per-head cap is off-by-one (a fixer that cannot fix is re-spawned for ever)" \
     || bad "(v4) still holds with the cap mutated — vacuous"
 else bad "could not build the (v4) mutant"; fi
+
+# (w1)/(w5a) NON-VACUITY PROBES (#4754): disabling CI-red parking or its dry-run guard breaks (w1)/(w5a)
+cat > "$TMP/old-cipark" <<'OLD'
+    if ! ps_park_head "$pr" "$sha" "CI still red ($group) at head=$sha after $bcnt fixer attempt(s) (PS_MAX_TRIES=$maxtries) — a human must decide. This budget is keyed on the TREE, so a push re-arms it; to re-arm deliberately: rm -f '$_psd/psick-$pr-$(printf '%s' "$sha" | cut -c1-12)' '$_psd/parked-$pr' '$_psd/parkreason-$pr' '$_psd/parkorigin-$pr'"; then
+OLD
+old_cipark="$(cat "$TMP/old-cipark")"
+m="$(mut noCiPark "$old_cipark" "    if false; then")" 2>/dev/null || m=""
+if [ -n "$m" ] && [ -f "$m" ]; then
+  if ! bash -n "$m" 2>/dev/null; then
+    bad "(w1) noCiPark mutant failed bash -n"
+  else
+    reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+    printf '2\n' > "$STATE/psick-77-$sha12w"
+    run_pass "$m" >/dev/null
+    [ -f "$STATE/parked-77" ] && bad "(w1) still writes parked-77 with ps_park_head mutated — vacuous" \
+      || ok "(w1) FAILS when CI-red ps_park_head is mutated (no parked-77 written)"
+  fi
+else bad "could not build the (w1) noCiPark mutant"; fi
+
+cat > "$TMP/old-cidry" <<'OLD'
+    if [ "${PS_DRY_RUN:-0}" = "1" ]; then
+      printf 'RED #%s %s -> would-park at the cap (dry-run: no park written)\n' "$pr" "$group"
+      return 1
+    fi
+OLD
+old_cidry="$(cat "$TMP/old-cidry")"
+m="$(mut noCiDryRun "$old_cidry" "    :")" 2>/dev/null || m=""
+if [ -n "$m" ] && [ -f "$m" ]; then
+  if ! bash -n "$m" 2>/dev/null; then
+    bad "(w5a) noCiDryRun mutant failed bash -n"
+  else
+    reset_all; pulls_one 77 "$sha_red"; red_surface "$sha_red"
+    printf '2\n' > "$STATE/psick-77-$sha12w"
+    PS_DRY_RUN=1 run_pass "$m" >/dev/null
+    [ -f "$STATE/parked-77" ] && ok "(w5a) FAILS when CI-red PS_DRY_RUN guard is removed (dry-run wrongly writes parked-77)" \
+      || bad "(w5a) still skips writing parked-77 with PS_DRY_RUN guard removed — vacuous"
+  fi
+else bad "could not build the (w5a) noCiDryRun mutant"; fi
+
+# (w6c)/(w10) NON-VACUITY PROBES (#4758): removing review-fix PS_MAX_TRIES=0 guard or psick_refund_head arg guard fails loudly
+cat > "$TMP/old-revzero" <<'OLD'
+  maxtries="$(ps_maxtries "${PS_MAX_TRIES:-}")"
+  if [ "$maxtries" -eq 0 ]; then
+    printf 'skip #%s: pr-sickness review-fix budget disabled (PS_MAX_TRIES=0 — nothing spawned, nothing parked)\n' "$pr"
+    return 1
+  fi
+OLD
+old_revzero="$(cat "$TMP/old-revzero")"
+m="$(mut noRevZeroGuard "$old_revzero" "  :")" 2>/dev/null || m=""
+if [ -n "$m" ] && [ -f "$m" ]; then
+  if ! bash -n "$m" 2>/dev/null; then
+    bad "(w6c) noRevZeroGuard mutant failed bash -n"
+  else
+    reset_all; pulls_one 77 "$sha_red"; rec_write 77 "$sha_red" not-clean 2
+    PS_MAX_TRIES=0 run_pass "$m" >/dev/null
+    [ -f "$STATE/parked-77" ] && [ -s "$FIX/comment-posts.log" ] \
+      && ok "(w6c) FAILS when review-fix PS_MAX_TRIES=0 guard is removed (escalates and parks at 0)" \
+      || bad "(w6c) still skips under PS_MAX_TRIES=0 with guard removed — vacuous"
+  fi
+else bad "could not build the (w6c) noRevZeroGuard mutant"; fi
+
+m="$(mut noRefundArgGuard '  [ -n "$dir" ] && [ -n "$pr" ] && [ -n "$head" ] || return 1' '  :')" 2>/dev/null || m=""
+if [ -n "$m" ] && [ -f "$m" ]; then
+  if ! bash -n "$m" 2>/dev/null; then
+    bad "(w10) noRefundArgGuard mutant failed bash -n"
+  else
+    reset_all
+    printf '2\n' > "$STATE/psick--$sha12w"; : > "$STATE/fixgate--$sha_red"
+    printf '2\n' > "$STATE/psick-77-";       : > "$STATE/fixgate-77-"
+    ( . "$m"; psick_refund_head "$STATE" "" "$sha_red" ) >/dev/null 2>&1; _mr1=$?
+    ( . "$m"; psick_refund_head "$STATE" 77 "" ) >/dev/null 2>&1; _mr2=$?
+    [ "$_mr1" -eq 0 ] && [ "$_mr2" -eq 0 ] \
+      && [ "$(cat "$STATE/psick--$sha12w" 2>/dev/null)" = "1" ] \
+      && [ "$(cat "$STATE/psick-77-" 2>/dev/null)" = "1" ] \
+      && ok "(w10) FAILS when psick_refund_head arg guard is removed (mutates degenerate keys)" \
+      || bad "(w10) degenerate keys stayed untouched with arg guard removed (rc1=$_mr1 rc2=$_mr2)"
+  fi
+else bad "could not build the (w10) noRefundArgGuard mutant"; fi
 
 # ⛔ (e)'s MUTATION IS THE SECTION-(f) ARM ABOVE (f9b-f12), NOT A SEPARATE sed. Its target used to be
 # `if [ "$q" -gt "$c" ]` inside the queue predicate, which no longer exists in this module; the

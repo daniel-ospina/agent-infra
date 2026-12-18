@@ -2093,19 +2093,160 @@ PYEOF
     echo "  ❌ could not extract the parked-count block (markers moved?)"; FAIL=$((FAIL+1))
   fi
   PO="$TMP/parkO"; mkdir -p "$PO/state"
-  _parkn() { # _parkn <marker-content|''> <row-head>  -> SEL_PARKED on stdout
+  _parkn() { # _parkn <marker-content|''|__ABSENT__|__DIR__> <row-head> [<raw-row>]  -> SEL_PARKED on stdout
     ( set -u
       O="$PO"; SEL_ROWS=""; LOG="$TMP/park.log"; : > "$LOG"
-      rm -f "$PO"/state/parked-*; rm -f "$PO/state/last-open-prs"
-      if [ -n "${1+set}" ]; then printf '%s\n' "$1" > "$PO/state/parked-42"; fi
-      OPEN_ROWS="42:${2:-}:2026-01-01T00:00:00Z"
+      rm -rf "$TMP/parkO/state/parked-42"; rm -f "$PO"/state/parked-*; rm -f "$PO/state/last-open-prs"
+      case "${1-__ABSENT__}" in
+        __ABSENT__) : ;;
+        __DIR__)    mkdir -p "$PO/state/parked-42" ;;
+        *)          printf '%s\n' "$1" > "$PO/state/parked-42" ;;
+      esac
+      if [ -n "${3:-}" ]; then OPEN_ROWS="$3"; else OPEN_ROWS="42:${2:-}:2026-01-01T00:00:00Z"; fi
       pr_owned() { return 1; }   # an un-owned PR: only the park can exclude it
       eval "$_PARK_BLOCK"
+      rm -rf "$TMP/parkO/state/parked-42"
       printf '%s' "$SEL_PARKED" )
   }
   _got="$(_parkn aaaa1111 aaaa1111)"; [ "$_got" = "1" ]     && { echo "  ok a park at THIS head excludes the PR (1)"; PASS=$((PASS+1)); }     || { echo "  ❌ a park at this head did not exclude it (got $_got, want 1)"; FAIL=$((FAIL+1)); }
   _got="$(_parkn aaaa1111 bbbb2222)"; [ "$_got" = "0" ]     && { echo "  ok a park from an OLD head does NOT exclude the pushed PR (a stale park is not a park)"; PASS=$((PASS+1)); }     || { echo "  ❌ a STALE park still excluded a pushed, workable PR (got $_got, want 0) — the issue path opens on real work"; FAIL=$((FAIL+1)); }
   _got="$(_parkn '' bbbb2222)"; [ "$_got" = "0" ]     && { echo "  ok a headless/legacy park marker does not exclude (fail-closed)"; PASS=$((PASS+1)); }     || { echo "  ❌ a headless park marker excluded a PR (got $_got, want 0)"; FAIL=$((FAIL+1)); }
+  _got="$(_parkn __ABSENT__ '')"; [ "$_got" = "0" ]     && { echo "  ok #4753 absent marker + empty head fails closed (0)"; PASS=$((PASS+1)); }     || { echo "  ❌ absent marker + empty head excluded an unparked PR (got $_got, want 0)"; FAIL=$((FAIL+1)); }
+  _got="$(_parkn '' '')"; [ "$_got" = "0" ]     && { echo "  ok #4753 empty marker + empty head fails closed (0)"; PASS=$((PASS+1)); }     || { echo "  ❌ empty marker + empty head excluded a PR (got $_got, want 0)"; FAIL=$((FAIL+1)); }
+  _got="$(_parkn __DIR__ aaaa1111)"; [ "$_got" = "0" ]     && { echo "  ok #4753 directory marker + valid head fails closed (0)"; PASS=$((PASS+1)); }     || { echo "  ❌ directory marker excluded a PR (got $_got, want 0)"; FAIL=$((FAIL+1)); }
+  _got="$(_parkn __DIR__ '')"; [ "$_got" = "0" ]     && { echo "  ok #4753 directory marker + empty head fails closed (0)"; PASS=$((PASS+1)); }     || { echo "  ❌ directory marker + empty head excluded a PR (got $_got, want 0)"; FAIL=$((FAIL+1)); }
+  _got="$(_parkn $'aaaa1111\njunk' aaaa1111)"; [ "$_got" = "0" ]     && { echo "  ok #4753 multi-line marker fails closed (0)"; PASS=$((PASS+1)); }     || { echo "  ❌ multi-line marker excluded a PR (got $_got, want 0)"; FAIL=$((FAIL+1)); }
+  _got="$(_parkn ' aaaa1111 ' aaaa1111)"; [ "$_got" = "0" ]     && { echo "  ok #4753 whitespace-padded marker fails closed (0)"; PASS=$((PASS+1)); }     || { echo "  ❌ whitespace-padded marker excluded a PR (got $_got, want 0)"; FAIL=$((FAIL+1)); }
+  _got="$(_parkn 42 '' '42')"; [ "$_got" = "0" ]     && { echo "  ok #4753 colon-less listing row fails closed (0)"; PASS=$((PASS+1)); }     || { echo "  ❌ colon-less listing row excluded a PR (got $_got, want 0)"; FAIL=$((FAIL+1)); }
+
+  rm -rf "$TMP/parkO/state/parked-42"; rm -f "$PO"/state/parked-* "$TMP/park-fifo.out"
+  mkfifo "$TMP/parkO/state/parked-42"
+  ( set -u
+    O="$PO"; SEL_ROWS=""; LOG="$TMP/park.log"; : > "$LOG"
+    OPEN_ROWS="42:aaaa1111:2026-01-01T00:00:00Z"
+    pr_owned() { return 1; }
+    eval "$_PARK_BLOCK"
+    printf '%s' "$SEL_PARKED"
+  ) > "$TMP/park-fifo.out" 2>/dev/null &
+  _pfpid=$!; _pft=0
+  while kill -0 "$_pfpid" 2>/dev/null && [ "$_pft" -lt 20 ]; do sleep 0.1; _pft=$(( _pft + 1 )); done
+  _pfhung=0
+  if kill -0 "$_pfpid" 2>/dev/null; then
+    _pfhung=1; pkill -P "$_pfpid" 2>/dev/null || true; kill -9 "$_pfpid" 2>/dev/null || true
+  fi
+  wait "$_pfpid" 2>/dev/null || true
+  _pfout="$(cat "$TMP/park-fifo.out" 2>/dev/null)"
+  rm -rf "$TMP/parkO/state/parked-42" "$TMP/park-fifo.out"
+  [ "$_pfhung" -eq 0 ] && [ "$_pfout" = "0" ]     && { echo "  ok #4753 FIFO marker fails closed without hanging [parked-count]"; PASS=$((PASS+1)); }     || { echo "  ❌ FIFO marker hung or excluded PR (hung=$_pfhung out='$_pfout')"; FAIL=$((FAIL+1)); }
+
+  _pcat="$TMP/park-catspy"; rm -rf "$_pcat"; mkdir -p "$_pcat/bin"
+  _REAL_CAT="$(command -v cat)"
+  cat > "$_pcat/bin/cat" <<PCEOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$_pcat/cat.log"
+exec "$_REAL_CAT" "\$@"
+PCEOF
+  chmod +x "$_pcat/bin/cat"
+  : > "$_pcat/cat.log"
+  _got="$(PATH="$_pcat/bin:$PATH" _parkn __ABSENT__ aaaa1111)"
+  if [ "$_got" = "0" ] && [ ! -s "$_pcat/cat.log" ]; then
+    echo "  ok #4753 zero-fork (#2293): absent marker skips cat cleanly (0 calls)"; PASS=$((PASS+1))
+  else
+    echo "  ❌ absent marker invoked cat or excluded PR (got=$_got log='$(cat "$_pcat/cat.log" 2>/dev/null)')"; FAIL=$((FAIL+1))
+  fi
+  : > "$_pcat/cat.log"
+  _got="$(PATH="$_pcat/bin:$PATH" _parkn aaaa1111 aaaa1111)"
+  if [ "$_got" = "1" ] && grep -q 'parked-42' "$_pcat/cat.log"; then
+    echo "  ok #4753 non-vacuity control: present marker reaches cat spy (1 call)"; PASS=$((PASS+1))
+  else
+    echo "  ❌ cat spy non-vacuity control failed (got=$_got log='$(cat "$_pcat/cat.log" 2>/dev/null)')"; FAIL=$((FAIL+1))
+  fi
+  rm -rf "$_pcat"
+
+  # ── THE HEADLESS SWEPT FALLBACK NEVER EXCLUDES PARKED PRs (#4756) ────────────────────────────
+  # `SEL_ROWS` carries no head SHA (and marks every row `UNKNOWN` when `LO_SCAN=0`), so a
+  # marker-existence park check in the swept fallback fails open on stale/empty markers and owned
+  # parked PRs. Extract [select-population:begin..end] and drive both the absence pin and all
+  # population branches directly against the shipped code (fail if extraction is empty).
+  _SEL_POP_BLOCK="$(sed -n '/^ *# \[select-population:begin\]/,/^ *# \[select-population:end\]/p' "$ORCH")"
+  if grep -q 'POP=swept' <<<"$_SEL_POP_BLOCK"; then
+    echo "  ok #4756 select-population block was extracted from the controller"; PASS=$((PASS+1))
+    _sel_pop_code="$(awk '!/^[[:space:]]*#/' <<<"$_SEL_POP_BLOCK")"
+    if grep -q 'POP=swept' <<<"$_sel_pop_code" && ! grep -q 'parked-' <<<"$_sel_pop_code"; then
+      echo "  ok #4756 [select-population] contains no marker-existence parked-* check"; PASS=$((PASS+1))
+    else
+      echo "  ❌ #4756 [select-population] still references parked-* (or stripped code empty)"; FAIL=$((FAIL+1))
+    fi
+    mkdir -p "$TMP/selpopO/state"
+    _selpop() { # _selpop <nrows> <upn> <open_n> <sel_rows> <marker:__ABSENT__|''|sha> [pre_parked]
+      ( set -u
+        O="$TMP/selpopO"
+        rm -f "$TMP/selpopO/state/parked-42"
+        case "${5-__ABSENT__}" in
+          __ABSENT__) : ;;
+          '') : > "$TMP/selpopO/state/parked-42" ;;
+          *)  printf '%s\n' "$5" > "$TMP/selpopO/state/parked-42" ;;
+        esac
+        _nrows="${1-}"
+        UPN="${2-}"
+        OPEN_N="${3-}"
+        SEL_ROWS="${4-}"
+        if [ "${6-}" = "__UNSET__" ]; then
+          unset SEL_PARKED
+        else
+          SEL_PARKED="${6-0}"
+        fi
+        eval "$_SEL_POP_BLOCK"
+        rm -f "$TMP/selpopO/state/parked-42"
+        printf 'POP=%s SEL_TOTAL=%s OWN_N=%s UPN_WORK=%s SEL_PARKED=%s SEL_UNOWNED=%s FLOOR=%s\n' \
+          "$POP" "$SEL_TOTAL" "$OWN_N" "$UPN_WORK" "$SEL_PARKED" "$SEL_UNOWNED" "${FLOOR_NOTE:+yes}" )
+    }
+    _sp_ck() { # _sp_ck <label> <expected> <args...>
+      local _lbl="$1" _exp="$2" _got
+      shift 2
+      _got="$(_selpop "$@")"
+      if [ "$_got" = "$_exp" ]; then
+        echo "  ok $_lbl"; PASS=$((PASS+1))
+      else
+        echo "  ❌ $_lbl (got '$_got', want '$_exp')"; FAIL=$((FAIL+1))
+      fi
+    }
+    _sp_row_u="$(printf '42\tfix/a\tfalse\tUNOWNED')"
+    _sp_row_k="$(printf '42\tfix/a\tfalse\tUNKNOWN')"
+    _sp_rows_mix="$(printf '41\tfix/o\tfalse\tOWN\n42\tfix/u\tfalse\tUNOWNED')"
+    _sp_ck "#4756 swept + stale parked-42 stays fail-closed (UPN_WORK=1, SEL_PARKED=0)" \
+      "POP=swept SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
+      0 0 0 "$_sp_row_u" oldsha 0
+    _sp_ck "#4756 swept + empty parked-42 stays fail-closed (UPN_WORK=1, SEL_PARKED=0)" \
+      "POP=swept SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
+      0 0 0 "$_sp_row_u" '' 0
+    _sp_ck "#4756 swept + matching-head parked-42 stays fail-closed (headless SEL_ROWS)" \
+      "POP=swept SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
+      0 0 0 "$_sp_row_u" aaaa1111 0
+    _sp_ck "#4756 swept LO_SCAN=0 UNKNOWN row + parked-42 stays fail-closed" \
+      "POP=swept SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
+      0 0 0 "$_sp_row_k" aaaa1111 0
+    _sp_ck "#4756 swept floor boundary: parked-42 must NOT falsely trigger floor when UPN==SEL_UNOWNED" \
+      "POP=swept SEL_TOTAL=2 OWN_N=1 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
+      0 1 1 "$_sp_rows_mix" aaaa1111 0
+    _sp_ck "#4756 open-rows preserves pre-computed SEL_PARKED=1" \
+      "POP=open-rows SEL_TOTAL=1 OWN_N=0 UPN_WORK=0 SEL_PARKED=1 SEL_UNOWNED=1 FLOOR=" \
+      1 1 1 "$_sp_row_u" __ABSENT__ 1
+    _sp_ck "#4756 open-rows tolerates unset SEL_PARKED under set -u" \
+      "POP=open-rows SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=0 FLOOR=" \
+      1 1 1 "" __ABSENT__ __UNSET__
+    _sp_ck "#4756 _nrows>0 with non-numeric UPN zeroes SEL_PARKED across POP=swept" \
+      "POP=swept SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
+      1 abc 1 "$_sp_row_u" __ABSENT__ 2
+    _sp_ck "#4756 fallback zeroes pre-seeded SEL_PARKED" \
+      "POP=fallback SEL_TOTAL=2 OWN_N=0 UPN_WORK=2 SEL_PARKED=0 SEL_UNOWNED=0 FLOOR=" \
+      0 2 2 "" __ABSENT__ 5
+    _sp_ck "#4756 _nrows>0 with non-numeric UPN & empty SEL_ROWS zeroes SEL_PARKED in fallback" \
+      "POP=fallback SEL_TOTAL=2 OWN_N=0 UPN_WORK=abc SEL_PARKED=0 SEL_UNOWNED=0 FLOOR=" \
+      1 abc 2 "" __ABSENT__ 2
+  else
+    echo "  ❌ could not extract select-population block from controller"; FAIL=$((FAIL+1))
+  fi
 
   # ── THE FUNNEL'S ARITHMETIC CLOSES IN THE FLOOR BRANCH (review cycle 3, P2) ─────────────────
   # In the fail-closed floor the population IS the listing, so the swept set's parked count must not

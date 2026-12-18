@@ -59,12 +59,15 @@ import contextlib
 import importlib.util
 import io
 import concurrent.futures
+import errno
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import pytest
@@ -1440,6 +1443,7 @@ def test_T37c_cache_fallbacks_and_corrupt_classification(box, tmp_path, monkeypa
     assert ok and not corrupt and len(records) == 1
     assert open(sentinel).read() == "keep"
     assert not os.path.exists(os.path.join(target, "lane-registry-cache"))
+    assert not os.path.exists(target + ".lock")
 
     # (e) Working repo / linked worktree (.git FILE) / work_git / local_dir / state_root rejected.
     main = tmp_path / "main-repo"
@@ -1455,6 +1459,7 @@ def test_T37c_cache_fallbacks_and_corrupt_classification(box, tmp_path, monkeypa
         ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
         assert ok and not corrupt and lane in records, (bad_root, _d)
         assert not os.path.exists(os.path.join(bad_root, "lane-registry-cache")), bad_root
+        assert not os.path.exists(mod.lane_registry_cache_git(origin) + ".lock"), bad_root
     monkeypatch.setenv("LANE_REGISTRY_CACHE", str(root))
 
     # (e2) Unusable cache path (parent is a regular file -> OSError) falls back to a temp bare repo.
@@ -1638,3 +1643,259 @@ def test_T37d_concurrent_reads_and_cross_process_lock(box, monkeypatch):
         holder.wait(timeout=5)
     ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
     assert ok and not corrupt and len(records) == 50
+
+
+def test_T37e_concurrent_init_and_rebuild_no_toctou_fallback(box, tmp_path, monkeypatch):
+    """Concurrent cold-init, rebuild, and cross-process marker creation never trigger temp fallback."""
+    mod, origin, _tmp = box
+    _fast_import_lanes(origin, 50)
+    target = mod.lane_registry_cache_git(origin)
+    root = os.path.dirname(target)
+    marker = os.path.join(target, mod.CACHE_MARKER)
+    real_git = mod._git
+
+    # Subtest A: mid-`init` TOCTOU — Thread B arrives after git init populates target, before _init finishes.
+    state_lock = threading.Lock()
+    counts = {"init": 0, "fetch": 0, "active_now": 0, "active_max": 0}
+    a_after_init_git = threading.Event()
+    release_a = threading.Event()
+    b_after_ls_remote = threading.Event()
+    b_entered_fallback = threading.Event()
+
+    def wrapped_git(argv, timeout=mod.DEFAULT_TIMEOUT_S, **kw):
+        if argv and argv[0] == "init":
+            if target in argv:
+                with state_lock:
+                    counts["init"] += 1
+                res = real_git(argv, timeout, **kw)
+                a_after_init_git.set()
+                release_a.wait(timeout=10.0)
+                return res
+            b_entered_fallback.set()
+            return real_git(argv, timeout, **kw)
+        if "fetch" in argv:
+            with state_lock:
+                counts["fetch"] += 1
+                counts["active_now"] += 1
+                counts["active_max"] = max(counts["active_max"], counts["active_now"])
+            try:
+                return real_git(argv, timeout, **kw)
+            finally:
+                with state_lock:
+                    counts["active_now"] -= 1
+        res = real_git(argv, timeout, **kw)
+        if argv and argv[0] == "ls-remote" and a_after_init_git.is_set():
+            b_after_ls_remote.set()
+        return res
+
+    monkeypatch.setattr(mod, "_git", wrapped_git)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        try:
+            a_fut = ex.submit(mod._read_remote_from, origin, 20.0)
+            assert a_after_init_git.wait(timeout=5.0)
+            # Cross-process mid-init check: target is non-empty with real git files and already marked.
+            assert mod._validate_cache_paths(root, target) is None
+
+            b_fut = ex.submit(mod._read_remote_from, origin, 20.0)
+            assert b_after_ls_remote.wait(timeout=5.0)
+            # Without _cache_process_lock before _validate_cache_paths, Thread B rejects and enters fallback.
+            assert not b_entered_fallback.wait(timeout=0.15)
+            assert not b_fut.done()
+            release_a.set()
+            res_a = a_fut.result(timeout=15.0)
+            res_b = b_fut.result(timeout=15.0)
+        finally:
+            release_a.set()
+    monkeypatch.setattr(mod, "_git", real_git)
+
+    for ok, detail, recs, corrupt in (res_a, res_b):
+        assert ok and not corrupt and len(recs) == 50, (ok, detail, corrupt)
+    assert counts["active_max"] == 1, counts
+    assert counts["fetch"] == 1, counts
+    assert counts["init"] == 1, counts
+
+    # Subtest B: rebuild keeps CACHE_MARKER continuously intact on same inode and safely unlinks symlinks.
+    ext_dir = tmp_path / "external-sentinel"
+    ext_dir.mkdir()
+    sentinel = ext_dir / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    ext_link = os.path.join(target, "ext-link")
+    os.symlink(str(ext_dir), ext_link)
+    os.remove(os.path.join(target, "HEAD"))
+    assert os.path.isfile(marker)
+    ino = os.stat(marker).st_ino
+
+    rebuild_inits = 0
+
+    def rebuild_git(argv, timeout=mod.DEFAULT_TIMEOUT_S, **kw):
+        nonlocal rebuild_inits
+        if argv and argv[0] == "init" and target in argv:
+            rebuild_inits += 1
+            assert os.path.isfile(marker)
+            assert os.stat(marker).st_ino == ino
+            assert mod._validate_cache_paths(root, target) is None
+            res = real_git(argv, timeout, **kw)
+            assert os.path.isfile(marker)
+            assert os.stat(marker).st_ino == ino
+            assert mod._validate_cache_paths(root, target) is None
+            return res
+        return real_git(argv, timeout, **kw)
+
+    monkeypatch.setattr(mod, "_git", rebuild_git)
+    ok, detail, records, corrupt = mod._read_remote_from(origin, 20.0)
+    monkeypatch.setattr(mod, "_git", real_git)
+    assert ok and not corrupt and len(records) == 50, (ok, detail, corrupt)
+    assert rebuild_inits == 1
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+    assert not os.path.lexists(ext_link)
+
+    # Subtest C: cross-process isfile -> listdir race where peer creates CACHE_MARKER mid-check.
+    race_target = str(tmp_path / "race-cache" / "r.git")
+    os.makedirs(race_target)
+    real_listdir = os.listdir
+
+    def race_listdir(path):
+        if path == race_target:
+            with open(os.path.join(race_target, mod.CACHE_MARKER), "w", encoding="utf-8") as fh:
+                fh.write("%s\n" % race_target)
+            return [mod.CACHE_MARKER]
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, "listdir", race_listdir)
+    assert mod._validate_cache_paths(os.path.dirname(race_target), race_target) is None
+    assert os.path.isfile(os.path.join(race_target, mod.CACHE_MARKER))
+
+
+def test_T37f_symlink_marker_rejected_and_never_followed(box, tmp_path):
+    """Symlink CACHE_MARKER or cache target is rejected, never preserved, and never followed."""
+    mod, origin, _tmp = box
+    _fast_import_lanes(origin, 50)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("do-not-truncate", encoding="utf-8")
+
+    # 1. Pre-planted symlink CACHE_MARKER -> victim is rejected before locks and never truncated.
+    target = mod.lane_registry_cache_git(origin)
+    root = os.path.dirname(target)
+    os.makedirs(target)
+    sym_marker = os.path.join(target, mod.CACHE_MARKER)
+    os.symlink(str(victim), sym_marker)
+
+    rej = mod._validate_cache_paths(root, target)
+    assert rej is not None and "without ownership marker" in rej, rej
+    ok, detail, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt and len(records) == 50, (ok, detail, corrupt)
+    assert victim.read_text(encoding="utf-8") == "do-not-truncate"
+    assert not os.path.exists(target + ".lock")
+
+    # 2. _wipe_and_init_cache_locked unlinks symlink CACHE_MARKER instead of preserving/truncating it.
+    wipe_target = str(tmp_path / "wipe-cache" / "w.git")
+    os.makedirs(wipe_target)
+    wipe_marker = os.path.join(wipe_target, mod.CACHE_MARKER)
+    os.symlink(str(victim), wipe_marker)
+    mod._wipe_and_init_cache_locked(wipe_target, time.monotonic() + 20.0)
+    assert not os.path.islink(wipe_marker)
+    assert stat.S_ISREG(os.lstat(wipe_marker).st_mode)
+    assert victim.read_text(encoding="utf-8") == "do-not-truncate"
+
+    # 3. _write_cache_marker refuses to follow a pre-planted symlink via O_NOFOLLOW.
+    nofol_target = str(tmp_path / "nofol-cache" / "n.git")
+    os.makedirs(nofol_target)
+    os.symlink(str(victim), os.path.join(nofol_target, mod.CACHE_MARKER))
+    with pytest.raises(OSError) as exc_info:
+        mod._write_cache_marker(nofol_target)
+    if hasattr(os, "O_NOFOLLOW"):
+        assert exc_info.value.errno == errno.ELOOP
+    assert victim.read_text(encoding="utf-8") == "do-not-truncate"
+
+    # 4. Pre-planted symlink at target itself -> ext_dir is rejected cleanly via _lstat_target.
+    shutil.rmtree(target)
+    ext_dir = tmp_path / "ext-target"
+    ext_dir.mkdir()
+    os.symlink(str(ext_dir), target)
+    rej2 = mod._validate_cache_paths(root, target)
+    assert rej2 is not None and "not a directory" in rej2, rej2
+    ok2, detail2, records2, corrupt2 = mod._read_remote_from(origin, 20.0)
+    assert ok2 and not corrupt2 and len(records2) == 50, (ok2, detail2, corrupt2)
+    assert os.listdir(ext_dir) == []
+    assert not os.path.exists(target + ".lock")
+
+    # 5a. _wipe_and_init_cache_locked fails closed on symlink target -> ext_dir (#4764).
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._wipe_and_init_cache_locked(target, time.monotonic() + 20.0)
+    assert os.listdir(ext_dir) == []
+    assert os.path.islink(target)
+
+    # 5b. Trailing-slash symlink target -> ext_dir also fails closed and never wipes/inits ext_dir.
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._wipe_and_init_cache_locked(target + os.sep, time.monotonic() + 20.0)
+    assert os.listdir(ext_dir) == []
+    assert os.path.islink(target)
+
+    # 5c. Dangling symlink (with and without trailing slash) fails closed with _CacheFallback.
+    dangling_dst = tmp_path / "dangling-absent"
+    dangling_target = str(tmp_path / "dangling-target")
+    os.symlink(str(dangling_dst), dangling_target)
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._wipe_and_init_cache_locked(dangling_target, time.monotonic() + 20.0)
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._wipe_and_init_cache_locked(dangling_target + os.sep, time.monotonic() + 20.0)
+    assert not os.path.lexists(dangling_dst)
+    assert os.path.islink(dangling_target)
+
+    # 5d. Regular file target fails closed with _CacheFallback and preserves contents.
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._wipe_and_init_cache_locked(str(victim), time.monotonic() + 20.0)
+    assert victim.read_text(encoding="utf-8") == "do-not-truncate"
+
+    # 5e. Control: fresh non-existent target initializes bare repo + regular marker cleanly.
+    fresh_target = str(tmp_path / "fresh-cache" / "f.git")
+    mod._wipe_and_init_cache_locked(fresh_target, time.monotonic() + 20.0)
+    assert mod._cache_looks_valid(fresh_target)
+    assert stat.S_ISREG(os.lstat(os.path.join(fresh_target, mod.CACHE_MARKER)).st_mode)
+
+    # 6a. Trailing-slash symlink target is rejected cleanly by _validate_cache_paths and _ensure_cache_locked (#4778).
+    rej_slash = mod._validate_cache_paths(root, target + os.sep)
+    assert rej_slash is not None and "not a directory" in rej_slash, rej_slash
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._ensure_cache_locked(target + os.sep, time.monotonic() + 20.0)
+    assert os.listdir(ext_dir) == []
+    assert os.path.islink(target)
+
+    rej_dang = mod._validate_cache_paths(str(tmp_path), dangling_target + os.sep)
+    assert rej_dang is not None and "not a directory" in rej_dang, rej_dang
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._ensure_cache_locked(dangling_target + os.sep, time.monotonic() + 20.0)
+    assert not os.path.lexists(dangling_dst)
+    assert os.path.islink(dangling_target)
+
+    # 7a. _cache_file_lock refuses pre-planted dangling & existing symlinks via O_NOFOLLOW (#4778).
+    lock_target = str(tmp_path / "lock-cache" / "l.git")
+    os.makedirs(os.path.dirname(lock_target))
+    lock_dst = tmp_path / "lock-dangling-absent"
+    os.symlink(str(lock_dst), lock_target + ".lock")
+    with pytest.raises(OSError) as exc_lock1:
+        with mod._cache_file_lock(lock_target, time.monotonic() + 20.0):
+            pass
+    if hasattr(os, "O_NOFOLLOW"):
+        assert exc_lock1.value.errno == errno.ELOOP
+    assert not os.path.lexists(lock_dst)
+
+    os.unlink(lock_target + ".lock")
+    os.symlink(str(victim), lock_target + ".lock")
+    with pytest.raises(OSError) as exc_lock2:
+        with mod._cache_file_lock(lock_target, time.monotonic() + 20.0):
+            pass
+    if hasattr(os, "O_NOFOLLOW"):
+        assert exc_lock2.value.errno == errno.ELOOP
+    assert victim.read_text(encoding="utf-8") == "do-not-truncate"
+
+    # 7b. End-to-end _read_remote_from falls back cleanly when <target>.lock is a dangling symlink.
+    os.unlink(target)
+    e2e_lock_dst = tmp_path / "e2e-lock-absent"
+    os.symlink(str(e2e_lock_dst), target + ".lock")
+    assert mod._validate_cache_paths(root, target) is None
+    ok3, detail3, records3, corrupt3 = mod._read_remote_from(origin, 20.0)
+    assert ok3 and not corrupt3 and len(records3) == 50, (ok3, detail3, corrupt3)
+    assert not os.path.lexists(e2e_lock_dst)
+    assert not os.path.lexists(target)
+    assert os.path.islink(target + ".lock")

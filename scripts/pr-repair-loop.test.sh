@@ -292,9 +292,18 @@ check "unset seams REFUSE instead of defaulting" "REFUSED" "$default_out"
 # then be indistinguishable from the refusal an arm actually tests. (The artifact-missing arms die before
 # the census, so they were never coloured by it; the user-scope linger arms were, fixed in the round-7
 # commit.) New `--install` arms inherit the stub for free. The census ITSELF is pinned below.
+REAL_ID="$(command -v id)"
 mkdir -p "$TMP/stubbin"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$TMP/stubbin/pgrep"
-chmod +x "$TMP/stubbin/pgrep"
+cat >"$TMP/stubbin/id" <<STUBID
+#!/usr/bin/env bash
+case "\${1:-}" in
+    -u) printf '1000\n' ;;
+    -un) printf 'cmux\n' ;;
+    *) exec "$REAL_ID" "\$@" ;;
+esac
+STUBID
+chmod +x "$TMP/stubbin/pgrep" "$TMP/stubbin/id"
 export PATH="$TMP/stubbin:$PATH"
 stub_scope=(UNIT_DIR="$TMP/unit" SYSTEMCTL=/bin/true)
 env "${stub_scope[@]}" PR_REPAIR_SCRIPTS="$TMP/farm" TEMPLATES_DIR="$ROOT/templates/systemd" \
@@ -537,12 +546,27 @@ echo "Linger=${STUB_LINGER:-no}"
 STUB
 cat >"$TMP/userbin/systemctl" <<'STUB'
 #!/usr/bin/env bash
+[ -n "${STUB_SC_LOG:-}" ] && printf '%s\n' "$*" >>"$STUB_SC_LOG"
 case "$*" in
     *show-environment*) exit 0 ;;
-    *is-active*) echo active ;;
-    *is-enabled*) echo enabled ;;
-    *"show -p KillMode --value"*) echo process ;;
-    *"show -p ExecStart --value"*) echo "argv[]=/bin/bash ${PR_REPAIR_SCRIPTS}/pr-repair-loop.sh --loop" ;;
+    *restart*) [ -n "${STUB_ACTIVE_FILE:-}" ] && printf 'active\n' >"$STUB_ACTIVE_FILE" ;;
+    *is-active*) if [ -n "${STUB_ACTIVE_FILE:-}" ] && [ -f "$STUB_ACTIVE_FILE" ]; then cat "$STUB_ACTIVE_FILE"; else printf '%s\n' "${STUB_ACTIVE:-active}"; fi ;;
+    *is-enabled*) printf '%s\n' "${STUB_ENABLED:-enabled}" ;;
+    *"show -p KillMode --value"*) printf '%s\n' "${STUB_KILLMODE:-process}" ;;
+    *"show -p ExecStart --value"*) printf 'argv[]=/bin/bash %s/pr-repair-loop.sh --loop\n' "${PR_REPAIR_SCRIPTS}" ;;
+    *"show -p WorkingDirectory --value"*)
+        if [ -n "${STUB_WD+x}" ]; then
+            printf '%s\n' "$STUB_WD"
+        else
+            printf '%s\n' "${PR_DOCTOR_REPO_DIR:-/tmp/wd}"
+        fi
+        ;;
+    *"show -p User --value"*)
+        case "$*" in
+            *--user*) printf '\n' ;;
+            *) printf '%s\n' "${STUB_USER-cmux}" ;;
+        esac
+        ;;
 esac
 exit 0
 STUB
@@ -908,6 +932,131 @@ else
     else
         ok "an install with a matching pair is not refused at the pair check"
     fi
+fi
+
+echo
+echo "── #4733: root refusal, WorkingDirectory=, restart-on-change, dubious ownership ──"
+REAL_GIT="$(command -v git)"
+mkdir -p "$TMP/dubgitbin"
+cat >"$TMP/dubgitbin/git" <<STUBGIT
+#!/usr/bin/env bash
+case "\$*" in
+    *"rev-parse --git-dir"*)
+        printf "fatal: detected dubious ownership in repository at '%s'\n" "$TMP/checkout" >&2
+        exit 128
+        ;;
+esac
+exec "$REAL_GIT" "\$@"
+STUBGIT
+chmod +x "$TMP/dubgitbin/git"
+
+# Runtime loop fail-closed on dubious ownership (plain dir $TMP/checkout already passes #3007 arm (e) above).
+rm -f "$ROW"
+env PATH="$TMP/dubgitbin:$PATH" O="$TMP/state" PR_DOCTOR_REPO_DIR="$TMP/checkout"     PR_REPAIR_SCRIPTS="$TMP/farm-ok" REPAIR_DISK_FLOOR_MB=0 REPAIR_DISK_PER_WORKER_MB=1     "$LOOP" --once >"$TMP/dubloop.out" 2>&1
+check "pr-repair-loop.sh refuses dubious ownership checkout (rc=2)" 2 "$?"
+reason_is "checkout-dubious-ownership:$TMP/checkout"
+
+if [ "$(uname -s)" != "Linux" ]; then
+    ok "install-repair-service #4733 installer arms DECLARED (non-Linux host)"
+else
+    # 1. WorkingDirectory={{REPO_PATH}} rendered with normalized trailing/duplicate slashes.
+    env "${stub_scope[@]}" PR_REPAIR_SCRIPTS="$TMP/farmfull" TEMPLATES_DIR="$ROOT/templates/systemd"         PR_DOCTOR_REPO=daniel-ospina/tortoise PR_DOCTOR_REPO_DIR="$TMP/co-t3///"         "$INSTALLER" --dry-run >"$TMP/wd-render.out" 2>&1
+    check "#4733 --dry-run with trailing/duplicate slashes succeeds (rc=0)" 0 "$?"
+    grep -qxF "    WorkingDirectory=$TMP/co-t3" "$TMP/wd-render.out"         && ok "WorkingDirectory renders normalized without trailing slash"         || bad "WorkingDirectory not normalized in rendered unit"
+
+    # 2. Root refusal on --install (bare root + SUDO_USER) and --uninstall, plus REPAIR_ALLOW_ROOT=1 override.
+    mkdir -p "$TMP/rootbin" "$TMP/rootunit"
+    cat >"$TMP/rootbin/id" <<STUBROOT
+#!/usr/bin/env bash
+case "\${1:-}" in
+    -u) printf '0\n' ;;
+    -un) printf 'root\n' ;;
+    *) exec "$REAL_ID" "\$@" ;;
+esac
+STUBROOT
+    chmod +x "$TMP/rootbin/id"
+
+    env PATH="$TMP/rootbin:$TMP/stubbin:$PATH" "${stub_scope[@]}" PR_REPAIR_SCRIPTS="$TMP/farmfull"         TEMPLATES_DIR="$ROOT/templates/systemd" PR_DOCTOR_REPO=daniel-ospina/tortoise         PR_DOCTOR_REPO_DIR="$TMP/co-t3" SUDO_USER=cmux         "$INSTALLER" --install >"$TMP/root-sudo.out" 2>&1
+    check "#4733 root --install with SUDO_USER REFUSES (rc=1)" 1 "$?"
+    grep -q 'sudo -u cmux -H' "$TMP/root-sudo.out"         && ok "…names non-root operator re-run command"         || bad "…missing sudo -u cmux -H guidance"
+
+    env PATH="$TMP/rootbin:$TMP/stubbin:$PATH" "${stub_scope[@]}" PR_REPAIR_SCRIPTS="$TMP/farmfull"         TEMPLATES_DIR="$ROOT/templates/systemd" PR_DOCTOR_REPO=daniel-ospina/tortoise         PR_DOCTOR_REPO_DIR="$TMP/co-t3" SUDO_USER=         "$INSTALLER" --install >"$TMP/root-bare.out" 2>&1
+    check "#4733 bare root --install REFUSES (rc=1)" 1 "$?"
+    grep -q 'REPAIR_ALLOW_ROOT=1' "$TMP/root-bare.out"         && ok "…names REPAIR_ALLOW_ROOT=1 opt-in"         || bad "…missing REPAIR_ALLOW_ROOT=1 opt-in"
+
+    printf '[Service]\nUser=cmux\n' >"$TMP/rootunit/eldato-pr-repair.service"
+    env PATH="$TMP/rootbin:$TMP/stubbin:$PATH" UNIT_DIR="$TMP/rootunit" SYSTEMCTL="$TMP/userbin/systemctl" \
+        STUB_ACTIVE=inactive STUB_ENABLED=not-found \
+        "$INSTALLER" --uninstall >"$TMP/root-uninst.out" 2>&1
+    check "#4733 bare root --uninstall REFUSES (rc=1)" 1 "$?"
+    if grep -q 'REFUSING to uninstall as root' "$TMP/root-uninst.out" \
+        && grep -q 'REPAIR_ALLOW_ROOT=1' "$TMP/root-uninst.out" \
+        && [ -f "$TMP/rootunit/eldato-pr-repair.service" ]; then
+        ok "…names root refusal and preserves sentinel unit file"
+    else
+        bad "…root --uninstall guard did not refuse or deleted sentinel"
+    fi
+    rm -f "$TMP/rootunit/eldato-pr-repair.service"
+
+    env PATH="$TMP/rootbin:$TMP/stubbin:$PATH" UNIT_DIR="$TMP/rootunit" SYSTEMCTL="$TMP/userbin/systemctl"         STUB_USER=root REPAIR_ALLOW_ROOT=1 PR_REPAIR_SCRIPTS="$TMP/farmfull"         TEMPLATES_DIR="$ROOT/templates/systemd" PR_DOCTOR_REPO=daniel-ospina/tortoise         PR_DOCTOR_REPO_DIR="$TMP/co-t3"         "$INSTALLER" --install >"$TMP/root-allow.out" 2>&1
+    check "#4733 REPAIR_ALLOW_ROOT=1 overrides uid-0 refusal and root readback (rc=0)" 0 "$?"
+
+    # 3. Relative path, '.', '..', and '/' refusals on --install.
+    tgt relpath "not an absolute path" PR_DOCTOR_REPO=daniel-ospina/tortoise PR_DOCTOR_REPO_DIR="relative/co"
+    tgt dotcomp "contains '.' or '..'" PR_DOCTOR_REPO=daniel-ospina/tortoise PR_DOCTOR_REPO_DIR="$TMP/co-t3/."
+    tgt dotdotcomp "contains '.' or '..'" PR_DOCTOR_REPO=daniel-ospina/tortoise PR_DOCTOR_REPO_DIR="$TMP/a/../co-t3"
+    tgt rootpath "filesystem root" PR_DOCTOR_REPO=daniel-ospina/tortoise PR_DOCTOR_REPO_DIR="///"
+
+    # 4. Dubious-ownership refusal on --install.
+    mkdir -p "$TMP/dubunit"
+    env PATH="$TMP/dubgitbin:$TMP/stubbin:$PATH" UNIT_DIR="$TMP/dubunit" SYSTEMCTL="$TMP/userbin/systemctl"         PR_REPAIR_SCRIPTS="$TMP/farmfull" TEMPLATES_DIR="$ROOT/templates/systemd"         PR_DOCTOR_REPO=daniel-ospina/tortoise PR_DOCTOR_REPO_DIR="$TMP/co-t3"         "$INSTALLER" --install >"$TMP/dub-install.out" 2>&1
+    check "#4733 --install REFUSES dubious-ownership checkout (rc=1)" 1 "$?"
+    if grep -qi 'dubious ownership' "$TMP/dub-install.out" && [ ! -e "$TMP/dubunit/eldato-pr-repair.service" ]; then
+        ok "…names dubious ownership and writes NO unit"
+    else
+        bad "…dubious-ownership --install refusal was not clean"
+    fi
+
+    # 5. Restart-on-change vs no-restart when unchanged (including activating/reloading).
+    mkdir -p "$TMP/chgunit"
+    printf '[Service]\nUser=root\n' >"$TMP/chgunit/eldato-pr-repair.service"
+    rm -f "$TMP/chg.log"
+    env PATH="$TMP/stubbin:$PATH" UNIT_DIR="$TMP/chgunit" SYSTEMCTL="$TMP/userbin/systemctl"         STUB_SC_LOG="$TMP/chg.log" STUB_ACTIVE=active PR_REPAIR_SCRIPTS="$TMP/farmfull"         TEMPLATES_DIR="$ROOT/templates/systemd" PR_DOCTOR_REPO=daniel-ospina/tortoise         PR_DOCTOR_REPO_DIR="$TMP/co-t3"         "$INSTALLER" --install >"$TMP/chg.out" 2>&1
+    check "#4733 --install updating active unit succeeds (rc=0)" 0 "$?"
+    grep -qx 'restart eldato-pr-repair.service' "$TMP/chg.log"         && ok "…restarts active unit when unit bytes changed"         || bad "…did NOT restart active unit after unit bytes changed"
+
+    rm -f "$TMP/same.log"
+    env PATH="$TMP/stubbin:$PATH" UNIT_DIR="$TMP/chgunit" SYSTEMCTL="$TMP/userbin/systemctl"         STUB_SC_LOG="$TMP/same.log" STUB_ACTIVE=active PR_REPAIR_SCRIPTS="$TMP/farmfull"         TEMPLATES_DIR="$ROOT/templates/systemd" PR_DOCTOR_REPO=daniel-ospina/tortoise         PR_DOCTOR_REPO_DIR="$TMP/co-t3"         "$INSTALLER" --install >"$TMP/same.out" 2>&1
+    check "#4733 --install on unchanged active unit succeeds (rc=0)" 0 "$?"
+    ! grep -qx 'restart eldato-pr-repair.service' "$TMP/same.log"         && ok "…does NOT restart active unit when bytes are identical"         || bad "…restarted unchanged active unit unnecessarily"
+
+    printf '[Service]\nUser=stale\n' >"$TMP/chgunit/eldato-pr-repair.service"
+    rm -f "$TMP/act2.log"; printf 'activating\n' >"$TMP/act2.state"
+    env PATH="$TMP/stubbin:$PATH" UNIT_DIR="$TMP/chgunit" SYSTEMCTL="$TMP/userbin/systemctl"         STUB_SC_LOG="$TMP/act2.log" STUB_ACTIVE_FILE="$TMP/act2.state" PR_REPAIR_SCRIPTS="$TMP/farmfull"         TEMPLATES_DIR="$ROOT/templates/systemd" PR_DOCTOR_REPO=daniel-ospina/tortoise         PR_DOCTOR_REPO_DIR="$TMP/co-t3"         "$INSTALLER" --install >"$TMP/act2.out" 2>&1
+    check "#4733 --install updating activating unit succeeds (rc=0)" 0 "$?"
+    grep -qx 'restart eldato-pr-repair.service' "$TMP/act2.log"         && ok "…restarts activating unit when unit bytes changed"         || bad "…missed activating unit restart"
+
+    # 6. readback() refusals + --status invariance under ambient REPO.
+    mkdir -p "$TMP/rbunit"
+    for rb_case in "wdroot:STUB_WD=/" "wdmismatch:STUB_WD=$TMP/checkout" "uroot:STUB_USER=root" "u0:STUB_USER=0"; do
+        lbl="${rb_case%%:*}"; kv="${rb_case#*:}"
+        env PATH="$TMP/stubbin:$PATH" UNIT_DIR="$TMP/rbunit" SYSTEMCTL="$TMP/userbin/systemctl"             "$kv" PR_REPAIR_SCRIPTS="$TMP/farmfull" TEMPLATES_DIR="$ROOT/templates/systemd"             PR_DOCTOR_REPO=daniel-ospina/tortoise PR_DOCTOR_REPO_DIR="$TMP/co-t3"             "$INSTALLER" --install >"$TMP/rb-$lbl.out" 2>&1
+        check "#4733 readback() refuses $lbl ($kv) (rc=1)" 1 "$?"
+    done
+
+    # Empty User= in system unit dir driven safely via --status (never writes /etc/systemd/system).
+    env PATH="$TMP/stubbin:$PATH" UNIT_DIR=/etc/systemd/system SYSTEMCTL="$TMP/userbin/systemctl"         STUB_USER="" STUB_WD="$TMP/co-t3" PR_REPAIR_SCRIPTS="$TMP/farmfull"         "$INSTALLER" --status >"$TMP/rb-empty-sysuser.out" 2>&1
+    check "#4733 --status refuses empty User= in /etc/systemd/system (rc=1)" 1 "$?"
+    grep -qi 'defaults to root' "$TMP/rb-empty-sysuser.out"         && ok "…empty system User= refusal names root default"         || bad "…missing root default wording"
+
+    env PATH="$TMP/stubbin:$PATH" UNIT_DIR=/etc/systemd/user SYSTEMCTL="$TMP/userbin/systemctl" \
+        STUB_USER="" STUB_WD="$TMP/co-t3" PR_REPAIR_SCRIPTS="$TMP/farmfull" \
+        "$INSTALLER" --status >"$TMP/rb-empty-etcuser.out" 2>&1
+    check "#4733 --status allows empty User= in /etc/systemd/user (rc=0)" 0 "$?"
+
+    # --status with unrelated ambient REPO must pass readback "" instead of false-red mismatch.
+    env PATH="$TMP/stubbin:$PATH" UNIT_DIR="$TMP/rbunit" SYSTEMCTL="$TMP/userbin/systemctl"         STUB_USER=cmux STUB_WD="$TMP/co-t3" PR_REPAIR_SCRIPTS="$TMP/farmfull"         REPO="$TMP/other-ambient" PR_DOCTOR_REPO_DIR=""         "$INSTALLER" --status >"$TMP/status-ambient.out" 2>&1
+    check "#4733 --status with unrelated ambient REPO succeeds (rc=0)" 0 "$?"
 fi
 
 echo

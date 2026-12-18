@@ -372,6 +372,8 @@ printf 'GATEKEY=%s\n' "$(if [ -n "${AI_REVIEW_GATE_KEY:-}" ]; then printf presen
 # comment calls an untagged refusal an observability defect and records that KIND was once mistagged
 # with a VERDICT, yet nothing read KIND/TAG — deleting the export left every assertion green.
 printf 'KIND=%s\nTAG=%s\n' "${KIND:-<unset>}" "${TAG:-<unset>}" >> "$TMP/pi-env.txt"
+printf 'PI_SKIP_VERSION_CHECK=%s\nSKILL_ENFORCER_DISABLED=%s\nLOOP_ENFORCER_DISABLED=%s\nSLACK_BRIDGE_DISABLE=%s\nVISION_INTERCEPTOR_DISABLED=%s\n' \
+  "${PI_SKIP_VERSION_CHECK:-<unset>}" "${SKILL_ENFORCER_DISABLED:-<unset>}" "${LOOP_ENFORCER_DISABLED:-<unset>}" "${SLACK_BRIDGE_DISABLE:-<unset>}" "${VISION_INTERCEPTOR_DISABLED:-<unset>}" >> "$TMP/pi-env.txt"
 # A BASE retarget during the review: the head sha is untouched, the three-dot diff is not.
 [ "${FIXTURE_FLIP_DIFF:-0}" = "1" ] && printf 'diff --git a/x b/x\n+BASE RETARGETED\n' > "$TMP/diff-body"
 # A head move DURING the review (the caller must refuse to record it).
@@ -2464,10 +2466,10 @@ SCANNER="$(sed -n "/^BLOCK_SPAN_AWK='/,/^'\$/p" "$SRC" | sed '1d;$d')"
 printf '%s\n' "$SCANNER" > "$TMP/scanner.awk"
 AWKS_TRIED=""
 # ⛔ §AT IS THE ONE ENV-DEPENDENT SECTION, SO IT DECLARES ITS OWN SIZE (P1, MEASURED at 0dd5e5519 on
-# PR #4253). The loop below drives FORTY-SEVEN assertions per awk implementation THIS box happens to have, and
+# PR #4253, #4665). The loop below drives EIGHTY-NINE assertions per awk implementation THIS box happens to have, and
 # the implementations differ by machine: this Linux box has three (awk→mawk, mawk, nawk) and no gawk;
 # GitHub's ubuntu runner has three the other way round (awk→gawk, gawk, mawk, no nawk); the box the
-# tail pin was calibrated on had four. Forty-seven assertions are therefore NOT a measure of what ran, and the
+# tail pin was calibrated on had four. Eighty-nine assertions are therefore NOT a measure of what ran, and the
 # tail pin must never carry them in an absolute floor — they are SUBTRACTED there instead. The count
 # is taken here and asserted EXACTLY after the loop, so a dialect's arm dropping out is red ON ITS OWN
 # LINE.
@@ -2501,7 +2503,9 @@ for _a in awk gawk mawk nawk; do
   # unchanged from main — plus five spelled/compound-numeral and non-article-form refuses (`half a
   # dozen defects`, `a couple of issues`, `a dozen defects`, `defects: half a dozen`, `(a) defect`,
   # round-8 [P1]) pinning that the article-skip is confined to a fragment whose numeral IS the bare
-  # article, not one that merely CONTAINS a standalone `a` (or is a parenthesised/mirror-arm form).
+  # article, not one that merely CONTAINS a standalone `a` (or is a parenthesised/mirror-arm form) — plus
+  # thirteen #4665 mut_row=0 probes (five list-prefix/cross-clause [P3] accepts and eight list-prefix/in-token/e.g./ellipsis/comma [P3] refuses)
+  # and twenty-nine #4665 `-v mut_row=1` probes (eight mutation-row metadata/repaired/benign-odd-quote accepts and twenty-one live-cued/cross-cell/escaped/odd-quote refuses).
   _cls="$(sed -n "/^COUNT_SCAN_AWK='/,/^'\$/p" "$SRC" | sed '1d;$d')"
   printf '%s\n' "$_cls" > "$TMP/classifier.awk"
   for _case in 'refuse|two blocking defects remain.' 'refuse|defects remaining: two.' 'refuse|p1 x 2 in scripts/x.sh.' 'accept|0 blocking findings.' 'accept|Fixed the 3 issues from round 1.' \
@@ -2524,20 +2528,66 @@ for _a in awk gawk mawk nawk; do
                'accept|The 2 critical paths are covered by tests.' \
                'refuse|[P3] half a dozen defects' 'refuse|[P3] a couple of issues' 'refuse|[P3] a dozen defects' \
                'refuse|[P3] defects: half a dozen' 'refuse|[P3] (a) defect' \
-               'refuse|Found an issue (see [P3] note)'; do
+               'refuse|Found an issue (see [P3] note)' \
+               'accept|- [P3] scripts/x.sh:10 — so this is a body overstatement, not a code defect.' \
+               'accept|* [P3] scripts/x.sh:10 — not a present defect.' \
+               'accept|1. [P3] scripts/x.sh:10 — Not a correctness issue; the old path still runs.' \
+               'accept|[P3] scripts/x.sh:10 — Not a correctness issue; the old path still runs.' \
+               'accept|[P3] scripts/x.sh:10 — Not a correctness issue. The old path still runs.' \
+               'refuse|- [P3] 2 defects remain.' \
+               'refuse|- [P3] a blocking defect.' \
+               'refuse|1. [P3] a defect remains.' \
+               'refuse|[P3] a defect in parser.py remains.' \
+               'refuse|[P3] a defect in obj.validate() is still open.' \
+               'refuse|[P3] a defect (e.g. parser.py) still remains.' \
+               'refuse|[P3] a defect in parser.py... still remains.' \
+               'refuse|[P3] a defect, still open.'; do
     _want="${_case%%|*}"; _line="${_case#*|}"
     _got="$(printf '%s\n' "$_line" | $_a -f "$TMP/classifier.awk" 2>/dev/null)"
     if [ "$_want" = "refuse" ]; then [ -n "$_got" ]; ck $? "…and the count classifier WORKS under $_a ($_line)"; else [ -z "$_got" ]; ck $? "…and stays quiet under $_a ($_line)"; fi
   done
+  for _mcase in 'accept|| `tests/test_index_docs_api.py` — provider error is an extraction failure, not a metering `"usage unavailable"` failure | remove | T1 | UNVERIFIED |' \
+                'accept|| `scripts/record-review.sh:8555-8574` veto | make `auto` return 1, or delete `"$VERDICT"` block | `record-review.test.sh`: `#4704 trusted auto-rail review-found-issues` | UNVERIFIED |' \
+                'accept|| `tests/test_index_docs_api.py` — provider 503 counts a failure and the job continues (`extraction_failures == 2`, `"usage unavailable"` absent) | set `unmeasured` | `test_docs` | traced: warning is "document extraction paused: token usage unavailable" |' \
+                'accept|| `tests/x.sh:1` — "fixed 2 blocking defects" | drop | T1 | UNVERIFIED |' \
+                'accept|| `tests/x.sh:1` — "2 blocking defects fixed" | drop | T1 | UNVERIFIED |' \
+                'accept|| `tests/x.sh:1` — "a blocking defect was fixed" | drop | T1 | UNVERIFIED |' \
+                'accept|| `sed '\''s/"//'\''` | 503 counts a failure | `sed '\''s/"//'\''` | UNVERIFIED |' \
+                'refuse|| `tests/x.sh:1` | "2 blocking defects remain" | r | o |' \
+                'refuse|| `tests/x.sh:1` | "fixed 2 blocking defects remain" | r | o |' \
+                'refuse|| `tests/x.sh:1` | "we closed 2 defects" still open | r | o |' \
+                'refuse|| "some text" ; "fixed 2 blocking defects | remain" | x |' \
+                'refuse|| "2 blocking defects fixed. note" still open | x |' \
+                'refuse|| "a blocking defect was fixed. note" still open | x |' \
+                'refuse|| `sed '\''s/"//'\''` — "2 blocking defects remain" | m | r | o |' \
+                'refuse|| `tests/x.sh:1` — strip \" prefix; "2 blocking defects remain" | m | r | o |' \
+                'refuse|| `tests/x.sh:1` | "foo | 2 blocking defects remain" | o |' \
+                'refuse|| `tests/x.sh:1` | "2 blocking defects | remain" | o |' \
+                'refuse|| `sed '\''s/"//'\''` | "2 blocking defects | remain" | x |' \
+                'refuse|| `tests/x.sh:1` — "2 blocking defects \| remain" | m | r | o |' \
+                'refuse|| `tests/x.sh:1` | "2 blocking defects | "remain" | x |' \
+                'refuse|| `tests/x.sh:1` | "2 blocking defects | still open | x |' \
+                'refuse|| `tests/x.sh:1` | "2 blocking defects | x | "still open" |' \
+                'refuse|| `tests/x.sh:1` | "still open" | "2 blocking defects | x |' \
+                'accept|| `tests/x.sh:1` — 503 counts a failure (`"usage unavailable"` absent) | guard still runs | T1 | UNVERIFIED |' \
+                'refuse|| `tests/x.sh:1` | 2 blocking defects remain | "usage unavailable" | o |' \
+                'refuse|| `tests/x.sh:1` | 2 blocking defects remain | "still open" | o |' \
+                'refuse|| `tests/x.sh:1` | 2 blocking defects | "still open" | o |' \
+                'refuse|| 2 blocking defects | mutant | "foo | still open |' \
+                'refuse|| 2 blocking defects | "foo | bar" | still open |'; do
+    _want="${_mcase%%|*}"; _line="${_mcase#*|}"
+    _got="$(printf '%s\n' "$_line" | $_a -v mut_row=1 -f "$TMP/classifier.awk" 2>/dev/null)"
+    if [ "$_want" = "refuse" ]; then [ -n "$_got" ]; ck $? "…and mut_row=1 classifier WORKS under $_a ($_line)"; else [ -z "$_got" ]; ck $? "…and mut_row=1 stays quiet under $_a ($_line)"; fi
+  done
 done
 # ⛔ THE DIALECT LOOP'S SIZE, PINNED EXACTLY (P1, MEASURED: the tail floor alone could not see this).
-# Forty-seven assertions per installed dialect is the contract; a dialect whose classifier arm lost its
-# forty-six `_case` probes, or whose compile arm was deleted, would otherwise just make the total smaller — the
+# Eighty-nine assertions per installed dialect is the contract; a dialect whose classifier arm lost its
+# fifty-nine `_case` + twenty-nine `_mcase` probes, or whose compile arm was deleted, would otherwise just make the total smaller — the
 # exact same symptom as a lost section, at a scale the tail floor cannot separate from "this box has
 # one fewer awk". `_at_loop_delta` is PASSES inside the loop, so a genuinely FAILING dialect arm also
 # shows here (it is already red on its own line) — never silently absorbed into a smaller total.
 _at_loop_delta=$((PASS - _at_loop_base))
-[ "$_at_loop_delta" -eq $((47 * _at_dialects)) ]; ck $? "§AT drove 47 assertions for each of the $_at_dialects installed dialect(s) ($_at_loop_delta assertions) — a dialect arm that drops out is named here instead of only shrinking the tail count"
+[ "$_at_loop_delta" -eq $((89 * _at_dialects)) ]; ck $? "§AT drove 89 assertions for each of the $_at_dialects installed dialect(s) ($_at_loop_delta assertions) — a dialect arm that drops out is named here instead of only shrinking the tail count"
 # What the tail pin subtracts: the dialect loop plus this assertion itself.
 _AT_ENV_ASSERTIONS=$((_at_loop_delta + 1))
 # ⛔ ONE DIALECT IS NOT "THE DIALECTS" (P2, third fresh review of #2288): the defect this arm exists
@@ -2555,7 +2605,8 @@ _AT_ENV_ASSERTIONS=$((_at_loop_delta + 1))
                  'blocked at scripts/x.sh:12 (P1) in the guard' \
                  'No findings at scripts/x.sh:12; severity P2 would be over-calling'; } > "$TMP/probe.txt"
 LC_ALL=C awk -f "$TMP/scanner.awk" "$TMP/probe.txt" > "$TMP/probe.out" 2>/dev/null
-[ "$(wc -l < "$TMP/probe.out")" = "3" ]; ck $? "…all 3 LOCATION-separator forms still CATCH, and the pinned clean twin still does not ($(wc -l < "$TMP/probe.out") caught)"
+_probe_n="$(wc -l < "$TMP/probe.out" | tr -d '[:space:]')"
+[ "$_probe_n" = "3" ]; ck $? "…all 3 LOCATION-separator forms still CATCH, and the pinned clean twin still does not (${_probe_n} caught)"
 
 # ── §AU the WALL-CLOCK cap on the paid spawn is DRIVEN, not assumed ───────────
 echo; echo "§AU a reviewer that never returns is CAPPED, killed, and nothing is recorded"
@@ -3331,7 +3382,7 @@ reset
 # 21 → 1275` sentence did not close, because the PREVIOUS pin's own `ck` was already counted in the
 # 1252). The pin reads `PASS - _AT_ENV_ASSERTIONS`, i.e. assertions OUTSIDE §AT's dialect loop, so its
 # value is (that stable surface) - 1 and does NOT move with the box's awk-dialect count — the loop's
-# own size is pinned exactly above, in `47 × installed dialects`. Re-measure by running the suite and
+# own size is pinned exactly above, in `89 × installed dialects`. Re-measure by running the suite and
 # subtracting; never copy the printed total here.
 # §BW then added the carry-before-review arm (#4255 — the recorder's `--check-carry` seam, its
 # `--recover-body` retry, the two RETRY/RED exits and its mutation control): 31 assertions, taking the
@@ -5790,8 +5841,8 @@ no_record; ck $? "§BX(28) …and nothing is recorded"
 # token test, so the old `^  return (_strip_attr(l) ~ .*` anchor matched NOTHING and every mutant
 # below would have been refused as "did not apply". `_r = 0` is the pre-narrowing exemption exactly;
 # `_PTOKEN_REVERT` is the PRE-FIX test (token only), which is what the word-vocabulary control needs.
-_STRIP_REVERT='s/^  _r = (s ~ .*$/  _r = 0/'
-_PTOKEN_REVERT='s/^  _r = (s ~ .*$/  _r = (s ~ \/[Pp][0-2]\/)/'
+_STRIP_REVERT='s/^  _r = has_bare_sev(s) || label(s)$/  _r = 0/'
+_PTOKEN_REVERT='s/^  _r = has_bare_sev(s) || label(s)$/  _r = has_bare_sev(s)/'
 MUT_BXT="$TMP/mutant-mut-table-header-blind.sh"
 sed -e 's/^      ok = (t ~ .*$/      ok = 1/' -e "$_STRIP_REVERT" "$SRC" > "$MUT_BXT"
 chmod +x "$MUT_BXT"
@@ -6397,24 +6448,24 @@ rm -f "$MUT_BXST" "$MUT_BXW"; reset
 
 
 # ⛔ THE PIN MUST NOT COUNT WHAT THE BOX DECIDES (P1, MEASURED at 0dd5e5519 on PR #4253). The floor
-# used to be an absolute total, and §AT drives 47 assertions per awk implementation the box happens to
+# used to be an absolute total, and §AT drives 89 assertions per awk implementation the box happens to
 # have — so the same suite, at the same head, printed a DIFFERENT total on a four-dialect box than on a
 # three-dialect one. GitHub's ubuntu runner is a three-dialect box (awk→gawk, gawk, mawk; no nawk), so
 # an absolute floor was a red NO CHANGE COULD CLEAR on CI — the opposite of a tripwire: a
 # permanently-red assertion trains readers to ignore the pin and hides the section loss it exists for.
 # The pin therefore holds the STABLE surface (what §AT's dialect loop drove is subtracted, and that
-# loop's own size is pinned exactly above, at `47 × installed dialects`), so it means the same thing on
+# loop's own size is pinned exactly above, at `89 × installed dialects`), so it means the same thing on
 # every box, and a lost section still moves it.
 # ⛔ THE ARITHMETIC, BECAUSE THE PREVIOUS VERSION OF THIS COMMENT DID NOT CLOSE IT (P3, fresh review at
 # `f3875382b204`: it quoted "1275 on a four-dialect box / 1268 on this three-dialect box" against a pin
 # of 1257 — and 1257 + 6×4 + 2 is 1283, not 1275, so at least one quoted total was not a same-head
 # measurement). What a green run prints is EXACTLY
 #
-#     total = pin_value + (47 × installed awk dialects) + 2
+#     total = pin_value + (89 × installed awk dialects) + 2
 #
-# (47 per dialect from §AT's loop, one for the §AT delta assertion, one for this pin's own `ck`). So
+# (89 per dialect from §AT's loop, one for the §AT delta assertion, one for this pin's own `ck`). So
 # re-measure by RUNNING the suite and reading its printed total:
-#     pin_value = total − 47 × <the dialect count the run itself reported> − 2
+#     pin_value = total − 89 × <the dialect count the run itself reported> − 2
 # Never copy a total printed on another box into this file, and never copy a pin value from a comment.
 # ── the PATCH projection's own vector pin (cross-repo contract, #1377/#4255) ──
 # ⛔ THIS HOLE WAS MEASURED, NOT IMAGINED. Nothing in THIS repo pinned the bytes
@@ -6914,6 +6965,354 @@ rm -f "$CG_ANCHOR_MUT"; reset
 # and §AT gained five classifier probes per dialect (46 cases + compile = 47 per dialect,
 # env-dependent, subtracted). The run printed `1749 passed, 0 failed` with
 # `_at_loop_delta` = 188 on this 4-dialect box, so pin = 1749 − 188 − 2 = 1559.
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1559 ]; ck $? "assertion-count pin: >= 1559 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ── §CH (#4729/#4732): shared _sev_bounded() [Pp][0-2] identifier-boundary guard ──
+echo; echo "§CH (#4729/#4732): shared _sev_bounded() identifier-boundary guard"
+for _ident in 'P15' 'P14' 'P10' 'step1' 'http2'; do
+  reset; printf '| `tests/test_x.py:84` — "draft %s competition" | mutant | row | UNVERIFIED |\nCLEAN\n' "$_ident" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "a table row mentioning identifier '$_ident' does NOT false-block CLEAN (rc=$(rc_of), want 0)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+done
+for _lead in '| P1_MAX | scripts/x.sh:12 | note |' '| _P1 | scripts/x.sh:12 | note |'; do
+  reset; printf '%s\nCLEAN\n' "$_lead" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "leads() ignores underscore identifier row '$_lead' (rc=$(rc_of), want 0)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+  [ ! -f "$TMP/comment-2.md" ]; ck $? "  ...and no spurious Reviewer notes comment posted"
+done
+reset; printf '| foo__P1__bar | mutant | row | UNVERIFIED |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "dunder identifier '| foo__P1__bar |' does NOT false-block CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+reset; printf '| _P1_ | real table blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "symmetric emphasis '| _P1_ |' still BLOCKS CLEAN (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+
+for _tclean in 'P0: 0 — checked (op1,"why",0.5)' 'P0: 0 — checked p1_max' 'P0: 0 — checked _p1' 'P0: 0 — checked http2__p1__' 'P0: 0 — checked step1_p2_'; do
+  reset; printf '%s\nCLEAN\n' "$_tclean" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "tail_blocks() ignores identifier gloss '$_tclean' (rc=$(rc_of), want 0)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+done
+for _tblk in 'P0: 0, __P1__: 1' 'P0: 0 — __P1__: 1' 'P0: 0 — _P1_: 1' 'P0: 0 — checked (op1,"why",0.5), P2: 1'; do
+  reset; printf '%s\nCLEAN\n' "$_tblk" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "tail_blocks() still blocks '$_tblk' (rc=$(rc_of), want 7)"
+  no_record; ck $? "  ...nothing recorded"
+done
+for _pair in 'P15|that P1 row' '(op1,"why",0.5)|that P1 row' 'step1|MUTATION (P1)' 'http2|that P2 mutant' 'P1_MAX|that P1 row'; do
+  _ident="${_pair%%|*}"; _ref="${_pair#*|}"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.py:12` %s | remove guard | %s | red |\nCLEAN\n' "$_ident" "$_ref" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "MUTATION ATTRIBUTION row with '$_ident' and '$_ref' does NOT false-block CLEAN (rc=$(rc_of), want 0)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+done
+reset; FIXTURE_NO_MUTATION=1
+printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| (op1,"why",0.5) check | remove guard | that P1 row | P1 real blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "MUTATION ATTRIBUTION row with identifier before P1 still BLOCKS CLEAN (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+reset; FIXTURE_NO_MUTATION=1
+printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\nassertion (op1,"why",0.5) | that P1 row | scripts/x.sh:12 | red P1\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "pipe-less MUTATION ATTRIBUTION row with identifier before trailing P1 BLOCKS (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+reset; printf '| foo | P1 | real table blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "a no-location non-first-cell table row with standalone P1 BLOCKS CLEAN (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+MUT_CH="$TMP/mutant-4732-sub.sh"
+sed 's/^  _r = has_bare_sev(s) || label(s)$/  _r = (s ~ \/[Pp][0-2]\/) || label(s)/' "$SRC" > "$MUT_CH"; chmod +x "$MUT_CH"
+if cmp -s "$SRC" "$MUT_CH"; then fail "§CH sub mutant missed"; else
+  pass "§CH sub mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.py:12` (op1,"why",0.5) | remove guard | that P1 row | red |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CH" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CH sub mutant false-blocks identifier+ref (rc=$(rc_of), want 7)"
+fi
+MUT_FO="$TMP/mutant-4732-hb.sh"
+sed 's/^    if (_sev_bounded(s, a, b)) return 1$/    if (_sev_bounded(s, a, b)) return 1; else return 0/' "$SRC" > "$MUT_FO"; chmod +x "$MUT_FO"
+if cmp -s "$SRC" "$MUT_FO"; then fail "§CH has_bare_sev mutant missed"; else
+  pass "§CH has_bare_sev early-return mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\nassertion (op1,"why",0.5) | that P1 row | scripts/x.sh:12 | red P1\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_FO" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CH has_bare_sev early-return mutant fails open (rc=$(rc_of), want 0)"
+fi
+MUT_M4="$TMP/mutant-4732-m4.sh"
+sed 's/^      if (!_sev_bounded(s, a, b)) { rs = b + 1; continue }$/      if (1) { rs = b + 1; continue }/' "$SRC" > "$MUT_M4"; chmod +x "$MUT_M4"
+if cmp -s "$SRC" "$MUT_M4"; then fail "§CH M4 mutant missed"; else
+  pass "§CH M4 label-skip mutant applied"
+  reset; printf '| foo | P1 | real table blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_M4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CH M4 fails open on non-first-cell P1 (rc=$(rc_of), want 0)"
+  reset; printf '| P1 | scripts/x.sh:12 | real table blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_M4" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CH M4 leaves first-cell | P1 | caught by leads() (rc=$(rc_of), want 7)"
+fi
+reset; printf '| foo__P1__bar **P2** | blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284; [ "$(rc_of)" = "7" ]; ck $? "paired dunder skip allows later **P2** to BLOCK (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+reset; printf '| x__p1**P2** | blocker |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284; [ "$(rc_of)" = "7" ]; ck $? "unpaired x__p1 does not swallow **P2** (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+reset; printf '| **P1__bar | note |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284; [ "$(rc_of)" = "0" ]; ck $? "unpaired **P1__bar identifier stays CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+_ch_u8="${UTF8_OK:-}"
+if [ -z "$_ch_u8" ]; then
+  for _l in C.UTF-8 en_US.UTF-8 UTF-8; do
+    [ "$(LC_ALL="$_l" bash -c "x=→; printf %s \${#x}" 2>/dev/null)" = "1" ] && _ch_u8="$_l" && break
+  done
+fi
+if [ -n "$_ch_u8" ]; then
+  for _u8b in "Found P1—blocker" "Found —P1—blocker" "| —__P1__— | blocker |"; do
+    reset; RUN_LC_ALL="$_ch_u8"; printf "%s\nCLEAN\n" "$_u8b" > "$TMP/reviewer-out"
+    run "$SRC" 2284; [ "$(rc_of)" = "7" ]; ck $? "UTF-8 adjacent blocking line ($_u8b) blocks rc=7 without towc crash (rc=$(rc_of))"
+    no_record; ck $? "  ...nothing recorded"
+  done
+  reset; RUN_LC_ALL="$_ch_u8"; printf "P0: 0 — p1—0\nCLEAN\n" > "$TMP/reviewer-out"
+  run "$SRC" 2284; [ "$(rc_of)" = "0" ]; ck $? "UTF-8 adjacent zero tail (P0: 0 — p1—0) stays CLEAN without towc crash (rc=$(rc_of))"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+else
+  fail "§CH UTF-8 adjacency check skipped: no UTF-8 locale on box"
+fi
+reset; printf '_P1_ — blocker\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284; [ "$(rc_of)" = "7" ]; ck $? "leading symmetric _P1_ — blocker still BLOCKS (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+reset; FIXTURE_NO_MUTATION=1
+printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| P15 | sed | that P1 row | _P2_ |\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284; [ "$(rc_of)" = "7" ]; ck $? "MUTATION ATTRIBUTION row with _P2_ in observed still BLOCKS (rc=$(rc_of), want 7)"
+no_record; ck $? "  ...nothing recorded"
+if [ -n "$_ch_u8" ]; then
+  reset; RUN_LC_ALL="$_ch_u8"; printf 'Found —P1 blocker\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$SRC" 2284; [ "$(rc_of)" = "0" ]; ck $? "UTF-8 prefix residual (Found —P1 blocker) stays CLEAN without towc crash (rc=$(rc_of))"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+else
+  fail "§CH UTF-8 prefix residual skipped: no UTF-8 locale on box"
+fi
+MUT_TB="$TMP/mutant-4732-tb.sh"
+sed 's@^    if (!_sev_bounded(t, a, b)) { rs = b + 1; continue }$@    if (0) { rs = b + 1; continue }@' "$SRC" > "$MUT_TB"; chmod +x "$MUT_TB"
+if cmp -s "$SRC" "$MUT_TB"; then fail "§CH tail_blocks mutant missed"; else
+  pass "§CH tail_blocks _sev_bounded mutant applied"
+  reset; printf 'P0: 0 — checked http2__p1__\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_TB" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CH tail_blocks mutant false-blocks http2__p1__ (rc=$(rc_of), want 7)"
+fi
+MUT_LD="$TMP/mutant-4732-ld.sh"
+sed 's@^  if (!_sev_bounded(s, DE - 1, DE)) { DE = 0; return 0 }$@  if (0) { DE = 0; return 0 }@' "$SRC" > "$MUT_LD"; chmod +x "$MUT_LD"
+if cmp -s "$SRC" "$MUT_LD"; then fail "§CH leads mutant missed"; else
+  pass "§CH leads _sev_bounded mutant applied"
+  reset; printf '| P1_MAX | scripts/x.sh:12 | note |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_LD" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CH leads mutant false-blocks | P1_MAX | (rc=$(rc_of), want 7)"
+fi
+MUT_DU="$TMP/mutant-4732-du.sh"
+sed 's/^    if (substr(s, a, 2) == "__" && .*$/    if (0) { rs = a + 1; continue }/' "$SRC" > "$MUT_DU"; chmod +x "$MUT_DU"
+if cmp -s "$SRC" "$MUT_DU"; then fail "§CH dunder mutant missed"; else
+  pass "§CH dunder outer-guard mutant applied"
+  reset; printf '| foo__P1__bar | mutant | row | UNVERIFIED |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_DU" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CH dunder mutant false-blocks | foo__P1__bar | (rc=$(rc_of), want 7)"
+fi
+rm -f "$MUT_CH" "$MUT_FO" "$MUT_M4" "$MUT_TB" "$MUT_LD" "$MUT_DU"; reset
+# ── §CI (#4665): quote-bearing MUTATION ATTRIBUTION rows & [P3] list-prefix / clause-bound cue ──
+echo; echo "§CI (#4665): quote-bearing MUTATION ATTRIBUTION rows & [P3] list-prefix / clause-bound cue"
+
+# (1) Real-world #4665 Comment 2, Comment 3, and 9f202d21 MUTATION ATTRIBUTION rows with quotes record CLEAN
+for _ci_row in \
+  '| `tests/test_index_docs_api.py` — provider error is an extraction failure, not a metering `"usage unavailable"` failure | remove guard | T1 | UNVERIFIED — `pytest` |' \
+  '| `scripts/record-review.sh:8555-8574` head-bound auto-rail veto (fresh + carry) | make `auto_rail_review_found_issues_check` `return 1`, or delete the second `case "$VERDICT"` block | `record-review.test.sh`: `#4704 trusted auto-rail review-found-issues for $SHA vetoes a fresh clean record (exit 3)`, ... | UNVERIFIED — `bash scripts/record-review.test.sh` |' \
+  '| `tests/test_index_docs_api.py` — provider 503 counts a failure and the job continues (`extraction_failures == 2`, `"usage unavailable"` absent) | set `self.unmeasured = True` | `test_docs` | traced: warning becomes "document extraction paused: token usage unavailable" |'; do
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ci_row" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CI(1) quote-bearing MUTATION ATTRIBUTION row records CLEAN (rc=$(rc_of), want 0)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+done
+
+# (2) Pipe-less quote-bearing MUTATION ATTRIBUTION row (§BX(20) parity) & unbalanced benign `"` record CLEAN
+reset; FIXTURE_NO_MUTATION=1
+printf '## MUTATION ATTRIBUTION\nassertion | mutant | reddened row | observed\n---|---|---|---\n`tests/test_index_docs_api.py` — provider 503 counts a failure (`"usage unavailable"` absent) | drop | T1 | UNVERIFIED |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CI(2a) pipe-less quote-bearing MUTATION ATTRIBUTION row records CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+reset; FIXTURE_NO_MUTATION=1
+printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `sed '\''s/"//'\''` | 503 counts a failure | `sed '\''s/"//'\''` | UNVERIFIED |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CI(2b) benign unbalanced single-quote in code cell + unquoted metadata records CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+reset; FIXTURE_NO_MUTATION=1
+printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` — 503 counts a failure (`"usage unavailable"` absent) | guard still runs | T1 | UNVERIFIED |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CI(2c) cue-less unquoted metadata + cue-less quoted span on quote-bearing row records CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+# (3) Real-world #4665 [P3] list-prefixed & cross-clause semicolon/sentence notes record CLEAN
+for _ci_p3 in \
+  '- [P3] scripts/x.sh:10 — so this is a body overstatement, not a code defect.' \
+  '* [P3] scripts/x.sh:10 — ...not a present defect.' \
+  '1. [P3] scripts/x.sh:10 — Not a correctness issue; the old path still runs.' \
+  '[P3] scripts/x.sh:10 — Not a correctness issue; the old path still runs.' \
+  '[P3] scripts/x.sh:10 — Not a correctness issue. The old path still runs.'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ci_p3" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CI(3) [P3] list-prefix / cross-clause note records CLEAN (rc=$(rc_of): $_ci_p3)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+done
+
+# (4) Adversarial fail-closed controls inside MUTATION ATTRIBUTION rows (all MUST refuse rc=7)
+for _ci_mut_blk in \
+  '| `tests/x.sh:1` | "2 blocking defects remain" | r | o |' \
+  '| `tests/x.sh:1` | "2 blocking defects" still open | r | o |' \
+  '| `tests/x.sh:1` | "fixed 2 blocking defects remain" | r | o |' \
+  '| `tests/x.sh:1` | "we closed 2 defects" still open | r | o |' \
+  '| `tests/x.sh:1` | "removed 3 issues" still open | r | o |' \
+  '| `tests/x.sh:1` | "some text" ; "fixed 2 blocking defects | remain" | x |' \
+  '| `tests/x.sh:1` | "2 blocking defects fixed. note" still open | r | o |' \
+  '| `tests/x.sh:1` | "a blocking defect was fixed. note" still open | r | o |' \
+  '| `sed '\''s/"//'\''` — "2 blocking defects remain" | m | r | o |' \
+  '| `tests/x.sh:1` — strip \" prefix; "2 blocking defects remain" | m | r | o |' \
+  '| `tests/x.sh:1` | "foo | 2 blocking defects remain" | o |' \
+  '| `tests/x.sh:1` | "2 blocking defects | remain" | o |' \
+  '| `sed '\''s/"//'\''` | "2 blocking defects | remain" | x |' \
+  '| `tests/x.sh:1` — "2 blocking defects \| remain" | m | r | o |' \
+  '| `tests/x.sh:1` | "2 blocking defects | "remain" | x |' \
+  '| `tests/x.sh:1` | "2 blocking defects | still open | x |' \
+  '| `tests/x.sh:1` | "2 blocking defects | x | "still open" |' \
+  '| `tests/x.sh:1` | "still open" | "2 blocking defects | x |' \
+  '| `tests/x.sh:1` | 2 blocking defects remain | "usage unavailable" | o |' \
+  '| `tests/x.sh:1` | 2 blocking defects remain | "still open" | o |' \
+  '| `tests/x.sh:1` | 2 blocking defects | "still open" | o |' \
+  '| 2 blocking defects | mutant | "foo | still open |' \
+  '| 2 blocking defects | "foo | bar" | still open |'; do
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ci_mut_blk" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CI(4) adversarial MUTATION ATTRIBUTION blocker still refuses rc=7 (got $(rc_of): $_ci_mut_blk)"
+  no_record; ck $? "  ...nothing recorded"
+done
+
+# (5) Adversarial fail-closed controls on [P3], p3_smear, and non-[P3] contrastive negation (all MUST refuse rc=7)
+for _ci_p3_blk in \
+  '- [P3] scripts/x.sh:1 — 2 defects remain.' \
+  '- [P3] scripts/x.sh:1 — a blocking defect.' \
+  '1. [P3] scripts/x.sh:1 — a defect remains.' \
+  '[P3] scripts/x.sh:1 — a defect in parser.py remains.' \
+  '[P3] scripts/x.sh:1 — a defect in obj.validate() is still open.' \
+  '[P3] scripts/x.sh:1 — a defect in v2.0 remains unresolved.' \
+  '[P3] scripts/x.sh:1 — a defect (e.g. parser.py) still remains.' \
+  '[P3] scripts/x.sh:1 — a defect in parser.py... still remains.' \
+  '[P3] scripts/x.sh:1 — a defect, still open.' \
+  'This is not a pre-existing bug.' \
+  'This is not a blocking defect.'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ci_p3_blk" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CI(5) adversarial [P3] / contrastive-negation line refuses rc=7 (got $(rc_of): $_ci_p3_blk)"
+  no_record; ck $? "  ...nothing recorded"
+done
+
+# (6) Mutation controls proving each #4665 fix is load-bearing
+MUT_CI1="$TMP/mutant-4665-mutflag.sh"
+sed 's/^      _mut_flag=1$/      _mut_flag=0/' "$SRC" > "$MUT_CI1"; chmod +x "$MUT_CI1"
+if cmp -s "$SRC" "$MUT_CI1"; then fail "§CI mut_flag mutant missed"; else
+  pass "§CI mut_flag mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/test_index_docs_api.py` — 503 counts a failure (`"usage unavailable"` absent) | drop | T1 | UNVERIFIED |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CI1" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CI mut_flag mutant reverts to rc=7 on 503 counts a failure (rc=$(rc_of), want 7)"
+fi
+
+MUT_CI2="$TMP/mutant-4665-p3cue.sh"
+sed 's/^      sub(.*_p3cue)$/      _p3cue = _cue/' "$SRC" > "$MUT_CI2"; chmod +x "$MUT_CI2"
+if cmp -s "$SRC" "$MUT_CI2"; then fail "§CI p3cue mutant missed"; else
+  pass "§CI p3cue mutant applied"
+  reset
+  printf '[P3] scripts/x.sh:10 — Not a correctness issue; the old path still runs.\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CI2" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CI p3cue mutant reverts to rc=7 on cross-clause [P3] note (rc=$(rc_of), want 7)"
+fi
+
+MUT_CI3="$TMP/mutant-4665-p3list.sh"
+sed 's#^  p3note = .*#  p3note = (line ~ /^[[:space:]]*\\[p3\\]([^[:alnum:]]|$)/)#' "$SRC" > "$MUT_CI3"; chmod +x "$MUT_CI3"
+if cmp -s "$SRC" "$MUT_CI3"; then fail "§CI p3list mutant missed"; else
+  pass "§CI p3list mutant applied"
+  reset
+  printf -- '- [P3] scripts/x.sh:10 — so this is a body overstatement, not a code defect.\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CI3" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CI p3list mutant reverts to rc=7 on bulleted [P3] note (rc=$(rc_of), want 7)"
+fi
+
+MUT_CI4="$TMP/mutant-4665-nomutgate.sh"
+sed 's/^      if (!mut_row && repair_led(cl)) continue$/      if (repair_led(cl)) continue/' "$SRC" > "$MUT_CI4"; chmod +x "$MUT_CI4"
+if cmp -s "$SRC" "$MUT_CI4"; then fail "§CI !mut_row repair_led mutant missed"; else
+  pass "§CI !mut_row repair_led mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "some text" ; "fixed 2 blocking defects | remain" | x |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CI4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI !mut_row mutant fails open (rc=0) on ; fixed 2 blocking defects inside comb (rc=$(rc_of), want 0)"
+fi
+
+MUT_CI5="$TMP/mutant-4665-openodd.sh"
+sed 's/^          open_odd = comb$/          open_odd = ""/' "$SRC" > "$MUT_CI5"; chmod +x "$MUT_CI5"
+if cmp -s "$SRC" "$MUT_CI5"; then fail "§CI open_odd mutant missed"; else
+  pass "§CI open_odd mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `sed '\''s/"//'\''` | "2 blocking defects | remain" | `sed '\''s/"//'\''` |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CI5" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI open_odd reset mutant fails open (rc=0) on benign odd quote before split live quote (rc=$(rc_of), want 0)"
+fi
+
+MUT_CI6="$TMP/mutant-4665-tailodd.sh"
+sed 's/^  if (mut_row && open_odd != "" && _is_live(s)) {$/  if (0) {/' "$SRC" > "$MUT_CI6"; chmod +x "$MUT_CI6"
+if cmp -s "$SRC" "$MUT_CI6"; then fail "§CI tail open_odd mutant missed"; else
+  pass "§CI tail open_odd mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "2 blocking defects | still open | x |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CI6" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI tail open_odd mutant fails open (rc=0) on single odd quote followed by even live cell (rc=$(rc_of), want 0)"
+fi
+
+MUT_CI7="$TMP/mutant-4665-unqlive.sh"
+sed 's/^      if (_is_live(unq)) /      if (0) /' "$SRC" > "$MUT_CI7"; chmod +x "$MUT_CI7"
+if cmp -s "$SRC" "$MUT_CI7"; then fail "§CI _is_live(unq) mutant missed"; else
+  pass "§CI _is_live(unq) mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | 2 blocking defects remain | "usage unavailable" | o |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CI7" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI _is_live(unq) mutant fails open (rc=0) on unquoted live blocker in cue-less-quote row (rc=$(rc_of), want 0)"
+fi
+
+MUT_CI8="$TMP/mutant-4665-livequote-plain.sh"
+sed 's/^  if (mut_row && emit_plain) {$/  if (0) {/' "$SRC" > "$MUT_CI8"; chmod +x "$MUT_CI8"
+if cmp -s "$SRC" "$MUT_CI8"; then fail "§CI emit_plain mutant missed"; else
+  pass "§CI emit_plain mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | 2 blocking defects | "still open" | o |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CI8" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI emit_plain mutant fails open (rc=0) when blocker count is unquoted and live cue is quoted (rc=$(rc_of), want 0)"
+fi
+
+MUT_CI9="$TMP/mutant-4665-tailodd-plain.sh"
+sed 's/^    emit_plain = 1$/    emit_plain = emit_plain/' "$SRC" > "$MUT_CI9"; chmod +x "$MUT_CI9"
+if cmp -s "$SRC" "$MUT_CI9"; then fail "§CI tail open_odd plain mutant missed"; else
+  pass "§CI tail open_odd plain mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| 2 blocking defects | mutant | "foo | still open |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CI9" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI tail open_odd plain mutant fails open (rc=0) when blocker count precedes unmatched odd quote (rc=$(rc_of), want 0)"
+fi
+
+rm -f "$MUT_CI1" "$MUT_CI2" "$MUT_CI3" "$MUT_CI4" "$MUT_CI5" "$MUT_CI6" "$MUT_CI7" "$MUT_CI8" "$MUT_CI9"; reset
+# ── §CJ (#4740): headless child disables match merge-one.sh even when poisoned to 0 in caller env ──
+echo; echo "§CJ (#4740): reviewer child disables (merge-one.sh parity)"
+reset; printf 'CLEAN\n' > "$TMP/reviewer-out"
+PI_SKIP_VERSION_CHECK=0 SKILL_ENFORCER_DISABLED=0 LOOP_ENFORCER_DISABLED=0 SLACK_BRIDGE_DISABLE=0 VISION_INTERCEPTOR_DISABLED=0 run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CJ clean run exits 0 with poisoned headless-disable caller env (rc=$(rc_of))"
+for _cj_var in PI_SKIP_VERSION_CHECK SKILL_ENFORCER_DISABLED LOOP_ENFORCER_DISABLED SLACK_BRIDGE_DISABLE VISION_INTERCEPTOR_DISABLED; do
+  grep -qx "${_cj_var}=1" "$TMP/pi-env.txt"; ck $? "§CJ reviewer child inherits ${_cj_var}=1"
+done
+MUT_CJ="$TMP/mutant-4740-headless-env.sh"
+sed 's/^export PI_SKIP_VERSION_CHECK=1 SKILL_ENFORCER_DISABLED=1 LOOP_ENFORCER_DISABLED=1 SLACK_BRIDGE_DISABLE=1 VISION_INTERCEPTOR_DISABLED=1$/# MUT_CJ stripped/' "$SRC" > "$MUT_CJ"; chmod +x "$MUT_CJ"
+if cmp -s "$SRC" "$MUT_CJ"; then fail "§CJ headless env mutant missed"; else
+  pass "§CJ headless env mutant applied"
+  reset; printf 'CLEAN\n' > "$TMP/reviewer-out"
+  PI_SKIP_VERSION_CHECK=0 SKILL_ENFORCER_DISABLED=0 LOOP_ENFORCER_DISABLED=0 SLACK_BRIDGE_DISABLE=0 VISION_INTERCEPTOR_DISABLED=0 run "$MUT_CJ" 2284
+  ! grep -qx 'LOOP_ENFORCER_DISABLED=1' "$TMP/pi-env.txt"; ck $? "§CJ mutant lets poisoned LOOP_ENFORCER_DISABLED=0 leak to reviewer child"
+fi
+rm -f "$MUT_CJ"; reset
+
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1762 ]; ck $? "assertion-count pin: >= 1762 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

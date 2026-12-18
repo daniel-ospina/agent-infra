@@ -65,15 +65,69 @@ kb() { du -sk "$1" 2>/dev/null | awk 'NR==1 {print $1}'; }
 # ── fixtures: package caches big enough to cross a 2MB bound ──────────────
 # The uv entries are real files, so `du` measures real bytes and the eviction
 # order (largest first) is verifiable.
+# ⛔ FSYNC BEFORE MEASURING (agent-infra#4742): under Linux ext4 delayed allocation (`delalloc`),
+# `dd if=/dev/zero` returns before extent-tree metadata blocks commit, so `du -sk` can drift
+# +8 KiB (measured: 5012 -> 5020 KiB on `4a.`) between `UV_BEFORE` and the post-reap check even
+# when zero entries were evicted. Flush + `os.fsync` every blob (and its dirs) via `python3`
+# (portable to macOS APFS and Linux ext4; GNU `dd conv=fsync` fails on macOS BSD `dd`).
 new_cache() { # $1 = dir, $2.. = sizes in KB
     local d="$1" n=0
     shift
     rm -rf "$d"
-    for s in "$@"; do
-        n=$((n + 1))
-        mkdir -p "$d/entry-$n"
-        dd if=/dev/zero of="$d/entry-$n/blob" bs=1024 count="$s" 2>/dev/null
-    done
+    [ "$#" -gt 0 ] || return 0
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$d" "$@" <<'PY'
+import errno, os, sys
+
+root = sys.argv[1]
+sizes = []
+for s in sys.argv[2:]:
+    kb = int(s)
+    if kb < 0:
+        raise ValueError(f"negative cache blob size: {kb}")
+    sizes.append(kb)
+
+entry_dirs = []
+for idx in range(1, len(sizes) + 1):
+    edir = os.path.join(root, f"entry-{idx}")
+    os.makedirs(edir, exist_ok=True)
+    entry_dirs.append(edir)
+
+chunk = b"\0" * 65536
+for edir, kb in zip(entry_dirs, sizes):
+    bpath = os.path.join(edir, "blob")
+    rem = kb * 1024
+    with open(bpath, "wb") as f:
+        while rem > 0:
+            n = min(rem, len(chunk))
+            f.write(chunk[:n])
+            rem -= n
+        f.flush()
+        os.fsync(f.fileno())
+
+for path in (*entry_dirs, root):
+    try:
+        dfd = os.open(path, os.O_RDONLY)
+    except OSError as e:
+        if e.errno == errno.EINVAL:
+            continue
+        raise
+    try:
+        os.fsync(dfd)
+    except OSError as e:
+        if e.errno != errno.EINVAL:
+            raise
+    finally:
+        os.close(dfd)
+PY
+    else
+        for s in "$@"; do
+            n=$((n + 1))
+            mkdir -p "$d/entry-$n"
+            dd if=/dev/zero of="$d/entry-$n/blob" bs=1024 count="$s" conv=fsync 2>/dev/null \
+                || dd if=/dev/zero of="$d/entry-$n/blob" bs=1024 count="$s" 2>/dev/null
+        done
+    fi
 }
 
 # ── stubs ────────────────────────────────────────────────────────────────

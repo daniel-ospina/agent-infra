@@ -12817,6 +12817,166 @@ testAsync("#1868 real Pi loader: discoverAndLoadExtensions + ExtensionRunner.emi
   }
 });
 
+
+testAsync("#4740: KIND=reviewer suppresses followUp recovery while refusing synchronously (floor + capacity)", async () => {
+  await withTempHome(async () => {
+    await withMarkerIsolated(async () => {
+      const prevMode = process.env.PI_MODE;
+      const prevKind = process.env.KIND;
+      process.env.PI_MODE = "print";
+      process.env.KIND = "reviewer";
+      try {
+        const { pi, fire, sent } = mockPi();
+        (reviewEnforcerFactory as any)(pi);
+        await fire("session_start");
+
+        const blockedPush = await fire("tool_call", { toolName: "bash", input: { command: "git push" } });
+        ok(blockedPush && blockedPush.block === true, "KIND=reviewer still refuses git push at 0 dispatches");
+        equal(blockedPush.terminate, false, "KIND=reviewer refusal stays non-terminating");
+        ok(String(blockedPush.reason).includes("ANCHOR (#3175)"), "tool result still carries the #3175 anchor");
+        ok(/do not dispatch/i.test(String(blockedPush.reason)), "tool result carries reviewer-role guidance");
+        equal(
+          sent.filter((s) => s.message?.customType === "reviewer-block-recovery").length,
+          0,
+          "KIND=reviewer must NOT queue a post-agent_end followUp recovery (would overwrite pi -p stdout)"
+        );
+
+        const blockedPipe = await fire("tool_call", {
+          toolName: "bash",
+          input: { command: `cd "$(pwd)" && gh pr diff 16617 --repo daniel-ospina/tortoise | sort -rn` },
+        });
+        ok(blockedPipe && blockedPipe.block === true, "KIND=reviewer refuses non-allowlisted read pipeline at 0 dispatches");
+        equal(blockedPipe.terminate, false, "non-allowlisted pipeline refusal is non-terminating");
+        equal(
+          sent.filter((s) => s.message?.customType === "reviewer-block-recovery").length,
+          0,
+          "still 0 followUp recoveries queued on subsequent refusals in KIND=reviewer"
+        );
+
+        // Micro-tier floor and capacity arms must also suppress followUp in KIND=reviewer.
+        fs.writeFileSync("/tmp/agent-issue-complexity", "micro\n");
+        const blockedMicro = await fire("tool_call", { toolName: "bash", input: { command: "git commit -m m" } });
+        ok(blockedMicro && blockedMicro.block === true, "KIND=reviewer micro floor still blocks");
+        equal(blockedMicro.terminate, false, "micro floor refusal stays non-terminating");
+
+        await fire("tool_result", { toolName: "task", details: SPAWN_FAILED });
+        const blockedCap = await fire("tool_call", { toolName: "bash", input: { command: "git push" } });
+        ok(blockedCap && blockedCap.block === true, "KIND=reviewer capacity arm still blocks");
+        equal(blockedCap.terminate, false, "capacity arm refusal stays non-terminating");
+        equal(
+          sent.filter((s) => s.message?.customType === "reviewer-block-recovery").length,
+          0,
+          "all 4 floor/capacity arms suppress followUp in KIND=reviewer"
+        );
+
+        const recoveryAudits = readAuditLines(auditLogPath()).filter(
+          (l) => l.event === "reviewer_preflight" && l.phase === "block_recovery"
+        );
+        equal(recoveryAudits.length, 4, "each KIND=reviewer refusal records a durable block_recovery audit row");
+        for (const row of recoveryAudits) {
+          equal(row.role, "reviewer", "audit row records role=reviewer");
+          equal(row.send_queued, false, "audit row records send_queued=false");
+          equal(row.skipped_reason, "reviewer_role_stdout_contract", "audit row records skipped_reason");
+        }
+      } finally {
+        if (prevKind === undefined) delete process.env.KIND; else process.env.KIND = prevKind;
+        if (prevMode === undefined) delete process.env.PI_MODE; else process.env.PI_MODE = prevMode;
+      }
+
+      // Regression parity: KIND=lane and unset KIND still queue followUp once per session.
+      for (const roleCase of [{ kind: "lane", expectRole: "harness" }, { kind: undefined, expectRole: "self" }]) {
+        const home2 = fs.mkdtempSync(resolvePath(os.tmpdir(), "re-4740-role-"));
+        const prevHome = process.env.HOME;
+        const prevMode2 = process.env.PI_MODE;
+        const prevKind2 = process.env.KIND;
+        process.env.HOME = home2;
+        process.env.PI_MODE = "print";
+        if (roleCase.kind === undefined) delete process.env.KIND;
+        else process.env.KIND = roleCase.kind;
+        try {
+          const { pi, fire, sent } = mockPi();
+          (reviewEnforcerFactory as any)(pi);
+          await fire("session_start");
+          await fire("tool_call", { toolName: "bash", input: { command: "git push" } });
+          const recs = sent.filter((s) => s.message?.customType === "reviewer-block-recovery");
+          equal(recs.length, 1, `role=${roleCase.expectRole} still queues followUp recovery`);
+          equal(recs[0].options?.deliverAs, "followUp", "queued as followUp");
+          equal(recs[0].options?.triggerTurn, true, "queued with triggerTurn: true");
+          const rows = readAuditLines(auditLogPath()).filter(
+            (l) => l.event === "reviewer_preflight" && l.phase === "block_recovery"
+          );
+          equal(rows.length, 1, `role=${roleCase.expectRole} logs one block_recovery row`);
+          equal(rows[0].role, roleCase.expectRole, `audit role matches ${roleCase.expectRole}`);
+          equal(rows[0].send_queued, true, "audit send_queued is true");
+          equal(rows[0].skipped_reason, undefined, "no skipped_reason when queued");
+        } finally {
+          if (prevKind2 === undefined) delete process.env.KIND; else process.env.KIND = prevKind2;
+          if (prevMode2 === undefined) delete process.env.PI_MODE; else process.env.PI_MODE = prevMode2;
+          if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+          fs.rmSync(home2, { recursive: true, force: true });
+        }
+      }
+    });
+  });
+});
+
+test("#4740: readsOnlyGhRead certifies review-pr.sh diff-tail pipelines (sha256sum, shasum, hex nonces) and refuses awk/sed/base64 writes", () => {
+  const positiveTailCommands = [
+    `cd "$(pwd)" && gh pr diff 16617 --repo daniel-ospina/tortoise | tr -d '\\r' | awk -v n='21fb94a30d4237503247eb43ba72e02e' 'NF{last=$0} END{printf "%s%s", n, last}' | sha256sum | cut -d' ' -f1`,
+    `cd "$(pwd)" && gh pr diff 16617 --repo daniel-ospina/tortoise | tr -d '\\r' | awk -v n='21fb94a30d4237503247eb43ba72e02e' 'NF{last=$0} END{printf "%s%s", n, last}' | shasum -a 256 | cut -d' ' -f1`,
+    // Random hex nonces matching [0-9]*e[0-9] used to hit sed's `[ewW]` pattern (~10.4% failure rate).
+    `cd "$(pwd)" && gh pr diff 16617 --repo daniel-ospina/tortoise | tr -d '\\r' | awk -v n='e41234567890abcdef1234567890abcd' 'NF{last=$0} END{printf "%s%s", n, last}' | sha256sum | cut -d' ' -f1`,
+    `cd "$(pwd)" && gh pr diff 16617 --repo daniel-ospina/tortoise | tr -d '\\r' | awk -v n='09e7abcdef0123456789abcdef012345' 'NF{last=$0} END{printf "%s%s", n, last}' | shasum -a 256 | cut -d' ' -f1`,
+    `gh pr view $(shasum -a 256 /tmp/x | cut -d' ' -f1)`,
+  ];
+  for (const cmd of positiveTailCommands) {
+    ok(readsOnlyGhRead(cmd), `diff-tail/checksum read must be certified: ${cmd}`);
+  }
+
+  const negativeWriteCommands = [
+    `gh pr diff 1 | awk 'BEGIN{system("id")}' | sha256sum`,
+    `gh pr diff 1 | awk '{print $0 > "/tmp/x"}' | sha256sum`,
+    `gh pr diff 1 | awk '{"id" | getline}' | shasum -a 256`,
+    `gh pr diff 1 | sed '1e /tmp/x' | sha256sum`,
+    `gh pr diff 1 | sed '/touch/e' | shasum -a 256`,
+    // Combined sed + awk pipeline must still run BOTH script guards (fail-closed).
+    `gh pr diff 1 | sed -n '1p' | awk -v n='e41234' '{print n}'`,
+    // base64 stays excluded because BSD base64 -o writes files.
+    `gh api repos/o/r/contents/x?ref=abc --jq .content | base64 -o /tmp/x`,
+    `cd "$(pwd)" && gh api "repos/o/r/contents/x?ref=abc" --jq .content | base64 -d`,
+  ];
+  for (const cmd of negativeWriteCommands) {
+    ok(!readsOnlyGhRead(cmd), `unsafe/excluded filter must stay refused: ${cmd}`);
+  }
+});
+
+testAsync("#4740: review-pr.sh diff-tail pipeline runs end-to-end under KIND=reviewer at 0 dispatches", async () => {
+  await withTempHome(async () => {
+    await withMarkerIsolated(async () => {
+      const prevMode = process.env.PI_MODE;
+      const prevKind = process.env.KIND;
+      process.env.PI_MODE = "print";
+      process.env.KIND = "reviewer";
+      const { pi, fire, sent } = mockPi();
+      (reviewEnforcerFactory as any)(pi);
+      try {
+        await fire("session_start");
+        const cmd = `cd "$(pwd)" && gh pr diff 16617 --repo daniel-ospina/tortoise | tr -d '\\r' | awk -v n='e41234567890abcdef1234567890abcd' 'NF{last=$0} END{printf "%s%s", n, last}' | sha256sum | cut -d' ' -f1`;
+        const res = await fire("tool_call", { toolName: "bash", input: { command: cmd } });
+        equal(res, undefined, "diff-tail checksum pipeline must pass at 0 dispatches in KIND=reviewer");
+        equal(sent.filter((s) => s.message?.customType === "reviewer-block-recovery").length, 0, "no recovery queued");
+        const passRow = readAuditLines(auditLogPath()).find(
+          (l) => l.event === "gate_pass" && l.reason === "read_only_no_dispatch"
+        );
+        ok(passRow, "gate_pass read_only_no_dispatch recorded");
+      } finally {
+        if (prevKind === undefined) delete process.env.KIND; else process.env.KIND = prevKind;
+        if (prevMode === undefined) delete process.env.PI_MODE; else process.env.PI_MODE = prevMode;
+      }
+    });
+  });
+});
+
 // ── Summary ──
 // Run the async factory tests strictly sequentially (they mutate process.env).
 for (const run of pending) await run();

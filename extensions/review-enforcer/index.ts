@@ -3636,7 +3636,7 @@ function mentionsGitWord(command: string): boolean {
  */
 const HARMLESS_SUBSTITUTION_PROGRAMS = new Set([
   "basename", "cut", "date", "dirname", "echo", "head", "hostname", "id", "jq", "mktemp",
-  "md5sum", "printf", "pwd", "readlink", "realpath", "seq", "sha256sum", "tail", "tr", "wc",
+  "md5sum", "printf", "pwd", "readlink", "realpath", "seq", "sha256sum", "shasum", "tail", "tr", "wc",
   "whoami",
 ]);
 
@@ -3893,6 +3893,8 @@ function isTrailingRedirectTarget(scan: ScanTokens, i: number): boolean {
 const READ_PIPELINE_FILTERS = new Set([
   "jq", "head", "tail", "cut", "tr", "wc", "grep", "rg", "cat", "column", "nl", "rev", "fold",
   "sed", "awk",
+  // #4740: pure read-only checksum stages used by scripts/review-pr.sh `diff-tail` (base64 stays excluded for BSD `-o`).
+  "sha256sum", "shasum",
 ]);
 
 /**
@@ -3929,7 +3931,7 @@ const PIPELINE_FILTER_FORBIDDEN_LONG = new Map<string, RegExp>([
   ["rg", /^--pre/], // `--pre=<PROGRAM>` runs it; `--pre-glob` only pairs with it
 ]);
 
-const DATA_FILTER_SCRIPT_EXECUTES =
+const SED_SCRIPT_EXECUTES =
   // The sed `e`/`w`/`W` COMMAND. The preceder class includes the QUOTES: a script is normally
   // written `sed '1e /tmp/x.sh'`, so the address is preceded by `'` and an anchor of `;{}` +
   // whitespace alone missed every real spelling of it (caught by re-running the probe).
@@ -3940,7 +3942,10 @@ const DATA_FILTER_SCRIPT_EXECUTES =
   // letter wherever it sits. Appending `'`/`}`/`"`/`/`/`\` covers the spellings measured escaping.
   // A script whose `e`/`w` is part of a word (`/end/`, `NR>1`, `print`) still reads, because the
   // lookahead refuses only a STANDALONE letter.
-  /(^|[;{}\s'"\/\\])(?:[0-9$,/]*|\/(?:\\.|[^\\/])*\/)\s*[ewW](?![A-Za-z])|s\/(?:\\.|[^\\/])*\/(?:\\.|[^\\/])*\/[a-z]*[ew]|system\s*\(|\b(?:print|printf)\b[^;{}]*[>|]|\|\s*getline/;
+  // #4740: split from awk so hex nonces (`n='e4...'`) in awk never hit sed's `[ewW]` rule.
+  /(^|[;{}\s'"\/\\])(?:[0-9$,/]*|\/(?:\\.|[^\\/])*\/)\s*[ewW](?![A-Za-z])|s\/(?:\\.|[^\\/])*\/(?:\\.|[^\\/])*\/[a-z]*[ew]/;
+const AWK_SCRIPT_EXECUTES =
+  /system\s*\(|\b(?:print|printf)\b[^;{}]*[>|]|\|\s*getline/;
 
 /**
  * Is the token at `k` part of a command substitution (`$(…)` or a backtick body)?
@@ -4106,7 +4111,8 @@ export function readsOnlyGhRead(command: string): boolean {
   //
   // The polarity is this function's throughout: an unrecognised stage is NOT a read, so it costs a
   // retry (`| head`, `| jq`) instead of certifying a program that ran with no reviewer verdict.
-  let sedOrAwkStage = false;
+  let sedStage = false;
+  let awkStage = false;
   for (let i = 1; i < scan.tokens.length; i++) {
     // ⛔ NO DATA SKIP BEFORE THE STAGE TEST (#2206 review, P0). `isData(i)` here skipped a QUOTED
     // stage word, and a quoted stage is still executed: `gh pr view 1 | "sort" -o /tmp/f` was
@@ -4121,7 +4127,8 @@ export function readsOnlyGhRead(command: string): boolean {
     // above already governs the STAGE token; what precedes the pipe is irrelevant to that test.
     const w = word(i);
     if (!READ_PIPELINE_FILTERS.has(w)) return false;
-    if (w === "sed" || w === "awk") sedOrAwkStage = true;
+    if (w === "sed") sedStage = true;
+    else if (w === "awk") awkStage = true;
   }
 
   // (4b) A data filter is only a data filter while its FLAGS cannot name a program or open an
@@ -4164,7 +4171,8 @@ export function readsOnlyGhRead(command: string): boolean {
   // walk cannot see the script's own words. The construct test therefore runs over the command
   // TEXT, and it is the fail-closed direction: the over-approximation can only REFUSE a command
   // that carries an execute/write construct somewhere, never certify one that does.
-  if (sedOrAwkStage && DATA_FILTER_SCRIPT_EXECUTES.test(command)) return false;
+  if (sedStage && SED_SCRIPT_EXECUTES.test(command)) return false;
+  if (awkStage && AWK_SCRIPT_EXECUTES.test(command)) return false;
 
   // (2) Every gh invocation is a READ, and there is at least one.
   let seen = false;
@@ -9745,9 +9753,11 @@ export default function (pi: ExtensionAPI) {
       // that delivery order is not cause — and because `dispatchFloorRefusal` also builds the tool
       // result, the "(see the ANCHOR line)" pointer in the templates resolves on EVERY refusal, not
       // only on the first one the session happens to deliver.
-      const body = dispatchFloorRefusal(tier, reviewerRole, read, toolCallId, message, rawCommand);
+      // #4740: KIND=reviewer (pi -p) already reads the synchronous refusal in its tool result;
+      // queueing a post-agent_end followUp turn overwrites stdout and discards diff-tail/findings.
       let sendQueued = false;
-      if (typeof (pi as { sendMessage?: unknown }).sendMessage === "function") {
+      if (reviewerRole !== "reviewer" && typeof (pi as { sendMessage?: unknown }).sendMessage === "function") {
+        const body = dispatchFloorRefusal(tier, reviewerRole, read, toolCallId, message, rawCommand);
         try {
           (pi as any).sendMessage(
             { customType: "reviewer-block-recovery", content: body, display: true },
@@ -9759,9 +9769,11 @@ export default function (pi: ExtensionAPI) {
       }
       logGateEvent("reviewer_preflight", {
         phase: "block_recovery",
+        role: reviewerRole,
         tier: tier === "" ? "unlabeled" : tier,
         tier_source: tierSourceFor(tier),
         send_queued: sendQueued,
+        ...(reviewerRole === "reviewer" ? { skipped_reason: "reviewer_role_stdout_contract" } : {}),
         // #3175: the anchored refusal record — what the refusal CLAIMED about the effect, and the
         // call it claimed it about. `effect: not_applied` is the host contract for a blocked call
         // (pi-agent-core: `beforeResult.block` → immediate error result, the tool never runs) and
