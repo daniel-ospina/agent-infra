@@ -251,6 +251,50 @@ repo_is_review_gated() {
   done
   return 1
 }
+_AR_HERE="$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "${BASH_SOURCE[0]:-$0}")"
+auto_rail_surface_gate() { # <repo> <pr> <head> <base_br> -> 0 allow, 1 refuse
+  local repo="${1:-}" pr="${2:-}" head_sha="${3:-}" base_br="${4:-}"
+  local _sp_py="$_AR_HERE/surface_policy.py" _act_rc=0 _sp_rc=0 _da_rc=0 _sv="" _pdir=""
+  if [ ! -f "$_sp_py" ]; then
+    log_line "$repo #$pr SURFACE-POLICY-REFUSED: missing $_sp_py (fail-closed)"
+    return 1
+  fi
+  python3 "$_sp_py" is-active --repo "$repo" >/dev/null 2>&1 || _act_rc=$?
+  if [ "$_act_rc" -eq 1 ]; then
+    return 0
+  fi
+  if [ "$_act_rc" -ne 0 ]; then
+    log_line "$repo #$pr SURFACE-POLICY-REFUSED: config error (is-active rc=$_act_rc, fail-closed)"
+    return 1
+  fi
+  if [ -z "$head_sha" ] || [ -z "$base_br" ]; then
+    log_line "$repo #$pr SURFACE-POLICY-REFUSED: missing head_sha or base_br (fail-closed)"
+    return 1
+  fi
+  _sv="$(python3 "$_sp_py" evaluate --repo "$repo" --pr "$pr" --head-sha "$head_sha" --expected-base-ref "$base_br")" || _sp_rc=$?
+  if [ "$_sp_rc" -eq 0 ] && [ "$_sv" = "PASS" ]; then
+    return 0
+  fi
+  _da_rc=0
+  python3 "$_sp_py" ensure-auto-disabled --repo "$repo" --pr "$pr" >/dev/null 2>&1 || _da_rc=$?
+  if [ "$_da_rc" -ne 0 ]; then
+    log_line "$repo #$pr SURFACE-POLICY-WARN: ensure-auto-disabled failed (rc=$_da_rc)"
+  fi
+  if [ "$_sp_rc" -eq 0 ]; then
+    case "$_sv" in
+      PARK_HUMAN_*)
+        _pdir="$(python3 "$_sp_py" resolve-park-state-dir 2>/dev/null)" || _pdir=""
+        if [ -n "$_pdir" ]; then
+          if ! python3 "$_sp_py" park-write --state-dir "$_pdir" --pr "$pr" --head "$head_sha" \
+               --reason "surface-policy: $_sv (human decision required)" --origin human >/dev/null 2>&1; then
+            log_line "$repo #$pr SURFACE-POLICY-WARN: park-write failed in $_pdir for $_sv"
+          fi
+        fi ;;
+    esac
+  fi
+  log_line "$repo #$pr SURFACE-POLICY-REFUSED verdict=${_sv:-<error>} rc=$_sp_rc da_rc=$_da_rc"
+  return 1
+}
 # The batch driver's per-PR wall bound. The same number and the same meaning as `RAIL_MAX_S`: an attempt
 # that has not reached a verdict is TERM'd by the driver, which then reports the rail-run state `killed`
 # (never a refusal, never a landing). One knob per surface so a box can tune them independently.
@@ -2509,9 +2553,11 @@ for p in prs:
         if k not in g or (c.get("databaseId") or 0) > (g[k].get("databaseId") or 0): g[k]=c
     redn=inflight=0
     surface_blocked=False
+    saw_surf=False
     for k,c in g.items():
         st,co=c.get("status"),c.get("conclusion")
-        is_surf="surface-guard" in (k or "").lower()
+        is_surf=((k or "").rsplit("/",1)[-1].strip().lower()=="surface-guard")
+        if is_surf: saw_surf=True
         if st and st!="COMPLETED":
             inflight+=1
             if is_surf: surface_blocked=True
@@ -2527,6 +2573,9 @@ for p in prs:
     if review_gated:
         if not g:
             print("%s #%s review-gated deferred: checks-unmeasured (0 check-runs reported yet)" % (repo, p["number"]), file=sys.stderr)
+            continue
+        if not saw_surf:
+            print("%s #%s review-gated deferred: surface-guard missing" % (repo, p["number"]), file=sys.stderr)
             continue
         if surface_blocked:
             print("%s #%s review-gated deferred: surface-guard not green (failed/in-flight/cancelled/stale/skipped/neutral)" % (repo, p["number"]), file=sys.stderr)
@@ -2603,8 +2652,8 @@ PY
         # `else` of `gh … && [ -s … ]` is the status of the COMPOUND, not of `gh`, so the diagnostic
         # named a status nothing had read. Captured, the two facts are distinguishable: "gh failed"
         # (rc != 0) and "gh succeeded and listed nothing" (rc 0, empty map) are different outages.
-        gh pr list --repo "$repo" --state open --limit 100 --json number,headRefOid \
-          --jq '.[] | "\(.number)\t\(.headRefOid)"' > "$_heads_file" 2>> "$LOG"; _ghrc=$?
+        gh pr list --repo "$repo" --state open --limit 100 --json number,headRefOid,baseRefName \
+          --jq '.[] | "\(.number)\t\(.headRefOid)\t\(.baseRefName)"' > "$_heads_file" 2>> "$LOG"; _ghrc=$?
         if [ "$_ghrc" -eq 0 ] && [ -s "$_heads_file" ]; then
           _batch_n=0
           # ⛔ THE GROUP FILE IS UNIQUE PER DISPATCH AND IS NEVER HANDED OUT UNDER A NAME THE ACTUATOR WILL
@@ -2652,11 +2701,15 @@ PY
               continue
             fi
             _bhead=$(awk -F'\t' -v p="$pr" '$1 == p { print $2; exit }' "$_heads_file")
+            _bbase=$(awk -F'\t' -v p="$pr" '$1 == p { print $3; exit }' "$_heads_file")
             if [ -z "${_bhead:-}" ]; then
               # ⛔ A GROUP PLANNED WITHOUT A HEAD CANNOT REFUSE AN AMBIGUOUS HEAD, which is one of the
               # three cases #4176 requires to fail closed. So it is not planned at all: the PR keeps the
               # per-PR path below, which reads its head itself.
               log_line "$repo #$pr not batched — the ONE head read carries no head for it; a group planned against an unknown head cannot refuse an ambiguous one, so it goes down the per-PR path instead"
+              continue
+            fi
+            if ! auto_rail_surface_gate "$repo" "$pr" "$_bhead" "${_bbase:-}"; then
               continue
             fi
             # ⛔ THE LEDGER THE GROUP ARM WRITES IS READ HERE, BEFORE THE ROW IS WRITTEN (#4176 round 2).
@@ -2765,9 +2818,15 @@ PY
       # with an EMPTY head, which no later pass's real head can ever match — so the same PR was railed
       # again every interval, each launch taking a MAX slot from the candidates this actuator exists to
       # serve. Skip the candidate instead, and say so.
-      head=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid 2>/dev/null) \
+      _hrow=$(gh pr view "$pr" --repo "$repo" --json headRefOid,baseRefName --jq '"\(.headRefOid)\t\(.baseRefName)"' 2>/dev/null) \
         || { log_line "$repo #$pr HEAD-READ-FAILED: gh rc=$? — skipping this candidate (a cooldown keyed to an empty head would re-rail it every pass)"; continue; }
+      head="${_hrow%%$'\t'*}"
+      base_br="${_hrow#*$'\t'}"
+      [ "$base_br" = "$_hrow" ] && base_br=""
       [ -n "$head" ] || { log_line "$repo #$pr HEAD-READ-FAILED: gh returned an empty head — skipping this candidate"; continue; }
+      if ! auto_rail_surface_gate "$repo" "$pr" "$head" "$base_br"; then
+        continue
+      fi
       # ⛔ THE ONE DECISION THIS CHANGE ADDS, AND IT IS MADE FROM THE ATTESTATION AT THE HEAD THAT WOULD
       # MERGE (#3489). `at-head` is today's behaviour, untouched, below. Anything else is decided by
       # `review_candidate_arm` — which is NOT simply "review it": a RED head with a marker is handed to

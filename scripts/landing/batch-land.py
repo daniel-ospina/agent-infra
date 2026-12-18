@@ -82,9 +82,11 @@ over it), so a file whose planned head is no longer the live head refuses the wh
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import re
 import sys
+from pathlib import Path
 
 _LANDING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _LANDING_DIR not in sys.path:
@@ -92,6 +94,19 @@ if _LANDING_DIR not in sys.path:
 
 import bulk  # noqa: E402  (sibling import by absolute path above)
 import landability  # noqa: E402
+
+
+def _load_surface_policy():
+    if "surface_policy" in sys.modules:
+        return sys.modules["surface_policy"]
+    sp_path = Path(__file__).resolve().parent.parent / "orchestrator-harness" / "surface_policy.py"
+    spec = importlib.util.spec_from_file_location("surface_policy", sp_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load surface_policy.py from {sp_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["surface_policy"] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 PR_COL = re.compile(r"^\s*(\d+)\b")
 # The rail's own words for the refusals that only a NEW HEAD can change — `auto-rail.sh`'s
@@ -235,17 +250,12 @@ CI_ONLY_BLOCKS = frozenset({
 })
 
 
-def _surface_guard_blocked(row):
-    """Fail-closed on surface-guard failed, in-flight, untested (cancelled/stale), or not-tested (skipped/neutral)."""
-    for bucket in ("failed", "in_flight", "untested", "not_tested"):
-        for item in (row.get(bucket) or []):
-            name = item if isinstance(item, str) else (item.get("name") if isinstance(item, dict) else str(item))
-            if "surface-guard" in name.lower():
-                return True
-    return False
+def _surface_guard_blocked(row, repo=""):
+    """Delegate Option A+ surface gating unconditionally to surface_policy.row_surface_blocked()."""
+    return _load_surface_policy().row_surface_blocked(row, fallback_repo=repo)
 
 
-def plan_rows(rows, expect, review_gated=False):
+def plan_rows(rows, expect, review_gated=False, repo=""):
     """Split the bulk read into LAND / REFUSED / UNVERIFIABLE, and re-check the expected heads.
 
     OVERRIDES: full-CI-wait precondition in `batch-land.py` — owner ruling 2026-12-10: under
@@ -265,8 +275,9 @@ def plan_rows(rows, expect, review_gated=False):
             continue
         verdict = r.get("verdict") or "UNKNOWN"
         binding = r.get("binding") or ""
-        if review_gated and _surface_guard_blocked(r):
-            refused.append((pr, "BLOCKED(surface-guard)"))
+        if _surface_guard_blocked(r, repo=repo):
+            sv = r.get("surface_verdict") or "MISSING"
+            refused.append((pr, f"BLOCKED(surface-policy:{sv})"))
         elif verdict in ("AT", "CARRY"):
             land.append(r)
         elif review_gated and verdict in CI_ONLY_BLOCKS and binding in ("AT", "CARRY"):
@@ -437,10 +448,53 @@ def drive_review_gated(land, args, repo, repo_dir=None, normalizer=None):
                 print(f"BATCH-RESULT pr={pr} head={head[:12]} state=refused reason=carry-revalidate-failed", flush=True)
                 bad.append(pr)
                 continue
-            re_land, _re_ref, _re_unv, _re_mis = plan_rows([fresh], {pr: head.lower()}, review_gated=True)
+            re_land, _re_ref, _re_unv, _re_mis = plan_rows([fresh], {pr: head.lower()}, review_gated=True, repo=repo)
             if not re_land:
                 write_out(args, repo, pr, f"BATCH-RAIL pr={pr} mode=review-gated head={head} state=refused rc=1 confirmed_merged=false\nCARRY-STALE verdict={fresh.get('verdict')} binding={fresh.get('binding')}\n")
                 print(f"BATCH-RESULT pr={pr} head={head[:12]} state=refused reason=carry-stale verdict={fresh.get('verdict')} binding={fresh.get('binding')}", flush=True)
+                bad.append(pr)
+                continue
+        # Live Option A+ re-check right before direct merge (#4747): never trust a stale surface_verdict.
+        _sp = _load_surface_policy()
+        effective_repo = r.get("repo") or repo
+        try:
+            sp_active = _sp.is_active_repo(effective_repo)
+        except Exception as exc:
+            write_out(args, repo, pr, f"BATCH-RAIL pr={pr} mode=review-gated head={head} state=refused rc=2 confirmed_merged=false\nSURFACE-POLICY-REFUSED error={exc}\n")
+            print(f"BATCH-RESULT pr={pr} head={head[:12]} state=refused reason=surface-policy-error error={exc}", flush=True)
+            bad.append(pr)
+            continue
+        if sp_active:
+            expected_base = str(r.get("base") or "").strip()
+            if not _sp.verdict_allows_land(r.get("surface_verdict")) or not expected_base:
+                sv_plan = r.get("surface_verdict") or "MISSING"
+                write_out(args, repo, pr, f"BATCH-RAIL pr={pr} mode=review-gated head={head} state=refused rc=1 confirmed_merged=false\nSURFACE-POLICY-REFUSED verdict={sv_plan} base={expected_base or '-'}\n")
+                print(f"BATCH-RESULT pr={pr} head={head[:12]} state=refused reason=surface-policy-refused verdict={sv_plan}", flush=True)
+                bad.append(pr)
+                continue
+
+            def _bl_gh_text(gh_args):
+                gres = run(["gh", *gh_args], timeout=args.rail_max)
+                if gres.returncode != 0:
+                    raise RuntimeError((gres.stderr or gres.stdout or "").strip()[:200])
+                return gres.stdout or ""
+
+            try:
+                live_verdict, _, _ = _sp.evaluate_surface_policy(
+                    effective_repo,
+                    pr,
+                    head_sha=head,
+                    expected_base_ref=expected_base,
+                    gh_text_fn=_bl_gh_text,
+                )
+            except Exception as exc:
+                write_out(args, repo, pr, f"BATCH-RAIL pr={pr} mode=review-gated head={head} state=refused rc=2 confirmed_merged=false\nSURFACE-POLICY-REFUSED error={exc}\n")
+                print(f"BATCH-RESULT pr={pr} head={head[:12]} state=refused reason=surface-policy-error error={exc}", flush=True)
+                bad.append(pr)
+                continue
+            if not _sp.verdict_allows_land(live_verdict):
+                write_out(args, repo, pr, f"BATCH-RAIL pr={pr} mode=review-gated head={head} state=refused rc=1 confirmed_merged=false\nSURFACE-POLICY-REFUSED verdict={live_verdict}\n")
+                print(f"BATCH-RESULT pr={pr} head={head[:12]} state=refused reason=surface-policy-refused verdict={live_verdict}", flush=True)
                 bad.append(pr)
                 continue
         print(
@@ -714,7 +768,7 @@ def main(argv=None):
         return die(str(exc))
 
     rows = bulk.plan([pr for pr, _h, _o in targets], repo_dir, repo, normalizer, args.jobs)
-    land, refused, unverifiable, mismatched = plan_rows(rows, expect, review_gated=args.review_gated)
+    land, refused, unverifiable, mismatched = plan_rows(rows, expect, review_gated=args.review_gated, repo=repo)
 
     # ── the plan, always printed: the group is the decision this driver exists to make ─────────
     print(

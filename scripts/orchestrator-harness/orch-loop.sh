@@ -754,6 +754,10 @@ gh_bounded() {
 for _wt_cand in "$O/worker-terminal.sh" "$(dirname "${BASH_SOURCE[0]:-$0}")/worker-terminal.sh"; do
   [ -f "$_wt_cand" ] && { WT_MOD="$_wt_cand"; break; }
 done
+_SP_PY=""
+for _sp_c in "$O/surface_policy.py" "$(dirname "${BASH_SOURCE[0]:-$0}")/surface_policy.py"; do
+  [ -f "$_sp_c" ] && { _SP_PY="$_sp_c"; break; }
+done
 [ -n "${WT_MOD:-}" ] && . "$WT_MOD"
 # ⛔ A PRESENT-BUT-STALE COPY IS THE SAME DEFECT AS AN ABSENT ONE: if the module does not define the
 # verbs this controller actually calls, a spawn silently becomes "no session", the census reports an
@@ -4493,9 +4497,62 @@ park_ctrl() { # park_ctrl <pr> <head> <reason…> — returns non-zero when the 
   # The guard trusts a stamp only when that head is the row's head, so a stamp can never outlive its
   # own park and outrank a later hand-written one. Written in ONE `printf`, not two, so the two
   # fields cannot disagree. The human counterpart is `scripts/orchestrator-harness/park-human.sh`.
-  printf '%s %s\n' "$2" 'harness' > "$O/state/parkorigin-$1" \
-    && printf '%s\n' "$3" > "$O/state/parkreason-$1" \
-    && printf '%s\n' "$2" > "$O/state/parked-$1"
+  # Atomic park write with fcntl.flock, parkreason -> parkorigin -> parked order, --preserve-human,
+  # and 3-file snapshot rollback (#4747). Kept self-contained inline (ZERO column-0 '}' lines) for
+  # sed extraction tests (pr-dispatch.test.sh, test-gates.sh, cloud-cell-record-dep.test.sh, pr-review-order.test.sh).
+  python3 -c '
+import fcntl, os, stat, sys
+sd, pr, head, reason = sys.argv[1:5]
+if not pr.isdigit() or int(pr) <= 0 or not reason.strip() or not head or any(c.isspace() for c in head):
+    sys.exit(2)
+os.makedirs(sd, exist_ok=True)
+def snap(p):
+    try:
+        st = os.lstat(p)
+        if not stat.S_ISREG(st.st_mode): return ("other", b"", 0o644)
+        with open(p, "rb") as f: return ("reg", f.read(), stat.S_IMODE(st.st_mode))
+    except FileNotFoundError:
+        return ("missing", b"", 0o644)
+def wr(p, data):
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        mv = memoryview(data); off = 0
+        while off < len(mv):
+            w = os.write(fd, mv[off:])
+            if w <= 0: raise OSError("short write")
+            off += w
+    finally:
+        os.close(fd)
+def restore(snaps):
+    for p, k, b, m in snaps:
+        if k == "reg":
+            try: wr(p, b); os.chmod(p, m)
+            except OSError: pass
+        elif k == "missing":
+            try: os.unlink(p)
+            except OSError: pass
+rp = os.path.join(sd, "parkreason-" + pr)
+op = os.path.join(sd, "parkorigin-" + pr)
+pp = os.path.join(sd, "parked-" + pr)
+lfd = os.open(os.path.join(sd, ".park-" + pr + ".lock"), os.O_RDWR | os.O_CREAT, 0o644)
+try:
+    fcntl.flock(lfd, fcntl.LOCK_EX)
+    sr, so, sp = snap(rp), snap(op), snap(pp)
+    cp = sp[1].decode("utf-8", "replace").strip() if sp[0] == "reg" else ""
+    co = so[1].decode("utf-8", "replace").strip() if so[0] == "reg" else ""
+    if cp == head and co == head + " human":
+        sys.exit(0)
+    snaps = ((rp, sr[0], sr[1], sr[2]), (op, so[0], so[1], so[2]), (pp, sp[0], sp[1], sp[2]))
+    try:
+        wr(rp, (reason + "\n").encode("utf-8"))
+        wr(op, (head + " harness\n").encode("utf-8"))
+        wr(pp, (head + "\n").encode("utf-8"))
+    except BaseException:
+        restore(snaps)
+        raise
+finally:
+    os.close(lfd)
+' "$O/state" "$1" "$2" "$3" 2>/dev/null
 }
 
 # Merge priority: PR work OUTRANKS new work and is dispatched FIRST. It is a LEVEL, not a barrier —
@@ -6675,6 +6732,7 @@ while true; do
   # own: SWEEP_LIST is SCOPE-FILTERED (`SCOPE=own` keeps only `-tm$|-cap$|^fix/`), so gating on it would
   # read 0 un-owned while the repo held fifty — and open the issue path, the exact defect this removes.
   OPEN_ROWS="$(cat "$O/state/last-open-prs" 2>/dev/null || true)"
+  refresh_parked_counts() {
   # [parked-count:begin] (extracted and DRIVEN by test-gates.sh — keep the marker)
   SEL_PARKED=0
   _nrows=0
@@ -6700,6 +6758,8 @@ while true; do
     if ! pr_owned "$_op" "$_osha" "$_obr"; then SEL_PARKED=$(( SEL_PARKED + 1 )); fi
   done
   # [parked-count:end]
+  }
+  refresh_parked_counts
   prune_orphan_markers "$OPEN_ROWS" "${_nrows:-0}"
   # [select-population:begin] (extracted and DRIVEN by test-gates.sh — keep the markers)
   FIRST_PR="-"; SEL_OWN=0; SEL_UNOWNED=0
@@ -7020,6 +7080,75 @@ while true; do
          disp "$PR" "${HEAD_N:--}" "$CLAIM_SEL_VERDICT" wait "${CLAIM_SEL_VERDICT}: ${CLAIM_SEL_WHY:-registry unreadable} (fail-closed)"
          continue ;;
     esac
+    # ── OPTION A+ SURFACE POLICY GATE (#4747) — runs BEFORE [redfix], [parked-guard], and action arms ──
+    SURF_VERDICT="PASS"
+    BASE_BR=""
+    _sp_active=0
+    if [ -n "${_SP_PY:-}" ] && [ -f "$_SP_PY" ]; then
+      _sp_act_rc=0
+      python3 "$_SP_PY" is-active --repo "$OR" >/dev/null 2>&1 || _sp_act_rc=$?
+      if [ "$_sp_act_rc" -eq 0 ]; then
+        _sp_active=1
+      elif [ "$_sp_act_rc" -ne 1 ]; then
+        echo "#$PR SURFACE-CONFIG-ERROR (is-active rc=$_sp_act_rc) — fail-closed" >>"$LOG"
+        disp "$PR" "${HEAD_N:--}" surface-config wait "surface-policy config error (fail-closed)"
+        continue
+      fi
+    fi
+    if [ "$_sp_active" = "1" ]; then
+      if [ -n "${HEAD_N:-}" ] \
+         && [ "$(cat "$O/state/parked-$PR" 2>/dev/null)" = "$HEAD_N" ] \
+         && [ "$(cat "$O/state/parkorigin-$PR" 2>/dev/null)" = "$HEAD_N human" ]; then
+        if ! python3 "$_SP_PY" ensure-auto-disabled --repo "$OR" --pr "$PR" >>"$LOG" 2>&1; then
+          echo "#$PR SURFACE-PARK-HUMAN: ensure-auto-disabled FAILED (fail-closed)" >>"$LOG"
+          disp "$PR" "$HEAD_N" surface-human-park wait "human park at head; ensure-auto-disabled FAILED"
+          continue
+        fi
+        echo "#$PR SKIPPED (human-parked at head=$HEAD_N — surface-policy fast-path)" >>"$LOG"
+        disp "$PR" "$HEAD_N" surface-human-park wait "human-parked at head"
+        continue
+      fi
+      BASE_BR="$(gh_bounded pr view "$PR" --repo "$OR" --json baseRefName --jq .baseRefName 2>/dev/null)"
+      if [ -z "${HEAD_N:-}" ] || [ -z "${BASE_BR:-}" ]; then
+        echo "#$PR SURFACE-POLICY-ERROR: missing head_sha or baseRefName (fail-closed)" >>"$LOG"
+        disp "$PR" "${HEAD_N:--}" surface-error wait "missing head_sha or baseRefName (fail-closed)"
+        continue
+      fi
+      if ! SURF_VERDICT="$(python3 "$_SP_PY" evaluate --repo "$OR" --pr "$PR" --head-sha "$HEAD_N" --expected-base-ref "$BASE_BR")"; then
+        echo "#$PR SURFACE-POLICY-ERROR: evaluate failed (fail-closed)" >>"$LOG"
+        disp "$PR" "$HEAD_N" surface-error wait "surface-policy evaluate failed (fail-closed)"
+        continue
+      fi
+      case "${SURF_VERDICT:-}" in
+        PASS) : ;;
+        PARK_HUMAN_*)
+          _da_rc=0
+          python3 "$_SP_PY" ensure-auto-disabled --repo "$OR" --pr "$PR" >>"$LOG" 2>&1 || _da_rc=$?
+          if [ "$_da_rc" -ne 0 ]; then
+            echo "#$PR SURFACE-POLICY-WARN ($SURF_VERDICT): ensure-auto-disabled FAILED (rc=$_da_rc) — continuing to park" >>"$LOG"
+          fi
+          if ! python3 "$_SP_PY" park-write --state-dir "$O/state" --pr "$PR" --head "$HEAD_N" \
+               --reason "surface-policy: $SURF_VERDICT (human decision required; re-push to re-arm)" --origin human >>"$LOG" 2>&1; then
+            echo "#$PR SURFACE-PARK-WRITE-FAILED ($SURF_VERDICT) — fail-closed" >>"$LOG"
+            disp "$PR" "$HEAD_N" "$SURF_VERDICT" wait "surface park-write failed (fail-closed)"
+            continue
+          fi
+          echo "#$PR PARKED (human): $SURF_VERDICT at head=$HEAD_N" >>"$LOG"
+          disp "$PR" "$HEAD_N" "$SURF_VERDICT" wait "parked (human): $SURF_VERDICT"
+          continue ;;
+        HOLD_*)
+          if ! python3 "$_SP_PY" ensure-auto-disabled --repo "$OR" --pr "$PR" >>"$LOG" 2>&1; then
+            echo "#$PR SURFACE-HOLD ($SURF_VERDICT): ensure-auto-disabled FAILED (fail-closed)" >>"$LOG"
+            disp "$PR" "$HEAD_N" "$SURF_VERDICT" wait "surface hold ($SURF_VERDICT); ensure-auto-disabled FAILED"
+            continue
+          fi
+          echo "#$PR SURFACE-HOLD ($SURF_VERDICT) at head=$HEAD_N — merge/auto blocked; unrelated fixers allowed" >>"$LOG" ;;
+        *)
+          echo "#$PR SURFACE-POLICY-ERROR: unknown verdict '${SURF_VERDICT:-<empty>}' (fail-closed)" >>"$LOG"
+          disp "$PR" "$HEAD_N" surface-error wait "unknown surface-policy verdict (fail-closed)"
+          continue ;;
+      esac
+    fi
     # [redfix:begin] (extracted and DRIVEN by red-fixer.test.sh — keep the markers)
     # ⛔ CASCADE LEVEL 3 (fix a PR) OPENS HERE. The red-fixer role is the pre-cascade body's L3: it
     # turns a rail REFUSAL into a fixer lane. `|| :` because red-fixer.test.sh drives this block
@@ -7106,16 +7235,22 @@ while true; do
           # (`merge-one.sh` writes `parked` without a reason), which is exactly the one this branch is
           # entitled to lift when the tree it complained about is gone.
           RF_WHY="$(cat "$O/state/parkreason-$PR" 2>/dev/null)"
-          case "${RF_WHY:-}" in
-            ''|*'RED TREE'*|*'rail refused'*)
-              # ⛔ THE ORIGIN GOES WITH THE REASON (agent-infra#4126). A lifted park that left
-              # `parkorigin-<PR>` = harness behind would attribute the NEXT park at this PR — a
-              # hand-written human one — to the harness, which is the one direction this marker
-              # must never be wrong in.
-              rm -f "$O/state/parked-$PR" "$O/state/parkreason-$PR" "$O/state/parkorigin-$PR" 2>/dev/null || true
-              echo "#$PR park at head=$HEAD_N lifted: the tree is non-red now, so the premise it recorded is false (reason was: ${RF_WHY:-<none: the rail wrote it>})" >>"$LOG" ;;
+          _rf_orig="$(cat "$O/state/parkorigin-$PR" 2>/dev/null)"
+          case "${_rf_orig:-}" in
+            "$HEAD_N harness")
+              case "${RF_WHY:-}" in
+                ''|*'RED TREE'*|*'rail refused'*)
+                  # ⛔ THE ORIGIN GOES WITH THE REASON (agent-infra#4126). A lifted park that left
+                  # `parkorigin-<PR>` = harness behind would attribute the NEXT park at this PR — a
+                  # hand-written human one — to the harness, which is the one direction this marker
+                  # must never be wrong in.
+                  rm -f "$O/state/parked-$PR" "$O/state/parkreason-$PR" "$O/state/parkorigin-$PR" 2>/dev/null || true
+                  echo "#$PR park at head=$HEAD_N lifted: the tree is non-red now, so the premise it recorded is false (reason was: ${RF_WHY:-<none: the rail wrote it>})" >>"$LOG" ;;
+                *)
+                  echo "#$PR park at head=$HEAD_N NOT lifted: its reason is '${RF_WHY}' (not this role's and not the rail's) — a green check surface does not settle it, so a human's decision stands" >>"$LOG" ;;
+              esac ;;
             *)
-              echo "#$PR park at head=$HEAD_N NOT lifted: its reason is '${RF_WHY}' (not this role's and not the rail's) — a green check surface does not settle it, so a human's decision stands" >>"$LOG" ;;
+              echo "#$PR park at head=$HEAD_N NOT lifted: parkorigin is '${_rf_orig:-<missing>}' (must match '$HEAD_N harness') — a human or unattributed park stands" >>"$LOG" ;;
           esac
         fi
         rm -f "$O/state/railcount-$PR" 2>/dev/null || true
@@ -7777,14 +7912,31 @@ while true; do
             disp "$PR" "${HEAD_N:-}" GREEN wait "capacity: merge-lane ceiling $MR reached or the spawn gate refused"
           fi
         elif [ "$MERGE_AUTHORITY" = "gate" ]; then
-          # ⛔ EXPLICIT `gate` ONLY (round-10 review, P2). This arm used to be a bare `else`, so
-          # ANY authority that was not `rail` — INCLUDING `unknown` — reached a RAW `gh pr merge`,
-          # the exact bypass this whole change exists to prevent. Allow-list polarity: a raw merge
-          # happens only on an authority that NAMES the gate.
-          if gh_bounded pr merge "$PR" --repo "$OR" --squash >>"$LOG" 2>&1; then
-            echo "#$PR MERGED" >>"$LOG"; disp "$PR" "${HEAD_N:-}" GREEN act "merged (gate authority)"
+          if [ "${SURF_VERDICT:-}" != "PASS" ]; then
+            echo "#$PR GREEN merge blocked by surface-policy verdict='${SURF_VERDICT:-<unset>}'" >>"$LOG"
+            disp "$PR" "${HEAD_N:-}" GREEN wait "surface-policy held (${SURF_VERDICT:-<unset>})"
           else
-            echo "#$PR merge fail" >>"$LOG"; disp "$PR" "${HEAD_N:-}" GREEN wait "gate-authority merge FAILED (retried next cycle)"
+            _live_base_ok=1
+            if [ "${_sp_active:-0}" = "1" ]; then
+              _lb="$(gh_bounded pr view "$PR" --repo "$OR" --json baseRefName --jq .baseRefName 2>/dev/null)"
+              if [ -z "${_lb:-}" ] || [ "$_lb" != "${BASE_BR:-}" ]; then
+                _live_base_ok=0
+                echo "#$PR GREEN merge blocked: baseRefName changed (${BASE_BR:-?} -> ${_lb:-<empty>})" >>"$LOG"
+                disp "$PR" "${HEAD_N:-}" GREEN wait "baseRefName changed before merge (fail-closed)"
+              fi
+            fi
+            if [ "$_live_base_ok" = "1" ]; then
+              _m_pin=()
+              case "${HEAD_N:-}" in
+                [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
+                  _m_pin=(--match-head-commit "$HEAD_N") ;;
+              esac
+              if gh_bounded pr merge "$PR" --repo "$OR" --squash ${_m_pin[@]+"${_m_pin[@]}"} >>"$LOG" 2>&1; then
+                echo "#$PR MERGED" >>"$LOG"; disp "$PR" "${HEAD_N:-}" GREEN act "merged (gate authority)"
+              else
+                echo "#$PR merge fail" >>"$LOG"; disp "$PR" "${HEAD_N:-}" GREEN wait "gate-authority merge FAILED (retried next cycle)"
+              fi
+            fi
           fi
         else
           echo "#$PR GREEN but the merge authority is '${MERGE_AUTHORITY:-<unset>}' — NO merge (fail-closed: only an explicit 'gate' or 'rail' authority may merge)" >>"$LOG"
@@ -7799,10 +7951,39 @@ while true; do
         stg_lvl_start l2_merge || :
         gh_bounded pr ready "$PR" --repo "$OR" >/dev/null 2>&1 || true
         if [ "$MERGE_AUTHORITY" = "gate" ]; then
-          if gh_bounded pr merge "$PR" --repo "$OR" --squash --auto >>"$LOG" 2>&1; then
-            echo "#$PR auto-armed" >>"$LOG"; disp "$PR" "${HEAD_N:-}" "$V" act "auto-merge armed (gate authority)"
+          if [ "${SURF_VERDICT:-}" != "PASS" ]; then
+            echo "#$PR PENDING auto-merge blocked by surface-policy verdict='${SURF_VERDICT:-<unset>}'" >>"$LOG"
+            disp "$PR" "${HEAD_N:-}" "$V" wait "surface-policy held (${SURF_VERDICT:-<unset>})"
           else
-            disp "$PR" "${HEAD_N:-}" "$V" wait "auto-merge arm FAILED (retried next cycle)"
+            _am_ok=0
+            _am_is40=0
+            case "${HEAD_N:-}" in
+              [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
+                _am_is40=1 ;;
+            esac
+            if [ "$_am_is40" = "1" ]; then
+              _am_err=""
+              if _am_err="$(gh_bounded pr merge "$PR" --repo "$OR" --squash --auto --match-head-commit "$HEAD_N" 2>&1)"; then
+                _am_ok=1
+              else
+                printf '%s\n' "$_am_err" >>"$LOG"
+                _pr_nid="$(gh_bounded pr view "$PR" --repo "$OR" --json id --jq .id 2>/dev/null)"
+                if [ -n "${_pr_nid:-}" ] && gh_bounded api graphql \
+                     -f query='mutation($id:ID!,$oid:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$oid,mergeMethod:SQUASH}){pullRequest{number}}}' \
+                     -f id="$_pr_nid" -f oid="$HEAD_N" >>"$LOG" 2>&1; then
+                  _am_ok=1
+                fi
+              fi
+            elif [ "${_sp_active:-0}" = "0" ]; then
+              if gh_bounded pr merge "$PR" --repo "$OR" --squash --auto >>"$LOG" 2>&1; then
+                _am_ok=1
+              fi
+            fi
+            if [ "$_am_ok" = "1" ]; then
+              echo "#$PR auto-armed" >>"$LOG"; disp "$PR" "${HEAD_N:-}" "$V" act "auto-merge armed (gate authority)"
+            else
+              disp "$PR" "${HEAD_N:-}" "$V" wait "auto-merge arm FAILED (retried next cycle; never unpinned)"
+            fi
           fi
         else
           # RAIL MODE: `--auto` must NOT be armed. It merges the moment the REPO'S required checks
@@ -7849,6 +8030,11 @@ while true; do
           [ -n "$_rn" ] || continue
           [ "$_rn" = "$REVIEW_GATE" ] && continue
           [ "$_rn" = "$RERUN_RED" ] && continue
+          if [ "${_sp_active:-0}" = "1" ] && [ -n "${_SP_PY:-}" ] && [ -f "$_SP_PY" ]; then
+            _mg_rc=0
+            python3 "$_SP_PY" matches-guard --name "$_rn" >/dev/null 2>&1 || _mg_rc=$?
+            [ "$_mg_rc" -eq 1 ] || continue
+          fi
           if name_in_list "$_rn" "$REQ"; then CI_RED="$_rn"; break; fi
         done
         set +f; IFS="$_redifs"
@@ -8964,6 +9150,14 @@ PY
   # reach the network. ⛔ THE MARKER NAME IS NOT SPELLED IN PROSE — the extractor is a LINE RANGE, so
   # a comment that quotes the begin marker makes the range start there and swallow this call into the
   # rig (measured: the suite then graded the LIVE API's verdict as its fixture).
+  # Refresh parked counts immediately post-sweep / post-[prsick-pass] so UPN_WORK / cascade_level
+  # reflect parks written this cycle without 1-tick lag (#4747). Kept OUTSIDE [cascade:begin].
+  if [ "${POP:-}" = "open-rows" ] && declare -f refresh_parked_counts >/dev/null 2>&1; then
+    refresh_parked_counts
+    if is_num "${_nrows:-}" && [ "$_nrows" -gt 0 ] && is_num "${UPN:-}"; then
+      UPN_WORK=$(( UPN - SEL_PARKED )); [ "$UPN_WORK" -lt 0 ] && UPN_WORK=0
+    fi
+  fi
   cascade_main_probe "${OR:-}" >/dev/null 2>&1 || true
   # [cascade:begin] (extracted and DRIVEN by test-cascade.sh — keep the markers)
   MP_PRIORITY="$(mp_reason "${UPN_WORK:-${UPN:-0}}" "$LANES" "$WORKERS" "${SEL_TOTAL:-${OPEN_N:-0}}")"

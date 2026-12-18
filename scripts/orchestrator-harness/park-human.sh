@@ -67,15 +67,12 @@ case "$head" in
 esac
 [ "${#head}" -eq 40 ] || die "the head must be the FULL 40-char sha (got '${head}', ${#head} chars) — the live head is compared verbatim, so a short sha freezes nothing"
 
-mkdir -p "$sd" 2>/dev/null || die "cannot create the state dir '$sd'"
-# reason → head → author, in that order (see the header): a failure leaves no attribution behind, and the
-# tool says so instead of half-parking.
-printf '%s\n' "$reason" > "$sd/parkreason-$pr" 2>/dev/null \
-  || die "cannot write '$sd/parkreason-$pr' — the park did NOT land (make $sd writable)"
-printf '%s\n' "$head" > "$sd/parked-$pr" 2>/dev/null \
-  || die "cannot write '$sd/parked-$pr' — the park did NOT land (reason left in parkreason-$pr for the record)"
-printf '%s %s\n' "$head" 'human' > "$sd/parkorigin-$pr" 2>/dev/null \
-  || die "cannot write '$sd/parkorigin-$pr' — the head is parked but its AUTHOR is missing, so the guard would read the prose (fail closed) instead of the marker. Make $sd writable and re-run"
+_PH_DIR="$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "${BASH_SOURCE[0]:-$0}")"
+[ -f "$_PH_DIR/surface_policy.py" ] || die "surface_policy.py missing under $_PH_DIR — refusing unguarded park write"
+# Delegate atomically (fcntl.flock + parkreason -> parkorigin -> parked + 3-file rollback) to surface_policy.py (#4747).
+python3 "$_PH_DIR/surface_policy.py" park-write \
+  --state-dir "$sd" --pr "$pr" --head "$head" --reason "$reason" --origin human 2>/dev/null \
+  || die "cannot write park files in '$sd' — the park did NOT land (rollback applied; make $sd writable)"
 
 printf 'PARKED (human) #%s at head=%s\n' "$pr" "$head"
 printf '  reason: %s\n' "$reason"

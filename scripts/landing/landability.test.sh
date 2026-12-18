@@ -214,12 +214,13 @@ def run_check(*, pr=None, runs="", diff=b"diff --git a/x b/x\n+1\n", record=_rec
             str(x).startswith("repos/") and "/commits/" in str(x) and "check-runs" not in str(x)
             for x in argv
         ):
-            # `base_tip_rc` drives the UNREADABLE arm. ⛔ IT RETURNS A REAL TIMESTAMP ANYWAY, ON
-            # PURPOSE: an empty body already answers `None` by `out.strip() or None`, so returning ""
-            # here left `if rc != 0: return None` DELETABLE with the suite green (measured by the
-            # fresh review). Handing back a parseable timestamp means only the rc guard can produce
-            # the unreadable answer, which is what the assertion claims to pin.
             return (base_tip_rc, base_tip + "\n", "")
+        if any("check-runs" in str(x) for x in argv):
+            _jq = argv[argv.index("--jq") + 1] if "--jq" in argv else ""
+            if "total_count" in _jq:
+                _j = __import__("json")
+                _items = [_j.loads(l) for l in runs.splitlines() if l.strip()]
+                return (0, _j.dumps({"total_count": len(_items), "check_runs": _items}) + "\n", "")
         return (0, runs, "")
 
     m.gh_text = _gh_text
@@ -230,6 +231,28 @@ def run_check(*, pr=None, runs="", diff=b"diff --git a/x b/x\n+1\n", record=_rec
         return m.check(1, "o/r", ".", "/fake/diff-normalize.py")
     finally:
         m.gh_text, m.gh_bytes, m.read_record, m.normalize = saved
+
+# (6b) truncated / bool total_count REST check-runs MUST raise Failure (fail-closed, #4747).
+for _bad_label, _bad_payload in [
+    ("short page (total_count > len)", '{"total_count": 2, "check_runs": [{"id": 1, "name": "t", "status": "completed", "conclusion": "success"}]}\n'),
+    ("bool total_count", '{"total_count": true, "check_runs": [{"id": 1, "name": "t", "status": "completed", "conclusion": "success"}]}\n'),
+]:
+    _saved = (m.gh_text, m.gh_bytes, m.read_record, m.normalize)
+    def _bad_gh(argv, d, _bp=_bad_payload):
+        if argv[:2] == ["pr", "view"]:
+            return (0, __import__("json").dumps(PR), "")
+        return (0, _bp, "")
+    m.gh_text = _bad_gh
+    m.gh_bytes = lambda argv, d: types.SimpleNamespace(returncode=0, stdout=b"diff --git a/x b/x\n+1\n", stderr=b"")
+    m.read_record = lambda repo, n: (_rec, "/home/x/.pi/agent/reviews/1.json")
+    m.normalize = lambda raw, n: raw
+    try:
+        m.check(1, "o/r", ".", "/fake/diff-normalize.py")
+        ck(False, f"check(): {_bad_label} MUST raise Failure")
+    except m.Failure:
+        ck(True, f"check(): {_bad_label} raises Failure (fail-closed)")
+    finally:
+        m.gh_text, m.gh_bytes, m.read_record, m.normalize = _saved
 
 # an EMPTY check surface must never read as clean, even with a matching record and a matching diff
 r = run_check(runs="")

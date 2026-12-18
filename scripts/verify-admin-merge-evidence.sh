@@ -325,7 +325,8 @@ EOF
     rg_batch="$SELF_DIR/landing/batch-land.py"
     rg_bulk="$SELF_DIR/landing/bulk.py"
     rg_norm="$SELF_DIR/lib/diff-normalize.py"
-    if [ -f "$rg_land" ] && [ -f "$rg_batch" ] && [ -f "$rg_bulk" ] && [ -f "$rg_norm" ]; then
+    rg_surface="$SELF_DIR/orchestrator-harness/surface_policy.py"
+    if [ -f "$rg_land" ] && [ -f "$rg_batch" ] && [ -f "$rg_bulk" ] && [ -f "$rg_norm" ] && [ -f "$rg_surface" ]; then
       if python3 -I - "$SELF_DIR/landing" "$rg_norm" "$PR" "$rg_repo" "$HEAD" <<'PY'
 import importlib.util
 import os
@@ -345,7 +346,7 @@ except Exception as exc:
     sys.stderr.write(f"verify-admin-merge-evidence: review-gated check failed: {exc}\n")
     sys.exit(1)
 
-land, refused, unv, mis = bl.plan_rows([row], {str(pr): head.lower()}, review_gated=True)
+land, refused, unv, mis = bl.plan_rows([row], {str(pr): head.lower()}, review_gated=True, repo=repo)
 if len(land) == 1:
     sys.stderr.write(
         f"verify-admin-merge-evidence: review-gated HMAC attestation verified for {repo}#{pr} "

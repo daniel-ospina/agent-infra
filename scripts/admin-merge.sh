@@ -12992,6 +12992,44 @@ ${parity_forgiven_note}"
     info "admin-merge: hold-proof held: $proof_out"
   fi
 
+  # ── OPTION A+ SURFACE POLICY GATE (#4747) — before posting evidence or merging ──
+  local _am_dir="" _am_sp="" _sp_act_rc=0 _sp_rc=0 _da_rc=0 _am_sv="" _am_pd="" _am_lb=""
+  _am_dir="$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$0")"
+  _am_sp="$_am_dir/orchestrator-harness/surface_policy.py"
+  if [ ! -f "$_am_sp" ]; then
+    say_err "⛔ admin-merge: REFUSED [surface-policy] — missing $_am_sp (fail-closed)"
+    exit 1
+  fi
+  python3 "$_am_sp" is-active --repo "${RAIL_REPO:-}" >/dev/null 2>&1 || _sp_act_rc=$?
+  if [ "$_sp_act_rc" -ne 0 ] && [ "$_sp_act_rc" -ne 1 ]; then
+    say_err "⛔ admin-merge: REFUSED [surface-policy] — config error (is-active rc=$_sp_act_rc, fail-closed)"
+    exit 1
+  fi
+  if [ "$_sp_act_rc" -eq 0 ]; then
+    _am_sv="$(python3 "$_am_sp" evaluate --require-pass --repo "$RAIL_REPO" --pr "$PR" --head-sha "$head" --expected-base-ref "$base_ref")" || _sp_rc=$?
+    if [ "$_sp_rc" -ne 0 ] || [ "${_am_sv:-}" != "PASS" ]; then
+      _da_rc=0
+      python3 "$_am_sp" ensure-auto-disabled --repo "$RAIL_REPO" --pr "$PR" >/dev/null 2>&1 || _da_rc=$?
+      if [ "$_da_rc" -ne 0 ]; then
+        say_err "⚠️ admin-merge: [surface-policy] ensure-auto-disabled failed (rc=$_da_rc)"
+      fi
+      case "${_am_sv:-}" in
+        PARK_HUMAN_*)
+          if [ -n "${PARK_STATE_DIR:-}" ]; then
+            _am_pd="$(python3 "$_am_sp" resolve-park-state-dir 2>/dev/null)" || _am_pd=""
+            if [ -n "$_am_pd" ]; then
+              if ! python3 "$_am_sp" park-write --state-dir "$_am_pd" --pr "$PR" --head "$head" \
+                   --reason "surface-policy: $_am_sv (human decision required)" --origin human >/dev/null 2>&1; then
+                say_err "⚠️ admin-merge: [surface-policy] park-write failed in $_am_pd for $_am_sv"
+              fi
+            fi
+          fi ;;
+      esac
+      say_err "⛔ admin-merge: REFUSED [surface-policy] — verdict=${_am_sv:-<error>} rc=$_sp_rc da_rc=$_da_rc"
+      exit 1
+    fi
+  fi
+
   # shellcheck disable=SC2086
   if ! $GH pr comment "$PR" ${repo_args[@]+"${repo_args[@]}"} --body-file "$TMP/evidence.md" >/dev/null; then
     say_err "admin-merge: ✗ could not post the evidence comment — refusing to merge without it"
@@ -13011,6 +13049,13 @@ ${parity_forgiven_note}"
   # function returned success — leaving "✅ head-bound evidence posted" standing
   # over an UNMERGED PR (B1 lost #3754/#3755 to exactly that). A merge that fails
   # must fail LOUD.
+  if [ "$_sp_act_rc" -eq 0 ]; then
+    _am_lb="$(resolve_base_ref "$PR" ${repo_args[@]+"${repo_args[@]}"} 2>/dev/null || true)"
+    if [ -z "${_am_lb:-}" ] || [ "$_am_lb" != "$base_ref" ]; then
+      say_err "⛔ admin-merge: REFUSED [surface-policy] — baseRefName changed before merge ($base_ref -> ${_am_lb:-<empty>})"
+      exit 1
+    fi
+  fi
   local merge_status=0
   # shellcheck disable=SC2086
   $GH pr merge "$PR" --admin ${MERGE_ARGS[@]+"${MERGE_ARGS[@]}"} --match-head-commit "$head" ${repo_args[@]+"${repo_args[@]}"} \

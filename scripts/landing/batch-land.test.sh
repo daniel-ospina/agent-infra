@@ -36,8 +36,9 @@ ck()  { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3 (want '$2', got '$1')"; f
 
 # ── the FLAT-FARM sandbox: scripts/landing/ beside scripts/atomic-land.sh, no .git anywhere ─────────
 FARM="$T/farm"
-mkdir -p "$FARM/scripts/landing" "$FARM/scripts/lib" "$FARM/out"
+mkdir -p "$FARM/scripts/landing" "$FARM/scripts/lib" "$FARM/scripts/orchestrator-harness" "$FARM/out"
 cp "$DRIVER_SRC" "$FARM/scripts/landing/batch-land.py"
+cp "$REPO_ROOT/scripts/orchestrator-harness/surface_policy.py" "$FARM/scripts/orchestrator-harness/surface_policy.py"
 : > "$FARM/scripts/atomic-land.sh"
 : > "$FARM/scripts/lib/diff-normalize.py"
 
@@ -473,7 +474,7 @@ ck "$rc" 1 "F4: an un-killed bound is still not a landing"
 echo "── G. the deployed set declares the machinery, and rail-bg resolves a FLAT farm ──"
 FLEET="$(sed -n 's/^fleet_srcs=(\(.*\))$/\1/p' "$REPO_ROOT/pi-bootstrap/setup.sh")"
 [ -n "$FLEET" ] || bad "G: could not read fleet_srcs from setup.sh"
-for n in landing/bulk.py landing/landability.py landing/rail-bg.sh landing/batch-land.py rail-run.sh atomic-land.sh; do
+for n in landing/bulk.py landing/landability.py landing/rail-bg.sh landing/batch-land.py rail-run.sh atomic-land.sh orchestrator-harness/surface_policy.py; do
   case " $FLEET " in *" $n "*) ok "G: fleet_srcs delivers $n";; *) bad "G: fleet_srcs does NOT deliver $n (#4176 item 1)";; esac
 done
 # Drive the SHIPPED ladder on the flat sandbox: the first existing candidate must be the flat rail.
