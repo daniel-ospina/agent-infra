@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w3b3-decision-verbs-work-promotion.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/w3b3-decision-verbs-and-work-promotion"
+    },
+    {
+      "kind": "sha",
+      "value": "d3528e9f052314a42029105288ff497a14fee488"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w3b3-decision-verbs-work-promotion"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 278,
+  "ended_at": 1797621454,
+  "exit_code": 0,
+  "heartbeat_at": 1797621454,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-w3b3-decision-verbs-work-promotion-1797621176-p1922453-c85f6b75",
+  "lease_until": 1797658054,
+  "pid": 1922453,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797621176,
+  "state": "DONE",
+  "tag": "w3b3-decision-verbs-work-promotion",
+  "worktree": "/home/cmux/tortoise/.worktrees/w3b3-decision-verbs-work-promotion"
+}
