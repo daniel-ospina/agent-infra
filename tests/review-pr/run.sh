@@ -7312,7 +7312,273 @@ if cmp -s "$SRC" "$MUT_CJ"; then fail "§CJ headless env mutant missed"; else
 fi
 rm -f "$MUT_CJ"; reset
 
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1762 ]; ck $? "assertion-count pin: >= 1762 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ── §CK (#4791): case-aware bare lowercase p0–p2 discrimination & call/subscript skip ──
+echo; echo "§CK (#4791): bare lowercase p0–p2 code-literal discrimination"
+
+# (1) Positive CLEAN: exact measured PR #4790 row + attribution-referenced sibling + unquoted + pipe-less
+reset; FIXTURE_NO_MUTATION=1
+cat > "$TMP/reviewer-out" <<'§CK_4790'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| Case 2 "multiple controller pids are comma-joined in RUNNING(pid p1,p2)" | change `tr ' ' ','` to `tr ' ' ' '` when printing `controller: RUNNING(pid …)` | `multiple controller pids are comma-joined in RUNNING(pid p1,p2)` | UNVERIFIED by execution; expected `[FAIL]` (`grep -Fx 'controller: RUNNING(pid 3999991,3999992)'` misses a space-joined line) |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_4790
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CK(1a) measured PR #4790 MUTATION ATTRIBUTION row with 'RUNNING(pid p1,p2)' records CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+reset; FIXTURE_NO_MUTATION=1
+cat > "$TMP/reviewer-out" <<'§CK_4790_ATTR'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| Case 2 "multiple controller pids are comma-joined in RUNNING(pid p1,p2)" | change `tr ' ' ','` to `tr ' ' ' '` | that P1 row | UNVERIFIED |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_4790_ATTR
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CK(1b) attribution-referenced PR #4790 row exercising has_bare_sev() lowercase skip records CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+reset; FIXTURE_NO_MUTATION=1
+cat > "$TMP/reviewer-out" <<'§CK_UNQ'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| Case 2: RUNNING(pid p1,p2) | change tr | row | UNVERIFIED |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_UNQ
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CK(1c) unquoted table cell with RUNNING(pid p1,p2) records CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+reset; FIXTURE_NO_MUTATION=1
+cat > "$TMP/reviewer-out" <<'§CK_PIPELESS'
+## MUTATION ATTRIBUTION
+
+assertion | mutant | reddened row | observed
+---|---|---|---
+p1, p2 | drop | that P1 row | UNVERIFIED
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_PIPELESS
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CK(1d) pipe-less row 'p1, p2 | drop | that P1 row | UNVERIFIED' records CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+# (2) Positive CLEAN: Tortoise/Python mutation rows & cross-cell path:line
+reset; FIXTURE_NO_MUTATION=1
+cat > "$TMP/reviewer-out" <<'§CK_TORT'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| hidden p1 does not leak via p2 | drop check | §1 | red |
+| two pids p1, p2 tracked separately | reverse condition | §2 | red |
+| `def f(p1: int, p2: str):` validates args | remove guard | §3 | red |
+| `foo(p1) and arr[p2]` handles bounds | return early | §4 | red |
+| verify edge p1 → p2 propagation | flip sign | §5 | red |
+| test p1 -> p2 handling | drop arm | §6 | scripts/x.sh:12 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_TORT
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CK(2) Tortoise/Python lowercase p1, p2, def f(p1: int, p2: str), foo(p1), arr[p2], p1 -> p2 rows record CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+# (3) Positive CLEAN: outside-table prose + lowercase underscore prose parity
+for _ck_clean in \
+  'Checked RUNNING(pid p1,p2) in box-status.sh:46 — passes.' \
+  'Verified two pids p1, p2 and foo(p1), arr[p2] pass under bash 3.2.' \
+  'No _p1_ findings in this PR.' \
+  'Checked _p1_ in the config.'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_clean" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CK(3) outside-table CLEAN prose stays CLEAN (rc=$(rc_of), want 0: $_ck_clean)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+done
+
+# (4) Adversarial fail-closed controls outside & inside tables (all MUST refuse rc=7, nothing recorded)
+for _ck_blk in \
+  '- Finding: [p1] — broken' \
+  'foo(p1) and [p2] — broken' \
+  '| foo | p1 | real blocker |' \
+  'a | b | c | p1' \
+  'Found p1: scripts/x.sh:12' \
+  'Found a p1 — broken' \
+  'scripts/x.sh:12 — p1: broken' \
+  'CLEAN — 2 p2 findings.' \
+  '| Case 2 RUNNING(pid P1,P2) | drop | r | o |'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_blk" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CK(4a) standalone fail-closed blocker refuses rc=7 (got $(rc_of): $_ck_blk)"
+  no_record; ck $? "  ...nothing recorded"
+done
+
+for _ck_mut_blk in \
+  '| P15 | sed | that P1 row | _p2_ |' \
+  '| assertion | mutant | that P1 row | [p1] vacuous |' \
+  '| assertion | mutant | that P1 row | p1: scripts/x.sh:12 — vacuous |' \
+  '| assertion | mutant | that P1 row | p1 — guard vacuous |' \
+  '| assertion | mutant | that P1 row | Severity: p1 |'; do
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_mut_blk" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CK(4b) piped MUTATION ATTRIBUTION lowercase blocker refuses rc=7 (got $(rc_of): $_ck_mut_blk)"
+  no_record; ck $? "  ...nothing recorded"
+done
+
+for _ck_pipe_blk in \
+  'p1 | drop guard | that P1 row | UNVERIFIED' \
+  '- p1 | drop guard | that P1 row | UNVERIFIED' \
+  'P15 | sed | that P1 row | _p2_'; do
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\nassertion | mutant | reddened row | observed\n---|---|---|---\n%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_pipe_blk" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CK(4c) pipe-less MUTATION ATTRIBUTION blocker refuses rc=7 (got $(rc_of): $_ck_pipe_blk)"
+  no_record; ck $? "  ...nothing recorded"
+done
+
+# (5) Five non-vacuity mutants (with cmp -s guards so drifted anchors fail loudly)
+MUT_CK1="$TMP/mutant-4791-hasbare.sh"
+python3 - "$SRC" "$MUT_CK1" <<'PYMUT1'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_line = '    if (substr(s, a, 1) == "p" && _sev_bounded(s, a, b)) { rs = b + 1; continue }\n'
+assert src_txt.count(old_line) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_line, "", 1), encoding="utf-8")
+PYMUT1
+chmod +x "$MUT_CK1"
+if cmp -s "$SRC" "$MUT_CK1"; then fail "§CK(5) MUT_CK1 anchor missed"; else
+  pass "§CK(5) MUT_CK1 has_bare_sev mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  cat > "$TMP/reviewer-out" <<'§CK_MUT1'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| Case 2 "multiple controller pids are comma-joined in RUNNING(pid p1,p2)" | change `tr ' ' ','` to `tr ' ' ' '` | that P1 row | UNVERIFIED |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_MUT1
+  run "$MUT_CK1" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK1 reverting has_bare_sev() lowercase skip reverts attr PR #4790 row to rc=7 (got $(rc_of))"
+fi
+
+MUT_CK2A="$TMP/mutant-4791-sepafter.sh"
+python3 - "$SRC" "$MUT_CK2A" <<'PYMUT2A'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_s = '      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(—|–)/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+new_s = '      if (!is_upper && !negpre && sepafter(post)) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+assert src_txt.count(old_s) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_s, new_s, 1), encoding="utf-8")
+PYMUT2A
+chmod +x "$MUT_CK2A"
+if cmp -s "$SRC" "$MUT_CK2A"; then fail "§CK(5) MUT_CK2a anchor missed"; else
+  pass "§CK(5) MUT_CK2a sepafter mutant applied"
+  reset
+  printf 'Checked RUNNING(pid p1,p2) in box-status.sh:46 — passes.\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK2A" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK2a reverting label() !is_upper sepafter guard false-blocks outside-table RUNNING(pid p1,p2) (rc=$(rc_of), want 7)"
+fi
+
+MUT_CK2B="$TMP/mutant-4791-tableupper.sh"
+python3 - "$SRC" "$MUT_CK2B" <<'PYMUT2B'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_u = '      if (is_upper && s ~ /^[[:space:]]*\\|/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+new_u = '      if (s ~ /^[[:space:]]*\\|/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+assert src_txt.count(old_u) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_u, new_u, 1), encoding="utf-8")
+PYMUT2B
+chmod +x "$MUT_CK2B"
+if cmp -s "$SRC" "$MUT_CK2B"; then fail "§CK(5) MUT_CK2b anchor missed"; else
+  pass "§CK(5) MUT_CK2b table-row is_upper mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  cat > "$TMP/reviewer-out" <<'§CK_MUT2B'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| Case 2: RUNNING(pid p1,p2) | change tr | row | UNVERIFIED |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_MUT2B
+  run "$MUT_CK2B" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK2b dropping is_upper table guard false-blocks unquoted RUNNING(pid p1,p2) row (rc=$(rc_of), want 7)"
+fi
+
+MUT_CK3="$TMP/mutant-4791-decoloop.sh"
+python3 - "$SRC" "$MUT_CK3" <<'PYMUT3'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_deco = (
+    '  rs = 1\n'
+    '  while (rs <= length(s) && match(substr(s, rs), /[\\[(][Pp][0-2][\\])]/)) {\n'
+    '    a = rs + RSTART - 1; b = a + RLENGTH - 1\n'
+    '    if (substr(s, a + 1, 1) == "p" && a > 1 && substr(s, 1, a - 1) ~ /[[:alnum:]_]$/) { rs = b + 1; continue }\n'
+    '    LS = a; LE = b; DEC = 1; break\n'
+    '  }'
+)
+new_deco = '  if (match(s, /[\\[(][Pp][0-2][\\])]/)) { LS = RSTART; LE = RSTART + RLENGTH - 1; DEC = 1 }'
+assert src_txt.count(old_deco) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_deco, new_deco, 1), encoding="utf-8")
+PYMUT3
+chmod +x "$MUT_CK3"
+if cmp -s "$SRC" "$MUT_CK3"; then fail "§CK(5) MUT_CK3 anchor missed"; else
+  pass "§CK(5) MUT_CK3 single-match decorated mutant applied"
+  reset
+  printf 'foo(p1) and [p2] — broken\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK3" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CK(5) MUT_CK3 single-match decorated mutant fails open on 'foo(p1) and [p2] — broken' (rc=$(rc_of), want 0)"
+fi
+
+MUT_CK4="$TMP/mutant-4791-cellonly.sh"
+python3 - "$SRC" "$MUT_CK4" <<'PYMUT4'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_c = '      if (!is_upper && ((s ~ /^[[:space:]]*\\|/ && pre ~ /_$/ && post ~ /^_/) || (pre ~ /\\|[[:space:]*_`]*$/ && post ~ /^[[:space:]*_`]*(\\||$)/) || (pre ~ /^[[:space:]*_`]*(([0-9]+[.)]|[>+*-])[[:space:]*_`]*)?$/ && post ~ /^[[:space:]*_`]*\\|/))) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+new_c = '      if (0) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+assert src_txt.count(old_c) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_c, new_c, 1), encoding="utf-8")
+PYMUT4
+chmod +x "$MUT_CK4"
+if cmp -s "$SRC" "$MUT_CK4"; then fail "§CK(5) MUT_CK4 anchor missed"; else
+  pass "§CK(5) MUT_CK4 standalone-cell / first-cell mutant applied"
+  reset
+  printf '| foo | p1 | real blocker |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CK(5) MUT_CK4 fails open on standalone table cell '| foo | p1 | real blocker |' (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\nassertion | mutant | reddened row | observed\n---|---|---|---\np1 | drop guard | that P1 row | UNVERIFIED\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CK(5) MUT_CK4 fails open on pipe-less first-cell 'p1 | drop guard | that P1 row | UNVERIFIED' (rc=$(rc_of), want 0)"
+fi
+rm -f "$MUT_CK1" "$MUT_CK2A" "$MUT_CK2B" "$MUT_CK3" "$MUT_CK4"; reset
+
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1825 ]; ck $? "assertion-count pin: >= 1825 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
