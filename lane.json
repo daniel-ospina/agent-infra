@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16797-calib-vocab.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16797-calibration-vocab-marketing"
+    },
+    {
+      "kind": "sha",
+      "value": "5e19d428552dd168e7925fd4b69c3697675f4c05"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16797-calib-vocab"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 104,
+  "ended_at": 1797635558,
+  "exit_code": 0,
+  "heartbeat_at": 1797635558,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-16797-calib-vocab-1797635454-p132837-c034cca2",
+  "lease_until": 1797672158,
+  "pid": 132837,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797635454,
+  "state": "DONE",
+  "tag": "fix-16797-calib-vocab",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16797-calib-vocab"
+}
