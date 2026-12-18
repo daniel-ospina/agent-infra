@@ -836,12 +836,16 @@ def _validate_cache_paths(root: str, target: str) -> Optional[str]:
     if os.path.exists(target):
         if not os.path.isdir(target):
             return "cache target %s is not a directory" % target
-        if not os.path.isfile(os.path.join(target, CACHE_MARKER)):
+        marker = os.path.join(target, CACHE_MARKER)
+        if not os.path.isfile(marker):
             try:
-                if os.listdir(target):
-                    return "cache target %s is non-empty without ownership marker" % target
+                entries = os.listdir(target)
             except OSError as exc:
                 return "cache target %s is unreadable: %s" % (target, exc)
+            # Re-check after listdir: a concurrent process creating target -> marker between our
+            # initial isfile() and listdir() would otherwise look "non-empty without marker".
+            if entries and not os.path.isfile(marker):
+                return "cache target %s is non-empty without ownership marker" % target
     return None
 
 
@@ -863,22 +867,32 @@ def _clear_git_locks(target: str) -> None:
 
 def _init_bare_marked(target: str, deadline: float) -> None:
     rem = _require_remaining(deadline, ["init", "--bare", target])
+    os.makedirs(target, exist_ok=True)
+    with open(os.path.join(target, CACHE_MARKER), "w", encoding="utf-8") as fh:
+        fh.write("%s\n" % target)
     rc, _o, err = _git(["init", "-q", "--bare", target], rem, check=False)
     if rc != 0:
         raise GitError(["init", "-q", "--bare", target], rc, err)
-    with open(os.path.join(target, CACHE_MARKER), "w", encoding="utf-8") as fh:
-        fh.write("%s\n" % target)
 
 
 def _wipe_and_init_cache_locked(target: str, deadline: float) -> None:
-    shutil.rmtree(target, ignore_errors=True)
+    _require_remaining(deadline, ["init", "--bare", target])
+    if os.path.isdir(target):
+        with os.scandir(target) as it:
+            entries = list(it)
+        for entry in entries:
+            if entry.name == CACHE_MARKER:
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path)
+            else:
+                os.unlink(entry.path)
     _init_bare_marked(target, deadline)
 
 
 def _ensure_cache_locked(target: str, deadline: float) -> None:
     """Marker-owned cache state machine; only called while locks are held and path is validated."""
     if not os.path.exists(target):
-        os.mkdir(target)
         _init_bare_marked(target, deadline)
         return
     if not os.path.isdir(target):
@@ -1135,11 +1149,11 @@ def _read_remote_from(url: str, timeout: float) -> Tuple[bool, str, Dict[str, Di
 
     target = lane_registry_cache_git(url)
     root = os.path.dirname(target)
-    reject = _validate_cache_paths(root, target)
-    if not reject:
-        lock = None
-        try:
-            lock = _cache_process_lock(target, deadline)
+    lock = None
+    try:
+        lock = _cache_process_lock(target, deadline)
+        reject = _validate_cache_paths(root, target)
+        if not reject:
             os.makedirs(root, exist_ok=True)
             with _cache_file_lock(target, deadline):
                 _ensure_cache_locked(target, deadline)
@@ -1149,17 +1163,17 @@ def _read_remote_from(url: str, timeout: float) -> Tuple[bool, str, Dict[str, Di
                 if ok or corrupt:
                     return ok, detail, records, corrupt
                 reject = "cache read failed: %s" % detail
-        except _CacheLockTimeout as exc:
-            return False, "%s: %s" % (source, exc), {}, False
-        except _CacheFallback as exc:
-            reject = str(exc)
-        except OSError as exc:
-            reject = "cache path unusable: %s" % exc
-        except GitError as exc:
-            reject = str(exc)
-        finally:
-            if lock is not None:
-                lock.release()
+    except _CacheLockTimeout as exc:
+        return False, "%s: %s" % (source, exc), {}, False
+    except _CacheFallback as exc:
+        reject = str(exc)
+    except OSError as exc:
+        reject = "cache path unusable: %s" % exc
+    except GitError as exc:
+        reject = str(exc)
+    finally:
+        if lock is not None:
+            lock.release()
     # Fallback: a per-call temp bare repo, still deadline-bounded and nothing written at rejected path.
     tmp = tempfile.mkdtemp(prefix="lane-registry-")
     try:

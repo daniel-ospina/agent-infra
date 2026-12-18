@@ -65,6 +65,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import pytest
@@ -1440,6 +1441,7 @@ def test_T37c_cache_fallbacks_and_corrupt_classification(box, tmp_path, monkeypa
     assert ok and not corrupt and len(records) == 1
     assert open(sentinel).read() == "keep"
     assert not os.path.exists(os.path.join(target, "lane-registry-cache"))
+    assert not os.path.exists(target + ".lock")
 
     # (e) Working repo / linked worktree (.git FILE) / work_git / local_dir / state_root rejected.
     main = tmp_path / "main-repo"
@@ -1455,6 +1457,7 @@ def test_T37c_cache_fallbacks_and_corrupt_classification(box, tmp_path, monkeypa
         ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
         assert ok and not corrupt and lane in records, (bad_root, _d)
         assert not os.path.exists(os.path.join(bad_root, "lane-registry-cache")), bad_root
+        assert not os.path.exists(mod.lane_registry_cache_git(origin) + ".lock"), bad_root
     monkeypatch.setenv("LANE_REGISTRY_CACHE", str(root))
 
     # (e2) Unusable cache path (parent is a regular file -> OSError) falls back to a temp bare repo.
@@ -1638,3 +1641,124 @@ def test_T37d_concurrent_reads_and_cross_process_lock(box, monkeypatch):
         holder.wait(timeout=5)
     ok, _d, records, corrupt = mod._read_remote_from(origin, 20.0)
     assert ok and not corrupt and len(records) == 50
+
+
+def test_T37e_concurrent_init_and_rebuild_no_toctou_fallback(box, tmp_path, monkeypatch):
+    """Concurrent cold-init, rebuild, and cross-process marker creation never trigger temp fallback."""
+    mod, origin, _tmp = box
+    _fast_import_lanes(origin, 50)
+    target = mod.lane_registry_cache_git(origin)
+    root = os.path.dirname(target)
+    marker = os.path.join(target, mod.CACHE_MARKER)
+    real_git = mod._git
+
+    # Subtest A: mid-`init` TOCTOU — Thread B arrives after git init populates target, before _init finishes.
+    state_lock = threading.Lock()
+    counts = {"init": 0, "fetch": 0, "active_now": 0, "active_max": 0}
+    a_after_init_git = threading.Event()
+    release_a = threading.Event()
+    b_after_ls_remote = threading.Event()
+    b_entered_fallback = threading.Event()
+
+    def wrapped_git(argv, timeout=mod.DEFAULT_TIMEOUT_S, **kw):
+        if argv and argv[0] == "init":
+            if target in argv:
+                with state_lock:
+                    counts["init"] += 1
+                res = real_git(argv, timeout, **kw)
+                a_after_init_git.set()
+                release_a.wait(timeout=10.0)
+                return res
+            b_entered_fallback.set()
+            return real_git(argv, timeout, **kw)
+        if "fetch" in argv:
+            with state_lock:
+                counts["fetch"] += 1
+                counts["active_now"] += 1
+                counts["active_max"] = max(counts["active_max"], counts["active_now"])
+            try:
+                return real_git(argv, timeout, **kw)
+            finally:
+                with state_lock:
+                    counts["active_now"] -= 1
+        res = real_git(argv, timeout, **kw)
+        if argv and argv[0] == "ls-remote" and a_after_init_git.is_set():
+            b_after_ls_remote.set()
+        return res
+
+    monkeypatch.setattr(mod, "_git", wrapped_git)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        try:
+            a_fut = ex.submit(mod._read_remote_from, origin, 20.0)
+            assert a_after_init_git.wait(timeout=5.0)
+            # Cross-process mid-init check: target is non-empty with real git files and already marked.
+            assert mod._validate_cache_paths(root, target) is None
+
+            b_fut = ex.submit(mod._read_remote_from, origin, 20.0)
+            assert b_after_ls_remote.wait(timeout=5.0)
+            # Without _cache_process_lock before _validate_cache_paths, Thread B rejects and enters fallback.
+            assert not b_entered_fallback.wait(timeout=0.15)
+            assert not b_fut.done()
+            release_a.set()
+            res_a = a_fut.result(timeout=15.0)
+            res_b = b_fut.result(timeout=15.0)
+        finally:
+            release_a.set()
+    monkeypatch.setattr(mod, "_git", real_git)
+
+    for ok, detail, recs, corrupt in (res_a, res_b):
+        assert ok and not corrupt and len(recs) == 50, (ok, detail, corrupt)
+    assert counts["active_max"] == 1, counts
+    assert counts["fetch"] == 1, counts
+    assert counts["init"] == 1, counts
+
+    # Subtest B: rebuild keeps CACHE_MARKER continuously intact on same inode and safely unlinks symlinks.
+    ext_dir = tmp_path / "external-sentinel"
+    ext_dir.mkdir()
+    sentinel = ext_dir / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    ext_link = os.path.join(target, "ext-link")
+    os.symlink(str(ext_dir), ext_link)
+    os.remove(os.path.join(target, "HEAD"))
+    assert os.path.isfile(marker)
+    ino = os.stat(marker).st_ino
+
+    rebuild_inits = 0
+
+    def rebuild_git(argv, timeout=mod.DEFAULT_TIMEOUT_S, **kw):
+        nonlocal rebuild_inits
+        if argv and argv[0] == "init" and target in argv:
+            rebuild_inits += 1
+            assert os.path.isfile(marker)
+            assert os.stat(marker).st_ino == ino
+            assert mod._validate_cache_paths(root, target) is None
+            res = real_git(argv, timeout, **kw)
+            assert os.path.isfile(marker)
+            assert os.stat(marker).st_ino == ino
+            assert mod._validate_cache_paths(root, target) is None
+            return res
+        return real_git(argv, timeout, **kw)
+
+    monkeypatch.setattr(mod, "_git", rebuild_git)
+    ok, detail, records, corrupt = mod._read_remote_from(origin, 20.0)
+    monkeypatch.setattr(mod, "_git", real_git)
+    assert ok and not corrupt and len(records) == 50, (ok, detail, corrupt)
+    assert rebuild_inits == 1
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+    assert not os.path.lexists(ext_link)
+
+    # Subtest C: cross-process isfile -> listdir race where peer creates CACHE_MARKER mid-check.
+    race_target = str(tmp_path / "race-cache" / "r.git")
+    os.makedirs(race_target)
+    real_listdir = os.listdir
+
+    def race_listdir(path):
+        if path == race_target:
+            with open(os.path.join(race_target, mod.CACHE_MARKER), "w", encoding="utf-8") as fh:
+                fh.write("%s\n" % race_target)
+            return [mod.CACHE_MARKER]
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, "listdir", race_listdir)
+    assert mod._validate_cache_paths(os.path.dirname(race_target), race_target) is None
+    assert os.path.isfile(os.path.join(race_target, mod.CACHE_MARKER))
