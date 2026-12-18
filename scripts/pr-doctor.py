@@ -113,6 +113,7 @@ import os
 import plistlib
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -3739,6 +3740,7 @@ later pass refuse this PR. Instead: make the change, verify it, and put the exac
         # branch is author-controlled, and a bare `{branch}` here was a shell payload (#1894).
         push = _push_block(pr["headRefName"])
 
+    repo_flag = (" --repo %s" % REPO) if REPO else ""
     common = """
 ## The loop — do all of it in ONE run, never stop in between
 1. Resolve what this PR needs (below).
@@ -3755,7 +3757,10 @@ later pass refuse this PR. Instead: make the change, verify it, and put the exac
 ⛔ If a check fails AFTER your fix: fix it again and continue. **Fixing is the normal path, not a blocker.**
 ⛔ `ai-review-gate=failure` is EXPECTED on a fresh PR and clears only by recording.
    `BLOCKED` / `UNSTABLE` merge states on a ready PR are NORMAL and are not reasons to hold.
-{push}""".format(n=n, push=push, repo=REPO)
+⛔ Before EVERY CI-wait or poll sleep (and if `scripts/admin-merge.sh` says already merged/closed):
+   check `gh pr view {n}{repo_flag} --json state --jq .state`. If it is NOT `OPEN`
+   (`MERGED` or `CLOSED`), STOP IMMEDIATELY and exit cleanly -- never keep polling a merged/closed PR.
+{push}""".format(n=n, push=push, repo=REPO, repo_flag=repo_flag)
 
     if action == "call-rail":
         return """# MERGE #{n} — nothing else is needed
@@ -3771,8 +3776,10 @@ scripts/admin-merge.sh {n}
 
 ⛔ **Do NOT re-record** -- re-attesting an unchanged head dilutes the evidence.
 ⛔ **Do NOT edit the PR description.**
+⛔ Before any retry or wait (and if `scripts/admin-merge.sh` says already merged/closed): check
+   `gh pr view {n}{repo_flag} --json state --jq .state`; if NOT `OPEN` (`MERGED`/`CLOSED`), stop and exit cleanly.
 Report: `merged`, or the rail's exact refusal text.
-""".format(n=n, title=title, head=head[:12])
+""".format(n=n, title=title, head=head[:12], repo_flag=repo_flag)
 
     if action == "blocked-by-rail":
         return """# #{n} — THE RAIL REFUSES IT ON `{why}`. REPAIR THAT, THEN MERGE.
@@ -4252,6 +4259,284 @@ def _clear_sidecar(worker):
         pass
     except OSError:
         pass
+
+
+REAP_CLOSED_MAX_PER_PASS = 10
+REAP_TERM_WAIT_S = 10.0
+_REAP_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+_REAP_PR_NUM_RE = re.compile(r"[1-9][0-9]{0,9}")
+
+
+def _rc_blocks_reap(worker: str) -> bool:
+    """True iff `<worker>.rc` proves the worker already exited or is unreadable/non-regular (fail-closed)."""
+    rc_path = bg_path(worker, "rc")
+    if not os.path.lexists(rc_path):
+        return False
+    if not _is_regular(rc_path):
+        return True
+    try:
+        with open(rc_path, "r", errors="replace") as fh:
+            data = fh.read(64)
+    except (OSError, ValueError):
+        return True
+    if "\ufffd" in data:
+        return True
+    return bool(_RC_RE.match(data))
+
+
+def _ps_proc_info(pid: int):
+    """Return `(stat, args)` for `pid` from unbounded wide `ps`, or None if absent/unreadable."""
+    out, _err, rc = sh_err(["ps", "-Ao", "pid=,stat=,args=", "-ww"], timeout=5)
+    if rc != 0:
+        return None
+    for line in (out or "").splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            row_pid = int(parts[0])
+        except ValueError:
+            continue
+        if row_pid == pid:
+            return parts[1], parts[2]
+    return None
+
+
+def _verify_prfix_worker_pid(pid: int, worker: str) -> bool:
+    """True iff `pid` is a live non-zombie `nonblocking-dispatch.sh <worker> ... <timeout> prfix` worker."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
+        return False
+    if not isinstance(worker, str) or not worker:
+        return False
+    if _rc_blocks_reap(worker):
+        return False
+    info = _ps_proc_info(pid)
+    if info is None:
+        return False
+    pstat, cmdline = info
+    if not pstat or "Z" in pstat or "X" in pstat:
+        return False
+    toks = cmdline.split()
+    if not toks:
+        return False
+    i = 0
+    if os.path.basename(toks[i]) == "env":
+        i += 1
+        while i < len(toks):
+            t = toks[i]
+            if t.startswith("-"):
+                if t == "--":
+                    i += 1
+                    break
+                if (t == "-S" or t == "-c"
+                        or t == "--split-string"
+                        or t.startswith("--split-string=")):
+                    return False
+                if not t.startswith("--") and any(ch in t[1:] for ch in ("S", "c")):
+                    return False
+                if t in ("-u", "--unset", "-C", "--chdir"):
+                    if i + 1 >= len(toks):
+                        return False
+                    i += 2
+                    continue
+                if (t in ("-i", "--ignore-environment")
+                        or t.startswith(("--unset=", "--chdir="))):
+                    i += 1
+                    continue
+                return False
+            if _REAP_ENV_ASSIGN_RE.fullmatch(t):
+                i += 1
+                continue
+            break
+    if i < len(toks) and os.path.basename(toks[i]) == "bash":
+        i += 1
+        while i < len(toks) and toks[i].startswith("-"):
+            t = toks[i]
+            if t == "--":
+                i += 1
+                break
+            if (len(t) >= 2 and not t.startswith("--")
+                    and all(ch in "abefhmnuvx" for ch in t[1:])):
+                i += 1
+                continue
+            return False
+    if i >= len(toks) or os.path.basename(toks[i]) != "nonblocking-dispatch.sh":
+        return False
+    nb_idx = i
+    if len(toks) - 1 < nb_idx + 5:
+        return False
+    if toks[nb_idx + 1] != worker:
+        return False
+    timeout_tok = toks[-2]
+    if not (timeout_tok.isascii() and timeout_tok.isdigit() and int(timeout_tok) > 0):
+        return False
+    return toks[-1] == "prfix"
+
+
+def _pid_exited(pid: int, check_zombie: bool = False) -> bool:
+    """True iff `pid` no longer exists (or is a zombie/dead Z/X state when `check_zombie=True`)."""
+    if not _pid_running(pid):
+        return True
+    if not check_zombie:
+        return False
+    out, _err, rc = sh_err(["ps", "-Ao", "pid=,stat="], timeout=5)
+    if rc != 0:
+        return not _pid_running(pid)
+    for line in (out or "").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) < 2:
+            continue
+        try:
+            row_pid = int(parts[0])
+        except ValueError:
+            continue
+        if row_pid == pid:
+            return "Z" in parts[1] or "X" in parts[1]
+    return not _pid_running(pid)
+
+
+def _pr_terminal_state(pr_num: int) -> str:
+    """Return `MERGED` or `CLOSED` for `pr_num`, or empty string on `OPEN`/unreadable."""
+    if not REPO or isinstance(pr_num, bool) or not isinstance(pr_num, int) or pr_num <= 0:
+        return ""
+    out, _err, rc = sh_err(
+        [GH, "pr", "view", str(pr_num), "--repo", REPO, "--json", "state", "--jq", ".state"],
+        timeout=30,
+    )
+    if rc != 0:
+        return ""
+    raw = (out or "").rstrip("\r\n")
+    if "\n" in raw or "\r" in raw:
+        return ""
+    return raw if raw in ("MERGED", "CLOSED") else ""
+
+
+def reap_closed_pr_workers(st: dict, open_pr_nums: set[int], dry_run: bool, repo_tag) -> int:
+    """Reap live repo-scoped `prfix` workers whose PR is already `MERGED`/`CLOSED` (#4734)."""
+    if not REPO or not repo_tag or not isinstance(repo_tag, str):
+        return 0
+    prefix = "prd-%s-" % repo_tag
+    candidates = {}
+    for k, v in st.items():
+        if not isinstance(k, str) or k.startswith("_") or not _REAP_PR_NUM_RE.fullmatch(k):
+            continue
+        if not isinstance(v, dict):
+            continue
+        if v.get("action") == "closed" or (v.get("kind") or "") == "refused":
+            continue
+        n = int(k)
+        expected = "%s%d" % (prefix, n)
+        if v.get("worker") != expected:
+            continue
+        candidates[n] = expected
+    bg_dir = os.path.join(ORCH_DIR, "bg")
+    try:
+        names = os.listdir(bg_dir)
+    except OSError:
+        names = []
+    for fname in names:
+        if not (fname.startswith(prefix) and fname.endswith(".pid")):
+            continue
+        mid = fname[len(prefix):-len(".pid")]
+        if not _REAP_PR_NUM_RE.fullmatch(mid):
+            continue
+        n = int(mid)
+        candidates.setdefault(n, "%s%d" % (prefix, n))
+
+    signaled = []
+    gh_lookups = 0
+    for pr_num in sorted(candidates):
+        worker = candidates[pr_num]
+        if pr_num in open_pr_nums:
+            continue
+        if _rc_blocks_reap(worker):
+            continue
+        pid_path = bg_path(worker, "pid")
+        if not _is_regular(pid_path):
+            continue
+        pid = _read_pid(pid_path)
+        if pid is None or pid <= 1 or pid == os.getpid():
+            continue
+        if not _pid_running(pid):
+            continue
+        if not _verify_prfix_worker_pid(pid, worker):
+            continue
+        if gh_lookups >= REAP_CLOSED_MAX_PER_PASS:
+            break
+        gh_lookups += 1
+        state = _pr_terminal_state(pr_num)
+        if state not in ("MERGED", "CLOSED"):
+            continue
+        if dry_run:
+            log("#%d: would reap %s (pid=%d, PR %s) [dry-run]"
+                % (pr_num, worker, pid, state))
+            continue
+        if (_rc_blocks_reap(worker) or not _is_regular(pid_path)
+                or _read_pid(pid_path) != pid
+                or not _verify_prfix_worker_pid(pid, worker)):
+            log("#%d: %s changed before SIGTERM (pid=%d) -- skipping reap"
+                % (pr_num, worker, pid))
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            signaled.append((pr_num, worker, pid, state))
+        except OSError as exc:
+            log("#%d: SIGTERM %s (pid=%d) failed: %s" % (pr_num, worker, pid, exc))
+            continue
+        else:
+            signaled.append((pr_num, worker, pid, state))
+
+    exited = []
+    remaining = list(signaled)
+    if remaining:
+        deadline = time.monotonic() + REAP_TERM_WAIT_S
+        tick = 0
+        while remaining:
+            still = []
+            now_m = time.monotonic()
+            for item in remaining:
+                pr_num, worker, pid, state = item
+                rc_exists = os.path.lexists(bg_path(worker, "rc"))
+                check_z = rc_exists or (tick % 5 == 0) or (now_m >= deadline)
+                if _pid_exited(pid, check_zombie=check_z):
+                    exited.append(item)
+                else:
+                    still.append(item)
+            remaining = still
+            if not remaining or now_m >= deadline:
+                break
+            tick += 1
+            sleep_for = min(0.1, max(0.0, deadline - time.monotonic()))
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+
+    mutated = False
+    reaped = 0
+    for pr_num, worker, pid, state in exited:
+        _clear_sidecar(worker)
+        key = str(pr_num)
+        row = st.get(key)
+        if isinstance(row, dict) and row.get("worker") == worker:
+            st[key] = {
+                "action": "closed",
+                "worker": worker,
+                "kind": "reaped",
+                "head": row.get("head", ""),
+                "at": ts(),
+                "at_epoch": now(),
+                "why": "PR %s (reaped pid=%d)" % (state, pid),
+            }
+            mutated = True
+        log("#%d: reaped %s (pid=%d, PR %s) -- closed PR no longer needs prfix"
+            % (pr_num, worker, pid, state))
+        reaped += 1
+    for pr_num, worker, pid, state in remaining:
+        log("#%d: %s (pid=%d, PR %s) did not exit within %.1fs after SIGTERM -- leaving state intact"
+            % (pr_num, worker, pid, state, REAP_TERM_WAIT_S))
+    if mutated and not dry_run:
+        save_state(st)
+    return reaped
 
 
 def reconcile_pending(st, prs, now_epoch, dry_run, repo_tag):
@@ -6366,6 +6651,12 @@ def run_pass(args, rubric_note: str = "") -> int:
             save_state(st)
         return record_exit(EXIT_REFUSING, "the open-PR read FAILED (%s) -- nothing dispatched"
                            % OPEN_PRS_ERROR[:160], read="open_prs")
+    open_pr_nums = {
+        p["number"] for p in prs
+        if isinstance(p, dict) and isinstance(p.get("number"), int) and not isinstance(p.get("number"), bool)
+    }
+    if not args.only:
+        reap_closed_pr_workers(st, open_pr_nums, args.dry_run, _current_repo_tag())
     prs = [p for p in prs if not p.get("isDraft")]
     # ⛔ THE QUEUE'S OWN DENOMINATOR, TAKEN BEFORE `--only` NARROWS THE UNIVERSE. A per-repo row
     # that reported `open_prs=1` because the operator was debugging one PR would answer "how big is
@@ -7498,7 +7789,9 @@ def run_pass(args, rubric_note: str = "") -> int:
         key = str(p["number"])
         prev = st.get(key) or {}
         # GUARD: cooldown, and never re-dispatch while the last one may still be live
-        if prev and now() - prev.get("at_epoch", 0) < COOLDOWN_S and prev.get("head") == p["headRefOid"]:
+        if (prev and prev.get("action") != "closed"
+                and now() - prev.get("at_epoch", 0) < COOLDOWN_S
+                and prev.get("head") == p["headRefOid"]):
             covered.add(key)
             # ⛔ KEYED ON WHY THE COOLDOWN EXISTS (review P2, #2291): a row this doctor refused on
             # durable grounds holds the same 45 minutes, but the pass is NOT "the queue is being
