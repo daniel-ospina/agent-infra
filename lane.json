@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16767.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/10647-surface-guard-ratchet"
+    },
+    {
+      "kind": "sha",
+      "value": "a212bc906605221007f04b72a35dc5a7338b0c46"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16767"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3545,
+  "ended_at": 1797609500,
+  "exit_code": 0,
+  "heartbeat_at": 1797609500,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16767-1797605955-p482542-645d2117",
+  "lease_until": 1797646100,
+  "pid": 482542,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797605955,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16767",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16767"
+}
