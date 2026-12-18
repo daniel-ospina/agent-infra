@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w3b1-16673-entity-criteria.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16673-w3b1-entity-criteria-decision-ui-parity"
+    },
+    {
+      "kind": "sha",
+      "value": "9af96ccefa41bfe118c5c8da3fbf3a733df3dc3a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w3b1-16673-entity-criteria"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 898,
+  "ended_at": 1797609252,
+  "exit_code": 0,
+  "heartbeat_at": 1797609252,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-w3b1-16673-entity-criteria-1797608354-p248157-081cf57a",
+  "lease_until": 1797645852,
+  "pid": 248157,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797608354,
+  "state": "DONE",
+  "tag": "w3b1-16673-entity-criteria",
+  "worktree": "/home/cmux/tortoise/.worktrees/w3b1-16673-entity-criteria"
+}
