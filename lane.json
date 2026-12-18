@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-feat-16698-cache-rehydrate-1797567050-p2050991-d1d9c211",
+  "_sha": "26c853a400e3e3d759034282fd114f5a8f98c2d6",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-16698-cache-rehydrate.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16698-cache-rehydration"
+    },
+    {
+      "kind": "sha",
+      "value": "e63ffda1502ef0badc562c514eebb5ac494efa6a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/feat-16698-cache-rehydrate"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 728,
+  "ended_at": 1797567778,
+  "exit_code": 0,
+  "heartbeat_at": 1797567778,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-feat-16698-cache-rehydrate-1797567050-p2050991-d1d9c211",
+  "lease_until": 1797570178,
+  "pid": 2050991,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797567050,
+  "state": "DONE",
+  "tag": "feat-16698-cache-rehydrate",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/feat-16698-cache-rehydrate"
+}
