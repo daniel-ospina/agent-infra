@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-pr-16702-ci-clean.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16645-main-red-16529-doctor"
+    },
+    {
+      "kind": "sha",
+      "value": "7fc59f4f6994f1ce1532ac25d1db3e501945bd07"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-pr-16702-ci-clean"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5135,
+  "ended_at": 1797570556,
+  "exit_code": 0,
+  "heartbeat_at": 1797570556,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-pr-16702-ci-clean-1797565421-p2371104-490c848b",
+  "lease_until": 1797607156,
+  "pid": 2371104,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797565421,
+  "state": "DONE",
+  "tag": "fix-pr-16702-ci-clean",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-pr-16702-ci-clean"
+}
