@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-p1-15103-raw-parity-1797632907-p3634520-9b378439",
+  "_sha": "446f0ec8fe2ed61e69c3ce0207f940dec3005235",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-15103-raw-parity.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15103-update-get-entity-parity"
+    },
+    {
+      "kind": "sha",
+      "value": "3cfaacc8d6bd7b9d343fc1bcc4d182543bc7f570"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/p1-15103-raw-parity"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1539,
+  "ended_at": 1797634446,
+  "exit_code": 0,
+  "heartbeat_at": 1797634446,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-p1-15103-raw-parity-1797632907-p3634520-9b378439",
+  "lease_until": 1797638646,
+  "pid": 3634520,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797632907,
+  "state": "DONE",
+  "tag": "p1-15103-raw-parity",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/p1-15103-raw-parity"
+}
