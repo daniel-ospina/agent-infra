@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-15576-eviction-cadence.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15576-eviction-cadence-and-copy"
+    },
+    {
+      "kind": "sha",
+      "value": "0eb4e68801ac38f9ab97b0e36dd207a1e215b767"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/feat-15576-eviction-cadence"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 655,
+  "ended_at": 1797567792,
+  "exit_code": 0,
+  "heartbeat_at": 1797567792,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-feat-15576-eviction-cadence-1797567137-p483486-80a822cb",
+  "lease_until": 1797570192,
+  "pid": 483486,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797567137,
+  "state": "DONE",
+  "tag": "feat-15576-eviction-cadence",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/feat-15576-eviction-cadence"
+}
