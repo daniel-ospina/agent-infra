@@ -3459,7 +3459,39 @@ else:
       echo "[merge $PR] MERGED $(date)" >> "$L.log"
       touch "$O/state/merged-$PR.done"
     else
-      echo "[merge $PR] merge command failed" >> "$L.log"
+      # Parity with Step 3's #4749 terminal-state read: if the PR was merged or closed
+      # externally while/after gate=SUCCESS, distinguish that from a genuine merge error (#4752).
+      _m_pr_rc=0; _m_pr_term=""
+      _m_pr_raw="$(gh api "repos/$OR/pulls/$PR" --jq '"\(.state // "")|\(.merged_at // "")|\(.head.sha // "")"' 2>/dev/null)" || _m_pr_rc=$?
+      if [ "$_m_pr_rc" -eq 0 ] && [ -n "${_m_pr_raw:-}" ]; then
+        case "$_m_pr_raw" in
+          *$'\n'*) _m_pr_raw="" ;;
+        esac
+      fi
+      if [ "$_m_pr_rc" -eq 0 ] && [ -n "${_m_pr_raw:-}" ]; then
+        case "$_m_pr_raw" in
+          *'|'*'|'*'|'*) ;;
+          *'|'*'|'*)
+            _m_pr_st=""; _m_pr_mt=""; _m_pr_hd=""
+            IFS='|' read -r _m_pr_st _m_pr_mt _m_pr_hd <<< "$_m_pr_raw"
+            if [ "${_m_pr_st:-}" = "closed" ] && [ -n "${_m_pr_hd:-}" ]; then
+              if [ -n "${_m_pr_mt:-}" ]; then
+                _m_pr_term=MERGED
+              else
+                _m_pr_term=CLOSED
+              fi
+            fi ;;
+        esac
+      fi
+      if [ "$_m_pr_term" = "MERGED" ]; then
+        echo "[merge $PR] MERGED $(date) (already merged externally before/during merge command)" >> "$L.log"
+        touch "$O/state/merged-$PR.done"
+      elif [ "$_m_pr_term" = "CLOSED" ]; then
+        echo "[merge $PR] ABORT: PR #$PR closed without merge before/during merge command (nothing merged, nothing parked)" >> "$L.log"
+        exit 4
+      else
+        echo "[merge $PR] merge command failed" >> "$L.log"
+      fi
     fi
     ;;
   *)
