@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-impl-13722-a.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/13722-hot-path-loop-capture-write"
+    },
+    {
+      "kind": "sha",
+      "value": "24f8e65a91e932c576f9fd05599980abeb76f9c7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p0-impl-13722-a"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 2467,
+  "ended_at": 1797573841,
+  "exit_code": 0,
+  "heartbeat_at": 1797573841,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-p0-impl-13722-a-1797571374-p223560-5a54161f",
+  "lease_until": 1797578041,
+  "pid": 223560,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797571374,
+  "state": "DONE",
+  "tag": "p0-impl-13722-a",
+  "worktree": "/home/cmux/tortoise/.worktrees/p0-impl-13722-a"
+}
