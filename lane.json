@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-impl-14910.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14910-containment-cues"
+    },
+    {
+      "kind": "sha",
+      "value": "9f8baec98b980e1ff9585637c08bcc6c19478e51"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p0-impl-14910"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 593,
+  "ended_at": 1797573212,
+  "exit_code": 0,
+  "heartbeat_at": 1797573212,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-p0-impl-14910-1797572619-p2424457-d67e090e",
+  "lease_until": 1797577412,
+  "pid": 2424457,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797572619,
+  "state": "DONE",
+  "tag": "p0-impl-14910",
+  "worktree": "/home/cmux/tortoise/.worktrees/p0-impl-14910"
+}
