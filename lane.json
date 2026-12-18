@@ -1,0 +1,38 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-ai-drain-134220-1687017-1-1797601350-p1756611-5e41e3d2",
+  "_sha": "8f3945528f4e18ef14420ec4b6b0785eb6433a2b",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/ai-drain-134220-1687017-1.log"
+    },
+    {
+      "kind": "sha",
+      "value": "9c3ff07d00324cee0bc95c156e04b3ff42ad089e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/orchestrator-ai/wt-drainer-ai-drain-134220-1687017-1"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2004,
+  "ended_at": 1797603354,
+  "exit_code": 0,
+  "heartbeat_at": 1797603354,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-ai-drain-134220-1687017-1-1797601350-p1756611-5e41e3d2",
+  "lease_until": 1797639954,
+  "pid": 1756611,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797601350,
+  "state": "DONE",
+  "tag": "ai-drain-134220-1687017-1",
+  "worktree": "/home/cmux/orchestrator-ai/wt-drainer-ai-drain-134220-1687017-1"
+}
