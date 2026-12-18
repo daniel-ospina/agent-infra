@@ -7090,14 +7090,14 @@ while true; do
       continue
     fi
     _sp_act_rc=0
-    python3 "$_SP_PY" is-active --repo "$OR" >/dev/null 2>&1 || _sp_act_rc=$?
-    if [ "$_sp_act_rc" -eq 0 ]; then
+    _sp_act_out="$(python3 "$_SP_PY" is-active --repo "$OR" 2>/dev/null)" || _sp_act_rc=$?
+    if [ "$_sp_act_rc" -eq 0 ] && [ "$_sp_act_out" = "ACTIVE" ]; then
       _sp_active=1
-    elif [ "$_sp_act_rc" -eq 1 ]; then
+    elif [ "$_sp_act_rc" -eq 10 ] && [ "$_sp_act_out" = "INACTIVE" ]; then
       SURF_VERDICT="PASS"
     else
-      echo "#$PR SURFACE-CONFIG-ERROR (is-active rc=$_sp_act_rc) — fail-closed" >>"$LOG"
-      disp "$PR" "${HEAD_N:--}" surface-config wait "surface-policy config error (fail-closed)"
+      echo "#$PR SURFACE-CONFIG-ERROR (is-active rc=$_sp_act_rc out=${_sp_act_out:-<empty>}) — fail-closed" >>"$LOG"
+      disp "$PR" "${HEAD_N:--}" surface-config wait "surface-policy is-active error (fail-closed)"
       continue
     fi
     if [ "$_sp_active" = "1" ]; then
@@ -8046,10 +8046,11 @@ while true; do
           [ -n "$_rn" ] || continue
           [ "$_rn" = "$REVIEW_GATE" ] && continue
           [ "$_rn" = "$RERUN_RED" ] && continue
-          if [ "${_sp_active:-0}" = "1" ] && [ -n "${_SP_PY:-}" ] && [ -f "$_SP_PY" ]; then
+          if [ "${_sp_active:-0}" = "1" ]; then
+            [ -n "${_SP_PY:-}" ] && [ -f "$_SP_PY" ] || continue
             _mg_rc=0
-            python3 "$_SP_PY" matches-guard --name "$_rn" >/dev/null 2>&1 || _mg_rc=$?
-            [ "$_mg_rc" -eq 1 ] || continue
+            _mg_out="$(python3 "$_SP_PY" matches-guard --name "$_rn" 2>/dev/null)" || _mg_rc=$?
+            [ "$_mg_rc" -eq 10 ] && [ "$_mg_out" = "NOMATCH" ] || continue
           fi
           if name_in_list "$_rn" "$REQ"; then CI_RED="$_rn"; break; fi
         done

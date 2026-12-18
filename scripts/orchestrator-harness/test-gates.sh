@@ -924,6 +924,14 @@ if [ -s "$TMP/aublock.sh" ] && bash -n "$TMP/aublock.sh" 2>/dev/null; then
   [ "$(_au_run 0 0 '')" = "0" ] && grep -q 'SURFACE-POLICY-MISSING' "$TMP/auO/guard.log" \
     && { echo "  ✅ a missing surface_policy.py SKIPS the PR fail-closed (#4811 P2)"; PASS=$((PASS+1)); } \
     || { echo "  ❌ a missing surface_policy.py let a PR through (fail-open)"; FAIL=$((FAIL+1)); }
+  printf 'def broken(:\n' > "$TMP/broken_sp.py"
+  : > "$TMP/empty_sp.py"
+  [ "$(_au_run 0 0 "$TMP/broken_sp.py")" = "0" ] && grep -q 'SURFACE-CONFIG-ERROR' "$TMP/auO/guard.log" \
+    && { echo "  ✅ a corrupted (SyntaxError rc=1) surface_policy.py SKIPS the PR fail-closed (#4811 P2)"; PASS=$((PASS+1)); } \
+    || { echo "  ❌ a corrupted surface_policy.py let a PR through (fail-open)"; FAIL=$((FAIL+1)); }
+  [ "$(_au_run 0 0 "$TMP/empty_sp.py")" = "0" ] && grep -q 'SURFACE-CONFIG-ERROR' "$TMP/auO/guard.log" \
+    && { echo "  ✅ a 0-byte empty surface_policy.py SKIPS the PR fail-closed (#4811 P2)"; PASS=$((PASS+1)); } \
+    || { echo "  ❌ a 0-byte empty surface_policy.py let a PR through (fail-open)"; FAIL=$((FAIL+1)); }
 else
   echo "  ❌ could not extract the shipped AUTHORITY_UNKNOWN block from orch-loop.sh"; FAIL=$((FAIL+1))
 fi

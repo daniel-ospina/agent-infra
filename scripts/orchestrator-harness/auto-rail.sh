@@ -254,17 +254,17 @@ repo_is_review_gated() {
 _AR_HERE="$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "${BASH_SOURCE[0]:-$0}")"
 auto_rail_surface_gate() { # <repo> <pr> <head> <base_br> -> 0 allow, 1 refuse
   local repo="${1:-}" pr="${2:-}" head_sha="${3:-}" base_br="${4:-}"
-  local _sp_py="$_AR_HERE/surface_policy.py" _act_rc=0 _sp_rc=0 _da_rc=0 _sv="" _pdir=""
+  local _sp_py="$_AR_HERE/surface_policy.py" _act_rc=0 _act_out="" _sp_rc=0 _da_rc=0 _sv="" _pdir=""
   if [ ! -f "$_sp_py" ]; then
     log_line "$repo #$pr SURFACE-POLICY-REFUSED: missing $_sp_py (fail-closed)"
     return 1
   fi
-  python3 "$_sp_py" is-active --repo "$repo" >/dev/null 2>&1 || _act_rc=$?
-  if [ "$_act_rc" -eq 1 ]; then
+  _act_out="$(python3 "$_sp_py" is-active --repo "$repo" 2>/dev/null)" || _act_rc=$?
+  if [ "$_act_rc" -eq 10 ] && [ "$_act_out" = "INACTIVE" ]; then
     return 0
   fi
-  if [ "$_act_rc" -ne 0 ]; then
-    log_line "$repo #$pr SURFACE-POLICY-REFUSED: config error (is-active rc=$_act_rc, fail-closed)"
+  if [ "$_act_rc" -ne 0 ] || [ "$_act_out" != "ACTIVE" ]; then
+    log_line "$repo #$pr SURFACE-POLICY-REFUSED: is-active error (rc=$_act_rc out=${_act_out:-<empty>}, fail-closed)"
     return 1
   fi
   if [ -z "$head_sha" ] || [ -z "$base_br" ]; then

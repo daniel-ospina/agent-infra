@@ -639,7 +639,7 @@ ps_surface_policy_py() {
 # Unconditional Option A+ gate (#4747): delegates repo opt-in to surface_policy.py (no bash check).
 # Note: ps_decide's $4 is headRefName, not baseRefName, so --expected-base-ref is intentionally omitted.
 ps_surface_gate() {
-  local repo="${1:-}" pr="${2:-}" sha="${3:-}" grp="${4:-}" _ps_sp="" _ps_sv="" _da_rc=0 _mg_rc=0
+  local repo="${1:-}" pr="${2:-}" sha="${3:-}" grp="${4:-}" _ps_sp="" _ps_sv="" _da_rc=0 _mg_rc=0 _mg_out=""
   _ps_sp="$(ps_surface_policy_py 2>/dev/null || true)"
   if [ -z "${_ps_sp:-}" ] || [ ! -f "$_ps_sp" ]; then
     printf 'skip #%s: surface_policy.py missing (fail-closed)\n' "$pr"
@@ -672,9 +672,9 @@ ps_surface_gate() {
     HOLD_*)
       if [ -n "$grp" ]; then
         _mg_rc=0
-        python3 "$_ps_sp" matches-guard --name "$grp" >/dev/null 2>&1 || _mg_rc=$?
-        if [ "$_mg_rc" -ne 1 ]; then
-          printf 'skip #%s: surface-policy %s blocks guard fixer (%s)\n' "$pr" "$_ps_sv" "$grp"
+        _mg_out="$(python3 "$_ps_sp" matches-guard --name "$grp" 2>/dev/null)" || _mg_rc=$?
+        if [ "$_mg_rc" -ne 10 ] || [ "$_mg_out" != "NOMATCH" ]; then
+          printf 'skip #%s: surface-policy %s blocks guard fixer (%s, matches-guard rc=%s)\n' "$pr" "$_ps_sv" "$grp" "$_mg_rc"
           return 1
         fi
       fi

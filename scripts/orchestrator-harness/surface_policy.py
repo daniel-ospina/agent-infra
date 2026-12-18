@@ -83,6 +83,7 @@ MAX_DIFF_LINES = 20_000
 MAX_DIFF_FILES = 300
 MAX_REST_FILES = 3_000
 GRAPHQL_LIST_CAP = 100
+CLI_EXIT_NO = 10  # Explicit negative predicate exit code (disjoint from Python rc=1 crash / rc=2 ConfigError)
 
 _REPO_RE = re.compile(r"^[a-z0-9._-]+/[a-z0-9._-]+$")
 _HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -1261,6 +1262,13 @@ def apply_orch_parity_gate(
 
 
 def _resolve_cache_dir() -> Optional[Path]:
+    """Resolve and validate the private 0700 file_state cache directory.
+
+    Bare shared tmp roots (_SHARED_TMP_ROOTS) are always rejected. Default/derived
+    paths also reject subdirectories under _SHARED_TMP_ROOTS. An explicit
+    SURFACE_POLICY_CACHE_DIR under /tmp/... (e.g., isolated test fixtures) is
+    permitted subject to symlink rejection, current-UID ownership, and 0700 mode.
+    """
     explicit = os.environ.get("SURFACE_POLICY_CACHE_DIR")
     if explicit and explicit.strip():
         cand = Path(explicit.strip())
@@ -1739,7 +1747,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         if args.cmd == "is-active":
-            return 0 if is_active_repo(args.repo) else 1
+            if is_active_repo(args.repo):
+                print("ACTIVE")
+                return 0
+            print("INACTIVE")
+            return CLI_EXIT_NO
 
         if args.cmd == "evaluate":
             verdict, _g, _f = evaluate_surface_policy(
@@ -1755,7 +1767,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 0
 
         if args.cmd == "matches-guard":
-            return 0 if matches_guard_name(args.name) else 1
+            if matches_guard_name(args.name):
+                print("MATCH")
+                return 0
+            print("NOMATCH")
+            return CLI_EXIT_NO
 
         if args.cmd == "resolve-park-state-dir":
             d = resolve_writable_park_state_dir()

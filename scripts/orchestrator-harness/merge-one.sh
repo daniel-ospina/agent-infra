@@ -3493,17 +3493,19 @@ else:
       for _c in "${O:-}/surface_policy.py" "${_M1_MOD:-}/surface_policy.py" "${_m1_self_d:-}/surface_policy.py"; do
         if [ -n "$_c" ] && [ -f "$_c" ]; then _m1_sp="$_c"; break; fi
       done
-      _m1_act_rc=0
+      _m1_act_rc=0; _m1_act_out=""
       if [ -z "$_m1_sp" ]; then
         echo "[merge $PR] ABORT: surface_policy.py missing — refusing unguarded direct merge" >> "$L.log"
         exit 4
       fi
-      python3 "$_m1_sp" is-active --repo "$OR" >/dev/null 2>&1 || _m1_act_rc=$?
-      if [ "$_m1_act_rc" -ne 0 ] && [ "$_m1_act_rc" -ne 1 ]; then
-        echo "[merge $PR] ABORT: surface-policy config error (is-active rc=$_m1_act_rc)" >> "$L.log"
+      _m1_act_out="$(python3 "$_m1_sp" is-active --repo "$OR" 2>/dev/null)" || _m1_act_rc=$?
+      if [ "$_m1_act_rc" -eq 10 ] && [ "$_m1_act_out" = "INACTIVE" ]; then
+        :
+      elif [ "$_m1_act_rc" -ne 0 ] || [ "$_m1_act_out" != "ACTIVE" ]; then
+        echo "[merge $PR] ABORT: surface-policy is-active error (rc=$_m1_act_rc out=${_m1_act_out:-<empty>})" >> "$L.log"
         exit 4
       fi
-      if [ "$_m1_act_rc" -eq 0 ]; then
+      if [ "$_m1_act_rc" -eq 0 ] && [ "$_m1_act_out" = "ACTIVE" ]; then
         _m1_base_br="$(gh pr view "$PR" --repo "$OR" --json baseRefName --jq .baseRefName 2>/dev/null)"
         if [ -z "${_m1_base_br:-}" ]; then
           echo "[merge $PR] ABORT: surface-policy could not read baseRefName (fail-closed)" >> "$L.log"

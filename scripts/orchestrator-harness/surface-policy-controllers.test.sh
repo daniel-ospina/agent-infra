@@ -269,6 +269,29 @@ else
 fi
 has "$(cat "$TMP/t2m.log")" "PENDING auto-merge blocked: baseRefName changed" "T2m: PENDING logs baseRefName retarget refusal"
 
+# [P2]/[P3] #4811 R3: matches-guard crash (rc=1) and 0-byte empty (rc=0, no token) fail closed in CI_RED loop
+sed -n '/^        _redifs="\$IFS"; IFS=/,/^        set +f; IFS="\$_redifs"/p' "$ORCH" > "$TMP/t2n_cired.sh"
+printf 'def broken(:\n' > "$TMP/broken_sp.py"
+: > "$TMP/empty_sp.py"
+if [ -s "$TMP/t2n_cired.sh" ] && /bin/bash -n "$TMP/t2n_cired.sh" 2>/dev/null; then
+  t2n_out="$(
+    _sp_active=1; _SP_PY="$TMP/broken_sp.py"; V="FAILED:docs-lint"; REVIEW_GATE="review-gate"; RERUN_RED="python-ci-gate"; REQ="docs-lint"; CI_RED=""
+    name_in_list() { [ "$1" = "$2" ]; }
+    . "$TMP/t2n_cired.sh"
+    printf '%s' "$CI_RED"
+  )"
+  eq "$t2n_out" "" "T2n: broken surface_policy.py (rc=1) blocks docs-lint fixer in CI_RED loop"
+  t2n_emp="$(
+    _sp_active=1; _SP_PY="$TMP/empty_sp.py"; V="FAILED:docs-lint"; REVIEW_GATE="review-gate"; RERUN_RED="python-ci-gate"; REQ="docs-lint"; CI_RED=""
+    name_in_list() { [ "$1" = "$2" ]; }
+    . "$TMP/t2n_cired.sh"
+    printf '%s' "$CI_RED"
+  )"
+  eq "$t2n_emp" "" "T2n: 0-byte surface_policy.py blocks docs-lint fixer in CI_RED loop"
+else
+  bad "T2n: could not extract or parse CI_RED matches-guard loop from orch-loop.sh"
+fi
+
 echo "=== T3: pr-sickness.sh ps_decide + ps_review_decide + PS_DRY_RUN + HOLD_INFLIGHT + missing ==="
 # Drive ps_decide AND ps_review_decide directly with PARK_HUMAN_BASELINE
 T3_SD="$TMP/t3-dec"
@@ -352,6 +375,26 @@ out="$(
 [ "$rc" -ne 0 ] && ok "T3e: missing surface_policy.py fails closed (rc=$rc)" || bad "T3e: missing surface_policy.py passed"
 has "$out" "surface_policy.py missing" "T3e: refusal names missing surface_policy.py"
 
+# [P3] #4811 R3: matches-guard crash (rc=1) under HOLD_INFLIGHT blocks docs-lint fixer fail-closed
+mkdir -p "$TMP/t3f-stub"
+cp "$PS_MOD" "$TMP/t3f-stub/pr-sickness.sh"
+cat > "$TMP/t3f-stub/surface_policy.py" <<'PY'
+import sys
+if len(sys.argv) > 1 and sys.argv[1] == "evaluate":
+    print("HOLD_INFLIGHT")
+    sys.exit(0)
+if len(sys.argv) > 1 and sys.argv[1] == "matches-guard":
+    raise RuntimeError("simulated matches-guard crash")
+sys.exit(1)
+PY
+rc=0
+out="$(
+  PS_STATE_DIR="$T3_SDY" \
+  /bin/bash -c '. "$1"; ps_surface_gate "daniel-ospina/tortoise" 82 "$2" "docs-lint"' _ "$TMP/t3f-stub/pr-sickness.sh" "$SHA1" 2>&1
+)" || rc=$?
+[ "$rc" -ne 0 ] && ok "T3f: matches-guard crash (rc=1) blocks docs-lint fixer fail-closed (rc=$rc)" || bad "T3f: matches-guard crash allowed docs-lint fixer"
+has "$out" "blocks guard fixer" "T3f: refusal names blocked guard fixer"
+
 echo "=== T4: auto-rail.sh auto_rail_surface_gate ==="
 sed -n '/^auto_rail_surface_gate() {/,/^}/p' "$AUTO_RAIL" > "$TMP/ar_gate.sh"
 if /bin/bash -n "$TMP/ar_gate.sh" 2>/dev/null && [ "$(tail -n 1 "$TMP/ar_gate.sh")" = "}" ]; then
@@ -387,6 +430,24 @@ run_ar_gate "daniel-ospina/tortoise" 92 hold_missing "$TMP/t4-hold" >/dev/null 2
 
 run_ar_gate "daniel-ospina/agent-infra" 93 hold_missing "$TMP/t4-inact" >/dev/null 2>&1; rc=$?
 eq "$rc" "0" "T4e: inactive repo daniel-ospina/agent-infra -> rc=0"
+
+# [P2] #4811 R3: corrupted (rc=1) and 0-byte empty (rc=0, no token) surface_policy.py fail closed for active & inactive repos
+mkdir -p "$TMP/t4-broken" "$TMP/t4-empty"
+printf 'def broken(:\n' > "$TMP/t4-broken/surface_policy.py"
+: > "$TMP/t4-empty/surface_policy.py"
+for _t4_dir in "$TMP/t4-broken" "$TMP/t4-empty"; do
+  _t4_lbl="$(basename "$_t4_dir")"
+  for _t4_repo in "daniel-ospina/tortoise" "daniel-ospina/agent-infra"; do
+    rc=0
+    /bin/bash -c '
+      _AR_HERE="$1"
+      log_line() { printf "%s\n" "$*"; }
+      . "$2"
+      auto_rail_surface_gate "$3" 94 "$4" "main"
+    ' _ "$_t4_dir" "$TMP/ar_gate.sh" "$_t4_repo" "$SHA1" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] && ok "T4f ($_t4_lbl, $_t4_repo): fails closed (rc=$rc)" || bad "T4f ($_t4_lbl, $_t4_repo): failed open (rc=0)"
+  done
+done
 
 echo "=== T5: merge-one.sh park() (both delegated & inline fallback) + direct merge block ==="
 sed -n '/^park() {/,/^}/p' "$MERGE_ONE" > "$TMP/m1_park.sh"
@@ -425,6 +486,30 @@ has "$m1_blk" '--match-head-commit "$HEAD"' "T5d: direct merge pins --match-head
 has "$m1_blk" 'PARK_HUMAN_*)' "T5d: direct merge only calls park-write --origin human inside PARK_HUMAN_* arm"
 no "$(awk '/PARK_HUMAN_\*\)/{skip=1} /;;/{if(skip){skip=0; next}} !skip{print}' <<<"$m1_blk")" '--origin human' "T5d: no park-write --origin human outside PARK_HUMAN_* arm"
 
+# [P2] #4811 R3: corrupted (rc=1) and 0-byte empty (rc=0) surface_policy.py abort direct merge with exit 4 (zero gh pr merge)
+sed -n '/^    if \[ "\$gate_verdict" != "PR_MERGED" \]; then$/,/^    if \[ "\$gate_verdict" = "PR_MERGED" \]; then$/p' "$MERGE_ONE" | sed '$d' > "$TMP/t5e_guard.sh"
+cat >> "$TMP/t5e_guard.sh" <<'TAIL'
+    gh pr merge "$PR" --repo "$OR" --squash --match-head-commit "$HEAD"
+TAIL
+if [ -s "$TMP/t5e_guard.sh" ] && /bin/bash -n "$TMP/t5e_guard.sh" 2>/dev/null; then
+  for _t5_dir in "$TMP/t4-broken" "$TMP/t4-empty"; do
+    _t5_lbl="$(basename "$_t5_dir")"
+    : > "$TMP/t5e.spy"; : > "$TMP/t5e.log"
+    rc=0
+    ( gate_verdict="SUCCESS"; O="$_t5_dir"; _M1_MOD="$_t5_dir"; OR="daniel-ospina/agent-infra"; PR=52; HEAD="$SHA1"; L="$TMP/t5e"
+      gh() { printf 'GH %s\n' "$*" >> "$TMP/t5e.spy"; return 0; }
+      . "$TMP/t5e_guard.sh" ) >/dev/null 2>&1 || rc=$?
+    eq "$rc" "4" "T5e ($_t5_lbl, inactive repo): direct merge aborts with exit 4"
+    if grep -q 'pr merge' "$TMP/t5e.spy"; then
+      bad "T5e ($_t5_lbl): called gh pr merge despite broken surface_policy.py"
+    else
+      ok "T5e ($_t5_lbl): ZERO gh pr merge calls"
+    fi
+  done
+else
+  bad "T5e: could not extract or parse merge-one.sh direct merge guard"
+fi
+
 echo "=== T6: scripts/admin-merge.sh Option A+ gate via symlinked path ==="
 ln -s "$ADMIN_MERGE" "$TMP/sym/admin-merge.sh"
 awk '/# ── OPTION A\+ SURFACE POLICY GATE \(#4747\)/{f=1} f{print; if (/^  # shellcheck disable=SC2086$/ && NR>1) exit}' "$ADMIN_MERGE" > "$TMP/am_gate_raw.sh"
@@ -438,19 +523,19 @@ echo "evidence" > "$TMP/ev.md"
 
 # Pass $0 = symlink path via `bash -c 'body' "$symlink"` so realpath($0) is tested end-to-end.
 run_am_gate_sym() {
-  local scen="$1" sd="$2"
+  local pr="$1" scen="$2" sd="$3"
   rm -rf "$sd"; mkdir -p "$sd"
   : > "$TMP/am.spy"; rm -f "$TMP/am.dflag"
   PATH="$TMP/bin:$PATH" FAKE_SCENARIO="$scen" FAKE_SHA="$SHA1" GH_SPY="$TMP/am.spy" DISARM_FLAG="$TMP/am.dflag" \
   PARK_STATE_DIR="$sd" \
   /bin/bash -c '
-    GH="$1"; RAIL_REPO="daniel-ospina/tortoise"; PR=60; head="$2"; base_ref="main"; TMP_EV="$3"
+    GH="$1"; RAIL_REPO="daniel-ospina/tortoise"; PR="$2"; head="$3"; base_ref="main"; TMP_EV="$4"
     say_err() { printf "%s\n" "$*" >&2; }
-    . "$4"
-  ' "$TMP/sym/admin-merge.sh" "$TMP/bin/gh" "$SHA1" "$TMP/ev.md" "$TMP/am_gate.sh"
+    . "$5"
+  ' "$TMP/sym/admin-merge.sh" "$TMP/bin/gh" "$pr" "$SHA1" "$TMP/ev.md" "$TMP/am_gate.sh"
 }
 
-run_am_gate_sym park_baseline "$TMP/t6-park" >/dev/null 2>&1; rc=$?
+run_am_gate_sym 60 park_baseline "$TMP/t6-park" >/dev/null 2>&1; rc=$?
 [ "$rc" -ne 0 ] && ok "T6a: admin-merge (symlinked) refuses PARK_HUMAN_BASELINE (rc=$rc)" || bad "T6a: admin-merge allowed PARK_HUMAN_BASELINE"
 if grep -qE 'pr (comment|merge) 60 --admin|pr comment 60' "$TMP/am.spy"; then
   bad "T6a: admin-merge called pr comment or pr merge on PARK_HUMAN_BASELINE: $(tr '\n' ';' < "$TMP/am.spy")"
@@ -459,20 +544,47 @@ else
 fi
 eq "$(cat "$TMP/t6-park/parkorigin-60" 2>/dev/null)" "$SHA1 human" "T6a: PARK_STATE_DIR wrote '<sha> human' park"
 
-run_am_gate_sym hold_missing "$TMP/t6-hold" >/dev/null 2>&1; rc=$?
+run_am_gate_sym 61 hold_missing "$TMP/t6-hold" >/dev/null 2>&1; rc=$?
 [ "$rc" -ne 0 ] && ok "T6b: admin-merge (symlinked) refuses HOLD_MISSING_CHECK (rc=$rc)" || bad "T6b: admin-merge allowed HOLD_MISSING_CHECK"
-if grep -qE 'pr (comment|merge) 60 --admin|pr comment 60' "$TMP/am.spy"; then
+if grep -qE 'pr (comment|merge) 61 --admin|pr comment 61' "$TMP/am.spy"; then
   bad "T6b: admin-merge called pr comment or pr merge on HOLD_MISSING_CHECK"
 else
   ok "T6b: ZERO pr comment and ZERO pr merge calls on HOLD_MISSING_CHECK"
 fi
-[ ! -e "$TMP/t6-hold/parked-60" ] && ok "T6b: HOLD_MISSING_CHECK wrote NO parked-60" || bad "T6b: HOLD_MISSING_CHECK wrongly parked-60"
+[ ! -e "$TMP/t6-hold/parked-61" ] && ok "T6b: HOLD_MISSING_CHECK wrote NO parked-61" || bad "T6b: HOLD_MISSING_CHECK wrongly parked-61"
 
-run_am_gate_sym pass "$TMP/t6-pass" >/dev/null 2>&1; rc=$?
+run_am_gate_sym 62 pass "$TMP/t6-pass" >/dev/null 2>&1; rc=$?
 eq "$rc" "0" "T6c: admin-merge (symlinked) passes gate on PASS (positive control)"
-grep -q 'pr comment 60' "$TMP/am.spy" && grep -q 'pr merge 60 --admin' "$TMP/am.spy" \
+grep -q 'pr comment 62' "$TMP/am.spy" && grep -q 'pr merge 62 --admin' "$TMP/am.spy" \
   && ok "T6c: PASS reaches pr comment and pr merge" \
   || bad "T6c: PASS did not reach pr comment and pr merge: $(tr '\n' ';' < "$TMP/am.spy")"
+
+# [P2] #4811 R3: corrupted (rc=1) and 0-byte empty (rc=0) surface_policy.py refuse fail-closed in admin-merge.sh
+for _t6_kind in broken empty; do
+  mkdir -p "$TMP/t6-$_t6_kind/orchestrator-harness"
+  if [ "$_t6_kind" = "broken" ]; then
+    printf 'def broken(:\n' > "$TMP/t6-$_t6_kind/orchestrator-harness/surface_policy.py"
+  else
+    : > "$TMP/t6-$_t6_kind/orchestrator-harness/surface_policy.py"
+  fi
+  : > "$TMP/t6-$_t6_kind/fake-admin-merge.sh"
+  for _t6_repo in "daniel-ospina/tortoise" "daniel-ospina/agent-infra"; do
+    : > "$TMP/am_d.spy"
+    rc=0
+    PATH="$TMP/bin:$PATH" FAKE_SCENARIO=pass FAKE_SHA="$SHA1" GH_SPY="$TMP/am_d.spy" \
+      /bin/bash -c '
+        GH="$1"; RAIL_REPO="$2"; PR=63; head="$3"; base_ref="main"; TMP_EV="$4"
+        say_err() { printf "%s\n" "$*" >&2; }
+        . "$5"
+      ' "$TMP/t6-$_t6_kind/fake-admin-merge.sh" "$TMP/bin/gh" "$_t6_repo" "$SHA1" "$TMP/ev.md" "$TMP/am_gate.sh" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] && ok "T6d ($_t6_kind, $_t6_repo): admin-merge fails closed (rc=$rc)" || bad "T6d ($_t6_kind, $_t6_repo): admin-merge failed open"
+    if grep -qE 'pr (comment|merge)' "$TMP/am_d.spy"; then
+      bad "T6d ($_t6_kind, $_t6_repo): called pr comment or pr merge"
+    else
+      ok "T6d ($_t6_kind, $_t6_repo): ZERO pr comment and ZERO pr merge calls"
+    fi
+  done
+done
 
 printf '\n================ RESULT: %d passed, %d failed ================\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

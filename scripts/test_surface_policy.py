@@ -1262,35 +1262,53 @@ def test_cli_contracts(tmp_path):
     assert p.returncode == 2
     assert "CONFIG ERROR" in p.stderr
 
-    # matches-guard exact final segment
+    # matches-guard exact final segment (0=MATCH, CLI_EXIT_NO=10=NOMATCH, 2=ConfigError)
     p_hit = subprocess.run(
         [sys.executable, str(SP_PATH), "matches-guard", "--name", "ci / surface-guard"],
         capture_output=True,
         text=True,
     )
     assert p_hit.returncode == 0
+    assert p_hit.stdout.strip() == "MATCH"
     p_miss = subprocess.run(
         [sys.executable, str(SP_PATH), "matches-guard", "--name", "surface-guard-extra"],
         capture_output=True,
         text=True,
     )
-    assert p_miss.returncode == 1
+    assert p_miss.returncode == sp.CLI_EXIT_NO == 10
+    assert p_miss.stdout.strip() == "NOMATCH"
+    bad_mg_env = dict(os.environ, SURFACE_GUARD_NAME="ci/")
+    p_mg_err = subprocess.run(
+        [sys.executable, str(SP_PATH), "matches-guard", "--name", "surface-guard"],
+        capture_output=True,
+        text=True,
+        env=bad_mg_env,
+    )
+    assert p_mg_err.returncode == 2
+    assert "CONFIG ERROR" in p_mg_err.stderr
 
-    # is-active
-    assert (
-        subprocess.run(
-            [sys.executable, str(SP_PATH), "is-active", "--repo", REPO],
-            capture_output=True,
-        ).returncode
-        == 0
+    # is-active (0=ACTIVE, CLI_EXIT_NO=10=INACTIVE, 2=ConfigError)
+    p_act = subprocess.run(
+        [sys.executable, str(SP_PATH), "is-active", "--repo", REPO],
+        capture_output=True,
+        text=True,
     )
-    assert (
-        subprocess.run(
-            [sys.executable, str(SP_PATH), "is-active", "--repo", "daniel-ospina/agent-infra"],
-            capture_output=True,
-        ).returncode
-        == 1
+    assert p_act.returncode == 0
+    assert p_act.stdout.strip() == "ACTIVE"
+    p_inact = subprocess.run(
+        [sys.executable, str(SP_PATH), "is-active", "--repo", "daniel-ospina/agent-infra"],
+        capture_output=True,
+        text=True,
     )
+    assert p_inact.returncode == sp.CLI_EXIT_NO == 10
+    assert p_inact.stdout.strip() == "INACTIVE"
+    p_act_err = subprocess.run(
+        [sys.executable, str(SP_PATH), "is-active", "--repo", ""],
+        capture_output=True,
+        text=True,
+    )
+    assert p_act_err.returncode == 2
+    assert "CONFIG ERROR" in p_act_err.stderr
 
     # park-write CLI
     sd = tmp_path / "cli-state"
