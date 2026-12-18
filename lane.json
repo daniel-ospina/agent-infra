@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16783.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16768-onboarding-write-executor"
+    },
+    {
+      "kind": "sha",
+      "value": "11fbbe79ecd240f1c4636a4f856a1ba4c522f43e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16768-onboarding-exec"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1665,
+  "ended_at": 1797616155,
+  "exit_code": 0,
+  "heartbeat_at": 1797616155,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16783-1797614490-p1901653-5cbcc2c2",
+  "lease_until": 1797652755,
+  "pid": 1901653,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797614490,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16783",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16768-onboarding-exec"
+}
