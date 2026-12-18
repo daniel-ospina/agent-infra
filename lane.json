@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w1a-16488.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16488-record-serve-live"
+    },
+    {
+      "kind": "sha",
+      "value": "cec9a2d8de01a09f225fa39533bec07aa7031a1f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/w1a-16488"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1188,
+  "ended_at": 1797625085,
+  "exit_code": 0,
+  "heartbeat_at": 1797625085,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-w1a-16488-1797623897-p1133121-e3c4695f",
+  "lease_until": 1797661685,
+  "pid": 1133121,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797623897,
+  "state": "DONE",
+  "tag": "w1a-16488",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/w1a-16488"
+}
