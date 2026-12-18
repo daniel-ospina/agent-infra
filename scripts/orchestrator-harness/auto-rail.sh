@@ -286,7 +286,7 @@ auto_rail_surface_gate() { # <repo> <pr> <head> <base_br> -> 0 allow, 1 refuse
         _pdir="$(python3 "$_sp_py" resolve-park-state-dir 2>/dev/null)" || _pdir=""
         if [ -n "$_pdir" ]; then
           if ! python3 "$_sp_py" park-write --state-dir "$_pdir" --pr "$pr" --head "$head_sha" \
-               --reason "surface-policy: $_sv (human decision required)" --origin human >/dev/null 2>&1; then
+               --reason "surface-policy: $_sv (human decision required)" --origin human --preserve-human >/dev/null 2>&1; then
             log_line "$repo #$pr SURFACE-POLICY-WARN: park-write failed in $_pdir for $_sv"
           fi
         fi ;;

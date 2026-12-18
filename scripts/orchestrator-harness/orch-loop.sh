@@ -7133,7 +7133,7 @@ while true; do
             echo "#$PR SURFACE-POLICY-WARN ($SURF_VERDICT): ensure-auto-disabled FAILED (rc=$_da_rc) — continuing to park" >>"$LOG"
           fi
           if ! python3 "$_SP_PY" park-write --state-dir "$O/state" --pr "$PR" --head "$HEAD_N" \
-               --reason "surface-policy: $SURF_VERDICT (human decision required; re-push to re-arm)" --origin human >>"$LOG" 2>&1; then
+               --reason "surface-policy: $SURF_VERDICT (human decision required; re-push to re-arm)" --origin human --preserve-human >>"$LOG" 2>&1; then
             echo "#$PR SURFACE-PARK-WRITE-FAILED ($SURF_VERDICT) — fail-closed" >>"$LOG"
             disp "$PR" "$HEAD_N" "$SURF_VERDICT" wait "surface park-write failed (fail-closed)"
             continue

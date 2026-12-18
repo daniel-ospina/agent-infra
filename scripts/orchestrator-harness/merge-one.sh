@@ -3524,7 +3524,7 @@ else:
               _m1_pd="$(python3 "$_m1_sp" resolve-park-state-dir 2>/dev/null)" || _m1_pd=""
               if [ -n "$_m1_pd" ]; then
                 if ! python3 "$_m1_sp" park-write --state-dir "$_m1_pd" --pr "$PR" --head "$HEAD" \
-                     --reason "surface-policy: $_m1_sv (human decision required)" --origin human >> "$L.log" 2>&1; then
+                     --reason "surface-policy: $_m1_sv (human decision required)" --origin human --preserve-human >> "$L.log" 2>&1; then
                   echo "[merge $PR] WARN: surface-policy park-write failed in $_m1_pd" >> "$L.log"
                 fi
               fi ;;

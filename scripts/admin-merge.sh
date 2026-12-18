@@ -13021,7 +13021,7 @@ ${parity_forgiven_note}"
             _am_pd="$(python3 "$_am_sp" resolve-park-state-dir 2>/dev/null)" || _am_pd=""
             if [ -n "$_am_pd" ]; then
               if ! python3 "$_am_sp" park-write --state-dir "$_am_pd" --pr "$PR" --head "$head" \
-                   --reason "surface-policy: $_am_sv (human decision required)" --origin human >/dev/null 2>&1; then
+                   --reason "surface-policy: $_am_sv (human decision required)" --origin human --preserve-human >/dev/null 2>&1; then
                 say_err "⚠️ admin-merge: [surface-policy] park-write failed in $_am_pd for $_am_sv"
               fi
             fi

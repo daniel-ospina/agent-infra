@@ -663,7 +663,7 @@ ps_surface_gate() {
         printf 'WARN #%s: surface-policy %s ensure-auto-disabled failed (rc=%s) — continuing to park\n' "$pr" "$_ps_sv" "$_da_rc"
       fi
       if ! python3 "$_ps_sp" park-write --state-dir "$(ps_state_dir)" --pr "$pr" --head "$sha" \
-           --reason "surface-policy: $_ps_sv (human decision required)" --origin human >/dev/null 2>&1; then
+           --reason "surface-policy: $_ps_sv (human decision required)" --origin human --preserve-human >/dev/null 2>&1; then
         printf 'skip #%s: surface-policy %s park-write failed (fail-closed)\n' "$pr" "$_ps_sv"
       else
         printf 'skip #%s: surface-policy %s — parked (human)\n' "$pr" "$_ps_sv"

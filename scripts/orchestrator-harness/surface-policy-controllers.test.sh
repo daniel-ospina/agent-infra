@@ -139,6 +139,12 @@ eq "$rc" "0" "T1a: symlinked park-human.sh exits 0 on valid 40-hex SHA"
 eq "$(cat "$T1_SD/parkreason-10" 2>/dev/null)" "owner hold" "T1a: parkreason-10 written"
 eq "$(cat "$T1_SD/parkorigin-10" 2>/dev/null)" "$SHA1 human" "T1a: parkorigin-10 stamped '<sha> human'"
 eq "$(cat "$T1_SD/parked-10" 2>/dev/null)" "$SHA1" "T1a: parked-10 written"
+rc=0
+PARK_HEAD="$SHA1" PARK_STATE_DIR="$T1_SD" /bin/bash "$TMP/sym/park-human.sh" 10 "updated owner hold" >/dev/null 2>&1 || rc=$?
+eq "$rc" "0" "T1a-update: re-running park-human.sh at same head exits 0"
+eq "$(cat "$T1_SD/parkreason-10" 2>/dev/null)" "updated owner hold" "T1a-update: parkreason-10 updated"
+eq "$(cat "$T1_SD/parkorigin-10" 2>/dev/null)" "$SHA1 human" "T1a-update: parkorigin-10 remains '<sha> human'"
+eq "$(cat "$T1_SD/parked-10" 2>/dev/null)" "$SHA1" "T1a-update: parked-10 remains '$SHA1'"
 
 rc=0
 PARK_HEAD="deadbeef" PARK_STATE_DIR="$T1_SD" /bin/bash "$TMP/sym/park-human.sh" 11 "bad sha" >/dev/null 2>&1 || rc=$?
