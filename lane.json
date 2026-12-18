@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16798.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16698-cache-rehydration"
+    },
+    {
+      "kind": "sha",
+      "value": "05e358211da4353e5e9f36093c791c4b38069a9c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16798"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 800,
+  "ended_at": 1797622496,
+  "exit_code": 0,
+  "heartbeat_at": 1797622496,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16798-1797621696-p700248-6694a11c",
+  "lease_until": 1797659096,
+  "pid": 700248,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797621696,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16798",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16798"
+}
