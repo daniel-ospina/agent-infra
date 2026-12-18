@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16848-mcp-mypy.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16848-mcp-write-lane-result-mypy"
+    },
+    {
+      "kind": "sha",
+      "value": "6998501bc09b45b4d05524ac5bcee8a0c056d410"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16848-mcp-mypy"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 310,
+  "ended_at": 1797637687,
+  "exit_code": 0,
+  "heartbeat_at": 1797637687,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-16848-mcp-mypy-1797637377-p2599770-b05c193a",
+  "lease_until": 1797641887,
+  "pid": 2599770,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797637377,
+  "state": "DONE",
+  "tag": "fix-16848-mcp-mypy",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16848-mcp-mypy"
+}
