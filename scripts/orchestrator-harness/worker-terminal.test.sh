@@ -180,7 +180,23 @@ case "${1:-}" in
     ;;
   surface)
     [ "${CMUX_HOST:-0}" = "1" ] || { echo 'cmux: unknown resource scope "surface"' >&2; exit 1; }
-    if [ "${2:-}" = "ls" ]; then exit 0; fi
+    if [ "${2:-}" = "ls" ]; then
+      if [ -n "${CMUX_SURFACE_LS_SEQ:-}" ]; then
+        _sn=$(cat "$CMUX_SURFACE_LS_SEQ.n" 2>/dev/null || echo 0); _sn=$((_sn+1)); printf '%s\n' "$_sn" > "$CMUX_SURFACE_LS_SEQ.n"
+        [ -f "$CMUX_SURFACE_LS_SEQ.$_sn.err" ] && cat "$CMUX_SURFACE_LS_SEQ.$_sn.err" >&2
+        [ -f "$CMUX_SURFACE_LS_SEQ.$_sn.out" ] && cat "$CMUX_SURFACE_LS_SEQ.$_sn.out"
+        if [ -f "$CMUX_SURFACE_LS_SEQ.$_sn.rc" ]; then exit "$(cat "$CMUX_SURFACE_LS_SEQ.$_sn.rc")"; fi
+        exit 0
+      fi
+      if [ "${3:-}" = "local" ] && [ -n "${CMUX_SURFACE_LS_LOCAL+x}" ]; then
+        [ -n "${CMUX_SURFACE_LS_LOCAL_ERR:-}" ] && printf '%s\n' "$CMUX_SURFACE_LS_LOCAL_ERR" >&2
+        [ -n "$CMUX_SURFACE_LS_LOCAL" ] && printf '%s\n' "$CMUX_SURFACE_LS_LOCAL"
+        exit "${CMUX_SURFACE_LS_LOCAL_RC:-0}"
+      fi
+      [ -n "${CMUX_SURFACE_LS_ERR:-}" ] && printf '%s\n' "$CMUX_SURFACE_LS_ERR" >&2
+      [ -n "${CMUX_SURFACE_LS:-}" ] && printf '%s\n' "$CMUX_SURFACE_LS"
+      exit "${CMUX_SURFACE_LS_RC:-0}"
+    fi
     if [ "${2:-}" = "new-terminal" ]; then
       # ⛔ `--machine` IS MANDATORY IN THE CURRENT CLI, AND ITS ABSENCE IS WHAT LOST EVERY SPAWN
       # (`Error: surface new-terminal: --machine <id|local> is required`, measured 2026-10-29 — six
@@ -198,7 +214,25 @@ case "${1:-}" in
         shift
       done
       [ -n "$_mt" ] || { echo 'Error: surface new-terminal: --machine <id|local> is required' >&2; exit 1; }
-      printf 'surface:term_host42\n'; exit 0
+      if [ -n "${CMUX_SURFACE_OUT:-}" ]; then printf '%s\n' "$CMUX_SURFACE_OUT"; else printf 'surface:term_host42\n'; fi
+      exit 0
+    fi
+    ;;
+  close-surface)
+    printf '%s\n' "close-surface $*" >> "${CMUX_CLOSED:-/dev/null}"
+    if [ -n "${CMUX_CLOSE_SURFACE_REQ_WS:-}" ]; then
+      case " $* " in
+        *" --workspace "*|*" --window "*) : ;;
+        *) echo "Error: close-surface requires --workspace or --window with explicit --surface" >&2; exit 1 ;;
+      esac
+    fi
+    [ "${CMUX_CLOSE_SURFACE_FAIL:-0}" = "1" ] && exit 1
+    exit 0
+    ;;
+  vm)
+    if [ "${2:-}" = "terminal" ] && [ "${3:-}" = "close" ]; then
+      printf '%s\n' "vm terminal close ${4:-} ${5:-}" >> "${CMUX_CLOSED:-/dev/null}"
+      exit 0
     fi
     ;;
   layout)
@@ -3243,6 +3277,267 @@ ck "the sweep is called on the SPAWN path (a name's stale surfaces are recycled 
 n_call="$(grep -c '^      wt_sweep_idle_workspaces "$name"$' "$LIB")"
 [ "$n_call" = "1" ] && rc=0 || rc=1
 ck "…and on the REAP path (found $n_call call in the durable-terminal arm)" $rc
+
+echo
+echo "── T) cmux 0.65.x host surface ls census, GUI tree separation & close paths (#4726) ──"
+
+# 1. Parity test across WT_TREE_PY and WT_WS_PY + compile check + no extra WT_*_PY / wt_ helpers
+cat > "$TMP/t_parity.sh" <<'SH'
+set -u
+. "$1"
+python3 - "$WT_TREE_PY" "$WT_WS_PY" <<'PY'
+import json, subprocess, sys
+
+tree_py, ws_py = sys.argv[1], sys.argv[2]
+compile(tree_py, "WT_TREE_PY", "exec")
+compile(ws_py, "WT_WS_PY", "exec")
+
+cat = {
+    "machines": [
+        {"id": "local", "status": "running", "local": True, "link_state": "n/a"},
+        {"id": "vm-ok", "status": "running", "local": False, "link_state": "connected"},
+        {"id": "vm-err", "status": "running", "local": False, "link_state": "error"},
+        {"id": "vm-dup", "status": "running", "local": False, "link_state": "connected"},
+        {"id": "vm-dup", "status": "running", "local": False, "link_state": "connecting"},
+    ],
+    "resources": [
+        {"kind": "terminal", "machine": "local", "id": "local/terminal/u-live", "key": "u-live", "lifecycle": "launching"},
+        {"kind": "terminal", "machine": "vm-ok", "id": "vm-ok/terminal/u-exit", "key": "u-exit", "lifecycle": "exited"},
+        {"kind": "terminal", "machine": "vm-err", "id": "vm-err/terminal/u-err", "key": "u-err", "lifecycle": "running"},
+        {"kind": "terminal", "machine": "vm-dup", "id": "vm-dup/terminal/u-dup", "key": "u-dup", "lifecycle": "running"},
+        {"kind": "terminal", "machine": "local", "id": "local/terminal/u-pre", "key": "vm-ok/terminal/u-pre", "lifecycle": "running"},
+        {"kind": "terminal", "machine": "local", "id": "local/terminal/u-bad", "key": "--evil", "lifecycle": "running"},
+    ],
+    "projections": None,
+}
+doc = json.dumps(cat)
+tp = subprocess.run([sys.executable, "-c", tree_py, "surface"], input=doc, text=True, capture_output=True)
+assert tp.returncode == 0, f"tree surface failed: {tp.returncode} {tp.stderr}"
+t_map = dict(line.split("\t", 1) for line in tp.stdout.strip().splitlines())
+assert t_map["m:local"] == "healthy"
+assert t_map["m:vm-ok"] == "healthy"
+assert t_map["m:vm-err"] == "unhealthy"
+assert t_map["m:vm-dup"] == "unhealthy"
+assert t_map["t:local/u-live"] == "alive"
+assert t_map["t:vm-ok/u-exit"] == "dead"
+assert t_map["t:vm-err/u-err"] == "unknown"
+assert t_map["t:vm-dup/u-dup"] == "unknown"
+assert t_map["t:local/u-pre"] == "unknown"
+assert t_map["t:vm-ok/u-pre"] == "unknown", "prefix mismatch must protect disagreed target machine too"
+assert "--evil" not in tp.stdout
+
+for mach, tid, (exp_rc, exp_st) in [
+    ("local", "u-live", (0, "alive")),
+    ("vm-ok", "u-exit", (0, "dead")),
+    ("vm-ok", "u-missing", (0, "absent")),
+    ("vm-err", "u-err", (3, "unknown")),
+    ("vm-dup", "u-dup", (3, "unknown")),
+    ("local", "u-pre", (0, "unknown")),
+    ("vm-ok", "u-pre", (0, "unknown")),
+    ("local", "--evil", (3, "unknown")),
+]:
+    wp = subprocess.run([sys.executable, "-c", ws_py, tid, "surface", mach], input=doc, text=True, capture_output=True)
+    assert wp.returncode == exp_rc, f"ws parity rc mismatch {(mach, tid)}: {wp.returncode} != {exp_rc}"
+    st = wp.stdout.strip().splitlines()[0].split("\t", 1)[1]
+    assert st == exp_st, f"ws parity state mismatch {(mach, tid)}: {st} != {exp_st}"
+
+gui = json.dumps({"active": {}, "caller": {}, "windows": []})
+gui_headless = json.dumps({"caller": {}, "windows": []})
+bare_win = json.dumps({"windows": []})
+for g in (gui, gui_headless):
+    r1 = subprocess.run([sys.executable, "-c", tree_py, "layout"], input=g, text=True, capture_output=True)
+    r2 = subprocess.run([sys.executable, "-c", ws_py, "lane-1", ""], input=g, text=True, capture_output=True)
+    r3 = subprocess.run([sys.executable, "-c", ws_py, "lane-1", "liveness"], input=g, text=True, capture_output=True)
+    assert r1.returncode == 3 and r2.returncode == 0 and not r2.stdout.strip() and r3.returncode == 4, (r1.returncode, r2.returncode, r3.returncode)
+rb = subprocess.run([sys.executable, "-c", ws_py, "lane-1", "liveness"], input=bare_win, text=True, capture_output=True)
+assert rb.returncode == 3, f"bare windows must still exit 3: {rb.returncode}"
+print("PARITY_OK")
+PY
+SH
+out="$(bash "$TMP/t_parity.sh" "$LIB" 2>&1)"
+[ "$?" -eq 0 ] && case "$out" in *PARITY_OK*) rc=0 ;; *) rc=1 ;; esac || rc=1
+[ "$rc" -eq 0 ] || printf '      %s\n' "$out"
+ck "WT_TREE_PY & WT_WS_PY compile, enforce strict health/prefix parity, and classify GUI vs bare windows identically" $rc
+
+# Only WT_TREE_PY and WT_WS_PY module globals exist; new helpers avoid `wt_` L9 collision
+n_py_vars="$(grep -c '^WT_[A-Z_]*_PY=' "$LIB" || true)"
+[ "$n_py_vars" = "2" ] && rc=0 || rc=1
+ck "no 3rd WT_*_PY global was added (preserving orch-loop/ai-drainer two-global contract)" $rc
+
+# 2. Live/dead/unknown/absent/prefix-mismatch/rc!=0/unwritable-TMPDIR surface census + no cmux tree call on pure-surface
+cat > "$TMP/t_census.sh" <<'SH'
+set -u
+PATH="$2:$PATH"; O="$3"; WT_DIR="$O/state"; WT_TABLE_TTL=0; mkdir -p "$WT_DIR"
+export CMUX_HOST=1 CMUX_LOG="$4" CMUX_TREE_FAIL=1; : > "$CMUX_LOG"
+export CMUX_SURFACE_LS='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"},{"id":"vm-down","status":"running","local":false,"link_state":"connecting"}],"resources":[{"kind":"terminal","machine":"local","id":"local/terminal/u-live","key":"u-live","lifecycle":"running"},{"kind":"terminal","machine":"local","id":"local/terminal/u-exit","key":"u-exit","lifecycle":"exited"},{"kind":"terminal","machine":"local","id":"local/terminal/u-weird","key":"u-weird","lifecycle":"paused"},{"kind":"terminal","machine":"vm-down","id":"vm-down/terminal/u-rem","key":"u-rem","lifecycle":"running"},{"kind":"terminal","machine":"local","id":"local/terminal/u-pre","key":"vm-live/terminal/u-pre","lifecycle":"running"}]}'
+printf 'kind=terminal\nid=u-live\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-fix-live"
+printf 'kind=terminal\nid=u-exit\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-fix-exit"
+printf 'kind=terminal\nid=u-abs\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-fix-abs"
+printf 'kind=terminal\nid=u-weird\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-fix-weird"
+printf 'kind=terminal\nid=u-rem\nworkspace=\ngrammar=surface\nmachine=vm-down\n' > "$WT_DIR/worker-fix-rem"
+printf 'kind=terminal\nid=u-pre\nworkspace=\ngrammar=surface\nmachine=vm-live\n' > "$WT_DIR/worker-fix-pre"
+printf 'kind=terminal\nid=--all\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-fix-badid"
+. "$1"
+wt_table
+printf 'TREE_CALLS=%s\n' "$(grep -c '^CMUX tree' "$CMUX_LOG" || true)"
+SH
+out="$(bash "$TMP/t_census.sh" "$LIB" "$TMP/bin-host" "$TMP/Ot1" "$TMP/cmux_t1.log" 2>&1)"
+rc=0
+for exp in $'fix-live\talive' $'fix-exit\tdead' $'fix-abs\tdead' $'fix-weird\tunknown' $'fix-rem\tunknown' $'fix-pre\tunknown' $'fix-badid\tunknown' 'TREE_CALLS=0'; do
+  case "$out" in *"$exp"*) : ;; *) rc=1; echo "      missing '$exp' in: $out" ;; esac
+done
+ck "surface census classifies alive/dead/absent/unknown/unhealthy-remote/prefix-mismatch/unsafe-id and skips cmux tree" $rc
+
+# Non-zero exit from cmux surface ls MUST stay fail-closed unknown even with valid JSON stdout + unwritable TMPDIR still resolves
+cat > "$TMP/t_rc_tmp.sh" <<'SH'
+set -u
+PATH="$2:$PATH"; O="$3"; WT_DIR="$O/state"; WT_TABLE_TTL=0; mkdir -p "$WT_DIR"
+export CMUX_HOST=1 CMUX_SURFACE_LS='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[]}'
+export CMUX_SURFACE_LS_RC=2
+printf 'kind=terminal\nid=u-x\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-fix-x"
+. "$1"
+echo "nonzero=$(wt_alive fix-x && echo alive || echo dead)"
+export CMUX_SURFACE_LS_RC=0 CMUX_SURFACE_LS='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[{"kind":"terminal","machine":"local","id":"local/terminal/u-x","lifecycle":"exited"}]}'
+TMPDIR="$3/missing-tmpdir"
+echo "badtmp=$(wt_alive fix-x && echo alive || echo dead)"
+SH
+out="$(bash "$TMP/t_rc_tmp.sh" "$LIB" "$TMP/bin-host" "$TMP/Ot2" 2>&1)"
+case "$out" in *"nonzero=alive"*"badtmp=dead"*) rc=0 ;; *) rc=1; printf '      %s\n' "$out" ;; esac
+ck "surface census rejects JSON on non-zero rc fail-closed, and resolves cleanly even when TMPDIR is unwritable" $rc
+
+# 3. Remote->local fallback + pre-deploy machine-less records + mixed-dir absent-window safety + pure-surface 2-sample confirmation
+cat > "$TMP/t_fallback_absent.sh" <<'SH'
+set -u
+PATH="$2:$PATH"; O="$3"; WT_DIR="$O/state"; WT_TABLE_TTL=0; mkdir -p "$WT_DIR"
+export CMUX_HOST=1 CMUX_LOG="$4"; : > "$CMUX_LOG"
+# (a) remote+local surface ls fails on --json, falls back to local --json
+export CMUX_SURFACE_LS='not-json' CMUX_SURFACE_LS_RC=1
+export CMUX_SURFACE_LS_LOCAL='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[]}'
+export CMUX_SURFACE_LS_LOCAL_RC=0
+printf 'kind=terminal\nid=u-l\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-fix-loc"
+printf 'kind=terminal\nid=u-r\nworkspace=\ngrammar=surface\nmachine=vm-1\n' > "$WT_DIR/worker-fix-rem"
+printf 'kind=terminal\nid=u-leg\nworkspace=\ngrammar=surface\n' > "$WT_DIR/worker-fix-leg"
+. "$1"
+unset WT_MACHINE
+echo "fallback_loc=$(wt_alive fix-loc && echo alive || echo dead)"
+echo "fallback_rem=$(wt_alive fix-rem && echo alive || echo dead)"
+echo "leg_unset=$(wt_alive fix-leg && echo alive || echo dead)"
+WT_MACHINE=vm-other
+echo "leg_other=$(wt_alive fix-leg && echo alive || echo dead)"
+unset WT_MACHINE
+# (b) mixed-dir: surface ls succeeds while cmux tree fails Connection refused even with old .wt-absent-since -> layout MUST stay unknown
+mkdir -p "$O/mixed/state"; WT_DIR="$O/mixed/state"
+now="$(date +%s)"; printf '%s %s\n' "$((now - 120))" "$((now - 5))" > "$WT_DIR/.wt-absent-since"
+printf 'kind=terminal\nid=u-s\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-fix-s"
+printf 'kind=terminal\nid=u-old\nworkspace=ws_old\n' > "$WT_DIR/worker-fix-lay"
+unset CMUX_SURFACE_LS_LOCAL CMUX_SURFACE_LS_LOCAL_RC
+export CMUX_SURFACE_LS='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[]}' CMUX_SURFACE_LS_RC=0
+export CMUX_TREE_ABSENT=1
+echo "mixed_lay=$(wt_alive fix-lay && echo alive || echo dead) stamp_kept=$([ -f "$WT_DIR/.wt-absent-since" ] && echo yes || echo no)"
+# (c) pure-surface stopped daemon: 1st refusal opens window (alive); banner wipes window; next refusal stays alive; 2nd elapsed confirms local dead & keeps remote unknown
+mkdir -p "$O/pure/state"; WT_DIR="$O/pure/state"
+unset CMUX_TREE_ABSENT CMUX_SURFACE_LS CMUX_SURFACE_LS_RC
+printf 'kind=terminal\nid=u-ps1\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-fix-ps1"
+SEQ="$O/surfseq"
+printf '1\n' > "$SEQ.1.rc"; printf 'cmux: no server running\n' > "$SEQ.1.err"
+printf '1\n' > "$SEQ.2.rc"; printf 'warning banner\n' > "$SEQ.2.out"
+printf '1\n' > "$SEQ.3.rc"; printf 'cmux: no server running\n' > "$SEQ.3.err"
+printf '1\n' > "$SEQ.4.rc"; printf 'cmux: no server running\n' > "$SEQ.4.err"
+printf '1\n' > "$SEQ.5.rc"; printf 'cmux: no server running\n' > "$SEQ.5.err"
+export CMUX_SURFACE_LS_SEQ="$SEQ" WT_ABSENT_CONFIRM=60
+rm -f "$SEQ.n"
+echo "ps_1=$(wt_alive fix-ps1 && echo alive || echo dead)"
+echo "ps_banner_after=$(wt_alive fix-ps1 && echo alive || echo dead) win_wiped=$([ -f "$WT_DIR/.wt-absent-since" ] && echo no || echo yes)"
+echo "ps_3=$(wt_alive fix-ps1 && echo alive || echo dead)"
+printf 'kind=terminal\nid=u-psr\nworkspace=\ngrammar=surface\nmachine=vm-1\n' > "$WT_DIR/worker-fix-psr"
+now2="$(date +%s)"; printf '%s %s\n' "$((now2 - 120))" "$((now2 - 5))" > "$WT_DIR/.wt-absent-since"
+tbl="$(wt_table)"
+echo "ps_4_loc=$(wt_alive fix-ps1 "$tbl" && echo alive || echo dead) ps_4_rem=$(wt_alive fix-psr "$tbl" && echo alive || echo dead)"
+SH
+out="$(bash "$TMP/t_fallback_absent.sh" "$LIB" "$TMP/bin-host" "$TMP/Ot3" "$TMP/cmux_t3.log" 2>&1)"
+rc=0
+for exp in "fallback_loc=dead" "fallback_rem=alive" "leg_unset=dead" "leg_other=alive" "mixed_lay=alive stamp_kept=no" "ps_1=alive" "ps_banner_after=alive win_wiped=yes" "ps_3=alive" "ps_4_loc=dead ps_4_rem=alive"; do
+  case "$out" in *"$exp"*) : ;; *) rc=1; echo "      missing '$exp' in: $out" ;; esac
+done
+ck "remote->local fallback, pre-deploy machine-less guards, mixed-dir ordering, and pure-surface 2-sample absent confirm work" $rc
+
+# 4. wt_spawn ID extraction preference + machine= + force rollback, wt_close projection join & GUI sweep rc=4
+cat > "$TMP/t_spawn_close.sh" <<'SH'
+set -u
+PATH="$2:$PATH"; O="$3"; WT_DIR="$O/state"; WT_TABLE_TTL=0; mkdir -p "$WT_DIR"
+export CMUX_HOST=1 CMUX_LOG="$4" CMUX_CLOSED="$5" CMUX_CLOSE_SURFACE_REQ_WS=1
+export CMUX_SURFACE_OUT='OK surface:99 resource=local/terminal/UUID-1234 terminal=UUID-1234'
+export CMUX_SURFACE_LS='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"},{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[{"kind":"terminal","machine":"local","id":"local/terminal/UUID-1234","key":"UUID-1234","lifecycle":"running","open_workspace_ids":[],"open_surface_ids":["UUID-1234"]},{"kind":"terminal","machine":"vm-r","id":"vm-r/terminal/UUID-REM","key":"UUID-REM","lifecycle":"running"}],"projections":[{"id":"proj-ignore","workspace_id":"ws-joined","surface_id":"UUID-1234","resource_id":"local/terminal/UUID-1234"},{"id":"proj-other","workspace_id":"ws-wrong","surface_id":"UUID-1234","resource_id":"local/terminal/UUID-OTHER"}]}'
+export CMUX_TREE_RAW='{"active":{},"caller":{},"windows":[]}'
+: > "$CMUX_LOG"; : > "$CMUX_CLOSED"
+. "$1"
+unset WT_MACHINE
+wt_spawn "lane-t1" "/tmp" "echo hi"
+echo "spawn_rc=$? id=$(sed -n 's/^id=//p' "$WT_DIR/worker-lane-t1") mach=$(sed -n 's/^machine=//p' "$WT_DIR/worker-lane-t1")"
+# Rollback force_close even when surface ls reports absent
+mkdir -p "$WT_DIR/worker-lane-rb"
+export CMUX_SURFACE_LS_ABS='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[]}'
+CMUX_SURFACE_LS="$CMUX_SURFACE_LS_ABS" CMUX_SURFACE_OUT='OK resource=local/terminal/UUID-RB terminal=UUID-RB' wt_spawn "lane-rb" "/tmp" "echo rb" >/dev/null 2>&1
+echo "rb_rc=$?"
+# Unsafe WT_MACHINE=-evil refused before calling cmux
+WT_MACHINE=-evil wt_spawn "lane-evil" "/tmp" "echo evil" >/dev/null 2>&1
+echo "evil_rc=$?"
+# Close live local worker -> must pass --workspace ws-joined (not ws-wrong!) and NOT log IDLE SWEEP error on GUI tree
+SEQ="$O/cseq"
+cat > "$SEQ.1.out" <<'JSON'
+{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[{"kind":"terminal","machine":"local","id":"local/terminal/UUID-1234","lifecycle":"running","open_workspace_ids":[],"open_surface_ids":["UUID-1234"]}],"projections":[{"id":"proj-ignore","workspace_id":"ws-joined","surface_id":"UUID-1234","resource_id":"local/terminal/UUID-1234"},{"id":"proj-other","workspace_id":"ws-wrong","surface_id":"UUID-1234","resource_id":"local/terminal/UUID-OTHER"}]}
+JSON
+cat > "$SEQ.2.out" <<'JSON'
+{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[]}
+JSON
+rm -f "$SEQ.n"
+CMUX_SURFACE_LS_SEQ="$SEQ" wt_close "lane-t1"
+echo "close_loc_rc=$? rec=$([ -f "$WT_DIR/worker-lane-t1" ] && echo kept || echo gone)"
+# Window fallback close when only window_id is present in projection
+printf 'kind=terminal\nid=UUID-WIN\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-lane-win"
+cat > "$O/wseq.1.out" <<'JSON'
+{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[{"kind":"terminal","machine":"local","id":"local/terminal/UUID-WIN","lifecycle":"running"}],"projections":[{"id":"p-win","window_id":"win-7","resource_id":"local/terminal/UUID-WIN"}]}
+JSON
+cat > "$O/wseq.2.out" <<'JSON'
+{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[]}
+JSON
+rm -f "$O/wseq.n"
+CMUX_SURFACE_LS_SEQ="$O/wseq" wt_close "lane-win"
+echo "close_win_rc=$? win_rec=$([ -f "$WT_DIR/worker-lane-win" ] && echo kept || echo gone)"
+# Exited worker skips close-surface cleanly
+printf 'kind=terminal\nid=UUID-DONE\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-lane-done"
+unset CMUX_SURFACE_LS_SEQ
+CMUX_SURFACE_LS='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[]}' wt_close "lane-lane-unset-noop" >/dev/null 2>&1 || true
+: > "$O/done_closed.log"
+CMUX_CLOSED="$O/done_closed.log" CMUX_SURFACE_LS='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[]}' wt_close "lane-done"
+echo "done_rc=$? done_calls=$(wc -l < "$O/done_closed.log" | tr -d ' ')"
+# Remote worker close uses cmux vm terminal close vm-r UUID-REM
+printf 'kind=terminal\nid=UUID-REM\nworkspace=\ngrammar=surface\nmachine=vm-r\n' > "$WT_DIR/worker-lane-rem"
+cat > "$O/rseq.1.out" <<'JSON'
+{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[{"kind":"terminal","machine":"vm-r","id":"vm-r/terminal/UUID-REM","lifecycle":"running"}]}
+JSON
+cat > "$O/rseq.2.out" <<'JSON'
+{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[]}
+JSON
+rm -f "$O/rseq.n"
+CMUX_SURFACE_LS_SEQ="$O/rseq" wt_close "lane-rem"
+echo "close_rem_rc=$? rem_rec=$([ -f "$WT_DIR/worker-lane-rem" ] && echo kept || echo gone)"
+SH
+out="$(bash "$TMP/t_spawn_close.sh" "$LIB" "$TMP/bin-host" "$TMP/Ot4" "$TMP/cmux_t4.log" "$TMP/closed_t4.log" 2>&1)"
+closed="$(cat "$TMP/closed_t4.log" 2>/dev/null || true)"
+cmux_calls="$(cat "$TMP/cmux_t4.log" 2>/dev/null || true)"
+rc=0
+for exp in "spawn_rc=0 id=UUID-1234 mach=local" "rb_rc=1" "evil_rc=1" "close_loc_rc=0 rec=gone" "close_win_rc=0 win_rec=gone" "done_rc=0 done_calls=0" "close_rem_rc=0 rem_rec=gone"; do
+  case "$out" in *"$exp"*) : ;; *) rc=1; echo "      missing '$exp' in: $out" ;; esac
+done
+case "$out" in *"IDLE SWEEP"*) rc=1; echo "      unexpected IDLE SWEEP warn on GUI tree: $out" ;; esac
+case "$cmux_calls" in *"-evil"*) rc=1; echo "      unsafe WT_MACHINE reached cmux CLI: $cmux_calls" ;; esac
+case "$closed" in *"close-surface --workspace ws-joined --surface UUID-1234 --force"*) : ;; *) rc=1; echo "      missing --workspace ws-joined close: $closed" ;; esac
+case "$closed" in *"close-surface --window win-7 --surface UUID-WIN --force"*) : ;; *) rc=1; echo "      missing --window win-7 close: $closed" ;; esac
+case "$closed" in *"ws-wrong"*) rc=1; echo "      matched wrong projection ws-wrong: $closed" ;; esac
+case "$closed" in *"UUID-RB"*) : ;; *) rc=1; echo "      rollback did not attempt force close of UUID-RB: $closed" ;; esac
+case "$closed" in *"vm terminal close vm-r UUID-REM"*) : ;; *) rc=1; echo "      missing vm terminal close: $closed" ;; esac
+ck "wt_spawn ID priority, WT_MACHINE guard, rollback force-close, projection ws/win close-surface, remote close, fast-skip, and silent GUI sweep work" $rc
 
 printf '  %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
