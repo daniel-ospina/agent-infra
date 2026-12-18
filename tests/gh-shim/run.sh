@@ -25,12 +25,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 _prfix_ancestor() {
   local pid="${PPID:-0}" depth=0 ppid entry statline _pps
   while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
-    if [ -r "/proc/$pid/environ" ]; then
+    if [ -r "/proc/$pid/environ" ]; then # portability-ok: /proc only when readable on Linux; else branch is the portable ps path
       while IFS= read -r -d '' entry; do
         case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
-      done < "/proc/$pid/environ"
+      done < "/proc/$pid/environ" # portability-ok: guarded by the /proc readability test above
       statline=""
-      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true
+      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
       statline="${statline##*) }"
       statline="${statline#* }"
       ppid="${statline%% *}"
