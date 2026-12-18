@@ -562,7 +562,7 @@ await test("checkpoint step missing token_phase → warning fires at activation"
         process.chdir(savedCwd);
         captureStop();
       }
-      ok(logs.some((l) => l.includes("F2") && l.includes("check")), "F2 warning lists the step");
+      ok(logs.some((l) => l.includes("⚠️ F2:") && l.includes("check")), "F2 warning lists the step");
     },
   );
 });
@@ -586,7 +586,31 @@ await test("checkpoint step WITH token_phase → no F2 warning", async () => {
         captureStop();
       }
       ok(logs.some((l) => l.includes("📖 Activated")), "skill actually activated (real negative test)");
-      ok(!logs.some((l) => l.includes("F2")), "no F2 warning for a well-declared skill");
+      ok(!logs.some((l) => l.includes("⚠️ F2:")), "no F2 warning for a well-declared skill");
+    },
+  );
+});
+
+await test("checkpoint step WITH token_phase in path containing F2 → no F2 warning (#4767)", async () => {
+  _resetStateForTest();
+  const { pi, handlers } = fakePi();
+  const d = tmpDir("F2-in-path");
+  const { wt } = makeWorktreeSkill(d, `---\nname: goodfixture\nsteps:\n  - name: plan\n    type: skill\n    gate: auto\n  - name: check\n    type: skill\n    gate: checkpoint\n    token_phase: implement\n---\n`);
+  const savedCwd = process.cwd();
+  await withEnv(
+    { PI_MODE: "print", AGENT_SEQUENCE_MODE: "warn", AGENT_STATE_MACHINE: undefined, ELDATO_STATE_MACHINE: undefined },
+    async () => {
+      sequenceEnforcer(pi as any);
+      captureStart();
+      try {
+        process.chdir(wt);
+        await handlers.tool_call!({ toolName: "read", input: { path: join(wt, "SKILL.md") } });
+      } finally {
+        process.chdir(savedCwd);
+        captureStop();
+      }
+      ok(logs.some((l) => l.includes("📖 Activated") && l.includes("F2")), "activated log path contains F2 (non-vacuous)");
+      ok(!logs.some((l) => l.includes("⚠️ F2:")), "path containing F2 does not false-trigger F2 warning check");
     },
   );
 });
