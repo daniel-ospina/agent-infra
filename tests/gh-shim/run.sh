@@ -16,7 +16,39 @@
 # Hermetic: a fake `gh` serves every call and records the argv it received.
 set -uo pipefail
 
+# #4704 — this suite cannot run under a KIND=prfix worker. The KIND=prfix ancestor guard
+# reads /proc/<pid>/environ, the EXEC-TIME environment block (proc_pid_environ(5)), so a
+# shell `unset KIND` cannot scrub it: every merge vector here would be refused by the guard
+# under test, and §18's "KIND=lane keeps the pass-through" would read as a false red.
+# Refuse up front (EX_CONFIG) instead.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+_prfix_ancestor() {
+  local pid="${PPID:-0}" depth=0 ppid entry statline _pps
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
+    if [ -r "/proc/$pid/environ" ]; then
+      while IFS= read -r -d '' entry; do
+        case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
+      done < "/proc/$pid/environ"
+      statline=""
+      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true
+      statline="${statline##*) }"
+      statline="${statline#* }"
+      ppid="${statline%% *}"
+    else
+      _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
+      case " $_pps " in *[[:space:]][Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx][[:space:]]*) return 0 ;; esac
+      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$ppid" = "$pid" ] && return 1
+    pid="$ppid"; depth=$((depth + 1))
+  done
+  return 1
+}
+if _prfix_ancestor; then
+  printf '\n❌ %s REFUSES TO RUN UNDER A KIND=prfix WORKER\n\n   The #4704 ancestor guard reads /proc/<pid>/environ (the EXEC-TIME environment block),\n   so `unset KIND` cannot scrub it — every merge vector here would be refused by the\n   guard under test. Run this suite from a non-prfix shell (a lane/fixer worker or CI),\n   not from inside a KIND=prfix repair worker.\n' "tests/gh-shim/run.sh" >&2
+  exit 78   # EX_CONFIG — a refusal, not a test failure
+fi
 SHIM="$ROOT/scripts/gh-shim/gh"
 VERIFY="$ROOT/scripts/verify-admin-merge-evidence.sh"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/gh-shim-suite.XXXXXX")"

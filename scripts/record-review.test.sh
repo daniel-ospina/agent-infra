@@ -26,6 +26,39 @@
 
 set -euo pipefail
 
+# #4704 — this suite cannot run under a KIND=prfix worker. The KIND=prfix ancestor guard
+# reads /proc/<pid>/environ, the EXEC-TIME environment block (proc_pid_environ(5)), so a
+# shell `unset KIND` cannot scrub it. Every clean-family vector here would be refused by
+# the guard under test (`KIND=prfix REFUSED`), failing the whole suite for a reason that
+# has nothing to do with the code. Refuse up front (EX_CONFIG).
+_prfix_ancestor() {
+  local pid="${PPID:-0}" depth=0 ppid entry statline _pps
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
+    if [ -r "/proc/$pid/environ" ]; then
+      while IFS= read -r -d '' entry; do
+        case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
+      done < "/proc/$pid/environ"
+      statline=""
+      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true
+      statline="${statline##*) }"
+      statline="${statline#* }"
+      ppid="${statline%% *}"
+    else
+      _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
+      case " $_pps " in *[[:space:]][Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx][[:space:]]*) return 0 ;; esac
+      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$ppid" = "$pid" ] && return 1
+    pid="$ppid"; depth=$((depth + 1))
+  done
+  return 1
+}
+if _prfix_ancestor; then
+  printf '\n❌ %s REFUSES TO RUN UNDER A KIND=prfix WORKER\n\n   The #4704 ancestor guard reads /proc/<pid>/environ (the EXEC-TIME environment block),\n   so `unset KIND` cannot scrub it — every clean-family/merge vector here would be\n   refused by the guard under test. Run this suite from a non-prfix shell (a lane/fixer\n   worker or CI), not from inside a KIND=prfix repair worker.\n' "${0##*/}" >&2
+  exit 78   # EX_CONFIG — a refusal, not a test failure
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RECORD="$SCRIPT_DIR/record-review.sh"
 
@@ -100,6 +133,9 @@ trap cleanup EXIT
 # §11.13i) exist precisely to assert the REPO-LESS behaviour — with it exported the
 # suite reported 5 failures on an unmodified tree, and with it unset the same tree
 # passed, which is a false red in one direction and a false green in the other.
+# ⛔ `unset KIND` drops the env for the SUBJECT, but it cannot scrub an ancestor's
+# /proc/<pid>/environ (exec-time), so an ambient KIND=prfix worker is refused by the
+# preflight guard at the top of this file rather than isolated here.
 unset GH_REPO KIND
 SHA="$(printf 'a%.0s' $(seq 1 40))" # 40×a — matches the stub's head answer
 
