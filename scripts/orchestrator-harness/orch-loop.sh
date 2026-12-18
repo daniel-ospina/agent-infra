@@ -4795,8 +4795,11 @@ cascade_level() {
   # unreleasable (the drain escape only runs on the `LO_CHOICE != pr` arm, and this state reaches it as
   # `issue`, which resets the inert streak). Pre-change that state dispatched, so it was a regression
   # in the exact class this change exists to remove.
-  # ⛔ THE FIX IS NOT A SECOND PARKED PREDICATE: a parked PR is not work for ANY level, so "is there
-  # un-owned PR work at all" is the count's own question, already answered with the exclusion applied.
+  # ⛔ A PARKED PR IS NOT WORK FOR ANY LEVEL (#4753): the `UPN_WORK == 0` short-circuit below handles
+  # callers whose un-owned count already excluded every parked PR, while the per-PR head-keyed check
+  # inside the loop handles mixed queues (`UPN_WORK >= 1`), same-cycle newly-parked PRs, and
+  # standalone `cascade_level "$d"` calls. A `PARKED_PR_SET` cached by `[parked-count]` is NOT used
+  # because the PR sweep and `[prsick-pass]` create/remove `parked-<PR>` mid-cycle and `$d` varies.
   # ⛔ AND IT MUST NOT BYPASS LEVEL 1. Level 1 is measured from MAIN's own check-runs and does not
   # depend on how many un-owned PRs exist — so this arm sits AFTER the main-red verdict, not in front
   # of it. Hoisting it (a first form did) meant a RED main with zero un-owned PRs read "no level", the
@@ -4862,8 +4865,12 @@ cascade_level() {
   fi
   for tok in $list; do
     pr="${tok%%:*}"; rest="${tok#*:}"; sha="${rest%%:*}"; br="${rest#*:}"
+    [ "$rest" = "$tok" ] && { sha=""; br=""; }
     case "$pr" in ''|*[!0-9]*) continue ;; esac
     [ "$br" = "$sha" ] && br=""
+    # Head-keyed park at THIS head: not work for any level (#4753). Checked before pr_owned
+    # to skip pr_owned's per-PR forks on parked PRs while costing 0 forks on unparked PRs (-f).
+    [ -n "${sha:-}" ] && [ -f "$d/parked-$pr" ] && [ "$(cat "$d/parked-$pr" 2>/dev/null)" = "$sha" ] && continue
     # OWNED = busy. The widened predicate, not a second one.
     pr_owned "$pr" "$sha" "$br" && continue
     n_u=$(( n_u + 1 ))
@@ -6672,6 +6679,7 @@ while true; do
   for _tok in $OPEN_ROWS; do
     _nrows=$(( _nrows + 1 ))
     _op="${_tok%%:*}"; _rest="${_tok#*:}"; _osha="${_rest%%:*}"; _obr="${_rest#*:}"
+    [ "$_rest" = "$_tok" ] && { _osha=""; _obr=""; }
     [ "$_obr" = "$_osha" ] && _obr=""
     case "$_op" in ''|*[!0-9]*) continue ;; esac
     # ⛔ THE PARK IS HEAD-KEYED HERE TOO (review cycle 3, P1). This arm counted the marker's
@@ -6682,7 +6690,7 @@ while true; do
     # OPENED on it. That is the "stale flag that records a past state and is never revalidated" class,
     # and the module's own contract says the workable count is PRs parked AT THIS HEAD.
     # An empty/legacy head on either side reads NOT parked — fail-closed in the direction that blocks.
-    [ "$(cat "$O/state/parked-$_op" 2>/dev/null)" = "${_osha:-}" ] || continue
+    [ -n "${_osha:-}" ] && [ -f "$O/state/parked-$_op" ] && [ "$(cat "$O/state/parked-$_op" 2>/dev/null)" = "$_osha" ] || continue
     # ⛔ ONLY AN UN-OWNED PARKED PR MAY BE SUBTRACTED (review P3). UPN already EXCLUDES owned PRs, so
     # subtracting a PR that is both parked and owned removes a unit that was never in the minuend —
     # and with exactly one un-owned PR left, that floored the count to 0 and opened the issue path
