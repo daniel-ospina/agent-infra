@@ -33,7 +33,7 @@
 #
 # ⛔ SPARSE GITHUB CALLS. 22 landers poll the same rate-limited account. This script:
 #   * uses REST (`gh api repos/…`), never GraphQL;
-#   * reads the PR ONCE per invocation and the checks at most once per poll interval;
+#   * reads the PR ONCE upfront in --watch chunks (A7), while plain check-wait polls re-check PR state on later iterations (ETag/304 conditional REST) and check-runs at most once per poll interval;
 #   * waits on LOCAL state files (no API) while the chain runs;
 #   * posts exactly ONE handoff comment, only on a terminal block, and only if that head has not
 #     already been commented.
@@ -1829,8 +1829,8 @@ if [ "$WATCH" -eq 1 ]; then
     MAX_WATCH="$_mw_rt"
   fi
   deadline=$(( $(date +%s) + POLL_S ))
-  # ⛔ ONE PR READ PER CHUNK, NOT PER TICK (A7). The header promises "reads the PR ONCE per
-  # invocation … waits on LOCAL state files while the chain runs"; at INTERVAL=20 a per-tick read was
+  # ⛔ ONE PR READ PER CHUNK, NOT PER TICK (A7). The header promises "--watch waits on LOCAL
+  # state files while the chain runs" (plain check-wait re-checks PR state on subsequent polls); at INTERVAL=20 a per-tick read was
   # ~6/min per lane, across 22 landers, on one rate-limited account. Tick 0 reads, the rest poll
   # local state (pid, log, markers); a later chunk re-reads.
   _tick=0
@@ -2271,7 +2271,35 @@ else
 fi
 _wait_t0="$(date +%s)"
 deadline=$(( _wait_t0 + WAIT_S ))
+_poll_iter=0
 while :; do
+  _poll_iter=$(( _poll_iter + 1 ))
+  if [ "$_poll_iter" -gt 1 ]; then
+    _pr_rc=0
+    _ru="$(pr_read)" || _pr_rc=$?
+    if [ "$_pr_rc" -eq 0 ] && [ -n "${_ru:-}" ]; then
+      case "$_ru" in
+        *$'\n'*) _pr_rc=1 ;;
+      esac
+    fi
+    if [ "$_pr_rc" -eq 0 ] && [ -n "${_ru:-}" ]; then
+      case "$_ru" in
+        *'|'*'|'*'|'*'|'*) ;;
+        *'|'*'|'*'|'*)
+          _pst=""; _pmt=""; _phd=""; _pms=""
+          IFS='|' read -r _pst _pmt _phd _pms <<< "$_ru"
+          if [ "${_pst:-}" = "closed" ] && [ -n "${_phd:-}" ]; then
+            if [ -n "${_pmt:-}" ]; then
+              verdict MERGED "$(merged_confirmed 2>/dev/null || printf '%s' "${_pmt:-$HEAD}")"
+              log_line "✅ MERGED — PR #$PR at head $HEAD (merged during check wait)"
+              exit 0
+            else
+              emit_blocked BLOCKED_CLOSED "PR #$PR is closed and was NOT merged"
+            fi
+          fi ;;
+      esac
+    fi
+  fi
   # ⛔ A CHECK-RUN READ THAT DID NOT FINISH IS NOT A MEASUREMENT — AND ON THIS LOOP IT FLIPS THE
   # VERDICT (#3858). Both reads below hand their rows to `classify`, which derives GREEN from the rows
   # it is GIVEN (`IF=0` + empty RED over whatever arrived) — so a read that dropped rows drops the

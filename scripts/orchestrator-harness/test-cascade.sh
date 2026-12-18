@@ -467,8 +467,14 @@ drive_block() { # <unowned> <lanes> <max> <backlog> <can> <listing> <prclass> <o
   # P1, 2026-11-06). `<unowned>` is what the LISTING shows; `UPN_WORK` is the pass's own un-owned count
   # with `SEL_PARKED` already subtracted. A parked-at-this-head PR makes them disagree — listing has it,
   # count says 0 — and that disagreement is the defect this rig now drives. Default: they agree.
-  local w="$TMP/blk$$"
+  local w _dp
+  w="$TMP/blk$$"
   rm -rf "$w"; mkdir -p "$w/state"
+  if [ -n "${DRIVE_PARKED:-}" ]; then
+    for _dp in $DRIVE_PARKED; do
+      printf '%s\n' "${_dp#*:}" > "$w/state/parked-${_dp%%:*}"
+    done
+  fi
   printf '%s\n' "$6" > "$w/state/last-open-prs"
   : > "$w/state/prclass.tsv"
   [ -n "${7:-}" ] && [ "${7}" != "-" ] && printf '%s' "$7" > "$w/state/prclass.tsv"
@@ -612,6 +618,123 @@ ck "a RED MAIN on a box with FREE ROOM is level 1 and CLOSES the issue path (an 
 ck "…and it is the LEVEL holding it, not a FULL box (23 lanes are free, so the poll is not armed)" \
    "$(drive_block 5 2 25 10 1 '9001:shaA:fix/a' '9001	shaA	GREEN
 ' - 'RED:verify' | cut -d' ' -f3)" "0"
+
+# ── 11c. #4753 PARKED PRs ON MIXED QUEUES ─────────────────────────────────────────────────────
+echo
+echo "=== 11c. #4753 head-keyed parked PRs are skipped on mixed queues (UPN_WORK >= 1) ==="
+drive_level_parked() { # <listing> <prclass|-> <main-verdict|-> <owned|-> <park-pr|-> <park-spec|-> -> "<lv> <name> <n_u> <n_m> <n_f> <n_r>"
+  local w
+  w="$TMP/lvp$$"
+  rm -rf "$w"; mkdir -p "$w/state"
+  printf '%s\n' "$1" > "$w/state/last-open-prs"
+  : > "$w/state/prclass.tsv"
+  [ -n "${2:-}" ] && [ "$2" != "-" ] && printf '%s' "$2" > "$w/state/prclass.tsv"
+  [ -n "${3:-}" ] && [ "$3" != "-" ] && printf '%s\n' "$3" > "$w/state/main-verdict"
+  if [ -n "${5:-}" ] && [ "$5" != "-" ]; then
+    case "${6:-}" in
+      __DIR__)   mkdir -p "$w/state/parked-$5" ;;
+      __EMPTY__) : > "$w/state/parked-$5" ;;
+      *)         printf '%s\n' "$6" > "$w/state/parked-$5" ;;
+    esac
+  fi
+  ( O="$w"; LOG=/dev/null
+    . "$FNS"; . "$STUB"
+    OWN_SET="${4:-}"
+    [ "$OWN_SET" = "-" ] && OWN_SET=""
+    pr_owned() { [ -n "${OWN_SET:-}" ] && pr_in_set " $OWN_SET " "$1" && return 0; return 1; }
+    cascade_level "$w/state"
+    printf '%s %s %s %s %s %s\n' "$CASCADE_LEVEL" "$CASCADE_LEVEL_NAME" \
+      "$CASCADE_N_UNOWNED" "$CASCADE_N_MERGE" "$CASCADE_N_FIX" "$CASCADE_N_REVIEW" ) 2>/dev/null
+  rm -rf "$w"
+}
+ck "#4753 mixed queue: parked GREEN + unparked RED -> 3 FIX_PR (not hijacked to level 2)" \
+   "$(drive_level_parked '9001:shaA:fix/a 9002:shaB:fix/b' '9001	shaA	GREEN
+9002	shaB	RED
+' - - 9001 shaA)" "3 FIX_PR 1 0 1 0"
+ck "#4753 mixed queue: parked RED + unparked NOCHECKS -> 4 REVIEW_PR" \
+   "$(drive_level_parked '9001:shaA:fix/a 9002:shaB:fix/b' '9001	shaA	RED
+9002	shaB	NOCHECKS
+' - - 9001 shaA)" "4 REVIEW_PR 1 0 0 1"
+ck "#4753 drive_block mixed queue (UPN_WORK=1): parked GREEN + unparked RED -> 0 1 0 3" \
+   "$(DRIVE_PARKED="9001:shaA" drive_block 1 2 25 10 1 '9001:shaA:fix/a 9002:shaB:fix/b' '9001	shaA	GREEN
+9002	shaB	RED
+' -)" "0 1 0 3"
+ck "#4753 drive_block same-cycle newly-parked PR (UPN_WORK=1) -> 10 0 0 5 (grants issue slots)" \
+   "$(DRIVE_PARKED="9001:shaA" drive_block 1 2 25 10 1 '9001:shaA:fix/a' '9001	shaA	GREEN
+' -)" "10 0 0 5"
+ck "#4753 stale park (oldsha != live shaA) is NOT skipped -> 2 MERGE" \
+   "$(drive_level_parked '9001:shaA:fix/a 9002:shaB:fix/b' '9001	shaA	GREEN
+9002	shaB	RED
+' - - 9001 oldsha)" "2 MERGE 2 1 1 0"
+ck "#4753 empty-head row with empty parked marker stays unskipped (fail-closed)" \
+   "$(drive_level_parked '9001::fix/a' '' - - 9001 __EMPTY__)" "4 REVIEW_PR 1 0 0 1"
+ck "#4753 empty-head row with absent parked marker stays unskipped (fail-closed)" \
+   "$(drive_level_parked '9001::fix/a' '' - - - -)" "4 REVIEW_PR 1 0 0 1"
+ck "#4753 colon-less row with matching parked file stays unskipped (fail-closed)" \
+   "$(drive_level_parked '9001' '' - - 9001 9001)" "4 REVIEW_PR 1 0 0 1"
+ck "#4753 corrupt empty marker on valid head fails closed -> 2 MERGE" \
+   "$(drive_level_parked '9001:shaA:fix/a' '9001	shaA	GREEN
+' - - 9001 __EMPTY__)" "2 MERGE 1 1 0 0"
+ck "#4753 directory marker on valid head fails closed -> 2 MERGE" \
+   "$(drive_level_parked '9001:shaA:fix/a' '9001	shaA	GREEN
+' - - 9001 __DIR__)" "2 MERGE 1 1 0 0"
+ck "#4753 multi-line marker on valid head fails closed -> 2 MERGE" \
+   "$(drive_level_parked '9001:shaA:fix/a' '9001	shaA	GREEN
+' - - 9001 $'shaA\njunk')" "2 MERGE 1 1 0 0"
+ck "#4753 whitespace-padded marker fails closed -> 2 MERGE" \
+   "$(drive_level_parked '9001:shaA:fix/a' '9001	shaA	GREEN
+' - - 9001 ' shaA ')" "2 MERGE 1 1 0 0"
+ck "#4753 all listed PRs parked (UPN_WORK unset) -> 5 ISSUES" \
+   "$(drive_level_parked '9001:shaA:fix/a' '9001	shaA	GREEN
+' - - 9001 shaA)" "5 ISSUES 0 0 0 0"
+ck "#4753 RED main still outranks all-parked PRs -> 1 FIX_MAIN" \
+   "$(drive_level_parked '9001:shaA:fix/a' '9001	shaA	GREEN
+' 'RED:verify' - 9001 shaA)" "1 FIX_MAIN 0 0 0 0"
+
+_wf="$TMP/lvp-fifo"
+rm -rf "$_wf"; mkdir -p "$_wf/state"
+printf '9001:shaA:fix/a\n' > "$_wf/state/last-open-prs"
+printf '9001\tshaA\tGREEN\n' > "$_wf/state/prclass.tsv"
+mkfifo "$_wf/state/parked-9001"
+( O="$_wf"; LOG=/dev/null
+  . "$FNS"; . "$STUB"
+  pr_owned() { return 1; }
+  cascade_level "$_wf/state"
+  printf '%s %s %s %s %s %s\n' "$CASCADE_LEVEL" "$CASCADE_LEVEL_NAME" \
+    "$CASCADE_N_UNOWNED" "$CASCADE_N_MERGE" "$CASCADE_N_FIX" "$CASCADE_N_REVIEW"
+) > "$_wf/out" 2>/dev/null &
+_fpid=$!; _ft=0
+while kill -0 "$_fpid" 2>/dev/null && [ "$_ft" -lt 20 ]; do sleep 0.1; _ft=$(( _ft + 1 )); done
+_fhung=0
+if kill -0 "$_fpid" 2>/dev/null; then
+  _fhung=1; pkill -P "$_fpid" 2>/dev/null || true; kill -9 "$_fpid" 2>/dev/null || true
+fi
+wait "$_fpid" 2>/dev/null || true
+_fout="$(cat "$_wf/out" 2>/dev/null)"
+rm -rf "$_wf"
+ck "#4753 FIFO at state/parked-<PR> fails closed without hanging cascade_level" \
+   "$([ "$_fhung" -eq 0 ] && printf '%s' "$_fout" || printf 'HUNG')" "2 MERGE 1 1 0 0"
+
+_wc="$TMP/lvp-catspy"
+rm -rf "$_wc"; mkdir -p "$_wc/state" "$_wc/bin"
+_REAL_CAT="$(command -v cat)"
+cat > "$_wc/bin/cat" <<SPYEOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$_wc/cat.log"
+exec "$_REAL_CAT" "\$@"
+SPYEOF
+chmod +x "$_wc/bin/cat"
+: > "$_wc/cat.log"
+printf '9001:shaA:fix/a\n' > "$_wc/state/last-open-prs"
+printf '9001\tshaA\tGREEN\n' > "$_wc/state/prclass.tsv"
+( PATH="$_wc/bin:$PATH" O="$_wc" LOG=/dev/null
+  . "$FNS"; . "$STUB"
+  pr_owned() { return 1; }
+  cascade_level "$_wc/state"
+) >/dev/null 2>&1
+ck "#4753 zero-fork (#2293): cascade_level logs last-open-prs with 0 cat calls on unparked parked-*" \
+   "$(grep -q 'last-open-prs' "$_wc/cat.log" && ! grep -q 'parked-' "$_wc/cat.log" && echo ok || echo bad)" "ok"
+rm -rf "$_wc"
 
 # ── 11b. THE RUNG'S GRANT, FROZEN WHERE IT IS RESOLVED (agent-infra#3909 review P1) ─────────────
 # ⛔ THE DEFECT THESE ARMS PIN. The cycle record read `CASCADE_ISSUE_SLOTS` AT EMIT TIME, but the drain
@@ -1524,6 +1647,31 @@ PEOF
 # the review called out.)
 mutfile "M21 the filer's title arm is REMOVED from land_backlog_exempt -> the repair-channel pin goes RED" \
     "$HERE/spawn-gate.sh" '/^    main\\ broken\\ by\\ merge\*)$/d' "$TMP/p-l1pattern.sh"
+
+cat > "$TMP/p-parkskip.sh" <<'PEOF'
+. "$ORCH_FNS"; . "$STUB"
+W="$FIX/m-parkskip"; rm -rf "$W"; mkdir -p "$W/state"; O="$W"; UPN_WORK=1
+printf '9001:shaA:fix/a 9002:shaB:fix/b\n' > "$W/state/last-open-prs"
+printf '9001\tshaA\tGREEN\n9002\tshaB\tRED\n' > "$W/state/prclass.tsv"
+printf 'shaA\n' > "$W/state/parked-9001"
+pr_owned() { return 1; }
+cascade_level "$W/state"
+[ "$CASCADE_LEVEL" = 3 ] && [ "$CASCADE_N_UNOWNED" = 1 ] && echo yes || echo no
+PEOF
+mut "M26 mixed-queue parked PR skip removed -> parked GREEN overrides unparked RED (level 2)" \
+    's|^    \[ -n "\${sha:-}" \] && \[ -f "\$d/parked-\$pr" \] && \[ "\$(cat "\$d/parked-\$pr" 2>/dev/null)" = "\$sha" \] && continue$|    : # park skip removed|' "$TMP/p-parkskip.sh"
+
+cat > "$TMP/p-parkempty.sh" <<'PEOF'
+. "$ORCH_FNS"; . "$STUB"
+W="$FIX/m-parkempty"; rm -rf "$W"; mkdir -p "$W/state"; O="$W"; UPN_WORK=1
+printf '9001::fix/a\n' > "$W/state/last-open-prs"
+: > "$W/state/parked-9001"
+pr_owned() { return 1; }
+cascade_level "$W/state"
+[ "$CASCADE_LEVEL" = 4 ] && [ "$CASCADE_N_UNOWNED" = 1 ] && echo yes || echo no
+PEOF
+mut "M27 empty-head guard removed -> empty sha matches empty marker and skips unparked row" \
+    's|^    \[ -n "\${sha:-}" \] && \[ -f "\$d/parked-\$pr" \]|    [ -f "$d/parked-$pr" ]|' "$TMP/p-parkempty.sh"
 
 # ── 10. THE OVERRIDE IS RECORDED, NOT SILENT ───────────────────────────────────────────────────
 echo

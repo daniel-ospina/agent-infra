@@ -512,7 +512,7 @@ ps_defer_drop() { # <repo> <pr> <sha>
 # exists (psick-only dispatch); all fixbail writers truncate (`: >`) so a later bail re-arms cleanly.
 psick_refund_head() {
   local dir="${1:-}" pr="${2:-}" head="${3:-}" kind="${4:-}" bcnt budget f any=0 bn
-  [ -n "$dir" ] && [ -n "$pr" ] && [ -n "$head" ] || return 0
+  [ -n "$dir" ] && [ -n "$pr" ] && [ -n "$head" ] || return 1
   budget="$dir/psick-$pr-$(printf '%s' "$head" | cut -c1-12)"
   local -a targets=()
   case "$kind" in
@@ -563,23 +563,79 @@ psick_refund_head() {
 #   fixbail-<PR>-<HEAD>  the cross-box CAS refused (another box owned the head; fix-one.sh exits 0)
 # This role booked a head-keyed attempt for both, so it refunds both. See psick_refund_head.
 ps_gates() {
-  local repo="$1" pr="$2" sha="$3" holder hrc bf budget bcnt
+  local repo="$1" pr="$2" sha="$3" holder hrc _psd bf po prf _po_head _po_author _po_extra _pr_why budget bcnt
   holder="$(ps_held "$repo" "$pr" "$sha")"; hrc=$?
   if [ "$hrc" -eq 0 ] || [ "$hrc" -eq 2 ]; then
     printf 'skip #%s: held by %s\n' "$pr" "${holder:-an unreadable claim}"
     PS_BCNT=0
     return 1
   fi
-  bf="$(ps_state_dir)/parked-$pr"
-  if [ -s "$bf" ] && [ "$(cat "$bf" 2>/dev/null)" = "$sha" ]; then
-    printf 'skip #%s: parked at this head — needs a human\n' "$pr"
-    PS_BCNT=0
-    return 1
+  _psd="$(ps_state_dir)"
+  bf="$_psd/parked-$pr"
+  if ps_is_num "${pr:-}" && [ -n "${sha:-}" ] && [ -f "$bf" ] && [ -s "$bf" ] \
+     && [ "$(cat "$bf" 2>/dev/null)" = "$sha" ]; then
+    # ⛔ HARNESS-PARK REFUND ESCAPE (#4754): a late fixgate/fixbail proves a booked psick attempt
+    # never ran an agent, so a park written by THIS module's per-head psick budget was not truly
+    # reached. Lift ONLY when: not a dry run, parkorigin is strictly "<sha> harness" (never a
+    # human or unattributed park), parkreason proves pr-sickness's own per-head psick cap
+    # (`PS_MAX_TRIES=` + `psick-<pr>-<sha12>`, never BOUND 2 REVIEW-CEILING or orch-loop/merge-one
+    # parks), and psick_refund_head actually refunded a booked attempt (rc 0). Lift all 3 park files.
+    po="$_psd/parkorigin-$pr"
+    prf="$_psd/parkreason-$pr"
+    _po_head=""; _po_author=""; _po_extra=""; _pr_why=""
+    if [ "${PS_DRY_RUN:-0}" != "1" ] && [ -f "$po" ] && [ -f "$prf" ]; then
+      { read -r _po_head _po_author _po_extra < "$po"; } 2>/dev/null || true
+      _pr_why="$(cat "$prf" 2>/dev/null || true)"
+      if [ "${_po_head:-}" = "$sha" ] && [ "${_po_author:-}" = "harness" ] && [ -z "${_po_extra:-}" ] \
+         && case "$_pr_why" in *"PS_MAX_TRIES="*) true ;; *) false ;; esac \
+         && case "$_pr_why" in *"psick-$pr-${sha:0:12}"*) true ;; *) false ;; esac \
+         && psick_refund_head "$_psd" "$pr" "$sha"; then
+        rm -f "$_psd/parked-$pr" "$_psd/parkreason-$pr" "$_psd/parkorigin-$pr" 2>/dev/null || true
+        if [ ! -e "$bf" ]; then
+          printf '[prsick] #%s harness park at head=%s lifted after attempt refund — retrying\n' "$pr" "${sha:0:12}"
+        else
+          printf 'skip #%s: parked at this head — needs a human\n' "$pr"
+          PS_BCNT=0
+          return 1
+        fi
+      else
+        printf 'skip #%s: parked at this head — needs a human\n' "$pr"
+        PS_BCNT=0
+        return 1
+      fi
+    else
+      printf 'skip #%s: parked at this head — needs a human\n' "$pr"
+      PS_BCNT=0
+      return 1
+    fi
+  elif [ "${PS_DRY_RUN:-0}" != "1" ]; then
+    psick_refund_head "$_psd" "$pr" "$sha" || true
   fi
-  psick_refund_head "$(ps_state_dir)" "$pr" "$sha"
-  budget="$(ps_state_dir)/psick-$pr-$(printf '%s' "$sha" | cut -c1-12)"
+  budget="$_psd/psick-$pr-$(printf '%s' "$sha" | cut -c1-12)"
   bcnt="$(cat "$budget" 2>/dev/null || echo 0)"; ps_is_num "${bcnt:-}" || bcnt=0
   PS_BCNT="$bcnt"
+  return 0
+}
+
+# ps_park_head <pr> <sha> <reason> -> 0 landed, 1 failed
+# ⛔ REASON FIRST, AUTHOR SECOND, HEAD LAST — ONE ATOMIC CONTRACT (#4126 r7-r9 / #4754).
+# Grouped `{ ...; } 2>/dev/null` prevents bash redirect stderr leaks on directory targets.
+# If step 3 (parked-<PR>) fails after step 2 wrote parkorigin-<PR>, roll back parkorigin-<PR>
+# so no orphaned "<sha> harness" stamp survives to outrank a later hand-written human park.
+ps_park_head() {
+  local pr="${1:-}" sha="${2:-}" reason="${3:-}" _psd
+  case "$pr" in ''|*[!0-9]*) return 1 ;; esac
+  case "$sha" in ''|*[[:space:]]*) return 1 ;; esac
+  [ -n "$reason" ] || return 1
+  _psd="$(ps_state_dir)"
+  [ -n "$_psd" ] || return 1
+  mkdir -p "$_psd" 2>/dev/null || return 1
+  { printf '%s\n' "$reason" > "$_psd/parkreason-$pr"; } 2>/dev/null || return 1
+  { printf '%s %s\n' "$sha" 'harness' > "$_psd/parkorigin-$pr"; } 2>/dev/null || return 1
+  if ! { printf '%s\n' "$sha" > "$_psd/parked-$pr"; } 2>/dev/null; then
+    rm -f "$_psd/parkorigin-$pr" 2>/dev/null || true
+    return 1
+  fi
   return 0
 }
 
@@ -618,7 +674,7 @@ ps_spawn_fixer() {
 # plus named refusals for the budget / park / draft / fork / unsafe-ref / no-verdict cases — never
 # silence.
 ps_decide() {
-  local repo="$1" pr="$2" sha="$3" br="$4" fork="${5:-0}" tok rc group rid jid cc reds holder hrc budget bf bcnt tag brief cmd gatef
+  local repo="$1" pr="$2" sha="$3" br="$4" fork="${5:-0}" tok rc group rid jid cc reds holder hrc budget bf bcnt maxtries _psd tag brief cmd gatef
   # ── THE REF MUST NOT BE ABLE TO REACH A SHELL, AND THE FIXER MUST BE ABLE TO CHECK IT OUT ────
   # The argv file already keeps API data out of the spawn line; this is the OTHER half the sweep
   # enforces (`safe_ref`): a fork's head ref does not exist in this repo, and a ref with a shell-ish
@@ -676,9 +732,22 @@ ps_decide() {
   # head is not free; on 0 it publishes the booked count as PS_BCNT.
   ps_gates "$repo" "$pr" "$sha" || return 1
   bcnt="${PS_BCNT:-0}"
-  if [ "$bcnt" -ge "$(ps_maxtries "$PS_MAX_TRIES")" ]; then
+  maxtries="$(ps_maxtries "$PS_MAX_TRIES")"
+  if [ "$maxtries" -eq 0 ]; then
+    printf 'skip #%s: pr-sickness fixer budget disabled (PS_MAX_TRIES=0 — nothing spawned, nothing parked)\n' "$pr"
+    return 1
+  fi
+  if [ "$bcnt" -ge "$maxtries" ]; then
     printf 'skip #%s: budget exhausted (%s/%s fixer attempts at head=%s) — needs a human\n' \
-      "$pr" "$bcnt" "$(ps_maxtries "$PS_MAX_TRIES")" "${sha:0:12}"
+      "$pr" "$bcnt" "$maxtries" "${sha:0:12}"
+    if [ "${PS_DRY_RUN:-0}" = "1" ]; then
+      printf 'RED #%s %s -> would-park at the cap (dry-run: no park written)\n' "$pr" "$group"
+      return 1
+    fi
+    _psd="$(ps_state_dir)"
+    if ! ps_park_head "$pr" "$sha" "CI still red ($group) at head=$sha after $bcnt fixer attempt(s) (PS_MAX_TRIES=$maxtries) — a human must decide. This budget is keyed on the TREE, so a push re-arms it; to re-arm deliberately: rm -f '$_psd/psick-$pr-$(printf '%s' "$sha" | cut -c1-12)' '$_psd/parked-$pr' '$_psd/parkreason-$pr' '$_psd/parkorigin-$pr'"; then
+      printf 'skip #%s: budget exhausted but the park files could NOT be written in full (%s) — NO park was landed, so the head is not frozen and a later pass retries; make that directory writable (a stray DIRECTORY at parkreason-/parkorigin-/parked-%s is the usual cause)\n' "$pr" "$_psd" "$pr"
+    fi
     return 1
   fi
 
@@ -1129,10 +1198,8 @@ ps_review_decide() {
       # the guard then rebases a head a human froze, the marker's one forbidden direction. This file is
       # `set -u` only, so nothing aborts: the fall-through is real. Chained, a partial write lands NO
       # park, which fails CLOSED (the next pass retries the escalation).
-      local _psd; _psd="$(ps_state_dir)"
-      if ! { printf '%s\n' "a not-clean review at head=$sha is still unfixed after $bcnt fixer attempt(s) (PS_MAX_TRIES=$PS_MAX_TRIES) — a human must decide. This budget is keyed on the TREE, so a push re-arms it; to re-arm deliberately: rm -f '$_psd/psick-$pr-$(printf '%s' "$sha" | cut -c1-12)' '$_psd/parked-$pr' '$_psd/parkreason-$pr' '$_psd/parkorigin-$pr'" > "$_psd/parkreason-$pr" 2>/dev/null \
-             && printf '%s %s\n' "$sha" 'harness' > "$_psd/parkorigin-$pr" 2>/dev/null \
-             && printf '%s\n' "$sha" > "$_psd/parked-$pr" 2>/dev/null; }; then
+      local _psd _rmax; _psd="$(ps_state_dir)"; _rmax="$(ps_maxtries "$PS_MAX_TRIES")"
+      if ! ps_park_head "$pr" "$sha" "a not-clean review at head=$sha is still unfixed after $bcnt fixer attempt(s) (PS_MAX_TRIES=$_rmax) — a human must decide. This budget is keyed on the TREE, so a push re-arms it; to re-arm deliberately: rm -f '$_psd/psick-$pr-$(printf '%s' "$sha" | cut -c1-12)' '$_psd/parked-$pr' '$_psd/parkreason-$pr' '$_psd/parkorigin-$pr'"; then
         printf 'skip #%s: the escalation WAS posted but the park files could NOT be written in full (%s) — NO park was landed, so the head is not frozen and a later pass re-posts/re-parks; make that directory writable (a stray DIRECTORY at parkreason-/parkorigin-/parked-%s is the usual cause)\n' "$pr" "$_psd" "$pr"
       fi
       # ⛔ THE REMEDY MUST NAME THE COUNTER THAT HOLDS THE BOUND (fresh-context review, P2, verified):
@@ -1171,9 +1238,7 @@ ps_review_decide() {
       # independently written, a failed reason write left a fresh `harness` stamp over a surviving reason
       # (possibly a human's) with the head parked, so the guard would rebase a head a human froze.
       local _psd; _psd="$(ps_state_dir)"
-      if ! { printf '%s\n' "this PR has spent its review-round ceiling (rounds=$book MAX_REVIEW=$max) at head=$sha, so a fixer here would produce a head no review may be bought for — a human must decide. This book is CUMULATIVE across heads, so a PUSH DOES NOT RE-ARM IT (only a CLEAN verdict or the PR leaving the queue clears it). To re-arm deliberately: rm -rf '$_psd/reviewround-$pr' '$_psd/parked-$pr' '$_psd/parkreason-$pr' '$_psd/parkorigin-$pr', or raise MAX_REVIEW" > "$_psd/parkreason-$pr" 2>/dev/null \
-             && printf '%s %s\n' "$sha" 'harness' > "$_psd/parkorigin-$pr" 2>/dev/null \
-             && printf '%s\n' "$sha" > "$_psd/parked-$pr" 2>/dev/null; }; then
+      if ! ps_park_head "$pr" "$sha" "this PR has spent its review-round ceiling (rounds=$book MAX_REVIEW=$max) at head=$sha, so a fixer here would produce a head no review may be bought for — a human must decide. This book is CUMULATIVE across heads, so a PUSH DOES NOT RE-ARM IT (only a CLEAN verdict or the PR leaving the queue clears it). To re-arm deliberately: rm -rf '$_psd/reviewround-$pr' '$_psd/parked-$pr' '$_psd/parkreason-$pr' '$_psd/parkorigin-$pr', or raise MAX_REVIEW"; then
         printf 'skip #%s: the escalation WAS posted but the park files could NOT be written in full (%s) — NO park was landed, so the head is not frozen and a later pass retries; make that directory writable (a stray DIRECTORY at parkreason-/parkorigin-/parked-%s is the usual cause)\n' "$pr" "$_psd" "$pr"
       fi
       # ⛔ THE REMEDY IS `merge-one.sh`'s OWN ([rrceiling]), NOT "a push": the book is CUMULATIVE across
