@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-plan-13629.log"
+    },
+    {
+      "kind": "branch",
+      "value": "plan/p0-13629-20261218"
+    },
+    {
+      "kind": "sha",
+      "value": "72c5692c89afea2789094703f06f7e7e89363101"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p0-plan-13629"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 672,
+  "ended_at": 1797572183,
+  "exit_code": 0,
+  "heartbeat_at": 1797572183,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-p0-plan-13629-1797571511-p387611-4ac6d2f3",
+  "lease_until": 1797575183,
+  "pid": 387611,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797571511,
+  "state": "DONE",
+  "tag": "p0-plan-13629",
+  "worktree": "/home/cmux/tortoise/.worktrees/p0-plan-13629"
+}
