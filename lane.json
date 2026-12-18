@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-16806-intake-limits.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16806-recovered-intake-limits"
+    },
+    {
+      "kind": "sha",
+      "value": "cae6de1d6e15b97eb694f60bf76e5c3c605f4a29"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/p1-16806-intake-limits"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 429,
+  "ended_at": 1797633296,
+  "exit_code": 0,
+  "heartbeat_at": 1797633296,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-p1-16806-intake-limits-1797632867-p3439673-c508ee6d",
+  "lease_until": 1797637496,
+  "pid": 3439673,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797632867,
+  "state": "DONE",
+  "tag": "p1-16806-intake-limits",
+  "worktree": "/home/cmux/fx15583/.worktrees/p1-16806-intake-limits"
+}
