@@ -1351,7 +1351,7 @@ def _parse_surface_catalog(d):
         if mid is None or mid == "":
             mid = m.get("machine_id")
         if not _safe_tok(mid):
-            continue
+            sys.exit(3)
         if mid == "local":
             ok = (
                 m.get("status") == "running"
@@ -1375,7 +1375,10 @@ def _parse_surface_catalog(d):
             terms[key] = st
 
     for r in resources:
-        if r.get("kind") != "terminal":
+        kind = r.get("kind")
+        if not isinstance(kind, str) or not kind:
+            sys.exit(3)
+        if kind != "terminal":
             continue
         rmach = r.get("machine")
         if rmach is None or rmach == "":
@@ -1389,11 +1392,6 @@ def _parse_surface_catalog(d):
                 any_bad = True
             if tk is not None or pm is not None:
                 pairs.append((pm, tk))
-        mismatch = (
-            (not rmach_ok)
-            or any_bad
-            or any(pm is not None and pm != rmach for pm, _ in pairs)
-        )
         cand_machs = set()
         if rmach_ok:
             cand_machs.add(rmach)
@@ -1401,6 +1399,14 @@ def _parse_surface_catalog(d):
             if _safe_tok(pm):
                 cand_machs.add(pm)
         toks = set(tk for _, tk in pairs if _safe_tok(tk))
+        if not cand_machs or not toks:
+            sys.exit(3)
+        mismatch = (
+            (not rmach_ok)
+            or any_bad
+            or len(toks) > 1
+            or any(pm is not None and pm != rmach for pm, _ in pairs)
+        )
         lc = r.get("lifecycle")
         base_st = "alive" if lc in _LIVE_STATES else ("dead" if lc in _DEAD_STATES else "unknown")
         if mismatch:
@@ -1500,7 +1506,12 @@ if mode == "surface":
     if not _safe_tok(target_id) or not _safe_tok(target_mach):
         print("state\tunknown")
         sys.exit(3)
-    mhealth, terms, matched_res, proj = _parse_surface_catalog(d)
+    try:
+        mhealth, terms, matched_res, proj = _parse_surface_catalog(d)
+    except SystemExit as e:
+        if e.code:
+            print("state\tunknown")
+        raise
     if not mhealth.get(target_mach, False):
         print("state\tunknown")
         sys.exit(3)
@@ -1828,7 +1839,7 @@ WT_CENSUS=""
 # One-probe surface catalog helper (used inside wt_table for all-machines and remote->local fallback).
 _wt_table_surface_probe() {
   local _wts_arg="${1:-}"
-  surf_out=""; surf_err=""; surf_rc=0; surf_raw=""; surf_ok=0
+  surf_out=""; surf_err=""; surf_rc=0; surf_raw=""; surf_ok=0; _surf_had_out=0
   if [ -n "$_wts_arg" ]; then
     if { : >"$_stfile"; } 2>/dev/null; then
       surf_out="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls "$_wts_arg" --json 2>"$_stfile")" || surf_rc=$?
@@ -2009,7 +2020,7 @@ wt_table() {
      || { [ "$surf_rc" -eq 0 ] && [ "$_surf_had_out" = "0" ]; }; then
     _tree_probed=1
     # ⛔ NOT `wt_bounded` when `cmux` is a shell function (`perl -e 'exec @ARGV'` cannot exec functions;
-    # see §S / #3585). `_wt_table` preserves direct `cmux tree --json` invocation so existing function stubs work.
+    # see §S / #3585). `wt_table` preserves direct `cmux tree --json` invocation so existing function stubs work.
     if { : >"$tfile"; } 2>/dev/null; then
       tree="$(cmux tree --json 2>"$tfile")" || tree=""
       tree_err="$(cat "$tfile" 2>/dev/null || true)"

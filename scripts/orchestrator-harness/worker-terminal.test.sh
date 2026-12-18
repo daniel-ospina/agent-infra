@@ -3351,6 +3351,34 @@ for g in (gui, gui_headless):
     assert r1.returncode == 3 and r2.returncode == 0 and not r2.stdout.strip() and r3.returncode == 4, (r1.returncode, r2.returncode, r3.returncode)
 rb = subprocess.run([sys.executable, "-c", ws_py, "lane-1", "liveness"], input=bare_win, text=True, capture_output=True)
 assert rb.returncode == 3, f"bare windows must still exit 3: {rb.returncode}"
+
+valid_machs = [{"id": "local", "status": "running", "local": True, "link_state": "n/a"}]
+for bad_name, bad_doc in [
+    ("missing_mach_bare_id", {"machines": valid_machs, "resources": [{"kind": "terminal", "id": "u-1", "lifecycle": "running"}]}),
+    ("unsafe_mach_bare_id", {"machines": valid_machs, "resources": [{"kind": "terminal", "machine": "--bad", "id": "u-1", "lifecycle": "running"}]}),
+    ("missing_id_and_key", {"machines": valid_machs, "resources": [{"kind": "terminal", "machine": "local", "lifecycle": "running"}]}),
+    ("unsafe_only_id", {"machines": valid_machs, "resources": [{"kind": "terminal", "machine": "local", "id": "--bad", "lifecycle": "running"}]}),
+    ("missing_kind", {"machines": valid_machs, "resources": [{"machine": "local", "id": "local/terminal/u-1", "lifecycle": "running"}]}),
+    ("missing_mach_id", {"machines": [{"status": "running", "local": True, "link_state": "n/a"}], "resources": []}),
+]:
+    j = json.dumps(bad_doc)
+    tp_b = subprocess.run([sys.executable, "-c", tree_py, "surface"], input=j, text=True, capture_output=True)
+    wp_b = subprocess.run([sys.executable, "-c", ws_py, "u-1", "surface", "local"], input=j, text=True, capture_output=True)
+    assert tp_b.returncode == 3, f"{bad_name}: tree_py rc={tp_b.returncode}"
+    assert wp_b.returncode == 3, f"{bad_name}: ws_py rc={wp_b.returncode}"
+    assert wp_b.stdout.strip() == "state\tunknown", f"{bad_name}: ws_py out={wp_b.stdout!r}"
+
+nonterm_doc = json.dumps({
+    "machines": valid_machs,
+    "resources": [
+        {"kind": "browser", "machine": "local", "id": "b-1"},
+        {"kind": "terminal", "machine": "local", "id": "local/terminal/u-d1", "key": "u-d2", "lifecycle": "exited"},
+    ],
+})
+tp_nt = subprocess.run([sys.executable, "-c", tree_py, "surface"], input=nonterm_doc, text=True, capture_output=True)
+assert tp_nt.returncode == 0, f"non-terminal+disagree failed: {tp_nt.returncode} {tp_nt.stderr}"
+nt_map = dict(line.split("\t", 1) for line in tp_nt.stdout.strip().splitlines())
+assert nt_map["t:local/u-d1"] == "unknown" and nt_map["t:local/u-d2"] == "unknown", nt_map
 print("PARITY_OK")
 PY
 SH
@@ -3538,6 +3566,39 @@ case "$closed" in *"ws-wrong"*) rc=1; echo "      matched wrong projection ws-wr
 case "$closed" in *"UUID-RB"*) : ;; *) rc=1; echo "      rollback did not attempt force close of UUID-RB: $closed" ;; esac
 case "$closed" in *"vm terminal close vm-r UUID-REM"*) : ;; *) rc=1; echo "      missing vm terminal close: $closed" ;; esac
 ck "wt_spawn ID priority, WT_MACHINE guard, rollback force-close, projection ws/win close-surface, remote close, fast-skip, and silent GUI sweep work" $rc
+
+# 5. Unattributable kind=terminal resource fails closed end-to-end (wt_table -> unknown, wt_close keeps record) & _surf_had_out reset across probes
+cat > "$TMP/t_unattr_and_reset.sh" <<'SH'
+set -u
+PATH="$2:$PATH"; O="$3"; WT_DIR="$O/state"; WT_TABLE_TTL=0; mkdir -p "$WT_DIR"
+export CMUX_HOST=1 CMUX_LOG="$4" CMUX_CLOSED="$5"; : > "$CMUX_LOG"; : > "$CMUX_CLOSED"
+# (a) Unattributable terminal resource must keep live worker unknown and block wt_close record deletion
+export CMUX_SURFACE_LS='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[{"kind":"terminal","id":"u-unattr","lifecycle":"running"}]}'
+export CMUX_SURFACE_LS_RC=0
+printf 'kind=terminal\nid=u-unattr\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-fix-unattr"
+. "$1"
+tbl_u="$(wt_table)"
+echo "unattr_alive=$(wt_alive fix-unattr "$tbl_u" && echo alive || echo dead)"
+wt_close "fix-unattr" >/dev/null 2>&1
+echo "unattr_close_rc=$? unattr_rec=$([ -f "$WT_DIR/worker-fix-unattr" ] && echo kept || echo gone)"
+# (b) Two-probe _surf_had_out reset: noisy rc!=0 on all-machines + empty rc=0 on local -> falls back to layout §I compat
+mkdir -p "$O/reset/state"; WT_DIR="$O/reset/state"
+unset CMUX_SURFACE_LS CMUX_SURFACE_LS_RC
+export CMUX_SURFACE_LS='noisy partial output' CMUX_SURFACE_LS_RC=1
+export CMUX_SURFACE_LS_LOCAL='' CMUX_SURFACE_LS_LOCAL_RC=0
+export CMUX_TREE_RAW='{"workspaces":[{"id":"ws1","name":"wt-fix-r1"}],"screens":[{"id":"s1","workspace_id":"ws1","layout":{"root":{"tab_ids":["t1"]}}}],"tabs":[{"id":"t1","content_id":"u-rloc"}],"terminals":[{"id":"u-rloc","running":false}]}'
+unset CMUX_TREE_FAIL
+printf 'kind=terminal\nid=u-rloc\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-fix-rloc"
+printf 'kind=terminal\nid=u-rrem\nworkspace=\ngrammar=surface\nmachine=vm-1\n' > "$WT_DIR/worker-fix-rrem"
+tbl_r="$(wt_table)"
+echo "reset_loc=$(wt_alive fix-rloc "$tbl_r" && echo alive || echo dead) reset_rem=$(wt_alive fix-rrem "$tbl_r" && echo alive || echo dead)"
+SH
+out="$(bash "$TMP/t_unattr_and_reset.sh" "$LIB" "$TMP/bin-host" "$TMP/Ot5" "$TMP/cmux_t5.log" "$TMP/closed_t5.log" 2>&1)"
+rc=0
+for exp in "unattr_alive=alive" "unattr_close_rc=1 unattr_rec=kept" "reset_loc=dead reset_rem=alive"; do
+  case "$out" in *"$exp"*) : ;; *) rc=1; echo "      missing '$exp' in: $out" ;; esac
+done
+ck "unattributable kind=terminal fails closed in wt_table/wt_close, and _surf_had_out resets across remote->local fallback" $rc
 
 printf '  %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
