@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-12446-sanitize-props.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/12446-sanitize-props-rendering"
+    },
+    {
+      "kind": "sha",
+      "value": "6a66aa24d9e351c153e9bc17143a4ee29c3e5535"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/p1-12446-sanitize-props"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3600,
+  "duration_s": 995,
+  "ended_at": 1797632714,
+  "exit_code": 0,
+  "heartbeat_at": 1797632714,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-p1-12446-sanitize-props-1797631719-p3671612-ba0e136c",
+  "lease_until": 1797636314,
+  "pid": 3671612,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797631719,
+  "state": "DONE",
+  "tag": "p1-12446-sanitize-props",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/p1-12446-sanitize-props"
+}
