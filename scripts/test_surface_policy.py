@@ -1089,6 +1089,11 @@ def test_park_write_validation_preserve_and_rollback(tmp_path):
     assert (sd / "parkorigin-10").read_text() == f"{H1} human\n"
     assert (sd / "parkreason-10").read_text() == "human reason\n"
 
+    # a human re-park at the SAME head must update the reason (not silently no-op) (#4811)
+    sp.park_write(str(sd), 10, H1, "human reason v2", origin="human")
+    assert (sd / "parkorigin-10").read_text() == f"{H1} human\n"
+    assert (sd / "parkreason-10").read_text() == "human reason v2\n"
+
     # preserve_existing_reason: preserves unattributed/human reason without stamping parkorigin
     sd2 = tmp_path / "state2"
     sd2.mkdir()

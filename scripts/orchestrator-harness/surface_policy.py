@@ -1684,9 +1684,10 @@ def park_write(
         )
         origin_parts = cur_origin.split()
         cur_origin_is_harness = len(origin_parts) == 2 and origin_parts[1] == "harness"
-        if cur_parked == head and cur_origin == f"{head} human":
-            if origin == "human" or preserve_human:
-                return
+        # An existing human park stands against a harness overwrite (--preserve-human), but a
+        # human re-park at the SAME head must still land its new reason (#4811).
+        if cur_parked == head and cur_origin == f"{head} human" and origin != "human" and preserve_human:
+            return
 
         snaps = (
             (reason_path, s_reason[0], s_reason[1], s_reason[2]),
