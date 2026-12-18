@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-11157-sentry-3x.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/11157-sentry-sdk-3x-migration"
+    },
+    {
+      "kind": "sha",
+      "value": "1988e0ce92d9b5efe3dbf70026e395f0926a6eae"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-11157-sentry-3x"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 484,
+  "ended_at": 1797638046,
+  "exit_code": 0,
+  "heartbeat_at": 1797638046,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-11157-sentry-3x-1797637562-p2850193-7024a27f",
+  "lease_until": 1797642246,
+  "pid": 2850193,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797637562,
+  "state": "DONE",
+  "tag": "fix-11157-sentry-3x",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-11157-sentry-3x"
+}
