@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16748.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/5095-span-widening-ci-surface"
+    },
+    {
+      "kind": "sha",
+      "value": "e6478cfb9a8bee184327656d73ea9bb64e78f42e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16748"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1261,
+  "ended_at": 1797574580,
+  "exit_code": 0,
+  "heartbeat_at": 1797574580,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16748-1797573319-p4060394-c047526f",
+  "lease_until": 1797611180,
+  "pid": 4060394,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797573319,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16748",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16748"
+}
