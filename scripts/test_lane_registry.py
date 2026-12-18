@@ -1818,3 +1818,37 @@ def test_T37f_symlink_marker_rejected_and_never_followed(box, tmp_path):
     assert ok2 and not corrupt2 and len(records2) == 50, (ok2, detail2, corrupt2)
     assert os.listdir(ext_dir) == []
     assert not os.path.exists(target + ".lock")
+
+    # 5a. _wipe_and_init_cache_locked fails closed on symlink target -> ext_dir (#4764).
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._wipe_and_init_cache_locked(target, time.monotonic() + 20.0)
+    assert os.listdir(ext_dir) == []
+    assert os.path.islink(target)
+
+    # 5b. Trailing-slash symlink target -> ext_dir also fails closed and never wipes/inits ext_dir.
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._wipe_and_init_cache_locked(target + os.sep, time.monotonic() + 20.0)
+    assert os.listdir(ext_dir) == []
+    assert os.path.islink(target)
+
+    # 5c. Dangling symlink (with and without trailing slash) fails closed with _CacheFallback.
+    dangling_dst = tmp_path / "dangling-absent"
+    dangling_target = str(tmp_path / "dangling-target")
+    os.symlink(str(dangling_dst), dangling_target)
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._wipe_and_init_cache_locked(dangling_target, time.monotonic() + 20.0)
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._wipe_and_init_cache_locked(dangling_target + os.sep, time.monotonic() + 20.0)
+    assert not os.path.lexists(dangling_dst)
+    assert os.path.islink(dangling_target)
+
+    # 5d. Regular file target fails closed with _CacheFallback and preserves contents.
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._wipe_and_init_cache_locked(str(victim), time.monotonic() + 20.0)
+    assert victim.read_text(encoding="utf-8") == "do-not-truncate"
+
+    # 5e. Control: fresh non-existent target initializes bare repo + regular marker cleanly.
+    fresh_target = str(tmp_path / "fresh-cache" / "f.git")
+    mod._wipe_and_init_cache_locked(fresh_target, time.monotonic() + 20.0)
+    assert mod._cache_looks_valid(fresh_target)
+    assert stat.S_ISREG(os.lstat(os.path.join(fresh_target, mod.CACHE_MARKER)).st_mode)
