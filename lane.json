@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-13334-derived-join.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/13334-replay-plan-derived-pin"
+    },
+    {
+      "kind": "sha",
+      "value": "9447d69f7e9bd0b9ac51f92774e02dc9e8dc9f18"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/p1-13334-derived-join"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3600,
+  "duration_s": 137,
+  "ended_at": 1797631794,
+  "exit_code": 0,
+  "heartbeat_at": 1797631794,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-p1-13334-derived-join-1797631657-p3637089-22c04e20",
+  "lease_until": 1797635394,
+  "pid": 3637089,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797631657,
+  "state": "DONE",
+  "tag": "p1-13334-derived-join",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/p1-13334-derived-join"
+}
