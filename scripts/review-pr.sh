@@ -2692,7 +2692,7 @@ function noun() { return "(findings?|blockers?|issues?|defects?|bugs?|severity|p
 function numwords() { return "(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|a|an|couple([[:space:]-]+of)?|half([[:space:]-]+a)?[[:space:]-]+dozen|dozen|single|sole|lone|several|multiple|many)" }
 function nittag(s) { return (s ~ /^[[:space:]]*[*_`]*(\()?\[(nit|note|optional|informational|suggestion)[)\]][[:space:]]*:/ || s ~ /^[[:space:]]*[*_`]*\((nit|note|optional|informational|suggestion)\)/) }
 function sepafter(s) { return (s ~ /^[[:space:]*_`]*[][):.,;—–-]/) }
-function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper) {
+function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper, end_b) {
   LS = 0; LE = 0; DEC = 0; NOUN_CUE = 0
   # (a) DECORATED shapes — bracketed, parenthesised, bolded/italicised
   # #4791: skip call/subscript lowercase forms (`foo(p1)`, `arr[p2]`) when preceded by `[[:alnum:]_]`.
@@ -2768,11 +2768,19 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper) {
       # #4729/#4732: bare [Pp][0-2] must pass _sev_bounded().
       if (!_sev_bounded(s, a, b)) { rs = b + 1; continue }
       pre = substr(s, 1, a - 1); post = substr(s, b + 1)
+      is_upper = (substr(s, a, 1) == "P")
+      end_b = b
       deco = 0
-      if (pre ~ /[\[(]$/ && post ~ /^[\])]/) deco = 1
+      if (pre ~ /[\[(]$/ && post ~ /^[\])]/) {
+        if (!is_upper && pre ~ /[[:alnum:]_][\[(]$/) {
+          sub(/^[\])]/, "", post)
+          end_b = b + 1
+        } else {
+          deco = 1
+        }
+      }
       if ((pre ~ /\*\*$/ && post ~ /^\*\*/) || (pre ~ /__$/ && post ~ /^__/)) deco = 1
       if (deco) { rs = b + 1; continue }
-      is_upper = (substr(s, a, 1) == "P")
       pre = tolower(pre)
       # ⛔ THE NUMERAL `0` IS A ZERO CUE TOO (P2, fresh review of #2288). The vocabulary was
       # word-only (`no|not|none|nil|zero|without`), so the most compact clean closer —
@@ -2792,9 +2800,9 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper) {
       # `Found a p1 in scripts/x.sh:12` (no `:`, `—`, `–`, or `sepafter`) stay unblocked;
       # uppercase `P0`–`P2`, `tail_blocks()`, and `p3_smear` keep 100% of existing rules.
       if (is_upper && s ~ /^[[:space:]]*\|/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
-      if (!is_upper && ((s ~ /^[[:space:]]*\|/ && pre ~ /_$/ && post ~ /^_/) || (pre ~ /\|[[:space:]*_`]*$/ && post ~ /^[[:space:]*_`]*(\||$)/) || (pre ~ /^[[:space:]*_`]*(([0-9]+[.)]|[>+*-])[[:space:]*_`]*)?$/ && post ~ /^[[:space:]*_`]*\|/))) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
-      if (!negpre && pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]]*[:=—–][[:space:]]*[`*_]*[[:space:]]*$")) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
-      if (!negpre && pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]]*[(\[*_`]*$") && sepafter(post)) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (!is_upper && ((s ~ /^[[:space:]]*\|/ && pre ~ /_$/ && post ~ /^_/) || (pre ~ /\|[[:space:]*_`]*$/ && post ~ /^[[:space:]*_`]*(\||$)/) || (pre ~ /^[[:space:]*_`]*(([0-9]+[.)]|[>+*-])[[:space:]*_`]*)?$/ && post ~ /^[[:space:]*_`]*\|/))) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
+      if (!negpre && pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]]*[:=—–][[:space:]]*[`*_]*[[:space:]]*$")) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
+      if (!negpre && pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]]*[(\[*_`]*$") && sepafter(post)) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
       # (b2) A bare token with a SLOT SEPARATOR right after it, whatever precedes it (`Found a P1: …`,
       # `One P1 — …`). Third fresh review P1, measured end-to-end: without the noun the arm above
       # requires, these recorded `clean` over a reported blocker. The remainder still goes through
@@ -2805,7 +2813,7 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper) {
       # leading bracket unconditionally would also exempt `P1 (actually 2 blockers)`, which is the
       # fail-open direction. A wall costs a re-run; a miss records clean over a real defect.
       if (is_upper && !negpre && sepafter(post)) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
-      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(—|–)/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(—|–)/) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
       # ⛔ A RANGE INSIDE A BRACKET EXPRESSION IS A COMPILE ERROR, NOT A SET (P1, fresh review of
       # PR #2288). This separator class was written `[—–-,(\[]` — read as a RANGE from `–` to `-`,
       # whose end sorts BELOW its start, so gawk ([[:alpha:]]awk) refuses the WHOLE PROGRAM at parse
@@ -2816,7 +2824,7 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper) {
       # left positional, and it is the same regex under mawk and gawk (`tests/review-pr/run.sh` §AO
       # parses this program with the awk on PATH, so one dialect cannot hide it again).
       if (is_upper && !negpre && s ~ /[[:alnum:]_\/.-]+:[0-9]+/ && pre ~ /(—|–|-|,|\(|\[)[[:space:]]*[`*_]*$/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
-      if (!is_upper && !negpre && s ~ /[[:alnum:]_\/.-]+:[0-9]+/ && pre ~ /(—|–)[[:space:]]*[`*_]*$/ && post ~ /^[[:space:]*_`]*(:|—|–|$)/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (!is_upper && !negpre && s ~ /[[:alnum:]_\/.-]+:[0-9]+/ && pre ~ /(—|–)[[:space:]]*[`*_]*$/ && post ~ /^[[:space:]*_`]*(:|—|–|$)/) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
       # (b3) A NUMERIC MULTIPLIER DIRECTLY ON THE TOKEN — `2 × P1`, `3x P2` (P2, fresh review of
       # #2288). The COUNT extractor already reads this form as the own count of the verdict
       # (`grep -oE '[0-9]+[[:space:]]*[×x]'`, pinned by §AM (`ISSUES — 2`)), while the severity
@@ -2848,7 +2856,7 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper) {
       # mawk does not support interval expressions (measured: a `{0,3}` here compiles everywhere and
       # matches nothing under mawk, silently fail-open).
       if (is_upper && !negpre && pre ~ ("(^|[^[:alnum:]])(" numwords() "|[1-9][0-9]*)([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "[[:space:]-]*[(]?[[:space:]-]*$")) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
-      if (!is_upper && !negpre && pre ~ ("(^|[^[:alnum:]])(" numwords() "|[1-9][0-9]*)([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "[[:space:]-]*[(]?[[:space:]-]*$") && tolower(post) ~ ("^[[:space:]*_`]*(" noun() ")([^[:alnum:]]|$)")) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (!is_upper && !negpre && pre ~ ("(^|[^[:alnum:]])(" numwords() "|[1-9][0-9]*)([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "[[:space:]-]*[(]?[[:space:]-]*$") && tolower(post) ~ ("^[[:space:]*_`]*(" noun() ")([^[:alnum:]]|$)")) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
       # (c) A bare token with a LOCATION ANYWHERE AFTER IT — direction, not a bridge alphabet:
       # `Found one P1 in scripts/x.sh:12`, `Finding P1 at scripts/x.sh:12`, `P1: scripts/x.sh:12`,
       # `P1, in scripts/x.sh:12`, `P1 (see scripts/x.sh:12)`. Measured FAIL-OPEN (TWO fresh reviews
@@ -2859,7 +2867,7 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper) {
       # keeps a clock time or a ratio (`P1 at 10:30`, `3:1`) out of the label class. The pinned clean
       # twin keeps its only location BEFORE the token, so nothing location-bearing follows it.
       if (is_upper && !negpre && post ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
-      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(:|—|–)[[:space:]*_`]*[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(:|—|–)[[:space:]*_`]*[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
       rs = b + 1
     }
   }

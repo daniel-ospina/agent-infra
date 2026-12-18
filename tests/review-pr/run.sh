@@ -7407,7 +7407,8 @@ for _ck_clean in \
   'Checked RUNNING(pid p1,p2) in box-status.sh:46 — passes.' \
   'Verified two pids p1, p2 and foo(p1), arr[p2] pass under bash 3.2.' \
   'No _p1_ findings in this PR.' \
-  'Checked _p1_ in the config.'; do
+  'Checked _p1_ in the config.' \
+  'Finding(p1): 0'; do
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_clean" > "$TMP/reviewer-out"
   run "$SRC" 2284
@@ -7419,6 +7420,10 @@ done
 for _ck_blk in \
   '- Finding: [p1] — broken' \
   'foo(p1) and [p2] — broken' \
+  '- foo(p1) — the guard returns 0' \
+  'Finding foo(p1): scripts/x.sh:12 — broken' \
+  '| arr[p1] — blocker |' \
+  'Finding(p1): the guard returns 0' \
   '| foo | p1 | real blocker |' \
   'a | b | c | p1' \
   'Found p1: scripts/x.sh:12' \
@@ -7457,7 +7462,7 @@ for _ck_pipe_blk in \
   no_record; ck $? "  ...nothing recorded"
 done
 
-# (5) Five non-vacuity mutants (with cmp -s guards so drifted anchors fail loudly)
+# (5) Six non-vacuity mutants (with cmp -s guards so drifted anchors fail loudly)
 MUT_CK1="$TMP/mutant-4791-hasbare.sh"
 python3 - "$SRC" "$MUT_CK1" <<'PYMUT1'
 import sys
@@ -7490,8 +7495,8 @@ python3 - "$SRC" "$MUT_CK2A" <<'PYMUT2A'
 import sys
 from pathlib import Path
 src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
-old_s = '      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(—|–)/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
-new_s = '      if (!is_upper && !negpre && sepafter(post)) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+old_s = '      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(—|–)/) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }'
+new_s = '      if (!is_upper && !negpre && sepafter(post)) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }'
 assert src_txt.count(old_s) == 1
 Path(sys.argv[2]).write_text(src_txt.replace(old_s, new_s, 1), encoding="utf-8")
 PYMUT2A
@@ -7561,8 +7566,8 @@ python3 - "$SRC" "$MUT_CK4" <<'PYMUT4'
 import sys
 from pathlib import Path
 src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
-old_c = '      if (!is_upper && ((s ~ /^[[:space:]]*\\|/ && pre ~ /_$/ && post ~ /^_/) || (pre ~ /\\|[[:space:]*_`]*$/ && post ~ /^[[:space:]*_`]*(\\||$)/) || (pre ~ /^[[:space:]*_`]*(([0-9]+[.)]|[>+*-])[[:space:]*_`]*)?$/ && post ~ /^[[:space:]*_`]*\\|/))) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
-new_c = '      if (0) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+old_c = '      if (!is_upper && ((s ~ /^[[:space:]]*\\|/ && pre ~ /_$/ && post ~ /^_/) || (pre ~ /\\|[[:space:]*_`]*$/ && post ~ /^[[:space:]*_`]*(\\||$)/) || (pre ~ /^[[:space:]*_`]*(([0-9]+[.)]|[>+*-])[[:space:]*_`]*)?$/ && post ~ /^[[:space:]*_`]*\\|/))) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }'
+new_c = '      if (0) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }'
 assert src_txt.count(old_c) == 1
 Path(sys.argv[2]).write_text(src_txt.replace(old_c, new_c, 1), encoding="utf-8")
 PYMUT4
@@ -7576,9 +7581,29 @@ if cmp -s "$SRC" "$MUT_CK4"; then fail "§CK(5) MUT_CK4 anchor missed"; else
   printf '## MUTATION ATTRIBUTION\nassertion | mutant | reddened row | observed\n---|---|---|---\np1 | drop guard | that P1 row | UNVERIFIED\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
   run "$MUT_CK4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CK(5) MUT_CK4 fails open on pipe-less first-cell 'p1 | drop guard | that P1 row | UNVERIFIED' (rc=$(rc_of), want 0)"
 fi
-rm -f "$MUT_CK1" "$MUT_CK2A" "$MUT_CK2B" "$MUT_CK3" "$MUT_CK4"; reset
+MUT_CK5="$TMP/mutant-4791-alnumdeco.sh"
+python3 - "$SRC" "$MUT_CK5" <<'PYMUT5'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_a = '        if (!is_upper && pre ~ /[[:alnum:]_][\\[(]$/) {'
+new_a = '        if (0) {'
+assert src_txt.count(old_a) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_a, new_a, 1), encoding="utf-8")
+PYMUT5
+chmod +x "$MUT_CK5"
+if cmp -s "$SRC" "$MUT_CK5"; then fail "§CK(5) MUT_CK5 anchor missed"; else
+  pass "§CK(5) MUT_CK5 alnum-preceded call/subscript bare-loop mutant applied"
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' '- foo(p1) — the guard returns 0' > "$TMP/reviewer-out"
+  run "$MUT_CK5" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CK(5) MUT_CK5 fails open on '- foo(p1) — the guard returns 0' (rc=$(rc_of), want 0)"
+  reset
+  printf 'Finding(p1): the guard returns 0\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK5" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CK(5) MUT_CK5 fails open on 'Finding(p1): the guard returns 0' (rc=$(rc_of), want 0)"
+fi
+rm -f "$MUT_CK1" "$MUT_CK2A" "$MUT_CK2B" "$MUT_CK3" "$MUT_CK4" "$MUT_CK5"; reset
 
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1825 ]; ck $? "assertion-count pin: >= 1825 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1838 ]; ck $? "assertion-count pin: >= 1838 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
