@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-16808.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/ep-truncation-boundary-markers"
+    },
+    {
+      "kind": "sha",
+      "value": "a706b5ceefe7cb403fce2292b126a415ad316f15"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/prfix-16808"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1889,
+  "ended_at": 1797630814,
+  "exit_code": 0,
+  "heartbeat_at": 1797630814,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prfix-16808-1797628925-p2404869-69a28f40",
+  "lease_until": 1797667414,
+  "pid": 2404869,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797628925,
+  "state": "DONE",
+  "tag": "prfix-16808",
+  "worktree": "/home/cmux/fx15583/.worktrees/prfix-16808"
+}
