@@ -15,7 +15,7 @@
 #                                                          <ref>=<sha12> if only harness identity was absent,
 #                                                          UNRESOLVED (<reason>) if no harness repo matched,
 #                                                          or omitted if --ref did not resolve)
-#   controller: RUNNING(pid <p>[,<p2>...]) | STOPPED      (an unreadable process table exits 2 on stderr
+#   controller: RUNNING(pid <pid>[,<pid>...]) | STOPPED  (an unreadable process table exits 2 on stderr
 #                                                          with no stdout; never prints UNKNOWN)
 #   running: <sha12> | NONE | UNREADABLE | MIXED          (a relative controller path is resolved
 #                                                          against the CONTROLLER's cwd, or UNREADABLE)

@@ -173,7 +173,7 @@ rm -rf "$TMP/o/state/roles/.reap.lock" "$TMP/o/state/roles/.merge.lock"
 ck "case 2 exits 0" "$([ "$rc2" -eq 0 ] && echo 0 || echo 1)"
 ck "busy role locks emit space-separated busy <role>(pid=...,age=...s) without busy:" \
    "$(grep -E '^roles: busy [a-z]+\(pid=[0-9]+,age=([0-9]+|\?)s\)( [a-z]+\(pid=[0-9]+,age=([0-9]+|\?)s\))+$' <<<"$out2" >/dev/null 2>&1 && echo 0 || echo 1)"
-ck "multiple controller pids are comma-joined in RUNNING(pid p1,p2)" \
+ck "multiple controller pids are comma-joined in RUNNING(pid pidA,pidB)" \
    "$(grep -Fx 'controller: RUNNING(pid 3999991,3999992)' <<<"$out2" >/dev/null 2>&1 && echo 0 || echo 1)"
 
 printf '=== Case 3: Exit 2 Arm A — ref: UNRESOLVED (<reason>) (6 lines) ===\n'
