@@ -2605,7 +2605,8 @@ _AT_ENV_ASSERTIONS=$((_at_loop_delta + 1))
                  'blocked at scripts/x.sh:12 (P1) in the guard' \
                  'No findings at scripts/x.sh:12; severity P2 would be over-calling'; } > "$TMP/probe.txt"
 LC_ALL=C awk -f "$TMP/scanner.awk" "$TMP/probe.txt" > "$TMP/probe.out" 2>/dev/null
-[ "$(wc -l < "$TMP/probe.out")" = "3" ]; ck $? "…all 3 LOCATION-separator forms still CATCH, and the pinned clean twin still does not ($(wc -l < "$TMP/probe.out") caught)"
+_probe_n="$(wc -l < "$TMP/probe.out" | tr -d '[:space:]')"
+[ "$_probe_n" = "3" ]; ck $? "…all 3 LOCATION-separator forms still CATCH, and the pinned clean twin still does not (${_probe_n} caught)"
 
 # ── §AU the WALL-CLOCK cap on the paid spawn is DRIVEN, not assumed ───────────
 echo; echo "§AU a reviewer that never returns is CAPPED, killed, and nothing is recorded"
